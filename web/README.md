@@ -39,7 +39,7 @@ tree agent harness 的 Web UI（React + TipTap + react-markdown）。只做展�
 - 输入：文档尾 TipTap 单实例（仅段落），`Cmd/Ctrl+Enter` 发送后清空回焦；
   切 Thread 清空输入；历史纯只读，SSE 刷新不丢输入光标；
   非 Branch 筐（Thread/SubThread）才显示输入，Branch 筐无 loop 无输入。
-- 底部：瘦状态栏（provider 选择器 + model 选择器 + usage/后端状态；两项选项均来自 `GET /api/providers`，切换走 `POST /api/providers/current`）。
+- 底部：瘦状态栏（provider/model 二合一下拉 + usage/后端状态；选项来自 `GET /api/providers`，切换走 `POST /api/providers/current` 切运行时 + `PUT /api/threads/{id}/provider` 改当前会话，主模型只走底栏）。
 
 ## 后端联调点
 
@@ -51,13 +51,14 @@ tree agent harness 的 Web UI（React + TipTap + react-markdown）。只做展�
 - `POST /api/branches/{branchId}/threads`（建 Thread `{title?,workspaces?,providerId?,model?}`）
 - `GET /api/threads/{id}`（Thread/SubThread 全量；`parentThreadId` 区分，SubThread `children` 恒空）
 - `POST /api/threads/{id}/prompt`（body `{text}`，回 `{taskId}`）
-- `POST /api/threads/{id}/subthreads`（开 SubThread `{title?,task,kind?,providerId?,model?}` → 201 `{subthreadId,title,taskId}`；SubThread 禁开子/已归档/满员 409）
+- `POST /api/threads/{id}/subthreads`（开 SubThread `{title?,task,kind?}` → 201 `{subthreadId,title,taskId}`；子单来源走设置工种值，不接受模型透传；禁开子/已归档/满员 409）
 - `POST /api/threads/{id}/interrupt`
 - `DELETE /api/threads/{id}`（Thread 级联删整棵子树，SubThread 删单个）
 - `POST /api/threads/{id}/archive {archived}`（归档/取消归档，侧栏可切换显示已归档）
 - `PUT /api/threads/{id}/workspaces`（事后绑定工作区）
-- `GET /api/providers` / `POST /api/providers/current`（provider 列表与热切换）
-- `PUT /api/providers/:id` / `GET /api/providers/:id/models` / `GET /api/config/defaults` / `PUT /api/config/defaults`（供应商配置与默认模型，`defaults.kinds` 只认 `worker|scout|reviewer`）
+- `PUT /api/threads/{id}/provider`（改当前会话显式模型 `{providerId?,model?}`，主模型走底栏用这个）
+- `GET /api/providers` / `POST /api/providers/current`（provider 列表与热切换，主会话运行时快照）
+- `PUT /api/providers/:id` / `GET /api/providers/:id/models` / `GET /api/config/defaults` / `PUT /api/config/defaults`（供应商配置与子会话工种默认，`defaults.kinds` 只认 `worker|scout|reviewer`，主会话忽略工种/全局）
 - `GET /api/fs/roots` / `GET /api/fs/list`（目录浏览）
 - `GET /api/events`（SSE，`{type,threadId,parentThreadId?,branchId?,taskId?,callId?,payload,at}`；`thread.created/completed/failed/interrupted/deleted/archived/turn_started/tool_started/tool_finished/task_updated`；`task.updated` 载荷 `text_delta/reasoning_delta/reasoning_summary_delta/tool_args_delta/usage/done`）
 

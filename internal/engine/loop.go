@@ -206,17 +206,14 @@ func (e *Engine) CreateThread(ctx context.Context, title string, ws []session.Wo
 }
 
 // CreateThreadWithProvider 同 CreateThread 并支持显式供应商/模型绑定。
-// 绑定 materialize 口径（双保险）：显式入参 > 工种默认（worker）> 空；
-// 落盘存入解析结果，运行时 resolveBinding 仍兜底（配置热改/老落盘绑定为空时回落全局）。
+// 主会话只存显式（不物化工种默认）：主模型走底栏（显式 > 快照），
+// 工种默认只给子会话用，避免主线程误用 Worker 模型。
 func (e *Engine) CreateThreadWithProvider(_ context.Context, title string, ws []session.Workspace, providerID, model string) session.Thread {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if strings.TrimSpace(title) == "" {
 		title = session.DefaultThreadTitle
 	}
-	kd := e.kindDefault(session.KindWorker)
-	providerID = firstNonEmpty(providerID, kd.ProviderID)
-	model = firstNonEmpty(model, kd.Model)
 	t := &session.Thread{
 		ID:         e.nextThreadID(),
 		Kind:       session.KindWorker,

@@ -295,3 +295,29 @@ textarea.set-input { resize: vertical; }
 @media (prefers-reduced-motion: reduce) {
   .set-wrap *, .dialog { transition: none !important; animation: none !important; }
 }
+
+/* ---- Delta 式设置：左垂直导航 + 右内容 ---- */
+.dialog.settings-dialog { max-width: 860px; }
+.set-delta-layout { display: flex; min-height: 520px; max-height: 75vh; min-width: 0; }
+.set-delta-side { width: 210px; flex-shrink: 0; border-right: 1px solid var(--tree-border); padding-right: var(--tree-space-3); margin-right: var(--tree-space-4); display: flex; flex-direction: column; gap: var(--tree-space-2); min-width: 0; }
+.set-delta-search input { width: 100%; }
+.set-delta-nav { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; flex: 1; min-height: 0; }
+.set-delta-group { font-size: 11px; color: var(--tree-text-dim); margin: var(--tree-space-2) 0 2px; padding: 0 var(--tree-space-2); }
+.set-delta-item { text-align: left; background: none; border: none; border-radius: 6px; padding: 6px var(--tree-space-2); font-size: 13px; color: var(--tree-text-dim); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.set-delta-item:hover { background: var(--tree-accent-soft-bg); color: var(--tree-text-primary); }
+.set-delta-item.is-active { background: var(--tree-badge-bg); color: var(--tree-text-primary); font-weight: 600; }
+.set-delta-foot { display: flex; flex-direction: column; gap: var(--tree-space-2); padding-top: var(--tree-space-2); }
+.set-delta-footbtn { width: 100%; }
+.set-delta-main { flex: 1; min-width: 0; overflow-y: auto; padding-right: 2px; }
+.set-profile-row { display: flex; gap: var(--tree-space-3); align-items: center; justify-content: space-between; padding: var(--tree-space-3) 0; border-top: 1px solid var(--tree-border); min-width: 0; }
+.set-profile-row:first-of-type { border-top: none; }
+.set-profile-meta { flex: 1; min-width: 0; }
+.set-profile-title { font-size: 14px; font-weight: 600; }
+.set-profile-select { max-width: 260px; }
+@media (max-width: 720px) {
+  .dialog.settings-dialog { max-width: 100%; }
+  .set-delta-layout { flex-direction: column; max-height: none; }
+  .set-delta-side { width: 100%; border-right: none; border-bottom: 1px solid var(--tree-border); padding-right: 0; margin-right: 0; padding-bottom: var(--tree-space-2); margin-bottom: var(--tree-space-2); }
+  .set-profile-row { flex-direction: column; align-items: stretch; }
+  .set-profile-select { max-width: none; }
+}

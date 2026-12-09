@@ -164,12 +164,16 @@ export default function StatusBar({
   onChange,
   providers,
   onOpenSettings,
+  disabled,
+  disabledHint,
 }: {
   status: StatusInfo;
   usage: UsageProp;
   onChange: (s: StatusInfo) => void;
   providers?: ProviderInfo[];
   onOpenSettings: () => void;
+  disabled?: boolean;
+  disabledHint?: string;
 }) {
   const live = (providers ?? []).length > 0;
 
@@ -278,8 +282,8 @@ export default function StatusBar({
           <span className={`status-dot ${dotCls}`} />
           {!isIdle && <span className="status-item dim">{backendText}</span>}
         </span>
-        <label className="status-item" title="供应商 / 模型">
-          <select value={selectedValue} onChange={handleSelect} disabled={!live}>
+        <label className="status-item" title={disabled ? (disabledHint || "子会话模型请在设置 Subagents 配") : "供应商 / 模型（主模型，子会话在设置 Subagents 配）"}>
+          <select value={selectedValue} onChange={handleSelect} disabled={!live || !!disabled}>
             {(!live || selectedValue === "") && (
               <option key="" value="">
                 —

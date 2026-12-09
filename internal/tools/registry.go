@@ -75,18 +75,15 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "spawn",
-		Description: "开子会话并自动启动：title=子会话短标题（为空按 task 截断），task=派发给子会话的指令正文（必填），kind=worker|scout|reviewer（默认 worker），provider/model=可选供应商与模型绑定（空=继承父 Thread/按工种默认回落）",
+		Description: "开子会话并自动启动：title=子会话短标题（为空按 task 截断），task=派发给子会话的指令正文（必填），kind=worker|scout|reviewer（默认 worker）。子模型只走设置 Subagents（工种值，空继承父主模型），此处不传模型。",
 		ReadOnly:    true,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"title":      map[string]any{"type": "string", "description": "子会话短标题，为空按 task 截断 30 字"},
-				"task":       map[string]any{"type": "string", "description": "派发给子会话的指令正文"},
-				"kind":       map[string]any{"type": "string", "description": "会话类型", "enum": []string{"worker", "scout", "reviewer"}, "default": "worker"},
-				"provider":   map[string]any{"type": "string", "description": "可选供应商 ID，空=按工种默认/继承父回落（别名 providerId 同效）"},
-				"providerId": map[string]any{"type": "string", "description": "provider 别名，LLM 按 HTTP/弹窗命名传时同效"},
-				"model":      map[string]any{"type": "string", "description": "可选模型，空=按工种默认/继承父回落"},
+				"title": map[string]any{"type": "string", "description": "子会话短标题，为空按 task 截断 30 字"},
+				"task":  map[string]any{"type": "string", "description": "派发给子会话的指令正文"},
+				"kind":  map[string]any{"type": "string", "description": "会话类型", "enum": []string{"worker", "scout", "reviewer"}, "default": "worker"},
 			},
 			"required": []string{"task"},
 		},

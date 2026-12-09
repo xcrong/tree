@@ -457,8 +457,9 @@ func (s *countingStub) Stream(_ context.Context, _ providers.ChatReq, _ func(pro
 	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: "ok"}}}, nil
 }
 
-// TestResolveBindingPriority 覆盖会话显式 > 工种默认 > 全局，逐字段独立；
-// resolver 未注入回落全局不 panic；失败 warn 回落下一层。
+// TestResolveBindingPriority 覆盖新优先级：
+// 主会话显式 > 快照（不看工种/全局）；子会话显式 > 工种默认 > 全局，逐字段独立；
+// resolver 未注入回落快照不 panic；失败 warn 回落下一层。
 func TestResolveBindingPriority(t *testing.T) {
 	global := &countingStub{name: "global", model: "g"}
 	e := New(global, transport.NewEventBus(), tools.NewRegistry())
@@ -479,41 +480,46 @@ func TestResolveBindingPriority(t *testing.T) {
 	e.SetKindProviderDefaults(map[session.ThreadKind]ProviderRef{session.KindWorker: {ProviderID: "b", Model: "km"}})
 	e.SetDefaultModel("gm")
 
-	// 显式全覆盖。
+	// 主会话显式全覆盖。
 	p, m := e.resolveBinding(session.Thread{ID: "x", Kind: session.KindWorker, ProviderID: "a", Model: "bm"})
 	if p != provA || m != "bm" {
 		t.Fatalf("显式应赢：prov=%v model=%q", p, m)
 	}
-	// 空绑定走工种默认。
+	// 主会话空绑定走快照，不看工种默认。
 	p, m = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindWorker})
-	if p != provB || m != "km" {
-		t.Fatalf("工种默认应赢：prov=%v model=%q", p, m)
+	if p != global || m != "" {
+		t.Fatalf("主会话空绑定应走快照：prov=%v model=%q", p, m)
 	}
-	// 逐字段独立：provider 显式 a，model 取工种默认 km。
+	// 主会话逐字段独立：provider 显式 a，model 透传（不取工种默认 km）。
 	p, m = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindWorker, ProviderID: "a"})
-	if p != provA || m != "km" {
-		t.Fatalf("逐字段独立失败：prov=%v model=%q", p, m)
+	if p != provA || m != "" {
+		t.Fatalf("主会话 model 应透传空：prov=%v model=%q", p, m)
 	}
-	// 显式 provider 非法 warn 回落工种默认。
+	// 主会话显式 provider 非法 warn 回落快照（不看工种）。
 	p, _ = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindWorker, ProviderID: "nope"})
-	if p != provB {
-		t.Fatalf("显式非法应回落工种默认，实际 %v", p)
+	if p != global {
+		t.Fatalf("显式非法主会话应回落快照，实际 %v", p)
 	}
-	// 全非法回落全局，model 取全局默认。
-	p, m = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout, ProviderID: "nope"})
-	if p != global || m != "gm" {
-		t.Fatalf("全非法应回落全局：prov=%v model=%q", p, m)
+	// 子会话忽略自身显式与全局：空工种无父回落快照。
+	p, m = e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindScout, ProviderID: "nope"})
+	if p != global || m != "" {
+		t.Fatalf("子会话应忽略显式/全局回落快照：prov=%v model=%q", p, m)
 	}
-	// resolver 未注入回落全局不 panic。
+	// 子会话空绑定走工种默认。
+	ps, ms := e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindWorker})
+	if ps != provB || ms != "km" {
+		t.Fatalf("子会话工种默认应赢：prov=%v model=%q", ps, ms)
+	}
+	// resolver 未注入时主会话回落快照不 panic，model 透传。
 	e2 := New(global, transport.NewEventBus(), tools.NewRegistry())
 	p, m = e2.resolveBinding(session.Thread{ID: "y", Kind: session.KindWorker, ProviderID: "a", Model: "bm"})
 	if p != global || m != "bm" {
-		t.Fatalf("未注入 resolver 应回落全局且透传 model：prov=%v model=%q", p, m)
+		t.Fatalf("未注入 resolver 主会话应回落快照且透传 model：prov=%v model=%q", p, m)
 	}
-	// 子会话走同一套优先级：显式赢工种默认。
-	ps, ms := e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindWorker, ProviderID: "a", Model: "bm"})
-	if ps != provA || ms != "bm" {
-		t.Fatalf("子会话显式应赢：prov=%v model=%q", ps, ms)
+	// 子会话忽略显式：走工种默认。
+	ps, ms = e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindWorker, ProviderID: "a", Model: "bm"})
+	if ps != provB || ms != "km" {
+		t.Fatalf("子会话应走工种忽略显式：prov=%v model=%q", ps, ms)
 	}
 }
 
@@ -547,7 +553,7 @@ func TestResolverCachesOnce(t *testing.T) {
 	}
 }
 
-// TestSpawnWithProviderInheritance 子绑定顺序：显式逐字段 > 该工种默认 > 父继承 > 空。
+// TestSpawnWithProviderInheritance 子单来源：设置工种值；空则继承父。忽略显式透传。
 func TestSpawnWithProviderInheritance(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	e.SetKindProviderDefaults(map[session.ThreadKind]ProviderRef{
@@ -557,7 +563,7 @@ func TestSpawnWithProviderInheritance(t *testing.T) {
 	dir := t.TempDir()
 	parent := e.CreateThreadWithProvider(ctx, "父", []session.Workspace{{Path: dir}}, "pa", "pm")
 	// reviewer 无工种默认 → 继承父。
-	child, _, err := e.SpawnSubThreadWithProvider(ctx, parent.ID, "c", "task", session.KindReviewer, "", "")
+	child, _, err := e.SpawnSubThread(ctx, parent.ID, "c", "task", session.KindReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -566,7 +572,7 @@ func TestSpawnWithProviderInheritance(t *testing.T) {
 	}
 	waitSub(t, e, child.ID, session.StatusSucceeded, 10*time.Second)
 	// worker 有工种默认 → 盖过父。
-	child2, _, err := e.SpawnSubThreadWithProvider(ctx, parent.ID, "c2", "task2", session.KindWorker, "", "")
+	child2, _, err := e.SpawnSubThread(ctx, parent.ID, "c2", "task2", session.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -574,22 +580,22 @@ func TestSpawnWithProviderInheritance(t *testing.T) {
 		t.Fatalf("工种默认应盖父：%+v", child2)
 	}
 	waitSub(t, e, child2.ID, session.StatusSucceeded, 10*time.Second)
-	// 显式覆盖工种默认与父。
-	child3, _, err := e.SpawnSubThreadWithProvider(ctx, parent.ID, "c3", "task3", session.KindWorker, "exp", "exm")
+	// 无显式参数：走工种默认（单来源）。
+	child3, _, err := e.SpawnSubThread(ctx, parent.ID, "c3", "task3", session.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if child3.ProviderID != "exp" || child3.Model != "exm" {
-		t.Fatalf("显式应赢：%+v", child3)
+	if child3.ProviderID != "kw" || child3.Model != "kwm" {
+		t.Fatalf("应走工种默认：%+v", child3)
 	}
 	waitSub(t, e, child3.ID, session.StatusSucceeded, 10*time.Second)
-	// 逐字段：显式 provider + 工种默认 model。
-	child4, _, err := e.SpawnSubThreadWithProvider(ctx, parent.ID, "c4", "task4", session.KindWorker, "exp", "")
+	// 同上，无显式参数。
+	child4, _, err := e.SpawnSubThread(ctx, parent.ID, "c4", "task4", session.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if child4.ProviderID != "exp" || child4.Model != "kwm" {
-		t.Fatalf("逐字段独立失败：%+v", child4)
+	if child4.ProviderID != "kw" || child4.Model != "kwm" {
+		t.Fatalf("应走工种默认：%+v", child4)
 	}
 	waitSub(t, e, child4.ID, session.StatusSucceeded, 10*time.Second)
 	// 空绑定 reviewer 继承父。
@@ -602,13 +608,13 @@ func TestSpawnWithProviderInheritance(t *testing.T) {
 	}
 }
 
-// TestSpawnToolPassesProviderModel spawn 工具透传可选 provider/model。
+// TestSpawnToolPassesProviderModel spawn 工具不再透传 provider/model：忽略为单来源。
 func TestSpawnToolPassesProviderModel(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
-	parent := e.CreateThread(context.Background(), "父", []session.Workspace{{Path: t.TempDir()}})
+	parent := e.CreateThreadWithProvider(context.Background(), "父", []session.Workspace{{Path: t.TempDir()}}, "pa", "pm")
 	res := e.runSpawnTool(context.Background(), parent.ID, `{"task":"做点事","provider":"pa","model":"pm"}`)
 	if res.IsErr {
-		t.Fatalf("透传不应失败: %s", res.Output)
+		t.Fatalf("忽略透传不应失败: %s", res.Output)
 	}
 	p, _ := e.GetThread(parent.ID)
 	if len(p.Children) != 1 {
@@ -616,6 +622,6 @@ func TestSpawnToolPassesProviderModel(t *testing.T) {
 	}
 	child, _ := e.GetSubThread(p.Children[0])
 	if child.ProviderID != "pa" || child.Model != "pm" {
-		t.Fatalf("工具透传失败：%+v", child)
+		t.Fatalf("无工种默认应继承父：%+v", child)
 	}
 }

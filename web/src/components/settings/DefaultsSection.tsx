@@ -1,15 +1,76 @@
-import type { DefaultsInfo, ThreadKind } from "../../types";
+import type { DefaultsInfo, ProviderInfo, ThreadKind } from "../../types";
 import { KINDS } from "./providerUtils";
 
-// 默认配置区：全局 provider/model + 三工种行。纯受控，保存由父组件处理。
+// 组合 value 编码与底栏一致（U+001F，provider/model 均不可能包含）。
+const SEP = "\u001f";
+
+// 有效模型列表与底栏同口径：model 置首 + models[] 去重合并。
+function effectiveModels(p: ProviderInfo): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (m?: string) => {
+    if (m && !seen.has(m)) {
+      seen.add(m);
+      out.push(m);
+    }
+  };
+  push(p.model);
+  for (const m of p.models ?? []) push(m);
+  return out;
+}
+
+interface Combo {
+  providerId: string;
+  model: string;
+  label: string;
+  value: string;
+}
+
+function buildCombos(providers: ProviderInfo[]): Combo[] {
+  const combos: Combo[] = [];
+  for (const p of providers) {
+    const eff = effectiveModels(p);
+    if (eff.length === 0) {
+      combos.push({
+        providerId: p.id,
+        model: "",
+        label: `${p.id} / （默认）`,
+        value: `${p.id}${SEP}`,
+      });
+    } else {
+      for (const m of eff) {
+        combos.push({
+          providerId: p.id,
+          model: m,
+          label: `${p.id} / ${m}`,
+          value: `${p.id}${SEP}${m}`,
+        });
+      }
+    }
+  }
+  return combos;
+}
+
+function parseCombo(raw: string): { provider: string; model: string } {
+  const idx = raw.indexOf(SEP);
+  if (idx < 0) return { provider: raw, model: "" };
+  return { provider: raw.slice(0, idx), model: raw.slice(idx + SEP.length) };
+}
+
+const KIND_META: Record<ThreadKind, { title: string; desc: string }> = {
+  worker: { title: "Worker", desc: "Code changes" },
+  scout: { title: "Scout", desc: "Research and exploration" },
+  reviewer: { title: "Reviewer", desc: "Code review" },
+};
+
+// Subagents 页：只配子会话工种默认，主模型走底栏。
+// 空=Same as Parent（继承父会话显式绑定，父空则跟底栏快照）。
 export default function DefaultsSection({
   defaults,
   defaultsError,
   defaultsSaving,
   savedTick,
-  providerIds,
-  modelsOf,
-  onSetGlobal,
+  providers,
   onSetKindDefault,
   onSave,
 }: {
@@ -17,87 +78,75 @@ export default function DefaultsSection({
   defaultsError: string;
   defaultsSaving: boolean;
   savedTick: boolean;
-  providerIds: string[];
-  modelsOf: (id: string) => string[];
-  onSetGlobal: (patch: Partial<DefaultsInfo>) => void;
+  providers: ProviderInfo[];
   onSetKindDefault: (kind: ThreadKind, patch: Partial<{ provider: string; model: string }>) => void;
   onSave: () => void;
 }) {
+  const combos = buildCombos(providers);
+  const comboValue = (provider: string, model: string): string => {
+    if (!provider && !model) return "";
+    const hit = combos.find((c) => c.providerId === provider && c.model === (model ?? ""));
+    if (hit) return hit.value;
+    if (provider) return `${provider}${SEP}${model ?? ""}`;
+    return "";
+  };
+  const comboLabel = (provider: string, model: string): string =>
+    model ? `${provider} / ${model}` : provider ? `${provider} / （默认）` : "";
+  const allOptions = (provider: string, model: string): Combo[] => {
+    const out = [...combos];
+    if (provider && !out.some((c) => c.providerId === provider && c.model === (model ?? ""))) {
+      out.push({
+        providerId: provider,
+        model: model ?? "",
+        label: comboLabel(provider, model ?? ""),
+        value: `${provider}${SEP}${model ?? ""}`,
+      });
+    }
+    return out;
+  };
   return (
-    <section className="set-section" aria-label="默认配置">
-      <h3 className="set-h">默认配置</h3>
-      <p className="set-note">优先级：Thread 指定 &gt; 工种默认 &gt; 全局；改默认仅对新建 Thread 生效，已有 Thread 已物化绑定不变</p>
+    <div>
+      <h2 className="set-title">Subagents</h2>
+      <p className="set-note">主模型走底栏切换；这里只配子会话工种默认。空=Same as Parent（继承父会话）。</p>
       {defaultsError !== "" && <div className="set-error">{defaultsError}</div>}
       {!defaults ? (
         <div className="set-empty">暂无默认配置</div>
       ) : (
-        <div className="set-form">
-          <div className="set-grid2">
-            <label className="set-field">
-              全局 provider
-              <select
-                className="set-input"
-                value={defaults.provider || ""}
-                onChange={(e) => onSetGlobal({ provider: e.target.value })}
-              >
-                <option value="">—</option>
-                {providerIds.map((id) => (
-                  <option key={id} value={id}>
-                    {id}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="set-field">
-              全局 model
-              <input
-                className="set-input"
-                value={defaults.model || ""}
-                list="global-model-dl"
-                placeholder="留空=跟供应商默认"
-                onChange={(e) => onSetGlobal({ model: e.target.value })}
-              />
-            </label>
-          </div>
-          <datalist id="global-model-dl">
-            {modelsOf(defaults.provider || "").map((m) => (
-              <option key={m} value={m} />
-            ))}
-          </datalist>
+        <div>
+          <h3 className="set-h">Profiles</h3>
           {KINDS.map((k) => {
             const kd = defaults.kinds?.[k] ?? { provider: "", model: "" };
-            const effProvider = kd.provider || defaults.provider || "";
+            const opts = allOptions(kd.provider || "", kd.model || "");
+            const val = (kd.provider || kd.model) ? comboValue(kd.provider || "", kd.model || "") : "";
+            const meta = KIND_META[k];
             return (
-              <div className="set-kindrow" key={k}>
-                <span className="set-kindname">{k}</span>
+              <div className="set-profile-row" key={k}>
+                <div className="set-profile-meta">
+                  <div className="set-profile-title">{meta.title}</div>
+                  <div className="set-note">{meta.desc}</div>
+                </div>
                 <select
-                  className="set-input"
-                  value={kd.provider || ""}
-                  onChange={(e) => onSetKindDefault(k, { provider: e.target.value })}
-                  title={`${k} provider`}
-                  aria-label={`${k} provider`}
+                  className="set-input set-profile-select"
+                  value={val}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (!raw) {
+                      onSetKindDefault(k, { provider: "", model: "" });
+                      return;
+                    }
+                    const { provider, model } = parseCombo(raw);
+                    onSetKindDefault(k, { provider, model });
+                  }}
+                  title={`${k} provider/model`}
+                  aria-label={`${k} provider/model`}
                 >
-                  <option value="">跟随全局</option>
-                  {providerIds.map((id) => (
-                    <option key={id} value={id}>
-                      {id}
+                  <option value="">Same as Parent</option>
+                  {opts.map((c) => (
+                    <option key={c.value} value={c.value}>
+                      {c.label}
                     </option>
                   ))}
                 </select>
-                <input
-                  className="set-input"
-                  value={kd.model || ""}
-                  list={`kind-model-${k}`}
-                  placeholder="model（空=跟随）"
-                  onChange={(e) => onSetKindDefault(k, { model: e.target.value })}
-                  title={`${k} model`}
-                  aria-label={`${k} model`}
-                />
-                <datalist id={`kind-model-${k}`}>
-                  {modelsOf(effProvider).map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
               </div>
             );
           })}
@@ -105,7 +154,7 @@ export default function DefaultsSection({
       )}
       <div className="set-row set-foot">
         <button className="btn-primary" disabled={defaultsSaving || !defaults} onClick={onSave}>
-          {defaultsSaving ? "保存中…" : "保存默认配置"}
+          {defaultsSaving ? "保存中…" : "保存 Subagents"}
         </button>
         {savedTick && (
           <span className="set-saved" role="status">
@@ -113,6 +162,6 @@ export default function DefaultsSection({
           </span>
         )}
       </div>
-    </section>
+    </div>
   );
 }

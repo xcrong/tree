@@ -126,7 +126,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/branches/{branchId}/threads", s.listBranchThreads)
 	mux.HandleFunc("POST /api/branches/{branchId}/threads", s.createThread)
 	// Thread/SubThread（共用 th_ 序列，单取/动作按 ID 分流）：
-	// 取单、prompt、开子、interrupt、删、归档、工作区绑定。
+	// 取单、prompt、开子、interrupt、删、归档、工作区绑定、模型绑定。
 	mux.HandleFunc("GET /api/threads/{id}", s.getThread)
 	mux.HandleFunc("POST /api/threads/{id}/prompt", s.prompt)
 	mux.HandleFunc("POST /api/threads/{id}/subthreads", s.createSubThread)
@@ -134,6 +134,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("DELETE /api/threads/{id}", s.removeThread)
 	mux.HandleFunc("POST /api/threads/{id}/archive", s.archive)
 	mux.HandleFunc("PUT /api/threads/{id}/workspaces", s.setWorkspaces)
+	mux.HandleFunc("PUT /api/threads/{id}/provider", s.setThreadProvider)
 	mux.HandleFunc("GET /api/fs/roots", s.fsRoots)
 	mux.HandleFunc("GET /api/fs/list", s.fsList)
 	mux.HandleFunc("GET /api/providers", s.listProviders)
@@ -653,18 +654,15 @@ func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {
 }
 
 // createSubThread 开子会话并自动启动：POST /api/threads/{id}/subthreads
-// {title?, task, kind?, providerId?, model?}（201 {subthreadId,title,taskId}）。
-// title 为空按 task 截断 30 字（Engine 侧 deriveTitle）；task 为空 400；
-// kind 为空默认 worker，只允许 worker|scout|reviewer；子会话/已归档/满员由
-// Engine 拒绝，经 statusFor 映射 409（子会话禁开子含“禁止”→409）。
+// {title?, task, kind?}（201 {subthreadId,title,taskId}）。子单来源：设置 Subagents 工种值，空继承父主模型。
+// providerId/model 已作废（忽略，为单来源收敛）；title 为空按 task 截断 30 字；task 为空 400；
+// kind 为空默认 worker，只允许 worker|scout|reviewer。
 func (s *Server) createSubThread(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
-		Title      string `json:"title"`
-		Task       string `json:"task"`
-		Kind       string `json:"kind"`
-		ProviderID string `json:"providerId"`
-		Model      string `json:"model"`
+		Title string `json:"title"`
+		Task  string `json:"task"`
+		Kind  string `json:"kind"`
 	}
 	if !decodeBody(w, r, &req) {
 		return
@@ -681,12 +679,7 @@ func (s *Server) createSubThread(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("subthreads kind 非法：%q，只允许 worker|scout|reviewer", req.Kind))
 		return
 	}
-	providerID := strings.TrimSpace(req.ProviderID)
-	if err := s.validateBinding(providerID, strings.TrimSpace(req.Model)); err != nil {
-		writeErr(w, r, http.StatusBadRequest, err)
-		return
-	}
-	child, taskID, err := s.eng.SpawnSubThreadWithProvider(r.Context(), id, strings.TrimSpace(req.Title), req.Task, kind, providerID, strings.TrimSpace(req.Model))
+	child, taskID, err := s.eng.SpawnSubThread(r.Context(), id, strings.TrimSpace(req.Title), req.Task, kind)
 	if err != nil {
 		writeErr(w, r, statusFor(err), err)
 		return
@@ -772,6 +765,39 @@ func (s *Server) setWorkspaces(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dto)
 }
 
+// setThreadProvider 只改主会话显式（底栏用）：provider 为空且 model 非空 400；子会话 400 去设置 Subagents。
+func (s *Server) setThreadProvider(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		ProviderID string `json:"providerId"`
+		Model      string `json:"model"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	providerID := strings.TrimSpace(req.ProviderID)
+	model := strings.TrimSpace(req.Model)
+	if providerID == "" && model != "" {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("provider 为空时 model 须为空"))
+		return
+	}
+	// 复用创建时的校验口径：只拦错 ID，模型保持自由填。
+	if err := s.validateBinding(providerID, model); err != nil {
+		writeErr(w, r, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.eng.SetThreadProvider(id, providerID, model); err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	dto, ok := s.resolveThread(id)
+	if !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+		return
+	}
+	writeJSON(w, http.StatusOK, dto)
+}
+
 // listProviders 返回 provider 列表（id/model + 当前值标 Current）。
 // 未接 SetProviders 时 501：main 必须组装，单测裸 Server 允许缺省。
 func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
@@ -787,7 +813,7 @@ func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
 }
 
 // switchProvider 热切换 provider（不断事件泵）：{id, model?}（model 为空守
-// 当前配置值）。未知 id →404，构建失败 →500；在跑 turn 保持旧实现。
+// 当前配置值）。主会话只走显式>快照，切底栏即调这个换运行时；未知 id →404，构建失败 →500；在跑 turn 保持旧实现。
 func (s *Server) switchProvider(w http.ResponseWriter, r *http.Request) {
 	if s.provs == nil {
 		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("providers 未启用"))

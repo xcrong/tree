@@ -20,6 +20,7 @@ type Usage struct {
 
 // Thread 是 Branch 下的主会话：跑主 agent 的单位。
 // 主 agent 全工具（worker 为主力），可开子会话。
+// 主模型只走底栏：显式绑定 > 快照（POST /current 运行时），不看工种默认/全局。
 type Thread struct {
 	ID         string
 	BranchID   string
@@ -32,13 +33,15 @@ type Thread struct {
 	Verdict    string // reviewer 专用：approve / request_changes（Thread 恒空）
 	Workspaces []Workspace
 	Children   []string // 子 SubThreadIDs
-	ProviderID string   // 显式绑定供应商 ID（空=运行时按 kind 默认/全局回落）
-	Model      string   // 显式绑定模型（空=同回落）
+	ProviderID string   // 显式绑定供应商 ID（空=跟底栏快照，主会话不看工种/全局）
+	Model      string   // 显式绑定模型（空=跟快照钉死模型）
 	Usage      Usage    // 累计用量（状态栏 ↑ ↓ Hit 即读此，非瞬时 status）
 }
 
 // SubThread 是 Thread 下的子会话：由主 agent 调度起来的 subagent。
 // 只拿 Title + Workspace 路径约束包，不拿父全历史。
+// 子模型只有一个来源：设置 Subagents 页工种值；空则用主模型（父 Thread 显式）兜底。
+// SubThread 自身 ProviderID/Model 为老数据兼容保留，解析时忽略。
 type SubThread struct {
 	ID             string
 	ParentThreadID string

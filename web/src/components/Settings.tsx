@@ -1,9 +1,8 @@
-// 设置页：供应商配置 + 工种默认（默认配置）。
-// 瘦身后只留状态与后端调用，展示拆到 settings/ 下：
-// ProviderCard（单卡）/ ProviderForm（新建编辑抽屉）/ DefaultsSection（默认配置区）/ providerUtils（纯函数）。
-// plain React，不引入 UI 库；样式用 styles.css 的 set-* / btn-* 命名空间。
+// 设置页：Delta 式垂直标签。左导航 + 右内容。
+// Tab：LLM Providers（供应商增删改/拉模型）+ Subagents（只配子会话工种默认，主模型走底栏）。
+// 其余 General/Appearance 等仅占位，保持布局像 Delta，不过度实现。
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   createProvider,
   deleteProvider,
@@ -27,6 +26,34 @@ import {
   type KeyTab,
 } from "./settings/providerUtils";
 
+type SettingsTab =
+  | "general"
+  | "appearance"
+  | "sidebar"
+  | "pane"
+  | "keymap"
+  | "thread"
+  | "providers"
+  | "subagents"
+  | "skills"
+  | "mcp";
+
+const NAV_TOP: { id: SettingsTab; label: string }[] = [
+  { id: "general", label: "General" },
+  { id: "appearance", label: "Appearance" },
+  { id: "sidebar", label: "Sidebar" },
+  { id: "pane", label: "Pane" },
+  { id: "keymap", label: "Keymap" },
+];
+
+const NAV_AGENTS: { id: SettingsTab; label: string }[] = [
+  { id: "thread", label: "Thread" },
+  { id: "providers", label: "LLM Providers" },
+  { id: "subagents", label: "Subagents" },
+  { id: "skills", label: "Skills" },
+  { id: "mcp", label: "MCP" },
+];
+
 export default function Settings({
   online,
   providers,
@@ -38,6 +65,8 @@ export default function Settings({
   onProvidersChange: (ps: ProviderInfo[]) => void;
   onClose: () => void;
 }) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>("subagents");
+  const [query, setQuery] = useState("");
   const [formOpen, setFormOpen] = useState(false);
   const [formError, setFormError] = useState("");
   const [listError, setListError] = useState("");
@@ -283,9 +312,6 @@ export default function Settings({
     }
   };
 
-  const setGlobal = (patch: Partial<DefaultsInfo>) =>
-    setDefaultsState((d) => (d ? { ...d, ...patch } : ({ provider: "", ...patch } as DefaultsInfo)));
-
   const setKindDefault = (kind: ThreadKind, patch: Partial<{ provider: string; model: string }>) =>
     setDefaultsState((d) => {
       const base: DefaultsInfo = d ?? { provider: "", kinds: {} };
@@ -293,107 +319,150 @@ export default function Settings({
       return { ...base, kinds: { ...(base.kinds ?? {}), [kind]: { ...prev, ...patch } } };
     });
 
-  const providerIds = providers.map((p) => p.id);
-  const modelsOf = (id: string): string[] => providers.find((p) => p.id === id)?.models ?? [];
-  const isEditing = editingId !== null;
-  const editingProvider = isEditing ? providers.find((p) => p.id === editingId) : undefined;
-  const editingSecretNote = splitKeySource(editingProvider?.keySource).secretNote;
-
   const drawerModelOptions = (() => {
     const set = new Set<string>();
     for (const m of parseModelsText(form.modelsText)) set.add(m);
+    const editingProvider = editingId !== null ? providers.find((p) => p.id === editingId) : undefined;
     if (editingProvider) {
       for (const m of editingProvider.models ?? []) set.add(m);
       for (const m of modelsMap[editingProvider.id]?.models ?? []) set.add(m);
     }
     return [...set].filter((m) => m !== "");
   })();
+  const editingSecretNote = (() => {
+    const editingProvider = editingId !== null ? providers.find((p) => p.id === editingId) : undefined;
+    return splitKeySource(editingProvider?.keySource).secretNote;
+  })();
+  const isEditing = editingId !== null;
+
+  const q = query.trim().toLowerCase();
+  const filterNav = (items: { id: SettingsTab; label: string }[]) =>
+    q === "" ? items : items.filter((x) => x.label.toLowerCase().includes(q));
+  const topNav = filterNav(NAV_TOP);
+  const agentNav = filterNav(NAV_AGENTS);
 
   return (
-    <div className="set-wrap">
-      <div className="set-head">
-        <h2 className="set-title">设置</h2>
-        <button className="btn-ghost" onClick={onClose}>
-          关闭
-        </button>
-      </div>
-
-      {!online && <div className="set-error">后端不可达</div>}
-
-      <section className="set-section" aria-label="供应商列表">
-        <div className="set-section-head">
-          <h3 className="set-h">供应商</h3>
-          {!formOpen && (
-            <button className="btn-primary" onClick={openCreate}>
-              新建供应商
-            </button>
+    <div className="set-wrap set-delta">
+      <div className="set-delta-layout">
+        <aside className="set-delta-side" aria-label="设置导航">
+          <div className="set-delta-search">
+            <input
+              className="set-input"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search settings..."
+              aria-label="搜索设置"
+            />
+          </div>
+          <nav className="set-delta-nav">
+            {topNav.map((x) => (
+              <button
+                key={x.id}
+                className={`set-delta-item${activeTab === x.id ? " is-active" : ""}`}
+                onClick={() => setActiveTab(x.id)}
+              >
+                {x.label}
+              </button>
+            ))}
+            {agentNav.length > 0 && <div className="set-delta-group">Agents</div>}
+            {agentNav.map((x) => (
+              <button
+                key={x.id}
+                className={`set-delta-item${activeTab === x.id ? " is-active" : ""}`}
+                onClick={() => setActiveTab(x.id)}
+              >
+                {x.label}
+              </button>
+            ))}
+          </nav>
+          <div className="set-delta-foot">
+            <button className="btn-ghost set-delta-footbtn" onClick={onClose}>关闭</button>
+          </div>
+        </aside>
+        <div className="set-delta-main">
+          {!online && <div className="set-error">后端不可达</div>}
+          {activeTab === "providers" && (
+            <section className="set-section" aria-label="供应商列表">
+              <div className="set-section-head">
+                <h3 className="set-h">LLM Providers</h3>
+                {!formOpen && (
+                  <button className="btn-primary" onClick={openCreate}>
+                    新建供应商
+                  </button>
+                )}
+              </div>
+              {listError !== "" && <div className="set-error">{listError}</div>}
+              {providers.length === 0 ? (
+                <div className="set-empty">
+                  还没有供应商，新建一个开始
+                  {!formOpen && (
+                    <button className="btn-primary" onClick={openCreate}>
+                      新建供应商
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="set-list">
+                  {providers.map((p, i) => (
+                    <ProviderCard
+                      key={p.id}
+                      p={p}
+                      index={i}
+                      fetched={modelsMap[p.id]}
+                      loading={!!modelsLoading[p.id]}
+                      merr={modelsError[p.id] || ""}
+                      busy={!!modelBusy[p.id]}
+                      sel={pickSel[p.id] ?? []}
+                      armed={deleteArmed === p.id}
+                      deletingId={deletingId}
+                      onEdit={openEdit}
+                      onFetchModels={(pp) => void handleFetchModels(pp)}
+                      onDelete={(pp) => void handleDelete(pp)}
+                      onArmCancel={() => setDeleteArmed(null)}
+                      onTogglePick={togglePick}
+                      onPickDefault={(pp, m) => void handlePickDefault(pp, m)}
+                      onWriteModels={(pp) => void handleWriteModels(pp)}
+                    />
+                  ))}
+                </div>
+              )}
+              {formOpen && (
+                <ProviderForm
+                  form={form}
+                  setForm={setForm}
+                  keyTab={keyTab}
+                  setKeyTab={setKeyTab}
+                  isEditing={isEditing}
+                  editingId={editingId}
+                  saving={saving}
+                  formError={formError}
+                  drawerModelOptions={drawerModelOptions}
+                  editingSecretNote={editingSecretNote}
+                  onSubmit={() => void handleSubmit()}
+                  onClose={closeForm}
+                />
+              )}
+            </section>
+          )}
+          {activeTab === "subagents" && (
+            <DefaultsSection
+              defaults={defaults}
+              defaultsError={defaultsError}
+              defaultsSaving={defaultsSaving}
+              savedTick={savedTick}
+              providers={providers}
+              onSetKindDefault={setKindDefault}
+              onSave={() => void handleSaveDefaults()}
+            />
+          )}
+          {activeTab !== "providers" && activeTab !== "subagents" && (
+            <div>
+              <h2 className="set-title">{[...NAV_TOP, ...NAV_AGENTS].find((x) => x.id === activeTab)?.label ?? activeTab}</h2>
+              <p className="set-note">暂未实现，先用 LLM Providers / Subagents。</p>
+            </div>
           )}
         </div>
-        {listError !== "" && <div className="set-error">{listError}</div>}
-        {providers.length === 0 ? (
-          <div className="set-empty">
-            还没有供应商，新建一个开始
-            {!formOpen && (
-              <button className="btn-primary" onClick={openCreate}>
-                新建供应商
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="set-list">
-            {providers.map((p, i) => (
-              <ProviderCard
-                key={p.id}
-                p={p}
-                index={i}
-                fetched={modelsMap[p.id]}
-                loading={!!modelsLoading[p.id]}
-                merr={modelsError[p.id] || ""}
-                busy={!!modelBusy[p.id]}
-                sel={pickSel[p.id] ?? []}
-                armed={deleteArmed === p.id}
-                deletingId={deletingId}
-                onEdit={openEdit}
-                onFetchModels={(pp) => void handleFetchModels(pp)}
-                onDelete={(pp) => void handleDelete(pp)}
-                onArmCancel={() => setDeleteArmed(null)}
-                onTogglePick={togglePick}
-                onPickDefault={(pp, m) => void handlePickDefault(pp, m)}
-                onWriteModels={(pp) => void handleWriteModels(pp)}
-              />
-            ))}
-          </div>
-        )}
-      </section>
-
-      {formOpen && (
-        <ProviderForm
-          form={form}
-          setForm={setForm}
-          keyTab={keyTab}
-          setKeyTab={setKeyTab}
-          isEditing={isEditing}
-          editingId={editingId}
-          saving={saving}
-          formError={formError}
-          drawerModelOptions={drawerModelOptions}
-          editingSecretNote={editingSecretNote}
-          onSubmit={() => void handleSubmit()}
-          onClose={closeForm}
-        />
-      )}
-
-      <DefaultsSection
-        defaults={defaults}
-        defaultsError={defaultsError}
-        defaultsSaving={defaultsSaving}
-        savedTick={savedTick}
-        providerIds={providerIds}
-        modelsOf={modelsOf}
-        onSetGlobal={setGlobal}
-        onSetKindDefault={setKindDefault}
-        onSave={() => void handleSaveDefaults()}
-      />
+      </div>
     </div>
   );
 }

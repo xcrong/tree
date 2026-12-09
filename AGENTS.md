@@ -82,7 +82,7 @@ type Engine interface {
 内部只认 `Message{Role, Blocks[text/reasoning/toolcall/toolresult/dispatch/done]}/ToolDef/StreamEvent`。
 `Chat Completion / Responses / Anthropic Messages` 各一文件做 `toProvider/fromProvider`，Go 手写 `net/http+SSE`，不用各家 SDK。
 坑：Chat 按 `index` 拼 `arguments`；Responses 区分 `id vs call_id`；Anthropic `thinking+signature` 原样回传；流全是 `start→delta→stop` 拼完整 toolcall 再投递；只首字节前可重试。单测用 `testdata/*.sse.jsonl` 回放。
-配置：`~/.config/tree/config.toml`（TOML，0600），`[providers.<id>] kind/base_url/model/models[] + Key 三选一 api_key > api_key_file > api_key_env`。明文 `api_key` 直写允许（抄 OpenCode）但启动 warn，日志/展示永不吐明文。`[defaults] provider/model` 为全局默认；`[defaults.kinds.worker|scout|reviewer] provider/model` 为按工种默认（Thread/SubThread 显式绑定 > 工种默认 > 全局，provider/model 逐字段独立回落）。Thread 可带 `ProviderID/Model` 绑定（新建/开子时指定，不指定则继承父/回落）；`spawn` 工具支持 `provider/model` 参数。`GET /api/providers/{id}/models` 从上游 `/v1/models` 拉取候选（失败回已配列表）。Web 设置页（状态栏 ⚙）可增删改供应商、拉取模型、改全局/工种默认，落盘同文件；`POST /api/providers/current` 仅运行时切换、不落盘。
+配置：`~/.config/tree/config.toml`（TOML，0600），`[providers.<id>] kind/base_url/model/models[] + Key 三选一 api_key > api_key_file > api_key_env`。明文 `api_key` 直写允许（抄 OpenCode）但启动 warn，日志/展示永不吐明文。`[defaults] provider/model` 为老盘兼容保留（主只用显式、子只用工种值或父主，新代码忽略全局）；`[defaults.kinds.worker|scout|reviewer]` 为子会话唯一来源（空则用父主模型兜底，主会话忽略）。Thread 主模型只有显式（新建继承选中主会话或底栏现值，底栏切即改当前会话）。子会话不接受显式透传，`spawn` 工具与 `POST /subthreads` 均不再传模型。`GET /api/providers/{id}/models` 从上游 `/v1/models` 拉取候选（失败回已配列表）。Web 设置页（状态栏 ⚙）左侧垂直标签：LLM Providers 管供应商增删改、拉取模型，Subagents 只配子会话工种默认，落盘同文件；主模型只用底栏（`POST /api/providers/current` 切运行时快照做展示与老空主迁移兜底 + `PUT /api/threads/{id}/provider` 改主显式）。
 
 ## 4. 分层与 import 铁律
 

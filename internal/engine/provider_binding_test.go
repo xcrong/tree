@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"testing"
 
 	"github.com/xcrong/tree/internal/providers"
@@ -9,8 +10,42 @@ import (
 	"github.com/xcrong/tree/internal/transport"
 )
 
-// TestResolveBindingGlobalDefaultProvider 覆盖全局默认供应商层：
-// 会话 > 工种 > 全局默认 ID > 快照；全局非法/已清除回落快照（POST current 路径）。
+// TestSetThreadProvider 只改主显式：provider 空 + model 非空拒绝；子拒绝；全空允许（老空主迁移态）。
+func TestSetThreadProvider(t *testing.T) {
+	snapshot := &countingStub{name: "snapshot", model: "s"}
+	e := New(snapshot, transport.NewEventBus(), tools.NewRegistry())
+	th := e.CreateThreadWithProvider(context.Background(), "t", nil, "a", "m1")
+	if th.ProviderID != "a" || th.Model != "m1" {
+		t.Fatalf("建时绑定应透传：%+v", th)
+	}
+	if err := e.SetThreadProvider(th.ID, "b", "m2"); err != nil {
+		t.Fatalf("改绑定失败：%v", err)
+	}
+	got, ok := e.GetThread(th.ID)
+	if !ok || got.ProviderID != "b" || got.Model != "m2" {
+		t.Fatalf("改后应回显新绑定：%+v", got)
+	}
+	if err := e.SetThreadProvider(th.ID, "", "m"); err == nil {
+		t.Fatalf("provider 空 + model 非空应 400")
+	}
+	if err := e.SetThreadProvider(th.ID, "", ""); err != nil {
+		t.Fatalf("全空清空应允许（迁移态）：%v", err)
+	}
+	if err := e.SetThreadProvider("th_999", "a", "m"); err == nil {
+		t.Fatalf("不存在应报错")
+	}
+	// 子拒绝。
+	sub, _, err := e.SpawnSubThread(context.Background(), th.ID, "s", "做点事", session.KindWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SetThreadProvider(sub.ID, "a", "m"); err == nil {
+		t.Fatalf("子应拒绝底栏改")
+	}
+}
+
+// TestResolveBindingGlobalDefaultProvider 覆盖新语义：
+// 主会话只有显式；子会话只有一个来源（工种值，空则父主）。
 func TestResolveBindingGlobalDefaultProvider(t *testing.T) {
 	snapshot := &countingStub{name: "snapshot", model: "s"}
 	e := New(snapshot, transport.NewEventBus(), tools.NewRegistry())
@@ -32,32 +67,41 @@ func TestResolveBindingGlobalDefaultProvider(t *testing.T) {
 	e.SetKindProviderDefaults(map[session.ThreadKind]ProviderRef{session.KindWorker: {ProviderID: "b"}})
 	e.SetDefaultProviderID("g")
 
-	// 无会话/工种绑定（scout 无工种默认）走全局默认层，压过快照。
+	// 主会话空绑定直接走快照，不看工种/全局。
 	p, _ := e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout})
-	if p != provG {
-		t.Fatalf("全局默认应压过快照，实际 %v", p)
+	if p != snapshot {
+		t.Fatalf("主会话空绑定应走快照，实际 %v", p)
 	}
-	// 会话显式仍赢全局。
+	// 主会话显式仍赢。
 	p, _ = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout, ProviderID: "a"})
 	if p != provA {
-		t.Fatalf("会话显式应压过全局默认，实际 %v", p)
+		t.Fatalf("会话显式应赢，实际 %v", p)
 	}
-	// 工种默认仍赢全局。
+	// 主会话忽略工种默认（Worker 也不看 b）。
 	p, _ = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindWorker})
-	if p != provB {
-		t.Fatalf("工种默认应压过全局默认，实际 %v", p)
+	if p != snapshot {
+		t.Fatalf("主会话应忽略工种默认走快照，实际 %v", p)
 	}
-	// 全局 ID 非法回落快照，不阻断。
+	// 子会话单来源：工种值；空工种则回落父主模型（此处无父，回落快照），忽略全局。
+	ps, _ := e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindScout})
+	if ps != snapshot {
+		t.Fatalf("子会话空工种无父应回落快照（忽略全局），实际 %v", ps)
+	}
+	// 子会话工种默认仍有效。
+	ps, _ = e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindWorker})
+	if ps != provB {
+		t.Fatalf("子会话工种应有效，实际 %v", ps)
+	}
+	// 全局改动不影响子（单来源忽略全局）。
 	e.SetDefaultProviderID("nope")
-	p, _ = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout})
-	if p != snapshot {
-		t.Fatalf("全局非法应回落快照，实际 %v", p)
+	ps, _ = e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindWorker})
+	if ps != provB {
+		t.Fatalf("子会话应仍走工种不受全局影响，实际 %v", ps)
 	}
-	// 清除全局层（POST current 切换时）回落快照，保运行时切换语义。
 	e.SetDefaultProviderID("")
-	p, _ = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout})
-	if p != snapshot {
-		t.Fatalf("清除全局层应回落快照，实际 %v", p)
+	ps, _ = e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindWorker})
+	if ps != provB {
+		t.Fatalf("子会话应仍走工种，实际 %v", ps)
 	}
 }
 

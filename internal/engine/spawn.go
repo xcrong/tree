@@ -178,25 +178,13 @@ func (e *Engine) llmTitle(ctx context.Context, first string, prov providers.Prov
 }
 
 // SpawnSubThread 开子会话并自动启动：主会话→子会话只给标题+路径约束包，不给全历史。
-// title=子会话短标题（为空按 task 截断 30 字，复用 deriveTitle，再空回 DefaultThreadTitle）；
-// task=派发给子会话的指令正文（必填，空直接拒绝）；kind 默认 worker。
-// 子会话首条消息为 Role user Block{Kind:"dispatch", Text:task}，建后即按 Prompt
-// 启动序列起 runLoop（running/taskSeq/WithoutCancel ctx/cancels/turn.started 由
-// runLoop 发布）；父跑中亦可派发（不做跨会话 running 检查）。
+// title=子会话短标题（为空按 task 截断 30 字）；task=派发指令正文（必填）；kind 默认 worker。
+// 子模型单来源：设置工种值，空继承父主模型。此处不接受显式透传。
 // 返回子会话快照 + 新 turn 的 taskID。
 func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task string, kind session.ThreadKind) (session.SubThread, string, error) {
-	return e.SpawnSubThreadWithProvider(ctx, threadID, title, task, kind, "", "")
-}
-
-// SpawnSubThreadWithProvider 同 SpawnSubThread 并支持显式供应商/模型绑定。
-// 子绑定顺序（provider 与 model 各自独立）：显式入参逐字段 > 该工种默认 >
-// 父 Thread 绑定逐字段继承 > 空（运行时 resolveBinding 仍兜底全局）。
-func (e *Engine) SpawnSubThreadWithProvider(ctx context.Context, threadID, title, task string, kind session.ThreadKind, providerID, model string) (session.SubThread, string, error) {
 	if strings.TrimSpace(task) == "" {
 		return session.SubThread{}, "", fmt.Errorf("spawn 需要 task 参数")
 	}
-	providerID = strings.TrimSpace(providerID)
-	model = strings.TrimSpace(model)
 	e.mu.Lock()
 	p, ok := e.threads[threadID]
 	if !ok {
@@ -237,8 +225,9 @@ func (e *Engine) SpawnSubThreadWithProvider(ctx context.Context, threadID, title
 		}
 	}
 	kd := e.kindDefault(kind)
-	childProvider := firstNonEmpty(providerID, kd.ProviderID, p.ProviderID)
-	childModel := firstNonEmpty(model, kd.Model, p.Model)
+	// 子单来源：设置工种值；空则用主模型兜底。忽略调用方透传的 providerID/model（弹窗/spawn 工具不再传）。
+	childProvider := firstNonEmpty(kd.ProviderID, p.ProviderID)
+	childModel := firstNonEmpty(kd.Model, p.Model)
 	child := &session.SubThread{
 		ID:             e.nextThreadID(),
 		ParentThreadID: threadID,
@@ -309,13 +298,8 @@ func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) to
 	if kind != session.KindWorker && kind != session.KindScout && kind != session.KindReviewer {
 		return tools.Result{Output: fmt.Sprintf("spawn kind 非法：%q，只允许 worker|scout|reviewer", kindStr), IsErr: true}
 	}
-	providerID, _ := args["provider"].(string)
-	if strings.TrimSpace(providerID) == "" {
-		// 兼容 HTTP/弹窗口径 providerId：LLM 按弹窗命名传时不静默丢弃。
-		providerID, _ = args["providerId"].(string)
-	}
-	model, _ := args["model"].(string)
-	child, taskID, err := e.SpawnSubThreadWithProvider(ctx, parentID, title, task, kind, providerID, model)
+	// 子单来源：只走设置工种值（空继承父主），此处不传模型。
+	child, taskID, err := e.SpawnSubThread(ctx, parentID, title, task, kind)
 	if err != nil {
 		return tools.Result{Output: err.Error(), IsErr: true}
 	}

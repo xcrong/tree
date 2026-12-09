@@ -203,6 +203,8 @@ type ProviderRef struct {
 
 // Config 是完整配置文件（LoadConfigFileFull / SaveConfigFile 共用）。
 // MaxIters 仅用于往返保留既有 [defaults] max_iters，不在核心契约内但避免写回丢失。
+// DefaultProvider/DefaultModel 为子会话回落用（主会话只走底栏显式>快照，不看全局）；
+// KindDefaults 为子会话工种默认（worker/scout/reviewer），主会话忽略。
 type Config struct {
 	Providers       []CustomProvider
 	DefaultProvider string

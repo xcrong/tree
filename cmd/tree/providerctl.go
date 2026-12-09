@@ -75,10 +75,9 @@ func (c *ProviderCtl) SwitchProvider(id, model string) (transport.ProviderInfo, 
 		return transport.ProviderInfo{}, fmt.Errorf("构建供应商 %s 失败: %w", id, berr)
 	}
 	c.swap(built)
-	// POST current 只改运行时快照、不落盘（[defaults] 仍留盘上）：清掉引擎全局默认层，
-	// 让本次快照立即生效（last-write-wins），重启后由 pickProvider 以落盘默认重新选定。
-	// 绑定 Thread（ProviderID 非空、Model 空）清缓存后重建走配置钉死模型，不保留此处 model
-	// 覆盖；覆盖只对无绑定回落快照的 Thread 生效（见 engine.InvalidateProviderCache 口径）。
+	// POST current 只改运行时快照、不落盘：主会话只走显式>快照，清全局层让快照立即生效；
+	// 子会话仍走 显式>工种>全局>快照，重启后由 pickProvider 以落盘默认重新选定。
+	// 主会话绑定（ProviderID 非空）清缓存后重建走配置钉死模型；无绑定主会话直接走快照。
 	if c.eng != nil {
 		c.eng.SetDefaultProviderID("")
 		c.eng.InvalidateProviderCache(cp.ID)

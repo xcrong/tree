@@ -5,16 +5,18 @@ import Settings from "./components/Settings";
 import SpawnDialog, { type SpawnConfirm } from "./components/SpawnDialog";
 import WorkspaceDialog from "./components/WorkspaceDialog";
 import StatusBar, { type StatusInfo } from "./components/StatusBar";
-import type { Branch, ProviderInfo, Thread } from "./types";
+import type { Branch, DefaultsInfo, ProviderInfo, Thread } from "./types";
 import {
   archiveThread,
   createBranch,
   createThread,
   deleteThread,
+  setThreadProvider,
   setWorkspaces,
   spawnSubThread,
   getHealth,
   getThread,
+  getDefaults,
   listBranches,
   listProviders,
   promptThread,
@@ -36,6 +38,7 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [defaults, setDefaults] = useState<DefaultsInfo | null>(null);
   const [status, setStatus] = useState<StatusInfo>({ ...OFFLINE, backend: "连接中…" });
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 开子会话弹窗目标：null=关闭；非 null=待确认的父会话 id。
@@ -67,6 +70,12 @@ export default function App() {
           listBranches(),
           listProviders().catch((): ProviderInfo[] => []),
         ]);
+        try {
+          const d = await getDefaults();
+          if (!cancelled) setDefaults(d);
+        } catch {
+          // 默认配置拉不到不阻塞启动，子会话回落走父主模型
+        }
         if (cancelled) return;
         setOnline(true);
         const cur = ps.find((p) => p.current);
@@ -123,6 +132,38 @@ export default function App() {
     [threads, selectedThreadId, showArchived],
   );
 
+  const isSubSelected = !!selected?.parentThreadId;
+  // 底栏=主模型：主会话显示其显式（无则回落运行时 current）；子会话显示其有效（工种值或父主模型，只读禁用）。
+  useEffect(() => {
+    if (!selected) return;
+    if (selected.parentThreadId) {
+      // 子：工种值优先，否则父主模型。
+      const kd = defaults?.kinds?.[selected.kind] as { provider?: string; model?: string } | undefined;
+      if (kd?.provider) {
+        const m = kd.model ?? "";
+        setStatus((s) => (s.provider === kd.provider && s.model === m ? s : { ...s, provider: kd.provider as string, model: m }));
+        return;
+      }
+      const parent = threads.find((x) => x.id === selected.parentThreadId);
+      if (parent?.providerId) {
+        const m = parent.model ?? "";
+        setStatus((s) => (s.provider === parent.providerId && s.model === m ? s : { ...s, provider: parent.providerId as string, model: m }));
+        return;
+      }
+      return;
+    }
+    const pid = selected.providerId;
+    if (pid) {
+      const m = selected.model ?? "";
+      setStatus((s) => (s.provider === pid && s.model === m ? s : { ...s, provider: pid, model: m }));
+      return;
+    }
+    const cur = providers.find((p) => p.current) ?? providers[0];
+    if (cur) {
+      setStatus((s) => (s.provider === cur.id && s.model === cur.model ? s : { ...s, provider: cur.id, model: cur.model }));
+    }
+  }, [selected?.id, selected?.providerId, selected?.model, selected?.parentThreadId, selected?.kind, providers, defaults, threads]);
+
   // 选 Thread：切选中 + 补拉全量（选中项可能只有旧快照，直接渲染会缺块流）。
   const handleSelectThread = useCallback((id: string) => {
     setSelectedThreadId(id);
@@ -142,11 +183,8 @@ export default function App() {
     setSelectedThreadId((visible.length > 0 ? visible[0] : full[0])?.id ?? "");
   }, [branches]);
 
-  // 新建会话走新路由：先定筐（选中会话所在筐，无选中用首筐，无筐先建筐），
-  // 再 POST /api/branches/{branchId}/threads。空标题后端回退占位，
-  // 首轮成功后后端按首条 user 消息自动改写，thread.completed 全量刷新后侧栏/标题自动更新。
-  // 继承当前选中会话的 providerId/model（如无则不传，后端按工种/全局回落）。
-  // 新建防空：无可继承 workspaces（未选中或选中为空）时先弹绑定弹窗，填完再建；取消不建。
+  // 新建主会话：主只用显式。继承选中主会话显式；无选中则用底栏现值兜底，保证新 Thread 必有显式。
+  // 空标题后端回退占位，首轮成功后自动改写。
   const handleCreate = useCallback(async () => {
     if (!online) return;
     const ws = selected?.workspaces ?? [];
@@ -167,10 +205,14 @@ export default function App() {
       return;
     }
     try {
+      // 子选中时新建主：用父主显式（子无模型权），无父则用底栏现值，保证必有显式。
+      const parent = selected?.parentThreadId ? threads.find((x) => x.id === selected.parentThreadId) : undefined;
+      const effProvider = parent?.providerId || (!selected?.parentThreadId ? selected?.providerId : undefined) || status.provider;
+      const effModel = parent?.model || (!selected?.parentThreadId ? selected?.model : undefined) || status.model;
       const nt = await createThread(branchId, {
         workspaces: ws,
-        ...(selected?.providerId ? { providerId: selected.providerId } : {}),
-        ...(selected?.model ? { model: selected.model } : {}),
+        ...(effProvider ? { providerId: effProvider } : {}),
+        ...(effModel ? { model: effModel } : {}),
       });
       setThreads((prev) => [...prev, nt]);
       setSelectedThreadId(nt.id);
@@ -178,7 +220,7 @@ export default function App() {
     } catch (e) {
       setStatus((s) => ({ ...s, backend: `新建失败：${toErrorMessage(e)}` }));
     }
-  }, [online, selected, branches, selectedBranchId]);
+  }, [online, selected, branches, selectedBranchId, threads, status]);
 
   // 删除已是 Sidebar 行内两步确认（arm →“确认删除？”再点才到这里），此处直接执行；
   // 级联语义：DELETE Thread 删整棵子树（子会话一并删），本地同步摘除整棵子树，SSE thread.deleted 兜底。
@@ -225,8 +267,7 @@ export default function App() {
     [threads, selectedThreadId, showArchived],
   );
 
-  // 开子会话：点“+”只打开弹窗（title/task/kind/provider/model），
-  // 确认后 POST /api/threads/{id}/subthreads 透传 providerId/model，取消不发送。
+  // 开子会话：点“+”只打开弹窗（title/task/kind），子模型走设置 Subagents，取消不发送。
   const handleSpawn = useCallback((threadId: string) => {
     setSpawnTarget(threadId);
   }, []);
@@ -241,8 +282,6 @@ export default function App() {
           title: input.title,
           task: input.task,
           kind: input.kind,
-          ...(input.providerId ? { providerId: input.providerId } : {}),
-          ...(input.model ? { model: input.model } : {}),
         });
         // 开子回包只有 {subthreadId,title,taskId}：再取全量进列表并选中。
         const full = await getThread(res.subthreadId);
@@ -279,10 +318,13 @@ export default function App() {
           setStatus((s) => ({ ...s, backend: "connected（/api）" }));
           setWsDialog(null);
         } else {
+          const parentWs = selected?.parentThreadId ? threads.find((x) => x.id === selected.parentThreadId) : undefined;
+          const effProvider = parentWs?.providerId || (selected && !selected.parentThreadId ? selected.providerId : undefined) || status.provider;
+          const effModel = parentWs?.model || (selected && !selected.parentThreadId ? selected.model : undefined) || status.model;
           const nt = await createThread(wsDialog.branchId, {
             workspaces: [{ path }],
-            ...(selected?.providerId ? { providerId: selected.providerId } : {}),
-            ...(selected?.model ? { model: selected.model } : {}),
+            ...(effProvider ? { providerId: effProvider } : {}),
+            ...(effModel ? { model: effModel } : {}),
           });
           setThreads((prev) => [...prev, nt]);
           setSelectedThreadId(nt.id);
@@ -295,16 +337,19 @@ export default function App() {
         setWsSaving(false);
       }
     },
-    [wsDialog, selected],
+    [wsDialog, selected, status],
   );
 
-  // 状态栏变更：live 下组合选择（provider / model）走一次后端
-  // POST /api/providers/current（model 为空守后端配置值）；
-  // 离线时纯本地。切换失败回滚选择并提示。
+  // 状态栏=主模型（只改主会话显式）：子选中禁用。
+  // 主：PUT /provider 改显式为唯一来源；POST /current 仅同步运行时快照做展示与老空主迁移兜底，不参与新主解析。
   const handleStatusChange = useCallback(
     async (next: StatusInfo) => {
       if (!online) {
         setStatus(next);
+        return;
+      }
+      if (selected?.parentThreadId) {
+        setStatus((s) => ({ ...s, backend: "子会话模型请在设置 Subagents 配" }));
         return;
       }
       if (next.provider === status.provider && next.model === status.model) {
@@ -316,7 +361,6 @@ export default function App() {
         return;
       }
       try {
-        // 默认项 model 为空串：不传 model，守后端配置值。
         const info = await switchProvider(next.provider, next.model ? next.model : undefined);
         setProviders((prev) => {
           const updated = prev.map((p) => ({ ...p, current: p.id === info.id }));
@@ -325,12 +369,21 @@ export default function App() {
           }
           return updated.map((p) => (p.id === info.id ? { ...p, model: info.model } : p));
         });
+        if (selectedThreadId) {
+          try {
+            const updated = await setThreadProvider(selectedThreadId, info.id, info.model);
+            setThreads((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+          } catch (e) {
+            setStatus({ ...next, provider: info.id, model: info.model, backend: `会话模型未改：${toErrorMessage(e)}` });
+            return;
+          }
+        }
         setStatus({ ...next, provider: info.id, model: info.model });
       } catch {
         setStatus({ ...status, backend: "切换失败，见控制台" });
       }
     },
-    [online, status],
+    [online, status, selected, selectedThreadId],
   );
 
   const handleSend = useCallback(
@@ -438,7 +491,7 @@ export default function App() {
           />
         </div>
       </main>
-      <StatusBar status={status} usage={selected?.usage ?? null} onChange={(next) => void handleStatusChange(next)} providers={providers} onOpenSettings={() => setSettingsOpen(true)} />
+      <StatusBar status={status} usage={selected?.usage ?? null} onChange={(next) => void handleStatusChange(next)} providers={providers} onOpenSettings={() => setSettingsOpen(true)} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" />
       {settingsOpen && (
         <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>
           <div
@@ -447,7 +500,10 @@ export default function App() {
             aria-label="设置"
             onClick={(e) => e.stopPropagation()}
           >
-            <Settings online={online} providers={providers} onProvidersChange={setProviders} onClose={() => setSettingsOpen(false)} />
+            <Settings online={online} providers={providers} onProvidersChange={setProviders} onClose={() => {
+            setSettingsOpen(false);
+            getDefaults().then((d) => setDefaults(d)).catch(() => {});
+          }} />
           </div>
         </div>
       )}
@@ -458,9 +514,6 @@ export default function App() {
             <SpawnDialog
               threadId={spawnTarget}
               threadTitle={target?.title || spawnTarget}
-              defaultProviderId={target?.providerId}
-              defaultModel={target?.model}
-              providers={providers}
               onConfirm={(input) => void handleSpawnConfirm(input)}
               onCancel={handleSpawnCancel}
             />

@@ -277,15 +277,11 @@ export function spawnSubThread(
     title?: string;
     task: string;
     kind?: ThreadKind | string;
-    providerId?: string;
-    model?: string;
   },
 ): Promise<SpawnSubThreadResult> {
   const body: Record<string, unknown> = { task: input.task };
   if (input.title !== undefined) body.title = input.title;
   if (input.kind) body.kind = input.kind;
-  if (input.providerId) body.providerId = input.providerId;
-  if (input.model) body.model = input.model;
   return req<SpawnSubThreadResult>(`/api/threads/${encodeURIComponent(id)}/subthreads`, {
     method: "POST",
     body: JSON.stringify(body),
@@ -335,6 +331,15 @@ export function switchProvider(id: string, model?: string): Promise<ProviderInfo
     method: "POST",
     body: JSON.stringify(body),
   });
+}
+
+// 更新会话显式模型绑定：PUT /api/threads/{id}/provider {providerId?,model?}。
+// 空=清除回落；成功 200 回完整会话，失败抛后端 {error} 原文。
+export function setThreadProvider(id: string, providerId: string, model: string): Promise<Thread> {
+  return req<any>(`/api/threads/${encodeURIComponent(id)}/provider`, {
+    method: "PUT",
+    body: JSON.stringify({ providerId, model }),
+  }).then(toThread);
 }
 
 export function createProvider(input: ProviderWrite & { id: string }): Promise<ProviderInfo> {

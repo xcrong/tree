@@ -54,7 +54,6 @@ type Engine interface {
 	CreateThread(ctx context.Context, title string, ws []session.Workspace) session.Thread
 	CreateThreadWithProvider(ctx context.Context, title string, ws []session.Workspace, providerID, model string) session.Thread
 	SpawnSubThread(ctx context.Context, threadID, title, task string, kind session.ThreadKind) (session.SubThread, string, error)
-	SpawnSubThreadWithProvider(ctx context.Context, threadID, title, task string, kind session.ThreadKind, providerID, model string) (session.SubThread, string, error)
 	GetThread(id string) (session.Thread, bool)
 	GetSubThread(id string) (session.SubThread, bool)
 	Prompt(ctx context.Context, threadID, text string) (string, error)
@@ -66,6 +65,8 @@ type Engine interface {
 	ArchiveSubThread(subID string, archived bool) error
 	// SetWorkspaces 整体替换会话工作区（空会话事后绑定的补救口）。
 	SetWorkspaces(threadID string, ws []session.Workspace) error
+	// SetThreadProvider 只改主会话显式（底栏用）；子会话拒绝，模型走设置 Subagents。
+	SetThreadProvider(threadID, providerID, model string) error
 	ListThreads(includeArchived bool) []session.Thread
 	ListSubThreads(includeArchived bool) []session.SubThread
 	LoadThreads(includeArchived bool) error

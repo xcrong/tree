@@ -126,10 +126,6 @@ func (f *fakeStore) CreateThreadWithProvider(_ context.Context, title string, ws
 }
 
 func (f *fakeStore) SpawnSubThread(_ context.Context, threadID, title, task string, kind session.ThreadKind) (session.SubThread, string, error) {
-	return f.SpawnSubThreadWithProvider(context.Background(), threadID, title, task, kind, "", "")
-}
-
-func (f *fakeStore) SpawnSubThreadWithProvider(_ context.Context, threadID, title, task string, kind session.ThreadKind, providerID, model string) (session.SubThread, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if strings.TrimSpace(task) == "" {
@@ -167,7 +163,6 @@ func (f *fakeStore) SpawnSubThreadWithProvider(_ context.Context, threadID, titl
 	child := &session.SubThread{
 		ID: f.nextThreadID(), ParentThreadID: threadID, BranchID: p.BranchID,
 		Kind: kind, Title: tidy, Status: session.StatusPending,
-		ProviderID: providerID, Model: model,
 		Workspaces: append([]session.Workspace(nil), p.Workspaces...),
 		Messages: []session.Message{{
 			Role: "user", Blocks: []session.Block{{Kind: "dispatch", Text: task}},
@@ -427,6 +422,23 @@ func (f *fakeStore) ListSubThreads(includeArchived bool) []session.SubThread {
 		out = append(out, *s)
 	}
 	return out
+}
+
+func (f *fakeStore) SetThreadProvider(threadID, providerID, model string) error {
+	if providerID == "" && model != "" {
+		return fmt.Errorf("provider 为空时 model 须为空")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if t, ok := f.threads[threadID]; ok {
+		t.ProviderID = providerID
+		t.Model = model
+		return nil
+	}
+	if _, ok := f.subs[threadID]; ok {
+		return fmt.Errorf("子会话模型请在设置 Subagents 配，底栏不改子会话")
+	}
+	return fmt.Errorf("Thread %s 不存在", threadID)
 }
 
 func (f *fakeStore) LoadThreads(includeArchived bool) error { return nil }
@@ -1216,9 +1228,9 @@ func TestHTTPThreadProviderBinding(t *testing.T) {
 	if rec.Code != 400 {
 		t.Fatalf("未知 providerId 应 400，实际 %d", rec.Code)
 	}
-	rec = postJSON(t, srv, "/api/threads/"+thID+"/subthreads", `{"task":"t","providerId":"a","model":"sm"}`)
+	rec = postJSON(t, srv, "/api/threads/"+thID+"/subthreads", `{"task":"t"}`)
 	if rec.Code != 201 {
-		t.Fatalf("开子透传应 201，实际 %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("开子应 201，实际 %d %s", rec.Code, rec.Body.String())
 	}
 	var opened map[string]string
 	if err := json.Unmarshal(rec.Body.Bytes(), &opened); err != nil {
@@ -1231,8 +1243,9 @@ func TestHTTPThreadProviderBinding(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &child); err != nil {
 		t.Fatal(err)
 	}
-	if child["providerId"] != "a" || child["model"] != "sm" {
-		t.Fatalf("开子应回显绑定: %s", rec.Body.String())
+	// 子单来源：忽略透传，空工种默认+空父显式则空（由设置 Subagents 或父主模型决定）。
+	if _, has := child["parentThreadId"]; !has {
+		t.Fatalf("子应有 parentThreadId: %s", rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/providers", nil))

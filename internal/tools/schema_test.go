@@ -8,8 +8,8 @@ import (
 	"github.com/xcrong/tree/internal/session"
 )
 
-// TestRegistryParameters 断言四工具补齐 JSON schema，且字段名与 exec.go 取法一致：
-// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/spawn{title,task,kind,provider,model}.
+// TestRegistryParameters 断言四工具补齐 JSON schema：
+// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/spawn{title,task,kind}（子单来源，spawn 不传模型）。
 // 回归：exec 缺 schema 时 LLM 发 exec+{} 导致 17 败 0 胜全 cmd 为空。
 func TestRegistryParameters(t *testing.T) {
 	r := NewRegistry()
@@ -18,7 +18,7 @@ func TestRegistryParameters(t *testing.T) {
 		"list":  {"path"},
 		"write": {"path", "content"},
 		"exec":  {"cmd", "cwd"},
-		"spawn": {"title", "task", "kind", "provider", "model"},
+		"spawn": {"title", "task", "kind"},
 	}
 	for name, fields := range wantFields {
 		def, ok := r.Get(name)

@@ -26,14 +26,8 @@ func (e *Engine) SetProviderResolver(fn func(providerID string) (providers.Provi
 }
 
 // InvalidateProviderCache 按 ID 逐出 provider 缓存（Update/Delete/Switch 成功后各调一次）。
-// 选按 ID 精准失效而非全清：resolver 是 c.all 配置的纯函数，单次变更只影响单个 ID 的
-// 可构建结果，其他 ID 缓存仍有效；全清会逼无关 ID 重建（多余 Build 与 Key 文件重读）。
-// providerByID 保持先查缓存，失效后下次按需经 resolver 重建；Delete 后该 ID 重建报错，
-// resolveBinding 逐层回落快照，即“删掉的 ID 不可再解析”。
-// Switch 口径（与 ProviderCtl.SwitchProvider 注释一致）：Switch 只换运行时快照、不落盘，
-// c.all 内该 ID 配置不变，故清缓存后绑定会话（ProviderID 非空、Model 空）重建走配置钉死
-// 模型，不保留运行时 model 覆盖；运行时覆盖只对无绑定回落快照的会话生效（经
-// effectiveModel 取快照内置模型）。日志不打 Key 明文（只记 ID）。
+// 选按 ID 精准失效而非全清；Delete 后该 ID 重建报错，主回快照、子回工种或父主，即“删掉的 ID 不可再解析”。
+// Switch 只换运行时快照做展示与老空主迁移兜底（新主只用显式，不看快照）。
 func (e *Engine) InvalidateProviderCache(providerID string) {
 	if providerID == "" {
 		return
@@ -55,26 +49,18 @@ func (e *Engine) SetKindProviderDefaults(m map[session.ThreadKind]ProviderRef) {
 	}
 }
 
-// SetDefaultModel 设置全局默认模型覆盖（[defaults] model）；空=不覆盖，仍用 provider 钉死模型。
+// SetDefaultModel 老盘兼容保留（新解析忽略全局）；空=不覆盖。
 func (e *Engine) SetDefaultModel(model string) {
 	e.bindingMu.Lock()
 	defer e.bindingMu.Unlock()
 	e.defaultModel = model
 }
 
-// SetDefaultProviderID 设置全局默认供应商 ID（[defaults] provider），仅改运行时层不写盘；
-// 空=清除该层，resolveBinding 回落快照 e.provider（POST current 切换后的运行时快照）。
-// 该 ID 经 resolver 解析，失败 warn 后回落快照，不阻断本 turn。
+// SetDefaultProviderID 老盘兼容保留（新解析忽略全局，主只用显式、子只用工种或父主）。
 func (e *Engine) SetDefaultProviderID(id string) {
 	e.bindingMu.Lock()
 	defer e.bindingMu.Unlock()
 	e.defaultProviderID = id
-}
-
-func (e *Engine) globalDefaultProviderID() string {
-	e.bindingMu.Lock()
-	defer e.bindingMu.Unlock()
-	return e.defaultProviderID
 }
 
 func (e *Engine) kindDefault(kind session.ThreadKind) ProviderRef {
@@ -121,52 +107,62 @@ func (e *Engine) providerByID(id string) (providers.Provider, error) {
 	return p, nil
 }
 
-// resolveBinding 解析主会话的 provider+model 快照。
-// 优先级（provider 与 model 各自独立、逐字段取第一个非空）：
-// 会话显式绑定 > 该工种默认绑定 > 全局默认供应商 ID（defaultProviderID）> e.provider 快照（POST current 运行时切换，含启动 pick 结果）；model 侧全局默认是 defaultModel。
-// 任一层 provider ID 解析失败（resolver 报错/未注入）记 warn 回落下一层，最终回落快照；
-// resolver 未注入时会话/工种/全局绑定的 ID 一律回落 e.provider（model 仍按绑定透传），保旧单测路径不炸。
-// model 全空时返回 ""，由 provider 用其构造时钉死的模型。
+// resolveBinding 主会话只有显式（底栏）：直接用 Thread.ProviderID/Model，不看工种/全局/快照层。
+// 空显式为老数据迁移兜底走快照（新 Thread 建时必带显式，前端继承选中或底栏现值）。
 func (e *Engine) resolveBinding(t session.Thread) (providers.Provider, string) {
-	return e.resolveFor(t.ID, t.Kind, t.ProviderID, t.Model)
+	if t.ProviderID != "" {
+		p, berr := e.providerByID(t.ProviderID)
+		if berr == nil && p != nil {
+			return p, t.Model
+		}
+		slog.Warn("Thread 绑定供应商解析失败回落快照", "thread", t.ID, "provider", t.ProviderID, "err", errText(berr))
+	}
+	return e.getProvider(), t.Model
 }
 
-// resolveSubBinding 解析子会话的 provider+model 快照：先转主会话视图再走同一套优先级逻辑。
-// 优先级与 resolveBinding 完全一致：子会话显式绑定 > 该工种默认 > 全局默认 ID > 快照。
-// 转视图只取绑定四元组（ID/工种/ProviderID/Model），不拷贝消息与 Workspace。
+// resolveSubBinding 子会话只有一个来源：设置 Subagents 页工种值；空则用主模型（父 Thread 显式）兜底。
+// 忽略 SubThread 自身存的 ProviderID/Model（老数据兼容保留字段）、全局与快照层，不做多层打架。
 func (e *Engine) resolveSubBinding(s session.SubThread) (providers.Provider, string) {
-	return e.resolveFor(s.ID, s.Kind, s.ProviderID, s.Model)
+	kd := e.kindDefault(s.Kind)
+	if kd.ProviderID != "" {
+		p, kerr := e.providerByID(kd.ProviderID)
+		if kerr == nil && p != nil {
+			return p, kd.Model
+		}
+		slog.Warn("子会话工种供应商解析失败回落主模型", "sub", s.ID, "kind", string(s.Kind), "provider", kd.ProviderID, "err", errText(kerr))
+	}
+	e.mu.Lock()
+	var pid, model string
+	if parent, ok := e.threads[s.ParentThreadID]; ok && parent != nil {
+		pid, model = parent.ProviderID, parent.Model
+	}
+	e.mu.Unlock()
+	if pid != "" {
+		if p, err := e.providerByID(pid); err == nil && p != nil {
+			return p, model
+		}
+	}
+	return e.getProvider(), model
 }
 
-// resolveFor 为主会话/子会话共用的绑定解析核：同一套优先级逻辑，会话显式 > 工种默认 > 全局。
-func (e *Engine) resolveFor(id string, kind session.ThreadKind, providerID, model string) (providers.Provider, string) {
-	kd := e.kindDefault(kind)
-	// provider 层层回落
-	seen := map[string]bool{}
-	for _, pid := range []string{providerID, kd.ProviderID, e.globalDefaultProviderID()} {
-		if pid == "" || seen[pid] {
-			continue
-		}
-		seen[pid] = true
-		p, err := e.providerByID(pid)
-		if err == nil && p != nil {
-			// model 独立解析（见下），此处只定 provider
-			return p, e.resolveModel(session.Thread{ID: id, Kind: kind, ProviderID: providerID, Model: model}, kd)
-		}
-		slog.Warn("Thread 绑定供应商解析失败回落", "thread", id, "provider", pid, "err", errText(err))
+// SetThreadProvider 只改主会话显式（底栏用）：子会话模型只走设置 Subagents，不允许底栏改。
+// providerID 为空且 model 非空拒绝（无供应商有模型无意义）；全空视为清空回快照迁移态。
+func (e *Engine) SetThreadProvider(threadID, providerID, model string) error {
+	if providerID == "" && model != "" {
+		return fmt.Errorf("provider 为空时 model 须为空")
 	}
-	// model
-	m := e.resolveModel(session.Thread{ID: id, Kind: kind, ProviderID: providerID, Model: model}, kd)
-	return e.getProvider(), m
-}
-
-func (e *Engine) resolveModel(t session.Thread, kd ProviderRef) string {
-	if m := firstNonEmpty(t.Model, kd.Model); m != "" {
-		return m
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if t, ok := e.threads[threadID]; ok {
+		t.ProviderID = providerID
+		t.Model = model
+		e.saveThreadLocked(t)
+		return nil
 	}
-	e.bindingMu.Lock()
-	defer e.bindingMu.Unlock()
-	return e.defaultModel
+	if _, ok := e.subThreads[threadID]; ok {
+		return fmt.Errorf("子会话模型请在设置 Subagents 配，底栏不改子会话")
+	}
+	return fmt.Errorf("Thread %s 不存在", threadID)
 }
 
 func errText(err error) string {
