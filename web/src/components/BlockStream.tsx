@@ -1,4 +1,4 @@
-import { memo, useMemo } from "react";
+import { memo, useMemo, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Thread } from "../types";
@@ -150,7 +150,7 @@ const ThreadHistory = memo(function ThreadHistory({
 
             {/* 段内正文：assistant 正文 markdown；连续工具调用合并为一张 toolrun 卡（仿 opencode 折叠），spawn 卡保持调用处内联，tool 结果跳过（已在调用点并入）。 */}
             {(() => {
-              const nodes: React.ReactNode[] = [];
+              const nodes: ReactNode[] = [];
               let pending: { b: (typeof msgs)[number]["Blocks"][number]; key: string }[] = [];
               const flushPending = () => {
                 if (pending.length === 0) return;

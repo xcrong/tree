@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState, type JSX } from "react";
 import type { Branch, Thread } from "../types";
 
 interface Props {
