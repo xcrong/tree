@@ -19,7 +19,6 @@ interface Props {
   showArchived: boolean;
   onToggleArchived: () => void;
   archivedCount: number;
-  onOpenSettings: () => void;
 }
 
 const COLLAPSED_KEY = "tree.threads.collapsed";
@@ -55,7 +54,6 @@ export default memo(function Sidebar({
   showArchived,
   onToggleArchived,
   archivedCount,
-  onOpenSettings,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
   // 行内两步删除：arm 的 Thread id；点一次“删”变“确认删除？”，再点执行。
@@ -244,19 +242,15 @@ export default memo(function Sidebar({
           ))}
         </div>
       )}
-      <div className="sidebar-sub">
-        <button className="link" onClick={onToggleArchived}>
-          {showArchived ? "隐藏已归档" : `显示已归档${archivedCount > 0 ? ` (${archivedCount})` : ""}`}
-        </button>
-      </div>
       <div className="tree">
         {topLevel.map(renderNode)}
         {threads.length === 0 && <div className="empty">暂无 Thread</div>}
       </div>
       <div className="sidebar-foot">
-        <button className="icon-btn" onClick={onOpenSettings} title="供应商配置与默认模型">
-          ⚙ 设置
+        <button className="link" onClick={onToggleArchived}>
+          {showArchived ? "隐藏已归档" : `已归档${archivedCount > 0 ? ` (${archivedCount})` : ""}`}
         </button>
+        <span className="sidebar-foot-count">{threads.length} 个会话</span>
       </div>
     </aside>
   );

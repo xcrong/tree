@@ -120,17 +120,17 @@
 `.dialog-mask`（fixed 遮罩 `var(--tree-mask)`）＋ `.dialog`（panel 底 10px 圆角，限宽 560px；设置页加 `.settings-dialog` 放宽到 680px）。
 设置页一律 `set-*` 前缀（旧 `.settings-*` 仅存量兼容，不再新增）：`.set-wrap` 容器／`.set-head`＋`.set-title`／`.set-section`（顶部分隔线，首节免线）／`.set-card` 供应商卡（`.set-card-head`＋`.set-id`＋`.set-badge-ok`／`.set-kind`／`.set-meta`）／`.set-models` 虚线顶部分隔＋`summary.set-models-sum`＋`.set-picklist` 可点选列表（`.set-pickrow`，默认行 `.is-default` 上 ok 底；行内 `button.set-pickname` mono 省略，hover 变 accent；checkbox 用 `accent-color: var(--tree-accent)`）／`.set-drawer` 内联抽屉（accent 边）／`.set-form`＋`.set-field`＋`label.set-label`＋`.set-input`（focus 时 accent 边＋focus-ring，disabled 上 disabled 底）＋`.set-hint`／`.set-tabs`＋`.set-tab`（pill，激活态 `.is-active` 淡蓝底 accent 字）／`.set-kindrow`（三列 `72px 1fr 1fr`）／`.set-error` 红字／`.set-saved` 绿字。窄屏（≤560px）抽屉全宽、kindrow／grid2 单列。
 
-### 3.7 StatusBar（底瘦状态栏）
+### 3.7 StatusBar（统一底栏，全宽沉底）
 
-`footer.statusbar`：左起 provider／model 组合 `select`（文案 `provider / model`，默认项 `provider / （默认）`）、`.status-item.dim` 的 usage、非空闲才显示的 backend；右侧 `.status-theme` 放主题三态 select（浅色／深色／跟随系统，`margin-left: auto` 不挤占选择器）。输入框统一样式：12px、panel 底、border 边、4px 圆角。
+`footer.statusbar` 全宽（`grid-column: 1 / -1`），左状态右配置：左侧 `.status-left` 放后端圆点（空闲只留圆点不占文案，running/失败等才显文字，`.status-dot.ok／busy／err／off` 区分）＋ provider／model 组合 `select`（文案 `provider / model`，默认项 `provider / （默认）`）＋ `.status-item.dim` 的 usage；右侧 `.status-right` 放主题图标按钮＋设置齿轮（同尺寸 `.status-icon-btn` 28px 盒装 16px SVG：主题 ☀太阳／月亮／显示器循环浅色／深色／跟随系统，设置齿轮 SVG）。
 
 ## 4. 页面规范（三段式）
 
 `.app { grid-template-columns: 260px 1fr; grid-template-rows: 1fr 36px; height: 100vh }`：
 
-- **侧栏 260px**（`.sidebar`，`grid-row: 1 / -1` 纵跨两行）：`.sidebar-head`（标题＋`.new-btn`）→ `.sidebar-sub` 分组小字 → `.tree`（Branch → Thread → SubThread 三级，子级 `.tree-children` 左缩 13px＋竖线）→ `.sidebar-foot`。
+- **侧栏 260px**（`.sidebar`，只占首行 `grid-row: 1`）：`.sidebar-head`（标题＋`.new-btn`）→ `.sidebar-sub` 分组小字 → `.tree`（Branch → Thread → SubThread 三级，子级 `.tree-children` 左缩 13px＋竖线）→ `.sidebar-foot`（归档过滤 link＋右侧计数，不放全局设置）。
 - **中央单文档**（`.main`）：顶部 `.top-pinned` 双列钉住区 → `.scroll` 滚动区 → `.stream`（`max-width: 860px`，全宽左对齐无气泡）。块顺序：`h1.stream-title` → `.user-quote` 引用（左 3px 竖线）→ `.md-body` markdown（`pre` 走 code 块底，行内 `code` 走 inline 底，`a` 走 accent）→ `.toolrun`／`.reasoning-block`／`.subthread`／`.dispatch-card`／`.done-line` → 流式 `.live-plain`（去卡片化缀尾，`.cursor` 闪烁）→ 尾部 `.tail-input`（流最后一个可编辑段落，无边框无底色非 composer 卡，`min-height 96px＋padding-bottom 40vh` 吃掉剩余空间）。
-- **状态栏 36px**（`.statusbar`，`grid-column: 2`，只占中央列宽）。
+- **统一底栏 36px**（`.statusbar`，`grid-column: 1 / -1` 全宽沉底，左 `.status-left` 状态、右 `.status-right` 配置）。
 
 四态：**空态**（`.stream-empty`／`.empty`／`.set-empty`，dim 色 13px 占位文案）；**离线**（StatusBar 下拉只留 `—` 占位且 `disabled`，backend 显示离线文案）；**运行中**（侧栏圆点 `.status-running`＋流尾 `.live-plain`＋`.cursor`，backend 非空闲态显示）；**归档态**（行 `.is-archived` 降透明，圆点 `.status-archived`）。
 

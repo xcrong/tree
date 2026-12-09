@@ -403,7 +403,6 @@ export default function App() {
         showArchived={showArchived}
         onToggleArchived={() => setShowArchived((v) => !v)}
         archivedCount={archivedCount}
-        onOpenSettings={() => setSettingsOpen(true)}
       />
       <main className="main">
         <div className="scroll">
@@ -445,7 +444,7 @@ export default function App() {
           />
         </div>
       </main>
-      <StatusBar status={status} onChange={(next) => void handleStatusChange(next)} providers={providers} />
+      <StatusBar status={status} onChange={(next) => void handleStatusChange(next)} providers={providers} onOpenSettings={() => setSettingsOpen(true)} />
       {settingsOpen && (
         <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>
           <div

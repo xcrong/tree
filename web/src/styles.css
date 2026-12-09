@@ -8,10 +8,10 @@ html, body, #root { height: 100%; }
 body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-primary); background: var(--tree-bg-base); }
 
 .app { display: grid; grid-template-columns: 260px 1fr; grid-template-rows: 1fr 36px; height: 100vh; }
-.statusbar { grid-column: 2; }
+/* 统一底栏：状态栏全宽沉底（VSCode 式），侧栏只占首行；侧栏底部收归档过滤，不放全局设置。 */
 
 /* ---- 侧栏 ---- */
-.sidebar { grid-row: 1 / -1; border-right: 1px solid var(--tree-border); background: var(--tree-bg-panel); display: flex; flex-direction: column; min-height: 0; }
+.sidebar { grid-column: 1; grid-row: 1; border-right: 1px solid var(--tree-border); background: var(--tree-bg-panel); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .sidebar-head { display: flex; align-items: center; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-4); border-bottom: 1px solid var(--tree-border); }
 .sidebar-title { font-weight: 600; flex: 1; }
 /* 反白字取面板色：浅色面板=#fff 与原来一字不差；深色面板为暗色，在提亮树蓝底上对比约 6.5:1，通过 AA */
@@ -19,7 +19,10 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .new-btn:hover { filter: brightness(0.95); }
 .sidebar-sub { padding: var(--tree-space-2) var(--tree-space-4) var(--tree-space-1); font-size: 12px; }
 .tree { flex: 1; overflow-y: auto; padding: var(--tree-space-2); display: flex; flex-direction: column; gap: 1px; }
-.sidebar-foot { border-top: 1px solid var(--tree-border); padding: var(--tree-space-2) var(--tree-space-4); display: flex; }
+/* 侧栏底部：只放过滤类操作（已归档切换 + 计数），全局设置/主题收进统一底栏右侧。 */
+.sidebar-foot { border-top: 1px solid var(--tree-border); padding: var(--tree-space-2) var(--tree-space-4); display: flex; align-items: center; gap: var(--tree-space-2); }
+.sidebar-foot .link { font-size: 12px; }
+.sidebar-foot-count { margin-left: auto; font-size: 11px; color: var(--tree-text-dim); white-space: nowrap; }
 .tree-children { margin-left: 13px; border-left: 1px solid var(--tree-border); padding-left: var(--tree-space-1); display: flex; flex-direction: column; gap: 1px; }
 .tree-row { display: flex; align-items: center; gap: var(--tree-space-1); border: 1px solid transparent; border-radius: 6px; padding-right: var(--tree-space-1); }
 .tree-row:hover { background: var(--tree-bg-hover); }
@@ -48,7 +51,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .status-awaiting_approval { background: var(--tree-status-warn); }
 
 /* ---- 中央 ---- */
-.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.main { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .top-pinned { display: grid; grid-template-columns: 1fr 1fr; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-4) 0; }
 .scroll { flex: 1; overflow-y: auto; padding: 20px var(--tree-space-5); }
 
@@ -149,13 +152,21 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .file-lines { color: var(--tree-text-dim); }
 .diff-stat { font-size: 13px; }
 
-/* ---- 底瘦状态栏 ---- */
-.statusbar { display: flex; gap: var(--tree-space-4); align-items: center; padding: 0 var(--tree-space-4); background: var(--tree-bg-panel); border-top: 1px solid var(--tree-border); font-size: 12px; height: 36px; }
-.status-item { display: flex; gap: var(--tree-space-2); align-items: center; }
-.status-item.dim { color: var(--tree-text-dim); }
-.statusbar select, .statusbar input { font-size: 12px; color: var(--tree-text-primary); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: 4px; padding: 3px var(--tree-space-2); max-width: 180px; }
-/* 主题切换沉底右侧，不挤占 provider 选择器 */
-.status-theme { margin-left: auto; }
+/* ---- 统一底栏（全宽沉底，左状态右配置，VSCode 式） ---- */
+.statusbar { grid-column: 1 / -1; grid-row: 2; display: flex; gap: var(--tree-space-2); align-items: center; padding: 0 var(--tree-space-3); background: var(--tree-bg-panel); border-top: 1px solid var(--tree-border); font-size: 12px; height: 36px; min-width: 0; }
+.status-left { display: flex; gap: var(--tree-space-3); align-items: center; min-width: 0; flex: 1; }
+.status-right { display: flex; gap: var(--tree-space-2); align-items: center; margin-left: auto; flex-shrink: 0; }
+.status-item { display: flex; gap: var(--tree-space-2); align-items: center; min-width: 0; }
+.status-item.dim { color: var(--tree-text-dim); white-space: nowrap; }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.status-dot.ok { background: var(--tree-status-ok); }
+.status-dot.busy { background: var(--tree-accent); }
+.status-dot.err { background: var(--tree-status-danger); }
+.status-dot.off { background: var(--tree-status-pending); }
+.statusbar select, .statusbar input { font-size: 12px; color: var(--tree-text-primary); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: 4px; padding: 3px var(--tree-space-2); max-width: 220px; }
+/* 右侧配置区：主题图标 + 设置齿轮，同尺寸 SVG 按钮 */
+.status-icon-btn { flex-shrink: 0; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+.status-icon-btn svg { width: 16px; height: 16px; display: block; }
 
 /* ---- 设置页与弹窗（追加，不改现有布局） ---- */
 .dialog-mask { position: fixed; inset: 0; background: var(--tree-mask); display: flex; align-items: center; justify-content: center; z-index: 50; padding: var(--tree-space-5); }
