@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // 安全说明：本服务只监听 127.0.0.1，且已有 exec 任意命令执行能力，
@@ -58,8 +59,8 @@ func (s *Server) fsList(w http.ResponseWriter, r *http.Request) {
 	}
 	dirs := make([]fsDirEntry, 0, len(entries))
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue // 只列可见子目录，隐藏目录（如 .git）不下发
 		}
 		dirs = append(dirs, fsDirEntry{Name: e.Name(), HasChildren: hasSubDir(filepath.Join(p, e.Name()))})
 	}

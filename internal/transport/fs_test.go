@@ -45,8 +45,8 @@ func TestFSList(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	// 无序建目录 + 一个文件 + 一个空目录 + 一个带子目录的目录。
-	for _, d := range []string{"zeta", "alpha", "mid", filepath.Join("mid", "child"), "empty"} {
+	// 无序建目录 + 一个文件 + 一个空目录 + 一个带子目录的目录 + 隐藏目录。
+	for _, d := range []string{"zeta", "alpha", "mid", filepath.Join("mid", "child"), "empty", ".hidden"} {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -73,10 +73,13 @@ func TestFSList(t *testing.T) {
 	if got.Path != root {
 		t.Fatalf("回包 path 应原样返回，实际 %q 期望 %q", got.Path, root)
 	}
-	// dirs-only：file.txt 不得出现。
+	// dirs-only：file.txt 不得出现；隐藏目录（.开头）不下发。
 	for _, d := range got.Dirs {
 		if d.Name == "file.txt" {
 			t.Fatalf("只应列子目录，混入了文件: %s", rec.Body.String())
+		}
+		if len(d.Name) > 0 && d.Name[0] == '.' {
+			t.Fatalf("隐藏目录不应下发: %s", rec.Body.String())
 		}
 	}
 	// 排序：alpha < empty < mid < zeta。
