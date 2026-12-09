@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
+	"github.com/xcrong/tree/internal/logging"
+	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/tools"
 	"github.com/xcrong/tree/internal/transport"
@@ -25,34 +28,123 @@ func truncRunes(s string, n int) string {
 	return string(r[:n]) + "…"
 }
 
-// deriveTitle 按首条 user 文本生成标题：空白折单空格，取首行，截 30 rune（超长加 …）。
-// dispatch 视为 user 文本（子分支开局只有 dispatch 首条，标题须从中取）；done 同理计入（防首条即 wake 的极端情况）。
-// 无 user 文本时回空（调用方保持原 Goal）。
-func deriveTitle(msgs []session.Message) string {
+// llmTitlePrefix 是起名请求的 user 消息前缀：测试桩靠它识别标题请求，
+// 与正常对话区分（正常 turn 从不带此前缀）。
+const llmTitlePrefix = "给下面这条用户消息起一个简短中文标题只输出标题本身不超过10个字不要标点不要引号：\n"
+
+const llmTitleMaxInput = 500
+const llmTitleMaxLen = 10
+const llmTitleTimeout = 20 * time.Second
+
+// firstUserText 取首条 user 消息正文（text/reasoning/dispatch；done 是回父的
+// 系统唤醒不算用户原话，跳过）。LLM 起名与截断回退都以它为输入。
+func firstUserText(msgs []session.Message) string {
 	for _, m := range msgs {
 		if m.Role != "user" {
 			continue
 		}
 		var sb strings.Builder
 		for _, blk := range m.Blocks {
-			if blk.Kind == "text" || blk.Kind == "reasoning" || blk.Kind == "dispatch" || blk.Kind == "done" {
+			if blk.Kind == "text" || blk.Kind == "reasoning" || blk.Kind == "dispatch" {
 				sb.WriteString(blk.Text)
 			}
 		}
-		t := strings.Join(strings.Fields(sb.String()), " ")
-		if t == "" {
-			continue
+		if t := strings.Join(strings.Fields(sb.String()), " "); t != "" {
+			return t
 		}
-		if i := strings.Index(t, "\n"); i >= 0 {
-			t = t[:i]
-		}
-		t = strings.TrimSpace(t)
-		if t == "" {
-			continue
-		}
-		return truncRunes(t, 30)
 	}
 	return ""
+}
+
+// deriveTitle 按首条 user 文本生成标题：空白折单空格，取首行，截 30 rune（超长加 …）。
+// dispatch 视为 user 文本（子分支开局只有 dispatch 首条，标题须从中取）。
+// 无 user 文本时回空（调用方保持原 Goal）。
+func deriveTitle(msgs []session.Message) string {
+	t := firstUserText(msgs)
+	if t == "" {
+		return ""
+	}
+	if i := strings.Index(t, "\n"); i >= 0 {
+		t = t[:i]
+	}
+	if t = strings.TrimSpace(t); t == "" {
+		return ""
+	}
+	return truncRunes(t, 30)
+}
+
+// rewriteTitle 首轮成功后改写占位标题：主分支（无父）调 LLM 按首条消息起名，
+// subagent 沿用父给的名字（Spawn 建时已定名）；LLM 失败回退 deriveTitle 截断。
+// 标题在 branch.completed 发布前落盘，前端一次刷新即拿到。
+func (e *Engine) rewriteTitle(ctx context.Context, branchID string, snap []session.Message) {
+	e.mu.Lock()
+	b, ok := e.branches[branchID]
+	if !ok {
+		e.mu.Unlock()
+		return
+	}
+	if strings.TrimSpace(b.Goal) != "" && b.Goal != session.DefaultGoal {
+		e.mu.Unlock()
+		return
+	}
+	isMain := b.ParentID == ""
+	e.mu.Unlock()
+	first := firstUserText(snap)
+	title := ""
+	if isMain {
+		title = e.llmTitle(ctx, first)
+	}
+	if title == "" {
+		title = deriveTitle(snap)
+	}
+	if title == "" {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if bb, ok := e.branches[branchID]; ok {
+		if strings.TrimSpace(bb.Goal) == "" || bb.Goal == session.DefaultGoal {
+			bb.Goal = title
+			e.saveOneLocked(bb)
+		}
+	}
+}
+
+// llmTitle 调 provider 按首条 user 消息生成几个字标题（仅主分支调用方保证 ParentID==""）。
+// 失败/回空一律回 ""（调用方回退 deriveTitle）；绝不抛错炸 loop。
+func (e *Engine) llmTitle(ctx context.Context, first string) string {
+	if strings.TrimSpace(first) == "" {
+		return ""
+	}
+	prov := e.getProvider()
+	if prov == nil {
+		return ""
+	}
+	in := []rune(strings.TrimSpace(first))
+	if len(in) > llmTitleMaxInput {
+		in = in[:llmTitleMaxInput]
+	}
+	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), llmTitleTimeout)
+	defer cancel()
+	msg, err := prov.Stream(tctx, providers.ChatReq{
+		Messages: []providers.Message{{
+			Role:   "user",
+			Blocks: []providers.Block{{Kind: "text", Text: llmTitlePrefix + string(in)}},
+		}},
+	}, nil)
+	if err != nil {
+		slog.Warn("LLM 起名失败回退截断", "err", logging.ErrText(err, 200))
+		return ""
+	}
+	t := strings.TrimSpace(msg.Text())
+	if i := strings.Index(t, "\n"); i >= 0 {
+		t = t[:i]
+	}
+	t = strings.Trim(t, " \t\"'“”‘’「」『』《》〈〉:：")
+	if t == "" {
+		return ""
+	}
+	return truncRunes(t, llmTitleMaxLen)
 }
 
 // Spawn 开子分支并自动启动：Main→Sub 只给 Goal+路径约束包，不给全历史。

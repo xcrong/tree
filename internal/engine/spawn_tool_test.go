@@ -346,3 +346,80 @@ func TestWakeParentOnChildDone(t *testing.T) {
 		}
 	})
 }
+
+// stubTitle 按请求内容分流：标题请求（带 llmTitlePrefix）回 title，其余回 text，
+// 并计数标题调用（断言 subagent 不触发 LLM 起名）。errTitle 时标题请求失败测回退。
+type stubTitle struct {
+	text       string
+	title      string
+	errTitle   bool
+	titleCalls atomic.Int64
+}
+
+func (s *stubTitle) Kind() string      { return "stub" }
+func (s *stubTitle) ModelName() string { return "stub" }
+func (s *stubTitle) Stream(_ context.Context, req providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
+	for _, m := range req.Messages {
+		for _, b := range m.Blocks {
+			if strings.Contains(b.Text, llmTitlePrefix) {
+				s.titleCalls.Add(1)
+				if s.errTitle {
+					return providers.Message{}, context.DeadlineExceeded
+				}
+				return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: s.title}}}, nil
+			}
+		}
+	}
+	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: s.text}}}, nil
+}
+
+// TestLLMTitleForMainAgent 主分支首轮成功后按首条消息调 LLM 起短标题；
+// 失败回退截断；subagent 沿用父给的名字且不调 LLM。
+func TestLLMTitleForMainAgent(t *testing.T) {
+	t.Run("LLM起名", func(t *testing.T) {
+		stub := &stubTitle{text: "收到这就去整理", title: "桌面整理"}
+		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
+		b := e.CreateBranch(context.Background(), "", []session.Workspace{{Path: t.TempDir()}})
+		if b.Goal != session.DefaultGoal {
+			t.Fatalf("空标题应回退 %q，实际 %q", session.DefaultGoal, b.Goal)
+		}
+		if _, err := e.Prompt(context.Background(), b.ID, "帮我把桌面文件按类型整理到文件夹"); err != nil {
+			t.Fatal(err)
+		}
+		done := waitStatus(t, e, b.ID, session.StatusSucceeded, 10*time.Second)
+		if done.Goal != "桌面整理" {
+			t.Fatalf("主分支标题应为 LLM 生成，实际 %q", done.Goal)
+		}
+		if stub.titleCalls.Load() != 1 {
+			t.Fatalf("标题请求应恰调 1 次，实际 %d", stub.titleCalls.Load())
+		}
+	})
+	t.Run("失败回退截断", func(t *testing.T) {
+		stub := &stubTitle{text: "收到", title: "用不上", errTitle: true}
+		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
+		b := e.CreateBranch(context.Background(), "", []session.Workspace{{Path: t.TempDir()}})
+		if _, err := e.Prompt(context.Background(), b.ID, "帮我把桌面文件按类型整理到文件夹"); err != nil {
+			t.Fatal(err)
+		}
+		done := waitStatus(t, e, b.ID, session.StatusSucceeded, 10*time.Second)
+		if done.Goal != "帮我把桌面文件按类型整理到文件夹" {
+			t.Fatalf("失败应回退截断标题，实际 %q", done.Goal)
+		}
+	})
+	t.Run("subagent不用LLM", func(t *testing.T) {
+		stub := &stubTitle{text: "子收尾", title: "不该用"}
+		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
+		parent := e.CreateBranch(context.Background(), "父目标", []session.Workspace{{Path: t.TempDir()}})
+		child, _, err := e.Spawn(context.Background(), parent.ID, "", "清掉 node_modules", session.KindWorker)
+		if err != nil {
+			t.Fatalf("spawn 失败: %v", err)
+		}
+		done := waitStatus(t, e, child.ID, session.StatusSucceeded, 10*time.Second)
+		if done.Goal != "清掉 node_modules" {
+			t.Fatalf("子分支标题应沿用派生命名，实际 %q", done.Goal)
+		}
+		if stub.titleCalls.Load() != 0 {
+			t.Fatalf("subagent 不应触发 LLM 起名，实际 %d 次", stub.titleCalls.Load())
+		}
+	})
+}

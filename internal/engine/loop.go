@@ -528,18 +528,26 @@ func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 		calls := msg.ToolCalls()
 		if len(calls) == 0 {
 			e.setStatus(branchID, session.StatusSucceeded)
-			var curLen int
+			// 占位标题检查：锁内只存 Summary + 拷消息快照，LLM 起名在锁外做
+			// （prov.Stream 阻塞期间必须放开 e.mu，否则 SSE 刷新全卡住）。
+			var snap []session.Message
+			needTitle := false
 			e.mu.Lock()
 			if b, ok := e.branches[branchID]; ok {
 				b.Summary = msg.Text()
-				// 首轮成功后自动标题：仅当 Goal 还是占位（空/DefaultGoal）时，
-				// 按首条 user 消息改写，侧栏/标题经 branch.completed 全量刷新自动更新。
-				if strings.TrimSpace(b.Goal) == "" || b.Goal == session.DefaultGoal {
-					if t := deriveTitle(b.Messages); t != "" {
-						b.Goal = t
-					}
-				}
 				e.saveOneLocked(b)
+				if strings.TrimSpace(b.Goal) == "" || b.Goal == session.DefaultGoal {
+					snap = append([]session.Message(nil), b.Messages...)
+					needTitle = true
+				}
+			}
+			e.mu.Unlock()
+			if needTitle {
+				e.rewriteTitle(ctx, branchID, snap)
+			}
+			var curLen int
+			e.mu.Lock()
+			if b, ok := e.branches[branchID]; ok {
 				curLen = len(b.Messages)
 			}
 			e.mu.Unlock()
