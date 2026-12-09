@@ -1,33 +1,8 @@
-// 中央单文档之外的导航/顶置块（AGENTS.md §5 + task 契约）。
-// 正文流由 BlockStream 在单个 BlockNote editor 内拼装（标题/引用/排版/代码块），
+// 中央单文档之外的顶置块（AGENTS.md §5 + task 契约）。
+// 正文流由 BlockStream 在单个 BlockNote editor 内拼装（标题/引用/排版/代码块/内联卡），
 // 不再按消息切卡；这里只留：
-//   subagent        -> 独立导航卡（由父组件按 children 关系注入，挂文档下方）
 //   文件 / Diff      -> 流顶置块（FileDiffBar，live 下暂无数据源先隐藏）
-
-export function SubagentCard({
-  branchId,
-  goal,
-  kind,
-  status,
-  onOpen,
-}: {
-  branchId: string;
-  goal: string;
-  kind: string;
-  status: string;
-  onOpen: (id: string) => void;
-}) {
-  return (
-    <button className="card subagent" onClick={() => onOpen(branchId)} title={branchId}>
-      <span className={`dot status-${status}`} />
-      <span className="subagent-text">
-        Subagent created: <b>{goal || branchId}</b>
-        {kind && <span className="subagent-kind"> ({kind})</span>}
-      </span>
-      <span className="subagent-chev">›</span>
-    </button>
-  );
-}
+// 子分支卡与 done 行已内联进正文流（BlockStream 内自定义块），不再挂文档下方。
 
 export function FileDiffBar({ files, diffStat }: { files: { path: string; lines: string }[]; diffStat: string }) {
   return (
