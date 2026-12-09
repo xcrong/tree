@@ -1,0 +1,28 @@
+{
+  "name": "tree-web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "tree agent harness web UI — React plus BlockNote core",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@blocknote/core": "^0.27.2",
+    "@blocknote/mantine": "^0.27.2",
+    "@blocknote/react": "^0.27.2",
+    "@mantine/core": "^7.14.0",
+    "@mantine/hooks": "^7.14.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.1",
+    "typescript": "^5.5.4",
+    "vite": "^5.4.0"
+  }
+}

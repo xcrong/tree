@@ -1,0 +1,426 @@
+// Package transport 追加的 Web 后端：REST + SSE + 静态托管。
+//
+// 只依赖标准库 + session/logging（import 铁律：internal/* 永不 import 任何 UI）。
+// Engine 接口不动：列表能力经本地 BranchStore 小接口补齐
+// （engine.Engine 已实现；Viva/CLI 不受影响）。
+// 静态用磁盘 web/dist（不用 go:embed）：web/ 是另一条并行活的地盘，
+// embed 会把“前端未构建” baked 进二进制且每次前端构建都要重编后端；
+// 磁盘挂载让前端构建产物即改即得，缺失 dist 时走可读提示页（不 500）。
+package transport
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/xcrong/tree/internal/logging"
+	"github.com/xcrong/tree/internal/session"
+)
+
+// BranchStore 是 HTTP 层需要的 Engine 能力：transport.Engine + 列表。
+// engine.Engine 已实现 ListBranches(includeArchived)，直接满足。
+type BranchStore interface {
+	Engine
+	ListBranches(includeArchived bool) []session.Branch
+}
+
+// Server 是 Web 后端：REST + SSE + 静态。零值不可用，请用 NewServer。
+type Server struct {
+	eng       BranchStore
+	bus       *EventBus
+	staticDir string // ""=dist 缺失，全部非 API 走提示页
+	handler   http.Handler
+}
+
+// NewServer 组装。bus 传 engine 共用的同一条 EventBus（SSE 才能收到 turn/tool 事件）；
+// bus 为 nil 时新建一条（只防 panic，事件会是空的，main 必须传同一条）。
+// staticDir 为空则自动找 web/dist（cwd 优先，其次二进制所在目录），找不到走提示页。
+func NewServer(eng BranchStore, bus *EventBus, staticDir string) *Server {
+	if bus == nil {
+		bus = NewEventBus()
+	}
+	if staticDir == "" {
+		staticDir = resolveStaticDir("")
+	}
+	s := &Server{eng: eng, bus: bus, staticDir: staticDir}
+	s.handler = s.routes()
+	return s
+}
+
+// Handler 返回已注册好的路由（api 优先，"/" 兜底静态/提示页）。
+func (s *Server) Handler() http.Handler { return s.handler }
+
+func (s *Server) routes() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/health", s.health)
+	mux.HandleFunc("GET /api/branches", s.listBranches)
+	mux.HandleFunc("POST /api/branches", s.createBranch)
+	mux.HandleFunc("GET /api/branches/{id}", s.getBranch)
+	mux.HandleFunc("POST /api/branches/{id}/prompt", s.prompt)
+	mux.HandleFunc("POST /api/branches/{id}/interrupt", s.interrupt)
+	mux.HandleFunc("DELETE /api/branches/{id}", s.deleteBranch)
+	mux.HandleFunc("POST /api/branches/{id}/archive", s.archive)
+	mux.HandleFunc("GET /api/events", s.events)
+	mux.HandleFunc("/", s.staticOrHint)
+	return mux
+}
+
+// ---------- DTO ----------
+
+type workspaceDTO struct {
+	Path     string   `json:"path"`
+	Repo     string   `json:"repo"`
+	Scope    []string `json:"scope"`
+	ReadOnly bool     `json:"readOnly"`
+}
+
+type branchSummaryDTO struct {
+	ID         string              `json:"id"`
+	ParentID   string              `json:"parentId"`
+	Depth      int                 `json:"depth"`
+	Kind       session.SessionKind `json:"kind"`
+	Goal       string              `json:"goal"`
+	Status     session.Status      `json:"status"`
+	Workspaces []workspaceDTO      `json:"workspaces"`
+}
+
+type blockDTO struct {
+	Kind   string `json:"kind"`
+	Text   string `json:"text"`
+	ToolID string `json:"toolId"`
+	Name   string `json:"name"`
+	Args   string `json:"args"`
+	IsErr  bool   `json:"isErr"`
+}
+
+type messageDTO struct {
+	Role   string     `json:"role"`
+	Blocks []blockDTO `json:"blocks"`
+}
+
+type branchDTO struct {
+	branchSummaryDTO
+	Children []string     `json:"children"`
+	Messages []messageDTO `json:"messages"`
+	Summary  string       `json:"summary"`
+	Verdict  string       `json:"verdict"`
+}
+
+type eventDTO struct {
+	Type     string `json:"type"`
+	BranchID string `json:"branchId"`
+	ParentID string `json:"parentId,omitempty"`
+	TaskID   string `json:"taskId,omitempty"`
+	CallID   string `json:"callId,omitempty"`
+	Payload  any    `json:"payload"`
+	At       string `json:"at"`
+}
+
+func toWorkspaceDTO(w session.Workspace) workspaceDTO {
+	scope := w.Scope
+	if scope == nil {
+		scope = []string{}
+	}
+	return workspaceDTO{Path: w.Path, Repo: w.Repo, Scope: scope, ReadOnly: w.ReadOnly}
+}
+
+func toSummary(b session.Branch) branchSummaryDTO {
+	ws := make([]workspaceDTO, 0, len(b.Workspaces))
+	for _, w := range b.Workspaces {
+		ws = append(ws, toWorkspaceDTO(w))
+	}
+	return branchSummaryDTO{
+		ID: b.ID, ParentID: b.ParentID, Depth: b.Depth,
+		Kind: b.Kind, Goal: b.Goal, Status: b.Status, Workspaces: ws,
+	}
+}
+
+func toBranch(b session.Branch) branchDTO {
+	children := b.Children
+	if children == nil {
+		children = []string{}
+	}
+	msgs := make([]messageDTO, 0, len(b.Messages))
+	for _, m := range b.Messages {
+		blocks := make([]blockDTO, 0, len(m.Blocks))
+		for _, blk := range m.Blocks {
+			blocks = append(blocks, blockDTO{
+				Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID,
+				Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr,
+			})
+		}
+		msgs = append(msgs, messageDTO{Role: m.Role, Blocks: blocks})
+	}
+	return branchDTO{
+		branchSummaryDTO: toSummary(b),
+		Children:         children, Messages: msgs,
+		Summary: b.Summary, Verdict: b.Verdict,
+	}
+}
+
+func fromEvent(e Event) eventDTO {
+	at := e.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	return eventDTO{
+		Type: string(e.Type), BranchID: e.BranchID,
+		ParentID: e.ParentID, TaskID: e.TaskID, CallID: e.CallID,
+		Payload: e.Payload, At: at.Format(time.RFC3339),
+	}
+}
+
+// ---------- 输出辅助：统一错误体 {error}，日志脱敏 ----------
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// writeErr 统一错误体。err 文本只透传 Engine 的业务中文（无 Key 口径，
+// Key 只在 providers.Build/日志 Redacted 侧出现，从不进这些路径）。
+func writeErr(w http.ResponseWriter, r *http.Request, status int, err error) {
+	slog.Warn("api 失败", "method", r.Method, "path", r.URL.Path,
+		"status", status, "err", logging.ErrText(err, 200))
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+// statusFor 把 Engine 中文错映射成 HTTP 码：不存在→404，
+// 正在跑/已归档（前端据此灰掉按钮）→409，其余→400。
+func statusFor(err error) int {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "不存在"):
+		return http.StatusNotFound
+	case strings.Contains(msg, "正在跑"),
+		strings.Contains(msg, "已归档"):
+		return http.StatusConflict
+	default:
+		return http.StatusBadRequest
+	}
+}
+
+func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	defer r.Body.Close()
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err := dec.Decode(v); err != nil {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("请求体非 JSON: %v", err))
+		return false
+	}
+	return true
+}
+
+// ---------- handlers ----------
+
+func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) listBranches(w http.ResponseWriter, _ *http.Request) {
+	all := s.eng.ListBranches(true) // 全量（含归档），隐藏逻辑前端按 status 做
+	out := make([]branchSummaryDTO, 0, len(all))
+	for _, b := range all {
+		out = append(out, toSummary(b))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Goal       string         `json:"goal"`
+		Workspaces []workspaceDTO `json:"workspaces"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.Goal) == "" {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("goal 为空"))
+		return
+	}
+	ws := make([]session.Workspace, 0, len(req.Workspaces))
+	for _, x := range req.Workspaces {
+		ws = append(ws, session.Workspace{
+			Path: x.Path, Repo: x.Repo, Scope: x.Scope, ReadOnly: x.ReadOnly,
+		})
+	}
+	b := s.eng.CreateBranch(r.Context(), req.Goal, ws)
+	writeJSON(w, http.StatusCreated, toBranch(b))
+}
+
+func (s *Server) getBranch(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	b, ok := s.eng.GetBranch(id)
+	if !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("分支 %s 不存在", id))
+		return
+	}
+	writeJSON(w, http.StatusOK, toBranch(b))
+}
+
+func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Text string `json:"text"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("text 为空"))
+		return
+	}
+	taskID, err := s.eng.Prompt(r.Context(), id, req.Text)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"taskId": taskID})
+}
+
+func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.eng.Interrupt(id); err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func (s *Server) deleteBranch(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.eng.DeleteBranch(id); err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Archived bool `json:"archived"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if err := s.eng.ArchiveBranch(id, req.Archived); err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+// events 是全局 SSE 流：data: {type,branchId,parentId?,taskId?,callId?,payload,at}。
+// 心跳 25s 防代理掐线；客户端断开即退订（bus.Unsubscribe 只摘除不 close）。
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeErr(w, r, http.StatusInternalServerError, fmt.Errorf("SSE 不可用"))
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprint(w, ": connected\n\n")
+	flusher.Flush()
+
+	sub := s.bus.Subscribe()
+	defer s.bus.Unsubscribe(sub)
+	ticker := time.NewTicker(25 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev := <-sub:
+			raw, err := json.Marshal(fromEvent(ev))
+			if err != nil {
+				continue
+			}
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
+			flusher.Flush()
+		case <-ticker.C:
+			_, _ = fmt.Fprint(w, ": ping\n\n")
+			flusher.Flush()
+		}
+	}
+}
+
+// ---------- 静态 ----------
+
+func hasIndex(dir string) bool {
+	st, err := os.Stat(filepath.Join(dir, "index.html"))
+	return err == nil && !st.IsDir()
+}
+
+// resolveStaticDir 找 web/dist：cli 显式优先（无 index.html 则视为缺失，
+// 调用方走提示页）；默认按 cwd/web/dist → 二进制旁 web/dist → 二进制旁 dist。
+func resolveStaticDir(cli string) string {
+	if cli != "" {
+		if hasIndex(cli) {
+			return cli
+		}
+		return ""
+	}
+	cands := []string{"web/dist"}
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		cands = append(cands, filepath.Join(dir, "web/dist"), filepath.Join(dir, "dist"))
+	}
+	for _, c := range cands {
+		if hasIndex(c) {
+			return c
+		}
+	}
+	return ""
+}
+
+func (s *Server) staticOrHint(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("未知接口 %s", r.URL.Path))
+		return
+	}
+	if s.staticDir == "" {
+		hintPage(w, r)
+		return
+	}
+	p := strings.TrimPrefix(filepath.Clean("/"+strings.TrimPrefix(r.URL.Path, "/")), "/")
+	full := filepath.Join(s.staticDir, p)
+	// 路径逃逸守卫：必须落在 staticDir 内。
+	if rel, err := filepath.Rel(s.staticDir, full); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("非法路径"))
+		return
+	}
+	if st, err := os.Stat(full); err == nil && !st.IsDir() {
+		http.ServeFile(w, r, full)
+		return
+	}
+	// SPA 回退：前端路由深链直接刷新的兜底。
+	http.ServeFile(w, r, filepath.Join(s.staticDir, "index.html"))
+}
+
+// hintPage 是 dist 缺失时的可读提示（200 text/html，不 500）：
+// web/ 是另一条并行活的地盘，后端只提示怎么联调，不替前端占位。
+func hintPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="zh"><meta charset="utf-8">
+<title>tree Web UI 未构建</title>
+<body style="font-family:system-ui,sans-serif;max-width:640px;margin:8vh auto;padding:0 20px">
+<h1>tree Web UI 未构建</h1>
+<p>静态目录 <code>web/dist</code> 不存在（<code>%s</code>）。后端 API 正常，前端在另一条线开发中。</p>
+<ol>
+<li>开发联调：进 <code>web/</code> 跑 <code>npm run dev</code>，把 proxy 指到本服务。</li>
+<li>构建：<code>npm run build</code> 产出 <code>web/dist</code> 后重启本服务。</li>
+</ol>
+<p>自查：<a href="/api/health">/api/health</a> 应返回 <code>{"ok":true}</code>。</p>
+</body></html>`, r.Host)
+}

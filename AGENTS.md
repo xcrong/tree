@@ -42,7 +42,7 @@ const (
 
 - `prompt → loop → runLoop + 单Session串行 + 子复用同一loop换定义`。
 - `Session/Message/Part(text/reasoning/toolcall/toolresult) + ToolRegistry`，工具全自动放行、无审批（Approve 为形式 no-op，`awaiting_approval` 枚举保留但永不进入）；唯一硬拦是 Scope 越界（路径不在 Workspace 范围内）。
-- `EventBus → SSE` 给所有 UI 订阅。Web/CLI/Remote 都是 `Engine` 客户端（旧 Viva 客户端已冻结，不再迭代）。
+- `EventBus → SSE` 给所有 UI 订阅。Web/CLI/Remote 都是 `Engine` 客户端。
 - Scheduler：同 Repo 写互斥（串行，write/exec 走排他锁）、读可并行（errgroup），无审批等待。取消 DFS 向下，失败只重试该子树（新 Attempt），写先存 `Diff` 做回滚。
 
 ```go
@@ -74,29 +74,29 @@ internal/providers/    // chat|responses|anthropic 转换器
 internal/tools/        // registry+exec+permission+mcp
 internal/transport/    // Engine iface + EventBus + http（REST/SSE）
 web/                   // 前端（React + BlockNote/TipTap/ProseMirror），独立构建，go:embed 进二进制
-# ui/viva/ 已删除（2026-12-09）：旧 Viva GUI 不足为参考，不再保留
+# 旧桌面 GUI 已删除（2026-12-09）：不足为参考，不再保留
 ```
 
-**`internal/engine|session|tools|providers|transport` 永不 import 任何 UI**（旧 viva / 新 web 都不引），前后端只经 `transport/http`（REST+SSE）通信，保证 `go test ./internal/...` 不依赖任何 UI 可跑。
+**`internal/engine|session|tools|providers|transport` 永不 import 任何 UI**（任何 UI 都不引），前后端只经 `transport/http`（REST+SSE）通信，保证 `go test ./internal/...` 不依赖任何 UI 可跑。
 
-## 5. Web UI（Viva 已弃用，skill 已清理）
+## 5. Web UI
 
 技术路线（讨论定稿，前后端分离）：
 - `go run ./cmd/tree` 起本地 server（`go:embed web/dist` 单二进制），打印 URL + 自动开浏览器；开发时前端 `vite dev` 代 `proxy` 到 Go；桌面感后续再套 webview 壳（Wails/Tauri/Electron），先浏览器跑通。
 - 前端：`React + BlockNote`（`ProseMirror/TipTap` 之上）二次开发；自定义块：`text/reasoning/toolcall/toolresult/subagent/Diff/文件`；侧栏 `Branch(0/1/2)` 树手写，不用现成 Notion 克隆整站。
-- 块约束：只做展现、不做拖拽排序、不做 `/` 转块嵌套拖；中央单块流全宽左对齐、去气泡（`Bubble/Justify` 退掉）；`files|record|bubbles` 三 tab 删除，`文件+Diff` 降级为流顶置块；最后一块为可编辑输入块（`Cmd+Enter` 发送变只读再长新空块），输入块先放滚动区外；模型切换下沉底瘦状态栏，顶栏只留分支名+状态。
+- 块约束：只做展现、不做拖拽排序、不做 `/` 转块嵌套拖；中央单块流全宽左对齐、去气泡；`files|record|bubbles` 三 tab 删除，`文件+Diff` 降级为流顶置块；最后一块为可编辑输入块（`Cmd+Enter` 发送变只读再长新空块），输入块先放滚动区外；模型切换下沉底瘦状态栏，顶栏只留分支名+状态。
 
 许可证（2026-12-09 已核验，免费商用结论）：
 - `ProseMirror`：`MIT`，官网明示可商用，随便用。
-- `TipTap` 核心：`MIT`（`ueberdosis/tiptap`），随便用；**Pro 扩展**（协同注释/版本/文档转换/AI）要订阅，别碰。
+- `TipTap` 核心：`MIT`，随便用；**Pro 扩展**（协同注释/版本/文档转换/AI）要订阅，别碰。
 - `BlockNote` 核心（`@blocknote/core/react/mantine`）：`MPL-2.0`，允许闭源商用无需订阅；义务仅一条：改了 BN 自己的源文件才需公开，自有业务代码不用开源。`@blocknote/xl-*`（AI/多列/导出 PDF/Word/ODT/邮件）是 `GPL-3.0 OR PROPRIETARY`，闭源用须买 Business（$195/月），`package.json` 锁死只装核心三件，禁 `xl-*`。
-- 旧 `.agents/skills/building-with-viva/`（SKILL.md/recipes.md/VERSION）已删除；`viva dev/build/package/doctor/vet` 命令作废；`ui/viva/` 已删除，`go.mod` 内 viva 依赖待后端 `--serve` 落地时一起摘（本轮只删 UI 目录，不改 Go 代码）。
+- 旧桌面技能与旧桌面命令已作废；旧 UI 目录已删除，`go.mod` 内旧 GUI 依赖待后端 `--serve` 落地时一起摘（本轮只删 UI 目录，不改 Go 代码）。
 
 ## 6. Subagent 派发协议（本仓最高优先级）
 
 主线程=调度器：对齐、拆任务、派发、验收汇报。轻活主线，重活（多目录/多文件/长测试/并行调研）派 subagent。
 - 派 explore/refactor 必要求先加载 ast-grep skill，走 `outline→rules→dry-run`，搞不定回退 rg；验收查此链。
-- 派 web 前端任务必须给足目标/背景/路径/范围/约束/验收/验证；verify：后端定向 `go test` + 前端 `vitest/playwright`（`web/` 落地后补齐断言），旧 viva 的 `app.Driver → headless layout/tree/expect → 实窗` 链路作废。
+- 派 web 前端任务必须给足目标/背景/路径/范围/约束/验收/验证；verify：后端定向 `go test` + 前端 `vitest/playwright`（`web/` 落地后补齐断言），旧桌面测试链路作废。
 - 派写任务一次一个（串行），必须给足：目标/背景/路径/范围/约束/验收/验证，不全先补齐。派完简短汇报即结束，不轮询、不重复派。
 - 读/调研可并行，全部返回再综合，不提前下结论。
 - 先搜索/复用，不造轮子；`gh` 看 GitHub。
@@ -106,6 +106,6 @@ web/                   // 前端（React + BlockNote/TipTap/ProseMirror），独
 - 编辑用内置工具，禁 `python`；禁 Worktree；无明确允许禁 `commit/push/tag`（含 subagent），改完保持未提交等确认。
 - commit 禁 `Co-authored-by`。平时定向测试，发布前才跑全量（`go test ./...`）；默认禁全量。
 - 只在核心处加测试（核心逻辑/信任边界/回归风险），禁装饰性单测。
-- Go 1.27+，`gofmt/go vet/go test` 全绿才算完（旧 `viva vet` 作废；前端命令待 `web/` 落地后补）。
+- Go 1.27+，`gofmt/go vet/go test` 全绿才算完（前端命令待 `web/` 落地后补）。
 
 `gofmt` 全净，`go test` 全绿即收工。

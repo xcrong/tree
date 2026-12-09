@@ -3,3 +3,7 @@ tree/
 dist/
 .DS_Store
 *.log
+# node / frontend（web/）
+node_modules/
+.vite/
+*.local

@@ -1,0 +1,338 @@
+package transport
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/xcrong/tree/internal/session"
+)
+
+// fakeStore 是 HTTP 层冒烟用的内存 BranchStore：
+// 只仿 Engine 的拒绝口径（不存在/已归档/跑串行），不跑 runLoop。
+type fakeStore struct {
+	mu       sync.Mutex
+	branches map[string]*session.Branch
+	seq      int
+	bus      *EventBus
+}
+
+func newFakeStore(bus *EventBus) *fakeStore {
+	return &fakeStore{branches: map[string]*session.Branch{}, bus: bus}
+}
+
+func (f *fakeStore) nextID() string {
+	f.seq++
+	return fmt.Sprintf("br_%d", f.seq)
+}
+
+func (f *fakeStore) CreateBranch(_ context.Context, goal string, ws []session.Workspace) session.Branch {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b := &session.Branch{
+		ID: f.nextID(), Depth: 1, Kind: session.KindWorker,
+		Goal: goal, Status: session.StatusPending, Workspaces: ws,
+	}
+	f.branches[b.ID] = b
+	f.bus.Publish(Event{Type: EventBranchCreated, BranchID: b.ID, Payload: goal})
+	return *b
+}
+
+func (f *fakeStore) Fork(_ context.Context, parentID, goal string, kind session.SessionKind) (session.Branch, error) {
+	return session.Branch{}, fmt.Errorf("fake 未实现 fork")
+}
+
+func (f *fakeStore) GetBranch(id string) (session.Branch, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.branches[id]
+	if !ok {
+		return session.Branch{}, false
+	}
+	return *b, true
+}
+
+func (f *fakeStore) Prompt(_ context.Context, branchID, text string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.branches[branchID]
+	if !ok {
+		return "", fmt.Errorf("分支 %s 不存在", branchID)
+	}
+	if b.Status == session.StatusArchived {
+		return "", fmt.Errorf("分支 %s 已归档，取消归档后可发", branchID)
+	}
+	b.Messages = append(b.Messages, session.Message{
+		Role: "user", Blocks: []session.Block{{Kind: "text", Text: text}},
+	})
+	return "task_1", nil
+}
+
+func (f *fakeStore) Approve(_ context.Context, _ string, _ bool) error { return nil }
+
+func (f *fakeStore) Interrupt(branchID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.branches[branchID]; !ok {
+		return fmt.Errorf("分支 %s 不存在", branchID)
+	}
+	return nil
+}
+
+func (f *fakeStore) DeleteBranch(branchID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.branches[branchID]
+	if !ok {
+		return fmt.Errorf("分支 %s 不存在", branchID)
+	}
+	if b.Depth == 0 {
+		return fmt.Errorf("Depth0 根筐不可删")
+	}
+	delete(f.branches, branchID)
+	f.bus.Publish(Event{Type: EventBranchDeleted, BranchID: branchID})
+	return nil
+}
+
+func (f *fakeStore) ArchiveBranch(branchID string, archived bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.branches[branchID]
+	if !ok {
+		return fmt.Errorf("分支 %s 不存在", branchID)
+	}
+	if archived {
+		b.Status = session.StatusArchived
+	} else {
+		b.Status = session.StatusPending
+	}
+	f.bus.Publish(Event{Type: EventBranchArchived, BranchID: branchID, Payload: archived})
+	return nil
+}
+
+func (f *fakeStore) Subscribe() <-chan Event { return f.bus.Subscribe() }
+
+func (f *fakeStore) ListBranches(includeArchived bool) []session.Branch {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []session.Branch
+	for _, b := range f.branches {
+		if !includeArchived && b.Status == session.StatusArchived {
+			continue
+		}
+		out = append(out, *b)
+	}
+	return out
+}
+
+func newTestServer() (*Server, *fakeStore, *EventBus) {
+	bus := NewEventBus()
+	fake := newFakeStore(bus)
+	return NewServer(fake, bus, ""), fake, bus
+}
+
+func postJSON(t *testing.T, srv *Server, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestHTTPHealth(t *testing.T) {
+	srv, _, _ := newTestServer()
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	if rec.Code != 200 {
+		t.Fatalf("health 码=%d", rec.Code)
+	}
+	var got map[string]bool
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || !got["ok"] {
+		t.Fatalf("health 体=%s err=%v", rec.Body.String(), err)
+	}
+}
+
+// TestHTTPBranchLifecycle 走全链：建→列→单→prompt→归档→取消→中断→删→404。
+// 错误体统一 {error}。
+func TestHTTPBranchLifecycle(t *testing.T) {
+	srv, _, _ := newTestServer()
+	h := srv.Handler()
+
+	rec := postJSON(t, srv, "/api/branches", `{"goal":"demo","workspaces":[{"path":"/tmp","scope":[]}]}`)
+	if rec.Code != 201 {
+		t.Fatalf("建分支码=%d 体=%s", rec.Code, rec.Body.String())
+	}
+	var created map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := created["id"].(string)
+	if id == "" || created["goal"] != "demo" || created["status"] != "pending" {
+		t.Fatalf("建分支回包字段不对: %s", rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/branches", nil))
+	var list []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || len(list) != 1 || list[0]["id"] != id {
+		t.Fatalf("列表不对: %s err=%v", rec.Body.String(), err)
+	}
+	for _, k := range []string{"id", "parentId", "depth", "kind", "goal", "status", "workspaces"} {
+		if _, ok := list[0][k]; !ok {
+			t.Fatalf("列表缺字段 %s: %s", k, rec.Body.String())
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/branches/"+id, nil))
+	var single map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &single); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := single["messages"]; !ok {
+		t.Fatalf("单分支应含 messages: %s", rec.Body.String())
+	}
+
+	rec = postJSON(t, srv, "/api/branches/"+id+"/prompt", `{"text":"hi"}`)
+	var pr map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &pr); err != nil || pr["taskId"] == "" {
+		t.Fatalf("prompt 回包不对: %s err=%v", rec.Body.String(), err)
+	}
+
+	rec = postJSON(t, srv, "/api/branches/br_404/prompt", `{"text":"hi"}`)
+	if rec.Code != 404 {
+		t.Fatalf("prompt 不存在应 404，实际 %d", rec.Code)
+	}
+	var errBody map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil || errBody["error"] == "" {
+		t.Fatalf("错误体应为 {error}: %s", rec.Body.String())
+	}
+
+	rec = postJSON(t, srv, "/api/branches/"+id+"/archive", `{"archived":true}`)
+	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != "{}" {
+		t.Fatalf("归档应回 {}，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	rec = postJSON(t, srv, "/api/branches/"+id+"/prompt", `{"text":"hi"}`)
+	if rec.Code != 409 {
+		t.Fatalf("归档后 prompt 应 409，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	rec = postJSON(t, srv, "/api/branches/"+id+"/archive", `{"archived":false}`)
+	if rec.Code != 200 {
+		t.Fatalf("取消归档失败: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = postJSON(t, srv, "/api/branches/"+id+"/interrupt", `{}`)
+	if rec.Code != 200 {
+		t.Fatalf("中断失败: %d %s", rec.Code, rec.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/branches/"+id, nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("删除失败: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/branches/"+id, nil))
+	if rec.Code != 404 {
+		t.Fatalf("删后应 404，实际 %d", rec.Code)
+	}
+
+	rec = postJSON(t, srv, "/api/branches", `{"goal":}`)
+	if rec.Code != 400 {
+		t.Fatalf("坏 JSON 应 400，实际 %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/nope", nil))
+	if rec.Code != 404 {
+		t.Fatalf("未知 api 应 404，实际 %d", rec.Code)
+	}
+}
+
+// TestHTTPEventsSSE 冒烟：HTTP 订阅能收到 bus 事件，字段对齐契约。
+func TestHTTPEventsSSE(t *testing.T) {
+	srv, _, bus := newTestServer()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events", nil)
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("SSE 头不对: %q", ct)
+	}
+	time.Sleep(200 * time.Millisecond) // 等订阅建好
+	bus.Publish(Event{Type: EventBranchCreated, BranchID: "br_9", Payload: "hello"})
+
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	dead := time.After(5 * time.Second)
+	for {
+		type res struct {
+			line string
+			ok   bool
+		}
+		ch := make(chan res, 1)
+		go func() {
+			if sc.Scan() {
+				ch <- res{sc.Text(), true}
+			} else {
+				ch <- res{"", false}
+			}
+		}()
+		select {
+		case r := <-ch:
+			if !r.ok {
+				t.Fatalf("SSE 断流: %v", sc.Err())
+			}
+			if !strings.HasPrefix(r.line, "data: ") {
+				continue // : connected / : ping 跳过
+			}
+			var ev map[string]any
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(r.line, "data: ")), &ev); err != nil {
+				t.Fatal(err)
+			}
+			if ev["type"] != "branch.created" || ev["branchId"] != "br_9" || ev["payload"] != "hello" {
+				t.Fatalf("事件字段不对: %v", ev)
+			}
+			if _, ok := ev["at"].(string); !ok {
+				t.Fatalf("事件缺 at: %v", ev)
+			}
+			return
+		case <-dead:
+			t.Fatal("SSE 收不到事件")
+		}
+	}
+}
+
+// TestHTTPStaticHint 缺 dist 时根路径给可读提示页（不 500）。
+func TestHTTPStaticHint(t *testing.T) {
+	srv, _, _ := newTestServer()
+	if srv.staticDir != "" {
+		t.Skip("本地已有 web/dist，提示页分支不适用")
+	}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != 200 {
+		t.Fatalf("提示页应 200，实际 %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("提示页应为 html: %q", ct)
+	}
+	if !strings.Contains(rec.Body.String(), "web/dist") {
+		t.Fatalf("提示页应提 web/dist: %s", rec.Body.String())
+	}
+}
