@@ -17,7 +17,7 @@ type Registry struct {
 
 // NewRegistry 返回 read/list/write/exec/spawn 最小五工具，均默认放行（无审批）。
 // Parameters 字段名必须与 exec.go Execute 取法一致：
-// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/spawn{name,task,kind}。
+// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/spawn{title,task,kind}。
 func NewRegistry() *Registry {
 	r := &Registry{tools: map[string]ToolDef{}}
 	r.Register(ToolDef{
@@ -75,18 +75,18 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "spawn",
-		Description: "开子分支并自动启动：name=子分支短标题（为空按 task 截断），task=派发给子分支的指令正文（必填），kind=worker|scout|reviewer（默认 worker），provider/model=可选供应商与模型绑定（空=继承父/按 kind 默认回落）",
+		Description: "开子会话并自动启动：title=子会话短标题（为空按 task 截断），task=派发给子会话的指令正文（必填），kind=worker|scout|reviewer（默认 worker），provider/model=可选供应商与模型绑定（空=继承父 Thread/按工种默认回落）",
 		ReadOnly:    true,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"name":       map[string]any{"type": "string", "description": "子分支短标题，为空按 task 截断 30 字"},
-				"task":       map[string]any{"type": "string", "description": "派发给子分支的指令正文"},
-				"kind":       map[string]any{"type": "string", "description": "分支类型", "enum": []string{"worker", "scout", "reviewer"}, "default": "worker"},
-				"provider":   map[string]any{"type": "string", "description": "可选供应商 ID，空=按 kind 默认/继承父回落（别名 providerId 同效）"},
+				"title":      map[string]any{"type": "string", "description": "子会话短标题，为空按 task 截断 30 字"},
+				"task":       map[string]any{"type": "string", "description": "派发给子会话的指令正文"},
+				"kind":       map[string]any{"type": "string", "description": "会话类型", "enum": []string{"worker", "scout", "reviewer"}, "default": "worker"},
+				"provider":   map[string]any{"type": "string", "description": "可选供应商 ID，空=按工种默认/继承父回落（别名 providerId 同效）"},
 				"providerId": map[string]any{"type": "string", "description": "provider 别名，LLM 按 HTTP/弹窗命名传时同效"},
-				"model":      map[string]any{"type": "string", "description": "可选模型，空=按 kind 默认/继承父回落"},
+				"model":      map[string]any{"type": "string", "description": "可选模型，空=按工种默认/继承父回落"},
 			},
 			"required": []string{"task"},
 		},

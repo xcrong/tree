@@ -26,8 +26,8 @@ func TestBuildReqInjectsAgentsMD(t *testing.T) {
 
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	// 同路径重复 Workspace 只应注入一份。
-	b := e.CreateBranch(context.Background(), "g", []session.Workspace{{Path: dir}, {Path: dir}})
-	req := e.buildReq(b.ID)
+	th := e.CreateThread(context.Background(), "g", []session.Workspace{{Path: dir}, {Path: dir}})
+	req := e.buildReq(th.ID)
 	if req == nil {
 		t.Fatal("buildReq 返回 nil")
 	}
@@ -46,8 +46,8 @@ func TestBuildReqInjectsAgentsMD(t *testing.T) {
 // TestBuildReqNoAgentsMD 无 AGENTS.md 时不注入 system，请求与旧行为一致。
 func TestBuildReqNoAgentsMD(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
-	b := e.CreateBranch(context.Background(), "g", []session.Workspace{{Path: t.TempDir()}})
-	req := e.buildReq(b.ID)
+	th := e.CreateThread(context.Background(), "g", []session.Workspace{{Path: t.TempDir()}})
+	req := e.buildReq(th.ID)
 	if req == nil {
 		t.Fatal("buildReq 返回 nil")
 	}

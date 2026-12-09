@@ -10,7 +10,7 @@ import (
 )
 
 // TestResolveBindingGlobalDefaultProvider 覆盖全局默认供应商层：
-// 分支 > kind > 全局默认 ID > 快照；全局非法/已清除回落快照（POST current 路径）。
+// 会话 > 工种 > 全局默认 ID > 快照；全局非法/已清除回落快照（POST current 路径）。
 func TestResolveBindingGlobalDefaultProvider(t *testing.T) {
 	snapshot := &countingStub{name: "snapshot", model: "s"}
 	e := New(snapshot, transport.NewEventBus(), tools.NewRegistry())
@@ -29,43 +29,43 @@ func TestResolveBindingGlobalDefaultProvider(t *testing.T) {
 			return nil, errTest("未知供应商 " + id)
 		}
 	})
-	e.SetKindProviderDefaults(map[session.SessionKind]ProviderRef{session.KindWorker: {ProviderID: "b"}})
+	e.SetKindProviderDefaults(map[session.ThreadKind]ProviderRef{session.KindWorker: {ProviderID: "b"}})
 	e.SetDefaultProviderID("g")
 
-	// 无分支/kind 绑定（scout 无 kind 默认）走全局默认层，压过快照。
-	p, _ := e.resolveBinding(session.Branch{ID: "x", Kind: session.KindScout})
+	// 无会话/工种绑定（scout 无工种默认）走全局默认层，压过快照。
+	p, _ := e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout})
 	if p != provG {
 		t.Fatalf("全局默认应压过快照，实际 %v", p)
 	}
-	// 分支显式仍赢全局。
-	p, _ = e.resolveBinding(session.Branch{ID: "x", Kind: session.KindScout, ProviderID: "a"})
+	// 会话显式仍赢全局。
+	p, _ = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout, ProviderID: "a"})
 	if p != provA {
-		t.Fatalf("分支显式应压过全局默认，实际 %v", p)
+		t.Fatalf("会话显式应压过全局默认，实际 %v", p)
 	}
-	// kind 默认仍赢全局。
-	p, _ = e.resolveBinding(session.Branch{ID: "x", Kind: session.KindWorker})
+	// 工种默认仍赢全局。
+	p, _ = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindWorker})
 	if p != provB {
-		t.Fatalf("kind 默认应压过全局默认，实际 %v", p)
+		t.Fatalf("工种默认应压过全局默认，实际 %v", p)
 	}
 	// 全局 ID 非法回落快照，不阻断。
 	e.SetDefaultProviderID("nope")
-	p, _ = e.resolveBinding(session.Branch{ID: "x", Kind: session.KindScout})
+	p, _ = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout})
 	if p != snapshot {
 		t.Fatalf("全局非法应回落快照，实际 %v", p)
 	}
 	// 清除全局层（POST current 切换时）回落快照，保运行时切换语义。
 	e.SetDefaultProviderID("")
-	p, _ = e.resolveBinding(session.Branch{ID: "x", Kind: session.KindScout})
+	p, _ = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout})
 	if p != snapshot {
 		t.Fatalf("清除全局层应回落快照，实际 %v", p)
 	}
 }
 
 // TestInvalidateProviderCacheUpdateDeleteSwitch 覆盖按 ID 失效语义：
-// Update 改实现后绑定分支立即用新对象（旧缓存不遮蔽）；Delete 后该 ID 不可再解析
+// Update 改实现后绑定会话立即用新对象（旧缓存不遮蔽）；Delete 后该 ID 不可再解析
 // （providerByID 报错、resolveBinding 回落快照）；无关 ID 缓存不受影响。
-// Switch 口径（见 InvalidateProviderCache 注释）：清缓存后绑定分支 Model 空时回落
-// 配置钉死模型，不保留运行时 model 覆盖；覆盖只对无绑定回落快照的分支生效
+// Switch 口径（见 InvalidateProviderCache 注释）：清缓存后绑定会话 Model 空时回落
+// 配置钉死模型，不保留运行时 model 覆盖；覆盖只对无绑定回落快照的会话生效
 // （经 effectiveModel 取快照内置模型）。
 func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	snapshot := &countingStub{name: "snapshot", model: "s"}
@@ -110,9 +110,9 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	if builds["a"] != 2 || builds["b"] != 1 {
 		t.Fatalf("应只重建 a：%v", builds)
 	}
-	pb, _ := e.resolveBinding(session.Branch{ID: "x", Kind: session.KindScout, ProviderID: "a"})
+	pb, _ := e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout, ProviderID: "a"})
 	if pb.ModelName() != "v2" {
-		t.Fatalf("绑定分支应立即用新实现：%v", pb.ModelName())
+		t.Fatalf("绑定会话应立即用新实现：%v", pb.ModelName())
 	}
 
 	// Delete：删 backing + 失效后该 ID 不可再解析，回落快照。
@@ -121,7 +121,7 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	if _, err := e.providerByID("a"); err == nil {
 		t.Fatalf("删掉的 ID 应不可再解析")
 	}
-	pDel, _ := e.resolveBinding(session.Branch{ID: "x", Kind: session.KindScout, ProviderID: "a"})
+	pDel, _ := e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout, ProviderID: "a"})
 	if pDel != snapshot {
 		t.Fatalf("删掉的 ID 应回落快照，实际 %v", pDel)
 	}
@@ -131,15 +131,15 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	e.SetProvider(runtime)
 	e.SetDefaultProviderID("")
 	e.InvalidateProviderCache("b")
-	bound, boundModel := e.resolveBinding(session.Branch{ID: "x", Kind: session.KindScout, ProviderID: "b"})
+	bound, boundModel := e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout, ProviderID: "b"})
 	if bound.ModelName() != "cfg-m" {
-		t.Fatalf("绑定分支应回落配置钉死模型 cfg-m，实际 %v", bound.ModelName())
+		t.Fatalf("绑定会话应回落配置钉死模型 cfg-m，实际 %v", bound.ModelName())
 	}
 	if boundModel != "" {
-		t.Fatalf("绑定分支 Model 空时不应保留运行时覆盖，实际 %q", boundModel)
+		t.Fatalf("绑定会话 Model 空时不应保留运行时覆盖，实际 %q", boundModel)
 	}
-	unbound, _ := e.resolveBinding(session.Branch{ID: "y", Kind: session.KindScout})
+	unbound, _ := e.resolveBinding(session.Thread{ID: "y", Kind: session.KindScout})
 	if unbound != runtime {
-		t.Fatalf("无绑定分支应走运行时快照，实际 %v", unbound)
+		t.Fatalf("无绑定会话应走运行时快照，实际 %v", unbound)
 	}
 }

@@ -9,55 +9,73 @@ import (
 	"github.com/xcrong/tree/internal/session"
 )
 
-// EventType 是事件名。
+// EventType 是事件名：统一 thread.* 一套（Thread 与 SubThread 共用，
+// SubThread 事件多带 ParentThreadID 区分）。
 type EventType string
 
 const (
-	EventBranchCreated     EventType = "branch.created"
-	EventTurnStarted       EventType = "turn.started"
-	EventToolStarted       EventType = "tool.started"
-	EventToolFinished      EventType = "tool.finished"
-	EventApprovalRequired  EventType = "approval_required" // 保留枚举；去权限门后 loop 不再发送
-	EventTaskUpdated       EventType = "task.updated"
-	EventBranchCompleted   EventType = "branch.completed"
-	EventBranchFailed      EventType = "branch.failed"
-	EventBranchInterrupted EventType = "branch.interrupted"
-	EventBranchDeleted     EventType = "branch.deleted"
-	EventBranchArchived    EventType = "branch.archived" // Payload bool：true=归档，false=取消归档
+	EventThreadCreated     EventType = "thread.created"
+	EventTurnStarted       EventType = "thread.turn_started"
+	EventToolStarted       EventType = "thread.tool_started"
+	EventToolFinished      EventType = "thread.tool_finished"
+	EventApprovalRequired  EventType = "thread.approval_required" // 保留枚举；去权限门后 loop 永不发送
+	EventTaskUpdated       EventType = "thread.task_updated"
+	EventThreadCompleted   EventType = "thread.completed"
+	EventThreadFailed      EventType = "thread.failed"
+	EventThreadInterrupted EventType = "thread.interrupted"
+	EventThreadDeleted     EventType = "thread.deleted"
+	EventThreadArchived    EventType = "thread.archived" // Payload bool：true=归档，false=取消归档
 )
 
 // Event 是 Engine 发出的统一事件。
+// ThreadID 是会话 ID（Thread/SubThread 共用 th_ 序列）；ParentThreadID 仅 SubThread
+// 事件非空（指向父 Thread）；BranchID 是项目筐 ID（建筐/删筐时 ThreadID 为空）。
 type Event struct {
-	Type     EventType
-	BranchID string
-	ParentID string
-	TaskID   string
-	CallID   string
-	Payload  any
-	At       time.Time
+	Type           EventType
+	ThreadID       string
+	ParentThreadID string
+	BranchID       string
+	TaskID         string
+	CallID         string
+	Payload        any
+	At             time.Time
 }
 
 // Engine 是后端接口（engine.Engine 实现，供 transport 挂载 REST+SSE）。
-// Approve 为形式 no-op（无审批门控，任意 callID 返回 nil）。
-// Delete/Archive 是侧栏最小集：Delete 级联删整棵子树（每分支 map+落盘文件删，
-// 只对子树根做父 Children 摘除，每被删分支各发一条 branch.deleted 先子后父；
-// Depth0 根筐不可删，子树内任一分支正在跑则整单拒绝）；
-// Archive 第二参 true=归档（状态标 archived，文件留盘，默认隐藏），
-// false=取消归档（状态回 pending）。归档禁 Prompt/禁 spawn（灰掉）。
+// 无审批门控，Approve 为 engine 侧形式 no-op（transport 无路由调用）。
+// DeleteThread 级联删主会话与其子会话（每会话 map+落盘文件删，筐 ThreadIDs 摘除，
+// 每被删会话各发一条 thread.deleted 先子后父）；DeleteSubThread 删单个子会话
+// （父 Thread Children 摘除，单条 deleted 带父 Thread）；归档禁 Prompt/禁开子。
 type Engine interface {
-	CreateBranch(ctx context.Context, goal string, ws []session.Workspace) session.Branch
-	CreateBranchWithProvider(ctx context.Context, goal string, ws []session.Workspace, providerID, model string) session.Branch
-	Spawn(ctx context.Context, parentID, name, task string, kind session.SessionKind) (session.Branch, string, error)
-	SpawnWithProvider(ctx context.Context, parentID, name, task string, kind session.SessionKind, providerID, model string) (session.Branch, string, error)
+	CreateBranch(ctx context.Context, title string) session.Branch
 	GetBranch(id string) (session.Branch, bool)
-	Prompt(ctx context.Context, branchID, text string) (string, error)
-	Approve(ctx context.Context, callID string, ok bool) error
-	Interrupt(branchID string) error
-	DeleteBranch(branchID string) error
-	ArchiveBranch(branchID string, archived bool) error
-	// SetWorkspaces 整体替换分支工作区（空分支事后绑定的补救口）。
-	SetWorkspaces(branchID string, ws []session.Workspace) error
+	ListBranches() []session.Branch
+	AttachThread(branchID, threadID string) error
+	CreateThread(ctx context.Context, title string, ws []session.Workspace) session.Thread
+	CreateThreadWithProvider(ctx context.Context, title string, ws []session.Workspace, providerID, model string) session.Thread
+	SpawnSubThread(ctx context.Context, threadID, title, task string, kind session.ThreadKind) (session.SubThread, string, error)
+	SpawnSubThreadWithProvider(ctx context.Context, threadID, title, task string, kind session.ThreadKind, providerID, model string) (session.SubThread, string, error)
+	GetThread(id string) (session.Thread, bool)
+	GetSubThread(id string) (session.SubThread, bool)
+	Prompt(ctx context.Context, threadID, text string) (string, error)
+	Interrupt(threadID string) error
+	Revert(threadID string, keepMsgs int) error
+	DeleteThread(threadID string) error
+	DeleteSubThread(subID string) error
+	ArchiveThread(threadID string, archived bool) error
+	ArchiveSubThread(subID string, archived bool) error
+	// SetWorkspaces 整体替换会话工作区（空会话事后绑定的补救口）。
+	SetWorkspaces(threadID string, ws []session.Workspace) error
+	ListThreads(includeArchived bool) []session.Thread
+	ListSubThreads(includeArchived bool) []session.SubThread
+	LoadThreads(includeArchived bool) error
 	Subscribe() <-chan Event
+}
+
+// ThreadStore 是 HTTP 层需要的 Engine 能力：transport.Engine 全集
+// （engine.Engine 已实现，直接满足）。
+type ThreadStore interface {
+	Engine
 }
 
 // EventBus 是内存扇出，供 SSE 给所有 UI 订阅。
@@ -74,14 +92,14 @@ func NewEventBus() *EventBus {
 // Publish 广播，终端事件（completed/failed/interrupted）永不丢：
 // 先 RLock 拷贝订阅表即释放，发送全在锁外；终端事件锁外重试最多 5s，
 // 仍满则丢弃并计数日志；TaskUpdated 等增量允许直接丢弃，
-// 丢失的增量由 BranchCompleted 全量兜底。
+// 丢失的增量由 ThreadCompleted 全量兜底。
 func (b *EventBus) Publish(e Event) {
 	if e.At.IsZero() {
 		e.At = time.Now()
 	}
-	terminal := e.Type == EventBranchCompleted ||
-		e.Type == EventBranchFailed ||
-		e.Type == EventBranchInterrupted
+	terminal := e.Type == EventThreadCompleted ||
+		e.Type == EventThreadFailed ||
+		e.Type == EventThreadInterrupted
 	b.mu.RLock()
 	subs := make([]chan Event, 0, len(b.subs))
 	for ch := range b.subs {
@@ -111,7 +129,7 @@ func (b *EventBus) Publish(e Event) {
 		}
 	}
 	if dropped > 0 {
-		slog.Warn("事件总线丢弃终端事件", "type", string(e.Type), "branch", e.BranchID, "task", e.TaskID, "dropped", dropped)
+		slog.Warn("事件总线丢弃终端事件", "type", string(e.Type), "thread", e.ThreadID, "task", e.TaskID, "dropped", dropped)
 	}
 }
 

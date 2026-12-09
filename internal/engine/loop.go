@@ -20,27 +20,29 @@ import (
 	"github.com/xcrong/tree/internal/transport"
 )
 
-// Engine 是最小可用后端链：prompt→loop→runLoop。
-// 单 Branch 串行；同 Repo 写互斥读并行；取消 DFS；失败重试该子树；写先存 Diff。
+// Engine 是最小可用后端链：prompt→runLoop。
+// 单 Thread 串行；同 Repo 写互斥读并行；取消 DFS；失败重试该 Thread；写先存 Diff。
 // 工具全自动放行，无审批（Approve 为形式 no-op）。
 type Engine struct {
-	mu        sync.Mutex
-	branches  map[string]*session.Branch
-	running   map[string]bool
-	locks     map[string]*sync.Mutex
-	cancels   map[string]context.CancelFunc
-	repoLocks map[string]*sync.RWMutex
+	mu         sync.Mutex
+	threads    map[string]*session.Thread
+	subThreads map[string]*session.SubThread
+	branches   map[string]*session.Branch
+	running    map[string]bool
+	locks      map[string]*sync.Mutex
+	cancels    map[string]context.CancelFunc
+	repoLocks  map[string]*sync.RWMutex
 
 	provider providers.Provider
 	provMu   sync.RWMutex // provider 热切换锁：切换只影响新 turn，在跑 turn 保持旧实现
 	registry *tools.Registry
 	bus      *transport.EventBus
 
-	// 分模型绑定（见 provider_binding.go）：resolver 按 ID 构建并缓存，kind 默认绑定，全局默认供应商 ID 与模型覆盖。
+	// 分模型绑定（见 provider_binding.go）：resolver 按 ID 构建并缓存，工种默认绑定，全局默认供应商 ID 与模型覆盖。
 	bindingMu         sync.Mutex
 	resolver          func(providerID string) (providers.Provider, error)
 	providerCache     map[string]providers.Provider
-	kindDefaults      map[session.SessionKind]ProviderRef
+	kindDefaults      map[session.ThreadKind]ProviderRef
 	defaultProviderID string
 	defaultModel      string
 
@@ -48,6 +50,8 @@ type Engine struct {
 
 	idSeq   atomic.Int64
 	taskSeq atomic.Int64
+	// branchSeq 是项目筐 br_N 序列（与会话 th_ 序列互斥）。
+	branchSeq atomic.Int64
 
 	// storeDir 会话落盘目录（见 persist.go）；空=未启用，变异点保存为 no-op。
 	storeDir string
@@ -79,6 +83,8 @@ func New(p providers.Provider, bus *transport.EventBus, reg *tools.Registry) *En
 		reg = tools.NewRegistry()
 	}
 	return &Engine{
+		threads:       map[string]*session.Thread{},
+		subThreads:    map[string]*session.SubThread{},
 		branches:      map[string]*session.Branch{},
 		running:       map[string]bool{},
 		locks:         map[string]*sync.Mutex{},
@@ -89,7 +95,7 @@ func New(p providers.Provider, bus *transport.EventBus, reg *tools.Registry) *En
 		bus:           bus,
 		maxIters:      DefaultMaxIters,
 		providerCache: map[string]providers.Provider{},
-		kindDefaults:  map[session.SessionKind]ProviderRef{},
+		kindDefaults:  map[session.ThreadKind]ProviderRef{},
 	}
 }
 
@@ -130,12 +136,12 @@ func (e *Engine) SetProvider(p providers.Provider) {
 	e.provider = p
 }
 
-func (e *Engine) nextID() string {
-	return fmt.Sprintf("br_%d", e.idSeq.Add(1))
+func (e *Engine) nextThreadID() string {
+	return fmt.Sprintf("th_%d", e.idSeq.Add(1))
 }
 
-// branchLock 取单 Branch 串行锁。
-func (e *Engine) branchLock(id string) *sync.Mutex {
+// threadLock 取单 Thread 串行锁（Thread 与子会话共用一套锁表，统一 th_ 前缀不区分）。
+func (e *Engine) threadLock(id string) *sync.Mutex {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	l, ok := e.locks[id]
@@ -148,18 +154,18 @@ func (e *Engine) branchLock(id string) *sync.Mutex {
 
 // repoLock 取同 Repo 锁：写互斥，读可并行。
 // key 由全部 Workspace 的 Path+Repo+Scope 哈希决定（防只看 [0] 导致的跨仓碰撞）；
-// 空 Workspace 用 branchID 回退（防所有空分支全挤在一把锁上）。
+// 空 Workspace 用 threadID 回退（防所有空会话全挤在一把锁上）。
 // 调用方须在 e.mu 内拷贝 Workspaces 后再调 repoLockByKey（见 execWithRepoLock），
 // 防并发变异导致的数据竞态。
-func (e *Engine) repoLock(b *session.Branch) *sync.RWMutex {
-	return e.repoLockByKey(repoKey(b.Workspaces, b.ID))
+func (e *Engine) repoLock(ws []session.Workspace, id string) *sync.RWMutex {
+	return e.repoLockByKey(repoKey(ws, id))
 }
 
 // repoKey 算同 Repo 锁的 key：全部 WS 的 Path|Repo|Scope 排序后 fnv64。
-// 空 WS 回退 branch:ID，保证隔离。
-func repoKey(ws []session.Workspace, branchID string) string {
+// 空 WS 回退 thread:ID，保证隔离。
+func repoKey(ws []session.Workspace, threadID string) string {
 	if len(ws) == 0 {
-		return "branch:" + branchID
+		return "thread:" + threadID
 	}
 	parts := make([]string, 0, len(ws))
 	for _, w := range ws {
@@ -186,238 +192,334 @@ func (e *Engine) repoLockByKey(key string) *sync.RWMutex {
 	return l
 }
 
-// CreateBranch 建 Depth1 会话分支（Depth0 根筐不跑 LLM，由调用方自行组织）。
-// goal 为空/空白时回退 session.DefaultGoal（新建不强制填标题，首轮成功后自动改写）。
-func (e *Engine) CreateBranch(ctx context.Context, goal string, ws []session.Workspace) session.Branch {
-	return e.CreateBranchWithProvider(ctx, goal, ws, "", "")
+// CreateThread 建主会话（跑主 agent 的单位）。
+// title 为空/空白时回退 DefaultThreadTitle（新建不强制填标题，首轮成功后自动改写）。
+func (e *Engine) CreateThread(ctx context.Context, title string, ws []session.Workspace) session.Thread {
+	return e.CreateThreadWithProvider(ctx, title, ws, "", "")
 }
 
-// CreateBranchWithProvider 同 CreateBranch 并支持显式供应商/模型绑定。
-// 绑定 materialize 口径（双保险）：显式入参 > kind 默认（worker）> 空；
-// 落盘存入解析结果，运行时 resolveBinding 仍兜底（配置热改/老落盘分支绑定为空时回落全局）。
-func (e *Engine) CreateBranchWithProvider(_ context.Context, goal string, ws []session.Workspace, providerID, model string) session.Branch {
+// CreateThreadWithProvider 同 CreateThread 并支持显式供应商/模型绑定。
+// 绑定 materialize 口径（双保险）：显式入参 > 工种默认（worker）> 空；
+// 落盘存入解析结果，运行时 resolveBinding 仍兜底（配置热改/老落盘绑定为空时回落全局）。
+func (e *Engine) CreateThreadWithProvider(_ context.Context, title string, ws []session.Workspace, providerID, model string) session.Thread {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if strings.TrimSpace(goal) == "" {
-		goal = session.DefaultGoal
+	if strings.TrimSpace(title) == "" {
+		title = session.DefaultThreadTitle
 	}
 	kd := e.kindDefault(session.KindWorker)
 	providerID = firstNonEmpty(providerID, kd.ProviderID)
 	model = firstNonEmpty(model, kd.Model)
-	b := &session.Branch{
-		ID:         e.nextID(),
-		Depth:      1,
+	t := &session.Thread{
+		ID:         e.nextThreadID(),
 		Kind:       session.KindWorker,
-		Goal:       goal,
+		Title:      title,
 		Status:     session.StatusPending,
 		Workspaces: ws,
 		ProviderID: providerID,
 		Model:      model,
 	}
-	e.branches[b.ID] = b
-	e.saveOneLocked(b)
-	e.bus.Publish(transport.Event{Type: transport.EventBranchCreated, BranchID: b.ID, Payload: goal})
-	return *b
+	e.threads[t.ID] = t
+	e.saveThreadLocked(t)
+	e.bus.Publish(transport.Event{Type: transport.EventThreadCreated, ThreadID: t.ID, Payload: title})
+	return *t
 }
 
-// DeleteBranch 级联删整棵子树：每分支 map 摘除 + 落盘文件删；只对子树根做父 Children 摘除。
-// Depth0 根筐不可删；归档分支可删（删即清盘）。
-// 通过检查后 cancelDFS 中断整棵子树运行；子树内任一分支 running（含调用时 running 标记）则整单拒绝。
+// DeleteThread 级联删主会话与其子会话：每会话 map 摘除 + 落盘文件删；只对根做父摘除（本层即根）。
+// 归档会话可删（删即清盘）。
+// 通过检查后 cancelDFS 中断整棵运行；会话内任一 running（含调用时 running 标记）则整单拒绝。
 // 文件不存在视为已删；文件删失败只 warn 记首错返回（map 照删，供 UI 提示后重试不管）。
-// 跑中禁删：只取子树根分支锁 TryLock 快拒（不逐个加锁防死锁），失败报“正在跑”（与 Prompt 同口径），
-// e.mu 内再查整棵子树 running 标记（与 Prompt/Revert 双重口径一致），防删 map/文件与 runLoop 并发竞态。
-// 事件：每被删分支各发一条 branch.deleted（先子后父，供前端逐个摘除），Payload 沿用无 Payload 口径。
-func (e *Engine) DeleteBranch(branchID string) error {
-	l := e.branchLock(branchID)
+// 跑中禁删：只取根锁 TryLock 快拒（不逐个加锁防死锁），失败报“正在跑”（与 Prompt 同口径），
+// e.mu 内再查整棵 running 标记（与 Prompt/Revert 双重口径一致），防删 map/文件与 runLoop 并发竞态。
+// 事件：每被删会话各发一条 deleted（先子后父，供前端逐个摘除），Payload 沿用无 Payload 口径。
+func (e *Engine) DeleteThread(threadID string) error {
+	l := e.threadLock(threadID)
 	if !l.TryLock() {
-		slog.Warn("delete 拒绝：分支串行中", "branch", branchID)
-		return fmt.Errorf("分支 %s 正在跑，稍后重试", branchID)
+		slog.Warn("delete 拒绝：会话串行中", "thread", threadID)
+		return fmt.Errorf("Thread %s 正在跑，稍后重试", threadID)
 	}
 	defer l.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	b, ok := e.branches[branchID]
+	t, ok := e.threads[threadID]
 	if !ok {
-		return fmt.Errorf("分支 %s 不存在", branchID)
+		return fmt.Errorf("Thread %s 不存在", threadID)
 	}
-	if b.Depth == 0 {
-		return fmt.Errorf("Depth0 根筐不可删")
+	// 收集删除序（先子后父）。
+	order := make([]string, 0, len(t.Children)+1)
+	seen := make(map[string]bool, len(t.Children)+1)
+	for _, cid := range t.Children {
+		if cid == threadID || seen[cid] {
+			continue
+		}
+		seen[cid] = true
+		if _, ok := e.subThreads[cid]; !ok {
+			continue
+		}
+		order = append(order, cid)
 	}
-	// 收集整棵子树（后序：先子后父），visited 防环（脏 Children 形态）。
-	visited := make(map[string]bool)
-	var order []string
-	var dfs func(cur string)
-	dfs = func(cur string) {
-		if visited[cur] {
-			return
-		}
-		visited[cur] = true
-		br, ok := e.branches[cur]
-		if !ok {
-			return
-		}
-		for _, cid := range br.Children {
-			if cid == cur {
-				continue
-			}
-			if _, ok := e.branches[cid]; !ok {
-				continue
-			}
-			dfs(cid)
-		}
-		order = append(order, cur)
-	}
-	dfs(branchID)
-	// 同 Revert：runLoop 异步抢锁窗口内 TryLock 可能成功，须再查整棵子树 running 快拒。
+	order = append(order, threadID)
+	// 同 Revert：runLoop 异步抢锁窗口内 TryLock 可能成功，须再查整棵 running 快拒。
 	for _, id := range order {
 		if e.running[id] {
-			slog.Warn("delete 拒绝：子树串行中", "branch", branchID, "running", id)
-			return fmt.Errorf("子树中有正在跑的分支，稍后重试")
+			slog.Warn("delete 拒绝：子树串行中", "thread", threadID, "running", id)
+			return fmt.Errorf("子树中有正在跑的会话，稍后重试")
 		}
 	}
-	e.cancelDFS(branchID)
-	parentOf := make(map[string]string, len(order))
-	for _, id := range order {
-		if br, ok := e.branches[id]; ok {
-			parentOf[id] = br.ParentID
-		}
-	}
-	parentID := parentOf[branchID]
+	e.cancelDFS(threadID)
 	var firstErr error
 	if e.storeDir != "" {
 		for _, id := range order {
-			if err := session.DeleteBranchFile(e.storeDir, id); err != nil {
-				slog.Warn("分支删盘失败", "branch", id, "err", logging.ErrText(err, 200))
+			if err := session.DeleteThreadFile(e.storeDir, id); err != nil {
+				slog.Warn("会话删盘失败", "thread", id, "err", logging.ErrText(err, 200))
 				if firstErr == nil {
 					firstErr = err
 				}
 			}
 		}
 	}
+	branchID := t.BranchID
+	e.detachThreadFromBranchLocked(threadID)
 	for _, id := range order {
 		delete(e.cancels, id)
 		delete(e.running, id)
 		delete(e.locks, id)
-		delete(e.branches, id)
+		delete(e.threads, id)
+		delete(e.subThreads, id)
 	}
-	if parentID != "" {
-		if p, ok := e.branches[parentID]; ok {
-			kept := make([]string, 0, len(p.Children))
-			for _, cid := range p.Children {
-				if cid != branchID {
-					kept = append(kept, cid)
-				}
-			}
-			p.Children = kept
-			e.saveOneLocked(p)
+	parentOf := make(map[string]string, len(order))
+	parentOf[threadID] = ""
+	for _, cid := range order {
+		if cid != threadID {
+			parentOf[cid] = threadID
 		}
 	}
 	for _, id := range order {
-		e.bus.Publish(transport.Event{Type: transport.EventBranchDeleted, BranchID: id, ParentID: parentOf[id]})
+		e.bus.Publish(transport.Event{Type: transport.EventThreadDeleted, ThreadID: id, ParentThreadID: parentOf[id], BranchID: branchID})
 	}
 	return firstErr
 }
 
-// ArchiveBranch 标 archived/取消归档：归档中断本子树运行（子由各自 runLoop 落
-// cancelled），本分支状态标 archived，文件留盘；取消归档状态回 pending。
-// Depth0 根筐不可归档；重复标同值幂等 nil。
-// 归档后 Prompt 禁发、CanSpawn 禁开子（灰掉）；只有本方法能解封，
-// runLoop 尾态经 setStatus 守卫不得覆盖 archived。
-// 与 Delete 区分：Delete 只取消本分支且跑中禁删（TryLock 快拒）；Archive 允许跑中
-// 归档（中断子树语义），故故意不取分支锁，快拒会卡死“归档跑中任务”主流程。
-// 跑中归档后消息不再追加由 appendAssistant/appendToolResult/runTools 入口守卫保证。
-func (e *Engine) ArchiveBranch(branchID string, archived bool) error {
+// DeleteSubThread 删单个子会话：map 摘除 + 落盘文件删 + 父 Thread Children 摘除。
+// 跑中禁删（TryLock 快拒 + running 双重检查，与 Prompt 同口径）；不存在报错；文件幂等。
+// 事件：单条 thread.deleted，带父 Thread 与项目筐。
+func (e *Engine) DeleteSubThread(subID string) error {
+	l := e.threadLock(subID)
+	if !l.TryLock() {
+		slog.Warn("delete 拒绝：子会话串行中", "thread", subID)
+		return fmt.Errorf("子会话 %s 正在跑，稍后重试", subID)
+	}
+	defer l.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	b, ok := e.branches[branchID]
+	s, ok := e.subThreads[subID]
 	if !ok {
-		return fmt.Errorf("分支 %s 不存在", branchID)
+		return fmt.Errorf("子会话 %s 不存在", subID)
 	}
-	if b.Depth == 0 {
-		return fmt.Errorf("Depth0 根筐不可归档")
+	if e.running[subID] {
+		slog.Warn("delete 拒绝：子会话串行中", "thread", subID)
+		return fmt.Errorf("子会话 %s 正在跑，稍后重试", subID)
+	}
+	if cancel, ok := e.cancels[subID]; ok {
+		cancel()
+	}
+	parentID := s.ParentThreadID
+	if e.storeDir != "" {
+		if err := session.DeleteThreadFile(e.storeDir, subID); err != nil {
+			slog.Warn("子会话删盘失败", "thread", subID, "err", logging.ErrText(err, 200))
+			delete(e.cancels, subID)
+			delete(e.running, subID)
+			delete(e.locks, subID)
+			delete(e.subThreads, subID)
+			if p, ok := e.threads[parentID]; ok {
+				kept := make([]string, 0, len(p.Children))
+				for _, cid := range p.Children {
+					if cid != subID {
+						kept = append(kept, cid)
+					}
+				}
+				p.Children = kept
+				e.saveThreadLocked(p)
+			}
+			e.bus.Publish(transport.Event{Type: transport.EventThreadDeleted, ThreadID: subID, ParentThreadID: parentID, BranchID: s.BranchID})
+			return err
+		}
+	}
+	delete(e.cancels, subID)
+	delete(e.running, subID)
+	delete(e.locks, subID)
+	delete(e.subThreads, subID)
+	if p, ok := e.threads[parentID]; ok {
+		kept := make([]string, 0, len(p.Children))
+		for _, cid := range p.Children {
+			if cid != subID {
+				kept = append(kept, cid)
+			}
+		}
+		p.Children = kept
+		e.saveThreadLocked(p)
+	}
+	e.bus.Publish(transport.Event{Type: transport.EventThreadDeleted, ThreadID: subID, ParentThreadID: parentID, BranchID: s.BranchID})
+	return nil
+}
+
+// ArchiveThread 标 archived/取消归档：归档中断本会话及子会话运行（子由各自 runLoop 落
+// cancelled），本会话状态标 archived，文件留盘；取消归档状态回 pending。
+// 归档后 Prompt 禁发、禁开子（灰掉）；只有本方法能解封，
+// runLoop 尾态经 setStatus 守卫不得覆盖 archived。
+// 与 Delete 区分：Delete 只取消本会话且跑中禁删（TryLock 快拒）；Archive 允许跑中
+// 归档（中断语义），故故意不取会话锁，快拒会卡死“归档跑中任务”主流程。
+// 跑中归档后消息不再追加由 appendAssistant/appendToolResult/runTools 入口守卫保证。
+func (e *Engine) ArchiveThread(threadID string, archived bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, ok := e.threads[threadID]
+	if !ok {
+		return fmt.Errorf("Thread %s 不存在", threadID)
 	}
 	want := session.StatusArchived
 	if !archived {
 		want = session.StatusPending
 	}
-	if b.Status == want {
+	if t.Status == want {
 		return nil
 	}
 	if archived {
-		e.cancelDFS(branchID)
+		e.cancelDFS(threadID)
 	}
-	b.Status = want
-	e.saveOneLocked(b)
-	e.bus.Publish(transport.Event{Type: transport.EventBranchArchived, BranchID: branchID, Payload: archived})
+	t.Status = want
+	e.saveThreadLocked(t)
+	e.bus.Publish(transport.Event{Type: transport.EventThreadArchived, ThreadID: threadID, BranchID: t.BranchID, Payload: archived})
 	return nil
 }
 
-// GetBranch 取分支快照。
-func (e *Engine) GetBranch(id string) (session.Branch, bool) {
+// ArchiveSubThread 标子会话 archived/取消归档：语义与 ArchiveThread 一致（中断自身运行，文件留盘）。
+// 归档后 Prompt 禁发；只有本方法能解封。
+func (e *Engine) ArchiveSubThread(subID string, archived bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	b, ok := e.branches[id]
+	s, ok := e.subThreads[subID]
 	if !ok {
-		return session.Branch{}, false
+		return fmt.Errorf("子会话 %s 不存在", subID)
 	}
-	return *b, true
+	want := session.StatusArchived
+	if !archived {
+		want = session.StatusPending
+	}
+	if s.Status == want {
+		return nil
+	}
+	if archived {
+		e.cancelDFS(subID)
+	}
+	s.Status = want
+	e.saveSubThreadLocked(s)
+	e.bus.Publish(transport.Event{Type: transport.EventThreadArchived, ThreadID: subID, BranchID: s.BranchID, Payload: archived})
+	return nil
 }
 
-// Prompt 追加用户消息并起 runLoop。单 Branch 串行：已在跑则拒绝。
-// 用 TryLock 快拒：runLoop 全程持有分支锁，阻塞 Lock 会卡住 UI 线程，
+// GetThread 取主会话快照。
+func (e *Engine) GetThread(id string) (session.Thread, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, ok := e.threads[id]
+	if !ok {
+		return session.Thread{}, false
+	}
+	return *t, true
+}
+
+// GetSubThread 取子会话快照。
+func (e *Engine) GetSubThread(id string) (session.SubThread, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s, ok := e.subThreads[id]
+	if !ok {
+		return session.SubThread{}, false
+	}
+	return *s, true
+}
+
+// Prompt 追加用户消息并起 runLoop（Thread 与子会话共用入口，按 ID 分流）。单会话串行：已在跑则拒绝。
+// 用 TryLock 快拒：runLoop 全程持有会话锁，阻塞 Lock 会卡住 UI 线程，
 // 必须立即返回“正在跑”而不是等一整个流式循环。
-func (e *Engine) Prompt(ctx context.Context, branchID, text string) (string, error) {
-	l := e.branchLock(branchID)
+func (e *Engine) Prompt(ctx context.Context, threadID, text string) (string, error) {
+	l := e.threadLock(threadID)
 	if !l.TryLock() {
-		slog.Warn("prompt 拒绝：分支串行中", "branch", branchID, "textLen", len(text))
-		return "", fmt.Errorf("分支 %s 正在跑，单 Branch 串行", branchID)
+		slog.Warn("prompt 拒绝：会话串行中", "thread", threadID, "textLen", len(text))
+		return "", fmt.Errorf("Thread %s 正在跑，单 Thread 串行", threadID)
 	}
 	defer l.Unlock()
 	e.mu.Lock()
-	b, ok := e.branches[branchID]
-	if !ok {
+	if t, ok := e.threads[threadID]; ok {
+		if t.Status == session.StatusArchived {
+			e.mu.Unlock()
+			slog.Warn("prompt 拒绝：已归档", "thread", threadID)
+			return "", fmt.Errorf("Thread %s 已归档，取消归档后可发", threadID)
+		}
+		if len(t.Workspaces) == 0 {
+			e.mu.Unlock()
+			slog.Warn("prompt 拒绝：未绑定工作区", "thread", threadID)
+			return "", fmt.Errorf("会话未绑定工作区，请先绑定后再发")
+		}
+		if e.running[threadID] {
+			e.mu.Unlock()
+			slog.Warn("prompt 拒绝：会话串行中", "thread", threadID, "textLen", len(text))
+			return "", fmt.Errorf("Thread %s 正在跑，单 Thread 串行", threadID)
+		}
+		t.Messages = append(t.Messages, session.Message{
+			Role:   "user",
+			Blocks: []session.Block{{Kind: "text", Text: text}},
+		})
+		t.Status = session.StatusRunning
+		taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
+		// 生命周期由 Interrupt/cancelDFS 管理：剥离调用方取消，但保留 values/deadline
+		// （此处用 WithoutCancel 包一层再 WithCancel，使 UI 断开不杀后台任务）。
+		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		e.cancels[threadID] = cancel
+		e.running[threadID] = true
+		e.saveThreadLocked(t)
 		e.mu.Unlock()
-		slog.Warn("prompt 拒绝：分支不存在", "branch", branchID, "known", len(e.branches))
-		return "", fmt.Errorf("分支 %s 不存在", branchID)
-	}
-	if b.Status == session.StatusArchived {
-		e.mu.Unlock()
-		slog.Warn("prompt 拒绝：已归档", "branch", branchID)
-		return "", fmt.Errorf("分支 %s 已归档，取消归档后可发", branchID)
-	}
-	if b.Depth == 0 {
-		e.mu.Unlock()
-		slog.Warn("prompt 拒绝：Depth0 根筐", "branch", branchID)
-		return "", fmt.Errorf("Depth0 根筐不跑 LLM")
-	}
-	if len(b.Workspaces) == 0 {
-		e.mu.Unlock()
-		slog.Warn("prompt 拒绝：未绑定工作区", "branch", branchID)
-		return "", fmt.Errorf("分支未绑定工作区，请先绑定后再发")
-	}
-	if e.running[branchID] {
-		e.mu.Unlock()
-		slog.Warn("prompt 拒绝：分支串行中", "branch", branchID, "textLen", len(text))
-		return "", fmt.Errorf("分支 %s 正在跑，单 Branch 串行", branchID)
-	}
-	b.Messages = append(b.Messages, session.Message{
-		Role:   "user",
-		Blocks: []session.Block{{Kind: "text", Text: text}},
-	})
-	b.Status = session.StatusRunning
-	taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
-	// 生命周期由 Interrupt/cancelDFS 管理：剥离调用方取消，但保留 values/deadline
-	// （context.WithoutCancel 只去取消，连 deadline 一起剥离后由 runLoop 限时兜底；
-	// 此处用 WithoutCancel 包一层再 WithCancel，使 UI 断开不杀后台任务）。
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	e.cancels[branchID] = cancel
-	e.running[branchID] = true
-	e.saveOneLocked(b)
-	e.mu.Unlock()
 
-	slog.Info("prompt 已受理", "branch", branchID, "task", taskID, "textLen", len(text))
-	go e.runLoop(runCtx, branchID, taskID)
-	return taskID, nil
+		slog.Info("prompt 已受理", "thread", threadID, "task", taskID, "textLen", len(text))
+		go e.runLoop(runCtx, threadID, taskID)
+		return taskID, nil
+	}
+	if s, ok := e.subThreads[threadID]; ok {
+		if s.Status == session.StatusArchived {
+			e.mu.Unlock()
+			slog.Warn("prompt 拒绝：子会话已归档", "thread", threadID)
+			return "", fmt.Errorf("子会话 %s 已归档，取消归档后可发", threadID)
+		}
+		if len(s.Workspaces) == 0 {
+			e.mu.Unlock()
+			slog.Warn("prompt 拒绝：子会话未绑定工作区", "thread", threadID)
+			return "", fmt.Errorf("会话未绑定工作区，请先绑定后再发")
+		}
+		if e.running[threadID] {
+			e.mu.Unlock()
+			slog.Warn("prompt 拒绝：子会话串行中", "thread", threadID, "textLen", len(text))
+			return "", fmt.Errorf("子会话 %s 正在跑，单 Thread 串行", threadID)
+		}
+		s.Messages = append(s.Messages, session.Message{
+			Role:   "user",
+			Blocks: []session.Block{{Kind: "text", Text: text}},
+		})
+		s.Status = session.StatusRunning
+		taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
+		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		e.cancels[threadID] = cancel
+		e.running[threadID] = true
+		e.saveSubThreadLocked(s)
+		e.mu.Unlock()
+
+		slog.Info("prompt 已受理", "thread", threadID, "task", taskID, "textLen", len(text))
+		go e.runLoop(runCtx, threadID, taskID)
+		return taskID, nil
+	}
+	e.mu.Unlock()
+	slog.Warn("prompt 拒绝：会话不存在", "thread", threadID, "known", len(e.threads)+len(e.subThreads))
+	return "", fmt.Errorf("Thread %s 不存在", threadID)
 }
 
 // Approve 形式 no-op：无审批门控，任意 callID 直接返回 nil。
@@ -425,14 +527,16 @@ func (e *Engine) Approve(_ context.Context, _ string, _ bool) error {
 	return nil
 }
 
-// Interrupt 取消 DFS：本分支及所有子孙。
-func (e *Engine) Interrupt(branchID string) error {
+// Interrupt 取消运行：主会话 ID 则中断自身及全部子会话；子会话 ID 则只中断自身。
+func (e *Engine) Interrupt(threadID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if _, ok := e.branches[branchID]; !ok {
-		return fmt.Errorf("分支 %s 不存在", branchID)
+	if _, ok := e.threads[threadID]; !ok {
+		if _, ok := e.subThreads[threadID]; !ok {
+			return fmt.Errorf("Thread %s 不存在", threadID)
+		}
 	}
-	e.cancelDFS(branchID)
+	e.cancelDFS(threadID)
 	return nil
 }
 
@@ -447,9 +551,9 @@ func (e *Engine) cancelDFS(id string) {
 		if cancel, ok := e.cancels[cur]; ok {
 			cancel()
 		}
-		if b, ok := e.branches[cur]; ok {
-			seen := make(map[string]bool, len(b.Children))
-			for _, cid := range b.Children {
+		if t, ok := e.threads[cur]; ok {
+			seen := make(map[string]bool, len(t.Children))
+			for _, cid := range t.Children {
 				if cid == cur || seen[cid] {
 					continue
 				}
@@ -467,103 +571,135 @@ func (e *Engine) Subscribe() <-chan transport.Event {
 }
 
 // Revert 截断消息到光标并清 Diff（Diff 只是写审计快照，非文件快照，清即丢审计行）。
-func (e *Engine) Revert(branchID string, keepMsgs int) error {
-	l := e.branchLock(branchID)
+func (e *Engine) Revert(threadID string, keepMsgs int) error {
+	l := e.threadLock(threadID)
 	if !l.TryLock() {
-		slog.Warn("revert 拒绝：分支串行中", "branch", branchID)
-		return fmt.Errorf("分支 %s 正在跑，稍后重试", branchID)
+		slog.Warn("revert 拒绝：会话串行中", "thread", threadID)
+		return fmt.Errorf("Thread %s 正在跑，稍后重试", threadID)
 	}
 	defer l.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	// runLoop 起后先置 running 再异步抢分支锁：TryLock 成功也须再查 running，
+	// runLoop 起后先置 running 再异步抢会话锁：TryLock 成功也须再查 running，
 	// 否则快拒窗口漏检（与 Prompt 双重口径一致）。
-	if e.running[branchID] {
-		slog.Warn("revert 拒绝：分支串行中", "branch", branchID)
-		return fmt.Errorf("分支 %s 正在跑，稍后重试", branchID)
+	if e.running[threadID] {
+		slog.Warn("revert 拒绝：会话串行中", "thread", threadID)
+		return fmt.Errorf("Thread %s 正在跑，稍后重试", threadID)
 	}
-	b, ok := e.branches[branchID]
-	if !ok {
-		return fmt.Errorf("分支 %s 不存在", branchID)
+	if t, ok := e.threads[threadID]; ok {
+		if t.Status == session.StatusArchived {
+			return fmt.Errorf("Thread %s 已归档，取消归档后可改", threadID)
+		}
+		if keepMsgs < 0 || keepMsgs > len(t.Messages) {
+			return fmt.Errorf("keepMsgs %d 越界", keepMsgs)
+		}
+		t.Messages = append([]session.Message(nil), t.Messages[:keepMsgs]...)
+		t.Diff = nil
+		t.Status = session.StatusPending
+		e.saveThreadLocked(t)
+		return nil
 	}
-	if b.Status == session.StatusArchived {
-		return fmt.Errorf("分支 %s 已归档，取消归档后可改", branchID)
+	if s, ok := e.subThreads[threadID]; ok {
+		if s.Status == session.StatusArchived {
+			return fmt.Errorf("子会话 %s 已归档，取消归档后可改", threadID)
+		}
+		if keepMsgs < 0 || keepMsgs > len(s.Messages) {
+			return fmt.Errorf("keepMsgs %d 越界", keepMsgs)
+		}
+		s.Messages = append([]session.Message(nil), s.Messages[:keepMsgs]...)
+		s.Diff = nil
+		s.Status = session.StatusPending
+		e.saveSubThreadLocked(s)
+		return nil
 	}
-	if keepMsgs < 0 || keepMsgs > len(b.Messages) {
-		return fmt.Errorf("keepMsgs %d 越界", keepMsgs)
-	}
-	b.Messages = append([]session.Message(nil), b.Messages[:keepMsgs]...)
-	b.Diff = nil
-	b.Status = session.StatusPending
-	e.saveOneLocked(b)
-	return nil
+	return fmt.Errorf("Thread %s 不存在", threadID)
 }
 
 func (e *Engine) setStatus(id string, s session.Status) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if b, ok := e.branches[id]; ok {
-		// 归档封存：只有 ArchiveBranch 能解封，runLoop 成功/失败/取消尾态不得覆盖。
-		if b.Status == session.StatusArchived && s != session.StatusArchived {
+	if t, ok := e.threads[id]; ok {
+		// 归档封存：只有 Archive 方法能解封，runLoop 成功/失败/取消尾态不得覆盖。
+		if t.Status == session.StatusArchived && s != session.StatusArchived {
 			return
 		}
-		b.Status = s
-		e.saveOneLocked(b)
+		t.Status = s
+		e.saveThreadLocked(t)
+		return
+	}
+	if sub, ok := e.subThreads[id]; ok {
+		if sub.Status == session.StatusArchived && s != session.StatusArchived {
+			return
+		}
+		sub.Status = s
+		e.saveSubThreadLocked(sub)
 	}
 }
 
 // runLoop 核心循环：provider→toolcall→exec→toolresult，直到无工具调用或超限。
-func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
+func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 	loopStart := time.Now()
-	l := e.branchLock(branchID)
+	l := e.threadLock(threadID)
 	l.Lock()
 	defer l.Unlock()
 	defer func() {
 		e.mu.Lock()
-		delete(e.running, branchID)
-		delete(e.cancels, branchID)
+		delete(e.running, threadID)
+		delete(e.cancels, threadID)
 		e.mu.Unlock()
 	}()
 
-	slog.Info("runLoop 开始", "branch", branchID, "task", taskID, "maxIters", e.MaxIters())
-	e.bus.Publish(transport.Event{Type: transport.EventTurnStarted, BranchID: branchID, TaskID: taskID})
+	slog.Info("runLoop 开始", "thread", threadID, "task", taskID, "maxIters", e.MaxIters())
+	e.bus.Publish(transport.Event{Type: transport.EventTurnStarted, ThreadID: threadID, TaskID: taskID})
 	limit := e.MaxIters()
-	// turn 级快照：resolveBinding 取该分支 provider（绑定 > kind 默认 > 全局快照），切换只影响新 turn。
+	// turn 级快照：resolveBinding 取该会话 provider（绑定 > 工种默认 > 全局快照），切换只影响新 turn。
 	e.mu.Lock()
-	var snapB session.Branch
-	if bb, ok := e.branches[branchID]; ok {
-		snapB = *bb
+	var snapT *session.Thread
+	var snapS *session.SubThread
+	if tt, ok := e.threads[threadID]; ok {
+		cp := *tt
+		snapT = &cp
+	} else if ss, ok := e.subThreads[threadID]; ok {
+		cp := *ss
+		snapS = &cp
 	}
 	e.mu.Unlock()
-	prov, _ := e.resolveBinding(snapB)
+	var prov providers.Provider
+	if snapT != nil {
+		prov, _ = e.resolveBinding(*snapT)
+	} else if snapS != nil {
+		prov, _ = e.resolveSubBinding(*snapS)
+	}
 	if prov == nil {
-		// 裸 Engine（单测直调 Spawn）无 provider：记失败不 panic，旧分支存在性断言不受影响。
-		slog.Error("runLoop 无 provider", "branch", branchID, "task", taskID)
-		e.setStatus(branchID, session.StatusFailed)
-		e.bus.Publish(transport.Event{Type: transport.EventBranchFailed, BranchID: branchID, TaskID: taskID, Payload: "无 provider"})
-		e.wakeParent(branchID, false, "无 provider")
+		// 裸 Engine（单测直调开子）无 provider：记失败不 panic，旧存在性断言不受影响。
+		slog.Error("runLoop 无 provider", "thread", threadID, "task", taskID)
+		e.setStatus(threadID, session.StatusFailed)
+		e.bus.Publish(transport.Event{Type: transport.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: "无 provider"})
+		e.wakeParent(threadID, false, "无 provider")
 		return
 	}
 	for iter := 0; iter < limit; iter++ {
 		if ctx.Err() != nil {
-			slog.Warn("runLoop 迭代前已取消", "branch", branchID, "task", taskID, "iter", iter+1, "elapsed", time.Since(loopStart))
-			e.finishCancel(branchID)
+			slog.Warn("runLoop 迭代前已取消", "thread", threadID, "task", taskID, "iter", iter+1, "elapsed", time.Since(loopStart))
+			e.finishCancel(threadID)
 			return
 		}
 		// baseMsgs 取会话消息数（不含注入的 system 消息），与收尾时 curLen 同口径对比；
 		// Revert 跑中被禁故单调。
 		e.mu.Lock()
 		baseMsgs := 0
-		if bb, ok := e.branches[branchID]; ok {
-			baseMsgs = len(bb.Messages)
+		if tt, ok := e.threads[threadID]; ok {
+			baseMsgs = len(tt.Messages)
+		} else if ss, ok := e.subThreads[threadID]; ok {
+			baseMsgs = len(ss.Messages)
 		}
 		e.mu.Unlock()
-		req := e.buildReq(branchID)
+		req := e.buildReq(threadID)
 		if req == nil {
-			slog.Error("runLoop 分支消失", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart))
+			slog.Error("runLoop 会话消失", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart))
 			return
 		}
-		slog.Debug("runLoop 迭代", "branch", branchID, "task", taskID, "iter", iter+1, "msgs", len(req.Messages), "tools", len(req.Tools))
+		slog.Debug("runLoop 迭代", "thread", threadID, "task", taskID, "iter", iter+1, "msgs", len(req.Messages), "tools", len(req.Tools))
 		var msg providers.Message
 		var err error
 		var lastUsage providers.Usage
@@ -573,122 +709,157 @@ func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 				if ev.Type == "usage" {
 					lastUsage = ev.Usage
 				}
-				e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, BranchID: branchID, TaskID: taskID, Payload: ev})
+				e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: ev})
 			})
 			if err == nil {
 				break
 			}
 			if ctx.Err() != nil {
-				slog.Warn("runLoop provider 取消", "branch", branchID, "task", taskID, "iter", iter+1, "attempt", attempt+1, "elapsed", time.Since(loopStart), "err", logging.ErrText(ctx.Err(), 200))
-				e.finishCancel(branchID)
+				slog.Warn("runLoop provider 取消", "thread", threadID, "task", taskID, "iter", iter+1, "attempt", attempt+1, "elapsed", time.Since(loopStart), "err", logging.ErrText(ctx.Err(), 200))
+				e.finishCancel(threadID)
 				return
 			}
-			slog.Warn("runLoop provider 失败", "branch", branchID, "task", taskID, "iter", iter+1, "attempt", attempt+1, "provElapsed", time.Since(provStart), "elapsed", time.Since(loopStart), "err", logging.ErrText(err, 500))
+			slog.Warn("runLoop provider 失败", "thread", threadID, "task", taskID, "iter", iter+1, "attempt", attempt+1, "provElapsed", time.Since(provStart), "elapsed", time.Since(loopStart), "err", logging.ErrText(err, 500))
 			if attempt >= maxRetries {
 				break
 			}
-			// 失败只重试该子树：新 Attempt
-			e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, BranchID: branchID, TaskID: taskID, Payload: fmt.Sprintf("attempt %d 重试", attempt+2)})
+			// 失败只重试该会话：新 Attempt
+			e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("attempt %d 重试", attempt+2)})
 			select {
 			case <-ctx.Done():
-				slog.Warn("runLoop 退避中取消", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart))
-				e.finishCancel(branchID)
+				slog.Warn("runLoop 退避中取消", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart))
+				e.finishCancel(threadID)
 				return
 			case <-time.After(time.Duration(attempt+1) * 200 * time.Millisecond):
 			}
 		}
 		if err != nil {
-			e.setStatus(branchID, session.StatusFailed)
-			slog.Error("runLoop 分支失败", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "err", logging.ErrText(err, 500))
-			e.bus.Publish(transport.Event{Type: transport.EventBranchFailed, BranchID: branchID, TaskID: taskID, Payload: err.Error()})
+			e.setStatus(threadID, session.StatusFailed)
+			slog.Error("runLoop 会话失败", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "err", logging.ErrText(err, 500))
+			e.bus.Publish(transport.Event{Type: transport.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: err.Error()})
 			// 失败终态消息留给下个 turn：此处不做新消息检查，直接唤醒父。
-			e.wakeParent(branchID, false, err.Error())
+			e.wakeParent(threadID, false, err.Error())
 			return
 		}
-		e.appendAssistant(branchID, msg)
+		e.appendAssistant(threadID, msg)
 		calls := msg.ToolCalls()
 		if len(calls) == 0 {
-			e.setStatus(branchID, session.StatusSucceeded)
+			e.setStatus(threadID, session.StatusSucceeded)
 			// 占位标题检查：锁内只存 Summary + 拷消息快照，LLM 起名在锁外做
 			// （prov.Stream 阻塞期间必须放开 e.mu，否则 SSE 刷新全卡住）。
 			var snap []session.Message
 			needTitle := false
 			e.mu.Lock()
-			if b, ok := e.branches[branchID]; ok {
-				b.Summary = msg.Text()
-				e.saveOneLocked(b)
-				if strings.TrimSpace(b.Goal) == "" || b.Goal == session.DefaultGoal {
-					snap = append([]session.Message(nil), b.Messages...)
+			if t, ok := e.threads[threadID]; ok {
+				t.Summary = msg.Text()
+				e.saveThreadLocked(t)
+				if strings.TrimSpace(t.Title) == "" || t.Title == session.DefaultThreadTitle {
+					snap = append([]session.Message(nil), t.Messages...)
+					needTitle = true
+				}
+			} else if s, ok := e.subThreads[threadID]; ok {
+				s.Summary = msg.Text()
+				e.saveSubThreadLocked(s)
+				if strings.TrimSpace(s.Title) == "" || s.Title == session.DefaultThreadTitle {
+					snap = append([]session.Message(nil), s.Messages...)
 					needTitle = true
 				}
 			}
 			e.mu.Unlock()
 			if needTitle {
-				e.rewriteTitle(ctx, branchID, snap)
+				e.rewriteTitle(ctx, threadID, snap)
 			}
 			var curLen int
 			e.mu.Lock()
-			if b, ok := e.branches[branchID]; ok {
-				curLen = len(b.Messages)
+			if t, ok := e.threads[threadID]; ok {
+				curLen = len(t.Messages)
+			} else if s, ok := e.subThreads[threadID]; ok {
+				curLen = len(s.Messages)
 			}
 			e.mu.Unlock()
 			// 成功收尾前新消息检查：子唤醒在本次 buildReq 后追加了消息（curLen>base+1，
 			// +1 为刚追加的 assistant），则 continue 同 task 再迭代消费，不急着 completed。
 			if curLen > baseMsgs+1 {
-				slog.Info("runLoop 发现新唤醒消息继续消费", "branch", branchID, "task", taskID, "base", baseMsgs, "cur", curLen)
+				slog.Info("runLoop 发现新唤醒消息继续消费", "thread", threadID, "task", taskID, "base", baseMsgs, "cur", curLen)
 				continue
 			}
-			slog.Info("runLoop 分支成功", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart), "iters", iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens)
-			e.bus.Publish(transport.Event{Type: transport.EventBranchCompleted, BranchID: branchID, TaskID: taskID, Payload: msg.Text()})
-			e.wakeParent(branchID, true, msg.Text())
+			slog.Info("runLoop 会话成功", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "iters", iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens)
+			e.bus.Publish(transport.Event{Type: transport.EventThreadCompleted, ThreadID: threadID, TaskID: taskID, Payload: msg.Text()})
+			e.wakeParent(threadID, true, msg.Text())
 			return
 		}
-		cont := e.runTools(ctx, branchID, taskID, calls)
+		cont := e.runTools(ctx, threadID, taskID, calls)
 		if !cont {
 			return
 		}
 	}
-	e.setStatus(branchID, session.StatusFailed)
-	slog.Error("runLoop 迭代超限", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart), "maxIters", limit)
-	e.bus.Publish(transport.Event{Type: transport.EventBranchFailed, BranchID: branchID, TaskID: taskID, Payload: fmt.Sprintf("迭代超限（上限 %d）", limit)})
+	e.setStatus(threadID, session.StatusFailed)
+	slog.Error("runLoop 迭代超限", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "maxIters", limit)
+	e.bus.Publish(transport.Event{Type: transport.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("迭代超限（上限 %d）", limit)})
 	// 迭代超限同 provider 失败口径：唤醒父，失败终态消息留给下个 turn。
-	e.wakeParent(branchID, false, fmt.Sprintf("迭代超限（上限 %d）", limit))
+	e.wakeParent(threadID, false, fmt.Sprintf("迭代超限（上限 %d）", limit))
 }
 
-func (e *Engine) finishCancel(branchID string) {
-	slog.Warn("runLoop 分支取消", "branch", branchID)
-	e.setStatus(branchID, session.StatusCancelled)
-	e.bus.Publish(transport.Event{Type: transport.EventBranchInterrupted, BranchID: branchID})
+func (e *Engine) finishCancel(threadID string) {
+	slog.Warn("runLoop 会话取消", "thread", threadID)
+	e.setStatus(threadID, session.StatusCancelled)
+	e.bus.Publish(transport.Event{Type: transport.EventThreadInterrupted, ThreadID: threadID})
 }
 
-// buildReq 把分支历史转统一请求。
+// buildReq 把会话历史转统一请求。
 // 首条消息为注入的系统提示（各 Workspace 根的 AGENTS.md，见 instructions.go）：
 // 无系统提示时模型看不到项目硬约束，只能凭通用直觉做事；
 // 三协议转换层均支持 system role（anthropic 单独抽 system 字段）。
-func (e *Engine) buildReq(branchID string) *providers.ChatReq {
-	// 先锁内快照分支（含绑定），锁外解析 model 并转换（避免 resolver/文件读在 e.mu 内阻塞）。
+func (e *Engine) buildReq(threadID string) *providers.ChatReq {
+	// 先锁内快照会话（含绑定），锁外解析模型并转换（避免 resolver/文件读在 e.mu 内阻塞）。
 	e.mu.Lock()
-	b0, ok := e.branches[branchID]
-	if !ok {
-		e.mu.Unlock()
+	var kind session.ThreadKind
+	var workspaces []session.Workspace
+	var msgs []session.Message
+	var providerID, model string
+	isThread := false
+	exists := false
+	if t, ok := e.threads[threadID]; ok {
+		exists = true
+		isThread = true
+		kind = t.Kind
+		providerID, model = t.ProviderID, t.Model
+		workspaces = append([]session.Workspace(nil), t.Workspaces...)
+		msgs = append([]session.Message(nil), t.Messages...)
+		for i := range msgs {
+			msgs[i].Blocks = append([]session.Block(nil), t.Messages[i].Blocks...)
+		}
+		for i := range workspaces {
+			workspaces[i].Scope = append([]string(nil), t.Workspaces[i].Scope...)
+		}
+	} else if s, ok := e.subThreads[threadID]; ok {
+		exists = true
+		isThread = false
+		kind = s.Kind
+		providerID, model = s.ProviderID, s.Model
+		workspaces = append([]session.Workspace(nil), s.Workspaces...)
+		msgs = append([]session.Message(nil), s.Messages...)
+		for i := range msgs {
+			msgs[i].Blocks = append([]session.Block(nil), s.Messages[i].Blocks...)
+		}
+		for i := range workspaces {
+			workspaces[i].Scope = append([]string(nil), s.Workspaces[i].Scope...)
+		}
+	}
+	e.mu.Unlock()
+	if !exists {
 		return nil
 	}
-	b := *b0
-	b.Messages = append([]session.Message(nil), b0.Messages...)
-	for i := range b.Messages {
-		b.Messages[i].Blocks = append([]session.Block(nil), b0.Messages[i].Blocks...)
-	}
-	b.Workspaces = append([]session.Workspace(nil), b0.Workspaces...)
-	e.mu.Unlock()
-	_, model := e.resolveBinding(b)
-	var msgs []providers.Message
-	if instr := loadInstructions(b.Workspaces); instr != "" {
-		msgs = append(msgs, providers.Message{
+	view := session.Thread{ID: threadID, Kind: kind, ProviderID: providerID, Model: model}
+	_, reqModel := e.resolveBinding(view)
+	var out []providers.Message
+	if instr := loadInstructions(workspaces); instr != "" {
+		out = append(out, providers.Message{
 			Role:   "system",
 			Blocks: []providers.Block{{Kind: "text", Text: instr}},
 		})
 	}
-	for _, m := range b.Messages {
+	for _, m := range msgs {
 		pm := providers.Message{Role: m.Role}
 		for _, blk := range m.Blocks {
 			pb := providers.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted}
@@ -697,76 +868,101 @@ func (e *Engine) buildReq(branchID string) *providers.ChatReq {
 			}
 			pm.Blocks = append(pm.Blocks, pb)
 		}
-		msgs = append(msgs, pm)
+		out = append(out, pm)
 	}
 	var tdefs []providers.ToolDef
-	// subagent 不给 spawn 工具：Depth2/非 worker 调了也注定被拒（CanSpawn），
+	// 子会话不给 spawn 工具：子会话调了也注定被拒（禁开子），
 	// 不如直接不下发，省 token 与无效 tool 往返。动态条件（归档/满员）仍走 toolresult。
-	canSpawn := b.Depth < session.MaxDepth && b.Kind == session.KindWorker
+	canSpawn := isThread && kind == session.KindWorker
 	for _, t := range e.registry.List() {
 		if t.Name == "spawn" && !canSpawn {
 			continue
 		}
 		tdefs = append(tdefs, providers.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
 	}
-	return &providers.ChatReq{Model: model, Messages: msgs, Tools: tdefs}
+	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs}
 }
 
-func (e *Engine) appendAssistant(branchID string, msg providers.Message) {
+func (e *Engine) appendAssistant(threadID string, msg providers.Message) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	b, ok := e.branches[branchID]
-	if !ok {
+	// 归档封存：跑中被归档后消息不再追加（与 setStatus 同口径，只有归档方法能解封）。
+	if t, ok := e.threads[threadID]; ok {
+		if t.Status == session.StatusArchived {
+			return
+		}
+		sm := session.Message{Role: msg.Role}
+		for _, blk := range msg.Blocks {
+			sb := session.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted}
+			sm.Blocks = append(sm.Blocks, sb)
+		}
+		t.Messages = append(t.Messages, sm)
+		e.saveThreadLocked(t)
 		return
 	}
-	// 归档封存：跑中被归档后消息不再追加（与 setStatus 同口径，只有 ArchiveBranch 能解封）。
-	if b.Status == session.StatusArchived {
-		return
+	if s, ok := e.subThreads[threadID]; ok {
+		if s.Status == session.StatusArchived {
+			return
+		}
+		sm := session.Message{Role: msg.Role}
+		for _, blk := range msg.Blocks {
+			sb := session.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted}
+			sm.Blocks = append(sm.Blocks, sb)
+		}
+		s.Messages = append(s.Messages, sm)
+		e.saveSubThreadLocked(s)
 	}
-	sm := session.Message{Role: msg.Role}
-	for _, blk := range msg.Blocks {
-		sb := session.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted}
-		sm.Blocks = append(sm.Blocks, sb)
-	}
-	b.Messages = append(b.Messages, sm)
-	e.saveOneLocked(b)
 }
 
 // runTools 执行一批 toolcall，返回是否继续 loop。
 // 全自动放行直接跑；写操作（非 ReadOnly 工具）前写审计（非文件快照，
 // Diff 只是调用描述 JSON，供 UI/单测断言，不做文件回滚）；同 Repo 写互斥。
 // 归档封存：入口及每轮检查 archived，跑中被归档即停（与 setStatus 同口径）。
-func (e *Engine) runTools(ctx context.Context, branchID, taskID string, calls []providers.Block) bool {
+func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []providers.Block) bool {
 	e.mu.Lock()
-	if b, ok := e.branches[branchID]; !ok || b.Status == session.StatusArchived {
-		e.mu.Unlock()
-		return false
+	if t, ok := e.threads[threadID]; !ok || t.Status == session.StatusArchived {
+		if _, ok2 := e.subThreads[threadID]; !ok2 {
+			e.mu.Unlock()
+			return false
+		} else if e.subThreads[threadID].Status == session.StatusArchived {
+			e.mu.Unlock()
+			return false
+		}
 	}
 	e.mu.Unlock()
 	for _, c := range calls {
 		if ctx.Err() != nil {
-			e.finishCancel(branchID)
+			e.finishCancel(threadID)
 			return false
 		}
 		e.mu.Lock()
-		if b, ok := e.branches[branchID]; !ok || b.Status == session.StatusArchived {
-			e.mu.Unlock()
-			return false
+		archived := false
+		missing := true
+		if t, ok := e.threads[threadID]; ok {
+			missing = false
+			archived = t.Status == session.StatusArchived
+		} else if s, ok := e.subThreads[threadID]; ok {
+			missing = false
+			archived = s.Status == session.StatusArchived
 		}
 		e.mu.Unlock()
-		e.bus.Publish(transport.Event{Type: transport.EventToolStarted, BranchID: branchID, TaskID: taskID, CallID: c.ToolID, Payload: c.Name})
+		if missing || archived {
+			return false
+		}
+		e.bus.Publish(transport.Event{Type: transport.EventToolStarted, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID, Payload: c.Name})
 		e.mu.Lock()
-		_, ok := e.branches[branchID]
+		_, okT := e.threads[threadID]
+		_, okS := e.subThreads[threadID]
 		e.mu.Unlock()
-		if !ok {
+		if !okT && !okS {
 			return false
 		}
-		// spawn 特判：不走 shell，不走 repo 锁（读/写都不拿），调 Engine.Spawn 建分支并自动启动。
-		// Spawn 的拒绝（缺 task/Depth2/scout/满员/非法 kind）回成 toolresult，不炸 loop。
+		// spawn 特判：不走 shell，不走 repo 锁（读/写都不拿），调 SpawnSubThread 建子会话并自动启动。
+		// SpawnSubThread 的拒绝（缺 task/子会话禁开子/满员/非法工种）回成 toolresult，不炸 loop。
 		if c.Name == "spawn" {
-			res := e.runSpawnTool(ctx, branchID, c.Args)
-			e.appendToolResult(branchID, c.ToolID, res.Output, res.IsErr)
-			e.bus.Publish(transport.Event{Type: transport.EventToolFinished, BranchID: branchID, TaskID: taskID, CallID: c.ToolID})
+			res := e.runSpawnTool(ctx, threadID, c.Args)
+			e.appendToolResult(threadID, c.ToolID, res.Output, res.IsErr)
+			e.bus.Publish(transport.Event{Type: transport.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID})
 			continue
 		}
 		// 写审计（非文件快照）：非 ReadOnly 工具（write/exec）执行前记录调用描述
@@ -779,22 +975,25 @@ func (e *Engine) runTools(ctx context.Context, branchID, taskID string, calls []
 			if err := enc.Encode(map[string]string{"call_id": c.ToolID, "name": c.Name, "args": c.Args, "at": time.Now().UTC().Format(time.RFC3339)}); err == nil {
 				desc := bytes.TrimRight(buf.Bytes(), "\n") // Encoder 尾换行去掉，保持与 Marshal 同口径
 				e.mu.Lock()
-				if bb, ok := e.branches[branchID]; ok {
-					bb.Diff = desc
-					e.saveOneLocked(bb)
+				if tt, ok := e.threads[threadID]; ok {
+					tt.Diff = desc
+					e.saveThreadLocked(tt)
+				} else if ss, ok := e.subThreads[threadID]; ok {
+					ss.Diff = desc
+					e.saveSubThreadLocked(ss)
 				}
 				e.mu.Unlock()
 			}
 		}
-		res := e.execWithRepoLock(ctx, branchID, c.Name, c.Args)
-		e.appendToolResult(branchID, c.ToolID, res.Output, res.IsErr)
-		e.bus.Publish(transport.Event{Type: transport.EventToolFinished, BranchID: branchID, TaskID: taskID, CallID: c.ToolID})
+		res := e.execWithRepoLock(ctx, threadID, c.Name, c.Args)
+		e.appendToolResult(threadID, c.ToolID, res.Output, res.IsErr)
+		e.bus.Publish(transport.Event{Type: transport.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID})
 	}
 	return true
 }
 
 // isReadOnly 查注册表：未知工具按写处理（走互斥串行）。
-// spawn 按读处理：只建分支，不碰磁盘，不写 Diff，不拿 repo 写锁。
+// spawn 按读处理：只建子会话，不碰磁盘，不写 Diff，不拿 repo 写锁。
 func (e *Engine) isReadOnly(name string) bool {
 	if name == "spawn" {
 		return true
@@ -808,23 +1007,30 @@ func (e *Engine) isReadOnly(name string) bool {
 // execWithRepoLock 同 Repo 写互斥、读可并行（按注册表 ReadOnly 划分）。
 // 记 name+args 长度+结果长度+isErr+耗时，不记 args/output 明文全量。
 // Workspaces 在 mu 内拷贝后算 repoKey（防并发变异竞态），锁 key 隔离到哈希。
-func (e *Engine) execWithRepoLock(ctx context.Context, branchID, name, args string) tools.Result {
+func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args string) tools.Result {
 	toolStart := time.Now()
 	e.mu.Lock()
-	b, ok := e.branches[branchID]
 	var wsCopy []session.Workspace
-	if ok && b != nil {
-		wsCopy = append([]session.Workspace(nil), b.Workspaces...)
+	found := false
+	if t, ok := e.threads[threadID]; ok && t != nil {
+		found = true
+		wsCopy = append([]session.Workspace(nil), t.Workspaces...)
+		for i := range wsCopy {
+			wsCopy[i].Scope = append([]string(nil), wsCopy[i].Scope...)
+		}
+	} else if s, ok := e.subThreads[threadID]; ok && s != nil {
+		found = true
+		wsCopy = append([]session.Workspace(nil), s.Workspaces...)
 		for i := range wsCopy {
 			wsCopy[i].Scope = append([]string(nil), wsCopy[i].Scope...)
 		}
 	}
 	e.mu.Unlock()
-	if !ok {
-		slog.Error("tool 执行分支消失", "branch", branchID, "tool", name, "elapsed", time.Since(toolStart))
-		return tools.Result{Output: "分支不存在", IsErr: true}
+	if !found {
+		slog.Error("tool 执行会话消失", "thread", threadID, "tool", name, "elapsed", time.Since(toolStart))
+		return tools.Result{Output: "会话不存在", IsErr: true}
 	}
-	rl := e.repoLockByKey(repoKey(wsCopy, branchID))
+	rl := e.repoLockByKey(repoKey(wsCopy, threadID))
 	if e.isReadOnly(name) {
 		rl.RLock()
 		defer rl.RUnlock()
@@ -832,37 +1038,53 @@ func (e *Engine) execWithRepoLock(ctx context.Context, branchID, name, args stri
 		rl.Lock()
 		defer rl.Unlock()
 	}
-	// 锁内重取分支指针（防 Delete/归档并发摘除后悬空复用拷贝）。
+	// 锁内重取会话指针（防 Delete/归档并发摘除后悬空复用拷贝）。
 	e.mu.Lock()
-	cur, ok := e.branches[branchID]
+	tCur, okT := e.threads[threadID]
+	sCur, okS := e.subThreads[threadID]
 	e.mu.Unlock()
-	if !ok {
-		slog.Error("tool 执行分支消失", "branch", branchID, "tool", name, "elapsed", time.Since(toolStart))
-		return tools.Result{Output: "分支不存在", IsErr: true}
+	if !okT && !okS {
+		slog.Error("tool 执行会话消失", "thread", threadID, "tool", name, "elapsed", time.Since(toolStart))
+		return tools.Result{Output: "会话不存在", IsErr: true}
 	}
-	res, err := tools.Execute(ctx, cur, name, args)
+	var res tools.Result
+	var err error
+	if okT {
+		res, err = tools.Execute(ctx, tCur, name, args)
+	} else {
+		res, err = tools.ExecuteSubThread(ctx, sCur, name, args)
+	}
 	if err != nil {
-		slog.Warn("tool 执行失败", "branch", branchID, "tool", name, "argsLen", len(args), "elapsed", time.Since(toolStart), "err", logging.ErrText(err, 300))
+		slog.Warn("tool 执行失败", "thread", threadID, "tool", name, "argsLen", len(args), "elapsed", time.Since(toolStart), "err", logging.ErrText(err, 300))
 		return tools.Result{Output: err.Error(), IsErr: true}
 	}
-	slog.Info("tool 执行", "branch", branchID, "tool", name, "argsLen", len(args), "outLen", len(res.Output), "isErr", res.IsErr, "elapsed", time.Since(toolStart))
+	slog.Info("tool 执行", "thread", threadID, "tool", name, "argsLen", len(args), "outLen", len(res.Output), "isErr", res.IsErr, "elapsed", time.Since(toolStart))
 	return res
 }
 
-func (e *Engine) appendToolResult(branchID, callID, output string, isErr bool) {
+func (e *Engine) appendToolResult(threadID, callID, output string, isErr bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	b, ok := e.branches[branchID]
-	if !ok {
+	// 归档封存：跑中被归档后消息不再追加（与 setStatus 同口径，只有归档方法能解封）。
+	if t, ok := e.threads[threadID]; ok {
+		if t.Status == session.StatusArchived {
+			return
+		}
+		t.Messages = append(t.Messages, session.Message{
+			Role:   "tool",
+			Blocks: []session.Block{{Kind: "toolresult", ToolID: callID, Text: output, IsErr: isErr}},
+		})
+		e.saveThreadLocked(t)
 		return
 	}
-	// 归档封存：跑中被归档后消息不再追加（与 setStatus 同口径，只有 ArchiveBranch 能解封）。
-	if b.Status == session.StatusArchived {
-		return
+	if s, ok := e.subThreads[threadID]; ok {
+		if s.Status == session.StatusArchived {
+			return
+		}
+		s.Messages = append(s.Messages, session.Message{
+			Role:   "tool",
+			Blocks: []session.Block{{Kind: "toolresult", ToolID: callID, Text: output, IsErr: isErr}},
+		})
+		e.saveSubThreadLocked(s)
 	}
-	b.Messages = append(b.Messages, session.Message{
-		Role:   "tool",
-		Blocks: []session.Block{{Kind: "toolresult", ToolID: callID, Text: output, IsErr: isErr}},
-	})
-	e.saveOneLocked(b)
 }

@@ -16,7 +16,7 @@ import (
 
 // Block 是内部统一内容块，三协议只做转换。
 // Kind: text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch
-// （dispatch=父会话派发给子分支的首条指令，按 user 文本透传）。
+// （dispatch=父 Thread 派发给 SubThread 的首条指令，按 user 文本透传）。
 // 思考三类：reasoning=原文（Text），reasoning_summary=摘要（Text，responses 专有），
 // reasoning_encrypted=加密原文（Text 恒空，不可展示）：
 //

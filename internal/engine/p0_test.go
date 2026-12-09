@@ -24,7 +24,7 @@ func testMsgP0(text string) providers.Message {
 	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: text}}}
 }
 
-// Revert 跑中快拒：runLoop 持分支锁时 Revert 须立即报“正在跑”，不得阻塞。
+// Revert 跑中快拒：runLoop 持会话锁时 Revert 须立即报“正在跑”，不得阻塞。
 func TestRevertWhileRunningFailsFast(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(2 * time.Second)
@@ -35,22 +35,22 @@ func TestRevertWhileRunningFailsFast(t *testing.T) {
 	defer srv.Close()
 	bus := transport.NewEventBus()
 	e := New(newChatProviderForP0(t, srv.URL), bus, tools.NewRegistry())
-	b := e.CreateBranch(context.Background(), "慢任务", []session.Workspace{{Path: t.TempDir()}})
-	if _, err := e.Prompt(context.Background(), b.ID, "开始"); err != nil {
+	th := e.CreateThread(context.Background(), "慢任务", []session.Workspace{{Path: t.TempDir()}})
+	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	err := e.Revert(b.ID, 0)
+	err := e.Revert(th.ID, 0)
 	if el := time.Since(start); el > 500*time.Millisecond {
-		t.Fatalf("Revert 跑中应快拒，实际耗时 %v（疑似阻塞在分支锁上）", el)
+		t.Fatalf("Revert 跑中应快拒，实际耗时 %v（疑似阻塞在会话锁上）", el)
 	}
 	if err == nil || !strings.Contains(err.Error(), "正在跑") {
 		t.Fatalf("跑中 Revert 应报“正在跑/稍后重试”，实际 err=%v", err)
 	}
-	waitStatus(t, e, b.ID, session.StatusSucceeded, 10*time.Second)
+	waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
 }
 
-// Delete 跑中快拒：只取消本分支口径下，跑中删须报“正在跑”，防删 map/文件竞态。
+// Delete 跑中快拒：跑中删须报“正在跑”，防删 map/文件竞态。
 func TestDeleteWhileRunningFailsFast(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(2 * time.Second)
@@ -62,37 +62,56 @@ func TestDeleteWhileRunningFailsFast(t *testing.T) {
 	bus := transport.NewEventBus()
 	e := New(newChatProviderForP0(t, srv.URL), bus, tools.NewRegistry())
 	e.SetStoreDir(t.TempDir())
-	b := e.CreateBranch(context.Background(), "慢任务", []session.Workspace{{Path: t.TempDir()}})
-	if _, err := e.Prompt(context.Background(), b.ID, "开始"); err != nil {
+	th := e.CreateThread(context.Background(), "慢任务", []session.Workspace{{Path: t.TempDir()}})
+	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	err := e.DeleteBranch(b.ID)
+	err := e.DeleteThread(th.ID)
 	if el := time.Since(start); el > 500*time.Millisecond {
 		t.Fatalf("Delete 跑中应快拒，实际耗时 %v", el)
 	}
 	if err == nil || !strings.Contains(err.Error(), "正在跑") {
 		t.Fatalf("跑中 Delete 应报“正在跑/稍后重试”，实际 err=%v", err)
 	}
-	if _, ok := e.GetBranch(b.ID); !ok {
-		t.Fatal("跑中快拒后分支应仍在（只取消本分支，未删）")
+	if _, ok := e.GetThread(th.ID); !ok {
+		t.Fatal("跑中快拒后会话应仍在（未删）")
 	}
-	waitStatus(t, e, b.ID, session.StatusSucceeded, 10*time.Second)
+	waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
 }
 
-// cancelDFS 环保护：Children 自环/互环/重复不得栈溢出，且被环指向的分支仍被取消。
+// cancelDFS 环保护：Children 自环/重复不得栈溢出，且被环指向的子会话仍被取消。
 func TestCancelDFSWithCycle(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	ctx := context.Background()
-	a := e.CreateBranch(ctx, "a", nil)
-	b, _, err := e.Spawn(ctx, a.ID, "b", "做点事", session.KindWorker)
+	a := e.CreateThread(ctx, "a", nil)
+	b, _, err := e.SpawnSubThread(ctx, a.ID, "b", "做点事", session.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 先等后台 runLoop 全部落定（子成功会唤醒父跑新 turn），再装测试 cancel，
+	// 否则后台新 turn 会覆盖 e.cancels 造成 flake。
+	waitSub(t, e, b.ID, session.StatusSucceeded, 10*time.Second)
+	waitThread(t, e, a.ID, session.StatusSucceeded, 10*time.Second)
+	deadIdle := time.Now().Add(10 * time.Second)
+	for {
+		e.mu.Lock()
+		r1 := e.running[a.ID]
+		r2 := e.running[b.ID]
+		e.mu.Unlock()
+		pl := e.threadLock(a.ID)
+		if !r1 && !r2 && pl.TryLock() {
+			pl.Unlock()
+			break
+		}
+		if time.Now().After(deadIdle) {
+			t.Fatalf("父子未闲置，无法构造")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	e.mu.Lock()
-	// 造环：a<->b 互指 + 自环 + 重复边（LoadAll 清洗前脏数据形态）。
-	e.branches[a.ID].Children = []string{b.ID, b.ID, a.ID}
-	e.branches[b.ID].Children = []string{a.ID}
+	// 造脏边：重复 + 自环（LoadAll 清洗前脏数据形态）。
+	e.threads[a.ID].Children = []string{b.ID, b.ID, a.ID}
 	bCan := make(chan struct{})
 	aCan := make(chan struct{})
 	aCtx, aCancel := context.WithCancel(context.Background())
@@ -145,14 +164,14 @@ func TestSyncConcurrentAppendNoLoss(t *testing.T) {
 	dir := t.TempDir()
 	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
-	b := e.CreateBranch(context.Background(), "并发", nil)
+	th := e.CreateThread(context.Background(), "并发", nil)
 	const n = 20
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			e.appendAssistant(b.ID, testMsgP0("hi"))
+			e.appendAssistant(th.ID, testMsgP0("hi"))
 		}()
 		wg.Add(1)
 		go func() {
@@ -161,27 +180,27 @@ func TestSyncConcurrentAppendNoLoss(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	mem, ok := e.GetBranch(b.ID)
+	mem, ok := e.GetThread(th.ID)
 	if !ok {
-		t.Fatal("分支丢失")
+		t.Fatal("会话丢失")
 	}
 	if len(mem.Messages) != n {
 		t.Fatalf("内存消息应为 %d，实际 %d", n, len(mem.Messages))
 	}
 	// 不再补 Sync：并发期内最后一次持锁写即应为全量；陈旧快照覆盖会丢。
-	all, err := session.LoadAll(dir)
+	threads, _, err := session.LoadAll(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var disk *session.Branch
-	for i := range all {
-		if all[i].ID == b.ID {
-			disk = &all[i]
+	var disk *session.Thread
+	for i := range threads {
+		if threads[i].ID == th.ID {
+			disk = &threads[i]
 			break
 		}
 	}
 	if disk == nil {
-		t.Fatal("落盘分支丢失")
+		t.Fatal("落盘会话丢失")
 	}
 	if len(disk.Messages) != n {
 		t.Fatalf("并发 Sync 丢更新：内存 %d，落盘 %d", len(mem.Messages), len(disk.Messages))

@@ -79,19 +79,33 @@ func runServe(addr, staticDir string, open bool) error {
 	bus := transport.NewEventBus()
 	eng := engine.New(p, bus, nil)
 	// 会话持久化：先 Load 全量（含归档，前端按 status 自行隐藏/取消归档）。
-	sessDir := session.SessionsDir()
+	sessDir := session.ThreadsDir()
 	eng.SetStoreDir(sessDir)
-	if err := eng.LoadBranches(true); err != nil {
+	if err := eng.LoadThreads(true); err != nil {
 		slog.Warn("会话恢复失败，从空启动", "dir", sessDir, "err", logging.ErrText(err, 200))
 	}
 	// runLoop 上限：全量配置 [defaults] max_iters，缺省回落 DefaultMaxIters。
 	eng.SetMaxIters(cfg.MaxIters)
 	slog.Info("runLoop 上限", "maxIters", eng.MaxIters(), "config", cfgPath)
 
-	cwd, _ := os.Getwd() // 取不到则 Workspace 为空，由 Engine 按分支隔离兜底
-	if len(eng.ListBranches(true)) == 0 {
-		chat := eng.CreateBranch(context.Background(), "main", []session.Workspace{{Path: cwd}})
-		slog.Info("建分支", "chat", chat.ID, "depth", chat.Depth, "cwd", cwd)
+	cwd, _ := os.Getwd() // 取不到则 Workspace 为空，由 Engine 按会话隔离兜底
+	// 项目筐 + 首个 Thread：空库冷启动才建；老盘孤儿 Thread（筐 ID 为空）收进 main 筐。
+	if len(eng.ListBranches()) == 0 {
+		br := eng.CreateBranch(context.Background(), "main")
+		for _, t := range eng.ListThreads(true) {
+			if t.BranchID == "" {
+				if err := eng.AttachThread(br.ID, t.ID); err != nil {
+					slog.Warn("孤儿会话挂筐失败", "thread", t.ID, "err", logging.ErrText(err, 200))
+				}
+			}
+		}
+		if len(eng.ListThreads(true)) == 0 {
+			th := eng.CreateThread(context.Background(), "main", []session.Workspace{{Path: cwd}})
+			if err := eng.AttachThread(br.ID, th.ID); err != nil {
+				slog.Warn("首个会话挂筐失败", "thread", th.ID, "err", logging.ErrText(err, 200))
+			}
+			slog.Info("建Thread", "thread", th.ID, "branch", br.ID, "cwd", cwd)
+		}
 	}
 
 	ctl := &ProviderCtl{
@@ -106,9 +120,9 @@ func runServe(addr, staticDir string, open bool) error {
 	// 分模型注入：resolver 按 ID 从已加载供应商 Build（结果由 engine 按 ID 缓存，
 	// 更换 resolver 清缓存）；kind 默认 + 全局默认供应商与模型。
 	eng.SetProviderResolver(ctl.BuildProvider)
-	kindMap := make(map[session.SessionKind]engine.ProviderRef, len(cfg.KindDefaults))
+	kindMap := make(map[session.ThreadKind]engine.ProviderRef, len(cfg.KindDefaults))
 	for k, v := range cfg.KindDefaults {
-		kindMap[session.SessionKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model}
+		kindMap[session.ThreadKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model}
 	}
 	eng.SetKindProviderDefaults(kindMap)
 	eng.SetDefaultProviderID(cfg.DefaultProvider)

@@ -22,7 +22,7 @@ import (
 )
 
 // scriptedServer 按“是否已含 tool 结果”分发：首轮给 toolcall，后续给收尾文本。
-// 任一 Kind 的 httptest URL 都能跑通 Main→Sub。
+// 任一工种的 httptest URL 都能跑通主会话→子会话。
 func scriptedServer(t *testing.T, kind providers.ProviderKind) *httptest.Server {
 	t.Helper()
 	frames := readFixture(t, string(kind)+".sse.jsonl")
@@ -108,21 +108,35 @@ func buildProvider(t *testing.T, kind providers.ProviderKind, srv *httptest.Serv
 	return p
 }
 
-func waitStatus(t *testing.T, e *Engine, id string, want session.Status, timeout time.Duration) session.Branch {
+func waitThread(t *testing.T, e *Engine, id string, want session.Status, timeout time.Duration) session.Thread {
 	t.Helper()
 	dead := time.Now().Add(timeout)
 	for time.Now().Before(dead) {
-		if b, ok := e.GetBranch(id); ok && b.Status == want {
-			return b
+		if th, ok := e.GetThread(id); ok && th.Status == want {
+			return th
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	b, _ := e.GetBranch(id)
-	t.Fatalf("分支 %s 等待 %s 超时，当前 %+v", id, want, b)
-	return b
+	th, _ := e.GetThread(id)
+	t.Fatalf("Thread %s 等待 %s 超时，当前 %+v", id, want, th)
+	return th
 }
 
-// 任一 Kind 跑通 Main→Sub，Summary 回抛。
+func waitSub(t *testing.T, e *Engine, id string, want session.Status, timeout time.Duration) session.SubThread {
+	t.Helper()
+	dead := time.Now().Add(timeout)
+	for time.Now().Before(dead) {
+		if s, ok := e.GetSubThread(id); ok && s.Status == want {
+			return s
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	s, _ := e.GetSubThread(id)
+	t.Fatalf("子会话 %s 等待 %s 超时，当前 %+v", id, want, s)
+	return s
+}
+
+// 任一工种跑通主会话→子会话，Summary 回抛。
 func TestMainSubAllKinds(t *testing.T) {
 	for _, kind := range []providers.ProviderKind{providers.KindChat, providers.KindResponses, providers.KindAnthropic} {
 		t.Run(string(kind), func(t *testing.T) {
@@ -131,24 +145,24 @@ func TestMainSubAllKinds(t *testing.T) {
 			e := New(buildProvider(t, kind, srv), bus, tools.NewRegistry())
 			dir := t.TempDir()
 
-			main := e.CreateBranch(context.Background(), "整理目录", []session.Workspace{{Path: dir}})
+			main := e.CreateThread(context.Background(), "整理目录", []session.Workspace{{Path: dir}})
 			sub := bus.Subscribe()
 			if _, err := e.Prompt(context.Background(), main.ID, "开始"); err != nil {
 				t.Fatalf("prompt 失败: %v", err)
 			}
-			done := waitStatus(t, e, main.ID, session.StatusSucceeded, 10*time.Second)
+			done := waitThread(t, e, main.ID, session.StatusSucceeded, 10*time.Second)
 			if done.Summary == "" {
-				t.Fatal("Main Summary 为空")
+				t.Fatal("主会话 Summary 为空")
 			}
 			assertNoApproval(t, sub)
 
-			child, _, err := e.Spawn(context.Background(), main.ID, "子任务", "子开始", session.KindWorker)
+			child, _, err := e.SpawnSubThread(context.Background(), main.ID, "子任务", "子开始", session.KindWorker)
 			if err != nil {
 				t.Fatalf("spawn 失败: %v", err)
 			}
-			cdone := waitStatus(t, e, child.ID, session.StatusSucceeded, 10*time.Second)
+			cdone := waitSub(t, e, child.ID, session.StatusSucceeded, 10*time.Second)
 			if cdone.Summary == "" {
-				t.Fatal("Sub Summary 为空，回抛失败")
+				t.Fatal("子会话 Summary 为空，回抛失败")
 			}
 		})
 	}
@@ -173,16 +187,16 @@ func TestExecRunsDirectly(t *testing.T) {
 	bus := transport.NewEventBus()
 	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), bus, tools.NewRegistry())
 	dir := t.TempDir()
-	b := e.CreateBranch(context.Background(), "跑命令", []session.Workspace{{Path: dir}})
+	th := e.CreateThread(context.Background(), "跑命令", []session.Workspace{{Path: dir}})
 	sub := bus.Subscribe()
-	if _, err := e.Prompt(context.Background(), b.ID, "跑一下"); err != nil {
+	if _, err := e.Prompt(context.Background(), th.ID, "跑一下"); err != nil {
 		t.Fatalf("prompt 失败: %v", err)
 	}
 	// Approve 形式 no-op：任意 callID 返回 nil
 	if err := e.Approve(context.Background(), "任意不存在的call", true); err != nil {
 		t.Fatalf("Approve 应为 no-op nil: %v", err)
 	}
-	done := waitStatus(t, e, b.ID, session.StatusSucceeded, 10*time.Second)
+	done := waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
 	if !strings.Contains(done.Summary, "执行完毕") {
 		t.Fatalf("Summary 错误: %q", done.Summary)
 	}
@@ -215,7 +229,7 @@ func assertNoApproval(t *testing.T, sub <-chan transport.Event) {
 	}
 }
 
-// Prompt 串行快拒：runLoop 全程持有分支锁时，第二次 Prompt 必须立即
+// Prompt 串行快拒：runLoop 全程持有会话锁时，第二次 Prompt 必须立即
 // 返回“正在跑”，不得阻塞 UI 线程等一整个流式循环。
 func TestPromptSecondFailsFastWhileRunning(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -227,20 +241,20 @@ func TestPromptSecondFailsFastWhileRunning(t *testing.T) {
 	defer srv.Close()
 	bus := transport.NewEventBus()
 	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), bus, tools.NewRegistry())
-	b := e.CreateBranch(context.Background(), "慢任务", []session.Workspace{{Path: t.TempDir()}})
-	if _, err := e.Prompt(context.Background(), b.ID, "开始"); err != nil {
+	th := e.CreateThread(context.Background(), "慢任务", []session.Workspace{{Path: t.TempDir()}})
+	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
 		t.Fatalf("首个 prompt 应受理: %v", err)
 	}
 	start := time.Now()
-	_, err := e.Prompt(context.Background(), b.ID, "再来一句")
+	_, err := e.Prompt(context.Background(), th.ID, "再来一句")
 	el := time.Since(start)
 	if err == nil || !strings.Contains(err.Error(), "正在跑") {
 		t.Fatalf("串行中应快拒“正在跑”，实际 err=%v", err)
 	}
 	if el > 500*time.Millisecond {
-		t.Fatalf("串行拒绝应立即返回，实际耗时 %v（疑似阻塞在分支锁上）", el)
+		t.Fatalf("串行拒绝应立即返回，实际耗时 %v（疑似阻塞在会话锁上）", el)
 	}
-	waitStatus(t, e, b.ID, session.StatusSucceeded, 10*time.Second)
+	waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
 }
 
 // Interrupt DFS 取消。
@@ -252,15 +266,15 @@ func TestInterruptCancels(t *testing.T) {
 	defer srv.Close()
 	bus := transport.NewEventBus()
 	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), bus, tools.NewRegistry())
-	b := e.CreateBranch(context.Background(), "慢任务", []session.Workspace{{Path: t.TempDir()}})
-	if _, err := e.Prompt(context.Background(), b.ID, "开始"); err != nil {
+	th := e.CreateThread(context.Background(), "慢任务", []session.Workspace{{Path: t.TempDir()}})
+	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(100 * time.Millisecond)
-	if err := e.Interrupt(b.ID); err != nil {
+	if err := e.Interrupt(th.ID); err != nil {
 		t.Fatal(err)
 	}
-	waitStatus(t, e, b.ID, session.StatusCancelled, 10*time.Second)
+	waitThread(t, e, th.ID, session.StatusCancelled, 10*time.Second)
 }
 
 // DefaultMaxIters 默认 32：0 或缺省回落默认，maxRetries 保持 2 不动。
@@ -310,11 +324,11 @@ func TestRunLoopBeyond8ItersSucceeds(t *testing.T) {
 	if got := e.MaxIters(); got <= 8 {
 		t.Fatalf("默认上限应 >8，实际 %d", got)
 	}
-	b := e.CreateBranch(context.Background(), "十轮任务", []session.Workspace{{Path: t.TempDir()}})
-	if _, err := e.Prompt(context.Background(), b.ID, "开始"); err != nil {
+	th := e.CreateThread(context.Background(), "十轮任务", []session.Workspace{{Path: t.TempDir()}})
+	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
 		t.Fatal(err)
 	}
-	done := waitStatus(t, e, b.ID, session.StatusSucceeded, 15*time.Second)
+	done := waitThread(t, e, th.ID, session.StatusSucceeded, 15*time.Second)
 	if !strings.Contains(done.Summary, "执行完毕") {
 		t.Fatalf("10 轮后应成功收尾，Summary=%q", done.Summary)
 	}
@@ -323,11 +337,11 @@ func TestRunLoopBeyond8ItersSucceeds(t *testing.T) {
 // Prompt 空 Workspace 直接拒绝（含“绑定”二字供前端匹配），不追加消息、不跑 loop。
 func TestPromptEmptyWorkspaceFailsFast(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
-	b := e.CreateBranch(context.Background(), "空分支", nil)
-	if _, err := e.Prompt(context.Background(), b.ID, "hi"); err == nil || !strings.Contains(err.Error(), "绑定") {
+	th := e.CreateThread(context.Background(), "空会话", nil)
+	if _, err := e.Prompt(context.Background(), th.ID, "hi"); err == nil || !strings.Contains(err.Error(), "绑定") {
 		t.Fatalf("空 Workspace 应拒（绑定），实际 err=%v", err)
 	}
-	got, _ := e.GetBranch(b.ID)
+	got, _ := e.GetThread(th.ID)
 	if len(got.Messages) != 0 {
 		t.Fatalf("拒绝后不应追加消息，实际 %d 条", len(got.Messages))
 	}
@@ -349,16 +363,16 @@ func TestMaxItersExceededMentionsLimit(t *testing.T) {
 	sub := bus.Subscribe()
 	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), bus, tools.NewRegistry())
 	e.SetMaxIters(3)
-	b := e.CreateBranch(context.Background(), "必超限", []session.Workspace{{Path: t.TempDir()}})
-	if _, err := e.Prompt(context.Background(), b.ID, "开始"); err != nil {
+	th := e.CreateThread(context.Background(), "必超限", []session.Workspace{{Path: t.TempDir()}})
+	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
 		t.Fatal(err)
 	}
-	waitStatus(t, e, b.ID, session.StatusFailed, 10*time.Second)
+	waitThread(t, e, th.ID, session.StatusFailed, 10*time.Second)
 	dead := time.Now().Add(2 * time.Second)
 	for {
 		select {
 		case ev := <-sub:
-			if ev.Type == transport.EventBranchFailed {
+			if ev.Type == transport.EventThreadFailed {
 				s, _ := ev.Payload.(string)
 				if !strings.Contains(s, "3") || !strings.Contains(s, "迭代超限") {
 					t.Fatalf("超限信息应含上限值，实际 %q", s)
@@ -368,7 +382,7 @@ func TestMaxItersExceededMentionsLimit(t *testing.T) {
 		default:
 		}
 		if time.Now().After(dead) {
-			t.Fatal("未收到带上限值的 BranchFailed 事件")
+			t.Fatal("未收到带上限值的 ThreadFailed 事件")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

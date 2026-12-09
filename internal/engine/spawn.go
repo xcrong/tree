@@ -15,7 +15,7 @@ import (
 	"github.com/xcrong/tree/internal/transport"
 )
 
-// spawn.go：子分支派发与唤醒（Spawn 起新 turn + wakeParent 回父），与 loop.go 跑法分离。
+// spawn.go：子会话派发与唤醒（SpawnSubThread 起新 turn + wakeParent 回父），与 loop.go 跑法分离。
 // loop.go 只留 prompt→runLoop 主循环，保持单文件 <1000 行。
 
 // truncRunes 按 rune 截断：超长回前 n 个 + …，短直接回原串。
@@ -57,8 +57,8 @@ func firstUserText(msgs []session.Message) string {
 }
 
 // deriveTitle 按首条 user 文本生成标题：空白折单空格，取首行，截 30 rune（超长加 …）。
-// dispatch 视为 user 文本（子分支开局只有 dispatch 首条，标题须从中取）。
-// 无 user 文本时回空（调用方保持原 Goal）。
+// dispatch 视为 user 文本（子会话开局只有 dispatch 首条，标题须从中取）。
+// 无 user 文本时回空（调用方保持原标题）。
 func deriveTitle(msgs []session.Message) string {
 	t := firstUserText(msgs)
 	if t == "" {
@@ -73,28 +73,40 @@ func deriveTitle(msgs []session.Message) string {
 	return truncRunes(t, 30)
 }
 
-// rewriteTitle 首轮成功后改写占位标题：主分支（无父）调 LLM 按首条消息起名，
-// subagent 沿用父给的名字（Spawn 建时已定名）；LLM 失败回退 deriveTitle 截断。
-// 标题在 branch.completed 发布前落盘，前端一次刷新即拿到。
-// 起名用该分支解析绑定（provider+model），不再只用全局。
-func (e *Engine) rewriteTitle(ctx context.Context, branchID string, snap []session.Message) {
+// rewriteTitle 首轮成功后改写占位标题：主会话（无父）调 LLM 按首条消息起名，
+// 子会话沿用派发时给的名字（SpawnSubThread 建时已定名）；LLM 失败回退 deriveTitle 截断。
+// 标题在 completed 发布前落盘，前端一次刷新即拿到。
+// 起名用该会话解析绑定（provider+model），不再只用全局。
+func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []session.Message) {
 	e.mu.Lock()
-	b, ok := e.branches[branchID]
-	if !ok {
+	t, isThread := e.threads[threadID]
+	s, isSub := e.subThreads[threadID]
+	if !isThread && !isSub {
 		e.mu.Unlock()
 		return
 	}
-	if strings.TrimSpace(b.Goal) != "" && b.Goal != session.DefaultGoal {
-		e.mu.Unlock()
-		return
+	if isThread {
+		if strings.TrimSpace(t.Title) != "" && t.Title != session.DefaultThreadTitle {
+			e.mu.Unlock()
+			return
+		}
+	} else {
+		if strings.TrimSpace(s.Title) != "" && s.Title != session.DefaultThreadTitle {
+			e.mu.Unlock()
+			return
+		}
 	}
-	isMain := b.ParentID == ""
-	bCopy := *b
+	var view session.Thread
+	if isThread {
+		view = *t
+	} else {
+		view = session.Thread{ID: s.ID, Kind: s.Kind, ProviderID: s.ProviderID, Model: s.Model}
+	}
 	e.mu.Unlock()
 	first := firstUserText(snap)
 	title := ""
-	if isMain {
-		prov, model := e.resolveBinding(bCopy)
+	if isThread {
+		prov, model := e.resolveBinding(view)
 		title = e.llmTitle(ctx, first, prov, model)
 	}
 	if title == "" {
@@ -105,16 +117,23 @@ func (e *Engine) rewriteTitle(ctx context.Context, branchID string, snap []sessi
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if bb, ok := e.branches[branchID]; ok {
-		if strings.TrimSpace(bb.Goal) == "" || bb.Goal == session.DefaultGoal {
-			bb.Goal = title
-			e.saveOneLocked(bb)
+	if tt, ok := e.threads[threadID]; ok {
+		if strings.TrimSpace(tt.Title) == "" || tt.Title == session.DefaultThreadTitle {
+			tt.Title = title
+			e.saveThreadLocked(tt)
+		}
+		return
+	}
+	if ss, ok := e.subThreads[threadID]; ok {
+		if strings.TrimSpace(ss.Title) == "" || ss.Title == session.DefaultThreadTitle {
+			ss.Title = title
+			e.saveSubThreadLocked(ss)
 		}
 	}
 }
 
-// llmTitle 按首条 user 消息生成几个字标题（仅主分支调用方保证 ParentID==""）。
-// provider/model 由调用方按该分支绑定解析传入；prov 为空直接回 ""。
+// llmTitle 按首条 user 消息生成几个字标题（仅主会话调用方保证无父）。
+// provider/model 由调用方按该会话绑定解析传入；prov 为空直接回 ""。
 // 失败/回空一律回 ""（调用方回退 deriveTitle）；绝不抛错炸 loop。
 func (e *Engine) llmTitle(ctx context.Context, first string, prov providers.Provider, model string) string {
 	if strings.TrimSpace(first) == "" {
@@ -151,74 +170,77 @@ func (e *Engine) llmTitle(ctx context.Context, first string, prov providers.Prov
 	return truncRunes(t, llmTitleMaxLen)
 }
 
-// Spawn 开子分支并自动启动：Main→Sub 只给 Goal+路径约束包，不给全历史。
-// name=子分支短标题（为空按 task 截断 30 字，复用 deriveTitle，再空回 DefaultGoal）；
-// task=派发给子分支的指令正文（必填，空直接拒绝）；kind 默认 worker。
-// 子分支首条消息为 Role user Block{Kind:"dispatch", Text:task}，建后即按 Prompt
+// SpawnSubThread 开子会话并自动启动：主会话→子会话只给标题+路径约束包，不给全历史。
+// title=子会话短标题（为空按 task 截断 30 字，复用 deriveTitle，再空回 DefaultThreadTitle）；
+// task=派发给子会话的指令正文（必填，空直接拒绝）；kind 默认 worker。
+// 子会话首条消息为 Role user Block{Kind:"dispatch", Text:task}，建后即按 Prompt
 // 启动序列起 runLoop（running/taskSeq/WithoutCancel ctx/cancels/turn.started 由
-// runLoop 发布）；父跑中亦可派发（不做跨分支 running 检查）。
-// 返回子分支快照 + 新 turn 的 taskID。
-// 旧签名转调 SpawnWithProvider 空绑定（向后兼容）。
-func (e *Engine) Spawn(ctx context.Context, parentID, name, task string, kind session.SessionKind) (session.Branch, string, error) {
-	return e.SpawnWithProvider(ctx, parentID, name, task, kind, "", "")
+// runLoop 发布）；父跑中亦可派发（不做跨会话 running 检查）。
+// 返回子会话快照 + 新 turn 的 taskID。
+func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task string, kind session.ThreadKind) (session.SubThread, string, error) {
+	return e.SpawnSubThreadWithProvider(ctx, threadID, title, task, kind, "", "")
 }
 
-// SpawnWithProvider 同 Spawn 并支持显式供应商/模型绑定。
-// 子绑定顺序（provider 与 model 各自独立）：显式入参逐字段 > 该 kind 默认 >
-// 父分支绑定逐字段继承 > 空（运行时 resolveBinding 仍兜底全局）。
-func (e *Engine) SpawnWithProvider(ctx context.Context, parentID, name, task string, kind session.SessionKind, providerID, model string) (session.Branch, string, error) {
+// SpawnSubThreadWithProvider 同 SpawnSubThread 并支持显式供应商/模型绑定。
+// 子绑定顺序（provider 与 model 各自独立）：显式入参逐字段 > 该工种默认 >
+// 父 Thread 绑定逐字段继承 > 空（运行时 resolveBinding 仍兜底全局）。
+func (e *Engine) SpawnSubThreadWithProvider(ctx context.Context, threadID, title, task string, kind session.ThreadKind, providerID, model string) (session.SubThread, string, error) {
 	if strings.TrimSpace(task) == "" {
-		return session.Branch{}, "", fmt.Errorf("spawn 需要 task 参数")
+		return session.SubThread{}, "", fmt.Errorf("spawn 需要 task 参数")
 	}
 	providerID = strings.TrimSpace(providerID)
 	model = strings.TrimSpace(model)
 	e.mu.Lock()
-	p, ok := e.branches[parentID]
+	p, ok := e.threads[threadID]
 	if !ok {
+		if _, okS := e.subThreads[threadID]; okS {
+			e.mu.Unlock()
+			return session.SubThread{}, "", fmt.Errorf("子会话禁止再开子")
+		}
 		e.mu.Unlock()
-		return session.Branch{}, "", fmt.Errorf("父分支 %s 不存在", parentID)
+		return session.SubThread{}, "", fmt.Errorf("父 Thread %s 不存在", threadID)
 	}
-	if err := p.CanSpawn(); err != nil {
+	if err := p.CanSpawnSubThread(); err != nil {
 		e.mu.Unlock()
-		return session.Branch{}, "", err
+		return session.SubThread{}, "", err
 	}
 	running := 0
 	for _, cid := range p.Children {
-		if c, ok := e.branches[cid]; ok && c.Status == session.StatusRunning {
+		if c, ok := e.subThreads[cid]; ok && c.Status == session.StatusRunning {
 			running++
 		}
 	}
-	if err := session.CheckRunningLimit(running); err != nil {
+	if err := session.CheckRunningSubThreadLimit(running); err != nil {
 		e.mu.Unlock()
-		return session.Branch{}, "", err
+		return session.SubThread{}, "", err
 	}
 	if kind == "" {
 		kind = session.KindWorker
 	}
 	if kind != session.KindWorker && kind != session.KindScout && kind != session.KindReviewer {
 		e.mu.Unlock()
-		return session.Branch{}, "", fmt.Errorf("spawn kind 非法：%q，只允许 worker|scout|reviewer", string(kind))
+		return session.SubThread{}, "", fmt.Errorf("spawn kind 非法：%q，只允许 worker|scout|reviewer", string(kind))
 	}
-	goal := strings.TrimSpace(name)
-	if goal == "" {
+	tidy := strings.TrimSpace(title)
+	if tidy == "" {
 		if t := deriveTitle([]session.Message{{Role: "user", Blocks: []session.Block{{Kind: "text", Text: task}}}}); t != "" {
-			goal = t
+			tidy = t
 		} else {
-			goal = session.DefaultGoal
+			tidy = session.DefaultThreadTitle
 		}
 	}
 	kd := e.kindDefault(kind)
 	childProvider := firstNonEmpty(providerID, kd.ProviderID, p.ProviderID)
 	childModel := firstNonEmpty(model, kd.Model, p.Model)
-	child := &session.Branch{
-		ID:         e.nextID(),
-		ParentID:   parentID,
-		Depth:      p.Depth + 1,
-		Kind:       kind,
-		Goal:       goal,
-		Status:     session.StatusPending,
-		ProviderID: childProvider,
-		Model:      childModel,
+	child := &session.SubThread{
+		ID:             e.nextThreadID(),
+		ParentThreadID: threadID,
+		BranchID:       p.BranchID,
+		Kind:           kind,
+		Title:          tidy,
+		Status:         session.StatusPending,
+		ProviderID:     childProvider,
+		Model:          childModel,
 		// 只继承 Workspace（路径约束），不继承消息历史；首条为 dispatch 指令块
 		Workspaces: append([]session.Workspace(nil), p.Workspaces...),
 		Messages: []session.Message{{
@@ -226,16 +248,16 @@ func (e *Engine) SpawnWithProvider(ctx context.Context, parentID, name, task str
 			Blocks: []session.Block{{Kind: "dispatch", Text: task}},
 		}},
 	}
-	if err := child.ValidateDepth(); err != nil {
+	if err := child.ValidateSubThread(); err != nil {
 		e.mu.Unlock()
-		return session.Branch{}, "", err
+		return session.SubThread{}, "", err
 	}
 	if kind != session.KindWorker {
 		for i := range child.Workspaces {
 			child.Workspaces[i].ReadOnly = true
 		}
 	}
-	e.branches[child.ID] = child
+	e.subThreads[child.ID] = child
 	p.Children = append(p.Children, child.ID)
 	// 复用 Prompt 启动序列：running/taskSeq/WithoutCancel ctx/cancels。
 	child.Status = session.StatusRunning
@@ -245,21 +267,21 @@ func (e *Engine) SpawnWithProvider(ctx context.Context, parentID, name, task str
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	e.cancels[child.ID] = cancel
 	e.running[child.ID] = true
-	e.saveOneLocked(child)
-	e.saveOneLocked(p)
-	e.bus.Publish(transport.Event{Type: transport.EventBranchCreated, BranchID: child.ID, ParentID: parentID, Payload: goal})
+	e.saveSubThreadLocked(child)
+	e.saveThreadLocked(p)
+	e.bus.Publish(transport.Event{Type: transport.EventThreadCreated, ThreadID: child.ID, ParentThreadID: threadID, BranchID: p.BranchID, Payload: tidy})
 	snap := *child
 	e.mu.Unlock()
 
-	slog.Info("spawn 已启动子分支", "parent", parentID, "child", snap.ID, "task", taskID, "goal", goal)
+	slog.Info("spawn 已启动子会话", "parent", threadID, "child", snap.ID, "task", taskID, "title", tidy)
 	go e.runLoop(runCtx, snap.ID, taskID)
 	return snap, taskID, nil
 }
 
-// runSpawnTool 解析 {name?, task required, kind worker|scout|reviewer default worker,
-// provider?/model? 可选透传}，调 Engine.SpawnWithProvider 建分支并自动启动，
-// 回 {branchID, depth, goal, taskId}。
-// 所有拒绝（参数缺失/Depth2/scout 禁 spawn/满员）都回成 toolresult，不炸 loop。
+// runSpawnTool 解析 {title?, task required, kind worker|scout|reviewer default worker,
+// provider?/model? 可选透传}，调 SpawnSubThreadWithProvider 建子会话并自动启动，
+// 回 {subthreadId, title, taskId}。
+// 所有拒绝（参数缺失/子会话禁开子/scout 禁开子/满员/非法工种）都回成 toolresult，不炸 loop。
 func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) tools.Result {
 	var args map[string]any
 	if argsJSON != "" {
@@ -271,9 +293,9 @@ func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) to
 	if strings.TrimSpace(task) == "" {
 		return tools.Result{Output: "spawn 需要 task 参数", IsErr: true}
 	}
-	name, _ := args["name"].(string)
+	title, _ := args["title"].(string)
 	kindStr, _ := args["kind"].(string)
-	kind := session.SessionKind(kindStr)
+	kind := session.ThreadKind(kindStr)
 	if kind == "" {
 		kind = session.KindWorker
 	}
@@ -286,38 +308,38 @@ func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) to
 		providerID, _ = args["providerId"].(string)
 	}
 	model, _ := args["model"].(string)
-	child, taskID, err := e.SpawnWithProvider(ctx, parentID, name, task, kind, providerID, model)
+	child, taskID, err := e.SpawnSubThreadWithProvider(ctx, parentID, title, task, kind, providerID, model)
 	if err != nil {
 		return tools.Result{Output: err.Error(), IsErr: true}
 	}
-	out, err := json.Marshal(map[string]any{"branchID": child.ID, "depth": child.Depth, "goal": child.Goal, "taskId": taskID})
+	out, err := json.Marshal(map[string]any{"subthreadId": child.ID, "title": child.Title, "taskId": taskID})
 	if err != nil {
-		return tools.Result{Output: fmt.Sprintf("spawn 建分支 %s 成功但编码失败: %v", child.ID, err), IsErr: true}
+		return tools.Result{Output: fmt.Sprintf("spawn 建子会话 %s 成功但编码失败: %v", child.ID, err), IsErr: true}
 	}
 	return tools.Result{Output: string(out)}
 }
 
 // wakeParent 子终态后事件驱动唤醒父：成功/ provider 失败/迭代超限终态才调，
-// 取消（Interrupt/归档封存）不调。父不存在/已归档/Depth0/Kind 空则丢弃记日志。
+// 取消（Interrupt/归档封存）不调。父不存在/已归档/工种为空则丢弃记日志。
 // 父跑中只追加（下次 buildReq 自然消费）；父空闲起新 turn（同 Prompt 启动序列，ctx 用 Background）。
 func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 	e.mu.Lock()
-	child, ok := e.branches[childID]
+	child, ok := e.subThreads[childID]
 	if !ok {
 		e.mu.Unlock()
 		return
 	}
-	parentID := child.ParentID
-	childGoal := child.Goal
+	parentID := child.ParentThreadID
+	childTitle := child.Title
 	e.mu.Unlock()
 	if parentID == "" {
 		return
 	}
 	e.mu.Lock()
-	parent, ok := e.branches[parentID]
+	parent, ok := e.threads[parentID]
 	if !ok {
 		e.mu.Unlock()
-		slog.Warn("wakeParent 丢弃：父分支不存在", "child", childID, "parent", parentID)
+		slog.Warn("wakeParent 丢弃：父 Thread 不存在", "child", childID, "parent", parentID)
 		return
 	}
 	if parent.Status == session.StatusArchived {
@@ -325,34 +347,29 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 		slog.Warn("wakeParent 丢弃：父已归档", "child", childID, "parent", parentID)
 		return
 	}
-	if parent.Depth == 0 {
-		e.mu.Unlock()
-		slog.Warn("wakeParent 丢弃：父为 Depth0 根筐", "child", childID, "parent", parentID)
-		return
-	}
 	if parent.Kind == "" {
 		e.mu.Unlock()
-		slog.Warn("wakeParent 丢弃：父 Kind 为空", "child", childID, "parent", parentID)
+		slog.Warn("wakeParent 丢弃：父工种为空", "child", childID, "parent", parentID)
 		return
 	}
 	e.mu.Unlock()
 
 	var wake string
 	if success {
-		wake = fmt.Sprintf("子任务 %s（%s）已完成：%s", childID, childGoal, truncRunes(summaryOrErr, 2000))
+		wake = fmt.Sprintf("子会话 %s（%s）已完成：%s", childID, childTitle, truncRunes(summaryOrErr, 2000))
 	} else {
-		wake = fmt.Sprintf("子任务 %s（%s）已失败：%s", childID, childGoal, truncRunes(summaryOrErr, 2000))
+		wake = fmt.Sprintf("子会话 %s（%s）已失败：%s", childID, childTitle, truncRunes(summaryOrErr, 2000))
 	}
-	pl := e.branchLock(parentID)
+	pl := e.threadLock(parentID)
 	if !pl.TryLock() {
 		// 父跑中只追加，下次 buildReq 自然消费。
 		e.mu.Lock()
-		if p, ok := e.branches[parentID]; ok && p.Status != session.StatusArchived {
+		if p, ok := e.threads[parentID]; ok && p.Status != session.StatusArchived {
 			p.Messages = append(p.Messages, session.Message{
 				Role:   "user",
 				Blocks: []session.Block{{Kind: "done", Name: childID, Text: wake}},
 			})
-			e.saveOneLocked(p)
+			e.saveThreadLocked(p)
 		}
 		e.mu.Unlock()
 		slog.Info("wakeParent 父跑中已追加", "child", childID, "parent", parentID)
@@ -360,10 +377,10 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 	}
 	defer pl.Unlock()
 	e.mu.Lock()
-	p2, ok := e.branches[parentID]
+	p2, ok := e.threads[parentID]
 	if !ok {
 		e.mu.Unlock()
-		slog.Warn("wakeParent 丢弃：父分支不存在", "child", childID, "parent", parentID)
+		slog.Warn("wakeParent 丢弃：父 Thread 不存在", "child", childID, "parent", parentID)
 		return
 	}
 	if p2.Status == session.StatusArchived {
@@ -371,9 +388,9 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 		slog.Warn("wakeParent 丢弃：父已归档", "child", childID, "parent", parentID)
 		return
 	}
-	if p2.Depth == 0 || p2.Kind == "" {
+	if p2.Kind == "" {
 		e.mu.Unlock()
-		slog.Warn("wakeParent 丢弃：父 Depth0/Kind空", "child", childID, "parent", parentID)
+		slog.Warn("wakeParent 丢弃：父工种为空", "child", childID, "parent", parentID)
 		return
 	}
 	if e.running[parentID] {
@@ -381,7 +398,7 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 			Role:   "user",
 			Blocks: []session.Block{{Kind: "done", Name: childID, Text: wake}},
 		})
-		e.saveOneLocked(p2)
+		e.saveThreadLocked(p2)
 		e.mu.Unlock()
 		slog.Info("wakeParent 父跑中已追加", "child", childID, "parent", parentID)
 		return
@@ -396,8 +413,8 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(context.Background()))
 	e.cancels[parentID] = cancel
 	e.running[parentID] = true
-	e.saveOneLocked(p2)
+	e.saveThreadLocked(p2)
 	e.mu.Unlock()
-	slog.Info("wakeParent 已唤醒父分支", "child", childID, "parent", parentID, "task", taskID)
+	slog.Info("wakeParent 已唤醒父 Thread", "child", childID, "parent", parentID, "task", taskID)
 	go e.runLoop(runCtx, parentID, taskID)
 }

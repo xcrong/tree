@@ -9,7 +9,7 @@ import (
 )
 
 // TestRegistryParameters 断言四工具补齐 JSON schema，且字段名与 exec.go 取法一致：
-// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/spawn{name,task,kind,provider,model}.
+// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/spawn{title,task,kind,provider,model}.
 // 回归：exec 缺 schema 时 LLM 发 exec+{} 导致 17 败 0 胜全 cmd 为空。
 func TestRegistryParameters(t *testing.T) {
 	r := NewRegistry()
@@ -18,7 +18,7 @@ func TestRegistryParameters(t *testing.T) {
 		"list":  {"path"},
 		"write": {"path", "content"},
 		"exec":  {"cmd", "cwd"},
-		"spawn": {"name", "task", "kind", "provider", "model"},
+		"spawn": {"title", "task", "kind", "provider", "model"},
 	}
 	for name, fields := range wantFields {
 		def, ok := r.Get(name)
@@ -53,25 +53,35 @@ func TestRegistryParameters(t *testing.T) {
 	}
 }
 
-// TestExecReadOnlyCWD 全只读 Workspace（如 Spawn 出的 scout）上纯读命令别拦：
-// 空 cwd 与显式 cwd 都应成功；写操作仍被 Scope 硬拦。
+// TestExecReadOnlyCWD 全只读 Workspace（如开出的 scout 子会话）上纯读命令别拦：
+// 空 cwd 与显式 cwd 都应成功；写操作仍被 Scope 硬拦。主会话与子会话双口径。
 func TestExecReadOnlyCWD(t *testing.T) {
 	dir := t.TempDir()
-	b := &session.Branch{
-		ID: "scout1", Depth: 2, Kind: session.KindScout, Status: session.StatusRunning,
+	th := &session.Thread{
+		ID: "th_1", Kind: session.KindScout, Status: session.StatusRunning,
 		Workspaces: []session.Workspace{{Path: dir, ReadOnly: true}},
 	}
 	ctx := context.Background()
 	// 空 cwd：退到首个 Workspace，不再报“无可写 Workspace”。
-	if r, err := Execute(ctx, b, "exec", `{"cmd":"echo hi"}`); err != nil || !strings.Contains(r.Output, "hi") {
-		t.Fatalf("只读分支空 cwd exec 应成功: %v %q", err, r.Output)
+	if r, err := Execute(ctx, th, "exec", `{"cmd":"echo hi"}`); err != nil || !strings.Contains(r.Output, "hi") {
+		t.Fatalf("只读主会话空 cwd exec 应成功: %v %q", err, r.Output)
 	}
 	// 显式 cwd：读锁校验，只须在 Scope 内。
-	if r, err := Execute(ctx, b, "exec", `{"cmd":"pwd","cwd":"."}`); err != nil || !strings.Contains(r.Output, dir) {
-		t.Fatalf("只读分支显式 cwd exec 应成功: %v %q", err, r.Output)
+	if r, err := Execute(ctx, th, "exec", `{"cmd":"pwd","cwd":"."}`); err != nil || !strings.Contains(r.Output, dir) {
+		t.Fatalf("只读主会话显式 cwd exec 应成功: %v %q", err, r.Output)
 	}
 	// 写仍硬拦：Scope 越界是唯一硬拦。
-	if _, err := Execute(ctx, b, "write", `{"path":"x.txt","content":"w"}`); err == nil {
-		t.Fatal("只读分支 write 应拒绝")
+	if _, err := Execute(ctx, th, "write", `{"path":"x.txt","content":"w"}`); err == nil {
+		t.Fatal("只读主会话 write 应拒绝")
+	}
+	st := &session.SubThread{
+		ID: "th_2", ParentThreadID: "th_1", Kind: session.KindScout, Status: session.StatusRunning,
+		Workspaces: []session.Workspace{{Path: dir, ReadOnly: true}},
+	}
+	if r, err := ExecuteSubThread(ctx, st, "exec", `{"cmd":"echo hi"}`); err != nil || !strings.Contains(r.Output, "hi") {
+		t.Fatalf("只读子会话空 cwd exec 应成功: %v %q", err, r.Output)
+	}
+	if _, err := ExecuteSubThread(ctx, st, "write", `{"path":"x.txt","content":"w"}`); err == nil {
+		t.Fatal("只读子会话 write 应拒绝")
 	}
 }

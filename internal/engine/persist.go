@@ -8,12 +8,12 @@ import (
 	"github.com/xcrong/tree/internal/session"
 )
 
-// 会话持久化胶水：Store 实现在 internal/session/store.go（选 session 而非 engine，
-// 因为 Branch 类型在 session，engine 本就依赖 session，无循环；transport 接口不动）。
-// New 签名保持不变（headless 单测直调）：SetStoreDir+LoadBranches 由 main 组装时调。
+// Thread 持久化胶水：Store 实现在 internal/session/store.go（选 session 而非 engine，
+// 因为 Thread 类型在 session，engine 本就依赖 session，无循环；transport 接口不动）。
+// New 签名保持不变（headless 单测直调）：SetStoreDir+LoadThreads 由 main 组装时调。
 // storeDir 为空时所有落盘均为 no-op，老单测行为不变。
 
-// SetStoreDir 指定会话目录（~/.local/share/tree/sessions，见 session.SessionsDir）。
+// SetStoreDir 指定会话目录（~/.local/share/tree/threads，见 session.ThreadsDir）。
 func (e *Engine) SetStoreDir(dir string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -27,21 +27,21 @@ func (e *Engine) StoreDir() string {
 	return e.storeDir
 }
 
-// ListBranches 返回分支快照，按 br_N 数字序排（末尾即最新，供 main 恢复 active）。
+// ListThreads 返回主会话快照，按 th_N 数字序排（末尾即最新，供 main 恢复 active）。
 // includeArchived=false 默认隐藏已归档（侧栏同口径）；true 查全量（供取消归档/恢复）。
-func (e *Engine) ListBranches(includeArchived bool) []session.Branch {
+func (e *Engine) ListThreads(includeArchived bool) []session.Thread {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := make([]session.Branch, 0, len(e.branches))
-	for _, b := range e.branches {
-		if !includeArchived && b.Status == session.StatusArchived {
+	out := make([]session.Thread, 0, len(e.threads))
+	for _, t := range e.threads {
+		if !includeArchived && t.Status == session.StatusArchived {
 			continue
 		}
-		out = append(out, *b)
+		out = append(out, *t)
 	}
 	sort.Slice(out, func(i, j int) bool {
-		ni, oki := session.BranchNum(out[i].ID)
-		nj, okj := session.BranchNum(out[j].ID)
+		ni, oki := session.ThreadNum(out[i].ID)
+		nj, okj := session.ThreadNum(out[j].ID)
 		if oki && okj {
 			return ni < nj
 		}
@@ -53,38 +53,75 @@ func (e *Engine) ListBranches(includeArchived bool) []session.Branch {
 	return out
 }
 
-// LoadBranches 从 storeDir 恢复分支，并把 idSeq 置为 max(br_N)。
+// ListSubThreads 返回子会话快照，按 th_N 数字序排（与 ListThreads 同口径）。
+func (e *Engine) ListSubThreads(includeArchived bool) []session.SubThread {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]session.SubThread, 0, len(e.subThreads))
+	for _, s := range e.subThreads {
+		if !includeArchived && s.Status == session.StatusArchived {
+			continue
+		}
+		out = append(out, *s)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		ni, oki := session.ThreadNum(out[i].ID)
+		nj, okj := session.ThreadNum(out[j].ID)
+		if oki && okj {
+			return ni < nj
+		}
+		if oki != okj {
+			return oki
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// LoadThreads 从 storeDir 恢复主会话与子会话，并把 idSeq 置为 max(th_N)。
 // includeArchived=false 默认跳过已归档（侧栏默认隐藏同口径）；true 查全量。
 // 坏文件/空文件整文件跳过（store 层已定）；已删=文件没了，LoadAll 见不到即跳过。
-// nextID 是 Add(1) 后用值，故存 max 即可让新分支=br_{max+1}；
-// 上次 running 的分支已随进程死亡，统一按 pending 恢复，避免重启后“假跑中”。
-func (e *Engine) LoadBranches(includeArchived bool) error {
+// nextThreadID 是 Add(1) 后用值，故存 max 即可让新会话=th_{max+1}；
+// 上次 running 的会话已随进程死亡，统一按 pending 恢复，避免重启后“假跑中”。
+func (e *Engine) LoadThreads(includeArchived bool) error {
 	e.mu.Lock()
 	dir := e.storeDir
 	e.mu.Unlock()
 	if dir == "" {
 		return nil
 	}
-	all, err := session.LoadAll(dir)
+	threads, subs, err := session.LoadAll(dir)
 	if err != nil {
 		return err
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	loaded := 0
-	for i := range all {
-		b := all[i]
-		if !includeArchived && b.Status == session.StatusArchived {
+	for i := range threads {
+		t := threads[i]
+		if !includeArchived && t.Status == session.StatusArchived {
 			continue
 		}
-		if b.Status == session.StatusRunning {
-			b.Status = session.StatusPending
+		if t.Status == session.StatusRunning {
+			t.Status = session.StatusPending
 		}
-		cp := b
-		e.branches[cp.ID] = &cp
+		cp := t
+		e.threads[cp.ID] = &cp
 		loaded++
 	}
-	if max := session.MaxBranchNum(all); max >= 0 {
+	for i := range subs {
+		s := subs[i]
+		if !includeArchived && s.Status == session.StatusArchived {
+			continue
+		}
+		if s.Status == session.StatusRunning {
+			s.Status = session.StatusPending
+		}
+		cp := s
+		e.subThreads[cp.ID] = &cp
+		loaded++
+	}
+	if max := session.MaxThreadNum(threads, subs); max >= 0 {
 		for {
 			cur := e.idSeq.Load()
 			if int64(max) <= cur || e.idSeq.CompareAndSwap(cur, int64(max)) {
@@ -92,7 +129,8 @@ func (e *Engine) LoadBranches(includeArchived bool) error {
 			}
 		}
 	}
-	slog.Info("会话已恢复", "dir", dir, "count", loaded, "files", len(all), "includeArchived", includeArchived)
+	e.loadBranchesLocked()
+	slog.Info("会话已恢复", "dir", dir, "count", loaded, "threads", len(threads), "subs", len(subs), "includeArchived", includeArchived)
 	return nil
 }
 
@@ -107,9 +145,25 @@ func (e *Engine) Sync() error {
 		return nil
 	}
 	var firstErr error
+	for _, t := range e.threads {
+		if err := session.SaveThread(dir, *t); err != nil {
+			slog.Warn("会话同步失败", "thread", t.ID, "err", logging.ErrText(err, 200))
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	for _, s := range e.subThreads {
+		if err := session.SaveSubThread(dir, *s); err != nil {
+			slog.Warn("子会话同步失败", "thread", s.ID, "err", logging.ErrText(err, 200))
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
 	for _, b := range e.branches {
 		if err := session.SaveBranch(dir, *b); err != nil {
-			slog.Warn("会话同步失败", "branch", b.ID, "err", logging.ErrText(err, 200))
+			slog.Warn("项目同步失败", "branch", b.ID, "err", logging.ErrText(err, 200))
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -118,13 +172,23 @@ func (e *Engine) Sync() error {
 	return firstErr
 }
 
-// saveOneLocked 变异点后同步 Save。调用方须持有 e.mu（锁内做小 JSON 写盘可接受）；
+// saveThreadLocked 主会话变异点后同步 Save。调用方须持有 e.mu（锁内做小 JSON 写盘可接受）；
 // storeDir 为空时 no-op；失败只 warn，永不崩业务。
-func (e *Engine) saveOneLocked(b *session.Branch) {
-	if e.storeDir == "" || b == nil {
+func (e *Engine) saveThreadLocked(t *session.Thread) {
+	if e.storeDir == "" || t == nil {
 		return
 	}
-	if err := session.SaveBranch(e.storeDir, *b); err != nil {
-		slog.Warn("分支落盘失败", "branch", b.ID, "err", logging.ErrText(err, 200))
+	if err := session.SaveThread(e.storeDir, *t); err != nil {
+		slog.Warn("主会话落盘失败", "thread", t.ID, "err", logging.ErrText(err, 200))
+	}
+}
+
+// saveSubThreadLocked 子会话变异点后同步 Save，口径与 saveThreadLocked 一致。
+func (e *Engine) saveSubThreadLocked(s *session.SubThread) {
+	if e.storeDir == "" || s == nil {
+		return
+	}
+	if err := session.SaveSubThread(e.storeDir, *s); err != nil {
+		slog.Warn("子会话落盘失败", "thread", s.ID, "err", logging.ErrText(err, 200))
 	}
 }

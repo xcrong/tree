@@ -21,9 +21,34 @@ type Result struct {
 	IsErr  bool
 }
 
-// Execute 分发执行 read/list/write/exec。全放行无审批；唯一硬拦是 Scope 越界。
+// Execute 分发执行 read/list/write/exec（主会话口径）。全放行无审批；唯一硬拦是 Scope 越界。
 // 参数类型严格校验：path/cmd/cwd/content 到场必须为 string，否则报错。
-func Execute(ctx context.Context, b *session.Branch, toolName, argsJSON string) (Result, error) {
+func Execute(ctx context.Context, t *session.Thread, toolName, argsJSON string) (Result, error) {
+	if t == nil {
+		return Result{}, fmt.Errorf("Thread 为空")
+	}
+	return dispatch(ctx, t.Workspaces, threadCWD(t), toolName, argsJSON)
+}
+
+// ExecuteSubThread 分发执行 read/list/write/exec（子会话口径，与 Execute 同口径）。
+// DefaultCWD 已按 Thread/SubThread 各自实现，此处取并集语义一致：只读回退首个 Workspace，Scope 校验不变。
+func ExecuteSubThread(ctx context.Context, s *session.SubThread, toolName, argsJSON string) (Result, error) {
+	if s == nil {
+		return Result{}, fmt.Errorf("子会话为空")
+	}
+	return dispatch(ctx, s.Workspaces, subThreadCWD(s), toolName, argsJSON)
+}
+
+func threadCWD(t *session.Thread) func() (string, error) {
+	return func() (string, error) { return t.DefaultCWD() }
+}
+
+func subThreadCWD(s *session.SubThread) func() (string, error) {
+	return func() (string, error) { return s.DefaultCWD() }
+}
+
+// dispatch 为 Thread/子会话共用的分发核：Workspace 范围校验口径一致。
+func dispatch(ctx context.Context, ws []session.Workspace, cwdFn func() (string, error), toolName, argsJSON string) (Result, error) {
 	var args map[string]any
 	if argsJSON != "" {
 		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
@@ -36,13 +61,13 @@ func Execute(ctx context.Context, b *session.Branch, toolName, argsJSON string) 
 		if err != nil {
 			return Result{IsErr: true}, err
 		}
-		return runRead(b, p)
+		return runReadFor(ws, cwdFn, p)
 	case "list":
 		p, err := stringArg(args, "path", false)
 		if err != nil {
 			return Result{IsErr: true}, err
 		}
-		return runList(b, p)
+		return runListFor(ws, cwdFn, p)
 	case "write":
 		p, err := stringArg(args, "path", true)
 		if err != nil {
@@ -52,7 +77,7 @@ func Execute(ctx context.Context, b *session.Branch, toolName, argsJSON string) 
 		if err != nil {
 			return Result{IsErr: true}, err
 		}
-		return runWrite(b, p, content)
+		return runWriteFor(ws, cwdFn, p, content)
 	case "exec":
 		cmd, err := stringArg(args, "cmd", true)
 		if err != nil {
@@ -62,7 +87,7 @@ func Execute(ctx context.Context, b *session.Branch, toolName, argsJSON string) 
 		if err != nil {
 			return Result{IsErr: true}, err
 		}
-		return runExec(ctx, b, cmd, cwd)
+		return runExecFor(ctx, ws, cwdFn, cmd, cwd)
 	}
 	// 未知工具按写处理（保守拒绝）：未注册即视为潜在写操作，不放行，
 	// 须显式注册后才可用，避免默认放行导致越权执行。
@@ -95,16 +120,26 @@ func stringArg(args map[string]any, key string, required bool) (string, error) {
 	return s, nil
 }
 
-// resolvePath 把相对路径锚到 CWD，并强制不出 Scope（读/写统一强制）。
+// resolveThreadPath 把相对路径锚到主会话 CWD，并强制不出 Scope（读/写统一强制）。
+func resolveThreadPath(t *session.Thread, p string, forWrite bool) (string, error) {
+	return resolveFor(t.Workspaces, threadCWD(t), p, forWrite)
+}
+
+// resolveSubThreadPath 把相对路径锚到子会话 CWD，口径与主会话一致。
+func resolveSubThreadPath(s *session.SubThread, p string, forWrite bool) (string, error) {
+	return resolveFor(s.Workspaces, subThreadCWD(s), p, forWrite)
+}
+
+// resolveFor 为 Thread/子会话共用的 Scope 校验核：口径一致，取并集即遍历全部 Workspace。
 // forWrite 为真时只认可写 Workspace（只读 Workspace 不可写）。
-// 锚定用读锁放宽：无可写 Workspace（如 scout/reviewer 全只读）时退到首个
+// 锚定用读锁放宽：无可写 Workspace（如全只读）时退到首个
 // Workspace 锚定相对路径，Scope 越界仍是唯一硬拦（写操作随后因无可写 Workspace 拒绝）。
 // 命中后对 EvalSymlinks 结果做二次 containment 检查，防 .. 与软链逃逸。
-func resolvePath(b *session.Branch, p string, forWrite bool) (string, error) {
-	cwd, err := b.DefaultCWD()
+func resolveFor(ws []session.Workspace, cwdFn func() (string, error), p string, forWrite bool) (string, error) {
+	cwd, err := cwdFn()
 	if err != nil {
-		if len(b.Workspaces) > 0 && b.Workspaces[0].Path != "" {
-			cwd = b.Workspaces[0].Path
+		if len(ws) > 0 && ws[0].Path != "" {
+			cwd = ws[0].Path
 		} else {
 			return "", err
 		}
@@ -119,7 +154,7 @@ func resolvePath(b *session.Branch, p string, forWrite bool) (string, error) {
 	abs = filepath.Clean(abs)
 	// Scope 校验（读/写统一强制）：必须落在任一 Workspace Path+Scope 内。
 	// 写操作跳过只读 Workspace；读操作全量校验，不再设无 Scope 的第二循环。
-	for _, w := range b.Workspaces {
+	for _, w := range ws {
 		if w.Path == "" {
 			continue
 		}
@@ -204,8 +239,8 @@ func derefAbs(abs string) string {
 	}
 }
 
-func runRead(b *session.Branch, p string) (Result, error) {
-	abs, err := resolvePath(b, p, false)
+func runReadFor(ws []session.Workspace, cwdFn func() (string, error), p string) (Result, error) {
+	abs, err := resolveFor(ws, cwdFn, p, false)
 	if err != nil {
 		return Result{IsErr: true}, err
 	}
@@ -216,11 +251,11 @@ func runRead(b *session.Branch, p string) (Result, error) {
 	return Result{Output: string(data)}, nil
 }
 
-func runWrite(b *session.Branch, p, content string) (Result, error) {
+func runWriteFor(ws []session.Workspace, cwdFn func() (string, error), p, content string) (Result, error) {
 	if strings.TrimSpace(p) == "" {
 		return Result{IsErr: true}, fmt.Errorf("path 为空")
 	}
-	abs, err := resolvePath(b, p, true)
+	abs, err := resolveFor(ws, cwdFn, p, true)
 	if err != nil {
 		return Result{IsErr: true}, err
 	}
@@ -233,8 +268,8 @@ func runWrite(b *session.Branch, p, content string) (Result, error) {
 	return Result{Output: abs}, nil
 }
 
-func runList(b *session.Branch, p string) (Result, error) {
-	abs, err := resolvePath(b, p, false)
+func runListFor(ws []session.Workspace, cwdFn func() (string, error), p string) (Result, error) {
+	abs, err := resolveFor(ws, cwdFn, p, false)
 	if err != nil {
 		return Result{IsErr: true}, err
 	}
@@ -250,17 +285,17 @@ func runList(b *session.Branch, p string) (Result, error) {
 	return Result{Output: sb.String()}, nil
 }
 
-func runExec(ctx context.Context, b *session.Branch, cmd, cwd string) (Result, error) {
+func runExecFor(ctx context.Context, ws []session.Workspace, cwdFn func() (string, error), cmd, cwd string) (Result, error) {
 	if strings.TrimSpace(cmd) == "" {
 		return Result{IsErr: true}, fmt.Errorf("cmd 为空")
 	}
 	if cwd == "" {
 		var err error
-		cwd, err = b.DefaultCWD()
+		cwd, err = cwdFn()
 		if err != nil {
-			// 读锁放宽：全只读分支无可写 CWD 时退到首个 Workspace，纯读命令别拦。
-			if len(b.Workspaces) > 0 && b.Workspaces[0].Path != "" {
-				cwd = filepath.Clean(b.Workspaces[0].Path)
+			// 读锁放宽：全只读会话无可写 CWD 时退到首个 Workspace，纯读命令别拦。
+			if len(ws) > 0 && ws[0].Path != "" {
+				cwd = filepath.Clean(ws[0].Path)
 			} else {
 				return Result{IsErr: true}, err
 			}
@@ -269,7 +304,7 @@ func runExec(ctx context.Context, b *session.Branch, cmd, cwd string) (Result, e
 		var err error
 		// cwd 校验放宽到读锁：exec 自身仍走写互斥，目录只须在 Scope 内，
 		// 可写性由 worker 定夺（纯读命令别拦）。
-		cwd, err = resolvePath(b, cwd, false)
+		cwd, err = resolveFor(ws, cwdFn, cwd, false)
 		if err != nil {
 			return Result{IsErr: true}, err
 		}

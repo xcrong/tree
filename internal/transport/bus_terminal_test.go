@@ -15,7 +15,7 @@ func TestBusTerminalFullConcurrent(t *testing.T) {
 	sub := b.Subscribe()
 	// 填满缓冲：非终端增量直接丢弃，不阻塞。
 	for i := 0; i < 1200; i++ {
-		b.Publish(Event{Type: EventTaskUpdated, BranchID: "fill"})
+		b.Publish(Event{Type: EventTaskUpdated, ThreadID: "fill"})
 	}
 	// 后台持续消费，避免终端重试打满 5s。
 	recv := make(chan Event, 4096)
@@ -42,7 +42,7 @@ func TestBusTerminalFullConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			b.Publish(Event{Type: EventBranchCompleted, BranchID: fmt.Sprintf("b%d", i)})
+			b.Publish(Event{Type: EventThreadCompleted, ThreadID: fmt.Sprintf("th_%d", i)})
 		}(i)
 	}
 	for i := 0; i < 4; i++ {
@@ -53,7 +53,7 @@ func TestBusTerminalFullConcurrent(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 			b.Unsubscribe(s)
 			// 摘除后继续 Publish 不应 panic。
-			b.Publish(Event{Type: EventTaskUpdated, BranchID: "after-unsub"})
+			b.Publish(Event{Type: EventTaskUpdated, ThreadID: "after-unsub"})
 		}()
 	}
 	done := make(chan struct{})
@@ -71,7 +71,7 @@ func TestBusTerminalFullConcurrent(t *testing.T) {
 	for !got {
 		select {
 		case ev := <-recv:
-			if ev.Type == EventBranchCompleted {
+			if ev.Type == EventThreadCompleted {
 				got = true
 			}
 		case <-timeout:

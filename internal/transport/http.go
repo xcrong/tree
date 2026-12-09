@@ -1,8 +1,9 @@
 // Package transport 追加的 Web 后端：REST + SSE + 静态托管。
 //
 // 只依赖标准库 + session/logging（import 铁律：internal/* 永不 import 任何 UI）。
-// Engine 接口不动：列表能力经本地 BranchStore 小接口补齐
-// （engine.Engine 已实现）。
+// Engine 接口整体换新：Thread/SubThread 新类型，Branch 只剩项目筐。
+// 旧三级以前的形态（/api/branches/{id}/prompt|spawn|interrupt|archive/workspaces、
+// branch.* 事件、depth/parentId/goal JSON 键、provider 别名）全部作废，不做兼容。
 // 静态用磁盘 web/dist（不用 go:embed）：web/ 是另一条并行活的地盘，
 // embed 会把“前端未构建” baked 进二进制且每次前端构建都要重编后端；
 // 磁盘挂载让前端构建产物即改即得，缺失 dist 时走可读提示页（不 500）。
@@ -22,16 +23,12 @@ import (
 	"github.com/xcrong/tree/internal/session"
 )
 
-// BranchStore 是 HTTP 层需要的 Engine 能力：transport.Engine + 列表。
-// engine.Engine 已实现 ListBranches(includeArchived)，直接满足。
-type BranchStore interface {
-	Engine
-	ListBranches(includeArchived bool) []session.Branch
-}
+// ThreadStore 见 engine.go：transport.Engine 全集（engine.Engine 已实现，直接满足）。
+// Server.eng 用它挂载 REST+SSE。
 
 // Server 是 Web 后端：REST + SSE + 静态。零值不可用，请用 NewServer。
 type Server struct {
-	eng       BranchStore
+	eng       ThreadStore
 	bus       *EventBus
 	staticDir string // ""=dist 缺失，全部非 API 走提示页
 	handler   http.Handler
@@ -103,7 +100,7 @@ func (s *Server) SetProviders(ps ProviderStore) { s.provs = ps }
 // NewServer 组装。bus 传 engine 共用的同一条 EventBus（SSE 才能收到 turn/tool 事件）；
 // bus 为 nil 时新建一条（只防 panic，事件会是空的，main 必须传同一条）。
 // staticDir 为空则自动找 web/dist（cwd 优先，其次二进制所在目录），找不到走提示页。
-func NewServer(eng BranchStore, bus *EventBus, staticDir string) *Server {
+func NewServer(eng ThreadStore, bus *EventBus, staticDir string) *Server {
 	if bus == nil {
 		bus = NewEventBus()
 	}
@@ -121,15 +118,22 @@ func (s *Server) Handler() http.Handler { return s.handler }
 func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
+	// 项目筐：建/列/单。
 	mux.HandleFunc("GET /api/branches", s.listBranches)
 	mux.HandleFunc("POST /api/branches", s.createBranch)
-	mux.HandleFunc("GET /api/branches/{id}", s.getBranch)
-	mux.HandleFunc("POST /api/branches/{id}/prompt", s.prompt)
-	mux.HandleFunc("POST /api/branches/{id}/spawn", s.spawn)
-	mux.HandleFunc("POST /api/branches/{id}/interrupt", s.interrupt)
-	mux.HandleFunc("DELETE /api/branches/{id}", s.deleteBranch)
-	mux.HandleFunc("POST /api/branches/{id}/archive", s.archive)
-	mux.HandleFunc("PUT /api/branches/{id}/workspaces", s.setWorkspaces)
+	mux.HandleFunc("GET /api/branches/{branchId}", s.getBranch)
+	// 筐下 Thread：建/列。
+	mux.HandleFunc("GET /api/branches/{branchId}/threads", s.listBranchThreads)
+	mux.HandleFunc("POST /api/branches/{branchId}/threads", s.createThread)
+	// Thread/SubThread（共用 th_ 序列，单取/动作按 ID 分流）：
+	// 取单、prompt、开子、interrupt、删、归档、工作区绑定。
+	mux.HandleFunc("GET /api/threads/{id}", s.getThread)
+	mux.HandleFunc("POST /api/threads/{id}/prompt", s.prompt)
+	mux.HandleFunc("POST /api/threads/{id}/subthreads", s.createSubThread)
+	mux.HandleFunc("POST /api/threads/{id}/interrupt", s.interrupt)
+	mux.HandleFunc("DELETE /api/threads/{id}", s.removeThread)
+	mux.HandleFunc("POST /api/threads/{id}/archive", s.archive)
+	mux.HandleFunc("PUT /api/threads/{id}/workspaces", s.setWorkspaces)
 	mux.HandleFunc("GET /api/fs/roots", s.fsRoots)
 	mux.HandleFunc("GET /api/fs/list", s.fsList)
 	mux.HandleFunc("GET /api/providers", s.listProviders)
@@ -154,16 +158,19 @@ type workspaceDTO struct {
 	ReadOnly bool     `json:"readOnly"`
 }
 
-type branchSummaryDTO struct {
-	ID         string              `json:"id"`
-	ParentID   string              `json:"parentId"`
-	Depth      int                 `json:"depth"`
-	Kind       session.SessionKind `json:"kind"`
-	Goal       string              `json:"goal"`
-	Status     session.Status      `json:"status"`
-	ProviderID string              `json:"providerId,omitempty"`
-	Model      string              `json:"model,omitempty"`
-	Workspaces []workspaceDTO      `json:"workspaces"`
+// threadSummaryDTO 是 Thread/SubThread 列表项：Thread 的 parentThreadId 为空，
+// SubThread 的 children 恒空（子会话禁开子）。
+// 旧键 depth/parentId/goal 作废：goal→title，provider 别名作废（只留 providerId）。
+type threadSummaryDTO struct {
+	ID             string             `json:"id"`
+	BranchID       string             `json:"branchId"`
+	ParentThreadID string             `json:"parentThreadId,omitempty"`
+	Kind           session.ThreadKind `json:"kind"`
+	Title          string             `json:"title"`
+	Status         session.Status     `json:"status"`
+	ProviderID     string             `json:"providerId,omitempty"`
+	Model          string             `json:"model,omitempty"`
+	Workspaces     []workspaceDTO     `json:"workspaces"`
 }
 
 type blockDTO struct {
@@ -180,22 +187,31 @@ type messageDTO struct {
 	Blocks []blockDTO `json:"blocks"`
 }
 
-type branchDTO struct {
-	branchSummaryDTO
+// threadDTO 是 Thread/SubThread 全量：摘要 + 子会话/消息/总结/audit。
+type threadDTO struct {
+	threadSummaryDTO
 	Children []string     `json:"children"`
 	Messages []messageDTO `json:"messages"`
 	Summary  string       `json:"summary"`
 	Verdict  string       `json:"verdict"`
 }
 
+// branchDTO 是项目筐：只装 Thread ID。
+type branchDTO struct {
+	ID        string   `json:"id"`
+	Title     string   `json:"title"`
+	ThreadIDs []string `json:"threadIds"`
+}
+
 type eventDTO struct {
-	Type     string `json:"type"`
-	BranchID string `json:"branchId"`
-	ParentID string `json:"parentId,omitempty"`
-	TaskID   string `json:"taskId,omitempty"`
-	CallID   string `json:"callId,omitempty"`
-	Payload  any    `json:"payload"`
-	At       string `json:"at"`
+	Type           string `json:"type"`
+	ThreadID       string `json:"threadId,omitempty"`
+	ParentThreadID string `json:"parentThreadId,omitempty"`
+	BranchID       string `json:"branchId,omitempty"`
+	TaskID         string `json:"taskId,omitempty"`
+	CallID         string `json:"callId,omitempty"`
+	Payload        any    `json:"payload"`
+	At             string `json:"at"`
 }
 
 func toWorkspaceDTO(w session.Workspace) workspaceDTO {
@@ -206,16 +222,70 @@ func toWorkspaceDTO(w session.Workspace) workspaceDTO {
 	return workspaceDTO{Path: w.Path, Repo: w.Repo, Scope: scope, ReadOnly: w.ReadOnly}
 }
 
-func toSummary(b session.Branch) branchSummaryDTO {
-	ws := make([]workspaceDTO, 0, len(b.Workspaces))
-	for _, w := range b.Workspaces {
-		ws = append(ws, toWorkspaceDTO(w))
+func toWorkspaces(ws []session.Workspace) []workspaceDTO {
+	out := make([]workspaceDTO, 0, len(ws))
+	for _, w := range ws {
+		out = append(out, toWorkspaceDTO(w))
 	}
-	return branchSummaryDTO{
-		ID: b.ID, ParentID: b.ParentID, Depth: b.Depth,
-		Kind: b.Kind, Goal: b.Goal, Status: b.Status,
-		ProviderID: b.ProviderID, Model: b.Model, Workspaces: ws,
+	return out
+}
+
+func toThreadSummary(t session.Thread) threadSummaryDTO {
+	return threadSummaryDTO{
+		ID: t.ID, BranchID: t.BranchID, ParentThreadID: "",
+		Kind: t.Kind, Title: t.Title, Status: t.Status,
+		ProviderID: t.ProviderID, Model: t.Model, Workspaces: toWorkspaces(t.Workspaces),
 	}
+}
+
+func toSubThreadSummary(st session.SubThread) threadSummaryDTO {
+	return threadSummaryDTO{
+		ID: st.ID, BranchID: st.BranchID, ParentThreadID: st.ParentThreadID,
+		Kind: st.Kind, Title: st.Title, Status: st.Status,
+		ProviderID: st.ProviderID, Model: st.Model, Workspaces: toWorkspaces(st.Workspaces),
+	}
+}
+
+func toMessages(msgs []session.Message) []messageDTO {
+	out := make([]messageDTO, 0, len(msgs))
+	for _, m := range msgs {
+		blocks := make([]blockDTO, 0, len(m.Blocks))
+		for _, blk := range m.Blocks {
+			if dto, ok := toBlockDTO(blk); ok {
+				blocks = append(blocks, dto)
+			}
+		}
+		out = append(out, messageDTO{Role: m.Role, Blocks: blocks})
+	}
+	return out
+}
+
+func toThread(t session.Thread) threadDTO {
+	children := t.Children
+	if children == nil {
+		children = []string{}
+	}
+	return threadDTO{
+		threadSummaryDTO: toThreadSummary(t),
+		Children:         children, Messages: toMessages(t.Messages),
+		Summary: t.Summary, Verdict: t.Verdict,
+	}
+}
+
+func toSubThread(st session.SubThread) threadDTO {
+	return threadDTO{
+		threadSummaryDTO: toSubThreadSummary(st),
+		Children:         []string{}, Messages: toMessages(st.Messages),
+		Summary: st.Summary, Verdict: st.Verdict,
+	}
+}
+
+func toBranch(b session.Branch) branchDTO {
+	ids := b.ThreadIDs
+	if ids == nil {
+		ids = []string{}
+	}
+	return branchDTO{ID: b.ID, Title: b.Title, ThreadIDs: ids}
 }
 
 // isReasoningKind 思考三类：落盘保留续链透传值，下发前端一律剥离。
@@ -245,39 +315,25 @@ func toBlockDTO(blk session.Block) (blockDTO, bool) {
 	}, true
 }
 
-func toBranch(b session.Branch) branchDTO {
-	children := b.Children
-	if children == nil {
-		children = []string{}
-	}
-	msgs := make([]messageDTO, 0, len(b.Messages))
-	for _, m := range b.Messages {
-		blocks := make([]blockDTO, 0, len(m.Blocks))
-		for _, blk := range m.Blocks {
-			if dto, ok := toBlockDTO(blk); ok {
-				blocks = append(blocks, dto)
-			}
-		}
-		msgs = append(msgs, messageDTO{Role: m.Role, Blocks: blocks})
-	}
-	return branchDTO{
-		branchSummaryDTO: toSummary(b),
-		Children:         children, Messages: msgs,
-		Summary: b.Summary, Verdict: b.Verdict,
-	}
-}
-
-// sanitizePayload 守 SSE 下发口：Payload 若携带 session 块/分支（或已序列化
+// sanitizePayload 守 SSE 下发口：Payload 若携带 Thread/SubThread（或已序列化
 // 的 map 结构），同样走剥离口径，杜绝 signature/encrypted/redacted 外泄。
 // 纯字符串/布尔/providers.StreamEvent 无透传字段（仅增量），原样透传。
 func sanitizePayload(p any) any {
 	switch v := p.(type) {
-	case session.Branch:
-		return toBranch(v)
-	case []session.Branch:
-		out := make([]branchDTO, 0, len(v))
-		for _, b := range v {
-			out = append(out, toBranch(b))
+	case session.Thread:
+		return toThread(v)
+	case []session.Thread:
+		out := make([]threadDTO, 0, len(v))
+		for _, t := range v {
+			out = append(out, toThread(t))
+		}
+		return out
+	case session.SubThread:
+		return toSubThread(v)
+	case []session.SubThread:
+		out := make([]threadDTO, 0, len(v))
+		for _, st := range v {
+			out = append(out, toSubThread(st))
 		}
 		return out
 	case session.Block:
@@ -294,23 +350,11 @@ func sanitizePayload(p any) any {
 		}
 		return out
 	case session.Message:
-		blocks := make([]blockDTO, 0, len(v.Blocks))
-		for _, blk := range v.Blocks {
-			if dto, ok := toBlockDTO(blk); ok {
-				blocks = append(blocks, dto)
-			}
-		}
-		return messageDTO{Role: v.Role, Blocks: blocks}
+		return messageDTO{Role: v.Role, Blocks: filterBlocks(v.Blocks)}
 	case []session.Message:
 		msgs := make([]messageDTO, 0, len(v))
 		for _, m := range v {
-			blocks := make([]blockDTO, 0, len(m.Blocks))
-			for _, blk := range m.Blocks {
-				if dto, ok := toBlockDTO(blk); ok {
-					blocks = append(blocks, dto)
-				}
-			}
-			msgs = append(msgs, messageDTO{Role: m.Role, Blocks: blocks})
+			msgs = append(msgs, messageDTO{Role: m.Role, Blocks: filterBlocks(m.Blocks)})
 		}
 		return msgs
 	case map[string]any:
@@ -326,6 +370,16 @@ func sanitizePayload(p any) any {
 	default:
 		return p
 	}
+}
+
+func filterBlocks(blocks []session.Block) []blockDTO {
+	out := make([]blockDTO, 0, len(blocks))
+	for _, blk := range blocks {
+		if dto, ok := toBlockDTO(blk); ok {
+			out = append(out, dto)
+		}
+	}
+	return out
 }
 
 // scrubReasoningMap 递归口径外的兜底：map 含思考 kind 时删透传键、清空 args。
@@ -358,8 +412,9 @@ func fromEvent(e Event) eventDTO {
 		at = time.Now()
 	}
 	return eventDTO{
-		Type: string(e.Type), BranchID: e.BranchID,
-		ParentID: e.ParentID, TaskID: e.TaskID, CallID: e.CallID,
+		Type: string(e.Type), ThreadID: e.ThreadID,
+		ParentThreadID: e.ParentThreadID, BranchID: e.BranchID,
+		TaskID: e.TaskID, CallID: e.CallID,
 		Payload: sanitizePayload(e.Payload), At: at.Format(time.RFC3339),
 	}
 }
@@ -381,7 +436,7 @@ func writeErr(w http.ResponseWriter, r *http.Request, status int, err error) {
 }
 
 // statusFor 把 Engine/供应商中文错映射成 HTTP 码：不存在/未知供应商→404，
-// 正在跑/已归档/满员/深度上限/权限禁 spawn/供应商重复/当前/至少保留→409，
+// 正在跑/已归档/满员/深度上限/权限禁开子/供应商重复/当前/至少保留→409，
 // 其余（含校验问题）→400。构建失败由调用方显式判 500。
 func statusFor(err error) int {
 	msg := err.Error()
@@ -418,22 +473,73 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+// resolveThread 按 ID 取 Thread 或 SubThread 全量（共用 th_ 序列，先主后子）。
+func (s *Server) resolveThread(id string) (threadDTO, bool) {
+	if t, ok := s.eng.GetThread(id); ok {
+		return toThread(t), true
+	}
+	if st, ok := s.eng.GetSubThread(id); ok {
+		return toSubThread(st), true
+	}
+	return threadDTO{}, false
+}
+
 // ---------- handlers ----------
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// listBranches 列项目筐（无归档态，全量）。
 func (s *Server) listBranches(w http.ResponseWriter, _ *http.Request) {
-	all := s.eng.ListBranches(true) // 全量（含归档），隐藏逻辑前端按 status 做
-	out := make([]branchSummaryDTO, 0, len(all))
+	all := s.eng.ListBranches()
+	out := make([]branchDTO, 0, len(all))
 	for _, b := range all {
-		out = append(out, toSummary(b))
+		out = append(out, toBranch(b))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-// validateBinding 校验分支绑定的供应商存在性：空=继承回落跳过；
+// createBranch 建项目筐：POST /api/branches {title?}（201）。
+// 只建筐+落盘，不跑 loop；空/空白标题回退 DefaultBranchTitle。
+func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Title string `json:"title"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	b := s.eng.CreateBranch(r.Context(), strings.TrimSpace(req.Title))
+	writeJSON(w, http.StatusCreated, toBranch(b))
+}
+
+func (s *Server) getBranch(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("branchId")
+	b, ok := s.eng.GetBranch(id)
+	if !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("项目 %s 不存在", id))
+		return
+	}
+	writeJSON(w, http.StatusOK, toBranch(b))
+}
+
+// listBranchThreads 列筐下 Thread 摘要（含归档，前端按 status 自行隐藏）。
+func (s *Server) listBranchThreads(w http.ResponseWriter, r *http.Request) {
+	branchID := r.PathValue("branchId")
+	if _, ok := s.eng.GetBranch(branchID); !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("项目 %s 不存在", branchID))
+		return
+	}
+	out := []threadSummaryDTO{}
+	for _, t := range s.eng.ListThreads(true) {
+		if t.BranchID == branchID {
+			out = append(out, toThreadSummary(t))
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// validateBinding 校验绑定的供应商存在性：空=继承回落跳过；
 // provs 为 nil=接口未启用跳过。模型保持自由填（候选仅提示，不做白名单），
 // 只拦错 ID 早 400，不落盘掩盖拼写错误。
 func (s *Server) validateBinding(providerID, model string) error {
@@ -449,21 +555,23 @@ func (s *Server) validateBinding(providerID, model string) error {
 	return fmt.Errorf("供应商 %s 不存在", providerID)
 }
 
-func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
+// createThread 筐下建 Thread：POST /api/branches/{branchId}/threads
+// {title?, workspaces?, providerId?, model?}（201 全量）。
+// 空标题回退 DefaultThreadTitle（首轮成功后自动改写）；provider 别名已作废，只认 providerId。
+func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
+	branchID := r.PathValue("branchId")
+	if _, ok := s.eng.GetBranch(branchID); !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("项目 %s 不存在", branchID))
+		return
+	}
 	var req struct {
-		Goal       string         `json:"goal"`
+		Title      string         `json:"title"`
 		Workspaces []workspaceDTO `json:"workspaces"`
 		ProviderID string         `json:"providerId"`
-		Provider   string         `json:"provider"`
 		Model      string         `json:"model"`
 	}
 	if !decodeBody(w, r, &req) {
 		return
-	}
-	// 新建不强制填标题：空/空白回退 DefaultGoal（首轮成功后自动改写）。
-	goal := strings.TrimSpace(req.Goal)
-	if goal == "" {
-		goal = session.DefaultGoal
 	}
 	ws := make([]session.Workspace, 0, len(req.Workspaces))
 	for _, x := range req.Workspaces {
@@ -472,25 +580,32 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	providerID := strings.TrimSpace(req.ProviderID)
-	if providerID == "" {
-		providerID = strings.TrimSpace(req.Provider)
-	}
 	if err := s.validateBinding(providerID, strings.TrimSpace(req.Model)); err != nil {
 		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
-	b := s.eng.CreateBranchWithProvider(r.Context(), goal, ws, providerID, strings.TrimSpace(req.Model))
-	writeJSON(w, http.StatusCreated, toBranch(b))
-}
-
-func (s *Server) getBranch(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	b, ok := s.eng.GetBranch(id)
-	if !ok {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("分支 %s 不存在", id))
+	t := s.eng.CreateThreadWithProvider(r.Context(), strings.TrimSpace(req.Title), ws, providerID, strings.TrimSpace(req.Model))
+	if err := s.eng.AttachThread(branchID, t.ID); err != nil {
+		writeErr(w, r, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toBranch(b))
+	fresh, ok := s.eng.GetThread(t.ID)
+	if !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", t.ID))
+		return
+	}
+	writeJSON(w, http.StatusCreated, toThread(fresh))
+}
+
+// getThread 取 Thread 或 SubThread 全量（共用 th_ 序列，先主后子）。
+func (s *Server) getThread(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	dto, ok := s.resolveThread(id)
+	if !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+		return
+	}
+	writeJSON(w, http.StatusOK, dto)
 }
 
 func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
@@ -522,19 +637,18 @@ func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-// spawn 开子分支并自动启动：POST /api/branches/{id}/spawn {name, task, kind?, providerId?/provider?, model?}。
-// name 为空按 task 截断 30 字（与 Engine.Spawn 同口径）；task 为空 400；
-// kind 为空默认 worker，只允许 worker|scout|reviewer；Depth2/已归档/满员由
-// Engine.Spawn 拒绝，经 statusFor 映射 409（前端灰掉按钮）。
-// 可选 providerId（别名 provider）与 model 透传 SpawnWithProvider。
-func (s *Server) spawn(w http.ResponseWriter, r *http.Request) {
+// createSubThread 开子会话并自动启动：POST /api/threads/{id}/subthreads
+// {title?, task, kind?, providerId?, model?}（201 {subthreadId,title,taskId}）。
+// title 为空按 task 截断 30 字（Engine 侧 deriveTitle）；task 为空 400；
+// kind 为空默认 worker，只允许 worker|scout|reviewer；子会话/已归档/满员由
+// Engine 拒绝，经 statusFor 映射 409（子会话禁开子含“禁止”→409）。
+func (s *Server) createSubThread(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
-		Name       string `json:"name"`
+		Title      string `json:"title"`
 		Task       string `json:"task"`
 		Kind       string `json:"kind"`
 		ProviderID string `json:"providerId"`
-		Provider   string `json:"provider"`
 		Model      string `json:"model"`
 	}
 	if !decodeBody(w, r, &req) {
@@ -544,61 +658,48 @@ func (s *Server) spawn(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("task 为空"))
 		return
 	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		name = truncSpawnName(req.Task)
-	}
-	kind := session.SessionKind(strings.TrimSpace(req.Kind))
+	kind := session.ThreadKind(strings.TrimSpace(req.Kind))
 	if kind == "" {
 		kind = session.KindWorker
 	}
 	if kind != session.KindWorker && kind != session.KindScout && kind != session.KindReviewer {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("spawn kind 非法：%q，只允许 worker|scout|reviewer", req.Kind))
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("subthreads kind 非法：%q，只允许 worker|scout|reviewer", req.Kind))
 		return
 	}
 	providerID := strings.TrimSpace(req.ProviderID)
-	if providerID == "" {
-		providerID = strings.TrimSpace(req.Provider)
-	}
 	if err := s.validateBinding(providerID, strings.TrimSpace(req.Model)); err != nil {
 		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
-	child, _, err := s.eng.SpawnWithProvider(r.Context(), id, name, req.Task, kind, providerID, strings.TrimSpace(req.Model))
+	child, taskID, err := s.eng.SpawnSubThreadWithProvider(r.Context(), id, strings.TrimSpace(req.Title), req.Task, kind, providerID, strings.TrimSpace(req.Model))
 	if err != nil {
 		writeErr(w, r, statusFor(err), err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toBranch(child))
+	writeJSON(w, http.StatusCreated, map[string]string{
+		"subthreadId": child.ID, "title": child.Title, "taskId": taskID,
+	})
 }
 
-// truncSpawnName 按 task 截断 30 rune 作默认子分支名（与 engine.deriveTitle 同口径）。
-func truncSpawnName(task string) string {
-	t := strings.Join(strings.Fields(task), " ")
-	if t == "" {
-		return session.DefaultGoal
-	}
-	if i := strings.Index(t, "\n"); i >= 0 {
-		t = t[:i]
-	}
-	t = strings.TrimSpace(t)
-	if t == "" {
-		return session.DefaultGoal
-	}
-	r := []rune(t)
-	if len(r) > 30 {
-		return string(r[:30]) + "…"
-	}
-	return t
-}
-
-func (s *Server) deleteBranch(w http.ResponseWriter, r *http.Request) {
+func (s *Server) removeThread(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := s.eng.DeleteBranch(id); err != nil {
-		writeErr(w, r, statusFor(err), err)
+	if _, ok := s.eng.GetThread(id); ok {
+		if err := s.eng.DeleteThread(id); err != nil {
+			writeErr(w, r, statusFor(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{})
+	if _, ok := s.eng.GetSubThread(id); ok {
+		if err := s.eng.DeleteSubThread(id); err != nil {
+			writeErr(w, r, statusFor(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
 }
 
 func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
@@ -609,15 +710,27 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	if err := s.eng.ArchiveBranch(id, req.Archived); err != nil {
-		writeErr(w, r, statusFor(err), err)
+	if _, ok := s.eng.GetThread(id); ok {
+		if err := s.eng.ArchiveThread(id, req.Archived); err != nil {
+			writeErr(w, r, statusFor(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{})
+	if _, ok := s.eng.GetSubThread(id); ok {
+		if err := s.eng.ArchiveSubThread(id, req.Archived); err != nil {
+			writeErr(w, r, statusFor(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
 }
 
-// setWorkspaces 事后绑定：PUT /api/branches/{id}/workspaces {workspaces:[{path,repo?,scope?,readOnly?}]}。
-// 整体替换（缺字段=清空）；成功 200 回完整分支；校验问题 400，不存在 404，跑中 409（经 statusFor）。
+// setWorkspaces 事后绑定：PUT /api/threads/{id}/workspaces {workspaces:[{path,repo?,scope?,readOnly?}]}。
+// 整体替换（缺字段=清空）；成功 200 回完整会话；校验问题 400，不存在 404，跑中 409（经 statusFor）。
 func (s *Server) setWorkspaces(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
@@ -636,12 +749,12 @@ func (s *Server) setWorkspaces(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, statusFor(err), err)
 		return
 	}
-	b, ok := s.eng.GetBranch(id)
+	dto, ok := s.resolveThread(id)
 	if !ok {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("分支 %s 不存在", id))
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
 		return
 	}
-	writeJSON(w, http.StatusOK, toBranch(b))
+	writeJSON(w, http.StatusOK, dto)
 }
 
 // listProviders 返回 provider 列表（id/model + 当前值标 Current）。
@@ -802,7 +915,8 @@ func (s *Server) setDefaults(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// events 是全局 SSE 流：data: {type,branchId,parentId?,taskId?,callId?,payload,at}。// 心跳 25s 防代理掐线；客户端断开即退订（bus.Unsubscribe 只摘除不 close）。
+// events 是全局 SSE 流：data: {type,threadId?,parentThreadId?,branchId?,taskId?,callId?,payload,at}。
+// 心跳 25s 防代理掐线；客户端断开即退订（bus.Unsubscribe 只摘除不 close）。
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -906,6 +1020,6 @@ func hintPage(w http.ResponseWriter, r *http.Request) {
 <li>开发联调：进 <code>web/</code> 跑 <code>bun run dev</code>，把 proxy 指到本服务。</li>
 <li>构建：<code>bun run build</code> 产出 <code>web/dist</code> 后重启本服务。</li>
 </ol>
-<p>自查：<a href="/api/health">/api/health</a> 应返回 <code>{"ok":true}</code>。</p>
+<p>自查：<a href="/api/health">/api/health</a> 应返回 <code>{"ok":true}</code>；项目筐列表 <code><a href="/api/branches">/api/branches</a></code>，单筐 <code>/api/branches/{branchId}</code>，筐下建 Thread <code>POST /api/branches/{branchId}/threads</code>，会话走 <code>/api/threads/{id}</code>（Thread/SubThread 共用 <code>th_</code> 序列），开 SubThread <code>POST /api/threads/{id}/subthreads</code>，事件流 <code>/api/events</code>（SSE，统一 <code>thread.*</code>）。名词：Branch=项目筐 / Thread=主会话 / SubThread=子会话，标题键为 <code>title</code>（统一 <code>th_</code>）。</p>
 </body></html>`, r.Host)
 }

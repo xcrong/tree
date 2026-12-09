@@ -8,7 +8,7 @@ import (
 	"github.com/xcrong/tree/internal/session"
 )
 
-// ProviderRef 是 engine 内的供应商+模型引用（kind 默认绑定用）。
+// ProviderRef 是 engine 内的供应商+模型引用（工种默认绑定用）。
 type ProviderRef struct {
 	ProviderID string
 	Model      string
@@ -17,7 +17,7 @@ type ProviderRef struct {
 // SetProviderResolver 注入按 ID 构建真 provider 的能力（main 侧注入）；
 // 构建结果在 Engine 内按 ID 缓存，缓存随 resolver 更换而清空。
 // 注意 resolver 指针永不更换时仍须靠 InvalidateProviderCache 逐 ID 失效，
-// 否则 Update 改 BaseURL/Key/kind 后绑定分支仍走旧对象（见下）。
+// 否则 Update 改 BaseURL/Key/工种后绑定会话仍走旧对象（见下）。
 func (e *Engine) SetProviderResolver(fn func(providerID string) (providers.Provider, error)) {
 	e.bindingMu.Lock()
 	defer e.bindingMu.Unlock()
@@ -31,8 +31,8 @@ func (e *Engine) SetProviderResolver(fn func(providerID string) (providers.Provi
 // providerByID 保持先查缓存，失效后下次按需经 resolver 重建；Delete 后该 ID 重建报错，
 // resolveBinding 逐层回落快照，即“删掉的 ID 不可再解析”。
 // Switch 口径（与 ProviderCtl.SwitchProvider 注释一致）：Switch 只换运行时快照、不落盘，
-// c.all 内该 ID 配置不变，故清缓存后绑定分支（ProviderID 非空、Model 空）重建走配置钉死
-// 模型，不保留运行时 model 覆盖；运行时覆盖只对无绑定回落快照的分支生效（经
+// c.all 内该 ID 配置不变，故清缓存后绑定会话（ProviderID 非空、Model 空）重建走配置钉死
+// 模型，不保留运行时 model 覆盖；运行时覆盖只对无绑定回落快照的会话生效（经
 // effectiveModel 取快照内置模型）。日志不打 Key 明文（只记 ID）。
 func (e *Engine) InvalidateProviderCache(providerID string) {
 	if providerID == "" {
@@ -45,11 +45,11 @@ func (e *Engine) InvalidateProviderCache(providerID string) {
 	}
 }
 
-// SetKindProviderDefaults 设置各 kind 的默认供应商绑定（拷贝入参 map）。
-func (e *Engine) SetKindProviderDefaults(m map[session.SessionKind]ProviderRef) {
+// SetKindProviderDefaults 设置各工种的默认供应商绑定（拷贝入参 map）。
+func (e *Engine) SetKindProviderDefaults(m map[session.ThreadKind]ProviderRef) {
 	e.bindingMu.Lock()
 	defer e.bindingMu.Unlock()
-	e.kindDefaults = make(map[session.SessionKind]ProviderRef, len(m))
+	e.kindDefaults = make(map[session.ThreadKind]ProviderRef, len(m))
 	for k, v := range m {
 		e.kindDefaults[k] = v
 	}
@@ -77,7 +77,7 @@ func (e *Engine) globalDefaultProviderID() string {
 	return e.defaultProviderID
 }
 
-func (e *Engine) kindDefault(kind session.SessionKind) ProviderRef {
+func (e *Engine) kindDefault(kind session.ThreadKind) ProviderRef {
 	e.bindingMu.Lock()
 	defer e.bindingMu.Unlock()
 	if e.kindDefaults == nil {
@@ -121,35 +121,47 @@ func (e *Engine) providerByID(id string) (providers.Provider, error) {
 	return p, nil
 }
 
-// resolveBinding 解析分支的 provider+model 快照。
+// resolveBinding 解析主会话的 provider+model 快照。
 // 优先级（provider 与 model 各自独立、逐字段取第一个非空）：
-// 分支显式绑定 > 该 kind 默认绑定 > 全局默认供应商 ID（defaultProviderID）> e.provider 快照（POST current 运行时切换，含启动 pick 结果）；model 侧全局默认是 defaultModel。
+// 会话显式绑定 > 该工种默认绑定 > 全局默认供应商 ID（defaultProviderID）> e.provider 快照（POST current 运行时切换，含启动 pick 结果）；model 侧全局默认是 defaultModel。
 // 任一层 provider ID 解析失败（resolver 报错/未注入）记 warn 回落下一层，最终回落快照；
-// resolver 未注入时分支/kind/全局绑定的 ID 一律回落 e.provider（model 仍按绑定透传），保旧单测路径不炸。
+// resolver 未注入时会话/工种/全局绑定的 ID 一律回落 e.provider（model 仍按绑定透传），保旧单测路径不炸。
 // model 全空时返回 ""，由 provider 用其构造时钉死的模型。
-func (e *Engine) resolveBinding(b session.Branch) (providers.Provider, string) {
-	kd := e.kindDefault(b.Kind)
-	// provider 层层回落
-	seen := map[string]bool{}
-	for _, id := range []string{b.ProviderID, kd.ProviderID, e.globalDefaultProviderID()} {
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		p, err := e.providerByID(id)
-		if err == nil && p != nil {
-			// model 独立解析（见下），此处只定 provider
-			return p, e.resolveModel(b, kd)
-		}
-		slog.Warn("分支绑定供应商解析失败回落", "branch", b.ID, "provider", id, "err", errText(err))
-	}
-	// model
-	model := e.resolveModel(b, kd)
-	return e.getProvider(), model
+func (e *Engine) resolveBinding(t session.Thread) (providers.Provider, string) {
+	return e.resolveFor(t.ID, t.Kind, t.ProviderID, t.Model)
 }
 
-func (e *Engine) resolveModel(b session.Branch, kd ProviderRef) string {
-	if m := firstNonEmpty(b.Model, kd.Model); m != "" {
+// resolveSubBinding 解析子会话的 provider+model 快照：先转主会话视图再走同一套优先级逻辑。
+// 优先级与 resolveBinding 完全一致：子会话显式绑定 > 该工种默认 > 全局默认 ID > 快照。
+// 转视图只取绑定四元组（ID/工种/ProviderID/Model），不拷贝消息与 Workspace。
+func (e *Engine) resolveSubBinding(s session.SubThread) (providers.Provider, string) {
+	return e.resolveFor(s.ID, s.Kind, s.ProviderID, s.Model)
+}
+
+// resolveFor 为主会话/子会话共用的绑定解析核：同一套优先级逻辑，会话显式 > 工种默认 > 全局。
+func (e *Engine) resolveFor(id string, kind session.ThreadKind, providerID, model string) (providers.Provider, string) {
+	kd := e.kindDefault(kind)
+	// provider 层层回落
+	seen := map[string]bool{}
+	for _, pid := range []string{providerID, kd.ProviderID, e.globalDefaultProviderID()} {
+		if pid == "" || seen[pid] {
+			continue
+		}
+		seen[pid] = true
+		p, err := e.providerByID(pid)
+		if err == nil && p != nil {
+			// model 独立解析（见下），此处只定 provider
+			return p, e.resolveModel(session.Thread{ID: id, Kind: kind, ProviderID: providerID, Model: model}, kd)
+		}
+		slog.Warn("Thread 绑定供应商解析失败回落", "thread", id, "provider", pid, "err", errText(err))
+	}
+	// model
+	m := e.resolveModel(session.Thread{ID: id, Kind: kind, ProviderID: providerID, Model: model}, kd)
+	return e.getProvider(), m
+}
+
+func (e *Engine) resolveModel(t session.Thread, kd ProviderRef) string {
+	if m := firstNonEmpty(t.Model, kd.Model); m != "" {
 		return m
 	}
 	e.bindingMu.Lock()

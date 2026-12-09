@@ -77,8 +77,8 @@ func (c *ProviderCtl) SwitchProvider(id, model string) (transport.ProviderInfo, 
 	c.swap(built)
 	// POST current 只改运行时快照、不落盘（[defaults] 仍留盘上）：清掉引擎全局默认层，
 	// 让本次快照立即生效（last-write-wins），重启后由 pickProvider 以落盘默认重新选定。
-	// 绑定分支（ProviderID 非空、Model 空）清缓存后重建走配置钉死模型，不保留此处 model
-	// 覆盖；覆盖只对无绑定回落快照的分支生效（见 engine.InvalidateProviderCache 口径）。
+	// 绑定 Thread（ProviderID 非空、Model 空）清缓存后重建走配置钉死模型，不保留此处 model
+	// 覆盖；覆盖只对无绑定回落快照的 Thread 生效（见 engine.InvalidateProviderCache 口径）。
 	if c.eng != nil {
 		c.eng.SetDefaultProviderID("")
 		c.eng.InvalidateProviderCache(cp.ID)
@@ -148,9 +148,9 @@ func (c *ProviderCtl) syncEngineKindDefaultsLocked() {
 	if c.eng == nil {
 		return
 	}
-	m := make(map[session.SessionKind]engine.ProviderRef, len(c.kindDefaults))
+	m := make(map[session.ThreadKind]engine.ProviderRef, len(c.kindDefaults))
 	for k, v := range c.kindDefaults {
-		m[session.SessionKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model}
+		m[session.ThreadKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model}
 	}
 	c.eng.SetKindProviderDefaults(m)
 	c.eng.SetDefaultProviderID(c.defaultProvider)
@@ -248,7 +248,7 @@ func (c *ProviderCtl) UpdateProvider(id string, w transport.ProviderWrite) (tran
 		return transport.ProviderInfo{}, err
 	}
 	// 更新 current 时 swap 已探活对象；无论是否 current 都按 ID 失效引擎缓存，
-	// 否则绑定分支仍走 Update 前的旧对象（resolver 永不更换）。
+	// 否则绑定 Thread 仍走 Update 前的旧对象（resolver 永不更换）。
 	if cur.ID == c.current {
 		c.swap(built)
 		c.model = cur.Model
