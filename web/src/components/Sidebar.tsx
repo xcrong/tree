@@ -48,10 +48,9 @@ export default function Sidebar({
     const canFork = b.depth !== 0 && b.depth < 2 && !archived;
     return (
       <div key={b.id}>
-        <div className={`tree-row${b.id === selectedId ? " active" : ""}${archived ? " is-archived" : ""}`}>
+        <div className={`tree-row${b.id === selectedId ? " active" : ""}${archived ? " is-archived" : ""}`} data-depth={b.depth}>
           <button
             className="tree-node"
-            data-depth={b.depth}
             onClick={() => onSelect(b.id)}
             title={b.goal}
           >

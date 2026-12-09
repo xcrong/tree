@@ -7,6 +7,12 @@
   --text: #1a1a1a;
   --dim: #888;
   --accent: #2f6feb;
+  /* 间距刻度：4/8/12/16/24，全站统一取用 */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
 }
 
 * { box-sizing: border-box; }
@@ -18,28 +24,28 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 
 /* ---- 侧栏 ---- */
 .sidebar { grid-row: 1 / -1; border-right: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
-.sidebar-head { display: flex; align-items: center; gap: 8px; padding: 12px; border-bottom: 1px solid var(--border); }
+.sidebar-head { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--border); }
 .sidebar-title { font-weight: 600; flex: 1; }
-.new-btn { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px; }
+.new-btn { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 5px var(--s3); cursor: pointer; font-size: 12px; line-height: 1.5; }
 .new-btn:hover { filter: brightness(0.95); }
-.sidebar-sub { padding: 8px 12px 0; font-size: 12px; }
-.tree { flex: 1; overflow-y: auto; padding: 8px; }
-.tree-row { display: flex; align-items: stretch; gap: 4px; border: 1px solid transparent; border-radius: 6px; }
+.sidebar-sub { padding: var(--s2) var(--s4) var(--s1); font-size: 12px; }
+.tree { flex: 1; overflow-y: auto; padding: var(--s2); display: flex; flex-direction: column; gap: var(--s1); }
+.tree-row { display: flex; align-items: center; gap: var(--s1); border: 1px solid transparent; border-radius: 6px; padding-right: var(--s1); }
+.tree-row[data-depth="1"] { margin-left: var(--s3); }
+.tree-row[data-depth="2"] { margin-left: var(--s5); }
 .tree-row:hover { background: #f2f5ff; }
 .tree-row.active { border-color: var(--accent); background: #eef3ff; }
 .tree-row.is-archived { opacity: 0.65; }
-.tree-node { display: flex; gap: 8px; align-items: flex-start; flex: 1; min-width: 0; text-align: left; background: none; border: none; border-radius: 6px; padding: 8px; cursor: pointer; }
-.tree-node[data-depth="1"] { margin-left: 12px; }
-.tree-node[data-depth="2"] { margin-left: 24px; }
-.node-actions { display: flex; gap: 2px; align-items: center; padding-right: 4px; }
-.icon-btn { background: none; border: 1px solid transparent; border-radius: 4px; cursor: pointer; font-size: 11px; color: var(--dim); padding: 2px 6px; line-height: 1.4; }
+.tree-node { display: flex; gap: var(--s2); align-items: flex-start; flex: 1; min-width: 0; text-align: left; background: none; border: none; border-radius: 6px; padding: var(--s2); cursor: pointer; }
+.node-actions { display: flex; gap: var(--s1); align-items: center; flex-shrink: 0; }
+.icon-btn { background: none; border: 1px solid transparent; border-radius: 4px; cursor: pointer; font-size: 11px; color: var(--dim); padding: 3px 7px; line-height: 1.5; }
 .icon-btn:hover:not(:disabled) { background: #e2e8ff; color: var(--text); border-color: var(--border); }
 .icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .icon-btn.danger:hover:not(:disabled) { background: #fdecea; color: #d1242f; }
 .node-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .node-goal { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .node-meta { font-size: 11px; color: var(--dim); }
-.empty { color: var(--dim); font-size: 13px; padding: 12px; }
+.empty { color: var(--dim); font-size: 13px; padding: var(--s3) var(--s4); }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #bbb; margin-top: 5px; flex-shrink: 0; }
 .status-running { background: #2f6feb; }
@@ -51,40 +57,40 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 
 /* ---- 中央 ---- */
 .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.top-pinned { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 12px 16px 0; }
-.scroll { flex: 1; overflow-y: auto; padding: 12px 16px 40vh; }
+.top-pinned { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); padding: var(--s3) var(--s4) 0; }
+.scroll { flex: 1; overflow-y: auto; padding: 20px var(--s5) 40vh; }
 
 /* 流：单列全宽左对齐，无气泡 */
-.stream { display: flex; flex-direction: column; gap: 10px; max-width: 860px; }
-.stream-empty { color: var(--dim); font-size: 13px; padding: 24px 4px; }
+.stream { display: flex; flex-direction: column; gap: var(--s4); max-width: 860px; }
+.stream-empty { color: var(--dim); font-size: 13px; padding: var(--s4) 0; }
 .span .role-tag { font-size: 11px; color: var(--dim); margin-bottom: 2px; }
 
 /* BlockNote 去气泡：历史 + 尾输入拼成一页，编辑器边框透明 */
 .stream.doc .bn-container, .tail-input .bn-container { border: none; background: transparent; }
-.stream.doc .bn-editor { padding: 0; }
-/* 尾输入块：文档最后一块，可向上滚动，不贴底 */
-.tail-input { min-height: 96px; scroll-margin-bottom: 40vh; }
+.stream.doc .bn-editor { padding: var(--s1) 0; }
+/* 尾输入块：文档最后一块，可向上滚动，不贴底；与历史无缝拼成一页（无边框无底色） */
+.tail-input { min-height: 96px; margin-top: var(--s1); scroll-margin-bottom: 40vh; }
 
-.card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
-.card-title { font-size: 12px; font-weight: 600; color: var(--dim); margin-bottom: 6px; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: var(--s3) 14px; }
+.card-title { font-size: 12px; font-weight: 600; color: var(--dim); margin-bottom: var(--s2); }
 .status-card { background: #eef3ff; border-color: #c7d8ff; font-size: 13px; }
 
 .reasoning .fold-head { background: none; border: none; cursor: pointer; font-size: 13px; display: flex; gap: 6px; padding: 0; }
 .fold-body { font-size: 12px; color: #444; white-space: pre-wrap; margin: 8px 0 0; }
 
-.tool-row { border-top: 1px solid var(--border); padding: 6px 0; }
+.tool-row { border-top: 1px solid var(--border); padding: var(--s2) 0; }
 .tool-row:first-of-type { border-top: none; }
-.tool-head { display: flex; gap: 8px; align-items: center; font-size: 12px; }
-.tool-name { background: #f0f0f0; border-radius: 4px; padding: 1px 6px; }
+.tool-head { display: flex; gap: var(--s2); align-items: center; font-size: 12px; }
+.tool-name { background: #f0f0f0; border-radius: 4px; padding: 2px var(--s2); }
 .tool-id { color: var(--dim); }
-.tool-args, .tool-result { font-size: 12px; background: #f7f7f7; border-radius: 6px; padding: 6px 8px; white-space: pre-wrap; margin: 6px 0 0; }
+.tool-args, .tool-result { font-size: 12px; background: #f7f7f7; border-radius: 6px; padding: var(--s2) var(--s3); white-space: pre-wrap; margin: var(--s2) 0 0; }
 .tool-result.err { background: #fdecea; }
 .err-badge { font-size: 11px; color: #d1242f; border: 1px solid #d1242f; border-radius: 4px; padding: 0 5px; }
 
 .subagent { border-left: 3px solid var(--accent); }
-.subagent-goal { font-size: 13px; margin: 4px 0; }
-.subagent-foot { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--dim); }
-.link { background: none; border: none; color: var(--accent); cursor: pointer; font-size: 12px; }
+.subagent-goal { font-size: 13px; margin: var(--s2) 0; }
+.subagent-foot { display: flex; gap: var(--s2); align-items: center; font-size: 12px; color: var(--dim); }
+.link { background: none; border: none; color: var(--accent); cursor: pointer; font-size: 12px; padding: 2px 0; }
 
 .file-row { display: flex; justify-content: space-between; font-size: 12px; padding: 2px 0; }
 .file-lines { color: var(--dim); }
@@ -99,7 +105,7 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 .send:disabled { background: #aaa; cursor: not-allowed; }
 
 /* ---- 底瘦状态栏 ---- */
-.statusbar { display: flex; gap: 16px; align-items: center; padding: 0 12px; background: var(--panel); border-top: 1px solid var(--border); font-size: 12px; height: 36px; }
-.status-item { display: flex; gap: 6px; align-items: center; }
+.statusbar { display: flex; gap: var(--s4); align-items: center; padding: 0 var(--s4); background: var(--panel); border-top: 1px solid var(--border); font-size: 12px; height: 36px; }
+.status-item { display: flex; gap: var(--s2); align-items: center; }
 .status-item.dim { color: var(--dim); }
-.statusbar select, .statusbar input { font-size: 12px; border: 1px solid var(--border); border-radius: 4px; padding: 2px 6px; max-width: 180px; }
+.statusbar select, .statusbar input { font-size: 12px; border: 1px solid var(--border); border-radius: 4px; padding: 3px var(--s2); max-width: 180px; }
