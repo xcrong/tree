@@ -104,13 +104,14 @@ func runServe(addr, staticDir string, open bool) error {
 		ctl.kindDefaults = map[string]providers.ProviderRef{}
 	}
 	// 分模型注入：resolver 按 ID 从已加载供应商 Build（结果由 engine 按 ID 缓存，
-	// 更换 resolver 清缓存）；kind 默认 + 全局默认模型。
+	// 更换 resolver 清缓存）；kind 默认 + 全局默认供应商与模型。
 	eng.SetProviderResolver(ctl.BuildProvider)
 	kindMap := make(map[session.SessionKind]engine.ProviderRef, len(cfg.KindDefaults))
 	for k, v := range cfg.KindDefaults {
 		kindMap[session.SessionKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model}
 	}
 	eng.SetKindProviderDefaults(kindMap)
+	eng.SetDefaultProviderID(cfg.DefaultProvider)
 	eng.SetDefaultModel(cfg.DefaultModel)
 	srv := transport.NewServer(eng, bus, staticDir)
 	srv.SetProviders(ctl)
@@ -159,15 +160,18 @@ func loadFullConfig(cfgPath string, cfgErr error) (providers.Config, error) {
 	return providers.LoadConfigFileFull(cfgPath)
 }
 
-// pickProvider 优先 magpie，其次配置默认，最后第一个。
+// pickProvider 选启动 current：配置默认（[defaults] provider）优先，其次 magpie，最后第一个。
+// 配置默认须压过 magpie 特判，否则落盘改默认、重启仍被 magpie 遮蔽。
 func pickProvider(provs []providers.CustomProvider, def string) string {
+	if def != "" {
+		if _, err := providers.Find(provs, def); err == nil {
+			return def
+		}
+	}
 	for _, p := range provs {
 		if p.ID == "magpie" {
 			return "magpie"
 		}
-	}
-	if _, err := providers.Find(provs, def); err == nil && def != "" {
-		return def
 	}
 	return provs[0].ID
 }

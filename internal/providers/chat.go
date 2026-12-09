@@ -51,6 +51,9 @@ type chatMessage struct {
 	Content    any            `json:"content,omitempty"`
 	ToolCalls  []chatToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
+	// ReasoningContent: reasoning 原文（及摘要兜底）走独立字段，勿混入 Content
+	//（DeepSeek 等网关要求多轮原样回传 reasoning_content）。
+	ReasoningContent string `json:"reasoning_content,omitempty"`
 }
 
 type chatRequest struct {
@@ -78,13 +81,18 @@ func toChatRequest(model string, req ChatReq) chatRequest {
 			}
 		case "assistant":
 			var texts []string
+			var reasoning []string
 			var calls []chatToolCall
 			for _, b := range m.Blocks {
 				switch b.Kind {
 				case "text":
 					texts = append(texts, b.Text)
-				case "reasoning":
-					texts = append(texts, b.Text)
+				case "reasoning", "reasoning_summary":
+					// 原文进 reasoning_content 独立字段；摘要块（responses 来源）
+					// 跨协议兜底同走此字段。reasoning_encrypted 无原文，跳过。
+					if b.Text != "" {
+						reasoning = append(reasoning, b.Text)
+					}
 				case "toolcall":
 					c := chatToolCall{ID: b.ToolID, Type: "function"}
 					c.Function.Name = b.Name
@@ -92,7 +100,7 @@ func toChatRequest(model string, req ChatReq) chatRequest {
 					calls = append(calls, c)
 				}
 			}
-			msg := chatMessage{Role: "assistant"}
+			msg := chatMessage{Role: "assistant", ReasoningContent: strings.Join(reasoning, "")}
 			if len(texts) > 0 {
 				msg.Content = strings.Join(texts, "")
 			}
@@ -101,7 +109,7 @@ func toChatRequest(model string, req ChatReq) chatRequest {
 		default: // user|system
 			var texts []string
 			for _, b := range m.Blocks {
-				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "dispatch" || b.Kind == "done" {
+				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "reasoning_summary" || b.Kind == "dispatch" || b.Kind == "done" {
 					texts = append(texts, b.Text)
 				}
 			}
@@ -130,9 +138,12 @@ func toChatRequest(model string, req ChatReq) chatRequest {
 }
 
 type chatDelta struct {
-	Content   *string `json:"content,omitempty"`
-	Role      *string `json:"role,omitempty"`
-	ToolCalls []struct {
+	Content *string `json:"content,omitempty"`
+	Role    *string `json:"role,omitempty"`
+	// ReasoningContent 是 DeepSeek 等的思考字段；Reasoning 是 OpenRouter 等的同义字段，兜底收。
+	ReasoningContent *string `json:"reasoning_content,omitempty"`
+	Reasoning        *string `json:"reasoning,omitempty"`
+	ToolCalls        []struct {
 		Index    int     `json:"index"`
 		ID       *string `json:"id,omitempty"`
 		Function *struct {
@@ -182,6 +193,7 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 	defer resp.Body.Close()
 
 	var text strings.Builder
+	var reasoning strings.Builder
 	accs := map[int]*chatCallAcc{}
 	order := []int{}
 	var usage Usage
@@ -213,6 +225,16 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 				text.WriteString(*c.Delta.Content)
 				emit(StreamEvent{Type: "text_delta", Text: *c.Delta.Content})
 			}
+			rc := ""
+			if c.Delta.ReasoningContent != nil {
+				rc = *c.Delta.ReasoningContent
+			} else if c.Delta.Reasoning != nil {
+				rc = *c.Delta.Reasoning
+			}
+			if rc != "" {
+				reasoning.WriteString(rc)
+				emit(StreamEvent{Type: "reasoning_delta", Text: rc})
+			}
 			for _, tc := range c.Delta.ToolCalls {
 				a, ok := accs[tc.Index]
 				if !ok {
@@ -240,6 +262,9 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 		return Message{}, fmt.Errorf("chat SSE 解析失败: %w", scanErr)
 	}
 	msg := Message{Role: "assistant"}
+	if reasoning.Len() > 0 {
+		msg.Blocks = append(msg.Blocks, Block{Kind: "reasoning", Text: reasoning.String()})
+	}
 	if text.Len() > 0 {
 		msg.Blocks = append(msg.Blocks, Block{Kind: "text", Text: text.String()})
 	}
@@ -248,6 +273,6 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 		msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.id, Name: a.name, Args: a.args.String()})
 	}
 	emit(StreamEvent{Type: "done"})
-	slog.Info("chat 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "toolcalls", len(order), "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+	slog.Info("chat 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "reasoningLen", reasoning.Len(), "toolcalls", len(order), "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	return msg, nil
 }

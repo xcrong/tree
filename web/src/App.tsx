@@ -33,9 +33,11 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 开子分支弹窗目标：null=关闭；非 null=待确认的父分支 id。
   const [spawnTarget, setSpawnTarget] = useState<string | null>(null);
-  // 流式增量：task.updated 的 text/reasoning/tool 增量按 branchId 累积，
+  // 流式增量：task.updated 的 text/reasoning/reasoning_summary/tool 增量按 branchId 累积，
   // 完成/失败/中断时清掉并以全量兜底（后端只在完成时落盘，增量期 getBranch 无新内容）。
-  const [liveMap, setLiveMap] = useState<Record<string, { text: string; thinking: string; tool: string }>>({});
+  const [liveMap, setLiveMap] = useState<
+    Record<string, { text: string; thinking: string; summary: string; tool: string }>
+  >({});
 
   // 启动探活：health 通即 live（空列表也是 live，走空态）；
   // 不通只显示离线空态，不编任何假数据。
@@ -134,7 +136,7 @@ export default function App() {
           return;
         }
         if (t === "turn.started") {
-          setLiveMap((prev) => ({ ...prev, [ev.branchId]: { text: "", thinking: "", tool: "" } }));
+          setLiveMap((prev) => ({ ...prev, [ev.branchId]: { text: "", thinking: "", summary: "", tool: "" } }));
           setStatus((s) => ({ ...s, backend: "running…" }));
           refreshOne(ev.branchId);
           return;
@@ -152,7 +154,7 @@ export default function App() {
               const d = (p.Text ?? p.text ?? "") as string;
               if (d) {
                 setLiveMap((prev) => {
-                  const cur = prev[ev.branchId] ?? { text: "", thinking: "", tool: "" };
+                  const cur = prev[ev.branchId] ?? { text: "", thinking: "", summary: "", tool: "" };
                   return { ...prev, [ev.branchId]: { ...cur, text: cur.text + d } };
                 });
               }
@@ -162,8 +164,18 @@ export default function App() {
               const d = (p.Text ?? p.text ?? "") as string;
               if (d) {
                 setLiveMap((prev) => {
-                  const cur = prev[ev.branchId] ?? { text: "", thinking: "", tool: "" };
+                  const cur = prev[ev.branchId] ?? { text: "", thinking: "", summary: "", tool: "" };
                   return { ...prev, [ev.branchId]: { ...cur, thinking: cur.thinking + d } };
+                });
+              }
+              return;
+            }
+            if (kind === "reasoning_summary_delta") {
+              const d = (p.Text ?? p.text ?? "") as string;
+              if (d) {
+                setLiveMap((prev) => {
+                  const cur = prev[ev.branchId] ?? { text: "", thinking: "", summary: "", tool: "" };
+                  return { ...prev, [ev.branchId]: { ...cur, summary: cur.summary + d } };
                 });
               }
               return;
@@ -172,7 +184,7 @@ export default function App() {
               const d = (p.ToolArgsDelta ?? p.toolArgsDelta ?? p.args ?? "") as string;
               if (d) {
                 setLiveMap((prev) => {
-                  const cur = prev[ev.branchId] ?? { text: "", thinking: "", tool: "" };
+                  const cur = prev[ev.branchId] ?? { text: "", thinking: "", summary: "", tool: "" };
                   return { ...prev, [ev.branchId]: { ...cur, tool: cur.tool + d } };
                 });
               }
@@ -200,7 +212,7 @@ export default function App() {
           setLiveMap((prev) => {
             if (!(ev.branchId in prev)) return prev;
             const next = { ...prev };
-            next[ev.branchId] = { text: "", thinking: "", tool: "" };
+            next[ev.branchId] = { text: "", thinking: "", summary: "", tool: "" };
             return next;
           });
           return;
@@ -423,7 +435,25 @@ export default function App() {
     [selected, sending],
   );
 
-  const live = selectedId ? (liveMap[selectedId] ?? { text: "", thinking: "", tool: "" }) : { text: "", thinking: "", tool: "" };
+  const live = selectedId ? (liveMap[selectedId] ?? { text: "", thinking: "", summary: "", tool: "" }) : { text: "", thinking: "", summary: "", tool: "" };
+
+  // 实时摘要复用历史渲染：把累积摘要拼成 reasoning_summary 块追加到展示用分支，
+  // 不写回 branches（落盘后全量刷新自然接管，tool.started/终态清增量防叠影）。
+  const displayBranch = useMemo(() => {
+    if (!selected || !live.summary) return selected;
+    return {
+      ...selected,
+      messages: [
+        ...(selected.messages ?? []),
+        {
+          Role: "assistant" as const,
+          Blocks: [
+            { Kind: "reasoning_summary" as const, Text: live.summary, ToolID: "", Name: "", Args: "", IsErr: false },
+          ],
+        },
+      ],
+    };
+  }, [selected, live.summary]);
 
   return (
     <div className="app">
@@ -442,7 +472,7 @@ export default function App() {
       <main className="main">
         <div className="scroll">
           <BlockStream
-            branch={selected}
+            branch={displayBranch}
             childrenBranches={childrenBranches}
             onOpenBranch={handleSelect}
             onSend={handleSend}

@@ -883,6 +883,95 @@ func TestHTTPBranchProviderBinding(t *testing.T) {
 	}
 }
 
+// TestBranchStripReasoningTransparents 守下发剥离口：思考透传值
+// （Signature/Encrypted/Redacted + 借道 Args）永不到前端，
+// reasoning_encrypted 整块过滤；非思考块与落盘存储不受影响。
+func TestBranchStripReasoningTransparents(t *testing.T) {
+	const (
+		sigVal = "SIG-SECRET-111"
+		encVal = "ENC-SECRET-222"
+		redVal = "RED-SECRET-333"
+	)
+	srv, fake, _ := newTestServer()
+	rec := postJSON(t, srv, "/api/branches", `{"goal":"g","workspaces":[]}`)
+	if rec.Code != 201 {
+		t.Fatalf("建分支码=%d 体=%s", rec.Code, rec.Body.String())
+	}
+	var created map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := created["id"].(string)
+
+	fake.mu.Lock()
+	b := fake.branches[id]
+	b.Messages = []session.Message{{
+		Role: "assistant",
+		Blocks: []session.Block{
+			{Kind: "reasoning", Text: "想了一想", Args: sigVal, Signature: sigVal},
+			{Kind: "reasoning_summary", Text: "摘要", Signature: sigVal},
+			{Kind: "reasoning_encrypted", Text: "", Encrypted: encVal},
+			{Kind: "reasoning", Text: "", Redacted: redVal},
+			{Kind: "text", Text: "答复"},
+			{Kind: "toolcall", Name: "read", Args: `{"path":"x"}`},
+		},
+	}}
+	fake.mu.Unlock()
+
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/branches/"+id, nil))
+	if rec.Code != 200 {
+		t.Fatalf("单分支码=%d 体=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, secret := range []string{sigVal, encVal, redVal, "reasoning_encrypted", "signature", "encrypted", "redacted"} {
+		if strings.Contains(body, secret) {
+			t.Fatalf("下发不应含 %q: %s", secret, body)
+		}
+	}
+	var single branchDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &single); err != nil {
+		t.Fatal(err)
+	}
+	if len(single.Messages) != 1 {
+		t.Fatalf("消息数=%d", len(single.Messages))
+	}
+	blocks := single.Messages[0].Blocks
+	// reasoning_encrypted 被过滤：6 块进、5 块出。
+	if len(blocks) != 5 {
+		t.Fatalf("块数应 5（过滤 encrypted），实际 %d: %+v", len(blocks), blocks)
+	}
+	if blocks[0].Kind != "reasoning" || blocks[0].Text != "想了一想" || blocks[0].Args != "" {
+		t.Fatalf("reasoning 应留 Text、剥 Args: %+v", blocks[0])
+	}
+	if blocks[1].Kind != "reasoning_summary" || blocks[1].Text != "摘要" {
+		t.Fatalf("summary 应保留: %+v", blocks[1])
+	}
+	if blocks[3].Kind != "text" || blocks[3].Text != "答复" {
+		t.Fatalf("text 应保留: %+v", blocks[3])
+	}
+	if blocks[4].Kind != "toolcall" || blocks[4].Args != `{"path":"x"}` {
+		t.Fatalf("toolcall Args 不应被剥: %+v", blocks[4])
+	}
+
+	// 落盘不断链：存储里的透传值仍在（剥离只发生在下发转换）。
+	stored, ok := fake.GetBranch(id)
+	if !ok || len(stored.Messages[0].Blocks) != 6 || stored.Messages[0].Blocks[2].Encrypted != encVal || stored.Messages[0].Blocks[0].Signature != sigVal {
+		t.Fatalf("存储不应被下发剥离改动: %+v", stored.Messages)
+	}
+
+	// SSE 口同样剥离：Payload 携 Branch 时不外泄透传值。
+	raw, err := json.Marshal(fromEvent(Event{Type: EventBranchCreated, BranchID: id, Payload: stored}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{sigVal, encVal, redVal, "reasoning_encrypted"} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("SSE 不应含 %q: %s", secret, raw)
+		}
+	}
+}
+
 // TestHTTPStaticHint 缺 dist 时根路径给可读提示页（不 500）。
 func TestHTTPStaticHint(t *testing.T) {
 	srv, _, _ := newTestServer()

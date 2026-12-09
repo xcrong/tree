@@ -26,11 +26,18 @@ const PROVIDER_KINDS = ["chat", "responses", "anthropic"] as const;
 type KeyTab = "secret" | "env" | "file";
 
 function parseModelsText(s: string): string[] {
-  return s
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const x of s
     .split(",")
     .flatMap((part) => part.split("\n"))
-    .map((x) => x.trim())
-    .filter((x) => x !== "");
+    .map((x) => x.trim())) {
+    if (x !== "" && !seen.has(x)) {
+      seen.add(x);
+      out.push(x);
+    }
+  }
+  return out;
 }
 
 function modelsToText(models?: string[]): string {
@@ -196,6 +203,20 @@ export default function Settings({
     setFormError("");
     try {
       const models = parseModelsText(form.modelsText);
+      // Key 三选一互斥：只带当前 tab 字段，切 tab 串扰的旧值不提交；
+      // 后端按 file>env 优先级，混带会被静默覆盖。
+      const keyPayload =
+        keyTab === "secret"
+          ? form.apiKey !== ""
+            ? { apiKey: form.apiKey }
+            : {}
+          : keyTab === "env"
+            ? form.apiKeyEnv.trim() !== ""
+              ? { apiKeyEnv: form.apiKeyEnv.trim() }
+              : {}
+            : form.apiKeyFile.trim() !== ""
+              ? { apiKeyFile: form.apiKeyFile.trim() }
+              : {};
       if (editingId === null) {
         // 新建：id 仅新建可填。
         await createProvider({
@@ -204,9 +225,7 @@ export default function Settings({
           baseUrl: form.baseUrl.trim(),
           model: form.model.trim(),
           ...(models.length > 0 ? { models } : {}),
-          ...(form.apiKey !== "" ? { apiKey: form.apiKey } : {}),
-          ...(form.apiKeyEnv.trim() !== "" ? { apiKeyEnv: form.apiKeyEnv.trim() } : {}),
-          ...(form.apiKeyFile.trim() !== "" ? { apiKeyFile: form.apiKeyFile.trim() } : {}),
+          ...keyPayload,
         });
       } else {
         // 更新：附带 kind/baseUrl/model 原值避免清空；
@@ -216,9 +235,7 @@ export default function Settings({
           baseUrl: form.baseUrl.trim(),
           model: form.model.trim(),
           models,
-          ...(form.apiKey !== "" ? { apiKey: form.apiKey } : {}),
-          ...(form.apiKeyEnv.trim() !== "" ? { apiKeyEnv: form.apiKeyEnv.trim() } : {}),
-          ...(form.apiKeyFile.trim() !== "" ? { apiKeyFile: form.apiKeyFile.trim() } : {}),
+          ...keyPayload,
         });
       }
       await refreshProviders();
@@ -466,7 +483,8 @@ export default function Settings({
                         <button
                           className="btn-danger"
                           onClick={() => void handleDelete(p)}
-                          title={`删除 ${p.id}`}
+                          title={p.current ? `当前供应商 ${p.id} 不可删，请先切换` : `删除 ${p.id}`}
+                          disabled={p.current}
                         >
                           删除
                         </button>
@@ -616,8 +634,9 @@ export default function Settings({
             </datalist>
             <div className="set-field">
               <span className="set-label">models（多值）</span>
-              <input
+              <textarea
                 className="set-input"
+                rows={2}
                 value={form.modelsText}
                 placeholder="m1, m2（逗号或换行分隔）"
                 onChange={(e) => setForm((f) => ({ ...f, modelsText: e.target.value }))}
@@ -694,7 +713,7 @@ export default function Settings({
 
       <section className="set-section" aria-label="默认配置">
         <h3 className="set-h">默认配置</h3>
-        <p className="set-note">优先级：分支指定 &gt; 工种默认 &gt; 全局</p>
+        <p className="set-note">优先级：分支指定 &gt; 工种默认 &gt; 全局；改默认仅对新建分支生效，已有分支已物化绑定不变</p>
         {defaultsError !== "" && <div className="set-error">{defaultsError}</div>}
         {!defaults ? (
           <div className="set-empty">暂无默认配置</div>

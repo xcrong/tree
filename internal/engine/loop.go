@@ -36,12 +36,13 @@ type Engine struct {
 	registry *tools.Registry
 	bus      *transport.EventBus
 
-	// 分模型绑定（见 provider_binding.go）：resolver 按 ID 构建并缓存，kind 默认绑定， 全局默认模型覆盖。
-	bindingMu     sync.Mutex
-	resolver      func(providerID string) (providers.Provider, error)
-	providerCache map[string]providers.Provider
-	kindDefaults  map[session.SessionKind]ProviderRef
-	defaultModel  string
+	// 分模型绑定（见 provider_binding.go）：resolver 按 ID 构建并缓存，kind 默认绑定，全局默认供应商 ID 与模型覆盖。
+	bindingMu         sync.Mutex
+	resolver          func(providerID string) (providers.Provider, error)
+	providerCache     map[string]providers.Provider
+	kindDefaults      map[session.SessionKind]ProviderRef
+	defaultProviderID string
+	defaultModel      string
 
 	maxIters int
 
@@ -685,9 +686,9 @@ func (e *Engine) buildReq(branchID string) *providers.ChatReq {
 	for _, m := range b.Messages {
 		pm := providers.Message{Role: m.Role}
 		for _, blk := range m.Blocks {
-			pb := providers.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr}
-			if blk.Kind == "reasoning" {
-				pb.Signature = blk.Args // session 无 Signature 位，借 Args 透传
+			pb := providers.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted}
+			if blk.Kind == "reasoning" && blk.Signature == "" {
+				pb.Signature = blk.Args // 旧盘兼容：Signature 曾借 Args 存
 			}
 			pm.Blocks = append(pm.Blocks, pb)
 		}
@@ -719,10 +720,7 @@ func (e *Engine) appendAssistant(branchID string, msg providers.Message) {
 	}
 	sm := session.Message{Role: msg.Role}
 	for _, blk := range msg.Blocks {
-		sb := session.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr}
-		if blk.Kind == "reasoning" && blk.Signature != "" {
-			sb.Args = blk.Signature
-		}
+		sb := session.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted}
 		sm.Blocks = append(sm.Blocks, sb)
 	}
 	b.Messages = append(b.Messages, sm)

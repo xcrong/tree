@@ -28,16 +28,19 @@ export default function StatusBar({
 }) {
   const live = (providers ?? []).length > 0;
   const providerList = live ? (providers ?? []).map((p) => p.id) : FALLBACK_PROVIDERS;
-  // model 选项：后端各 provider 的 model 去重；当前 model 不在列表里时补上
-  //（刚做过 model 覆盖、列表还没刷新也能选中回显）。
+  // model 选项：只收当前 provider 的 models（空则其 model），不全局去重；
+  // 切 provider 时 App 以后端返回复位 status.model，此处仅保证回显不丢。
+  const current = (providers ?? []).find((p) => p.id === status.provider);
   const seen = new Set<string>();
   const modelList: string[] = [];
-  for (const p of providers ?? []) {
-    if (p.model && !seen.has(p.model)) {
-      seen.add(p.model);
-      modelList.push(p.model);
+  const pushModel = (m?: string) => {
+    if (m && !seen.has(m)) {
+      seen.add(m);
+      modelList.push(m);
     }
-  }
+  };
+  for (const m of current?.models ?? []) pushModel(m);
+  pushModel(current?.model);
   if (status.model && !seen.has(status.model)) modelList.push(status.model);
 
   return (

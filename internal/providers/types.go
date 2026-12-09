@@ -15,16 +15,25 @@ import (
 )
 
 // Block 是内部统一内容块，三协议只做转换。
-// Kind: text|reasoning|toolcall|toolresult|dispatch（dispatch=父会话派发给子分支的首条指令，按 user 文本透传）
-// reasoning 块的 Signature 用于 Anthropic thinking+signature 原样回传。
+// Kind: text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch
+// （dispatch=父会话派发给子分支的首条指令，按 user 文本透传）。
+// 思考三类：reasoning=原文（Text），reasoning_summary=摘要（Text，responses 专有），
+// reasoning_encrypted=加密原文（Text 恒空，不可展示）：
+//
+//	Signature=anthropic thinking 签名（仅 reasoning）；
+//	Encrypted=responses encrypted_content；Redacted=anthropic redacted_thinking 的 data。
+//
+// 后两者及 Signature 只在后端存透传续链，永不下发前端（transport 剥离）。
 type Block struct {
-	Kind      string // text|reasoning|toolcall|toolresult|dispatch
+	Kind      string // text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch
 	Text      string
 	ToolID    string
 	Name      string
 	Args      string
 	IsErr     bool
-	Signature string // anthropic thinking signature，透传
+	Signature string // anthropic thinking signature，透传（仅后端）
+	Encrypted string // responses encrypted_content，透传（仅后端）
+	Redacted  string // anthropic redacted_thinking data，透传（仅后端）
 }
 
 // Message 是内部统一消息。
@@ -77,8 +86,9 @@ type Usage struct {
 }
 
 // StreamEvent 是流式增量，start→delta→stop 在各协议内拼完再投递。
+// reasoning_delta=原文增量，reasoning_summary_delta=摘要增量；加密内容从不进 Text。
 type StreamEvent struct {
-	Type          string // text_delta|tool_args_delta|done|usage
+	Type          string // text_delta|reasoning_delta|reasoning_summary_delta|tool_args_delta|done|usage
 	Text          string
 	ToolIndex     int
 	ToolID        string

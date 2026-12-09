@@ -56,10 +56,22 @@ export default function SpawnDialog({
     });
   };
 
-  const followHint =
-    defaultProviderId || defaultModel
-      ? `跟随默认（${defaultProviderId || "—"} / ${defaultModel || "跟供应商默认"}）`
-      : "跟随默认（后端按 kind/全局回落）";
+  const followHint = "跟随默认（后端按所选 kind/父分支/全局回落，空=不透传）";
+  // 选中 provider 的 models 候选（空则其 model），空=跟随不限制。
+  const selected = providers.find((p) => p.id === providerId);
+  const modelOptions: string[] = [];
+  {
+    const seen = new Set<string>();
+    for (const m of selected?.models ?? []) {
+      if (m && !seen.has(m)) {
+        seen.add(m);
+        modelOptions.push(m);
+      }
+    }
+    if (selected?.model) {
+      if (!seen.has(selected.model)) modelOptions.push(selected.model);
+    }
+  }
 
   return (
     <div className="dialog-mask" onClick={onCancel}>
@@ -131,8 +143,14 @@ export default function SpawnDialog({
               className="set-input"
               value={model}
               placeholder="留空=跟随默认"
+              list="spawn-model-list"
               onChange={(e) => setModel(e.target.value)}
             />
+            <datalist id="spawn-model-list">
+              {modelOptions.map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
           </label>
         </div>
         {error !== "" && <div className="set-error">{error}</div>}

@@ -281,6 +281,10 @@ func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) to
 		return tools.Result{Output: fmt.Sprintf("spawn kind 非法：%q，只允许 worker|scout|reviewer", kindStr), IsErr: true}
 	}
 	providerID, _ := args["provider"].(string)
+	if strings.TrimSpace(providerID) == "" {
+		// 兼容 HTTP/弹窗口径 providerId：LLM 按弹窗命名传时不静默丢弃。
+		providerID, _ = args["providerId"].(string)
+	}
 	model, _ := args["model"].(string)
 	child, taskID, err := e.SpawnWithProvider(ctx, parentID, name, task, kind, providerID, model)
 	if err != nil {

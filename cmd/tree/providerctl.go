@@ -75,6 +75,14 @@ func (c *ProviderCtl) SwitchProvider(id, model string) (transport.ProviderInfo, 
 		return transport.ProviderInfo{}, fmt.Errorf("构建供应商 %s 失败: %w", id, berr)
 	}
 	c.swap(built)
+	// POST current 只改运行时快照、不落盘（[defaults] 仍留盘上）：清掉引擎全局默认层，
+	// 让本次快照立即生效（last-write-wins），重启后由 pickProvider 以落盘默认重新选定。
+	// 绑定分支（ProviderID 非空、Model 空）清缓存后重建走配置钉死模型，不保留此处 model
+	// 覆盖；覆盖只对无绑定回落快照的分支生效（见 engine.InvalidateProviderCache 口径）。
+	if c.eng != nil {
+		c.eng.SetDefaultProviderID("")
+		c.eng.InvalidateProviderCache(cp.ID)
+	}
 	slog.Info("供应商已切换", "info", cp.Redacted())
 	c.current, c.model = cp.ID, cp.Model
 	return toProviderInfo(cp, c.current, c.model), nil
@@ -145,6 +153,7 @@ func (c *ProviderCtl) syncEngineKindDefaultsLocked() {
 		m[session.SessionKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model}
 	}
 	c.eng.SetKindProviderDefaults(m)
+	c.eng.SetDefaultProviderID(c.defaultProvider)
 	c.eng.SetDefaultModel(c.defaultModel)
 }
 
@@ -162,6 +171,10 @@ func (c *ProviderCtl) CreateProvider(w transport.ProviderWrite) (transport.Provi
 	}
 	if err := cp.Validate(); err != nil {
 		return transport.ProviderInfo{}, err
+	}
+	// 先 Build 探活再落盘：key 文件缺失/env 未设/baseURL 非法直接失败，不写坏盘。
+	if _, berr := cp.Build(nil); berr != nil {
+		return transport.ProviderInfo{}, fmt.Errorf("构建供应商 %s 失败: %w", cp.ID, berr)
 	}
 	c.all = append(c.all, cp)
 	if err := c.saveLocked(); err != nil {
@@ -223,23 +236,28 @@ func (c *ProviderCtl) UpdateProvider(id string, w transport.ProviderWrite) (tran
 	if err := cur.Validate(); err != nil {
 		return transport.ProviderInfo{}, err
 	}
+	// 先 Build 探活再落盘：失败则内存与磁盘都不动，避免坏配置落盘后重启选中即炸。
+	built, berr := cur.Build(nil)
+	if berr != nil {
+		return transport.ProviderInfo{}, fmt.Errorf("构建供应商 %s 失败: %w", cur.ID, berr)
+	}
 	prev := c.all[idx]
 	c.all[idx] = cur
 	if err := c.saveLocked(); err != nil {
 		c.all[idx] = prev
 		return transport.ProviderInfo{}, err
 	}
-	// 更新 current 时重 Build+swap。
+	// 更新 current 时 swap 已探活对象；无论是否 current 都按 ID 失效引擎缓存，
+	// 否则绑定分支仍走 Update 前的旧对象（resolver 永不更换）。
 	if cur.ID == c.current {
-		built, berr := cur.Build(nil)
-		if berr != nil {
-			return transport.ProviderInfo{}, fmt.Errorf("构建供应商 %s 失败: %w", cur.ID, berr)
-		}
 		c.swap(built)
 		c.model = cur.Model
 		slog.Info("供应商已更新并切换", "info", cur.Redacted())
 	} else {
 		slog.Info("供应商已更新", "info", cur.Redacted())
+	}
+	if c.eng != nil {
+		c.eng.InvalidateProviderCache(cur.ID)
 	}
 	return toProviderInfo(cur, c.current, c.model), nil
 }
@@ -263,6 +281,15 @@ func (c *ProviderCtl) DeleteProvider(id string) error {
 	if len(c.all) <= 1 {
 		return fmt.Errorf("至少保留一个供应商，删空拒绝")
 	}
+	// 删前查引用：全局默认/kind 默认仍指它则拒绝，先改默认再删。
+	if strings.TrimSpace(c.defaultProvider) == id {
+		return fmt.Errorf("供应商 %s 被全局默认引用，先改默认再删", id)
+	}
+	for kind, ref := range c.kindDefaults {
+		if strings.TrimSpace(ref.Provider) == id {
+			return fmt.Errorf("供应商 %s 被 defaults.kinds.%s 引用，先改默认再删", id, kind)
+		}
+	}
 	removed := c.all[idx]
 	c.all = append(c.all[:idx], c.all[idx+1:]...)
 	if err := c.saveLocked(); err != nil {
@@ -275,6 +302,10 @@ func (c *ProviderCtl) DeleteProvider(id string) error {
 		return err
 	}
 	slog.Info("供应商已删除", "id", id)
+	// 删后逐出该 ID 缓存：providerByID 下次重建报错回落快照，即删掉的 ID 不可再解析。
+	if c.eng != nil {
+		c.eng.InvalidateProviderCache(id)
+	}
 	return nil
 }
 
@@ -321,6 +352,9 @@ func (c *ProviderCtl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsI
 		kd[k] = providers.ProviderRef{Provider: strings.TrimSpace(v.Provider), Model: strings.TrimSpace(v.Model)}
 	}
 	if err := providers.ValidateKindDefaults(kd, c.all); err != nil {
+		return transport.DefaultsInfo{}, err
+	}
+	if err := providers.ValidateDefaultProvider(strings.TrimSpace(d.Provider), c.all); err != nil {
 		return transport.DefaultsInfo{}, err
 	}
 	prevProvider, prevModel, prevKD := c.defaultProvider, c.defaultModel, c.kindDefaults

@@ -45,8 +45,28 @@ func toResponsesInput(req ChatReq) []any {
 			var texts []string
 			for _, b := range m.Blocks {
 				switch b.Kind {
-				case "text", "reasoning":
+				case "text":
 					texts = append(texts, b.Text)
+				case "reasoning_summary":
+					// 摘要回传为 reasoning item 的 summary（不拍平进 output_text）。
+					if strings.TrimSpace(b.Text) != "" {
+						input = append(input, map[string]any{
+							"type":    "reasoning",
+							"summary": []any{map[string]any{"type": "summary_text", "text": b.Text}},
+						})
+					}
+				case "reasoning_encrypted":
+					// responses 加密原文原样续链（不进任何 text）。
+					if b.Encrypted != "" {
+						input = append(input, map[string]any{
+							"type":              "reasoning",
+							"encrypted_content": b.Encrypted,
+							"summary":           []any{},
+						})
+					}
+				case "reasoning":
+					// 原文 thinking 无 responses 对应回传形态（续链靠 encrypted），不拍平进 output_text。
+					continue
 				case "toolcall":
 					item := map[string]any{
 						"type":      "function_call",
@@ -77,7 +97,7 @@ func toResponsesInput(req ChatReq) []any {
 		default:
 			var texts []string
 			for _, b := range m.Blocks {
-				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "dispatch" || b.Kind == "done" {
+				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "reasoning_summary" || b.Kind == "dispatch" || b.Kind == "done" {
 					texts = append(texts, b.Text)
 				}
 			}
@@ -99,6 +119,28 @@ type responsesFuncAcc struct {
 	callID string
 	name   string
 	args   strings.Builder
+}
+
+// responsesReasonAcc 按 reasoning item 累积摘要与加密内容（item_id 为键）。
+type responsesReasonAcc struct {
+	itemID    string
+	raw       strings.Builder // 网关若发 reasoning 原文 delta（非官方）
+	summary   strings.Builder // reasoning_summary_text.delta 拼接
+	encrypted string          // encrypted_content（output_item.added/done，加密不进 Text）
+}
+
+// summaryTextFromItem 取 reasoning item 的 summary[] 文本拼接（done 兜底用）。
+func summaryTextFromItem(item map[string]any) string {
+	arr, _ := item["summary"].([]any)
+	var sb strings.Builder
+	for _, e := range arr {
+		if m, ok := e.(map[string]any); ok {
+			if t, ok := m["text"].(string); ok {
+				sb.WriteString(t)
+			}
+		}
+	}
+	return sb.String()
 }
 
 // Stream 发真 HTTP+SSE，拼接 function_call_arguments。
@@ -145,6 +187,31 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	var text strings.Builder
 	accByItem := map[string]*responsesFuncAcc{}
 	order := []*responsesFuncAcc{}
+	reasonByItem := map[string]*responsesReasonAcc{}
+	reasonOrder := []*responsesReasonAcc{}
+	reasonAcc := func(itemID string) *responsesReasonAcc {
+		a := reasonByItem[itemID]
+		if a == nil {
+			a = &responsesReasonAcc{itemID: itemID}
+			reasonByItem[itemID] = a
+			reasonOrder = append(reasonOrder, a)
+		}
+		return a
+	}
+	// applyReasonItem 把 reasoning item 的 encrypted/summary 灌入 acc：
+	// encrypted 直接覆盖（done 为准）；summary 仅 builder 空时兜底（防 delta 双拼）。
+	applyReasonItem := func(item map[string]any) {
+		id, _ := item["id"].(string)
+		a := reasonAcc(id)
+		if enc, ok := item["encrypted_content"].(string); ok && enc != "" {
+			a.encrypted = enc
+		}
+		if a.summary.Len() == 0 {
+			if s := summaryTextFromItem(item); s != "" {
+				a.summary.WriteString(s)
+			}
+		}
+	}
 	var usage Usage
 	emit := func(e StreamEvent) {
 		if e.Type == "usage" {
@@ -204,6 +271,14 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 					}
 					acc.callID = callID
 					acc.name = name
+				} else if kind == "reasoning" {
+					applyReasonItem(item)
+				}
+			}
+		case "response.output_item.done":
+			if item, ok := raw["item"].(map[string]any); ok {
+				if kind, _ := item["type"].(string); kind == "reasoning" {
+					applyReasonItem(item)
 				}
 			}
 		case "response.completed":
@@ -222,6 +297,17 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		return Message{}, fmt.Errorf("responses SSE 解析失败: %w", scanErr)
 	}
 	msg := Message{Role: "assistant"}
+	// 收尾发射累积 reasoning（reasonOrder 顺序）：摘要成块并发 delta；加密仅成块透传
+	// （Text 恒空、无 delta 字段承载且禁止下发）；原文 raw 不成块、不拍平进 output_text。
+	for _, a := range reasonOrder {
+		if s := a.summary.String(); s != "" {
+			msg.Blocks = append(msg.Blocks, Block{Kind: "reasoning_summary", Text: s})
+			emit(StreamEvent{Type: "reasoning_summary_delta", Text: s})
+		}
+		if a.encrypted != "" {
+			msg.Blocks = append(msg.Blocks, Block{Kind: "reasoning_encrypted", Encrypted: a.encrypted})
+		}
+	}
 	if text.Len() > 0 {
 		msg.Blocks = append(msg.Blocks, Block{Kind: "text", Text: text.String()})
 	}
@@ -233,7 +319,7 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.callID, Name: a.name, Args: a.args.String()})
 	}
 	emit(StreamEvent{Type: "done"})
-	if text.Len() == 0 && len(order) == 0 {
+	if len(msg.Blocks) == 0 {
 		slog.Warn("responses 空消息", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "hint", "网关可能只回 reasoning，未含 output_text/toolcall")
 	} else {
 		slog.Info("responses 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "toolcalls", len(order), "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)

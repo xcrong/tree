@@ -213,6 +213,18 @@ type Config struct {
 
 var validKinds = map[string]bool{"worker": true, "scout": true, "reviewer": true}
 
+// ValidateDefaultProvider 校验全局默认供应商存在性：空=未设跳过，列表为空跳过。
+func ValidateDefaultProvider(provider string, provs []CustomProvider) error {
+	provider = strings.TrimSpace(provider)
+	if provider == "" || len(provs) == 0 {
+		return nil
+	}
+	if _, err := Find(provs, provider); err != nil {
+		return fmt.Errorf("defaults.provider 供应商 %s 不存在", provider)
+	}
+	return nil
+}
+
 // ValidateKindDefaults 校验 kind 默认绑定：kind 必须合法，provider 非空时
 // 必须存在于已加载供应商中（供应商列表为空时跳过存在性校验，只查 kind 白名单）。
 func ValidateKindDefaults(kd map[string]ProviderRef, provs []CustomProvider) error {
@@ -283,6 +295,9 @@ func LoadConfigFileFull(path string) (Config, error) {
 	if err := ValidateKindDefaults(kd, out); err != nil {
 		return Config{}, err
 	}
+	if err := ValidateDefaultProvider(fc.Defaults.Provider, out); err != nil {
+		return Config{}, err
+	}
 	return Config{
 		Providers: out, DefaultProvider: fc.Defaults.Provider,
 		DefaultModel: fc.Defaults.Model, KindDefaults: kd, MaxIters: fc.Defaults.MaxIters,
@@ -316,6 +331,9 @@ func SaveConfigFile(path string, cfg Config) error {
 		}
 	}
 	if err := ValidateKindDefaults(cfg.KindDefaults, provs); err != nil {
+		return err
+	}
+	if err := ValidateDefaultProvider(cfg.DefaultProvider, provs); err != nil {
 		return err
 	}
 	fc := fileConfig{

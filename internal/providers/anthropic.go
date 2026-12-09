@@ -44,7 +44,7 @@ func toAnthropicMessages(req ChatReq) (system string, messages []any) {
 	for _, m := range req.Messages {
 		if m.Role == "system" {
 			for _, b := range m.Blocks {
-				if b.Kind == "text" || b.Kind == "reasoning" {
+				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "reasoning_summary" {
 					sysParts = append(sysParts, b.Text)
 				}
 			}
@@ -63,6 +63,15 @@ func toAnthropicMessages(req ChatReq) (system string, messages []any) {
 						th["signature"] = b.Signature
 					}
 					content = append(content, th)
+				case "reasoning_encrypted":
+					// anthropic redacted 原样回传续链（data 只来自 redacted_thinking）。
+					// responses 的 Encrypted 对 anthropic 无意义，不发。
+					if b.Redacted != "" {
+						content = append(content, map[string]any{"type": "redacted_thinking", "data": b.Redacted})
+					}
+				case "reasoning_summary":
+					// 摘要是 responses 专有展示类，anthropic 无此概念，不回传（防 unsigned thinking 被拒）。
+					continue
 				case "toolcall":
 					input := map[string]any{}
 					if b.Args != "" {
@@ -105,7 +114,7 @@ func toAnthropicMessages(req ChatReq) (system string, messages []any) {
 		default: // user
 			var content []any
 			for _, b := range m.Blocks {
-				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "dispatch" || b.Kind == "done" {
+				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "reasoning_summary" || b.Kind == "dispatch" || b.Kind == "done" {
 					content = append(content, map[string]any{"type": "text", "text": b.Text})
 				}
 			}
@@ -118,13 +127,14 @@ func toAnthropicMessages(req ChatReq) (system string, messages []any) {
 }
 
 type anthBlockAcc struct {
-	kind      string // text|thinking|tool_use
+	kind      string // text|thinking|redacted_thinking|tool_use
 	id        string
 	name      string
 	text      strings.Builder
 	thinking  strings.Builder
 	signature strings.Builder
 	jsonInput strings.Builder
+	data      string // redacted_thinking 的 data（加密不渲染，仅透传）
 }
 
 func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error) {
@@ -215,6 +225,9 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 				if name, ok := cb["name"].(string); ok {
 					a.name = name
 				}
+				if d, ok := cb["data"].(string); ok {
+					a.data = d
+				}
 			}
 		case "content_block_delta":
 			idx := int(toFloat(raw["index"]))
@@ -272,6 +285,10 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.id, Name: a.name, Args: a.jsonInput.String()})
 		case "thinking":
 			msg.Blocks = append(msg.Blocks, Block{Kind: "reasoning", Text: a.thinking.String(), Signature: a.signature.String()})
+		case "redacted_thinking":
+			if a.data != "" {
+				msg.Blocks = append(msg.Blocks, Block{Kind: "reasoning_encrypted", Redacted: a.data})
+			}
 		default:
 			if a.text.Len() > 0 {
 				msg.Blocks = append(msg.Blocks, Block{Kind: "text", Text: a.text.String()})

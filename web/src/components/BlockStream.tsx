@@ -185,12 +185,25 @@ export default function BlockStream({
                 return (
                   <div key={k}>
                     {(m.Blocks ?? []).map((b, bi) => {
+                      // 加密块后端应已过滤、前端无此类型；兜底跳过，永不上屏。
+                      if ((b.Kind as string) === "reasoning_encrypted") return null;
                       if (b.Kind === "reasoning") {
                         if (!b.Text.trim()) return null;
                         return (
                           <details className="reasoning-block" key={bi}>
                             <summary className="reasoning-head">思考过程</summary>
                             <pre className="reasoning-body">{b.Text}</pre>
+                          </details>
+                        );
+                      }
+                      if (b.Kind === "reasoning_summary") {
+                        if (!b.Text.trim()) return null;
+                        return (
+                          <details className="reasoning-block reasoning-summary-block" key={bi}>
+                            <summary className="reasoning-head reasoning-summary-head">
+                              思考摘要 <span className="reasoning-summary-tag">摘要</span>
+                            </summary>
+                            <pre className="reasoning-body reasoning-summary-body">{b.Text}</pre>
                           </details>
                         );
                       }

@@ -16,11 +16,33 @@ type ProviderRef struct {
 
 // SetProviderResolver 注入按 ID 构建真 provider 的能力（main 侧注入）；
 // 构建结果在 Engine 内按 ID 缓存，缓存随 resolver 更换而清空。
+// 注意 resolver 指针永不更换时仍须靠 InvalidateProviderCache 逐 ID 失效，
+// 否则 Update 改 BaseURL/Key/kind 后绑定分支仍走旧对象（见下）。
 func (e *Engine) SetProviderResolver(fn func(providerID string) (providers.Provider, error)) {
 	e.bindingMu.Lock()
 	defer e.bindingMu.Unlock()
 	e.resolver = fn
 	e.providerCache = map[string]providers.Provider{}
+}
+
+// InvalidateProviderCache 按 ID 逐出 provider 缓存（Update/Delete/Switch 成功后各调一次）。
+// 选按 ID 精准失效而非全清：resolver 是 c.all 配置的纯函数，单次变更只影响单个 ID 的
+// 可构建结果，其他 ID 缓存仍有效；全清会逼无关 ID 重建（多余 Build 与 Key 文件重读）。
+// providerByID 保持先查缓存，失效后下次按需经 resolver 重建；Delete 后该 ID 重建报错，
+// resolveBinding 逐层回落快照，即“删掉的 ID 不可再解析”。
+// Switch 口径（与 ProviderCtl.SwitchProvider 注释一致）：Switch 只换运行时快照、不落盘，
+// c.all 内该 ID 配置不变，故清缓存后绑定分支（ProviderID 非空、Model 空）重建走配置钉死
+// 模型，不保留运行时 model 覆盖；运行时覆盖只对无绑定回落快照的分支生效（经
+// effectiveModel 取快照内置模型）。日志不打 Key 明文（只记 ID）。
+func (e *Engine) InvalidateProviderCache(providerID string) {
+	if providerID == "" {
+		return
+	}
+	e.bindingMu.Lock()
+	defer e.bindingMu.Unlock()
+	if e.providerCache != nil {
+		delete(e.providerCache, providerID)
+	}
 }
 
 // SetKindProviderDefaults 设置各 kind 的默认供应商绑定（拷贝入参 map）。
@@ -38,6 +60,21 @@ func (e *Engine) SetDefaultModel(model string) {
 	e.bindingMu.Lock()
 	defer e.bindingMu.Unlock()
 	e.defaultModel = model
+}
+
+// SetDefaultProviderID 设置全局默认供应商 ID（[defaults] provider），仅改运行时层不写盘；
+// 空=清除该层，resolveBinding 回落快照 e.provider（POST current 切换后的运行时快照）。
+// 该 ID 经 resolver 解析，失败 warn 后回落快照，不阻断本 turn。
+func (e *Engine) SetDefaultProviderID(id string) {
+	e.bindingMu.Lock()
+	defer e.bindingMu.Unlock()
+	e.defaultProviderID = id
+}
+
+func (e *Engine) globalDefaultProviderID() string {
+	e.bindingMu.Lock()
+	defer e.bindingMu.Unlock()
+	return e.defaultProviderID
 }
 
 func (e *Engine) kindDefault(kind session.SessionKind) ProviderRef {
@@ -86,15 +123,15 @@ func (e *Engine) providerByID(id string) (providers.Provider, error) {
 
 // resolveBinding 解析分支的 provider+model 快照。
 // 优先级（provider 与 model 各自独立、逐字段取第一个非空）：
-// 分支显式绑定 > 该 kind 默认绑定 > 全局默认（e.provider 快照 / defaultModel）。
-// 任一层 provider ID 解析失败（resolver 报错/未注入）记 warn 回落下一层，最终回落全局；
-// resolver 未注入时分支/kind 绑定的 ID 一律回落 e.provider（model 仍按绑定透传），保旧单测路径不炸。
+// 分支显式绑定 > 该 kind 默认绑定 > 全局默认供应商 ID（defaultProviderID）> e.provider 快照（POST current 运行时切换，含启动 pick 结果）；model 侧全局默认是 defaultModel。
+// 任一层 provider ID 解析失败（resolver 报错/未注入）记 warn 回落下一层，最终回落快照；
+// resolver 未注入时分支/kind/全局绑定的 ID 一律回落 e.provider（model 仍按绑定透传），保旧单测路径不炸。
 // model 全空时返回 ""，由 provider 用其构造时钉死的模型。
 func (e *Engine) resolveBinding(b session.Branch) (providers.Provider, string) {
 	kd := e.kindDefault(b.Kind)
 	// provider 层层回落
 	seen := map[string]bool{}
-	for _, id := range []string{b.ProviderID, kd.ProviderID} {
+	for _, id := range []string{b.ProviderID, kd.ProviderID, e.globalDefaultProviderID()} {
 		if id == "" || seen[id] {
 			continue
 		}

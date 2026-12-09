@@ -215,6 +215,33 @@ func toSummary(b session.Branch) branchSummaryDTO {
 	}
 }
 
+// isReasoningKind 思考三类：落盘保留续链透传值，下发前端一律剥离。
+func isReasoningKind(kind string) bool {
+	switch kind {
+	case "reasoning", "reasoning_summary", "reasoning_encrypted":
+		return true
+	}
+	return false
+}
+
+// toBlockDTO 把 session.Block 转下发 DTO（不改入参，落盘不断链）：
+//   - reasoning_encrypted 直接过滤不发（加密原文永不到前端）；
+//   - 思考三类 Args 置空（思考块的 Args 借道透传 Signature，旧盘同理）；
+//   - Signature/Encrypted/Redacted 本就不在 DTO 字段里，天然不下发。
+func toBlockDTO(blk session.Block) (blockDTO, bool) {
+	if blk.Kind == "reasoning_encrypted" {
+		return blockDTO{}, false
+	}
+	args := blk.Args
+	if isReasoningKind(blk.Kind) {
+		args = ""
+	}
+	return blockDTO{
+		Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID,
+		Name: blk.Name, Args: args, IsErr: blk.IsErr,
+	}, true
+}
+
 func toBranch(b session.Branch) branchDTO {
 	children := b.Children
 	if children == nil {
@@ -224,10 +251,9 @@ func toBranch(b session.Branch) branchDTO {
 	for _, m := range b.Messages {
 		blocks := make([]blockDTO, 0, len(m.Blocks))
 		for _, blk := range m.Blocks {
-			blocks = append(blocks, blockDTO{
-				Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID,
-				Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr,
-			})
+			if dto, ok := toBlockDTO(blk); ok {
+				blocks = append(blocks, dto)
+			}
 		}
 		msgs = append(msgs, messageDTO{Role: m.Role, Blocks: blocks})
 	}
@@ -235,6 +261,91 @@ func toBranch(b session.Branch) branchDTO {
 		branchSummaryDTO: toSummary(b),
 		Children:         children, Messages: msgs,
 		Summary: b.Summary, Verdict: b.Verdict,
+	}
+}
+
+// sanitizePayload 守 SSE 下发口：Payload 若携带 session 块/分支（或已序列化
+// 的 map 结构），同样走剥离口径，杜绝 signature/encrypted/redacted 外泄。
+// 纯字符串/布尔/providers.StreamEvent 无透传字段（仅增量），原样透传。
+func sanitizePayload(p any) any {
+	switch v := p.(type) {
+	case session.Branch:
+		return toBranch(v)
+	case []session.Branch:
+		out := make([]branchDTO, 0, len(v))
+		for _, b := range v {
+			out = append(out, toBranch(b))
+		}
+		return out
+	case session.Block:
+		if dto, ok := toBlockDTO(v); ok {
+			return dto
+		}
+		return nil
+	case []session.Block:
+		out := make([]blockDTO, 0, len(v))
+		for _, blk := range v {
+			if dto, ok := toBlockDTO(blk); ok {
+				out = append(out, dto)
+			}
+		}
+		return out
+	case session.Message:
+		blocks := make([]blockDTO, 0, len(v.Blocks))
+		for _, blk := range v.Blocks {
+			if dto, ok := toBlockDTO(blk); ok {
+				blocks = append(blocks, dto)
+			}
+		}
+		return messageDTO{Role: v.Role, Blocks: blocks}
+	case []session.Message:
+		msgs := make([]messageDTO, 0, len(v))
+		for _, m := range v {
+			blocks := make([]blockDTO, 0, len(m.Blocks))
+			for _, blk := range m.Blocks {
+				if dto, ok := toBlockDTO(blk); ok {
+					blocks = append(blocks, dto)
+				}
+			}
+			msgs = append(msgs, messageDTO{Role: m.Role, Blocks: blocks})
+		}
+		return msgs
+	case map[string]any:
+		scrubReasoningMap(v)
+		return v
+	case []any:
+		for _, item := range v {
+			if m, ok := item.(map[string]any); ok {
+				scrubReasoningMap(m)
+			}
+		}
+		return v
+	default:
+		return p
+	}
+}
+
+// scrubReasoningMap 递归口径外的兜底：map 含思考 kind 时删透传键、清空 args。
+func scrubReasoningMap(m map[string]any) {
+	kind, _ := m["kind"].(string)
+	if isReasoningKind(kind) {
+		for _, k := range []string{"signature", "Signature", "encrypted", "Encrypted", "redacted", "Redacted"} {
+			delete(m, k)
+		}
+		m["args"] = ""
+		m["Args"] = ""
+	}
+	for _, v := range m {
+		switch t := v.(type) {
+		case map[string]any:
+			scrubReasoningMap(t)
+		case []any:
+			for _, item := range t {
+				if mm, ok := item.(map[string]any); ok {
+					scrubReasoningMap(mm)
+				}
+			}
+		}
 	}
 }
 
@@ -246,7 +357,7 @@ func fromEvent(e Event) eventDTO {
 	return eventDTO{
 		Type: string(e.Type), BranchID: e.BranchID,
 		ParentID: e.ParentID, TaskID: e.TaskID, CallID: e.CallID,
-		Payload: e.Payload, At: at.Format(time.RFC3339),
+		Payload: sanitizePayload(e.Payload), At: at.Format(time.RFC3339),
 	}
 }
 
@@ -319,6 +430,22 @@ func (s *Server) listBranches(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// validateBinding 校验分支绑定的供应商存在性：空=继承回落跳过；
+// provs 为 nil=接口未启用跳过。模型保持自由填（候选仅提示，不做白名单），
+// 只拦错 ID 早 400，不落盘掩盖拼写错误。
+func (s *Server) validateBinding(providerID, model string) error {
+	providerID = strings.TrimSpace(providerID)
+	if providerID == "" || s.provs == nil {
+		return nil
+	}
+	for _, p := range s.provs.ListProviders() {
+		if p.ID == providerID {
+			return nil
+		}
+	}
+	return fmt.Errorf("供应商 %s 不存在", providerID)
+}
+
 func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Goal       string         `json:"goal"`
@@ -344,6 +471,10 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
 	providerID := strings.TrimSpace(req.ProviderID)
 	if providerID == "" {
 		providerID = strings.TrimSpace(req.Provider)
+	}
+	if err := s.validateBinding(providerID, strings.TrimSpace(req.Model)); err != nil {
+		writeErr(w, r, http.StatusBadRequest, err)
+		return
 	}
 	b := s.eng.CreateBranchWithProvider(r.Context(), goal, ws, providerID, strings.TrimSpace(req.Model))
 	writeJSON(w, http.StatusCreated, toBranch(b))
@@ -425,6 +556,10 @@ func (s *Server) spawn(w http.ResponseWriter, r *http.Request) {
 	providerID := strings.TrimSpace(req.ProviderID)
 	if providerID == "" {
 		providerID = strings.TrimSpace(req.Provider)
+	}
+	if err := s.validateBinding(providerID, strings.TrimSpace(req.Model)); err != nil {
+		writeErr(w, r, http.StatusBadRequest, err)
+		return
 	}
 	child, _, err := s.eng.SpawnWithProvider(r.Context(), id, name, req.Task, kind, providerID, strings.TrimSpace(req.Model))
 	if err != nil {
