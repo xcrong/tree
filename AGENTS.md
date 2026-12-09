@@ -74,7 +74,7 @@ internal/providers/    // chat|responses|anthropic 转换器
 internal/tools/        // registry+exec+permission+mcp
 internal/transport/    // Engine iface + EventBus + http（REST/SSE）
 web/                   // 前端（React + BlockNote/TipTap/ProseMirror），独立构建，go:embed 进二进制
-ui/viva/               // 冻结：旧 Viva GUI 不再迭代，只留作对照，不删
+# ui/viva/ 已删除（2026-12-09）：旧 Viva GUI 不足为参考，不再保留
 ```
 
 **`internal/engine|session|tools|providers|transport` 永不 import 任何 UI**（旧 viva / 新 web 都不引），前后端只经 `transport/http`（REST+SSE）通信，保证 `go test ./internal/...` 不依赖任何 UI 可跑。
@@ -90,7 +90,7 @@ ui/viva/               // 冻结：旧 Viva GUI 不再迭代，只留作对照�
 - `ProseMirror`：`MIT`，官网明示可商用，随便用。
 - `TipTap` 核心：`MIT`（`ueberdosis/tiptap`），随便用；**Pro 扩展**（协同注释/版本/文档转换/AI）要订阅，别碰。
 - `BlockNote` 核心（`@blocknote/core/react/mantine`）：`MPL-2.0`，允许闭源商用无需订阅；义务仅一条：改了 BN 自己的源文件才需公开，自有业务代码不用开源。`@blocknote/xl-*`（AI/多列/导出 PDF/Word/ODT/邮件）是 `GPL-3.0 OR PROPRIETARY`，闭源用须买 Business（$195/月），`package.json` 锁死只装核心三件，禁 `xl-*`。
-- 旧 `.agents/skills/building-with-viva/`（SKILL.md/recipes.md/VERSION）已删除；`viva dev/build/package/doctor/vet` 命令作废；`go.mod` 内 viva 依赖待切换落地时再摘（本轮不动代码，只记路线）。
+- 旧 `.agents/skills/building-with-viva/`（SKILL.md/recipes.md/VERSION）已删除；`viva dev/build/package/doctor/vet` 命令作废；`ui/viva/` 已删除，`go.mod` 内 viva 依赖待后端 `--serve` 落地时一起摘（本轮只删 UI 目录，不改 Go 代码）。
 
 ## 6. Subagent 派发协议（本仓最高优先级）
 
