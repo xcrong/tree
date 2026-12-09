@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { Branch } from "../types";
 
 interface Props {
@@ -13,10 +14,22 @@ interface Props {
   archivedCount: number;
 }
 
+const COLLAPSED_KEY = "tree.sidebar.collapsed";
+
 function label(b: Branch): string {
   const tag = b.depth === 0 ? "筐" : b.depth === 1 ? "会话" : "子会话";
   const kind = b.kind ? ` · ${b.kind}` : "";
   return `${tag}${kind}`;
+}
+
+function loadCollapsed(): Set<string> {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_KEY);
+    const arr: unknown = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
 }
 
 export default function Sidebar({
@@ -31,44 +44,67 @@ export default function Sidebar({
   onToggleArchived,
   archivedCount,
 }: Props) {
-  const roots = branches.filter((b) => b.depth === 0);
+  const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
+
+  const toggle = (id: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      try {
+        localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
+      } catch {
+        // 持久化失败不影响折叠本身
+      }
+      return next;
+    });
+  };
+
+  const byId = new Map(branches.map((b) => [b.id, b]));
   const byParent = new Map<string, Branch[]>();
   for (const b of branches) {
-    if (!b.parentId) continue;
+    if (!b.parentId || !byId.has(b.parentId)) continue;
     const arr = byParent.get(b.parentId) ?? [];
     arr.push(b);
     byParent.set(b.parentId, arr);
   }
+  // 顶层：没有父（筐/孤儿会话），保持原顺序。
+  const topLevel = branches.filter((b) => !b.parentId || !byId.has(b.parentId));
 
-  const renderBranch = (b: Branch): JSX.Element => {
+  const renderNode = (b: Branch): JSX.Element => {
+    const kids = byParent.get(b.id) ?? [];
+    const isCollapsed = collapsed.has(b.id);
     const archived = b.status === "archived";
     const running = b.status === "running";
     const canDelete = b.depth !== 0 && !running;
     const canArchive = b.depth !== 0;
     const canFork = b.depth !== 0 && b.depth < 2 && !archived;
     return (
-      <div key={b.id}>
-        <div className={`tree-row${b.id === selectedId ? " active" : ""}${archived ? " is-archived" : ""}`} data-depth={b.depth}>
+      <div className="tree-item" key={b.id}>
+        <div className={`tree-row${b.id === selectedId ? " active" : ""}${archived ? " is-archived" : ""}`}>
+          {kids.length > 0 ? (
+            <button
+              className={`chev${isCollapsed ? "" : " open"}`}
+              aria-expanded={!isCollapsed}
+              title={isCollapsed ? "展开" : "折叠"}
+              onClick={() => toggle(b.id)}
+            >
+              ›
+            </button>
+          ) : (
+            <span className="chev hidden" />
+          )}
           <button
             className="tree-node"
             onClick={() => onSelect(b.id)}
-            title={b.goal}
+            title={`${b.goal || b.id}\n${label(b)} · ${b.status}`}
           >
             <span className={`dot status-${b.status}`} />
-            <span className="node-main">
-              <span className="node-goal">{b.goal || b.id}</span>
-              <span className="node-meta">
-                {label(b)} · {b.status}
-              </span>
-            </span>
+            <span className="node-goal">{b.goal || b.id}</span>
           </button>
           <span className="node-actions">
             {canFork && (
-              <button
-                className="icon-btn"
-                title="新建子会话"
-                onClick={() => onFork(b.id)}
-              >
+              <button className="icon-btn" title="新建子会话" onClick={() => onFork(b.id)}>
                 +
               </button>
             )}
@@ -102,15 +138,12 @@ export default function Sidebar({
             )}
           </span>
         </div>
-        {(byParent.get(b.id) ?? []).map(renderBranch)}
+        {kids.length > 0 && !isCollapsed && (
+          <div className="tree-children">{kids.map(renderNode)}</div>
+        )}
       </div>
     );
   };
-
-  // depth0 不在 children 索引里、也没有 parentId 的分支也兜底展示
-  const orphans = branches.filter(
-    (b) => b.depth !== 0 && !branches.some((p) => p.id === b.parentId),
-  );
 
   return (
     <aside className="sidebar">
@@ -126,8 +159,7 @@ export default function Sidebar({
         </button>
       </div>
       <div className="tree">
-        {roots.map(renderBranch)}
-        {orphans.map(renderBranch)}
+        {topLevel.map(renderNode)}
         {branches.length === 0 && <div className="empty">暂无分支</div>}
       </div>
     </aside>

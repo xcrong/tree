@@ -29,25 +29,27 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 .new-btn { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 5px var(--s3); cursor: pointer; font-size: 12px; line-height: 1.5; }
 .new-btn:hover { filter: brightness(0.95); }
 .sidebar-sub { padding: var(--s2) var(--s4) var(--s1); font-size: 12px; }
-.tree { flex: 1; overflow-y: auto; padding: var(--s2); display: flex; flex-direction: column; gap: var(--s1); }
+.tree { flex: 1; overflow-y: auto; padding: var(--s2); display: flex; flex-direction: column; gap: 1px; }
+.tree-children { margin-left: 13px; border-left: 1px solid var(--border); padding-left: var(--s1); display: flex; flex-direction: column; gap: 1px; }
 .tree-row { display: flex; align-items: center; gap: var(--s1); border: 1px solid transparent; border-radius: 6px; padding-right: var(--s1); }
-.tree-row[data-depth="1"] { margin-left: var(--s3); }
-.tree-row[data-depth="2"] { margin-left: var(--s5); }
 .tree-row:hover { background: #f2f5ff; }
 .tree-row.active { border-color: var(--accent); background: #eef3ff; }
 .tree-row.is-archived { opacity: 0.65; }
-.tree-node { display: flex; gap: var(--s2); align-items: flex-start; flex: 1; min-width: 0; text-align: left; background: none; border: none; border-radius: 6px; padding: var(--s2); cursor: pointer; }
-.node-actions { display: flex; gap: var(--s1); align-items: center; flex-shrink: 0; }
+.tree-node { display: flex; gap: 6px; align-items: center; flex: 1; min-width: 0; text-align: left; background: none; border: none; border-radius: 6px; padding: 3px 6px; cursor: pointer; }
+/* 折叠三角：有子节点才显示，展开时转 90° 朝下；无子节点占位保对齐 */
+.chev { width: 18px; height: 22px; flex-shrink: 0; background: none; border: none; cursor: pointer; color: var(--dim); font-size: 14px; line-height: 1; padding: 0; transition: transform 0.12s ease; }
+.chev.open { transform: rotate(90deg); }
+.chev.hidden { visibility: hidden; }
+.node-actions { display: none; gap: var(--s1); align-items: center; flex-shrink: 0; }
+.tree-row:hover .node-actions, .tree-row:focus-within .node-actions, .tree-row.active .node-actions { display: flex; }
 .icon-btn { background: none; border: 1px solid transparent; border-radius: 4px; cursor: pointer; font-size: 11px; color: var(--dim); padding: 3px 7px; line-height: 1.5; }
 .icon-btn:hover:not(:disabled) { background: #e2e8ff; color: var(--text); border-color: var(--border); }
 .icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .icon-btn.danger:hover:not(:disabled) { background: #fdecea; color: #d1242f; }
-.node-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.node-goal { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.node-meta { font-size: 11px; color: var(--dim); }
+.node-goal { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .empty { color: var(--dim); font-size: 13px; padding: var(--s3) var(--s4); }
 
-.dot { width: 8px; height: 8px; border-radius: 50%; background: #bbb; margin-top: 5px; flex-shrink: 0; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #bbb; flex-shrink: 0; }
 .status-running { background: #2f6feb; }
 .status-succeeded { background: #1a7f37; }
 .status-failed { background: #d1242f; }
