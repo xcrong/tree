@@ -63,7 +63,7 @@ type Engine interface {
 内部只认 `Message{Role, Blocks[text/reasoning/toolcall/toolresult]}/ToolDef/StreamEvent`。
 `Chat Completion / Responses / Anthropic Messages` 各一文件做 `toProvider/fromProvider`，Go 手写 `net/http+SSE`，不用各家 SDK。
 坑：Chat按`index`拼`arguments`；Responses区分`id vs call_id`；Anthropic `thinking+signature`原样回传；流全是`start→delta→stop`拼完整toolcall再投递；只首字节前可重试。单测用 `testdata/*.sse.jsonl` 回放。
-配置：`~/.config/tree/config.toml`（TOML，0600），`[providers.<id>] kind/base_url/model + Key三选一 api_key > api_key_file > api_key_env`。明文 `api_key` 直写允许（抄 OpenCode）但启动 warn，日志/展示永不吐明文。
+配置：`~/.config/tree/config.toml`（TOML，0600），`[providers.<id>] kind/base_url/model/models[] + Key三选一 api_key > api_key_file > api_key_env`。明文 `api_key` 直写允许（抄 OpenCode）但启动 warn，日志/展示永不吐明文。`[defaults] provider/model` 为全局默认；`[defaults.kinds.worker|scout|reviewer] provider/model` 为按工种默认（分支显式绑定 > 工种默认 > 全局，provider/model 逐字段独立回落）。分支可带 `ProviderID/Model` 绑定（新建/spawn 时指定，不指定则继承父/回落）；`spawn` 工具支持 `provider/model` 参数。`GET /api/providers/{id}/models` 从上游 `/v1/models` 拉取候选（失败回已配列表）。Web 设置页（状态栏 ⚙）可增删改供应商、拉取模型、改全局/工种默认，落盘同文件；`POST /api/providers/current` 仅运行时切换、不落盘。
 
 ## 4. 分层与 import 铁律
 
