@@ -34,11 +34,16 @@ func (f *fakeStore) nextID() string {
 }
 
 func (f *fakeStore) CreateBranch(_ context.Context, goal string, ws []session.Workspace) session.Branch {
+	return f.CreateBranchWithProvider(context.Background(), goal, ws, "", "")
+}
+
+func (f *fakeStore) CreateBranchWithProvider(_ context.Context, goal string, ws []session.Workspace, providerID, model string) session.Branch {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	b := &session.Branch{
 		ID: f.nextID(), Depth: 1, Kind: session.KindWorker,
 		Goal: goal, Status: session.StatusPending, Workspaces: ws,
+		ProviderID: providerID, Model: model,
 	}
 	f.branches[b.ID] = b
 	f.bus.Publish(Event{Type: EventBranchCreated, BranchID: b.ID, Payload: goal})
@@ -46,6 +51,10 @@ func (f *fakeStore) CreateBranch(_ context.Context, goal string, ws []session.Wo
 }
 
 func (f *fakeStore) Spawn(_ context.Context, parentID, name, task string, kind session.SessionKind) (session.Branch, string, error) {
+	return f.SpawnWithProvider(context.Background(), parentID, name, task, kind, "", "")
+}
+
+func (f *fakeStore) SpawnWithProvider(_ context.Context, parentID, name, task string, kind session.SessionKind, providerID, model string) (session.Branch, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	_ = task // fake 只建分支 Goal=name，不启动
@@ -65,6 +74,7 @@ func (f *fakeStore) Spawn(_ context.Context, parentID, name, task string, kind s
 	child := &session.Branch{
 		ID: f.nextID(), ParentID: parentID, Depth: p.Depth + 1, Kind: kind,
 		Goal: name, Status: session.StatusPending,
+		ProviderID: providerID, Model: model,
 		Workspaces: append([]session.Workspace(nil), p.Workspaces...),
 	}
 	f.branches[child.ID] = child
@@ -409,10 +419,12 @@ func TestHTTPEventsSSE(t *testing.T) {
 
 // fakeProviders 是 providers 接口冒烟用的内存实现。
 type fakeProviders struct {
-	mu      sync.Mutex
-	all     []ProviderInfo
-	current string
-	failID  string // 该 id 切换时模拟构建失败
+	mu           sync.Mutex
+	all          []ProviderInfo
+	current      string
+	failID       string // 该 id 切换时模拟构建失败
+	failModelsID string // 该 id 拉模型时模拟上游失败（回 configured）
+	defaults     DefaultsInfo
 }
 
 func (f *fakeProviders) ListProviders() []ProviderInfo {
@@ -442,6 +454,168 @@ func (f *fakeProviders) SwitchProvider(id, model string) (ProviderInfo, error) {
 		}
 	}
 	return ProviderInfo{}, fmt.Errorf("未知供应商 %s", id)
+}
+
+func (f *fakeProviders) CreateProvider(w ProviderWrite) (ProviderInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id := strings.TrimSpace(w.ID)
+	if id == "" {
+		return ProviderInfo{}, fmt.Errorf("id 为空")
+	}
+	for _, p := range f.all {
+		if p.ID == id {
+			return ProviderInfo{}, fmt.Errorf("供应商 %s 已存在", id)
+		}
+	}
+	kind := strings.TrimSpace(w.Kind)
+	if kind != "chat" && kind != "responses" && kind != "anthropic" {
+		return ProviderInfo{}, fmt.Errorf("未知供应商种类 %q，应为 chat|responses|anthropic", w.Kind)
+	}
+	if strings.TrimSpace(w.BaseURL) == "" {
+		return ProviderInfo{}, fmt.Errorf("供应商 %s BaseURL 为空", id)
+	}
+	model := strings.TrimSpace(w.Model)
+	models := w.Models
+	if model == "" && len(models) == 0 {
+		return ProviderInfo{}, fmt.Errorf("供应商 %s Model 为空", id)
+	}
+	if model == "" {
+		model = models[0]
+	}
+	info := ProviderInfo{ID: id, Kind: kind, BaseURL: strings.TrimSpace(w.BaseURL), Models: models, KeySource: "api_key_env:FAKE", Model: model}
+	f.all = append(f.all, info)
+	return info, nil
+}
+
+func (f *fakeProviders) UpdateProvider(id string, w ProviderWrite) (ProviderInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, p := range f.all {
+		if p.ID != id {
+			continue
+		}
+		if strings.TrimSpace(w.Kind) != "" {
+			kind := strings.TrimSpace(w.Kind)
+			if kind != "chat" && kind != "responses" && kind != "anthropic" {
+				return ProviderInfo{}, fmt.Errorf("未知供应商种类 %q，应为 chat|responses|anthropic", w.Kind)
+			}
+			p.Kind = kind
+		}
+		if strings.TrimSpace(w.BaseURL) != "" {
+			p.BaseURL = strings.TrimSpace(w.BaseURL)
+		}
+		if strings.TrimSpace(w.Model) != "" {
+			p.Model = strings.TrimSpace(w.Model)
+		}
+		if w.Models != nil {
+			p.Models = w.Models
+		}
+		if strings.TrimSpace(w.APIKey) != "" || strings.TrimSpace(w.APIKeyEnv) != "" || strings.TrimSpace(w.APIKeyFile) != "" {
+			p.KeySource = "api_key_env:FAKE"
+		}
+		if p.ID == f.current && strings.TrimSpace(w.Model) != "" {
+			// 当前模型跟随更新（fake 口径）
+		}
+		f.all[i] = p
+		p.Current = p.ID == f.current
+		return p, nil
+	}
+	return ProviderInfo{}, fmt.Errorf("供应商 %s 不存在", id)
+}
+
+func (f *fakeProviders) DeleteProvider(id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	idx := -1
+	for i, p := range f.all {
+		if p.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return fmt.Errorf("供应商 %s 不存在", id)
+	}
+	if id == f.current {
+		return fmt.Errorf("当前供应商 %s 不可删", id)
+	}
+	if len(f.all) <= 1 {
+		return fmt.Errorf("至少保留一个供应商，删空拒绝")
+	}
+	f.all = append(f.all[:idx], f.all[idx+1:]...)
+	return nil
+}
+
+func (f *fakeProviders) FetchProviderModels(id string) (ProviderModelsResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.all {
+		if p.ID != id {
+			continue
+		}
+		configured := append([]string(nil), p.Models...)
+		if len(configured) == 0 && p.Model != "" {
+			configured = []string{p.Model}
+		}
+		if id == f.failModelsID || id == f.failID {
+			return ProviderModelsResult{Models: configured, Source: "configured", Error: "上游假错"}, nil
+		}
+		if len(configured) == 0 {
+			configured = []string{}
+		}
+		return ProviderModelsResult{Models: configured, Source: "upstream"}, nil
+	}
+	return ProviderModelsResult{}, fmt.Errorf("供应商 %s 不存在", id)
+}
+
+func (f *fakeProviders) GetDefaults() DefaultsInfo {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.defaults
+	if out.Kinds != nil {
+		cp := make(map[string]KindDefaultDTO, len(out.Kinds))
+		for k, v := range out.Kinds {
+			cp[k] = v
+		}
+		out.Kinds = cp
+	}
+	return out
+}
+
+func (f *fakeProviders) SetDefaults(d DefaultsInfo) (DefaultsInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for kind := range d.Kinds {
+		if kind != "worker" && kind != "scout" && kind != "reviewer" {
+			return DefaultsInfo{}, fmt.Errorf("defaults.kinds kind 非法 %q，应为 worker|scout|reviewer", kind)
+		}
+	}
+	for kind, ref := range d.Kinds {
+		if ref.Provider == "" {
+			continue
+		}
+		found := false
+		for _, p := range f.all {
+			if p.ID == ref.Provider {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return DefaultsInfo{}, fmt.Errorf("defaults.kinds.%s 供应商 %s 不存在", kind, ref.Provider)
+		}
+	}
+	f.defaults = d
+	out := f.defaults
+	if out.Kinds != nil {
+		cp := make(map[string]KindDefaultDTO, len(out.Kinds))
+		for k, v := range out.Kinds {
+			cp[k] = v
+		}
+		out.Kinds = cp
+	}
+	return out, nil
 }
 
 // TestHTTPProviders 覆盖 providers 接口：未接通 501 → 列表 current 标记 →
@@ -506,6 +680,206 @@ func TestHTTPProviders(t *testing.T) {
 	}
 	if got := fake.ListProviders(); !got[1].Current || got[0].Current {
 		t.Fatalf("切换后 current 未翻转: %+v", got)
+	}
+}
+
+// TestHTTPProviderCRUD 覆盖创建/更新/删除：201/409/404/校验 400。
+func TestHTTPProviderCRUD(t *testing.T) {
+	srv, _, _ := newTestServer()
+	fake := &fakeProviders{
+		all:     []ProviderInfo{{ID: "a", Model: "m1", Kind: "chat", BaseURL: "http://x"}},
+		current: "a",
+	}
+	srv.SetProviders(fake)
+	h := srv.Handler()
+
+	rec := postJSON(t, srv, "/api/providers", `{"id":"b","kind":"chat","baseUrl":"http://y","model":"m2","apiKeyEnv":"E"}`)
+	if rec.Code != 201 {
+		t.Fatalf("创建应 201，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "secret") {
+		t.Fatalf("回包不应含明文 Key: %s", rec.Body.String())
+	}
+	rec = postJSON(t, srv, "/api/providers", `{"id":"b","kind":"chat","baseUrl":"http://y","model":"m2"}`)
+	if rec.Code != 409 {
+		t.Fatalf("重复 ID 应 409，实际 %d", rec.Code)
+	}
+	rec = postJSON(t, srv, "/api/providers", `{"id":"","kind":"chat","baseUrl":"http://y","model":"m2"}`)
+	if rec.Code != 400 {
+		t.Fatalf("空 ID 应 400，实际 %d", rec.Code)
+	}
+	rec = postJSON(t, srv, "/api/providers", `{"id":"c","kind":"bad","baseUrl":"http://y","model":"m2"}`)
+	if rec.Code != 400 {
+		t.Fatalf("非法 kind 应 400，实际 %d %s", rec.Code, rec.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodPut, "/api/providers/b", strings.NewReader(`{"model":"m2-new"}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("更新应 200，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodPut, "/api/providers/nope", strings.NewReader(`{"model":"x"}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 404 {
+		t.Fatalf("更新不存在应 404，实际 %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, "/api/providers/a", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 409 {
+		t.Fatalf("删 current 应 409，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodDelete, "/api/providers/nope", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 404 {
+		t.Fatalf("删不存在应 404，实际 %d", rec.Code)
+	}
+	req = httptest.NewRequest(http.MethodDelete, "/api/providers/b", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("删非 current 应 200，实际 %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestHTTPProviderModels 覆盖模型列表：上游成功 upstream；失败回 configured+error 且 200；不存在 404。
+func TestHTTPProviderModels(t *testing.T) {
+	srv, _, _ := newTestServer()
+	fake := &fakeProviders{
+		all:     []ProviderInfo{{ID: "a", Model: "m1", Models: []string{"m1", "m2"}}},
+		current: "a",
+	}
+	srv.SetProviders(fake)
+	h := srv.Handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/providers/a/models", nil))
+	if rec.Code != 200 {
+		t.Fatalf("模型列表应 200，实际 %d", rec.Code)
+	}
+	var okRes ProviderModelsResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &okRes); err != nil {
+		t.Fatal(err)
+	}
+	if okRes.Source != "upstream" || len(okRes.Models) != 2 {
+		t.Fatalf("上游成功不对: %s", rec.Body.String())
+	}
+
+	fake.mu.Lock()
+	fake.failModelsID = "a"
+	fake.mu.Unlock()
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/providers/a/models", nil))
+	if rec.Code != 200 {
+		t.Fatalf("失败回退仍应 200，实际 %d", rec.Code)
+	}
+	var fbRes ProviderModelsResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &fbRes); err != nil {
+		t.Fatal(err)
+	}
+	if fbRes.Source != "configured" || fbRes.Error == "" || len(fbRes.Models) != 2 {
+		t.Fatalf("失败回退不对: %s", rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/providers/nope/models", nil))
+	if rec.Code != 404 {
+		t.Fatalf("不存在应 404，实际 %d", rec.Code)
+	}
+}
+
+// TestHTTPDefaults 覆盖默认绑定读写：GET/PUT，非法 kind 400，不存在 provider 404。
+func TestHTTPDefaults(t *testing.T) {
+	srv, _, _ := newTestServer()
+	fake := &fakeProviders{
+		all:      []ProviderInfo{{ID: "a", Model: "m1"}},
+		current:  "a",
+		defaults: DefaultsInfo{Provider: "a", Kinds: map[string]KindDefaultDTO{"worker": {Provider: "a"}}},
+	}
+	srv.SetProviders(fake)
+	h := srv.Handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/config/defaults", nil))
+	if rec.Code != 200 {
+		t.Fatalf("GET defaults 应 200，实际 %d", rec.Code)
+	}
+	var got DefaultsInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Provider != "a" {
+		t.Fatalf("默认不对: %s", rec.Body.String())
+	}
+
+	rec = postJSON(t, srv, "/api/config/defaults", `{"provider":"a","kinds":{"scout":{"provider":"a"}}}`)
+	// postJSON 发 POST，PUT 路由需显式构造。
+	req := httptest.NewRequest(http.MethodPut, "/api/config/defaults", strings.NewReader(`{"provider":"a","kinds":{"scout":{"provider":"a"}}}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("PUT defaults 应 200，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodPut, "/api/config/defaults", strings.NewReader(`{"provider":"a","kinds":{"boss":{"provider":"a"}}}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("非法 kind 应 400，实际 %d", rec.Code)
+	}
+}
+
+// TestHTTPBranchProviderBinding 建分支/spawn 透传 providerId/model 并回显；响应不含假明文。
+func TestHTTPBranchProviderBinding(t *testing.T) {
+	srv, _, _ := newTestServer()
+	fake := &fakeProviders{
+		all:     []ProviderInfo{{ID: "a", Model: "m1"}},
+		current: "a",
+	}
+	srv.SetProviders(fake)
+
+	rec := postJSON(t, srv, "/api/branches", `{"goal":"g","workspaces":[],"providerId":"a","model":"mm"}`)
+	if rec.Code != 201 {
+		t.Fatalf("建分支应 201，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	var created map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created["providerId"] != "a" || created["model"] != "mm" {
+		t.Fatalf("建分支应回显绑定: %s", rec.Body.String())
+	}
+	id, _ := created["id"].(string)
+	// 别名 provider 亦可。
+	rec = postJSON(t, srv, "/api/branches", `{"goal":"g2","workspaces":[],"provider":"a","model":"m2"}`)
+	if rec.Code != 201 {
+		t.Fatalf("别名 provider 应 201，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	var created2 map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &created2); err != nil {
+		t.Fatal(err)
+	}
+	if created2["providerId"] != "a" {
+		t.Fatalf("别名透传失败: %s", rec.Body.String())
+	}
+	rec = postJSON(t, srv, "/api/branches/"+id+"/spawn", `{"task":"t","providerId":"a","model":"sm"}`)
+	if rec.Code != 201 {
+		t.Fatalf("spawn 透传应 201，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	var child map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &child); err != nil {
+		t.Fatal(err)
+	}
+	if child["providerId"] != "a" || child["model"] != "sm" {
+		t.Fatalf("spawn 应回显绑定: %s", rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/providers", nil))
+	if strings.Contains(strings.ToLower(rec.Body.String()), "secret") || strings.Contains(rec.Body.String(), "假明文") {
+		t.Fatalf("列表不应含明文: %s", rec.Body.String())
 	}
 }
 

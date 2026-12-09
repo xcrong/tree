@@ -45,7 +45,9 @@ type Event struct {
 // false=取消归档（状态回 pending）。归档禁 Prompt/禁 spawn（灰掉）。
 type Engine interface {
 	CreateBranch(ctx context.Context, goal string, ws []session.Workspace) session.Branch
+	CreateBranchWithProvider(ctx context.Context, goal string, ws []session.Workspace, providerID, model string) session.Branch
 	Spawn(ctx context.Context, parentID, name, task string, kind session.SessionKind) (session.Branch, string, error)
+	SpawnWithProvider(ctx context.Context, parentID, name, task string, kind session.SessionKind, providerID, model string) (session.Branch, string, error)
 	GetBranch(id string) (session.Branch, bool)
 	Prompt(ctx context.Context, branchID, text string) (string, error)
 	Approve(ctx context.Context, callID string, ok bool) error

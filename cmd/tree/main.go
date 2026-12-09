@@ -20,10 +20,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
-	"sync"
 	"time"
-
-	"github.com/pelletier/go-toml/v2"
 
 	"github.com/xcrong/tree/internal/engine"
 	"github.com/xcrong/tree/internal/logging"
@@ -57,10 +54,11 @@ func runServe(addr, staticDir string, open bool) error {
 		cfgPath = "未知(" + cfgErr.Error() + ")"
 	}
 	slog.Info("tree 启动", "config", cfgPath, "log", logPath)
-	provs, def, err := providers.LoadDefaultProviders()
+	cfg, err := loadFullConfig(cfgPath, cfgErr)
 	if err != nil {
 		return err
 	}
+	provs, def := cfg.Providers, cfg.DefaultProvider
 	if len(provs) == 0 {
 		return fmt.Errorf("无可用供应商：请先写 ~/.config/tree/config.toml（见 internal/providers/config.go 注释）")
 	}
@@ -86,11 +84,9 @@ func runServe(addr, staticDir string, open bool) error {
 	if err := eng.LoadBranches(true); err != nil {
 		slog.Warn("会话恢复失败，从空启动", "dir", sessDir, "err", logging.ErrText(err, 200))
 	}
-	// runLoop 上限：TOML [defaults] max_iters Best-effort 读取，缺省回落 DefaultMaxIters。
-	if cfgErr == nil {
-		eng.SetMaxIters(readMaxIters(cfgPath))
-		slog.Info("runLoop 上限", "maxIters", eng.MaxIters(), "config", cfgPath)
-	}
+	// runLoop 上限：全量配置 [defaults] max_iters，缺省回落 DefaultMaxIters。
+	eng.SetMaxIters(cfg.MaxIters)
+	slog.Info("runLoop 上限", "maxIters", eng.MaxIters(), "config", cfgPath)
 
 	cwd, _ := os.Getwd() // 取不到则 Workspace 为空，由 Engine 按分支隔离兜底
 	if len(eng.ListBranches(true)) == 0 {
@@ -98,8 +94,26 @@ func runServe(addr, staticDir string, open bool) error {
 		slog.Info("建分支", "chat", chat.ID, "depth", chat.Depth, "cwd", cwd)
 	}
 
+	ctl := &ProviderCtl{
+		all: provs, current: cp.ID, model: cp.Model, cfgPath: cfgPath,
+		swap: eng.SetProvider, eng: eng,
+		defaultProvider: cfg.DefaultProvider, defaultModel: cfg.DefaultModel,
+		kindDefaults: cfg.KindDefaults, maxIters: cfg.MaxIters,
+	}
+	if ctl.kindDefaults == nil {
+		ctl.kindDefaults = map[string]providers.ProviderRef{}
+	}
+	// 分模型注入：resolver 按 ID 从已加载供应商 Build（结果由 engine 按 ID 缓存，
+	// 更换 resolver 清缓存）；kind 默认 + 全局默认模型。
+	eng.SetProviderResolver(ctl.BuildProvider)
+	kindMap := make(map[session.SessionKind]engine.ProviderRef, len(cfg.KindDefaults))
+	for k, v := range cfg.KindDefaults {
+		kindMap[session.SessionKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model}
+	}
+	eng.SetKindProviderDefaults(kindMap)
+	eng.SetDefaultModel(cfg.DefaultModel)
 	srv := transport.NewServer(eng, bus, staticDir)
-	srv.SetProviders(&ProviderCtl{all: provs, current: cp.ID, model: cp.Model, swap: eng.SetProvider})
+	srv.SetProviders(ctl)
 	hs := &http.Server{Addr: addr, Handler: srv.Handler()}
 	url := "http://" + addr
 	if len(addr) > 0 && addr[0] == ':' {
@@ -130,66 +144,19 @@ func runServe(addr, staticDir string, open bool) error {
 	return nil
 }
 
-// readMaxIters 从 TOML [defaults] 读 max_iters，失败/缺省回落 DefaultMaxIters。
-func readMaxIters(path string) int {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return engine.DefaultMaxIters
+// loadFullConfig 读全量配置：缺文件视为空（上层报无可用供应商），
+// 家目录失败或解析失败返回 error。
+func loadFullConfig(cfgPath string, cfgErr error) (providers.Config, error) {
+	if cfgErr != nil {
+		return providers.Config{}, cfgErr
 	}
-	var fc struct {
-		Defaults struct {
-			MaxIters int `toml:"max_iters"`
-		} `toml:"defaults"`
-	}
-	if err := toml.Unmarshal(raw, &fc); err != nil {
-		return engine.DefaultMaxIters
-	}
-	return engine.NormalizeMaxIters(fc.Defaults.MaxIters)
-}
-
-// ProviderCtl 管 provider 列表与当前值：GET /api/providers 的数据源，
-// POST /api/providers/current 在此 Build+热切换（不断事件泵，在跑 turn
-// 保持旧实现）。model 为空守当前配置值；日志/展示永不吐明文。
-type ProviderCtl struct {
-	mu      sync.Mutex
-	all     []providers.CustomProvider
-	current string
-	model   string
-	swap    func(providers.Provider)
-}
-
-func (c *ProviderCtl) ListProviders() []transport.ProviderInfo {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := make([]transport.ProviderInfo, 0, len(c.all))
-	for _, cp := range c.all {
-		model := cp.Model
-		if cp.ID == c.current && c.model != "" {
-			model = c.model
+	if _, serr := os.Stat(cfgPath); serr != nil {
+		if os.IsNotExist(serr) {
+			return providers.Config{}, nil
 		}
-		out = append(out, transport.ProviderInfo{ID: cp.ID, Model: model, Current: cp.ID == c.current})
+		return providers.Config{}, fmt.Errorf("读配置失败: %w", serr)
 	}
-	return out
-}
-
-func (c *ProviderCtl) SwitchProvider(id, model string) (transport.ProviderInfo, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	cp, err := providers.Find(c.all, id)
-	if err != nil {
-		return transport.ProviderInfo{}, fmt.Errorf("未知供应商 %s", id)
-	}
-	if model != "" {
-		cp.Model = model
-	}
-	built, berr := cp.Build(nil)
-	if berr != nil {
-		return transport.ProviderInfo{}, fmt.Errorf("构建供应商 %s 失败: %w", id, berr)
-	}
-	c.swap(built)
-	slog.Info("供应商已切换", "info", cp.Redacted())
-	c.current, c.model = cp.ID, cp.Model
-	return transport.ProviderInfo{ID: cp.ID, Model: cp.Model, Current: true}, nil
+	return providers.LoadConfigFileFull(cfgPath)
 }
 
 // pickProvider 优先 magpie，其次配置默认，最后第一个。

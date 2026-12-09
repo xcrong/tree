@@ -95,6 +95,14 @@ type Provider interface {
 	Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error)
 }
 
+// effectiveModel 请求模型优先：ChatReq.Model 非空时用它代替构造时钉死的 model。
+func effectiveModel(builtIn, reqModel string) string {
+	if reqModel != "" {
+		return reqModel
+	}
+	return builtIn
+}
+
 // maxTokensOrDefault 统一默认上限。
 func maxTokensOrDefault(n int) int {
 	if n <= 0 {

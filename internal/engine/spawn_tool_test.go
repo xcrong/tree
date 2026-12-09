@@ -423,3 +423,173 @@ func TestLLMTitleForMainAgent(t *testing.T) {
 		}
 	})
 }
+
+// countingStub 按名区分的 provider 存根（ModelName 即 ID）。
+type countingStub struct {
+	name  string
+	model string
+}
+
+func (s *countingStub) Kind() string      { return "stub" }
+func (s *countingStub) ModelName() string { return s.model }
+func (s *countingStub) Stream(_ context.Context, _ providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
+	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: "ok"}}}, nil
+}
+
+// TestResolveBindingPriority 覆盖分支显式 > kind 默认 > 全局，逐字段独立；
+// resolver 未注入回落全局不 panic；失败 warn 回落下一层。
+func TestResolveBindingPriority(t *testing.T) {
+	global := &countingStub{name: "global", model: "g"}
+	e := New(global, transport.NewEventBus(), tools.NewRegistry())
+	provA := &countingStub{name: "a", model: "a"}
+	provB := &countingStub{name: "b", model: "b"}
+	builds := map[string]int{}
+	e.SetProviderResolver(func(id string) (providers.Provider, error) {
+		builds[id]++
+		switch id {
+		case "a":
+			return provA, nil
+		case "b":
+			return provB, nil
+		default:
+			return nil, errTest("未知供应商 " + id)
+		}
+	})
+	e.SetKindProviderDefaults(map[session.SessionKind]ProviderRef{session.KindWorker: {ProviderID: "b", Model: "km"}})
+	e.SetDefaultModel("gm")
+
+	// 显式全覆盖。
+	p, m := e.resolveBinding(session.Branch{ID: "x", Kind: session.KindWorker, ProviderID: "a", Model: "bm"})
+	if p != provA || m != "bm" {
+		t.Fatalf("显式应赢：prov=%v model=%q", p, m)
+	}
+	// 空绑定走 kind 默认。
+	p, m = e.resolveBinding(session.Branch{ID: "x", Kind: session.KindWorker})
+	if p != provB || m != "km" {
+		t.Fatalf("kind 默认应赢：prov=%v model=%q", p, m)
+	}
+	// 逐字段独立：provider 显式 a，model 取 kind 默认 km。
+	p, m = e.resolveBinding(session.Branch{ID: "x", Kind: session.KindWorker, ProviderID: "a"})
+	if p != provA || m != "km" {
+		t.Fatalf("逐字段独立失败：prov=%v model=%q", p, m)
+	}
+	// 显式 provider 非法 warn 回落 kind 默认。
+	p, _ = e.resolveBinding(session.Branch{ID: "x", Kind: session.KindWorker, ProviderID: "nope"})
+	if p != provB {
+		t.Fatalf("显式非法应回落 kind 默认，实际 %v", p)
+	}
+	// 全非法回落全局，model 取全局默认。
+	p, m = e.resolveBinding(session.Branch{ID: "x", Kind: session.KindScout, ProviderID: "nope"})
+	if p != global || m != "gm" {
+		t.Fatalf("全非法应回落全局：prov=%v model=%q", p, m)
+	}
+	// resolver 未注入回落全局不 panic。
+	e2 := New(global, transport.NewEventBus(), tools.NewRegistry())
+	p, m = e2.resolveBinding(session.Branch{ID: "y", Kind: session.KindWorker, ProviderID: "a", Model: "bm"})
+	if p != global || m != "bm" {
+		t.Fatalf("未注入 resolver 应回落全局且透传 model：prov=%v model=%q", p, m)
+	}
+}
+
+// TestResolverCachesOnce resolver 结果按 ID 缓存，只构建一次；更换 resolver 清缓存。
+func TestResolverCachesOnce(t *testing.T) {
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	calls := map[string]int{}
+	e.SetProviderResolver(func(id string) (providers.Provider, error) {
+		calls[id]++
+		return &countingStub{name: id, model: id}, nil
+	})
+	b := session.Branch{ID: "x", Kind: session.KindWorker, ProviderID: "a"}
+	for i := 0; i < 3; i++ {
+		if _, err := e.providerByID("a"); err != nil {
+			t.Fatal(err)
+		}
+		e.resolveBinding(b)
+	}
+	if calls["a"] != 1 {
+		t.Fatalf("同 ID 应只构建一次，实际 %d", calls["a"])
+	}
+	e.SetProviderResolver(func(id string) (providers.Provider, error) {
+		calls[id]++
+		return &countingStub{name: id, model: id}, nil
+	})
+	if _, err := e.providerByID("a"); err != nil {
+		t.Fatal(err)
+	}
+	if calls["a"] != 2 {
+		t.Fatalf("更换 resolver 应清缓存重建，实际 %d", calls["a"])
+	}
+}
+
+// TestSpawnWithProviderInheritance 子绑定顺序：显式逐字段 > 该 kind 默认 > 父继承 > 空。
+func TestSpawnWithProviderInheritance(t *testing.T) {
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e.SetKindProviderDefaults(map[session.SessionKind]ProviderRef{
+		session.KindWorker: {ProviderID: "kw", Model: "kwm"},
+	})
+	ctx := context.Background()
+	dir := t.TempDir()
+	parent := e.CreateBranchWithProvider(ctx, "父", []session.Workspace{{Path: dir}}, "pa", "pm")
+	// reviewer 无 kind 默认 → 继承父。
+	child, _, err := e.SpawnWithProvider(ctx, parent.ID, "c", "task", session.KindReviewer, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.ProviderID != "pa" || child.Model != "pm" {
+		t.Fatalf("无 kind 默认应继承父：%+v", child)
+	}
+	waitStatus(t, e, child.ID, session.StatusSucceeded, 10*time.Second)
+	// worker 有 kind 默认 → 盖过父。
+	child2, _, err := e.SpawnWithProvider(ctx, parent.ID, "c2", "task2", session.KindWorker, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child2.ProviderID != "kw" || child2.Model != "kwm" {
+		t.Fatalf("kind 默认应盖父：%+v", child2)
+	}
+	waitStatus(t, e, child2.ID, session.StatusSucceeded, 10*time.Second)
+	// 显式覆盖 kind 默认与父。
+	child3, _, err := e.SpawnWithProvider(ctx, parent.ID, "c3", "task3", session.KindWorker, "exp", "exm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child3.ProviderID != "exp" || child3.Model != "exm" {
+		t.Fatalf("显式应赢：%+v", child3)
+	}
+	waitStatus(t, e, child3.ID, session.StatusSucceeded, 10*time.Second)
+	// 逐字段：显式 provider + kind 默认 model。
+	child4, _, err := e.SpawnWithProvider(ctx, parent.ID, "c4", "task4", session.KindWorker, "exp", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child4.ProviderID != "exp" || child4.Model != "kwm" {
+		t.Fatalf("逐字段独立失败：%+v", child4)
+	}
+	waitStatus(t, e, child4.ID, session.StatusSucceeded, 10*time.Second)
+	// 老签名兼容：空绑定 reviewer 继承父。
+	child5, _, err := e.Spawn(ctx, parent.ID, "c5", "task5", session.KindReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child5.ProviderID != "pa" || child5.Model != "pm" {
+		t.Fatalf("老 Spawn 应继承父：%+v", child5)
+	}
+}
+
+// TestSpawnToolPassesProviderModel spawn 工具透传可选 provider/model。
+func TestSpawnToolPassesProviderModel(t *testing.T) {
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	parent := e.CreateBranch(context.Background(), "父", []session.Workspace{{Path: t.TempDir()}})
+	res := e.runSpawnTool(context.Background(), parent.ID, `{"task":"做点事","provider":"pa","model":"pm"}`)
+	if res.IsErr {
+		t.Fatalf("透传不应失败: %s", res.Output)
+	}
+	p, _ := e.GetBranch(parent.ID)
+	if len(p.Children) != 1 {
+		t.Fatalf("Children=%v", p.Children)
+	}
+	child, _ := e.GetBranch(p.Children[0])
+	if child.ProviderID != "pa" || child.Model != "pm" {
+		t.Fatalf("工具透传失败：%+v", child)
+	}
+}

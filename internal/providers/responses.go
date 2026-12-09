@@ -105,10 +105,7 @@ type responsesFuncAcc struct {
 // 只记 endpoint/model/计数/耗时/usage，不记 Key 与 payload 全量。
 func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error) {
 	start := time.Now()
-	model := p.Model
-	if req.Model != "" {
-		model = req.Model
-	}
+	model := effectiveModel(p.Model, req.Model)
 	payload := map[string]any{
 		"model":  model,
 		"input":  toResponsesInput(req),

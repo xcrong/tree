@@ -129,10 +129,7 @@ type anthBlockAcc struct {
 
 func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error) {
 	start := time.Now()
-	model := p.Model
-	if req.Model != "" {
-		model = req.Model
-	}
+	model := effectiveModel(p.Model, req.Model)
 	system, messages := toAnthropicMessages(req)
 	if messages == nil {
 		messages = []any{}

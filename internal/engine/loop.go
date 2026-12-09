@@ -36,6 +36,13 @@ type Engine struct {
 	registry *tools.Registry
 	bus      *transport.EventBus
 
+	// 分模型绑定（见 provider_binding.go）：resolver 按 ID 构建并缓存，kind 默认绑定， 全局默认模型覆盖。
+	bindingMu     sync.Mutex
+	resolver      func(providerID string) (providers.Provider, error)
+	providerCache map[string]providers.Provider
+	kindDefaults  map[session.SessionKind]ProviderRef
+	defaultModel  string
+
 	maxIters int
 
 	idSeq   atomic.Int64
@@ -71,15 +78,17 @@ func New(p providers.Provider, bus *transport.EventBus, reg *tools.Registry) *En
 		reg = tools.NewRegistry()
 	}
 	return &Engine{
-		branches:  map[string]*session.Branch{},
-		running:   map[string]bool{},
-		locks:     map[string]*sync.Mutex{},
-		cancels:   map[string]context.CancelFunc{},
-		repoLocks: map[string]*sync.RWMutex{},
-		provider:  p,
-		registry:  reg,
-		bus:       bus,
-		maxIters:  DefaultMaxIters,
+		branches:      map[string]*session.Branch{},
+		running:       map[string]bool{},
+		locks:         map[string]*sync.Mutex{},
+		cancels:       map[string]context.CancelFunc{},
+		repoLocks:     map[string]*sync.RWMutex{},
+		provider:      p,
+		registry:      reg,
+		bus:           bus,
+		maxIters:      DefaultMaxIters,
+		providerCache: map[string]providers.Provider{},
+		kindDefaults:  map[session.SessionKind]ProviderRef{},
 	}
 }
 
@@ -178,12 +187,22 @@ func (e *Engine) repoLockByKey(key string) *sync.RWMutex {
 
 // CreateBranch 建 Depth1 会话分支（Depth0 根筐不跑 LLM，由调用方自行组织）。
 // goal 为空/空白时回退 session.DefaultGoal（新建不强制填标题，首轮成功后自动改写）。
-func (e *Engine) CreateBranch(_ context.Context, goal string, ws []session.Workspace) session.Branch {
+func (e *Engine) CreateBranch(ctx context.Context, goal string, ws []session.Workspace) session.Branch {
+	return e.CreateBranchWithProvider(ctx, goal, ws, "", "")
+}
+
+// CreateBranchWithProvider 同 CreateBranch 并支持显式供应商/模型绑定。
+// 绑定 materialize 口径（双保险）：显式入参 > kind 默认（worker）> 空；
+// 落盘存入解析结果，运行时 resolveBinding 仍兜底（配置热改/老落盘分支绑定为空时回落全局）。
+func (e *Engine) CreateBranchWithProvider(_ context.Context, goal string, ws []session.Workspace, providerID, model string) session.Branch {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if strings.TrimSpace(goal) == "" {
 		goal = session.DefaultGoal
 	}
+	kd := e.kindDefault(session.KindWorker)
+	providerID = firstNonEmpty(providerID, kd.ProviderID)
+	model = firstNonEmpty(model, kd.Model)
 	b := &session.Branch{
 		ID:         e.nextID(),
 		Depth:      1,
@@ -191,6 +210,8 @@ func (e *Engine) CreateBranch(_ context.Context, goal string, ws []session.Works
 		Goal:       goal,
 		Status:     session.StatusPending,
 		Workspaces: ws,
+		ProviderID: providerID,
+		Model:      model,
 	}
 	e.branches[b.ID] = b
 	e.saveOneLocked(b)
@@ -461,7 +482,14 @@ func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 	slog.Info("runLoop 开始", "branch", branchID, "task", taskID, "maxIters", e.MaxIters())
 	e.bus.Publish(transport.Event{Type: transport.EventTurnStarted, BranchID: branchID, TaskID: taskID})
 	limit := e.MaxIters()
-	prov := e.getProvider() // turn 级快照：切换只影响新 turn
+	// turn 级快照：resolveBinding 取该分支 provider（绑定 > kind 默认 > 全局快照），切换只影响新 turn。
+	e.mu.Lock()
+	var snapB session.Branch
+	if bb, ok := e.branches[branchID]; ok {
+		snapB = *bb
+	}
+	e.mu.Unlock()
+	prov, _ := e.resolveBinding(snapB)
 	if prov == nil {
 		// 裸 Engine（单测直调 Spawn）无 provider：记失败不 panic，旧分支存在性断言不受影响。
 		slog.Error("runLoop 无 provider", "branch", branchID, "task", taskID)
@@ -592,12 +620,21 @@ func (e *Engine) finishCancel(branchID string) {
 // 无系统提示时模型看不到项目硬约束，只能凭通用直觉做事；
 // 三协议转换层均支持 system role（anthropic 单独抽 system 字段）。
 func (e *Engine) buildReq(branchID string) *providers.ChatReq {
+	// 先锁内快照分支（含绑定），锁外解析 model 并转换（避免 resolver/文件读在 e.mu 内阻塞）。
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	b, ok := e.branches[branchID]
+	b0, ok := e.branches[branchID]
 	if !ok {
+		e.mu.Unlock()
 		return nil
 	}
+	b := *b0
+	b.Messages = append([]session.Message(nil), b0.Messages...)
+	for i := range b.Messages {
+		b.Messages[i].Blocks = append([]session.Block(nil), b0.Messages[i].Blocks...)
+	}
+	b.Workspaces = append([]session.Workspace(nil), b0.Workspaces...)
+	e.mu.Unlock()
+	_, model := e.resolveBinding(b)
 	var msgs []providers.Message
 	if instr := loadInstructions(b.Workspaces); instr != "" {
 		msgs = append(msgs, providers.Message{
@@ -626,7 +663,7 @@ func (e *Engine) buildReq(branchID string) *providers.ChatReq {
 		}
 		tdefs = append(tdefs, providers.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
 	}
-	return &providers.ChatReq{Messages: msgs, Tools: tdefs}
+	return &providers.ChatReq{Model: model, Messages: msgs, Tools: tdefs}
 }
 
 func (e *Engine) appendAssistant(branchID string, msg providers.Message) {

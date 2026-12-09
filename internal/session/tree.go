@@ -70,6 +70,8 @@ type Branch struct {
 	Diff       []byte
 	Verdict    string // reviewer 专用：approve / request_changes
 	Workspaces []Workspace
+	ProviderID string // 显式绑定供应商 ID（空=运行时按 kind 默认/全局回落）
+	Model      string // 显式绑定模型（空=同回落；provider 构造钉死模型时由 ChatReq.Model 覆盖）
 }
 
 // ValidateDepth 禁止超过两级会话。只看 Depth/Kind，不看 Status：

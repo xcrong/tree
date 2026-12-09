@@ -352,3 +352,135 @@ func TestLoadDefaultProvidersRealFile(t *testing.T) {
 	}
 	t.Logf("默认供应商: %s，共 %d 个", def, len(all))
 }
+
+// TestLoadConfigFileFullModelsKinds 覆盖 Full 加载：Models 合并去重、Model 空取
+// Models[0]、kind defaults、老格式兼容、非法 kind 报错、空列表跳过存在性校验。
+func TestLoadConfigFileFullModelsKinds(t *testing.T) {
+	t.Setenv("TREE_TEST_KEY", "k")
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.toml")
+	body := `[providers.a]
+kind = "chat"
+base_url = "http://x"
+model = "m1"
+models = ["m1", "m2", "m1", "", "m3"]
+api_key_env = "TREE_TEST_KEY"
+
+[providers.b]
+kind = "responses"
+base_url = "http://y"
+models = ["bm1", "bm2"]
+api_key_env = "TREE_TEST_KEY"
+
+[defaults]
+provider = "a"
+model = "gm"
+
+[defaults.kinds.worker]
+provider = "a"
+model = "wm"
+
+[defaults.kinds.scout]
+provider = "b"
+`
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfigFileFull(p)
+	if err != nil {
+		t.Fatalf("Full 解析失败: %v", err)
+	}
+	if cfg.DefaultProvider != "a" || cfg.DefaultModel != "gm" {
+		t.Fatalf("默认不对: %+v", cfg)
+	}
+	a, err := Find(cfg.Providers, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.EffectiveModels(); len(got) != 3 || got[0] != "m1" || got[1] != "m2" || got[2] != "m3" {
+		t.Fatalf("EffectiveModels 合并去重错误: %v", got)
+	}
+	b, err := Find(cfg.Providers, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Model != "bm1" {
+		t.Fatalf("Model 空时应取 Models[0]，实际 %q", b.Model)
+	}
+	if cfg.KindDefaults["worker"] != (ProviderRef{Provider: "a", Model: "wm"}) {
+		t.Fatalf("worker 默认不对: %+v", cfg.KindDefaults)
+	}
+	if cfg.KindDefaults["scout"] != (ProviderRef{Provider: "b"}) {
+		t.Fatalf("scout 默认不对: %+v", cfg.KindDefaults)
+	}
+	// 老格式兼容：无 models/kinds。
+	old := filepath.Join(dir, "old.toml")
+	if err := os.WriteFile(old, []byte("[providers.a]\nkind=\"chat\"\nbase_url=\"http://x\"\nmodel=\"m\"\napi_key_env=\"TREE_TEST_KEY\"\n\n[defaults]\nprovider=\"a\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldCfg, err := LoadConfigFileFull(old)
+	if err != nil {
+		t.Fatalf("老格式应兼容: %v", err)
+	}
+	if len(oldCfg.KindDefaults) != 0 || oldCfg.DefaultModel != "" {
+		t.Fatalf("老格式 kinds/model 应为空: %+v", oldCfg)
+	}
+	// 非法 kind 报错。
+	bad := filepath.Join(dir, "bad.toml")
+	if err := os.WriteFile(bad, []byte("[providers.a]\nkind=\"chat\"\nbase_url=\"http://x\"\nmodel=\"m\"\napi_key_env=\"TREE_TEST_KEY\"\n\n[defaults]\nprovider=\"a\"\n\n[defaults.kinds.boss]\nprovider=\"a\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfigFileFull(bad); err == nil || !strings.Contains(err.Error(), "kind 非法") {
+		t.Fatalf("非法 kind 应报错，实际 %v", err)
+	}
+	// 空列表跳过存在性校验（只查 kind 白名单）。
+	if err := ValidateKindDefaults(map[string]ProviderRef{"worker": {Provider: "any"}}, nil); err != nil {
+		t.Fatalf("空列表应跳过存在性校验: %v", err)
+	}
+	if err := ValidateKindDefaults(map[string]ProviderRef{"boss": {Provider: "any"}}, nil); err == nil {
+		t.Fatal("空列表下非法 kind 仍应报错")
+	}
+}
+
+// TestSaveConfigFileRoundTrip 覆盖写回：往返一致、0600、目录自动建、ID 排序。
+func TestSaveConfigFileRoundTrip(t *testing.T) {
+	t.Setenv("TREE_TEST_KEY", "k")
+	cfg := Config{
+		Providers: []CustomProvider{
+			{ID: "b", Kind: KindResponses, BaseURL: "http://y", Model: "bm", APIKeyEnv: "TREE_TEST_KEY"},
+			{ID: "a", Kind: KindChat, BaseURL: "http://x", Model: "am", Models: []string{"am", "am2"}, APIKeyEnv: "TREE_TEST_KEY"},
+		},
+		DefaultProvider: "a", DefaultModel: "gm",
+		KindDefaults: map[string]ProviderRef{"worker": {Provider: "a", Model: "wm"}},
+	}
+	nested := filepath.Join(t.TempDir(), "sub", "dir", "config.toml")
+	if err := SaveConfigFile(nested, cfg); err != nil {
+		t.Fatalf("保存失败: %v", err)
+	}
+	fi, err := os.Stat(nested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("权限应为 0600，实际 %o", fi.Mode().Perm())
+	}
+	back, err := LoadConfigFileFull(nested)
+	if err != nil {
+		t.Fatalf("回读失败: %v", err)
+	}
+	if len(back.Providers) != 2 || back.Providers[0].ID != "a" || back.Providers[1].ID != "b" {
+		t.Fatalf("ID 应排序且往返一致: %+v", back.Providers)
+	}
+	if back.DefaultProvider != "a" || back.DefaultModel != "gm" {
+		t.Fatalf("默认往返不对: %+v", back)
+	}
+	if back.KindDefaults["worker"] != (ProviderRef{Provider: "a", Model: "wm"}) {
+		t.Fatalf("kinds 往返不对: %+v", back.KindDefaults)
+	}
+	// 保存前校验：非法种类应拒绝。
+	bad := cfg
+	bad.Providers = append(append([]CustomProvider(nil), cfg.Providers...), CustomProvider{ID: "x", Kind: "bad", BaseURL: "http://z", Model: "m", APIKeyEnv: "TREE_TEST_KEY"})
+	if err := SaveConfigFile(filepath.Join(t.TempDir(), "bad.toml"), bad); err == nil {
+		t.Fatal("非法种类保存应拒绝")
+	}
+}

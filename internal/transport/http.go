@@ -39,17 +39,62 @@ type Server struct {
 }
 
 // ProviderInfo 是 GET /api/providers 的一项：当前值标 Current。
+// kind/baseUrl/models/keySource 仅描述配置（keySource 为来源描述，永不含明文）。
 type ProviderInfo struct {
-	ID      string `json:"id"`
-	Model   string `json:"model"`
-	Current bool   `json:"current"`
+	ID        string   `json:"id"`
+	Kind      string   `json:"kind,omitempty"`
+	BaseURL   string   `json:"baseUrl,omitempty"`
+	Models    []string `json:"models,omitempty"`
+	KeySource string   `json:"keySource,omitempty"`
+	Model     string   `json:"model"`
+	Current   bool     `json:"current"`
 }
 
-// ProviderStore 是 provider 列表/切换能力：main 侧实现（持有配置 + 热切换），
-// engine 只换 Provider 实现。transport 不 import providers，避免上层依赖。
+// ProviderWrite 是 POST/PUT /api/providers 的写入体（transport DTO，不含 providers 依赖）。
+// 更新时三 Key 全空=保持原样。
+type ProviderWrite struct {
+	ID         string   `json:"id"`
+	Kind       string   `json:"kind"`
+	BaseURL    string   `json:"baseUrl"`
+	Model      string   `json:"model"`
+	Models     []string `json:"models,omitempty"`
+	APIKey     string   `json:"apiKey,omitempty"`
+	APIKeyEnv  string   `json:"apiKeyEnv,omitempty"`
+	APIKeyFile string   `json:"apiKeyFile,omitempty"`
+}
+
+// KindDefaultDTO 是 defaults.kinds.<kind> 的供应商+模型引用。
+type KindDefaultDTO struct {
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+}
+
+// DefaultsInfo 是 GET/PUT /api/config/defaults 的 DTO。
+type DefaultsInfo struct {
+	Provider string                    `json:"provider"`
+	Model    string                    `json:"model,omitempty"`
+	Kinds    map[string]KindDefaultDTO `json:"kinds,omitempty"`
+}
+
+// ProviderModelsResult 是 GET /api/providers/{id}/models 的回包。
+type ProviderModelsResult struct {
+	Models []string `json:"models"`
+	Source string   `json:"source"` // upstream|configured
+	Error  string   `json:"error,omitempty"`
+}
+
+// ProviderStore 是 provider 列表/切换/CRUD/模型/默认绑定能力：main 侧实现
+// （持有配置 + 热切换），engine 只换 Provider 实现。
+// transport 不 import providers，避免上层依赖。
 type ProviderStore interface {
 	ListProviders() []ProviderInfo
 	SwitchProvider(id, model string) (ProviderInfo, error)
+	CreateProvider(w ProviderWrite) (ProviderInfo, error)
+	UpdateProvider(id string, w ProviderWrite) (ProviderInfo, error)
+	DeleteProvider(id string) error
+	FetchProviderModels(id string) (ProviderModelsResult, error)
+	GetDefaults() DefaultsInfo
+	SetDefaults(d DefaultsInfo) (DefaultsInfo, error)
 }
 
 // SetProviders 接上 provider 列表/切换（main 组装时调一次）。
@@ -85,7 +130,13 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("DELETE /api/branches/{id}", s.deleteBranch)
 	mux.HandleFunc("POST /api/branches/{id}/archive", s.archive)
 	mux.HandleFunc("GET /api/providers", s.listProviders)
+	mux.HandleFunc("POST /api/providers", s.createProvider)
+	mux.HandleFunc("PUT /api/providers/{id}", s.updateProvider)
+	mux.HandleFunc("DELETE /api/providers/{id}", s.deleteProvider)
+	mux.HandleFunc("GET /api/providers/{id}/models", s.providerModels)
 	mux.HandleFunc("POST /api/providers/current", s.switchProvider)
+	mux.HandleFunc("GET /api/config/defaults", s.getDefaults)
+	mux.HandleFunc("PUT /api/config/defaults", s.setDefaults)
 	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("/", s.staticOrHint)
 	return mux
@@ -107,6 +158,8 @@ type branchSummaryDTO struct {
 	Kind       session.SessionKind `json:"kind"`
 	Goal       string              `json:"goal"`
 	Status     session.Status      `json:"status"`
+	ProviderID string              `json:"providerId,omitempty"`
+	Model      string              `json:"model,omitempty"`
 	Workspaces []workspaceDTO      `json:"workspaces"`
 }
 
@@ -157,7 +210,8 @@ func toSummary(b session.Branch) branchSummaryDTO {
 	}
 	return branchSummaryDTO{
 		ID: b.ID, ParentID: b.ParentID, Depth: b.Depth,
-		Kind: b.Kind, Goal: b.Goal, Status: b.Status, Workspaces: ws,
+		Kind: b.Kind, Goal: b.Goal, Status: b.Status,
+		ProviderID: b.ProviderID, Model: b.Model, Workspaces: ws,
 	}
 }
 
@@ -212,18 +266,28 @@ func writeErr(w http.ResponseWriter, r *http.Request, status int, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 
-// statusFor 把 Engine 中文错映射成 HTTP 码：不存在→404，
-// 正在跑/已归档/满员/深度上限/权限禁 spawn（前端据此灰掉按钮）→409，其余→400。
+// statusFor 把 Engine/供应商中文错映射成 HTTP 码：不存在/未知供应商→404，
+// 正在跑/已归档/满员/深度上限/权限禁 spawn/供应商重复/当前/至少保留→409，
+// 其余（含校验问题）→400。构建失败由调用方显式判 500。
 func statusFor(err error) int {
 	msg := err.Error()
 	switch {
-	case strings.Contains(msg, "不存在"):
+	// 种类校验是 400，必须先于“未知供应商”判（其子串会误命中种类错）。
+	case strings.Contains(msg, "未知供应商种类"):
+		return http.StatusBadRequest
+	case strings.Contains(msg, "不存在"),
+		strings.Contains(msg, "未知供应商"),
+		strings.Contains(msg, "找不到"):
 		return http.StatusNotFound
 	case strings.Contains(msg, "正在跑"),
 		strings.Contains(msg, "已归档"),
 		strings.Contains(msg, "已满"),
 		strings.Contains(msg, "最大深度"),
-		strings.Contains(msg, "禁止"):
+		strings.Contains(msg, "禁止"),
+		strings.Contains(msg, "重复"),
+		strings.Contains(msg, "已存在"),
+		strings.Contains(msg, "当前"),
+		strings.Contains(msg, "至少"):
 		return http.StatusConflict
 	default:
 		return http.StatusBadRequest
@@ -259,6 +323,9 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Goal       string         `json:"goal"`
 		Workspaces []workspaceDTO `json:"workspaces"`
+		ProviderID string         `json:"providerId"`
+		Provider   string         `json:"provider"`
+		Model      string         `json:"model"`
 	}
 	if !decodeBody(w, r, &req) {
 		return
@@ -274,7 +341,11 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
 			Path: x.Path, Repo: x.Repo, Scope: x.Scope, ReadOnly: x.ReadOnly,
 		})
 	}
-	b := s.eng.CreateBranch(r.Context(), goal, ws)
+	providerID := strings.TrimSpace(req.ProviderID)
+	if providerID == "" {
+		providerID = strings.TrimSpace(req.Provider)
+	}
+	b := s.eng.CreateBranchWithProvider(r.Context(), goal, ws, providerID, strings.TrimSpace(req.Model))
 	writeJSON(w, http.StatusCreated, toBranch(b))
 }
 
@@ -317,16 +388,20 @@ func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-// spawn 开子分支并自动启动：POST /api/branches/{id}/spawn {name, task, kind?}。
+// spawn 开子分支并自动启动：POST /api/branches/{id}/spawn {name, task, kind?, providerId?/provider?, model?}。
 // name 为空按 task 截断 30 字（与 Engine.Spawn 同口径）；task 为空 400；
 // kind 为空默认 worker，只允许 worker|scout|reviewer；Depth2/已归档/满员由
 // Engine.Spawn 拒绝，经 statusFor 映射 409（前端灰掉按钮）。
+// 可选 providerId（别名 provider）与 model 透传 SpawnWithProvider。
 func (s *Server) spawn(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
-		Name string `json:"name"`
-		Task string `json:"task"`
-		Kind string `json:"kind"`
+		Name       string `json:"name"`
+		Task       string `json:"task"`
+		Kind       string `json:"kind"`
+		ProviderID string `json:"providerId"`
+		Provider   string `json:"provider"`
+		Model      string `json:"model"`
 	}
 	if !decodeBody(w, r, &req) {
 		return
@@ -347,7 +422,11 @@ func (s *Server) spawn(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("spawn kind 非法：%q，只允许 worker|scout|reviewer", req.Kind))
 		return
 	}
-	child, _, err := s.eng.Spawn(r.Context(), id, name, req.Task, kind)
+	providerID := strings.TrimSpace(req.ProviderID)
+	if providerID == "" {
+		providerID = strings.TrimSpace(req.Provider)
+	}
+	child, _, err := s.eng.SpawnWithProvider(r.Context(), id, name, req.Task, kind, providerID, strings.TrimSpace(req.Model))
 	if err != nil {
 		writeErr(w, r, statusFor(err), err)
 		return
@@ -441,6 +520,120 @@ func (s *Server) switchProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, info)
+}
+
+// ---------- providers CRUD + models + defaults ----------
+
+// createProvider 新建供应商：POST /api/providers（201，重复 ID 409，校验问题 400）。
+func (s *Server) createProvider(w http.ResponseWriter, r *http.Request) {
+	if s.provs == nil {
+		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("providers 未启用"))
+		return
+	}
+	var req ProviderWrite
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.ID) == "" {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("id 为空"))
+		return
+	}
+	info, err := s.provs.CreateProvider(req)
+	if err != nil {
+		if strings.Contains(err.Error(), "构建供应商") {
+			writeErr(w, r, http.StatusInternalServerError, err)
+			return
+		}
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, info)
+}
+
+// updateProvider 更新供应商：PUT /api/providers/{id}（不存在 404，校验 400）。
+// 三 Key 全空=保持原样（由 ProviderStore 实现）。
+func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
+	if s.provs == nil {
+		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("providers 未启用"))
+		return
+	}
+	id := r.PathValue("id")
+	var req ProviderWrite
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	info, err := s.provs.UpdateProvider(id, req)
+	if err != nil {
+		if strings.Contains(err.Error(), "构建供应商") {
+			writeErr(w, r, http.StatusInternalServerError, err)
+			return
+		}
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+// deleteProvider 删除供应商：DELETE /api/providers/{id}。
+// 不存在 404；删 current 或删至空 409。
+func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
+	if s.provs == nil {
+		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("providers 未启用"))
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.provs.DeleteProvider(id); err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+// providerModels 拉模型列表：GET /api/providers/{id}/models。
+// 不存在 404；上游成功 {models,source:"upstream"}，失败 {models:已配置列表,
+// source:"configured",error} 且 200（由 ProviderStore 兜底）。
+func (s *Server) providerModels(w http.ResponseWriter, r *http.Request) {
+	if s.provs == nil {
+		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("providers 未启用"))
+		return
+	}
+	id := r.PathValue("id")
+	res, err := s.provs.FetchProviderModels(id)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	if res.Models == nil {
+		res.Models = []string{}
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// getDefaults 读默认绑定：GET /api/config/defaults。
+func (s *Server) getDefaults(w http.ResponseWriter, r *http.Request) {
+	if s.provs == nil {
+		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("providers 未启用"))
+		return
+	}
+	writeJSON(w, http.StatusOK, s.provs.GetDefaults())
+}
+
+// setDefaults 写默认绑定：PUT /api/config/defaults（校验问题 400）。
+func (s *Server) setDefaults(w http.ResponseWriter, r *http.Request) {
+	if s.provs == nil {
+		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("providers 未启用"))
+		return
+	}
+	var req DefaultsInfo
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	out, err := s.provs.SetDefaults(req)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // events 是全局 SSE 流：data: {type,branchId,parentId?,taskId?,callId?,payload,at}。// 心跳 25s 防代理掐线；客户端断开即退订（bus.Unsubscribe 只摘除不 close）。

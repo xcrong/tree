@@ -163,10 +163,7 @@ type chatCallAcc struct {
 // 只记 endpoint/model/计数/耗时/usage，不记 Key 与 payload 全量。
 func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error) {
 	start := time.Now()
-	model := p.Model
-	if req.Model != "" {
-		model = req.Model
-	}
+	model := effectiveModel(p.Model, req.Model)
 	body, err := json.Marshal(toChatRequest(model, req))
 	if err != nil {
 		slog.Error("chat 编码请求失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 200))

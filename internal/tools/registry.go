@@ -75,15 +75,17 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "spawn",
-		Description: "开子分支并自动启动：name=子分支短标题（为空按 task 截断），task=派发给子分支的指令正文（必填），kind=worker|scout|reviewer（默认 worker）",
+		Description: "开子分支并自动启动：name=子分支短标题（为空按 task 截断），task=派发给子分支的指令正文（必填），kind=worker|scout|reviewer（默认 worker），provider/model=可选供应商与模型绑定（空=继承父/按 kind 默认回落）",
 		ReadOnly:    true,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"name": map[string]any{"type": "string", "description": "子分支短标题，为空按 task 截断 30 字"},
-				"task": map[string]any{"type": "string", "description": "派发给子分支的指令正文"},
-				"kind": map[string]any{"type": "string", "description": "分支类型", "enum": []string{"worker", "scout", "reviewer"}, "default": "worker"},
+				"name":     map[string]any{"type": "string", "description": "子分支短标题，为空按 task 截断 30 字"},
+				"task":     map[string]any{"type": "string", "description": "派发给子分支的指令正文"},
+				"kind":     map[string]any{"type": "string", "description": "分支类型", "enum": []string{"worker", "scout", "reviewer"}, "default": "worker"},
+				"provider": map[string]any{"type": "string", "description": "可选供应商 ID，空=按 kind 默认/继承父回落"},
+				"model":    map[string]any{"type": "string", "description": "可选模型，空=按 kind 默认/继承父回落"},
 			},
 			"required": []string{"task"},
 		},

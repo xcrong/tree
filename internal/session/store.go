@@ -47,6 +47,8 @@ type branchHeader struct {
 	Diff       []byte
 	Verdict    string
 	Workspaces []Workspace
+	ProviderID string
+	Model      string
 }
 
 func headerOf(b Branch) branchHeader {
@@ -54,7 +56,7 @@ func headerOf(b Branch) branchHeader {
 		ID: b.ID, ParentID: b.ParentID, Children: b.Children,
 		Depth: b.Depth, Kind: b.Kind, Goal: b.Goal, Status: b.Status,
 		Summary: b.Summary, Diff: b.Diff, Verdict: b.Verdict,
-		Workspaces: b.Workspaces,
+		Workspaces: b.Workspaces, ProviderID: b.ProviderID, Model: b.Model,
 	}
 }
 
@@ -64,7 +66,7 @@ func (h branchHeader) branch(msgs []Message) Branch {
 		Depth: h.Depth, Kind: h.Kind, Goal: h.Goal, Status: h.Status,
 		Messages: msgs,
 		Summary:  h.Summary, Diff: h.Diff, Verdict: h.Verdict,
-		Workspaces: h.Workspaces,
+		Workspaces: h.Workspaces, ProviderID: h.ProviderID, Model: h.Model,
 	}
 }
 

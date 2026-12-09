@@ -76,6 +76,7 @@ func deriveTitle(msgs []session.Message) string {
 // rewriteTitle 首轮成功后改写占位标题：主分支（无父）调 LLM 按首条消息起名，
 // subagent 沿用父给的名字（Spawn 建时已定名）；LLM 失败回退 deriveTitle 截断。
 // 标题在 branch.completed 发布前落盘，前端一次刷新即拿到。
+// 起名用该分支解析绑定（provider+model），不再只用全局。
 func (e *Engine) rewriteTitle(ctx context.Context, branchID string, snap []session.Message) {
 	e.mu.Lock()
 	b, ok := e.branches[branchID]
@@ -88,11 +89,13 @@ func (e *Engine) rewriteTitle(ctx context.Context, branchID string, snap []sessi
 		return
 	}
 	isMain := b.ParentID == ""
+	bCopy := *b
 	e.mu.Unlock()
 	first := firstUserText(snap)
 	title := ""
 	if isMain {
-		title = e.llmTitle(ctx, first)
+		prov, model := e.resolveBinding(bCopy)
+		title = e.llmTitle(ctx, first, prov, model)
 	}
 	if title == "" {
 		title = deriveTitle(snap)
@@ -110,13 +113,13 @@ func (e *Engine) rewriteTitle(ctx context.Context, branchID string, snap []sessi
 	}
 }
 
-// llmTitle 调 provider 按首条 user 消息生成几个字标题（仅主分支调用方保证 ParentID==""）。
+// llmTitle 按首条 user 消息生成几个字标题（仅主分支调用方保证 ParentID==""）。
+// provider/model 由调用方按该分支绑定解析传入；prov 为空直接回 ""。
 // 失败/回空一律回 ""（调用方回退 deriveTitle）；绝不抛错炸 loop。
-func (e *Engine) llmTitle(ctx context.Context, first string) string {
+func (e *Engine) llmTitle(ctx context.Context, first string, prov providers.Provider, model string) string {
 	if strings.TrimSpace(first) == "" {
 		return ""
 	}
-	prov := e.getProvider()
 	if prov == nil {
 		return ""
 	}
@@ -127,6 +130,7 @@ func (e *Engine) llmTitle(ctx context.Context, first string) string {
 	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), llmTitleTimeout)
 	defer cancel()
 	msg, err := prov.Stream(tctx, providers.ChatReq{
+		Model: model,
 		Messages: []providers.Message{{
 			Role:   "user",
 			Blocks: []providers.Block{{Kind: "text", Text: llmTitlePrefix + string(in)}},
@@ -154,10 +158,20 @@ func (e *Engine) llmTitle(ctx context.Context, first string) string {
 // 启动序列起 runLoop（running/taskSeq/WithoutCancel ctx/cancels/turn.started 由
 // runLoop 发布）；父跑中亦可派发（不做跨分支 running 检查）。
 // 返回子分支快照 + 新 turn 的 taskID。
+// 旧签名转调 SpawnWithProvider 空绑定（向后兼容）。
 func (e *Engine) Spawn(ctx context.Context, parentID, name, task string, kind session.SessionKind) (session.Branch, string, error) {
+	return e.SpawnWithProvider(ctx, parentID, name, task, kind, "", "")
+}
+
+// SpawnWithProvider 同 Spawn 并支持显式供应商/模型绑定。
+// 子绑定顺序（provider 与 model 各自独立）：显式入参逐字段 > 该 kind 默认 >
+// 父分支绑定逐字段继承 > 空（运行时 resolveBinding 仍兜底全局）。
+func (e *Engine) SpawnWithProvider(ctx context.Context, parentID, name, task string, kind session.SessionKind, providerID, model string) (session.Branch, string, error) {
 	if strings.TrimSpace(task) == "" {
 		return session.Branch{}, "", fmt.Errorf("spawn 需要 task 参数")
 	}
+	providerID = strings.TrimSpace(providerID)
+	model = strings.TrimSpace(model)
 	e.mu.Lock()
 	p, ok := e.branches[parentID]
 	if !ok {
@@ -193,13 +207,18 @@ func (e *Engine) Spawn(ctx context.Context, parentID, name, task string, kind se
 			goal = session.DefaultGoal
 		}
 	}
+	kd := e.kindDefault(kind)
+	childProvider := firstNonEmpty(providerID, kd.ProviderID, p.ProviderID)
+	childModel := firstNonEmpty(model, kd.Model, p.Model)
 	child := &session.Branch{
-		ID:       e.nextID(),
-		ParentID: parentID,
-		Depth:    p.Depth + 1,
-		Kind:     kind,
-		Goal:     goal,
-		Status:   session.StatusPending,
+		ID:         e.nextID(),
+		ParentID:   parentID,
+		Depth:      p.Depth + 1,
+		Kind:       kind,
+		Goal:       goal,
+		Status:     session.StatusPending,
+		ProviderID: childProvider,
+		Model:      childModel,
 		// 只继承 Workspace（路径约束），不继承消息历史；首条为 dispatch 指令块
 		Workspaces: append([]session.Workspace(nil), p.Workspaces...),
 		Messages: []session.Message{{
@@ -237,8 +256,9 @@ func (e *Engine) Spawn(ctx context.Context, parentID, name, task string, kind se
 	return snap, taskID, nil
 }
 
-// runSpawnTool 解析 {name?, task required, kind worker|scout|reviewer default worker}，
-// 调 Engine.Spawn 建分支并自动启动，回 {branchID, depth, goal, taskId}。
+// runSpawnTool 解析 {name?, task required, kind worker|scout|reviewer default worker,
+// provider?/model? 可选透传}，调 Engine.SpawnWithProvider 建分支并自动启动，
+// 回 {branchID, depth, goal, taskId}。
 // 所有拒绝（参数缺失/Depth2/scout 禁 spawn/满员）都回成 toolresult，不炸 loop。
 func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) tools.Result {
 	var args map[string]any
@@ -260,7 +280,9 @@ func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) to
 	if kind != session.KindWorker && kind != session.KindScout && kind != session.KindReviewer {
 		return tools.Result{Output: fmt.Sprintf("spawn kind 非法：%q，只允许 worker|scout|reviewer", kindStr), IsErr: true}
 	}
-	child, taskID, err := e.Spawn(ctx, parentID, name, task, kind)
+	providerID, _ := args["provider"].(string)
+	model, _ := args["model"].(string)
+	child, taskID, err := e.SpawnWithProvider(ctx, parentID, name, task, kind, providerID, model)
 	if err != nil {
 		return tools.Result{Output: err.Error(), IsErr: true}
 	}
