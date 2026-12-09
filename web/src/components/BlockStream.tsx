@@ -8,8 +8,8 @@ import TailInput from "./TailInput";
 // 中央单文档（Notion 形）：纯 React 只读渲染 + 尾部 TipTap 输入。
 // 不再用 BlockNote：历史是 React（react-markdown + 纯组件），输入是单 TipTap 实例。
 // 块规则与旧版一致：标题 h1 = Goal；user 原话 -> 引用块；assistant 正文 -> markdown 排版；
-// reasoning -> 折叠思考块；toolcall+toolresult 按 ToolID 配对压成 toolrun 折叠块
-//（Delta 式 `Ran N commands ›`）；孤儿 tool 结果回退代码块；
+// reasoning -> 折叠思考块；toolcall+toolresult 按 ToolID 配对、按原顺序穿插各一张 toolrun 折叠块
+//（Delta 式 `$ name ›`）；孤儿 tool 结果回退代码块；
 // spawn 调用在调用位置插内联子分支卡（点卡跳分支）；done 在 user 消息位置内联一行。
 // 流式期 live-plain 裸渲染，completed 后全量 React 重渲染（无 replaceBlocks，无 memo 越狱）。
 
@@ -105,15 +105,15 @@ export default function BlockStream({
     <div className="stream doc">
       <h1 className="stream-title">{branch.goal || branch.id}</h1>
       {segs.map((seg, si) => {
-        // 先扫段内调用与结果：配对供 toolrun 合并与 spawn 卡回填。
+        // 先扫段内结果：按 ToolID 配对供 toolrun 回填与 spawn 卡回填（只读展示层分组，不动数据）。
         const restStart = seg.start + (seg.userIdx !== null ? 1 : 0);
-        const calls: { id: string; name: string; args: string }[] = [];
         const results = new Map<string, { text: string; isErr: boolean }>();
+        const callIds = new Set<string>();
         for (let k = restStart; k < seg.end; k++) {
           const m = msgs[k];
           if (m.Role === "assistant") {
             for (const b of m.Blocks ?? []) {
-              if (b.Kind === "toolcall") calls.push({ id: b.ToolID, name: (b.Name || "tool").trim(), args: b.Args });
+              if (b.Kind === "toolcall") callIds.add(b.ToolID);
             }
           } else if (m.Role === "tool") {
             for (const b of m.Blocks ?? []) {
@@ -123,12 +123,6 @@ export default function BlockStream({
             }
           }
         }
-        const callIds = new Set(calls.map((c) => c.id));
-        const items: ToolItem[] = calls.map((c) => {
-          const r = results.get(c.id);
-          return { name: c.name, args: c.args, output: r ? r.text : "(no result)", isErr: r ? r.isErr : false };
-        });
-        const summary = items.length === 1 ? `$ ${items[0].name}` : `Ran ${items.length} commands`;
 
         return (
           <section className="seg" key={si}>
@@ -178,7 +172,7 @@ export default function BlockStream({
                 );
               })}
 
-            {/* 段内正文：assistant 正文 markdown，spawn 卡在调用处内联，tool 结果跳过（已并入）。 */}
+            {/* 段内正文：assistant 正文 markdown，toolcall 在调用处穿插一张 toolrun 卡，spawn 卡保持调用处内联，tool 结果跳过（已在调用处并入）。 */}
             {Array.from({ length: seg.end - restStart }, (_, o) => restStart + o).map((k) => {
               const m = msgs[k];
               if (m.Role === "assistant") {
@@ -238,7 +232,16 @@ export default function BlockStream({
                             );
                           }
                         }
-                        return null;
+                        // 非 spawn（或 spawn 结果无法解析时回退）：在调用点穿插一张单调用 toolrun 卡。
+                        const name = (b.Name || "tool").trim();
+                        const r = results.get(b.ToolID);
+                        const item: ToolItem = {
+                          name,
+                          args: b.Args,
+                          output: r ? r.text : "(no result)",
+                          isErr: r ? r.isErr : false,
+                        };
+                        return <ToolRunView key={bi} summary={`$ ${name}`} items={[item]} />;
                       }
                       return null;
                     })}
@@ -246,7 +249,7 @@ export default function BlockStream({
                 );
               }
               if (m.Role === "tool") {
-                // 已配对结果并入 toolrun 不再展开；孤儿回退代码块。
+                // 已配对结果已在调用点并入 toolrun，不再展开；孤儿回退代码块。
                 const orphans = (m.Blocks ?? []).filter((b) => b.Kind === "toolresult" && !callIds.has(b.ToolID));
                 if (orphans.length === 0) return null;
                 return (
@@ -261,7 +264,6 @@ export default function BlockStream({
               }
               return null;
             })}
-            {items.length > 0 && <ToolRunView summary={summary} items={items} />}
           </section>
         );
       })}
