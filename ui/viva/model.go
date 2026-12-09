@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/vivaui/viva/ui/markdown"
 	"github.com/vivaui/viva/ui/messagescroller"
 
+	enginepkg "github.com/xcrong/tree/internal/engine"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/session"
@@ -101,16 +103,17 @@ type Model struct {
 	maxOffset       float32
 	page            string // chat|settings
 
-	settingsDefault string
-	settingsMaxSubs string
-	newID           string
-	newKind         string
-	newBaseURL      string
-	newModel        string
-	newKeyEnv       string
-	newKeyFile      string
-	newKeyPlain     string
-	settingsStatus  string
+	settingsDefault  string
+	settingsMaxSubs  string
+	settingsMaxIters string
+	newID            string
+	newKind          string
+	newBaseURL       string
+	newModel         string
+	newKeyEnv        string
+	newKeyFile       string
+	newKeyPlain      string
+	settingsStatus   string
 
 	branchList ui.ListState
 	stream     *messagescroller.State
@@ -135,22 +138,23 @@ type Model struct {
 // （select ctx.Done 收尾，不轮询）；OnClosed 经 StopEventPump 退订。
 func NewModel(engine transport.Engine, root, chat session.Branch, provs []providers.CustomProvider, current string, events <-chan transport.Event) *Model {
 	m := &Model{
-		engine:          engine,
-		events:          events,
-		branchID:        chat.ID,
-		branches:        []BranchView{viewOf(root), viewOf(chat)},
-		allProviders:    append([]providers.CustomProvider(nil), provs...),
-		currentProvider: current,
-		status:          "idle",
-		follow:          true,
-		page:            "chat",
-		md:              map[int]*markdown.State{},
-		code:            map[int]*codeeditor.Editor{},
-		toolOpen:        map[int]*ui.CollapsibleState{},
-		reasonOpen:      map[int]*ui.CollapsibleState{},
-		settingsDefault: current,
-		settingsMaxSubs: "4",
-		newKind:         string(providers.KindResponses),
+		engine:           engine,
+		events:           events,
+		branchID:         chat.ID,
+		branches:         []BranchView{viewOf(root), viewOf(chat)},
+		allProviders:     append([]providers.CustomProvider(nil), provs...),
+		currentProvider:  current,
+		status:           "idle",
+		follow:           true,
+		page:             "chat",
+		md:               map[int]*markdown.State{},
+		code:             map[int]*codeeditor.Editor{},
+		toolOpen:         map[int]*ui.CollapsibleState{},
+		reasonOpen:       map[int]*ui.CollapsibleState{},
+		settingsDefault:  current,
+		settingsMaxSubs:  "4",
+		settingsMaxIters: strconv.Itoa(enginepkg.DefaultMaxIters),
+		newKind:          string(providers.KindResponses),
 	}
 	m.providerIDs = orderedProviderIDs(provs)
 	if cp, err := providers.Find(provs, current); err == nil {
@@ -188,6 +192,19 @@ func NewModel(engine transport.Engine, root, chat session.Branch, provs []provid
 		}
 	})
 	return m
+}
+
+// SetBranches 用恢复后的全量分支重建侧栏：root 首行 + 其余按传入序。
+// NewModel 签名不动（多处单测在用），main 在 LoadBranches 后调一次补齐侧栏。
+func (m *Model) SetBranches(root session.Branch, all []session.Branch) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	views := make([]BranchView, 0, len(all)+1)
+	views = append(views, viewOf(root))
+	for _, b := range all {
+		views = append(views, viewOf(b))
+	}
+	m.branches = views
 }
 
 // orderedProviderIDs 把 magpie 放首位，其余按原序。

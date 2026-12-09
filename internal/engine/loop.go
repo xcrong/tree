@@ -31,16 +31,33 @@ type Engine struct {
 	registry *tools.Registry
 	bus      *transport.EventBus
 
+	maxIters int
+
 	idSeq   atomic.Int64
 	taskSeq atomic.Int64
+
+	// storeDir 会话落盘目录（见 persist.go）；空=未启用，变异点保存为 no-op。
+	storeDir string
 }
 
-const (
-	maxIters   = 8
-	maxRetries = 2
-)
+// DefaultMaxIters 是 runLoop 默认迭代上限：正常多步工具调用（10-20 轮）
+// 留足余量，同时仍兜住失控循环的成本/日志。0 或缺省回落此值。
+// 选 32 而非 40：4 倍于旧 8，2 的幂，覆盖常见任务且上限更紧，
+// 失控时浪费更少；40 的额外余量无明确收益。
+const DefaultMaxIters = 32
+
+const maxRetries = 2
+
+// NormalizeMaxIters 归一化上限：0 或负数回落 DefaultMaxIters。
+func NormalizeMaxIters(n int) int {
+	if n <= 0 {
+		return DefaultMaxIters
+	}
+	return n
+}
 
 // New 组装 Engine。provider 必须为真 net/http+SSE 实现。
+// runLoop 上限默认 DefaultMaxIters，可经 SetMaxIters 覆盖。
 func New(p providers.Provider, bus *transport.EventBus, reg *tools.Registry) *Engine {
 	if bus == nil {
 		bus = transport.NewEventBus()
@@ -57,7 +74,26 @@ func New(p providers.Provider, bus *transport.EventBus, reg *tools.Registry) *En
 		provider:  p,
 		registry:  reg,
 		bus:       bus,
+		maxIters:  DefaultMaxIters,
 	}
+}
+
+// SetMaxIters 覆盖 runLoop 迭代上限；0 或负数回落 DefaultMaxIters。
+// maxRetries 保持 2 不动。
+func (e *Engine) SetMaxIters(n int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.maxIters = NormalizeMaxIters(n)
+}
+
+// MaxIters 返回当前 runLoop 迭代上限。
+func (e *Engine) MaxIters() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.maxIters <= 0 {
+		return DefaultMaxIters
+	}
+	return e.maxIters
 }
 
 func (e *Engine) nextID() string {
@@ -108,6 +144,7 @@ func (e *Engine) CreateBranch(_ context.Context, goal string, ws []session.Works
 		Workspaces: ws,
 	}
 	e.branches[b.ID] = b
+	e.saveOneLocked(b)
 	e.bus.Publish(transport.Event{Type: transport.EventBranchCreated, BranchID: b.ID, Payload: goal})
 	return *b
 }
@@ -155,6 +192,8 @@ func (e *Engine) Fork(_ context.Context, parentID, goal string, kind session.Ses
 	}
 	e.branches[child.ID] = child
 	p.Children = append(p.Children, child.ID)
+	e.saveOneLocked(child)
+	e.saveOneLocked(p)
 	e.bus.Publish(transport.Event{Type: transport.EventBranchCreated, BranchID: child.ID, ParentID: parentID, Payload: goal})
 	return *child, nil
 }
@@ -207,6 +246,7 @@ func (e *Engine) Prompt(ctx context.Context, branchID, text string) (string, err
 	_ = ctx // 调用方 ctx 只用于准入，runLoop 生命周期由 Interrupt 管理
 	e.cancels[branchID] = cancel
 	e.running[branchID] = true
+	e.saveOneLocked(b)
 	e.mu.Unlock()
 
 	slog.Info("prompt 已受理", "branch", branchID, "task", taskID, "textLen", len(text))
@@ -263,6 +303,7 @@ func (e *Engine) Revert(branchID string, keepMsgs int) error {
 	b.Messages = append([]session.Message(nil), b.Messages[:keepMsgs]...)
 	b.Diff = nil
 	b.Status = session.StatusPending
+	e.saveOneLocked(b)
 	return nil
 }
 
@@ -271,6 +312,7 @@ func (e *Engine) setStatus(id string, s session.Status) {
 	defer e.mu.Unlock()
 	if b, ok := e.branches[id]; ok {
 		b.Status = s
+		e.saveOneLocked(b)
 	}
 }
 
@@ -287,9 +329,10 @@ func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 		e.mu.Unlock()
 	}()
 
-	slog.Info("runLoop 开始", "branch", branchID, "task", taskID)
+	slog.Info("runLoop 开始", "branch", branchID, "task", taskID, "maxIters", e.MaxIters())
 	e.bus.Publish(transport.Event{Type: transport.EventTurnStarted, BranchID: branchID, TaskID: taskID})
-	for iter := 0; iter < maxIters; iter++ {
+	limit := e.MaxIters()
+	for iter := 0; iter < limit; iter++ {
 		if ctx.Err() != nil {
 			slog.Warn("runLoop 迭代前已取消", "branch", branchID, "task", taskID, "iter", iter+1, "elapsed", time.Since(loopStart))
 			e.finishCancel(branchID)
@@ -347,6 +390,7 @@ func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 			e.mu.Lock()
 			if b, ok := e.branches[branchID]; ok {
 				b.Summary = msg.Text()
+				e.saveOneLocked(b)
 			}
 			e.mu.Unlock()
 			slog.Info("runLoop 分支成功", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart), "iters", iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens)
@@ -359,8 +403,8 @@ func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 		}
 	}
 	e.setStatus(branchID, session.StatusFailed)
-	slog.Error("runLoop 迭代超限", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart), "maxIters", maxIters)
-	e.bus.Publish(transport.Event{Type: transport.EventBranchFailed, BranchID: branchID, TaskID: taskID, Payload: "迭代超限"})
+	slog.Error("runLoop 迭代超限", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart), "maxIters", limit)
+	e.bus.Publish(transport.Event{Type: transport.EventBranchFailed, BranchID: branchID, TaskID: taskID, Payload: fmt.Sprintf("迭代超限（上限 %d）", limit)})
 }
 
 func (e *Engine) finishCancel(branchID string) {
@@ -412,6 +456,7 @@ func (e *Engine) appendAssistant(branchID string, msg providers.Message) {
 		sm.Blocks = append(sm.Blocks, sb)
 	}
 	b.Messages = append(b.Messages, sm)
+	e.saveOneLocked(b)
 }
 
 // runTools 执行一批 toolcall，返回是否继续 loop。
@@ -435,6 +480,7 @@ func (e *Engine) runTools(ctx context.Context, branchID, taskID string, calls []
 				e.mu.Lock()
 				if bb, ok := e.branches[branchID]; ok {
 					bb.Diff = desc
+					e.saveOneLocked(bb)
 				}
 				e.mu.Unlock()
 			}
@@ -493,4 +539,5 @@ func (e *Engine) appendToolResult(branchID, callID, output string, isErr bool) {
 		Role:   "tool",
 		Blocks: []session.Block{{Kind: "toolresult", ToolID: callID, Text: output, IsErr: isErr}},
 	})
+	e.saveOneLocked(b)
 }

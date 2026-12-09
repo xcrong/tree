@@ -2,6 +2,7 @@ package viva
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 
@@ -119,15 +120,18 @@ func TestSettingsSaveRoundTrip(t *testing.T) {
 		{ID: "local", Kind: providers.KindChat, BaseURL: "http://127.0.0.1:9999", Model: "test", APIKey: "plain-secret"},
 	}
 	path := t.TempDir() + "/config.toml"
-	if err := SaveConfigFile(path, provs, "magpie", 4); err != nil {
+	if err := SaveConfigFile(path, provs, "magpie", 4, 32); err != nil {
 		t.Fatal(err)
 	}
-	loaded, def, maxSubs, err := LoadSettingsFile(path)
+	loaded, def, maxSubs, maxIters, err := LoadSettingsFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if def != "magpie" || maxSubs != 4 {
 		t.Fatalf("默认值回读错误：def=%q max=%d", def, maxSubs)
+	}
+	if maxIters != 32 {
+		t.Fatalf("max_iters 回读错误：got %d want 32", maxIters)
 	}
 	if len(loaded) != 2 {
 		t.Fatalf("供应商数 = %d, want 2", len(loaded))
@@ -143,5 +147,21 @@ func TestSettingsSaveRoundTrip(t *testing.T) {
 	}
 	if magpie.Model != "group/great" || keySourceLabel(magpie) != "api_key_env:MAGPIE_KEY" {
 		t.Fatalf("magpie 回读错误：%+v key=%s", magpie, keySourceLabel(magpie))
+	}
+}
+
+// TestSettingsLoadOldFileWithoutMaxIters 老配置文件缺 max_iters 时回落默认 32。
+func TestSettingsLoadOldFileWithoutMaxIters(t *testing.T) {
+	path := t.TempDir() + "/config.toml"
+	raw := "[providers.magpie]\nkind = \"responses\"\nbase_url = \"http://127.0.0.1:3425\"\nmodel = \"group/great\"\napi_key_env = \"MAGPIE_KEY\"\n\n[defaults]\nprovider = \"magpie\"\nmax_running_subs = 4\n"
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, maxIters, err := LoadSettingsFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if maxIters != 32 {
+		t.Fatalf("缺省 max_iters 应回落 32，实际 %d", maxIters)
 	}
 }

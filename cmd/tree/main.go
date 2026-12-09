@@ -65,14 +65,36 @@ func run() error {
 	switcher := treeui.NewSwitchable(p, cp.ID, cp.Model)
 	bus := transport.NewEventBus()
 	eng := engine.New(switcher, bus, nil)
+	// 会话持久化：先 Load，全量进 Engine + idSeq 置 max(br_N)+1。
+	sessDir := session.SessionsDir()
+	eng.SetStoreDir(sessDir)
+	if err := eng.LoadBranches(); err != nil {
+		slog.Warn("会话恢复失败，从空启动", "dir", sessDir, "err", logging.ErrText(err, 200))
+	}
+	// runLoop 上限：TOML defaults.max_iters Best-effort 读取，缺省/非法回落 DefaultMaxIters。
+	// MaxRunningSubs/MaxDepth 逻辑不动。
+	if cfgErr == nil {
+		if _, _, _, maxIters, lerr := treeui.LoadSettingsFile(cfgPath); lerr == nil {
+			eng.SetMaxIters(maxIters)
+		}
+		slog.Info("runLoop 上限", "maxIters", eng.MaxIters(), "config", cfgPath)
+	}
 
 	cwd, err := os.Getwd()
 	if err != nil {
 		return fmt.Errorf("取工作目录失败: %w", err)
 	}
 	ws := []session.Workspace{{Path: cwd}}
-	chat := eng.CreateBranch(context.Background(), "main", ws)
-	slog.Info("建分支", "chat", chat.ID, "depth", chat.Depth, "cwd", cwd)
+	// 有历史则 active=最新（br_N 最大），不再硬 CreateBranch("main")；无历史才建。
+	var chat session.Branch
+	if restored := eng.ListBranches(); len(restored) > 0 {
+		chat = restored[len(restored)-1]
+		slog.Info("恢复历史分支", "count", len(restored), "active", chat.ID, "dir", sessDir)
+	} else {
+		chat = eng.CreateBranch(context.Background(), "main", ws)
+		slog.Info("建分支", "chat", chat.ID, "depth", chat.Depth, "cwd", cwd)
+	}
+	// Depth0 root 沿用现逻辑：纯展示筐（ID 固定 "root"，无消息），不进 Engine、不落盘。
 	root := session.Branch{
 		ID:         "root",
 		Depth:      0,
@@ -83,6 +105,9 @@ func run() error {
 
 	events := bus.Subscribe()
 	m := treeui.NewModel(eng, root, chat, provs, current, events)
+	m.SyncMaxItersDisplay(eng.MaxIters())
+	// 恢复不止一个分支时侧栏补齐（NewModel 只摆 root+chat，签名不动）。
+	m.SetBranches(root, eng.ListBranches())
 	m.AttachSwitcher(switcher)
 	m.SetUnsubscribe(func() { bus.Unsubscribe(events) })
 	slog.Info("模型就绪", "activeBranch", m.ActiveBranchID(), "log", logging.Path())
@@ -95,7 +120,12 @@ func run() error {
 		app.Config{
 			Title: "tree", Width: 1080, Height: 700,
 			Invalidator: inv,
-			OnClosed:    func() { m.StopEventPump() },
+			OnClosed: func() {
+				if err := eng.Sync(); err != nil {
+					slog.Warn("退出同步会话失败", "dir", sessDir, "err", logging.ErrText(err, 200))
+				}
+				m.StopEventPump()
+			},
 		},
 		ui.PageConfig{View: m.Page, FollowSystemTheme: true},
 	)

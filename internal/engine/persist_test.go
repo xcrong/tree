@@ -1,0 +1,84 @@
+package engine
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/tools"
+	"github.com/xcrong/tree/internal/transport"
+)
+
+// 新 Engine 裸建：storeDir 为空时落盘 no-op，照常跑。
+func TestNoStoreDirIsNoop(t *testing.T) {
+	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	b := e.CreateBranch(context.Background(), "main", nil)
+	if b.ID != "br_1" {
+		t.Fatalf("首分支应为 br_1，实际 %s", b.ID)
+	}
+	if err := e.Sync(); err != nil {
+		t.Fatalf("无 storeDir 的 Sync 应为 nil: %v", err)
+	}
+	if err := e.LoadBranches(); err != nil {
+		t.Fatalf("无 storeDir 的 Load 应为 nil: %v", err)
+	}
+}
+
+// Create→Sync→新 Engine→Load：分支全在，idSeq 不回绕，running 按 pending 恢复。
+func TestPersistRoundTripAndIDSeq(t *testing.T) {
+	dir := t.TempDir()
+	e1 := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e1.SetStoreDir(dir)
+	m := e1.CreateBranch(context.Background(), "main", []session.Workspace{{Path: "/tmp/w"}})
+	c, err := e1.Fork(context.Background(), m.ID, "子", session.KindWorker)
+	if err != nil {
+		t.Fatalf("fork 失败: %v", err)
+	}
+	if err := e1.Revert(m.ID, 0); err != nil {
+		t.Fatalf("revert 失败: %v", err)
+	}
+	e1.setStatus(m.ID, session.StatusRunning) // 模拟崩溃前跑中
+	if err := e1.Sync(); err != nil {
+		t.Fatalf("Sync 失败: %v", err)
+	}
+	for _, id := range []string{"br_1.jsonl", "br_2.jsonl"} {
+		if _, err := os.Stat(filepath.Join(dir, id)); err != nil {
+			t.Fatalf("%s 应已落盘: %v", id, err)
+		}
+	}
+
+	e2 := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e2.SetStoreDir(dir)
+	if err := e2.LoadBranches(); err != nil {
+		t.Fatalf("LoadBranches 失败: %v", err)
+	}
+	all := e2.ListBranches()
+	if len(all) != 2 || all[0].ID != "br_1" || all[1].ID != "br_2" {
+		t.Fatalf("恢复数量/排序错误: %+v", all)
+	}
+	if all[0].Status != session.StatusPending {
+		t.Fatalf("running 重启后应按 pending 恢复，实际 %s", all[0].Status)
+	}
+	if _, ok := e2.GetBranch(c.ID); !ok {
+		t.Fatalf("GetBranch(%s) 应命中（复用现有接口恢复）", c.ID)
+	}
+	// 关键：新分支 ID 递增，不回绕到 br_1。
+	next := e2.CreateBranch(context.Background(), "再来", nil)
+	if next.ID != "br_3" {
+		t.Fatalf("恢复后新分支应为 br_3，实际 %s", next.ID)
+	}
+	// 坏行不崩恢复（整行损坏的文件整文件跳过）。
+	if err := os.WriteFile(filepath.Join(dir, "bad.jsonl"), []byte("{boom\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e3 := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e3.SetStoreDir(dir)
+	if err := e3.LoadBranches(); err != nil {
+		t.Fatalf("坏文件不应崩恢复: %v", err)
+	}
+	if got := len(e3.ListBranches()); got != 3 { // br_1,br_2 + 上面新建的 br_3
+		t.Fatalf("坏文件应跳过，分支数应为 3，实际 %d", got)
+	}
+}

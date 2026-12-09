@@ -12,11 +12,12 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"github.com/vivaui/viva/ui"
 
+	"github.com/xcrong/tree/internal/engine"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/providers"
 )
 
-// settingsFile* 与 internal/providers.config.go 同形，另加 max_running_subs。
+// settingsFile* 与 internal/providers.config.go 同形，另加 max_running_subs/max_iters。
 // internal 只读，读写全放 ui/viva；Key 明文永不进日志/快照。
 type settingsFileProvider struct {
 	Kind       string `toml:"kind"`
@@ -30,6 +31,7 @@ type settingsFileProvider struct {
 type settingsFileDefaults struct {
 	Provider      string `toml:"provider"`
 	MaxRunningSub int    `toml:"max_running_subs"`
+	MaxIters      int    `toml:"max_iters"`
 }
 
 type settingsFileConfig struct {
@@ -64,16 +66,18 @@ func (m *Model) MaskedProviders() []providers.CustomProvider {
 }
 
 // SaveConfigFile 写 TOML（0600，目录 0700），供设置页与单测 round-trip 用。
-func SaveConfigFile(path string, provs []providers.CustomProvider, def string, maxSubs int) error {
+// maxSubs<=0 回落 4（MaxRunningSubs 逻辑不动）；maxIters<=0 回落 engine.DefaultMaxIters。
+func SaveConfigFile(path string, provs []providers.CustomProvider, def string, maxSubs, maxIters int) error {
 	if len(provs) == 0 {
 		return fmt.Errorf("供应商为空，至少保留一个")
 	}
 	if maxSubs < 1 {
 		maxSubs = 4
 	}
+	maxIters = engine.NormalizeMaxIters(maxIters)
 	fc := settingsFileConfig{
 		Providers: map[string]settingsFileProvider{},
-		Defaults:  settingsFileDefaults{Provider: def, MaxRunningSub: maxSubs},
+		Defaults:  settingsFileDefaults{Provider: def, MaxRunningSub: maxSubs, MaxIters: maxIters},
 	}
 	for _, cp := range provs {
 		if err := cp.Validate(); err != nil {
@@ -99,15 +103,16 @@ func SaveConfigFile(path string, provs []providers.CustomProvider, def string, m
 	return nil
 }
 
-// LoadSettingsFile 读 TOML（含 max_running_subs），返回全量+默认+并发上限。
-func LoadSettingsFile(path string) ([]providers.CustomProvider, string, int, error) {
+// LoadSettingsFile 读 TOML（含 max_running_subs/max_iters），返回全量+默认+并发上限+迭代上限。
+// 缺省或 0 回落：maxSubs→4，maxIters→engine.DefaultMaxIters（兼容老配置文件）。
+func LoadSettingsFile(path string) ([]providers.CustomProvider, string, int, int, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, "", 0, fmt.Errorf("读配置失败: %w", err)
+		return nil, "", 0, 0, fmt.Errorf("读配置失败: %w", err)
 	}
 	var fc settingsFileConfig
 	if err := toml.Unmarshal(raw, &fc); err != nil {
-		return nil, "", 0, fmt.Errorf("解析 TOML 失败: %w", err)
+		return nil, "", 0, 0, fmt.Errorf("解析 TOML 失败: %w", err)
 	}
 	var out []providers.CustomProvider
 	for id, fp := range fc.Providers {
@@ -116,7 +121,7 @@ func LoadSettingsFile(path string) ([]providers.CustomProvider, string, int, err
 			APIKey: fp.APIKey, APIKeyEnv: fp.APIKeyEnv, APIKeyFile: fp.APIKeyFile,
 		}
 		if err := cp.Validate(); err != nil {
-			return nil, "", 0, fmt.Errorf("供应商 %s 非法: %w", id, err)
+			return nil, "", 0, 0, fmt.Errorf("供应商 %s 非法: %w", id, err)
 		}
 		out = append(out, cp)
 	}
@@ -124,7 +129,8 @@ func LoadSettingsFile(path string) ([]providers.CustomProvider, string, int, err
 	if maxSubs == 0 {
 		maxSubs = 4
 	}
-	return out, fc.Defaults.Provider, maxSubs, nil
+	maxIters := engine.NormalizeMaxIters(fc.Defaults.MaxIters)
+	return out, fc.Defaults.Provider, maxSubs, maxIters, nil
 }
 
 // settingToastByModel 给每个 Model 一个 Toaster：model.go 禁动，
@@ -242,6 +248,8 @@ func (m *Model) defaultsSection(c ui.C) {
 		}
 		ui.Text(c, "max_running_subs").FontSize(fontAux).Muted()
 		ui.TextField(c, &m.settingsMaxSubs, "MaxSubs", "4").Grow(1)
+		ui.Text(c, "max_iters").FontSize(fontAux).Muted()
+		ui.TextField(c, &m.settingsMaxIters, "MaxIters", "32").Grow(1)
 	})
 }
 
@@ -346,13 +354,18 @@ func (m *Model) setSettingsStatus(s string) {
 	m.settingsStatus = s
 }
 
-// saveSettings 手动保存按钮：解析 max_running_subs 后持久化。
+// saveSettings 手动保存按钮：解析 max_running_subs/max_iters 后持久化。
 func (m *Model) saveSettings() {
 	m.mu.Lock()
 	maxSubs, err := strconv.Atoi(strings.TrimSpace(m.settingsMaxSubs))
+	maxIters, ierr := strconv.Atoi(strings.TrimSpace(m.settingsMaxIters))
 	m.mu.Unlock()
 	if err != nil || maxSubs < 1 {
 		m.setSettingsStatus("失败：max_running_subs 须为正整数")
+		return
+	}
+	if ierr != nil || maxIters < 1 {
+		m.setSettingsStatus("失败：max_iters 须为正整数")
 		return
 	}
 	m.persistSettings("已保存")
@@ -360,6 +373,7 @@ func (m *Model) saveSettings() {
 
 // persistSettings 写盘（0600）+ 热重载 providers + Redacted 日志。
 // Key 明文永不进日志：只记 Redacted 与长度。
+// max_iters 同步写盘并即时应用到 Engine（若实现 SetMaxIters）。
 func (m *Model) persistSettings(why string) {
 	m.mu.Lock()
 	provs := append([]providers.CustomProvider(nil), m.allProviders...)
@@ -368,18 +382,20 @@ func (m *Model) persistSettings(why string) {
 	if maxSubs < 1 {
 		maxSubs = 4
 	}
+	maxIters, _ := strconv.Atoi(strings.TrimSpace(m.settingsMaxIters))
+	maxIters = engine.NormalizeMaxIters(maxIters)
 	m.mu.Unlock()
 	path, err := providers.DefaultConfigPath()
 	if err != nil {
 		m.setSettingsStatus("保存失败：取配置路径失败")
 		return
 	}
-	if err := SaveConfigFile(path, provs, def, maxSubs); err != nil {
+	if err := SaveConfigFile(path, provs, def, maxSubs, maxIters); err != nil {
 		m.setSettingsStatus("保存失败：" + logging.ErrText(err, 200))
 		return
 	}
 	// 热重载：重读文件为准，更新内存 + 重建当前 provider 引用（不断泵）。
-	loaded, loadedDef, loadedMax, lerr := LoadSettingsFile(path)
+	loaded, loadedDef, loadedMax, loadedIters, lerr := LoadSettingsFile(path)
 	if lerr != nil {
 		m.setSettingsStatus("保存失败：回读失败")
 		return
@@ -391,17 +407,22 @@ func (m *Model) persistSettings(why string) {
 		m.settingsDefault = loadedDef
 	}
 	m.settingsMaxSubs = strconv.Itoa(loadedMax)
+	m.settingsMaxIters = strconv.Itoa(loadedIters)
 	m.settingsStatus = why + "，已保存"
 	sw := m.switcher
 	cur := m.currentProvider
+	eng := m.engine
 	m.mu.Unlock()
+	if s, ok := eng.(interface{ SetMaxIters(int) }); ok {
+		s.SetMaxIters(loadedIters)
+	}
 	m.toaster().Show("配置已保存", why, ui.ToastSuccess)
 	// 重建当前引用，保证保存后即生效。
 	if cp, ferr := providers.Find(loaded, cur); ferr == nil {
 		if built, berr := cp.Build(nil); berr == nil && sw != nil {
 			sw.Swap(built, cp.ID, cp.Model)
 		}
-		slog.Info("设置已保存热重载", "reason", why, "config", path, "default", loadedDef, "count", len(loaded), "maxRunningSubs", loadedMax)
+		slog.Info("设置已保存热重载", "reason", why, "config", path, "default", loadedDef, "count", len(loaded), "maxRunningSubs", loadedMax, "maxIters", loadedIters)
 		for _, p := range loaded {
 			slog.Info("供应商", "info", p.Redacted())
 		}
@@ -412,4 +433,12 @@ func (m *Model) persistSettings(why string) {
 			slog.Info("供应商", "info", p.Redacted())
 		}
 	}
+}
+
+// SyncMaxItersDisplay 把启动时读到的 max_iters 同步到设置页展示。
+// 只碰 max_iters 展示，不动 max_running_subs 逻辑。
+func (m *Model) SyncMaxItersDisplay(n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.settingsMaxIters = strconv.Itoa(engine.NormalizeMaxIters(n))
 }
