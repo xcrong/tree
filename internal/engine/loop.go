@@ -476,12 +476,19 @@ func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 			e.finishCancel(branchID)
 			return
 		}
+		// baseMsgs 取会话消息数（不含注入的 system 消息），与收尾时 curLen 同口径对比；
+		// Revert 跑中被禁故单调。
+		e.mu.Lock()
+		baseMsgs := 0
+		if bb, ok := e.branches[branchID]; ok {
+			baseMsgs = len(bb.Messages)
+		}
+		e.mu.Unlock()
 		req := e.buildReq(branchID)
 		if req == nil {
 			slog.Error("runLoop 分支消失", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart))
 			return
 		}
-		baseMsgs := len(req.Messages) // 本次最后一次 buildReq 时的消息数；Revert 跑中被禁故单调
 		slog.Debug("runLoop 迭代", "branch", branchID, "task", taskID, "iter", iter+1, "msgs", len(req.Messages), "tools", len(req.Tools))
 		var msg providers.Message
 		var err error
@@ -581,6 +588,9 @@ func (e *Engine) finishCancel(branchID string) {
 }
 
 // buildReq 把分支历史转统一请求。
+// 首条消息为注入的系统提示（各 Workspace 根的 AGENTS.md，见 instructions.go）：
+// 无系统提示时模型看不到项目硬约束，只能凭通用直觉做事；
+// 三协议转换层均支持 system role（anthropic 单独抽 system 字段）。
 func (e *Engine) buildReq(branchID string) *providers.ChatReq {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -589,6 +599,12 @@ func (e *Engine) buildReq(branchID string) *providers.ChatReq {
 		return nil
 	}
 	var msgs []providers.Message
+	if instr := loadInstructions(b.Workspaces); instr != "" {
+		msgs = append(msgs, providers.Message{
+			Role:   "system",
+			Blocks: []providers.Block{{Kind: "text", Text: instr}},
+		})
+	}
 	for _, m := range b.Messages {
 		pm := providers.Message{Role: m.Role}
 		for _, blk := range m.Blocks {
