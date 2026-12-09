@@ -62,10 +62,18 @@ export type ViewSpan =
   | { view: "status"; text: string }
   | { view: "subagent"; branchId: string; goal: string; status: Status };
 
-// SSE 事件：GET /api/events -> {type, branchId, payload, at}
+// SSE 事件：GET /api/events -> {type, branchId, parentId?, taskId?, callId?, payload, at}
+// task.updated 的 payload 是 provider 增量：
+//   {Type:"text_delta",Text} / {Type:"reasoning_delta",Text} /
+//   {Type:"tool_args_delta",ToolID,ToolName,ToolArgsDelta} /
+//   {Type:"usage",Usage:{InputTokens,OutputTokens}} / {Type:"done"} / string(重试提示)
+// 后端 Go struct 无 json tag，键名首字母大写；前端解析时大小写兼容。
 export interface StreamEvent {
   type: string;
   branchId: string;
+  parentId?: string;
+  taskId?: string;
+  callId?: string;
   payload: unknown;
   at: string;
 }

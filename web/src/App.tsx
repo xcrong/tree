@@ -27,6 +27,9 @@ export default function App() {
   const [showArchived, setShowArchived] = useState(false);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [status, setStatus] = useState<StatusInfo>({ ...OFFLINE, backend: "连接中…" });
+  // 流式增量：task.updated 的 text/reasoning/tool 增量按 branchId 累积，
+  // 完成/失败/中断时清掉并以全量兜底（后端只在完成时落盘，增量期 getBranch 无新内容）。
+  const [liveMap, setLiveMap] = useState<Record<string, { text: string; thinking: string; tool: string }>>({});
 
   // 启动探活：health 通即 live（空列表也是 live，走空态）；
   // 不通只显示离线空态，不编任何假数据。
@@ -76,18 +79,43 @@ export default function App() {
   // SSE：live 才订阅增量事件。
   // created/deleted/archived 走结构化更新（免全量拉）；turn/tool 等走单分支刷新；
   // 刷新 404（删后竞态）时摘除本地项，选中被删则清空选中由空态承接。
+  // 流式：turn.started 建空增量并拉一次（拿 user 消息 + running）；
+  // task.updated 只拼 liveMap 不拉全量（后端增量期落盘无新内容，逐 delta 拉全量既浪费又无显示）；
+  // tool.finished 拉一次（toolresult 已落盘）；completed/failed/interrupted 清增量并拉全量兜底。
   useEffect(() => {
     if (!online) return;
+    const refreshOne = (id: string) => {
+      getBranch(id)
+        .then((b) =>
+          setBranches((prev) =>
+            prev.some((x) => x.id === b.id)
+              ? prev.map((x) => (x.id === b.id ? b : x))
+              : [...prev, b],
+          ),
+        )
+        .catch(() => {
+          // 删后竞态：全量拉取已无此分支，本地摘除。
+          setBranches((prev) => prev.filter((x) => x.id !== id));
+          setSelectedId((prev) => (prev === id ? "" : prev));
+        });
+    };
     const off = subscribeEvents(
       (ev) => {
         if (!ev.branchId) return;
-        if (ev.type === "branch.deleted") {
+        const t = ev.type;
+        if (t === "branch.deleted") {
           const deletedId = ev.branchId;
           setBranches((prev) => prev.filter((x) => x.id !== deletedId));
           setSelectedId((prev) => (prev === deletedId ? "" : prev));
+          setLiveMap((prev) => {
+            if (!(deletedId in prev)) return prev;
+            const next = { ...prev };
+            delete next[deletedId];
+            return next;
+          });
           return;
         }
-        if (ev.type === "branch.created") {
+        if (t === "branch.created") {
           getBranch(ev.branchId)
             .then((b) =>
               setBranches((prev) =>
@@ -99,19 +127,96 @@ export default function App() {
             .catch(() => {});
           return;
         }
-        getBranch(ev.branchId)
-          .then((b) =>
-            setBranches((prev) =>
-              prev.some((x) => x.id === b.id)
-                ? prev.map((x) => (x.id === b.id ? b : x))
-                : [...prev, b],
-            ),
-          )
-          .catch(() => {
-            // 删后竞态：全量拉取已无此分支，本地摘除。
-            setBranches((prev) => prev.filter((x) => x.id !== ev.branchId));
-            setSelectedId((prev) => (prev === ev.branchId ? "" : prev));
+        if (t === "turn.started") {
+          setLiveMap((prev) => ({ ...prev, [ev.branchId]: { text: "", thinking: "", tool: "" } }));
+          setStatus((s) => ({ ...s, backend: "running…" }));
+          refreshOne(ev.branchId);
+          return;
+        }
+        if (t === "task.updated") {
+          const p = ev.payload as any;
+          if (typeof p === "string") {
+            // 后端重试提示（attempt N 重试）：只进状态栏，不刷分支。
+            if (p.trim() !== "") setStatus((s) => ({ ...s, backend: p }));
+            return;
+          }
+          if (p && typeof p === "object") {
+            const kind = (p.Type ?? p.type ?? "") as string;
+            if (kind === "text_delta") {
+              const d = (p.Text ?? p.text ?? "") as string;
+              if (d) {
+                setLiveMap((prev) => {
+                  const cur = prev[ev.branchId] ?? { text: "", thinking: "", tool: "" };
+                  return { ...prev, [ev.branchId]: { ...cur, text: cur.text + d } };
+                });
+              }
+              return;
+            }
+            if (kind === "reasoning_delta") {
+              const d = (p.Text ?? p.text ?? "") as string;
+              if (d) {
+                setLiveMap((prev) => {
+                  const cur = prev[ev.branchId] ?? { text: "", thinking: "", tool: "" };
+                  return { ...prev, [ev.branchId]: { ...cur, thinking: cur.thinking + d } };
+                });
+              }
+              return;
+            }
+            if (kind === "tool_args_delta") {
+              const d = (p.ToolArgsDelta ?? p.toolArgsDelta ?? p.args ?? "") as string;
+              if (d) {
+                setLiveMap((prev) => {
+                  const cur = prev[ev.branchId] ?? { text: "", thinking: "", tool: "" };
+                  return { ...prev, [ev.branchId]: { ...cur, tool: cur.tool + d } };
+                });
+              }
+              return;
+            }
+            if (kind === "usage") {
+              const u = (p.Usage ?? p.usage ?? {}) as any;
+              const inp = u.InputTokens ?? u.inputTokens ?? u.input_tokens;
+              const out = u.OutputTokens ?? u.outputTokens ?? u.output_tokens;
+              if (typeof inp === "number" || typeof out === "number") {
+                setStatus((s) => ({ ...s, usage: `in ${inp ?? "—"} / out ${out ?? "—"}` }));
+              }
+              return;
+            }
+            if (kind === "done") return;
+          }
+          // 未知 task.updated 载荷：不拉全量，避免逐 delta 轰后端。
+          return;
+        }
+        if (t === "tool.started") {
+          const name = (ev.payload as any)?.toString?.() ?? "";
+          if (name) setStatus((s) => ({ ...s, backend: `tool: ${name}` }));
+          // 本轮 assistant 已落盘（appendAssistant 在 tool.started 之前），
+          // 清掉 live 避免“已持久化 + 还在 live 里”叠影；下一轮 delta 从空开始拼。
+          setLiveMap((prev) => {
+            if (!(ev.branchId in prev)) return prev;
+            const next = { ...prev };
+            next[ev.branchId] = { text: "", thinking: "", tool: "" };
+            return next;
           });
+          return;
+        }
+        if (t === "tool.finished") {
+          refreshOne(ev.branchId);
+          return;
+        }
+        if (t === "branch.completed" || t === "branch.failed" || t === "branch.interrupted") {
+          setLiveMap((prev) => {
+            if (!(ev.branchId in prev)) return prev;
+            const next = { ...prev };
+            delete next[ev.branchId];
+            return next;
+          });
+          if (t === "branch.completed") setStatus((s) => ({ ...s, backend: "connected（/api）" }));
+          else if (t === "branch.failed") setStatus((s) => ({ ...s, backend: "failed，见日志" }));
+          else setStatus((s) => ({ ...s, backend: "cancelled" }));
+          refreshOne(ev.branchId);
+          return;
+        }
+        refreshOne(ev.branchId);
       },
       () => {},
     );
@@ -267,6 +372,13 @@ export default function App() {
       if (!selected || selected.depth === 0 || sending) return;
       setSending(true);
       setStatus((s) => ({ ...s, backend: "running…" }));
+      // 先清掉上轮残留增量，turn.started 会再建空增量。
+      setLiveMap((prev) => {
+        if (!(selected.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[selected.id];
+        return next;
+      });
       try {
         await promptBranch(selected.id, text);
         const fresh = await getBranch(selected.id);
@@ -280,6 +392,8 @@ export default function App() {
     },
     [selected, sending],
   );
+
+  const live = selectedId ? (liveMap[selectedId] ?? { text: "", thinking: "", tool: "" }) : { text: "", thinking: "", tool: "" };
 
   return (
     <div className="app">
@@ -303,6 +417,9 @@ export default function App() {
             onOpenBranch={handleSelect}
             onSend={handleSend}
             sending={sending}
+            liveText={live.text}
+            liveThinking={live.thinking}
+            liveTool={live.tool}
           />
         </div>
       </main>

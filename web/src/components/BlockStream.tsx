@@ -1,19 +1,27 @@
 import { useEffect, useRef } from "react";
 import { BlockNoteView } from "@blocknote/mantine";
 import { useCreateBlockNote } from "@blocknote/react";
-import type { PartialBlock } from "@blocknote/core";
+import { BlockNoteSchema, defaultBlockSpecs } from "@blocknote/core";
 import "@blocknote/mantine/style.css";
 import type { Branch } from "../types";
 import { SubagentCard } from "./blocks";
+import { ToolRunBlock, toolRunBlock, type ToolItem } from "./toolrun";
 
 // 中央单文档（Notion 形）：历史只读 editor + 尾部输入 editor，无缝拼成一页。
 // 整页观感是一个编辑器，但只有最后一个 block 可编辑：历史实例 editable=false
 //（BlockNote 没有按块锁定Historic switch，只能实例级），输入实例独立成段，
 // 既改不动历史，SSE 刷新重建历史时也不会丢输入中的光标。
 // 标题 h1 = Goal；user 原话 -> 引用块；assistant 正文 -> markdown 解析成排版块；
-// reasoning/toolcall/toolresult -> 代码块（tool 结果原样保留不截断）。
+// reasoning -> 代码块；toolcall + 紧随 tool 结果 -> toolrun 折叠块
+//（Delta 式 `Ran N commands ›`，点开展开暗色 terminal；结果原样保留不截断）。
+// 孤儿 tool 消息（无 toolcall 配对）回退代码块。
 // 子会话导航卡挂文档下方（导航 chrome，不进正文流）。
 // tryParseMarkdownToBlocks 是异步的：effect 里拼完整档再 replaceBlocks.
+
+// threadSchema：默认块 + toolrun 自定义块（历史实例专用，输入实例保持默认）。
+const threadSchema = BlockNoteSchema.create({
+  blockSpecs: { ...defaultBlockSpecs, toolrun: ToolRunBlock },
+});
 
 function splitParas(text: string): string[] {
   return text
@@ -52,14 +60,20 @@ export default function BlockStream({
   onOpenBranch,
   onSend,
   sending,
+  liveText = "",
+  liveThinking = "",
+  liveTool = "",
 }: {
   branch: Branch | undefined;
   childrenBranches: Branch[];
   onOpenBranch: (id: string) => void;
   onSend: (text: string) => void;
   sending: boolean;
+  liveText?: string;
+  liveThinking?: string;
+  liveTool?: string;
 }) {
-  const history = useCreateBlockNote();
+  const history = useCreateBlockNote({ schema: threadSchema });
   const input = useCreateBlockNote({
     initialContent: [{ type: "paragraph", content: "" }],
   });
@@ -133,7 +147,6 @@ export default function BlockStream({
     };
   }, [history, branch]);
 
-  // 切分支清空输入位（未发送的草稿不带过去）。
   const branchId = branch?.id;
   useEffect(() => {
     try {
@@ -142,6 +155,12 @@ export default function BlockStream({
       // 输入实例重置失败不影响历史展示
     }
   }, [input, branchId]);
+
+  // 流式增量跟随滚动：有新 delta 时把 live 块滚进视口（历史区不动）。
+  const liveRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    liveRef.current?.scrollIntoView({ block: "end" });
+  }, [liveText, liveThinking, liveTool]);
 
   const submitInput = () => {
     if (!branch || branch.depth === 0 || sendingRef.current) return;
@@ -171,9 +190,38 @@ export default function BlockStream({
 
   if (!branch) return <div className="stream-empty">左侧选择一个分支查看块流</div>;
 
+  const showLive = liveText !== "" || liveThinking !== "" || liveTool !== "";
+  const running = branch.status === "running";
+
   return (
     <div className="stream doc">
       <BlockNoteView editor={history} editable={false} theme="light" />
+      {showLive && (
+        <div className="card live" ref={liveRef}>
+          <div className="card-title">assistant · streaming…</div>
+          {liveThinking !== "" && <pre className="live-thinking">{liveThinking}</pre>}
+          {liveText !== "" && (
+            <div className="live-text">
+              {liveText}
+              <span className="cursor">▍</span>
+            </div>
+          )}
+          {liveText === "" && liveThinking === "" && liveTool === "" && running && (
+            <div className="live-text dim">
+              thinking…<span className="cursor">▍</span>
+            </div>
+          )}
+          {liveTool !== "" && <pre className="live-tool">{liveTool}</pre>}
+        </div>
+      )}
+      {running && !showLive && (
+        <div className="card live" ref={liveRef}>
+          <div className="card-title">assistant · running…</div>
+          <div className="live-text dim">
+            waiting for first token…<span className="cursor">▍</span>
+          </div>
+        </div>
+      )}
       {childrenBranches.map((c) => (
         <SubagentCard
           key={c.id}

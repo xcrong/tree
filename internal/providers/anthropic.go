@@ -242,6 +242,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 				if s, ok := delta["thinking"].(string); ok {
 					a.thinking.WriteString(s)
 					a.kind = "thinking"
+					emit(StreamEvent{Type: "reasoning_delta", Text: s})
 				}
 			case "signature_delta":
 				if s, ok := delta["signature"].(string); ok {
