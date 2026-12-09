@@ -1,9 +1,10 @@
-import { useState } from "react";
-import { memo } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import type { Branch } from "../types";
 
 interface Props {
   branches: Branch[];
+  /** 全量分支（未做归档过滤），用于按 parentId 链算级联删除的子孙数；缺省回落到 branches。 */
+  allBranches?: Branch[];
   selectedId: string;
   onSelect: (id: string) => void;
   onCreate: () => void;
@@ -35,6 +36,7 @@ function loadCollapsed(): Set<string> {
 
 export default memo(function Sidebar({
   branches,
+  allBranches,
   selectedId,
   onSelect,
   onCreate,
@@ -46,6 +48,46 @@ export default memo(function Sidebar({
   archivedCount,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
+  // 行内两步删除：arm 的分支 id；点一次“删”变“确认删除？”，再点执行。
+  // 复用 Settings 的 btn-danger armed + btn-ghost 取消，不新起样式。
+  const [armedId, setArmedId] = useState<string | null>(null);
+
+  // 切选中项 / 列表刷新（SSE/删后）时自动解除 arm 态，不残留。
+  useEffect(() => {
+    setArmedId(null);
+  }, [selectedId, branches]);
+
+  // 级联语义：按 parentId 链数该分支的全部子孙（含各级）。
+  const descendantCounts = useMemo(() => {
+    const source = allBranches ?? branches;
+    const byParent = new Map<string, string[]>();
+    for (const b of source) {
+      if (!b.parentId) continue;
+      const arr = byParent.get(b.parentId) ?? [];
+      arr.push(b.id);
+      byParent.set(b.parentId, arr);
+    }
+    const memo = new Map<string, number>();
+    const count = (id: string): number => {
+      const hit = memo.get(id);
+      if (hit !== undefined) return hit;
+      let n = 0;
+      for (const kid of byParent.get(id) ?? []) n += 1 + count(kid);
+      memo.set(id, n);
+      return n;
+    };
+    for (const b of source) count(b.id);
+    return memo;
+  }, [allBranches, branches]);
+
+  // 级联文案：有子孙点名 N 个一并删除，无子孙只提示清磁盘文件。
+  const deleteTitle = (b: Branch): string => {
+    const n = descendantCounts.get(b.id) ?? 0;
+    const name = b.goal || b.id;
+    return n > 0
+      ? `删除会话“${name}”？其下 ${n} 个子分支将一并删除，磁盘文件清掉。`
+      : `删除会话“${name}”？磁盘文件清掉。`;
+  };
 
   const toggle = (id: string) => {
     setCollapsed((prev) => {
@@ -119,13 +161,36 @@ export default memo(function Sidebar({
               </button>
             )}
             {canDelete ? (
-              <button
-                className="icon-btn danger"
-                title="删除会话（子分支保留）"
-                onClick={() => onDelete(b.id)}
-              >
-                删
-              </button>
+              armedId === b.id ? (
+                <>
+                  <button
+                    className="btn-danger armed"
+                    title={deleteTitle(b)}
+                    autoFocus
+                    onClick={() => {
+                      setArmedId(null);
+                      onDelete(b.id);
+                    }}
+                  >
+                    确认删除？
+                  </button>
+                  <button
+                    className="btn-ghost"
+                    title="取消"
+                    onClick={() => setArmedId(null)}
+                  >
+                    取消
+                  </button>
+                </>
+              ) : (
+                <button
+                  className="icon-btn danger"
+                  title={deleteTitle(b)}
+                  onClick={() => setArmedId(b.id)}
+                >
+                  删
+                </button>
+              )
             ) : (
               b.depth !== 0 && (
                 <button

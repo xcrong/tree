@@ -303,10 +303,10 @@ export default function App() {
     }
   }, [online, selected]);
 
+  // 删除已是 Sidebar 行内两步确认（arm →“确认删除？”再点才到这里），此处直接执行；
+  // 级联语义：后端删整棵子树，子孙数文案由 Sidebar 按 parentId 链计算展示。
   const handleDelete = useCallback(
     async (id: string) => {
-      const target = branches.find((b) => b.id === id);
-      if (!window.confirm(`删除会话“${target?.goal || id}”？\n子分支保留，父引用摘除，磁盘文件清掉。`)) return;
       try {
         await deleteBranch(id);
       } catch {
@@ -514,6 +514,7 @@ export default function App() {
     <div className="app">
       <Sidebar
         branches={visibleBranches}
+        allBranches={branches}
         selectedId={selectedId}
         onSelect={handleSelect}
         onCreate={handleCreate}
