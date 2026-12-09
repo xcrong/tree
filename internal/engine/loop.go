@@ -219,12 +219,13 @@ func (e *Engine) CreateBranchWithProvider(_ context.Context, goal string, ws []s
 	return *b
 }
 
-// DeleteBranch 删单分支：map 摘除 + 落盘文件删 + 父 Children 摘除。
-// Depth0 根筐不可删；子分支保留（孤儿由侧栏兜底挂载，不级联删数据）。
-// 只取消本分支运行（孤儿可继续跑，与 Archive 中断子树区分；注释写死口径）。
+// DeleteBranch 级联删整棵子树：每分支 map 摘除 + 落盘文件删；只对子树根做父 Children 摘除。
+// Depth0 根筐不可删；归档分支可删（删即清盘）。
+// 通过检查后 cancelDFS 中断整棵子树运行；子树内任一分支 running（含调用时 running 标记）则整单拒绝。
 // 文件不存在视为已删；文件删失败只 warn 记首错返回（map 照删，供 UI 提示后重试不管）。
-// 跑中禁删：先 TryLock 分支锁，失败报“正在跑”（与 Prompt 同口径），防删 map/文件
-// 与 runLoop 并发竞态；归档分支可删（先取消归档亦可，删即清盘）。
+// 跑中禁删：只取子树根分支锁 TryLock 快拒（不逐个加锁防死锁），失败报“正在跑”（与 Prompt 同口径），
+// e.mu 内再查整棵子树 running 标记（与 Prompt/Revert 双重口径一致），防删 map/文件与 runLoop 并发竞态。
+// 事件：每被删分支各发一条 branch.deleted（先子后父，供前端逐个摘除），Payload 沿用无 Payload 口径。
 func (e *Engine) DeleteBranch(branchID string) error {
 	l := e.branchLock(branchID)
 	if !l.TryLock() {
@@ -234,11 +235,6 @@ func (e *Engine) DeleteBranch(branchID string) error {
 	defer l.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	// 同 Revert：runLoop 异步抢锁窗口内 TryLock 可能成功，须再查 running 快拒。
-	if e.running[branchID] {
-		slog.Warn("delete 拒绝：分支串行中", "branch", branchID)
-		return fmt.Errorf("分支 %s 正在跑，稍后重试", branchID)
-	}
 	b, ok := e.branches[branchID]
 	if !ok {
 		return fmt.Errorf("分支 %s 不存在", branchID)
@@ -246,21 +242,63 @@ func (e *Engine) DeleteBranch(branchID string) error {
 	if b.Depth == 0 {
 		return fmt.Errorf("Depth0 根筐不可删")
 	}
-	if cancel, ok := e.cancels[branchID]; ok {
-		cancel()
+	// 收集整棵子树（后序：先子后父），visited 防环（脏 Children 形态）。
+	visited := make(map[string]bool)
+	var order []string
+	var dfs func(cur string)
+	dfs = func(cur string) {
+		if visited[cur] {
+			return
+		}
+		visited[cur] = true
+		br, ok := e.branches[cur]
+		if !ok {
+			return
+		}
+		for _, cid := range br.Children {
+			if cid == cur {
+				continue
+			}
+			if _, ok := e.branches[cid]; !ok {
+				continue
+			}
+			dfs(cid)
+		}
+		order = append(order, cur)
 	}
-	delete(e.cancels, branchID)
-	delete(e.running, branchID)
-	delete(e.locks, branchID)
-	var firstErr error
-	if e.storeDir != "" {
-		if err := session.DeleteBranchFile(e.storeDir, branchID); err != nil {
-			slog.Warn("分支删盘失败", "branch", branchID, "err", logging.ErrText(err, 200))
-			firstErr = err
+	dfs(branchID)
+	// 同 Revert：runLoop 异步抢锁窗口内 TryLock 可能成功，须再查整棵子树 running 快拒。
+	for _, id := range order {
+		if e.running[id] {
+			slog.Warn("delete 拒绝：子树串行中", "branch", branchID, "running", id)
+			return fmt.Errorf("子树中有正在跑的分支，稍后重试")
 		}
 	}
-	parentID := b.ParentID
-	delete(e.branches, branchID)
+	e.cancelDFS(branchID)
+	parentOf := make(map[string]string, len(order))
+	for _, id := range order {
+		if br, ok := e.branches[id]; ok {
+			parentOf[id] = br.ParentID
+		}
+	}
+	parentID := parentOf[branchID]
+	var firstErr error
+	if e.storeDir != "" {
+		for _, id := range order {
+			if err := session.DeleteBranchFile(e.storeDir, id); err != nil {
+				slog.Warn("分支删盘失败", "branch", id, "err", logging.ErrText(err, 200))
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+	}
+	for _, id := range order {
+		delete(e.cancels, id)
+		delete(e.running, id)
+		delete(e.locks, id)
+		delete(e.branches, id)
+	}
 	if parentID != "" {
 		if p, ok := e.branches[parentID]; ok {
 			kept := make([]string, 0, len(p.Children))
@@ -273,7 +311,9 @@ func (e *Engine) DeleteBranch(branchID string) error {
 			e.saveOneLocked(p)
 		}
 	}
-	e.bus.Publish(transport.Event{Type: transport.EventBranchDeleted, BranchID: branchID, ParentID: parentID})
+	for _, id := range order {
+		e.bus.Publish(transport.Event{Type: transport.EventBranchDeleted, BranchID: id, ParentID: parentOf[id]})
+	}
 	return firstErr
 }
 

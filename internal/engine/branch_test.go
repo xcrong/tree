@@ -57,8 +57,93 @@ func TestDeleteBranch(t *testing.T) {
 	}
 }
 
-// TestDeleteBranchKeepsChildren 删父留子：子 map/文件都在（孤儿由侧栏兜底挂载）。
-func TestDeleteBranchKeepsChildren(t *testing.T) {
+// TestDeleteBranchCascade 删父级联删整棵子树：子 map/文件都不在（先子后父各发一条 deleted）；
+// Depth0/不存在仍报错；文件幂等（不存在视为已删）。
+func TestDeleteBranchCascade(t *testing.T) {
+	dir := t.TempDir()
+	bus := transport.NewEventBus()
+	e := New(&stubText{text: "ok"}, bus, tools.NewRegistry())
+	e.SetStoreDir(dir)
+	ctx := context.Background()
+	m := e.CreateBranch(ctx, "main", nil)
+	c, _, err := e.Spawn(ctx, m.ID, "子", "做点事", session.KindWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 子自动启动：等终态后再删（跑中整单拒，与 Prompt 同口径）。
+	// 子成功后 wakeParent 会唤醒父跑新 turn，需等父也终态，否则父 running 导致整单拒。
+	waitStatus(t, e, c.ID, session.StatusSucceeded, 10*time.Second)
+	waitStatus(t, e, m.ID, session.StatusSucceeded, 10*time.Second)
+	// runLoop 先置 succeeded 再放锁/清 running，需等闲置再删，否则 TryLock flake。
+	dead := time.Now().Add(10 * time.Second)
+	for {
+		e.mu.Lock()
+		r1 := e.running[m.ID]
+		r2 := e.running[c.ID]
+		e.mu.Unlock()
+		pl := e.branchLock(m.ID)
+		if !r1 && !r2 && pl.TryLock() {
+			pl.Unlock()
+			break
+		}
+		if time.Now().After(dead) {
+			t.Fatalf("父子未闲置，无法删")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(dir, m.ID+".jsonl")); err != nil {
+		t.Fatalf("父分支应已落盘: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, c.ID+".jsonl")); err != nil {
+		t.Fatalf("子分支应已落盘: %v", err)
+	}
+	sub := bus.Subscribe()
+	if err := e.DeleteBranch(m.ID); err != nil {
+		t.Fatalf("删父失败: %v", err)
+	}
+	if _, ok := e.GetBranch(m.ID); ok {
+		t.Fatal("父 map 里应没了（级联）")
+	}
+	if _, ok := e.GetBranch(c.ID); ok {
+		t.Fatal("子 map 里应没了（级联）")
+	}
+	if _, err := os.Stat(filepath.Join(dir, m.ID+".jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("父文件应没了: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, c.ID+".jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("子文件应没了: %v", err)
+	}
+	// 文件幂等：不存在视为已删。
+	if err := session.DeleteBranchFile(dir, c.ID); err != nil {
+		t.Fatalf("文件幂等应 nil: %v", err)
+	}
+	// 事件先子后父。
+	var got []transport.Event
+	timeout := time.After(2 * time.Second)
+	for len(got) < 2 {
+		select {
+		case ev := <-sub:
+			if ev.Type == transport.EventBranchDeleted {
+				got = append(got, ev)
+			}
+		case <-timeout:
+			t.Fatalf("应收到 2 条 deleted（先子后父），实际 %d", len(got))
+		}
+	}
+	if got[0].BranchID != c.ID || got[1].BranchID != m.ID {
+		t.Fatalf("事件顺序应先子后父，实际 %+v", got)
+	}
+	if err := e.DeleteBranch("br_404"); err == nil {
+		t.Fatal("删不存在应报错")
+	}
+	e.branches["root"] = &session.Branch{ID: "root", Depth: 0}
+	if err := e.DeleteBranch("root"); err == nil {
+		t.Fatal("Depth0 根筐不可删")
+	}
+}
+
+// TestDeleteBranchRejectsWhenSubtreeRunning 子树中有 running 分支时整单拒绝（直接置标记构造，不起真 runLoop）；父子都在。
+func TestDeleteBranchRejectsWhenSubtreeRunning(t *testing.T) {
 	dir := t.TempDir()
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
@@ -68,14 +153,49 @@ func TestDeleteBranchKeepsChildren(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.DeleteBranch(m.ID); err != nil {
-		t.Fatalf("删父失败: %v", err)
+	waitStatus(t, e, c.ID, session.StatusSucceeded, 10*time.Second)
+	// 子成功后 wakeParent 会唤醒父，需等父终态且闲置后再构造子树 running，否则父自带 running/持锁干扰断言。
+	waitStatus(t, e, m.ID, session.StatusSucceeded, 10*time.Second)
+	dead := time.Now().Add(10 * time.Second)
+	for {
+		e.mu.Lock()
+		r1 := e.running[m.ID]
+		r2 := e.running[c.ID]
+		e.mu.Unlock()
+		pl := e.branchLock(m.ID)
+		if !r1 && !r2 && pl.TryLock() {
+			pl.Unlock()
+			break
+		}
+		if time.Now().After(dead) {
+			t.Fatalf("父子未闲置，无法构造")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	e.mu.Lock()
+	e.running[c.ID] = true
+	e.mu.Unlock()
+	err = e.DeleteBranch(m.ID)
+	if err == nil || !strings.Contains(err.Error(), "正在跑") {
+		t.Fatalf("子树 running 应整单拒“正在跑”，实际 err=%v", err)
+	}
+	if _, ok := e.GetBranch(m.ID); !ok {
+		t.Fatal("拒绝后父应在")
 	}
 	if _, ok := e.GetBranch(c.ID); !ok {
-		t.Fatal("子分支应保留")
+		t.Fatal("拒绝后子应在")
 	}
-	if _, err := os.Stat(filepath.Join(dir, c.ID+".jsonl")); err != nil {
-		t.Fatalf("子文件应保留: %v", err)
+	e.mu.Lock()
+	delete(e.running, c.ID)
+	e.mu.Unlock()
+	if err := e.DeleteBranch(m.ID); err != nil {
+		t.Fatalf("清标记后级联删应成功: %v", err)
+	}
+	if _, ok := e.GetBranch(m.ID); ok {
+		t.Fatal("级联后父应没了")
+	}
+	if _, ok := e.GetBranch(c.ID); ok {
+		t.Fatal("级联后子应没了")
 	}
 }
 

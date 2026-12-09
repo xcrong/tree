@@ -39,8 +39,9 @@ type Event struct {
 
 // Engine 是后端接口（engine.Engine 实现，供 transport 挂载 REST+SSE）。
 // Approve 为形式 no-op（无审批门控，任意 callID 返回 nil）。
-// Delete/Archive 是侧栏最小集：Delete 删 map+落盘文件+父 Children 摘除
-// （Depth0 根筐不可删，子分支保留成孤儿由侧栏兜底挂载）；
+// Delete/Archive 是侧栏最小集：Delete 级联删整棵子树（每分支 map+落盘文件删，
+// 只对子树根做父 Children 摘除，每被删分支各发一条 branch.deleted 先子后父；
+// Depth0 根筐不可删，子树内任一分支正在跑则整单拒绝）；
 // Archive 第二参 true=归档（状态标 archived，文件留盘，默认隐藏），
 // false=取消归档（状态回 pending）。归档禁 Prompt/禁 spawn（灰掉）。
 type Engine interface {

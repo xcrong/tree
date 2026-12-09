@@ -30,7 +30,7 @@ Tree（产品/一棵树）
 - 用户视角的“一枝”：一个项目。
 - 例如：`tree` 仓库本身、一个新 App、一次调研主题。
 - 职责：装 Thread 的筐 + 调度域。跨项目默认不共享 Workspace。
-- 生命周期：创建 → 名下有 N 个 Thread → 归档/删除（删 Branch 不级联删 Thread，Thread 变孤儿由侧栏兜底挂载，见 `Engine.DeleteBranch` 注释）。
+- 生命周期：创建 → 名下有 N 个 Thread → 归档/删除（删 Branch 级联删整棵子树，见 `Engine.DeleteBranch` 注释）。
 
 ### Thread（会话 = 主 agent）
 
