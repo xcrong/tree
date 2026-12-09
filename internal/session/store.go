@@ -1,6 +1,6 @@
 // Package session 追加的持久化：~/.local/share/tree/sessions/<id>.jsonl。
 // 一个分支一个 JSONL 文件：第一行分支头，后面每行一个 Message（一行一 JSON）。
-// 目录 0700、文件 0600（抄 internal/logging.Setup 与 ui/viva.SaveConfigFile 的权限写法）。
+// 目录 0700、文件 0600（抄 internal/logging.Setup 的权限写法）。
 package session
 
 import (

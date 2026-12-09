@@ -1,6 +1,5 @@
-// Command tree 是 tree agent harness 的 Web 后端启动器。
+// Command tree 是 tree agent harness 的 Web 后端启动器（serve-only）。
 //
-// 2026-12-09 起 serve-only：ui/viva/ 已删除（Viva GUI 不足为参考），
 // `go run ./cmd/tree` 直接起 REST+SSE 服务供浏览器用。
 // 用法：
 //
