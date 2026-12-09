@@ -42,6 +42,7 @@ const (
 
 - `prompt → loop → runLoop + 单Session串行 + 子复用同一loop换定义`。
 - `Session/Message/Part(text/reasoning/toolcall/toolresult) + ToolRegistry`，工具全自动放行、无审批（Approve 为形式 no-op，`awaiting_approval` 枚举保留但永不进入）；唯一硬拦是 Scope 越界（路径不在 Workspace 范围内）。
+- 项目说明注入：`buildReq` 每 turn 把各 Workspace 根的 `AGENTS.md` 读入并前置为首条 `system` 消息（`internal/engine/instructions.go`；同路径去重、64KiB 上限、缺文件跳过；子分支经继承的 Workspace 同样生效）。不注入时模型看不到项目硬约束、必然漂移（例：tree 自改 web 时复活了已废除的 composer）。只认 Workspace 根，不向上爬目录、不读全局说明。
 - `EventBus → SSE` 给所有 UI 订阅。Web/CLI/Remote 都是 `Engine` 客户端。
 - Scheduler：同 Repo 写互斥（串行，write/exec 走排他锁）、读可并行（errgroup），无审批等待。取消 DFS 向下，失败只重试该子树（新 Attempt），写先存 `Diff` 做回滚。
 
@@ -73,7 +74,7 @@ internal/session/      // tree.go: Branch/Workspace/Kind
 internal/providers/    // chat|responses|anthropic 转换器
 internal/tools/        // registry+exec+permission+mcp
 internal/transport/    // Engine iface + EventBus + http（REST/SSE）
-web/                   // 前端（React + BlockNote/TipTap/ProseMirror），独立构建，go:embed 进二进制
+web/                   // 前端（React + TipTap 尾输入 + react-markdown 历史渲染），独立构建，go:embed 进二进制
 # 旧桌面 GUI 已删除（2026-12-09）：不足为参考，不再保留
 ```
 
@@ -83,13 +84,14 @@ web/                   // 前端（React + BlockNote/TipTap/ProseMirror），独
 
 技术路线（讨论定稿，前后端分离）：
 - `go run ./cmd/tree` 起本地 server（磁盘 `web/dist`，缺失走提示页），默认不开浏览器（`--open` 才开）；开发时前端 `bun run dev` 代 `proxy` 到 Go；桌面感后续再套 webview 壳（Wails/Tauri/Electron），先浏览器跑通。
-- 前端：`React + BlockNote`（`ProseMirror/TipTap` 之上）二次开发；自定义块：`text/reasoning/toolcall/toolresult/subagent/Diff/文件`；侧栏 `Branch(0/1/2)` 树手写，不用现成 Notion 克隆整站。
-- 块约束：中央单文档（Notion 形）全宽左对齐；`files|record|bubbles` 三 tab 删除，`文件+Diff` 降级为流顶置块；无独立 composer，尾空段落即输入位（历史锁死仅尾块可编辑），当前块 `Cmd/Ctrl+Enter` 发给 agent；模型切换下沉底瘦状态栏。
+- 前端：`React + TipTap`（仅尾输入一处单实例）+ `react-markdown/remark-gfm`（历史纯 React 只读渲染）；自定义块：`text/reasoning/toolcall/toolresult/subagent/Diff/文件`；侧栏 `Branch(0/1/2)` 树手写，不用现成 Notion 克隆整站。BlockNote/Mantine 已于 2026-12-09 退场，不要再按其文档与 API 开发、不要重新引入。
+- 块约束：中央单文档（Notion 形）全宽左对齐；`files|record|bubbles` 三 tab 删除，`文件+Diff` 降级为流顶置块；无独立 composer，尾空段落即输入位——它是消息流最后一个可编辑的段落块（无边框卡片、无按钮栏，历史纯 React 只读、仅尾块 TipTap 可编辑），当前块 `Cmd/Ctrl+Enter` 发给 agent；模型切换下沉底瘦状态栏。
 
-许可证（2026-12-09 已核验，免费商用结论）：
+许可证（2026-12-09 已核验；BlockNote 退场后随依赖调整，免费商用结论不变）：
 - `ProseMirror`：`MIT`，官网明示可商用，随便用。
-- `TipTap` 核心：`MIT`，随便用；**Pro 扩展**（协同注释/版本/文档转换/AI）要订阅，别碰。
-- `BlockNote` 核心（`@blocknote/core/react/mantine`）：`MPL-2.0`，允许闭源商用无需订阅；义务仅一条：改了 BN 自己的源文件才需公开，自有业务代码不用开源。`@blocknote/xl-*`（AI/多列/导出 PDF/Word/ODT/邮件）是 `GPL-3.0 OR PROPRIETARY`，闭源用须买 Business（$195/月），`package.json` 锁死只装核心三件，禁 `xl-*`。
+- `TipTap` 核心（`@tiptap/react` + `@tiptap/starter-kit`）：`MIT`，随便用；**Pro 扩展**（协同注释/版本/文档转换/AI）要订阅，别碰，只装核心两件。
+- `react-markdown` + `remark-gfm`：`MIT`，历史只读渲染，随便用。
+- BlockNote/Mantine 已退场（2026-12-09）：`package.json`/`bun.lock`/`node_modules` 均无 `@blocknote/*`、`@mantine/*`，禁止重新引入；原 BlockNote 核心 `MPL-2.0` 义务与 `@blocknote/xl-*`（`GPL-3.0 OR PROPRIETARY`）禁令随退场失效，但方向保留——不装任何 GPL/Proprietary 扩展。
 - 旧桌面技能与旧桌面命令已作废；旧 UI 目录已删除，`go.mod` 内旧 GUI 依赖待后端 `--serve` 落地时一起摘（本轮只删 UI 目录，不改 Go 代码）。
 
 ## 6. Subagent 派发协议（本仓最高优先级）
@@ -107,6 +109,6 @@ web/                   // 前端（React + BlockNote/TipTap/ProseMirror），独
 - 单文件 <1000 行（按 `wc -l` 计）：超限按职责拆文件/拆包；生成文件（`bun.lock`、构建产物）与 `testdata` 回放数据除外。
 - commit 禁 `Co-authored-by`。平时定向测试，发布前才跑全量（`go test ./...`）；默认禁全量。
 - 只在核心处加测试（核心逻辑/信任边界/回归风险），禁装饰性单测。
-- Go 1.27+，`gofmt/go vet/go test` 全绿才算完（前端命令待 `web/` 落地后补）。
+- Go 1.27+，`gofmt/go vet/go test` 全绿才算完；前端验证命令：`bun run build`（=`tsc --noEmit && vite build`，`web/` 下执行）。
 
 `gofmt` 全净，`go test` 全绿即收工。
