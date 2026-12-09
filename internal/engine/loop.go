@@ -198,15 +198,15 @@ func (e *Engine) CreateBranch(_ context.Context, goal string, ws []session.Works
 	return *b
 }
 
-// Fork 开子分支：Main→Sub 只给 Goal+路径约束包，不给全历史。
-func (e *Engine) Fork(_ context.Context, parentID, goal string, kind session.SessionKind) (session.Branch, error) {
+// Spawn 开子分支：Main→Sub 只给 Goal+路径约束包，不给全历史。
+func (e *Engine) Spawn(_ context.Context, parentID, goal string, kind session.SessionKind) (session.Branch, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	p, ok := e.branches[parentID]
 	if !ok {
 		return session.Branch{}, fmt.Errorf("父分支 %s 不存在", parentID)
 	}
-	if err := p.CanFork(); err != nil {
+	if err := p.CanSpawn(); err != nil {
 		return session.Branch{}, err
 	}
 	running := 0
@@ -308,7 +308,7 @@ func (e *Engine) DeleteBranch(branchID string) error {
 // ArchiveBranch 标 archived/取消归档：归档中断本子树运行（子由各自 runLoop 落
 // cancelled），本分支状态标 archived，文件留盘；取消归档状态回 pending。
 // Depth0 根筐不可归档；重复标同值幂等 nil。
-// 归档后 Prompt 禁发、CanFork 禁开子（灰掉）；只有本方法能解封，
+// 归档后 Prompt 禁发、CanSpawn 禁开子（灰掉）；只有本方法能解封，
 // runLoop 尾态经 setStatus 守卫不得覆盖 archived。
 // 与 Delete 区分：Delete 只取消本分支且跑中禁删（TryLock 快拒）；Archive 允许跑中
 // 归档（中断子树语义），故故意不取分支锁，快拒会卡死“归档跑中任务”主流程。
@@ -710,10 +710,10 @@ func (e *Engine) runTools(ctx context.Context, branchID, taskID string, calls []
 		if !ok {
 			return false
 		}
-		// fork 特判：不走 shell，不走 repo 锁（读/写都不拿），只调 Engine.Fork 建分支。
-		// 不自动 Prompt（撞单分支串行锁）；Fork 的拒绝（Depth2/scout/满员）回成 toolresult，不炸 loop。
-		if c.Name == "fork" {
-			res := e.runForkTool(ctx, branchID, c.Args)
+		// spawn 特判：不走 shell，不走 repo 锁（读/写都不拿），只调 Engine.Spawn 建分支。
+		// 不自动 Prompt（撞单分支串行锁）；Spawn 的拒绝（Depth2/scout/满员）回成 toolresult，不炸 loop。
+		if c.Name == "spawn" {
+			res := e.runSpawnTool(ctx, branchID, c.Args)
 			e.appendToolResult(branchID, c.ToolID, res.Output, res.IsErr)
 			e.bus.Publish(transport.Event{Type: transport.EventToolFinished, BranchID: branchID, TaskID: taskID, CallID: c.ToolID})
 			continue
@@ -742,10 +742,10 @@ func (e *Engine) runTools(ctx context.Context, branchID, taskID string, calls []
 	return true
 }
 
-// runForkTool 解析 {goal required, kind worker|scout|reviewer default worker}，
-// 只调 Engine.Fork 建分支回 {branchID, depth, goal}，不自动 Prompt。
-// 所有拒绝（参数缺失/Depth2/scout 禁 fork/满员）都回成 toolresult，不炸 loop。
-func (e *Engine) runForkTool(ctx context.Context, parentID, argsJSON string) tools.Result {
+// runSpawnTool 解析 {goal required, kind worker|scout|reviewer default worker}，
+// 只调 Engine.Spawn 建分支回 {branchID, depth, goal}，不自动 Prompt。
+// 所有拒绝（参数缺失/Depth2/scout 禁 spawn/满员）都回成 toolresult，不炸 loop。
+func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) tools.Result {
 	var args map[string]any
 	if argsJSON != "" {
 		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
@@ -754,7 +754,7 @@ func (e *Engine) runForkTool(ctx context.Context, parentID, argsJSON string) too
 	}
 	goal, _ := args["goal"].(string)
 	if goal == "" {
-		return tools.Result{Output: "fork 需要 goal 参数", IsErr: true}
+		return tools.Result{Output: "spawn 需要 goal 参数", IsErr: true}
 	}
 	kindStr, _ := args["kind"].(string)
 	kind := session.SessionKind(kindStr)
@@ -762,23 +762,23 @@ func (e *Engine) runForkTool(ctx context.Context, parentID, argsJSON string) too
 		kind = session.KindWorker
 	}
 	if kind != session.KindWorker && kind != session.KindScout && kind != session.KindReviewer {
-		return tools.Result{Output: fmt.Sprintf("fork kind 非法：%q，只允许 worker|scout|reviewer", kindStr), IsErr: true}
+		return tools.Result{Output: fmt.Sprintf("spawn kind 非法：%q，只允许 worker|scout|reviewer", kindStr), IsErr: true}
 	}
-	child, err := e.Fork(ctx, parentID, goal, kind)
+	child, err := e.Spawn(ctx, parentID, goal, kind)
 	if err != nil {
 		return tools.Result{Output: err.Error(), IsErr: true}
 	}
 	out, err := json.Marshal(map[string]any{"branchID": child.ID, "depth": child.Depth, "goal": child.Goal})
 	if err != nil {
-		return tools.Result{Output: fmt.Sprintf("fork 建分支 %s 成功但编码失败: %v", child.ID, err), IsErr: true}
+		return tools.Result{Output: fmt.Sprintf("spawn 建分支 %s 成功但编码失败: %v", child.ID, err), IsErr: true}
 	}
 	return tools.Result{Output: string(out)}
 }
 
 // isReadOnly 查注册表：未知工具按写处理（走互斥串行）。
-// fork 按读处理：只建分支，不碰磁盘，不写 Diff，不拿 repo 写锁。
+// spawn 按读处理：只建分支，不碰磁盘，不写 Diff，不拿 repo 写锁。
 func (e *Engine) isReadOnly(name string) bool {
-	if name == "fork" {
+	if name == "spawn" {
 		return true
 	}
 	if t, ok := e.registry.Get(name); ok {

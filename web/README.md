@@ -28,7 +28,7 @@ bun run build
 
 ## 布局（AGENTS.md §5）
 
-- 侧栏：Branch(0/1/2) 树，手写；Depth2 的 fork 入口不渲染（MaxDepth=2）。
+- 侧栏：Branch(0/1/2) 树，手写；Depth2 的 spawn 入口不渲染（MaxDepth=2）。
 - 中央：单文档（Notion 形），一分支一个可编辑 editor，无独立 composer。
   - 标题 `h1` = Goal；user 原话进引用块；
     assistant 正文经 markdown 解析进排版块；
@@ -51,7 +51,7 @@ bun run build
 - `POST /api/branches/:id/prompt`（body `{text}`，回 `{taskId}`）
 - `POST /api/branches/:id/interrupt`
 - `DELETE /api/branches/:id`
-- `POST /api/branches/:id/fork {goal, kind?}` -> 201 全量（子会话新建，Depth2/已归档/满员 409）
+- `POST /api/branches/:id/spawn {goal, kind?}` -> 201 全量（子会话新建，Depth2/已归档/满员 409）
 - `POST /api/branches/:id/archive {archived}`（归档/取消归档，侧栏可切换显示已归档）
 - `GET /api/providers` / `POST /api/providers/current`（provider 列表与热切换）
 - `GET /api/events`（SSE，`{type, branchId, payload, at}`；收到后拉全量刷新）
@@ -62,8 +62,8 @@ bun run build
   （前端已按 `id/parentId/depth/kind/goal/status/workspaces` 写死）。
 2. `prompt` 的增量流式（`turn.started/tool.started/finished/task.updated`）
    目前是“发完拉全量”，流式拼块等事件 type 定稿后再细化。
-3. 侧栏已接 `新建/删除/归档/取消归档/新建子会话`（`archive/delete/fork` 经 client 直调；
-   Depth0 根筐禁删禁归档、Depth2 禁 fork、运行中禁删由后端 409 兜底）。
+3. 侧栏已接 `新建/删除/归档/取消归档/新建子会话`（`archive/delete/spawn` 经 client 直调；
+   Depth0 根筐禁删禁归档、Depth2 禁 spawn、运行中禁删由后端 409 兜底）。
 4. 顶置文件/Diff 暂无数据源（后端无 files 接口）：live 下隐藏，
    等后端 `Diff` 下发格式确定后以 `FileDiffBar` 接真数据。
 

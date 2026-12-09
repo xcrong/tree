@@ -5,7 +5,7 @@
 //   POST   /api/branches {goal, workspaces}
 //   GET    /api/branches/:id
 //   POST   /api/branches/:id/prompt {text}
-//   POST   /api/branches/:id/fork {goal, kind?} -> 201 Branch
+//   POST   /api/branches/:id/spawn {goal, kind?} -> 201 Branch
 //   POST   /api/branches/:id/interrupt
 //   DELETE /api/branches/:id
 //   POST   /api/branches/:id/archive {archived}
@@ -78,11 +78,11 @@ export function createBranch(input: {
   }).then(toBranch);
 }
 
-export function forkBranch(
+export function spawnBranch(
   parentId: string,
   input: { goal: string; kind?: string },
 ): Promise<Branch> {
-  return req<any>(`/api/branches/${encodeURIComponent(parentId)}/fork`, {
+  return req<any>(`/api/branches/${encodeURIComponent(parentId)}/spawn`, {
     method: "POST",
     body: JSON.stringify(input),
   }).then(toBranch);

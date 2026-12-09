@@ -15,9 +15,9 @@ type Registry struct {
 	tools map[string]ToolDef
 }
 
-// NewRegistry 返回 read/list/write/exec/fork 最小五工具，均默认放行（无审批）。
+// NewRegistry 返回 read/list/write/exec/spawn 最小五工具，均默认放行（无审批）。
 // Parameters 字段名必须与 exec.go Execute 取法一致：
-// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/fork{goal,kind}。
+// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/spawn{goal,kind}。
 func NewRegistry() *Registry {
 	r := &Registry{tools: map[string]ToolDef{}}
 	r.Register(ToolDef{
@@ -74,7 +74,7 @@ func NewRegistry() *Registry {
 		},
 	})
 	r.Register(ToolDef{
-		Name:        "fork",
+		Name:        "spawn",
 		Description: "开子分支，只建分支不自动跑",
 		ReadOnly:    true,
 		Parameters: map[string]any{

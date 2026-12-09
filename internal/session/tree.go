@@ -30,7 +30,7 @@ type SessionKind string
 
 const (
 	KindWorker   SessionKind = "worker"   // 实现，全工具，可再开子
-	KindScout    SessionKind = "scout"    // 搜集，ReadOnly，禁 fork
+	KindScout    SessionKind = "scout"    // 搜集，ReadOnly，禁 spawn
 	KindReviewer SessionKind = "reviewer" // 审 Diff，出 verdict，不自动合回
 )
 
@@ -89,15 +89,15 @@ func (b *Branch) ValidateDepth() error {
 	return nil
 }
 
-// CanFork 只有 worker 且 Depth<2 能开子。Depth2 按钮灰掉。
-// Depth0 根筐只调度不跑 LLM，fork 出 Depth1 由 Engine.Fork 保证。
-// 已归档分支禁 fork（灰掉）：归档是封存，须先取消归档。
-func (b *Branch) CanFork() error {
+// CanSpawn 只有 worker 且 Depth<2 能开子。Depth2 按钮灰掉。
+// Depth0 根筐只调度不跑 LLM，spawn 出 Depth1 由 Engine.Spawn 保证。
+// 已归档分支禁 spawn（灰掉）：归档是封存，须先取消归档。
+func (b *Branch) CanSpawn() error {
 	if b.Status == StatusArchived {
 		return fmt.Errorf("已归档分支禁止再开子，请先取消归档")
 	}
 	if b.Depth >= MaxDepth {
-		return fmt.Errorf("已到最大深度 %d，禁止再 fork", MaxDepth)
+		return fmt.Errorf("已到最大深度 %d，禁止再 spawn", MaxDepth)
 	}
 	if b.Depth > 0 && (b.Kind == KindScout || b.Kind == KindReviewer) {
 		return fmt.Errorf("%s 禁止再开子", b.Kind)

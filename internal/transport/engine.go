@@ -42,10 +42,10 @@ type Event struct {
 // Delete/Archive 是侧栏最小集：Delete 删 map+落盘文件+父 Children 摘除
 // （Depth0 根筐不可删，子分支保留成孤儿由侧栏兜底挂载）；
 // Archive 第二参 true=归档（状态标 archived，文件留盘，默认隐藏），
-// false=取消归档（状态回 pending）。归档禁 Prompt/禁 fork（灰掉）。
+// false=取消归档（状态回 pending）。归档禁 Prompt/禁 spawn（灰掉）。
 type Engine interface {
 	CreateBranch(ctx context.Context, goal string, ws []session.Workspace) session.Branch
-	Fork(ctx context.Context, parentID, goal string, kind session.SessionKind) (session.Branch, error)
+	Spawn(ctx context.Context, parentID, goal string, kind session.SessionKind) (session.Branch, error)
 	GetBranch(id string) (session.Branch, bool)
 	Prompt(ctx context.Context, branchID, text string) (string, error)
 	Approve(ctx context.Context, callID string, ok bool) error

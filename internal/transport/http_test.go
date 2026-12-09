@@ -45,7 +45,7 @@ func (f *fakeStore) CreateBranch(_ context.Context, goal string, ws []session.Wo
 	return *b
 }
 
-func (f *fakeStore) Fork(_ context.Context, parentID, goal string, kind session.SessionKind) (session.Branch, error) {
+func (f *fakeStore) Spawn(_ context.Context, parentID, goal string, kind session.SessionKind) (session.Branch, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	p, ok := f.branches[parentID]
@@ -56,7 +56,7 @@ func (f *fakeStore) Fork(_ context.Context, parentID, goal string, kind session.
 		return session.Branch{}, fmt.Errorf("分支 %s 已归档，取消归档后可发", parentID)
 	}
 	if p.Depth >= session.MaxDepth {
-		return session.Branch{}, fmt.Errorf("已到最大深度 %d，禁止再 fork", session.MaxDepth)
+		return session.Branch{}, fmt.Errorf("已到最大深度 %d，禁止再 spawn", session.MaxDepth)
 	}
 	if kind == "" {
 		kind = session.KindWorker
@@ -279,9 +279,9 @@ func TestHTTPBranchLifecycle(t *testing.T) {
 	}
 }
 
-// TestHTTPFork 开子分支：成功 201 回全量 → 空 goal 400 → 非法 kind 400 →
-// 父不存在 404 → Depth2 再 fork 409。
-func TestHTTPFork(t *testing.T) {
+// TestHTTPSpawn 开子分支：成功 201 回全量 → 空 goal 400 → 非法 kind 400 →
+// 父不存在 404 → Depth2 再 spawn 409。
+func TestHTTPSpawn(t *testing.T) {
 	srv, _, _ := newTestServer()
 
 	rec := postJSON(t, srv, "/api/branches", `{"goal":"main","workspaces":[]}`)
@@ -297,9 +297,9 @@ func TestHTTPFork(t *testing.T) {
 		t.Fatalf("父缺 id: %s", rec.Body.String())
 	}
 
-	rec = postJSON(t, srv, "/api/branches/"+pid+"/fork", `{"goal":"子"}`)
+	rec = postJSON(t, srv, "/api/branches/"+pid+"/spawn", `{"goal":"子"}`)
 	if rec.Code != 201 {
-		t.Fatalf("fork 成功应 201，实际 %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("spawn 成功应 201，实际 %d %s", rec.Code, rec.Body.String())
 	}
 	var child map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &child); err != nil {
@@ -307,28 +307,28 @@ func TestHTTPFork(t *testing.T) {
 	}
 	cid, _ := child["id"].(string)
 	if cid == "" || child["parentId"] != pid || child["goal"] != "子" {
-		t.Fatalf("fork 回包不对: %s", rec.Body.String())
+		t.Fatalf("spawn 回包不对: %s", rec.Body.String())
 	}
 	if _, ok := child["messages"]; !ok {
-		t.Fatalf("fork 回包应含 messages 全量: %s", rec.Body.String())
+		t.Fatalf("spawn 回包应含 messages 全量: %s", rec.Body.String())
 	}
 
-	rec = postJSON(t, srv, "/api/branches/"+pid+"/fork", `{"goal":""}`)
+	rec = postJSON(t, srv, "/api/branches/"+pid+"/spawn", `{"goal":""}`)
 	if rec.Code != 400 {
 		t.Fatalf("空 goal 应 400，实际 %d", rec.Code)
 	}
-	rec = postJSON(t, srv, "/api/branches/"+pid+"/fork", `{"goal":"x","kind":"nope"}`)
+	rec = postJSON(t, srv, "/api/branches/"+pid+"/spawn", `{"goal":"x","kind":"nope"}`)
 	if rec.Code != 400 {
 		t.Fatalf("非法 kind 应 400，实际 %d %s", rec.Code, rec.Body.String())
 	}
-	rec = postJSON(t, srv, "/api/branches/br_404/fork", `{"goal":"x"}`)
+	rec = postJSON(t, srv, "/api/branches/br_404/spawn", `{"goal":"x"}`)
 	if rec.Code != 404 {
 		t.Fatalf("父不存在应 404，实际 %d", rec.Code)
 	}
-	// Depth2（child 已 depth2：fake 里父 depth1 → 子 depth2）再 fork 应 409。
-	rec = postJSON(t, srv, "/api/branches/"+cid+"/fork", `{"goal":"孙"}`)
+	// Depth2（child 已 depth2：fake 里父 depth1 → 子 depth2）再 spawn 应 409。
+	rec = postJSON(t, srv, "/api/branches/"+cid+"/spawn", `{"goal":"孙"}`)
 	if rec.Code != 409 {
-		t.Fatalf("Depth2 再 fork 应 409，实际 %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("Depth2 再 spawn 应 409，实际 %d %s", rec.Code, rec.Body.String())
 	}
 }
 

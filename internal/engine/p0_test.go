@@ -85,7 +85,7 @@ func TestCancelDFSWithCycle(t *testing.T) {
 	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
 	ctx := context.Background()
 	a := e.CreateBranch(ctx, "a", nil)
-	b, err := e.Fork(ctx, a.ID, "b", session.KindWorker)
+	b, err := e.Spawn(ctx, a.ID, "b", session.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}

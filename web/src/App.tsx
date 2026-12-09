@@ -7,7 +7,7 @@ import {
   archiveBranch,
   createBranch,
   deleteBranch,
-  forkBranch,
+  spawnBranch,
   getBranch,
   getHealth,
   listBranches,
@@ -311,11 +311,11 @@ export default function App() {
     [branches, selectedId, showArchived],
   );
 
-  const handleFork = useCallback(async (parentId: string) => {
+  const handleSpawn = useCallback(async (parentId: string) => {
     const goal = window.prompt("子会话目标？");
     if (goal === null || goal.trim() === "") return;
     try {
-      const nb = await forkBranch(parentId, { goal: goal.trim() });
+      const nb = await spawnBranch(parentId, { goal: goal.trim() });
       setBranches((prev) => [...prev, nb]);
       setSelectedId(nb.id);
     } catch {
@@ -404,7 +404,7 @@ export default function App() {
         onCreate={handleCreate}
         onDelete={handleDelete}
         onArchive={handleArchive}
-        onFork={handleFork}
+        onSpawn={handleSpawn}
         showArchived={showArchived}
         onToggleArchived={() => setShowArchived((v) => !v)}
         archivedCount={archivedCount}

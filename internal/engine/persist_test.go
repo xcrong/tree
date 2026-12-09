@@ -32,9 +32,9 @@ func TestPersistRoundTripAndIDSeq(t *testing.T) {
 	e1 := New(nil, transport.NewEventBus(), tools.NewRegistry())
 	e1.SetStoreDir(dir)
 	m := e1.CreateBranch(context.Background(), "main", []session.Workspace{{Path: dir}})
-	c, err := e1.Fork(context.Background(), m.ID, "子", session.KindWorker)
+	c, err := e1.Spawn(context.Background(), m.ID, "子", session.KindWorker)
 	if err != nil {
-		t.Fatalf("fork 失败: %v", err)
+		t.Fatalf("spawn 失败: %v", err)
 	}
 	if err := e1.Revert(m.ID, 0); err != nil {
 		t.Fatalf("revert 失败: %v", err)

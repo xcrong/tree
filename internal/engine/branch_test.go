@@ -24,9 +24,9 @@ func TestDeleteBranch(t *testing.T) {
 	e.SetStoreDir(dir)
 	ctx := context.Background()
 	m := e.CreateBranch(ctx, "main", []session.Workspace{{Path: dir}})
-	c, err := e.Fork(ctx, m.ID, "子", session.KindWorker)
+	c, err := e.Spawn(ctx, m.ID, "子", session.KindWorker)
 	if err != nil {
-		t.Fatalf("fork 失败: %v", err)
+		t.Fatalf("spawn 失败: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, c.ID+".jsonl")); err != nil {
 		t.Fatalf("子分支应已落盘: %v", err)
@@ -62,7 +62,7 @@ func TestDeleteBranchKeepsChildren(t *testing.T) {
 	e.SetStoreDir(dir)
 	ctx := context.Background()
 	m := e.CreateBranch(ctx, "main", nil)
-	c, err := e.Fork(ctx, m.ID, "子", session.KindWorker)
+	c, err := e.Spawn(ctx, m.ID, "子", session.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestDeleteBranchKeepsChildren(t *testing.T) {
 }
 
 // TestArchiveBranch 归档/取消：状态翻转落盘，默认隐藏、带参查全量；
-// 归档禁 Prompt/禁 fork/禁 Revert；Depth0/不存在报错；重复标幂等。
+// 归档禁 Prompt/禁 spawn/禁 Revert；Depth0/不存在报错；重复标幂等。
 func TestArchiveBranch(t *testing.T) {
 	dir := t.TempDir()
 	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
@@ -99,8 +99,8 @@ func TestArchiveBranch(t *testing.T) {
 	if _, err := e.Prompt(ctx, b.ID, "再来"); err == nil || !strings.Contains(err.Error(), "归档") {
 		t.Fatalf("归档后 Prompt 应禁，实际 err=%v", err)
 	}
-	if _, err := e.Fork(ctx, b.ID, "子", session.KindWorker); err == nil {
-		t.Fatal("归档后 Fork 应禁")
+	if _, err := e.Spawn(ctx, b.ID, "子", session.KindWorker); err == nil {
+		t.Fatal("归档后 Spawn 应禁")
 	}
 	if err := e.Revert(b.ID, 0); err == nil {
 		t.Fatal("归档后 Revert 应禁")

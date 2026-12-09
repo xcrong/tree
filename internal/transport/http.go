@@ -80,7 +80,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/branches", s.createBranch)
 	mux.HandleFunc("GET /api/branches/{id}", s.getBranch)
 	mux.HandleFunc("POST /api/branches/{id}/prompt", s.prompt)
-	mux.HandleFunc("POST /api/branches/{id}/fork", s.fork)
+	mux.HandleFunc("POST /api/branches/{id}/spawn", s.spawn)
 	mux.HandleFunc("POST /api/branches/{id}/interrupt", s.interrupt)
 	mux.HandleFunc("DELETE /api/branches/{id}", s.deleteBranch)
 	mux.HandleFunc("POST /api/branches/{id}/archive", s.archive)
@@ -213,7 +213,7 @@ func writeErr(w http.ResponseWriter, r *http.Request, status int, err error) {
 }
 
 // statusFor 把 Engine 中文错映射成 HTTP 码：不存在→404，
-// 正在跑/已归档/满员/深度上限/权限禁 fork（前端据此灰掉按钮）→409，其余→400。
+// 正在跑/已归档/满员/深度上限/权限禁 spawn（前端据此灰掉按钮）→409，其余→400。
 func statusFor(err error) int {
 	msg := err.Error()
 	switch {
@@ -317,10 +317,10 @@ func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-// fork 开子分支：POST /api/branches/{id}/fork {goal, kind?}。
+// spawn 开子分支：POST /api/branches/{id}/spawn {goal, kind?}。
 // kind 为空默认 worker，只允许 worker|scout|reviewer；Depth2/已归档/满员由
-// Engine.Fork 拒绝，经 statusFor 映射 409（前端灰掉按钮），参数缺失 400。
-func (s *Server) fork(w http.ResponseWriter, r *http.Request) {
+// Engine.Spawn 拒绝，经 statusFor 映射 409（前端灰掉按钮），参数缺失 400。
+func (s *Server) spawn(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
 		Goal string `json:"goal"`
@@ -338,10 +338,10 @@ func (s *Server) fork(w http.ResponseWriter, r *http.Request) {
 		kind = session.KindWorker
 	}
 	if kind != session.KindWorker && kind != session.KindScout && kind != session.KindReviewer {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("fork kind 非法：%q，只允许 worker|scout|reviewer", req.Kind))
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("spawn kind 非法：%q，只允许 worker|scout|reviewer", req.Kind))
 		return
 	}
-	child, err := s.eng.Fork(r.Context(), id, req.Goal, kind)
+	child, err := s.eng.Spawn(r.Context(), id, req.Goal, kind)
 	if err != nil {
 		writeErr(w, r, statusFor(err), err)
 		return

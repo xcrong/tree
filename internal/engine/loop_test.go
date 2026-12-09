@@ -142,9 +142,9 @@ func TestMainSubAllKinds(t *testing.T) {
 			}
 			assertNoApproval(t, sub)
 
-			child, err := e.Fork(context.Background(), main.ID, "子任务", session.KindWorker)
+			child, err := e.Spawn(context.Background(), main.ID, "子任务", session.KindWorker)
 			if err != nil {
-				t.Fatalf("fork 失败: %v", err)
+				t.Fatalf("spawn 失败: %v", err)
 			}
 			if _, err := e.Prompt(context.Background(), child.ID, "子开始"); err != nil {
 				t.Fatalf("子 prompt 失败: %v", err)

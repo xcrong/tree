@@ -25,7 +25,7 @@ func TestBuildReqPassesParameters(t *testing.T) {
 	for _, td := range req.Tools {
 		byName[td.Name] = td
 	}
-	for _, name := range []string{"read", "list", "write", "exec", "fork"} {
+	for _, name := range []string{"read", "list", "write", "exec", "spawn"} {
 		td, ok := byName[name]
 		if !ok {
 			t.Fatalf("buildReq 缺工具 %s", name)
@@ -40,31 +40,31 @@ func TestBuildReqPassesParameters(t *testing.T) {
 	}
 }
 
-// TestForkToolCreatesBranch fork 工具只建分支回 {branchID,depth,goal}，不自动 Prompt。
-func TestForkToolCreatesBranch(t *testing.T) {
+// TestSpawnToolCreatesBranch spawn 工具只建分支回 {branchID,depth,goal}，不自动 Prompt。
+func TestSpawnToolCreatesBranch(t *testing.T) {
 	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
 	parent := e.CreateBranch(context.Background(), "父目标", []session.Workspace{{Path: t.TempDir()}})
-	calls := []providers.Block{{Kind: "toolcall", ToolID: "call_fork1", Name: "fork", Args: `{"goal":"子任务","kind":"worker"}`}}
+	calls := []providers.Block{{Kind: "toolcall", ToolID: "call_spawn1", Name: "spawn", Args: `{"goal":"子任务","kind":"worker"}`}}
 	if ok := e.runTools(context.Background(), parent.ID, "task_1", calls); !ok {
-		t.Fatal("fork 工具应继续 loop（返回 true）")
+		t.Fatal("spawn 工具应继续 loop（返回 true）")
 	}
 	p, _ := e.GetBranch(parent.ID)
 	if len(p.Children) != 1 {
-		t.Fatalf("fork 后父 Children = %v, want 1 个", p.Children)
+		t.Fatalf("spawn 后父 Children = %v, want 1 个", p.Children)
 	}
 	child, ok := e.GetBranch(p.Children[0])
 	if !ok {
-		t.Fatal("fork 建的子分支取不到")
+		t.Fatal("spawn 建的子分支取不到")
 	}
 	if child.Status != session.StatusPending {
-		t.Fatalf("fork 只建分支不自动 Prompt，子 Status = %s, want pending", child.Status)
+		t.Fatalf("spawn 只建分支不自动 Prompt，子 Status = %s, want pending", child.Status)
 	}
 	if child.Depth != parent.Depth+1 || child.Goal != "子任务" {
 		t.Fatalf("子分支 depth/goal 错误: %+v", child)
 	}
 	// toolresult 回 {branchID,depth,goal}。
 	if len(p.Messages) == 0 {
-		t.Fatal("fork 后父应追加 toolresult")
+		t.Fatal("spawn 后父应追加 toolresult")
 	}
 	last := p.Messages[len(p.Messages)-1]
 	if last.Role != "tool" {
@@ -81,22 +81,22 @@ func TestForkToolCreatesBranch(t *testing.T) {
 		t.Fatalf("toolresult 缺 depth: %v", got)
 	}
 	if last.Blocks[0].IsErr {
-		t.Fatalf("成功 fork 的 toolresult 不应标错: %+v", got)
+		t.Fatalf("成功 spawn 的 toolresult 不应标错: %+v", got)
 	}
 }
 
-// TestForkToolDeniedAsToolResult Depth2/scout/缺参/非法 kind 的拒绝都回成
+// TestSpawnToolDeniedAsToolResult Depth2/scout/缺参/非法 kind 的拒绝都回成
 // toolresult（IsErr），不炸 loop（runTools 仍返回 true）。
-func TestForkToolDeniedAsToolResult(t *testing.T) {
+func TestSpawnToolDeniedAsToolResult(t *testing.T) {
 	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
 	dir := t.TempDir()
 	parent := e.CreateBranch(context.Background(), "父", []session.Workspace{{Path: dir}})
-	deep, err := e.Fork(context.Background(), parent.ID, "深子", session.KindWorker)
+	deep, err := e.Spawn(context.Background(), parent.ID, "深子", session.KindWorker)
 	if err != nil {
 		t.Fatalf("建 Depth2 失败: %v", err)
 	}
 	scoutParent := e.CreateBranch(context.Background(), "侦察父", []session.Workspace{{Path: dir}})
-	// Depth1 scout：同包直接置 Kind，测 kind 禁令（Fork 出的 scout 已 Depth2，会先撞深度错）。
+	// Depth1 scout：同包直接置 Kind，测 kind 禁令（Spawn 出的 scout 已 Depth2，会先撞深度错）。
 	e.mu.Lock()
 	e.branches[scoutParent.ID].Kind = session.KindScout
 	e.mu.Unlock()
@@ -106,14 +106,14 @@ func TestForkToolDeniedAsToolResult(t *testing.T) {
 		args     string
 		wantSub  string
 	}{
-		{"depth2禁fork", deep.ID, `{"goal":"再深"}`, "最大深度"},
-		{"scout禁fork", scoutParent.ID, `{"goal":"再分"}`, "禁止再开子"},
+		{"depth2禁spawn", deep.ID, `{"goal":"再深"}`, "最大深度"},
+		{"scout禁spawn", scoutParent.ID, `{"goal":"再分"}`, "禁止再开子"},
 		{"缺goal", parent.ID, `{"kind":"worker"}`, "goal"},
 		{"非法kind", parent.ID, `{"goal":"x","kind":"boss"}`, "kind"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			calls := []providers.Block{{Kind: "toolcall", ToolID: "call_" + tc.name, Name: "fork", Args: tc.args}}
+			calls := []providers.Block{{Kind: "toolcall", ToolID: "call_" + tc.name, Name: "spawn", Args: tc.args}}
 			if ok := e.runTools(context.Background(), tc.branchID, "task_x", calls); !ok {
 				t.Fatal("拒绝也应继续 loop（返回 true），不炸")
 			}
@@ -129,17 +129,17 @@ func TestForkToolDeniedAsToolResult(t *testing.T) {
 	}
 }
 
-// TestForkIsReadOnly fork 按读处理：不写 Diff，不拿 repo 写锁。
-func TestForkIsReadOnly(t *testing.T) {
+// TestSpawnIsReadOnly spawn 按读处理：不写 Diff，不拿 repo 写锁。
+func TestSpawnIsReadOnly(t *testing.T) {
 	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
-	if !e.isReadOnly("fork") {
-		t.Fatal("isReadOnly(fork) 应为 true")
+	if !e.isReadOnly("spawn") {
+		t.Fatal("isReadOnly(spawn) 应为 true")
 	}
 	b := e.CreateBranch(context.Background(), "父", []session.Workspace{{Path: t.TempDir()}})
-	calls := []providers.Block{{Kind: "toolcall", ToolID: "c1", Name: "fork", Args: `{"goal":"子"}`}}
+	calls := []providers.Block{{Kind: "toolcall", ToolID: "c1", Name: "spawn", Args: `{"goal":"子"}`}}
 	e.runTools(context.Background(), b.ID, "task_1", calls)
 	got, _ := e.GetBranch(b.ID)
 	if len(got.Diff) != 0 {
-		t.Fatalf("fork 不应写先存 Diff，实际 %q", got.Diff)
+		t.Fatalf("spawn 不应写先存 Diff，实际 %q", got.Diff)
 	}
 }

@@ -8,7 +8,7 @@ interface Props {
   onCreate: () => void;
   onDelete: (id: string) => void;
   onArchive: (id: string, archived: boolean) => void;
-  onFork: (parentId: string) => void;
+  onSpawn: (parentId: string) => void;
   showArchived: boolean;
   onToggleArchived: () => void;
   archivedCount: number;
@@ -39,7 +39,7 @@ export default function Sidebar({
   onCreate,
   onDelete,
   onArchive,
-  onFork,
+  onSpawn,
   showArchived,
   onToggleArchived,
   archivedCount,
@@ -78,7 +78,7 @@ export default function Sidebar({
     const running = b.status === "running";
     const canDelete = b.depth !== 0 && !running;
     const canArchive = b.depth !== 0;
-    const canFork = b.depth !== 0 && b.depth < 2 && !archived;
+    const canSpawn = b.depth !== 0 && b.depth < 2 && !archived;
     return (
       <div className="tree-item" key={b.id}>
         <div className={`tree-row${b.id === selectedId ? " active" : ""}${archived ? " is-archived" : ""}`}>
@@ -103,8 +103,8 @@ export default function Sidebar({
             <span className="node-goal">{b.goal || b.id}</span>
           </button>
           <span className="node-actions">
-            {canFork && (
-              <button className="icon-btn" title="新建子会话" onClick={() => onFork(b.id)}>
+            {canSpawn && (
+              <button className="icon-btn" title="新建子会话" onClick={() => onSpawn(b.id)}>
                 +
               </button>
             )}

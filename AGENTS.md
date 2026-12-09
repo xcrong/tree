@@ -25,16 +25,16 @@ type Workspace struct {
 type SessionKind string
 const (
   KindWorker   SessionKind = "worker"   // 实现，全工具，可再开子
-  KindScout    SessionKind = "scout"    // 搜集，ReadOnly=true，禁fork
+  KindScout    SessionKind = "scout"    // 搜集，ReadOnly=true，禁spawn
   KindReviewer SessionKind = "reviewer" // 审Diff，出verdict，不自动合回
 )
 ```
 
 规则（MVP 锁死）：
-- `Depth0` 只做筐+调度，不跑 LLM；`Depth1/2` 跑 loop；`Depth2` 的 fork 按钮灰掉（抄 Delta Scout/Reviewer 禁套娃）。
+- `Depth0` 只做筐+调度，不跑 LLM；`Depth1/2` 跑 loop；`Depth2` 的 spawn 按钮灰掉（抄 Delta Scout/Reviewer 禁套娃）。
 - 父给子只给 `Goal+背景路径约束权限预算` 包，不给全历史；子回父只给 `Summary/Diff/Verdict`。
 - 全 Thread 共享同一份磁盘 checkout，不做 DeltaDB/全量拷贝。Workspace 是范围不是拷贝。`--isolated`（git worktree）默认关，opt-in 才开。
-- Revert = 截断消息到光标 + 按 Node 存的 `Diff` 逆向回滚。Fork = 拷对话前缀 + 记 baseCommit，不拷文件。合回显式 `Merge into Parent`，不自动合。
+- Revert = 截断消息到光标 + 按 Node 存的 `Diff` 逆向回滚。Spawn = 拷对话前缀 + 记 baseCommit，不拷文件。合回显式 `Merge into Parent`，不自动合。
 - 工具缺路径时默认 `Workspaces[0] 可写` 为 cwd，跨仓必须显式指。目录搬家弹 Locate，不自动复制。
 - Reviewer：`verdict=approve/request_changes` 回抛父；想拿回改动走 `Pull Changes` 快照，不自动合。
 
