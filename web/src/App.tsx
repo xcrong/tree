@@ -28,12 +28,25 @@ import { useLiveFeed } from "./hooks/useLiveFeed";
 
 const OFFLINE: StatusInfo = { provider: "", model: "", backend: "后端不可达" };
 
+// 选中持久化：刷新后回到上次浏览的 Branch/Thread，不再强制回首个。
+const SEL_BRANCH_KEY = "tree.selectedBranchId";
+const SEL_THREAD_KEY = "tree.selectedThreadId";
+
+function loadStored(key: string): string {
+  try {
+    const v = localStorage.getItem(key);
+    return typeof v === "string" ? v : "";
+  } catch {
+    return "";
+  }
+}
+
 export default function App() {
   // branches=项目筐列表（只装 Thread ID）；threads=会话列表（含 SubThread，用 parentThreadId 区分）。
   const [branches, setBranches] = useState<Branch[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
-  const [selectedBranchId, setSelectedBranchId] = useState("");
-  const [selectedThreadId, setSelectedThreadId] = useState("");
+  const [selectedBranchId, setSelectedBranchId] = useState(() => loadStored(SEL_BRANCH_KEY));
+  const [selectedThreadId, setSelectedThreadId] = useState(() => loadStored(SEL_THREAD_KEY));
   const [online, setOnline] = useState(false);
   const [sending, setSending] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
@@ -48,6 +61,22 @@ export default function App() {
   const [wsDialog, setWsDialog] = useState<{ mode: "bind"; threadId: string } | { mode: "create"; branchId: string } | null>(null);
   const [wsSaving, setWsSaving] = useState(false);
   const [wsError, setWsError] = useState("");
+
+  // 选中持久化：切选中即写 localStorage，刷新恢复（启动时快照兜底）。
+  useEffect(() => {
+    try {
+      if (selectedBranchId) localStorage.setItem(SEL_BRANCH_KEY, selectedBranchId);
+    } catch {
+      // 忽略无痕/禁用存储
+    }
+  }, [selectedBranchId]);
+  useEffect(() => {
+    try {
+      if (selectedThreadId) localStorage.setItem(SEL_THREAD_KEY, selectedThreadId);
+    } catch {
+      // 忽略无痕/禁用存储
+    }
+  }, [selectedThreadId]);
 
   // 流式增量 + SSE 订阅收敛到 useLiveFeed（rAF 节流聚合 delta，终态清增量并拉全量兜底）。
   const { liveMap, setLiveMap } = useLiveFeed({
@@ -86,19 +115,27 @@ export default function App() {
           backend: "connected（/api）",
         });
         setBranches(brs);
+        // 恢复上次选中：branch/thread 均需仍存在，否则回退首个可见。
+        const storedBranch = loadStored(SEL_BRANCH_KEY);
+        const storedThread = loadStored(SEL_THREAD_KEY);
         const firstBranch = brs[0];
-        if (!firstBranch || firstBranch.threadIds.length === 0) {
+        const targetBranch = brs.find((b) => b.id === storedBranch) ?? firstBranch;
+        if (!targetBranch || targetBranch.threadIds.length === 0) {
           setThreads([]);
-          setSelectedBranchId(firstBranch?.id ?? "");
+          setSelectedBranchId(targetBranch?.id ?? "");
           setSelectedThreadId("");
           return;
         }
-        setSelectedBranchId(firstBranch.id);
-        const full = await loadBranchFullThreads(firstBranch);
+        setSelectedBranchId(targetBranch.id);
+        const full = await loadBranchFullThreads(targetBranch);
         if (cancelled) return;
         setThreads(full);
-        const visible = full.filter((t) => t.status !== "archived");
-        setSelectedThreadId((visible.length > 0 ? visible[0] : full[0])?.id ?? "");
+        if (storedThread && full.some((t) => t.id === storedThread)) {
+          setSelectedThreadId(storedThread);
+        } else {
+          const visible = full.filter((t) => t.status !== "archived");
+          setSelectedThreadId((visible.length > 0 ? visible[0] : full[0])?.id ?? "");
+        }
       } catch {
         if (!cancelled) {
           setOnline(false);
