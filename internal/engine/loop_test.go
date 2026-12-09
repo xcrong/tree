@@ -320,6 +320,22 @@ func TestRunLoopBeyond8ItersSucceeds(t *testing.T) {
 	}
 }
 
+// Prompt 空 Workspace 直接拒绝（含“绑定”二字供前端匹配），不追加消息、不跑 loop。
+func TestPromptEmptyWorkspaceFailsFast(t *testing.T) {
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	b := e.CreateBranch(context.Background(), "空分支", nil)
+	if _, err := e.Prompt(context.Background(), b.ID, "hi"); err == nil || !strings.Contains(err.Error(), "绑定") {
+		t.Fatalf("空 Workspace 应拒（绑定），实际 err=%v", err)
+	}
+	got, _ := e.GetBranch(b.ID)
+	if len(got.Messages) != 0 {
+		t.Fatalf("拒绝后不应追加消息，实际 %d 条", len(got.Messages))
+	}
+	if got.Status == session.StatusRunning {
+		t.Fatal("拒绝后不应进 running")
+	}
+}
+
 // 超限时错误信息带上当前上限值。
 func TestMaxItersExceededMentionsLimit(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -152,6 +153,30 @@ func (f *fakeStore) ArchiveBranch(branchID string, archived bool) error {
 }
 
 func (f *fakeStore) Subscribe() <-chan Event { return f.bus.Subscribe() }
+
+// SetWorkspaces 整体替换（与 Engine 同校验口径：Path 非空且绝对路径）。
+func (f *fakeStore) SetWorkspaces(branchID string, ws []session.Workspace) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.branches[branchID]
+	if !ok {
+		return fmt.Errorf("分支 %s 不存在", branchID)
+	}
+	for i := range ws {
+		if ws[i].Path == "" {
+			return fmt.Errorf("工作区 %d Path 为空", i)
+		}
+		if !filepath.IsAbs(ws[i].Path) {
+			return fmt.Errorf("工作区 %d Path 须为绝对路径：%q", i, ws[i].Path)
+		}
+	}
+	cp := make([]session.Workspace, 0, len(ws))
+	for _, x := range ws {
+		cp = append(cp, session.Workspace{Path: x.Path, Repo: x.Repo, Scope: append([]string(nil), x.Scope...), ReadOnly: x.ReadOnly})
+	}
+	b.Workspaces = cp
+	return nil
+}
 
 func (f *fakeStore) ListBranches(includeArchived bool) []session.Branch {
 	f.mu.Lock()
@@ -969,6 +994,57 @@ func TestBranchStripReasoningTransparents(t *testing.T) {
 		if strings.Contains(string(raw), secret) {
 			t.Fatalf("SSE 不应含 %q: %s", secret, raw)
 		}
+	}
+}
+
+// TestHTTPSetWorkspaces 置换工作区：成功 200 回完整分支 → 非法路径 400 → 不存在 404。
+func TestHTTPSetWorkspaces(t *testing.T) {
+	srv, fake, _ := newTestServer()
+	h := srv.Handler()
+
+	rec := postJSON(t, srv, "/api/branches", `{"goal":"g","workspaces":[]}`)
+	if rec.Code != 201 {
+		t.Fatalf("建分支码=%d 体=%s", rec.Code, rec.Body.String())
+	}
+	var created map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := created["id"].(string)
+
+	req := httptest.NewRequest(http.MethodPut, "/api/branches/"+id+"/workspaces", strings.NewReader(`{"workspaces":[{"path":"/tmp","scope":["a"],"readOnly":true}]}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("绑定应 200，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	var bound map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &bound); err != nil {
+		t.Fatal(err)
+	}
+	ws, _ := bound["workspaces"].([]any)
+	if len(ws) != 1 {
+		t.Fatalf("回包应为完整分支含新 workspaces: %s", rec.Body.String())
+	}
+	if _, ok := bound["messages"]; !ok {
+		t.Fatalf("成功应回完整 BranchDTO（含 messages）: %s", rec.Body.String())
+	}
+	if got, _ := fake.GetBranch(id); len(got.Workspaces) != 1 || got.Workspaces[0].Path != "/tmp" || !got.Workspaces[0].ReadOnly {
+		t.Fatalf("fake 未替换: %+v", got.Workspaces)
+	}
+
+	req = httptest.NewRequest(http.MethodPut, "/api/branches/"+id+"/workspaces", strings.NewReader(`{"workspaces":[{"path":"rel/path"}]}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("非法路径应 400，实际 %d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPut, "/api/branches/br_404/workspaces", strings.NewReader(`{"workspaces":[{"path":"/tmp"}]}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 404 {
+		t.Fatalf("不存在应 404，实际 %d", rec.Code)
 	}
 }
 

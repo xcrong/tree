@@ -55,6 +55,8 @@ type Engine interface {
 	Interrupt(branchID string) error
 	DeleteBranch(branchID string) error
 	ArchiveBranch(branchID string, archived bool) error
+	// SetWorkspaces 整体替换分支工作区（空分支事后绑定的补救口）。
+	SetWorkspaces(branchID string, ws []session.Workspace) error
 	Subscribe() <-chan Event
 }
 

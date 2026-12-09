@@ -129,6 +129,9 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/branches/{id}/interrupt", s.interrupt)
 	mux.HandleFunc("DELETE /api/branches/{id}", s.deleteBranch)
 	mux.HandleFunc("POST /api/branches/{id}/archive", s.archive)
+	mux.HandleFunc("PUT /api/branches/{id}/workspaces", s.setWorkspaces)
+	mux.HandleFunc("GET /api/fs/roots", s.fsRoots)
+	mux.HandleFunc("GET /api/fs/list", s.fsList)
 	mux.HandleFunc("GET /api/providers", s.listProviders)
 	mux.HandleFunc("POST /api/providers", s.createProvider)
 	mux.HandleFunc("PUT /api/providers/{id}", s.updateProvider)
@@ -611,6 +614,34 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+// setWorkspaces 事后绑定：PUT /api/branches/{id}/workspaces {workspaces:[{path,repo?,scope?,readOnly?}]}。
+// 整体替换（缺字段=清空）；成功 200 回完整分支；校验问题 400，不存在 404，跑中 409（经 statusFor）。
+func (s *Server) setWorkspaces(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Workspaces []workspaceDTO `json:"workspaces"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	ws := make([]session.Workspace, 0, len(req.Workspaces))
+	for _, x := range req.Workspaces {
+		ws = append(ws, session.Workspace{
+			Path: x.Path, Repo: x.Repo, Scope: x.Scope, ReadOnly: x.ReadOnly,
+		})
+	}
+	if err := s.eng.SetWorkspaces(id, ws); err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	b, ok := s.eng.GetBranch(id)
+	if !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("分支 %s 不存在", id))
+		return
+	}
+	writeJSON(w, http.StatusOK, toBranch(b))
 }
 
 // listProviders 返回 provider 列表（id/model + 当前值标 Current）。

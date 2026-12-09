@@ -390,6 +390,11 @@ func (e *Engine) Prompt(ctx context.Context, branchID, text string) (string, err
 		slog.Warn("prompt 拒绝：Depth0 根筐", "branch", branchID)
 		return "", fmt.Errorf("Depth0 根筐不跑 LLM")
 	}
+	if len(b.Workspaces) == 0 {
+		e.mu.Unlock()
+		slog.Warn("prompt 拒绝：未绑定工作区", "branch", branchID)
+		return "", fmt.Errorf("分支未绑定工作区，请先绑定后再发")
+	}
 	if e.running[branchID] {
 		e.mu.Unlock()
 		slog.Warn("prompt 拒绝：分支串行中", "branch", branchID, "textLen", len(text))

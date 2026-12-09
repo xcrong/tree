@@ -309,3 +309,60 @@ func TestArchiveKeepsArchivedAfterRun(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// TestSetWorkspaces 事后绑定：替换+落盘 roundtrip（经 store 读回断言）；
+// 非法路径整单拒绝、原值不动；跑中快拒、放行后可改。
+func TestSetWorkspaces(t *testing.T) {
+	dir := t.TempDir()
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(dir)
+	ctx := context.Background()
+	b := e.CreateBranch(ctx, "main", nil)
+	ws := []session.Workspace{{Path: dir, Scope: []string{"a"}}}
+	if err := e.SetWorkspaces(b.ID, ws); err != nil {
+		t.Fatalf("绑定失败: %v", err)
+	}
+	got, _ := e.GetBranch(b.ID)
+	if len(got.Workspaces) != 1 || got.Workspaces[0].Path != dir {
+		t.Fatalf("内存未替换: %+v", got.Workspaces)
+	}
+	all, err := session.LoadAll(dir)
+	if err != nil {
+		t.Fatalf("LoadAll 失败: %v", err)
+	}
+	if len(all) != 1 || len(all[0].Workspaces) != 1 || all[0].Workspaces[0].Path != dir || len(all[0].Workspaces[0].Scope) != 1 {
+		t.Fatalf("落盘回读不对: %+v", all)
+	}
+	if err := e.SetWorkspaces(b.ID, []session.Workspace{{Path: "rel/path"}}); err == nil || !strings.Contains(err.Error(), "绝对路径") {
+		t.Fatalf("相对路径应拒，实际 err=%v", err)
+	}
+	if err := e.SetWorkspaces(b.ID, []session.Workspace{{Path: ""}}); err == nil {
+		t.Fatal("空 Path 应拒")
+	}
+	got, _ = e.GetBranch(b.ID)
+	if len(got.Workspaces) != 1 {
+		t.Fatalf("拒绝后原值应不动: %+v", got.Workspaces)
+	}
+	if err := e.SetWorkspaces("br_404", ws); err == nil || !strings.Contains(err.Error(), "不存在") {
+		t.Fatalf("不存在应报错，实际 err=%v", err)
+	}
+	e.branches["root"] = &session.Branch{ID: "root", Depth: 0}
+	if err := e.SetWorkspaces("root", ws); err == nil {
+		t.Fatal("Depth0 根筐不可改")
+	}
+	l := e.branchLock(b.ID)
+	l.Lock()
+	if err := e.SetWorkspaces(b.ID, ws); err == nil || !strings.Contains(err.Error(), "正在跑") {
+		l.Unlock()
+		t.Fatalf("跑中应快拒，实际 err=%v", err)
+	}
+	l.Unlock()
+	ws2 := []session.Workspace{{Path: dir, Repo: "r", ReadOnly: true}}
+	if err := e.SetWorkspaces(b.ID, ws2); err != nil {
+		t.Fatalf("放行后应可改: %v", err)
+	}
+	got, _ = e.GetBranch(b.ID)
+	if len(got.Workspaces) != 1 || got.Workspaces[0].Repo != "r" || !got.Workspaces[0].ReadOnly {
+		t.Fatalf("改后值不对: %+v", got.Workspaces)
+	}
+}
