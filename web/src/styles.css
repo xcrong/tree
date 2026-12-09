@@ -30,6 +30,7 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 .new-btn:hover { filter: brightness(0.95); }
 .sidebar-sub { padding: var(--s2) var(--s4) var(--s1); font-size: 12px; }
 .tree { flex: 1; overflow-y: auto; padding: var(--s2); display: flex; flex-direction: column; gap: 1px; }
+.sidebar-foot { border-top: 1px solid var(--border); padding: var(--s2) var(--s4); display: flex; }
 .tree-children { margin-left: 13px; border-left: 1px solid var(--border); padding-left: var(--s1); display: flex; flex-direction: column; gap: 1px; }
 .tree-row { display: flex; align-items: center; gap: var(--s1); border: 1px solid transparent; border-radius: 6px; padding-right: var(--s1); }
 .tree-row:hover { background: #f2f5ff; }

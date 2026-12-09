@@ -511,7 +511,7 @@ export default function App() {
     [wsDialog, selected],
   );
 
-  // 状态栏变更：live 下 provider/model 切换都走后端
+  // 状态栏变更：live 下组合选择（provider / model）走一次后端
   // POST /api/providers/current（model 为空守后端配置值）；
   // 离线时纯本地。切换失败回滚选择并提示。
   const handleStatusChange = useCallback(
@@ -520,37 +520,30 @@ export default function App() {
         setStatus(next);
         return;
       }
-      if (next.provider !== status.provider) {
-        try {
-          const info = await switchProvider(next.provider);
-          setProviders((prev) => {
-            const updated = prev.map((p) => ({ ...p, current: p.id === info.id }));
-            if (!updated.some((p) => p.id === info.id)) {
-              updated.push({ id: info.id, model: info.model, current: true });
-            }
-            return updated.map((p) =>
-              p.id === info.id ? { ...p, model: info.model } : p,
-            );
-          });
-          setStatus({ ...next, provider: info.id, model: info.model });
-        } catch {
-          setStatus({ ...status, backend: "切换失败，见控制台" });
-        }
+      if (next.provider === status.provider && next.model === status.model) {
+        setStatus(next);
         return;
       }
-      if (next.model !== status.model) {
-        try {
-          const info = await switchProvider(status.provider, next.model);
-          setProviders((prev) =>
-            prev.map((p) => (p.id === info.id ? { ...p, model: info.model } : p)),
+      if (!next.provider) {
+        setStatus(next);
+        return;
+      }
+      try {
+        // 默认项 model 为空串：不传 model，守后端配置值。
+        const info = await switchProvider(next.provider, next.model ? next.model : undefined);
+        setProviders((prev) => {
+          const updated = prev.map((p) => ({ ...p, current: p.id === info.id }));
+          if (!updated.some((p) => p.id === info.id)) {
+            updated.push({ id: info.id, model: info.model, current: true });
+          }
+          return updated.map((p) =>
+            p.id === info.id ? { ...p, model: info.model } : p,
           );
-          setStatus({ ...next, provider: info.id, model: info.model });
-        } catch {
-          setStatus({ ...status, backend: "切换失败，见控制台" });
-        }
-        return;
+        });
+        setStatus({ ...next, provider: info.id, model: info.model });
+      } catch {
+        setStatus({ ...status, backend: "切换失败，见控制台" });
       }
-      setStatus(next);
     },
     [online, status],
   );
@@ -619,6 +612,7 @@ export default function App() {
         showArchived={showArchived}
         onToggleArchived={() => setShowArchived((v) => !v)}
         archivedCount={archivedCount}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
       <main className="main">
         <div className="scroll">
@@ -664,7 +658,6 @@ export default function App() {
         status={status}
         onChange={handleStatusChange}
         providers={providers}
-        onOpenSettings={() => setSettingsOpen(true)}
       />
       {settingsOpen && (
         <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>

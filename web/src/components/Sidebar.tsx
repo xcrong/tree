@@ -19,6 +19,7 @@ interface Props {
   showArchived: boolean;
   onToggleArchived: () => void;
   archivedCount: number;
+  onOpenSettings: () => void;
 }
 
 const COLLAPSED_KEY = "tree.threads.collapsed";
@@ -54,6 +55,7 @@ export default memo(function Sidebar({
   showArchived,
   onToggleArchived,
   archivedCount,
+  onOpenSettings,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
   // 行内两步删除：arm 的 Thread id；点一次“删”变“确认删除？”，再点执行。
@@ -250,6 +252,11 @@ export default memo(function Sidebar({
       <div className="tree">
         {topLevel.map(renderNode)}
         {threads.length === 0 && <div className="empty">暂无 Thread</div>}
+      </div>
+      <div className="sidebar-foot">
+        <button className="icon-btn" onClick={onOpenSettings} title="供应商配置与默认模型">
+          ⚙ 设置
+        </button>
       </div>
     </aside>
   );
