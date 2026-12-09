@@ -82,9 +82,9 @@ web/                   // 前端（React + BlockNote/TipTap/ProseMirror），独
 ## 5. Web UI
 
 技术路线（讨论定稿，前后端分离）：
-- `go run ./cmd/tree` 起本地 server（`go:embed web/dist` 单二进制），打印 URL + 自动开浏览器；开发时前端 `vite dev` 代 `proxy` 到 Go；桌面感后续再套 webview 壳（Wails/Tauri/Electron），先浏览器跑通。
+- `go run ./cmd/tree` 起本地 server（磁盘 `web/dist`，缺失走提示页），默认不开浏览器（`--open` 才开）；开发时前端 `bun run dev` 代 `proxy` 到 Go；桌面感后续再套 webview 壳（Wails/Tauri/Electron），先浏览器跑通。
 - 前端：`React + BlockNote`（`ProseMirror/TipTap` 之上）二次开发；自定义块：`text/reasoning/toolcall/toolresult/subagent/Diff/文件`；侧栏 `Branch(0/1/2)` 树手写，不用现成 Notion 克隆整站。
-- 块约束：只做展现、不做拖拽排序、不做 `/` 转块嵌套拖；中央单块流全宽左对齐、去气泡；`files|record|bubbles` 三 tab 删除，`文件+Diff` 降级为流顶置块；最后一块为可编辑输入块（`Cmd+Enter` 发送变只读再长新空块），输入块先放滚动区外；模型切换下沉底瘦状态栏，顶栏只留分支名+状态。
+- 块约束：中央单文档（Notion 形）全宽左对齐；`files|record|bubbles` 三 tab 删除，`文件+Diff` 降级为流顶置块；无独立 composer，尾空段落即输入位（历史锁死仅尾块可编辑），当前块 `Cmd/Ctrl+Enter` 发给 agent；模型切换下沉底瘦状态栏。
 
 许可证（2026-12-09 已核验，免费商用结论）：
 - `ProseMirror`：`MIT`，官网明示可商用，随便用。

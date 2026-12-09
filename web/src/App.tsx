@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Sidebar from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
-import Composer from "./components/Composer";
 import StatusBar, { type StatusInfo } from "./components/StatusBar";
 import type { Branch, ProviderInfo } from "./types";
 import {
@@ -125,8 +124,9 @@ export default function App() {
 
   const handleSend = useCallback(
     async (text: string) => {
-      if (!selected) return;
+      if (!selected || selected.depth === 0 || sending) return;
       setSending(true);
+      setStatus((s) => ({ ...s, backend: "running…" }));
       try {
         await promptBranch(selected.id, text);
         const fresh = await getBranch(selected.id);
@@ -138,7 +138,7 @@ export default function App() {
         setSending(false);
       }
     },
-    [selected],
+    [selected, sending],
   );
 
   return (
@@ -146,9 +146,14 @@ export default function App() {
       <Sidebar branches={branches} selectedId={selectedId} onSelect={handleSelect} />
       <main className="main">
         <div className="scroll">
-          <BlockStream branch={selected} childrenBranches={childrenBranches} onOpenBranch={handleSelect} />
+          <BlockStream
+            branch={selected}
+            childrenBranches={childrenBranches}
+            onOpenBranch={handleSelect}
+            onSend={handleSend}
+            sending={sending}
+          />
         </div>
-        <Composer disabled={!selected || selected.depth === 0} sending={sending} onSend={handleSend} />
       </main>
       <StatusBar status={status} onChange={handleStatusChange} options={providerOptions} />
     </div>

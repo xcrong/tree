@@ -8,7 +8,7 @@ tree agent harness 的 Web UI（React + BlockNote）。只做展示与交互壳�
 | 依赖 | 许可 | 结论 |
 |---|---|---|
 | ProseMirror | MIT（官网明示可商用） | 随便用 |
-| TipTap 核心 | MIT（`ueberdosis/tiptap`） | 随便用，**Pro 扩展别碰** |
+| TipTap 核心（`ueberdosis/tiptap`） | MIT | 随便用，**Pro 扩展别碰** |
 | BlockNote 核心（`@blocknote/core/react/mantine`） | MPL-2.0 | 允许闭源商用；义务仅一条：改了 BN 自己的源文件才需公开。本项目只调包、不改 BN 源码 |
 
 **禁装 `@blocknote/xl-*`**（`xl-ai/xl-pdf/xl-docx/...` 是 `GPL-3.0 OR PROPRIETARY`，
@@ -29,12 +29,13 @@ bun run build
 ## 布局（AGENTS.md §5）
 
 - 侧栏：Branch(0/1/2) 树，手写；Depth2 的 fork 入口不渲染（MaxDepth=2）。
-- 中央：单块流，全宽左对齐，去气泡。
-  - `text → BlockNote` 只读；`reasoning →` 折叠；
-    `toolcall/toolresult → Tool Activity` 组；`subagent（children 分支）→` 独立卡；
-    文件 + Diff → 流顶置块（`FileDiffBar`）。
-- 末尾：可编辑输入块（独立 BlockNote，滚动区外），`Cmd/Ctrl+Enter` 发送；
-  发送后内容以只读形式进流，本块清空（长出新空块）。
+- 中央：单文档（Notion 形），一分支一个可编辑 editor，无独立 composer。
+  - 标题 `h1` = Goal；user 原话进引用块；
+    assistant 正文经 markdown 解析进排版块；
+    reasoning/toolcall/toolresult 进代码块；subagent 进文档下方导航卡。
+- 输入：文档尾独立输入块（历史只读锁死，只有尾块可编辑），
+  当前块 `Cmd/Ctrl+Enter` 发给 agent发送后清空；历史块改不动，
+  SSE 刷新不再丢输入光标。
 - 底部：瘦状态栏（provider 选择 + model 文本 + usage/后端状态）。
 
 ## 后端联调点
@@ -43,7 +44,7 @@ bun run build
 
 - `GET /api/health`（启动探测，失败即离线空态）
 - `GET /api/branches` / `POST /api/branches`
-- `GET /api/branches/:id`
+- `GET /api/branches/:id`（列表只回摘要，选中补拉全量才有 messages）
 - `POST /api/branches/:id/prompt`（body `{text}`，回 `{taskId}`）
 - `POST /api/branches/:id/interrupt`
 - `DELETE /api/branches/:id`

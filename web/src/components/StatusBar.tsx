@@ -47,6 +47,7 @@ export default function StatusBar({
       </label>
       <span className="status-item dim">{status.usage}</span>
       <span className="status-item dim">{status.backend}</span>
+      <span className="status-item dim send-hint">当前块 Cmd/Ctrl+Enter 发送给 agent</span>
     </footer>
   );
 }
