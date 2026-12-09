@@ -29,16 +29,40 @@ export function ToolRunView({ summary, items }: { summary: string; items: ToolIt
       {open && (
         <div className="toolrun-body">
           {items.map((it, i) => (
-            <div key={i} className={`terminal${it.isErr ? " err" : ""}`}>
-              <div className="terminal-cmd" title={it.args}>
-                <span className="prompt">$</span>
-                <span className="cmd-name">{it.name}</span>
-                {it.args && <code className="cmd-args">{it.args}</code>}
-              </div>
-              <pre className="terminal-out">{it.output || "(empty)"}</pre>
-            </div>
+            <ToolItemView key={i} it={it} defaultOpen={items.length === 1} />
           ))}
         </div>
+      )}
+    </div>
+  );
+}
+
+// 组内单条：目录式二级折叠，默认收起（单条组直接展开看输出）。
+function ToolItemView({ it, defaultOpen }: { it: ToolItem; defaultOpen: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const argPreview = (it.args || "").replace(/\s+/g, " ").trim().slice(0, 80);
+  return (
+    <div className={`terminal${it.isErr ? " err" : ""}`}>
+      <button
+        className="terminal-cmd terminal-toggle"
+        onClick={() => setOpen((o) => !o)}
+        title={open ? "折叠该条输出" : "展开该条输出"}
+      >
+        <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
+        <span className={`dot status-${it.isErr ? "failed" : "succeeded"}`} />
+        <span className="prompt">$</span>
+        <span className="cmd-name">{it.name}</span>
+        {argPreview && <code className="cmd-args">{argPreview}</code>}
+      </button>
+      {open && (
+        <>
+          {it.args && argPreview.length >= 80 && (
+            <div className="terminal-cmd" title={it.args}>
+              <code className="cmd-args cmd-args-full">{it.args}</code>
+            </div>
+          )}
+          <pre className="terminal-out">{it.output || "(empty)"}</pre>
+        </>
       )}
     </div>
   );

@@ -148,98 +148,127 @@ const ThreadHistory = memo(function ThreadHistory({
                 );
               })}
 
-            {/* 段内正文：assistant 正文 markdown，toolcall 在调用处穿插一张 toolrun 卡，spawn 卡保持调用处内联，tool 结果跳过（已在调用点并入）。 */}
-            {Array.from({ length: seg.end - restStart }, (_, o) => restStart + o).map((k) => {
-              const m = msgs[k];
-              if (m.Role === "assistant") {
-                return (
-                  <div key={k}>
-                    {(m.Blocks ?? []).map((b, bi) => {
-                      // 加密块后端已过滤、前端无此类型；兜底跳过，永不上屏。
-                      if ((b.Kind as string) === "reasoning_encrypted") return null;
-                      if (b.Kind === "reasoning") {
-                        if (!b.Text.trim()) return null;
-                        return (
-                          <details className="reasoning-block" key={bi}>
+            {/* 段内正文：assistant 正文 markdown；连续工具调用合并为一张 toolrun 卡（仿 opencode 折叠），spawn 卡保持调用处内联，tool 结果跳过（已在调用点并入）。 */}
+            {(() => {
+              const nodes: React.ReactNode[] = [];
+              let pending: { b: (typeof msgs)[number]["Blocks"][number]; key: string }[] = [];
+              const flushPending = () => {
+                if (pending.length === 0) return;
+                const items: ToolItem[] = pending.map(({ b }) => {
+                  const name = (b.Name || "tool").trim();
+                  const r = results.get(b.ToolID);
+                  return { name, args: b.Args, output: r ? r.text : "(no result)", isErr: r ? r.isErr : false };
+                });
+                const summary =
+                  items.length === 1 ? `$ ${items[0].name}` : `$ ${items.map((i) => i.name).join(" · ")}`;
+                nodes.push(<ToolRunView key={`tg-${k0(nodes.length)}-${pending[0].key}`} summary={summary} items={items} />);
+                pending = [];
+              };
+              // 简单递增 key（段内唯一即可，flush 后 pending 清空不影响）。
+              const k0 = (n: number) => `n${n}`;
+              for (let k = restStart; k < seg.end; k++) {
+                const m = msgs[k];
+                if (m.Role === "assistant") {
+                  for (let bi = 0; bi < (m.Blocks ?? []).length; bi++) {
+                    const b = m.Blocks[bi];
+                    if ((b.Kind as string) === "reasoning_encrypted") continue;
+                    if (b.Kind === "reasoning") {
+                      if (!b.Text.trim()) continue;
+                      flushPending();
+                      nodes.push(
+                        <div key={`r-${k}-${bi}`}>
+                          <details className="reasoning-block">
                             <summary className="reasoning-head">思考过程</summary>
                             <pre className="reasoning-body">{b.Text}</pre>
                           </details>
-                        );
-                      }
-                      if (b.Kind === "reasoning_summary") {
-                        if (!b.Text.trim()) return null;
-                        return (
-                          <details className="reasoning-block reasoning-summary-block" key={bi}>
+                        </div>,
+                      );
+                      continue;
+                    }
+                    if (b.Kind === "reasoning_summary") {
+                      if (!b.Text.trim()) continue;
+                      flushPending();
+                      nodes.push(
+                        <div key={`rs-${k}-${bi}`}>
+                          <details className="reasoning-block reasoning-summary-block">
                             <summary className="reasoning-head reasoning-summary-head">
                               思考摘要 <span className="reasoning-summary-tag">摘要</span>
                             </summary>
                             <pre className="reasoning-body reasoning-summary-body">{b.Text}</pre>
                           </details>
-                        );
-                      }
-                      if (b.Kind === "text") {
-                        if (!b.Text.trim()) return null;
-                        return (
-                          <div className="md-body" key={bi}>
-                            <ReactMarkdown remarkPlugins={[remarkGfm]}>{b.Text}</ReactMarkdown>
-                          </div>
-                        );
-                      }
-                      if (b.Kind === "toolcall") {
-                        if ((b.Name || "").trim() === "spawn") {
-                          const r = results.get(b.ToolID);
-                          const info = parseSpawnResult(r?.text ?? "");
-                          if (info.subthreadId) {
-                            const child = childrenById.get(info.subthreadId);
-                            return (
-                              <button
-                                className="card subthread"
-                                key={bi}
-                                onClick={() => onOpenThread(info.subthreadId)}
-                                title={info.subthreadId}
-                              >
-                                <span className={`dot status-${child?.status ?? "pending"}`} />
-                                <span className="subthread-text">
-                                  SubThread created: <b>{child?.title ?? info.title ?? ""}</b>
-                                  {child?.kind && <span className="subthread-kind"> ({child.kind})</span>}
-                                </span>
-                                <span className="subthread-chev">›</span>
-                              </button>
-                            );
-                          }
-                        }
-                        // 非 spawn（或 spawn 结果无法解析时回退）：在调用点穿插一张单调用 toolrun 卡。
-                        const name = (b.Name || "tool").trim();
+                        </div>,
+                      );
+                      continue;
+                    }
+                    if (b.Kind === "text") {
+                      if (!b.Text.trim()) continue;
+                      flushPending();
+                      nodes.push(
+                        <div className="md-body" key={`t-${k}-${bi}`}>
+                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{b.Text}</ReactMarkdown>
+                        </div>,
+                      );
+                      continue;
+                    }
+                    if (b.Kind === "toolcall") {
+                      if ((b.Name || "").trim() === "spawn") {
                         const r = results.get(b.ToolID);
-                        const item: ToolItem = {
-                          name,
-                          args: b.Args,
-                          output: r ? r.text : "(no result)",
-                          isErr: r ? r.isErr : false,
-                        };
-                        return <ToolRunView key={bi} summary={`$ ${name}`} items={[item]} />;
+                        const info = parseSpawnResult(r?.text ?? "");
+                        flushPending();
+                        if (info.subthreadId) {
+                          const child = childrenById.get(info.subthreadId);
+                          nodes.push(
+                            <button
+                              className="card subthread"
+                              key={`sp-${k}-${bi}`}
+                              onClick={() => onOpenThread(info.subthreadId)}
+                              title={info.subthreadId}
+                            >
+                              <span className={`dot status-${child?.status ?? "pending"}`} />
+                              <span className="subthread-text">
+                                SubThread created: <b>{child?.title ?? info.title ?? ""}</b>
+                                {child?.kind && <span className="subthread-kind"> ({child.kind})</span>}
+                              </span>
+                              <span className="subthread-chev">›</span>
+                            </button>,
+                          );
+                        } else {
+                          // spawn 结果无法解析时回退为普通单调用卡，保持不丢信息。
+                          const name = (b.Name || "tool").trim();
+                          nodes.push(
+                            <ToolRunView
+                              key={`spfb-${k}-${bi}`}
+                              summary={`$ ${name}`}
+                              items={[{ name, args: b.Args, output: r ? r.text : "(no result)", isErr: r ? r.isErr : false }]}
+                            />,
+                          );
+                        }
+                        continue;
                       }
-                      return null;
-                    })}
-                  </div>
-                );
+                      // 非 spawn：先攒起来，遇到正文/spawn/段尾再整组合并为一张卡。
+                      pending.push({ b, key: `${k}-${bi}` });
+                      continue;
+                    }
+                  }
+                } else if (m.Role === "tool") {
+                  // 已配对结果已在调用点并入 toolrun，不再展开；孤儿回退代码块（先 flush 待合并组保序）。
+                  const orphans = (m.Blocks ?? []).filter((b) => b.Kind === "toolresult" && !callIds.has(b.ToolID));
+                  if (orphans.length === 0) continue;
+                  flushPending();
+                  nodes.push(
+                    <div key={`o-${k}`}>
+                      {orphans.map((b, bi) => (
+                        <pre className="orphan-code" key={bi}>
+                          {b.Text || "(empty)"}
+                        </pre>
+                      ))}
+                    </div>,
+                  );
+                }
               }
-              if (m.Role === "tool") {
-                // 已配对结果已在调用点并入 toolrun，不再展开；孤儿回退代码块。
-                const orphans = (m.Blocks ?? []).filter((b) => b.Kind === "toolresult" && !callIds.has(b.ToolID));
-                if (orphans.length === 0) return null;
-                return (
-                  <div key={k}>
-                    {orphans.map((b, bi) => (
-                      <pre className="orphan-code" key={bi}>
-                        {b.Text || "(empty)"}
-                      </pre>
-                    ))}
-                  </div>
-                );
-              }
-              return null;
-            })}
+              flushPending();
+              return <>{nodes}</>;
+            })()}
           </section>
         );
       })}

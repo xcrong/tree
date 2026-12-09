@@ -133,6 +133,11 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 .terminal-cmd { color: #79c0ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .terminal-cmd .prompt { color: #3fb950; margin-right: var(--s2); }
 .terminal-cmd .cmd-args { color: #8b949e; margin-left: var(--s2); font-size: 11px; }
+/* 组内二级折叠：整行可点，复用 terminal-cmd 排版，只清按钮默认样式 */
+.terminal-toggle { display: flex; gap: 6px; align-items: center; width: 100%; text-align: left; background: none; border: none; padding: 0; cursor: pointer; color: inherit; font: inherit; }
+.terminal-toggle:hover .cmd-name { text-decoration: underline; }
+.terminal-toggle .toolrun-chev { color: #8b949e; width: 12px; flex-shrink: 0; }
+.cmd-args-full { display: block; white-space: pre-wrap; word-break: break-all; margin-top: 4px; }
 .terminal-out { margin: var(--s2) 0 0; padding: 0; white-space: pre-wrap; word-break: break-word; color: #e6edf3; max-height: 320px; overflow-y: auto; }
 .terminal.err { border-color: #d1242f; }
 
