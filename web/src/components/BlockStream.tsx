@@ -88,18 +88,23 @@ export default function BlockStream({
       if (!branch) return;
       const key = branch.id + JSON.stringify(branch.messages ?? []);
       if (key === builtRef.current) return;
-      const out: PartialBlock[] = [
+      const out: Parameters<typeof history.replaceBlocks>[1] = [
         { type: "heading", props: { level: 1 as const }, content: branch.goal || branch.id },
       ];
-      for (const m of branch.messages ?? []) {
+      const msgs = branch.messages ?? [];
+      let i = 0;
+      while (i < msgs.length) {
+        const m = msgs[i];
         if (m.Role === "user") {
           for (const b of m.Blocks ?? []) {
             if (b.Kind !== "text" || !b.Text.trim()) continue;
             for (const p of splitParas(b.Text)) out.push({ type: "quote", content: p });
           }
+          i++;
           continue;
         }
         if (m.Role === "tool") {
+          // 孤儿 tool 消息（前面没有 toolcall 配对）：回退代码块原样展示。
           for (const b of m.Blocks ?? []) {
             if (b.Kind !== "toolresult") continue;
             out.push({
@@ -108,9 +113,11 @@ export default function BlockStream({
               content: b.Text || "(empty)",
             });
           }
+          i++;
           continue;
         }
-        // assistant
+        // assistant：正文/reasoning 照常进文档，toolcall 攒起来与后续 tool 配对。
+        const calls: { id: string; name: string; args: string }[] = [];
         for (const b of m.Blocks ?? []) {
           if (b.Kind === "reasoning") {
             if (b.Text.trim()) {
@@ -128,14 +135,37 @@ export default function BlockStream({
               for (const p of splitParas(b.Text)) out.push({ type: "paragraph", content: p });
             }
           } else if (b.Kind === "toolcall") {
-            const head = `$ ${(b.Name || "tool").trim()}`;
-            out.push({
-              type: "codeBlock",
-              props: { language: "json" },
-              content: b.Args ? `${head}\n${b.Args}` : head,
-            });
+            calls.push({ id: b.ToolID, name: (b.Name || "tool").trim(), args: b.Args });
           }
         }
+        if (calls.length > 0) {
+          // 向后吞紧随的 tool 消息，按 ToolID 配对成一回合。
+          const results = new Map<string, { text: string; isErr: boolean }>();
+          let j = i + 1;
+          while (j < msgs.length && msgs[j].Role === "tool") {
+            for (const b of msgs[j].Blocks ?? []) {
+              if (b.Kind === "toolresult" && !results.has(b.ToolID)) {
+                results.set(b.ToolID, { text: b.Text, isErr: b.IsErr });
+              }
+            }
+            j++;
+          }
+          const items: ToolItem[] = calls.map((c) => {
+            const r = results.get(c.id);
+            return {
+              name: c.name,
+              args: c.args,
+              output: r ? r.text : "(no result)",
+              isErr: r ? r.isErr : false,
+            };
+          });
+          const summary =
+            items.length === 1 ? `$ ${items[0].name}` : `Ran ${items.length} commands`;
+          out.push(toolRunBlock(summary, items));
+          i = j;
+          continue;
+        }
+        i++;
       }
       if (!cancelled) {
         history.replaceBlocks(history.document, out);
@@ -227,6 +257,7 @@ export default function BlockStream({
           key={c.id}
           branchId={c.id}
           goal={c.goal}
+          kind={c.kind}
           status={c.status}
           onOpen={onOpenBranch}
         />

@@ -7,26 +7,25 @@
 export function SubagentCard({
   branchId,
   goal,
+  kind,
   status,
   onOpen,
 }: {
   branchId: string;
   goal: string;
+  kind: string;
   status: string;
   onOpen: (id: string) => void;
 }) {
   return (
-    <div className="card subagent">
-      <div className="card-title">Subagent · {branchId}</div>
-      <div className="subagent-goal">{goal}</div>
-      <div className="subagent-foot">
-        <span className={`dot status-${status}`} />
-        <span>{status}</span>
-        <button className="link" onClick={() => onOpen(branchId)}>
-          跳转 →
-        </button>
-      </div>
-    </div>
+    <button className="card subagent" onClick={() => onOpen(branchId)} title={branchId}>
+      <span className={`dot status-${status}`} />
+      <span className="subagent-text">
+        Subagent created: <b>{goal || branchId}</b>
+        {kind && <span className="subagent-kind"> ({kind})</span>}
+      </span>
+      <span className="subagent-chev">›</span>
+    </button>
   );
 }
 

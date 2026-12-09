@@ -32,7 +32,10 @@ bun run build
 - 中央：单文档（Notion 形），一分支一个可编辑 editor，无独立 composer。
   - 标题 `h1` = Goal；user 原话进引用块；
     assistant 正文经 markdown 解析进排版块；
-    reasoning/toolcall/toolresult 进代码块；subagent 进文档下方导航卡。
+    toolcall + 紧随 tool 结果按 ToolID 配对压成 `toolrun` 自定义块
+   （`Ran N commands ›` / `$ cmd`，默认折叠，点开展开暗色 terminal）；
+    孤儿 tool 结果回退代码块；subagent 进文档下方单行导航
+    （`Subagent created: goal (kind) ›`，整行可点跳转）。
 - 输入：文档尾独立输入块（历史只读锁死，只有尾块可编辑），
   当前块 `Cmd/Ctrl+Enter` 发给 agent发送后清空；历史块改不动，
   SSE 刷新不再丢输入光标。

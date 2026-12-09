@@ -96,9 +96,27 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 .tool-result.err { background: #fdecea; }
 .err-badge { font-size: 11px; color: #d1242f; border: 1px solid #d1242f; border-radius: 4px; padding: 0 5px; }
 
-.subagent { border-left: 3px solid var(--accent); }
-.subagent-goal { font-size: 13px; margin: var(--s2) 0; }
-.subagent-foot { display: flex; gap: var(--s2); align-items: center; font-size: 12px; color: var(--dim); }
+/* ---- toolrun（Delta 式工具回合）：一行折叠头 + 暗色 terminal ---- */
+.toolrun { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); overflow: hidden; }
+.toolrun-head { display: flex; gap: var(--s2); align-items: center; width: 100%; text-align: left; background: none; border: none; padding: var(--s2) var(--s3); cursor: pointer; font-size: 13px; }
+.toolrun-head:hover { background: #f2f5ff; }
+.toolrun-chev { color: var(--dim); width: 12px; flex-shrink: 0; }
+.toolrun-summary { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toolrun-count { margin-left: auto; font-size: 11px; color: var(--dim); background: #f0f0f0; border-radius: 4px; padding: 1px 6px; flex-shrink: 0; }
+.toolrun.failed .toolrun-summary { color: #d1242f; }
+.toolrun-body { display: flex; flex-direction: column; gap: var(--s2); padding: 0 var(--s2) var(--s2); }
+.terminal { background: #0d1117; color: #e6edf3; border: 1px solid #30363d; border-radius: 8px; padding: 10px var(--s3); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.terminal-cmd { color: #79c0ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.terminal-cmd .prompt { color: #3fb950; margin-right: var(--s2); }
+.terminal-cmd .cmd-args { color: #8b949e; margin-left: var(--s2); font-size: 11px; }
+.terminal-out { margin: var(--s2) 0 0; padding: 0; white-space: pre-wrap; word-break: break-word; color: #e6edf3; max-height: 320px; overflow-y: auto; }
+.terminal.err { border-color: #d1242f; }
+
+.subagent { display: flex; align-items: center; gap: var(--s2); width: 100%; text-align: left; cursor: pointer; }
+.subagent:hover { background: #f2f5ff; border-color: var(--accent); }
+.subagent-text { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.subagent-kind { color: var(--dim); }
+.subagent-chev { margin-left: auto; color: var(--dim); flex-shrink: 0; }
 .link { background: none; border: none; color: var(--accent); cursor: pointer; font-size: 12px; padding: 2px 0; }
 
 .file-row { display: flex; justify-content: space-between; font-size: 12px; padding: 2px 0; }
