@@ -287,6 +287,7 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 					emit(StreamEvent{Type: "usage", Usage: Usage{
 						InputTokens:  int(toFloat(usage["input_tokens"])),
 						OutputTokens: int(toFloat(usage["output_tokens"])),
+						CachedTokens: cachedFromDetails(usage),
 					}})
 				}
 			}
@@ -336,6 +337,30 @@ func toFloat(v any) float64 {
 		return n
 	case int:
 		return float64(n)
+	}
+	return 0
+}
+
+// cachedFromDetails 从 responses/anthropic 系 usage map 里抠缓存命中数：
+// responses 的 input_tokens_details.cached_tokens；anthropic 的
+// cache_read_input_tokens（creation 不算 Hit，只记 read）。
+// 兼容直平 cached_tokens / CachedTokens，下游缺失一律回 0。
+func cachedFromDetails(u map[string]any) int {
+	if d, ok := u["input_tokens_details"].(map[string]any); ok {
+		if c, ok := d["cached_tokens"]; ok {
+			if n := int(toFloat(c)); n > 0 {
+				return n
+			}
+		}
+	}
+	if c, ok := u["cache_read_input_tokens"]; ok {
+		return int(toFloat(c))
+	}
+	if c, ok := u["cached_tokens"]; ok {
+		return int(toFloat(c))
+	}
+	if c, ok := u["CachedTokens"]; ok {
+		return int(toFloat(c))
 	}
 	return 0
 }

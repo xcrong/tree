@@ -159,8 +159,11 @@ type chatChunk struct {
 		FinishReason *string   `json:"finish_reason,omitempty"`
 	} `json:"choices"`
 	Usage *struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
+		PromptTokens        int `json:"prompt_tokens"`
+		CompletionTokens    int `json:"completion_tokens"`
+		PromptTokensDetails *struct {
+			CachedTokens int `json:"cached_tokens"`
+		} `json:"prompt_tokens_details,omitempty"`
 	} `json:"usage,omitempty"`
 }
 
@@ -217,7 +220,11 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 			return
 		}
 		if ch.Usage != nil {
-			emit(StreamEvent{Type: "usage", Usage: Usage{InputTokens: ch.Usage.PromptTokens, OutputTokens: ch.Usage.CompletionTokens}})
+			cached := 0
+			if ch.Usage.PromptTokensDetails != nil {
+				cached = ch.Usage.PromptTokensDetails.CachedTokens
+			}
+			emit(StreamEvent{Type: "usage", Usage: Usage{InputTokens: ch.Usage.PromptTokens, OutputTokens: ch.Usage.CompletionTokens, CachedTokens: cached}})
 			return
 		}
 		for _, c := range ch.Choices {

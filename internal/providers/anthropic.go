@@ -266,9 +266,14 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			}
 		case "message_delta":
 			if u, ok := raw["usage"].(map[string]any); ok {
+				// Anthropic 与 OpenAI 口径相反：input_tokens 只是未命中尾巴，
+				// Hit 在 cache_read_input_tokens 外另计，总数需自加归一成 OpenAI 式。
+				// creation 同属输入总数，一并计入（费率另算，展示 fresh 里含写入）。
+				totalIn := int(toFloat(u["input_tokens"])) + int(toFloat(u["cache_read_input_tokens"])) + int(toFloat(u["cache_creation_input_tokens"]))
 				emit(StreamEvent{Type: "usage", Usage: Usage{
-					InputTokens:  int(toFloat(u["input_tokens"])),
+					InputTokens:  totalIn,
 					OutputTokens: int(toFloat(u["output_tokens"])),
+					CachedTokens: cachedFromDetails(u),
 				}})
 			}
 		}

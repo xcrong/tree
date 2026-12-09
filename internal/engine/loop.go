@@ -636,6 +636,29 @@ func (e *Engine) setStatus(id string, s session.Status) {
 	}
 }
 
+// addUsage 累计用量进 Thread/SubThread 元数据并落盘（多轮 tool 迭代累加）。
+// prov.Stream 回调里调（此时未持 e.mu，加锁安全）；失败只 warn 不影响主流程。
+func (e *Engine) addUsage(id string, u providers.Usage) {
+	if u.InputTokens == 0 && u.OutputTokens == 0 && u.CachedTokens == 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if t, ok := e.threads[id]; ok {
+		t.Usage.InputTokens += u.InputTokens
+		t.Usage.OutputTokens += u.OutputTokens
+		t.Usage.CachedTokens += u.CachedTokens
+		e.saveThreadLocked(t)
+		return
+	}
+	if s, ok := e.subThreads[id]; ok {
+		s.Usage.InputTokens += u.InputTokens
+		s.Usage.OutputTokens += u.OutputTokens
+		s.Usage.CachedTokens += u.CachedTokens
+		e.saveSubThreadLocked(s)
+	}
+}
+
 // runLoop 核心循环：provider→toolcall→exec→toolresult，直到无工具调用或超限。
 func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 	loopStart := time.Now()
@@ -708,6 +731,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			msg, err = prov.Stream(ctx, *req, func(ev providers.StreamEvent) {
 				if ev.Type == "usage" {
 					lastUsage = ev.Usage
+					e.addUsage(threadID, ev.Usage)
 				}
 				e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: ev})
 			})
@@ -735,7 +759,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		}
 		if err != nil {
 			e.setStatus(threadID, session.StatusFailed)
-			slog.Error("runLoop 会话失败", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "err", logging.ErrText(err, 500))
+			slog.Error("runLoop 会话失败", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens, "err", logging.ErrText(err, 500))
 			e.bus.Publish(transport.Event{Type: transport.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: err.Error()})
 			// 失败终态消息留给下个 turn：此处不做新消息检查，直接唤醒父。
 			e.wakeParent(threadID, false, err.Error())
@@ -783,7 +807,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				slog.Info("runLoop 发现新唤醒消息继续消费", "thread", threadID, "task", taskID, "base", baseMsgs, "cur", curLen)
 				continue
 			}
-			slog.Info("runLoop 会话成功", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "iters", iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens)
+			slog.Info("runLoop 会话成功", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "iters", iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens)
 			e.bus.Publish(transport.Event{Type: transport.EventThreadCompleted, ThreadID: threadID, TaskID: taskID, Payload: msg.Text()})
 			e.wakeParent(threadID, true, msg.Text())
 			return

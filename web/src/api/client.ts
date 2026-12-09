@@ -94,6 +94,22 @@ function toBranch(raw: any): Branch {
 function toThread(raw: any): Thread {
   const r = raw ?? {};
   const kids = Array.isArray(r.children) ? r.children : [];
+  const u = (r.usage ?? r.Usage ?? null) as Record<string, unknown> | null;
+  const asNum = (v: unknown): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) ? v : undefined;
+  const usage =
+    u != null
+      ? {
+          inputTokens: asNum(u.inputTokens ?? u.InputTokens ?? u.input_tokens),
+          outputTokens: asNum(u.outputTokens ?? u.OutputTokens ?? u.output_tokens),
+          cachedTokens: asNum(
+            u.cachedTokens ?? u.CachedTokens ?? u.cached_tokens ?? u.cache_read_input_tokens,
+          ),
+        }
+      : undefined;
+  // 全 0/全空也保留对象与否由调用方 normalize 决定；此处原样透传，空即 undefined。
+  const hasUsage =
+    usage != null && (usage.inputTokens != null || usage.outputTokens != null || usage.cachedTokens != null);
   return {
     id: r.id ?? "",
     branchId: r.branchId ?? "",
@@ -110,6 +126,7 @@ function toThread(raw: any): Thread {
     workspaces: Array.isArray(r.workspaces) ? r.workspaces.map(toWorkspace) : [],
     ...(typeof r.providerId === "string" && r.providerId !== "" ? { providerId: r.providerId } : {}),
     ...(typeof r.model === "string" && r.model !== "" ? { model: r.model } : {}),
+    ...(hasUsage ? { usage } : {}),
   };
 }
 

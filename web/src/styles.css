@@ -164,6 +164,11 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .status-dot.err { background: var(--tree-status-danger); }
 .status-dot.off { background: var(--tree-status-pending); }
 .statusbar select, .statusbar input { font-size: 12px; color: var(--tree-text-primary); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: 4px; padding: 3px var(--tree-space-2); max-width: 220px; }
+/* 状态栏用量：↑ 输入 ↓ 输出 Hit 缓存命中（SVG 箭头 + 紧凑 1.2k），读 Thread 元数据累计值 */
+.usage-stats { display: inline-flex; gap: 8px; align-items: center; }
+.usage-item { display: inline-flex; gap: 3px; align-items: center; }
+.usage-item svg { display: block; flex-shrink: 0; }
+.usage-hit { font-size: 11px; font-weight: 600; letter-spacing: 0.02em; }
 /* 右侧配置区：主题图标 + 设置齿轮，同尺寸 SVG 按钮 */
 .status-icon-btn { flex-shrink: 0; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
 .status-icon-btn svg { width: 16px; height: 16px; display: block; }

@@ -158,6 +158,14 @@ type workspaceDTO struct {
 	ReadOnly bool     `json:"readOnly"`
 }
 
+// usageDTO 是 Thread/SubThread 元数据里的累计用量：输入/输出/缓存命中（Hit）。
+// 后端 Go struct 无 json tag 时键首字母大写，前端解析时大小兼容；此处显式小驼峰。
+type usageDTO struct {
+	InputTokens  int `json:"inputTokens"`
+	OutputTokens int `json:"outputTokens"`
+	CachedTokens int `json:"cachedTokens"`
+}
+
 // threadSummaryDTO 是 Thread/SubThread 列表项：Thread 的 parentThreadId 为空，
 // SubThread 的 children 恒空（子会话禁开子）。
 // 旧键 depth/parentId/goal 作废：goal→title，provider 别名作废（只留 providerId）。
@@ -171,6 +179,7 @@ type threadSummaryDTO struct {
 	ProviderID     string             `json:"providerId,omitempty"`
 	Model          string             `json:"model,omitempty"`
 	Workspaces     []workspaceDTO     `json:"workspaces"`
+	Usage          usageDTO           `json:"usage"`
 }
 
 type blockDTO struct {
@@ -230,11 +239,16 @@ func toWorkspaces(ws []session.Workspace) []workspaceDTO {
 	return out
 }
 
+func toUsage(u session.Usage) usageDTO {
+	return usageDTO{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CachedTokens: u.CachedTokens}
+}
+
 func toThreadSummary(t session.Thread) threadSummaryDTO {
 	return threadSummaryDTO{
 		ID: t.ID, BranchID: t.BranchID, ParentThreadID: "",
 		Kind: t.Kind, Title: t.Title, Status: t.Status,
 		ProviderID: t.ProviderID, Model: t.Model, Workspaces: toWorkspaces(t.Workspaces),
+		Usage: toUsage(t.Usage),
 	}
 }
 
@@ -243,6 +257,7 @@ func toSubThreadSummary(st session.SubThread) threadSummaryDTO {
 		ID: st.ID, BranchID: st.BranchID, ParentThreadID: st.ParentThreadID,
 		Kind: st.Kind, Title: st.Title, Status: st.Status,
 		ProviderID: st.ProviderID, Model: st.Model, Workspaces: toWorkspaces(st.Workspaces),
+		Usage: toUsage(st.Usage),
 	}
 }
 

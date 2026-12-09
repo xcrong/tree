@@ -59,6 +59,17 @@ export interface Branch {
   threadIds: string[];
 }
 
+// 会话累计用量（后端 Thread/SubThread 元数据 usage，直出累计总数；
+// 前端展示时做大小兼容：camelCase 与首字母大写皆可，缺失按 0/空处理）。
+export interface ThreadUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedTokens?: number;
+  InputTokens?: number;
+  OutputTokens?: number;
+  CachedTokens?: number;
+}
+
 // 会话全量（GET /api/threads/{id}，Thread 与 SubThread 共用 th_ 序列）。
 // parentThreadId 为空=顶层 Thread；非空=子会话（R4b 前端用同一 threads 列表装两者，
 // 用 parentThreadId 是否存在区分；SubThread 类型即“parentThreadId 必填”的 Thread）。
@@ -78,6 +89,8 @@ export interface Thread {
   // 有值才展示，无值（空串/缺失）按未绑定处理。
   providerId?: string;
   model?: string;
+  // 累计用量元数据（摘要+全量都有）：状态栏 ↑ ↓ Hit 即读此，非瞬时 status。
+  usage?: ThreadUsage | null;
 }
 
 // 子会话：parentThreadId 必填；children 后端保证恒空（子会话禁开子）。
@@ -101,8 +114,8 @@ export type ViewSpan =
 // task.updated 的 payload 是 provider 增量：
 //   {Type:"text_delta",Text} / {Type:"reasoning_delta",Text} /
 //   {Type:"tool_args_delta",ToolID,ToolName,ToolArgsDelta} /
-//   {Type:"usage",Usage:{InputTokens,OutputTokens}} / {Type:"done"} / string(重试提示)
-// 后端 Go struct 无 json tag，键名首字母大写；前端解析时大小兼容。
+//   {Type:"usage",Usage:{InputTokens,OutputTokens,CachedTokens}} / {Type:"done"} / string(重试提示)
+// 后端 Go struct 无 json tag，键名首字母大写；usageDTO 显式小驼峰，前端解析时大小兼容。
 export interface StreamEvent {
   type: string;
   threadId: string;

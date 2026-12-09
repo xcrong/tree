@@ -1,16 +1,18 @@
 // 统一底栏：全宽沉底，左状态右配置（VSCode 式）。
 // 左侧=当前上下文（后端状态圆点 + 模型组合选择 + usage），右侧=全局配置（主题图标 + 设置齿轮）。
-// 空闲 connected 不占文案只留圆点；running/失败/离线等才显示文字，避免文案跳动。
+// usage 读选中 Thread 元数据 usage（累计值，后端落盘），展示为上箭头输入下箭头输出 Hit 缓存命中，
+// 紧凑格式 1.2k/23.4k，箭头一律 SVG（禁用 unicode 箭头），无数据时占位“—”。
+// 空闲 connected 不占文案只留圆点；running/失败/离线等才显示文字，避免文案跳动.
 // 选项全部来自后端 GET /api/providers（每个供应商 × 其有效模型列表，去重合并 model 置首位；
 // 无模型数据的供应商仅一项“id / （默认）”），文案格式 `provider / model`；
 // 当前生效项沿用后端 current 口径（provider 对且 model 对），由 App 传入的 status 回显；
 // 离线时下拉仅占位（“—”），不提供可选手感。
 // 主题（浅色/深色/跟随系统）：localStorage key tree.theme 持久化，
 // document.documentElement.dataset.theme 切换，无值=跟随系统（tokens 的
-// prefers-color-scheme 回落块接管，无需 JS 监听）；main.tsx 首屏先调 initTheme 防闪。
+// prefers-color-scheme 回落块接管，无需 JS 监听）；main.tsx 首屏先调 initTheme 防闪.
 
 import { useEffect, useState, type ChangeEvent } from "react";
-import type { ProviderInfo } from "../types";
+import type { ProviderInfo, ThreadUsage } from "../types";
 
 export type ThemeMode = "light" | "dark" | "system";
 
@@ -44,8 +46,90 @@ export function initTheme(): void {
 export interface StatusInfo {
   provider: string;
   model: string;
-  usage: string;
   backend: string;
+}
+
+// 状态栏用量即 Thread 元数据 usage（累计值）：空=未产生用量，展示占位“—”。
+export type UsageProp = ThreadUsage | null | undefined;
+
+function num(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) ? v : undefined;
+}
+
+// 大小兼容：后端 usageDTO 小驼峰，旧 Go 直出首字母大写，前端统一归一。
+export function normalizeUsage(u: UsageProp): { input?: number; output?: number; cached?: number } {
+  if (!u) return {};
+  const r = u as Record<string, unknown>;
+  return {
+    input: num(r.inputTokens ?? r.InputTokens ?? r.input_tokens),
+    output: num(r.outputTokens ?? r.OutputTokens ?? r.output_tokens),
+    cached: num(r.cachedTokens ?? r.CachedTokens ?? r.cached_tokens ?? r.cache_read_input_tokens),
+  };
+}
+
+// 紧凑格式：<1000 原样，k/M 保留 1 位去尾 0（1200→1.2k，2000→2k，23400→23.4k）。
+export function formatCompact(n?: number): string {
+  if (n == null) return "—";
+  if (n < 1000) return `${n}`;
+  if (n < 1_000_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+}
+
+function ArrowUpIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 19V5M5 12l7-7 7 7" />
+    </svg>
+  );
+}
+
+function ArrowDownIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 5v14M19 12l-7 7-7-7" />
+    </svg>
+  );
+}
+
+export function UsageStats({ usage }: { usage: UsageProp }) {
+  const { input, output, cached } = normalizeUsage(usage);
+  const noData =
+    (input == null && output == null && cached == null) ||
+    (input === 0 && output === 0 && (cached == null || cached === 0));
+  if (noData) {
+    return (
+      <span className="status-item dim" title="暂无用量">
+        —
+      </span>
+    );
+  }
+  // 后端 InputTokens 为总数口径（含 Hit，OpenAI 式；Anthropic 已归一），
+  // 展示 ↑ 为 fresh = 总数 - Hit（去重，不双算），Hit 另列。
+  const hit = cached != null && cached !== 0 ? cached : undefined;
+  const fresh = input != null && hit != null && input >= hit ? input - hit : input;
+  const showHit = hit != null;
+  const full =
+    showHit && input != null
+      ? `输入 ${fresh ?? "—"}（共 ${input}，命中 ${hit} 已排除） / 输出 ${output ?? "—"}（累计，存 Thread 元数据）`
+      : `输入 ${fresh ?? input ?? "—"} / 输出 ${output ?? "—"}${showHit ? ` / 缓存命中 ${hit}` : ""}（累计，存 Thread 元数据）`;
+  return (
+    <span className="status-item dim usage-stats" title={full} aria-label={full}>
+      <span className="usage-item" title={showHit && input != null ? `输入 ${fresh}（共 ${input}，命中 ${hit} 已排除）` : `输入 ${fresh ?? "—"}`}>
+        <ArrowUpIcon />
+        <span>{formatCompact(fresh)}</span>
+      </span>
+      <span className="usage-item" title={`输出 ${output ?? "—"}`}>
+        <ArrowDownIcon />
+        <span>{formatCompact(output)}</span>
+      </span>
+      {showHit && (
+        <span className="usage-item" title={`缓存命中 ${hit}`}>
+          <span className="usage-hit">Hit</span>
+          <span>{formatCompact(hit)}</span>
+        </span>
+      )}
+    </span>
+  );
 }
 
 // 组合项 value 编码分隔符（U+001F，providerId 与 model 均不可能包含该字符）。
@@ -76,11 +160,13 @@ function effectiveModels(p: ProviderInfo): string[] {
 
 export default function StatusBar({
   status,
+  usage,
   onChange,
   providers,
   onOpenSettings,
 }: {
   status: StatusInfo;
+  usage: UsageProp;
   onChange: (s: StatusInfo) => void;
   providers?: ProviderInfo[];
   onOpenSettings: () => void;
@@ -206,7 +292,7 @@ export default function StatusBar({
             ))}
           </select>
         </label>
-        <span className="status-item dim" title="输入 / 输出 token 用量">{status.usage}</span>
+        <UsageStats usage={usage} />
       </div>
       <div className="status-right">
         <button

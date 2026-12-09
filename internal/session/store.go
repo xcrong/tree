@@ -34,9 +34,9 @@ func ensureThreadsDir(dir string) error {
 }
 
 // threadHeader 是 jsonl 第一行的会话头：除 Messages 外全量
-// （Children/Kind/Verdict/Diff 都在内，Diff 按 JSON base64 存）。
+// （Children/Kind/Verdict/Diff/Usage 都在内，Diff 按 JSON base64 存）。
 // Thread 与 SubThread 共用同一落盘形状：Thread 的 ParentThreadID 为空，
-// SubThread 的 Children 为空。
+// SubThread 的 Children 为空。旧盘无 Usage 键时回 0，不做迁移。
 type threadHeader struct {
 	ID             string
 	BranchID       string
@@ -51,6 +51,7 @@ type threadHeader struct {
 	Workspaces     []Workspace
 	ProviderID     string
 	Model          string
+	Usage          Usage
 }
 
 func headerOfThread(t Thread) threadHeader {
@@ -60,6 +61,7 @@ func headerOfThread(t Thread) threadHeader {
 		Kind:     t.Kind, Title: t.Title, Status: t.Status,
 		Summary: t.Summary, Diff: t.Diff, Verdict: t.Verdict,
 		Workspaces: t.Workspaces, ProviderID: t.ProviderID, Model: t.Model,
+		Usage: t.Usage,
 	}
 }
 
@@ -69,6 +71,7 @@ func headerOfSubThread(s SubThread) threadHeader {
 		Kind: s.Kind, Title: s.Title, Status: s.Status,
 		Summary: s.Summary, Diff: s.Diff, Verdict: s.Verdict,
 		Workspaces: s.Workspaces, ProviderID: s.ProviderID, Model: s.Model,
+		Usage: s.Usage,
 	}
 }
 
@@ -79,7 +82,7 @@ func (h threadHeader) thread(msgs []Message) Thread {
 		Messages: msgs,
 		Summary:  h.Summary, Diff: h.Diff, Verdict: h.Verdict,
 		Workspaces: h.Workspaces, Children: h.Children,
-		ProviderID: h.ProviderID, Model: h.Model,
+		ProviderID: h.ProviderID, Model: h.Model, Usage: h.Usage,
 	}
 }
 
@@ -90,7 +93,7 @@ func (h threadHeader) subThread(msgs []Message) SubThread {
 		Messages: msgs,
 		Summary:  h.Summary, Diff: h.Diff, Verdict: h.Verdict,
 		Workspaces: h.Workspaces,
-		ProviderID: h.ProviderID, Model: h.Model,
+		ProviderID: h.ProviderID, Model: h.Model, Usage: h.Usage,
 	}
 }
 

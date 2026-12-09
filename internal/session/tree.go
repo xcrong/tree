@@ -10,6 +10,14 @@ type Branch struct {
 	ThreadIDs []string
 }
 
+// Usage 是会话累计用量元数据：输入/输出/缓存命中（Hit）。
+// 累计口径（多轮 tool 迭代累加，重启/重放不丢）；落盘在会话头里，旧盘缺失回 0。
+type Usage struct {
+	InputTokens  int
+	OutputTokens int
+	CachedTokens int
+}
+
 // Thread 是 Branch 下的主会话：跑主 agent 的单位。
 // 主 agent 全工具（worker 为主力），可开子会话。
 type Thread struct {
@@ -26,6 +34,7 @@ type Thread struct {
 	Children   []string // 子 SubThreadIDs
 	ProviderID string   // 显式绑定供应商 ID（空=运行时按 kind 默认/全局回落）
 	Model      string   // 显式绑定模型（空=同回落）
+	Usage      Usage    // 累计用量（状态栏 ↑ ↓ Hit 即读此，非瞬时 status）
 }
 
 // SubThread 是 Thread 下的子会话：由主 agent 调度起来的 subagent。
@@ -44,6 +53,7 @@ type SubThread struct {
 	Workspaces     []Workspace
 	ProviderID     string
 	Model          string
+	Usage          Usage // 累计用量（口径同 Thread.Usage）
 }
 
 // MaxRunningSubThreads 同一 Thread 下同时 running 子会话上限，第 5 个拒绝。

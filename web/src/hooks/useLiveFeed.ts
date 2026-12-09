@@ -19,6 +19,8 @@ const EMPTY_BUF: LiveBuf = { text: "", thinking: "", summary: "", tool: "" };
 // - 结构性事件（turn_started/tool_started/终态/删除）直接改 liveMap 并丢弃该会话 pending，防旧增量清空后又冒出来。
 // - turn_started/终态之外的 task.updated 未知载荷不拉全量，避免逐 delta 轰后端；
 //   tool_finished/completed/failed/interrupted 才拉全量兜底（后端只在完成时落盘）。
+// - usage 增量累计进 threads[threadId].usage（与后端 Thread 元数据累计口径一致），
+//   状态栏直接读选中 Thread.usage，不再走瞬时 status 字符串。
 export function useLiveFeed({
   online,
   showArchived,
@@ -188,11 +190,35 @@ export function useLiveFeed({
             }
             if (kind === "usage") {
               const u = (o.Usage ?? o.usage ?? {}) as Record<string, unknown>;
-              const inp = u.InputTokens ?? u.inputTokens ?? u.input_tokens;
-              const out = u.OutputTokens ?? u.outputTokens ?? u.output_tokens;
-              if (typeof inp === "number" || typeof out === "number") {
-                setStatus((s) => ({ ...s, usage: `in ${inp ?? "—"} / out ${out ?? "—"}` }));
-              }
+              const asNum = (v: unknown): number | undefined =>
+                typeof v === "number" && Number.isFinite(v) ? v : undefined;
+              // 大小兼容 + 多协议缓存键：responses input_tokens_details.cached_tokens、
+              // anthropic cache_read_input_tokens、chat prompt_tokens_details.cached_tokens
+              // 在后端已归一为 CachedTokens/cachedTokens，前端再兜底直读。
+              const inp = asNum(u.InputTokens ?? u.inputTokens ?? u.input_tokens);
+              const out = asNum(u.OutputTokens ?? u.outputTokens ?? u.output_tokens);
+              const details = (u.input_tokens_details ?? u.InputTokensDetails) as Record<string, unknown> | undefined;
+              const cached =
+                asNum(u.CachedTokens ?? u.cachedTokens ?? u.cached_tokens ?? u.cache_read_input_tokens) ??
+                (details ? asNum(details.cached_tokens ?? details.CachedTokens) : undefined);
+              if (inp == null && out == null && cached == null) return;
+              setThreads((prev) =>
+                prev.map((t) => {
+                  if (t.id !== ev.threadId) return t;
+                  const cur = (t.usage ?? {}) as Record<string, unknown>;
+                  const curIn = asNum(cur.inputTokens ?? cur.InputTokens);
+                  const curOut = asNum(cur.outputTokens ?? cur.OutputTokens);
+                  const curHit = asNum(cur.cachedTokens ?? cur.CachedTokens);
+                  // 累加口径与后端 addUsage 一致：已有 + 增量；任一侧有值即建账。
+                  const nextIn = inp != null || curIn != null ? (curIn ?? 0) + (inp ?? 0) : undefined;
+                  const nextOut = out != null || curOut != null ? (curOut ?? 0) + (out ?? 0) : undefined;
+                  const nextHit = cached != null || curHit != null ? (curHit ?? 0) + (cached ?? 0) : undefined;
+                  return {
+                    ...t,
+                    usage: { inputTokens: nextIn, outputTokens: nextOut, cachedTokens: nextHit },
+                  };
+                }),
+              );
               return;
             }
             if (kind === "done") return;

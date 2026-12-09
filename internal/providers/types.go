@@ -79,10 +79,16 @@ type ChatReq struct {
 	MaxTokens int
 }
 
-// Usage 计费。
+// Usage 计费：输入/输出/缓存命中（Hit）。
+// 口径统一为 OpenAI 式总数：InputTokens 为输入总数（含 Hit 与写入），
+// CachedTokens 为其中命中子集（responses 的 input_tokens_details.cached_tokens；
+// anthropic 的 cache_read_input_tokens，creation 归入总数；
+// chat 的 prompt_tokens_details.cached_tokens），无缓存数据时为 0。
+// 展示层 ↑ 显示 fresh = 总数 - Hit（去重），Hit 另列，不双算。
 type Usage struct {
 	InputTokens  int
 	OutputTokens int
+	CachedTokens int
 }
 
 // StreamEvent 是流式增量，start→delta→stop 在各协议内拼完再投递。

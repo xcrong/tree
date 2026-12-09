@@ -24,7 +24,7 @@ import {
 import { collectSubtreeIds, loadBranchFullThreads } from "./api/threads";
 import { useLiveFeed } from "./hooks/useLiveFeed";
 
-const OFFLINE: StatusInfo = { provider: "", model: "", usage: "—", backend: "后端不可达" };
+const OFFLINE: StatusInfo = { provider: "", model: "", backend: "后端不可达" };
 
 export default function App() {
   // branches=项目筐列表（只装 Thread ID）；threads=会话列表（含 SubThread，用 parentThreadId 区分）。
@@ -74,7 +74,6 @@ export default function App() {
         setStatus({
           provider: cur?.id ?? "",
           model: cur?.model ?? "",
-          usage: "—",
           backend: "connected（/api）",
         });
         setBranches(brs);
@@ -439,7 +438,7 @@ export default function App() {
           />
         </div>
       </main>
-      <StatusBar status={status} onChange={(next) => void handleStatusChange(next)} providers={providers} onOpenSettings={() => setSettingsOpen(true)} />
+      <StatusBar status={status} usage={selected?.usage ?? null} onChange={(next) => void handleStatusChange(next)} providers={providers} onOpenSettings={() => setSettingsOpen(true)} />
       {settingsOpen && (
         <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>
           <div
