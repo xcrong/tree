@@ -1,11 +1,43 @@
-// 底瘦状态栏：单个组合选择器 provider / model + usage/状态。
+// 底瘦状态栏：单个组合选择器 provider / model + usage/状态 + 右侧主题切换。
 // 选项全部来自后端 GET /api/providers（每个供应商 × 其有效模型列表，去重合并 model 置首位；
 // 无模型数据的供应商仅一项“id / （默认）”），文案格式 `provider / model`；
 // 当前生效项沿用后端 current 口径（provider 对且 model 对），由 App 传入的 status 回显；
 // 离线时下拉仅占位（“—”），不提供可选手感。
+// 主题（浅色/深色/跟随系统）：localStorage key tree.theme 持久化，
+// document.documentElement.dataset.theme 切换，无值=跟随系统（tokens 的
+// prefers-color-scheme 回落块接管，无需 JS 监听）；main.tsx 首屏先调 initTheme 防闪。
 
-import type { ChangeEvent } from "react";
+import { useEffect, useState, type ChangeEvent } from "react";
 import type { ProviderInfo } from "../types";
+
+export type ThemeMode = "light" | "dark" | "system";
+
+export const THEME_KEY = "tree.theme";
+
+export function loadTheme(): ThemeMode {
+  try {
+    const raw = localStorage.getItem(THEME_KEY);
+    return raw === "light" || raw === "dark" ? raw : "system";
+  } catch {
+    return "system";
+  }
+}
+
+export function applyTheme(mode: ThemeMode): void {
+  const root = document.documentElement;
+  if (mode === "light") root.dataset.theme = "light";
+  else if (mode === "dark") root.dataset.theme = "dark";
+  else delete root.dataset.theme;
+}
+
+/** 首屏调用：读缓存即设 dataset，抢在首帧渲染前，避免浅/深闪烁。 */
+export function initTheme(): void {
+  try {
+    applyTheme(loadTheme());
+  } catch {
+    // localStorage 不可用时保持跟随系统
+  }
+}
 
 export interface StatusInfo {
   provider: string;
@@ -106,6 +138,22 @@ export default function StatusBar({
   // 空闲 connected（/api）不渲染。
   const showBackend = status.backend !== "" && status.backend !== "connected（/api）";
 
+  // 主题三态：持久化 + 即时设 dataset（无值=跟随系统，CSS 回落块接管）。
+  const [theme, setTheme] = useState<ThemeMode>(loadTheme);
+  useEffect(() => {
+    applyTheme(theme);
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // 持久化失败不影响本次切换
+    }
+  }, [theme]);
+
+  const handleTheme = (e: ChangeEvent<HTMLSelectElement>) => {
+    const v = e.target.value;
+    setTheme(v === "light" || v === "dark" ? v : "system");
+  };
+
   return (
     <footer className="statusbar">
       <label className="status-item" title="供应商 / 模型">
@@ -124,6 +172,13 @@ export default function StatusBar({
       </label>
       <span className="status-item dim">{status.usage}</span>
       {showBackend && <span className="status-item dim">{status.backend}</span>}
+      <span className="status-item status-theme" title="主题">
+        <select value={theme} onChange={handleTheme} aria-label="主题">
+          <option value="light">浅色</option>
+          <option value="dark">深色</option>
+          <option value="system">跟随系统</option>
+        </select>
+      </span>
     </footer>
   );
 }

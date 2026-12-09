@@ -1,0 +1,174 @@
+# tree Web 设计系统（DESIGN_SYSTEM）
+
+> 范围：`web/src/styles/tokens.css` + `web/src/styles.css` + 组件类名。
+> 只描述现状，不新增样式；数值以 `tokens.css` 为准，类名以 `styles.css` 为准。
+
+## 1. 设计语言（一句话）
+
+**纸 + 墨 + 苔，树蓝点睛**——浅色是微暖纸面（`#fafafa` 底，点缀 `#f4f1ea` 暖），深色是墨绿黑（`#0e1310` 底，非纯黑），主行动色沿用树蓝（浅 `#2f6feb`／深提亮 `#6b9bff`），苔绿（`#4c7a57`／`#82b28d`）只作状态点缀。
+
+为什么不用三件套默认：BlockNote/Mantine 已退场（`package.json`／`bun.lock` 均无 `@blocknote/*`、`@mantine/*`，禁止重新引入）；当前栈是 `React + TipTap（仅尾输入一处实例）+ react-markdown/remark-gfm（历史只读渲染）`，样式全部手写 `var(--tree-*)`，无组件库主题可套，也不装任何 GPL/Proprietary 扩展。
+
+## 2. Token 表（浅 → 深两列）
+
+定义位置：`web/src/styles/tokens.css`。浅色是 `:root` 默认；深色两处同值：`html[data-theme="dark"]` 显式 + 无 `data-theme` 时 `prefers-color-scheme: dark` 回落块。
+
+### 2.1 颜色：底／面／分隔
+
+| Token | 浅 | 深 |
+|---|---|---|
+| `--tree-bg-base` | `#fafafa` | `#0e1310` |
+| `--tree-bg-panel` | `#fff` | `#151b17` |
+| `--tree-bg-warm` | `#f4f1ea`（点缀用，默认不铺底） | `#1a211c` |
+| `--tree-bg-hover` | `#f2f5ff` | `#1d2620` |
+| `--tree-bg-active` | `#eef3ff` | `#18263e` |
+| `--tree-border` | `#e5e5e5` | `#2b352e` |
+
+### 2.2 颜色：文
+
+| Token | 浅 | 深 |
+|---|---|---|
+| `--tree-text-primary` | `#1a1a1a` | `#e6ebe6` |
+| `--tree-text-secondary` | `#444` | `#b7c1b7` |
+| `--tree-text-dim` | `#888`（仅辅助文案，不承载关键信息） | `#8d968d` |
+| `--tree-text-faint` | `#999`（流式 thinking 最弱一档） | `#6b746b` |
+
+### 2.3 颜色：行动／点缀
+
+| Token | 浅 | 深 |
+|---|---|---|
+| `--tree-accent` | `#2f6feb` 树蓝 | `#6b9bff`（提亮保对比） |
+| `--tree-accent-soft-bg` | `#eef3ff` | `#16233d` |
+| `--tree-accent-soft-border` | `#c7d8ff` | `#2f4d84` |
+| `--tree-accent-hover-bg` | `#f2f5ff` | `#1b2947` |
+| `--tree-accent-press-bg` | `#e2e8ff` | `#24365c` |
+| `--tree-moss` | `#4c7a57` | `#82b28d` |
+
+### 2.4 颜色：状态
+
+| Token | 浅 | 深 |
+|---|---|---|
+| `--tree-status-ok` ／ `-bg` | `#1a7f37` ／ `#e6f4ea` | `#3fb950` ／ `#122b1c` |
+| `--tree-status-danger` ／ `-bg` | `#d1242f` ／ `#fdecea` | `#e5534b` ／ `#3d2222` |
+| `--tree-status-warn` | `#e6a700` | `#d9a400` |
+| `--tree-status-pending` | `#bbb` | `#6b746b` |
+| `--tree-mask` | `rgba(0,0,0,0.35)` | `rgba(0,0,0,0.6)` |
+
+### 2.5 颜色：代码／终端（终端恒暗面，两模式不切换）
+
+| Token | 浅 | 深 |
+|---|---|---|
+| `--tree-code-block-bg` | `#f6f8fa` | `#1b211d` |
+| `--tree-code-inline-bg` | `#f0f0f0` | `#242c26` |
+| `--tree-badge-bg` | `#f0f0f0` | `#242c26` |
+| `--tree-input-disabled-bg` | `#f5f5f5` | `#1a201c` |
+| `--tree-term-bg` ／ `-fg` ／ `-border` | `#0d1117` ／ `#e6edf3` ／ `#30363d`（两模式共用） | 同左 |
+| `--tree-term-cmd` ／ `-prompt` ／ `-dim` | `#79c0ff` ／ `#3fb950` ／ `#8b949e`（两模式共用） | 同左 |
+
+### 2.6 字体／间距／圆角／阴影／动效（两模式共用，不随主题变）
+
+| 类别 | Token → 值 |
+|---|---|
+| 字体 | `--tree-font-sans` 系统栈（含 PingFang／YaHei）；`--tree-font-mono` 等宽栈 |
+| 字号 | `--tree-font-xs 12px` ／ `--tree-font-sm 13px` ／ `--tree-font-md 14px` ／ `--tree-font-lg 16px` ／ `--tree-font-xl 22px` |
+| 间距 | `--tree-space-1..5` → `4／8／12／16／24px` |
+| 圆角 | `--tree-radius-sm／md／lg／xl` → `4／6／8／10px` |
+| 阴影 | `--tree-shadow-sm／md／lg`（深色切大透明度黑） |
+| 动效 | `--tree-duration 120ms` ／ `--tree-ease ease` ／ `--tree-blink`（`@keyframes blink` 在 `styles.css`） |
+| 焦点／选中 | `--tree-focus-ring`（2px accent 光环） ／ `--tree-selection-bg` |
+
+兼容别名（`--bg／--panel／--border／--text／--dim／--accent／--s1..s5／--set-*`）仅在 `tokens.css` 内定义，新代码禁用，老组件过渡用。
+
+## 3. 组件规范
+
+### 3.1 Button 三态（`set-*` 命名空间外也只有这三套）
+
+| 类 | 用法 |
+|---|---|
+| `.btn-primary` | 主行动（新建／确认）。底 `var(--tree-accent)`，字取 `var(--tree-bg-panel)` 反白；hover 只降亮度 |
+| `.btn-ghost` | 次行动（取消／切 tab）。幽灵边框，hover 上淡蓝底 + accent 边 |
+| `.btn-danger` ／ `.armed` | 危险两段：首点 `.armed`（实心红底反白字），再点才执行；hover 上红底红字 |
+| `:disabled` | 三态统一 `opacity .45 + not-allowed`；`focus-visible` 统一 2px accent 环 |
+
+### 3.2 TreeRow（侧栏行）
+
+`.tree-row`（hover 上 `--tree-bg-hover`）／ `.active`（accent 边 + `--tree-bg-active` 底）／ `.is-archived`（`opacity .65`，归档态）。
+行内：`.chev`（无子节点加 `.hidden` 占位保对齐，展开加 `.open` 转 90°）＋ `.tree-node`（按钮本体）＋ `.node-title`（13px 单行省略）＋ `.node-actions`（默认隐藏，hover／focus-within／active 才 `display:flex`，内放 `.icon-btn`，危险项加 `.danger`）。
+状态圆点 `.dot`＋后缀：`.status-running`（accent）／`.status-succeeded`（ok）／`.status-failed`（danger）／`.status-pending`／`.status-cancelled`／`.status-archived`／`.status-awaiting_approval`（warn）。
+
+### 3.3 Card 家族（中央流共用 `.card` 基座：panel 底＋border＋8px 圆角）
+
+| 类 | 用法 |
+|---|---|
+| `.card` ＋ `.card-title` | 通用卡；标题 12px 加粗 dim 色 |
+| `.status-card` | 淡蓝底＋淡蓝边，13px（运行态提示） |
+| `.dispatch-card` | SubThread 首条父指令卡：`card`＋左侧 3px accent 边＋淡蓝底 |
+| `.subthread`（button） | SubThread 卡可点整行：hover 上 hover 底＋accent 边；内 `.subthread-text` 单行省略、`.subthread-kind` dim 色、`.subthread-chev` 右箭头 `›` |
+| `.done-line`（button） | 终态行：同 subthread hover 规则，内 `.done-text` 占满省略 |
+
+### 3.4 toolrun ＋ terminal
+
+`.toolrun`（panel 底卡，失败加 `.failed` 使摘要变红）→ `.toolrun-head`（整行可点按钮，hover 上 hover 底）内 `.toolrun-chev`＋`.toolrun-summary`（mono 单行省略）＋`.toolrun-count`（右对齐 badge 底计数）。
+`.toolrun-body` 内每个工具回合一张 `.terminal`（**恒暗面**，只走 `--tree-term-*`）：`.terminal-cmd`（`$` 符走 `.prompt` 绿，名走 `-cmd` 蓝，参数摘要走 `.cmd-args` dim 11px）→ 组内二级折叠用 `button.terminal-toggle`（复用排版，清按钮默认样式，hover 下划线）→ 全参数 `.cmd-args-full` → 输出 `.terminal-out`（`pre-wrap`，限高 320px 内滚）。失败整框 `.terminal.err`（红边）。
+
+### 3.5 reasoning details
+
+`details.reasoning-block`（panel 卡）＋ `summary.reasoning-head`（12px dim，可点）＋ `.reasoning-body`（12px secondary 色，`pre-wrap`，限高 320px 内滚）。流式中的思考增量走 `.live-thinking`（透明无框 faint 色，限高 160px），completed 后由全量 `.reasoning-block` 替换。
+
+### 3.6 Dialog ／ Settings（`set-*` 命名空间）
+
+`.dialog-mask`（fixed 遮罩 `var(--tree-mask)`）＋ `.dialog`（panel 底 10px 圆角，限宽 560px；设置页加 `.settings-dialog` 放宽到 680px）。
+设置页一律 `set-*` 前缀（旧 `.settings-*` 仅存量兼容，不再新增）：`.set-wrap` 容器／`.set-head`＋`.set-title`／`.set-section`（顶部分隔线，首节免线）／`.set-card` 供应商卡（`.set-card-head`＋`.set-id`＋`.set-badge-ok`／`.set-kind`／`.set-meta`）／`.set-models` 虚线顶部分隔＋`summary.set-models-sum`＋`.set-picklist` 可点选列表（`.set-pickrow`，默认行 `.is-default` 上 ok 底；行内 `button.set-pickname` mono 省略，hover 变 accent；checkbox 用 `accent-color: var(--tree-accent)`）／`.set-drawer` 内联抽屉（accent 边）／`.set-form`＋`.set-field`＋`label.set-label`＋`.set-input`（focus 时 accent 边＋focus-ring，disabled 上 disabled 底）＋`.set-hint`／`.set-tabs`＋`.set-tab`（pill，激活态 `.is-active` 淡蓝底 accent 字）／`.set-kindrow`（三列 `72px 1fr 1fr`）／`.set-error` 红字／`.set-saved` 绿字。窄屏（≤560px）抽屉全宽、kindrow／grid2 单列。
+
+### 3.7 StatusBar（底瘦状态栏）
+
+`footer.statusbar`：左起 provider／model 组合 `select`（文案 `provider / model`，默认项 `provider / （默认）`）、`.status-item.dim` 的 usage、非空闲才显示的 backend；右侧 `.status-theme` 放主题三态 select（浅色／深色／跟随系统，`margin-left: auto` 不挤占选择器）。输入框统一样式：12px、panel 底、border 边、4px 圆角。
+
+## 4. 页面规范（三段式）
+
+`.app { grid-template-columns: 260px 1fr; grid-template-rows: 1fr 36px; height: 100vh }`：
+
+- **侧栏 260px**（`.sidebar`，`grid-row: 1 / -1` 纵跨两行）：`.sidebar-head`（标题＋`.new-btn`）→ `.sidebar-sub` 分组小字 → `.tree`（Branch → Thread → SubThread 三级，子级 `.tree-children` 左缩 13px＋竖线）→ `.sidebar-foot`。
+- **中央单文档**（`.main`）：顶部 `.top-pinned` 双列钉住区 → `.scroll` 滚动区 → `.stream`（`max-width: 860px`，全宽左对齐无气泡）。块顺序：`h1.stream-title` → `.user-quote` 引用（左 3px 竖线）→ `.md-body` markdown（`pre` 走 code 块底，行内 `code` 走 inline 底，`a` 走 accent）→ `.toolrun`／`.reasoning-block`／`.subthread`／`.dispatch-card`／`.done-line` → 流式 `.live-plain`（去卡片化缀尾，`.cursor` 闪烁）→ 尾部 `.tail-input`（流最后一个可编辑段落，无边框无底色非 composer 卡，`min-height 96px＋padding-bottom 40vh` 吃掉剩余空间）。
+- **状态栏 36px**（`.statusbar`，`grid-column: 2`，只占中央列宽）。
+
+四态：**空态**（`.stream-empty`／`.empty`／`.set-empty`，dim 色 13px 占位文案）；**离线**（StatusBar 下拉只留 `—` 占位且 `disabled`，backend 显示离线文案）；**运行中**（侧栏圆点 `.status-running`＋流尾 `.live-plain`＋`.cursor`，backend 非空闲态显示）；**归档态**（行 `.is-archived` 降透明，圆点 `.status-archived`）。
+
+## 5. 双模式规则
+
+1. 三态切换：`document.documentElement.dataset.theme = light／dark`，跟随系统则**删属性**（`StatusBar.tsx` `applyTheme`）。
+2. 持久化：`localStorage` key 为 `tree.theme`（`THEME_KEY`），非法值回落 `system`；写失败只影响下次，不拦本次切换。
+3. 无值回落：无 `data-theme` 时 `tokens.css` 底部 `prefers-color-scheme: dark` 块接管，无需 JS 监听系统变化。
+4. 首屏防闪：`main.tsx` 在首帧渲染前同步调 `initTheme()`（读缓存即设 `dataset`），import 顺序固定先 `tokens.css` 后 `styles.css`。
+5. 终端恒暗面：`.terminal` 只用 `--tree-term-*`，深浅两模式色值相同，截图断言时不做双份快照。
+6. AA 对照：正文 primary 两模式对比均 ＞10:1；`.new-btn`／`.btn-primary` 反白字取面板色，深色下面板为暗色、树蓝已提亮，对比约 6.5:1（见 `styles.css` 注释）；`--tree-text-dim`（浅 `#888`）对比仅约 3.5:1，只许用于辅助说明／占位，关键操作文案必须用 primary／secondary；`prefers-reduced-motion` 下全局关动效。
+
+## 6. 用量示例与校验
+
+```tsx
+// main.tsx：顺序不可换（tokens 先、样式后）
+import "./styles/tokens.css";
+import "./styles.css";
+```
+
+```css
+/* 新增组件：只许 var(--tree-*)，禁裸 hex、禁自建色值 */
+.my-box {
+  background: var(--tree-bg-panel);
+  border: 1px solid var(--tree-border);
+  border-radius: var(--tree-radius-lg);
+  padding: var(--tree-space-3);
+  color: var(--tree-text-primary);
+}
+```
+
+```bash
+# 校验（web/ 下执行，期望：前者只剩注释行、后者零命中）
+rg -n '#[0-9a-fA-F]{3,8}\b' src/styles.css src/styles/tokens.css
+rg -n 'var\(--(bg|panel|border|text|dim|accent|set-|s[1-5])\)' src/styles.css
+```
+
+## 7. 后续 TODO
+
+- Playwright 双模式截图断言：对同一 Thread 页（空态／运行中／toolrun 展开／Settings 抽屉）各拍 `light／dark／system（=无属性）` 三张，`terminal` 恒暗面只断言一次；阈值用像素差异比，避免字体渲染抖动误报。
+- `settings-*` 存量类收敛到 `set-*` 后，本文件的 §3.6 旧类名备注随之删除。
