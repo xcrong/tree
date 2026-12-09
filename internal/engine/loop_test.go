@@ -1,0 +1,256 @@
+package engine
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/xcrong/tree/internal/providers"
+	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/tools"
+	"github.com/xcrong/tree/internal/transport"
+)
+
+// scriptedServer 按“是否已含 tool 结果”分发：首轮给 toolcall，后续给收尾文本。
+// 任一 Kind 的 httptest URL 都能跑通 Main→Sub。
+func scriptedServer(t *testing.T, kind providers.ProviderKind) *httptest.Server {
+	t.Helper()
+	frames := readFixture(t, string(kind)+".sse.jsonl")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		hasToolResult := strings.Contains(string(body), `"role":"tool"`) ||
+			strings.Contains(string(body), `function_call_output`) ||
+			strings.Contains(string(body), `tool_result`)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		fl, _ := w.(http.Flusher)
+		write := func(event, data string) {
+			if event != "" {
+				_, _ = w.Write([]byte("event: " + event + "\n"))
+			}
+			_, _ = w.Write([]byte("data: " + data + "\n\n"))
+			if fl != nil {
+				fl.Flush()
+			}
+		}
+		if !hasToolResult {
+			for _, f := range frames {
+				write(f.event, f.data)
+			}
+			return
+		}
+		switch kind {
+		case providers.KindChat:
+			write("", `{"choices":[{"delta":{"content":"收尾完成"}}]}`)
+			write("", `[DONE]`)
+		case providers.KindResponses:
+			write("response.output_text.delta", `{"type":"response.output_text.delta","delta":"收尾完成"}`)
+			write("response.completed", `{"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}}`)
+		case providers.KindAnthropic:
+			write("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text"}}`)
+			write("content_block_delta", `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"收尾完成"}}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+type frame struct {
+	event string
+	data  string
+}
+
+func readFixture(t *testing.T, name string) []frame {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "providers", "testdata", name))
+	if err != nil {
+		t.Fatalf("读 fixture 失败: %v", err)
+	}
+	var out []frame
+	sc := bufio.NewScanner(bytes.NewReader(raw))
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var f struct {
+			Event string `json:"event"`
+			Data  string `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(line), &f); err != nil {
+			t.Fatalf("fixture 解析失败: %v", err)
+		}
+		out = append(out, frame{f.Event, f.Data})
+	}
+	return out
+}
+
+func buildProvider(t *testing.T, kind providers.ProviderKind, srv *httptest.Server) providers.Provider {
+	t.Helper()
+	c := providers.CustomProvider{ID: "t", Kind: kind, BaseURL: srv.URL, APIKeyEnv: "TREE_TEST_KEY_NONE", Model: "m"}
+	p, err := c.Build(srv.Client())
+	if err != nil {
+		t.Fatalf("build 失败: %v", err)
+	}
+	return p
+}
+
+func waitStatus(t *testing.T, e *Engine, id string, want session.Status, timeout time.Duration) session.Branch {
+	t.Helper()
+	dead := time.Now().Add(timeout)
+	for time.Now().Before(dead) {
+		if b, ok := e.GetBranch(id); ok && b.Status == want {
+			return b
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	b, _ := e.GetBranch(id)
+	t.Fatalf("分支 %s 等待 %s 超时，当前 %+v", id, want, b)
+	return b
+}
+
+// 任一 Kind 跑通 Main→Sub，Summary 回抛。
+func TestMainSubAllKinds(t *testing.T) {
+	for _, kind := range []providers.ProviderKind{providers.KindChat, providers.KindResponses, providers.KindAnthropic} {
+		t.Run(string(kind), func(t *testing.T) {
+			srv := scriptedServer(t, kind)
+			bus := transport.NewEventBus()
+			e := New(buildProvider(t, kind, srv), bus, tools.NewRegistry())
+			dir := t.TempDir()
+
+			main := e.CreateBranch(context.Background(), "整理目录", []session.Workspace{{Path: dir}})
+			sub := bus.Subscribe()
+			if _, err := e.Prompt(context.Background(), main.ID, "开始"); err != nil {
+				t.Fatalf("prompt 失败: %v", err)
+			}
+			done := waitStatus(t, e, main.ID, session.StatusSucceeded, 10*time.Second)
+			if done.Summary == "" {
+				t.Fatal("Main Summary 为空")
+			}
+			assertNoApproval(t, sub)
+
+			child, err := e.Fork(context.Background(), main.ID, "子任务", session.KindWorker)
+			if err != nil {
+				t.Fatalf("fork 失败: %v", err)
+			}
+			if _, err := e.Prompt(context.Background(), child.ID, "子开始"); err != nil {
+				t.Fatalf("子 prompt 失败: %v", err)
+			}
+			cdone := waitStatus(t, e, child.ID, session.StatusSucceeded, 10*time.Second)
+			if cdone.Summary == "" {
+				t.Fatal("Sub Summary 为空，回抛失败")
+			}
+		})
+	}
+}
+
+// exec 无审批直跑；Approve 任意 callID 均为 no-op nil；全程无 approval_required。
+func TestExecRunsDirectly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		if strings.Contains(string(body), `"role":"tool"`) {
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"执行完毕\"}}]}\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+			return
+		}
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_exec1\",\"function\":{\"name\":\"exec\",\"arguments\":\"{\\\"cmd\\\":\\\"echo ok\\\"}\"}}]}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	bus := transport.NewEventBus()
+	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), bus, tools.NewRegistry())
+	dir := t.TempDir()
+	b := e.CreateBranch(context.Background(), "跑命令", []session.Workspace{{Path: dir}})
+	sub := bus.Subscribe()
+	if _, err := e.Prompt(context.Background(), b.ID, "跑一下"); err != nil {
+		t.Fatalf("prompt 失败: %v", err)
+	}
+	// Approve 形式 no-op：任意 callID 返回 nil
+	if err := e.Approve(context.Background(), "任意不存在的call", true); err != nil {
+		t.Fatalf("Approve 应为 no-op nil: %v", err)
+	}
+	done := waitStatus(t, e, b.ID, session.StatusSucceeded, 10*time.Second)
+	if !strings.Contains(done.Summary, "执行完毕") {
+		t.Fatalf("Summary 错误: %q", done.Summary)
+	}
+	if len(done.Diff) == 0 {
+		t.Fatal("exec 前应写先存 Diff")
+	}
+	assertNoApproval(t, sub)
+}
+
+// assertNoApproval 排空订阅通道，断言全程无 approval_required。
+func assertNoApproval(t *testing.T, sub <-chan transport.Event) {
+	t.Helper()
+	for {
+		select {
+		case ev := <-sub:
+			if ev.Type == transport.EventApprovalRequired {
+				t.Fatalf("不应再发送 approval_required: %+v", ev)
+			}
+		default:
+			return
+		}
+	}
+}
+
+// Prompt 串行快拒：runLoop 全程持有分支锁时，第二次 Prompt 必须立即
+// 返回“正在跑”，不得阻塞 UI 线程等一整个流式循环。
+func TestPromptSecondFailsFastWhileRunning(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(2 * time.Second)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+	bus := transport.NewEventBus()
+	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), bus, tools.NewRegistry())
+	b := e.CreateBranch(context.Background(), "慢任务", []session.Workspace{{Path: t.TempDir()}})
+	if _, err := e.Prompt(context.Background(), b.ID, "开始"); err != nil {
+		t.Fatalf("首个 prompt 应受理: %v", err)
+	}
+	start := time.Now()
+	_, err := e.Prompt(context.Background(), b.ID, "再来一句")
+	el := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "正在跑") {
+		t.Fatalf("串行中应快拒“正在跑”，实际 err=%v", err)
+	}
+	if el > 500*time.Millisecond {
+		t.Fatalf("串行拒绝应立即返回，实际耗时 %v（疑似阻塞在分支锁上）", el)
+	}
+	waitStatus(t, e, b.ID, session.StatusSucceeded, 10*time.Second)
+}
+
+// Interrupt DFS 取消。
+func TestInterruptCancels(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(3 * time.Second)
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+	bus := transport.NewEventBus()
+	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), bus, tools.NewRegistry())
+	b := e.CreateBranch(context.Background(), "慢任务", []session.Workspace{{Path: t.TempDir()}})
+	if _, err := e.Prompt(context.Background(), b.ID, "开始"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := e.Interrupt(b.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, e, b.ID, session.StatusCancelled, 10*time.Second)
+}

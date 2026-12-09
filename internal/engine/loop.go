@@ -1,0 +1,496 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/xcrong/tree/internal/logging"
+	"github.com/xcrong/tree/internal/providers"
+	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/tools"
+	"github.com/xcrong/tree/internal/transport"
+)
+
+// Engine 是最小可用后端链：prompt→loop→runLoop。
+// 单 Branch 串行；同 Repo 写互斥读并行；取消 DFS；失败重试该子树；写先存 Diff。
+// 工具全自动放行，无审批（Approve 为形式 no-op）。
+type Engine struct {
+	mu        sync.Mutex
+	branches  map[string]*session.Branch
+	running   map[string]bool
+	locks     map[string]*sync.Mutex
+	cancels   map[string]context.CancelFunc
+	repoLocks map[string]*sync.RWMutex
+
+	provider providers.Provider
+	registry *tools.Registry
+	bus      *transport.EventBus
+
+	idSeq   atomic.Int64
+	taskSeq atomic.Int64
+}
+
+const (
+	maxIters   = 8
+	maxRetries = 2
+)
+
+// New 组装 Engine。provider 必须为真 net/http+SSE 实现。
+func New(p providers.Provider, bus *transport.EventBus, reg *tools.Registry) *Engine {
+	if bus == nil {
+		bus = transport.NewEventBus()
+	}
+	if reg == nil {
+		reg = tools.NewRegistry()
+	}
+	return &Engine{
+		branches:  map[string]*session.Branch{},
+		running:   map[string]bool{},
+		locks:     map[string]*sync.Mutex{},
+		cancels:   map[string]context.CancelFunc{},
+		repoLocks: map[string]*sync.RWMutex{},
+		provider:  p,
+		registry:  reg,
+		bus:       bus,
+	}
+}
+
+func (e *Engine) nextID() string {
+	return fmt.Sprintf("br_%d", e.idSeq.Add(1))
+}
+
+// branchLock 取单 Branch 串行锁。
+func (e *Engine) branchLock(id string) *sync.Mutex {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	l, ok := e.locks[id]
+	if !ok {
+		l = &sync.Mutex{}
+		e.locks[id] = l
+	}
+	return l
+}
+
+// repoLock 取同 Repo 锁：写互斥，读可并行。
+func (e *Engine) repoLock(b *session.Branch) *sync.RWMutex {
+	key := ""
+	if len(b.Workspaces) > 0 {
+		key = b.Workspaces[0].Repo
+		if key == "" {
+			key = b.Workspaces[0].Path
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	l, ok := e.repoLocks[key]
+	if !ok {
+		l = &sync.RWMutex{}
+		e.repoLocks[key] = l
+	}
+	return l
+}
+
+// CreateBranch 建 Depth1 会话分支（Depth0 根筐不跑 LLM，由调用方自行组织）。
+func (e *Engine) CreateBranch(_ context.Context, goal string, ws []session.Workspace) session.Branch {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	b := &session.Branch{
+		ID:         e.nextID(),
+		Depth:      1,
+		Kind:       session.KindWorker,
+		Goal:       goal,
+		Status:     session.StatusPending,
+		Workspaces: ws,
+	}
+	e.branches[b.ID] = b
+	e.bus.Publish(transport.Event{Type: transport.EventBranchCreated, BranchID: b.ID, Payload: goal})
+	return *b
+}
+
+// Fork 开子分支：Main→Sub 只给 Goal+路径约束包，不给全历史。
+func (e *Engine) Fork(_ context.Context, parentID, goal string, kind session.SessionKind) (session.Branch, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p, ok := e.branches[parentID]
+	if !ok {
+		return session.Branch{}, fmt.Errorf("父分支 %s 不存在", parentID)
+	}
+	if err := p.CanFork(); err != nil {
+		return session.Branch{}, err
+	}
+	running := 0
+	for _, cid := range p.Children {
+		if c, ok := e.branches[cid]; ok && c.Status == session.StatusRunning {
+			running++
+		}
+	}
+	if err := session.CheckRunningLimit(running); err != nil {
+		return session.Branch{}, err
+	}
+	if kind == "" {
+		kind = session.KindWorker
+	}
+	child := &session.Branch{
+		ID:       e.nextID(),
+		ParentID: parentID,
+		Depth:    p.Depth + 1,
+		Kind:     kind,
+		Goal:     goal,
+		Status:   session.StatusPending,
+		// 只继承 Workspace（路径约束），不继承消息历史
+		Workspaces: append([]session.Workspace(nil), p.Workspaces...),
+	}
+	if err := child.ValidateDepth(); err != nil {
+		return session.Branch{}, err
+	}
+	if kind != session.KindWorker {
+		for i := range child.Workspaces {
+			child.Workspaces[i].ReadOnly = true
+		}
+	}
+	e.branches[child.ID] = child
+	p.Children = append(p.Children, child.ID)
+	e.bus.Publish(transport.Event{Type: transport.EventBranchCreated, BranchID: child.ID, ParentID: parentID, Payload: goal})
+	return *child, nil
+}
+
+// GetBranch 取分支快照。
+func (e *Engine) GetBranch(id string) (session.Branch, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	b, ok := e.branches[id]
+	if !ok {
+		return session.Branch{}, false
+	}
+	return *b, true
+}
+
+// Prompt 追加用户消息并起 runLoop。单 Branch 串行：已在跑则拒绝。
+// 用 TryLock 快拒：runLoop 全程持有分支锁，阻塞 Lock 会卡住 UI 线程，
+// 必须立即返回“正在跑”而不是等一整个流式循环。
+func (e *Engine) Prompt(ctx context.Context, branchID, text string) (string, error) {
+	l := e.branchLock(branchID)
+	if !l.TryLock() {
+		slog.Warn("prompt 拒绝：分支串行中", "branch", branchID, "textLen", len(text))
+		return "", fmt.Errorf("分支 %s 正在跑，单 Branch 串行", branchID)
+	}
+	defer l.Unlock()
+	e.mu.Lock()
+	b, ok := e.branches[branchID]
+	if !ok {
+		e.mu.Unlock()
+		slog.Warn("prompt 拒绝：分支不存在", "branch", branchID, "known", len(e.branches))
+		return "", fmt.Errorf("分支 %s 不存在", branchID)
+	}
+	if b.Depth == 0 {
+		e.mu.Unlock()
+		slog.Warn("prompt 拒绝：Depth0 根筐", "branch", branchID)
+		return "", fmt.Errorf("Depth0 根筐不跑 LLM")
+	}
+	if e.running[branchID] {
+		e.mu.Unlock()
+		slog.Warn("prompt 拒绝：分支串行中", "branch", branchID, "textLen", len(text))
+		return "", fmt.Errorf("分支 %s 正在跑，单 Branch 串行", branchID)
+	}
+	b.Messages = append(b.Messages, session.Message{
+		Role:   "user",
+		Blocks: []session.Block{{Kind: "text", Text: text}},
+	})
+	b.Status = session.StatusRunning
+	taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
+	runCtx, cancel := context.WithCancel(context.Background())
+	_ = ctx // 调用方 ctx 只用于准入，runLoop 生命周期由 Interrupt 管理
+	e.cancels[branchID] = cancel
+	e.running[branchID] = true
+	e.mu.Unlock()
+
+	slog.Info("prompt 已受理", "branch", branchID, "task", taskID, "textLen", len(text))
+	go e.runLoop(runCtx, branchID, taskID)
+	return taskID, nil
+}
+
+// Approve 形式 no-op：无审批门控，任意 callID 直接返回 nil。
+func (e *Engine) Approve(_ context.Context, _ string, _ bool) error {
+	return nil
+}
+
+// Interrupt 取消 DFS：本分支及所有子孙。
+func (e *Engine) Interrupt(branchID string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, ok := e.branches[branchID]; !ok {
+		return fmt.Errorf("分支 %s 不存在", branchID)
+	}
+	e.cancelDFS(branchID)
+	return nil
+}
+
+func (e *Engine) cancelDFS(id string) {
+	if cancel, ok := e.cancels[id]; ok {
+		cancel()
+	}
+	if b, ok := e.branches[id]; ok {
+		for _, cid := range b.Children {
+			e.cancelDFS(cid)
+		}
+	}
+}
+
+// Subscribe 订阅事件。
+func (e *Engine) Subscribe() <-chan transport.Event {
+	return e.bus.Subscribe()
+}
+
+// Revert 截断消息到光标并清 Diff。
+func (e *Engine) Revert(branchID string, keepMsgs int) error {
+	l := e.branchLock(branchID)
+	l.Lock()
+	defer l.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	b, ok := e.branches[branchID]
+	if !ok {
+		return fmt.Errorf("分支 %s 不存在", branchID)
+	}
+	if keepMsgs < 0 || keepMsgs > len(b.Messages) {
+		return fmt.Errorf("keepMsgs %d 越界", keepMsgs)
+	}
+	b.Messages = append([]session.Message(nil), b.Messages[:keepMsgs]...)
+	b.Diff = nil
+	b.Status = session.StatusPending
+	return nil
+}
+
+func (e *Engine) setStatus(id string, s session.Status) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if b, ok := e.branches[id]; ok {
+		b.Status = s
+	}
+}
+
+// runLoop 核心循环：provider→toolcall→exec→toolresult，直到无工具调用或超限。
+func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
+	loopStart := time.Now()
+	l := e.branchLock(branchID)
+	l.Lock()
+	defer l.Unlock()
+	defer func() {
+		e.mu.Lock()
+		delete(e.running, branchID)
+		delete(e.cancels, branchID)
+		e.mu.Unlock()
+	}()
+
+	slog.Info("runLoop 开始", "branch", branchID, "task", taskID)
+	e.bus.Publish(transport.Event{Type: transport.EventTurnStarted, BranchID: branchID, TaskID: taskID})
+	for iter := 0; iter < maxIters; iter++ {
+		if ctx.Err() != nil {
+			slog.Warn("runLoop 迭代前已取消", "branch", branchID, "task", taskID, "iter", iter+1, "elapsed", time.Since(loopStart))
+			e.finishCancel(branchID)
+			return
+		}
+		req := e.buildReq(branchID)
+		if req == nil {
+			slog.Error("runLoop 分支消失", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart))
+			return
+		}
+		slog.Debug("runLoop 迭代", "branch", branchID, "task", taskID, "iter", iter+1, "msgs", len(req.Messages), "tools", len(req.Tools))
+		var msg providers.Message
+		var err error
+		var lastUsage providers.Usage
+		for attempt := 0; ; attempt++ {
+			provStart := time.Now()
+			msg, err = e.provider.Stream(ctx, *req, func(ev providers.StreamEvent) {
+				if ev.Type == "usage" {
+					lastUsage = ev.Usage
+				}
+				e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, BranchID: branchID, TaskID: taskID, Payload: ev})
+			})
+			if err == nil {
+				break
+			}
+			if ctx.Err() != nil {
+				slog.Warn("runLoop provider 取消", "branch", branchID, "task", taskID, "iter", iter+1, "attempt", attempt+1, "elapsed", time.Since(loopStart), "err", logging.ErrText(ctx.Err(), 200))
+				e.finishCancel(branchID)
+				return
+			}
+			slog.Warn("runLoop provider 失败", "branch", branchID, "task", taskID, "iter", iter+1, "attempt", attempt+1, "provElapsed", time.Since(provStart), "elapsed", time.Since(loopStart), "err", logging.ErrText(err, 500))
+			if attempt >= maxRetries {
+				break
+			}
+			// 失败只重试该子树：新 Attempt
+			e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, BranchID: branchID, TaskID: taskID, Payload: fmt.Sprintf("attempt %d 重试", attempt+2)})
+			select {
+			case <-ctx.Done():
+				slog.Warn("runLoop 退避中取消", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart))
+				e.finishCancel(branchID)
+				return
+			case <-time.After(time.Duration(attempt+1) * 200 * time.Millisecond):
+			}
+		}
+		if err != nil {
+			e.setStatus(branchID, session.StatusFailed)
+			slog.Error("runLoop 分支失败", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "err", logging.ErrText(err, 500))
+			e.bus.Publish(transport.Event{Type: transport.EventBranchFailed, BranchID: branchID, TaskID: taskID, Payload: err.Error()})
+			return
+		}
+		e.appendAssistant(branchID, msg)
+		calls := msg.ToolCalls()
+		if len(calls) == 0 {
+			e.setStatus(branchID, session.StatusSucceeded)
+			e.mu.Lock()
+			if b, ok := e.branches[branchID]; ok {
+				b.Summary = msg.Text()
+			}
+			e.mu.Unlock()
+			slog.Info("runLoop 分支成功", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart), "iters", iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens)
+			e.bus.Publish(transport.Event{Type: transport.EventBranchCompleted, BranchID: branchID, TaskID: taskID, Payload: msg.Text()})
+			return
+		}
+		cont := e.runTools(ctx, branchID, taskID, calls)
+		if !cont {
+			return
+		}
+	}
+	e.setStatus(branchID, session.StatusFailed)
+	slog.Error("runLoop 迭代超限", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart), "maxIters", maxIters)
+	e.bus.Publish(transport.Event{Type: transport.EventBranchFailed, BranchID: branchID, TaskID: taskID, Payload: "迭代超限"})
+}
+
+func (e *Engine) finishCancel(branchID string) {
+	slog.Warn("runLoop 分支取消", "branch", branchID)
+	e.setStatus(branchID, session.StatusCancelled)
+	e.bus.Publish(transport.Event{Type: transport.EventBranchInterrupted, BranchID: branchID})
+}
+
+// buildReq 把分支历史转统一请求。
+func (e *Engine) buildReq(branchID string) *providers.ChatReq {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	b, ok := e.branches[branchID]
+	if !ok {
+		return nil
+	}
+	var msgs []providers.Message
+	for _, m := range b.Messages {
+		pm := providers.Message{Role: m.Role}
+		for _, blk := range m.Blocks {
+			pb := providers.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr}
+			if blk.Kind == "reasoning" {
+				pb.Signature = blk.Args // session 无 Signature 位，借 Args 透传
+			}
+			pm.Blocks = append(pm.Blocks, pb)
+		}
+		msgs = append(msgs, pm)
+	}
+	var tdefs []providers.ToolDef
+	for _, t := range e.registry.List() {
+		tdefs = append(tdefs, providers.ToolDef{Name: t.Name, Description: t.Description})
+	}
+	return &providers.ChatReq{Messages: msgs, Tools: tdefs}
+}
+
+func (e *Engine) appendAssistant(branchID string, msg providers.Message) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	b, ok := e.branches[branchID]
+	if !ok {
+		return
+	}
+	sm := session.Message{Role: msg.Role}
+	for _, blk := range msg.Blocks {
+		sb := session.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr}
+		if blk.Kind == "reasoning" && blk.Signature != "" {
+			sb.Args = blk.Signature
+		}
+		sm.Blocks = append(sm.Blocks, sb)
+	}
+	b.Messages = append(b.Messages, sm)
+}
+
+// runTools 执行一批 toolcall，返回是否继续 loop。
+// 全自动放行直接跑；写操作（非 ReadOnly 工具）前写先存 Diff；同 Repo 写互斥。
+func (e *Engine) runTools(ctx context.Context, branchID, taskID string, calls []providers.Block) bool {
+	for _, c := range calls {
+		if ctx.Err() != nil {
+			e.finishCancel(branchID)
+			return false
+		}
+		e.bus.Publish(transport.Event{Type: transport.EventToolStarted, BranchID: branchID, TaskID: taskID, CallID: c.ToolID, Payload: c.Name})
+		e.mu.Lock()
+		_, ok := e.branches[branchID]
+		e.mu.Unlock()
+		if !ok {
+			return false
+		}
+		// 写先存 Diff：非 ReadOnly 工具（write/exec）执行前快照调用描述
+		if !e.isReadOnly(c.Name) {
+			if desc, err := json.Marshal(map[string]string{"call_id": c.ToolID, "name": c.Name, "args": c.Args, "at": time.Now().UTC().Format(time.RFC3339)}); err == nil {
+				e.mu.Lock()
+				if bb, ok := e.branches[branchID]; ok {
+					bb.Diff = desc
+				}
+				e.mu.Unlock()
+			}
+		}
+		res := e.execWithRepoLock(ctx, branchID, c.Name, c.Args)
+		e.appendToolResult(branchID, c.ToolID, res.Output, res.IsErr)
+		e.bus.Publish(transport.Event{Type: transport.EventToolFinished, BranchID: branchID, TaskID: taskID, CallID: c.ToolID})
+	}
+	return true
+}
+
+// isReadOnly 查注册表：未知工具按写处理（走互斥串行）。
+func (e *Engine) isReadOnly(name string) bool {
+	if t, ok := e.registry.Get(name); ok {
+		return t.ReadOnly
+	}
+	return false
+}
+
+// execWithRepoLock 同 Repo 写互斥、读可并行（按注册表 ReadOnly 划分）。
+// 记 name+args 长度+结果长度+isErr+耗时，不记 args/output 明文全量。
+func (e *Engine) execWithRepoLock(ctx context.Context, branchID, name, args string) tools.Result {
+	toolStart := time.Now()
+	e.mu.Lock()
+	b, ok := e.branches[branchID]
+	e.mu.Unlock()
+	if !ok {
+		slog.Error("tool 执行分支消失", "branch", branchID, "tool", name, "elapsed", time.Since(toolStart))
+		return tools.Result{Output: "分支不存在", IsErr: true}
+	}
+	rl := e.repoLock(b)
+	if e.isReadOnly(name) {
+		rl.RLock()
+		defer rl.RUnlock()
+	} else {
+		rl.Lock()
+		defer rl.Unlock()
+	}
+	res, err := tools.Execute(ctx, b, name, args)
+	if err != nil {
+		slog.Warn("tool 执行失败", "branch", branchID, "tool", name, "argsLen", len(args), "elapsed", time.Since(toolStart), "err", logging.ErrText(err, 300))
+		return tools.Result{Output: err.Error(), IsErr: true}
+	}
+	slog.Info("tool 执行", "branch", branchID, "tool", name, "argsLen", len(args), "outLen", len(res.Output), "isErr", res.IsErr, "elapsed", time.Since(toolStart))
+	return res
+}
+
+func (e *Engine) appendToolResult(branchID, callID, output string, isErr bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	b, ok := e.branches[branchID]
+	if !ok {
+		return
+	}
+	b.Messages = append(b.Messages, session.Message{
+		Role:   "tool",
+		Blocks: []session.Block{{Kind: "toolresult", ToolID: callID, Text: output, IsErr: isErr}},
+	})
+}

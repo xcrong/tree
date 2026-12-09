@@ -1,0 +1,259 @@
+package providers
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/xcrong/tree/internal/logging"
+)
+
+// ResponsesProvider 是 OpenAI Responses 真实现。
+// 坑：区分 id（item） vs call_id（调用），tool 输出必须用 call_id。
+type ResponsesProvider struct {
+	BaseURL string
+	Model   string
+	APIKey  string
+	HTTP    *http.Client
+}
+
+func NewResponsesProvider(baseURL, model, apiKey string, client *http.Client) *ResponsesProvider {
+	return &ResponsesProvider{BaseURL: strings.TrimRight(baseURL, "/"), Model: model, APIKey: apiKey, HTTP: client}
+}
+
+func (p *ResponsesProvider) Kind() string      { return "responses" }
+func (p *ResponsesProvider) ModelName() string { return p.Model }
+
+func (p *ResponsesProvider) endpoint() string {
+	if strings.HasSuffix(p.BaseURL, "/responses") {
+		return p.BaseURL
+	}
+	return p.BaseURL + "/responses"
+}
+
+func toResponsesInput(req ChatReq) []any {
+	var input []any
+	for _, m := range req.Messages {
+		switch m.Role {
+		case "assistant":
+			var texts []string
+			for _, b := range m.Blocks {
+				switch b.Kind {
+				case "text", "reasoning":
+					texts = append(texts, b.Text)
+				case "toolcall":
+					item := map[string]any{
+						"type":      "function_call",
+						"call_id":   b.ToolID,
+						"name":      b.Name,
+						"arguments": b.Args,
+					}
+					input = append(input, item)
+				}
+			}
+			if len(texts) > 0 {
+				input = append(input, map[string]any{
+					"type": "message", "role": "assistant",
+					"content": []any{map[string]any{"type": "output_text", "text": strings.Join(texts, "")}},
+				})
+			}
+		case "tool":
+			for _, b := range m.Blocks {
+				if b.Kind != "toolresult" {
+					continue
+				}
+				input = append(input, map[string]any{
+					"type":    "function_call_output",
+					"call_id": b.ToolID,
+					"output":  b.Text,
+				})
+			}
+		default:
+			var texts []string
+			for _, b := range m.Blocks {
+				if b.Kind == "text" || b.Kind == "reasoning" {
+					texts = append(texts, b.Text)
+				}
+			}
+			role := m.Role
+			if role == "" {
+				role = "user"
+			}
+			input = append(input, map[string]any{
+				"type": "message", "role": role,
+				"content": []any{map[string]any{"type": "input_text", "text": strings.Join(texts, "")}},
+			})
+		}
+	}
+	return input
+}
+
+type responsesFuncAcc struct {
+	itemID string
+	callID string
+	name   string
+	args   strings.Builder
+}
+
+// Stream 发真 HTTP+SSE，拼接 function_call_arguments。
+// 只记 endpoint/model/计数/耗时/usage，不记 Key 与 payload 全量。
+func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error) {
+	start := time.Now()
+	model := p.Model
+	if req.Model != "" {
+		model = req.Model
+	}
+	payload := map[string]any{
+		"model":  model,
+		"input":  toResponsesInput(req),
+		"stream": true,
+	}
+	var tools []any
+	for _, t := range req.Tools {
+		params := t.Parameters
+		if params == nil {
+			params = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		tools = append(tools, map[string]any{
+			"type": "function", "name": t.Name,
+			"description": t.Description, "parameters": params,
+		})
+	}
+	if len(tools) > 0 {
+		payload["tools"] = tools
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		slog.Error("responses 编码请求失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 200))
+		return Message{}, err
+	}
+	slog.Debug("responses 请求", "endpoint", p.endpoint(), "model", model, "msgs", len(req.Messages), "tools", len(req.Tools), "payloadBytes", len(body))
+	headers := map[string]string{}
+	if p.APIKey != "" {
+		headers["Authorization"] = "Bearer " + p.APIKey
+	}
+	resp, err := postSSE(ctx, httpClientOrDefault(p.HTTP), p.endpoint(), headers, body)
+	if err != nil {
+		slog.Error("responses 首字节失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
+		return Message{}, err
+	}
+	defer resp.Body.Close()
+
+	var text strings.Builder
+	accByItem := map[string]*responsesFuncAcc{}
+	accByCall := map[string]*responsesFuncAcc{}
+	order := []*responsesFuncAcc{}
+	var usage Usage
+	emit := func(e StreamEvent) {
+		if e.Type == "usage" {
+			usage = e.Usage
+		}
+		if sink != nil {
+			sink(e)
+		}
+	}
+	scanErr := scanSSE(resp.Body, func(se sseEvent) {
+		evType := se.Name
+		data := strings.TrimSpace(se.Data)
+		if data == "" || data == "[DONE]" {
+			return
+		}
+		var raw map[string]any
+		dec := json.NewDecoder(bytes.NewBufferString(data))
+		dec.UseNumber()
+		if err := dec.Decode(&raw); err != nil {
+			return
+		}
+		if t, ok := raw["type"].(string); ok && evType == "" {
+			evType = t
+		}
+		switch evType {
+		case "response.output_text.delta":
+			if d, ok := raw["delta"].(string); ok {
+				text.WriteString(d)
+				emit(StreamEvent{Type: "text_delta", Text: d})
+			}
+		case "response.function_call_arguments.delta":
+			itemID, _ := raw["item_id"].(string)
+			delta, _ := raw["delta"].(string)
+			acc := accByItem[itemID]
+			if acc == nil {
+				acc = &responsesFuncAcc{itemID: itemID}
+				accByItem[itemID] = acc
+				order = append(order, acc)
+			}
+			acc.args.WriteString(delta)
+			emit(StreamEvent{Type: "tool_args_delta", ToolID: acc.callID, ToolName: acc.name, ToolArgsDelta: delta})
+		case "response.output_item.added":
+			if item, ok := raw["item"].(map[string]any); ok {
+				if kind, _ := item["type"].(string); kind == "function_call" {
+					itemID, _ := item["id"].(string)
+					callID, _ := item["call_id"].(string)
+					name, _ := item["name"].(string)
+					acc := accByItem[itemID]
+					if acc == nil {
+						acc = &responsesFuncAcc{itemID: itemID}
+						accByItem[itemID] = acc
+						order = append(order, acc)
+					}
+					acc.callID = callID
+					acc.name = name
+					if callID != "" {
+						accByCall[callID] = acc
+					}
+				}
+			}
+		case "response.completed":
+			if respObj, ok := raw["response"].(map[string]any); ok {
+				if usage, ok := respObj["usage"].(map[string]any); ok {
+					emit(StreamEvent{Type: "usage", Usage: Usage{
+						InputTokens:  int(toFloat(usage["input_tokens"])),
+						OutputTokens: int(toFloat(usage["output_tokens"])),
+					}})
+				}
+			}
+		}
+		_ = accByCall
+	})
+	if scanErr != nil && scanErr != io.EOF {
+		slog.Error("responses SSE 解析失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(scanErr, 200))
+		return Message{}, fmt.Errorf("responses SSE 解析失败: %w", scanErr)
+	}
+	msg := Message{Role: "assistant"}
+	if text.Len() > 0 {
+		msg.Blocks = append(msg.Blocks, Block{Kind: "text", Text: text.String()})
+	}
+	for _, a := range order {
+		id := a.callID
+		if id == "" {
+			id = a.itemID
+		}
+		msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: id, Name: a.name, Args: a.args.String()})
+	}
+	emit(StreamEvent{Type: "done"})
+	if text.Len() == 0 && len(order) == 0 {
+		slog.Warn("responses 空消息", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "hint", "网关可能只回 reasoning，未含 output_text/toolcall")
+	} else {
+		slog.Info("responses 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "toolcalls", len(order), "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+	}
+	return msg, nil
+}
+
+func toFloat(v any) float64 {
+	switch n := v.(type) {
+	case json.Number:
+		f, _ := n.Float64()
+		return f
+	case float64:
+		return n
+	case int:
+		return float64(n)
+	}
+	return 0
+}

@@ -1,0 +1,284 @@
+package providers
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/xcrong/tree/internal/logging"
+)
+
+// AnthropicProvider 是 Anthropic Messages 真实现。
+// 坑：thinking+signature 原样回传；tool_result 伪装成 user。
+type AnthropicProvider struct {
+	BaseURL string
+	Model   string
+	APIKey  string
+	HTTP    *http.Client
+}
+
+func NewAnthropicProvider(baseURL, model, apiKey string, client *http.Client) *AnthropicProvider {
+	return &AnthropicProvider{BaseURL: strings.TrimRight(baseURL, "/"), Model: model, APIKey: apiKey, HTTP: client}
+}
+
+func (p *AnthropicProvider) Kind() string      { return "anthropic" }
+func (p *AnthropicProvider) ModelName() string { return p.Model }
+
+func (p *AnthropicProvider) endpoint() string {
+	if strings.HasSuffix(p.BaseURL, "/messages") {
+		return p.BaseURL
+	}
+	return p.BaseURL + "/messages"
+}
+
+// toAnthropicMessages 内部统一转 Anthropic 协议。
+// toolresult 必须伪装成 user role 的 tool_result 块。
+func toAnthropicMessages(req ChatReq) (system string, messages []any) {
+	var sysParts []string
+	for _, m := range req.Messages {
+		if m.Role == "system" {
+			for _, b := range m.Blocks {
+				if b.Kind == "text" || b.Kind == "reasoning" {
+					sysParts = append(sysParts, b.Text)
+				}
+			}
+			continue
+		}
+		switch m.Role {
+		case "assistant":
+			var content []any
+			for _, b := range m.Blocks {
+				switch b.Kind {
+				case "text":
+					content = append(content, map[string]any{"type": "text", "text": b.Text})
+				case "reasoning":
+					th := map[string]any{"type": "thinking", "thinking": b.Text}
+					if b.Signature != "" {
+						th["signature"] = b.Signature
+					}
+					content = append(content, th)
+				case "toolcall":
+					input := map[string]any{}
+					if b.Args != "" {
+						var v any
+						if err := json.Unmarshal([]byte(b.Args), &v); err == nil {
+							input = v.(map[string]any)
+						} else {
+							input = map[string]any{"_raw": b.Args}
+						}
+					}
+					content = append(content, map[string]any{
+						"type": "tool_use", "id": b.ToolID, "name": b.Name, "input": input,
+					})
+				}
+			}
+			if len(content) > 0 {
+				messages = append(messages, map[string]any{"role": "assistant", "content": content})
+			}
+		case "tool":
+			// 伪装成 user
+			var content []any
+			for _, b := range m.Blocks {
+				if b.Kind != "toolresult" {
+					continue
+				}
+				item := map[string]any{"type": "tool_result", "tool_use_id": b.ToolID}
+				if b.IsErr {
+					item["is_error"] = true
+				}
+				item["content"] = b.Text
+				content = append(content, item)
+			}
+			if len(content) > 0 {
+				messages = append(messages, map[string]any{"role": "user", "content": content})
+			}
+		default: // user
+			var content []any
+			for _, b := range m.Blocks {
+				if b.Kind == "text" || b.Kind == "reasoning" {
+					content = append(content, map[string]any{"type": "text", "text": b.Text})
+				}
+			}
+			if len(content) > 0 {
+				messages = append(messages, map[string]any{"role": "user", "content": content})
+			}
+		}
+	}
+	return strings.Join(sysParts, "\n"), messages
+}
+
+type anthBlockAcc struct {
+	kind      string // text|thinking|tool_use
+	id        string
+	name      string
+	text      strings.Builder
+	thinking  strings.Builder
+	signature strings.Builder
+	jsonInput strings.Builder
+}
+
+func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error) {
+	start := time.Now()
+	model := p.Model
+	if req.Model != "" {
+		model = req.Model
+	}
+	system, messages := toAnthropicMessages(req)
+	if messages == nil {
+		messages = []any{}
+	}
+	payload := map[string]any{
+		"model": model, "max_tokens": maxTokensOrDefault(req.MaxTokens),
+		"messages": messages, "stream": true,
+	}
+	if system != "" {
+		payload["system"] = system
+	}
+	var tools []any
+	for _, t := range req.Tools {
+		params := t.Parameters
+		if params == nil {
+			params = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		tools = append(tools, map[string]any{
+			"name": t.Name, "description": t.Description, "input_schema": params,
+		})
+	}
+	if len(tools) > 0 {
+		payload["tools"] = tools
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		slog.Error("anthropic 编码请求失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 200))
+		return Message{}, err
+	}
+	slog.Debug("anthropic 请求", "endpoint", p.endpoint(), "model", model, "msgs", len(req.Messages), "tools", len(req.Tools), "payloadBytes", len(body))
+	headers := map[string]string{
+		"x-api-key":         p.APIKey,
+		"anthropic-version": "2023-06-01",
+	}
+	resp, err := postSSE(ctx, httpClientOrDefault(p.HTTP), p.endpoint(), headers, body)
+	if err != nil {
+		slog.Error("anthropic 首字节失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
+		return Message{}, err
+	}
+	defer resp.Body.Close()
+
+	accs := map[int]*anthBlockAcc{}
+	order := []int{}
+	var usage Usage
+	emit := func(e StreamEvent) {
+		if e.Type == "usage" {
+			usage = e.Usage
+		}
+		if sink != nil {
+			sink(e)
+		}
+	}
+	scanErr := scanSSE(resp.Body, func(se sseEvent) {
+		data := strings.TrimSpace(se.Data)
+		if data == "" {
+			return
+		}
+		var raw map[string]any
+		dec := json.NewDecoder(bytes.NewBufferString(data))
+		dec.UseNumber()
+		if err := dec.Decode(&raw); err != nil {
+			return
+		}
+		evType := se.Name
+		if t, ok := raw["type"].(string); ok && (evType == "" || evType == "message" || evType == "content_block") {
+			// SSE frame 的 event 名即类型；data 内 type 兜底
+			if evType == "" {
+				evType = t
+			}
+		}
+		switch evType {
+		case "content_block_start":
+			idx := int(toFloat(raw["index"]))
+			a := &anthBlockAcc{}
+			accs[idx] = a
+			order = append(order, idx)
+			if cb, ok := raw["content_block"].(map[string]any); ok {
+				kind, _ := cb["type"].(string)
+				a.kind = kind
+				if id, ok := cb["id"].(string); ok {
+					a.id = id
+				}
+				if name, ok := cb["name"].(string); ok {
+					a.name = name
+				}
+			}
+		case "content_block_delta":
+			idx := int(toFloat(raw["index"]))
+			a := accs[idx]
+			if a == nil {
+				a = &anthBlockAcc{}
+				accs[idx] = a
+				order = append(order, idx)
+			}
+			delta, _ := raw["delta"].(map[string]any)
+			if delta == nil {
+				return
+			}
+			dType, _ := delta["type"].(string)
+			switch dType {
+			case "text_delta":
+				if s, ok := delta["text"].(string); ok {
+					a.text.WriteString(s)
+					emit(StreamEvent{Type: "text_delta", Text: s})
+				}
+			case "thinking_delta":
+				if s, ok := delta["thinking"].(string); ok {
+					a.thinking.WriteString(s)
+					a.kind = "thinking"
+				}
+			case "signature_delta":
+				if s, ok := delta["signature"].(string); ok {
+					a.signature.WriteString(s)
+				}
+			case "input_json_delta":
+				if s, ok := delta["partial_json"].(string); ok {
+					a.jsonInput.WriteString(s)
+					emit(StreamEvent{Type: "tool_args_delta", ToolIndex: idx, ToolID: a.id, ToolName: a.name, ToolArgsDelta: s})
+				}
+			}
+		case "message_delta":
+			if u, ok := raw["usage"].(map[string]any); ok {
+				emit(StreamEvent{Type: "usage", Usage: Usage{
+					InputTokens:  int(toFloat(u["input_tokens"])),
+					OutputTokens: int(toFloat(u["output_tokens"])),
+				}})
+			}
+		}
+	})
+	if scanErr != nil && scanErr != io.EOF {
+		slog.Error("anthropic SSE 解析失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(scanErr, 200))
+		return Message{}, fmt.Errorf("anthropic SSE 解析失败: %w", scanErr)
+	}
+	msg := Message{Role: "assistant"}
+	for _, idx := range order {
+		a := accs[idx]
+		switch a.kind {
+		case "tool_use":
+			msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.id, Name: a.name, Args: a.jsonInput.String()})
+		case "thinking":
+			msg.Blocks = append(msg.Blocks, Block{Kind: "reasoning", Text: a.thinking.String(), Signature: a.signature.String()})
+		default:
+			if a.text.Len() > 0 {
+				msg.Blocks = append(msg.Blocks, Block{Kind: "text", Text: a.text.String()})
+			} else if a.jsonInput.Len() > 0 && a.name != "" {
+				msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.id, Name: a.name, Args: a.jsonInput.String()})
+			}
+		}
+	}
+	emit(StreamEvent{Type: "done"})
+	slog.Info("anthropic 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "blocks", len(msg.Blocks), "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+	return msg, nil
+}

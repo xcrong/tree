@@ -1,0 +1,256 @@
+package providers
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/xcrong/tree/internal/logging"
+)
+
+// ChatProvider 是 OpenAI Chat Completion 真实现。
+// 坑：tool_calls 按 index 拼 arguments。
+type ChatProvider struct {
+	BaseURL string
+	Model   string
+	APIKey  string
+	HTTP    *http.Client
+}
+
+func NewChatProvider(baseURL, model, apiKey string, client *http.Client) *ChatProvider {
+	return &ChatProvider{BaseURL: strings.TrimRight(baseURL, "/"), Model: model, APIKey: apiKey, HTTP: client}
+}
+
+func (p *ChatProvider) Kind() string      { return "chat" }
+func (p *ChatProvider) ModelName() string { return p.Model }
+
+func (p *ChatProvider) endpoint() string {
+	if strings.HasSuffix(p.BaseURL, "/chat/completions") {
+		return p.BaseURL
+	}
+	return p.BaseURL + "/chat/completions"
+}
+
+type chatToolCall struct {
+	ID       string `json:"id,omitempty"`
+	Type     string `json:"type,omitempty"`
+	Function struct {
+		Name      string `json:"name,omitempty"`
+		Arguments string `json:"arguments,omitempty"`
+	} `json:"function,omitempty"`
+}
+
+type chatMessage struct {
+	Role       string         `json:"role"`
+	Content    any            `json:"content,omitempty"`
+	ToolCalls  []chatToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string         `json:"tool_call_id,omitempty"`
+}
+
+type chatRequest struct {
+	Model    string        `json:"model"`
+	Messages []chatMessage `json:"messages"`
+	Tools    []any         `json:"tools,omitempty"`
+	Stream   bool          `json:"stream"`
+}
+
+// toProvider 内部统一转 Chat 协议。
+func toChatRequest(model string, req ChatReq) chatRequest {
+	out := chatRequest{Model: model, Stream: true}
+	for _, m := range req.Messages {
+		switch m.Role {
+		case "tool":
+			for _, b := range m.Blocks {
+				if b.Kind != "toolresult" {
+					continue
+				}
+				out.Messages = append(out.Messages, chatMessage{
+					Role:       "tool",
+					Content:    b.Text,
+					ToolCallID: b.ToolID,
+				})
+			}
+		case "assistant":
+			var texts []string
+			var calls []chatToolCall
+			for _, b := range m.Blocks {
+				switch b.Kind {
+				case "text":
+					texts = append(texts, b.Text)
+				case "reasoning":
+					texts = append(texts, b.Text)
+				case "toolcall":
+					c := chatToolCall{ID: b.ToolID, Type: "function"}
+					c.Function.Name = b.Name
+					c.Function.Arguments = b.Args
+					calls = append(calls, c)
+				}
+			}
+			msg := chatMessage{Role: "assistant"}
+			if len(texts) > 0 {
+				msg.Content = strings.Join(texts, "")
+			}
+			msg.ToolCalls = calls
+			out.Messages = append(out.Messages, msg)
+		default: // user|system
+			var texts []string
+			for _, b := range m.Blocks {
+				if b.Kind == "text" || b.Kind == "reasoning" {
+					texts = append(texts, b.Text)
+				}
+			}
+			role := m.Role
+			if role == "" {
+				role = "user"
+			}
+			out.Messages = append(out.Messages, chatMessage{Role: role, Content: strings.Join(texts, "")})
+		}
+	}
+	for _, t := range req.Tools {
+		params := t.Parameters
+		if params == nil {
+			params = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		out.Tools = append(out.Tools, map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        t.Name,
+				"description": t.Description,
+				"parameters":  params,
+			},
+		})
+	}
+	return out
+}
+
+type chatDelta struct {
+	Content   *string `json:"content,omitempty"`
+	Role      *string `json:"role,omitempty"`
+	ToolCalls []struct {
+		Index    int     `json:"index"`
+		ID       *string `json:"id,omitempty"`
+		Function *struct {
+			Name      *string `json:"name,omitempty"`
+			Arguments *string `json:"arguments,omitempty"`
+		} `json:"function,omitempty"`
+	} `json:"tool_calls,omitempty"`
+}
+
+type chatChunk struct {
+	Choices []struct {
+		Delta        chatDelta `json:"delta"`
+		FinishReason *string   `json:"finish_reason,omitempty"`
+	} `json:"choices"`
+	Usage *struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+	} `json:"usage,omitempty"`
+}
+
+type chatCallAcc struct {
+	id   string
+	name string
+	args strings.Builder
+}
+
+// Stream 发真 HTTP+SSE，按 index 拼 arguments，拼完整 toolcall 再返回。
+// 只记 endpoint/model/计数/耗时/usage，不记 Key 与 payload 全量。
+func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error) {
+	start := time.Now()
+	model := p.Model
+	if req.Model != "" {
+		model = req.Model
+	}
+	body, err := json.Marshal(toChatRequest(model, req))
+	if err != nil {
+		slog.Error("chat 编码请求失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 200))
+		return Message{}, err
+	}
+	slog.Debug("chat 请求", "endpoint", p.endpoint(), "model", model, "msgs", len(req.Messages), "tools", len(req.Tools), "payloadBytes", len(body))
+	headers := map[string]string{}
+	if p.APIKey != "" {
+		headers["Authorization"] = "Bearer " + p.APIKey
+	}
+	resp, err := postSSE(ctx, httpClientOrDefault(p.HTTP), p.endpoint(), headers, body)
+	if err != nil {
+		slog.Error("chat 首字节失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
+		return Message{}, err
+	}
+	defer resp.Body.Close()
+
+	var text strings.Builder
+	accs := map[int]*chatCallAcc{}
+	order := []int{}
+	var usage Usage
+	emit := func(e StreamEvent) {
+		if e.Type == "usage" {
+			usage = e.Usage
+		}
+		if sink != nil {
+			sink(e)
+		}
+	}
+	scanErr := scanSSE(resp.Body, func(se sseEvent) {
+		data := strings.TrimSpace(se.Data)
+		if data == "" || data == "[DONE]" {
+			return
+		}
+		var ch chatChunk
+		dec := json.NewDecoder(bytes.NewBufferString(data))
+		dec.UseNumber()
+		if err := dec.Decode(&ch); err != nil {
+			return
+		}
+		if ch.Usage != nil {
+			emit(StreamEvent{Type: "usage", Usage: Usage{InputTokens: ch.Usage.PromptTokens, OutputTokens: ch.Usage.CompletionTokens}})
+			return
+		}
+		for _, c := range ch.Choices {
+			if c.Delta.Content != nil && *c.Delta.Content != "" {
+				text.WriteString(*c.Delta.Content)
+				emit(StreamEvent{Type: "text_delta", Text: *c.Delta.Content})
+			}
+			for _, tc := range c.Delta.ToolCalls {
+				a, ok := accs[tc.Index]
+				if !ok {
+					a = &chatCallAcc{}
+					accs[tc.Index] = a
+					order = append(order, tc.Index)
+				}
+				if tc.ID != nil && *tc.ID != "" {
+					a.id = *tc.ID
+				}
+				if tc.Function != nil {
+					if tc.Function.Name != nil && *tc.Function.Name != "" {
+						a.name = *tc.Function.Name
+					}
+					if tc.Function.Arguments != nil && *tc.Function.Arguments != "" {
+						a.args.WriteString(*tc.Function.Arguments)
+						emit(StreamEvent{Type: "tool_args_delta", ToolIndex: tc.Index, ToolID: a.id, ToolName: a.name, ToolArgsDelta: *tc.Function.Arguments})
+					}
+				}
+			}
+		}
+	})
+	if scanErr != nil && scanErr != io.EOF {
+		slog.Error("chat SSE 解析失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(scanErr, 200))
+		return Message{}, fmt.Errorf("chat SSE 解析失败: %w", scanErr)
+	}
+	msg := Message{Role: "assistant"}
+	if text.Len() > 0 {
+		msg.Blocks = append(msg.Blocks, Block{Kind: "text", Text: text.String()})
+	}
+	for _, idx := range order {
+		a := accs[idx]
+		msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.id, Name: a.name, Args: a.args.String()})
+	}
+	emit(StreamEvent{Type: "done"})
+	slog.Info("chat 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "toolcalls", len(order), "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+	return msg, nil
+}

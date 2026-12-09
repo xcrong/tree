@@ -1,0 +1,108 @@
+package session
+
+import "fmt"
+
+// Branch 是 tree 唯一的筐+活一体节点。
+// Depth 0=Branch根筐（只调度，不跑LLM），1=Session，2=SubSession。
+// Project/Thread 概念已吃掉：单 Workspace 即旧 Project，多 Workspace 即旧 Thread。
+const (
+	MaxDepth       = 2
+	MaxRunningSubs = 4
+)
+
+type Status string
+
+const (
+	StatusPending          Status = "pending"
+	StatusRunning          Status = "running"
+	StatusAwaitingApproval Status = "awaiting_approval"
+	StatusSucceeded        Status = "succeeded"
+	StatusFailed           Status = "failed"
+	StatusCancelled        Status = "cancelled"
+)
+
+type SessionKind string
+
+const (
+	KindWorker   SessionKind = "worker"   // 实现，全工具，可再开子
+	KindScout    SessionKind = "scout"    // 搜集，ReadOnly，禁 fork
+	KindReviewer SessionKind = "reviewer" // 审 Diff，出 verdict，不自动合回
+)
+
+// Workspace 是范围不是拷贝。全 Branch 共享同一份磁盘 checkout。
+type Workspace struct {
+	Path     string
+	Repo     string   // git remote 指纹，搬家后 Locate 用
+	Scope    []string // 允许的路径前缀，空=全仓
+	ReadOnly bool
+}
+
+// Block/Message 是内部统一表示，三协议只做转换（见 AGENTS.md §3）。
+type Block struct {
+	Kind   string // text|reasoning|toolcall|toolresult
+	Text   string
+	ToolID string
+	Name   string
+	Args   string
+	IsErr  bool
+}
+
+type Message struct {
+	Role   string // user|assistant|tool
+	Blocks []Block
+}
+
+type Branch struct {
+	ID         string
+	ParentID   string
+	Children   []string
+	Depth      int // 0/1/2
+	Kind       SessionKind
+	Goal       string
+	Status     Status
+	Messages   []Message
+	Summary    string
+	Diff       []byte
+	Verdict    string // reviewer 专用：approve / request_changes
+	Workspaces []Workspace
+}
+
+// ValidateDepth 禁止超过两级会话。
+func (b *Branch) ValidateDepth() error {
+	if b.Depth < 0 || b.Depth > MaxDepth {
+		return fmt.Errorf("depth %d 越界，最大 %d", b.Depth, MaxDepth)
+	}
+	if b.Depth == 0 && b.Kind != "" {
+		return fmt.Errorf("Depth0 根筐不跑 LLM，Kind 必须为空")
+	}
+	return nil
+}
+
+// CanFork 只有 worker 且 Depth<2 能开子。Depth2 按钮灰掉。
+func (b *Branch) CanFork() error {
+	if b.Depth >= MaxDepth {
+		return fmt.Errorf("已到最大深度 %d，禁止再 fork", MaxDepth)
+	}
+	if b.Depth > 0 && (b.Kind == KindScout || b.Kind == KindReviewer) {
+		return fmt.Errorf("%s 禁止再开子", b.Kind)
+	}
+	return nil
+}
+
+// DefaultCWD 工具缺路径时用第一个可写 Workspace。
+func (b *Branch) DefaultCWD() (string, error) {
+	for _, w := range b.Workspaces {
+		if !w.ReadOnly && w.Path != "" {
+			return w.Path, nil
+		}
+	}
+	return "", fmt.Errorf("无可写 Workspace，跨仓必须显式指路径")
+}
+
+// CheckRunningLimit 同父下同时 running 上限 4，第 5 个排队。
+func CheckRunningLimit(running int) error {
+	if running >= MaxRunningSubs {
+		return fmt.Errorf("同父 running 已满 %d，请排队", MaxRunningSubs)
+	}
+	return nil
+}
