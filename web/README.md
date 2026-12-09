@@ -1,6 +1,6 @@
 # tree-web
 
-tree agent harness 的 Web UI（React + BlockNote）。只做展示与交互壳，
+tree agent harness 的 Web UI（React + TipTap + react-markdown）。只做展示与交互壳，
 以后端契约为准；后端未就绪时显示离线空态，不编任何假数据。
 
 ## 许可（必读）
@@ -8,12 +8,11 @@ tree agent harness 的 Web UI（React + BlockNote）。只做展示与交互壳�
 | 依赖 | 许可 | 结论 |
 |---|---|---|
 | ProseMirror | MIT（官网明示可商用） | 随便用 |
-| TipTap 核心（`ueberdosis/tiptap`） | MIT | 随便用，**Pro 扩展别碰** |
-| BlockNote 核心（`@blocknote/core/react/mantine`） | MPL-2.0 | 允许闭源商用；义务仅一条：改了 BN 自己的源文件才需公开。本项目只调包、不改 BN 源码 |
+| TipTap 核心（`@tiptap/react` + `@tiptap/starter-kit`） | MIT | 随便用，**Pro 扩展别碰** |
+| react-markdown + remark-gfm | MIT | 历史只读渲染，随便用 |
 
-**禁装 `@blocknote/xl-*`**（`xl-ai/xl-pdf/xl-docx/...` 是 `GPL-3.0 OR PROPRIETARY`，
-闭源用须买 Business）。`package.json` 只锁核心三件，CI/验收用
-`grep -r "xl-" package.json` 卡住。
+历史渲染走 `react-markdown`（纯 React，无编辑器 schema），
+输入走单 TipTap 实例（`StarterKit` 仅段落），不装 BlockNote/Mantine。
 
 ## 开发
 
@@ -29,16 +28,17 @@ bun run build
 ## 布局（AGENTS.md §5）
 
 - 侧栏：Branch(0/1/2) 树，手写；Depth2 的 spawn 入口不渲染（MaxDepth=2）。
-- 中央：单文档（Notion 形），一分支一个可编辑 editor，无独立 composer。
+- 中央：单文档（Notion 形），历史只读 + 尾部 TipTap 输入，无独立 composer。
   - 标题 `h1` = Goal；user 原话进引用块；
-    assistant 正文经 markdown 解析进排版块；
-    toolcall + 紧随 tool 结果按 ToolID 配对压成 `toolrun` 自定义块
+    assistant 正文经 `react-markdown + remark-gfm` 解析进排版块；
+    toolcall + 紧随 tool 结果按 ToolID 配对压成 `toolrun` 纯 React 折叠块
    （`Ran N commands ›` / `$ cmd`，默认折叠，点开展开暗色 terminal）；
-    孤儿 tool 结果回退代码块；subagent 进文档下方单行导航
-    （`Subagent created: goal (kind) ›`，整行可点跳转）。
-- 输入：文档尾独立输入块（历史只读锁死，只有尾块可编辑），
-  当前块 `Cmd/Ctrl+Enter` 发给 agent发送后清空；历史块改不动，
-  SSE 刷新不再丢输入光标。
+    孤儿 tool 结果回退代码块；spawn 在调用处内联子分支卡
+    （`Subagent created: goal (kind) ›`，整行可点跳转）；
+    done 在 user 消息位置内联一行（点跳子分支）。
+  - reasoning 进原生 `details` 折叠块，不再走代码块。
+- 输入：文档尾 TipTap 单实例（仅段落），`Cmd/Ctrl+Enter` 发送后清空回焦；
+  切分支清空输入；历史纯只读，SSE 刷新不丢输入光标。
 - 底部：瘦状态栏（provider 选择器 + model 选择器 + usage/后端状态；两项选项均来自 `GET /api/providers`，切换走 `POST /api/providers/current`）。
 
 ## 后端联调点
@@ -70,4 +70,3 @@ bun run build
 ## 未验证项（声明）
 
 - 真机浏览器渲染 / IME 中文输入：仅 `bun run build` 通过，未在浏览器实测。
-- BlockNote 版本升级：锁定 `0.26.x` 核心三件；升级前重查 xl-* 污染。

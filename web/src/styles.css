@@ -65,15 +65,39 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 /* 流：单列全宽左对齐，无气泡 */
 .stream { display: flex; flex-direction: column; gap: var(--s4); max-width: 860px; }
 .stream-empty { color: var(--dim); font-size: 13px; padding: var(--s4) 0; }
+.stream-title { font-size: 22px; line-height: 1.4; margin: 0; }
+.seg { display: flex; flex-direction: column; gap: var(--s2); }
 .span .role-tag { font-size: 11px; color: var(--dim); margin-bottom: 2px; }
 
-/* BlockNote 去气泡：历史 + 尾输入拼成一页，编辑器边框透明 */
-.stream.doc .bn-container, .tail-input .bn-container { border: none; background: transparent; box-shadow: none; }
-/* 两段 editor（历史只读 + 尾输入）都不画底：.bn-editor 默认刷白 + 圆角，
-   会在 #fafafa 页底上切出两张卡片，灰槽即色差来源；透明后整页同一底色 */
-.stream.doc .bn-editor, .tail-input .bn-editor { background-color: transparent; padding: var(--s1) 0; }
-/* 尾输入块：文档最后一块，可向上滚动，不贴底；与历史无缝拼成一页（无边框无底色） */
+/* user 原话：引用块 */
+.user-quote { margin: 0; padding: 2px 0 2px var(--s3); border-left: 3px solid var(--border); color: var(--text); font-size: 13px; line-height: 1.7; white-space: pre-wrap; }
+
+/* assistant 正文：react-markdown 排版 */
+.md-body { font-size: 13px; line-height: 1.7; word-break: break-word; }
+.md-body > *:first-child { margin-top: 0; }
+.md-body > *:last-child { margin-bottom: 0; }
+.md-body p { margin: 6px 0; }
+.md-body h1, .md-body h2, .md-body h3, .md-body h4 { margin: 12px 0 6px; line-height: 1.4; }
+.md-body ul, .md-body ol { margin: 6px 0; padding-left: 22px; }
+.md-body blockquote { margin: 6px 0; padding: 2px 0 2px var(--s3); border-left: 3px solid var(--border); color: #444; }
+.md-body pre { background: #f6f8fa; border: 1px solid var(--border); border-radius: 6px; padding: var(--s2) var(--s3); overflow-x: auto; font-size: 12px; }
+.md-body code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: #f0f0f0; border-radius: 4px; padding: 1px 5px; }
+.md-body pre code { background: none; padding: 0; }
+.md-body table { border-collapse: collapse; margin: 8px 0; font-size: 12px; }
+.md-body th, .md-body td { border: 1px solid var(--border); padding: 4px 8px; }
+.md-body a { color: var(--accent); }
+
+/* reasoning：原生 details 折叠 */
+.reasoning-block { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); padding: var(--s2) var(--s3); }
+.reasoning-head { cursor: pointer; font-size: 12px; color: var(--dim); }
+.reasoning-body { font-size: 12px; color: #444; white-space: pre-wrap; word-break: break-word; margin: var(--s2) 0 0; max-height: 320px; overflow-y: auto; }
+.orphan-code { font-size: 12px; background: #f7f7f7; border: 1px solid var(--border); border-radius: 6px; padding: var(--s2) var(--s3); white-space: pre-wrap; word-break: break-word; margin: 0; }
+
+/* 尾输入块：消息流最后一个可编辑段落，与历史无缝拼成一页（无边框无底色，不是 composer 卡片） */
 .tail-input { min-height: 96px; margin-top: var(--s1); scroll-margin-bottom: 40vh; }
+.tail-input .tiptap, .tail-input .tail-editor { background: transparent; border: none; padding: var(--s1) 0; font-size: 13px; line-height: 1.7; outline: none; }
+.tail-input .tiptap p, .tail-input .tail-editor p { margin: 4px 0; }
+.tail-input .ProseMirror:focus { outline: none; }
 
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: var(--s3) 14px; }
 .card-title { font-size: 12px; font-weight: 600; color: var(--dim); margin-bottom: var(--s2); }
@@ -87,18 +111,6 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 .live-plain .live-tool { margin: var(--s1) 0 0; }
 .cursor { display: inline-block; margin-left: 2px; color: var(--accent); animation: blink 1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
-
-.reasoning .fold-head { background: none; border: none; cursor: pointer; font-size: 13px; display: flex; gap: 6px; padding: 0; }
-.fold-body { font-size: 12px; color: #444; white-space: pre-wrap; margin: 8px 0 0; }
-
-.tool-row { border-top: 1px solid var(--border); padding: var(--s2) 0; }
-.tool-row:first-of-type { border-top: none; }
-.tool-head { display: flex; gap: var(--s2); align-items: center; font-size: 12px; }
-.tool-name { background: #f0f0f0; border-radius: 4px; padding: 2px var(--s2); }
-.tool-id { color: var(--dim); }
-.tool-args, .tool-result { font-size: 12px; background: #f7f7f7; border-radius: 6px; padding: var(--s2) var(--s3); white-space: pre-wrap; margin: var(--s2) 0 0; }
-.tool-result.err { background: #fdecea; }
-.err-badge { font-size: 11px; color: #d1242f; border: 1px solid #d1242f; border-radius: 4px; padding: 0 5px; }
 
 /* ---- toolrun（Delta 式工具回合）：一行折叠头 + 暗色 terminal ---- */
 .toolrun { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); overflow: hidden; }
@@ -133,14 +145,6 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 .file-row { display: flex; justify-content: space-between; font-size: 12px; padding: 2px 0; }
 .file-lines { color: var(--dim); }
 .diff-stat { font-size: 13px; }
-
-/* ---- 输入块（滚动区外） ---- */
-.composer { border-top: 1px solid var(--border); background: var(--panel); padding: 8px 16px; }
-.composer-editor { border: 1px solid var(--border); border-radius: 8px; min-height: 64px; padding: 4px 8px; }
-.composer-bar { display: flex; justify-content: space-between; align-items: center; padding-top: 6px; }
-.hint { font-size: 12px; color: var(--dim); }
-.send { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 6px 16px; cursor: pointer; }
-.send:disabled { background: #aaa; cursor: not-allowed; }
 
 /* ---- 底瘦状态栏 ---- */
 .statusbar { display: flex; gap: var(--s4); align-items: center; padding: 0 var(--s4); background: var(--panel); border-top: 1px solid var(--border); font-size: 12px; height: 36px; }

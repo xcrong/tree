@@ -3,20 +3,19 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "tree agent harness web UI — React plus BlockNote core",
+  "description": "tree agent harness web UI — React plus TipTap",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview"
   },
   "dependencies": {
-    "@blocknote/core": "^0.27.2",
-    "@blocknote/mantine": "^0.27.2",
-    "@blocknote/react": "^0.27.2",
-    "@mantine/core": "^7.14.0",
-    "@mantine/hooks": "^7.14.0",
+    "@tiptap/react": "^2.27.3",
+    "@tiptap/starter-kit": "^2.27.3",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "react-markdown": "^9",
+    "remark-gfm": "^4"
   },
   "devDependencies": {
     "@types/react": "^18.3.3",
