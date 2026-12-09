@@ -1,6 +1,6 @@
 # treeagent — AGENTS.md
 
-> Go + Viva 的 agent harness。名字 Tree：世界就是一棵树，树上只长 Branch。
+> Go + Viva 的 agent harness。名字 Tree：世界就是一棵树，树上只长 Branch。愿景：代码版 Notion，一切皆块（侧栏是 page 树，Branch 是块容器，Block 是内容）。
 
 ## 1. 一等公民：Branch（Project + Thread 合一）
 
