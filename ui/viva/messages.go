@@ -21,9 +21,33 @@ const (
 	radiusMsg = float32(12)
 )
 
-// messages 画中消息流：ui.Scroll 承载气泡列（引擎自带 Follow 贴底），
-// user 右蓝 Bubble、assistant 左卡、tool 折叠、status 辅助字；流式增量跟随到底。
-// 空态走 empty.View。
+// Tool Activity 三档（对齐 Delta）：standard 连续 tool 行收组、collapse 连 feed
+// 自身的折叠一起折、latest 组里只露最新一条。user/assistant 正文永远直接可见，
+// 不受档位影响（正文不是折叠项）。
+const (
+	toolModeStandard = "standard"
+	toolModeCollapse = "collapse"
+	toolModeLatest   = "latest"
+)
+
+// toolModes 是 Choice 的档位顺序，与 Delta 的展示顺序一致。
+var toolModes = []string{toolModeStandard, toolModeCollapse, toolModeLatest}
+
+// toolModeLabel 给 Choice 档位配 Delta 同名标签。
+func toolModeLabel(mode string) string {
+	switch mode {
+	case toolModeCollapse:
+		return "Collapse All"
+	case toolModeLatest:
+		return "Show Latest"
+	default:
+		return "Standard"
+	}
+}
+
+// messages 画中消息流：ui.Scroll 承载气泡列（引擎自带 Follow 贴底），顶部
+// Tool Activity 切换条，user 右蓝 Bubble、assistant 左卡、tool 分组折叠、status 辅助字；
+// 流式增量跟随到底。空态走 empty.View。
 //
 // 滚动链路（根因备忘）：旧 messagescroller 是 ScrollAt 受控区，wheel 经
 // Config.OnScroll 分发——本仓 main/tests 均未接线，滚轮天然失灵；且手工
@@ -41,13 +65,20 @@ func (m *Model) messages(c ui.C) {
 		}, nil).Grow(1)
 		return
 	}
+	// 切换条先声明：Choice 声明即写值，下面同帧读到的 mode 就是刚选中的档。
+	total, pending := toolCounts(msgs)
+	m.toolActivityBar(c, total, pending)
 	m.mu.Lock()
 	follow := m.follow
+	mode := m.toolMode
 	m.mu.Unlock()
+	if mode == "" {
+		mode = toolModeStandard
+	}
 	area := ui.Scroll(c).Grow(1).FillWidth().Follow(follow).AlwaysScrollbars()
 	area.Children(func() {
 		ui.Column(c).Gap(spaceGap).Pad(spaceGap).FillWidth().Children(func() {
-			m.messageBlocks(c, msgs)
+			m.messageBlocks(c, msgs, mode)
 			if streaming != "" {
 				m.streamingRow(c, streaming)
 			}
@@ -67,30 +98,93 @@ func (m *Model) messages(c ui.C) {
 	}
 }
 
+// toolActivityBar 是消息流顶部的 Tool Activity 控制条：三档 Choice + 计数 Badge，
+// 有工具在跑时加 Spinner（Spinner 自己排帧，空闲不画）。
+// Choice 声明即写值（绑定 &m.toolMode），切档在同一帧生效。
+func (m *Model) toolActivityBar(c ui.C, total, pending int) {
+	ui.Row(c).FillWidth().Gap(spaceGap).PadX(12).PadY(4).Items(ui.Center).Children(func() {
+		ui.Text(c, "Tool Activity").FontSize(fontAux).Muted()
+		ui.Choice(c, m.ToolModePtr(), toolModes, toolModeLabel)
+		switch {
+		case pending > 0:
+			ui.Spinner(c)
+			ui.Badge(c, fmt.Sprintf("%d 进行中", pending)).FontSize(fontAux)
+		case total > 0:
+			ui.Badge(c, fmt.Sprintf("%d", total)).FontSize(fontAux)
+		}
+	})
+}
+
+// foldHeader 是一处折叠的两种画法：standard/latest 交给 Collapsible（点开合），
+// collapse 只画标题、不画开合——连 feed 自身的折叠（思考/exchange/subagent）一起折。
+// 只画标题时不碰 state.Open，切回 standard 就恢复用户原来的开合状态。
+func foldHeader(c ui.C, st *ui.CollapsibleState, mode, title string, content func()) {
+	if mode == toolModeCollapse {
+		ui.Text(c, title).FontSize(fontBody)
+		return
+	}
+	ui.Collapsible(c, st, title, content)
+}
+
 // messageBlocks 把 feed 切成可声明块：连续 N≥2 的 agent 行收进一个
-// exchange 折叠组，其余行逐行按角色渲染。下标一律用原 feed 下标，
-// 保证 md/code/collapsible 等行缓存 append-only 稳定。
-func (m *Model) messageBlocks(c ui.C, msgs []RenderedMsg) {
+// exchange 折叠组，连续 N≥2 的 tool 行收进一个 Tool Activity 组，其余行逐行按角色渲染。
+// 下标一律用原 feed 下标，保证 md/code/collapsible 等行缓存 append-only 稳定。
+func (m *Model) messageBlocks(c ui.C, msgs []RenderedMsg, mode string) {
 	for i := 0; i < len(msgs); {
-		if msgs[i].Role == "agent" {
+		switch {
+		case msgs[i].Role == "agent":
 			j := i
 			for j < len(msgs) && msgs[j].Role == "agent" {
 				j++
 			}
 			if j-i >= 2 {
-				m.exchangeGroup(c, i, msgs[i:j])
+				m.exchangeGroup(c, i, msgs[i:j], mode)
+				i = j
+				continue
+			}
+		case groupableTool(msgs[i]):
+			j := i
+			for j < len(msgs) && groupableTool(msgs[j]) {
+				j++
+			}
+			if j-i >= 2 {
+				m.toolActivityGroup(c, i, msgs[i:j], mode)
 				i = j
 				continue
 			}
 		}
-		m.messageRow(c, i, msgs[i])
+		m.messageRow(c, i, msgs[i], mode)
 		i++
 	}
 }
 
+// groupableTool 是能进 Tool Activity 组的行：subagent 前缀的 tool 行走独立卡，不并组。
+func groupableTool(msg RenderedMsg) bool {
+	if msg.Role != "tool" {
+		return false
+	}
+	_, isSub := subagentToolName(msg.Text)
+	return !isSub
+}
+
+// toolCounts 数 Tool Activity 管的 tool 行：total 与仍在跑（未 done）的 pending。
+// subagent 前缀的 tool 行不归它管，不计入。
+func toolCounts(msgs []RenderedMsg) (total, pending int) {
+	for _, msg := range msgs {
+		if !groupableTool(msg) {
+			continue
+		}
+		total++
+		if !msg.ToolDone {
+			pending++
+		}
+	}
+	return total, pending
+}
+
 // messageRow 按角色分发气泡。新增 agent/subagent 系角色只做展示层折叠，
 // 不改 engine 事件与 feed 口径（见 model.go ApplyEvent）。
-func (m *Model) messageRow(c ui.C, i int, msg RenderedMsg) {
+func (m *Model) messageRow(c ui.C, i int, msg RenderedMsg, mode string) {
 	switch msg.Role {
 	case "assistant":
 		m.assistantBubble(c, i, msg.Text, msg.Meta)
@@ -99,18 +193,18 @@ func (m *Model) messageRow(c ui.C, i int, msg RenderedMsg) {
 		m.assistantBubble(c, i, msg.Text, msg.Meta)
 	case "subagent":
 		name, detail := splitNameBody(msg.Text)
-		m.subagentCard(c, i, name, detail, msg.Meta, false)
+		m.subagentCard(c, i, name, detail, msg.Meta, false, mode)
 	case "subagent_done":
 		name, detail := splitNameBody(msg.Text)
-		m.subagentCard(c, i, name, detail, msg.Meta, true)
+		m.subagentCard(c, i, name, detail, msg.Meta, true, mode)
 	case "tool":
 		if name, ok := subagentToolName(msg.Text); ok {
-			m.subagentCard(c, i, name, msg.Text, msg.Meta, msg.ToolDone)
+			m.subagentCard(c, i, name, msg.Text, msg.Meta, msg.ToolDone, mode)
 		} else {
-			m.toolRow(c, i, msg)
+			m.toolRow(c, i, msg, mode)
 		}
 	case "reasoning":
-		m.reasoningRow(c, i, msg)
+		m.reasoningRow(c, i, msg, mode)
 	case "status":
 		if msg.IsErr {
 			m.errorBar(c, msg.Text)
@@ -161,9 +255,20 @@ func (m *Model) streamingRow(c ui.C, text string) {
 	})
 }
 
-// toolRow tool 行：▶/✓ 前缀 + 只读 codeeditor 折叠。
-func (m *Model) toolRow(c ui.C, i int, msg RenderedMsg) {
+// toolRow 单条 tool 行：▶/✓ 前缀 + 只读 codeeditor 折叠；不成组时裹一层哑卡。
+func (m *Model) toolRow(c ui.C, i int, msg RenderedMsg, mode string) {
 	theme := c.Theme()
+	ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
+		ui.Column(c).MaxWidthPercent(92).FillWidth().Radius(radiusMsg).
+			Background(theme.Muted).Pad(spaceGap).PadX(12).Children(func() {
+			m.toolFold(c, i, msg, mode)
+		})
+	})
+}
+
+// toolFold 是 tool 行本体（组内行直接复用，不再叠一层哑卡）：
+// 折叠详情里放只读 codeeditor，state 按原 feed 下标存 toolOpen。
+func (m *Model) toolFold(c ui.C, i int, msg RenderedMsg, mode string) {
 	m.mu.Lock()
 	st, ok := m.toolOpen[i]
 	if !ok {
@@ -175,19 +280,53 @@ func (m *Model) toolRow(c ui.C, i int, msg RenderedMsg) {
 	if msg.ToolDone {
 		prefix = "✓"
 	}
-	title := fmt.Sprintf("%s %s", prefix, msg.Text)
+	foldHeader(c, st, mode, fmt.Sprintf("%s %s", prefix, msg.Text), func() {
+		m.codeRow(c, i, msg.Text)
+	})
+}
+
+// toolActivityGroup 把连续 tool 行收进一个 Tool Activity 组：
+// standard 逐行可点开合，collapse 只剩组头（foldHeader 已折），
+// latest 只画组内最新一行；组头自带 ▶/✓ 与步数，append-only 下标当 key。
+func (m *Model) toolActivityGroup(c ui.C, start int, members []RenderedMsg, mode string) {
+	theme := c.Theme()
+	m.mu.Lock()
+	st, ok := m.toolGroup[start]
+	if !ok {
+		// 新组默认展开：Standard 下工具行直接可读，用户可手动折起。
+		st = &ui.CollapsibleState{Open: true}
+		m.toolGroup[start] = st
+	}
+	m.mu.Unlock()
+	done := 0
+	for _, msg := range members {
+		if msg.ToolDone {
+			done++
+		}
+	}
+	prefix := "▶"
+	if done == len(members) {
+		prefix = "✓"
+	}
+	title := fmt.Sprintf("%s Tool Activity · %d", prefix, len(members))
+	first := 0
+	if mode == toolModeLatest && len(members) > 1 {
+		first = len(members) - 1
+	}
 	ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
 		ui.Column(c).MaxWidthPercent(92).FillWidth().Radius(radiusMsg).
 			Background(theme.Muted).Pad(spaceGap).PadX(12).Children(func() {
-			ui.Collapsible(c, st, title, func() {
-				m.codeRow(c, i, msg.Text)
+			foldHeader(c, st, mode, title, func() {
+				for k := first; k < len(members); k++ {
+					m.toolFold(c, start+k, members[k], mode)
+				}
 			})
 		})
 	})
 }
 
 // reasoningRow 思考折叠行。
-func (m *Model) reasoningRow(c ui.C, i int, msg RenderedMsg) {
+func (m *Model) reasoningRow(c ui.C, i int, msg RenderedMsg, mode string) {
 	theme := c.Theme()
 	m.mu.Lock()
 	st, ok := m.reasonOpen[i]
@@ -199,7 +338,7 @@ func (m *Model) reasoningRow(c ui.C, i int, msg RenderedMsg) {
 	ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
 		ui.Column(c).MaxWidthPercent(92).FillWidth().Radius(radiusMsg).
 			Background(theme.Muted).Pad(spaceGap).PadX(12).Children(func() {
-			ui.Collapsible(c, st, "思考过程", func() {
+			foldHeader(c, st, mode, "思考过程", func() {
 				ui.Wrap(c, msg.Text).FontSize(fontAux).Muted()
 			})
 		})
@@ -208,8 +347,9 @@ func (m *Model) reasoningRow(c ui.C, i int, msg RenderedMsg) {
 
 // subagentCard SubAgent 折叠卡：创建时标题 "Subagent created: <名> ›"，
 // 完成后 "✓ Subagent <名> 回来：<Summary 一行>"；展开露 Goal/Kind/状态/进分支。
-// state 走 ui.State（key 与 toolOpen/reasonOpen 行空间不重叠），默认收起。
-func (m *Model) subagentCard(c ui.C, i int, name, detail, meta string, done bool) {
+// state 走 ui.State（key 与 toolOpen/reasonOpen 行空间不重叠），默认收起；
+// Collapse All 档下只画标题（foldHeader），切回 Standard 恢复原开合。
+func (m *Model) subagentCard(c ui.C, i int, name, detail, meta string, done bool, mode string) {
 	theme := c.Theme()
 	title := fmt.Sprintf("Subagent created: %s ›", name)
 	if done {
@@ -226,7 +366,7 @@ func (m *Model) subagentCard(c ui.C, i int, name, detail, meta string, done bool
 	ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
 		ui.Column(c).MaxWidthPercent(92).FillWidth().Radius(radiusMsg).
 			Background(theme.Muted).Pad(spaceGap).PadX(12).Children(func() {
-			ui.Collapsible(c, st, title, func() {
+			foldHeader(c, st, mode, title, func() {
 				if detail != "" {
 					m.mdRow(c, i, detail)
 					m.branchChips(c, i, detail)
@@ -252,15 +392,16 @@ func (m *Model) subagentCard(c ui.C, i int, name, detail, meta string, done bool
 }
 
 // exchangeGroup 连续 agent 间消息折叠组："Exchanged N agent messages ›"，
-// 展开后逐条同 assistant 卡渲染。key 取组首 feed 下标，append-only 稳定。
-func (m *Model) exchangeGroup(c ui.C, start int, members []RenderedMsg) {
+// 展开后逐条同 assistant 卡渲染；Collapse All 档下只画标题（foldHeader）。
+// key 取组首 feed 下标，append-only 稳定。
+func (m *Model) exchangeGroup(c ui.C, start int, members []RenderedMsg, mode string) {
 	theme := c.Theme()
 	title := fmt.Sprintf("Exchanged %d agent messages ›", len(members))
 	st := ui.State[ui.CollapsibleState](c, fmt.Sprintf("exch-%d", start))
 	ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
 		ui.Column(c).MaxWidthPercent(92).FillWidth().Radius(radiusMsg).
 			Background(theme.Muted).Pad(spaceGap).PadX(12).Children(func() {
-			ui.Collapsible(c, st, title, func() {
+			foldHeader(c, st, mode, title, func() {
 				for k, msg := range members {
 					m.assistantBubble(c, start+k, msg.Text, msg.Meta)
 				}

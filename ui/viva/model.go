@@ -101,6 +101,7 @@ type Model struct {
 	follow          bool
 	scrollOffset    float32
 	maxOffset       float32
+	toolMode        string // Tool Activity 三档：standard|collapse|latest（见 messages.go）
 	page            string // chat|settings
 
 	settingsDefault  string
@@ -115,11 +116,24 @@ type Model struct {
 	newKeyPlain      string
 	settingsStatus   string
 
-	branchList ui.ListState
+	// 侧栏树（sidebar.go）：branches → 可见行只在数据/过滤/折叠变化时重建，
+	// page 逐帧只读；ui.Tree 虚拟化，禁 Scroll+for。
+	tree              ui.TreeState
+	sideRows          []sidebarRow
+	sideNodeFn        func(int) ui.TreeNode
+	sideLabelFn       func(int) string
+	sideKind          string
+	sideStatus        string
+	sideKindApplied   string
+	sideStatusApplied string
+	sideCollapsed     map[string]bool
+	filterOpen        ui.CollapsibleState
+
 	stream     *messagescroller.State
 	md         map[int]*markdown.State
 	code       map[int]*codeeditor.Editor
 	toolOpen   map[int]*ui.CollapsibleState
+	toolGroup  map[int]*ui.CollapsibleState // Tool Activity 组，key 取组首 feed 下标
 	reasonOpen map[int]*ui.CollapsibleState
 	// 事件泵走 ui.Effect（dev/release 双通）：run 阻塞收 events，
 	// page 每帧声明 ui.Effect(c, m.pump, m.pumpGen)，Take 到即 Apply
@@ -146,10 +160,12 @@ func NewModel(engine transport.Engine, root, chat session.Branch, provs []provid
 		currentProvider:  current,
 		status:           "idle",
 		follow:           true,
+		toolMode:         toolModeStandard,
 		page:             "chat",
 		md:               map[int]*markdown.State{},
 		code:             map[int]*codeeditor.Editor{},
 		toolOpen:         map[int]*ui.CollapsibleState{},
+		toolGroup:        map[int]*ui.CollapsibleState{},
 		reasonOpen:       map[int]*ui.CollapsibleState{},
 		settingsDefault:  current,
 		settingsMaxSubs:  "4",
@@ -191,6 +207,17 @@ func NewModel(engine transport.Engine, root, chat session.Branch, provs []provid
 			return ev, nil
 		}
 	})
+	// 侧栏树：过滤默认全量、过滤行默认展开；TreeState 的 Node/Label/Key
+	// 存成方法值一次（逐帧取方法值会分配），再按初始 root+chat 重建可见行；
+	// 后续 SetBranches/ApplyEvent 各自补齐。
+	m.sideKind, m.sideKindApplied = "all", "all"
+	m.sideStatus, m.sideStatusApplied = "all", "all"
+	m.filterOpen.Open = true
+	m.sideNodeFn, m.sideLabelFn = m.sidebarNode, m.sidebarLabel
+	m.tree.Key = m.sidebarKey
+	m.tree.Label = m.sideLabelFn
+	m.tree.Node = m.sideNodeFn
+	m.rebuildSideRowsLocked()
 	return m
 }
 
@@ -205,6 +232,7 @@ func (m *Model) SetBranches(root session.Branch, all []session.Branch) {
 		views = append(views, viewOf(b))
 	}
 	m.branches = views
+	m.rebuildSideRowsLocked()
 }
 
 // HydrateFeedFromBranch 把已恢复的 Engine 分支历史回填进消息流。
@@ -357,6 +385,9 @@ func (m *Model) ActiveBranchID() string {
 
 // DraftPtr 供 TextField 绑定（IME 原生）。
 func (m *Model) DraftPtr() *string { return &m.draft }
+
+// ToolModePtr 供 Tool Activity 三档 Choice 绑定，声明即写值。
+func (m *Model) ToolModePtr() *string { return &m.toolMode }
 
 // ProviderIDs 是配置里的供应商 ID（magpie 优先）。
 func (m *Model) ProviderIDs() []string {
@@ -547,6 +578,9 @@ func (m *Model) ApplyEvent(ev transport.Event) {
 			Status:     session.StatusPending,
 			Workspaces: 1, CanFork: true,
 		})
+		// 事件只带 goal，没有 ParentID/Workspace 路径：行先按 Depth1 挂在
+		// 最近的上级下（rebuild 里有兜底），后续迭代补齐字段。
+		m.rebuildSideRowsLocked()
 		m.status = "新分支：" + goal
 	case transport.EventTurnStarted:
 		m.status = "running…"
@@ -674,10 +708,16 @@ func (m *Model) markLastToolDoneLocked() {
 }
 
 func (m *Model) setBranchStatusLocked(id string, s session.Status) {
+	changed := false
 	for i := range m.branches {
 		if m.branches[i].ID == id {
 			m.branches[i].Status = s
+			changed = true
 		}
+	}
+	// 状态过滤按 Status 取舍行，状态一变可见行就得重拍。
+	if changed {
+		m.rebuildSideRowsLocked()
 	}
 }
 

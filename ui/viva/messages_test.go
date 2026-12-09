@@ -7,6 +7,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/ui"
 
 	"github.com/xcrong/tree/internal/session"
@@ -319,4 +320,195 @@ func TestSubagentToolRowName(t *testing.T) {
 
 	// 普通 tool 行仍走 toolRow（▶/✓ 折叠），不断言画法，只断言分类函数。
 	var _ = transport.EventBranchCreated
+}
+
+// newChatModel 是消息流测试的共通 Model：stub engine + 一个 chat 分支。
+func newChatModel(t *testing.T) *Model {
+	t.Helper()
+	ctx := context.Background()
+	eng := newStubEngine()
+	ws := []session.Workspace{{Path: t.TempDir()}}
+	chat := eng.CreateBranch(ctx, "main", ws)
+	root := session.Branch{ID: "root", Depth: 0, Goal: "tree", Status: session.StatusPending, Workspaces: ws}
+	return NewModel(eng, root, chat, testProviders(), "magpie", eng.Subscribe())
+}
+
+// openChatDriver 起 headless 驱动并画好首帧。
+func openChatDriver(t *testing.T, m *Model) *app.Driver {
+	t.Helper()
+	light := gfx.LightTheme()
+	page := ui.NewPage(ui.PageConfig{View: m.Page, Theme: &light})
+	inv := new(app.Invalidator)
+	driver, err := app.NewDriver(ui.Configure(page, app.Config{
+		Title: "tree-chat", Width: 900, Height: 600, Invalidator: inv,
+	}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(driver.Close)
+	inv.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	return driver
+}
+
+// setFeed 直接落一份 feed（绕过 Engine）：消息流渲染的底稿。
+func setFeed(m *Model, feed []RenderedMsg) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.feed = feed
+	m.follow = true
+}
+
+// clickLabel 按可达名点一下并重画。
+func clickLabel(t *testing.T, driver *app.Driver, label string) {
+	t.Helper()
+	h, ok := hitByLabel(driver, label)
+	if !ok {
+		t.Fatalf("找不到 %q 的命中；现有 label：%q", label, hitLabels(driver))
+	}
+	clickCenter(t, driver, h)
+}
+
+// TestToolActivityModes 三档回归：Standard 分组逐行可见，Collapse All 折掉组内行，
+// Show Latest 只露组内最新；user/assistant 正文三档下都在。
+func TestToolActivityModes(t *testing.T) {
+	m := newChatModel(t)
+	setFeed(m, []RenderedMsg{
+		{Role: "user", Text: "跑两份测试"},
+		{Role: "tool", Text: "run-a", ToolDone: true},
+		{Role: "tool", Text: "run-b", ToolDone: true},
+		{Role: "assistant", Text: "两份都过了"},
+	})
+	driver := openChatDriver(t, m)
+
+	joined := snapshotTexts(driver)
+	for _, want := range []string{"Tool Activity · 2", "run-a", "run-b", "两份都过了"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("Standard 缺 %q，前 30 段：%q", want, firstN(snapshotTextsList(driver), 30))
+		}
+	}
+
+	clickLabel(t, driver, "Collapse All")
+	joined = snapshotTexts(driver)
+	if !strings.Contains(joined, "Tool Activity · 2") {
+		t.Fatalf("Collapse All 后组头应保留，前 30 段：%q", firstN(snapshotTextsList(driver), 30))
+	}
+	for _, gone := range []string{"run-a", "run-b"} {
+		if strings.Contains(joined, gone) {
+			t.Fatalf("Collapse All 后组内行 %q 应折起，前 30 段：%q", gone, firstN(snapshotTextsList(driver), 30))
+		}
+	}
+	if !strings.Contains(joined, "两份都过了") {
+		t.Fatalf("Collapse All 折掉了正文，前 30 段：%q", firstN(snapshotTextsList(driver), 30))
+	}
+
+	clickLabel(t, driver, "Show Latest")
+	joined = snapshotTexts(driver)
+	if !strings.Contains(joined, "run-b") || strings.Contains(joined, "run-a") {
+		t.Fatalf("Show Latest 应只露最新一行，前 30 段：%q", firstN(snapshotTextsList(driver), 30))
+	}
+
+	clickLabel(t, driver, "Standard")
+	if got := snapshotTexts(driver); !strings.Contains(got, "run-a") || !strings.Contains(got, "run-b") {
+		t.Fatalf("切回 Standard 后两行应都回来，前 30 段：%q", firstN(snapshotTextsList(driver), 30))
+	}
+}
+
+// TestCollapseAllFoldsFeed Collapse All 连 feed 自身的折叠一起折：思考/exchange/
+// subagent 的标题还在、正文不在；assistant 正文照旧可见。
+func TestCollapseAllFoldsFeed(t *testing.T) {
+	m := newChatModel(t)
+	setFeed(m, []RenderedMsg{
+		{Role: "reasoning", Text: "想一下"},
+		{Role: "subagent", Text: "scout-x\n详情不该露面"},
+		{Role: "agent", Text: "agent-note-1"},
+		{Role: "agent", Text: "agent-note-2"},
+		{Role: "assistant", Text: "正文永远可见"},
+	})
+	driver := openChatDriver(t, m)
+
+	clickLabel(t, driver, "Collapse All")
+	joined := snapshotTexts(driver)
+	for _, want := range []string{"思考过程", "Subagent created: scout-x ›", "Exchanged 2 agent messages ›", "正文永远可见"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("Collapse All 后缺标题 %q，前 30 段：%q", want, firstN(snapshotTextsList(driver), 30))
+		}
+	}
+	for _, gone := range []string{"想一下", "详情不该露面", "agent-note-1"} {
+		if strings.Contains(joined, gone) {
+			t.Fatalf("Collapse All 后 %q 应折起，前 30 段：%q", gone, firstN(snapshotTextsList(driver), 30))
+		}
+	}
+}
+
+// TestHydrateFeedGroupsTools 重启回填的 tool 行照样进 Tool Activity 组：
+// sessions/*.jsonl 回放出的两条连续 toolcall 在 chat 里是一个组，正文还在。
+func TestHydrateFeedGroupsTools(t *testing.T) {
+	m := newChatModel(t)
+	m.HydrateFeedFromBranch(session.Branch{
+		ID: "br_1", Depth: 1, Kind: session.KindWorker, Goal: "main",
+		Messages: []session.Message{
+			{Role: "user", Blocks: []session.Block{{Kind: "text", Text: "hi"}}},
+			{Role: "assistant", Blocks: []session.Block{
+				{Kind: "toolcall", Name: "read"},
+				{Kind: "toolcall", Name: "write"},
+				{Kind: "text", Text: "回填完成"},
+			}},
+		},
+	})
+	driver := openChatDriver(t, m)
+	joined := snapshotTexts(driver)
+	for _, want := range []string{"hi", "Tool Activity · 2", "read", "write", "回填完成"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("回填后缺 %q，前 30 段：%q", want, firstN(snapshotTextsList(driver), 30))
+		}
+	}
+}
+
+// TestToolActivityHeadless 走 skill §5 的 headless 检查：帧无裁切/溢出（layout clean）、
+// 三档选择器按可达名可点、树里有对应控件。实窗（IME/焦点/GPU）不在单测范围。
+func TestToolActivityHeadless(t *testing.T) {
+	m := newChatModel(t)
+	setFeed(m, []RenderedMsg{
+		{Role: "user", Text: "跑两份测试"},
+		{Role: "tool", Text: "run-a", ToolDone: true},
+		{Role: "tool", Text: "run-b", ToolDone: true},
+		{Role: "assistant", Text: "两份都过了"},
+	})
+	light := gfx.LightTheme()
+	page := ui.NewPage(ui.PageConfig{View: m.Page, Theme: &light})
+	session, err := headless.Open(ui.Configure(page, app.Config{
+		Title: "tree-headless", Width: 900, Height: 600,
+	}), nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(session.Close)
+
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("layout 不干净：%v", err)
+	}
+	for _, label := range []string{"Standard", "Collapse All", "Show Latest"} {
+		if _, ok := session.Hit(label); !ok {
+			t.Fatalf("三档选择器缺 %q，树：%q", label, session.Tree(""))
+		}
+	}
+	if !session.HasText("Tool Activity · 2") {
+		t.Fatalf("Standard 下缺工具组，文本：%q", firstN(session.Texts(), 30))
+	}
+	if err := session.ClickLabel("Collapse All"); err != nil {
+		t.Fatal(err)
+	}
+	if session.HasText("run-a") || !session.HasText("两份都过了") {
+		t.Fatalf("Collapse All 后应为“组头在、组内行折”，文本：%q", firstN(session.Texts(), 30))
+	}
+	// 窄窗（720 宽）下 Tool Activity 条不许溢出：选择器 + 计数换行也不裁切。
+	if err := session.Resize(720, 640); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Expect("layout", "clean"); err != nil {
+		t.Fatalf("窄窗 layout 不干净：%v", err)
+	}
 }
