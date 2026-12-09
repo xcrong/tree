@@ -1,4 +1,4 @@
-import { memo, useMemo, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Thread } from "../types";
@@ -44,6 +44,59 @@ function parseSpawnResult(text: string): { subthreadId: string; title: string } 
   } catch {
     return { subthreadId: "", title: "" };
   }
+}
+
+// opencode 式折叠组：连续的思考+工具（无正文隔断）收成一行 “N tools, M thoughts”，默认收起。
+// 组内严格保序：按到达顺序穿插渲染，相邻工具仍合并为一张 ToolRunView。
+type GroupSeqItem =
+  | { t: "thought"; text: string; key: string }
+  | { t: "tool"; item: ToolItem; key: string };
+
+function RunGroupView({ seq }: { seq: GroupSeqItem[] }) {
+  const [open, setOpen] = useState(false);
+  const thoughts = seq.filter((s) => s.t === "thought").length;
+  const tools = seq.filter((s) => s.t === "tool").length;
+  const failed = seq.some((s) => s.t === "tool" && s.item.isErr);
+  const parts: string[] = [];
+  if (tools > 0) parts.push(`${tools} tool${tools > 1 ? "s" : ""}`);
+  if (thoughts > 0) parts.push(`${thoughts} thought${thoughts > 1 ? "s" : ""}`);
+  const summary = parts.join(", ") || "run";
+  // 组内按原顺序渲染：思考即原单卡，相邻工具合并一张卡。
+  const body: ReactNode[] = [];
+  let batch: ToolItem[] = [];
+  let batchKey = "";
+  const flushBatch = () => {
+    if (batch.length === 0) return;
+    const s = batch.length === 1 ? `$ ${batch[0].name}` : `$ ${batch.map((i) => i.name).join(" · ")}`;
+    body.push(<ToolRunView key={`b-${batchKey}`} summary={s} items={[...batch]} />);
+    batch = [];
+    batchKey = "";
+  };
+  for (const s of seq) {
+    if (s.t === "thought") {
+      flushBatch();
+      body.push(
+        <details className="reasoning-block" key={s.key}>
+          <summary className="reasoning-head">思考</summary>
+          <pre className="reasoning-body">{s.text}</pre>
+        </details>,
+      );
+    } else {
+      if (batch.length === 0) batchKey = s.key;
+      batch.push(s.item);
+    }
+  }
+  flushBatch();
+  return (
+    <div className="toolrun">
+      <button className="toolrun-head" onClick={() => setOpen((o) => !o)} title={open ? "折叠" : "展开"}>
+        <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
+        {tools > 0 && <span className={`dot status-${failed ? "failed" : "succeeded"}`} />}
+        <span className="toolrun-summary">{summary}</span>
+      </button>
+      {open && <div className="toolrun-body">{body}</div>}
+    </div>
+  );
 }
 
 // 历史流：memo 冻住，已完成的消息 delta 期不再重解析。
@@ -151,56 +204,48 @@ const ThreadHistory = memo(function ThreadHistory({
             {/* 段内正文：assistant 正文 markdown；连续工具调用合并为一张 toolrun 卡（仿 opencode 折叠），spawn 卡保持调用处内联，tool 结果跳过（已在调用点并入）。 */}
             {(() => {
               const nodes: ReactNode[] = [];
-              let pending: { b: (typeof msgs)[number]["Blocks"][number]; key: string }[] = [];
-              const flushPending = () => {
-                if (pending.length === 0) return;
-                const items: ToolItem[] = pending.map(({ b }) => {
-                  const name = (b.Name || "tool").trim();
-                  const r = results.get(b.ToolID);
-                  return { name, args: b.Args, output: r ? r.text : "(no result)", isErr: r ? r.isErr : false };
-                });
-                const summary =
-                  items.length === 1 ? `$ ${items[0].name}` : `$ ${items.map((i) => i.name).join(" · ")}`;
-                nodes.push(<ToolRunView key={`tg-${k0(nodes.length)}-${pending[0].key}`} summary={summary} items={items} />);
-                pending = [];
+              let pendingSeq: GroupSeqItem[] = [];
+              // 连续思考+工具收成一个 opencode 式折叠组，遇到正文/spawn/孤儿/段尾才 flush。
+              // pendingSeq 按到达顺序攒，flush 与展开均保序，相邻工具才合并。
+              const flushGroup = () => {
+                if (pendingSeq.length === 0) return;
+                const thoughtCount = pendingSeq.filter((s) => s.t === "thought").length;
+                const toolItems = pendingSeq.filter((s) => s.t === "tool").map((s) => (s as { t: "tool"; item: ToolItem }).item);
+                const gkey = `g-${nodes.length}-${pendingSeq[0].key.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+                if (thoughtCount === 0) {
+                  const summary =
+                    toolItems.length === 1 ? `$ ${toolItems[0].name}` : `$ ${toolItems.map((i) => i.name).join(" · ")}`;
+                  nodes.push(<ToolRunView key={gkey} summary={summary} items={toolItems} />);
+                } else if (pendingSeq.length === 1 && pendingSeq[0].t === "thought") {
+                  // 单条思考免套娃，保持原单卡。
+                  const t = pendingSeq[0] as { t: "thought"; text: string; key: string };
+                  nodes.push(
+                    <div key={gkey}>
+                      <details className="reasoning-block">
+                        <summary className="reasoning-head">思考</summary>
+                        <pre className="reasoning-body">{t.text}</pre>
+                      </details>
+                    </div>,
+                  );
+                } else {
+                  nodes.push(<RunGroupView key={gkey} seq={[...pendingSeq]} />);
+                }
+                pendingSeq = [];
               };
-              // 简单递增 key（段内唯一即可，flush 后 pending 清空不影响）。
-              const k0 = (n: number) => `n${n}`;
               for (let k = restStart; k < seg.end; k++) {
                 const m = msgs[k];
                 if (m.Role === "assistant") {
                   for (let bi = 0; bi < (m.Blocks ?? []).length; bi++) {
                     const b = m.Blocks[bi];
                     if ((b.Kind as string) === "reasoning_encrypted") continue;
-                    if (b.Kind === "reasoning") {
+                    if (b.Kind === "reasoning" || b.Kind === "reasoning_summary") {
                       if (!b.Text.trim()) continue;
-                      flushPending();
-                      nodes.push(
-                        <div key={`r-${k}-${bi}`}>
-                          <details className="reasoning-block">
-                            <summary className="reasoning-head">思考</summary>
-                            <pre className="reasoning-body">{b.Text}</pre>
-                          </details>
-                        </div>,
-                      );
-                      continue;
-                    }
-                    if (b.Kind === "reasoning_summary") {
-                      if (!b.Text.trim()) continue;
-                      flushPending();
-                      nodes.push(
-                        <div key={`rs-${k}-${bi}`}>
-                          <details className="reasoning-block">
-                            <summary className="reasoning-head">思考</summary>
-                            <pre className="reasoning-body">{b.Text}</pre>
-                          </details>
-                        </div>,
-                      );
+                      pendingSeq.push({ t: "thought", text: b.Text, key: `${k}-${bi}` });
                       continue;
                     }
                     if (b.Kind === "text") {
                       if (!b.Text.trim()) continue;
-                      flushPending();
+                      flushGroup();
                       nodes.push(
                         <div className="md-body" key={`t-${k}-${bi}`}>
                           <ReactMarkdown remarkPlugins={[remarkGfm]}>{b.Text}</ReactMarkdown>
@@ -212,7 +257,7 @@ const ThreadHistory = memo(function ThreadHistory({
                       if ((b.Name || "").trim() === "spawn") {
                         const r = results.get(b.ToolID);
                         const info = parseSpawnResult(r?.text ?? "");
-                        flushPending();
+                        flushGroup();
                         if (info.subthreadId) {
                           const child = childrenById.get(info.subthreadId);
                           nodes.push(
@@ -243,8 +288,16 @@ const ThreadHistory = memo(function ThreadHistory({
                         }
                         continue;
                       }
-                      // 非 spawn：先攒起来，遇到正文/spawn/段尾再整组合并为一张卡。
-                      pending.push({ b, key: `${k}-${bi}` });
+                      // 非 spawn：按到达顺序攒，遇到正文/spawn/段尾再整组合并为折叠组。
+                      {
+                        const name = (b.Name || "tool").trim();
+                        const r = results.get(b.ToolID);
+                        pendingSeq.push({
+                          t: "tool",
+                          key: `${k}-${bi}`,
+                          item: { name, args: b.Args, output: r ? r.text : "(no result)", isErr: r ? r.isErr : false },
+                        });
+                      }
                       continue;
                     }
                   }
@@ -252,7 +305,7 @@ const ThreadHistory = memo(function ThreadHistory({
                   // 已配对结果已在调用点并入 toolrun，不再展开；孤儿回退代码块（先 flush 待合并组保序）。
                   const orphans = (m.Blocks ?? []).filter((b) => b.Kind === "toolresult" && !callIds.has(b.ToolID));
                   if (orphans.length === 0) continue;
-                  flushPending();
+                  flushGroup();
                   nodes.push(
                     <div key={`o-${k}`}>
                       {orphans.map((b, bi) => (
@@ -264,7 +317,7 @@ const ThreadHistory = memo(function ThreadHistory({
                   );
                 }
               }
-              flushPending();
+              flushGroup();
               return <>{nodes}</>;
             })()}
           </section>
