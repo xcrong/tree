@@ -41,6 +41,13 @@ type BranchView struct {
 	Status     session.Status
 	Workspaces int
 	CanFork    bool
+	// 主页/工作台新增（不动现有字段语义）：
+	// ParentID 供 thread 树挂载；HasDiff 供顶栏 Merge 亮灭；
+	// WorkspacePath 供会话副标题/项目行/状态栏。
+	// 注意：ApplyEvent 补发的行暂无这三者（事件只带 goal），后续迭代补齐。
+	ParentID      string
+	HasDiff       bool
+	WorkspacePath string
 }
 
 func viewOf(b session.Branch) BranchView {
@@ -48,14 +55,21 @@ func viewOf(b session.Branch) BranchView {
 	if goal == "" {
 		goal = b.ID
 	}
+	path := ""
+	if len(b.Workspaces) > 0 {
+		path = b.Workspaces[0].Path
+	}
 	return BranchView{
-		ID:         b.ID,
-		Goal:       goal,
-		Depth:      b.Depth,
-		Kind:       b.Kind,
-		Status:     b.Status,
-		Workspaces: len(b.Workspaces),
-		CanFork:    b.CanFork() == nil,
+		ID:            b.ID,
+		Goal:          goal,
+		Depth:         b.Depth,
+		Kind:          b.Kind,
+		Status:        b.Status,
+		Workspaces:    len(b.Workspaces),
+		CanFork:       b.CanFork() == nil,
+		ParentID:      b.ParentID,
+		HasDiff:       len(b.Diff) > 0,
+		WorkspacePath: path,
 	}
 }
 

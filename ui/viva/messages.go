@@ -2,6 +2,7 @@ package viva
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
@@ -9,7 +10,6 @@ import (
 	"github.com/vivaui/viva/ui/codeeditor"
 	"github.com/vivaui/viva/ui/empty"
 	"github.com/vivaui/viva/ui/markdown"
-	"github.com/vivaui/viva/ui/messagescroller"
 )
 
 // 字阶：标题 15 / 正文 13 / 辅助 11；间距 8；圆角 12。
@@ -21,9 +21,16 @@ const (
 	radiusMsg = float32(12)
 )
 
-// messages 画中消息流：messagescroller 承载气泡列，
+// messages 画中消息流：ui.Scroll 承载气泡列（引擎自带 Follow 贴底），
 // user 右蓝 Bubble、assistant 左卡、tool 折叠、status 辅助字；流式增量跟随到底。
 // 空态走 empty.View。
+//
+// 滚动链路（根因备忘）：旧 messagescroller 是 ScrollAt 受控区，wheel 经
+// Config.OnScroll 分发——本仓 main/tests 均未接线，滚轮天然失灵；且手工
+// follow 用“上帧 maxOffset 快照”当本帧 Offset，内容变高后当帧仍画在旧位，
+// 又无 RequestFrame，下帧永不来，底部被 composer 盖住。改用 ui.Scroll 后
+// RouteWheel 直达（无需外部接线），Follow 由引擎在 layout 内 pin 到新尾，
+// 单帧即贴底；model 的 follow/scrollOffset/maxOffset 只做回写观测。
 func (m *Model) messages(c ui.C) {
 	msgs := m.Messages()
 	streaming := m.StreamingText()
@@ -35,40 +42,73 @@ func (m *Model) messages(c ui.C) {
 		return
 	}
 	m.mu.Lock()
-	offset := m.scrollOffset
-	if m.follow {
-		offset = m.maxOffset
-	}
+	follow := m.follow
 	m.mu.Unlock()
-	st := m.stream
-	st.Offset = offset
-	st.Content = func(cc ui.C) {
-		ui.Column(cc).Gap(spaceGap).Pad(spaceGap).FillWidth().Children(func() {
-			for i := range msgs {
-				m.messageRow(cc, i, msgs[i])
-			}
+	area := ui.Scroll(c).Grow(1).FillWidth().Follow(follow).AlwaysScrollbars()
+	area.Children(func() {
+		ui.Column(c).Gap(spaceGap).Pad(spaceGap).FillWidth().Children(func() {
+			m.messageBlocks(c, msgs)
 			if streaming != "" {
-				m.streamingRow(cc, streaming)
+				m.streamingRow(c, streaming)
 			}
 		})
-	}
-	messagescroller.View(c, "Messages", st).Grow(1)
-	g := st.Geometry()
+	})
+	st := area.ScrollState()
 	m.mu.Lock()
-	m.maxOffset = g.MaxOffset
-	if m.follow {
-		m.scrollOffset = g.MaxOffset
-	}
+	m.scrollOffset = st.Offset
+	m.maxOffset = st.Max()
+	atEnd := st.AtEnd()
+	// 引擎 Follow 在用户上滚时 detach、滚回底部自动回附；回写只做观测同步。
+	m.follow = atEnd || (follow && st.Following())
+	needFrame := m.follow && !atEnd
 	m.mu.Unlock()
+	if needFrame {
+		c.Canvas().RequestFrame()
+	}
 }
 
-// messageRow 按角色分发气泡。
+// messageBlocks 把 feed 切成可声明块：连续 N≥2 的 agent 行收进一个
+// exchange 折叠组，其余行逐行按角色渲染。下标一律用原 feed 下标，
+// 保证 md/code/collapsible 等行缓存 append-only 稳定。
+func (m *Model) messageBlocks(c ui.C, msgs []RenderedMsg) {
+	for i := 0; i < len(msgs); {
+		if msgs[i].Role == "agent" {
+			j := i
+			for j < len(msgs) && msgs[j].Role == "agent" {
+				j++
+			}
+			if j-i >= 2 {
+				m.exchangeGroup(c, i, msgs[i:j])
+				i = j
+				continue
+			}
+		}
+		m.messageRow(c, i, msgs[i])
+		i++
+	}
+}
+
+// messageRow 按角色分发气泡。新增 agent/subagent 系角色只做展示层折叠，
+// 不改 engine 事件与 feed 口径（见 model.go ApplyEvent）。
 func (m *Model) messageRow(c ui.C, i int, msg RenderedMsg) {
 	switch msg.Role {
 	case "assistant":
 		m.assistantBubble(c, i, msg.Text, msg.Meta)
+	case "agent":
+		// 单条 agent 行不成组时与 assistant 同卡，保证可见。
+		m.assistantBubble(c, i, msg.Text, msg.Meta)
+	case "subagent":
+		name, detail := splitNameBody(msg.Text)
+		m.subagentCard(c, i, name, detail, msg.Meta, false)
+	case "subagent_done":
+		name, detail := splitNameBody(msg.Text)
+		m.subagentCard(c, i, name, detail, msg.Meta, true)
 	case "tool":
-		m.toolRow(c, i, msg)
+		if name, ok := subagentToolName(msg.Text); ok {
+			m.subagentCard(c, i, name, msg.Text, msg.Meta, msg.ToolDone)
+		} else {
+			m.toolRow(c, i, msg)
+		}
 	case "reasoning":
 		m.reasoningRow(c, i, msg)
 	case "status":
@@ -91,7 +131,9 @@ func (m *Model) userBubble(c ui.C, text string) {
 
 // assistantBubble 左卡气泡：card.View 承载 + markdown 富渲染，
 // 正文包进 TextSelectionArea 可拖选复制（state 按行缓存，append-only 下标稳定），
-// meta usage 小字随卡走。
+// meta usage 小字随卡走；正文里若提到分支（[label](branch:x)/裸 branch:x），
+// 卡底配“进分支”按钮——markdown 的 safeLink 只放行 http(s)/mailto，
+// branch: 目标按正文渲染，导航走按钮（同一 enterBranch 通路）。
 func (m *Model) assistantBubble(c ui.C, i int, text, meta string) {
 	ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
 		card.View(c, card.Spec{}, func() {
@@ -101,6 +143,7 @@ func (m *Model) assistantBubble(c ui.C, i int, text, meta string) {
 				if meta != "" {
 					ui.Text(c, meta).FontSize(fontAux).Muted()
 				}
+				m.branchChips(c, i, text)
 			})
 		}).FillWidth().MaxWidthPercent(92)
 	})
@@ -163,6 +206,69 @@ func (m *Model) reasoningRow(c ui.C, i int, msg RenderedMsg) {
 	})
 }
 
+// subagentCard SubAgent 折叠卡：创建时标题 "Subagent created: <名> ›"，
+// 完成后 "✓ Subagent <名> 回来：<Summary 一行>"；展开露 Goal/Kind/状态/进分支。
+// state 走 ui.State（key 与 toolOpen/reasonOpen 行空间不重叠），默认收起。
+func (m *Model) subagentCard(c ui.C, i int, name, detail, meta string, done bool) {
+	theme := c.Theme()
+	title := fmt.Sprintf("Subagent created: %s ›", name)
+	if done {
+		sum := firstLine(detail)
+		if sum == "" {
+			sum = firstLine(meta)
+		}
+		if sum == "" {
+			sum = "完成"
+		}
+		title = fmt.Sprintf("✓ Subagent %s 回来：%s", name, sum)
+	}
+	st := ui.State[ui.CollapsibleState](c, fmt.Sprintf("sub-%d", i))
+	ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
+		ui.Column(c).MaxWidthPercent(92).FillWidth().Radius(radiusMsg).
+			Background(theme.Muted).Pad(spaceGap).PadX(12).Children(func() {
+			ui.Collapsible(c, st, title, func() {
+				if detail != "" {
+					m.mdRow(c, i, detail)
+					m.branchChips(c, i, detail)
+				}
+				if bv, ok := m.findBranch(name); ok {
+					ui.Row(c).Gap(spaceGap).Items(ui.Center).Children(func() {
+						ui.Text(c, "●").Color(kindColor(theme, bv)).FontSize(fontAux)
+						ui.Text(c, string(bv.Kind)).FontSize(fontAux).Muted()
+						if s := statusText(string(bv.Status)); s != "" {
+							ui.Text(c, s).FontSize(fontAux).Muted()
+						}
+						if ui.Button(c.KeyInt(i), "进分支").Clicked() {
+							m.enterBranch(bv.ID)
+						}
+					})
+				}
+				if meta != "" {
+					ui.Text(c, meta).FontSize(fontAux).Muted()
+				}
+			})
+		})
+	})
+}
+
+// exchangeGroup 连续 agent 间消息折叠组："Exchanged N agent messages ›"，
+// 展开后逐条同 assistant 卡渲染。key 取组首 feed 下标，append-only 稳定。
+func (m *Model) exchangeGroup(c ui.C, start int, members []RenderedMsg) {
+	theme := c.Theme()
+	title := fmt.Sprintf("Exchanged %d agent messages ›", len(members))
+	st := ui.State[ui.CollapsibleState](c, fmt.Sprintf("exch-%d", start))
+	ui.Row(c).FillWidth().Justify(ui.Start).Children(func() {
+		ui.Column(c).MaxWidthPercent(92).FillWidth().Radius(radiusMsg).
+			Background(theme.Muted).Pad(spaceGap).PadX(12).Children(func() {
+			ui.Collapsible(c, st, title, func() {
+				for k, msg := range members {
+					m.assistantBubble(c, start+k, msg.Text, msg.Meta)
+				}
+			})
+		})
+	})
+}
+
 // errorBar 失败红条。
 func (m *Model) errorBar(c ui.C, text string) {
 	theme := c.Theme()
@@ -181,6 +287,9 @@ func (m *Model) errorBar(c ui.C, text string) {
 
 // mdRow 画一行 assistant 文本，State 按行号缓存，append-only 下标稳定。
 // i==-1 为流式行，用独立 State 避免与已落盘行复用。
+// 行内链接可点：只吃落在链接上的 PointerUp（LinkIndex 回查编号，Link 取目标），
+// branch: 前缀或裸分支 ID/Goal 精确命中则进分支；外链与其他事件一律放行，
+// 不干扰 TextSelectionArea 拖选与 Scroll wheel。
 func (m *Model) mdRow(c ui.C, i int, text string) {
 	key := i
 	if i < 0 {
@@ -196,6 +305,20 @@ func (m *Model) mdRow(c ui.C, i int, text string) {
 	st.Source = text
 	st.Style.Size = fontBody
 	st.Style.LineHeight = fontBody * 1.625
+	st.Pointer = func(ev gfx.PointerEvent) gfx.EventResult {
+		if ev.Kind != gfx.PointerUp {
+			return gfx.EventResult{}
+		}
+		idx, ok := st.LinkIndex(ev.Target)
+		if !ok {
+			return gfx.EventResult{}
+		}
+		if id, ok := m.resolveBranchLink(st.Link(idx)); ok {
+			m.enterBranch(id)
+			return gfx.EventResult{Handled: true}
+		}
+		return gfx.EventResult{}
+	}
 	h := st.Height()
 	if h < 24 {
 		h = 24
@@ -216,6 +339,137 @@ func (m *Model) codeRow(c ui.C, i int, text string) {
 	ed.Snapshot.ReadOnly = true
 	ed.Snapshot.Wrap = true
 	codeeditor.View(c, fmt.Sprintf("tool-%d", i), ed).FillWidth().Height(96)
+}
+
+// branchChips 正文里的分支入口按钮：扫描 [label](branch:x) 与裸 branch:x
+// token，精确命中分支 ID/Goal 即配一个“进分支：<Goal> ›”按钮（点进对应分支）。
+// markdown 的 safeLink 只放行 http(s)/mailto，branch: 按正文渲染，
+// 故导航走这里的按钮；http 外链不配按钮、不误触。
+// key 取行号+序号，feed append-only 下标稳定；按钮在 TextSelectionArea 内
+// 照常收 press（复用其“内容可点”语义）。
+func (m *Model) branchChips(c ui.C, row int, text string) {
+	active := m.ActiveBranchID()
+	seen := map[string]bool{}
+	k := 0
+	for _, name := range branchMentionTokens(text) {
+		bv, ok := m.findBranch(name)
+		if !ok || bv.ID == active || seen[bv.ID] {
+			continue
+		}
+		seen[bv.ID] = true
+		if ui.Button(c.Key(fmt.Sprintf("br-%d-%d", row, k)), "进分支："+bv.Goal+" ›").Clicked() {
+			m.enterBranch(bv.ID)
+		}
+		k++
+	}
+}
+
+// branchMentionTokens 捡正文里的 branch: token（[label](branch:x) 与裸 token 通吃），
+// 取冒号后到空白或 )]>\"' 之一为止；返回去重前的原序。
+func branchMentionTokens(text string) []string {
+	var out []string
+	for i := 0; i < len(text); {
+		j := strings.Index(text[i:], "branch:")
+		if j < 0 {
+			break
+		}
+		rest := text[i+j+len("branch:"):]
+		end := strings.IndexAny(rest, " \t\n\r)]>\"'，。，；、！？!?,;:")
+		var tok string
+		if end < 0 {
+			tok = rest
+			i = len(text)
+		} else {
+			tok = rest[:end]
+			i = i + j + len("branch:") + end + 1
+		}
+		if tok = strings.TrimSpace(tok); tok != "" {
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+// findBranchByName 按分支 ID 或 Goal 精确匹配，供 subagent 卡与分支链接用。
+func (m *Model) findBranch(name string) (BranchView, bool) {
+	for _, b := range m.Branches() {
+		if b.ID == name || b.Goal == name {
+			return b, true
+		}
+	}
+	return BranchView{}, false
+}
+
+// enterBranch 切到指定分支：输入与顶栏跟过去（page 下帧生效）。
+// sidebar List 目前只读，消息流里的分支入口（subagent 卡按钮/markdown 分支链接）走这里。
+func (m *Model) enterBranch(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, b := range m.branches {
+		if b.ID == id {
+			m.branchID = id
+			m.status = "分支：" + b.Goal
+			return
+		}
+	}
+}
+
+// resolveBranchLink 把 markdown 链接目标解成 inner branch id：
+// "branch:<id-or-goal>" 前缀或裸 ID/Goal 精确匹配；对不上返回 false，
+// 调用方放行（外链不吞）。
+func (m *Model) resolveBranchLink(dest string) (string, bool) {
+	name := strings.TrimSpace(dest)
+	if rest, ok := strings.CutPrefix(name, "branch:"); ok {
+		name = strings.TrimSpace(rest)
+	}
+	if name == "" {
+		return "", false
+	}
+	if bv, ok := m.findBranch(name); ok {
+		return bv.ID, true
+	}
+	return "", false
+}
+
+// subagentToolName 把 tool 行名解成 subagent 卡：前缀 subagent（大小写不敏感），
+// 后接冒号/空格/横杠+名字；裸 "subagent" 则整行当名。非 subagent 工具返回 false，
+// 调用方保持原 toolRow 折叠不变。
+func subagentToolName(text string) (string, bool) {
+	t := strings.TrimSpace(text)
+	const prefix = "subagent"
+	if len(t) < len(prefix) || !strings.EqualFold(t[:len(prefix)], prefix) {
+		return "", false
+	}
+	rest := strings.TrimLeft(strings.TrimSpace(t[len(prefix):]), ":：-–—· ")
+	if rest == "" {
+		return t, true
+	}
+	return rest, true
+}
+
+// splitNameBody 首行当名、余下当详情（Goal/Summary 体）。
+func splitNameBody(text string) (name, body string) {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return "subagent", ""
+	}
+	if i := strings.IndexByte(t, '\n'); i >= 0 {
+		name, body = strings.TrimSpace(t[:i]), strings.TrimSpace(t[i+1:])
+	} else {
+		name, body = t, ""
+	}
+	if name == "" {
+		name = "subagent"
+	}
+	return name, body
+}
+
+// firstLine 取首行（折叠标题里的 Summary 一行）。
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return strings.TrimSpace(s[:i])
+	}
+	return strings.TrimSpace(s)
 }
 
 // dangerTint 供外部复用（设置页错误行）。
