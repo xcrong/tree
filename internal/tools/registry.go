@@ -17,7 +17,7 @@ type Registry struct {
 
 // NewRegistry 返回 read/list/write/exec/spawn 最小五工具，均默认放行（无审批）。
 // Parameters 字段名必须与 exec.go Execute 取法一致：
-// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/spawn{goal,kind}。
+// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/spawn{name,task,kind}。
 func NewRegistry() *Registry {
 	r := &Registry{tools: map[string]ToolDef{}}
 	r.Register(ToolDef{
@@ -75,16 +75,17 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "spawn",
-		Description: "开子分支，只建分支不自动跑",
+		Description: "开子分支并自动启动：name=子分支短标题（为空按 task 截断），task=派发给子分支的指令正文（必填），kind=worker|scout|reviewer（默认 worker）",
 		ReadOnly:    true,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"goal": map[string]any{"type": "string", "description": "子分支目标"},
+				"name": map[string]any{"type": "string", "description": "子分支短标题，为空按 task 截断 30 字"},
+				"task": map[string]any{"type": "string", "description": "派发给子分支的指令正文"},
 				"kind": map[string]any{"type": "string", "description": "分支类型", "enum": []string{"worker", "scout", "reviewer"}, "default": "worker"},
 			},
-			"required": []string{"goal"},
+			"required": []string{"task"},
 		},
 	})
 	return r

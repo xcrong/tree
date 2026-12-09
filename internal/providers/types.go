@@ -15,10 +15,10 @@ import (
 )
 
 // Block 是内部统一内容块，三协议只做转换。
-// Kind: text|reasoning|toolcall|toolresult
+// Kind: text|reasoning|toolcall|toolresult|dispatch（dispatch=父会话派发给子分支的首条指令，按 user 文本透传）
 // reasoning 块的 Signature 用于 Anthropic thinking+signature 原样回传。
 type Block struct {
-	Kind      string // text|reasoning|toolcall|toolresult
+	Kind      string // text|reasoning|toolcall|toolresult|dispatch
 	Text      string
 	ToolID    string
 	Name      string

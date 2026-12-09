@@ -5,7 +5,7 @@
 //   POST   /api/branches {goal, workspaces}
 //   GET    /api/branches/:id
 //   POST   /api/branches/:id/prompt {text}
-//   POST   /api/branches/:id/spawn {goal, kind?} -> 201 Branch
+//   POST   /api/branches/:id/spawn {name, task, kind?} -> 201 Branch（建后自动启动，首条为 dispatch 指令块）
 //   POST   /api/branches/:id/interrupt
 //   DELETE /api/branches/:id
 //   POST   /api/branches/:id/archive {archived}
@@ -80,7 +80,7 @@ export function createBranch(input: {
 
 export function spawnBranch(
   parentId: string,
-  input: { goal: string; kind?: string },
+  input: { name: string; task: string; kind?: string },
 ): Promise<Branch> {
   return req<any>(`/api/branches/${encodeURIComponent(parentId)}/spawn`, {
     method: "POST",

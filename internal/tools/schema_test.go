@@ -9,7 +9,7 @@ import (
 )
 
 // TestRegistryParameters 断言四工具补齐 JSON schema，且字段名与 exec.go 取法一致：
-// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/spawn{goal,kind}.
+// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/spawn{name,task,kind}.
 // 回归：exec 缺 schema 时 LLM 发 exec+{} 导致 17 败 0 胜全 cmd 为空。
 func TestRegistryParameters(t *testing.T) {
 	r := NewRegistry()
@@ -18,7 +18,7 @@ func TestRegistryParameters(t *testing.T) {
 		"list":  {"path"},
 		"write": {"path", "content"},
 		"exec":  {"cmd", "cwd"},
-		"spawn": {"goal", "kind"},
+		"spawn": {"name", "task", "kind"},
 	}
 	for name, fields := range wantFields {
 		def, ok := r.Get(name)
@@ -43,13 +43,13 @@ func TestRegistryParameters(t *testing.T) {
 	if req, _ := execDef.Parameters["required"].([]string); len(req) != 1 || req[0] != "cmd" {
 		t.Fatalf("exec required = %v, want [cmd]", execDef.Parameters["required"])
 	}
-	// spawn 只读（不拿 repo 写锁、不写 Diff），goal 必填，kind 默认 worker。
+	// spawn 只读（不拿 repo 写锁、不写 Diff），task 必填，kind 默认 worker。
 	spawnDef, _ := r.Get("spawn")
 	if !spawnDef.ReadOnly {
 		t.Fatal("spawn 应按读处理（ReadOnly=true）")
 	}
-	if req, _ := spawnDef.Parameters["required"].([]string); len(req) != 1 || req[0] != "goal" {
-		t.Fatalf("spawn required = %v, want [goal]", spawnDef.Parameters["required"])
+	if req, _ := spawnDef.Parameters["required"].([]string); len(req) != 1 || req[0] != "task" {
+		t.Fatalf("spawn required = %v, want [task]", spawnDef.Parameters["required"])
 	}
 }
 

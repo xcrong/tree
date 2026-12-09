@@ -79,6 +79,7 @@ export default function BlockStream({
       if (!branch) return;
       const key = branch.id + JSON.stringify(branch.messages ?? []);
       if (key === builtRef.current) return;
+      const dispatchSrc = branch.parentId || "—";
       const out: Parameters<typeof history.replaceBlocks>[1] = [
         { type: "heading", props: { level: 1 as const }, content: branch.goal || branch.id },
       ];
@@ -88,6 +89,14 @@ export default function BlockStream({
         const m = msgs[i];
         if (m.Role === "user") {
           for (const b of m.Blocks ?? []) {
+            if (b.Kind === "dispatch") {
+              if (!b.Text.trim()) continue;
+              out.push({
+                type: "paragraph",
+                content: `📌 来自父会话指令（${dispatchSrc}）：${b.Text.trim()}`,
+              });
+              continue;
+            }
             if (b.Kind !== "text" || !b.Text.trim()) continue;
             for (const p of splitParas(b.Text)) out.push({ type: "quote", content: p });
           }

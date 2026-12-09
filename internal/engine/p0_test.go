@@ -82,10 +82,10 @@ func TestDeleteWhileRunningFailsFast(t *testing.T) {
 
 // cancelDFS 环保护：Children 自环/互环/重复不得栈溢出，且被环指向的分支仍被取消。
 func TestCancelDFSWithCycle(t *testing.T) {
-	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	ctx := context.Background()
 	a := e.CreateBranch(ctx, "a", nil)
-	b, err := e.Spawn(ctx, a.ID, "b", session.KindWorker)
+	b, _, err := e.Spawn(ctx, a.ID, "b", "做点事", session.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}

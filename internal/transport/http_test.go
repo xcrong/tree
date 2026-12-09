@@ -45,31 +45,32 @@ func (f *fakeStore) CreateBranch(_ context.Context, goal string, ws []session.Wo
 	return *b
 }
 
-func (f *fakeStore) Spawn(_ context.Context, parentID, goal string, kind session.SessionKind) (session.Branch, error) {
+func (f *fakeStore) Spawn(_ context.Context, parentID, name, task string, kind session.SessionKind) (session.Branch, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	_ = task // fake 只建分支 Goal=name，不启动
 	p, ok := f.branches[parentID]
 	if !ok {
-		return session.Branch{}, fmt.Errorf("父分支 %s 不存在", parentID)
+		return session.Branch{}, "", fmt.Errorf("父分支 %s 不存在", parentID)
 	}
 	if p.Status == session.StatusArchived {
-		return session.Branch{}, fmt.Errorf("分支 %s 已归档，取消归档后可发", parentID)
+		return session.Branch{}, "", fmt.Errorf("分支 %s 已归档，取消归档后可发", parentID)
 	}
 	if p.Depth >= session.MaxDepth {
-		return session.Branch{}, fmt.Errorf("已到最大深度 %d，禁止再 spawn", session.MaxDepth)
+		return session.Branch{}, "", fmt.Errorf("已到最大深度 %d，禁止再 spawn", session.MaxDepth)
 	}
 	if kind == "" {
 		kind = session.KindWorker
 	}
 	child := &session.Branch{
 		ID: f.nextID(), ParentID: parentID, Depth: p.Depth + 1, Kind: kind,
-		Goal: goal, Status: session.StatusPending,
+		Goal: name, Status: session.StatusPending,
 		Workspaces: append([]session.Workspace(nil), p.Workspaces...),
 	}
 	f.branches[child.ID] = child
 	p.Children = append(p.Children, child.ID)
-	f.bus.Publish(Event{Type: EventBranchCreated, BranchID: child.ID, ParentID: parentID, Payload: goal})
-	return *child, nil
+	f.bus.Publish(Event{Type: EventBranchCreated, BranchID: child.ID, ParentID: parentID, Payload: name})
+	return *child, "", nil
 }
 
 func (f *fakeStore) GetBranch(id string) (session.Branch, bool) {
@@ -279,8 +280,8 @@ func TestHTTPBranchLifecycle(t *testing.T) {
 	}
 }
 
-// TestHTTPSpawn 开子分支：成功 201 回全量 → 空 goal 400 → 非法 kind 400 →
-// 父不存在 404 → Depth2 再 spawn 409。
+// TestHTTPSpawn 开子分支并自动启动：成功 201 回全量 → 空 task 400 → 非法 kind 400 →
+// 父不存在 404 → Depth2 再 spawn 409；name 为空按 task 截断。
 func TestHTTPSpawn(t *testing.T) {
 	srv, _, _ := newTestServer()
 
@@ -297,7 +298,7 @@ func TestHTTPSpawn(t *testing.T) {
 		t.Fatalf("父缺 id: %s", rec.Body.String())
 	}
 
-	rec = postJSON(t, srv, "/api/branches/"+pid+"/spawn", `{"goal":"子"}`)
+	rec = postJSON(t, srv, "/api/branches/"+pid+"/spawn", `{"name":"子","task":"做点事"}`)
 	if rec.Code != 201 {
 		t.Fatalf("spawn 成功应 201，实际 %d %s", rec.Code, rec.Body.String())
 	}
@@ -313,22 +314,34 @@ func TestHTTPSpawn(t *testing.T) {
 		t.Fatalf("spawn 回包应含 messages 全量: %s", rec.Body.String())
 	}
 
-	rec = postJSON(t, srv, "/api/branches/"+pid+"/spawn", `{"goal":""}`)
+	rec = postJSON(t, srv, "/api/branches/"+pid+"/spawn", `{"name":"x","task":""}`)
 	if rec.Code != 400 {
-		t.Fatalf("空 goal 应 400，实际 %d", rec.Code)
+		t.Fatalf("空 task 应 400，实际 %d", rec.Code)
 	}
-	rec = postJSON(t, srv, "/api/branches/"+pid+"/spawn", `{"goal":"x","kind":"nope"}`)
+	rec = postJSON(t, srv, "/api/branches/"+pid+"/spawn", `{"name":"x","task":"y","kind":"nope"}`)
 	if rec.Code != 400 {
 		t.Fatalf("非法 kind 应 400，实际 %d %s", rec.Code, rec.Body.String())
 	}
-	rec = postJSON(t, srv, "/api/branches/br_404/spawn", `{"goal":"x"}`)
+	rec = postJSON(t, srv, "/api/branches/br_404/spawn", `{"name":"x","task":"y"}`)
 	if rec.Code != 404 {
 		t.Fatalf("父不存在应 404，实际 %d", rec.Code)
 	}
 	// Depth2（child 已 depth2：fake 里父 depth1 → 子 depth2）再 spawn 应 409。
-	rec = postJSON(t, srv, "/api/branches/"+cid+"/spawn", `{"goal":"孙"}`)
+	rec = postJSON(t, srv, "/api/branches/"+cid+"/spawn", `{"name":"孙","task":"再做点"}`)
 	if rec.Code != 409 {
 		t.Fatalf("Depth2 再 spawn 应 409，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	// name 为空按 task 截断：goal 应为 task 前 30 字。
+	rec = postJSON(t, srv, "/api/branches/"+pid+"/spawn", `{"task":"帮我整理目录结构"}`)
+	if rec.Code != 201 {
+		t.Fatalf("空 name 应按 task 截断成功，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	var auto map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &auto); err != nil {
+		t.Fatal(err)
+	}
+	if auto["goal"] != "帮我整理目录结构" {
+		t.Fatalf("空 name 应回退 task，实际 %s", rec.Body.String())
 	}
 }
 

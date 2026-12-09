@@ -51,7 +51,7 @@ bun run build
 - `POST /api/branches/:id/prompt`（body `{text}`，回 `{taskId}`）
 - `POST /api/branches/:id/interrupt`
 - `DELETE /api/branches/:id`
-- `POST /api/branches/:id/spawn {goal, kind?}` -> 201 全量（子会话新建，Depth2/已归档/满员 409）
+- `POST /api/branches/:id/spawn {name, task, kind?}` -> 201 全量（子会话新建并自动启动，首条为 dispatch 指令块，Depth2/已归档/满员 409）
 - `POST /api/branches/:id/archive {archived}`（归档/取消归档，侧栏可切换显示已归档）
 - `GET /api/providers` / `POST /api/providers/current`（provider 列表与热切换）
 - `GET /api/events`（SSE，`{type, branchId, payload, at}`；收到后拉全量刷新）

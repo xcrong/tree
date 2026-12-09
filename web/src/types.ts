@@ -12,8 +12,9 @@ export type Status =
 
 export type SessionKind = "worker" | "scout" | "reviewer";
 
-// 后端 Block.Kind：text | reasoning | toolcall | toolresult
-export type BlockKind = "text" | "reasoning" | "toolcall" | "toolresult";
+// 后端 Block.Kind：text | reasoning | toolcall | toolresult | dispatch
+//（dispatch=父会话派发给子分支的首条指令，按 user 文本透传）。
+export type BlockKind = "text" | "reasoning" | "toolcall" | "toolresult" | "dispatch";
 
 export interface Block {
   Kind: BlockKind;

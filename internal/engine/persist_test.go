@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/tools"
@@ -29,15 +30,26 @@ func TestNoStoreDirIsNoop(t *testing.T) {
 // Create→Sync→新 Engine→Load：分支全在，idSeq 不回绕，running 按 pending 恢复。
 func TestPersistRoundTripAndIDSeq(t *testing.T) {
 	dir := t.TempDir()
-	e1 := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e1 := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	e1.SetStoreDir(dir)
 	m := e1.CreateBranch(context.Background(), "main", []session.Workspace{{Path: dir}})
-	c, err := e1.Spawn(context.Background(), m.ID, "子", session.KindWorker)
+	c, _, err := e1.Spawn(context.Background(), m.ID, "子", "做点事", session.KindWorker)
 	if err != nil {
 		t.Fatalf("spawn 失败: %v", err)
 	}
-	if err := e1.Revert(m.ID, 0); err != nil {
-		t.Fatalf("revert 失败: %v", err)
+	// 子自动启动并唤醒父：等两侧终态落定后再 Revert，避免与父新 turn 竞态。
+	// waitStatus 只看 Status，runLoop 的 running/分支锁在 return/defer 才清，
+	// 故 Revert 须重试至锁释放（跑中禁 Revert 与 Prompt 同口径）。
+	waitStatus(t, e1, c.ID, session.StatusSucceeded, 10*time.Second)
+	waitStatus(t, e1, m.ID, session.StatusSucceeded, 10*time.Second)
+	dead := time.Now().Add(10 * time.Second)
+	for {
+		if err := e1.Revert(m.ID, 0); err == nil {
+			break
+		} else if time.Now().After(dead) {
+			t.Fatalf("revert 失败: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	e1.setStatus(m.ID, session.StatusRunning) // 模拟崩溃前跑中
 	if err := e1.Sync(); err != nil {

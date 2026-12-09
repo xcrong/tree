@@ -317,21 +317,27 @@ func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-// spawn 开子分支：POST /api/branches/{id}/spawn {goal, kind?}。
+// spawn 开子分支并自动启动：POST /api/branches/{id}/spawn {name, task, kind?}。
+// name 为空按 task 截断 30 字（与 Engine.Spawn 同口径）；task 为空 400；
 // kind 为空默认 worker，只允许 worker|scout|reviewer；Depth2/已归档/满员由
-// Engine.Spawn 拒绝，经 statusFor 映射 409（前端灰掉按钮），参数缺失 400。
+// Engine.Spawn 拒绝，经 statusFor 映射 409（前端灰掉按钮）。
 func (s *Server) spawn(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
-		Goal string `json:"goal"`
+		Name string `json:"name"`
+		Task string `json:"task"`
 		Kind string `json:"kind"`
 	}
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	if strings.TrimSpace(req.Goal) == "" {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("goal 为空"))
+	if strings.TrimSpace(req.Task) == "" {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("task 为空"))
 		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = truncSpawnName(req.Task)
 	}
 	kind := session.SessionKind(strings.TrimSpace(req.Kind))
 	if kind == "" {
@@ -341,12 +347,32 @@ func (s *Server) spawn(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("spawn kind 非法：%q，只允许 worker|scout|reviewer", req.Kind))
 		return
 	}
-	child, err := s.eng.Spawn(r.Context(), id, req.Goal, kind)
+	child, _, err := s.eng.Spawn(r.Context(), id, name, req.Task, kind)
 	if err != nil {
 		writeErr(w, r, statusFor(err), err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, toBranch(child))
+}
+
+// truncSpawnName 按 task 截断 30 rune 作默认子分支名（与 engine.deriveTitle 同口径）。
+func truncSpawnName(task string) string {
+	t := strings.Join(strings.Fields(task), " ")
+	if t == "" {
+		return session.DefaultGoal
+	}
+	if i := strings.Index(t, "\n"); i >= 0 {
+		t = t[:i]
+	}
+	t = strings.TrimSpace(t)
+	if t == "" {
+		return session.DefaultGoal
+	}
+	r := []rune(t)
+	if len(r) > 30 {
+		return string(r[:30]) + "…"
+	}
+	return t
 }
 
 func (s *Server) deleteBranch(w http.ResponseWriter, r *http.Request) {

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/session"
@@ -12,10 +14,59 @@ import (
 	"github.com/xcrong/tree/internal/transport"
 )
 
+// stubText 是 spawn 新行为配套的最小 provider：New(nil) 会在子自动启动时撞 nil panic，
+// 故单测一律用 stub（参考 loop_test httptest 思路的轻量版），直接回固定文本成功。
+type stubText struct{ text string }
+
+func (s *stubText) Kind() string      { return "stub" }
+func (s *stubText) ModelName() string { return "stub" }
+func (s *stubText) Stream(_ context.Context, _ providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
+	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: s.text}}}, nil
+}
+
+// gateProvider 首轮阻塞，供断言子 running/dispatch；放行后回固定文本。
+type gateProvider struct {
+	ch   chan struct{}
+	text string
+}
+
+func (g *gateProvider) Kind() string      { return "stub" }
+func (g *gateProvider) ModelName() string { return "stub" }
+func (g *gateProvider) Stream(ctx context.Context, _ providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
+	select {
+	case <-ctx.Done():
+		return providers.Message{}, ctx.Err()
+	case <-g.ch:
+	}
+	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: g.text}}}, nil
+}
+
+// stubFailOnce 前 3 次失败（耗尽 runLoop 内 maxRetries=2 的重试）、后续成功：
+// 子失败→父被唤醒后成功。直接失败 1 次会被 runLoop 重试吞掉，子最终成功，测不到失败唤醒。
+type stubFailOnce struct {
+	n      atomic.Int64
+	errMsg string
+	okText string
+}
+
+func (s *stubFailOnce) Kind() string      { return "stub" }
+func (s *stubFailOnce) ModelName() string { return "stub" }
+func (s *stubFailOnce) Stream(_ context.Context, _ providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
+	if s.n.Add(1) <= 3 {
+		return providers.Message{}, errTest(s.errMsg)
+	}
+	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: s.okText}}}, nil
+}
+
+type testErr string
+
+func errTest(s string) error    { return testErr(s) }
+func (e testErr) Error() string { return string(e) }
+
 // TestBuildReqPassesParameters buildReq 必须把 registry Parameters 透传给 provider，
 // 否则 LLM 看不到字段（exec+{} 惨案重演）。
 func TestBuildReqPassesParameters(t *testing.T) {
-	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	b := e.CreateBranch(context.Background(), "g", []session.Workspace{{Path: t.TempDir()}})
 	req := e.buildReq(b.ID)
 	if req == nil {
@@ -38,13 +89,20 @@ func TestBuildReqPassesParameters(t *testing.T) {
 	if _, ok := execProps["cmd"]; !ok {
 		t.Fatalf("exec schema 缺 cmd，现有 %v", execProps)
 	}
+	spawnProps, _ := byName["spawn"].Parameters["properties"].(map[string]any)
+	for _, f := range []string{"name", "task", "kind"} {
+		if _, ok := spawnProps[f]; !ok {
+			t.Fatalf("spawn schema 缺 %s，现有 %v", f, spawnProps)
+		}
+	}
 }
 
-// TestSpawnToolCreatesBranch spawn 工具只建分支回 {branchID,depth,goal}，不自动 Prompt。
+// TestSpawnToolCreatesBranch spawn 工具建分支并自动启动，回 {branchID,depth,goal,taskId}。
 func TestSpawnToolCreatesBranch(t *testing.T) {
-	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	gate := &gateProvider{ch: make(chan struct{}), text: "子完成"}
+	e := New(gate, transport.NewEventBus(), tools.NewRegistry())
 	parent := e.CreateBranch(context.Background(), "父目标", []session.Workspace{{Path: t.TempDir()}})
-	calls := []providers.Block{{Kind: "toolcall", ToolID: "call_spawn1", Name: "spawn", Args: `{"goal":"子任务","kind":"worker"}`}}
+	calls := []providers.Block{{Kind: "toolcall", ToolID: "call_spawn1", Name: "spawn", Args: `{"name":"子任务","task":"做点事","kind":"worker"}`}}
 	if ok := e.runTools(context.Background(), parent.ID, "task_1", calls); !ok {
 		t.Fatal("spawn 工具应继续 loop（返回 true）")
 	}
@@ -56,13 +114,26 @@ func TestSpawnToolCreatesBranch(t *testing.T) {
 	if !ok {
 		t.Fatal("spawn 建的子分支取不到")
 	}
-	if child.Status != session.StatusPending {
-		t.Fatalf("spawn 只建分支不自动 Prompt，子 Status = %s, want pending", child.Status)
+	if child.Status != session.StatusRunning {
+		t.Fatalf("spawn 应自动启动，子 Status = %s, want running", child.Status)
 	}
 	if child.Depth != parent.Depth+1 || child.Goal != "子任务" {
 		t.Fatalf("子分支 depth/goal 错误: %+v", child)
 	}
-	// toolresult 回 {branchID,depth,goal}。
+	// 首条为 dispatch 指令块。
+	if len(child.Messages) == 0 || child.Messages[0].Role != "user" {
+		t.Fatalf("子首条应为 user dispatch，实际 %+v", child.Messages)
+	}
+	foundDispatch := false
+	for _, blk := range child.Messages[0].Blocks {
+		if blk.Kind == "dispatch" && blk.Text == "做点事" {
+			foundDispatch = true
+		}
+	}
+	if !foundDispatch {
+		t.Fatalf("子首条缺 dispatch{做点事}，实际 %+v", child.Messages[0])
+	}
+	// toolresult 回 {branchID,depth,goal,taskId} 且非 Err。
 	if len(p.Messages) == 0 {
 		t.Fatal("spawn 后父应追加 toolresult")
 	}
@@ -80,21 +151,47 @@ func TestSpawnToolCreatesBranch(t *testing.T) {
 	if _, ok := got["depth"]; !ok {
 		t.Fatalf("toolresult 缺 depth: %v", got)
 	}
+	taskID, _ := got["taskId"].(string)
+	if taskID == "" {
+		t.Fatalf("toolresult 缺 taskId: %v", got)
+	}
 	if last.Blocks[0].IsErr {
 		t.Fatalf("成功 spawn 的 toolresult 不应标错: %+v", got)
 	}
+	close(gate.ch)
+	done := waitStatus(t, e, child.ID, session.StatusSucceeded, 10*time.Second)
+	if done.Summary == "" {
+		t.Fatal("子 Summary 为空")
+	}
 }
 
-// TestSpawnToolDeniedAsToolResult Depth2/scout/缺参/非法 kind 的拒绝都回成
+// TestSpawnNameFallback name 为空按 task 截断 30 字，再空回 DefaultGoal。
+func TestSpawnNameFallback(t *testing.T) {
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	parent := e.CreateBranch(context.Background(), "父", []session.Workspace{{Path: t.TempDir()}})
+	calls := []providers.Block{{Kind: "toolcall", ToolID: "c1", Name: "spawn", Args: `{"task":"帮我整理目录结构"}`}}
+	e.runTools(context.Background(), parent.ID, "task_1", calls)
+	p, _ := e.GetBranch(parent.ID)
+	if len(p.Children) != 1 {
+		t.Fatalf("Children = %v", p.Children)
+	}
+	child, _ := e.GetBranch(p.Children[0])
+	if child.Goal != "帮我整理目录结构" {
+		t.Fatalf("空 name 应按 task 截断，实际 goal=%q", child.Goal)
+	}
+}
+
+// TestSpawnToolDeniedAsToolResult Depth2/scout/缺 task/非法 kind 的拒绝都回成
 // toolresult（IsErr），不炸 loop（runTools 仍返回 true）。
 func TestSpawnToolDeniedAsToolResult(t *testing.T) {
-	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	dir := t.TempDir()
 	parent := e.CreateBranch(context.Background(), "父", []session.Workspace{{Path: dir}})
-	deep, err := e.Spawn(context.Background(), parent.ID, "深子", session.KindWorker)
+	deep, _, err := e.Spawn(context.Background(), parent.ID, "深子", "深任务", session.KindWorker)
 	if err != nil {
 		t.Fatalf("建 Depth2 失败: %v", err)
 	}
+	waitStatus(t, e, deep.ID, session.StatusSucceeded, 10*time.Second)
 	scoutParent := e.CreateBranch(context.Background(), "侦察父", []session.Workspace{{Path: dir}})
 	// Depth1 scout：同包直接置 Kind，测 kind 禁令（Spawn 出的 scout 已 Depth2，会先撞深度错）。
 	e.mu.Lock()
@@ -106,10 +203,11 @@ func TestSpawnToolDeniedAsToolResult(t *testing.T) {
 		args     string
 		wantSub  string
 	}{
-		{"depth2禁spawn", deep.ID, `{"goal":"再深"}`, "最大深度"},
-		{"scout禁spawn", scoutParent.ID, `{"goal":"再分"}`, "禁止再开子"},
-		{"缺goal", parent.ID, `{"kind":"worker"}`, "goal"},
-		{"非法kind", parent.ID, `{"goal":"x","kind":"boss"}`, "kind"},
+		{"depth2禁spawn", deep.ID, `{"name":"再深","task":"再做"}`, "最大深度"},
+		{"scout禁spawn", scoutParent.ID, `{"name":"再分","task":"再做"}`, "禁止再开子"},
+		{"缺task", parent.ID, `{"name":"x","kind":"worker"}`, "task"},
+		{"空task", parent.ID, `{"name":"x","task":"  "}`, "task"},
+		{"非法kind", parent.ID, `{"name":"x","task":"y","kind":"boss"}`, "kind"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -131,15 +229,70 @@ func TestSpawnToolDeniedAsToolResult(t *testing.T) {
 
 // TestSpawnIsReadOnly spawn 按读处理：不写 Diff，不拿 repo 写锁。
 func TestSpawnIsReadOnly(t *testing.T) {
-	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	if !e.isReadOnly("spawn") {
 		t.Fatal("isReadOnly(spawn) 应为 true")
 	}
 	b := e.CreateBranch(context.Background(), "父", []session.Workspace{{Path: t.TempDir()}})
-	calls := []providers.Block{{Kind: "toolcall", ToolID: "c1", Name: "spawn", Args: `{"goal":"子"}`}}
+	calls := []providers.Block{{Kind: "toolcall", ToolID: "c1", Name: "spawn", Args: `{"name":"子","task":"做点事"}`}}
 	e.runTools(context.Background(), b.ID, "task_1", calls)
 	got, _ := e.GetBranch(b.ID)
 	if len(got.Diff) != 0 {
 		t.Fatalf("spawn 不应写先存 Diff，实际 %q", got.Diff)
 	}
+}
+
+// TestWakeParentOnChildDone 子成功/失败后父被唤醒：父多出 wake 消息且跑过新 turn。
+func TestWakeParentOnChildDone(t *testing.T) {
+	t.Run("成功唤醒", func(t *testing.T) {
+		e := New(&stubText{text: "子收尾"}, transport.NewEventBus(), tools.NewRegistry())
+		parent := e.CreateBranch(context.Background(), "父目标", []session.Workspace{{Path: t.TempDir()}})
+		child, _, err := e.Spawn(context.Background(), parent.ID, "子任务", "做点事", session.KindWorker)
+		if err != nil {
+			t.Fatalf("spawn 失败: %v", err)
+		}
+		waitStatus(t, e, child.ID, session.StatusSucceeded, 10*time.Second)
+		// 父被唤醒跑新 turn 至成功。
+		done := waitStatus(t, e, parent.ID, session.StatusSucceeded, 10*time.Second)
+		found := false
+		for _, m := range done.Messages {
+			for _, blk := range m.Blocks {
+				if strings.Contains(blk.Text, "子任务 "+child.ID) && strings.Contains(blk.Text, "已完成") {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("父应多出 wake 已完成消息，实际 %+v", done.Messages)
+		}
+	})
+	t.Run("失败唤醒", func(t *testing.T) {
+		e := New(&stubFailOnce{errMsg: "boom", okText: "父收尾"}, transport.NewEventBus(), tools.NewRegistry())
+		parent := e.CreateBranch(context.Background(), "父目标", []session.Workspace{{Path: t.TempDir()}})
+		child, _, err := e.Spawn(context.Background(), parent.ID, "子任务", "做点事", session.KindWorker)
+		if err != nil {
+			t.Fatalf("spawn 失败: %v", err)
+		}
+		waitStatus(t, e, child.ID, session.StatusFailed, 10*time.Second)
+		dead := time.Now().Add(10 * time.Second)
+		for {
+			p, _ := e.GetBranch(parent.ID)
+			hasWake := false
+			for _, m := range p.Messages {
+				for _, blk := range m.Blocks {
+					if strings.Contains(blk.Text, "子任务 "+child.ID) && strings.Contains(blk.Text, "已失败") {
+						hasWake = true
+					}
+				}
+			}
+			if hasWake && p.Status == session.StatusSucceeded {
+				return
+			}
+			if time.Now().After(dead) {
+				t.Fatalf("父应被失败唤醒且跑过新 turn 至 succeeded，实际 %+v", p)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
 }

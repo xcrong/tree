@@ -312,10 +312,14 @@ export default function App() {
   );
 
   const handleSpawn = useCallback(async (parentId: string) => {
-    const goal = window.prompt("子会话目标？");
-    if (goal === null || goal.trim() === "") return;
+    const task = window.prompt("子任务指令？");
+    if (task === null || task.trim() === "") return;
+    const defName = task.trim().slice(0, 30);
+    const nameInput = window.prompt("子智能体名字？", defName);
+    if (nameInput === null) return;
+    const name = nameInput.trim() === "" ? defName : nameInput.trim();
     try {
-      const nb = await spawnBranch(parentId, { goal: goal.trim() });
+      const nb = await spawnBranch(parentId, { name, task: task.trim() });
       setBranches((prev) => [...prev, nb]);
       setSelectedId(nb.id);
     } catch {

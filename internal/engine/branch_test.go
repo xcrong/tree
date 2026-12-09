@@ -20,14 +20,16 @@ import (
 // 子分支保留（孤儿，不级联删数据）；Depth0/不存在报错；文件幂等。
 func TestDeleteBranch(t *testing.T) {
 	dir := t.TempDir()
-	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
 	ctx := context.Background()
 	m := e.CreateBranch(ctx, "main", []session.Workspace{{Path: dir}})
-	c, err := e.Spawn(ctx, m.ID, "子", session.KindWorker)
+	c, _, err := e.Spawn(ctx, m.ID, "子", "做点事", session.KindWorker)
 	if err != nil {
 		t.Fatalf("spawn 失败: %v", err)
 	}
+	// 子自动启动：等终态后再删（跑中禁删与 Prompt 同口径）。
+	waitStatus(t, e, c.ID, session.StatusSucceeded, 10*time.Second)
 	if _, err := os.Stat(filepath.Join(dir, c.ID+".jsonl")); err != nil {
 		t.Fatalf("子分支应已落盘: %v", err)
 	}
@@ -58,11 +60,11 @@ func TestDeleteBranch(t *testing.T) {
 // TestDeleteBranchKeepsChildren 删父留子：子 map/文件都在（孤儿由侧栏兜底挂载）。
 func TestDeleteBranchKeepsChildren(t *testing.T) {
 	dir := t.TempDir()
-	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
 	ctx := context.Background()
 	m := e.CreateBranch(ctx, "main", nil)
-	c, err := e.Spawn(ctx, m.ID, "子", session.KindWorker)
+	c, _, err := e.Spawn(ctx, m.ID, "子", "做点事", session.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +101,7 @@ func TestArchiveBranch(t *testing.T) {
 	if _, err := e.Prompt(ctx, b.ID, "再来"); err == nil || !strings.Contains(err.Error(), "归档") {
 		t.Fatalf("归档后 Prompt 应禁，实际 err=%v", err)
 	}
-	if _, err := e.Spawn(ctx, b.ID, "子", session.KindWorker); err == nil {
+	if _, _, err := e.Spawn(ctx, b.ID, "子", "做点事", session.KindWorker); err == nil {
 		t.Fatal("归档后 Spawn 应禁")
 	}
 	if err := e.Revert(b.ID, 0); err == nil {

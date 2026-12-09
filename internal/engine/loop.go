@@ -198,55 +198,6 @@ func (e *Engine) CreateBranch(_ context.Context, goal string, ws []session.Works
 	return *b
 }
 
-// Spawn 开子分支：Main→Sub 只给 Goal+路径约束包，不给全历史。
-func (e *Engine) Spawn(_ context.Context, parentID, goal string, kind session.SessionKind) (session.Branch, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	p, ok := e.branches[parentID]
-	if !ok {
-		return session.Branch{}, fmt.Errorf("父分支 %s 不存在", parentID)
-	}
-	if err := p.CanSpawn(); err != nil {
-		return session.Branch{}, err
-	}
-	running := 0
-	for _, cid := range p.Children {
-		if c, ok := e.branches[cid]; ok && c.Status == session.StatusRunning {
-			running++
-		}
-	}
-	if err := session.CheckRunningLimit(running); err != nil {
-		return session.Branch{}, err
-	}
-	if kind == "" {
-		kind = session.KindWorker
-	}
-	child := &session.Branch{
-		ID:       e.nextID(),
-		ParentID: parentID,
-		Depth:    p.Depth + 1,
-		Kind:     kind,
-		Goal:     goal,
-		Status:   session.StatusPending,
-		// 只继承 Workspace（路径约束），不继承消息历史
-		Workspaces: append([]session.Workspace(nil), p.Workspaces...),
-	}
-	if err := child.ValidateDepth(); err != nil {
-		return session.Branch{}, err
-	}
-	if kind != session.KindWorker {
-		for i := range child.Workspaces {
-			child.Workspaces[i].ReadOnly = true
-		}
-	}
-	e.branches[child.ID] = child
-	p.Children = append(p.Children, child.ID)
-	e.saveOneLocked(child)
-	e.saveOneLocked(p)
-	e.bus.Publish(transport.Event{Type: transport.EventBranchCreated, BranchID: child.ID, ParentID: parentID, Payload: goal})
-	return *child, nil
-}
-
 // DeleteBranch 删单分支：map 摘除 + 落盘文件删 + 父 Children 摘除。
 // Depth0 根筐不可删；子分支保留（孤儿由侧栏兜底挂载，不级联删数据）。
 // 只取消本分支运行（孤儿可继续跑，与 Archive 中断子树区分；注释写死口径）。
@@ -494,38 +445,6 @@ func (e *Engine) setStatus(id string, s session.Status) {
 	}
 }
 
-// deriveTitle 按首条 user 文本生成标题：空白折单空格，取首行，截 30 rune（超长加 …）。
-// 无 user 文本时回空（调用方保持原 Goal）。
-func deriveTitle(msgs []session.Message) string {
-	for _, m := range msgs {
-		if m.Role != "user" {
-			continue
-		}
-		var sb strings.Builder
-		for _, blk := range m.Blocks {
-			if blk.Kind == "text" || blk.Kind == "reasoning" {
-				sb.WriteString(blk.Text)
-			}
-		}
-		t := strings.Join(strings.Fields(sb.String()), " ")
-		if t == "" {
-			continue
-		}
-		if i := strings.Index(t, "\n"); i >= 0 {
-			t = t[:i]
-		}
-		r := []rune(strings.TrimSpace(t))
-		if len(r) == 0 {
-			continue
-		}
-		if len(r) > 30 {
-			return string(r[:30]) + "…"
-		}
-		return string(r)
-	}
-	return ""
-}
-
 // runLoop 核心循环：provider→toolcall→exec→toolresult，直到无工具调用或超限。
 func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 	loopStart := time.Now()
@@ -543,6 +462,14 @@ func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 	e.bus.Publish(transport.Event{Type: transport.EventTurnStarted, BranchID: branchID, TaskID: taskID})
 	limit := e.MaxIters()
 	prov := e.getProvider() // turn 级快照：切换只影响新 turn
+	if prov == nil {
+		// 裸 Engine（单测直调 Spawn）无 provider：记失败不 panic，旧分支存在性断言不受影响。
+		slog.Error("runLoop 无 provider", "branch", branchID, "task", taskID)
+		e.setStatus(branchID, session.StatusFailed)
+		e.bus.Publish(transport.Event{Type: transport.EventBranchFailed, BranchID: branchID, TaskID: taskID, Payload: "无 provider"})
+		e.wakeParent(branchID, false, "无 provider")
+		return
+	}
 	for iter := 0; iter < limit; iter++ {
 		if ctx.Err() != nil {
 			slog.Warn("runLoop 迭代前已取消", "branch", branchID, "task", taskID, "iter", iter+1, "elapsed", time.Since(loopStart))
@@ -554,6 +481,7 @@ func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 			slog.Error("runLoop 分支消失", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart))
 			return
 		}
+		baseMsgs := len(req.Messages) // 本次最后一次 buildReq 时的消息数；Revert 跑中被禁故单调
 		slog.Debug("runLoop 迭代", "branch", branchID, "task", taskID, "iter", iter+1, "msgs", len(req.Messages), "tools", len(req.Tools))
 		var msg providers.Message
 		var err error
@@ -592,12 +520,15 @@ func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 			e.setStatus(branchID, session.StatusFailed)
 			slog.Error("runLoop 分支失败", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "err", logging.ErrText(err, 500))
 			e.bus.Publish(transport.Event{Type: transport.EventBranchFailed, BranchID: branchID, TaskID: taskID, Payload: err.Error()})
+			// 失败终态消息留给下个 turn：此处不做新消息检查，直接唤醒父。
+			e.wakeParent(branchID, false, err.Error())
 			return
 		}
 		e.appendAssistant(branchID, msg)
 		calls := msg.ToolCalls()
 		if len(calls) == 0 {
 			e.setStatus(branchID, session.StatusSucceeded)
+			var curLen int
 			e.mu.Lock()
 			if b, ok := e.branches[branchID]; ok {
 				b.Summary = msg.Text()
@@ -609,10 +540,18 @@ func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 					}
 				}
 				e.saveOneLocked(b)
+				curLen = len(b.Messages)
 			}
 			e.mu.Unlock()
+			// 成功收尾前新消息检查：子唤醒在本次 buildReq 后追加了消息（curLen>base+1，
+			// +1 为刚追加的 assistant），则 continue 同 task 再迭代消费，不急着 completed。
+			if curLen > baseMsgs+1 {
+				slog.Info("runLoop 发现新唤醒消息继续消费", "branch", branchID, "task", taskID, "base", baseMsgs, "cur", curLen)
+				continue
+			}
 			slog.Info("runLoop 分支成功", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart), "iters", iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens)
 			e.bus.Publish(transport.Event{Type: transport.EventBranchCompleted, BranchID: branchID, TaskID: taskID, Payload: msg.Text()})
+			e.wakeParent(branchID, true, msg.Text())
 			return
 		}
 		cont := e.runTools(ctx, branchID, taskID, calls)
@@ -623,6 +562,8 @@ func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 	e.setStatus(branchID, session.StatusFailed)
 	slog.Error("runLoop 迭代超限", "branch", branchID, "task", taskID, "elapsed", time.Since(loopStart), "maxIters", limit)
 	e.bus.Publish(transport.Event{Type: transport.EventBranchFailed, BranchID: branchID, TaskID: taskID, Payload: fmt.Sprintf("迭代超限（上限 %d）", limit)})
+	// 迭代超限同 provider 失败口径：唤醒父，失败终态消息留给下个 turn。
+	e.wakeParent(branchID, false, fmt.Sprintf("迭代超限（上限 %d）", limit))
 }
 
 func (e *Engine) finishCancel(branchID string) {
@@ -710,8 +651,8 @@ func (e *Engine) runTools(ctx context.Context, branchID, taskID string, calls []
 		if !ok {
 			return false
 		}
-		// spawn 特判：不走 shell，不走 repo 锁（读/写都不拿），只调 Engine.Spawn 建分支。
-		// 不自动 Prompt（撞单分支串行锁）；Spawn 的拒绝（Depth2/scout/满员）回成 toolresult，不炸 loop。
+		// spawn 特判：不走 shell，不走 repo 锁（读/写都不拿），调 Engine.Spawn 建分支并自动启动。
+		// Spawn 的拒绝（缺 task/Depth2/scout/满员/非法 kind）回成 toolresult，不炸 loop。
 		if c.Name == "spawn" {
 			res := e.runSpawnTool(ctx, branchID, c.Args)
 			e.appendToolResult(branchID, c.ToolID, res.Output, res.IsErr)
@@ -740,39 +681,6 @@ func (e *Engine) runTools(ctx context.Context, branchID, taskID string, calls []
 		e.bus.Publish(transport.Event{Type: transport.EventToolFinished, BranchID: branchID, TaskID: taskID, CallID: c.ToolID})
 	}
 	return true
-}
-
-// runSpawnTool 解析 {goal required, kind worker|scout|reviewer default worker}，
-// 只调 Engine.Spawn 建分支回 {branchID, depth, goal}，不自动 Prompt。
-// 所有拒绝（参数缺失/Depth2/scout 禁 spawn/满员）都回成 toolresult，不炸 loop。
-func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) tools.Result {
-	var args map[string]any
-	if argsJSON != "" {
-		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-			return tools.Result{Output: fmt.Sprintf("工具参数非 JSON: %v", err), IsErr: true}
-		}
-	}
-	goal, _ := args["goal"].(string)
-	if goal == "" {
-		return tools.Result{Output: "spawn 需要 goal 参数", IsErr: true}
-	}
-	kindStr, _ := args["kind"].(string)
-	kind := session.SessionKind(kindStr)
-	if kind == "" {
-		kind = session.KindWorker
-	}
-	if kind != session.KindWorker && kind != session.KindScout && kind != session.KindReviewer {
-		return tools.Result{Output: fmt.Sprintf("spawn kind 非法：%q，只允许 worker|scout|reviewer", kindStr), IsErr: true}
-	}
-	child, err := e.Spawn(ctx, parentID, goal, kind)
-	if err != nil {
-		return tools.Result{Output: err.Error(), IsErr: true}
-	}
-	out, err := json.Marshal(map[string]any{"branchID": child.ID, "depth": child.Depth, "goal": child.Goal})
-	if err != nil {
-		return tools.Result{Output: fmt.Sprintf("spawn 建分支 %s 成功但编码失败: %v", child.ID, err), IsErr: true}
-	}
-	return tools.Result{Output: string(out)}
 }
 
 // isReadOnly 查注册表：未知工具按写处理（走互斥串行）。

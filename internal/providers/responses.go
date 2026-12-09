@@ -77,7 +77,7 @@ func toResponsesInput(req ChatReq) []any {
 		default:
 			var texts []string
 			for _, b := range m.Blocks {
-				if b.Kind == "text" || b.Kind == "reasoning" {
+				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "dispatch" {
 					texts = append(texts, b.Text)
 				}
 			}
