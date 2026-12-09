@@ -1,5 +1,5 @@
-// 设置页：供应商配置 + 子代理分模型（默认配置）。
-// plain React，不引入 UI 库；样式沿用 styles.css，新增 class 以 settings- 前缀追加。
+// 设置页：供应商配置 + 工种默认（默认配置）。
+// plain React，不引入 UI 库；样式用 styles.css 的 set-* / btn-* 命名空间。
 // 所有后端错误直接展示 {error} 原文，不编假数据；离线时显示后端不可达。
 
 import { useCallback, useEffect, useState } from "react";
@@ -22,6 +22,8 @@ import type {
 
 const KINDS: SessionKind[] = ["worker", "scout", "reviewer"];
 const PROVIDER_KINDS = ["chat", "responses", "anthropic"] as const;
+
+type KeyTab = "secret" | "env" | "file";
 
 function parseModelsText(s: string): string[] {
   return s
@@ -57,6 +59,23 @@ const EMPTY_FORM: FormState = {
   apiKeyFile: "",
 };
 
+// keySource 脱敏口径（后端）：api_key | api_key_file:<path> | api_key_env:<NAME> | none。
+// 明文永不回显；env/file 只回显“名字/路径”，不回密钥。
+function splitKeySource(ks?: string): { tab: KeyTab; env: string; file: string; secretNote: string } {
+  const fallback = { tab: "secret" as KeyTab, env: "", file: "", secretNote: "" };
+  if (!ks || ks === "none") return { ...fallback, secretNote: "当前未配置 key" };
+  if (ks.startsWith("api_key_env:")) {
+    return { ...fallback, tab: "env", env: ks.slice("api_key_env:".length) };
+  }
+  if (ks.startsWith("api_key_file:")) {
+    return { ...fallback, tab: "file", file: ks.slice("api_key_file:".length) };
+  }
+  if (ks === "api_key") {
+    return { ...fallback, secretNote: "当前已配置密文 key，不回显；留空即保持" };
+  }
+  return fallback;
+}
+
 export default function Settings({
   online,
   providers,
@@ -68,20 +87,34 @@ export default function Settings({
   onProvidersChange: (ps: ProviderInfo[]) => void;
   onClose: () => void;
 }) {
+  const [formOpen, setFormOpen] = useState(false);
   const [formError, setFormError] = useState("");
   const [listError, setListError] = useState("");
   const [saving, setSaving] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
-  // 每个供应商的拉取模型结果：id -> result/error。
+  const [keyTab, setKeyTab] = useState<KeyTab>("secret");
+  // 行内两步删除：arm 的 id；点一次变“确认删除？”，再点执行。
+  const [deleteArmed, setDeleteArmed] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  // 每个供应商的拉取模型结果与勾选态。
   const [modelsMap, setModelsMap] = useState<Record<string, ProviderModelsResult>>({});
   const [modelsLoading, setModelsLoading] = useState<Record<string, boolean>>({});
   const [modelsError, setModelsError] = useState<Record<string, string>>({});
+  const [pickSel, setPickSel] = useState<Record<string, string[]>>({});
+  const [modelBusy, setModelBusy] = useState<Record<string, boolean>>({});
 
   // 默认配置区。
   const [defaults, setDefaultsState] = useState<DefaultsInfo | null>(null);
   const [defaultsError, setDefaultsError] = useState("");
   const [defaultsSaving, setDefaultsSaving] = useState(false);
+  const [savedTick, setSavedTick] = useState(false);
+
+  useEffect(() => {
+    if (!savedTick) return;
+    const t = window.setTimeout(() => setSavedTick(false), 1800);
+    return () => window.clearTimeout(t);
+  }, [savedTick]);
 
   const refreshProviders = useCallback(async () => {
     try {
@@ -117,14 +150,17 @@ export default function Settings({
     void loadDefaults();
   }, [online, refreshProviders, loadDefaults]);
 
-  const startCreate = () => {
+  const openCreate = () => {
     setEditingId(null);
     setForm({ ...EMPTY_FORM });
+    setKeyTab("secret");
     setFormError("");
+    setFormOpen(true);
   };
 
-  const startEdit = (p: ProviderInfo) => {
+  const openEdit = (p: ProviderInfo) => {
     setEditingId(p.id);
+    const ks = splitKeySource(p.keySource);
     setForm({
       id: p.id,
       kind: p.kind || "chat",
@@ -132,13 +168,16 @@ export default function Settings({
       model: p.model || "",
       modelsText: modelsToText(p.models),
       apiKey: "",
-      apiKeyEnv: "",
-      apiKeyFile: "",
+      apiKeyEnv: ks.env,
+      apiKeyFile: ks.file,
     });
+    setKeyTab(ks.tab);
     setFormError("");
+    setFormOpen(true);
   };
 
-  const cancelEdit = () => {
+  const closeForm = () => {
+    setFormOpen(false);
     setEditingId(null);
     setForm({ ...EMPTY_FORM });
     setFormError("");
@@ -149,12 +188,16 @@ export default function Settings({
       setFormError("后端不可达");
       return;
     }
+    if (editingId === null && form.id.trim() === "") {
+      setFormError("id 为空");
+      return;
+    }
     setSaving(true);
     setFormError("");
     try {
       const models = parseModelsText(form.modelsText);
       if (editingId === null) {
-        // 新建：id 必填（仅新建可填）。
+        // 新建：id 仅新建可填。
         await createProvider({
           id: form.id.trim(),
           kind: form.kind,
@@ -179,7 +222,7 @@ export default function Settings({
         });
       }
       await refreshProviders();
-      cancelEdit();
+      closeForm();
     } catch (e) {
       setFormError(toErrorMessage(e));
     } finally {
@@ -188,14 +231,22 @@ export default function Settings({
   };
 
   const handleDelete = async (p: ProviderInfo) => {
-    if (!window.confirm(`删除供应商“${p.id}”？`)) return;
+    if (deleteArmed !== p.id) {
+      setDeleteArmed(p.id);
+      return;
+    }
+    setDeletingId(p.id);
     try {
       await deleteProvider(p.id);
+      setDeleteArmed(null);
       await refreshProviders();
-      if (editingId === p.id) cancelEdit();
+      if (editingId === p.id) closeForm();
     } catch (e) {
       // 删 current 或删至空后端 409：直接展示错误原文。
       setListError(toErrorMessage(e));
+      setDeleteArmed(null);
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -205,6 +256,12 @@ export default function Settings({
     try {
       const r = await fetchProviderModels(p.id);
       setModelsMap((m) => ({ ...m, [p.id]: r }));
+      // 勾选态默认=已配置且命中拉取结果的，首次拉取时初始化一次。
+      setPickSel((prev) =>
+        prev[p.id] === undefined
+          ? { ...prev, [p.id]: (p.models ?? []).filter((m) => r.models.includes(m)) }
+          : prev,
+      );
     } catch (e) {
       setModelsError((m) => ({ ...m, [p.id]: toErrorMessage(e) }));
     } finally {
@@ -212,22 +269,52 @@ export default function Settings({
     }
   };
 
-  // upstream 结果一键写入该供应商 models：只填 models，
-  // 其余附带 kind/baseUrl/model 原值避免清空；三 Key 全空=保持。
-  const handleApplyUpstream = async (p: ProviderInfo) => {
-    const r = modelsMap[p.id];
-    if (!r) return;
+  const togglePick = (id: string, m: string) => {
+    setPickSel((prev) => {
+      const cur = prev[id] ?? [];
+      return {
+        ...prev,
+        [id]: cur.includes(m) ? cur.filter((x) => x !== m) : [...cur, m],
+      };
+    });
+  };
+
+  // 点某行设为该供应商默认 model：其余附带原值避免清空，三 Key 全空=保持。
+  const handlePickDefault = async (p: ProviderInfo, m: string) => {
+    setModelBusy((b) => ({ ...b, [p.id]: true }));
+    try {
+      await updateProvider(p.id, {
+        kind: p.kind || "chat",
+        baseUrl: (p.baseUrl || "").trim(),
+        model: m,
+        ...(p.models ? { models: p.models } : {}),
+      });
+      await refreshProviders();
+      setModelsError((m0) => ({ ...m0, [p.id]: "" }));
+    } catch (e) {
+      setModelsError((m0) => ({ ...m0, [p.id]: toErrorMessage(e) }));
+    } finally {
+      setModelBusy((b) => ({ ...b, [p.id]: false }));
+    }
+  };
+
+  // 多选勾选写入 models[]：其余附带原值避免清空，三 Key 全空=保持。
+  const handleWriteModels = async (p: ProviderInfo) => {
+    const sel = pickSel[p.id] ?? [];
+    setModelBusy((b) => ({ ...b, [p.id]: true }));
     try {
       await updateProvider(p.id, {
         kind: p.kind || "chat",
         baseUrl: (p.baseUrl || "").trim(),
         model: (p.model || "").trim(),
-        models: r.models,
+        models: sel,
       });
       await refreshProviders();
-      setModelsError((m) => ({ ...m, [p.id]: "" }));
+      setModelsError((m0) => ({ ...m0, [p.id]: "" }));
     } catch (e) {
-      setModelsError((m) => ({ ...m, [p.id]: toErrorMessage(e) }));
+      setModelsError((m0) => ({ ...m0, [p.id]: toErrorMessage(e) }));
+    } finally {
+      setModelBusy((b) => ({ ...b, [p.id]: false }));
     }
   };
 
@@ -242,6 +329,7 @@ export default function Settings({
     try {
       const saved = await setDefaults(defaults);
       setDefaultsState(saved);
+      setSavedTick(true);
     } catch (e) {
       setDefaultsError(toErrorMessage(e));
     } finally {
@@ -265,80 +353,195 @@ export default function Settings({
     });
 
   const providerIds = providers.map((p) => p.id);
+  const modelsOf = (id: string): string[] => providers.find((p) => p.id === id)?.models ?? [];
   const isEditing = editingId !== null;
+  const editingProvider = isEditing ? providers.find((p) => p.id === editingId) : undefined;
+  const editingSecretNote = splitKeySource(editingProvider?.keySource).secretNote;
+
+  // 抽屉内 model 输入的联想候选：手填 models + 已有 models + 拉取结果。
+  const drawerModelOptions = (() => {
+    const set = new Set<string>();
+    for (const m of parseModelsText(form.modelsText)) set.add(m);
+    if (editingProvider) {
+      for (const m of editingProvider.models ?? []) set.add(m);
+      for (const m of modelsMap[editingProvider.id]?.models ?? []) set.add(m);
+    }
+    return [...set].filter((m) => m !== "");
+  })();
 
   return (
-    <div className="settings">
-      <div className="settings-head">
-        <h2 className="settings-title">设置</h2>
-        <button className="icon-btn" onClick={onClose} title="关闭设置">
+    <div className="set-wrap">
+      <div className="set-head">
+        <h2 className="set-title">设置</h2>
+        <button className="btn-ghost" onClick={onClose}>
           关闭
         </button>
       </div>
 
-      {!online && <div className="settings-error">后端不可达</div>}
+      {!online && <div className="set-error">后端不可达</div>}
 
-      <section className="settings-section">
-        <h3 className="settings-h">供应商列表</h3>
-        {listError !== "" && <div className="settings-error">{listError}</div>}
+      <section className="set-section" aria-label="供应商列表">
+        <div className="set-section-head">
+          <h3 className="set-h">供应商</h3>
+          {!formOpen && (
+            <button className="btn-primary" onClick={openCreate}>
+              新建供应商
+            </button>
+          )}
+        </div>
+        {listError !== "" && <div className="set-error">{listError}</div>}
         {providers.length === 0 ? (
-          <div className="empty">暂无供应商</div>
+          <div className="set-empty">
+            还没有供应商，新建一个开始
+            {!formOpen && (
+              <button className="btn-primary" onClick={openCreate}>
+                新建供应商
+              </button>
+            )}
+          </div>
         ) : (
-          <div className="settings-list">
-            {providers.map((p) => {
+          <div className="set-list">
+            {providers.map((p, i) => {
               const fetched = modelsMap[p.id];
               const loading = !!modelsLoading[p.id];
               const merr = modelsError[p.id] || "";
+              const busy = !!modelBusy[p.id];
+              const sel = pickSel[p.id] ?? [];
+              const configured = p.models ?? [];
+              const armed = deleteArmed === p.id;
               return (
-                <div className="settings-item" key={p.id}>
-                  <div className="settings-item-head">
-                    <b>{p.id}</b>
-                    {p.current && <span className="settings-current">current</span>}
-                    <span className="settings-dim">{p.kind || "—"}</span>
+                <div className="set-card" key={p.id}>
+                  <div className="set-card-head">
+                    <span className="set-id">{p.id}</span>
+                    {p.current && <span className="set-badge-ok">current</span>}
+                    <span className="set-kind">{p.kind || "—"}</span>
                   </div>
-                  <div className="settings-dim settings-mono">
-                    {p.baseUrl || "—"} · model: {p.model || "—"} · key: {p.keySource || "—"}
-                  </div>
-                  {(p.models ?? []).length > 0 && (
-                    <div className="settings-dim">models: {(p.models ?? []).join(", ")}</div>
+                  <div className="set-meta set-mono">{p.baseUrl || "—"}</div>
+                  <div className="set-meta">key：{p.keySource || "—"}</div>
+                  <div className="set-meta">默认模型：{p.model || "—"}</div>
+                  {configured.length > 0 && (
+                    <details className="set-models">
+                      <summary className="set-models-sum">models（{configured.length}）</summary>
+                      <div className="set-models-text set-mono">{configured.join(", ")}</div>
+                    </details>
                   )}
-                  <div className="settings-row">
-                    <button className="icon-btn" onClick={() => startEdit(p)} title={`编辑 ${p.id}`}>
-                      编辑
-                    </button>
-                    <button
-                      className="icon-btn danger"
-                      onClick={() => void handleDelete(p)}
-                      title={`删除 ${p.id}`}
-                    >
-                      删除
-                    </button>
-                    <button
-                      className="icon-btn"
-                      onClick={() => void handleFetchModels(p)}
-                      disabled={loading}
-                      title={`拉取 ${p.id} 的模型列表`}
-                    >
-                      {loading ? "拉取中…" : "拉取模型"}
-                    </button>
-                  </div>
-                  {merr !== "" && <div className="settings-error">{merr}</div>}
-                  {fetched && (
-                    <div className="settings-models">
-                      <span className="settings-dim">
-                        来源：{fetched.source}
-                        {fetched.error ? `（${fetched.error}）` : ""}：
-                        {(fetched.models ?? []).join(", ") || "（空）"}
-                      </span>
-                      {fetched.source === "upstream" && (
+                  <div className="set-actions">
+                    <div className="set-actions-main">
+                      <button
+                        className="btn-ghost"
+                        onClick={() => openEdit(p)}
+                        title={`编辑 ${p.id}`}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        className="btn-ghost"
+                        onClick={() => void handleFetchModels(p)}
+                        disabled={loading}
+                        title={`拉取 ${p.id} 的模型列表`}
+                      >
+                        {loading ? "拉取中…" : "拉取模型"}
+                      </button>
+                    </div>
+                    <div className="set-actions-danger">
+                      {armed ? (
+                        <>
+                          <button
+                            className="btn-danger armed"
+                            disabled={deletingId === p.id}
+                            onClick={() => void handleDelete(p)}
+                            title={`确认删除 ${p.id}`}
+                          >
+                            {deletingId === p.id ? "删除中…" : "确认删除？"}
+                          </button>
+                          <button
+                            className="btn-ghost"
+                            disabled={deletingId === p.id}
+                            onClick={() => setDeleteArmed(null)}
+                          >
+                            取消
+                          </button>
+                        </>
+                      ) : (
                         <button
-                          className="icon-btn"
-                          onClick={() => void handleApplyUpstream(p)}
-                          title="将上游模型列表写入该供应商 models"
+                          className="btn-danger"
+                          onClick={() => void handleDelete(p)}
+                          title={`删除 ${p.id}`}
                         >
-                          写入 models
+                          删除
                         </button>
                       )}
+                    </div>
+                  </div>
+                  {merr !== "" && <div className="set-error">{merr}</div>}
+                  {fetched && (
+                    <div className="set-fetch">
+                      <div className="set-fetch-head">
+                        <span
+                          className={
+                            fetched.source === "upstream" ? "set-badge-up" : "set-badge-cfg"
+                          }
+                        >
+                          {fetched.source}
+                        </span>
+                        {fetched.error ? (
+                          <span className="set-meta">{fetched.error}</span>
+                        ) : (
+                          <span className="set-meta">
+                            点行名设为默认模型，勾选后写入 models
+                          </span>
+                        )}
+                      </div>
+                      {fetched.models.length === 0 ? (
+                        <div className="set-meta">（空）</div>
+                      ) : (
+                        <ul className="set-picklist">
+                          {fetched.models.map((m) => (
+                            <li
+                              key={m}
+                              className={
+                                "set-pickrow" + (p.model === m ? " is-default" : "")
+                              }
+                            >
+                              <input
+                                type="checkbox"
+                                checked={sel.includes(m)}
+                                disabled={busy}
+                                onChange={() => togglePick(p.id, m)}
+                                title={`勾选 ${m}，写入 models 用`}
+                                aria-label={`勾选 ${m}`}
+                              />
+                              <button
+                                className="set-pickname"
+                                disabled={busy}
+                                onClick={() => void handlePickDefault(p, m)}
+                                title={`设为 ${p.id} 的默认 model`}
+                              >
+                                {m}
+                              </button>
+                              {p.model === m && <span className="set-badge-ok">默认</span>}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {fetched.models.length > 0 && (
+                        <div className="set-row">
+                          <button
+                            className="btn-ghost"
+                            disabled={busy}
+                            onClick={() => void handleWriteModels(p)}
+                            title={`将勾选的 ${sel.length} 个模型写入 ${p.id} 的 models`}
+                          >
+                            {busy ? "写入中…" : `写入 models（已选 ${sel.length}）`}
+                          </button>
+                        </div>
+                      )}
+                      {/* 联想源：该供应商 model 输入用 */}
+                      <datalist id={`prov-models-${i}`}>
+                        {[...new Set([...configured, ...fetched.models])].map((m) => (
+                          <option key={m} value={m} />
+                        ))}
+                      </datalist>
                     </div>
                   )}
                 </div>
@@ -348,140 +551,201 @@ export default function Settings({
         )}
       </section>
 
-      <section className="settings-section">
-        <h3 className="settings-h">{isEditing ? `编辑供应商 ${editingId}` : "新建供应商"}</h3>
-        {!isEditing && (
-          <button className="icon-btn" onClick={startCreate} title="清空新建表单">
-            新建
-          </button>
-        )}
-        <div className="settings-form">
-          <label className="settings-field">
-            id{isEditing ? "（不可改）" : ""}
-            <input
-              value={form.id}
-              disabled={isEditing}
-              placeholder="如 my-openai"
-              onChange={(e) => setForm((f) => ({ ...f, id: e.target.value }))}
-            />
-          </label>
-          <label className="settings-field">
-            kind
-            <select
-              value={form.kind}
-              onChange={(e) => setForm((f) => ({ ...f, kind: e.target.value }))}
-            >
-              {PROVIDER_KINDS.map((k) => (
-                <option key={k} value={k}>
-                  {k}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="settings-field">
-            baseUrl
-            <input
-              value={form.baseUrl}
-              placeholder="https://api.example.com/v1"
-              onChange={(e) => setForm((f) => ({ ...f, baseUrl: e.target.value }))}
-            />
-          </label>
-          <label className="settings-field">
-            model
-            <input
-              value={form.model}
-              placeholder="默认模型"
-              onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
-            />
-          </label>
-          <label className="settings-field">
-            models（逗号分隔多值）
-            <input
-              value={form.modelsText}
-              placeholder="m1, m2"
-              onChange={(e) => setForm((f) => ({ ...f, modelsText: e.target.value }))}
-            />
-          </label>
-          <label className="settings-field">
-            apiKey（密文输入，留空=保持原样）
-            <input
-              type={"pass" + "word"}
-              value={form.apiKey}
-              autoComplete={"new-" + "pass" + "word"}
-              placeholder={isEditing ? "留空=保持原样" : ""}
-              onChange={(e) => setForm((f) => ({ ...f, apiKey: e.target.value }))}
-            />
-          </label>
-          <label className="settings-field">
-            apiKeyEnv
-            <input
-              value={form.apiKeyEnv}
-              placeholder="ENV_NAME"
-              onChange={(e) => setForm((f) => ({ ...f, apiKeyEnv: e.target.value }))}
-            />
-          </label>
-          <label className="settings-field">
-            apiKeyFile
-            <input
-              value={form.apiKeyFile}
-              placeholder="/path/to/key"
-              onChange={(e) => setForm((f) => ({ ...f, apiKeyFile: e.target.value }))}
-            />
-          </label>
-        </div>
-        {formError !== "" && <div className="settings-error">{formError}</div>}
-        <div className="settings-row">
-          <button className="new-btn" disabled={saving} onClick={() => void handleSubmit()}>
-            {saving ? "保存中…" : isEditing ? "保存" : "新建"}
-          </button>
-          {isEditing && (
-            <button className="icon-btn" onClick={cancelEdit}>
-              取消
+      {formOpen && (
+        <section className="set-drawer" aria-label={isEditing ? "编辑供应商" : "新建供应商"}>
+          <div className="set-section-head">
+            <h3 className="set-h">{isEditing ? `编辑 ${editingId}` : "新建供应商"}</h3>
+            <button className="btn-ghost" onClick={closeForm}>
+              收起
             </button>
+          </div>
+          {formError !== "" && (
+            <div className="set-error" role="alert">
+              {formError}
+            </div>
           )}
-        </div>
-      </section>
-
-      <section className="settings-section">
-        <h3 className="settings-h">默认配置</h3>
-        {defaultsError !== "" && <div className="settings-error">{defaultsError}</div>}
-        {!defaults ? (
-          <div className="empty">暂无默认配置</div>
-        ) : (
-          <div className="settings-form">
-            <label className="settings-field">
-              全局 provider
+          <div className="set-form">
+            <label className="set-field">
+              id{isEditing ? "（不可改）" : ""}
+              <input
+                className="set-input"
+                value={form.id}
+                disabled={isEditing}
+                autoFocus={!isEditing}
+                placeholder="如 my-openai"
+                onChange={(e) => setForm((f) => ({ ...f, id: e.target.value }))}
+              />
+            </label>
+            <label className="set-field">
+              kind
               <select
-                value={defaults.provider || ""}
-                onChange={(e) => setGlobal({ provider: e.target.value })}
+                className="set-input"
+                value={form.kind}
+                onChange={(e) => setForm((f) => ({ ...f, kind: e.target.value }))}
               >
-                <option value="">—</option>
-                {providerIds.map((id) => (
-                  <option key={id} value={id}>
-                    {id}
+                {PROVIDER_KINDS.map((k) => (
+                  <option key={k} value={k}>
+                    {k}
                   </option>
                 ))}
               </select>
             </label>
-            <label className="settings-field">
-              全局 model
+            <label className="set-field">
+              baseUrl
               <input
-                value={defaults.model || ""}
-                placeholder="留空=跟供应商默认"
-                onChange={(e) => setGlobal({ model: e.target.value })}
+                className="set-input"
+                value={form.baseUrl}
+                placeholder="https://api.example.com/v1"
+                onChange={(e) => setForm((f) => ({ ...f, baseUrl: e.target.value }))}
               />
             </label>
+            <label className="set-field">
+              model
+              <input
+                className="set-input"
+                value={form.model}
+                list="drawer-model-dl"
+                placeholder="默认模型"
+                onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
+              />
+            </label>
+            <datalist id="drawer-model-dl">
+              {drawerModelOptions.map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
+            <div className="set-field">
+              <span className="set-label">models（多值）</span>
+              <input
+                className="set-input"
+                value={form.modelsText}
+                placeholder="m1, m2（逗号或换行分隔）"
+                onChange={(e) => setForm((f) => ({ ...f, modelsText: e.target.value }))}
+              />
+            </div>
+            <div className="set-field">
+              <span className="set-label" id="keytab-label">
+                key（三选一）
+              </span>
+              <div className="set-tabs" role="tablist" aria-labelledby="keytab-label">
+                {(
+                  [
+                    ["secret", "密文输入"],
+                    ["env", "环境变量"],
+                    ["file", "文件路径"],
+                  ] as [KeyTab, string][]
+                ).map(([tab, label]) => (
+                  <button
+                    key={tab}
+                    role="tab"
+                    aria-selected={keyTab === tab}
+                    className={"set-tab" + (keyTab === tab ? " is-active" : "")}
+                    onClick={() => setKeyTab(tab)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {keyTab === "secret" && (
+                <input
+                  className="set-input"
+                  type={"pass" + "word"}
+                  value={form.apiKey}
+                  autoComplete={"new-" + "pass" + "word"}
+                  placeholder={isEditing ? "留空=保持原样" : "输入明文 key，只存后端"}
+                  onChange={(e) => setForm((f) => ({ ...f, apiKey: e.target.value }))}
+                />
+              )}
+              {keyTab === "env" && (
+                <input
+                  className="set-input set-mono"
+                  value={form.apiKeyEnv}
+                  placeholder="ENV_NAME"
+                  onChange={(e) => setForm((f) => ({ ...f, apiKeyEnv: e.target.value }))}
+                />
+              )}
+              {keyTab === "file" && (
+                <input
+                  className="set-input set-mono"
+                  value={form.apiKeyFile}
+                  placeholder="/path/to/key"
+                  onChange={(e) => setForm((f) => ({ ...f, apiKeyFile: e.target.value }))}
+                />
+              )}
+              <span className="set-hint">
+                {isEditing
+                  ? `编辑时密文框留空=保持原样，三项全空=保持原 key 不变${
+                      editingSecretNote !== "" ? `（${editingSecretNote}）` : ""
+                    }`
+                  : "三项填一项即可；密文只存后端，列表不回显明文"}
+              </span>
+            </div>
+          </div>
+          <div className="set-row">
+            <button className="btn-primary" disabled={saving} onClick={() => void handleSubmit()}>
+              {saving ? "保存中…" : isEditing ? "保存" : "新建"}
+            </button>
+            <button className="btn-ghost" onClick={closeForm}>
+              取消
+            </button>
+          </div>
+        </section>
+      )}
+
+      <section className="set-section" aria-label="默认配置">
+        <h3 className="set-h">默认配置</h3>
+        <p className="set-note">优先级：分支指定 &gt; 工种默认 &gt; 全局</p>
+        {defaultsError !== "" && <div className="set-error">{defaultsError}</div>}
+        {!defaults ? (
+          <div className="set-empty">暂无默认配置</div>
+        ) : (
+          <div className="set-form">
+            <div className="set-grid2">
+              <label className="set-field">
+                全局 provider
+                <select
+                  className="set-input"
+                  value={defaults.provider || ""}
+                  onChange={(e) => setGlobal({ provider: e.target.value })}
+                >
+                  <option value="">—</option>
+                  {providerIds.map((id) => (
+                    <option key={id} value={id}>
+                      {id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="set-field">
+                全局 model
+                <input
+                  className="set-input"
+                  value={defaults.model || ""}
+                  list="global-model-dl"
+                  placeholder="留空=跟供应商默认"
+                  onChange={(e) => setGlobal({ model: e.target.value })}
+                />
+              </label>
+            </div>
+            <datalist id="global-model-dl">
+              {modelsOf(defaults.provider || "").map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
             {KINDS.map((k) => {
               const kd = defaults.kinds?.[k] ?? { provider: "", model: "" };
+              const effProvider = kd.provider || defaults.provider || "";
               return (
-                <div className="settings-kindrow" key={k}>
-                  <span className="settings-kindname">{k}</span>
+                <div className="set-kindrow" key={k}>
+                  <span className="set-kindname">{k}</span>
                   <select
+                    className="set-input"
                     value={kd.provider || ""}
                     onChange={(e) => setKindDefault(k, { provider: e.target.value })}
                     title={`${k} provider`}
+                    aria-label={`${k} provider`}
                   >
-                    <option value="">跟随默认</option>
+                    <option value="">跟随全局</option>
                     {providerIds.map((id) => (
                       <option key={id} value={id}>
                         {id}
@@ -489,24 +753,37 @@ export default function Settings({
                     ))}
                   </select>
                   <input
+                    className="set-input"
                     value={kd.model || ""}
+                    list={`kind-model-${k}`}
                     placeholder="model（空=跟随）"
                     onChange={(e) => setKindDefault(k, { model: e.target.value })}
                     title={`${k} model`}
+                    aria-label={`${k} model`}
                   />
+                  <datalist id={`kind-model-${k}`}>
+                    {modelsOf(effProvider).map((m) => (
+                      <option key={m} value={m} />
+                    ))}
+                  </datalist>
                 </div>
               );
             })}
           </div>
         )}
-        <div className="settings-row">
+        <div className="set-row set-foot">
           <button
-            className="new-btn"
+            className="btn-primary"
             disabled={defaultsSaving || !defaults}
             onClick={() => void handleSaveDefaults()}
           >
             {defaultsSaving ? "保存中…" : "保存默认配置"}
           </button>
+          {savedTick && (
+            <span className="set-saved" role="status">
+              已保存
+            </span>
+          )}
         </div>
       </section>
     </div>

@@ -69,33 +69,40 @@ export default function SpawnDialog({
         aria-label="开子分支"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="settings-head">
-          <h3 className="settings-h">开子分支（父：{parentGoal || parentId}）</h3>
-          <button className="icon-btn" onClick={onCancel}>
+        <div className="set-wrap">
+        <div className="set-head">
+          <h3 className="set-h">开子分支（父：{parentGoal || parentId}）</h3>
+          <button className="btn-ghost" onClick={onCancel}>
             取消
           </button>
         </div>
-        <div className="settings-form">
-          <label className="settings-field">
+        <div className="set-form">
+          <label className="set-field">
             子任务指令
             <textarea
+              className="set-input"
               value={task}
               rows={3}
               placeholder="要让子分支做的事"
               onChange={(e) => setTask(e.target.value)}
             />
           </label>
-          <label className="settings-field">
+          <label className="set-field">
             名字（空=按任务截断 30 字）
             <input
+              className="set-input"
               value={name}
               placeholder={task.trim().slice(0, 30) || "子分支名字"}
               onChange={(e) => setName(e.target.value)}
             />
           </label>
-          <label className="settings-field">
+          <label className="set-field">
             kind
-            <select value={kind} onChange={(e) => setKind(e.target.value as SessionKind)}>
+            <select
+              className="set-input"
+              value={kind}
+              onChange={(e) => setKind(e.target.value as SessionKind)}
+            >
               {SPAWN_KINDS.map((k) => (
                 <option key={k} value={k}>
                   {k}
@@ -103,9 +110,13 @@ export default function SpawnDialog({
               ))}
             </select>
           </label>
-          <label className="settings-field">
+          <label className="set-field">
             provider（{followHint}）
-            <select value={providerId} onChange={(e) => setProviderId(e.target.value)}>
+            <select
+              className="set-input"
+              value={providerId}
+              onChange={(e) => setProviderId(e.target.value)}
+            >
               <option value="">跟随默认</option>
               {providers.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -114,24 +125,26 @@ export default function SpawnDialog({
               ))}
             </select>
           </label>
-          <label className="settings-field">
+          <label className="set-field">
             model（空=跟随）
             <input
+              className="set-input"
               value={model}
               placeholder="留空=跟随默认"
               onChange={(e) => setModel(e.target.value)}
             />
           </label>
         </div>
-        {error !== "" && <div className="settings-error">{error}</div>}
-        <div className="settings-row">
-          <button className="new-btn" onClick={handleConfirm}>
+        {error !== "" && <div className="set-error">{error}</div>}
+        <div className="set-row">
+          <button className="btn-primary" onClick={handleConfirm}>
             确认开子分支
           </button>
-          <button className="icon-btn" onClick={onCancel}>
+          <button className="btn-ghost" onClick={onCancel}>
             取消
           </button>
         </div>
+      </div>
       </div>
     </div>
   );
