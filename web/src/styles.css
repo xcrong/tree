@@ -110,6 +110,10 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 /* 流式增量：去卡片化，直接以正文排版缀在历史末尾，completed 后由全量替换 */
 .live-plain { scroll-margin-bottom: 40vh; text-align: left; }
 .live-plain .live-text { font-size: 13px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; text-align: left; }
+/* 流式 markdown 与历史共用 .md-body 排版，只收紧首尾边距防抖动 */
+.live-plain .live-md { font-size: 13px; line-height: 1.7; word-break: break-word; }
+.live-plain .live-md > *:first-child { margin-top: 0; }
+.live-plain .live-md > *:last-child { margin-bottom: 0; }
 .live-plain .live-thinking, .live-plain .live-tool { font-size: 12px; color: #999; background: transparent; border: none; border-radius: 0; padding: 0; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow-y: auto; }
 .live-plain .live-thinking { margin: 0 0 var(--s1); }
 .live-plain .live-tool { margin: var(--s1) 0 0; }

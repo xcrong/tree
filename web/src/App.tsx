@@ -112,6 +112,49 @@ export default function App() {
   // tool.finished 拉一次（toolresult 已落盘）；completed/failed/interrupted 清增量并拉全量兜底。
   useEffect(() => {
     if (!online) return;
+    // 流式 delta 聚合：SSE 10-30/s，直接每条 setState 会整棵 App 重渲染。
+    // 主流做法（Vercel streamdown 同理）：原始串攒在局部 pending，rAF 一帧 flush 一次 setLiveMap，
+    // 把 50-100evt/s 合成 60fps，肉眼无差、React 压力降一个数量级。
+    // 结构性事件（turn_started/tool_started/终态/删除）直接改 liveMap 并丢弃该会话 pending，防旧增量在清空后又冒出来。
+    type LiveBuf = { text: string; thinking: string; summary: string; tool: string };
+    const pending: Record<string, LiveBuf> = {};
+    let raf = 0;
+    const flushPending = () => {
+      raf = 0;
+      const keys = Object.keys(pending);
+      if (keys.length === 0) return;
+      const snap: Record<string, LiveBuf> = {};
+      for (const k of keys) {
+        snap[k] = pending[k];
+        delete pending[k];
+      }
+      setLiveMap((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [tid, d] of Object.entries(snap)) {
+          if (!d.text && !d.thinking && !d.summary && !d.tool) continue;
+          const cur = next[tid] ?? { text: "", thinking: "", summary: "", tool: "" };
+          next[tid] = {
+            text: cur.text + d.text,
+            thinking: cur.thinking + d.thinking,
+            summary: cur.summary + d.summary,
+            tool: cur.tool + d.tool,
+          };
+          changed = true;
+        }
+        return changed ? next : prev;
+      });
+    };
+    const queueDelta = (tid: string, field: keyof LiveBuf, d: string) => {
+      if (!d) return;
+      const cur = pending[tid] ?? { text: "", thinking: "", summary: "", tool: "" };
+      cur[field] += d;
+      pending[tid] = cur;
+      if (!raf) raf = requestAnimationFrame(flushPending);
+    };
+    const dropPending = (tid: string) => {
+      delete pending[tid];
+    };
     const refreshOne = (id: string) => {
       getThread(id)
         .then((t) =>
@@ -129,6 +172,7 @@ export default function App() {
     };
     // 本地级联摘除：删 Thread 时其子会话一并摘除（后端同样级联删并逐条发 thread.deleted，SSE 兜底）。
     const removeSubtree = (id: string) => {
+      dropPending(id);
       setThreads((prev) => {
         const drop = new Set<string>([id]);
         let grown = true;
@@ -193,6 +237,7 @@ export default function App() {
           return;
         }
         if (t === "thread.turn_started") {
+          dropPending(ev.threadId);
           setLiveMap((prev) => ({ ...prev, [ev.threadId]: { text: "", thinking: "", summary: "", tool: "" } }));
           setStatus((s) => ({ ...s, backend: "running…" }));
           refreshOne(ev.threadId);
@@ -209,42 +254,22 @@ export default function App() {
             const kind = (p.Type ?? p.type ?? "") as string;
             if (kind === "text_delta") {
               const d = (p.Text ?? p.text ?? "") as string;
-              if (d) {
-                setLiveMap((prev) => {
-                  const cur = prev[ev.threadId] ?? { text: "", thinking: "", summary: "", tool: "" };
-                  return { ...prev, [ev.threadId]: { ...cur, text: cur.text + d } };
-                });
-              }
+              if (d) queueDelta(ev.threadId, "text", d);
               return;
             }
             if (kind === "reasoning_delta") {
               const d = (p.Text ?? p.text ?? "") as string;
-              if (d) {
-                setLiveMap((prev) => {
-                  const cur = prev[ev.threadId] ?? { text: "", thinking: "", summary: "", tool: "" };
-                  return { ...prev, [ev.threadId]: { ...cur, thinking: cur.thinking + d } };
-                });
-              }
+              if (d) queueDelta(ev.threadId, "thinking", d);
               return;
             }
             if (kind === "reasoning_summary_delta") {
               const d = (p.Text ?? p.text ?? "") as string;
-              if (d) {
-                setLiveMap((prev) => {
-                  const cur = prev[ev.threadId] ?? { text: "", thinking: "", summary: "", tool: "" };
-                  return { ...prev, [ev.threadId]: { ...cur, summary: cur.summary + d } };
-                });
-              }
+              if (d) queueDelta(ev.threadId, "summary", d);
               return;
             }
             if (kind === "tool_args_delta") {
               const d = (p.ToolArgsDelta ?? p.toolArgsDelta ?? p.args ?? "") as string;
-              if (d) {
-                setLiveMap((prev) => {
-                  const cur = prev[ev.threadId] ?? { text: "", thinking: "", summary: "", tool: "" };
-                  return { ...prev, [ev.threadId]: { ...cur, tool: cur.tool + d } };
-                });
-              }
+              if (d) queueDelta(ev.threadId, "tool", d);
               return;
             }
             if (kind === "usage") {
@@ -266,6 +291,7 @@ export default function App() {
           if (name) setStatus((s) => ({ ...s, backend: `tool: ${name}` }));
           // 本轮 assistant 已落盘（appendAssistant 在 tool_started 之前），
           // 清掉 live 避免“已持久化 + 还在 live 里”叠影；下一轮 delta 从空开始拼。
+          dropPending(ev.threadId);
           setLiveMap((prev) => {
             if (!(ev.threadId in prev)) return prev;
             const next = { ...prev };
@@ -279,6 +305,7 @@ export default function App() {
           return;
         }
         if (t === "thread.completed" || t === "thread.failed" || t === "thread.interrupted") {
+          dropPending(ev.threadId);
           setLiveMap((prev) => {
             if (!(ev.threadId in prev)) return prev;
             const next = { ...prev };
@@ -295,7 +322,10 @@ export default function App() {
       },
       () => {},
     );
-    return off;
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      off();
+    };
   }, [online, showArchived]);
 
   const visibleThreads = useMemo(

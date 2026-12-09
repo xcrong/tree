@@ -1,17 +1,17 @@
-import { useEffect, useMemo, useRef } from "react";
+import { memo, useMemo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { Thread, ViewSpan } from "../types";
+import type { Thread } from "../types";
 import { ToolRunView, type ToolItem } from "./toolrun";
 import TailInput from "./TailInput";
+import LiveMarkdown from "./LiveMarkdown";
 
 // 中央单文档（Notion 形）：纯 React 只读渲染 + 尾部 TipTap 输入。
-// 不再用 BlockNote：历史是 React（react-markdown + 纯组件），输入是单 TipTap 实例。
+// 历史是 React（react-markdown + 纯组件），流式尾块是 LiveMarkdown（同样 markdown，rAF 节流后只重渲染尾块），输入是单 TipTap 实例。
 // 块规则与旧版一致：标题 h1 = title；user 原话 -> 引用块；assistant 正文 -> markdown 排版；
 // reasoning -> 折叠思考块；toolcall+toolresult 按 ToolID 配对、按原顺序穿插各一张 toolrun 折叠块
-//（Delta 式 `$ name ›`）；孤儿 tool 结果回退代码块；
-// spawn 调用在调用位置插内联 SubThread 卡（点卡跳 Thread）；done 在 user 消息位置内联一行。
-// 流式期 live-plain 裸渲染，completed 后全量 React 重渲染（无 replaceBlocks，无 memo 越狱）。
+//（Delta 式 `$ name ›`）；spawn 调用在调用位置内联 SubThread 卡（点卡跳 Thread）；done 在 user 消息位置内联一行。
+// 流式期 LiveMarkdown 渲染累积串（半截围栏预览补齐），completed 后全量 React 重渲染接管。
 
 // done 一行提示：从 wake 全文抽“子会话 {id}（{name}）已完成/已失败”，抽不到回退截断 60 字。
 // 后端 wake 主语为“子会话”（T6 名词英文场景下展示 label 统一用子会话；此处不做历史兼容）。
@@ -40,46 +40,24 @@ function parseSpawnResult(text: string): { subthreadId: string; title: string } 
     const r = v as Record<string, unknown>;
     const sid = r.subthreadId ?? r.subthreadID ?? r.id ?? "";
     const title = r.title ?? "";
-    return { subthreadId: typeof sid === "string" ? sid : String(sid ?? ""), title: typeof title === "string" ? title : String(title ?? "") };
+    return { subthreadId: typeof sid === "string" ? sid : String(sid ?? ""), title: typeof title === "string" ? String(title ?? "") : String(title ?? "") };
   } catch {
     return { subthreadId: "", title: "" };
   }
 }
 
-export default function BlockStream({
+// 历史流：memo 冻住，已完成的消息 delta 期不再重解析。
+// 父（BlockStream）每次 live 更新都会重渲染，但此处 props（thread 引用）不变即整棵跳过，
+// 只有 tool_finished/completed 带来的全量刷新才会真正重跑 ReactMarkdown。
+const ThreadHistory = memo(function ThreadHistory({
   thread,
-  childSubThreads,
+  childrenById,
   onOpenThread,
-  onSend,
-  sending,
-  liveText = "",
-  liveThinking = "",
-  liveTool = "",
 }: {
-  thread: Thread | undefined;
-  childSubThreads: Thread[];
+  thread: Thread;
+  childrenById: Map<string, Thread>;
   onOpenThread: (id: string) => void;
-  onSend: (text: string) => void;
-  sending: boolean;
-  liveText?: string;
-  liveThinking?: string;
-  liveTool?: string;
 }) {
-  const childrenById = useMemo(() => new Map(childSubThreads.map((c) => [c.id, c])), [childSubThreads]);
-
-  // 流式增量跟随滚动：rAF 节流，避免每 delta 一次强制 layout 堵主线程。
-  const liveRef = useRef<HTMLDivElement>(null);
-  const rafRef = useRef(0);
-  useEffect(() => {
-    cancelAnimationFrame(rafRef.current);
-    rafRef.current = requestAnimationFrame(() => {
-      liveRef.current?.scrollIntoView({ block: "end" });
-    });
-    return () => cancelAnimationFrame(rafRef.current);
-  }, [liveText, liveThinking, liveTool]);
-
-  if (!thread) return <div className="stream-empty">左侧选择一个 Thread 查看块流</div>;
-
   const msgs = thread.messages ?? [];
   // dispatch 来源只取父 Thread（parentThreadId）；Branch 筐只装 ID，不下发指令。
   const dispatchSrc = thread.parentThreadId || "—";
@@ -100,12 +78,8 @@ export default function BlockStream({
     }
   }
 
-  const running = thread.status === "running";
-  const showLive = running || liveText !== "" || liveThinking !== "" || liveTool !== "";
-
   return (
-    <div className="stream doc">
-      <h1 className="stream-title">{thread.title || thread.id}</h1>
+    <>
       {segs.map((seg, si) => {
         // 先扫段内结果：按 ToolID 配对供 toolrun 回填与 spawn 卡回填（只读展示层分组，不动数据）。
         const restStart = seg.start + (seg.userIdx !== null ? 1 : 0);
@@ -174,7 +148,7 @@ export default function BlockStream({
                 );
               })}
 
-            {/* 段内正文：assistant 正文 markdown，toolcall 在调用处穿插一张 toolrun 卡，spawn 卡保持调用处内联，tool 结果跳过（已在调用处并入）。 */}
+            {/* 段内正文：assistant 正文 markdown，toolcall 在调用处穿插一张 toolrun 卡，spawn 卡保持调用处内联，tool 结果跳过（已在调用点并入）。 */}
             {Array.from({ length: seg.end - restStart }, (_, o) => restStart + o).map((k) => {
               const m = msgs[k];
               if (m.Role === "assistant") {
@@ -217,23 +191,16 @@ export default function BlockStream({
                           const info = parseSpawnResult(r?.text ?? "");
                           if (info.subthreadId) {
                             const child = childrenById.get(info.subthreadId);
-                            // 经 ViewSpan.subthread 消费（R4a 类型）：展示层只取 threadId/title/status。
-                            const span: Extract<ViewSpan, { view: "subthread" }> = {
-                              view: "subthread",
-                              threadId: info.subthreadId,
-                              title: child?.title ?? info.title ?? "",
-                              status: (child?.status ?? "pending") as Extract<ViewSpan, { view: "subthread" }>["status"],
-                            };
                             return (
                               <button
                                 className="card subthread"
                                 key={bi}
-                                onClick={() => onOpenThread(span.threadId)}
-                                title={span.threadId}
+                                onClick={() => onOpenThread(info.subthreadId)}
+                                title={info.subthreadId}
                               >
-                                <span className={`dot status-${span.status}`} />
+                                <span className={`dot status-${child?.status ?? "pending"}`} />
                                 <span className="subthread-text">
-                                  SubThread created: <b>{span.title}</b>
+                                  SubThread created: <b>{child?.title ?? info.title ?? ""}</b>
                                   {child?.kind && <span className="subthread-kind"> ({child.kind})</span>}
                                 </span>
                                 <span className="subthread-chev">›</span>
@@ -276,17 +243,52 @@ export default function BlockStream({
           </section>
         );
       })}
+    </>
+  );
+});
 
-      {showLive && (
-        <div className="live-plain" ref={liveRef}>
-          {liveThinking !== "" && <pre className="live-thinking">{liveThinking}</pre>}
-          <div className="live-text">
-            {liveText}
-            <span className="cursor">▍</span>
-          </div>
-          {liveTool !== "" && <pre className="live-tool">{liveTool}</pre>}
-        </div>
-      )}
+export default function BlockStream({
+  thread,
+  childSubThreads,
+  onOpenThread,
+  onSend,
+  sending,
+  liveText = "",
+  liveThinking = "",
+  liveTool = "",
+}: {
+  thread: Thread | undefined;
+  childSubThreads: Thread[];
+  onOpenThread: (id: string) => void;
+  onSend: (text: string) => void;
+  sending: boolean;
+  liveText?: string;
+  liveThinking?: string;
+  liveTool?: string;
+}) {
+  // 子会话 Map 按签名 memo：childSubThreads 数组每次 filter 都是新引用，按签名冻住，
+  // 否则 ThreadHistory 的 memo 会被新 Map 击穿，delta 期历史照样全量重解析。
+  const childSig = useMemo(
+    () => childSubThreads.map((c) => `${c.id}:${c.status}:${c.title}`).join("|"),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [childSubThreads.length, JSON.stringify(childSubThreads.map((c) => [c.id, c.status, c.title]))],
+  );
+  const childrenById = useMemo(() => {
+    void childSig;
+    return new Map(childSubThreads.map((c) => [c.id, c] as const));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [childSig]);
+
+  if (!thread) return <div className="stream-empty">左侧选择一个 Thread 查看块流</div>;
+
+  const running = thread.status === "running";
+  const showLive = running || liveText !== "" || liveThinking !== "" || liveTool !== "";
+
+  return (
+    <div className="stream doc">
+      <h1 className="stream-title">{thread.title || thread.id}</h1>
+      <ThreadHistory thread={thread} childrenById={childrenById} onOpenThread={onOpenThread} />
+      {showLive && <LiveMarkdown text={liveText} thinking={liveThinking} tool={liveTool} />}
       {/* Branch 筐无 loop 不显示输入；此处 thread 恒为非筐（Thread/SubThread），故恒显示。 */}
       <TailInput threadId={thread.id} sending={sending} onSend={onSend} />
     </div>
