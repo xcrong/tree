@@ -263,9 +263,10 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	if strings.TrimSpace(req.Goal) == "" {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("goal 为空"))
-		return
+	// 新建不强制填标题：空/空白回退 DefaultGoal（首轮成功后自动改写）。
+	goal := strings.TrimSpace(req.Goal)
+	if goal == "" {
+		goal = session.DefaultGoal
 	}
 	ws := make([]session.Workspace, 0, len(req.Workspaces))
 	for _, x := range req.Workspaces {
@@ -273,7 +274,7 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
 			Path: x.Path, Repo: x.Repo, Scope: x.Scope, ReadOnly: x.ReadOnly,
 		})
 	}
-	b := s.eng.CreateBranch(r.Context(), req.Goal, ws)
+	b := s.eng.CreateBranch(r.Context(), goal, ws)
 	writeJSON(w, http.StatusCreated, toBranch(b))
 }
 

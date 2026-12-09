@@ -254,11 +254,11 @@ export default function App() {
 
   const handleCreate = useCallback(async () => {
     if (!online) return;
-    const goal = window.prompt("新会话目标？");
-    if (goal === null || goal.trim() === "") return;
+    // 新建不弹标题框：默认 NewThread，首轮成功后后端按首条 user 消息自动改写，
+    // branch.completed 全量刷新后侧栏/标题自动更新。
     try {
       const ws = selected?.workspaces ?? [];
-      const nb = await createBranch({ goal: goal.trim(), workspaces: ws });
+      const nb = await createBranch({ goal: "NewThread", workspaces: ws });
       setBranches((prev) => [...prev, nb]);
       setSelectedId(nb.id);
       setStatus((s) => ({ ...s, backend: "connected（/api）" }));

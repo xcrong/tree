@@ -177,9 +177,13 @@ func (e *Engine) repoLockByKey(key string) *sync.RWMutex {
 }
 
 // CreateBranch 建 Depth1 会话分支（Depth0 根筐不跑 LLM，由调用方自行组织）。
+// goal 为空/空白时回退 session.DefaultGoal（新建不强制填标题，首轮成功后自动改写）。
 func (e *Engine) CreateBranch(_ context.Context, goal string, ws []session.Workspace) session.Branch {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if strings.TrimSpace(goal) == "" {
+		goal = session.DefaultGoal
+	}
 	b := &session.Branch{
 		ID:         e.nextID(),
 		Depth:      1,
@@ -490,6 +494,38 @@ func (e *Engine) setStatus(id string, s session.Status) {
 	}
 }
 
+// deriveTitle 按首条 user 文本生成标题：空白折单空格，取首行，截 30 rune（超长加 …）。
+// 无 user 文本时回空（调用方保持原 Goal）。
+func deriveTitle(msgs []session.Message) string {
+	for _, m := range msgs {
+		if m.Role != "user" {
+			continue
+		}
+		var sb strings.Builder
+		for _, blk := range m.Blocks {
+			if blk.Kind == "text" || blk.Kind == "reasoning" {
+				sb.WriteString(blk.Text)
+			}
+		}
+		t := strings.Join(strings.Fields(sb.String()), " ")
+		if t == "" {
+			continue
+		}
+		if i := strings.Index(t, "\n"); i >= 0 {
+			t = t[:i]
+		}
+		r := []rune(strings.TrimSpace(t))
+		if len(r) == 0 {
+			continue
+		}
+		if len(r) > 30 {
+			return string(r[:30]) + "…"
+		}
+		return string(r)
+	}
+	return ""
+}
+
 // runLoop 核心循环：provider→toolcall→exec→toolresult，直到无工具调用或超限。
 func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 	loopStart := time.Now()
@@ -565,6 +601,13 @@ func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 			e.mu.Lock()
 			if b, ok := e.branches[branchID]; ok {
 				b.Summary = msg.Text()
+				// 首轮成功后自动标题：仅当 Goal 还是占位（空/DefaultGoal）时，
+				// 按首条 user 消息改写，侧栏/标题经 branch.completed 全量刷新自动更新。
+				if strings.TrimSpace(b.Goal) == "" || b.Goal == session.DefaultGoal {
+					if t := deriveTitle(b.Messages); t != "" {
+						b.Goal = t
+					}
+				}
 				e.saveOneLocked(b)
 			}
 			e.mu.Unlock()

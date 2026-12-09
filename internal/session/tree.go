@@ -10,6 +10,10 @@ const (
 	MaxRunningSubs = 4
 )
 
+// DefaultGoal 是新建会话不填标题时的默认名：首轮完成前占位，
+// 首轮成功后由 Engine 按首条 user 消息自动改写（见 loop.go）。
+const DefaultGoal = "NewThread"
+
 type Status string
 
 const (
