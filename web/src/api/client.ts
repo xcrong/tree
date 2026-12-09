@@ -9,6 +9,7 @@
 //   POST   /api/branches/:id/interrupt
 //   DELETE /api/branches/:id
 //   POST   /api/branches/:id/archive {archived}
+//   PUT    /api/branches/:id/workspaces {workspaces:[{path,repo?,scope?,readOnly?}]} -> 200 Branch
 //   GET    /api/providers -> [{id,model,current,kind,baseUrl,models,keySource}]
 //   POST   /api/providers {id,kind,baseUrl,model,models?,apiKey?,apiKeyEnv?,apiKeyFile?} -> 201
 //   PUT    /api/providers/:id 同体更新（三 Key 全空=保持原 Key）
@@ -32,6 +33,7 @@ import type {
   ProviderModelsResult,
   ProviderWrite,
   StreamEvent,
+  Workspace,
 } from "../types";
 
 const BASE = "";
@@ -58,9 +60,27 @@ function toMessage(raw: any): Message {
   };
 }
 
+function toWorkspace(raw: any): Workspace {
+  const r = raw ?? {};
+  const path = typeof r.path === "string" ? r.path : (typeof r.Path === "string" ? r.Path : "");
+  const repo = typeof r.repo === "string" ? r.repo : (typeof r.Repo === "string" ? r.Repo : "");
+  const scopeRaw = Array.isArray(r.scope) ? r.scope : (Array.isArray(r.Scope) ? r.Scope : []);
+  const readOnly = typeof r.readOnly === "boolean" ? r.readOnly : !!r.ReadOnly;
+  return {
+    Path: path,
+    Repo: repo,
+    Scope: scopeRaw.filter((x: unknown): x is string => typeof x === "string"),
+    ReadOnly: readOnly,
+  };
+}
+
 function toBranch(raw: any): Branch {
   const r = raw ?? {};
-  return { ...r, messages: Array.isArray(r.messages) ? r.messages.map(toMessage) : [] };
+  return {
+    ...r,
+    messages: Array.isArray(r.messages) ? r.messages.map(toMessage) : [],
+    workspaces: Array.isArray(r.workspaces) ? r.workspaces.map(toWorkspace) : [],
+  };
 }
 
 // 后端错误体一律 {error} 中文；网络层异常走 fetch 原错。
@@ -117,15 +137,44 @@ export function listBranches(): Promise<Branch[]> {
   return req<any[]>("/api/branches").then((list) => list.map(toBranch));
 }
 
+// PUT /api/branches/{id}/workspaces 入参（后端小写契约：{path,repo?,scope?,readOnly?}）。
+// createBranch 的 workspaces 同样归一成小写下发（后端大小写兼容，但统一小写更稳）。
+export interface WorkspaceInput {
+  path: string;
+  repo?: string;
+  scope?: string[];
+  readOnly?: boolean;
+}
+
+type WorkspaceLike = Branch["workspaces"][number] | WorkspaceInput | Record<string, unknown>;
+
+function toWorkspaceDTO(w: WorkspaceLike): Record<string, unknown> {
+  const r = w as Record<string, unknown>;
+  const path = typeof r["path"] === "string" ? (r["path"] as string) : (typeof r["Path"] === "string" ? (r["Path"] as string) : "");
+  const repo = typeof r["repo"] === "string" ? (r["repo"] as string) : (typeof r["Repo"] === "string" ? (r["Repo"] as string) : undefined);
+  const scope = Array.isArray(r["scope"])
+    ? (r["scope"] as unknown[])
+    : Array.isArray(r["Scope"])
+      ? (r["Scope"] as unknown[])
+      : undefined;
+  const readOnly =
+    typeof r["readOnly"] === "boolean" ? (r["readOnly"] as boolean) : typeof r["ReadOnly"] === "boolean" ? (r["ReadOnly"] as boolean) : undefined;
+  const out: Record<string, unknown> = { path };
+  if (repo !== undefined) out.repo = repo;
+  if (scope !== undefined) out.scope = scope;
+  if (readOnly !== undefined) out.readOnly = readOnly;
+  return out;
+}
+
 export function createBranch(input: {
   goal: string;
-  workspaces?: Branch["workspaces"];
+  workspaces?: WorkspaceLike[];
   providerId?: string;
   provider?: string;
   model?: string;
 }): Promise<Branch> {
   const body: Record<string, unknown> = { goal: input.goal };
-  if (input.workspaces !== undefined) body.workspaces = input.workspaces;
+  if (input.workspaces !== undefined) body.workspaces = input.workspaces.map(toWorkspaceDTO);
   if (input.providerId) body.providerId = input.providerId;
   if (input.provider) body.provider = input.provider;
   if (input.model) body.model = input.model;
@@ -187,6 +236,15 @@ export function archiveBranch(id: string, archived: boolean): Promise<void> {
   });
 }
 
+// 事后绑定工作区：PUT /api/branches/{id}/workspaces {workspaces:[{path,repo?,scope?,readOnly?}]}。
+// 成功 200 回完整分支；失败抛后端 {error} 原文（400 校验/404 不存在/409 跑中）。
+export function setWorkspaces(branchId: string, workspaces: WorkspaceLike[]): Promise<Branch> {
+  return req<any>(`/api/branches/${encodeURIComponent(branchId)}/workspaces`, {
+    method: "PUT",
+    body: JSON.stringify({ workspaces: workspaces.map(toWorkspaceDTO) }),
+  }).then(toBranch);
+}
+
 // provider 列表与切换：GET /api/providers，POST /api/providers/current。
 // 后端未实现（501）或失败时调用方降级（保持本地选择）。
 export function listProviders(): Promise<ProviderInfo[]> {
@@ -234,6 +292,33 @@ export function setDefaults(input: DefaultsInfo): Promise<DefaultsInfo> {
     method: "PUT",
     body: JSON.stringify(input),
   });
+}
+
+// 目录浏览（WorkspaceDialog 目录树选择用，只读）：
+// GET /api/fs/roots -> {home, cwd}；GET /api/fs/list?path=<绝对路径>。
+// 失败抛后端 {error} 原文，调用方行内展示 err.message。
+export interface FsRoots {
+  home: string;
+  cwd: string;
+}
+
+export interface FsDirEntry {
+  name: string;
+  hasChildren: boolean;
+}
+
+export interface FsListResult {
+  path: string;
+  dirs: FsDirEntry[];
+  truncated?: boolean;
+}
+
+export function getFsRoots(): Promise<FsRoots> {
+  return req<FsRoots>("/api/fs/roots");
+}
+
+export function listFsDir(path: string): Promise<FsListResult> {
+  return req<FsListResult>(`/api/fs/list?path=${encodeURIComponent(path)}`);
 }
 
 // SSE 订阅。返回取消函数。

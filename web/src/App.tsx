@@ -3,12 +3,14 @@ import Sidebar from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
 import Settings from "./components/Settings";
 import SpawnDialog, { type SpawnConfirm } from "./components/SpawnDialog";
+import WorkspaceDialog from "./components/WorkspaceDialog";
 import StatusBar, { type StatusInfo } from "./components/StatusBar";
 import type { Branch, ProviderInfo } from "./types";
 import {
   archiveBranch,
   createBranch,
   deleteBranch,
+  setWorkspaces,
   spawnBranch,
   getBranch,
   getHealth,
@@ -33,6 +35,10 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 开子分支弹窗目标：null=关闭；非 null=待确认的父分支 id。
   const [spawnTarget, setSpawnTarget] = useState<string | null>(null);
+  // 工作区绑定弹窗：null=关闭；bind=事后绑定某分支；create=新建防空（填完再建）。
+  const [wsDialog, setWsDialog] = useState<{ mode: "bind"; branchId: string } | { mode: "create" } | null>(null);
+  const [wsSaving, setWsSaving] = useState(false);
+  const [wsError, setWsError] = useState("");
   // 流式增量：task.updated 的 text/reasoning/reasoning_summary/tool 增量按 branchId 累积，
   // 完成/失败/中断时清掉并以全量兜底（后端只在完成时落盘，增量期 getBranch 无新内容）。
   const [liveMap, setLiveMap] = useState<
@@ -275,8 +281,14 @@ export default function App() {
     // 新建不弹标题框：默认 NewThread，首轮成功后后端按首条 user 消息自动改写，
     // branch.completed 全量刷新后侧栏/标题自动更新。
     // 继承当前选中分支的 providerId/model（如无则不传，后端按 kind/全局回落）。
+    // 新建防空：无可继承 workspaces（未选中或选中为空）时先弹绑定弹窗，填完再建；取消不建。
+    const ws = selected?.workspaces ?? [];
+    if (ws.length === 0) {
+      setWsError("");
+      setWsDialog({ mode: "create" });
+      return;
+    }
     try {
-      const ws = selected?.workspaces ?? [];
       const nb = await createBranch({
         goal: "NewThread",
         workspaces: ws,
@@ -365,6 +377,48 @@ export default function App() {
 
   const handleSpawnCancel = useCallback(() => setSpawnTarget(null), []);
 
+  // 工作区绑定：bind=PUT 事后绑定（成功用 200 回的完整分支刷新列表项，
+  // 失败展示 {error} 原文；跑中 409 直接展示，不前端预判断）；
+  // create=新建防空（填完再 createBranch 带上 workspaces，取消不建）。
+  const handleWsCancel = useCallback(() => {
+    if (wsSaving) return;
+    setWsDialog(null);
+    setWsError("");
+  }, [wsSaving]);
+
+  const handleWsConfirm = useCallback(
+    async (path: string) => {
+      if (!wsDialog) return;
+      setWsSaving(true);
+      setWsError("");
+      try {
+        if (wsDialog.mode === "bind") {
+          // 跑中分支不前端预判断，后端 409 原文经 toErrorMessage 展示。
+          const updated = await setWorkspaces(wsDialog.branchId, [{ path }]);
+          setBranches((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+          setStatus((s) => ({ ...s, backend: "connected（/api）" }));
+          setWsDialog(null);
+        } else {
+          const nb = await createBranch({
+            goal: "NewThread",
+            workspaces: [{ path }],
+            ...(selected?.providerId ? { providerId: selected.providerId } : {}),
+            ...(selected?.model ? { model: selected.model } : {}),
+          });
+          setBranches((prev) => [...prev, nb]);
+          setSelectedId(nb.id);
+          setStatus((s) => ({ ...s, backend: "connected（/api）" }));
+          setWsDialog(null);
+        }
+      } catch (e) {
+        setWsError(toErrorMessage(e));
+      } finally {
+        setWsSaving(false);
+      }
+    },
+    [wsDialog, selected],
+  );
+
   // 状态栏变更：live 下 provider/model 切换都走后端
   // POST /api/providers/current（model 为空守后端配置值）；
   // 离线时纯本地。切换失败回滚选择并提示。
@@ -425,9 +479,10 @@ export default function App() {
         await promptBranch(selected.id, text);
         const fresh = await getBranch(selected.id);
         setBranches((prev) => prev.map((b) => (b.id === fresh.id ? fresh : b)));
-      } catch {
-        // 联调期：失败不吞错，状态栏提示。
-        setStatus((s) => ({ ...s, backend: "prompt 失败，见控制台" }));
+      } catch (e) {
+        // 失败不吞错，状态栏提示；绑定问题改一句话引导先绑定。
+        const msg = toErrorMessage(e);
+        setStatus((s) => ({ ...s, backend: msg.includes("绑定") ? "先绑定工作区再发送" : "prompt 失败，见控制台" }));
       } finally {
         setSending(false);
       }
@@ -471,6 +526,32 @@ export default function App() {
       />
       <main className="main">
         <div className="scroll">
+          {selected && (
+            <div className="set-row" style={{ marginBottom: 8, alignItems: "flex-start" }}>
+              <span className="set-meta">工作区：</span>
+              {(selected.workspaces ?? []).length > 0 ? (
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  {(selected.workspaces ?? []).map((w, i) => (
+                    <div key={i} className="set-mono" style={{ fontSize: 12, wordBreak: "break-all" }}>
+                      {w.Path || "(空)"}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <span className="set-error">未绑定</span>
+              )}
+              <button
+                className="btn-ghost"
+                onClick={() => {
+                  setWsError("");
+                  setWsDialog({ mode: "bind", branchId: selected.id });
+                }}
+                title="绑定工作区目录"
+              >
+                绑定目录
+              </button>
+            </div>
+          )}
           <BlockStream
             branch={displayBranch}
             childrenBranches={childrenBranches}
@@ -518,6 +599,23 @@ export default function App() {
               providers={providers}
               onConfirm={handleSpawnConfirm}
               onCancel={handleSpawnCancel}
+            />
+          );
+        })()}
+      {wsDialog !== null &&
+        (() => {
+          const initial =
+            wsDialog.mode === "bind"
+              ? (branches.find((b) => b.id === wsDialog.branchId)?.workspaces ?? [])[0]?.Path ?? ""
+              : "";
+          return (
+            <WorkspaceDialog
+              initialPath={initial}
+              saving={wsSaving}
+              error={wsError}
+              confirmLabel={wsDialog.mode === "bind" ? "保存" : "新建"}
+              onConfirm={(p) => void handleWsConfirm(p)}
+              onCancel={handleWsCancel}
             />
           );
         })()}
