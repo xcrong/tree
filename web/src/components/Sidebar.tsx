@@ -98,7 +98,7 @@ export default memo(function Sidebar({
           <button
             className="tree-node"
             onClick={() => onSelect(b.id)}
-            title={`${b.goal || b.id}\n${label(b)} · ${b.status}`}
+            title={`${b.goal || b.id}\n${label(b)} · ${b.status}${b.providerId ? `\nprovider: ${b.providerId}` : ""}${b.model ? `\nmodel: ${b.model}` : ""}`}
           >
             <span className={`dot status-${b.status}`} />
             <span className="node-goal">{b.goal || b.id}</span>

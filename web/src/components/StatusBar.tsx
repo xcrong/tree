@@ -19,10 +19,12 @@ export default function StatusBar({
   status,
   onChange,
   providers,
+  onOpenSettings,
 }: {
   status: StatusInfo;
   onChange: (s: StatusInfo) => void;
   providers?: ProviderInfo[];
+  onOpenSettings?: () => void;
 }) {
   const live = (providers ?? []).length > 0;
   const providerList = live ? (providers ?? []).map((p) => p.id) : FALLBACK_PROVIDERS;
@@ -80,6 +82,11 @@ export default function StatusBar({
       <span className="status-item dim">{status.usage}</span>
       <span className="status-item dim">{status.backend}</span>
       <span className="status-item dim send-hint">当前块 Cmd/Ctrl+Enter 发送给 agent</span>
+      {onOpenSettings && (
+        <button className="icon-btn" onClick={onOpenSettings} title="供应商配置与默认模型">
+          ⚙ 设置
+        </button>
+      )}
     </footer>
   );
 }

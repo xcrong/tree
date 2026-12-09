@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Sidebar from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
+import Settings from "./components/Settings";
+import SpawnDialog, { type SpawnConfirm } from "./components/SpawnDialog";
 import StatusBar, { type StatusInfo } from "./components/StatusBar";
 import type { Branch, ProviderInfo } from "./types";
 import {
@@ -15,6 +17,7 @@ import {
   promptBranch,
   subscribeEvents,
   switchProvider,
+  toErrorMessage,
 } from "./api/client";
 
 const OFFLINE: StatusInfo = { provider: "", model: "", usage: "—", backend: "后端不可达" };
@@ -27,6 +30,9 @@ export default function App() {
   const [showArchived, setShowArchived] = useState(false);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [status, setStatus] = useState<StatusInfo>({ ...OFFLINE, backend: "连接中…" });
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // 开子分支弹窗目标：null=关闭；非 null=待确认的父分支 id。
+  const [spawnTarget, setSpawnTarget] = useState<string | null>(null);
   // 流式增量：task.updated 的 text/reasoning/tool 增量按 branchId 累积，
   // 完成/失败/中断时清掉并以全量兜底（后端只在完成时落盘，增量期 getBranch 无新内容）。
   const [liveMap, setLiveMap] = useState<Record<string, { text: string; thinking: string; tool: string }>>({});
@@ -256,14 +262,20 @@ export default function App() {
     if (!online) return;
     // 新建不弹标题框：默认 NewThread，首轮成功后后端按首条 user 消息自动改写，
     // branch.completed 全量刷新后侧栏/标题自动更新。
+    // 继承当前选中分支的 providerId/model（如无则不传，后端按 kind/全局回落）。
     try {
       const ws = selected?.workspaces ?? [];
-      const nb = await createBranch({ goal: "NewThread", workspaces: ws });
+      const nb = await createBranch({
+        goal: "NewThread",
+        workspaces: ws,
+        ...(selected?.providerId ? { providerId: selected.providerId } : {}),
+        ...(selected?.model ? { model: selected.model } : {}),
+      });
       setBranches((prev) => [...prev, nb]);
       setSelectedId(nb.id);
       setStatus((s) => ({ ...s, backend: "connected（/api）" }));
-    } catch {
-      setStatus((s) => ({ ...s, backend: "新建失败，见控制台" }));
+    } catch (e) {
+      setStatus((s) => ({ ...s, backend: `新建失败：${toErrorMessage(e)}` }));
     }
   }, [online, selected]);
 
@@ -311,21 +323,35 @@ export default function App() {
     [branches, selectedId, showArchived],
   );
 
-  const handleSpawn = useCallback(async (parentId: string) => {
-    const task = window.prompt("子任务指令？");
-    if (task === null || task.trim() === "") return;
-    const defName = task.trim().slice(0, 30);
-    const nameInput = window.prompt("子智能体名字？", defName);
-    if (nameInput === null) return;
-    const name = nameInput.trim() === "" ? defName : nameInput.trim();
-    try {
-      const nb = await spawnBranch(parentId, { name, task: task.trim() });
-      setBranches((prev) => [...prev, nb]);
-      setSelectedId(nb.id);
-    } catch {
-      setStatus((s) => ({ ...s, backend: "新建子会话失败（已归档/满员/到顶？），见控制台" }));
-    }
+  // 开子分支：点“+”只打开弹窗（name/task/kind/provider/model），
+  // 确认后透传 providerId/model，取消不发送。
+  const handleSpawn = useCallback((parentId: string) => {
+    setSpawnTarget(parentId);
   }, []);
+
+  const handleSpawnConfirm = useCallback(
+    async (input: SpawnConfirm) => {
+      const parentId = spawnTarget;
+      if (!parentId) return;
+      setSpawnTarget(null);
+      try {
+        const nb = await spawnBranch(parentId, {
+          name: input.name,
+          task: input.task,
+          kind: input.kind,
+          ...(input.providerId ? { providerId: input.providerId } : {}),
+          ...(input.model ? { model: input.model } : {}),
+        });
+        setBranches((prev) => [...prev, nb]);
+        setSelectedId(nb.id);
+      } catch (e) {
+        setStatus((s) => ({ ...s, backend: `新建子会话失败：${toErrorMessage(e)}` }));
+      }
+    },
+    [spawnTarget],
+  );
+
+  const handleSpawnCancel = useCallback(() => setSpawnTarget(null), []);
 
   // 状态栏变更：live 下 provider/model 切换都走后端
   // POST /api/providers/current（model 为空守后端配置值）；
@@ -427,7 +453,44 @@ export default function App() {
           />
         </div>
       </main>
-      <StatusBar status={status} onChange={handleStatusChange} providers={providers} />
+      <StatusBar
+        status={status}
+        onChange={handleStatusChange}
+        providers={providers}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+      {settingsOpen && (
+        <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>
+          <div
+            className="dialog settings-dialog"
+            role="dialog"
+            aria-label="设置"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <Settings
+              online={online}
+              providers={providers}
+              onProvidersChange={setProviders}
+              onClose={() => setSettingsOpen(false)}
+            />
+          </div>
+        </div>
+      )}
+      {spawnTarget !== null &&
+        (() => {
+          const target = branches.find((b) => b.id === spawnTarget);
+          return (
+            <SpawnDialog
+              parentId={spawnTarget}
+              parentGoal={target?.goal || spawnTarget}
+              defaultProviderId={target?.providerId}
+              defaultModel={target?.model}
+              providers={providers}
+              onConfirm={handleSpawnConfirm}
+              onCancel={handleSpawnCancel}
+            />
+          );
+        })()}
     </div>
   );
 }

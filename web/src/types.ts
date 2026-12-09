@@ -12,6 +12,8 @@ export type Status =
 
 export type SessionKind = "worker" | "scout" | "reviewer";
 
+export type ProviderKind = "chat" | "responses" | "anthropic";
+
 // 后端 Block.Kind：text | reasoning | toolcall | toolresult | dispatch | done
 //（dispatch=父会话派发给子分支的首条指令，按 user 文本透传；done=子终态回父的一行完成提示，Name=子分支ID供跳转，Text=完整结果供 provider 消费，展示层只取首行）。
 export type BlockKind = "text" | "reasoning" | "toolcall" | "toolresult" | "dispatch" | "done";
@@ -51,6 +53,10 @@ export interface Branch {
   summary: string;
   verdict?: string;
   workspaces: Workspace[];
+  // 后端 Branch DTO 新增（summary+full 都有，camelCase）：
+  // 有值才展示，无值（空串/缺失）按未绑定处理。
+  providerId?: string;
+  model?: string;
 }
 
 // ---- 展示层扩展（后端没有，只在前端用） ----
@@ -68,7 +74,7 @@ export type ViewSpan =
 //   {Type:"text_delta",Text} / {Type:"reasoning_delta",Text} /
 //   {Type:"tool_args_delta",ToolID,ToolName,ToolArgsDelta} /
 //   {Type:"usage",Usage:{InputTokens,OutputTokens}} / {Type:"done"} / string(重试提示)
-// 后端 Go struct 无 json tag，键名首字母大写；前端解析时大小写兼容。
+// 后端 Go struct 无 json tag，键名首字母大写；前端解析时大小兼容。
 export interface StreamEvent {
   type: string;
   branchId: string;
@@ -79,9 +85,47 @@ export interface StreamEvent {
   at: string;
 }
 
-// provider：GET /api/providers -> [{id, model, current}]。
+// provider：GET /api/providers -> [{id,model,current,kind,baseUrl,models,keySource}]。
+// kind/baseUrl/models/keySource 为后端新增描述字段（keySource 仅来源描述，永无明文）。
+// 设为可选以兼容旧缓存/旧后端：缺失按空处理，不编假数据。
 export interface ProviderInfo {
   id: string;
   model: string;
   current: boolean;
+  kind?: string;
+  baseUrl?: string;
+  models?: string[];
+  keySource?: string;
+}
+
+// POST/PUT /api/providers 写入体。更新时三 Key 全空=保持原 Key 不变。
+export interface ProviderWrite {
+  id?: string;
+  kind: string;
+  baseUrl: string;
+  model: string;
+  models?: string[];
+  apiKey?: string;
+  apiKeyEnv?: string;
+  apiKeyFile?: string;
+}
+
+export interface KindDefault {
+  provider: string;
+  model: string;
+}
+
+// GET/PUT /api/config/defaults。kinds 只认 worker|scout|reviewer。
+export interface DefaultsInfo {
+  provider: string;
+  model?: string;
+  kinds?: Partial<Record<SessionKind, KindDefault>>;
+}
+
+// GET /api/providers/{id}/models -> {models,source,error?}。
+// 上游失败也 200，source 为 configured；不存在 404。
+export interface ProviderModelsResult {
+  models: string[];
+  source: "upstream" | "configured";
+  error?: string;
 }

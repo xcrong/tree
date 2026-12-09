@@ -151,3 +151,30 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 .status-item { display: flex; gap: var(--s2); align-items: center; }
 .status-item.dim { color: var(--dim); }
 .statusbar select, .statusbar input { font-size: 12px; border: 1px solid var(--border); border-radius: 4px; padding: 3px var(--s2); max-width: 180px; }
+
+/* ---- 设置页与弹窗（追加，不改现有布局） ---- */
+.dialog-mask { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); display: flex; align-items: center; justify-content: center; z-index: 50; padding: var(--s5); }
+.dialog { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: var(--s4); max-width: 560px; width: 100%; max-height: 85vh; overflow-y: auto; }
+.dialog.settings-dialog { max-width: 680px; }
+.settings { display: flex; flex-direction: column; gap: var(--s4); }
+.settings-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
+.settings-title { font-size: 16px; margin: 0; }
+.settings-h { font-size: 14px; margin: 0 0 var(--s2); }
+.settings-section { border-top: 1px solid var(--border); padding-top: var(--s3); display: flex; flex-direction: column; gap: var(--s2); }
+.settings-section:first-of-type { border-top: none; padding-top: 0; }
+.settings-list { display: flex; flex-direction: column; gap: var(--s2); }
+.settings-item { border: 1px solid var(--border); border-radius: 8px; padding: var(--s2) var(--s3); display: flex; flex-direction: column; gap: var(--s1); }
+.settings-item-head { display: flex; gap: var(--s2); align-items: center; font-size: 13px; }
+.settings-current { font-size: 11px; color: #1a7f37; background: #e6f4ea; border-radius: 4px; padding: 1px 6px; }
+.settings-dim { color: var(--dim); font-size: 12px; }
+.settings-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+.settings-row { display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
+.settings-models { display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; font-size: 12px; }
+.settings-form { display: flex; flex-direction: column; gap: var(--s2); }
+.settings-field { display: flex; flex-direction: column; gap: var(--s1); font-size: 12px; color: var(--dim); }
+.settings-field input, .settings-field select, .settings-field textarea { font-size: 13px; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px var(--s2); width: 100%; }
+.settings-field textarea { resize: vertical; }
+.settings-error { color: #d1242f; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+.settings-kindrow { display: grid; grid-template-columns: 80px 1fr 1fr; gap: var(--s2); align-items: center; }
+.settings-kindrow input, .settings-kindrow select { font-size: 12px; border: 1px solid var(--border); border-radius: 4px; padding: 4px var(--s2); width: 100%; }
+.settings-kindname { font-size: 12px; color: var(--dim); }
