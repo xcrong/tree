@@ -29,7 +29,6 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 .node-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .node-goal { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .node-meta { font-size: 11px; color: var(--dim); }
-.sidebar-foot { padding: 8px 12px; font-size: 11px; color: var(--dim); border-top: 1px solid var(--border); }
 .empty { color: var(--dim); font-size: 13px; padding: 12px; }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #bbb; margin-top: 5px; flex-shrink: 0; }

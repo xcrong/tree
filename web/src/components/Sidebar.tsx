@@ -57,7 +57,6 @@ export default function Sidebar({ branches, selectedId, onSelect }: Props) {
         {orphans.map(renderBranch)}
         {branches.length === 0 && <div className="empty">暂无分支</div>}
       </div>
-      <div className="sidebar-foot">MaxDepth=2 · Depth2 不可再 fork</div>
     </aside>
   );
 }
