@@ -1,22 +1,23 @@
 import { useEffect, useMemo, useRef } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { Branch } from "../types";
+import type { Thread, ViewSpan } from "../types";
 import { ToolRunView, type ToolItem } from "./toolrun";
 import TailInput from "./TailInput";
 
 // 中央单文档（Notion 形）：纯 React 只读渲染 + 尾部 TipTap 输入。
 // 不再用 BlockNote：历史是 React（react-markdown + 纯组件），输入是单 TipTap 实例。
-// 块规则与旧版一致：标题 h1 = Goal；user 原话 -> 引用块；assistant 正文 -> markdown 排版；
+// 块规则与旧版一致：标题 h1 = title；user 原话 -> 引用块；assistant 正文 -> markdown 排版；
 // reasoning -> 折叠思考块；toolcall+toolresult 按 ToolID 配对、按原顺序穿插各一张 toolrun 折叠块
 //（Delta 式 `$ name ›`）；孤儿 tool 结果回退代码块；
-// spawn 调用在调用位置插内联子分支卡（点卡跳分支）；done 在 user 消息位置内联一行。
+// spawn 调用在调用位置插内联 SubThread 卡（点卡跳 Thread）；done 在 user 消息位置内联一行。
 // 流式期 live-plain 裸渲染，completed 后全量 React 重渲染（无 replaceBlocks，无 memo 越狱）。
 
-// done 一行提示：从 wake 全文抽“子任务 {id}（{name}）已完成/已失败”，抽不到回退截断 60 字。
+// done 一行提示：从 wake 全文抽“子会话 {id}（{name}）已完成/已失败”，抽不到回退截断 60 字。
+// 后端 wake 主语为“子会话”（T6 名词英文场景下展示 label 统一用子会话；此处不做历史兼容）。
 function parseDoneLabel(text: string): { label: string; ok: boolean | null; id: string } {
-  const m = text.match(/子任务\s*(\S+?)\s*[（(]\s*(.*?)\s*[）)]\s*已(完成|失败)/);
-  if (m) return { label: `子任务 ${m[1]}（${m[2]}）已${m[3]}`, ok: m[3] === "完成", id: m[1] };
+  const m = text.match(/子会话\s*(\S+?)\s*[（(]\s*(.*?)\s*[）)]\s*已(完成|失败)/);
+  if (m) return { label: `子会话 ${m[1]}（${m[2]}）已${m[3]}`, ok: m[3] === "完成", id: m[1] };
   const first = (text.split("\n")[0] ?? "").replace(/\s+/g, " ").trim() || text.replace(/\s+/g, " ").trim();
   const runes = [...first];
   const label = runes.length > 60 ? runes.join("").slice(0, 60) + "…" : first;
@@ -31,40 +32,40 @@ function splitParas(text: string): string[] {
     .filter(Boolean);
 }
 
-// spawn 配对结果 JSON：{branchID,depth,goal,taskId}，大小写兼容取 branchID/goal。
-function parseSpawnResult(text: string): { branchID: string; goal: string } {
+// spawn 配对结果 JSON：{subthreadId,title,taskId}，只认新后端键，不做历史兼容。
+function parseSpawnResult(text: string): { subthreadId: string; title: string } {
   try {
     const v: unknown = JSON.parse(text);
-    if (typeof v !== "object" || v === null) return { branchID: "", goal: "" };
+    if (typeof v !== "object" || v === null) return { subthreadId: "", title: "" };
     const r = v as Record<string, unknown>;
-    const branchID = r.branchID ?? r.branchId ?? r.id ?? "";
-    const goal = r.goal ?? "";
-    return { branchID: typeof branchID === "string" ? branchID : String(branchID ?? ""), goal: typeof goal === "string" ? goal : String(goal ?? "") };
+    const sid = r.subthreadId ?? r.subthreadID ?? r.id ?? "";
+    const title = r.title ?? "";
+    return { subthreadId: typeof sid === "string" ? sid : String(sid ?? ""), title: typeof title === "string" ? title : String(title ?? "") };
   } catch {
-    return { branchID: "", goal: "" };
+    return { subthreadId: "", title: "" };
   }
 }
 
 export default function BlockStream({
-  branch,
-  childrenBranches,
-  onOpenBranch,
+  thread,
+  childSubThreads,
+  onOpenThread,
   onSend,
   sending,
   liveText = "",
   liveThinking = "",
   liveTool = "",
 }: {
-  branch: Branch | undefined;
-  childrenBranches: Branch[];
-  onOpenBranch: (id: string) => void;
+  thread: Thread | undefined;
+  childSubThreads: Thread[];
+  onOpenThread: (id: string) => void;
   onSend: (text: string) => void;
   sending: boolean;
   liveText?: string;
   liveThinking?: string;
   liveTool?: string;
 }) {
-  const childrenById = useMemo(() => new Map(childrenBranches.map((c) => [c.id, c])), [childrenBranches]);
+  const childrenById = useMemo(() => new Map(childSubThreads.map((c) => [c.id, c])), [childSubThreads]);
 
   // 流式增量跟随滚动：rAF 节流，避免每 delta 一次强制 layout 堵主线程。
   const liveRef = useRef<HTMLDivElement>(null);
@@ -77,10 +78,11 @@ export default function BlockStream({
     return () => cancelAnimationFrame(rafRef.current);
   }, [liveText, liveThinking, liveTool]);
 
-  if (!branch) return <div className="stream-empty">左侧选择一个分支查看块流</div>;
+  if (!thread) return <div className="stream-empty">左侧选择一个 Thread 查看块流</div>;
 
-  const msgs = branch.messages ?? [];
-  const dispatchSrc = branch.parentId || "—";
+  const msgs = thread.messages ?? [];
+  // dispatch 来源只取父 Thread（parentThreadId）；Branch 筐只装 ID，不下发指令。
+  const dispatchSrc = thread.parentThreadId || "—";
 
   // 按 user 切段：每段 = 一条 user + 其后非 user，直到下一条 user。
   const segs: { userIdx: number | null; start: number; end: number }[] = [];
@@ -98,12 +100,12 @@ export default function BlockStream({
     }
   }
 
-  const running = branch.status === "running";
+  const running = thread.status === "running";
   const showLive = running || liveText !== "" || liveThinking !== "" || liveTool !== "";
 
   return (
     <div className="stream doc">
-      <h1 className="stream-title">{branch.goal || branch.id}</h1>
+      <h1 className="stream-title">{thread.title || thread.id}</h1>
       {segs.map((seg, si) => {
         // 先扫段内结果：按 ToolID 配对供 toolrun 回填与 spawn 卡回填（只读展示层分组，不动数据）。
         const restStart = seg.start + (seg.userIdx !== null ? 1 : 0);
@@ -133,8 +135,8 @@ export default function BlockStream({
                   if (!b.Text.trim()) return null;
                   return (
                     <div className="card dispatch-card" key={bi}>
-                      <div className="card-title">来自父会话指令（{dispatchSrc}）</div>
-                      <div className="subagent-text">{b.Text.trim()}</div>
+                      <div className="card-title">来自父 Thread 指令（{dispatchSrc}）</div>
+                      <div className="subthread-text">{b.Text.trim()}</div>
                     </div>
                   );
                 }
@@ -149,14 +151,14 @@ export default function BlockStream({
                       key={bi}
                       title={parsed.label}
                       onClick={() => {
-                        if (targetId) onOpenBranch(targetId);
+                        if (targetId) onOpenThread(targetId);
                       }}
                     >
                       <span
                         className={`dot ${ok === true ? "status-succeeded" : ok === false ? "status-failed" : "status-pending"}`}
                       />
                       <span className="done-text">{parsed.label}</span>
-                      <span className="subagent-chev">›</span>
+                      <span className="subthread-chev">›</span>
                     </button>
                   );
                 }
@@ -179,7 +181,7 @@ export default function BlockStream({
                 return (
                   <div key={k}>
                     {(m.Blocks ?? []).map((b, bi) => {
-                      // 加密块后端应已过滤、前端无此类型；兜底跳过，永不上屏。
+                      // 加密块后端已过滤、前端无此类型；兜底跳过，永不上屏。
                       if ((b.Kind as string) === "reasoning_encrypted") return null;
                       if (b.Kind === "reasoning") {
                         if (!b.Text.trim()) return null;
@@ -213,21 +215,28 @@ export default function BlockStream({
                         if ((b.Name || "").trim() === "spawn") {
                           const r = results.get(b.ToolID);
                           const info = parseSpawnResult(r?.text ?? "");
-                          if (info.branchID) {
-                            const child = childrenById.get(info.branchID);
+                          if (info.subthreadId) {
+                            const child = childrenById.get(info.subthreadId);
+                            // 经 ViewSpan.subthread 消费（R4a 类型）：展示层只取 threadId/title/status。
+                            const span: Extract<ViewSpan, { view: "subthread" }> = {
+                              view: "subthread",
+                              threadId: info.subthreadId,
+                              title: child?.title ?? info.title ?? "",
+                              status: (child?.status ?? "pending") as Extract<ViewSpan, { view: "subthread" }>["status"],
+                            };
                             return (
                               <button
-                                className="card subagent"
+                                className="card subthread"
                                 key={bi}
-                                onClick={() => onOpenBranch(info.branchID)}
-                                title={info.branchID}
+                                onClick={() => onOpenThread(span.threadId)}
+                                title={span.threadId}
                               >
-                                <span className={`dot status-${(child?.status as string) || "pending"}`} />
-                                <span className="subagent-text">
-                                  Subagent created: <b>{child?.goal ?? info.goal ?? ""}</b>
-                                  {child?.kind && <span className="subagent-kind"> ({child.kind})</span>}
+                                <span className={`dot status-${span.status}`} />
+                                <span className="subthread-text">
+                                  SubThread created: <b>{span.title}</b>
+                                  {child?.kind && <span className="subthread-kind"> ({child.kind})</span>}
                                 </span>
-                                <span className="subagent-chev">›</span>
+                                <span className="subthread-chev">›</span>
                               </button>
                             );
                           }
@@ -278,9 +287,8 @@ export default function BlockStream({
           {liveTool !== "" && <pre className="live-tool">{liveTool}</pre>}
         </div>
       )}
-      {branch.depth !== 0 && (
-        <TailInput branchId={branch.id} sending={sending} onSend={onSend} />
-      )}
+      {/* Branch 筐无 loop 不显示输入；此处 thread 恒为非筐（Thread/SubThread），故恒显示。 */}
+      <TailInput threadId={thread.id} sending={sending} onSend={onSend} />
     </div>
   );
 }

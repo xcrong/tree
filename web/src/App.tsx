@@ -5,18 +5,19 @@ import Settings from "./components/Settings";
 import SpawnDialog, { type SpawnConfirm } from "./components/SpawnDialog";
 import WorkspaceDialog from "./components/WorkspaceDialog";
 import StatusBar, { type StatusInfo } from "./components/StatusBar";
-import type { Branch, ProviderInfo } from "./types";
+import type { Branch, ProviderInfo, Thread } from "./types";
 import {
-  archiveBranch,
+  archiveThread,
   createBranch,
-  deleteBranch,
+  createThread,
+  deleteThread,
   setWorkspaces,
-  spawnBranch,
-  getBranch,
+  spawnSubThread,
   getHealth,
+  getThread,
   listBranches,
   listProviders,
-  promptBranch,
+  promptThread,
   subscribeEvents,
   switchProvider,
   toErrorMessage,
@@ -24,35 +25,43 @@ import {
 
 const OFFLINE: StatusInfo = { provider: "", model: "", usage: "—", backend: "后端不可达" };
 
+// 新建会话默认标题（T6 名词英文，带空格；首轮成功后后端按首条 user 消息自动改写）。
+const NEW_THREAD_TITLE = "New Thread";
+
 export default function App() {
+  // branches=项目筐列表（只装 Thread ID）；threads=会话列表（含 SubThread，用 parentThreadId 区分）。
   const [branches, setBranches] = useState<Branch[]>([]);
-  const [selectedId, setSelectedId] = useState("");
+  const [threads, setThreads] = useState<Thread[]>([]);
+  const [selectedBranchId, setSelectedBranchId] = useState("");
+  const [selectedThreadId, setSelectedThreadId] = useState("");
   const [online, setOnline] = useState(false);
   const [sending, setSending] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [status, setStatus] = useState<StatusInfo>({ ...OFFLINE, backend: "连接中…" });
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // 开子分支弹窗目标：null=关闭；非 null=待确认的父分支 id。
+  // 开子会话弹窗目标：null=关闭；非 null=待确认的父会话 id。
   const [spawnTarget, setSpawnTarget] = useState<string | null>(null);
-  // 工作区绑定弹窗：null=关闭；bind=事后绑定某分支；create=新建防空（填完再建）。
-  const [wsDialog, setWsDialog] = useState<{ mode: "bind"; branchId: string } | { mode: "create" } | null>(null);
+  // 工作区绑定弹窗：null=关闭；bind=事后绑定某会话；create=新建防空（填完再建）。
+  // create 需带 branchId（Thread 必须建在筐下）。
+  const [wsDialog, setWsDialog] = useState<{ mode: "bind"; threadId: string } | { mode: "create"; branchId: string } | null>(null);
   const [wsSaving, setWsSaving] = useState(false);
   const [wsError, setWsError] = useState("");
-  // 流式增量：task.updated 的 text/reasoning/reasoning_summary/tool 增量按 branchId 累积，
-  // 完成/失败/中断时清掉并以全量兜底（后端只在完成时落盘，增量期 getBranch 无新内容）。
+  // 流式增量：task.updated 的 text/reasoning/reasoning_summary/tool 增量按 threadId 累积，
+  // 完成/失败/中断时清掉并以全量兜底（后端只在完成时落盘，增量期 getThread 无新内容）。
   const [liveMap, setLiveMap] = useState<
     Record<string, { text: string; thinking: string; summary: string; tool: string }>
   >({});
 
   // 启动探活：health 通即 live（空列表也是 live，走空态）；
   // 不通只显示离线空态，不编任何假数据。
+  // branches 只装 ID：逐个取筐内 threadIds 并 fan-out 拉全量（GET /api/threads/{id} 即全量，无需二次补拉）。
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
         await getHealth();
-        const [list, ps] = await Promise.all([
+        const [brs, ps] = await Promise.all([
           listBranches(),
           listProviders().catch((): ProviderInfo[] => []),
         ]);
@@ -66,18 +75,23 @@ export default function App() {
           usage: "—",
           backend: "connected（/api）",
         });
-        setBranches(list);
-        const visible = list.filter((b) => b.status !== "archived");
-        const firstId = (visible.length > 0 ? visible[0] : list[0])?.id ?? "";
-        setSelectedId(firstId);
-        if (firstId) {
-          // 列表是摘要（无 messages），选中项补拉全量才有块流。
-          getBranch(firstId)
-            .then((full) => {
-              if (!cancelled) setBranches((prev) => prev.map((b) => (b.id === full.id ? full : b)));
-            })
-            .catch(() => {});
+        setBranches(brs);
+        const firstBranch = brs[0];
+        if (!firstBranch || firstBranch.threadIds.length === 0) {
+          setThreads([]);
+          setSelectedBranchId(firstBranch?.id ?? "");
+          setSelectedThreadId("");
+          return;
         }
+        setSelectedBranchId(firstBranch.id);
+        const settled = await Promise.all(
+          firstBranch.threadIds.map((id) => getThread(id).catch(() => null)),
+        );
+        if (cancelled) return;
+        const full = settled.filter((t): t is Thread => t !== null);
+        setThreads(full);
+        const visible = full.filter((t) => t.status !== "archived");
+        setSelectedThreadId((visible.length > 0 ? visible[0] : full[0])?.id ?? "");
       } catch {
         if (!cancelled) {
           setOnline(false);
@@ -90,67 +104,104 @@ export default function App() {
     };
   }, []);
 
-  // SSE：live 才订阅增量事件。
-  // created/deleted/archived 走结构化更新（免全量拉）；turn/tool 等走单分支刷新；
+  // SSE：live 才订阅增量事件（统一 thread.*，按 threadId 映射到新 state）。
+  // created/deleted/archived 走结构化更新（免全量拉）；turn/tool 等走单会话刷新；
   // 刷新 404（删后竞态）时摘除本地项，选中被删则清空选中由空态承接。
-  // 流式：turn.started 建空增量并拉一次（拿 user 消息 + running）；
+  // 流式：turn_started 建空增量并拉一次（拿 user 消息 + running）；
   // task.updated 只拼 liveMap 不拉全量（后端增量期落盘无新内容，逐 delta 拉全量既浪费又无显示）；
   // tool.finished 拉一次（toolresult 已落盘）；completed/failed/interrupted 清增量并拉全量兜底。
   useEffect(() => {
     if (!online) return;
     const refreshOne = (id: string) => {
-      getBranch(id)
-        .then((b) =>
-          setBranches((prev) =>
-            prev.some((x) => x.id === b.id)
-              ? prev.map((x) => (x.id === b.id ? b : x))
-              : [...prev, b],
+      getThread(id)
+        .then((t) =>
+          setThreads((prev) =>
+            prev.some((x) => x.id === t.id)
+              ? prev.map((x) => (x.id === t.id ? t : x))
+              : [...prev, t],
           ),
         )
         .catch(() => {
-          // 删后竞态：全量拉取已无此分支，本地摘除。
-          setBranches((prev) => prev.filter((x) => x.id !== id));
-          setSelectedId((prev) => (prev === id ? "" : prev));
+          // 删后竞态：全量拉取已无此会话，本地摘除。
+          setThreads((prev) => prev.filter((x) => x.id !== id));
+          setSelectedThreadId((prev) => (prev === id ? "" : prev));
         });
+    };
+    // 本地级联摘除：删 Thread 时其子会话一并摘除（后端同样级联删并逐条发 thread.deleted，SSE 兜底）。
+    const removeSubtree = (id: string) => {
+      setThreads((prev) => {
+        const drop = new Set<string>([id]);
+        let grown = true;
+        while (grown) {
+          grown = false;
+          for (const t of prev) {
+            if (t.parentThreadId && drop.has(t.parentThreadId) && !drop.has(t.id)) {
+              drop.add(t.id);
+              grown = true;
+            }
+          }
+        }
+        return prev.filter((t) => !drop.has(t.id));
+      });
+      setSelectedThreadId((prev) => {
+        if (prev === "") return prev;
+        return prev === id ? "" : prev;
+      });
+      setLiveMap((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
     };
     const off = subscribeEvents(
       (ev) => {
-        if (!ev.branchId) return;
+        if (!ev.threadId) return;
         const t = ev.type;
-        if (t === "branch.deleted") {
-          const deletedId = ev.branchId;
-          setBranches((prev) => prev.filter((x) => x.id !== deletedId));
-          setSelectedId((prev) => (prev === deletedId ? "" : prev));
-          setLiveMap((prev) => {
-            if (!(deletedId in prev)) return prev;
-            const next = { ...prev };
-            delete next[deletedId];
-            return next;
-          });
+        if (t === "thread.deleted") {
+          removeSubtree(ev.threadId);
           return;
         }
-        if (t === "branch.created") {
-          getBranch(ev.branchId)
-            .then((b) =>
-              setBranches((prev) =>
-                prev.some((x) => x.id === b.id)
-                  ? prev.map((x) => (x.id === b.id ? b : x))
-                  : [...prev, b],
+        if (t === "thread.created") {
+          getThread(ev.threadId)
+            .then((th) =>
+              setThreads((prev) =>
+                prev.some((x) => x.id === th.id)
+                  ? prev.map((x) => (x.id === th.id ? th : x))
+                  : [...prev, th],
               ),
             )
             .catch(() => {});
           return;
         }
-        if (t === "turn.started") {
-          setLiveMap((prev) => ({ ...prev, [ev.branchId]: { text: "", thinking: "", summary: "", tool: "" } }));
-          setStatus((s) => ({ ...s, backend: "running…" }));
-          refreshOne(ev.branchId);
+        if (t === "thread.archived") {
+          const p = ev.payload;
+          if (typeof p === "boolean") {
+            const archived = p;
+            setThreads((prev) =>
+              prev.map((x) =>
+                x.id === ev.threadId
+                  ? { ...x, status: archived ? ("archived" as const) : ("pending" as const) }
+                  : x,
+              ),
+            );
+            if (archived && !showArchived) {
+              setSelectedThreadId((prev) => (prev === ev.threadId ? "" : prev));
+            }
+          }
+          refreshOne(ev.threadId);
           return;
         }
-        if (t === "task.updated") {
+        if (t === "thread.turn_started") {
+          setLiveMap((prev) => ({ ...prev, [ev.threadId]: { text: "", thinking: "", summary: "", tool: "" } }));
+          setStatus((s) => ({ ...s, backend: "running…" }));
+          refreshOne(ev.threadId);
+          return;
+        }
+        if (t === "thread.task_updated") {
           const p = ev.payload as any;
           if (typeof p === "string") {
-            // 后端重试提示（attempt N 重试）：只进状态栏，不刷分支。
+            // 后端重试提示（attempt N 重试）：只进状态栏，不刷会话。
             if (p.trim() !== "") setStatus((s) => ({ ...s, backend: p }));
             return;
           }
@@ -160,8 +211,8 @@ export default function App() {
               const d = (p.Text ?? p.text ?? "") as string;
               if (d) {
                 setLiveMap((prev) => {
-                  const cur = prev[ev.branchId] ?? { text: "", thinking: "", summary: "", tool: "" };
-                  return { ...prev, [ev.branchId]: { ...cur, text: cur.text + d } };
+                  const cur = prev[ev.threadId] ?? { text: "", thinking: "", summary: "", tool: "" };
+                  return { ...prev, [ev.threadId]: { ...cur, text: cur.text + d } };
                 });
               }
               return;
@@ -170,8 +221,8 @@ export default function App() {
               const d = (p.Text ?? p.text ?? "") as string;
               if (d) {
                 setLiveMap((prev) => {
-                  const cur = prev[ev.branchId] ?? { text: "", thinking: "", summary: "", tool: "" };
-                  return { ...prev, [ev.branchId]: { ...cur, thinking: cur.thinking + d } };
+                  const cur = prev[ev.threadId] ?? { text: "", thinking: "", summary: "", tool: "" };
+                  return { ...prev, [ev.threadId]: { ...cur, thinking: cur.thinking + d } };
                 });
               }
               return;
@@ -180,8 +231,8 @@ export default function App() {
               const d = (p.Text ?? p.text ?? "") as string;
               if (d) {
                 setLiveMap((prev) => {
-                  const cur = prev[ev.branchId] ?? { text: "", thinking: "", summary: "", tool: "" };
-                  return { ...prev, [ev.branchId]: { ...cur, summary: cur.summary + d } };
+                  const cur = prev[ev.threadId] ?? { text: "", thinking: "", summary: "", tool: "" };
+                  return { ...prev, [ev.threadId]: { ...cur, summary: cur.summary + d } };
                 });
               }
               return;
@@ -190,8 +241,8 @@ export default function App() {
               const d = (p.ToolArgsDelta ?? p.toolArgsDelta ?? p.args ?? "") as string;
               if (d) {
                 setLiveMap((prev) => {
-                  const cur = prev[ev.branchId] ?? { text: "", thinking: "", summary: "", tool: "" };
-                  return { ...prev, [ev.branchId]: { ...cur, tool: cur.tool + d } };
+                  const cur = prev[ev.threadId] ?? { text: "", thinking: "", summary: "", tool: "" };
+                  return { ...prev, [ev.threadId]: { ...cur, tool: cur.tool + d } };
                 });
               }
               return;
@@ -210,164 +261,205 @@ export default function App() {
           // 未知 task.updated 载荷：不拉全量，避免逐 delta 轰后端。
           return;
         }
-        if (t === "tool.started") {
+        if (t === "thread.tool_started") {
           const name = (ev.payload as any)?.toString?.() ?? "";
           if (name) setStatus((s) => ({ ...s, backend: `tool: ${name}` }));
-          // 本轮 assistant 已落盘（appendAssistant 在 tool.started 之前），
+          // 本轮 assistant 已落盘（appendAssistant 在 tool_started 之前），
           // 清掉 live 避免“已持久化 + 还在 live 里”叠影；下一轮 delta 从空开始拼。
           setLiveMap((prev) => {
-            if (!(ev.branchId in prev)) return prev;
+            if (!(ev.threadId in prev)) return prev;
             const next = { ...prev };
-            next[ev.branchId] = { text: "", thinking: "", summary: "", tool: "" };
+            next[ev.threadId] = { text: "", thinking: "", summary: "", tool: "" };
             return next;
           });
           return;
         }
-        if (t === "tool.finished") {
-          refreshOne(ev.branchId);
+        if (t === "thread.tool_finished") {
+          refreshOne(ev.threadId);
           return;
         }
-        if (t === "branch.completed" || t === "branch.failed" || t === "branch.interrupted") {
+        if (t === "thread.completed" || t === "thread.failed" || t === "thread.interrupted") {
           setLiveMap((prev) => {
-            if (!(ev.branchId in prev)) return prev;
+            if (!(ev.threadId in prev)) return prev;
             const next = { ...prev };
-            delete next[ev.branchId];
+            delete next[ev.threadId];
             return next;
           });
-          if (t === "branch.completed") setStatus((s) => ({ ...s, backend: "connected（/api）" }));
-          else if (t === "branch.failed") setStatus((s) => ({ ...s, backend: "failed，见日志" }));
+          if (t === "thread.completed") setStatus((s) => ({ ...s, backend: "connected（/api）" }));
+          else if (t === "thread.failed") setStatus((s) => ({ ...s, backend: "failed，见日志" }));
           else setStatus((s) => ({ ...s, backend: "cancelled" }));
-          refreshOne(ev.branchId);
+          refreshOne(ev.threadId);
           return;
         }
-        refreshOne(ev.branchId);
+        refreshOne(ev.threadId);
       },
       () => {},
     );
     return off;
-  }, [online]);
+  }, [online, showArchived]);
 
-  const visibleBranches = useMemo(
-    () => (showArchived ? branches : branches.filter((b) => b.status !== "archived")),
-    [branches, showArchived],
+  const visibleThreads = useMemo(
+    () => (showArchived ? threads : threads.filter((t) => t.status !== "archived")),
+    [threads, showArchived],
   );
   const archivedCount = useMemo(
-    () => branches.filter((b) => b.status === "archived").length,
-    [branches],
+    () => threads.filter((t) => t.status === "archived").length,
+    [threads],
   );
 
   const selected = useMemo(
-    () => branches.find((b) => b.id === selectedId),
-    [branches, selectedId],
+    () => threads.find((t) => t.id === selectedThreadId),
+    [threads, selectedThreadId],
   );
-  const childrenBranches = useMemo(
+  const childrenThreads = useMemo(
     () =>
-      branches.filter(
-        (b) => b.parentId === selectedId && (showArchived || b.status !== "archived"),
+      threads.filter(
+        (t) => t.parentThreadId === selectedThreadId && (showArchived || t.status !== "archived"),
       ),
-    [branches, selectedId, showArchived],
+    [threads, selectedThreadId, showArchived],
   );
 
-  // 选分支：切选中 + 补拉全量（列表摘要无 messages，直接渲染会空流）。
-  const handleSelect = useCallback((id: string) => {
-    setSelectedId(id);
-    getBranch(id)
-      .then((b) => setBranches((prev) => prev.map((x) => (x.id === b.id ? b : x))))
+  // 选 Thread：切选中 + 补拉全量（选中项可能只有旧快照，直接渲染会缺块流）。
+  const handleSelectThread = useCallback((id: string) => {
+    setSelectedThreadId(id);
+    getThread(id)
+      .then((t) => setThreads((prev) => prev.map((x) => (x.id === t.id ? t : x))))
       .catch(() => {});
   }, []);
 
+  // 切 Branch 筐：换筐即按筐内 threadIds fan-out 拉全量并选中首个可见 Thread。
+  const handleSelectBranch = useCallback(async (id: string) => {
+    setSelectedBranchId(id);
+    const target = branches.find((b) => b.id === id);
+    if (!target || target.threadIds.length === 0) {
+      setThreads([]);
+      setSelectedThreadId("");
+      return;
+    }
+    const settled = await Promise.all(target.threadIds.map((tid) => getThread(tid).catch(() => null)));
+    const full = settled.filter((t): t is Thread => t !== null);
+    setThreads(full);
+    const visible = full.filter((t) => t.status !== "archived");
+    setSelectedThreadId((visible.length > 0 ? visible[0] : full[0])?.id ?? "");
+  }, [branches]);
+
+  // 新建会话走新路由：先定筐（选中会话所在筐，无选中用首筐，无筐先建筐），
+  // 再 POST /api/branches/{branchId}/threads。默认 New Thread，
+  // 首轮成功后后端按首条 user 消息自动改写，thread.completed 全量刷新后侧栏/标题自动更新。
+  // 继承当前选中会话的 providerId/model（如无则不传，后端按工种/全局回落）。
+  // 新建防空：无可继承 workspaces（未选中或选中为空）时先弹绑定弹窗，填完再建；取消不建。
   const handleCreate = useCallback(async () => {
     if (!online) return;
-    // 新建不弹标题框：默认 NewThread，首轮成功后后端按首条 user 消息自动改写，
-    // branch.completed 全量刷新后侧栏/标题自动更新。
-    // 继承当前选中分支的 providerId/model（如无则不传，后端按 kind/全局回落）。
-    // 新建防空：无可继承 workspaces（未选中或选中为空）时先弹绑定弹窗，填完再建；取消不建。
     const ws = selected?.workspaces ?? [];
+    let branchId = selected?.branchId ?? selectedBranchId ?? branches[0]?.id ?? "";
+    if (!branchId) {
+      try {
+        const nb = await createBranch({});
+        setBranches((prev) => [...prev, nb]);
+        branchId = nb.id;
+      } catch (e) {
+        setStatus((s) => ({ ...s, backend: `新建失败：${toErrorMessage(e)}` }));
+        return;
+      }
+    }
     if (ws.length === 0) {
       setWsError("");
-      setWsDialog({ mode: "create" });
+      setWsDialog({ mode: "create", branchId });
       return;
     }
     try {
-      const nb = await createBranch({
-        goal: "NewThread",
+      const nt = await createThread(branchId, {
+        title: NEW_THREAD_TITLE,
         workspaces: ws,
         ...(selected?.providerId ? { providerId: selected.providerId } : {}),
         ...(selected?.model ? { model: selected.model } : {}),
       });
-      setBranches((prev) => [...prev, nb]);
-      setSelectedId(nb.id);
+      setThreads((prev) => [...prev, nt]);
+      setSelectedThreadId(nt.id);
       setStatus((s) => ({ ...s, backend: "connected（/api）" }));
     } catch (e) {
       setStatus((s) => ({ ...s, backend: `新建失败：${toErrorMessage(e)}` }));
     }
-  }, [online, selected]);
+  }, [online, selected, branches, selectedBranchId]);
 
   // 删除已是 Sidebar 行内两步确认（arm →“确认删除？”再点才到这里），此处直接执行；
-  // 级联语义：后端删整棵子树，子孙数文案由 Sidebar 按 parentId 链计算展示。
+  // 级联语义：DELETE Thread 删整棵子树（子会话一并删），本地同步摘除整棵子树，SSE thread.deleted 兜底。
   const handleDelete = useCallback(
     async (id: string) => {
       try {
-        await deleteBranch(id);
+        await deleteThread(id);
       } catch {
         setStatus((s) => ({ ...s, backend: "删除失败：运行中稍后重试，见控制台" }));
         return;
       }
-      const next = branches.filter((b) => b.id !== id);
-      setBranches(next);
-      if (selectedId === id) {
-        const vis = showArchived ? next : next.filter((b) => b.status !== "archived");
-        setSelectedId(vis.length > 0 ? vis[0].id : "");
+      const drop = new Set<string>([id]);
+      let grown = true;
+      while (grown) {
+        grown = false;
+        for (const t of threads) {
+          if (t.parentThreadId && drop.has(t.parentThreadId) && !drop.has(t.id)) {
+            drop.add(t.id);
+            grown = true;
+          }
+        }
+      }
+      const next = threads.filter((t) => !drop.has(t.id));
+      setThreads(next);
+      if (drop.has(selectedThreadId)) {
+        const vis = showArchived ? next : next.filter((t) => t.status !== "archived");
+        setSelectedThreadId(vis.length > 0 ? vis[0].id : "");
       }
     },
-    [branches, selectedId, showArchived],
+    [threads, selectedThreadId, showArchived],
   );
 
   const handleArchive = useCallback(
     async (id: string, archived: boolean) => {
       try {
-        await archiveBranch(id, archived);
+        await archiveThread(id, archived);
       } catch {
         setStatus((s) => ({ ...s, backend: `${archived ? "归档" : "取消归档"}失败，见控制台` }));
         return;
       }
-      setBranches((prev) =>
-        prev.map((b) =>
-          b.id === id ? { ...b, status: archived ? ("archived" as const) : ("pending" as const) } : b,
+      setThreads((prev) =>
+        prev.map((t) =>
+          t.id === id ? { ...t, status: archived ? ("archived" as const) : ("pending" as const) } : t,
         ),
       );
-      getBranch(id)
-        .then((full) => setBranches((prev) => prev.map((b) => (b.id === full.id ? full : b))))
+      getThread(id)
+        .then((full) => setThreads((prev) => prev.map((t) => (t.id === full.id ? full : t))))
         .catch(() => {});
-      if (archived && !showArchived && selectedId === id) {
-        const next = branches.filter((b) => b.id !== id && b.status !== "archived");
-        setSelectedId(next.length > 0 ? next[0].id : "");
+      if (archived && !showArchived && selectedThreadId === id) {
+        const next = threads.filter((t) => t.id !== id && t.status !== "archived");
+        setSelectedThreadId(next.length > 0 ? next[0].id : "");
       }
     },
-    [branches, selectedId, showArchived],
+    [threads, selectedThreadId, showArchived],
   );
 
-  // 开子分支：点“+”只打开弹窗（name/task/kind/provider/model），
-  // 确认后透传 providerId/model，取消不发送。
-  const handleSpawn = useCallback((parentId: string) => {
-    setSpawnTarget(parentId);
+  // 开子会话：点“+”只打开弹窗（title/task/kind/provider/model），
+  // 确认后 POST /api/threads/{id}/subthreads 透传 providerId/model，取消不发送。
+  const handleSpawn = useCallback((threadId: string) => {
+    setSpawnTarget(threadId);
   }, []);
 
   const handleSpawnConfirm = useCallback(
     async (input: SpawnConfirm) => {
-      const parentId = spawnTarget;
-      if (!parentId) return;
+      const threadId = spawnTarget;
+      if (!threadId) return;
       setSpawnTarget(null);
       try {
-        const nb = await spawnBranch(parentId, {
-          name: input.name,
+        const res = await spawnSubThread(threadId, {
+          title: input.title,
           task: input.task,
           kind: input.kind,
           ...(input.providerId ? { providerId: input.providerId } : {}),
           ...(input.model ? { model: input.model } : {}),
         });
-        setBranches((prev) => [...prev, nb]);
-        setSelectedId(nb.id);
+        // 开子回包只有 {subthreadId,title,taskId}：再取全量进列表并选中。
+        const full = await getThread(res.subthreadId);
+        setThreads((prev) => [...prev, full]);
+        setSelectedThreadId(full.id);
       } catch (e) {
         setStatus((s) => ({ ...s, backend: `新建子会话失败：${toErrorMessage(e)}` }));
       }
@@ -377,9 +469,9 @@ export default function App() {
 
   const handleSpawnCancel = useCallback(() => setSpawnTarget(null), []);
 
-  // 工作区绑定：bind=PUT 事后绑定（成功用 200 回的完整分支刷新列表项，
+  // 工作区绑定：bind=PUT 事后绑定（成功用 200 回的完整会话刷新列表项，
   // 失败展示 {error} 原文；跑中 409 直接展示，不前端预判断）；
-  // create=新建防空（填完再 createBranch 带上 workspaces，取消不建）。
+  // create=新建防空（填完再 createThread 带上 workspaces，取消不建）。
   const handleWsCancel = useCallback(() => {
     if (wsSaving) return;
     setWsDialog(null);
@@ -393,20 +485,20 @@ export default function App() {
       setWsError("");
       try {
         if (wsDialog.mode === "bind") {
-          // 跑中分支不前端预判断，后端 409 原文经 toErrorMessage 展示。
-          const updated = await setWorkspaces(wsDialog.branchId, [{ path }]);
-          setBranches((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+          // 跑中会话不前端预判断，后端 409 原文经 toErrorMessage 展示。
+          const updated = await setWorkspaces(wsDialog.threadId, [{ path }]);
+          setThreads((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
           setStatus((s) => ({ ...s, backend: "connected（/api）" }));
           setWsDialog(null);
         } else {
-          const nb = await createBranch({
-            goal: "NewThread",
+          const nt = await createThread(wsDialog.branchId, {
+            title: NEW_THREAD_TITLE,
             workspaces: [{ path }],
             ...(selected?.providerId ? { providerId: selected.providerId } : {}),
             ...(selected?.model ? { model: selected.model } : {}),
           });
-          setBranches((prev) => [...prev, nb]);
-          setSelectedId(nb.id);
+          setThreads((prev) => [...prev, nt]);
+          setSelectedThreadId(nt.id);
           setStatus((s) => ({ ...s, backend: "connected（/api）" }));
           setWsDialog(null);
         }
@@ -465,10 +557,10 @@ export default function App() {
 
   const handleSend = useCallback(
     async (text: string) => {
-      if (!selected || selected.depth === 0 || sending) return;
+      if (!selected || sending) return;
       setSending(true);
       setStatus((s) => ({ ...s, backend: "running…" }));
-      // 先清掉上轮残留增量，turn.started 会再建空增量。
+      // 先清掉上轮残留增量，turn_started 会再建空增量。
       setLiveMap((prev) => {
         if (!(selected.id in prev)) return prev;
         const next = { ...prev };
@@ -476,9 +568,9 @@ export default function App() {
         return next;
       });
       try {
-        await promptBranch(selected.id, text);
-        const fresh = await getBranch(selected.id);
-        setBranches((prev) => prev.map((b) => (b.id === fresh.id ? fresh : b)));
+        await promptThread(selected.id, text);
+        const fresh = await getThread(selected.id);
+        setThreads((prev) => prev.map((t) => (t.id === fresh.id ? fresh : t)));
       } catch (e) {
         // 失败不吞错，状态栏提示；绑定问题改一句话引导先绑定。
         const msg = toErrorMessage(e);
@@ -490,11 +582,11 @@ export default function App() {
     [selected, sending],
   );
 
-  const live = selectedId ? (liveMap[selectedId] ?? { text: "", thinking: "", summary: "", tool: "" }) : { text: "", thinking: "", summary: "", tool: "" };
+  const live = selectedThreadId ? (liveMap[selectedThreadId] ?? { text: "", thinking: "", summary: "", tool: "" }) : { text: "", thinking: "", summary: "", tool: "" };
 
-  // 实时摘要复用历史渲染：把累积摘要拼成 reasoning_summary 块追加到展示用分支，
-  // 不写回 branches（落盘后全量刷新自然接管，tool.started/终态清增量防叠影）。
-  const displayBranch = useMemo(() => {
+  // 实时摘要复用历史渲染：把累积摘要拼成 reasoning_summary 块追加到展示用会话，
+  // 不写回 threads（落盘后全量刷新自然接管，tool.started/终态清增量防叠影）。
+  const displayThread = useMemo(() => {
     if (!selected || !live.summary) return selected;
     return {
       ...selected,
@@ -513,10 +605,13 @@ export default function App() {
   return (
     <div className="app">
       <Sidebar
-        branches={visibleBranches}
-        allBranches={branches}
-        selectedId={selectedId}
-        onSelect={handleSelect}
+        branches={branches}
+        threads={visibleThreads}
+        allThreads={threads}
+        selectedBranchId={selectedBranchId || selected?.branchId || branches[0]?.id || ""}
+        selectedThreadId={selectedThreadId}
+        onSelectBranch={handleSelectBranch}
+        onSelectThread={handleSelectThread}
         onCreate={handleCreate}
         onDelete={handleDelete}
         onArchive={handleArchive}
@@ -545,7 +640,7 @@ export default function App() {
                 className="btn-ghost"
                 onClick={() => {
                   setWsError("");
-                  setWsDialog({ mode: "bind", branchId: selected.id });
+                  setWsDialog({ mode: "bind", threadId: selected.id });
                 }}
                 title="绑定工作区目录"
               >
@@ -554,9 +649,9 @@ export default function App() {
             </div>
           )}
           <BlockStream
-            branch={displayBranch}
-            childrenBranches={childrenBranches}
-            onOpenBranch={handleSelect}
+            thread={displayThread}
+            childSubThreads={childrenThreads}
+            onOpenThread={handleSelectThread}
             onSend={handleSend}
             sending={sending}
             liveText={live.text}
@@ -590,11 +685,11 @@ export default function App() {
       )}
       {spawnTarget !== null &&
         (() => {
-          const target = branches.find((b) => b.id === spawnTarget);
+          const target = threads.find((t) => t.id === spawnTarget);
           return (
             <SpawnDialog
-              parentId={spawnTarget}
-              parentGoal={target?.goal || spawnTarget}
+              threadId={spawnTarget}
+              threadTitle={target?.title || spawnTarget}
               defaultProviderId={target?.providerId}
               defaultModel={target?.model}
               providers={providers}
@@ -607,7 +702,7 @@ export default function App() {
         (() => {
           const initial =
             wsDialog.mode === "bind"
-              ? (branches.find((b) => b.id === wsDialog.branchId)?.workspaces ?? [])[0]?.Path ?? ""
+              ? (threads.find((t) => t.id === wsDialog.threadId)?.workspaces ?? [])[0]?.Path ?? ""
               : "";
           return (
             <WorkspaceDialog

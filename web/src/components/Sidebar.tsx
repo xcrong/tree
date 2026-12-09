@@ -1,26 +1,31 @@
 import { memo, useEffect, useMemo, useState } from "react";
-import type { Branch } from "../types";
+import type { Branch, Thread } from "../types";
 
 interface Props {
+  /** 项目筐列表（只装 Thread ID），三级展示顶层，点切筐。 */
   branches: Branch[];
-  /** 全量分支（未做归档过滤），用于按 parentId 链算级联删除的子孙数；缺省回落到 branches。 */
-  allBranches?: Branch[];
-  selectedId: string;
-  onSelect: (id: string) => void;
+  /** 当前筐下会话列表（含 SubThread，用 parentThreadId 区分）。 */
+  threads: Thread[];
+  /** 全量会话（未做归档过滤），用于按 parentThreadId 链算级联删除的子孙数；缺省回落到 threads。 */
+  allThreads?: Thread[];
+  selectedBranchId: string;
+  selectedThreadId: string;
+  onSelectBranch: (id: string) => void;
+  onSelectThread: (id: string) => void;
   onCreate: () => void;
   onDelete: (id: string) => void;
   onArchive: (id: string, archived: boolean) => void;
-  onSpawn: (parentId: string) => void;
+  onSpawn: (threadId: string) => void;
   showArchived: boolean;
   onToggleArchived: () => void;
   archivedCount: number;
 }
 
-const COLLAPSED_KEY = "tree.sidebar.collapsed";
+const COLLAPSED_KEY = "tree.threads.collapsed";
 
-function label(b: Branch): string {
-  const tag = b.depth === 0 ? "筐" : b.depth === 1 ? "会话" : "子会话";
-  const kind = b.kind ? ` · ${b.kind}` : "";
+function label(t: Thread): string {
+  const tag = !t.parentThreadId ? "Thread" : "SubThread";
+  const kind = t.kind ? ` · ${t.kind}` : "";
   return `${tag}${kind}`;
 }
 
@@ -36,9 +41,12 @@ function loadCollapsed(): Set<string> {
 
 export default memo(function Sidebar({
   branches,
-  allBranches,
-  selectedId,
-  onSelect,
+  threads,
+  allThreads,
+  selectedBranchId,
+  selectedThreadId,
+  onSelectBranch,
+  onSelectThread,
   onCreate,
   onDelete,
   onArchive,
@@ -48,24 +56,24 @@ export default memo(function Sidebar({
   archivedCount,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
-  // 行内两步删除：arm 的分支 id；点一次“删”变“确认删除？”，再点执行。
+  // 行内两步删除：arm 的 Thread id；点一次“删”变“确认删除？”，再点执行。
   // 复用 Settings 的 btn-danger armed + btn-ghost 取消，不新起样式。
   const [armedId, setArmedId] = useState<string | null>(null);
 
   // 切选中项 / 列表刷新（SSE/删后）时自动解除 arm 态，不残留。
   useEffect(() => {
     setArmedId(null);
-  }, [selectedId, branches]);
+  }, [selectedThreadId, threads]);
 
-  // 级联语义：按 parentId 链数该分支的全部子孙（含各级）。
+  // 级联语义：按 parentThreadId 链数该 Thread 的全部子孙（含各级 SubThread）。
   const descendantCounts = useMemo(() => {
-    const source = allBranches ?? branches;
+    const source = allThreads ?? threads;
     const byParent = new Map<string, string[]>();
-    for (const b of source) {
-      if (!b.parentId) continue;
-      const arr = byParent.get(b.parentId) ?? [];
-      arr.push(b.id);
-      byParent.set(b.parentId, arr);
+    for (const t of source) {
+      if (!t.parentThreadId) continue;
+      const arr = byParent.get(t.parentThreadId) ?? [];
+      arr.push(t.id);
+      byParent.set(t.parentThreadId, arr);
     }
     const memo = new Map<string, number>();
     const count = (id: string): number => {
@@ -76,17 +84,17 @@ export default memo(function Sidebar({
       memo.set(id, n);
       return n;
     };
-    for (const b of source) count(b.id);
+    for (const t of source) count(t.id);
     return memo;
-  }, [allBranches, branches]);
+  }, [allThreads, threads]);
 
-  // 级联文案：有子孙点名 N 个一并删除，无子孙只提示清磁盘文件。
-  const deleteTitle = (b: Branch): string => {
-    const n = descendantCounts.get(b.id) ?? 0;
-    const name = b.goal || b.id;
+  // 级联文案：有子孙点名 N 个 SubThread 一并删除，无子孙只提示清磁盘文件（T6：动词中文，名词英文）。
+  const deleteTitle = (t: Thread): string => {
+    const n = descendantCounts.get(t.id) ?? 0;
+    const name = t.title || t.id;
     return n > 0
-      ? `删除会话“${name}”？其下 ${n} 个子分支将一并删除，磁盘文件清掉。`
-      : `删除会话“${name}”？磁盘文件清掉。`;
+      ? `删除 Thread“${name}”？其下 ${n} 个 SubThread 将一并删除，磁盘文件清掉。`
+      : `删除 Thread“${name}”？磁盘文件清掉。`;
   };
 
   const toggle = (id: string) => {
@@ -103,34 +111,36 @@ export default memo(function Sidebar({
     });
   };
 
-  const byId = new Map(branches.map((b) => [b.id, b]));
-  const byParent = new Map<string, Branch[]>();
-  for (const b of branches) {
-    if (!b.parentId || !byId.has(b.parentId)) continue;
-    const arr = byParent.get(b.parentId) ?? [];
-    arr.push(b);
-    byParent.set(b.parentId, arr);
+  const byId = new Map(threads.map((t) => [t.id, t]));
+  const byParent = new Map<string, Thread[]>();
+  for (const t of threads) {
+    if (!t.parentThreadId || !byId.has(t.parentThreadId)) continue;
+    const arr = byParent.get(t.parentThreadId) ?? [];
+    arr.push(t);
+    byParent.set(t.parentThreadId, arr);
   }
-  // 顶层：没有父（筐/孤儿会话），保持原顺序。
-  const topLevel = branches.filter((b) => !b.parentId || !byId.has(b.parentId));
+  // 顶层 Thread：没有父（顶层会话），保持原顺序。
+  const topLevel = threads.filter((t) => !t.parentThreadId || !byId.has(t.parentThreadId));
 
-  const renderNode = (b: Branch): JSX.Element => {
-    const kids = byParent.get(b.id) ?? [];
-    const isCollapsed = collapsed.has(b.id);
-    const archived = b.status === "archived";
-    const running = b.status === "running";
-    const canDelete = b.depth !== 0 && !running;
-    const canArchive = b.depth !== 0;
-    const canSpawn = b.depth !== 0 && b.depth < 2 && !archived;
+  const renderNode = (t: Thread): JSX.Element => {
+    const kids = byParent.get(t.id) ?? [];
+    const isCollapsed = collapsed.has(t.id);
+    const archived = t.status === "archived";
+    const running = t.status === "running";
+    // Thread 顶层可开子，SubThread 禁开子（SubThread 无 spawn 入口）。
+    const isSub = !!t.parentThreadId;
+    const canDelete = !running;
+    const canArchive = true;
+    const canSpawn = !isSub && !archived;
     return (
-      <div className="tree-item" key={b.id}>
-        <div className={`tree-row${b.id === selectedId ? " active" : ""}${archived ? " is-archived" : ""}`}>
+      <div className="tree-item" key={t.id}>
+        <div className={`tree-row${t.id === selectedThreadId ? " active" : ""}${archived ? " is-archived" : ""}`}>
           {kids.length > 0 ? (
             <button
               className={`chev${isCollapsed ? "" : " open"}`}
               aria-expanded={!isCollapsed}
               title={isCollapsed ? "展开" : "折叠"}
-              onClick={() => toggle(b.id)}
+              onClick={() => toggle(t.id)}
             >
               ›
             </button>
@@ -139,15 +149,15 @@ export default memo(function Sidebar({
           )}
           <button
             className="tree-node"
-            onClick={() => onSelect(b.id)}
-            title={`${b.goal || b.id}\n${label(b)} · ${b.status}${b.providerId ? `\nprovider: ${b.providerId}` : ""}${b.model ? `\nmodel: ${b.model}` : ""}`}
+            onClick={() => onSelectThread(t.id)}
+            title={`${t.title || t.id}\n${label(t)} · ${t.status}${t.providerId ? `\nprovider: ${t.providerId}` : ""}${t.model ? `\nmodel: ${t.model}` : ""}`}
           >
-            <span className={`dot status-${b.status}`} />
-            <span className="node-goal">{b.goal || b.id}</span>
+            <span className={`dot status-${t.status}`} />
+            <span className="node-title">{t.title || t.id}</span>
           </button>
           <span className="node-actions">
             {canSpawn && (
-              <button className="icon-btn" title="新建子会话" onClick={() => onSpawn(b.id)}>
+              <button className="icon-btn" title="新建 SubThread" onClick={() => onSpawn(t.id)}>
                 +
               </button>
             )}
@@ -155,21 +165,21 @@ export default memo(function Sidebar({
               <button
                 className="icon-btn"
                 title={archived ? "取消归档" : "归档"}
-                onClick={() => onArchive(b.id, !archived)}
+                onClick={() => onArchive(t.id, !archived)}
               >
                 {archived ? "↩" : "档"}
               </button>
             )}
             {canDelete ? (
-              armedId === b.id ? (
+              armedId === t.id ? (
                 <>
                   <button
                     className="btn-danger armed"
-                    title={deleteTitle(b)}
+                    title={deleteTitle(t)}
                     autoFocus
                     onClick={() => {
                       setArmedId(null);
-                      onDelete(b.id);
+                      onDelete(t.id);
                     }}
                   >
                     确认删除？
@@ -185,22 +195,20 @@ export default memo(function Sidebar({
               ) : (
                 <button
                   className="icon-btn danger"
-                  title={deleteTitle(b)}
-                  onClick={() => setArmedId(b.id)}
+                  title={deleteTitle(t)}
+                  onClick={() => setArmedId(t.id)}
                 >
                   删
                 </button>
               )
             ) : (
-              b.depth !== 0 && (
-                <button
-                  className="icon-btn"
-                  title={running ? "运行中，稍后重试" : "Depth0 根筐不可删"}
-                  disabled
-                >
-                  删
-                </button>
-              )
+              <button
+                className="icon-btn"
+                title={running ? "运行中，稍后重试" : "不可删"}
+                disabled
+              >
+                删
+              </button>
             )}
           </span>
         </div>
@@ -214,11 +222,26 @@ export default memo(function Sidebar({
   return (
     <aside className="sidebar">
       <div className="sidebar-head">
-        <span className="sidebar-title">Branches</span>
-        <button className="new-btn" onClick={onCreate} title="新建会话">
+        <span className="sidebar-title">Threads</span>
+        <button className="new-btn" onClick={onCreate} title="新建 Thread">
           + 新建
         </button>
       </div>
+      {branches.length > 0 && (
+        <div className="sidebar-sub" aria-label="Branch 筐切换">
+          {branches.map((b) => (
+            <button
+              key={b.id}
+              className={"link" + (b.id === selectedBranchId ? " active" : "")}
+              title={`Branch 筐：${b.title || b.id}（${b.threadIds.length} 个 Thread）`}
+              onClick={() => onSelectBranch(b.id)}
+              style={b.id === selectedBranchId ? { fontWeight: 700 } : undefined}
+            >
+              {b.title || b.id}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="sidebar-sub">
         <button className="link" onClick={onToggleArchived}>
           {showArchived ? "隐藏已归档" : `显示已归档${archivedCount > 0 ? ` (${archivedCount})` : ""}`}
@@ -226,7 +249,7 @@ export default memo(function Sidebar({
       </div>
       <div className="tree">
         {topLevel.map(renderNode)}
-        {branches.length === 0 && <div className="empty">暂无分支</div>}
+        {threads.length === 0 && <div className="empty">暂无 Thread</div>}
       </div>
     </aside>
   );

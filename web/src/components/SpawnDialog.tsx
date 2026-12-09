@@ -1,40 +1,40 @@
-// 开子分支弹窗：替代 App.handleSpawn 里 window.prompt 两连。
-// name/task/kind 下拉/provider 下拉可选“跟随默认”+model 文本可选；
+// 开子会话弹窗：替代 App.handleSpawn 里 window.prompt 两连。
+// title/task/kind 下拉/provider 下拉可选“跟随默认”+model 文本可选；
 // 确认后透传 providerId/model，取消不发送。kind 默认 worker。
 
 import { useState } from "react";
-import type { ProviderInfo, SessionKind } from "../types";
+import type { ProviderInfo, ThreadKind } from "../types";
 
-const SPAWN_KINDS: SessionKind[] = ["worker", "scout", "reviewer"];
+const SPAWN_KINDS: ThreadKind[] = ["worker", "scout", "reviewer"];
 
 export interface SpawnConfirm {
-  name: string;
+  title: string;
   task: string;
-  kind: SessionKind;
+  kind: ThreadKind;
   providerId?: string;
   model?: string;
 }
 
 export default function SpawnDialog({
-  parentId,
-  parentGoal,
+  threadId,
+  threadTitle,
   defaultProviderId,
   defaultModel,
   providers,
   onConfirm,
   onCancel,
 }: {
-  parentId: string;
-  parentGoal: string;
+  threadId: string;
+  threadTitle: string;
   defaultProviderId?: string;
   defaultModel?: string;
   providers: ProviderInfo[];
   onConfirm: (input: SpawnConfirm) => void;
   onCancel: () => void;
 }) {
-  const [name, setName] = useState("");
+  const [title, setTitle] = useState("");
   const [task, setTask] = useState("");
-  const [kind, setKind] = useState<SessionKind>("worker");
+  const [kind, setKind] = useState<ThreadKind>("worker");
   // 空串=“跟随默认”（不透传 providerId）。
   const [providerId, setProviderId] = useState("");
   const [model, setModel] = useState("");
@@ -45,10 +45,10 @@ export default function SpawnDialog({
       setError("task 为空");
       return;
     }
-    const defName = task.trim().slice(0, 30);
-    const finalName = name.trim() === "" ? defName : name.trim();
+    const defTitle = task.trim().slice(0, 30);
+    const finalTitle = title.trim() === "" ? defTitle : title.trim();
     onConfirm({
-      name: finalName,
+      title: finalTitle,
       task: task.trim(),
       kind,
       ...(providerId !== "" ? { providerId } : {}),
@@ -56,7 +56,7 @@ export default function SpawnDialog({
     });
   };
 
-  const followHint = "跟随默认（后端按所选 kind/父分支/全局回落，空=不透传）";
+  const followHint = "跟随默认（后端按所选 kind/父 Thread/全局回落，空=不透传）";
   // 选中 provider 的 models 候选（空则其 model），空=跟随不限制。
   const selected = providers.find((p) => p.id === providerId);
   const modelOptions: string[] = [];
@@ -78,24 +78,24 @@ export default function SpawnDialog({
       <div
         className="dialog"
         role="dialog"
-        aria-label="开子分支"
+        aria-label="开子会话"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="set-wrap">
         <div className="set-head">
-          <h3 className="set-h">开子分支（父：{parentGoal || parentId}）</h3>
+          <h3 className="set-h">开子会话（父 Thread：{threadTitle || threadId}）</h3>
           <button className="btn-ghost" onClick={onCancel}>
             取消
           </button>
         </div>
         <div className="set-form">
           <label className="set-field">
-            子任务指令
+            SubThread 指令
             <textarea
               className="set-input"
               value={task}
               rows={3}
-              placeholder="要让子分支做的事"
+              placeholder="要让 SubThread 做的事"
               onChange={(e) => setTask(e.target.value)}
             />
           </label>
@@ -103,17 +103,17 @@ export default function SpawnDialog({
             名字（空=按任务截断 30 字）
             <input
               className="set-input"
-              value={name}
-              placeholder={task.trim().slice(0, 30) || "子分支名字"}
-              onChange={(e) => setName(e.target.value)}
+              value={title}
+              placeholder={task.trim().slice(0, 30) || "SubThread 名字"}
+              onChange={(e) => setTitle(e.target.value)}
             />
           </label>
           <label className="set-field">
-            kind
+            ThreadKind
             <select
               className="set-input"
               value={kind}
-              onChange={(e) => setKind(e.target.value as SessionKind)}
+              onChange={(e) => setKind(e.target.value as ThreadKind)}
             >
               {SPAWN_KINDS.map((k) => (
                 <option key={k} value={k}>
@@ -156,7 +156,7 @@ export default function SpawnDialog({
         {error !== "" && <div className="set-error">{error}</div>}
         <div className="set-row">
           <button className="btn-primary" onClick={handleConfirm}>
-            确认开子分支
+            确认开子会话
           </button>
           <button className="btn-ghost" onClick={onCancel}>
             取消

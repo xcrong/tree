@@ -1,5 +1,7 @@
-// 与 internal/session/tree.go 对齐的前端类型。
-// 字段名严格跟后端契约：id/parentId/depth/kind/goal/status/workspaces。
+// 与 internal/session/tree.go + internal/transport/http.go 对齐的前端类型。
+// 字段名严格跟新后端契约：id/branchId/parentThreadId/kind/title/status/children/messages/summary/verdict/workspaces/providerId/model。
+// 项目筐 Branch{id,title,threadIds} 只装 Thread ID；会话 Thread/SubThread 全量走 /api/threads/{id}。
+// 旧键 depth/parentId/goal 与 provider 别名全部作废，不做任何历史兼容。
 
 export type Status =
   | "pending"
@@ -10,12 +12,12 @@ export type Status =
   | "cancelled"
   | "archived";
 
-export type SessionKind = "worker" | "scout" | "reviewer";
+export type ThreadKind = "worker" | "scout" | "reviewer";
 
 export type ProviderKind = "chat" | "responses" | "anthropic";
 
 // 后端 Block.Kind：text | reasoning | reasoning_summary | toolcall | toolresult | dispatch | done
-//（dispatch=父会话派发给子分支的首条指令，按 user 文本透传；done=子终态回父的一行完成提示，Name=子分支ID供跳转，Text=完整结果供 provider 消费，展示层只取首行）。
+//（dispatch=父会话派发给子会话的首条指令，按 user 文本透传；done=子终态回父的一行完成提示，Name=子会话ID供跳转，Text=完整结果供 provider 消费，展示层只取首行）。
 // reasoning=原文思考；reasoning_summary=摘要展示块（Text 为摘要文本）。
 // 加密思考块后端已在 transport 过滤，前端没有这个块，不加入类型（见 BlockStream 兜底跳过）。
 export type BlockKind =
@@ -50,35 +52,52 @@ export interface Workspace {
   ReadOnly: boolean;
 }
 
+// 项目筐：只装 Thread ID，不跑 loop。会话列表走 Branch.threadIds + GET /api/threads/{id}。
 export interface Branch {
   id: string;
-  parentId: string;
-  children: string[];
-  depth: 0 | 1 | 2;
-  kind: SessionKind | "";
-  goal: string;
+  title: string;
+  threadIds: string[];
+}
+
+// 会话全量（GET /api/threads/{id}，Thread 与 SubThread 共用 th_ 序列）。
+// parentThreadId 为空=顶层 Thread；非空=子会话（R4b 前端用同一 threads 列表装两者，
+// 用 parentThreadId 是否存在区分；SubThread 类型即“parentThreadId 必填”的 Thread）。
+export interface Thread {
+  id: string;
+  branchId: string;
+  parentThreadId?: string;
+  kind: ThreadKind;
+  title: string;
   status: Status;
+  children: string[];
   messages: Message[];
   summary: string;
   verdict?: string;
   workspaces: Workspace[];
-  // 后端 Branch DTO 新增（summary+full 都有，camelCase）：
+  // 后端会话 DTO 新增（摘要+全量都有，camelCase）：
   // 有值才展示，无值（空串/缺失）按未绑定处理。
   providerId?: string;
   model?: string;
 }
 
+// 子会话：parentThreadId 必填；children 后端保证恒空（子会话禁开子）。
+export interface SubThread extends Thread {
+  parentThreadId: string;
+}
+
 // ---- 展示层扩展（后端没有，只在前端用） ----
-// user/assistant/tool/status/subagent：把 Message 按展示意图再分组。
+// user/assistant/tool/status/subthread：把 Message 按展示意图再分组。
 export type ViewSpan =
   | { view: "user"; text: string }
   | { view: "assistant"; text: string }
   | { view: "reasoning"; text: string }
   | { view: "tool"; calls: Block[]; results: Block[] }
   | { view: "status"; text: string }
-  | { view: "subagent"; branchId: string; goal: string; status: Status };
+  | { view: "subthread"; threadId: string; title: string; status: Status };
 
-// SSE 事件：GET /api/events -> {type, branchId, parentId?, taskId?, callId?, payload, at}
+// SSE 事件：GET /api/events -> {type, threadId?, parentThreadId?, branchId?, taskId?, callId?, payload, at}。
+// 事件统一 thread.*：thread.created/completed/failed/interrupted/deleted/archived/turn_started/
+// tool_started/tool_finished/task_updated/approval_required。旧 branch.* 与 branchId-as-会话全部作废。
 // task.updated 的 payload 是 provider 增量：
 //   {Type:"text_delta",Text} / {Type:"reasoning_delta",Text} /
 //   {Type:"tool_args_delta",ToolID,ToolName,ToolArgsDelta} /
@@ -86,8 +105,9 @@ export type ViewSpan =
 // 后端 Go struct 无 json tag，键名首字母大写；前端解析时大小兼容。
 export interface StreamEvent {
   type: string;
-  branchId: string;
-  parentId?: string;
+  threadId: string;
+  parentThreadId?: string;
+  branchId?: string;
   taskId?: string;
   callId?: string;
   payload: unknown;
@@ -128,7 +148,7 @@ export interface KindDefault {
 export interface DefaultsInfo {
   provider: string;
   model?: string;
-  kinds?: Partial<Record<SessionKind, KindDefault>>;
+  kinds?: Partial<Record<ThreadKind, KindDefault>>;
 }
 
 // GET /api/providers/{id}/models -> {models,source,error?}。

@@ -1,15 +1,17 @@
-// API client：严格按后端契约（与后端子分支对齐）。
+// API client：严格按新后端契约（R3，无任何历史兼容）。
 //
 //   GET    /api/health
-//   GET    /api/branches
-//   POST   /api/branches {goal, workspaces, providerId?, provider?(别名), model?}
-//   GET    /api/branches/:id
-//   POST   /api/branches/:id/prompt {text}
-//   POST   /api/branches/:id/spawn {name, task, kind?, providerId?, provider?(别名), model?} -> 201 Branch（建后自动启动，首条为 dispatch 指令块）
-//   POST   /api/branches/:id/interrupt
-//   DELETE /api/branches/:id
-//   POST   /api/branches/:id/archive {archived}
-//   PUT    /api/branches/:id/workspaces {workspaces:[{path,repo?,scope?,readOnly?}]} -> 200 Branch
+//   GET    /api/branches -> [{id,title,threadIds}]
+//   POST   /api/branches {title?} -> 201 Branch（只建筐+落盘，不跑 loop；空标题回退 NewBranch）
+//   GET    /api/branches/{branchId} -> Branch
+//   POST   /api/branches/{branchId}/threads {title?,workspaces?,providerId?,model?} -> 201 Thread 全量
+//   GET    /api/threads/{id} -> Thread/SubThread 全量（共用 th_ 序列，先主后子）
+//   POST   /api/threads/{id}/prompt {text} -> {taskId}
+//   POST   /api/threads/{id}/subthreads {title?,task,kind?,providerId?,model?} -> 201 {subthreadId,title,taskId}
+//   POST   /api/threads/{id}/interrupt
+//   DELETE /api/threads/{id}（Thread 级联删整棵子树，先子后父逐条发 thread.deleted）
+//   POST   /api/threads/{id}/archive {archived}
+//   PUT    /api/threads/{id}/workspaces {workspaces:[{path,repo?,scope?,readOnly?}]} -> 200 会话全量
 //   GET    /api/providers -> [{id,model,current,kind,baseUrl,models,keySource}]
 //   POST   /api/providers {id,kind,baseUrl,model,models?,apiKey?,apiKeyEnv?,apiKeyFile?} -> 201
 //   PUT    /api/providers/:id 同体更新（三 Key 全空=保持原 Key）
@@ -18,9 +20,10 @@
 //   POST   /api/providers/current {id, model?}
 //   GET    /api/config/defaults
 //   PUT    /api/config/defaults
-//   GET    /api/events  (SSE，事件形如 {type, branchId, payload, at})
+//   GET    /api/events  (SSE，事件形如 {type, threadId, parentThreadId?, branchId?, taskId?, callId?, payload, at})
 //
-// 字段名：id/parentId/depth/kind/goal/status/workspaces；Branch 另有 providerId/model。
+// JSON 键：id/branchId/parentThreadId/kind/title/status/children/messages/summary/verdict/workspaces/providerId/model。
+// 无 depth/parentId/goal，无 provider 别名（只认 providerId）。
 // 后端未就绪（fetch 失败/非 2xx）时调用方显示离线空态，不编假数据。
 // 非 2xx 统一抛出后端 {error} 原文（中文），调用方直接展示 err.message。
 
@@ -33,6 +36,8 @@ import type {
   ProviderModelsResult,
   ProviderWrite,
   StreamEvent,
+  Thread,
+  ThreadKind,
   Workspace,
 } from "../types";
 
@@ -74,12 +79,37 @@ function toWorkspace(raw: any): Workspace {
   };
 }
 
+// 项目筐 DTO：{id,title,threadIds}。
 function toBranch(raw: any): Branch {
   const r = raw ?? {};
+  const ids = Array.isArray(r.threadIds) ? r.threadIds : [];
   return {
-    ...r,
+    id: r.id ?? "",
+    title: r.title ?? "",
+    threadIds: ids.filter((x: unknown): x is string => typeof x === "string"),
+  };
+}
+
+// 会话全量 DTO：Thread 与 SubThread 同形（后者多 parentThreadId、children 恒空）。
+function toThread(raw: any): Thread {
+  const r = raw ?? {};
+  const kids = Array.isArray(r.children) ? r.children : [];
+  return {
+    id: r.id ?? "",
+    branchId: r.branchId ?? "",
+    ...(typeof r.parentThreadId === "string" && r.parentThreadId !== ""
+      ? { parentThreadId: r.parentThreadId }
+      : {}),
+    kind: r.kind ?? "worker",
+    title: r.title ?? "",
+    status: r.status ?? "pending",
+    children: kids.filter((x: unknown): x is string => typeof x === "string"),
     messages: Array.isArray(r.messages) ? r.messages.map(toMessage) : [],
+    summary: typeof r.summary === "string" ? r.summary : "",
+    ...(typeof r.verdict === "string" && r.verdict !== "" ? { verdict: r.verdict } : {}),
     workspaces: Array.isArray(r.workspaces) ? r.workspaces.map(toWorkspace) : [],
+    ...(typeof r.providerId === "string" && r.providerId !== "" ? { providerId: r.providerId } : {}),
+    ...(typeof r.model === "string" && r.model !== "" ? { model: r.model } : {}),
   };
 }
 
@@ -137,8 +167,23 @@ export function listBranches(): Promise<Branch[]> {
   return req<any[]>("/api/branches").then((list) => list.map(toBranch));
 }
 
-// PUT /api/branches/{id}/workspaces 入参（后端小写契约：{path,repo?,scope?,readOnly?}）。
-// createBranch 的 workspaces 同样归一成小写下发（后端大小写兼容，但统一小写更稳）。
+// 建项目筐：POST /api/branches {title?}（空标题后端回退 NewBranch）。
+// 只建筐+落盘，不跑 loop。
+export function createBranch(input: { title?: string }): Promise<Branch> {
+  const body: Record<string, unknown> = {};
+  if (input.title !== undefined) body.title = input.title;
+  return req<any>("/api/branches", {
+    method: "POST",
+    body: JSON.stringify(body),
+  }).then(toBranch);
+}
+
+export function getBranch(id: string): Promise<Branch> {
+  return req<any>(`/api/branches/${encodeURIComponent(id)}`).then(toBranch);
+}
+
+// PUT /api/threads/{id}/workspaces 入参（后端小写契约：{path,repo?,scope?,readOnly?}）。
+// createThread 的 workspaces 同样归一成小写下发（后端大小写兼容，但统一小写更稳）。
 export interface WorkspaceInput {
   path: string;
   repo?: string;
@@ -146,7 +191,7 @@ export interface WorkspaceInput {
   readOnly?: boolean;
 }
 
-type WorkspaceLike = Branch["workspaces"][number] | WorkspaceInput | Record<string, unknown>;
+type WorkspaceLike = Thread["workspaces"][number] | WorkspaceInput | Record<string, unknown>;
 
 function toWorkspaceDTO(w: WorkspaceLike): Record<string, unknown> {
   const r = w as Record<string, unknown>;
@@ -166,83 +211,99 @@ function toWorkspaceDTO(w: WorkspaceLike): Record<string, unknown> {
   return out;
 }
 
-export function createBranch(input: {
-  goal: string;
-  workspaces?: WorkspaceLike[];
-  providerId?: string;
-  provider?: string;
-  model?: string;
-}): Promise<Branch> {
-  const body: Record<string, unknown> = { goal: input.goal };
-  if (input.workspaces !== undefined) body.workspaces = input.workspaces.map(toWorkspaceDTO);
-  if (input.providerId) body.providerId = input.providerId;
-  if (input.provider) body.provider = input.provider;
-  if (input.model) body.model = input.model;
-  return req<any>("/api/branches", {
-    method: "POST",
-    body: JSON.stringify(body),
-  }).then(toBranch);
-}
-
-export function spawnBranch(
-  parentId: string,
+// 筐下建 Thread：POST /api/branches/{branchId}/threads {title?,workspaces?,providerId?,model?}。
+// 空标题后端回退 NewThread（首轮成功后自动改写）；provider 别名已作废，只认 providerId。
+export function createThread(
+  branchId: string,
   input: {
-    name: string;
-    task: string;
-    kind?: string;
+    title?: string;
+    workspaces?: WorkspaceLike[];
     providerId?: string;
-    provider?: string;
     model?: string;
   },
-): Promise<Branch> {
-  const body: Record<string, unknown> = { name: input.name, task: input.task };
-  if (input.kind) body.kind = input.kind;
+): Promise<Thread> {
+  const body: Record<string, unknown> = {};
+  if (input.title !== undefined) body.title = input.title;
+  if (input.workspaces !== undefined) body.workspaces = input.workspaces.map(toWorkspaceDTO);
   if (input.providerId) body.providerId = input.providerId;
-  if (input.provider) body.provider = input.provider;
   if (input.model) body.model = input.model;
-  return req<any>(`/api/branches/${encodeURIComponent(parentId)}/spawn`, {
+  return req<any>(`/api/branches/${encodeURIComponent(branchId)}/threads`, {
     method: "POST",
     body: JSON.stringify(body),
-  }).then(toBranch);
+  }).then(toThread);
 }
 
-export function getBranch(id: string): Promise<Branch> {
-  return req<any>(`/api/branches/${encodeURIComponent(id)}`).then(toBranch);
+// 取 Thread 或 SubThread 全量（共用 th_ 序列，先主后子）。
+export function getThread(id: string): Promise<Thread> {
+  return req<any>(`/api/threads/${encodeURIComponent(id)}`).then(toThread);
 }
 
-export function promptBranch(id: string, text: string): Promise<{ taskId: string }> {
-  return req<{ taskId: string }>(`/api/branches/${encodeURIComponent(id)}/prompt`, {
+export function promptThread(id: string, text: string): Promise<{ taskId: string }> {
+  return req<{ taskId: string }>(`/api/threads/${encodeURIComponent(id)}/prompt`, {
     method: "POST",
     body: JSON.stringify({ text }),
   });
 }
 
-export function interruptBranch(id: string): Promise<void> {
-  return req<void>(`/api/branches/${encodeURIComponent(id)}/interrupt`, {
+// 开子会话并自动启动：POST /api/threads/{id}/subthreads {title?,task,kind?,providerId?,model?}。
+// title 为空后端按 task 截断 30 字；kind 为空默认 worker，只允许 worker|scout|reviewer。
+// 成功 201 回 {subthreadId,title,taskId}，全量按需再 GET /api/threads/{subthreadId}。
+export interface SpawnSubThreadResult {
+  subthreadId: string;
+  title: string;
+  taskId: string;
+}
+
+export function spawnSubThread(
+  id: string,
+  input: {
+    title?: string;
+    task: string;
+    kind?: ThreadKind | string;
+    providerId?: string;
+    model?: string;
+  },
+): Promise<SpawnSubThreadResult> {
+  const body: Record<string, unknown> = { task: input.task };
+  if (input.title !== undefined) body.title = input.title;
+  if (input.kind) body.kind = input.kind;
+  if (input.providerId) body.providerId = input.providerId;
+  if (input.model) body.model = input.model;
+  return req<SpawnSubThreadResult>(`/api/threads/${encodeURIComponent(id)}/subthreads`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function interruptThread(id: string): Promise<void> {
+  return req<void>(`/api/threads/${encodeURIComponent(id)}/interrupt`, {
     method: "POST",
   });
 }
 
-export function deleteBranch(id: string): Promise<void> {
-  return req<void>(`/api/branches/${encodeURIComponent(id)}`, {
+// Thread 级联删整棵子树（先子后父逐条 thread.deleted）；SubThread 删单个。
+// 跑中禁删（后端 409），调用方展示 {error} 原文。
+export function deleteThread(id: string): Promise<void> {
+  return req<void>(`/api/threads/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
 }
 
-export function archiveBranch(id: string, archived: boolean): Promise<void> {
-  return req<void>(`/api/branches/${encodeURIComponent(id)}/archive`, {
+export function archiveThread(id: string, archived: boolean): Promise<void> {
+  return req<void>(`/api/threads/${encodeURIComponent(id)}/archive`, {
     method: "POST",
     body: JSON.stringify({ archived }),
   });
 }
 
-// 事后绑定工作区：PUT /api/branches/{id}/workspaces {workspaces:[{path,repo?,scope?,readOnly?}]}。
-// 成功 200 回完整分支；失败抛后端 {error} 原文（400 校验/404 不存在/409 跑中）。
-export function setWorkspaces(branchId: string, workspaces: WorkspaceLike[]): Promise<Branch> {
-  return req<any>(`/api/branches/${encodeURIComponent(branchId)}/workspaces`, {
+// 事后绑定工作区：PUT /api/threads/{id}/workspaces {workspaces:[{path,repo?,scope?,readOnly?}]}。
+// Thread/SubThread 通用；整体替换（缺字段=清空）；成功 200 回完整会话；
+// 失败抛后端 {error} 原文（400 校验/404 不存在/409 跑中）。
+export function setWorkspaces(threadId: string, workspaces: WorkspaceLike[]): Promise<Thread> {
+  return req<any>(`/api/threads/${encodeURIComponent(threadId)}/workspaces`, {
     method: "PUT",
     body: JSON.stringify({ workspaces: workspaces.map(toWorkspaceDTO) }),
-  }).then(toBranch);
+  }).then(toThread);
 }
 
 // provider 列表与切换：GET /api/providers，POST /api/providers/current。

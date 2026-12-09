@@ -14,56 +14,60 @@ tree agent harness 的 Web UI（React + TipTap + react-markdown）。只做展�
 历史渲染走 `react-markdown`（纯 React，无编辑器 schema），
 输入走单 TipTap 实例（`StarterKit` 仅段落），不装 BlockNote/Mantine。
 
-## 开发
+## 概念（T6：名词英文，动词中文）
 
-```sh
-cd web
-bun install
-bun run dev     # http://localhost:5173，/api 代理到 Go 服务
-bun run build
-```
-
-无后端时页面显示离线空态（侧栏空、中央提示、输入禁用），不断言任何假数据。
+- `Branch`：项目筐，只装 Thread ID（`{id,title,threadIds}`），不跑 loop，可切。
+- `Thread`：顶层会话（`parentThreadId` 为空），可开子。
+- `SubThread`：子会话（`parentThreadId` 必填，`children` 恒空，无 spawn 入口）。
+- `ThreadKind`：`worker | scout | reviewer`（`defaults.kinds` 键保留原值）。
+- 侧栏三级：`Branch 筐 → Thread → SubThread`（筐可切；SubThread 行无 `+` 入口）。
 
 ## 布局（AGENTS.md §5）
 
-- 侧栏：Branch(0/1/2) 树，手写；Depth2 的 spawn 入口不渲染（MaxDepth=2）。
+- 侧栏：`Branch/Thread/SubThread` 树，手写；标题 `Threads`；节点类 `node-title`；
+  折叠 key `tree.threads.collapsed`；级联删除文案按 `Delete N SubThreads` 口径（动词中文、名词英文）。
 - 中央：单文档（Notion 形），历史只读 + 尾部 TipTap 输入，无独立 composer。
-  - 标题 `h1` = Goal；user 原话进引用块；
+  - 标题 `h1` = title；user 原话进引用块；
     assistant 正文经 `react-markdown + remark-gfm` 解析进排版块；
     toolcall + 紧随 tool 结果按 ToolID 配对压成 `toolrun` 纯 React 折叠块
-   （`Ran N commands ›` / `$ cmd`，默认折叠，点开展开暗色 terminal）；
-    孤儿 tool 结果回退代码块；spawn 在调用处内联子分支卡
-    （`Subagent created: goal (kind) ›`，整行可点跳转）；
-    done 在 user 消息位置内联一行（点跳子分支）。
+    （`$ name ›`，默认折叠，点开展开暗色 terminal）；
+    孤儿 tool 结果回退代码块；spawn 在调用处内联 SubThread 卡
+    （`SubThread created: title (kind) ›`，整行可点跳转，经 `ViewSpan.subthread` 消费）；
+    done 在 user 消息位置内联一行（点跳 SubThread，`parseDoneLabel` 主语为子会话）。
+  - `dispatch` 卡标题为“来自父 Thread 指令（`parentThreadId`）”，来源只取 `parentThreadId`。
   - reasoning 进原生 `details` 折叠块，不再走代码块。
 - 输入：文档尾 TipTap 单实例（仅段落），`Cmd/Ctrl+Enter` 发送后清空回焦；
-  切分支清空输入；历史纯只读，SSE 刷新不丢输入光标。
+  切 Thread 清空输入；历史纯只读，SSE 刷新不丢输入光标；
+  非 Branch 筐（Thread/SubThread）才显示输入，Branch 筐无 loop 无输入。
 - 底部：瘦状态栏（provider 选择器 + model 选择器 + usage/后端状态；两项选项均来自 `GET /api/providers`，切换走 `POST /api/providers/current`）。
 
 ## 后端联调点
 
-已按契约接好（`src/api/client.ts`）：
+已按契约接好（`src/api/client.ts`，无历史兼容）：
 
 - `GET /api/health`（启动探测，失败即离线空态）
-- `GET /api/branches` / `POST /api/branches`
-- `GET /api/branches/:id`（列表只回摘要，选中补拉全量才有 messages）
-- `POST /api/branches/:id/prompt`（body `{text}`，回 `{taskId}`）
-- `POST /api/branches/:id/interrupt`
-- `DELETE /api/branches/:id`
-- `POST /api/branches/:id/spawn {name, task, kind?}` -> 201 全量（子会话新建并自动启动，首条为 dispatch 指令块，Depth2/已归档/满员 409）
-- `POST /api/branches/:id/archive {archived}`（归档/取消归档，侧栏可切换显示已归档）
+- `GET /api/branches` / `POST /api/branches`（建 Branch 筐 `{title?}`，只建筐不跑 loop）
+- `GET /api/branches/{branchId}`（取筐；`{id,title,threadIds}`）
+- `POST /api/branches/{branchId}/threads`（建 Thread `{title?,workspaces?,providerId?,model?}`）
+- `GET /api/threads/{id}`（Thread/SubThread 全量；`parentThreadId` 区分，SubThread `children` 恒空）
+- `POST /api/threads/{id}/prompt`（body `{text}`，回 `{taskId}`）
+- `POST /api/threads/{id}/subthreads`（开 SubThread `{title?,task,kind?,providerId?,model?}` → 201 `{subthreadId,title,taskId}`；SubThread 禁开子/已归档/满员 409）
+- `POST /api/threads/{id}/interrupt`
+- `DELETE /api/threads/{id}`（Thread 级联删整棵子树，SubThread 删单个）
+- `POST /api/threads/{id}/archive {archived}`（归档/取消归档，侧栏可切换显示已归档）
+- `PUT /api/threads/{id}/workspaces`（事后绑定工作区）
 - `GET /api/providers` / `POST /api/providers/current`（provider 列表与热切换）
-- `GET /api/events`（SSE，`{type, branchId, payload, at}`；收到后拉全量刷新）
+- `PUT /api/providers/:id` / `GET /api/providers/:id/models` / `GET /api/config/defaults` / `PUT /api/config/defaults`（供应商配置与默认模型，`defaults.kinds` 只认 `worker|scout|reviewer`）
+- `GET /api/fs/roots` / `GET /api/fs/list`（目录浏览）
+- `GET /api/events`（SSE，`{type,threadId,parentThreadId?,branchId?,taskId?,callId?,payload,at}`；`thread.created/completed/failed/interrupted/deleted/archived/turn_started/tool_started/tool_finished/task_updated`；`task.updated` 载荷 `text_delta/reasoning_delta/reasoning_summary_delta/tool_args_delta/usage/done`）
 
 等后端 `--serve` 就绪：
 
-1. 真实 `GET /api/branches`  shape 以后端为准做一次字段联调
-  （前端已按 `id/parentId/depth/kind/goal/status/workspaces` 写死）。
-2. `prompt` 的增量流式（`turn.started/tool.started/finished/task.updated`）
-   目前是“发完拉全量”，流式拼块等事件 type 定稿后再细化。
-3. 侧栏已接 `新建/删除/归档/取消归档/新建子会话`（`archive/delete/spawn` 经 client 直调；
-   Depth0 根筐禁删禁归档、Depth2 禁 spawn、运行中禁删由后端 409 兜底）。
+1. 真实 shape 以后端为准做一次字段联调
+   （前端已按 `id/branchId/parentThreadId/kind/title/status/children/messages/summary/verdict/workspaces/providerId/model` 写死；无 `depth/parentId/goal`，无 provider 别名）。
+2. `prompt` 的增量流式目前是“发完拉全量 + `task.updated` 拼 `liveMap`”，流式拼块等事件 type 定稿后再细化。
+3. 侧栏已接 `新建 Thread/删除/归档/取消归档/新建 SubThread/切 Branch 筐`（`archive/delete/spawn` 经 client 直调；
+   SubThread 无 spawn 入口、运行中禁删由后端 409 兜底）。
 4. 顶置文件/Diff 暂无数据源（后端无 files 接口）：live 下隐藏，
    等后端 `Diff` 下发格式确定后以 `FileDiffBar` 接真数据。
 

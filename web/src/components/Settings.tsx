@@ -17,10 +17,10 @@ import type {
   DefaultsInfo,
   ProviderInfo,
   ProviderModelsResult,
-  SessionKind,
+  ThreadKind,
 } from "../types";
 
-const KINDS: SessionKind[] = ["worker", "scout", "reviewer"];
+const KINDS: ThreadKind[] = ["worker", "scout", "reviewer"];
 const PROVIDER_KINDS = ["chat", "responses", "anthropic"] as const;
 
 type KeyTab = "secret" | "env" | "file";
@@ -359,7 +359,7 @@ export default function Settings({
       d ? { ...d, ...patch } : ({ provider: "", ...patch } as DefaultsInfo),
     );
 
-  const setKindDefault = (kind: SessionKind, patch: Partial<{ provider: string; model: string }>) =>
+  const setKindDefault = (kind: ThreadKind, patch: Partial<{ provider: string; model: string }>) =>
     setDefaultsState((d) => {
       const base: DefaultsInfo = d ?? { provider: "", kinds: {} };
       const prev = base.kinds?.[kind] ?? { provider: "", model: "" };
@@ -713,7 +713,7 @@ export default function Settings({
 
       <section className="set-section" aria-label="默认配置">
         <h3 className="set-h">默认配置</h3>
-        <p className="set-note">优先级：分支指定 &gt; 工种默认 &gt; 全局；改默认仅对新建分支生效，已有分支已物化绑定不变</p>
+        <p className="set-note">优先级：Thread 指定 &gt; 工种默认 &gt; 全局；改默认仅对新建 Thread 生效，已有 Thread 已物化绑定不变</p>
         {defaultsError !== "" && <div className="set-error">{defaultsError}</div>}
         {!defaults ? (
           <div className="set-empty">暂无默认配置</div>

@@ -46,7 +46,7 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 .icon-btn:hover:not(:disabled) { background: #e2e8ff; color: var(--text); border-color: var(--border); }
 .icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .icon-btn.danger:hover:not(:disabled) { background: #fdecea; color: #d1242f; }
-.node-goal { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node-title { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .empty { color: var(--dim); font-size: 13px; padding: var(--s3) var(--s4); }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #bbb; flex-shrink: 0; }
@@ -131,15 +131,15 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 .terminal-out { margin: var(--s2) 0 0; padding: 0; white-space: pre-wrap; word-break: break-word; color: #e6edf3; max-height: 320px; overflow-y: auto; }
 .terminal.err { border-color: #d1242f; }
 
-.subagent { display: flex; align-items: center; gap: var(--s2); width: 100%; text-align: left; cursor: pointer; }
-.subagent:hover { background: #f2f5ff; border-color: var(--accent); }
-.subagent-text { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* dispatch：子分支首条父指令卡，复用 card 风格 */
+.subthread { display: flex; align-items: center; gap: var(--s2); width: 100%; text-align: left; cursor: pointer; }
+.subthread:hover { background: #f2f5ff; border-color: var(--accent); }
+.subthread-text { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* dispatch：SubThread 首条父指令卡，复用 card 风格 */
 .dispatch-card { border-left: 3px solid var(--accent); background: #eef3ff; }
-.dispatch-card .subagent-text { font-size: 13px; }
+.dispatch-card .subthread-text { font-size: 13px; }
 .dispatch-card .card-title { margin-bottom: var(--s1); }
-.subagent-kind { color: var(--dim); }
-.subagent-chev { margin-left: auto; color: var(--dim); flex-shrink: 0; }
+.subthread-kind { color: var(--dim); }
+.subthread-chev { margin-left: auto; color: var(--dim); flex-shrink: 0; }
 .done-line { display: flex; align-items: center; gap: var(--s2); width: 100%; text-align: left; cursor: pointer; }
 .done-line:hover { background: #f2f5ff; border-color: var(--accent); }
 .done-line .done-text { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

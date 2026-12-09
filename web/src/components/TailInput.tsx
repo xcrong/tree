@@ -6,11 +6,11 @@ import StarterKit from "@tiptap/starter-kit";
 // 它只是流里一个可编辑的空段落：无边框/底色/按钮栏，与历史同排版拼成一页；
 // 发送只走 Cmd/Ctrl+Enter（AGENTS.md §5），发送后清空并回焦。
 export default function TailInput({
-  branchId,
+  threadId,
   sending,
   onSend,
 }: {
-  branchId: string;
+  threadId: string;
   sending: boolean;
   onSend: (text: string) => void;
 }) {
@@ -58,18 +58,18 @@ export default function TailInput({
     editor.commands.focus();
   };
 
-  // 切分支清空输入（对标旧 BlockNote input.replaceBlocks 重置）。
-  const lastBranch = useRef(branchId);
+  // 切 Thread 清空输入（对标旧 BlockNote input.replaceBlocks 重置）。
+  const lastThread = useRef(threadId);
   useEffect(() => {
-    if (lastBranch.current !== branchId) {
-      lastBranch.current = branchId;
+    if (lastThread.current !== threadId) {
+      lastThread.current = threadId;
       try {
         editor?.commands.clearContent();
       } catch {
         // 清空失败不影响历史展示
       }
     }
-  }, [branchId, editor]);
+  }, [threadId, editor]);
 
   // 尾块空白点击聚焦：复用同一 editor 实例，不重建；
   // 落在 ProseMirror 内容区内的点击交由编辑器自身定位，
