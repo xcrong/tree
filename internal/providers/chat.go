@@ -101,7 +101,7 @@ func toChatRequest(model string, req ChatReq) chatRequest {
 		default: // user|system
 			var texts []string
 			for _, b := range m.Blocks {
-				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "dispatch" {
+				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "dispatch" || b.Kind == "done" {
 					texts = append(texts, b.Text)
 				}
 			}

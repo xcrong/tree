@@ -26,7 +26,7 @@ func truncRunes(s string, n int) string {
 }
 
 // deriveTitle 按首条 user 文本生成标题：空白折单空格，取首行，截 30 rune（超长加 …）。
-// dispatch 视为 user 文本（子分支开局只有 dispatch 首条，标题须从中取）。
+// dispatch 视为 user 文本（子分支开局只有 dispatch 首条，标题须从中取）；done 同理计入（防首条即 wake 的极端情况）。
 // 无 user 文本时回空（调用方保持原 Goal）。
 func deriveTitle(msgs []session.Message) string {
 	for _, m := range msgs {
@@ -35,7 +35,7 @@ func deriveTitle(msgs []session.Message) string {
 		}
 		var sb strings.Builder
 		for _, blk := range m.Blocks {
-			if blk.Kind == "text" || blk.Kind == "reasoning" || blk.Kind == "dispatch" {
+			if blk.Kind == "text" || blk.Kind == "reasoning" || blk.Kind == "dispatch" || blk.Kind == "done" {
 				sb.WriteString(blk.Text)
 			}
 		}
@@ -232,7 +232,7 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 		if p, ok := e.branches[parentID]; ok && p.Status != session.StatusArchived {
 			p.Messages = append(p.Messages, session.Message{
 				Role:   "user",
-				Blocks: []session.Block{{Kind: "text", Text: wake}},
+				Blocks: []session.Block{{Kind: "done", Name: childID, Text: wake}},
 			})
 			e.saveOneLocked(p)
 		}
@@ -261,7 +261,7 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 	if e.running[parentID] {
 		p2.Messages = append(p2.Messages, session.Message{
 			Role:   "user",
-			Blocks: []session.Block{{Kind: "text", Text: wake}},
+			Blocks: []session.Block{{Kind: "done", Name: childID, Text: wake}},
 		})
 		e.saveOneLocked(p2)
 		e.mu.Unlock()
@@ -271,7 +271,7 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 	// 父空闲起新 turn（同 Prompt 启动序列，ctx 用 Background）。
 	p2.Messages = append(p2.Messages, session.Message{
 		Role:   "user",
-		Blocks: []session.Block{{Kind: "text", Text: wake}},
+		Blocks: []session.Block{{Kind: "done", Name: childID, Text: wake}},
 	})
 	p2.Status = session.StatusRunning
 	taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))

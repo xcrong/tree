@@ -44,7 +44,7 @@ type Workspace struct {
 
 // Block/Message 是内部统一表示，三协议只做转换（见 AGENTS.md §3）。
 type Block struct {
-	Kind   string // text|reasoning|toolcall|toolresult|dispatch（dispatch=父会话派发给子分支的首条指令，按 user 文本透传）
+	Kind   string // text|reasoning|toolcall|toolresult|dispatch|done（dispatch=父会话派发给子分支的首条指令，按 user 文本透传；done=子终态回父的一行完成提示，Name=子分支ID供跳转，Text=完整结果供 provider 消费，展示层只取首行）
 	Text   string
 	ToolID string
 	Name   string

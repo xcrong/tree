@@ -30,6 +30,17 @@ function splitParas(text: string): string[] {
     .filter(Boolean);
 }
 
+// done 一行提示：从 wake 全文抽“子任务 {id}（{name}）已完成/已失败”，抽不到回退截断 60 字。
+function parseDoneLabel(text: string): { label: string; ok: boolean | null; id: string } {
+  const m = text.match(/子任务\s*(\S+?)\s*[（(]\s*(.*?)\s*[）)]\s*已(完成|失败)/);
+  if (m) return { label: `子任务 ${m[1]}（${m[2]}）已${m[3]}`, ok: m[3] === "完成", id: m[1] };
+  const first = (text.split("\n")[0] ?? "").replace(/\s+/g, " ").trim() || text.replace(/\s+/g, " ").trim();
+  const runes = [...first];
+  const label = runes.length > 60 ? runes.slice(0, 60).join("") + "…" : first;
+  const ok = /已失败/.test(text) ? false : /已完成/.test(text) ? true : null;
+  return { label, ok, id: "" };
+}
+
 function plainText(block: { content?: unknown }): string {
   const c = (block as { content?: unknown }).content;
   if (!Array.isArray(c)) return "";
@@ -97,6 +108,9 @@ export default function BlockStream({
               });
               continue;
             }
+            // done=子终态回父的一行完成提示：BlockNote 文档内不展开，全文只供 provider 消费，
+            // 展示层另起一行可点按钮（见下 doneLines），此处跳过防巨型引用块。
+            if ((b.Kind as string) === "done") continue;
             if (b.Kind !== "text" || !b.Text.trim()) continue;
             for (const p of splitParas(b.Text)) out.push({ type: "quote", content: p });
           }
@@ -224,9 +238,38 @@ export default function BlockStream({
   const showLive =
     running || liveText !== "" || liveThinking !== "" || liveTool !== "";
 
+  // done 行：user 区子终态回父提示，一行可点跳子分支（展示只取首行，全文仍在消息内供 provider 用）。
+  const doneLines = (() => {
+    const list: { key: string; label: string; ok: boolean | null; targetId: string; full: string }[] = [];
+    (branch.messages ?? []).forEach((m, mi) => {
+      if (m.Role !== "user") return;
+      (m.Blocks ?? []).forEach((b, bi) => {
+        if ((b.Kind as string) !== "done") return;
+        const parsed = parseDoneLabel(b.Text ?? "");
+        const targetId = (b.Name || parsed.id || "").trim();
+        list.push({ key: `${mi}-${bi}-${targetId}`, label: parsed.label, ok: parsed.ok, targetId, full: b.Text ?? "" });
+      });
+    });
+    return list;
+  })();
+
   return (
     <div className="stream doc">
       <BlockNoteView editor={history} editable={false} theme="light" />
+      {doneLines.map((d) => (
+        <button
+          key={d.key}
+          className="card done-line"
+          title={d.full}
+          onClick={() => {
+            if (d.targetId) onOpenBranch(d.targetId);
+          }}
+        >
+          <span className={`dot ${d.ok === true ? "status-succeeded" : d.ok === false ? "status-failed" : "status-pending"}`} />
+          <span className="done-text">{d.label}</span>
+          <span className="subagent-chev">›</span>
+        </button>
+      ))}
       {showLive && (
         <div className="live-plain" ref={liveRef}>
           {liveThinking !== "" && <pre className="live-thinking">{liveThinking}</pre>}

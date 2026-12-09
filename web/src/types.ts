@@ -12,9 +12,9 @@ export type Status =
 
 export type SessionKind = "worker" | "scout" | "reviewer";
 
-// 后端 Block.Kind：text | reasoning | toolcall | toolresult | dispatch
-//（dispatch=父会话派发给子分支的首条指令，按 user 文本透传）。
-export type BlockKind = "text" | "reasoning" | "toolcall" | "toolresult" | "dispatch";
+// 后端 Block.Kind：text | reasoning | toolcall | toolresult | dispatch | done
+//（dispatch=父会话派发给子分支的首条指令，按 user 文本透传；done=子终态回父的一行完成提示，Name=子分支ID供跳转，Text=完整结果供 provider 消费，展示层只取首行）。
+export type BlockKind = "text" | "reasoning" | "toolcall" | "toolresult" | "dispatch" | "done";
 
 export interface Block {
   Kind: BlockKind;

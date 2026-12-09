@@ -105,7 +105,7 @@ func toAnthropicMessages(req ChatReq) (system string, messages []any) {
 		default: // user
 			var content []any
 			for _, b := range m.Blocks {
-				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "dispatch" {
+				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "dispatch" || b.Kind == "done" {
 					content = append(content, map[string]any{"type": "text", "text": b.Text})
 				}
 			}

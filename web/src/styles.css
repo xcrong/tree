@@ -125,6 +125,9 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 .dispatch-card .card-title { margin-bottom: var(--s1); }
 .subagent-kind { color: var(--dim); }
 .subagent-chev { margin-left: auto; color: var(--dim); flex-shrink: 0; }
+.done-line { display: flex; align-items: center; gap: var(--s2); width: 100%; text-align: left; cursor: pointer; }
+.done-line:hover { background: #f2f5ff; border-color: var(--accent); }
+.done-line .done-text { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .link { background: none; border: none; color: var(--accent); cursor: pointer; font-size: 12px; padding: 2px 0; }
 
 .file-row { display: flex; justify-content: space-between; font-size: 12px; padding: 2px 0; }
