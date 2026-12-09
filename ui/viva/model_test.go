@@ -61,6 +61,34 @@ func (s *stubEngine) Prompt(_ context.Context, branchID, text string) (string, e
 
 func (s *stubEngine) Approve(_ context.Context, _ string, _ bool) error { return nil }
 
+func (s *stubEngine) Fork(_ context.Context, parentID, goal string, kind session.SessionKind) (session.Branch, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.branches[parentID]
+	if !ok {
+		return session.Branch{}, fmt.Errorf("分支 %s 不存在", parentID)
+	}
+	if kind == "" {
+		kind = session.KindWorker
+	}
+	s.seq++
+	child := session.Branch{
+		ID: s.branchID(), ParentID: parentID, Depth: p.Depth + 1, Kind: kind,
+		Goal: goal, Status: session.StatusPending, Workspaces: p.Workspaces,
+	}
+	s.branches[child.ID] = child
+	p.Children = append(p.Children, child.ID)
+	s.branches[parentID] = p
+	return child, nil
+}
+
+func (s *stubEngine) GetBranch(id string) (session.Branch, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.branches[id]
+	return b, ok
+}
+
 func (s *stubEngine) Interrupt(_ string) error { return nil }
 
 func (s *stubEngine) Subscribe() <-chan transport.Event { return s.bus.Subscribe() }

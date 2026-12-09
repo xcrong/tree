@@ -45,12 +45,18 @@ func Execute(ctx context.Context, b *session.Branch, toolName, argsJSON string) 
 	return Result{}, fmt.Errorf("未知工具 %s", toolName)
 }
 
-// resolvePath 把相对路径锚到 DefaultCWD，并强制不出 Scope。
+// resolvePath 把相对路径锚到 CWD，并强制不出 Scope。
 // forWrite 为真时只认可写 Workspace（只读 Workspace 不可写）。
+// 锚定用读锁放宽：无可写 Workspace（如 scout/reviewer 全只读）时退到首个
+// Workspace 锚定相对路径，Scope 越界仍是唯一硬拦（写操作随后因无可写 Workspace 拒绝）。
 func resolvePath(b *session.Branch, p string, forWrite bool) (string, error) {
 	cwd, err := b.DefaultCWD()
 	if err != nil {
-		return "", err
+		if len(b.Workspaces) > 0 && b.Workspaces[0].Path != "" {
+			cwd = b.Workspaces[0].Path
+		} else {
+			return "", err
+		}
 	}
 	if p == "" {
 		p = "."
@@ -152,11 +158,18 @@ func runExec(ctx context.Context, b *session.Branch, cmd, cwd string) (Result, e
 		var err error
 		cwd, err = b.DefaultCWD()
 		if err != nil {
-			return Result{IsErr: true}, err
+			// 读锁放宽：全只读分支无可写 CWD 时退到首个 Workspace，纯读命令别拦。
+			if len(b.Workspaces) > 0 && b.Workspaces[0].Path != "" {
+				cwd = filepath.Clean(b.Workspaces[0].Path)
+			} else {
+				return Result{IsErr: true}, err
+			}
 		}
 	} else {
 		var err error
-		cwd, err = resolvePath(b, cwd, true)
+		// cwd 校验放宽到读锁：exec 自身仍走写互斥，目录只须在 Scope 内，
+		// 可写性由 worker 定夺（纯读命令别拦）。
+		cwd, err = resolvePath(b, cwd, false)
 		if err != nil {
 			return Result{IsErr: true}, err
 		}

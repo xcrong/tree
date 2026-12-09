@@ -13,13 +13,78 @@ type Registry struct {
 	tools map[string]ToolDef
 }
 
-// NewRegistry 返回 read/list/write/exec 最小四工具，均默认放行（无审批）。
+// NewRegistry 返回 read/list/write/exec/fork 最小五工具，均默认放行（无审批）。
+// Parameters 字段名必须与 exec.go Execute 取法一致：
+// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/fork{goal,kind}。
 func NewRegistry() *Registry {
 	r := &Registry{tools: map[string]ToolDef{}}
-	r.Register(ToolDef{Name: "read", Description: "读文件", ReadOnly: true})
-	r.Register(ToolDef{Name: "list", Description: "列目录", ReadOnly: true})
-	r.Register(ToolDef{Name: "write", Description: "写文件", ReadOnly: false})
-	r.Register(ToolDef{Name: "exec", Description: "执行 shell 命令", ReadOnly: false})
+	r.Register(ToolDef{
+		Name:        "read",
+		Description: "读文件",
+		ReadOnly:    true,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"path": map[string]any{"type": "string", "description": "文件路径，相对路径锚到可写 Workspace"},
+			},
+			"required": []string{"path"},
+		},
+	})
+	r.Register(ToolDef{
+		Name:        "list",
+		Description: "列目录",
+		ReadOnly:    true,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"path": map[string]any{"type": "string", "description": "目录路径，缺省为 Workspace 根"},
+			},
+		},
+	})
+	r.Register(ToolDef{
+		Name:        "write",
+		Description: "写文件",
+		ReadOnly:    false,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"path":    map[string]any{"type": "string", "description": "文件路径"},
+				"content": map[string]any{"type": "string", "description": "文件内容"},
+			},
+			"required": []string{"path", "content"},
+		},
+	})
+	r.Register(ToolDef{
+		Name:        "exec",
+		Description: "执行 shell 命令",
+		ReadOnly:    false,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"cmd": map[string]any{"type": "string", "description": "shell 命令"},
+				"cwd": map[string]any{"type": "string", "description": "执行目录，缺省为 Workspace 根"},
+			},
+			"required": []string{"cmd"},
+		},
+	})
+	r.Register(ToolDef{
+		Name:        "fork",
+		Description: "开子分支，只建分支不自动跑",
+		ReadOnly:    true,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"goal": map[string]any{"type": "string", "description": "子分支目标"},
+				"kind": map[string]any{"type": "string", "description": "分支类型", "enum": []string{"worker", "scout", "reviewer"}, "default": "worker"},
+			},
+			"required": []string{"goal"},
+		},
+	})
 	return r
 }
 

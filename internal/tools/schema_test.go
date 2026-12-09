@@ -1,0 +1,77 @@
+package tools
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/xcrong/tree/internal/session"
+)
+
+// TestRegistryParameters 断言四工具补齐 JSON schema，且字段名与 exec.go 取法一致：
+// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/fork{goal,kind}。
+// 回归：exec 缺 schema 时 LLM 发 exec+{} 导致 17 败 0 胜全 cmd 为空。
+func TestRegistryParameters(t *testing.T) {
+	r := NewRegistry()
+	wantFields := map[string][]string{
+		"read":  {"path"},
+		"list":  {"path"},
+		"write": {"path", "content"},
+		"exec":  {"cmd", "cwd"},
+		"fork":  {"goal", "kind"},
+	}
+	for name, fields := range wantFields {
+		def, ok := r.Get(name)
+		if !ok {
+			t.Fatalf("注册表缺工具 %s", name)
+		}
+		if def.Parameters == nil {
+			t.Fatalf("%s 缺 Parameters，LLM 会发空 args", name)
+		}
+		props, _ := def.Parameters["properties"].(map[string]any)
+		if props == nil {
+			t.Fatalf("%s Parameters 缺 properties", name)
+		}
+		for _, f := range fields {
+			if _, ok := props[f]; !ok {
+				t.Fatalf("%s Parameters 缺字段 %s（exec.go 取法要求），现有 %v", name, f, props)
+			}
+		}
+	}
+	// exec 必须要求 cmd，否则 LLM 发 {} 必 cmd 为空；cwd 保持可选。
+	execDef, _ := r.Get("exec")
+	if req, _ := execDef.Parameters["required"].([]string); len(req) != 1 || req[0] != "cmd" {
+		t.Fatalf("exec required = %v, want [cmd]", execDef.Parameters["required"])
+	}
+	// fork 只读（不拿 repo 写锁、不写 Diff），goal 必填，kind 默认 worker。
+	forkDef, _ := r.Get("fork")
+	if !forkDef.ReadOnly {
+		t.Fatal("fork 应按读处理（ReadOnly=true）")
+	}
+	if req, _ := forkDef.Parameters["required"].([]string); len(req) != 1 || req[0] != "goal" {
+		t.Fatalf("fork required = %v, want [goal]", forkDef.Parameters["required"])
+	}
+}
+
+// TestExecReadOnlyCWD 全只读 Workspace（如 Fork 出的 scout）上纯读命令别拦：
+// 空 cwd 与显式 cwd 都应成功；写操作仍被 Scope 硬拦。
+func TestExecReadOnlyCWD(t *testing.T) {
+	dir := t.TempDir()
+	b := &session.Branch{
+		ID: "scout1", Depth: 2, Kind: session.KindScout, Status: session.StatusRunning,
+		Workspaces: []session.Workspace{{Path: dir, ReadOnly: true}},
+	}
+	ctx := context.Background()
+	// 空 cwd：退到首个 Workspace，不再报“无可写 Workspace”。
+	if r, err := Execute(ctx, b, "exec", `{"cmd":"echo hi"}`); err != nil || !strings.Contains(r.Output, "hi") {
+		t.Fatalf("只读分支空 cwd exec 应成功: %v %q", err, r.Output)
+	}
+	// 显式 cwd：读锁校验，只须在 Scope 内。
+	if r, err := Execute(ctx, b, "exec", `{"cmd":"pwd","cwd":"."}`); err != nil || !strings.Contains(r.Output, dir) {
+		t.Fatalf("只读分支显式 cwd exec 应成功: %v %q", err, r.Output)
+	}
+	// 写仍硬拦：Scope 越界是唯一硬拦。
+	if _, err := Execute(ctx, b, "write", `{"path":"x.txt","content":"w"}`); err == nil {
+		t.Fatal("只读分支 write 应拒绝")
+	}
+}

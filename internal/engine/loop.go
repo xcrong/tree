@@ -435,7 +435,7 @@ func (e *Engine) buildReq(branchID string) *providers.ChatReq {
 	}
 	var tdefs []providers.ToolDef
 	for _, t := range e.registry.List() {
-		tdefs = append(tdefs, providers.ToolDef{Name: t.Name, Description: t.Description})
+		tdefs = append(tdefs, providers.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
 	}
 	return &providers.ChatReq{Messages: msgs, Tools: tdefs}
 }
@@ -474,6 +474,14 @@ func (e *Engine) runTools(ctx context.Context, branchID, taskID string, calls []
 		if !ok {
 			return false
 		}
+		// fork 特判：不走 shell，不走 repo 锁（读/写都不拿），只调 Engine.Fork 建分支。
+		// 不自动 Prompt（撞单分支串行锁）；Fork 的拒绝（Depth2/scout/满员）回成 toolresult，不炸 loop。
+		if c.Name == "fork" {
+			res := e.runForkTool(ctx, branchID, c.Args)
+			e.appendToolResult(branchID, c.ToolID, res.Output, res.IsErr)
+			e.bus.Publish(transport.Event{Type: transport.EventToolFinished, BranchID: branchID, TaskID: taskID, CallID: c.ToolID})
+			continue
+		}
 		// 写先存 Diff：非 ReadOnly 工具（write/exec）执行前快照调用描述
 		if !e.isReadOnly(c.Name) {
 			if desc, err := json.Marshal(map[string]string{"call_id": c.ToolID, "name": c.Name, "args": c.Args, "at": time.Now().UTC().Format(time.RFC3339)}); err == nil {
@@ -492,8 +500,45 @@ func (e *Engine) runTools(ctx context.Context, branchID, taskID string, calls []
 	return true
 }
 
+// runForkTool 解析 {goal required, kind worker|scout|reviewer default worker}，
+// 只调 Engine.Fork 建分支回 {branchID, depth, goal}，不自动 Prompt。
+// 所有拒绝（参数缺失/Depth2/scout 禁 fork/满员）都回成 toolresult，不炸 loop。
+func (e *Engine) runForkTool(ctx context.Context, parentID, argsJSON string) tools.Result {
+	var args map[string]any
+	if argsJSON != "" {
+		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+			return tools.Result{Output: fmt.Sprintf("工具参数非 JSON: %v", err), IsErr: true}
+		}
+	}
+	goal, _ := args["goal"].(string)
+	if goal == "" {
+		return tools.Result{Output: "fork 需要 goal 参数", IsErr: true}
+	}
+	kindStr, _ := args["kind"].(string)
+	kind := session.SessionKind(kindStr)
+	if kind == "" {
+		kind = session.KindWorker
+	}
+	if kind != session.KindWorker && kind != session.KindScout && kind != session.KindReviewer {
+		return tools.Result{Output: fmt.Sprintf("fork kind 非法：%q，只允许 worker|scout|reviewer", kindStr), IsErr: true}
+	}
+	child, err := e.Fork(ctx, parentID, goal, kind)
+	if err != nil {
+		return tools.Result{Output: err.Error(), IsErr: true}
+	}
+	out, err := json.Marshal(map[string]any{"branchID": child.ID, "depth": child.Depth, "goal": child.Goal})
+	if err != nil {
+		return tools.Result{Output: fmt.Sprintf("fork 建分支 %s 成功但编码失败: %v", child.ID, err), IsErr: true}
+	}
+	return tools.Result{Output: string(out)}
+}
+
 // isReadOnly 查注册表：未知工具按写处理（走互斥串行）。
+// fork 按读处理：只建分支，不碰磁盘，不写 Diff，不拿 repo 写锁。
 func (e *Engine) isReadOnly(name string) bool {
+	if name == "fork" {
+		return true
+	}
 	if t, ok := e.registry.Get(name); ok {
 		return t.ReadOnly
 	}
