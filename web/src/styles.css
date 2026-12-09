@@ -14,10 +14,10 @@ html, body, #root { height: 100%; }
 body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--text); background: var(--bg); }
 
 .app { display: grid; grid-template-columns: 260px 1fr; grid-template-rows: 1fr 36px; height: 100vh; }
-.statusbar { grid-column: 1 / -1; }
+.statusbar { grid-column: 2; }
 
 /* ---- 侧栏 ---- */
-.sidebar { border-right: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+.sidebar { grid-row: 1 / -1; border-right: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
 .sidebar-head { display: flex; align-items: center; gap: 8px; padding: 12px; border-bottom: 1px solid var(--border); }
 .sidebar-title { font-weight: 600; }
 .tree { flex: 1; overflow-y: auto; padding: 8px; }
