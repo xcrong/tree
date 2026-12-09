@@ -36,7 +36,7 @@ bun run build
 - 输入：文档尾独立输入块（历史只读锁死，只有尾块可编辑），
   当前块 `Cmd/Ctrl+Enter` 发给 agent发送后清空；历史块改不动，
   SSE 刷新不再丢输入光标。
-- 底部：瘦状态栏（provider 选择 + model 文本 + usage/后端状态）。
+- 底部：瘦状态栏（provider 选择器 + model 选择器 + usage/后端状态；两项选项均来自 `GET /api/providers`，切换走 `POST /api/providers/current`）。
 
 ## 后端联调点
 
@@ -48,7 +48,8 @@ bun run build
 - `POST /api/branches/:id/prompt`（body `{text}`，回 `{taskId}`）
 - `POST /api/branches/:id/interrupt`
 - `DELETE /api/branches/:id`
-- `POST /api/branches/:id/archive`
+- `POST /api/branches/:id/fork {goal, kind?}` -> 201 全量（子会话新建，Depth2/已归档/满员 409）
+- `POST /api/branches/:id/archive {archived}`（归档/取消归档，侧栏可切换显示已归档）
 - `GET /api/providers` / `POST /api/providers/current`（provider 列表与热切换）
 - `GET /api/events`（SSE，`{type, branchId, payload, at}`；收到后拉全量刷新）
 
@@ -58,7 +59,8 @@ bun run build
   （前端已按 `id/parentId/depth/kind/goal/status/workspaces` 写死）。
 2. `prompt` 的增量流式（`turn.started/tool.started/finished/task.updated`）
    目前是“发完拉全量”，流式拼块等事件 type 定稿后再细化。
-3. `archive/delete` 按钮尚未接 UI（client 已备好），等分支生命周期联调时再加。
+3. 侧栏已接 `新建/删除/归档/取消归档/新建子会话`（`archive/delete/fork` 经 client 直调；
+   Depth0 根筐禁删禁归档、Depth2 禁 fork、运行中禁删由后端 409 兜底）。
 4. 顶置文件/Diff 暂无数据源（后端无 files 接口）：live 下隐藏，
    等后端 `Diff` 下发格式确定后以 `FileDiffBar` 接真数据。
 

@@ -80,6 +80,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/branches", s.createBranch)
 	mux.HandleFunc("GET /api/branches/{id}", s.getBranch)
 	mux.HandleFunc("POST /api/branches/{id}/prompt", s.prompt)
+	mux.HandleFunc("POST /api/branches/{id}/fork", s.fork)
 	mux.HandleFunc("POST /api/branches/{id}/interrupt", s.interrupt)
 	mux.HandleFunc("DELETE /api/branches/{id}", s.deleteBranch)
 	mux.HandleFunc("POST /api/branches/{id}/archive", s.archive)
@@ -212,14 +213,17 @@ func writeErr(w http.ResponseWriter, r *http.Request, status int, err error) {
 }
 
 // statusFor 把 Engine 中文错映射成 HTTP 码：不存在→404，
-// 正在跑/已归档（前端据此灰掉按钮）→409，其余→400。
+// 正在跑/已归档/满员/深度上限/权限禁 fork（前端据此灰掉按钮）→409，其余→400。
 func statusFor(err error) int {
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "不存在"):
 		return http.StatusNotFound
 	case strings.Contains(msg, "正在跑"),
-		strings.Contains(msg, "已归档"):
+		strings.Contains(msg, "已归档"),
+		strings.Contains(msg, "已满"),
+		strings.Contains(msg, "最大深度"),
+		strings.Contains(msg, "禁止"):
 		return http.StatusConflict
 	default:
 		return http.StatusBadRequest
@@ -310,6 +314,38 @@ func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+// fork 开子分支：POST /api/branches/{id}/fork {goal, kind?}。
+// kind 为空默认 worker，只允许 worker|scout|reviewer；Depth2/已归档/满员由
+// Engine.Fork 拒绝，经 statusFor 映射 409（前端灰掉按钮），参数缺失 400。
+func (s *Server) fork(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Goal string `json:"goal"`
+		Kind string `json:"kind"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.Goal) == "" {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("goal 为空"))
+		return
+	}
+	kind := session.SessionKind(strings.TrimSpace(req.Kind))
+	if kind == "" {
+		kind = session.KindWorker
+	}
+	if kind != session.KindWorker && kind != session.KindScout && kind != session.KindReviewer {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("fork kind 非法：%q，只允许 worker|scout|reviewer", req.Kind))
+		return
+	}
+	child, err := s.eng.Fork(r.Context(), id, req.Goal, kind)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toBranch(child))
 }
 
 func (s *Server) deleteBranch(w http.ResponseWriter, r *http.Request) {

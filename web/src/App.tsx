@@ -4,6 +4,10 @@ import BlockStream from "./components/BlockStream";
 import StatusBar, { type StatusInfo } from "./components/StatusBar";
 import type { Branch, ProviderInfo } from "./types";
 import {
+  archiveBranch,
+  createBranch,
+  deleteBranch,
+  forkBranch,
   getBranch,
   getHealth,
   listBranches,
@@ -20,7 +24,8 @@ export default function App() {
   const [selectedId, setSelectedId] = useState("");
   const [online, setOnline] = useState(false);
   const [sending, setSending] = useState(false);
-  const [providerOptions, setProviderOptions] = useState<string[]>([]);
+  const [showArchived, setShowArchived] = useState(false);
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [status, setStatus] = useState<StatusInfo>({ ...OFFLINE, backend: "连接中…" });
 
   // 启动探活：health 通即 live（空列表也是 live，走空态）；
@@ -37,7 +42,7 @@ export default function App() {
         if (cancelled) return;
         setOnline(true);
         const cur = ps.find((p) => p.current);
-        setProviderOptions(ps.map((p) => p.id));
+        setProviders(ps);
         setStatus({
           provider: cur?.id ?? "",
           model: cur?.model ?? "",
@@ -45,7 +50,8 @@ export default function App() {
           backend: "connected（/api）",
         });
         setBranches(list);
-        const firstId = list.length > 0 ? list[0].id : "";
+        const visible = list.filter((b) => b.status !== "archived");
+        const firstId = (visible.length > 0 ? visible[0] : list[0])?.id ?? "";
         setSelectedId(firstId);
         if (firstId) {
           // 列表是摘要（无 messages），选中项补拉全量才有块流。
@@ -68,31 +74,69 @@ export default function App() {
   }, []);
 
   // SSE：live 才订阅增量事件。
+  // created/deleted/archived 走结构化更新（免全量拉）；turn/tool 等走单分支刷新；
+  // 刷新 404（删后竞态）时摘除本地项，选中被删则清空选中由空态承接。
   useEffect(() => {
     if (!online) return;
     const off = subscribeEvents(
       (ev) => {
-        // 最小可用：收到某分支事件后拉取该分支全量刷新。
-        if (ev.branchId) {
+        if (!ev.branchId) return;
+        if (ev.type === "branch.deleted") {
+          const deletedId = ev.branchId;
+          setBranches((prev) => prev.filter((x) => x.id !== deletedId));
+          setSelectedId((prev) => (prev === deletedId ? "" : prev));
+          return;
+        }
+        if (ev.type === "branch.created") {
           getBranch(ev.branchId)
             .then((b) =>
-              setBranches((prev) => prev.map((x) => (x.id === b.id ? b : x))),
+              setBranches((prev) =>
+                prev.some((x) => x.id === b.id)
+                  ? prev.map((x) => (x.id === b.id ? b : x))
+                  : [...prev, b],
+              ),
             )
             .catch(() => {});
+          return;
         }
+        getBranch(ev.branchId)
+          .then((b) =>
+            setBranches((prev) =>
+              prev.some((x) => x.id === b.id)
+                ? prev.map((x) => (x.id === b.id ? b : x))
+                : [...prev, b],
+            ),
+          )
+          .catch(() => {
+            // 删后竞态：全量拉取已无此分支，本地摘除。
+            setBranches((prev) => prev.filter((x) => x.id !== ev.branchId));
+            setSelectedId((prev) => (prev === ev.branchId ? "" : prev));
+          });
       },
       () => {},
     );
     return off;
   }, [online]);
 
+  const visibleBranches = useMemo(
+    () => (showArchived ? branches : branches.filter((b) => b.status !== "archived")),
+    [branches, showArchived],
+  );
+  const archivedCount = useMemo(
+    () => branches.filter((b) => b.status === "archived").length,
+    [branches],
+  );
+
   const selected = useMemo(
     () => branches.find((b) => b.id === selectedId),
     [branches, selectedId],
   );
   const childrenBranches = useMemo(
-    () => branches.filter((b) => b.parentId === selectedId),
-    [branches, selectedId],
+    () =>
+      branches.filter(
+        (b) => b.parentId === selectedId && (showArchived || b.status !== "archived"),
+      ),
+    [branches, selectedId, showArchived],
   );
 
   // 选分支：切选中 + 补拉全量（列表摘要无 messages，直接渲染会空流）。
@@ -103,14 +147,110 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  // 状态栏变更：live 下换 provider 走后端切换（只传 id，model 守后端配置）；
+  const handleCreate = useCallback(async () => {
+    if (!online) return;
+    const goal = window.prompt("新会话目标？");
+    if (goal === null || goal.trim() === "") return;
+    try {
+      const ws = selected?.workspaces ?? [];
+      const nb = await createBranch({ goal: goal.trim(), workspaces: ws });
+      setBranches((prev) => [...prev, nb]);
+      setSelectedId(nb.id);
+      setStatus((s) => ({ ...s, backend: "connected（/api）" }));
+    } catch {
+      setStatus((s) => ({ ...s, backend: "新建失败，见控制台" }));
+    }
+  }, [online, selected]);
+
+  const handleDelete = useCallback(
+    async (id: string) => {
+      const target = branches.find((b) => b.id === id);
+      if (!window.confirm(`删除会话“${target?.goal || id}”？\n子分支保留，父引用摘除，磁盘文件清掉。`)) return;
+      try {
+        await deleteBranch(id);
+      } catch {
+        setStatus((s) => ({ ...s, backend: "删除失败：运行中稍后重试，见控制台" }));
+        return;
+      }
+      const next = branches.filter((b) => b.id !== id);
+      setBranches(next);
+      if (selectedId === id) {
+        const vis = showArchived ? next : next.filter((b) => b.status !== "archived");
+        setSelectedId(vis.length > 0 ? vis[0].id : "");
+      }
+    },
+    [branches, selectedId, showArchived],
+  );
+
+  const handleArchive = useCallback(
+    async (id: string, archived: boolean) => {
+      try {
+        await archiveBranch(id, archived);
+      } catch {
+        setStatus((s) => ({ ...s, backend: `${archived ? "归档" : "取消归档"}失败，见控制台` }));
+        return;
+      }
+      setBranches((prev) =>
+        prev.map((b) =>
+          b.id === id ? { ...b, status: archived ? ("archived" as const) : ("pending" as const) } : b,
+        ),
+      );
+      getBranch(id)
+        .then((full) => setBranches((prev) => prev.map((b) => (b.id === full.id ? full : b))))
+        .catch(() => {});
+      if (archived && !showArchived && selectedId === id) {
+        const next = branches.filter((b) => b.id !== id && b.status !== "archived");
+        setSelectedId(next.length > 0 ? next[0].id : "");
+      }
+    },
+    [branches, selectedId, showArchived],
+  );
+
+  const handleFork = useCallback(async (parentId: string) => {
+    const goal = window.prompt("子会话目标？");
+    if (goal === null || goal.trim() === "") return;
+    try {
+      const nb = await forkBranch(parentId, { goal: goal.trim() });
+      setBranches((prev) => [...prev, nb]);
+      setSelectedId(nb.id);
+    } catch {
+      setStatus((s) => ({ ...s, backend: "新建子会话失败（已归档/满员/到顶？），见控制台" }));
+    }
+  }, []);
+
+  // 状态栏变更：live 下 provider/model 切换都走后端
+  // POST /api/providers/current（model 为空守后端配置值）；
   // 离线时纯本地。切换失败回滚选择并提示。
   const handleStatusChange = useCallback(
     async (next: StatusInfo) => {
-      if (online && next.provider !== status.provider) {
+      if (!online) {
+        setStatus(next);
+        return;
+      }
+      if (next.provider !== status.provider) {
         try {
           const info = await switchProvider(next.provider);
-          setProviderOptions((opts) => (opts.includes(info.id) ? opts : [...opts, info.id]));
+          setProviders((prev) => {
+            const updated = prev.map((p) => ({ ...p, current: p.id === info.id }));
+            if (!updated.some((p) => p.id === info.id)) {
+              updated.push({ id: info.id, model: info.model, current: true });
+            }
+            return updated.map((p) =>
+              p.id === info.id ? { ...p, model: info.model } : p,
+            );
+          });
+          setStatus({ ...next, provider: info.id, model: info.model });
+        } catch {
+          setStatus({ ...status, backend: "切换失败，见控制台" });
+        }
+        return;
+      }
+      if (next.model !== status.model) {
+        try {
+          const info = await switchProvider(status.provider, next.model);
+          setProviders((prev) =>
+            prev.map((p) => (p.id === info.id ? { ...p, model: info.model } : p)),
+          );
           setStatus({ ...next, provider: info.id, model: info.model });
         } catch {
           setStatus({ ...status, backend: "切换失败，见控制台" });
@@ -143,7 +283,18 @@ export default function App() {
 
   return (
     <div className="app">
-      <Sidebar branches={branches} selectedId={selectedId} onSelect={handleSelect} />
+      <Sidebar
+        branches={visibleBranches}
+        selectedId={selectedId}
+        onSelect={handleSelect}
+        onCreate={handleCreate}
+        onDelete={handleDelete}
+        onArchive={handleArchive}
+        onFork={handleFork}
+        showArchived={showArchived}
+        onToggleArchived={() => setShowArchived((v) => !v)}
+        archivedCount={archivedCount}
+      />
       <main className="main">
         <div className="scroll">
           <BlockStream
@@ -155,7 +306,7 @@ export default function App() {
           />
         </div>
       </main>
-      <StatusBar status={status} onChange={handleStatusChange} options={providerOptions} />
+      <StatusBar status={status} onChange={handleStatusChange} providers={providers} />
     </div>
   );
 }

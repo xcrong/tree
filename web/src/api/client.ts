@@ -2,12 +2,13 @@
 //
 //   GET    /api/health
 //   GET    /api/branches
-//   POST   /api/branches
+//   POST   /api/branches {goal, workspaces}
 //   GET    /api/branches/:id
-//   POST   /api/branches/:id/prompt
+//   POST   /api/branches/:id/prompt {text}
+//   POST   /api/branches/:id/fork {goal, kind?} -> 201 Branch
 //   POST   /api/branches/:id/interrupt
 //   DELETE /api/branches/:id
-//   POST   /api/branches/:id/archive
+//   POST   /api/branches/:id/archive {archived}
 //   GET    /api/events  (SSE，事件形如 {type, branchId, payload, at})
 //
 // 字段名：id/parentId/depth/kind/goal/status/workspaces。
@@ -69,11 +70,19 @@ export function listBranches(): Promise<Branch[]> {
 
 export function createBranch(input: {
   goal: string;
-  parentId?: string;
-  kind?: string;
   workspaces?: Branch["workspaces"];
 }): Promise<Branch> {
   return req<any>("/api/branches", {
+    method: "POST",
+    body: JSON.stringify(input),
+  }).then(toBranch);
+}
+
+export function forkBranch(
+  parentId: string,
+  input: { goal: string; kind?: string },
+): Promise<Branch> {
+  return req<any>(`/api/branches/${encodeURIComponent(parentId)}/fork`, {
     method: "POST",
     body: JSON.stringify(input),
   }).then(toBranch);
@@ -102,9 +111,10 @@ export function deleteBranch(id: string): Promise<void> {
   });
 }
 
-export function archiveBranch(id: string): Promise<Branch> {
-  return req<Branch>(`/api/branches/${encodeURIComponent(id)}/archive`, {
+export function archiveBranch(id: string, archived: boolean): Promise<void> {
+  return req<void>(`/api/branches/${encodeURIComponent(id)}/archive`, {
     method: "POST",
+    body: JSON.stringify({ archived }),
   });
 }
 
@@ -114,10 +124,11 @@ export function listProviders(): Promise<ProviderInfo[]> {
   return req<ProviderInfo[]>("/api/providers");
 }
 
-export function switchProvider(id: string): Promise<ProviderInfo> {
+export function switchProvider(id: string, model?: string): Promise<ProviderInfo> {
+  const body = model ? { id, model } : { id };
   return req<ProviderInfo>("/api/providers/current", {
     method: "POST",
-    body: JSON.stringify({ id }),
+    body: JSON.stringify(body),
   });
 }
 
