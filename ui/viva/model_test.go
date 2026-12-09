@@ -45,12 +45,17 @@ func (s *stubEngine) branchID() string { return fmt.Sprintf("br_%d", s.seq) }
 
 func (s *stubEngine) Prompt(_ context.Context, branchID, text string) (string, error) {
 	s.mu.Lock()
-	s.seq++
-	task := fmt.Sprintf("task_%d", s.seq)
-	if _, ok := s.branches[branchID]; !ok {
+	b, ok := s.branches[branchID]
+	if !ok {
 		s.mu.Unlock()
 		return "", fmt.Errorf("分支 %s 不存在", branchID)
 	}
+	if b.Status == session.StatusArchived {
+		s.mu.Unlock()
+		return "", fmt.Errorf("分支 %s 已归档，取消归档后可发", branchID)
+	}
+	s.seq++
+	task := fmt.Sprintf("task_%d", s.seq)
 	s.mu.Unlock()
 	reply := "stub 回复：" + text
 	s.bus.Publish(transport.Event{Type: transport.EventTurnStarted, BranchID: branchID, TaskID: task})
@@ -90,6 +95,55 @@ func (s *stubEngine) GetBranch(id string) (session.Branch, bool) {
 }
 
 func (s *stubEngine) Interrupt(_ string) error { return nil }
+
+// DeleteBranch 内存删：Depth0 根筐不可删，父 Children 摘除（子保留成孤儿）。
+func (s *stubEngine) DeleteBranch(branchID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.branches[branchID]
+	if !ok {
+		return fmt.Errorf("分支 %s 不存在", branchID)
+	}
+	if b.Depth == 0 {
+		return fmt.Errorf("Depth0 根筐不可删")
+	}
+	delete(s.branches, branchID)
+	if b.ParentID != "" {
+		if p, ok := s.branches[b.ParentID]; ok {
+			kept := make([]string, 0, len(p.Children))
+			for _, cid := range p.Children {
+				if cid != branchID {
+					kept = append(kept, cid)
+				}
+			}
+			p.Children = kept
+			s.branches[b.ParentID] = p
+		}
+	}
+	s.bus.Publish(transport.Event{Type: transport.EventBranchDeleted, BranchID: branchID, ParentID: b.ParentID})
+	return nil
+}
+
+// ArchiveBranch 内存标状态：Depth0 不可归档；true=archived，false=回 pending。
+func (s *stubEngine) ArchiveBranch(branchID string, archived bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.branches[branchID]
+	if !ok {
+		return fmt.Errorf("分支 %s 不存在", branchID)
+	}
+	if b.Depth == 0 {
+		return fmt.Errorf("Depth0 根筐不可归档")
+	}
+	if archived {
+		b.Status = session.StatusArchived
+	} else {
+		b.Status = session.StatusPending
+	}
+	s.branches[branchID] = b
+	s.bus.Publish(transport.Event{Type: transport.EventBranchArchived, BranchID: branchID, Payload: archived})
+	return nil
+}
 
 func (s *stubEngine) Subscribe() <-chan transport.Event { return s.bus.Subscribe() }
 

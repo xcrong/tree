@@ -36,3 +36,19 @@ func TestRunningLimit(t *testing.T) {
 		t.Fatalf("3 个时应可跑: %v", err)
 	}
 }
+
+// TestArchivedStatus 归档语义：archived 禁 fork（灰掉），ValidateDepth 不动
+// （archived 不改变层级，Depth1+archived 照过；Depth0+Kind 照拦）。
+func TestArchivedStatus(t *testing.T) {
+	a := &Branch{Depth: 1, Kind: KindWorker, Status: StatusArchived}
+	if err := a.CanFork(); err == nil {
+		t.Fatal("已归档分支应禁 fork")
+	}
+	if err := a.ValidateDepth(); err != nil {
+		t.Fatalf("archived 不应影响层级校验: %v", err)
+	}
+	w := &Branch{Depth: 1, Kind: KindWorker, Status: StatusSucceeded}
+	if err := w.CanFork(); err != nil {
+		t.Fatalf("非归档 worker 应可 fork: %v", err)
+	}
+}

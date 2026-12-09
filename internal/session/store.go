@@ -214,6 +214,29 @@ func loadOne(path string) (Branch, bool) {
 	return h.branch(msgs), true
 }
 
+// DeleteBranchFile 删 sessions/<id>.jsonl：删除分支的落盘文件。
+// 文件不存在视为已删，返回 nil（幂等，重试不报错）；
+// ID 含 /\ 拒绝（与 SaveBranch 同口径，防路径逃逸）。
+func DeleteBranchFile(dir, id string) error {
+	if dir == "" {
+		return fmt.Errorf("会话目录为空")
+	}
+	if id == "" {
+		return fmt.Errorf("分支 ID 为空")
+	}
+	if strings.ContainsAny(id, `/\`) {
+		return fmt.Errorf("分支 ID 非法 %q", id)
+	}
+	p := filepath.Join(dir, id+".jsonl")
+	if err := os.Remove(p); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("分支 %s 删盘失败: %w", id, err)
+	}
+	return nil
+}
+
 // BranchNum 解析 br_N 的 N；非 br_ 前缀/数字非法返回 false。
 // 恢复时用它求 max(br_N) 置 idSeq；解析失败的 ID 不计入（idSeq 从 0 起，不崩）。
 func BranchNum(id string) (int, bool) {

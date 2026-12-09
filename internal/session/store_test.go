@@ -138,3 +138,36 @@ func TestBranchNum(t *testing.T) {
 		t.Fatal("无有效 br_N 时应为 -1")
 	}
 }
+
+// TestDeleteBranchFile 删盘文件：删后 LoadAll 见不到；幂等（再删 nil）；
+// 归档分支文件留盘且状态回放（Sync 带 archived 同口径）。
+func TestDeleteBranchFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sessions")
+	if err := SaveBranch(dir, Branch{ID: "br_1", Depth: 1, Goal: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveBranch(dir, Branch{ID: "br_2", Depth: 1, Goal: "b", Status: StatusArchived}); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteBranchFile(dir, "br_1"); err != nil {
+		t.Fatalf("删盘失败: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "br_1.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("br_1.jsonl 应没了: %v", err)
+	}
+	if err := DeleteBranchFile(dir, "br_1"); err != nil {
+		t.Fatalf("重复删应幂等 nil: %v", err)
+	}
+	for _, id := range []string{"", "a/b"} {
+		if err := DeleteBranchFile(dir, id); err == nil {
+			t.Fatalf("非法 ID %q 应报错", id)
+		}
+	}
+	all, err := LoadAll(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 || all[0].ID != "br_2" || all[0].Status != StatusArchived {
+		t.Fatalf("归档分支应留盘且状态回放: %+v", all)
+	}
+}

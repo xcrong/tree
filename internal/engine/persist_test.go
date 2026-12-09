@@ -21,7 +21,7 @@ func TestNoStoreDirIsNoop(t *testing.T) {
 	if err := e.Sync(); err != nil {
 		t.Fatalf("无 storeDir 的 Sync 应为 nil: %v", err)
 	}
-	if err := e.LoadBranches(); err != nil {
+	if err := e.LoadBranches(true); err != nil {
 		t.Fatalf("无 storeDir 的 Load 应为 nil: %v", err)
 	}
 }
@@ -51,10 +51,10 @@ func TestPersistRoundTripAndIDSeq(t *testing.T) {
 
 	e2 := New(nil, transport.NewEventBus(), tools.NewRegistry())
 	e2.SetStoreDir(dir)
-	if err := e2.LoadBranches(); err != nil {
+	if err := e2.LoadBranches(true); err != nil {
 		t.Fatalf("LoadBranches 失败: %v", err)
 	}
-	all := e2.ListBranches()
+	all := e2.ListBranches(true)
 	if len(all) != 2 || all[0].ID != "br_1" || all[1].ID != "br_2" {
 		t.Fatalf("恢复数量/排序错误: %+v", all)
 	}
@@ -75,10 +75,10 @@ func TestPersistRoundTripAndIDSeq(t *testing.T) {
 	}
 	e3 := New(nil, transport.NewEventBus(), tools.NewRegistry())
 	e3.SetStoreDir(dir)
-	if err := e3.LoadBranches(); err != nil {
+	if err := e3.LoadBranches(true); err != nil {
 		t.Fatalf("坏文件不应崩恢复: %v", err)
 	}
-	if got := len(e3.ListBranches()); got != 3 { // br_1,br_2 + 上面新建的 br_3
+	if got := len(e3.ListBranches(true)); got != 3 { // br_1,br_2 + 上面新建的 br_3
 		t.Fatalf("坏文件应跳过，分支数应为 3，实际 %d", got)
 	}
 }

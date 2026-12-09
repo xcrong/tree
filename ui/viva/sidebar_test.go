@@ -111,8 +111,8 @@ func TestSidebarTreeDeclared(t *testing.T) {
 	page := ui.NewPage(ui.PageConfig{View: m.Page, Theme: &light})
 	inv := new(app.Invalidator)
 	driver, err := app.NewDriver(ui.Configure(page, app.Config{
-		Title: "tree-sidebar", Width: 900, Height: 600, Invalidator: inv,
-	}), nil)
+		Title: "tree-sidebar", Width: 900, Height: 900, Invalidator: inv,
+	}), nil) // 高 900：三行式行高 72 下五行全进屏（虚拟化只声明屏内行，避免数 fork 数到一半）
 	if err != nil {
 		t.Fatal(err)
 	}

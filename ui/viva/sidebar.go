@@ -25,7 +25,7 @@ func kindColor(theme *gfx.Theme, bv BranchView) gfx.Color {
 	}
 }
 
-// statusText 侧栏辅助态。
+// statusText 侧栏辅助态。archived 显示“已归档”，供过滤与行副标题。
 func statusText(s string) string {
 	switch s {
 	case "running":
@@ -36,6 +36,8 @@ func statusText(s string) string {
 		return "失败"
 	case "cancelled":
 		return "取消"
+	case "archived":
+		return "已归档"
 	case "pending":
 		return ""
 	default:
@@ -56,8 +58,9 @@ type sidebarRow struct {
 	ws    string // Workspace 角标文字（重建时算好，不逐帧 Itoa）
 }
 
-// sideTreeRowHeight 两行式行高：上行色点+goal+fork，下行 Kind+状态+Workspace 角标。
-const sideTreeRowHeight = float32(44)
+// sideTreeRowHeight 三行式行高：上行色点+goal+fork，中行 Kind 名+状态+Workspace 角标，
+// 下行新建/删除/归档（两行挤不下三按钮，headless layout 报 overlap/clip）。
+const sideTreeRowHeight = float32(72)
 
 // 过滤可选值（"all" + 各 Kind/Status），Select 声明即写值。
 var (
@@ -67,6 +70,7 @@ var (
 	sideStatusChoices = []string{
 		"all", string(session.StatusRunning), string(session.StatusSucceeded),
 		string(session.StatusFailed), string(session.StatusCancelled),
+		string(session.StatusArchived),
 	}
 )
 
@@ -154,6 +158,9 @@ func (m *Model) sideFilterBar(c ui.C) {
 			m.collapseAll()
 		}
 	})
+	ui.Row(c).Gap(spaceGap).Items(ui.Center).Children(func() {
+		ui.Checkbox(c, m.ShowArchivedPtr(), "显示已归档")
+	})
 }
 
 // sideTree 声明虚拟化树：Node/Label 读重建好的可见行，Content 逐行画两行内容。
@@ -178,8 +185,11 @@ func (m *Model) sideTree(c ui.C) {
 	}
 }
 
-// sideRowContent 画一行：上行 Kind 色点 + goal + fork，下行 Kind 名/状态/Workspace 角标。
-// fork 按 Branch.CanFork 灰掉：Depth2 与 scout/reviewer 都是灰的（禁套娃）。
+// sideRowContent 画一行：上行 Kind 色点 + goal + fork，中行 Kind 名/状态/Workspace 角标，
+// 下行新建/删除/归档。
+// fork 按 Branch.CanFork 灰掉：Depth2 与 scout/reviewer 与已归档都是灰的（禁套娃/禁封存开子）。
+// 新建按本行 Workspace 调 CreateBranch（工作区全量在 BranchView.WS）；
+// 删除禁 Depth0 根筐（行上不画按钮，Engine 双保险）；归档在已归档行变“取消归档”。
 func (m *Model) sideRowContent(c ui.C, i int) {
 	r, ok := m.sideRow(i)
 	if !ok {
@@ -211,6 +221,23 @@ func (m *Model) sideRowContent(c ui.C, i int) {
 				ui.Badge(c, r.ws).FontSize(fontAux)
 			}
 		})
+		ui.Row(c).Gap(spaceGap).Items(ui.Center).Children(func() {
+			if ui.Button(c.Key("side-new-"+r.view.ID), "新建").FontSize(fontAux).Height(22).Clicked() {
+				m.createBranchFrom(r.view)
+			}
+			if r.view.Depth > 0 {
+				if ui.Button(c.Key("side-del-"+r.view.ID), "删除").FontSize(fontAux).Height(22).Clicked() {
+					m.deleteBranch(r.view.ID)
+				}
+				if r.view.Status == session.StatusArchived {
+					if ui.Button(c.Key("side-unarch-"+r.view.ID), "取消归档").FontSize(fontAux).Height(22).Clicked() {
+						m.archiveBranch(r.view.ID, false)
+					}
+				} else if ui.Button(c.Key("side-arch-"+r.view.ID), "归档").FontSize(fontAux).Height(22).Clicked() {
+					m.archiveBranch(r.view.ID, true)
+				}
+			}
+		})
 	})
 }
 
@@ -221,6 +248,7 @@ func (m *Model) sideRowContent(c ui.C, i int) {
 // 免得命中项被记着的折叠状态藏起来（清掉过滤即恢复用户折叠）。
 func (m *Model) rebuildSideRowsLocked() {
 	m.sideKindApplied, m.sideStatusApplied = m.sideKind, m.sideStatus
+	m.showArchivedApplied = m.showArchived
 	rows := make([]sidebarRow, 0, len(m.branches))
 	byID := make(map[string]int, len(m.branches))
 	for i, bv := range m.branches {
@@ -260,6 +288,11 @@ func (m *Model) rebuildSideRowsLocked() {
 		bv := m.branches[i]
 		if bv.Depth == 0 {
 			return true // 根筐是框，不参与过滤
+		}
+		// 归档默认隐藏：不勾选时 archived 永不命中（与状态过滤取值无关）；
+		// 勾选后 archived 按状态过滤正常取舍（all 或已归档时可见）。
+		if bv.Status == session.StatusArchived && !m.showArchived {
+			return false
 		}
 		if m.sideKind != "" && m.sideKind != "all" && string(bv.Kind) != m.sideKind {
 			return false
@@ -333,12 +366,13 @@ func (m *Model) rebuildSideRowsLocked() {
 	m.sideRows = rows
 }
 
-// syncSideFilters 在过滤控件声明之后对账：Select 声明即写值，
+// syncSideFilters 在过滤控件声明之后对账：Select/Checkbox 声明即写值，
 // 值变了就重建可见行。只在 UI 线程（sidebar 尾）调用。
 func (m *Model) syncSideFilters() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.sideKind == m.sideKindApplied && m.sideStatus == m.sideStatusApplied {
+	if m.sideKind == m.sideKindApplied && m.sideStatus == m.sideStatusApplied &&
+		m.showArchived == m.showArchivedApplied {
 		return
 	}
 	m.rebuildSideRowsLocked()

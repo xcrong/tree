@@ -198,6 +198,82 @@ func (e *Engine) Fork(_ context.Context, parentID, goal string, kind session.Ses
 	return *child, nil
 }
 
+// DeleteBranch 删单分支：map 摘除 + 落盘文件删 + 父 Children 摘除。
+// Depth0 根筐不可删；子分支保留（孤儿由侧栏兜底挂载，不级联删数据）。
+// 只取消本分支运行（孤儿可继续跑）；文件不存在视为已删。
+// 文件删失败只 warn 记首错返回（map 照删，供 UI 提示后重试不管）。
+func (e *Engine) DeleteBranch(branchID string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	b, ok := e.branches[branchID]
+	if !ok {
+		return fmt.Errorf("分支 %s 不存在", branchID)
+	}
+	if b.Depth == 0 {
+		return fmt.Errorf("Depth0 根筐不可删")
+	}
+	if cancel, ok := e.cancels[branchID]; ok {
+		cancel()
+	}
+	delete(e.cancels, branchID)
+	delete(e.running, branchID)
+	delete(e.locks, branchID)
+	var firstErr error
+	if e.storeDir != "" {
+		if err := session.DeleteBranchFile(e.storeDir, branchID); err != nil {
+			slog.Warn("分支删盘失败", "branch", branchID, "err", logging.ErrText(err, 200))
+			firstErr = err
+		}
+	}
+	parentID := b.ParentID
+	delete(e.branches, branchID)
+	if parentID != "" {
+		if p, ok := e.branches[parentID]; ok {
+			kept := make([]string, 0, len(p.Children))
+			for _, cid := range p.Children {
+				if cid != branchID {
+					kept = append(kept, cid)
+				}
+			}
+			p.Children = kept
+			e.saveOneLocked(p)
+		}
+	}
+	e.bus.Publish(transport.Event{Type: transport.EventBranchDeleted, BranchID: branchID, ParentID: parentID})
+	return firstErr
+}
+
+// ArchiveBranch 标 archived/取消归档：归档中断本子树运行（子由各自 runLoop 落
+// cancelled），本分支状态标 archived，文件留盘；取消归档状态回 pending。
+// Depth0 根筐不可归档；重复标同值幂等 nil。
+// 归档后 Prompt 禁发、CanFork 禁开子（灰掉）；只有本方法能解封，
+// runLoop 尾态经 setStatus 守卫不得覆盖 archived。
+func (e *Engine) ArchiveBranch(branchID string, archived bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	b, ok := e.branches[branchID]
+	if !ok {
+		return fmt.Errorf("分支 %s 不存在", branchID)
+	}
+	if b.Depth == 0 {
+		return fmt.Errorf("Depth0 根筐不可归档")
+	}
+	want := session.StatusArchived
+	if !archived {
+		want = session.StatusPending
+	}
+	if b.Status == want {
+		return nil
+	}
+	if archived {
+		e.cancelDFS(branchID)
+	}
+	b.Status = want
+	e.saveOneLocked(b)
+	e.bus.Publish(transport.Event{Type: transport.EventBranchArchived, BranchID: branchID, Payload: archived})
+	return nil
+}
+
 // GetBranch 取分支快照。
 func (e *Engine) GetBranch(id string) (session.Branch, bool) {
 	e.mu.Lock()
@@ -225,6 +301,11 @@ func (e *Engine) Prompt(ctx context.Context, branchID, text string) (string, err
 		e.mu.Unlock()
 		slog.Warn("prompt 拒绝：分支不存在", "branch", branchID, "known", len(e.branches))
 		return "", fmt.Errorf("分支 %s 不存在", branchID)
+	}
+	if b.Status == session.StatusArchived {
+		e.mu.Unlock()
+		slog.Warn("prompt 拒绝：已归档", "branch", branchID)
+		return "", fmt.Errorf("分支 %s 已归档，取消归档后可发", branchID)
 	}
 	if b.Depth == 0 {
 		e.mu.Unlock()
@@ -297,6 +378,9 @@ func (e *Engine) Revert(branchID string, keepMsgs int) error {
 	if !ok {
 		return fmt.Errorf("分支 %s 不存在", branchID)
 	}
+	if b.Status == session.StatusArchived {
+		return fmt.Errorf("分支 %s 已归档，取消归档后可改", branchID)
+	}
 	if keepMsgs < 0 || keepMsgs > len(b.Messages) {
 		return fmt.Errorf("keepMsgs %d 越界", keepMsgs)
 	}
@@ -311,6 +395,10 @@ func (e *Engine) setStatus(id string, s session.Status) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if b, ok := e.branches[id]; ok {
+		// 归档封存：只有 ArchiveBranch 能解封，runLoop 成功/失败/取消尾态不得覆盖。
+		if b.Status == session.StatusArchived && s != session.StatusArchived {
+			return
+		}
 		b.Status = s
 		e.saveOneLocked(b)
 	}

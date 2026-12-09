@@ -15,6 +15,7 @@ import (
 )
 
 // scrollHarness 塞 N 条长消息的 raport：滚动区必溢出（Max>0），follow 贴底。
+// 中央默认已切 editor（只读先行），本单测回归旧气泡滚动：显式切到 bubbles tab。
 func scrollHarness(t *testing.T, n int) (*Model, *app.Driver, *app.Invalidator) {
 	t.Helper()
 	ctx := context.Background()
@@ -23,8 +24,8 @@ func scrollHarness(t *testing.T, n int) (*Model, *app.Driver, *app.Invalidator) 
 	chat := eng.CreateBranch(ctx, "main", ws)
 	root := session.Branch{ID: "root", Depth: 0, Goal: "tree", Status: session.StatusPending, Workspaces: ws}
 	m := NewModel(eng, root, chat, testProviders(), "magpie", eng.Subscribe())
-
 	m.mu.Lock()
+	m.centerTab = centerTabBubbles
 	for k := 0; k < n; k++ {
 		m.feed = append(m.feed, RenderedMsg{
 			Role: "assistant",
@@ -33,6 +34,11 @@ func scrollHarness(t *testing.T, n int) (*Model, *app.Driver, *app.Invalidator) 
 	}
 	m.feed[len(m.feed)-1].Text += "FINAL-MARK"
 	m.follow = true
+	if m.feeds == nil {
+		m.feeds = map[string][]RenderedMsg{}
+	}
+	m.feeds[m.branchID] = append([]RenderedMsg(nil), m.feed...)
+	m.feedBranch = m.branchID
 	m.mu.Unlock()
 
 	light := gfx.LightTheme()
@@ -111,6 +117,7 @@ func snapshotTexts(driver *app.Driver) string {
 }
 
 // foldHarness 塞 subagent 卡 + 3 连 agent 行 + 分支链接的 raport。
+// 旧气泡折叠回归：显式切到 bubbles tab（中央默认已是 editor）。
 func foldHarness(t *testing.T) (*Model, *app.Driver, *app.Invalidator) {
 	t.Helper()
 	ctx := context.Background()
@@ -121,6 +128,7 @@ func foldHarness(t *testing.T) (*Model, *app.Driver, *app.Invalidator) {
 	m := NewModel(eng, root, chat, testProviders(), "magpie", eng.Subscribe())
 
 	m.mu.Lock()
+	m.centerTab = centerTabBubbles
 	m.branches = append(m.branches, BranchView{
 		ID: "br_sub", Goal: "scout-1", Depth: 2,
 		Kind: session.KindScout, Status: session.StatusRunning, Workspaces: 1, CanFork: true,
@@ -135,6 +143,11 @@ func foldHarness(t *testing.T) (*Model, *app.Driver, *app.Invalidator) {
 		{Role: "assistant", Text: "结论见 [回分支](branch:br_sub)\n\n1. 第一步\n2. 第二步\n\n- 点一\n- 点二\n\n参考 [文档](https://example.com/x)"},
 	}
 	m.follow = true
+	if m.feeds == nil {
+		m.feeds = map[string][]RenderedMsg{}
+	}
+	m.feeds[m.branchID] = append([]RenderedMsg(nil), m.feed...)
+	m.feedBranch = m.branchID
 	m.mu.Unlock()
 
 	light := gfx.LightTheme()
@@ -323,6 +336,7 @@ func TestSubagentToolRowName(t *testing.T) {
 }
 
 // newChatModel 是消息流测试的共通 Model：stub engine + 一个 chat 分支。
+// 旧气泡三档回归用：显式切到 bubbles tab（中央默认已是 editor）。
 func newChatModel(t *testing.T) *Model {
 	t.Helper()
 	ctx := context.Background()
@@ -330,7 +344,11 @@ func newChatModel(t *testing.T) *Model {
 	ws := []session.Workspace{{Path: t.TempDir()}}
 	chat := eng.CreateBranch(ctx, "main", ws)
 	root := session.Branch{ID: "root", Depth: 0, Goal: "tree", Status: session.StatusPending, Workspaces: ws}
-	return NewModel(eng, root, chat, testProviders(), "magpie", eng.Subscribe())
+	m := NewModel(eng, root, chat, testProviders(), "magpie", eng.Subscribe())
+	m.mu.Lock()
+	m.centerTab = centerTabBubbles
+	m.mu.Unlock()
+	return m
 }
 
 // openChatDriver 起 headless 驱动并画好首帧。
@@ -354,11 +372,19 @@ func openChatDriver(t *testing.T, m *Model) *app.Driver {
 }
 
 // setFeed 直接落一份 feed（绕过 Engine）：消息流渲染的底稿。
+// 同步 feeds[active]，保证切分支/切 tab 后一致。
 func setFeed(m *Model, feed []RenderedMsg) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.feed = feed
 	m.follow = true
+	if m.feeds == nil {
+		m.feeds = map[string][]RenderedMsg{}
+	}
+	if m.branchID != "" {
+		m.feeds[m.branchID] = append([]RenderedMsg(nil), feed...)
+		m.feedBranch = m.branchID
+	}
 }
 
 // clickLabel 按可达名点一下并重画。

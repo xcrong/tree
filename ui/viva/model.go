@@ -50,6 +50,10 @@ type BranchView struct {
 	ParentID      string
 	HasDiff       bool
 	WorkspacePath string
+	// WS 是新建分支按行取工作区的全量（Repo/Scope/ReadOnly 都在内）：
+	// 侧栏“新建”按当前行 Workspace 调 CreateBranch，避免只带 Path 丢约束。
+	// ApplyEvent 补发的行暂无（事件只带 goal），后续迭代补齐。
+	WS []session.Workspace
 }
 
 func viewOf(b session.Branch) BranchView {
@@ -72,6 +76,7 @@ func viewOf(b session.Branch) BranchView {
 		ParentID:      b.ParentID,
 		HasDiff:       len(b.Diff) > 0,
 		WorkspacePath: path,
+		WS:            append([]session.Workspace(nil), b.Workspaces...),
 	}
 }
 
@@ -126,8 +131,12 @@ type Model struct {
 	sideStatus        string
 	sideKindApplied   string
 	sideStatusApplied string
-	sideCollapsed     map[string]bool
-	filterOpen        ui.CollapsibleState
+	// showArchived 侧栏是否显示已归档（默认隐藏）：Checkbox 声明即写值，
+	// 收尾对账重建可见行；SetBranches 传全量，隐藏只在 rebuild 过滤。
+	showArchived        bool
+	showArchivedApplied bool
+	sideCollapsed       map[string]bool
+	filterOpen          ui.CollapsibleState
 
 	stream     *messagescroller.State
 	md         map[int]*markdown.State
@@ -135,6 +144,14 @@ type Model struct {
 	toolOpen   map[int]*ui.CollapsibleState
 	toolGroup  map[int]*ui.CollapsibleState // Tool Activity 组，key 取组首 feed 下标
 	reasonOpen map[int]*ui.CollapsibleState
+	// 中央记录 editor（只读先行）：内容是 active 分支会话记录，来源即 feed。
+	// feed 仍是唯一真相展示（Hydrate 回填含重启历史），record 只做文本呈现；
+	// 分支切换经 feeds 换 feed，下帧 editor 跟着换。单 editor 常驻 model（指针稳定，
+	// View 后不拷贝），只在窗口线程碰 Snapshot。
+	record     *codeeditor.Editor
+	feeds      map[string][]RenderedMsg // branchID → 该分支 feed（含回填+live），active 即 m.feed
+	centerTab  string                   // 中央次 tab：record|bubbles，默认 record
+	feedBranch string                   // m.feed 当前归属的分支（切分支时换 feed 用）
 	// 事件泵走 ui.Effect（dev/release 双通）：run 阻塞收 events，
 	// page 每帧声明 ui.Effect(c, m.pump, m.pumpGen)，Take 到即 Apply
 	// 然后 pumpGen++ 重挂。窗口线程外不再起手写 goroutine 碰窗口。
@@ -167,6 +184,10 @@ func NewModel(engine transport.Engine, root, chat session.Branch, provs []provid
 		toolOpen:         map[int]*ui.CollapsibleState{},
 		toolGroup:        map[int]*ui.CollapsibleState{},
 		reasonOpen:       map[int]*ui.CollapsibleState{},
+		record:           &codeeditor.Editor{},
+		feeds:            map[string][]RenderedMsg{},
+		centerTab:        centerTabRecord,
+		feedBranch:       chat.ID,
 		settingsDefault:  current,
 		settingsMaxSubs:  "4",
 		settingsMaxIters: strconv.Itoa(enginepkg.DefaultMaxIters),
@@ -223,6 +244,8 @@ func NewModel(engine transport.Engine, root, chat session.Branch, provs []provid
 
 // SetBranches 用恢复后的全量分支重建侧栏：root 首行 + 其余按传入序。
 // NewModel 签名不动（多处单测在用），main 在 LoadBranches 后调一次补齐侧栏。
+// 另把各分支 Messages 按 Hydrate 同口径预填 feeds[ID]：中央 editor 切分支即换，
+// 不另调 Engine。active 的 m.feed 本次不动，等 Hydrate 覆盖（main 紧随调一次）。
 func (m *Model) SetBranches(root session.Branch, all []session.Branch) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -232,17 +255,26 @@ func (m *Model) SetBranches(root session.Branch, all []session.Branch) {
 		views = append(views, viewOf(b))
 	}
 	m.branches = views
+	if m.feeds == nil {
+		m.feeds = map[string][]RenderedMsg{}
+	}
+	for _, b := range all {
+		if b.ID == "" {
+			continue
+		}
+		m.feeds[b.ID] = feedFromBranch(b)
+	}
+	// active 若已有 live 增量（Send 乐观行）则保留：只在 feeds 缺 active 时补空。
+	if _, ok := m.feeds[m.branchID]; !ok {
+		m.feeds[m.branchID] = append([]RenderedMsg(nil), m.feed...)
+	}
 	m.rebuildSideRowsLocked()
 }
 
-// HydrateFeedFromBranch 把已恢复的 Engine 分支历史回填进消息流。
-// Engine.Messages 是唯一真相（user/assistant/tool 全在），Model.feed 只是展示。
-// 重启前 feed 只活在内存，重启后必须重放一次，否则侧栏有分支、聊天是空的。
-// 口径对齐 ApplyEvent：user/assistant 正文进 feed，tool 只留名字行（ToolDone=true），
+// feedFromBranch 是 Hydrate/ SetBranches 共用的回填口径：Engine.Messages 是唯一真相，
+// Model.feed 只是展示。user/assistant 正文进 feed，tool 只留名字行（ToolDone=true），
 // toolresult 输出不进 feed（live 时也不展示），reasoning 进 reasoning 行。
-func (m *Model) HydrateFeedFromBranch(b session.Branch) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func feedFromBranch(b session.Branch) []RenderedMsg {
 	feed := make([]RenderedMsg, 0, len(b.Messages))
 	for _, msg := range b.Messages {
 		switch msg.Role {
@@ -298,7 +330,26 @@ func (m *Model) HydrateFeedFromBranch(b session.Branch) {
 			}
 		}
 	}
-	m.feed = feed
+	return feed
+}
+
+// HydrateFeedFromBranch 把已恢复的 Engine 分支历史回填进消息流。
+// Engine.Messages 是唯一真相（user/assistant/tool 全在），Model.feed 只是展示。
+// 重启前 feed 只活在内存，重启后必须重放一次，否则侧栏有分支、聊天是空的。
+// 口径见 feedFromBranch；另同步 feeds[ID]，中央 editor 下帧即换。
+func (m *Model) HydrateFeedFromBranch(b session.Branch) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.feed = feedFromBranch(b)
+	if m.feeds == nil {
+		m.feeds = map[string][]RenderedMsg{}
+	}
+	if b.ID != "" {
+		m.feeds[b.ID] = append([]RenderedMsg(nil), m.feed...)
+		// Hydrate 即切到该分支的 feed（main 启动恢复 active 用）。
+		m.branchID = b.ID
+		m.feedBranch = b.ID
+	}
 	m.follow = true
 }
 
@@ -320,6 +371,7 @@ func orderedProviderIDs(provs []providers.CustomProvider) []string {
 }
 
 // Page 是窗口的声明：左树 + 中内容（对话/设置） + 底输入。
+// 中央默认是只读 editor（会话记录），气泡藏到次 tab（messages.go 三档口径不动）。
 // Theme 跟 PageConfig.Theme（nil 则跟系统），全程只用 c.Theme() tokens。
 // 事件泵走 ui.Effect（dev/release 双通）：先声明再 Take，拿到即 Apply。
 func (m *Model) Page(c ui.C) {
@@ -327,6 +379,9 @@ func (m *Model) Page(c ui.C) {
 	if ui.Shortcut(c, ui.Primary, "enter") {
 		m.sendDraft()
 	}
+	// 分支切换跟换 feed：enterBranch 只改 branchID（messages.go 不动），
+	// 这里按 branchID 切 feed（feeds 预填自 SetBranches/Hydrate），editor/气泡同生效。
+	m.syncActiveFeed()
 	ui.Row(c).Fill().Children(func() {
 		m.sidebar(c)
 		ui.Column(c).Grow(1).Children(func() {
@@ -334,7 +389,12 @@ func (m *Model) Page(c ui.C) {
 			if m.activePage() == "settings" {
 				m.settings(c)
 			} else {
-				m.messages(c)
+				m.centerTabs(c)
+				if m.activeCenter() == centerTabBubbles {
+					m.messages(c)
+				} else {
+					m.recordView(c)
+				}
 				m.chat(c)
 			}
 		})
@@ -517,6 +577,8 @@ func (m *Model) SwitchProvider(id string) error {
 }
 
 // Send 把一行输入发往 Engine：先乐观落本地，再调 Prompt。
+// 已归档分支禁发：active 已归档直接拒（Engine.Prompt 同口径双保险）。
+// feed 与 feeds[active] 同步，中央 editor 下帧即见。
 func (m *Model) Send(text string) error {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -524,7 +586,15 @@ func (m *Model) Send(text string) error {
 	}
 	m.mu.Lock()
 	branchID := m.branchID
+	for _, b := range m.branches {
+		if b.ID == branchID && b.Status == session.StatusArchived {
+			m.mu.Unlock()
+			m.setStatus("已归档，取消归档后可发")
+			return fmt.Errorf("分支 %s 已归档，取消归档后可发", branchID)
+		}
+	}
 	m.feed = append(m.feed, RenderedMsg{Role: "user", Text: text})
+	m.syncFeedsLocked()
 	m.follow = true
 	m.turnStart = time.Now()
 	m.lastUsage = providers.Usage{}
@@ -533,6 +603,7 @@ func (m *Model) Send(text string) error {
 		slog.Warn("发送失败", "branch", branchID, "textLen", len(text), "err", logging.ErrText(err, 500))
 		m.mu.Lock()
 		m.feed = append(m.feed, RenderedMsg{Role: "status", Text: "发送失败：" + err.Error(), IsErr: true})
+		m.syncFeedsLocked()
 		m.status = "发送失败"
 		m.mu.Unlock()
 		return err
@@ -555,6 +626,142 @@ func (m *Model) sendDraft() {
 	}
 }
 
+// createBranchFrom 按行工作区新建顶层会话：调 Engine.CreateBranch，
+// 侧栏补行并切 active + 回填（新分支消息为空，回填即清空 feed）。
+// WS 为空回退首路径，仍为空回退 active 行，仍无传 nil（Engine 照收）。
+// 事件泵稍后也会送 branch.created，ApplyEvent 同 ID 幂等不重行。
+func (m *Model) createBranchFrom(v BranchView) {
+	ws := append([]session.Workspace(nil), v.WS...)
+	if len(ws) == 0 {
+		if v.WorkspacePath != "" {
+			ws = []session.Workspace{{Path: v.WorkspacePath}}
+		} else {
+			m.mu.Lock()
+			for _, b := range m.branches {
+				if b.ID == m.branchID && len(b.WS) > 0 {
+					ws = append([]session.Workspace(nil), b.WS...)
+					break
+				}
+			}
+			m.mu.Unlock()
+		}
+	}
+	goal := "新会话 " + time.Now().Format("15:04:05")
+	nb := m.engine.CreateBranch(context.Background(), goal, ws)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, b := range m.branches {
+		if b.ID == nb.ID {
+			m.branchID = nb.ID
+			m.feed = nil
+			m.follow = true
+			m.status = "新分支：" + nb.Goal
+			m.rebuildSideRowsLocked()
+			return
+		}
+	}
+	m.branches = append(m.branches, viewOf(nb))
+	m.branchID = nb.ID
+	m.feed = nil
+	m.follow = true
+	m.status = "新分支：" + nb.Goal
+	m.rebuildSideRowsLocked()
+}
+
+// deleteBranch 删分支：Engine 删 map+文件+父摘除，侧栏摘行。
+// 删的是 active 则切到首个非归档 Depth>0 分支（没有则根筐）并清空 feed
+// （transport 最小接口无 GetBranch，历史回填待后续迭代，重启后对齐）。
+func (m *Model) deleteBranch(id string) {
+	goal := id
+	m.mu.Lock()
+	for _, b := range m.branches {
+		if b.ID == id {
+			goal = b.Goal
+			break
+		}
+	}
+	m.mu.Unlock()
+	if err := m.engine.DeleteBranch(id); err != nil {
+		m.mu.Lock()
+		m.status = "删除失败：" + err.Error()
+		m.mu.Unlock()
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	kept := make([]BranchView, 0, len(m.branches))
+	for _, b := range m.branches {
+		if b.ID != id {
+			kept = append(kept, b)
+		}
+	}
+	m.branches = kept
+	m.rebuildSideRowsLocked()
+	if m.branchID == id {
+		next := ""
+		for _, b := range m.branches {
+			if b.Depth > 0 && b.Status != session.StatusArchived {
+				next = b.ID
+				break
+			}
+		}
+		if next == "" {
+			for _, b := range m.branches {
+				if b.Depth == 0 {
+					next = b.ID
+					break
+				}
+			}
+		}
+		if next != "" {
+			m.branchID = next
+		}
+		m.feed = nil
+		m.follow = true
+		m.status = "已删分支 " + goal + "，已切走"
+		return
+	}
+	m.status = "已删分支 " + goal
+}
+
+// archiveBranch 归档/取消归档：Engine 标状态，侧栏改状态重建
+// （默认隐藏/勾选后显现）。归档不断 active（Send 会拦），取消后即恢复。
+func (m *Model) archiveBranch(id string, archived bool) {
+	if err := m.engine.ArchiveBranch(id, archived); err != nil {
+		m.mu.Lock()
+		if archived {
+			m.status = "归档失败：" + err.Error()
+		} else {
+			m.status = "取消归档失败：" + err.Error()
+		}
+		m.mu.Unlock()
+		return
+	}
+	want := session.StatusPending
+	if archived {
+		want = session.StatusArchived
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.branches {
+		if m.branches[i].ID == id {
+			m.branches[i].Status = want
+			probe := session.Branch{Depth: m.branches[i].Depth, Kind: m.branches[i].Kind, Status: want}
+			m.branches[i].CanFork = probe.CanFork() == nil
+			break
+		}
+	}
+	m.rebuildSideRowsLocked()
+	if archived {
+		m.status = "已归档（默认隐藏，勾选显示后可取消）"
+	} else {
+		m.status = "已取消归档"
+	}
+}
+
+// ShowArchivedPtr 供“显示已归档”Checkbox 绑定，声明即写值。
+func (m *Model) ShowArchivedPtr() *bool { return &m.showArchived }
+
 // isTerminal 终端事件永不丢：completed/failed/interrupted。
 func isTerminal(ev transport.Event) bool {
 	return ev.Type == transport.EventBranchCompleted ||
@@ -563,6 +770,7 @@ func isTerminal(ev transport.Event) bool {
 }
 
 // ApplyEvent 把一条 Engine 事件并入展示状态，只在 UI 线程调用。
+// feed 变动后同步 feeds[active]，中央 editor 下帧即见。
 func (m *Model) ApplyEvent(ev transport.Event) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -572,16 +780,87 @@ func (m *Model) ApplyEvent(ev transport.Event) {
 		if goal == "" {
 			goal = ev.BranchID
 		}
+		id := goalID(ev.BranchID, goal)
+		// 幂等：本地 createBranchFrom 已补行时事件再到不重行（只收状态）。
+		for _, b := range m.branches {
+			if b.ID == id {
+				m.status = "新分支：" + goal
+				return
+			}
+		}
 		m.branches = append(m.branches, BranchView{
-			ID: goalID(ev.BranchID, goal), Goal: goal,
+			ID: id, Goal: goal,
 			Depth: 1, Kind: session.KindWorker,
 			Status:     session.StatusPending,
 			Workspaces: 1, CanFork: true,
 		})
 		// 事件只带 goal，没有 ParentID/Workspace 路径：行先按 Depth1 挂在
 		// 最近的上级下（rebuild 里有兜底），后续迭代补齐字段。
+		// 新分支 feed 起空，editor 切过去即空记录。
+		if m.feeds == nil {
+			m.feeds = map[string][]RenderedMsg{}
+		}
+		if id := goalID(ev.BranchID, goal); id != "" {
+			if _, ok := m.feeds[id]; !ok {
+				m.feeds[id] = nil
+			}
+		}
 		m.rebuildSideRowsLocked()
 		m.status = "新分支：" + goal
+	case transport.EventBranchDeleted:
+		kept := make([]BranchView, 0, len(m.branches))
+		for _, b := range m.branches {
+			if b.ID != ev.BranchID {
+				kept = append(kept, b)
+			}
+		}
+		m.branches = kept
+		m.rebuildSideRowsLocked()
+		if m.branchID == ev.BranchID {
+			next := ""
+			for _, b := range m.branches {
+				if b.Depth > 0 && b.Status != session.StatusArchived {
+					next = b.ID
+					break
+				}
+			}
+			if next == "" {
+				for _, b := range m.branches {
+					if b.Depth == 0 {
+						next = b.ID
+						break
+					}
+				}
+			}
+			if next != "" {
+				m.branchID = next
+			}
+			m.feed = nil
+			m.follow = true
+			m.status = "分支已删，已切走"
+		} else {
+			m.status = "分支已删"
+		}
+	case transport.EventBranchArchived:
+		archived, _ := ev.Payload.(bool)
+		want := session.StatusPending
+		if archived {
+			want = session.StatusArchived
+		}
+		for i := range m.branches {
+			if m.branches[i].ID == ev.BranchID {
+				m.branches[i].Status = want
+				probe := session.Branch{Depth: m.branches[i].Depth, Kind: m.branches[i].Kind, Status: want}
+				m.branches[i].CanFork = probe.CanFork() == nil
+				break
+			}
+		}
+		m.rebuildSideRowsLocked()
+		if archived {
+			m.status = "分支已归档"
+		} else {
+			m.status = "分支已取消归档"
+		}
 	case transport.EventTurnStarted:
 		m.status = "running…"
 		m.turnStart = time.Now()
@@ -613,12 +892,14 @@ func (m *Model) ApplyEvent(ev transport.Event) {
 			name = "tool"
 		}
 		m.feed = append(m.feed, RenderedMsg{Role: "tool", Text: name})
+		m.syncFeedsLocked()
 		m.status = "running tool: " + name
 		if m.follow {
 			m.scrollOffset = m.maxOffset
 		}
 	case transport.EventToolFinished:
 		m.markLastToolDoneLocked()
+		m.syncFeedsLocked()
 		m.status = "running…"
 	case transport.EventBranchCompleted:
 		// 全量文本优先：Payload 是 runLoop 的权威 msg.Text()，
@@ -638,6 +919,7 @@ func (m *Model) ApplyEvent(ev transport.Event) {
 				Meta: formatUsage(m.lastUsage, time.Since(m.turnStart), m.turnStart),
 			})
 		}
+		m.syncFeedsLocked()
 		m.status = "idle"
 		m.setBranchStatusLocked(ev.BranchID, session.StatusSucceeded)
 		if m.follow {
@@ -650,6 +932,7 @@ func (m *Model) ApplyEvent(ev transport.Event) {
 			msg = s
 		}
 		m.feed = append(m.feed, RenderedMsg{Role: "status", Text: msg, IsErr: true})
+		m.syncFeedsLocked()
 		m.status = "failed"
 		m.setBranchStatusLocked(ev.BranchID, session.StatusFailed)
 	case transport.EventBranchInterrupted:
@@ -657,6 +940,46 @@ func (m *Model) ApplyEvent(ev transport.Event) {
 		m.status = "interrupted"
 		m.setBranchStatusLocked(ev.BranchID, session.StatusCancelled)
 	}
+	// 中断/失败也可能带 flush（streamBuf 落 feed）：统一同步一次，保证 editor 不丢。
+	// flush 为空时 sync 是空拷贝的覆盖？sync 只在 feed 侧写，此处补一次无害。
+	m.syncFeedsLocked()
+}
+
+// syncFeedsLocked 把 active 的 m.feed 存进 feeds[branchID]。调用方须持有 m.mu。
+func (m *Model) syncFeedsLocked() {
+	if m.feeds == nil {
+		m.feeds = map[string][]RenderedMsg{}
+	}
+	if m.branchID == "" {
+		return
+	}
+	m.feeds[m.branchID] = append([]RenderedMsg(nil), m.feed...)
+	m.feedBranch = m.branchID
+}
+
+// syncActiveFeed 在 Page 首（UI 线程）把 m.feed 对齐到 branchID：
+// enterBranch 只改 branchID（messages.go 不动），这里换 feed，editor/气泡同生效。
+// 若本帧 branchID 已切走：先存老 feed，再装新分支 feed（无则空），follow 置 true。
+func (m *Model) syncActiveFeed() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.branchID == m.feedBranch {
+		return
+	}
+	if m.feeds == nil {
+		m.feeds = map[string][]RenderedMsg{}
+	}
+	if m.feedBranch != "" {
+		m.feeds[m.feedBranch] = append([]RenderedMsg(nil), m.feed...)
+	}
+	if f, ok := m.feeds[m.branchID]; ok {
+		m.feed = append([]RenderedMsg(nil), f...)
+	} else {
+		m.feed = nil
+		m.feeds[m.branchID] = nil
+	}
+	m.feedBranch = m.branchID
+	m.follow = true
 }
 
 // formatUsage usage 小字：无数据时空串；只记 tokens 数与耗时，不记正文/Key。
@@ -712,6 +1035,9 @@ func (m *Model) setBranchStatusLocked(id string, s session.Status) {
 	for i := range m.branches {
 		if m.branches[i].ID == id {
 			m.branches[i].Status = s
+			// archived 翻转 fork 灰度：状态事件也要同步 CanFork。
+			probe := session.Branch{Depth: m.branches[i].Depth, Kind: m.branches[i].Kind, Status: s}
+			m.branches[i].CanFork = probe.CanFork() == nil
 			changed = true
 		}
 	}

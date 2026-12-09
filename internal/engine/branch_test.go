@@ -1,0 +1,190 @@
+package engine
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/xcrong/tree/internal/providers"
+	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/tools"
+	"github.com/xcrong/tree/internal/transport"
+)
+
+// TestDeleteBranch 删单分支：map 摘除 + 落盘文件删 + 父 Children 摘除；
+// 子分支保留（孤儿，不级联删数据）；Depth0/不存在报错；文件幂等。
+func TestDeleteBranch(t *testing.T) {
+	dir := t.TempDir()
+	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(dir)
+	ctx := context.Background()
+	m := e.CreateBranch(ctx, "main", []session.Workspace{{Path: dir}})
+	c, err := e.Fork(ctx, m.ID, "子", session.KindWorker)
+	if err != nil {
+		t.Fatalf("fork 失败: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, c.ID+".jsonl")); err != nil {
+		t.Fatalf("子分支应已落盘: %v", err)
+	}
+	if err := e.DeleteBranch(c.ID); err != nil {
+		t.Fatalf("删叶子失败: %v", err)
+	}
+	if _, ok := e.GetBranch(c.ID); ok {
+		t.Fatal("map 里应没了")
+	}
+	if _, err := os.Stat(filepath.Join(dir, c.ID+".jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("文件应没了: %v", err)
+	}
+	pm, _ := e.GetBranch(m.ID)
+	for _, cid := range pm.Children {
+		if cid == c.ID {
+			t.Fatalf("父 Children 应摘除: %+v", pm.Children)
+		}
+	}
+	if err := e.DeleteBranch("br_404"); err == nil {
+		t.Fatal("删不存在应报错")
+	}
+	e.branches["root"] = &session.Branch{ID: "root", Depth: 0}
+	if err := e.DeleteBranch("root"); err == nil {
+		t.Fatal("Depth0 根筐不可删")
+	}
+}
+
+// TestDeleteBranchKeepsChildren 删父留子：子 map/文件都在（孤儿由侧栏兜底挂载）。
+func TestDeleteBranchKeepsChildren(t *testing.T) {
+	dir := t.TempDir()
+	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(dir)
+	ctx := context.Background()
+	m := e.CreateBranch(ctx, "main", nil)
+	c, err := e.Fork(ctx, m.ID, "子", session.KindWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.DeleteBranch(m.ID); err != nil {
+		t.Fatalf("删父失败: %v", err)
+	}
+	if _, ok := e.GetBranch(c.ID); !ok {
+		t.Fatal("子分支应保留")
+	}
+	if _, err := os.Stat(filepath.Join(dir, c.ID+".jsonl")); err != nil {
+		t.Fatalf("子文件应保留: %v", err)
+	}
+}
+
+// TestArchiveBranch 归档/取消：状态翻转落盘，默认隐藏、带参查全量；
+// 归档禁 Prompt/禁 fork/禁 Revert；Depth0/不存在报错；重复标幂等。
+func TestArchiveBranch(t *testing.T) {
+	dir := t.TempDir()
+	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(dir)
+	ctx := context.Background()
+	m := e.CreateBranch(ctx, "main", []session.Workspace{{Path: dir}})
+	_ = m
+	b := e.CreateBranch(ctx, "b", nil)
+	if err := e.ArchiveBranch(b.ID, true); err != nil {
+		t.Fatalf("归档失败: %v", err)
+	}
+	got, _ := e.GetBranch(b.ID)
+	if got.Status != session.StatusArchived {
+		t.Fatalf("状态应为 archived，实际 %s", got.Status)
+	}
+	if _, err := os.Stat(filepath.Join(dir, b.ID+".jsonl")); err != nil {
+		t.Fatalf("归档文件应留盘: %v", err)
+	}
+	if _, err := e.Prompt(ctx, b.ID, "再来"); err == nil || !strings.Contains(err.Error(), "归档") {
+		t.Fatalf("归档后 Prompt 应禁，实际 err=%v", err)
+	}
+	if _, err := e.Fork(ctx, b.ID, "子", session.KindWorker); err == nil {
+		t.Fatal("归档后 Fork 应禁")
+	}
+	if err := e.Revert(b.ID, 0); err == nil {
+		t.Fatal("归档后 Revert 应禁")
+	}
+	if err := e.ArchiveBranch(b.ID, true); err != nil {
+		t.Fatalf("重复归档应幂等 nil: %v", err)
+	}
+	if err := e.ArchiveBranch(b.ID, false); err != nil {
+		t.Fatalf("取消归档失败: %v", err)
+	}
+	if got, _ := e.GetBranch(b.ID); got.Status != session.StatusPending {
+		t.Fatalf("取消后应回 pending，实际 %s", got.Status)
+	}
+	if err := e.ArchiveBranch("br_404", true); err == nil {
+		t.Fatal("归档不存在应报错")
+	}
+	e.branches["root"] = &session.Branch{ID: "root", Depth: 0}
+	if err := e.ArchiveBranch("root", true); err == nil {
+		t.Fatal("Depth0 根筐不可归档")
+	}
+	// Load/List 带参：false 默认隐藏，true 查全量（重新归档后再验）。
+	if err := e.ArchiveBranch(b.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	e2 := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e2.SetStoreDir(dir)
+	if err := e2.LoadBranches(false); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range e2.ListBranches(false) {
+		if x.ID == b.ID {
+			t.Fatalf("默认应隐藏 archived %s", b.ID)
+		}
+	}
+	if _, ok := e2.GetBranch(b.ID); ok {
+		t.Fatal("默认 map 里也不应有 archived")
+	}
+	e3 := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e3.SetStoreDir(dir)
+	if err := e3.LoadBranches(true); err != nil {
+		t.Fatal(err)
+	}
+	got3, ok := e3.GetBranch(b.ID)
+	if !ok || got3.Status != session.StatusArchived {
+		t.Fatalf("全量应含 archived %s: %+v %v", b.ID, got3, ok)
+	}
+	if n := len(e3.ListBranches(true)); n < len(e2.ListBranches(false))+1 {
+		t.Fatalf("全量应比默认多，默认 %d 全量 %d", len(e2.ListBranches(false)), n)
+	}
+}
+
+// TestArchiveKeepsArchivedAfterRun 归档封存：跑中分支被归档后，
+// runLoop 尾态（cancelled）不得覆盖 archived。
+func TestArchiveKeepsArchivedAfterRun(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(2 * time.Second)
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), transport.NewEventBus(), tools.NewRegistry())
+	b := e.CreateBranch(context.Background(), "慢任务", []session.Workspace{{Path: t.TempDir()}})
+	if _, err := e.Prompt(context.Background(), b.ID, "开始"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := e.ArchiveBranch(b.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	dead := time.Now().Add(10 * time.Second)
+	for {
+		got, _ := e.GetBranch(b.ID)
+		e.mu.Lock()
+		running := e.running[b.ID]
+		e.mu.Unlock()
+		if !running {
+			if got.Status != session.StatusArchived {
+				t.Fatalf("跑完后状态应仍为 archived，实际 %s", got.Status)
+			}
+			return
+		}
+		if time.Now().After(dead) {
+			t.Fatal("runLoop 未退出")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

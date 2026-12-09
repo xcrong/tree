@@ -27,12 +27,16 @@ func (e *Engine) StoreDir() string {
 	return e.storeDir
 }
 
-// ListBranches 返回全量分支快照，按 br_N 数字序排（末尾即最新，供 main 恢复 active）。
-func (e *Engine) ListBranches() []session.Branch {
+// ListBranches 返回分支快照，按 br_N 数字序排（末尾即最新，供 main 恢复 active）。
+// includeArchived=false 默认隐藏已归档（侧栏同口径）；true 查全量（供取消归档/恢复）。
+func (e *Engine) ListBranches(includeArchived bool) []session.Branch {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	out := make([]session.Branch, 0, len(e.branches))
 	for _, b := range e.branches {
+		if !includeArchived && b.Status == session.StatusArchived {
+			continue
+		}
 		out = append(out, *b)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -49,10 +53,12 @@ func (e *Engine) ListBranches() []session.Branch {
 	return out
 }
 
-// LoadBranches 从 storeDir 恢复全量分支，并把 idSeq 置为 max(br_N)。
+// LoadBranches 从 storeDir 恢复分支，并把 idSeq 置为 max(br_N)。
+// includeArchived=false 默认跳过已归档（侧栏默认隐藏同口径）；true 查全量。
+// 坏文件/空文件整文件跳过（store 层已定）；已删=文件没了，LoadAll 见不到即跳过。
 // nextID 是 Add(1) 后用值，故存 max 即可让新分支=br_{max+1}；
 // 上次 running 的分支已随进程死亡，统一按 pending 恢复，避免重启后“假跑中”。
-func (e *Engine) LoadBranches() error {
+func (e *Engine) LoadBranches(includeArchived bool) error {
 	e.mu.Lock()
 	dir := e.storeDir
 	e.mu.Unlock()
@@ -65,13 +71,18 @@ func (e *Engine) LoadBranches() error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	loaded := 0
 	for i := range all {
 		b := all[i]
+		if !includeArchived && b.Status == session.StatusArchived {
+			continue
+		}
 		if b.Status == session.StatusRunning {
 			b.Status = session.StatusPending
 		}
 		cp := b
 		e.branches[cp.ID] = &cp
+		loaded++
 	}
 	if max := session.MaxBranchNum(all); max >= 0 {
 		for {
@@ -81,7 +92,7 @@ func (e *Engine) LoadBranches() error {
 			}
 		}
 	}
-	slog.Info("会话已恢复", "dir", dir, "count", len(all))
+	slog.Info("会话已恢复", "dir", dir, "count", loaded, "files", len(all), "includeArchived", includeArchived)
 	return nil
 }
 

@@ -65,10 +65,10 @@ func run() error {
 	switcher := treeui.NewSwitchable(p, cp.ID, cp.Model)
 	bus := transport.NewEventBus()
 	eng := engine.New(switcher, bus, nil)
-	// 会话持久化：先 Load，全量进 Engine + idSeq 置 max(br_N)+1。
+	// 会话持久化：先 Load 全量（含归档，侧栏默认隐藏但须可取消归档）。
 	sessDir := session.SessionsDir()
 	eng.SetStoreDir(sessDir)
-	if err := eng.LoadBranches(); err != nil {
+	if err := eng.LoadBranches(true); err != nil {
 		slog.Warn("会话恢复失败，从空启动", "dir", sessDir, "err", logging.ErrText(err, 200))
 	}
 	// runLoop 上限：TOML defaults.max_iters Best-effort 读取，缺省/非法回落 DefaultMaxIters。
@@ -85,11 +85,19 @@ func run() error {
 		return fmt.Errorf("取工作目录失败: %w", err)
 	}
 	ws := []session.Workspace{{Path: cwd}}
-	// 有历史则 active=最新（br_N 最大），不再硬 CreateBranch("main")；无历史才建。
+	// 有历史则 active=最新非归档分支，不再硬 CreateBranch("main")；无历史才建。
+	// 全归档时也新建（active 不可指向归档，归档禁发）。
 	var chat session.Branch
-	if restored := eng.ListBranches(); len(restored) > 0 {
-		chat = restored[len(restored)-1]
-		slog.Info("恢复历史分支", "count", len(restored), "active", chat.ID, "dir", sessDir)
+	restored := eng.ListBranches(true)
+	var visible []session.Branch
+	for _, b := range restored {
+		if b.Status != session.StatusArchived {
+			visible = append(visible, b)
+		}
+	}
+	if len(visible) > 0 {
+		chat = visible[len(visible)-1]
+		slog.Info("恢复历史分支", "count", len(visible), "archived", len(restored)-len(visible), "active", chat.ID, "dir", sessDir)
 	} else {
 		chat = eng.CreateBranch(context.Background(), "main", ws)
 		slog.Info("建分支", "chat", chat.ID, "depth", chat.Depth, "cwd", cwd)
@@ -107,7 +115,8 @@ func run() error {
 	m := treeui.NewModel(eng, root, chat, provs, current, events)
 	m.SyncMaxItersDisplay(eng.MaxIters())
 	// 恢复不止一个分支时侧栏补齐（NewModel 只摆 root+chat，签名不动）。
-	m.SetBranches(root, eng.ListBranches())
+	// 传全量（含归档），侧栏默认隐藏、勾选后可取消归档。
+	m.SetBranches(root, eng.ListBranches(true))
 	// 聊天回填：Engine.Messages 是真相，feed 只是展示。重启前 feed 只在内存，
 	// 这里重放一次，否则侧栏有分支、聊天是空的（tool 输出本就不进 feed）。
 	m.HydrateFeedFromBranch(chat)

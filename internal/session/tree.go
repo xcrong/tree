@@ -19,6 +19,7 @@ const (
 	StatusSucceeded        Status = "succeeded"
 	StatusFailed           Status = "failed"
 	StatusCancelled        Status = "cancelled"
+	StatusArchived         Status = "archived"
 )
 
 type SessionKind string
@@ -67,7 +68,8 @@ type Branch struct {
 	Workspaces []Workspace
 }
 
-// ValidateDepth 禁止超过两级会话。
+// ValidateDepth 禁止超过两级会话。只看 Depth/Kind，不看 Status：
+// archived 是封存态，不改变层级语义。
 func (b *Branch) ValidateDepth() error {
 	if b.Depth < 0 || b.Depth > MaxDepth {
 		return fmt.Errorf("depth %d 越界，最大 %d", b.Depth, MaxDepth)
@@ -79,7 +81,11 @@ func (b *Branch) ValidateDepth() error {
 }
 
 // CanFork 只有 worker 且 Depth<2 能开子。Depth2 按钮灰掉。
+// 已归档分支禁 fork（灰掉）：归档是封存，须先取消归档。
 func (b *Branch) CanFork() error {
+	if b.Status == StatusArchived {
+		return fmt.Errorf("已归档分支禁止再开子，请先取消归档")
+	}
 	if b.Depth >= MaxDepth {
 		return fmt.Errorf("已到最大深度 %d，禁止再 fork", MaxDepth)
 	}

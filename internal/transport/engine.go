@@ -22,6 +22,8 @@ const (
 	EventBranchCompleted   EventType = "branch.completed"
 	EventBranchFailed      EventType = "branch.failed"
 	EventBranchInterrupted EventType = "branch.interrupted"
+	EventBranchDeleted     EventType = "branch.deleted"
+	EventBranchArchived    EventType = "branch.archived" // Payload bool：true=归档，false=取消归档
 )
 
 // Event 是 Engine 发出的统一事件。
@@ -37,6 +39,10 @@ type Event struct {
 
 // Engine 是 Viva/CLI/Web/Remote 共用的后端接口。
 // Approve 为形式 no-op（无审批门控，任意 callID 返回 nil）。
+// Delete/Archive 是侧栏最小集：Delete 删 map+落盘文件+父 Children 摘除
+// （Depth0 根筐不可删，子分支保留成孤儿由侧栏兜底挂载）；
+// Archive 第二参 true=归档（状态标 archived，文件留盘，默认隐藏），
+// false=取消归档（状态回 pending）。归档禁 Prompt/禁 fork（灰掉）。
 type Engine interface {
 	CreateBranch(ctx context.Context, goal string, ws []session.Workspace) session.Branch
 	Fork(ctx context.Context, parentID, goal string, kind session.SessionKind) (session.Branch, error)
@@ -44,6 +50,8 @@ type Engine interface {
 	Prompt(ctx context.Context, branchID, text string) (string, error)
 	Approve(ctx context.Context, callID string, ok bool) error
 	Interrupt(branchID string) error
+	DeleteBranch(branchID string) error
+	ArchiveBranch(branchID string, archived bool) error
 	Subscribe() <-chan Event
 }
 
