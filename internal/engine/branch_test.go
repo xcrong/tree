@@ -29,7 +29,24 @@ func TestDeleteSubThread(t *testing.T) {
 	}
 	// 子自动启动：等终态后再删（跑中禁删与 Prompt 同口径）。
 	waitSub(t, e, c.ID, session.StatusSucceeded, 10*time.Second)
-	if _, err := os.Stat(filepath.Join(dir, c.ID+".jsonl")); err != nil {
+	// 成功态先于 runLoop 返回（wakeParent 与 running 清理在 return/defer 才做）：
+	// 等子会话完全闲置再删，否则 TryLock/running 双检 flake（见 TestDeleteThreadCascade 同口径）。
+	deadIdle := time.Now().Add(10 * time.Second)
+	for {
+		e.mu.Lock()
+		r := e.running[c.ID]
+		e.mu.Unlock()
+		pl := e.threadLock(c.ID)
+		if !r && pl.TryLock() {
+			pl.Unlock()
+			break
+		}
+		if time.Now().After(deadIdle) {
+			t.Fatalf("子会话未闲置，无法删")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(dir, c.ID, "thread.jsonl")); err != nil {
 		t.Fatalf("子会话应已落盘: %v", err)
 	}
 	if err := e.DeleteSubThread(c.ID); err != nil {
@@ -38,7 +55,7 @@ func TestDeleteSubThread(t *testing.T) {
 	if _, ok := e.GetSubThread(c.ID); ok {
 		t.Fatal("map 里应没了")
 	}
-	if _, err := os.Stat(filepath.Join(dir, c.ID+".jsonl")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, c.ID, "thread.jsonl")); !os.IsNotExist(err) {
 		t.Fatalf("文件应没了: %v", err)
 	}
 	pm, _ := e.GetThread(m.ID)
@@ -50,6 +67,9 @@ func TestDeleteSubThread(t *testing.T) {
 	if err := e.DeleteSubThread("th_404"); err == nil {
 		t.Fatal("删不存在应报错")
 	}
+	// 子成功会 wakeParent 唤起父的新 turn：等父也终态再返回，
+	// 否则后台落盘与 TempDir 清理竞态（cleanup unlinkat flake）。
+	waitThread(t, e, m.ID, session.StatusSucceeded, 10*time.Second)
 }
 
 // TestDeleteThreadCascade 删父级联删整棵：子 map/文件都不在（先子后父各发一条 deleted）；
@@ -86,10 +106,10 @@ func TestDeleteThreadCascade(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if _, err := os.Stat(filepath.Join(dir, m.ID+".jsonl")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, m.ID, "thread.jsonl")); err != nil {
 		t.Fatalf("父会话应已落盘: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, c.ID+".jsonl")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, c.ID, "thread.jsonl")); err != nil {
 		t.Fatalf("子会话应已落盘: %v", err)
 	}
 	sub := bus.Subscribe()
@@ -102,14 +122,14 @@ func TestDeleteThreadCascade(t *testing.T) {
 	if _, ok := e.GetSubThread(c.ID); ok {
 		t.Fatal("子 map 里应没了（级联）")
 	}
-	if _, err := os.Stat(filepath.Join(dir, m.ID+".jsonl")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, m.ID, "thread.jsonl")); !os.IsNotExist(err) {
 		t.Fatalf("父文件应没了: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, c.ID+".jsonl")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, c.ID, "thread.jsonl")); !os.IsNotExist(err) {
 		t.Fatalf("子文件应没了: %v", err)
 	}
 	// 文件幂等：不存在视为已删。
-	if err := session.DeleteThreadFile(dir, c.ID); err != nil {
+	if err := session.DeleteThreadDir(dir, c.ID); err != nil {
 		t.Fatalf("文件幂等应 nil: %v", err)
 	}
 	// 事件先子后父。
@@ -206,7 +226,7 @@ func TestArchiveThread(t *testing.T) {
 	if got.Status != session.StatusArchived {
 		t.Fatalf("状态应为 archived，实际 %s", got.Status)
 	}
-	if _, err := os.Stat(filepath.Join(dir, th.ID+".jsonl")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, th.ID, "thread.jsonl")); err != nil {
 		t.Fatalf("归档文件应留盘: %v", err)
 	}
 	if _, err := e.Prompt(ctx, th.ID, "再来"); err == nil || !strings.Contains(err.Error(), "归档") {

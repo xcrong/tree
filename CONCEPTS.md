@@ -23,7 +23,7 @@ Tree（产品/一棵树）
 
 - 整个应用。一棵树。
 - 不对应任何单个代码结构体，是 `Tree = Branch 集合 + Engine + Web UI` 的总称。
-- 磁盘落盘目录 `~/.local/share/tree/threads/` 下的所有 `br_*.json + th_*.jsonl` 都属于同一棵 Tree。
+- 磁盘落盘目录 `~/.local/share/tree/threads/` 下的所有 `br_*.json + th_*/（meta.json + thread.jsonl）` 都属于同一棵 Tree。
 
 ### Branch（枝条 = 项目）
 

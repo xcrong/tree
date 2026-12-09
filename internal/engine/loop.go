@@ -53,6 +53,12 @@ type Engine struct {
 	// branchSeq 是项目筐 br_N 序列（与会话 th_ 序列互斥）。
 	branchSeq atomic.Int64
 
+	// persisted 是各会话已落盘到 thread.jsonl 的消息条数（新布局消息流只追加）：
+	// save 时只追加内存中超出该计数的尾部，计数随成功追加推进；
+	// Revert 截断后内存短于计数，下次 save 走显式压实对齐。
+	// 由 e.mu 保护；LoadThreads 按载入条数初始化。
+	persisted map[string]int
+
 	// storeDir 会话落盘目录（见 persist.go）；空=未启用，变异点保存为 no-op。
 	storeDir string
 }
@@ -96,6 +102,7 @@ func New(p providers.Provider, bus *transport.EventBus, reg *tools.Registry) *En
 		maxIters:      DefaultMaxIters,
 		providerCache: map[string]providers.Provider{},
 		kindDefaults:  map[session.ThreadKind]ProviderRef{},
+		persisted:     map[string]int{},
 	}
 }
 
@@ -270,13 +277,16 @@ func (e *Engine) DeleteThread(threadID string) error {
 	var firstErr error
 	if e.storeDir != "" {
 		for _, id := range order {
-			if err := session.DeleteThreadFile(e.storeDir, id); err != nil {
+			if err := session.DeleteThreadDir(e.storeDir, id); err != nil {
 				slog.Warn("会话删盘失败", "thread", id, "err", logging.ErrText(err, 200))
 				if firstErr == nil {
 					firstErr = err
 				}
 			}
 		}
+	}
+	for _, id := range order {
+		delete(e.persisted, id)
 	}
 	branchID := t.BranchID
 	e.detachThreadFromBranchLocked(threadID)
@@ -325,11 +335,12 @@ func (e *Engine) DeleteSubThread(subID string) error {
 	}
 	parentID := s.ParentThreadID
 	if e.storeDir != "" {
-		if err := session.DeleteThreadFile(e.storeDir, subID); err != nil {
+		if err := session.DeleteThreadDir(e.storeDir, subID); err != nil {
 			slog.Warn("子会话删盘失败", "thread", subID, "err", logging.ErrText(err, 200))
 			delete(e.cancels, subID)
 			delete(e.running, subID)
 			delete(e.locks, subID)
+			delete(e.persisted, subID)
 			delete(e.subThreads, subID)
 			if p, ok := e.threads[parentID]; ok {
 				kept := make([]string, 0, len(p.Children))
@@ -348,6 +359,7 @@ func (e *Engine) DeleteSubThread(subID string) error {
 	delete(e.cancels, subID)
 	delete(e.running, subID)
 	delete(e.locks, subID)
+	delete(e.persisted, subID)
 	delete(e.subThreads, subID)
 	if p, ok := e.threads[parentID]; ok {
 		kept := make([]string, 0, len(p.Children))

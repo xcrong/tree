@@ -8,6 +8,27 @@ import (
 	"testing"
 )
 
+// 保存辅助：meta + 全量消息一次落盘（新会话初始化口径）。
+func saveFull(t *testing.T, dir string, th Thread) {
+	t.Helper()
+	if err := SaveThreadMeta(dir, th); err != nil {
+		t.Fatalf("SaveThreadMeta %s 失败: %v", th.ID, err)
+	}
+	if err := AppendThreadMessages(dir, th.ID, th.Messages); err != nil {
+		t.Fatalf("AppendThreadMessages %s 失败: %v", th.ID, err)
+	}
+}
+
+func saveSubFull(t *testing.T, dir string, s SubThread) {
+	t.Helper()
+	if err := SaveSubThreadMeta(dir, s); err != nil {
+		t.Fatalf("SaveSubThreadMeta %s 失败: %v", s.ID, err)
+	}
+	if err := AppendThreadMessages(dir, s.ID, s.Messages); err != nil {
+		t.Fatalf("AppendThreadMessages %s 失败: %v", s.ID, err)
+	}
+}
+
 // Save→LoadAll round-trip：字段全量 + 按 th_N 数字序（非字典序）。
 func TestSaveLoadRoundTrip(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "threads")
@@ -33,9 +54,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		if id == "th_2" {
 			th.Children = nil
 		}
-		if err := SaveThread(dir, th); err != nil {
-			t.Fatalf("SaveThread %s 失败: %v", id, err)
-		}
+		saveFull(t, dir, th)
 	}
 	// 再落一个子会话 th_11，挂到 th_2 下，验证 Children 保留合法边。
 	sub := SubThread{
@@ -43,13 +62,12 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		Kind: KindWorker, Title: "sub-11", Status: StatusSucceeded,
 		Messages: []Message{{Role: "user", Blocks: []Block{{Kind: "text", Text: "hi"}}}},
 	}
-	if err := SaveSubThread(dir, sub); err != nil {
-		t.Fatalf("SaveSubThread 失败: %v", err)
-	}
+	saveSubFull(t, dir, sub)
 	th2 := mkThread("th_2")
 	th2.Children = []string{"th_11", "th_11", "th_2", "th_999"}
-	if err := SaveThread(dir, th2); err != nil {
-		t.Fatalf("SaveThread th_2 二写失败: %v", err)
+	// 二写只改元数据（Children 变更不碰消息流）。
+	if err := SaveThreadMeta(dir, th2); err != nil {
+		t.Fatalf("SaveThreadMeta th_2 二写失败: %v", err)
 	}
 	threads, subs, err := LoadAll(dir)
 	if err != nil {
@@ -76,73 +94,136 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	if subs[0].ParentThreadID != "th_2" || subs[0].Title != "sub-11" {
 		t.Fatalf("子会话字段回放缺损: %+v", subs[0])
 	}
-	// jsonl 行结构：每行一个 JSON，首行是头（含 ID/Title，无 Messages 键）。
-	raw, err := os.ReadFile(filepath.Join(dir, "th_2.jsonl"))
+	// 目录布局：th_2/ 下 meta.json + thread.jsonl。
+	mraw, err := os.ReadFile(filepath.Join(dir, "th_2", "meta.json"))
 	if err != nil {
-		t.Fatalf("jsonl 文件应存在: %v", err)
-	}
-	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("1 头+1 消息应为 2 行，实际 %d", len(lines))
+		t.Fatalf("meta.json 应存在: %v", err)
 	}
 	var head map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &head); err != nil {
-		t.Fatalf("首行须为合法 JSON: %v", err)
+	if err := json.Unmarshal(mraw, &head); err != nil {
+		t.Fatalf("meta.json 须为合法 JSON: %v", err)
 	}
 	if head["ID"] != "th_2" || head["Title"] != "t-th_2" {
-		t.Fatalf("首行须为会话头: %v", head)
+		t.Fatalf("meta.json 须为会话头: %v", head)
 	}
 	if _, hasMsgs := head["Messages"]; hasMsgs {
-		t.Fatalf("头行不应含 Messages: %v", head)
+		t.Fatalf("meta.json 不应含 Messages: %v", head)
 	}
 	if _, hasOld := head["Parent"+"ID"]; hasOld {
-		t.Fatalf("头行不应含旧键: %v", head)
+		t.Fatalf("meta.json 不应含旧键: %v", head)
+	}
+	sraw, err := os.ReadFile(filepath.Join(dir, "th_2", "thread.jsonl"))
+	if err != nil {
+		t.Fatalf("thread.jsonl 应存在: %v", err)
+	}
+	lines := strings.Split(strings.TrimRight(string(sraw), "\n"), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("1 条消息应为 1 行，实际 %d", len(lines))
 	}
 	var msg Message
-	if err := json.Unmarshal([]byte(lines[1]), &msg); err != nil || msg.Role != "user" {
-		t.Fatalf("次行须为 Message: %v %v", msg, err)
+	if err := json.Unmarshal([]byte(lines[0]), &msg); err != nil || msg.Role != "user" {
+		t.Fatalf("行须为 Message: %v %v", msg, err)
 	}
 }
 
-// 坏文件整文件跳过、坏消息行只跳过该行；不存在的目录返回空不报错。
-// 旧前缀文件不读不迁（动态拼接旧前缀，避免源码残留旧字样）。
+// 追加语义：meta 重写不碰消息，多次追加只在尾部增长。
+func TestAppendOnly(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "threads")
+	th := Thread{ID: "th_1", BranchID: "b1", Title: "a"}
+	saveFull(t, dir, th)
+	// meta 二写（改标题）后消息流行数不变。
+	th.Title = "b"
+	if err := SaveThreadMeta(dir, th); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := readThreadMessages(filepath.Join(dir, "th_1"), "th_1")
+	if err != nil || len(msgs) != 0 {
+		t.Fatalf("空消息流应为 0 行: %+v %v", msgs, err)
+	}
+	// 两次追加各 1 条 → 2 行。
+	for _, text := range []string{"one", "two"} {
+		if err := AppendThreadMessages(dir, "th_1", []Message{{Role: "user", Blocks: []Block{{Kind: "text", Text: text}}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	msgs, err = readThreadMessages(filepath.Join(dir, "th_1"), "th_1")
+	if err != nil || len(msgs) != 2 || msgs[0].Blocks[0].Text != "one" || msgs[1].Blocks[0].Text != "two" {
+		t.Fatalf("追加应保序增长: %+v %v", msgs, err)
+	}
+	// 空批次 no-op。
+	if err := AppendThreadMessages(dir, "th_1", nil); err != nil {
+		t.Fatalf("空追加应为 nil: %v", err)
+	}
+	// 截断压实：回到 1 条。
+	if err := TruncateThreadMessages(dir, "th_1", 1); err != nil {
+		t.Fatalf("截断失败: %v", err)
+	}
+	msgs, err = readThreadMessages(filepath.Join(dir, "th_1"), "th_1")
+	if err != nil || len(msgs) != 1 || msgs[0].Blocks[0].Text != "one" {
+		t.Fatalf("截断应剩首条: %+v %v", msgs, err)
+	}
+	if err := TruncateThreadMessages(dir, "th_1", 5); err == nil {
+		t.Fatal("越界截断应报错")
+	}
+	if err := TruncateThreadMessages(dir, "th_1", -1); err == nil {
+		t.Fatal("负数截断应报错")
+	}
+}
+
+// 坏目录整目录跳过、坏消息行只跳过该行；不存在的目录返回空不报错。
+// 旧扁平文件不读不迁。
 func TestLoadSkipsCorrupt(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "threads")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	oldPrefix := string([]byte{'b', 'r', '_'}) // 旧前缀
-	if err := os.WriteFile(filepath.Join(dir, oldPrefix+"1.jsonl"), []byte("{\"Title\":\"old\"}\n"), 0o600); err != nil {
+	// 旧扁平文件（目录而非 th_ 目录）：一律忽略。
+	if err := os.WriteFile(filepath.Join(dir, "th_1.jsonl"), []byte("{\"Title\":\"old\"}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "th_bad.jsonl"), []byte("{not json\n"), 0o600); err != nil {
+	// 坏 meta 目录：ID 非法。
+	badDir := filepath.Join(dir, "th_bad")
+	if err := os.MkdirAll(badDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "noid.jsonl"), []byte("{\"Title\":\"x\"}\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(badDir, "meta.json"), []byte("{not json\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// 半坏文件：头合法 + 一行坏消息 + 一行好消息 → 会话保留，好消息保留。
+	// 半坏目录：meta 合法 + 一行坏消息 + 一行好消息 → 会话保留，好消息保留。
+	goodDir := filepath.Join(dir, "th_7")
+	if err := os.MkdirAll(goodDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	head, _ := json.Marshal(headerOfThread(Thread{ID: "th_7", BranchID: "b1", Title: "half"}))
 	good, _ := json.Marshal(Message{Role: "user", Blocks: []Block{{Kind: "text", Text: "ok"}}})
-	partial := string(head) + "\n{boom\n" + string(good) + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "th_7.jsonl"), []byte(partial), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(goodDir, "meta.json"), append(head, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := SaveThread(dir, Thread{ID: "th_1", BranchID: "b1", Title: "ok"}); err != nil {
+	if err := os.WriteFile(filepath.Join(goodDir, "thread.jsonl"), []byte("{boom\n"+string(good)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// 目录名与 meta ID 不符 → 跳过。
+	mismatchDir := filepath.Join(dir, "th_8")
+	if err := os.MkdirAll(mismatchDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	head8, _ := json.Marshal(headerOfThread(Thread{ID: "th_9", BranchID: "b1"}))
+	if err := os.WriteFile(filepath.Join(mismatchDir, "meta.json"), append(head8, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saveFull(t, dir, Thread{ID: "th_1", BranchID: "b1", Title: "ok"})
 	threads, subs, err := LoadAll(dir)
 	if err != nil {
-		t.Fatalf("坏文件不应导致整体失败: %v", err)
+		t.Fatalf("坏目录不应导致整体失败: %v", err)
 	}
 	if len(subs) != 0 {
 		t.Fatalf("不应有子会话: %+v", subs)
 	}
 	if len(threads) != 2 || threads[0].ID != "th_1" || threads[1].ID != "th_7" {
-		t.Fatalf("应剩 th_1 + 半坏 th_7（旧前缀与坏头跳过）: %+v", threads)
+		t.Fatalf("应剩 th_1 + 半坏 th_7: %+v", threads)
 	}
 	if len(threads[1].Messages) != 1 || threads[1].Messages[0].Role != "user" {
-		t.Fatalf("半坏文件的好消息行应保留: %+v", threads[1].Messages)
+		t.Fatalf("半坏目录的好消息行应保留: %+v", threads[1].Messages)
 	}
 	threads2, subs2, err := LoadAll(filepath.Join(dir, "no-such-dir"))
 	if err != nil || len(threads2) != 0 || len(subs2) != 0 {
@@ -153,22 +234,30 @@ func TestLoadSkipsCorrupt(t *testing.T) {
 // 目录 0700、文件 0600：组/他位必须全零（umask 再宽也得守住）。
 func TestStorePerms(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "threads")
-	if err := SaveThread(dir, Thread{ID: "th_1", BranchID: "b1"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveSubThread(dir, SubThread{ID: "th_2", ParentThreadID: "th_1", BranchID: "b1"}); err != nil {
-		t.Fatal(err)
-	}
+	saveFull(t, dir, Thread{ID: "th_1", BranchID: "b1"})
+	saveSubFull(t, dir, SubThread{ID: "th_2", ParentThreadID: "th_1", BranchID: "b1"})
 	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("目录组/他位须为零: %v %v", fi.Mode(), err)
 	}
-	for _, id := range []string{"th_1", "th_2"} {
-		fi, err := os.Stat(filepath.Join(dir, id+".jsonl"))
+	for _, p := range []string{
+		filepath.Join(dir, "th_1"),
+		filepath.Join(dir, "th_2"),
+		filepath.Join(dir, "th_1", "meta.json"),
+		filepath.Join(dir, "th_1", "thread.jsonl"),
+		filepath.Join(dir, "th_2", "meta.json"),
+		filepath.Join(dir, "th_2", "thread.jsonl"),
+	} {
+		fi, err := os.Stat(p)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p := fi.Mode().Perm(); p&0o077 != 0 || p&0o600 != 0o600 {
-			t.Fatalf("文件须为 0600 形（组/他零+属主读写），实际 %o %s", p, id)
+		if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+			t.Fatalf("组/他位须为零，实际 %o %s", perm, p)
+		}
+		if !fi.IsDir() {
+			if perm := fi.Mode().Perm(); perm&0o600 != 0o600 {
+				t.Fatalf("文件须含 0600，实际 %o %s", perm, p)
+			}
 		}
 	}
 }
@@ -193,27 +282,23 @@ func TestThreadNum(t *testing.T) {
 	}
 }
 
-// TestDeleteThreadFile 删盘文件：删后 LoadAll 见不到；幂等（再删 nil）；
-// 归档会话文件留盘且状态回放。
-func TestDeleteThreadFile(t *testing.T) {
+// TestDeleteThreadDir 删盘目录：删后 LoadAll 见不到；幂等（再删 nil）；
+// 归档会话目录留盘且状态回放。
+func TestDeleteThreadDir(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "threads")
-	if err := SaveThread(dir, Thread{ID: "th_1", BranchID: "b1", Title: "a"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := SaveThread(dir, Thread{ID: "th_2", BranchID: "b1", Title: "b", Status: StatusArchived}); err != nil {
-		t.Fatal(err)
-	}
-	if err := DeleteThreadFile(dir, "th_1"); err != nil {
+	saveFull(t, dir, Thread{ID: "th_1", BranchID: "b1", Title: "a"})
+	saveFull(t, dir, Thread{ID: "th_2", BranchID: "b1", Title: "b", Status: StatusArchived})
+	if err := DeleteThreadDir(dir, "th_1"); err != nil {
 		t.Fatalf("删盘失败: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "th_1.jsonl")); !os.IsNotExist(err) {
-		t.Fatalf("th_1.jsonl 应没了: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, "th_1")); !os.IsNotExist(err) {
+		t.Fatalf("th_1 目录应没了: %v", err)
 	}
-	if err := DeleteThreadFile(dir, "th_1"); err != nil {
+	if err := DeleteThreadDir(dir, "th_1"); err != nil {
 		t.Fatalf("重复删应幂等 nil: %v", err)
 	}
 	for _, id := range []string{"", "a/b", string([]byte{'b', 'r', '_'}) + "1"} {
-		if err := DeleteThreadFile(dir, id); err == nil {
+		if err := DeleteThreadDir(dir, id); err == nil {
 			t.Fatalf("非法 ID %q 应报错", id)
 		}
 	}

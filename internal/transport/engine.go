@@ -43,7 +43,7 @@ type Event struct {
 
 // Engine 是后端接口（engine.Engine 实现，供 transport 挂载 REST+SSE）。
 // 无审批门控，Approve 为 engine 侧形式 no-op（transport 无路由调用）。
-// DeleteThread 级联删主会话与其子会话（每会话 map+落盘文件删，筐 ThreadIDs 摘除，
+// DeleteThread 级联删主会话与其子会话（每会话 map+落盘目录删，筐 ThreadIDs 摘除，
 // 每被删会话各发一条 thread.deleted 先子后父）；DeleteSubThread 删单个子会话
 // （父 Thread Children 摘除，单条 deleted 带父 Thread）；归档禁 Prompt/禁开子。
 type Engine interface {

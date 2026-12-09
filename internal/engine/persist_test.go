@@ -55,9 +55,12 @@ func TestPersistRoundTripAndIDSeq(t *testing.T) {
 	if err := e1.Sync(); err != nil {
 		t.Fatalf("Sync 失败: %v", err)
 	}
-	for _, id := range []string{"th_1.jsonl", "th_2.jsonl"} {
-		if _, err := os.Stat(filepath.Join(dir, id)); err != nil {
-			t.Fatalf("%s 应已落盘: %v", id, err)
+	for _, id := range []string{"th_1", "th_2"} {
+		if _, err := os.Stat(filepath.Join(dir, id, "meta.json")); err != nil {
+			t.Fatalf("%s/meta.json 应已落盘: %v", id, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, id, "thread.jsonl")); err != nil {
+			t.Fatalf("%s/thread.jsonl 应已落盘: %v", id, err)
 		}
 	}
 
@@ -85,8 +88,11 @@ func TestPersistRoundTripAndIDSeq(t *testing.T) {
 	if next.ID != "th_3" {
 		t.Fatalf("恢复后新会话应为 th_3，实际 %s", next.ID)
 	}
-	// 坏行不崩恢复（整行损坏的文件整文件跳过）。
-	if err := os.WriteFile(filepath.Join(dir, "bad.jsonl"), []byte("{boom\n"), 0o600); err != nil {
+	// 坏目录不崩恢复（元数据损坏的会话目录整目录跳过）。
+	if err := os.MkdirAll(filepath.Join(dir, "th_bad"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "th_bad", "meta.json"), []byte("{boom\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	e3 := New(nil, transport.NewEventBus(), tools.NewRegistry())
@@ -95,6 +101,6 @@ func TestPersistRoundTripAndIDSeq(t *testing.T) {
 		t.Fatalf("坏文件不应崩恢复: %v", err)
 	}
 	if got := len(e3.ListThreads(true)) + len(e3.ListSubThreads(true)); got != 3 { // th_1,th_2 + 上面新建的 th_3
-		t.Fatalf("坏文件应跳过，会话数应为 3，实际 %d", got)
+		t.Fatalf("坏目录应跳过，会话数应为 3，实际 %d", got)
 	}
 }

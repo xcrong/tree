@@ -11,7 +11,7 @@ Tree（产品/一棵树）
         └── SubThread（子会话 = 派发出去的子 agent）
 ```
 
-- Tree 是产品名，也是顶层容器，是 `Branch 集合 + Engine + Web UI` 的总称。落盘目录 `~/.local/share/tree/threads/` 下的 `br_*.json + th_*.jsonl` 都属于同一棵 Tree。
+- Tree 是产品名，也是顶层容器，是 `Branch 集合 + Engine + Web UI` 的总称。落盘目录 `~/.local/share/tree/threads/` 下的 `br_*.json + th_*/（meta.json + thread.jsonl）` 都属于同一棵 Tree。
 - Branch 是项目筐：只装 Thread ID，不跑 loop。职责是装 Thread 的筐 + 调度域，跨项目默认不共享 Workspace。ID 为 `br_N`，标题键为 `title`，空标题回退 `DefaultBranchTitle = "NewBranch"`。生命周期：创建 → 名下有 N 个 Thread → 归档/删除（删 Branch 级联删整棵子树）。
 - Thread 是 Branch 下的主会话：用户发 prompt 起 `runLoop` 的单位，里面跑的是主 agent。全工具（`worker` 主力），可调 `spawn` 工具开 SubThread。ID 为 `th_N`（与 SubThread 共用同一 `th_` 序列，互斥递增），`parentThreadId` 为空，标题键为 `title`，空标题回退 `DefaultThreadTitle = "NewThread"`（首轮成功后按首条 user 消息自动改写，LLM 起名失败回退截断 30 字）。
 - SubThread 是 Thread 里主 agent 调度起来的子 agent。只拿 `Title + Workspace 路径约束` 包，不拿父全历史；首条消息为 `dispatch` 块。终态后 `wakeParent` 把摘要/失败回抛给父 Thread（父跑中只追加，父空闲起新 turn）。ID 同样为 `th_N`，`parentThreadId` 必填，`children` 恒空。`kind` 即 `ThreadKind`：`worker`（实现，可再开子） / `scout`（搜集，`ReadOnly`，禁开子） / `reviewer`（审 Diff，出 `verdict`，不自动合回）。
@@ -89,7 +89,7 @@ type Engine interface {
 ```
 cmd/tree/              // web server 启动器，薄（go run 起本地服务 + 开浏览器）
 internal/engine/       // scheduler+loop（含 spawn.go 子派发与唤醒、branches.go 项目筐、persist.go 落盘）
-internal/session/      // tree.go: Branch/Thread/SubThread/ThreadKind + store.go: br_ solo JSON 与 th_ jsonl 落盘
+internal/session/      // tree.go: Branch/Thread/SubThread/ThreadKind + store.go: br_ solo JSON 与 th_ 目录（meta.json + thread.jsonl 追加）落盘
 internal/providers/    // chat|responses|anthropic 转换器
 internal/tools/        // registry+exec+permission+mcp
 internal/transport/    // Engine iface + EventBus + http（REST/SSE）
