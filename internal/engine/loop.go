@@ -593,7 +593,13 @@ func (e *Engine) buildReq(branchID string) *providers.ChatReq {
 		msgs = append(msgs, pm)
 	}
 	var tdefs []providers.ToolDef
+	// subagent 不给 spawn 工具：Depth2/非 worker 调了也注定被拒（CanSpawn），
+	// 不如直接不下发，省 token 与无效 tool 往返。动态条件（归档/满员）仍走 toolresult。
+	canSpawn := b.Depth < session.MaxDepth && b.Kind == session.KindWorker
 	for _, t := range e.registry.List() {
+		if t.Name == "spawn" && !canSpawn {
+			continue
+		}
 		tdefs = append(tdefs, providers.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
 	}
 	return &providers.ChatReq{Messages: msgs, Tools: tdefs}

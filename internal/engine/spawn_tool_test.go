@@ -242,6 +242,44 @@ func TestSpawnIsReadOnly(t *testing.T) {
 	}
 }
 
+// TestBuildReqHidesSpawnFromSubagent：Depth2/scout/reviewer 收到的工具定义里没有 spawn
+// （调了也注定被拒，不如不下发）；Depth1 worker 保留。
+func TestBuildReqHidesSpawnFromSubagent(t *testing.T) {
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	dir := t.TempDir()
+	parent := e.CreateBranch(context.Background(), "父目标", []session.Workspace{{Path: dir}})
+	child, _, err := e.Spawn(context.Background(), parent.ID, "子任务", "做点事", session.KindWorker)
+	if err != nil {
+		t.Fatalf("spawn 失败: %v", err)
+	}
+	hasSpawn := func(id string) bool {
+		req := e.buildReq(id)
+		if req == nil {
+			t.Fatalf("buildReq(%s) 返回 nil", id)
+		}
+		for _, td := range req.Tools {
+			if td.Name == "spawn" {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasSpawn(parent.ID) {
+		t.Fatal("Depth1 worker 应看到 spawn 工具")
+	}
+	if hasSpawn(child.ID) {
+		t.Fatal("Depth2 子分支不应看到 spawn 工具")
+	}
+	// Depth1 scout 同样隐藏（CanSpawn 禁止 scout 再开子）。
+	scout := e.CreateBranch(context.Background(), "侦察", []session.Workspace{{Path: dir}})
+	e.mu.Lock()
+	e.branches[scout.ID].Kind = session.KindScout
+	e.mu.Unlock()
+	if hasSpawn(scout.ID) {
+		t.Fatal("scout 不应看到 spawn 工具")
+	}
+}
+
 // TestWakeParentOnChildDone 子成功/失败后父被唤醒：父多出 wake 消息且跑过新 turn。
 func TestWakeParentOnChildDone(t *testing.T) {
 	t.Run("成功唤醒", func(t *testing.T) {
