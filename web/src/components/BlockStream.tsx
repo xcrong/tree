@@ -45,15 +45,6 @@ function plainText(block: { content?: unknown }): string {
     .join("");
 }
 
-function isEmptyBranch(b: Branch): boolean {
-  for (const m of b.messages ?? []) {
-    for (const blk of m.Blocks ?? []) {
-      if ((blk.Text ?? "").trim() !== "") return false;
-    }
-  }
-  return true;
-}
-
 export default function BlockStream({
   branch,
   childrenBranches,
@@ -262,9 +253,6 @@ export default function BlockStream({
           onOpen={onOpenBranch}
         />
       ))}
-      {isEmptyBranch(branch) && childrenBranches.length === 0 && branch.depth !== 0 && (
-        <div className="stream-empty">在下方输入指令（Cmd+Enter 发送）</div>
-      )}
       {branch.depth !== 0 && (
         <div className="tail-input" onKeyDown={onInputKeyDown}>
           <BlockNoteView editor={input} editable={true} theme="light" />
