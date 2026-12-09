@@ -69,3 +69,10 @@ export interface StreamEvent {
   payload: unknown;
   at: string;
 }
+
+// provider：GET /api/providers -> [{id, model, current}]。
+export interface ProviderInfo {
+  id: string;
+  model: string;
+  current: boolean;
+}

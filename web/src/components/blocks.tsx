@@ -114,20 +114,21 @@ export function toSpans(messages: Message[]): Span[] {
   const spans: Span[] = [];
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
+    const blocks = Array.isArray(m?.Blocks) ? m.Blocks : [];
     if (m.Role === "user") {
-      const text = m.Blocks.filter((b) => b.Kind === "text").map((b) => b.Text).join("\n");
+      const text = blocks.filter((b) => b.Kind === "text").map((b) => b.Text).join("\n");
       if (text) spans.push({ view: "user", text });
       continue;
     }
     if (m.Role === "tool") {
-      const results = m.Blocks.filter((b) => b.Kind === "toolresult");
+      const results = blocks.filter((b) => b.Kind === "toolresult");
       const last = spans[spans.length - 1];
       if (last?.view === "tool") last.results.push(...results);
       else spans.push({ view: "tool", calls: [], results: [...results] });
       continue;
     }
     // assistant
-    for (const b of m.Blocks) {
+    for (const b of blocks) {
       if (b.Kind === "reasoning") spans.push({ view: "reasoning", text: b.Text });
       else if (b.Kind === "text") spans.push({ view: "assistant", text: b.Text });
       else if (b.Kind === "toolcall") {

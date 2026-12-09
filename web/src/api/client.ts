@@ -11,11 +11,38 @@
 //   GET    /api/events  (SSE，事件形如 {type, branchId, payload, at})
 //
 // 字段名：id/parentId/depth/kind/goal/status/workspaces。
-// 后端未就绪（fetch 失败/非 2xx）时调用方应降级到 src/api/mock.ts。
+// 后端未就绪（fetch 失败/非 2xx）时调用方显示离线空态，不编假数据。
 
-import type { Branch, StreamEvent } from "../types";
+import type { Block, Branch, Message, ProviderInfo, StreamEvent } from "../types";
 
 const BASE = "";
+
+// 后端 DTO 是小写键（role/blocks/kind/text/toolId/...），前端类型是大写键
+// （Role/Blocks/Kind/Text/...）：fetch 边界统一归一化，展示层只认大写。
+function toBlock(raw: any): Block {
+  const r = raw ?? {};
+  return {
+    Kind: r.kind ?? "",
+    Text: r.text ?? "",
+    ToolID: r.toolId ?? "",
+    Name: r.name ?? "",
+    Args: r.args ?? "",
+    IsErr: !!r.isErr,
+  };
+}
+
+function toMessage(raw: any): Message {
+  const r = raw ?? {};
+  return {
+    Role: r.role,
+    Blocks: Array.isArray(r.blocks) ? r.blocks.map(toBlock) : [],
+  };
+}
+
+function toBranch(raw: any): Branch {
+  const r = raw ?? {};
+  return { ...r, messages: Array.isArray(r.messages) ? r.messages.map(toMessage) : [] };
+}
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
@@ -37,7 +64,7 @@ export function getHealth(): Promise<Health> {
 }
 
 export function listBranches(): Promise<Branch[]> {
-  return req<Branch[]>("/api/branches");
+  return req<any[]>("/api/branches").then((list) => list.map(toBranch));
 }
 
 export function createBranch(input: {
@@ -46,14 +73,14 @@ export function createBranch(input: {
   kind?: string;
   workspaces?: Branch["workspaces"];
 }): Promise<Branch> {
-  return req<Branch>("/api/branches", {
+  return req<any>("/api/branches", {
     method: "POST",
     body: JSON.stringify(input),
-  });
+  }).then(toBranch);
 }
 
 export function getBranch(id: string): Promise<Branch> {
-  return req<Branch>(`/api/branches/${encodeURIComponent(id)}`);
+  return req<any>(`/api/branches/${encodeURIComponent(id)}`).then(toBranch);
 }
 
 export function promptBranch(id: string, text: string): Promise<{ taskId: string }> {
@@ -78,6 +105,19 @@ export function deleteBranch(id: string): Promise<void> {
 export function archiveBranch(id: string): Promise<Branch> {
   return req<Branch>(`/api/branches/${encodeURIComponent(id)}/archive`, {
     method: "POST",
+  });
+}
+
+// provider 列表与切换：GET /api/providers，POST /api/providers/current。
+// 后端未实现（501）或失败时调用方降级（保持本地选择）。
+export function listProviders(): Promise<ProviderInfo[]> {
+  return req<ProviderInfo[]>("/api/providers");
+}
+
+export function switchProvider(id: string): Promise<ProviderInfo> {
+  return req<ProviderInfo>("/api/providers/current", {
+    method: "POST",
+    body: JSON.stringify({ id }),
   });
 }
 

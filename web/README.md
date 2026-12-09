@@ -1,7 +1,7 @@
 # tree-web
 
 tree agent harness 的 Web UI（React + BlockNote）。只做展示与交互壳，
-以后端契约为准；后端未就绪时用本地 mock 照常渲染。
+以后端契约为准；后端未就绪时显示离线空态，不编任何假数据。
 
 ## 许可（必读）
 
@@ -19,13 +19,12 @@ tree agent harness 的 Web UI（React + BlockNote）。只做展示与交互壳�
 
 ```sh
 cd web
-pnpm install
-pnpm dev        # http://localhost:5173，/api 代理到 http://localhost:8080
-pnpm build
+bun install
+bun run dev     # http://localhost:5173，/api 代理到 Go 服务
+bun run build
 ```
 
-无后端时页面自动降级 mock（侧栏树 + 块流 + 输入块 + 状态栏均可渲染，
-侧栏出现 `mock` 角标）。
+无后端时页面显示离线空态（侧栏空、中央提示、输入禁用），不断言任何假数据。
 
 ## 布局（AGENTS.md §5）
 
@@ -42,13 +41,14 @@ pnpm build
 
 已按契约接好（`src/api/client.ts`）：
 
-- `GET /api/health`（启动探测，失败即 mock）
+- `GET /api/health`（启动探测，失败即离线空态）
 - `GET /api/branches` / `POST /api/branches`
 - `GET /api/branches/:id`
 - `POST /api/branches/:id/prompt`（body `{text}`，回 `{taskId}`）
 - `POST /api/branches/:id/interrupt`
 - `DELETE /api/branches/:id`
 - `POST /api/branches/:id/archive`
+- `GET /api/providers` / `POST /api/providers/current`（provider 列表与热切换）
 - `GET /api/events`（SSE，`{type, branchId, payload, at}`；收到后拉全量刷新）
 
 等后端 `--serve` 就绪：
@@ -58,10 +58,10 @@ pnpm build
 2. `prompt` 的增量流式（`turn.started/tool.started/finished/task.updated`）
    目前是“发完拉全量”，流式拼块等事件 type 定稿后再细化。
 3. `archive/delete` 按钮尚未接 UI（client 已备好），等分支生命周期联调时再加。
-4. 顶置文件/Diff 目前是 mock 展示（`MOCK_FILES/MOCK_DIFF_STAT`），
-   等后端 `Diff` 下发格式确定后替换。
+4. 顶置文件/Diff 暂无数据源（后端无 files 接口）：live 下隐藏，
+   等后端 `Diff` 下发格式确定后以 `FileDiffBar` 接真数据。
 
 ## 未验证项（声明）
 
-- 真机浏览器渲染 / IME 中文输入：仅 `pnpm build` 通过，未在浏览器实测。
+- 真机浏览器渲染 / IME 中文输入：仅 `bun run build` 通过，未在浏览器实测。
 - BlockNote 版本升级：锁定 `0.26.x` 核心三件；升级前重查 xl-* 污染。

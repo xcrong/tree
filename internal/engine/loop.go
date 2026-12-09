@@ -32,6 +32,7 @@ type Engine struct {
 	repoLocks map[string]*sync.RWMutex
 
 	provider providers.Provider
+	provMu   sync.RWMutex // provider 热切换锁：切换只影响新 turn，在跑 turn 保持旧实现
 	registry *tools.Registry
 	bus      *transport.EventBus
 
@@ -98,6 +99,25 @@ func (e *Engine) MaxIters() int {
 		return DefaultMaxIters
 	}
 	return e.maxIters
+}
+
+// getProvider 取当前 provider：runLoop 每 turn 取一次快照，
+// 在跑的 turn 不受切换影响。
+func (e *Engine) getProvider() providers.Provider {
+	e.provMu.RLock()
+	defer e.provMu.RUnlock()
+	return e.provider
+}
+
+// SetProvider 热切换 provider（不断事件泵）：新 turn 生效，
+// 在跑的 turn 保持旧实现。nil 直接忽略，防误清。
+func (e *Engine) SetProvider(p providers.Provider) {
+	if p == nil {
+		return
+	}
+	e.provMu.Lock()
+	defer e.provMu.Unlock()
+	e.provider = p
 }
 
 func (e *Engine) nextID() string {
@@ -486,6 +506,7 @@ func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 	slog.Info("runLoop 开始", "branch", branchID, "task", taskID, "maxIters", e.MaxIters())
 	e.bus.Publish(transport.Event{Type: transport.EventTurnStarted, BranchID: branchID, TaskID: taskID})
 	limit := e.MaxIters()
+	prov := e.getProvider() // turn 级快照：切换只影响新 turn
 	for iter := 0; iter < limit; iter++ {
 		if ctx.Err() != nil {
 			slog.Warn("runLoop 迭代前已取消", "branch", branchID, "task", taskID, "iter", iter+1, "elapsed", time.Since(loopStart))
@@ -503,7 +524,7 @@ func (e *Engine) runLoop(ctx context.Context, branchID, taskID string) {
 		var lastUsage providers.Usage
 		for attempt := 0; ; attempt++ {
 			provStart := time.Now()
-			msg, err = e.provider.Stream(ctx, *req, func(ev providers.StreamEvent) {
+			msg, err = prov.Stream(ctx, *req, func(ev providers.StreamEvent) {
 				if ev.Type == "usage" {
 					lastUsage = ev.Usage
 				}

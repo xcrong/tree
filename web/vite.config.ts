@@ -1,15 +1,15 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// dev 时 /api 代理到 Go 后端 `tree --serve`（默认 8080）。
-// 后端未就绪时前端自动降级本地 mock（见 src/api/mock.ts）。
+// dev 时 /api 代理到 Go 后端 `go run ./cmd/tree`（默认 3417）。
+// 后端未就绪时前端显示离线空态（App.tsx），不编假数据。
 export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
     proxy: {
       "/api": {
-        target: process.env.TREE_API_TARGET ?? "http://localhost:8080",
+        target: process.env.TREE_API_TARGET ?? "http://localhost:3417",
         changeOrigin: true,
       },
     },

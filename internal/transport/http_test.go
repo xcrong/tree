@@ -318,6 +318,108 @@ func TestHTTPEventsSSE(t *testing.T) {
 	}
 }
 
+// fakeProviders 是 providers 接口冒烟用的内存实现。
+type fakeProviders struct {
+	mu      sync.Mutex
+	all     []ProviderInfo
+	current string
+	failID  string // 该 id 切换时模拟构建失败
+}
+
+func (f *fakeProviders) ListProviders() []ProviderInfo {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := append([]ProviderInfo(nil), f.all...)
+	for i := range out {
+		out[i].Current = out[i].ID == f.current
+	}
+	return out
+}
+
+func (f *fakeProviders) SwitchProvider(id, model string) (ProviderInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.all {
+		if p.ID == id {
+			if id == f.failID {
+				return ProviderInfo{}, fmt.Errorf("构建供应商 %s 失败: 假错", id)
+			}
+			if model != "" {
+				p.Model = model
+			}
+			f.current = id
+			p.Current = true
+			return p, nil
+		}
+	}
+	return ProviderInfo{}, fmt.Errorf("未知供应商 %s", id)
+}
+
+// TestHTTPProviders 覆盖 providers 接口：未接通 501 → 列表 current 标记 →
+// 切换生效 → 未知 id 404 → 构建失败 500。
+func TestHTTPProviders(t *testing.T) {
+	srv, _, _ := newTestServer()
+	h := srv.Handler()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/providers", nil))
+	if rec.Code != 501 {
+		t.Fatalf("未接 providers 应 501，实际 %d", rec.Code)
+	}
+
+	fake := &fakeProviders{
+		all:     []ProviderInfo{{ID: "magpie", Model: "m-1"}, {ID: "other", Model: "m-2"}},
+		current: "magpie",
+		failID:  "other",
+	}
+	srv.SetProviders(fake)
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/providers", nil))
+	var list []ProviderInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || !list[0].Current || list[0].ID != "magpie" || list[0].Model != "m-1" {
+		t.Fatalf("列表不对: %s", rec.Body.String())
+	}
+
+	rec = postJSON(t, srv, "/api/providers/current", `{"id":""}`)
+	if rec.Code != 400 {
+		t.Fatalf("空 id 应 400，实际 %d", rec.Code)
+	}
+	rec = postJSON(t, srv, "/api/providers/current", `{"id":"nope"}`)
+	if rec.Code != 404 {
+		t.Fatalf("未知 id 应 404，实际 %d", rec.Code)
+	}
+	rec = postJSON(t, srv, "/api/providers/current", `{"id":"other"}`)
+	if rec.Code != 500 {
+		t.Fatalf("构建失败应 500，实际 %d 体=%s", rec.Code, rec.Body.String())
+	}
+	rec = postJSON(t, srv, "/api/providers/current", `{"id":"other","model":"m-9"}`)
+	if rec.Code != 500 {
+		t.Fatalf("构建失败与 model 无关，应 500，实际 %d", rec.Code)
+	}
+
+	fake.mu.Lock()
+	fake.failID = ""
+	fake.mu.Unlock()
+	rec = postJSON(t, srv, "/api/providers/current", `{"id":"other","model":"m-9"}`)
+	if rec.Code != 200 {
+		t.Fatalf("切换应 200，实际 %d 体=%s", rec.Code, rec.Body.String())
+	}
+	var info ProviderInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	if info.ID != "other" || info.Model != "m-9" || !info.Current {
+		t.Fatalf("切换回包不对: %s", rec.Body.String())
+	}
+	if got := fake.ListProviders(); !got[1].Current || got[0].Current {
+		t.Fatalf("切换后 current 未翻转: %+v", got)
+	}
+}
+
 // TestHTTPStaticHint 缺 dist 时根路径给可读提示页（不 500）。
 func TestHTTPStaticHint(t *testing.T) {
 	srv, _, _ := newTestServer()

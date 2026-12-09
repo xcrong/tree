@@ -8,15 +8,20 @@ export interface StatusInfo {
   backend: string;
 }
 
-const PROVIDERS = ["internal-mock", "openai-chat", "openai-responses", "anthropic"];
+// 后端 provider 候选为空时的静态兜底（离线空态下拉不空）。
+// live 下以上游 /api/providers 为准，经 App.options 传入。
+const FALLBACK_PROVIDERS = ["openai-chat", "openai-responses", "anthropic"];
 
 export default function StatusBar({
   status,
   onChange,
+  options,
 }: {
   status: StatusInfo;
   onChange: (s: StatusInfo) => void;
+  options?: string[];
 }) {
+  const list = options && options.length > 0 ? options : FALLBACK_PROVIDERS;
   return (
     <footer className="statusbar">
       <label className="status-item">
@@ -25,7 +30,7 @@ export default function StatusBar({
           value={status.provider}
           onChange={(e) => onChange({ ...status, provider: e.target.value })}
         >
-          {PROVIDERS.map((p) => (
+          {list.map((p) => (
             <option key={p} value={p}>
               {p}
             </option>

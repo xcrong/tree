@@ -35,7 +35,25 @@ type Server struct {
 	bus       *EventBus
 	staticDir string // ""=dist 缺失，全部非 API 走提示页
 	handler   http.Handler
+	provs     ProviderStore // nil=providers 接口未启用（main 必须 SetProviders）
 }
+
+// ProviderInfo 是 GET /api/providers 的一项：当前值标 Current。
+type ProviderInfo struct {
+	ID      string `json:"id"`
+	Model   string `json:"model"`
+	Current bool   `json:"current"`
+}
+
+// ProviderStore 是 provider 列表/切换能力：main 侧实现（持有配置 + 热切换），
+// engine 只换 Provider 实现。transport 不 import providers，避免上层依赖。
+type ProviderStore interface {
+	ListProviders() []ProviderInfo
+	SwitchProvider(id, model string) (ProviderInfo, error)
+}
+
+// SetProviders 接上 provider 列表/切换（main 组装时调一次）。
+func (s *Server) SetProviders(ps ProviderStore) { s.provs = ps }
 
 // NewServer 组装。bus 传 engine 共用的同一条 EventBus（SSE 才能收到 turn/tool 事件）；
 // bus 为 nil 时新建一条（只防 panic，事件会是空的，main 必须传同一条）。
@@ -65,6 +83,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/branches/{id}/interrupt", s.interrupt)
 	mux.HandleFunc("DELETE /api/branches/{id}", s.deleteBranch)
 	mux.HandleFunc("POST /api/branches/{id}/archive", s.archive)
+	mux.HandleFunc("GET /api/providers", s.listProviders)
+	mux.HandleFunc("POST /api/providers/current", s.switchProvider)
 	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("/", s.staticOrHint)
 	return mux
@@ -316,8 +336,51 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-// events 是全局 SSE 流：data: {type,branchId,parentId?,taskId?,callId?,payload,at}。
-// 心跳 25s 防代理掐线；客户端断开即退订（bus.Unsubscribe 只摘除不 close）。
+// listProviders 返回 provider 列表（id/model + 当前值标 Current）。
+// 未接 SetProviders 时 501：main 必须组装，单测裸 Server 允许缺省。
+func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
+	if s.provs == nil {
+		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("providers 未启用"))
+		return
+	}
+	out := s.provs.ListProviders()
+	if out == nil {
+		out = []ProviderInfo{}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// switchProvider 热切换 provider（不断事件泵）：{id, model?}（model 为空守
+// 当前配置值）。未知 id →404，构建失败 →500；在跑 turn 保持旧实现。
+func (s *Server) switchProvider(w http.ResponseWriter, r *http.Request) {
+	if s.provs == nil {
+		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("providers 未启用"))
+		return
+	}
+	var req struct {
+		ID    string `json:"id"`
+		Model string `json:"model"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.ID) == "" {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("id 为空"))
+		return
+	}
+	info, err := s.provs.SwitchProvider(strings.TrimSpace(req.ID), strings.TrimSpace(req.Model))
+	if err != nil {
+		if strings.Contains(err.Error(), "未知供应商") {
+			writeErr(w, r, http.StatusNotFound, err)
+		} else {
+			writeErr(w, r, http.StatusInternalServerError, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+// events 是全局 SSE 流：data: {type,branchId,parentId?,taskId?,callId?,payload,at}。// 心跳 25s 防代理掐线；客户端断开即退订（bus.Unsubscribe 只摘除不 close）。
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -418,8 +481,8 @@ func hintPage(w http.ResponseWriter, r *http.Request) {
 <h1>tree Web UI 未构建</h1>
 <p>静态目录 <code>web/dist</code> 不存在（<code>%s</code>）。后端 API 正常，前端在另一条线开发中。</p>
 <ol>
-<li>开发联调：进 <code>web/</code> 跑 <code>npm run dev</code>，把 proxy 指到本服务。</li>
-<li>构建：<code>npm run build</code> 产出 <code>web/dist</code> 后重启本服务。</li>
+<li>开发联调：进 <code>web/</code> 跑 <code>bun run dev</code>，把 proxy 指到本服务。</li>
+<li>构建：<code>bun run build</code> 产出 <code>web/dist</code> 后重启本服务。</li>
 </ol>
 <p>自查：<a href="/api/health">/api/health</a> 应返回 <code>{"ok":true}</code>。</p>
 </body></html>`, r.Host)

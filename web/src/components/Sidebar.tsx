@@ -4,7 +4,6 @@ interface Props {
   branches: Branch[];
   selectedId: string;
   onSelect: (id: string) => void;
-  mockMode: boolean;
 }
 
 function label(b: Branch): string {
@@ -13,7 +12,7 @@ function label(b: Branch): string {
   return `${tag}${kind}`;
 }
 
-export default function Sidebar({ branches, selectedId, onSelect, mockMode }: Props) {
+export default function Sidebar({ branches, selectedId, onSelect }: Props) {
   const roots = branches.filter((b) => b.depth === 0);
   const byParent = new Map<string, Branch[]>();
   for (const b of branches) {
@@ -52,7 +51,6 @@ export default function Sidebar({ branches, selectedId, onSelect, mockMode }: Pr
     <aside className="sidebar">
       <div className="sidebar-head">
         <span className="sidebar-title">Branches</span>
-        {mockMode && <span className="mock-badge">mock</span>}
       </div>
       <div className="tree">
         {roots.map(renderBranch)}
