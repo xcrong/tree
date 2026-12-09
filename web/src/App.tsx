@@ -88,7 +88,16 @@ export default function App() {
           firstBranch.threadIds.map((id) => getThread(id).catch(() => null)),
         );
         if (cancelled) return;
-        const full = settled.filter((t): t is Thread => t !== null);
+        const mains = settled.filter((t): t is Thread => t !== null);
+        // 子会话不在 Branch.threadIds 里（只在 parent.children 里），刷新必须二次 fan-out 拉子会话，否则刷新即丢。
+        const childIds = [...new Set(mains.flatMap((t) => t.children ?? []))].filter(
+          (id) => !mains.some((m) => m.id === id),
+        );
+        const settledSubs = childIds.length
+          ? await Promise.all(childIds.map((id) => getThread(id).catch(() => null)))
+          : [];
+        if (cancelled) return;
+        const full = [...mains, ...settledSubs.filter((t): t is Thread => t !== null)];
         setThreads(full);
         const visible = full.filter((t) => t.status !== "archived");
         setSelectedThreadId((visible.length > 0 ? visible[0] : full[0])?.id ?? "");
@@ -358,6 +367,7 @@ export default function App() {
   }, []);
 
   // 切 Branch 筐：换筐即按筐内 threadIds fan-out 拉全量并选中首个可见 Thread。
+  // 子会话同样二次 fan-out（只在 parent.children 里），否则切筐/刷新即丢子会话。
   const handleSelectBranch = useCallback(async (id: string) => {
     setSelectedBranchId(id);
     const target = branches.find((b) => b.id === id);
@@ -367,7 +377,14 @@ export default function App() {
       return;
     }
     const settled = await Promise.all(target.threadIds.map((tid) => getThread(tid).catch(() => null)));
-    const full = settled.filter((t): t is Thread => t !== null);
+    const mains = settled.filter((t): t is Thread => t !== null);
+    const childIds = [...new Set(mains.flatMap((t) => t.children ?? []))].filter(
+      (cid) => !mains.some((m) => m.id === cid),
+    );
+    const settledSubs = childIds.length
+      ? await Promise.all(childIds.map((tid) => getThread(tid).catch(() => null)))
+      : [];
+    const full = [...mains, ...settledSubs.filter((t): t is Thread => t !== null)];
     setThreads(full);
     const visible = full.filter((t) => t.status !== "archived");
     setSelectedThreadId((visible.length > 0 ? visible[0] : full[0])?.id ?? "");
