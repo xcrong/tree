@@ -49,6 +49,7 @@ type BranchView struct {
 	// 注意：ApplyEvent 补发的行暂无这三者（事件只带 goal），后续迭代补齐。
 	ParentID      string
 	HasDiff       bool
+	DiffText      string // Branch.Diff 原样（改动区底稿，无则空）
 	WorkspacePath string
 	// WS 是新建分支按行取工作区的全量（Repo/Scope/ReadOnly 都在内）：
 	// 侧栏“新建”按当前行 Workspace 调 CreateBranch，避免只带 Path 丢约束。
@@ -75,6 +76,7 @@ func viewOf(b session.Branch) BranchView {
 		CanFork:       b.CanFork() == nil,
 		ParentID:      b.ParentID,
 		HasDiff:       len(b.Diff) > 0,
+		DiffText:      string(b.Diff),
 		WorkspacePath: path,
 		WS:            append([]session.Workspace(nil), b.Workspaces...),
 	}
@@ -150,8 +152,13 @@ type Model struct {
 	// View 后不拷贝），只在窗口线程碰 Snapshot。
 	record     *codeeditor.Editor
 	feeds      map[string][]RenderedMsg // branchID → 该分支 feed（含回填+live），active 即 m.feed
-	centerTab  string                   // 中央次 tab：record|bubbles，默认 record
+	centerTab  string                   // 中央 tab：files|record|bubbles，默认 files
 	feedBranch string                   // m.feed 当前归属的分支（切分支时换 feed 用）
+	// 中央文件 tab（默认）：files[branchID] 存该分支工作区文件快照（元数据+选中+缓存），
+	// 切分支经 syncActiveFile 换文件（不另调 Engine）。单 editor/diff 常驻 model（指针稳定）。
+	files      map[string]fileState
+	fileEditor *codeeditor.Editor
+	fileDiff   *codeeditor.Diff
 	// 事件泵走 ui.Effect（dev/release 双通）：run 阻塞收 events，
 	// page 每帧声明 ui.Effect(c, m.pump, m.pumpGen)，Take 到即 Apply
 	// 然后 pumpGen++ 重挂。窗口线程外不再起手写 goroutine 碰窗口。
@@ -186,8 +193,11 @@ func NewModel(engine transport.Engine, root, chat session.Branch, provs []provid
 		reasonOpen:       map[int]*ui.CollapsibleState{},
 		record:           &codeeditor.Editor{},
 		feeds:            map[string][]RenderedMsg{},
-		centerTab:        centerTabRecord,
+		centerTab:        centerTabFiles,
 		feedBranch:       chat.ID,
+		files:            map[string]fileState{},
+		fileEditor:       &codeeditor.Editor{},
+		fileDiff:         &codeeditor.Diff{},
 		settingsDefault:  current,
 		settingsMaxSubs:  "4",
 		settingsMaxIters: strconv.Itoa(enginepkg.DefaultMaxIters),
@@ -246,6 +256,7 @@ func NewModel(engine transport.Engine, root, chat session.Branch, provs []provid
 // NewModel 签名不动（多处单测在用），main 在 LoadBranches 后调一次补齐侧栏。
 // 另把各分支 Messages 按 Hydrate 同口径预填 feeds[ID]：中央 editor 切分支即换，
 // 不另调 Engine。active 的 m.feed 本次不动，等 Hydrate 覆盖（main 紧随调一次）。
+// 另补 files 元数据（Dir/ReadOnly/HasDiff/DiffText，选中与缓存保留）：中央文件切分支即换。
 func (m *Model) SetBranches(root session.Branch, all []session.Branch) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -263,6 +274,25 @@ func (m *Model) SetBranches(root session.Branch, all []session.Branch) {
 			continue
 		}
 		m.feeds[b.ID] = feedFromBranch(b)
+	}
+	if m.files == nil {
+		m.files = map[string]fileState{}
+	}
+	for _, b := range append([]session.Branch{root}, all...) {
+		if b.ID == "" {
+			continue
+		}
+		meta := fileEntryFor(viewOf(b))
+		if ent, ok := m.files[b.ID]; ok && ent.Dir == meta.Dir {
+			ent.ReadOnly = meta.ReadOnly
+			ent.HasDiff = meta.HasDiff
+			ent.DiffText = meta.DiffText
+			m.files[b.ID] = ent
+		} else if _, ok := m.files[b.ID]; !ok {
+			m.files[b.ID] = meta
+		} else {
+			m.files[b.ID] = meta
+		}
 	}
 	// active 若已有 live 增量（Send 乐观行）则保留：只在 feeds 缺 active 时补空。
 	if _, ok := m.feeds[m.branchID]; !ok {
@@ -337,6 +367,7 @@ func feedFromBranch(b session.Branch) []RenderedMsg {
 // Engine.Messages 是唯一真相（user/assistant/tool 全在），Model.feed 只是展示。
 // 重启前 feed 只活在内存，重启后必须重放一次，否则侧栏有分支、聊天是空的。
 // 口径见 feedFromBranch；另同步 feeds[ID]，中央 editor 下帧即换。
+// 另同步 files[ID] 元数据（选中与缓存保留），中央文件下帧经 syncActiveFile 即换。
 func (m *Model) HydrateFeedFromBranch(b session.Branch) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -349,6 +380,20 @@ func (m *Model) HydrateFeedFromBranch(b session.Branch) {
 		// Hydrate 即切到该分支的 feed（main 启动恢复 active 用）。
 		m.branchID = b.ID
 		m.feedBranch = b.ID
+		if m.files == nil {
+			m.files = map[string]fileState{}
+		}
+		meta := fileEntryFor(viewOf(b))
+		if ent, ok := m.files[b.ID]; ok && ent.Dir == meta.Dir {
+			ent.ReadOnly = meta.ReadOnly
+			ent.HasDiff = meta.HasDiff
+			ent.DiffText = meta.DiffText
+			m.files[b.ID] = ent
+		} else if _, ok := m.files[b.ID]; !ok {
+			m.files[b.ID] = meta
+		} else {
+			m.files[b.ID] = meta
+		}
 	}
 	m.follow = true
 }
@@ -371,7 +416,7 @@ func orderedProviderIDs(provs []providers.CustomProvider) []string {
 }
 
 // Page 是窗口的声明：左树 + 中内容（对话/设置） + 底输入。
-// 中央默认是只读 editor（会话记录），气泡藏到次 tab（messages.go 三档口径不动）。
+// 中央默认是工作区文件（files.go），记录/气泡退为次 tab（record/messages 口径不动）。
 // Theme 跟 PageConfig.Theme（nil 则跟系统），全程只用 c.Theme() tokens。
 // 事件泵走 ui.Effect（dev/release 双通）：先声明再 Take，拿到即 Apply。
 func (m *Model) Page(c ui.C) {
@@ -379,9 +424,11 @@ func (m *Model) Page(c ui.C) {
 	if ui.Shortcut(c, ui.Primary, "enter") {
 		m.sendDraft()
 	}
-	// 分支切换跟换 feed：enterBranch 只改 branchID（messages.go 不动），
-	// 这里按 branchID 切 feed（feeds 预填自 SetBranches/Hydrate），editor/气泡同生效。
+	// 分支切换跟换 feed+文件：enterBranch 只改 branchID（messages.go 不动），
+	// 这里按 branchID 切 feed（feeds 预填自 SetBranches/Hydrate）与文件
+	// （files 预填自 SetBranches/Hydrate），文件/记录/气泡三者同生效。
 	m.syncActiveFeed()
+	m.syncActiveFile()
 	ui.Row(c).Fill().Children(func() {
 		m.sidebar(c)
 		ui.Column(c).Grow(1).Children(func() {
@@ -390,10 +437,13 @@ func (m *Model) Page(c ui.C) {
 				m.settings(c)
 			} else {
 				m.centerTabs(c)
-				if m.activeCenter() == centerTabBubbles {
+				switch m.activeCenter() {
+				case centerTabBubbles:
 					m.messages(c)
-				} else {
+				case centerTabRecord:
 					m.recordView(c)
+				default:
+					m.fileView(c)
 				}
 				m.chat(c)
 			}
@@ -650,6 +700,12 @@ func (m *Model) createBranchFrom(v BranchView) {
 	nb := m.engine.CreateBranch(context.Background(), goal, ws)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.files == nil {
+		m.files = map[string]fileState{}
+	}
+	if _, ok := m.files[nb.ID]; !ok {
+		m.files[nb.ID] = fileEntryFor(viewOf(nb))
+	}
 	for _, b := range m.branches {
 		if b.ID == nb.ID {
 			m.branchID = nb.ID
@@ -696,6 +752,9 @@ func (m *Model) deleteBranch(id string) {
 		}
 	}
 	m.branches = kept
+	if m.files != nil {
+		delete(m.files, id)
+	}
 	m.rebuildSideRowsLocked()
 	if m.branchID == id {
 		next := ""
@@ -770,7 +829,8 @@ func isTerminal(ev transport.Event) bool {
 }
 
 // ApplyEvent 把一条 Engine 事件并入展示状态，只在 UI 线程调用。
-// feed 变动后同步 feeds[active]，中央 editor 下帧即见。
+// feed 变动后同步 feeds[active]，中央 editor 下帧即见；
+// files 缺项即补空（中央文件下帧经 syncActiveFile 即换）。
 func (m *Model) ApplyEvent(ev transport.Event) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -804,6 +864,12 @@ func (m *Model) ApplyEvent(ev transport.Event) {
 			if _, ok := m.feeds[id]; !ok {
 				m.feeds[id] = nil
 			}
+			if m.files == nil {
+				m.files = map[string]fileState{}
+			}
+			if _, ok := m.files[id]; !ok {
+				m.files[id] = fileState{}
+			}
 		}
 		m.rebuildSideRowsLocked()
 		m.status = "新分支：" + goal
@@ -815,6 +881,9 @@ func (m *Model) ApplyEvent(ev transport.Event) {
 			}
 		}
 		m.branches = kept
+		if m.files != nil {
+			delete(m.files, ev.BranchID)
+		}
 		m.rebuildSideRowsLocked()
 		if m.branchID == ev.BranchID {
 			next := ""

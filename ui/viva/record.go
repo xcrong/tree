@@ -1,7 +1,7 @@
-// 中央记录 editor（只读先行）：内容是 active 分支会话记录。
+// 中央记录 tab（次 tab）：内容是 active 分支会话记录。
 // 来源即 Model.feed（Hydrate 回填含重启历史，不另调 Engine）。
 // 顶栏 Tool Activity 条保留（读 toolMode 同字段）；气泡 messages.go 三档口径不动，
-// 藏到次 tab（默认 record，次 tab bubbles），文件不删。
+// 藏到次 tab（默认文件，次 tab 记录/气泡）。
 package viva
 
 import (
@@ -12,8 +12,9 @@ import (
 	"github.com/vivaui/viva/ui/codeeditor"
 )
 
-// 中央次 tab：record 默认 editor，bubbles 旧气泡（保留回归）。
+// 中央 tab：files 默认工作区文件，record 会话记录，bubbles 旧气泡（保留回归）。
 const (
+	centerTabFiles   = "files"
 	centerTabRecord  = "record"
 	centerTabBubbles = "bubbles"
 )
@@ -22,8 +23,10 @@ func centerTabLabel(s string) string {
 	switch s {
 	case centerTabBubbles:
 		return "气泡"
-	default:
+	case centerTabRecord:
 		return "记录"
+	default:
+		return "文件"
 	}
 }
 
@@ -36,12 +39,15 @@ func (m *Model) activeCenter() string {
 	if m.centerTab == centerTabBubbles {
 		return centerTabBubbles
 	}
-	return centerTabRecord
+	if m.centerTab == centerTabRecord {
+		return centerTabRecord
+	}
+	return centerTabFiles
 }
 
-// centerTabs 是中央次 tab 条：默认记录（editor），次 tab 气泡（旧 messages）。
+// centerTabs 是中央 tab 条：默认文件，次 tab 记录（editor）/气泡（旧 messages）。
 func (m *Model) centerTabs(c ui.C) {
-	ui.Tabs(c, m.CenterTabPtr(), []string{centerTabRecord, centerTabBubbles}, centerTabLabel)
+	ui.Tabs(c, m.CenterTabPtr(), []string{centerTabFiles, centerTabRecord, centerTabBubbles}, centerTabLabel)
 }
 
 // RecordText 是中央 editor 的文本底稿（feed + toolMode 过滤 + 流式尾巴），供 view 与单测。

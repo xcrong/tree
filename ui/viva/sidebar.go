@@ -181,7 +181,7 @@ func (m *Model) sideTree(c ui.C) {
 		m.toggleSideRow(i)
 	}
 	if i, ok := m.tree.Chosen(); ok {
-		m.peekSideRow(i)
+		m.selectSideRow(i)
 	}
 }
 
@@ -416,8 +416,34 @@ func (m *Model) collapseAll() {
 	m.rebuildSideRowsLocked()
 }
 
-// peekSideRow 行被选中（点击/Enter）只在状态栏露出 goal + Workspace 路径：
-// 切会话上下文要连 feed 一起回填，归聊天区那条线，本迭代不碰。
+// selectSideRow 行被选中（点击/Enter）切到该分支：输入与顶栏跟过去，
+// 文件/记录/气泡下帧经 syncActiveFile/syncActiveFeed 一起换（Page 首同逻辑）。
+// 状态栏沿用 peek 的 goal + Workspace 路径。Workspace 角标在行内（非独立 hit），
+// 点角标区域即点中本行，同样切分支换文件。
+func (m *Model) selectSideRow(i int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if i < 0 || i >= len(m.sideRows) {
+		return
+	}
+	id := m.sideRows[i].view.ID
+	if id == "" {
+		return
+	}
+	for _, b := range m.branches {
+		if b.ID == id {
+			m.branchID = id
+			msg := b.Goal
+			if b.WorkspacePath != "" {
+				msg += " · " + b.WorkspacePath
+			}
+			m.status = msg
+			return
+		}
+	}
+}
+
+// peekSideRow 只看不切：状态栏露出 goal + Workspace 路径（保留供他处用）。
 func (m *Model) peekSideRow(i int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

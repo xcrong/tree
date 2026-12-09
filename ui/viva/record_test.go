@@ -15,7 +15,7 @@ import (
 	"github.com/xcrong/tree/internal/session"
 )
 
-// newRecordModel 是 editor 测试的共通 Model：默认 record tab（中央 editor）。
+// newRecordModel 是 editor 测试的共通 Model：显式切到 record tab（中央默认已是文件）。
 func newRecordModel(t *testing.T) *Model {
 	t.Helper()
 	ctx := context.Background()
@@ -23,7 +23,11 @@ func newRecordModel(t *testing.T) *Model {
 	ws := []session.Workspace{{Path: t.TempDir()}}
 	chat := eng.CreateBranch(ctx, "main", ws)
 	root := session.Branch{ID: "root", Depth: 0, Goal: "tree", Status: session.StatusPending, Workspaces: ws}
-	return NewModel(eng, root, chat, testProviders(), "magpie", eng.Subscribe())
+	m := NewModel(eng, root, chat, testProviders(), "magpie", eng.Subscribe())
+	m.mu.Lock()
+	m.centerTab = centerTabRecord
+	m.mu.Unlock()
+	return m
 }
 
 func openRecordDriver(t *testing.T, m *Model) (*app.Driver, *app.Invalidator) {
@@ -218,6 +222,9 @@ func TestRecordSendKeepsEditor(t *testing.T) {
 	chat := eng.CreateBranch(ctx, "main", ws)
 	root := session.Branch{ID: "root", Depth: 0, Goal: "tree", Status: session.StatusPending, Workspaces: ws}
 	m := NewModel(eng, root, chat, testProviders(), "magpie", eng.Subscribe())
+	m.mu.Lock()
+	m.centerTab = centerTabRecord
+	m.mu.Unlock()
 	if err := m.Send("hello-record"); err != nil {
 		t.Fatal(err)
 	}

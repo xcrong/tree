@@ -58,6 +58,9 @@ func TestComposerSwitchProvider(t *testing.T) {
 		{ID: "local", Kind: providers.KindChat, BaseURL: "http://127.0.0.1:9999", Model: "test", APIKeyEnv: "LOCAL_KEY"},
 	}
 	m := NewModel(eng, root, chat, provs, "magpie", eng.Subscribe())
+	m.mu.Lock()
+	m.centerTab = centerTabRecord
+	m.mu.Unlock()
 
 	if err := m.SwitchProvider("local"); err != nil {
 		t.Fatal(err)

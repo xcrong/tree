@@ -163,6 +163,9 @@ func TestInputAppears(t *testing.T) {
 	chat := eng.CreateBranch(ctx, "main", ws)
 	root := session.Branch{ID: "root", Depth: 0, Goal: "tree", Status: session.StatusPending, Workspaces: ws}
 	m := NewModel(eng, root, chat, testProviders(), "magpie", eng.Subscribe())
+	m.mu.Lock()
+	m.centerTab = centerTabRecord
+	m.mu.Unlock()
 
 	light := gfx.LightTheme()
 	page := ui.NewPage(ui.PageConfig{View: m.Page, Theme: &light})
