@@ -26,9 +26,6 @@ import { useLiveFeed } from "./hooks/useLiveFeed";
 
 const OFFLINE: StatusInfo = { provider: "", model: "", usage: "—", backend: "后端不可达" };
 
-// 新建会话默认标题（T6 名词英文，带空格；首轮成功后后端按首条 user 消息自动改写）。
-const NEW_THREAD_TITLE = "New Thread";
-
 export default function App() {
   // branches=项目筐列表（只装 Thread ID）；threads=会话列表（含 SubThread，用 parentThreadId 区分）。
   const [branches, setBranches] = useState<Branch[]>([]);
@@ -147,7 +144,7 @@ export default function App() {
   }, [branches]);
 
   // 新建会话走新路由：先定筐（选中会话所在筐，无选中用首筐，无筐先建筐），
-  // 再 POST /api/branches/{branchId}/threads。默认 New Thread，
+  // 再 POST /api/branches/{branchId}/threads。空标题后端回退占位，
   // 首轮成功后后端按首条 user 消息自动改写，thread.completed 全量刷新后侧栏/标题自动更新。
   // 继承当前选中会话的 providerId/model（如无则不传，后端按工种/全局回落）。
   // 新建防空：无可继承 workspaces（未选中或选中为空）时先弹绑定弹窗，填完再建；取消不建。
@@ -172,7 +169,6 @@ export default function App() {
     }
     try {
       const nt = await createThread(branchId, {
-        title: NEW_THREAD_TITLE,
         workspaces: ws,
         ...(selected?.providerId ? { providerId: selected.providerId } : {}),
         ...(selected?.model ? { model: selected.model } : {}),
@@ -285,7 +281,6 @@ export default function App() {
           setWsDialog(null);
         } else {
           const nt = await createThread(wsDialog.branchId, {
-            title: NEW_THREAD_TITLE,
             workspaces: [{ path }],
             ...(selected?.providerId ? { providerId: selected.providerId } : {}),
             ...(selected?.model ? { model: selected.model } : {}),

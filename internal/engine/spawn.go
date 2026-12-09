@@ -73,6 +73,13 @@ func deriveTitle(msgs []session.Message) string {
 	return truncRunes(t, 30)
 }
 
+// isPlaceholderTitle 认三种占位标题（需首轮改写）：TrimSpace 后为空、DefaultThreadTitle 与历史写死的 "New Thread"。
+// 第三项为历史存量兼容：前端曾写死带空格版，与后端默认差一空格致改写永不触发。
+func isPlaceholderTitle(title string) bool {
+	t := strings.TrimSpace(title)
+	return t == "" || t == session.DefaultThreadTitle || t == "New Thread"
+}
+
 // rewriteTitle 首轮成功后改写占位标题：主会话（无父）调 LLM 按首条消息起名，
 // 子会话沿用派发时给的名字（SpawnSubThread 建时已定名）；LLM 失败回退 deriveTitle 截断。
 // 标题在 completed 发布前落盘，前端一次刷新即拿到。
@@ -86,12 +93,12 @@ func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []sessi
 		return
 	}
 	if isThread {
-		if strings.TrimSpace(t.Title) != "" && t.Title != session.DefaultThreadTitle {
+		if !isPlaceholderTitle(t.Title) {
 			e.mu.Unlock()
 			return
 		}
 	} else {
-		if strings.TrimSpace(s.Title) != "" && s.Title != session.DefaultThreadTitle {
+		if !isPlaceholderTitle(s.Title) {
 			e.mu.Unlock()
 			return
 		}
@@ -118,14 +125,14 @@ func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []sessi
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if tt, ok := e.threads[threadID]; ok {
-		if strings.TrimSpace(tt.Title) == "" || tt.Title == session.DefaultThreadTitle {
+		if isPlaceholderTitle(tt.Title) {
 			tt.Title = title
 			e.saveThreadLocked(tt)
 		}
 		return
 	}
 	if ss, ok := e.subThreads[threadID]; ok {
-		if strings.TrimSpace(ss.Title) == "" || ss.Title == session.DefaultThreadTitle {
+		if isPlaceholderTitle(ss.Title) {
 			ss.Title = title
 			e.saveSubThreadLocked(ss)
 		}

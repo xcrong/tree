@@ -753,14 +753,14 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			if t, ok := e.threads[threadID]; ok {
 				t.Summary = msg.Text()
 				e.saveThreadLocked(t)
-				if strings.TrimSpace(t.Title) == "" || t.Title == session.DefaultThreadTitle {
+				if isPlaceholderTitle(t.Title) {
 					snap = append([]session.Message(nil), t.Messages...)
 					needTitle = true
 				}
 			} else if s, ok := e.subThreads[threadID]; ok {
 				s.Summary = msg.Text()
 				e.saveSubThreadLocked(s)
-				if strings.TrimSpace(s.Title) == "" || s.Title == session.DefaultThreadTitle {
+				if isPlaceholderTitle(s.Title) {
 					snap = append([]session.Message(nil), s.Messages...)
 					needTitle = true
 				}

@@ -397,6 +397,24 @@ func TestLLMTitleForMainThread(t *testing.T) {
 			t.Fatalf("标题请求应恰调 1 次，实际 %d", stub.titleCalls.Load())
 		}
 	})
+	t.Run("历史带空格占位也改写", func(t *testing.T) {
+		stub := &stubTitle{text: "收到这就去整理", title: "桌面整理"}
+		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
+		th := e.CreateThread(context.Background(), "New Thread", []session.Workspace{{Path: t.TempDir()}})
+		if th.Title != "New Thread" {
+			t.Fatalf("应保留传入的历史占位标题，实际 %q", th.Title)
+		}
+		if _, err := e.Prompt(context.Background(), th.ID, "帮我把桌面文件按类型整理到文件夹"); err != nil {
+			t.Fatal(err)
+		}
+		done := waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+		if done.Title != "桌面整理" {
+			t.Fatalf("历史占位标题应被 LLM 改写，实际 %q", done.Title)
+		}
+		if stub.titleCalls.Load() != 1 {
+			t.Fatalf("标题请求应恰调 1 次，实际 %d", stub.titleCalls.Load())
+		}
+	})
 	t.Run("失败回退截断", func(t *testing.T) {
 		stub := &stubTitle{text: "收到", title: "用不上", errTitle: true}
 		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
