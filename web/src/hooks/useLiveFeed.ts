@@ -1,0 +1,243 @@
+import { useEffect, useState } from "react";
+import type { Status } from "../types";
+import type { StatusInfo } from "../components/StatusBar";
+import { getThread, subscribeEvents } from "../api/client";
+import type { Thread } from "../types";
+
+export interface LiveBuf {
+  text: string;
+  thinking: string;
+  summary: string;
+  tool: string;
+}
+
+const EMPTY_BUF: LiveBuf = { text: "", thinking: "", summary: "", tool: "" };
+
+// SSE + liveMap 增量聚合：原来全挤在 App.tsx 的大 useEffect 里，这里收敛一处。
+// - 流式 delta（text/reasoning/summary/tool_args）攒在局部 pending，rAF 一帧 flush 一次 setLiveMap，
+//   把 50-100evt/s 合成 60fps（Vercel streamdown 同理），肉眼无差、React 压力降一个数量级。
+// - 结构性事件（turn_started/tool_started/终态/删除）直接改 liveMap 并丢弃该会话 pending，防旧增量清空后又冒出来。
+// - turn_started/终态之外的 task.updated 未知载荷不拉全量，避免逐 delta 轰后端；
+//   tool_finished/completed/failed/interrupted 才拉全量兜底（后端只在完成时落盘）。
+export function useLiveFeed({
+  online,
+  showArchived,
+  setThreads,
+  setSelectedThreadId,
+  setStatus,
+}: {
+  online: boolean;
+  showArchived: boolean;
+  setThreads: React.Dispatch<React.SetStateAction<Thread[]>>;
+  setSelectedThreadId: React.Dispatch<React.SetStateAction<string>>;
+  setStatus: React.Dispatch<React.SetStateAction<StatusInfo>>;
+}) {
+  const [liveMap, setLiveMap] = useState<Record<string, LiveBuf>>({});
+
+  useEffect(() => {
+    if (!online) return;
+    type Pending = Record<string, LiveBuf>;
+    const pending: Pending = {};
+    let raf = 0;
+    const flushPending = () => {
+      raf = 0;
+      const keys = Object.keys(pending);
+      if (keys.length === 0) return;
+      const snap: Pending = {};
+      for (const k of keys) {
+        snap[k] = pending[k];
+        delete pending[k];
+      }
+      setLiveMap((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [tid, d] of Object.entries(snap)) {
+          if (!d.text && !d.thinking && !d.summary && !d.tool) continue;
+          const cur = next[tid] ?? { ...EMPTY_BUF };
+          next[tid] = {
+            text: cur.text + d.text,
+            thinking: cur.thinking + d.thinking,
+            summary: cur.summary + d.summary,
+            tool: cur.tool + d.tool,
+          };
+          changed = true;
+        }
+        return changed ? next : prev;
+      });
+    };
+    const queueDelta = (tid: string, field: keyof LiveBuf, d: string) => {
+      if (!d) return;
+      const cur = pending[tid] ?? { ...EMPTY_BUF };
+      cur[field] += d;
+      pending[tid] = cur;
+      if (!raf) raf = requestAnimationFrame(flushPending);
+    };
+    const dropPending = (tid: string) => {
+      delete pending[tid];
+    };
+    const refreshOne = (id: string) => {
+      getThread(id)
+        .then((t) =>
+          setThreads((prev) =>
+            prev.some((x) => x.id === t.id) ? prev.map((x) => (x.id === t.id ? t : x)) : [...prev, t],
+          ),
+        )
+        .catch(() => {
+          // 删后竞态：全量拉取已无此会话，本地摘除。
+          setThreads((prev) => prev.filter((x) => x.id !== id));
+          setSelectedThreadId((prev) => (prev === id ? "" : prev));
+        });
+    };
+    const removeSubtree = (id: string) => {
+      dropPending(id);
+      setThreads((prev) => {
+        const drop = new Set<string>([id]);
+        let grown = true;
+        while (grown) {
+          grown = false;
+          for (const t of prev) {
+            if (t.parentThreadId && drop.has(t.parentThreadId) && !drop.has(t.id)) {
+              drop.add(t.id);
+              grown = true;
+            }
+          }
+        }
+        return prev.filter((t) => !drop.has(t.id));
+      });
+      setSelectedThreadId((prev) => (prev === "" ? prev : prev === id ? "" : prev));
+      setLiveMap((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    };
+    const off = subscribeEvents(
+      (ev) => {
+        if (!ev.threadId) return;
+        const t = ev.type;
+        if (t === "thread.deleted") {
+          removeSubtree(ev.threadId);
+          return;
+        }
+        if (t === "thread.created") {
+          getThread(ev.threadId)
+            .then((th) =>
+              setThreads((prev) =>
+                prev.some((x) => x.id === th.id)
+                  ? prev.map((x) => (x.id === th.id ? th : x))
+                  : [...prev, th],
+              ),
+            )
+            .catch(() => {});
+          return;
+        }
+        if (t === "thread.archived") {
+          const p = ev.payload;
+          if (typeof p === "boolean") {
+            const archived = p;
+            setThreads((prev) =>
+              prev.map((x) =>
+                x.id === ev.threadId
+                  ? { ...x, status: archived ? ("archived" as Status) : ("pending" as Status) }
+                  : x,
+              ),
+            );
+            if (archived && !showArchived) {
+              setSelectedThreadId((prev) => (prev === ev.threadId ? "" : prev));
+            }
+          }
+          refreshOne(ev.threadId);
+          return;
+        }
+        if (t === "thread.turn_started") {
+          dropPending(ev.threadId);
+          setLiveMap((prev) => ({ ...prev, [ev.threadId]: { ...EMPTY_BUF } }));
+          setStatus((s) => ({ ...s, backend: "running…" }));
+          refreshOne(ev.threadId);
+          return;
+        }
+        if (t === "thread.task_updated") {
+          const p = ev.payload as unknown;
+          if (typeof p === "string") {
+            if (p.trim() !== "") setStatus((s) => ({ ...s, backend: p }));
+            return;
+          }
+          if (p && typeof p === "object") {
+            const o = p as Record<string, unknown>;
+            const kind = String(o.Type ?? o.type ?? "");
+            if (kind === "text_delta") {
+              const d = String(o.Text ?? o.text ?? "");
+              if (d) queueDelta(ev.threadId, "text", d);
+              return;
+            }
+            if (kind === "reasoning_delta") {
+              const d = String(o.Text ?? o.text ?? "");
+              if (d) queueDelta(ev.threadId, "thinking", d);
+              return;
+            }
+            if (kind === "reasoning_summary_delta") {
+              const d = String(o.Text ?? o.text ?? "");
+              if (d) queueDelta(ev.threadId, "summary", d);
+              return;
+            }
+            if (kind === "tool_args_delta") {
+              const d = String(o.ToolArgsDelta ?? o.toolArgsDelta ?? o.args ?? "");
+              if (d) queueDelta(ev.threadId, "tool", d);
+              return;
+            }
+            if (kind === "usage") {
+              const u = (o.Usage ?? o.usage ?? {}) as Record<string, unknown>;
+              const inp = u.InputTokens ?? u.inputTokens ?? u.input_tokens;
+              const out = u.OutputTokens ?? u.outputTokens ?? u.output_tokens;
+              if (typeof inp === "number" || typeof out === "number") {
+                setStatus((s) => ({ ...s, usage: `in ${inp ?? "—"} / out ${out ?? "—"}` }));
+              }
+              return;
+            }
+            if (kind === "done") return;
+          }
+          return;
+        }
+        if (t === "thread.tool_started") {
+          const name = (ev.payload as unknown)?.toString?.() ?? "";
+          if (name) setStatus((s) => ({ ...s, backend: `tool: ${name}` }));
+          dropPending(ev.threadId);
+          setLiveMap((prev) => {
+            if (!(ev.threadId in prev)) return prev;
+            const next = { ...prev };
+            next[ev.threadId] = { ...EMPTY_BUF };
+            return next;
+          });
+          return;
+        }
+        if (t === "thread.tool_finished") {
+          refreshOne(ev.threadId);
+          return;
+        }
+        if (t === "thread.completed" || t === "thread.failed" || t === "thread.interrupted") {
+          dropPending(ev.threadId);
+          setLiveMap((prev) => {
+            if (!(ev.threadId in prev)) return prev;
+            const next = { ...prev };
+            delete next[ev.threadId];
+            return next;
+          });
+          if (t === "thread.completed") setStatus((s) => ({ ...s, backend: "connected（/api）" }));
+          else if (t === "thread.failed") setStatus((s) => ({ ...s, backend: "failed，见日志" }));
+          else setStatus((s) => ({ ...s, backend: "cancelled" }));
+          refreshOne(ev.threadId);
+          return;
+        }
+        refreshOne(ev.threadId);
+      },
+      () => {},
+    );
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      off();
+    };
+  }, [online, showArchived, setThreads, setSelectedThreadId, setStatus]);
+
+  return { liveMap, setLiveMap };
+}

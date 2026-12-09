@@ -18,10 +18,11 @@ import {
   listBranches,
   listProviders,
   promptThread,
-  subscribeEvents,
   switchProvider,
   toErrorMessage,
 } from "./api/client";
+import { collectSubtreeIds, loadBranchFullThreads } from "./api/threads";
+import { useLiveFeed } from "./hooks/useLiveFeed";
 
 const OFFLINE: StatusInfo = { provider: "", model: "", usage: "—", backend: "后端不可达" };
 
@@ -47,15 +48,19 @@ export default function App() {
   const [wsDialog, setWsDialog] = useState<{ mode: "bind"; threadId: string } | { mode: "create"; branchId: string } | null>(null);
   const [wsSaving, setWsSaving] = useState(false);
   const [wsError, setWsError] = useState("");
-  // 流式增量：task.updated 的 text/reasoning/reasoning_summary/tool 增量按 threadId 累积，
-  // 完成/失败/中断时清掉并以全量兜底（后端只在完成时落盘，增量期 getThread 无新内容）。
-  const [liveMap, setLiveMap] = useState<
-    Record<string, { text: string; thinking: string; summary: string; tool: string }>
-  >({});
+
+  // 流式增量 + SSE 订阅收敛到 useLiveFeed（rAF 节流聚合 delta，终态清增量并拉全量兜底）。
+  const { liveMap, setLiveMap } = useLiveFeed({
+    online,
+    showArchived,
+    setThreads,
+    setSelectedThreadId,
+    setStatus,
+  });
 
   // 启动探活：health 通即 live（空列表也是 live，走空态）；
   // 不通只显示离线空态，不编任何假数据。
-  // branches 只装 ID：逐个取筐内 threadIds 并 fan-out 拉全量（GET /api/threads/{id} 即全量，无需二次补拉）。
+  // branches 只装 ID：筐内 threadIds 走 loadBranchFullThreads fan-out 拉全量（含 SubThread 二次拉取）。
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -84,20 +89,8 @@ export default function App() {
           return;
         }
         setSelectedBranchId(firstBranch.id);
-        const settled = await Promise.all(
-          firstBranch.threadIds.map((id) => getThread(id).catch(() => null)),
-        );
+        const full = await loadBranchFullThreads(firstBranch);
         if (cancelled) return;
-        const mains = settled.filter((t): t is Thread => t !== null);
-        // 子会话不在 Branch.threadIds 里（只在 parent.children 里），刷新必须二次 fan-out 拉子会话，否则刷新即丢。
-        const childIds = [...new Set(mains.flatMap((t) => t.children ?? []))].filter(
-          (id) => !mains.some((m) => m.id === id),
-        );
-        const settledSubs = childIds.length
-          ? await Promise.all(childIds.map((id) => getThread(id).catch(() => null)))
-          : [];
-        if (cancelled) return;
-        const full = [...mains, ...settledSubs.filter((t): t is Thread => t !== null)];
         setThreads(full);
         const visible = full.filter((t) => t.status !== "archived");
         setSelectedThreadId((visible.length > 0 ? visible[0] : full[0])?.id ?? "");
@@ -112,230 +105,6 @@ export default function App() {
       cancelled = true;
     };
   }, []);
-
-  // SSE：live 才订阅增量事件（统一 thread.*，按 threadId 映射到新 state）。
-  // created/deleted/archived 走结构化更新（免全量拉）；turn/tool 等走单会话刷新；
-  // 刷新 404（删后竞态）时摘除本地项，选中被删则清空选中由空态承接。
-  // 流式：turn_started 建空增量并拉一次（拿 user 消息 + running）；
-  // task.updated 只拼 liveMap 不拉全量（后端增量期落盘无新内容，逐 delta 拉全量既浪费又无显示）；
-  // tool.finished 拉一次（toolresult 已落盘）；completed/failed/interrupted 清增量并拉全量兜底。
-  useEffect(() => {
-    if (!online) return;
-    // 流式 delta 聚合：SSE 10-30/s，直接每条 setState 会整棵 App 重渲染。
-    // 主流做法（Vercel streamdown 同理）：原始串攒在局部 pending，rAF 一帧 flush 一次 setLiveMap，
-    // 把 50-100evt/s 合成 60fps，肉眼无差、React 压力降一个数量级。
-    // 结构性事件（turn_started/tool_started/终态/删除）直接改 liveMap 并丢弃该会话 pending，防旧增量在清空后又冒出来。
-    type LiveBuf = { text: string; thinking: string; summary: string; tool: string };
-    const pending: Record<string, LiveBuf> = {};
-    let raf = 0;
-    const flushPending = () => {
-      raf = 0;
-      const keys = Object.keys(pending);
-      if (keys.length === 0) return;
-      const snap: Record<string, LiveBuf> = {};
-      for (const k of keys) {
-        snap[k] = pending[k];
-        delete pending[k];
-      }
-      setLiveMap((prev) => {
-        let changed = false;
-        const next = { ...prev };
-        for (const [tid, d] of Object.entries(snap)) {
-          if (!d.text && !d.thinking && !d.summary && !d.tool) continue;
-          const cur = next[tid] ?? { text: "", thinking: "", summary: "", tool: "" };
-          next[tid] = {
-            text: cur.text + d.text,
-            thinking: cur.thinking + d.thinking,
-            summary: cur.summary + d.summary,
-            tool: cur.tool + d.tool,
-          };
-          changed = true;
-        }
-        return changed ? next : prev;
-      });
-    };
-    const queueDelta = (tid: string, field: keyof LiveBuf, d: string) => {
-      if (!d) return;
-      const cur = pending[tid] ?? { text: "", thinking: "", summary: "", tool: "" };
-      cur[field] += d;
-      pending[tid] = cur;
-      if (!raf) raf = requestAnimationFrame(flushPending);
-    };
-    const dropPending = (tid: string) => {
-      delete pending[tid];
-    };
-    const refreshOne = (id: string) => {
-      getThread(id)
-        .then((t) =>
-          setThreads((prev) =>
-            prev.some((x) => x.id === t.id)
-              ? prev.map((x) => (x.id === t.id ? t : x))
-              : [...prev, t],
-          ),
-        )
-        .catch(() => {
-          // 删后竞态：全量拉取已无此会话，本地摘除。
-          setThreads((prev) => prev.filter((x) => x.id !== id));
-          setSelectedThreadId((prev) => (prev === id ? "" : prev));
-        });
-    };
-    // 本地级联摘除：删 Thread 时其子会话一并摘除（后端同样级联删并逐条发 thread.deleted，SSE 兜底）。
-    const removeSubtree = (id: string) => {
-      dropPending(id);
-      setThreads((prev) => {
-        const drop = new Set<string>([id]);
-        let grown = true;
-        while (grown) {
-          grown = false;
-          for (const t of prev) {
-            if (t.parentThreadId && drop.has(t.parentThreadId) && !drop.has(t.id)) {
-              drop.add(t.id);
-              grown = true;
-            }
-          }
-        }
-        return prev.filter((t) => !drop.has(t.id));
-      });
-      setSelectedThreadId((prev) => {
-        if (prev === "") return prev;
-        return prev === id ? "" : prev;
-      });
-      setLiveMap((prev) => {
-        if (!(id in prev)) return prev;
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-    };
-    const off = subscribeEvents(
-      (ev) => {
-        if (!ev.threadId) return;
-        const t = ev.type;
-        if (t === "thread.deleted") {
-          removeSubtree(ev.threadId);
-          return;
-        }
-        if (t === "thread.created") {
-          getThread(ev.threadId)
-            .then((th) =>
-              setThreads((prev) =>
-                prev.some((x) => x.id === th.id)
-                  ? prev.map((x) => (x.id === th.id ? th : x))
-                  : [...prev, th],
-              ),
-            )
-            .catch(() => {});
-          return;
-        }
-        if (t === "thread.archived") {
-          const p = ev.payload;
-          if (typeof p === "boolean") {
-            const archived = p;
-            setThreads((prev) =>
-              prev.map((x) =>
-                x.id === ev.threadId
-                  ? { ...x, status: archived ? ("archived" as const) : ("pending" as const) }
-                  : x,
-              ),
-            );
-            if (archived && !showArchived) {
-              setSelectedThreadId((prev) => (prev === ev.threadId ? "" : prev));
-            }
-          }
-          refreshOne(ev.threadId);
-          return;
-        }
-        if (t === "thread.turn_started") {
-          dropPending(ev.threadId);
-          setLiveMap((prev) => ({ ...prev, [ev.threadId]: { text: "", thinking: "", summary: "", tool: "" } }));
-          setStatus((s) => ({ ...s, backend: "running…" }));
-          refreshOne(ev.threadId);
-          return;
-        }
-        if (t === "thread.task_updated") {
-          const p = ev.payload as any;
-          if (typeof p === "string") {
-            // 后端重试提示（attempt N 重试）：只进状态栏，不刷会话。
-            if (p.trim() !== "") setStatus((s) => ({ ...s, backend: p }));
-            return;
-          }
-          if (p && typeof p === "object") {
-            const kind = (p.Type ?? p.type ?? "") as string;
-            if (kind === "text_delta") {
-              const d = (p.Text ?? p.text ?? "") as string;
-              if (d) queueDelta(ev.threadId, "text", d);
-              return;
-            }
-            if (kind === "reasoning_delta") {
-              const d = (p.Text ?? p.text ?? "") as string;
-              if (d) queueDelta(ev.threadId, "thinking", d);
-              return;
-            }
-            if (kind === "reasoning_summary_delta") {
-              const d = (p.Text ?? p.text ?? "") as string;
-              if (d) queueDelta(ev.threadId, "summary", d);
-              return;
-            }
-            if (kind === "tool_args_delta") {
-              const d = (p.ToolArgsDelta ?? p.toolArgsDelta ?? p.args ?? "") as string;
-              if (d) queueDelta(ev.threadId, "tool", d);
-              return;
-            }
-            if (kind === "usage") {
-              const u = (p.Usage ?? p.usage ?? {}) as any;
-              const inp = u.InputTokens ?? u.inputTokens ?? u.input_tokens;
-              const out = u.OutputTokens ?? u.outputTokens ?? u.output_tokens;
-              if (typeof inp === "number" || typeof out === "number") {
-                setStatus((s) => ({ ...s, usage: `in ${inp ?? "—"} / out ${out ?? "—"}` }));
-              }
-              return;
-            }
-            if (kind === "done") return;
-          }
-          // 未知 task.updated 载荷：不拉全量，避免逐 delta 轰后端。
-          return;
-        }
-        if (t === "thread.tool_started") {
-          const name = (ev.payload as any)?.toString?.() ?? "";
-          if (name) setStatus((s) => ({ ...s, backend: `tool: ${name}` }));
-          // 本轮 assistant 已落盘（appendAssistant 在 tool_started 之前），
-          // 清掉 live 避免“已持久化 + 还在 live 里”叠影；下一轮 delta 从空开始拼。
-          dropPending(ev.threadId);
-          setLiveMap((prev) => {
-            if (!(ev.threadId in prev)) return prev;
-            const next = { ...prev };
-            next[ev.threadId] = { text: "", thinking: "", summary: "", tool: "" };
-            return next;
-          });
-          return;
-        }
-        if (t === "thread.tool_finished") {
-          refreshOne(ev.threadId);
-          return;
-        }
-        if (t === "thread.completed" || t === "thread.failed" || t === "thread.interrupted") {
-          dropPending(ev.threadId);
-          setLiveMap((prev) => {
-            if (!(ev.threadId in prev)) return prev;
-            const next = { ...prev };
-            delete next[ev.threadId];
-            return next;
-          });
-          if (t === "thread.completed") setStatus((s) => ({ ...s, backend: "connected（/api）" }));
-          else if (t === "thread.failed") setStatus((s) => ({ ...s, backend: "failed，见日志" }));
-          else setStatus((s) => ({ ...s, backend: "cancelled" }));
-          refreshOne(ev.threadId);
-          return;
-        }
-        refreshOne(ev.threadId);
-      },
-      () => {},
-    );
-    return () => {
-      if (raf) cancelAnimationFrame(raf);
-      off();
-    };
-  }, [online, showArchived]);
 
   const visibleThreads = useMemo(
     () => (showArchived ? threads : threads.filter((t) => t.status !== "archived")),
@@ -367,24 +136,11 @@ export default function App() {
   }, []);
 
   // 切 Branch 筐：换筐即按筐内 threadIds fan-out 拉全量并选中首个可见 Thread。
-  // 子会话同样二次 fan-out（只在 parent.children 里），否则切筐/刷新即丢子会话。
   const handleSelectBranch = useCallback(async (id: string) => {
     setSelectedBranchId(id);
     const target = branches.find((b) => b.id === id);
-    if (!target || target.threadIds.length === 0) {
-      setThreads([]);
-      setSelectedThreadId("");
-      return;
-    }
-    const settled = await Promise.all(target.threadIds.map((tid) => getThread(tid).catch(() => null)));
-    const mains = settled.filter((t): t is Thread => t !== null);
-    const childIds = [...new Set(mains.flatMap((t) => t.children ?? []))].filter(
-      (cid) => !mains.some((m) => m.id === cid),
-    );
-    const settledSubs = childIds.length
-      ? await Promise.all(childIds.map((tid) => getThread(tid).catch(() => null)))
-      : [];
-    const full = [...mains, ...settledSubs.filter((t): t is Thread => t !== null)];
+    // loadBranchFullThreads 内部处理空筐/空列表，返回 [] 即清空。
+    const full = await loadBranchFullThreads(target);
     setThreads(full);
     const visible = full.filter((t) => t.status !== "archived");
     setSelectedThreadId((visible.length > 0 ? visible[0] : full[0])?.id ?? "");
@@ -439,17 +195,7 @@ export default function App() {
         setStatus((s) => ({ ...s, backend: "删除失败：运行中稍后重试，见控制台" }));
         return;
       }
-      const drop = new Set<string>([id]);
-      let grown = true;
-      while (grown) {
-        grown = false;
-        for (const t of threads) {
-          if (t.parentThreadId && drop.has(t.parentThreadId) && !drop.has(t.id)) {
-            drop.add(t.id);
-            grown = true;
-          }
-        }
-      }
+      const drop = collectSubtreeIds(threads, id);
       const next = threads.filter((t) => !drop.has(t.id));
       setThreads(next);
       if (drop.has(selectedThreadId)) {
@@ -583,9 +329,7 @@ export default function App() {
           if (!updated.some((p) => p.id === info.id)) {
             updated.push({ id: info.id, model: info.model, current: true });
           }
-          return updated.map((p) =>
-            p.id === info.id ? { ...p, model: info.model } : p,
-          );
+          return updated.map((p) => (p.id === info.id ? { ...p, model: info.model } : p));
         });
         setStatus({ ...next, provider: info.id, model: info.model });
       } catch {
@@ -619,7 +363,7 @@ export default function App() {
         setSending(false);
       }
     },
-    [selected, sending],
+    [selected, sending, setLiveMap],
   );
 
   const live = selectedThreadId ? (liveMap[selectedThreadId] ?? { text: "", thinking: "", summary: "", tool: "" }) : { text: "", thinking: "", summary: "", tool: "" };
@@ -650,11 +394,11 @@ export default function App() {
         allThreads={threads}
         selectedBranchId={selectedBranchId || selected?.branchId || branches[0]?.id || ""}
         selectedThreadId={selectedThreadId}
-        onSelectBranch={handleSelectBranch}
+        onSelectBranch={(id) => void handleSelectBranch(id)}
         onSelectThread={handleSelectThread}
-        onCreate={handleCreate}
-        onDelete={handleDelete}
-        onArchive={handleArchive}
+        onCreate={() => void handleCreate()}
+        onDelete={(id) => void handleDelete(id)}
+        onArchive={(id, archived) => void handleArchive(id, archived)}
         onSpawn={handleSpawn}
         showArchived={showArchived}
         onToggleArchived={() => setShowArchived((v) => !v)}
@@ -693,7 +437,7 @@ export default function App() {
             thread={displayThread}
             childSubThreads={childrenThreads}
             onOpenThread={handleSelectThread}
-            onSend={handleSend}
+            onSend={(text) => void handleSend(text)}
             sending={sending}
             liveText={live.text}
             liveThinking={live.thinking}
@@ -701,11 +445,7 @@ export default function App() {
           />
         </div>
       </main>
-      <StatusBar
-        status={status}
-        onChange={handleStatusChange}
-        providers={providers}
-      />
+      <StatusBar status={status} onChange={(next) => void handleStatusChange(next)} providers={providers} />
       {settingsOpen && (
         <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>
           <div
@@ -714,12 +454,7 @@ export default function App() {
             aria-label="设置"
             onClick={(e) => e.stopPropagation()}
           >
-            <Settings
-              online={online}
-              providers={providers}
-              onProvidersChange={setProviders}
-              onClose={() => setSettingsOpen(false)}
-            />
+            <Settings online={online} providers={providers} onProvidersChange={setProviders} onClose={() => setSettingsOpen(false)} />
           </div>
         </div>
       )}
@@ -733,7 +468,7 @@ export default function App() {
               defaultProviderId={target?.providerId}
               defaultModel={target?.model}
               providers={providers}
-              onConfirm={handleSpawnConfirm}
+              onConfirm={(input) => void handleSpawnConfirm(input)}
               onCancel={handleSpawnCancel}
             />
           );
