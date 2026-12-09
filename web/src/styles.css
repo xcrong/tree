@@ -66,8 +66,10 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 .span .role-tag { font-size: 11px; color: var(--dim); margin-bottom: 2px; }
 
 /* BlockNote 去气泡：历史 + 尾输入拼成一页，编辑器边框透明 */
-.stream.doc .bn-container, .tail-input .bn-container { border: none; background: transparent; }
-.stream.doc .bn-editor { padding: var(--s1) 0; }
+.stream.doc .bn-container, .tail-input .bn-container { border: none; background: transparent; box-shadow: none; }
+/* 两段 editor（历史只读 + 尾输入）都不画底：.bn-editor 默认刷白 + 圆角，
+   会在 #fafafa 页底上切出两张卡片，灰槽即色差来源；透明后整页同一底色 */
+.stream.doc .bn-editor, .tail-input .bn-editor { background-color: transparent; padding: var(--s1) 0; }
 /* 尾输入块：文档最后一块，可向上滚动，不贴底；与历史无缝拼成一页（无边框无底色） */
 .tail-input { min-height: 96px; margin-top: var(--s1); scroll-margin-bottom: 40vh; }
 
