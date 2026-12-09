@@ -1,10 +1,17 @@
-import { useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { BlockNoteView } from "@blocknote/mantine";
 import { createReactBlockSpec, useCreateBlockNote } from "@blocknote/react";
 import { BlockNoteSchema, defaultBlockSpecs } from "@blocknote/core";
 import "@blocknote/mantine/style.css";
 import type { Branch } from "../types";
 import { ToolRunBlock, toolRunBlock, type ToolItem } from "./toolrun";
+
+// live 每 delta 都触发 App 重渲染：历史 editor 是巨型文档，整树 diff 会堵住主线程
+// 导致“字到了但画不出来”。editor 实例引用全程稳定，用 memo 直接跳过重排，
+// 历史重建走 effect 内 history.replaceBlocks（命令式不受 memo 影响）。
+const MemoBlockNoteView = memo(
+  BlockNoteView as (props: { editor: any; editable?: boolean; theme?: string }) => JSX.Element,
+);
 
 // 中央单文档（Notion 形）：历史只读 editor + 尾部输入 editor，无缝拼成一页。
 // 整页观感是一个编辑器，但只有最后一个 block 可编辑：历史实例 editable=false
@@ -338,10 +345,15 @@ export default function BlockStream({
     }
   }, [input, branchId]);
 
-  // 流式增量跟随滚动：有新 delta 时把 live 块滚进视口（历史区不动）。
+  // 流式增量跟随滚动：rAF 节流，避免每 delta 一次强制 layout 堵主线程。
   const liveRef = useRef<HTMLDivElement>(null);
+  const rafRef = useRef(0);
   useEffect(() => {
-    liveRef.current?.scrollIntoView({ block: "end" });
+    cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(() => {
+      liveRef.current?.scrollIntoView({ block: "end" });
+    });
+    return () => cancelAnimationFrame(rafRef.current);
   }, [liveText, liveThinking, liveTool]);
 
   const submitInput = () => {
@@ -377,7 +389,7 @@ export default function BlockStream({
 
   return (
     <div className="stream doc">
-      <BlockNoteView editor={history} editable={false} theme="light" />
+      <MemoBlockNoteView editor={history} editable={false} theme="light" />
       {showLive && (
         <div className="live-plain" ref={liveRef}>
           {liveThinking !== "" && <pre className="live-thinking">{liveThinking}</pre>}
@@ -390,7 +402,7 @@ export default function BlockStream({
       )}
       {branch.depth !== 0 && (
         <div className="tail-input" onKeyDown={onInputKeyDown}>
-          <BlockNoteView editor={input} editable={true} theme="light" />
+          <MemoBlockNoteView editor={input} editable={true} theme="light" />
         </div>
       )}
     </div>

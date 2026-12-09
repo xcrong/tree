@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { memo } from "react";
 import type { Branch } from "../types";
 
 interface Props {
@@ -32,7 +33,7 @@ function loadCollapsed(): Set<string> {
   }
 }
 
-export default function Sidebar({
+export default memo(function Sidebar({
   branches,
   selectedId,
   onSelect,
@@ -164,4 +165,4 @@ export default function Sidebar({
       </div>
     </aside>
   );
-}
+})
