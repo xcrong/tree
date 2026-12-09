@@ -37,7 +37,7 @@ type Event struct {
 	At       time.Time
 }
 
-// Engine 是 CLI/Web/Remote 共用的后端接口。
+// Engine 是后端接口（engine.Engine 实现，供 transport 挂载 REST+SSE）。
 // Approve 为形式 no-op（无审批门控，任意 callID 返回 nil）。
 // Delete/Archive 是侧栏最小集：Delete 删 map+落盘文件+父 Children 摘除
 // （Depth0 根筐不可删，子分支保留成孤儿由侧栏兜底挂载）；

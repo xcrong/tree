@@ -2,7 +2,7 @@
 //
 // 只依赖标准库 + session/logging（import 铁律：internal/* 永不 import 任何 UI）。
 // Engine 接口不动：列表能力经本地 BranchStore 小接口补齐
-// （engine.Engine 已实现；CLI 不受影响）。
+// （engine.Engine 已实现）。
 // 静态用磁盘 web/dist（不用 go:embed）：web/ 是另一条并行活的地盘，
 // embed 会把“前端未构建” baked 进二进制且每次前端构建都要重编后端；
 // 磁盘挂载让前端构建产物即改即得，缺失 dist 时走可读提示页（不 500）。
