@@ -207,6 +207,73 @@ func (m *Model) SetBranches(root session.Branch, all []session.Branch) {
 	m.branches = views
 }
 
+// HydrateFeedFromBranch 把已恢复的 Engine 分支历史回填进消息流。
+// Engine.Messages 是唯一真相（user/assistant/tool 全在），Model.feed 只是展示。
+// 重启前 feed 只活在内存，重启后必须重放一次，否则侧栏有分支、聊天是空的。
+// 口径对齐 ApplyEvent：user/assistant 正文进 feed，tool 只留名字行（ToolDone=true），
+// toolresult 输出不进 feed（live 时也不展示），reasoning 进 reasoning 行。
+func (m *Model) HydrateFeedFromBranch(b session.Branch) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	feed := make([]RenderedMsg, 0, len(b.Messages))
+	for _, msg := range b.Messages {
+		switch msg.Role {
+		case "user":
+			var texts []string
+			for _, blk := range msg.Blocks {
+				if blk.Kind == "text" && strings.TrimSpace(blk.Text) != "" {
+					texts = append(texts, blk.Text)
+				}
+			}
+			if joined := strings.Join(texts, "\n"); strings.TrimSpace(joined) != "" {
+				feed = append(feed, RenderedMsg{Role: "user", Text: joined})
+			}
+		case "assistant":
+			var texts, reasonings []string
+			for _, blk := range msg.Blocks {
+				switch blk.Kind {
+				case "text":
+					if strings.TrimSpace(blk.Text) != "" {
+						texts = append(texts, blk.Text)
+					}
+				case "reasoning":
+					if strings.TrimSpace(blk.Text) != "" {
+						reasonings = append(reasonings, blk.Text)
+					}
+				case "toolcall":
+					name := blk.Name
+					if name == "" {
+						name = "tool"
+					}
+					feed = append(feed, RenderedMsg{Role: "tool", Text: name, ToolDone: true})
+				}
+			}
+			if joined := strings.Join(reasonings, "\n"); strings.TrimSpace(joined) != "" {
+				feed = append(feed, RenderedMsg{Role: "reasoning", Text: joined})
+			}
+			if joined := strings.Join(texts, "\n"); strings.TrimSpace(joined) != "" {
+				feed = append(feed, RenderedMsg{Role: "assistant", Text: joined})
+			}
+		case "tool":
+			// toolresult 输出 live 时也不进 feed，这里跳过，只保留 toolcall 行已展示的名字。
+			// 失败也一样，避免重启后刷屏。
+		default:
+			// 未知 Role 宁可展示原文也不丢：兜底找 text 块。
+			var texts []string
+			for _, blk := range msg.Blocks {
+				if blk.Kind == "text" && strings.TrimSpace(blk.Text) != "" {
+					texts = append(texts, blk.Text)
+				}
+			}
+			if joined := strings.Join(texts, "\n"); strings.TrimSpace(joined) != "" {
+				feed = append(feed, RenderedMsg{Role: msg.Role, Text: joined})
+			}
+		}
+	}
+	m.feed = feed
+	m.follow = true
+}
+
 // orderedProviderIDs 把 magpie 放首位，其余按原序。
 func orderedProviderIDs(provs []providers.CustomProvider) []string {
 	var out []string

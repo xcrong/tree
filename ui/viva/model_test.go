@@ -144,3 +144,37 @@ func firstN(ss []string, n int) []string {
 	}
 	return ss
 }
+
+// TestHydrateFeedFromBranch 重启回填：Engine 历史进 feed，tool 只留名字行。
+func TestHydrateFeedFromBranch(t *testing.T) {
+	eng := newStubEngine()
+	ws := []session.Workspace{{Path: t.TempDir()}}
+	root := session.Branch{ID: "root", Depth: 0, Goal: "tree", Status: session.StatusPending, Workspaces: ws}
+	chat := eng.CreateBranch(context.Background(), "main", ws)
+	m := NewModel(eng, root, chat, testProviders(), "magpie", eng.Subscribe())
+	b := session.Branch{
+		ID: "br_1", Depth: 1, Kind: session.KindWorker, Goal: "main",
+		Messages: []session.Message{
+			{Role: "user", Blocks: []session.Block{{Kind: "text", Text: "hi"}}},
+			{Role: "assistant", Blocks: []session.Block{
+				{Kind: "toolcall", Name: "list"},
+				{Kind: "text", Text: "done"},
+			}},
+			{Role: "tool", Blocks: []session.Block{{Kind: "toolresult", Text: "big-output-should-not-show"}}},
+		},
+	}
+	m.HydrateFeedFromBranch(b)
+	got := m.Messages()
+	if len(got) != 3 {
+		t.Fatalf("feed len = %d, want 3 (user/tool/assistant), got %+v", len(got), got)
+	}
+	if got[0].Role != "user" || got[0].Text != "hi" {
+		t.Fatalf("row0 = %+v, want user/hi", got[0])
+	}
+	if got[1].Role != "tool" || got[1].Text != "list" || !got[1].ToolDone {
+		t.Fatalf("row1 = %+v, want tool/list done", got[1])
+	}
+	if got[2].Role != "assistant" || got[2].Text != "done" {
+		t.Fatalf("row2 = %+v, want assistant/done", got[2])
+	}
+}

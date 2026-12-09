@@ -108,6 +108,9 @@ func run() error {
 	m.SyncMaxItersDisplay(eng.MaxIters())
 	// 恢复不止一个分支时侧栏补齐（NewModel 只摆 root+chat，签名不动）。
 	m.SetBranches(root, eng.ListBranches())
+	// 聊天回填：Engine.Messages 是真相，feed 只是展示。重启前 feed 只在内存，
+	// 这里重放一次，否则侧栏有分支、聊天是空的（tool 输出本就不进 feed）。
+	m.HydrateFeedFromBranch(chat)
 	m.AttachSwitcher(switcher)
 	m.SetUnsubscribe(func() { bus.Unsubscribe(events) })
 	slog.Info("模型就绪", "activeBranch", m.ActiveBranchID(), "log", logging.Path())
