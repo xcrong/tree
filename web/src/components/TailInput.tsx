@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type MouseEvent } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 
@@ -71,8 +71,18 @@ export default function TailInput({
     }
   }, [branchId, editor]);
 
+  // 尾块空白点击聚焦：复用同一 editor 实例，不重建；
+  // 落在 ProseMirror 内容区内的点击交由编辑器自身定位，
+  // 只有点到块内空白（尾块撑满后的剩余区域）才把光标放到末尾。
+  const handleWrapClick = (e: MouseEvent<HTMLDivElement>) => {
+    if (!editor) return;
+    const t = e.target as HTMLElement | null;
+    if (t && typeof t.closest === "function" && t.closest(".ProseMirror")) return;
+    editor.commands.focus("end");
+  };
+
   return (
-    <div className="tail-input">
+    <div className="tail-input" onClick={handleWrapClick}>
       <EditorContent editor={editor} />
     </div>
   );

@@ -60,7 +60,7 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 /* ---- 中央 ---- */
 .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .top-pinned { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); padding: var(--s3) var(--s4) 0; }
-.scroll { flex: 1; overflow-y: auto; padding: 20px var(--s5) 40vh; }
+.scroll { flex: 1; overflow-y: auto; padding: 20px var(--s5); }
 
 /* 流：单列全宽左对齐，无气泡 */
 .stream { display: flex; flex-direction: column; gap: var(--s4); max-width: 860px; }
@@ -94,7 +94,10 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 .orphan-code { font-size: 12px; background: #f7f7f7; border: 1px solid var(--border); border-radius: 6px; padding: var(--s2) var(--s3); white-space: pre-wrap; word-break: break-word; margin: 0; }
 
 /* 尾输入块：消息流最后一个可编辑段落，与历史无缝拼成一页（无边框无底色，不是 composer 卡片） */
-.tail-input { min-height: 96px; margin-top: var(--s1); scroll-margin-bottom: 40vh; }
+/* flex:1 把 .stream 剩余纵向空间吃掉（历史短时撑满可视区，内容超一屏时 .stream 按内容长高、照常滚动）； */
+/* min-height 兜底空态高度；cursor:text 提示整块可点输入；纯 CSS flex，无 JS 量高，无回流抖动。 */
+.stream:has(> .tail-input) { min-height: 100%; }
+.tail-input { flex: 1; min-height: 96px; margin-top: var(--s1); padding-bottom: 40vh; scroll-margin-bottom: 40vh; cursor: text; }
 .tail-input .tiptap, .tail-input .tail-editor { background: transparent; border: none; padding: var(--s1) 0; font-size: 13px; line-height: 1.7; outline: none; }
 .tail-input .tiptap p, .tail-input .tail-editor p { margin: 4px 0; }
 .tail-input .ProseMirror:focus { outline: none; }
