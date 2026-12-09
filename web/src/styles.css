@@ -79,12 +79,12 @@ body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", 
 .card-title { font-size: 12px; font-weight: 600; color: var(--dim); margin-bottom: var(--s2); }
 .status-card { background: #eef3ff; border-color: #c7d8ff; font-size: 13px; }
 
-/* 流式增量：后端 task.updated 逐 delta 拼出的临时块，completed 后由全量替换 */
-.live { border-color: #c7d8ff; background: #fbfdff; scroll-margin-bottom: 40vh; }
-.live-text { font-size: 13px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
-.live-text.dim { color: var(--dim); }
-.live-thinking { font-size: 12px; color: #666; background: #f4f4f5; border-radius: 6px; padding: var(--s2) var(--s3); white-space: pre-wrap; margin: 0 0 var(--s2); max-height: 160px; overflow-y: auto; }
-.live-tool { font-size: 12px; color: #444; background: #f7f7f7; border-radius: 6px; padding: var(--s2) var(--s3); white-space: pre-wrap; margin: var(--s2) 0 0; max-height: 160px; overflow-y: auto; }
+/* 流式增量：去卡片化，直接以正文排版缀在历史末尾，completed 后由全量替换 */
+.live-plain { scroll-margin-bottom: 40vh; text-align: left; }
+.live-plain .live-text { font-size: 13px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; text-align: left; }
+.live-plain .live-thinking, .live-plain .live-tool { font-size: 12px; color: #999; background: transparent; border: none; border-radius: 0; padding: 0; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow-y: auto; }
+.live-plain .live-thinking { margin: 0 0 var(--s1); }
+.live-plain .live-tool { margin: var(--s1) 0 0; }
 .cursor { display: inline-block; margin-left: 2px; color: var(--accent); animation: blink 1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 

@@ -220,36 +220,21 @@ export default function BlockStream({
 
   if (!branch) return <div className="stream-empty">左侧选择一个分支查看块流</div>;
 
-  const showLive = liveText !== "" || liveThinking !== "" || liveTool !== "";
   const running = branch.status === "running";
+  const showLive =
+    running || liveText !== "" || liveThinking !== "" || liveTool !== "";
 
   return (
     <div className="stream doc">
       <BlockNoteView editor={history} editable={false} theme="light" />
       {showLive && (
-        <div className="card live" ref={liveRef}>
-          <div className="card-title">assistant · streaming…</div>
+        <div className="live-plain" ref={liveRef}>
           {liveThinking !== "" && <pre className="live-thinking">{liveThinking}</pre>}
-          {liveText !== "" && (
-            <div className="live-text">
-              {liveText}
-              <span className="cursor">▍</span>
-            </div>
-          )}
-          {liveText === "" && liveThinking === "" && liveTool === "" && running && (
-            <div className="live-text dim">
-              thinking…<span className="cursor">▍</span>
-            </div>
-          )}
-          {liveTool !== "" && <pre className="live-tool">{liveTool}</pre>}
-        </div>
-      )}
-      {running && !showLive && (
-        <div className="card live" ref={liveRef}>
-          <div className="card-title">assistant · running…</div>
-          <div className="live-text dim">
-            waiting for first token…<span className="cursor">▍</span>
+          <div className="live-text">
+            {liveText}
+            <span className="cursor">▍</span>
           </div>
+          {liveTool !== "" && <pre className="live-tool">{liveTool}</pre>}
         </div>
       )}
       {childrenBranches.map((c) => (
