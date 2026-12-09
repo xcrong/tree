@@ -8,7 +8,8 @@ import (
 // 订阅者阻塞时 Publish 不卡死（直接丢弃）。
 func TestBusPublishNonBlocking(t *testing.T) {
 	b := NewEventBus()
-	_ = b.Subscribe() // 永不消费，填满 128 后应照常丢弃
+	sub := b.Subscribe() // 永不消费，填满后应照常丢弃
+	t.Cleanup(func() { b.Unsubscribe(sub) })
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -27,6 +28,7 @@ func TestBusPublishNonBlocking(t *testing.T) {
 func TestBusSubscribeReceives(t *testing.T) {
 	b := NewEventBus()
 	sub := b.Subscribe()
+	t.Cleanup(func() { b.Unsubscribe(sub) })
 	b.Publish(Event{Type: EventBranchCreated, BranchID: "b1"})
 	select {
 	case ev := <-sub:

@@ -68,7 +68,11 @@ func toAnthropicMessages(req ChatReq) (system string, messages []any) {
 					if b.Args != "" {
 						var v any
 						if err := json.Unmarshal([]byte(b.Args), &v); err == nil {
-							input = v.(map[string]any)
+							if m, ok := v.(map[string]any); ok {
+								input = m
+							} else {
+								input = map[string]any{"_raw": b.Args}
+							}
 						} else {
 							input = map[string]any{"_raw": b.Args}
 						}

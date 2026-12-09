@@ -84,8 +84,7 @@ func TestArchiveBranch(t *testing.T) {
 	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
 	ctx := context.Background()
-	m := e.CreateBranch(ctx, "main", []session.Workspace{{Path: dir}})
-	_ = m
+	_ = e.CreateBranch(ctx, "main", []session.Workspace{{Path: dir}})
 	b := e.CreateBranch(ctx, "b", nil)
 	if err := e.ArchiveBranch(b.ID, true); err != nil {
 		t.Fatalf("归档失败: %v", err)

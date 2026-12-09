@@ -1,6 +1,9 @@
 package session
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestDepthLimit(t *testing.T) {
 	b := &Branch{Depth: 2, Kind: KindWorker}
@@ -30,10 +33,32 @@ func TestKindForkPolicy(t *testing.T) {
 
 func TestRunningLimit(t *testing.T) {
 	if err := CheckRunningLimit(4); err == nil {
-		t.Fatal("4 个 running 时第 5 个应排队")
+		t.Fatal("4 个 running 时第 5 个应拒绝")
+	} else if !strings.Contains(err.Error(), "稍后重试") {
+		t.Fatalf("无真队列应提示稍后重试，实际 %v", err)
 	}
 	if err := CheckRunningLimit(3); err != nil {
 		t.Fatalf("3 个时应可跑: %v", err)
+	}
+}
+
+// TestDepthKindRules Depth0 根筐只调度不跑 LLM（fork 出 Depth1 由 Engine.Fork 保证，
+// CanFork 放行）；Depth>0 空 Kind 逃逸拒绝。
+func TestDepthKindRules(t *testing.T) {
+	root := &Branch{Depth: 0}
+	if err := root.CanFork(); err != nil {
+		t.Fatalf("Depth0 根筐应可 fork 出 Depth1: %v", err)
+	}
+	if err := root.ValidateDepth(); err != nil {
+		t.Fatalf("Depth0 空 Kind 应合法: %v", err)
+	}
+	empty := &Branch{Depth: 1}
+	if err := empty.ValidateDepth(); err == nil {
+		t.Fatal("Depth1 空 Kind 应拒绝（逃逸）")
+	}
+	empty2 := &Branch{Depth: 2, Kind: KindWorker}
+	if err := empty2.ValidateDepth(); err != nil {
+		t.Fatalf("Depth2 非空 Kind 应合法: %v", err)
 	}
 }
 

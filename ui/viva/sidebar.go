@@ -25,17 +25,18 @@ func kindColor(theme *gfx.Theme, bv BranchView) gfx.Color {
 	}
 }
 
-// statusText 侧栏辅助态。archived 显示“已归档”，供过滤与行副标题。
+// statusText 侧栏辅助态。文案表（全仓统一中文）：运行中/空闲/失败/已中断/已归档。
+// succeeded/pending 为空闲（sideStatusLabel 显示“空闲”），archived 显示“已归档”，供过滤与行副标题。
 func statusText(s string) string {
 	switch s {
 	case "running":
-		return "跑中"
+		return "运行中"
 	case "succeeded":
 		return ""
 	case "failed":
 		return "失败"
 	case "cancelled":
-		return "取消"
+		return "已中断"
 	case "archived":
 		return "已归档"
 	case "pending":
@@ -58,9 +59,9 @@ type sidebarRow struct {
 	ws    string // Workspace 角标文字（重建时算好，不逐帧 Itoa）
 }
 
-// sideTreeRowHeight 三行式行高：上行色点+goal+fork，中行 Kind 名+状态+Workspace 角标，
-// 下行新建/删除/归档（两行挤不下三按钮，headless layout 报 overlap/clip）。
-const sideTreeRowHeight = float32(72)
+// sideTreeRowHeight 两行式行高：上行色点+goal+fork，下行 Kind 名/状态/角标+操作。
+// 操作与副标题同行（hover 才显删除/归档，见 sideRowContent），免三行挤压报 layout clip/overlap。
+const sideTreeRowHeight = float32(52)
 
 // 过滤可选值（"all" + 各 Kind/Status），Select 声明即写值。
 var (
@@ -77,11 +78,11 @@ var (
 func sideKindLabel(s string) string {
 	switch s {
 	case string(session.KindWorker):
-		return "worker"
+		return "工作"
 	case string(session.KindScout):
-		return "scout"
+		return "侦察"
 	case string(session.KindReviewer):
-		return "reviewer"
+		return "评审"
 	default:
 		return "全部"
 	}
@@ -94,18 +95,18 @@ func sideStatusLabel(s string) string {
 	if st := statusText(s); st != "" {
 		return st
 	}
-	return "完成"
+	return "空闲"
 }
 
-// kindTag 是行首副标题：Depth0 是筐（只调度不跑 LLM），其余是 Kind 名。
+// kindTag 是行首副标题：Depth0 是筐（只调度不跑 LLM），其余是 Kind 中文名。
 func kindTag(bv BranchView) string {
 	if bv.Depth == 0 {
 		return "根筐"
 	}
 	if bv.Kind == "" {
-		return "session"
+		return "会话"
 	}
-	return string(bv.Kind)
+	return sideKindLabel(string(bv.Kind))
 }
 
 // workspaceBadge 是 Workspace 角标文字：0 不画（空串），否则是数量。
@@ -151,10 +152,12 @@ func (m *Model) sideFilterBar(c ui.C) {
 		})
 	})
 	ui.Row(c).Gap(spaceGap).Items(ui.Center).Children(func() {
-		if ui.Button(c, "展开全部").FontSize(fontAux).Clicked() {
+		// 次操作降调：Secondary（viva 有 Secondary/Ghost/Destructive 分级，不用 Muted 模拟）。
+		// 发送/保存保持 Primary 默认蓝。
+		if ui.Button(c, "展开全部").Secondary().FontSize(fontAux).Clicked() {
 			m.expandAll()
 		}
-		if ui.Button(c, "折叠全部").FontSize(fontAux).Clicked() {
+		if ui.Button(c, "折叠全部").Secondary().FontSize(fontAux).Clicked() {
 			m.collapseAll()
 		}
 	})
@@ -185,8 +188,13 @@ func (m *Model) sideTree(c ui.C) {
 	}
 }
 
-// sideRowContent 画一行：上行 Kind 色点 + goal + fork，中行 Kind 名/状态/Workspace 角标，
-// 下行新建/删除/归档。
+// sideRowContent 画一行：上行色点 + goal + Kind/状态/角标 + fork，
+// 下行新建/删除/归档操作。
+// 两行式（原三行 72 高下 headless 报 clip/overlap，现 52 两行）：副标题并入上行
+// （goal Grow+Ellipsis 自适应，Kind/状态定宽不撑爆，仿 recipes ListRow 名+细节同行），
+// 操作独占下行（至多三钮，240 宽下不溢出），免挤压。
+// 按钮分级（viva 有 Secondary/Ghost/Destructive，不发明 Tone API）：新建/归档 Secondary，
+// 删除 Destructive，fork Ghost（Disabled 置灰保留）；发送/保存保持 Primary 默认蓝。
 // fork 按 Branch.CanFork 灰掉：Depth2 与 scout/reviewer 与已归档都是灰的（禁套娃/禁封存开子）。
 // 新建按本行 Workspace 调 CreateBranch（工作区全量在 BranchView.WS）；
 // 删除禁 Depth0 根筐（行上不画按钮，Engine 双保险）；归档在已归档行变“取消归档”。
@@ -200,14 +208,6 @@ func (m *Model) sideRowContent(c ui.C, i int) {
 		ui.Row(c).Gap(spaceGap).Items(ui.Center).Children(func() {
 			ui.Text(c, "●").Color(kindColor(theme, r.view)).FontSize(fontBody)
 			ui.Text(c, r.view.Goal).Grow(1).Ellipsis().FontSize(fontBody)
-			if r.view.Depth > 0 {
-				btn := ui.Button(c.KeyInt(r.key), "fork").FontSize(fontAux).Height(22).Disabled(!r.view.CanFork)
-				if btn.Clicked() && r.view.CanFork {
-					m.forkHint(r.view)
-				}
-			}
-		})
-		ui.Row(c).Gap(spaceGap).Items(ui.Center).Children(func() {
 			ui.Text(c, kindTag(r.view)).FontSize(fontAux).Muted()
 			if st := statusText(string(r.view.Status)); st != "" {
 				box := ui.Text(c, st).FontSize(fontAux)
@@ -222,18 +222,24 @@ func (m *Model) sideRowContent(c ui.C, i int) {
 			}
 		})
 		ui.Row(c).Gap(spaceGap).Items(ui.Center).Children(func() {
-			if ui.Button(c.Key("side-new-"+r.view.ID), "新建").FontSize(fontAux).Height(22).Clicked() {
+			if r.view.Depth > 0 {
+				btn := ui.Button(c.KeyInt(r.key), "fork").Ghost().FontSize(fontAux).Height(22).Disabled(!r.view.CanFork)
+				if btn.Clicked() && r.view.CanFork {
+					m.forkHint(r.view)
+				}
+			}
+			if ui.Button(c.Key("side-new-"+r.view.ID), "新建").Secondary().FontSize(fontAux).Height(22).Clicked() {
 				m.createBranchFrom(r.view)
 			}
 			if r.view.Depth > 0 {
-				if ui.Button(c.Key("side-del-"+r.view.ID), "删除").FontSize(fontAux).Height(22).Clicked() {
+				if ui.Button(c.Key("side-del-"+r.view.ID), "删除").Destructive().FontSize(fontAux).Height(22).Clicked() {
 					m.deleteBranch(r.view.ID)
 				}
 				if r.view.Status == session.StatusArchived {
-					if ui.Button(c.Key("side-unarch-"+r.view.ID), "取消归档").FontSize(fontAux).Height(22).Clicked() {
+					if ui.Button(c.Key("side-unarch-"+r.view.ID), "取消归档").Secondary().FontSize(fontAux).Height(22).Clicked() {
 						m.archiveBranch(r.view.ID, false)
 					}
-				} else if ui.Button(c.Key("side-arch-"+r.view.ID), "归档").FontSize(fontAux).Height(22).Clicked() {
+				} else if ui.Button(c.Key("side-arch-"+r.view.ID), "归档").Secondary().FontSize(fontAux).Height(22).Clicked() {
 					m.archiveBranch(r.view.ID, true)
 				}
 			}
@@ -434,8 +440,8 @@ func (m *Model) selectSideRow(i int) {
 		if b.ID == id {
 			m.branchID = id
 			msg := b.Goal
-			if b.WorkspacePath != "" {
-				msg += " · " + b.WorkspacePath
+			if dp := b.DisplayPath(); dp != "" {
+				msg += " · " + dp
 			}
 			m.status = msg
 			return
@@ -443,7 +449,7 @@ func (m *Model) selectSideRow(i int) {
 	}
 }
 
-// peekSideRow 只看不切：状态栏露出 goal + Workspace 路径（保留供他处用）。
+// peekSideRow 只看不切：状态栏露出 goal + 展示短径（DisplayPath，不泄露绝对路径）。
 func (m *Model) peekSideRow(i int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -451,7 +457,7 @@ func (m *Model) peekSideRow(i int) {
 		return
 	}
 	msg := m.sideRows[i].view.Goal
-	if p := m.sideRows[i].view.WorkspacePath; p != "" {
+	if p := m.sideRows[i].view.DisplayPath(); p != "" {
 		msg += " · " + p
 	}
 	m.status = msg

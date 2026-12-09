@@ -98,6 +98,8 @@ func readFixture(t *testing.T, name string) []frame {
 
 func buildProvider(t *testing.T, kind providers.ProviderKind, srv *httptest.Server) providers.Provider {
 	t.Helper()
+	// 上一棒 config 收紧：api_key_env 为空即报错；单测用 Setenv 给哑 key（不碰 providers）。
+	t.Setenv("TREE_TEST_KEY_NONE", "dummy")
 	c := providers.CustomProvider{ID: "t", Kind: kind, BaseURL: srv.URL, APIKeyEnv: "TREE_TEST_KEY_NONE", Model: "m"}
 	p, err := c.Build(srv.Client())
 	if err != nil {
@@ -189,6 +191,14 @@ func TestExecRunsDirectly(t *testing.T) {
 	}
 	if len(done.Diff) == 0 {
 		t.Fatal("exec 前应写先存 Diff")
+	}
+	// Diff 本质是写审计（非文件快照）：须为含 call_id/name 的 JSON。
+	var audit map[string]string
+	if err := json.Unmarshal(done.Diff, &audit); err != nil {
+		t.Fatalf("Diff 应为审计 JSON，实际 %q: %v", string(done.Diff), err)
+	}
+	if audit["call_id"] == "" || audit["name"] == "" {
+		t.Fatalf("审计字段缺损（需 call_id/name 非空），实际 %v", audit)
 	}
 	assertNoApproval(t, sub)
 }

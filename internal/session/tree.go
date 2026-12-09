@@ -70,6 +70,8 @@ type Branch struct {
 
 // ValidateDepth 禁止超过两级会话。只看 Depth/Kind，不看 Status：
 // archived 是封存态，不改变层级语义。
+// Depth0 根筐只调度不跑 LLM，Kind 必须为空；Depth>0 为真实会话，Kind 必须非空
+// （空 Kind 逃逸会绕过 worker/scout/reviewer 的权限划分，默认拒绝）。
 func (b *Branch) ValidateDepth() error {
 	if b.Depth < 0 || b.Depth > MaxDepth {
 		return fmt.Errorf("depth %d 越界，最大 %d", b.Depth, MaxDepth)
@@ -77,10 +79,14 @@ func (b *Branch) ValidateDepth() error {
 	if b.Depth == 0 && b.Kind != "" {
 		return fmt.Errorf("Depth0 根筐不跑 LLM，Kind 必须为空")
 	}
+	if b.Depth > 0 && b.Kind == "" {
+		return fmt.Errorf("Depth%d 会话 Kind 不能为空", b.Depth)
+	}
 	return nil
 }
 
 // CanFork 只有 worker 且 Depth<2 能开子。Depth2 按钮灰掉。
+// Depth0 根筐只调度不跑 LLM，fork 出 Depth1 由 Engine.Fork 保证。
 // 已归档分支禁 fork（灰掉）：归档是封存，须先取消归档。
 func (b *Branch) CanFork() error {
 	if b.Status == StatusArchived {
@@ -105,10 +111,11 @@ func (b *Branch) DefaultCWD() (string, error) {
 	return "", fmt.Errorf("无可写 Workspace，跨仓必须显式指路径")
 }
 
-// CheckRunningLimit 同父下同时 running 上限 4，第 5 个排队。
+// CheckRunningLimit 同父下同时 running 上限 4，第 5 个拒绝。
+// 无真队列：调用方收到错误请稍后重试（由 UI 提示，不阻塞排队）。
 func CheckRunningLimit(running int) error {
 	if running >= MaxRunningSubs {
-		return fmt.Errorf("同父 running 已满 %d，请排队", MaxRunningSubs)
+		return fmt.Errorf("同父 running 已满 %d，请稍后重试", MaxRunningSubs)
 	}
 	return nil
 }

@@ -68,6 +68,25 @@ func (h branchHeader) branch(msgs []Message) Branch {
 	}
 }
 
+// validBranchID 校验分支 ID：拒空/超长/路径逃逸。
+// 允许白名单 br_<数字>|root，兼容历史；至少拒 `.`/`..`/`/` `\`/`..`子串/NUL。
+// 超长上限 128：防止超长文件名拖慢目录扫描。
+func validBranchID(id string) error {
+	if id == "" {
+		return fmt.Errorf("分支 ID 为空")
+	}
+	if len(id) > 128 {
+		return fmt.Errorf("分支 ID 过长 %q", id)
+	}
+	if id == "." || id == ".." || strings.Contains(id, "..") {
+		return fmt.Errorf("分支 ID 非法 %q", id)
+	}
+	if strings.ContainsAny(id, `/\`) || strings.ContainsRune(id, 0) {
+		return fmt.Errorf("分支 ID 非法 %q", id)
+	}
+	return nil
+}
+
 // SaveBranch 全量重写该分支的 jsonl：第一行分支头，后每行一个 Message。
 // tmp+rename 原子写，文件 0600。变异后全量重写（简单可靠，不做增量追加锁）。
 // 失败返回 error，调用方只 warn 不崩业务。
@@ -75,11 +94,8 @@ func SaveBranch(dir string, b Branch) error {
 	if dir == "" {
 		return fmt.Errorf("会话目录为空")
 	}
-	if b.ID == "" {
-		return fmt.Errorf("分支 ID 为空")
-	}
-	if strings.ContainsAny(b.ID, `/\`) {
-		return fmt.Errorf("分支 ID 非法 %q", b.ID)
+	if err := validBranchID(b.ID); err != nil {
+		return err
 	}
 	if err := ensureSessionsDir(dir); err != nil {
 		return err
@@ -106,22 +122,46 @@ func SaveBranch(dir string, b Branch) error {
 	tmpName := tmp.Name()
 	// CreateTemp 已是 0600；显式 Chmod 一次，防 umask/平台差异。
 	if _, err := tmp.WriteString(sb.String()); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
+		if cerr := tmp.Close(); cerr != nil {
+			slog.Warn("分支临时文件关闭失败（写失败后故意忽略）", "branch", b.ID, "err", cerr.Error())
+		}
+		if rerr := os.Remove(tmpName); rerr != nil && !os.IsNotExist(rerr) {
+			slog.Warn("分支临时文件清理失败（写失败后故意忽略）", "branch", b.ID, "err", rerr.Error())
+		}
 		return fmt.Errorf("分支 %s 写临时文件失败: %w", b.ID, err)
 	}
 	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
+		if cerr := tmp.Close(); cerr != nil {
+			slog.Warn("分支临时文件关闭失败（改权限失败后故意忽略）", "branch", b.ID, "err", cerr.Error())
+		}
+		if rerr := os.Remove(tmpName); rerr != nil && !os.IsNotExist(rerr) {
+			slog.Warn("分支临时文件清理失败（改权限失败后故意忽略）", "branch", b.ID, "err", rerr.Error())
+		}
 		return fmt.Errorf("分支 %s 改权限失败: %w", b.ID, err)
 	}
+	// 落盘顺序：tmp.Sync 落盘内容（崩溃防丢 rename），再 Close，再 rename。
+	// 无 dir Sync：目录项持久性靠 OS/rename 原子性兜底，跨平台 portable 取舍；
+	// 崩溃窗口内最多丢最后一次 Sync，由上层 Sync 重试补齐。
+	if err := tmp.Sync(); err != nil {
+		if cerr := tmp.Close(); cerr != nil {
+			slog.Warn("分支临时文件关闭失败（Sync 失败后故意忽略）", "branch", b.ID, "err", cerr.Error())
+		}
+		if rerr := os.Remove(tmpName); rerr != nil && !os.IsNotExist(rerr) {
+			slog.Warn("分支临时文件清理失败（Sync 失败后故意忽略）", "branch", b.ID, "err", rerr.Error())
+		}
+		return fmt.Errorf("分支 %s 同步临时文件失败: %w", b.ID, err)
+	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
+		if rerr := os.Remove(tmpName); rerr != nil && !os.IsNotExist(rerr) {
+			slog.Warn("分支临时文件清理失败（关文件失败后故意忽略）", "branch", b.ID, "err", rerr.Error())
+		}
 		return fmt.Errorf("分支 %s 关临时文件失败: %w", b.ID, err)
 	}
 	dst := filepath.Join(dir, b.ID+".jsonl")
 	if err := os.Rename(tmpName, dst); err != nil {
-		_ = os.Remove(tmpName)
+		if rerr := os.Remove(tmpName); rerr != nil && !os.IsNotExist(rerr) {
+			slog.Warn("分支临时文件清理失败（rename 失败后故意忽略）", "branch", b.ID, "err", rerr.Error())
+		}
 		return fmt.Errorf("分支 %s 落盘失败: %w", b.ID, err)
 	}
 	return nil
@@ -129,7 +169,9 @@ func SaveBranch(dir string, b Branch) error {
 
 // LoadAll 读 dir 下全部 *.jsonl，按 br_N 数字序排。
 // 目录不存在=首次启动，返回空不报错；按行读：坏消息行只 warn 跳过该行，
-// 不整文件丢；头行坏/空文件才跳过整文件。
+// 不整文件丢；头行坏/空文件/文件名与头 ID 不符才跳过整文件。
+// 收录后做 Children 清洗：去重+剔除自环+剪掉 dangling（指向不存在分支的边），
+// 防环/脏边导致 cancelDFS 栈溢出或侧栏挂空。
 func LoadAll(dir string) ([]Branch, error) {
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
@@ -147,6 +189,30 @@ func LoadAll(dir string) ([]Branch, error) {
 			out = append(out, b)
 		}
 	}
+	// Children 清洗：建存在集，先去重+剔自环，再剪 dangling。
+	present := make(map[string]bool, len(out))
+	for _, b := range out {
+		present[b.ID] = true
+	}
+	for i := range out {
+		seen := make(map[string]bool, len(out[i].Children))
+		kept := make([]string, 0, len(out[i].Children))
+		for _, cid := range out[i].Children {
+			if cid == out[i].ID {
+				continue
+			}
+			if seen[cid] {
+				continue
+			}
+			seen[cid] = true
+			if !present[cid] {
+				slog.Warn("会话 Children 指向缺失分支已剪枝", "branch", out[i].ID, "child", cid)
+				continue
+			}
+			kept = append(kept, cid)
+		}
+		out[i].Children = kept
+	}
 	sort.Slice(out, func(i, j int) bool {
 		ni, oki := BranchNum(out[i].ID)
 		nj, okj := BranchNum(out[j].ID)
@@ -162,7 +228,7 @@ func LoadAll(dir string) ([]Branch, error) {
 }
 
 // loadOne 读单个 jsonl：首非空行=分支头，其余每行一个 Message。
-// 坏消息行 warn 跳过该行；头行坏/读失败/空文件则整文件跳过（ok=false）。
+// 坏消息行 warn 跳过该行；头行坏/读失败/空文件/文件名与头 ID 不符则整文件跳过（ok=false）。
 func loadOne(path string) (Branch, bool) {
 	name := filepath.Base(path)
 	f, err := os.Open(path)
@@ -192,7 +258,8 @@ func loadOne(path string) (Branch, bool) {
 				return Branch{}, false
 			}
 			if want := h.ID + ".jsonl"; name != want {
-				slog.Warn("会话文件名与头 ID 不符", "file", name, "id", h.ID)
+				slog.Warn("会话文件名与头 ID 不符，整文件跳过", "file", name, "id", h.ID)
+				return Branch{}, false
 			}
 			continue
 		}
@@ -216,16 +283,13 @@ func loadOne(path string) (Branch, bool) {
 
 // DeleteBranchFile 删 sessions/<id>.jsonl：删除分支的落盘文件。
 // 文件不存在视为已删，返回 nil（幂等，重试不报错）；
-// ID 含 /\ 拒绝（与 SaveBranch 同口径，防路径逃逸）。
+// ID 非法拒绝（与 SaveBranch 同口径 validBranchID，防路径逃逸）。
 func DeleteBranchFile(dir, id string) error {
 	if dir == "" {
 		return fmt.Errorf("会话目录为空")
 	}
-	if id == "" {
-		return fmt.Errorf("分支 ID 为空")
-	}
-	if strings.ContainsAny(id, `/\`) {
-		return fmt.Errorf("分支 ID 非法 %q", id)
+	if err := validBranchID(id); err != nil {
+		return err
 	}
 	p := filepath.Join(dir, id+".jsonl")
 	if err := os.Remove(p); err != nil {

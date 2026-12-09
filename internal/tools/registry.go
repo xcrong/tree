@@ -1,5 +1,7 @@
 package tools
 
+import "sort"
+
 // ToolDef 是最小工具定义。
 type ToolDef struct {
 	Name        string
@@ -102,11 +104,12 @@ func (r *Registry) Get(name string) (ToolDef, bool) {
 	return t, ok
 }
 
-// List 列出全部工具。
+// List 列出全部工具（按 Name 排序，稳定输出供 prompt/单测断言）。
 func (r *Registry) List() []ToolDef {
 	out := make([]ToolDef, 0, len(r.tools))
 	for _, t := range r.tools {
 		out = append(out, t)
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }

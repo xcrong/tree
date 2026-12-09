@@ -1,13 +1,16 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/xcrong/tree/internal/session"
 )
@@ -19,6 +22,7 @@ type Result struct {
 }
 
 // Execute 分发执行 read/list/write/exec。全放行无审批；唯一硬拦是 Scope 越界。
+// 参数类型严格校验：path/cmd/cwd/content 到场必须为 string，否则报错。
 func Execute(ctx context.Context, b *session.Branch, toolName, argsJSON string) (Result, error) {
 	var args map[string]any
 	if argsJSON != "" {
@@ -28,27 +32,74 @@ func Execute(ctx context.Context, b *session.Branch, toolName, argsJSON string) 
 	}
 	switch toolName {
 	case "read":
-		p, _ := args["path"].(string)
+		p, err := stringArg(args, "path", false)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
 		return runRead(b, p)
 	case "list":
-		p, _ := args["path"].(string)
+		p, err := stringArg(args, "path", false)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
 		return runList(b, p)
 	case "write":
-		p, _ := args["path"].(string)
-		content, _ := args["content"].(string)
+		p, err := stringArg(args, "path", true)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		content, err := stringArg(args, "content", false)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
 		return runWrite(b, p, content)
 	case "exec":
-		cmd, _ := args["cmd"].(string)
-		cwd, _ := args["cwd"].(string)
+		cmd, err := stringArg(args, "cmd", true)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		cwd, err := stringArg(args, "cwd", false)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
 		return runExec(ctx, b, cmd, cwd)
 	}
+	// 未知工具按写处理（保守拒绝）：未注册即视为潜在写操作，不放行，
+	// 须显式注册后才可用，避免默认放行导致越权执行。
 	return Result{}, fmt.Errorf("未知工具 %s", toolName)
 }
 
-// resolvePath 把相对路径锚到 CWD，并强制不出 Scope。
+// stringArg 取 string 参数：键缺席按缺省返回，值为 nil 视同缺席；
+// 到场但非 string（如 number/object）必须报错，避免静默转空串绕过 Scope。
+func stringArg(args map[string]any, key string, required bool) (string, error) {
+	if args == nil {
+		if required {
+			return "", fmt.Errorf("%s 需 string，缺失", key)
+		}
+		return "", nil
+	}
+	v, ok := args[key]
+	if !ok || v == nil {
+		if required {
+			return "", fmt.Errorf("%s 需 string，缺失", key)
+		}
+		return "", nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("%s 需 string，实际为 %T", key, v)
+	}
+	if required && strings.TrimSpace(s) == "" && (key == "path" || key == "cmd") {
+		return "", fmt.Errorf("%s 为空", key)
+	}
+	return s, nil
+}
+
+// resolvePath 把相对路径锚到 CWD，并强制不出 Scope（读/写统一强制）。
 // forWrite 为真时只认可写 Workspace（只读 Workspace 不可写）。
 // 锚定用读锁放宽：无可写 Workspace（如 scout/reviewer 全只读）时退到首个
 // Workspace 锚定相对路径，Scope 越界仍是唯一硬拦（写操作随后因无可写 Workspace 拒绝）。
+// 命中后对 EvalSymlinks 结果做二次 containment 检查，防 .. 与软链逃逸。
 func resolvePath(b *session.Branch, p string, forWrite bool) (string, error) {
 	cwd, err := b.DefaultCWD()
 	if err != nil {
@@ -66,7 +117,8 @@ func resolvePath(b *session.Branch, p string, forWrite bool) (string, error) {
 		abs = filepath.Join(cwd, p)
 	}
 	abs = filepath.Clean(abs)
-	// Scope 校验：必须落在任一 Workspace Path+Scope 内
+	// Scope 校验（读/写统一强制）：必须落在任一 Workspace Path+Scope 内。
+	// 写操作跳过只读 Workspace；读操作全量校验，不再设无 Scope 的第二循环。
 	for _, w := range b.Workspaces {
 		if w.Path == "" {
 			continue
@@ -75,33 +127,81 @@ func resolvePath(b *session.Branch, p string, forWrite bool) (string, error) {
 			continue // 写操作跳过只读 Workspace
 		}
 		base := filepath.Clean(w.Path)
-		if !strings.HasPrefix(abs, base+string(filepath.Separator)) && abs != base {
+		if abs != base && !strings.HasPrefix(abs, base+string(filepath.Separator)) {
 			continue
 		}
-		if len(w.Scope) == 0 {
-			return abs, nil
-		}
-		for _, s := range w.Scope {
-			sb := filepath.Join(base, s)
-			if abs == sb || strings.HasPrefix(abs, sb+string(filepath.Separator)) {
-				return abs, nil
+		if len(w.Scope) > 0 {
+			hit := false
+			for _, s := range w.Scope {
+				sb := filepath.Join(base, s)
+				if abs == sb || strings.HasPrefix(abs, sb+string(filepath.Separator)) {
+					hit = true
+					break
+				}
+			}
+			if !hit {
+				continue
 			}
 		}
+		if err := checkSymlinkContainment(abs, base, w.Scope); err != nil {
+			continue // 软链逃逸：试下一个 Workspace
+		}
+		return abs, nil
 	}
 	if forWrite {
 		return "", fmt.Errorf("路径 %s 越界或无可写 Workspace", p)
 	}
-	// 只读工具允许读任一 Workspace（含只读）
-	for _, w := range b.Workspaces {
-		if w.Path == "" {
-			continue
-		}
-		base := filepath.Clean(w.Path)
-		if abs == base || strings.HasPrefix(abs, base+string(filepath.Separator)) {
-			return abs, nil
+	return "", fmt.Errorf("路径 %s 越界，跨仓必须显式指路径", p)
+}
+
+// checkSymlinkContainment 对解引用后的真实路径做二次 containment 检查。
+func checkSymlinkContainment(abs, base string, scope []string) error {
+	real := derefAbs(abs)
+	realBase := base
+	if rb, err := filepath.EvalSymlinks(base); err == nil {
+		realBase = filepath.Clean(rb)
+	}
+	within := func(root, p string) bool {
+		return p == root || strings.HasPrefix(p, root+string(filepath.Separator))
+	}
+	if !within(base, real) && !within(realBase, real) {
+		return fmt.Errorf("软链逃逸")
+	}
+	if len(scope) == 0 {
+		return nil
+	}
+	for _, s := range scope {
+		if within(filepath.Join(base, s), real) || within(filepath.Join(realBase, s), real) {
+			return nil
 		}
 	}
-	return "", fmt.Errorf("路径 %s 越界，跨仓必须显式指路径", p)
+	return fmt.Errorf("软链逃逸出 Scope")
+}
+
+// derefAbs 解引用路径；目标不存在（写新文件）时对最近已存在祖先解引用后拼接余下部分。
+func derefAbs(abs string) string {
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(real)
+	}
+	cur := abs
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs
+		}
+		if _, err := os.Lstat(parent); err == nil {
+			realParent, err := filepath.EvalSymlinks(parent)
+			if err != nil {
+				return abs
+			}
+			rel, err := filepath.Rel(parent, abs)
+			if err != nil {
+				return abs
+			}
+			return filepath.Clean(filepath.Join(realParent, rel))
+		}
+		cur = parent
+	}
 }
 
 func runRead(b *session.Branch, p string) (Result, error) {
@@ -174,11 +274,52 @@ func runExec(ctx context.Context, b *session.Branch, cmd, cwd string) (Result, e
 			return Result{IsErr: true}, err
 		}
 	}
-	c := exec.CommandContext(ctx, "sh", "-c", cmd)
+	execCtx, cancel := execTimeout(ctx)
+	defer cancel()
+	c := exec.CommandContext(execCtx, "sh", "-c", cmd)
 	c.Dir = cwd
 	out, err := c.CombinedOutput()
-	if err != nil {
-		return Result{Output: string(out), IsErr: true}, nil
+	output := truncateOutput(out)
+	if ctx.Err() == context.DeadlineExceeded || execCtx.Err() == context.DeadlineExceeded {
+		if output != "" {
+			output += "\n...[执行超时]"
+		} else {
+			output = "...[执行超时]"
+		}
+		return Result{Output: output, IsErr: true}, nil
 	}
-	return Result{Output: string(out)}, nil
+	if err != nil {
+		return Result{Output: output, IsErr: true}, nil
+	}
+	return Result{Output: output}, nil
+}
+
+// execDefaultTimeout 是 runExec 无 deadline 时的默认超时（TREE_EXEC_TIMEOUT 可配，如 "90s"/"2m"）。
+const execDefaultTimeout = 60 * time.Second
+
+// execOutputLimit 是 exec 输出上限 1MB，超限截断并打标记。
+const execOutputLimit = 1 << 20
+
+// execTimeout 无 deadline 时套默认 60s（TREE_EXEC_TIMEOUT 可配），调用方传 deadline 优先。
+func execTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	timeout := execDefaultTimeout
+	if s := strings.TrimSpace(os.Getenv("TREE_EXEC_TIMEOUT")); s != "" {
+		if d, err := time.ParseDuration(s); err == nil && d > 0 {
+			timeout = d
+		}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+// truncateOutput 以 LimitReader 口径截断到 1MB 并打标记，防超大输出撑内存/日志。
+func truncateOutput(out []byte) string {
+	if len(out) <= execOutputLimit {
+		return string(out)
+	}
+	r := io.LimitReader(bytes.NewReader(out), execOutputLimit)
+	buf, _ := io.ReadAll(r)
+	return string(buf) + "\n...[输出截断，已超1MB]"
 }

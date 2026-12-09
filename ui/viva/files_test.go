@@ -71,7 +71,6 @@ func TestFilesDefaultTab(t *testing.T) {
 
 // TestFilesSwitchBranch 切分支三者一起换：文件 + 记录 + 气泡。
 func TestFilesSwitchBranch(t *testing.T) {
-	ctx := context.Background()
 	eng := newStubEngine()
 	dirA := t.TempDir()
 	dirB := t.TempDir()
@@ -88,7 +87,6 @@ func TestFilesSwitchBranch(t *testing.T) {
 		Messages: []session.Message{{Role: "user", Blocks: []session.Block{{Kind: "text", Text: "hello-A"}}}}}
 	brB := session.Branch{ID: "br_2", Depth: 1, Kind: session.KindWorker, Goal: "分支B", Workspaces: wsB,
 		Messages: []session.Message{{Role: "user", Blocks: []session.Block{{Kind: "text", Text: "hello-B"}}}}}
-	_ = ctx
 	m := NewModel(eng, root, brA, testProviders(), "magpie", eng.Subscribe())
 	m.SetBranches(root, []session.Branch{brA, brB})
 	m.HydrateFeedFromBranch(brA)

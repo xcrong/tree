@@ -153,6 +153,7 @@ func TestAnthropicStreamThinking(t *testing.T) {
 func TestAnthropicToolResultAsUser(t *testing.T) {
 	var gotBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 解码失败不 panic：保持 gotBody nil，后续断言报错而非崩。
 		_ = json.NewDecoder(r.Body).Decode(&gotBody)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(200)
@@ -167,11 +168,24 @@ func TestAnthropicToolResultAsUser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stream 失败: %v", err)
 	}
-	msgs, _ := gotBody["messages"].([]any)
+	if gotBody == nil {
+		t.Fatal("未收到请求体")
+	}
+	raw, ok := gotBody["messages"]
+	if !ok {
+		t.Fatalf("请求体缺 messages: %v", gotBody)
+	}
+	msgs, ok := raw.([]any)
+	if !ok {
+		t.Fatalf("messages 非数组: %T %v", raw, raw)
+	}
 	if len(msgs) != 2 {
 		t.Fatalf("消息数错误: %v", gotBody["messages"])
 	}
-	second := msgs[1].(map[string]any)
+	second, ok := msgs[1].(map[string]any)
+	if !ok {
+		t.Fatalf("第二条消息非对象: %T %v", msgs[1], msgs[1])
+	}
 	if second["role"] != "user" {
 		t.Fatalf("tool_result 必须伪装 user，实际: %v", second["role"])
 	}
@@ -250,7 +264,8 @@ func TestKeyPriorityPlainFirst(t *testing.T) {
 
 // api_key_file 不存在/空文件应报错。
 func TestKeyFileErrors(t *testing.T) {
-	c := CustomProvider{ID: "t", Kind: KindChat, BaseURL: "http://x", Model: "m", APIKeyFile: "/no/such/key"}
+	// 可移植：缺失文件取全新 TempDir 下的不存在项，不写死 /no/such/key。
+	c := CustomProvider{ID: "t", Kind: KindChat, BaseURL: "http://x", Model: "m", APIKeyFile: filepath.Join(t.TempDir(), "no-such-key")}
 	if _, _, err := c.ResolveKey(); err == nil {
 		t.Fatal("缺失文件应报错")
 	}

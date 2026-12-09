@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,10 +56,18 @@ func TestAllKindsAllTools(t *testing.T) {
 // 越界路径拒绝（Scope 是范围不是审批）。
 func TestPathEscapeDenied(t *testing.T) {
 	b := testBranch(t, session.KindWorker)
-	if _, err := Execute(context.Background(), b, "read", `{"path":"/etc/hostname"}`); err == nil {
+	// 可移植：越界路径取全新 TempDir（必在 Workspace 之外），不写死 /etc/hostname 与 /tmp。
+	outsideRead := filepath.Join(t.TempDir(), "hostname")
+	outsideWrite := filepath.Join(t.TempDir(), "tree-escape.txt")
+	if _, err := Execute(context.Background(), b, "read", `{"path":`+quoteJSON(outsideRead)+`}`); err == nil {
 		t.Fatal("越界路径应拒绝")
 	}
-	if _, err := Execute(context.Background(), b, "write", `{"path":"/tmp/tree-escape.txt","content":"x"}`); err == nil {
+	if _, err := Execute(context.Background(), b, "write", `{"path":`+quoteJSON(outsideWrite)+`,"content":"x"}`); err == nil {
 		t.Fatal("越界写应拒绝")
 	}
+}
+
+func quoteJSON(s string) string {
+	bs, _ := json.Marshal(s)
+	return string(bs)
 }

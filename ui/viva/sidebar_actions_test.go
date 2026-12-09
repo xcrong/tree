@@ -13,7 +13,7 @@ import (
 	"github.com/xcrong/tree/internal/transport"
 )
 
-// actionFixture 小树：root + br_1 worker + br_2 scout（够画三行动作行）。
+// actionFixture 小树：root + br_1 工作 + br_2 侦察（够画两行动做行）。
 func actionFixture(t *testing.T) *Model {
 	t.Helper()
 	eng := newStubEngine()

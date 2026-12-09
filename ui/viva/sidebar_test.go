@@ -112,7 +112,7 @@ func TestSidebarTreeDeclared(t *testing.T) {
 	inv := new(app.Invalidator)
 	driver, err := app.NewDriver(ui.Configure(page, app.Config{
 		Title: "tree-sidebar", Width: 900, Height: 900, Invalidator: inv,
-	}), nil) // 高 900：三行式行高 72 下五行全进屏（虚拟化只声明屏内行，避免数 fork 数到一半）
+	}), nil) // 高 900：两行式行高 52 下五行全进屏（虚拟化只声明屏内行，避免数 fork 数到一半）
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestSidebarTreeDeclared(t *testing.T) {
 
 	snap := driver.Snapshot()
 	joined := strings.Join(snapshotTextsList(driver), "\n")
-	for _, want := range []string{"Branches", "根筐", "实现侧栏", "补测试", "调研 viva", "审 diff", "worker", "scout", "reviewer", "展开全部", "折叠全部"} {
+	for _, want := range []string{"Branches", "根筐", "实现侧栏", "补测试", "调研 viva", "审 diff", "工作", "侦察", "评审", "展开全部", "折叠全部"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("侧栏画面缺 %q", want)
 		}
@@ -209,7 +209,7 @@ func TestSidebarEventRow(t *testing.T) {
 	}
 }
 
-// TestSidebarFilterSelect 走真输入：点 Kind 下拉选 scout，声明即写值 + 收尾对账
+// TestSidebarFilterSelect 走真输入：点 Kind 下拉选侦察，声明即写值 + 收尾对账
 // 把可见行重建成 root+br_2；再选回全部恢复五行。
 func TestSidebarFilterSelect(t *testing.T) {
 	m := sidebarFixture(t)
@@ -233,7 +233,7 @@ func TestSidebarFilterSelect(t *testing.T) {
 		}
 	}
 
-	chooseKind("scout")
+	chooseKind("侦察")
 	if got := *m.FilterKindPtr(); got != string(session.KindScout) {
 		t.Fatalf("Kind 下拉写值 = %q, want scout", got)
 	}

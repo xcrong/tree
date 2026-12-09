@@ -6,9 +6,9 @@ import (
 	"github.com/vivaui/viva/ui"
 )
 
-// runningStatus 顶栏是否在跑：turn/tool 事件把 status 置 running… 前缀。
+// runningStatus 顶栏是否在跑：turn/tool 事件把 status 置“运行中…”前缀。
 func runningStatus(s string) bool {
-	return strings.HasPrefix(s, "running")
+	return strings.HasPrefix(s, "运行中")
 }
 
 // topbar 画瘦顶栏：分支名 + 状态 + usage 小字，跑中时缀 Spinner。

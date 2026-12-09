@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
@@ -60,7 +61,7 @@ func (c CustomProvider) Validate() error {
 	if strings.TrimSpace(c.BaseURL) == "" {
 		return fmt.Errorf("供应商 %s BaseURL 为空", c.ID)
 	}
-	if c.Model == "" {
+	if strings.TrimSpace(c.Model) == "" {
 		return fmt.Errorf("供应商 %s Model 为空", c.ID)
 	}
 	if c.APIKey == "" && c.APIKeyFile == "" && c.APIKeyEnv == "" {
@@ -85,8 +86,13 @@ func (c CustomProvider) ResolveKey() (key string, plain bool, err error) {
 		}
 		return "", false, fmt.Errorf("供应商 %s api_key_file 为空", c.ID)
 	}
-	if c.APIKeyEnv != "" {
-		return os.Getenv(c.APIKeyEnv), false, nil
+	if strings.TrimSpace(c.APIKeyEnv) != "" {
+		name := strings.TrimSpace(c.APIKeyEnv)
+		v := os.Getenv(name)
+		if strings.TrimSpace(v) == "" {
+			return "", false, fmt.Errorf("供应商 %s api_key_env %q 为空", c.ID, c.APIKeyEnv)
+		}
+		return v, false, nil
 	}
 	return "", false, fmt.Errorf("供应商 %s 未配置 Key（三选一：api_key|api_key_file|api_key_env）", c.ID)
 }
@@ -181,6 +187,8 @@ func LoadConfigFile(path string) ([]CustomProvider, string, error) {
 		}
 		out = append(out, c)
 	}
+	// 按 ID 排序返回：map 迭代随机，调用方（ProviderIDs/选择器/单测）依赖稳定顺序。
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, fc.Defaults.Provider, nil
 }
 

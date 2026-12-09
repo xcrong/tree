@@ -67,7 +67,8 @@ func NewEventBus() *EventBus {
 }
 
 // Publish 广播，终端事件（completed/failed/interrupted）永不丢：
-// 订阅缓冲满时阻塞最多 5s 再丢并日志；TaskUpdated 等增量允许直接丢弃，
+// 先 RLock 拷贝订阅表即释放，发送全在锁外；终端事件锁外重试最多 5s，
+// 仍满则丢弃并计数日志；TaskUpdated 等增量允许直接丢弃，
 // 丢失的增量由 BranchCompleted 全量兜底。
 func (b *EventBus) Publish(e Event) {
 	if e.At.IsZero() {
@@ -77,20 +78,35 @@ func (b *EventBus) Publish(e Event) {
 		e.Type == EventBranchFailed ||
 		e.Type == EventBranchInterrupted
 	b.mu.RLock()
-	defer b.mu.RUnlock()
+	subs := make([]chan Event, 0, len(b.subs))
 	for ch := range b.subs {
+		subs = append(subs, ch)
+	}
+	b.mu.RUnlock()
+	dropped := 0
+	for _, ch := range subs {
 		select {
 		case ch <- e:
 		default:
 			if !terminal {
 				continue
 			}
+			timer := time.NewTimer(5 * time.Second)
 			select {
 			case ch <- e:
-			case <-time.After(5 * time.Second):
-				slog.Warn("事件总线丢弃终端事件", "type", string(e.Type), "branch", e.BranchID, "task", e.TaskID)
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+			case <-timer.C:
+				dropped++
 			}
 		}
+	}
+	if dropped > 0 {
+		slog.Warn("事件总线丢弃终端事件", "type", string(e.Type), "branch", e.BranchID, "task", e.TaskID, "dropped", dropped)
 	}
 }
 
@@ -103,15 +119,15 @@ func (b *EventBus) Subscribe() <-chan Event {
 	return ch
 }
 
-// Unsubscribe 退订。
+// Unsubscribe 退订：只摘除不 close。
+// Publish 已在锁外并发发送，close 会导致 send on closed panic；
+// 摘除后订阅方停止接收即可，通道由 GC 回收。
 func (b *EventBus) Unsubscribe(ch <-chan Event) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for c := range b.subs {
-		var _ chan Event = c
 		if (<-chan Event)(c) == ch {
 			delete(b.subs, c)
-			close(c)
 		}
 	}
 }

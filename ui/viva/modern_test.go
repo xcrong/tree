@@ -26,8 +26,8 @@ func TestTerminalEventShowsAssistant(t *testing.T) {
 	m := NewModel(eng, root, chat, testProviders(), "magpie", eng.Subscribe())
 
 	m.ApplyEvent(transport.Event{Type: transport.EventTurnStarted, BranchID: chat.ID})
-	if got := m.StatusLine(); got != "running…" {
-		t.Fatalf("turnStarted 后状态 = %q, want running…", got)
+	if got := m.StatusLine(); got != "运行中…" {
+		t.Fatalf("turnStarted 后状态 = %q, want 运行中…", got)
 	}
 	m.ApplyEvent(transport.Event{
 		Type: transport.EventBranchCompleted, BranchID: chat.ID, Payload: "0123456789 assistant 回包共48字0123456789 assistant 回包共48字",
@@ -41,8 +41,8 @@ func TestTerminalEventShowsAssistant(t *testing.T) {
 	if !found {
 		t.Fatalf("终端事件后 feed 无 assistant，现有：%+v", m.Messages())
 	}
-	if got := m.StatusLine(); got != "idle" {
-		t.Fatalf("终端事件后状态 = %q, want idle", got)
+	if got := m.StatusLine(); got != "空闲" {
+		t.Fatalf("终端事件后状态 = %q, want 空闲", got)
 	}
 }
 

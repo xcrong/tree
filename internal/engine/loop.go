@@ -1,10 +1,14 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -113,14 +117,35 @@ func (e *Engine) branchLock(id string) *sync.Mutex {
 }
 
 // repoLock 取同 Repo 锁：写互斥，读可并行。
+// key 由全部 Workspace 的 Path+Repo+Scope 哈希决定（防只看 [0] 导致的跨仓碰撞）；
+// 空 Workspace 用 branchID 回退（防所有空分支全挤在一把锁上）。
+// 调用方须在 e.mu 内拷贝 Workspaces 后再调 repoLockByKey（见 execWithRepoLock），
+// 防并发变异导致的数据竞态。
 func (e *Engine) repoLock(b *session.Branch) *sync.RWMutex {
-	key := ""
-	if len(b.Workspaces) > 0 {
-		key = b.Workspaces[0].Repo
-		if key == "" {
-			key = b.Workspaces[0].Path
-		}
+	return e.repoLockByKey(repoKey(b.Workspaces, b.ID))
+}
+
+// repoKey 算同 Repo 锁的 key：全部 WS 的 Path|Repo|Scope 排序后 fnv64。
+// 空 WS 回退 branch:ID，保证隔离。
+func repoKey(ws []session.Workspace, branchID string) string {
+	if len(ws) == 0 {
+		return "branch:" + branchID
 	}
+	parts := make([]string, 0, len(ws))
+	for _, w := range ws {
+		parts = append(parts, w.Path+"\x00"+w.Repo+"\x00"+strings.Join(w.Scope, ","))
+	}
+	sort.Strings(parts)
+	h := fnv.New64a()
+	for _, p := range parts {
+		_, _ = h.Write([]byte(p))
+		_, _ = h.Write([]byte{0})
+	}
+	return fmt.Sprintf("repo:%x", h.Sum64())
+}
+
+// repoLockByKey 按 key 取锁（e.mu 内建锁，不做 IO，可持 e.mu 调）。
+func (e *Engine) repoLockByKey(key string) *sync.RWMutex {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	l, ok := e.repoLocks[key]
@@ -200,11 +225,24 @@ func (e *Engine) Fork(_ context.Context, parentID, goal string, kind session.Ses
 
 // DeleteBranch 删单分支：map 摘除 + 落盘文件删 + 父 Children 摘除。
 // Depth0 根筐不可删；子分支保留（孤儿由侧栏兜底挂载，不级联删数据）。
-// 只取消本分支运行（孤儿可继续跑）；文件不存在视为已删。
-// 文件删失败只 warn 记首错返回（map 照删，供 UI 提示后重试不管）。
+// 只取消本分支运行（孤儿可继续跑，与 Archive 中断子树区分；注释写死口径）。
+// 文件不存在视为已删；文件删失败只 warn 记首错返回（map 照删，供 UI 提示后重试不管）。
+// 跑中禁删：先 TryLock 分支锁，失败报“正在跑”（与 Prompt 同口径），防删 map/文件
+// 与 runLoop 并发竞态；归档分支可删（先取消归档亦可，删即清盘）。
 func (e *Engine) DeleteBranch(branchID string) error {
+	l := e.branchLock(branchID)
+	if !l.TryLock() {
+		slog.Warn("delete 拒绝：分支串行中", "branch", branchID)
+		return fmt.Errorf("分支 %s 正在跑，稍后重试", branchID)
+	}
+	defer l.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// 同 Revert：runLoop 异步抢锁窗口内 TryLock 可能成功，须再查 running 快拒。
+	if e.running[branchID] {
+		slog.Warn("delete 拒绝：分支串行中", "branch", branchID)
+		return fmt.Errorf("分支 %s 正在跑，稍后重试", branchID)
+	}
 	b, ok := e.branches[branchID]
 	if !ok {
 		return fmt.Errorf("分支 %s 不存在", branchID)
@@ -248,6 +286,9 @@ func (e *Engine) DeleteBranch(branchID string) error {
 // Depth0 根筐不可归档；重复标同值幂等 nil。
 // 归档后 Prompt 禁发、CanFork 禁开子（灰掉）；只有本方法能解封，
 // runLoop 尾态经 setStatus 守卫不得覆盖 archived。
+// 与 Delete 区分：Delete 只取消本分支且跑中禁删（TryLock 快拒）；Archive 允许跑中
+// 归档（中断子树语义），故故意不取分支锁，快拒会卡死“归档跑中任务”主流程。
+// 跑中归档后消息不再追加由 appendAssistant/appendToolResult/runTools 入口守卫保证。
 func (e *Engine) ArchiveBranch(branchID string, archived bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -323,8 +364,10 @@ func (e *Engine) Prompt(ctx context.Context, branchID, text string) (string, err
 	})
 	b.Status = session.StatusRunning
 	taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
-	runCtx, cancel := context.WithCancel(context.Background())
-	_ = ctx // 调用方 ctx 只用于准入，runLoop 生命周期由 Interrupt 管理
+	// 生命周期由 Interrupt/cancelDFS 管理：剥离调用方取消，但保留 values/deadline
+	// （context.WithoutCancel 只去取消，连 deadline 一起剥离后由 runLoop 限时兜底；
+	// 此处用 WithoutCancel 包一层再 WithCancel，使 UI 断开不杀后台任务）。
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	e.cancels[branchID] = cancel
 	e.running[branchID] = true
 	e.saveOneLocked(b)
@@ -352,14 +395,28 @@ func (e *Engine) Interrupt(branchID string) error {
 }
 
 func (e *Engine) cancelDFS(id string) {
-	if cancel, ok := e.cancels[id]; ok {
-		cancel()
-	}
-	if b, ok := e.branches[id]; ok {
-		for _, cid := range b.Children {
-			e.cancelDFS(cid)
+	visited := make(map[string]bool)
+	var dfs func(cur string)
+	dfs = func(cur string) {
+		if visited[cur] {
+			return
+		}
+		visited[cur] = true
+		if cancel, ok := e.cancels[cur]; ok {
+			cancel()
+		}
+		if b, ok := e.branches[cur]; ok {
+			seen := make(map[string]bool, len(b.Children))
+			for _, cid := range b.Children {
+				if cid == cur || seen[cid] {
+					continue
+				}
+				seen[cid] = true
+				dfs(cid)
+			}
 		}
 	}
+	dfs(id)
 }
 
 // Subscribe 订阅事件。
@@ -367,13 +424,22 @@ func (e *Engine) Subscribe() <-chan transport.Event {
 	return e.bus.Subscribe()
 }
 
-// Revert 截断消息到光标并清 Diff。
+// Revert 截断消息到光标并清 Diff（Diff 只是写审计快照，非文件快照，清即丢审计行）。
 func (e *Engine) Revert(branchID string, keepMsgs int) error {
 	l := e.branchLock(branchID)
-	l.Lock()
+	if !l.TryLock() {
+		slog.Warn("revert 拒绝：分支串行中", "branch", branchID)
+		return fmt.Errorf("分支 %s 正在跑，稍后重试", branchID)
+	}
 	defer l.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// runLoop 起后先置 running 再异步抢分支锁：TryLock 成功也须再查 running，
+	// 否则快拒窗口漏检（与 Prompt 双重口径一致）。
+	if e.running[branchID] {
+		slog.Warn("revert 拒绝：分支串行中", "branch", branchID)
+		return fmt.Errorf("分支 %s 正在跑，稍后重试", branchID)
+	}
 	b, ok := e.branches[branchID]
 	if !ok {
 		return fmt.Errorf("分支 %s 不存在", branchID)
@@ -535,6 +601,10 @@ func (e *Engine) appendAssistant(branchID string, msg providers.Message) {
 	if !ok {
 		return
 	}
+	// 归档封存：跑中被归档后消息不再追加（与 setStatus 同口径，只有 ArchiveBranch 能解封）。
+	if b.Status == session.StatusArchived {
+		return
+	}
 	sm := session.Message{Role: msg.Role}
 	for _, blk := range msg.Blocks {
 		sb := session.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr}
@@ -548,13 +618,27 @@ func (e *Engine) appendAssistant(branchID string, msg providers.Message) {
 }
 
 // runTools 执行一批 toolcall，返回是否继续 loop。
-// 全自动放行直接跑；写操作（非 ReadOnly 工具）前写先存 Diff；同 Repo 写互斥。
+// 全自动放行直接跑；写操作（非 ReadOnly 工具）前写审计（非文件快照，
+// Diff 只是调用描述 JSON，供 UI/单测断言，不做文件回滚）；同 Repo 写互斥。
+// 归档封存：入口及每轮检查 archived，跑中被归档即停（与 setStatus 同口径）。
 func (e *Engine) runTools(ctx context.Context, branchID, taskID string, calls []providers.Block) bool {
+	e.mu.Lock()
+	if b, ok := e.branches[branchID]; !ok || b.Status == session.StatusArchived {
+		e.mu.Unlock()
+		return false
+	}
+	e.mu.Unlock()
 	for _, c := range calls {
 		if ctx.Err() != nil {
 			e.finishCancel(branchID)
 			return false
 		}
+		e.mu.Lock()
+		if b, ok := e.branches[branchID]; !ok || b.Status == session.StatusArchived {
+			e.mu.Unlock()
+			return false
+		}
+		e.mu.Unlock()
 		e.bus.Publish(transport.Event{Type: transport.EventToolStarted, BranchID: branchID, TaskID: taskID, CallID: c.ToolID, Payload: c.Name})
 		e.mu.Lock()
 		_, ok := e.branches[branchID]
@@ -570,9 +654,15 @@ func (e *Engine) runTools(ctx context.Context, branchID, taskID string, calls []
 			e.bus.Publish(transport.Event{Type: transport.EventToolFinished, BranchID: branchID, TaskID: taskID, CallID: c.ToolID})
 			continue
 		}
-		// 写先存 Diff：非 ReadOnly 工具（write/exec）执行前快照调用描述
+		// 写审计（非文件快照）：非 ReadOnly 工具（write/exec）执行前记录调用描述
+		// （call_id/name/args/at），Diff 存的是写审计 JSON（非 unified diff/unified patch，
+		// 供 UI 可读渲染与单测断言），Revert 清即丢审计行，不回滚文件。
 		if !e.isReadOnly(c.Name) {
-			if desc, err := json.Marshal(map[string]string{"call_id": c.ToolID, "name": c.Name, "args": c.Args, "at": time.Now().UTC().Format(time.RFC3339)}); err == nil {
+			var buf bytes.Buffer
+			enc := json.NewEncoder(&buf)
+			enc.SetEscapeHTML(false) // 解 \u0026（& 可读）；args 双重编码保留但可读
+			if err := enc.Encode(map[string]string{"call_id": c.ToolID, "name": c.Name, "args": c.Args, "at": time.Now().UTC().Format(time.RFC3339)}); err == nil {
+				desc := bytes.TrimRight(buf.Bytes(), "\n") // Encoder 尾换行去掉，保持与 Marshal 同口径
 				e.mu.Lock()
 				if bb, ok := e.branches[branchID]; ok {
 					bb.Diff = desc
@@ -635,16 +725,24 @@ func (e *Engine) isReadOnly(name string) bool {
 
 // execWithRepoLock 同 Repo 写互斥、读可并行（按注册表 ReadOnly 划分）。
 // 记 name+args 长度+结果长度+isErr+耗时，不记 args/output 明文全量。
+// Workspaces 在 mu 内拷贝后算 repoKey（防并发变异竞态），锁 key 隔离到哈希。
 func (e *Engine) execWithRepoLock(ctx context.Context, branchID, name, args string) tools.Result {
 	toolStart := time.Now()
 	e.mu.Lock()
 	b, ok := e.branches[branchID]
+	var wsCopy []session.Workspace
+	if ok && b != nil {
+		wsCopy = append([]session.Workspace(nil), b.Workspaces...)
+		for i := range wsCopy {
+			wsCopy[i].Scope = append([]string(nil), wsCopy[i].Scope...)
+		}
+	}
 	e.mu.Unlock()
 	if !ok {
 		slog.Error("tool 执行分支消失", "branch", branchID, "tool", name, "elapsed", time.Since(toolStart))
 		return tools.Result{Output: "分支不存在", IsErr: true}
 	}
-	rl := e.repoLock(b)
+	rl := e.repoLockByKey(repoKey(wsCopy, branchID))
 	if e.isReadOnly(name) {
 		rl.RLock()
 		defer rl.RUnlock()
@@ -652,7 +750,15 @@ func (e *Engine) execWithRepoLock(ctx context.Context, branchID, name, args stri
 		rl.Lock()
 		defer rl.Unlock()
 	}
-	res, err := tools.Execute(ctx, b, name, args)
+	// 锁内重取分支指针（防 Delete/归档并发摘除后悬空复用拷贝）。
+	e.mu.Lock()
+	cur, ok := e.branches[branchID]
+	e.mu.Unlock()
+	if !ok {
+		slog.Error("tool 执行分支消失", "branch", branchID, "tool", name, "elapsed", time.Since(toolStart))
+		return tools.Result{Output: "分支不存在", IsErr: true}
+	}
+	res, err := tools.Execute(ctx, cur, name, args)
 	if err != nil {
 		slog.Warn("tool 执行失败", "branch", branchID, "tool", name, "argsLen", len(args), "elapsed", time.Since(toolStart), "err", logging.ErrText(err, 300))
 		return tools.Result{Output: err.Error(), IsErr: true}
@@ -666,6 +772,10 @@ func (e *Engine) appendToolResult(branchID, callID, output string, isErr bool) {
 	defer e.mu.Unlock()
 	b, ok := e.branches[branchID]
 	if !ok {
+		return
+	}
+	// 归档封存：跑中被归档后消息不再追加（与 setStatus 同口径，只有 ArchiveBranch 能解封）。
+	if b.Status == session.StatusArchived {
 		return
 	}
 	b.Messages = append(b.Messages, session.Message{

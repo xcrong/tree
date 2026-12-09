@@ -45,7 +45,7 @@ func run() error {
 		return err
 	}
 	if len(provs) == 0 {
-		return fmt.Errorf("无可用供应商：请先写 ~/.config/tree/config.toml（见 providers.config.go 注释）")
+		return fmt.Errorf("无可用供应商：请先写 ~/.config/tree/config.toml（见 internal/providers/config.go 注释）")
 	}
 	current := pickProvider(provs, def)
 	slog.Info("供应商列表", "default", def, "count", len(provs))

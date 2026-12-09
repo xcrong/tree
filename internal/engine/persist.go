@@ -97,21 +97,19 @@ func (e *Engine) LoadBranches(includeArchived bool) error {
 }
 
 // Sync 全量同步落盘（退出时调一次；坏文件只 warn，首错返回）。
+// 持 mu 全程写：小 JSON 落盘可接受，避免快照后并发追加丢失（Sync-concurrent-append
+// 回归：快照外写会丢更新，全程持锁保证追加与落盘串行）。
 func (e *Engine) Sync() error {
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	dir := e.storeDir
-	snap := make([]session.Branch, 0, len(e.branches))
-	for _, b := range e.branches {
-		snap = append(snap, *b)
-	}
-	e.mu.Unlock()
 	if dir == "" {
 		return nil
 	}
 	var firstErr error
-	for i := range snap {
-		if err := session.SaveBranch(dir, snap[i]); err != nil {
-			slog.Warn("会话同步失败", "branch", snap[i].ID, "err", logging.ErrText(err, 200))
+	for _, b := range e.branches {
+		if err := session.SaveBranch(dir, *b); err != nil {
+			slog.Warn("会话同步失败", "branch", b.ID, "err", logging.ErrText(err, 200))
 			if firstErr == nil {
 				firstErr = err
 			}

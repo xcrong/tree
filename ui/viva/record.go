@@ -94,7 +94,7 @@ func renderRecordText(feed []RenderedMsg, mode, streaming string) string {
 	return sb.String()
 }
 
-// writeToolGroupText 按三档写连续 tool 组：组头恒在（与气泡同串 "Tool Activity · N"），
+// writeToolGroupText 按三档写连续 tool 组：组头恒在（与气泡同串 "工具动态 · N"），
 // standard 组头+逐行，collapse 只留组头，latest 组头+最新一行。单测按串断言。
 func writeToolGroupText(sb *strings.Builder, members []RenderedMsg, mode string) {
 	done := 0
@@ -107,7 +107,7 @@ func writeToolGroupText(sb *strings.Builder, members []RenderedMsg, mode string)
 	if done == len(members) {
 		prefix = "✓"
 	}
-	sb.WriteString(fmt.Sprintf("%s Tool Activity · %d\n\n", prefix, len(members)))
+	sb.WriteString(fmt.Sprintf("%s 工具动态 · %d\n\n", prefix, len(members)))
 	switch mode {
 	case toolModeCollapse:
 		return
@@ -195,7 +195,7 @@ func (m *Model) recordView(c ui.C) {
 	rec.Snapshot.LineNumbers = false
 	rec.Snapshot.ShowCaret = false
 	if text == "" {
-		rec.Snapshot.Placeholder = "还没有消息：在下方输入开始，Cmd+Enter 发送"
+		rec.Snapshot.Placeholder = "还没有消息：在下方输入开始对话"
 	} else {
 		rec.Snapshot.Placeholder = ""
 	}

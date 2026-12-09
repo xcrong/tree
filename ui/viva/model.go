@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,6 +84,41 @@ func viewOf(b session.Branch) BranchView {
 	}
 }
 
+// DisplayPath 展示用路径：WorkspacePath 存绝对不变（供逻辑），展示层用此 helper
+// （~缩写 + 长路径取尾两级，不泄露 /Users/... 全路径）。
+func (v BranchView) DisplayPath() string { return displayPath(v.WorkspacePath) }
+
+// displayPath 把绝对路径转展示短径：~缩写家目录，长路径取尾两级（…/parent/name）。
+// 空串回空；逻辑层仍用绝对路径，只展示层调用。
+func displayPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if p == home {
+			return "~"
+		}
+		if strings.HasPrefix(p, home+string(os.PathSeparator)) {
+			p = "~" + strings.TrimPrefix(p, home)
+		}
+	}
+	trim := strings.TrimSuffix(p, string(os.PathSeparator))
+	parts := strings.Split(trim, string(os.PathSeparator))
+	// 前导 / 或 ~ 占一段：总段数>4（或有效段>3）即算长路径，取尾两级。
+	nonEmpty := 0
+	for _, part := range parts {
+		if part != "" {
+			nonEmpty++
+		}
+	}
+	if len(parts) > 4 || nonEmpty > 3 {
+		tail := parts[len(parts)-2:]
+		return "…" + string(os.PathSeparator) + filepath.Join(tail...)
+	}
+	return p
+}
+
 // Model 是 GUI 的单一可变状态。page 每帧只读它，点哪改哪；
 // 后台事件经 Invalidator.Post 回到 UI 线程再改它，page 内不起 goroutine。
 type Model struct {
@@ -156,9 +193,10 @@ type Model struct {
 	feedBranch string                   // m.feed 当前归属的分支（切分支时换 feed 用）
 	// 中央文件 tab（默认）：files[branchID] 存该分支工作区文件快照（元数据+选中+缓存），
 	// 切分支经 syncActiveFile 换文件（不另调 Engine）。单 editor/diff 常驻 model（指针稳定）。
-	files      map[string]fileState
-	fileEditor *codeeditor.Editor
-	fileDiff   *codeeditor.Diff
+	files         map[string]fileState
+	fileEditor    *codeeditor.Editor
+	fileDiff      *codeeditor.Diff
+	fileDiffPlain *codeeditor.Editor // 非 unified 审计 JSON 可读文本走 View（plain），与 DiffView 二选一
 	// 事件泵走 ui.Effect（dev/release 双通）：run 阻塞收 events，
 	// page 每帧声明 ui.Effect(c, m.pump, m.pumpGen)，Take 到即 Apply
 	// 然后 pumpGen++ 重挂。窗口线程外不再起手写 goroutine 碰窗口。
@@ -182,7 +220,7 @@ func NewModel(engine transport.Engine, root, chat session.Branch, provs []provid
 		branches:         []BranchView{viewOf(root), viewOf(chat)},
 		allProviders:     append([]providers.CustomProvider(nil), provs...),
 		currentProvider:  current,
-		status:           "idle",
+		status:           "空闲",
 		follow:           true,
 		toolMode:         toolModeStandard,
 		page:             "chat",
@@ -198,6 +236,7 @@ func NewModel(engine transport.Engine, root, chat session.Branch, provs []provid
 		files:            map[string]fileState{},
 		fileEditor:       &codeeditor.Editor{},
 		fileDiff:         &codeeditor.Diff{},
+		fileDiffPlain:    &codeeditor.Editor{},
 		settingsDefault:  current,
 		settingsMaxSubs:  "4",
 		settingsMaxIters: strconv.Itoa(enginepkg.DefaultMaxIters),
@@ -659,7 +698,7 @@ func (m *Model) Send(text string) error {
 		return err
 	}
 	slog.Info("发送已受理", "branch", branchID, "textLen", len(text))
-	m.setStatus("running…")
+	m.setStatus("运行中…")
 	return nil
 }
 
@@ -931,7 +970,7 @@ func (m *Model) ApplyEvent(ev transport.Event) {
 			m.status = "分支已取消归档"
 		}
 	case transport.EventTurnStarted:
-		m.status = "running…"
+		m.status = "运行中…"
 		m.turnStart = time.Now()
 		m.lastUsage = providers.Usage{}
 	case transport.EventTaskUpdated:
@@ -953,7 +992,7 @@ func (m *Model) ApplyEvent(ev transport.Event) {
 				m.streamBuf += p
 			}
 		}
-		m.status = "running…"
+		m.status = "运行中…"
 	case transport.EventToolStarted:
 		m.flushStreamLocked()
 		name, _ := ev.Payload.(string)
@@ -962,14 +1001,14 @@ func (m *Model) ApplyEvent(ev transport.Event) {
 		}
 		m.feed = append(m.feed, RenderedMsg{Role: "tool", Text: name})
 		m.syncFeedsLocked()
-		m.status = "running tool: " + name
+		m.status = "运行中：" + name
 		if m.follow {
 			m.scrollOffset = m.maxOffset
 		}
 	case transport.EventToolFinished:
 		m.markLastToolDoneLocked()
 		m.syncFeedsLocked()
-		m.status = "running…"
+		m.status = "运行中…"
 	case transport.EventBranchCompleted:
 		// 全量文本优先：Payload 是 runLoop 的权威 msg.Text()，
 		// 流式增量丢包时仍能显示完整回包，避免只剩半截 streamBuf。
@@ -989,7 +1028,7 @@ func (m *Model) ApplyEvent(ev transport.Event) {
 			})
 		}
 		m.syncFeedsLocked()
-		m.status = "idle"
+		m.status = "空闲"
 		m.setBranchStatusLocked(ev.BranchID, session.StatusSucceeded)
 		if m.follow {
 			m.scrollOffset = m.maxOffset
@@ -1002,11 +1041,11 @@ func (m *Model) ApplyEvent(ev transport.Event) {
 		}
 		m.feed = append(m.feed, RenderedMsg{Role: "status", Text: msg, IsErr: true})
 		m.syncFeedsLocked()
-		m.status = "failed"
+		m.status = "失败"
 		m.setBranchStatusLocked(ev.BranchID, session.StatusFailed)
 	case transport.EventBranchInterrupted:
 		m.flushStreamLocked()
-		m.status = "interrupted"
+		m.status = "已中断"
 		m.setBranchStatusLocked(ev.BranchID, session.StatusCancelled)
 	}
 	// 中断/失败也可能带 flush（streamBuf 落 feed）：统一同步一次，保证 editor 不丢。

@@ -33,15 +33,15 @@ const (
 // toolModes 是 Choice 的档位顺序，与 Delta 的展示顺序一致。
 var toolModes = []string{toolModeStandard, toolModeCollapse, toolModeLatest}
 
-// toolModeLabel 给 Choice 档位配 Delta 同名标签。
+// toolModeLabel 给 Choice 档位配中文标签（全仓统一中文，见 sidebar 文案表）。
 func toolModeLabel(mode string) string {
 	switch mode {
 	case toolModeCollapse:
-		return "Collapse All"
+		return "折叠"
 	case toolModeLatest:
-		return "Show Latest"
+		return "仅最新"
 	default:
-		return "Standard"
+		return "标准"
 	}
 }
 
@@ -61,7 +61,7 @@ func (m *Model) messages(c ui.C) {
 	if len(msgs) == 0 && streaming == "" {
 		empty.View(c, empty.Spec{
 			Title:       "还没有消息",
-			Description: "在下方输入开始对话，Cmd+Enter 发送",
+			Description: "在下方输入开始对话",
 		}, nil).Grow(1)
 		return
 	}
@@ -98,12 +98,12 @@ func (m *Model) messages(c ui.C) {
 	}
 }
 
-// toolActivityBar 是消息流顶部的 Tool Activity 控制条：三档 Choice + 计数 Badge，
+// toolActivityBar 是消息流顶部的工具动态控制条：三档 Choice + 计数 Badge，
 // 有工具在跑时加 Spinner（Spinner 自己排帧，空闲不画）。
 // Choice 声明即写值（绑定 &m.toolMode），切档在同一帧生效。
 func (m *Model) toolActivityBar(c ui.C, total, pending int) {
 	ui.Row(c).FillWidth().Gap(spaceGap).PadX(12).PadY(4).Items(ui.Center).Children(func() {
-		ui.Text(c, "Tool Activity").FontSize(fontAux).Muted()
+		ui.Text(c, "工具动态").FontSize(fontAux).Muted()
 		ui.Choice(c, m.ToolModePtr(), toolModes, toolModeLabel)
 		switch {
 		case pending > 0:
@@ -158,7 +158,7 @@ func (m *Model) messageBlocks(c ui.C, msgs []RenderedMsg, mode string) {
 	}
 }
 
-// groupableTool 是能进 Tool Activity 组的行：subagent 前缀的 tool 行走独立卡，不并组。
+// groupableTool 是能进工具动态组的行：subagent 前缀的 tool 行走独立卡，不并组。
 func groupableTool(msg RenderedMsg) bool {
 	if msg.Role != "tool" {
 		return false
@@ -167,7 +167,7 @@ func groupableTool(msg RenderedMsg) bool {
 	return !isSub
 }
 
-// toolCounts 数 Tool Activity 管的 tool 行：total 与仍在跑（未 done）的 pending。
+// toolCounts 数工具动态管的 tool 行：total 与仍在跑（未 done）的 pending。
 // subagent 前缀的 tool 行不归它管，不计入。
 func toolCounts(msgs []RenderedMsg) (total, pending int) {
 	for _, msg := range msgs {
@@ -285,7 +285,7 @@ func (m *Model) toolFold(c ui.C, i int, msg RenderedMsg, mode string) {
 	})
 }
 
-// toolActivityGroup 把连续 tool 行收进一个 Tool Activity 组：
+// toolActivityGroup 把连续 tool 行收进一个工具动态组：
 // standard 逐行可点开合，collapse 只剩组头（foldHeader 已折），
 // latest 只画组内最新一行；组头自带 ▶/✓ 与步数，append-only 下标当 key。
 func (m *Model) toolActivityGroup(c ui.C, start int, members []RenderedMsg, mode string) {
@@ -308,7 +308,7 @@ func (m *Model) toolActivityGroup(c ui.C, start int, members []RenderedMsg, mode
 	if done == len(members) {
 		prefix = "✓"
 	}
-	title := fmt.Sprintf("%s Tool Activity · %d", prefix, len(members))
+	title := fmt.Sprintf("%s 工具动态 · %d", prefix, len(members))
 	first := 0
 	if mode == toolModeLatest && len(members) > 1 {
 		first = len(members) - 1
@@ -374,7 +374,7 @@ func (m *Model) subagentCard(c ui.C, i int, name, detail, meta string, done bool
 				if bv, ok := m.findBranch(name); ok {
 					ui.Row(c).Gap(spaceGap).Items(ui.Center).Children(func() {
 						ui.Text(c, "●").Color(kindColor(theme, bv)).FontSize(fontAux)
-						ui.Text(c, string(bv.Kind)).FontSize(fontAux).Muted()
+						ui.Text(c, sideKindLabel(string(bv.Kind))).FontSize(fontAux).Muted()
 						if s := statusText(string(bv.Status)); s != "" {
 							ui.Text(c, s).FontSize(fontAux).Muted()
 						}

@@ -5,3 +5,6 @@ package tools
 // - read/list/write/exec 默认全过，不弹 approval_required。
 // - 唯一硬拦是 Scope 越界（路径不在 Workspace 范围内），这是范围不是审批，见 exec.go resolvePath。
 // - Engine.Approve 保留签名但为 no-op；StatusAwaitingApproval 保留枚举，loop 永不进入。
+//
+// 权限位口径：用户产物 0644（目录 0755，见 exec.go runWrite），密钥/会话/日志 0600
+// （目录 0700，见 session store / logging）：用户可读产物宽松，敏感落盘从严。

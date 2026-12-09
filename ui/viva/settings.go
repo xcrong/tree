@@ -187,7 +187,8 @@ func (m *Model) providersSection(c ui.C) {
 			ui.Row(c.KeyInt(i)).Gap(spaceGap).Items(ui.Center).Children(func() {
 				ui.Text(c, cp.ID).FontSize(fontBody).Bold()
 				ui.Text(c, string(cp.Kind)).FontSize(fontAux).Muted()
-				if ui.Button(c, "删除").Clicked() {
+				// 删除是危险操作：Destructive；新增/展开类用 Secondary；保存/发送保持 Primary。
+				if ui.Button(c.Key("prov-del-"+id), "删除").Destructive().Clicked() {
 					m.deleteProvider(id)
 				}
 			})
@@ -224,7 +225,7 @@ func (m *Model) newProviderSection(c ui.C) {
 	ui.Row(c).Gap(spaceGap).Items(ui.Center).Children(func() {
 		ui.Text(c, "明文").FontSize(fontAux).Muted()
 		ui.TextField(c, &m.newKeyPlain, "Key", "明文 Key（可选，不回显）").Secure().Grow(1)
-		if ui.Button(c, "新增").Clicked() {
+		if ui.Button(c, "新增").Secondary().Clicked() {
 			m.addProviderFromDraft()
 		}
 	})
@@ -259,6 +260,7 @@ func (m *Model) saveSection(c ui.C) {
 	st := m.settingsStatus
 	m.mu.Unlock()
 	ui.Row(c).Gap(spaceGap).Items(ui.Center).Children(func() {
+		// 保存是主操作：保持 Primary 默认蓝（新建/展开用 Secondary，删除用 Destructive）。
 		if ui.Button(c, "保存配置").Clicked() {
 			m.saveSettings()
 		}
@@ -427,10 +429,16 @@ func (m *Model) persistSettings(why string) {
 			slog.Info("供应商", "info", p.Redacted())
 		}
 	} else if len(loaded) > 0 {
-		_ = m.SwitchProvider(loaded[0].ID)
-		slog.Info("设置已保存热重载", "reason", why, "config", path, "count", len(loaded))
-		for _, p := range loaded {
-			slog.Info("供应商", "info", p.Redacted())
+		// 旧 current 已不在：切到首个供应商，失败不吞错（toast+状态可见）。
+		if serr := m.SwitchProvider(loaded[0].ID); serr != nil {
+			m.setSettingsStatus("保存失败：切换供应商失败：" + serr.Error())
+			m.toaster().Show("切换失败", serr.Error(), ui.ToastError)
+			slog.Warn("保存后切换供应商失败", "id", loaded[0].ID, "err", serr)
+		} else {
+			slog.Info("设置已保存热重载", "reason", why, "config", path, "count", len(loaded))
+			for _, p := range loaded {
+				slog.Info("供应商", "info", p.Redacted())
+			}
 		}
 	}
 }

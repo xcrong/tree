@@ -147,7 +147,6 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 
 	var text strings.Builder
 	accByItem := map[string]*responsesFuncAcc{}
-	accByCall := map[string]*responsesFuncAcc{}
 	order := []*responsesFuncAcc{}
 	var usage Usage
 	emit := func(e StreamEvent) {
@@ -189,7 +188,11 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 				order = append(order, acc)
 			}
 			acc.args.WriteString(delta)
-			emit(StreamEvent{Type: "tool_args_delta", ToolID: acc.callID, ToolName: acc.name, ToolArgsDelta: delta})
+			toolID := acc.callID
+			if toolID == "" {
+				toolID = acc.itemID // call_id 未到先用 item_id 占位，added 到后再对齐
+			}
+			emit(StreamEvent{Type: "tool_args_delta", ToolID: toolID, ToolName: acc.name, ToolArgsDelta: delta})
 		case "response.output_item.added":
 			if item, ok := raw["item"].(map[string]any); ok {
 				if kind, _ := item["type"].(string); kind == "function_call" {
@@ -204,9 +207,6 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 					}
 					acc.callID = callID
 					acc.name = name
-					if callID != "" {
-						accByCall[callID] = acc
-					}
 				}
 			}
 		case "response.completed":
@@ -219,7 +219,6 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 				}
 			}
 		}
-		_ = accByCall
 	})
 	if scanErr != nil && scanErr != io.EOF {
 		slog.Error("responses SSE 解析失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(scanErr, 200))
@@ -230,11 +229,11 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		msg.Blocks = append(msg.Blocks, Block{Kind: "text", Text: text.String()})
 	}
 	for _, a := range order {
-		id := a.callID
-		if id == "" {
-			id = a.itemID
+		if strings.TrimSpace(a.callID) == "" {
+			slog.Warn("responses 缺 call_id 跳过", "endpoint", p.endpoint(), "itemID", a.itemID, "name", a.name)
+			continue
 		}
-		msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: id, Name: a.name, Args: a.args.String()})
+		msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.callID, Name: a.name, Args: a.args.String()})
 	}
 	emit(StreamEvent{Type: "done"})
 	if text.Len() == 0 && len(order) == 0 {

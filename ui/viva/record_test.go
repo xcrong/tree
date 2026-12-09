@@ -76,7 +76,7 @@ func TestRecordShowsHydratedFeed(t *testing.T) {
 	}
 	driver, _ := openRecordDriver(t, m)
 	joined := snapshotTexts(driver)
-	for _, want := range []string{"hi", "list", "先想一下", "done", "Tool Activity"} {
+	for _, want := range []string{"hi", "list", "先想一下", "done", "工具动态"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("快照缺 %q，前 30 段：%q", want, firstN(snapshotTextsList(driver), 30))
 		}
@@ -126,8 +126,8 @@ func TestRecordSwitchBranch(t *testing.T) {
 	}
 }
 
-// TestRecordToolModes editor 三档：Standard 全露，Collapse 组收成标题，
-// Latest 只露最新；user/assistant 正文三档都在。
+// TestRecordToolModes editor 三档：标准全露，折叠组收成标题，
+// 仅最新只露最新；user/assistant 正文三档都在。
 func TestRecordToolModes(t *testing.T) {
 	m := newRecordModel(t)
 	setFeed(m, []RenderedMsg{
@@ -138,32 +138,32 @@ func TestRecordToolModes(t *testing.T) {
 	})
 	driver, _ := openRecordDriver(t, m)
 	joined := snapshotTexts(driver)
-	for _, want := range []string{"Tool Activity · 2", "run-a", "run-b", "两份都过了"} {
+	for _, want := range []string{"工具动态 · 2", "run-a", "run-b", "两份都过了"} {
 		if !strings.Contains(joined, want) {
-			t.Fatalf("Standard 缺 %q，前 30 段：%q", want, firstN(snapshotTextsList(driver), 30))
+			t.Fatalf("标准缺 %q，前 30 段：%q", want, firstN(snapshotTextsList(driver), 30))
 		}
 	}
-	clickLabel(t, driver, "Collapse All")
+	clickLabel(t, driver, "折叠")
 	joined = snapshotTexts(driver)
-	if !strings.Contains(joined, "Tool Activity · 2") {
-		t.Fatalf("Collapse All 后组头应保留，前 30 段：%q", firstN(snapshotTextsList(driver), 30))
+	if !strings.Contains(joined, "工具动态 · 2") {
+		t.Fatalf("折叠后组头应保留，前 30 段：%q", firstN(snapshotTextsList(driver), 30))
 	}
 	for _, gone := range []string{"run-a", "run-b"} {
 		if strings.Contains(joined, gone) {
-			t.Fatalf("Collapse All 后组内行 %q 应折起，前 30 段：%q", gone, firstN(snapshotTextsList(driver), 30))
+			t.Fatalf("折叠后组内行 %q 应折起，前 30 段：%q", gone, firstN(snapshotTextsList(driver), 30))
 		}
 	}
 	if !strings.Contains(joined, "两份都过了") {
-		t.Fatalf("Collapse All 折掉了正文，前 30 段：%q", firstN(snapshotTextsList(driver), 30))
+		t.Fatalf("折叠折掉了正文，前 30 段：%q", firstN(snapshotTextsList(driver), 30))
 	}
-	clickLabel(t, driver, "Show Latest")
+	clickLabel(t, driver, "仅最新")
 	joined = snapshotTexts(driver)
 	if !strings.Contains(joined, "run-b") || strings.Contains(joined, "run-a") {
-		t.Fatalf("Show Latest 应只露最新一行，前 30 段：%q", firstN(snapshotTextsList(driver), 30))
+		t.Fatalf("仅最新应只露最新一行，前 30 段：%q", firstN(snapshotTextsList(driver), 30))
 	}
-	clickLabel(t, driver, "Standard")
+	clickLabel(t, driver, "标准")
 	if got := snapshotTexts(driver); !strings.Contains(got, "run-a") || !strings.Contains(got, "run-b") {
-		t.Fatalf("切回 Standard 后两行应都回来，前 30 段：%q", firstN(snapshotTextsList(driver), 30))
+		t.Fatalf("切回标准后两行应都回来，前 30 段：%q", firstN(snapshotTextsList(driver), 30))
 	}
 }
 
@@ -189,22 +189,22 @@ func TestRecordHeadless(t *testing.T) {
 	if err := sess.Expect("layout", "clean"); err != nil {
 		t.Fatalf("layout 不干净：%v", err)
 	}
-	for _, label := range []string{"Standard", "Collapse All", "Show Latest"} {
+	for _, label := range []string{"标准", "折叠", "仅最新"} {
 		if _, ok := sess.Hit(label); !ok {
 			t.Fatalf("三档选择器缺 %q，树：%q", label, sess.Tree(""))
 		}
 	}
-	if !sess.HasText("Tool Activity · 2") {
-		t.Fatalf("Standard 下缺工具组，文本：%q", firstN(sess.Texts(), 30))
+	if !sess.HasText("工具动态 · 2") {
+		t.Fatalf("标准下缺工具组，文本：%q", firstN(sess.Texts(), 30))
 	}
 	if _, ok := sess.Hit("会话记录"); !ok {
 		t.Fatalf("缺 editor（会话记录），树：%q", sess.Tree(""))
 	}
-	if err := sess.ClickLabel("Collapse All"); err != nil {
+	if err := sess.ClickLabel("折叠"); err != nil {
 		t.Fatal(err)
 	}
 	if sess.HasText("run-a") || !sess.HasText("两份都过了") {
-		t.Fatalf("Collapse All 后应为“组头在、组内行折”，文本：%q", firstN(sess.Texts(), 30))
+		t.Fatalf("折叠后应为“组头在、组内行折”，文本：%q", firstN(sess.Texts(), 30))
 	}
 	if err := sess.Resize(720, 640); err != nil {
 		t.Fatal(err)

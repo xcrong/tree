@@ -11,6 +11,7 @@ import (
 // Save→LoadAll round-trip：字段全量 + 按 br_N 数字序（非字典序）。
 func TestSaveLoadRoundTrip(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "sessions")
+	wdir := filepath.Join(t.TempDir(), "w")
 	mk := func(id string) Branch {
 		return Branch{
 			ID: id, ParentID: "br_1", Children: []string{"br_9"},
@@ -19,7 +20,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 			Summary:    "sum-" + id,
 			Diff:       []byte(`{"call_id":"c"}`),
 			Verdict:    "approve",
-			Workspaces: []Workspace{{Path: "/tmp/w", Repo: "r", Scope: []string{"a"}}},
+			Workspaces: []Workspace{{Path: wdir, Repo: "r", Scope: []string{"a"}}},
 		}
 	}
 	for _, id := range []string{"br_10", "br_2", "br_9"} {
@@ -37,7 +38,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	b := all[0]
 	if b.Goal != "g-br_2" || b.Summary != "sum-br_2" || b.Verdict != "approve" ||
 		len(b.Messages) != 1 || string(b.Diff) != `{"call_id":"c"}` ||
-		len(b.Workspaces) != 1 || b.Workspaces[0].Path != "/tmp/w" {
+		len(b.Workspaces) != 1 || b.Workspaces[0].Path != wdir {
 		t.Fatalf("字段回放缺损: %+v", b)
 	}
 	if MaxBranchNum(all) != 10 {
