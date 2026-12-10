@@ -18,7 +18,8 @@ var trayIconPNG []byte
 
 // runTray 跑 systray 事件循环（阻塞，macOS 要求主线程）：就绪后搭菜单，
 // 点退出时先调 shutdown（调用方保证幂等）再退循环。
-func runTray(url string, shutdown func()) {
+// onReadyExtra 在托盘就绪后调（Quit 只在这里之后调，避免 Quit 跑在 Run 之前丢失导致卡死）。
+func runTray(url string, shutdown func(), onReadyExtra ...func()) {
 	systray.Run(
 		func() {
 			if len(trayIconPNG) > 0 {
@@ -40,6 +41,9 @@ func runTray(url string, shutdown func()) {
 					}
 				}
 			}()
+			for _, fn := range onReadyExtra {
+				fn()
+			}
 		},
 		func() {},
 	)

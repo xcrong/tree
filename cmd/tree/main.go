@@ -15,12 +15,14 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"runtime"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/getlantern/systray"
@@ -148,7 +150,11 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 	if efs := webdist.EmbeddedDist(); efs != nil {
 		srv.SetEmbeddedFS(efs)
 	}
-	hs := &http.Server{Addr: addr, Handler: srv.Handler()}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("监听 %s 失败（端口已被占用？先关掉旧进程：lsof -iTCP:3417 -sTCP:LISTEN）：%w", addr, err)
+	}
+	hs := &http.Server{Handler: srv.Handler()}
 	url := "http://" + addr
 	if len(addr) > 0 && addr[0] == ':' {
 		url = "http://127.0.0.1" + addr
@@ -174,35 +180,49 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 		})
 	}
 	if !useTray {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		go func() {
 			<-ctx.Done()
 			slog.Info("收到退出信号，同步会话后关闭")
 			shutdown()
 		}()
-		if err := hs.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := hs.Serve(ln); err != nil && err != http.ErrServerClosed {
 			return err
 		}
 		return nil
 	}
 	// 托盘模式：systray 接管主线程（macOS 要求），server 跑 goroutine；
-	// Ctrl-C 与点退出都走同一幂等 shutdown。
+	// 预占端口成功后才进托盘：端口被占直接返回 error，不进 Run（否则 Quit 跑在 Run 之前丢失，主线程卡死，Ctrl-C 也退不出）。
+	// Quit 只在 Run 就绪后调（经 trayReady 门控），SIGTERM 也接（kill 默认信号）。
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	serverErr := make(chan error, 1)
 	go func() {
-		if err := hs.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := hs.Serve(ln); err != nil && err != http.ErrServerClosed {
 			slog.Error("服务异常退出", "err", logging.ErrText(err, 200))
-			systray.Quit()
+			serverErr <- err
 		}
 	}()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
+	trayReady := make(chan struct{})
 	go func() {
-		<-ctx.Done()
+		select {
+		case <-ctx.Done():
+		case err := <-serverErr:
+			// 回填，给 runTray 返回后透出（cap=1，刚取走不会阻塞）。
+			serverErr <- err
+		}
+		<-trayReady
 		systray.Quit()
 	}()
-	runTray(url, shutdown)
+	runTray(url, shutdown, func() { close(trayReady) })
 	shutdown()
-	return nil
+	select {
+	case err := <-serverErr:
+		return err
+	default:
+		return nil
+	}
 }
 
 // loadFullConfig 读全量配置：缺文件视为空（上层报无可用供应商），
