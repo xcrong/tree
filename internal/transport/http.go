@@ -4,19 +4,17 @@
 // Engine 接口整体换新：Thread/SubThread 新类型，Branch 只剩项目筐。
 // 旧三级以前的形态（/api/branches/{id}/prompt|spawn|interrupt|archive/workspaces、
 // branch.* 事件、depth/parentId/goal JSON 键、provider 别名）全部作废，不做兼容。
-// 静态用磁盘 web/dist（不用 go:embed）：web/ 是另一条并行活的地盘，
-// embed 会把“前端未构建” baked 进二进制且每次前端构建都要重编后端；
-// 磁盘挂载让前端构建产物即改即得，缺失 dist 时走可读提示页（不 500）。
+// 静态三级回退：磁盘 web/dist（开发即改即得）→ 内嵌 dist（release 单二进制，
+// 经 SetEmbeddedFS 注入，见 webdist_release.go）→ 可读提示页（不 500）。
 package transport
 
 import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -31,7 +29,8 @@ import (
 type Server struct {
 	eng       ThreadStore
 	bus       *EventBus
-	staticDir string // ""=dist 缺失，全部非 API 走提示页
+	staticDir string // ""=磁盘无 dist，非 API 走内嵌/提示页
+	embedFS   fs.FS  // nil=无内嵌（dev 默认）；release 经 SetEmbeddedFS 注入
 	handler   http.Handler
 	provs     ProviderStore // nil=providers 接口未启用（main 必须 SetProviders）
 }
@@ -100,7 +99,8 @@ func (s *Server) SetProviders(ps ProviderStore) { s.provs = ps }
 
 // NewServer 组装。bus 传 engine 共用的同一条 EventBus（SSE 才能收到 turn/tool 事件）；
 // bus 为 nil 时新建一条（只防 panic，事件会是空的，main 必须传同一条）。
-// staticDir 为空则自动找 web/dist（cwd 优先，其次二进制所在目录），找不到走提示页。
+// staticDir 为空则自动找 web/dist（cwd 优先，其次二进制所在目录），找不到走内嵌/提示页。
+// 内嵌 dist 另经 SetEmbeddedFS 注入（release 单二进制），静态回退见 static.go。
 func NewServer(eng ThreadStore, bus *EventBus, staticDir string) *Server {
 	if bus == nil {
 		bus = NewEventBus()
@@ -1120,73 +1120,4 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// ---------- 静态 ----------
-
-func hasIndex(dir string) bool {
-	st, err := os.Stat(filepath.Join(dir, "index.html"))
-	return err == nil && !st.IsDir()
-}
-
-// resolveStaticDir 找 web/dist：cli 显式优先（无 index.html 则视为缺失，
-// 调用方走提示页）；默认按 cwd/web/dist → 二进制旁 web/dist → 二进制旁 dist。
-func resolveStaticDir(cli string) string {
-	if cli != "" {
-		if hasIndex(cli) {
-			return cli
-		}
-		return ""
-	}
-	cands := []string{"web/dist"}
-	if exe, err := os.Executable(); err == nil {
-		dir := filepath.Dir(exe)
-		cands = append(cands, filepath.Join(dir, "web/dist"), filepath.Join(dir, "dist"))
-	}
-	for _, c := range cands {
-		if hasIndex(c) {
-			return c
-		}
-	}
-	return ""
-}
-
-func (s *Server) staticOrHint(w http.ResponseWriter, r *http.Request) {
-	if strings.HasPrefix(r.URL.Path, "/api/") {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("未知接口 %s", r.URL.Path))
-		return
-	}
-	if s.staticDir == "" {
-		hintPage(w, r)
-		return
-	}
-	p := strings.TrimPrefix(filepath.Clean("/"+strings.TrimPrefix(r.URL.Path, "/")), "/")
-	full := filepath.Join(s.staticDir, p)
-	// 路径逃逸守卫：必须落在 staticDir 内。
-	if rel, err := filepath.Rel(s.staticDir, full); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("非法路径"))
-		return
-	}
-	if st, err := os.Stat(full); err == nil && !st.IsDir() {
-		http.ServeFile(w, r, full)
-		return
-	}
-	// SPA 回退：前端路由深链直接刷新的兜底。
-	http.ServeFile(w, r, filepath.Join(s.staticDir, "index.html"))
-}
-
-// hintPage 是 dist 缺失时的可读提示（200 text/html，不 500）：
-// web/ 是另一条并行活的地盘，后端只提示怎么联调，不替前端占位。
-func hintPage(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = fmt.Fprintf(w, `<!doctype html><html lang="zh"><meta charset="utf-8">
-<title>tree Web UI 未构建</title>
-<body style="font-family:system-ui,sans-serif;max-width:640px;margin:8vh auto;padding:0 20px">
-<h1>tree Web UI 未构建</h1>
-<p>静态目录 <code>web/dist</code> 不存在（<code>%s</code>）。后端 API 正常，前端在另一条线开发中。</p>
-<ol>
-<li>开发联调：进 <code>web/</code> 跑 <code>bun run dev</code>，把 proxy 指到本服务。</li>
-<li>构建：<code>bun run build</code> 产出 <code>web/dist</code> 后重启本服务。</li>
-</ol>
-<p>自查：<a href="/api/health">/api/health</a> 应返回 <code>{"ok":true}</code>；项目筐列表 <code><a href="/api/branches">/api/branches</a></code>，单筐 <code>/api/branches/{branchId}</code>，筐下建 Thread <code>POST /api/branches/{branchId}/threads</code>，会话走 <code>/api/threads/{id}</code>（Thread/SubThread 共用 <code>th_</code> 序列），事件流 <code>/api/events</code>（SSE，统一 <code>thread.*</code>）。名词：Branch=项目筐 / Thread=主会话 / SubThread=子会话，标题键为 <code>title</code>（统一 <code>th_</code>）。</p>
-</body></html>`, r.Host)
-}
+// 静态托管见 static.go（磁盘 web/dist → 内嵌 dist → 提示页三级回退）。

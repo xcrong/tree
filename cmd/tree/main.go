@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/xcrong/tree"
 	"github.com/xcrong/tree/internal/engine"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/providers"
@@ -38,7 +39,7 @@ func main() {
 
 func run() error {
 	addr := flag.String("addr", "127.0.0.1:3417", "监听地址")
-	staticDir := flag.String("static", "", "静态目录（默认自动找 web/dist，缺失则提示页）")
+	staticDir := flag.String("static", "", "静态目录（默认自动找 web/dist，找不到走内嵌 dist/提示页）")
 	serve := flag.Bool("serve", true, "兼容 flag：当前唯一模式就是 serve")
 	open := flag.Bool("open", false, "serve 就绪后自动开浏览器（开发期默认关：bun dev 另起端口，再弹会干扰测试）")
 	showVersion := flag.Bool("version", false, "打印版本并退出")
@@ -121,6 +122,10 @@ func runServe(addr, staticDir string, open bool) error {
 	eng.SetDefaultModel(cfg.DefaultModel)
 	srv := transport.NewServer(eng, bus, staticDir)
 	srv.SetProviders(ctl)
+	// release 单二进制：内嵌 dist 兜底（磁盘 web/dist 仍优先，见 transport/static.go）。
+	if efs := webdist.EmbeddedDist(); efs != nil {
+		srv.SetEmbeddedFS(efs)
+	}
 	hs := &http.Server{Addr: addr, Handler: srv.Handler()}
 	url := "http://" + addr
 	if len(addr) > 0 && addr[0] == ':' {

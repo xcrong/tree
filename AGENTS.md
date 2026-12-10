@@ -89,6 +89,7 @@ type Engine interface {
 
 ```
 cmd/tree/              // web server 启动器，薄（go run 起本地服务 + 开浏览器）
+webdist_*.go           // 根内嵌 holder：dev 空（!release）/ release 烤 web/dist（-tags release），cmd 经 SetEmbeddedFS 注入
 internal/engine/       // scheduler+loop（含 spawn.go 子派发与唤醒、branches.go 项目筐、persist.go 落盘）
 internal/session/      // tree.go: Branch/Thread/SubThread/ThreadKind + store.go: br_ solo JSON 与 th_ 目录（meta.json + thread.jsonl 追加）落盘
 internal/providers/    // chat|responses|anthropic 转换器
