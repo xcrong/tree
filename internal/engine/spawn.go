@@ -19,7 +19,10 @@ import (
 // loop.go 只留 prompt→runLoop 主循环，保持单文件 <1000 行。
 
 // truncRunes 按 rune 截断：超长回前 n 个 + …，短直接回原串。
-// deriveTitle 标题截断与 wakeParent 摘要截断共用（2000 rune 摘要/30 rune 标题）。
+// deriveTitle 标题截断与 rewriteTitle 共用（30 rune 标题）。
+// wakeParent 按约定格式全文回抛 Summary（不截断、不塞 Diff）：首行保持
+// “子会话 {id}（{title}）已完成/已失败”以兼容前端 parseDoneLabel 与旧断言，
+// 后跟 <subThreadResult> 数据块与核实指令（指令在块外，避免与子产物混淆）。
 func truncRunes(s string, n int) string {
 	r := []rune(s)
 	if len(r) <= n {
@@ -372,9 +375,9 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 
 	var wake string
 	if success {
-		wake = fmt.Sprintf("子会话 %s（%s）已完成：%s", childID, childTitle, truncRunes(summaryOrErr, 2000))
+		wake = fmt.Sprintf("子会话 %s（%s）已完成\n<subThreadResult id=%q status=\"completed\">\n%s\n</subThreadResult>\n子会话已完成你派发的任务，请调用工具核实其产物并推进后续工作，禁止只回复收到。", childID, childTitle, childID, summaryOrErr)
 	} else {
-		wake = fmt.Sprintf("子会话 %s（%s）已失败：%s", childID, childTitle, truncRunes(summaryOrErr, 2000))
+		wake = fmt.Sprintf("子会话 %s（%s）已失败\n<subThreadResult id=%q status=\"failed\">\n%s\n</subThreadResult>\n子会话任务失败，请查看错误并决定重试或换方案推进后续工作，禁止只回复收到。", childID, childTitle, childID, summaryOrErr)
 	}
 	pl := e.threadLock(parentID)
 	if !pl.TryLock() {
