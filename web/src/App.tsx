@@ -270,18 +270,25 @@ export default function App() {
 
   const isSubSelected = !!selected?.parentThreadId;
   // 底栏=主模型：主会话显示其显式（无则回落运行时 current）；子会话显示其有效（工种值或父主模型，只读禁用）。
+  // 依赖收成 selected 的标量字段（对象引用随每帧 delta 变，不能当 effect 依赖）。
+  const selId = selected?.id;
+  const selParentId = selected?.parentThreadId;
+  const selKind = selected?.kind;
+  const selProviderId = selected?.providerId;
+  const selModel = selected?.model;
+  const selEffort = selected?.thinkingEffort ?? "";
   useEffect(() => {
-    if (!selected) return;
-    const effort = selected.thinkingEffort ?? "";
-    if (selected.parentThreadId) {
+    if (!selId) return;
+    const effort = selEffort;
+    if (selParentId) {
       // 子：工种值优先，否则父主模型；思考强度取该会话 DTO（spawn 时快照）。
-      const kd = defaults?.kinds?.[selected.kind] as { provider?: string; model?: string; thinkingEffort?: string } | undefined;
+      const kd = defaults?.kinds?.[selKind ?? "worker"] as { provider?: string; model?: string; thinkingEffort?: string } | undefined;
       if (kd?.provider) {
         const m = kd.model ?? "";
         setStatus((s) => (s.provider === kd.provider && s.model === m && s.thinkingEffort === effort ? s : { ...s, provider: kd.provider as string, model: m, thinkingEffort: effort }));
         return;
       }
-      const parent = threads.find((x) => x.id === selected.parentThreadId);
+      const parent = threads.find((x) => x.id === selParentId);
       if (parent?.providerId) {
         const m = parent.model ?? "";
         setStatus((s) => (s.provider === parent.providerId && s.model === m && s.thinkingEffort === effort ? s : { ...s, provider: parent.providerId as string, model: m, thinkingEffort: effort }));
@@ -289,9 +296,9 @@ export default function App() {
       }
       return;
     }
-    const pid = selected.providerId;
+    const pid = selProviderId;
     if (pid) {
-      const m = selected.model ?? "";
+      const m = selModel ?? "";
       setStatus((s) => (s.provider === pid && s.model === m && s.thinkingEffort === effort ? s : { ...s, provider: pid, model: m, thinkingEffort: effort }));
       return;
     }
@@ -300,7 +307,7 @@ export default function App() {
       const curModel = cur.model ?? "";
       setStatus((s) => (s.provider === cur.id && s.model === curModel && s.thinkingEffort === effort ? s : { ...s, provider: cur.id, model: curModel, thinkingEffort: effort }));
     }
-  }, [selected?.id, selected?.providerId, selected?.model, selected?.thinkingEffort, selected?.parentThreadId, selected?.kind, providers, defaults, threads]);
+  }, [selId, selProviderId, selModel, selEffort, selParentId, selKind, providers, defaults, threads]);
 
   // 选 Thread：切选中 + 补拉全量（选中项可能只有旧快照，直接渲染会缺块流）。
   const handleSelectThread = useCallback((id: string) => {

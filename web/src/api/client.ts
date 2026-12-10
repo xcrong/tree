@@ -65,8 +65,17 @@ function pickEnum<T extends string>(field: string, v: unknown, allow: readonly T
   }
   return fallback;
 }
-function toBlock(raw: any): Block {
-  const r = raw ?? {};
+// fetch 边界的未类型化 JSON 一律先收成 Record<string, unknown>，
+// 字段读取靠 typeof 窄化（asString/coerce），禁止 any 透传到展示层类型。
+type RawRecord = Record<string, unknown>;
+function asRecord(raw: unknown): RawRecord {
+  return typeof raw === "object" && raw !== null ? (raw as RawRecord) : {};
+}
+function asString(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+function toBlock(raw: unknown): Block {
+  const r = asRecord(raw);
   const kind = pickEnum("block.kind", r.kind, ["text", "reasoning", "reasoning_summary", "toolcall", "toolresult", "dispatch", "done", "image"] as const, "text");
   // image 引用归一：新键小写 imageId/imageUrl 优先，老盘 Name=attID / Args=mime 回退。
   const imageId =
@@ -87,26 +96,26 @@ function toBlock(raw: any): Block {
           : undefined;
   return {
     Kind: kind,
-    Text: r.text ?? "",
-    ToolID: r.toolId ?? "",
-    Name: r.name ?? "",
-    Args: r.args ?? "",
+    Text: asString(r.text),
+    ToolID: asString(r.toolId),
+    Name: asString(r.name),
+    Args: asString(r.args),
     IsErr: !!r.isErr,
     ...(imageId !== undefined ? { ImageID: imageId } : {}),
     ...(imageUrl !== undefined ? { ImageURL: imageUrl } : {}),
   };
 }
 
-function toMessage(raw: any): Message {
-  const r = raw ?? {};
+function toMessage(raw: unknown): Message {
+  const r = asRecord(raw);
   return {
     Role: pickEnum("message.role", r.role, ["user", "assistant", "tool"] as const, "user"),
     Blocks: Array.isArray(r.blocks) ? r.blocks.map(toBlock) : [],
   };
 }
 
-function toWorkspace(raw: any): Workspace {
-  const r = raw ?? {};
+function toWorkspace(raw: unknown): Workspace {
+  const r = asRecord(raw);
   const path = typeof r.path === "string" ? r.path : (typeof r.Path === "string" ? r.Path : "");
   const repo = typeof r.repo === "string" ? r.repo : (typeof r.Repo === "string" ? r.Repo : "");
   const scopeRaw = Array.isArray(r.scope) ? r.scope : (Array.isArray(r.Scope) ? r.Scope : []);
@@ -120,20 +129,20 @@ function toWorkspace(raw: any): Workspace {
 }
 
 // 项目筐 DTO：{id,title,threadIds,workspaces}（workspaces 只 0 或 1 个，空=临时会话）。
-function toBranch(raw: any): Branch {
-  const r = raw ?? {};
+function toBranch(raw: unknown): Branch {
+  const r = asRecord(raw);
   const ids = Array.isArray(r.threadIds) ? r.threadIds : [];
   return {
-    id: r.id ?? "",
-    title: r.title ?? "",
+    id: asString(r.id),
+    title: asString(r.title),
     threadIds: ids.filter((x: unknown): x is string => typeof x === "string"),
     workspaces: Array.isArray(r.workspaces) ? r.workspaces.map(toWorkspace) : [],
   };
 }
 
 // 会话全量 DTO：Thread 与 SubThread 同形（后者多 parentThreadId、children 恒空）。
-function toThread(raw: any): Thread {
-  const r = raw ?? {};
+function toThread(raw: unknown): Thread {
+  const r = asRecord(raw);
   const kids = Array.isArray(r.children) ? r.children : [];
   const u = (r.usage ?? r.Usage ?? null) as Record<string, unknown> | null;
   const asNum = (v: unknown): number | undefined =>
@@ -152,13 +161,13 @@ function toThread(raw: any): Thread {
   const hasUsage =
     usage != null && (usage.inputTokens != null || usage.outputTokens != null || usage.cachedTokens != null);
   return {
-    id: r.id ?? "",
-    branchId: r.branchId ?? "",
+    id: asString(r.id),
+    branchId: asString(r.branchId),
     ...(typeof r.parentThreadId === "string" && r.parentThreadId !== ""
       ? { parentThreadId: r.parentThreadId }
       : {}),
     kind: pickEnum("thread.kind", r.kind, ["worker", "scout", "reviewer"] as const, "worker"),
-    title: r.title ?? "",
+    title: asString(r.title),
     status: pickEnum("thread.status", r.status, ["pending", "running", "awaiting_approval", "succeeded", "failed", "cancelled", "archived"] as const, "pending"),
     children: kids.filter((x: unknown): x is string => typeof x === "string"),
     messages: Array.isArray(r.messages) ? r.messages.map(toMessage) : [],
@@ -242,7 +251,7 @@ export function getHealth(): Promise<Health> {
 }
 
 export function listBranches(): Promise<Branch[]> {
-  return req<any[]>("/api/branches").then((list) => list.map(toBranch));
+  return req<unknown[]>("/api/branches").then((list) => list.map(toBranch));
 }
 
 // 建项目筐：POST /api/branches {title?,path?}（只建筐+落盘，不跑 loop）。
@@ -252,14 +261,14 @@ export function createBranch(input: { title?: string; path?: string }): Promise<
   const body: Record<string, unknown> = {};
   if (input.title !== undefined) body.title = input.title;
   if (input.path !== undefined) body.path = input.path;
-  return req<any>("/api/branches", {
+  return req<unknown>("/api/branches", {
     method: "POST",
     body: JSON.stringify(body),
   }).then(toBranch);
 }
 
 export function getBranch(id: string): Promise<Branch> {
-  return req<any>(`/api/branches/${encodeURIComponent(id)}`).then(toBranch);
+  return req<unknown>(`/api/branches/${encodeURIComponent(id)}`).then(toBranch);
 }
 
 // 删项目筐：DELETE /api/branches/{branchId}，级联删筐下整棵子树（先子后父逐条 thread.deleted + 末条 branch.deleted）。
@@ -287,7 +296,7 @@ export function createThread(
   if (input.providerId) body.providerId = input.providerId;
   if (input.model) body.model = input.model;
   if (input.thinkingEffort !== undefined) body.thinkingEffort = input.thinkingEffort;
-  return req<any>(`/api/branches/${encodeURIComponent(branchId)}/threads`, {
+  return req<unknown>(`/api/branches/${encodeURIComponent(branchId)}/threads`, {
     method: "POST",
     body: JSON.stringify(body),
   }).then(toThread);
@@ -295,13 +304,13 @@ export function createThread(
 
 // 取 Thread 或 SubThread 全量（共用 th_ 序列，先主后子）。
 export function getThread(id: string): Promise<Thread> {
-  return req<any>(`/api/threads/${encodeURIComponent(id)}`).then(toThread);
+  return req<unknown>(`/api/threads/${encodeURIComponent(id)}`).then(toThread);
 }
 
 // 底栏 git 一眼状态：GET /api/threads/{id}/git（workdir 服务端从 session 取，不信任前端 path）。
 // 非 git 仓回 {isGit:false}（200，前端隐藏该段）；thread 不存在抛 404 原文。
-function toGitStatus(raw: any): GitStatusInfo {
-  const r = raw ?? {};
+function toGitStatus(raw: unknown): GitStatusInfo {
+  const r = asRecord(raw);
   const asNum = (v: unknown): number | undefined =>
     typeof v === "number" && Number.isFinite(v) ? v : undefined;
   const asStr = (v: unknown): string | undefined =>
@@ -322,7 +331,7 @@ function toGitStatus(raw: any): GitStatusInfo {
 }
 
 export function getGitStatus(id: string): Promise<GitStatusInfo> {
-  return req<any>(`/api/threads/${encodeURIComponent(id)}/git`).then(toGitStatus);
+  return req<unknown>(`/api/threads/${encodeURIComponent(id)}/git`).then(toGitStatus);
 }
 
 // PromptBlocks：POST /api/threads/{id}/prompt 唯一图文入口（无兼容）：
@@ -439,7 +448,7 @@ export function switchProvider(id: string, model?: string): Promise<ProviderInfo
 export function setThreadProvider(id: string, providerId: string, model: string, thinkingEffort?: string): Promise<Thread> {
   const body: Record<string, unknown> = { providerId, model };
   if (thinkingEffort !== undefined) body.thinkingEffort = thinkingEffort;
-  return req<any>(`/api/threads/${encodeURIComponent(id)}/provider`, {
+  return req<unknown>(`/api/threads/${encodeURIComponent(id)}/provider`, {
     method: "PUT",
     body: JSON.stringify(body),
   }).then(toThread);

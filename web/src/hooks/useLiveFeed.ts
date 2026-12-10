@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
-import type { Branch, Status } from "../types";
+import type { Branch, Status, Thread } from "../types";
 import type { StatusInfo } from "../components/StatusBar";
 import { getThread, subscribeEvents } from "../api/client";
 import { upsertThread } from "../api/threads";
-import type { Thread } from "../types";
 import { EMPTY_LIVE_BUF, liveBufAfterEvent, mergeLiveDelta, type LiveBuf } from "./liveBuf";
 
 export type { LiveBuf };

@@ -77,7 +77,6 @@ export default memo(function Sidebar({
   showArchived,
   onToggleArchived,
   archivedCount,
-  sidebarOpen,
   onToggleSidebar,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
