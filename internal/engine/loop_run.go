@@ -135,8 +135,17 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			e.wakeParent(threadID, false, err.Error())
 			return
 		}
-		e.appendAssistant(threadID, msg)
 		calls := msg.ToolCalls()
+		if len(calls) == 0 {
+			// 文本回捞：模型把调用写成正文（harness 文本格式）时解析成 toolcall 再执行，
+			// 避免零调用静默成功。块在落盘前补齐，历史保持调用/结果配对。
+			if parsed := ParseTextToolCalls(msg.Text(), e.registry); len(parsed) > 0 {
+				msg.Blocks = append(msg.Blocks, parsed...)
+				calls = parsed
+				slog.Info("runLoop 文本回捞工具调用", "thread", threadID, "task", taskID, "calls", len(parsed))
+			}
+		}
+		e.appendAssistant(threadID, msg)
 		if len(calls) == 0 {
 			// 成功收尾判定与清 running 同一临界区（与 SteerBlocks 跑中追加互斥）：
 			// 本次 buildReq 后有新消息（子唤醒 done/跑中 steer 追加，curLen>base+1，+1 为刚追加的
