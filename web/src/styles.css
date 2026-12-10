@@ -195,6 +195,13 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* head/tail 分段解析会把同一列表/引用块拆成两个相邻同类元素（单解析时本是一个）：
  * 同类相邻的首边距归零，使流式期间距与 completed 一致、切点移动时不跳 6px。 */
 .live-plain .live-md > ul + ul, .live-plain .live-md > ol + ol, .live-plain .live-md > blockquote + blockquote { margin-top: 0; }
+/* turn 内压缩进度块：暂停期独立的特殊块，摘要增量直出，压完由 done 事件清除 */
+.live-plain .compact-progress { border: 1px solid var(--tree-accent-soft-border); background: var(--tree-accent-soft-bg); border-radius: 8px; padding: var(--tree-space-2) var(--tree-space-3); margin: 0 0 var(--tree-space-2); }
+.live-plain .compact-head { display: flex; align-items: center; gap: var(--tree-space-2); font-size: 12px; color: var(--tree-text-dim); margin-bottom: var(--tree-space-1); }
+.live-plain .compact-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tree-accent); flex-shrink: 0; }
+.live-plain .compact-body { font-size: 12px; line-height: 1.6; color: var(--tree-text-secondary); word-break: break-word; max-height: 200px; overflow-y: auto; }
+.live-plain .compact-body > *:first-child { margin-top: 0; }
+.live-plain .compact-body > *:last-child { margin-bottom: 0; }
 /* 像素树资产基座：一切树图元硬边、禁抗锯齿（fill 由 PixelTree 直接给 --tree-px-*） */
 .pixel-tree { display: block; shape-rendering: crispEdges; image-rendering: pixelated; }
 /* 像素方块基座（GrassBlock／StatusBlock）：同款硬边、禁插值；

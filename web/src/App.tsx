@@ -45,7 +45,7 @@ import {
 
 const OFFLINE: StatusInfo = { provider: "", model: "", thinkingEffort: "", backend: "后端不可达" };
 // 无增量时的空 buf：常量引用，避免每帧新建对象击穿下游 memo。
-const EMPTY_LIVE = { text: "", thinking: "", summary: "", tool: "" };
+const EMPTY_LIVE = { text: "", thinking: "", summary: "", tool: "", compact: "" };
 
 // 选中持久化：刷新后回到上次浏览的 Thread，不再强制回首个。
 const SEL_THREAD_KEY = "tree.selectedThreadId";
@@ -806,6 +806,7 @@ export default function App() {
                 liveThinking={live.thinking}
                 liveSummary={live.summary}
                 liveTool={live.tool}
+                liveCompact={live.compact}
               />
             )}
           </div>

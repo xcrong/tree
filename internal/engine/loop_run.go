@@ -82,9 +82,17 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			slog.Error("runLoop 会话消失", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart))
 			return
 		}
-		// turn 内自触发：usage 真值或本轮估算任一超阈即压，压完请求已重建。
-		if compactedReq, ok := e.ensureCompacted(ctx, threadID, prov, req.Model, req, lastInput); ok {
+		// turn 内自触发：usage 真值或本轮估算任一超阈即压。压缩全程同步阻塞本迭代，
+		// 期间不再并发跑 provider/tool；压完重建请求后才继续本轮任务迭代（续跑）。
+		if compactedReq, ok := e.ensureCompacted(ctx, threadID, taskID, prov, req.Model, req, lastInput); ok {
 			req = compactedReq
+			// 压缩用 WithoutCancel 不中断：若期间被 cancel，压缩完成后直接收尾，
+			// 不再用已取消的 ctx 发 provider/tool（真正的暂停→续跑/停）。
+			if ctx.Err() != nil {
+				slog.Warn("runLoop 压缩后已取消", "thread", threadID, "task", taskID, "iter", iter+1)
+				e.finishCancel(threadID)
+				return
+			}
 		}
 		// baseMsgs 取压缩后的消息数（不含注入的 system 消息），与收尾时 curLen 同口径对比；
 		// Revert 跑中被禁故单调（压缩是唯一的合法收缩，已在此处对齐）。
@@ -136,7 +144,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			if isContextOverflow(err) && overflowCompacts < 2 {
 				overflowCompacts++
 				slog.Warn("runLoop context 穿透强制压缩", "thread", threadID, "task", taskID, "iter", iter+1, "err", logging.ErrText(err, 300))
-				if cerr := e.compactNow(ctx, threadID, prov, req.Model, 10000); cerr == nil {
+				if cerr := e.compactNow(ctx, threadID, taskID, prov, req.Model, 10000); cerr == nil {
 					continue
 				} else {
 					slog.Warn("runLoop 强制压缩失败", "thread", threadID, "task", taskID, "err", logging.ErrText(cerr, 200))

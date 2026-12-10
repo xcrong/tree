@@ -53,7 +53,7 @@ export function useLiveFeed({
         let changed = false;
         const next = { ...prev };
         for (const [tid, d] of Object.entries(snap)) {
-          if (!d.text && !d.thinking && !d.summary && !d.tool) continue;
+          if (!d.text && !d.thinking && !d.summary && !d.tool && !d.compact) continue;
           const cur = next[tid] ?? { ...EMPTY_LIVE_BUF };
           next[tid] = mergeLiveDelta(cur, d);
           changed = true;
@@ -70,6 +70,17 @@ export function useLiveFeed({
     };
     const dropPending = (tid: string) => {
       delete pending[tid];
+    };
+    // 压缩进度块是独立增量字段：结束时只清它，不碰同 turn 正在流的正文/思考。
+    // pending 里残留的 compact 也一起清，防 rAF 迟到把已清的块又加回来。
+    const clearCompact = (tid: string) => {
+      if (pending[tid]) pending[tid].compact = "";
+      setLiveMap((prev) => {
+        if (!(tid in prev) || !prev[tid].compact) return prev;
+        const next = { ...prev };
+        next[tid] = liveBufAfterEvent(prev[tid], "compact.done");
+        return next;
+      });
     };
     // 仅真不存在（404）才允许删本地会话：client.ts reqInner 抛错只保留 message，
     // 有 {error} 时状态码被后端原文覆盖，GET /api/threads/{id} 的 404 是 "Thread {id} 不存在"
@@ -175,6 +186,17 @@ export function useLiveFeed({
           if (p && typeof p === "object") {
             const o = p as Record<string, unknown>;
             const kind = String(o.Type ?? o.type ?? "");
+            if (kind === "compact_progress") {
+              const d = String(o.Text ?? o.text ?? "");
+              if (d) queueDelta(ev.threadId, "compact", d);
+              return;
+            }
+            if (kind === "compact_progress_done") {
+              clearCompact(ev.threadId);
+              return;
+            }
+            // 压缩进度块若在，说明压缩已结束、正式增量开始：done 事件即便丢了也顺手清掉。
+            clearCompact(ev.threadId);
             if (kind === "text_delta") {
               const d = String(o.Text ?? o.text ?? "");
               if (d) queueDelta(ev.threadId, "text", d);
@@ -277,6 +299,12 @@ export function useLiveFeed({
                 return next;
               });
             });
+          return;
+        }
+        if (t === "thread.compacted") {
+          // 压缩完成：清掉压缩进度块（done 增量可能丢），拉全量让摘要 user 块进入历史。
+          clearCompact(ev.threadId);
+          refreshOne(ev.threadId);
           return;
         }
         if (t === "thread.title_updated") {

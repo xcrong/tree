@@ -28,7 +28,7 @@ import (
 //
 // 后两者及 Signature 只在后端存透传续链，永不下发前端（transport 剥离）。
 type Block struct {
-	Kind      string // text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch
+	Kind      string // text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done|image|compact_progress（进度块只走 SSE 不落盘）
 	Text      string
 	ToolID    string
 	Name      string
@@ -38,6 +38,17 @@ type Block struct {
 	Encrypted string // responses encrypted_content，透传（仅后端）
 	Redacted  string // anthropic redacted_thinking data，透传（仅后端）
 }
+
+// CompactProgress / CompactProgressDone 是压缩进度的特殊块/增量类型。
+// turn 内压缩暂停主 loop 期间，压缩器摘要的文本增量以
+// StreamEvent{Type: CompactProgress, Text: <delta>} 经事件总线直发前端，
+// 前端据此增量渲染独立的“压缩中”块；CompactProgressDone 通知前端清除该块。
+// 这类增量只走 SSE 事件，不进 buildReq、不落盘（中间流不计入正式历史）：
+// 压缩完成后正式历史只由“摘要 user 块 + 尾部保留 + append-only 新增”构成。
+const (
+	CompactProgress     = "compact_progress"
+	CompactProgressDone = "compact_progress_done"
+)
 
 // Message 是内部统一消息。
 type Message struct {
@@ -103,8 +114,10 @@ type Usage struct {
 
 // StreamEvent 是流式增量，start→delta→stop 在各协议内拼完再投递。
 // reasoning_delta=原文增量，reasoning_summary_delta=摘要增量；加密内容从不进 Text。
+// compact_progress/compact_progress_done 不是 provider 产出，而是压缩暂停期由 engine 注入
+// 的同结构增量（见 providers.CompactProgress），前端据此渲染压缩块。
 type StreamEvent struct {
-	Type          string // text_delta|reasoning_delta|reasoning_summary_delta|tool_args_delta|done|usage
+	Type          string // text_delta|reasoning_delta|reasoning_summary_delta|tool_args_delta|done|usage|compact_progress|compact_progress_done
 	Text          string
 	ToolIndex     int
 	ToolID        string

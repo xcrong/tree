@@ -244,7 +244,9 @@ func truncCompactArgs(s string) string {
 // compactNow 执行一次压缩：快照→总结→替换→重写落盘。
 // 调用方须持有 threadLock（runLoop 全程持有），e.mu 只短持快照/落盘，LLM 总结在锁外。
 // steer/wakeParent 在总结窗口追加的消息按 append-only 合并，不丢。
-func (e *Engine) compactNow(ctx context.Context, threadID string, prov providers.Provider, model string, keepBudget int) error {
+// taskID 只用于压缩进度事件的归属；压缩期间主 loop 全程阻塞在此（不再推进 provider/tool），
+// 摘要增量以 compact_progress 直发前端做可视化，结束时以 compact_progress_done 清除。
+func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov providers.Provider, model string, keepBudget int) error {
 	e.mu.Lock()
 	var snap []session.Message
 	var archived bool
@@ -273,6 +275,17 @@ func (e *Engine) compactNow(ctx context.Context, threadID string, prov providers
 	if prov == nil {
 		return fmt.Errorf("无 provider，跳过压缩")
 	}
+	// 至此确认要真跑总结：开一段可中断的压缩进度流。仅走事件总线，不进正式历史/落盘。
+	emitProgress := func(text string) {
+		e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID,
+			Payload: providers.StreamEvent{Type: providers.CompactProgress, Text: text}})
+	}
+	emitProgress("正在压缩历史上下文…\n")
+	defer func() {
+		// 总结成功/失败都清进度块：失败只 warn 不崩主流程，前端不留悬挂“压缩中”。
+		e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID,
+			Payload: providers.StreamEvent{Type: providers.CompactProgressDone}})
+	}()
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
 	sumMsg, err := prov.Stream(sctx, providers.ChatReq{
@@ -282,7 +295,12 @@ func (e *Engine) compactNow(ctx context.Context, threadID string, prov providers
 			{Role: "user", Blocks: []providers.Block{{Kind: "text", Text: transcript}}},
 		},
 		MaxTokens: compactSummaryBudget,
-	}, func(providers.StreamEvent) {})
+	}, func(ev providers.StreamEvent) {
+		// 压缩器只出正文：把 text_delta 原样转成进度增量；usage/工具等无关增量忽略。
+		if ev.Type == "text_delta" && ev.Text != "" {
+			emitProgress(ev.Text)
+		}
+	})
 	if err != nil {
 		return fmt.Errorf("压缩总结失败: %w", err)
 	}
@@ -354,15 +372,16 @@ func (e *Engine) rewriteMessagesLocked(id string, msgs []session.Message) error 
 }
 
 // ensureCompacted turn 内自触发：usage 真值或估算任一超阈即压，压完重建请求。
-// 返回新请求（未压则回原 req）与是否压缩。
-func (e *Engine) ensureCompacted(ctx context.Context, threadID string, prov providers.Provider, model string, req *providers.ChatReq, lastInput int) (*providers.ChatReq, bool) {
+// 返回新请求（未压则回原 req）与是否压缩。压缩全程同步阻塞本迭代（暂停任务推进），
+// 压完才重建请求交回 loop 续跑；失败只 warn 并返回原请求。
+func (e *Engine) ensureCompacted(ctx context.Context, threadID, taskID string, prov providers.Provider, model string, req *providers.ChatReq, lastInput int) (*providers.ChatReq, bool) {
 	threshold := compactThreshold(e.contextTokensFor(prov, model))
 	est := estimateReqTokens(req)
 	if lastInput < threshold && est < threshold {
 		return req, false
 	}
 	slog.Info("auto-compact 触发", "thread", threadID, "threshold", threshold, "est", est, "lastInput", lastInput)
-	if err := e.compactNow(ctx, threadID, prov, model, compactKeepBudget(threshold)); err != nil {
+	if err := e.compactNow(ctx, threadID, taskID, prov, model, compactKeepBudget(threshold)); err != nil {
 		slog.Warn("auto-compact 跳过", "thread", threadID, "err", logging.ErrText(err, 200))
 		return req, false
 	}

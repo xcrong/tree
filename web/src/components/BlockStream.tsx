@@ -268,6 +268,7 @@ export default function BlockStream({
   liveThinking = "",
   liveSummary = "",
   liveTool = "",
+  liveCompact = "",
 }: {
   thread: Thread | undefined;
   childSubThreads: Thread[];
@@ -278,6 +279,7 @@ export default function BlockStream({
   liveThinking?: string;
   liveSummary?: string;
   liveTool?: string;
+  liveCompact?: string;
 }) {
   // 子会话 Map 按签名 memo：childSubThreads 数组每次 filter 都是新引用，按签名冻住，
   // 否则 ThreadHistory 的 memo 会被新 Map 击穿，delta 期历史照样全量重解析。
@@ -378,7 +380,7 @@ export default function BlockStream({
   if (!thread) return <div className="stream-empty">左侧选择一个 Thread 查看块流</div>;
 
   const running = thread.status === "running";
-  const showLive = running || liveText !== "" || liveThinking !== "" || liveSummary !== "" || liveTool !== "";
+  const showLive = running || liveText !== "" || liveThinking !== "" || liveSummary !== "" || liveTool !== "" || liveCompact !== "";
 
   return (
     <div className="stream-with-nav" ref={wrapRef}>
@@ -392,6 +394,7 @@ export default function BlockStream({
             summary={liveSummary}
             thinking={liveThinking}
             tool={liveTool}
+            compact={liveCompact}
           />
         )}
         {/* Branch 筐无 loop 不显示输入；此处 thread 恒为非筐（Thread/SubThread），故恒显示。 */}

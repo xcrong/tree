@@ -7,7 +7,7 @@ describe("mergeLiveDelta", () => {
   test("四字段逐项拼接，返回新对象", () => {
     const cur = delta({ text: "A", thinking: "t1", summary: "s1", tool: "$x" });
     const next = mergeLiveDelta(cur, delta({ text: "B", thinking: "t2", summary: "s2", tool: "y" }));
-    expect(next).toEqual({ text: "AB", thinking: "t1t2", summary: "s1s2", tool: "$xy" });
+    expect(next).toEqual({ text: "AB", thinking: "t1t2", summary: "s1s2", tool: "$xy", compact: "" });
     expect(next).not.toBe(cur);
     expect(cur.text).toBe("A");
   });
@@ -21,6 +21,7 @@ describe("liveBufAfterEvent", () => {
       thinking: "t",
       summary: "s",
       tool: "",
+      compact: "",
     });
   });
 

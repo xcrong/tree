@@ -19,6 +19,8 @@ export type ProviderKind = "chat" | "responses" | "anthropic";
 // 后端 Block.Kind：text | reasoning | reasoning_summary | toolcall | toolresult | dispatch | done | image
 //（dispatch=父会话派发给子会话的首条指令，按 user 文本透传；done=子终态回父的一行完成提示，Name=子会话ID供跳转，Text=完整结果供 provider 消费，展示层只取首行）。
 //（image=图片附件引用，Name=attID，Args=mime，Text=alt，jsonl 只存引用不存 base64）。
+// compact_progress=压缩中的特殊进度块（只走 SSE，不落盘/不进正式历史），Text 为压缩摘要增量；
+// 压缩结束时后端发 compact_progress_done，前端据此清除该块。
 // reasoning=原文思考；reasoning_summary=摘要展示块（Text 为摘要文本）。
 // 加密思考块后端已在 transport 过滤，前端没有这个块，不加入类型（见 BlockStream 兜底跳过）。
 export type BlockKind =
@@ -29,7 +31,8 @@ export type BlockKind =
   | "toolresult"
   | "dispatch"
   | "done"
-  | "image";
+  | "image"
+  | "compact_progress";
 
 export interface Block {
   Kind: BlockKind;
@@ -174,6 +177,7 @@ export type ViewSpan =
 //   {Type:"text_delta",Text} / {Type:"reasoning_delta",Text} /
 //   {Type:"tool_args_delta",ToolID,ToolName,ToolArgsDelta} /
 //   {Type:"usage",Usage:{InputTokens,OutputTokens,CachedTokens}} / {Type:"done"} / string(重试提示)
+//   {Type:"compact_progress",Text} / {Type:"compact_progress_done"}（压缩暂停期进度，据此渲染压缩块）
 // 后端 Go struct 无 json tag，键名首字母大写；usageDTO 显式小驼峰，前端解析时大小兼容。
 export interface StreamEvent {
   type: string;

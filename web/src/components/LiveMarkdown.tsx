@@ -109,11 +109,13 @@ const LiveMarkdown = memo(function LiveMarkdown({
   summary,
   thinking,
   tool,
+  compact,
 }: {
   text: string;
   summary: string;
   thinking: string;
   tool: string;
+  compact: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   // 用户上翻即松手：之前只看 gap<=160 就跟随，用户在底下想翻到第一章，
@@ -167,7 +169,7 @@ const LiveMarkdown = memo(function LiveMarkdown({
     const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     if (gap > 160) return;
     scroller.scrollTop = scroller.scrollHeight;
-  }, [text, thinking, summary, tool]);
+  }, [text, thinking, summary, tool, compact]);
 
   // 各块按可见字符判是否渲染：前导空白（换行/空格）先到时不渲染对应块，
   // 整行树林在 LiveMarkdown 挂载期间恒定在场、不随正文/thinking/tool 到达切换（见 utils/visible）。
@@ -179,6 +181,18 @@ const LiveMarkdown = memo(function LiveMarkdown({
 
   return (
     <div className="live-plain" ref={ref}>
+      {/* 压缩进度块：turn 内压缩暂停期的独立特殊块，摘要增量直出；压完由 done 事件清除。 */}
+      {hasVisibleContent(compact) && (
+        <div className="compact-progress" title="压缩完成后任务会自动续跑">
+          <div className="compact-head">
+            <span className="compact-dot" />
+            <span>上下文压缩 · 任务已暂停，压完自动续跑</span>
+          </div>
+          <div className="compact-body">
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>{normalizePartialMarkdown(compact)}</ReactMarkdown>
+          </div>
+        </div>
+      )}
       {hasText && (
         <div className="md-body live-md">
           {head !== "" && <StableMarkdown source={head} />}
