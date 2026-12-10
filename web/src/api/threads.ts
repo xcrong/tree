@@ -1,6 +1,12 @@
 import type { Branch, Thread } from "../types";
 import { getThread } from "../api/client";
 
+// 同 id 合并：已存在用新快照替换，不存在才追加。
+// 新建 Thread 竞态下 SSE 先到与 POST 后到可能各追加一次，裸追加会同 id 进两条（见 threads.test.ts）。
+export function upsertThread(list: Thread[], t: Thread): Thread[] {
+  return list.some((x) => x.id === t.id) ? list.map((x) => (x.id === t.id ? t : x)) : [...list, t];
+}
+
 // 筐下全量拉取：Branch.threadIds 只装顶层 Thread，子会话在 parent.children 里，
 // 必须二次 fan-out 拉子会话，否则刷新/切筐即丢 SubThread。
 // boot 首屏与切筐两处原来各抄一份，这里收敛一处。

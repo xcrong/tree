@@ -21,7 +21,7 @@ import {
   toErrorMessage,
   type PromptBlock,
 } from "./api/client";
-import { collectSubtreeIds, loadBranchFullThreads } from "./api/threads";
+import { collectSubtreeIds, loadBranchFullThreads, upsertThread } from "./api/threads";
 import { useLiveFeed } from "./hooks/useLiveFeed";
 import { forgetScroll, useScrollMemory } from "./hooks/useScrollMemory";
 
@@ -318,7 +318,7 @@ export default function App() {
       // 多筐并集：建筐展开（防收起看不见），新 Thread 直接并入，主视图切过去。
       setOpenBranchIds((prev) => (prev.includes(bid) ? prev : [...prev, bid]));
       loadedRef.current.add(bid);
-      setThreads((prev) => [...prev, nt]);
+      setThreads((prev) => upsertThread(prev, nt));
       setSelectedThreadId(nt.id);
       setStatus((s) => ({ ...s, backend: "connected（/api）" }));
     } catch (e) {

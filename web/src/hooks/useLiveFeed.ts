@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Status } from "../types";
 import type { StatusInfo } from "../components/StatusBar";
 import { getThread, subscribeEvents } from "../api/client";
+import { upsertThread } from "../api/threads";
 import type { Thread } from "../types";
 
 export interface LiveBuf {
@@ -79,11 +80,7 @@ export function useLiveFeed({
     };
     const refreshOne = (id: string) => {
       getThread(id)
-        .then((t) =>
-          setThreads((prev) =>
-            prev.some((x) => x.id === t.id) ? prev.map((x) => (x.id === t.id ? t : x)) : [...prev, t],
-          ),
-        )
+        .then((t) => setThreads((prev) => upsertThread(prev, t)))
         .catch(() => {
           // 删后竞态：全量拉取已无此会话，本地摘除。
           setThreads((prev) => prev.filter((x) => x.id !== id));
@@ -124,13 +121,7 @@ export function useLiveFeed({
         }
         if (t === "thread.created") {
           getThread(ev.threadId)
-            .then((th) =>
-              setThreads((prev) =>
-                prev.some((x) => x.id === th.id)
-                  ? prev.map((x) => (x.id === th.id ? th : x))
-                  : [...prev, th],
-              ),
-            )
+            .then((th) => setThreads((prev) => upsertThread(prev, th)))
             .catch(() => {});
           return;
         }
