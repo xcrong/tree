@@ -19,7 +19,8 @@ const EMPTY_BUF: LiveBuf = { text: "", thinking: "", summary: "", tool: "" };
 //   把 50-100evt/s 合成 60fps（Vercel streamdown 同理），肉眼无差、React 压力降一个数量级。
 // - 结构性事件（turn_started/tool_started/终态/删除）直接改 liveMap 并丢弃该会话 pending，防旧增量清空后又冒出来。
 // - turn_started/终态之外的 task.updated 未知载荷不拉全量，避免逐 delta 轰后端；
-//   tool_finished/completed/failed/interrupted 才拉全量兜底（后端只在完成时落盘）。
+//   tool_finished/completed/failed/interrupted/title_updated 才拉全量兜底
+//   （标题 runLoop 起手并行精修，title_updated 到即刷新侧栏）。
 // - usage 增量累计进 threads[threadId].usage（与后端 Thread 元数据累计口径一致），
 //   状态栏直接读选中 Thread.usage，不再走瞬时 status 字符串。
 export function useLiveFeed({
@@ -233,11 +234,15 @@ export function useLiveFeed({
         if (t === "thread.tool_started") {
           const name = (ev.payload as unknown)?.toString?.() ?? "";
           if (name) setStatus((s) => ({ ...s, backend: `tool: ${name}` }));
-          dropPending(ev.threadId);
+          // 工具切换只清本轮 tool 参数残留，不清已流出的正文/思考：
+          // 之前直接整块 EMPTY 会把看着的正文抽掉（高塌一下），完成态再长回来就是一跳。
+          if (pending[ev.threadId]) pending[ev.threadId].tool = "";
           setLiveMap((prev) => {
             if (!(ev.threadId in prev)) return prev;
+            const cur = prev[ev.threadId];
+            if (cur.tool === "") return prev;
             const next = { ...prev };
-            next[ev.threadId] = { ...EMPTY_BUF };
+            next[ev.threadId] = { ...cur, tool: "" };
             return next;
           });
           return;
@@ -246,18 +251,40 @@ export function useLiveFeed({
           refreshOne(ev.threadId);
           return;
         }
+        if (t === "thread.title_updated") {
+          // 标题并行精修完成：只刷该会话全量（侧栏+流顶标题），不碰 live 增量与后端状态。
+          refreshOne(ev.threadId);
+          return;
+        }
         if (t === "thread.completed" || t === "thread.failed" || t === "thread.interrupted") {
           dropPending(ev.threadId);
-          setLiveMap((prev) => {
-            if (!(ev.threadId in prev)) return prev;
-            const next = { ...prev };
-            delete next[ev.threadId];
-            return next;
-          });
           if (t === "thread.completed") setStatus((s) => ({ ...s, backend: "connected（/api）" }));
           else if (t === "thread.failed") setStatus((s) => ({ ...s, backend: "failed，见日志" }));
           else setStatus((s) => ({ ...s, backend: "cancelled" }));
-          refreshOne(ev.threadId);
+          // 原子交接：完成瞬间先留着 live（高度不塌），等全量回来再同帧清 live + 并历史。
+          // 之前“先清 live 再异步拉全量”两帧：新会话首轮 live 一清就塌到只剩短历史
+          //（max=0，scrollTop 被 clamp 到开头），全量长回来时还停在开头。
+          // 现在同帧交接，scrollTop 数字不动=视觉不动，完成是什么状态就 stay。
+          getThread(ev.threadId)
+            .then((full) => {
+              setThreads((prev) => upsertThread(prev, full));
+              setLiveMap((prev) => {
+                if (!(ev.threadId in prev)) return prev;
+                const next = { ...prev };
+                delete next[ev.threadId];
+                return next;
+              });
+            })
+            .catch(() => {
+              setThreads((prev) => prev.filter((x) => x.id !== ev.threadId));
+              setSelectedThreadId((prev) => (prev === ev.threadId ? "" : prev));
+              setLiveMap((prev) => {
+                if (!(ev.threadId in prev)) return prev;
+                const next = { ...prev };
+                delete next[ev.threadId];
+                return next;
+              });
+            });
           return;
         }
         refreshOne(ev.threadId);

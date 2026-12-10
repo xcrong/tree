@@ -14,18 +14,19 @@ import (
 type EventType string
 
 const (
-	EventThreadCreated     EventType = "thread.created"
-	EventTurnStarted       EventType = "thread.turn_started"
-	EventToolStarted       EventType = "thread.tool_started"
-	EventToolFinished      EventType = "thread.tool_finished"
-	EventApprovalRequired  EventType = "thread.approval_required" // 保留枚举；去权限门后 loop 永不发送
-	EventTaskUpdated       EventType = "thread.task_updated"
-	EventThreadCompleted   EventType = "thread.completed"
-	EventThreadFailed      EventType = "thread.failed"
-	EventThreadInterrupted EventType = "thread.interrupted"
-	EventThreadDeleted     EventType = "thread.deleted"
-	EventThreadArchived    EventType = "thread.archived" // Payload bool：true=归档，false=取消归档
-	EventBranchDeleted     EventType = "branch.deleted"  // ThreadID 为空、BranchID 为被删项目筐（各被删会话的 thread.deleted 先行）
+	EventThreadCreated      EventType = "thread.created"
+	EventTurnStarted        EventType = "thread.turn_started"
+	EventToolStarted        EventType = "thread.tool_started"
+	EventToolFinished       EventType = "thread.tool_finished"
+	EventApprovalRequired   EventType = "thread.approval_required" // 保留枚举；去权限门后 loop 永不发送
+	EventTaskUpdated        EventType = "thread.task_updated"
+	EventThreadCompleted    EventType = "thread.completed"
+	EventThreadFailed       EventType = "thread.failed"
+	EventThreadInterrupted  EventType = "thread.interrupted"
+	EventThreadTitleUpdated EventType = "thread.title_updated" // 标题并行生成完成（runLoop起手LLM精修，不再堵completed，前端refreshOne即可）
+	EventThreadDeleted      EventType = "thread.deleted"
+	EventThreadArchived     EventType = "thread.archived" // Payload bool：true=归档，false=取消归档
+	EventBranchDeleted      EventType = "branch.deleted"  // ThreadID 为空、BranchID 为被删项目筐（各被删会话的 thread.deleted 先行）
 )
 
 // Event 是 Engine 发出的统一事件。

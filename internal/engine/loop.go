@@ -166,7 +166,7 @@ func (e *Engine) repoLockByKey(key string) *sync.RWMutex {
 }
 
 // CreateThread 建主会话（跑主 agent 的单位）。
-// title 为空/空白时回退 DefaultThreadTitle（新建不强制填标题，首轮成功后自动改写）。
+// title 为空/空白时回退 DefaultThreadTitle（runLoop 起手并行 LLM 精修，保持 NewThread 等 LLM 回来再更新）。
 func (e *Engine) CreateThread(ctx context.Context, title string, ws []session.Workspace) session.Thread {
 	return e.CreateThreadWithProvider(ctx, title, ws, "", "")
 }
@@ -735,6 +735,19 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 	} else if snapS != nil {
 		prov, _ = e.resolveSubBinding(*snapS)
 	}
+	// 标题并行精修：起手就异步跑 LLM，不堵主回复流；占位才跑，定制标题直接跳过。
+	// 保持 NewThread 等 LLM 回来再更新（无秒写截断）；子会话仅占位时补截断（无 LLM）。
+	if snapT != nil {
+		if isPlaceholderTitle(snapT.Title) {
+			snapCopy := append([]session.Message(nil), snapT.Messages...)
+			go e.rewriteTitle(context.Background(), threadID, snapCopy)
+		}
+	} else if snapS != nil {
+		if isPlaceholderTitle(snapS.Title) {
+			snapCopy := append([]session.Message(nil), snapS.Messages...)
+			go e.rewriteTitle(context.Background(), threadID, snapCopy)
+		}
+	}
 	if prov == nil {
 		// 裸 Engine（单测直调开子）无 provider：记失败不 panic，旧存在性断言不受影响。
 		slog.Error("runLoop 无 provider", "thread", threadID, "task", taskID)
@@ -811,30 +824,16 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		calls := msg.ToolCalls()
 		if len(calls) == 0 {
 			e.setStatus(threadID, session.StatusSucceeded)
-			// 占位标题检查：锁内只存 Summary + 拷消息快照，LLM 起名在锁外做
-			// （prov.Stream 阻塞期间必须放开 e.mu，否则 SSE 刷新全卡住）。
-			var snap []session.Message
-			needTitle := false
+			// 标题由 runLoop 起手异步精修，此处只存 Summary，不再同步堵 completed。
 			e.mu.Lock()
 			if t, ok := e.threads[threadID]; ok {
 				t.Summary = msg.Text()
 				e.saveThreadLocked(t)
-				if isPlaceholderTitle(t.Title) {
-					snap = append([]session.Message(nil), t.Messages...)
-					needTitle = true
-				}
 			} else if s, ok := e.subThreads[threadID]; ok {
 				s.Summary = msg.Text()
 				e.saveSubThreadLocked(s)
-				if isPlaceholderTitle(s.Title) {
-					snap = append([]session.Message(nil), s.Messages...)
-					needTitle = true
-				}
 			}
 			e.mu.Unlock()
-			if needTitle {
-				e.rewriteTitle(ctx, threadID, snap)
-			}
 			var curLen int
 			e.mu.Lock()
 			if t, ok := e.threads[threadID]; ok {

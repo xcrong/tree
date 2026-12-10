@@ -80,9 +80,10 @@ func isPlaceholderTitle(title string) bool {
 	return t == "" || t == session.DefaultThreadTitle || t == "New Thread"
 }
 
-// rewriteTitle 首轮成功后改写占位标题：主会话（无父）调 LLM 按首条消息起名，
+// rewriteTitle 并行精修占位标题：主会话调 LLM 按首条消息起名，
 // 子会话沿用派发时给的名字（SpawnSubThread 建时已定名）；LLM 失败回退 deriveTitle 截断。
-// 标题在 completed 发布前落盘，前端一次刷新即拿到。
+// 由 runLoop 起手异步调用（go rewriteTitle(Background)），不再堵 completed。
+// 占位才覆盖，定制标题永不覆盖；成功后发 thread.title_updated，前端 refreshOne 即拿到。
 // 起名用该会话解析绑定（provider+model），不再只用全局。
 func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []session.Message) {
 	e.mu.Lock()
@@ -123,20 +124,41 @@ func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []sessi
 		return
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	var branchID, parentID, finalTitle string
+	isThreadFinal := false
+	shouldPublish := false
 	if tt, ok := e.threads[threadID]; ok {
-		if isPlaceholderTitle(tt.Title) {
+		if isPlaceholderTitle(tt.Title) && tt.Title != title {
 			tt.Title = title
 			e.saveThreadLocked(tt)
+			branchID = tt.BranchID
+			finalTitle = title
+			isThreadFinal = true
+			shouldPublish = true
+		}
+		e.mu.Unlock()
+		if shouldPublish {
+			e.bus.Publish(transport.Event{Type: transport.EventThreadTitleUpdated, ThreadID: threadID, BranchID: branchID, Payload: finalTitle})
 		}
 		return
 	}
 	if ss, ok := e.subThreads[threadID]; ok {
-		if isPlaceholderTitle(ss.Title) {
+		if isPlaceholderTitle(ss.Title) && ss.Title != title {
 			ss.Title = title
 			e.saveSubThreadLocked(ss)
+			branchID = ss.BranchID
+			parentID = ss.ParentThreadID
+			finalTitle = title
+			shouldPublish = true
 		}
+		e.mu.Unlock()
+		if shouldPublish {
+			_ = isThreadFinal
+			e.bus.Publish(transport.Event{Type: transport.EventThreadTitleUpdated, ThreadID: threadID, ParentThreadID: parentID, BranchID: branchID, Payload: finalTitle})
+		}
+		return
 	}
+	e.mu.Unlock()
 }
 
 // llmTitle 按首条 user 消息生成几个字标题（仅主会话调用方保证无父）。

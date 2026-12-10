@@ -376,9 +376,22 @@ func (s *stubTitle) Stream(_ context.Context, req providers.ChatReq, _ func(prov
 	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: s.text}}}, nil
 }
 
-// TestLLMTitleForMainThread 主会话首轮成功后按首条消息调 LLM 起短标题；
+// TestLLMTitleForMainThread 主会话 runLoop 起手并行 LLM 精修（保持 NewThread 等 LLM 回来再更新）；
 // 失败回退截断；子会话沿用父给的名字且不调 LLM。
 func TestLLMTitleForMainThread(t *testing.T) {
+	waitTitle := func(t *testing.T, e *Engine, id, want string) session.Thread {
+		t.Helper()
+		dead := time.Now().Add(10 * time.Second)
+		for time.Now().Before(dead) {
+			if th, ok := e.GetThread(id); ok && th.Title == want {
+				return th
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		th, _ := e.GetThread(id)
+		t.Fatalf("Thread %s 等待标题 %q 超时，当前 %+v", id, want, th)
+		return th
+	}
 	t.Run("LLM起名", func(t *testing.T) {
 		stub := &stubTitle{text: "收到这就去整理", title: "桌面整理"}
 		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
@@ -389,7 +402,9 @@ func TestLLMTitleForMainThread(t *testing.T) {
 		if _, err := e.Prompt(context.Background(), th.ID, "帮我把桌面文件按类型整理到文件夹"); err != nil {
 			t.Fatal(err)
 		}
-		done := waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+		// runLoop 起手并行 LLM 精修覆盖：最终须为 LLM 标题（期间保持 NewThread）。
+		waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+		done := waitTitle(t, e, th.ID, "桌面整理")
 		if done.Title != "桌面整理" {
 			t.Fatalf("主会话标题应为 LLM 生成，实际 %q", done.Title)
 		}
@@ -407,7 +422,8 @@ func TestLLMTitleForMainThread(t *testing.T) {
 		if _, err := e.Prompt(context.Background(), th.ID, "帮我把桌面文件按类型整理到文件夹"); err != nil {
 			t.Fatal(err)
 		}
-		done := waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+		waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+		done := waitTitle(t, e, th.ID, "桌面整理")
 		if done.Title != "桌面整理" {
 			t.Fatalf("历史占位标题应被 LLM 改写，实际 %q", done.Title)
 		}
@@ -422,7 +438,8 @@ func TestLLMTitleForMainThread(t *testing.T) {
 		if _, err := e.Prompt(context.Background(), th.ID, "帮我把桌面文件按类型整理到文件夹"); err != nil {
 			t.Fatal(err)
 		}
-		done := waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+		waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+		done := waitTitle(t, e, th.ID, "帮我把桌面文件按类型整理到文件夹")
 		if done.Title != "帮我把桌面文件按类型整理到文件夹" {
 			t.Fatalf("失败应回退截断标题，实际 %q", done.Title)
 		}

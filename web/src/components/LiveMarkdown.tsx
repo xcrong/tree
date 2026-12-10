@@ -25,17 +25,54 @@ const LiveMarkdown = memo(function LiveMarkdown({
   tool: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  // 用户上翻即松手：之前只看 gap<=160 就跟随，用户在底下想翻到第一章，
+  // 滚轮刚滚起一点（gap 比如 50）下一帧 delta 又给拽回到底，根本翻不上去。
+  // 这里加 hold：只要检测到用户往上滚就停跟，直到用户自己回到距底 80 内才恢复。
+  const holdRef = useRef(false);
+  const lastTopRef = useRef<number | null>(null);
 
-  // 贴底才跟随：用户上翻看历史时不抢滚动。
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    const scroller = el.closest(".scroll") as HTMLElement | null;
+    if (!scroller) return;
+    lastTopRef.current = scroller.scrollTop;
+    const onScroll = () => {
+      const top = scroller.scrollTop;
+      const last = lastTopRef.current;
+      lastTopRef.current = top;
+      if (last === null) return;
+      if (top < last - 5) {
+        holdRef.current = true;
+        return;
+      }
+      const gap = scroller.scrollHeight - top - scroller.clientHeight;
+      if (gap <= 80) holdRef.current = false;
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0) holdRef.current = true;
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    scroller.addEventListener("wheel", onWheel, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      scroller.removeEventListener("wheel", onWheel);
+    };
+  }, []);
+
+  // 贴底才跟随：用户上翻看历史时不抢滚动（hold 由上面的 scroll/wheel 接管）。
+  // 直接顶 scroller 到底，不用 scrollIntoView（后者受 scroll-margin-bottom:40vh 影响会抖）。
+  useEffect(() => {
+    if (holdRef.current) return;
+    const el = ref.current;
+    if (!el) return;
     const id = requestAnimationFrame(() => {
+      if (holdRef.current) return;
       const scroller = el.closest(".scroll");
       if (scroller) {
         const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
         if (gap > 160) return;
-        el.scrollIntoView({ block: "end" });
+        scroller.scrollTop = scroller.scrollHeight;
       } else {
         el.scrollIntoView({ block: "end" });
       }

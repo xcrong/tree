@@ -601,7 +601,7 @@ func (s *Server) validateBinding(providerID, model string) error {
 // createThread 筐下建 Thread：POST /api/branches/{branchId}/threads
 // {title?, providerId?, model?}（201 全量，workspaces 已作废：只随 Branch，不再单传）。
 // Thread 工作区从 Branch.Workspaces 快照拷贝派生；Branch 未绑定则兜底 /tmp/tree。
-// 空标题回退 DefaultThreadTitle（首轮成功后自动改写）；provider 别名已作废，只认 providerId。
+// 空标题回退 DefaultThreadTitle（runLoop起手并行LLM精修）；provider 别名已作废，只认 providerId。
 func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	branchID := r.PathValue("branchId")
 	br, ok := s.eng.GetBranch(branchID)

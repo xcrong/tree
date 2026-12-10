@@ -381,7 +381,7 @@ export default function BlockStream({
     <div className="stream doc">
       <h1 className="stream-title">{thread.title || thread.id}</h1>
       <ThreadHistory thread={thread} childrenById={childrenById} onOpenThread={onOpenThread} />
-      {showLive && <LiveMarkdown text={liveText} thinking={liveThinking} tool={liveTool} />}
+      {showLive && <LiveMarkdown key={thread.id} text={liveText} thinking={liveThinking} tool={liveTool} />}
       {/* Branch 筐无 loop 不显示输入；此处 thread 恒为非筐（Thread/SubThread），故恒显示。 */}
       <TailInput threadId={thread.id} sending={sending} onSend={onSend} />
     </div>

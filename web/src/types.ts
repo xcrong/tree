@@ -118,7 +118,7 @@ export type ViewSpan =
 
 // SSE 事件：GET /api/events -> {type, threadId?, parentThreadId?, branchId?, taskId?, callId?, payload, at}。
 // 事件统一 thread.*：thread.created/completed/failed/interrupted/deleted/archived/turn_started/
-// tool_started/tool_finished/task_updated/approval_required。旧 branch.* 与 branchId-as-会话全部作废。
+// tool_started/tool_finished/task_updated/title_updated/approval_required。旧 branch.* 与 branchId-as-会话全部作废。
 // task.updated 的 payload 是 provider 增量：
 //   {Type:"text_delta",Text} / {Type:"reasoning_delta",Text} /
 //   {Type:"tool_args_delta",ToolID,ToolName,ToolArgsDelta} /
