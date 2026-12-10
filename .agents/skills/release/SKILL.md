@@ -1,5 +1,5 @@
 ---
-name: Release
+name: release
 description: 发版：从上个 tag 汇总 commit 定版本，写 changelogs/<版本>.md，打 tag 发 Release
 ---
 
