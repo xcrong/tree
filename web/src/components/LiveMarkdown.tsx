@@ -3,6 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import TreeCursor, { TreeGrove } from "./TreeCursor";
 import GroveMotto from "./GroveMotto";
+import { hasVisibleContent } from "../utils/visible";
 
 // 流式 markdown 预览补齐：只补渲染用串，不动原始累积串。
 // remark 本来就容错半截 * / link，唯一会吞布局的是未闭合围栏，奇数个 ``` 就临时闭合一个。
@@ -80,22 +81,28 @@ const LiveMarkdown = memo(function LiveMarkdown({
     return () => cancelAnimationFrame(id);
   }, [text, thinking, tool]);
 
+  // 空位按可见字符判：前导空白（换行/空格）先到时仍算空等位，
+  // 小树林不提前换成单棵光标（见 utils/visible）。
+  const hasText = hasVisibleContent(text);
+  const hasThinking = hasVisibleContent(thinking);
+  const hasTool = hasVisibleContent(tool);
+
   return (
     <div className="live-plain" ref={ref}>
-      {thinking !== "" && <pre className="live-thinking">{thinking}</pre>}
-      {text !== "" && (
+      {hasThinking && <pre className="live-thinking">{thinking}</pre>}
+      {hasText && (
         <div className="md-body live-md">
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{normalizePartialMarkdown(text)}</ReactMarkdown>
           <TreeCursor />
         </div>
       )}
-      {text === "" && thinking === "" && (
+      {!hasText && !hasThinking && (
         <div className="grove-waiting">
           <TreeGrove />
           <GroveMotto />
         </div>
       )}
-      {tool !== "" && <pre className="live-tool">{tool}</pre>}
+      {hasTool && <pre className="live-tool">{tool}</pre>}
     </div>
   );
 });
