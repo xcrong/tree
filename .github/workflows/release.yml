@@ -1,10 +1,12 @@
 # Release：tag v* 一推即构建单二进制（内嵌前端 dist）并挂到 GitHub Release。
-# darwin 双架构在 macos-14 runner 上编（tray 走 CGO，Linux runner 编不出 darwin CGO）。
+# darwin 双架构在 macos-15 上编（tray 走 CGO，旧 macos-14 标签在本 runner 组不可用）。
+# 手动 dispatch 只验证构建不断（不建 release），发版仍走 tag。
 name: release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -20,9 +22,9 @@ jobs:
             suffix: darwin-amd64
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - name: 构建前端
@@ -31,23 +33,41 @@ jobs:
         run: GOARCH=${{ matrix.goarch }} CGO_ENABLED=1 go build -tags release -o tree-${{ matrix.suffix }} ./cmd/tree
       - name: 自检版本号
         run: ./tree-${{ matrix.suffix }} --version
-      - uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v5
         with:
-          files: tree-${{ matrix.suffix }}
-          body: |
-            ## 0.1.0（首个公开版本）
+          name: tree-${{ matrix.suffix }}
+          path: tree-${{ matrix.suffix }}
+          if-no-files-found: error
 
-            单二进制，开箱即用（前端已内嵌，无需另起 `bun dev`）：
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          path: dist
+          merge-multiple: true
+      - name: 建 release 并挂二进制
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "${GITHUB_REF_NAME#v}" \
+            --notes "## ${GITHUB_REF_NAME#v}
 
-            ```bash
-            chmod +x tree-darwin-arm64
-            ./tree-darwin-arm64
-            # 菜单栏出现小树图标 → 打开 UI 即可使用
-            ```
+          单二进制，开箱即用（前端已内嵌，无需另起 \`bun dev\`）：
 
-            需先写好 `~/.config/tree/config.toml`（供应商 + 模型档案），格式见仓库 `AGENTS.md` 第 3 节。
+          \`\`\`bash
+          chmod +x tree-darwin-arm64
+          ./tree-darwin-arm64
+          # 菜单栏出现小树图标 → 打开 UI 即可使用
+          \`\`\`
 
-            - 结构化模型档案：上下文窗口 / 最大输出 / 思考档位 / 并行工具开关
-            - 思考强度：底栏按会话切，工种默认 Subagents 配
-            - Fetch Models 自动解析网关推理档位并可一键建档
-            - 菜单栏托盘：图标 + 打开 UI / 退出
+          需先写好 \`~/.config/tree/config.toml\`（供应商 + 模型档案），格式见仓库 \`AGENTS.md\` 第 3 节。
+
+          - 结构化模型档案：上下文窗口 / 最大输出 / 思考档位 / 并行工具开关
+          - 思考强度：底栏按会话切，工种默认 Subagents 配
+          - Fetch Models 自动解析网关推理档位并可一键建档
+          - 菜单栏托盘：图标 + 打开 UI / 退出" \
+            dist/tree-darwin-arm64 dist/tree-darwin-amd64
