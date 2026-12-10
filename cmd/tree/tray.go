@@ -1,0 +1,46 @@
+package main
+
+import (
+	_ "embed"
+
+	"github.com/getlantern/systray"
+)
+
+// 托盘（菜单栏常驻）：图标 + 打开 UI / 退出。
+// 只在 cmd/tree 组装（main 包），internal/* 永不 import UI（分层铁律）。
+// 无显示环境（ssh/CI）用 --tray=false 走纯 headless。
+
+// 托盘图标即产品 logo：web/public/favicon.svg（16x16 像素树）的 64px 点采样版，
+// 深浅外观都可读（透明底 + 原 logo 三绿一棕）。
+//
+//go:embed trayicon.png
+var trayIconPNG []byte
+
+// runTray 跑 systray 事件循环（阻塞，macOS 要求主线程）：就绪后搭菜单，
+// 点退出时先调 shutdown（调用方保证幂等）再退循环。
+func runTray(url string, shutdown func()) {
+	systray.Run(
+		func() {
+			if len(trayIconPNG) > 0 {
+				systray.SetIcon(trayIconPNG)
+			}
+			systray.SetTooltip(url)
+			mOpen := systray.AddMenuItem("打开 UI", "在浏览器打开 tree")
+			systray.AddSeparator()
+			mQuit := systray.AddMenuItem("退出", "同步会话后退出 tree")
+			go func() {
+				for {
+					select {
+					case <-mOpen.ClickedCh:
+						openBrowser(url)
+					case <-mQuit.ClickedCh:
+						shutdown()
+						systray.Quit()
+						return
+					}
+				}
+			}()
+		},
+		func() {},
+	)
+}

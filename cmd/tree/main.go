@@ -3,7 +3,7 @@
 // `go run ./cmd/tree` 直接起 REST+SSE 服务供浏览器用。
 // 用法：
 //
-//	go run ./cmd/tree [--addr 127.0.0.1:3417] [--static web/dist] [--open]
+//	go run ./cmd/tree [--addr 127.0.0.1:3417] [--static web/dist] [--open] [--tray=false]
 //
 // --serve 保留为无操作兼容 flag（不传也 serve）。
 // internal/* 的组装只在这里发生。
@@ -20,8 +20,10 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"sync"
 	"time"
 
+	"github.com/getlantern/systray"
 	"github.com/xcrong/tree"
 	"github.com/xcrong/tree/internal/engine"
 	"github.com/xcrong/tree/internal/logging"
@@ -42,6 +44,7 @@ func run() error {
 	staticDir := flag.String("static", "", "静态目录（默认自动找 web/dist，找不到走内嵌 dist/提示页）")
 	serve := flag.Bool("serve", true, "兼容 flag：当前唯一模式就是 serve")
 	open := flag.Bool("open", false, "serve 就绪后自动开浏览器（开发期默认关：bun dev 另起端口，再弹会干扰测试）")
+	tray := flag.Bool("tray", true, "菜单栏托盘图标（打开 UI/退出；无显示环境用 --tray=false 走纯 headless）")
 	showVersion := flag.Bool("version", false, "打印版本并退出")
 	flag.Parse()
 	if *showVersion {
@@ -51,10 +54,10 @@ func run() error {
 	if !*serve {
 		return fmt.Errorf("--serve=false 已无对应模式（旧桌面 GUI 已删除），请直接 serve")
 	}
-	return runServe(*addr, *staticDir, *open)
+	return runServe(*addr, *staticDir, *open, *tray)
 }
 
-func runServe(addr, staticDir string, open bool) error {
+func runServe(addr, staticDir string, open, useTray bool) error {
 	logPath := logging.Setup()
 	cfgPath, cfgErr := providers.DefaultConfigPath()
 	if cfgErr != nil {
@@ -140,19 +143,45 @@ func runServe(addr, staticDir string, open bool) error {
 		}()
 	}
 
+	var once sync.Once
+	shutdown := func() {
+		once.Do(func() {
+			slog.Info("关闭服务，同步会话")
+			if err := eng.Sync(); err != nil {
+				slog.Warn("退出同步会话失败", "dir", sessDir, "err", logging.ErrText(err, 200))
+			}
+			_ = hs.Close()
+		})
+	}
+	if !useTray {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		go func() {
+			<-ctx.Done()
+			slog.Info("收到退出信号，同步会话后关闭")
+			shutdown()
+		}()
+		if err := hs.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			return err
+		}
+		return nil
+	}
+	// 托盘模式：systray 接管主线程（macOS 要求），server 跑 goroutine；
+	// Ctrl-C 与点退出都走同一幂等 shutdown。
+	go func() {
+		if err := hs.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("服务异常退出", "err", logging.ErrText(err, 200))
+			systray.Quit()
+		}
+	}()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	go func() {
 		<-ctx.Done()
-		slog.Info("收到退出信号，同步会话后关闭")
-		if err := eng.Sync(); err != nil {
-			slog.Warn("退出同步会话失败", "dir", sessDir, "err", logging.ErrText(err, 200))
-		}
-		_ = hs.Close()
+		systray.Quit()
 	}()
-	if err := hs.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		return err
-	}
+	runTray(url, shutdown)
+	shutdown()
 	return nil
 }
 
