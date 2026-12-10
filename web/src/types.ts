@@ -84,6 +84,8 @@ export interface GitStatusInfo {
   isGit: boolean;
   branch?: string;
   hash?: string;
+  // upstream 如 origin/main，空=无 upstream，底栏据此决定是否显示推拉按钮。
+  upstream?: string;
   ahead?: number;
   behind?: number;
   staged?: number;

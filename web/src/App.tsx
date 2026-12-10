@@ -14,6 +14,8 @@ import {
   fetchVersion,
   getHealth,
   getGitStatus,
+  gitPull,
+  gitPush,
   getThread,
   getDefaults,
   interruptThread,
@@ -86,6 +88,10 @@ export default function App() {
   // 底栏 git 一眼状态：按选中会话 id 轮询 GET /api/threads/{id}/git（后端 3s 缓存，前端 5s 一轮）。
   // 非仓/离线/未选中置 null 即隐藏该段；失败静默不清旧值，避免底栏闪烁。
   const [gitStatus, setGitStatus] = useState<GitStatusInfo | null>(null);
+  // 推拉飞行态：非空时底栏两按钮都禁用，防并发（后端单 workspace 串行）。
+  const [gitBusy, setGitBusy] = useState<"push" | "pull" | null>(null);
+  // 推拉结果短提示：成功/失败文案，5 秒后自动消失（纯展示，不进 backend 文案）。
+  const [gitNotice, setGitNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   // 展开态持久化：切开合即写 localStorage，刷新恢复（启动时做存在性过滤）。
   useEffect(() => {
@@ -153,6 +159,33 @@ export default function App() {
       window.removeEventListener("focus", onFocus);
     };
   }, [online, selectedThreadId]);
+
+  // 推拉结果 5s 自动消失：新结果重开计时，旧 timer 清掉防串台。
+  useEffect(() => {
+    if (!gitNotice) return;
+    const t = window.setTimeout(() => setGitNotice(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [gitNotice]);
+
+  // 底栏推拉：飞行中禁用（后端同 workspace 串行，409 兜底）；
+  // 成功用回包 git 直接刷底栏，不等下一轮 5s 轮询；失败原文展示在底栏 notice。
+  const handleGitAction = useCallback(
+    async (kind: "push" | "pull") => {
+      if (!selectedThreadId || gitBusy) return;
+      setGitBusy(kind);
+      setGitNotice(null);
+      try {
+        const r = kind === "push" ? await gitPush(selectedThreadId) : await gitPull(selectedThreadId);
+        if (r.git) setGitStatus(r.git.isGit ? r.git : null);
+        setGitNotice({ ok: true, text: r.message });
+      } catch (e) {
+        setGitNotice({ ok: false, text: toErrorMessage(e) });
+      } finally {
+        setGitBusy(null);
+      }
+    },
+    [selectedThreadId, gitBusy],
+  );
 
   // 启动探活：health 通即 live（空列表也是 live，走空态）；
   // 不通只显示离线空态，不编任何假数据。
@@ -661,7 +694,7 @@ export default function App() {
           )}
         </div>
       </main>
-      <StatusBar status={status} usage={selected?.usage ?? null} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} onOpenSettings={handleStatusBarOpenSettings} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} updateDot={hasUpdate} />
+      <StatusBar status={status} usage={selected?.usage ?? null} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} onOpenSettings={handleStatusBarOpenSettings} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} updateDot={hasUpdate} />
       {settingsOpen && (
         <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>
           <div

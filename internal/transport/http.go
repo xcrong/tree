@@ -106,6 +106,8 @@ func (s *Server) routes() *http.ServeMux {
 	// 取单、prompt、interrupt、删、归档、模型绑定（开子只走 agent spawn 工具，无手建口；工作区只随 Branch，不再单改）。
 	mux.HandleFunc("GET /api/threads/{id}", s.getThread)
 	mux.HandleFunc("GET /api/threads/{id}/git", s.gitStatus)
+	mux.HandleFunc("POST /api/threads/{id}/git/pull", s.gitPull)
+	mux.HandleFunc("POST /api/threads/{id}/git/push", s.gitPush)
 	mux.HandleFunc("POST /api/threads/{id}/prompt", s.prompt)
 	mux.HandleFunc("POST /api/threads/{id}/steer", s.steer)
 	mux.HandleFunc("POST /api/threads/{id}/attachments", s.uploadAttachment)

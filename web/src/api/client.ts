@@ -13,6 +13,8 @@
 //   POST   /api/threads/{id}/interrupt
 //   DELETE /api/threads/{id}（Thread 级联删整棵子树，先子后父逐条发 thread.deleted）
 //   POST   /api/threads/{id}/archive {archived}
+//   POST   /api/threads/{id}/git/pull -> {ok,message,git}（快进拉取，失败抛 {error} 原文）
+//   POST   /api/threads/{id}/git/push -> {ok,message,git}（推送当前分支，失败抛 {error} 原文）
 //   GET    /api/providers -> [{id,current,kind,baseUrl,keySource,model,modelProfiles}]
 //   POST   /api/providers {id,kind,baseUrl,modelProfiles?,apiKey?,apiKeyEnv?,apiKeyFile?} -> 201
 //   PUT    /api/providers/:id 同体更新（ModelProfiles 指针语义：nil=保持，非nil=整体替换；kind/baseUrl 空=保持；三 Key 全空=保持原 Key；模型不可写，只经 POST /current 落盘，未知 defaultModel 忽略）
@@ -319,6 +321,7 @@ function toGitStatus(raw: unknown): GitStatusInfo {
     isGit: !!r.isGit,
     ...(asStr(r.branch) !== undefined ? { branch: asStr(r.branch) as string } : {}),
     ...(asStr(r.hash) !== undefined ? { hash: asStr(r.hash) as string } : {}),
+    ...(asStr(r.upstream) !== undefined ? { upstream: asStr(r.upstream) as string } : {}),
     ...(asNum(r.ahead) !== undefined ? { ahead: asNum(r.ahead) as number } : {}),
     ...(asNum(r.behind) !== undefined ? { behind: asNum(r.behind) as number } : {}),
     ...(asNum(r.staged) !== undefined ? { staged: asNum(r.staged) as number } : {}),
@@ -332,6 +335,37 @@ function toGitStatus(raw: unknown): GitStatusInfo {
 
 export function getGitStatus(id: string): Promise<GitStatusInfo> {
   return req<unknown>(`/api/threads/${encodeURIComponent(id)}/git`).then(toGitStatus);
+}
+
+// 推拉结果：POST /api/threads/{id}/git/pull|push 回包（ok/message/git，git 缺失时省略）。
+export interface GitActionResult {
+  ok: boolean;
+  message: string;
+  git?: GitStatusInfo;
+}
+
+// 推拉回包归一：message 原样透传，git 有才走 toGitStatus（缺失省略）；失败由 req 抛后端 {error} 原文。
+function toGitActionResult(raw: unknown): GitActionResult {
+  const r = asRecord(raw);
+  const gitRaw = r.git;
+  const hasGit = typeof gitRaw === "object" && gitRaw !== null;
+  return {
+    ok: !!r.ok,
+    message: asString(r.message),
+    ...(hasGit ? { git: toGitStatus(gitRaw) } : {}),
+  };
+}
+
+export function gitPull(id: string): Promise<GitActionResult> {
+  return req<unknown>(`/api/threads/${encodeURIComponent(id)}/git/pull`, {
+    method: "POST",
+  }).then(toGitActionResult);
+}
+
+export function gitPush(id: string): Promise<GitActionResult> {
+  return req<unknown>(`/api/threads/${encodeURIComponent(id)}/git/push`, {
+    method: "POST",
+  }).then(toGitActionResult);
 }
 
 // PromptBlocks：POST /api/threads/{id}/prompt 唯一图文入口（无兼容）：

@@ -270,6 +270,15 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .git-status .git-item svg { display: block; flex-shrink: 0; }
 .git-add { color: var(--tree-status-ok); }
 .git-del { color: var(--tree-status-danger); }
+/* git 推拉按钮：比常规图标钮小一圈（20px 钮 + 12px 图），不撑高底栏；
+ * disabled 复用 .icon-btn 的 0.4 透明度 + not-allowed。 */
+.git-actions { gap: 2px; flex-shrink: 0; }
+.git-action { width: 20px; height: 20px; min-width: 20px; min-height: 20px; }
+.git-action svg { width: 12px; height: 12px; }
+/* 推拉结果短提示：单行省略，全文在 title，5s 后由 App 清掉，故不留固定占位。 */
+.git-notice { font-size: 11px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 1; }
+.git-notice.ok { color: var(--tree-status-ok); }
+.git-notice.err { color: var(--tree-status-danger); }
 /* git 与用量之间的分隔竖线：faint 色、不可选中，纯视觉分隔。 */
 .status-div { color: var(--tree-text-faint); user-select: none; flex-shrink: 0; }
 .usage-item { display: inline-flex; gap: 3px; align-items: center; }

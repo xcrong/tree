@@ -16,6 +16,7 @@ import (
 type gitStatusDTO struct {
 	IsGit      bool   `json:"isGit"`
 	Branch     string `json:"branch,omitempty"`
+	Upstream   string `json:"upstream,omitempty"`
 	Hash       string `json:"hash,omitempty"`
 	Ahead      int    `json:"ahead,omitempty"`
 	Behind     int    `json:"behind,omitempty"`
@@ -171,6 +172,10 @@ func collectGitStatus(ctx context.Context, dir string) gitStatusDTO {
 		}
 	}
 	// 无提交的新仓：branch 有（如 main）但 hash 为空，照常展示 branch。
+	// upstream 取不到（未设/ detached）就留空，不影响其他字段。
+	if upstream, err := runGit(ctx, dir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); err == nil {
+		dto.Upstream = upstream
+	}
 	statusOut, err := runGit(ctx, dir, "status", "--porcelain=v1", "-b", "--untracked-files=normal")
 	if err == nil {
 		lines := strings.Split(statusOut, "\n")
@@ -209,22 +214,32 @@ func collectGitStatus(ctx context.Context, dir string) gitStatusDTO {
 	return dto
 }
 
+// resolveGitWorkdir 按 id 找 Thread/SubThread，取 workspaces[0].Path。
+// 找不到回 404 文案错；存在但 workspaces 为空时 dir 为空串，由调用方各自处理。
+func (s *Server) resolveGitWorkdir(id string) (string, error) {
+	if t, ok := s.eng.GetThread(id); ok {
+		if len(t.Workspaces) > 0 {
+			return t.Workspaces[0].Path, nil
+		}
+		return "", nil
+	}
+	if st, ok := s.eng.GetSubThread(id); ok {
+		if len(st.Workspaces) > 0 {
+			return st.Workspaces[0].Path, nil
+		}
+		return "", nil
+	}
+	return "", fmt.Errorf("Thread %s 不存在", id)
+}
+
 // gitStatus 取选中会话工作区的 git 一眼状态：GET /api/threads/{id}/git。
 // workdir 只从服务端 session 取（workspaces[0].Path），不信任 query/body 的 path，防目录穿越。
 // 非仓回 {isGit:false}（200，前端隐藏该段）；thread 不存在 404；git 失败不 500。
 func (s *Server) gitStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var dir string
-	if t, ok := s.eng.GetThread(id); ok {
-		if len(t.Workspaces) > 0 {
-			dir = t.Workspaces[0].Path
-		}
-	} else if st, ok := s.eng.GetSubThread(id); ok {
-		if len(st.Workspaces) > 0 {
-			dir = st.Workspaces[0].Path
-		}
-	} else {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+	dir, err := s.resolveGitWorkdir(id)
+	if err != nil {
+		writeErr(w, r, http.StatusNotFound, err)
 		return
 	}
 	if strings.TrimSpace(dir) == "" {
@@ -238,4 +253,160 @@ func (s *Server) gitStatus(w http.ResponseWriter, r *http.Request) {
 	dto := collectGitStatus(r.Context(), dir)
 	setGitCache(dir, dto)
 	writeJSON(w, http.StatusOK, dto)
+}
+
+// gitActionDTO 是 pull/push 写操作的回包：ok + 简短中文 + 拉取后的最新一眼状态。
+type gitActionDTO struct {
+	OK      bool          `json:"ok"`
+	Message string        `json:"message"`
+	Git     *gitStatusDTO `json:"git,omitempty"`
+}
+
+// git 写互斥：与只读缓存锁分开，粒度 per-workdir，防连点/多端并发 pull/push 互踩。
+var (
+	gitWriteMu      sync.Mutex
+	gitWriteRunning = map[string]bool{}
+)
+
+// tryAcquireGitWrite 抢占 dir 写槽：已有人在跑立刻回 false（调用方回 409），不阻塞。
+func tryAcquireGitWrite(dir string) bool {
+	gitWriteMu.Lock()
+	defer gitWriteMu.Unlock()
+	if gitWriteRunning[dir] {
+		return false
+	}
+	gitWriteRunning[dir] = true
+	return true
+}
+
+// releaseGitWrite 释放 dir 写槽：成败都要调（defer）。
+func releaseGitWrite(dir string) {
+	gitWriteMu.Lock()
+	defer gitWriteMu.Unlock()
+	delete(gitWriteRunning, dir)
+}
+
+// tailGitOutput 取 git 输出末 800 字（按 rune 防中文截断）：只为回前端看原因，不打日志。
+func tailGitOutput(s string) string {
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) > 800 {
+		r = r[len(r)-800:]
+	}
+	return strings.TrimSpace(string(r))
+}
+
+// runGitWrite 是 git 写调用：与只读 runGit 分开，写操作永不经只读口。
+// git -C <dir> + 60s 超时（网络操作），CombinedOutput 合并 stderr 便于带回原因。
+func runGitWrite(ctx context.Context, dir string, args ...string) (string, error) {
+	full := append([]string{"-C", dir}, args...)
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", full...)
+	// GIT_TERMINAL_PROMPT=0 阻止 https 凭证交互导致死等到超时；stdin 不接（默认 /dev/null 语义）。
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := tailGitOutput(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("%s", msg)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// clearGitCache 删掉该 path 的短 TTL 缓存：写后状态已变，下一读必须重新采集。
+func clearGitCache(path string) {
+	gitCacheMu.Lock()
+	defer gitCacheMu.Unlock()
+	delete(gitCacheMap, path)
+}
+
+// isDetachedHEAD 判 detached：collect 的 branch==hash，或只读 rev-parse --abbrev-ref HEAD 回 HEAD。
+func isDetachedHEAD(ctx context.Context, dir string, st gitStatusDTO) bool {
+	if st.IsGit && st.Hash != "" && st.Branch == st.Hash {
+		return true
+	}
+	if head, err := runGit(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
+		return strings.TrimSpace(head) == "HEAD"
+	}
+	return false
+}
+
+// gitPull 拉取快进：POST /api/threads/{id}/git/pull，只做 pull --ff-only（绝不产生 merge commit）。
+func (s *Server) gitPull(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	dir, err := s.resolveGitWorkdir(id)
+	if err != nil {
+		writeErr(w, r, http.StatusNotFound, err)
+		return
+	}
+	if strings.TrimSpace(dir) == "" {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("工作区路径为空，无法拉取"))
+		return
+	}
+	st := collectGitStatus(r.Context(), dir)
+	if !st.IsGit {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("当前工作区不是 git 仓库，无法拉取"))
+		return
+	}
+	if isDetachedHEAD(r.Context(), dir, st) {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("当前处于 detached HEAD，无法拉取"))
+		return
+	}
+	if !tryAcquireGitWrite(dir) {
+		writeErr(w, r, http.StatusConflict, fmt.Errorf("该工作区上一次 git 操作仍在进行，请稍后再试"))
+		return
+	}
+	defer releaseGitWrite(dir)
+	if _, err := runGitWrite(r.Context(), dir, "pull", "--ff-only"); err != nil {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("拉取失败：%s", err.Error()))
+		return
+	}
+	clearGitCache(dir)
+	fresh := collectGitStatus(r.Context(), dir)
+	setGitCache(dir, fresh)
+	writeJSON(w, http.StatusOK, gitActionDTO{OK: true, Message: "已拉取（快进）", Git: &fresh})
+}
+
+// gitPush 推送：POST /api/threads/{id}/git/push，只做 push（绝不 --force/--force-with-lease）。
+func (s *Server) gitPush(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	dir, err := s.resolveGitWorkdir(id)
+	if err != nil {
+		writeErr(w, r, http.StatusNotFound, err)
+		return
+	}
+	if strings.TrimSpace(dir) == "" {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("工作区路径为空，无法推送"))
+		return
+	}
+	st := collectGitStatus(r.Context(), dir)
+	if !st.IsGit {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("当前工作区不是 git 仓库，无法推送"))
+		return
+	}
+	if isDetachedHEAD(r.Context(), dir, st) {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("当前处于 detached HEAD，无法推送"))
+		return
+	}
+	// 只读查 upstream：未设时 push 目标不明，直接 400 指回终端设 -u，不替用户猜。
+	if upstream, err := runGit(r.Context(), dir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); err != nil || strings.TrimSpace(upstream) == "" {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("当前分支未设置 upstream，请先在终端 git push -u origin <分支>"))
+		return
+	}
+	if !tryAcquireGitWrite(dir) {
+		writeErr(w, r, http.StatusConflict, fmt.Errorf("该工作区上一次 git 操作仍在进行，请稍后再试"))
+		return
+	}
+	defer releaseGitWrite(dir)
+	if _, err := runGitWrite(r.Context(), dir, "push"); err != nil {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("推送失败：%s", err.Error()))
+		return
+	}
+	clearGitCache(dir)
+	fresh := collectGitStatus(r.Context(), dir)
+	setGitCache(dir, fresh)
+	writeJSON(w, http.StatusOK, gitActionDTO{OK: true, Message: "已推送", Git: &fresh})
 }

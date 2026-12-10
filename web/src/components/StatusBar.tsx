@@ -94,6 +94,25 @@ function ArrowDownIcon() {
   );
 }
 
+// 推拉托盘箭头（与计数用的 ArrowUp/Down 区分：带底部横线表示落盘/远端）。
+function PushIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 16V4M6 10l6-6 6 6" />
+      <path d="M4 20h16" />
+    </svg>
+  );
+}
+
+function PullIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 4v12M6 10l6 6 6-6" />
+      <path d="M4 20h16" />
+    </svg>
+  );
+}
+
 export function UsageStats({ usage }: { usage: UsageProp }) {  const { input, output, cached } = normalizeUsage(usage);
   const noData =
     (input == null && output == null && cached == null) ||
@@ -137,13 +156,35 @@ export function UsageStats({ usage }: { usage: UsageProp }) {  const { input, ou
 // 底栏 git 一眼状态：选中会话 workdir 的分支/hash/前后计数/改动行（后端 GET /api/threads/{id}/git）。
 // isGit=false（非仓）直接隐藏；ahead/behind 为 0 不占位；增删行有一侧为 0 只显另一侧。
 // 前后计数箭头复用用量段同款 SVG（本文件禁用 unicode 箭头），~/?/+/- 走纯文本 + CSS 取色。
-export function GitStatus({ git }: { git: GitStatusInfo | null | undefined }) {
+// 推拉按钮仅 upstream 非空时渲染（无 upstream 推拉无可为，整组隐藏）；pull 不看 behind（本地 refs 可能过期）。
+export function GitStatus({
+  git,
+  busy,
+  notice,
+  onGitAction,
+}: {
+  git: GitStatusInfo | null | undefined;
+  /** 推拉飞行态：非空时两按钮都禁用，正在执行的那个 title 显示 …中。 */
+  busy?: "push" | "pull" | null;
+  /** 推拉结果短提示：纯展示，消失计时由 App 侧管。 */
+  notice?: { ok: boolean; text: string } | null;
+  onGitAction?: (kind: "push" | "pull") => void;
+}) {
   if (!git || !git.isGit) return null;
   const branch = git.branch ?? "";
   const hash = git.hash ?? "";
   if (!branch && !hash) return null;
+  const upstream = git.upstream ?? "";
+  const showActions = upstream !== "";
+  const isBusy = !!busy;
   const ahead = git.ahead ?? 0;
   const behind = git.behind ?? 0;
+  // push 无待推送时禁用（ahead===0）；pull 不看 behind，正常 title 写清后果。
+  const pushDisabled = isBusy || ahead === 0;
+  const pullDisabled = isBusy;
+  const pushTitle =
+    busy === "push" ? "推送中…" : ahead === 0 ? "无待推送提交" : `推送 ${branch} 到 ${upstream}`;
+  const pullTitle = busy === "pull" ? "拉取中…" : `拉取 ${upstream} 并快进合并（不产生 merge commit）`;
   const staged = git.staged ?? 0;
   const unstaged = git.unstaged ?? 0;
   const untracked = git.untracked ?? 0;
@@ -201,6 +242,34 @@ export function GitStatus({ git }: { git: GitStatusInfo | null | undefined }) {
           </span>
         ) : null}
       </span>
+      {/* 推拉按钮与结果提示放在 git-status 容器之外：该容器 max-width+overflow:hidden 会裁掉尾部按钮。 */}
+      {showActions ? (
+        <span className="status-item git-actions">
+          <button
+            className="icon-btn status-icon-btn git-action"
+            onClick={() => onGitAction?.("push")}
+            disabled={pushDisabled}
+            title={pushTitle}
+            aria-label={pushTitle}
+          >
+            <PushIcon />
+          </button>
+          <button
+            className="icon-btn status-icon-btn git-action"
+            onClick={() => onGitAction?.("pull")}
+            disabled={pullDisabled}
+            title={pullTitle}
+            aria-label={pullTitle}
+          >
+            <PullIcon />
+          </button>
+        </span>
+      ) : null}
+      {notice ? (
+        <span className={notice.ok ? "git-notice ok" : "git-notice err"} title={notice.text}>
+          {notice.text}
+        </span>
+      ) : null}
       <span className="status-div" aria-hidden="true">
         |
       </span>
@@ -238,6 +307,9 @@ export default function StatusBar({
   status,
   usage,
   git,
+  gitBusy,
+  gitNotice,
+  onGitAction,
   onChange,
   providers,
   onOpenSettings,
@@ -253,6 +325,12 @@ export default function StatusBar({
   usage: UsageProp;
   /** 选中会话 workdir 的 git 一眼状态（App 按 selected.id 轮询 GET /api/threads/{id}/git），非仓传 {isGit:false} 即隐藏。 */
   git?: GitStatusInfo | null;
+  /** 推拉飞行态（App 侧 gitBusy），透传给 GitStatus 禁用两按钮。 */
+  gitBusy?: "push" | "pull" | null;
+  /** 推拉结果短提示（App 侧 gitNotice），GitStatus 内纯展示不计时。 */
+  gitNotice?: { ok: boolean; text: string } | null;
+  /** 推拉按钮回调（App 侧 handleGitAction 调后端 pull/push）。 */
+  onGitAction?: (kind: "push" | "pull") => void;
   onChange: (s: StatusInfo) => void;
   providers?: ProviderInfo[];
   onOpenSettings: () => void;
@@ -404,7 +482,7 @@ export default function StatusBar({
             {workdir}
           </span>
         ) : null}
-        <GitStatus git={git} />
+        <GitStatus git={git} busy={gitBusy} notice={gitNotice} onGitAction={onGitAction} />
         <UsageStats usage={usage} />
       </div>
       <div className="status-right">
