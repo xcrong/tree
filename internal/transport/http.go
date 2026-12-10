@@ -107,6 +107,7 @@ func (s *Server) routes() *http.ServeMux {
 	// Thread/SubThread（共用 th_ 序列，单取/动作按 ID 分流）：
 	// 取单、prompt、interrupt、删、归档、模型绑定（开子只走 agent spawn 工具，无手建口；工作区只随 Branch，不再单改）。
 	mux.HandleFunc("GET /api/threads/{id}", s.getThread)
+	mux.HandleFunc("GET /api/threads/{id}/context", s.threadContext)
 	mux.HandleFunc("GET /api/threads/{id}/git", s.gitStatus)
 	mux.HandleFunc("GET /api/threads/{id}/git/diff", s.gitDiff)
 	mux.HandleFunc("GET /api/threads/{id}/terminal", s.terminal)

@@ -296,7 +296,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 
 /* ---- 统一底栏（全宽沉底，左状态右配置，VSCode 式） ---- */
 .statusbar { grid-column: 1 / -1; grid-row: 2; display: flex; gap: var(--tree-space-2); align-items: center; padding: 0 var(--tree-space-3); background: var(--tree-bg-panel); border-top: 1px solid var(--tree-border); font-size: 12px; height: 36px; min-width: 0; }
-.status-left { display: flex; gap: var(--tree-space-3); align-items: center; min-width: 0; flex: 1; }
+.status-left { display: flex; gap: var(--tree-space-3); align-items: center; align-self: stretch; min-width: 0; flex: 1; }
 .status-right { display: flex; gap: var(--tree-space-2); align-items: center; margin-left: auto; flex-shrink: 0; }
 .status-item { display: flex; gap: var(--tree-space-2); align-items: center; min-width: 0; }
 .status-item.dim { color: var(--tree-text-dim); white-space: nowrap; }
@@ -339,6 +339,45 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* 设置齿轮上的更新小红点：有新版时提示进设置页看软件更新 */
 .status-gear-wrap { position: relative; display: inline-flex; }
 .status-update-dot { position: absolute; top: 2px; right: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--tree-status-danger); pointer-events: none; }
+/* 底栏上下文容量：12×12 空心树 + 就地小面板（hover 预展 / click 钉住，树与面板同一安全岛）。
+ * .ctx-tree-wrap 撑满底栏高度，面板 bottom:36px 即贴在底栏上沿，left:0 与树按钮左对齐。 */
+.ctx-tree-wrap { position: relative; display: inline-flex; align-items: center; height: 100%; }
+.ctx-tree-btn { width: auto; min-width: 28px; gap: 6px; padding: 0 6px; border-radius: 4px; }
+.ctx-tree-btn:focus-visible { outline: 1px solid var(--tree-accent); outline-offset: -1px; }
+.ctx-tree { display: inline-flex; }
+.ctx-tree-svg { display: block; width: 14px; height: 14px; flex-shrink: 0; shape-rendering: crispEdges; }
+.ctx-tree-body { fill: var(--tree-px-leaf); }
+.ctx-tree-hi { fill: var(--tree-px-leaf-hi); }
+.ctx-tree-lo { fill: var(--tree-px-leaf-lo); }
+.ctx-tree-trunk { fill: var(--tree-px-wood); }
+.ctx-tree-trunk-hi { fill: var(--tree-px-wood-hi); }
+.ctx-tree-trunk-lo { fill: var(--tree-px-wood-lo); }
+.ctx-tree-ground { fill: var(--tree-px-grass); }
+.ctx-tree-outline { fill: none; stroke: var(--tree-px-leaf-lo); stroke-width: 1; }
+.ctx-tree-trunk-outline { fill: none; stroke: var(--tree-px-wood-lo); stroke-width: 1; }
+/* 警戒/危险只染叶，干与地平线保持木/草色，信号不串味。 */
+.ctx-tree.warn .ctx-tree-body, .ctx-tree.warn .ctx-tree-hi, .ctx-tree.warn .ctx-tree-lo { fill: var(--tree-status-warn); }
+.ctx-tree.warn .ctx-tree-outline { stroke: var(--tree-status-warn); }
+.ctx-tree.danger .ctx-tree-body, .ctx-tree.danger .ctx-tree-hi, .ctx-tree.danger .ctx-tree-lo { fill: var(--tree-status-danger); }
+.ctx-tree.danger .ctx-tree-outline { stroke: var(--tree-status-danger); }
+/* 小数只做“安静的数字”：等宽 tabular、dim 常驻，不随 warn/danger 跳色（跳色是丑的根源）。 */
+.ctx-tree-pct { font-family: var(--tree-font-mono); font-size: 11px; line-height: 1; letter-spacing: 0.02em; font-variant-numeric: tabular-nums; color: var(--tree-text-dim); }
+/* 无数据/未知上限：整树降透明 + 数字 faint，一眼区分“没数”和“低占用”。 */
+.ctx-tree.unknown .ctx-tree-svg { opacity: 0.45; }
+.ctx-tree-pct.unknown { color: var(--tree-text-faint); }
+/* 面板：z-index 高于中央 .scroll；max-width 320px 控信息密度，色值全走 --tree-* token。 */
+.ctx-panel { position: absolute; bottom: 36px; left: 0; z-index: 20; width: 320px; max-width: 320px; padding: var(--tree-space-3); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); box-shadow: var(--tree-shadow-md); font-size: 12px; }
+.ctx-panel-top { display: flex; flex-direction: column; gap: 2px; }
+.ctx-panel-bottom { display: flex; flex-direction: column; gap: 4px; margin-top: var(--tree-space-2); padding-top: var(--tree-space-2); border-top: 1px solid var(--tree-border); }
+.ctx-panel-line { color: var(--tree-text-dim); line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ctx-panel-line.strong { color: var(--tree-text-primary); font-weight: 600; }
+.ctx-panel-line.warn { color: var(--tree-status-warn); }
+.ctx-bars { display: flex; flex-direction: column; gap: 3px; margin-top: var(--tree-space-2); }
+.ctx-bar-row { display: flex; gap: 6px; align-items: center; }
+.ctx-bar-label { width: 28px; flex-shrink: 0; color: var(--tree-text-dim); }
+.ctx-bar-track { flex: 1; min-width: 0; height: 6px; background: var(--tree-bg-hover); overflow: hidden; }
+.ctx-bar-fill { display: block; height: 100%; background: var(--tree-px-leaf); }
+.ctx-bar-num { width: 40px; text-align: right; font-family: var(--tree-font-mono); font-size: 11px; color: var(--tree-text-dim); }
 
 /* ---- 设置页与弹窗（追加，不改现有布局） ---- */
 .dialog-mask { position: fixed; inset: 0; background: var(--tree-mask); display: flex; align-items: center; justify-content: center; z-index: 50; padding: var(--tree-space-5); }

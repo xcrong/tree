@@ -96,6 +96,24 @@ export interface GitStatusInfo {
   dirty?: boolean;
 }
 
+// 底栏上下文容量（GET /api/threads/{id}/context，后端契约即将提供，前端先按此写）：
+// used/limit/threshold 及分项均为 token 数；limit=0 表示上限未知（只能估算，不保证触发压缩）；
+// limitSource=profile（模型档案）|default（默认估算）|unknown。
+// 全字段可选：后端字段缺失/脏值在 fetch 边界归一为省略，展示层按“未知”处理。
+export interface ContextInfo {
+  used?: number;
+  limit?: number;
+  limitSource?: "profile" | "default" | "unknown";
+  threshold?: number;
+  system?: number;
+  tools?: number;
+  history?: number;
+  images?: number;
+  messages?: number;
+  model?: string;
+  providerId?: string;
+}
+
 // 工作区未提交改动（GET /api/threads/{id}/git/diff）：
 // unstaged/staged 是统一 diff 原文（前端按 `diff --git` 切文件渲染），untracked 只有路径，
 // truncated=任一侧超限按行截断（前端顶部提示不完整）。

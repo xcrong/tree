@@ -71,6 +71,9 @@ type Engine interface {
 	SpawnSubThread(ctx context.Context, threadID, title, task string, kind session.ThreadKind) (session.SubThread, string, error)
 	GetThread(id string) (session.Thread, bool)
 	GetSubThread(id string) (session.SubThread, bool)
+	// ContextUsage 取上下文用量（used/limit/构成），按 buildReq 实际请求估算，
+	// 供 GET /api/threads/{id}/context；不存在回中文错（404 口径）。
+	ContextUsage(threadID string) (session.ContextUsage, error)
 	Prompt(ctx context.Context, threadID, text string) (string, error)
 	// PromptBlocks 是唯一图文入口：按 inputs 顺序组 session.Blocks 落盘
 	// （text 块存 trim 后非空原文；image 块 {Kind:"image",Name:attID,Args:mime,Text:""}）。

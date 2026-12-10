@@ -6,7 +6,7 @@ import MainTabs, { type MainView } from "./components/MainTabs";
 import Settings from "./components/Settings";
 import TerminalView from "./components/TerminalView";
 import StatusBar, { type StatusInfo } from "./components/StatusBar";
-import type { Branch, DefaultsInfo, GitStatusInfo, ProviderInfo, Thread } from "./types";
+import type { Branch, ContextInfo, DefaultsInfo, GitStatusInfo, ProviderInfo, Thread } from "./types";
 import {
   archiveThread,
   createBranch,
@@ -17,6 +17,7 @@ import {
   fetchVersion,
   getHealth,
   getGitStatus,
+  getThreadContext,
   gitPull,
   gitPush,
   getThread,
@@ -118,6 +119,9 @@ export default function App() {
   // 底栏 git 一眼状态：按选中会话 id 轮询 GET /api/threads/{id}/git（后端 3s 缓存，前端 5s 一轮）。
   // 非仓/离线/未选中置 null 即隐藏该段；失败静默不清旧值，避免底栏闪烁。
   const [gitStatus, setGitStatus] = useState<GitStatusInfo | null>(null);
+  // 底栏容量树：选中变化即拉一次 + 5s 轮询 GET /api/threads/{id}/context（后端即将提供）。
+  // 未就绪/离线/未选中置 null（空心树 + “—”）；失败不清旧值，避免底栏闪烁。
+  const [ctxInfo, setCtxInfo] = useState<ContextInfo | null>(null);
   // 推拉飞行态：非空时底栏两按钮都禁用，防并发（后端单 workspace 串行）。
   const [gitBusy, setGitBusy] = useState<"push" | "pull" | null>(null);
   // 推拉结果短提示：成功/失败文案，5 秒后自动消失（纯展示，不进 backend 文案）。
@@ -199,6 +203,32 @@ export default function App() {
         })
         .catch(() => {
           // 失败不清旧值（比如 git 二进制缺失的瞬间抖动），下轮再试。
+        });
+    };
+    load();
+    const timer = window.setInterval(load, 5000);
+    const onFocus = () => load();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [online, selectedThreadId]);
+
+  // 底栏容量轮询：选中变化即刷一次 + 5s 一轮 + 窗口聚焦刷（与 git 段同节奏）。
+  // 后端契约未上线前请求可能 404/501：失败静默保留旧值（或空态），不编假数据、不闪空树。
+  useEffect(() => {
+    if (!online || !selectedThreadId) {
+      setCtxInfo(null);
+      return;
+    }
+    let cancelled = false;
+    const load = () => {
+      getThreadContext(selectedThreadId)
+        .then((c) => { if (!cancelled) setCtxInfo(c); })
+        .catch(() => {
+          // 失败不清旧值，下轮再试。
         });
     };
     load();
@@ -788,7 +818,7 @@ export default function App() {
           </div>
         )}
       </main>
-      <StatusBar status={status} usage={selected?.usage ?? null} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} onOpenSettings={handleStatusBarOpenSettings} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} updateDot={hasUpdate} />
+      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} onOpenSettings={handleStatusBarOpenSettings} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} updateDot={hasUpdate} />
       {settingsOpen && (
         <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>
           <div

@@ -1,7 +1,7 @@
 // 统一底栏：全宽沉底，左状态右配置（VSCode 式）。
-// 左侧=当前上下文（后端状态圆点 + 模型组合选择 + usage），右侧=全局配置（主题图标 + 设置齿轮）。
-// usage 读选中 Thread 元数据 usage（累计值，后端落盘），展示为上箭头输入下箭头输出 Hit 缓存命中，
-// 紧凑格式 1.2k/23.4k，箭头一律 SVG（禁用 unicode 箭头），无数据时占位“—”。
+// 左侧=当前上下文（后端状态圆点 + 模型组合选择 + 底栏容量树），右侧=全局配置（主题图标 + 设置齿轮）。
+// 容量树来自 GET /api/threads/{id}/context（App 轮询传入，本组件只展示）；树按钮展开就地小面板，
+// 面板上段看上下文构成，下段收累计输入/输出/Hit（UsageStats 只搬位置，计算口径不变）。
 // 空闲 connected 不占文案只留圆点；running/失败/离线等才显示文字，避免文案跳动.
 // 选项全部来自后端 GET /api/providers（每个供应商 × 其有效模型列表，去重合并当前模型置首位；
 // 无档案的供应商仅一项“id / （默认）”），文案格式 `provider / model`；
@@ -11,8 +11,8 @@
 // document.documentElement.dataset.theme 切换，无值=跟随系统（tokens 的
 // prefers-color-scheme 回落块接管，无需 JS 监听）；main.tsx 首屏先调 initTheme 防闪.
 
-import { useEffect, useState, type ChangeEvent } from "react";
-import type { GitStatusInfo, ProviderInfo, Status, ThreadUsage } from "../types";
+import { useEffect, useId, useRef, useState, type ChangeEvent } from "react";
+import type { ContextInfo, GitStatusInfo, ProviderInfo, Status, ThreadUsage } from "../types";
 import { profileThinkingOptions, thinkingOptionsForModel } from "../thinking";
 import { StatusBlock } from "./PixelBlock";
 
@@ -149,6 +149,181 @@ export function UsageStats({ usage }: { usage: UsageProp }) {  const { input, ou
           <span>{formatCompact(hit)}</span>
         </span>
       )}
+    </span>
+  );
+}
+
+// ---- 底栏上下文容量：一棵 12×12 空心树 + 就地小面板（树与面板同一安全岛） ----
+// 构成条只画 system/tools/历史/图片四项，条长按四项之和归一（一眼看占比），
+// 精确 token 数放 title；messages 字段后端有，展示层不单列（已含在历史口径里）。
+const CTX_PARTS = [
+  { key: "system", label: "系统" },
+  { key: "tools", label: "工具" },
+  { key: "history", label: "历史" },
+  { key: "images", label: "图片" },
+] as const;
+
+export function ContextPanel({ ctx, usage, id }: { ctx: ContextInfo | null; usage: UsageProp; id?: string }) {
+  const used = ctx?.used ?? 0;
+  const limit = ctx?.limit ?? 0;
+  const threshold = ctx?.threshold ?? 0;
+  const known = limit > 0;
+  const percent = known ? Math.round((used / limit) * 100) : null;
+  // auto-compact 水位：阈值已知才给剩余，透支夹到 0（不让剩余出现负数）。
+  const remaining = threshold > 0 ? Math.max(0, threshold - used) : null;
+  const parts = CTX_PARTS.map((p) => ({ ...p, value: Math.max(0, ctx?.[p.key] ?? 0) }));
+  const total = parts.reduce((sum, p) => sum + p.value, 0);
+  return (
+    <div id={id} className="ctx-panel" role="group" aria-label="上下文容量详情">
+      <div className="ctx-panel-top">
+        <div className="ctx-panel-line strong">已用 {formatCompact(used)} / 上限 {known ? formatCompact(limit) : "未知"} · {percent != null ? `${percent}%` : "—"}</div>
+        <div className="ctx-panel-line" title={threshold > 0 ? `auto-compact 阈值 ${threshold} tokens` : "auto-compact 阈值未知"}>
+          {remaining != null ? `距 auto-compact 还有 ${formatCompact(remaining)}` : "距 auto-compact 阈值未知"}
+        </div>
+        {!known ? <div className="ctx-panel-line warn">上限未知，按默认估算，不触发压缩保证</div> : null}
+        <div className="ctx-bars">
+          {parts.map((p) => {
+            const share = total > 0 ? Math.round((p.value / total) * 100) : 0;
+            const detail = `${p.label} ${p.value} tokens（占构成 ${share}%）`;
+            return (
+              <div className="ctx-bar-row" key={p.key} title={detail} aria-label={detail}>
+                <span className="ctx-bar-label">{p.label}</span>
+                <span className="ctx-bar-track"><span className="ctx-bar-fill" style={{ width: `${share}%` }} /></span>
+                <span className="ctx-bar-num">{formatCompact(p.value)}</span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <div className="ctx-panel-bottom">
+        <div className="ctx-panel-line">累计用量（输入已扣 Hit；存 Thread 元数据）</div>
+        <UsageStats usage={usage} />
+      </div>
+    </div>
+  );
+}
+
+// 轮廓树造型：16×16 橡树剪影（冠 x3~13 y3~13 / 干 x7~8 y12~14 / 基 x6~9 y14~15 / 地平线 y15）。
+// 叶自下而上按 percent 裁剪：clip 只包“填充层”（冠体+光影+树干），轮廓线与地平线常驻，不引新依赖。
+const CTX_TREE_CANOPY =
+  "M7 3H9V4H10V5H11V6H12V8H13V10H12V11H11V12H10V13H6V12H5V11H4V10H3V8H4V6H5V5H6V4H7Z";
+const CTX_TREE_TRUNK_OUTLINE = "M7 12H9V14H10V15H6V14H7Z";
+
+export function ContextTree({ ctx, usage }: { ctx: ContextInfo | null; usage: UsageProp }) {
+  const idBase = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const clipId = `${idBase}-clip`;
+  const panelId = `${idBase}-panel`;
+  const wrapRef = useRef<HTMLSpanElement | null>(null);
+  const enterTimer = useRef<number | undefined>(undefined);
+  const leaveTimer = useRef<number | undefined>(undefined);
+  const [pinned, setPinned] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const open = pinned || preview;
+
+  const used = ctx?.used ?? 0;
+  const limit = ctx?.limit ?? 0;
+  const known = ctx != null && limit > 0 && ctx.used != null;
+  const percent = known ? Math.round((used / limit) * 100) : null;
+  // 空/未知上限置灰；>70% 黄、>90% 红（色值全走 --tree-status-* token）。
+  const level = percent == null ? "unknown" : percent > 90 ? "danger" : percent > 70 ? "warn" : "ok";
+  const title =
+    ctx == null
+      ? "暂无上下文数据"
+      : !known
+        ? "未知上限仅估算"
+        : `上下文 ${used} / ${limit}（${percent ?? "—"}%）${pinned ? " · 已钉住，点击收起" : " · 悬停看构成"}`;
+
+  const clearEnter = () => {
+    if (enterTimer.current !== undefined) window.clearTimeout(enterTimer.current);
+    enterTimer.current = undefined;
+  };
+  const clearLeave = () => {
+    if (leaveTimer.current !== undefined) window.clearTimeout(leaveTimer.current);
+    leaveTimer.current = undefined;
+  };
+  const close = () => {
+    clearEnter();
+    clearLeave();
+    setPinned(false);
+    setPreview(false);
+  };
+
+  // 面板打开时挂 Esc / 外面点击收起；树+面板是同一个 ref 容器，点面板内部不算“外面”。
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && e.target instanceof Node && !wrapRef.current.contains(e.target)) close();
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDown);
+    };
+  }, [open]);
+
+  useEffect(() => () => { clearEnter(); clearLeave(); }, []);
+
+  // hover 300ms 预展；移出 200ms 延时收（钉住态由 pinned 保住），给树→面板之间留移动余量。
+  const onEnter = () => {
+    clearLeave();
+    if (!pinned && enterTimer.current === undefined) {
+      enterTimer.current = window.setTimeout(() => { enterTimer.current = undefined; setPreview(true); }, 300);
+    }
+  };
+  const onLeave = () => {
+    clearEnter();
+    if (leaveTimer.current === undefined) {
+      leaveTimer.current = window.setTimeout(() => { leaveTimer.current = undefined; setPreview(false); }, 200);
+    }
+  };
+
+  const fillPct = percent ?? 0;
+  // clip 矩形按 16 格算（viewBox 16×16），地平线 y15 不进 clip，常驻托底。
+  const clipY = 16 - (fillPct * 16) / 100;
+  const clipH = (fillPct * 16) / 100;
+  return (
+    <span ref={wrapRef} className="ctx-tree-wrap" onMouseEnter={onEnter} onMouseLeave={onLeave}>
+      <button
+        type="button"
+        className="icon-btn status-icon-btn ctx-tree-btn"
+        onClick={() => { clearEnter(); clearLeave(); setPinned((v) => !v); setPreview(false); }}
+        onFocus={() => { clearLeave(); setPreview(true); }}
+        onBlur={onLeave}
+        aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
+        aria-label={title}
+        title={title}
+      >
+        <span className={`ctx-tree ${level}`} aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="14" height="14" className="ctx-tree-svg">
+            <defs>
+              <clipPath id={clipId}>
+                <rect x="0" y={clipY} width="16" height={clipH} />
+              </clipPath>
+            </defs>
+            <g clipPath={`url(#${clipId})`}>
+              <path className="ctx-tree-body" d={CTX_TREE_CANOPY} />
+              <rect className="ctx-tree-hi" x="5" y="6" width="2" height="1" />
+              <rect className="ctx-tree-hi" x="4" y="8" width="1" height="1" />
+              <rect className="ctx-tree-lo" x="10" y="9" width="2" height="1" />
+              <rect className="ctx-tree-lo" x="9" y="10" width="2" height="1" />
+              <rect className="ctx-tree-trunk" x="7" y="12" width="2" height="2" />
+              <rect className="ctx-tree-trunk" x="6" y="14" width="4" height="1" />
+              <rect className="ctx-tree-trunk-hi" x="7" y="12" width="1" height="2" />
+              <rect className="ctx-tree-trunk-lo" x="8" y="12" width="1" height="2" />
+            </g>
+            <path className="ctx-tree-outline" d={CTX_TREE_CANOPY} />
+            <path className="ctx-tree-trunk-outline" d={CTX_TREE_TRUNK_OUTLINE} />
+            <rect className="ctx-tree-ground" x="2" y="15" width="12" height="1" />
+          </svg>
+        </span>
+        <span className={`ctx-tree-pct ${level}`}>{percent != null ? `${percent}%` : "—"}</span>
+      </button>
+      {open ? <ContextPanel id={panelId} ctx={ctx} usage={usage} /> : null}
     </span>
   );
 }
@@ -310,6 +485,7 @@ function effectiveModels(p: ProviderInfo): string[] {
 export default function StatusBar({
   status,
   usage,
+  context,
   git,
   gitBusy,
   gitNotice,
@@ -326,7 +502,10 @@ export default function StatusBar({
   onStop,
 }: {
   status: StatusInfo;
+  /** 选中会话累计用量（输入/输出/Hit）：不再常驻底栏，只由容量树面板透传给 UsageStats。 */
   usage: UsageProp;
+  /** 选中会话上下文容量（App 轮询 GET /api/threads/{id}/context），本组件只展示不拉取。 */
+  context?: ContextInfo | null;
   /** 选中会话 workdir 的 git 一眼状态（App 按 selected.id 轮询 GET /api/threads/{id}/git），非仓传 {isGit:false} 即隐藏。 */
   git?: GitStatusInfo | null;
   /** 推拉飞行态（App 侧 gitBusy），透传给 GitStatus 禁用两按钮。 */
@@ -487,7 +666,7 @@ export default function StatusBar({
           </span>
         ) : null}
         <GitStatus git={git} busy={gitBusy} notice={gitNotice} onGitAction={onGitAction} />
-        <UsageStats usage={usage} />
+        <ContextTree ctx={context ?? null} usage={usage} />
       </div>
       <div className="status-right">
         <label className="status-item" title={disabled ? (disabledHint || "子会话模型请在设置 Subagents 配") : "供应商 / 模型（主模型，子会话在设置 Subagents 配）"}>

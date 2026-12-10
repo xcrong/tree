@@ -14,6 +14,7 @@
 //   DELETE /api/threads/{id}（Thread 级联删整棵子树，先子后父逐条发 thread.deleted）
 //   POST   /api/threads/{id}/archive {archived}
 //   GET    /api/threads/{id}/git/diff -> {isGit,branch,hash,unstaged,staged,untracked,truncated}（只读，未暂存+已暂存 diff 原文）
+//   GET    /api/threads/{id}/context -> {used,limit,limitSource,threshold,system,tools,history,images,messages,model,providerId}（底栏容量树）
 //   GET    /api/threads/{id}/terminal (WebSocket，会话工作区 PTY shell：二进制=按键/输出，文本=resize/exit；围栏：仅 loopback + 同源，跨站/异 Origin/非本机 403)
 //   POST   /api/threads/{id}/git/pull -> {ok,message,git}（快进拉取，失败抛 {error} 原文）
 //   POST   /api/threads/{id}/git/push -> {ok,message,git}（推送当前分支，失败抛 {error} 原文）
@@ -38,6 +39,7 @@
 import type {
   Block,
   Branch,
+  ContextInfo,
   DefaultsInfo,
   GitDiffInfo,
   GitStatusInfo,
@@ -338,6 +340,49 @@ function toGitStatus(raw: unknown): GitStatusInfo {
 
 export function getGitStatus(id: string): Promise<GitStatusInfo> {
   return req<unknown>(`/api/threads/${encodeURIComponent(id)}/git`).then(toGitStatus);
+}
+
+// 底栏上下文容量：GET /api/threads/{id}/context。后端全小写键（used/limit/limitSource/...），
+// 旧大写首字母键回退；数字只收有限数，缺失/非法按省略（展示层据 undefined 判未知，不编数）。
+function toContextInfo(raw: unknown): ContextInfo {
+  const r = asRecord(raw);
+  const asNum = (v: unknown): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) ? v : undefined;
+  // 小写键优先，旧首字母大写键回退；不把非法/缺失值编成 0。
+  const pickNum = (lower: string, upper: string): number | undefined => asNum(r[lower]) ?? asNum(r[upper]);
+  const used = pickNum("used", "Used");
+  const limit = pickNum("limit", "Limit");
+  const threshold = pickNum("threshold", "Threshold");
+  const system = pickNum("system", "System");
+  const tools = pickNum("tools", "Tools");
+  const history = pickNum("history", "History");
+  const images = pickNum("images", "Images");
+  const messages = pickNum("messages", "Messages");
+  const limitSource = pickEnum(
+    "context.limitSource",
+    r.limitSource ?? r.LimitSource ?? r.limit_source,
+    ["profile", "default", "unknown"] as const,
+    "unknown",
+  );
+  const model = asString(r.model) || asString(r.Model);
+  const providerId = asString(r.providerId) || asString(r.ProviderId);
+  return {
+    ...(used !== undefined ? { used } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+    limitSource,
+    ...(threshold !== undefined ? { threshold } : {}),
+    ...(system !== undefined ? { system } : {}),
+    ...(tools !== undefined ? { tools } : {}),
+    ...(history !== undefined ? { history } : {}),
+    ...(images !== undefined ? { images } : {}),
+    ...(messages !== undefined ? { messages } : {}),
+    ...(model !== "" ? { model } : {}),
+    ...(providerId !== "" ? { providerId } : {}),
+  };
+}
+
+export function getThreadContext(id: string): Promise<ContextInfo> {
+  return req<unknown>(`/api/threads/${encodeURIComponent(id)}/context`).then(toContextInfo);
 }
 
 // 工作区改动：GET /api/threads/{id}/git/diff（只读，workdir 服务端取，不信任前端 path）。

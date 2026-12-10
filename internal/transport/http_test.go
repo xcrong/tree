@@ -305,6 +305,18 @@ func (f *fakeStore) GetSubThread(id string) (session.SubThread, bool) {
 	return *s, true
 }
 
+// ContextUsage 是 fakeStore 满足 ThreadStore 的最小桩：本文件测试不跑容量树。
+func (f *fakeStore) ContextUsage(threadID string) (session.ContextUsage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.threads[threadID]; !ok {
+		if _, ok := f.subs[threadID]; !ok {
+			return session.ContextUsage{}, fmt.Errorf("Thread %s 不存在", threadID)
+		}
+	}
+	return session.ContextUsage{}, nil
+}
+
 func (f *fakeStore) Prompt(_ context.Context, threadID, text string) (string, error) {
 	return f.PromptBlocks(context.Background(), threadID, []BlockInput{{Kind: "text", Text: text}})
 }
