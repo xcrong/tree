@@ -21,8 +21,8 @@ type Result struct {
 	IsErr  bool
 }
 
-// Execute 分发执行 read/list/write/exec/edit/grep（主会话口径）。全放行无审批；唯一硬拦是写越界
-// （写只限 Workspace 内或临时目录；纯读 read/list/grep 全放开，跨仓允许）。
+// Execute 分发执行 read/list/write/exec/edit/grep（主会话口径）。全放行无审批，无路径禁区
+// （对齐 pi：工具跑在启动用户 OS 权限上，相对路径锚 CWD + Clean，内外皆允许，以 OS 权限为准）。
 // 参数类型严格校验：path/cmd/cwd/content/oldString/newString 到场必须为 string，replaceAll 到场必须为 bool，否则报错。
 func Execute(ctx context.Context, t *session.Thread, toolName, argsJSON string) (Result, error) {
 	if t == nil {
@@ -32,7 +32,7 @@ func Execute(ctx context.Context, t *session.Thread, toolName, argsJSON string) 
 }
 
 // ExecuteSubThread 分发执行 read/list/write/exec/edit/grep（子会话口径，与 Execute 同口径）。
-// DefaultCWD 已按 Thread/SubThread 各自实现，此处取并集语义一致：只读回退首个 Workspace，写校验不变。
+// DefaultCWD 已按 Thread/SubThread 各自实现，此处取并集语义一致：首个 Workspace 兜底，无路径禁区。
 func ExecuteSubThread(ctx context.Context, s *session.SubThread, toolName, argsJSON string) (Result, error) {
 	if s == nil {
 		return Result{}, fmt.Errorf("子会话为空")
@@ -48,7 +48,7 @@ func subThreadCWD(s *session.SubThread) func() (string, error) {
 	return func() (string, error) { return s.DefaultCWD() }
 }
 
-// dispatch 为 Thread/子会话共用的分发核：纯读全放开，写越界（Workspace 外且非临时目录）是唯一硬拦。
+// dispatch 为 Thread/子会话共用的分发核：全放行无审批，无路径禁区，以 OS 权限为准。
 func dispatch(ctx context.Context, ws []session.Workspace, cwdFn func() (string, error), toolName, argsJSON string) (Result, error) {
 	var args map[string]any
 	if argsJSON != "" {
@@ -136,7 +136,7 @@ func dispatch(ctx context.Context, ws []session.Workspace, cwdFn func() (string,
 }
 
 // stringArg 取 string 参数：键缺席按缺省返回，值为 nil 视同缺席；
-// 到场但非 string（如 number/object）必须报错，避免静默转空串绕过 Scope。
+// 到场但非 string（如 number/object）必须报错，避免静默转空串。
 func stringArg(args map[string]any, key string, required bool) (string, error) {
 	if args == nil {
 		if required {
@@ -228,21 +228,19 @@ func intArg(args map[string]any, key string, def int) (int, error) {
 	}
 	return n, nil
 }
-func resolveThreadPath(t *session.Thread, p string, forWrite bool) (string, error) {
-	return resolveFor(t.Workspaces, threadCWD(t), p, forWrite)
+func resolveThreadPath(t *session.Thread, p string) (string, error) {
+	return resolveFor(t.Workspaces, threadCWD(t), p)
 }
 
 // resolveSubThreadPath 把相对路径锚到子会话 CWD，口径与主会话一致。
-func resolveSubThreadPath(s *session.SubThread, p string, forWrite bool) (string, error) {
-	return resolveFor(s.Workspaces, subThreadCWD(s), p, forWrite)
+func resolveSubThreadPath(s *session.SubThread, p string) (string, error) {
+	return resolveFor(s.Workspaces, subThreadCWD(s), p)
 }
 
-// resolveFor 为 Thread/子会话共用的路径锚定核：口径一致，取并集即遍历全部 Workspace。
-// forWrite=false（纯读：read/list/grep）跳过 Scope containment，直接返回锚定后绝对路径，跨仓允许。
-// forWrite=true（写：write/edit）只认写 Workspace（跳过只读 Workspace），命中后对 EvalSymlinks 结果做
-// 二次 containment 检查，防 .. 与软链逃逸；Workspace 之外另放行 os.TempDir（含软链解引用，如 /tmp→/private/tmp）。
-// 锚定用读锁放宽：无可写 Workspace（如全只读）时退到首个 Workspace 锚定相对路径。
-func resolveFor(ws []session.Workspace, cwdFn func() (string, error), p string, forWrite bool) (string, error) {
+// resolveFor 为 Thread/子会话共用的路径锚定核：口径一致，相对路径锚 CWD + Clean。
+// 对齐 pi：工具跑在启动用户 OS 权限上，不做 Scope/containment/软链二次校验，不设路径禁区，
+// 读写同口径，内外皆允许，越界与否以 OS 权限为准。forWrite 历史参数已删，统一即放行。
+func resolveFor(ws []session.Workspace, cwdFn func() (string, error), p string) (string, error) {
 	cwd, err := cwdFn()
 	if err != nil {
 		if len(ws) > 0 && ws[0].Path != "" {
@@ -258,120 +256,7 @@ func resolveFor(ws []session.Workspace, cwdFn func() (string, error), p string, 
 	if !filepath.IsAbs(p) {
 		abs = filepath.Join(cwd, p)
 	}
-	abs = filepath.Clean(abs)
-	if !forWrite {
-		return abs, nil
-	}
-	// 写口径：Workspace 内（含 Scope 与软链二次校验）或临时目录下，否则拒绝。
-	// 只读优先：落入只读 Workspace 有效范围的写直接拒绝，不被临时目录放行吞掉
-	// （测试 Workspace 常建在系统临时目录下，生产临时会话亦然）。
-	readonlyHit := false
-	for _, w := range ws {
-		if w.Path == "" {
-			continue
-		}
-		base := filepath.Clean(w.Path)
-		if abs != base && !strings.HasPrefix(abs, base+string(filepath.Separator)) {
-			continue
-		}
-		if len(w.Scope) > 0 {
-			hit := false
-			for _, s := range w.Scope {
-				sb := filepath.Join(base, s)
-				if abs == sb || strings.HasPrefix(abs, sb+string(filepath.Separator)) {
-					hit = true
-					break
-				}
-			}
-			if !hit {
-				continue
-			}
-		}
-		if err := checkSymlinkContainment(abs, base, w.Scope); err != nil {
-			continue // 软链逃逸：试下一个 Workspace
-		}
-		if w.ReadOnly {
-			readonlyHit = true
-			continue
-		}
-		return abs, nil
-	}
-	if readonlyHit {
-		return "", fmt.Errorf("路径 %s 只读：所在 Workspace 为只读", p)
-	}
-	if underTempDir(abs) {
-		return abs, nil
-	}
-	return "", fmt.Errorf("路径 %s 越界：写只限 Workspace 内或临时目录", p)
-}
-
-// underTempDir 判 abs 是否落在 os.TempDir 内：两侧都经 derefAbs 解引用，
-// 兼容 /tmp→/private/tmp 类软链；写新文件（目标不存在）时对最近已存在祖先解引用后拼接余下部分判定。
-func underTempDir(abs string) bool {
-	tmp := os.TempDir()
-	if tmp == "" {
-		return false
-	}
-	real := derefAbs(abs)
-	for _, root := range []string{filepath.Clean(tmp), derefAbs(tmp)} {
-		if root == "" {
-			continue
-		}
-		if real == root || strings.HasPrefix(real, root+string(filepath.Separator)) {
-			return true
-		}
-	}
-	return false
-}
-
-// checkSymlinkContainment 对解引用后的真实路径做二次 containment 检查。
-func checkSymlinkContainment(abs, base string, scope []string) error {
-	real := derefAbs(abs)
-	realBase := base
-	if rb, err := filepath.EvalSymlinks(base); err == nil {
-		realBase = filepath.Clean(rb)
-	}
-	within := func(root, p string) bool {
-		return p == root || strings.HasPrefix(p, root+string(filepath.Separator))
-	}
-	if !within(base, real) && !within(realBase, real) {
-		return fmt.Errorf("软链逃逸")
-	}
-	if len(scope) == 0 {
-		return nil
-	}
-	for _, s := range scope {
-		if within(filepath.Join(base, s), real) || within(filepath.Join(realBase, s), real) {
-			return nil
-		}
-	}
-	return fmt.Errorf("软链逃逸出 Scope")
-}
-
-// derefAbs 解引用路径；目标不存在（写新文件）时对最近已存在祖先解引用后拼接余下部分。
-func derefAbs(abs string) string {
-	if real, err := filepath.EvalSymlinks(abs); err == nil {
-		return filepath.Clean(real)
-	}
-	cur := abs
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return abs
-		}
-		if _, err := os.Lstat(parent); err == nil {
-			realParent, err := filepath.EvalSymlinks(parent)
-			if err != nil {
-				return abs
-			}
-			rel, err := filepath.Rel(parent, abs)
-			if err != nil {
-				return abs
-			}
-			return filepath.Clean(filepath.Join(realParent, rel))
-		}
-		cur = parent
-	}
+	return filepath.Clean(abs), nil
 }
 
 // readDefaultLimit 是 read 缺省按行取的行数；readMaxLimit 为上限钳制。
@@ -393,7 +278,7 @@ func runReadFor(ws []session.Workspace, cwdFn func() (string, error), p string, 
 	if limit > readMaxLimit {
 		limit = readMaxLimit
 	}
-	abs, err := resolveFor(ws, cwdFn, p, false)
+	abs, err := resolveFor(ws, cwdFn, p)
 	if err != nil {
 		return Result{IsErr: true}, err
 	}
@@ -434,7 +319,7 @@ func runWriteFor(ws []session.Workspace, cwdFn func() (string, error), p, conten
 	if strings.TrimSpace(p) == "" {
 		return Result{IsErr: true}, fmt.Errorf("path 为空")
 	}
-	abs, err := resolveFor(ws, cwdFn, p, true)
+	abs, err := resolveFor(ws, cwdFn, p)
 	if err != nil {
 		return Result{IsErr: true}, err
 	}
@@ -454,7 +339,7 @@ func runEditFor(ws []session.Workspace, cwdFn func() (string, error), p, oldStri
 	if oldString == "" {
 		return Result{IsErr: true}, fmt.Errorf("oldString 为空")
 	}
-	abs, err := resolveFor(ws, cwdFn, p, true)
+	abs, err := resolveFor(ws, cwdFn, p)
 	if err != nil {
 		return Result{IsErr: true}, err
 	}
@@ -608,7 +493,7 @@ func editLineAfter(line string, col int, oldString, newString string) string {
 }
 
 func runListFor(ws []session.Workspace, cwdFn func() (string, error), p string) (Result, error) {
-	abs, err := resolveFor(ws, cwdFn, p, false)
+	abs, err := resolveFor(ws, cwdFn, p)
 	if err != nil {
 		return Result{IsErr: true}, err
 	}
@@ -651,7 +536,7 @@ func runGrepFor(ws []session.Workspace, cwdFn func() (string, error), pattern, p
 	if limit > grepMaxLimit {
 		limit = grepMaxLimit
 	}
-	base, err := resolveFor(ws, cwdFn, p, false)
+	base, err := resolveFor(ws, cwdFn, p)
 	if err != nil {
 		return Result{IsErr: true}, err
 	}
@@ -680,9 +565,6 @@ func runGrepFor(ws []session.Workspace, cwdFn func() (string, error), pattern, p
 				return nil
 			}
 			if !d.Type().IsRegular() && d.Type()&fs.ModeSymlink == 0 {
-				return nil
-			}
-			if _, err := resolveFor(ws, cwdFn, path, false); err != nil {
 				return nil
 			}
 			grepOneFile(re, path, &out, limit, &truncated)

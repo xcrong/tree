@@ -18,7 +18,7 @@ import (
 // 安全口径：
 //   - 仅解析注册表内工具（harness 私有 question/skill/subagent 等一律跳过）；
 //   - 参数按注册表 schema 强转（文本里全是 string，integer/boolean 转失败整块丢弃，不猜）；
-//   - 单条消息最多回捞 maxTextCalls 个；Scope 越界仍由 tools.dispatch 硬拦。
+//   - 单条消息最多回捞 maxTextCalls 个；路径以 OS 权限为准，tools.dispatch 不设路径禁区。
 const (
 	textCallsMarker  = "<atem:function_calls>"
 	textInvokeMarker = "<atem:invoke"

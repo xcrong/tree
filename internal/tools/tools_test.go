@@ -74,9 +74,9 @@ func TestAllKindsAllTools(t *testing.T) {
 	}
 }
 
-// Scope 新口径（用户拍板）：纯读全放开，写只限 Workspace 内或临时目录。
-// 读仓外允许、写 /tmp 允许、写仓外非 tmp 拒绝（Scope 是范围不是审批）。
-func TestPathEscapeDenied(t *testing.T) {
+// Scope 新口径（用户拍板，对齐 pi）：工具跑在启动用户 OS 权限上，不做路径沙箱。
+// read/write/list/edit/grep/exec 内外皆允许，以 OS 权限为准，不设路径禁区。
+func TestPathNoRestriction(t *testing.T) {
 	th := testThread(t, session.KindWorker)
 	ctx := context.Background()
 	// 读仓外允许：另起目录落盘，跨仓读应成功。
@@ -96,17 +96,29 @@ func TestPathEscapeDenied(t *testing.T) {
 	if _, err := Execute(ctx, th, "write", `{"path":`+quoteJSON(tmpWrite)+`,"content":"x"}`); err != nil {
 		t.Fatalf("写 /tmp 应允许: %v", err)
 	}
-	// 写仓外非 tmp 拒绝：顶层不存在路径必在 Workspace 与临时目录之外，resolve 先拦不落盘。
-	outsideWrite := filepath.Join(string(filepath.Separator), "nonexistent-tree-outside-tmp-xyz", "tree-escape.txt")
-	if _, err := Execute(ctx, th, "write", `{"path":`+quoteJSON(outsideWrite)+`,"content":"x"}`); err == nil {
-		t.Fatal("越界写应拒绝")
+	// 写仓外允许：另起目录（与 Workspace 无交集）写应成功并落盘。
+	outsideDir := t.TempDir()
+	outsideWrite := filepath.Join(outsideDir, "tree-outside-allow.txt")
+	if r, err := Execute(ctx, th, "write", `{"path":`+quoteJSON(outsideWrite)+`,"content":"x"}`); err != nil || r.IsErr {
+		t.Fatalf("仓外写应允许: %v %q", err, r.Output)
+	}
+	if data, err := os.ReadFile(outsideWrite); err != nil || string(data) != "x" {
+		t.Fatalf("仓外写应落盘: %v %q", err, data)
+	}
+	// 仓外 edit 允许。
+	if _, err := Execute(ctx, th, "edit", `{"path":`+quoteJSON(outsideWrite)+`,"oldString":"x","newString":"y"}`); err != nil {
+		t.Fatalf("仓外 edit 应允许: %v", err)
+	}
+	if data, err := os.ReadFile(outsideWrite); err != nil || string(data) != "y" {
+		t.Fatalf("仓外 edit 应落盘: %v %q", err, data)
 	}
 	st := testSubThread(t, session.KindWorker)
 	if r, err := ExecuteSubThread(ctx, st, "read", `{"path":`+quoteJSON(crossFile)+`}`); err != nil || r.Output != "cross" {
 		t.Fatalf("子会话跨仓读应允许: %v %q", err, r.Output)
 	}
-	if _, err := ExecuteSubThread(ctx, st, "write", `{"path":`+quoteJSON(outsideWrite)+`,"content":"x"}`); err == nil {
-		t.Fatal("子会话越界写应拒绝")
+	subOutside := filepath.Join(t.TempDir(), "sub-outside.txt")
+	if _, err := ExecuteSubThread(ctx, st, "write", `{"path":`+quoteJSON(subOutside)+`,"content":"y"}`); err != nil {
+		t.Fatalf("子会话仓外写应允许: %v", err)
 	}
 }
 

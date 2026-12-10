@@ -187,24 +187,24 @@ func (t *Thread) CanSpawnSubThread() error {
 	return nil
 }
 
-// DefaultCWD 工具缺路径时用第一个可写 Workspace。
+// DefaultCWD 工具缺路径时用首个 Workspace。只读仅展示，不卡写，以 OS 权限为准。
 func (t *Thread) DefaultCWD() (string, error) {
 	for _, w := range t.Workspaces {
-		if !w.ReadOnly && w.Path != "" {
+		if w.Path != "" {
 			return w.Path, nil
 		}
 	}
-	return "", fmt.Errorf("无可写 Workspace，跨仓必须显式指路径")
+	return "", fmt.Errorf("无 Workspace，跨仓必须显式指路径")
 }
 
-// DefaultCWD 工具缺路径时用第一个可写 Workspace。
+// DefaultCWD 工具缺路径时用首个 Workspace。只读仅展示，不卡写，以 OS 权限为准。
 func (s *SubThread) DefaultCWD() (string, error) {
 	for _, w := range s.Workspaces {
-		if !w.ReadOnly && w.Path != "" {
+		if w.Path != "" {
 			return w.Path, nil
 		}
 	}
-	return "", fmt.Errorf("无可写 Workspace，跨仓必须显式指路径")
+	return "", fmt.Errorf("无 Workspace，跨仓必须显式指路径")
 }
 
 // CheckRunningSubThreadLimit 同一 Thread 下同时 running 子会话上限 4，第 5 个拒绝。

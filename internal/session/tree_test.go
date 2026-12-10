@@ -94,20 +94,20 @@ func TestDefaultThreadTitle(t *testing.T) {
 
 func TestDefaultCWD(t *testing.T) {
 	th := &Thread{Kind: KindWorker, Workspaces: []Workspace{{Path: "/w", ReadOnly: true}, {Path: "/w2"}}}
-	if cwd, err := th.DefaultCWD(); err != nil || cwd != "/w2" {
-		t.Fatalf("Thread 应取首个可写，实际 %q %v", cwd, err)
+	if cwd, err := th.DefaultCWD(); err != nil || cwd != "/w" {
+		t.Fatalf("Thread 应取首个 Workspace（只读仅展示，不卡写），实际 %q %v", cwd, err)
 	}
 	sub := &SubThread{Kind: KindWorker, Workspaces: []Workspace{{Path: "/s"}}}
 	if cwd, err := sub.DefaultCWD(); err != nil || cwd != "/s" {
-		t.Fatalf("子会话应取可写，实际 %q %v", cwd, err)
+		t.Fatalf("子会话应取首个，实际 %q %v", cwd, err)
 	}
 	empty := &Thread{Kind: KindWorker}
 	if _, err := empty.DefaultCWD(); err == nil {
-		t.Fatal("无可写应报错")
+		t.Fatal("无 Workspace 应报错")
 	}
 	emptySub := &SubThread{Kind: KindWorker}
 	if _, err := emptySub.DefaultCWD(); err == nil {
-		t.Fatal("子会话无可写应报错")
+		t.Fatal("子会话无 Workspace 应报错")
 	}
 }
 

@@ -111,8 +111,8 @@ func TestRegistryReadPagination(t *testing.T) {
 	}
 }
 
-// TestExecReadOnlyCWD 全只读 Workspace（如开出的 scout 子会话）上纯读命令别拦：
-// 空 cwd 与显式 cwd 都应成功；写操作仍被 Scope 硬拦。主会话与子会话双口径。
+// TestExecReadOnlyCWD 全只读 Workspace（如开出的 scout 子会话）上命令全放行（对齐 pi）：
+// 空 cwd 与显式 cwd 都应成功；写/ exec 写同样允许，以 OS 权限为准，不设路径禁区。主会话与子会话双口径。
 func TestExecReadOnlyCWD(t *testing.T) {
 	dir := t.TempDir()
 	th := &session.Thread{
@@ -120,17 +120,17 @@ func TestExecReadOnlyCWD(t *testing.T) {
 		Workspaces: []session.Workspace{{Path: dir, ReadOnly: true}},
 	}
 	ctx := context.Background()
-	// 空 cwd：退到首个 Workspace，不再报“无可写 Workspace”。
+	// 空 cwd：退到首个 Workspace，不再报“无 Workspace”。
 	if r, err := Execute(ctx, th, "exec", `{"cmd":"echo hi"}`); err != nil || !strings.Contains(r.Output, "hi") {
 		t.Fatalf("只读主会话空 cwd exec 应成功: %v %q", err, r.Output)
 	}
-	// 显式 cwd：读锁校验，只须在 Scope 内。
+	// 显式 cwd：仅锚定，不做 Scope 校验。
 	if r, err := Execute(ctx, th, "exec", `{"cmd":"pwd","cwd":"."}`); err != nil || !strings.Contains(r.Output, dir) {
 		t.Fatalf("只读主会话显式 cwd exec 应成功: %v %q", err, r.Output)
 	}
-	// 写仍硬拦：Scope 越界是唯一硬拦。
-	if _, err := Execute(ctx, th, "write", `{"path":"x.txt","content":"w"}`); err == nil {
-		t.Fatal("只读主会话 write 应拒绝")
+	// 写全放行：只读仅展示，不卡写。
+	if _, err := Execute(ctx, th, "write", `{"path":"x.txt","content":"w"}`); err != nil {
+		t.Fatalf("只读主会话 write 应允许: %v", err)
 	}
 	st := &session.SubThread{
 		ID: "th_2", ParentThreadID: "th_1", Kind: session.KindScout, Status: session.StatusRunning,
@@ -139,30 +139,17 @@ func TestExecReadOnlyCWD(t *testing.T) {
 	if r, err := ExecuteSubThread(ctx, st, "exec", `{"cmd":"echo hi"}`); err != nil || !strings.Contains(r.Output, "hi") {
 		t.Fatalf("只读子会话空 cwd exec 应成功: %v %q", err, r.Output)
 	}
-	if _, err := ExecuteSubThread(ctx, st, "write", `{"path":"x.txt","content":"w"}`); err == nil {
-		t.Fatal("只读子会话 write 应拒绝")
+	if _, err := ExecuteSubThread(ctx, st, "write", `{"path":"x.txt","content":"w"}`); err != nil {
+		t.Fatalf("只读子会话 write 应允许: %v", err)
 	}
 }
 
-// TestExecReadOnlyBlocksWrite 只读 Workspace 下 exec 写穿透拦截：
-// touch/echo>/rm 均 IsErr 拒绝且文件不落地/不被删；文案含“只读”；
-// 可写 Workspace 下同命令仍成功。纯读 echo/pwd 由 TestExecReadOnlyCWD 保住，此处另验 ls/cat 管道。
-func TestExecReadOnlyBlocksWrite(t *testing.T) {
+// TestExecReadOnlyAllowsWrite 只读 Workspace 下 exec 全放行（对齐 pi，以 OS 权限为准）：
+// touch/echo>/rm 均成功且文件落地/被删；链式与管道同样放行。isSafeReadCmd 已删，此处只保行为。
+func TestExecReadOnlyAllowsWrite(t *testing.T) {
 	ctx := context.Background()
-	mustContain := func(t *testing.T, err error, r Result, sub string) {
-		t.Helper()
-		if err == nil {
-			t.Fatalf("应拒绝 %q：err 为空 output=%q", sub, r.Output)
-		}
-		if !r.IsErr {
-			t.Fatalf("应 IsErr %q：%v", sub, err)
-		}
-		if !strings.Contains(err.Error(), "只读") {
-			t.Fatalf("文案须含只读 %q：%v", sub, err)
-		}
-	}
 
-	// 只读：写命令全拦。
+	// 只读：写命令全放行。
 	dir := t.TempDir()
 	victim := filepath.Join(dir, "victim.txt")
 	if err := os.WriteFile(victim, []byte("keep"), 0o644); err != nil {
@@ -173,42 +160,46 @@ func TestExecReadOnlyBlocksWrite(t *testing.T) {
 		Workspaces: []session.Workspace{{Path: dir, ReadOnly: true}},
 	}
 	for _, cmd := range []string{`{"cmd":"touch pwned.txt"}`, `{"cmd":"echo x > f"}`, `{"cmd":"rm victim.txt"}`} {
-		r, err := Execute(ctx, ro, "exec", cmd)
-		mustContain(t, err, r, cmd)
+		if r, err := Execute(ctx, ro, "exec", cmd); err != nil || r.IsErr {
+			t.Fatalf("只读 %q 应放行: %v %q", cmd, err, r.Output)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, "pwned.txt")); !os.IsNotExist(err) {
-		t.Fatal("只读 touch 不应落地")
+	if _, err := os.Stat(filepath.Join(dir, "pwned.txt")); err != nil {
+		t.Fatalf("只读 touch 应落地: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "f")); !os.IsNotExist(err) {
-		t.Fatal("只读 echo> 不应落地")
+	if data, err := os.ReadFile(filepath.Join(dir, "f")); err != nil || !strings.Contains(string(data), "x") {
+		t.Fatalf("只读 echo> 应落地: %v %q", err, data)
 	}
-	if data, err := os.ReadFile(victim); err != nil || string(data) != "keep" {
-		t.Fatalf("只读 rm 不应删除：%v %q", err, data)
+	if _, err := os.Stat(victim); !os.IsNotExist(err) {
+		t.Fatal("只读 rm 应删除")
 	}
-	// 只读：链式写同样拦（逐段校验）。
-	if r, err := Execute(ctx, ro, "exec", `{"cmd":"echo hi; rm victim.txt"}`); true {
-		mustContain(t, err, r, "echo hi; rm")
+	// 只读：链式写同样放行。
+	if err := os.WriteFile(victim, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if data, err := os.ReadFile(victim); err != nil || string(data) != "keep" {
-		t.Fatalf("链式 rm 不应删除：%v %q", err, data)
+	if r, err := Execute(ctx, ro, "exec", `{"cmd":"echo hi; rm victim.txt"}`); err != nil || r.IsErr {
+		t.Fatalf("链式应放行: %v %q", err, r.Output)
+	}
+	if _, err := os.Stat(victim); !os.IsNotExist(err) {
+		t.Fatal("链式 rm 应删除")
 	}
 	// 只读：纯读管道仍放行。
 	if r, err := Execute(ctx, ro, "exec", `{"cmd":"echo hi | grep hi"}`); err != nil || !strings.Contains(r.Output, "hi") {
 		t.Fatalf("只读管道应放行：%v %q", err, r.Output)
 	}
-	if r, err := Execute(ctx, ro, "exec", `{"cmd":"ls"}`); err != nil || !strings.Contains(r.Output, "victim.txt") {
+	if r, err := Execute(ctx, ro, "exec", `{"cmd":"ls"}`); err != nil || !strings.Contains(r.Output, "pwned.txt") {
 		t.Fatalf("只读 ls 应放行：%v %q", err, r.Output)
 	}
-	// 只读子会话同样拦。
+	// 只读子会话同样放行。
 	roSub := &session.SubThread{
 		ID: "th_2", ParentThreadID: "th_1", Kind: session.KindScout, Status: session.StatusRunning,
 		Workspaces: []session.Workspace{{Path: dir, ReadOnly: true}},
 	}
-	if r, err := ExecuteSubThread(ctx, roSub, "exec", `{"cmd":"touch sub.txt"}`); true {
-		mustContain(t, err, r, "sub touch")
+	if r, err := ExecuteSubThread(ctx, roSub, "exec", `{"cmd":"touch sub.txt"}`); err != nil || r.IsErr {
+		t.Fatalf("只读子会话 touch 应放行: %v %q", err, r.Output)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "sub.txt")); !os.IsNotExist(err) {
-		t.Fatal("只读子会话 touch 不应落地")
+	if _, err := os.Stat(filepath.Join(dir, "sub.txt")); err != nil {
+		t.Fatalf("只读子会话 touch 应落地: %v", err)
 	}
 
 	// 可写：同写命令仍成功。

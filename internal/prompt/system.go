@@ -31,7 +31,7 @@ func ToolsSection(names []string) string {
 func Rules() string {
 	return "<rules>\n" +
 		"- 改前先读：grep 定位、read 细看；小改用 edit（唯一匹配），新建才用 write；须跑命令或测试才用 exec。\n" +
-		"- 相对路径锚 Workspace 根；读可跨仓指绝对路径，写只限 Workspace 内或临时目录。\n" +
+		"- 相对路径锚 CWD；内外路径均允许，以 OS 权限为准，不设路径禁区。\n" +
 		"- spawn 一次派一个小任务，task 写清目标/范围/验收；子 done 回来必须用工具核实产物并推进闭环。\n" +
 		"- 没有遇到 bug 就不要写测试；遇到 bug，先写测试锁定再修。\n" +
 		"- 代码是唯一真相， 如无必要，请不要生产诱发 Agent 偷懒的注释。\n" +
