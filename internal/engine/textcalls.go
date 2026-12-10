@@ -55,9 +55,7 @@ func ParseTextToolCalls(text string, reg *tools.Registry) []providers.Block {
 			break
 		}
 		name := strings.TrimSpace(m[1])
-		if strings.HasPrefix(name, "default.") {
-			name = strings.TrimPrefix(name, "default.")
-		}
+		name = strings.TrimPrefix(name, "default.")
 		if alias, ok := textCallNameAlias[name]; ok {
 			name = alias
 		}
