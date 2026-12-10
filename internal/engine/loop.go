@@ -1013,7 +1013,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 		}
 		tdefs = append(tdefs, providers.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
 	}
-	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: providers.NormalizeEffort(thinkingEffort)}
+	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: providers.NormalizeEffort(thinkingEffort), SessionID: threadID}
 }
 
 func (e *Engine) appendAssistant(threadID string, msg providers.Message) {

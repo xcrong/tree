@@ -238,6 +238,7 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 	if p.APIKey != "" {
 		headers["Authorization"] = "Bearer " + p.APIKey
 	}
+	setSessionHeader(headers, req)
 	resp, err := postSSE(streamCtx, httpClientOrDefault(p.HTTP), p.endpoint(), headers, body)
 	if err != nil {
 		slog.Error("chat 首字节失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))

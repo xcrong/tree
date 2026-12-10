@@ -83,6 +83,10 @@ type ChatReq struct {
 	// ThinkingEffort 是内部统一思考强度：空=不指定（走供应商/模型默认），
 	// off/none=关闭，其余为 minimal|low|medium|high|xhigh|max 或网关自定义档位。
 	ThinkingEffort string
+	// SessionID 是会话标识（Thread/SubThread 的 th_ ID）：非空时三协议各在请求头带
+	// x-session-id，同会话各轮固定不变，SubThread 用自身 ID 与父隔离；空则不发
+	// （如 LLM 起名等一次性调用）。只进请求头、不进请求体。
+	SessionID string
 }
 
 // Usage 计费：输入/输出/缓存命中（Hit）。
@@ -184,6 +188,13 @@ func anthropicBudgetTokens(effort string) int {
 		return 32768
 	default:
 		return 16384
+	}
+}
+
+// setSessionHeader 把 req.SessionID（去空白后非空）写入 headers 的 x-session-id。
+func setSessionHeader(headers map[string]string, req ChatReq) {
+	if id := strings.TrimSpace(req.SessionID); id != "" {
+		headers["x-session-id"] = id
 	}
 }
 

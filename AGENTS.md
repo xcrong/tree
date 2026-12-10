@@ -32,7 +32,7 @@ Tree（产品/一棵树）
 
 ## 4. LLM、配置与在线更新
 
-- 内部只认统一 `Message/Blocks/ToolDef/StreamEvent`；Chat/Responses/Anthropic 三协议各一文件做转换，Go 手写 `net/http+SSE`，不用各家 SDK。既知坑：Chat 按 `index` 拼 `arguments`；Responses 区分 `id` 与 `call_id`；Anthropic `thinking+signature` 原样回传；流 `start→delta→stop` 拼完整 toolcall 再投递；只在首字节前可重试；单测用 `testdata/*.sse.jsonl` 回放。
+- 内部只认统一 `Message/Blocks/ToolDef/StreamEvent`；Chat/Responses/Anthropic 三协议各一文件做转换，Go 手写 `net/http+SSE`，不用各家 SDK。既知坑：Chat 按 `index` 拼 `arguments`；Responses 区分 `id` 与 `call_id`；Anthropic `thinking+signature` 原样回传；流 `start→delta→stop` 拼完整 toolcall 再投递；只在首字节前可重试；单测用 `testdata/*.sse.jsonl` 回放。LLM 请求头统一带 `x-session-id`：值=该会话的 `th_` ID（同会话各轮固定，SubThread 用自身 ID 与父隔离），只进请求头不进请求体；一次性调用（如 LLM 起名）不带。
 - 配置 `~/.config/tree/config.toml`（0600）：Key 三选一 `api_key > api_key_file > api_key_env`，明文直写允许但启动 warn，日志/展示永不吐明文。供应商须有 `model_profiles`（新建至少 1 个，旧无档案配置 `Validate` 报错重配，旧键直接忽略）；档案项 `{id, context/output tokens, thinking_options, parallel_tool_calls?, system_prompt_updates?}`，`0/nil`=未知省略。
 - 模型选择：主会话只有显式（新建继承选中会话或底栏现值，底栏切换即改当前会话）；子会话唯一来源 `[defaults.kinds.worker|scout|reviewer]`（空则用父主模型），绝不经 `spawn` 工具透传。`[defaults] provider/model` 仅老盘兼容，新代码忽略。
 - 思考强度：`ThinkingEffort` 规范化 trim+小写，白名单 空/`off|none|minimal|low|medium|high|xhigh|max`（`on` 为二进制档、各协议自译），非法 400。优先级：会话显式 → 档案 `ThinkingOptions[0]` → 空（网关默认）。映射：chat 发 `reasoning_effort`、responses 发 `reasoning.effort`（空/`off`/`none` 省略，`parallel_tool_calls` 仅档案 `false` 时发）；anthropic 按档位发 `thinking.budget_tokens`（`off/none` 发 `disabled`、空不加字段），必要时把 `max_tokens` 抬升到 `budget+1024`。`max_tokens`：req>0 用 req，否则档案值，否则 4096。

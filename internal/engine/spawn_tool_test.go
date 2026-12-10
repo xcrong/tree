@@ -281,6 +281,13 @@ func TestBuildReqHidesSpawnFromSubThread(t *testing.T) {
 	if hasSpawn(scout.ID) {
 		t.Fatal("scout 不应看到 spawn 工具")
 	}
+	// 会话标识：父/子各自填自身 th_ ID（同会话固定、子会话独立），供请求头 x-session-id。
+	if req := e.buildReq(parent.ID); req == nil || req.SessionID != parent.ID {
+		t.Fatalf("主会话 SessionID 应为 %q，实际 %+v", parent.ID, req)
+	}
+	if req := e.buildReq(child.ID); req == nil || req.SessionID != child.ID {
+		t.Fatalf("子会话 SessionID 应为自身 %q，实际 %+v", child.ID, req)
+	}
 }
 
 // TestWakeParentOnChildDone 子成功/失败后父被唤醒：父多出 wake 消息且跑过新 turn。
