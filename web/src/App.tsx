@@ -29,6 +29,8 @@ import { useLiveFeed } from "./hooks/useLiveFeed";
 import { forgetScroll, useScrollMemory } from "./hooks/useScrollMemory";
 
 const OFFLINE: StatusInfo = { provider: "", model: "", backend: "后端不可达" };
+// 无增量时的空 buf：常量引用，避免每帧新建对象击穿下游 memo。
+const EMPTY_LIVE = { text: "", thinking: "", summary: "", tool: "" };
 
 // 选中持久化：刷新后回到上次浏览的 Thread，不再强制回首个。
 const SEL_THREAD_KEY = "tree.selectedThreadId";
@@ -510,25 +512,7 @@ export default function App() {
     }
   }, [selected, stopping]);
 
-  const live = selectedThreadId ? (liveMap[selectedThreadId] ?? { text: "", thinking: "", summary: "", tool: "" }) : { text: "", thinking: "", summary: "", tool: "" };
-
-  // 实时摘要复用历史渲染：把累积摘要拼成 reasoning_summary 块追加到展示用会话，
-  // 不写回 threads（落盘后全量刷新自然接管，tool.started/终态清增量防叠影）。
-  const displayThread = useMemo(() => {
-    if (!selected || !live.summary) return selected;
-    return {
-      ...selected,
-      messages: [
-        ...(selected.messages ?? []),
-        {
-          Role: "assistant" as const,
-          Blocks: [
-            { Kind: "reasoning_summary" as const, Text: live.summary, ToolID: "", Name: "", Args: "", IsErr: false },
-          ],
-        },
-      ],
-    };
-  }, [selected, live.summary]);
+  const live = selectedThreadId ? (liveMap[selectedThreadId] ?? EMPTY_LIVE) : EMPTY_LIVE;
 
   return (
     <div className={sidebarOpen ? "app" : "app collapsed"}>
@@ -554,7 +538,7 @@ export default function App() {
         archivedCount={archivedCount}
       />
       <main className="main">
-        <div className="scroll" ref={scrollRef}>
+        <div className={selected?.status === "running" ? "scroll streaming" : "scroll"} ref={scrollRef}>
           {branches.length === 0 ? (
             <div className="stream-empty">
               暂无项目，先新建项目再建 Thread
@@ -570,13 +554,14 @@ export default function App() {
             </div>
           ) : (
             <BlockStream
-              thread={displayThread}
+              thread={selected}
               childSubThreads={childrenThreads}
               onOpenThread={handleSelectThread}
               onSend={handleSend}
               sending={sending}
               liveText={live.text}
               liveThinking={live.thinking}
+              liveSummary={live.summary}
               liveTool={live.tool}
             />
           )}

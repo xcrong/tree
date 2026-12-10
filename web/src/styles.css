@@ -71,6 +71,10 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .main { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .top-pinned { display: grid; grid-template-columns: 1fr 1fr; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-4) 0; }
 .scroll { flex: 1; overflow-y: auto; padding: 20px var(--tree-space-5); }
+/* overflow-anchor: none 只在流式期（.streaming，选中会话 running 时挂）：
+ * 贴底跟随时浏览器的 scroll anchoring 会和手动 follow 互相补偿（一个把位置往下锚、一个到底），
+ * 两头抢就出现 2~8px 来回抖；非流式阅读历史时保留 anchoring，视口上方内容变化不跳位。 */
+.scroll.streaming { overflow-anchor: none; }
 
 /* 流：单列全宽左对齐，无气泡 */
 .stream { display: flex; flex-direction: column; gap: var(--tree-space-4); max-width: 860px; }
@@ -137,8 +141,14 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .live-plain .live-md { font-size: 13px; line-height: 1.7; word-break: break-word; }
 .live-plain .live-md > *:first-child { margin-top: 0; }
 .live-plain .live-md > *:last-child { margin-bottom: 0; }
-.live-plain .live-thinking, .live-plain .live-tool { font-size: 12px; color: var(--tree-text-faint); background: transparent; border: none; border-radius: 0; padding: 0; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow-y: auto; }
+.live-plain .live-thinking, .live-plain .live-tool { font-size: 12px; color: var(--tree-text-faint); background: transparent; border: none; border-radius: 0; padding: 0; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow-y: auto; scrollbar-gutter: stable; }
 .live-plain .live-thinking { margin: 0 0 var(--tree-space-1); }
+/* 流式思考摘要（reasoning_summary_delta）：与历史同形态的折叠思考卡（reasoning-block 类），
+ * 不再展开成 pre——completed 全量接管时形态/高度一致，无塌陷跳变（见 LiveMarkdown）。 */
+.live-plain .live-summary { margin: 0 0 var(--tree-space-1); }
+/* head/tail 分段解析会把同一列表/引用块拆成两个相邻同类元素（单解析时本是一个）：
+ * 同类相邻的首边距归零，使流式期间距与 completed 一致、切点移动时不跳 6px。 */
+.live-plain .live-md > ul + ul, .live-plain .live-md > ol + ol, .live-plain .live-md > blockquote + blockquote { margin-top: 0; }
 .live-plain .live-tool { margin: var(--tree-space-1) 0 0; }
 /* 像素树资产基座：一切树图元硬边、禁抗锯齿（fill 由 PixelTree 直接给 --tree-px-*） */
 .pixel-tree { display: block; shape-rendering: crispEdges; image-rendering: pixelated; }
@@ -149,12 +159,19 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 @keyframes block-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 
 /* 流式像素小树光标：真生长（非整棵缩放）——地面常留，树干先冒头，
- * 树冠自下而上逐层叠出，长满停留后清空重长；色走 --tree-px-*，禁裸 hex。 */
-.tree-cursor { display: inline-flex; vertical-align: -6px; margin-left: 8px; }
+ * 树冠自下而上逐层叠出，长满停留后清空重长；色走 --tree-px-*，禁裸 hex。
+ * 高度 0 的 inline-block + 绝对定位的树：自身不超出 .live-md 的行高 strut（22.1px），
+ * svg 以 bottom:-6 骑在基线上、不侵入上一块（上一块的下边距隔在其上）。
+ * 原来 22px inline-flex + vertical-align:-6px 会把末行行高从 22.1px 撑到 ~28px，
+ * 光标随 delta 进出末行时整段跟着上下抖。width 20px 与唯一在流式光标用的
+ * sapling scale=2（10×2）绑定，换尺寸时同步改这里（林内 .tree-cursor 有 auto 覆盖不受影响）。 */
+.tree-cursor { display: inline-block; position: relative; width: 20px; height: 0; margin-left: 8px; }
+.tree-cursor > .pixel-tree { position: absolute; left: 0; bottom: -6px; }
 /* 空等位一整行小树林：单行不换行、超宽截断，逐棵错峰冒头；
  * 底部压一条草色地线（树脚 align-items: flex-end 贴底，线落在树脚之下 -2px，不遮树干）。 */
 .tree-grove { display: flex; align-items: flex-end; gap: 6px; flex-wrap: nowrap; overflow: hidden; position: relative; }
-.tree-grove .tree-cursor { margin-left: 0; vertical-align: baseline; flex: 0 0 auto; }
+.tree-grove .tree-cursor { display: inline-flex; position: static; width: auto; height: auto; margin-left: 0; vertical-align: baseline; flex: 0 0 auto; }
+.tree-grove .tree-cursor > .pixel-tree { position: static; }
 .tree-grove::after { content: ""; position: absolute; left: 0; right: 0; bottom: -2px; height: 2px; background: var(--tree-px-grass); }
 /* 生长节拍：树干(px-stem) + 冠 5 带(px-b0..4，自下而上逐带叠出)，--tree-delay 供小树林逐棵错峰。
  * phase 类只由 PixelTree 在 growth=true 时输出，故直接按类挂动画、不再限定 .tree-cursor 祖先——
@@ -165,8 +182,14 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .px-b2 { animation: px-b2 var(--tree-grow); animation-delay: var(--tree-delay, 0s); }
 .px-b3 { animation: px-b3 var(--tree-grow); animation-delay: var(--tree-delay, 0s); }
 .px-b4 { animation: px-b4 var(--tree-grow); animation-delay: var(--tree-delay, 0s); }
-/* 空等位：林 + 格言上下叠放，格言 dim 小字、换条淡入上浮 */
-.grove-waiting { display: flex; flex-direction: column; gap: var(--tree-space-2); }
+/* 空等位：林 + 格言上下叠放，格言 dim 小字、换条淡入上浮。
+ * leaving：首字到达后不立刻卸载，先淡出再把高度收到 0（过渡跑完 JS 才卸载），
+ * 避免约 50px 林块一帧塌掉的"咯噔"。
+ * 高度过渡走 grid-template-rows 1fr→0fr 按真实内容高收缩（max-height 固定值会在
+ * 远大于内容时前段不动、后段骤缩）；不支持该过渡的浏览器退化为淡出后卸载。 */
+.grove-waiting { display: grid; grid-template-rows: 1fr 1fr; gap: var(--tree-space-2); transition: opacity 0.26s var(--tree-ease), grid-template-rows 0.3s var(--tree-ease), gap 0.3s var(--tree-ease); }
+.grove-waiting > * { min-height: 0; overflow: hidden; }
+.grove-waiting.leaving { opacity: 0; grid-template-rows: 0fr 0fr; gap: 0; }
 .grove-motto { margin: 0; font-size: 12px; color: var(--tree-text-dim); }
 .grove-motto-text { display: inline-block; animation: motto-in 0.6s var(--tree-ease); }
 @keyframes motto-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }

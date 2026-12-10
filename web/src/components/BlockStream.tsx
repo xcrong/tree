@@ -353,7 +353,18 @@ const ThreadHistory = memo(function ThreadHistory({
       })}
     </>
   );
-});
+},
+// delta 期历史零重解析：只认 messages 引用 / 父 ID / 状态 / 子卡 Map / 回调，
+// 其余字段变了也跳过（ThreadHistory 只吃这几样）。
+// 实时摘要已改为 LiveMarkdown 直出，不再拼进 messages，故 thread 引用只在全量刷新时变。
+(a, b) =>
+  a.thread.messages === b.thread.messages &&
+  a.thread.id === b.thread.id &&
+  a.thread.parentThreadId === b.thread.parentThreadId &&
+  a.thread.status === b.thread.status &&
+  a.childrenById === b.childrenById &&
+  a.onOpenThread === b.onOpenThread,
+);
 
 export default function BlockStream({
   thread,
@@ -363,6 +374,7 @@ export default function BlockStream({
   sending,
   liveText = "",
   liveThinking = "",
+  liveSummary = "",
   liveTool = "",
 }: {
   thread: Thread | undefined;
@@ -372,6 +384,7 @@ export default function BlockStream({
   sending: boolean;
   liveText?: string;
   liveThinking?: string;
+  liveSummary?: string;
   liveTool?: string;
 }) {
   // 子会话 Map 按签名 memo：childSubThreads 数组每次 filter 都是新引用，按签名冻住，
@@ -406,7 +419,8 @@ export default function BlockStream({
       });
     }
     return out;
-  }, [thread]);
+    // 依赖收到 messages 引用：标题/状态/用量变化不再重建目录（导航项只由 user 段决定）。
+  }, [thread?.id, thread?.messages]);
 
   const [activeId, setActiveId] = useState<string | null>(null);
 
@@ -472,14 +486,22 @@ export default function BlockStream({
   if (!thread) return <div className="stream-empty">左侧选择一个 Thread 查看块流</div>;
 
   const running = thread.status === "running";
-  const showLive = running || liveText !== "" || liveThinking !== "" || liveTool !== "";
+  const showLive = running || liveText !== "" || liveThinking !== "" || liveSummary !== "" || liveTool !== "";
 
   return (
     <div className="stream-with-nav" ref={wrapRef}>
       <div className="stream doc">
         <h1 className="stream-title">{thread.title || thread.id}</h1>
         <ThreadHistory thread={thread} childrenById={childrenById} onOpenThread={onOpenThread} />
-        {showLive && <LiveMarkdown key={thread.id} text={liveText} thinking={liveThinking} tool={liveTool} />}
+        {showLive && (
+          <LiveMarkdown
+            key={thread.id}
+            text={liveText}
+            summary={liveSummary}
+            thinking={liveThinking}
+            tool={liveTool}
+          />
+        )}
         {/* Branch 筐无 loop 不显示输入；此处 thread 恒为非筐（Thread/SubThread），故恒显示。 */}
         <TailInput threadId={thread.id} sending={sending} onSend={onSend} />
       </div>
