@@ -471,6 +471,52 @@ provider = "b"
 	if err := ValidateKindDefaults(map[string]ProviderRef{"boss": {Provider: "any"}}, nil); err == nil {
 		t.Fatal("空列表下非法 kind 仍应报错")
 	}
+	// 历史错配：[defaults].model 不命中档案应 warn 回落首档案、不再硬失败。
+	ghost := filepath.Join(dir, "ghost.toml")
+	ghostBody := `[providers.a]
+kind = "chat"
+base_url = "http://x"
+api_key_env = "TREE_TEST_KEY"
+[[providers.a.model_profiles]]
+id = "m1"
+[[providers.a.model_profiles]]
+id = "m2"
+
+[providers.b]
+kind = "responses"
+base_url = "http://y"
+api_key_env = "TREE_TEST_KEY"
+[[providers.b.model_profiles]]
+id = "bm1"
+
+[defaults]
+provider = "a"
+model = "ghost"
+`
+	if err := os.WriteFile(ghost, []byte(ghostBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gcfg, err := LoadConfigFileFull(ghost)
+	if err != nil {
+		t.Fatalf("历史错配配置应加载成功: %v", err)
+	}
+	if gcfg.DefaultModel != "" {
+		t.Fatalf("错配 model 应回落清空，实际 %q", gcfg.DefaultModel)
+	}
+	ga, err := Find(gcfg.Providers, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ga.Model != "m1" {
+		t.Fatalf("供应商 a 模型应回落首档案 m1，实际 %+v", ga)
+	}
+	gb, err := Find(gcfg.Providers, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gb.Model != "bm1" {
+		t.Fatalf("供应商 b 不应受影响，实际 %+v", gb)
+	}
 }
 
 // TestSaveConfigFileRoundTrip 覆盖写回：往返一致、0600、目录自动建、ID 排序。

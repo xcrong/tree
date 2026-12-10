@@ -111,6 +111,37 @@ func TestProviderCtlUpdatePointer(t *testing.T) {
 	}
 }
 
+// TestProviderCtlUpdateKeepsOtherDefault 回归：更新当前供应商 a 的档案致模型回落时，
+// 不得把 a 的模型覆写进指向 b 的 [defaults].model。
+func TestProviderCtlUpdateKeepsOtherDefault(t *testing.T) {
+	c := testCtl(t)
+	c.all = append(c.all, providers.CustomProvider{
+		ID: "b", Kind: providers.KindChat, BaseURL: "http://y", APIKey: "k",
+		Model: "bm1", ModelProfiles: []providers.ModelProfile{{ID: "bm1"}},
+	})
+	c.defaultProvider, c.defaultModel = "b", "bm1"
+
+	// 替换 a 的档案为只剩 m2：当前模型 m1 不再命中，PickModel 回落 m2。
+	if _, err := c.UpdateProvider("a", transport.ProviderWrite{
+		ModelProfiles: profilesPtr(transport.ModelProfileDTO{ID: "m2"}),
+	}); err != nil {
+		t.Fatalf("更新失败: %v", err)
+	}
+	if c.model != "m2" {
+		t.Fatalf("当前模型应回落 m2: %q", c.model)
+	}
+	if c.defaultProvider != "b" || c.defaultModel != "bm1" {
+		t.Fatalf("[defaults] 不应被 a 的模型覆写: %q/%q", c.defaultProvider, c.defaultModel)
+	}
+	cfg, err := providers.LoadConfigFileFull(c.cfgPath)
+	if err != nil {
+		t.Fatalf("落盘回读失败: %v", err)
+	}
+	if cfg.DefaultProvider != "b" || cfg.DefaultModel != "bm1" {
+		t.Fatalf("落盘 [defaults] 应仍指向 b/bm1: %+v", cfg)
+	}
+}
+
 // TestSwitchProviderPersistsDefaults 底栏切换落盘 [defaults]：重启 Load 还原同一 provider/model，
 // 不传模型时守该供应商当前选择、未选过则用档案首项。
 func TestSwitchProviderPersistsDefaults(t *testing.T) {

@@ -294,13 +294,13 @@ func (c *ProviderCtl) UpdateProvider(id string, w transport.ProviderWrite) (tran
 	prev := c.all[idx]
 	prevModel, prevDefault, prevDefProv := c.model, c.defaultModel, c.defaultProvider
 	c.all[idx] = cur
-	// 当前供应商的模型可能因档案增删而变：同步 [defaults].model，防盘上留下已不存在的模型。
-	// 老盘无 [defaults].provider 时一并物化，避免内存出现 (provider="",model!="") 半对。
+	// 当前供应商的模型可能因档案增删而变：同步 c.model；仅默认供应商本身才同步 defaultModel，
+	// 默认未记录时由落盘时 globalSelectionLocked 成对回落 (current, model)。
 	if cur.ID == c.current {
-		c.model, c.defaultModel = cur.Model, cur.Model
-		if strings.TrimSpace(c.defaultProvider) == "" {
-			c.defaultProvider = cur.ID
-		}
+		c.model = cur.Model
+	}
+	if strings.TrimSpace(c.defaultProvider) != "" && cur.ID == c.defaultProvider {
+		c.defaultModel = cur.Model
 	}
 	if err := c.saveLocked(); err != nil {
 		c.all[idx] = prev

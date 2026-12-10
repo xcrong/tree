@@ -460,8 +460,11 @@ func LoadConfigFileFull(path string) (Config, error) {
 	if err := ValidateDefaultProvider(defProvider, out); err != nil {
 		return Config{}, err
 	}
-	if err := ValidateDefaultModel(defProvider, defModel, out); err != nil {
-		return Config{}, err
+	if defModel != "" {
+		if err := ValidateDefaultModel(defProvider, defModel, out); err != nil {
+			slog.Warn("defaults.model 不在供应商模型档案中已忽略，回落档案首项", "model", defModel, "provider", defProvider, "path", path)
+			defModel = ""
+		}
 	}
 	return Config{
 		Providers: out, DefaultProvider: defProvider,
