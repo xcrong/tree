@@ -185,9 +185,13 @@ const LiveMarkdown = memo(function LiveMarkdown({
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{normalizePartialMarkdown(tail)}</ReactMarkdown>
         </div>
       )}
-      {ticker !== "" && (
+      {ticker !== "" ? (
         <div className="live-ticker" title={ticker}>
           <span className="live-ticker-text">{ticker}</span>
+        </div>
+      ) : (
+        <div className="live-ticker" aria-hidden="true">
+          <span className="live-ticker-text">{"\u00A0"}</span>
         </div>
       )}
       <div className="grove-waiting">
