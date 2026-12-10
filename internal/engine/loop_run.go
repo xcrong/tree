@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/logging"
+	"github.com/xcrong/tree/internal/prompt"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/tools"
@@ -196,8 +197,8 @@ func (e *Engine) finishCancel(threadID string) {
 }
 
 // buildReq 把会话历史转统一请求。
-// 首条消息为注入的系统提示（各 Workspace 根的 AGENTS.md + .agents/skills 清单，见 instructions.go/skills.go）：
-// 无系统提示时模型看不到项目硬约束，只能凭通用直觉做事；
+// 首条消息为注入的系统提示（底座 preamble/rules + 本 turn 实发工具 + 各 Workspace 根的 AGENTS.md 包成 project_context + .agents/skills 清单 + cwd，见 internal/prompt）：
+// 无项目说明时底座照带，模型不裸奔；
 // 三协议转换层均支持 system role（anthropic 单独抽 system 字段）。
 func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	// 先锁内快照会话（含绑定），锁外解析模型并转换（避免 resolver/文件读在 e.mu 内阻塞）。
@@ -247,12 +248,6 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	view := session.Thread{ID: threadID, Kind: kind, ProviderID: providerID, Model: model, ThinkingEffort: thinkingEffort}
 	_, reqModel := e.resolveBinding(view)
 	var out []providers.Message
-	if sys := combineSystemPrompt(loadInstructions(workspaces), loadSkills(workspaces)); sys != "" {
-		out = append(out, providers.Message{
-			Role:   "system",
-			Blocks: []providers.Block{{Kind: "text", Text: sys}},
-		})
-	}
 	for _, m := range msgs {
 		pm := providers.Message{Role: m.Role}
 		for _, blk := range m.Blocks {
@@ -297,6 +292,18 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 			continue
 		}
 		tdefs = append(tdefs, providers.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
+	}
+	// 首条 system：底座 preamble → 本 turn 实发工具 → rules → docs(TODO 空) → project_context → skills → cwd，
+	// 合一条（anthropic 单抽 system 字段，多条合并口径不一）。
+	names := make([]string, 0, len(tdefs))
+	for _, t := range tdefs {
+		names = append(names, t.Name)
+	}
+	if sys := prompt.Assemble(prompt.Preamble(), prompt.ToolsSection(names), prompt.Rules(), prompt.Docs(), prompt.LoadInstructions(workspaces), prompt.LoadSkills(workspaces), prompt.Cwd(workspaces)); sys != "" {
+		out = append([]providers.Message{{
+			Role:   "system",
+			Blocks: []providers.Block{{Kind: "text", Text: sys}},
+		}}, out...)
 	}
 	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: providers.NormalizeEffort(thinkingEffort), SessionID: threadID}
 }

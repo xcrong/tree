@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/logging"
+	"github.com/xcrong/tree/internal/prompt"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/tools"
@@ -18,25 +19,19 @@ import (
 // spawn.go：子会话派发与唤醒（SpawnSubThread 起新 turn + wakeParent 回父），与 loop.go 跑法分离。
 // loop.go 只留 prompt→runLoop 主循环，保持单文件 <1000 行。
 
-// truncRunes 按 rune 截断：超长回前 n 个 + …，短直接回原串。
+// truncRunes 薄封装：真实实现已收拢到 internal/prompt（TruncRunes）。
 // deriveTitle 标题截断与 rewriteTitle 共用（30 rune 标题）。
-// wakeParent 按约定格式全文回抛 Summary（不截断、不塞 Diff）：首行保持
-// “子会话 {id}（{title}）已完成/已失败”以兼容前端 parseDoneLabel 与旧断言，
-// 后跟 <subThreadResult> 数据块与核实指令（指令在块外，避免与子产物混淆）。
+// wakeParent 按约定格式全文回抛 Summary（见 prompt.BuildWakeCompleted/Failed）。
 func truncRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n]) + "…"
+	return prompt.TruncRunes(s, n)
 }
 
-// llmTitlePrefix 是起名请求的 user 消息前缀：测试桩靠它识别标题请求，
-// 与正常对话区分（正常 turn 从不带此前缀）。
-const llmTitlePrefix = "给下面这条用户消息起一个简短中文标题只输出标题本身不超过10个字不要标点不要引号：\n"
+// llmTitlePrefix 薄封装：真实常量已收拢到 internal/prompt（TitlePrefix），
+// 测试桩靠它识别标题请求，与正常对话区分（正常 turn 从不带此前缀）。
+const llmTitlePrefix = prompt.TitlePrefix
 
-const llmTitleMaxInput = 500
-const llmTitleMaxLen = 10
+const llmTitleMaxInput = prompt.TitleMaxInput
+const llmTitleMaxLen = prompt.TitleMaxLen
 const llmTitleTimeout = 20 * time.Second
 
 // firstUserText 取首条 user 消息正文（text/dispatch/done 白名单；image/reasoning
@@ -375,9 +370,9 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 
 	var wake string
 	if success {
-		wake = fmt.Sprintf("子会话 %s（%s）已完成\n<subThreadResult id=%q status=\"completed\">\n%s\n</subThreadResult>\n子会话已完成你派发的任务，请调用工具核实其产物并推进后续工作，禁止只回复收到。", childID, childTitle, childID, summaryOrErr)
+		wake = prompt.BuildWakeCompleted(childID, childTitle, summaryOrErr)
 	} else {
-		wake = fmt.Sprintf("子会话 %s（%s）已失败\n<subThreadResult id=%q status=\"failed\">\n%s\n</subThreadResult>\n子会话任务失败，请查看错误并决定重试或换方案推进后续工作，禁止只回复收到。", childID, childTitle, childID, summaryOrErr)
+		wake = prompt.BuildWakeFailed(childID, childTitle, summaryOrErr)
 	}
 	pl := e.threadLock(parentID)
 	if !pl.TryLock() {

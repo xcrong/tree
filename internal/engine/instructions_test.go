@@ -35,6 +35,9 @@ func TestBuildReqInjectsAgentsMD(t *testing.T) {
 		t.Fatalf("首条消息应为注入的 system，实际 %+v", req.Messages)
 	}
 	text := req.Messages[0].Blocks[0].Text
+	if !strings.Contains(text, "<project_context") {
+		t.Fatalf("AGENTS.md 应包成 project_context 段：%q", text)
+	}
 	if !strings.Contains(text, "无独立 composer") {
 		t.Fatalf("system 消息缺 AGENTS.md 正文：%q", text)
 	}
@@ -43,7 +46,7 @@ func TestBuildReqInjectsAgentsMD(t *testing.T) {
 	}
 }
 
-// TestBuildReqNoAgentsMD 无 AGENTS.md 时不注入 system，请求与旧行为一致。
+// TestBuildReqNoAgentsMD 无 AGENTS.md 时底座照带（preamble/rules/cwd），只是没有 project_context 段。
 func TestBuildReqNoAgentsMD(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "g", []session.Workspace{{Path: t.TempDir()}})
@@ -51,9 +54,17 @@ func TestBuildReqNoAgentsMD(t *testing.T) {
 	if req == nil {
 		t.Fatal("buildReq 返回 nil")
 	}
-	for _, m := range req.Messages {
-		if m.Role == "system" {
-			t.Fatalf("无 AGENTS.md 时不应出现 system 消息：%+v", m)
-		}
+	if len(req.Messages) == 0 || req.Messages[0].Role != "system" {
+		t.Fatalf("底座缺失：无 AGENTS.md 时首条仍应为 system（preamble/rules），实际 %+v", req.Messages)
+	}
+	text := req.Messages[0].Blocks[0].Text
+	if strings.Contains(text, "<project_context") {
+		t.Fatalf("无 AGENTS.md 时不应有 project_context 段：%q", text)
+	}
+	if !strings.Contains(text, "Branch→Thread→SubThread") {
+		t.Fatalf("底座 preamble 缺失：%q", text)
+	}
+	if !strings.Contains(text, "先写测试锁定") {
+		t.Fatalf("底座 rules 缺测试品味：%q", text)
 	}
 }
