@@ -12,7 +12,22 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 
 /* ---- 侧栏 ---- */
 .sidebar { grid-column: 1; grid-row: 1; border-right: 1px solid var(--tree-border); background: var(--tree-bg-panel); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-/* 侧栏顶部宽按钮区：主按钮全宽药丸（新建 Thread），次按钮幽灵风（新建项目） */
+/* 品牌行：Logo 树 + tree 字标 + 右侧搜索/收起（DeepSeek 式顶栏） */
+.brand-row { display: flex; align-items: center; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-3) var(--tree-space-1); }
+.brand-mark { display: inline-flex; flex-shrink: 0; }
+.brand-mark .tree-cursor { margin-left: 0; }
+/* Logo 树静态展示：生长动画只属于加载态（权重必须高于 .tree-cursor .px-* 生长规则） */
+.brand-mark .tree-cursor .px-stem, .brand-mark .tree-cursor .px-ground, .brand-mark .tree-cursor .px-l1, .brand-mark .tree-cursor .px-l2, .brand-mark .tree-cursor .px-l3, .brand-mark .tree-cursor .px-l4, .brand-mark .tree-cursor .px-l5 { animation: none; }
+.brand-name { font-weight: 700; font-size: 15px; letter-spacing: 0.02em; flex: 1; min-width: 0; }
+.brand-actions { display: flex; gap: 2px; margin-left: auto; flex-shrink: 0; }
+.brand-search { padding: 0 var(--tree-space-3) var(--tree-space-1); }
+.brand-search .set-input { width: 100%; }
+/* 收起态：侧栏只留 48px 图标轨，树/按钮/底栏全藏，点轨上 Logo 展开 */
+.app.collapsed { grid-template-columns: 48px 1fr; }
+.app.collapsed .brand-row, .app.collapsed .brand-search, .app.collapsed .sidebar-new, .app.collapsed .tree, .app.collapsed .sidebar-foot { display: none; }
+.app.collapsed .sidebar { align-items: center; padding-top: var(--tree-space-3); }
+.sidebar-rail { display: none; background: none; border: none; border-radius: 6px; padding: 4px; cursor: pointer; }
+.app.collapsed .sidebar-rail { display: inline-flex; }
 .sidebar-new { display: flex; flex-direction: column; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-3) var(--tree-space-1); }
 .new-dialog-btn { width: 100%; border: none; border-radius: 999px; background: var(--tree-badge-bg); color: var(--tree-text-primary); font-size: 13px; line-height: 1.5; padding: 10px 0; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; }
 .new-dialog-btn:hover { background: var(--tree-bg-active); }

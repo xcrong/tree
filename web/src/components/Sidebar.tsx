@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useState, type JSX } from "react";
 import type { Branch, Thread } from "../types";
+import TreeCursor from "./TreeCursor";
 
 interface Props {
   /** 项目筐列表：森林文件树根节点，点切筐；选中筐展开挂 Thread。 */
@@ -19,6 +20,9 @@ interface Props {
   onToggleBranch: (id: string) => void;
   /** 新建项目筐（标题+可选绑定目录，空目录即临时会话）。 */
   onCreateBranch: () => void;
+  /** 侧栏开合（收起只留 48px 图标轨）。 */
+  sidebarOpen: boolean;
+  onToggleSidebar: () => void;
   onDelete: (id: string) => void;
   onArchive: (id: string, archived: boolean) => void;
   showArchived: boolean;
@@ -66,11 +70,16 @@ export default memo(function Sidebar({
   showArchived,
   onToggleArchived,
   archivedCount,
+  sidebarOpen,
+  onToggleSidebar,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
   // 行内两步删除：arm 的 Thread id；点一次“删”变“确认删除？”，再点执行。
   // 复用 Settings 的 btn-danger armed + btn-ghost 取消，不新起样式。
   const [armedId, setArmedId] = useState<string | null>(null);
+  // 顶栏搜索：按标题过滤项目/Thread，只作用于已加载数据，不触发 fan-out。
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState("");
 
   // 切选中项 / 列表刷新（SSE/删后）时自动解除 arm 态，不残留。
   useEffect(() => {
@@ -134,6 +143,30 @@ export default memo(function Sidebar({
     }
     return m;
   }, [threads]);
+
+  // 搜索只看已加载数据：项目名/路径/Thread 标题命中即留，不触发 fan-out；
+  // 有 query 时命中筐强制展开。
+  const q = query.trim().toLowerCase();
+  const searching = searchOpen && q !== "";
+  const filteredByBranch = useMemo(() => {
+    if (!searching) return null;
+    const m = new Map<string, Thread[]>();
+    for (const t of threads) {
+      if (!(t.title || t.id).toLowerCase().includes(q)) continue;
+      const arr = m.get(t.branchId) ?? [];
+      arr.push(t);
+      m.set(t.branchId, arr);
+    }
+    return m;
+  }, [threads, searching, q]);
+  const visibleBranches = searching
+    ? branches.filter(
+        (b) =>
+          (b.title || b.id).toLowerCase().includes(q) ||
+          branchPath(b).toLowerCase().includes(q) ||
+          (filteredByBranch?.has(b.id) ?? false),
+      )
+    : branches;
 
   // 单筐内分组：顶层 Thread + 父→子表，保持原顺序。
   const groupKids = (list: Thread[]) => {
@@ -256,11 +289,12 @@ export default memo(function Sidebar({
   };
 
   // 项目根节点：森林文件树顶层。开合只动本节点，主视图选中不动；
-  // 未展开的筐无数据（App 懒加载），展开即由 App 拉取。
+  // 未展开的筐无数据（App 懒加载），展开即由 App 拉取；搜索命中时强制展开。
   const renderBranch = (b: Branch): JSX.Element => {
     const isSelected = b.id === selectedBranchId;
-    const isOpen = openBranchIds.includes(b.id);
-    const { byParent: branchParents, topLevel: branchTop } = groupKids(byBranch.get(b.id) ?? []);
+    const isOpen = searching || openBranchIds.includes(b.id);
+    const list = (searching ? filteredByBranch?.get(b.id) : byBranch.get(b.id)) ?? [];
+    const { byParent: branchParents, topLevel: branchTop } = groupKids(list);
     return (
       <div className="tree-item" key={b.id}>
         <div className={`tree-row${isSelected ? " active" : ""}`}>
@@ -311,6 +345,64 @@ export default memo(function Sidebar({
 
   return (
     <aside className="sidebar">
+      <button
+        className="sidebar-rail"
+        onClick={onToggleSidebar}
+        title="展开侧栏"
+        aria-label="展开侧栏"
+      >
+        <span className="brand-mark" aria-hidden="true">
+          <TreeCursor decorative />
+        </span>
+      </button>
+      <div className="brand-row">
+        <span className="brand-mark" aria-hidden="true">
+          <TreeCursor decorative />
+        </span>
+        <span className="brand-name">tree</span>
+        <span className="brand-actions">
+          <button
+            className="icon-btn status-icon-btn"
+            onClick={() => setSearchOpen((v) => !v)}
+            title="搜索项目 / Thread（只看已加载）"
+            aria-label="搜索项目或 Thread"
+          >
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.5" />
+              <line x1="10.5" y1="10.5" x2="14" y2="14" />
+            </svg>
+          </button>
+          <button
+            className="icon-btn status-icon-btn"
+            onClick={onToggleSidebar}
+            title="收起侧栏"
+            aria-label="收起侧栏"
+          >
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <rect x="1.5" y="1.5" width="13" height="13" rx="2" />
+              <line x1="6" y1="1.5" x2="6" y2="14.5" />
+            </svg>
+          </button>
+        </span>
+      </div>
+      {searchOpen && (
+        <div className="brand-search">
+          <input
+            className="set-input"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setQuery("");
+                setSearchOpen(false);
+              }
+            }}
+            placeholder="搜索项目 / Thread 标题"
+            aria-label="搜索项目或 Thread"
+            autoFocus
+          />
+        </div>
+      )}
       <div className="sidebar-new">
         <button
           className="new-dialog-btn"
@@ -324,13 +416,19 @@ export default memo(function Sidebar({
         </button>
       </div>
       <div className="tree" role="tree" aria-label="项目文件树">
-        {branches.map(renderBranch)}
-        {branches.length === 0 && (
+        {visibleBranches.map(renderBranch)}
+        {visibleBranches.length === 0 && (
           <div className="empty">
-            暂无项目，
-            <button className="link" onClick={onCreateBranch}>
-              新建项目
-            </button>
+            {searching ? (
+              "无匹配结果，换个关键词试试"
+            ) : (
+              <>
+                暂无项目，
+                <button className="link" onClick={onCreateBranch}>
+                  新建项目
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>

@@ -31,6 +31,8 @@ const OFFLINE: StatusInfo = { provider: "", model: "", backend: "后端不可达
 const SEL_THREAD_KEY = "tree.selectedThreadId";
 // 展开态持久化：多筐并存，刷新后恢复森林开合（旧 SEL_BRANCH_KEY 只做一次性迁移）。
 const OPEN_BRANCHES_KEY = "tree.openBranches";
+// 侧栏开合："0"=收起只留图标轨，缺省展开。
+const SIDEBAR_KEY = "tree.sidebarOpen";
 
 function loadStored(key: string): string {
   try {
@@ -56,6 +58,7 @@ export default function App() {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [openBranchIds, setOpenBranchIds] = useState<string[]>(() => loadStoredList(OPEN_BRANCHES_KEY));
+  const [sidebarOpen, setSidebarOpen] = useState(() => loadStored(SIDEBAR_KEY) !== "0");
   const [selectedThreadId, setSelectedThreadId] = useState(() => loadStored(SEL_THREAD_KEY));
   // 已全量拉取过的筐（区分"空筐"与"未加载"，避免重复 fan-out）。
   const loadedRef = useRef<Set<string>>(new Set());
@@ -79,6 +82,13 @@ export default function App() {
       // 忽略无痕/禁用存储
     }
   }, [openBranchIds]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_KEY, sidebarOpen ? "1" : "0");
+    } catch {
+      // 忽略无痕/禁用存储
+    }
+  }, [sidebarOpen]);
   useEffect(() => {
     try {
       if (selectedThreadId) localStorage.setItem(SEL_THREAD_KEY, selectedThreadId);
@@ -455,7 +465,7 @@ export default function App() {
   }, [selected, live.summary]);
 
   return (
-    <div className="app">
+    <div className={sidebarOpen ? "app" : "app collapsed"}>
       <Sidebar
         branches={branches}
         threads={visibleThreads}
@@ -464,6 +474,8 @@ export default function App() {
         selectedThreadId={selectedThreadId}
         openBranchIds={openBranchIds}
         onToggleBranch={(id) => void handleToggleBranch(id)}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onSelectThread={handleSelectThread}
         onCreateThread={(bid) => void handleCreate(bid)}
         onCreateBranch={() => {
