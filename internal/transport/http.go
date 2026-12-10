@@ -11,6 +11,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -121,6 +122,13 @@ type ProviderStore interface {
 	GetDefaults() DefaultsInfo
 	SetDefaults(d DefaultsInfo) (DefaultsInfo, error)
 }
+
+// 哨兵错误供 ProviderStore 实现按 %w 包装，http 按 errors.Is 分流 404/400，
+// 避免靠子串匹配文案（改文案即翻状态码）；旧串匹配保留作兼容回退。
+var (
+	ErrUnknownProvider    = errors.New("未知供应商")
+	ErrModelNotInProfiles = errors.New("模型不在供应商的模型档案中")
+)
 
 // SetProviders 接上 provider 列表/切换（main 组装时调一次）。
 func (s *Server) SetProviders(ps ProviderStore) { s.provs = ps }
@@ -1036,9 +1044,11 @@ func (s *Server) switchProvider(w http.ResponseWriter, r *http.Request) {
 	info, err := s.provs.SwitchProvider(strings.TrimSpace(req.ID), strings.TrimSpace(req.Model))
 	if err != nil {
 		switch {
-		case strings.Contains(err.Error(), "未知供应商"):
+		case errors.Is(err, ErrUnknownProvider),
+			strings.Contains(err.Error(), "未知供应商"):
 			writeErr(w, r, http.StatusNotFound, err)
-		case strings.Contains(err.Error(), "不在供应商"):
+		case errors.Is(err, ErrModelNotInProfiles),
+			strings.Contains(err.Error(), "不在供应商"):
 			writeErr(w, r, http.StatusBadRequest, err)
 		default:
 			writeErr(w, r, http.StatusInternalServerError, err)

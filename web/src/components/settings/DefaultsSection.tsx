@@ -5,7 +5,7 @@ import { KINDS } from "./providerUtils";
 // 组合 value 编码与底栏一致（U+001F，provider/model 均不可能包含）。
 const SEP = "\u001f";
 
-// 有效模型列表与底栏同口径：modelProfiles[] id 去重合并，空串过滤。
+// 有效模型列表与底栏同口径：当前模型置首 + modelProfiles[] id 去重合并，空串过滤。
 function effectiveModels(p: ProviderInfo): string[] {
   const seen = new Set<string>();
   const out: string[] = [];

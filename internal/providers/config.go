@@ -414,6 +414,9 @@ func LoadConfigFileFull(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("读配置失败: %w", err)
 	}
+	if strings.Contains(string(raw), "default_model") {
+		slog.Warn("旧键 providers.*.default_model 已废弃忽略，模型以 [defaults].model 或档案首项为准", "path", path)
+	}
 	var fc fileConfig
 	if err := toml.Unmarshal(raw, &fc); err != nil {
 		return Config{}, fmt.Errorf("解析 TOML 失败: %w", err)

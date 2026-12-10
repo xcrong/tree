@@ -476,9 +476,9 @@ export default function App() {
         setProviders((prev) => {
           const updated = prev.map((p) => ({ ...p, current: p.id === info.id }));
           if (!updated.some((p) => p.id === info.id)) {
-            updated.push({ id: info.id, model: infoModel, current: true });
+            updated.push({ ...info, current: true });
           }
-          return updated.map((p) => (p.id === info.id ? { ...p, model: infoModel } : p));
+          return updated.map((p) => (p.id === info.id ? { ...p, ...info, current: true } : p));
         });
         if (selectedThreadId) {
           try {

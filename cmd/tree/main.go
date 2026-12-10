@@ -114,7 +114,7 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 		ctl.kindDefaults = map[string]providers.ProviderRef{}
 	}
 	// 分模型注入：resolver 按 ID 从已加载供应商 Build（结果由 engine 按 ID 缓存，
-	// 更换 resolver 清缓存）；kind 默认 + 全局默认供应商与模型。
+	// 更换 resolver 清缓存）；kind 默认 + [defaults] 全局当前选择（底栏同源，重启还原）。
 	eng.SetProviderResolver(ctl.BuildProvider)
 	kindMap := make(map[session.ThreadKind]engine.ProviderRef, len(cfg.KindDefaults))
 	for k, v := range cfg.KindDefaults {

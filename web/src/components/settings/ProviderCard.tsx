@@ -1,6 +1,6 @@
 import type { ProviderInfo, ProviderModelsResult } from "../../types";
 
-// 单个供应商卡：展示 + 编辑/拉取/删除入口 + 拉取结果的勾选/设默认/写入档案。
+// 单个供应商卡：展示 + 编辑/拉取/删除入口 + 拉取结果的勾选/写入档案。
 // 纯展示组件，状态全由 Settings 持有，这里只收 props，不自建 fetch。
 export default function ProviderCard({
   p,

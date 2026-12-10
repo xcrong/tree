@@ -28,7 +28,7 @@ func (e *Engine) SetProviderResolver(fn func(providerID string) (providers.Provi
 
 // InvalidateProviderCache 按 ID 逐出 provider 缓存（Update/Delete/Switch 成功后各调一次）。
 // 选按 ID 精准失效而非全清；Delete 后该 ID 重建报错，主回快照、子回工种或父主，即“删掉的 ID 不可再解析”。
-// Switch 只换运行时快照做展示与老空主迁移兜底（新主只用显式，不看快照）。
+// Switch 换运行时快照并写回 [defaults] 落盘（重启还原），做展示与老空主迁移兜底（新主只用显式，不看快照）。
 func (e *Engine) InvalidateProviderCache(providerID string) {
 	if providerID == "" {
 		return

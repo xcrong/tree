@@ -1,7 +1,7 @@
 // ProviderCtl 管 provider 列表/切换/CRUD/模型/默认绑定：transport.ProviderStore 实现。
 //
 // GET /api/providers 的数据源；POST /api/providers/current 在此 Build+热切换
-// （不断事件泵，在跑 turn 保持旧实现，运行时不落盘旧语义）；CRUD/SetDefaults
+// （不断事件泵，在跑 turn 保持旧实现）并写回 [defaults] 落盘；CRUD/SetDefaults
 // 落盘 SaveConfigFile 到启动 cfgPath；更新 current 时重 Build+swap，删 current
 // 拒绝。日志/展示永不吐明文（经 Redacted/KeySource）。
 package main
@@ -101,11 +101,11 @@ func (c *ProviderCtl) SwitchProvider(id, model string) (transport.ProviderInfo, 
 		}
 	}
 	if idx < 0 {
-		return transport.ProviderInfo{}, fmt.Errorf("未知供应商 %s", id)
+		return transport.ProviderInfo{}, fmt.Errorf("%w %s", transport.ErrUnknownProvider, id)
 	}
 	cp := c.all[idx]
 	if model = strings.TrimSpace(model); model != "" && cp.ProfileFor(model) == nil {
-		return transport.ProviderInfo{}, fmt.Errorf("模型 %s 不在供应商 %s 的模型档案中", model, id)
+		return transport.ProviderInfo{}, fmt.Errorf("%w：模型 %s 不在供应商 %s 的模型档案中", transport.ErrModelNotInProfiles, model, id)
 	}
 	// 模型未指定（或空）回落到该供应商当前模型，再回落首张档案。
 	cp.Model = cp.PickModel(model, c.pickCurrentModel(cp.ID))
@@ -292,15 +292,19 @@ func (c *ProviderCtl) UpdateProvider(id string, w transport.ProviderWrite) (tran
 		return transport.ProviderInfo{}, fmt.Errorf("构建供应商 %s 失败: %w", cur.ID, berr)
 	}
 	prev := c.all[idx]
-	prevModel, prevDefault := c.model, c.defaultModel
+	prevModel, prevDefault, prevDefProv := c.model, c.defaultModel, c.defaultProvider
 	c.all[idx] = cur
 	// 当前供应商的模型可能因档案增删而变：同步 [defaults].model，防盘上留下已不存在的模型。
+	// 老盘无 [defaults].provider 时一并物化，避免内存出现 (provider="",model!="") 半对。
 	if cur.ID == c.current {
 		c.model, c.defaultModel = cur.Model, cur.Model
+		if strings.TrimSpace(c.defaultProvider) == "" {
+			c.defaultProvider = cur.ID
+		}
 	}
 	if err := c.saveLocked(); err != nil {
 		c.all[idx] = prev
-		c.model, c.defaultModel = prevModel, prevDefault
+		c.model, c.defaultModel, c.defaultProvider = prevModel, prevDefault, prevDefProv
 		return transport.ProviderInfo{}, err
 	}
 	// 更新 current 时 swap 已探活对象；无论是否 current 都按 ID 失效引擎缓存，

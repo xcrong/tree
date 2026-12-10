@@ -486,7 +486,8 @@ export default function Settings({
                       onFetchModels={(pp) => void handleFetchModels(pp)}
                       onDelete={(pp) => void handleDelete(pp)}
                       onArmCancel={() => setDeleteArmed(null)}
-                      onTogglePick={togglePick}                      onWriteModels={(pp) => void handleWriteModels(pp)}
+                      onTogglePick={togglePick}
+                      onWriteModels={(pp) => void handleWriteModels(pp)}
                     />
                   ))}
                 </div>

@@ -9,8 +9,7 @@ import {
 } from "./providerUtils";
 
 // 新建/编辑供应商：纯受控表单，提交/收起由父组件处理。
-// 供应商头（id/kind/baseUrl/key 三选一）+ 默认模型（下拉，选项=profiles 的 id，允许空）
-// + 逐模型档案卡片 + Add Model；fetchedDetails 用于“填充”（采用发现值/添加缺失行）。
+// 供应商头（id/kind/baseUrl/key 三选一）+ 逐模型档案卡片 + Add Model；fetchedDetails 用于“填充”（采用发现值/添加缺失行）。
 export default function ProviderForm({
   form,
   setForm,
