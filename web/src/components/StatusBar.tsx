@@ -157,49 +157,54 @@ export function GitStatus({ git }: { git: GitStatusInfo | null | undefined }) {
     ` · 暂存 ${staged} 未暂存 ${unstaged} 未跟踪 ${untracked} · +${ins} -${del}` +
     `${dirty ? " · 有未提交改动" : " · 干净"}`;
   return (
-    <span className="status-item dim git-status" title={full} aria-label={full}>
-      <span className={dirty ? "git-branch is-dirty" : "git-branch"} title={dirty ? `${branch}（有未提交改动）` : branch}>
-        {branch}
-        {dirty ? "*" : ""}
+    <>
+      <span className="status-item dim git-status" title={full} aria-label={full}>
+        <span className={dirty ? "git-branch is-dirty" : "git-branch"} title={dirty ? `${branch}（有未提交改动）` : branch}>
+          {branch}
+          {dirty ? "*" : ""}
+        </span>
+        {hash ? (
+          <span className="git-hash" title={`commit ${hash}`}>
+            {hash}
+          </span>
+        ) : null}
+        {ahead > 0 ? (
+          <span className="git-item" title={`领先上游 ${ahead} 个提交`}>
+            <ArrowUpIcon />
+            <span>{ahead}</span>
+          </span>
+        ) : null}
+        {behind > 0 ? (
+          <span className="git-item" title={`落后上游 ${behind} 个提交`}>
+            <ArrowDownIcon />
+            <span>{behind}</span>
+          </span>
+        ) : null}
+        {modified > 0 ? (
+          <span className="git-item" title={`已跟踪改动 ${modified}（暂存 ${staged} + 未暂存 ${unstaged}）`}>
+            <span className="git-mod">~{modified}</span>
+          </span>
+        ) : null}
+        {untracked > 0 ? (
+          <span className="git-item" title={`未跟踪文件 ${untracked} 个`}>
+            <span className="git-untracked">?{untracked}</span>
+          </span>
+        ) : null}
+        {ins > 0 ? (
+          <span className="git-item" title={`新增 ${ins} 行`}>
+            <span className="git-add">+{ins}</span>
+          </span>
+        ) : null}
+        {del > 0 ? (
+          <span className="git-item" title={`删除 ${del} 行`}>
+            <span className="git-del">-{del}</span>
+          </span>
+        ) : null}
       </span>
-      {hash ? (
-        <span className="git-hash" title={`commit ${hash}`}>
-          {hash}
-        </span>
-      ) : null}
-      {ahead > 0 ? (
-        <span className="git-item" title={`领先上游 ${ahead} 个提交`}>
-          <ArrowUpIcon />
-          <span>{ahead}</span>
-        </span>
-      ) : null}
-      {behind > 0 ? (
-        <span className="git-item" title={`落后上游 ${behind} 个提交`}>
-          <ArrowDownIcon />
-          <span>{behind}</span>
-        </span>
-      ) : null}
-      {modified > 0 ? (
-        <span className="git-item" title={`已跟踪改动 ${modified}（暂存 ${staged} + 未暂存 ${unstaged}）`}>
-          <span className="git-mod">~{modified}</span>
-        </span>
-      ) : null}
-      {untracked > 0 ? (
-        <span className="git-item" title={`未跟踪文件 ${untracked} 个`}>
-          <span className="git-untracked">?{untracked}</span>
-        </span>
-      ) : null}
-      {ins > 0 ? (
-        <span className="git-item" title={`新增 ${ins} 行`}>
-          <span className="git-add">+{ins}</span>
-        </span>
-      ) : null}
-      {del > 0 ? (
-        <span className="git-item" title={`删除 ${del} 行`}>
-          <span className="git-del">-{del}</span>
-        </span>
-      ) : null}
-    </span>
+      <span className="status-div" aria-hidden="true">
+        |
+      </span>
+    </>
   );
 }
 
