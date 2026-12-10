@@ -196,7 +196,7 @@ func (e *Engine) finishCancel(threadID string) {
 }
 
 // buildReq 把会话历史转统一请求。
-// 首条消息为注入的系统提示（各 Workspace 根的 AGENTS.md，见 instructions.go）：
+// 首条消息为注入的系统提示（各 Workspace 根的 AGENTS.md + .agents/skills 清单，见 instructions.go/skills.go）：
 // 无系统提示时模型看不到项目硬约束，只能凭通用直觉做事；
 // 三协议转换层均支持 system role（anthropic 单独抽 system 字段）。
 func (e *Engine) buildReq(threadID string) *providers.ChatReq {
@@ -247,10 +247,10 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	view := session.Thread{ID: threadID, Kind: kind, ProviderID: providerID, Model: model, ThinkingEffort: thinkingEffort}
 	_, reqModel := e.resolveBinding(view)
 	var out []providers.Message
-	if instr := loadInstructions(workspaces); instr != "" {
+	if sys := combineSystemPrompt(loadInstructions(workspaces), loadSkills(workspaces)); sys != "" {
 		out = append(out, providers.Message{
 			Role:   "system",
-			Blocks: []providers.Block{{Kind: "text", Text: instr}},
+			Blocks: []providers.Block{{Kind: "text", Text: sys}},
 		})
 	}
 	for _, m := range msgs {
