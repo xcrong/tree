@@ -9,6 +9,18 @@ const MOTTOS: { kind: "motto" | "tip"; text: string }[] = [
   { kind: "motto", text: "独木不成林" },
   { kind: "motto", text: "前人栽树，后人乘凉" },
   { kind: "motto", text: "根本既深，枝叶自茂" },
+  { kind: "motto", text: "岁寒知松柏" },
+  { kind: "motto", text: "雪压青松挺且直" },
+  { kind: "motto", text: "墙角数枝梅，凌寒独自开" },
+  { kind: "motto", text: "梅香自苦寒来" },
+  { kind: "motto", text: "千树万树梨花开" },
+  { kind: "motto", text: "暗香浮动月黄昏" },
+  { kind: "motto", text: "枝枯根在，春来再发" },
+  { kind: "motto", text: "冰封三尺，根下有暖" },
+  { kind: "motto", text: "朔风劲，根系牢" },
+  { kind: "motto", text: "年轮又添一圈" },
+  { kind: "motto", text: "冬有冬藏，树有年轮" },
+  { kind: "motto", text: "岁末盘根，静蓄新芽" },
   { kind: "tip", text: "上翻看历史也不会打断生长，滑到底部自动跟随" },
 ];
 
