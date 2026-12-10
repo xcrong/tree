@@ -17,7 +17,11 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* 反白字取面板色：浅色面板=#fff 与原来一字不差；深色面板为暗色，在提亮树蓝底上对比约 6.5:1，通过 AA */
 .new-btn { background: var(--tree-accent); color: var(--tree-bg-panel); border: none; border-radius: 6px; padding: 5px var(--tree-space-3); cursor: pointer; font-size: 12px; line-height: 1.5; }
 .new-btn:hover { filter: brightness(0.95); }
-.sidebar-sub { padding: var(--tree-space-2) var(--tree-space-4) var(--tree-space-1); font-size: 12px; }
+/* 筐切换区：横排可换行，框多时不贴排 */
+.sidebar-sub { padding: var(--tree-space-2) var(--tree-space-4) var(--tree-space-1); font-size: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: var(--tree-space-1); }
+/* 筐按钮 pill：只作用于 .sidebar-sub 内，侧栏底部「已归档」复用 .link 不受影响；选中走底+边，不再靠加粗 */
+.sidebar-sub .link { padding: var(--tree-space-1) var(--tree-space-2); border: 1px solid transparent; border-radius: var(--tree-radius-md); }
+.sidebar-sub .link.active { background: var(--tree-bg-active); border-color: var(--tree-accent-soft-border); }
 .tree { flex: 1; overflow-y: auto; padding: var(--tree-space-2); display: flex; flex-direction: column; gap: 1px; }
 /* 侧栏底部：只放过滤类操作（已归档切换 + 计数），全局设置/主题收进统一底栏右侧。 */
 .sidebar-foot { border-top: 1px solid var(--tree-border); padding: var(--tree-space-2) var(--tree-space-4); display: flex; align-items: center; gap: var(--tree-space-2); }

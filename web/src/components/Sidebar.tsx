@@ -244,7 +244,7 @@ export default memo(function Sidebar({
       <div className="sidebar-head">
         <span className="sidebar-title">Threads</span>
         <button className="new-btn" onClick={onCreate} title="新建 Thread">
-          + 新建
+          + 新建 Thread
         </button>
       </div>
       {branches.length > 0 && (
@@ -255,9 +255,9 @@ export default memo(function Sidebar({
               className={"link" + (b.id === selectedBranchId ? " active" : "")}
               title={`Branch 筐：${b.title || b.id}（${b.threadIds.length} 个 Thread）`}
               onClick={() => onSelectBranch(b.id)}
-              style={b.id === selectedBranchId ? { fontWeight: 700 } : undefined}
             >
               {b.title || b.id}
+              <span className="child-count">{b.threadIds.length}</span>
             </button>
           ))}
         </div>
