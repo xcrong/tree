@@ -34,7 +34,7 @@ jobs:
           go vet ./...
           go test ./internal/...
       - name: 构建前端
-        run: cd web && bun install && bun run build
+        run: cd web && bun install && bun run lint && bun run build
       - name: 构建单二进制（含内嵌 dist）
         run: GOARCH=${{ matrix.goarch }} CGO_ENABLED=1 go build -tags release -o tree-${{ matrix.suffix }} ./cmd/tree
       - name: 自检版本号

@@ -26,7 +26,7 @@ description: 发版：从上个 tag 汇总 commit 定版本，写 changelogs/<�
 
 - 文件名无 `v` 前缀，如 `changelogs/0.2.0.md`，由本步骤新建——禁止提前手写占位，内容以区间 commit 为准。
 - 中文，结构按需取 `## 新增` / `## 修复`（无则省略），每条一句话；末尾一行版本与日期。
-- 写完跑收工标准：`gofmt` 全净、`go vet ./...`、`go test ./internal/...`（含 1000 行红线守卫，红了先拆文件再发版——为过守卫做的修复各自独立 commit，不混入发版 commit）；前端改动过则在 `web/` 下跑 `bun run build`。
+- 写完跑收工标准：`gofmt` 全净、`go vet ./...`、`go test ./internal/...`（含 1000 行红线守卫，红了先拆文件再发版——为过守卫做的修复各自独立 commit，不混入发版 commit）；前端改动过则在 `web/` 下跑 `bun run lint && bun run build`（0 error 才过，warn 渐进清零）。
 
 ## 5. 预览并等确认（硬门）
 

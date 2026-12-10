@@ -29,5 +29,5 @@
 
 ## 4. 收工
 
-- `gofmt` 全净、`go vet` + 定向 `go test` 全绿；前端在 `web/` 下 `bun run build`（=`tsc --noEmit && vite build`）。
+- `gofmt` 全净、`go vet` + 定向 `go test` 全绿；前端在 `web/` 下 `bun run lint && bun run build`（`build`=`tsc --noEmit && vite build`，`lint`=oxlint 0 error）。
 - 平时定向测试，禁默认全量；发版唯一入口是 release skill。
