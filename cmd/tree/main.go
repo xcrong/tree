@@ -27,6 +27,7 @@ import (
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/transport"
+	"github.com/xcrong/tree/internal/version"
 )
 
 func main() {
@@ -40,7 +41,12 @@ func run() error {
 	staticDir := flag.String("static", "", "静态目录（默认自动找 web/dist，缺失则提示页）")
 	serve := flag.Bool("serve", true, "兼容 flag：当前唯一模式就是 serve")
 	open := flag.Bool("open", false, "serve 就绪后自动开浏览器（开发期默认关：bun dev 另起端口，再弹会干扰测试）")
+	showVersion := flag.Bool("version", false, "打印版本并退出")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version.String())
+		return nil
+	}
 	if !*serve {
 		return fmt.Errorf("--serve=false 已无对应模式（旧桌面 GUI 已删除），请直接 serve")
 	}
@@ -53,7 +59,7 @@ func runServe(addr, staticDir string, open bool) error {
 	if cfgErr != nil {
 		cfgPath = "未知(" + cfgErr.Error() + ")"
 	}
-	slog.Info("tree 启动", "config", cfgPath, "log", logPath)
+	slog.Info("tree 启动", "version", version.String(), "config", cfgPath, "log", logPath)
 	cfg, err := loadFullConfig(cfgPath, cfgErr)
 	if err != nil {
 		return err

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/logging"
+	"github.com/xcrong/tree/internal/version"
 )
 
 // modelsURL 拼模型列表端点：镜像三协议 endpoint 后缀口径——先剥掉可能已带在
@@ -50,6 +51,7 @@ func FetchModels(cp CustomProvider) ([]string, error) {
 		return nil, fmt.Errorf("建模型请求失败: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", version.UserAgent())
 	switch cp.Kind {
 	case KindAnthropic:
 		if key != "" {

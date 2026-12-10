@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/logging"
+	"github.com/xcrong/tree/internal/version"
 )
 
 // Block 是内部统一内容块，三协议只做转换。
@@ -154,6 +155,7 @@ func postSSE(ctx context.Context, client *http.Client, url string, headers map[s
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("User-Agent", version.UserAgent())
 		for k, v := range headers {
 			req.Header.Set(k, v)
 		}
