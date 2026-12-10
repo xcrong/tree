@@ -149,6 +149,16 @@ export default memo(function Sidebar({
     });
   };
 
+  // 筐行计数口径：已归档的顶层 Thread 不再计入（归档只是封存，不该让筐的"个"虚高）。
+  // 已知归档态只来自已加载数据（allThreads 含归档），未加载筐的 id 无从判断，按存活计。
+  // 删除文案仍用 threadIds.length 的全量口径（级联删的是整棵子树，含归档）。
+  const archivedIds = useMemo(() => {
+    const source = allThreads ?? threads;
+    return new Set(source.filter((t) => t.status === "archived").map((t) => t.id));
+  }, [allThreads, threads]);
+  const activeThreadCount = (b: Branch): number =>
+    b.threadIds.reduce((n, id) => n + (archivedIds.has(id) ? 0 : 1), 0);
+
   // 同筐内按 parentThreadId 组 SubThread（跨筐无父子，后端保证同筐继承）。
   const byBranch = useMemo(() => {
     const m = new Map<string, Thread[]>();
@@ -314,6 +324,7 @@ export default memo(function Sidebar({
     const isOpen = searching || openBranchIds.includes(b.id);
     const list = (searching ? filteredByBranch?.get(b.id) : byBranch.get(b.id)) ?? [];
     const { byParent: branchParents, topLevel: branchTop } = groupKids(list);
+    const activeCount = activeThreadCount(b);
     // 已加载会话中有 running 即禁用删除（与 Thread 行同口径）；未加载筐以后端 409 为准。
     const runningInBranch = list.some((t) => t.status === "running");
     const canDeleteBranch = !runningInBranch;
@@ -331,13 +342,13 @@ export default memo(function Sidebar({
           <button
             className="tree-node"
             onClick={() => onToggleBranch(b.id)}
-            title={`项目：${b.title || b.id}（${b.threadIds.length} 个 Thread）\n${branchPath(b)}`}
+            title={`项目：${b.title || b.id}（${activeCount} 个 Thread）\n${branchPath(b)}`}
           >
             <span className="branch-icon" aria-hidden="true">
               <GrassBlock />
             </span>
             <span className="node-title">{b.title || b.id}</span>
-            <span className="child-count">{b.threadIds.length} 个</span>
+            <span className="child-count">{activeCount} 个</span>
           </button>
           <span className="node-actions">
             <button
