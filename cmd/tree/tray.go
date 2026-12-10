@@ -10,8 +10,9 @@ import (
 // 只在 cmd/tree 组装（main 包），internal/* 永不 import UI（分层铁律）。
 // 无显示环境（ssh/CI）用 --tray=false 走纯 headless。
 
-// 托盘图标即产品 logo：web/public/favicon.svg（16x16 像素树）的 64px 点采样版，
-// 深浅外观都可读（透明底 + 原 logo 三绿一棕）。
+// 托盘图标即产品 logo 的树冠：web/public/favicon.svg（16x16 像素树）去掉树干
+// （y=12..15 两棕），树冠 10x12 按 5x 点采样放大到 50x60 居于 64x64 透明底。
+// 托盘缩得小，整树（含细树干）显得更小；只要树冠，显示更大，深浅外观都可读。
 //
 //go:embed trayicon.png
 var trayIconPNG []byte
