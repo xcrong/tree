@@ -25,8 +25,9 @@ const (
 	EventThreadInterrupted  EventType = "thread.interrupted"
 	EventThreadTitleUpdated EventType = "thread.title_updated" // 标题并行生成完成（runLoop起手LLM精修，不再堵completed，前端refreshOne即可）
 	EventThreadDeleted      EventType = "thread.deleted"
-	EventThreadArchived     EventType = "thread.archived" // Payload bool：true=归档，false=取消归档
-	EventBranchDeleted      EventType = "branch.deleted"  // ThreadID 为空、BranchID 为被删项目筐（各被删会话的 thread.deleted 先行）
+	EventThreadArchived     EventType = "thread.archived"  // Payload bool：true=归档，false=取消归档
+	EventThreadCompacted    EventType = "thread.compacted" // auto-compact 完成，Payload 为压缩后消息条数
+	EventBranchDeleted      EventType = "branch.deleted"   // ThreadID 为空、BranchID 为被删项目筐（各被删会话的 thread.deleted 先行）
 )
 
 // Event 是 Engine 发出的统一事件。

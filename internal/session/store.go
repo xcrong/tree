@@ -300,6 +300,28 @@ func AppendThreadMessages(dir, id string, msgs []Message) error {
 	return nil
 }
 
+// RewriteThreadMessages 全量重写 thread.jsonl（压缩的唯一重写入口）：
+// 把 msgs 原样落盘，调用方须持有 engine 锁做并发串行。
+// dir 空/ID 非法直接报错；msgs 为空即清空为 0 条。
+func RewriteThreadMessages(dir, id string, msgs []Message) error {
+	if dir == "" {
+		return fmt.Errorf("会话目录为空")
+	}
+	if err := validThreadID(id); err != nil {
+		return err
+	}
+	var sb strings.Builder
+	for i := range msgs {
+		mraw, merr := json.Marshal(msgs[i])
+		if merr != nil {
+			return fmt.Errorf("会话 %s 消息 %d 编码失败: %w", id, i, merr)
+		}
+		sb.Write(mraw)
+		sb.WriteByte('\n')
+	}
+	return atomicWriteFile(threadDir(dir, id), "thread.jsonl", []byte(sb.String()), id)
+}
+
 // TruncateThreadMessages 把 thread.jsonl 重写为前 keep 条（Revert 截断的显式压实）。
 // 这是消息流唯一的重写入口；正常写入路径只追加。keep 越界报错。
 // 文件缺失视为 0 条（keep==0 即 nil，keep>0 报错）。

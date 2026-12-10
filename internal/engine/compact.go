@@ -1,0 +1,373 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/xcrong/tree/internal/logging"
+	"github.com/xcrong/tree/internal/providers"
+	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/transport"
+)
+
+// auto-compact：usage 为准、估算兜底，turn 内自触发。
+//
+// 阈值（按用户口径）：
+//   - context < 300k：80% 压；
+//   - context >= 300k：300k 左右压（控成本/延迟，大 context 不吃满）；
+//   - context 未知/0：按 200k 的 80%（160k）兜底。
+//
+// 触发信号二选一即压：上轮 usage.InputTokens（真值）>= 阈值，或本轮请求估算 >= 阈值
+// （usage 只在 Stream 成功后才有，tool 爆涨的 turn 内增长靠估算补）。
+const (
+	compactLargeContext  = 300000
+	compactLargeTrigger  = 300000
+	compactRatio         = 0.8
+	compactDefaultCtx    = 200000
+	compactMinMsgs       = 6
+	compactSummaryBudget = 4000
+)
+
+// compactThreshold 算触发阈值（token 数）。
+func compactThreshold(contextTokens int) int {
+	if contextTokens <= 0 {
+		return int(float64(compactDefaultCtx) * compactRatio)
+	}
+	if contextTokens >= compactLargeContext {
+		return compactLargeTrigger
+	}
+	return int(float64(contextTokens) * compactRatio)
+}
+
+// compactKeepBudget 算压缩后保留的尾部预算：小 context 留阈值/4，大 context 留 60k。
+func compactKeepBudget(threshold int) int {
+	if threshold >= compactLargeTrigger {
+		return 60000
+	}
+	if keep := threshold / 4; keep >= 20000 {
+		return keep
+	}
+	return 20000
+}
+
+// estimateTextTokens 保守估算：ascii 按 4 字 1 token，CJK/emoji 等非 ascii 按 1 字 2 token。
+// 中文场景宁可高估早压，也不高估晚压穿 context。
+func estimateTextTokens(s string) int {
+	if s == "" {
+		return 0
+	}
+	ascii, nonASCII := 0, 0
+	for _, r := range s {
+		if r < 128 {
+			ascii++
+		} else {
+			nonASCII++
+		}
+	}
+	return (ascii+3)/4 + nonASCII*2
+}
+
+// estimateBlockTokens 单块估算：toolcall/toolresult 另加调用开销，image 按 data URL 长度估
+// （buildReq 已把附件展开成 base64，长度即 token 主体）。
+func estimateBlockTokens(b providers.Block) int {
+	switch b.Kind {
+	case "image":
+		// Args 为 data:<mime>;base64,<b64>（ascii），按字节/4 + 固定开销。
+		return len(b.Args)/4 + 500
+	case "toolcall":
+		return 20 + estimateTextTokens(b.Name) + estimateTextTokens(b.Args)
+	case "toolresult":
+		return 20 + estimateTextTokens(b.Text)
+	default:
+		return estimateTextTokens(b.Text) + estimateTextTokens(b.Args)
+	}
+}
+
+// estimateReqTokens 整请求估算：消息 + 工具定义 + 单条开销。
+func estimateReqTokens(req *providers.ChatReq) int {
+	if req == nil {
+		return 0
+	}
+	total := 0
+	for _, m := range req.Messages {
+		total += 8
+		for _, b := range m.Blocks {
+			total += estimateBlockTokens(b)
+		}
+	}
+	for _, t := range req.Tools {
+		total += 50 + estimateTextTokens(t.Name) + estimateTextTokens(t.Description)
+	}
+	return total
+}
+
+// estimateSessionMsgs 压缩切分用：直接对落盘消息估算（image 引用按 1500 封顶，
+// 未展开的 base64 不计入，避免切分时高估尾部）。
+func estimateSessionMsgs(msgs []session.Message) int {
+	total := 0
+	for _, m := range msgs {
+		total += 8
+		for _, b := range m.Blocks {
+			if b.Kind == "image" {
+				total += 1500
+				continue
+			}
+			if b.Kind == "toolcall" {
+				total += 20 + estimateTextTokens(b.Name) + estimateTextTokens(b.Args)
+				continue
+			}
+			if b.Kind == "toolresult" {
+				total += 20 + estimateTextTokens(b.Text)
+				continue
+			}
+			total += estimateTextTokens(b.Text) + estimateTextTokens(b.Args)
+		}
+	}
+	return total
+}
+
+// isContextOverflow 判 provider 的 context 穿透错：429/413/400 里带 context/token/max 字样即算。
+// 误判成本低（多压一次），漏判成本高（turn 直接 failed），口径从宽。
+func isContextOverflow(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	if strings.Contains(s, "context") {
+		return true
+	}
+	if strings.Contains(s, "too long") || strings.Contains(s, "too large") || strings.Contains(s, "too many") {
+		return true
+	}
+	if strings.Contains(s, "max_tokens") || strings.Contains(s, "token limit") || strings.Contains(s, "input too") {
+		return true
+	}
+	if strings.Contains(s, "413") || strings.Contains(s, "context_length") || strings.Contains(s, "context window") {
+		return true
+	}
+	return false
+}
+
+// contextTokensFor 取当前模型的上下文上限（档案缺失回 0，调用方走默认兜底）。
+func (e *Engine) contextTokensFor(prov providers.Provider, model string) int {
+	return providers.ContextLimit(prov, model)
+}
+
+// findCompactSplit 找切分点：从尾往前累加至 keep 预算，落点尽量在 user 边界
+// （避免把 assistant toolcall 和 toolresult 对半切开）。
+// 返回 split（前 split 条被总结），split<=0 表示无需/无法切。
+func findCompactSplit(msgs []session.Message, keepBudget int) int {
+	if len(msgs) < compactMinMsgs {
+		return 0
+	}
+	acc := 0
+	start := len(msgs)
+	for i := len(msgs) - 1; i >= 0; i-- {
+		acc += estimateSessionMsgs(msgs[i : i+1])
+		if acc > keepBudget {
+			start = i + 1
+			break
+		}
+		start = i
+	}
+	if start <= 1 {
+		// 尾部就占了几乎全部，切了也没意义（单条巨消息场景走强制截断兜底）。
+		return 0
+	}
+	if start >= len(msgs) {
+		return 0
+	}
+	// 尽量把落点推到 user 边界：前后各扫 3 条。
+	for d := 0; d < 3 && start+d < len(msgs); d++ {
+		if msgs[start+d].Role == "user" {
+			start += d
+			break
+		}
+	}
+	if start <= 1 || start >= len(msgs) {
+		return 0
+	}
+	return start
+}
+
+// renderCompactTranscript 把待压缩前缀渲染成总结输入：逐块截断防单条巨输出撑爆总结请求。
+func renderCompactTranscript(msgs []session.Message) string {
+	var sb strings.Builder
+	for _, m := range msgs {
+		sb.WriteString("[" + m.Role + "]\n")
+		for _, b := range m.Blocks {
+			switch b.Kind {
+			case "text", "dispatch", "done":
+				t := b.Text
+				if r := []rune(t); len(r) > 4000 {
+					t = string(r[:4000]) + "\n[…截断…]"
+				}
+				sb.WriteString(t)
+				sb.WriteString("\n")
+			case "toolcall":
+				sb.WriteString(fmt.Sprintf("调用 %s %s\n", b.Name, truncCompactArgs(b.Args)))
+			case "toolresult":
+				t := b.Text
+				if r := []rune(t); len(r) > 4000 {
+					t = string(r[:4000]) + "\n[…截断…]"
+				}
+				if b.IsErr {
+					sb.WriteString("[工具报错] ")
+				} else {
+					sb.WriteString("[工具结果] ")
+				}
+				sb.WriteString(t)
+				sb.WriteString("\n")
+			case "image":
+				sb.WriteString("[图片附件已省略]\n")
+			default:
+				if strings.TrimSpace(b.Text) != "" {
+					sb.WriteString(b.Text)
+					sb.WriteString("\n")
+				}
+			}
+		}
+	}
+	return sb.String()
+}
+
+func truncCompactArgs(s string) string {
+	if r := []rune(s); len(r) > 2000 {
+		return string(r[:2000]) + "…"
+	}
+	return s
+}
+
+// compactNow 执行一次压缩：快照→总结→替换→重写落盘。
+// 调用方须持有 threadLock（runLoop 全程持有），e.mu 只短持快照/落盘，LLM 总结在锁外。
+// steer/wakeParent 在总结窗口追加的消息按 append-only 合并，不丢。
+func (e *Engine) compactNow(ctx context.Context, threadID string, prov providers.Provider, model string, keepBudget int) error {
+	e.mu.Lock()
+	var snap []session.Message
+	var archived bool
+	if t, ok := e.threads[threadID]; ok {
+		snap = append([]session.Message(nil), t.Messages...)
+		archived = t.Status == session.StatusArchived
+	} else if s, ok := e.subThreads[threadID]; ok {
+		snap = append([]session.Message(nil), s.Messages...)
+		archived = s.Status == session.StatusArchived
+	} else {
+		e.mu.Unlock()
+		return fmt.Errorf("Thread %s 不存在", threadID)
+	}
+	e.mu.Unlock()
+	if archived {
+		return fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
+	}
+	split := findCompactSplit(snap, keepBudget)
+	if split <= 0 {
+		return fmt.Errorf("消息过少或尾部过大，无需压缩")
+	}
+	transcript := renderCompactTranscript(snap[:split])
+	if strings.TrimSpace(transcript) == "" {
+		return fmt.Errorf("待压缩内容为空")
+	}
+	if prov == nil {
+		return fmt.Errorf("无 provider，跳过压缩")
+	}
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	sumMsg, err := prov.Stream(sctx, providers.ChatReq{
+		Model: model,
+		Messages: []providers.Message{
+			{Role: "system", Blocks: []providers.Block{{Kind: "text", Text: "你是会话压缩器。用中文总结以下历史对话，保留：用户目标、关键决策、已完成工作、待办事项、重要文件路径、报错与解法。只输出摘要正文，不寒暄，不超过2000字。"}}},
+			{Role: "user", Blocks: []providers.Block{{Kind: "text", Text: transcript}}},
+		},
+		MaxTokens: compactSummaryBudget,
+	}, func(providers.StreamEvent) {})
+	if err != nil {
+		return fmt.Errorf("压缩总结失败: %w", err)
+	}
+	summary := strings.TrimSpace(sumMsg.Text())
+	if summary == "" {
+		return fmt.Errorf("压缩总结为空")
+	}
+	summaryBlock := session.Message{
+		Role:   "user",
+		Blocks: []session.Block{{Kind: "text", Text: "【历史压缩摘要】\n" + summary}},
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var cur []session.Message
+	if t, ok := e.threads[threadID]; ok {
+		if t.Status == session.StatusArchived {
+			return fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
+		}
+		cur = t.Messages
+	} else if s, ok := e.subThreads[threadID]; ok {
+		if s.Status == session.StatusArchived {
+			return fmt.Errorf("子会话 %s 已归档，跳过压缩", threadID)
+		}
+		cur = s.Messages
+	} else {
+		return fmt.Errorf("Thread %s 不存在", threadID)
+	}
+	// append-only 合并：总结窗口内新增的消息（steer/done）全部保留。
+	var appended []session.Message
+	if len(cur) > len(snap) {
+		appended = append([]session.Message(nil), cur[len(snap):]...)
+	}
+	tail := append([]session.Message(nil), snap[split:]...)
+	next := make([]session.Message, 0, len(tail)+len(appended)+1)
+	next = append(next, summaryBlock)
+	next = append(next, tail...)
+	next = append(next, appended...)
+	if t, ok := e.threads[threadID]; ok {
+		t.Messages = next
+		if err := e.rewriteMessagesLocked(t.ID, next); err != nil {
+			return err
+		}
+		e.saveThreadLocked(t)
+	} else if s, ok := e.subThreads[threadID]; ok {
+		s.Messages = next
+		if err := e.rewriteMessagesLocked(s.ID, next); err != nil {
+			return err
+		}
+		e.saveSubThreadLocked(s)
+	}
+	slog.Info("auto-compact 已压缩", "thread", threadID, "before", len(cur), "split", split, "after", len(next))
+	e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("历史过长已自动压缩（%d→%d 条），摘要已保留，可继续对话", len(cur), len(next))})
+	e.bus.Publish(transport.Event{Type: transport.EventThreadCompacted, ThreadID: threadID, Payload: len(next)})
+	return nil
+}
+
+// rewriteMessagesLocked 全量重写消息流并推进 persisted 计数（调用方须持有 e.mu）。
+func (e *Engine) rewriteMessagesLocked(id string, msgs []session.Message) error {
+	if e.storeDir == "" {
+		e.persisted[id] = len(msgs)
+		return nil
+	}
+	if err := session.RewriteThreadMessages(e.storeDir, id, msgs); err != nil {
+		slog.Warn("压缩重写落盘失败", "thread", id, "err", logging.ErrText(err, 200))
+		return err
+	}
+	e.persisted[id] = len(msgs)
+	return nil
+}
+
+// ensureCompacted turn 内自触发：usage 真值或估算任一超阈即压，压完重建请求。
+// 返回新请求（未压则回原 req）与是否压缩。
+func (e *Engine) ensureCompacted(ctx context.Context, threadID string, prov providers.Provider, model string, req *providers.ChatReq, lastInput int) (*providers.ChatReq, bool) {
+	threshold := compactThreshold(e.contextTokensFor(prov, model))
+	est := estimateReqTokens(req)
+	if lastInput < threshold && est < threshold {
+		return req, false
+	}
+	slog.Info("auto-compact 触发", "thread", threadID, "threshold", threshold, "est", est, "lastInput", lastInput)
+	if err := e.compactNow(ctx, threadID, prov, model, compactKeepBudget(threshold)); err != nil {
+		slog.Warn("auto-compact 跳过", "thread", threadID, "err", logging.ErrText(err, 200))
+		return req, false
+	}
+	if rebuilt := e.buildReq(threadID); rebuilt != nil {
+		return rebuilt, true
+	}
+	return req, true
+}

@@ -71,14 +71,23 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		e.wakeParent(threadID, false, "无 provider")
 		return
 	}
-	for iter := 0; ; iter++ {
+	for iter, lastInput, overflowCompacts := 0, 0, 0; ; iter++ {
 		if ctx.Err() != nil {
 			slog.Warn("runLoop 迭代前已取消", "thread", threadID, "task", taskID, "iter", iter+1, "elapsed", time.Since(loopStart))
 			e.finishCancel(threadID)
 			return
 		}
-		// baseMsgs 取会话消息数（不含注入的 system 消息），与收尾时 curLen 同口径对比；
-		// Revert 跑中被禁故单调。
+		req := e.buildReq(threadID)
+		if req == nil {
+			slog.Error("runLoop 会话消失", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart))
+			return
+		}
+		// turn 内自触发：usage 真值或本轮估算任一超阈即压，压完请求已重建。
+		if compactedReq, ok := e.ensureCompacted(ctx, threadID, prov, req.Model, req, lastInput); ok {
+			req = compactedReq
+		}
+		// baseMsgs 取压缩后的消息数（不含注入的 system 消息），与收尾时 curLen 同口径对比；
+		// Revert 跑中被禁故单调（压缩是唯一的合法收缩，已在此处对齐）。
 		e.mu.Lock()
 		baseMsgs := 0
 		if tt, ok := e.threads[threadID]; ok {
@@ -87,11 +96,6 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			baseMsgs = len(ss.Messages)
 		}
 		e.mu.Unlock()
-		req := e.buildReq(threadID)
-		if req == nil {
-			slog.Error("runLoop 会话消失", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart))
-			return
-		}
 		slog.Debug("runLoop 迭代", "thread", threadID, "task", taskID, "iter", iter+1, "msgs", len(req.Messages), "tools", len(req.Tools))
 		var msg providers.Message
 		var err error
@@ -128,12 +132,26 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			}
 		}
 		if err != nil {
+			// 穿透兜底：provider 报 context 超限时强制压一次再续跑（最多 2 次，防单条巨消息死循环）。
+			if isContextOverflow(err) && overflowCompacts < 2 {
+				overflowCompacts++
+				slog.Warn("runLoop context 穿透强制压缩", "thread", threadID, "task", taskID, "iter", iter+1, "err", logging.ErrText(err, 300))
+				if cerr := e.compactNow(ctx, threadID, prov, req.Model, 10000); cerr == nil {
+					continue
+				} else {
+					slog.Warn("runLoop 强制压缩失败", "thread", threadID, "task", taskID, "err", logging.ErrText(cerr, 200))
+				}
+			}
 			e.setStatus(threadID, session.StatusFailed)
 			slog.Error("runLoop 会话失败", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens, "err", logging.ErrText(err, 500))
 			e.bus.Publish(transport.Event{Type: transport.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: err.Error()})
 			// 失败终态消息留给下个 turn：此处不做新消息检查，直接唤醒父。
 			e.wakeParent(threadID, false, err.Error())
 			return
+		}
+		// usage 真值记一轮：下一迭代的压缩阈值以此为准（估算只补 turn 内爆涨）。
+		if lastUsage.InputTokens > 0 {
+			lastInput = lastUsage.InputTokens
 		}
 		calls := msg.ToolCalls()
 		if len(calls) == 0 {
