@@ -23,6 +23,7 @@ Tree（产品/一棵树）
 
 - `prompt → runLoop`，单 Thread 串行；子复用同一 loop 换定义。
 - 工具全自动放行、无审批（`Approve` 为 no-op，`awaiting_approval` 永不进入）；唯一硬拦是 Scope 越界（路径不在 Workspace 范围内）。
+- 跑中发消息走 steer 空挡插入：不 cancel 当前 turn、只追加 user 消息落盘，当前 loop 在下一迭代边界（本轮回复+工具批次完成后）消费；硬停走 Interrupt/停止按钮，两者勿混。
 - Scheduler：同 Repo 写互斥串行、读可并行；取消 DFS 向下；失败只重试该子树（新 Attempt）；写先存 `Diff` 备回滚。
 - `EventBus → SSE`；Web/CLI/Remote 都是 `Engine` 客户端。
 

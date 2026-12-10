@@ -762,9 +762,9 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"taskId": taskID})
 }
 
-// steer 跑中转向：收有序 blocks（同 prompt 口径），调 eng.SteerBlocks。
-// 空闲行为同 prompt；跑中 cancel 旧 loop 起新 turn（200 新 taskId，非 409）。
-// 缺 blocks 400，校验/映射口径同 prompt（超时文案含“正在跑”走 409）。
+// steer 空挡插入：收有序 blocks（同 prompt 口径），调 eng.SteerBlocks。
+// 空闲行为同 prompt（200 新 taskId）；跑中只追加落盘（200 空 taskId），当前 loop 在下一迭代边界消费，不 cancel。
+// 缺 blocks 400，校验/映射口径同 prompt。
 func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {

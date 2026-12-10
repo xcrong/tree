@@ -872,30 +872,45 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		e.appendAssistant(threadID, msg)
 		calls := msg.ToolCalls()
 		if len(calls) == 0 {
-			e.setStatus(threadID, session.StatusSucceeded)
+			// 成功收尾判定与清 running 同一临界区（与 SteerBlocks 跑中追加互斥）：
+			// 本次 buildReq 后有新消息（子唤醒 done/跑中 steer 追加，curLen>base+1，+1 为刚追加的
+			// assistant）则继续同 task 再迭代消费；无则在同一锁内清 running 并置 succeeded，
+			// 此后 steer 追加必走启新 loop 分支，不会插进已收尾的空隙无人消费。
 			// 标题由 runLoop 起手异步精修，此处只存 Summary，不再同步堵 completed。
 			e.mu.Lock()
 			if t, ok := e.threads[threadID]; ok {
 				t.Summary = msg.Text()
+				if curLen := len(t.Messages); curLen > baseMsgs+1 {
+					e.saveThreadLocked(t)
+					e.mu.Unlock()
+					slog.Info("runLoop 发现新消息继续消费", "thread", threadID, "task", taskID, "base", baseMsgs, "cur", curLen)
+					continue
+				}
+				if t.Status != session.StatusArchived {
+					t.Status = session.StatusSucceeded
+				}
+				delete(e.running, threadID)
+				delete(e.cancels, threadID)
 				e.saveThreadLocked(t)
+				e.mu.Unlock()
 			} else if s, ok := e.subThreads[threadID]; ok {
 				s.Summary = msg.Text()
+				if curLen := len(s.Messages); curLen > baseMsgs+1 {
+					e.saveSubThreadLocked(s)
+					e.mu.Unlock()
+					slog.Info("runLoop 发现新消息继续消费", "thread", threadID, "task", taskID, "base", baseMsgs, "cur", curLen)
+					continue
+				}
+				if s.Status != session.StatusArchived {
+					s.Status = session.StatusSucceeded
+				}
+				delete(e.running, threadID)
+				delete(e.cancels, threadID)
 				e.saveSubThreadLocked(s)
-			}
-			e.mu.Unlock()
-			var curLen int
-			e.mu.Lock()
-			if t, ok := e.threads[threadID]; ok {
-				curLen = len(t.Messages)
-			} else if s, ok := e.subThreads[threadID]; ok {
-				curLen = len(s.Messages)
-			}
-			e.mu.Unlock()
-			// 成功收尾前新消息检查：子唤醒在本次 buildReq 后追加了消息（curLen>base+1，
-			// +1 为刚追加的 assistant），则 continue 同 task 再迭代消费，不急着 completed。
-			if curLen > baseMsgs+1 {
-				slog.Info("runLoop 发现新唤醒消息继续消费", "thread", threadID, "task", taskID, "base", baseMsgs, "cur", curLen)
-				continue
+				e.mu.Unlock()
+			} else {
+				e.mu.Unlock()
+				return
 			}
 			slog.Info("runLoop 会话成功", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "iters", iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens)
 			e.bus.Publish(transport.Event{Type: transport.EventThreadCompleted, ThreadID: threadID, TaskID: taskID, Payload: msg.Text()})
