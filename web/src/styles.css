@@ -7,11 +7,15 @@
 html, body, #root { height: 100%; }
 body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-primary); background: var(--tree-bg-base); }
 
-.app { display: grid; grid-template-columns: 260px 1fr; grid-template-rows: 1fr 36px; height: 100vh; }
+.app { display: grid; grid-template-columns: var(--tree-sidebar-width, 260px) 1fr; grid-template-rows: 1fr 36px; height: 100vh; }
 /* 统一底栏：状态栏全宽沉底（VSCode 式），侧栏只占首行；侧栏底部收归档过滤，不放全局设置。 */
 
 /* ---- 侧栏 ---- */
-.sidebar { grid-column: 1; grid-row: 1; border-right: 1px solid var(--tree-border); background: var(--tree-bg-panel); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.sidebar { grid-column: 1; grid-row: 1; border-right: 1px solid var(--tree-border); background: var(--tree-bg-panel); display: flex; flex-direction: column; min-height: 0; min-width: 0; position: relative; }
+/* 右缘拖拽把手：9px 命中区盖住边框，hover/拖拽时露 3px accent 线；收起态不渲染。 */
+.sidebar-resizer { position: absolute; top: 0; bottom: 0; right: -4px; width: 9px; cursor: ew-resize; touch-action: none; z-index: 5; }
+.sidebar-resizer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 3px; background: transparent; }
+.sidebar-resizer:hover::after, .sidebar-resizer.dragging::after { background: var(--tree-accent); }
 /* 品牌行：Logo 树 + tree 字标 + 右侧搜索/收起（DeepSeek 式顶栏） */
 .brand-row { display: flex; align-items: center; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-3) var(--tree-space-1); }
 /* 品牌位 Logo 改用静态橡树（PixelTree kind="oak" scale 1.5，growth 默认关）：原「通配压制生长动画」那条已无对象，删除 */

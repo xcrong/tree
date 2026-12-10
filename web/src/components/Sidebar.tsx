@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState, type JSX } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type JSX, type PointerEvent as ReactPointerEvent } from "react";
 import type { Branch, Thread } from "../types";
 import { GrassBlock } from "./PixelBlock";
 import PixelTree from "./PixelTree";
@@ -27,6 +27,9 @@ interface Props {
   /** 侧栏开合（收起只留 48px 图标轨）。 */
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
+  /** 侧栏当前宽度（展开态 px，App 落盘记忆）；onResize 拖拽/双击重置时回调，App 负责 clamp。 */
+  sidebarWidth: number;
+  onResizeSidebar: (width: number) => void;
   onDelete: (id: string) => void;
   onDeleteBranch: (id: string) => void;
   onArchive: (id: string, archived: boolean) => void;
@@ -36,6 +39,15 @@ interface Props {
 }
 
 const COLLAPSED_KEY = "tree.threads.collapsed";
+
+/** 侧栏拖拽宽度：默认 260px，上下限 180–480px，App 落盘记忆。 */
+export const DEFAULT_SIDEBAR_WIDTH = 260;
+export const MIN_SIDEBAR_WIDTH = 180;
+export const MAX_SIDEBAR_WIDTH = 480;
+export function clampSidebarWidth(w: number): number {
+  if (!Number.isFinite(w)) return DEFAULT_SIDEBAR_WIDTH;
+  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(w)));
+}
 
 function label(t: Thread): string {
   const tag = !t.parentThreadId ? "Thread" : "SubThread";
@@ -78,6 +90,9 @@ export default memo(function Sidebar({
   onToggleArchived,
   archivedCount,
   onToggleSidebar,
+  sidebarOpen,
+  sidebarWidth,
+  onResizeSidebar,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
   // 行内两步删除：arm 的 Thread id；点一次“删”变“确认删除？”，再点执行。
@@ -86,6 +101,24 @@ export default memo(function Sidebar({
   // 顶栏搜索：按标题过滤项目/Thread，只作用于已加载数据，不触发 fan-out。
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
+  // 右缘拖拽改宽：pointer capture 锁在把手上，move 按起始偏移算宽，up/cancel 收尾。
+  const dragRef = useRef<{ startX: number; startW: number; pointerId: number } | null>(null);
+  const handleResizeDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!sidebarOpen || e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    e.currentTarget.classList.add("dragging");
+    dragRef.current = { startX: e.clientX, startW: sidebarWidth, pointerId: e.pointerId };
+    e.preventDefault();
+  };
+  const handleResizeMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const s = dragRef.current;
+    if (!s || s.pointerId !== e.pointerId) return;
+    onResizeSidebar(s.startW + (e.clientX - s.startX));
+  };
+  const endResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragRef.current?.pointerId === e.pointerId) dragRef.current = null;
+    e.currentTarget.classList.remove("dragging");
+  };
 
   // 切选中项 / 列表刷新（SSE/删后）时自动解除 arm 态，不残留。
   useEffect(() => {
@@ -518,6 +551,20 @@ export default memo(function Sidebar({
         </button>
         <span className="sidebar-foot-count">{threads.length} 个会话</span>
       </div>
+      {sidebarOpen && (
+        <div
+          className="sidebar-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖拽调整侧栏宽度，双击恢复默认"
+          title="拖拽调整宽度，双击恢复默认"
+          onPointerDown={handleResizeDown}
+          onPointerMove={handleResizeMove}
+          onPointerUp={endResize}
+          onPointerCancel={endResize}
+          onDoubleClick={() => onResizeSidebar(DEFAULT_SIDEBAR_WIDTH)}
+        />
+      )}
     </aside>
   );
 })

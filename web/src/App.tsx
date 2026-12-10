@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Sidebar from "./components/Sidebar";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import Sidebar, { clampSidebarWidth } from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
 import Settings from "./components/Settings";
 import StatusBar, { type StatusInfo } from "./components/StatusBar";
@@ -42,6 +42,8 @@ const SEL_THREAD_KEY = "tree.selectedThreadId";
 const OPEN_BRANCHES_KEY = "tree.openBranches";
 // 侧栏开合："0"=收起只留图标轨，缺省展开。
 const SIDEBAR_KEY = "tree.sidebarOpen";
+// 侧栏展开宽度（px）：拖拽把手改宽后落盘，非法值回默认 260（见 Sidebar.clampSidebarWidth）。
+const SIDEBAR_WIDTH_KEY = "tree.sidebarWidth";
 
 function loadStored(key: string): string {
   try {
@@ -68,6 +70,8 @@ export default function App() {
   const [threads, setThreads] = useState<Thread[]>([]);
   const [openBranchIds, setOpenBranchIds] = useState<string[]>(() => loadStoredList(OPEN_BRANCHES_KEY));
   const [sidebarOpen, setSidebarOpen] = useState(() => loadStored(SIDEBAR_KEY) !== "0");
+  // 侧栏展开宽度：拖拽改宽即写，收起态不参与 grid（collapsed 恒 48px）。
+  const [sidebarWidth, setSidebarWidth] = useState(() => clampSidebarWidth(Number(loadStored(SIDEBAR_WIDTH_KEY))));
   const [selectedThreadId, setSelectedThreadId] = useState(() => loadStored(SEL_THREAD_KEY));
   // 已全量拉取过的筐（区分"空筐"与"未加载"，避免重复 fan-out）。
   const loadedRef = useRef<Set<string>>(new Set());
@@ -108,6 +112,13 @@ export default function App() {
       // 忽略无痕/禁用存储
     }
   }, [sidebarOpen]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
+    } catch {
+      // 忽略无痕/禁用存储
+    }
+  }, [sidebarWidth]);
   useEffect(() => {
     try {
       if (selectedThreadId) localStorage.setItem(SEL_THREAD_KEY, selectedThreadId);
@@ -628,6 +639,7 @@ export default function App() {
   // 不改变原 handler 闭包口径与行为；开关类走函数式更新故空依赖恒稳。
   const handleSidebarToggleBranch = useCallback((id: string) => { void handleToggleBranch(id); }, [handleToggleBranch]);
   const handleSidebarToggle = useCallback(() => setSidebarOpen((v) => !v), []);
+  const handleSidebarResize = useCallback((w: number) => { setSidebarWidth(clampSidebarWidth(w)); }, []);
   const handleSidebarCreateThread = useCallback((bid: string) => { void handleCreate(bid); }, [handleCreate]);
   const handleSidebarCreateBranch = useCallback(() => { void handlePickAndCreateBranch(); }, [handlePickAndCreateBranch]);
   const handleSidebarDelete = useCallback((id: string) => { void handleDelete(id); }, [handleDelete]);
@@ -642,7 +654,10 @@ export default function App() {
   const live = selectedThreadId ? (liveMap[selectedThreadId] ?? EMPTY_LIVE) : EMPTY_LIVE;
 
   return (
-    <div className={sidebarOpen ? "app" : "app collapsed"}>
+    <div
+      className={sidebarOpen ? "app" : "app collapsed"}
+      style={{ "--tree-sidebar-width": `${sidebarWidth}px` } as CSSProperties}
+    >
       <Sidebar
         branches={branches}
         threads={visibleThreads}
@@ -653,6 +668,8 @@ export default function App() {
         onToggleBranch={handleSidebarToggleBranch}
         sidebarOpen={sidebarOpen}
         onToggleSidebar={handleSidebarToggle}
+        sidebarWidth={sidebarWidth}
+        onResizeSidebar={handleSidebarResize}
         onSelectThread={handleSelectThread}
         onCreateThread={handleSidebarCreateThread}
         onCreateBranch={handleSidebarCreateBranch}
