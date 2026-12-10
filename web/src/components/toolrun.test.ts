@@ -1,0 +1,83 @@
+import { describe, expect, test } from "bun:test";
+import { toolFullArgsText, toolHeaderPreview, writeContent, type ToolItem } from "./toolrun";
+
+const item = (p: Partial<ToolItem>): ToolItem => ({ name: "read", args: "{}", output: "", isErr: false, ...p });
+const j = (v: Record<string, unknown>) => JSON.stringify(v);
+
+const editDiff = [
+  "edit /repo/a.go (1处)",
+  "@@ 第1处 第3行 @@",
+  "  ctx",
+  "- old line",
+  "+ new line",
+].join("\n");
+
+// 头部摘要 + 展开全量口径：不贴原始 JSON，只显主键；全量仅头部未显全且 output 未含时补。
+describe("toolHeaderPreview / toolFullArgsText", () => {
+  test("edit：头显路径；成功（有 diff）不贴全 JSON，失败贴全 args 排查", () => {
+    const ok = item({ name: "edit", args: j({ path: "a.go", oldString: "old line", newString: "new line" }), output: editDiff });
+    expect(toolHeaderPreview(ok)).toBe("a.go");
+    expect(toolFullArgsText(ok)).toBeNull();
+
+    const bad = item({ name: "edit", args: j({ path: "a.go", oldString: "nope", newString: "x" }), output: "未找到 oldString", isErr: true });
+    expect(toolHeaderPreview(bad)).toBe("a.go");
+    expect(toolFullArgsText(bad)).toBe(bad.args);
+
+    const streaming = item({ name: "edit", args: '{"path":"a.go","oldSt', output: editDiff });
+    expect(toolHeaderPreview(streaming)).toBe("/repo/a.go");
+  });
+
+  test("read/list：头显 path（read 带在场 offset/limit），展开不补", () => {
+    expect(toolHeaderPreview(item({ args: j({ path: "a.txt" }) }))).toBe("a.txt");
+    expect(toolFullArgsText(item({ args: j({ path: "a.txt" }) }))).toBeNull();
+    expect(toolHeaderPreview(item({ args: j({ path: "a.txt", offset: 5, limit: 10 }) }))).toBe("a.txt offset=5 limit=10");
+    expect(toolHeaderPreview(item({ name: "list", args: j({ path: "src" }) }))).toBe("src");
+    expect(toolHeaderPreview(item({ name: "list", args: "{}" }))).toBe("");
+  });
+
+  test("grep：头显 pattern（带在场 path/limit），短 pattern 展开不补、长 pattern 补原文", () => {
+    expect(toolHeaderPreview(item({ name: "grep", args: j({ pattern: "foo" }) }))).toBe("foo");
+    expect(toolHeaderPreview(item({ name: "grep", args: j({ pattern: "foo", path: "src", limit: 10 }) }))).toBe("foo in src limit=10");
+    expect(toolFullArgsText(item({ name: "grep", args: j({ pattern: "foo", path: "src" }) }))).toBeNull();
+    const long = "x".repeat(90);
+    expect(toolFullArgsText(item({ name: "grep", args: j({ pattern: long }) }))).toBe(long);
+  });
+
+  test("exec：头显命令原文（带 cwd），短命令展开不补，长/多行命令补原文", () => {
+    expect(toolHeaderPreview(item({ name: "exec", args: j({ cmd: "go test ./..." }) }))).toBe("go test ./...");
+    expect(toolHeaderPreview(item({ name: "exec", args: j({ cmd: "pwd", cwd: "sub" }) }))).toBe("pwd (in sub)");
+    expect(toolFullArgsText(item({ name: "exec", args: j({ cmd: "echo hi" }) }))).toBeNull();
+    const longCmd = `echo ${"x".repeat(90)}`;
+    expect(toolFullArgsText(item({ name: "exec", args: j({ cmd: longCmd }) }))).toBe(longCmd);
+    const multi = "echo a\necho b";
+    expect(toolFullArgsText(item({ name: "exec", args: j({ cmd: multi }) }))).toBe(multi);
+  });
+
+  test("write：头显 path；成功正文取 content 且不贴全 JSON，失败贴全 args", () => {
+    const ok = item({ name: "write", args: j({ path: "b.txt", content: "line1\nline2" }), output: "/repo/b.txt" });
+    expect(toolHeaderPreview(ok)).toBe("b.txt");
+    expect(writeContent(ok)).toBe("line1\nline2");
+    expect(toolFullArgsText(ok)).toBeNull();
+
+    const bad = item({ name: "write", args: j({ path: "b.txt", content: "x" }), output: "越界", isErr: true });
+    expect(writeContent(bad)).toBeNull();
+    expect(toolFullArgsText(bad)).toBe(bad.args);
+  });
+
+  test("spawn 回退卡：头显 title（含 kind），task 未在头显全时展开补原文", () => {
+    const withTitle = item({ name: "spawn", args: j({ title: "调查", kind: "scout", task: "做 X" }) });
+    expect(toolHeaderPreview(withTitle)).toBe("调查 (scout)");
+    expect(toolFullArgsText(withTitle)).toBe("做 X");
+    const noTitle = item({ name: "spawn", args: j({ task: "做 X" }) });
+    expect(toolHeaderPreview(noTitle)).toBe("做 X");
+    expect(toolFullArgsText(noTitle)).toBeNull();
+  });
+
+  test("未知工具/半截 args：回退原始截断文本与全量", () => {
+    const unknown = item({ name: "mystery", args: j({ q: "x".repeat(90) }) });
+    expect(toolHeaderPreview(unknown)).toBe(unknown.args.slice(0, 80));
+    expect(toolFullArgsText(unknown)).toBe(unknown.args);
+    const short = item({ name: "mystery", args: j({ q: "x" }) });
+    expect(toolFullArgsText(short)).toBeNull();
+  });
+});

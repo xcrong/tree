@@ -130,7 +130,7 @@
 ### 3.4 toolrun ＋ terminal
 
 `.toolrun`（panel 底卡，失败加 `.failed` 使摘要变红）→ `.toolrun-head`（整行可点按钮，hover 上 hover 底）内 `.toolrun-chev`＋`.toolrun-summary`（mono 单行省略）＋`.toolrun-count`（右对齐 badge 底计数）。
-`.toolrun-body` 内每个工具回合一张 `.terminal`（**恒暗面**，只走 `--tree-term-*`）：`.terminal-cmd`（`$` 符走 `.prompt` 绿，名走 `-cmd` 蓝，参数摘要走 `.cmd-args` dim 11px）→ 组内二级折叠用 `button.terminal-toggle`（复用排版，清按钮默认样式，hover 下划线）→ 全参数 `.cmd-args-full` → 输出 `.terminal-out`（`pre-wrap`，限高 320px 内滚）。失败整框 `.terminal.err`（红边）。
+`.toolrun-body` 内每个工具回合一张 `.terminal`（**恒暗面**，只走 `--tree-term-*`）：`.terminal-cmd`（`$` 符走 `.prompt` 绿，名走 `-cmd` 蓝，参数摘要走 `.cmd-args` dim 11px）→ 组内二级折叠用 `button.terminal-toggle`（复用排版，清按钮默认样式，hover 下划线）→ 全参数 `.cmd-args-full`（头部按工具取主键做人话摘要、次要字段缀后，不整贴原始 JSON；展开全量仅头部未显全且输出未含时补原文，如 `exec` 长命令、`edit`/`write` 失败；`write` 成功正文直显 `content` 原文）→ 输出 `.terminal-out`（`pre-wrap`，限高 320px 内滚）。失败整框 `.terminal.err`（红边）。
 
 ### 3.5 reasoning details
 
