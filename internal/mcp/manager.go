@@ -1,0 +1,322 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/xcrong/tree/internal/logging"
+	"github.com/xcrong/tree/internal/tools"
+	"github.com/xcrong/tree/internal/version"
+)
+
+// connectTimeout 是单服务器连接（含握手 + 工具列表拉取）的上限。
+const connectTimeout = 15 * time.Second
+
+// callTimeout 是 Handler 内单次工具调用的上限（引擎调用超时口径）。
+const callTimeout = 90 * time.Second
+
+// errTruncateLen 截断写入 ServerStatus.Error 的错误文本上限。
+const errTruncateLen = 500
+
+// ToolStatus 是服务器一个已注册远程工具的只读展示信息。
+type ToolStatus struct {
+	RegisteredName string `json:"registeredName"`
+	RemoteName     string `json:"remoteName"`
+	Description    string `json:"description,omitempty"`
+	ReadOnly       bool   `json:"readOnly"`
+}
+
+// ServerStatus 是单服务器在启动后呈现的状态，供 transport DTO 直出与设置页展示。
+// Connected 为 false 时 Error 非空（截断至 500 字，永不含 header 值）。
+type ServerStatus struct {
+	ID        string       `json:"id"`
+	URL       string       `json:"url"`
+	Enabled   bool         `json:"enabled"`
+	Connected bool         `json:"connected"`
+	Error     string       `json:"error,omitempty"`
+	Tools     []ToolStatus `json:"tools"`
+}
+
+// serverConn 持有单服务器会话与其串行 mutex（同一会话调用串行化）。
+type serverConn struct {
+	cfg     ServerConfig
+	session *sdkmcp.ClientSession
+	mu      sync.Mutex
+}
+
+// Manager 持有全部远程 MCP 会话与状态快照；工具经 Handler 闭包回调本管理器。
+type Manager struct {
+	mu       sync.RWMutex
+	statuses []ServerStatus
+	conns    map[string]*serverConn
+}
+
+// NewManager 新建空管理器。
+func NewManager() *Manager {
+	return &Manager{conns: map[string]*serverConn{}}
+}
+
+// ListServerStatuses 返回状态快照副本（transport GET /api/mcp/servers 直用）。
+func (m *Manager) ListServerStatuses() []ServerStatus {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]ServerStatus, len(m.statuses))
+	for i, s := range m.statuses {
+		s.Tools = append([]ToolStatus(nil), s.Tools...)
+		out[i] = s
+	}
+	return out
+}
+
+// Start 逐个连接 enabled 服务器并把远程工具注册进 reg。
+// 单服务器失败只记 ServerStatus.Error 并继续下一个；已占用注册名跳过并 warn。
+// reg 为 nil 时只连不注册（单测裸用亦安全）。
+func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Registry) {
+	m.mu.Lock()
+	m.statuses = nil
+	if m.conns == nil {
+		m.conns = map[string]*serverConn{}
+	}
+	m.mu.Unlock()
+
+	for _, cfg := range cfgs {
+		st := ServerStatus{ID: cfg.ID, URL: cfg.URL, Enabled: cfg.Enabled, Tools: []ToolStatus{}}
+		if !cfg.Enabled {
+			m.appendStatus(st)
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, connectTimeout)
+		client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "tree", Version: version.Version}, nil)
+		hc := &http.Client{Transport: &headerRoundTripper{base: http.DefaultTransport, headers: cfg.Headers}}
+		transport := &sdkmcp.StreamableClientTransport{
+			Endpoint:             cfg.URL,
+			HTTPClient:           hc,
+			DisableStandaloneSSE: true,
+		}
+		session, err := client.Connect(cctx, transport, nil)
+		if err != nil {
+			slog.Warn("MCP 连接失败", "server", cfg.ID, "err", logging.ErrText(err, errTruncateLen))
+			st.Error = truncateErr(err.Error())
+			cancel()
+			m.appendStatus(st)
+			continue
+		}
+		remoteTools, lerr := listAllTools(cctx, session)
+		cancel()
+		if lerr != nil {
+			slog.Warn("MCP 拉工具列表失败", "server", cfg.ID, "err", logging.ErrText(lerr, errTruncateLen))
+			st.Error = truncateErr(lerr.Error())
+			_ = session.Close()
+			m.appendStatus(st)
+			continue
+		}
+		conn := &serverConn{cfg: cfg, session: session}
+		m.mu.Lock()
+		m.conns[cfg.ID] = conn
+		m.mu.Unlock()
+		st.Connected = true
+		registered := m.registerTools(cfg, conn, remoteTools, reg)
+		st.Tools = registered
+		m.appendStatus(st)
+		slog.Info("MCP 服务器已连接", "server", cfg.ID, "tools", len(registered))
+	}
+}
+
+// appendStatus 追加一条状态并保持插入序（配置已按 ID 排序）。
+func (m *Manager) appendStatus(st ServerStatus) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.statuses = append(m.statuses, st)
+}
+
+// registerTools 把远程工具逐个注册进注册表，返回已注册的展示列表。
+// 名称冲突（注册表已有同名）跳过并 warn，不覆盖内置工具。
+func (m *Manager) registerTools(cfg ServerConfig, conn *serverConn, remote []*sdkmcp.Tool, reg *tools.Registry) []ToolStatus {
+	out := []ToolStatus{}
+	for _, t := range remote {
+		regName := registeredName(cfg.ID, t.Name)
+		if reg != nil {
+			if _, exists := reg.Get(regName); exists {
+				slog.Warn("MCP 工具名冲突跳过", "server", cfg.ID, "remote", t.Name, "registered", regName)
+				continue
+			}
+		}
+		readOnly := isReadOnlyTool(cfg.ID, t)
+		params := toolParameters(cfg, t)
+		desc := fmt.Sprintf("[MCP %s/%s] %s", cfg.ID, t.Name, t.Description)
+		remoteName := t.Name
+		handler := func(ctx context.Context, argsJSON string) (tools.Result, error) {
+			return conn.callTool(ctx, remoteName, argsJSON)
+		}
+		if reg != nil {
+			reg.Register(tools.ToolDef{
+				Name:        regName,
+				Description: desc,
+				ReadOnly:    readOnly,
+				Parameters:  params,
+				Handler:     handler,
+			})
+		}
+		out = append(out, ToolStatus{
+			RegisteredName: regName,
+			RemoteName:     t.Name,
+			Description:    t.Description,
+			ReadOnly:       readOnly,
+		})
+	}
+	return out
+}
+
+// callTool 在服务器 mutex 下发起单次远程调用（90s 超时），把结果拼成文本。
+func (c *serverConn) callTool(ctx context.Context, remoteName, argsJSON string) (tools.Result, error) {
+	args := map[string]any{}
+	if strings.TrimSpace(argsJSON) != "" {
+		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+			return tools.Result{IsErr: true}, fmt.Errorf("MCP 工具 %s 参数非 JSON: %w", remoteName, err)
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	res, err := c.session.CallTool(cctx, &sdkmcp.CallToolParams{Name: remoteName, Arguments: args})
+	if err != nil {
+		return tools.Result{IsErr: true}, fmt.Errorf("MCP 工具 %s 调用失败: %w", remoteName, err)
+	}
+	out := resultText(res)
+	return tools.Result{Output: out, IsErr: res.IsError}, nil
+}
+
+// resultText 把 CallToolResult 的 Content 拼成文本：TextContent 取 Text，
+// 结构化内容兜底 Marshal；Content 为空且有 StructuredContent 时用后者。
+func resultText(res *sdkmcp.CallToolResult) string {
+	var parts []string
+	for _, c := range res.Content {
+		switch v := c.(type) {
+		case *sdkmcp.TextContent:
+			parts = append(parts, v.Text)
+		default:
+			if b, err := json.Marshal(c); err == nil {
+				parts = append(parts, string(b))
+			}
+		}
+	}
+	if len(parts) == 0 && res.StructuredContent != nil {
+		if b, err := json.Marshal(res.StructuredContent); err == nil {
+			parts = append(parts, string(b))
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// listAllTools 分页拉全部远程工具（Cursor 逐页至 NextCursor 为空）。
+func listAllTools(ctx context.Context, session *sdkmcp.ClientSession) ([]*sdkmcp.Tool, error) {
+	var out []*sdkmcp.Tool
+	cursor := ""
+	for {
+		res, err := session.ListTools(ctx, &sdkmcp.ListToolsParams{Cursor: cursor})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, res.Tools...)
+		if res.NextCursor == "" {
+			return out, nil
+		}
+		cursor = res.NextCursor
+	}
+}
+
+// exaReadOnlyTools 是 Exa 服务端无 Annotations 时按只读兜底的工具名白名单。
+var exaReadOnlyTools = map[string]bool{
+	"web_search_exa":          true,
+	"web_fetch_exa":           true,
+	"web_search_advanced_exa": true,
+}
+
+// isReadOnlyTool 判定远程工具是否只读：
+// Annotations 存在时用其 ReadOnlyHint；否则仅当服务端 id=="exa" 且工具在
+// 白名单内时判只读，其余一律按写处理（保守，宁可串行也不误放行）。
+func isReadOnlyTool(serverID string, t *sdkmcp.Tool) bool {
+	if t.Annotations != nil {
+		return t.Annotations.ReadOnlyHint
+	}
+	if serverID == builtinExaID {
+		return exaReadOnlyTools[t.Name]
+	}
+	return false
+}
+
+// toolParameters 把远程 InputSchema 归一为注册表 Parameters：
+// map[string]any 直接用；非 map（如 json.RawMessage 解出的其它形态）
+// 包一层 {type:object} 兜底并 warn。
+func toolParameters(cfg ServerConfig, t *sdkmcp.Tool) map[string]any {
+	if m, ok := t.InputSchema.(map[string]any); ok && m != nil {
+		return m
+	}
+	slog.Warn("MCP 工具 InputSchema 非 map 已兜底", "server", cfg.ID, "tool", t.Name)
+	return map[string]any{"type": "object", "properties": map[string]any{}}
+}
+
+// registeredName 生成注册名 mcp_<server>_<tool>，非法字符转 _。
+func registeredName(serverID, toolName string) string {
+	return "mcp_" + sanitizeName(serverID) + "_" + sanitizeName(toolName)
+}
+
+func sanitizeName(s string) string {
+	return strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' {
+			return r
+		}
+		return '_'
+	}, s)
+}
+
+func truncateErr(s string) string {
+	r := []rune(s)
+	if len(r) > errTruncateLen {
+		r = r[:errTruncateLen]
+	}
+	return string(r)
+}
+
+// Close 关闭全部已连接会话并清表。重复调用安全。
+func (m *Manager) Close() {
+	m.mu.Lock()
+	conns := m.conns
+	m.conns = map[string]*serverConn{}
+	m.mu.Unlock()
+	for id, c := range conns {
+		if err := c.session.Close(); err != nil {
+			slog.Warn("MCP 会话关闭失败", "server", id, "err", logging.ErrText(err, 200))
+		}
+	}
+}
+
+// headerRoundTripper 把配置 headers 注入每次出站请求（值永不打印、永不进日志）。
+type headerRoundTripper struct {
+	base    http.RoundTripper
+	headers map[string]string
+}
+
+func (h *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if len(h.headers) > 0 {
+		r2 := req.Clone(req.Context())
+		for k, v := range h.headers {
+			r2.Header.Set(k, v)
+		}
+		req = r2
+	}
+	base := h.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(req)
+}

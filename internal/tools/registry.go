@@ -1,17 +1,26 @@
 package tools
 
-import "sort"
+import (
+	"context"
+	"sort"
+	"sync"
+)
 
 // ToolDef 是最小工具定义。
+// Handler 非 nil 时该工具是外部派生工具（如 MCP 远程工具）：引擎执行时
+// 先经 Registry.ExecuteHandler 调它，handled=false 时才走内置 Execute 分发。
 type ToolDef struct {
 	Name        string
 	Description string
 	ReadOnly    bool
 	Parameters  map[string]any
+	Handler     func(ctx context.Context, argsJSON string) (Result, error)
 }
 
 // Registry 是工具注册表。
+// MCP 启动时并发注册远程工具，故以 RWMutex 保护 Register/Get/List。
 type Registry struct {
+	mu    sync.RWMutex
 	tools map[string]ToolDef
 }
 
@@ -126,6 +135,8 @@ func NewRegistry() *Registry {
 
 // Register 注册工具。
 func (r *Registry) Register(t ToolDef) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.tools == nil {
 		r.tools = map[string]ToolDef{}
 	}
@@ -134,16 +145,31 @@ func (r *Registry) Register(t ToolDef) {
 
 // Get 取工具定义。
 func (r *Registry) Get(name string) (ToolDef, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	t, ok := r.tools[name]
 	return t, ok
 }
 
 // List 列出全部工具（按 Name 排序，稳定输出供 prompt/单测断言）。
 func (r *Registry) List() []ToolDef {
+	r.mu.RLock()
 	out := make([]ToolDef, 0, len(r.tools))
 	for _, t := range r.tools {
 		out = append(out, t)
 	}
+	r.mu.RUnlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// ExecuteHandler 若工具带有 Handler（MCP 等外部工具）则调它并回 handled=true；
+// 无 Handler 或工具不在注册表中回 handled=false，由引擎走原内置分发。
+func (r *Registry) ExecuteHandler(ctx context.Context, name, argsJSON string) (Result, bool, error) {
+	def, ok := r.Get(name)
+	if !ok || def.Handler == nil {
+		return Result{}, false, nil
+	}
+	res, err := def.Handler(ctx, argsJSON)
+	return res, true, err
 }

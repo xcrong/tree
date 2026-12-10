@@ -35,6 +35,7 @@ import type {
   Block,
   Branch,
   DefaultsInfo,
+  MCPServerInfo,
   Message,
   ProviderInfo,
   ProviderModelsResult,
@@ -425,6 +426,14 @@ export function deleteProvider(id: string): Promise<void> {
 
 export function fetchProviderModels(id: string): Promise<ProviderModelsResult> {
   return req<ProviderModelsResult>(`/api/providers/${encodeURIComponent(id)}/models`);
+}
+
+// MCP 服务器只读列表：GET /api/mcp/servers -> {servers:[{id,url,enabled,connected,error?,tools}]}。
+// 未启用 MCP 时后端回空列表（200 不 404）；失败抛后端 {error} 原文，调用方显示不可达。
+export function getMCPServers(): Promise<MCPServerInfo[]> {
+  return req<{ servers: MCPServerInfo[] }>("/api/mcp/servers").then(
+    (r) => r.servers ?? [],
+  );
 }
 
 export function getDefaults(): Promise<DefaultsInfo> {

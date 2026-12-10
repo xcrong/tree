@@ -1,0 +1,387 @@
+package transport
+
+import (
+	"time"
+
+	"github.com/xcrong/tree/internal/session"
+)
+
+// ProviderInfo 是 GET /api/providers 的一项：当前值标 Current。
+// kind/baseUrl/keySource/model/modelProfiles 仅描述配置
+// （keySource 为来源描述，永不含明文；model 为当前/推荐模型，非独立配置项）。
+type ProviderInfo struct {
+	ID            string            `json:"id"`
+	Kind          string            `json:"kind,omitempty"`
+	BaseURL       string            `json:"baseUrl,omitempty"`
+	KeySource     string            `json:"keySource,omitempty"`
+	Model         string            `json:"model,omitempty"`
+	ModelProfiles []ModelProfileDTO `json:"modelProfiles,omitempty"`
+	Current       bool              `json:"current"`
+}
+
+// ModelProfileDTO 是单模型结构化档案的传输形态。
+// contextTokens/maxOutputTokens 为 0 表示未知（省略）；
+// parallelToolCalls/systemPromptUpdates 为 nil 表示未知（省略）。
+type ModelProfileDTO struct {
+	ID                  string   `json:"id"`
+	ContextTokens       int      `json:"contextTokens,omitempty"`
+	MaxOutputTokens     int      `json:"maxOutputTokens,omitempty"`
+	ThinkingOptions     []string `json:"thinkingOptions,omitempty"`
+	ParallelToolCalls   *bool    `json:"parallelToolCalls,omitempty"`
+	SystemPromptUpdates *bool    `json:"systemPromptUpdates,omitempty"`
+}
+
+// ProviderWrite 是 POST/PUT /api/providers 的写入体（transport DTO，不含 providers 依赖）。
+// 更新时三 Key 全空=保持原样；ModelProfiles 为指针语义：
+// 未传（nil）=保持原样，传了=整体替换（空数组清空档案，后端 400）。
+// 模型不在此写：当前模型只经 POST /api/providers/current 与 [defaults].model 落盘。
+type ProviderWrite struct {
+	ID            string             `json:"id"`
+	Kind          string             `json:"kind"`
+	BaseURL       string             `json:"baseUrl"`
+	ModelProfiles *[]ModelProfileDTO `json:"modelProfiles,omitempty"`
+	APIKey        string             `json:"apiKey,omitempty"`
+	APIKeyEnv     string             `json:"apiKeyEnv,omitempty"`
+	APIKeyFile    string             `json:"apiKeyFile,omitempty"`
+}
+
+// KindDefaultDTO 是 defaults.kinds.<kind> 的供应商+模型引用。
+type KindDefaultDTO struct {
+	Provider       string `json:"provider,omitempty"`
+	Model          string `json:"model,omitempty"`
+	ThinkingEffort string `json:"thinkingEffort,omitempty"`
+}
+
+// DefaultsInfo 是 GET/PUT /api/config/defaults 的 DTO。
+type DefaultsInfo struct {
+	Provider string                    `json:"provider"`
+	Model    string                    `json:"model,omitempty"`
+	Kinds    map[string]KindDefaultDTO `json:"kinds,omitempty"`
+}
+
+// ModelDetailDTO 是模型发现详情：是否支持思考及档位，外加上下文与输出上限
+// （未知时为 0，省略）。
+type ModelDetailDTO struct {
+	Model           string   `json:"model"`
+	Reasoning       bool     `json:"reasoning"`
+	ReasoningLevels []string `json:"reasoningLevels,omitempty"`
+	ContextTokens   int      `json:"contextTokens,omitempty"`
+	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
+}
+
+// ProviderModelsResult 是 GET /api/providers/{id}/models 的回包。
+type ProviderModelsResult struct {
+	Models  []string         `json:"models"`
+	Source  string           `json:"source"` // upstream|configured
+	Error   string           `json:"error,omitempty"`
+	Details []ModelDetailDTO `json:"details,omitempty"`
+}
+
+// UpdateInfo 是 GET /api/version 的回包（小驼峰键）。
+type UpdateInfo struct {
+	CurrentVersion string `json:"currentVersion"`
+	LatestVersion  string `json:"latestVersion"`
+	HasUpdate      bool   `json:"hasUpdate"`
+	Cached         bool   `json:"cached"`
+	CanRollback    bool   `json:"canRollback"`
+	ReleaseName    string `json:"releaseName,omitempty"`
+	ReleaseBody    string `json:"releaseBody,omitempty"`
+	ReleaseURL     string `json:"releaseURL,omitempty"`
+	PublishedAt    string `json:"publishedAt,omitempty"`
+	Warning        string `json:"warning,omitempty"`
+}
+
+// UpdateResult 是 POST /api/update 与 POST /api/rollback 的回包。
+type UpdateResult struct {
+	Updated         bool   `json:"updated"`
+	Version         string `json:"version,omitempty"`
+	AlreadyUpToDate bool   `json:"alreadyUpToDate,omitempty"`
+	Message         string `json:"message,omitempty"`
+}
+
+// ---------- DTO ----------
+
+type workspaceDTO struct {
+	Path     string   `json:"path"`
+	Repo     string   `json:"repo"`
+	Scope    []string `json:"scope"`
+	ReadOnly bool     `json:"readOnly"`
+}
+
+// usageDTO 是 Thread/SubThread 元数据里的累计用量：输入/输出/缓存命中（Hit）。
+// 后端 Go struct 无 json tag 时键首字母大写，前端解析时大小兼容；此处显式小驼峰。
+type usageDTO struct {
+	InputTokens  int `json:"inputTokens"`
+	OutputTokens int `json:"outputTokens"`
+	CachedTokens int `json:"cachedTokens"`
+}
+
+// threadSummaryDTO 是 Thread/SubThread 列表项：Thread 的 parentThreadId 为空，
+// SubThread 的 children 恒空（子会话禁开子）。
+// 旧键 depth/parentId/goal 作废：goal→title，provider 别名作废（只留 providerId）。
+type threadSummaryDTO struct {
+	ID             string             `json:"id"`
+	BranchID       string             `json:"branchId"`
+	ParentThreadID string             `json:"parentThreadId,omitempty"`
+	Kind           session.ThreadKind `json:"kind"`
+	Title          string             `json:"title"`
+	Status         session.Status     `json:"status"`
+	ProviderID     string             `json:"providerId,omitempty"`
+	Model          string             `json:"model,omitempty"`
+	ThinkingEffort string             `json:"thinkingEffort"`
+	Workspaces     []workspaceDTO     `json:"workspaces"`
+	Usage          usageDTO           `json:"usage"`
+}
+
+type blockDTO struct {
+	Kind   string `json:"kind"`
+	Text   string `json:"text"`
+	ToolID string `json:"toolId"`
+	Name   string `json:"name"`
+	Args   string `json:"args"`
+	IsErr  bool   `json:"isErr"`
+}
+
+type messageDTO struct {
+	Role   string     `json:"role"`
+	Blocks []blockDTO `json:"blocks"`
+}
+
+// threadDTO 是 Thread/SubThread 全量：摘要 + 子会话/消息/总结/audit。
+type threadDTO struct {
+	threadSummaryDTO
+	Children []string     `json:"children"`
+	Messages []messageDTO `json:"messages"`
+	Summary  string       `json:"summary"`
+	Verdict  string       `json:"verdict"`
+}
+
+// branchDTO 是项目筐：绑定单个项目文件夹（不可改）+ Thread ID。
+type branchDTO struct {
+	ID         string         `json:"id"`
+	Title      string         `json:"title"`
+	ThreadIDs  []string       `json:"threadIds"`
+	Workspaces []workspaceDTO `json:"workspaces"`
+}
+
+type eventDTO struct {
+	Type           string `json:"type"`
+	ThreadID       string `json:"threadId,omitempty"`
+	ParentThreadID string `json:"parentThreadId,omitempty"`
+	BranchID       string `json:"branchId,omitempty"`
+	TaskID         string `json:"taskId,omitempty"`
+	CallID         string `json:"callId,omitempty"`
+	Payload        any    `json:"payload"`
+	At             string `json:"at"`
+}
+
+func toWorkspaceDTO(w session.Workspace) workspaceDTO {
+	scope := w.Scope
+	if scope == nil {
+		scope = []string{}
+	}
+	return workspaceDTO{Path: w.Path, Repo: w.Repo, Scope: scope, ReadOnly: w.ReadOnly}
+}
+
+func toWorkspaces(ws []session.Workspace) []workspaceDTO {
+	out := make([]workspaceDTO, 0, len(ws))
+	for _, w := range ws {
+		out = append(out, toWorkspaceDTO(w))
+	}
+	return out
+}
+
+func toUsage(u session.Usage) usageDTO {
+	return usageDTO{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CachedTokens: u.CachedTokens}
+}
+
+func toThreadSummary(t session.Thread) threadSummaryDTO {
+	return threadSummaryDTO{
+		ID: t.ID, BranchID: t.BranchID, ParentThreadID: "",
+		Kind: t.Kind, Title: t.Title, Status: t.Status,
+		ProviderID: t.ProviderID, Model: t.Model, ThinkingEffort: t.ThinkingEffort, Workspaces: toWorkspaces(t.Workspaces),
+		Usage: toUsage(t.Usage),
+	}
+}
+
+func toSubThreadSummary(st session.SubThread) threadSummaryDTO {
+	return threadSummaryDTO{
+		ID: st.ID, BranchID: st.BranchID, ParentThreadID: st.ParentThreadID,
+		Kind: st.Kind, Title: st.Title, Status: st.Status,
+		ProviderID: st.ProviderID, Model: st.Model, ThinkingEffort: st.ThinkingEffort, Workspaces: toWorkspaces(st.Workspaces),
+		Usage: toUsage(st.Usage),
+	}
+}
+
+func toMessages(msgs []session.Message) []messageDTO {
+	out := make([]messageDTO, 0, len(msgs))
+	for _, m := range msgs {
+		blocks := make([]blockDTO, 0, len(m.Blocks))
+		for _, blk := range m.Blocks {
+			if dto, ok := toBlockDTO(blk); ok {
+				blocks = append(blocks, dto)
+			}
+		}
+		out = append(out, messageDTO{Role: m.Role, Blocks: blocks})
+	}
+	return out
+}
+
+func toThread(t session.Thread) threadDTO {
+	children := t.Children
+	if children == nil {
+		children = []string{}
+	}
+	return threadDTO{
+		threadSummaryDTO: toThreadSummary(t),
+		Children:         children, Messages: toMessages(t.Messages),
+		Summary: t.Summary, Verdict: t.Verdict,
+	}
+}
+
+func toSubThread(st session.SubThread) threadDTO {
+	return threadDTO{
+		threadSummaryDTO: toSubThreadSummary(st),
+		Children:         []string{}, Messages: toMessages(st.Messages),
+		Summary: st.Summary, Verdict: st.Verdict,
+	}
+}
+
+func toBranch(b session.Branch) branchDTO {
+	ids := b.ThreadIDs
+	if ids == nil {
+		ids = []string{}
+	}
+	return branchDTO{ID: b.ID, Title: b.Title, ThreadIDs: ids, Workspaces: toWorkspaces(b.Workspaces)}
+}
+
+// isReasoningKind 思考三类：落盘保留续链透传值，下发前端一律剥离。
+func isReasoningKind(kind string) bool {
+	switch kind {
+	case "reasoning", "reasoning_summary", "reasoning_encrypted":
+		return true
+	}
+	return false
+}
+
+// toBlockDTO 把 session.Block 转下发 DTO（不改入参，落盘不断链）：
+//   - reasoning_encrypted 直接过滤不发（加密原文永不到前端）；
+//   - 思考三类 Args 置空（思考块的 Args 借道透传 Signature，旧盘同理）；
+//   - Signature/Encrypted/Redacted 本就不在 DTO 字段里，天然不下发。
+func toBlockDTO(blk session.Block) (blockDTO, bool) {
+	if blk.Kind == "reasoning_encrypted" {
+		return blockDTO{}, false
+	}
+	args := blk.Args
+	if isReasoningKind(blk.Kind) {
+		args = ""
+	}
+	return blockDTO{
+		Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID,
+		Name: blk.Name, Args: args, IsErr: blk.IsErr,
+	}, true
+}
+
+// sanitizePayload 守 SSE 下发口：Payload 若携带 Thread/SubThread（或已序列化
+// 的 map 结构），同样走剥离口径，杜绝 signature/encrypted/redacted 外泄。
+// 纯字符串/布尔/providers.StreamEvent 无透传字段（仅增量），原样透传。
+func sanitizePayload(p any) any {
+	switch v := p.(type) {
+	case session.Thread:
+		return toThread(v)
+	case []session.Thread:
+		out := make([]threadDTO, 0, len(v))
+		for _, t := range v {
+			out = append(out, toThread(t))
+		}
+		return out
+	case session.SubThread:
+		return toSubThread(v)
+	case []session.SubThread:
+		out := make([]threadDTO, 0, len(v))
+		for _, st := range v {
+			out = append(out, toSubThread(st))
+		}
+		return out
+	case session.Block:
+		if dto, ok := toBlockDTO(v); ok {
+			return dto
+		}
+		return nil
+	case []session.Block:
+		out := make([]blockDTO, 0, len(v))
+		for _, blk := range v {
+			if dto, ok := toBlockDTO(blk); ok {
+				out = append(out, dto)
+			}
+		}
+		return out
+	case session.Message:
+		return messageDTO{Role: v.Role, Blocks: filterBlocks(v.Blocks)}
+	case []session.Message:
+		msgs := make([]messageDTO, 0, len(v))
+		for _, m := range v {
+			msgs = append(msgs, messageDTO{Role: m.Role, Blocks: filterBlocks(m.Blocks)})
+		}
+		return msgs
+	case map[string]any:
+		scrubReasoningMap(v)
+		return v
+	case []any:
+		for _, item := range v {
+			if m, ok := item.(map[string]any); ok {
+				scrubReasoningMap(m)
+			}
+		}
+		return v
+	default:
+		return p
+	}
+}
+
+func filterBlocks(blocks []session.Block) []blockDTO {
+	out := make([]blockDTO, 0, len(blocks))
+	for _, blk := range blocks {
+		if dto, ok := toBlockDTO(blk); ok {
+			out = append(out, dto)
+		}
+	}
+	return out
+}
+
+// scrubReasoningMap 递归口径外的兜底：map 含思考 kind 时删透传键、清空 args。
+func scrubReasoningMap(m map[string]any) {
+	kind, _ := m["kind"].(string)
+	if isReasoningKind(kind) {
+		for _, k := range []string{"signature", "Signature", "encrypted", "Encrypted", "redacted", "Redacted"} {
+			delete(m, k)
+		}
+		m["args"] = ""
+		m["Args"] = ""
+	}
+	for _, v := range m {
+		switch t := v.(type) {
+		case map[string]any:
+			scrubReasoningMap(t)
+		case []any:
+			for _, item := range t {
+				if mm, ok := item.(map[string]any); ok {
+					scrubReasoningMap(mm)
+				}
+			}
+		}
+	}
+}
+
+func fromEvent(e Event) eventDTO {
+	at := e.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	return eventDTO{
+		Type: string(e.Type), ThreadID: e.ThreadID,
+		ParentThreadID: e.ParentThreadID, BranchID: e.BranchID,
+		TaskID: e.TaskID, CallID: e.CallID,
+		Payload: sanitizePayload(e.Payload), At: at.Format(time.RFC3339),
+	}
+}

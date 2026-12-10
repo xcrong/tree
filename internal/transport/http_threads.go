@@ -1,0 +1,446 @@
+package transport
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/xcrong/tree/internal/session"
+)
+
+// resolveThread 按 ID 取 Thread 或 SubThread 全量（共用 th_ 序列，先主后子）。
+func (s *Server) resolveThread(id string) (threadDTO, bool) {
+	if t, ok := s.eng.GetThread(id); ok {
+		return toThread(t), true
+	}
+	if st, ok := s.eng.GetSubThread(id); ok {
+		return toSubThread(st), true
+	}
+	return threadDTO{}, false
+}
+
+// listBranches 列项目筐（无归档态，全量）。
+func (s *Server) listBranches(w http.ResponseWriter, _ *http.Request) {
+	all := s.eng.ListBranches()
+	out := make([]branchDTO, 0, len(all))
+	for _, b := range all {
+		out = append(out, toBranch(b))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// createBranch 建项目筐：POST /api/branches {title?,path?}（201）。
+// path 为空表示临时会话；非空校验 Path 非空、绝对路径、存在且是目录，否则 400。
+// 只建筐+落盘，不跑 loop；空标题已绑定取 path Base、未绑定取"临时会话"。
+func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Title string `json:"title"`
+		Path  string `json:"path"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	var ws []session.Workspace
+	if p := strings.TrimSpace(req.Path); p != "" {
+		ws = []session.Workspace{{Path: p}}
+	}
+	b, err := s.eng.CreateBranch(r.Context(), strings.TrimSpace(req.Title), ws)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toBranch(b))
+}
+
+func (s *Server) getBranch(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("branchId")
+	b, ok := s.eng.GetBranch(id)
+	if !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("项目 %s 不存在", id))
+		return
+	}
+	writeJSON(w, http.StatusOK, toBranch(b))
+}
+
+// removeBranch 删项目筐：DELETE /api/branches/{branchId}，级联删筐下整棵子树
+// （运行中整单 409，不存在 404）。
+func (s *Server) removeBranch(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("branchId")
+	if _, ok := s.eng.GetBranch(id); !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("项目 %s 不存在", id))
+		return
+	}
+	if err := s.eng.DeleteBranch(id); err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+// listBranchThreads 列筐下 Thread 摘要（含归档，前端按 status 自行隐藏）。
+func (s *Server) listBranchThreads(w http.ResponseWriter, r *http.Request) {
+	branchID := r.PathValue("branchId")
+	if _, ok := s.eng.GetBranch(branchID); !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("项目 %s 不存在", branchID))
+		return
+	}
+	out := []threadSummaryDTO{}
+	for _, t := range s.eng.ListThreads(true) {
+		if t.BranchID == branchID {
+			out = append(out, toThreadSummary(t))
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// validateBinding 校验绑定的供应商存在性：空=继承回落跳过；
+// provs 为 nil=接口未启用跳过。模型保持自由填（候选仅提示，不做白名单），
+// 只拦错 ID 早 400，不落盘掩盖拼写错误。
+func (s *Server) validateBinding(providerID, model string) error {
+	providerID = strings.TrimSpace(providerID)
+	if providerID == "" || s.provs == nil {
+		return nil
+	}
+	for _, p := range s.provs.ListProviders() {
+		if p.ID == providerID {
+			return nil
+		}
+	}
+	return fmt.Errorf("供应商 %s 不存在", providerID)
+}
+
+// createThread 筐下建 Thread：POST /api/branches/{branchId}/threads
+// {title?, providerId?, model?, thinkingEffort?}（201 全量，workspaces 已作废：只随 Branch，不再单传）。
+// Thread 工作区从 Branch.Workspaces 快照拷贝派生；Branch 未绑定则兜底 /tmp/tree。
+// 空标题回退 DefaultThreadTitle（runLoop起手并行LLM精修）；provider 别名已作废，只认 providerId。
+func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
+	branchID := r.PathValue("branchId")
+	br, ok := s.eng.GetBranch(branchID)
+	if !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("项目 %s 不存在", branchID))
+		return
+	}
+	var req struct {
+		Title          string `json:"title"`
+		ProviderID     string `json:"providerId"`
+		Model          string `json:"model"`
+		ThinkingEffort string `json:"thinkingEffort"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if len(br.Workspaces) > 1 {
+		writeErr(w, r, http.StatusInternalServerError, fmt.Errorf("项目 %s 绑定了多个文件夹", branchID))
+		return
+	}
+	var ws []session.Workspace
+	if len(br.Workspaces) == 1 {
+		w := br.Workspaces[0]
+		ws = []session.Workspace{{
+			Path: w.Path, Repo: w.Repo,
+			Scope:    append([]string(nil), w.Scope...),
+			ReadOnly: w.ReadOnly,
+		}}
+	} else {
+		tmp, err := session.EnsureTempWorkspace()
+		if err != nil {
+			writeErr(w, r, http.StatusInternalServerError, err)
+			return
+		}
+		ws = []session.Workspace{tmp}
+	}
+	providerID := strings.TrimSpace(req.ProviderID)
+	if err := s.validateBinding(providerID, strings.TrimSpace(req.Model)); err != nil {
+		writeErr(w, r, http.StatusBadRequest, err)
+		return
+	}
+	effort := strings.ToLower(strings.TrimSpace(req.ThinkingEffort))
+	switch effort {
+	case "", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max":
+	default:
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("思考强度非法 %q，应为空或 off|none|minimal|low|medium|high|xhigh|max", effort))
+		return
+	}
+	t := s.eng.CreateThreadWithProviderEffort(r.Context(), strings.TrimSpace(req.Title), ws, providerID, strings.TrimSpace(req.Model), effort)
+	if err := s.eng.AttachThread(branchID, t.ID); err != nil {
+		writeErr(w, r, http.StatusInternalServerError, err)
+		return
+	}
+	fresh, ok := s.eng.GetThread(t.ID)
+	if !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", t.ID))
+		return
+	}
+	writeJSON(w, http.StatusCreated, toThread(fresh))
+}
+
+// getThread 取 Thread 或 SubThread 全量（共用 th_ 序列，先主后子）。
+func (s *Server) getThread(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	dto, ok := s.resolveThread(id)
+	if !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+		return
+	}
+	writeJSON(w, http.StatusOK, dto)
+}
+
+func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Blocks []BlockInput `json:"blocks"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	// 无兼容：只收有序 blocks；缺 blocks 即 400（未知键直接忽略）。
+	if len(req.Blocks) == 0 {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("blocks 为空：至少一段非空文本或一个合法附件图片"))
+		return
+	}
+	taskID, err := s.eng.PromptBlocks(r.Context(), id, req.Blocks)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"taskId": taskID})
+}
+
+// steer 空挡插入：收有序 blocks（同 prompt 口径），调 eng.SteerBlocks。
+// 空闲行为同 prompt（200 新 taskId）；跑中只追加落盘（200 空 taskId），当前 loop 在下一迭代边界消费，不 cancel。
+// 缺 blocks 400，校验/映射口径同 prompt。
+func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Blocks []BlockInput `json:"blocks"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	// 无兼容：只收有序 blocks；缺 blocks 即 400（未知键直接忽略）。
+	if len(req.Blocks) == 0 {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("blocks 为空：至少一段非空文本或一个合法附件图片"))
+		return
+	}
+	taskID, err := s.eng.SteerBlocks(r.Context(), id, req.Blocks)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"taskId": taskID})
+}
+
+// uploadAttachment 上传单张图片：POST /api/threads/{id}/attachments
+// （multipart form，字段名 image/file 二选一兼容，filename 仅提示）。
+// mime 白名单 image/png|image/jpeg|image/webp（part 头或嗅探），单文件 5MB 拦
+// （经 session.SaveAttachment 配额口径）；成功 201 {attId,mime,size,url}。
+func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := s.eng.GetThread(id); !ok {
+		if _, ok := s.eng.GetSubThread(id); !ok {
+			writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+			return
+		}
+	}
+	// multipart 开销上浮：6MB 截断，超限由尺寸口径转 400。
+	r.Body = http.MaxBytesReader(w, r.Body, 6<<20)
+	if err := r.ParseMultipartForm(6 << 20); err != nil {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("multipart 解析失败: %v", err))
+		return
+	}
+	var fdata io.Reader
+	var fname, partCT string
+	var fcloser io.Closer
+	got := false
+	for _, field := range []string{"image", "file"} {
+		f, hdr, ferr := r.FormFile(field)
+		if ferr != nil {
+			continue
+		}
+		fdata = f
+		fcloser = f
+		fname = hdr.Filename
+		partCT = hdr.Header.Get("Content-Type")
+		got = true
+		break
+	}
+	if !got {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("缺少图片字段（image/file 二选一）"))
+		return
+	}
+	defer fcloser.Close()
+	data, err := io.ReadAll(io.LimitReader(fdata, session.MaxAttachmentBytes+1))
+	if err != nil {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("图片读取失败: %v", err))
+		return
+	}
+	if len(data) == 0 {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("图片为空"))
+		return
+	}
+	if len(data) > session.MaxAttachmentBytes {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("会话 %s 附件过大（%d 字节，上限 %d）", id, len(data), session.MaxAttachmentBytes))
+		return
+	}
+	mime := normalizeImageMIME(partCT, data)
+	if mime == "" {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("附件 mime 非法 %q，仅支持 image/png,image/jpeg,image/webp", partCT))
+		return
+	}
+	attID, err := session.SaveAttachment(s.eng.StoreDir(), id, fname, mime, data)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"attId": attID, "mime": mime, "size": len(data),
+		"url": "/api/threads/" + id + "/attachments/" + attID,
+	})
+}
+
+// downloadAttachment 回读单张图片：GET /api/threads/{id}/attachments/{attId}。
+// 按 mime 设 Content-Type，二进制直回；thread 不存在 404，attID 非法 400，
+// 文件缺失 404（越权=跨 thread 读自然落空→404）。防 ../ 逃逸经 session 校验。
+func (s *Server) downloadAttachment(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	attID := r.PathValue("attId")
+	if _, ok := s.eng.GetThread(id); !ok {
+		if _, ok := s.eng.GetSubThread(id); !ok {
+			writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+			return
+		}
+	}
+	data, mime, err := session.OpenAttachment(s.eng.StoreDir(), id, attID)
+	if err != nil {
+		msg := err.Error()
+		// 缺文件（跨 thread 越权同口径）→404；ID 非法/目录未启用→400。
+		if strings.Contains(msg, "no such file") || strings.Contains(msg, "not exist") ||
+			strings.Contains(msg, "读失败") {
+			writeErr(w, r, http.StatusNotFound, fmt.Errorf("附件 %s 不存在", attID))
+			return
+		}
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+// normalizeImageMIME 定上传 mime：part 头优先（归一 image/jpg→jpeg），
+// 空或 octet-stream 则嗅探；非白名单回 "" 由调用方 400。
+func normalizeImageMIME(partCT string, data []byte) string {
+	ct := strings.TrimSpace(strings.SplitN(partCT, ";", 2)[0])
+	ct = strings.ToLower(ct)
+	if ct == "image/jpg" {
+		ct = "image/jpeg"
+	}
+	if ct == "" || ct == "application/octet-stream" {
+		sniffed := http.DetectContentType(data)
+		sniffed = strings.TrimSpace(strings.SplitN(sniffed, ";", 2)[0])
+		ct = strings.ToLower(sniffed)
+		if ct == "image/jpg" {
+			ct = "image/jpeg"
+		}
+	}
+	switch ct {
+	case "image/png", "image/jpeg", "image/webp":
+		return ct
+	default:
+		return ""
+	}
+}
+
+func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.eng.Interrupt(id); err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func (s *Server) removeThread(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := s.eng.GetThread(id); ok {
+		if err := s.eng.DeleteThread(id); err != nil {
+			writeErr(w, r, statusFor(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	if _, ok := s.eng.GetSubThread(id); ok {
+		if err := s.eng.DeleteSubThread(id); err != nil {
+			writeErr(w, r, statusFor(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+}
+
+func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Archived bool `json:"archived"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if _, ok := s.eng.GetThread(id); ok {
+		if err := s.eng.ArchiveThread(id, req.Archived); err != nil {
+			writeErr(w, r, statusFor(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	if _, ok := s.eng.GetSubThread(id); ok {
+		if err := s.eng.ArchiveSubThread(id, req.Archived); err != nil {
+			writeErr(w, r, statusFor(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{})
+		return
+	}
+	writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+}
+
+// setThreadProvider 只改主会话显式（底栏用）：provider 为空且 model 非空 400；子会话 400 去设置 Subagents。
+func (s *Server) setThreadProvider(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		ProviderID     string  `json:"providerId"`
+		Model          string  `json:"model"`
+		ThinkingEffort *string `json:"thinkingEffort,omitempty"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	providerID := strings.TrimSpace(req.ProviderID)
+	model := strings.TrimSpace(req.Model)
+	if providerID == "" && model != "" {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("provider 为空时 model 须为空"))
+		return
+	}
+	// 复用创建时的校验口径：只拦错 ID，模型保持自由填。
+	if err := s.validateBinding(providerID, model); err != nil {
+		writeErr(w, r, http.StatusBadRequest, err)
+		return
+	}
+	// 三字段一次原子写：强度非法时 provider/model 不落盘（effort 未传=nil 不动存量）。
+	if err := s.eng.SetThreadProviderWithEffort(id, providerID, model, req.ThinkingEffort); err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	dto, ok := s.resolveThread(id)
+	if !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+		return
+	}
+	writeJSON(w, http.StatusOK, dto)
+}

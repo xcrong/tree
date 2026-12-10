@@ -27,8 +27,10 @@ import (
 	"github.com/xcrong/tree"
 	"github.com/xcrong/tree/internal/engine"
 	"github.com/xcrong/tree/internal/logging"
+	"github.com/xcrong/tree/internal/mcp"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/tools"
 	"github.com/xcrong/tree/internal/transport"
 	"github.com/xcrong/tree/internal/version"
 )
@@ -87,7 +89,8 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 		return fmt.Errorf("构建供应商 %s 失败: %w", current, err)
 	}
 	bus := transport.NewEventBus()
-	eng := engine.New(p, bus, nil)
+	reg := tools.NewRegistry()
+	eng := engine.New(p, bus, reg)
 	// 会话持久化：先 Load 全量（含归档，前端按 status 自行隐藏/取消归档）。
 	sessDir := session.ThreadsDir()
 	eng.SetStoreDir(sessDir)
@@ -121,8 +124,25 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 		kindMap[session.ThreadKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model}
 	}
 	eng.SetKindProviderDefaults(kindMap)
+	// MCP 远程工具：独立配置 ~/.config/tree/mcp.toml（不存在时幂等写入内置 Exa 预设）。
+	// 任何失败只 warn 后无 MCP 启动，绝不阻断服务。
+	mcpMgr := mcp.NewManager()
+	var mcpCfgs []mcp.ServerConfig
+	if mcpPath, perr := mcp.DefaultMCPConfigPath(); perr != nil {
+		slog.Warn("MCP 配置路径获取失败，跳过 MCP", "err", logging.ErrText(perr, 200))
+	} else if cfgs, lerr := mcp.LoadOrEnsure(mcpPath); lerr != nil {
+		slog.Warn("MCP 配置加载失败，跳过 MCP", "path", mcpPath, "err", logging.ErrText(lerr, 200))
+	} else {
+		mcpCfgs = cfgs
+	}
+	if len(mcpCfgs) > 0 {
+		mcpCtx, mcpCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		mcpMgr.Start(mcpCtx, mcpCfgs, reg)
+		mcpCancel()
+	}
 	srv := transport.NewServer(eng, bus, staticDir)
 	srv.SetProviders(ctl)
+	srv.SetMCP(mcpMgr)
 	srv.SetUpdater(newUpdater(version.Version))
 	// release 单二进制：内嵌 dist 兜底（磁盘 web/dist 仍优先，见 transport/static.go）。
 	if efs := webdist.EmbeddedDist(); efs != nil {
@@ -149,6 +169,7 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 			if err := eng.Sync(); err != nil {
 				slog.Warn("退出同步会话失败", "dir", sessDir, "err", logging.ErrText(err, 200))
 			}
+			mcpMgr.Close()
 			_ = hs.Close()
 		})
 	}

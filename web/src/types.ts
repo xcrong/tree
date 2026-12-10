@@ -224,6 +224,25 @@ export interface VersionInfo {
   warning?: string;
 }
 
+// MCP 远程工具（GET /api/mcp/servers -> {servers:[...]}，后端 mcp.ServerStatus 只读展示）。
+// tools 为已注册到引擎的远程工具：registeredName=注册名（mcp_<server>_<tool>），
+// remoteName=服务端原名，readOnly=true 表示只读（scout 子会话可见）。
+export interface MCPToolInfo {
+  registeredName: string;
+  remoteName: string;
+  description?: string;
+  readOnly: boolean;
+}
+
+export interface MCPServerInfo {
+  id: string;
+  url: string;
+  enabled: boolean;
+  connected: boolean;
+  error?: string;
+  tools: MCPToolInfo[];
+}
+
 // POST /api/update 与 POST /api/rollback 回包（后端 transport.UpdateResult）。
 // 无更新时 updated=false + alreadyUpToDate=true（200，不抛错）。
 export interface UpdateResult {

@@ -25,6 +25,7 @@ import ProviderCard from "./settings/ProviderCard";
 import ProviderForm from "./settings/ProviderForm";
 import DefaultsSection from "./settings/DefaultsSection";
 import UpdateSection from "./settings/UpdateSection";
+import McpSection from "./settings/McpSection";
 import {
   EMPTY_FORM,
   boolPtrToTri,
@@ -522,7 +523,8 @@ export default function Settings({
             />
           )}
           {activeTab === "update" && <UpdateSection online={online} />}
-          {activeTab !== "providers" && activeTab !== "subagents" && activeTab !== "update" && (
+          {activeTab === "mcp" && <McpSection online={online} />}
+          {activeTab !== "providers" && activeTab !== "subagents" && activeTab !== "update" && activeTab !== "mcp" && (
             <div>
               <h2 className="set-title">{[...NAV_TOP, ...NAV_AGENTS, ...NAV_SYS].find((x) => x.id === activeTab)?.label ?? activeTab}</h2>
               <p className="set-note">暂未实现，先用 LLM Providers / Subagents。</p>
