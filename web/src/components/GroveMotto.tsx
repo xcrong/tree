@@ -1,5 +1,5 @@
-// 空等位格言轮播：树木主题座右铭 + 一条真实使用小贴士，每 5s 换一条。
-// 只挂在空等位（LiveMarkdown 无字时），有字即卸载；换条时淡入上浮。
+// 工作期间格言轮播：树木主题座右铭 + 一条真实使用小贴士，每 5s 换一条。
+// 随整行树林恒挂在 LiveMarkdown 尾部，正文/thinking/tool 到达不卸载；换条时淡入上浮。
 import { useEffect, useState } from "react";
 
 const MOTTOS: { kind: "motto" | "tip"; text: string }[] = [

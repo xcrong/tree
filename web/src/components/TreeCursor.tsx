@@ -1,31 +1,11 @@
-// 流式进行中的小树：PixelTree 的 loading 封装（sapling 2× = 20×22）。
+// 工作期间恒显示整行树林：PixelTree 的 loading 封装，LiveMarkdown 挂载期间
+// （running 或有 live 缓冲）正文/thinking/tool 到达都不切换、不卸载。
+// TreeGrove 是一整行小树林，棵数以整行为上限，逐棵冒头，混排见 GROVE_ROUND。
 // 真生长（非整棵缩放）：地面常留，树干先冒头，树冠自下而上逐层叠出，
 // 长满稍作停留后清空重长；动效关掉时即静态整树。
-// TreeGrove 是一整行小树林：只用在空等位（一个字未出时），棵数以整行为上限，
-// 逐棵冒头；正文流式光标保持单棵，指准落点。混排见 GROVE_ROUND。
 import type { CSSProperties } from "react";
 import type { TreeKind } from "./PixelTree";
 import PixelTree from "./PixelTree";
-
-export default function TreeCursor({
-  decorative = false,
-  delay,
-}: {
-  decorative?: boolean;
-  delay?: string;
-}) {
-  return (
-    <span
-      className="tree-cursor"
-      role={decorative ? undefined : "img"}
-      aria-label={decorative ? undefined : "生成中"}
-      aria-hidden={decorative || undefined}
-      style={delay ? ({ "--tree-delay": delay } as CSSProperties) : undefined}
-    >
-      <PixelTree kind="sapling" scale={2} growth />
-    </span>
-  );
-}
 
 interface GroveTree {
   kind: TreeKind;

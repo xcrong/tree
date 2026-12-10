@@ -182,14 +182,10 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .px-b2 { animation: px-b2 var(--tree-grow); animation-delay: var(--tree-delay, 0s); }
 .px-b3 { animation: px-b3 var(--tree-grow); animation-delay: var(--tree-delay, 0s); }
 .px-b4 { animation: px-b4 var(--tree-grow); animation-delay: var(--tree-delay, 0s); }
-/* 空等位：林 + 格言上下叠放，格言 dim 小字、换条淡入上浮。
- * leaving：首字到达后不立刻卸载，先淡出再把高度收到 0（过渡跑完 JS 才卸载），
- * 避免约 50px 林块一帧塌掉的"咯噔"。
- * 高度过渡走 grid-template-rows 1fr→0fr 按真实内容高收缩（max-height 固定值会在
- * 远大于内容时前段不动、后段骤缩）；不支持该过渡的浏览器退化为淡出后卸载。 */
-.grove-waiting { display: grid; grid-template-rows: 1fr 1fr; gap: var(--tree-space-2); transition: opacity 0.26s var(--tree-ease), grid-template-rows 0.3s var(--tree-ease), gap 0.3s var(--tree-ease); }
+/* 工作期间恒在场：林 + 格言上下叠放，格言 dim 小字、换条淡入上浮；
+ * margin-top 与上文（正文/thinking）拉开间距，空等位时顶部略有间距。 */
+.grove-waiting { display: grid; grid-template-rows: 1fr 1fr; gap: var(--tree-space-2); margin-top: var(--tree-space-2); }
 .grove-waiting > * { min-height: 0; overflow: hidden; }
-.grove-waiting.leaving { opacity: 0; grid-template-rows: 0fr 0fr; gap: 0; }
 .grove-motto { margin: 0; font-size: 12px; color: var(--tree-text-dim); }
 .grove-motto-text { display: inline-block; animation: motto-in 0.6s var(--tree-ease); }
 @keyframes motto-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }

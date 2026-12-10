@@ -1,7 +1,7 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import TreeCursor, { TreeGrove } from "./TreeCursor";
+import { TreeGrove } from "./TreeCursor";
 import GroveMotto from "./GroveMotto";
 import { hasVisibleContent } from "../utils/visible";
 
@@ -87,7 +87,7 @@ const StableMarkdown = memo(function StableMarkdown({ source }: { source: string
   return <ReactMarkdown remarkPlugins={[remarkGfm]}>{source}</ReactMarkdown>;
 });
 
-// 流式尾块：thinking 纯文本 + 正文 markdown + tool 纯文本 + 光标。
+// 流式尾块：thinking 纯文本 + 正文 markdown + 整行树林 + tool 纯文本。
 // memo 按 string 浅比，已完成的历史不受它连带重解析（父重渲染时 props 不变即跳过）。
 const LiveMarkdown = memo(function LiveMarkdown({
   text,
@@ -154,27 +154,14 @@ const LiveMarkdown = memo(function LiveMarkdown({
     scroller.scrollTop = scroller.scrollHeight;
   }, [text, thinking, summary, tool]);
 
-  // 空位按可见字符判：前导空白（换行/空格）先到时仍算空等位，
-  // 小树林不提前换成单棵光标（见 utils/visible）。
+  // 各块按可见字符判是否渲染：前导空白（换行/空格）先到时不渲染对应块，
+  // 整行树林在 LiveMarkdown 挂载期间恒定在场、不随正文/thinking/tool 到达切换（见 utils/visible）。
   const hasText = hasVisibleContent(text);
   const hasThinking = hasVisibleContent(thinking);
   const hasSummary = hasVisibleContent(summary);
   const hasTool = hasVisibleContent(tool);
   // 正文按块边界切两段：前缀冻住（memo 值比较命中即零重解析），只有尾段每帧走 markdown。
   const [head, tail] = useMemo(() => splitStableMarkdown(text), [text]);
-
-  // 等首字的小树林（一行林 + 格言）：首字一到不立刻卸载——约 50px 高度一帧塌掉是明显的"咯噔"。
-  // 先淡出、同帧把高度过渡收到 0，过渡跑完（320ms）再卸载，林下方内容随收缩平滑上移。
-  const anyOut = hasText || hasThinking || hasSummary;
-  const [showGrove, setShowGrove] = useState(() => !anyOut);
-  useEffect(() => {
-    if (!anyOut) {
-      setShowGrove(true);
-      return;
-    }
-    const id = setTimeout(() => setShowGrove(false), 320);
-    return () => clearTimeout(id);
-  }, [anyOut]);
 
   return (
     <div className="live-plain" ref={ref}>
@@ -191,15 +178,12 @@ const LiveMarkdown = memo(function LiveMarkdown({
         <div className="md-body live-md">
           {head !== "" && <StableMarkdown source={head} />}
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{normalizePartialMarkdown(tail)}</ReactMarkdown>
-          <TreeCursor />
         </div>
       )}
-      {showGrove && (
-        <div className={`grove-waiting${anyOut ? " leaving" : ""}`}>
-          <TreeGrove />
-          <GroveMotto />
-        </div>
-      )}
+      <div className="grove-waiting">
+        <TreeGrove />
+        <GroveMotto />
+      </div>
       {hasTool && <pre className="live-tool">{tool}</pre>}
     </div>
   );
