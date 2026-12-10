@@ -312,7 +312,7 @@ export default memo(function Sidebar({
     // 直接子会话中处于 running 的数量，供行元信息展示。
     const runningKids = kids.filter((k) => k.status === "running").length;
     const canDelete = !running;
-    const canArchive = true;
+    const canArchive = !running;
     return (
       <div className="tree-item" key={t.id}>
         <div className={`tree-row${t.id === selectedThreadId ? " active" : ""}${archived ? " is-archived" : ""}`}>
@@ -391,7 +391,7 @@ export default memo(function Sidebar({
                 <TrashIcon />
               </button>
             )}
-            {canArchive && armedId !== t.id && (
+            {canArchive && armedId !== t.id ? (
               <button
                 className="icon-btn status-icon-btn"
                 title={archived ? "取消归档" : "归档"}
@@ -400,7 +400,16 @@ export default memo(function Sidebar({
               >
                 <ArchiveIcon />
               </button>
-            )}
+            ) : running ? (
+              <button
+                className="icon-btn status-icon-btn"
+                title="运行中，稍后重试"
+                aria-label="归档（运行中不可归档）"
+                disabled
+              >
+                <ArchiveIcon />
+              </button>
+            ) : null}
           </span>
         </div>
         {kids.length > 0 && !isCollapsed && (
