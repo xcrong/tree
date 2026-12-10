@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -12,7 +14,7 @@ import (
 )
 
 // branches.go：项目筐（Branch）的建/查/挂载。
-// Branch 只装 Thread ID，不跑 LLM；Thread 经 AttachThread 挂到筐下，
+// Branch 绑定单个项目文件夹（不可改），Thread 经 AttachThread 挂到筐下，
 // 落盘与会话同目录（br_*.json），LoadThreads/Sync 一并处理。
 
 // nextBranchID 生成 br_N（调用方须持有 e.mu）。
@@ -20,20 +22,54 @@ func (e *Engine) nextBranchID() string {
 	return fmt.Sprintf("br_%d", e.branchSeq.Add(1))
 }
 
-// CreateBranch 建项目筐：只建筐+落盘，不跑 loop。
-// title 空/空白回退 DefaultBranchTitle。
-func (e *Engine) CreateBranch(_ context.Context, title string) session.Branch {
+// CreateBranch 建项目筐：绑定单个项目文件夹（不可改），只建筐+落盘，不跑 loop。
+// ws 为空表示临时会话；非空须恰为 1 个，且 Path 非空、为绝对路径、
+// os.Stat 存在且是目录，否则整单报错。title 空时已绑定取 filepath.Base(path)、
+// 未绑定取"临时会话"。
+func (e *Engine) CreateBranch(_ context.Context, title string, ws []session.Workspace) (session.Branch, error) {
+	if len(ws) > 1 {
+		return session.Branch{}, fmt.Errorf("Branch 只绑定单个文件夹，实际 %d 个", len(ws))
+	}
+	if len(ws) == 1 {
+		if ws[0].Path == "" {
+			return session.Branch{}, fmt.Errorf("工作区 0 Path 为空")
+		}
+		if !filepath.IsAbs(ws[0].Path) {
+			return session.Branch{}, fmt.Errorf("工作区 0 Path 须为绝对路径：%q", ws[0].Path)
+		}
+		fi, err := os.Stat(ws[0].Path)
+		if err != nil {
+			return session.Branch{}, fmt.Errorf("工作区 Path 须指向已存在的目录：%q: %v", ws[0].Path, err)
+		}
+		if !fi.IsDir() {
+			return session.Branch{}, fmt.Errorf("工作区 Path 须为目录：%q", ws[0].Path)
+		}
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		if len(ws) == 1 {
+			title = filepath.Base(ws[0].Path)
+			if title == "" || title == "." {
+				title = session.TempBranchTitle
+			}
+		} else {
+			title = session.TempBranchTitle
+		}
+	}
+	cp := make([]session.Workspace, 0, len(ws))
+	for _, w := range ws {
+		cp = append(cp, session.Workspace{
+			Path: w.Path, Repo: w.Repo,
+			Scope:    append([]string(nil), w.Scope...),
+			ReadOnly: w.ReadOnly,
+		})
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if strings.TrimSpace(title) == "" {
-		title = session.DefaultBranchTitle
-	} else {
-		title = strings.TrimSpace(title)
-	}
-	b := &session.Branch{ID: e.nextBranchID(), Title: title, ThreadIDs: []string{}}
+	b := &session.Branch{ID: e.nextBranchID(), Title: title, ThreadIDs: []string{}, Workspaces: cp}
 	e.branches[b.ID] = b
 	e.saveBranchLocked(b)
-	return *b
+	return *b, nil
 }
 
 // GetBranch 取项目筐快照。

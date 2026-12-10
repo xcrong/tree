@@ -55,7 +55,7 @@ type BlockInput struct {
 }
 
 type Engine interface {
-	CreateBranch(ctx context.Context, title string) session.Branch
+	CreateBranch(ctx context.Context, title string, ws []session.Workspace) (session.Branch, error)
 	GetBranch(id string) (session.Branch, bool)
 	ListBranches() []session.Branch
 	AttachThread(branchID, threadID string) error
@@ -79,8 +79,6 @@ type Engine interface {
 	DeleteSubThread(subID string) error
 	ArchiveThread(threadID string, archived bool) error
 	ArchiveSubThread(subID string, archived bool) error
-	// SetWorkspaces 整体替换会话工作区（空会话事后绑定的补救口）。
-	SetWorkspaces(threadID string, ws []session.Workspace) error
 	// SetThreadProvider 只改主会话显式（底栏用）；子会话拒绝，模型走设置 Subagents。
 	SetThreadProvider(threadID, providerID, model string) error
 	ListThreads(includeArchived bool) []session.Thread

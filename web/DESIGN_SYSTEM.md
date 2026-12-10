@@ -122,13 +122,13 @@
 
 ### 3.7 StatusBar（统一底栏，全宽沉底）
 
-`footer.statusbar` 全宽（`grid-column: 1 / -1`），左状态右配置：左侧 `.status-left` 放后端圆点（空闲只留圆点不占文案，running/失败等才显文字，`.status-dot.ok／busy／err／off` 区分）＋ provider／model 组合 `select`（文案 `provider / model`，默认项 `provider / （默认）`）＋ `.status-item.dim` 的 usage；右侧 `.status-right` 放主题图标按钮＋设置齿轮（同尺寸 `.status-icon-btn` 28px 盒装 16px SVG：主题 ☀太阳／月亮／显示器循环浅色／深色／跟随系统，设置齿轮 SVG）。
+`footer.statusbar` 全宽（`grid-column: 1 / -1`），左信息右操作：左侧 `.status-left` 放后端圆点（空闲只留圆点不占文案，running/失败等才显文字，`.status-dot.ok／busy／err／off` 区分）＋ `.status-path` 当前会话工作区路径（等宽小字、超长省略、悬停看全路径）＋ `.status-item.dim` 的 usage；右侧 `.status-right` 放 provider／model 组合 `select`（文案 `provider / model`，默认项 `provider / （默认）`）＋主题图标按钮＋设置齿轮（同尺寸 `.status-icon-btn` 28px 盒装 16px SVG：主题 ☀太阳／月亮／显示器循环浅色／深色／跟随系统，设置齿轮 SVG）。
 
 ## 4. 页面规范（三段式）
 
 `.app { grid-template-columns: 260px 1fr; grid-template-rows: 1fr 36px; height: 100vh }`：
 
-- **侧栏 260px**（`.sidebar`，只占首行 `grid-row: 1`）：`.sidebar-head`（标题＋`.new-btn`）→ `.sidebar-sub` 分组小字 → `.tree`（Branch → Thread → SubThread 三级，子级 `.tree-children` 左缩 13px＋竖线）→ `.sidebar-foot`（归档过滤 link＋右侧计数，不放全局设置）。
+- **侧栏 260px**（`.sidebar`，只占首行 `grid-row: 1`）：顶部 `.sidebar-new`（全宽药丸主按钮 `.new-dialog-btn` 新建 Thread＋幽灵风 `.new-project-btn` 新建项目，走 BranchDialog 标题＋目录选择，空目录即临时会话）→ `.tree` 森林文件树（Branch 根节点：折叠箭头＋文件夹形＋标题＋计数，hover 出 `+` 在此筐建 Thread，空筐行内给新建入口；多筐并存、节点独立开合（展开 A 不收起 B、不碰主视图选中），首次展开懒加载该筐；其下 `.tree-children` 挂 Thread→SubThread，子级左缩 13px＋竖线；Thread 行无 `+` 开子入口，开子只走 agent 的 spawn 工具调用，历史展示卡保留）→ `.sidebar-foot`（归档过滤 link＋右侧计数，不放全局设置）。空库（无 Branch）侧栏与中央同时给空态引导新建项目。
 - **中央单文档**（`.main`）：顶部 `.top-pinned` 双列钉住区 → `.scroll` 滚动区 → `.stream`（`max-width: 860px`，全宽左对齐无气泡）。块顺序：`h1.stream-title` → `.user-quote` 引用（左 3px 竖线）→ `.md-body` markdown（`pre` 走 code 块底，行内 `code` 走 inline 底，`a` 走 accent）→ `.toolrun`／`.reasoning-block`／`.subthread`／`.dispatch-card`／`.done-line` → 流式 `.live-plain`（去卡片化缀尾，`.tree-cursor` 单棵生长光标／空等位 `.tree-grove` 一整行小树林，上限一行、逐棵冒头）＋ `.grove-motto` 格言轮播 → 尾部 `.tail-input`（流最后一个可编辑段落，无边框无底色非 composer 卡，`min-height 96px＋padding-bottom 40vh` 吃掉剩余空间）。
 - **统一底栏 36px**（`.statusbar`，`grid-column: 1 / -1` 全宽沉底，左 `.status-left` 状态、右 `.status-right` 配置）。
 

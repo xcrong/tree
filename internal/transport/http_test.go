@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -49,17 +50,49 @@ func (f *fakeStore) nextThreadID() string {
 	return fmt.Sprintf("th_%d", f.tseq)
 }
 
-func (f *fakeStore) CreateBranch(_ context.Context, title string) session.Branch {
+func (f *fakeStore) CreateBranch(_ context.Context, title string, ws []session.Workspace) (session.Branch, error) {
+	if len(ws) > 1 {
+		return session.Branch{}, fmt.Errorf("Branch 只绑定单个文件夹，实际 %d 个", len(ws))
+	}
+	if len(ws) == 1 {
+		if ws[0].Path == "" {
+			return session.Branch{}, fmt.Errorf("工作区 0 Path 为空")
+		}
+		if !filepath.IsAbs(ws[0].Path) {
+			return session.Branch{}, fmt.Errorf("工作区 0 Path 须为绝对路径：%q", ws[0].Path)
+		}
+		fi, err := os.Stat(ws[0].Path)
+		if err != nil {
+			return session.Branch{}, fmt.Errorf("工作区 Path 须指向已存在的目录：%q: %v", ws[0].Path, err)
+		}
+		if !fi.IsDir() {
+			return session.Branch{}, fmt.Errorf("工作区 Path 须为目录：%q", ws[0].Path)
+		}
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		if len(ws) == 1 {
+			title = filepath.Base(ws[0].Path)
+			if title == "" || title == "." {
+				title = session.TempBranchTitle
+			}
+		} else {
+			title = session.TempBranchTitle
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if strings.TrimSpace(title) == "" {
-		title = session.DefaultBranchTitle
-	} else {
-		title = strings.TrimSpace(title)
+	cp := make([]session.Workspace, 0, len(ws))
+	for _, w := range ws {
+		cp = append(cp, session.Workspace{
+			Path: w.Path, Repo: w.Repo,
+			Scope:    append([]string(nil), w.Scope...),
+			ReadOnly: w.ReadOnly,
+		})
 	}
-	b := &session.Branch{ID: f.nextBranchID(), Title: title, ThreadIDs: []string{}}
+	b := &session.Branch{ID: f.nextBranchID(), Title: title, ThreadIDs: []string{}, Workspaces: cp}
 	f.branches[b.ID] = b
-	return *b
+	return *b, nil
 }
 
 func (f *fakeStore) GetBranch(id string) (session.Branch, bool) {
@@ -418,33 +451,6 @@ func (f *fakeStore) ArchiveSubThread(subID string, archived bool) error {
 
 func (f *fakeStore) Subscribe() <-chan Event { return f.bus.Subscribe() }
 
-// SetWorkspaces 整体替换（与 Engine 同校验口径：Path 非空且绝对路径）。
-func (f *fakeStore) SetWorkspaces(threadID string, ws []session.Workspace) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for i := range ws {
-		if ws[i].Path == "" {
-			return fmt.Errorf("工作区 %d Path 为空", i)
-		}
-		if !filepath.IsAbs(ws[i].Path) {
-			return fmt.Errorf("工作区 %d Path 须为绝对路径：%q", i, ws[i].Path)
-		}
-	}
-	cp := make([]session.Workspace, 0, len(ws))
-	for _, x := range ws {
-		cp = append(cp, session.Workspace{Path: x.Path, Repo: x.Repo, Scope: append([]string(nil), x.Scope...), ReadOnly: x.ReadOnly})
-	}
-	if t, ok := f.threads[threadID]; ok {
-		t.Workspaces = cp
-		return nil
-	}
-	if s, ok := f.subs[threadID]; ok {
-		s.Workspaces = cp
-		return nil
-	}
-	return fmt.Errorf("Thread %s 不存在", threadID)
-}
-
 func (f *fakeStore) ListThreads(includeArchived bool) []session.Thread {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -544,8 +550,8 @@ func TestHTTPThreadLifecycle(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &proj2); err != nil {
 		t.Fatal(err)
 	}
-	if proj2["title"] != session.DefaultBranchTitle {
-		t.Fatalf("空标题应回退默认项目名: %s", rec.Body.String())
+	if proj2["title"] != session.TempBranchTitle {
+		t.Fatalf("空标题临时会话应回退临时名: %s", rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()
@@ -560,7 +566,7 @@ func TestHTTPThreadLifecycle(t *testing.T) {
 		t.Fatalf("未知项目建 Thread 应 404，实际 %d", rec.Code)
 	}
 
-	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t1","workspaces":[{"path":"/tmp","scope":[]}]}`)
+	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t1"}`)
 	if rec.Code != 201 {
 		t.Fatalf("建 Thread 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
@@ -583,6 +589,12 @@ func TestHTTPThreadLifecycle(t *testing.T) {
 		if _, ok := created[k]; !ok {
 			t.Fatalf("建 Thread 缺字段 %s: %s", k, body)
 		}
+	}
+	// 临时 Branch 派生：Thread 工作区应兜底 /tmp/tree。
+	if ws, _ := created["workspaces"].([]any); len(ws) != 1 {
+		t.Fatalf("临时派生应为单工作区: %s", body)
+	} else if m, _ := ws[0].(map[string]any); m["path"] != session.TempWorkspaceDir {
+		t.Fatalf("临时派生应落 /tmp/tree: %s", body)
 	}
 
 	rec = httptest.NewRecorder()
@@ -665,9 +677,9 @@ func TestHTTPThreadLifecycle(t *testing.T) {
 	}
 }
 
-// TestHTTPSubthreads 开子会话并自动启动：成功 201 {subthreadId,title,taskId} →
-// 空 task 400 → 非法 kind 400 → 父不存在 404 → 子会话再开 409；title 为空按 task 截断。
-func TestHTTPSubthreads(t *testing.T) {
+// TestHTTPSubthreadGone 手建 SubThread 口已删：POST /threads/{id}/subthreads 应 404。
+// 开子只走 agent spawn 工具（Engine.SpawnSubThread 本体不动），HTTP 无手建入口。
+func TestHTTPSubthreadGone(t *testing.T) {
 	srv, _, _ := newTestServer()
 
 	rec := postJSON(t, srv, "/api/branches", `{"title":"main"}`)
@@ -680,7 +692,7 @@ func TestHTTPSubthreads(t *testing.T) {
 	}
 	brID, _ := proj["id"].(string)
 
-	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"work","workspaces":[]}`)
+	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"work"}`)
 	if rec.Code != 201 {
 		t.Fatalf("建 Thread 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
@@ -691,61 +703,8 @@ func TestHTTPSubthreads(t *testing.T) {
 	thID, _ := parent["id"].(string)
 
 	rec = postJSON(t, srv, "/api/threads/"+thID+"/subthreads", `{"title":"子","task":"做点事"}`)
-	if rec.Code != 201 {
-		t.Fatalf("开子成功应 201，实际 %d %s", rec.Code, rec.Body.String())
-	}
-	var opened map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &opened); err != nil {
-		t.Fatal(err)
-	}
-	subID := opened["subthreadId"]
-	if subID == "" || opened["title"] != "子" || opened["taskId"] == "" {
-		t.Fatalf("开子回包应为 {subthreadId,title,taskId}: %s", rec.Body.String())
-	}
-	for _, k := range []string{"subthreadId", "title", "taskId"} {
-		if _, ok := opened[k]; !ok {
-			t.Fatalf("开子缺字段 %s: %s", k, rec.Body.String())
-		}
-	}
-
-	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/threads/"+subID, nil))
-	var single map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &single); err != nil {
-		t.Fatal(err)
-	}
-	if single["parentThreadId"] != thID || single["branchId"] != brID {
-		t.Fatalf("子单取 parentThreadId/branchId 不对: %s", rec.Body.String())
-	}
-
-	rec = postJSON(t, srv, "/api/threads/"+thID+"/subthreads", `{"title":"x","task":""}`)
-	if rec.Code != 400 {
-		t.Fatalf("空 task 应 400，实际 %d", rec.Code)
-	}
-	rec = postJSON(t, srv, "/api/threads/"+thID+"/subthreads", `{"title":"x","task":"y","kind":"nope"}`)
-	if rec.Code != 400 {
-		t.Fatalf("非法 kind 应 400，实际 %d %s", rec.Code, rec.Body.String())
-	}
-	rec = postJSON(t, srv, "/api/threads/th_404/subthreads", `{"title":"x","task":"y"}`)
 	if rec.Code != 404 {
-		t.Fatalf("父不存在应 404，实际 %d", rec.Code)
-	}
-	// 子会话再开子应 409（engine 禁止）。
-	rec = postJSON(t, srv, "/api/threads/"+subID+"/subthreads", `{"title":"孙","task":"再做点"}`)
-	if rec.Code != 409 {
-		t.Fatalf("子会话再开子应 409，实际 %d %s", rec.Code, rec.Body.String())
-	}
-	// title 为空按 task 截断。
-	rec = postJSON(t, srv, "/api/threads/"+thID+"/subthreads", `{"task":"帮我整理目录结构"}`)
-	if rec.Code != 201 {
-		t.Fatalf("空 title 应按 task 截断成功，实际 %d %s", rec.Code, rec.Body.String())
-	}
-	var auto map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &auto); err != nil {
-		t.Fatal(err)
-	}
-	if auto["title"] != "帮我整理目录结构" {
-		t.Fatalf("空 title 应回退 task，实际 %s", rec.Body.String())
+		t.Fatalf("手建 SubThread 口已删，应 404，实际 %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -1226,7 +1185,7 @@ func TestHTTPDefaults(t *testing.T) {
 	}
 }
 
-// TestHTTPThreadProviderBinding 建 Thread/开子透传 providerId/model 并回显；
+// TestHTTPThreadProviderBinding 建 Thread 透传 providerId/model 并回显；
 // 旧 provider 别名已作废（传了按忽略，不回显）。
 func TestHTTPThreadProviderBinding(t *testing.T) {
 	srv, _, _ := newTestServer()
@@ -1246,7 +1205,7 @@ func TestHTTPThreadProviderBinding(t *testing.T) {
 	}
 	brID, _ := proj["id"].(string)
 
-	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t","workspaces":[],"providerId":"a","model":"mm"}`)
+	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t","providerId":"a","model":"mm"}`)
 	if rec.Code != 201 {
 		t.Fatalf("建 Thread 应 201，实际 %d %s", rec.Code, rec.Body.String())
 	}
@@ -1257,9 +1216,8 @@ func TestHTTPThreadProviderBinding(t *testing.T) {
 	if created["providerId"] != "a" || created["model"] != "mm" {
 		t.Fatalf("建 Thread 应回显绑定: %s", rec.Body.String())
 	}
-	thID, _ := created["id"].(string)
 	// 旧别名 provider 已作废：传了按忽略，回包不回显。
-	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t2","workspaces":[],"provider":"a","model":"m2"}`)
+	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t2","provider":"a","model":"m2"}`)
 	if rec.Code != 201 {
 		t.Fatalf("旧别名应被忽略仍 201，实际 %d %s", rec.Code, rec.Body.String())
 	}
@@ -1271,28 +1229,9 @@ func TestHTTPThreadProviderBinding(t *testing.T) {
 		t.Fatalf("旧 provider 别名应作废不透传: %s", rec.Body.String())
 	}
 	// 未知 providerId 早 400。
-	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t3","workspaces":[],"providerId":"nope"}`)
+	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t3","providerId":"nope"}`)
 	if rec.Code != 400 {
 		t.Fatalf("未知 providerId 应 400，实际 %d", rec.Code)
-	}
-	rec = postJSON(t, srv, "/api/threads/"+thID+"/subthreads", `{"task":"t"}`)
-	if rec.Code != 201 {
-		t.Fatalf("开子应 201，实际 %d %s", rec.Code, rec.Body.String())
-	}
-	var opened map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &opened); err != nil {
-		t.Fatal(err)
-	}
-	subID := opened["subthreadId"]
-	rec = httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/threads/"+subID, nil))
-	var child map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &child); err != nil {
-		t.Fatal(err)
-	}
-	// 子单来源：忽略透传，空工种默认+空父显式则空（由设置 Subagents 或父主模型决定）。
-	if _, has := child["parentThreadId"]; !has {
-		t.Fatalf("子应有 parentThreadId: %s", rec.Body.String())
 	}
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/providers", nil))
@@ -1320,7 +1259,7 @@ func TestThreadStripReasoningTransparents(t *testing.T) {
 		t.Fatal(err)
 	}
 	brID, _ := proj["id"].(string)
-	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t","workspaces":[]}`)
+	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t"}`)
 	if rec.Code != 201 {
 		t.Fatalf("建 Thread 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
@@ -1401,9 +1340,10 @@ func TestThreadStripReasoningTransparents(t *testing.T) {
 	}
 }
 
-// TestHTTPSetWorkspaces 置换工作区：成功 200 回完整会话 → 非法路径 400 → 不存在 404。
-func TestHTTPSetWorkspaces(t *testing.T) {
-	srv, fake, _ := newTestServer()
+// TestHTTPWorkspacesGone Thread 级绑定口已删：PUT /threads/{id}/workspaces 应 404。
+// 工作区只随 Branch（建筐时 path 绑定，不可改），不再单改。
+func TestHTTPWorkspacesGone(t *testing.T) {
+	srv, _, _ := newTestServer()
 	h := srv.Handler()
 
 	rec := postJSON(t, srv, "/api/branches", `{"title":"p"}`)
@@ -1415,7 +1355,7 @@ func TestHTTPSetWorkspaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	brID, _ := proj["id"].(string)
-	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t","workspaces":[]}`)
+	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t"}`)
 	if rec.Code != 201 {
 		t.Fatalf("建 Thread 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
@@ -1425,42 +1365,13 @@ func TestHTTPSetWorkspaces(t *testing.T) {
 	}
 	thID, _ := created["id"].(string)
 
-	req := httptest.NewRequest(http.MethodPut, "/api/threads/"+thID+"/workspaces", strings.NewReader(`{"workspaces":[{"path":"/tmp","scope":["a"],"readOnly":true}]}`))
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != 200 {
-		t.Fatalf("绑定应 200，实际 %d %s", rec.Code, rec.Body.String())
-	}
-	var bound map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &bound); err != nil {
-		t.Fatal(err)
-	}
-	ws, _ := bound["workspaces"].([]any)
-	if len(ws) != 1 {
-		t.Fatalf("回包应为完整会话含新 workspaces: %s", rec.Body.String())
-	}
-	if _, ok := bound["messages"]; !ok {
-		t.Fatalf("成功应回完整 ThreadDTO（含 messages）: %s", rec.Body.String())
-	}
-	fake.mu.Lock()
-	stored := *fake.threads[thID]
-	fake.mu.Unlock()
-	if len(stored.Workspaces) != 1 || stored.Workspaces[0].Path != "/tmp" || !stored.Workspaces[0].ReadOnly {
-		t.Fatalf("fake 未替换: %+v", stored.Workspaces)
-	}
-
-	req = httptest.NewRequest(http.MethodPut, "/api/threads/"+thID+"/workspaces", strings.NewReader(`{"workspaces":[{"path":"rel/path"}]}`))
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != 400 {
-		t.Fatalf("非法路径应 400，实际 %d %s", rec.Code, rec.Body.String())
-	}
-
-	req = httptest.NewRequest(http.MethodPut, "/api/threads/th_404/workspaces", strings.NewReader(`{"workspaces":[{"path":"/tmp"}]}`))
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != 404 {
-		t.Fatalf("不存在应 404，实际 %d", rec.Code)
+	for _, target := range []string{"/api/threads/" + thID + "/workspaces", "/api/threads/th_404/workspaces"} {
+		req := httptest.NewRequest(http.MethodPut, target, strings.NewReader(`{"workspaces":[{"path":"/tmp"}]}`))
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 404 {
+			t.Fatalf("Thread 级绑定口已删，%s 应 404，实际 %d %s", target, rec.Code, rec.Body.String())
+		}
 	}
 }
 

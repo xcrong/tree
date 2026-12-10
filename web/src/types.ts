@@ -59,10 +59,12 @@ export interface Workspace {
 }
 
 // 项目筐：只装 Thread ID，不跑 loop。会话列表走 Branch.threadIds + GET /api/threads/{id}。
+// workspaces 快照只 0 或 1 个：有则为绑定目录，无则为空（临时会话）；展示层据此显示路径或“临时会话”。
 export interface Branch {
   id: string;
   title: string;
   threadIds: string[];
+  workspaces: Workspace[];
 }
 
 // 会话累计用量（后端 Thread/SubThread 元数据 usage，直出累计总数；

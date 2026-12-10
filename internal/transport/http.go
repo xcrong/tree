@@ -127,16 +127,14 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/branches/{branchId}/threads", s.listBranchThreads)
 	mux.HandleFunc("POST /api/branches/{branchId}/threads", s.createThread)
 	// Thread/SubThread（共用 th_ 序列，单取/动作按 ID 分流）：
-	// 取单、prompt、开子、interrupt、删、归档、工作区绑定、模型绑定。
+	// 取单、prompt、interrupt、删、归档、模型绑定（开子只走 agent spawn 工具，无手建口；工作区只随 Branch，不再单改）。
 	mux.HandleFunc("GET /api/threads/{id}", s.getThread)
 	mux.HandleFunc("POST /api/threads/{id}/prompt", s.prompt)
 	mux.HandleFunc("POST /api/threads/{id}/attachments", s.uploadAttachment)
 	mux.HandleFunc("GET /api/threads/{id}/attachments/{attId}", s.downloadAttachment)
-	mux.HandleFunc("POST /api/threads/{id}/subthreads", s.createSubThread)
 	mux.HandleFunc("POST /api/threads/{id}/interrupt", s.interrupt)
 	mux.HandleFunc("DELETE /api/threads/{id}", s.removeThread)
 	mux.HandleFunc("POST /api/threads/{id}/archive", s.archive)
-	mux.HandleFunc("PUT /api/threads/{id}/workspaces", s.setWorkspaces)
 	mux.HandleFunc("PUT /api/threads/{id}/provider", s.setThreadProvider)
 	mux.HandleFunc("GET /api/fs/roots", s.fsRoots)
 	mux.HandleFunc("GET /api/fs/list", s.fsList)
@@ -209,11 +207,12 @@ type threadDTO struct {
 	Verdict  string       `json:"verdict"`
 }
 
-// branchDTO 是项目筐：只装 Thread ID。
+// branchDTO 是项目筐：绑定单个项目文件夹（不可改）+ Thread ID。
 type branchDTO struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	ThreadIDs []string `json:"threadIds"`
+	ID         string         `json:"id"`
+	Title      string         `json:"title"`
+	ThreadIDs  []string       `json:"threadIds"`
+	Workspaces []workspaceDTO `json:"workspaces"`
 }
 
 type eventDTO struct {
@@ -304,7 +303,7 @@ func toBranch(b session.Branch) branchDTO {
 	if ids == nil {
 		ids = []string{}
 	}
-	return branchDTO{ID: b.ID, Title: b.Title, ThreadIDs: ids}
+	return branchDTO{ID: b.ID, Title: b.Title, ThreadIDs: ids, Workspaces: toWorkspaces(b.Workspaces)}
 }
 
 // isReasoningKind 思考三类：落盘保留续链透传值，下发前端一律剥离。
@@ -519,16 +518,26 @@ func (s *Server) listBranches(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// createBranch 建项目筐：POST /api/branches {title?}（201）。
-// 只建筐+落盘，不跑 loop；空/空白标题回退 DefaultBranchTitle。
+// createBranch 建项目筐：POST /api/branches {title?,path?}（201）。
+// path 为空表示临时会话；非空校验 Path 非空、绝对路径、存在且是目录，否则 400。
+// 只建筐+落盘，不跑 loop；空标题已绑定取 path Base、未绑定取"临时会话"。
 func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Title string `json:"title"`
+		Path  string `json:"path"`
 	}
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	b := s.eng.CreateBranch(r.Context(), strings.TrimSpace(req.Title))
+	var ws []session.Workspace
+	if p := strings.TrimSpace(req.Path); p != "" {
+		ws = []session.Workspace{{Path: p}}
+	}
+	b, err := s.eng.CreateBranch(r.Context(), strings.TrimSpace(req.Title), ws)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
 	writeJSON(w, http.StatusCreated, toBranch(b))
 }
 
@@ -575,28 +584,43 @@ func (s *Server) validateBinding(providerID, model string) error {
 }
 
 // createThread 筐下建 Thread：POST /api/branches/{branchId}/threads
-// {title?, workspaces?, providerId?, model?}（201 全量）。
+// {title?, providerId?, model?}（201 全量，workspaces 已作废：只随 Branch，不再单传）。
+// Thread 工作区从 Branch.Workspaces 快照拷贝派生；Branch 未绑定则兜底 /tmp/tree。
 // 空标题回退 DefaultThreadTitle（首轮成功后自动改写）；provider 别名已作废，只认 providerId。
 func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	branchID := r.PathValue("branchId")
-	if _, ok := s.eng.GetBranch(branchID); !ok {
+	br, ok := s.eng.GetBranch(branchID)
+	if !ok {
 		writeErr(w, r, http.StatusNotFound, fmt.Errorf("项目 %s 不存在", branchID))
 		return
 	}
 	var req struct {
-		Title      string         `json:"title"`
-		Workspaces []workspaceDTO `json:"workspaces"`
-		ProviderID string         `json:"providerId"`
-		Model      string         `json:"model"`
+		Title      string `json:"title"`
+		ProviderID string `json:"providerId"`
+		Model      string `json:"model"`
 	}
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	ws := make([]session.Workspace, 0, len(req.Workspaces))
-	for _, x := range req.Workspaces {
-		ws = append(ws, session.Workspace{
-			Path: x.Path, Repo: x.Repo, Scope: x.Scope, ReadOnly: x.ReadOnly,
-		})
+	if len(br.Workspaces) > 1 {
+		writeErr(w, r, http.StatusInternalServerError, fmt.Errorf("项目 %s 绑定了多个文件夹", branchID))
+		return
+	}
+	var ws []session.Workspace
+	if len(br.Workspaces) == 1 {
+		w := br.Workspaces[0]
+		ws = []session.Workspace{{
+			Path: w.Path, Repo: w.Repo,
+			Scope:    append([]string(nil), w.Scope...),
+			ReadOnly: w.ReadOnly,
+		}}
+	} else {
+		tmp, err := session.EnsureTempWorkspace()
+		if err != nil {
+			writeErr(w, r, http.StatusInternalServerError, err)
+			return
+		}
+		ws = []session.Workspace{tmp}
 	}
 	providerID := strings.TrimSpace(req.ProviderID)
 	if err := s.validateBinding(providerID, strings.TrimSpace(req.Model)); err != nil {
@@ -779,42 +803,6 @@ func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-// createSubThread 开子会话并自动启动：POST /api/threads/{id}/subthreads
-// {title?, task, kind?}（201 {subthreadId,title,taskId}）。子单来源：设置 Subagents 工种值，空继承父主模型。
-// providerId/model 已作废（忽略，为单来源收敛）；title 为空按 task 截断 30 字；task 为空 400；
-// kind 为空默认 worker，只允许 worker|scout|reviewer。
-func (s *Server) createSubThread(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	var req struct {
-		Title string `json:"title"`
-		Task  string `json:"task"`
-		Kind  string `json:"kind"`
-	}
-	if !decodeBody(w, r, &req) {
-		return
-	}
-	if strings.TrimSpace(req.Task) == "" {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("task 为空"))
-		return
-	}
-	kind := session.ThreadKind(strings.TrimSpace(req.Kind))
-	if kind == "" {
-		kind = session.KindWorker
-	}
-	if kind != session.KindWorker && kind != session.KindScout && kind != session.KindReviewer {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("subthreads kind 非法：%q，只允许 worker|scout|reviewer", req.Kind))
-		return
-	}
-	child, taskID, err := s.eng.SpawnSubThread(r.Context(), id, strings.TrimSpace(req.Title), req.Task, kind)
-	if err != nil {
-		writeErr(w, r, statusFor(err), err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]string{
-		"subthreadId": child.ID, "title": child.Title, "taskId": taskID,
-	})
-}
-
 func (s *Server) removeThread(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if _, ok := s.eng.GetThread(id); ok {
@@ -861,34 +849,6 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
-}
-
-// setWorkspaces 事后绑定：PUT /api/threads/{id}/workspaces {workspaces:[{path,repo?,scope?,readOnly?}]}。
-// 整体替换（缺字段=清空）；成功 200 回完整会话；校验问题 400，不存在 404，跑中 409（经 statusFor）。
-func (s *Server) setWorkspaces(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	var req struct {
-		Workspaces []workspaceDTO `json:"workspaces"`
-	}
-	if !decodeBody(w, r, &req) {
-		return
-	}
-	ws := make([]session.Workspace, 0, len(req.Workspaces))
-	for _, x := range req.Workspaces {
-		ws = append(ws, session.Workspace{
-			Path: x.Path, Repo: x.Repo, Scope: x.Scope, ReadOnly: x.ReadOnly,
-		})
-	}
-	if err := s.eng.SetWorkspaces(id, ws); err != nil {
-		writeErr(w, r, statusFor(err), err)
-		return
-	}
-	dto, ok := s.resolveThread(id)
-	if !ok {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
-		return
-	}
-	writeJSON(w, http.StatusOK, dto)
 }
 
 // setThreadProvider 只改主会话显式（底栏用）：provider 为空且 model 非空 400；子会话 400 去设置 Subagents。
@@ -1187,6 +1147,6 @@ func hintPage(w http.ResponseWriter, r *http.Request) {
 <li>开发联调：进 <code>web/</code> 跑 <code>bun run dev</code>，把 proxy 指到本服务。</li>
 <li>构建：<code>bun run build</code> 产出 <code>web/dist</code> 后重启本服务。</li>
 </ol>
-<p>自查：<a href="/api/health">/api/health</a> 应返回 <code>{"ok":true}</code>；项目筐列表 <code><a href="/api/branches">/api/branches</a></code>，单筐 <code>/api/branches/{branchId}</code>，筐下建 Thread <code>POST /api/branches/{branchId}/threads</code>，会话走 <code>/api/threads/{id}</code>（Thread/SubThread 共用 <code>th_</code> 序列），开 SubThread <code>POST /api/threads/{id}/subthreads</code>，事件流 <code>/api/events</code>（SSE，统一 <code>thread.*</code>）。名词：Branch=项目筐 / Thread=主会话 / SubThread=子会话，标题键为 <code>title</code>（统一 <code>th_</code>）。</p>
+<p>自查：<a href="/api/health">/api/health</a> 应返回 <code>{"ok":true}</code>；项目筐列表 <code><a href="/api/branches">/api/branches</a></code>，单筐 <code>/api/branches/{branchId}</code>，筐下建 Thread <code>POST /api/branches/{branchId}/threads</code>，会话走 <code>/api/threads/{id}</code>（Thread/SubThread 共用 <code>th_</code> 序列），事件流 <code>/api/events</code>（SSE，统一 <code>thread.*</code>）。名词：Branch=项目筐 / Thread=主会话 / SubThread=子会话，标题键为 <code>title</code>（统一 <code>th_</code>）。</p>
 </body></html>`, r.Host)
 }

@@ -166,6 +166,7 @@ export default function StatusBar({
   onOpenSettings,
   disabled,
   disabledHint,
+  workdir,
 }: {
   status: StatusInfo;
   usage: UsageProp;
@@ -174,6 +175,8 @@ export default function StatusBar({
   onOpenSettings: () => void;
   disabled?: boolean;
   disabledHint?: string;
+  /** 当前会话工作区路径（选中 Thread 的 workspaces[0].Path），空则不展示。 */
+  workdir?: string;
 }) {
   const live = (providers ?? []).length > 0;
 
@@ -282,6 +285,14 @@ export default function StatusBar({
           <span className={`status-dot ${dotCls}`} />
           {!isIdle && <span className="status-item dim">{backendText}</span>}
         </span>
+        {workdir ? (
+          <span className="status-item dim status-path" title={workdir}>
+            {workdir}
+          </span>
+        ) : null}
+        <UsageStats usage={usage} />
+      </div>
+      <div className="status-right">
         <label className="status-item" title={disabled ? (disabledHint || "子会话模型请在设置 Subagents 配") : "供应商 / 模型（主模型，子会话在设置 Subagents 配）"}>
           <select value={selectedValue} onChange={handleSelect} disabled={!live || !!disabled}>
             {(!live || selectedValue === "") && (
@@ -296,9 +307,6 @@ export default function StatusBar({
             ))}
           </select>
         </label>
-        <UsageStats usage={usage} />
-      </div>
-      <div className="status-right">
         <button
           className="icon-btn status-icon-btn"
           onClick={cycleTheme}

@@ -1,13 +1,35 @@
 package session
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+)
 
-// Branch 是项目筐：只装 Thread ID，不跑 LLM。
+// TempWorkspaceDir 是临时会话的落盘工作区：空 Branch 建 Thread 时兜底。
+// 0755 幂等建目录，失败由调用方回 500。
+const TempWorkspaceDir = "/tmp/tree"
+
+// TempBranchTitle 是未绑定文件夹的 Branch 空标题回退：临时会话。
+const TempBranchTitle = "临时会话"
+
+// EnsureTempWorkspace 幂等建 /tmp/tree（0755），返回 [{Path:/tmp/tree}] 的单项。
+// 失败返回 error，调用方回 500。
+func EnsureTempWorkspace() (Workspace, error) {
+	if err := os.MkdirAll(TempWorkspaceDir, 0o755); err != nil {
+		return Workspace{}, fmt.Errorf("临时工作区建目录失败: %w", err)
+	}
+	return Workspace{Path: TempWorkspaceDir}, nil
+}
+
+// Branch 是项目筐：绑定单个项目文件夹（不可改），只装 Thread ID，不跑 LLM。
+// Workspaces 只用第 0 个（>1 个直接报错）；为空表示临时会话，Thread 派生时落 /tmp/tree。
 // 调度域，跨项目默认不共享 Workspace。
 type Branch struct {
 	ID        string
 	Title     string
 	ThreadIDs []string
+	// Workspaces 是该筐绑定的项目文件夹：只允许 0 或 1 个，不可改。
+	Workspaces []Workspace
 }
 
 // Usage 是会话累计用量元数据：输入/输出/缓存命中（Hit）。
@@ -66,7 +88,8 @@ const MaxRunningSubThreads = 4
 // 首轮成功后由 Engine 按首条 user 消息自动改写。
 const DefaultThreadTitle = "NewThread"
 
-// DefaultBranchTitle 新建项目不填标题时的默认名。
+// DefaultBranchTitle 历史兼容保留：CreateBranch 已改用 path Base/临时会话，不再用此值。
+// 老盘标题回放不受影响。
 const DefaultBranchTitle = "NewBranch"
 
 type Status string

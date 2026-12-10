@@ -94,23 +94,13 @@ func runServe(addr, staticDir string, open bool) error {
 	eng.SetMaxIters(cfg.MaxIters)
 	slog.Info("runLoop 上限", "maxIters", eng.MaxIters(), "config", cfgPath)
 
-	cwd, _ := os.Getwd() // 取不到则 Workspace 为空，由 Engine 按会话隔离兜底
-	// 项目筐 + 首个 Thread：空库冷启动才建；老盘孤儿 Thread（筐 ID 为空）收进 main 筐。
+	// 冷启动默认临时筐：空库建 tmp 项目绑 /tmp/tree，开箱就有地方说话（幂等：只在零筐时建一次）。
 	if len(eng.ListBranches()) == 0 {
-		br := eng.CreateBranch(context.Background(), "main")
-		for _, t := range eng.ListThreads(true) {
-			if t.BranchID == "" {
-				if err := eng.AttachThread(br.ID, t.ID); err != nil {
-					slog.Warn("孤儿会话挂筐失败", "thread", t.ID, "err", logging.ErrText(err, 200))
-				}
-			}
-		}
-		if len(eng.ListThreads(true)) == 0 {
-			th := eng.CreateThread(context.Background(), "main", []session.Workspace{{Path: cwd}})
-			if err := eng.AttachThread(br.ID, th.ID); err != nil {
-				slog.Warn("首个会话挂筐失败", "thread", th.ID, "err", logging.ErrText(err, 200))
-			}
-			slog.Info("建Thread", "thread", th.ID, "branch", br.ID, "cwd", cwd)
+		tmpWS, tmpErr := session.EnsureTempWorkspace()
+		if tmpErr != nil {
+			slog.Warn("临时目录准备失败，跳过默认 tmp 筐", "err", logging.ErrText(tmpErr, 200))
+		} else if _, tmpErr := eng.CreateBranch(context.Background(), "tmp", []session.Workspace{tmpWS}); tmpErr != nil {
+			slog.Warn("默认 tmp 筐创建失败，跳过", "err", logging.ErrText(tmpErr, 200))
 		}
 	}
 

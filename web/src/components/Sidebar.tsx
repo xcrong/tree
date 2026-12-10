@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useState, type JSX } from "react";
 import type { Branch, Thread } from "../types";
 
 interface Props {
-  /** 项目筐列表（只装 Thread ID），三级展示顶层，点切筐。 */
+  /** 项目筐列表：森林文件树根节点，点切筐；选中筐展开挂 Thread。 */
   branches: Branch[];
   /** 当前筐下会话列表（含 SubThread，用 parentThreadId 区分）。 */
   threads: Thread[];
@@ -10,12 +10,17 @@ interface Props {
   allThreads?: Thread[];
   selectedBranchId: string;
   selectedThreadId: string;
-  onSelectBranch: (id: string) => void;
   onSelectThread: (id: string) => void;
-  onCreate: () => void;
+  /** 在指定项目筐下新建 Thread（项目行 hover + / 空项目行内入口）。 */
+  onCreateThread: (branchId: string) => void;
+  /** 展开的项目节点 id 集合（多筐并存，互不干扰）。 */
+  openBranchIds: string[];
+  /** 展开/收起项目节点：纯节点操作，不碰主视图选中；首次展开由 App 懒加载该筐。 */
+  onToggleBranch: (id: string) => void;
+  /** 新建项目筐（标题+可选绑定目录，空目录即临时会话）。 */
+  onCreateBranch: () => void;
   onDelete: (id: string) => void;
   onArchive: (id: string, archived: boolean) => void;
-  onSpawn: (threadId: string) => void;
   showArchived: boolean;
   onToggleArchived: () => void;
   archivedCount: number;
@@ -35,8 +40,14 @@ function loadCollapsed(): Set<string> {
     const arr: unknown = raw ? JSON.parse(raw) : [];
     return new Set(Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : []);
   } catch {
-    return new Set();
+    return new Set([]);
   }
+}
+
+/** 筐行绑定路径：只用于 tooltip 全路径展示，行内不再铺路径。 */
+function branchPath(b: Branch): string {
+  const p = (b.workspaces ?? [])[0]?.Path ?? "";
+  return p !== "" ? p : "临时会话";
 }
 
 export default memo(function Sidebar({
@@ -45,12 +56,13 @@ export default memo(function Sidebar({
   allThreads,
   selectedBranchId,
   selectedThreadId,
-  onSelectBranch,
   onSelectThread,
-  onCreate,
+  onCreateThread,
+  onCreateBranch,
+  openBranchIds,
+  onToggleBranch,
   onDelete,
   onArchive,
-  onSpawn,
   showArchived,
   onToggleArchived,
   archivedCount,
@@ -100,7 +112,8 @@ export default memo(function Sidebar({
   const toggle = (id: string) => {
     setCollapsed((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
+      // 有则删、无则加
+      if (prev.has(id)) next.delete(id);
       else next.add(id);
       try {
         localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
@@ -111,29 +124,42 @@ export default memo(function Sidebar({
     });
   };
 
-  const byId = new Map(threads.map((t) => [t.id, t]));
-  const byParent = new Map<string, Thread[]>();
-  for (const t of threads) {
-    if (!t.parentThreadId || !byId.has(t.parentThreadId)) continue;
-    const arr = byParent.get(t.parentThreadId) ?? [];
-    arr.push(t);
-    byParent.set(t.parentThreadId, arr);
-  }
-  // 顶层 Thread：没有父（顶层会话），保持原顺序。
-  const topLevel = threads.filter((t) => !t.parentThreadId || !byId.has(t.parentThreadId));
+  // 同筐内按 parentThreadId 组 SubThread（跨筐无父子，后端保证同筐继承）。
+  const byBranch = useMemo(() => {
+    const m = new Map<string, Thread[]>();
+    for (const t of threads) {
+      const arr = m.get(t.branchId) ?? [];
+      arr.push(t);
+      m.set(t.branchId, arr);
+    }
+    return m;
+  }, [threads]);
 
-  const renderNode = (t: Thread): JSX.Element => {
+  // 单筐内分组：顶层 Thread + 父→子表，保持原顺序。
+  const groupKids = (list: Thread[]) => {
+    const byId = new Map(list.map((t) => [t.id, t]));
+    const byParent = new Map<string, Thread[]>();
+    for (const t of list) {
+      if (!t.parentThreadId || !byId.has(t.parentThreadId)) continue;
+      const arr = byParent.get(t.parentThreadId) ?? [];
+      arr.push(t);
+      byParent.set(t.parentThreadId, arr);
+    }
+    const topLevel = list.filter((t) => !t.parentThreadId || !byId.has(t.parentThreadId));
+    return { byParent, topLevel };
+  };
+
+  const renderNode = (t: Thread, byParent: Map<string, Thread[]>): JSX.Element => {
     const kids = byParent.get(t.id) ?? [];
     const isCollapsed = collapsed.has(t.id);
     const archived = t.status === "archived";
     const running = t.status === "running";
-    // Thread 顶层可开子，SubThread 禁开子（SubThread 无 spawn 入口）。
+    // SubThread 禁开子：行内无开子入口，开子只走 agent 的 spawn 工具调用。
     const isSub = !!t.parentThreadId;
     // 直接子会话中处于 running 的数量，供行元信息展示。
     const runningKids = kids.filter((k) => k.status === "running").length;
     const canDelete = !running;
     const canArchive = true;
-    const canSpawn = !isSub && !archived;
     return (
       <div className="tree-item" key={t.id}>
         <div className={`tree-row${t.id === selectedThreadId ? " active" : ""}${archived ? " is-archived" : ""}`}>
@@ -166,16 +192,6 @@ export default memo(function Sidebar({
             {isSub && <span className="kind-badge">{t.kind}</span>}
           </button>
           <span className="node-actions">
-            {canSpawn && armedId !== t.id && (
-              <button
-                className="icon-btn"
-                title="新建 SubThread"
-                aria-label="新建 SubThread"
-                onClick={() => onSpawn(t.id)}
-              >
-                +
-              </button>
-            )}
             {canArchive && armedId !== t.id && (
               <button
                 className="icon-btn"
@@ -233,7 +249,61 @@ export default memo(function Sidebar({
           </span>
         </div>
         {kids.length > 0 && !isCollapsed && (
-          <div className="tree-children">{kids.map(renderNode)}</div>
+          <div className="tree-children">{kids.map((k) => renderNode(k, byParent))}</div>
+        )}
+      </div>
+    );
+  };
+
+  // 项目根节点：森林文件树顶层。开合只动本节点，主视图选中不动；
+  // 未展开的筐无数据（App 懒加载），展开即由 App 拉取。
+  const renderBranch = (b: Branch): JSX.Element => {
+    const isSelected = b.id === selectedBranchId;
+    const isOpen = openBranchIds.includes(b.id);
+    const { byParent: branchParents, topLevel: branchTop } = groupKids(byBranch.get(b.id) ?? []);
+    return (
+      <div className="tree-item" key={b.id}>
+        <div className={`tree-row${isSelected ? " active" : ""}`}>
+          <button
+            className={`chev${isOpen ? " open" : ""}`}
+            aria-expanded={isOpen}
+            title={isOpen ? "折叠" : "展开"}
+            onClick={() => onToggleBranch(b.id)}
+          >
+            ›
+          </button>
+          <button
+            className="tree-node"
+            onClick={() => onToggleBranch(b.id)}
+            title={`项目：${b.title || b.id}（${b.threadIds.length} 个 Thread）\n${branchPath(b)}`}
+          >
+            <span className="branch-icon" aria-hidden="true" />
+            <span className="node-title">{b.title || b.id}</span>
+            <span className="child-count">{b.threadIds.length} 个</span>
+          </button>
+          <span className="node-actions">
+            <button
+              className="icon-btn"
+              title="在此项目下新建 Thread"
+              aria-label="在此项目下新建 Thread"
+              onClick={() => onCreateThread(b.id)}
+            >
+              +
+            </button>
+          </span>
+        </div>
+        {isOpen && (
+          <div className="tree-children">
+            {branchTop.map((t) => renderNode(t, branchParents))}
+            {branchTop.length === 0 && (
+              <div className="empty">
+                空项目，
+                <button className="link" onClick={() => onCreateThread(b.id)}>
+                  新建 Thread
+                </button>
+              </div>
+            )}
+          </div>
         )}
       </div>
     );
@@ -241,30 +311,28 @@ export default memo(function Sidebar({
 
   return (
     <aside className="sidebar">
-      <div className="sidebar-head">
-        <span className="sidebar-title">Threads</span>
-        <button className="new-btn" onClick={onCreate} title="新建 Thread">
-          + 新建 Thread
+      <div className="sidebar-new">
+        <button
+          className="new-dialog-btn"
+          onClick={() => onCreateThread(selectedBranchId)}
+          title="在当前项目下新建 Thread"
+        >
+          <span aria-hidden="true">⊕</span> 新建 Thread
+        </button>
+        <button className="new-project-btn" onClick={onCreateBranch} title="新建项目">
+          ＋ 新建项目
         </button>
       </div>
-      {branches.length > 0 && (
-        <div className="sidebar-sub" aria-label="Branch 筐切换">
-          {branches.map((b) => (
-            <button
-              key={b.id}
-              className={"link" + (b.id === selectedBranchId ? " active" : "")}
-              title={`Branch 筐：${b.title || b.id}（${b.threadIds.length} 个 Thread）`}
-              onClick={() => onSelectBranch(b.id)}
-            >
-              {b.title || b.id}
-              <span className="child-count">{b.threadIds.length}</span>
+      <div className="tree" role="tree" aria-label="项目文件树">
+        {branches.map(renderBranch)}
+        {branches.length === 0 && (
+          <div className="empty">
+            暂无项目，
+            <button className="link" onClick={onCreateBranch}>
+              新建项目
             </button>
-          ))}
-        </div>
-      )}
-      <div className="tree">
-        {topLevel.map(renderNode)}
-        {threads.length === 0 && <div className="empty">暂无 Thread</div>}
+          </div>
+        )}
       </div>
       <div className="sidebar-foot">
         <button className="link" onClick={onToggleArchived}>

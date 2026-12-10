@@ -12,22 +12,21 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 
 /* ---- 侧栏 ---- */
 .sidebar { grid-column: 1; grid-row: 1; border-right: 1px solid var(--tree-border); background: var(--tree-bg-panel); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.sidebar-head { display: flex; align-items: center; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-4); border-bottom: 1px solid var(--tree-border); }
-.sidebar-title { font-weight: 600; flex: 1; }
-/* 反白字取面板色：浅色面板=#fff 与原来一字不差；深色面板为暗色，在提亮树蓝底上对比约 6.5:1，通过 AA */
-.new-btn { background: var(--tree-accent); color: var(--tree-bg-panel); border: none; border-radius: 6px; padding: 5px var(--tree-space-3); cursor: pointer; font-size: 12px; line-height: 1.5; }
-.new-btn:hover { filter: brightness(0.95); }
-/* 筐切换区：横排可换行，框多时不贴排 */
-.sidebar-sub { padding: var(--tree-space-2) var(--tree-space-4) var(--tree-space-1); font-size: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: var(--tree-space-1); }
-/* 筐按钮 pill：只作用于 .sidebar-sub 内，侧栏底部「已归档」复用 .link 不受影响；选中走底+边，不再靠加粗 */
-.sidebar-sub .link { padding: var(--tree-space-1) var(--tree-space-2); border: 1px solid transparent; border-radius: var(--tree-radius-md); }
-.sidebar-sub .link.active { background: var(--tree-bg-active); border-color: var(--tree-accent-soft-border); }
-.tree { flex: 1; overflow-y: auto; padding: var(--tree-space-2); display: flex; flex-direction: column; gap: 1px; }
+/* 侧栏顶部宽按钮区：主按钮全宽药丸（新建 Thread），次按钮幽灵风（新建项目） */
+.sidebar-new { display: flex; flex-direction: column; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-3) var(--tree-space-1); }
+.new-dialog-btn { width: 100%; border: none; border-radius: 999px; background: var(--tree-badge-bg); color: var(--tree-text-primary); font-size: 13px; line-height: 1.5; padding: 10px 0; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; }
+.new-dialog-btn:hover { background: var(--tree-bg-active); }
+.new-project-btn { width: 100%; background: none; border: 1px dashed var(--tree-border); border-radius: 999px; color: var(--tree-text-dim); font-size: 12px; line-height: 1.5; padding: 7px 0; cursor: pointer; }
+.new-project-btn:hover { color: var(--tree-accent); border-color: var(--tree-accent); }
+.tree { flex: 1; overflow-y: auto; padding: var(--tree-space-2); display: flex; flex-direction: column; gap: var(--tree-space-1); }
+/* 文件夹形：CSS 手画，无 emoji（12×9 盒 + 左上 tab） */
+.branch-icon { width: 12px; height: 9px; flex-shrink: 0; border: 1px solid var(--tree-text-dim); border-bottom-width: 2px; border-radius: 0 2px 2px 2px; position: relative; }
+.branch-icon::before { content: ""; position: absolute; top: -4px; left: -1px; width: 6px; height: 3px; border: 1px solid var(--tree-text-dim); border-bottom: none; border-radius: 2px 2px 0 0; }
 /* 侧栏底部：只放过滤类操作（已归档切换 + 计数），全局设置/主题收进统一底栏右侧。 */
 .sidebar-foot { border-top: 1px solid var(--tree-border); padding: var(--tree-space-2) var(--tree-space-4); display: flex; align-items: center; gap: var(--tree-space-2); }
 .sidebar-foot .link { font-size: 12px; }
 .sidebar-foot-count { margin-left: auto; font-size: 11px; color: var(--tree-text-dim); white-space: nowrap; }
-.tree-children { margin-left: 19px; border-left: 1px solid var(--tree-border); padding-left: var(--tree-space-1); display: flex; flex-direction: column; gap: 1px; }
+.tree-children { margin-left: 19px; margin-top: var(--tree-space-1); border-left: 1px solid var(--tree-border); padding-left: var(--tree-space-1); display: flex; flex-direction: column; gap: 2px; }
 .tree-row { display: flex; align-items: center; gap: var(--tree-space-1); border: 1px solid transparent; border-radius: 6px; padding-right: var(--tree-space-1); }
 .tree-row:hover { background: var(--tree-bg-hover); }
 .tree-row.active { border-color: var(--tree-accent); background: var(--tree-bg-active); }
@@ -211,6 +210,8 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .statusbar select, .statusbar input { font-size: 12px; color: var(--tree-text-primary); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: 4px; padding: 3px var(--tree-space-2); max-width: 220px; }
 /* 状态栏用量：↑ 输入 ↓ 输出 Hit 缓存命中（SVG 箭头 + 紧凑 1.2k），读 Thread 元数据累计值 */
 .usage-stats { display: inline-flex; gap: 8px; align-items: center; }
+/* 状态栏工作区路径：当前会话 workspaces[0]，等宽小字，超长省略，悬停看全路径 */
+.status-path { font-family: var(--tree-font-mono); max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .usage-item { display: inline-flex; gap: 3px; align-items: center; }
 .usage-item svg { display: block; flex-shrink: 0; }
 .usage-hit { font-size: 11px; font-weight: 600; letter-spacing: 0.02em; }

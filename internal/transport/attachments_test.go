@@ -33,7 +33,7 @@ func TestPromptBlocksTransport(t *testing.T) {
 	}
 	brID, _ := proj["id"].(string)
 
-	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t","workspaces":[]}`)
+	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t"}`)
 	if rec.Code != 201 {
 		t.Fatalf("建 Thread 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
@@ -145,7 +145,7 @@ func TestUploadGetAttachment(t *testing.T) {
 	}
 	brID, _ := proj["id"].(string)
 	mkThread := func(title string) string {
-		r := postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"`+title+`","workspaces":[]}`)
+		r := postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"`+title+`"}`)
 		if r.Code != 201 {
 			t.Fatalf("建 Thread 码=%d 体=%s", r.Code, r.Body.String())
 		}

@@ -499,11 +499,12 @@ func DeleteThreadDir(dir, id string) error {
 
 // ---------- 项目筐落盘：storeDir 下 br_*.json（单对象 JSON，非 jsonl） ----------
 
-// branchFile 是项目筐的落盘形状：只装 Thread ID，不跑 LLM。
+// branchFile 是项目筐的落盘形状：绑定单文件夹 + Thread ID，不跑 LLM。
 type branchFile struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	ThreadIDs []string `json:"threadIds"`
+	ID         string      `json:"id"`
+	Title      string      `json:"title"`
+	ThreadIDs  []string    `json:"threadIds"`
+	Workspaces []Workspace `json:"workspaces,omitempty"`
 }
 
 // validBranchID 校验项目 ID：拒空/超长/路径逃逸，且必须为 br_ 前缀
@@ -543,7 +544,15 @@ func SaveBranch(dir string, b Branch) error {
 	if ids == nil {
 		ids = []string{}
 	}
-	raw, err := json.Marshal(branchFile{ID: b.ID, Title: b.Title, ThreadIDs: ids})
+	ws := make([]Workspace, 0, len(b.Workspaces))
+	for _, w := range b.Workspaces {
+		ws = append(ws, Workspace{
+			Path: w.Path, Repo: w.Repo,
+			Scope:    append([]string(nil), w.Scope...),
+			ReadOnly: w.ReadOnly,
+		})
+	}
+	raw, err := json.Marshal(branchFile{ID: b.ID, Title: b.Title, ThreadIDs: ids, Workspaces: ws})
 	if err != nil {
 		return fmt.Errorf("项目 %s 编码失败: %w", b.ID, err)
 	}
@@ -648,7 +657,15 @@ func LoadBranches(dir string, present map[string]bool) ([]Branch, error) {
 			}
 			kept = append(kept, tid)
 		}
-		out = append(out, Branch{ID: bf.ID, Title: bf.Title, ThreadIDs: kept})
+		wscopy := make([]Workspace, 0, len(bf.Workspaces))
+		for _, w := range bf.Workspaces {
+			wscopy = append(wscopy, Workspace{
+				Path: w.Path, Repo: w.Repo,
+				Scope:    append([]string(nil), w.Scope...),
+				ReadOnly: w.ReadOnly,
+			})
+		}
+		out = append(out, Branch{ID: bf.ID, Title: bf.Title, ThreadIDs: kept, Workspaces: wscopy})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		ni, oki := BranchNum(out[i].ID)
