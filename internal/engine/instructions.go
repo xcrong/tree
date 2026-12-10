@@ -22,7 +22,7 @@ const maxInstructionsBytes = 64 << 10
 // 不读 AGENTS.md 时模型只能凭通用直觉做事，必然漂移项目硬约束
 // （例：tree 自改 web 时把已废除的 composer 形态又写了回来），
 // 故每 turn 在 buildReq 里注入为首条 system 消息。
-// 每轮迭代读一次小文件（上限 32 轮、单文件几 KB 量级），
+// 每轮迭代读一次小文件（单文件几 KB 量级），
 // 与 saveOneLocked 在锁内落盘同口径，不做缓存以保证说明改了即生效。
 func loadInstructions(ws []session.Workspace) string {
 	seen := map[string]bool{}

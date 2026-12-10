@@ -47,8 +47,6 @@ type Engine struct {
 	defaultProviderID string
 	defaultModel      string
 
-	maxIters int
-
 	idSeq   atomic.Int64
 	taskSeq atomic.Int64
 	// branchSeq 是项目筐 br_N 序列（与会话 th_ 序列互斥）。
@@ -64,24 +62,10 @@ type Engine struct {
 	storeDir string
 }
 
-// DefaultMaxIters 是 runLoop 默认迭代上限：正常多步工具调用（10-20 轮）
-// 留足余量，同时仍兜住失控循环的成本/日志。0 或缺省回落此值。
-// 选 32 而非 40：4 倍于旧 8，2 的幂，覆盖常见任务且上限更紧，
-// 失控时浪费更少；40 的额外余量无明确收益。
-const DefaultMaxIters = 32
-
+// runLoop 无迭代上限：直到无工具调用成功、provider 失败或取消才退出。
 const maxRetries = 2
 
-// NormalizeMaxIters 归一化上限：0 或负数回落 DefaultMaxIters。
-func NormalizeMaxIters(n int) int {
-	if n <= 0 {
-		return DefaultMaxIters
-	}
-	return n
-}
-
 // New 组装 Engine。provider 必须为真 net/http+SSE 实现。
-// runLoop 上限默认 DefaultMaxIters，可经 SetMaxIters 覆盖。
 func New(p providers.Provider, bus *transport.EventBus, reg *tools.Registry) *Engine {
 	if bus == nil {
 		bus = transport.NewEventBus()
@@ -100,29 +84,10 @@ func New(p providers.Provider, bus *transport.EventBus, reg *tools.Registry) *En
 		provider:      p,
 		registry:      reg,
 		bus:           bus,
-		maxIters:      DefaultMaxIters,
 		providerCache: map[string]providers.Provider{},
 		kindDefaults:  map[session.ThreadKind]ProviderRef{},
 		persisted:     map[string]int{},
 	}
-}
-
-// SetMaxIters 覆盖 runLoop 迭代上限；0 或负数回落 DefaultMaxIters。
-// maxRetries 保持 2 不动。
-func (e *Engine) SetMaxIters(n int) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.maxIters = NormalizeMaxIters(n)
-}
-
-// MaxIters 返回当前 runLoop 迭代上限。
-func (e *Engine) MaxIters() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.maxIters <= 0 {
-		return DefaultMaxIters
-	}
-	return e.maxIters
 }
 
 // getProvider 取当前 provider：runLoop 每 turn 取一次快照，
@@ -737,7 +702,7 @@ func (e *Engine) addUsage(id string, u providers.Usage) {
 	}
 }
 
-// runLoop 核心循环：provider→toolcall→exec→toolresult，直到无工具调用或超限。
+// runLoop 核心循环：provider→toolcall→exec→toolresult，直到无工具调用成功、provider 失败或取消。
 func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 	loopStart := time.Now()
 	l := e.threadLock(threadID)
@@ -750,9 +715,8 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		e.mu.Unlock()
 	}()
 
-	slog.Info("runLoop 开始", "thread", threadID, "task", taskID, "maxIters", e.MaxIters())
+	slog.Info("runLoop 开始", "thread", threadID, "task", taskID)
 	e.bus.Publish(transport.Event{Type: transport.EventTurnStarted, ThreadID: threadID, TaskID: taskID})
-	limit := e.MaxIters()
 	// turn 级快照：resolveBinding 取该会话 provider（绑定 > 工种默认 > 全局快照），切换只影响新 turn。
 	e.mu.Lock()
 	var snapT *session.Thread
@@ -779,7 +743,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		e.wakeParent(threadID, false, "无 provider")
 		return
 	}
-	for iter := 0; iter < limit; iter++ {
+	for iter := 0; ; iter++ {
 		if ctx.Err() != nil {
 			slog.Warn("runLoop 迭代前已取消", "thread", threadID, "task", taskID, "iter", iter+1, "elapsed", time.Since(loopStart))
 			e.finishCancel(threadID)
@@ -895,11 +859,6 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			return
 		}
 	}
-	e.setStatus(threadID, session.StatusFailed)
-	slog.Error("runLoop 迭代超限", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "maxIters", limit)
-	e.bus.Publish(transport.Event{Type: transport.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("迭代超限（上限 %d）", limit)})
-	// 迭代超限同 provider 失败口径：唤醒父，失败终态消息留给下个 turn。
-	e.wakeParent(threadID, false, fmt.Sprintf("迭代超限（上限 %d）", limit))
 }
 
 func (e *Engine) finishCancel(threadID string) {

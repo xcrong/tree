@@ -31,7 +31,6 @@ type ProviderCtl struct {
 	defaultProvider string
 	defaultModel    string
 	kindDefaults    map[string]providers.ProviderRef
-	maxIters        int
 }
 
 func toProviderInfo(cp providers.CustomProvider, current, curModel string) transport.ProviderInfo {
@@ -132,7 +131,6 @@ func (c *ProviderCtl) saveLocked() error {
 	cfg := providers.Config{
 		Providers: provs, DefaultProvider: c.defaultProvider,
 		DefaultModel: c.defaultModel, KindDefaults: map[string]providers.ProviderRef{},
-		MaxIters: c.maxIters,
 	}
 	for k, v := range c.kindDefaults {
 		cfg.KindDefaults[k] = v

@@ -310,7 +310,7 @@ func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) to
 	return tools.Result{Output: string(out)}
 }
 
-// wakeParent 子终态后事件驱动唤醒父：成功/ provider 失败/迭代超限终态才调，
+// wakeParent 子终态后事件驱动唤醒父：成功/ provider 失败终态才调，
 // 取消（Interrupt/归档封存）不调。父不存在/已归档/工种为空则丢弃记日志。
 // 父跑中只追加（下次 buildReq 自然消费）；父空闲起新 turn（同 Prompt 启动序列，ctx 用 Background）。
 func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {

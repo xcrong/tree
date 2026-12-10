@@ -277,33 +277,7 @@ func TestInterruptCancels(t *testing.T) {
 	waitThread(t, e, th.ID, session.StatusCancelled, 10*time.Second)
 }
 
-// DefaultMaxIters 默认 32：0 或缺省回落默认，maxRetries 保持 2 不动。
-func TestDefaultMaxIters(t *testing.T) {
-	if DefaultMaxIters != 32 {
-		t.Fatalf("DefaultMaxIters = %d, want 32", DefaultMaxIters)
-	}
-	if got := NormalizeMaxIters(0); got != 32 {
-		t.Fatalf("NormalizeMaxIters(0) = %d, want 32", got)
-	}
-	if got := NormalizeMaxIters(-1); got != 32 {
-		t.Fatalf("NormalizeMaxIters(-1) = %d, want 32", got)
-	}
-	bus := transport.NewEventBus()
-	e := New(nil, bus, tools.NewRegistry())
-	if got := e.MaxIters(); got != 32 {
-		t.Fatalf("New 默认 MaxIters = %d, want 32", got)
-	}
-	e.SetMaxIters(0)
-	if got := e.MaxIters(); got != 32 {
-		t.Fatalf("SetMaxIters(0) 后 = %d, want 回落 32", got)
-	}
-	e.SetMaxIters(10)
-	if got := e.MaxIters(); got != 10 {
-		t.Fatalf("SetMaxIters(10) 后 = %d, want 10", got)
-	}
-}
-
-// 超过旧 8 轮的任务不再迭代超限：10 轮 toolcall 后收尾应成功。
+// 多轮 toolcall 后收尾应成功（无迭代上限）。
 func TestRunLoopBeyond8ItersSucceeds(t *testing.T) {
 	var n atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -321,9 +295,6 @@ func TestRunLoopBeyond8ItersSucceeds(t *testing.T) {
 	defer srv.Close()
 	bus := transport.NewEventBus()
 	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), bus, tools.NewRegistry())
-	if got := e.MaxIters(); got <= 8 {
-		t.Fatalf("默认上限应 >8，实际 %d", got)
-	}
 	th := e.CreateThread(context.Background(), "十轮任务", []session.Workspace{{Path: t.TempDir()}})
 	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
 		t.Fatal(err)
@@ -347,43 +318,5 @@ func TestPromptEmptyWorkspaceFailsFast(t *testing.T) {
 	}
 	if got.Status == session.StatusRunning {
 		t.Fatal("拒绝后不应进 running")
-	}
-}
-
-// 超限时错误信息带上当前上限值。
-func TestMaxItersExceededMentionsLimit(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(200)
-		_, _ = w.Write([]byte(`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_exec1","function":{"name":"exec","arguments":"{\"cmd\":\"echo ok\"}"}}]}}]}` + "\n\n"))
-		_, _ = w.Write([]byte("data: [DONE]\n\n"))
-	}))
-	defer srv.Close()
-	bus := transport.NewEventBus()
-	sub := bus.Subscribe()
-	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), bus, tools.NewRegistry())
-	e.SetMaxIters(3)
-	th := e.CreateThread(context.Background(), "必超限", []session.Workspace{{Path: t.TempDir()}})
-	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
-		t.Fatal(err)
-	}
-	waitThread(t, e, th.ID, session.StatusFailed, 10*time.Second)
-	dead := time.Now().Add(2 * time.Second)
-	for {
-		select {
-		case ev := <-sub:
-			if ev.Type == transport.EventThreadFailed {
-				s, _ := ev.Payload.(string)
-				if !strings.Contains(s, "3") || !strings.Contains(s, "迭代超限") {
-					t.Fatalf("超限信息应含上限值，实际 %q", s)
-				}
-				return
-			}
-		default:
-		}
-		if time.Now().After(dead) {
-			t.Fatal("未收到带上限值的 ThreadFailed 事件")
-		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }

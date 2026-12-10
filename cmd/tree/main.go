@@ -90,10 +90,6 @@ func runServe(addr, staticDir string, open bool) error {
 	if err := eng.LoadThreads(true); err != nil {
 		slog.Warn("会话恢复失败，从空启动", "dir", sessDir, "err", logging.ErrText(err, 200))
 	}
-	// runLoop 上限：全量配置 [defaults] max_iters，缺省回落 DefaultMaxIters。
-	eng.SetMaxIters(cfg.MaxIters)
-	slog.Info("runLoop 上限", "maxIters", eng.MaxIters(), "config", cfgPath)
-
 	// 冷启动默认临时筐：空库建 tmp 项目绑 /tmp/tree，开箱就有地方说话（幂等：只在零筐时建一次）。
 	if len(eng.ListBranches()) == 0 {
 		tmpWS, tmpErr := session.EnsureTempWorkspace()
@@ -108,7 +104,7 @@ func runServe(addr, staticDir string, open bool) error {
 		all: provs, current: cp.ID, model: cp.Model, cfgPath: cfgPath,
 		swap: eng.SetProvider, eng: eng,
 		defaultProvider: cfg.DefaultProvider, defaultModel: cfg.DefaultModel,
-		kindDefaults: cfg.KindDefaults, maxIters: cfg.MaxIters,
+		kindDefaults: cfg.KindDefaults,
 	}
 	if ctl.kindDefaults == nil {
 		ctl.kindDefaults = map[string]providers.ProviderRef{}

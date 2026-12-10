@@ -186,7 +186,6 @@ type fileKindDefault struct {
 type fileDefaults struct {
 	Provider string                     `toml:"provider"`
 	Model    string                     `toml:"model,omitempty"`
-	MaxIters int                        `toml:"max_iters,omitempty"`
 	Kinds    map[string]fileKindDefault `toml:"kinds,omitempty"`
 }
 
@@ -202,7 +201,6 @@ type ProviderRef struct {
 }
 
 // Config 是完整配置文件（LoadConfigFileFull / SaveConfigFile 共用）。
-// MaxIters 仅用于往返保留既有 [defaults] max_iters，不在核心契约内但避免写回丢失。
 // DefaultProvider/DefaultModel 为子会话回落用（主会话只走底栏显式>快照，不看全局）；
 // KindDefaults 为子会话工种默认（worker/scout/reviewer），主会话忽略。
 type Config struct {
@@ -210,7 +208,6 @@ type Config struct {
 	DefaultProvider string
 	DefaultModel    string
 	KindDefaults    map[string]ProviderRef
-	MaxIters        int
 }
 
 var validKinds = map[string]bool{"worker": true, "scout": true, "reviewer": true}
@@ -302,7 +299,7 @@ func LoadConfigFileFull(path string) (Config, error) {
 	}
 	return Config{
 		Providers: out, DefaultProvider: fc.Defaults.Provider,
-		DefaultModel: fc.Defaults.Model, KindDefaults: kd, MaxIters: fc.Defaults.MaxIters,
+		DefaultModel: fc.Defaults.Model, KindDefaults: kd,
 	}, nil
 }
 
@@ -341,7 +338,7 @@ func SaveConfigFile(path string, cfg Config) error {
 	fc := fileConfig{
 		Providers: map[string]fileProvider{},
 		Defaults: fileDefaults{
-			Provider: cfg.DefaultProvider, Model: cfg.DefaultModel, MaxIters: cfg.MaxIters,
+			Provider: cfg.DefaultProvider, Model: cfg.DefaultModel,
 		},
 	}
 	for _, c := range provs {
