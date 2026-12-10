@@ -156,7 +156,9 @@ export function UsageStats({ usage }: { usage: UsageProp }) {  const { input, ou
 // 底栏 git 一眼状态：选中会话 workdir 的分支/hash/前后计数/改动行（后端 GET /api/threads/{id}/git）。
 // isGit=false（非仓）直接隐藏；ahead/behind 为 0 不占位；增删行有一侧为 0 只显另一侧。
 // 前后计数箭头复用用量段同款 SVG（本文件禁用 unicode 箭头），~/?/+/- 走纯文本 + CSS 取色。
-// 推拉按钮仅 upstream 非空时渲染（无 upstream 推拉无可为，整组隐藏）；pull 不看 behind（本地 refs 可能过期）。
+// 推拉按钮按计数显示：无 upstream 推拉无可为，整组隐藏；有可推/可拉才露按钮。
+// behind 由后端节流后台 fetch 保新鲜（不 fetch 的本地 refs 会把 pull 藏死）。
+// 飞行态仍渲染该按钮：点击瞬间按钮不能消失，禁用/提示要还挂原处。
 export function GitStatus({
   git,
   busy,
@@ -175,15 +177,13 @@ export function GitStatus({
   const hash = git.hash ?? "";
   if (!branch && !hash) return null;
   const upstream = git.upstream ?? "";
-  const showActions = upstream !== "";
   const isBusy = !!busy;
   const ahead = git.ahead ?? 0;
   const behind = git.behind ?? 0;
-  // push 无待推送时禁用（ahead===0）；pull 不看 behind，正常 title 写清后果。
-  const pushDisabled = isBusy || ahead === 0;
-  const pullDisabled = isBusy;
-  const pushTitle =
-    busy === "push" ? "推送中…" : ahead === 0 ? "无待推送提交" : `推送 ${branch} 到 ${upstream}`;
+  // 无可推 / 无可拉就不露按钮（跨会话切回来也不会看见一个废按钮）；计数为真值靠后端后台 fetch。
+  const showPush = upstream !== "" && (ahead > 0 || busy === "push");
+  const showPull = upstream !== "" && (behind > 0 || busy === "pull");
+  const pushTitle = busy === "push" ? "推送中…" : `推送 ${branch} 到 ${upstream}`;
   const pullTitle = busy === "pull" ? "拉取中…" : `拉取 ${upstream} 并快进合并（不产生 merge commit）`;
   const staged = git.staged ?? 0;
   const unstaged = git.unstaged ?? 0;
@@ -243,26 +243,30 @@ export function GitStatus({
         ) : null}
       </span>
       {/* 推拉按钮与结果提示放在 git-status 容器之外：该容器 max-width+overflow:hidden 会裁掉尾部按钮。 */}
-      {showActions ? (
+      {showPush || showPull ? (
         <span className="status-item git-actions">
-          <button
-            className="icon-btn status-icon-btn git-action"
-            onClick={() => onGitAction?.("push")}
-            disabled={pushDisabled}
-            title={pushTitle}
-            aria-label={pushTitle}
-          >
-            <PushIcon />
-          </button>
-          <button
-            className="icon-btn status-icon-btn git-action"
-            onClick={() => onGitAction?.("pull")}
-            disabled={pullDisabled}
-            title={pullTitle}
-            aria-label={pullTitle}
-          >
-            <PullIcon />
-          </button>
+          {showPush ? (
+            <button
+              className="icon-btn status-icon-btn git-action"
+              onClick={() => onGitAction?.("push")}
+              disabled={isBusy}
+              title={pushTitle}
+              aria-label={pushTitle}
+            >
+              <PushIcon />
+            </button>
+          ) : null}
+          {showPull ? (
+            <button
+              className="icon-btn status-icon-btn git-action"
+              onClick={() => onGitAction?.("pull")}
+              disabled={isBusy}
+              title={pullTitle}
+              aria-label={pullTitle}
+            >
+              <PullIcon />
+            </button>
+          ) : null}
         </span>
       ) : null}
       {notice ? (

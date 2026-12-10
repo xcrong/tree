@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -232,6 +233,51 @@ func (s *Server) resolveGitWorkdir(id string) (string, error) {
 	return "", fmt.Errorf("Thread %s 不存在", id)
 }
 
+// gitFetchEvery 是后台 fetch 节拍：ahead/behind 只跟本地 remote-tracking ref 比，
+// 不 fetch 就永远停在旧值，底栏 pull 按钮会在「远端其实有新提交」时一直藏死。
+// per-workdir 最多 5min 一次，首个请求即放行（新开会话不用等节拍）。
+const gitFetchEvery = 5 * time.Minute
+
+var (
+	gitFetchMu   sync.Mutex
+	gitFetchLast = map[string]time.Time{}
+)
+
+// maybeBackgroundFetch 在读状态的路上顺带触发一次后台 fetch（fire-and-forget）：
+// 抢不到写槽（pull/push 正在跑）就跳过等下一轮；成功清状态缓存，让下一次 GET 重新采集出
+// 真实的 behind；失败只留 debug 日志（私有仓凭证缺失、无 remote 等静默退化）。
+func maybeBackgroundFetch(dir string) {
+	gitFetchMu.Lock()
+	if at, ok := gitFetchLast[dir]; ok && time.Since(at) < gitFetchEvery {
+		gitFetchMu.Unlock()
+		return
+	}
+	if len(gitFetchLast) >= 256 {
+		for k, at := range gitFetchLast {
+			if time.Since(at) >= gitFetchEvery {
+				delete(gitFetchLast, k)
+			}
+		}
+	}
+	gitFetchLast[dir] = time.Now()
+	gitFetchMu.Unlock()
+	go func() {
+		if !tryAcquireGitWrite(dir) {
+			// 抢不到写槽（pull/push 在跑）：抹掉时间戳让下个 tick 立刻重试，不白等 5min。
+			gitFetchMu.Lock()
+			delete(gitFetchLast, dir)
+			gitFetchMu.Unlock()
+			return
+		}
+		defer releaseGitWrite(dir)
+		if _, err := runGitWrite(context.Background(), dir, "fetch", "--prune", "--all"); err != nil {
+			slog.Debug("后台 git fetch 失败", "dir", dir, "err", err)
+			return
+		}
+		clearGitCache(dir)
+	}()
+}
+
 // gitStatus 取选中会话工作区的 git 一眼状态：GET /api/threads/{id}/git。
 // workdir 只从服务端 session 取（workspaces[0].Path），不信任 query/body 的 path，防目录穿越。
 // 非仓回 {isGit:false}（200，前端隐藏该段）；thread 不存在 404；git 失败不 500。
@@ -246,6 +292,8 @@ func (s *Server) gitStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, gitStatusDTO{IsGit: false})
 		return
 	}
+	// 先推一次节流的后台 fetch：本轮仍回缓存/旧值，十几秒后的下一轮才见真实 behind。
+	maybeBackgroundFetch(dir)
 	if cached, ok := getGitCache(dir); ok {
 		writeJSON(w, http.StatusOK, cached)
 		return
