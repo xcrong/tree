@@ -26,10 +26,12 @@ description: 发版：从上个 tag 汇总 commit 定版本，写 changelogs/<�
 
 - 文件名无 `v` 前缀，如 `changelogs/0.2.0.md`，由本步骤新建——禁止提前手写占位，内容以区间 commit 为准。
 - 中文，结构按需取 `## 新增` / `## 修复`（无则省略），每条一句话；末尾一行版本与日期。
-- 写完跑收工标准：`gofmt` 全净、`go vet ./...`、`go test ./internal/...`（含 1000 行红线守卫，红了先拆文件再发版）；前端改动过则在 `web/` 下跑 `bun run build`。
+- 写完跑收工标准：`gofmt` 全净、`go vet ./...`、`go test ./internal/...`（含 1000 行红线守卫，红了先拆文件再发版——为过守卫做的修复各自独立 commit，不混入发版 commit）；前端改动过则在 `web/` 下跑 `bun run build`。
 
 ## 5. 预览并等确认（硬门）
 
 - 向用户展示：新版本号、涨幅理由、`changelogs/<版本>.md` 全文。
-- 无明确允许禁 `commit/push/tag`（AGENTS.md 第 8 节）：拿到明确点头后，才 commit（含 `VERSION`、`version.go`、`changelogs/<版本>.md`），打 `v<版本>` tag，push tag 触发 `release.yml`。
+- 无明确允许禁 `commit/push/tag`（AGENTS.md 第 8 节）：拿到明确点头后才往下走。动手前先用 `git status` / `git diff` 核对改动范围，无关改动先还原、不裹挟。
+- commit 分两次：前置修复（如第 4 步的拆文件）各自独立 commit；发版 commit 只含三件套（`VERSION`、`version.go`、`changelogs/<版本>.md`）。
+- 打 annotated tag：`git tag -a v<版本> -m "发版 <版本>"`；push tag 即触发 `release.yml`（commit 对象随 tag 上去、按 tag 检出构建，只推 tag 也能成功），顺手再推分支、保持远端整洁。
 - `release.yml` 会优先用 `changelogs/<版本>.md` 当 Release 正文，缺文件才回退静态模板——所以第 4 步的文件必须随发版 commit 一起推上去。
