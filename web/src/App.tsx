@@ -21,7 +21,7 @@ import {
   toErrorMessage,
   type PromptBlock,
 } from "./api/client";
-import { collectSubtreeIds, loadBranchFullThreads, upsertThread } from "./api/threads";
+import { collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDelete, upsertThread } from "./api/threads";
 import { useLiveFeed } from "./hooks/useLiveFeed";
 import { forgetScroll, useScrollMemory } from "./hooks/useScrollMemory";
 
@@ -341,11 +341,12 @@ export default function App() {
       const next = threads.filter((t) => !drop.has(t.id));
       setThreads(next);
       if (drop.has(selectedThreadId)) {
-        const vis = showArchived ? next : next.filter((t) => t.status !== "archived");
-        setSelectedThreadId(vis.length > 0 ? vis[0].id : "");
+        // 焦点落到展示序里紧挨着上面的存活项（删首个则取下面），不再跳首个。
+        const order = displayOrder(branches, threads, showArchived);
+        setSelectedThreadId(neighborAfterDelete(order, drop, id));
       }
     },
-    [threads, selectedThreadId, showArchived],
+    [threads, selectedThreadId, showArchived, branches],
   );
 
   const handleArchive = useCallback(

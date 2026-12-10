@@ -22,6 +22,44 @@ export async function loadBranchFullThreads(branch: Branch | undefined): Promise
   return [...mains, ...settledSubs.filter((t): t is Thread => t !== null)];
 }
 
+// 展示顺序：筐序 → 筐内顶层（数组序）→ 其子（数组序），与 Sidebar 渲染一致。
+// 删除后找“紧挨着上面”以此为准，不按 threads 数组裸序（跨筐追加会乱序）。
+export function displayOrder(branches: Branch[], threads: Thread[], showArchived: boolean): Thread[] {
+  const vis = showArchived ? threads : threads.filter((t) => t.status !== "archived");
+  const byId = new Map(vis.map((t) => [t.id, t]));
+  const kids = new Map<string, Thread[]>();
+  for (const t of vis) {
+    if (t.parentThreadId && byId.has(t.parentThreadId)) {
+      const arr = kids.get(t.parentThreadId) ?? [];
+      arr.push(t);
+      kids.set(t.parentThreadId, arr);
+    }
+  }
+  const out: Thread[] = [];
+  for (const b of branches) {
+    for (const t of vis) {
+      if (t.branchId !== b.id) continue;
+      if (t.parentThreadId && byId.has(t.parentThreadId)) continue;
+      out.push(t);
+      for (const k of kids.get(t.id) ?? []) out.push(k);
+    }
+  }
+  return out;
+}
+
+// 删除后焦点：展示序里紧挨着上面的存活项，无上面则取下面，都没有返回 ""。
+export function neighborAfterDelete(order: Thread[], drop: Set<string>, deletedId: string): string {
+  const idx = order.findIndex((t) => t.id === deletedId);
+  if (idx < 0) return "";
+  for (let i = idx - 1; i >= 0; i--) {
+    if (!drop.has(order[i].id)) return order[i].id;
+  }
+  for (let i = idx + 1; i < order.length; i++) {
+    if (!drop.has(order[i].id)) return order[i].id;
+  }
+  return "";
+}
+
 // 本地级联摘除：删 Thread 时其子孙 SubThread 一并摘除（后端同样级联删并逐条发 thread.deleted，SSE 只是兜底）。
 export function collectSubtreeIds(all: Thread[], rootId: string): Set<string> {
   const drop = new Set<string>([rootId]);

@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { Thread } from "../types";
-import { upsertThread } from "./threads";
+import type { Branch, Thread } from "../types";
+import { displayOrder, neighborAfterDelete, upsertThread } from "./threads";
 
-function thread(id: string): Thread {
+function thread(id: string, opts?: Partial<Thread>): Thread {
   return {
     id,
     branchId: "br_1",
@@ -13,7 +13,12 @@ function thread(id: string): Thread {
     messages: [],
     summary: "",
     workspaces: [],
+    ...opts,
   };
+}
+
+function branch(id: string): Branch {
+  return { id, title: id, threadIds: [], workspaces: [] };
 }
 
 // 最小复现：点“新建 Thread”后 POST 回包前 SSE thread.created 先到并已追加，
@@ -40,5 +45,55 @@ describe("upsertThread", () => {
     const list = upsertThread([thread("th_1")], { ...thread("th_1"), status: "running" });
     expect(list).toHaveLength(1);
     expect(list[0].status).toBe("running");
+  });
+});
+
+// 最小复现：删最后一个 Thread，焦点应落到紧挨着上面的存活项，而不是第一个。
+// 现状 handleDelete 取 vis[0]，删哪个都跳首个。
+describe("neighborAfterDelete", () => {
+  test("删末尾选中上面紧挨的", () => {
+    const order = [thread("th_1"), thread("th_2"), thread("th_3")];
+    expect(neighborAfterDelete(order, new Set(["th_3"]), "th_3")).toBe("th_2");
+  });
+
+  test("删首个选中下面的", () => {
+    const order = [thread("th_1"), thread("th_2")];
+    expect(neighborAfterDelete(order, new Set(["th_1"]), "th_1")).toBe("th_2");
+  });
+
+  test("删中间选中上面的", () => {
+    const order = [thread("th_1"), thread("th_2"), thread("th_3")];
+    expect(neighborAfterDelete(order, new Set(["th_2"]), "th_2")).toBe("th_1");
+  });
+
+  test("级联删跳过一并删除的子", () => {
+    const order = [thread("th_1"), thread("th_2"), thread("th_3")];
+    expect(neighborAfterDelete(order, new Set(["th_2", "th_3"]), "th_2")).toBe("th_1");
+  });
+
+  test("删光返回空", () => {
+    const order = [thread("th_1")];
+    expect(neighborAfterDelete(order, new Set(["th_1"]), "th_1")).toBe("");
+  });
+});
+
+describe("displayOrder", () => {
+  test("按筐序排，子跟在父后面", () => {
+    const branches = [branch("br_1"), branch("br_2")];
+    const parent = thread("th_1", { branchId: "br_1", children: ["th_3"] });
+    const kid = thread("th_3", { branchId: "br_1", parentThreadId: "th_1" });
+    const other = thread("th_2", { branchId: "br_2" });
+    // 数组序打乱，展示序应按筐排、子随父
+    expect(displayOrder(branches, [other, kid, parent], true).map((t) => t.id)).toEqual([
+      "th_1",
+      "th_3",
+      "th_2",
+    ]);
+  });
+
+  test("不看归档时过滤归档项", () => {
+    const branches = [branch("br_1")];
+    const list = [thread("th_1"), thread("th_2", { status: "archived" })];
+    expect(displayOrder(branches, list, false).map((t) => t.id)).toEqual(["th_1"]);
   });
 });
