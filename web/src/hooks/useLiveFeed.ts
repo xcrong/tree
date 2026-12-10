@@ -4,15 +4,9 @@ import type { StatusInfo } from "../components/StatusBar";
 import { getThread, subscribeEvents } from "../api/client";
 import { upsertThread } from "../api/threads";
 import type { Thread } from "../types";
+import { EMPTY_LIVE_BUF, liveBufAfterEvent, mergeLiveDelta, type LiveBuf } from "./liveBuf";
 
-export interface LiveBuf {
-  text: string;
-  thinking: string;
-  summary: string;
-  tool: string;
-}
-
-const EMPTY_BUF: LiveBuf = { text: "", thinking: "", summary: "", tool: "" };
+export type { LiveBuf };
 
 // SSE + liveMap 增量聚合：原来全挤在 App.tsx 的大 useEffect 里，这里收敛一处。
 // - 流式 delta（text/reasoning/summary/tool_args）攒在局部 pending，rAF 一帧 flush 一次 setLiveMap，
@@ -61,13 +55,8 @@ export function useLiveFeed({
         const next = { ...prev };
         for (const [tid, d] of Object.entries(snap)) {
           if (!d.text && !d.thinking && !d.summary && !d.tool) continue;
-          const cur = next[tid] ?? { ...EMPTY_BUF };
-          next[tid] = {
-            text: cur.text + d.text,
-            thinking: cur.thinking + d.thinking,
-            summary: cur.summary + d.summary,
-            tool: cur.tool + d.tool,
-          };
+          const cur = next[tid] ?? { ...EMPTY_LIVE_BUF };
+          next[tid] = mergeLiveDelta(cur, d);
           changed = true;
         }
         return changed ? next : prev;
@@ -75,7 +64,7 @@ export function useLiveFeed({
     };
     const queueDelta = (tid: string, field: keyof LiveBuf, d: string) => {
       if (!d) return;
-      const cur = pending[tid] ?? { ...EMPTY_BUF };
+      const cur = pending[tid] ?? { ...EMPTY_LIVE_BUF };
       cur[field] += d;
       pending[tid] = cur;
       if (!raf) raf = requestAnimationFrame(flushPending);
@@ -160,7 +149,7 @@ export function useLiveFeed({
         }
         if (t === "thread.turn_started") {
           dropPending(ev.threadId);
-          setLiveMap((prev) => ({ ...prev, [ev.threadId]: { ...EMPTY_BUF } }));
+          setLiveMap((prev) => ({ ...prev, [ev.threadId]: { ...EMPTY_LIVE_BUF } }));
           setStatus((s) => ({ ...s, backend: "running…" }));
           refreshOne(ev.threadId);
           return;
@@ -242,13 +231,36 @@ export function useLiveFeed({
             const cur = prev[ev.threadId];
             if (cur.tool === "") return prev;
             const next = { ...prev };
-            next[ev.threadId] = { ...cur, tool: "" };
+            next[ev.threadId] = liveBufAfterEvent(cur, "thread.tool_started");
             return next;
           });
           return;
         }
         if (t === "thread.tool_finished") {
-          refreshOne(ev.threadId);
+          // 原子交接（仿 completed）：后端 appendAssistant 在 runTools 前、tool_finished 在
+          // appendToolResult 后发布，拉全量时本轮 assistant 已落盘；先清 live 再同帧并历史，
+          // 防已落盘正文留在 live 里与历史重复（底部 A+B）。dropPending 防 rAF 残留增量复活。
+          dropPending(ev.threadId);
+          getThread(ev.threadId)
+            .then((full) => {
+              setThreads((prev) => upsertThread(prev, full));
+              setLiveMap((prev) => {
+                if (!(ev.threadId in prev)) return prev;
+                const next = { ...prev };
+                next[ev.threadId] = liveBufAfterEvent(prev[ev.threadId], "thread.tool_finished");
+                return next;
+              });
+            })
+            .catch(() => {
+              setThreads((prev) => prev.filter((x) => x.id !== ev.threadId));
+              setSelectedThreadId((prev) => (prev === ev.threadId ? "" : prev));
+              setLiveMap((prev) => {
+                if (!(ev.threadId in prev)) return prev;
+                const next = { ...prev };
+                delete next[ev.threadId];
+                return next;
+              });
+            });
           return;
         }
         if (t === "thread.title_updated") {

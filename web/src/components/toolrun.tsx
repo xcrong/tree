@@ -89,7 +89,7 @@ function EditDiffView({ output }: { output: string }) {
   );
 }
 
-function ToolItemView({ it, defaultOpen }: { it: ToolItem; defaultOpen: boolean }) {
+export function ToolItemView({ it, defaultOpen }: { it: ToolItem; defaultOpen: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
   const argPreview = (it.args || "").replace(/\s+/g, " ").trim().slice(0, 80);
   return (
