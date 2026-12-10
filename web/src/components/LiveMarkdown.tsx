@@ -87,7 +87,22 @@ const StableMarkdown = memo(function StableMarkdown({ source }: { source: string
   return <ReactMarkdown remarkPlugins={[remarkGfm]}>{source}</ReactMarkdown>;
 });
 
-// 流式尾块：thinking 纯文本 + 正文 markdown + 整行树林 + tool 纯文本。
+// 单行 live 走马灯：思考 / 工具参数二选一（两者不可能同时来），取最后非空行放动画上面。
+// tool 优先（跑工具时只看参数），否则看 thinking，再看 summary；正文仍走下面 md 块。
+function pickTicker(tool: string, thinking: string, summary: string): string {
+  const src = tool.trim() !== "" ? tool : thinking.trim() !== "" ? thinking : summary;
+  if (!src || src.trim() === "") return "";
+  const lines = src.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const t = lines[i].replace(/\s+/g, " ").trim();
+    if (t !== "") {
+      const runes = [...t];
+      return runes.length > 200 ? runes.slice(runes.length - 200).join("") : t;
+    }
+  }
+  return "";
+}
+// 流式尾块：正文 markdown + 单行走马灯 + 整行树林。
 // memo 按 string 浅比，已完成的历史不受它连带重解析（父重渲染时 props 不变即跳过）。
 const LiveMarkdown = memo(function LiveMarkdown({
   text,
@@ -156,35 +171,29 @@ const LiveMarkdown = memo(function LiveMarkdown({
 
   // 各块按可见字符判是否渲染：前导空白（换行/空格）先到时不渲染对应块，
   // 整行树林在 LiveMarkdown 挂载期间恒定在场、不随正文/thinking/tool 到达切换（见 utils/visible）。
+  // live 走马灯单行：tool/thinking/summary 三选一取末行，动画上面一行，互斥不并排。
   const hasText = hasVisibleContent(text);
-  const hasThinking = hasVisibleContent(thinking);
-  const hasSummary = hasVisibleContent(summary);
-  const hasTool = hasVisibleContent(tool);
+  const ticker = pickTicker(tool, thinking, summary);
   // 正文按块边界切两段：前缀冻住（memo 值比较命中即零重解析），只有尾段每帧走 markdown。
   const [head, tail] = useMemo(() => splitStableMarkdown(text), [text]);
 
   return (
     <div className="live-plain" ref={ref}>
-      {/* 摘要与 completed 后历史同形态（单条思考折叠卡）：同类名渲染使原子交接无高度跳变。
-          responses 摘要在 turn 末尾才一次性到达、随即被全量历史接管，展开 pre 只会先撑高再塌下。 */}
-      {hasSummary && (
-        <details className="live-summary reasoning-block">
-          <summary className="reasoning-head">思考</summary>
-          <pre className="reasoning-body">{summary}</pre>
-        </details>
-      )}
-      {hasThinking && <pre className="live-thinking">{thinking}</pre>}
       {hasText && (
         <div className="md-body live-md">
           {head !== "" && <StableMarkdown source={head} />}
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{normalizePartialMarkdown(tail)}</ReactMarkdown>
         </div>
       )}
+      {ticker !== "" && (
+        <div className="live-ticker" title={ticker}>
+          <span className="live-ticker-text">{ticker}</span>
+        </div>
+      )}
       <div className="grove-waiting">
         <TreeGrove />
         <GroveMotto />
       </div>
-      {hasTool && <pre className="live-tool">{tool}</pre>}
     </div>
   );
 });

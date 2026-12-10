@@ -141,15 +141,11 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .live-plain .live-md { font-size: 13px; line-height: 1.7; word-break: break-word; }
 .live-plain .live-md > *:first-child { margin-top: 0; }
 .live-plain .live-md > *:last-child { margin-bottom: 0; }
-.live-plain .live-thinking, .live-plain .live-tool { font-size: 12px; color: var(--tree-text-faint); background: transparent; border: none; border-radius: 0; padding: 0; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow-y: auto; scrollbar-gutter: stable; }
-.live-plain .live-thinking { margin: 0 0 var(--tree-space-1); }
-/* 流式思考摘要（reasoning_summary_delta）：与历史同形态的折叠思考卡（reasoning-block 类），
- * 不再展开成 pre——completed 全量接管时形态/高度一致，无塌陷跳变（见 LiveMarkdown）。 */
-.live-plain .live-summary { margin: 0 0 var(--tree-space-1); }
+.live-plain .live-ticker { margin: 0 0 var(--tree-space-1); overflow: hidden; }
+.live-plain .live-ticker-text { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; font-family: var(--tree-font-mono); color: var(--tree-text-faint); }
 /* head/tail 分段解析会把同一列表/引用块拆成两个相邻同类元素（单解析时本是一个）：
  * 同类相邻的首边距归零，使流式期间距与 completed 一致、切点移动时不跳 6px。 */
 .live-plain .live-md > ul + ul, .live-plain .live-md > ol + ol, .live-plain .live-md > blockquote + blockquote { margin-top: 0; }
-.live-plain .live-tool { margin: var(--tree-space-1) 0 0; }
 /* 像素树资产基座：一切树图元硬边、禁抗锯齿（fill 由 PixelTree 直接给 --tree-px-*） */
 .pixel-tree { display: block; shape-rendering: crispEdges; image-rendering: pixelated; }
 /* 像素方块基座（GrassBlock／StatusBlock）：同款硬边、禁插值；
