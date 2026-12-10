@@ -9,6 +9,7 @@
 package transport
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -33,6 +34,7 @@ type Server struct {
 	embedFS   fs.FS  // nil=无内嵌（dev 默认）；release 经 SetEmbeddedFS 注入
 	handler   http.Handler
 	provs     ProviderStore // nil=providers 接口未启用（main 必须 SetProviders）
+	upd       Updater       // nil=在线更新未启用（main 组装时 SetUpdater）
 }
 
 // ProviderInfo 是 GET /api/providers 的一项：当前值标 Current。
@@ -123,6 +125,40 @@ type ProviderStore interface {
 // SetProviders 接上 provider 列表/切换（main 组装时调一次）。
 func (s *Server) SetProviders(ps ProviderStore) { s.provs = ps }
 
+// UpdateInfo 是 GET /api/version 的回包（小驼峰键）。
+type UpdateInfo struct {
+	CurrentVersion string `json:"currentVersion"`
+	LatestVersion  string `json:"latestVersion"`
+	HasUpdate      bool   `json:"hasUpdate"`
+	Cached         bool   `json:"cached"`
+	CanRollback    bool   `json:"canRollback"`
+	ReleaseName    string `json:"releaseName,omitempty"`
+	ReleaseBody    string `json:"releaseBody,omitempty"`
+	ReleaseURL     string `json:"releaseURL,omitempty"`
+	PublishedAt    string `json:"publishedAt,omitempty"`
+	Warning        string `json:"warning,omitempty"`
+}
+
+// UpdateResult 是 POST /api/update 与 POST /api/rollback 的回包。
+type UpdateResult struct {
+	Updated         bool   `json:"updated"`
+	Version         string `json:"version,omitempty"`
+	AlreadyUpToDate bool   `json:"alreadyUpToDate,omitempty"`
+	Message         string `json:"message,omitempty"`
+}
+
+// Updater 是在线更新能力：main 侧实现（网络/GitHub/替换/重启），
+// transport 只定接口不实现（仿照 ProviderStore + SetProviders 模式）。
+type Updater interface {
+	CheckUpdate(ctx context.Context, force bool) (UpdateInfo, error)
+	PerformUpdate(ctx context.Context) (UpdateResult, error)
+	Rollback(ctx context.Context) (UpdateResult, error)
+	ScheduleRestart()
+}
+
+// SetUpdater 接上在线更新（main 组装时调一次，nil=未启用，路由回 501）。
+func (s *Server) SetUpdater(u Updater) { s.upd = u }
+
 // NewServer 组装。bus 传 engine 共用的同一条 EventBus（SSE 才能收到 turn/tool 事件）；
 // bus 为 nil 时新建一条（只防 panic，事件会是空的，main 必须传同一条）。
 // staticDir 为空则自动找 web/dist（cwd 优先，其次二进制所在目录），找不到走内嵌/提示页。
@@ -173,6 +209,9 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/providers/current", s.switchProvider)
 	mux.HandleFunc("GET /api/config/defaults", s.getDefaults)
 	mux.HandleFunc("PUT /api/config/defaults", s.setDefaults)
+	mux.HandleFunc("GET /api/version", s.getVersion)
+	mux.HandleFunc("POST /api/update", s.postUpdate)
+	mux.HandleFunc("POST /api/rollback", s.postRollback)
 	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("/", s.staticOrHint)
 	return mux
@@ -1117,6 +1156,63 @@ func (s *Server) setDefaults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// ---------- 在线更新（Updater 未注入时 501，由 main 组装） ----------
+
+// getVersion 查更新：GET /api/version（?force=1 强制刷新，默认读 20 分钟缓存）。
+func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
+	if s.upd == nil {
+		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("在线更新未启用"))
+		return
+	}
+	force := r.URL.Query().Get("force") == "1"
+	info, err := s.upd.CheckUpdate(r.Context(), force)
+	if err != nil {
+		writeErr(w, r, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+// postUpdate 执行更新：POST /api/update。无更新回 200 {alreadyUpToDate:true}
+// （不 500）；真正更新成功后先写 200 再异步 ScheduleRestart（500ms 后原地重启，
+// 不让重启掐掉响应）。
+func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.upd == nil {
+		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("在线更新未启用"))
+		return
+	}
+	res, err := s.upd.PerformUpdate(r.Context())
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+	if res.Updated {
+		go s.upd.ScheduleRestart()
+	}
+}
+
+// postRollback 回滚到上版：POST /api/rollback。无 .backup 回 409 中文错。
+func (s *Server) postRollback(w http.ResponseWriter, r *http.Request) {
+	if s.upd == nil {
+		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("在线更新未启用"))
+		return
+	}
+	res, err := s.upd.Rollback(r.Context())
+	if err != nil {
+		if strings.Contains(err.Error(), "备份") {
+			writeErr(w, r, http.StatusConflict, err)
+			return
+		}
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+	if res.Updated {
+		go s.upd.ScheduleRestart()
+	}
 }
 
 // events 是全局 SSE 流：data: {type,threadId?,parentThreadId?,branchId?,taskId?,callId?,payload,at}。

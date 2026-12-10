@@ -207,3 +207,27 @@ export interface ProviderModelsResult {
   error?: string;
   details?: ModelDetailDTO[];
 }
+
+// 在线更新：GET /api/version 回包（后端 transport.UpdateInfo，小驼峰）。
+// warning 非空=检查失败或预发布提示（此时 hasUpdate 为 false）。
+export interface VersionInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  cached: boolean;
+  canRollback: boolean;
+  releaseName?: string;
+  releaseBody?: string;
+  releaseURL?: string;
+  publishedAt?: string;
+  warning?: string;
+}
+
+// POST /api/update 与 POST /api/rollback 回包（后端 transport.UpdateResult）。
+// 无更新时 updated=false + alreadyUpToDate=true（200，不抛错）。
+export interface UpdateResult {
+  updated: boolean;
+  version?: string;
+  alreadyUpToDate?: boolean;
+  message?: string;
+}

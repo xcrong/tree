@@ -41,6 +41,8 @@ import type {
   ProviderWrite,
   StreamEvent,
   Thread,
+  UpdateResult,
+  VersionInfo,
   Workspace,
 } from "../types";
 
@@ -162,11 +164,30 @@ function toErrorMessage(err: unknown): string {
 }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  return reqInner<T>(path, init, undefined);
+}
+
+// 带超时的请求（在线更新下载替换耗时，fetch 超时 5 分钟；超时抛中文错）。
+async function reqTimeout<T>(path: string, init: RequestInit | undefined, ms: number): Promise<T> {
+  const ctl = new AbortController();
+  const timer = window.setTimeout(() => ctl.abort(), ms);
+  try {
+    return await reqInner<T>(path, init, ctl.signal);
+  } catch (e) {
+    if (ctl.signal.aborted) throw new Error(`${init?.method ?? "GET"} ${path} 请求超时`);
+    throw e;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function reqInner<T>(path: string, init: RequestInit | undefined, signal: AbortSignal | undefined): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`${BASE}${path}`, {
       headers: { "Content-Type": "application/json" },
       ...init,
+      ...(signal ? { signal } : {}),
     });
   } catch (e) {
     throw new Error(`后端不可达：${toErrorMessage(e)}`);
@@ -427,6 +448,25 @@ export interface FsPickResult {
 
 export function pickNativeDir(): Promise<FsPickResult> {
   return req<FsPickResult>("/api/fs/pick", { method: "POST" });
+}
+
+// 在线更新：GET /api/version（force=true 强制刷新，否则读后端 20 分钟缓存）。
+// detail 见 web/src/types.ts VersionInfo。
+export function fetchVersion(force?: boolean): Promise<VersionInfo> {
+  return req<VersionInfo>(force ? "/api/version?force=1" : "/api/version");
+}
+
+// 执行更新：POST /api/update（下载替换耗时，fetch 超时 5 分钟）。
+// 无更新回 {updated:false,alreadyUpToDate:true}（200，不抛错）；
+// 真更新成功后后端 500ms 原地重启，调用方提示用户稍后手动刷新。
+export function performUpdate(): Promise<UpdateResult> {
+  return reqTimeout<UpdateResult>("/api/update", { method: "POST" }, 5 * 60 * 1000);
+}
+
+// 回滚到上版：POST /api/rollback（无 .backup 时后端 409，抛中文错）。
+// 成功后后端同样 500ms 原地重启。
+export function rollback(): Promise<UpdateResult> {
+  return reqTimeout<UpdateResult>("/api/rollback", { method: "POST" }, 5 * 60 * 1000);
 }
 
 // SSE 订阅。返回取消函数。

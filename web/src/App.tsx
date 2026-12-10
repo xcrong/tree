@@ -11,6 +11,7 @@ import {
   deleteBranch,
   deleteThread,
   setThreadProvider,
+  fetchVersion,
   getHealth,
   getThread,
   getDefaults,
@@ -78,6 +79,9 @@ export default function App() {
   const [stopping, setStopping] = useState(false);
   // 新建项目等待态：点“新建项目”即弹系统框，true 时禁用入口防重入；取消静默收场。
   const [branchPicking, setBranchPicking] = useState(false);
+  // 软件更新小红点：启动空闲调一次 fetchVersion（失败静默不打扰），
+  // 有更新时在设置齿轮上打点；进设置页再按需 force 刷新（见 UpdateSection）。
+  const [hasUpdate, setHasUpdate] = useState(false);
 
   // 展开态持久化：切开合即写 localStorage，刷新恢复（启动时做存在性过滤）。
   useEffect(() => {
@@ -175,6 +179,12 @@ export default function App() {
         const full = fulls.flat();
         for (const id of initialOpen) loadedRef.current.add(id);
         setThreads(full);
+        // 启动空闲查一次更新：失败静默（不打扰），有更新只打小红点。
+        fetchVersion()
+          .then((v) => {
+            if (!cancelled && v.hasUpdate) setHasUpdate(true);
+          })
+          .catch(() => {});
         const storedThread = loadStored(SEL_THREAD_KEY);
         if (storedThread && full.some((t) => t.id === storedThread)) {
           setSelectedThreadId(storedThread);
@@ -592,7 +602,7 @@ export default function App() {
           )}
         </div>
       </main>
-      <StatusBar status={status} usage={selected?.usage ?? null} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={(next) => void handleStatusChange(next)} providers={providers} onOpenSettings={() => setSettingsOpen(true)} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={() => void handleStop()} />
+      <StatusBar status={status} usage={selected?.usage ?? null} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={(next) => void handleStatusChange(next)} providers={providers} onOpenSettings={() => setSettingsOpen(true)} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={() => void handleStop()} updateDot={hasUpdate} />
       {settingsOpen && (
         <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>
           <div

@@ -170,6 +170,7 @@ export default function StatusBar({
   disabled,
   disabledHint,
   workdir,
+  updateDot,
   canStop,
   stopping,
   onStop,
@@ -183,6 +184,8 @@ export default function StatusBar({
   disabledHint?: string;
   /** 当前会话工作区路径（选中 Thread 的 workspaces[0].Path），空则不展示。 */
   workdir?: string;
+  /** 有新版时在设置齿轮上打小红点（App 启动空闲 fetchVersion 结果）。 */
+  updateDot?: boolean;
   /** 选中 Thread/SubThread 为 running 时才为 true，底栏渲染停止键。 */
   canStop?: boolean;
   /** 中断请求飞行中：按钮禁用防重入。 */
@@ -371,12 +374,15 @@ export default function StatusBar({
         >
           {themeIcon}
         </button>
-        <button className="icon-btn status-icon-btn" onClick={onOpenSettings} title="供应商配置与默认模型" aria-label="设置">
+        <span className="status-gear-wrap">
+          <button className="icon-btn status-icon-btn" onClick={onOpenSettings} title={updateDot ? "设置（有新版，去软件更新查看）" : "供应商配置与默认模型"} aria-label="设置">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 0 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
-        </button>
+          </button>
+          {updateDot ? <span className="status-update-dot" aria-hidden="true" /> : null}
+        </span>
       </div>
     </footer>
   );

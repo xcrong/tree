@@ -125,6 +125,7 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 	eng.SetDefaultModel(cfg.DefaultModel)
 	srv := transport.NewServer(eng, bus, staticDir)
 	srv.SetProviders(ctl)
+	srv.SetUpdater(newUpdater(version.Version))
 	// release 单二进制：内嵌 dist 兜底（磁盘 web/dist 仍优先，见 transport/static.go）。
 	if efs := webdist.EmbeddedDist(); efs != nil {
 		srv.SetEmbeddedFS(efs)

@@ -24,6 +24,7 @@ import type {
 import ProviderCard from "./settings/ProviderCard";
 import ProviderForm from "./settings/ProviderForm";
 import DefaultsSection from "./settings/DefaultsSection";
+import UpdateSection from "./settings/UpdateSection";
 import {
   EMPTY_FORM,
   boolPtrToTri,
@@ -45,7 +46,8 @@ type SettingsTab =
   | "providers"
   | "subagents"
   | "skills"
-  | "mcp";
+  | "mcp"
+  | "update";
 
 const NAV_TOP: { id: SettingsTab; label: string }[] = [
   { id: "general", label: "General" },
@@ -62,6 +64,9 @@ const NAV_AGENTS: { id: SettingsTab; label: string }[] = [
   { id: "skills", label: "Skills" },
   { id: "mcp", label: "MCP" },
 ];
+
+// 系统区：软件更新（在线更新 / 回滚，不走 Agents 组）。
+const NAV_SYS: { id: SettingsTab; label: string }[] = [{ id: "update", label: "软件更新" }];
 
 function formFromProvider(p: ProviderInfo): FormState {
   const ks = splitKeySource(p.keySource);
@@ -424,6 +429,7 @@ export default function Settings({
     q === "" ? items : items.filter((x) => x.label.toLowerCase().includes(q));
   const topNav = filterNav(NAV_TOP);
   const agentNav = filterNav(NAV_AGENTS);
+  const sysNav = filterNav(NAV_SYS);
 
   return (
     <div className="set-wrap set-delta">
@@ -450,6 +456,16 @@ export default function Settings({
             ))}
             {agentNav.length > 0 && <div className="set-delta-group">Agents</div>}
             {agentNav.map((x) => (
+              <button
+                key={x.id}
+                className={`set-delta-item${activeTab === x.id ? " is-active" : ""}`}
+                onClick={() => setActiveTab(x.id)}
+              >
+                {x.label}
+              </button>
+            ))}
+            {sysNav.length > 0 && <div className="set-delta-group">System</div>}
+            {sysNav.map((x) => (
               <button
                 key={x.id}
                 className={`set-delta-item${activeTab === x.id ? " is-active" : ""}`}
@@ -539,9 +555,10 @@ export default function Settings({
               onSave={() => void handleSaveDefaults()}
             />
           )}
-          {activeTab !== "providers" && activeTab !== "subagents" && (
+          {activeTab === "update" && <UpdateSection online={online} />}
+          {activeTab !== "providers" && activeTab !== "subagents" && activeTab !== "update" && (
             <div>
-              <h2 className="set-title">{[...NAV_TOP, ...NAV_AGENTS].find((x) => x.id === activeTab)?.label ?? activeTab}</h2>
+              <h2 className="set-title">{[...NAV_TOP, ...NAV_AGENTS, ...NAV_SYS].find((x) => x.id === activeTab)?.label ?? activeTab}</h2>
               <p className="set-note">暂未实现，先用 LLM Providers / Subagents。</p>
             </div>
           )}

@@ -1,0 +1,156 @@
+// 软件更新区：当前版本 / 最新版本 / 状态徽 + 检查更新 / 立即更新 / 回滚。
+// release notes 用 <pre> 原样展示（不做 markdown 渲染，防 XSS）。
+// 不引新依赖，只调 api/client 的 fetchVersion/performUpdate/rollback。
+
+import { useCallback, useEffect, useState } from "react";
+import { fetchVersion, performUpdate, rollback, toErrorMessage } from "../../api/client";
+import type { VersionInfo } from "../../types";
+
+export default function UpdateSection({ online }: { online: boolean }) {
+  const [info, setInfo] = useState<VersionInfo | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [rolling, setRolling] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const load = useCallback(
+    async (force: boolean) => {
+      if (!online) {
+        setError("后端不可达");
+        return;
+      }
+      setLoading(true);
+      setError("");
+      try {
+        setInfo(await fetchVersion(force));
+      } catch (e) {
+        setError(toErrorMessage(e));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [online],
+  );
+
+  // 进设置页拉一次（非 force，读后端缓存即可；强制刷新走「检查更新」）。
+  useEffect(() => {
+    void load(false);
+  }, [load]);
+
+  const busy = loading || updating || rolling;
+
+  const handleCheck = () => {
+    setNotice("");
+    void load(true);
+  };
+
+  // 立即更新：二次确认，更新中禁用防连点；成功提示正在重启稍后手动刷新。
+  const handleUpdate = async () => {
+    if (!info?.hasUpdate || updating) return;
+    if (!window.confirm(`确定从 ${info.currentVersion} 更新到 ${info.latestVersion} 吗？更新后服务会自动重启。`)) return;
+    setUpdating(true);
+    setError("");
+    setNotice("");
+    try {
+      const r = await performUpdate();
+      if (r.alreadyUpToDate) {
+        setNotice(r.message || "已是最新版");
+        await load(true);
+        return;
+      }
+      setNotice("更新成功，正在重启，稍后手动刷新页面。");
+      await load(true);
+    } catch (e) {
+      setError(toErrorMessage(e));
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const handleRollback = async () => {
+    if (rolling) return;
+    if (!window.confirm("确定回滚到上版吗？回滚后服务会自动重启。")) return;
+    setRolling(true);
+    setError("");
+    setNotice("");
+    try {
+      const r = await rollback();
+      setNotice((r.message || "已回滚到上版") + "，正在重启，稍后手动刷新页面。");
+      await load(true);
+    } catch (e) {
+      setError(toErrorMessage(e));
+    } finally {
+      setRolling(false);
+    }
+  };
+
+  // 状态徽：最新版 | 有新版 | 检查失败（带 Warning）。
+  const badge = (() => {
+    if (!info) return null;
+    if (info.warning && !info.latestVersion) {
+      return <span className="settings-current">检查失败</span>;
+    }
+    if (info.hasUpdate) {
+      return <span className="settings-current">有新版</span>;
+    }
+    return <span className="settings-dim">最新版</span>;
+  })();
+
+  return (
+    <section className="set-section" aria-label="软件更新">
+      <div className="set-section-head">
+        <h3 className="set-h">软件更新</h3>
+        {badge}
+      </div>
+      {error !== "" && <div className="set-error">{error}</div>}
+      {notice !== "" && <div className="set-note">{notice}</div>}
+      <div className="settings-list">
+        <div className="settings-item">
+          <div className="settings-item-head">
+            <span className="settings-dim">当前版本</span>
+            <span className="settings-mono">{info?.currentVersion || "—"}</span>
+          </div>
+          <div className="settings-item-head">
+            <span className="settings-dim">最新版本</span>
+            <span className="settings-mono">
+              {info?.latestVersion || "—"}
+              {info?.cached ? <span className="settings-dim">（缓存）</span> : null}
+            </span>
+          </div>
+          {info?.warning ? <div className="settings-dim">{info.warning}</div> : null}
+          <div className="settings-row">
+            <button className="btn-ghost" onClick={handleCheck} disabled={busy}>
+              {loading ? "检查中…" : "检查更新"}
+            </button>
+            {info?.hasUpdate ? (
+              <button className="btn-primary" onClick={() => void handleUpdate()} disabled={busy}>
+                {updating ? "更新中…" : "立即更新"}
+              </button>
+            ) : null}
+            {info?.canRollback ? (
+              <button className="btn-ghost" onClick={() => void handleRollback()} disabled={busy}>
+                {rolling ? "回滚中…" : "回滚到上版"}
+              </button>
+            ) : null}
+          </div>
+        </div>
+        {info?.releaseBody ? (
+          <div className="settings-item">
+            <div className="settings-item-head">
+              <span>{info.releaseName || info.latestVersion}</span>
+              {info.releaseURL ? (
+                <a href={info.releaseURL} target="_blank" rel="noreferrer">
+                  查看发布页
+                </a>
+              ) : null}
+            </div>
+            <pre className="settings-mono" style={{ whiteSpace: "pre-wrap" }}>
+              {info.releaseBody}
+            </pre>
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}
