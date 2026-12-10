@@ -73,7 +73,7 @@ web/                 // React 前端，独立构建，go:embed 进二进制
 ## 8. 文件、Git 与测试
 
 - 编辑用内置工具，禁 `python`；禁 Worktree；无明确允许禁 `commit/push/tag`（含 SubThread），改完保持未提交等确认。
-- 单文件 <1000 行（`wc -l`）：超限按职责拆文件/拆包（`bun.lock`、构建产物、`testdata` 除外）。
+- 单文件 <1000 行（`wc -l`）：超限按职责拆文件/拆包（`bun.lock`、构建产物、`testdata` 除外）。发版红线：`internal/guard/lines_test.go`（只查手写源码 `.go/.ts/.tsx/.css`）+ `release.yml` 的红线校验步（`gofmt`/`go vet`/`go test ./internal/...`）双拦，超限直接红灯拦发版。
 - commit 禁 `Co-authored-by`。平时定向测试、禁默认全量，发布前才跑全量。
 - 测试只在出 bug 时补：先写最小复现测试捕获 bug 再修；无 bug 不主动加测试，禁装饰性/覆盖率式单测。
 - 收工标准：`gofmt` 全净、`go vet` 与定向 `go test` 全绿；前端在 `web/` 下跑 `bun run build`（=`tsc --noEmit && vite build`）。
