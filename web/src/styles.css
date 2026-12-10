@@ -23,27 +23,30 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .sidebar-foot { border-top: 1px solid var(--tree-border); padding: var(--tree-space-2) var(--tree-space-4); display: flex; align-items: center; gap: var(--tree-space-2); }
 .sidebar-foot .link { font-size: 12px; }
 .sidebar-foot-count { margin-left: auto; font-size: 11px; color: var(--tree-text-dim); white-space: nowrap; }
-.tree-children { margin-left: 13px; border-left: 1px solid var(--tree-border); padding-left: var(--tree-space-1); display: flex; flex-direction: column; gap: 1px; }
+.tree-children { margin-left: 19px; border-left: 1px solid var(--tree-border); padding-left: var(--tree-space-1); display: flex; flex-direction: column; gap: 1px; }
 .tree-row { display: flex; align-items: center; gap: var(--tree-space-1); border: 1px solid transparent; border-radius: 6px; padding-right: var(--tree-space-1); }
 .tree-row:hover { background: var(--tree-bg-hover); }
 .tree-row.active { border-color: var(--tree-accent); background: var(--tree-bg-active); }
 .tree-row.is-archived { opacity: 0.65; }
 .tree-node { display: flex; gap: 6px; align-items: center; flex: 1; min-width: 0; text-align: left; background: none; border: none; border-radius: 6px; padding: 3px 6px; cursor: pointer; color: inherit; }
 /* 折叠三角：有子节点才显示，展开时转 90° 朝下；无子节点占位保对齐 */
-.chev { width: 18px; height: 22px; flex-shrink: 0; background: none; border: none; cursor: pointer; color: var(--tree-text-dim); font-size: 14px; line-height: 1; padding: 0; transition: transform 0.12s ease; }
+.chev { width: 24px; height: 24px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; background: none; border: none; cursor: pointer; color: var(--tree-text-dim); font-size: 14px; line-height: 1; padding: 0; transition: transform 0.12s ease; }
 .chev.open { transform: rotate(90deg); }
 .chev.hidden { visibility: hidden; }
 .node-actions { display: none; gap: var(--tree-space-1); align-items: center; flex-shrink: 0; }
 .tree-row:hover .node-actions, .tree-row:focus-within .node-actions, .tree-row.active .node-actions { display: flex; }
-.icon-btn { background: none; border: 1px solid transparent; border-radius: 4px; cursor: pointer; font-size: 11px; color: var(--tree-text-dim); padding: 3px 7px; line-height: 1.5; }
+.icon-btn { background: none; border: 1px solid transparent; border-radius: 4px; cursor: pointer; font-size: 12px; color: var(--tree-text-dim); padding: 3px 7px; line-height: 1.5; min-width: 28px; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; }
 .icon-btn:hover:not(:disabled) { background: var(--tree-accent-press-bg); color: var(--tree-text-primary); border-color: var(--tree-border); }
 .icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .icon-btn.danger:hover:not(:disabled) { background: var(--tree-status-danger-bg); color: var(--tree-status-danger); }
 .node-title { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kind-badge { flex-shrink: 0; font-size: 10px; line-height: 1.4; padding: 0 var(--tree-space-1); border-radius: var(--tree-radius-sm); border: 1px solid var(--tree-border); background: var(--tree-badge-bg); color: var(--tree-text-dim); text-transform: none; }
+.child-count { flex-shrink: 0; font-size: 11px; color: var(--tree-text-dim); white-space: nowrap; }
 .empty { color: var(--tree-text-dim); font-size: 13px; padding: var(--tree-space-3) var(--tree-space-4); }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--tree-status-pending); flex-shrink: 0; }
 .status-running { background: var(--tree-accent); }
+.dot.status-running { animation: tree-pulse 1.6s ease-in-out infinite; }
 .status-succeeded { background: var(--tree-status-ok); }
 .status-failed { background: var(--tree-status-danger); }
 .status-pending { background: var(--tree-status-pending); }
@@ -334,3 +337,6 @@ textarea.set-input { resize: vertical; }
   .set-profile-row { flex-direction: column; align-items: stretch; }
   .set-profile-select { max-width: none; }
 }
+
+/* 运行中状态点脉冲：呼吸式降噪，不做弹跳（reduced-motion 兜底见上方 @media） */
+@keyframes tree-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }

@@ -129,6 +129,8 @@ export default memo(function Sidebar({
     const running = t.status === "running";
     // Thread 顶层可开子，SubThread 禁开子（SubThread 无 spawn 入口）。
     const isSub = !!t.parentThreadId;
+    // 直接子会话中处于 running 的数量，供行元信息展示。
+    const runningKids = kids.filter((k) => k.status === "running").length;
     const canDelete = !running;
     const canArchive = true;
     const canSpawn = !isSub && !archived;
@@ -152,22 +154,36 @@ export default memo(function Sidebar({
             onClick={() => onSelectThread(t.id)}
             title={`${t.title || t.id}\n${label(t)} · ${t.status}${t.providerId ? `\nprovider: ${t.providerId}` : ""}${t.model ? `\nmodel: ${t.model}` : ""}`}
           >
-            <span className={`dot status-${t.status}`} />
+            <span className={`dot status-${t.status}`} role="img" aria-label={t.status} />
             <span className="node-title">{t.title || t.id}</span>
+            {/* 行元信息：子会话聚合（折叠/展开都显示，保证折叠时也看得到子树规模） */}
+            {kids.length > 0 && (
+              <span className="child-count">
+                {kids.length} 子{runningKids > 0 ? ` · ${runningKids} 运行中` : ""}
+              </span>
+            )}
+            {/* SubThread 工种徽标：worker / scout / reviewer；顶层 Thread 不显示 */}
+            {isSub && <span className="kind-badge">{t.kind}</span>}
           </button>
           <span className="node-actions">
-            {canSpawn && (
-              <button className="icon-btn" title="新建 SubThread" onClick={() => onSpawn(t.id)}>
+            {canSpawn && armedId !== t.id && (
+              <button
+                className="icon-btn"
+                title="新建 SubThread"
+                aria-label="新建 SubThread"
+                onClick={() => onSpawn(t.id)}
+              >
                 +
               </button>
             )}
-            {canArchive && (
+            {canArchive && armedId !== t.id && (
               <button
                 className="icon-btn"
                 title={archived ? "取消归档" : "归档"}
+                aria-label={archived ? "取消归档" : "归档"}
                 onClick={() => onArchive(t.id, !archived)}
               >
-                {archived ? "↩" : "档"}
+                {archived ? "↩" : "归档"}
               </button>
             )}
             {canDelete ? (
@@ -176,6 +192,7 @@ export default memo(function Sidebar({
                   <button
                     className="btn-danger armed"
                     title={deleteTitle(t)}
+                    aria-label="确认删除"
                     autoFocus
                     onClick={() => {
                       setArmedId(null);
@@ -187,6 +204,7 @@ export default memo(function Sidebar({
                   <button
                     className="btn-ghost"
                     title="取消"
+                    aria-label="取消"
                     onClick={() => setArmedId(null)}
                   >
                     取消
@@ -196,6 +214,7 @@ export default memo(function Sidebar({
                 <button
                   className="icon-btn danger"
                   title={deleteTitle(t)}
+                  aria-label="删除"
                   onClick={() => setArmedId(t.id)}
                 >
                   删
@@ -205,6 +224,7 @@ export default memo(function Sidebar({
               <button
                 className="icon-btn"
                 title={running ? "运行中，稍后重试" : "不可删"}
+                aria-label="删除（运行中不可删）"
                 disabled
               >
                 删
