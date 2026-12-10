@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<title>tree · 像素树设计原型</title>
+<style>
+/* ===== 只用原型内部变量；落地时映射到 --tree-* ===== */
+:root {
+  --bg: #fafafa; --panel: #fff; --border: #e5e5e5; --warm: #f4f1ea;
+  --text: #1a1a1a; --text2: #444; --dim: #888; --faint: #999;
+  --accent: #2f6feb; --moss: #4c7a57;
+  --hover: #f2f5ff; --active: #eef3ff;
+  --ok: #1a7f37; --ok-bg: #e6f4ea; --danger: #d1242f; --danger-bg: #fdecea; --warn: #e6a700;
+  --badge: #f0f0f0;
+  /* 像素树色板：三点绿咬合 --tree-moss，两阶木 */
+  --px-leaf-hi: #7aa87f; --px-leaf: #4c7a57; --px-leaf-lo: #35563d;
+  --px-wood-hi: #8a6d4a; --px-wood: #6b5238; --px-wood-lo: #4a3a28;
+  --px-grass-hi: #6f9a72; --px-grass: #4c7a57; --px-grass-lo: #35563d;
+  --px-dirt-hi: #8a6d4a; --px-dirt: #6b5238; --px-dirt-lo: #553f2a;
+}
+html[data-theme="dark"] {
+  --bg: #0e1310; --panel: #151b17; --border: #2b352e; --warm: #1a211c;
+  --text: #e6ebe6; --text2: #b7c1b7; --dim: #8d968d; --faint: #6b746b;
+  --accent: #6b9bff; --moss: #82b28d;
+  --hover: #1d2620; --active: #18263e;
+  --ok: #3fb950; --ok-bg: #122b1c; --danger: #e5534b; --danger-bg: #3d2222; --warn: #d9a400;
+  --badge: #242c26;
+  --px-leaf-hi: #a3cca9; --px-leaf: #82b28d; --px-leaf-lo: #5f8a6a;
+  --px-wood-hi: #b08b5f; --px-wood: #8a6b46; --px-wood-lo: #5f4a31;
+  --px-grass-hi: #a3cca9; --px-grass: #82b28d; --px-grass-lo: #5f8a6a;
+  --px-dirt-hi: #b08b5f; --px-dirt: #8a6b46; --px-dirt-lo: #6d5435;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 13px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.wrap { max-width: 940px; margin: 0 auto; padding: 32px 24px 96px; }
+h1 { font-size: 20px; margin: 0 0 4px; }
+h2 { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim);
+     margin: 40px 0 12px; font-weight: 600; }
+.lead { color: var(--text2); margin: 0 0 8px; }
+.hint { color: var(--dim); font-size: 12px; margin: 6px 0 0; }
+.theme-btn { position: fixed; top: 16px; right: 16px; z-index: 9;
+  background: var(--panel); border: 1px solid var(--border); color: var(--text);
+  padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 12px; }
+
+.px { shape-rendering: crispEdges; image-rendering: pixelated; display: inline-block; vertical-align: bottom; }
+
+.row-card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 720px) { .grid2 { grid-template-columns: 1fr; } }
+.tag { font-size: 11px; color: var(--dim); border: 1px solid var(--border); background: var(--badge);
+       padding: 0 5px; border-radius: 3px; }
+
+.sw { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.sw-chip { width: 26px; height: 26px; border: 1px solid var(--border); flex: none; }
+.sw-name { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--text2); line-height: 1.4; }
+.sw-sub { color: var(--faint); }
+.sw-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 4px 20px; }
+
+.tree-shelf { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 28px; }
+.tree-cell { text-align: center; }
+.tree-cell .cap { font-size: 11px; color: var(--dim); margin-top: 8px; display: block; }
+
+.mock-sidebar { width: 300px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+                padding: 10px; overflow: hidden; }
+.mock-brand { display: flex; align-items: center; gap: 8px; padding: 4px 6px 12px; font-weight: 600; font-size: 14px; }
+.old-row { display: flex; align-items: center; gap: 4px; border: 1px solid transparent; border-radius: 6px; padding: 3px 4px 3px 0; }
+.old-row .old-node { display: flex; gap: 6px; align-items: center; flex: 1; min-width: 0; padding: 3px 6px; color: inherit; }
+.old-row.active { background: var(--active); border-color: #c7d8ff; }
+.branch-icon { width: 12px; height: 9px; flex: none; border: 1px solid var(--dim); border-bottom-width: 2px;
+               border-radius: 0 2px 2px 2px; position: relative; }
+.branch-icon::before { content: ""; position: absolute; top: -4px; left: -1px; width: 6px; height: 3px;
+               border: 1px solid var(--dim); border-bottom: none; border-radius: 2px 2px 0 0; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #bbb; flex: none; }
+.dot.running { background: var(--accent); } .dot.ok { background: var(--ok); }
+.dot.fail { background: var(--danger); }
+.new-row { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-left: 2px solid transparent; }
+.new-row.active { background: var(--active); border-left-color: var(--accent); }
+.new-row .glyph { width: 17px; display: flex; justify-content: center; flex: none; }
+.new-row .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chevbox { width: 12px; color: var(--dim); font-size: 10px; flex: none; }
+
+.clip-px {
+  clip-path: polygon(0 2px, 2px 2px, 2px 0, calc(100% - 2px) 0, calc(100% - 2px) 2px, 100% 2px,
+                     100% calc(100% - 2px), calc(100% - 2px) calc(100% - 2px), calc(100% - 2px) 100%,
+                     2px 100%, 2px calc(100% - 2px), 0 calc(100% - 2px));
+}
+.btn-demo { display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; font-size: 12px;
+            border: 1px solid var(--accent); background: var(--accent); color: var(--panel); cursor: pointer; }
+.btn-demo.round { border-radius: 6px; }
+.btn-demo.clip { border-radius: 0; }
+
+.state-demo { display: flex; gap: 36px; flex-wrap: wrap; align-items: flex-end; }
+.state-item { display: flex; flex-direction: column; gap: 8px; align-items: center; }
+
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+.split { height: 1px; background: var(--border); margin: 40px 0; border: 0; }
+code.k { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--accent); }
+</style>
+</head>
+<body>
+<button class="theme-btn" id="themeBtn">切深色</button>
+<div class="wrap">
+
+  <h1>tree · 像素树设计原型</h1>
+  <p class="lead">目标不是「整套 UI 变像素风」，而是让 <b>树这个隐喻从一枚图标长成一套像素资产系统</b>——像素感只走三处：树图元、状态标记、分隔的硬角。</p>
+  <p class="hint">下面每一块都能和现行「纸 + 墨 + 苔」体系并存；深色模式点右上角切换。</p>
+
+  <h2>1 · 像素树色板（咬合现有 --tree-moss，不另起炉灶）</h2>
+  <div class="row-card">
+    <p class="hint" style="margin:0 0 14px">MC 的味道来自「有限色板 + 明暗阶 + 抖动画边」，不是靠更多颜色。叶子三点绿、树干两阶、地块四色。</p>
+    <div class="sw-row" id="palette"></div>
+  </div>
+
+  <h2>2 · 资产族：一种树不足以表达三层结构</h2>
+  <div class="row-card">
+    <div class="tree-shelf" id="shelf"></div>
+    <p class="hint" style="margin-top:18px">
+      <b>sprout</b> 苗 = SubThread（未成形）· <b>sapling</b> 小树 = 新 Thread · <b>oak</b> 橡树 = 有历史的 Thread ·
+      <b>oak-fruit</b> 挂果 = succeeded · <b>oak-bare</b> 光秃 = failed / archived。
+      同一棵树按状态换<b>形态</b>，比换颜色更一眼可读。
+    </p>
+  </div>
+
+  <h2>3 · 现行 12×13 树 vs 升级版</h2>
+  <div class="row-card">
+    <div class="tree-shelf" style="gap:52px">
+      <div class="tree-cell"><span id="treeOld"></span><span class="cap">现行：2 色 / 5 层 opacity / 无纹理</span></div>
+      <div class="tree-cell"><span id="treeNew"></span><span class="cap">升级：3 阶绿 + 抖动 + 树干竖纹</span></div>
+      <div class="tree-cell"><span id="treeNewBig"></span><span class="cap">同资产放大（仍硬边方块）</span></div>
+    </div>
+  </div>
+
+  <h2>4 · 侧栏森林：现行 vs 像素化</h2>
+  <div class="grid2">
+    <div>
+      <p class="hint" style="margin:0 0 8px">现行（对照组）</p>
+      <div class="mock-sidebar">
+        <div class="mock-brand"><span id="brandOld"></span>tree</div>
+        <div class="old-row"><span class="chevbox">▾</span><span class="branch-icon"></span><span class="old-node">tree</span></div>
+        <div style="padding-left:13px">
+          <div class="old-row active"><span class="chevbox"></span><span class="dot running"></span><span class="old-node">像素树设计</span></div>
+          <div style="padding-left:13px">
+            <div class="old-row"><span class="chevbox"></span><span class="dot ok"></span><span class="old-node" style="color:var(--dim)">scout 调研</span></div>
+            <div class="old-row"><span class="chevbox"></span><span class="dot"></span><span class="old-node" style="color:var(--dim)">worker 落地</span></div>
+          </div>
+          <div class="old-row"><span class="chevbox"></span><span class="dot fail"></span><span class="old-node">修 SSE 断流</span></div>
+        </div>
+      </div>
+    </div>
+    <div>
+      <p class="hint" style="margin:0 0 8px">像素化（提案）</p>
+      <div class="mock-sidebar">
+        <div class="mock-brand"><span id="brandNew"></span>tree</div>
+        <div class="new-row"><span class="chevbox">▾</span><span class="glyph" id="gBranch"></span>
+          <span class="title"><b>tree</b></span><span class="tag">3</span></div>
+        <div style="padding-left:13px">
+          <div class="new-row active"><span class="glyph" id="gThread"></span><span class="title">像素树设计</span></div>
+          <div style="padding-left:13px">
+            <div class="new-row"><span class="glyph" id="gScout"></span><span class="title" style="color:var(--dim)">scout 调研</span></div>
+            <div class="new-row"><span class="glyph" id="gWorker"></span><span class="title" style="color:var(--dim)">worker 落地</span></div>
+          </div>
+          <div class="new-row"><span class="glyph" id="gFail"></span><span class="title">修 SSE 断流</span></div>
+        </div>
+      </div>
+      <p class="hint" style="margin:8px 0 0">筐 = 草方块地块（顶面绿 / 侧面土）；Thread = 树；SubThread = 苗。
+        区域缩进保留 1px 竖线，但改成硬角。</p>
+    </div>
+  </div>
+
+  <h2>5 · 状态：把圆点换成像素方块</h2>
+  <div class="row-card">
+    <div class="state-demo" id="states"></div>
+    <p class="hint" style="margin-top:18px">MC 里状态就是一个彩色方块，不是图标。8×8 网格，与行文字同基线；
+      颜色沿用 <code class="k">--tree-status-*</code>，不新增语义色。</p>
+  </div>
+
+  <h2>6 · 硬角：只在「小面积」元件上砍圆角</h2>
+  <div class="row-card">
+    <div style="display:flex;gap:24px;flex-wrap:wrap;align-items:center">
+      <button class="btn-demo round">现行 6px 圆角</button>
+      <button class="btn-demo clip">像素切角 2px</button>
+      <span class="tag" style="border-radius:0;padding:1px 6px">角标 radius 0</span>
+      <div class="new-row active" style="width:220px"><span class="glyph" id="gRowMini"></span>
+        <span class="title">行高亮：方角 + 左竖条</span></div>
+    </div>
+    <p class="hint" style="margin-top:18px">
+      <b>不砍</b>：弹窗、设置卡片、终端、代码块——大块面积一刀切会显廉价，还会丢层次。
+      <b>要砍</b>：行高亮、状态块、角标、小按钮——面积小才读得出「像素」而非「粗糙」。
+    </p>
+  </div>
+
+  <h2>7 · 空态：小树林会长成森林</h2>
+  <div class="row-card" style="min-height:130px;display:flex;align-items:flex-end;overflow:hidden" id="grove"></div>
+  <p class="hint">现行空态是 36 棵同款 2 色小树一字排开。升级后按 seed 混排苗／小树／橡树并带地面线——
+    这才是「一片林子」，而不是复制粘贴的图标。</p>
+
+  <hr class="split" />
+  <p class="hint">原型文件：<code class="k">web/prototype/pixel-tree.html</code>（不参与构建，仅设计参照）</p>
+</div>
+
+<script>
+const PAL = {
+  leafHi: 'leaf-hi', leaf: 'leaf', leafLo: 'leaf-lo',
+  woodHi: 'wood-hi', wood: 'wood', woodLo: 'wood-lo',
+  grassHi: 'grass-hi', grass: 'grass', grassLo: 'grass-lo',
+  dirtHi: 'dirt-hi', dirt: 'dirt', dirtLo: 'dirt-lo',
+};
+const color = k => `var(--px-${PAL[k]})`;
+
+/* 确定性伪随机：同一棵树每次渲染完全一致（换 seed 换形态） */
+function hash(x, y, seed) {
+  let n = (x * 73856093) ^ (y * 19349663) ^ ((seed || 0) * 83492791);
+  n = (n ^ (n >>> 13)) * 1274126177;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+function svgFrom(mask, colorFn, scale, attrs) {
+  const H = mask.length, W = mask[0].length, cell = scale || 1;
+  let rects = '';
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (mask[y][x] === '.') continue;
+    const c = colorFn(mask[y][x], x, y, W, H);
+    if (c) rects += `<rect x="${x}" y="${y}" width="1" height="1" fill="${c}"/>`;
+  }
+  return `<svg class="px" viewBox="0 0 ${W} ${H}" width="${W * cell}" height="${H * cell}"` +
+    ` shape-rendering="crispEdges" aria-hidden="true"${attrs || ''}>${rects}</svg>`;
+}
+
+/* ===== 1 色板 ===== */
+const PALETTE_LIST = [
+  ['leafHi', '叶 亮'], ['leaf', '叶 中（= --tree-moss）'], ['leafLo', '叶 暗'],
+  ['woodHi', '木 亮'], ['wood', '木 中'], ['woodLo', '木 暗'],
+  ['grassHi', '草 亮'], ['grass', '草 中'], ['grassLo', '草 暗'],
+  ['dirtHi', '土 亮'], ['dirt', '土 中'], ['dirtLo', '土 暗'],
+];
+document.getElementById('palette').innerHTML = PALETTE_LIST.map(([k, label]) =>
+  `<div class="sw"><span class="sw-chip" style="background:${color(k)}"></span>` +
+  `<span class="sw-name">--px-${PAL[k]}<br><span class="sw-sub">${label}</span></span></div>`
+).join('');
+
+/* ===== 2 资产 mask ===== */
+const MASK = {
+  sprout: [
+    '........',
+    '...##...',
+    '..####..',
+    '.#####..',
+    '..####..',
+    '...##...',
+    '....#...',
+    '....#...',
+  ],
+  sapling: [
+    '...###....',
+    '..#####...',
+    '.#######..',
+    '.###.###..',
+    '#########.',
+    '.###.###..',
+    '.#######..',
+    '..#####...',
+    '....#.....',
+    '....#.....',
+    '....#.....',
+  ],
+  oak: [
+    '.......##.......',
+    '......####......',
+    '.....######.....',
+    '....########....',
+    '....########....',
+    '...##########...',
+    '...##########...',
+    '...##########...',
+    '....########....',
+    '....########....',
+    '.....######.....',
+    '......####......',
+    '.......##.......',
+    '.......##.......',
+    '.......##.......',
+    '.......##.......',
+  ],
+};
+
+/* 叶：左上受光 + 抖动噪点（MC 叶子就是 3 色噪声） */
+function leafColor(ch, x, y, W, H, seed) {
+  const h = hash(x, y, seed);
+  const lightBias = (1 - x / W) * 0.45 + (1 - y / H) * 0.35;
+  if (h < 0.18 + lightBias * 0.10) return color('leafLo');
+  if (h > 0.86 - lightBias * 0.22) return color('leafHi');
+  return color('leaf');
+}
+/* 干：竖纹（左亮、中缝、右暗） */
+function woodColor(ch, x) {
+  if (x % 4 === 0) return color('woodLo');
+  if (x % 4 === 1) return color('woodHi');
+  return color('wood');
+}
+function treeColorFn(seed) {
+  return (ch, x, y, W, H) => (y >= H - 4 ? woodColor(ch, x) : leafColor(ch, x, y, W, H, seed));
+}
+function bareColorFn() {
+  return (ch, x, y, W, H) => (y >= H - 5 ? woodColor(ch, x) : null);
+}
+
+document.getElementById('shelf').innerHTML = [
+  [MASK.sprout, 'sprout · 苗 = SubThread', 7, 11],
+  [MASK.sapling, 'sapling · 小树 = 新 Thread', 6, 22],
+  [MASK.oak, 'oak · 橡树 = 有历史的 Thread', 4, 33],
+  [MASK.oak, 'oak-fruit · succeeded', 4, 44, 'fruit'],
+  [MASK.oak, 'oak-bare · failed / archived', 4, 55, 'bare'],
+].map(([mask, cap, scale, seed, variant]) => {
+  let svg = svgFrom(mask, variant === 'bare' ? bareColorFn() : treeColorFn(seed), scale);
+  if (variant === 'fruit') {
+    svg = svg.replace('</svg>',
+      [[5, 4], [10, 6], [7, 9]].map(([x, y]) =>
+        `<rect x="${x}" y="${y}" width="1" height="1" fill="var(--warn)"/>`).join('') + '</svg>');
+  }
+  return `<div class="tree-cell">${svg}<span class="cap">${cap}</span></div>`;
+}).join('');
+
+/* ===== 3 现行 vs 升级 ===== */
+document.getElementById('treeOld').innerHTML =
+  `<svg class="px" viewBox="0 0 12 13" width="24" height="26" shape-rendering="crispEdges" aria-hidden="true">
+     <g fill="var(--moss)">
+      <rect x="5" y="0" width="2" height="2"/><rect x="4" y="2" width="4" height="2"/>
+      <rect x="3" y="4" width="6" height="2"/><rect x="2" y="6" width="8" height="2"/>
+      <rect x="1" y="8" width="10" height="2"/></g>
+     <g fill="var(--text2)">
+      <rect x="5" y="10" width="2" height="2"/><rect x="4" y="12" width="4" height="1"/></g></svg>`;
+document.getElementById('treeNew').innerHTML = svgFrom(MASK.oak, treeColorFn(0), 2);
+document.getElementById('treeNewBig').innerHTML = svgFrom(MASK.oak, treeColorFn(0), 4);
+
+/* ===== 4 侧栏 ===== */
+const put = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+put('brandOld', svgFrom(MASK.oak, treeColorFn(0), 1.2));
+put('brandNew', svgFrom(MASK.oak, treeColorFn(0), 1.5));
+put('gBranch', grassBlock());
+put('gThread', svgFrom(MASK.sapling, treeColorFn(1), 1.5));
+put('gScout', svgFrom(MASK.sprout, treeColorFn(3), 1.8));
+put('gWorker', svgFrom(MASK.sprout, treeColorFn(7), 1.8));
+put('gFail', svgFrom(MASK.sapling, bareColorFn(), 1.3));
+put('gRowMini', svgFrom(MASK.sapling, treeColorFn(2), 1.2));
+
+function grassBlock() {
+  const W = 12, H = 9, S = 1.2;
+  let rects = '';
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    let c;
+    if (y < 2) c = (y === 0 && hash(x, y, 5) > .6) ? color('grassHi') : color('grass');
+    else {
+      const h = hash(x, y, 9);
+      c = h < .22 ? color('dirtLo') : (h > .82 ? color('dirtHi') : color('dirt'));
+    }
+    rects += `<rect x="${x}" y="${y}" width="1" height="1" fill="${c}"/>`;
+  }
+  return `<svg class="px" viewBox="0 0 ${W} ${H}" width="${W * S}" height="${H * S}"` +
+    ` shape-rendering="crispEdges" aria-hidden="true">${rects}</svg>`;
+}
+
+/* ===== 5 状态方块 ===== */
+function statusIcon(kind) {
+  const W = 8, H = 8, S = 2;
+  let rects = '';
+  const box = (x, y, w, h, c) => { rects += `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c}"/>`; };
+  if (kind === 'running') {
+    box(0, 0, 8, 8, 'var(--accent)');
+    rects += `<rect class="pulse" x="1" y="1" width="6" height="6" fill="rgba(255,255,255,.22)"/>`;
+  } else if (kind === 'ok') {
+    box(1, 1, 6, 6, 'var(--ok)');
+    box(2, 2, 4, 4, 'var(--ok-bg)');
+    box(3, 4, 1, 1, 'var(--ok)');
+    box(4, 3, 1, 1, 'var(--ok)');
+    box(5, 2, 1, 1, 'var(--ok)');
+  } else if (kind === 'fail') {
+    box(0, 0, 8, 8, 'var(--danger)');
+    box(1, 1, 6, 6, 'var(--danger-bg)');
+    for (let d = 2; d <= 5; d++) box(d, d, 1, 1, 'var(--danger)');
+    box(2, 5, 1, 1, 'var(--danger)'); box(3, 4, 1, 1, 'var(--danger)');
+    box(4, 3, 1, 1, 'var(--danger)'); box(5, 2, 1, 1, 'var(--danger)');
+  } else if (kind === 'pending') {
+    box(2, 2, 4, 1, 'var(--dim)'); box(2, 5, 4, 1, 'var(--dim)');
+    box(2, 3, 1, 2, 'var(--dim)'); box(5, 3, 1, 2, 'var(--dim)');
+  } else {
+    box(0, 0, 8, 1, 'var(--dim)'); box(0, 7, 8, 1, 'var(--dim)');
+    box(0, 1, 1, 6, 'var(--dim)'); box(7, 1, 1, 6, 'var(--dim)');
+  }
+  const op = kind === 'archived' ? ' opacity=".4"' : '';
+  return `<svg class="px" viewBox="0 0 ${W} ${H}" width="${W * S}" height="${H * S}"` +
+    ` shape-rendering="crispEdges" aria-hidden="true"${op}>${rects}</svg>`;
+}
+document.getElementById('states').innerHTML = [
+  ['running', 'running · 方块呼吸'], ['ok', 'succeeded'], ['fail', 'failed'],
+  ['pending', 'pending'], ['archived', 'archived'],
+].map(([k, cap]) =>
+  `<div class="state-item">${statusIcon(k)}<span class="hint">${cap}</span></div>`).join('');
+
+/* 呼吸：只动内框，边框稳定 */
+(function breathe() {
+  const pulse = document.querySelector('#states .pulse');
+  if (!pulse) return;
+  let t = 0;
+  setInterval(() => { t = 1 - t; pulse.setAttribute('opacity', t ? 1 : 0.3); }, 520);
+})();
+
+/* ===== 7 空态小树林 ===== */
+(function grove() {
+  const kinds = [
+    [MASK.oak, 1.1, 33], [MASK.sprout, 2.4, 11], [MASK.sapling, 1.9, 22],
+    [MASK.sprout, 2.0, 55], [MASK.sapling, 1.6, 44], [MASK.oak, 0.9, 66],
+    [MASK.sprout, 2.6, 99], [MASK.sapling, 1.8, 88], [MASK.sprout, 2.1, 77],
+    [MASK.oak, 1.0, 12], [MASK.sprout, 2.3, 34],
+  ];
+  document.getElementById('grove').innerHTML =
+    `<div style="display:flex;align-items:flex-end;gap:9px;width:100%">` +
+    kinds.map(([m, s, seed]) =>
+      `<span style="animation:pop 3.6s ease-in-out infinite;animation-delay:${(seed % 7) * 0.22}s">` +
+      svgFrom(m, treeColorFn(seed), s) + '</span>').join('') + `</div>`;
+})();
+const st = document.createElement('style');
+st.textContent = '@keyframes pop{0%,100%{transform:translateY(0)}50%{transform:translateY(-2px)}}';
+document.head.appendChild(st);
+
+/* ===== 主题切换 ===== */
+const btn = document.getElementById('themeBtn'), root = document.documentElement;
+btn.addEventListener('click', () => {
+  const dark = root.dataset.theme === 'dark';
+  root.dataset.theme = dark ? 'light' : 'dark';
+  btn.textContent = dark ? '切深色' : '切浅色';
+});
+</script>
+</body>
+</html>
