@@ -6,7 +6,7 @@
 //   GET    /api/branches/{branchId} -> Branch
 //   POST   /api/branches/{branchId}/threads {title?,workspaces?,providerId?,model?} -> 201 Thread 全量
 //   GET    /api/threads/{id} -> Thread/SubThread 全量（共用 th_ 序列，先主后子）
-//   POST   /api/threads/{id}/prompt {text} -> {taskId}
+//   POST   /api/threads/{id}/prompt {blocks:[{kind,text?/imageId?}]} -> {taskId}（唯一图文入口，按序落盘）
 //   POST   /api/threads/{id}/subthreads {title?,task,kind?,providerId?,model?} -> 201 {subthreadId,title,taskId}
 //   POST   /api/threads/{id}/interrupt
 //   DELETE /api/threads/{id}（Thread 级联删整棵子树，先子后父逐条发 thread.deleted）
@@ -47,13 +47,33 @@ const BASE = "";
 // （Role/Blocks/Kind/Text/...）：fetch 边界统一归一化，展示层只认大写。
 function toBlock(raw: any): Block {
   const r = raw ?? {};
+  const kind = r.kind ?? "";
+  // image 引用归一：新键小写 imageId/imageUrl 优先，老盘 Name=attID / Args=mime 回退。
+  const imageId =
+    typeof r.imageId === "string" && r.imageId !== ""
+      ? r.imageId
+      : typeof r.ImageID === "string" && r.ImageID !== ""
+        ? r.ImageID
+        : kind === "image" && typeof r.name === "string"
+          ? r.name
+          : undefined;
+  const imageUrl =
+    typeof r.imageUrl === "string" && r.imageUrl !== ""
+      ? r.imageUrl
+      : typeof r.ImageURL === "string" && r.ImageURL !== ""
+        ? r.ImageURL
+        : typeof r.ImageUrl === "string" && r.ImageUrl !== ""
+          ? r.ImageUrl
+          : undefined;
   return {
-    Kind: r.kind ?? "",
+    Kind: kind,
     Text: r.text ?? "",
     ToolID: r.toolId ?? "",
     Name: r.name ?? "",
     Args: r.args ?? "",
     IsErr: !!r.isErr,
+    ...(imageId !== undefined ? { ImageID: imageId } : {}),
+    ...(imageUrl !== undefined ? { ImageURL: imageUrl } : {}),
   };
 }
 
@@ -255,11 +275,68 @@ export function getThread(id: string): Promise<Thread> {
   return req<any>(`/api/threads/${encodeURIComponent(id)}`).then(toThread);
 }
 
-export function promptThread(id: string, text: string): Promise<{ taskId: string }> {
+// PromptBlocks：POST /api/threads/{id}/prompt 唯一图文入口（无兼容）：
+// {blocks:[{kind:"text",text}|{kind:"image",imageId}]}，顺序即落盘/历史顺序。
+export interface PromptBlock {
+  kind: "text" | "image";
+  text?: string;
+  imageId?: string;
+}
+
+export function promptThread(id: string, blocks: PromptBlock[]): Promise<{ taskId: string }> {
   return req<{ taskId: string }>(`/api/threads/${encodeURIComponent(id)}/prompt`, {
     method: "POST",
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ blocks }),
   });
+}
+
+// 附件上传：POST /api/threads/{id}/attachments（multipart，字段名 image）。
+// 成功 201 {attId,mime,size,url}；失败抛后端 {error} 原文。
+// 绕过 json req（Content-Type 由浏览器按 FormData 边界自动生成，不可手设）。
+export interface UploadAttachmentResult {
+  attId: string;
+  mime: string;
+  size: number;
+  url: string;
+}
+
+export async function uploadAttachment(threadId: string, file: File | Blob): Promise<UploadAttachmentResult> {
+  const form = new FormData();
+  const name = file instanceof File && file.name ? file.name : "pasted.png";
+  form.append("image", file, name);
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}/api/threads/${encodeURIComponent(threadId)}/attachments`, {
+      method: "POST",
+      body: form,
+    });
+  } catch (e) {
+    throw new Error(`后端不可达：${toErrorMessage(e)}`);
+  }
+  if (!res.ok) {
+    let msg = `POST /api/threads/${threadId}/attachments -> ${res.status}`;
+    try {
+      const body: unknown = await res.clone().json();
+      if (typeof body === "object" && body !== null) {
+        const errText = (body as Record<string, unknown>)["error"];
+        if (typeof errText === "string" && errText.trim() !== "") msg = errText;
+      }
+    } catch {
+      try {
+        const text = await res.text();
+        if (text.trim() !== "") msg = text.trim().slice(0, 300);
+      } catch {
+        // 忽略
+      }
+    }
+    throw new Error(msg);
+  }
+  return (await res.json()) as UploadAttachmentResult;
+}
+
+// 附件回读 URL：GET /api/threads/{id}/attachments/{attId}（二进制直回，按 mime 展示）。
+export function attachmentUrl(threadId: string, attId: string): string {
+  return `${BASE}/api/threads/${encodeURIComponent(threadId)}/attachments/${encodeURIComponent(attId)}`;
 }
 
 // 开子会话并自动启动：POST /api/threads/{id}/subthreads {title?,task,kind?,providerId?,model?}。

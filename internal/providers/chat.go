@@ -107,17 +107,46 @@ func toChatRequest(model string, req ChatReq) chatRequest {
 			msg.ToolCalls = calls
 			out.Messages = append(out.Messages, msg)
 		default: // user|system
-			var texts []string
-			for _, b := range m.Blocks {
-				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "reasoning_summary" || b.Kind == "dispatch" || b.Kind == "done" {
-					texts = append(texts, b.Text)
-				}
-			}
 			role := m.Role
 			if role == "" {
 				role = "user"
 			}
-			out.Messages = append(out.Messages, chatMessage{Role: role, Content: strings.Join(texts, "")})
+			if role == "system" {
+				// system 不带图：whitelist 保持，image 直接跳过，恒走字符串。
+				var texts []string
+				for _, b := range m.Blocks {
+					if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "reasoning_summary" || b.Kind == "dispatch" || b.Kind == "done" {
+						texts = append(texts, b.Text)
+					}
+				}
+				out.Messages = append(out.Messages, chatMessage{Role: role, Content: strings.Join(texts, "")})
+				continue
+			}
+			// user 按块原序发射：文本系非空成块，image 非空成块；无图时保持字符串老形态。
+			var texts []string
+			var ordered []any
+			hasImage := false
+			for _, b := range m.Blocks {
+				switch b.Kind {
+				case "text", "reasoning", "reasoning_summary", "dispatch", "done":
+					texts = append(texts, b.Text)
+					if b.Text != "" {
+						ordered = append(ordered, map[string]any{"type": "text", "text": b.Text})
+					}
+				case "image":
+					// image 块 Args 即 buildReq 拼好的 data URL；空图跳过。
+					if b.Args == "" {
+						continue
+					}
+					hasImage = true
+					ordered = append(ordered, map[string]any{"type": "image_url", "image_url": map[string]any{"url": b.Args}})
+				}
+			}
+			if !hasImage {
+				out.Messages = append(out.Messages, chatMessage{Role: role, Content: strings.Join(texts, "")})
+				continue
+			}
+			out.Messages = append(out.Messages, chatMessage{Role: role, Content: ordered})
 		}
 	}
 	for _, t := range req.Tools {

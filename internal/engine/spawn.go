@@ -36,8 +36,8 @@ const llmTitleMaxInput = 500
 const llmTitleMaxLen = 10
 const llmTitleTimeout = 20 * time.Second
 
-// firstUserText 取首条 user 消息正文（text/reasoning/dispatch；done 是回父的
-// 系统唤醒不算用户原话，跳过）。LLM 起名与截断回退都以它为输入。
+// firstUserText 取首条 user 消息正文（text/dispatch/done 白名单；image/reasoning
+// 一律排除，防 mime/alt 与思考流污染标题）。LLM 起名与截断回退都以它为输入。
 func firstUserText(msgs []session.Message) string {
 	for _, m := range msgs {
 		if m.Role != "user" {
@@ -45,7 +45,7 @@ func firstUserText(msgs []session.Message) string {
 		}
 		var sb strings.Builder
 		for _, blk := range m.Blocks {
-			if blk.Kind == "text" || blk.Kind == "reasoning" || blk.Kind == "dispatch" {
+			if blk.Kind == "text" || blk.Kind == "dispatch" || blk.Kind == "done" {
 				sb.WriteString(blk.Text)
 			}
 		}

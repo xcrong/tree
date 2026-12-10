@@ -16,8 +16,9 @@ export type ThreadKind = "worker" | "scout" | "reviewer";
 
 export type ProviderKind = "chat" | "responses" | "anthropic";
 
-// 后端 Block.Kind：text | reasoning | reasoning_summary | toolcall | toolresult | dispatch | done
+// 后端 Block.Kind：text | reasoning | reasoning_summary | toolcall | toolresult | dispatch | done | image
 //（dispatch=父会话派发给子会话的首条指令，按 user 文本透传；done=子终态回父的一行完成提示，Name=子会话ID供跳转，Text=完整结果供 provider 消费，展示层只取首行）。
+//（image=图片附件引用，Name=attID，Args=mime，Text=alt，jsonl 只存引用不存 base64）。
 // reasoning=原文思考；reasoning_summary=摘要展示块（Text 为摘要文本）。
 // 加密思考块后端已在 transport 过滤，前端没有这个块，不加入类型（见 BlockStream 兜底跳过）。
 export type BlockKind =
@@ -27,7 +28,8 @@ export type BlockKind =
   | "toolcall"
   | "toolresult"
   | "dispatch"
-  | "done";
+  | "done"
+  | "image";
 
 export interface Block {
   Kind: BlockKind;
@@ -36,6 +38,10 @@ export interface Block {
   Name: string;
   Args: string;
   IsErr: boolean;
+  // 图片附件引用（image 块）：后端小写 imageId/imageUrl 归一，
+  // 历史兼容 Name=attID / Args=mime 时回退读取 Name/Args。
+  ImageID?: string;
+  ImageURL?: string;
 }
 
 export type Role = "user" | "assistant" | "tool";

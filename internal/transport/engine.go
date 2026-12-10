@@ -46,6 +46,14 @@ type Event struct {
 // DeleteThread 级联删主会话与其子会话（每会话 map+落盘目录删，筐 ThreadIDs 摘除，
 // 每被删会话各发一条 thread.deleted 先子后父）；DeleteSubThread 删单个子会话
 // （父 Thread Children 摘除，单条 deleted 带父 Thread）；归档禁 Prompt/禁开子。
+// BlockInput 是 POST /prompt 的有序块（Notion 式，按文档顺序落盘）：
+// text 块带 Text，image 块带 ImageID（附件 ID，经 OpenAttachment 反查 mime）。
+type BlockInput struct {
+	Kind    string `json:"kind"`
+	Text    string `json:"text,omitempty"`
+	ImageID string `json:"imageId,omitempty"`
+}
+
 type Engine interface {
 	CreateBranch(ctx context.Context, title string) session.Branch
 	GetBranch(id string) (session.Branch, bool)
@@ -57,6 +65,14 @@ type Engine interface {
 	GetThread(id string) (session.Thread, bool)
 	GetSubThread(id string) (session.SubThread, bool)
 	Prompt(ctx context.Context, threadID, text string) (string, error)
+	// PromptBlocks 是唯一图文入口：按 inputs 顺序组 session.Blocks 落盘
+	// （text 块存 trim 后非空原文；image 块 {Kind:"image",Name:attID,Args:mime,Text:""}）。
+	// 校验：至少一段非空 text 或一个合法 image 块，否则中文错（含空/附件，400 口径）；
+	// 附件读不到/非法直接中文错（400 口径含附件/图片）；kind 非法同口径 400。
+	PromptBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error)
+	// StoreDir 暴露 engine 落盘根（附件经 session.Save/OpenAttachment 直读写，
+	// Server 不持 dir 依赖，只经此口取根）。
+	StoreDir() string
 	Interrupt(threadID string) error
 	Revert(threadID string, keepMsgs int) error
 	DeleteThread(threadID string) error

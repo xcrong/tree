@@ -22,6 +22,7 @@ import {
   promptThread,
   switchProvider,
   toErrorMessage,
+  type PromptBlock,
 } from "./api/client";
 import { collectSubtreeIds, loadBranchFullThreads } from "./api/threads";
 import { useLiveFeed } from "./hooks/useLiveFeed";
@@ -424,8 +425,8 @@ export default function App() {
   );
 
   const handleSend = useCallback(
-    async (text: string) => {
-      if (!selected || sending) return;
+    async (blocks: PromptBlock[]) => {
+      if (!selected || sending || blocks.length === 0) return;
       setSending(true);
       setStatus((s) => ({ ...s, backend: "running…" }));
       // 先清掉上轮残留增量，turn_started 会再建空增量。
@@ -436,7 +437,7 @@ export default function App() {
         return next;
       });
       try {
-        await promptThread(selected.id, text);
+        await promptThread(selected.id, blocks);
         const fresh = await getThread(selected.id);
         setThreads((prev) => prev.map((t) => (t.id === fresh.id ? fresh : t)));
       } catch (e) {
@@ -520,7 +521,7 @@ export default function App() {
             thread={displayThread}
             childSubThreads={childrenThreads}
             onOpenThread={handleSelectThread}
-            onSend={(text) => void handleSend(text)}
+            onSend={(blocks) => void handleSend(blocks)}
             sending={sending}
             liveText={live.text}
             liveThinking={live.thinking}

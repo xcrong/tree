@@ -104,8 +104,8 @@ type Workspace struct {
 // 续链字段（anthropic 签名 / responses encrypted_content / anthropic redacted data），
 // 落盘保留但永不下发前端（transport.toBranch 剥离）。
 type Block struct {
-	Kind      string // text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done（dispatch=父 Thread 派发给子会话的首条指令，按 user 文本透传；done=子会话终态回父的一行完成提示，Name=子会话ID供跳转，Text=完整结果供 provider 消费，展示层只取首行）
-	Text      string
+	Kind      string // text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done|image（dispatch=父 Thread 派发给子会话的首条指令，按 user 文本透传；done=子会话终态回父的一行完成提示，Name=子会话ID供跳转，Text=完整结果供 provider 消费，展示层只取首行；image=图片附件引用，Name=attID，Args=mime，Text=alt，jsonl 只存引用不存 base64）
+	Text      string // image 时为 alt 文本
 	ToolID    string
 	Name      string
 	Args      string

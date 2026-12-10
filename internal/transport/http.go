@@ -12,6 +12,7 @@ package transport
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -129,6 +130,8 @@ func (s *Server) routes() *http.ServeMux {
 	// 取单、prompt、开子、interrupt、删、归档、工作区绑定、模型绑定。
 	mux.HandleFunc("GET /api/threads/{id}", s.getThread)
 	mux.HandleFunc("POST /api/threads/{id}/prompt", s.prompt)
+	mux.HandleFunc("POST /api/threads/{id}/attachments", s.uploadAttachment)
+	mux.HandleFunc("GET /api/threads/{id}/attachments/{attId}", s.downloadAttachment)
 	mux.HandleFunc("POST /api/threads/{id}/subthreads", s.createSubThread)
 	mux.HandleFunc("POST /api/threads/{id}/interrupt", s.interrupt)
 	mux.HandleFunc("DELETE /api/threads/{id}", s.removeThread)
@@ -627,21 +630,144 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request) {
 func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
-		Text string `json:"text"`
+		Blocks []BlockInput `json:"blocks"`
 	}
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	if strings.TrimSpace(req.Text) == "" {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("text 为空"))
+	// 无兼容：只收有序 blocks；缺 blocks 即 400（未知键直接忽略）。
+	if len(req.Blocks) == 0 {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("blocks 为空：至少一段非空文本或一个合法附件图片"))
 		return
 	}
-	taskID, err := s.eng.Prompt(r.Context(), id, req.Text)
+	taskID, err := s.eng.PromptBlocks(r.Context(), id, req.Blocks)
 	if err != nil {
 		writeErr(w, r, statusFor(err), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"taskId": taskID})
+}
+
+// uploadAttachment 上传单张图片：POST /api/threads/{id}/attachments
+// （multipart form，字段名 image/file 二选一兼容，filename 仅提示）。
+// mime 白名单 image/png|image/jpeg|image/webp（part 头或嗅探），单文件 5MB 拦
+// （经 session.SaveAttachment 配额口径）；成功 201 {attId,mime,size,url}。
+func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := s.eng.GetThread(id); !ok {
+		if _, ok := s.eng.GetSubThread(id); !ok {
+			writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+			return
+		}
+	}
+	// multipart 开销上浮：6MB 截断，超限由尺寸口径转 400。
+	r.Body = http.MaxBytesReader(w, r.Body, 6<<20)
+	if err := r.ParseMultipartForm(6 << 20); err != nil {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("multipart 解析失败: %v", err))
+		return
+	}
+	var fdata io.Reader
+	var fname, partCT string
+	var fcloser io.Closer
+	got := false
+	for _, field := range []string{"image", "file"} {
+		f, hdr, ferr := r.FormFile(field)
+		if ferr != nil {
+			continue
+		}
+		fdata = f
+		fcloser = f
+		fname = hdr.Filename
+		partCT = hdr.Header.Get("Content-Type")
+		got = true
+		break
+	}
+	if !got {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("缺少图片字段（image/file 二选一）"))
+		return
+	}
+	defer fcloser.Close()
+	data, err := io.ReadAll(io.LimitReader(fdata, session.MaxAttachmentBytes+1))
+	if err != nil {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("图片读取失败: %v", err))
+		return
+	}
+	if len(data) == 0 {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("图片为空"))
+		return
+	}
+	if len(data) > session.MaxAttachmentBytes {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("会话 %s 附件过大（%d 字节，上限 %d）", id, len(data), session.MaxAttachmentBytes))
+		return
+	}
+	mime := normalizeImageMIME(partCT, data)
+	if mime == "" {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("附件 mime 非法 %q，仅支持 image/png,image/jpeg,image/webp", partCT))
+		return
+	}
+	attID, err := session.SaveAttachment(s.eng.StoreDir(), id, fname, mime, data)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"attId": attID, "mime": mime, "size": len(data),
+		"url": "/api/threads/" + id + "/attachments/" + attID,
+	})
+}
+
+// downloadAttachment 回读单张图片：GET /api/threads/{id}/attachments/{attId}。
+// 按 mime 设 Content-Type，二进制直回；thread 不存在 404，attID 非法 400，
+// 文件缺失 404（越权=跨 thread 读自然落空→404）。防 ../ 逃逸经 session 校验。
+func (s *Server) downloadAttachment(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	attID := r.PathValue("attId")
+	if _, ok := s.eng.GetThread(id); !ok {
+		if _, ok := s.eng.GetSubThread(id); !ok {
+			writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+			return
+		}
+	}
+	data, mime, err := session.OpenAttachment(s.eng.StoreDir(), id, attID)
+	if err != nil {
+		msg := err.Error()
+		// 缺文件（跨 thread 越权同口径）→404；ID 非法/目录未启用→400。
+		if strings.Contains(msg, "no such file") || strings.Contains(msg, "not exist") ||
+			strings.Contains(msg, "读失败") {
+			writeErr(w, r, http.StatusNotFound, fmt.Errorf("附件 %s 不存在", attID))
+			return
+		}
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+// normalizeImageMIME 定上传 mime：part 头优先（归一 image/jpg→jpeg），
+// 空或 octet-stream 则嗅探；非白名单回 "" 由调用方 400。
+func normalizeImageMIME(partCT string, data []byte) string {
+	ct := strings.TrimSpace(strings.SplitN(partCT, ";", 2)[0])
+	ct = strings.ToLower(ct)
+	if ct == "image/jpg" {
+		ct = "image/jpeg"
+	}
+	if ct == "" || ct == "application/octet-stream" {
+		sniffed := http.DetectContentType(data)
+		sniffed = strings.TrimSpace(strings.SplitN(sniffed, ";", 2)[0])
+		ct = strings.ToLower(sniffed)
+		if ct == "image/jpg" {
+			ct = "image/jpeg"
+		}
+	}
+	switch ct {
+	case "image/png", "image/jpeg", "image/webp":
+		return ct
+	default:
+		return ""
+	}
 }
 
 func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {

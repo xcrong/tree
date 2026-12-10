@@ -65,6 +65,19 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* user 原话：引用块 */
 .user-quote { margin: 0; padding: 2px 0 2px var(--tree-space-3); border-left: 3px solid var(--tree-border); color: var(--tree-text-primary); font-size: 13px; line-height: 1.7; white-space: pre-wrap; }
 
+/* user 图片附件：缩略图一行（~120px，lazy），与引用块同段展示 */
+.user-images { display: flex; gap: 8px; flex-wrap: wrap; margin: 2px 0; }
+.user-thumb { width: 120px; height: 120px; object-fit: cover; border-radius: 6px; border: 1px solid var(--tree-border); }
+
+/* 尾输入编辑器内图片块：块级缩略图（最大 240px），选中态描边，上传遮罩/错误行内操作 */
+.tail-image-block { position: relative; display: block; margin: 6px 0; max-width: 240px; border: 1px solid var(--tree-border); border-radius: 6px; overflow: hidden; }
+.tail-image-block img { display: block; width: 100%; height: auto; }
+.tail-image-block.ProseMirror-selectednode { outline: 2px solid var(--tree-accent); outline-offset: 1px; }
+.tail-image-block-error { border-color: var(--tree-status-danger); }
+.tail-image-mask { position: absolute; inset: auto 0 0 0; font-size: 11px; text-align: center; padding: 2px 0; background: var(--tree-mask); color: var(--tree-bg-panel); }
+.tail-image-actions { position: absolute; inset: auto 0 0 0; display: flex; gap: 4px; justify-content: center; padding: 4px; background: var(--tree-mask); }
+.tail-image-remove { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--tree-border); background: var(--tree-bg-panel); cursor: pointer; font-size: 12px; line-height: 1; padding: 0; }
+
 /* assistant 正文：react-markdown 排版 */
 .md-body { font-size: 13px; line-height: 1.7; word-break: break-word; }
 .md-body > *:first-child { margin-top: 0; }

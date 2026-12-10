@@ -37,6 +37,24 @@ func (p *AnthropicProvider) endpoint() string {
 	return p.BaseURL + "/messages"
 }
 
+// splitDataURL 把 buildReq 拼好的 data URL（data:<mime>;base64,<b64>）拆回 mime+b64，
+// 供 anthropic base64 source 用；格式非法回 ok=false，调用方跳过该块。
+func splitDataURL(s string) (mime, b64 string, ok bool) {
+	if !strings.HasPrefix(s, "data:") {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(s, "data:")
+	i := strings.Index(rest, ";base64,")
+	if i < 0 {
+		return "", "", false
+	}
+	mime, b64 = rest[:i], rest[i+len(";base64,"):]
+	if mime == "" || b64 == "" {
+		return "", "", false
+	}
+	return mime, b64, true
+}
+
 // toAnthropicMessages 内部统一转 Anthropic 协议。
 // toolresult 必须伪装成 user role 的 tool_result 块。
 func toAnthropicMessages(req ChatReq) (system string, messages []any) {
@@ -116,6 +134,14 @@ func toAnthropicMessages(req ChatReq) (system string, messages []any) {
 			for _, b := range m.Blocks {
 				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "reasoning_summary" || b.Kind == "dispatch" || b.Kind == "done" {
 					content = append(content, map[string]any{"type": "text", "text": b.Text})
+				} else if b.Kind == "image" {
+					// image 块 Args=data URL，需拆回 mime+b64 走 base64 source；拆失败跳过。
+					if mime, b64, ok := splitDataURL(b.Args); ok {
+						content = append(content, map[string]any{
+							"type":   "image",
+							"source": map[string]any{"type": "base64", "media_type": mime, "data": b64},
+						})
+					}
 				}
 			}
 			if len(content) > 0 {

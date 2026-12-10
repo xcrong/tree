@@ -27,6 +27,7 @@ type fakeStore struct {
 	bseq     int
 	tseq     int
 	bus      *EventBus
+	storeDir string // 附件落盘根（空=未启用，附件测试按需指向 t.TempDir()）
 }
 
 func newFakeStore(bus *EventBus) *fakeStore {
@@ -213,27 +214,73 @@ func (f *fakeStore) GetSubThread(id string) (session.SubThread, bool) {
 }
 
 func (f *fakeStore) Prompt(_ context.Context, threadID, text string) (string, error) {
+	return f.PromptBlocks(context.Background(), threadID, []BlockInput{{Kind: "text", Text: text}})
+}
+
+// PromptBlocks 仿 engine 口径：按 inputs 文档顺序组块
+// （image 块 Name=attID，Args=经 OpenAttachment 反查的 mime）；附件非法报含附件/图片的错。
+func (f *fakeStore) PromptBlocks(_ context.Context, threadID string, inputs []BlockInput) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	build := func() ([]session.Block, error) {
+		out := make([]session.Block, 0, len(inputs))
+		for _, in := range inputs {
+			switch in.Kind {
+			case "text":
+				trimmed := strings.TrimSpace(in.Text)
+				if trimmed == "" {
+					continue
+				}
+				out = append(out, session.Block{Kind: "text", Text: trimmed})
+			case "image":
+				attID := strings.TrimSpace(in.ImageID)
+				if attID == "" {
+					return nil, fmt.Errorf("附件图片为空：image 块缺少附件 ID（会话 %s）", threadID)
+				}
+				_, mime, err := session.OpenAttachment(f.storeDir, threadID, attID)
+				if err != nil {
+					return nil, fmt.Errorf("附件图片 %q 读失败: %w", attID, err)
+				}
+				out = append(out, session.Block{Kind: "image", Name: attID, Args: mime})
+			default:
+				return nil, fmt.Errorf("附件块 kind 非法 %q，仅支持 text/image", in.Kind)
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("消息为空：至少一段非空文本或一个合法附件图片")
+		}
+		return out, nil
+	}
 	if t, ok := f.threads[threadID]; ok {
 		if t.Status == session.StatusArchived {
 			return "", fmt.Errorf("Thread %s 已归档，取消归档后可发", threadID)
 		}
-		t.Messages = append(t.Messages, session.Message{
-			Role: "user", Blocks: []session.Block{{Kind: "text", Text: text}},
-		})
+		blocks, err := build()
+		if err != nil {
+			return "", err
+		}
+		t.Messages = append(t.Messages, session.Message{Role: "user", Blocks: blocks})
 		return "task_1", nil
 	}
 	if s, ok := f.subs[threadID]; ok {
 		if s.Status == session.StatusArchived {
 			return "", fmt.Errorf("子会话 %s 已归档，取消归档后可发", threadID)
 		}
-		s.Messages = append(s.Messages, session.Message{
-			Role: "user", Blocks: []session.Block{{Kind: "text", Text: text}},
-		})
+		blocks, err := build()
+		if err != nil {
+			return "", err
+		}
+		s.Messages = append(s.Messages, session.Message{Role: "user", Blocks: blocks})
 		return "task_1", nil
 	}
 	return "", fmt.Errorf("Thread %s 不存在", threadID)
+}
+
+// StoreDir 暴露附件落盘根（transport 复用 engine.storeDir 口径，Server 不持 dir）。
+func (f *fakeStore) StoreDir() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.storeDir
 }
 
 func (f *fakeStore) Interrupt(threadID string) error {
@@ -555,13 +602,13 @@ func TestHTTPThreadLifecycle(t *testing.T) {
 		t.Fatalf("单会话应含 messages: %s", rec.Body.String())
 	}
 
-	rec = postJSON(t, srv, "/api/threads/"+thID+"/prompt", `{"text":"hi"}`)
+	rec = postJSON(t, srv, "/api/threads/"+thID+"/prompt", `{"blocks":[{"kind":"text","text":"hi"}]}`)
 	var pr map[string]string
 	if err := json.Unmarshal(rec.Body.Bytes(), &pr); err != nil || pr["taskId"] == "" {
 		t.Fatalf("prompt 回包不对: %s err=%v", rec.Body.String(), err)
 	}
 
-	rec = postJSON(t, srv, "/api/threads/th_404/prompt", `{"text":"hi"}`)
+	rec = postJSON(t, srv, "/api/threads/th_404/prompt", `{"blocks":[{"kind":"text","text":"hi"}]}`)
 	if rec.Code != 404 {
 		t.Fatalf("prompt 不存在应 404，实际 %d", rec.Code)
 	}
@@ -574,7 +621,7 @@ func TestHTTPThreadLifecycle(t *testing.T) {
 	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != "{}" {
 		t.Fatalf("归档应回 {}，实际 %d %s", rec.Code, rec.Body.String())
 	}
-	rec = postJSON(t, srv, "/api/threads/"+thID+"/prompt", `{"text":"hi"}`)
+	rec = postJSON(t, srv, "/api/threads/"+thID+"/prompt", `{"blocks":[{"kind":"text","text":"hi"}]}`)
 	if rec.Code != 409 {
 		t.Fatalf("归档后 prompt 应 409，实际 %d %s", rec.Code, rec.Body.String())
 	}

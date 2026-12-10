@@ -1,0 +1,117 @@
+package session
+
+import (
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// 附件核心单测：存取 round-trip + 越权 ../ 拒绝 + 超限拒绝 + 级联删 + jsonl 仅引用。
+func TestSaveOpenAttachment(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "threads")
+	threadID := "th_1"
+
+	// 存取：png round-trip。
+	png := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03}
+	attID, err := SaveAttachment(dir, threadID, "hint.png", "image/png", png)
+	if err != nil {
+		t.Fatalf("SaveAttachment png 失败: %v", err)
+	}
+	if !strings.HasPrefix(attID, "att_") || !strings.HasSuffix(attID, ".png") {
+		t.Fatalf("attID 形状错误 %q", attID)
+	}
+	got, mime, err := OpenAttachment(dir, threadID, attID)
+	if err != nil {
+		t.Fatalf("OpenAttachment 失败: %v", err)
+	}
+	if mime != "image/png" || string(got) != string(png) {
+		t.Fatalf("回放不一致 mime=%q len=%d", mime, len(got))
+	}
+	// jpeg/webp 扩展名口径。
+	jpgID, err := SaveAttachment(dir, threadID, "a.jpg", "image/jpeg", []byte{0xff, 0xd8, 0xff})
+	if err != nil || !strings.HasSuffix(jpgID, ".jpg") {
+		t.Fatalf("jpeg 口径错误 id=%q err=%v", jpgID, err)
+	}
+	if _, m, err := OpenAttachment(dir, threadID, jpgID); err != nil || m != "image/jpeg" {
+		t.Fatalf("jpeg 回放错误 mime=%q err=%v", m, err)
+	}
+	webpID, err := SaveAttachment(dir, threadID, "a.webp", "image/webp", []byte{0x52, 0x49, 0x46, 0x46})
+	if err != nil || !strings.HasSuffix(webpID, ".webp") {
+		t.Fatalf("webp 口径错误 id=%q err=%v", webpID, err)
+	}
+	// 非法 mime 拒绝。
+	if _, err := SaveAttachment(dir, threadID, "a.gif", "image/gif", []byte{1}); err == nil {
+		t.Fatalf("非法 mime 应拒绝")
+	}
+	// 权限口径：目录 0700、文件 0600。
+	if fi, err := os.Stat(attachmentDir(dir, threadID)); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("附件目录权限错误: %+v %v", fi, err)
+	}
+	if fi, err := os.Stat(filepath.Join(attachmentDir(dir, threadID), attID)); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("附件文件权限错误: %+v %v", fi, err)
+	}
+	// 越权 ../ 拒绝：threadID 与 attID 双向。
+	for _, badThread := range []string{"", "../evil", "th_../1", "th_1/../../etc", "evil"} {
+		if _, err := SaveAttachment(dir, badThread, "x.png", "image/png", png); err == nil {
+			t.Fatalf("非法 threadID %q 应拒绝（Save）", badThread)
+		}
+		if _, _, err := OpenAttachment(dir, badThread, attID); err == nil {
+			t.Fatalf("非法 threadID %q 应拒绝（Open）", badThread)
+		}
+	}
+	for _, badAtt := range []string{"", "../../etc/passwd", "att_../x.png", "att_a/b.png", "att_a\\b.png", "evil.png", "att_ABC.png", "att_x.gif", "att_.png"} {
+		if _, _, err := OpenAttachment(dir, threadID, badAtt); err == nil {
+			t.Fatalf("非法 attID %q 应拒绝", badAtt)
+		}
+	}
+	// 单文件超限拒绝（5MB+1）。
+	big := make([]byte, MaxAttachmentBytes+1)
+	if _, err := SaveAttachment(dir, threadID, "big.png", "image/png", big); err == nil {
+		t.Fatalf("单文件超限应拒绝")
+	}
+	big = nil
+	// 单 thread 总量超限拒绝：稀疏预填 48MB（Truncate 不占真实 IO），再存 3MB 应超 50MB。
+	adir := attachmentDir(dir, threadID)
+	if err := ensureThreadsDir(adir); err != nil {
+		t.Fatalf("建附件目录失败: %v", err)
+	}
+	fill, err := os.OpenFile(filepath.Join(adir, "att_fill0000000000.png"), os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatalf("预填文件建失败: %v", err)
+	}
+	if err := fill.Truncate(48 * 1024 * 1024); err != nil {
+		fill.Close()
+		t.Fatalf("预填 Truncate 失败: %v", err)
+	}
+	fill.Close()
+	if _, err := SaveAttachment(dir, threadID, "over.png", "image/png", make([]byte, 3*1024*1024)); err == nil {
+		t.Fatalf("总量超限应拒绝")
+	}
+	if err := os.Remove(filepath.Join(adir, "att_fill0000000000.png")); err != nil {
+		t.Fatalf("预填清理失败: %v", err)
+	}
+	// jsonl 只存引用：image 块落消息流，原文无 base64。
+	imgMsg := Message{Role: "user", Blocks: []Block{{Kind: "image", Name: attID, Args: "image/png", Text: "alt 文案"}}}
+	if err := AppendThreadMessages(dir, threadID, []Message{imgMsg}); err != nil {
+		t.Fatalf("AppendThreadMessages 失败: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(threadDir(dir, threadID), "thread.jsonl"))
+	if err != nil {
+		t.Fatalf("读 thread.jsonl 失败: %v", err)
+	}
+	if !strings.Contains(string(raw), attID) {
+		t.Fatalf("jsonl 缺引用 %q", attID)
+	}
+	if strings.Contains(string(raw), base64.StdEncoding.EncodeToString(png)) {
+		t.Fatalf("jsonl 不应含 base64 本体")
+	}
+	// 级联删：DeleteThreadDir 后 attachments 一起没。
+	if err := DeleteThreadDir(dir, threadID); err != nil {
+		t.Fatalf("DeleteThreadDir 失败: %v", err)
+	}
+	if _, err := os.Stat(threadDir(dir, threadID)); !os.IsNotExist(err) {
+		t.Fatalf("级联删后目录应消失: %v", err)
+	}
+}

@@ -15,8 +15,10 @@ import (
 )
 
 // Block 是内部统一内容块，三协议只做转换。
-// Kind: text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch
-// （dispatch=父 Thread 派发给 SubThread 的首条指令，按 user 文本透传）。
+// Kind: text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done|image
+// （dispatch=父 Thread 派发给 SubThread 的首条指令，按 user 文本透传；
+// done=子会话终态回父的一行完成提示，按 user 文本透传；
+// image=图片附件，buildReq 已预读拼成 data URL（Args=data:<mime>;base64,<b64>，Text 空），三转换器各按协议形态直发）。
 // 思考三类：reasoning=原文（Text），reasoning_summary=摘要（Text，responses 专有），
 // reasoning_encrypted=加密原文（Text 恒空，不可展示）：
 //

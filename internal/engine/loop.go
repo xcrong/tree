@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
@@ -449,13 +450,69 @@ func (e *Engine) GetSubThread(id string) (session.SubThread, bool) {
 	return *s, true
 }
 
+// BlockInput 是有序块输入（与 transport.BlockInput 同形，engine 侧别名）：
+// text 块带 Text，image 块带 ImageID（附件 ID，经 OpenAttachment 反查 mime）。
+type BlockInput = transport.BlockInput
+
 // Prompt 追加用户消息并起 runLoop（Thread 与子会话共用入口，按 ID 分流）。单会话串行：已在跑则拒绝。
 // 用 TryLock 快拒：runLoop 全程持有会话锁，阻塞 Lock 会卡住 UI 线程，
 // 必须立即返回“正在跑”而不是等一整个流式循环。
+// 单 text 块最小情形：等价于 PromptBlocks(ctx, threadID, [{Kind:"text", Text:text}])。
 func (e *Engine) Prompt(ctx context.Context, threadID, text string) (string, error) {
+	return e.PromptBlocks(ctx, threadID, []BlockInput{{Kind: "text", Text: text}})
+}
+
+// buildOrderedBlocksLocked 把 inputs 按文档顺序组为落盘块：text 块存 trim 后非空原文，
+// image 块 {Kind:"image", Name:attID, Args:mime(经 OpenAttachment 反查), Text:""}，空 text 块丢弃。
+// 调用方须持有 e.mu（读 e.storeDir）。kind 非法/空附件 ID/附件读不到均返回含“附件”的中文错；
+// 组完为空（无有效块）返回含“空/附件”的中文错（400 口径）。
+func (e *Engine) buildOrderedBlocksLocked(threadID string, inputs []BlockInput) ([]session.Block, error) {
+	out := make([]session.Block, 0, len(inputs))
+	for _, in := range inputs {
+		switch in.Kind {
+		case "text":
+			trimmed := strings.TrimSpace(in.Text)
+			if trimmed == "" {
+				continue
+			}
+			out = append(out, session.Block{Kind: "text", Text: trimmed})
+		case "image":
+			attID := strings.TrimSpace(in.ImageID)
+			if attID == "" {
+				return nil, fmt.Errorf("附件图片为空：image 块缺少附件 ID（会话 %s）", threadID)
+			}
+			if e.storeDir == "" {
+				return nil, fmt.Errorf("附件未启用，图片无法读取（会话 %s 请先配置落盘）", threadID)
+			}
+			_, mime, err := session.OpenAttachment(e.storeDir, threadID, attID)
+			if err != nil {
+				return nil, fmt.Errorf("附件图片 %q 读失败: %w", attID, err)
+			}
+			out = append(out, session.Block{Kind: "image", Name: attID, Args: mime, Text: ""})
+		default:
+			return nil, fmt.Errorf("附件块 kind 非法 %q，仅支持 text/image", in.Kind)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("消息为空：至少一段非空文本或一个合法附件图片")
+	}
+	return out, nil
+}
+
+// PromptBlocks 是唯一图文入口：接受真正的有序块（Notion 式），按文档顺序落盘。
+// 校验：至少一段非空 text 或一个合法 image 块，否则中文错（含空/附件，400 口径）；
+// image 块逐个经 OpenAttachment 反查 mime，非法直接中文错（400 口径含附件/图片）；
+// Thread/SubThread 双分支追加 user 消息，成功走现有 saveThreadLocked/runLoop 路。
+func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error) {
+	textLen := 0
+	for _, in := range inputs {
+		if in.Kind == "text" {
+			textLen += len(in.Text)
+		}
+	}
 	l := e.threadLock(threadID)
 	if !l.TryLock() {
-		slog.Warn("prompt 拒绝：会话串行中", "thread", threadID, "textLen", len(text))
+		slog.Warn("prompt 拒绝：会话串行中", "thread", threadID, "textLen", textLen)
 		return "", fmt.Errorf("Thread %s 正在跑，单 Thread 串行", threadID)
 	}
 	defer l.Unlock()
@@ -473,12 +530,18 @@ func (e *Engine) Prompt(ctx context.Context, threadID, text string) (string, err
 		}
 		if e.running[threadID] {
 			e.mu.Unlock()
-			slog.Warn("prompt 拒绝：会话串行中", "thread", threadID, "textLen", len(text))
+			slog.Warn("prompt 拒绝：会话串行中", "thread", threadID, "textLen", textLen)
 			return "", fmt.Errorf("Thread %s 正在跑，单 Thread 串行", threadID)
+		}
+		blocks, err := e.buildOrderedBlocksLocked(threadID, inputs)
+		if err != nil {
+			e.mu.Unlock()
+			slog.Warn("prompt 拒绝：附件非法", "thread", threadID, "err", err.Error())
+			return "", err
 		}
 		t.Messages = append(t.Messages, session.Message{
 			Role:   "user",
-			Blocks: []session.Block{{Kind: "text", Text: text}},
+			Blocks: blocks,
 		})
 		t.Status = session.StatusRunning
 		taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
@@ -490,7 +553,7 @@ func (e *Engine) Prompt(ctx context.Context, threadID, text string) (string, err
 		e.saveThreadLocked(t)
 		e.mu.Unlock()
 
-		slog.Info("prompt 已受理", "thread", threadID, "task", taskID, "textLen", len(text))
+		slog.Info("prompt 已受理", "thread", threadID, "task", taskID, "textLen", textLen)
 		go e.runLoop(runCtx, threadID, taskID)
 		return taskID, nil
 	}
@@ -507,12 +570,18 @@ func (e *Engine) Prompt(ctx context.Context, threadID, text string) (string, err
 		}
 		if e.running[threadID] {
 			e.mu.Unlock()
-			slog.Warn("prompt 拒绝：子会话串行中", "thread", threadID, "textLen", len(text))
+			slog.Warn("prompt 拒绝：子会话串行中", "thread", threadID, "textLen", textLen)
 			return "", fmt.Errorf("子会话 %s 正在跑，单 Thread 串行", threadID)
+		}
+		blocks, err := e.buildOrderedBlocksLocked(threadID, inputs)
+		if err != nil {
+			e.mu.Unlock()
+			slog.Warn("prompt 拒绝：附件非法", "thread", threadID, "err", err.Error())
+			return "", err
 		}
 		s.Messages = append(s.Messages, session.Message{
 			Role:   "user",
-			Blocks: []session.Block{{Kind: "text", Text: text}},
+			Blocks: blocks,
 		})
 		s.Status = session.StatusRunning
 		taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
@@ -522,7 +591,7 @@ func (e *Engine) Prompt(ctx context.Context, threadID, text string) (string, err
 		e.saveSubThreadLocked(s)
 		e.mu.Unlock()
 
-		slog.Info("prompt 已受理", "thread", threadID, "task", taskID, "textLen", len(text))
+		slog.Info("prompt 已受理", "thread", threadID, "task", taskID, "textLen", textLen)
 		go e.runLoop(runCtx, threadID, taskID)
 		return taskID, nil
 	}
@@ -850,6 +919,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	var workspaces []session.Workspace
 	var msgs []session.Message
 	var providerID, model string
+	var storeDir string
 	isThread := false
 	exists := false
 	if t, ok := e.threads[threadID]; ok {
@@ -857,6 +927,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 		isThread = true
 		kind = t.Kind
 		providerID, model = t.ProviderID, t.Model
+		storeDir = e.storeDir
 		workspaces = append([]session.Workspace(nil), t.Workspaces...)
 		msgs = append([]session.Message(nil), t.Messages...)
 		for i := range msgs {
@@ -870,6 +941,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 		isThread = false
 		kind = s.Kind
 		providerID, model = s.ProviderID, s.Model
+		storeDir = e.storeDir
 		workspaces = append([]session.Workspace(nil), s.Workspaces...)
 		msgs = append([]session.Message(nil), s.Messages...)
 		for i := range msgs {
@@ -895,11 +967,30 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	for _, m := range msgs {
 		pm := providers.Message{Role: m.Role}
 		for _, blk := range m.Blocks {
+			if blk.Kind == "image" {
+				// image 块只存引用（Name=attID）：此处预读拼成 provider 可消费的 data URL，
+				// 塞 Args（data:<mime>;base64,<b64>），Text 留空，Kind 保持 image，
+				// 供下一轮三转换器直接用，不把盘路径漏进 provider。读不到则跳过该块。
+				raw, mime, err := session.OpenAttachment(storeDir, threadID, blk.Name)
+				if err != nil {
+					slog.Warn("buildReq 跳过缺失附件", "thread", threadID, "att", blk.Name)
+					continue
+				}
+				pm.Blocks = append(pm.Blocks, providers.Block{
+					Kind: "image",
+					Name: blk.Name,
+					Args: "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(raw),
+				})
+				continue
+			}
 			pb := providers.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted}
 			if blk.Kind == "reasoning" && blk.Signature == "" {
 				pb.Signature = blk.Args // 旧盘兼容：Signature 曾借 Args 存
 			}
 			pm.Blocks = append(pm.Blocks, pb)
+		}
+		if len(pm.Blocks) == 0 && len(m.Blocks) != 0 {
+			continue
 		}
 		out = append(out, pm)
 	}

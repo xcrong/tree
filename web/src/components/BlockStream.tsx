@@ -2,6 +2,7 @@ import { memo, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Thread } from "../types";
+import { attachmentUrl, type PromptBlock } from "../api/client";
 import { ToolRunView, type ToolItem } from "./toolrun";
 import TailInput from "./TailInput";
 import LiveMarkdown from "./LiveMarkdown";
@@ -189,7 +190,21 @@ const ThreadHistory = memo(function ThreadHistory({
                     </button>
                   );
                 }
-                if (b.Kind !== "text" || !b.Text.trim()) return null;
+                if (b.Kind !== "text" || !b.Text.trim()) {
+                  // 图片附件引用：Name=attID（老盘）/ ImageID（新键归一），src 回读附件二进制。
+                  if (b.Kind === "image") {
+                    const attId = (b.ImageID || b.Name || "").trim();
+                    if (!attId) return null;
+                    const src = (b.ImageURL || "").trim() || attachmentUrl(thread.id, attId);
+                    const alt = (b.Text || attId).trim() || attId;
+                    return (
+                      <div className="user-images" key={bi}>
+                        <img className="user-thumb" src={src} alt={alt} loading="lazy" />
+                      </div>
+                    );
+                  }
+                  return null;
+                }
                 return (
                   <div key={bi}>
                     {splitParas(b.Text).map((p, pi) => (
@@ -340,7 +355,7 @@ export default function BlockStream({
   thread: Thread | undefined;
   childSubThreads: Thread[];
   onOpenThread: (id: string) => void;
-  onSend: (text: string) => void;
+  onSend: (blocks: PromptBlock[]) => void;
   sending: boolean;
   liveText?: string;
   liveThinking?: string;

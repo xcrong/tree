@@ -95,19 +95,50 @@ func toResponsesInput(req ChatReq) []any {
 				})
 			}
 		default:
-			var texts []string
-			for _, b := range m.Blocks {
-				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "reasoning_summary" || b.Kind == "dispatch" || b.Kind == "done" {
-					texts = append(texts, b.Text)
-				}
-			}
 			role := m.Role
 			if role == "" {
 				role = "user"
 			}
+			if role == "system" {
+				// system 不带图：只收文本系，恒走单 input_text 数组。
+				var texts []string
+				for _, b := range m.Blocks {
+					if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "reasoning_summary" || b.Kind == "dispatch" || b.Kind == "done" {
+						texts = append(texts, b.Text)
+					}
+				}
+				input = append(input, map[string]any{
+					"type": "message", "role": role,
+					"content": []any{map[string]any{"type": "input_text", "text": strings.Join(texts, "")}},
+				})
+				continue
+			}
+			// user 按块原序发射；无图时保持单 input_text 数组现状。
+			var texts []string
+			var content []any
+			hasImage := false
+			for _, b := range m.Blocks {
+				switch b.Kind {
+				case "text", "reasoning", "reasoning_summary", "dispatch", "done":
+					texts = append(texts, b.Text)
+					if b.Text != "" {
+						content = append(content, map[string]any{"type": "input_text", "text": b.Text})
+					}
+				case "image":
+					// image 块 Args 即 buildReq 拼好的 data URL；空图跳过。
+					if b.Args == "" {
+						continue
+					}
+					hasImage = true
+					content = append(content, map[string]any{"type": "input_image", "image_url": b.Args})
+				}
+			}
+			if !hasImage {
+				content = []any{map[string]any{"type": "input_text", "text": strings.Join(texts, "")}}
+			}
 			input = append(input, map[string]any{
 				"type": "message", "role": role,
-				"content": []any{map[string]any{"type": "input_text", "text": strings.Join(texts, "")}},
+				"content": content,
 			})
 		}
 	}
