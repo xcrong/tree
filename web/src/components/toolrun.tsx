@@ -22,7 +22,6 @@ export function ToolRunView({ summary, items }: { summary: string; items: ToolIt
         title={open ? "折叠工具输出" : "展开工具输出"}
       >
         <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
-        <span className={`dot status-${failed ? "failed" : "succeeded"}`} />
         <span className="toolrun-summary">{summary || "tools"}</span>
         <span className="toolrun-count">{items.length}</span>
       </button>
@@ -101,7 +100,6 @@ function ToolItemView({ it, defaultOpen }: { it: ToolItem; defaultOpen: boolean 
         title={open ? "折叠该条输出" : "展开该条输出"}
       >
         <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
-        <span className={`dot status-${it.isErr ? "failed" : "succeeded"}`} />
         <span className="prompt">$</span>
         <span className="cmd-name">{it.name}</span>
         {argPreview && <code className="cmd-args">{argPreview}</code>}

@@ -57,7 +57,6 @@ function RunGroupView({ seq }: { seq: GroupSeqItem[] }) {
   const [open, setOpen] = useState(false);
   const thoughts = seq.filter((s) => s.t === "thought").length;
   const tools = seq.filter((s) => s.t === "tool").length;
-  const failed = seq.some((s) => s.t === "tool" && s.item.isErr);
   const parts: string[] = [];
   if (tools > 0) parts.push(`${tools} tool${tools > 1 ? "s" : ""}`);
   if (thoughts > 0) parts.push(`${thoughts} thought${thoughts > 1 ? "s" : ""}`);
@@ -92,7 +91,6 @@ function RunGroupView({ seq }: { seq: GroupSeqItem[] }) {
     <div className="toolrun">
       <button className="toolrun-head" onClick={() => setOpen((o) => !o)} title={open ? "折叠" : "展开"}>
         <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
-        {tools > 0 && <span className={`dot status-${failed ? "failed" : "succeeded"}`} />}
         <span className="toolrun-summary">{summary}</span>
       </button>
       {open && <div className="toolrun-body">{body}</div>}
