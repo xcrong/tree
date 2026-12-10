@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Status } from "../types";
+import type { Branch, Status } from "../types";
 import type { StatusInfo } from "../components/StatusBar";
 import { getThread, subscribeEvents } from "../api/client";
 import { upsertThread } from "../api/threads";
@@ -28,12 +28,16 @@ export function useLiveFeed({
   setThreads,
   setSelectedThreadId,
   setStatus,
+  setBranches,
+  setOpenBranchIds,
 }: {
   online: boolean;
   showArchived: boolean;
   setThreads: React.Dispatch<React.SetStateAction<Thread[]>>;
   setSelectedThreadId: React.Dispatch<React.SetStateAction<string>>;
   setStatus: React.Dispatch<React.SetStateAction<StatusInfo>>;
+  setBranches?: React.Dispatch<React.SetStateAction<Branch[]>>;
+  setOpenBranchIds?: React.Dispatch<React.SetStateAction<string[]>>;
 }) {
   const [liveMap, setLiveMap] = useState<Record<string, LiveBuf>>({});
 
@@ -113,8 +117,18 @@ export function useLiveFeed({
     };
     const off = subscribeEvents(
       (ev) => {
-        if (!ev.threadId) return;
         const t = ev.type;
+        // branch.deleted 的 ThreadID 为空、BranchID 为被删筐（各会话 thread.deleted 先行）：
+        // 跨端同步时摘筐 + 摘其下会话 + 收展开态；选中与增量由先行的 thread.deleted 逐条清，这里只兜底。
+        if (t === "branch.deleted") {
+          const bid = ev.branchId ?? "";
+          if (!bid) return;
+          setBranches?.((prev) => prev.filter((b) => b.id !== bid));
+          setOpenBranchIds?.((prev) => prev.filter((id) => id !== bid));
+          setThreads((prev) => prev.filter((x) => x.branchId !== bid));
+          return;
+        }
+        if (!ev.threadId) return;
         if (t === "thread.deleted") {
           removeSubtree(ev.threadId);
           return;
@@ -254,7 +268,7 @@ export function useLiveFeed({
       if (raf) cancelAnimationFrame(raf);
       off();
     };
-  }, [online, showArchived, setThreads, setSelectedThreadId, setStatus]);
+  }, [online, showArchived, setThreads, setSelectedThreadId, setStatus, setBranches, setOpenBranchIds]);
 
   return { liveMap, setLiveMap };
 }

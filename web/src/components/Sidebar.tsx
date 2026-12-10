@@ -28,6 +28,7 @@ interface Props {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   onDelete: (id: string) => void;
+  onDeleteBranch: (id: string) => void;
   onArchive: (id: string, archived: boolean) => void;
   showArchived: boolean;
   onToggleArchived: () => void;
@@ -71,6 +72,7 @@ export default memo(function Sidebar({
   openBranchIds,
   onToggleBranch,
   onDelete,
+  onDeleteBranch,
   onArchive,
   showArchived,
   onToggleArchived,
@@ -89,7 +91,7 @@ export default memo(function Sidebar({
   // 切选中项 / 列表刷新（SSE/删后）时自动解除 arm 态，不残留。
   useEffect(() => {
     setArmedId(null);
-  }, [selectedThreadId, threads]);
+  }, [selectedThreadId, threads, branches]);
 
   // 级联语义：按 parentThreadId 链数该 Thread 的全部子孙（含各级 SubThread）。
   const descendantCounts = useMemo(() => {
@@ -121,6 +123,15 @@ export default memo(function Sidebar({
     return n > 0
       ? `删除 Thread“${name}”？其下 ${n} 个 SubThread 将一并删除，磁盘文件清掉。`
       : `删除 Thread“${name}”？磁盘文件清掉。`;
+  };
+
+  // 项目级联文案：点名筐下 N 个 Thread 一并删除（T6 口径：动词中文，名词英文）。
+  const deleteBranchTitle = (b: Branch): string => {
+    const n = b.threadIds.length;
+    const name = b.title || b.id;
+    return n > 0
+      ? `删除项目“${name}”？其下 ${n} 个 Thread 将一并删除，磁盘文件清掉。`
+      : `删除项目“${name}”？空项目只清筐文件。`;
   };
 
   const toggle = (id: string) => {
@@ -302,6 +313,9 @@ export default memo(function Sidebar({
     const isOpen = searching || openBranchIds.includes(b.id);
     const list = (searching ? filteredByBranch?.get(b.id) : byBranch.get(b.id)) ?? [];
     const { byParent: branchParents, topLevel: branchTop } = groupKids(list);
+    // 已加载会话中有 running 即禁用删除（与 Thread 行同口径）；未加载筐以后端 409 为准。
+    const runningInBranch = list.some((t) => t.status === "running");
+    const canDeleteBranch = !runningInBranch;
     return (
       <div className="tree-item" key={b.id}>
         <div className={`tree-row${isSelected ? " active" : ""}`}>
@@ -333,6 +347,50 @@ export default memo(function Sidebar({
             >
               +
             </button>
+            {canDeleteBranch ? (
+              armedId === b.id ? (
+                <>
+                  <button
+                    className="btn-danger armed"
+                    title={deleteBranchTitle(b)}
+                    aria-label="确认删除项目"
+                    autoFocus
+                    onClick={() => {
+                      setArmedId(null);
+                      onDeleteBranch(b.id);
+                    }}
+                  >
+                    确认删除？
+                  </button>
+                  <button
+                    className="btn-ghost"
+                    title="取消"
+                    aria-label="取消"
+                    onClick={() => setArmedId(null)}
+                  >
+                    取消
+                  </button>
+                </>
+              ) : (
+                <button
+                  className="icon-btn danger"
+                  title={deleteBranchTitle(b)}
+                  aria-label="删除项目"
+                  onClick={() => setArmedId(b.id)}
+                >
+                  删
+                </button>
+              )
+            ) : (
+              <button
+                className="icon-btn"
+                title="项目下有运行中的会话，稍后重试"
+                aria-label="删除项目（运行中不可删）"
+                disabled
+              >
+                删
+              </button>
+            )}
           </span>
         </div>
         {isOpen && (

@@ -123,6 +123,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/branches", s.listBranches)
 	mux.HandleFunc("POST /api/branches", s.createBranch)
 	mux.HandleFunc("GET /api/branches/{branchId}", s.getBranch)
+	mux.HandleFunc("DELETE /api/branches/{branchId}", s.removeBranch)
 	// 筐下 Thread：建/列。
 	mux.HandleFunc("GET /api/branches/{branchId}/threads", s.listBranchThreads)
 	mux.HandleFunc("POST /api/branches/{branchId}/threads", s.createThread)
@@ -548,6 +549,21 @@ func (s *Server) getBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toBranch(b))
+}
+
+// removeBranch 删项目筐：DELETE /api/branches/{branchId}，级联删筐下整棵子树
+// （运行中整单 409，不存在 404）。
+func (s *Server) removeBranch(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("branchId")
+	if _, ok := s.eng.GetBranch(id); !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("项目 %s 不存在", id))
+		return
+	}
+	if err := s.eng.DeleteBranch(id); err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
 // listBranchThreads 列筐下 Thread 摘要（含归档，前端按 status 自行隐藏）。

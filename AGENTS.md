@@ -110,13 +110,13 @@ web/                   // 前端（React + TipTap 尾输入 + react-markdown 历
 - 侧栏三级：`Branch 筐 → Thread → SubThread`（筐可切；SubThread 行无 `+` 入口，无开子弹窗；SubThread `children` 恒空）。级联删除文案按 `Delete N SubThreads` 口径（名词英文、动词中文）。
 - 三级路由（统一 `th_`，三级只此一套）：
   - `GET /api/branches` / `POST /api/branches {title?,path?}`（建 Branch 筐，只建筐不跑 loop；`path` 空=临时会话，非空须绝对路径且存在是目录，否则 400；空标题已绑定取 path Base、未绑定取"临时会话"）
-  - `GET /api/branches/{branchId}`（取筐 `{id,title,threadIds,workspaces}`）
+  - `GET /api/branches/{branchId}`（取筐 `{id,title,threadIds,workspaces}`） / `DELETE /api/branches/{branchId}`（删筐，级联删筐下整棵子树，跑中整单 409）
   - `POST /api/branches/{branchId}/threads {title?,providerId?,model?}`（筐下建 Thread，工作区从 Branch 快照派生，未绑定兜底 `/tmp/tree`；无 `workspaces` 入参）
   - `GET /api/threads/{id}`（Thread/SubThread 全量，共用 `th_` 序列；`parentThreadId` 区分，SubThread `children` 恒空）
   - `POST /api/threads/{id}/prompt {text}` / `POST /api/threads/{id}/interrupt` / `DELETE /api/threads/{id}` / `POST /api/threads/{id}/archive`（无 `POST /threads/{id}/subthreads` 手建口、无 `PUT /threads/{id}/workspaces` 单改口）
   - `GET /api/providers` / `POST /api/providers/current` / `GET /api/config/defaults` 等供应商配置接口
   - `GET /api/events`（SSE）
-- 事件统一 `thread.*`：`thread.created/completed/failed/interrupted/deleted/archived/turn_started/tool_started/tool_finished/task_updated`（`task.updated` 载荷 `text_delta/reasoning_delta/reasoning_summary_delta/tool_args_delta/usage/done`）；`threadId/parentThreadId/branchId/taskId/callId/payload/at`；JSON 键 `id/branchId/parentThreadId/kind/title/status/children/messages/summary/verdict/workspaces/providerId/model`。
+- 事件统一 `thread.*` + `branch.deleted`：`thread.created/completed/failed/interrupted/deleted/archived/turn_started/tool_started/tool_finished/task_updated` + `branch.deleted`（删筐，ThreadID 为空、BranchID 为被删筐，各会话 `thread.deleted` 先行）（`task.updated` 载荷 `text_delta/reasoning_delta/reasoning_summary_delta/tool_args_delta/usage/done`）；`threadId/parentThreadId/branchId/taskId/callId/payload/at`；JSON 键 `id/branchId/parentThreadId/kind/title/status/children/messages/summary/verdict/workspaces/providerId/model`。
 
 许可证（2026-12-09 已核验；BlockNote 退场后随依赖调整，免费商用结论不变）：
 - `ProseMirror`：`MIT`，官网明示可商用，随便用。

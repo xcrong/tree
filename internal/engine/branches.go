@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/transport"
 )
 
 // branches.go：项目筐（Branch）的建/查/挂载。
@@ -70,6 +72,164 @@ func (e *Engine) CreateBranch(_ context.Context, title string, ws []session.Work
 	e.branches[b.ID] = b
 	e.saveBranchLocked(b)
 	return *b, nil
+}
+
+// branchSubtreeLocked 收集筐下整棵子树：根 Thread（筐 ThreadIDs 序优先，
+// 再补 BranchID 反向挂载者）+ 各自 SubThread（Children 序优先，再补反向者）。
+// 删除序先子后父；调用方须持有 e.mu。筐不存在 ok=false。
+func (e *Engine) branchSubtreeLocked(branchID string) (roots, order []string, parentOf map[string]string, ok bool) {
+	b, ok := e.branches[branchID]
+	if !ok {
+		return nil, nil, nil, false
+	}
+	seenRoot := make(map[string]bool)
+	for _, id := range b.ThreadIDs {
+		if _, exists := e.threads[id]; exists && !seenRoot[id] {
+			seenRoot[id] = true
+			roots = append(roots, id)
+		}
+	}
+	var extraRoots []string
+	for id, t := range e.threads {
+		if t.BranchID == branchID && !seenRoot[id] {
+			seenRoot[id] = true
+			extraRoots = append(extraRoots, id)
+		}
+	}
+	sort.Slice(extraRoots, func(i, j int) bool {
+		ni, oki := session.ThreadNum(extraRoots[i])
+		nj, okj := session.ThreadNum(extraRoots[j])
+		if oki && okj {
+			return ni < nj
+		}
+		return extraRoots[i] < extraRoots[j]
+	})
+	roots = append(roots, extraRoots...)
+	parentOf = make(map[string]string, len(roots))
+	seen := make(map[string]bool)
+	var subs []string
+	for _, rid := range roots {
+		parentOf[rid] = ""
+		var kids []string
+		seenKid := make(map[string]bool)
+		for _, cid := range e.threads[rid].Children {
+			if _, exists := e.subThreads[cid]; exists && !seenKid[cid] && !seen[cid] {
+				seenKid[cid] = true
+				kids = append(kids, cid)
+			}
+		}
+		var extraKids []string
+		for id, s := range e.subThreads {
+			if s.ParentThreadID == rid && !seenKid[id] && !seen[id] {
+				seenKid[id] = true
+				extraKids = append(extraKids, id)
+			}
+		}
+		sort.Slice(extraKids, func(i, j int) bool {
+			ni, oki := session.ThreadNum(extraKids[i])
+			nj, okj := session.ThreadNum(extraKids[j])
+			if oki && okj {
+				return ni < nj
+			}
+			return extraKids[i] < extraKids[j]
+		})
+		for _, cid := range append(kids, extraKids...) {
+			seen[cid] = true
+			parentOf[cid] = rid
+			subs = append(subs, cid)
+		}
+	}
+	order = append(append([]string{}, subs...), roots...)
+	return roots, order, parentOf, true
+}
+
+// DeleteBranch 级联删项目筐与其下整棵子树（会话 map/落盘 + 筐文件一并删）。
+// 跑中禁删：先逐会话 TryLock 快拒，再 e.mu 内复查整棵 running 并复核收集集未变
+// （快照后新挂会话整单拒绝重试），与 DeleteThread 同口径。文件删失败只 warn
+// 记首错返回、map 照删。事件：每会话一条 thread.deleted（先子后父），最后 branch.deleted。
+// 本函数整筐摘除，不走 detachThreadFromBranchLocked（其回写落盘会复活筐文件）。
+func (e *Engine) DeleteBranch(branchID string) error {
+	e.mu.Lock()
+	_, order, _, ok := e.branchSubtreeLocked(branchID)
+	e.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("项目 %s 不存在", branchID)
+	}
+	var held []*sync.Mutex
+	unlockAll := func() {
+		for _, l := range held {
+			l.Unlock()
+		}
+	}
+	for _, id := range order {
+		l := e.threadLock(id)
+		if !l.TryLock() {
+			unlockAll()
+			slog.Warn("删项目拒绝：会话串行中", "branch", branchID, "thread", id)
+			return fmt.Errorf("项目 %s 下有正在跑的会话，稍后重试", branchID)
+		}
+		held = append(held, l)
+	}
+	defer unlockAll()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	roots, order2, parentOf, ok := e.branchSubtreeLocked(branchID)
+	if !ok {
+		return fmt.Errorf("项目 %s 不存在", branchID)
+	}
+	changed := len(order2) != len(order)
+	if !changed {
+		for i, id := range order2 {
+			if id != order[i] {
+				changed = true
+				break
+			}
+		}
+	}
+	if changed {
+		slog.Warn("删项目拒绝：子树已变更", "branch", branchID)
+		return fmt.Errorf("项目 %s 下有正在跑的会话，稍后重试", branchID)
+	}
+	for _, id := range order2 {
+		if e.running[id] {
+			slog.Warn("删项目拒绝：子树串行中", "branch", branchID, "running", id)
+			return fmt.Errorf("项目 %s 下有正在跑的会话，稍后重试", branchID)
+		}
+	}
+	for _, rid := range roots {
+		e.cancelDFS(rid)
+	}
+	var firstErr error
+	if e.storeDir != "" {
+		for _, id := range order2 {
+			if err := session.DeleteThreadDir(e.storeDir, id); err != nil {
+				slog.Warn("会话删盘失败", "branch", branchID, "thread", id, "err", logging.ErrText(err, 200))
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+		if err := session.DeleteBranchFile(e.storeDir, branchID); err != nil {
+			slog.Warn("项目删盘失败", "branch", branchID, "err", logging.ErrText(err, 200))
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	for _, id := range order2 {
+		delete(e.persisted, id)
+		delete(e.cancels, id)
+		delete(e.running, id)
+		delete(e.locks, id)
+		delete(e.threads, id)
+		delete(e.subThreads, id)
+	}
+	delete(e.branches, branchID)
+	for _, id := range order2 {
+		e.bus.Publish(transport.Event{Type: transport.EventThreadDeleted, ThreadID: id, ParentThreadID: parentOf[id], BranchID: branchID})
+	}
+	e.bus.Publish(transport.Event{Type: transport.EventBranchDeleted, BranchID: branchID})
+	return firstErr
 }
 
 // GetBranch 取项目筐快照。

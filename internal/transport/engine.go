@@ -25,6 +25,7 @@ const (
 	EventThreadInterrupted EventType = "thread.interrupted"
 	EventThreadDeleted     EventType = "thread.deleted"
 	EventThreadArchived    EventType = "thread.archived" // Payload bool：true=归档，false=取消归档
+	EventBranchDeleted     EventType = "branch.deleted"  // ThreadID 为空、BranchID 为被删项目筐（各被删会话的 thread.deleted 先行）
 )
 
 // Event 是 Engine 发出的统一事件。
@@ -43,7 +44,9 @@ type Event struct {
 
 // Engine 是后端接口（engine.Engine 实现，供 transport 挂载 REST+SSE）。
 // 无审批门控，Approve 为 engine 侧形式 no-op（transport 无路由调用）。
-// DeleteThread 级联删主会话与其子会话（每会话 map+落盘目录删，筐 ThreadIDs 摘除，
+// DeleteBranch 级联删项目筐与其下整棵子树（每会话 map+落盘目录删、筐文件删，
+// 每被删会话各发一条 thread.deleted 先子后父，最后一条 branch.deleted）；
+// 子树任一会话 running 则整单拒绝。DeleteThread 级联删主会话与其子会话（每会话 map+落盘目录删，筐 ThreadIDs 摘除，
 // 每被删会话各发一条 thread.deleted 先子后父）；DeleteSubThread 删单个子会话
 // （父 Thread Children 摘除，单条 deleted 带父 Thread）；归档禁 Prompt/禁开子。
 // BlockInput 是 POST /prompt 的有序块（Notion 式，按文档顺序落盘）：
@@ -56,6 +59,7 @@ type BlockInput struct {
 
 type Engine interface {
 	CreateBranch(ctx context.Context, title string, ws []session.Workspace) (session.Branch, error)
+	DeleteBranch(branchID string) error
 	GetBranch(id string) (session.Branch, bool)
 	ListBranches() []session.Branch
 	AttachThread(branchID, threadID string) error

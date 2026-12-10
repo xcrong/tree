@@ -105,6 +105,59 @@ func (f *fakeStore) GetBranch(id string) (session.Branch, bool) {
 	return *b, true
 }
 
+func (f *fakeStore) DeleteBranch(branchID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.branches[branchID]
+	if !ok {
+		return fmt.Errorf("项目 %s 不存在", branchID)
+	}
+	var roots []string
+	seen := map[string]bool{}
+	for _, id := range b.ThreadIDs {
+		if _, exists := f.threads[id]; exists && !seen[id] {
+			seen[id] = true
+			roots = append(roots, id)
+		}
+	}
+	for id, t := range f.threads {
+		if t.BranchID == branchID && !seen[id] {
+			seen[id] = true
+			roots = append(roots, id)
+		}
+	}
+	parentOf := map[string]string{}
+	var order []string
+	for _, rid := range roots {
+		parentOf[rid] = ""
+		for _, cid := range f.threads[rid].Children {
+			if _, exists := f.subs[cid]; exists {
+				parentOf[cid] = rid
+				order = append(order, cid)
+			}
+		}
+		for id, s := range f.subs {
+			if s.ParentThreadID == rid {
+				if _, dup := parentOf[id]; !dup {
+					parentOf[id] = rid
+					order = append(order, id)
+				}
+			}
+		}
+	}
+	order = append(order, roots...)
+	for _, id := range order {
+		delete(f.threads, id)
+		delete(f.subs, id)
+	}
+	delete(f.branches, branchID)
+	for _, id := range order {
+		f.bus.Publish(Event{Type: EventThreadDeleted, ThreadID: id, ParentThreadID: parentOf[id], BranchID: branchID})
+	}
+	f.bus.Publish(Event{Type: EventBranchDeleted, BranchID: branchID})
+	return nil
+}
+
 func (f *fakeStore) ListBranches() []session.Branch {
 	f.mu.Lock()
 	defer f.mu.Unlock()

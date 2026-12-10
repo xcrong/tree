@@ -5,6 +5,7 @@
 //   POST   /api/branches {title?,path?} -> 201 Branch（只建筐+落盘，不跑 loop；
 //     path 为空=临时会话；非空须绝对路径已存在目录否则 400；空标题取 path Base 或“临时会话”）
 //   GET    /api/branches/{branchId} -> Branch
+//   DELETE /api/branches/{branchId} -> 级联删筐下整棵子树（跑中整单 409，不存在 404）
 //   POST   /api/branches/{branchId}/threads {title?,providerId?,model?} -> 201 Thread 全量
 //     （无 workspaces 入参，工作区后端从 Branch 快照派生，空筐兜底 /tmp/tree）
 //   GET    /api/threads/{id} -> Thread/SubThread 全量（共用 th_ 序列，先主后子）
@@ -222,6 +223,14 @@ export function createBranch(input: { title?: string; path?: string }): Promise<
 
 export function getBranch(id: string): Promise<Branch> {
   return req<any>(`/api/branches/${encodeURIComponent(id)}`).then(toBranch);
+}
+
+// 删项目筐：DELETE /api/branches/{branchId}，级联删筐下整棵子树（先子后父逐条 thread.deleted + 末条 branch.deleted）。
+// 跑中禁删（后端 409），调用方展示 {error} 原文。
+export function deleteBranch(id: string): Promise<void> {
+  return req<void>(`/api/branches/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
 }
 
 // 筐下建 Thread：POST /api/branches/{branchId}/threads {title?,providerId?,model?}。

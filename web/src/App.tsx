@@ -8,6 +8,7 @@ import {
   archiveThread,
   createBranch,
   createThread,
+  deleteBranch,
   deleteThread,
   setThreadProvider,
   getHealth,
@@ -96,12 +97,15 @@ export default function App() {
   }, [selectedThreadId]);
 
   // 流式增量 + SSE 订阅收敛到 useLiveFeed（rAF 节流聚合 delta，终态清增量并拉全量兜底）。
+  // branch.deleted 跨端同步由 useLiveFeed 摘筐 + 摘其下会话（各会话 thread.deleted 先行）。
   const { liveMap, setLiveMap } = useLiveFeed({
     online,
     showArchived,
     setThreads,
     setSelectedThreadId,
     setStatus,
+    setBranches,
+    setOpenBranchIds,
   });
 
   // 阅读位置记忆：ref 指 .scroll（唯一纵向滚动容器），按会话恢复刷新前的阅读位置。
@@ -349,6 +353,36 @@ export default function App() {
     [threads, selectedThreadId, showArchived, branches],
   );
 
+  // 删项目已是 Sidebar 行内两步确认，此处直接执行；
+  // 级联语义：DELETE Branch 删筐下整棵子树，本地同步摘筐 + 摘其下会话，SSE branch.deleted 兜底跨端。
+  const handleDeleteBranch = useCallback(
+    async (branchId: string) => {
+      const target = branches.find((b) => b.id === branchId);
+      if (!target) return;
+      try {
+        await deleteBranch(branchId);
+      } catch (e) {
+        setStatus((s) => ({ ...s, backend: `删除项目失败：${toErrorMessage(e)}` }));
+        return;
+      }
+      const drop = new Set(threads.filter((t) => t.branchId === branchId).map((t) => t.id));
+      forgetScroll(drop);
+      const nextBranches = branches.filter((b) => b.id !== branchId);
+      const nextThreads = threads.filter((t) => t.branchId !== branchId);
+      setBranches(nextBranches);
+      setThreads(nextThreads);
+      setOpenBranchIds((prev) => prev.filter((id) => id !== branchId));
+      loadedRef.current.delete(branchId);
+      // 选中落到被删筐时切到展示序首个存活项，无存活即清空。
+      if (drop.has(selectedThreadId)) {
+        const order = displayOrder(nextBranches, nextThreads, showArchived);
+        setSelectedThreadId(order[0]?.id ?? "");
+      }
+      setStatus((s) => ({ ...s, backend: "connected（/api）" }));
+    },
+    [branches, threads, selectedThreadId, showArchived],
+  );
+
   const handleArchive = useCallback(
     async (id: string, archived: boolean) => {
       try {
@@ -482,6 +516,7 @@ export default function App() {
         onCreateBranch={() => void handlePickAndCreateBranch()}
         creatingBranch={branchPicking}
         onDelete={(id) => void handleDelete(id)}
+        onDeleteBranch={(id) => void handleDeleteBranch(id)}
         onArchive={(id, archived) => void handleArchive(id, archived)}
         showArchived={showArchived}
         onToggleArchived={() => setShowArchived((v) => !v)}
