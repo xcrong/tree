@@ -1,6 +1,7 @@
 # Release：tag v* 一推即构建单二进制（内嵌前端 dist）并挂到 GitHub Release。
 # darwin 双架构在 macos-15 上编（tray 走 CGO，旧 macos-14 标签在本 runner 组不可用）。
-# 手动 dispatch 只验证构建不断（不建 release），发版仍走 tag。
+# 手动 dispatch 只验证构建（不触 release）；发版只走 tag。
+# 注意：artifact 类 action 仍是 Node20 基线，故构建与上传同 job，直调 gh，不经 artifact 中转。
 name: release
 
 on:
@@ -33,28 +34,12 @@ jobs:
         run: GOARCH=${{ matrix.goarch }} CGO_ENABLED=1 go build -tags release -o tree-${{ matrix.suffix }} ./cmd/tree
       - name: 自检版本号
         run: ./tree-${{ matrix.suffix }} --version
-      - uses: actions/upload-artifact@v5
-        with:
-          name: tree-${{ matrix.suffix }}
-          path: tree-${{ matrix.suffix }}
-          if-no-files-found: error
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v5
-        with:
-          path: dist
-          merge-multiple: true
-      - name: 建 release 并挂二进制
+      - name: 建 release 并挂二进制（首个成功者建，后者只传）
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            --title "${GITHUB_REF_NAME#v}" \
-            --notes "## ${GITHUB_REF_NAME#v}
+          NOTES="## ${GITHUB_REF_NAME#v}
 
           单二进制，开箱即用（前端已内嵌，无需另起 \`bun dev\`）：
 
@@ -69,5 +54,8 @@ jobs:
           - 结构化模型档案：上下文窗口 / 最大输出 / 思考档位 / 并行工具开关
           - 思考强度：底栏按会话切，工种默认 Subagents 配
           - Fetch Models 自动解析网关推理档位并可一键建档
-          - 菜单栏托盘：图标 + 打开 UI / 退出" \
-            dist/tree-darwin-arm64 dist/tree-darwin-amd64
+          - 菜单栏托盘：图标 + 打开 UI / 退出"
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "${GITHUB_REF_NAME#v}" --notes "$NOTES" \
+            ./tree-${{ matrix.suffix }} || \
+          gh release upload "${GITHUB_REF_NAME}" ./tree-${{ matrix.suffix }} --clobber
