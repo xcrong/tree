@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Sidebar from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
 import Settings from "./components/Settings";
@@ -26,6 +26,7 @@ import {
 } from "./api/client";
 import { collectSubtreeIds, loadBranchFullThreads } from "./api/threads";
 import { useLiveFeed } from "./hooks/useLiveFeed";
+import { forgetScroll, useScrollMemory } from "./hooks/useScrollMemory";
 
 const OFFLINE: StatusInfo = { provider: "", model: "", backend: "后端不可达" };
 
@@ -87,6 +88,10 @@ export default function App() {
     setSelectedThreadId,
     setStatus,
   });
+
+  // 阅读位置记忆：ref 指 .scroll（唯一纵向滚动容器），按会话恢复刷新前的阅读位置。
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  useScrollMemory(scrollRef, selectedThreadId);
 
   // 启动探活：health 通即 live（空列表也是 live，走空态）；
   // 不通只显示离线空态，不编任何假数据。
@@ -271,6 +276,7 @@ export default function App() {
         return;
       }
       const drop = collectSubtreeIds(threads, id);
+      forgetScroll(drop);
       const next = threads.filter((t) => !drop.has(t.id));
       setThreads(next);
       if (drop.has(selectedThreadId)) {
@@ -490,7 +496,7 @@ export default function App() {
         archivedCount={archivedCount}
       />
       <main className="main">
-        <div className="scroll">
+        <div className="scroll" ref={scrollRef}>
           {selected && (
             <div className="set-row" style={{ marginBottom: 8, alignItems: "flex-start" }}>
               <span className="set-meta">工作区：</span>
