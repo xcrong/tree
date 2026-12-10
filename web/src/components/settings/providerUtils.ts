@@ -25,7 +25,6 @@ export interface FormState {
   apiKey: string;
   apiKeyEnv: string;
   apiKeyFile: string;
-  defaultModel: string;
   profiles: ModelProfileForm[];
 }
 
@@ -45,7 +44,6 @@ export const EMPTY_FORM: FormState = {
   apiKey: "",
   apiKeyEnv: "",
   apiKeyFile: "",
-  defaultModel: "",
   profiles: [],
 };
 

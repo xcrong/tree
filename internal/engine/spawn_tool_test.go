@@ -502,7 +502,6 @@ func TestResolveBindingPriority(t *testing.T) {
 		}
 	})
 	e.SetKindProviderDefaults(map[session.ThreadKind]ProviderRef{session.KindWorker: {ProviderID: "b", Model: "km"}})
-	e.SetDefaultModel("gm")
 
 	// 主会话显式全覆盖。
 	p, m := e.resolveBinding(session.Thread{ID: "x", Kind: session.KindWorker, ProviderID: "a", Model: "bm"})

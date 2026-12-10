@@ -13,9 +13,9 @@
 //   POST   /api/threads/{id}/interrupt
 //   DELETE /api/threads/{id}（Thread 级联删整棵子树，先子后父逐条发 thread.deleted）
 //   POST   /api/threads/{id}/archive {archived}
-//   GET    /api/providers -> [{id,current,kind,baseUrl,keySource,defaultModel,modelProfiles}]
-//   POST   /api/providers {id,kind,baseUrl,defaultModel?,modelProfiles?,apiKey?,apiKeyEnv?,apiKeyFile?} -> 201
-//   PUT    /api/providers/:id 同体更新（DefaultModel/ModelProfiles 指针语义：nil=保持，空串/空数组按替换；三 Key 全空=保持原 Key）
+//   GET    /api/providers -> [{id,current,kind,baseUrl,keySource,model,modelProfiles}]
+//   POST   /api/providers {id,kind,baseUrl,modelProfiles?,apiKey?,apiKeyEnv?,apiKeyFile?} -> 201
+//   PUT    /api/providers/:id 同体更新（ModelProfiles 指针语义：nil=保持，非nil=整体替换；kind/baseUrl 空=保持；三 Key 全空=保持原 Key；模型不可写，只经 POST /current 落盘，未知 defaultModel 忽略）
 //   DELETE /api/providers/:id
 //   GET    /api/providers/{id}/models -> {models,source,error?,details?}（details 仅上游成功时有，含 reasoning/reasoningLevels/contextTokens/maxOutputTokens）
 //   POST   /api/providers/current {id, model?}

@@ -24,16 +24,37 @@ const (
 // CustomProvider 是用户自定义供应商配置。
 // Key 三选一，优先级：api_key（明文） > api_key_file > api_key_env。
 // 明文直写允许（抄 OpenCode），但 Build 时 warn，且 Redacted/日志永不吐明文。
-// DefaultModel 为该供应商默认模型（必须命中 ModelProfiles 中某一档案 ID，空=未设）。
+// Model 是该供应商当前模型（必须命中 ModelProfiles 中某一档案 ID）：不写 providers 段，
+// 由 [defaults].model 派生（当前供应商）或取档案首项（其余供应商），切换时随 [defaults] 落盘。
 type CustomProvider struct {
 	ID            string
 	Kind          ProviderKind
 	BaseURL       string
-	DefaultModel  string
+	Model         string
 	APIKey        string
 	APIKeyEnv     string
 	APIKeyFile    string
 	ModelProfiles []ModelProfile
+}
+
+// firstProfileID 取首张档案 ID（无档案回空）：模型未指定时的兜底。
+func firstProfileID(profiles []ModelProfile) string {
+	for _, p := range profiles {
+		if id := strings.TrimSpace(p.ID); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+// PickModel 选该供应商的当前模型：候选命中档案则用之，否则回落首张档案。
+func (c CustomProvider) PickModel(candidates ...string) string {
+	for _, m := range candidates {
+		if m = strings.TrimSpace(m); m != "" && c.ProfileFor(m) != nil {
+			return m
+		}
+	}
+	return firstProfileID(c.ModelProfiles)
 }
 
 // ModelProfile 是单模型结构化档案（落盘 config.toml 的 model_profiles）。
@@ -142,8 +163,8 @@ func (c CustomProvider) Validate() error {
 	if len(c.ModelProfiles) == 0 {
 		return fmt.Errorf("供应商 %s 未配置模型档案（model_profiles 为空）", c.ID)
 	}
-	if strings.TrimSpace(c.DefaultModel) != "" && profileForModel(c.ModelProfiles, c.DefaultModel) == nil {
-		return fmt.Errorf("供应商 %s default_model %q 不在模型档案中", c.ID, c.DefaultModel)
+	if strings.TrimSpace(c.Model) != "" && profileForModel(c.ModelProfiles, c.Model) == nil {
+		return fmt.Errorf("供应商 %s 模型 %q 不在模型档案中", c.ID, c.Model)
 	}
 	seenProfiles := map[string]bool{}
 	for _, p := range c.ModelProfiles {
@@ -206,8 +227,8 @@ func (c CustomProvider) ResolveKey() (key string, plain bool, err error) {
 
 // Redacted 脱敏展示，不泄露密钥。
 func (c CustomProvider) Redacted() string {
-	return fmt.Sprintf("CustomProvider{ID:%s Kind:%s BaseURL:%s DefaultModel:%s key:%s}",
-		c.ID, c.Kind, c.BaseURL, c.DefaultModel, c.keySource())
+	return fmt.Sprintf("CustomProvider{ID:%s Kind:%s BaseURL:%s Model:%s key:%s}",
+		c.ID, c.Kind, c.BaseURL, c.Model, c.keySource())
 }
 
 // Build 按 Kind 构造真 Provider（net/http+SSE，无 Fake）。
@@ -224,7 +245,7 @@ func (c CustomProvider) Build(client *http.Client) (Provider, error) {
 		slog.Warn("供应商使用明文 api_key", "id", c.ID, "hint", "建议改用 api_key_env 或 api_key_file")
 	}
 	base := strings.TrimRight(c.BaseURL, "/")
-	model := strings.TrimSpace(c.DefaultModel)
+	model := strings.TrimSpace(c.Model)
 	switch c.Kind {
 	case KindChat:
 		p := NewChatProvider(base, model, key, client)
@@ -248,7 +269,6 @@ func (c CustomProvider) Build(client *http.Client) (Provider, error) {
 //	kind = "responses"
 //	base_url = "http://127.0.0.1:3425"
 //	api_key = "..." | api_key_env = "..." | api_key_file = "..."
-//	default_model = "group/great"
 //	[[providers.magpie.model_profiles]]
 //	id = "group/great"
 //	context_tokens = 200000
@@ -257,7 +277,13 @@ func (c CustomProvider) Build(client *http.Client) (Provider, error) {
 //	parallel_tool_calls = false
 //
 //	[defaults]
+//	provider = "magpie"   # 底栏当前选择，重启恢复
+//	model = "group/great" # 须命中该供应商 model_profiles 的 id
+//
+//	[defaults.kinds.worker] # 子会话工种默认（可选）
 //	provider = "magpie"
+//	model = "group/great"
+//	thinking_effort = "high"
 //
 
 type fileModelProfile struct {
@@ -275,7 +301,6 @@ type fileProvider struct {
 	APIKey        string             `toml:"api_key,omitempty"`
 	APIKeyEnv     string             `toml:"api_key_env,omitempty"`
 	APIKeyFile    string             `toml:"api_key_file,omitempty"`
-	DefaultModel  string             `toml:"default_model,omitempty"`
 	ModelProfiles []fileModelProfile `toml:"model_profiles,omitempty"`
 }
 
@@ -285,8 +310,10 @@ type fileKindDefault struct {
 	ThinkingEffort string `toml:"thinking_effort,omitempty"`
 }
 
+// fileDefaults 是全局当前选择：provider/model 记住底栏最后一次选择（重启恢复），
+// kinds 是子会话工种默认。providers 段不再有 default_model，模型只此一处落盘。
 type fileDefaults struct {
-	Provider string                     `toml:"provider"`
+	Provider string                     `toml:"provider,omitempty"`
 	Model    string                     `toml:"model,omitempty"`
 	Kinds    map[string]fileKindDefault `toml:"kinds,omitempty"`
 }
@@ -304,8 +331,7 @@ type ProviderRef struct {
 }
 
 // Config 是完整配置文件（LoadConfigFileFull / SaveConfigFile 共用）。
-// DefaultProvider/DefaultModel 为子会话回落用（主会话只走底栏显式>快照，不看全局）；
-// KindDefaults 为子会话工种默认（worker/scout/reviewer），主会话忽略。
+// DefaultProvider/DefaultModel 是底栏全局当前选择（重启恢复用）；KindDefaults 为子会话工种默认。
 type Config struct {
 	Providers       []CustomProvider
 	DefaultProvider string
@@ -323,6 +349,26 @@ func ValidateDefaultProvider(provider string, provs []CustomProvider) error {
 	}
 	if _, err := Find(provs, provider); err != nil {
 		return fmt.Errorf("defaults.provider 供应商 %s 不存在", provider)
+	}
+	return nil
+}
+
+// ValidateDefaultModel 校验全局当前模型：空=未设跳过；非空则须同时设 defaults.provider
+// 且命中该供应商的模型档案（模型只此一处落盘，错配直接报错，不静默猜）。
+func ValidateDefaultModel(provider, model string, provs []CustomProvider) error {
+	provider, model = strings.TrimSpace(provider), strings.TrimSpace(model)
+	if model == "" {
+		return nil
+	}
+	if provider == "" {
+		return fmt.Errorf("defaults.model %q 需同时设置 defaults.provider", model)
+	}
+	cp, err := Find(provs, provider)
+	if err != nil {
+		return fmt.Errorf("defaults.provider 供应商 %s 不存在", provider)
+	}
+	if cp.ProfileFor(model) == nil {
+		return fmt.Errorf("defaults.model %q 不在供应商 %s 的模型档案中", model, provider)
 	}
 	return nil
 }
@@ -360,7 +406,8 @@ func DefaultConfigPath() (string, error) {
 }
 
 // LoadConfigFileFull 解析 TOML 全量（含模型档案与 kind defaults）。
-// 旧键 model/models/thinking_effort/model_efforts 无对应字段，直接忽略；
+// providers 段的旧键 default_model/model/models/thinking_effort/model_efforts 无对应字段，
+// 直接忽略（模型只由 [defaults].model 或档案首项派生），下次保存即从盘上消失。
 // 无档案的旧配置由 Validate 报错提示重配。
 func LoadConfigFileFull(path string) (Config, error) {
 	raw, err := os.ReadFile(path)
@@ -371,6 +418,8 @@ func LoadConfigFileFull(path string) (Config, error) {
 	if err := toml.Unmarshal(raw, &fc); err != nil {
 		return Config{}, fmt.Errorf("解析 TOML 失败: %w", err)
 	}
+	defProvider := strings.TrimSpace(fc.Defaults.Provider)
+	defModel := strings.TrimSpace(fc.Defaults.Model)
 	var out []CustomProvider
 	for id, fp := range fc.Providers {
 		var profiles []ModelProfile
@@ -383,10 +432,15 @@ func LoadConfigFileFull(path string) (Config, error) {
 		}
 		c := CustomProvider{
 			ID: id, Kind: ProviderKind(fp.Kind), BaseURL: fp.BaseURL,
-			APIKey: fp.APIKey, APIKeyEnv: fp.APIKeyEnv, APIKeyFile: fp.APIKeyFile,
-			DefaultModel: strings.TrimSpace(fp.DefaultModel), ModelProfiles: profiles,
+			APIKey: fp.APIKey, APIKeyEnv: fp.APIKeyEnv, APIKeyFile: fp.APIKeyFile, ModelProfiles: profiles,
 		}
 		normalizeProviderProfiles(&c)
+		// 模型派生：当前供应商用 [defaults].model，其余用档案首项（都没写进 providers 段）。
+		candidates := []string{}
+		if id == defProvider {
+			candidates = append(candidates, defModel)
+		}
+		c.Model = c.PickModel(candidates...)
 		if err := c.Validate(); err != nil {
 			return Config{}, fmt.Errorf("供应商 %s 非法: %w", id, err)
 		}
@@ -400,12 +454,15 @@ func LoadConfigFileFull(path string) (Config, error) {
 	if err := ValidateKindDefaults(kd, out); err != nil {
 		return Config{}, err
 	}
-	if err := ValidateDefaultProvider(fc.Defaults.Provider, out); err != nil {
+	if err := ValidateDefaultProvider(defProvider, out); err != nil {
+		return Config{}, err
+	}
+	if err := ValidateDefaultModel(defProvider, defModel, out); err != nil {
 		return Config{}, err
 	}
 	return Config{
-		Providers: out, DefaultProvider: fc.Defaults.Provider,
-		DefaultModel: fc.Defaults.Model, KindDefaults: kd,
+		Providers: out, DefaultProvider: defProvider,
+		DefaultModel: defModel, KindDefaults: kd,
 	}, nil
 }
 
@@ -441,6 +498,9 @@ func SaveConfigFile(path string, cfg Config) error {
 	if err := ValidateDefaultProvider(cfg.DefaultProvider, provs); err != nil {
 		return err
 	}
+	if err := ValidateDefaultModel(cfg.DefaultProvider, cfg.DefaultModel, provs); err != nil {
+		return err
+	}
 	fc := fileConfig{
 		Providers: map[string]fileProvider{},
 		Defaults: fileDefaults{
@@ -459,7 +519,7 @@ func SaveConfigFile(path string, cfg Config) error {
 		fc.Providers[c.ID] = fileProvider{
 			Kind: string(c.Kind), BaseURL: c.BaseURL,
 			APIKey: c.APIKey, APIKeyEnv: c.APIKeyEnv, APIKeyFile: c.APIKeyFile,
-			DefaultModel: strings.TrimSpace(c.DefaultModel), ModelProfiles: fps,
+			ModelProfiles: fps,
 		}
 	}
 	if len(cfg.KindDefaults) > 0 {

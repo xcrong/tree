@@ -219,7 +219,7 @@ func TestChatRetryOn429(t *testing.T) {
 func TestCustomProviderEnvKey(t *testing.T) {
 	t.Setenv("TREE_TEST_KEY", "secret-123")
 	c := CustomProvider{ID: "t", Kind: KindChat, BaseURL: "http://x", APIKeyEnv: "TREE_TEST_KEY",
-		DefaultModel: "m", ModelProfiles: []ModelProfile{{ID: "m"}}}
+		Model: "m", ModelProfiles: []ModelProfile{{ID: "m"}}}
 	k, plain, err := c.ResolveKey()
 	if err != nil || k != "secret-123" || plain {
 		t.Fatalf("应从环境变量读 Key: %q %v %v", k, plain, err)
@@ -236,11 +236,11 @@ func TestCustomProviderEnvKey(t *testing.T) {
 		t.Fatal("未知 Kind 应报错")
 	}
 	if err := (CustomProvider{ID: "t", Kind: KindChat, BaseURL: "u",
-		DefaultModel: "m", ModelProfiles: []ModelProfile{{ID: "m"}}}).Validate(); err == nil {
+		Model: "m", ModelProfiles: []ModelProfile{{ID: "m"}}}).Validate(); err == nil {
 		t.Fatal("无 Key 来源应报错")
 	}
 	if err := (CustomProvider{ID: "t", Kind: KindChat, BaseURL: "u", APIKeyEnv: "E",
-		DefaultModel: "m"}).Validate(); err == nil {
+		Model: "m"}).Validate(); err == nil {
 		t.Fatal("无档案应报错")
 	}
 }
@@ -253,7 +253,7 @@ func TestKeyPriorityPlainFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := CustomProvider{ID: "t", Kind: KindChat, BaseURL: "http://x",
-		DefaultModel: "m", ModelProfiles: []ModelProfile{{ID: "m"}},
+		Model: "m", ModelProfiles: []ModelProfile{{ID: "m"}},
 		APIKey: "from-plain", APIKeyFile: f, APIKeyEnv: "TREE_TEST_KEY"}
 	k, plain, err := c.ResolveKey()
 	if err != nil || k != "from-plain" || !plain {
@@ -274,7 +274,7 @@ func TestKeyPriorityPlainFirst(t *testing.T) {
 func TestKeyFileErrors(t *testing.T) {
 	// 可移植：缺失文件取全新 TempDir 下的不存在项，不写死 /no/such/key。
 	c := CustomProvider{ID: "t", Kind: KindChat, BaseURL: "http://x",
-		DefaultModel: "m", ModelProfiles: []ModelProfile{{ID: "m"}},
+		Model: "m", ModelProfiles: []ModelProfile{{ID: "m"}},
 		APIKeyFile: filepath.Join(t.TempDir(), "no-such-key")}
 	if _, _, err := c.ResolveKey(); err == nil {
 		t.Fatal("缺失文件应报错")
@@ -296,7 +296,6 @@ func TestLoadConfigFileTOML(t *testing.T) {
 kind = "responses"
 base_url = "http://127.0.0.1:3425"
 api_key_env = "MAGPIE_KEY"
-default_model = "group/great"
 [[providers.magpie.model_profiles]]
 id = "group/great"
 context_tokens = 200000
@@ -305,7 +304,6 @@ context_tokens = 200000
 kind = "chat"
 base_url = "http://127.0.0.1:9999"
 api_key = "plain-local"
-default_model = "test"
 [[providers.local.model_profiles]]
 id = "test"
 
@@ -326,7 +324,7 @@ provider = "magpie"
 	if err != nil {
 		t.Fatalf("找不到 magpie: %v", err)
 	}
-	if magpie.Kind != KindResponses || magpie.BaseURL != "http://127.0.0.1:3425" || magpie.DefaultModel != "group/great" {
+	if magpie.Kind != KindResponses || magpie.BaseURL != "http://127.0.0.1:3425" || magpie.Model != "group/great" {
 		t.Fatalf("magpie 解析错误: %+v", magpie)
 	}
 	if len(magpie.ModelProfiles) != 1 || magpie.ModelProfiles[0].ContextTokens != 200000 {
@@ -380,8 +378,8 @@ func TestLoadDefaultProvidersRealFile(t *testing.T) {
 	t.Logf("默认供应商: %s，共 %d 个", def, len(all))
 }
 
-// TestLoadConfigFileFullProfilesKinds 覆盖 Full 加载：档案直读、DefaultModel、
-// kind defaults、旧格式（无档案）报错、非法 kind 报错、空列表跳过存在性校验。
+// TestLoadConfigFileFullProfilesKinds 覆盖 Full 加载：档案直读、模型由 [defaults].model
+// 派生、kind defaults、旧格式（无档案）报错、非法 kind 报错、空列表跳过存在性校验。
 func TestLoadConfigFileFullProfilesKinds(t *testing.T) {
 	t.Setenv("TREE_TEST_KEY", "k")
 	dir := t.TempDir()
@@ -390,7 +388,6 @@ func TestLoadConfigFileFullProfilesKinds(t *testing.T) {
 kind = "chat"
 base_url = "http://x"
 api_key_env = "TREE_TEST_KEY"
-default_model = "m1"
 [[providers.a.model_profiles]]
 id = "m1"
 thinking_options = [" Low ", "medium", "low", ""]
@@ -401,13 +398,12 @@ id = "m2"
 kind = "responses"
 base_url = "http://y"
 api_key_env = "TREE_TEST_KEY"
-default_model = "bm1"
 [[providers.b.model_profiles]]
 id = "bm1"
 
 [defaults]
 provider = "a"
-model = "gm"
+model = "m2"
 
 [defaults.kinds.worker]
 provider = "a"
@@ -423,15 +419,15 @@ provider = "b"
 	if err != nil {
 		t.Fatalf("Full 解析失败: %v", err)
 	}
-	if cfg.DefaultProvider != "a" || cfg.DefaultModel != "gm" {
+	if cfg.DefaultProvider != "a" || cfg.DefaultModel != "m2" {
 		t.Fatalf("默认不对: %+v", cfg)
 	}
 	a, err := Find(cfg.Providers, "a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.DefaultModel != "m1" {
-		t.Fatalf("DefaultModel 不对: %+v", a)
+	if a.Model != "m2" {
+		t.Fatalf("当前供应商模型应取 [defaults].model，实际 %+v", a)
 	}
 	if got := a.ProfileFor("m1"); got == nil || strings.Join(got.ThinkingOptions, ",") != "low,medium" {
 		t.Fatalf("档案 thinking_options 应规范化去重保序，实际 %+v", got)
@@ -443,7 +439,7 @@ provider = "b"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.DefaultModel != "bm1" || len(b.ModelProfiles) != 1 {
+	if b.Model != "bm1" || len(b.ModelProfiles) != 1 {
 		t.Fatalf("b 解析错误: %+v", b)
 	}
 	if cfg.KindDefaults["worker"] != (ProviderRef{Provider: "a", Model: "wm"}) {
@@ -482,12 +478,12 @@ func TestSaveConfigFileRoundTrip(t *testing.T) {
 	t.Setenv("TREE_TEST_KEY", "k")
 	cfg := Config{
 		Providers: []CustomProvider{
-			{ID: "b", Kind: KindResponses, BaseURL: "http://y", DefaultModel: "bm", APIKeyEnv: "TREE_TEST_KEY",
+			{ID: "b", Kind: KindResponses, BaseURL: "http://y", Model: "bm", APIKeyEnv: "TREE_TEST_KEY",
 				ModelProfiles: []ModelProfile{{ID: "bm"}}},
-			{ID: "a", Kind: KindChat, BaseURL: "http://x", DefaultModel: "am", APIKeyEnv: "TREE_TEST_KEY",
+			{ID: "a", Kind: KindChat, BaseURL: "http://x", Model: "am", APIKeyEnv: "TREE_TEST_KEY",
 				ModelProfiles: []ModelProfile{{ID: "am", ThinkingOptions: []string{"low"}}, {ID: "am2"}}},
 		},
-		DefaultProvider: "a", DefaultModel: "gm",
+		DefaultProvider: "a", DefaultModel: "am",
 		KindDefaults: map[string]ProviderRef{"worker": {Provider: "a", Model: "wm"}},
 	}
 	nested := filepath.Join(t.TempDir(), "sub", "dir", "config.toml")
@@ -508,7 +504,7 @@ func TestSaveConfigFileRoundTrip(t *testing.T) {
 	if len(back.Providers) != 2 || back.Providers[0].ID != "a" || back.Providers[1].ID != "b" {
 		t.Fatalf("ID 应排序且往返一致: %+v", back.Providers)
 	}
-	if back.DefaultProvider != "a" || back.DefaultModel != "gm" {
+	if back.DefaultProvider != "a" || back.DefaultModel != "am" {
 		t.Fatalf("默认往返不对: %+v", back)
 	}
 	if back.KindDefaults["worker"] != (ProviderRef{Provider: "a", Model: "wm"}) {
@@ -693,7 +689,7 @@ func TestFetchModelsFullReasoningLevels(t *testing.T) {
 	}))
 	defer srv.Close()
 	cp := CustomProvider{ID: "gw", Kind: KindChat, BaseURL: srv.URL,
-		DefaultModel: "gpt-x", APIKey: "k", ModelProfiles: []ModelProfile{{ID: "gpt-x"}}}
+		Model: "gpt-x", APIKey: "k", ModelProfiles: []ModelProfile{{ID: "gpt-x"}}}
 	infos, err := FetchModelsFull(cp)
 	if err != nil {
 		t.Fatalf("FetchModelsFull 失败: %v", err)
@@ -743,7 +739,6 @@ func TestConfigProfilesRoundTrip(t *testing.T) {
 kind = "chat"
 base_url = "http://x"
 api_key_env = "TREE_TEST_KEY"
-default_model = "m1"
 [[providers.a.model_profiles]]
 id = "m1"
 context_tokens = 128000
@@ -758,7 +753,6 @@ id = "m2"
 kind = "responses"
 base_url = "http://y"
 api_key_env = "TREE_TEST_KEY"
-default_model = "bm"
 [[providers.b.model_profiles]]
 id = "bm"
 
@@ -776,8 +770,8 @@ provider = "a"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.DefaultModel != "m1" {
-		t.Fatalf("DefaultModel 应读入，实际 %+v", a)
+	if a.Model != "m1" {
+		t.Fatalf("模型应由档案首项派生，实际 %+v", a)
 	}
 	m1 := a.ProfileFor("m1")
 	if m1 == nil {
@@ -804,7 +798,7 @@ provider = "a"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.DefaultModel != "bm" || len(b.ModelProfiles) != 1 {
+	if b.Model != "bm" || len(b.ModelProfiles) != 1 {
 		t.Fatalf("b 解析错误: %+v", b)
 	}
 	// Load→Save→Load 值不丢。
@@ -856,7 +850,7 @@ provider = "a"
 	}
 	// 非法逐项被 Validate 拒。
 	base := CustomProvider{ID: "t", Kind: KindChat, BaseURL: "http://x", APIKeyEnv: "TREE_TEST_KEY",
-		DefaultModel: "m", ModelProfiles: []ModelProfile{{ID: "m"}}}
+		Model: "m", ModelProfiles: []ModelProfile{{ID: "m"}}}
 	noProf := base
 	noProf.ModelProfiles = nil
 	if err := noProf.Validate(); err == nil {
@@ -893,14 +887,14 @@ provider = "a"
 		t.Fatal("超长档位应被拒")
 	}
 	badDef := base
-	badDef.DefaultModel = "ghost"
+	badDef.Model = "ghost"
 	if err := badDef.Validate(); err == nil {
-		t.Fatal("DefaultModel 指向不存在档案应被拒")
+		t.Fatal("Model 指向不存在档案应被拒")
 	}
 	emptyDef := base
-	emptyDef.DefaultModel = ""
+	emptyDef.Model = ""
 	if err := emptyDef.Validate(); err != nil {
-		t.Fatalf("DefaultModel 为空=未设，应合法: %v", err)
+		t.Fatalf("Model 为空=未设，应合法: %v", err)
 	}
 	if !ValidEffort(" HIGH ") || !ValidEffort("on") || ValidEffort("banana") {
 		t.Fatal("ValidEffort 应规范化后判定（含 on 白名单）")
@@ -916,7 +910,6 @@ func TestKindDefaultThinkingEffortRoundTrip(t *testing.T) {
 kind = "chat"
 base_url = "http://x"
 api_key_env = "TREE_TEST_KEY"
-default_model = "m1"
 [[providers.a.model_profiles]]
 id = "m1"
 

@@ -77,7 +77,6 @@ function formFromProvider(p: ProviderInfo): FormState {
     apiKey: "",
     apiKeyEnv: ks.env,
     apiKeyFile: ks.file,
-    defaultModel: p.defaultModel || "",
     profiles: (p.modelProfiles ?? []).map((pr) => ({
       id: pr.id,
       contextTokens: pr.contextTokens ? String(pr.contextTokens) : "",
@@ -247,11 +246,6 @@ export default function Settings({
       if (spu !== undefined) dto.systemPromptUpdates = spu;
       dtos.push(dto);
     }
-    const defTrim = form.defaultModel.trim();
-    if (defTrim !== "" && !seen.has(defTrim)) {
-      setFormError(`默认模型 ${defTrim} 不在档案中`);
-      return;
-    }
     setSaving(true);
     setFormError("");
     try {
@@ -272,7 +266,6 @@ export default function Settings({
           id: form.id.trim(),
           kind: form.kind,
           baseUrl: form.baseUrl.trim(),
-          defaultModel: defTrim !== "" ? defTrim : null,
           modelProfiles: dtos,
           ...keyPayload,
         });
@@ -280,7 +273,6 @@ export default function Settings({
         await updateProvider(editingId, {
           kind: form.kind,
           baseUrl: form.baseUrl.trim(),
-          defaultModel: defTrim,
           modelProfiles: dtos,
           ...keyPayload,
         });
@@ -335,31 +327,6 @@ export default function Settings({
       const cur = prev[id] ?? [];
       return { ...prev, [id]: cur.includes(m) ? cur.filter((x) => x !== m) : [...cur, m] };
     });
-  };
-
-  // 快捷：设默认模型（defaultModel）。目标不在档案时自动补一张最小档案再一起提交，
-  // 否则后端 400（default_model 不在档案中）。
-  const handlePickDefault = async (p: ProviderInfo, m: string) => {
-    setModelBusy((b) => ({ ...b, [p.id]: true }));
-    try {
-      const profiles: ModelProfileDTO[] = [...(p.modelProfiles ?? [])];
-      if (!profiles.some((x) => x.id === m)) {
-        const d = (modelsMap[p.id]?.details ?? []).find((x) => x.model === m);
-        profiles.push(d ? detailToDTO(d) : { id: m });
-      }
-      await updateProvider(p.id, {
-        kind: "",
-        baseUrl: "",
-        defaultModel: m,
-        modelProfiles: profiles,
-      });
-      await refreshProviders();
-      setModelsError((m0) => ({ ...m0, [p.id]: "" }));
-    } catch (e) {
-      setModelsError((m0) => ({ ...m0, [p.id]: toErrorMessage(e) }));
-    } finally {
-      setModelBusy((b) => ({ ...b, [p.id]: false }));
-    }
   };
 
   // 快捷：将勾选模型的发现详情写入档案（已存在行不覆盖；缺发现行则只建最小 ID 行）。
@@ -519,9 +486,7 @@ export default function Settings({
                       onFetchModels={(pp) => void handleFetchModels(pp)}
                       onDelete={(pp) => void handleDelete(pp)}
                       onArmCancel={() => setDeleteArmed(null)}
-                      onTogglePick={togglePick}
-                      onPickDefault={(pp, m) => void handlePickDefault(pp, m)}
-                      onWriteModels={(pp) => void handleWriteModels(pp)}
+                      onTogglePick={togglePick}                      onWriteModels={(pp) => void handleWriteModels(pp)}
                     />
                   ))}
                 </div>

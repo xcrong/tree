@@ -17,7 +17,6 @@ export default function ProviderCard({
   onDelete,
   onArmCancel,
   onTogglePick,
-  onPickDefault,
   onWriteModels,
 }: {
   p: ProviderInfo;
@@ -34,7 +33,6 @@ export default function ProviderCard({
   onDelete: (p: ProviderInfo) => void;
   onArmCancel: () => void;
   onTogglePick: (id: string, m: string) => void;
-  onPickDefault: (p: ProviderInfo, m: string) => void;
   onWriteModels: (p: ProviderInfo) => void;
 }) {
   const profiles = p.modelProfiles ?? [];
@@ -48,7 +46,6 @@ export default function ProviderCard({
       </div>
       <div className="set-meta set-mono">{p.baseUrl || "—"}</div>
       <div className="set-meta">key：{p.keySource || "—"}</div>
-      <div className="set-meta">默认模型：{p.defaultModel || "—"}</div>
       {profiles.length > 0 ? (
         <details className="set-models" open={false}>
           <summary className="set-models-sum">档案（{profiles.length}）</summary>
@@ -123,7 +120,7 @@ export default function ProviderCard({
             {fetched.error ? (
               <span className="set-meta">{fetched.error}</span>
             ) : (
-              <span className="set-meta">点行名设为默认模型，勾选后写入档案</span>
+              <span className="set-meta">勾选后写入档案</span>
             )}
           </div>
           {fetched.models.length === 0 ? (
@@ -134,7 +131,7 @@ export default function ProviderCard({
                 const d = detailOf(m);
                 const levels = d?.reasoningLevels ?? [];
                 return (
-                  <li key={m} className={"set-pickrow" + (p.defaultModel === m ? " is-default" : "")}>
+                  <li key={m} className="set-pickrow">
                     <input
                       type="checkbox"
                       checked={sel.includes(m)}
@@ -143,14 +140,9 @@ export default function ProviderCard({
                       title={`勾选 ${m}，写入档案用`}
                       aria-label={`勾选 ${m}`}
                     />
-                    <button
-                      className="set-pickname"
-                      disabled={busy}
-                      onClick={() => onPickDefault(p, m)}
-                      title={`设为 ${p.id} 的默认模型`}
-                    >
+                    <span className="set-pickname" title={m}>
                       {m}
-                    </button>
+                    </span>
                     {(levels.length > 0 || d?.contextTokens || d?.maxOutputTokens) && (
                       <span className="set-meta set-mono" title={m}>
                         {[
@@ -162,7 +154,7 @@ export default function ProviderCard({
                           .join(" · ")}
                       </span>
                     )}
-                    {p.defaultModel === m && <span className="set-badge-ok">默认</span>}
+                    {p.current && p.model === m && <span className="set-badge-ok">当前</span>}
                   </li>
                 );
               })}

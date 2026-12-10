@@ -947,8 +947,11 @@ func (f *fakeProviders) SwitchProvider(id, model string) (ProviderInfo, error) {
 			if id == f.failID {
 				return ProviderInfo{}, fmt.Errorf("构建供应商 %s 失败: 假错", id)
 			}
-			if model != "" {
-				p.DefaultModel = model
+			// 模型空=守该供应商当前值，再空则档案首项（与真实现同口径）。
+			if model = strings.TrimSpace(model); model != "" {
+				p.Model = model
+			} else if p.Model == "" && len(p.ModelProfiles) > 0 {
+				p.Model = strings.TrimSpace(p.ModelProfiles[0].ID)
 			}
 			f.current = id
 			p.Current = true
@@ -985,22 +988,10 @@ func (f *fakeProviders) CreateProvider(w ProviderWrite) (ProviderInfo, error) {
 		return ProviderInfo{}, fmt.Errorf("供应商 %s 未配置模型档案（model_profiles 为空）", id)
 	}
 	defModel := ""
-	if w.DefaultModel != nil {
-		defModel = strings.TrimSpace(*w.DefaultModel)
+	if len(profiles) > 0 {
+		defModel = strings.TrimSpace(profiles[0].ID)
 	}
-	if defModel != "" {
-		hit := false
-		for _, pr := range profiles {
-			if strings.TrimSpace(pr.ID) == defModel {
-				hit = true
-				break
-			}
-		}
-		if !hit {
-			return ProviderInfo{}, fmt.Errorf("供应商 %s default_model %q 不在模型档案中", id, defModel)
-		}
-	}
-	info := ProviderInfo{ID: id, Kind: kind, BaseURL: strings.TrimSpace(w.BaseURL), KeySource: "api_key_env:FAKE", DefaultModel: defModel, ModelProfiles: profiles}
+	info := ProviderInfo{ID: id, Kind: kind, BaseURL: strings.TrimSpace(w.BaseURL), KeySource: "api_key_env:FAKE", Model: defModel, ModelProfiles: profiles}
 	f.all = append(f.all, info)
 	return info, nil
 }
@@ -1022,27 +1013,16 @@ func (f *fakeProviders) UpdateProvider(id string, w ProviderWrite) (ProviderInfo
 		if strings.TrimSpace(w.BaseURL) != "" {
 			p.BaseURL = strings.TrimSpace(w.BaseURL)
 		}
-		// 指针语义：nil=保持，非 nil=整体替换（空数组清空、空串清除）。
-		if w.DefaultModel != nil {
-			p.DefaultModel = strings.TrimSpace(*w.DefaultModel)
-		}
+		// 指针语义：nil=保持，非 nil=整体替换（空数组清空、模型按档案重算）。
 		if w.ModelProfiles != nil {
 			p.ModelProfiles = append([]ModelProfileDTO(nil), *w.ModelProfiles...)
+			p.Model = ""
 		}
 		if len(p.ModelProfiles) == 0 {
 			return ProviderInfo{}, fmt.Errorf("供应商 %s 未配置模型档案（model_profiles 为空）", id)
 		}
-		if p.DefaultModel != "" {
-			hit := false
-			for _, pr := range p.ModelProfiles {
-				if strings.TrimSpace(pr.ID) == p.DefaultModel {
-					hit = true
-					break
-				}
-			}
-			if !hit {
-				return ProviderInfo{}, fmt.Errorf("供应商 %s default_model %q 不在模型档案中", id, p.DefaultModel)
-			}
+		if p.Model == "" {
+			p.Model = strings.TrimSpace(p.ModelProfiles[0].ID)
 		}
 		if strings.TrimSpace(w.APIKey) != "" || strings.TrimSpace(w.APIKeyEnv) != "" || strings.TrimSpace(w.APIKeyFile) != "" {
 			p.KeySource = "api_key_env:FAKE"
@@ -1161,7 +1141,7 @@ func TestHTTPProviders(t *testing.T) {
 	}
 
 	fake := &fakeProviders{
-		all:     []ProviderInfo{{ID: "magpie", DefaultModel: "m-1"}, {ID: "other", DefaultModel: "m-2"}},
+		all:     []ProviderInfo{{ID: "magpie", Model: "m-1"}, {ID: "other", Model: "m-2"}},
 		current: "magpie",
 		failID:  "other",
 	}
@@ -1173,7 +1153,7 @@ func TestHTTPProviders(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 || !list[0].Current || list[0].ID != "magpie" || list[0].DefaultModel != "m-1" {
+	if len(list) != 2 || !list[0].Current || list[0].ID != "magpie" || list[0].Model != "m-1" {
 		t.Fatalf("列表不对: %s", rec.Body.String())
 	}
 
@@ -1205,7 +1185,7 @@ func TestHTTPProviders(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
 		t.Fatal(err)
 	}
-	if info.ID != "other" || info.DefaultModel != "m-9" || !info.Current {
+	if info.ID != "other" || info.Model != "m-9" || !info.Current {
 		t.Fatalf("切换回包不对: %s", rec.Body.String())
 	}
 	if got := fake.ListProviders(); !got[1].Current || got[0].Current {
@@ -1217,13 +1197,13 @@ func TestHTTPProviders(t *testing.T) {
 func TestHTTPProviderCRUD(t *testing.T) {
 	srv, _, _ := newTestServer()
 	fake := &fakeProviders{
-		all:     []ProviderInfo{{ID: "a", DefaultModel: "m1", Kind: "chat", BaseURL: "http://x", ModelProfiles: []ModelProfileDTO{{ID: "m1"}}}},
+		all:     []ProviderInfo{{ID: "a", Model: "m1", Kind: "chat", BaseURL: "http://x", ModelProfiles: []ModelProfileDTO{{ID: "m1"}}}},
 		current: "a",
 	}
 	srv.SetProviders(fake)
 	h := srv.Handler()
 
-	rec := postJSON(t, srv, "/api/providers", `{"id":"b","kind":"chat","baseUrl":"http://y","defaultModel":"m2","modelProfiles":[{"id":"m2"}],"apiKeyEnv":"E"}`)
+	rec := postJSON(t, srv, "/api/providers", `{"id":"b","kind":"chat","baseUrl":"http://y","modelProfiles":[{"id":"m2"}],"apiKeyEnv":"E"}`)
 	if rec.Code != 201 {
 		t.Fatalf("创建应 201，实际 %d %s", rec.Code, rec.Body.String())
 	}
@@ -1231,13 +1211,13 @@ func TestHTTPProviderCRUD(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
-	if created.DefaultModel != "m2" || len(created.ModelProfiles) != 1 || created.ModelProfiles[0].ID != "m2" {
+	if created.Model != "m2" || len(created.ModelProfiles) != 1 || created.ModelProfiles[0].ID != "m2" {
 		t.Fatalf("创建回包档案不对: %s", rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), "secret") {
 		t.Fatalf("回包不应含明文 Key: %s", rec.Body.String())
 	}
-	rec = postJSON(t, srv, "/api/providers", `{"id":"b","kind":"chat","baseUrl":"http://y","defaultModel":"m2","modelProfiles":[{"id":"m2"}]}`)
+	rec = postJSON(t, srv, "/api/providers", `{"id":"b","kind":"chat","baseUrl":"http://y","modelProfiles":[{"id":"m2"}]}`)
 	if rec.Code != 409 {
 		t.Fatalf("重复 ID 应 409，实际 %d", rec.Code)
 	}
@@ -1254,19 +1234,29 @@ func TestHTTPProviderCRUD(t *testing.T) {
 	if rec.Code != 400 {
 		t.Fatalf("无档案应 400，实际 %d %s", rec.Code, rec.Body.String())
 	}
-	// defaultModel 指向不存在档案应 400。
+	// 模型不可写：创建体带 defaultModel 也忽略，模型取档案首项。
 	rec = postJSON(t, srv, "/api/providers", `{"id":"e","kind":"chat","baseUrl":"http://y","defaultModel":"ghost","modelProfiles":[{"id":"m2"}]}`)
-	if rec.Code != 400 {
-		t.Fatalf("defaultModel 非法应 400，实际 %d %s", rec.Code, rec.Body.String())
+	if rec.Code != 201 {
+		t.Fatalf("模型不是写入项，应 201，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	var ignored ProviderInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &ignored); err != nil {
+		t.Fatal(err)
+	}
+	if ignored.Model != "m2" {
+		t.Fatalf("模型应取档案首项，实际 %s", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "ghost") {
+		t.Fatalf("写入体的 defaultModel 不应生效: %s", rec.Body.String())
 	}
 
-	req := httptest.NewRequest(http.MethodPut, "/api/providers/b", strings.NewReader(`{"defaultModel":"m2"}`))
+	req := httptest.NewRequest(http.MethodPut, "/api/providers/b", strings.NewReader(`{"baseUrl":"http://w"}`))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("更新应 200，实际 %d %s", rec.Code, rec.Body.String())
 	}
-	req = httptest.NewRequest(http.MethodPut, "/api/providers/nope", strings.NewReader(`{"defaultModel":"x"}`))
+	req = httptest.NewRequest(http.MethodPut, "/api/providers/nope", strings.NewReader(`{"baseUrl":"http://w"}`))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != 404 {
@@ -1293,12 +1283,19 @@ func TestHTTPProviderCRUD(t *testing.T) {
 	if rec.Code != 400 {
 		t.Fatalf("空数组清空档案应 400，实际 %d %s", rec.Code, rec.Body.String())
 	}
-	// defaultModel 非法（指不存在档案）→ 400。
-	req = httptest.NewRequest(http.MethodPut, "/api/providers/b", strings.NewReader(`{"defaultModel":"ghost"}`))
+	// 档案整体替换后模型按新档案重算。
+	req = httptest.NewRequest(http.MethodPut, "/api/providers/b", strings.NewReader(`{"modelProfiles":[{"id":"m3"}]}`))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != 400 {
-		t.Fatalf("defaultModel 非法应 400，实际 %d %s", rec.Code, rec.Body.String())
+	if rec.Code != 200 {
+		t.Fatalf("替换档案应 200，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	var rederived ProviderInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &rederived); err != nil {
+		t.Fatal(err)
+	}
+	if rederived.Model != "m3" {
+		t.Fatalf("模型应按新档案重算，实际 %s", rec.Body.String())
 	}
 
 	req = httptest.NewRequest(http.MethodDelete, "/api/providers/a", nil)
@@ -1325,7 +1322,7 @@ func TestHTTPProviderCRUD(t *testing.T) {
 func TestHTTPProviderModels(t *testing.T) {
 	srv, _, _ := newTestServer()
 	fake := &fakeProviders{
-		all: []ProviderInfo{{ID: "a", DefaultModel: "m1",
+		all: []ProviderInfo{{ID: "a", Model: "m1",
 			ModelProfiles: []ModelProfileDTO{{ID: "m1"}, {ID: "m2"}}}},
 		current: "a",
 	}
@@ -1372,7 +1369,7 @@ func TestHTTPProviderModels(t *testing.T) {
 func TestHTTPDefaults(t *testing.T) {
 	srv, _, _ := newTestServer()
 	fake := &fakeProviders{
-		all:      []ProviderInfo{{ID: "a", DefaultModel: "m1"}},
+		all:      []ProviderInfo{{ID: "a", Model: "m1"}},
 		current:  "a",
 		defaults: DefaultsInfo{Provider: "a", Kinds: map[string]KindDefaultDTO{"worker": {Provider: "a"}}},
 	}
@@ -1413,7 +1410,7 @@ func TestHTTPDefaults(t *testing.T) {
 func TestHTTPThreadProviderBinding(t *testing.T) {
 	srv, _, _ := newTestServer()
 	fake := &fakeProviders{
-		all:     []ProviderInfo{{ID: "a", DefaultModel: "m1"}},
+		all:     []ProviderInfo{{ID: "a", Model: "m1"}},
 		current: "a",
 	}
 	srv.SetProviders(fake)

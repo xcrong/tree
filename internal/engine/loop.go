@@ -39,13 +39,11 @@ type Engine struct {
 	registry *tools.Registry
 	bus      *transport.EventBus
 
-	// 分模型绑定（见 provider_binding.go）：resolver 按 ID 构建并缓存，工种默认绑定，全局默认供应商 ID 与模型覆盖。
-	bindingMu         sync.Mutex
-	resolver          func(providerID string) (providers.Provider, error)
-	providerCache     map[string]providers.Provider
-	kindDefaults      map[session.ThreadKind]ProviderRef
-	defaultProviderID string
-	defaultModel      string
+	// 分模型绑定（见 provider_binding.go）：resolver 按 ID 构建并缓存，工种默认绑定给子会话。
+	bindingMu     sync.Mutex
+	resolver      func(providerID string) (providers.Provider, error)
+	providerCache map[string]providers.Provider
+	kindDefaults  map[session.ThreadKind]ProviderRef
 
 	idSeq   atomic.Int64
 	taskSeq atomic.Int64

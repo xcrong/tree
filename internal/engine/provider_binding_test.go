@@ -87,30 +87,26 @@ func TestSetThreadProviderWithEffortAtomic(t *testing.T) {
 	waitSub(t, e, sub.ID, session.StatusSucceeded, 10*time.Second)
 }
 
-// TestResolveBindingGlobalDefaultProvider 覆盖新语义：
-// 主会话只有显式；子会话只有一个来源（工种值，空则父主）。
-func TestResolveBindingGlobalDefaultProvider(t *testing.T) {
+// TestResolveBindingSources 覆盖解析来源：主会话只有显式（空走快照），
+// 子会话只有一个来源（工种值，空则父主，再空回快照）。
+func TestResolveBindingSources(t *testing.T) {
 	snapshot := &countingStub{name: "snapshot", model: "s"}
 	e := New(snapshot, transport.NewEventBus(), tools.NewRegistry())
 	provA := &countingStub{name: "a", model: "a"}
 	provB := &countingStub{name: "b", model: "b"}
-	provG := &countingStub{name: "g", model: "g"}
 	e.SetProviderResolver(func(id string) (providers.Provider, error) {
 		switch id {
 		case "a":
 			return provA, nil
 		case "b":
 			return provB, nil
-		case "g":
-			return provG, nil
 		default:
 			return nil, errTest("未知供应商 " + id)
 		}
 	})
 	e.SetKindProviderDefaults(map[session.ThreadKind]ProviderRef{session.KindWorker: {ProviderID: "b"}})
-	e.SetDefaultProviderID("g")
 
-	// 主会话空绑定直接走快照，不看工种/全局。
+	// 主会话空绑定直接走快照，不看工种默认。
 	p, _ := e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout})
 	if p != snapshot {
 		t.Fatalf("主会话空绑定应走快照，实际 %v", p)
@@ -125,26 +121,15 @@ func TestResolveBindingGlobalDefaultProvider(t *testing.T) {
 	if p != snapshot {
 		t.Fatalf("主会话应忽略工种默认走快照，实际 %v", p)
 	}
-	// 子会话单来源：工种值；空工种则回落父主模型（此处无父，回落快照），忽略全局。
+	// 子会话单来源：工种值；空工种则回落父主模型（此处无父，回落快照）。
 	ps, _ := e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindScout})
 	if ps != snapshot {
-		t.Fatalf("子会话空工种无父应回落快照（忽略全局），实际 %v", ps)
+		t.Fatalf("子会话空工种无父应回落快照，实际 %v", ps)
 	}
 	// 子会话工种默认仍有效。
 	ps, _ = e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindWorker})
 	if ps != provB {
 		t.Fatalf("子会话工种应有效，实际 %v", ps)
-	}
-	// 全局改动不影响子（单来源忽略全局）。
-	e.SetDefaultProviderID("nope")
-	ps, _ = e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindWorker})
-	if ps != provB {
-		t.Fatalf("子会话应仍走工种不受全局影响，实际 %v", ps)
-	}
-	e.SetDefaultProviderID("")
-	ps, _ = e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindWorker})
-	if ps != provB {
-		t.Fatalf("子会话应仍走工种，实际 %v", ps)
 	}
 }
 
@@ -216,7 +201,6 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	// Switch：运行时覆盖 run-m 只换快照，b 配置仍是 cfg-m。
 	runtime := &countingStub{name: "b-runtime", model: "run-m"}
 	e.SetProvider(runtime)
-	e.SetDefaultProviderID("")
 	e.InvalidateProviderCache("b")
 	bound, boundModel := e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout, ProviderID: "b"})
 	if bound.ModelName() != "cfg-m" {

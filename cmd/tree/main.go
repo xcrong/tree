@@ -105,7 +105,7 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 	}
 
 	ctl := &ProviderCtl{
-		all: provs, current: cp.ID, model: cp.DefaultModel, cfgPath: cfgPath,
+		all: provs, current: cp.ID, model: cp.Model, cfgPath: cfgPath,
 		swap: eng.SetProvider, eng: eng,
 		defaultProvider: cfg.DefaultProvider, defaultModel: cfg.DefaultModel,
 		kindDefaults: cfg.KindDefaults,
@@ -121,8 +121,6 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 		kindMap[session.ThreadKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model}
 	}
 	eng.SetKindProviderDefaults(kindMap)
-	eng.SetDefaultProviderID(cfg.DefaultProvider)
-	eng.SetDefaultModel(cfg.DefaultModel)
 	srv := transport.NewServer(eng, bus, staticDir)
 	srv.SetProviders(ctl)
 	srv.SetUpdater(newUpdater(version.Version))

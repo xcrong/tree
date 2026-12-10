@@ -3,7 +3,7 @@
 // usage 读选中 Thread 元数据 usage（累计值，后端落盘），展示为上箭头输入下箭头输出 Hit 缓存命中，
 // 紧凑格式 1.2k/23.4k，箭头一律 SVG（禁用 unicode 箭头），无数据时占位“—”。
 // 空闲 connected 不占文案只留圆点；running/失败/离线等才显示文字，避免文案跳动.
-// 选项全部来自后端 GET /api/providers（每个供应商 × 其有效模型列表，去重合并 defaultModel 置首位；
+// 选项全部来自后端 GET /api/providers（每个供应商 × 其有效模型列表，去重合并当前模型置首位；
 // 无档案的供应商仅一项“id / （默认）”），文案格式 `provider / model`；
 // 当前生效项沿用后端 current 口径（provider 对且 model 对），由 App 传入的 status 回显；
 // 离线时下拉仅占位（“—”），不提供可选手感。
@@ -146,7 +146,7 @@ interface Combo {
   value: string;
 }
 
-// 有效模型列表：defaultModel 与 modelProfiles[].id 去重合并，defaultModel 置首位，空串过滤。
+// 有效模型列表：当前模型 model 与 modelProfiles[].id 去重合并，model 置首位，空串过滤。
 function effectiveModels(p: ProviderInfo): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -156,7 +156,7 @@ function effectiveModels(p: ProviderInfo): string[] {
       out.push(m);
     }
   };
-  push(p.defaultModel);
+  push(p.model);
   for (const pr of p.modelProfiles ?? []) push(pr.id);
   return out;
 }

@@ -38,14 +38,14 @@ type Server struct {
 }
 
 // ProviderInfo 是 GET /api/providers 的一项：当前值标 Current。
-// kind/baseUrl/keySource/defaultModel/modelProfiles 仅描述配置
-// （keySource 为来源描述，永不含明文）。
+// kind/baseUrl/keySource/model/modelProfiles 仅描述配置
+// （keySource 为来源描述，永不含明文；model 为当前/推荐模型，非独立配置项）。
 type ProviderInfo struct {
 	ID            string            `json:"id"`
 	Kind          string            `json:"kind,omitempty"`
 	BaseURL       string            `json:"baseUrl,omitempty"`
 	KeySource     string            `json:"keySource,omitempty"`
-	DefaultModel  string            `json:"defaultModel,omitempty"`
+	Model         string            `json:"model,omitempty"`
 	ModelProfiles []ModelProfileDTO `json:"modelProfiles,omitempty"`
 	Current       bool              `json:"current"`
 }
@@ -63,13 +63,13 @@ type ModelProfileDTO struct {
 }
 
 // ProviderWrite 是 POST/PUT /api/providers 的写入体（transport DTO，不含 providers 依赖）。
-// 更新时三 Key 全空=保持原样；DefaultModel/ModelProfiles 为指针语义：
-// 未传（nil）=保持原样，传了=整体替换（空数组清空档案，空串清除默认模型）。
+// 更新时三 Key 全空=保持原样；ModelProfiles 为指针语义：
+// 未传（nil）=保持原样，传了=整体替换（空数组清空档案，后端 400）。
+// 模型不在此写：当前模型只经 POST /api/providers/current 与 [defaults].model 落盘。
 type ProviderWrite struct {
 	ID            string             `json:"id"`
 	Kind          string             `json:"kind"`
 	BaseURL       string             `json:"baseUrl"`
-	DefaultModel  *string            `json:"defaultModel,omitempty"`
 	ModelProfiles *[]ModelProfileDTO `json:"modelProfiles,omitempty"`
 	APIKey        string             `json:"apiKey,omitempty"`
 	APIKeyEnv     string             `json:"apiKeyEnv,omitempty"`
@@ -1014,8 +1014,9 @@ func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// switchProvider 热切换 provider（不断事件泵）：{id, model?}（model 为空守
-// 当前配置值）。主会话只走显式>快照，切底栏即调这个换运行时；未知 id →404，构建失败 →500；在跑 turn 保持旧实现。
+// switchProvider 切底栏当前 provider+模型（不断事件泵）：{id, model?}（model 为空守该供应商当前值）。
+// 同时把选择写回 [defaults].provider/model 落盘，重启由配置还原；主会话只走显式>快照。
+// 未知 id →404，模型不在档案/构建失败 →400/500；在跑 turn 保持旧实现。
 func (s *Server) switchProvider(w http.ResponseWriter, r *http.Request) {
 	if s.provs == nil {
 		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("providers 未启用"))
@@ -1034,9 +1035,12 @@ func (s *Server) switchProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	info, err := s.provs.SwitchProvider(strings.TrimSpace(req.ID), strings.TrimSpace(req.Model))
 	if err != nil {
-		if strings.Contains(err.Error(), "未知供应商") {
+		switch {
+		case strings.Contains(err.Error(), "未知供应商"):
 			writeErr(w, r, http.StatusNotFound, err)
-		} else {
+		case strings.Contains(err.Error(), "不在供应商"):
+			writeErr(w, r, http.StatusBadRequest, err)
+		default:
 			writeErr(w, r, http.StatusInternalServerError, err)
 		}
 		return

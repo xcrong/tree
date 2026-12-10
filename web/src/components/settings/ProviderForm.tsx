@@ -114,21 +114,6 @@ export default function ProviderForm({
             onChange={(e) => setForm((f) => ({ ...f, baseUrl: e.target.value }))}
           />
         </label>
-        <label className="set-field">
-          默认模型（须为下方档案 id，允许空=未设）
-          <select
-            className="set-input"
-            value={form.defaultModel}
-            onChange={(e) => setForm((f) => ({ ...f, defaultModel: e.target.value }))}
-          >
-            <option value="">（空=未设）</option>
-            {profileIds.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-        </label>
         <div className="set-field">
           <span className="set-label" id="keytab-label">
             key（三选一）

@@ -147,7 +147,7 @@ export default function App() {
         setProviders(ps);
         setStatus({
           provider: cur?.id ?? "",
-          model: cur?.defaultModel ?? "",
+          model: cur?.model ?? "",
           thinkingEffort: "",
           backend: "connected（/api）",
         });
@@ -265,7 +265,7 @@ export default function App() {
     }
     const cur = providers.find((p) => p.current) ?? providers[0];
     if (cur) {
-      const curModel = cur.defaultModel ?? "";
+      const curModel = cur.model ?? "";
       setStatus((s) => (s.provider === cur.id && s.model === curModel && s.thinkingEffort === effort ? s : { ...s, provider: cur.id, model: curModel, thinkingEffort: effort }));
     }
   }, [selected?.id, selected?.providerId, selected?.model, selected?.thinkingEffort, selected?.parentThreadId, selected?.kind, providers, defaults, threads]);
@@ -472,13 +472,13 @@ export default function App() {
       }
       try {
         const info = await switchProvider(next.provider, next.model ? next.model : undefined);
-        const infoModel = info.defaultModel ?? "";
+        const infoModel = info.model ?? "";
         setProviders((prev) => {
           const updated = prev.map((p) => ({ ...p, current: p.id === info.id }));
           if (!updated.some((p) => p.id === info.id)) {
-            updated.push({ id: info.id, defaultModel: infoModel, current: true });
+            updated.push({ id: info.id, model: infoModel, current: true });
           }
-          return updated.map((p) => (p.id === info.id ? { ...p, defaultModel: infoModel } : p));
+          return updated.map((p) => (p.id === info.id ? { ...p, model: infoModel } : p));
         });
         if (selectedThreadId) {
           try {

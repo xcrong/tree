@@ -149,8 +149,9 @@ export interface ModelProfileDTO {
   systemPromptUpdates?: boolean;
 }
 
-// provider：GET /api/providers -> [{id,current,kind,baseUrl,keySource,defaultModel,modelProfiles}]。
-// kind/baseUrl/keySource/defaultModel/modelProfiles 为后端新增描述字段（keySource 仅来源描述，永无明文）。
+// provider：GET /api/providers -> [{id,current,kind,baseUrl,keySource,model,modelProfiles}]。
+// kind/baseUrl/keySource/model/modelProfiles 为描述字段（keySource 仅来源描述，永无明文；
+// model 为该供应商当前/推荐模型，由 [defaults].model 或档案首项派生，不是独立配置项）。
 // 旧字段 model/models/thinkingEffort/modelEfforts 已删除，不做任何兼容。
 export interface ProviderInfo {
   id: string;
@@ -158,18 +159,18 @@ export interface ProviderInfo {
   kind?: string;
   baseUrl?: string;
   keySource?: string;
-  defaultModel?: string;
+  model?: string;
   modelProfiles?: ModelProfileDTO[];
 }
 
 // POST/PUT /api/providers 写入体（transport.ProviderWrite DTO）。
-// 更新时三 Key 全空=保持原 Key 不变；DefaultModel/ModelProfiles 为指针语义：
-// undefined(nil)=保持原样；defaultModel=""=清除默认模型；modelProfiles=[]=清空档案（后端400）。
+// 更新时三 Key 全空=保持原 Key 不变；ModelProfiles 为指针语义：
+// undefined(nil)=保持原样；modelProfiles=[]=清空档案（后端400）。
+// 模型不在此写：底栏 POST /api/providers/current 落盘 [defaults].model。
 export interface ProviderWrite {
   id?: string;
   kind: string;
   baseUrl: string;
-  defaultModel?: string | null;
   modelProfiles?: ModelProfileDTO[] | null;
   apiKey?: string;
   apiKeyEnv?: string;

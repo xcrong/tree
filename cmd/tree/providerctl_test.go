@@ -23,12 +23,10 @@ func testCtl(t *testing.T) *ProviderCtl {
 		kindDefaults: map[string]providers.ProviderRef{},
 		all: []providers.CustomProvider{{
 			ID: "a", Kind: providers.KindChat, BaseURL: "http://x", APIKey: "k",
-			DefaultModel: "m1", ModelProfiles: []providers.ModelProfile{{ID: "m1"}, {ID: "m2"}},
+			Model: "m1", ModelProfiles: []providers.ModelProfile{{ID: "m1"}, {ID: "m2"}},
 		}},
 	}
 }
-
-func strPtr(s string) *string { return &s }
 
 func profilesPtr(dtos ...transport.ModelProfileDTO) *[]transport.ModelProfileDTO {
 	out := append([]transport.ModelProfileDTO(nil), dtos...)
@@ -40,24 +38,19 @@ func TestProviderCtlCreate(t *testing.T) {
 	c := testCtl(t)
 	got, err := c.CreateProvider(transport.ProviderWrite{
 		ID: "b", Kind: "chat", BaseURL: "http://y", APIKey: "k",
-		DefaultModel: strPtr("m2"), ModelProfiles: profilesPtr(
+		ModelProfiles: profilesPtr(
 			transport.ModelProfileDTO{ID: "m2", ContextTokens: 1000},
 		),
 	})
 	if err != nil {
 		t.Fatalf("创建失败: %v", err)
 	}
-	if got.DefaultModel != "m2" || len(got.ModelProfiles) != 1 || got.ModelProfiles[0].ContextTokens != 1000 {
+	if got.Model != "m2" || len(got.ModelProfiles) != 1 || got.ModelProfiles[0].ContextTokens != 1000 {
 		t.Fatalf("创建回包不对: %+v", got)
 	}
 	// 无档案拒绝。
 	if _, err := c.CreateProvider(transport.ProviderWrite{ID: "c", Kind: "chat", BaseURL: "http://y", APIKey: "k"}); err == nil {
 		t.Fatal("无档案新建应被拒")
-	}
-	// defaultModel 指向不存在档案拒绝。
-	if _, err := c.CreateProvider(transport.ProviderWrite{ID: "d", Kind: "chat", BaseURL: "http://y", APIKey: "k",
-		DefaultModel: strPtr("ghost"), ModelProfiles: profilesPtr(transport.ModelProfileDTO{ID: "m2"})}); err == nil {
-		t.Fatal("defaultModel 非法新建应被拒")
 	}
 	// 落盘可被 LoadConfigFileFull 回读。
 	cfg, err := providers.LoadConfigFileFull(c.cfgPath)
@@ -68,13 +61,13 @@ func TestProviderCtlCreate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.DefaultModel != "m2" || len(b.ModelProfiles) != 1 || b.ModelProfiles[0].ContextTokens != 1000 {
+	if b.Model != "m2" || len(b.ModelProfiles) != 1 || b.ModelProfiles[0].ContextTokens != 1000 {
 		t.Fatalf("落盘往返不对: %+v", b)
 	}
 }
 
-// TestProviderCtlUpdatePointer 指针语义：未传保持、空数组清空（400）、
-// 非法 defaultModel 400、合法整体替换 200。
+// TestProviderCtlUpdatePointer 指针语义：未传保持、空数组清空（400）；
+// 模型不可写，档案变化后按当前选择/首项重算。
 func TestProviderCtlUpdatePointer(t *testing.T) {
 	c := testCtl(t)
 
@@ -83,7 +76,7 @@ func TestProviderCtlUpdatePointer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("未传更新失败: %v", err)
 	}
-	if len(got.ModelProfiles) != 2 || got.DefaultModel != "m1" {
+	if len(got.ModelProfiles) != 2 || got.Model != "m1" {
 		t.Fatalf("未传应保持原样: %+v", got)
 	}
 	if got.BaseURL != "http://z" {
@@ -96,24 +89,8 @@ func TestProviderCtlUpdatePointer(t *testing.T) {
 		t.Fatalf("空数组清空应因无档案被拒，实际 %v", err)
 	}
 
-	// defaultModel 非法 → 400 口径。
-	if _, err := c.UpdateProvider("a", transport.ProviderWrite{DefaultModel: strPtr("ghost")}); err == nil ||
-		!strings.Contains(err.Error(), "不在模型档案中") {
-		t.Fatalf("非法 defaultModel 应被拒，实际 %v", err)
-	}
-
-	// 空串清除默认模型 → 200。
-	got, err = c.UpdateProvider("a", transport.ProviderWrite{DefaultModel: strPtr("")})
-	if err != nil {
-		t.Fatalf("清空默认模型失败: %v", err)
-	}
-	if got.DefaultModel != "" {
-		t.Fatalf("空串应清除默认模型: %+v", got)
-	}
-
-	// 合法整体替换 → 200（档案数变化、默认指向新档案）。
+	// 档案整体替换且当前模型已不在档案 → 回落新档案首项。
 	got, err = c.UpdateProvider("a", transport.ProviderWrite{
-		DefaultModel: strPtr("m9"),
 		ModelProfiles: profilesPtr(
 			transport.ModelProfileDTO{ID: "m9", MaxOutputTokens: 500},
 		),
@@ -121,8 +98,59 @@ func TestProviderCtlUpdatePointer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("整体替换失败: %v", err)
 	}
-	if got.DefaultModel != "m9" || len(got.ModelProfiles) != 1 || got.ModelProfiles[0].MaxOutputTokens != 500 {
+	if got.Model != "m9" || len(got.ModelProfiles) != 1 || got.ModelProfiles[0].MaxOutputTokens != 500 {
 		t.Fatalf("整体替换不对: %+v", got)
+	}
+	// 当前供应商模型变化要同步落盘 [defaults].model，否则重启校验失败。
+	cfg, err := providers.LoadConfigFileFull(c.cfgPath)
+	if err != nil {
+		t.Fatalf("落盘回读失败: %v", err)
+	}
+	if cfg.DefaultProvider != "a" || cfg.DefaultModel != "m9" {
+		t.Fatalf("当前模型应同步 [defaults]：%+v", cfg)
+	}
+}
+
+// TestSwitchProviderPersistsDefaults 底栏切换落盘 [defaults]：重启 Load 还原同一 provider/model，
+// 不传模型时守该供应商当前选择、未选过则用档案首项。
+func TestSwitchProviderPersistsDefaults(t *testing.T) {
+	c := testCtl(t)
+	c.defaultProvider, c.defaultModel = "a", "m1"
+	c.all = append(c.all, providers.CustomProvider{
+		ID: "b", Kind: providers.KindChat, BaseURL: "http://y", APIKey: "k",
+		ModelProfiles: []providers.ModelProfile{{ID: "bm1"}, {ID: "bm2"}},
+	})
+	info, err := c.SwitchProvider("b", "bm2")
+	if err != nil {
+		t.Fatalf("切换失败: %v", err)
+	}
+	if info.Model != "bm2" || !info.Current {
+		t.Fatalf("切换回包不对: %+v", info)
+	}
+	cfg, err := providers.LoadConfigFileFull(c.cfgPath)
+	if err != nil {
+		t.Fatalf("落盘回读失败: %v", err)
+	}
+	if cfg.DefaultProvider != "b" || cfg.DefaultModel != "bm2" {
+		t.Fatalf("切换应落盘 [defaults]：%+v", cfg)
+	}
+	if b, _ := providers.Find(cfg.Providers, "b"); b.Model != "bm2" {
+		t.Fatalf("重启后 b 模型应为 bm2: %+v", b)
+	}
+	// 不传模型：守当前供应商的运行时选择。
+	if info, err = c.SwitchProvider("b", ""); err != nil || info.Model != "bm2" {
+		t.Fatalf("不传模型应守现值: %+v %v", info, err)
+	}
+	// 切到未选过的供应商：用档案首项。
+	if info, err = c.SwitchProvider("a", ""); err != nil || info.Model != "m1" {
+		t.Fatalf("未选过应用档案首项: %+v %v", info, err)
+	}
+	// 模型不在档案 → 拒绝且不改默认。
+	if _, err = c.SwitchProvider("a", "ghost"); err == nil || !strings.Contains(err.Error(), "不在供应商") {
+		t.Fatalf("非法模型应被拒，实际 %v", err)
+	}
+	if cfg, _ = providers.LoadConfigFileFull(c.cfgPath); cfg.DefaultModel != "m1" {
+		t.Fatalf("拒绝后默认不应变: %+v", cfg)
 	}
 }
 
@@ -167,8 +195,8 @@ func TestProviderCtlFetchModels(t *testing.T) {
 	}
 }
 
-// TestProviderInfoShape 回包 JSON 键按新形状（defaultModel/modelProfiles），
-// 旧键 model/models/thinkingEffort/modelEfforts 不得出现。
+// TestProviderInfoShape 回包 JSON 键按新形状（model/modelProfiles），
+// 旧键 defaultModel/models/thinkingEffort/modelEfforts 不得出现。
 func TestProviderInfoShape(t *testing.T) {
 	c := testCtl(t)
 	raw, err := json.Marshal(c.ListProviders()[0])
@@ -176,12 +204,12 @@ func TestProviderInfoShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(raw)
-	for _, k := range []string{`"defaultModel"`, `"modelProfiles"`} {
+	for _, k := range []string{`"model":`, `"modelProfiles"`} {
 		if !strings.Contains(s, k) {
 			t.Fatalf("回包缺新键 %s: %s", k, s)
 		}
 	}
-	for _, k := range []string{`"model":`, `"models":`, `"thinkingEffort"`, `"modelEfforts"`} {
+	for _, k := range []string{`"defaultModel"`, `"models":`, `"thinkingEffort"`, `"modelEfforts"`} {
 		if strings.Contains(s, k) {
 			t.Fatalf("回包不应含旧键 %s: %s", k, s)
 		}

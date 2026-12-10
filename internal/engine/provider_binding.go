@@ -50,20 +50,6 @@ func (e *Engine) SetKindProviderDefaults(m map[session.ThreadKind]ProviderRef) {
 	}
 }
 
-// SetDefaultModel 老盘兼容保留（新解析忽略全局）；空=不覆盖。
-func (e *Engine) SetDefaultModel(model string) {
-	e.bindingMu.Lock()
-	defer e.bindingMu.Unlock()
-	e.defaultModel = model
-}
-
-// SetDefaultProviderID 老盘兼容保留（新解析忽略全局，主只用显式、子只用工种或父主）。
-func (e *Engine) SetDefaultProviderID(id string) {
-	e.bindingMu.Lock()
-	defer e.bindingMu.Unlock()
-	e.defaultProviderID = id
-}
-
 func (e *Engine) kindDefault(kind session.ThreadKind) ProviderRef {
 	e.bindingMu.Lock()
 	defer e.bindingMu.Unlock()
