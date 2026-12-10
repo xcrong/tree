@@ -74,7 +74,7 @@
 | 间距 | `--tree-space-1..5` → `4／8／12／16／24px` |
 | 圆角 | `--tree-radius-sm／md／lg／xl` → `4／6／8／10px` |
 | 阴影 | `--tree-shadow-sm／md／lg`（深色切大透明度黑） |
-| 动效 | `--tree-duration 120ms` ／ `--tree-ease ease` ／ `--tree-blink`（`@keyframes blink` 在 `styles.css`） |
+| 动效 | `--tree-duration 120ms` ／ `--tree-ease ease` ／ `--tree-grow`（像素小树分层生长节拍，`@keyframes px-*` 在 `styles.css`） |
 | 焦点／选中 | `--tree-focus-ring`（2px accent 光环） ／ `--tree-selection-bg` |
 
 兼容别名（`--bg／--panel／--border／--text／--dim／--accent／--s1..s5／--set-*`）仅在 `tokens.css` 内定义，新代码禁用，老组件过渡用。
@@ -129,10 +129,10 @@
 `.app { grid-template-columns: 260px 1fr; grid-template-rows: 1fr 36px; height: 100vh }`：
 
 - **侧栏 260px**（`.sidebar`，只占首行 `grid-row: 1`）：`.sidebar-head`（标题＋`.new-btn`）→ `.sidebar-sub` 分组小字 → `.tree`（Branch → Thread → SubThread 三级，子级 `.tree-children` 左缩 13px＋竖线）→ `.sidebar-foot`（归档过滤 link＋右侧计数，不放全局设置）。
-- **中央单文档**（`.main`）：顶部 `.top-pinned` 双列钉住区 → `.scroll` 滚动区 → `.stream`（`max-width: 860px`，全宽左对齐无气泡）。块顺序：`h1.stream-title` → `.user-quote` 引用（左 3px 竖线）→ `.md-body` markdown（`pre` 走 code 块底，行内 `code` 走 inline 底，`a` 走 accent）→ `.toolrun`／`.reasoning-block`／`.subthread`／`.dispatch-card`／`.done-line` → 流式 `.live-plain`（去卡片化缀尾，`.cursor` 闪烁）→ 尾部 `.tail-input`（流最后一个可编辑段落，无边框无底色非 composer 卡，`min-height 96px＋padding-bottom 40vh` 吃掉剩余空间）。
+- **中央单文档**（`.main`）：顶部 `.top-pinned` 双列钉住区 → `.scroll` 滚动区 → `.stream`（`max-width: 860px`，全宽左对齐无气泡）。块顺序：`h1.stream-title` → `.user-quote` 引用（左 3px 竖线）→ `.md-body` markdown（`pre` 走 code 块底，行内 `code` 走 inline 底，`a` 走 accent）→ `.toolrun`／`.reasoning-block`／`.subthread`／`.dispatch-card`／`.done-line` → 流式 `.live-plain`（去卡片化缀尾，`.tree-cursor` 单棵生长光标／空等位 `.tree-grove` 一整行小树林，上限一行、逐棵冒头）＋ `.grove-motto` 格言轮播 → 尾部 `.tail-input`（流最后一个可编辑段落，无边框无底色非 composer 卡，`min-height 96px＋padding-bottom 40vh` 吃掉剩余空间）。
 - **统一底栏 36px**（`.statusbar`，`grid-column: 1 / -1` 全宽沉底，左 `.status-left` 状态、右 `.status-right` 配置）。
 
-四态：**空态**（`.stream-empty`／`.empty`／`.set-empty`，dim 色 13px 占位文案）；**离线**（StatusBar 下拉只留 `—` 占位且 `disabled`，backend 显示离线文案）；**运行中**（侧栏圆点 `.status-running`＋流尾 `.live-plain`＋`.cursor`，backend 非空闲态显示）；**归档态**（行 `.is-archived` 降透明，圆点 `.status-archived`）。
+四态：**空态**（`.stream-empty`／`.empty`／`.set-empty`，dim 色 13px 占位文案）；**离线**（StatusBar 下拉只留 `—` 占位且 `disabled`，backend 显示离线文案）；**运行中**（侧栏圆点 `.status-running`＋流尾 `.live-plain`＋`.tree-cursor`，backend 非空闲态显示）；**归档态**（行 `.is-archived` 降透明，圆点 `.status-archived`）。
 
 ## 5. 双模式规则
 

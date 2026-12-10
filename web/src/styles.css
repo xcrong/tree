@@ -130,8 +130,33 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .live-plain .live-thinking, .live-plain .live-tool { font-size: 12px; color: var(--tree-text-faint); background: transparent; border: none; border-radius: 0; padding: 0; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow-y: auto; }
 .live-plain .live-thinking { margin: 0 0 var(--tree-space-1); }
 .live-plain .live-tool { margin: var(--tree-space-1) 0 0; }
-.cursor { display: inline-block; margin-left: 2px; color: var(--tree-accent); animation: var(--tree-blink); }
-@keyframes blink { 50% { opacity: 0; } }
+/* 流式像素小树光标：真生长（非整棵缩放）——地面常留，树干先冒头，
+ * 树冠自下而上逐层叠出，长满停留后清空重长；色走语义 token，禁裸 hex。 */
+.tree-cursor { display: inline-flex; vertical-align: -4px; margin-left: 8px; }
+.tree-cursor svg { display: block; shape-rendering: crispEdges; image-rendering: pixelated; }
+.tree-cursor .canopy rect { fill: var(--tree-moss); }
+.tree-cursor .trunk rect { fill: var(--tree-text-secondary); }
+.tree-cursor .px-stem { animation: px-stem var(--tree-grow); animation-delay: var(--tree-delay, 0s); }
+.tree-cursor .px-ground { animation: px-stem var(--tree-grow); animation-delay: var(--tree-delay, 0s); }
+.tree-cursor .px-l5 { animation: px-l5 var(--tree-grow); animation-delay: var(--tree-delay, 0s); }
+.tree-cursor .px-l4 { animation: px-l4 var(--tree-grow); animation-delay: var(--tree-delay, 0s); }
+.tree-cursor .px-l3 { animation: px-l3 var(--tree-grow); animation-delay: var(--tree-delay, 0s); }
+.tree-cursor .px-l2 { animation: px-l2 var(--tree-grow); animation-delay: var(--tree-delay, 0s); }
+.tree-cursor .px-l1 { animation: px-l1 var(--tree-grow); animation-delay: var(--tree-delay, 0s); }
+/* 空等位一整行小树林：单行不换行、超宽截断，逐棵错峰冒头 */
+.tree-grove { display: flex; align-items: flex-end; gap: 6px; flex-wrap: nowrap; overflow: hidden; }
+.tree-grove .tree-cursor { margin-left: 0; vertical-align: baseline; flex: 0 0 auto; }
+/* 空等位：林 + 格言上下叠放，格言 dim 小字、换条淡入上浮 */
+.grove-waiting { display: flex; flex-direction: column; gap: var(--tree-space-2); }
+.grove-motto { margin: 0; font-size: 12px; color: var(--tree-text-dim); }
+.grove-motto-text { display: inline-block; animation: motto-in 0.6s var(--tree-ease); }
+@keyframes motto-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes px-stem { 0%, 8% { opacity: 0; } 9%, 92% { opacity: 1; } 93%, 100% { opacity: 0; } }
+@keyframes px-l5 { 0%, 18% { opacity: 0; } 19%, 92% { opacity: 1; } 93%, 100% { opacity: 0; } }
+@keyframes px-l4 { 0%, 33% { opacity: 0; } 34%, 92% { opacity: 1; } 93%, 100% { opacity: 0; } }
+@keyframes px-l3 { 0%, 48% { opacity: 0; } 49%, 92% { opacity: 1; } 93%, 100% { opacity: 0; } }
+@keyframes px-l2 { 0%, 63% { opacity: 0; } 64%, 92% { opacity: 1; } 93%, 100% { opacity: 0; } }
+@keyframes px-l1 { 0%, 78% { opacity: 0; } 79%, 92% { opacity: 1; } 93%, 100% { opacity: 0; } }
 
 /* ---- toolrun（Delta 式工具回合）：一行折叠头 + 暗色 terminal（恒暗面，两模式共用 --tree-term-*） ---- */
 .toolrun { border: 1px solid var(--tree-border); border-radius: 8px; background: var(--tree-bg-panel); overflow: hidden; }

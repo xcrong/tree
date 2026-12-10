@@ -1,6 +1,8 @@
 import { memo, useEffect, useRef } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import TreeCursor, { TreeGrove } from "./TreeCursor";
+import GroveMotto from "./GroveMotto";
 
 // 流式 markdown 预览补齐：只补渲染用串，不动原始累积串。
 // remark 本来就容错半截 * / link，唯一会吞布局的是未闭合围栏，奇数个 ``` 就临时闭合一个。
@@ -47,10 +49,15 @@ const LiveMarkdown = memo(function LiveMarkdown({
       {text !== "" && (
         <div className="md-body live-md">
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{normalizePartialMarkdown(text)}</ReactMarkdown>
-          <span className="cursor">▍</span>
+          <TreeCursor />
         </div>
       )}
-      {text === "" && thinking === "" && <span className="cursor">▍</span>}
+      {text === "" && thinking === "" && (
+        <div className="grove-waiting">
+          <TreeGrove />
+          <GroveMotto />
+        </div>
+      )}
       {tool !== "" && <pre className="live-tool">{tool}</pre>}
     </div>
   );

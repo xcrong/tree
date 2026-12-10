@@ -88,7 +88,7 @@
   /* —— 动效 / 焦点 —— */
   --tree-duration: 120ms;
   --tree-ease: ease;
-  --tree-blink: blink 1s steps(1) infinite; /* @keyframes blink 见 styles.css */
+  --tree-grow: 4.8s steps(1) infinite backwards; /* 像素小树分层生长节拍：干→冠自下而上逐层叠出，backwards 让正 delay 等待期保持藏树 */
   --tree-focus-ring: 0 0 0 2px rgba(47, 111, 235, 0.25);
   --tree-selection-bg: rgba(47, 111, 235, 0.18);
 
