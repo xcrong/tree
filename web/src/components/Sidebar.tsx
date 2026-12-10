@@ -1,6 +1,8 @@
 import { memo, useEffect, useMemo, useState, type JSX } from "react";
 import type { Branch, Thread } from "../types";
-import TreeCursor from "./TreeCursor";
+import { GrassBlock } from "./PixelBlock";
+import PixelTree from "./PixelTree";
+import { ThreadIcon } from "./ThreadIcon";
 
 interface Props {
   /** 项目筐列表：森林文件树根节点，点切筐；选中筐展开挂 Thread。 */
@@ -216,7 +218,9 @@ export default memo(function Sidebar({
             onClick={() => onSelectThread(t.id)}
             title={`${t.title || t.id}\n${label(t)} · ${t.status}${t.providerId ? `\nprovider: ${t.providerId}` : ""}${t.model ? `\nmodel: ${t.model}` : ""}`}
           >
-            <span className={`dot status-${t.status}`} role="img" aria-label={t.status} />
+            <span className={`dot status-${t.status}`} role="img" aria-label={t.status}>
+              <ThreadIcon status={t.status} />
+            </span>
             <span className="node-title">{t.title || t.id}</span>
             {/* 行元信息：子会话聚合（折叠/展开都显示，保证折叠时也看得到子树规模） */}
             {kids.length > 0 && (
@@ -314,7 +318,9 @@ export default memo(function Sidebar({
             onClick={() => onToggleBranch(b.id)}
             title={`项目：${b.title || b.id}（${b.threadIds.length} 个 Thread）\n${branchPath(b)}`}
           >
-            <span className="branch-icon" aria-hidden="true" />
+            <span className="branch-icon" aria-hidden="true">
+              <GrassBlock />
+            </span>
             <span className="node-title">{b.title || b.id}</span>
             <span className="child-count">{b.threadIds.length} 个</span>
           </button>
@@ -355,12 +361,14 @@ export default memo(function Sidebar({
         aria-label="展开侧栏"
       >
         <span className="brand-mark" aria-hidden="true">
-          <TreeCursor decorative />
+          {/* 品牌位是静态橡树（growth 默认关）；TreeCursor 只属于流式光标 */}
+          <PixelTree kind="oak" scale={1.5} />
         </span>
       </button>
       <div className="brand-row">
         <span className="brand-mark" aria-hidden="true">
-          <TreeCursor decorative />
+          {/* 品牌位是静态橡树（growth 默认关）；TreeCursor 只属于流式光标 */}
+          <PixelTree kind="oak" scale={1.5} />
         </span>
         <span className="brand-name">tree</span>
         <span className="brand-actions">

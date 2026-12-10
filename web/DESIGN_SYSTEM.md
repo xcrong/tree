@@ -5,7 +5,7 @@
 
 ## 1. 设计语言（一句话）
 
-**纸 + 墨 + 苔，树蓝点睛**——浅色是微暖纸面（`#fafafa` 底，点缀 `#f4f1ea` 暖），深色是墨绿黑（`#0e1310` 底，非纯黑），主行动色沿用树蓝（浅 `#2f6feb`／深提亮 `#6b9bff`），苔绿（`#4c7a57`／`#82b28d`）只作状态点缀。
+**纸 + 墨 + 苔，树蓝点睛**——浅色是微暖纸面（`#fafafa` 底，点缀 `#f4f1ea` 暖），深色是墨绿黑（`#0e1310` 底，非纯黑），主行动色沿用树蓝（浅 `#2f6feb`／深提亮 `#6b9bff`），苔绿（`#4c7a57`／`#82b28d`）只作状态点缀；像素树资产（叶三点绿 + 木两阶 + 抖动噪点）是「树」的唯一图形语言，只落在树图元与状态块上，不外溢到排版。
 
 为什么不用三件套默认：BlockNote/Mantine 已退场（`package.json`／`bun.lock` 均无 `@blocknote/*`、`@mantine/*`，禁止重新引入）；当前栈是 `React + TipTap（仅尾输入一处实例）+ react-markdown/remark-gfm（历史只读渲染）`，样式全部手写 `var(--tree-*)`，无组件库主题可套，也不装任何 GPL/Proprietary 扩展。
 
@@ -43,6 +43,25 @@
 | `--tree-accent-hover-bg` | `#f2f5ff` | `#1b2947` |
 | `--tree-accent-press-bg` | `#e2e8ff` | `#24365c` |
 | `--tree-moss` | `#4c7a57` | `#82b28d` |
+
+### 2.3.1 颜色：像素树资产（叶咬合 `--tree-moss`，两模式不共用）
+
+| Token | 浅 | 深 |
+|---|---|---|
+| `--tree-px-leaf-hi` | `#7aa87f` | `#a3cca9` |
+| `--tree-px-leaf`（恒 = 同模式 `--tree-moss`） | `#4c7a57` | `#82b28d` |
+| `--tree-px-leaf-lo` | `#35563d` | `#5f8a6a` |
+| `--tree-px-wood-hi` | `#8a6d4a` | `#b08b5f` |
+| `--tree-px-wood` | `#6b5238` | `#8a6b46` |
+| `--tree-px-wood-lo` | `#4a3a28` | `#5f4a31` |
+| `--tree-px-grass-hi` | `#6f9a72` | `#a3cca9` |
+| `--tree-px-grass` | `#4c7a57` | `#82b28d` |
+| `--tree-px-grass-lo` | `#35563d` | `#5f8a6a` |
+| `--tree-px-dirt-hi` | `#8a6d4a` | `#b08b5f` |
+| `--tree-px-dirt` | `#6b5238` | `#8a6b46` |
+| `--tree-px-dirt-lo` | `#553f2a` | `#6d5435` |
+
+`--tree-px-leaf` 恒等于同模式 `--tree-moss`（咬合而非另起炉灶）；grass／dirt 两组为 P1 侧栏 Branch 行「草方块地块」预留，暂无消费方。
 
 ### 2.4 颜色：状态
 
@@ -94,7 +113,9 @@
 
 `.tree-row`（hover 上 `--tree-bg-hover`）／ `.active`（accent 边 + `--tree-bg-active` 底）／ `.is-archived`（`opacity .65`，归档态）。
 行内：`.chev`（无子节点加 `.hidden` 占位保对齐，展开加 `.open` 转 90°）＋ `.tree-node`（按钮本体）＋ `.node-title`（13px 单行省略）＋ `.node-actions`（默认隐藏，hover／focus-within／active 才 `display:flex`，内放 `.icon-btn`，危险项加 `.danger`）。
-状态圆点 `.dot`＋后缀：`.status-running`（accent）／`.status-succeeded`（ok）／`.status-failed`（danger）／`.status-pending`／`.status-cancelled`／`.status-archived`／`.status-awaiting_approval`（warn）。
+状态位 `.dot`：16×16 居中容器，只负责对齐（**不设背景色、不画形状**），内部嵌 `ThreadIcon`（`Status → PixelTree` 死映射，**树的形态即状态**）：`running` sapling + 生长动画（活着正在长）／`succeeded` oak `fruit`（挂果）／`failed` oak `bare`（光秃）／`pending` sprout 苗／`awaiting_approval` sapling 静态（等审批不抢注意力）／`cancelled` sprout + `opacity .5`／`archived` oak bare + `opacity .4`；未知值兜底 pending。`scale` 按 kind 挑（oak 1.0／sapling 1.4／sprout 1.8），三种树显示高度都落在 14~16px。`.dot` 上的 `.status-*` 后缀只作语义钩子，不再供色。语义仍由外层 span 的 `role="img"` + `aria-label` 承担，SVG 一律 `aria-hidden`。**状态方块 `StatusBlock` 退到底栏专用**（backend 心跳），侧栏不再用色块。
+
+- 项目图标 `.branch-icon`：同为容器，内嵌 `PixelBlock.GrassBlock` 草方块地块（12×9、`scale 1.2`，顶面 2 行草 + 侧面土三档噪点，色走 `--tree-px-grass*`／`--tree-px-dirt*`），CSS 不再手画文件夹。
 
 ### 3.3 Card 家族（中央流共用 `.card` 基座：panel 底＋border＋8px 圆角）
 
@@ -122,7 +143,21 @@
 
 ### 3.7 StatusBar（统一底栏，全宽沉底）
 
-`footer.statusbar` 全宽（`grid-column: 1 / -1`），左信息右操作：左侧 `.status-left` 放后端圆点（空闲只留圆点不占文案，running/失败等才显文字，`.status-dot.ok／busy／err／off` 区分）＋ `.status-path` 当前会话工作区路径（等宽小字、超长省略、悬停看全路径）＋ `.status-item.dim` 的 usage；右侧 `.status-right` 放 provider／model 组合 `select`（文案 `provider / model`，默认项 `provider / （默认）`）＋主题图标按钮＋设置齿轮（同尺寸 `.status-icon-btn` 28px 盒装 16px SVG：主题 ☀太阳／月亮／显示器循环浅色／深色／跟随系统，设置齿轮 SVG）。
+`footer.statusbar` 全宽（`grid-column: 1 / -1`），左信息右操作：左侧 `.status-left` 放后端状态方块（空闲只留方块不占文案，running/失败等才显文字）＋ `.status-path` 当前会话工作区路径（等宽小字、超长省略、悬停看全路径）＋ `.status-item.dim` 的 usage；右侧 `.status-right` 放 provider／model 组合 `select`（文案 `provider / model`，默认项 `provider / （默认）`）＋主题图标按钮＋设置齿轮（同尺寸 `.status-icon-btn` 28px 盒装 16px SVG：主题 ☀太阳／月亮／显示器循环浅色／深色／跟随系统，设置齿轮 SVG）。
+`.status-dot`：16×16 居中容器（同 `.dot`，不设 background），内嵌 `StatusBlock`。`dotCls` 四值仍在组件内映射到七态——`ok→succeeded`／`busy→running`／`err→failed`／`off→pending`（只做展示映射，不改取值逻辑）；`.status-dot.ok／busy／err／off` 保留为语义钩子。
+
+### 3.8 PixelTree 像素树资产族（`.pixel-tree`）
+
+`PixelTree.tsx` 出图：`kind` = `sprout` 苗（8×8）／`sapling` 小树（10×11）／`oak` 橡树（16×16），`state` = `normal`／`fruit`（冠上点 `--tree-status-warn` 挂果）／`bare`（叶子全剥、只留冠底两行残枝）。另有 `scale`（每格放大倍数）、`growth`（开生长动画）、`delay`（错峰起点）。
+
+- 着色：叶 3 阶绿 + 抖动噪点（`hash(x,y,seed)` 确定性）+ 左上受光 + 四邻敞口压暗轮廓；干按每行最左/最右列分亮暗（伪圆柱）。全部取 `--tree-px-*`，组件内禁裸 hex。
+- 生长节拍：`.px-stem`（树干，9%）＋ `.px-b0..4`（冠 5 带，自下而上 19/34/49/64/79%），**只动 opacity、整树不缩放**。品牌位靠 `.brand-mark .tree-cursor * { animation: none }` 压成静态。
+- 用法：流式光标 = `sapling` `scale=2` `growth`；空态小树林 = 混排（见下条）；静态展示（Logo／卡片／行图标）一律 `growth=false`。
+- `seed` 可覆盖 kind 自带抖动种子：同 kind 多棵并排时必须换种子，否则叶子噪点完全一致、读起来是复制粘贴。
+- 空态小树林（`.tree-grove`）：一轮 12 棵循环铺 33 棵，苗 : 小树 : 橡树 ≈ 5 : 4 : 3 穿插；`scale` 按各自格数挑，落点高度锁在 16~22px（橡树冠最宽、小树最高、苗最小且不高于橡树）；`--tree-delay` 逐棵 0.2s 递增；底部 `::after` 一条 2px `--tree-px-grass` 地平线（`bottom:-2px`，落在树脚之下不盖树干）。单行不换行、超宽 `overflow` 截断。
+- 小尺寸策略：≤16px 的流式光标／行图标优先 `sapling`／`sprout`（细节少、糊不掉）；`oak` 在 16px 靠轮廓压暗仍读得出（侧栏行状态树即 `oak` `scale=1.0`），品牌位与空态放到 19~24px 让树冠舒展。
+- `fruit`／`bare` 现由 `ThreadIcon` 消费（侧栏行状态树：`succeeded` 挂果，`failed`／`archived` 光秃）。
+- 品牌位（`.brand-mark`）= `PixelTree` `oak` `scale=1.5` **静态**（`growth` 默认关）；`TreeCursor` 只属于流式光标，不进品牌位，所以 CSS 不再需要通配压制动画。
 
 ## 4. 页面规范（三段式）
 
@@ -132,7 +167,7 @@
 - **中央单文档**（`.main`）：顶部 `.top-pinned` 双列钉住区 → `.scroll` 滚动区 → `.stream`（`max-width: 860px`，全宽左对齐无气泡）。块顺序：`h1.stream-title` → `.user-quote` 引用（左 3px 竖线）→ `.md-body` markdown（`pre` 走 code 块底，行内 `code` 走 inline 底，`a` 走 accent）→ `.toolrun`／`.reasoning-block`／`.subthread`／`.dispatch-card`／`.done-line` → 流式 `.live-plain`（去卡片化缀尾，`.tree-cursor` 单棵生长光标／空等位 `.tree-grove` 一整行小树林，上限一行、逐棵冒头）＋ `.grove-motto` 格言轮播 → 尾部 `.tail-input`（流最后一个可编辑段落，无边框无底色非 composer 卡，`min-height 96px＋padding-bottom 40vh` 吃掉剩余空间）。
 - **统一底栏 36px**（`.statusbar`，`grid-column: 1 / -1` 全宽沉底，左 `.status-left` 状态、右 `.status-right` 配置）。
 
-四态：**空态**（`.stream-empty`／`.empty`／`.set-empty`，dim 色 13px 占位文案）；**离线**（StatusBar 下拉只留 `—` 占位且 `disabled`，backend 显示离线文案）；**运行中**（侧栏圆点 `.status-running`＋流尾 `.live-plain`＋`.tree-cursor`，backend 非空闲态显示）；**归档态**（行 `.is-archived` 降透明，圆点 `.status-archived`）。
+四态：**空态**（`.stream-empty`／`.empty`／`.set-empty`，dim 色 13px 占位文案）；**离线**（StatusBar 下拉只留 `—` 占位且 `disabled`，backend 显示离线文案）；**运行中**（侧栏 `.dot` 内 `StatusBlock` running 整块呼吸＋流尾 `.live-plain`＋`.tree-cursor`，backend 非空闲态显示）；**归档态**（行 `.is-archived` 降透明，状态方块 archived 空心框压暗）。
 
 ## 5. 双模式规则
 

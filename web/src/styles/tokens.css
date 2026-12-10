@@ -37,6 +37,21 @@
   --tree-accent-press-bg: #e2e8ff;    /* 按钮 hover 深一档 */
   --tree-moss: #4c7a57;               /* 苔绿：次级点缀（年轮 / 枝干意象） */
 
+  /* —— 颜色：像素树资产（叶三点绿咬合 --tree-moss，木两阶，地块四色） ——
+   * 2D 里伪造体素体积靠这组明暗阶 + 抖动噪点；色值只在 tokens 定义，组件禁裸 hex。 */
+  --tree-px-leaf-hi: #7aa87f;         /* 叶受光面（左上） */
+  --tree-px-leaf: #4c7a57;            /* 叶主色（= --tree-moss） */
+  --tree-px-leaf-lo: #35563d;         /* 叶背光 / 轮廓 */
+  --tree-px-wood-hi: #8a6d4a;         /* 树干受光线 */
+  --tree-px-wood: #6b5238;            /* 树干主色 */
+  --tree-px-wood-lo: #4a3a28;         /* 树干暗缝 */
+  --tree-px-grass-hi: #6f9a72;        /* 草方块顶面亮 */
+  --tree-px-grass: #4c7a57;           /* 草方块顶面 */
+  --tree-px-grass-lo: #35563d;        /* 草方块顶面暗 */
+  --tree-px-dirt-hi: #8a6d4a;         /* 土亮 */
+  --tree-px-dirt: #6b5238;            /* 土中 */
+  --tree-px-dirt-lo: #553f2a;         /* 土暗 */
+
   /* —— 颜色：状态 —— */
   --tree-status-ok: #1a7f37;
   --tree-status-ok-bg: #e6f4ea;
@@ -137,6 +152,20 @@ html[data-theme="dark"] {
   --tree-accent-press-bg: #24365c;
   --tree-moss: #82b28d;
 
+  /* 像素树资产：深色整体提亮保对比，--tree-px-leaf 仍等于 --tree-moss */
+  --tree-px-leaf-hi: #a3cca9;
+  --tree-px-leaf: #82b28d;
+  --tree-px-leaf-lo: #5f8a6a;
+  --tree-px-wood-hi: #b08b5f;
+  --tree-px-wood: #8a6b46;
+  --tree-px-wood-lo: #5f4a31;
+  --tree-px-grass-hi: #a3cca9;
+  --tree-px-grass: #82b28d;
+  --tree-px-grass-lo: #5f8a6a;
+  --tree-px-dirt-hi: #b08b5f;
+  --tree-px-dirt: #8a6b46;
+  --tree-px-dirt-lo: #6d5435;
+
   --tree-status-ok: #3fb950;
   --tree-status-ok-bg: #122b1c;
   --tree-status-danger: #e5534b;
@@ -202,6 +231,19 @@ html[data-theme="dark"] {
     --tree-accent-hover-bg: #1b2947;
     --tree-accent-press-bg: #24365c;
     --tree-moss: #82b28d;
+
+    --tree-px-leaf-hi: #a3cca9;
+    --tree-px-leaf: #82b28d;
+    --tree-px-leaf-lo: #5f8a6a;
+    --tree-px-wood-hi: #b08b5f;
+    --tree-px-wood: #8a6b46;
+    --tree-px-wood-lo: #5f4a31;
+    --tree-px-grass-hi: #a3cca9;
+    --tree-px-grass: #82b28d;
+    --tree-px-grass-lo: #5f8a6a;
+    --tree-px-dirt-hi: #b08b5f;
+    --tree-px-dirt: #8a6b46;
+    --tree-px-dirt-lo: #6d5435;
 
     --tree-status-ok: #3fb950;
     --tree-status-ok-bg: #122b1c;

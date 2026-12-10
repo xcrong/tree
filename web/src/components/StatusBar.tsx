@@ -12,7 +12,8 @@
 // prefers-color-scheme 回落块接管，无需 JS 监听）；main.tsx 首屏先调 initTheme 防闪.
 
 import { useEffect, useState, type ChangeEvent } from "react";
-import type { ProviderInfo, ThreadUsage } from "../types";
+import type { ProviderInfo, Status, ThreadUsage } from "../types";
+import { StatusBlock } from "./PixelBlock";
 
 export type ThemeMode = "light" | "dark" | "system";
 
@@ -242,6 +243,10 @@ export default function StatusBar({
       : /running|tool:|重试|attempt/i.test(backendText)
         ? "busy"
         : "ok";
+  // dotCls 四值 → 状态方块七态：ok→succeeded／busy→running／err→failed／off→pending
+  // （只做展示映射，不改上面 dotCls 的取值逻辑；状态色/形由 StatusBlock 出）
+  const dotStatus = (cls: string): Status =>
+    cls === "ok" ? "succeeded" : cls === "busy" ? "running" : cls === "err" ? "failed" : "pending";
 
   // 主题三态图标：单图标点击循环 light → dark → system，持久化 + 即时设 dataset。
   const [theme, setTheme] = useState<ThemeMode>(loadTheme);
@@ -282,7 +287,9 @@ export default function StatusBar({
     <footer className="statusbar">
       <div className="status-left">
         <span className="status-item" title={isIdle ? "后端空闲" : `后端：${backendText}`}>
-          <span className={`status-dot ${dotCls}`} />
+          <span className={`status-dot ${dotCls}`}>
+            <StatusBlock status={dotStatus(dotCls)} />
+          </span>
           {!isIdle && <span className="status-item dim">{backendText}</span>}
         </span>
         {workdir ? (
