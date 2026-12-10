@@ -8,8 +8,8 @@ import (
 	"github.com/xcrong/tree/internal/session"
 )
 
-// TestRegistryParameters 断言四工具补齐 JSON schema：
-// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/spawn{title,task,kind}（子单来源，spawn 不传模型）。
+// TestRegistryParameters 断言六工具补齐 JSON schema：
+// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/edit{path,oldString,newString,replaceAll}/spawn{title,task,kind}（子单来源，spawn 不传模型）。
 // 回归：exec 缺 schema 时 LLM 发 exec+{} 导致 17 败 0 胜全 cmd 为空。
 func TestRegistryParameters(t *testing.T) {
 	r := NewRegistry()
@@ -18,6 +18,7 @@ func TestRegistryParameters(t *testing.T) {
 		"list":  {"path"},
 		"write": {"path", "content"},
 		"exec":  {"cmd", "cwd"},
+		"edit":  {"path", "oldString", "newString", "replaceAll"},
 		"spawn": {"title", "task", "kind"},
 	}
 	for name, fields := range wantFields {
@@ -47,6 +48,17 @@ func TestRegistryParameters(t *testing.T) {
 	spawnDef, _ := r.Get("spawn")
 	if !spawnDef.ReadOnly {
 		t.Fatal("spawn 应按读处理（ReadOnly=true）")
+	}
+	// edit 是写操作（走写互斥、写 Diff），path/oldString 必填，newString 缺席视为空删除。
+	editDef, ok := r.Get("edit")
+	if !ok {
+		t.Fatal("注册表缺工具 edit")
+	}
+	if editDef.ReadOnly {
+		t.Fatal("edit 是写操作（ReadOnly=false）")
+	}
+	if req, _ := editDef.Parameters["required"].([]string); len(req) != 2 || req[0] != "path" || req[1] != "oldString" {
+		t.Fatalf("edit required = %v, want [path oldString]", editDef.Parameters["required"])
 	}
 	if req, _ := spawnDef.Parameters["required"].([]string); len(req) != 1 || req[0] != "task" {
 		t.Fatalf("spawn required = %v, want [task]", spawnDef.Parameters["required"])

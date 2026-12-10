@@ -1089,7 +1089,7 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 			e.bus.Publish(transport.Event{Type: transport.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID})
 			continue
 		}
-		// 写审计（非文件快照）：非 ReadOnly 工具（write/exec）执行前记录调用描述
+		// 写审计（非文件快照）：非 ReadOnly 工具（write/exec/edit）执行前记录调用描述
 		// （call_id/name/args/at），Diff 存的是写审计 JSON（非 unified diff/unified patch，
 		// 供 UI 可读渲染与单测断言），Revert 清即丢审计行，不回滚文件。
 		if !e.isReadOnly(c.Name) {

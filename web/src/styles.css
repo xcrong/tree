@@ -193,6 +193,15 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .terminal-out { margin: var(--tree-space-2) 0 0; padding: 0; white-space: pre-wrap; word-break: break-word; color: var(--tree-term-fg); max-height: 320px; overflow-y: auto; }
 .terminal.err { border-color: var(--tree-status-danger); }
 
+/* edit 内联 diff（toolrun terminal 恒暗面内，只用 --tree-* 语义 token，不写裸色值） */
+.diff { margin: var(--tree-space-2) 0 0; border: 1px solid var(--tree-term-border); border-radius: var(--tree-radius-md); overflow: hidden; font-family: var(--tree-font-mono); font-size: 12px; line-height: 1.6; max-height: 320px; overflow-y: auto; }
+.diff-head { padding: 4px 10px; color: var(--tree-term-dim); white-space: pre-wrap; word-break: break-word; }
+.diff-plain { padding: 2px 10px; color: var(--tree-term-dim); white-space: pre-wrap; word-break: break-word; }
+.diff-hunk { padding: 4px 10px; color: var(--tree-term-cmd); white-space: pre-wrap; word-break: break-word; border-top: 1px solid var(--tree-term-border); }
+.diff-add { padding: 2px 10px; color: var(--tree-status-ok); background: var(--tree-status-ok-bg); white-space: pre-wrap; word-break: break-word; }
+.diff-del { padding: 2px 10px; color: var(--tree-status-danger); background: var(--tree-status-danger-bg); white-space: pre-wrap; word-break: break-word; }
+.diff-ctx { padding: 2px 10px; color: var(--tree-term-fg); white-space: pre-wrap; word-break: break-word; }
+
 .subthread { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; text-align: left; cursor: pointer; }
 .subthread:hover { background: var(--tree-bg-hover); border-color: var(--tree-accent); }
 .subthread-text { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

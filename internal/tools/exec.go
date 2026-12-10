@@ -21,8 +21,8 @@ type Result struct {
 	IsErr  bool
 }
 
-// Execute 分发执行 read/list/write/exec（主会话口径）。全放行无审批；唯一硬拦是 Scope 越界。
-// 参数类型严格校验：path/cmd/cwd/content 到场必须为 string，否则报错。
+// Execute 分发执行 read/list/write/exec/edit（主会话口径）。全放行无审批；唯一硬拦是 Scope 越界。
+// 参数类型严格校验：path/cmd/cwd/content/oldString/newString 到场必须为 string，replaceAll 到场必须为 bool，否则报错。
 func Execute(ctx context.Context, t *session.Thread, toolName, argsJSON string) (Result, error) {
 	if t == nil {
 		return Result{}, fmt.Errorf("Thread 为空")
@@ -30,7 +30,7 @@ func Execute(ctx context.Context, t *session.Thread, toolName, argsJSON string) 
 	return dispatch(ctx, t.Workspaces, threadCWD(t), toolName, argsJSON)
 }
 
-// ExecuteSubThread 分发执行 read/list/write/exec（子会话口径，与 Execute 同口径）。
+// ExecuteSubThread 分发执行 read/list/write/exec/edit（子会话口径，与 Execute 同口径）。
 // DefaultCWD 已按 Thread/SubThread 各自实现，此处取并集语义一致：只读回退首个 Workspace，Scope 校验不变。
 func ExecuteSubThread(ctx context.Context, s *session.SubThread, toolName, argsJSON string) (Result, error) {
 	if s == nil {
@@ -88,6 +88,24 @@ func dispatch(ctx context.Context, ws []session.Workspace, cwdFn func() (string,
 			return Result{IsErr: true}, err
 		}
 		return runExecFor(ctx, ws, cwdFn, cmd, cwd)
+	case "edit":
+		p, err := stringArg(args, "path", true)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		oldString, err := stringArg(args, "oldString", true)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		newString, err := stringArg(args, "newString", false)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		replaceAll, err := boolArg(args, "replaceAll")
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		return runEditFor(ws, cwdFn, p, oldString, newString, replaceAll)
 	}
 	// 未知工具按写处理（保守拒绝）：未注册即视为潜在写操作，不放行，
 	// 须显式注册后才可用，避免默认放行导致越权执行。
@@ -120,7 +138,22 @@ func stringArg(args map[string]any, key string, required bool) (string, error) {
 	return s, nil
 }
 
-// resolveThreadPath 把相对路径锚到主会话 CWD，并强制不出 Scope（读/写统一强制）。
+// boolArg 取 bool 参数：键缺席/值为 nil 视同缺省 false；
+// 到场但非 bool（如 string/number）必须报错，避免静默误读。
+func boolArg(args map[string]any, key string) (bool, error) {
+	if args == nil {
+		return false, nil
+	}
+	v, ok := args[key]
+	if !ok || v == nil {
+		return false, nil
+	}
+	b, ok := v.(bool)
+	if !ok {
+		return false, fmt.Errorf("%s 需 bool，实际为 %T", key, v)
+	}
+	return b, nil
+}
 func resolveThreadPath(t *session.Thread, p string, forWrite bool) (string, error) {
 	return resolveFor(t.Workspaces, threadCWD(t), p, forWrite)
 }
@@ -266,6 +299,166 @@ func runWriteFor(ws []session.Workspace, cwdFn func() (string, error), p, conten
 		return Result{IsErr: true}, err
 	}
 	return Result{Output: abs}, nil
+}
+
+func runEditFor(ws []session.Workspace, cwdFn func() (string, error), p, oldString, newString string, replaceAll bool) (Result, error) {
+	if strings.TrimSpace(p) == "" {
+		return Result{IsErr: true}, fmt.Errorf("path 为空")
+	}
+	if oldString == "" {
+		return Result{IsErr: true}, fmt.Errorf("oldString 为空")
+	}
+	abs, err := resolveFor(ws, cwdFn, p, true)
+	if err != nil {
+		return Result{IsErr: true}, err
+	}
+	raw, err := os.ReadFile(abs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return Result{IsErr: true}, fmt.Errorf("文件 %s 不存在，请用 write 新建", abs)
+		}
+		return Result{IsErr: true}, err
+	}
+	orig := string(raw)
+	hits := strings.Count(orig, oldString)
+	if hits == 0 {
+		return Result{IsErr: true}, fmt.Errorf("未找到 oldString")
+	}
+	if hits > 1 && !replaceAll {
+		return Result{IsErr: true}, fmt.Errorf("匹配 %d 处，需加 replaceAll 或补更多上下文", hits)
+	}
+	n := 1
+	if replaceAll {
+		n = -1
+	}
+	updated := strings.Replace(orig, oldString, newString, n)
+	if err := os.WriteFile(abs, []byte(updated), 0o644); err != nil {
+		return Result{IsErr: true}, err
+	}
+	return Result{Output: truncateOutput([]byte(renderEditDiff(abs, orig, oldString, newString, hits, replaceAll)))}, nil
+}
+
+// editDiffMaxHunks 是 edit 输出最多渲染的替换处数量，超出只记数不展开，防超大输出。
+const editDiffMaxHunks = 20
+
+// editDiffContext 是 diff 每处替换前后各取的上下文行数。
+const editDiffContext = 3
+
+// renderEditDiff 渲染利前端内联的 unified 风格小 diff：
+// 首行 `edit {abs} ({k}处)`，随后每处替换各取前后 3 行上下文，
+// 上下文 `  `、删 `- `、增 `+ ` 前缀。不返回全文件。
+func renderEditDiff(abs, orig, oldString, newString string, hits int, replaceAll bool) string {
+	k := 1
+	if replaceAll {
+		k = hits
+	}
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("edit %s (%d处)\n", abs, k))
+	offsets := editOffsets(orig, oldString)
+	if replaceAll && len(offsets) > editDiffMaxHunks {
+		offsets = offsets[:editDiffMaxHunks]
+	}
+	lines := strings.Split(orig, "\n")
+	starts := lineStarts(orig)
+	oldLines := strings.Split(oldString, "\n")
+	newLines := strings.Split(newString, "\n")
+	for i, off := range offsets {
+		sLine := offsetToLine(starts, off)
+		eLine := sLine
+		if len(oldString) > 0 {
+			eLine = offsetToLine(starts, off+len(oldString)-1)
+		}
+		sb.WriteString(fmt.Sprintf("@@ 第%d处 第%d行 @@\n", i+1, sLine+1))
+		preFrom := sLine - editDiffContext
+		if preFrom < 0 {
+			preFrom = 0
+		}
+		for _, l := range lines[preFrom:sLine] {
+			sb.WriteString("  " + l + "\n")
+		}
+		if sLine == eLine {
+			// 同行内替换：整行对照展示，LLM 与前端一眼看出改了哪里。
+			sb.WriteString("- " + lines[sLine] + "\n")
+			sb.WriteString("+ " + editLineAfter(lines[sLine], off-starts[sLine], oldString, newString) + "\n")
+		} else {
+			for _, l := range oldLines {
+				sb.WriteString("- " + l + "\n")
+			}
+			if newString != "" {
+				for _, l := range newLines {
+					sb.WriteString("+ " + l + "\n")
+				}
+			}
+		}
+		postTo := eLine + 1 + editDiffContext
+		if postTo > len(lines) {
+			postTo = len(lines)
+		}
+		for _, l := range lines[eLine+1 : postTo] {
+			sb.WriteString("  " + l + "\n")
+		}
+	}
+	if replaceAll && hits > len(offsets) {
+		sb.WriteString(fmt.Sprintf("...还有 %d 处省略\n", hits-len(offsets)))
+	}
+	return sb.String()
+}
+
+// editOffsets 返回 oldString 在 orig 中的全部非重叠匹配字节偏移。
+func editOffsets(orig, oldString string) []int {
+	var out []int
+	base := 0
+	for {
+		i := strings.Index(orig[base:], oldString)
+		if i < 0 {
+			return out
+		}
+		out = append(out, base+i)
+		base += i + len(oldString)
+	}
+}
+
+// lineStarts 返回 s 每行行首字节偏移（含首行 0）。
+func lineStarts(s string) []int {
+	starts := []int{0}
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\n' {
+			starts = append(starts, i+1)
+		}
+	}
+	return starts
+}
+
+// offsetToLine 把字节偏移映射到行号（0-based），越界钳到首尾行。
+func offsetToLine(starts []int, off int) int {
+	if off <= 0 {
+		return 0
+	}
+	lo, hi := 0, len(starts)-1
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if starts[mid] <= off {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return lo
+}
+
+// editLineAfter 算同行内替换后的整行：行内 [col,col+len(old)) 换成 new。
+func editLineAfter(line string, col int, oldString, newString string) string {
+	if col < 0 {
+		col = 0
+	}
+	if col > len(line) {
+		col = len(line)
+	}
+	end := col + len(oldString)
+	if end > len(line) {
+		end = len(line)
+	}
+	return line[:col] + newString + line[end:]
 }
 
 func runListFor(ws []session.Workspace, cwdFn func() (string, error), p string) (Result, error) {

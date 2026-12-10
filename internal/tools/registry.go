@@ -15,9 +15,9 @@ type Registry struct {
 	tools map[string]ToolDef
 }
 
-// NewRegistry 返回 read/list/write/exec/spawn 最小五工具，均默认放行（无审批）。
+// NewRegistry 返回 read/list/write/exec/edit/spawn 最小六工具，均默认放行（无审批）。
 // Parameters 字段名必须与 exec.go Execute 取法一致：
-// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/spawn{title,task,kind}。
+// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/edit{path,oldString,newString,replaceAll}/spawn{title,task,kind}。
 func NewRegistry() *Registry {
 	r := &Registry{tools: map[string]ToolDef{}}
 	r.Register(ToolDef{
@@ -47,7 +47,7 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "write",
-		Description: "写文件",
+		Description: "写文件：新建或覆写整个文件；已存在文件的小改请用 edit",
 		ReadOnly:    false,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -57,6 +57,22 @@ func NewRegistry() *Registry {
 				"content": map[string]any{"type": "string", "description": "文件内容"},
 			},
 			"required": []string{"path", "content"},
+		},
+	})
+	r.Register(ToolDef{
+		Name:        "edit",
+		Description: "增量编辑已存在文件：精确匹配 oldString 并替换为 newString（默认只允许唯一匹配；replaceAll=true 才允许多处全换；newString 为空表示删除）。新建文件请用 write",
+		ReadOnly:    false,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"path":       map[string]any{"type": "string", "description": "文件路径，须已存在"},
+				"oldString":  map[string]any{"type": "string", "description": "要匹配的原文片段，须精确一致"},
+				"newString":  map[string]any{"type": "string", "description": "替换后的新片段，为空表示删除"},
+				"replaceAll": map[string]any{"type": "boolean", "description": "允许多处全换，缺省 false", "default": false},
+			},
+			"required": []string{"path", "oldString"},
 		},
 	})
 	r.Register(ToolDef{

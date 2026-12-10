@@ -38,6 +38,58 @@ export function ToolRunView({ summary, items }: { summary: string; items: ToolIt
 }
 
 // 组内单条：目录式二级折叠，默认收起（单条组直接展开看输出）。
+// edit 工具输出走内联 diff 分行渲染（@@ hunk / +/-/ctx），解析不出则回退纯文本。
+export type EditDiffRow = {
+  kind: "head" | "hunk" | "add" | "del" | "ctx" | "plain";
+  text: string;
+};
+
+export function parseEditDiff(output: string): EditDiffRow[] | null {
+  const src = output ?? "";
+  if (!src.trim()) return null;
+  const lines = src.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  let hasDiff = false;
+  const rows: EditDiffRow[] = lines.map((line, i) => {
+    if (line.startsWith("@@") && line.indexOf("@@", 2) !== -1) {
+      hasDiff = true;
+      return { kind: "hunk", text: line } as EditDiffRow;
+    }
+    if (line.startsWith("+ ")) {
+      hasDiff = true;
+      return { kind: "add", text: line.slice(2) };
+    }
+    if (line.startsWith("- ")) {
+      hasDiff = true;
+      return { kind: "del", text: line.slice(2) };
+    }
+    if (line.startsWith("  ")) {
+      return { kind: "ctx", text: line.slice(2) };
+    }
+    if (i === 0) return { kind: "head", text: line };
+    return { kind: "plain", text: line };
+  });
+  if (!hasDiff) return null;
+  return rows;
+}
+
+function EditDiffView({ output }: { output: string }) {
+  const rows = parseEditDiff(output);
+  if (!rows) return <pre className="terminal-out">{output || "(empty)"}</pre>;
+  return (
+    <div className="diff">
+      {rows.map((r, i) => {
+        if (r.kind === "hunk") return <div key={i} className="diff-hunk">{r.text || " "}</div>;
+        if (r.kind === "add") return <div key={i} className="diff-add">{r.text || " "}</div>;
+        if (r.kind === "del") return <div key={i} className="diff-del">{r.text || " "}</div>;
+        if (r.kind === "ctx") return <div key={i} className="diff-ctx">{r.text || " "}</div>;
+        if (r.kind === "head") return <div key={i} className="diff-head">{r.text || " "}</div>;
+        return <div key={i} className="diff-plain">{r.text || " "}</div>;
+      })}
+    </div>
+  );
+}
+
 function ToolItemView({ it, defaultOpen }: { it: ToolItem; defaultOpen: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
   const argPreview = (it.args || "").replace(/\s+/g, " ").trim().slice(0, 80);
@@ -61,7 +113,11 @@ function ToolItemView({ it, defaultOpen }: { it: ToolItem; defaultOpen: boolean 
               <code className="cmd-args cmd-args-full">{it.args}</code>
             </div>
           )}
-          <pre className="terminal-out">{it.output || "(empty)"}</pre>
+          {it.name === "edit" ? (
+            <EditDiffView output={it.output} />
+          ) : (
+            <pre className="terminal-out">{it.output || "(empty)"}</pre>
+          )}
         </>
       )}
     </div>
