@@ -339,7 +339,10 @@ func (e *Engine) DeleteSubThread(subID string) error {
 }
 
 // ArchiveThread 标 archived/取消归档：归档中断本会话及子会话运行（子由各自 runLoop 落
-// cancelled），本会话状态标 archived，文件留盘；取消归档状态回 pending。
+// cancelled，尾态被 setStatus 的 archived 守卫吃掉），并级联归档整棵子树；文件留盘。
+// 级联必须做：父在侧栏隐藏后，子会话的 parentThreadId 找不到父，会被当顶层行漏出来
+// （孤儿），必须与 Delete 同口径整棵子树一起翻状态。取消归档把子树里 archived 的
+// 会话一并解封回 pending（状态只有单值，归档前的终态无从恢复，与单会话归档同口径）。
 // 归档后 Prompt 禁发、禁开子（灰掉）；只有本方法能解封，
 // runLoop 尾态经 setStatus 守卫不得覆盖 archived。
 // 与 Delete 区分：Delete 只取消本会话且跑中禁删（TryLock 快拒）；Archive 允许跑中
@@ -356,15 +359,55 @@ func (e *Engine) ArchiveThread(threadID string, archived bool) error {
 	if !archived {
 		want = session.StatusPending
 	}
-	if t.Status == want {
-		return nil
+	// 先按父→子 DFS 收集子树（子会话 children 恒空，仍走 DFS 与 Delete 同口径、防重访）。
+	ids := []string{threadID}
+	seen := map[string]bool{threadID: true}
+	var walk func(cur string)
+	walk = func(cur string) {
+		p, ok := e.threads[cur]
+		if !ok {
+			return
+		}
+		for _, cid := range p.Children {
+			if seen[cid] {
+				continue
+			}
+			seen[cid] = true
+			ids = append(ids, cid)
+			walk(cid)
+		}
 	}
+	walk(threadID)
 	if archived {
 		e.cancelDFS(threadID)
 	}
-	t.Status = want
-	e.saveThreadLocked(t)
-	e.bus.Publish(transport.Event{Type: transport.EventThreadArchived, ThreadID: threadID, BranchID: t.BranchID, Payload: archived})
+	branchID := t.BranchID
+	changed := make([]string, 0, len(ids))
+	if t.Status != want {
+		t.Status = want
+		e.saveThreadLocked(t)
+		changed = append(changed, threadID)
+	}
+	for _, cid := range ids[1:] {
+		s, ok := e.subThreads[cid]
+		if !ok || s.Status == want {
+			continue
+		}
+		s.Status = want
+		e.saveSubThreadLocked(s)
+		changed = append(changed, cid)
+	}
+	// 幂等：全部同态则不发事件（重复归档/取消归档按 no-op）。
+	if len(changed) == 0 {
+		return nil
+	}
+	for _, id := range changed {
+		parentID := ""
+		if id != threadID {
+			parentID = threadID
+		}
+		e.bus.Publish(transport.Event{Type: transport.EventThreadArchived, ThreadID: id, ParentThreadID: parentID, BranchID: branchID, Payload: archived})
+	}
 	return nil
 }
 

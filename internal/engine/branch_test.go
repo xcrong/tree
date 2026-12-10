@@ -316,6 +316,38 @@ func TestArchiveSubThread(t *testing.T) {
 	}
 }
 
+// TestArchiveThreadCascadesSubThreads 归档主会话级联归档其子会话：
+// 不级联则父在侧栏隐藏后，子会话的 parentThreadId 找不到父，会被当顶层孤儿行漏出来。
+// 取消归档把子树里 archived 的会话一并解封回 pending。
+func TestArchiveThreadCascadesSubThreads(t *testing.T) {
+	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	ctx := context.Background()
+	m := e.CreateThread(ctx, "main", []session.Workspace{{Path: t.TempDir()}})
+	// 裸 Engine 无 provider，子启动即失败终态；建本身应成功。
+	_, _, _ = e.SpawnSubThread(ctx, m.ID, "子", "做点事", session.KindWorker)
+	got, _ := e.GetThread(m.ID)
+	if len(got.Children) != 1 {
+		t.Fatalf("父应有 1 个子会话，实际 %v", got.Children)
+	}
+	subID := got.Children[0]
+	if err := e.ArchiveThread(m.ID, true); err != nil {
+		t.Fatalf("归档失败: %v", err)
+	}
+	sub, ok := e.GetSubThread(subID)
+	if !ok || sub.Status != session.StatusArchived {
+		t.Fatalf("父归档应级联归档子会话 %s，实际 %+v %v", subID, sub, ok)
+	}
+	if err := e.ArchiveThread(m.ID, true); err != nil {
+		t.Fatalf("重复归档应幂等 nil: %v", err)
+	}
+	if err := e.ArchiveThread(m.ID, false); err != nil {
+		t.Fatalf("取消归档失败: %v", err)
+	}
+	if sub, _ := e.GetSubThread(subID); sub.Status != session.StatusPending {
+		t.Fatalf("取消归档应级联解封子会话，实际 %s", sub.Status)
+	}
+}
+
 // TestArchiveKeepsArchivedAfterRun 归档封存：跑中会话被归档后，
 // runLoop 尾态（cancelled）不得覆盖 archived。
 func TestArchiveKeepsArchivedAfterRun(t *testing.T) {
