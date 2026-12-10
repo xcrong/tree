@@ -34,6 +34,13 @@ import {
 import { collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDelete, upsertThread } from "./api/threads";
 import { useLiveFeed } from "./hooks/useLiveFeed";
 import { forgetScroll, useScrollMemory } from "./hooks/useScrollMemory";
+import {
+  MAIN_VIEW_BY_THREAD_KEY,
+  loadViewByThread,
+  resolveMainView,
+  withViewForThread,
+  withoutThreadViews,
+} from "./utils/mainView";
 
 const OFFLINE: StatusInfo = { provider: "", model: "", thinkingEffort: "", backend: "后端不可达" };
 // 无增量时的空 buf：常量引用，避免每帧新建对象击穿下游 memo。
@@ -47,8 +54,9 @@ const OPEN_BRANCHES_KEY = "tree.openBranches";
 const SIDEBAR_KEY = "tree.sidebarOpen";
 // 侧栏展开宽度（px）：拖拽把手改宽后落盘，非法值回默认 260（见 Sidebar.clampSidebarWidth）。
 const SIDEBAR_WIDTH_KEY = "tree.sidebarWidth";
-// 主视图 Tab：thread=对话单文档，diff=选中会话工作区改动，terminal=工作区终端；缺省 thread。
-const MAIN_VIEW_KEY = "tree.mainView";
+// 主视图 Tab 按会话隔离：thread=对话单文档，diff=选中会话工作区改动，terminal=工作区终端；
+// 每个 Thread 记住自己上次的 Tab，切会话恢复该会话的值（缺省 thread）；
+// 落盘为 map "tree.mainViewByThread"，旧全局 "tree.mainView" 已废弃，持久化处顺手清理。
 
 function loadStored(key: string): string {
   try {
@@ -77,14 +85,20 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(() => loadStored(SIDEBAR_KEY) !== "0");
   // 侧栏展开宽度：拖拽改宽即写，收起态不参与 grid（collapsed 恒 48px）。
   const [sidebarWidth, setSidebarWidth] = useState(() => clampSidebarWidth(Number(loadStored(SIDEBAR_WIDTH_KEY))));
-  const [mainView, setMainView] = useState<MainView>(() => {
-    const v = loadStored(MAIN_VIEW_KEY);
-    return v === "diff" || v === "terminal" ? v : "thread";
-  });
+  // 各会话的 Tab 记忆 + 当前选中派生：切选中即恢复该会话的值，改 Tab 只写当前会话一项。
+  const [viewByThread, setViewByThread] = useState<Record<string, MainView>>(() => loadViewByThread());
   // 终端 shell 绑定的会话（仅隐藏保活用）：可见终端 Tab 永远跟当前选中走，
   // 切到 Thread/改动时才用它保活上次查看的会话；换选中、会话被删或组件卸载才断开。
   const [terminalThreadId, setTerminalThreadId] = useState("");
   const [selectedThreadId, setSelectedThreadId] = useState(() => loadStored(SEL_THREAD_KEY));
+  const mainView = resolveMainView(viewByThread, selectedThreadId);
+  const handleMainViewChange = useCallback(
+    (v: MainView) => {
+      if (!selectedThreadId) return;
+      setViewByThread((prev) => withViewForThread(prev, selectedThreadId, v));
+    },
+    [selectedThreadId],
+  );
   // 已全量拉取过的筐（区分"空筐"与"未加载"，避免重复 fan-out）。
   const loadedRef = useRef<Set<string>>(new Set());
   const [online, setOnline] = useState(false);
@@ -133,11 +147,12 @@ export default function App() {
   }, [sidebarWidth]);
   useEffect(() => {
     try {
-      localStorage.setItem(MAIN_VIEW_KEY, mainView);
+      localStorage.setItem(MAIN_VIEW_BY_THREAD_KEY, JSON.stringify(viewByThread));
+      localStorage.removeItem("tree.mainView");
     } catch {
       // 忽略无痕/禁用存储
     }
-  }, [mainView]);
+  }, [viewByThread]);
   // 可见终端永远跟当前选中（首漆即对，避免 terminalThreadId 滞后一帧闪出旧会话目录）；
   // 隐藏态才用 terminalThreadId 保活上次查看的会话。
   useEffect(() => {
@@ -478,6 +493,7 @@ export default function App() {
       forgetScroll(drop);
       const next = threads.filter((t) => !drop.has(t.id));
       setTerminalThreadId((tid) => (drop.has(tid) ? "" : tid));
+      setViewByThread((prev) => withoutThreadViews(prev, drop));
       setThreads(next);
       if (drop.has(selectedThreadId)) {
         // 焦点落到展示序里紧挨着上面的存活项（删首个则取下面），不再跳首个。
@@ -509,6 +525,7 @@ export default function App() {
       setOpenBranchIds((prev) => prev.filter((id) => id !== branchId));
       loadedRef.current.delete(branchId);
       setTerminalThreadId((tid) => (drop.has(tid) ? "" : tid));
+      setViewByThread((prev) => withoutThreadViews(prev, drop));
       // 选中落到被删筐时切到展示序首个存活项，无存活即清空。
       if (drop.has(selectedThreadId)) {
         const order = displayOrder(nextBranches, nextThreads, showArchived);
@@ -714,7 +731,7 @@ export default function App() {
         archivedCount={archivedCount}
       />
       <main className="main">
-        {branches.length > 0 && <MainTabs view={mainView} onChange={setMainView} git={gitStatus} />}
+        {branches.length > 0 && <MainTabs view={mainView} onChange={handleMainViewChange} git={gitStatus} />}
         {showDiff && (
           <div className="scroll">
             {selectedThreadId ? (
