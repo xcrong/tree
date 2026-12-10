@@ -138,7 +138,7 @@ web/                   // 前端（React + TipTap 尾输入 + react-markdown 历
 - 编辑用内置工具，禁 `python`；禁 Worktree；无明确允许禁 `commit/push/tag`（含 SubThread），改完保持未提交等确认。
 - 单文件 <1000 行（按 `wc -l` 计）：超限按职责拆文件/拆包；生成文件（`bun.lock`、构建产物）与 `testdata` 回放数据除外。
 - commit 禁 `Co-authored-by`。平时定向测试，发布前才跑全量（`go test ./...`）；默认禁全量。
-- 只在核心处加测试（核心逻辑/信任边界/回归风险），禁装饰性单测。
+- 测试只在出 bug 时补：先写最小复现测试捕获 bug 再修；无 bug 不主动加测试，禁装饰性/覆盖率式单测（核心逻辑/信任边界/回归风险亦同）。
 - Go 1.27+，`gofmt/go vet/go test` 全绿才算完；前端验证命令：`bun run build`（=`tsc --noEmit && vite build`，`web/` 下执行）。
 
 `gofmt` 全净，`go test` 全绿即收工。
