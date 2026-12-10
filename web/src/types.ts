@@ -97,6 +97,8 @@ export interface Thread {
   // 有值才展示，无值（空串/缺失）按未绑定处理。
   providerId?: string;
   model?: string;
+  // 思考强度（DTO 恒输出，""=自动）；归一化时旧数据缺失给 ""。
+  thinkingEffort: string;
   // 累计用量元数据（摘要+全量都有）：状态栏 ↑ ↓ Hit 即读此，非瞬时 status。
   usage?: ThreadUsage | null;
 }
@@ -135,26 +137,40 @@ export interface StreamEvent {
   at: string;
 }
 
-// provider：GET /api/providers -> [{id,model,current,kind,baseUrl,models,keySource}]。
-// kind/baseUrl/models/keySource 为后端新增描述字段（keySource 仅来源描述，永无明文）。
-// 设为可选以兼容旧缓存/旧后端：缺失按空处理，不编假数据。
+// 单模型结构化档案（后端 ModelProfileDTO 传输形态）。
+// contextTokens/maxOutputTokens 为 0/缺失=未知（省略）；
+// parallelToolCalls/systemPromptUpdates 为 nil/缺失=未知（省略）。
+export interface ModelProfileDTO {
+  id: string;
+  contextTokens?: number;
+  maxOutputTokens?: number;
+  thinkingOptions?: string[];
+  parallelToolCalls?: boolean;
+  systemPromptUpdates?: boolean;
+}
+
+// provider：GET /api/providers -> [{id,current,kind,baseUrl,keySource,defaultModel,modelProfiles}]。
+// kind/baseUrl/keySource/defaultModel/modelProfiles 为后端新增描述字段（keySource 仅来源描述，永无明文）。
+// 旧字段 model/models/thinkingEffort/modelEfforts 已删除，不做任何兼容。
 export interface ProviderInfo {
   id: string;
-  model: string;
   current: boolean;
   kind?: string;
   baseUrl?: string;
-  models?: string[];
   keySource?: string;
+  defaultModel?: string;
+  modelProfiles?: ModelProfileDTO[];
 }
 
-// POST/PUT /api/providers 写入体。更新时三 Key 全空=保持原 Key 不变。
+// POST/PUT /api/providers 写入体（transport.ProviderWrite DTO）。
+// 更新时三 Key 全空=保持原 Key 不变；DefaultModel/ModelProfiles 为指针语义：
+// undefined(nil)=保持原样；defaultModel=""=清除默认模型；modelProfiles=[]=清空档案（后端400）。
 export interface ProviderWrite {
   id?: string;
   kind: string;
   baseUrl: string;
-  model: string;
-  models?: string[];
+  defaultModel?: string | null;
+  modelProfiles?: ModelProfileDTO[] | null;
   apiKey?: string;
   apiKeyEnv?: string;
   apiKeyFile?: string;
@@ -163,6 +179,7 @@ export interface ProviderWrite {
 export interface KindDefault {
   provider: string;
   model: string;
+  thinkingEffort?: string;
 }
 
 // GET/PUT /api/config/defaults。kinds 只认 worker|scout|reviewer。
@@ -172,10 +189,21 @@ export interface DefaultsInfo {
   kinds?: Partial<Record<ThreadKind, KindDefault>>;
 }
 
-// GET /api/providers/{id}/models -> {models,source,error?}。
+// 模型发现详情：是否支持思考及档位，外加上下文与输出上限（未知时省略）。
+export interface ModelDetailDTO {
+  model: string;
+  reasoning: boolean;
+  reasoningLevels?: string[];
+  contextTokens?: number;
+  maxOutputTokens?: number;
+}
+
+// GET /api/providers/{id}/models -> {models,source,error?,details?}。
 // 上游失败也 200，source 为 configured；不存在 404。
+// details 仅上游成功时有（含 reasoning/contextTokens/maxOutputTokens）。
 export interface ProviderModelsResult {
   models: string[];
   source: "upstream" | "configured";
   error?: string;
+  details?: ModelDetailDTO[];
 }

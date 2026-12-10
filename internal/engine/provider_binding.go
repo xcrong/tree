@@ -10,8 +10,9 @@ import (
 
 // ProviderRef 是 engine 内的供应商+模型引用（工种默认绑定用）。
 type ProviderRef struct {
-	ProviderID string
-	Model      string
+	ProviderID     string
+	Model          string
+	ThinkingEffort string
 }
 
 // SetProviderResolver 注入按 ID 构建真 provider 的能力（main 侧注入）；
@@ -148,19 +149,56 @@ func (e *Engine) resolveSubBinding(s session.SubThread) (providers.Provider, str
 // SetThreadProvider 只改主会话显式（底栏用）：子会话模型只走设置 Subagents，不允许底栏改。
 // providerID 为空且 model 非空拒绝（无供应商有模型无意义）；全空视为清空回快照迁移态。
 func (e *Engine) SetThreadProvider(threadID, providerID, model string) error {
+	return e.SetThreadProviderWithEffort(threadID, providerID, model, nil)
+}
+
+// SetThreadProviderWithEffort 原子写主会话 provider/model 与思考强度（底栏三字段同传）。
+// effort nil=不动强度，非 nil=规范化并校验白名单（空=清除回自动）；
+// 全部校验在加锁改存量之前完成，非法/子会话/不存在整体拒绝，不落盘部分字段，只存一次盘。
+func (e *Engine) SetThreadProviderWithEffort(threadID, providerID, model string, effort *string) error {
 	if providerID == "" && model != "" {
 		return fmt.Errorf("provider 为空时 model 须为空")
+	}
+	normEffort := ""
+	if effort != nil {
+		normEffort = providers.NormalizeEffort(*effort)
+		if !providers.ValidEffort(normEffort) {
+			return fmt.Errorf("思考强度非法 %q，应为空或 off|none|minimal|low|medium|high|xhigh|max", normEffort)
+		}
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if t, ok := e.threads[threadID]; ok {
 		t.ProviderID = providerID
 		t.Model = model
+		if effort != nil {
+			t.ThinkingEffort = normEffort
+		}
 		e.saveThreadLocked(t)
 		return nil
 	}
 	if _, ok := e.subThreads[threadID]; ok {
 		return fmt.Errorf("子会话模型请在设置 Subagents 配，底栏不改子会话")
+	}
+	return fmt.Errorf("Thread %s 不存在", threadID)
+}
+
+// SetThreadThinkingEffort 只改主会话思考强度（底栏用）：子会话拒绝，强度走设置 Subagents 工种默认。
+// effort 先规范化再校验白名单；合法（空=清除回自动）写入会话存量并落盘。
+func (e *Engine) SetThreadThinkingEffort(threadID, effort string) error {
+	effort = providers.NormalizeEffort(effort)
+	if !providers.ValidEffort(effort) {
+		return fmt.Errorf("思考强度非法 %q，应为空或 off|none|minimal|low|medium|high|xhigh|max", effort)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if t, ok := e.threads[threadID]; ok {
+		t.ThinkingEffort = effort
+		e.saveThreadLocked(t)
+		return nil
+	}
+	if _, ok := e.subThreads[threadID]; ok {
+		return fmt.Errorf("子会话思考强度请在设置 Subagents 配")
 	}
 	return fmt.Errorf("Thread %s 不存在", threadID)
 }

@@ -55,6 +55,7 @@ type threadHeader struct {
 	Workspaces     []Workspace
 	ProviderID     string
 	Model          string
+	ThinkingEffort string
 	Usage          Usage
 }
 
@@ -65,7 +66,7 @@ func headerOfThread(t Thread) threadHeader {
 		Kind:     t.Kind, Title: t.Title, Status: t.Status,
 		Summary: t.Summary, Diff: t.Diff, Verdict: t.Verdict,
 		Workspaces: t.Workspaces, ProviderID: t.ProviderID, Model: t.Model,
-		Usage: t.Usage,
+		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage,
 	}
 }
 
@@ -75,7 +76,7 @@ func headerOfSubThread(s SubThread) threadHeader {
 		Kind: s.Kind, Title: s.Title, Status: s.Status,
 		Summary: s.Summary, Diff: s.Diff, Verdict: s.Verdict,
 		Workspaces: s.Workspaces, ProviderID: s.ProviderID, Model: s.Model,
-		Usage: s.Usage,
+		ThinkingEffort: s.ThinkingEffort, Usage: s.Usage,
 	}
 }
 
@@ -86,7 +87,7 @@ func (h threadHeader) thread(msgs []Message) Thread {
 		Messages: msgs,
 		Summary:  h.Summary, Diff: h.Diff, Verdict: h.Verdict,
 		Workspaces: h.Workspaces, Children: h.Children,
-		ProviderID: h.ProviderID, Model: h.Model, Usage: h.Usage,
+		ProviderID: h.ProviderID, Model: h.Model, ThinkingEffort: h.ThinkingEffort, Usage: h.Usage,
 	}
 }
 
@@ -97,7 +98,7 @@ func (h threadHeader) subThread(msgs []Message) SubThread {
 		Messages: msgs,
 		Summary:  h.Summary, Diff: h.Diff, Verdict: h.Verdict,
 		Workspaces: h.Workspaces,
-		ProviderID: h.ProviderID, Model: h.Model, Usage: h.Usage,
+		ProviderID: h.ProviderID, Model: h.Model, ThinkingEffort: h.ThinkingEffort, Usage: h.Usage,
 	}
 }
 

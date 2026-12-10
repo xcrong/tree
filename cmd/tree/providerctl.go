@@ -33,19 +33,47 @@ type ProviderCtl struct {
 	kindDefaults    map[string]providers.ProviderRef
 }
 
+func toProfileDTO(p providers.ModelProfile) transport.ModelProfileDTO {
+	return transport.ModelProfileDTO{
+		ID: p.ID, ContextTokens: p.ContextTokens, MaxOutputTokens: p.MaxOutputTokens,
+		ThinkingOptions:   append([]string(nil), p.ThinkingOptions...),
+		ParallelToolCalls: cloneBool(p.ParallelToolCalls), SystemPromptUpdates: cloneBool(p.SystemPromptUpdates),
+	}
+}
+
+// cloneBool 深拷 *bool（nil 原样），避免与 providers 内部实现耦合。
+func cloneBool(b *bool) *bool {
+	if b == nil {
+		return nil
+	}
+	v := *b
+	return &v
+}
+
+func fromProfileDTO(d transport.ModelProfileDTO) providers.ModelProfile {
+	return providers.ModelProfile{
+		ID: strings.TrimSpace(d.ID), ContextTokens: d.ContextTokens, MaxOutputTokens: d.MaxOutputTokens,
+		ThinkingOptions:   append([]string(nil), d.ThinkingOptions...),
+		ParallelToolCalls: cloneBool(d.ParallelToolCalls), SystemPromptUpdates: cloneBool(d.SystemPromptUpdates),
+	}
+}
+
 func toProviderInfo(cp providers.CustomProvider, current, curModel string) transport.ProviderInfo {
-	model := cp.Model
+	model := cp.DefaultModel
 	if cp.ID == current && curModel != "" {
 		model = curModel
 	}
-	models := cp.EffectiveModels()
-	if models == nil {
-		models = []string{}
+	var profiles []transport.ModelProfileDTO
+	for _, p := range cp.ModelProfiles {
+		profiles = append(profiles, toProfileDTO(p))
+	}
+	if profiles == nil {
+		profiles = []transport.ModelProfileDTO{}
 	}
 	return transport.ProviderInfo{
 		ID: cp.ID, Kind: string(cp.Kind), BaseURL: cp.BaseURL,
-		Models: models, KeySource: cp.KeySource(),
-		Model: model, Current: cp.ID == current,
+		KeySource:    cp.KeySource(),
+		DefaultModel: model, ModelProfiles: profiles, Current: cp.ID == current,
 	}
 }
 
@@ -67,7 +95,7 @@ func (c *ProviderCtl) SwitchProvider(id, model string) (transport.ProviderInfo, 
 		return transport.ProviderInfo{}, fmt.Errorf("未知供应商 %s", id)
 	}
 	if model != "" {
-		cp.Model = model
+		cp.DefaultModel = model
 	}
 	built, berr := cp.Build(nil)
 	if berr != nil {
@@ -82,7 +110,7 @@ func (c *ProviderCtl) SwitchProvider(id, model string) (transport.ProviderInfo, 
 		c.eng.InvalidateProviderCache(cp.ID)
 	}
 	slog.Info("供应商已切换", "info", cp.Redacted())
-	c.current, c.model = cp.ID, cp.Model
+	c.current, c.model = cp.ID, cp.DefaultModel
 	return toProviderInfo(cp, c.current, c.model), nil
 }
 
@@ -105,22 +133,19 @@ func writeToCustom(w transport.ProviderWrite) (providers.CustomProvider, error) 
 	id := strings.TrimSpace(w.ID)
 	kindStr := strings.TrimSpace(w.Kind)
 	base := strings.TrimSpace(w.BaseURL)
-	model := strings.TrimSpace(w.Model)
-	var models []string
-	for _, m := range w.Models {
-		if strings.TrimSpace(m) != "" {
-			models = append(models, m)
-		}
+	defModel := ""
+	if w.DefaultModel != nil {
+		defModel = strings.TrimSpace(*w.DefaultModel)
 	}
-	if model == "" {
-		for _, m := range models {
-			model = m
-			break
+	var profiles []providers.ModelProfile
+	if w.ModelProfiles != nil {
+		for _, d := range *w.ModelProfiles {
+			profiles = append(profiles, fromProfileDTO(d))
 		}
 	}
 	cp := providers.CustomProvider{
 		ID: id, Kind: providers.ProviderKind(kindStr), BaseURL: base,
-		Model: model, Models: models,
+		DefaultModel: defModel, ModelProfiles: profiles,
 		APIKey: strings.TrimSpace(w.APIKey), APIKeyEnv: strings.TrimSpace(w.APIKeyEnv), APIKeyFile: strings.TrimSpace(w.APIKeyFile),
 	}
 	return cp, nil
@@ -147,7 +172,7 @@ func (c *ProviderCtl) syncEngineKindDefaultsLocked() {
 	}
 	m := make(map[session.ThreadKind]engine.ProviderRef, len(c.kindDefaults))
 	for k, v := range c.kindDefaults {
-		m[session.ThreadKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model}
+		m[session.ThreadKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model, ThinkingEffort: v.ThinkingEffort}
 	}
 	c.eng.SetKindProviderDefaults(m)
 	c.eng.SetDefaultProviderID(c.defaultProvider)
@@ -209,20 +234,18 @@ func (c *ProviderCtl) UpdateProvider(id string, w transport.ProviderWrite) (tran
 	if strings.TrimSpace(w.BaseURL) != "" {
 		cur.BaseURL = strings.TrimSpace(w.BaseURL)
 	}
-	if strings.TrimSpace(w.Model) != "" {
-		cur.Model = strings.TrimSpace(w.Model)
+	// DefaultModel 指针语义：nil=保持原样，非 nil=整体替换（空串=清除回未设）。
+	if w.DefaultModel != nil {
+		cur.DefaultModel = strings.TrimSpace(*w.DefaultModel)
 	}
-	if w.Models != nil {
-		var cleaned []string
-		for _, m := range w.Models {
-			if strings.TrimSpace(m) != "" {
-				cleaned = append(cleaned, m)
-			}
+	// ModelProfiles 指针语义：nil=保持原样，非 nil=整体替换（空数组=清空档案，
+	// 后续 Validate 会因无档案报错，防坏配置落盘）。
+	if w.ModelProfiles != nil {
+		var profiles []providers.ModelProfile
+		for _, d := range *w.ModelProfiles {
+			profiles = append(profiles, fromProfileDTO(d))
 		}
-		cur.Models = cleaned
-		if strings.TrimSpace(cur.Model) == "" && len(cleaned) > 0 {
-			cur.Model = cleaned[0]
-		}
+		cur.ModelProfiles = profiles
 	}
 	// 三 Key 全空=保持原样；任一非空则整体替换。
 	if strings.TrimSpace(w.APIKey) != "" || strings.TrimSpace(w.APIKeyEnv) != "" || strings.TrimSpace(w.APIKeyFile) != "" {
@@ -248,7 +271,7 @@ func (c *ProviderCtl) UpdateProvider(id string, w transport.ProviderWrite) (tran
 	// 否则绑定 Thread 仍走 Update 前的旧对象（resolver 永不更换）。
 	if cur.ID == c.current {
 		c.swap(built)
-		c.model = cur.Model
+		c.model = cur.DefaultModel
 		slog.Info("供应商已更新并切换", "info", cur.Redacted())
 	} else {
 		slog.Info("供应商已更新", "info", cur.Redacted())
@@ -313,19 +336,25 @@ func (c *ProviderCtl) FetchProviderModels(id string) (transport.ProviderModelsRe
 	if err != nil {
 		return transport.ProviderModelsResult{}, fmt.Errorf("供应商 %s 不存在", id)
 	}
-	configured := cp.EffectiveModels()
-	if configured == nil {
-		configured = []string{}
+	configured := make([]string, 0, len(cp.ModelProfiles))
+	for _, p := range cp.ModelProfiles {
+		configured = append(configured, p.ID)
 	}
-	models, ferr := providers.FetchModels(cp)
+	infos, ferr := providers.FetchModelsFull(cp)
 	if ferr != nil {
 		slog.Warn("拉模型列表失败回配置", "id", id, "err", logging.ErrText(ferr, 200))
 		return transport.ProviderModelsResult{Models: configured, Source: "configured", Error: logging.ErrText(ferr, 200)}, nil
 	}
-	if models == nil {
-		models = []string{}
+	models := make([]string, 0, len(infos))
+	details := make([]transport.ModelDetailDTO, 0, len(infos))
+	for _, info := range infos {
+		models = append(models, info.ID)
+		details = append(details, transport.ModelDetailDTO{
+			Model: info.ID, Reasoning: info.Reasoning, ReasoningLevels: info.ReasoningLevels,
+			ContextTokens: info.ContextTokens, MaxOutputTokens: info.MaxOutputTokens,
+		})
 	}
-	return transport.ProviderModelsResult{Models: models, Source: "upstream"}, nil
+	return transport.ProviderModelsResult{Models: models, Source: "upstream", Details: details}, nil
 }
 
 func (c *ProviderCtl) GetDefaults() transport.DefaultsInfo {
@@ -335,7 +364,7 @@ func (c *ProviderCtl) GetDefaults() transport.DefaultsInfo {
 	if len(c.kindDefaults) > 0 {
 		out.Kinds = make(map[string]transport.KindDefaultDTO, len(c.kindDefaults))
 		for k, v := range c.kindDefaults {
-			out.Kinds[k] = transport.KindDefaultDTO{Provider: v.Provider, Model: v.Model}
+			out.Kinds[k] = transport.KindDefaultDTO{Provider: v.Provider, Model: v.Model, ThinkingEffort: v.ThinkingEffort}
 		}
 	}
 	return out
@@ -346,7 +375,7 @@ func (c *ProviderCtl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsI
 	defer c.mu.Unlock()
 	kd := map[string]providers.ProviderRef{}
 	for k, v := range d.Kinds {
-		kd[k] = providers.ProviderRef{Provider: strings.TrimSpace(v.Provider), Model: strings.TrimSpace(v.Model)}
+		kd[k] = providers.ProviderRef{Provider: strings.TrimSpace(v.Provider), Model: strings.TrimSpace(v.Model), ThinkingEffort: providers.NormalizeEffort(v.ThinkingEffort)}
 	}
 	if err := providers.ValidateKindDefaults(kd, c.all); err != nil {
 		return transport.DefaultsInfo{}, err
@@ -368,7 +397,7 @@ func (c *ProviderCtl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsI
 	if len(c.kindDefaults) > 0 {
 		out.Kinds = make(map[string]transport.KindDefaultDTO, len(c.kindDefaults))
 		for k, v := range c.kindDefaults {
-			out.Kinds[k] = transport.KindDefaultDTO{Provider: v.Provider, Model: v.Model}
+			out.Kinds[k] = transport.KindDefaultDTO{Provider: v.Provider, Model: v.Model, ThinkingEffort: v.ThinkingEffort}
 		}
 	}
 	return out, nil

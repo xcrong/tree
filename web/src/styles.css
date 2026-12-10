@@ -259,6 +259,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
  * 但不再设 background —— 色与形一律由 StatusBlock 出。 */
 .status-dot { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex-shrink: 0; }
 .statusbar select, .statusbar input { font-size: 12px; color: var(--tree-text-primary); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: 0; padding: 3px var(--tree-space-2); max-width: 220px; }
+.status-thinking-select { width: auto; }
 /* 状态栏用量：↑ 输入 ↓ 输出 Hit 缓存命中（SVG 箭头 + 紧凑 1.2k），读 Thread 元数据累计值 */
 .usage-stats { display: inline-flex; gap: 8px; align-items: center; }
 /* 状态栏工作区路径：当前会话 workspaces[0]，等宽小字，超长省略，悬停看全路径 */
@@ -374,8 +375,14 @@ textarea.set-input { resize: vertical; }
 .set-tab:hover { border-color: var(--tree-accent); color: var(--tree-text-primary); }
 .set-tab.is-active { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); color: var(--tree-accent); }
 .set-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--tree-space-2); min-width: 0; }
+.set-effort-row { align-items: center; }
+.set-effort-model { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--tree-text-primary); }
+.set-effort-select { width: auto; max-width: 180px; flex-shrink: 0; }
 .set-kindrow { display: grid; grid-template-columns: 72px 1fr 1fr; gap: var(--tree-space-2); align-items: center; min-width: 0; }
 .set-kindname { font-size: 12px; color: var(--tree-text-dim); white-space: nowrap; }
+/* 模型档案卡：缩进复用 set-card，内部卡再缩一级 */
+.set-profile-card { margin-left: var(--tree-space-2); border-style: dashed; }
+.set-profile-card .set-card-head { justify-content: space-between; }
 
 @media (max-width: 560px) {
   .dialog-mask { padding: var(--tree-space-2); }
@@ -411,6 +418,9 @@ textarea.set-input { resize: vertical; }
 .set-profile-meta { flex: 1; min-width: 0; }
 .set-profile-title { font-size: 14px; font-weight: 600; }
 .set-profile-select { max-width: 260px; }
+.set-profile-selects { display: flex; gap: var(--tree-space-2); align-items: center; flex-wrap: wrap; min-width: 0; }
+.set-profile-selects .set-profile-select { flex: 1 1 160px; min-width: 0; }
+.set-profile-selects .set-profile-thinking { flex: 0 1 130px; }
 @media (max-width: 720px) {
   .dialog.settings-dialog { max-width: 100%; }
   .set-delta-layout { flex-direction: column; max-height: none; }

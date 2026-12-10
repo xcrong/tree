@@ -28,7 +28,7 @@ import { collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDe
 import { useLiveFeed } from "./hooks/useLiveFeed";
 import { forgetScroll, useScrollMemory } from "./hooks/useScrollMemory";
 
-const OFFLINE: StatusInfo = { provider: "", model: "", backend: "后端不可达" };
+const OFFLINE: StatusInfo = { provider: "", model: "", thinkingEffort: "", backend: "后端不可达" };
 // 无增量时的空 buf：常量引用，避免每帧新建对象击穿下游 memo。
 const EMPTY_LIVE = { text: "", thinking: "", summary: "", tool: "" };
 
@@ -143,7 +143,8 @@ export default function App() {
         setProviders(ps);
         setStatus({
           provider: cur?.id ?? "",
-          model: cur?.model ?? "",
+          model: cur?.defaultModel ?? "",
+          thinkingEffort: "",
           backend: "connected（/api）",
         });
         setBranches(brs);
@@ -229,18 +230,19 @@ export default function App() {
   // 底栏=主模型：主会话显示其显式（无则回落运行时 current）；子会话显示其有效（工种值或父主模型，只读禁用）。
   useEffect(() => {
     if (!selected) return;
+    const effort = selected.thinkingEffort ?? "";
     if (selected.parentThreadId) {
-      // 子：工种值优先，否则父主模型。
-      const kd = defaults?.kinds?.[selected.kind] as { provider?: string; model?: string } | undefined;
+      // 子：工种值优先，否则父主模型；思考强度取该会话 DTO（spawn 时快照）。
+      const kd = defaults?.kinds?.[selected.kind] as { provider?: string; model?: string; thinkingEffort?: string } | undefined;
       if (kd?.provider) {
         const m = kd.model ?? "";
-        setStatus((s) => (s.provider === kd.provider && s.model === m ? s : { ...s, provider: kd.provider as string, model: m }));
+        setStatus((s) => (s.provider === kd.provider && s.model === m && s.thinkingEffort === effort ? s : { ...s, provider: kd.provider as string, model: m, thinkingEffort: effort }));
         return;
       }
       const parent = threads.find((x) => x.id === selected.parentThreadId);
       if (parent?.providerId) {
         const m = parent.model ?? "";
-        setStatus((s) => (s.provider === parent.providerId && s.model === m ? s : { ...s, provider: parent.providerId as string, model: m }));
+        setStatus((s) => (s.provider === parent.providerId && s.model === m && s.thinkingEffort === effort ? s : { ...s, provider: parent.providerId as string, model: m, thinkingEffort: effort }));
         return;
       }
       return;
@@ -248,14 +250,15 @@ export default function App() {
     const pid = selected.providerId;
     if (pid) {
       const m = selected.model ?? "";
-      setStatus((s) => (s.provider === pid && s.model === m ? s : { ...s, provider: pid, model: m }));
+      setStatus((s) => (s.provider === pid && s.model === m && s.thinkingEffort === effort ? s : { ...s, provider: pid, model: m, thinkingEffort: effort }));
       return;
     }
     const cur = providers.find((p) => p.current) ?? providers[0];
     if (cur) {
-      setStatus((s) => (s.provider === cur.id && s.model === cur.model ? s : { ...s, provider: cur.id, model: cur.model }));
+      const curModel = cur.defaultModel ?? "";
+      setStatus((s) => (s.provider === cur.id && s.model === curModel && s.thinkingEffort === effort ? s : { ...s, provider: cur.id, model: curModel, thinkingEffort: effort }));
     }
-  }, [selected?.id, selected?.providerId, selected?.model, selected?.parentThreadId, selected?.kind, providers, defaults, threads]);
+  }, [selected?.id, selected?.providerId, selected?.model, selected?.thinkingEffort, selected?.parentThreadId, selected?.kind, providers, defaults, threads]);
 
   // 选 Thread：切选中 + 补拉全量（选中项可能只有旧快照，直接渲染会缺块流）。
   const handleSelectThread = useCallback((id: string) => {
@@ -323,9 +326,11 @@ export default function App() {
       const parent = selected?.parentThreadId ? threads.find((x) => x.id === selected.parentThreadId) : undefined;
       const effProvider = parent?.providerId || (!selected?.parentThreadId ? selected?.providerId : undefined) || status.provider;
       const effModel = parent?.model || (!selected?.parentThreadId ? selected?.model : undefined) || status.model;
+      const effEffort = parent?.thinkingEffort ?? (!selected?.parentThreadId ? selected?.thinkingEffort : undefined) ?? status.thinkingEffort ?? "";
       const nt = await createThread(bid, {
         ...(effProvider ? { providerId: effProvider } : {}),
         ...(effModel ? { model: effModel } : {}),
+        thinkingEffort: effEffort,
       });
       setBranches((prev) => prev.map((b) => (b.id === bid ? { ...b, threadIds: [...b.threadIds, nt.id] } : b)));
       // 多筐并集：建筐展开（防收起看不见），新 Thread 直接并入，主视图切过去。
@@ -428,7 +433,11 @@ export default function App() {
         setStatus((s) => ({ ...s, backend: "子会话模型请在设置 Subagents 配" }));
         return;
       }
-      if (next.provider === status.provider && next.model === status.model) {
+      if (
+        next.provider === status.provider &&
+        next.model === status.model &&
+        (next.thinkingEffort ?? "") === (status.thinkingEffort ?? "")
+      ) {
         setStatus(next);
         return;
       }
@@ -436,25 +445,41 @@ export default function App() {
         setStatus(next);
         return;
       }
+      // 只改思考强度：不重切运行时快照，直接 PUT 三字段（provider/model 带现值以免误清/误改）。
+      if (next.provider === status.provider && next.model === status.model) {
+        if (!selectedThreadId) {
+          setStatus(next);
+          return;
+        }
+        try {
+          const updated = await setThreadProvider(selectedThreadId, next.provider, next.model, next.thinkingEffort ?? "");
+          setThreads((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+          setStatus(next);
+        } catch (e) {
+          setStatus({ ...status, backend: `思考强度未改：${toErrorMessage(e)}` });
+        }
+        return;
+      }
       try {
         const info = await switchProvider(next.provider, next.model ? next.model : undefined);
+        const infoModel = info.defaultModel ?? "";
         setProviders((prev) => {
           const updated = prev.map((p) => ({ ...p, current: p.id === info.id }));
           if (!updated.some((p) => p.id === info.id)) {
-            updated.push({ id: info.id, model: info.model, current: true });
+            updated.push({ id: info.id, defaultModel: infoModel, current: true });
           }
-          return updated.map((p) => (p.id === info.id ? { ...p, model: info.model } : p));
+          return updated.map((p) => (p.id === info.id ? { ...p, defaultModel: infoModel } : p));
         });
         if (selectedThreadId) {
           try {
-            const updated = await setThreadProvider(selectedThreadId, info.id, info.model);
+            const updated = await setThreadProvider(selectedThreadId, info.id, infoModel, next.thinkingEffort ?? "");
             setThreads((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
           } catch (e) {
-            setStatus({ ...next, provider: info.id, model: info.model, backend: `会话模型未改：${toErrorMessage(e)}` });
+            setStatus({ ...next, provider: info.id, model: infoModel, thinkingEffort: status.thinkingEffort ?? "", backend: `会话模型未改：${toErrorMessage(e)}` });
             return;
           }
         }
-        setStatus({ ...next, provider: info.id, model: info.model });
+        setStatus({ ...next, provider: info.id, model: infoModel });
       } catch {
         setStatus({ ...status, backend: "切换失败，见控制台" });
       }

@@ -174,20 +174,26 @@ func (e *Engine) CreateThread(ctx context.Context, title string, ws []session.Wo
 // CreateThreadWithProvider 同 CreateThread 并支持显式供应商/模型绑定。
 // 主会话只存显式（不物化工种默认）：主模型走底栏（显式 > 快照），
 // 工种默认只给子会话用，避免主线程误用 Worker 模型。
-func (e *Engine) CreateThreadWithProvider(_ context.Context, title string, ws []session.Workspace, providerID, model string) session.Thread {
+func (e *Engine) CreateThreadWithProvider(ctx context.Context, title string, ws []session.Workspace, providerID, model string) session.Thread {
+	return e.CreateThreadWithProviderEffort(ctx, title, ws, providerID, model, "")
+}
+
+// CreateThreadWithProviderEffort 同 CreateThreadWithProvider 并支持显式思考强度（存规范化值，空=自动）。
+func (e *Engine) CreateThreadWithProviderEffort(_ context.Context, title string, ws []session.Workspace, providerID, model, thinkingEffort string) session.Thread {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if strings.TrimSpace(title) == "" {
 		title = session.DefaultThreadTitle
 	}
 	t := &session.Thread{
-		ID:         e.nextThreadID(),
-		Kind:       session.KindWorker,
-		Title:      title,
-		Status:     session.StatusPending,
-		Workspaces: ws,
-		ProviderID: providerID,
-		Model:      model,
+		ID:             e.nextThreadID(),
+		Kind:           session.KindWorker,
+		Title:          title,
+		Status:         session.StatusPending,
+		Workspaces:     ws,
+		ProviderID:     providerID,
+		Model:          model,
+		ThinkingEffort: providers.NormalizeEffort(thinkingEffort),
 	}
 	e.threads[t.ID] = t
 	e.saveThreadLocked(t)
@@ -919,7 +925,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	var kind session.ThreadKind
 	var workspaces []session.Workspace
 	var msgs []session.Message
-	var providerID, model string
+	var providerID, model, thinkingEffort string
 	var storeDir string
 	isThread := false
 	exists := false
@@ -928,6 +934,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 		isThread = true
 		kind = t.Kind
 		providerID, model = t.ProviderID, t.Model
+		thinkingEffort = t.ThinkingEffort
 		storeDir = e.storeDir
 		workspaces = append([]session.Workspace(nil), t.Workspaces...)
 		msgs = append([]session.Message(nil), t.Messages...)
@@ -942,6 +949,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 		isThread = false
 		kind = s.Kind
 		providerID, model = s.ProviderID, s.Model
+		thinkingEffort = s.ThinkingEffort
 		storeDir = e.storeDir
 		workspaces = append([]session.Workspace(nil), s.Workspaces...)
 		msgs = append([]session.Message(nil), s.Messages...)
@@ -956,7 +964,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	if !exists {
 		return nil
 	}
-	view := session.Thread{ID: threadID, Kind: kind, ProviderID: providerID, Model: model}
+	view := session.Thread{ID: threadID, Kind: kind, ProviderID: providerID, Model: model, ThinkingEffort: thinkingEffort}
 	_, reqModel := e.resolveBinding(view)
 	var out []providers.Message
 	if instr := loadInstructions(workspaces); instr != "" {
@@ -1005,7 +1013,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 		}
 		tdefs = append(tdefs, providers.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
 	}
-	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs}
+	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: providers.NormalizeEffort(thinkingEffort)}
 }
 
 func (e *Engine) appendAssistant(threadID string, msg providers.Message) {

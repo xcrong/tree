@@ -2,7 +2,7 @@
 // Tab：LLM Providers（供应商增删改/拉模型）+ Subagents（只配子会话工种默认，主模型走底栏）。
 // 其余 General/Appearance 等仅占位，保持布局像 Delta，不过度实现。
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   createProvider,
   deleteProvider,
@@ -13,15 +13,24 @@ import {
   toErrorMessage,
   updateProvider,
 } from "../api/client";
-import type { DefaultsInfo, ProviderInfo, ProviderModelsResult, ThreadKind } from "../types";
+import type {
+  DefaultsInfo,
+  ModelDetailDTO,
+  ModelProfileDTO,
+  ProviderInfo,
+  ProviderModelsResult,
+  ThreadKind,
+} from "../types";
 import ProviderCard from "./settings/ProviderCard";
 import ProviderForm from "./settings/ProviderForm";
 import DefaultsSection from "./settings/DefaultsSection";
 import {
   EMPTY_FORM,
-  parseModelsText,
-  modelsToText,
+  boolPtrToTri,
+  parseThinkingText,
   splitKeySource,
+  thinkingToText,
+  triToBoolPtr,
   type FormState,
   type KeyTab,
 } from "./settings/providerUtils";
@@ -53,6 +62,35 @@ const NAV_AGENTS: { id: SettingsTab; label: string }[] = [
   { id: "skills", label: "Skills" },
   { id: "mcp", label: "MCP" },
 ];
+
+function formFromProvider(p: ProviderInfo): FormState {
+  const ks = splitKeySource(p.keySource);
+  return {
+    id: p.id,
+    kind: p.kind || "chat",
+    baseUrl: p.baseUrl || "",
+    apiKey: "",
+    apiKeyEnv: ks.env,
+    apiKeyFile: ks.file,
+    defaultModel: p.defaultModel || "",
+    profiles: (p.modelProfiles ?? []).map((pr) => ({
+      id: pr.id,
+      contextTokens: pr.contextTokens ? String(pr.contextTokens) : "",
+      maxOutputTokens: pr.maxOutputTokens ? String(pr.maxOutputTokens) : "",
+      thinkingOptions: thinkingToText(pr.thinkingOptions),
+      parallelToolCalls: boolPtrToTri(pr.parallelToolCalls),
+      systemPromptUpdates: boolPtrToTri(pr.systemPromptUpdates),
+    })),
+  };
+}
+
+function detailToDTO(d: ModelDetailDTO): ModelProfileDTO {
+  const out: ModelProfileDTO = { id: d.model };
+  if (d.contextTokens) out.contextTokens = d.contextTokens;
+  if (d.maxOutputTokens) out.maxOutputTokens = d.maxOutputTokens;
+  if (d.reasoningLevels && d.reasoningLevels.length > 0) out.thinkingOptions = [...d.reasoningLevels];
+  return out;
+}
 
 export default function Settings({
   online,
@@ -129,7 +167,7 @@ export default function Settings({
 
   const openCreate = () => {
     setEditingId(null);
-    setForm({ ...EMPTY_FORM });
+    setForm({ ...EMPTY_FORM, profiles: [] });
     setKeyTab("secret");
     setFormError("");
     setFormOpen(true);
@@ -138,16 +176,7 @@ export default function Settings({
   const openEdit = (p: ProviderInfo) => {
     setEditingId(p.id);
     const ks = splitKeySource(p.keySource);
-    setForm({
-      id: p.id,
-      kind: p.kind || "chat",
-      baseUrl: p.baseUrl || "",
-      model: p.model || "",
-      modelsText: modelsToText(p.models),
-      apiKey: "",
-      apiKeyEnv: ks.env,
-      apiKeyFile: ks.file,
-    });
+    setForm({ ...formFromProvider(p), apiKeyEnv: ks.env, apiKeyFile: ks.file });
     setKeyTab(ks.tab);
     setFormError("");
     setFormOpen(true);
@@ -156,7 +185,7 @@ export default function Settings({
   const closeForm = () => {
     setFormOpen(false);
     setEditingId(null);
-    setForm({ ...EMPTY_FORM });
+    setForm({ ...EMPTY_FORM, profiles: [] });
     setFormError("");
   };
 
@@ -169,10 +198,58 @@ export default function Settings({
       setFormError("id 为空");
       return;
     }
+    if (form.profiles.length === 0) {
+      setFormError("至少 1 个模型档案（点 Add Model 新增）");
+      return;
+    }
+    // 逐卡校验：ID 非空去重；数字非法报错不提交。
+    const seen = new Set<string>();
+    const dtos: ModelProfileDTO[] = [];
+    for (let i = 0; i < form.profiles.length; i++) {
+      const pf = form.profiles[i];
+      const pid = pf.id.trim();
+      if (pid === "") {
+        setFormError(`档案 ${i + 1} ID 为空`);
+        return;
+      }
+      if (seen.has(pid)) {
+        setFormError(`档案 ID 重复：${pid}`);
+        return;
+      }
+      seen.add(pid);
+      const dto: ModelProfileDTO = { id: pid };
+      if (pf.contextTokens.trim() !== "") {
+        const n = Number(pf.contextTokens.trim());
+        if (!Number.isInteger(n) || n < 0) {
+          setFormError(`档案 ${pid} Maximum Tokens 非法：${pf.contextTokens}`);
+          return;
+        }
+        if (n > 0) dto.contextTokens = n;
+      }
+      if (pf.maxOutputTokens.trim() !== "") {
+        const n = Number(pf.maxOutputTokens.trim());
+        if (!Number.isInteger(n) || n < 0) {
+          setFormError(`档案 ${pid} Maximum Output Tokens 非法：${pf.maxOutputTokens}`);
+          return;
+        }
+        if (n > 0) dto.maxOutputTokens = n;
+      }
+      const opts = parseThinkingText(pf.thinkingOptions);
+      if (opts.length > 0) dto.thinkingOptions = opts;
+      const ptc = triToBoolPtr(pf.parallelToolCalls);
+      if (ptc !== undefined) dto.parallelToolCalls = ptc;
+      const spu = triToBoolPtr(pf.systemPromptUpdates);
+      if (spu !== undefined) dto.systemPromptUpdates = spu;
+      dtos.push(dto);
+    }
+    const defTrim = form.defaultModel.trim();
+    if (defTrim !== "" && !seen.has(defTrim)) {
+      setFormError(`默认模型 ${defTrim} 不在档案中`);
+      return;
+    }
     setSaving(true);
     setFormError("");
     try {
-      const models = parseModelsText(form.modelsText);
       const keyPayload =
         keyTab === "secret"
           ? form.apiKey !== ""
@@ -190,16 +267,16 @@ export default function Settings({
           id: form.id.trim(),
           kind: form.kind,
           baseUrl: form.baseUrl.trim(),
-          model: form.model.trim(),
-          ...(models.length > 0 ? { models } : {}),
+          defaultModel: defTrim !== "" ? defTrim : null,
+          modelProfiles: dtos,
           ...keyPayload,
         });
       } else {
         await updateProvider(editingId, {
           kind: form.kind,
           baseUrl: form.baseUrl.trim(),
-          model: form.model.trim(),
-          models,
+          defaultModel: defTrim,
+          modelProfiles: dtos,
           ...keyPayload,
         });
       }
@@ -236,11 +313,10 @@ export default function Settings({
     setModelsError((m) => ({ ...m, [p.id]: "" }));
     try {
       const r = await fetchProviderModels(p.id);
+      // 整包（含 details）按 providerId 索引存，编辑表单与卡片发现展示共用。
       setModelsMap((m) => ({ ...m, [p.id]: r }));
       setPickSel((prev) =>
-        prev[p.id] === undefined
-          ? { ...prev, [p.id]: (p.models ?? []).filter((m) => r.models.includes(m)) }
-          : prev,
+        prev[p.id] === undefined ? { ...prev, [p.id]: [...r.models] } : prev,
       );
     } catch (e) {
       setModelsError((m) => ({ ...m, [p.id]: toErrorMessage(e) }));
@@ -256,14 +332,21 @@ export default function Settings({
     });
   };
 
+  // 快捷：设默认模型（defaultModel）。目标不在档案时自动补一张最小档案再一起提交，
+  // 否则后端 400（default_model 不在档案中）。
   const handlePickDefault = async (p: ProviderInfo, m: string) => {
     setModelBusy((b) => ({ ...b, [p.id]: true }));
     try {
+      const profiles: ModelProfileDTO[] = [...(p.modelProfiles ?? [])];
+      if (!profiles.some((x) => x.id === m)) {
+        const d = (modelsMap[p.id]?.details ?? []).find((x) => x.model === m);
+        profiles.push(d ? detailToDTO(d) : { id: m });
+      }
       await updateProvider(p.id, {
-        kind: p.kind || "chat",
-        baseUrl: (p.baseUrl || "").trim(),
-        model: m,
-        ...(p.models ? { models: p.models } : {}),
+        kind: "",
+        baseUrl: "",
+        defaultModel: m,
+        modelProfiles: profiles,
       });
       await refreshProviders();
       setModelsError((m0) => ({ ...m0, [p.id]: "" }));
@@ -274,15 +357,26 @@ export default function Settings({
     }
   };
 
+  // 快捷：将勾选模型的发现详情写入档案（已存在行不覆盖；缺发现行则只建最小 ID 行）。
   const handleWriteModels = async (p: ProviderInfo) => {
     const sel = pickSel[p.id] ?? [];
+    if (sel.length === 0) {
+      setModelsError((m0) => ({ ...m0, [p.id]: "先勾选要写入档案的模型" }));
+      return;
+    }
     setModelBusy((b) => ({ ...b, [p.id]: true }));
     try {
+      const details = modelsMap[p.id]?.details ?? [];
+      const profiles: ModelProfileDTO[] = [...(p.modelProfiles ?? [])];
+      for (const m of sel) {
+        if (profiles.some((x) => x.id === m)) continue;
+        const d = details.find((x) => x.model === m);
+        profiles.push(d ? detailToDTO(d) : { id: m });
+      }
       await updateProvider(p.id, {
-        kind: p.kind || "chat",
-        baseUrl: (p.baseUrl || "").trim(),
-        model: (p.model || "").trim(),
-        models: sel,
+        kind: "",
+        baseUrl: "",
+        modelProfiles: profiles,
       });
       await refreshProviders();
       setModelsError((m0) => ({ ...m0, [p.id]: "" }));
@@ -312,23 +406,13 @@ export default function Settings({
     }
   };
 
-  const setKindDefault = (kind: ThreadKind, patch: Partial<{ provider: string; model: string }>) =>
+  const setKindDefault = (kind: ThreadKind, patch: Partial<{ provider: string; model: string; thinkingEffort: string }>) =>
     setDefaultsState((d) => {
       const base: DefaultsInfo = d ?? { provider: "", kinds: {} };
       const prev = base.kinds?.[kind] ?? { provider: "", model: "" };
       return { ...base, kinds: { ...(base.kinds ?? {}), [kind]: { ...prev, ...patch } } };
     });
 
-  const drawerModelOptions = (() => {
-    const set = new Set<string>();
-    for (const m of parseModelsText(form.modelsText)) set.add(m);
-    const editingProvider = editingId !== null ? providers.find((p) => p.id === editingId) : undefined;
-    if (editingProvider) {
-      for (const m of editingProvider.models ?? []) set.add(m);
-      for (const m of modelsMap[editingProvider.id]?.models ?? []) set.add(m);
-    }
-    return [...set].filter((m) => m !== "");
-  })();
   const editingSecretNote = (() => {
     const editingProvider = editingId !== null ? providers.find((p) => p.id === editingId) : undefined;
     return splitKeySource(editingProvider?.keySource).secretNote;
@@ -436,7 +520,7 @@ export default function Settings({
                   editingId={editingId}
                   saving={saving}
                   formError={formError}
-                  drawerModelOptions={drawerModelOptions}
+                  fetchedDetails={editingId !== null ? modelsMap[editingId]?.details : undefined}
                   editingSecretNote={editingSecretNote}
                   onSubmit={() => void handleSubmit()}
                   onClose={closeForm}

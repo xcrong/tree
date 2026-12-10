@@ -102,7 +102,7 @@ func runServe(addr, staticDir string, open bool) error {
 	}
 
 	ctl := &ProviderCtl{
-		all: provs, current: cp.ID, model: cp.Model, cfgPath: cfgPath,
+		all: provs, current: cp.ID, model: cp.DefaultModel, cfgPath: cfgPath,
 		swap: eng.SetProvider, eng: eng,
 		defaultProvider: cfg.DefaultProvider, defaultModel: cfg.DefaultModel,
 		kindDefaults: cfg.KindDefaults,

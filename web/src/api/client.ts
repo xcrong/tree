@@ -6,18 +6,18 @@
 //     path 为空=临时会话；非空须绝对路径已存在目录否则 400；空标题取 path Base 或“临时会话”）
 //   GET    /api/branches/{branchId} -> Branch
 //   DELETE /api/branches/{branchId} -> 级联删筐下整棵子树（跑中整单 409，不存在 404）
-//   POST   /api/branches/{branchId}/threads {title?,providerId?,model?} -> 201 Thread 全量
+//   POST   /api/branches/{branchId}/threads {title?,providerId?,model?,thinkingEffort?} -> 201 Thread 全量
 //     （无 workspaces 入参，工作区后端从 Branch 快照派生，空筐兜底 /tmp/tree）
 //   GET    /api/threads/{id} -> Thread/SubThread 全量（共用 th_ 序列，先主后子）
 //   POST   /api/threads/{id}/prompt {blocks:[{kind,text?/imageId?}]} -> {taskId}（唯一图文入口，按序落盘）
 //   POST   /api/threads/{id}/interrupt
 //   DELETE /api/threads/{id}（Thread 级联删整棵子树，先子后父逐条发 thread.deleted）
 //   POST   /api/threads/{id}/archive {archived}
-//   GET    /api/providers -> [{id,model,current,kind,baseUrl,models,keySource}]
-//   POST   /api/providers {id,kind,baseUrl,model,models?,apiKey?,apiKeyEnv?,apiKeyFile?} -> 201
-//   PUT    /api/providers/:id 同体更新（三 Key 全空=保持原 Key）
+//   GET    /api/providers -> [{id,current,kind,baseUrl,keySource,defaultModel,modelProfiles}]
+//   POST   /api/providers {id,kind,baseUrl,defaultModel?,modelProfiles?,apiKey?,apiKeyEnv?,apiKeyFile?} -> 201
+//   PUT    /api/providers/:id 同体更新（DefaultModel/ModelProfiles 指针语义：nil=保持，空串/空数组按替换；三 Key 全空=保持原 Key）
 //   DELETE /api/providers/:id
-//   GET    /api/providers/:id/models -> {models,source,error?}
+//   GET    /api/providers/{id}/models -> {models,source,error?,details?}（details 仅上游成功时有，含 reasoning/reasoningLevels/contextTokens/maxOutputTokens）
 //   POST   /api/providers/current {id, model?}
 //   GET    /api/config/defaults
 //   PUT    /api/config/defaults
@@ -150,6 +150,7 @@ function toThread(raw: any): Thread {
     workspaces: Array.isArray(r.workspaces) ? r.workspaces.map(toWorkspace) : [],
     ...(typeof r.providerId === "string" && r.providerId !== "" ? { providerId: r.providerId } : {}),
     ...(typeof r.model === "string" && r.model !== "" ? { model: r.model } : {}),
+    thinkingEffort: typeof r.thinkingEffort === "string" ? r.thinkingEffort : "",
     ...(hasUsage ? { usage } : {}),
   };
 }
@@ -242,12 +243,14 @@ export function createThread(
     title?: string;
     providerId?: string;
     model?: string;
+    thinkingEffort?: string;
   },
 ): Promise<Thread> {
   const body: Record<string, unknown> = {};
   if (input.title !== undefined) body.title = input.title;
   if (input.providerId) body.providerId = input.providerId;
   if (input.model) body.model = input.model;
+  if (input.thinkingEffort !== undefined) body.thinkingEffort = input.thinkingEffort;
   return req<any>(`/api/branches/${encodeURIComponent(branchId)}/threads`, {
     method: "POST",
     body: JSON.stringify(body),
@@ -368,12 +371,14 @@ export function switchProvider(id: string, model?: string): Promise<ProviderInfo
   });
 }
 
-// 更新会话显式模型绑定：PUT /api/threads/{id}/provider {providerId?,model?}。
-// 空=清除回落；成功 200 回完整会话，失败抛后端 {error} 原文。
-export function setThreadProvider(id: string, providerId: string, model: string): Promise<Thread> {
+// 更新会话显式模型绑定：PUT /api/threads/{id}/provider {providerId,model,thinkingEffort?}。
+// thinkingEffort 未传=不动、""=清除回自动；调用方须三字段一起传。失败抛后端 {error} 原文。
+export function setThreadProvider(id: string, providerId: string, model: string, thinkingEffort?: string): Promise<Thread> {
+  const body: Record<string, unknown> = { providerId, model };
+  if (thinkingEffort !== undefined) body.thinkingEffort = thinkingEffort;
   return req<any>(`/api/threads/${encodeURIComponent(id)}/provider`, {
     method: "PUT",
-    body: JSON.stringify({ providerId, model }),
+    body: JSON.stringify(body),
   }).then(toThread);
 }
 

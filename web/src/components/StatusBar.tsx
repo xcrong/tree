@@ -3,8 +3,8 @@
 // usage 读选中 Thread 元数据 usage（累计值，后端落盘），展示为上箭头输入下箭头输出 Hit 缓存命中，
 // 紧凑格式 1.2k/23.4k，箭头一律 SVG（禁用 unicode 箭头），无数据时占位“—”。
 // 空闲 connected 不占文案只留圆点；running/失败/离线等才显示文字，避免文案跳动.
-// 选项全部来自后端 GET /api/providers（每个供应商 × 其有效模型列表，去重合并 model 置首位；
-// 无模型数据的供应商仅一项“id / （默认）”），文案格式 `provider / model`；
+// 选项全部来自后端 GET /api/providers（每个供应商 × 其有效模型列表，去重合并 defaultModel 置首位；
+// 无档案的供应商仅一项“id / （默认）”），文案格式 `provider / model`；
 // 当前生效项沿用后端 current 口径（provider 对且 model 对），由 App 传入的 status 回显；
 // 离线时下拉仅占位（“—”），不提供可选手感。
 // 主题（浅色/深色/跟随系统）：localStorage key tree.theme 持久化，
@@ -13,6 +13,7 @@
 
 import { useEffect, useState, type ChangeEvent } from "react";
 import type { ProviderInfo, Status, ThreadUsage } from "../types";
+import { profileThinkingOptions, thinkingOptionsForModel } from "../thinking";
 import { StatusBlock } from "./PixelBlock";
 
 export type ThemeMode = "light" | "dark" | "system";
@@ -47,6 +48,7 @@ export function initTheme(): void {
 export interface StatusInfo {
   provider: string;
   model: string;
+  thinkingEffort: string;
   backend: string;
 }
 
@@ -144,7 +146,7 @@ interface Combo {
   value: string;
 }
 
-// 有效模型列表：model 与 models[] 去重合并，model 置首位，空串过滤。
+// 有效模型列表：defaultModel 与 modelProfiles[].id 去重合并，defaultModel 置首位，空串过滤。
 function effectiveModels(p: ProviderInfo): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -154,8 +156,8 @@ function effectiveModels(p: ProviderInfo): string[] {
       out.push(m);
     }
   };
-  push(p.model);
-  for (const m of p.models ?? []) push(m);
+  push(p.defaultModel);
+  for (const pr of p.modelProfiles ?? []) push(pr.id);
   return out;
 }
 
@@ -241,7 +243,11 @@ export default function StatusBar({
     onChange({ ...status, provider: providerId, model });
   };
 
-  // 统一底栏：空闲 connected 不占文案，只留圆点；running/失败/离线等才显示文字。
+  // 思考强度选项：当前模型的档案 ThinkingOptions 优先（第一项即默认，原样透传，仅前置自动），
+  // 档案缺失/空档位时回落发现档位（本栏无 details 源，直接回落内置表；表单内有 details 时走 details）。
+  const statusProvider = (providers ?? []).find((x) => x.id === status.provider);
+  const profOpts = profileThinkingOptions(statusProvider?.modelProfiles, status.model ?? "");
+  const thinkingOpts = thinkingOptionsForModel(undefined, status.model ?? "", profOpts);
   // connected 空闲=绿，running/tool/重试=蓝，后端不可达/失败=红，离线=灰。
   const backendText = status.backend || "—";
   const isIdle = backendText === "connected（/api）";
@@ -332,6 +338,27 @@ export default function StatusBar({
             {combos.map((c) => (
               <option key={c.value} value={c.value}>
                 {c.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label
+          className="status-item"
+          title={disabled ? (disabledHint || "子会话思考强度请在设置 Subagents 配") : "思考强度（主会话；子会话在设置 Subagents 配）"}
+        >
+          <select
+            className="status-thinking-select"
+            value={status.thinkingEffort ?? ""}
+            onChange={(e) => onChange({ ...status, thinkingEffort: e.target.value })}
+            disabled={!live || !!disabled}
+            aria-label="思考强度"
+          >
+            {(thinkingOpts.some((o) => o.value === (status.thinkingEffort ?? ""))
+              ? thinkingOpts
+              : [{ value: status.thinkingEffort ?? "", label: status.thinkingEffort ?? "" }, ...thinkingOpts]
+            ).map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
               </option>
             ))}
           </select>

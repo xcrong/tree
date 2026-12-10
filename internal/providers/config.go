@@ -24,34 +24,86 @@ const (
 // CustomProvider 是用户自定义供应商配置。
 // Key 三选一，优先级：api_key（明文） > api_key_file > api_key_env。
 // 明文直写允许（抄 OpenCode），但 Build 时 warn，且 Redacted/日志永不吐明文。
+// DefaultModel 为该供应商默认模型（必须命中 ModelProfiles 中某一档案 ID，空=未设）。
 type CustomProvider struct {
-	ID         string
-	Kind       ProviderKind
-	BaseURL    string
-	Model      string
-	Models     []string
-	APIKey     string
-	APIKeyEnv  string
-	APIKeyFile string
+	ID            string
+	Kind          ProviderKind
+	BaseURL       string
+	DefaultModel  string
+	APIKey        string
+	APIKeyEnv     string
+	APIKeyFile    string
+	ModelProfiles []ModelProfile
 }
 
-// EffectiveModels 返回去重合并后的可用模型列表：Model 非空时保留第一位，
-// 再按顺序追加 Models 中未出现过的非空项。
-func (c CustomProvider) EffectiveModels() []string {
-	seen := map[string]bool{}
-	var out []string
-	add := func(m string) {
-		if strings.TrimSpace(m) == "" || seen[m] {
-			return
-		}
-		seen[m] = true
-		out = append(out, m)
+// ModelProfile 是单模型结构化档案（落盘 config.toml 的 model_profiles）。
+// ThinkingOptions 第一项=该模型默认思考档位（可含 "on" 二进制档或网关自定义档位）；
+// ParallelToolCalls/SystemPromptUpdates 为 *bool：nil=未知。本轮 SystemPromptUpdates
+// 只存/透传，不改变系统提示注入行为。
+type ModelProfile struct {
+	ID                  string
+	ContextTokens       int
+	MaxOutputTokens     int
+	ThinkingOptions     []string
+	ParallelToolCalls   *bool
+	SystemPromptUpdates *bool
+}
+
+// cloneBoolPtr 深拷 *bool（nil 原样）。
+func cloneBoolPtr(b *bool) *bool {
+	if b == nil {
+		return nil
 	}
-	add(c.Model)
-	for _, m := range c.Models {
-		add(m)
+	v := *b
+	return &v
+}
+
+// Normalized 返回规范化副本：ID TrimSpace；档位逐个 NormalizeEffort（仅 trim+小写，
+// 不按白名单过滤未知网关值）、去空、去重保序。Context/MaxOutput 原样保留
+// （负数由 Validate 报错，此处不归零）。
+func (p ModelProfile) Normalized() ModelProfile {
+	out := ModelProfile{
+		ID:                  strings.TrimSpace(p.ID),
+		ContextTokens:       p.ContextTokens,
+		MaxOutputTokens:     p.MaxOutputTokens,
+		ParallelToolCalls:   cloneBoolPtr(p.ParallelToolCalls),
+		SystemPromptUpdates: cloneBoolPtr(p.SystemPromptUpdates),
+	}
+	seen := map[string]bool{}
+	for _, opt := range p.ThinkingOptions {
+		n := NormalizeEffort(opt)
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		out.ThinkingOptions = append(out.ThinkingOptions, n)
 	}
 	return out
+}
+
+// normalizedModelProfiles 返回规范化副本列表（空回 nil）。
+func normalizedModelProfiles(in []ModelProfile) []ModelProfile {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]ModelProfile, 0, len(in))
+	for _, p := range in {
+		out = append(out, p.Normalized())
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// ProfileFor 精确匹配 ID 取档案，找不到回 nil。
+func (c CustomProvider) ProfileFor(model string) *ModelProfile {
+	return profileForModel(c.ModelProfiles, model)
+}
+
+// normalizeProviderProfiles 就地规范化 ModelProfiles。
+func normalizeProviderProfiles(c *CustomProvider) {
+	c.ModelProfiles = normalizedModelProfiles(c.ModelProfiles)
 }
 
 // KeySource 是 keySource 的导出别名（脱敏展示用，不含明文）。
@@ -84,11 +136,43 @@ func (c CustomProvider) Validate() error {
 	if strings.TrimSpace(c.BaseURL) == "" {
 		return fmt.Errorf("供应商 %s BaseURL 为空", c.ID)
 	}
-	if len(c.EffectiveModels()) == 0 {
-		return fmt.Errorf("供应商 %s Model 为空", c.ID)
-	}
 	if c.APIKey == "" && c.APIKeyFile == "" && c.APIKeyEnv == "" {
 		return fmt.Errorf("供应商 %s 未配置 Key（三选一：api_key|api_key_file|api_key_env）", c.ID)
+	}
+	if len(c.ModelProfiles) == 0 {
+		return fmt.Errorf("供应商 %s 未配置模型档案（model_profiles 为空）", c.ID)
+	}
+	if strings.TrimSpace(c.DefaultModel) != "" && profileForModel(c.ModelProfiles, c.DefaultModel) == nil {
+		return fmt.Errorf("供应商 %s default_model %q 不在模型档案中", c.ID, c.DefaultModel)
+	}
+	seenProfiles := map[string]bool{}
+	for _, p := range c.ModelProfiles {
+		pid := strings.TrimSpace(p.ID)
+		if pid == "" {
+			return fmt.Errorf("供应商 %s model_profiles 档案 ID 为空", c.ID)
+		}
+		if seenProfiles[pid] {
+			return fmt.Errorf("供应商 %s model_profiles 档案重复 %s", c.ID, pid)
+		}
+		seenProfiles[pid] = true
+		if p.ContextTokens < 0 {
+			return fmt.Errorf("供应商 %s model_profiles[%s] context_tokens 为负 %d", c.ID, pid, p.ContextTokens)
+		}
+		if p.MaxOutputTokens < 0 {
+			return fmt.Errorf("供应商 %s model_profiles[%s] max_output_tokens 为负 %d", c.ID, pid, p.MaxOutputTokens)
+		}
+		for _, opt := range p.ThinkingOptions {
+			n := NormalizeEffort(opt)
+			if n == "" {
+				return fmt.Errorf("供应商 %s model_profiles[%s] thinking_options 含空项", c.ID, pid)
+			}
+			if len([]rune(n)) > 32 {
+				return fmt.Errorf("供应商 %s model_profiles[%s] thinking_options 档位过长 %q", c.ID, pid, opt)
+			}
+			if strings.ContainsAny(n, " \t\n\r,") || strings.Contains(n, ",") {
+				return fmt.Errorf("供应商 %s model_profiles[%s] thinking_options 档位非法 %q", c.ID, pid, opt)
+			}
+		}
 	}
 	return nil
 }
@@ -122,8 +206,8 @@ func (c CustomProvider) ResolveKey() (key string, plain bool, err error) {
 
 // Redacted 脱敏展示，不泄露密钥。
 func (c CustomProvider) Redacted() string {
-	return fmt.Sprintf("CustomProvider{ID:%s Kind:%s BaseURL:%s Model:%s key:%s}",
-		c.ID, c.Kind, c.BaseURL, c.Model, c.keySource())
+	return fmt.Sprintf("CustomProvider{ID:%s Kind:%s BaseURL:%s DefaultModel:%s key:%s}",
+		c.ID, c.Kind, c.BaseURL, c.DefaultModel, c.keySource())
 }
 
 // Build 按 Kind 构造真 Provider（net/http+SSE，无 Fake）。
@@ -140,19 +224,20 @@ func (c CustomProvider) Build(client *http.Client) (Provider, error) {
 		slog.Warn("供应商使用明文 api_key", "id", c.ID, "hint", "建议改用 api_key_env 或 api_key_file")
 	}
 	base := strings.TrimRight(c.BaseURL, "/")
-	model := c.Model
-	if model == "" {
-		if eff := c.EffectiveModels(); len(eff) > 0 {
-			model = eff[0]
-		}
-	}
+	model := strings.TrimSpace(c.DefaultModel)
 	switch c.Kind {
 	case KindChat:
-		return NewChatProvider(base, model, key, client), nil
+		p := NewChatProvider(base, model, key, client)
+		p.ModelProfiles = normalizedModelProfiles(c.ModelProfiles)
+		return p, nil
 	case KindResponses:
-		return NewResponsesProvider(base, model, key, client), nil
+		p := NewResponsesProvider(base, model, key, client)
+		p.ModelProfiles = normalizedModelProfiles(c.ModelProfiles)
+		return p, nil
 	case KindAnthropic:
-		return NewAnthropicProvider(base, model, key, client), nil
+		p := NewAnthropicProvider(base, model, key, client)
+		p.ModelProfiles = normalizedModelProfiles(c.ModelProfiles)
+		return p, nil
 	}
 	return nil, fmt.Errorf("未知供应商种类 %q", c.Kind)
 }
@@ -162,25 +247,42 @@ func (c CustomProvider) Build(client *http.Client) (Provider, error) {
 //	[providers.magpie]
 //	kind = "responses"
 //	base_url = "http://127.0.0.1:3425"
-//	model = "group/great"
 //	api_key = "..." | api_key_env = "..." | api_key_file = "..."
+//	default_model = "group/great"
+//	[[providers.magpie.model_profiles]]
+//	id = "group/great"
+//	context_tokens = 200000
+//	max_output_tokens = 32000
+//	thinking_options = ["low", "medium", "high"]
+//	parallel_tool_calls = false
 //
 //	[defaults]
 //	provider = "magpie"
+//
+
+type fileModelProfile struct {
+	ID                  string   `toml:"id"`
+	ContextTokens       int      `toml:"context_tokens,omitempty"`
+	MaxOutputTokens     int      `toml:"max_output_tokens,omitempty"`
+	ThinkingOptions     []string `toml:"thinking_options,omitempty"`
+	ParallelToolCalls   *bool    `toml:"parallel_tool_calls,omitempty"`
+	SystemPromptUpdates *bool    `toml:"system_prompt_updates,omitempty"`
+}
 
 type fileProvider struct {
-	Kind       string   `toml:"kind"`
-	BaseURL    string   `toml:"base_url"`
-	Model      string   `toml:"model"`
-	Models     []string `toml:"models,omitempty"`
-	APIKey     string   `toml:"api_key,omitempty"`
-	APIKeyEnv  string   `toml:"api_key_env,omitempty"`
-	APIKeyFile string   `toml:"api_key_file,omitempty"`
+	Kind          string             `toml:"kind"`
+	BaseURL       string             `toml:"base_url"`
+	APIKey        string             `toml:"api_key,omitempty"`
+	APIKeyEnv     string             `toml:"api_key_env,omitempty"`
+	APIKeyFile    string             `toml:"api_key_file,omitempty"`
+	DefaultModel  string             `toml:"default_model,omitempty"`
+	ModelProfiles []fileModelProfile `toml:"model_profiles,omitempty"`
 }
 
 type fileKindDefault struct {
-	Provider string `toml:"provider,omitempty"`
-	Model    string `toml:"model,omitempty"`
+	Provider       string `toml:"provider,omitempty"`
+	Model          string `toml:"model,omitempty"`
+	ThinkingEffort string `toml:"thinking_effort,omitempty"`
 }
 
 type fileDefaults struct {
@@ -196,8 +298,9 @@ type fileConfig struct {
 
 // ProviderRef 是 defaults.kinds.<kind> 的供应商+模型引用。
 type ProviderRef struct {
-	Provider string
-	Model    string
+	Provider       string
+	Model          string
+	ThinkingEffort string
 }
 
 // Config 是完整配置文件（LoadConfigFileFull / SaveConfigFile 共用）。
@@ -231,6 +334,9 @@ func ValidateKindDefaults(kd map[string]ProviderRef, provs []CustomProvider) err
 		if !validKinds[kind] {
 			return fmt.Errorf("defaults.kinds kind 非法 %q，应为 worker|scout|reviewer", kind)
 		}
+		if !ValidEffort(ref.ThinkingEffort) {
+			return fmt.Errorf("defaults.kinds.%s thinking_effort 非法 %q，应为空或 off|none|minimal|low|medium|high|xhigh|max", kind, ref.ThinkingEffort)
+		}
 		if ref.Provider == "" {
 			continue
 		}
@@ -244,17 +350,6 @@ func ValidateKindDefaults(kd map[string]ProviderRef, provs []CustomProvider) err
 	return nil
 }
 
-func normalizeProviderModel(c *CustomProvider) {
-	if strings.TrimSpace(c.Model) == "" {
-		for _, m := range c.Models {
-			if strings.TrimSpace(m) != "" {
-				c.Model = m
-				break
-			}
-		}
-	}
-}
-
 // DefaultConfigPath 返回 ~/.config/tree/config.toml。
 func DefaultConfigPath() (string, error) {
 	home, err := os.UserHomeDir()
@@ -264,7 +359,9 @@ func DefaultConfigPath() (string, error) {
 	return filepath.Join(home, ".config", "tree", "config.toml"), nil
 }
 
-// LoadConfigFileFull 解析 TOML 全量（含 models 与 kind defaults）。
+// LoadConfigFileFull 解析 TOML 全量（含模型档案与 kind defaults）。
+// 旧键 model/models/thinking_effort/model_efforts 无对应字段，直接忽略；
+// 无档案的旧配置由 Validate 报错提示重配。
 func LoadConfigFileFull(path string) (Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -276,11 +373,20 @@ func LoadConfigFileFull(path string) (Config, error) {
 	}
 	var out []CustomProvider
 	for id, fp := range fc.Providers {
-		c := CustomProvider{
-			ID: id, Kind: ProviderKind(fp.Kind), BaseURL: fp.BaseURL, Model: fp.Model, Models: fp.Models,
-			APIKey: fp.APIKey, APIKeyEnv: fp.APIKeyEnv, APIKeyFile: fp.APIKeyFile,
+		var profiles []ModelProfile
+		for _, fp2 := range fp.ModelProfiles {
+			profiles = append(profiles, ModelProfile{
+				ID: fp2.ID, ContextTokens: fp2.ContextTokens, MaxOutputTokens: fp2.MaxOutputTokens,
+				ThinkingOptions:   fp2.ThinkingOptions,
+				ParallelToolCalls: cloneBoolPtr(fp2.ParallelToolCalls), SystemPromptUpdates: cloneBoolPtr(fp2.SystemPromptUpdates),
+			})
 		}
-		normalizeProviderModel(&c)
+		c := CustomProvider{
+			ID: id, Kind: ProviderKind(fp.Kind), BaseURL: fp.BaseURL,
+			APIKey: fp.APIKey, APIKeyEnv: fp.APIKeyEnv, APIKeyFile: fp.APIKeyFile,
+			DefaultModel: strings.TrimSpace(fp.DefaultModel), ModelProfiles: profiles,
+		}
+		normalizeProviderProfiles(&c)
 		if err := c.Validate(); err != nil {
 			return Config{}, fmt.Errorf("供应商 %s 非法: %w", id, err)
 		}
@@ -289,7 +395,7 @@ func LoadConfigFileFull(path string) (Config, error) {
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	kd := map[string]ProviderRef{}
 	for kind, ref := range fc.Defaults.Kinds {
-		kd[kind] = ProviderRef{Provider: ref.Provider, Model: ref.Model}
+		kd[kind] = ProviderRef{Provider: ref.Provider, Model: ref.Model, ThinkingEffort: NormalizeEffort(ref.ThinkingEffort)}
 	}
 	if err := ValidateKindDefaults(kd, out); err != nil {
 		return Config{}, err
@@ -318,7 +424,7 @@ func LoadConfigFile(path string) ([]CustomProvider, string, error) {
 func SaveConfigFile(path string, cfg Config) error {
 	provs := append([]CustomProvider(nil), cfg.Providers...)
 	for i := range provs {
-		normalizeProviderModel(&provs[i])
+		normalizeProviderProfiles(&provs[i])
 		if err := provs[i].Validate(); err != nil {
 			return fmt.Errorf("供应商 %s 非法: %w", provs[i].ID, err)
 		}
@@ -342,15 +448,24 @@ func SaveConfigFile(path string, cfg Config) error {
 		},
 	}
 	for _, c := range provs {
+		var fps []fileModelProfile
+		for _, p := range c.ModelProfiles {
+			fps = append(fps, fileModelProfile{
+				ID: p.ID, ContextTokens: p.ContextTokens, MaxOutputTokens: p.MaxOutputTokens,
+				ThinkingOptions:   p.ThinkingOptions,
+				ParallelToolCalls: cloneBoolPtr(p.ParallelToolCalls), SystemPromptUpdates: cloneBoolPtr(p.SystemPromptUpdates),
+			})
+		}
 		fc.Providers[c.ID] = fileProvider{
-			Kind: string(c.Kind), BaseURL: c.BaseURL, Model: c.Model, Models: c.Models,
+			Kind: string(c.Kind), BaseURL: c.BaseURL,
 			APIKey: c.APIKey, APIKeyEnv: c.APIKeyEnv, APIKeyFile: c.APIKeyFile,
+			DefaultModel: strings.TrimSpace(c.DefaultModel), ModelProfiles: fps,
 		}
 	}
 	if len(cfg.KindDefaults) > 0 {
 		fc.Defaults.Kinds = map[string]fileKindDefault{}
 		for kind, ref := range cfg.KindDefaults {
-			fc.Defaults.Kinds[kind] = fileKindDefault{Provider: ref.Provider, Model: ref.Model}
+			fc.Defaults.Kinds[kind] = fileKindDefault{Provider: ref.Provider, Model: ref.Model, ThinkingEffort: NormalizeEffort(ref.ThinkingEffort)}
 		}
 	}
 	raw, err := toml.Marshal(fc)

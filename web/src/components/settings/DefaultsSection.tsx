@@ -1,10 +1,11 @@
 import type { DefaultsInfo, ProviderInfo, ThreadKind } from "../../types";
+import { THINKING_OPTIONS } from "../../thinking";
 import { KINDS } from "./providerUtils";
 
 // 组合 value 编码与底栏一致（U+001F，provider/model 均不可能包含）。
 const SEP = "\u001f";
 
-// 有效模型列表与底栏同口径：model 置首 + models[] 去重合并。
+// 有效模型列表与底栏同口径：defaultModel 置首 + modelProfiles[] id 去重合并，空串过滤。
 function effectiveModels(p: ProviderInfo): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -14,8 +15,8 @@ function effectiveModels(p: ProviderInfo): string[] {
       out.push(m);
     }
   };
-  push(p.model);
-  for (const m of p.models ?? []) push(m);
+  push(p.defaultModel);
+  for (const pr of p.modelProfiles ?? []) push(pr.id);
   return out;
 }
 
@@ -79,7 +80,7 @@ export default function DefaultsSection({
   defaultsSaving: boolean;
   savedTick: boolean;
   providers: ProviderInfo[];
-  onSetKindDefault: (kind: ThreadKind, patch: Partial<{ provider: string; model: string }>) => void;
+  onSetKindDefault: (kind: ThreadKind, patch: Partial<{ provider: string; model: string; thinkingEffort: string }>) => void;
   onSave: () => void;
 }) {
   const combos = buildCombos(providers);
@@ -119,34 +120,54 @@ export default function DefaultsSection({
             const opts = allOptions(kd.provider || "", kd.model || "");
             const val = (kd.provider || kd.model) ? comboValue(kd.provider || "", kd.model || "") : "";
             const meta = KIND_META[k];
+            const effort = kd.thinkingEffort ?? "";
+            const effortOptions = THINKING_OPTIONS.map((o) => (o.value === "" ? { ...o, label: "Same as Parent" } : o));
+            const shownEffortOptions = effortOptions.some((o) => o.value === effort)
+              ? effortOptions
+              : [{ value: effort, label: effort }, ...effortOptions];
             return (
               <div className="set-profile-row" key={k}>
                 <div className="set-profile-meta">
                   <div className="set-profile-title">{meta.title}</div>
                   <div className="set-note">{meta.desc}</div>
                 </div>
-                <select
-                  className="set-input set-profile-select"
-                  value={val}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    if (!raw) {
-                      onSetKindDefault(k, { provider: "", model: "" });
-                      return;
-                    }
-                    const { provider, model } = parseCombo(raw);
-                    onSetKindDefault(k, { provider, model });
-                  }}
-                  title={`${k} provider/model`}
-                  aria-label={`${k} provider/model`}
-                >
-                  <option value="">Same as Parent</option>
-                  {opts.map((c) => (
-                    <option key={c.value} value={c.value}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
+                <div className="set-profile-selects">
+                  <select
+                    className="set-input set-profile-select"
+                    value={val}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (!raw) {
+                        onSetKindDefault(k, { provider: "", model: "" });
+                        return;
+                      }
+                      const { provider, model } = parseCombo(raw);
+                      onSetKindDefault(k, { provider, model });
+                    }}
+                    title={`${k} provider/model`}
+                    aria-label={`${k} provider/model`}
+                  >
+                    <option value="">Same as Parent</option>
+                    {opts.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="set-input set-profile-select set-profile-thinking"
+                    value={effort}
+                    onChange={(e) => onSetKindDefault(k, { thinkingEffort: e.target.value })}
+                    title={`${k} 思考强度（空=Same as Parent）`}
+                    aria-label={`${k} 思考强度`}
+                  >
+                    {shownEffortOptions.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             );
           })}

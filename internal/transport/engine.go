@@ -66,6 +66,7 @@ type Engine interface {
 	AttachThread(branchID, threadID string) error
 	CreateThread(ctx context.Context, title string, ws []session.Workspace) session.Thread
 	CreateThreadWithProvider(ctx context.Context, title string, ws []session.Workspace, providerID, model string) session.Thread
+	CreateThreadWithProviderEffort(ctx context.Context, title string, ws []session.Workspace, providerID, model, thinkingEffort string) session.Thread
 	SpawnSubThread(ctx context.Context, threadID, title, task string, kind session.ThreadKind) (session.SubThread, string, error)
 	GetThread(id string) (session.Thread, bool)
 	GetSubThread(id string) (session.SubThread, bool)
@@ -90,6 +91,11 @@ type Engine interface {
 	ArchiveSubThread(subID string, archived bool) error
 	// SetThreadProvider 只改主会话显式（底栏用）；子会话拒绝，模型走设置 Subagents。
 	SetThreadProvider(threadID, providerID, model string) error
+	// SetThreadProviderWithEffort 原子写 provider/model/思考强度（三字段同传）；effort nil=不动强度。
+	// 校验失败/子会话/不存在整体拒绝，不落盘部分字段。
+	SetThreadProviderWithEffort(threadID, providerID, model string, effort *string) error
+	// SetThreadThinkingEffort 只改主会话思考强度；子会话拒绝，强度走设置 Subagents 工种默认。
+	SetThreadThinkingEffort(threadID, effort string) error
 	ListThreads(includeArchived bool) []session.Thread
 	ListSubThreads(includeArchived bool) []session.SubThread
 	LoadThreads(includeArchived bool) error

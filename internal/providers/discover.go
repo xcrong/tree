@@ -31,10 +31,34 @@ func modelsURL(base string) string {
 	return base + "/v1/models"
 }
 
-// FetchModels 按 Kind 向供应商拉模型列表（10s 超时，带该供应商真 Key）。
+// ModelInfo 是模型发现结果：ID 必填；Reasoning 为是否支持思考；
+// ReasoningLevels 为思考档位（已去重保序，空=未知/不支持）；
+// ContextTokens/MaxOutputTokens 为上下文与输出上限（未知时为 0）。
+type ModelInfo struct {
+	ID              string   `json:"id"`
+	Reasoning       bool     `json:"reasoning"`
+	ReasoningLevels []string `json:"reasoning_levels,omitempty"`
+	ContextTokens   int      `json:"context_tokens,omitempty"`
+	MaxOutputTokens int      `json:"max_output_tokens,omitempty"`
+}
+
+// FetchModels 按 Kind 向供应商拉模型列表，只取 ID（转调 FetchModelsFull）。
+func FetchModels(cp CustomProvider) ([]string, error) {
+	infos, err := FetchModelsFull(cp)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(infos))
+	for _, m := range infos {
+		out = append(out, m.ID)
+	}
+	return out, nil
+}
+
+// FetchModelsFull 按 Kind 向供应商拉模型列表（含思考能力解析，10s 超时，带该供应商真 Key）。
 // 解析兼容 {"data":[{"id":...}]} 与 {"models":[...]}（元素可为对象或纯字符串），去重保序。
 // 非 200/解析失败返回带状态码与截断 body 的 error（不记 Key/完整头）。
-func FetchModels(cp CustomProvider) ([]string, error) {
+func FetchModelsFull(cp CustomProvider) ([]ModelInfo, error) {
 	key, plain, err := cp.ResolveKey()
 	if err != nil {
 		return nil, err
@@ -74,7 +98,7 @@ func FetchModels(cp CustomProvider) ([]string, error) {
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("provider %s 返回 %d：%s", url, resp.StatusCode, logging.Trunc(bodyStr, 500))
 	}
-	models, perr := parseModelsList(raw)
+	models, perr := parseModelsListFull(raw)
 	if perr != nil {
 		return nil, fmt.Errorf("解析模型列表失败（状态 %d %s）：%s", resp.StatusCode, logging.Trunc(bodyStr, 500), perr)
 	}
@@ -82,12 +106,137 @@ func FetchModels(cp CustomProvider) ([]string, error) {
 }
 
 func parseModelsList(raw []byte) ([]string, error) {
+	infos, err := parseModelsListFull(raw)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(infos))
+	for _, m := range infos {
+		out = append(out, m.ID)
+	}
+	return out, nil
+}
+
+// dedupLevels TrimSpace 过滤空串后去重保序。
+func dedupLevels(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
+}
+
+// parseLevelsRaw 解析档位数组：优先 []string，其次 [{"effort":...}]。
+func parseLevelsRaw(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var strs []string
+	if err := json.Unmarshal(raw, &strs); err == nil {
+		return dedupLevels(strs)
+	}
+	var objs []struct {
+		Effort string `json:"effort"`
+	}
+	if err := json.Unmarshal(raw, &objs); err == nil {
+		var vals []string
+		for _, o := range objs {
+			vals = append(vals, o.Effort)
+		}
+		return dedupLevels(vals)
+	}
+	return nil
+}
+
+// positiveNumber 从未知形态的上限字段里取首个正数：数字直接取，
+// 字符串做整形解析；缺失/非法/非正回 0。
+func positiveNumber(raw json.RawMessage) int {
+	if len(raw) == 0 {
+		return 0
+	}
+	var f float64
+	if err := json.Unmarshal(raw, &f); err == nil {
+		if f > 0 {
+			return int(f)
+		}
+		return 0
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		var n int
+		if _, serr := fmt.Sscanf(strings.TrimSpace(s), "%d", &n); serr == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+// parseModelElem 解析单个模型元素（对象或纯字符串），ok=false 表示跳过。
+func parseModelElem(el json.RawMessage) (ModelInfo, bool) {
+	var id string
+	if err := json.Unmarshal(el, &id); err == nil {
+		if strings.TrimSpace(id) == "" {
+			return ModelInfo{}, false
+		}
+		return ModelInfo{ID: id}, true
+	}
+	var obj struct {
+		ID              string          `json:"id"`
+		Reasoning       json.RawMessage `json:"reasoning"`
+		ReasoningLevels json.RawMessage `json:"reasoning_levels"`
+		Supported       json.RawMessage `json:"supported_reasoning_levels"`
+		ContextLength   json.RawMessage `json:"context_length"`
+		ContextWindow   json.RawMessage `json:"context_window"`
+		MaxInputTokens  json.RawMessage `json:"max_input_tokens"`
+		MaxOutputTokens json.RawMessage `json:"max_output_tokens"`
+	}
+	if err := json.Unmarshal(el, &obj); err != nil || strings.TrimSpace(obj.ID) == "" {
+		return ModelInfo{}, false
+	}
+	levels := parseLevelsRaw(obj.ReasoningLevels)
+	if len(levels) == 0 {
+		levels = parseLevelsRaw(obj.Supported)
+	}
+	reasoning := false
+	if len(obj.Reasoning) > 0 {
+		var b bool
+		if err := json.Unmarshal(obj.Reasoning, &b); err == nil {
+			reasoning = b
+		} else if s := strings.TrimSpace(string(obj.Reasoning)); s != "" && s != "null" {
+			// 非 bool 形态（如对象/字符串）：存在即视为支持，false/null 除外。
+			reasoning = s != "false"
+		}
+	}
+	if len(levels) > 0 {
+		reasoning = true
+	}
+	// 上下文上限：context_length 优先，其次 context_window，再次 max_input_tokens，取首个正数。
+	ctxTokens := positiveNumber(obj.ContextLength)
+	if ctxTokens <= 0 {
+		ctxTokens = positiveNumber(obj.ContextWindow)
+	}
+	if ctxTokens <= 0 {
+		ctxTokens = positiveNumber(obj.MaxInputTokens)
+	}
+	return ModelInfo{
+		ID: obj.ID, Reasoning: reasoning, ReasoningLevels: levels,
+		ContextTokens: ctxTokens, MaxOutputTokens: positiveNumber(obj.MaxOutputTokens),
+	}, true
+}
+
+func parseModelsListFull(raw []byte) ([]ModelInfo, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &top); err != nil {
 		return nil, err
 	}
 	seen := map[string]bool{}
-	var out []string
+	var out []ModelInfo
 	found := false
 	for _, key := range []string{"data", "models"} {
 		rawList, ok := top[key]
@@ -100,27 +249,19 @@ func parseModelsList(raw []byte) ([]string, error) {
 			return nil, fmt.Errorf("%s 非数组: %w", key, err)
 		}
 		for _, el := range elems {
-			var id string
-			var obj struct {
-				ID string `json:"id"`
-			}
-			if err := json.Unmarshal(el, &obj); err == nil && obj.ID != "" {
-				id = obj.ID
-			} else if err := json.Unmarshal(el, &id); err != nil {
+			info, ok := parseModelElem(el)
+			if !ok || seen[info.ID] {
 				continue
 			}
-			if strings.TrimSpace(id) == "" || seen[id] {
-				continue
-			}
-			seen[id] = true
-			out = append(out, id)
+			seen[info.ID] = true
+			out = append(out, info)
 		}
 	}
 	if !found {
 		return nil, fmt.Errorf("响应缺 data/models 列表")
 	}
 	if out == nil {
-		out = []string{}
+		out = []ModelInfo{}
 	}
 	return out, nil
 }

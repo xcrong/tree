@@ -250,6 +250,8 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 	// 子单来源：设置工种值；空则用主模型兜底。忽略调用方透传的 providerID/model（弹窗/spawn 工具不再传）。
 	childProvider := firstNonEmpty(kd.ProviderID, p.ProviderID)
 	childModel := firstNonEmpty(kd.Model, p.Model)
+	// 思考强度 spawn 时快照：工种默认优先，空回父会话强度（均为规范化值）。
+	childEffort := firstNonEmpty(providers.NormalizeEffort(kd.ThinkingEffort), providers.NormalizeEffort(p.ThinkingEffort))
 	child := &session.SubThread{
 		ID:             e.nextThreadID(),
 		ParentThreadID: threadID,
@@ -259,6 +261,7 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 		Status:         session.StatusPending,
 		ProviderID:     childProvider,
 		Model:          childModel,
+		ThinkingEffort: childEffort,
 		// 只继承 Workspace（路径约束），不继承消息历史；首条为 dispatch 指令块
 		Workspaces: append([]session.Workspace(nil), p.Workspaces...),
 		Messages: []session.Message{{

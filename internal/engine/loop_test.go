@@ -100,7 +100,8 @@ func buildProvider(t *testing.T, kind providers.ProviderKind, srv *httptest.Serv
 	t.Helper()
 	// 上一棒 config 收紧：api_key_env 为空即报错；单测用 Setenv 给哑 key（不碰 providers）。
 	t.Setenv("TREE_TEST_KEY_NONE", "dummy")
-	c := providers.CustomProvider{ID: "t", Kind: kind, BaseURL: srv.URL, APIKeyEnv: "TREE_TEST_KEY_NONE", Model: "m"}
+	c := providers.CustomProvider{ID: "t", Kind: kind, BaseURL: srv.URL, APIKeyEnv: "TREE_TEST_KEY_NONE",
+		DefaultModel: "m", ModelProfiles: []providers.ModelProfile{{ID: "m"}}}
 	p, err := c.Build(srv.Client())
 	if err != nil {
 		t.Fatalf("build 失败: %v", err)

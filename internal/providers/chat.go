@@ -17,10 +17,11 @@ import (
 // ChatProvider 是 OpenAI Chat Completion 真实现。
 // 坑：tool_calls 按 index 拼 arguments。
 type ChatProvider struct {
-	BaseURL string
-	Model   string
-	APIKey  string
-	HTTP    *http.Client
+	BaseURL       string
+	Model         string
+	APIKey        string
+	HTTP          *http.Client
+	ModelProfiles []ModelProfile
 }
 
 func NewChatProvider(baseURL, model, apiKey string, client *http.Client) *ChatProvider {
@@ -29,6 +30,11 @@ func NewChatProvider(baseURL, model, apiKey string, client *http.Client) *ChatPr
 
 func (p *ChatProvider) Kind() string      { return "chat" }
 func (p *ChatProvider) ModelName() string { return p.Model }
+
+// profileFor 取该模型档案（精确匹配），找不到回 nil。
+func (p *ChatProvider) profileFor(model string) *ModelProfile {
+	return profileForModel(p.ModelProfiles, model)
+}
 
 func (p *ChatProvider) endpoint() string {
 	if strings.HasSuffix(p.BaseURL, "/chat/completions") {
@@ -57,10 +63,12 @@ type chatMessage struct {
 }
 
 type chatRequest struct {
-	Model    string        `json:"model"`
-	Messages []chatMessage `json:"messages"`
-	Tools    []any         `json:"tools,omitempty"`
-	Stream   bool          `json:"stream"`
+	Model             string        `json:"model"`
+	Messages          []chatMessage `json:"messages"`
+	Tools             []any         `json:"tools,omitempty"`
+	Stream            bool          `json:"stream"`
+	ReasoningEffort   string        `json:"reasoning_effort,omitempty"`
+	ParallelToolCalls *bool         `json:"parallel_tool_calls,omitempty"`
 }
 
 // toProvider 内部统一转 Chat 协议。
@@ -209,7 +217,18 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 	streamCtx, cancel := withStreamTimeout(ctx)
 	defer cancel()
 	model := effectiveModel(p.Model, req.Model)
-	body, err := json.Marshal(toChatRequest(model, req))
+	cr := toChatRequest(model, req)
+	// 思考强度：req 显式优先，否则档案 ThinkingOptions 第一项；空/off/none 省略。
+	// "on" 照常发送（reasoning_effort="on"）。
+	if effort := resolveEffort(req.ThinkingEffort, p.ModelProfiles, model); effort != "" && effort != "off" && effort != "none" {
+		cr.ReasoningEffort = effort
+	}
+	// 并行工具：仅档案显式 ParallelToolCalls=false 时发 false（否则省略，不主动发 true）。
+	if prof := p.profileFor(model); prof != nil && prof.ParallelToolCalls != nil && !*prof.ParallelToolCalls {
+		f := false
+		cr.ParallelToolCalls = &f
+	}
+	body, err := json.Marshal(cr)
 	if err != nil {
 		slog.Error("chat 编码请求失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 200))
 		return Message{}, err

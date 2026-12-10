@@ -17,10 +17,11 @@ import (
 // AnthropicProvider 是 Anthropic Messages 真实现。
 // 坑：thinking+signature 原样回传；tool_result 伪装成 user。
 type AnthropicProvider struct {
-	BaseURL string
-	Model   string
-	APIKey  string
-	HTTP    *http.Client
+	BaseURL       string
+	Model         string
+	APIKey        string
+	HTTP          *http.Client
+	ModelProfiles []ModelProfile
 }
 
 func NewAnthropicProvider(baseURL, model, apiKey string, client *http.Client) *AnthropicProvider {
@@ -29,6 +30,11 @@ func NewAnthropicProvider(baseURL, model, apiKey string, client *http.Client) *A
 
 func (p *AnthropicProvider) Kind() string      { return "anthropic" }
 func (p *AnthropicProvider) ModelName() string { return p.Model }
+
+// profileFor 取该模型档案（精确匹配），找不到回 nil。
+func (p *AnthropicProvider) profileFor(model string) *ModelProfile {
+	return profileForModel(p.ModelProfiles, model)
+}
 
 func (p *AnthropicProvider) endpoint() string {
 	if strings.HasSuffix(p.BaseURL, "/messages") {
@@ -172,9 +178,37 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	if messages == nil {
 		messages = []any{}
 	}
+	// max_tokens 口径：req.MaxTokens > 0 用 req；否则档案 MaxOutputTokens > 0 用它；否则 4096。
+	maxTokens := req.MaxTokens
+	if maxTokens <= 0 {
+		if prof := p.profileFor(model); prof != nil && prof.MaxOutputTokens > 0 {
+			maxTokens = prof.MaxOutputTokens
+		} else {
+			maxTokens = 4096
+		}
+	}
 	payload := map[string]any{
-		"model": model, "max_tokens": maxTokensOrDefault(req.MaxTokens),
+		"model": model, "max_tokens": maxTokens,
 		"messages": messages, "stream": true,
+	}
+	// 思考强度：req 显式优先，否则档案 ThinkingOptions 第一项；空不加字段，
+	// off/none 走 disabled，"on" 走 enabled+8192。
+	switch effort := resolveEffort(req.ThinkingEffort, p.ModelProfiles, model); effort {
+	case "":
+		// 不指定：不加 thinking 字段（保持现状）。
+	case "off", "none":
+		payload["thinking"] = map[string]any{"type": "disabled"}
+	default:
+		budget := anthropicBudgetTokens(effort)
+		payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
+		if maxTokens < budget+1024 {
+			raised := budget + 1024
+			// 抬升封顶：档案 MaxOutputTokens > 0 时不超过它。
+			if prof := p.profileFor(model); prof != nil && prof.MaxOutputTokens > 0 && raised > prof.MaxOutputTokens {
+				raised = prof.MaxOutputTokens
+			}
+			payload["max_tokens"] = raised
+		}
 	}
 	if system != "" {
 		payload["system"] = system

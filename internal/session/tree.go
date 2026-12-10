@@ -44,20 +44,21 @@ type Usage struct {
 // 主 agent 全工具（worker 为主力），可开子会话。
 // 主模型只走底栏：显式绑定 > 快照（POST /current 运行时），不看工种默认/全局。
 type Thread struct {
-	ID         string
-	BranchID   string
-	Kind       ThreadKind
-	Title      string
-	Status     Status
-	Messages   []Message
-	Summary    string
-	Diff       []byte
-	Verdict    string // reviewer 专用：approve / request_changes（Thread 恒空）
-	Workspaces []Workspace
-	Children   []string // 子 SubThreadIDs
-	ProviderID string   // 显式绑定供应商 ID（空=跟底栏快照，主会话不看工种/全局）
-	Model      string   // 显式绑定模型（空=跟快照钉死模型）
-	Usage      Usage    // 累计用量（状态栏 ↑ ↓ Hit 即读此，非瞬时 status）
+	ID             string
+	BranchID       string
+	Kind           ThreadKind
+	Title          string
+	Status         Status
+	Messages       []Message
+	Summary        string
+	Diff           []byte
+	Verdict        string // reviewer 专用：approve / request_changes（Thread 恒空）
+	Workspaces     []Workspace
+	Children       []string // 子 SubThreadIDs
+	ProviderID     string   // 显式绑定供应商 ID（空=跟底栏快照，主会话不看工种/全局）
+	Model          string   // 显式绑定模型（空=跟快照钉死模型）
+	ThinkingEffort string   // 会话显式思考强度（空=自动，走供应商默认；底栏可改）
+	Usage          Usage    // 累计用量（状态栏 ↑ ↓ Hit 即读此，非瞬时 status）
 }
 
 // SubThread 是 Thread 下的子会话：由主 agent 调度起来的 subagent。
@@ -78,7 +79,8 @@ type SubThread struct {
 	Workspaces     []Workspace
 	ProviderID     string
 	Model          string
-	Usage          Usage // 累计用量（口径同 Thread.Usage）
+	ThinkingEffort string // spawn 时快照的思考强度（工种默认或父会话；空=自动，旧盘无此键兼容回空）
+	Usage          Usage  // 累计用量（口径同 Thread.Usage）
 }
 
 // MaxRunningSubThreads 同一 Thread 下同时 running 子会话上限，第 5 个拒绝。

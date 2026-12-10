@@ -1,0 +1,78 @@
+package providers
+
+import (
+	"net/http"
+	"testing"
+)
+
+// 结构化模型档案的协议侧行为：与 TestConfigProfilesRoundTrip（TOML 往返）
+// 同属档案改版新增覆盖，独立文件避免 providers_test.go 超 1000 行。
+
+// TestChatParallelToolCalls 档案 parallel=false 才发 parallel_tool_calls=false，nil 省略。
+func TestChatParallelToolCalls(t *testing.T) {
+	no := false
+	mk := func(prof *bool) func(string, *http.Client) Provider {
+		return func(base string, client *http.Client) Provider {
+			p := NewChatProvider(base, "m", "k", client)
+			p.ModelProfiles = []ModelProfile{{ID: "test-model", ParallelToolCalls: prof}}
+			return p
+		}
+	}
+	if got := captureStreamBody(t, mk(&no), baseReq()); got["parallel_tool_calls"] != false {
+		t.Fatalf("档案 false 应发 parallel_tool_calls=false，实际 body=%v", got)
+	}
+	if got := captureStreamBody(t, mk(nil), baseReq()); got["parallel_tool_calls"] != nil {
+		t.Fatalf("档案 nil 应省略 parallel_tool_calls，实际 body=%v", got)
+	}
+}
+
+// TestResponsesParallelToolCalls 档案 parallel=false 才发 parallel_tool_calls=false，nil 省略。
+func TestResponsesParallelToolCalls(t *testing.T) {
+	no := false
+	mk := func(prof *bool) func(string, *http.Client) Provider {
+		return func(base string, client *http.Client) Provider {
+			p := NewResponsesProvider(base, "m", "k", client)
+			p.ModelProfiles = []ModelProfile{{ID: "test-model", ParallelToolCalls: prof}}
+			return p
+		}
+	}
+	if got := captureStreamBody(t, mk(&no), baseReq()); got["parallel_tool_calls"] != false {
+		t.Fatalf("档案 false 应发 parallel_tool_calls=false，实际 body=%v", got)
+	}
+	if got := captureStreamBody(t, mk(nil), baseReq()); got["parallel_tool_calls"] != nil {
+		t.Fatalf("档案 nil 应省略 parallel_tool_calls，实际 body=%v", got)
+	}
+}
+
+// TestAnthropicProfileMaxTokens 档案 MaxOutputTokens 做 max_tokens：
+// req 优先，其次档案，最后 4096；抬升超档案上限时封顶。
+func TestAnthropicProfileMaxTokens(t *testing.T) {
+	mk := func(base string, client *http.Client) Provider {
+		p := NewAnthropicProvider(base, "m", "k", client)
+		p.ModelProfiles = []ModelProfile{{ID: "test-model", MaxOutputTokens: 8000}}
+		return p
+	}
+	// 无 req.MaxTokens、无 effort：max_tokens 取档案值。
+	if got := captureStreamBody(t, mk, baseReq()); got["max_tokens"] != float64(8000) {
+		t.Fatalf("max_tokens 应取档案 8000，实际 body=%v", got)
+	}
+	// req.MaxTokens 优先于档案。
+	req := baseReq()
+	req.MaxTokens = 1234
+	if got := captureStreamBody(t, mk, req); got["max_tokens"] != float64(1234) {
+		t.Fatalf("req.MaxTokens 应优先，实际 body=%v", got)
+	}
+	// 抬升超档案上限时封顶到档案值（high 需 17408 > 8000）。
+	req = baseReq()
+	req.ThinkingEffort = "high"
+	if got := captureStreamBody(t, mk, req); got["max_tokens"] != float64(8000) {
+		t.Fatalf("抬升超档案上限应封顶 8000，实际 body=%v", got)
+	}
+	// 无档案时回落 4096。
+	plain := func(base string, client *http.Client) Provider {
+		return NewAnthropicProvider(base, "m", "k", client)
+	}
+	if got := captureStreamBody(t, plain, baseReq()); got["max_tokens"] != float64(4096) {
+		t.Fatalf("无档案应回落 4096，实际 body=%v", got)
+	}
+}

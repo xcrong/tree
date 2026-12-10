@@ -80,6 +80,9 @@ type ChatReq struct {
 	Messages  []Message
 	Tools     []ToolDef
 	MaxTokens int
+	// ThinkingEffort 是内部统一思考强度：空=不指定（走供应商/模型默认），
+	// off/none=关闭，其余为 minimal|low|medium|high|xhigh|max 或网关自定义档位。
+	ThinkingEffort string
 }
 
 // Usage 计费：输入/输出/缓存命中（Hit）。
@@ -114,20 +117,82 @@ type Provider interface {
 	Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error)
 }
 
+// NormalizeEffort 规范化思考强度：TrimSpace + 小写。
+func NormalizeEffort(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// ValidEffort 判断规范化后是否属于已知档位（含空、off、none、on 二进制档）。
+func ValidEffort(s string) bool {
+	switch NormalizeEffort(s) {
+	case "", "off", "none", "on", "minimal", "low", "medium", "high", "xhigh", "max":
+		return true
+	default:
+		return false
+	}
+}
+
+// profileForModel 精确匹配档案 ID（两边 TrimSpace 后比较），找不到回 nil。
+func profileForModel(profiles []ModelProfile, model string) *ModelProfile {
+	want := strings.TrimSpace(model)
+	for i := range profiles {
+		if strings.TrimSpace(profiles[i].ID) == want {
+			return &profiles[i]
+		}
+	}
+	return nil
+}
+
+// profileFirstEffort 取档案 ThinkingOptions 第一项（规范化后非空才回，否则空）。
+// 与 resolveEffort 共用此口径：档案第一项为空/无档案时不看第二项，直接回落。
+func profileFirstEffort(profiles []ModelProfile, model string) string {
+	p := profileForModel(profiles, model)
+	if p == nil || len(p.ThinkingOptions) == 0 {
+		return ""
+	}
+	return NormalizeEffort(p.ThinkingOptions[0])
+}
+
+// resolveEffort 解析生效思考强度：req 非空优先，否则取该模型档案
+// ThinkingOptions 第一项；两者皆空回空（走网关默认）。
+// 返回值已规范化；档案第一项为 "on" 时原样透传（各协议自行翻译）。
+func resolveEffort(reqEffort string, profiles []ModelProfile, model string) string {
+	if e := NormalizeEffort(reqEffort); e != "" {
+		return e
+	}
+	return profileFirstEffort(profiles, model)
+}
+
+// anthropicBudgetTokens 把思考强度映射为 Anthropic budget_tokens。
+// 仅 enabled 时调用：off/none 不应调用（调用方走 disabled）；
+// 未知非空档位回落 16384。
+func anthropicBudgetTokens(effort string) int {
+	switch NormalizeEffort(effort) {
+	case "on":
+		return 8192
+	case "minimal":
+		return 1024
+	case "low":
+		return 2048
+	case "medium":
+		return 8192
+	case "high":
+		return 16384
+	case "xhigh":
+		return 24576
+	case "max":
+		return 32768
+	default:
+		return 16384
+	}
+}
+
 // effectiveModel 请求模型优先：ChatReq.Model 非空时用它代替构造时钉死的 model。
 func effectiveModel(builtIn, reqModel string) string {
 	if reqModel != "" {
 		return reqModel
 	}
 	return builtIn
-}
-
-// maxTokensOrDefault 统一默认上限。
-func maxTokensOrDefault(n int) int {
-	if n <= 0 {
-		return 4096
-	}
-	return n
 }
 
 // 流式超时口径（三协议通用）：

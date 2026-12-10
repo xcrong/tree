@@ -21,14 +21,15 @@ import (
 // fakeStore 是 HTTP 层冒烟用的内存 ThreadStore：
 // 只仿 Engine 的拒绝口径（不存在/已归档/串行），不跑 runLoop。
 type fakeStore struct {
-	mu       sync.Mutex
-	branches map[string]*session.Branch
-	threads  map[string]*session.Thread
-	subs     map[string]*session.SubThread
-	bseq     int
-	tseq     int
-	bus      *EventBus
-	storeDir string // 附件落盘根（空=未启用，附件测试按需指向 t.TempDir()）
+	mu         sync.Mutex
+	branches   map[string]*session.Branch
+	threads    map[string]*session.Thread
+	subs       map[string]*session.SubThread
+	bseq       int
+	tseq       int
+	bus        *EventBus
+	storeDir   string // 附件落盘根（空=未启用，附件测试按需指向 t.TempDir()）
+	effortSets int    // SetThreadProviderWithEffort 中 effort 非 nil 的调用次数（验未传 thinkingEffort 不触发）
 }
 
 func newFakeStore(bus *EventBus) *fakeStore {
@@ -195,6 +196,10 @@ func (f *fakeStore) CreateThread(_ context.Context, title string, ws []session.W
 }
 
 func (f *fakeStore) CreateThreadWithProvider(_ context.Context, title string, ws []session.Workspace, providerID, model string) session.Thread {
+	return f.CreateThreadWithProviderEffort(context.Background(), title, ws, providerID, model, "")
+}
+
+func (f *fakeStore) CreateThreadWithProviderEffort(_ context.Context, title string, ws []session.Workspace, providerID, model, thinkingEffort string) session.Thread {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if strings.TrimSpace(title) == "" {
@@ -206,6 +211,7 @@ func (f *fakeStore) CreateThreadWithProvider(_ context.Context, title string, ws
 		ID: f.nextThreadID(), Kind: session.KindWorker,
 		Title: title, Status: session.StatusPending, Workspaces: ws,
 		ProviderID: providerID, Model: model,
+		ThinkingEffort: strings.ToLower(strings.TrimSpace(thinkingEffort)),
 	}
 	f.threads[t.ID] = t
 	f.bus.Publish(Event{Type: EventThreadCreated, ThreadID: t.ID, Payload: title})
@@ -536,18 +542,59 @@ func (f *fakeStore) ListSubThreads(includeArchived bool) []session.SubThread {
 }
 
 func (f *fakeStore) SetThreadProvider(threadID, providerID, model string) error {
+	return f.SetThreadProviderWithEffort(threadID, providerID, model, nil)
+}
+
+// SetThreadProviderWithEffort 仿 engine 原子口径：全部校验先于改存量，
+// 非法强度时 provider/model 不动；effortSets 只计 effort 非 nil 的调用（验未传不触发）。
+func (f *fakeStore) SetThreadProviderWithEffort(threadID, providerID, model string, effort *string) error {
 	if providerID == "" && model != "" {
 		return fmt.Errorf("provider 为空时 model 须为空")
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if effort != nil {
+		f.effortSets++
+	}
+	norm := ""
+	if effort != nil {
+		norm = strings.ToLower(strings.TrimSpace(*effort))
+		switch norm {
+		case "", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max":
+		default:
+			return fmt.Errorf("思考强度非法 %q，应为空或 off|none|minimal|low|medium|high|xhigh|max", norm)
+		}
+	}
 	if t, ok := f.threads[threadID]; ok {
 		t.ProviderID = providerID
 		t.Model = model
+		if effort != nil {
+			t.ThinkingEffort = norm
+		}
 		return nil
 	}
 	if _, ok := f.subs[threadID]; ok {
 		return fmt.Errorf("子会话模型请在设置 Subagents 配，底栏不改子会话")
+	}
+	return fmt.Errorf("Thread %s 不存在", threadID)
+}
+
+func (f *fakeStore) SetThreadThinkingEffort(threadID, effort string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.effortSets++
+	norm := strings.ToLower(strings.TrimSpace(effort))
+	switch norm {
+	case "", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max":
+	default:
+		return fmt.Errorf("思考强度非法 %q，应为空或 off|none|minimal|low|medium|high|xhigh|max", norm)
+	}
+	if t, ok := f.threads[threadID]; ok {
+		t.ThinkingEffort = norm
+		return nil
+	}
+	if _, ok := f.subs[threadID]; ok {
+		return fmt.Errorf("子会话思考强度请在设置 Subagents 配")
 	}
 	return fmt.Errorf("Thread %s 不存在", threadID)
 }
@@ -901,7 +948,7 @@ func (f *fakeProviders) SwitchProvider(id, model string) (ProviderInfo, error) {
 				return ProviderInfo{}, fmt.Errorf("构建供应商 %s 失败: 假错", id)
 			}
 			if model != "" {
-				p.Model = model
+				p.DefaultModel = model
 			}
 			f.current = id
 			p.Current = true
@@ -930,15 +977,30 @@ func (f *fakeProviders) CreateProvider(w ProviderWrite) (ProviderInfo, error) {
 	if strings.TrimSpace(w.BaseURL) == "" {
 		return ProviderInfo{}, fmt.Errorf("供应商 %s BaseURL 为空", id)
 	}
-	model := strings.TrimSpace(w.Model)
-	models := w.Models
-	if model == "" && len(models) == 0 {
-		return ProviderInfo{}, fmt.Errorf("供应商 %s Model 为空", id)
+	var profiles []ModelProfileDTO
+	if w.ModelProfiles != nil {
+		profiles = append([]ModelProfileDTO(nil), *w.ModelProfiles...)
 	}
-	if model == "" {
-		model = models[0]
+	if len(profiles) == 0 {
+		return ProviderInfo{}, fmt.Errorf("供应商 %s 未配置模型档案（model_profiles 为空）", id)
 	}
-	info := ProviderInfo{ID: id, Kind: kind, BaseURL: strings.TrimSpace(w.BaseURL), Models: models, KeySource: "api_key_env:FAKE", Model: model}
+	defModel := ""
+	if w.DefaultModel != nil {
+		defModel = strings.TrimSpace(*w.DefaultModel)
+	}
+	if defModel != "" {
+		hit := false
+		for _, pr := range profiles {
+			if strings.TrimSpace(pr.ID) == defModel {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			return ProviderInfo{}, fmt.Errorf("供应商 %s default_model %q 不在模型档案中", id, defModel)
+		}
+	}
+	info := ProviderInfo{ID: id, Kind: kind, BaseURL: strings.TrimSpace(w.BaseURL), KeySource: "api_key_env:FAKE", DefaultModel: defModel, ModelProfiles: profiles}
 	f.all = append(f.all, info)
 	return info, nil
 }
@@ -960,17 +1022,30 @@ func (f *fakeProviders) UpdateProvider(id string, w ProviderWrite) (ProviderInfo
 		if strings.TrimSpace(w.BaseURL) != "" {
 			p.BaseURL = strings.TrimSpace(w.BaseURL)
 		}
-		if strings.TrimSpace(w.Model) != "" {
-			p.Model = strings.TrimSpace(w.Model)
+		// 指针语义：nil=保持，非 nil=整体替换（空数组清空、空串清除）。
+		if w.DefaultModel != nil {
+			p.DefaultModel = strings.TrimSpace(*w.DefaultModel)
 		}
-		if w.Models != nil {
-			p.Models = w.Models
+		if w.ModelProfiles != nil {
+			p.ModelProfiles = append([]ModelProfileDTO(nil), *w.ModelProfiles...)
+		}
+		if len(p.ModelProfiles) == 0 {
+			return ProviderInfo{}, fmt.Errorf("供应商 %s 未配置模型档案（model_profiles 为空）", id)
+		}
+		if p.DefaultModel != "" {
+			hit := false
+			for _, pr := range p.ModelProfiles {
+				if strings.TrimSpace(pr.ID) == p.DefaultModel {
+					hit = true
+					break
+				}
+			}
+			if !hit {
+				return ProviderInfo{}, fmt.Errorf("供应商 %s default_model %q 不在模型档案中", id, p.DefaultModel)
+			}
 		}
 		if strings.TrimSpace(w.APIKey) != "" || strings.TrimSpace(w.APIKeyEnv) != "" || strings.TrimSpace(w.APIKeyFile) != "" {
 			p.KeySource = "api_key_env:FAKE"
-		}
-		if p.ID == f.current && strings.TrimSpace(w.Model) != "" {
-			// 当前模型跟随更新（fake 口径）
 		}
 		f.all[i] = p
 		p.Current = p.ID == f.current
@@ -1009,9 +1084,9 @@ func (f *fakeProviders) FetchProviderModels(id string) (ProviderModelsResult, er
 		if p.ID != id {
 			continue
 		}
-		configured := append([]string(nil), p.Models...)
-		if len(configured) == 0 && p.Model != "" {
-			configured = []string{p.Model}
+		configured := make([]string, 0, len(p.ModelProfiles))
+		for _, pr := range p.ModelProfiles {
+			configured = append(configured, pr.ID)
 		}
 		if id == f.failModelsID || id == f.failID {
 			return ProviderModelsResult{Models: configured, Source: "configured", Error: "上游假错"}, nil
@@ -1086,7 +1161,7 @@ func TestHTTPProviders(t *testing.T) {
 	}
 
 	fake := &fakeProviders{
-		all:     []ProviderInfo{{ID: "magpie", Model: "m-1"}, {ID: "other", Model: "m-2"}},
+		all:     []ProviderInfo{{ID: "magpie", DefaultModel: "m-1"}, {ID: "other", DefaultModel: "m-2"}},
 		current: "magpie",
 		failID:  "other",
 	}
@@ -1098,7 +1173,7 @@ func TestHTTPProviders(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 || !list[0].Current || list[0].ID != "magpie" || list[0].Model != "m-1" {
+	if len(list) != 2 || !list[0].Current || list[0].ID != "magpie" || list[0].DefaultModel != "m-1" {
 		t.Fatalf("列表不对: %s", rec.Body.String())
 	}
 
@@ -1130,7 +1205,7 @@ func TestHTTPProviders(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
 		t.Fatal(err)
 	}
-	if info.ID != "other" || info.Model != "m-9" || !info.Current {
+	if info.ID != "other" || info.DefaultModel != "m-9" || !info.Current {
 		t.Fatalf("切换回包不对: %s", rec.Body.String())
 	}
 	if got := fake.ListProviders(); !got[1].Current || got[0].Current {
@@ -1142,43 +1217,88 @@ func TestHTTPProviders(t *testing.T) {
 func TestHTTPProviderCRUD(t *testing.T) {
 	srv, _, _ := newTestServer()
 	fake := &fakeProviders{
-		all:     []ProviderInfo{{ID: "a", Model: "m1", Kind: "chat", BaseURL: "http://x"}},
+		all:     []ProviderInfo{{ID: "a", DefaultModel: "m1", Kind: "chat", BaseURL: "http://x", ModelProfiles: []ModelProfileDTO{{ID: "m1"}}}},
 		current: "a",
 	}
 	srv.SetProviders(fake)
 	h := srv.Handler()
 
-	rec := postJSON(t, srv, "/api/providers", `{"id":"b","kind":"chat","baseUrl":"http://y","model":"m2","apiKeyEnv":"E"}`)
+	rec := postJSON(t, srv, "/api/providers", `{"id":"b","kind":"chat","baseUrl":"http://y","defaultModel":"m2","modelProfiles":[{"id":"m2"}],"apiKeyEnv":"E"}`)
 	if rec.Code != 201 {
 		t.Fatalf("创建应 201，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	var created ProviderInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.DefaultModel != "m2" || len(created.ModelProfiles) != 1 || created.ModelProfiles[0].ID != "m2" {
+		t.Fatalf("创建回包档案不对: %s", rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), "secret") {
 		t.Fatalf("回包不应含明文 Key: %s", rec.Body.String())
 	}
-	rec = postJSON(t, srv, "/api/providers", `{"id":"b","kind":"chat","baseUrl":"http://y","model":"m2"}`)
+	rec = postJSON(t, srv, "/api/providers", `{"id":"b","kind":"chat","baseUrl":"http://y","defaultModel":"m2","modelProfiles":[{"id":"m2"}]}`)
 	if rec.Code != 409 {
 		t.Fatalf("重复 ID 应 409，实际 %d", rec.Code)
 	}
-	rec = postJSON(t, srv, "/api/providers", `{"id":"","kind":"chat","baseUrl":"http://y","model":"m2"}`)
+	rec = postJSON(t, srv, "/api/providers", `{"id":"","kind":"chat","baseUrl":"http://y","modelProfiles":[{"id":"m2"}]}`)
 	if rec.Code != 400 {
 		t.Fatalf("空 ID 应 400，实际 %d", rec.Code)
 	}
-	rec = postJSON(t, srv, "/api/providers", `{"id":"c","kind":"bad","baseUrl":"http://y","model":"m2"}`)
+	rec = postJSON(t, srv, "/api/providers", `{"id":"c","kind":"bad","baseUrl":"http://y","modelProfiles":[{"id":"m2"}]}`)
 	if rec.Code != 400 {
 		t.Fatalf("非法 kind 应 400，实际 %d %s", rec.Code, rec.Body.String())
 	}
+	// 无档案应 400。
+	rec = postJSON(t, srv, "/api/providers", `{"id":"d","kind":"chat","baseUrl":"http://y"}`)
+	if rec.Code != 400 {
+		t.Fatalf("无档案应 400，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	// defaultModel 指向不存在档案应 400。
+	rec = postJSON(t, srv, "/api/providers", `{"id":"e","kind":"chat","baseUrl":"http://y","defaultModel":"ghost","modelProfiles":[{"id":"m2"}]}`)
+	if rec.Code != 400 {
+		t.Fatalf("defaultModel 非法应 400，实际 %d %s", rec.Code, rec.Body.String())
+	}
 
-	req := httptest.NewRequest(http.MethodPut, "/api/providers/b", strings.NewReader(`{"model":"m2-new"}`))
+	req := httptest.NewRequest(http.MethodPut, "/api/providers/b", strings.NewReader(`{"defaultModel":"m2"}`))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("更新应 200，实际 %d %s", rec.Code, rec.Body.String())
 	}
-	req = httptest.NewRequest(http.MethodPut, "/api/providers/nope", strings.NewReader(`{"model":"x"}`))
+	req = httptest.NewRequest(http.MethodPut, "/api/providers/nope", strings.NewReader(`{"defaultModel":"x"}`))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != 404 {
 		t.Fatalf("更新不存在应 404，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	// 指针语义：未传 modelProfiles 保持原样。
+	req = httptest.NewRequest(http.MethodPut, "/api/providers/b", strings.NewReader(`{"baseUrl":"http://z"}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("未传档案更新应 200，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	var kept ProviderInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &kept); err != nil {
+		t.Fatal(err)
+	}
+	if len(kept.ModelProfiles) != 1 || kept.ModelProfiles[0].ID != "m2" || kept.BaseURL != "http://z" {
+		t.Fatalf("未传档案应保持，实际 %s", rec.Body.String())
+	}
+	// 空数组清空档案 → 无档案 400。
+	req = httptest.NewRequest(http.MethodPut, "/api/providers/b", strings.NewReader(`{"modelProfiles":[]}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("空数组清空档案应 400，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	// defaultModel 非法（指不存在档案）→ 400。
+	req = httptest.NewRequest(http.MethodPut, "/api/providers/b", strings.NewReader(`{"defaultModel":"ghost"}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("defaultModel 非法应 400，实际 %d %s", rec.Code, rec.Body.String())
 	}
 
 	req = httptest.NewRequest(http.MethodDelete, "/api/providers/a", nil)
@@ -1205,7 +1325,8 @@ func TestHTTPProviderCRUD(t *testing.T) {
 func TestHTTPProviderModels(t *testing.T) {
 	srv, _, _ := newTestServer()
 	fake := &fakeProviders{
-		all:     []ProviderInfo{{ID: "a", Model: "m1", Models: []string{"m1", "m2"}}},
+		all: []ProviderInfo{{ID: "a", DefaultModel: "m1",
+			ModelProfiles: []ModelProfileDTO{{ID: "m1"}, {ID: "m2"}}}},
 		current: "a",
 	}
 	srv.SetProviders(fake)
@@ -1251,7 +1372,7 @@ func TestHTTPProviderModels(t *testing.T) {
 func TestHTTPDefaults(t *testing.T) {
 	srv, _, _ := newTestServer()
 	fake := &fakeProviders{
-		all:      []ProviderInfo{{ID: "a", Model: "m1"}},
+		all:      []ProviderInfo{{ID: "a", DefaultModel: "m1"}},
 		current:  "a",
 		defaults: DefaultsInfo{Provider: "a", Kinds: map[string]KindDefaultDTO{"worker": {Provider: "a"}}},
 	}
@@ -1292,7 +1413,7 @@ func TestHTTPDefaults(t *testing.T) {
 func TestHTTPThreadProviderBinding(t *testing.T) {
 	srv, _, _ := newTestServer()
 	fake := &fakeProviders{
-		all:     []ProviderInfo{{ID: "a", Model: "m1"}},
+		all:     []ProviderInfo{{ID: "a", DefaultModel: "m1"}},
 		current: "a",
 	}
 	srv.SetProviders(fake)
@@ -1339,6 +1460,101 @@ func TestHTTPThreadProviderBinding(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/providers", nil))
 	if strings.Contains(strings.ToLower(rec.Body.String()), "secret") || strings.Contains(rec.Body.String(), "假明文") {
 		t.Fatalf("列表不应含明文: %s", rec.Body.String())
+	}
+}
+
+// TestHTTPThreadThinkingEffort PUT provider 带 thinkingEffort 落存量、
+// 非法值 400、未传 thinkingEffort 不调用 setter（保持存量）、传空清除。
+func TestHTTPThreadThinkingEffort(t *testing.T) {
+	srv, fake, _ := newTestServer()
+	rec := postJSON(t, srv, "/api/branches", `{"title":"p"}`)
+	if rec.Code != 201 {
+		t.Fatalf("建项目码=%d 体=%s", rec.Code, rec.Body.String())
+	}
+	var proj map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &proj); err != nil {
+		t.Fatal(err)
+	}
+	brID, _ := proj["id"].(string)
+	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t"}`)
+	if rec.Code != 201 {
+		t.Fatalf("建 Thread 应 201，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	var created map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	thID, _ := created["id"].(string)
+
+	put := func(body string) *httptest.ResponseRecorder {
+		r := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(r, httptest.NewRequest(http.MethodPut, "/api/threads/"+thID+"/provider", strings.NewReader(body)))
+		return r
+	}
+	stored := func() string {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.threads[thID].ThinkingEffort
+	}
+	calls := func() int {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.effortSets
+	}
+
+	// 预置存量后未传 thinkingEffort：不调 setter，存量保持。
+	fake.mu.Lock()
+	fake.threads[thID].ThinkingEffort = "low"
+	fake.mu.Unlock()
+	rec = put(`{"providerId":"a","model":"m"}`)
+	if rec.Code != 200 {
+		t.Fatalf("PUT 应 200，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	if calls() != 0 || stored() != "low" {
+		t.Fatalf("未传 thinkingEffort 不应调 setter/改存量，calls=%d stored=%q", calls(), stored())
+	}
+	var dto map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &dto); err != nil {
+		t.Fatal(err)
+	}
+	if dto["thinkingEffort"] != "low" {
+		t.Fatalf("回包应回显存量强度: %s", rec.Body.String())
+	}
+
+	// 传强度：规范化落到 fakeStore 并回显。
+	rec = put(`{"providerId":"a","model":"m","thinkingEffort":" HIGH "}`)
+	if rec.Code != 200 {
+		t.Fatalf("带强度 PUT 应 200，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	if calls() != 1 || stored() != "high" {
+		t.Fatalf("强度应落存量，calls=%d stored=%q", calls(), stored())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &dto); err != nil {
+		t.Fatal(err)
+	}
+	if dto["thinkingEffort"] != "high" {
+		t.Fatalf("回包应回显新强度: %s", rec.Body.String())
+	}
+
+	// 非法值 400，且原子拒绝：同单里的 provider/model 不落盘、存量强度不动。
+	rec = put(`{"providerId":"b","model":"m2","thinkingEffort":"banana"}`)
+	if rec.Code != 400 {
+		t.Fatalf("非法强度应 400，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	fake.mu.Lock()
+	bind := fake.threads[thID]
+	fake.mu.Unlock()
+	if bind.ProviderID != "a" || bind.Model != "m" || bind.ThinkingEffort != "high" {
+		t.Fatalf("非法强度应整体拒绝不改存量，实际 provider=%q model=%q effort=%q", bind.ProviderID, bind.Model, bind.ThinkingEffort)
+	}
+
+	// 传空=清除回自动。
+	rec = put(`{"providerId":"a","model":"m","thinkingEffort":""}`)
+	if rec.Code != 200 {
+		t.Fatalf("传空清除应 200，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	if stored() != "" {
+		t.Fatalf("传空应清除存量，实际 %q", stored())
 	}
 }
 

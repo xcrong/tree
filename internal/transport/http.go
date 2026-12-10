@@ -36,34 +36,49 @@ type Server struct {
 }
 
 // ProviderInfo 是 GET /api/providers 的一项：当前值标 Current。
-// kind/baseUrl/models/keySource 仅描述配置（keySource 为来源描述，永不含明文）。
+// kind/baseUrl/keySource/defaultModel/modelProfiles 仅描述配置
+// （keySource 为来源描述，永不含明文）。
 type ProviderInfo struct {
-	ID        string   `json:"id"`
-	Kind      string   `json:"kind,omitempty"`
-	BaseURL   string   `json:"baseUrl,omitempty"`
-	Models    []string `json:"models,omitempty"`
-	KeySource string   `json:"keySource,omitempty"`
-	Model     string   `json:"model"`
-	Current   bool     `json:"current"`
+	ID            string            `json:"id"`
+	Kind          string            `json:"kind,omitempty"`
+	BaseURL       string            `json:"baseUrl,omitempty"`
+	KeySource     string            `json:"keySource,omitempty"`
+	DefaultModel  string            `json:"defaultModel,omitempty"`
+	ModelProfiles []ModelProfileDTO `json:"modelProfiles,omitempty"`
+	Current       bool              `json:"current"`
+}
+
+// ModelProfileDTO 是单模型结构化档案的传输形态。
+// contextTokens/maxOutputTokens 为 0 表示未知（省略）；
+// parallelToolCalls/systemPromptUpdates 为 nil 表示未知（省略）。
+type ModelProfileDTO struct {
+	ID                  string   `json:"id"`
+	ContextTokens       int      `json:"contextTokens,omitempty"`
+	MaxOutputTokens     int      `json:"maxOutputTokens,omitempty"`
+	ThinkingOptions     []string `json:"thinkingOptions,omitempty"`
+	ParallelToolCalls   *bool    `json:"parallelToolCalls,omitempty"`
+	SystemPromptUpdates *bool    `json:"systemPromptUpdates,omitempty"`
 }
 
 // ProviderWrite 是 POST/PUT /api/providers 的写入体（transport DTO，不含 providers 依赖）。
-// 更新时三 Key 全空=保持原样。
+// 更新时三 Key 全空=保持原样；DefaultModel/ModelProfiles 为指针语义：
+// 未传（nil）=保持原样，传了=整体替换（空数组清空档案，空串清除默认模型）。
 type ProviderWrite struct {
-	ID         string   `json:"id"`
-	Kind       string   `json:"kind"`
-	BaseURL    string   `json:"baseUrl"`
-	Model      string   `json:"model"`
-	Models     []string `json:"models,omitempty"`
-	APIKey     string   `json:"apiKey,omitempty"`
-	APIKeyEnv  string   `json:"apiKeyEnv,omitempty"`
-	APIKeyFile string   `json:"apiKeyFile,omitempty"`
+	ID            string             `json:"id"`
+	Kind          string             `json:"kind"`
+	BaseURL       string             `json:"baseUrl"`
+	DefaultModel  *string            `json:"defaultModel,omitempty"`
+	ModelProfiles *[]ModelProfileDTO `json:"modelProfiles,omitempty"`
+	APIKey        string             `json:"apiKey,omitempty"`
+	APIKeyEnv     string             `json:"apiKeyEnv,omitempty"`
+	APIKeyFile    string             `json:"apiKeyFile,omitempty"`
 }
 
 // KindDefaultDTO 是 defaults.kinds.<kind> 的供应商+模型引用。
 type KindDefaultDTO struct {
-	Provider string `json:"provider,omitempty"`
-	Model    string `json:"model,omitempty"`
+	Provider       string `json:"provider,omitempty"`
+	Model          string `json:"model,omitempty"`
+	ThinkingEffort string `json:"thinkingEffort,omitempty"`
 }
 
 // DefaultsInfo 是 GET/PUT /api/config/defaults 的 DTO。
@@ -73,11 +88,22 @@ type DefaultsInfo struct {
 	Kinds    map[string]KindDefaultDTO `json:"kinds,omitempty"`
 }
 
+// ModelDetailDTO 是模型发现详情：是否支持思考及档位，外加上下文与输出上限
+// （未知时为 0，省略）。
+type ModelDetailDTO struct {
+	Model           string   `json:"model"`
+	Reasoning       bool     `json:"reasoning"`
+	ReasoningLevels []string `json:"reasoningLevels,omitempty"`
+	ContextTokens   int      `json:"contextTokens,omitempty"`
+	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
+}
+
 // ProviderModelsResult 是 GET /api/providers/{id}/models 的回包。
 type ProviderModelsResult struct {
-	Models []string `json:"models"`
-	Source string   `json:"source"` // upstream|configured
-	Error  string   `json:"error,omitempty"`
+	Models  []string         `json:"models"`
+	Source  string           `json:"source"` // upstream|configured
+	Error   string           `json:"error,omitempty"`
+	Details []ModelDetailDTO `json:"details,omitempty"`
 }
 
 // ProviderStore 是 provider 列表/切换/CRUD/模型/默认绑定能力：main 侧实现
@@ -181,6 +207,7 @@ type threadSummaryDTO struct {
 	Status         session.Status     `json:"status"`
 	ProviderID     string             `json:"providerId,omitempty"`
 	Model          string             `json:"model,omitempty"`
+	ThinkingEffort string             `json:"thinkingEffort"`
 	Workspaces     []workspaceDTO     `json:"workspaces"`
 	Usage          usageDTO           `json:"usage"`
 }
@@ -251,7 +278,7 @@ func toThreadSummary(t session.Thread) threadSummaryDTO {
 	return threadSummaryDTO{
 		ID: t.ID, BranchID: t.BranchID, ParentThreadID: "",
 		Kind: t.Kind, Title: t.Title, Status: t.Status,
-		ProviderID: t.ProviderID, Model: t.Model, Workspaces: toWorkspaces(t.Workspaces),
+		ProviderID: t.ProviderID, Model: t.Model, ThinkingEffort: t.ThinkingEffort, Workspaces: toWorkspaces(t.Workspaces),
 		Usage: toUsage(t.Usage),
 	}
 }
@@ -260,7 +287,7 @@ func toSubThreadSummary(st session.SubThread) threadSummaryDTO {
 	return threadSummaryDTO{
 		ID: st.ID, BranchID: st.BranchID, ParentThreadID: st.ParentThreadID,
 		Kind: st.Kind, Title: st.Title, Status: st.Status,
-		ProviderID: st.ProviderID, Model: st.Model, Workspaces: toWorkspaces(st.Workspaces),
+		ProviderID: st.ProviderID, Model: st.Model, ThinkingEffort: st.ThinkingEffort, Workspaces: toWorkspaces(st.Workspaces),
 		Usage: toUsage(st.Usage),
 	}
 }
@@ -600,7 +627,7 @@ func (s *Server) validateBinding(providerID, model string) error {
 }
 
 // createThread 筐下建 Thread：POST /api/branches/{branchId}/threads
-// {title?, providerId?, model?}（201 全量，workspaces 已作废：只随 Branch，不再单传）。
+// {title?, providerId?, model?, thinkingEffort?}（201 全量，workspaces 已作废：只随 Branch，不再单传）。
 // Thread 工作区从 Branch.Workspaces 快照拷贝派生；Branch 未绑定则兜底 /tmp/tree。
 // 空标题回退 DefaultThreadTitle（runLoop起手并行LLM精修）；provider 别名已作废，只认 providerId。
 func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
@@ -611,9 +638,10 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Title      string `json:"title"`
-		ProviderID string `json:"providerId"`
-		Model      string `json:"model"`
+		Title          string `json:"title"`
+		ProviderID     string `json:"providerId"`
+		Model          string `json:"model"`
+		ThinkingEffort string `json:"thinkingEffort"`
 	}
 	if !decodeBody(w, r, &req) {
 		return
@@ -643,7 +671,14 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
-	t := s.eng.CreateThreadWithProvider(r.Context(), strings.TrimSpace(req.Title), ws, providerID, strings.TrimSpace(req.Model))
+	effort := strings.ToLower(strings.TrimSpace(req.ThinkingEffort))
+	switch effort {
+	case "", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max":
+	default:
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("思考强度非法 %q，应为空或 off|none|minimal|low|medium|high|xhigh|max", effort))
+		return
+	}
+	t := s.eng.CreateThreadWithProviderEffort(r.Context(), strings.TrimSpace(req.Title), ws, providerID, strings.TrimSpace(req.Model), effort)
 	if err := s.eng.AttachThread(branchID, t.ID); err != nil {
 		writeErr(w, r, http.StatusInternalServerError, err)
 		return
@@ -895,8 +930,9 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 func (s *Server) setThreadProvider(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
-		ProviderID string `json:"providerId"`
-		Model      string `json:"model"`
+		ProviderID     string  `json:"providerId"`
+		Model          string  `json:"model"`
+		ThinkingEffort *string `json:"thinkingEffort,omitempty"`
 	}
 	if !decodeBody(w, r, &req) {
 		return
@@ -912,7 +948,8 @@ func (s *Server) setThreadProvider(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
-	if err := s.eng.SetThreadProvider(id, providerID, model); err != nil {
+	// 三字段一次原子写：强度非法时 provider/model 不落盘（effort 未传=nil 不动存量）。
+	if err := s.eng.SetThreadProviderWithEffort(id, providerID, model, req.ThinkingEffort); err != nil {
 		writeErr(w, r, statusFor(err), err)
 		return
 	}

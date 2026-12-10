@@ -17,10 +17,11 @@ import (
 // ResponsesProvider 是 OpenAI Responses 真实现。
 // 坑：区分 id（item） vs call_id（调用），tool 输出必须用 call_id。
 type ResponsesProvider struct {
-	BaseURL string
-	Model   string
-	APIKey  string
-	HTTP    *http.Client
+	BaseURL       string
+	Model         string
+	APIKey        string
+	HTTP          *http.Client
+	ModelProfiles []ModelProfile
 }
 
 func NewResponsesProvider(baseURL, model, apiKey string, client *http.Client) *ResponsesProvider {
@@ -29,6 +30,11 @@ func NewResponsesProvider(baseURL, model, apiKey string, client *http.Client) *R
 
 func (p *ResponsesProvider) Kind() string      { return "responses" }
 func (p *ResponsesProvider) ModelName() string { return p.Model }
+
+// profileFor 取该模型档案（精确匹配），找不到回 nil。
+func (p *ResponsesProvider) profileFor(model string) *ModelProfile {
+	return profileForModel(p.ModelProfiles, model)
+}
 
 func (p *ResponsesProvider) endpoint() string {
 	if strings.HasSuffix(p.BaseURL, "/responses") {
@@ -185,6 +191,15 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		"model":  model,
 		"input":  toResponsesInput(req),
 		"stream": true,
+	}
+	// 思考强度：req 显式优先，否则档案 ThinkingOptions 第一项；空/off/none 省略。
+	// "on" 照常发送（reasoning.effort="on"）。
+	if effort := resolveEffort(req.ThinkingEffort, p.ModelProfiles, model); effort != "" && effort != "off" && effort != "none" {
+		payload["reasoning"] = map[string]any{"effort": effort}
+	}
+	// 并行工具：仅档案显式 ParallelToolCalls=false 时发 false（否则省略，不主动发 true）。
+	if prof := p.profileFor(model); prof != nil && prof.ParallelToolCalls != nil && !*prof.ParallelToolCalls {
+		payload["parallel_tool_calls"] = false
 	}
 	var tools []any
 	for _, t := range req.Tools {

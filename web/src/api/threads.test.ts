@@ -13,6 +13,7 @@ function thread(id: string, opts?: Partial<Thread>): Thread {
     messages: [],
     summary: "",
     workspaces: [],
+    thinkingEffort: "",
     ...opts,
   };
 }

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/session"
@@ -42,6 +43,48 @@ func TestSetThreadProvider(t *testing.T) {
 	if err := e.SetThreadProvider(sub.ID, "a", "m"); err == nil {
 		t.Fatalf("子应拒绝底栏改")
 	}
+}
+
+// TestSetThreadProviderWithEffortAtomic 三字段原子写：非法强度整体拒绝不改 provider/model；nil 不动强度；子/不存在拒绝。
+func TestSetThreadProviderWithEffortAtomic(t *testing.T) {
+	e := New(&countingStub{name: "snapshot", model: "s"}, transport.NewEventBus(), tools.NewRegistry())
+	th := e.CreateThreadWithProviderEffort(context.Background(), "t", nil, "a", "m1", "low")
+	high := " HIGH "
+	if err := e.SetThreadProviderWithEffort(th.ID, "b", "m2", &high); err != nil {
+		t.Fatalf("三字段同写失败：%v", err)
+	}
+	got, _ := e.GetThread(th.ID)
+	if got.ProviderID != "b" || got.Model != "m2" || got.ThinkingEffort != "high" {
+		t.Fatalf("三字段应同写（强度规范化）：%+v", got)
+	}
+	// 非法强度：同单 provider/model 不落盘，存量整体不动。
+	bad := "banana"
+	if err := e.SetThreadProviderWithEffort(th.ID, "c", "m3", &bad); err == nil {
+		t.Fatalf("非法强度应拒绝")
+	}
+	got, _ = e.GetThread(th.ID)
+	if got.ProviderID != "b" || got.Model != "m2" || got.ThinkingEffort != "high" {
+		t.Fatalf("非法强度应整体拒绝不改存量：%+v", got)
+	}
+	// nil=不动强度，只改绑定。
+	if err := e.SetThreadProviderWithEffort(th.ID, "d", "m4", nil); err != nil {
+		t.Fatalf("nil 强度应只改绑定：%v", err)
+	}
+	got, _ = e.GetThread(th.ID)
+	if got.ProviderID != "d" || got.Model != "m4" || got.ThinkingEffort != "high" {
+		t.Fatalf("nil 应保持存量强度：%+v", got)
+	}
+	if err := e.SetThreadProviderWithEffort("th_999", "a", "m", &high); err == nil {
+		t.Fatalf("不存在应报错")
+	}
+	sub, _, err := e.SpawnSubThread(context.Background(), th.ID, "s", "做点事", session.KindWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SetThreadProviderWithEffort(sub.ID, "a", "m", &high); err == nil {
+		t.Fatalf("子应拒绝底栏改")
+	}
+	waitSub(t, e, sub.ID, session.StatusSucceeded, 10*time.Second)
 }
 
 // TestResolveBindingGlobalDefaultProvider 覆盖新语义：
@@ -185,5 +228,88 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	unbound, _ := e.resolveBinding(session.Thread{ID: "y", Kind: session.KindScout})
 	if unbound != runtime {
 		t.Fatalf("无绑定会话应走运行时快照，实际 %v", unbound)
+	}
+}
+
+// TestSetThreadThinkingEffort 主会话设/清强度、buildReq 携带、非法/子/不存在拒绝。
+func TestSetThreadThinkingEffort(t *testing.T) {
+	snapshot := &countingStub{name: "snapshot", model: "s"}
+	e := New(snapshot, transport.NewEventBus(), tools.NewRegistry())
+	th := e.CreateThreadWithProviderEffort(context.Background(), "t", nil, "a", "m1", " High ")
+	if th.ThinkingEffort != "high" {
+		t.Fatalf("建时强度应规范化存入，实际 %q", th.ThinkingEffort)
+	}
+	if req := e.buildReq(th.ID); req == nil || req.ThinkingEffort != "high" {
+		t.Fatalf("buildReq 应携带会话强度，实际 %+v", req)
+	}
+	if err := e.SetThreadThinkingEffort(th.ID, " LOW "); err != nil {
+		t.Fatalf("设强度失败：%v", err)
+	}
+	got, ok := e.GetThread(th.ID)
+	if !ok || got.ThinkingEffort != "low" {
+		t.Fatalf("改后应回显新强度：%+v", got)
+	}
+	if req := e.buildReq(th.ID); req == nil || req.ThinkingEffort != "low" {
+		t.Fatalf("buildReq 应携带新强度，实际 %+v", req)
+	}
+	// 清除回自动（空）。
+	if err := e.SetThreadThinkingEffort(th.ID, ""); err != nil {
+		t.Fatalf("清空强度应允许：%v", err)
+	}
+	if got, _ := e.GetThread(th.ID); got.ThinkingEffort != "" {
+		t.Fatalf("清空后应为空，实际 %q", got.ThinkingEffort)
+	}
+	if req := e.buildReq(th.ID); req == nil || req.ThinkingEffort != "" {
+		t.Fatalf("清除后 buildReq 应为空强度，实际 %+v", req)
+	}
+	// 非法值拒绝且存量不动。
+	if err := e.SetThreadThinkingEffort(th.ID, "banana"); err == nil {
+		t.Fatalf("非法强度应拒绝")
+	}
+	if got, _ := e.GetThread(th.ID); got.ThinkingEffort != "" {
+		t.Fatalf("非法设值不应改存量，实际 %q", got.ThinkingEffort)
+	}
+	if err := e.SetThreadThinkingEffort("th_999", "low"); err == nil {
+		t.Fatalf("不存在应报错")
+	}
+	// 子会话拒绝（强度走设置 Subagents）。
+	sub, _, err := e.SpawnSubThread(context.Background(), th.ID, "s", "做点事", session.KindWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SetThreadThinkingEffort(sub.ID, "low"); err == nil {
+		t.Fatalf("子会话应拒绝底栏改强度")
+	}
+	waitSub(t, e, sub.ID, session.StatusSucceeded, 10*time.Second)
+}
+
+// TestSpawnThinkingEffortSnapshot spawn 快照：工种默认非空用工种，空用父会话强度。
+func TestSpawnThinkingEffortSnapshot(t *testing.T) {
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e.SetKindProviderDefaults(map[session.ThreadKind]ProviderRef{
+		session.KindWorker: {ProviderID: "kw", Model: "kwm", ThinkingEffort: " HIGH "},
+	})
+	ctx := context.Background()
+	parent := e.CreateThreadWithProviderEffort(ctx, "父", []session.Workspace{{Path: t.TempDir()}}, "pa", "pm", "low")
+	child, _, err := e.SpawnSubThread(ctx, parent.ID, "c", "task", session.KindWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.ThinkingEffort != "high" {
+		t.Fatalf("工种默认非空应盖父强度，实际 %q", child.ThinkingEffort)
+	}
+	waitSub(t, e, child.ID, session.StatusSucceeded, 10*time.Second)
+	// reviewer 无工种强度 → 快照父会话强度。
+	child2, _, err := e.SpawnSubThread(ctx, parent.ID, "c2", "task2", session.KindReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child2.ThinkingEffort != "low" {
+		t.Fatalf("工种强度为空应继承父强度，实际 %q", child2.ThinkingEffort)
+	}
+	waitSub(t, e, child2.ID, session.StatusSucceeded, 10*time.Second)
+	// 子会话 buildReq 读快照存量。
+	if req := e.buildReq(child2.ID); req == nil || req.ThinkingEffort != "low" {
+		t.Fatalf("子 buildReq 应携带快照强度，实际 %+v", req)
 	}
 }
