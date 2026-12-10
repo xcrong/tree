@@ -21,7 +21,8 @@ type Result struct {
 	IsErr  bool
 }
 
-// Execute 分发执行 read/list/write/exec/edit/grep（主会话口径）。全放行无审批；唯一硬拦是 Scope 越界。
+// Execute 分发执行 read/list/write/exec/edit/grep（主会话口径）。全放行无审批；唯一硬拦是写越界
+// （写只限 Workspace 内或临时目录；纯读 read/list/grep 全放开，跨仓允许）。
 // 参数类型严格校验：path/cmd/cwd/content/oldString/newString 到场必须为 string，replaceAll 到场必须为 bool，否则报错。
 func Execute(ctx context.Context, t *session.Thread, toolName, argsJSON string) (Result, error) {
 	if t == nil {
@@ -31,7 +32,7 @@ func Execute(ctx context.Context, t *session.Thread, toolName, argsJSON string) 
 }
 
 // ExecuteSubThread 分发执行 read/list/write/exec/edit/grep（子会话口径，与 Execute 同口径）。
-// DefaultCWD 已按 Thread/SubThread 各自实现，此处取并集语义一致：只读回退首个 Workspace，Scope 校验不变。
+// DefaultCWD 已按 Thread/SubThread 各自实现，此处取并集语义一致：只读回退首个 Workspace，写校验不变。
 func ExecuteSubThread(ctx context.Context, s *session.SubThread, toolName, argsJSON string) (Result, error) {
 	if s == nil {
 		return Result{}, fmt.Errorf("子会话为空")
@@ -47,7 +48,7 @@ func subThreadCWD(s *session.SubThread) func() (string, error) {
 	return func() (string, error) { return s.DefaultCWD() }
 }
 
-// dispatch 为 Thread/子会话共用的分发核：Workspace 范围校验口径一致。
+// dispatch 为 Thread/子会话共用的分发核：纯读全放开，写越界（Workspace 外且非临时目录）是唯一硬拦。
 func dispatch(ctx context.Context, ws []session.Workspace, cwdFn func() (string, error), toolName, argsJSON string) (Result, error) {
 	var args map[string]any
 	if argsJSON != "" {
@@ -236,11 +237,11 @@ func resolveSubThreadPath(s *session.SubThread, p string, forWrite bool) (string
 	return resolveFor(s.Workspaces, subThreadCWD(s), p, forWrite)
 }
 
-// resolveFor 为 Thread/子会话共用的 Scope 校验核：口径一致，取并集即遍历全部 Workspace。
-// forWrite 为真时只认可写 Workspace（只读 Workspace 不可写）。
-// 锚定用读锁放宽：无可写 Workspace（如全只读）时退到首个
-// Workspace 锚定相对路径，Scope 越界仍是唯一硬拦（写操作随后因无可写 Workspace 拒绝）。
-// 命中后对 EvalSymlinks 结果做二次 containment 检查，防 .. 与软链逃逸。
+// resolveFor 为 Thread/子会话共用的路径锚定核：口径一致，取并集即遍历全部 Workspace。
+// forWrite=false（纯读：read/list/grep）跳过 Scope containment，直接返回锚定后绝对路径，跨仓允许。
+// forWrite=true（写：write/edit）只认写 Workspace（跳过只读 Workspace），命中后对 EvalSymlinks 结果做
+// 二次 containment 检查，防 .. 与软链逃逸；Workspace 之外另放行 os.TempDir（含软链解引用，如 /tmp→/private/tmp）。
+// 锚定用读锁放宽：无可写 Workspace（如全只读）时退到首个 Workspace 锚定相对路径。
 func resolveFor(ws []session.Workspace, cwdFn func() (string, error), p string, forWrite bool) (string, error) {
 	cwd, err := cwdFn()
 	if err != nil {
@@ -258,14 +259,16 @@ func resolveFor(ws []session.Workspace, cwdFn func() (string, error), p string, 
 		abs = filepath.Join(cwd, p)
 	}
 	abs = filepath.Clean(abs)
-	// Scope 校验（读/写统一强制）：必须落在任一 Workspace Path+Scope 内。
-	// 写操作跳过只读 Workspace；读操作全量校验，不再设无 Scope 的第二循环。
+	if !forWrite {
+		return abs, nil
+	}
+	// 写口径：Workspace 内（含 Scope 与软链二次校验）或临时目录下，否则拒绝。
+	// 只读优先：落入只读 Workspace 有效范围的写直接拒绝，不被临时目录放行吞掉
+	// （测试 Workspace 常建在系统临时目录下，生产临时会话亦然）。
+	readonlyHit := false
 	for _, w := range ws {
 		if w.Path == "" {
 			continue
-		}
-		if w.ReadOnly && forWrite {
-			continue // 写操作跳过只读 Workspace
 		}
 		base := filepath.Clean(w.Path)
 		if abs != base && !strings.HasPrefix(abs, base+string(filepath.Separator)) {
@@ -287,12 +290,38 @@ func resolveFor(ws []session.Workspace, cwdFn func() (string, error), p string, 
 		if err := checkSymlinkContainment(abs, base, w.Scope); err != nil {
 			continue // 软链逃逸：试下一个 Workspace
 		}
+		if w.ReadOnly {
+			readonlyHit = true
+			continue
+		}
 		return abs, nil
 	}
-	if forWrite {
-		return "", fmt.Errorf("路径 %s 越界或无可写 Workspace", p)
+	if readonlyHit {
+		return "", fmt.Errorf("路径 %s 只读：所在 Workspace 为只读", p)
 	}
-	return "", fmt.Errorf("路径 %s 越界，跨仓必须显式指路径", p)
+	if underTempDir(abs) {
+		return abs, nil
+	}
+	return "", fmt.Errorf("路径 %s 越界：写只限 Workspace 内或临时目录", p)
+}
+
+// underTempDir 判 abs 是否落在 os.TempDir 内：两侧都经 derefAbs 解引用，
+// 兼容 /tmp→/private/tmp 类软链；写新文件（目标不存在）时对最近已存在祖先解引用后拼接余下部分判定。
+func underTempDir(abs string) bool {
+	tmp := os.TempDir()
+	if tmp == "" {
+		return false
+	}
+	real := derefAbs(abs)
+	for _, root := range []string{filepath.Clean(tmp), derefAbs(tmp)} {
+		if root == "" {
+			continue
+		}
+		if real == root || strings.HasPrefix(real, root+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkSymlinkContainment 对解引用后的真实路径做二次 containment 检查。

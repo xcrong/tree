@@ -74,21 +74,39 @@ func TestAllKindsAllTools(t *testing.T) {
 	}
 }
 
-// 越界路径拒绝（Scope 是范围不是审批）。
+// Scope 新口径（用户拍板）：纯读全放开，写只限 Workspace 内或临时目录。
+// 读仓外允许、写 /tmp 允许、写仓外非 tmp 拒绝（Scope 是范围不是审批）。
 func TestPathEscapeDenied(t *testing.T) {
 	th := testThread(t, session.KindWorker)
-	// 可移植：越界路径取全新 TempDir（必在 Workspace 之外），不写死 /etc/hostname 与 /tmp。
-	outsideRead := filepath.Join(t.TempDir(), "hostname")
-	outsideWrite := filepath.Join(t.TempDir(), "tree-escape.txt")
-	if _, err := Execute(context.Background(), th, "read", `{"path":`+quoteJSON(outsideRead)+`}`); err == nil {
-		t.Fatal("越界路径应拒绝")
+	ctx := context.Background()
+	// 读仓外允许：另起目录落盘，跨仓读应成功。
+	crossDir := t.TempDir()
+	crossFile := filepath.Join(crossDir, "cross.txt")
+	if err := os.WriteFile(crossFile, []byte("cross"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := Execute(context.Background(), th, "write", `{"path":`+quoteJSON(outsideWrite)+`,"content":"x"}`); err == nil {
+	if r, err := Execute(ctx, th, "read", `{"path":`+quoteJSON(crossFile)+`}`); err != nil || r.Output != "cross" {
+		t.Fatalf("跨仓读应允许: %v %q", err, r.Output)
+	}
+	if r, err := Execute(ctx, th, "list", `{"path":`+quoteJSON(crossDir)+`}`); err != nil || !strings.Contains(r.Output, "cross.txt") {
+		t.Fatalf("跨仓 list 应允许: %v %q", err, r.Output)
+	}
+	// 写 /tmp 允许（t.TempDir 即 os.TempDir 之下）。
+	tmpWrite := filepath.Join(t.TempDir(), "tree-tmp-allow.txt")
+	if _, err := Execute(ctx, th, "write", `{"path":`+quoteJSON(tmpWrite)+`,"content":"x"}`); err != nil {
+		t.Fatalf("写 /tmp 应允许: %v", err)
+	}
+	// 写仓外非 tmp 拒绝：顶层不存在路径必在 Workspace 与临时目录之外，resolve 先拦不落盘。
+	outsideWrite := filepath.Join(string(filepath.Separator), "nonexistent-tree-outside-tmp-xyz", "tree-escape.txt")
+	if _, err := Execute(ctx, th, "write", `{"path":`+quoteJSON(outsideWrite)+`,"content":"x"}`); err == nil {
 		t.Fatal("越界写应拒绝")
 	}
 	st := testSubThread(t, session.KindWorker)
-	if _, err := ExecuteSubThread(context.Background(), st, "read", `{"path":`+quoteJSON(outsideRead)+`}`); err == nil {
-		t.Fatal("子会话越界路径应拒绝")
+	if r, err := ExecuteSubThread(ctx, st, "read", `{"path":`+quoteJSON(crossFile)+`}`); err != nil || r.Output != "cross" {
+		t.Fatalf("子会话跨仓读应允许: %v %q", err, r.Output)
+	}
+	if _, err := ExecuteSubThread(ctx, st, "write", `{"path":`+quoteJSON(outsideWrite)+`,"content":"x"}`); err == nil {
+		t.Fatal("子会话越界写应拒绝")
 	}
 }
 
@@ -318,7 +336,7 @@ func TestListDirSuffix(t *testing.T) {
 	}
 }
 
-// TestGrepTool 覆盖 grep 最小行为：纯读只读可用、越界拒绝、非法正则 IsErr、
+// TestGrepTool 覆盖 grep 最小行为：纯读只读可用、跨仓跟读、非法正则 IsErr、
 // limit 截断提示、跳过 .git/node_modules/二进制、越界文件跳过不炸批。
 func TestGrepTool(t *testing.T) {
 	ctx := context.Background()
@@ -363,10 +381,13 @@ func TestGrepTool(t *testing.T) {
 		t.Fatalf("只读子会话 grep 应成功: %v %q", err, r.Output)
 	}
 
-	// 越界 path 拒绝。
+	// 跨仓 path 允许（纯读全放开）：仓外文件命中应回。
 	outside := filepath.Join(t.TempDir(), "outside.txt")
-	if r, err := Execute(ctx, th, "grep", `{"pattern":"foo","path":`+quoteJSON(outside)+`}`); err == nil || !r.IsErr {
-		t.Fatalf("越界 grep 应拒绝: %v %q", err, r.Output)
+	if err := os.WriteFile(outside, []byte("foo outside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Execute(ctx, th, "grep", `{"pattern":"foo","path":`+quoteJSON(outside)+`}`); err != nil || r.IsErr || !strings.Contains(r.Output, "outside.txt:1:foo outside") {
+		t.Fatalf("跨仓 grep 应允许: %v %q", err, r.Output)
 	}
 
 	// 非法正则直接 IsErr。
@@ -433,7 +454,7 @@ func TestGrepTool(t *testing.T) {
 		t.Fatalf("应跳过 .git/node_modules/二进制: %q", r.Output)
 	}
 
-	// 越界文件跳过不炸批：软链指到仓外，仓内命中仍回。
+	// 纯读全放开：软链指到仓外也跟读，仓内外命中都回。
 	linkDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(linkDir, "in.txt"), []byte("inner hit\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -449,12 +470,12 @@ func TestGrepTool(t *testing.T) {
 	}
 	r, err = Execute(ctx, linkTh, "grep", `{"pattern":"hit"}`)
 	if err != nil || r.IsErr {
-		t.Fatalf("软链越界应跳过不炸批: %v %q", err, r.Output)
+		t.Fatalf("软链跨仓应跟读不炸批: %v %q", err, r.Output)
 	}
 	if !strings.Contains(r.Output, "in.txt:1:inner hit") {
 		t.Fatalf("仓内命中应回: %q", r.Output)
 	}
-	if strings.Contains(r.Output, "link.txt") {
-		t.Fatalf("越界软链应跳过: %q", r.Output)
+	if !strings.Contains(r.Output, "link.txt:1:outer hit") {
+		t.Fatalf("仓外软链命中应跟读: %q", r.Output)
 	}
 }
