@@ -59,7 +59,7 @@ tree agent harness 的 Web UI（React + TipTap + react-markdown）。只做展�
 - `PUT /api/threads/{id}/provider`（改当前会话显式模型 `{providerId?,model?}`，主模型走底栏用这个）
 - `GET /api/providers` / `POST /api/providers/current`（provider 列表与热切换，主会话运行时快照）
 - `PUT /api/providers/:id` / `GET /api/providers/:id/models` / `GET /api/config/defaults` / `PUT /api/config/defaults`（供应商配置与子会话工种默认，`defaults.kinds` 只认 `worker|scout|reviewer`，主会话忽略工种/全局）
-- `GET /api/fs/roots` / `GET /api/fs/list`（目录浏览）
+- `POST /api/fs/pick`（原生目录选择：后端弹系统框，取消为 `{path:null,cancelled:true}`）
 - `GET /api/events`（SSE，`{type,threadId,parentThreadId?,branchId?,taskId?,callId?,payload,at}`；`thread.created/completed/failed/interrupted/deleted/archived/turn_started/tool_started/tool_finished/task_updated`；`task.updated` 载荷 `text_delta/reasoning_delta/reasoning_summary_delta/tool_args_delta/usage/done`）
 
 等后端 `--serve` 就绪：

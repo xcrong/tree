@@ -18,8 +18,10 @@ interface Props {
   openBranchIds: string[];
   /** 展开/收起项目节点：纯节点操作，不碰主视图选中；首次展开由 App 懒加载该筐。 */
   onToggleBranch: (id: string) => void;
-  /** 新建项目筐（标题+可选绑定目录，空目录即临时会话）。 */
+  /** 新建项目筐：直接拉系统框，选定即建筐（标题取目录名）。 */
   onCreateBranch: () => void;
+  /** 系统框等待态：true 时新建项目入口禁用防重入。 */
+  creatingBranch?: boolean;
   /** 侧栏开合（收起只留 48px 图标轨）。 */
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
@@ -63,6 +65,7 @@ export default memo(function Sidebar({
   onSelectThread,
   onCreateThread,
   onCreateBranch,
+  creatingBranch = false,
   openBranchIds,
   onToggleBranch,
   onDelete,
@@ -411,8 +414,8 @@ export default memo(function Sidebar({
         >
           <span aria-hidden="true">⊕</span> 新建 Thread
         </button>
-        <button className="new-project-btn" onClick={onCreateBranch} title="新建项目">
-          ＋ 新建项目
+        <button className="new-project-btn" onClick={onCreateBranch} disabled={creatingBranch} title="新建项目">
+          {creatingBranch ? "等待系统选择…" : "＋ 新建项目"}
         </button>
       </div>
       <div className="tree" role="tree" aria-label="项目文件树">
@@ -424,7 +427,7 @@ export default memo(function Sidebar({
             ) : (
               <>
                 暂无项目，
-                <button className="link" onClick={onCreateBranch}>
+                <button className="link" onClick={onCreateBranch} disabled={creatingBranch}>
                   新建项目
                 </button>
               </>

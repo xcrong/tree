@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Sidebar from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
 import Settings from "./components/Settings";
-import BranchDialog, { type BranchConfirm } from "./components/BranchDialog";
 import StatusBar, { type StatusInfo } from "./components/StatusBar";
 import type { Branch, DefaultsInfo, ProviderInfo, Thread } from "./types";
 import {
@@ -16,6 +15,7 @@ import {
   getDefaults,
   listBranches,
   listProviders,
+  pickNativeDir,
   promptThread,
   switchProvider,
   toErrorMessage,
@@ -69,10 +69,8 @@ export default function App() {
   const [defaults, setDefaults] = useState<DefaultsInfo | null>(null);
   const [status, setStatus] = useState<StatusInfo>({ ...OFFLINE, backend: "连接中…" });
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // 新建项目弹窗态：open=是否展示；saving=创建中；error=后端 {error} 原文行内展示。
-  const [branchDialogOpen, setBranchDialogOpen] = useState(false);
-  const [branchSaving, setBranchSaving] = useState(false);
-  const [branchError, setBranchError] = useState("");
+  // 新建项目等待态：点“新建项目”即弹系统框，true 时禁用入口防重入；取消静默收场。
+  const [branchPicking, setBranchPicking] = useState(false);
 
   // 展开态持久化：切开合即写 localStorage，刷新恢复（启动时做存在性过滤）。
   useEffect(() => {
@@ -270,40 +268,42 @@ export default function App() {
     setThreads((prev) => [...prev.filter((t) => t.branchId !== id), ...full]);
   }, [branches, openBranchIds]);
 
-  // 新建项目：调 createBranch({title,path?})，成功追加并展开（筐内暂无 Thread，主视图保持当前选中不动）。
-  const handleCreateBranch = useCallback(async (input: BranchConfirm) => {
-    if (!online) return;
-    setBranchSaving(true);
-    setBranchError("");
+  // 新建项目：直接拉系统框，选定即建筐（标题后端取目录名），成功追加并展开；
+  // 取消静默收场，失败走底栏 backend 展示。返回新建筐，无新建返回 null。
+  const handlePickAndCreateBranch = useCallback(async (): Promise<Branch | null> => {
+    if (!online || branchPicking) return null;
+    setBranchPicking(true);
+    setStatus((s) => ({ ...s, backend: "等待系统选择…" }));
     try {
-      const title = input.title.trim();
-      const path = (input.path ?? "").trim();
-      const nb = await createBranch({
-        ...(title !== "" ? { title } : {}),
-        ...(path !== "" ? { path } : {}),
-      });
+      const picked = await pickNativeDir();
+      if (picked.cancelled || typeof picked.path !== "string" || picked.path === "") {
+        setStatus((s) => ({ ...s, backend: "connected（/api）" }));
+        return null;
+      }
+      const nb = await createBranch({ path: picked.path });
       setBranches((prev) => [...prev, nb]);
       setOpenBranchIds((prev) => (prev.includes(nb.id) ? prev : [...prev, nb.id]));
       loadedRef.current.add(nb.id);
-      setBranchDialogOpen(false);
       setStatus((s) => ({ ...s, backend: "connected（/api）" }));
+      return nb;
     } catch (e) {
-      setBranchError(toErrorMessage(e));
+      setStatus((s) => ({ ...s, backend: `新建项目失败：${toErrorMessage(e)}` }));
+      return null;
     } finally {
-      setBranchSaving(false);
+      setBranchPicking(false);
     }
-  }, [online]);
+  }, [online, branchPicking]);
 
   // 新建主会话：主只用显式。继承选中主会话显式；无选中则用底栏现值兜底，保证新 Thread 必有显式。
   // 空标题后端回退占位，首轮成功后自动改写。工作区不再前端绑定，后端从 Branch 快照派生。
   // 无筐（空库）时先引导新建项目，不自动建筐。
   const handleCreate = useCallback(async (branchId?: string) => {
     if (!online) return;
-    const bid = branchId ?? activeBranch?.id ?? branches[0]?.id ?? "";
+    let bid = branchId ?? activeBranch?.id ?? branches[0]?.id ?? "";
     if (!bid) {
-      setBranchError("");
-      setBranchDialogOpen(true);
-      return;
+      const nb = await handlePickAndCreateBranch();
+      if (!nb) return;
+      bid = nb.id;
     }
     try {
       // 子选中时新建主：用父主显式（子无模型权），无父则用底栏现值，保证必有显式。
@@ -324,7 +324,7 @@ export default function App() {
     } catch (e) {
       setStatus((s) => ({ ...s, backend: `新建失败：${toErrorMessage(e)}` }));
     }
-  }, [online, selected, activeBranch, branches, threads, status]);
+  }, [online, selected, activeBranch, branches, threads, status, handlePickAndCreateBranch]);
 
   // 删除已是 Sidebar 行内两步确认（arm →“确认删除？”再点才到这里），此处直接执行；
   // 级联语义：DELETE Thread 删整棵子树（子会话一并删），本地同步摘除整棵子树，SSE thread.deleted 兜底。
@@ -478,10 +478,8 @@ export default function App() {
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onSelectThread={handleSelectThread}
         onCreateThread={(bid) => void handleCreate(bid)}
-        onCreateBranch={() => {
-          setBranchError("");
-          setBranchDialogOpen(true);
-        }}
+        onCreateBranch={() => void handlePickAndCreateBranch()}
+        creatingBranch={branchPicking}
         onDelete={(id) => void handleDelete(id)}
         onArchive={(id, archived) => void handleArchive(id, archived)}
         showArchived={showArchived}
@@ -496,12 +494,10 @@ export default function App() {
               <div className="set-row" style={{ marginTop: 8 }}>
                 <button
                   className="btn-primary"
-                  onClick={() => {
-                    setBranchError("");
-                    setBranchDialogOpen(true);
-                  }}
+                  onClick={() => void handlePickAndCreateBranch()}
+                  disabled={branchPicking}
                 >
-                  + 新建项目
+                  {branchPicking ? "等待系统选择…" : "+ 新建项目"}
                 </button>
               </div>
             </div>
@@ -534,18 +530,6 @@ export default function App() {
           }} />
           </div>
         </div>
-      )}
-      {branchDialogOpen && (
-        <BranchDialog
-          saving={branchSaving}
-          error={branchError}
-          onConfirm={(input) => void handleCreateBranch(input)}
-          onCancel={() => {
-            if (branchSaving) return;
-            setBranchDialogOpen(false);
-            setBranchError("");
-          }}
-        />
       )}
     </div>
   );

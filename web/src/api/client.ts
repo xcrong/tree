@@ -393,31 +393,16 @@ export function setDefaults(input: DefaultsInfo): Promise<DefaultsInfo> {
   });
 }
 
-// 目录浏览（WorkspaceDialog 目录树选择用，只读）：
-// GET /api/fs/roots -> {home, cwd}；GET /api/fs/list?path=<绝对路径>。
-// 失败抛后端 {error} 原文，调用方行内展示 err.message。
-export interface FsRoots {
-  home: string;
-  cwd: string;
+// 原生目录选择（后端在宿主机显示器上弹系统框）：
+// POST /api/fs/pick -> {path: string|null, cancelled}，取消为 {path:null,cancelled:true}。
+// 501 表示当前环境不支持（无桌面/缺工具），调用方回落目录树；其余失败抛后端 {error} 原文。
+export interface FsPickResult {
+  path: string | null;
+  cancelled: boolean;
 }
 
-export interface FsDirEntry {
-  name: string;
-  hasChildren: boolean;
-}
-
-export interface FsListResult {
-  path: string;
-  dirs: FsDirEntry[];
-  truncated?: boolean;
-}
-
-export function getFsRoots(): Promise<FsRoots> {
-  return req<FsRoots>("/api/fs/roots");
-}
-
-export function listFsDir(path: string): Promise<FsListResult> {
-  return req<FsListResult>(`/api/fs/list?path=${encodeURIComponent(path)}`);
+export function pickNativeDir(): Promise<FsPickResult> {
+  return req<FsPickResult>("/api/fs/pick", { method: "POST" });
 }
 
 // SSE 订阅。返回取消函数。
