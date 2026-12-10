@@ -3,7 +3,7 @@ import Sidebar from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
 import Settings from "./components/Settings";
 import StatusBar, { type StatusInfo } from "./components/StatusBar";
-import type { Branch, DefaultsInfo, ProviderInfo, Thread } from "./types";
+import type { Branch, DefaultsInfo, GitStatusInfo, ProviderInfo, Thread } from "./types";
 import {
   archiveThread,
   createBranch,
@@ -13,6 +13,7 @@ import {
   setThreadProvider,
   fetchVersion,
   getHealth,
+  getGitStatus,
   getThread,
   getDefaults,
   interruptThread,
@@ -82,6 +83,9 @@ export default function App() {
   // 软件更新小红点：启动空闲调一次 fetchVersion（失败静默不打扰），
   // 有更新时在设置齿轮上打点；进设置页再按需 force 刷新（见 UpdateSection）。
   const [hasUpdate, setHasUpdate] = useState(false);
+  // 底栏 git 一眼状态：按选中会话 id 轮询 GET /api/threads/{id}/git（后端 3s 缓存，前端 5s 一轮）。
+  // 非仓/离线/未选中置 null 即隐藏该段；失败静默不清旧值，避免底栏闪烁。
+  const [gitStatus, setGitStatus] = useState<GitStatusInfo | null>(null);
 
   // 展开态持久化：切开合即写 localStorage，刷新恢复（启动时做存在性过滤）。
   useEffect(() => {
@@ -121,6 +125,34 @@ export default function App() {
   // 阅读位置记忆：ref 指 .scroll（唯一纵向滚动容器），按会话恢复刷新前的阅读位置。
   const scrollRef = useRef<HTMLDivElement | null>(null);
   useScrollMemory(scrollRef, selectedThreadId);
+
+  // 底栏 git 轮询：选中变化即刷一次 + 5s 一轮 + 窗口聚焦刷（切回来看最新）。
+  // 后端按 path 3s 缓存，大仓也不轰；tool 跑完/切分支靠下一轮收敛，不另订阅 SSE。
+  useEffect(() => {
+    if (!online || !selectedThreadId) {
+      setGitStatus(null);
+      return;
+    }
+    let cancelled = false;
+    const load = () => {
+      getGitStatus(selectedThreadId)
+        .then((g) => {
+          if (!cancelled) setGitStatus(g.isGit ? g : null);
+        })
+        .catch(() => {
+          // 失败不清旧值（比如 git 二进制缺失的瞬间抖动），下轮再试。
+        });
+    };
+    load();
+    const timer = window.setInterval(load, 5000);
+    const onFocus = () => load();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [online, selectedThreadId]);
 
   // 启动探活：health 通即 live（空列表也是 live，走空态）；
   // 不通只显示离线空态，不编任何假数据。
@@ -602,7 +634,7 @@ export default function App() {
           )}
         </div>
       </main>
-      <StatusBar status={status} usage={selected?.usage ?? null} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={(next) => void handleStatusChange(next)} providers={providers} onOpenSettings={() => setSettingsOpen(true)} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={() => void handleStop()} updateDot={hasUpdate} />
+      <StatusBar status={status} usage={selected?.usage ?? null} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={(next) => void handleStatusChange(next)} providers={providers} onOpenSettings={() => setSettingsOpen(true)} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={() => void handleStop()} updateDot={hasUpdate} />
       {settingsOpen && (
         <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>
           <div

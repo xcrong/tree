@@ -35,6 +35,7 @@ import type {
   Block,
   Branch,
   DefaultsInfo,
+  GitStatusInfo,
   MCPServerInfo,
   Message,
   ProviderInfo,
@@ -282,6 +283,33 @@ export function createThread(
 // 取 Thread 或 SubThread 全量（共用 th_ 序列，先主后子）。
 export function getThread(id: string): Promise<Thread> {
   return req<any>(`/api/threads/${encodeURIComponent(id)}`).then(toThread);
+}
+
+// 底栏 git 一眼状态：GET /api/threads/{id}/git（workdir 服务端从 session 取，不信任前端 path）。
+// 非 git 仓回 {isGit:false}（200，前端隐藏该段）；thread 不存在抛 404 原文。
+function toGitStatus(raw: any): GitStatusInfo {
+  const r = raw ?? {};
+  const asNum = (v: unknown): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) ? v : undefined;
+  const asStr = (v: unknown): string | undefined =>
+    typeof v === "string" && v !== "" ? v : undefined;
+  return {
+    isGit: !!r.isGit,
+    ...(asStr(r.branch) !== undefined ? { branch: asStr(r.branch) as string } : {}),
+    ...(asStr(r.hash) !== undefined ? { hash: asStr(r.hash) as string } : {}),
+    ...(asNum(r.ahead) !== undefined ? { ahead: asNum(r.ahead) as number } : {}),
+    ...(asNum(r.behind) !== undefined ? { behind: asNum(r.behind) as number } : {}),
+    ...(asNum(r.staged) !== undefined ? { staged: asNum(r.staged) as number } : {}),
+    ...(asNum(r.unstaged) !== undefined ? { unstaged: asNum(r.unstaged) as number } : {}),
+    ...(asNum(r.untracked) !== undefined ? { untracked: asNum(r.untracked) as number } : {}),
+    ...(asNum(r.insertions) !== undefined ? { insertions: asNum(r.insertions) as number } : {}),
+    ...(asNum(r.deletions) !== undefined ? { deletions: asNum(r.deletions) as number } : {}),
+    ...(typeof r.dirty === "boolean" ? { dirty: r.dirty } : {}),
+  };
+}
+
+export function getGitStatus(id: string): Promise<GitStatusInfo> {
+  return req<any>(`/api/threads/${encodeURIComponent(id)}/git`).then(toGitStatus);
 }
 
 // PromptBlocks：POST /api/threads/{id}/prompt 唯一图文入口（无兼容）：

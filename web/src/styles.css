@@ -264,6 +264,16 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .usage-stats { display: inline-flex; gap: 8px; align-items: center; }
 /* 状态栏工作区路径：当前会话 workspaces[0]，等宽小字，超长省略，悬停看全路径 */
 .status-path { font-family: var(--tree-font-mono); max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 底栏 git 一眼状态：分支/hash/前后计数/改动行（选中会话 workdir，非仓隐藏）。
+ * 单行省略：容器可压（flex-shrink），内部各项不换行，悬停看完整口径。 */
+.git-status { font-family: var(--tree-font-mono); max-width: 360px; min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; }
+.git-branch { font-weight: 600; flex-shrink: 0; }
+.git-branch.is-dirty { color: var(--tree-status-warn); }
+.git-hash { flex-shrink: 0; }
+.git-status .git-item { display: inline-flex; gap: 2px; align-items: center; flex-shrink: 0; }
+.git-status .git-item svg { display: block; flex-shrink: 0; }
+.git-add { color: var(--tree-status-ok); }
+.git-del { color: var(--tree-status-danger); }
 .usage-item { display: inline-flex; gap: 3px; align-items: center; }
 .usage-item svg { display: block; flex-shrink: 0; }
 .usage-hit { font-size: 11px; font-weight: 600; letter-spacing: 0.02em; }

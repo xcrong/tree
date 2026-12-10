@@ -78,6 +78,22 @@ export interface ThreadUsage {
   CachedTokens?: number;
 }
 
+// 底栏 git 一眼状态（GET /api/threads/{id}/git 回包，workdir 只从服务端 session 取）。
+// isGit=false=非 git 仓（/tmp/tree、空目录等），前端直接隐藏该段，不抛错。
+export interface GitStatusInfo {
+  isGit: boolean;
+  branch?: string;
+  hash?: string;
+  ahead?: number;
+  behind?: number;
+  staged?: number;
+  unstaged?: number;
+  untracked?: number;
+  insertions?: number;
+  deletions?: number;
+  dirty?: boolean;
+}
+
 // 会话全量（GET /api/threads/{id}，Thread 与 SubThread 共用 th_ 序列）。
 // parentThreadId 为空=顶层 Thread；非空=子会话（R4b 前端用同一 threads 列表装两者，
 // 用 parentThreadId 是否存在区分；SubThread 类型即“parentThreadId 必填”的 Thread）。

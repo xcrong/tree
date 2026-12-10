@@ -12,7 +12,7 @@
 // prefers-color-scheme 回落块接管，无需 JS 监听）；main.tsx 首屏先调 initTheme 防闪.
 
 import { useEffect, useState, type ChangeEvent } from "react";
-import type { ProviderInfo, Status, ThreadUsage } from "../types";
+import type { GitStatusInfo, ProviderInfo, Status, ThreadUsage } from "../types";
 import { profileThinkingOptions, thinkingOptionsForModel } from "../thinking";
 import { StatusBlock } from "./PixelBlock";
 
@@ -94,8 +94,7 @@ function ArrowDownIcon() {
   );
 }
 
-export function UsageStats({ usage }: { usage: UsageProp }) {
-  const { input, output, cached } = normalizeUsage(usage);
+export function UsageStats({ usage }: { usage: UsageProp }) {  const { input, output, cached } = normalizeUsage(usage);
   const noData =
     (input == null && output == null && cached == null) ||
     (input === 0 && output === 0 && (cached == null || cached === 0));
@@ -135,6 +134,75 @@ export function UsageStats({ usage }: { usage: UsageProp }) {
   );
 }
 
+// 底栏 git 一眼状态：选中会话 workdir 的分支/hash/前后计数/改动行（后端 GET /api/threads/{id}/git）。
+// isGit=false（非仓）直接隐藏；ahead/behind 为 0 不占位；增删行有一侧为 0 只显另一侧。
+// 前后计数箭头复用用量段同款 SVG（本文件禁用 unicode 箭头），~/?/+/- 走纯文本 + CSS 取色。
+export function GitStatus({ git }: { git: GitStatusInfo | null | undefined }) {
+  if (!git || !git.isGit) return null;
+  const branch = git.branch ?? "";
+  const hash = git.hash ?? "";
+  if (!branch && !hash) return null;
+  const ahead = git.ahead ?? 0;
+  const behind = git.behind ?? 0;
+  const staged = git.staged ?? 0;
+  const unstaged = git.unstaged ?? 0;
+  const untracked = git.untracked ?? 0;
+  const ins = git.insertions ?? 0;
+  const del = git.deletions ?? 0;
+  const modified = staged + unstaged;
+  const dirty = !!git.dirty;
+  const full =
+    `git ${branch}${hash ? ` ${hash}` : ""}` +
+    `${ahead > 0 ? `（领先 ${ahead}）` : ""}${behind > 0 ? `（落后 ${behind}）` : ""}` +
+    ` · 暂存 ${staged} 未暂存 ${unstaged} 未跟踪 ${untracked} · +${ins} -${del}` +
+    `${dirty ? " · 有未提交改动" : " · 干净"}`;
+  return (
+    <span className="status-item dim git-status" title={full} aria-label={full}>
+      <span className={dirty ? "git-branch is-dirty" : "git-branch"} title={dirty ? `${branch}（有未提交改动）` : branch}>
+        {branch}
+        {dirty ? "*" : ""}
+      </span>
+      {hash ? (
+        <span className="git-hash" title={`commit ${hash}`}>
+          {hash}
+        </span>
+      ) : null}
+      {ahead > 0 ? (
+        <span className="git-item" title={`领先上游 ${ahead} 个提交`}>
+          <ArrowUpIcon />
+          <span>{ahead}</span>
+        </span>
+      ) : null}
+      {behind > 0 ? (
+        <span className="git-item" title={`落后上游 ${behind} 个提交`}>
+          <ArrowDownIcon />
+          <span>{behind}</span>
+        </span>
+      ) : null}
+      {modified > 0 ? (
+        <span className="git-item" title={`已跟踪改动 ${modified}（暂存 ${staged} + 未暂存 ${unstaged}）`}>
+          <span className="git-mod">~{modified}</span>
+        </span>
+      ) : null}
+      {untracked > 0 ? (
+        <span className="git-item" title={`未跟踪文件 ${untracked} 个`}>
+          <span className="git-untracked">?{untracked}</span>
+        </span>
+      ) : null}
+      {ins > 0 ? (
+        <span className="git-item" title={`新增 ${ins} 行`}>
+          <span className="git-add">+{ins}</span>
+        </span>
+      ) : null}
+      {del > 0 ? (
+        <span className="git-item" title={`删除 ${del} 行`}>
+          <span className="git-del">-{del}</span>
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 // 组合项 value 编码分隔符（U+001F，providerId 与 model 均不可能包含该字符）。
 const SEP = "\u001f";
 
@@ -164,6 +232,7 @@ function effectiveModels(p: ProviderInfo): string[] {
 export default function StatusBar({
   status,
   usage,
+  git,
   onChange,
   providers,
   onOpenSettings,
@@ -177,6 +246,8 @@ export default function StatusBar({
 }: {
   status: StatusInfo;
   usage: UsageProp;
+  /** 选中会话 workdir 的 git 一眼状态（App 按 selected.id 轮询 GET /api/threads/{id}/git），非仓传 {isGit:false} 即隐藏。 */
+  git?: GitStatusInfo | null;
   onChange: (s: StatusInfo) => void;
   providers?: ProviderInfo[];
   onOpenSettings: () => void;
@@ -328,6 +399,7 @@ export default function StatusBar({
             {workdir}
           </span>
         ) : null}
+        <GitStatus git={git} />
         <UsageStats usage={usage} />
       </div>
       <div className="status-right">
