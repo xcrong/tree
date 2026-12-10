@@ -1,0 +1,120 @@
+// 尾输入草稿（纯逻辑，不碰 React/TipTap）：按 threadId 存文档 JSON，切 Thread 不丢输入；
+// 图片块的本地上传资源（File + objectURL）按 pid 登记并记所属 thread，切 Thread 不释放，
+// 只有发成功、节点被删（gc）、或该 thread 草稿被丢弃时才 revoke。
+// 上传回调在切走后回来时改不到编辑器节点，走 patch() 补写该 thread 的草稿 JSON。
+
+export interface DocNode {
+  type?: string;
+  text?: string;
+  attrs?: Record<string, unknown>;
+  content?: DocNode[];
+}
+
+export interface Doc {
+  type?: string;
+  content?: DocNode[];
+}
+
+export interface DraftRes {
+  threadId: string;
+  file: File;
+  url: string;
+}
+
+// 段落取文：text 直拼，hardBreak 还原换行，整体 trim（空段落提交时丢弃）。
+export function paragraphText(node: DocNode): string {
+  const inline = Array.isArray(node.content) ? node.content : [];
+  let s = "";
+  for (const c of inline) {
+    if (c.type === "hardBreak") s += "\n";
+    else if (typeof c.text === "string") s += c.text;
+  }
+  return s.trim();
+}
+
+// 有实质内容才算草稿：非空段落或图片块；全是空段落即视为空文档。
+export function hasBlocks(doc: Doc): boolean {
+  const content = Array.isArray(doc.content) ? doc.content : [];
+  return content.some((n) => n.type === "image" || (n.type === "paragraph" && paragraphText(n) !== ""));
+}
+
+function walk(node: DocNode, fn: (n: DocNode) => boolean): boolean {
+  if (fn(node)) return true;
+  for (const c of node.content ?? []) {
+    if (walk(c, fn)) return true;
+  }
+  return false;
+}
+
+// 按 pid 改草稿里的图片节点属性；找不到（节点已删）返回 false。
+export function patchImageAttrs(doc: Doc, pid: number, attrs: Record<string, unknown>): boolean {
+  return walk(doc as DocNode, (n) => {
+    if (n.type !== "image" || n.attrs?.pid !== pid) return false;
+    n.attrs = { ...n.attrs, ...attrs };
+    return true;
+  });
+}
+
+function revoke(url: string): void {
+  if (typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+    // 忽略重复释放
+  }
+}
+
+export class TailDraftStore {
+  private docs = new Map<string, Doc>();
+  private res = new Map<number, DraftRes>();
+
+  // 存草稿：空文档即删条目（切回时为空）。
+  save(threadId: string, doc: Doc): void {
+    if (hasBlocks(doc)) this.docs.set(threadId, doc);
+    else this.docs.delete(threadId);
+  }
+
+  load(threadId: string): Doc | undefined {
+    return this.docs.get(threadId);
+  }
+
+  // 丢草稿并释放该 thread 名下全部本地图片资源（发送成功后清场）。
+  drop(threadId: string): void {
+    this.docs.delete(threadId);
+    for (const [pid, r] of [...this.res]) {
+      if (r.threadId === threadId) this.dropRes(pid);
+    }
+  }
+
+  addRes(pid: number, threadId: string, file: File, url: string): void {
+    this.res.set(pid, { threadId, file, url });
+  }
+
+  getRes(pid: number): DraftRes | undefined {
+    return this.res.get(pid);
+  }
+
+  dropRes(pid: number): void {
+    const r = this.res.get(pid);
+    if (!r) return;
+    revoke(r.url);
+    this.res.delete(pid);
+  }
+
+  // 节点删除后的回收：只动本 thread 且已不在文档里的 pid。
+  gc(threadId: string, live: ReadonlySet<number>): void {
+    for (const [pid, r] of [...this.res]) {
+      if (r.threadId === threadId && !live.has(pid)) this.dropRes(pid);
+    }
+  }
+
+  // 补写草稿（上传回调在切走后回来）：该 thread 的草稿里找不到 pid 即 false。
+  patch(threadId: string, pid: number, attrs: Record<string, unknown>): boolean {
+    const doc = this.docs.get(threadId);
+    if (!doc) return false;
+    return patchImageAttrs(doc, pid, attrs);
+  }
+}
+
+// 单例：草稿要跨 BlockStream 重挂载存活（切到空态再回来仍接得上）。
+export const tailDrafts = new TailDraftStore();

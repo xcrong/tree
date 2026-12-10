@@ -7,8 +7,10 @@ import {
   type NodeViewProps,
 } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
+import { EditorState } from "@tiptap/pm/state";
 import Image from "@tiptap/extension-image";
 import { attachmentUrl, uploadAttachment, type PromptBlock } from "../api/client";
+import { paragraphText, tailDrafts, type Doc } from "./tailDrafts";
 
 // 尾部输入块：真多块文档（Notion 式），消息流的最后一个可编辑块。
 // 段落与图片节点混排：图片是块节点（inline:false），粘贴/拖拽只拦图片文件
@@ -16,7 +18,9 @@ import { attachmentUrl, uploadAttachment, type PromptBlock } from "../api/client
 // 光标原生导航（含块间 Gapcursor，StarterKit 自带）；图片是块可 Backspace/× 删除；
 // 上传中（任一 image 节点 uploading=true）禁发，直接 return 等传完；
 // 提交按 editor.getJSON().content 原序组 blocks（空段落丢弃，失败未重试的图跳过）。
-// 切 Thread/发送成功清空文档并释放 objectURL；删除节点后回来的上传回调 no-op。
+// 切 Thread 不清输入：当前文档按 threadId 存草稿（tailDrafts），切回原位装回来（含图片块本地态）；
+// 本地 objectURL 只在发送成功、节点被删、或该 thread 草稿被丢弃时释放。
+// 切走后才回来的上传回调改不到编辑器节点，转为补写该 thread 的草稿 JSON。
 
 let pidSeq = 0;
 
@@ -33,24 +37,6 @@ function collectImageFiles(dt: DataTransfer | null | undefined): File[] {
     }
   }
   return out;
-}
-
-interface DocJSONNode {
-  type?: string;
-  text?: string;
-  attrs?: Record<string, unknown>;
-  content?: DocJSONNode[];
-}
-
-// 段落取文：text 直拼，hardBreak 还原换行，整体 trim（空段落提交时丢弃）。
-function paragraphText(node: DocJSONNode): string {
-  const inline = Array.isArray(node.content) ? node.content : [];
-  let s = "";
-  for (const c of inline) {
-    if (c.type === "hardBreak") s += "\n";
-    else if (typeof c.text === "string") s += c.text;
-  }
-  return s.trim();
 }
 
 // NodeView 重试入口：单编辑器实例，Context 透传（NodeView 在 EditorContent 树内）。
@@ -115,6 +101,22 @@ const TailImage = Image.extend({
   },
 }).configure({ inline: false });
 
+type Ed = ReturnType<typeof useEditor>;
+
+// 换文档：整份 editor state 重建（新 doc + 原插件表），顺带把 undo 历史清零。
+// 直接 setContent 会把换文档压进 history，之后 Cmd+Z 能跨 Thread 回滚出别人的草稿，
+// 再把串台内容存成另一个 Thread 的草稿。失败回退 setContent/clearContent，宁可留历史也别丢草稿。
+function swapDoc(ed: Ed, draft: Doc | undefined): void {
+  try {
+    const doc = draft ? ed.schema.nodeFromJSON(draft) : ed.schema.topNodeType.createAndFill();
+    if (!doc) throw new Error("empty doc");
+    ed.view.updateState(EditorState.create({ doc, plugins: ed.state.plugins }));
+  } catch {
+    if (draft) ed.commands.setContent(draft, { emitUpdate: false });
+    else ed.commands.clearContent();
+  }
+}
+
 export default function TailInput({
   threadId,
   sending,
@@ -131,59 +133,51 @@ export default function TailInput({
   const threadRef = useRef(threadId);
   threadRef.current = threadId;
 
-  // pid -> 原文件（供重试）/本地预览 URL（供释放）；远程 src 不进 map，GC 不误清。
-  const filesRef = useRef(new Map<number, File>());
-  const urlsRef = useRef(new Map<number, string>());
+  // 图片本地上传资源（原文件供重试 + 预览 URL）按 pid 存全局 tailDrafts（带所属 thread），
+  // 切 Thread 不释放，草稿才能连图片一起装回来。
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
 
-  // 按 pid 找仍在文档中的图片节点并改属性；节点已删返回 false（调用方 no-op）。
-  const updateByPid = useCallback((pid: number, attrs: Record<string, unknown>): boolean => {
-    const ed = editorRef.current;
-    if (!ed) return false;
-    let found = false;
-    ed.state.doc.descendants((node, pos) => {
-      if (found) return false;
-      if (node.type.name === "image" && node.attrs.pid === pid) {
-        ed.view.dispatch(ed.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...attrs }));
-        found = true;
-        return false;
+  // 按 pid 改图片节点属性：该 thread 仍是当前文档就改编辑器节点，否则补写它的草稿 JSON
+  //（切走后上传才回来）。两处都找不到（节点已删/草稿已丢）返回 false。
+  const applyAttrs = useCallback((tid: string, pid: number, attrs: Record<string, unknown>): boolean => {
+    if (tid === threadRef.current) {
+      const ed = editorRef.current;
+      if (ed) {
+        let found = false;
+        ed.state.doc.descendants((node, pos) => {
+          if (found) return false;
+          if (node.type.name === "image" && node.attrs.pid === pid) {
+            ed.view.dispatch(ed.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...attrs }));
+            found = true;
+            return false;
+          }
+          return true;
+        });
+        if (found) return true;
       }
-      return true;
-    });
-    return found;
-  }, []);
-
-  const dropPid = useCallback((pid: number) => {
-    const u = urlsRef.current.get(pid);
-    if (u !== undefined) {
-      try {
-        URL.revokeObjectURL(u);
-      } catch {
-        // 忽略重复释放
-      }
-      urlsRef.current.delete(pid);
     }
-    filesRef.current.delete(pid);
+    return tailDrafts.patch(tid, pid, attrs);
   }, []);
 
   const uploadOne = useCallback(
     async (pid: number) => {
-      const file = filesRef.current.get(pid);
-      if (!file) return;
-      updateByPid(pid, { uploading: true, error: null });
+      const res = tailDrafts.getRes(pid);
+      if (!res) return;
+      const tid = res.threadId;
+      applyAttrs(tid, pid, { uploading: true, error: null });
       try {
-        const tid = threadRef.current;
-        const res = await uploadAttachment(tid, file);
-        const remote = res.url || attachmentUrl(tid, res.attId);
-        const ok = updateByPid(pid, { src: remote, attId: res.attId, uploading: false, error: null });
-        // 节点已删（上传中被 Backspace/× 删掉）：no-op，只清本地 URL/File 防漏。
-        if (!ok) dropPid(pid);
+        const up = await uploadAttachment(tid, res.file);
+        const remote = up.url || attachmentUrl(tid, up.attId);
+        applyAttrs(tid, pid, { src: remote, attId: up.attId, uploading: false, error: null });
+        // 节点 src 已换远端：本地预览不再需要，不论节点/草稿还在不在都释放。
+        tailDrafts.dropRes(pid);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e ?? "上传失败");
-        updateByPid(pid, { uploading: false, error: msg });
+        applyAttrs(tid, pid, { uploading: false, error: msg });
+        // 失败保留资源，重试入口还在。
       }
     },
-    [updateByPid, dropPid],
+    [applyAttrs],
   );
 
   const retryValue = useMemo(() => ({ retry: (pid: number) => void uploadOne(pid) }), [uploadOne]);
@@ -196,8 +190,7 @@ export default function TailInput({
         pidSeq += 1;
         const pid = pidSeq;
         const url = URL.createObjectURL(file);
-        filesRef.current.set(pid, file);
-        urlsRef.current.set(pid, url);
+        tailDrafts.addRes(pid, threadRef.current, file, url);
         ed.chain()
           .focus()
           .insertContent({ type: "image", attrs: { src: url, pid, uploading: true, attId: null, error: null } })
@@ -213,7 +206,7 @@ export default function TailInput({
   submitRef.current = () => {
     const ed = editorRef.current;
     if (!ed || sendingRef.current) return;
-    const raw = ed.getJSON() as unknown as { content?: DocJSONNode[] };
+    const raw = ed.getJSON() as unknown as Doc;
     const content = Array.isArray(raw.content) ? raw.content : [];
     const blocks: PromptBlock[] = [];
     for (const n of content) {
@@ -230,16 +223,8 @@ export default function TailInput({
     }
     if (blocks.length === 0) return;
     onSendRef.current(blocks);
-    // 成功清空文档 + 释放全部本地预览 URL。
-    for (const u of urlsRef.current.values()) {
-      try {
-        URL.revokeObjectURL(u);
-      } catch {
-        // 忽略重复释放
-      }
-    }
-    urlsRef.current.clear();
-    filesRef.current.clear();
+    // 成功清空文档 + 丢掉该 thread 草稿与其本地图片资源。
+    tailDrafts.drop(threadRef.current);
     ed.commands.clearContent();
     ed.commands.focus();
   };
@@ -317,54 +302,42 @@ export default function TailInput({
     const onUpdate = () => {
       const live = new Set<number>();
       editor.state.doc.descendants((node) => {
-        if (node.type.name === "image" && typeof node.attrs.pid === "number") live.add(node.attrs.pid);
+        if (node.type.name === "image" && typeof node.attrs.pid === "number") live.add(node.attrs.pid as number);
       });
-      for (const [pid] of Array.from(urlsRef.current.entries())) {
-        if (!live.has(pid)) dropPid(pid);
-      }
+      tailDrafts.gc(threadRef.current, live);
     };
     editor.on("update", onUpdate);
     return () => {
       editor.off("update", onUpdate);
     };
-  }, [editor, dropPid]);
+  }, [editor]);
 
-  // 切 Thread 清空输入（含本地预览 URL 释放）。
-  const lastThread = useRef(threadId);
+  // 切 Thread 不清输入：先把当前文档按 threadId 存草稿，再把目标 Thread 的草稿装回来。
+  // 记 (thread, editor) 对：编辑器实例换了（dev 重挂载重建）也要重装草稿，否则内容看着丢。
+  const last = useRef<{ thread: string | null; editor: Ed | null }>({ thread: null, editor: null });
   useEffect(() => {
-    if (lastThread.current !== threadId) {
-      lastThread.current = threadId;
-      for (const u of urlsRef.current.values()) {
-        try {
-          URL.revokeObjectURL(u);
-        } catch {
-          // 忽略重复释放
-        }
-      }
-      urlsRef.current.clear();
-      filesRef.current.clear();
-      try {
-        editor?.commands.clearContent();
-      } catch {
-        // 清空失败不影响历史展示
-      }
+    if (!editor) return;
+    const prev = last.current;
+    if (prev.thread === threadId && prev.editor === editor) return;
+    // 同一实例换 Thread 才需要存档；实例换了说明旧编辑器已销毁，草稿由卸载存档兜住。
+    if (prev.editor === editor && prev.thread !== null) {
+      tailDrafts.save(prev.thread, editor.getJSON() as unknown as Doc);
     }
+    last.current = { thread: threadId, editor };
+    swapDoc(editor, tailDrafts.load(threadId));
   }, [threadId, editor]);
 
-  // 卸载释放残留 objectURL。
+  // 卸载前存草稿（切到空态再回来仍接得上）；本地图片 URL 不释放，草稿可能再装回来。
   useEffect(() => {
-    const files = filesRef.current;
-    const urls = urlsRef.current;
     return () => {
-      for (const u of urls.values()) {
-        try {
-          URL.revokeObjectURL(u);
-        } catch {
-          // 忽略重复释放
-        }
+      const ed = editorRef.current;
+      const tid = last.current.thread;
+      if (!ed || !tid || ed.isDestroyed) return;
+      try {
+        tailDrafts.save(tid, ed.getJSON() as unknown as Doc);
+      } catch {
+        // 编辑器已销毁则放弃存档
       }
-      urls.clear();
-      files.clear();
     };
   }, []);
 

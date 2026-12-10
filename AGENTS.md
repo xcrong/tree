@@ -106,6 +106,7 @@ web/                   // 前端（React + TipTap 尾输入 + react-markdown 历
 - `go run ./cmd/tree` 起本地 server（磁盘 `web/dist`，缺失走提示页），默认不开浏览器（`--open` 才开）；开发时前端 `bun run dev` 代 `proxy` 到 Go；桌面感后续再套 webview 壳（Wails/Tauri/Electron），先浏览器跑通。
 - 前端：`React + TipTap`（仅尾输入一处单实例）+ `react-markdown/remark-gfm`（历史纯 React 只读渲染）；自定义块：`text/reasoning/toolcall/toolresult/dispatch/done/SubThread 卡/Diff/文件`；侧栏 `Branch → Thread → SubThread` 三级树手写，不用现成 Notion 克隆整站。BlockNote/Mantine 已于 2026-12-09 退场，不要再按其文档与 API 开发、不要重新引入。
 - 块约束：中央单文档（Notion 形）全宽左对齐；`files|record|bubbles` 三 tab 删除，`文件+Diff` 降级为流顶置块；无独立 composer，尾空段落即输入位——它是消息流最后一个可编辑的段落块（无边框卡片、无按钮栏，历史纯 React 只读、仅尾块 TipTap 可编辑），当前块 `Cmd/Ctrl+Enter` 发给 agent；模型切换下沉底瘦状态栏。
+- 尾输入草稿：按 `threadId` 各存各的（`web/src/components/tailDrafts.ts`，含图片块本地态），切 Thread 装回来不清空、`Cmd+Z` 不跨 Thread 回滚（换文档重建 editor state 顺带清 history）；发送成功才 `drop` 该 Thread 草稿与其 objectURL。
 - 侧栏三级：`Branch 筐 → Thread → SubThread`（筐可切；SubThread 行无 `+` 入口，无开子弹窗；SubThread `children` 恒空）。级联删除文案按 `Delete N SubThreads` 口径（名词英文、动词中文）。
 - 三级路由（统一 `th_`，三级只此一套）：
   - `GET /api/branches` / `POST /api/branches {title?,path?}`（建 Branch 筐，只建筐不跑 loop；`path` 空=临时会话，非空须绝对路径且存在是目录，否则 400；空标题已绑定取 path Base、未绑定取"临时会话"）
