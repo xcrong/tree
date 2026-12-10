@@ -142,7 +142,10 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .live-plain .live-md > *:first-child { margin-top: 0; }
 .live-plain .live-md > *:last-child { margin-bottom: 0; }
 .live-plain .live-ticker { margin: 0 0 var(--tree-space-1); overflow: hidden; }
-.live-plain .live-ticker-text { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; font-family: var(--tree-font-mono); color: var(--tree-text-faint); }
+/* 行高锁死：mono 栈无 CJK/emoji 字形，中文回退苹方、emoji 回退 Apple Color Emoji，
+ * normal 行盒会从 14px 撑到 17/20px，下面的小树林与格言随之上下抖 3~6px；
+ * 取 17px（中文回退态高度）换恒定，纯 ASCII 态多留 3px 空白。 */
+.live-plain .live-ticker-text { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; line-height: 17px; font-family: var(--tree-font-mono); color: var(--tree-text-faint); }
 /* head/tail 分段解析会把同一列表/引用块拆成两个相邻同类元素（单解析时本是一个）：
  * 同类相邻的首边距归零，使流式期间距与 completed 一致、切点移动时不跳 6px。 */
 .live-plain .live-md > ul + ul, .live-plain .live-md > ol + ol, .live-plain .live-md > blockquote + blockquote { margin-top: 0; }
