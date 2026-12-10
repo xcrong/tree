@@ -401,3 +401,28 @@ textarea.set-input { resize: vertical; }
 }
 
 /* 行状态呼吸动画统一走 StatusBlock 内部的 .pixel-block .pulse + @keyframes block-pulse（旧圆点脉冲已删） */
+
+/* ---- 右侧用户消息目录（DeepSeek 式两态）：常态只剩右缘一竖条横线，hover 向左展开浮层 ----
+ * 常态：fixed 右边缘细条，不占正文，只显每段一条短横（当前段蓝色加长）。
+ * hover / focus-within：向左展开深灰圆角浮层，条目右对齐 + 右侧短横，当前项蓝字 + 蓝横线。 */
+.stream-with-nav { position: relative; }
+.stream-with-nav .stream { min-width: 0; }
+/* 跳转锚点顶部留白，避免段首贴住 .scroll 顶边 */
+.seg[id] { scroll-margin-top: 12px; }
+/* 常态细条：透明底、无边框无阴影，只容短横 */
+.msg-nav { position: fixed; right: 10px; top: 50%; transform: translateY(-50%); z-index: 20; width: 28px; max-height: 60vh; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 8px 0; background: transparent; border: none; box-shadow: none; transition: width 0.18s ease, background 0.18s ease, padding 0.18s ease, border-color 0.18s ease; }
+.msg-nav-item { display: flex; align-items: center; justify-content: flex-end; width: 100%; background: none; border: none; border-radius: 6px; padding: 4px 7px 4px 4px; cursor: pointer; transition: background 0.15s ease; }
+.msg-nav-label { display: none; }
+.msg-nav-bar { width: 14px; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.28); margin-left: auto; flex-shrink: 0; transition: width 0.18s ease, background 0.15s ease; }
+.msg-nav-item.is-active .msg-nav-bar { background: var(--tree-accent); width: 20px; }
+.msg-nav-item:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 2px; }
+/* hover / 键盘聚焦展开：深灰圆角浮层，条目右对齐全文 */
+.msg-nav:hover, .msg-nav:focus-within { width: auto; min-width: 220px; max-width: 280px; background: rgba(20, 20, 22, 0.88); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border: 1px solid var(--tree-border); border-radius: 14px; padding: 10px 8px; gap: 2px; box-shadow: var(--tree-shadow-lg); }
+.msg-nav:hover .msg-nav-item, .msg-nav:focus-within .msg-nav-item { gap: 8px; padding: 6px 10px 6px 12px; border-radius: 8px; }
+.msg-nav:hover .msg-nav-label, .msg-nav:focus-within .msg-nav-label { display: block; flex: 1; min-width: 0; text-align: right; font-size: 13px; line-height: 1.6; color: var(--tree-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.msg-nav:hover .msg-nav-bar, .msg-nav:focus-within .msg-nav-bar { width: 12px; margin-left: 0; }
+.msg-nav:hover .msg-nav-item:hover, .msg-nav:focus-within .msg-nav-item:hover { background: rgba(255, 255, 255, 0.08); }
+.msg-nav:hover .msg-nav-item.is-active .msg-nav-label, .msg-nav:focus-within .msg-nav-item.is-active .msg-nav-label { color: var(--tree-accent); }
+.msg-nav:hover .msg-nav-item.is-active .msg-nav-bar, .msg-nav:focus-within .msg-nav-item.is-active .msg-nav-bar { background: var(--tree-accent); width: 12px; }
+/* 窄屏隐藏，不挡尾输入 */
+@media (max-width: 1100px) { .msg-nav { display: none; } }

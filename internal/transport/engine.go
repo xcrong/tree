@@ -75,6 +75,10 @@ type Engine interface {
 	// 校验：至少一段非空 text 或一个合法 image 块，否则中文错（含空/附件，400 口径）；
 	// 附件读不到/非法直接中文错（400 口径含附件/图片）；kind 非法同口径 400。
 	PromptBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error)
+	// SteerBlocks 跑中转向：cancel 旧 loop → 等锁放（最长 5s）→ 追加新 user 消息 → 起新 runLoop 返新 taskID。
+	// 空闲时行为同 Prompt；校验口径同 PromptBlocks（空/附件非法 400，归档 409，不存在 404，无工作区 400）；
+	// 停止超时返 409（文案含“正在跑”）。
+	SteerBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error)
 	// StoreDir 暴露 engine 落盘根（附件经 session.Save/OpenAttachment 直读写，
 	// Server 不持 dir 依赖，只经此口取根）。
 	StoreDir() string

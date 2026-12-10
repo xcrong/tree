@@ -131,6 +131,7 @@ func (s *Server) routes() *http.ServeMux {
 	// 取单、prompt、interrupt、删、归档、模型绑定（开子只走 agent spawn 工具，无手建口；工作区只随 Branch，不再单改）。
 	mux.HandleFunc("GET /api/threads/{id}", s.getThread)
 	mux.HandleFunc("POST /api/threads/{id}/prompt", s.prompt)
+	mux.HandleFunc("POST /api/threads/{id}/steer", s.steer)
 	mux.HandleFunc("POST /api/threads/{id}/attachments", s.uploadAttachment)
 	mux.HandleFunc("GET /api/threads/{id}/attachments/{attId}", s.downloadAttachment)
 	mux.HandleFunc("POST /api/threads/{id}/interrupt", s.interrupt)
@@ -680,6 +681,30 @@ func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID, err := s.eng.PromptBlocks(r.Context(), id, req.Blocks)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"taskId": taskID})
+}
+
+// steer 跑中转向：收有序 blocks（同 prompt 口径），调 eng.SteerBlocks。
+// 空闲行为同 prompt；跑中 cancel 旧 loop 起新 turn（200 新 taskId，非 409）。
+// 缺 blocks 400，校验/映射口径同 prompt（超时文案含“正在跑”走 409）。
+func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Blocks []BlockInput `json:"blocks"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	// 无兼容：只收有序 blocks；缺 blocks 即 400（未知键直接忽略）。
+	if len(req.Blocks) == 0 {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("blocks 为空：至少一段非空文本或一个合法附件图片"))
+		return
+	}
+	taskID, err := s.eng.SteerBlocks(r.Context(), id, req.Blocks)
 	if err != nil {
 		writeErr(w, r, statusFor(err), err)
 		return

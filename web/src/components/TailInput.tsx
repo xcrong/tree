@@ -124,7 +124,7 @@ export default function TailInput({
 }: {
   threadId: string;
   sending: boolean;
-  onSend: (blocks: PromptBlock[]) => void;
+  onSend: (blocks: PromptBlock[]) => Promise<boolean>;
 }) {
   const sendingRef = useRef(sending);
   sendingRef.current = sending;
@@ -203,7 +203,7 @@ export default function TailInput({
 
   const submitRef = useRef(() => {});
 
-  submitRef.current = () => {
+  submitRef.current = async () => {
     const ed = editorRef.current;
     if (!ed || sendingRef.current) return;
     const raw = ed.getJSON() as unknown as Doc;
@@ -222,7 +222,14 @@ export default function TailInput({
       }
     }
     if (blocks.length === 0) return;
-    onSendRef.current(blocks);
+    // 成功才清稿：失败（steer/prompt 抛错）留字在编辑器，底栏 backend 已有文案。
+    let ok = false;
+    try {
+      ok = await onSendRef.current(blocks);
+    } catch {
+      ok = false;
+    }
+    if (!ok) return;
     // 成功清空文档 + 丢掉该 thread 草稿与其本地图片资源。
     tailDrafts.drop(threadRef.current);
     ed.commands.clearContent();

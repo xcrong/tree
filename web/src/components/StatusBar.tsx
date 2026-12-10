@@ -168,6 +168,9 @@ export default function StatusBar({
   disabled,
   disabledHint,
   workdir,
+  canStop,
+  stopping,
+  onStop,
 }: {
   status: StatusInfo;
   usage: UsageProp;
@@ -178,6 +181,12 @@ export default function StatusBar({
   disabledHint?: string;
   /** 当前会话工作区路径（选中 Thread 的 workspaces[0].Path），空则不展示。 */
   workdir?: string;
+  /** 选中 Thread/SubThread 为 running 时才为 true，底栏渲染停止键。 */
+  canStop?: boolean;
+  /** 中断请求飞行中：按钮禁用防重入。 */
+  stopping?: boolean;
+  /** 调后端 POST /api/threads/{id}/interrupt 中断选中项。 */
+  onStop?: () => void;
 }) {
   const live = (providers ?? []).length > 0;
 
@@ -292,6 +301,19 @@ export default function StatusBar({
           </span>
           {!isIdle && <span className="status-item dim">{backendText}</span>}
         </span>
+        {canStop ? (
+          <button
+            className="icon-btn status-icon-btn"
+            onClick={onStop}
+            disabled={!!stopping}
+            title={stopping ? "停止中…" : "停止当前会话"}
+            aria-label={stopping ? "停止中" : "停止当前会话"}
+          >
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true">
+              <rect x="6" y="6" width="12" height="12" />
+            </svg>
+          </button>
+        ) : null}
         {workdir ? (
           <span className="status-item dim status-path" title={workdir}>
             {workdir}

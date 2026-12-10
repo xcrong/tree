@@ -369,6 +369,11 @@ func (f *fakeStore) StoreDir() string {
 	return f.storeDir
 }
 
+// SteerBlocks 冒烟：无跑中概念，直接复用 PromptBlocks 口径（空闲 steer 同 prompt）。
+func (f *fakeStore) SteerBlocks(_ context.Context, threadID string, inputs []BlockInput) (string, error) {
+	return f.PromptBlocks(context.Background(), threadID, inputs)
+}
+
 func (f *fakeStore) Interrupt(threadID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -727,6 +732,50 @@ func TestHTTPThreadLifecycle(t *testing.T) {
 		if rec.Code != 404 {
 			t.Fatalf("旧路由 %s 应 404，实际 %d", p, rec.Code)
 		}
+	}
+}
+
+// TestHTTPSteer 跑中转向路由：200 回 {taskId}；空 blocks 400；不存在 404；归档后 409。
+func TestHTTPSteer(t *testing.T) {
+	srv, _, _ := newTestServer()
+
+	rec := postJSON(t, srv, "/api/branches", `{"title":"demo"}`)
+	var proj map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &proj); err != nil {
+		t.Fatal(err)
+	}
+	brID, _ := proj["id"].(string)
+	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t1"}`)
+	var created map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	thID, _ := created["id"].(string)
+
+	rec = postJSON(t, srv, "/api/threads/"+thID+"/steer", `{"blocks":[{"kind":"text","text":"转向"}]}`)
+	if rec.Code != 200 {
+		t.Fatalf("steer 应 200，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	var got map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got["taskId"] == "" {
+		t.Fatalf("steer 回包不对: %s err=%v", rec.Body.String(), err)
+	}
+
+	rec = postJSON(t, srv, "/api/threads/"+thID+"/steer", `{}`)
+	if rec.Code != 400 {
+		t.Fatalf("steer 缺 blocks 应 400，实际 %d", rec.Code)
+	}
+	rec = postJSON(t, srv, "/api/threads/th_404/steer", `{"blocks":[{"kind":"text","text":"hi"}]}`)
+	if rec.Code != 404 {
+		t.Fatalf("steer 不存在应 404，实际 %d", rec.Code)
+	}
+	rec = postJSON(t, srv, "/api/threads/"+thID+"/archive", `{"archived":true}`)
+	if rec.Code != 200 {
+		t.Fatalf("归档失败: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = postJSON(t, srv, "/api/threads/"+thID+"/steer", `{"blocks":[{"kind":"text","text":"hi"}]}`)
+	if rec.Code != 409 {
+		t.Fatalf("归档后 steer 应 409，实际 %d %s", rec.Code, rec.Body.String())
 	}
 }
 

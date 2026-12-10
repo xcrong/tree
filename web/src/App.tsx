@@ -14,10 +14,12 @@ import {
   getHealth,
   getThread,
   getDefaults,
+  interruptThread,
   listBranches,
   listProviders,
   pickNativeDir,
   promptThread,
+  steerThread,
   switchProvider,
   toErrorMessage,
   type PromptBlock,
@@ -70,6 +72,8 @@ export default function App() {
   const [defaults, setDefaults] = useState<DefaultsInfo | null>(null);
   const [status, setStatus] = useState<StatusInfo>({ ...OFFLINE, backend: "连接中…" });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // 底栏停止按钮飞行态：防重入，SSE thread.interrupted 回来后 useLiveFeed 置 cancelled。
+  const [stopping, setStopping] = useState(false);
   // 新建项目等待态：点“新建项目”即弹系统框，true 时禁用入口防重入；取消静默收场。
   const [branchPicking, setBranchPicking] = useState(false);
 
@@ -453,9 +457,13 @@ export default function App() {
     [online, status, selected, selectedThreadId],
   );
 
+  // 发送：空闲走 prompt，跑中走 steer（跑中转向不丢字）。
+  // 返回成功与否供 TailInput 决定清稿与否：成功 true（TailInput 才清），失败 false 留稿。
+  // stopping 飞行中禁发（底栏停止与发送互斥）；sending 仍是全局短闸。
   const handleSend = useCallback(
-    async (blocks: PromptBlock[]) => {
-      if (!selected || sending || blocks.length === 0) return;
+    async (blocks: PromptBlock[]): Promise<boolean> => {
+      if (!selected || sending || stopping || blocks.length === 0) return false;
+      const isSteer = selected.status === "running";
       setSending(true);
       setStatus((s) => ({ ...s, backend: "running…" }));
       // 先清掉上轮残留增量，turn_started 会再建空增量。
@@ -466,18 +474,38 @@ export default function App() {
         return next;
       });
       try {
-        await promptThread(selected.id, blocks);
+        if (isSteer) {
+          await steerThread(selected.id, blocks);
+        } else {
+          await promptThread(selected.id, blocks);
+        }
         const fresh = await getThread(selected.id);
         setThreads((prev) => prev.map((t) => (t.id === fresh.id ? fresh : t)));
+        return true;
       } catch (e) {
         const msg = toErrorMessage(e);
-        setStatus((s) => ({ ...s, backend: `prompt 失败：${msg}` }));
+        setStatus((s) => ({ ...s, backend: `${isSteer ? "steer" : "prompt"} 失败：${msg}` }));
+        return false;
       } finally {
         setSending(false);
       }
     },
-    [selected, sending, setLiveMap],
+    [selected, sending, stopping, setLiveMap],
   );
+
+  // 底栏停止：只停选中 Thread/SubThread（后端主 ID 连带子 cancelDFS，子只自身）。
+  // 跑中删保护不受影响（DELETE 仍 409）。
+  const handleStop = useCallback(async () => {
+    if (!selected || selected.status !== "running" || stopping) return;
+    setStopping(true);
+    try {
+      await interruptThread(selected.id);
+    } catch (e) {
+      setStatus((s) => ({ ...s, backend: `停止失败：${toErrorMessage(e)}` }));
+    } finally {
+      setStopping(false);
+    }
+  }, [selected, stopping]);
 
   const live = selectedThreadId ? (liveMap[selectedThreadId] ?? { text: "", thinking: "", summary: "", tool: "" }) : { text: "", thinking: "", summary: "", tool: "" };
 
@@ -542,7 +570,7 @@ export default function App() {
               thread={displayThread}
               childSubThreads={childrenThreads}
               onOpenThread={handleSelectThread}
-              onSend={(blocks) => void handleSend(blocks)}
+              onSend={handleSend}
               sending={sending}
               liveText={live.text}
               liveThinking={live.thinking}
@@ -551,7 +579,7 @@ export default function App() {
           )}
         </div>
       </main>
-      <StatusBar status={status} usage={selected?.usage ?? null} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={(next) => void handleStatusChange(next)} providers={providers} onOpenSettings={() => setSettingsOpen(true)} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" />
+      <StatusBar status={status} usage={selected?.usage ?? null} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={(next) => void handleStatusChange(next)} providers={providers} onOpenSettings={() => setSettingsOpen(true)} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={() => void handleStop()} />
       {settingsOpen && (
         <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>
           <div

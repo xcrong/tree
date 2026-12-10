@@ -1,9 +1,11 @@
-import { memo, useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { Thread } from "../types";
+import type { Message, Thread } from "../types";
 import { attachmentUrl, type PromptBlock } from "../api/client";
 import { ToolRunView, type ToolItem } from "./toolrun";
+import MessageNav, { type NavItem } from "./MessageNav";
+import { BOTTOM_GAP } from "../hooks/useScrollMemory";
 import TailInput from "./TailInput";
 import LiveMarkdown from "./LiveMarkdown";
 
@@ -45,6 +47,32 @@ function parseSpawnResult(text: string): { subthreadId: string; title: string } 
   } catch {
     return { subthreadId: "", title: "" };
   }
+}
+
+// 按 user 切段：每段 = 一条 user + 其后非 user，直到下一条 user。
+// userIdx 为 msgs 下标，稳定，可做右侧目录锚点 id（seg-{userIdx}）。
+function splitSegs(msgs: Message[]): { userIdx: number | null; start: number; end: number }[] {
+  const segs: { userIdx: number | null; start: number; end: number }[] = [];
+  if (msgs.length > 0) {
+    let segStart = 0;
+    let segUser: number | null = msgs[0].Role === "user" ? 0 : null;
+    for (let k = 1; k <= msgs.length; k++) {
+      if (k === msgs.length || msgs[k].Role === "user") {
+        segs.push({ userIdx: segUser, start: segStart, end: k });
+        if (k < msgs.length) {
+          segStart = k;
+          segUser = k;
+        }
+      }
+    }
+  }
+  return segs;
+}
+
+// runes 截断：中文按字数，不断代理对，超长加 …。
+function truncateRunes(s: string, n: number): string {
+  const runes = [...s];
+  return runes.length > n ? `${runes.slice(0, n).join("")}…` : s;
 }
 
 // opencode 式折叠组：连续的思考+工具（无正文隔断）收成一行 “N tools, M thoughts”，默认收起。
@@ -115,20 +143,7 @@ const ThreadHistory = memo(function ThreadHistory({
   const dispatchSrc = thread.parentThreadId || "—";
 
   // 按 user 切段：每段 = 一条 user + 其后非 user，直到下一条 user。
-  const segs: { userIdx: number | null; start: number; end: number }[] = [];
-  if (msgs.length > 0) {
-    let segStart = 0;
-    let segUser: number | null = msgs[0].Role === "user" ? 0 : null;
-    for (let k = 1; k <= msgs.length; k++) {
-      if (k === msgs.length || msgs[k].Role === "user") {
-        segs.push({ userIdx: segUser, start: segStart, end: k });
-        if (k < msgs.length) {
-          segStart = k;
-          segUser = k;
-        }
-      }
-    }
-  }
+  const segs = splitSegs(msgs);
 
   return (
     <>
@@ -153,7 +168,7 @@ const ThreadHistory = memo(function ThreadHistory({
         }
 
         return (
-          <section className="seg" key={si}>
+          <section className="seg" key={si} id={seg.userIdx !== null ? `seg-${seg.userIdx}` : undefined}>
             {/* 段首 user：dispatch/正文照常，done 内联在消息位置。 */}
             {seg.userIdx !== null &&
               (msgs[seg.userIdx].Blocks ?? []).map((b, bi) => {
@@ -353,7 +368,7 @@ export default function BlockStream({
   thread: Thread | undefined;
   childSubThreads: Thread[];
   onOpenThread: (id: string) => void;
-  onSend: (blocks: PromptBlock[]) => void;
+  onSend: (blocks: PromptBlock[]) => Promise<boolean>;
   sending: boolean;
   liveText?: string;
   liveThinking?: string;
@@ -372,18 +387,103 @@ export default function BlockStream({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [childSig]);
 
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const prevCountRef = useRef(0);
+
+  // 右侧目录：每 user 段一条，label 取该段 user 首个 text 块首行 trim 截 20 字，空回退“图片消息”。
+  const navItems = useMemo<NavItem[]>(() => {
+    const msgs = thread?.messages ?? [];
+    const out: NavItem[] = [];
+    for (const s of splitSegs(msgs)) {
+      if (s.userIdx === null) continue;
+      const blocks = msgs[s.userIdx]?.Blocks ?? [];
+      const firstText = blocks.find((b) => b.Kind === "text" && b.Text.trim());
+      const full = (firstText?.Text ?? "").split("\n")[0]?.trim() ?? "";
+      out.push({
+        id: `seg-${s.userIdx}`,
+        label: full ? truncateRunes(full, 20) : "图片消息",
+        title: full || "图片消息",
+      });
+    }
+    return out;
+  }, [thread]);
+
+  const [activeId, setActiveId] = useState<string | null>(null);
+
+  // 切 Thread 重置目录状态（首屏位置交由 useScrollMemory 恢复，这里不抢滚）。
+  useEffect(() => {
+    prevCountRef.current = navItems.length;
+    setActiveId(navItems[0]?.id ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [thread?.id]);
+
+  // 新 user 段进来（items 变长）且用户贴底时自动跟到新段，否则不抢滚。
+  useEffect(() => {
+    if (navItems.length > prevCountRef.current) {
+      const scroller = wrapRef.current?.closest(".scroll");
+      const gap = scroller ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight : 0;
+      if (gap <= BOTTOM_GAP) {
+        const last = navItems[navItems.length - 1];
+        document.getElementById(last.id)?.scrollIntoView({ block: "start" });
+      }
+    }
+    prevCountRef.current = navItems.length;
+  }, [navItems]);
+
+  // active 跟随滚动：观察各 seg 在 .scroll 顶部带的可见性，取最接近顶部者。
+  useEffect(() => {
+    if (navItems.length === 0) return;
+    const scroller = wrapRef.current?.closest(".scroll") ?? null;
+    const visible = new Map<string, number>();
+    const apply = () => {
+      let best: string | null = null;
+      let bestTop = Infinity;
+      for (const [id, top] of visible) {
+        if (top < bestTop) {
+          bestTop = top;
+          best = id;
+        }
+      }
+      if (best !== null) setActiveId(best);
+    };
+    const ob = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          const id = (e.target as HTMLElement).id;
+          if (e.isIntersecting) visible.set(id, e.boundingClientRect.top);
+          else visible.delete(id);
+        }
+        apply();
+      },
+      { root: scroller, rootMargin: "0px 0px -70% 0px", threshold: 0 },
+    );
+    for (const it of navItems) {
+      const el = document.getElementById(it.id);
+      if (el) ob.observe(el);
+    }
+    return () => ob.disconnect();
+  }, [thread?.id, navItems]);
+
+  const handleJump = useCallback((id: string) => {
+    setActiveId(id);
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, []);
+
   if (!thread) return <div className="stream-empty">左侧选择一个 Thread 查看块流</div>;
 
   const running = thread.status === "running";
   const showLive = running || liveText !== "" || liveThinking !== "" || liveTool !== "";
 
   return (
-    <div className="stream doc">
-      <h1 className="stream-title">{thread.title || thread.id}</h1>
-      <ThreadHistory thread={thread} childrenById={childrenById} onOpenThread={onOpenThread} />
-      {showLive && <LiveMarkdown key={thread.id} text={liveText} thinking={liveThinking} tool={liveTool} />}
-      {/* Branch 筐无 loop 不显示输入；此处 thread 恒为非筐（Thread/SubThread），故恒显示。 */}
-      <TailInput threadId={thread.id} sending={sending} onSend={onSend} />
+    <div className="stream-with-nav" ref={wrapRef}>
+      <div className="stream doc">
+        <h1 className="stream-title">{thread.title || thread.id}</h1>
+        <ThreadHistory thread={thread} childrenById={childrenById} onOpenThread={onOpenThread} />
+        {showLive && <LiveMarkdown key={thread.id} text={liveText} thinking={liveThinking} tool={liveTool} />}
+        {/* Branch 筐无 loop 不显示输入；此处 thread 恒为非筐（Thread/SubThread），故恒显示。 */}
+        <TailInput threadId={thread.id} sending={sending} onSend={onSend} />
+      </div>
+      <MessageNav items={navItems} activeId={activeId} onJump={handleJump} />
     </div>
   );
 }

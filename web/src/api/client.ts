@@ -274,6 +274,16 @@ export function promptThread(id: string, blocks: PromptBlock[]): Promise<{ taskI
   });
 }
 
+// 跑中转向：POST /api/threads/{id}/steer {blocks}（与 prompt 同口径）。
+// 空闲行为同 prompt；跑中 cancel 旧 loop 起新 turn（200 新 taskId）。
+// 失败抛后端 {error} 原文，调用方展示 err.message。
+export function steerThread(id: string, blocks: PromptBlock[]): Promise<{ taskId: string }> {
+  return req<{ taskId: string }>(`/api/threads/${encodeURIComponent(id)}/steer`, {
+    method: "POST",
+    body: JSON.stringify({ blocks }),
+  });
+}
+
 // 附件上传：POST /api/threads/{id}/attachments（multipart，字段名 image）。
 // 成功 201 {attId,mime,size,url}；失败抛后端 {error} 原文。
 // 绕过 json req（Content-Type 由浏览器按 FormData 边界自动生成，不可手设）。
