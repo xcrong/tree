@@ -1,14 +1,18 @@
 package tools
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -21,7 +25,7 @@ type Result struct {
 	IsErr  bool
 }
 
-// Execute 分发执行 read/list/write/exec/edit（主会话口径）。全放行无审批；唯一硬拦是 Scope 越界。
+// Execute 分发执行 read/list/write/exec/edit/grep（主会话口径）。全放行无审批；唯一硬拦是 Scope 越界。
 // 参数类型严格校验：path/cmd/cwd/content/oldString/newString 到场必须为 string，replaceAll 到场必须为 bool，否则报错。
 func Execute(ctx context.Context, t *session.Thread, toolName, argsJSON string) (Result, error) {
 	if t == nil {
@@ -30,7 +34,7 @@ func Execute(ctx context.Context, t *session.Thread, toolName, argsJSON string) 
 	return dispatch(ctx, t.Workspaces, threadCWD(t), toolName, argsJSON)
 }
 
-// ExecuteSubThread 分发执行 read/list/write/exec/edit（子会话口径，与 Execute 同口径）。
+// ExecuteSubThread 分发执行 read/list/write/exec/edit/grep（子会话口径，与 Execute 同口径）。
 // DefaultCWD 已按 Thread/SubThread 各自实现，此处取并集语义一致：只读回退首个 Workspace，Scope 校验不变。
 func ExecuteSubThread(ctx context.Context, s *session.SubThread, toolName, argsJSON string) (Result, error) {
 	if s == nil {
@@ -61,7 +65,15 @@ func dispatch(ctx context.Context, ws []session.Workspace, cwdFn func() (string,
 		if err != nil {
 			return Result{IsErr: true}, err
 		}
-		return runReadFor(ws, cwdFn, p)
+		offset, err := intArg(args, "offset", 0)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		limit, err := intArg(args, "limit", readDefaultLimit)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		return runReadFor(ws, cwdFn, p, offset, limit)
 	case "list":
 		p, err := stringArg(args, "path", false)
 		if err != nil {
@@ -106,6 +118,20 @@ func dispatch(ctx context.Context, ws []session.Workspace, cwdFn func() (string,
 			return Result{IsErr: true}, err
 		}
 		return runEditFor(ws, cwdFn, p, oldString, newString, replaceAll)
+	case "grep":
+		pattern, err := stringArg(args, "pattern", true)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		p, err := stringArg(args, "path", false)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		limit, err := intArg(args, "limit", grepDefaultLimit)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		return runGrepFor(ws, cwdFn, pattern, p, limit)
 	}
 	// 未知工具按写处理（保守拒绝）：未注册即视为潜在写操作，不放行，
 	// 须显式注册后才可用，避免默认放行导致越权执行。
@@ -153,6 +179,57 @@ func boolArg(args map[string]any, key string) (bool, error) {
 		return false, fmt.Errorf("%s 需 bool，实际为 %T", key, v)
 	}
 	return b, nil
+}
+
+// intArg 取 int 参数：键缺席/值为 nil 视同缺省 def；
+// 到场必须为 number（JSON 解为 float64，兼顾 int 系），否则报错；负数钳 0。
+func intArg(args map[string]any, key string, def int) (int, error) {
+	if args == nil {
+		return def, nil
+	}
+	v, ok := args[key]
+	if !ok || v == nil {
+		return def, nil
+	}
+	var n int
+	switch x := v.(type) {
+	case float64:
+		n = int(x)
+	case float32:
+		n = int(x)
+	case int:
+		n = x
+	case int8:
+		n = int(x)
+	case int16:
+		n = int(x)
+	case int32:
+		n = int(x)
+	case int64:
+		n = int(x)
+	case uint:
+		n = int(x)
+	case uint8:
+		n = int(x)
+	case uint16:
+		n = int(x)
+	case uint32:
+		n = int(x)
+	case uint64:
+		n = int(x)
+	case json.Number:
+		parsed, err := x.Int64()
+		if err != nil {
+			return 0, fmt.Errorf("%s 需 number，实际为 %s", key, x.String())
+		}
+		n = int(parsed)
+	default:
+		return 0, fmt.Errorf("%s 需 number，实际为 %T", key, v)
+	}
+	if n < 0 {
+		n = 0
+	}
+	return n, nil
 }
 func resolveThreadPath(t *session.Thread, p string, forWrite bool) (string, error) {
 	return resolveFor(t.Workspaces, threadCWD(t), p, forWrite)
@@ -272,7 +349,25 @@ func derefAbs(abs string) string {
 	}
 }
 
-func runReadFor(ws []session.Workspace, cwdFn func() (string, error), p string) (Result, error) {
+// readDefaultLimit 是 read 缺省按行取的行数；readMaxLimit 为上限钳制。
+const (
+	readDefaultLimit = 2000
+	readMaxLimit     = 5000
+)
+
+// readByteLimit 是 read 二进制/超大单行兜底：分页后仍超 64KB 再截一次。
+const readByteLimit = 64 << 10
+
+func runReadFor(ws []session.Workspace, cwdFn func() (string, error), p string, offset, limit int) (Result, error) {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit < 0 {
+		limit = 0
+	}
+	if limit > readMaxLimit {
+		limit = readMaxLimit
+	}
 	abs, err := resolveFor(ws, cwdFn, p, false)
 	if err != nil {
 		return Result{IsErr: true}, err
@@ -281,7 +376,33 @@ func runReadFor(ws []session.Workspace, cwdFn func() (string, error), p string) 
 	if err != nil {
 		return Result{IsErr: true}, err
 	}
-	return Result{Output: string(data)}, nil
+	if len(data) == 0 {
+		return Result{Output: ""}, nil
+	}
+	content := string(data)
+	// 按行分页：尾换行不另计一行，空文件已提前返回。
+	trimmed := strings.TrimSuffix(content, "\n")
+	lines := strings.Split(trimmed, "\n")
+	total := len(lines)
+	if offset >= total {
+		return Result{Output: fmt.Sprintf("[截断，共%d行，已示%d-%d]", total, offset, offset)}, nil
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	shown := lines[offset:end]
+	out := strings.Join(shown, "\n")
+	if end < total {
+		out += fmt.Sprintf("\n[截断，共%d行，已示%d-%d]", total, offset, end)
+	} else if offset == 0 {
+		// 整文件一次示完：原样返回，保住尾换行，小文件行为不变。
+		out = content
+	}
+	if len(out) > readByteLimit {
+		out = out[:readByteLimit] + "\n...[输出截断，已超64KB]"
+	}
+	return Result{Output: out}, nil
 }
 
 func runWriteFor(ws []session.Workspace, cwdFn func() (string, error), p, content string) (Result, error) {
@@ -472,10 +593,260 @@ func runListFor(ws []session.Workspace, cwdFn func() (string, error), p string) 
 	}
 	var sb strings.Builder
 	for _, e := range entries {
-		sb.WriteString(e.Name())
+		name := e.Name()
+		if e.IsDir() {
+			name += "/"
+		}
+		sb.WriteString(name)
 		sb.WriteString("\n")
 	}
 	return Result{Output: sb.String()}, nil
+}
+
+// grepDefaultLimit 是 grep 缺省条数；grepMaxLimit 为上限钳制。
+const (
+	grepDefaultLimit = 50
+	grepMaxLimit     = 200
+)
+
+// errGrepTruncated 是 WalkDir 提前停走的哨兵（已凑够 limit 条）。
+var errGrepTruncated = errors.New("grep truncated")
+
+func runGrepFor(ws []session.Workspace, cwdFn func() (string, error), pattern, p string, limit int) (Result, error) {
+	if strings.TrimSpace(pattern) == "" {
+		return Result{IsErr: true}, fmt.Errorf("pattern 为空")
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return Result{IsErr: true}, fmt.Errorf("pattern 非法正则: %w", err)
+	}
+	if limit <= 0 {
+		limit = grepDefaultLimit
+	}
+	if limit > grepMaxLimit {
+		limit = grepMaxLimit
+	}
+	base, err := resolveFor(ws, cwdFn, p, false)
+	if err != nil {
+		return Result{IsErr: true}, err
+	}
+	if li, err := os.Lstat(base); err == nil && li.Mode()&os.ModeSymlink != 0 {
+		if real, err := filepath.EvalSymlinks(base); err == nil {
+			base = real
+		}
+	}
+	fi, err := os.Stat(base)
+	if err != nil {
+		return Result{IsErr: true}, err
+	}
+	var out []string
+	truncated := false
+	if !fi.IsDir() {
+		grepOneFile(re, base, &out, limit, &truncated)
+	} else {
+		err = filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				if d.Name() == ".git" || d.Name() == "node_modules" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !d.Type().IsRegular() && d.Type()&fs.ModeSymlink == 0 {
+				return nil
+			}
+			if _, err := resolveFor(ws, cwdFn, path, false); err != nil {
+				return nil
+			}
+			grepOneFile(re, path, &out, limit, &truncated)
+			if truncated {
+				return errGrepTruncated
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, errGrepTruncated) {
+			return Result{IsErr: true}, err
+		}
+	}
+	if truncated {
+		return Result{Output: strings.Join(out, "\n") + fmt.Sprintf("\n...[截断，仅示前%d条]", limit)}, nil
+	}
+	return Result{Output: strings.Join(out, "\n")}, nil
+}
+
+// grepOneFile 扫单个文件：按行匹配 re，命中记 `abs:行:文本`；含 NUL 整文件丢弃；超 limit 置 truncated 并截到 limit。
+func grepOneFile(re *regexp.Regexp, abs string, out *[]string, limit int, truncated *bool) {
+	f, err := os.Open(abs)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 256*1024)
+	var local []string
+	lineNum := 0
+	for sc.Scan() {
+		lineNum++
+		line := sc.Text()
+		if strings.Contains(line, "\x00") {
+			return
+		}
+		if re.MatchString(line) {
+			local = append(local, fmt.Sprintf("%s:%d:%s", abs, lineNum, line))
+			if len(*out)+len(local) > limit {
+				*truncated = true
+				local = local[:limit-len(*out)]
+				break
+			}
+		}
+	}
+	if len(local) == 0 {
+		return
+	}
+	*out = append(*out, local...)
+}
+
+// isSafeReadCmd 判断 exec 命令是否为纯读（只读 Workspace 放行口径）。
+// 保守默认：不在白名单即判写。含 `>` 文件重定向、`$(` /反引号命令替换一律判写。
+// 多段命令（; && || | & 换行）按段拆分，每段首词都须为纯读二进制；
+// find -delete/-exec 等、git 非 status|log|diff|show 等一律判写。
+func isSafeReadCmd(cmd string) bool {
+	s := strings.TrimSpace(cmd)
+	if s == "" {
+		return false
+	}
+	if strings.Contains(s, "$(") || strings.Contains(s, "`") {
+		return false
+	}
+	low := strings.ToLower(s)
+	// 无害 fd 重定向先摘掉再判 `>`（如 2>&1），剩余 `>` 视为文件写。
+	tmp := low
+	for _, pat := range []string{"2>&1", "1>&2", "2>/dev/null", "1>/dev/null", ">/dev/null"} {
+		tmp = strings.ReplaceAll(tmp, pat, "")
+	}
+	if strings.Contains(tmp, ">") {
+		return false
+	}
+	for _, seg := range splitShellSegments(low) {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		fields := strings.Fields(seg)
+		if len(fields) == 0 {
+			continue
+		}
+		// 跳过前置 VAR=val（如 FOO=1 ls）。
+		idx := 0
+		for idx < len(fields) && strings.Contains(fields[idx], "=") {
+			idx++
+			if idx >= len(fields) {
+				break
+			}
+		}
+		if idx >= len(fields) {
+			continue // 纯赋值无执行，视作安全。
+		}
+		bin := fields[idx]
+		if i := strings.LastIndex(bin, "/"); i >= 0 {
+			bin = bin[i+1:]
+		}
+		switch bin {
+		case "sudo", "su", "doas", "sh", "bash", "zsh", "fish", "dash":
+			return false
+		}
+		switch bin {
+		case "ls", "dir", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep",
+			"rg", "ag", "fd", "find", "pwd", "echo", "printf",
+			"file", "stat", "diff", "tree", "less", "more", "nl",
+			"od", "xxd", "hexdump", "strings", "basename", "dirname",
+			"realpath", "readlink", "which", "whoami", "uname", "hostname",
+			"date", "printenv", "true", "false", "cd", "test", "[",
+			"sort", "uniq", "cut", "tr", "jq", "column", "tac":
+			// 纯读白名单。
+		default:
+			return false
+		}
+		if bin == "find" {
+			for _, f := range fields {
+				if f == "-delete" || f == "-exec" || f == "-execdir" || f == "-ok" || f == "-okdir" || f == "-fls" || f == "-fprint" || f == "-fprintf" {
+					return false
+				}
+			}
+		}
+		if bin == "git" {
+			sub := ""
+			for _, f := range fields[idx+1:] {
+				if strings.HasPrefix(f, "-") {
+					continue
+				}
+				if strings.Contains(f, "=") {
+					continue // 跳过 -c k=v 配置。
+				}
+				if strings.Contains(f, "/") {
+					continue // 跳过 -C <path> 路径参数。
+				}
+				sub = f
+				break
+			}
+			switch sub {
+			case "", "status", "log", "diff", "show", "ls-files", "rev-parse", "blame", "grep", "branch", "help", "version":
+			default:
+				return false
+			}
+			if sub == "branch" {
+				for _, f := range fields {
+					if f == "-d" || f == "-D" || f == "-m" || f == "-M" || f == "--delete" || f == "--move" {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return true
+}
+
+// splitShellSegments 按 ; | & 换行切分（引号内不切，\ 转义），供 isSafeReadCmd 逐段校验。
+func splitShellSegments(s string) []string {
+	var segs []string
+	var cur strings.Builder
+	var quote byte
+	esc := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if esc {
+			cur.WriteByte(c)
+			esc = false
+			continue
+		}
+		if c == '\\' && quote != '\'' {
+			esc = true
+			cur.WriteByte(c)
+			continue
+		}
+		if quote != 0 {
+			cur.WriteByte(c)
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			cur.WriteByte(c)
+			continue
+		}
+		if c == ';' || c == '|' || c == '&' || c == '\n' {
+			segs = append(segs, cur.String())
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	segs = append(segs, cur.String())
+	return segs
 }
 
 func runExecFor(ctx context.Context, ws []session.Workspace, cwdFn func() (string, error), cmd, cwd string) (Result, error) {
@@ -500,6 +871,13 @@ func runExecFor(ctx context.Context, ws []session.Workspace, cwdFn func() (strin
 		cwd, err = resolveFor(ws, cwdFn, cwd, false)
 		if err != nil {
 			return Result{IsErr: true}, err
+		}
+	}
+	// 只读 Workspace 写穿透拦截：cwd 无可写覆盖（仅只读覆盖）且 cmd 非纯读则拒绝。
+	// 可写覆盖复用 resolveFor(true) 试探：成功=有可写覆盖放行，失败=仅只读覆盖须纯读。
+	if _, err := resolveFor(ws, cwdFn, cwd, true); err != nil {
+		if !isSafeReadCmd(cmd) {
+			return Result{IsErr: true}, fmt.Errorf("只读 Workspace 拒绝写命令 %q：%v", cmd, err)
 		}
 	}
 	execCtx, cancel := execTimeout(ctx)

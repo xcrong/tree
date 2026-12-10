@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,5 +181,280 @@ func TestEditTool(t *testing.T) {
 	th, _ = newThreadWith("hello\n")
 	if r, err := Execute(ctx, th, "edit", `{"path":"nope.txt","oldString":"a","newString":"b"}`); err == nil || !strings.Contains(err.Error(), "write") {
 		t.Fatalf("不存在文件应提示用 write 新建: %v %q", err, r.Output)
+	}
+}
+
+// TestReadPagination 覆盖 read 分页：小文件行为不变、大文件 limit 截断、
+// offset 越界回空+提示不报错、负数钳 0、非 number 报错、上限 5000 钳制、64KB 兜底。
+func TestReadPagination(t *testing.T) {
+	ctx := context.Background()
+	newBigThread := func(n int) *session.Thread {
+		t.Helper()
+		dir := t.TempDir()
+		var sb strings.Builder
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&sb, "line%02d\n", i)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "big.txt"), []byte(sb.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return &session.Thread{
+			ID: "th_1", Kind: session.KindWorker, Status: session.StatusRunning,
+			Workspaces: []session.Workspace{{Path: dir}},
+		}
+	}
+
+	// 小文件不传 offset/limit：原样返回，无截断标记。
+	th := newBigThread(20)
+	raw, _ := os.ReadFile(filepath.Join(th.Workspaces[0].Path, "big.txt"))
+	r, err := Execute(ctx, th, "read", `{"path":"big.txt"}`)
+	if err != nil || r.Output != string(raw) {
+		t.Fatalf("小文件应原样返回: %v %q", err, r.Output)
+	}
+	if strings.Contains(r.Output, "[截断") {
+		t.Fatalf("小文件不应带截断标记: %q", r.Output)
+	}
+
+	// 大文件 limit=10：只回 10 行 + 截断提示。
+	r, err = Execute(ctx, th, "read", `{"path":"big.txt","offset":0,"limit":10}`)
+	if err != nil {
+		t.Fatalf("分页 read 应成功: %v", err)
+	}
+	if !strings.Contains(r.Output, "[截断，共20行，已示0-10]") {
+		t.Fatalf("缺截断提示: %q", r.Output)
+	}
+	if !strings.Contains(r.Output, "line09") || strings.Contains(r.Output, "line10") {
+		t.Fatalf("应只示 0-9 行: %q", r.Output)
+	}
+
+	// 中段分页。
+	r, err = Execute(ctx, th, "read", `{"path":"big.txt","offset":5,"limit":5}`)
+	if err != nil {
+		t.Fatalf("中段分页应成功: %v", err)
+	}
+	if !strings.Contains(r.Output, "[截断，共20行，已示5-10]") {
+		t.Fatalf("中段缺截断提示: %q", r.Output)
+	}
+	if !strings.Contains(r.Output, "line05") || !strings.Contains(r.Output, "line09") {
+		t.Fatalf("中段应含 5-9 行: %q", r.Output)
+	}
+	if strings.Contains(r.Output, "line04") || strings.Contains(r.Output, "line10") {
+		t.Fatalf("中段不应含界外行: %q", r.Output)
+	}
+
+	// offset 越界：回空 + 提示，不报错。
+	r, err = Execute(ctx, th, "read", `{"path":"big.txt","offset":100,"limit":10}`)
+	if err != nil || r.IsErr {
+		t.Fatalf("越界 offset 不应报错: %v %q", err, r.Output)
+	}
+	if !strings.Contains(r.Output, "[截断，共20行，已示100-100]") {
+		t.Fatalf("越界应回空+提示: %q", r.Output)
+	}
+
+	// 负数钳 0：offset=-5 视同 0。
+	r, err = Execute(ctx, th, "read", `{"path":"big.txt","offset":-5,"limit":5}`)
+	if err != nil || !strings.Contains(r.Output, "line00") {
+		t.Fatalf("负 offset 应钳 0: %v %q", err, r.Output)
+	}
+
+	// 到场非 number 报错。
+	if r, err := Execute(ctx, th, "read", `{"path":"big.txt","offset":"bad"}`); err == nil || !strings.Contains(err.Error(), "需 number") {
+		t.Fatalf("offset 非 number 应报错: %v %q", err, r.Output)
+	}
+	if r, err := Execute(ctx, th, "read", `{"path":"big.txt","limit":true}`); err == nil || !strings.Contains(err.Error(), "需 number") {
+		t.Fatalf("limit 非 number 应报错: %v %q", err, r.Output)
+	}
+
+	// 上限 5000 钳制：6000 行取 limit=10000 只示 5000。
+	thBig := newBigThread(6000)
+	r, err = Execute(ctx, thBig, "read", `{"path":"big.txt","offset":0,"limit":10000}`)
+	if err != nil {
+		t.Fatalf("大 limit 应钳制不断言错: %v", err)
+	}
+	if !strings.Contains(r.Output, "[截断，共6000行，已示0-5000]") {
+		t.Fatalf("上限应钳 5000: %q", r.Output[len(r.Output)-200:])
+	}
+
+	// 64KB 兜底：超大单行截一次。
+	dir := t.TempDir()
+	huge := strings.Repeat("x", 70000)
+	if err := os.WriteFile(filepath.Join(dir, "huge.txt"), []byte(huge), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	thHuge := &session.Thread{
+		ID: "th_1", Kind: session.KindWorker, Status: session.StatusRunning,
+		Workspaces: []session.Workspace{{Path: dir}},
+	}
+	r, err = Execute(ctx, thHuge, "read", `{"path":"huge.txt"}`)
+	if err != nil {
+		t.Fatalf("超大单行应成功: %v", err)
+	}
+	if !strings.Contains(r.Output, "已超64KB") {
+		t.Fatalf("超大单行应 64KB 兜底: 长度 %d", len(r.Output))
+	}
+	if len(r.Output) > 64<<10+100 {
+		t.Fatalf("兜底后仍超限: %d", len(r.Output))
+	}
+}
+
+// TestListDirSuffix 覆盖 list 目录标记：目录带 /，文件不带，保持一行一个。
+func TestListDirSuffix(t *testing.T) {
+	th := testThread(t, session.KindWorker)
+	r, err := Execute(context.Background(), th, "list", `{"path":"."}`)
+	if err != nil {
+		t.Fatalf("list 应成功: %v", err)
+	}
+	if !strings.Contains(r.Output, "sub/\n") {
+		t.Fatalf("目录应带/后缀: %q", r.Output)
+	}
+	if strings.Contains(r.Output, "sub\n") && !strings.Contains(r.Output, "sub/\n") {
+		t.Fatalf("目录缺/后缀: %q", r.Output)
+	}
+	if !strings.Contains(r.Output, "a.txt\n") {
+		t.Fatalf("文件应原样一行一个: %q", r.Output)
+	}
+	if strings.Contains(r.Output, "a.txt/\n") {
+		t.Fatalf("文件不应带/: %q", r.Output)
+	}
+}
+
+// TestGrepTool 覆盖 grep 最小行为：纯读只读可用、越界拒绝、非法正则 IsErr、
+// limit 截断提示、跳过 .git/node_modules/二进制、越界文件跳过不炸批。
+func TestGrepTool(t *testing.T) {
+	ctx := context.Background()
+	newGrepThread := func() (*session.Thread, string) {
+		t.Helper()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello foo\nsecond foo line\nnope\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return &session.Thread{
+			ID: "th_1", Kind: session.KindWorker, Status: session.StatusRunning,
+			Workspaces: []session.Workspace{{Path: dir}},
+		}, dir
+	}
+
+	// 基本匹配：path:行:文本，命中两条。
+	th, dir := newGrepThread()
+	r, err := Execute(ctx, th, "grep", `{"pattern":"foo"}`)
+	if err != nil || r.IsErr {
+		t.Fatalf("grep 应成功: %v %q", err, r.Output)
+	}
+	if !strings.Contains(r.Output, "a.txt:1:hello foo") || !strings.Contains(r.Output, "a.txt:2:second foo line") {
+		t.Fatalf("缺命中行: %q", r.Output)
+	}
+	if strings.Contains(r.Output, "nope") {
+		t.Fatalf("不应含非命中行: %q", r.Output)
+	}
+
+	// 只读 Workspace 纯读可用，主子双口径。
+	ro := &session.Thread{
+		ID: "th_1", Kind: session.KindScout, Status: session.StatusRunning,
+		Workspaces: []session.Workspace{{Path: dir, ReadOnly: true}},
+	}
+	if r, err := Execute(ctx, ro, "grep", `{"pattern":"foo"}`); err != nil || !strings.Contains(r.Output, "a.txt:1:") {
+		t.Fatalf("只读 grep 应成功: %v %q", err, r.Output)
+	}
+	roSub := &session.SubThread{
+		ID: "th_2", ParentThreadID: "th_1", Kind: session.KindScout, Status: session.StatusRunning,
+		Workspaces: []session.Workspace{{Path: dir, ReadOnly: true}},
+	}
+	if r, err := ExecuteSubThread(ctx, roSub, "grep", `{"pattern":"foo"}`); err != nil || !strings.Contains(r.Output, "a.txt:1:") {
+		t.Fatalf("只读子会话 grep 应成功: %v %q", err, r.Output)
+	}
+
+	// 越界 path 拒绝。
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if r, err := Execute(ctx, th, "grep", `{"pattern":"foo","path":`+quoteJSON(outside)+`}`); err == nil || !r.IsErr {
+		t.Fatalf("越界 grep 应拒绝: %v %q", err, r.Output)
+	}
+
+	// 非法正则直接 IsErr。
+	if r, err := Execute(ctx, th, "grep", `{"pattern":"[bad"}`); err == nil || !r.IsErr {
+		t.Fatalf("非法正则应 IsErr: %v %q", err, r.Output)
+	}
+
+	// limit 截断提示：60 条取 10 条。
+	manyDir := t.TempDir()
+	var sb strings.Builder
+	for i := 0; i < 60; i++ {
+		fmt.Fprintf(&sb, "hit %d\n", i)
+	}
+	if err := os.WriteFile(filepath.Join(manyDir, "m.txt"), []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manyTh := &session.Thread{
+		ID: "th_1", Kind: session.KindWorker, Status: session.StatusRunning,
+		Workspaces: []session.Workspace{{Path: manyDir}},
+	}
+	r, err = Execute(ctx, manyTh, "grep", `{"pattern":"hit","limit":10}`)
+	if err != nil || r.IsErr {
+		t.Fatalf("limit grep 应成功: %v %q", err, r.Output)
+	}
+	if got := strings.Count(r.Output, "m.txt:"); got != 10 {
+		t.Fatalf("应示 10 条，实 %d: %q", got, r.Output)
+	}
+	if !strings.Contains(r.Output, "截断") || !strings.Contains(r.Output, "前10条") {
+		t.Fatalf("缺截断提示: %q", r.Output)
+	}
+
+	// 跳过 .git/node_modules/二进制：命中只来自普通文件。
+	skipDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(skipDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(skipDir, "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skipDir, ".git", "x.txt"), []byte("skipme\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skipDir, "node_modules", "y.txt"), []byte("skipme\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skipDir, "bin.dat"), []byte{'a', 0, 'b', '\n'}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skipDir, "ok.txt"), []byte("skipme\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	skipTh := &session.Thread{
+		ID: "th_1", Kind: session.KindWorker, Status: session.StatusRunning,
+		Workspaces: []session.Workspace{{Path: skipDir}},
+	}
+	r, err = Execute(ctx, skipTh, "grep", `{"pattern":"skipme"}`)
+	if err != nil || r.IsErr {
+		t.Fatalf("跳过 grep 应成功: %v %q", err, r.Output)
+	}
+	if !strings.Contains(r.Output, "ok.txt:1:skipme") {
+		t.Fatalf("普通文件应命中: %q", r.Output)
+	}
+	if strings.Contains(r.Output, ".git") || strings.Contains(r.Output, "node_modules") || strings.Contains(r.Output, "bin.dat") {
+		t.Fatalf("应跳过 .git/node_modules/二进制: %q", r.Output)
+	}
+
+	// 越界文件跳过不炸批：软链指到仓外，仓内命中仍回。
+	linkDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(linkDir, "in.txt"), []byte("inner hit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outFile := filepath.Join(t.TempDir(), "out.txt")
+	if err := os.WriteFile(outFile, []byte("outer hit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Symlink(outFile, filepath.Join(linkDir, "link.txt"))
+	linkTh := &session.Thread{
+		ID: "th_1", Kind: session.KindWorker, Status: session.StatusRunning,
+		Workspaces: []session.Workspace{{Path: linkDir}},
+	}
+	r, err = Execute(ctx, linkTh, "grep", `{"pattern":"hit"}`)
+	if err != nil || r.IsErr {
+		t.Fatalf("软链越界应跳过不炸批: %v %q", err, r.Output)
+	}
+	if !strings.Contains(r.Output, "in.txt:1:inner hit") {
+		t.Fatalf("仓内命中应回: %q", r.Output)
+	}
+	if strings.Contains(r.Output, "link.txt") {
+		t.Fatalf("越界软链应跳过: %q", r.Output)
 	}
 }

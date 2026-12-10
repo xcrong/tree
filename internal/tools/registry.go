@@ -15,27 +15,29 @@ type Registry struct {
 	tools map[string]ToolDef
 }
 
-// NewRegistry 返回 read/list/write/exec/edit/spawn 最小六工具，均默认放行（无审批）。
+// NewRegistry 返回 read/list/write/exec/edit/spawn/grep 七工具，均默认放行（无审批）。
 // Parameters 字段名必须与 exec.go Execute 取法一致：
-// read{path}/list{path}/write{path,content}/exec{cmd,cwd}/edit{path,oldString,newString,replaceAll}/spawn{title,task,kind}。
+// read{path,offset,limit}/list{path}/write{path,content}/exec{cmd,cwd}/edit{path,oldString,newString,replaceAll}/spawn{title,task,kind}/grep{pattern,path,limit}。
 func NewRegistry() *Registry {
 	r := &Registry{tools: map[string]ToolDef{}}
 	r.Register(ToolDef{
 		Name:        "read",
-		Description: "读文件",
+		Description: "读文件（只读）：默认按行分页，大文件用 offset/limit 分段读。相对路径锚到 Workspace 根，跨仓须显式指路径；改前先读",
 		ReadOnly:    true,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"path": map[string]any{"type": "string", "description": "文件路径，相对路径锚到可写 Workspace"},
+				"path":   map[string]any{"type": "string", "description": "文件路径，相对路径锚到可写 Workspace"},
+				"offset": map[string]any{"type": "integer", "description": "起始行（0-based），缺省0", "default": 0},
+				"limit":  map[string]any{"type": "integer", "description": "按行取多少行，缺省2000，上限5000", "default": 2000},
 			},
 			"required": []string{"path"},
 		},
 	})
 	r.Register(ToolDef{
 		Name:        "list",
-		Description: "列目录",
+		Description: "列目录（只读）：目录名带/后缀，一行一个。缺省列 Workspace 根，相对路径锚到 Workspace 根",
 		ReadOnly:    true,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -47,7 +49,7 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "write",
-		Description: "写文件：新建或覆写整个文件；已存在文件的小改请用 edit",
+		Description: "写文件：新建或覆写整个文件；相对路径锚到 Workspace 根。已存在文件的小改请用 edit（增量唯一匹配），只在新建时用 write",
 		ReadOnly:    false,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -61,7 +63,7 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "edit",
-		Description: "增量编辑已存在文件：精确匹配 oldString 并替换为 newString（默认只允许唯一匹配；replaceAll=true 才允许多处全换；newString 为空表示删除）。新建文件请用 write",
+		Description: "增量编辑已存在文件：精确匹配 oldString 并替换为 newString（默认只允许唯一匹配；replaceAll=true 才允许多处全换；newString 为空表示删除）。相对路径锚到 Workspace 根；只做已存在文件的小改，新建文件请用 write",
 		ReadOnly:    false,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -77,7 +79,7 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "exec",
-		Description: "执行 shell 命令",
+		Description: "执行 shell 命令：cwd 缺省为 Workspace 根，跨仓须显式指 cwd。优先用 read/list/grep 读文件，须跑命令或测试时才用 exec",
 		ReadOnly:    false,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -91,7 +93,7 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "spawn",
-		Description: "开子会话并自动启动：title=子会话短标题（为空按 task 截断），task=派发给子会话的指令正文（必填），kind=worker|scout|reviewer（默认 worker）。子模型只走设置 Subagents（工种值，空继承父主模型），此处不传模型。",
+		Description: "开子会话并自动启动：title=子会话短标题（为空按 task 截断），task=派发给子会话的任务正文（必填，须写清目标/范围/验收标准），kind=worker|scout|reviewer（默认 worker）。只建会话不碰盘、不拿写锁，按读处理；子模型只走设置 Subagents（工种值，空继承父主模型），此处不传模型。任务必填，一次只派一个小任务；子终态会自动以 done 块带全文摘要回来唤醒你，你必须用工具验收子产物并继续推进到闭环，禁止只空回。",
 		ReadOnly:    true,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -102,6 +104,21 @@ func NewRegistry() *Registry {
 				"kind":  map[string]any{"type": "string", "description": "会话类型", "enum": []string{"worker", "scout", "reviewer"}, "default": "worker"},
 			},
 			"required": []string{"task"},
+		},
+	})
+	r.Register(ToolDef{
+		Name:        "grep",
+		Description: "按正则搜文件内容（只读）并返回 path:行:文本，跳过 .git/node_modules/二进制。先 grep 定位再 read 细看；缺省搜 Workspace 根，相对路径锚到 Workspace 根",
+		ReadOnly:    true,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"pattern": map[string]any{"type": "string", "description": "正则表达式"},
+				"path":    map[string]any{"type": "string", "description": "搜索起点文件或目录，缺省为 Workspace 根"},
+				"limit":   map[string]any{"type": "integer", "description": "最多返回多少条，缺省50，上限200", "default": 50},
+			},
+			"required": []string{"pattern"},
 		},
 	})
 	return r
