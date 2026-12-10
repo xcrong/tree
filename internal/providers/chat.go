@@ -250,16 +250,7 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 	var reasoning strings.Builder
 	accs := map[int]*chatCallAcc{}
 	order := []int{}
-	var usage Usage
-	emit := func(e StreamEvent) {
-		if e.Type == "usage" {
-			usage = e.Usage
-		}
-		if sink != nil {
-			sink(e)
-		}
-	}
-	scanErr := scanSSECtx(streamCtx, resp.Body, streamIdleTimeout, func(se sseEvent) {
+	usage, scanErr := scanCollectUsage(streamCtx, resp.Body, sink, func(se sseEvent, emit func(StreamEvent)) {
 		data := strings.TrimSpace(se.Data)
 		if data == "" || data == "[DONE]" {
 			return
@@ -330,7 +321,9 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 		a := accs[idx]
 		msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.id, Name: a.name, Args: a.args.String()})
 	}
-	emit(StreamEvent{Type: "done"})
+	if sink != nil {
+		sink(StreamEvent{Type: "done"})
+	}
 	slog.Info("chat 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "reasoningLen", reasoning.Len(), "toolcalls", len(order), "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	return msg, nil
 }

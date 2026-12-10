@@ -246,16 +246,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 
 	accs := map[int]*anthBlockAcc{}
 	order := []int{}
-	var usage Usage
-	emit := func(e StreamEvent) {
-		if e.Type == "usage" {
-			usage = e.Usage
-		}
-		if sink != nil {
-			sink(e)
-		}
-	}
-	scanErr := scanSSECtx(streamCtx, resp.Body, streamIdleTimeout, func(se sseEvent) {
+	usage, scanErr := scanCollectUsage(streamCtx, resp.Body, sink, func(se sseEvent, emit func(StreamEvent)) {
 		data := strings.TrimSpace(se.Data)
 		if data == "" {
 			return
@@ -365,7 +356,9 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			}
 		}
 	}
-	emit(StreamEvent{Type: "done"})
+	if sink != nil {
+		sink(StreamEvent{Type: "done"})
+	}
 	slog.Info("anthropic 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "blocks", len(msg.Blocks), "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	return msg, nil
 }

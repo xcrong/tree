@@ -392,7 +392,8 @@ export default function App() {
     async (id: string) => {
       try {
         await deleteThread(id);
-      } catch {
+      } catch (e) {
+        console.warn(`删除会话失败 id=${id}`, e);
         setStatus((s) => ({ ...s, backend: "删除失败：运行中稍后重试，见控制台" }));
         return;
       }
@@ -443,7 +444,8 @@ export default function App() {
     async (id: string, archived: boolean) => {
       try {
         await archiveThread(id, archived);
-      } catch {
+      } catch (e) {
+        console.warn(`${archived ? "归档" : "取消归档"}会话失败 id=${id}`, e);
         setStatus((s) => ({ ...s, backend: `${archived ? "归档" : "取消归档"}失败，见控制台` }));
         return;
       }
@@ -522,7 +524,8 @@ export default function App() {
           }
         }
         setStatus({ ...next, provider: info.id, model: infoModel });
-      } catch {
+      } catch (e) {
+        console.warn(`切换 provider 失败 provider=${next.provider} model=${next.model ?? ""}`, e);
         setStatus({ ...status, backend: "切换失败，见控制台" });
       }
     },
@@ -579,6 +582,23 @@ export default function App() {
     }
   }, [selected, stopping]);
 
+  // 传给 Sidebar（memo）/StatusBar 的稳定回调：live delta 每帧重渲 App 时，
+  // inline 箭头会让 memo 形同虚设。以下为 void 适配层（原 handler 均为 async，
+  // Sidebar/StatusBar 只需要同步签名），依赖按所包 handler 的实取依赖传递，
+  // 不改变原 handler 闭包口径与行为；开关类走函数式更新故空依赖恒稳。
+  const handleSidebarToggleBranch = useCallback((id: string) => { void handleToggleBranch(id); }, [handleToggleBranch]);
+  const handleSidebarToggle = useCallback(() => setSidebarOpen((v) => !v), []);
+  const handleSidebarCreateThread = useCallback((bid: string) => { void handleCreate(bid); }, [handleCreate]);
+  const handleSidebarCreateBranch = useCallback(() => { void handlePickAndCreateBranch(); }, [handlePickAndCreateBranch]);
+  const handleSidebarDelete = useCallback((id: string) => { void handleDelete(id); }, [handleDelete]);
+  const handleSidebarDeleteBranch = useCallback((id: string) => { void handleDeleteBranch(id); }, [handleDeleteBranch]);
+  const handleSidebarArchive = useCallback((id: string, archived: boolean) => { void handleArchive(id, archived); }, [handleArchive]);
+  const handleSidebarToggleArchived = useCallback(() => setShowArchived((v) => !v), []);
+  // StatusBar 当前非 memo，也一并稳定引用：避免日后包 memo 时再被 inline 击穿。
+  const handleStatusBarChange = useCallback((next: StatusInfo) => { void handleStatusChange(next); }, [handleStatusChange]);
+  const handleStatusBarOpenSettings = useCallback(() => setSettingsOpen(true), []);
+  const handleStatusBarStop = useCallback(() => { void handleStop(); }, [handleStop]);
+
   const live = selectedThreadId ? (liveMap[selectedThreadId] ?? EMPTY_LIVE) : EMPTY_LIVE;
 
   return (
@@ -590,18 +610,18 @@ export default function App() {
         selectedBranchId={activeBranch?.id ?? ""}
         selectedThreadId={selectedThreadId}
         openBranchIds={openBranchIds}
-        onToggleBranch={(id) => void handleToggleBranch(id)}
+        onToggleBranch={handleSidebarToggleBranch}
         sidebarOpen={sidebarOpen}
-        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onToggleSidebar={handleSidebarToggle}
         onSelectThread={handleSelectThread}
-        onCreateThread={(bid) => void handleCreate(bid)}
-        onCreateBranch={() => void handlePickAndCreateBranch()}
+        onCreateThread={handleSidebarCreateThread}
+        onCreateBranch={handleSidebarCreateBranch}
         creatingBranch={branchPicking}
-        onDelete={(id) => void handleDelete(id)}
-        onDeleteBranch={(id) => void handleDeleteBranch(id)}
-        onArchive={(id, archived) => void handleArchive(id, archived)}
+        onDelete={handleSidebarDelete}
+        onDeleteBranch={handleSidebarDeleteBranch}
+        onArchive={handleSidebarArchive}
         showArchived={showArchived}
-        onToggleArchived={() => setShowArchived((v) => !v)}
+        onToggleArchived={handleSidebarToggleArchived}
         archivedCount={archivedCount}
       />
       <main className="main">
@@ -634,7 +654,7 @@ export default function App() {
           )}
         </div>
       </main>
-      <StatusBar status={status} usage={selected?.usage ?? null} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={(next) => void handleStatusChange(next)} providers={providers} onOpenSettings={() => setSettingsOpen(true)} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={() => void handleStop()} updateDot={hasUpdate} />
+      <StatusBar status={status} usage={selected?.usage ?? null} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} onOpenSettings={handleStatusBarOpenSettings} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} updateDot={hasUpdate} />
       {settingsOpen && (
         <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>
           <div

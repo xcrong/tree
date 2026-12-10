@@ -99,7 +99,7 @@ type Status string
 const (
 	StatusPending          Status = "pending"
 	StatusRunning          Status = "running"
-	StatusAwaitingApproval Status = "awaiting_approval" // no-op 保留：loop 永不进入，Approve 形式通过
+	StatusAwaitingApproval Status = "awaiting_approval" // 已废弃：loop 永不进入，仅保留兼容前端映射，Approve 形式通过
 	StatusSucceeded        Status = "succeeded"
 	StatusFailed           Status = "failed"
 	StatusCancelled        Status = "cancelled"
@@ -110,7 +110,7 @@ const (
 type ThreadKind string
 
 const (
-	KindWorker   ThreadKind = "worker"   // 实现，全工具，可再开子
+	KindWorker   ThreadKind = "worker"   // 实现，全工具（仅主Thread可开子，SubThread禁开子）
 	KindScout    ThreadKind = "scout"    // 搜集，ReadOnly，禁开子
 	KindReviewer ThreadKind = "reviewer" // 审 Diff，出 verdict，不自动合回
 )

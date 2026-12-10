@@ -261,16 +261,7 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			}
 		}
 	}
-	var usage Usage
-	emit := func(e StreamEvent) {
-		if e.Type == "usage" {
-			usage = e.Usage
-		}
-		if sink != nil {
-			sink(e)
-		}
-	}
-	scanErr := scanSSECtx(streamCtx, resp.Body, streamIdleTimeout, func(se sseEvent) {
+	usage, scanErr := scanCollectUsage(streamCtx, resp.Body, sink, func(se sseEvent, emit func(StreamEvent)) {
 		evType := se.Name
 		data := strings.TrimSpace(se.Data)
 		if data == "" || data == "[DONE]" {
@@ -352,7 +343,9 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	for _, a := range reasonOrder {
 		if s := a.summary.String(); s != "" {
 			msg.Blocks = append(msg.Blocks, Block{Kind: "reasoning_summary", Text: s})
-			emit(StreamEvent{Type: "reasoning_summary_delta", Text: s})
+			if sink != nil {
+				sink(StreamEvent{Type: "reasoning_summary_delta", Text: s})
+			}
 		}
 		if a.encrypted != "" {
 			msg.Blocks = append(msg.Blocks, Block{Kind: "reasoning_encrypted", Encrypted: a.encrypted})
@@ -368,7 +361,9 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		}
 		msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.callID, Name: a.name, Args: a.args.String()})
 	}
-	emit(StreamEvent{Type: "done"})
+	if sink != nil {
+		sink(StreamEvent{Type: "done"})
+	}
 	if len(msg.Blocks) == 0 {
 		slog.Warn("responses 空消息", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "hint", "网关可能只回 reasoning，未含 output_text/toolcall")
 	} else {

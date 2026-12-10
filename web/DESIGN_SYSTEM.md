@@ -61,7 +61,7 @@
 | `--tree-px-dirt` | `#6b5238` | `#8a6b46` |
 | `--tree-px-dirt-lo` | `#553f2a` | `#6d5435` |
 
-`--tree-px-leaf` 恒等于同模式 `--tree-moss`（咬合而非另起炉灶）；grass／dirt 两组为 P1 侧栏 Branch 行「草方块地块」预留，暂无消费方。
+`--tree-px-leaf` 恒等于同模式 `--tree-moss`（咬合而非另起炉灶）；grass／dirt 两组由侧栏 `.branch-icon` 内的 `GrassBlock` 消费（色走该组 token）。
 
 ### 2.4 颜色：状态
 
@@ -167,7 +167,7 @@
 - **中央单文档**（`.main`）：顶部 `.top-pinned` 双列钉住区 → `.scroll` 滚动区 → `.stream`（`max-width: 860px`，全宽左对齐无气泡）。块顺序：`h1.stream-title` → `.user-quote` 引用（左 3px 竖线）→ `.md-body` markdown（`pre` 走 code 块底，行内 `code` 走 inline 底，`a` 走 accent）→ `.toolrun`／`.reasoning-block`／`.subthread`／`.dispatch-card`／`.done-line` → 流式 `.live-plain`（去卡片化缀尾，工作期间恒在场 `.tree-grove` 一整行小树林，不随正文到达切换，上限一行、逐棵冒头）＋ `.grove-motto` 格言轮播 → 尾部 `.tail-input`（流最后一个可编辑段落，无边框无底色非 composer 卡，`min-height 96px＋padding-bottom 40vh` 吃掉剩余空间）。
 - **统一底栏 36px**（`.statusbar`，`grid-column: 1 / -1` 全宽沉底，左 `.status-left` 状态、右 `.status-right` 配置）。
 
-四态：**空态**（`.stream-empty`／`.empty`／`.set-empty`，dim 色 13px 占位文案）；**离线**（StatusBar 下拉只留 `—` 占位且 `disabled`，backend 显示离线文案）；**运行中**（侧栏 `.dot` 内 `StatusBlock` running 整块呼吸＋流尾 `.live-plain`＋`.tree-cursor`，backend 非空闲态显示）；**归档态**（行 `.is-archived` 降透明，状态方块 archived 空心框压暗）。
+四态：**空态**（`.stream-empty`／`.empty`／`.set-empty`，dim 色 13px 占位文案）；**离线**（StatusBar 下拉只留 `—` 占位且 `disabled`，backend 显示离线文案）；**运行中**（流尾 `.live-plain`＋`.tree-cursor`，backend 非空闲态显示）；**归档态**（行 `.is-archived` 降透明，状态方块 archived 空心框压暗）。
 
 ## 5. 双模式规则
 

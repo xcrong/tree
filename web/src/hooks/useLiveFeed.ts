@@ -72,11 +72,24 @@ export function useLiveFeed({
     const dropPending = (tid: string) => {
       delete pending[tid];
     };
+    // 仅真不存在（404）才允许删本地会话：client.ts reqInner 抛错只保留 message，
+    // 有 {error} 时状态码被后端原文覆盖，GET /api/threads/{id} 的 404 是 "Thread {id} 不存在"
+    // （后端 statusFor 对含“不存在”一律 404）；无 JSON 体回退 "GET … -> 404"。
+    // 网络抖动为 "后端不可达：…" / 5xx，不含这两者，绝不能放大成误删。
+    const isThreadGone = (err: unknown): boolean => {
+      if ((err as { status?: unknown } | null)?.status === 404) return true;
+      const msg = err instanceof Error ? err.message : String(err ?? "");
+      return /\b404\b/.test(msg) || msg.includes("不存在");
+    };
     const refreshOne = (id: string) => {
       getThread(id)
         .then((t) => setThreads((prev) => upsertThread(prev, t)))
-        .catch(() => {
-          // 删后竞态：全量拉取已无此会话，本地摘除。
+        .catch((err) => {
+          if (!isThreadGone(err)) {
+            console.warn(`[useLiveFeed] getThread(${id}) 瞬时失败，保留本地会话`, err);
+            return;
+          }
+          // 删后竞态：全量拉取 404 已无此会话，本地摘除。
           setThreads((prev) => prev.filter((x) => x.id !== id));
           setSelectedThreadId((prev) => (prev === id ? "" : prev));
         });
@@ -251,7 +264,11 @@ export function useLiveFeed({
                 return next;
               });
             })
-            .catch(() => {
+            .catch((err) => {
+              if (!isThreadGone(err)) {
+                console.warn(`[useLiveFeed] getThread(${ev.threadId}) 瞬时失败，保留本地会话`, err);
+                return;
+              }
               setThreads((prev) => prev.filter((x) => x.id !== ev.threadId));
               setSelectedThreadId((prev) => (prev === ev.threadId ? "" : prev));
               setLiveMap((prev) => {
@@ -287,7 +304,11 @@ export function useLiveFeed({
                 return next;
               });
             })
-            .catch(() => {
+            .catch((err) => {
+              if (!isThreadGone(err)) {
+                console.warn(`[useLiveFeed] getThread(${ev.threadId}) 瞬时失败，保留本地会话`, err);
+                return;
+              }
               setThreads((prev) => prev.filter((x) => x.id !== ev.threadId));
               setSelectedThreadId((prev) => (prev === ev.threadId ? "" : prev));
               setLiveMap((prev) => {

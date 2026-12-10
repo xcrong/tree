@@ -1,4 +1,4 @@
-// 像素方块资产族：GrassBlock 草方块（Branch 图标）＋ StatusBlock 状态方块（侧栏行／底栏）。
+// 像素方块资产族：GrassBlock 草方块（Branch 图标）＋ StatusBlock 状态方块（底栏）。
 // 造型照搬 web/prototype/pixel-tree.html 的 grassBlock()（12×9、seed 5/9）与状态方块七态：
 // 顶面 2 行草 + 侧面土三档噪点；状态只画纯色 rect（禁 rgba／裸 hex，形状即语义）。
 // 写法对齐 PixelTree.tsx：确定性 hash、色一律走 --tree-px-*／--tree-status-*、模块级预计算、

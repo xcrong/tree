@@ -51,7 +51,6 @@ tree agent harness 的 Web UI（React + TipTap + react-markdown）。只做展�
 - `POST /api/branches/{branchId}/threads`（建 Thread `{title?,workspaces?,providerId?,model?}`）
 - `GET /api/threads/{id}`（Thread/SubThread 全量；`parentThreadId` 区分，SubThread `children` 恒空）
 - `POST /api/threads/{id}/prompt`（body `{text}`，回 `{taskId}`）
-- `POST /api/threads/{id}/subthreads`（开 SubThread `{title?,task,kind?}` → 201 `{subthreadId,title,taskId}`；子单来源走设置工种值，不接受模型透传；禁开子/已归档/满员 409）
 - `POST /api/threads/{id}/interrupt`
 - `DELETE /api/threads/{id}`（Thread 级联删整棵子树，SubThread 删单个）
 - `POST /api/threads/{id}/archive {archived}`（归档/取消归档，侧栏可切换显示已归档）
@@ -67,7 +66,7 @@ tree agent harness 的 Web UI（React + TipTap + react-markdown）。只做展�
 1. 真实 shape 以后端为准做一次字段联调
    （前端已按 `id/branchId/parentThreadId/kind/title/status/children/messages/summary/verdict/workspaces/providerId/model` 写死；无 `depth/parentId/goal`，无 provider 别名）。
 2. `prompt` 的增量流式目前是“发完拉全量 + `task.updated` 拼 `liveMap`”，流式拼块等事件 type 定稿后再细化。
-3. 侧栏已接 `新建 Thread/删除/归档/取消归档/新建 SubThread/切 Branch 筐`（`archive/delete/spawn` 经 client 直调；
+3. 侧栏已接 `新建 Thread/删除/归档/取消归档/切 Branch 筐`（`archive/delete` 经 client 直调，SubThread 只走 spawn 工具；
    SubThread 无 spawn 入口、运行中禁删由后端 409 兜底）。
 4. 顶置文件/Diff 暂无数据源（后端无 files 接口）：live 下隐藏，
    等后端 `Diff` 下发格式确定后以 `FileDiffBar` 接真数据。

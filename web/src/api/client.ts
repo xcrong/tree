@@ -52,9 +52,22 @@ const BASE = "";
 
 // 后端 DTO 是小写键（role/blocks/kind/text/toolId/...），前端类型是大写键
 // （Role/Blocks/Kind/Text/...）：fetch 边界统一归一化，展示层只认大写。
+// 枚举白名单：后端回脏枚举会静默污染联合类型，故在边界校验。
+// 缺失/空静默回退默认；非空非法值去重 warn 一次后回退。
+const badEnumWarned = new Set<string>();
+function pickEnum<T extends string>(field: string, v: unknown, allow: readonly T[], fallback: T): T {
+  if (typeof v !== "string" || v === "") return fallback;
+  if ((allow as readonly string[]).includes(v)) return v as T;
+  const key = `${field}:${v}`;
+  if (!badEnumWarned.has(key)) {
+    badEnumWarned.add(key);
+    console.warn(`[api] 非法枚举已回退 ${key} -> ${fallback}`);
+  }
+  return fallback;
+}
 function toBlock(raw: any): Block {
   const r = raw ?? {};
-  const kind = r.kind ?? "";
+  const kind = pickEnum("block.kind", r.kind, ["text", "reasoning", "reasoning_summary", "toolcall", "toolresult", "dispatch", "done", "image"] as const, "text");
   // image 引用归一：新键小写 imageId/imageUrl 优先，老盘 Name=attID / Args=mime 回退。
   const imageId =
     typeof r.imageId === "string" && r.imageId !== ""
@@ -87,7 +100,7 @@ function toBlock(raw: any): Block {
 function toMessage(raw: any): Message {
   const r = raw ?? {};
   return {
-    Role: r.role,
+    Role: pickEnum("message.role", r.role, ["user", "assistant", "tool"] as const, "user"),
     Blocks: Array.isArray(r.blocks) ? r.blocks.map(toBlock) : [],
   };
 }
@@ -144,9 +157,9 @@ function toThread(raw: any): Thread {
     ...(typeof r.parentThreadId === "string" && r.parentThreadId !== ""
       ? { parentThreadId: r.parentThreadId }
       : {}),
-    kind: r.kind ?? "worker",
+    kind: pickEnum("thread.kind", r.kind, ["worker", "scout", "reviewer"] as const, "worker"),
     title: r.title ?? "",
-    status: r.status ?? "pending",
+    status: pickEnum("thread.status", r.status, ["pending", "running", "awaiting_approval", "succeeded", "failed", "cancelled", "archived"] as const, "pending"),
     children: kids.filter((x: unknown): x is string => typeof x === "string"),
     messages: Array.isArray(r.messages) ? r.messages.map(toMessage) : [],
     summary: typeof r.summary === "string" ? r.summary : "",

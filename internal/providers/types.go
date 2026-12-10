@@ -430,3 +430,23 @@ func scanSSECtx(ctx context.Context, r io.Reader, idleTimeout time.Duration, emi
 		}
 	}
 }
+
+// scanCollectUsage 收敛三协议共用骨架：usage 事件汇入返回值，全事件透传 sink。
+// parse 只做协议解析，经 emit 上报；空闲超时/取消/EOF 语义与 scanSSECtx 一致，
+// 调用方原有 `scanErr != nil && scanErr != io.EOF` 判断保持不变。
+func scanCollectUsage(ctx context.Context, r io.Reader, sink func(StreamEvent), parse func(se sseEvent, emit func(StreamEvent))) (Usage, error) {
+	var usage Usage
+	emit := func(e StreamEvent) {
+		if e.Type == "usage" {
+			usage = e.Usage
+		}
+		if sink != nil {
+			sink(e)
+		}
+	}
+	err := scanSSECtx(ctx, r, streamIdleTimeout, func(se sseEvent) { parse(se, emit) })
+	if err != nil && err != io.EOF {
+		return usage, err
+	}
+	return usage, nil
+}
