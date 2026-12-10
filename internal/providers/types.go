@@ -130,12 +130,43 @@ func maxTokensOrDefault(n int) int {
 	return n
 }
 
-// httpClientOrDefault 统一超时客户端。
+// 流式超时口径（三协议通用）：
+//   - 全局 Client.Timeout 必须为 0（Go 的 Timeout 含 body 流，多轮长生成必被掐）；
+//   - 首字节靠 Transport.ResponseHeaderTimeout 兜底；
+//   - 流中靠 scanSSECtx 空闲超时兜底（有 token 就重置，只杀真 stall）；
+//   - 单次 Stream 靠 withStreamTimeout 总上限兜底（防永挂）。
+const (
+	streamTotalTimeout  = 10 * time.Minute
+	streamIdleTimeout   = 3 * time.Minute
+	streamHeaderTimeout = 60 * time.Second
+)
+
+// httpClientOrDefault 统一流式客户端：无全局 Timeout，首字节超时走 Transport。
+// 传入非 nil 直接沿用（测试 httptest 客户端）；nil 则按流式口径新建。
 func httpClientOrDefault(c *http.Client) *http.Client {
 	if c != nil {
 		return c
 	}
-	return &http.Client{Timeout: 120 * time.Second}
+	transport := http.DefaultTransport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		cloned := dt.Clone()
+		cloned.ResponseHeaderTimeout = streamHeaderTimeout
+		transport = cloned
+	}
+	return &http.Client{Transport: transport}
+}
+
+// withStreamTimeout 给单次 Stream 加总上限：父 deadline 更紧时尊重父，否则 10min。
+func withStreamTimeout(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if deadline, ok := parent.Deadline(); ok {
+		if time.Until(deadline) <= streamTotalTimeout {
+			return parent, func() {}
+		}
+	}
+	return context.WithTimeout(parent, streamTotalTimeout)
 }
 
 // postSSE 只在首字节前可重试：429/5xx 按 Retry-After 退避，最多 3 次。
@@ -218,8 +249,42 @@ type sseEvent struct {
 }
 
 // scanSSE 逐帧回调，遇到 [DONE] 也原样透出由调用方处理。
+// 兼容保留：无空闲超时，等价于 scanSSECtx(Background, r, 0)。
 func scanSSE(r io.Reader, emit func(sseEvent)) error {
+	return scanSSECtx(context.Background(), r, 0, emit)
+}
+
+// scanSSECtx 是流式唯一读取口：ctx 取消/超时即退；idleTimeout>0 时
+// 任意一行（含心跳 ":" 与空行 flush）都重置空闲计时，只杀真 stall。
+// EOF 按原语义 flush 后返回 nil；调用方仍按 io.EOF 兼容判断。
+func scanSSECtx(ctx context.Context, r io.Reader, idleTimeout time.Duration, emit func(sseEvent)) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	br := bufio.NewReader(r)
+	type lineRes struct {
+		line string
+		err  error
+	}
+	lineCh := make(chan lineRes)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			line, err := br.ReadString('\n')
+			select {
+			case lineCh <- lineRes{line: line, err: err}:
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
 	var name string
 	var dataLines []string
 	flush := func() {
@@ -230,35 +295,62 @@ func scanSSE(r io.Reader, emit func(sseEvent)) error {
 		name = ""
 		dataLines = nil
 	}
-	for {
-		line, err := br.ReadString('\n')
-		if err != nil && err != io.EOF {
-			return err
+	var idleTimer *time.Timer
+	var idleCh <-chan time.Time
+	if idleTimeout > 0 {
+		idleTimer = time.NewTimer(idleTimeout)
+		idleCh = idleTimer.C
+		defer idleTimer.Stop()
+	}
+	resetIdle := func() {
+		if idleTimer == nil {
+			return
 		}
-		trimmed := strings.TrimRight(line, "\r\n")
-		if trimmed == "" {
-			flush()
-			if err == io.EOF {
-				return nil
+		if !idleTimer.Stop() {
+			select {
+			case <-idleTimer.C:
+			default:
 			}
-			continue
 		}
-		if strings.HasPrefix(trimmed, ":") {
+		idleTimer.Reset(idleTimeout)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-idleCh:
+			return fmt.Errorf("SSE 空闲超时 %s 未收到数据", idleTimeout)
+		case res := <-lineCh:
+			resetIdle()
+			line, err := res.line, res.err
+			if err != nil && err != io.EOF {
+				return err
+			}
+			trimmed := strings.TrimRight(line, "\r\n")
+			if trimmed == "" {
+				flush()
+				if err == io.EOF {
+					return nil
+				}
+				continue
+			}
+			if strings.HasPrefix(trimmed, ":") {
+				if err == io.EOF {
+					flush()
+					return nil
+				}
+				continue
+			}
+			if v, ok := strings.CutPrefix(trimmed, "event:"); ok {
+				name = strings.TrimSpace(v)
+			} else if v, ok := strings.CutPrefix(trimmed, "data:"); ok {
+				d := strings.TrimPrefix(v, " ")
+				dataLines = append(dataLines, d)
+			}
 			if err == io.EOF {
 				flush()
 				return nil
 			}
-			continue
-		}
-		if v, ok := strings.CutPrefix(trimmed, "event:"); ok {
-			name = strings.TrimSpace(v)
-		} else if v, ok := strings.CutPrefix(trimmed, "data:"); ok {
-			d := strings.TrimPrefix(v, " ")
-			dataLines = append(dataLines, d)
-		}
-		if err == io.EOF {
-			flush()
-			return nil
 		}
 	}
 }

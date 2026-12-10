@@ -165,6 +165,8 @@ type anthBlockAcc struct {
 
 func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error) {
 	start := time.Now()
+	streamCtx, cancel := withStreamTimeout(ctx)
+	defer cancel()
 	model := effectiveModel(p.Model, req.Model)
 	system, messages := toAnthropicMessages(req)
 	if messages == nil {
@@ -200,7 +202,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		"x-api-key":         p.APIKey,
 		"anthropic-version": "2023-06-01",
 	}
-	resp, err := postSSE(ctx, httpClientOrDefault(p.HTTP), p.endpoint(), headers, body)
+	resp, err := postSSE(streamCtx, httpClientOrDefault(p.HTTP), p.endpoint(), headers, body)
 	if err != nil {
 		slog.Error("anthropic 首字节失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
 		return Message{}, err
@@ -218,7 +220,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			sink(e)
 		}
 	}
-	scanErr := scanSSE(resp.Body, func(se sseEvent) {
+	scanErr := scanSSECtx(streamCtx, resp.Body, streamIdleTimeout, func(se sseEvent) {
 		data := strings.TrimSpace(se.Data)
 		if data == "" {
 			return

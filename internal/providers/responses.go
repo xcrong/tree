@@ -178,6 +178,8 @@ func summaryTextFromItem(item map[string]any) string {
 // 只记 endpoint/model/计数/耗时/usage，不记 Key 与 payload 全量。
 func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error) {
 	start := time.Now()
+	streamCtx, cancel := withStreamTimeout(ctx)
+	defer cancel()
 	model := effectiveModel(p.Model, req.Model)
 	payload := map[string]any{
 		"model":  model,
@@ -208,7 +210,7 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	if p.APIKey != "" {
 		headers["Authorization"] = "Bearer " + p.APIKey
 	}
-	resp, err := postSSE(ctx, httpClientOrDefault(p.HTTP), p.endpoint(), headers, body)
+	resp, err := postSSE(streamCtx, httpClientOrDefault(p.HTTP), p.endpoint(), headers, body)
 	if err != nil {
 		slog.Error("responses 首字节失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
 		return Message{}, err
@@ -252,7 +254,7 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			sink(e)
 		}
 	}
-	scanErr := scanSSE(resp.Body, func(se sseEvent) {
+	scanErr := scanSSECtx(streamCtx, resp.Body, streamIdleTimeout, func(se sseEvent) {
 		evType := se.Name
 		data := strings.TrimSpace(se.Data)
 		if data == "" || data == "[DONE]" {
