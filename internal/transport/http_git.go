@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -215,9 +216,9 @@ func collectGitStatus(ctx context.Context, dir string) gitStatusDTO {
 	return dto
 }
 
-// resolveGitWorkdir 按 id 找 Thread/SubThread，取 workspaces[0].Path。
+// resolveThreadWorkdir 按 id 找 Thread/SubThread，取 workspaces[0].Path。
 // 找不到回 404 文案错；存在但 workspaces 为空时 dir 为空串，由调用方各自处理。
-func (s *Server) resolveGitWorkdir(id string) (string, error) {
+func (s *Server) resolveThreadWorkdir(id string) (string, error) {
 	if t, ok := s.eng.GetThread(id); ok {
 		if len(t.Workspaces) > 0 {
 			return t.Workspaces[0].Path, nil
@@ -283,7 +284,7 @@ func maybeBackgroundFetch(dir string) {
 // 非仓回 {isGit:false}（200，前端隐藏该段）；thread 不存在 404；git 失败不 500。
 func (s *Server) gitStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	dir, err := s.resolveGitWorkdir(id)
+	dir, err := s.resolveThreadWorkdir(id)
 	if err != nil {
 		writeErr(w, r, http.StatusNotFound, err)
 		return
@@ -301,6 +302,144 @@ func (s *Server) gitStatus(w http.ResponseWriter, r *http.Request) {
 	dto := collectGitStatus(r.Context(), dir)
 	setGitCache(dir, dto)
 	writeJSON(w, http.StatusOK, dto)
+}
+
+// gitDiffDTO 是 GET /api/threads/{id}/git/diff 的回包：选中会话工作区的未提交改动。
+// Unstaged/Staged 是 -U3 统一 diff 原文（前端按文件切块渲染），Untracked 只有路径
+// （未跟踪文件不进 git diff）；Truncated=true 表示任一侧按行截断。
+type gitDiffDTO struct {
+	IsGit     bool     `json:"isGit"`
+	Branch    string   `json:"branch,omitempty"`
+	Hash      string   `json:"hash,omitempty"`
+	Unstaged  string   `json:"unstaged,omitempty"`
+	Staged    string   `json:"staged,omitempty"`
+	Untracked []string `json:"untracked,omitempty"`
+	Truncated bool     `json:"truncated,omitempty"`
+}
+
+// gitDiffMaxBytes 是单侧 diff 文本上限：超出即截断并置 truncated，
+// 防生成物/锁文件这类超大改动把回包和前端渲染撑爆。
+const gitDiffMaxBytes = 512 << 10
+
+// gitDiffTimeout 比只读 runGit 的 2s 宽：大仓首次 diff 要扫全树，2s 会误杀。
+const gitDiffTimeout = 10 * time.Second
+
+// gitDiffUntrackedMax 是未跟踪路径列表上限（只影响展示，超出置 truncated）。
+const gitDiffUntrackedMax = 500
+
+// capWriter 是带上限的 io.Writer：收满即丢弃后续（返回 nil 不打断 git），内存有界。
+type capWriter struct {
+	buf   bytes.Buffer
+	limit int
+	trunc bool
+}
+
+func (w *capWriter) Write(p []byte) (int, error) {
+	if w.trunc {
+		return len(p), nil
+	}
+	room := w.limit - w.buf.Len()
+	if len(p) > room {
+		w.buf.Write(p[:max(room, 0)])
+		w.trunc = true
+		return len(p), nil
+	}
+	w.buf.Write(p)
+	return len(p), nil
+}
+
+// runGitCapture 是带输出上限的只读 git 采集（diff 用，超时与 runGit 分开）。
+// 返回 (文本, 是否截断, err)；截断后按最后整行切，避免前端解析出半行假 @@ 头。
+func runGitCapture(ctx context.Context, dir string, args ...string) (string, bool, error) {
+	full := append([]string{"-C", dir}, args...)
+	ctx, cancel := context.WithTimeout(ctx, gitDiffTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", full...)
+	cw := &capWriter{limit: gitDiffMaxBytes}
+	cmd.Stdout = cw
+	if err := cmd.Run(); err != nil && cw.buf.Len() == 0 {
+		return "", false, err
+	}
+	text := strings.TrimSpace(cw.buf.String())
+	if cw.trunc {
+		if idx := strings.LastIndexByte(text, '\n'); idx >= 0 {
+			text = text[:idx]
+		}
+	}
+	return text, cw.trunc, nil
+}
+
+// parseUntracked 从 `git status --porcelain=v1 -z` 的输出里取未跟踪路径（?? 开头记录）。
+// -z 下路径不转义，空格/中文原样保留；超过 limit 条即截断。
+func parseUntracked(out string, limit int) ([]string, bool) {
+	paths := make([]string, 0, 16)
+	for _, rec := range strings.Split(out, "\x00") {
+		if len(rec) < 4 || rec[0] != '?' || rec[1] != '?' || rec[2] != ' ' {
+			continue
+		}
+		if len(paths) >= limit {
+			return paths, true
+		}
+		paths = append(paths, rec[3:])
+	}
+	return paths, false
+}
+
+// collectGitDiff 对 dir 跑只读 git 采集：非仓/无 git 二进制一律 IsGit=false（不 500）。
+// diff 失败（如 unborn HEAD）不致命，该侧留空，未跟踪列表仍照常回。
+func collectGitDiff(ctx context.Context, dir string) gitDiffDTO {
+	dto := gitDiffDTO{}
+	if _, err := exec.LookPath("git"); err != nil {
+		return dto
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return dto
+	}
+	if _, err := runGit(ctx, dir, "rev-parse", "--git-dir"); err != nil {
+		return dto
+	}
+	dto.IsGit = true
+	if hash, err := runGit(ctx, dir, "rev-parse", "--short", "HEAD"); err == nil {
+		dto.Hash = hash
+	}
+	if branch, err := runGit(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
+		dto.Branch = branch
+		// detached HEAD 回 "HEAD"，用 hash 当 branch 展示（与底栏一眼状态同口径）。
+		if dto.Branch == "HEAD" && dto.Hash != "" {
+			dto.Branch = dto.Hash
+		}
+	}
+	unstaged, ut, err := runGitCapture(ctx, dir, "diff", "--no-color", "--no-ext-diff", "--patch")
+	if err == nil {
+		dto.Unstaged = unstaged
+	}
+	staged, st, err := runGitCapture(ctx, dir, "diff", "--cached", "--no-color", "--no-ext-diff", "--patch")
+	if err == nil {
+		dto.Staged = staged
+	}
+	untracked, unt := []string(nil), false
+	if out, err := runGit(ctx, dir, "status", "--porcelain=v1", "-z", "--untracked-files=normal"); err == nil {
+		untracked, unt = parseUntracked(out, gitDiffUntrackedMax)
+	}
+	dto.Untracked = untracked
+	dto.Truncated = ut || st || unt
+	return dto
+}
+
+// gitDiff 取选中会话工作区的未提交改动：GET /api/threads/{id}/git/diff。
+// 只读，不写缓存（改动随工具调用实时变，前端只在打开该 Tab 时拉 + 手动刷新）。
+func (s *Server) gitDiff(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	dir, err := s.resolveThreadWorkdir(id)
+	if err != nil {
+		writeErr(w, r, http.StatusNotFound, err)
+		return
+	}
+	if strings.TrimSpace(dir) == "" {
+		writeJSON(w, http.StatusOK, gitDiffDTO{IsGit: false})
+		return
+	}
+	writeJSON(w, http.StatusOK, collectGitDiff(r.Context(), dir))
 }
 
 // gitActionDTO 是 pull/push 写操作的回包：ok + 简短中文 + 拉取后的最新一眼状态。
@@ -385,7 +524,7 @@ func isDetachedHEAD(ctx context.Context, dir string, st gitStatusDTO) bool {
 // gitPull 拉取快进：POST /api/threads/{id}/git/pull，只做 pull --ff-only（绝不产生 merge commit）。
 func (s *Server) gitPull(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	dir, err := s.resolveGitWorkdir(id)
+	dir, err := s.resolveThreadWorkdir(id)
 	if err != nil {
 		writeErr(w, r, http.StatusNotFound, err)
 		return
@@ -421,7 +560,7 @@ func (s *Server) gitPull(w http.ResponseWriter, r *http.Request) {
 // gitPush 推送：POST /api/threads/{id}/git/push，只做 push（绝不 --force/--force-with-lease）。
 func (s *Server) gitPush(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	dir, err := s.resolveGitWorkdir(id)
+	dir, err := s.resolveThreadWorkdir(id)
 	if err != nil {
 		writeErr(w, r, http.StatusNotFound, err)
 		return

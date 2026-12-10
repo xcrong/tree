@@ -3,6 +3,8 @@ module github.com/xcrong/tree
 go 1.27
 
 require (
+	github.com/coder/websocket v1.8.16
+	github.com/creack/pty v1.1.24
 	github.com/getlantern/systray v1.2.2
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/pelletier/go-toml/v2 v2.4.3

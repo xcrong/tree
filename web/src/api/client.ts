@@ -13,6 +13,8 @@
 //   POST   /api/threads/{id}/interrupt
 //   DELETE /api/threads/{id}（Thread 级联删整棵子树，先子后父逐条发 thread.deleted）
 //   POST   /api/threads/{id}/archive {archived}
+//   GET    /api/threads/{id}/git/diff -> {isGit,branch,hash,unstaged,staged,untracked,truncated}（只读，未暂存+已暂存 diff 原文）
+//   GET    /api/threads/{id}/terminal (WebSocket，会话工作区 PTY shell：二进制=按键/输出，文本=resize/exit；围栏：仅 loopback + 同源，跨站/异 Origin/非本机 403)
 //   POST   /api/threads/{id}/git/pull -> {ok,message,git}（快进拉取，失败抛 {error} 原文）
 //   POST   /api/threads/{id}/git/push -> {ok,message,git}（推送当前分支，失败抛 {error} 原文）
 //   GET    /api/providers -> [{id,current,kind,baseUrl,keySource,model,modelProfiles}]
@@ -37,6 +39,7 @@ import type {
   Block,
   Branch,
   DefaultsInfo,
+  GitDiffInfo,
   GitStatusInfo,
   MCPServerInfo,
   Message,
@@ -335,6 +338,27 @@ function toGitStatus(raw: unknown): GitStatusInfo {
 
 export function getGitStatus(id: string): Promise<GitStatusInfo> {
   return req<unknown>(`/api/threads/${encodeURIComponent(id)}/git`).then(toGitStatus);
+}
+
+// 工作区改动：GET /api/threads/{id}/git/diff（只读，workdir 服务端取，不信任前端 path）。
+// diff 原文原样透传（后端已按行截断并给 truncated），非 git 仓回 {isGit:false}。
+function toGitDiff(raw: unknown): GitDiffInfo {
+  const r = asRecord(raw);
+  return {
+    isGit: !!r.isGit,
+    ...(asString(r.branch) !== "" ? { branch: asString(r.branch) } : {}),
+    ...(asString(r.hash) !== "" ? { hash: asString(r.hash) } : {}),
+    unstaged: asString(r.unstaged),
+    staged: asString(r.staged),
+    untracked: Array.isArray(r.untracked)
+      ? r.untracked.filter((x): x is string => typeof x === "string")
+      : [],
+    truncated: !!r.truncated,
+  };
+}
+
+export function getGitDiff(id: string): Promise<GitDiffInfo> {
+  return req<unknown>(`/api/threads/${encodeURIComponent(id)}/git/diff`).then(toGitDiff);
 }
 
 // 推拉结果：POST /api/threads/{id}/git/pull|push 回包（ok/message/git，git 缺失时省略）。

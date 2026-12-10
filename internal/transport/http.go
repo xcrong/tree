@@ -31,9 +31,10 @@ type Server struct {
 	staticDir string // ""=磁盘无 dist，非 API 走内嵌/提示页
 	embedFS   fs.FS  // nil=无内嵌（dev 默认）；release 经 SetEmbeddedFS 注入
 	handler   http.Handler
-	provs     ProviderStore // nil=providers 接口未启用（main 必须 SetProviders）
-	upd       Updater       // nil=在线更新未启用（main 组装时 SetUpdater）
-	mcpStore  MCPStore      // nil=MCP 未启用（main 组装时 SetMCP；未启用时列表返回空不 404）
+	provs     ProviderStore     // nil=providers 接口未启用（main 必须 SetProviders）
+	upd       Updater           // nil=在线更新未启用（main 组装时 SetUpdater）
+	mcpStore  MCPStore          // nil=MCP 未启用（main 组装时 SetMCP；未启用时列表返回空不 404）
+	term      *terminalSessions // 常驻终端会话管理器（unix 实现；非 unix 为 nil）
 }
 
 // ProviderStore 是 provider 列表/切换/CRUD/模型/默认绑定能力：main 侧实现
@@ -84,6 +85,7 @@ func NewServer(eng ThreadStore, bus *EventBus, staticDir string) *Server {
 		staticDir = resolveStaticDir("")
 	}
 	s := &Server{eng: eng, bus: bus, staticDir: staticDir}
+	s.initTerminal()
 	s.handler = s.routes()
 	return s
 }
@@ -106,6 +108,8 @@ func (s *Server) routes() *http.ServeMux {
 	// 取单、prompt、interrupt、删、归档、模型绑定（开子只走 agent spawn 工具，无手建口；工作区只随 Branch，不再单改）。
 	mux.HandleFunc("GET /api/threads/{id}", s.getThread)
 	mux.HandleFunc("GET /api/threads/{id}/git", s.gitStatus)
+	mux.HandleFunc("GET /api/threads/{id}/git/diff", s.gitDiff)
+	mux.HandleFunc("GET /api/threads/{id}/terminal", s.terminal)
 	mux.HandleFunc("POST /api/threads/{id}/git/pull", s.gitPull)
 	mux.HandleFunc("POST /api/threads/{id}/git/push", s.gitPush)
 	mux.HandleFunc("POST /api/threads/{id}/prompt", s.prompt)

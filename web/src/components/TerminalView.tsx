@@ -1,0 +1,373 @@
+import { useEffect, useRef, useState } from "react";
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import "@xterm/xterm/css/xterm.css";
+
+// 终端 Tab：xterm.js 只负责渲染与按键，真正的 shell 由后端 PTY 常驻在会话工作区里。
+// 一条 WS 只是该会话的一个 attach；断线重连靠服务端 snapshot 恢复屏幕，进程不被杀。
+// 上行统一文本 JSON（write/resize 带 sequence），下行文本控制帧 + 二进制原文：
+// 实时输出帧前有 output 头，snapshot 后的裸二进制是回放（不计输出序号）。
+
+const cssVar = (name: string): string =>
+  getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+function wsUrl(threadId: string): string {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}/api/threads/${encodeURIComponent(threadId)}/terminal`;
+}
+
+// 意外断开的退避序列（ms）：到顶后转手动重连，避免无限重试刷屏/打死服务端。
+const RECONNECT_DELAYS = [400, 800, 1600, 3200, 6400, 10000];
+
+type ConnState = "connecting" | "online" | "reconnecting" | "offline";
+
+type PendingFrame = {
+  wire: string; // 预序列化好的文本 JSON
+  sequence: number;
+  bytes: number; // 计入输入窗口的字节数；resize 为 0
+};
+
+const FALLBACK_WINDOW = 64 * 1024; // ready 到达前的窗口兜底
+const MAX_WRITE_BYTES = 16 * 1024; // 与后端 terminalMaxWriteBytes 一致
+const encoder = new TextEncoder();
+const utf8Len = (s: string): number => encoder.encode(s).length;
+
+// 按 Unicode 码点切分，保证每片都是合法字符串且 UTF-8 字节数不超上限（避免整帧被 too-large 拒收）。
+function splitInput(s: string): string[] {
+  if (utf8Len(s) <= MAX_WRITE_BYTES) return [s];
+  const out: string[] = [];
+  let cur = "";
+  let bytes = 0;
+  for (const ch of s) {
+    const n = utf8Len(ch);
+    if (bytes + n > MAX_WRITE_BYTES && cur) {
+      out.push(cur);
+      cur = "";
+      bytes = 0;
+    }
+    cur += ch;
+    bytes += n;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+export default function TerminalView({
+  threadId,
+  active,
+}: {
+  threadId: string;
+  active: boolean;
+}) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const retryRef = useRef<() => void>(() => {});
+  const resizeRef = useRef<(cols: number, rows: number) => void>(() => {});
+  // 重开会话：+1 触发 effect 重建（旧连接 detach、旧 xterm 由 cleanup 收尾），后端新建 shell。
+  const [session, setSession] = useState(0);
+  const [exited, setExited] = useState<{ code: number; error: string } | null>(null);
+  const [connState, setConnState] = useState<ConnState>("connecting");
+  const [readOnly, setReadOnly] = useState(false);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    setExited(null);
+    setReadOnly(false);
+
+    const term = new Terminal({
+      cursorBlink: true,
+      fontFamily: cssVar("--tree-font-mono"),
+      fontSize: 12,
+      lineHeight: 1.2,
+      scrollback: 5000,
+      theme: {
+        background: cssVar("--tree-term-bg"),
+        foreground: cssVar("--tree-term-fg"),
+        cursor: cssVar("--tree-term-fg"),
+        selectionBackground: cssVar("--tree-selection-bg"),
+      },
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(host);
+    termRef.current = term;
+    fitRef.current = fit;
+
+    let disposed = false;
+    let exitedReceived = false;
+    let attempt = 0;
+    let reconnectTimer: number | null = null;
+
+    // 输入窗口：每个 attach 的 sequence 从 1 递增，未确认字节数超窗口就停发，ack 到了再 flush。
+    let nextSeq = 1;
+    let inputWindow = FALLBACK_WINDOW;
+    let unacked = 0;
+    const unackedBySeq = new Map<number, number>();
+    const pending: PendingFrame[] = [];
+    let expectedOutputSeq = 1; // 本 attach 期望的下一帧实时输出序号
+    let broken = false; // 输出缺口/正常退出：忽略本连接的后续帧
+
+    const flushInput = () => {
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN || broken) return;
+      while (pending.length > 0) {
+        const frame = pending[0];
+        if (frame.bytes > 0 && unacked + frame.bytes > inputWindow) break;
+        pending.shift();
+        if (frame.bytes > 0) {
+          unacked += frame.bytes;
+          unackedBySeq.set(frame.sequence, frame.bytes);
+        }
+        ws.send(frame.wire);
+      }
+    };
+
+    const queueWrite = (data: string) => {
+      for (const chunk of splitInput(data)) {
+        const bytes = utf8Len(chunk);
+        if (bytes === 0) continue;
+        const sequence = nextSeq++;
+        pending.push({
+          wire: JSON.stringify({ type: "write", sequence, data: chunk }),
+          sequence,
+          bytes,
+        });
+      }
+      flushInput();
+    };
+
+    const queueResize = (cols: number, rows: number) => {
+      const sequence = nextSeq++;
+      pending.push({
+        wire: JSON.stringify({ type: "resize", sequence, cols, rows }),
+        sequence,
+        bytes: 0,
+      });
+      flushInput();
+    };
+    resizeRef.current = queueResize;
+
+    // 每条新连接都从干净的序号/窗口状态开始；旧连接未确认的输入随旧 attach 一起丢弃。
+    const resetInputState = () => {
+      nextSeq = 1;
+      inputWindow = FALLBACK_WINDOW;
+      unacked = 0;
+      unackedBySeq.clear();
+      pending.length = 0;
+      expectedOutputSeq = 1;
+      broken = false;
+    };
+
+    // 容器尺寸变了就重排并同步 PTY；Tab 隐藏时容器为 0，fit 会抛，直接跳过等下次可见。
+    const fitAndResize = () => {
+      try {
+        fit.fit();
+      } catch {
+        return;
+      }
+      if (wsRef.current?.readyState === WebSocket.OPEN) queueResize(term.cols, term.rows);
+    };
+
+    const connect = () => {
+      if (disposed || exitedReceived) return;
+      resetInputState();
+      const ws = new WebSocket(wsUrl(threadId));
+      ws.binaryType = "arraybuffer";
+      wsRef.current = ws;
+      setConnState((s) => (attempt === 0 ? "connecting" : s));
+
+      ws.onopen = () => {
+        if (disposed || wsRef.current !== ws) return;
+        attempt = 0;
+        setConnState("online");
+        fitAndResize();
+        term.focus();
+      };
+      ws.onmessage = (ev: MessageEvent) => {
+        if (disposed || wsRef.current !== ws || broken) return;
+        if (typeof ev.data === "string") {
+          let msg: {
+            type?: string;
+            code?: number;
+            error?: string;
+            writable?: boolean;
+            sequence?: number;
+            inputWindow?: number;
+          };
+          try {
+            msg = JSON.parse(ev.data) as typeof msg;
+          } catch {
+            return;
+          }
+          switch (msg.type) {
+            case "ready":
+              if (typeof msg.inputWindow === "number" && msg.inputWindow > 0) {
+                inputWindow = msg.inputWindow;
+              }
+              flushInput();
+              break;
+            case "snapshot":
+              // snapshot 文本帧后紧跟一帧二进制回放：先清空旧屏幕，回放落到干净缓冲区。
+              term.reset();
+              break;
+            case "state":
+              setReadOnly(msg.writable === false);
+              break;
+            case "ack": {
+              const freed = unackedBySeq.get(msg.sequence ?? 0);
+              if (freed !== undefined) {
+                unacked = Math.max(0, unacked - freed);
+                unackedBySeq.delete(msg.sequence ?? 0);
+              }
+              flushInput();
+              break;
+            }
+            case "output":
+              if ((msg.sequence ?? -1) !== expectedOutputSeq) {
+                // 输出序号缺口：屏幕状态不可信，丢弃当前连接重连取新 snapshot（不增量补帧）。
+                broken = true;
+                term.reset();
+                ws.close();
+                return;
+              }
+              expectedOutputSeq = (msg.sequence ?? 0) + 1;
+              break;
+            case "exit":
+              exitedReceived = true;
+              broken = true;
+              setReadOnly(false);
+              setExited({ code: msg.code ?? 0, error: msg.error ?? "" });
+              if (!msg.error) term.write(`\r\n[已退出，code ${msg.code ?? 0}]`);
+              setConnState("offline");
+              break;
+          }
+          return;
+        }
+        // 二进制：snapshot 回放或实时输出原文，两者都直接写屏幕。
+        term.write(new Uint8Array(ev.data as ArrayBuffer));
+      };
+      ws.onerror = () => {
+        // 具体原因在 onclose 里统一处理（重连/停手），这里不重复写屏。
+      };
+      ws.onclose = () => {
+        if (disposed || wsRef.current !== ws) return;
+        wsRef.current = null;
+        if (exitedReceived) return; // 正常退出不重连，保留历史与「重开」。
+        if (attempt >= RECONNECT_DELAYS.length) {
+          setConnState("offline");
+          term.write("\r\n[连接中断，点「重连」重试]");
+          return;
+        }
+        const delay = RECONNECT_DELAYS[attempt++];
+        setConnState("reconnecting");
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          connect();
+        }, delay);
+      };
+    };
+
+    retryRef.current = () => {
+      if (disposed || exitedReceived) return;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      attempt = 0;
+      connect();
+    };
+
+    const dataDisp = term.onData(queueWrite);
+    const binaryDisp = term.onBinary(queueWrite);
+
+    let raf = 0;
+    const observer = new ResizeObserver(() => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        fitAndResize();
+      });
+    });
+    observer.observe(host);
+    fitAndResize();
+    connect();
+
+    return () => {
+      disposed = true;
+      retryRef.current = () => {};
+      resizeRef.current = () => {};
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      observer.disconnect();
+      if (raf) cancelAnimationFrame(raf);
+      dataDisp.dispose();
+      binaryDisp.dispose();
+      const ws = wsRef.current;
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close();
+      }
+      wsRef.current = null;
+      term.dispose();
+      termRef.current = null;
+      fitRef.current = null;
+    };
+  }, [threadId, session]);
+
+  // 从别的 Tab 切回：重新量尺寸、把焦点交还终端（进程与滚动历史一直活着）。
+  useEffect(() => {
+    if (!active) return;
+    const term = termRef.current;
+    const fit = fitRef.current;
+    if (!term || !fit) return;
+    const raf = requestAnimationFrame(() => {
+      try {
+        fit.fit();
+      } catch {
+        return;
+      }
+      resizeRef.current(term.cols, term.rows);
+      term.focus();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [active]);
+
+  const showStatus = !exited && (connState === "reconnecting" || connState === "offline" || readOnly);
+  const statusText =
+    connState === "reconnecting"
+      ? "连接断开，重连中…"
+      : connState === "offline"
+        ? "连接中断（服务端可能已重启，重连将恢复为新会话）"
+        : readOnly
+          ? "其他端正在输入（只读）"
+          : "";
+
+  return (
+    <div className="terminal-pane">
+      <div ref={hostRef} className="terminal-host" />
+      {showStatus && (
+        <div className="terminal-foot">
+          <span>{statusText}</span>
+          {connState === "offline" && (
+            <button className="link" onClick={() => retryRef.current()}>
+              重连
+            </button>
+          )}
+        </div>
+      )}
+      {exited && (
+        <div className="terminal-foot">
+          <span>{exited.error !== "" ? exited.error : `进程已退出（code ${exited.code}）`}</span>
+          <button className="link" onClick={() => setSession((s) => s + 1)}>
+            重开
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

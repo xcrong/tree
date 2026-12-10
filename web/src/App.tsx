@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Sidebar, { clampSidebarWidth } from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
+import GitDiffView from "./components/GitDiffView";
+import MainTabs, { type MainView } from "./components/MainTabs";
 import Settings from "./components/Settings";
+import TerminalView from "./components/TerminalView";
 import StatusBar, { type StatusInfo } from "./components/StatusBar";
 import type { Branch, DefaultsInfo, GitStatusInfo, ProviderInfo, Thread } from "./types";
 import {
@@ -44,6 +47,8 @@ const OPEN_BRANCHES_KEY = "tree.openBranches";
 const SIDEBAR_KEY = "tree.sidebarOpen";
 // 侧栏展开宽度（px）：拖拽把手改宽后落盘，非法值回默认 260（见 Sidebar.clampSidebarWidth）。
 const SIDEBAR_WIDTH_KEY = "tree.sidebarWidth";
+// 主视图 Tab：thread=对话单文档，diff=选中会话工作区改动，terminal=工作区终端；缺省 thread。
+const MAIN_VIEW_KEY = "tree.mainView";
 
 function loadStored(key: string): string {
   try {
@@ -72,6 +77,13 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(() => loadStored(SIDEBAR_KEY) !== "0");
   // 侧栏展开宽度：拖拽改宽即写，收起态不参与 grid（collapsed 恒 48px）。
   const [sidebarWidth, setSidebarWidth] = useState(() => clampSidebarWidth(Number(loadStored(SIDEBAR_WIDTH_KEY))));
+  const [mainView, setMainView] = useState<MainView>(() => {
+    const v = loadStored(MAIN_VIEW_KEY);
+    return v === "diff" || v === "terminal" ? v : "thread";
+  });
+  // 终端 shell 绑定的会话（仅隐藏保活用）：可见终端 Tab 永远跟当前选中走，
+  // 切到 Thread/改动时才用它保活上次查看的会话；换选中、会话被删或组件卸载才断开。
+  const [terminalThreadId, setTerminalThreadId] = useState("");
   const [selectedThreadId, setSelectedThreadId] = useState(() => loadStored(SEL_THREAD_KEY));
   // 已全量拉取过的筐（区分"空筐"与"未加载"，避免重复 fan-out）。
   const loadedRef = useRef<Set<string>>(new Set());
@@ -119,6 +131,20 @@ export default function App() {
       // 忽略无痕/禁用存储
     }
   }, [sidebarWidth]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(MAIN_VIEW_KEY, mainView);
+    } catch {
+      // 忽略无痕/禁用存储
+    }
+  }, [mainView]);
+  // 可见终端永远跟当前选中（首漆即对，避免 terminalThreadId 滞后一帧闪出旧会话目录）；
+  // 隐藏态才用 terminalThreadId 保活上次查看的会话。
+  useEffect(() => {
+    if (mainView === "terminal" && selectedThreadId !== "") {
+      setTerminalThreadId((prev) => (prev === selectedThreadId ? prev : selectedThreadId));
+    }
+  }, [mainView, selectedThreadId]);
   useEffect(() => {
     try {
       if (selectedThreadId) localStorage.setItem(SEL_THREAD_KEY, selectedThreadId);
@@ -451,6 +477,7 @@ export default function App() {
       const drop = collectSubtreeIds(threads, id);
       forgetScroll(drop);
       const next = threads.filter((t) => !drop.has(t.id));
+      setTerminalThreadId((tid) => (drop.has(tid) ? "" : tid));
       setThreads(next);
       if (drop.has(selectedThreadId)) {
         // 焦点落到展示序里紧挨着上面的存活项（删首个则取下面），不再跳首个。
@@ -481,6 +508,7 @@ export default function App() {
       setThreads(nextThreads);
       setOpenBranchIds((prev) => prev.filter((id) => id !== branchId));
       loadedRef.current.delete(branchId);
+      setTerminalThreadId((tid) => (drop.has(tid) ? "" : tid));
       // 选中落到被删筐时切到展示序首个存活项，无存活即清空。
       if (drop.has(selectedThreadId)) {
         const order = displayOrder(nextBranches, nextThreads, showArchived);
@@ -652,6 +680,10 @@ export default function App() {
   const handleStatusBarStop = useCallback(() => { void handleStop(); }, [handleStop]);
 
   const live = selectedThreadId ? (liveMap[selectedThreadId] ?? EMPTY_LIVE) : EMPTY_LIVE;
+  // 主视图分支：无项目时恒回 Thread 空态；终端 pane 只在非终端 Tab 时隐藏保活。
+  const showDiff = mainView === "diff" && branches.length > 0;
+  const showTerminal = mainView === "terminal" && branches.length > 0;
+  const showThread = !showDiff && !showTerminal;
 
   return (
     <div
@@ -682,34 +714,62 @@ export default function App() {
         archivedCount={archivedCount}
       />
       <main className="main">
-        <div className={selected?.status === "running" ? "scroll streaming" : "scroll"} ref={scrollRef}>
-          {branches.length === 0 ? (
-            <div className="stream-empty">
-              暂无项目，先新建项目再建 Thread
-              <div className="set-row" style={{ marginTop: 8 }}>
-                <button
-                  className="btn-primary"
-                  onClick={() => void handlePickAndCreateBranch()}
-                  disabled={branchPicking}
-                >
-                  {branchPicking ? "等待系统选择…" : "+ 新建项目"}
-                </button>
+        {branches.length > 0 && <MainTabs view={mainView} onChange={setMainView} git={gitStatus} />}
+        {showDiff && (
+          <div className="scroll">
+            {selectedThreadId ? (
+              <GitDiffView key={selectedThreadId} threadId={selectedThreadId} />
+            ) : (
+              <div className="stream-empty">先选一个 Thread，再看它的工作区改动</div>
+            )}
+          </div>
+        )}
+        {showTerminal && (
+          <div className="terminal-area">
+            {selectedThreadId !== "" ? (
+              <TerminalView key={selectedThreadId} threadId={selectedThreadId} active />
+            ) : (
+              <div className="stream-empty terminal-empty">先选一个 Thread，才有它的工作区终端</div>
+            )}
+          </div>
+        )}
+        {showThread && (
+          <div className={selected?.status === "running" ? "scroll streaming" : "scroll"} ref={scrollRef}>
+            {branches.length === 0 ? (
+              <div className="stream-empty">
+                暂无项目，先新建项目再建 Thread
+                <div className="set-row" style={{ marginTop: 8 }}>
+                  <button
+                    className="btn-primary"
+                    onClick={() => void handlePickAndCreateBranch()}
+                    disabled={branchPicking}
+                  >
+                    {branchPicking ? "等待系统选择…" : "+ 新建项目"}
+                  </button>
+                </div>
               </div>
-            </div>
-          ) : (
-            <BlockStream
-              thread={selected}
-              childSubThreads={childrenThreads}
-              onOpenThread={handleSelectThread}
-              onSend={handleSend}
-              sending={sending}
-              liveText={live.text}
-              liveThinking={live.thinking}
-              liveSummary={live.summary}
-              liveTool={live.tool}
-            />
-          )}
-        </div>
+            ) : (
+              <BlockStream
+                thread={selected}
+                childSubThreads={childrenThreads}
+                onOpenThread={handleSelectThread}
+                onSend={handleSend}
+                sending={sending}
+                liveText={live.text}
+                liveThinking={live.thinking}
+                liveSummary={live.summary}
+                liveTool={live.tool}
+              />
+            )}
+          </div>
+        )}
+        {/* 切到别的 Tab 只隐藏上次查看的终端：连接与 shell 保活，切回来历史还在；
+            可见态跟选中走，故切选中后再切回不会闪出旧目录，旧会话随空闲回收 */}
+        {terminalThreadId !== "" && branches.length > 0 && !showTerminal && (
+          <div className="terminal-area hidden">
+            <TerminalView key={terminalThreadId} threadId={terminalThreadId} active={false} />
+          </div>
+        )}
       </main>
       <StatusBar status={status} usage={selected?.usage ?? null} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} onOpenSettings={handleStatusBarOpenSettings} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} updateDot={hasUpdate} />
       {settingsOpen && (

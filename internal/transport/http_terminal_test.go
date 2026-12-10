@@ -1,0 +1,688 @@
+//go:build unix
+
+package transport
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/xcrong/tree/internal/session"
+)
+
+type termFrame struct {
+	typ  websocket.MessageType
+	data []byte
+}
+
+type tapView struct {
+	bin      string
+	controls []map[string]any
+}
+
+func (v tapView) hasBin(sub string) bool { return strings.Contains(v.bin, sub) }
+
+func (v tapView) hasType(typ string) bool {
+	for _, c := range v.controls {
+		if c["type"] == typ {
+			return true
+		}
+	}
+	return false
+}
+
+func (v tapView) writable(v2 bool) bool {
+	for _, c := range v.controls {
+		if c["type"] == "state" && c["writable"] == v2 {
+			return true
+		}
+	}
+	return false
+}
+
+func (v tapView) exitCode() (int, bool) {
+	for _, c := range v.controls {
+		if c["type"] == "exit" {
+			code, _ := c["code"].(float64)
+			return int(code), true
+		}
+	}
+	return 0, false
+}
+
+// acks 按到达顺序返回所有 ack（序号 + refusal）。
+func (v tapView) acks() []map[string]any {
+	var out []map[string]any
+	for _, c := range v.controls {
+		if c["type"] == "ack" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (v tapView) refusals() map[uint64]string {
+	out := map[uint64]string{}
+	for _, c := range v.acks() {
+		seq, _ := c["sequence"].(float64)
+		r, _ := c["refusal"].(string)
+		out[uint64(seq)] = r
+	}
+	return out
+}
+
+// wsTap 在后台收帧并累积：避免多 attach 场景里两个 conn 抢读造成阻塞。
+type wsTap struct {
+	conn    *websocket.Conn
+	mu      sync.Mutex
+	frames  []termFrame
+	changed chan struct{}
+	done    chan struct{}
+}
+
+func dialTap(ctx context.Context, t *testing.T, url string) *wsTap {
+	t.Helper()
+	conn, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatalf("连终端失败: %v", err)
+	}
+	p := &wsTap{conn: conn, changed: make(chan struct{}, 1), done: make(chan struct{})}
+	go func() {
+		defer close(p.done)
+		defer conn.CloseNow()
+		for {
+			typ, data, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			p.mu.Lock()
+			p.frames = append(p.frames, termFrame{typ: typ, data: append([]byte(nil), data...)})
+			p.mu.Unlock()
+			select {
+			case p.changed <- struct{}{}:
+			default:
+			}
+		}
+	}()
+	return p
+}
+
+func (p *wsTap) sendText(v any) {
+	b, _ := json.Marshal(v)
+	if err := p.conn.Write(context.Background(), websocket.MessageText, b); err != nil {
+		panic(err)
+	}
+}
+
+func (p *wsTap) sendWrite(seq uint64, data string) {
+	p.sendText(terminalMsg{Type: "write", Sequence: seq, Data: data})
+}
+
+func (p *wsTap) sendResize(seq uint64, cols, rows int) {
+	p.sendText(terminalMsg{Type: "resize", Sequence: seq, Cols: cols, Rows: rows})
+}
+
+func (p *wsTap) close() { _ = p.conn.CloseNow() }
+
+func (p *wsTap) view() tapView {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	v := tapView{}
+	for _, f := range p.frames {
+		if f.typ == websocket.MessageBinary {
+			v.bin += string(f.data)
+			continue
+		}
+		var m map[string]any
+		if json.Unmarshal(f.data, &m) == nil {
+			v.controls = append(v.controls, m)
+		}
+	}
+	return v
+}
+
+func (p *wsTap) until(cond func(tapView) bool, timeout time.Duration) tapView {
+	dead := time.Now().Add(timeout)
+	for {
+		v := p.view()
+		if cond(v) {
+			return v
+		}
+		if time.Now().After(dead) {
+			return v
+		}
+		select {
+		case <-p.changed:
+		case <-time.After(20 * time.Millisecond):
+		case <-p.done:
+			return p.view()
+		}
+	}
+}
+
+func terminalTestServer(t *testing.T) (*Server, *fakeStore, context.Context, string) {
+	t.Helper()
+	t.Setenv("SHELL", "/bin/sh")
+	srv, fake, _ := newTestServer()
+	th := fake.CreateThread(context.Background(), "终端测试", []session.Workspace{{Path: t.TempDir()}})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	url := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/threads/" + th.ID + "/terminal"
+	return srv, fake, ctx, url
+}
+
+func terminalThreadID(url string) string {
+	parts := strings.Split(url, "/")
+	return parts[len(parts)-2]
+}
+
+func terminalSessionFor(srv *Server, url string) *terminalSession {
+	id := terminalThreadID(url)
+	srv.term.mu.Lock()
+	defer srv.term.mu.Unlock()
+	return srv.term.sessions[id]
+}
+
+// TestTerminalAckSequence 逐条 ack：序号按上行顺序递增且无 refusal。
+func TestTerminalAckSequence(t *testing.T) {
+	_, _, ctx, url := terminalTestServer(t)
+	p := dialTap(ctx, t, url)
+
+	p.sendWrite(1, "echo ACK_PROBE\n")
+	p.sendResize(2, 90, 30)
+	p.sendWrite(3, "echo ACK_PROBE_2\n")
+	v := p.until(func(v tapView) bool { return len(v.acks()) >= 3 }, 5*time.Second)
+	acks := v.acks()
+	if len(acks) < 3 {
+		t.Fatalf("ack 不足 3 条: %+v", v.controls)
+	}
+	for i, a := range acks[:3] {
+		if seq, _ := a["sequence"].(float64); seq != float64(i+1) {
+			t.Fatalf("第 %d 条 ack 序号=%v，期望 %d", i, a["sequence"], i+1)
+		}
+		if r, _ := a["refusal"].(string); r != "" {
+			t.Fatalf("第 %d 条 ack 意外拒绝: %q", i, r)
+		}
+	}
+	if v := p.until(func(v tapView) bool { return v.hasBin("ACK_PROBE") }, 5*time.Second); !v.hasBin("ACK_PROBE") {
+		t.Fatalf("正常 write 没执行: %q", v.bin)
+	}
+}
+
+// TestTerminalReadyWindow 首帧必须是 ready，通告非零输入窗口；snapshot 紧随其后。
+func TestTerminalReadyWindow(t *testing.T) {
+	_, _, ctx, url := terminalTestServer(t)
+	p := dialTap(ctx, t, url)
+	v := p.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second)
+	if len(v.controls) < 2 {
+		t.Fatalf("首帧序列不完整: %+v", v.controls)
+	}
+	ready := v.controls[0]
+	if ready["type"] != "ready" {
+		t.Fatalf("首帧 type=%v，期望 ready", ready["type"])
+	}
+	if seq, _ := ready["sequence"].(float64); seq != 0 {
+		t.Fatalf("ready sequence=%v，期望 0", ready["sequence"])
+	}
+	if w, _ := ready["inputWindow"].(float64); w <= 0 {
+		t.Fatalf("ready inputWindow=%v，期望正数", ready["inputWindow"])
+	}
+	if v.controls[1]["type"] != "snapshot" {
+		t.Fatalf("第二帧 type=%v，期望 snapshot", v.controls[1]["type"])
+	}
+}
+
+// TestTerminalRefusals 覆盖 read-only / too-large 两种在线拒绝；not-running 单独锁定。
+func TestTerminalRefusals(t *testing.T) {
+	_, _, ctx, url := terminalTestServer(t)
+	first := dialTap(ctx, t, url)
+	second := dialTap(ctx, t, url)
+	if v := second.until(func(v tapView) bool { return v.writable(true) }, 5*time.Second); !v.writable(true) {
+		t.Fatalf("后 attach 没拿到写权: %+v", v.controls)
+	}
+
+	// 非写权端：write 与 resize 都回 read-only，且不产生输出。
+	first.sendWrite(1, "echo READONLY_LEAK\n")
+	first.sendResize(2, 70, 20)
+	v := first.until(func(v tapView) bool { return len(v.acks()) >= 2 }, 5*time.Second)
+	refs := v.refusals()
+	if refs[1] != "read-only" || refs[2] != "read-only" {
+		t.Fatalf("非写权 refusal=%+v，期望两条 read-only", refs)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if v := second.view(); v.hasBin("READONLY_LEAK") {
+		t.Fatalf("非写权输入竟被执行: %q", v.bin)
+	}
+
+	// 写权端：单帧超过 16KB 回 too-large 且不写 PTY（用一个长 run 做探针）。
+	huge := strings.Repeat("A", 20<<10)
+	second.sendWrite(3, huge)
+	v = second.until(func(v tapView) bool { return len(v.acks()) >= 1 }, 5*time.Second)
+	if r := v.refusals()[3]; r != "too-large" {
+		t.Fatalf("超长 write refusal=%q，期望 too-large", r)
+	}
+	second.sendWrite(4, "echo AFTER_TOO_LARGE\n")
+	v = second.until(func(v tapView) bool { return v.hasBin("AFTER_TOO_LARGE") }, 5*time.Second)
+	if strings.Contains(v.bin, strings.Repeat("A", 1024)) {
+		t.Fatalf("too-large 的载荷被写进 PTY: %q", v.bin[:min(len(v.bin), 200)])
+	}
+}
+
+// TestTerminalNotRunning 会话已退出后，上行帧回 not-running（直接置 exited，避免关闭握手竞态）。
+func TestTerminalNotRunning(t *testing.T) {
+	// 直接置 exited，保持连接开着专门检查准入拒绝（避免退出关闭握手的竞态）。
+	srv, _, ctx, url := terminalTestServer(t)
+	p := dialTap(ctx, t, url)
+	if v := p.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second); !v.hasType("snapshot") {
+		t.Fatalf("attach 没收到 snapshot: %+v", v.controls)
+	}
+	sess := terminalSessionFor(srv, url)
+	if sess == nil {
+		t.Fatal("会话未注册")
+	}
+	sess.mu.Lock()
+	sess.exited = true
+	sess.mu.Unlock()
+	p.sendWrite(1, "echo SHOULD_NOT_RUN\n")
+	v := p.until(func(v tapView) bool { return len(v.acks()) >= 1 }, 5*time.Second)
+	if r := v.refusals()[1]; r != "not-running" {
+		t.Fatalf("退出后 refusal=%q，期望 not-running", r)
+	}
+}
+
+// TestTerminalResizeClamp resize 钳制到 1..1000：stty size 可见结果。
+func TestTerminalResizeClamp(t *testing.T) {
+	_, _, ctx, url := terminalTestServer(t)
+	p := dialTap(ctx, t, url)
+	p.sendResize(1, 5000, 9999)
+	if v := p.until(func(v tapView) bool { return len(v.acks()) >= 1 }, 5*time.Second); len(v.acks()) < 1 {
+		t.Fatalf("resize 没有 ack: %+v", v.controls)
+	}
+	// stty size 输出 "<rows> <cols>"，上界钳制后应为 "1000 1000"。
+	p.sendWrite(2, "stty size\n")
+	v := p.until(func(v tapView) bool { return v.hasBin("1000 1000") }, 5*time.Second)
+	if !v.hasBin("1000 1000") {
+		t.Fatalf("resize 上界钳制未生效: %q", v.bin)
+	}
+	p.sendResize(3, 0, 0)
+	p.sendWrite(4, "stty size\n")
+	v = p.until(func(v tapView) bool {
+		return strings.Contains(v.bin, strings.Repeat("1 1", 1))
+	}, 5*time.Second)
+	if !strings.Contains(v.bin, "1 1") {
+		t.Fatalf("resize 下界钳制未生效: %q", v.bin)
+	}
+}
+
+// TestTerminalOutputSequence 实时输出带连续 output 序号，snapshot 回放裸二进制不带头。
+func TestTerminalOutputSequence(t *testing.T) {
+	_, _, ctx, url := terminalTestServer(t)
+	p := dialTap(ctx, t, url)
+	p.sendWrite(1, "echo SEQ_MARK_1; echo SEQ_MARK_2\n")
+	v := p.until(func(v tapView) bool { return v.hasBin("SEQ_MARK_2") }, 5*time.Second)
+	if !v.hasType("output") {
+		t.Fatalf("实时输出没有 output 头: %+v", v.controls)
+	}
+	var seqs []float64
+	for _, c := range v.controls {
+		if c["type"] == "output" {
+			if n, ok := c["sequence"].(float64); ok {
+				seqs = append(seqs, n)
+			}
+			if _, ok := c["bytes"].(float64); !ok {
+				t.Fatalf("output 头缺 bytes: %+v", c)
+			}
+		}
+	}
+	for i, n := range seqs {
+		if n != float64(i+1) {
+			t.Fatalf("output 序号不连续: %v", seqs)
+		}
+	}
+}
+
+// TestTerminalSlowConsumer 慢消费者被 1013 断开，shell 与其它 attach 不受影响，重连拿 snapshot 可证。
+func TestTerminalSlowConsumer(t *testing.T) {
+	srv, _, ctx, url := terminalTestServer(t)
+
+	// 慢消费者本身的首连会触发会话注册。
+	slowConn, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatalf("慢消费者连接失败: %v", err)
+	}
+	sess := terminalSessionFor(srv, url)
+	if sess == nil {
+		t.Fatal("会话未注册")
+	}
+	var fast atomic.Bool
+	readErr := make(chan error, 1)
+	go func() {
+		defer close(readErr)
+		for {
+			_, _, err := slowConn.Read(ctx)
+			if err != nil {
+				readErr <- err
+				return
+			}
+			if !fast.Load() {
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+	}()
+	defer slowConn.CloseNow()
+
+	good := dialTap(ctx, t, url)
+	if v := good.until(func(v tapView) bool { return v.writable(true) }, 5*time.Second); !v.writable(true) {
+		t.Fatalf("正常 attach 没拿到写权: %+v", v.controls)
+	}
+	// 白盒把慢消费者的待发字节顶到上限（模拟它长期排不出帧）：下一次实时输出即触发背压。
+	// 用真实 PTY 输出自然压满会受 tty 行缓冲影响，这里直接锁定边界让用例稳定。
+	sess.mu.Lock()
+	if len(sess.attaches) != 2 {
+		sess.mu.Unlock()
+		t.Fatalf("期望 2 条 attach，实际 %d", len(sess.attaches))
+	}
+	slowAttach := sess.attaches[0]
+	slowAttach.qMu.Lock()
+	slowAttach.queuedBytes = terminalMaxQueueBytes
+	slowAttach.qMu.Unlock()
+	sess.mu.Unlock()
+
+	good.sendWrite(1, "echo TRIGGER_OUTPUT; echo SLOW_DONE\n")
+	dead := time.Now().Add(10 * time.Second)
+	for {
+		sess.mu.Lock()
+		n := len(sess.attaches)
+		sess.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if n == 0 {
+			t.Fatal("正常 attach 也被判为慢消费者")
+		}
+		if time.Now().After(dead) {
+			t.Fatalf("慢消费者未被摘除（attach 数=%d）", n)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	fast.Store(true)
+
+	// shell 还活着：正常 attach 仍可执行新命令。
+	good.sendWrite(2, "echo SHELL_ALIVE_AFTER_SLOW\n")
+	if v := good.until(func(v tapView) bool { return v.hasBin("SHELL_ALIVE_AFTER_SLOW") }, 5*time.Second); !v.hasBin("SHELL_ALIVE_AFTER_SLOW") {
+		t.Fatalf("慢消费者断开后 shell 不活了: %q", v.bin[:min(len(v.bin), 200)])
+	}
+
+	// 重连拿 snapshot：断开前的输出应在回放里。
+	rejoin := dialTap(ctx, t, url)
+	v := rejoin.until(func(v tapView) bool { return v.hasBin("TRIGGER_OUTPUT") && v.hasType("snapshot") }, 8*time.Second)
+	if !v.hasType("snapshot") || !v.hasBin("TRIGGER_OUTPUT") {
+		t.Fatalf("重连 snapshot 没恢复历史: controls=%v bin长=%d", len(v.controls), len(v.bin))
+	}
+
+	select {
+	case err := <-readErr:
+		if code := websocket.CloseStatus(err); code != websocket.StatusTryAgainLater {
+			t.Fatalf("慢消费者关闭码=%v，期望 1013；err=%v", code, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("慢消费者连接没读到关闭帧")
+	}
+}
+
+// TestTerminalExitedSessionRemoved shell 退出后会话从管理器注册表摘除。
+func TestTerminalExitedSessionRemoved(t *testing.T) {
+	srv, _, ctx, url := terminalTestServer(t)
+	p := dialTap(ctx, t, url)
+	if terminalSessionFor(srv, url) == nil {
+		t.Fatal("会话未注册")
+	}
+	p.sendWrite(1, "exit 0\n")
+	v := p.until(func(v tapView) bool { _, ok := v.exitCode(); return ok }, 5*time.Second)
+	if code, ok := v.exitCode(); !ok || code != 0 {
+		t.Fatalf("退出帧 code=%d ok=%v: %+v", code, ok, v.controls)
+	}
+	dead := time.Now().Add(5 * time.Second)
+	for {
+		if terminalSessionFor(srv, url) == nil {
+			return
+		}
+		if time.Now().After(dead) {
+			t.Fatal("exited session 仍留在注册表")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestTerminalDetachKeepsShell 断开 WS 只 detach：进程组还活着，重连后 export 的变量仍在。
+func TestTerminalDetachKeepsShell(t *testing.T) {
+	_, _, ctx, url := terminalTestServer(t)
+
+	first := dialTap(ctx, t, url)
+	first.sendWrite(1, "export TREE_PROBE=kept\n")
+	if v := first.until(func(v tapView) bool { return v.hasBin("export TREE_PROBE=kept") }, 5*time.Second); !v.hasBin("export TREE_PROBE=kept") {
+		t.Fatalf("首连没看到输入回显: %q", v.bin)
+	}
+	time.Sleep(150 * time.Millisecond) // 等 shell 执行完 export
+	first.close()
+
+	// detach 后进程必须还在：重连直接 echo 该变量。
+	second := dialTap(ctx, t, url)
+	if v := second.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second); !v.hasType("snapshot") {
+		t.Fatalf("重连没收到 snapshot 帧: %+v", v.controls)
+	}
+	second.sendWrite(1, "echo PROBE=$TREE_PROBE\n")
+	v := second.until(func(v tapView) bool { return v.hasBin("PROBE=kept") }, 5*time.Second)
+	if !v.hasBin("PROBE=kept") {
+		t.Fatalf("重连读不到 export 的变量（进程被重建了？）: %q", v.bin)
+	}
+}
+
+// TestTerminalSnapshotReplay 重连首帧序列是 ready/snapshot + 紧随的二进制回放，断开前的输出要能看到。
+func TestTerminalSnapshotReplay(t *testing.T) {
+	_, _, ctx, url := terminalTestServer(t)
+
+	first := dialTap(ctx, t, url)
+	first.sendWrite(1, "echo BEFORE_DISCONNECT_MARKER\n")
+	v := first.until(func(v tapView) bool { return v.hasBin("BEFORE_DISCONNECT_MARKER") }, 5*time.Second)
+	if !v.hasBin("BEFORE_DISCONNECT_MARKER") {
+		t.Fatalf("断开前输出没出现: %q", v.bin)
+	}
+	first.close()
+
+	second := dialTap(ctx, t, url)
+	v = second.until(func(v tapView) bool { return v.hasBin("BEFORE_DISCONNECT_MARKER") && v.hasType("snapshot") }, 5*time.Second)
+	if !v.hasType("snapshot") || !v.hasBin("BEFORE_DISCONNECT_MARKER") {
+		t.Fatalf("重连快照没恢复历史: controls=%+v bin=%q", v.controls, v.bin)
+	}
+}
+
+// TestTerminalMultiAttachWriteOwner 两个 attach 都收输出，只有后 attach 有写权；后者断开后写权回退。
+func TestTerminalMultiAttachWriteOwner(t *testing.T) {
+	_, _, ctx, url := terminalTestServer(t)
+
+	first := dialTap(ctx, t, url)
+	if v := first.until(func(v tapView) bool { return v.writable(true) }, 5*time.Second); !v.writable(true) {
+		t.Fatalf("首个 attach 没拿到写权: %+v", v.controls)
+	}
+
+	second := dialTap(ctx, t, url)
+	if v := second.until(func(v tapView) bool { return v.writable(true) }, 5*time.Second); !v.writable(true) {
+		t.Fatalf("后 attach 没拿到写权: %+v", v.controls)
+	}
+	if v := first.until(func(v tapView) bool { return v.writable(false) }, 5*time.Second); !v.writable(false) {
+		t.Fatalf("先 attach 没收到 writable:false: %+v", v.controls)
+	}
+
+	second.sendWrite(1, "echo WRITE_FROM_SECOND\n")
+	if v := first.until(func(v tapView) bool { return v.hasBin("WRITE_FROM_SECOND") }, 5*time.Second); !v.hasBin("WRITE_FROM_SECOND") {
+		t.Fatalf("先 attach 没收到后 attach 的输出: %q", v.bin)
+	}
+
+	first.sendWrite(1, "echo WRITE_FROM_FIRST_IGNORED\n")
+	time.Sleep(250 * time.Millisecond)
+	if v := first.view(); v.hasBin("WRITE_FROM_FIRST_IGNORED") {
+		t.Fatalf("非写权 attach 的输入竟被执行: %q", v.bin)
+	}
+	if v := first.view(); v.refusals()[1] != "read-only" {
+		t.Fatalf("非写权 attach 没收到 read-only ack: %+v", v.controls)
+	}
+
+	// 写权者断开：剩余最新 attach 收到 writable:true，输入重新生效。
+	second.close()
+	if v := first.until(func(v tapView) bool { return v.writable(true) }, 5*time.Second); !v.writable(true) {
+		t.Fatalf("写权没回退给剩余 attach: %+v", v.controls)
+	}
+	first.sendWrite(2, "echo WRITE_AFTER_FALLBACK\n")
+	if v := first.until(func(v tapView) bool { return v.hasBin("WRITE_AFTER_FALLBACK") }, 5*time.Second); !v.hasBin("WRITE_AFTER_FALLBACK") {
+		t.Fatalf("写权回退后输入没生效: %q", v.bin)
+	}
+}
+
+// TestTerminalSessionDeletedClosesAttach 会话删除要立刻关掉常驻 shell，attach 收到 exit 帧。
+func TestTerminalSessionDeletedClosesAttach(t *testing.T) {
+	srv, fake, ctx, url := terminalTestServer(t)
+	threads := fake.ListThreads(false)
+	if len(threads) == 0 {
+		t.Fatal("没有测试会话")
+	}
+
+	p := dialTap(ctx, t, url)
+	if v := p.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second); !v.hasType("snapshot") {
+		t.Fatalf("attach 没收到 snapshot: %+v", v.controls)
+	}
+	if err := fake.DeleteThread(threads[0].ID); err != nil {
+		t.Fatalf("删会话失败: %v", err)
+	}
+	if v := p.until(func(v tapView) bool { _, ok := v.exitCode(); return ok }, 5*time.Second); !v.hasType("exit") {
+		t.Fatalf("删会话后没收到 exit 帧: %+v", v.controls)
+	}
+	_ = srv
+}
+
+// TestTerminalExitFrame 锁定终端收尾协议：shell 退出后客户端必须先收到 exit 文本帧（带退出码），
+// 再收到正常关闭握手。早期实现用 cancel 打断 Read 会连带关掉整条连接，exit 帧直接丢。
+func TestTerminalExitFrame(t *testing.T) {
+	dir := t.TempDir()
+	srv, fake, _ := newTestServer()
+	th := fake.CreateThread(context.Background(), "终端测试", []session.Workspace{{Path: dir}})
+
+	t.Setenv("SHELL", "/bin/sh")
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/threads/" + th.ID + "/terminal"
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("连终端失败: %v", err)
+	}
+	defer conn.CloseNow()
+
+	if err := conn.Write(ctx, websocket.MessageText, mustJSON(terminalMsg{Type: "write", Sequence: 1, Data: "exit 0\n"})); err != nil {
+		t.Fatalf("写按键失败: %v", err)
+	}
+
+	var exit terminalExitMsg
+	for {
+		typ, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("等 exit 帧时连接断了: %v", err)
+		}
+		if typ != websocket.MessageText {
+			continue
+		}
+		if err := json.Unmarshal(data, &exit); err != nil {
+			t.Fatalf("exit 帧非 JSON: %q: %v", string(data), err)
+		}
+		if exit.Type == "exit" {
+			break
+		}
+	}
+	if exit.Code != 0 {
+		t.Fatalf("退出码=%d，期望 0", exit.Code)
+	}
+
+	// 收尾还须是正常关闭握手（1000），不是被直接掐断（客户端会看到 1006）。
+	if _, _, err := conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+		t.Fatalf("关闭码=%v，期望正常关闭；err=%v", websocket.CloseStatus(err), err)
+	}
+}
+
+// TestTerminalTrustCheck 围栏三项各自拒绝：跨站头、异 Origin、非 loopback；同源/无 Origin/本机/unix socket 放行。
+func TestTerminalTrustCheck(t *testing.T) {
+	const base = "http://127.0.0.1:3417/api/threads/th_test/terminal"
+	cases := []struct {
+		name       string
+		url        string
+		origin     string
+		secFetch   string
+		remoteAddr string
+		wantErr    bool
+	}{
+		{name: "同源放行", origin: "http://127.0.0.1:3417", remoteAddr: "127.0.0.1:52000"},
+		{name: "无 Origin 放行", remoteAddr: "127.0.0.1:52001"},
+		{name: "大小写不敏感", url: "http://localhost:3417/api/threads/th_test/terminal", origin: "HTTP://LOCALHOST:3417", remoteAddr: "127.0.0.1:52002"},
+		{name: "IPv6 loopback 放行", url: "http://[::1]:3417/api/threads/th_test/terminal", origin: "http://[::1]:3417", remoteAddr: "[::1]:52003"},
+		{name: "unix socket 放行", origin: "http://127.0.0.1:3417", remoteAddr: "/tmp/tree.sock"},
+		{name: "cross-site 被拒", origin: "http://127.0.0.1:3417", secFetch: "cross-site", remoteAddr: "127.0.0.1:52004", wantErr: true},
+		{name: "跨 Origin 被拒", origin: "http://evil.example:3417", remoteAddr: "127.0.0.1:52005", wantErr: true},
+		{name: "异 scheme 被拒", origin: "https://127.0.0.1:3417", remoteAddr: "127.0.0.1:52006", wantErr: true},
+		{name: "非 loopback 被拒", origin: "http://127.0.0.1:3417", remoteAddr: "192.0.2.1:52007", wantErr: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			target := c.url
+			if target == "" {
+				target = base
+			}
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			req.RemoteAddr = c.remoteAddr
+			if c.origin != "" {
+				req.Header.Set("Origin", c.origin)
+			}
+			if c.secFetch != "" {
+				req.Header.Set("Sec-Fetch-Site", c.secFetch)
+			}
+			err := terminalTrustCheck(req)
+			if (err != nil) != c.wantErr {
+				t.Fatalf("terminalTrustCheck(%s) err=%v，wantErr=%v", c.name, err, c.wantErr)
+			}
+		})
+	}
+}
+
+// TestTerminalTrustHTTPReject 拒绝发生在握手前：不存在的会话 + 跨站头仍拿到 403 与中文错误体。
+func TestTerminalTrustHTTPReject(t *testing.T) {
+	srv, _, _ := newTestServer()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/threads/th_none/terminal", nil)
+	if err != nil {
+		t.Fatalf("造请求失败: %v", err)
+	}
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("请求失败: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("状态码=%d，期望 403", resp.StatusCode)
+	}
+	var body map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || !strings.Contains(body["error"], "跨站") {
+		t.Fatalf("错误体=%v err=%v，期望含跨站的中文一句话", body, err)
+	}
+}

@@ -96,6 +96,19 @@ export interface GitStatusInfo {
   dirty?: boolean;
 }
 
+// 工作区未提交改动（GET /api/threads/{id}/git/diff）：
+// unstaged/staged 是统一 diff 原文（前端按 `diff --git` 切文件渲染），untracked 只有路径，
+// truncated=任一侧超限按行截断（前端顶部提示不完整）。
+export interface GitDiffInfo {
+  isGit: boolean;
+  branch?: string;
+  hash?: string;
+  unstaged: string;
+  staged: string;
+  untracked: string[];
+  truncated: boolean;
+}
+
 // 会话全量（GET /api/threads/{id}，Thread 与 SubThread 共用 th_ 序列）。
 // parentThreadId 为空=顶层 Thread；非空=子会话（R4b 前端用同一 threads 列表装两者，
 // 用 parentThreadId 是否存在区分；SubThread 类型即“parentThreadId 必填”的 Thread）。
