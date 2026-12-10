@@ -71,6 +71,67 @@ function branchPath(b: Branch): string {
   return p !== "" ? p : "临时会话";
 }
 
+/** 行内操作图标：描边 1.5 与顶栏搜索/收起同口径，16px 方格。 */
+function ArchiveIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="2" y="2.5" width="12" height="3" rx="0.5" />
+      <path d="M3 5.5V13.5H13V5.5" />
+      <line x1="6.5" y1="9" x2="9.5" y2="9" />
+    </svg>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M2.5 4h11" />
+      <path d="M6 4V2.5h4V4" />
+      <path d="M4.5 4l.8 9.5h5.4L11.5 4" />
+      <line x1="7" y1="6.5" x2="7" y2="11" />
+      <line x1="9" y1="6.5" x2="9" y2="11" />
+    </svg>
+  );
+}
+
+function PlusIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <line x1="8" y1="3" x2="8" y2="13" />
+      <line x1="3" y1="8" x2="13" y2="8" />
+    </svg>
+  );
+}
+
 export default memo(function Sidebar({
   branches,
   threads,
@@ -286,16 +347,6 @@ export default memo(function Sidebar({
             {isSub && <span className="kind-badge">{t.kind}</span>}
           </button>
           <span className="node-actions">
-            {canArchive && armedId !== t.id && (
-              <button
-                className="icon-btn"
-                title={archived ? "取消归档" : "归档"}
-                aria-label={archived ? "取消归档" : "归档"}
-                onClick={() => onArchive(t.id, !archived)}
-              >
-                {archived ? "↩" : "归档"}
-              </button>
-            )}
             {canDelete ? (
               armedId === t.id ? (
                 <>
@@ -322,22 +373,32 @@ export default memo(function Sidebar({
                 </>
               ) : (
                 <button
-                  className="icon-btn danger"
+                  className="icon-btn status-icon-btn danger"
                   title={deleteTitle(t)}
                   aria-label="删除"
                   onClick={() => setArmedId(t.id)}
                 >
-                  删
+                  <TrashIcon />
                 </button>
               )
             ) : (
               <button
-                className="icon-btn"
+                className="icon-btn status-icon-btn"
                 title={running ? "运行中，稍后重试" : "不可删"}
                 aria-label="删除（运行中不可删）"
                 disabled
               >
-                删
+                <TrashIcon />
+              </button>
+            )}
+            {canArchive && armedId !== t.id && (
+              <button
+                className="icon-btn status-icon-btn"
+                title={archived ? "取消归档" : "归档"}
+                aria-label={archived ? "取消归档" : "归档"}
+                onClick={() => onArchive(t.id, !archived)}
+              >
+                <ArchiveIcon />
               </button>
             )}
           </span>
@@ -383,14 +444,6 @@ export default memo(function Sidebar({
             <span className="child-count">{activeCount} 个</span>
           </button>
           <span className="node-actions">
-            <button
-              className="icon-btn"
-              title="在此项目下新建 Thread"
-              aria-label="在此项目下新建 Thread"
-              onClick={() => onCreateThread(b.id)}
-            >
-              +
-            </button>
             {canDeleteBranch ? (
               armedId === b.id ? (
                 <>
@@ -417,24 +470,32 @@ export default memo(function Sidebar({
                 </>
               ) : (
                 <button
-                  className="icon-btn danger"
+                  className="icon-btn status-icon-btn danger"
                   title={deleteBranchTitle(b)}
                   aria-label="删除项目"
                   onClick={() => setArmedId(b.id)}
                 >
-                  删
+                  <TrashIcon />
                 </button>
               )
             ) : (
               <button
-                className="icon-btn"
+                className="icon-btn status-icon-btn"
                 title="项目下有运行中的会话，稍后重试"
                 aria-label="删除项目（运行中不可删）"
                 disabled
               >
-                删
+                <TrashIcon />
               </button>
             )}
+            <button
+              className="icon-btn status-icon-btn"
+              title="在此项目下新建 Thread"
+              aria-label="在此项目下新建 Thread"
+              onClick={() => onCreateThread(b.id)}
+            >
+              <PlusIcon />
+            </button>
           </span>
         </div>
         {isOpen && (
