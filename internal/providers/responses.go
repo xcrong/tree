@@ -164,6 +164,7 @@ type responsesReasonAcc struct {
 	raw       strings.Builder // 网关若发 reasoning 原文 delta（非官方）
 	summary   strings.Builder // reasoning_summary_text.delta 拼接
 	encrypted string          // encrypted_content（output_item.added/done，加密不进 Text）
+	streamed  bool            // 已逐片 emit 增量，收尾不再重发全量（防 double）
 }
 
 // summaryTextFromItem 取 reasoning item 的 summary[] 文本拼接（done 兜底用）。
@@ -297,6 +298,16 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 				toolID = acc.itemID // call_id 未到先用 item_id 占位，added 到后再对齐
 			}
 			emit(StreamEvent{Type: "tool_args_delta", ToolID: toolID, ToolName: acc.name, ToolArgsDelta: delta})
+		case "response.reasoning_summary_text.delta":
+			itemID, _ := raw["item_id"].(string)
+			delta, _ := raw["delta"].(string)
+			if delta == "" {
+				break
+			}
+			a := reasonAcc(itemID)
+			a.summary.WriteString(delta)
+			a.streamed = true
+			emit(StreamEvent{Type: "reasoning_summary_delta", Text: delta})
 		case "response.output_item.added":
 			if item, ok := raw["item"].(map[string]any); ok {
 				if kind, _ := item["type"].(string); kind == "function_call" {
@@ -340,10 +351,11 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	msg := Message{Role: "assistant"}
 	// 收尾发射累积 reasoning（reasonOrder 顺序）：摘要成块并发 delta；加密仅成块透传
 	// （Text 恒空、无 delta 字段承载且禁止下发）；原文 raw 不成块、不拍平进 output_text。
+	// 增量已逐片 emit 的不再重发全量（防 double），没流过增量才补发一次全量。
 	for _, a := range reasonOrder {
 		if s := a.summary.String(); s != "" {
 			msg.Blocks = append(msg.Blocks, Block{Kind: "reasoning_summary", Text: s})
-			if sink != nil {
+			if sink != nil && !a.streamed {
 				sink(StreamEvent{Type: "reasoning_summary_delta", Text: s})
 			}
 		}
