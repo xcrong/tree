@@ -214,9 +214,12 @@ export default function App() {
   );
   const childrenThreads = useMemo(
     () =>
-      threads.filter(
-        (t) => t.parentThreadId === selectedThreadId && (showArchived || t.status !== "archived"),
-      ),
+      threads
+        .filter(
+          (t) => t.parentThreadId === selectedThreadId && (showArchived || t.status !== "archived"),
+        )
+        .slice()
+        .reverse(),
     [threads, selectedThreadId, showArchived],
   );
 

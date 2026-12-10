@@ -184,7 +184,7 @@ export default memo(function Sidebar({
       )
     : branches;
 
-  // 单筐内分组：顶层 Thread + 父→子表，保持原顺序。
+  // 单筐内分组：顶层 Thread 保持原顺序；父→子表新的在上（输入为旧→新，展示时反转）。
   const groupKids = (list: Thread[]) => {
     const byId = new Map(list.map((t) => [t.id, t]));
     const byParent = new Map<string, Thread[]>();
@@ -194,6 +194,7 @@ export default memo(function Sidebar({
       arr.push(t);
       byParent.set(t.parentThreadId, arr);
     }
+    for (const [pid, arr] of byParent) byParent.set(pid, arr.slice().reverse());
     const topLevel = list.filter((t) => !t.parentThreadId || !byId.has(t.parentThreadId));
     return { byParent, topLevel };
   };

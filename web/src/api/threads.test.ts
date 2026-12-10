@@ -96,4 +96,17 @@ describe("displayOrder", () => {
     const list = [thread("th_1"), thread("th_2", { status: "archived" })];
     expect(displayOrder(branches, list, false).map((t) => t.id)).toEqual(["th_1"]);
   });
+
+  test("多子会话新的在上", () => {
+    const branches = [branch("br_1")];
+    const parent = thread("th_1", { branchId: "br_1" });
+    const oldKid = thread("th_3", { branchId: "br_1", parentThreadId: "th_1" });
+    const newKid = thread("th_4", { branchId: "br_1", parentThreadId: "th_1" });
+    // 输入为旧→新（后端 Children append 序），展示应为新→旧
+    expect(displayOrder(branches, [parent, oldKid, newKid], true).map((t) => t.id)).toEqual([
+      "th_1",
+      "th_4",
+      "th_3",
+    ]);
+  });
 });

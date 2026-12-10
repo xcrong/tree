@@ -22,7 +22,7 @@ export async function loadBranchFullThreads(branch: Branch | undefined): Promise
   return [...mains, ...settledSubs.filter((t): t is Thread => t !== null)];
 }
 
-// 展示顺序：筐序 → 筐内顶层（数组序）→ 其子（数组序），与 Sidebar 渲染一致。
+// 展示顺序：筐序 → 筐内顶层（数组序）→ 其子（新的在上，与 Sidebar 渲染一致）。
 // 删除后找“紧挨着上面”以此为准，不按 threads 数组裸序（跨筐追加会乱序）。
 export function displayOrder(branches: Branch[], threads: Thread[], showArchived: boolean): Thread[] {
   const vis = showArchived ? threads : threads.filter((t) => t.status !== "archived");
@@ -41,7 +41,7 @@ export function displayOrder(branches: Branch[], threads: Thread[], showArchived
       if (t.branchId !== b.id) continue;
       if (t.parentThreadId && byId.has(t.parentThreadId)) continue;
       out.push(t);
-      for (const k of kids.get(t.id) ?? []) out.push(k);
+      for (const k of [...(kids.get(t.id) ?? [])].reverse()) out.push(k);
     }
   }
   return out;
