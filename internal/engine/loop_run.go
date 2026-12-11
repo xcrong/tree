@@ -19,7 +19,8 @@ import (
 // runLoop 核心循环：provider→toolcall→exec→toolresult，直到无工具调用成功、provider 失败或取消。
 // 未完工续跑（同 turn 直接再迭代，不注入用户消息，上一轮 assistant 已落盘，下一轮 buildReq 自然带上）：
 //  1. 冒号快车道：正文以 :/：结尾视为未完工，零成本直接续跑；
-//  2. 实验性 LLM 二判：非冒号、零工具调用时用本 turn 同款模型判是否烂尾（见 loop_judge.go，fail-open）。
+//  2. 截断直通：provider 报长度截断（Message.Truncated）即输出被砍半，不经二判直接续跑；
+//  3. 实验性 LLM 二判：非冒号、非截断、零工具调用时用本 turn 同款模型判是否烂尾（见 loop_judge.go，fail-open）。
 //
 // 任一轮真正调工具即清零，连续 maxContStrikes 次封顶防空转。
 const maxContStrikes = 3
@@ -186,11 +187,13 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			// 用户消息，上一轮 assistant 已落盘，下一轮 buildReq 自然带上）；连续封顶后按正常成功收尾。
 			// 标题由 runLoop 起手异步精修，此处只存 Summary，不再同步堵 completed。
 			lazy := isLazyColonEnding(msg.Text())
-			// 实验性 LLM 二判：非冒号、零工具调用时用本 turn 同款模型判是否烂尾（fail-open）。
+			// 截断直通：本轮输出被长度砍半是事实性未完工，不经二判直接续跑（省一次判官调用）。
+			truncated := msg.Truncated
+			// 实验性 LLM 二判：非冒号、非截断、零工具调用时用本 turn 同款模型判是否烂尾（fail-open）。
 			// 放锁前调用不占 e.mu；若判定期间有新消息（steer/子唤醒）落盘，下面新消息分支优先，
 			// 本次二判结果作废，只多花一次调用，防空转计数不受影响。
 			judgeCont := false
-			if !lazy {
+			if !lazy && !truncated {
 				judgeCont = e.judgeUnfinished(ctx, prov, req.Model, threadID, msg.Text())
 				if ctx.Err() != nil {
 					slog.Warn("runLoop 二判后已取消", "thread", threadID, "task", taskID)
@@ -199,7 +202,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				}
 			}
 			e.mu.Lock()
-			action, curLen := e.finishDecisionLocked(threadID, baseMsgs, lazy, judgeCont, contStrikes, msg.Text())
+			action, curLen := e.finishDecisionLocked(threadID, baseMsgs, lazy, truncated, judgeCont, contStrikes, msg.Text())
 			e.mu.Unlock()
 			switch action {
 			case "gone":
@@ -210,6 +213,11 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			case "continue-lazy":
 				contStrikes++
 				slog.Info("runLoop 冒号偷懒续跑", "thread", threadID, "task", taskID, "strikes", contStrikes)
+				continue
+			case "continue-truncated":
+				contStrikes++
+				slog.Info("runLoop 截断续跑", "thread", threadID, "task", taskID, "strikes", contStrikes)
+				e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("输出被截断，续跑第%d次", contStrikes)})
 				continue
 			case "continue-judge":
 				contStrikes++
@@ -238,9 +246,9 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 }
 
 // finishDecisionLocked 是零工具调用收尾的统一判定（调用方须持有 e.mu）：
-// 回写 Summary，按新消息>冒号续跑>LLM 二判续跑>成功收尾的优先序落盘并清 running，
+// 回写 Summary，按新消息>截断直通>冒号续跑>LLM 二判续跑>成功收尾的优先序落盘并清 running，
 // 返回动作字串与判定时刻的消息条数（日志用）；会话不存在回 "gone"。
-func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, judgeCont bool, contStrikes int, text string) (string, int) {
+func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, truncated, judgeCont bool, contStrikes int, text string) (string, int) {
 	h, ok := e.convLocked(threadID)
 	if !ok {
 		return "gone", 0
@@ -251,6 +259,9 @@ func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, judge
 	case curLen > baseMsgs+1:
 		h.save()
 		return "continue-new", curLen
+	case truncated && contStrikes < maxContStrikes:
+		h.save()
+		return "continue-truncated", curLen
 	case lazy && contStrikes < maxContStrikes:
 		h.save()
 		return "continue-lazy", curLen

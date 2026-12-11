@@ -91,6 +91,10 @@ const (
 type Message struct {
 	Role   string // system|user|assistant|tool
 	Blocks []Block
+	// Truncated 标记本轮输出被长度截断（chat finish_reason=length /
+	// anthropic stop_reason=max_tokens / responses status=incomplete 且非 content_filter），
+	// runLoop 据此直通续跑不走语义二判；三协议各自只记日志之外的唯一上抛截断信号。
+	Truncated bool
 }
 
 // TextBlocks 把纯文本抽成一段，便于取 Summary。

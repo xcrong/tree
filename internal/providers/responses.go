@@ -357,6 +357,9 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		}
 		msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.callID, Name: a.name, Args: a.args.String()})
 	}
+	// 长度截断直通 runLoop：status=incomplete 即输出被砍半（content_filter 除外，
+	// 被审查看续跑也无用，不直通），续跑才有完整回复。
+	msg.Truncated = stopReason == "incomplete" && incompleteReason != "content_filter"
 	streamDone(sink)
 	if len(msg.Blocks) == 0 {
 		slog.WarnContext(ctx, "responses 空消息", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "stop", stopReason, "incompleteReason", incompleteReason, "hint", "网关可能只回 reasoning，未含 output_text/toolcall")
