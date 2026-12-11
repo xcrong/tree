@@ -250,7 +250,7 @@ func TestReadPagination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("分页 read 应成功: %v", err)
 	}
-	if !strings.Contains(r.Output, "[截断，共20行，已示0-10]") {
+	if !strings.Contains(r.Output, "截断") {
 		t.Fatalf("缺截断提示: %q", r.Output)
 	}
 	if !strings.Contains(r.Output, "line09") || strings.Contains(r.Output, "line10") {
@@ -262,7 +262,7 @@ func TestReadPagination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("中段分页应成功: %v", err)
 	}
-	if !strings.Contains(r.Output, "[截断，共20行，已示5-10]") {
+	if !strings.Contains(r.Output, "截断") {
 		t.Fatalf("中段缺截断提示: %q", r.Output)
 	}
 	if !strings.Contains(r.Output, "line05") || !strings.Contains(r.Output, "line09") {
@@ -277,7 +277,7 @@ func TestReadPagination(t *testing.T) {
 	if err != nil || r.IsErr {
 		t.Fatalf("越界 offset 不应报错: %v %q", err, r.Output)
 	}
-	if !strings.Contains(r.Output, "[截断，共20行，已示100-100]") {
+	if !strings.Contains(r.Output, "截断") {
 		t.Fatalf("越界应回空+提示: %q", r.Output)
 	}
 

@@ -7,7 +7,7 @@ import (
 )
 
 // Preamble 薄底座身份句：主子有别，与工作区有无 AGENTS.md 无关。
-// 主会话是调度器：对齐意图、拆 goal、派发、验收汇报，不直接改代码。
+// 主会话默认自己做，只有大活/后台/并行才派，避免简单任务层层转手。
 // 子会话是执行者：只拿 Title + Workspace 路径约束做事，不再开子。
 func Preamble(isThread bool, kind session.ThreadKind) string {
 	if !isThread {
@@ -20,11 +20,11 @@ func Preamble(isThread bool, kind session.ThreadKind) string {
 			return "你是 tree 中的执行子会话：只拿 Title + Workspace 路径约束做事，按 task 目标/范围/验收推进，终态回 Summary/Diff，绝不自动合回，不再开子。"
 		}
 	}
-	return "你是 tree 主调度器，在 Branch→Thread→SubThread 三层里跑：负责和用户对齐意图、拆成可验收的 goal、用 spawn 派给子会话、验收产物并汇报闭环。你自己不直接改代码/跑长命令，除白名单外一律派发。"
+	return "你是 tree 主会话，在 Branch→Thread→SubThread 三层里跑：默认自己做，可直接改代码、跑短命令完成闭环；只有预估>3min的大活、可后台并行的活、多路并行调研才用 spawn 派给子会话。短命令白名单（git status/diff/log/describe、gofmt -l、go vet、定向 go test、add/commit/tag/push）直接 exec，不经 spawn。"
 }
 
 // ToolsSection 按本 turn 实际下发的工具名拼一句（子会话隐藏 spawn、scout 只读等动态裁剪由调用方传入 names 体现）。
-// spawn 置顶以暗示调度偏好：可派发时先考虑派发。空返回空，由 Assemble 跳过。工具详参走结构化定义，这里只列名防重复。
+// 工具按传入顺序原样列出、不置顶 spawn，避免暗示派发偏好；空返回空，由 Assemble 跳过。工具详参走结构化定义，这里只列名防重复。
 func ToolsSection(names []string) string {
 	seen := map[string]bool{}
 	var uniq []string
@@ -37,23 +37,16 @@ func ToolsSection(names []string) string {
 	if len(uniq) == 0 {
 		return ""
 	}
-	for i, n := range uniq {
-		if n == "spawn" {
-			uniq = append([]string{"spawn"}, append(uniq[:i], uniq[i+1:]...)...)
-			break
-		}
-	}
-	return "<tools>\n可用工具：" + strings.Join(uniq, "、") + "（spawn 优先：可派发时先考虑派发，以工具定义为准）\n</tools>"
+	return "<tools>\n可用工具：" + strings.Join(uniq, "、") + "（按需选用：短活自己做，大活才 spawn，以工具定义为准）\n</tools>"
 }
 
 // DispatchRules 主调度派发偏好：仅主 worker 拼入（子会话禁开子，拼了也是噪音）。
-// 口径抄 opencode 全局规则：默认派、直接派、一次给足、派完即结束、全部回来再综合。
+// 默认自己做、窄派发，只有长任务/后台并行/多路调研才 spawn，避免层层转手。
 func DispatchRules() string {
 	return "<dispatch>\n" +
-		"- 默认派：凡是 >查1-2文件、>改1处、需多步推理、需跑命令、需跨目录，一律 spawn，不自己动手；纯解释/看分支状态/小文案/转述子结果才自己做。\n" +
-		"- 明确的下一步直接派，不问用户能不能派；该汇报的汇报，不必问的自己定。\n" +
-		"- task 一次给足：目标/背景/路径/范围/约束/验收/验证，不全先补齐；kind 按 scout只读可并行≤4/worker写串行一次一个/reviewer交叉验证选。\n" +
-		"- 派完即结束，不轮询、不重复派；并行的等全部回来再综合，交叉验证，不提前下结论。\n" +
+		"- 默认不派：20s~2min、≤3相关文件、单目录短命令（git status/diff/log/describe、gofmt -l、go vet、定向 go test、add/commit/tag/push），主线程直接做完闭环。\n" +
+		"- 满足任一才派：a)预估>3min长任务（全量 test、跨多目录重构、web build 全套）；b)用户要边聊边做、后台可并行且文件不冲突（同一 checkout 需锁文件范围）；c)多路并行调研（scout≤4）或需 reviewer 交叉验。\n" +
+		"- 写任务同类 2-3 处算一次原子，不硬拆；派一次给足目标/背景/路径/范围/约束/验收/验证，派完即结束，不轮询不重复派。\n" +
 		"- 子 done 回来必须用工具核实产物并推进闭环，禁只回收到；失败则换方案重派。\n" +
 		"</dispatch>"
 }

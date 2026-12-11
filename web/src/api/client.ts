@@ -170,6 +170,19 @@ function toThread(raw: unknown): Thread {
   // 全 0/全空也保留对象与否由调用方 normalize 决定；此处原样透传，空即 undefined。
   const hasUsage =
     usage != null && (usage.inputTokens != null || usage.outputTokens != null || usage.cachedTokens != null);
+  // 草稿：后端全量直透 TipTap Doc 对象（旧串形兼容 parse 一次）；非对象一律按无处理。
+  let draft: Record<string, unknown> | undefined;
+  const rawDraft: unknown = (r as RawRecord).draft ?? (r as RawRecord).Draft;
+  if (typeof rawDraft === "string" && rawDraft.trim() !== "") {
+    try {
+      const parsed: unknown = JSON.parse(rawDraft);
+      if (typeof parsed === "object" && parsed !== null) draft = parsed as Record<string, unknown>;
+    } catch {
+      // 脏草稿按无处理，不污染输入
+    }
+  } else if (typeof rawDraft === "object" && rawDraft !== null) {
+    draft = rawDraft as Record<string, unknown>;
+  }
   return {
     id: asString(r.id),
     branchId: asString(r.branchId),
@@ -188,6 +201,7 @@ function toThread(raw: unknown): Thread {
     ...(typeof r.model === "string" && r.model !== "" ? { model: r.model } : {}),
     thinkingEffort: typeof r.thinkingEffort === "string" ? r.thinkingEffort : "",
     ...(hasUsage ? { usage } : {}),
+    ...(draft !== undefined ? { draft } : {}),
   };
 }
 
@@ -575,6 +589,15 @@ export function setThreadProvider(id: string, providerId: string, model: string,
   return req<unknown>(`/api/threads/${encodeURIComponent(id)}/provider`, {
     method: "PUT",
     body: JSON.stringify(body),
+  }).then(toThread);
+}
+
+// 存输入草稿：PUT /api/threads/{id}/draft {draft: Doc|null}（空=清掉）。
+// 调用方 1s 节流 + 切 Thread/卸载时刷一次；失败静默（下次节流重试，不打断输入）。
+export function saveThreadDraft(id: string, draft: Record<string, unknown> | null): Promise<Thread> {
+  return req<unknown>(`/api/threads/${encodeURIComponent(id)}/draft`, {
+    method: "PUT",
+    body: JSON.stringify({ draft }),
   }).then(toThread);
 }
 

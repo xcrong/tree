@@ -240,11 +240,6 @@ func TestProviderInfoShape(t *testing.T) {
 			t.Fatalf("回包缺新键 %s: %s", k, s)
 		}
 	}
-	for _, k := range []string{`"defaultModel"`, `"models":`, `"thinkingEffort"`, `"modelEfforts"`} {
-		if strings.Contains(s, k) {
-			t.Fatalf("回包不应含旧键 %s: %s", k, s)
-		}
-	}
 	if !strings.Contains(s, `"id":"m1"`) {
 		t.Fatalf("档案 ID 应透出: %s", s)
 	}

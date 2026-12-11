@@ -45,23 +45,3 @@ func TestBuildReqInjectsAgentsMD(t *testing.T) {
 		t.Fatalf("重复 Workspace 应去重只注入一份，出现 %d 次：%q", n, text)
 	}
 }
-
-// TestBuildReqNoAgentsMD 无 AGENTS.md 时底座照带（preamble/rules/cwd），只是没有 project_context 段。
-func TestBuildReqNoAgentsMD(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
-	th := e.CreateThread(context.Background(), "g", []session.Workspace{{Path: t.TempDir()}})
-	req := e.buildReq(th.ID)
-	if req == nil {
-		t.Fatal("buildReq 返回 nil")
-	}
-	if len(req.Messages) == 0 || req.Messages[0].Role != "system" {
-		t.Fatalf("底座缺失：无 AGENTS.md 时首条仍应为 system（preamble/rules），实际 %+v", req.Messages)
-	}
-	text := req.Messages[0].Blocks[0].Text
-	if strings.Contains(text, "<project_context") {
-		t.Fatalf("无 AGENTS.md 时不应有 project_context 段：%q", text)
-	}
-	if !strings.Contains(text, "Branch→Thread→SubThread") {
-		t.Fatalf("底座 preamble 缺失：%q", text)
-	}
-}

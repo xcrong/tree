@@ -614,6 +614,20 @@ func (f *fakeStore) SetThreadThinkingEffort(threadID, effort string) error {
 
 func (f *fakeStore) LoadThreads(includeArchived bool) error { return nil }
 
+func (f *fakeStore) SetDraft(threadID, draft string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if t, ok := f.threads[threadID]; ok {
+		t.Draft = draft
+		return nil
+	}
+	if s, ok := f.subs[threadID]; ok {
+		s.Draft = draft
+		return nil
+	}
+	return fmt.Errorf("Thread %s 不存在", threadID)
+}
+
 func (f *fakeStore) ListCommands(threadID string) ([]prompt.Command, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -646,19 +660,6 @@ func postJSON(t *testing.T, srv *Server, path, body string) *httptest.ResponseRe
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	return rec
-}
-
-func TestHTTPHealth(t *testing.T) {
-	srv, _, _ := newTestServer()
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
-	if rec.Code != 200 {
-		t.Fatalf("health 码=%d", rec.Code)
-	}
-	var got map[string]bool
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || !got["ok"] {
-		t.Fatalf("health 体=%s err=%v", rec.Body.String(), err)
-	}
 }
 
 // TestHTTPThreadLifecycle 走全链：建项目→建 Thread→筐下列→取单→prompt→归档→

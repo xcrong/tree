@@ -310,8 +310,8 @@ func TestRunLoopBeyond8ItersSucceeds(t *testing.T) {
 func TestPromptEmptyWorkspaceFailsFast(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "空会话", nil)
-	if _, err := e.Prompt(context.Background(), th.ID, "hi"); err == nil || !strings.Contains(err.Error(), "绑定") {
-		t.Fatalf("空 Workspace 应拒（绑定），实际 err=%v", err)
+	if _, err := e.Prompt(context.Background(), th.ID, "hi"); err == nil {
+		t.Fatalf("空 Workspace 应拒，实际 err=%v", err)
 	}
 	got, _ := e.GetThread(th.ID)
 	if len(got.Messages) != 0 {

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import type { Branch, Status, Thread } from "../types";
+import { useEffect, useRef, useState } from "react";
+import type { Block, Branch, Message, Status, Thread } from "../types";
 import type { StatusInfo } from "../components/StatusBar";
 import { getThread, subscribeEvents } from "../api/client";
 import { upsertThread } from "../api/threads";
@@ -7,18 +7,78 @@ import { EMPTY_LIVE_BUF, liveBufAfterEvent, mergeLiveDelta, type LiveBuf } from 
 
 export type { LiveBuf };
 
+// tool_finished 增量载荷解析（后端 transport.ToolFinishedPayload，经 SSE 下发为小写键）。
+// 合法即 {messages(1-2 条), total}，非法/缺失回 null 调用方回退全量。
+type IncrementalPayload = { messages: Message[]; total: number };
+function asRecord(raw: unknown): Record<string, unknown> {
+  return typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+}
+function asString(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+const BLOCK_KINDS = new Set([
+  "text",
+  "reasoning",
+  "reasoning_summary",
+  "toolcall",
+  "toolresult",
+  "dispatch",
+  "done",
+  "image",
+]);
+function parseIncrementalBlock(raw: unknown): Block {
+  const r = asRecord(raw);
+  const kindRaw = asString(r.kind ?? r.Kind);
+  const kind = (BLOCK_KINDS.has(kindRaw) ? kindRaw : "text") as Block["Kind"];
+  const out: Block = {
+    Kind: kind,
+    Text: asString(r.text ?? r.Text),
+    ToolID: asString(r.toolId ?? r.ToolID),
+    Name: asString(r.name ?? r.Name),
+    Args: asString(r.args ?? r.Args),
+    IsErr: !!((r as Record<string, unknown>).isErr ?? r.IsErr),
+  };
+  const imageId = r.imageId ?? r.ImageID;
+  const imageUrl = r.imageUrl ?? r.ImageURL ?? r.ImageUrl;
+  if (typeof imageId === "string" && imageId !== "") out.ImageID = imageId;
+  if (typeof imageUrl === "string" && imageUrl !== "") out.ImageURL = imageUrl;
+  return out;
+}
+function parseToolFinishedPayload(payload: unknown): IncrementalPayload | null {
+  const r = asRecord(payload);
+  const rawMsgs = r.messages ?? r.Messages;
+  const rawTotal = r.total ?? r.Total;
+  if (!Array.isArray(rawMsgs) || typeof rawTotal !== "number" || !Number.isInteger(rawTotal)) return null;
+  if (rawMsgs.length === 0 || rawMsgs.length > 2 || rawTotal < 0) return null;
+  const messages: Message[] = [];
+  for (const m of rawMsgs) {
+    const mr = asRecord(m);
+    const role = asString(mr.role ?? mr.Role);
+    if (role !== "assistant" && role !== "tool" && role !== "user") return null;
+    const blocksRaw = mr.blocks ?? mr.Blocks;
+    if (!Array.isArray(blocksRaw)) return null;
+    messages.push({
+      Role: role as Message["Role"],
+      Blocks: blocksRaw.map(parseIncrementalBlock),
+    });
+  }
+  return { messages, total: rawTotal };
+}
+
 // SSE + liveMap 增量聚合：原来全挤在 App.tsx 的大 useEffect 里，这里收敛一处。
 // - 流式 delta（text/reasoning/summary/tool_args）攒在局部 pending，rAF 一帧 flush 一次 setLiveMap，
 //   把 50-100evt/s 合成 60fps（Vercel streamdown 同理），肉眼无差、React 压力降一个数量级。
 // - 结构性事件（turn_started/tool_started/终态/删除）直接改 liveMap 并丢弃该会话 pending，防旧增量清空后又冒出来。
 // - turn_started/终态之外的 task.updated 未知载荷不拉全量，避免逐 delta 轰后端；
-//   tool_finished/completed/failed/interrupted/title_updated 才拉全量兜底
+//   tool_finished 命中增量载荷就免 GET（非法/对不上才兜底全量），
+//   completed/failed/interrupted/title_updated 仍拉全量兜底
 //   （标题 runLoop 起手并行精修，title_updated 到即刷新侧栏）。
 // - usage 增量累计进 threads[threadId].usage（与后端 Thread 元数据累计口径一致），
 //   状态栏直接读选中 Thread.usage，不再走瞬时 status 字符串。
 export function useLiveFeed({
   online,
   showArchived,
+  threads,
   setThreads,
   setSelectedThreadId,
   setStatus,
@@ -27,6 +87,7 @@ export function useLiveFeed({
 }: {
   online: boolean;
   showArchived: boolean;
+  threads: Thread[];
   setThreads: React.Dispatch<React.SetStateAction<Thread[]>>;
   setSelectedThreadId: React.Dispatch<React.SetStateAction<string>>;
   setStatus: React.Dispatch<React.SetStateAction<StatusInfo>>;
@@ -34,6 +95,11 @@ export function useLiveFeed({
   setOpenBranchIds?: React.Dispatch<React.SetStateAction<string[]>>;
 }) {
   const [liveMap, setLiveMap] = useState<Record<string, LiveBuf>>({});
+  // threads 快照 + 已确认长度：事件回调内同步读最新，不触发重订阅。
+  // lenRef 优先（增量命中后同步更新，覆盖 render 滞后）；缺失回 threadsRef 全量长度。
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+  const lenRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     if (!online) return;
@@ -91,21 +157,39 @@ export function useLiveFeed({
       const msg = err instanceof Error ? err.message : String(err ?? "");
       return /\b404\b/.test(msg) || msg.includes("不存在");
     };
+    const clearLiveAfterToolFinished = (tid: string) => {
+      setLiveMap((prev) => {
+        if (!(tid in prev)) return prev;
+        const next = { ...prev };
+        next[tid] = liveBufAfterEvent(prev[tid], "thread.tool_finished");
+        return next;
+      });
+    };
+    const getKnownLen = (id: string): number | null => {
+      if (id in lenRef.current) return lenRef.current[id];
+      const cur = threadsRef.current.find((x) => x.id === id);
+      return cur ? (cur.messages?.length ?? 0) : null;
+    };
     const refreshOne = (id: string) => {
       getThread(id)
-        .then((t) => setThreads((prev) => upsertThread(prev, t)))
+        .then((t) => {
+          lenRef.current[id] = t.messages?.length ?? 0;
+          setThreads((prev) => upsertThread(prev, t));
+        })
         .catch((err) => {
           if (!isThreadGone(err)) {
             console.warn(`[useLiveFeed] getThread(${id}) 瞬时失败，保留本地会话`, err);
             return;
           }
-          // 删后竞态：全量拉取 404 已无此会话，本地摘除。
+          // 删后竞态：全量拉取 404 已无此会话，本地摘除；长度记忆一并清掉。
+          delete lenRef.current[id];
           setThreads((prev) => prev.filter((x) => x.id !== id));
           setSelectedThreadId((prev) => (prev === id ? "" : prev));
         });
     };
     const removeSubtree = (id: string) => {
       dropPending(id);
+      // 长度记忆随子树一起摘除，防复用旧 total 误判。
       setThreads((prev) => {
         const drop = new Set<string>([id]);
         let grown = true;
@@ -118,6 +202,7 @@ export function useLiveFeed({
             }
           }
         }
+        for (const did of drop) delete lenRef.current[did];
         return prev.filter((t) => !drop.has(t.id));
       });
       setSelectedThreadId((prev) => (prev === "" ? prev : prev === id ? "" : prev));
@@ -138,6 +223,10 @@ export function useLiveFeed({
           if (!bid) return;
           setBranches?.((prev) => prev.filter((b) => b.id !== bid));
           setOpenBranchIds?.((prev) => prev.filter((id) => id !== bid));
+          // 长度记忆随筐内会话一起清，防残留 total 误判后续增量。
+          for (const x of threadsRef.current) {
+            if (x.branchId === bid) delete lenRef.current[x.id];
+          }
           setThreads((prev) => prev.filter((x) => x.branchId !== bid));
           return;
         }
@@ -148,7 +237,10 @@ export function useLiveFeed({
         }
         if (t === "thread.created") {
           getThread(ev.threadId)
-            .then((th) => setThreads((prev) => upsertThread(prev, th)))
+            .then((th) => {
+              lenRef.current[ev.threadId] = th.messages?.length ?? 0;
+              setThreads((prev) => upsertThread(prev, th));
+            })
             .catch(() => {});
           return;
         }
@@ -271,25 +363,58 @@ export function useLiveFeed({
           return;
         }
         if (t === "thread.tool_finished") {
-          // 原子交接（仿 completed）：后端 appendAssistant 在 runTools 前、tool_finished 在
-          // appendToolResult 后发布，拉全量时本轮 assistant 已落盘；先清 live 再同帧并历史，
-          // 防已落盘正文留在 live 里与历史重复（底部 A+B）。dropPending 防 rAF 残留增量复活。
+          // 后端 appendAssistant 在 runTools 前、tool_finished 在 appendToolResult 后发布：
+          // 载荷带本次落盘的 1-2 条与落盘后总数，命中即可免 GET 全量。
+          // dropPending 先行，防 rAF 残留增量在清 live 后又冒出来（A+B 重叠）。
           dropPending(ev.threadId);
+          const parsed = parseToolFinishedPayload(ev.payload);
+          const known = parsed ? getKnownLen(ev.threadId) : null;
+          if (parsed && known !== null && known + parsed.messages.length === parsed.total) {
+            lenRef.current[ev.threadId] = parsed.total;
+            clearLiveAfterToolFinished(ev.threadId);
+            setThreads((prev) => {
+              // 同一 ToolID 已在历史里（重复事件/全量竞态）就不追加，防重复块。
+              const seen = new Set<string>();
+              for (const m of prev.find((x) => x.id === ev.threadId)?.messages ?? []) {
+                for (const b of m.Blocks ?? []) {
+                  if (b.Kind === "toolresult" && b.ToolID) seen.add(b.ToolID);
+                }
+              }
+              if (
+                parsed.messages.some((m) =>
+                  (m.Blocks ?? []).some(
+                    (b) => b.Kind === "toolresult" && b.ToolID !== "" && seen.has(b.ToolID),
+                  ),
+                )
+              ) {
+                return prev;
+              }
+              return prev.map((x) =>
+                x.id === ev.threadId
+                  ? { ...x, messages: [...(x.messages ?? []), ...parsed.messages] }
+                  : x,
+              );
+            });
+            return;
+          }
+          if (parsed && known !== null && known >= parsed.total) {
+            // 重复/过期事件：历史已是落盘后状态，只清 live，不再并历史。
+            clearLiveAfterToolFinished(ev.threadId);
+            return;
+          }
+          // 载荷缺失/非法、长度对不上或本地无会话：回退全量，交接口径与终态一致。
           getThread(ev.threadId)
             .then((full) => {
+              lenRef.current[ev.threadId] = full.messages?.length ?? 0;
               setThreads((prev) => upsertThread(prev, full));
-              setLiveMap((prev) => {
-                if (!(ev.threadId in prev)) return prev;
-                const next = { ...prev };
-                next[ev.threadId] = liveBufAfterEvent(prev[ev.threadId], "thread.tool_finished");
-                return next;
-              });
+              clearLiveAfterToolFinished(ev.threadId);
             })
             .catch((err) => {
               if (!isThreadGone(err)) {
                 console.warn(`[useLiveFeed] getThread(${ev.threadId}) 瞬时失败，保留本地会话`, err);
                 return;
               }
+              delete lenRef.current[ev.threadId];
               setThreads((prev) => prev.filter((x) => x.id !== ev.threadId));
               setSelectedThreadId((prev) => (prev === ev.threadId ? "" : prev));
               setLiveMap((prev) => {
@@ -323,6 +448,7 @@ export function useLiveFeed({
           // 现在同帧交接，scrollTop 数字不动=视觉不动，完成是什么状态就 stay。
           getThread(ev.threadId)
             .then((full) => {
+              lenRef.current[ev.threadId] = full.messages?.length ?? 0;
               setThreads((prev) => upsertThread(prev, full));
               setLiveMap((prev) => {
                 if (!(ev.threadId in prev)) return prev;
@@ -336,6 +462,7 @@ export function useLiveFeed({
                 console.warn(`[useLiveFeed] getThread(${ev.threadId}) 瞬时失败，保留本地会话`, err);
                 return;
               }
+              delete lenRef.current[ev.threadId];
               setThreads((prev) => prev.filter((x) => x.id !== ev.threadId));
               setSelectedThreadId((prev) => (prev === ev.threadId ? "" : prev));
               setLiveMap((prev) => {

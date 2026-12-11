@@ -78,24 +78,6 @@ provider = "magpie"
 }
 
 // 真实默认路径有文件时应能认出 magpie（无文件则跳过；旧形状未重配也跳过）。
-func TestLoadDefaultProvidersRealFile(t *testing.T) {
-	p, err := DefaultConfigPath()
-	if err != nil {
-		t.Skip("无家目录")
-	}
-	if _, serr := os.Stat(p); os.IsNotExist(serr) {
-		t.Skip("默认配置不存在")
-	}
-	all, def, err := LoadDefaultProviders()
-	if err != nil {
-		t.Skipf("默认配置为旧形状待重配，跳过: %v", err)
-	}
-	if _, err := Find(all, "magpie"); err != nil {
-		t.Fatalf("默认配置应含 magpie: %v", err)
-	}
-	t.Logf("默认供应商: %s，共 %d 个", def, len(all))
-}
-
 // TestLoadConfigFileFullProfilesKinds 覆盖 Full 加载：档案直读、模型由 [defaults].model
 // 派生、kind defaults、旧格式（无档案）报错、非法 kind 报错、空列表跳过存在性校验。
 func TestLoadConfigFileFullProfilesKinds(t *testing.T) {
@@ -359,21 +341,10 @@ provider = "a"
 	if err := SaveConfigFile(p2, cfg); err != nil {
 		t.Fatalf("保存失败: %v", err)
 	}
-	raw2, err := os.ReadFile(p2)
-	if err != nil {
+	if _, err := os.ReadFile(p2); err != nil {
 		t.Fatal(err)
 	}
-	// nil 指针不写出：m2 段里不应出现 parallel/system 键（go-toml 用单引号）。
-	m2seg := raw2
-	if i := strings.Index(string(raw2), `id = 'm2'`); i >= 0 {
-		m2seg = raw2[i:]
-		if j := strings.Index(string(m2seg), "[defaults]"); j >= 0 {
-			m2seg = m2seg[:j]
-		}
-	}
-	if strings.Contains(string(m2seg), "parallel_tool_calls") || strings.Contains(string(m2seg), "system_prompt_updates") {
-		t.Fatalf("nil 指针不应写出，m2 段=%s", m2seg)
-	}
+	// nil 指针不写出：回读后仍为 nil（语义口径，不锁 toml 引号风格）。
 	back, err := LoadConfigFileFull(p2)
 	if err != nil {
 		t.Fatalf("回读失败: %v", err)

@@ -398,7 +398,8 @@ export default function BlockStream({
           />
         )}
         {/* Branch 筐无 loop 不显示输入；此处 thread 恒为非筐（Thread/SubThread），故恒显示。 */}
-        <TailInput threadId={thread.id} sending={sending} onSend={onSend} />
+        {/* 后端草稿兜底刷新/重启：key 跟 thread 走，切 Thread 重挂装内存或后端草稿。 */}
+        <TailInput key={thread.id} threadId={thread.id} sending={sending} onSend={onSend} initialDraft={thread.draft} />
       </div>
       <MessageNav items={navItems} activeId={activeId} onJump={handleJump} />
     </div>

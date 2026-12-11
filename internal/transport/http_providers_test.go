@@ -480,8 +480,7 @@ func TestHTTPDefaults(t *testing.T) {
 		t.Fatalf("默认不对: %s", rec.Body.String())
 	}
 
-	rec = postJSON(t, srv, "/api/config/defaults", `{"provider":"a","kinds":{"scout":{"provider":"a"}}}`)
-	// postJSON 发 POST，PUT 路由需显式构造。
+	// PUT 路由需显式构造（postJSON 发 POST，不适用）。
 	req := httptest.NewRequest(http.MethodPut, "/api/config/defaults", strings.NewReader(`{"provider":"a","kinds":{"scout":{"provider":"a"}}}`))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)

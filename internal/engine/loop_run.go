@@ -171,7 +171,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				slog.Info("runLoop 文本回捞工具调用", "thread", threadID, "task", taskID, "calls", len(parsed))
 			}
 		}
-		e.appendAssistant(threadID, msg)
+		assistantMsg, _, assistantOK := e.appendAssistant(threadID, msg)
 		if len(calls) == 0 {
 			// 成功收尾判定与清 running 同一临界区（与 SteerBlocks 跑中追加互斥）：
 			// 本次 buildReq 后有新消息（子唤醒 done/跑中 steer 追加，curLen>base+1，+1 为刚追加的
@@ -218,7 +218,13 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			e.wakeParent(threadID, true, msg.Text())
 			return
 		}
-		cont := e.runTools(ctx, threadID, taskID, calls)
+		cont := func() bool {
+			if !assistantOK {
+				return e.runTools(ctx, threadID, taskID, calls, nil)
+			}
+			cp := assistantMsg
+			return e.runTools(ctx, threadID, taskID, calls, &cp)
+		}()
 		if !cont {
 			return
 		}
@@ -347,13 +353,13 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: providers.NormalizeEffort(thinkingEffort), SessionID: threadID}
 }
 
-func (e *Engine) appendAssistant(threadID string, msg providers.Message) {
+func (e *Engine) appendAssistant(threadID string, msg providers.Message) (session.Message, int, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	// 归档封存：跑中被归档后消息不再追加（与 setStatus 同口径，只有归档方法能解封）。
 	if t, ok := e.threads[threadID]; ok {
 		if t.Status == session.StatusArchived {
-			return
+			return session.Message{}, 0, false
 		}
 		sm := session.Message{Role: msg.Role}
 		for _, blk := range msg.Blocks {
@@ -362,11 +368,11 @@ func (e *Engine) appendAssistant(threadID string, msg providers.Message) {
 		}
 		t.Messages = append(t.Messages, sm)
 		e.saveThreadLocked(t)
-		return
+		return sm, len(t.Messages), true
 	}
 	if s, ok := e.subThreads[threadID]; ok {
 		if s.Status == session.StatusArchived {
-			return
+			return session.Message{}, 0, false
 		}
 		sm := session.Message{Role: msg.Role}
 		for _, blk := range msg.Blocks {
@@ -375,14 +381,18 @@ func (e *Engine) appendAssistant(threadID string, msg providers.Message) {
 		}
 		s.Messages = append(s.Messages, sm)
 		e.saveSubThreadLocked(s)
+		return sm, len(s.Messages), true
 	}
+	return session.Message{}, 0, false
 }
 
 // runTools 执行一批 toolcall，返回是否继续 loop。
 // 全自动放行直接跑；写操作（非 ReadOnly 工具）前写审计（非文件快照，
 // Diff 只是调用描述 JSON，供 UI/单测断言，不做文件回滚）；同 Repo 写互斥。
 // 归档封存：入口及每轮检查 archived，跑中被归档即停（与 setStatus 同口径）。
-func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []providers.Block) bool {
+// 增量交接：pendingAssistant 为本轮刚落盘的 assistant（首个 tool_finished 附带下发，
+// 后续仅带各自 toolresult），total 为落盘后总条数，前端对齐即 append、不齐回退全量。
+func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []providers.Block, pendingAssistant *session.Message) bool {
 	e.mu.Lock()
 	if t, ok := e.threads[threadID]; !ok || t.Status == session.StatusArchived {
 		if _, ok2 := e.subThreads[threadID]; !ok2 {
@@ -421,12 +431,29 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		if !okT && !okS {
 			return false
 		}
+		// 增量交接：首个工具附带本轮 assistant，后续仅带各自 toolresult；
+		// 落盘失败（归档/消失）则无 payload，前端回退全量。
+		publishFinished := func(toolMsg session.Message, total int, ok bool, first bool) {
+			if !ok {
+				e.bus.Publish(transport.Event{Type: transport.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID})
+				return
+			}
+			var msgs []session.Message
+			if first && pendingAssistant != nil {
+				msgs = []session.Message{*pendingAssistant, toolMsg}
+			} else {
+				msgs = []session.Message{toolMsg}
+			}
+			e.bus.Publish(transport.Event{Type: transport.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID, Payload: transport.ToolFinishedPayload{Messages: msgs, Total: total}})
+		}
+		first := pendingAssistant != nil && c.ToolID == calls[0].ToolID
 		// spawn 特判：不走 shell，不走 repo 锁（读/写都不拿），调 SpawnSubThread 建子会话并自动启动。
 		// SpawnSubThread 的拒绝（缺 task/子会话禁开子/满员/非法工种）回成 toolresult，不炸 loop。
 		if c.Name == "spawn" {
 			res := e.runSpawnTool(ctx, threadID, c.Args)
-			e.appendToolResult(threadID, c.ToolID, res.Output, res.IsErr)
-			e.bus.Publish(transport.Event{Type: transport.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID})
+			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, res.Output, res.IsErr)
+			publishFinished(toolMsg, total, ok, first)
+			pendingAssistant = nil
 			continue
 		}
 		// 写审计（非文件快照）：非 ReadOnly 工具（write/exec/edit）执行前记录调用描述
@@ -450,8 +477,9 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 			}
 		}
 		res := e.execWithRepoLock(ctx, threadID, c.Name, c.Args)
-		e.appendToolResult(threadID, c.ToolID, res.Output, res.IsErr)
-		e.bus.Publish(transport.Event{Type: transport.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID})
+		toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, res.Output, res.IsErr)
+		publishFinished(toolMsg, total, ok, first)
+		pendingAssistant = nil
 	}
 	return true
 }
@@ -542,29 +570,33 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 	return res
 }
 
-func (e *Engine) appendToolResult(threadID, callID, output string, isErr bool) {
+func (e *Engine) appendToolResult(threadID, callID, output string, isErr bool) (session.Message, int, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	// 归档封存：跑中被归档后消息不再追加（与 setStatus 同口径，只有归档方法能解封）。
 	if t, ok := e.threads[threadID]; ok {
 		if t.Status == session.StatusArchived {
-			return
+			return session.Message{}, 0, false
 		}
-		t.Messages = append(t.Messages, session.Message{
+		tm := session.Message{
 			Role:   "tool",
 			Blocks: []session.Block{{Kind: "toolresult", ToolID: callID, Text: output, IsErr: isErr}},
-		})
+		}
+		t.Messages = append(t.Messages, tm)
 		e.saveThreadLocked(t)
-		return
+		return tm, len(t.Messages), true
 	}
 	if s, ok := e.subThreads[threadID]; ok {
 		if s.Status == session.StatusArchived {
-			return
+			return session.Message{}, 0, false
 		}
-		s.Messages = append(s.Messages, session.Message{
+		tm := session.Message{
 			Role:   "tool",
 			Blocks: []session.Block{{Kind: "toolresult", ToolID: callID, Text: output, IsErr: isErr}},
-		})
+		}
+		s.Messages = append(s.Messages, tm)
 		e.saveSubThreadLocked(s)
+		return tm, len(s.Messages), true
 	}
+	return session.Message{}, 0, false
 }

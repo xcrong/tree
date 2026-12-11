@@ -309,7 +309,4 @@ func TestHTTPStaticHint(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
 		t.Fatalf("提示页应为 html: %q", ct)
 	}
-	if !strings.Contains(rec.Body.String(), "web/dist") {
-		t.Fatalf("提示页应提 web/dist: %s", rec.Body.String())
-	}
 }

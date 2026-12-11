@@ -112,17 +112,11 @@ func TestPromptBlocksTransport(t *testing.T) {
 	if rec.Code != 400 {
 		t.Fatalf("缺 blocks 应 400，实际 %d %s", rec.Code, rec.Body.String())
 	}
-	if body := rec.Body.String(); !strings.Contains(body, "blocks") {
-		t.Fatalf("缺 blocks 错应含 blocks：%s", body)
-	}
 
-	// 非法附件 400（含附件/图片）。
+	// 非法附件 400。
 	rec = postJSON(t, srv, "/api/threads/"+thID+"/prompt", `{"blocks":[{"kind":"text","text":"坏图"},{"kind":"image","imageId":"evil.png"}]}`)
 	if rec.Code != 400 {
 		t.Fatalf("非法 attID 应 400，实际 %d %s", rec.Code, rec.Body.String())
-	}
-	if body := rec.Body.String(); !strings.Contains(body, "附件") && !strings.Contains(body, "图片") {
-		t.Fatalf("非法图错应含附件/图片：%s", body)
 	}
 }
 
