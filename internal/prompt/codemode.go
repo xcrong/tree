@@ -49,6 +49,7 @@ func CodemodeSection(callable, all []tools.ToolDef) string {
 	b.WriteString("declare function store(key: string, value: unknown): void;\n")
 	b.WriteString("declare function load(key: string): any;\n")
 	b.WriteString("declare function exit(value?: unknown): never;\n")
+	b.WriteString("Quoting: JS template literals cannot contain unescaped backticks (common in Go struct tags): escape each inner backtick as \\` or prefer a single direct edit/write call for such content.\n")
 	// 发现面声明：工具（尤其运行时注册的 MCP 工具）不在静态 tools.* 里时靠这组全局自助发现，
 	// 匹配只用名字前缀（见 engine 注入处注释）：按名找工具不需要全文排序的不可预测性。
 	if len(all) == 0 {

@@ -226,6 +226,23 @@ func TestCodemodeStoreAcrossCalls(t *testing.T) {
 	}
 }
 
+// TestCodemodeBacktickHint: 模板字符串里的裸反引号（Go struct tag 现场）
+// 应报 SyntaxError 并带转义/direct-write 指引，而不是裸错让模型反复重试。
+func TestCodemodeBacktickHint(t *testing.T) {
+	e, th, _ := codemodeSetup(t)
+	code := "await tools.edit({path:\"a.txt\", oldString:\"x\", newString:`a `json:\"x\"` b`});"
+	res := e.runCodemode(context.Background(), th.ID, codemodeArgs(t, code))
+	if !res.IsErr {
+		t.Fatalf("裸反引号模板应报语法错，实际成功: %q", res.Output)
+	}
+	if !strings.Contains(res.Output, "SyntaxError") {
+		t.Fatalf("应保留原始 SyntaxError，实际 %q", res.Output)
+	}
+	if !strings.Contains(res.Output, "raw backticks") {
+		t.Fatalf("语法错应带反引号 hint，实际 %q", res.Output)
+	}
+}
+
 // TestCodemodeTruncationSpillsToFile: 超限输出被截断且全文落 temp 文件可达。
 func TestCodemodeTruncationSpillsToFile(t *testing.T) {
 	e, th, _ := codemodeSetup(t)

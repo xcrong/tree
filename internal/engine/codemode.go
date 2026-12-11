@@ -324,7 +324,13 @@ func (e *Engine) runCodemodeInner(ctx context.Context, threadID, argsJSON string
 				return finish(tools.Result{Output: codemodeWithPartial(col.output(), fmt.Sprintf("codemode: interrupted: %v", ie.Value())), IsErr: true})
 			}
 		}
-		return finish(tools.Result{Output: codemodeWithPartial(col.output(), fmt.Sprintf("codemode: %v", runErr)), IsErr: true})
+		// 模板字符串里的裸反引号（常见于 Go struct tag）是最高频的 SyntaxError：
+		// 这里点名 hint，引导模型转义或改用单调直写，而不是反复重试同一写法。
+		msg := fmt.Sprintf("codemode: %v", runErr)
+		if strings.Contains(msg, "SyntaxError") {
+			msg += " [hint: JS template literals cannot contain raw backticks (e.g. Go struct tags); escape each as \\` or use a single direct edit/write call]"
+		}
+		return finish(tools.Result{Output: codemodeWithPartial(col.output(), msg), IsErr: true})
 	}
 
 	p, ok := codemodePromise(v)
