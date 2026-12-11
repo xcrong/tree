@@ -298,6 +298,13 @@ func toBlockDTO(blk session.Block) (blockDTO, bool) {
 // 纯字符串/布尔/providers.StreamEvent 无透传字段（仅增量），原样透传。
 func sanitizePayload(p any) any {
 	switch v := p.(type) {
+	case ToolFinishedPayload:
+		return map[string]any{"messages": toMessages(v.Messages), "total": v.Total}
+	case *ToolFinishedPayload:
+		if v == nil {
+			return nil
+		}
+		return map[string]any{"messages": toMessages(v.Messages), "total": v.Total}
 	case session.Thread:
 		return toThread(v)
 	case []session.Thread:

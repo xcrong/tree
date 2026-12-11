@@ -45,6 +45,14 @@ type Event struct {
 	At             time.Time
 }
 
+// ToolFinishedPayload 是 thread.tool_finished 的增量交接：本轮新落盘消息 + 落盘后总条数。
+// 前端本地长度 + len(Messages) == Total 时直接 append，不再 GET 全量；
+// 不等则回退全量（跑中 steer/丢事件等 divergent 场景），completed 仍全量兜底。
+type ToolFinishedPayload struct {
+	Messages []session.Message `json:"messages"`
+	Total    int               `json:"total"`
+}
+
 // Engine 是后端接口（engine.Engine 实现，供 transport 挂载 REST+SSE）。
 // 无审批门控，Approve 为 engine 侧形式 no-op（transport 无路由调用）。
 // DeleteBranch 级联删项目筐与其下整棵子树（每会话 map+落盘目录删、筐文件删，

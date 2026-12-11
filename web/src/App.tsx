@@ -184,6 +184,7 @@ export default function App() {
   const { liveMap, setLiveMap } = useLiveFeed({
     online,
     showArchived,
+    threads,
     setThreads,
     setSelectedThreadId,
     setStatus,
