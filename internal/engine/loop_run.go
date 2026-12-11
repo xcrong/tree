@@ -67,8 +67,8 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		// 裸 Engine（单测直调开子）无 provider：记失败不 panic，旧存在性断言不受影响。
 		slog.Error("runLoop 无 provider", "thread", threadID, "task", taskID)
 		e.setStatus(threadID, session.StatusFailed)
-		e.bus.Publish(transport.Event{Type: transport.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: "无 provider"})
-		e.wakeParent(threadID, false, "无 provider")
+		e.bus.Publish(transport.Event{Type: transport.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: "No provider"})
+		e.wakeParent(threadID, false, "No provider")
 		return
 	}
 	for iter, lastInput, overflowCompacts := 0, 0, 0; ; iter++ {
@@ -519,8 +519,8 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 	}
 	e.mu.Unlock()
 	if !found {
-		slog.Error("tool 执行会话消失", "thread", threadID, "tool", name, "elapsed", time.Since(toolStart))
-		return tools.Result{Output: "会话不存在", IsErr: true}
+		slog.Error("tool thread not found", "thread", threadID, "tool", name, "elapsed", time.Since(toolStart))
+		return tools.Result{Output: "Thread not found", IsErr: true}
 	}
 	rl := e.repoLockByKey(repoKey(wsCopy, threadID))
 	if e.isReadOnly(name) {
@@ -536,14 +536,14 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 	sCur, okS := e.subThreads[threadID]
 	e.mu.Unlock()
 	if !okT && !okS {
-		slog.Error("tool 执行会话消失", "thread", threadID, "tool", name, "elapsed", time.Since(toolStart))
-		return tools.Result{Output: "会话不存在", IsErr: true}
+		slog.Error("tool thread not found", "thread", threadID, "tool", name, "elapsed", time.Since(toolStart))
+		return tools.Result{Output: "Thread not found", IsErr: true}
 	}
 	// scout 子会话禁调非只读 MCP 工具（buildReq 已不下发，此处拦截绕过下发的调用）。
 	if okS && sCur != nil && sCur.Kind == session.KindScout {
 		if def, ok := e.registry.Get(name); ok && def.Handler != nil && !def.ReadOnly {
-			slog.Warn("scout 禁调非只读 MCP 工具", "thread", threadID, "tool", name)
-			return tools.Result{Output: "scout 子会话仅可调用只读 MCP 工具", IsErr: true}
+			slog.Warn("scout tried non-readonly MCP tool", "thread", threadID, "tool", name)
+			return tools.Result{Output: "scout sub-sessions may only call read-only MCP tools", IsErr: true}
 		}
 	}
 	// 外部工具（MCP）优先走注册 Handler；无 Handler 才走内置分发。

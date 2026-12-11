@@ -301,7 +301,7 @@ func TestWakeParentOnChildDone(t *testing.T) {
 		found := false
 		for _, m := range done.Messages {
 			for _, blk := range m.Blocks {
-				if strings.Contains(blk.Text, "子会话 "+child.ID) && strings.Contains(blk.Text, "已完成") {
+				if strings.Contains(blk.Text, "Sub-session "+child.ID) && strings.Contains(blk.Text, "completed") {
 					if blk.Kind != "done" {
 						t.Fatalf("wake 块 Kind 应为 done，实际 %q", blk.Kind)
 					}
@@ -330,7 +330,7 @@ func TestWakeParentOnChildDone(t *testing.T) {
 			hasWake := false
 			for _, m := range p.Messages {
 				for _, blk := range m.Blocks {
-					if strings.Contains(blk.Text, "子会话 "+child.ID) && strings.Contains(blk.Text, "已失败") {
+					if strings.Contains(blk.Text, "Sub-session "+child.ID) && strings.Contains(blk.Text, "failed") {
 						if blk.Kind != "done" {
 							t.Fatalf("wake 块 Kind 应为 done，实际 %q", blk.Kind)
 						}

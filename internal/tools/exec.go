@@ -26,16 +26,16 @@ type Result struct {
 // 参数类型严格校验：path/cmd/cwd/content/oldString/newString 到场必须为 string，replaceAll 到场必须为 bool，否则报错。
 func Execute(ctx context.Context, t *session.Thread, toolName, argsJSON string) (Result, error) {
 	if t == nil {
-		return Result{}, fmt.Errorf("Thread 为空")
+		return Result{}, fmt.Errorf("Thread is empty")
 	}
 	return dispatch(ctx, t.Workspaces, threadCWD(t), toolName, argsJSON)
 }
 
-// ExecuteSubThread 分发执行 read/list/write/exec/edit/grep（子会话口径，与 Execute 同口径）。
-// DefaultCWD 已按 Thread/SubThread 各自实现，此处取并集语义一致：首个 Workspace 兜底，无路径禁区。
+// ExecuteSubThread dispatches read/list/write/exec/edit/grep (sub-session variant, same semantics).
+// DefaultCWD is implemented per Thread/SubThread; semantics unified: first Workspace fallback, no path bans.
 func ExecuteSubThread(ctx context.Context, s *session.SubThread, toolName, argsJSON string) (Result, error) {
 	if s == nil {
-		return Result{}, fmt.Errorf("子会话为空")
+		return Result{}, fmt.Errorf("Sub-session is empty")
 	}
 	return dispatch(ctx, s.Workspaces, subThreadCWD(s), toolName, argsJSON)
 }
@@ -53,7 +53,7 @@ func dispatch(ctx context.Context, ws []session.Workspace, cwdFn func() (string,
 	var args map[string]any
 	if argsJSON != "" {
 		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-			return Result{}, fmt.Errorf("工具参数非 JSON: %w", err)
+			return Result{}, fmt.Errorf("Tool args are not JSON: %w", err)
 		}
 	}
 	switch toolName {
@@ -130,9 +130,9 @@ func dispatch(ctx context.Context, ws []session.Workspace, cwdFn func() (string,
 		}
 		return runGrepFor(ws, cwdFn, pattern, p, limit)
 	}
-	// 未知工具按写处理（保守拒绝）：未注册即视为潜在写操作，不放行，
-	// 须显式注册后才可用，避免默认放行导致越权执行。
-	return Result{}, fmt.Errorf("未知工具 %s", toolName)
+	// Unknown tools are treated as writes (conservative deny): unregistered means a potential
+	// write op, not allowlisted; must be explicitly registered before use.
+	return Result{}, fmt.Errorf("Unknown tool %s", toolName)
 }
 
 // stringArg 取 string 参数：键缺席按缺省返回，值为 nil 视同缺席；
@@ -140,23 +140,23 @@ func dispatch(ctx context.Context, ws []session.Workspace, cwdFn func() (string,
 func stringArg(args map[string]any, key string, required bool) (string, error) {
 	if args == nil {
 		if required {
-			return "", fmt.Errorf("%s 需 string，缺失", key)
+			return "", fmt.Errorf("%s needs a string, missing", key)
 		}
 		return "", nil
 	}
 	v, ok := args[key]
 	if !ok || v == nil {
 		if required {
-			return "", fmt.Errorf("%s 需 string，缺失", key)
+			return "", fmt.Errorf("%s needs a string, missing", key)
 		}
 		return "", nil
 	}
 	s, ok := v.(string)
 	if !ok {
-		return "", fmt.Errorf("%s 需 string，实际为 %T", key, v)
+		return "", fmt.Errorf("%s needs a string, got %T", key, v)
 	}
 	if required && strings.TrimSpace(s) == "" && (key == "path" || key == "cmd") {
-		return "", fmt.Errorf("%s 为空", key)
+		return "", fmt.Errorf("%s is empty", key)
 	}
 	return s, nil
 }
@@ -173,7 +173,7 @@ func boolArg(args map[string]any, key string) (bool, error) {
 	}
 	b, ok := v.(bool)
 	if !ok {
-		return false, fmt.Errorf("%s 需 bool，实际为 %T", key, v)
+		return false, fmt.Errorf("%s needs a bool, got %T", key, v)
 	}
 	return b, nil
 }
@@ -217,11 +217,11 @@ func intArg(args map[string]any, key string, def int) (int, error) {
 	case json.Number:
 		parsed, err := x.Int64()
 		if err != nil {
-			return 0, fmt.Errorf("%s 需 number，实际为 %s", key, x.String())
+			return 0, fmt.Errorf("%s needs a number, got %s", key, x.String())
 		}
 		n = int(parsed)
 	default:
-		return 0, fmt.Errorf("%s 需 number，实际为 %T", key, v)
+		return 0, fmt.Errorf("%s needs a number, got %T", key, v)
 	}
 	if n < 0 {
 		n = 0
@@ -295,7 +295,7 @@ func runReadFor(ws []session.Workspace, cwdFn func() (string, error), p string, 
 	lines := strings.Split(trimmed, "\n")
 	total := len(lines)
 	if offset >= total {
-		return Result{Output: fmt.Sprintf("[截断，共%d行，已示%d-%d]", total, offset, offset)}, nil
+		return Result{Output: fmt.Sprintf("[Truncated: %d lines total, showing %d-%d]", total, offset, offset)}, nil
 	}
 	end := offset + limit
 	if end > total {
@@ -304,20 +304,20 @@ func runReadFor(ws []session.Workspace, cwdFn func() (string, error), p string, 
 	shown := lines[offset:end]
 	out := strings.Join(shown, "\n")
 	if end < total {
-		out += fmt.Sprintf("\n[截断，共%d行，已示%d-%d]", total, offset, end)
+		out += fmt.Sprintf("\n[Truncated: %d lines total, showing %d-%d]", total, offset, end)
 	} else if offset == 0 {
-		// 整文件一次示完：原样返回，保住尾换行，小文件行为不变。
+		// Whole file shown at once: return as-is, preserving the trailing newline.
 		out = content
 	}
 	if len(out) > readByteLimit {
-		out = out[:readByteLimit] + "\n...[输出截断，已超64KB]"
+		out = out[:readByteLimit] + "\n...[Output truncated, over 64KB]"
 	}
 	return Result{Output: out}, nil
 }
 
 func runWriteFor(ws []session.Workspace, cwdFn func() (string, error), p, content string) (Result, error) {
 	if strings.TrimSpace(p) == "" {
-		return Result{IsErr: true}, fmt.Errorf("path 为空")
+		return Result{IsErr: true}, fmt.Errorf("path is empty")
 	}
 	abs, err := resolveFor(ws, cwdFn, p)
 	if err != nil {
@@ -334,10 +334,10 @@ func runWriteFor(ws []session.Workspace, cwdFn func() (string, error), p, conten
 
 func runEditFor(ws []session.Workspace, cwdFn func() (string, error), p, oldString, newString string, replaceAll bool) (Result, error) {
 	if strings.TrimSpace(p) == "" {
-		return Result{IsErr: true}, fmt.Errorf("path 为空")
+		return Result{IsErr: true}, fmt.Errorf("path is empty")
 	}
 	if oldString == "" {
-		return Result{IsErr: true}, fmt.Errorf("oldString 为空")
+		return Result{IsErr: true}, fmt.Errorf("oldString is empty")
 	}
 	abs, err := resolveFor(ws, cwdFn, p)
 	if err != nil {
@@ -346,17 +346,17 @@ func runEditFor(ws []session.Workspace, cwdFn func() (string, error), p, oldStri
 	raw, err := os.ReadFile(abs)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return Result{IsErr: true}, fmt.Errorf("文件 %s 不存在，请用 write 新建", abs)
+			return Result{IsErr: true}, fmt.Errorf("File %s does not exist, create it with write first", abs)
 		}
 		return Result{IsErr: true}, err
 	}
 	orig := string(raw)
 	hits := strings.Count(orig, oldString)
 	if hits == 0 {
-		return Result{IsErr: true}, fmt.Errorf("未找到 oldString")
+		return Result{IsErr: true}, fmt.Errorf("oldString not found")
 	}
 	if hits > 1 && !replaceAll {
-		return Result{IsErr: true}, fmt.Errorf("匹配 %d 处，需加 replaceAll 或补更多上下文", hits)
+		return Result{IsErr: true}, fmt.Errorf("Matched %d spots, add replaceAll or more context", hits)
 	}
 	n := 1
 	if replaceAll {
@@ -384,7 +384,7 @@ func renderEditDiff(abs, orig, oldString, newString string, hits int, replaceAll
 		k = hits
 	}
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("edit %s (%d处)\n", abs, k))
+	sb.WriteString(fmt.Sprintf("edit %s (%d spot(s))\n", abs, k))
 	offsets := editOffsets(orig, oldString)
 	if replaceAll && len(offsets) > editDiffMaxHunks {
 		offsets = offsets[:editDiffMaxHunks]
@@ -399,7 +399,7 @@ func renderEditDiff(abs, orig, oldString, newString string, hits int, replaceAll
 		if len(oldString) > 0 {
 			eLine = offsetToLine(starts, off+len(oldString)-1)
 		}
-		sb.WriteString(fmt.Sprintf("@@ 第%d处 第%d行 @@\n", i+1, sLine+1))
+		sb.WriteString(fmt.Sprintf("@@ spot %d, line %d @@\n", i+1, sLine+1))
 		preFrom := sLine - editDiffContext
 		if preFrom < 0 {
 			preFrom = 0
@@ -430,7 +430,7 @@ func renderEditDiff(abs, orig, oldString, newString string, hits int, replaceAll
 		}
 	}
 	if replaceAll && hits > len(offsets) {
-		sb.WriteString(fmt.Sprintf("...还有 %d 处省略\n", hits-len(offsets)))
+		sb.WriteString(fmt.Sprintf("...%d more spot(s) omitted\n", hits-len(offsets)))
 	}
 	return sb.String()
 }
@@ -524,11 +524,11 @@ var errGrepTruncated = errors.New("grep truncated")
 
 func runGrepFor(ws []session.Workspace, cwdFn func() (string, error), pattern, p string, limit int) (Result, error) {
 	if strings.TrimSpace(pattern) == "" {
-		return Result{IsErr: true}, fmt.Errorf("pattern 为空")
+		return Result{IsErr: true}, fmt.Errorf("pattern is empty")
 	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
-		return Result{IsErr: true}, fmt.Errorf("pattern 非法正则: %w", err)
+		return Result{IsErr: true}, fmt.Errorf("pattern is not a valid regex: %w", err)
 	}
 	if limit <= 0 {
 		limit = grepDefaultLimit
@@ -578,7 +578,7 @@ func runGrepFor(ws []session.Workspace, cwdFn func() (string, error), pattern, p
 		}
 	}
 	if truncated {
-		return Result{Output: strings.Join(out, "\n") + fmt.Sprintf("\n...[截断，仅示前%d条]", limit)}, nil
+		return Result{Output: strings.Join(out, "\n") + fmt.Sprintf("\n...[Truncated, showing first %d]", limit)}, nil
 	}
 	return Result{Output: strings.Join(out, "\n")}, nil
 }

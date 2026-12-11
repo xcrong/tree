@@ -167,7 +167,7 @@ func TestEditTool(t *testing.T) {
 	if readBack(p) != "a\nB\nc\nd\ne\nf\ng\n" {
 		t.Fatalf("落盘错误: %q", readBack(p))
 	}
-	if !strings.HasPrefix(r.Output, "edit "+p+" (1处)\n") {
+	if !strings.HasPrefix(r.Output, "edit "+p+" (1 spot(s))\n") {
 		t.Fatalf("首行应为 edit abs (1处)：%q", r.Output)
 	}
 	for _, want := range []string{"- b\n", "+ B\n", "  a\n", "  c\n"} {
@@ -178,13 +178,13 @@ func TestEditTool(t *testing.T) {
 
 	// 0匹配报错。
 	th, _ = newThreadWith("hello\n")
-	if r, err := call(th, "zzz", "y", ""); err == nil || !strings.Contains(err.Error(), "未找到 oldString") {
+	if r, err := call(th, "zzz", "y", ""); err == nil || !strings.Contains(err.Error(), "oldString not found") {
 		t.Fatalf("0匹配应报未找到 oldString: %v %q", err, r.Output)
 	}
 
 	// 多匹配无 replaceAll 报错。
 	th, _ = newThreadWith("x\nx\n")
-	if r, err := call(th, "x", "y", ""); err == nil || !strings.Contains(err.Error(), "匹配 2 处") || !strings.Contains(err.Error(), "replaceAll") {
+	if r, err := call(th, "x", "y", ""); err == nil || !strings.Contains(err.Error(), "Matched 2 spots") || !strings.Contains(err.Error(), "replaceAll") {
 		t.Fatalf("多匹配应报匹配数+replaceAll: %v %q", err, r.Output)
 	}
 
@@ -197,7 +197,7 @@ func TestEditTool(t *testing.T) {
 	if readBack(p) != "y\ny\n" {
 		t.Fatalf("全换落盘错误: %q", readBack(p))
 	}
-	if !strings.Contains(r.Output, "(2处)") {
+	if !strings.Contains(r.Output, "(2 spot(s))") {
 		t.Fatalf("全换首行应记 2处：%q", r.Output)
 	}
 
@@ -241,7 +241,7 @@ func TestReadPagination(t *testing.T) {
 	if err != nil || r.Output != string(raw) {
 		t.Fatalf("小文件应原样返回: %v %q", err, r.Output)
 	}
-	if strings.Contains(r.Output, "[截断") {
+	if strings.Contains(r.Output, "[Truncated") {
 		t.Fatalf("小文件不应带截断标记: %q", r.Output)
 	}
 
@@ -250,7 +250,7 @@ func TestReadPagination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("分页 read 应成功: %v", err)
 	}
-	if !strings.Contains(r.Output, "截断") {
+	if !strings.Contains(r.Output, "Truncated") {
 		t.Fatalf("缺截断提示: %q", r.Output)
 	}
 	if !strings.Contains(r.Output, "line09") || strings.Contains(r.Output, "line10") {
@@ -262,7 +262,7 @@ func TestReadPagination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("中段分页应成功: %v", err)
 	}
-	if !strings.Contains(r.Output, "截断") {
+	if !strings.Contains(r.Output, "Truncated") {
 		t.Fatalf("中段缺截断提示: %q", r.Output)
 	}
 	if !strings.Contains(r.Output, "line05") || !strings.Contains(r.Output, "line09") {
@@ -277,7 +277,7 @@ func TestReadPagination(t *testing.T) {
 	if err != nil || r.IsErr {
 		t.Fatalf("越界 offset 不应报错: %v %q", err, r.Output)
 	}
-	if !strings.Contains(r.Output, "截断") {
+	if !strings.Contains(r.Output, "Truncated") {
 		t.Fatalf("越界应回空+提示: %q", r.Output)
 	}
 
@@ -288,10 +288,10 @@ func TestReadPagination(t *testing.T) {
 	}
 
 	// 到场非 number 报错。
-	if r, err := Execute(ctx, th, "read", `{"path":"big.txt","offset":"bad"}`); err == nil || !strings.Contains(err.Error(), "需 number") {
+	if r, err := Execute(ctx, th, "read", `{"path":"big.txt","offset":"bad"}`); err == nil || !strings.Contains(err.Error(), "needs a number") {
 		t.Fatalf("offset 非 number 应报错: %v %q", err, r.Output)
 	}
-	if r, err := Execute(ctx, th, "read", `{"path":"big.txt","limit":true}`); err == nil || !strings.Contains(err.Error(), "需 number") {
+	if r, err := Execute(ctx, th, "read", `{"path":"big.txt","limit":true}`); err == nil || !strings.Contains(err.Error(), "needs a number") {
 		t.Fatalf("limit 非 number 应报错: %v %q", err, r.Output)
 	}
 
@@ -301,7 +301,7 @@ func TestReadPagination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("大 limit 应钳制不断言错: %v", err)
 	}
-	if !strings.Contains(r.Output, "[截断，共6000行，已示0-5000]") {
+	if !strings.Contains(r.Output, "[Truncated: 6000 lines total, showing 0-5000]") {
 		t.Fatalf("上限应钳 5000: %q", r.Output[len(r.Output)-200:])
 	}
 
@@ -319,7 +319,7 @@ func TestReadPagination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("超大单行应成功: %v", err)
 	}
-	if !strings.Contains(r.Output, "已超64KB") {
+	if !strings.Contains(r.Output, "over 64KB") {
 		t.Fatalf("超大单行应 64KB 兜底: 长度 %d", len(r.Output))
 	}
 	if len(r.Output) > 64<<10+100 {
@@ -427,7 +427,7 @@ func TestGrepTool(t *testing.T) {
 	if got := strings.Count(r.Output, "m.txt:"); got != 10 {
 		t.Fatalf("应示 10 条，实 %d: %q", got, r.Output)
 	}
-	if !strings.Contains(r.Output, "截断") || !strings.Contains(r.Output, "前10条") {
+	if !strings.Contains(r.Output, "Truncated") || !strings.Contains(r.Output, "first 10") {
 		t.Fatalf("缺截断提示: %q", r.Output)
 	}
 

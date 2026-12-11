@@ -203,17 +203,17 @@ func (e *Engine) llmTitle(ctx context.Context, first string, prov providers.Prov
 // 返回子会话快照 + 新 turn 的 taskID。
 func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task string, kind session.ThreadKind) (session.SubThread, string, error) {
 	if strings.TrimSpace(task) == "" {
-		return session.SubThread{}, "", fmt.Errorf("spawn 需要 task 参数")
+		return session.SubThread{}, "", fmt.Errorf("spawn requires a task param")
 	}
 	e.mu.Lock()
 	p, ok := e.threads[threadID]
 	if !ok {
 		if _, okS := e.subThreads[threadID]; okS {
 			e.mu.Unlock()
-			return session.SubThread{}, "", fmt.Errorf("子会话禁止再开子")
+			return session.SubThread{}, "", fmt.Errorf("Sub-sessions cannot spawn children")
 		}
 		e.mu.Unlock()
-		return session.SubThread{}, "", fmt.Errorf("父 Thread %s 不存在", threadID)
+		return session.SubThread{}, "", fmt.Errorf("Parent Thread %s not found", threadID)
 	}
 	if err := p.CanSpawnSubThread(); err != nil {
 		e.mu.Unlock()
@@ -234,7 +234,7 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 	}
 	if kind != session.KindWorker && kind != session.KindScout && kind != session.KindReviewer {
 		e.mu.Unlock()
-		return session.SubThread{}, "", fmt.Errorf("spawn kind 非法：%q，只允许 worker|scout|reviewer", string(kind))
+		return session.SubThread{}, "", fmt.Errorf("Invalid spawn kind %q, only worker|scout|reviewer allowed", string(kind))
 	}
 	tidy := strings.TrimSpace(title)
 	if tidy == "" {
@@ -305,12 +305,12 @@ func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) to
 	var args map[string]any
 	if argsJSON != "" {
 		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-			return tools.Result{Output: fmt.Sprintf("工具参数非 JSON: %v", err), IsErr: true}
+			return tools.Result{Output: fmt.Sprintf("Tool args are not JSON: %v", err), IsErr: true}
 		}
 	}
 	task, _ := args["task"].(string)
 	if strings.TrimSpace(task) == "" {
-		return tools.Result{Output: "spawn 需要 task 参数", IsErr: true}
+		return tools.Result{Output: "spawn requires a task param", IsErr: true}
 	}
 	title, _ := args["title"].(string)
 	kindStr, _ := args["kind"].(string)
@@ -319,7 +319,7 @@ func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) to
 		kind = session.KindWorker
 	}
 	if kind != session.KindWorker && kind != session.KindScout && kind != session.KindReviewer {
-		return tools.Result{Output: fmt.Sprintf("spawn kind 非法：%q，只允许 worker|scout|reviewer", kindStr), IsErr: true}
+		return tools.Result{Output: fmt.Sprintf("Invalid spawn kind %q, only worker|scout|reviewer allowed", kindStr), IsErr: true}
 	}
 	// 子单来源：只走设置工种值（空继承父主），此处不传模型。
 	child, taskID, err := e.SpawnSubThread(ctx, parentID, title, task, kind)
@@ -328,7 +328,7 @@ func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) to
 	}
 	out, err := json.Marshal(map[string]any{"subthreadId": child.ID, "title": child.Title, "taskId": taskID})
 	if err != nil {
-		return tools.Result{Output: fmt.Sprintf("spawn 建子会话 %s 成功但编码失败: %v", child.ID, err), IsErr: true}
+		return tools.Result{Output: fmt.Sprintf("spawn created sub-session %s but encoding failed: %v", child.ID, err), IsErr: true}
 	}
 	return tools.Result{Output: string(out)}
 }

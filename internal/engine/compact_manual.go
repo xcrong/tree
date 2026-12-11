@@ -103,7 +103,7 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 	snapshotBlock := session.Message{
 		Role: "user",
 		Blocks: []session.Block{{Kind: "text", Text: fmt.Sprintf(
-			"【历史快照】\n前 %d 条消息已保存到快照：%s；当前上下文仅保留尾部消息，可继续对话。", split, snapshotPath)}},
+			"[History snapshot]\nFirst %d messages saved to snapshot: %s; current context keeps only tail messages, you may continue.", split, snapshotPath)}},
 	}
 
 	e.mu.Lock()

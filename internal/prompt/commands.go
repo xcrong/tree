@@ -29,8 +29,8 @@ type Command struct {
 // 内置斜杠命令：不读 .md，由输入框直接执行（/new 同 Branch 新建会话，/compact 手动压缩）。
 // 与模板命令区分：ExpandSlash 见这两个名字直接报错，不展开成提示词。
 var builtinCommands = []Command{
-	{Name: "new", Description: "新建同 Branch 会话"},
-	{Name: "compact", Description: "压缩当前会话：默认快照硬切，soft 走 LLM 摘要"},
+	{Name: "new", Description: "Create a new Thread in the same Branch"},
+	{Name: "compact", Description: "Compact current thread: default snapshot hard-cut, soft via LLM summary"},
 }
 
 // ParseSlash 解析用户首段文本是否为斜杠调用：
@@ -112,7 +112,7 @@ func ExpandSlash(ws []session.Workspace, text string) (expanded, cmdName string,
 	}
 	// 内置命令由输入框直接执行，不展开成提示词，避免与同名 .md 模板混淆。
 	if name == "new" || name == "compact" {
-		return "", "", false, fmt.Errorf("/%s 是内置命令，请通过输入框内置动作执行，不作为提示词展开", name)
+		return "", "", false, fmt.Errorf("/%s is a builtin command, run it via the input built-in action, not expanded as a prompt", name)
 	}
 	body, _, found := ResolveCommand(ws, name)
 	if !found {
@@ -121,11 +121,11 @@ func ExpandSlash(ws []session.Workspace, text string) (expanded, cmdName string,
 		for _, c := range avail {
 			names = append(names, "/"+c.Name)
 		}
-		hint := "暂无可用斜杠命令"
+		hint := "No slash commands available"
 		if len(names) > 0 {
-			hint = "可用：" + strings.Join(names, " ")
+			hint = "Available: " + strings.Join(names, " ")
 		}
-		return "", "", false, fmt.Errorf("未知斜杠命令 /%s（%s）", name, hint)
+		return "", "", false, fmt.Errorf("Unknown slash command /%s (%s)", name, hint)
 	}
 	if args != "" {
 		return body + "\n\n<args>\n" + args + "\n</args>", name, true, nil
@@ -223,11 +223,11 @@ func LoadCommands(ws []session.Workspace) string {
 	out := strings.Join(blocks, "\n\n")
 	// 内置命令末尾追加：不读 .md，由输入框直接执行，不走提示词展开。
 	var b strings.Builder
-	b.WriteString("【内置斜杠命令】\n")
+	b.WriteString("[Builtin slash commands]\n")
 	for _, c := range builtinCommands {
-		fmt.Fprintf(&b, "- /%s：%s\n", c.Name, c.Description)
+		fmt.Fprintf(&b, "- /%s: %s\n", c.Name, c.Description)
 	}
-	b.WriteString("/new 与 /compact 由输入框内置动作直接执行（新建会话/手动压缩），不走提示词展开。")
+	b.WriteString("/new and /compact are executed directly by the input built-in actions (new thread / manual compact), never expanded as prompts.")
 	builtinBlock := strings.TrimSpace(b.String())
 	if out == "" {
 		out = builtinBlock
@@ -235,7 +235,7 @@ func LoadCommands(ws []session.Workspace) string {
 		out += "\n\n" + builtinBlock
 	}
 	if len(out) > MaxCommandManifestBytes {
-		out = strings.TrimSpace(TruncateRunes(out, MaxCommandManifestBytes)) + "\n[Commands 清单超过注入上限，后半截断]"
+		out = strings.TrimSpace(TruncateRunes(out, MaxCommandManifestBytes)) + "\n[Commands manifest exceeded injection limit, latter half truncated]"
 	}
 	return out
 }
@@ -296,17 +296,17 @@ func commandBlockForWorkspace(wsPath string, seenFile map[string]bool) string {
 		truncated = true
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "【可用斜杠命令：%s】\n", wsPath)
+	fmt.Fprintf(&b, "[Available slash commands: %s]\n", wsPath)
 	for _, it := range items {
 		if it.desc != "" {
-			fmt.Fprintf(&b, "- /%s：%s\n", it.name, it.desc)
+			fmt.Fprintf(&b, "- /%s: %s\n", it.name, it.desc)
 		} else {
 			fmt.Fprintf(&b, "- /%s\n", it.name)
 		}
 	}
-	b.WriteString("用户以 /name 开头即调用对应命令，后端已展开成全文，按展开后提示执行。")
+	b.WriteString("A user message starting with /name invokes the corresponding command; the backend has expanded it into full text, follow the expanded prompt.")
 	if truncated {
-		fmt.Fprintf(&b, "\n[该仓命令超过 %d 个，只披露前 %d 个]", MaxCommandsPerWorkspace, MaxCommandsPerWorkspace)
+		fmt.Fprintf(&b, "\n[This repo has more than %d commands, showing first %d]", MaxCommandsPerWorkspace, MaxCommandsPerWorkspace)
 	}
 	return strings.TrimSpace(b.String())
 }

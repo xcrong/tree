@@ -67,5 +67,5 @@ func TruncateRunes(s string, maxBytes int) string {
 		}
 		n = i
 	}
-	return strings.TrimSpace(s[:n]) + "\n[AGENTS.md 超过注入上限，后半截断]"
+	return strings.TrimSpace(s[:n]) + "\n[AGENTS.md exceeded injection limit, latter half truncated]"
 }

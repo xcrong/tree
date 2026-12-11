@@ -18,7 +18,7 @@ import (
 // 对齐 pi：工具跑在启动用户 OS 权限上，不做路径沙箱，exec 全放行，以 OS 权限为准。
 func runExecFor(ctx context.Context, ws []session.Workspace, cwdFn func() (string, error), cmd, cwd string) (Result, error) {
 	if strings.TrimSpace(cmd) == "" {
-		return Result{IsErr: true}, fmt.Errorf("cmd 为空")
+		return Result{IsErr: true}, fmt.Errorf("cmd is empty")
 	}
 	if cwd == "" {
 		var err error
@@ -47,9 +47,9 @@ func runExecFor(ctx context.Context, ws []session.Workspace, cwdFn func() (strin
 	output := truncateOutput(out)
 	if ctx.Err() == context.DeadlineExceeded || execCtx.Err() == context.DeadlineExceeded {
 		if output != "" {
-			output += "\n...[执行超时]"
+			output += "\n...[Execution timed out]"
 		} else {
-			output = "...[执行超时]"
+			output = "...[Execution timed out]"
 		}
 		return Result{Output: output, IsErr: true}, nil
 	}
@@ -86,5 +86,5 @@ func truncateOutput(out []byte) string {
 	}
 	r := io.LimitReader(bytes.NewReader(out), execOutputLimit)
 	buf, _ := io.ReadAll(r)
-	return string(buf) + "\n...[输出截断，已超1MB]"
+	return string(buf) + "\n...[Output truncated, over 1MB]"
 }

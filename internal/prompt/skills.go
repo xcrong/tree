@@ -101,7 +101,7 @@ func LoadSkills(ws []session.Workspace) string {
 	}
 	out := strings.Join(blocks, "\n\n")
 	if len(out) > MaxSkillManifestBytes {
-		out = strings.TrimSpace(TruncateRunes(out, MaxSkillManifestBytes)) + "\n[Skills 清单超过注入上限，后半截断]"
+		out = strings.TrimSpace(TruncateRunes(out, MaxSkillManifestBytes)) + "\n[Skills manifest exceeded injection limit, latter half truncated]"
 	}
 	return out
 }
@@ -161,17 +161,17 @@ func skillBlockForWorkspace(wsPath string, seenFile map[string]bool) string {
 		truncated = true
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "【可用 Skills：%s】\n", wsPath)
+	fmt.Fprintf(&b, "[Available Skills: %s]\n", wsPath)
 	for _, it := range items {
 		if it.desc != "" {
-			fmt.Fprintf(&b, "- %s：%s（读 %s 按步骤执行）\n", it.name, it.desc, it.file)
+			fmt.Fprintf(&b, "- %s: %s (read %s and follow the steps)\n", it.name, it.desc, it.file)
 		} else {
-			fmt.Fprintf(&b, "- %s（读 %s 按步骤执行）\n", it.name, it.file)
+			fmt.Fprintf(&b, "- %s (read %s and follow the steps)\n", it.name, it.file)
 		}
 	}
-	b.WriteString("技能按需加载：相关时先读对应 SKILL.md 全文再执行，不要猜。")
+	b.WriteString("Load skills on demand: when relevant, read the corresponding SKILL.md fully before executing, do not guess.")
 	if truncated {
-		fmt.Fprintf(&b, "\n[该仓 skill 超过 %d 个，只披露前 %d 个]", MaxSkillsPerWorkspace, MaxSkillsPerWorkspace)
+		fmt.Fprintf(&b, "\n[This repo has more than %d skills, showing first %d]", MaxSkillsPerWorkspace, MaxSkillsPerWorkspace)
 	}
 	return strings.TrimSpace(b.String())
 }

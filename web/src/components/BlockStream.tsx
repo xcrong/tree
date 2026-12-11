@@ -18,15 +18,21 @@ import LiveMarkdown from "./LiveMarkdown";
 //（Delta 式 `$ name ›`）；spawn 调用在调用位置内联 SubThread 卡（点卡跳 Thread）；done 在 user 消息位置内联一行。
 // 流式期 LiveMarkdown 渲染累积串（半截围栏预览补齐），completed 后全量 React 重渲染接管。
 
-// done 一行提示：从 wake 全文抽“子会话 {id}（{name}）已完成/已失败”，抽不到回退截断 60 字。
-// 后端 wake 主语为“子会话”（T6 名词英文场景下展示 label 统一用子会话；此处不做历史兼容）。
+// done one-line hint: extract "Sub-session {id} ({name}) completed/failed" (or the legacy
+// Chinese "子会话 {id}（{name}）已完成/已失败") from the full wake text; fall back to a
+// 60-char truncation when nothing matches.
 function parseDoneLabel(text: string): { label: string; ok: boolean | null; id: string } {
   const m = text.match(/子会话\s*(\S+?)\s*[（(]\s*(.*?)\s*[）)]\s*已(完成|失败)/);
   if (m) return { label: `子会话 ${m[1]}（${m[2]}）已${m[3]}`, ok: m[3] === "完成", id: m[1] };
+  const me = text.match(/Sub-session\s*(\S+?)\s*[（(]\s*(.*?)\s*[）)]\s*(completed|failed)/i);
+  if (me) {
+    const done = me[3].toLowerCase() === "completed";
+    return { label: `Sub-session ${me[1]} (${me[2]}) ${done ? "completed" : "failed"}`, ok: done, id: me[1] };
+  }
   const first = (text.split("\n")[0] ?? "").replace(/\s+/g, " ").trim() || text.replace(/\s+/g, " ").trim();
   const runes = [...first];
   const label = runes.length > 60 ? runes.join("").slice(0, 60) + "…" : first;
-  const ok = /已失败/.test(text) ? false : /已完成/.test(text) ? true : null;
+  const ok = /已失败|failed/i.test(text) ? false : /已完成|completed/i.test(text) ? true : null;
   return { label, ok, id: "" };
 }
 

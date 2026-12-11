@@ -203,26 +203,26 @@ func renderCompactTranscript(msgs []session.Message) string {
 			case "text", "dispatch", "done":
 				t := b.Text
 				if r := []rune(t); len(r) > 4000 {
-					t = string(r[:4000]) + "\n[…截断…]"
+					t = string(r[:4000]) + "\n[...truncated...]"
 				}
 				sb.WriteString(t)
 				sb.WriteString("\n")
 			case "toolcall":
-				sb.WriteString(fmt.Sprintf("调用 %s %s\n", b.Name, truncCompactArgs(b.Args)))
+				sb.WriteString(fmt.Sprintf("Called %s %s\n", b.Name, truncCompactArgs(b.Args)))
 			case "toolresult":
 				t := b.Text
 				if r := []rune(t); len(r) > 4000 {
-					t = string(r[:4000]) + "\n[…截断…]"
+					t = string(r[:4000]) + "\n[...truncated...]"
 				}
 				if b.IsErr {
-					sb.WriteString("[工具报错] ")
+					sb.WriteString("[Tool error] ")
 				} else {
-					sb.WriteString("[工具结果] ")
+					sb.WriteString("[Tool result] ")
 				}
 				sb.WriteString(t)
 				sb.WriteString("\n")
 			case "image":
-				sb.WriteString("[图片附件已省略]\n")
+				sb.WriteString("[Image attachment omitted]\n")
 			default:
 				if strings.TrimSpace(b.Text) != "" {
 					sb.WriteString(b.Text)
@@ -291,7 +291,7 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	sumMsg, err := prov.Stream(sctx, providers.ChatReq{
 		Model: model,
 		Messages: []providers.Message{
-			{Role: "system", Blocks: []providers.Block{{Kind: "text", Text: "你是会话压缩器。用中文总结以下历史对话，保留：用户目标、关键决策、已完成工作、待办事项、重要文件路径、报错与解法。只输出摘要正文，不寒暄，不超过2000字。"}}},
+			{Role: "system", Blocks: []providers.Block{{Kind: "text", Text: "You are a session compressor. Summarize the following history in English, preserving: user goals, key decisions, completed work, todos, important file paths, errors and fixes. Output only the summary body, no small talk, max 2000 words."}}},
 			{Role: "user", Blocks: []providers.Block{{Kind: "text", Text: transcript}}},
 		},
 		MaxTokens: compactSummaryBudget,
@@ -310,7 +310,7 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	}
 	summaryBlock := session.Message{
 		Role:   "user",
-		Blocks: []session.Block{{Kind: "text", Text: "【历史压缩摘要】\n" + summary}},
+		Blocks: []session.Block{{Kind: "text", Text: "[History summary]\n" + summary}},
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()

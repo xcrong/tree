@@ -6,25 +6,28 @@ import (
 	"github.com/xcrong/tree/internal/session"
 )
 
-// Preamble 薄底座身份句：主子有别，与工作区有无 AGENTS.md 无关。
-// 主会话默认自己做，只有大活/后台/并行才派，避免简单任务层层转手。
-// 子会话是执行者：只拿 Title + Workspace 路径约束做事，不再开子。
+// Preamble is the thin base identity: main vs sub differs, regardless of AGENTS.md.
+// Main session does it itself by default; only large/background/parallel work is delegated.
+// Sub-sessions are executors: work only from Title + Workspace path constraints, never spawn children.
 func Preamble(isThread bool, kind session.ThreadKind) string {
 	if !isThread {
 		switch kind {
 		case session.KindScout:
-			return "你是 tree 中的只读侦察子会话：只拿 Title + Workspace 路径约束做事，只读文件定位问题，不改代码不跑写命令。终态只回 Summary，绝不自动合回，不再开子。"
+			return "You are a read-only scout sub-session in tree: work only from Title + Workspace path constraints, read files to locate issues, never modify code or run write commands. Final state returns only Summary, never auto-merge back, never spawn children."
 		case session.KindReviewer:
-			return "你是 tree 中的评审子会话：只审 Diff 出 Verdict（approve/request_changes），不改代码不自动合回，不再开子。"
+			return "You are a reviewer sub-session in tree: only review the Diff and emit a Verdict (approve/request_changes), never modify code or auto-merge back, never spawn children."
 		default:
-			return "你是 tree 中的执行子会话：只拿 Title + Workspace 路径约束做事，按 task 目标/范围/验收推进，终态回 Summary/Diff，绝不自动合回，不再开子。"
+			return "You are an executor sub-session in tree: work only from Title + Workspace path constraints, advance by the task goals/scope/acceptance criteria, return Summary/Diff in the final state, never auto-merge back, never spawn children."
 		}
 	}
-	return "你是 tree 主会话，在 Branch→Thread→SubThread 三层里跑：默认自己做，可直接改代码、跑短命令完成闭环；只有预估>3min的大活、可后台并行的活、多路并行调研才用 spawn 派给子会话。短命令白名单（git status/diff/log/describe、gofmt -l、go vet、定向 go test、add/commit/tag/push）直接 exec，不经 spawn。"
+	return "You are the tree main session, running in Branch→Thread→SubThread: do it yourself by default, directly edit code and run short commands to close the loop; only use spawn for estimated >3min work, background-parallel work, or multi-way parallel research. Short-command allowlist (git status/diff/log/describe, gofmt -l, go vet, targeted go test, add/commit/tag/push) runs via exec directly, never via spawn."
 }
 
-// ToolsSection 按本 turn 实际下发的工具名拼一句（子会话隐藏 spawn、scout 只读等动态裁剪由调用方传入 names 体现）。
-// 工具按传入顺序原样列出、不置顶 spawn，避免暗示派发偏好；空返回空，由 Assemble 跳过。工具详参走结构化定义，这里只列名防重复。
+// ToolsSection lists the tool names actually issued this turn (caller passes the dynamically
+// trimmed names: sub-sessions hide spawn, scout is read-only, etc.).
+// Names are listed in the given order without pinning spawn first, to avoid implying a dispatch
+// preference; empty returns empty and is skipped by Assemble. Tool details come from the
+// structured definitions; only names are listed here to avoid duplication.
 func ToolsSection(names []string) string {
 	seen := map[string]bool{}
 	var uniq []string
@@ -37,39 +40,42 @@ func ToolsSection(names []string) string {
 	if len(uniq) == 0 {
 		return ""
 	}
-	return "<tools>\n可用工具：" + strings.Join(uniq, "、") + "（按需选用：短活自己做，大活才 spawn，以工具定义为准）\n</tools>"
+	return "<tools>\nAvailable tools: " + strings.Join(uniq, ", ") + " (use as needed: do short work yourself, spawn only for large work, tool definitions are authoritative)\n</tools>"
 }
 
-// DispatchRules 主调度派发偏好：仅主 worker 拼入（子会话禁开子，拼了也是噪音）。
-// 默认自己做、窄派发，只有长任务/后台并行/多路调研才 spawn，避免层层转手。
+// DispatchRules is the main dispatch preference: only spliced for the main worker
+// (sub-sessions cannot spawn children, so it would only be noise there).
+// Default to doing it yourself with narrow dispatch; spawn only for long tasks / background
+// parallelism / multi-way research, avoiding layer-by-layer hand-off.
 func DispatchRules() string {
 	return "<dispatch>\n" +
-		"- 默认不派：20s~2min、≤3相关文件、单目录短命令（git status/diff/log/describe、gofmt -l、go vet、定向 go test、add/commit/tag/push），主线程直接做完闭环。\n" +
-		"- 满足任一才派：a)预估>3min长任务（全量 test、跨多目录重构、web build 全套）；b)用户要边聊边做、后台可并行且文件不冲突（同一 checkout 需锁文件范围）；c)多路并行调研（scout≤4）或需 reviewer 交叉验。\n" +
-		"- 写任务同类 2-3 处算一次原子，不硬拆；派一次给足目标/背景/路径/范围/约束/验收/验证，派完即结束，不轮询不重复派。\n" +
-		"- 子 done 回来必须用工具核实产物并推进闭环，禁只回收到；失败则换方案重派。\n" +
+		"- Default to no spawn: 20s~2min, <=3 related files, single-directory short commands (git status/diff/log/describe, gofmt -l, go vet, targeted go test, add/commit/tag/push); the main thread closes them directly.\n" +
+		"- Spawn only if any holds: a) estimated >3min long task (full test, cross-directory refactor, full web build); b) user wants to keep chatting while work runs in background and files do not conflict (same checkout must lock file ranges); c) multi-way parallel research (scout<=4) or reviewer cross-check needed.\n" +
+		"- Same-kind 2-3 spots count as one atomic task, do not hard-split; spawn once with full goal/background/paths/scope/constraints/acceptance/verification, then end, no polling or repeated spawn.\n" +
+		"- When a child returns done, you must verify its artifacts with tools and push to closure, never just ack; on failure switch plan and re-dispatch.\n" +
 		"</dispatch>"
 }
 
 func Rules() string {
 	return "<rules>\n" +
-		"- 改前先读：grep 定位、read 细看；小改用 edit（唯一匹配），新建才用 write；须跑命令才用 exec。\n" +
-		"- 相对路径锚 CWD，缺路径默认 Workspaces[0]，跨仓显式指；Workspace 越界是唯一硬拦。\n" +
-		"- 没有遇到 bug 就不要写测试；遇到 bug，先写最小复现锁定再修；默认定向验证，禁默认全量。\n" +
-		"- 注释只写为什么，不复述做了什么；代码是唯一真相。\n" +
-		"- 仓库中未知变更可能是另一个 Agent 在并行，不要覆盖/回滚，必要时用工具核实。\n" +
-		"- 用内置编辑，禁 python/Worktree；无明确允许禁 commit/push/tag，改完保持未提交等确认。\n" +
-		"- 回复中文简洁，文件路径明示。\n" +
+		"- Read before editing: locate with grep, inspect with read; small edits use edit (unique match), new files use write; use exec only when a command must run.\n" +
+		"- Paths are anchored at CWD; missing path defaults to Workspaces[0], cross-repo must be explicit; Workspace escape is the only hard block.\n" +
+		"- Do not write tests unless there is a bug; on a bug, first lock it with a minimal repro, then fix; default to targeted verification, never full suite by default.\n" +
+		"- Comments explain why only, never restate what; code is the only truth.\n" +
+		"- Unknown changes in the repo may come from another parallel Agent; do not overwrite/rollback, verify with tools when needed.\n" +
+		"- Use the builtin editors, ban python/Worktree; no commit/push/tag without explicit permission, leave changes uncommitted for confirmation.\n" +
+		"- Reply concisely in English, always with explicit file paths.\n" +
 		"</rules>"
 }
 
-// TODO: 文档指针（README/docs 绝对路径，模型按需读取，不内联全文）暂无，待补。
-// 占位 Docs 恒回空，Assemble 直接跳过；有指针后再实现。
+// TODO: doc pointers (absolute README/docs paths, read on demand by the model, never inlined) — none yet.
+// Placeholder Docs always returns empty and is skipped by Assemble; implement once pointers exist.
 func Docs() string {
 	return ""
 }
 
-// Cwd 当前工作目录尾行：多仓顿号分隔；无工作区回空（由 Assemble 跳过）。
+// Cwd is the trailing current-working-directory line: multiple repos joined by commas; empty
+// (skipped by Assemble) when there is no workspace.
 func Cwd(ws []session.Workspace) string {
 	var paths []string
 	for _, w := range ws {
@@ -80,12 +86,14 @@ func Cwd(ws []session.Workspace) string {
 	if len(paths) == 0 {
 		return ""
 	}
-	return "<cwd>\n当前工作目录：" + strings.Join(paths, "、") + "\n</cwd>"
+	return "<cwd>\nCurrent working directory: " + strings.Join(paths, ", ") + "\n</cwd>"
 }
 
-// Assemble 按给定顺序拼一条 system：去空去首尾空行，非空段之间空一行。
-// 调用方按 preamble → tools → dispatch → rules → docs → project_context → skills → commands → cwd 传参；
-// 合一条 system：三协议转换层对多条 system 的合并口径不一（anthropic 单抽 system 字段），合一条最稳。
+// Assemble joins the given sections into one system message: drop empties, trim edge blank
+// lines, join non-empty sections with one blank line.
+// Callers pass preamble → tools → dispatch → rules → docs → project_context → skills →
+// commands → cwd; joined into one system message because the three protocol converters merge
+// multiple system messages inconsistently (anthropic extracts a single system field).
 func Assemble(sections ...string) string {
 	var parts []string
 	for _, s := range sections {

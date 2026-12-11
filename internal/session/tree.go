@@ -151,69 +151,71 @@ func validThreadKind(k ThreadKind) bool {
 	return k == KindWorker || k == KindScout || k == KindReviewer
 }
 
-// ValidateThread 校验主会话：Kind 必须为 worker/scout/reviewer。
-// 只看 Kind，不看 Status：archived 是封存态，不改变校验语义。
+// ValidateThread checks the main session: Kind must be worker/scout/reviewer.
+// Only Kind is checked, not Status: archived is a seal state and does not change validation semantics.
 func (t *Thread) ValidateThread() error {
 	if t.Kind == "" {
-		return fmt.Errorf("Thread Kind 不能为空")
+		return fmt.Errorf("Thread Kind must not be empty")
 	}
 	if !validThreadKind(t.Kind) {
-		return fmt.Errorf("Thread Kind 非法：%q", string(t.Kind))
+		return fmt.Errorf("Invalid Thread Kind: %q", string(t.Kind))
 	}
 	return nil
 }
 
-// ValidateSubThread 校验子会话：ParentThreadID + Kind 非空，且 Kind 合法。
+// ValidateSubThread checks the sub-session: ParentThreadID + Kind must be non-empty with a valid Kind.
 func (s *SubThread) ValidateSubThread() error {
 	if s.ParentThreadID == "" {
-		return fmt.Errorf("子会话 ParentThreadID 不能为空")
+		return fmt.Errorf("Sub-session ParentThreadID must not be empty")
 	}
 	if s.Kind == "" {
-		return fmt.Errorf("子会话 Kind 不能为空")
+		return fmt.Errorf("Sub-session Kind must not be empty")
 	}
 	if !validThreadKind(s.Kind) {
-		return fmt.Errorf("子会话 Kind 非法：%q", string(s.Kind))
+		return fmt.Errorf("Invalid Sub-session Kind: %q", string(s.Kind))
 	}
 	return nil
 }
 
-// CanSpawnSubThread 只有 worker 能开子，scout/reviewer 禁开。
-// 已归档 Thread 禁开子（须先取消归档）。
+// CanSpawnSubThread: only worker can spawn children; scout/reviewer are denied.
+// Archived Threads cannot spawn (must unarchive first).
 func (t *Thread) CanSpawnSubThread() error {
 	if t.Status == StatusArchived {
-		return fmt.Errorf("已归档会话禁止再开子，请先取消归档")
+		return fmt.Errorf("Archived threads cannot spawn children, unarchive first")
 	}
 	if t.Kind == KindScout || t.Kind == KindReviewer {
-		return fmt.Errorf("%s 禁止再开子", t.Kind)
+		return fmt.Errorf("%s cannot spawn children", t.Kind)
 	}
 	return nil
 }
 
-// DefaultCWD 工具缺路径时用首个 Workspace。只读仅展示，不卡写，以 OS 权限为准。
+// DefaultCWD returns the first Workspace when a tool omits its path. Read-only display only,
+// never blocks writes; OS permissions are authoritative.
 func (t *Thread) DefaultCWD() (string, error) {
 	for _, w := range t.Workspaces {
 		if w.Path != "" {
 			return w.Path, nil
 		}
 	}
-	return "", fmt.Errorf("无 Workspace，跨仓必须显式指路径")
+	return "", fmt.Errorf("No Workspace, cross-repo calls must pass an explicit path")
 }
 
-// DefaultCWD 工具缺路径时用首个 Workspace。只读仅展示，不卡写，以 OS 权限为准。
+// DefaultCWD returns the first Workspace when a tool omits its path. Read-only display only,
+// never blocks writes; OS permissions are authoritative.
 func (s *SubThread) DefaultCWD() (string, error) {
 	for _, w := range s.Workspaces {
 		if w.Path != "" {
 			return w.Path, nil
 		}
 	}
-	return "", fmt.Errorf("无 Workspace，跨仓必须显式指路径")
+	return "", fmt.Errorf("No Workspace, cross-repo calls must pass an explicit path")
 }
 
-// CheckRunningSubThreadLimit 同一 Thread 下同时 running 子会话上限 4，第 5 个拒绝。
-// 无真队列：调用方收到错误请稍后重试（由 UI 提示，不阻塞排队）。
+// CheckRunningSubThreadLimit caps running sub-sessions per Thread at 4; the 5th is rejected.
+// No real queue: callers retry later on rejection (UI hints, never blocks a queue).
 func CheckRunningSubThreadLimit(running int) error {
 	if running >= MaxRunningSubThreads {
-		return fmt.Errorf("同 Thread running 已满 %d，请稍后重试", MaxRunningSubThreads)
+		return fmt.Errorf("Same-Thread running limit reached (%d), retry later", MaxRunningSubThreads)
 	}
 	return nil
 }
