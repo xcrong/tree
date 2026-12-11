@@ -24,9 +24,9 @@ type Registry struct {
 	tools map[string]ToolDef
 }
 
-// NewRegistry 返回 read/list/write/exec/edit/spawn/grep 七工具，均默认放行（无审批）。
+// NewRegistry 返回 read/list/write/exec/edit/spawn/grep/codemode 八工具，均默认放行（无审批）。
 // Parameters 字段名必须与 exec.go Execute 取法一致：
-// read{path,offset,limit}/list{path}/write{path,content}/exec{cmd,cwd,timeout}/edit{path,oldString,newString,replaceAll}/spawn{title,task,kind}/grep{pattern,path,limit}。
+// read{path,offset,limit}/list{path}/write{path,content}/exec{cmd,cwd,timeout}/edit{path,oldString,newString,replaceAll}/spawn{title,task,kind}/grep{pattern,path,limit}/codemode{code}。
 func NewRegistry() *Registry {
 	r := &Registry{tools: map[string]ToolDef{}}
 	r.Register(ToolDef{
@@ -135,6 +135,21 @@ func NewRegistry() *Registry {
 				"limit":   map[string]any{"type": "integer", "description": "Max matches to return, default 50, max 200", "default": 50},
 			},
 			"required": []string{"pattern"},
+		},
+	})
+	// 描述只留固定文案并指向 <codemode> section：声明由 prompt 从注册表 schema 渲染，
+	// 本处再抄一份 TS 副本必然与 section 漂移，故禁止手写副本（section 是唯一真相源）。
+	r.Register(ToolDef{
+		Name:        "codemode",
+		Description: "Run a JS snippet combining many tool calls in one round trip: code is a JS async function body (top-level await and return allowed), nested results stay inside the snippet and only text()/console/return output comes back (throw Error to fail, exit(value) to stop early; if the script emits nothing, nested results are joined and returned). No fs/network/timers/event loop; codemode/spawn inside the snippet are rejected. The full JS surface (tools.* declarations, store/load, and discovery globals ALL_TOOLS/api/searchTools/describeTool/describeNamespace) is rendered in the <codemode> section of the system prompt from the registry schemas — see that section for callable tools and globals.",
+		ReadOnly:    false,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"code": map[string]any{"type": "string", "description": "JS snippet body; top-level await/return allowed; see the <codemode> system section for callable tools and globals"},
+			},
+			"required": []string{"code"},
 		},
 	})
 	return r

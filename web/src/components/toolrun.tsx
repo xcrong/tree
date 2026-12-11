@@ -117,6 +117,15 @@ const rawPreviewOf = (args: string) => collapseWs(args || "").slice(0, 80);
 export function toolHeaderPreview(it: ToolItem): string {
   const a = parseToolArgs(it.args);
   if (!a) {
+    if (it.name === "codemode") {
+      const code = codemodeCode(it);
+      if (!code) return "js";
+      const ops = codemodeOpsOf(code);
+      const first = codemodeFirstLineOf(code);
+      if (ops.length > 0 && first) return `${ops.join("+")} · ${first}`;
+      if (ops.length > 0) return ops.join("+");
+      return first || "js";
+    }
     if (it.name === "edit") {
       const first = (it.output || "").split("\n")[0]?.trim() ?? "";
       if (first.startsWith("edit ")) {
@@ -161,6 +170,16 @@ export function toolHeaderPreview(it: ToolItem): string {
       }
       return collapseWs(strField(a, "task"));
     }
+    case "codemode": {
+      // {code} 包裹无主键可直显，头部给内层调用名单 + 首行，拒绝贴原始 JSON。
+      const code = typeof a.code === "string" ? a.code : "";
+      if (!code.trim()) return "js";
+      const ops = codemodeOpsOf(code);
+      const first = codemodeFirstLineOf(code);
+      if (ops.length > 0 && first) return `${ops.join("+")} · ${first}`;
+      if (ops.length > 0) return ops.join("+");
+      return first || `${code.split("\n").length} lines js`;
+    }
     default:
       return rawPreviewOf(it.args);
   }
@@ -172,6 +191,7 @@ export function toolFullArgsText(it: ToolItem): string | null {
   const a = parseToolArgs(it.args);
   const raw = it.args || "";
   if (!a) {
+    if (it.name === "codemode") return null;
     if (it.name === "edit") return parseEditDiff(it.output) ? null : raw || null;
     return collapseWs(raw).length >= 80 ? raw : null;
   }
@@ -197,6 +217,9 @@ export function toolFullArgsText(it: ToolItem): string | null {
       if (!task) return null;
       return strField(a, "title") || collapseWs(task).length > 80 || task.includes("\n") ? task : null;
     }
+    case "codemode":
+      // code 走 CodemodeView 专区渲染，此处不再贴 JSON 防重复。
+      return null;
     default:
       return collapseWs(raw).length >= 80 ? raw : null;
   }
@@ -211,11 +234,77 @@ export function writeContent(it: ToolItem): string | null {
   return a.content;
 }
 
+// codemode 正文：args 只是 {code} 包裹，展开必须看 code 原文而非转义 JSON，
+// 与 writeContent 同理抽 helper 供头部与正文共用；流式半截 JSON 解析不出时做正则兜底。
+export function codemodeCode(it: ToolItem): string | null {
+  if (it.name !== "codemode") return null;
+  const a = parseToolArgs(it.args);
+  if (a) {
+    const code = a.code;
+    return typeof code === "string" ? code : null;
+  }
+  const m = /"code"\s*:\s*"([\s\S]*)/.exec(it.args || "");
+  if (!m) return null;
+  let frag = m[1].trim();
+  // 截断在半个转义处时先收尾，避免 unescape 丢字符；完整包才去末尾引号。
+  frag = frag.replace(/,\s*}\s*$|\}\s*$/, "").replace(/"\s*$/, "");
+  try {
+    return JSON.parse(`"${frag}"`);
+  } catch {
+    return frag
+      .replace(/\\n/g, "\n")
+      .replace(/\\t/g, "\t")
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, "\\");
+  }
+}
+
+// 内层调用名单：只看 tools.* 与 api("name")，store/load/text/exit 是编排噪音不收。
+const codemodeOpsOf = (code: string): string[] => {
+  const ops: string[] = [];
+  const seen = new Set<string>();
+  const push = (op: string) => {
+    const name = op.trim();
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    ops.push(name);
+  };
+  for (const m of code.matchAll(/tools\.([A-Za-z0-9_]+)\b/g)) push(m[1]);
+  for (const m of code.matchAll(/api\(\s*["']([^"']+)["']/g)) push(m[1]);
+  for (const m of code.matchAll(/api\(\s*\{\s*tool\s*:\s*["']([^"']+)["']/g)) push(m[1]);
+  return ops.slice(0, 4);
+};
+
+// 首个有信息行：跳空行/注释/纯括号，头部才有可读性。
+const codemodeFirstLineOf = (code: string): string => {
+  for (const line of code.split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("//") || t.startsWith("/*") || t.startsWith("*") || /^[{}();,]+$/.test(t)) continue;
+    return collapseWs(t).slice(0, 60);
+  }
+  return "";
+};
+
+function CodemodeView({ code, output }: { code: string | null; output: string }) {
+  return (
+    <>
+      {code !== null && code !== "" && (
+        <div className="codemode-code-wrap">
+          <div className="codemode-label">js</div>
+          <pre className="codemode-code">{code}</pre>
+        </div>
+      )}
+      <pre className="terminal-out">{output || "(empty)"}</pre>
+    </>
+  );
+};
+
 export function ToolItemView({ it, defaultOpen }: { it: ToolItem; defaultOpen: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
   const argPreview = toolHeaderPreview(it);
   const fullArgsText = toolFullArgsText(it);
   const content = writeContent(it);
+  const code = it.name === "codemode" ? codemodeCode(it) : null;
   return (
     <div className={`terminal${it.isErr ? " err" : ""}`}>
       <button
@@ -235,7 +324,9 @@ export function ToolItemView({ it, defaultOpen }: { it: ToolItem; defaultOpen: b
               <code className="cmd-args cmd-args-full">{fullArgsText}</code>
             </div>
           )}
-          {it.name === "edit" ? (
+          {it.name === "codemode" ? (
+            <CodemodeView code={code} output={it.output} />
+          ) : it.name === "edit" ? (
             <EditDiffView output={it.output} />
           ) : content !== null ? (
             <pre className="terminal-out">{content || "(empty)"}</pre>

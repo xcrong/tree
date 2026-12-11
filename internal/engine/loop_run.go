@@ -1,10 +1,8 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -402,11 +400,33 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	for _, t := range tdefs {
 		names = append(names, t.Name)
 	}
+	// codemode 对主/子/scout 一律下发，声明按注册表 schema 动态渲染防漂移；
+	// scout 子会话只声明只读可调工具（执行点 codDispatch 还会再拦一层，声明只是省无效往返）。
+	var callable []tools.ToolDef
+	for _, n := range codemodeCallable {
+		if def, ok := e.registry.Get(n); ok {
+			if isScoutSub && !def.ReadOnly {
+				continue
+			}
+			callable = append(callable, def)
+		}
+	}
+	var allToolDefs []tools.ToolDef
+	if e.registry != nil {
+		allToolDefs = e.registry.List()
+	}
+	codemodeSection := ""
+	for _, n := range names {
+		if n == "codemode" {
+			codemodeSection = prompt.CodemodeSection(callable, allToolDefs)
+			break
+		}
+	}
 	dispatch := ""
 	if canSpawn {
 		dispatch = prompt.DispatchRules()
 	}
-	if sys := prompt.Assemble(prompt.Preamble(isThread, kind), prompt.ToolsSection(names), dispatch, prompt.Rules(), prompt.Docs(), prompt.LoadInstructions(workspaces), prompt.LoadSkills(workspaces), prompt.LoadCommands(workspaces), prompt.Cwd(workspaces)); sys != "" {
+	if sys := prompt.Assemble(prompt.Preamble(isThread, kind), prompt.ToolsSection(names), codemodeSection, dispatch, prompt.Rules(), prompt.Docs(), prompt.LoadInstructions(workspaces), prompt.LoadSkills(workspaces), prompt.LoadCommands(workspaces), prompt.Cwd(workspaces)); sys != "" {
 		out = append([]providers.Message{{
 			Role:   "system",
 			Blocks: []providers.Block{{Kind: "text", Text: sys}},
@@ -518,25 +538,19 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 			pendingAssistant = nil
 			continue
 		}
-		// 写审计（非文件快照）：非 ReadOnly 工具（write/exec/edit）执行前记录调用描述
-		// （call_id/name/args/at），Diff 存的是写审计 JSON（非 unified diff/unified patch，
-		// 供 UI 可读渲染与单测断言），Revert 清即丢审计行，不回滚文件。
+		// codemode 特判：不拿外层 repo 锁、不走外层写审计，内层每次调用走 execWithRepoLock
+		// 细粒度锁（同 goroutine 重入 RWMutex 必死锁），写审计也下沉到每次嵌套调用（auditWriteCall）。
+		if c.Name == "codemode" {
+			res := e.runCodemode(ctx, threadID, c.Args)
+			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, res.Output, res.IsErr)
+			publishFinished(toolMsg, total, ok, first)
+			pendingAssistant = nil
+			continue
+		}
+		// 写审计（非文件快照）：非 ReadOnly 工具（write/exec/edit）执行前记录调用描述，
+		// 口径与片段内嵌套写共用 auditWriteCall（Diff 存写审计 JSON，供 UI/单测断言）。
 		if !e.isReadOnly(c.Name) {
-			var buf bytes.Buffer
-			enc := json.NewEncoder(&buf)
-			enc.SetEscapeHTML(false) // 解 \u0026（& 可读）；args 双重编码保留但可读
-			if err := enc.Encode(map[string]string{"call_id": c.ToolID, "name": c.Name, "args": c.Args, "at": time.Now().UTC().Format(time.RFC3339)}); err == nil {
-				desc := bytes.TrimRight(buf.Bytes(), "\n") // Encoder 尾换行去掉，保持与 Marshal 同口径
-				e.mu.Lock()
-				if tt, ok := e.threads[threadID]; ok {
-					tt.Diff = desc
-					e.saveThreadLocked(tt)
-				} else if ss, ok := e.subThreads[threadID]; ok {
-					ss.Diff = desc
-					e.saveSubThreadLocked(ss)
-				}
-				e.mu.Unlock()
-			}
+			e.auditWriteCall(threadID, c.ToolID, c.Name, c.Args)
 		}
 		res := e.execWithRepoLock(ctx, threadID, c.Name, c.Args)
 		toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, res.Output, res.IsErr)
@@ -548,6 +562,8 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 
 // isReadOnly 查注册表：未知工具按写处理（走互斥串行）。
 // spawn 按读处理：只建子会话，不碰磁盘，不写 Diff，不拿 repo 写锁。
+// codemode 在注册表按写（ReadOnly=false）：runTools 特判绕过外层审计/锁，
+// 因为内层每次调用已单独审计（写）与拿 repo 锁，外层再叠一层只会重复记账或重入死锁。
 func (e *Engine) isReadOnly(name string) bool {
 	if name == "spawn" {
 		return true

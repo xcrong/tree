@@ -54,6 +54,14 @@ type Engine struct {
 
 	// storeDir 会话落盘目录（见 persist.go）；空=未启用，变异点保存为 no-op。
 	storeDir string
+
+	// codestores 是 codemode store()/load() 的跨调用内存层（threadID → key → JSON 值）：
+	// storeDir 非空时经 codemode_<threadID>.json 落盘并懒加载，重启后免丢；
+	// codestoreLoaded 记录已尝试过磁盘加载的会话，防每次调用重读盘。
+	// 独立锁而非复用 e.mu：VM 执行期间不持会话锁，这里只护两张表自身。
+	codestoreMu     sync.Mutex
+	codestores      map[string]map[string]any
+	codestoreLoaded map[string]bool
 }
 
 // runLoop 无迭代上限：直到无工具调用成功、provider 失败或取消才退出。
@@ -68,19 +76,21 @@ func New(p providers.Provider, bus *transport.EventBus, reg *tools.Registry) *En
 		reg = tools.NewRegistry()
 	}
 	return &Engine{
-		threads:       map[string]*session.Thread{},
-		subThreads:    map[string]*session.SubThread{},
-		branches:      map[string]*session.Branch{},
-		running:       map[string]bool{},
-		locks:         map[string]*sync.Mutex{},
-		cancels:       map[string]context.CancelFunc{},
-		repoLocks:     map[string]*sync.RWMutex{},
-		provider:      p,
-		registry:      reg,
-		bus:           bus,
-		providerCache: map[string]providers.Provider{},
-		kindDefaults:  map[session.ThreadKind]ProviderRef{},
-		persisted:     map[string]int{},
+		threads:         map[string]*session.Thread{},
+		subThreads:      map[string]*session.SubThread{},
+		branches:        map[string]*session.Branch{},
+		running:         map[string]bool{},
+		locks:           map[string]*sync.Mutex{},
+		cancels:         map[string]context.CancelFunc{},
+		repoLocks:       map[string]*sync.RWMutex{},
+		provider:        p,
+		registry:        reg,
+		bus:             bus,
+		providerCache:   map[string]providers.Provider{},
+		kindDefaults:    map[session.ThreadKind]ProviderRef{},
+		persisted:       map[string]int{},
+		codestores:      map[string]map[string]any{},
+		codestoreLoaded: map[string]bool{},
 	}
 }
 

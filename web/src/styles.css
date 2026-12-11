@@ -306,6 +306,11 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .terminal-out { margin: var(--tree-space-2) 0 0; padding: 0; white-space: pre-wrap; word-break: break-word; color: var(--tree-term-fg); max-height: 320px; overflow-y: auto; }
 .terminal.err { border-color: var(--tree-status-danger); }
 
+/* codemode 专区：code 与 output 上下分区，code 顶部挂 js 角标，容器复用 terminal 暗面 token */
+.codemode-code-wrap { margin: var(--tree-space-2) 0 0; border: 1px solid var(--tree-term-border); border-radius: var(--tree-radius-md); overflow: hidden; }
+.codemode-label { padding: 2px 8px; font-size: 11px; color: var(--tree-term-dim); border-bottom: 1px solid var(--tree-term-border); }
+.codemode-code { margin: 0; padding: 6px 8px; white-space: pre-wrap; word-break: break-word; color: var(--tree-term-fg); font-family: var(--tree-font-mono); font-size: 12px; line-height: 1.6; max-height: 240px; overflow-y: auto; }
+
 /* edit 内联 diff（toolrun terminal 恒暗面内，只用 --tree-* 语义 token，不写裸色值） */
 .diff { margin: var(--tree-space-2) 0 0; border: 1px solid var(--tree-term-border); border-radius: var(--tree-radius-md); overflow: hidden; font-family: var(--tree-font-mono); font-size: 12px; line-height: 1.6; max-height: 320px; overflow-y: auto; }
 .diff-head { padding: 4px 10px; color: var(--tree-term-dim); white-space: pre-wrap; word-break: break-word; }
