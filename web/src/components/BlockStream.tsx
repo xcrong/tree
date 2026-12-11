@@ -8,6 +8,7 @@ import MessageNav, { type NavItem } from "./MessageNav";
 import { groupBody, groupTitle, planSeg, type GroupSeqItem } from "./segPlan";
 import { BOTTOM_GAP } from "../hooks/useScrollMemory";
 import { shouldShowLive } from "../utils/visible";
+import { liveKey, tailKey } from "../utils/streamKeys";
 import { TreeGrove } from "./TreeCursor";
 import TailInput from "./TailInput";
 import LiveMarkdown from "./LiveMarkdown";
@@ -482,7 +483,7 @@ export default function BlockStream({
         <ThreadHistory thread={thread} childrenById={childrenById} onOpenThread={onOpenThread} />
         {showLive && (
           <LiveMarkdown
-            key={thread.id}
+            key={liveKey(thread.id)}
             text={liveText}
             summary={liveSummary}
             thinking={liveThinking}
@@ -498,7 +499,7 @@ export default function BlockStream({
         )}
         {/* Branch 筐无 loop 不显示输入；此处 thread 恒为非筐（Thread/SubThread），故恒显示。 */}
         {/* 后端草稿兜底刷新/重启：key 跟 thread 走，切 Thread 重挂装内存或后端草稿。 */}
-        <TailInput key={thread.id} threadId={thread.id} sending={sending} onSend={onSend} initialDraft={thread.draft} />
+        <TailInput key={tailKey(thread.id)} threadId={thread.id} sending={sending} onSend={onSend} initialDraft={thread.draft} />
       </div>
       <MessageNav items={navItems} activeId={activeId} onJump={handleJump} />
     </div>
