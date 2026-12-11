@@ -93,9 +93,13 @@ func (e *Engine) recentTranscript(threadID string, maxMsgs, maxRunes int) string
 // buildJudgePrompt 组二判 prompt：英文指令（与仓内 system 同口径）+ 最近 history + 待判末句，
 // 首行只回 CONTINUE/DONE 便于硬解析。v2：显式等待态（等子会话 done、前提未到）判 DONE，
 // 悬置时偏 DONE（子回 done 会自动唤醒父起新 turn，误放行可恢复，误续跑只会空转）。
+// v3：陈述式任务项 + 本轮零工具调用即未完工（th_137“长手写 margin…”误判 DONE 样本），
+// 用 history 里“说话→干活”模式作证；等待态规则不变。
 func buildJudgePrompt(recent, last string) string {
 	return "You are a loop-termination judge for the tree agent. The agent just finished a turn WITHOUT calling any tools.\n" +
-		"Reply CONTINUE if the last reply promises, previews, or implies further verification, investigation, or follow-up work that can and should be done RIGHT NOW with tools in this turn, but was NOT performed (e.g. says it will verify/confirm/check something next).\n" +
+		"Reply CONTINUE if EITHER:\n" +
+		"(a) the last reply promises, previews, or implies further verification, investigation, or follow-up work that can and should be done RIGHT NOW with tools in this turn, but was NOT performed (e.g. says it will verify/confirm/check something next);\n" +
+		"(b) the last reply states a concrete task, fix, or next step - even as a plain statement without promise words (e.g. '统一 X 与 Y', '替换 Z') - with no evidence it was performed. NOTE: this reply made ZERO tool calls this turn, so a task-style statement means the work was announced but NOT executed. Use the history as evidence: if similar steps previously each required tool calls, the same applies here.\n" +
 		"Reply DONE if ANY of these holds:\n" +
 		"- the described work is complete, or the reply is a genuine final summary/report with no pending follow-up;\n" +
 		"- the reply explicitly defers action until an external event (e.g. waiting for a sub-session's done message, or waiting for the user) with nothing actionable left in this turn (waiting state);\n" +
