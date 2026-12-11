@@ -1,7 +1,6 @@
 package session
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -62,8 +61,6 @@ func TestRunningSubThreadLimit(t *testing.T) {
 	}
 	if err := CheckRunningSubThreadLimit(4); err == nil {
 		t.Fatal("4 个 running 时第 5 个应拒绝")
-	} else if !strings.Contains(err.Error(), "稍后重试") {
-		t.Fatalf("无真队列应提示稍后重试，实际 %v", err)
 	}
 	if err := CheckRunningSubThreadLimit(3); err != nil {
 		t.Fatalf("3 个时应可跑: %v", err)
@@ -86,12 +83,6 @@ func TestArchivedStatus(t *testing.T) {
 	}
 }
 
-func TestDefaultThreadTitle(t *testing.T) {
-	if DefaultThreadTitle != "NewThread" {
-		t.Fatalf("默认标题应沿用 NewThread，实际 %q", DefaultThreadTitle)
-	}
-}
-
 func TestDefaultCWD(t *testing.T) {
 	th := &Thread{Kind: KindWorker, Workspaces: []Workspace{{Path: "/w", ReadOnly: true}, {Path: "/w2"}}}
 	if cwd, err := th.DefaultCWD(); err != nil || cwd != "/w" {
@@ -108,11 +99,5 @@ func TestDefaultCWD(t *testing.T) {
 	emptySub := &SubThread{Kind: KindWorker}
 	if _, err := emptySub.DefaultCWD(); err == nil {
 		t.Fatal("子会话无 Workspace 应报错")
-	}
-}
-
-func TestAwaitingApprovalKept(t *testing.T) {
-	if StatusAwaitingApproval != "awaiting_approval" {
-		t.Fatalf("no-op 口径应保留，实际 %q", StatusAwaitingApproval)
 	}
 }

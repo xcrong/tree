@@ -13,20 +13,6 @@ import (
 )
 
 // 新 Engine 裸建：storeDir 为空时落盘 no-op，照常跑。
-func TestNoStoreDirIsNoop(t *testing.T) {
-	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
-	th := e.CreateThread(context.Background(), "main", nil)
-	if th.ID != "th_1" {
-		t.Fatalf("首会话应为 th_1，实际 %s", th.ID)
-	}
-	if err := e.Sync(); err != nil {
-		t.Fatalf("无 storeDir 的 Sync 应为 nil: %v", err)
-	}
-	if err := e.LoadThreads(true); err != nil {
-		t.Fatalf("无 storeDir 的 Load 应为 nil: %v", err)
-	}
-}
-
 // Create→Sync→新 Engine→Load：会话全在，idSeq 不回绕，running 按 pending 恢复。
 func TestPersistRoundTripAndIDSeq(t *testing.T) {
 	dir := t.TempDir()

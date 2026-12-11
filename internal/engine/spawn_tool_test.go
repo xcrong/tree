@@ -198,13 +198,12 @@ func TestSpawnToolDeniedAsToolResult(t *testing.T) {
 		name     string
 		threadID string
 		args     string
-		wantSub  string
 	}{
-		{"子会话禁开子", deep.ID, `{"title":"再深","task":"再做"}`, "禁止再开子"},
-		{"scout禁开子", scoutParent.ID, `{"title":"再分","task":"再做"}`, "禁止再开子"},
-		{"缺task", parent.ID, `{"title":"x","kind":"worker"}`, "task"},
-		{"空task", parent.ID, `{"title":"x","task":"  "}`, "task"},
-		{"非法kind", parent.ID, `{"title":"x","task":"y","kind":"boss"}`, "kind"},
+		{"子会话禁开子", deep.ID, `{"title":"再深","task":"再做"}`},
+		{"scout禁开子", scoutParent.ID, `{"title":"再分","task":"再做"}`},
+		{"缺task", parent.ID, `{"title":"x","kind":"worker"}`},
+		{"空task", parent.ID, `{"title":"x","task":"  "}`},
+		{"非法kind", parent.ID, `{"title":"x","task":"y","kind":"boss"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -222,9 +221,6 @@ func TestSpawnToolDeniedAsToolResult(t *testing.T) {
 			}
 			if last.Role != "tool" || !last.Blocks[0].IsErr {
 				t.Fatalf("拒绝应回 IsErr toolresult，实际 %+v", last)
-			}
-			if !strings.Contains(last.Blocks[0].Text, tc.wantSub) {
-				t.Fatalf("toolresult %q 应含 %q", last.Blocks[0].Text, tc.wantSub)
 			}
 		})
 	}

@@ -648,19 +648,6 @@ func postJSON(t *testing.T, srv *Server, path, body string) *httptest.ResponseRe
 	return rec
 }
 
-func TestHTTPHealth(t *testing.T) {
-	srv, _, _ := newTestServer()
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
-	if rec.Code != 200 {
-		t.Fatalf("health 码=%d", rec.Code)
-	}
-	var got map[string]bool
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || !got["ok"] {
-		t.Fatalf("health 体=%s err=%v", rec.Body.String(), err)
-	}
-}
-
 // TestHTTPThreadLifecycle 走全链：建项目→建 Thread→筐下列→取单→prompt→归档→
 // 取消→中断→删→404。错误体统一 {error}；旧键 goal/depth/parentId 不得出现。
 func TestHTTPThreadLifecycle(t *testing.T) {

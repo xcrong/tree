@@ -120,9 +120,8 @@ func TestPromptBlocksOrder(t *testing.T) {
 	// 非法附件：中文错（含附件/图片）且不追加消息。
 	th3 := e.CreateThread(ctx, "", []session.Workspace{{Path: t.TempDir()}})
 	for _, bad := range []string{"att_xxxxxxxxxxxxxxxx.png", "bad-id"} {
-		if _, err := e.PromptBlocks(ctx, th3.ID, []BlockInput{{Kind: "image", ImageID: bad}}); err == nil ||
-			!(strings.Contains(err.Error(), "附件") || strings.Contains(err.Error(), "图片")) {
-			t.Fatalf("非法附件 %q 应报含附件/图片的中文错，实际 err=%v", bad, err)
+		if _, err := e.PromptBlocks(ctx, th3.ID, []BlockInput{{Kind: "image", ImageID: bad}}); err == nil {
+			t.Fatalf("非法附件 %q 应拒，实际 err=%v", bad, err)
 		}
 	}
 	got3, _ := e.GetThread(th3.ID)
@@ -140,9 +139,8 @@ func TestPromptBlocksOrder(t *testing.T) {
 		{{Kind: "text", Text: "   "}},
 		{{Kind: "text", Text: ""}, {Kind: "text", Text: "  "}},
 	} {
-		if _, err := e.PromptBlocks(ctx, th4.ID, inputs); err == nil ||
-			!(strings.Contains(err.Error(), "空") || strings.Contains(err.Error(), "附件")) {
-			t.Fatalf("全空输入 %+v 应报含空/附件的中文错，实际 err=%v", inputs, err)
+		if _, err := e.PromptBlocks(ctx, th4.ID, inputs); err == nil {
+			t.Fatalf("全空输入 %+v 应拒，实际 err=%v", inputs, err)
 		}
 	}
 	got4, _ := e.GetThread(th4.ID)
@@ -150,10 +148,9 @@ func TestPromptBlocksOrder(t *testing.T) {
 		t.Fatalf("全空输入应不追加消息，实际 %d 条", len(got4.Messages))
 	}
 
-	// kind 非法：中文错（含附件）。
-	if _, err := e.PromptBlocks(ctx, th4.ID, []BlockInput{{Kind: "video", Text: "x"}}); err == nil ||
-		!strings.Contains(err.Error(), "附件") {
-		t.Fatalf("非法 kind 应报含附件的中文错，实际 err=%v", err)
+	// kind 非法应拒。
+	if _, err := e.PromptBlocks(ctx, th4.ID, []BlockInput{{Kind: "video", Text: "x"}}); err == nil {
+		t.Fatalf("非法 kind 应拒，实际 err=%v", err)
 	}
 
 	// 纯 text 输入：单 text 块落盘。

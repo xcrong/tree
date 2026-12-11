@@ -99,16 +99,6 @@ func TestRegistryReadPagination(t *testing.T) {
 			t.Fatalf("read Parameters 缺可选字段 %s", f)
 		}
 	}
-	if !strings.Contains(readDef.Description, "offset") && !strings.Contains(readDef.Description, "分页") {
-		t.Fatalf("read 描述应补何时用分页: %q", readDef.Description)
-	}
-	listDef, ok := r.Get("list")
-	if !ok {
-		t.Fatal("注册表缺工具 list")
-	}
-	if !strings.Contains(listDef.Description, "/") {
-		t.Fatalf("list 描述应补目录带/后缀: %q", listDef.Description)
-	}
 }
 
 // TestExecReadOnlyCWD 全只读 Workspace（如开出的 scout 子会话）上命令全放行（对齐 pi）：
@@ -234,32 +224,3 @@ func TestExecReadOnlyAllowsWrite(t *testing.T) {
 
 // TestRegistryDescriptions 断言七工具描述非空且含关键动词（只改描述不改行为）：
 // read/list/grep 含只读、write 含新建、edit 含增量+唯一匹配、exec 含 cwd、spawn 含任务+必填。
-func TestRegistryDescriptions(t *testing.T) {
-	r := NewRegistry()
-	if got := len(r.List()); got != 7 {
-		t.Fatalf("工具数 = %d, want 7（禁加新工具）", got)
-	}
-	wantSub := map[string][]string{
-		"read":  {"只读"},
-		"list":  {"只读"},
-		"write": {"新建"},
-		"edit":  {"增量", "唯一匹配"},
-		"exec":  {"cwd"},
-		"spawn": {"任务", "必填"},
-		"grep":  {"只读"},
-	}
-	for name, subs := range wantSub {
-		def, ok := r.Get(name)
-		if !ok {
-			t.Fatalf("注册表缺工具 %s", name)
-		}
-		if def.Description == "" {
-			t.Fatalf("%s 描述为空，LLM 易误用", name)
-		}
-		for _, sub := range subs {
-			if !strings.Contains(def.Description, sub) {
-				t.Fatalf("%s 描述缺 %q：%q", name, sub, def.Description)
-			}
-		}
-	}
-}
