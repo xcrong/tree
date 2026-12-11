@@ -186,6 +186,12 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				slog.Info("runLoop 文本回捞工具调用", "thread", threadID, "task", taskID, "calls", len(parsed))
 			}
 		}
+		if len(calls) > 0 {
+			// 去重：调用标记已落成 toolcall 块，原文标记清掉只留自然语言，
+			// 否则 UI 重复展示、历史反复回带浪费 token。无调用时不洗，
+			// 保留失败尝试现场供诊断。
+			msg.Blocks = ScrubAssistantBlocks(msg.Blocks)
+		}
 		assistantMsg, _, assistantOK := e.appendAssistant(threadID, msg)
 		if len(calls) == 0 {
 			// 成功收尾判定与清 running 同一临界区（与 SteerBlocks 跑中追加互斥）：

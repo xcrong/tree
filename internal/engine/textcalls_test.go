@@ -77,3 +77,48 @@ func TestParsePipeSkipsBadAndCaps(t *testing.T) {
 		t.Fatalf("应截断为 %d 个，实际 %d", maxTextCalls, len(got))
 	}
 }
+
+// atem 系 invoke 名是 fn_ 内部 id 时按 code 独占推断 codemode（现场截图形态），
+// id 透传做 ToolID，方便与 to= 目标对上。
+func TestParseAtemFnIDInferCode(t *testing.T) {
+	reg := tools.NewRegistry()
+	closeInvoke := "</atem:invoke" + ">"
+	closeParam := "</atem:parameter" + ">"
+	closeCalls := "</atem:function_calls" + ">"
+	text := "先冒烟。" +
+		"<atem:function_calls>" +
+		"<atem:invoke" + ` name="fn_fc8e5e00bc85">` +
+		"<atem:parameter" + ` name="code">` + `text(1);` + closeParam + closeInvoke + closeCalls
+	got := ParseTextToolCalls(text, reg)
+	if len(got) != 1 || got[0].Name != "codemode" {
+		t.Fatalf("fn_ id + code 应推断 codemode，实际 %+v", got)
+	}
+	if got[0].ToolID != "fn_fc8e5e00bc85" {
+		t.Fatalf("内部 id 应透传做 ToolID，实际 %q", got[0].ToolID)
+	}
+	if m := pipeArgs(t, got[0].Args); m["code"] != "text(1);" {
+		t.Fatalf("参数错误: %v", m)
+	}
+}
+
+// 清洗：回捞/原生并存时原文标记删掉只留自然语言，空块丢弃。
+func TestScrubKeepsProseDropsMarkup(t *testing.T) {
+	closeInvoke := "</atem:invoke" + ">"
+	closeParam := "</atem:parameter" + ">"
+	closeCalls := "</atem:function_calls" + ">"
+	atem := "<atem:function_calls>" +
+		"<atem:invoke" + ` name="fn_abc">` +
+		"<atem:parameter" + ` name="code">` + `text(1);` + closeParam + closeInvoke + closeCalls
+	text := "构建全绿。再做一次冒烟。 to=fn_abc " + atem + " 尾巴留着。" +
+		` <|close|>tool<|sep|>fn_x<|tool|><|sep|>{"name":"exec","arguments":{"cmd":"echo ok"}}`
+	cleaned := ScrubTextToolCalls(text)
+	if strings.Contains(cleaned, "<atem:") || strings.Contains(cleaned, "</atem:") {
+		t.Fatalf("atem 标记应清掉，实际 %q", cleaned)
+	}
+	if strings.Contains(cleaned, "<|close|>") || strings.Contains(cleaned, "<|tool|>") {
+		t.Fatalf("pipe 标记应清掉，实际 %q", cleaned)
+	}
+	if !strings.Contains(cleaned, "构建全绿") || !strings.Contains(cleaned, "尾巴留着") {
+		t.Fatalf("自然语言应保留，实际 %q", cleaned)
+	}
+}
