@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/xcrong/tree/internal/logging"
@@ -18,6 +19,16 @@ import (
 )
 
 // runLoop 核心循环：provider→toolcall→exec→toolresult，直到无工具调用成功、provider 失败或取消。
+// 冒号偷懒续跑：无工具调用且正文以 :/：结尾视为未完工，同 turn 直接再迭代（不注入用户消息，
+// 上一轮 assistant 已落盘，下一轮 buildReq 自然带上）；任一轮真正调工具即清零，连续 maxLazyColonCont 次封顶防空转。
+const maxLazyColonCont = 3
+
+// isLazyColonEnding 判偷懒收尾：TrimSpace 后以半角冒号或全角冒号结尾。
+func isLazyColonEnding(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return strings.HasSuffix(trimmed, ":") || strings.HasSuffix(trimmed, "：")
+}
+
 func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 	loopStart := time.Now()
 	l := e.threadLock(threadID)
@@ -71,7 +82,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		e.wakeParent(threadID, false, "No provider")
 		return
 	}
-	for iter, lastInput, overflowCompacts := 0, 0, 0; ; iter++ {
+	for iter, lastInput, overflowCompacts, lazyStrikes := 0, 0, 0, 0; ; iter++ {
 		if ctx.Err() != nil {
 			slog.Warn("runLoop 迭代前已取消", "thread", threadID, "task", taskID, "iter", iter+1, "elapsed", time.Since(loopStart))
 			e.finishCancel(threadID)
@@ -177,7 +188,10 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			// 本次 buildReq 后有新消息（子唤醒 done/跑中 steer 追加，curLen>base+1，+1 为刚追加的
 			// assistant）则继续同 task 再迭代消费；无则在同一锁内清 running 并置 succeeded，
 			// 此后 steer 追加必走启新 loop 分支，不会插进已收尾的空隙无人消费。
+			// 冒号偷懒续跑：无工具调用且正文以 :/：结尾视为未完工，同 turn 直接再迭代（不注入
+			// 用户消息，上一轮 assistant 已落盘，下一轮 buildReq 自然带上）；连续封顶后按正常成功收尾。
 			// 标题由 runLoop 起手异步精修，此处只存 Summary，不再同步堵 completed。
+			lazy := isLazyColonEnding(msg.Text())
 			e.mu.Lock()
 			if t, ok := e.threads[threadID]; ok {
 				t.Summary = msg.Text()
@@ -185,6 +199,13 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 					e.saveThreadLocked(t)
 					e.mu.Unlock()
 					slog.Info("runLoop 发现新消息继续消费", "thread", threadID, "task", taskID, "base", baseMsgs, "cur", curLen)
+					continue
+				}
+				if lazy && lazyStrikes < maxLazyColonCont {
+					e.saveThreadLocked(t)
+					e.mu.Unlock()
+					lazyStrikes++
+					slog.Info("runLoop 冒号偷懒续跑", "thread", threadID, "task", taskID, "strikes", lazyStrikes)
 					continue
 				}
 				if t.Status != session.StatusArchived {
@@ -200,6 +221,13 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 					e.saveSubThreadLocked(s)
 					e.mu.Unlock()
 					slog.Info("runLoop 发现新消息继续消费", "thread", threadID, "task", taskID, "base", baseMsgs, "cur", curLen)
+					continue
+				}
+				if lazy && lazyStrikes < maxLazyColonCont {
+					e.saveSubThreadLocked(s)
+					e.mu.Unlock()
+					lazyStrikes++
+					slog.Info("runLoop 冒号偷懒续跑", "thread", threadID, "task", taskID, "strikes", lazyStrikes)
 					continue
 				}
 				if s.Status != session.StatusArchived {
@@ -218,6 +246,8 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			e.wakeParent(threadID, true, msg.Text())
 			return
 		}
+		// 任一轮真正调工具即清零冒号连续计数（正常工作一次清空，防误伤正常间隔冒号）。
+		lazyStrikes = 0
 		cont := func() bool {
 			if !assistantOK {
 				return e.runTools(ctx, threadID, taskID, calls, nil)
