@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -115,9 +114,14 @@ func TestExecReadOnlyCWD(t *testing.T) {
 	if r, err := Execute(ctx, th, "exec", `{"cmd":"echo hi"}`); err != nil || !strings.Contains(r.Output, "hi") {
 		t.Fatalf("只读主会话空 cwd exec 应成功: %v %q", err, r.Output)
 	}
-	// 显式 cwd：仅锚定，不做 Scope 校验。输出与 TempDir 的形态跨平台
-	// （Windows 下 sh 的 pwd 与 Go 路径盘符/大小写写法不同），归一化后再比。
-	if r, err := Execute(ctx, th, "exec", `{"cmd":"pwd","cwd":"."}`); err != nil || !sameDir(r.Output, dir) {
+	// 显式 cwd：仅锚定，不做 Scope 校验。在 dir 下放标记文件再相对读：
+	// 跨平台只认“相对路径能解析到该目录”，不比路径串形态（Windows 下
+	// sh 的 pwd 与 Go TempDir 盘符写法不同，串比恒误杀）。
+	markPath := filepath.Join(dir, "cwd_mark.txt")
+	if err := os.WriteFile(markPath, []byte("here"), 0o600); err != nil {
+		t.Fatalf("写 cwd 标记失败: %v", err)
+	}
+	if r, err := Execute(ctx, th, "exec", `{"cmd":"cat cwd_mark.txt","cwd":"."}`); err != nil || !strings.Contains(r.Output, "here") {
 		t.Fatalf("只读主会话显式 cwd exec 应成功: %v %q", err, r.Output)
 	}
 	// 写全放行：只读仅展示，不卡写。
@@ -134,30 +138,6 @@ func TestExecReadOnlyCWD(t *testing.T) {
 	if _, err := ExecuteSubThread(ctx, st, "write", `{"path":"x.txt","content":"w"}`); err != nil {
 		t.Fatalf("只读子会话 write 应允许: %v", err)
 	}
-}
-
-// sameDir 跨平台比较两个目录串：斜杠归一、去尾斜杠，Windows 下再去盘符头
-// （C:/x 与 /c/x 等价）并忽略大小写。空串不成案（防 Contains("", …) 恒真）。
-func sameDir(a, b string) bool {
-	norm := func(s string) string {
-		s = filepath.ToSlash(strings.TrimSpace(s))
-		s = strings.TrimSuffix(s, "/")
-		if len(s) >= 2 && s[1] == ':' {
-			s = s[2:] // C:/x → /x
-		} else if len(s) >= 3 && s[0] == '/' && s[2] == '/' &&
-			(s[1] >= 'a' && s[1] <= 'z' || s[1] >= 'A' && s[1] <= 'Z') {
-			s = s[2:] // /c/x → /x
-		}
-		return s
-	}
-	na, nb := norm(a), norm(b)
-	if nb == "" {
-		return false
-	}
-	if runtime.GOOS == "windows" {
-		na, nb = strings.ToLower(na), strings.ToLower(nb)
-	}
-	return strings.Contains(na, nb)
 }
 
 // TestExecReadOnlyAllowsWrite 只读 Workspace 下 exec 全放行（对齐 pi，以 OS 权限为准）：
