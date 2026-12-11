@@ -232,7 +232,7 @@ func (e *Engine) finishCancel(threadID string) {
 }
 
 // buildReq 把会话历史转统一请求。
-// 首条消息为注入的系统提示（底座 preamble/rules + 本 turn 实发工具 + 各 Workspace 根的 AGENTS.md 包成 project_context + .agents/skills 清单 + cwd，见 internal/prompt）：
+// 首条消息为注入的系统提示（底座 preamble(主子有别)/dispatch(仅主worker)/rules + 本 turn 实发工具 + 各 Workspace 根的 AGENTS.md 包成 project_context + .agents/skills 清单 + commands 清单 + cwd，见 internal/prompt）：
 // 无项目说明时底座照带，模型不裸奔；
 // 三协议转换层均支持 system role（anthropic 单独抽 system 字段）。
 func (e *Engine) buildReq(threadID string) *providers.ChatReq {
@@ -328,13 +328,17 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 		}
 		tdefs = append(tdefs, providers.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
 	}
-	// 首条 system：底座 preamble → 本 turn 实发工具 → rules → docs(TODO 空) → project_context → skills → cwd，
+	// 首条 system：底座 preamble(主子有别) → 本 turn 实发工具(spawn 置顶) → dispatch(仅主 worker) → rules → docs(TODO 空) → project_context → skills → commands → cwd，
 	// 合一条（anthropic 单抽 system 字段，多条合并口径不一）。
 	names := make([]string, 0, len(tdefs))
 	for _, t := range tdefs {
 		names = append(names, t.Name)
 	}
-	if sys := prompt.Assemble(prompt.Preamble(), prompt.ToolsSection(names), prompt.Rules(), prompt.Docs(), prompt.LoadInstructions(workspaces), prompt.LoadSkills(workspaces), prompt.Cwd(workspaces)); sys != "" {
+	dispatch := ""
+	if canSpawn {
+		dispatch = prompt.DispatchRules()
+	}
+	if sys := prompt.Assemble(prompt.Preamble(isThread, kind), prompt.ToolsSection(names), dispatch, prompt.Rules(), prompt.Docs(), prompt.LoadInstructions(workspaces), prompt.LoadSkills(workspaces), prompt.LoadCommands(workspaces), prompt.Cwd(workspaces)); sys != "" {
 		out = append([]providers.Message{{
 			Role:   "system",
 			Blocks: []providers.Block{{Kind: "text", Text: sys}},
