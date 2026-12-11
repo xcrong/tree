@@ -16,6 +16,7 @@ import type { ContextInfo, GitStatusInfo, ProviderInfo, Status, StatusInfo, Thre
 import { profileThinkingOptions, thinkingOptionsForModel } from "../thinking";
 import { normalizeUsage } from "../utils/usage";
 import { StatusBlock } from "./PixelBlock";
+import { log } from "../log";
 
 export type ThemeMode = "light" | "dark" | "system";
 
@@ -25,7 +26,8 @@ export function loadTheme(): ThemeMode {
   try {
     const raw = localStorage.getItem(THEME_KEY);
     return raw === "light" || raw === "dark" ? raw : "system";
-  } catch {
+  } catch (e) {
+    log.warn("theme.load_failed", "主题读取失败，按跟随系统处理", e);
     return "system";
   }
 }
@@ -41,7 +43,8 @@ export function applyTheme(mode: ThemeMode): void {
 export function initTheme(): void {
   try {
     applyTheme(loadTheme());
-  } catch {
+  } catch (e) {
+    log.warn("theme.init_failed", "主题初始化失败，保持跟随系统", e);
     // localStorage 不可用时保持跟随系统
   }
 }
@@ -53,7 +56,8 @@ async function copyText(text: string): Promise<boolean> {
       await navigator.clipboard.writeText(text);
       return true;
     }
-  } catch {
+  } catch (e) {
+    log.debug("clipboard.api_failed", "Clipboard API 写入失败，回退 execCommand 路径", e);
     // 落到下面的回退路径，不直接报失败
   }
   try {
@@ -69,7 +73,8 @@ async function copyText(text: string): Promise<boolean> {
     const ok = document.execCommand("copy");
     ta.remove();
     return ok;
-  } catch {
+  } catch (e) {
+    log.warn("clipboard.copy_failed", "复制最终失败（含回退路径）", e);
     return false;
   }
 }
@@ -666,7 +671,8 @@ export default function StatusBar({
     applyTheme(theme);
     try {
       localStorage.setItem(THEME_KEY, theme);
-    } catch {
+    } catch (e) {
+      log.warn("theme.persist_failed", "主题持久化失败，不影响本次切换", e);
       // 持久化失败不影响本次切换
     }
   }, [theme]);

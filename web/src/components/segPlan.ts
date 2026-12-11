@@ -1,5 +1,6 @@
 import type { Message } from "../types";
 import type { ToolItem } from "./toolrun";
+import { log } from "../log";
 
 // segPlan：ThreadHistory 段内渲染计划纯函数（无 React），折叠组按正文隔断：
 // 两段正文之间的思考+工具（跨多条 assistant 消息）合为一组，遇正文/spawn/孤儿/段尾才 flush。
@@ -12,7 +13,8 @@ export function parseSpawnResult(text: string): { subthreadId: string; title: st
     const sid = r.subthreadId ?? r.subthreadID ?? r.id ?? "";
     const title = r.title ?? "";
     return { subthreadId: typeof sid === "string" ? sid : String(sid ?? ""), title: typeof title === "string" ? String(title ?? "") : String(title ?? "") };
-  } catch {
+  } catch (e) {
+    log.warn("segplan.spawn_result_parse_failed", "spawn 结果解析失败，按无配对处理", e);
     return { subthreadId: "", title: "" };
   }
 }

@@ -9,13 +9,18 @@ const ORDER: Record<LogLevel, number> = { debug: 0, info: 1, warn: 2, error: 3 }
 const LEVEL_KEY = "tree.logLevel";
 const DEDUPE_MS = 30_000;
 const seen = new Map<string, number>();
+let storageUnavailableLogged = false;
+let forwardFailedLogged = false;
 
 function threshold(): LogLevel {
   try {
     const v = localStorage.getItem(LEVEL_KEY);
     if (v === "debug" || v === "info" || v === "warn" || v === "error") return v;
-  } catch {
-    // localStorage 不可用（隐私模式等）：走缺省阈值
+  } catch (e) {
+    if (!storageUnavailableLogged) {
+      storageUnavailableLogged = true;
+      console.debug("[log] localStorage 不可用（隐私模式等），走缺省阈值", e);
+    }
   }
   return import.meta.env.DEV ? "debug" : "info";
 }
@@ -44,10 +49,18 @@ function report(level: LogLevel, event: string, message: string, err?: unknown):
         detail: detailOf(err),
         path: window.location.pathname,
       }),
-    }).catch(() => {
+    }).catch((e) => {
+      if (!forwardFailedLogged) {
+        forwardFailedLogged = true;
+        console.warn("[log] 转发后端失败，后续同类失败不再重复提示", e);
+      }
       // 日志通道自身失败不递归、不打扰用户：后端不可达时这条本就无处可去
     });
-  } catch {
+  } catch (e) {
+    if (!forwardFailedLogged) {
+      forwardFailedLogged = true;
+      console.warn("[log] 转发后端失败，后续同类失败不再重复提示", e);
+    }
     // 同上
   }
 }

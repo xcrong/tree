@@ -1,6 +1,7 @@
 // 尾输入草稿（纯逻辑，不碰 React/TipTap）：按 threadId 存文档 JSON，切 Thread 不丢输入；
 // 图片块的本地上传资源（File + objectURL）按 pid 登记并记所属 thread，切 Thread 不释放，
 // 只有发成功、节点被删（gc）、或该 thread 草稿被丢弃时才 revoke。
+import { log } from "../log";
 // 上传回调在切走后回来时改不到编辑器节点，走 patch() 补写该 thread 的草稿 JSON。
 
 export interface DocNode {
@@ -59,7 +60,8 @@ function revoke(url: string): void {
   if (typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
   try {
     URL.revokeObjectURL(url);
-  } catch {
+  } catch (e) {
+    log.debug("draft.revoke_failed", "释放 objectURL 失败（重复释放可忽略）", e);
     // 忽略重复释放
   }
 }

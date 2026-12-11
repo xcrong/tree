@@ -13,6 +13,7 @@ import {
   toErrorMessage,
   updateProvider,
 } from "../api/client";
+import { log } from "../log";
 import type {
   DefaultsInfo,
   ModelDetailDTO,
@@ -142,6 +143,7 @@ export default function Settings({
       onProvidersChange(ps);
       setListError("");
     } catch (e) {
+      log.warn("settings.providers_load_failed", "供应商列表加载失败", e);
       setListError(toErrorMessage(e));
     }
   }, [onProvidersChange]);
@@ -156,6 +158,7 @@ export default function Settings({
       setDefaultsState(d);
       setDefaultsError("");
     } catch (e) {
+      log.warn("settings.defaults_load_failed", "默认配置加载失败", e);
       setDefaultsError(toErrorMessage(e));
     }
   }, [online]);
@@ -281,6 +284,7 @@ export default function Settings({
       await refreshProviders();
       closeForm();
     } catch (e) {
+      log.warn("settings.provider_save_failed", "供应商保存失败 id=" + (editingId ?? form.id.trim()), e);
       setFormError(toErrorMessage(e));
     } finally {
       setSaving(false);
@@ -299,6 +303,7 @@ export default function Settings({
       await refreshProviders();
       if (editingId === p.id) closeForm();
     } catch (e) {
+      log.warn("settings.provider_delete_failed", "供应商删除失败 id=" + p.id, e);
       setListError(toErrorMessage(e));
       setDeleteArmed(null);
     } finally {
@@ -317,6 +322,7 @@ export default function Settings({
         prev[p.id] === undefined ? { ...prev, [p.id]: [...r.models] } : prev,
       );
     } catch (e) {
+      log.warn("settings.models_fetch_failed", "拉取模型列表失败 id=" + p.id, e);
       setModelsError((m) => ({ ...m, [p.id]: toErrorMessage(e) }));
     } finally {
       setModelsLoading((m) => ({ ...m, [p.id]: false }));
@@ -354,6 +360,7 @@ export default function Settings({
       await refreshProviders();
       setModelsError((m0) => ({ ...m0, [p.id]: "" }));
     } catch (e) {
+      log.warn("settings.models_write_failed", "写入模型档案失败 id=" + p.id, e);
       setModelsError((m0) => ({ ...m0, [p.id]: toErrorMessage(e) }));
     } finally {
       setModelBusy((b) => ({ ...b, [p.id]: false }));
@@ -373,6 +380,7 @@ export default function Settings({
       setDefaultsState(saved);
       setSavedTick(true);
     } catch (e) {
+      log.warn("settings.defaults_save_failed", "默认配置保存失败", e);
       setDefaultsError(toErrorMessage(e));
     } finally {
       setDefaultsSaving(false);

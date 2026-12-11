@@ -166,7 +166,8 @@ export default function TerminalView({
     const fitAndResize = () => {
       try {
         fit.fit();
-      } catch {
+      } catch (e) {
+        log.debug("terminal.fit_failed", "终端尺寸适配失败（容器隐藏时为预期） thread=" + threadId, e);
         return;
       }
       if (wsRef.current?.readyState === WebSocket.OPEN) queueResize(term.cols, term.rows);
@@ -200,7 +201,8 @@ export default function TerminalView({
           };
           try {
             msg = JSON.parse(ev.data) as typeof msg;
-          } catch {
+          } catch (e) {
+            log.warn("terminal.bad_control_frame", "终端控制帧解析失败 thread=" + threadId, e);
             return;
           }
           switch (msg.type) {
@@ -230,6 +232,7 @@ export default function TerminalView({
               if ((msg.sequence ?? -1) !== expectedOutputSeq) {
                 // 输出序号缺口：屏幕状态不可信，丢弃当前连接重连取新 snapshot（不增量补帧）。
                 broken = true;
+                log.warn("terminal.output_seq_gap", "终端输出序号缺口，丢弃连接重连 thread=" + threadId + " expected=" + expectedOutputSeq + " got=" + (msg.sequence ?? -1));
                 term.reset();
                 ws.close();
                 return;
@@ -254,10 +257,11 @@ export default function TerminalView({
         // 具体原因在 onclose 里统一处理（重连/停手），这里不重复写屏；仅 debug 留痕。
         log.debug("terminal.ws_error", `终端 WS 出错 thread=${threadId}`);
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (disposed || wsRef.current !== ws) return;
         wsRef.current = null;
         if (exitedReceived) return; // 正常退出不重连，保留历史与「重开」。
+        log.warn("terminal.ws_closed", "终端 WS 关闭 thread=" + threadId + " code=" + ev.code + " reason=" + (ev.reason || "") + " attempt=" + attempt);
         if (attempt >= RECONNECT_DELAYS.length) {
           setConnState("offline");
           term.write("\r\n[连接中断，点「重连」重试]");
@@ -330,7 +334,8 @@ export default function TerminalView({
     const raf = requestAnimationFrame(() => {
       try {
         fit.fit();
-      } catch {
+      } catch (e) {
+        log.debug("terminal.fit_failed", "终端尺寸适配失败（容器隐藏时为预期）", e);
         return;
       }
       resizeRef.current(term.cols, term.rows);

@@ -3,6 +3,7 @@ import type { Branch, Thread } from "../types";
 import { GrassBlock } from "./PixelBlock";
 import PixelTree from "./PixelTree";
 import { ThreadIcon } from "./ThreadIcon";
+import { log } from "../log";
 
 interface Props {
   /** 项目筐列表：森林文件树根节点，点切筐；选中筐展开挂 Thread。 */
@@ -60,7 +61,8 @@ function loadCollapsed(): Set<string> {
     const raw = localStorage.getItem(COLLAPSED_KEY);
     const arr: unknown = raw ? JSON.parse(raw) : [];
     return new Set(Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : []);
-  } catch {
+  } catch (e) {
+    log.warn("sidebar.collapsed_load_failed", "折叠态读取失败，按全部展开处理", e);
     return new Set([]);
   }
 }
@@ -238,7 +240,8 @@ export default memo(function Sidebar({
       else next.add(id);
       try {
         localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
-      } catch {
+      } catch (e) {
+        log.warn("sidebar.collapsed_save_failed", "折叠态持久化失败，不影响本次折叠", e);
         // 持久化失败不影响折叠本身
       }
       return next;

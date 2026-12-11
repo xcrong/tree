@@ -172,7 +172,8 @@ function swapDoc(ed: Ed, draft: Doc | undefined): void {
     const doc = draft ? ed.schema.nodeFromJSON(draft) : ed.schema.topNodeType.createAndFill();
     if (!doc) throw new Error("empty doc");
     ed.view.updateState(EditorState.create({ doc, plugins: ed.state.plugins }));
-  } catch {
+  } catch (e) {
+    log.warn("input.swap_doc_failed", "编辑器文档重建失败，回退 setContent", e);
     if (draft) ed.commands.setContent(draft, { emitUpdate: false });
     else ed.commands.clearContent();
   }
@@ -261,10 +262,10 @@ export default function TailInput({
       if (!tid) return Promise.resolve();
       const payload = toPersistableDoc(doc);
       return saveThreadDraft(tid, payload as unknown as Record<string, unknown> | null).catch((e: unknown) => {
-        // 静默：下次节流重试，不打断输入；线程已删（404/不存在）则内存草稿一并作废，
-        // 免得对着已删 id 反复 PUT（删会话那一下的刷盘 404 即此类，无害）；其余仅 debug 留痕。
-        if (isThreadGoneError(e)) tailDrafts.drop(tid);
-        else log.debug("input.draft_save_failed", `草稿保存失败（将重试）tid=${tid}`, e);
+        // 不打断输入：下次节流重试；线程已删（404/不存在）则内存草稿一并作废，
+        // 免得对着已删 id 反复 PUT（删会话那一下的刷盘 404 即此类，无害）；其余 warn 留痕转发后端。
+        if (isThreadGoneError(e)) { log.debug("input.draft_save_thread_gone", "草稿保存时会话已删，丢弃内存草稿 tid=" + tid, e); tailDrafts.drop(tid); }
+        else log.warn("input.draft_save_failed", `草稿保存失败（将重试）tid=${tid}`, e);
       });
     }),
   );
@@ -318,7 +319,8 @@ export default function TailInput({
       .then((list) => {
         if (alive) setCmds(list);
       })
-      .catch(() => {
+      .catch((e) => {
+        log.warn("input.commands_load_failed", "斜杠命令列表加载失败 thread=" + threadId, e);
         if (alive) setCmds([]);
       });
     return () => {
@@ -340,7 +342,8 @@ export default function TailInput({
               .then((list) => {
                 if (threadRef.current === tid) setCmds(list);
               })
-              .catch(() => {
+              .catch((e) => {
+                log.warn("input.commands_refresh_failed", "斜杠命令列表刷新失败 thread=" + tid, e);
                 // 拉取失败保持旧列表不动
               });
           }
@@ -448,6 +451,7 @@ export default function TailInput({
         // 节点 src 已换远端：本地预览不再需要，不论节点/草稿还在不在都释放。
         tailDrafts.dropRes(pid);
       } catch (e) {
+        log.warn("input.attachment_upload_failed", "附件上传失败 tid=" + tid, e);
         const msg = e instanceof Error ? e.message : String(e ?? "上传失败");
         applyAttrs(tid, pid, { uploading: false, error: msg });
         // 失败保留资源，重试入口还在。
@@ -554,7 +558,8 @@ export default function TailInput({
     let snapshot: Doc | undefined;
     try {
       snapshot = ed.getJSON() as unknown as Doc;
-    } catch {
+    } catch (e) {
+      log.warn("input.snapshot_failed", "发送前快照取档失败（失败恢复将无快照可回）tid=" + tid, e);
       snapshot = undefined;
     }
     // 先记 suppress：飞行中的全量补拉带回陈旧 draft 不再装回编辑器（见同 thread effect）。
@@ -575,7 +580,8 @@ export default function TailInput({
     let ok = false;
     try {
       ok = await onSendRef.current(blocks);
-    } catch {
+    } catch (e) {
+      log.warn("input.send_threw", "发送回调异常抛出 tid=" + tid, e);
       ok = false;
     }
     if (!ok) {
@@ -602,7 +608,8 @@ export default function TailInput({
         if (sentSuppressRef.current === tid) sentSuppressRef.current = null;
         return;
       }
-    } catch {
+    } catch (e) {
+      log.warn("input.post_send_check_failed", "发送后空文档检查取档失败，按仍空继续清草稿 tid=" + tid, e);
       // 取档失败按仍空处理，继续清
     }
     tailDrafts.drop(tid);
@@ -729,7 +736,8 @@ export default function TailInput({
         const cur = editor.getJSON() as unknown as Doc;
         // 用户已开写（实质内容）：发送后的 suppress 解除，后端装回恢复正常。
         if (hasBlocks(cur)) sentSuppressRef.current = null;
-      } catch {
+      } catch (e) {
+        log.warn("input.suppress_check_failed", "发送抑制判断取档失败，已跳过本次判断", e);
         // 取档失败跳过 suppress 判断
       }
       const full = editor.getText();
@@ -737,7 +745,8 @@ export default function TailInput({
       refreshSlash(first);
       try {
         scheduleBackendDraft(editor.getJSON() as unknown as Doc);
-      } catch {
+      } catch (e) {
+        log.warn("input.draft_schedule_failed", "草稿节流取档失败，跳过本次节流 thread=" + threadRef.current, e);
         // 取档失败跳过本次节流
       }
     };
@@ -761,7 +770,8 @@ export default function TailInput({
       try {
         const cur = editor.getJSON() as unknown as Doc;
         if (hasBlocks(cur)) return;
-      } catch {
+      } catch (e) {
+        log.warn("input.draft_restore_check_failed", "草稿恢复前检查取档失败，跳过本次恢复 thread=" + threadId, e);
         return;
       }
       // 发送后 suppress 期：全量补拉的陈旧 draft 不装回，顺手再排一次清空洗掉它。
@@ -769,7 +779,8 @@ export default function TailInput({
         try {
           const stale = sanitizeLoadedDraft(initialDraftRef.current, threadId);
           if (stale) persistNow(threadId, undefined);
-        } catch {
+        } catch (e) {
+          log.warn("input.stale_draft_clear_failed", "陈旧草稿清理失败 thread=" + threadId, e);
           // 取档失败跳过补清
         }
         return;
@@ -788,7 +799,8 @@ export default function TailInput({
           draftTimer.current = null;
         }
         persistNow(prev.thread, doc);
-      } catch {
+      } catch (e) {
+        log.warn("input.draft_switch_save_failed", "切会话存档取档失败，跳过存档 prevThread=" + prev.thread, e);
         // 取档失败跳过存档
       }
     }
@@ -799,7 +811,8 @@ export default function TailInput({
       // 发送后 suppress 期：重挂载也不装回陈旧 draft，顺手再排一次清空洗掉它。
       try {
         if (sanitizeLoadedDraft(initialDraftRef.current, threadId)) persistNow(threadId, undefined);
-      } catch {
+      } catch (e) {
+        log.warn("input.stale_draft_clear_failed", "重挂载时陈旧草稿清理失败 thread=" + threadId, e);
         // 取档失败跳过补清
       }
     } else swapDoc(editor, sanitizeLoadedDraft(initialDraftRef.current, threadId));
@@ -820,7 +833,8 @@ export default function TailInput({
           draftTimer.current = null;
         }
         persistNow(tid, doc);
-      } catch {
+      } catch (e) {
+        log.warn("input.draft_flush_failed", "卸载/pagehide 刷草稿失败 tid=" + tid, e);
         // 编辑器已销毁则放弃存档
       }
     };

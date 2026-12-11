@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { log } from "../log";
 
 // toolrun：一次工具调用回合（Delta 式 `Ran N commands ›`）。
 // 纯 React 组件，不再依赖 BlockNote 的 createReactBlockSpec。
@@ -96,7 +97,8 @@ export function parseToolArgs(args: string): Record<string, unknown> | null {
   try {
     const v: unknown = JSON.parse(args || "");
     if (v && typeof v === "object" && !Array.isArray(v)) return v as Record<string, unknown>;
-  } catch {
+  } catch (e) {
+    log.debug("toolrun.args_parse_failed", "工具参数解析失败（流式半截为预期），回退原始文本", e);
     // 流式半截 args：解析不出，调用方回退原始截断文本。
   }
   return null;
@@ -250,7 +252,8 @@ export function codemodeCode(it: ToolItem): string | null {
   frag = frag.replace(/,\s*}\s*$|\}\s*$/, "").replace(/"\s*$/, "");
   try {
     return JSON.parse(`"${frag}"`);
-  } catch {
+  } catch (e) {
+    log.debug("toolrun.code_frag_parse_failed", "codemode 代码片段解析失败，回退手工反转义", e);
     return frag
       .replace(/\\n/g, "\n")
       .replace(/\\t/g, "\t")

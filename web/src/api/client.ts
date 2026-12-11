@@ -191,7 +191,8 @@ function toThread(raw: unknown): Thread {
     try {
       const parsed: unknown = JSON.parse(rawDraft);
       if (typeof parsed === "object" && parsed !== null) draft = parsed as Record<string, unknown>;
-    } catch {
+    } catch (e) {
+      log.warn("api.draft_parse_failed", "旧串形草稿解析失败，按无草稿处理", e);
       // 脏草稿按无处理，不污染输入
     }
   } else if (typeof rawDraft === "object" && rawDraft !== null) {
@@ -250,7 +251,7 @@ async function reqTimeout<T>(path: string, init: RequestInit | undefined, ms: nu
   try {
     return await reqInner<T>(path, init, ctl.signal);
   } catch (e) {
-    if (ctl.signal.aborted) throw new Error(`${init?.method ?? "GET"} ${path} 请求超时`);
+    if (ctl.signal.aborted) { log.warn("api.timeout", (init?.method ?? "GET") + " " + path + " 请求超时", e); throw new Error(`${init?.method ?? "GET"} ${path} 请求超时`); }
     throw e;
   } finally {
     window.clearTimeout(timer);
@@ -277,12 +278,14 @@ async function reqInner<T>(path: string, init: RequestInit | undefined, signal: 
         const errText = (body as Record<string, unknown>)["error"];
         if (typeof errText === "string" && errText.trim() !== "") msg = errText;
       }
-    } catch {
+    } catch (e) {
+      log.debug("api.error_body_parse_failed", "错误体非 JSON，回退状态码原文 path=" + path, e);
       // 非 JSON 错误体：回退状态码原文
       try {
         const text = await res.text();
         if (text.trim() !== "") msg = text.trim().slice(0, 300);
-      } catch {
+      } catch (e) {
+        log.debug("api.error_body_read_failed", "错误体读取失败 path=" + path, e);
         // 忽略
       }
     }
@@ -562,11 +565,13 @@ export async function uploadAttachment(threadId: string, file: File | Blob): Pro
         const errText = (body as Record<string, unknown>)["error"];
         if (typeof errText === "string" && errText.trim() !== "") msg = errText;
       }
-    } catch {
+    } catch (e) {
+      log.debug("api.error_body_parse_failed", "附件上传错误体非 JSON，回退状态码原文 thread=" + threadId, e);
       try {
         const text = await res.text();
         if (text.trim() !== "") msg = text.trim().slice(0, 300);
-      } catch {
+      } catch (e2) {
+        log.debug("api.error_body_read_failed", "附件上传错误体读取失败 thread=" + threadId, e2);
         // 忽略
       }
     }

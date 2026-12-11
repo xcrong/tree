@@ -1,3 +1,5 @@
+import { log } from "../log";
+
 // 主视图 Tab 按会话隔离：Thread 固定首位不可关，改动单例，终端多开。
 // 落盘为 { [threadId]: ThreadTabs }；终端 id 只在会话内唯一且自增不复用，
 // 免得关掉再新建时 React 复用旧实例、误接上同一会话的旧 attach。
@@ -85,7 +87,8 @@ export function loadTabsByThread(): Record<string, ThreadTabs> {
     const raw = localStorage.getItem(TABS_BY_THREAD_KEY);
     if (!raw) return {};
     return parseTabsByThread(JSON.parse(raw));
-  } catch {
+  } catch (e) {
+    log.warn("mainview.tabs_load_failed", "主视图 Tab 记忆读取失败，按默认单视图处理", e);
     return {};
   }
 }

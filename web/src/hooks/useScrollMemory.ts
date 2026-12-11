@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { log } from "../log";
 
 // 阅读位置记忆：刷新 / 切会话后回到上次看到的位置。
 // 原本只有「选中哪个会话」被持久化（tree.selectedThreadId），滚动位置一律从 0 开始 ——
@@ -68,7 +69,8 @@ function readAll(): Record<string, ScrollMemo> {
       };
     }
     return (cache = out);
-  } catch {
+  } catch (e) {
+    log.warn("scroll_memory.load_failed", "滚动位置读取失败，退化为仅内存", e);
     // 无痕/禁用存储：退化为仅内存（本次会话内仍可记忆）
     return (cache = {});
   }
@@ -78,7 +80,8 @@ function writeAll(all: Record<string, ScrollMemo>) {
   cache = all;
   try {
     window.localStorage.setItem(KEY, JSON.stringify(all));
-  } catch {
+  } catch (e) {
+    log.warn("scroll_memory.save_failed", "滚动位置持久化失败（配额满/无痕），仅内存保留", e);
     // 配额满/无痕：内存缓存已更新，不阻塞交互
   }
 }

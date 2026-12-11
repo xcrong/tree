@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getGitDiff, toErrorMessage } from "../api/client";
+import { log } from "../log";
 import type { GitDiffInfo } from "../types";
 
 // 工作区改动（主视图「改动」Tab）：未暂存 + 已暂存统一 diff 按文件折叠，未跟踪只列路径。
@@ -147,6 +148,7 @@ export default function GitDiffView({ threadId }: { threadId: string }) {
         })
         .catch((e) => {
           if (seq !== seqRef.current) return;
+          log.warn("git_diff.load_failed", "Git diff 加载失败 thread=" + threadId, e);
           setError(toErrorMessage(e));
         })
         .finally(() => {

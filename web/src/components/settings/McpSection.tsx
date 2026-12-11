@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { getMCPServers, toErrorMessage } from "../../api/client";
+import { log } from "../../log";
 import type { MCPServerInfo } from "../../types";
 
 export default function McpSection({ online }: { online: boolean }) {
@@ -20,6 +21,7 @@ export default function McpSection({ online }: { online: boolean }) {
       setServers(await getMCPServers());
       setError("");
     } catch (e) {
+      log.warn("settings.mcp_load_failed", "MCP 服务器列表加载失败", e);
       setError(toErrorMessage(e));
       setServers(null);
     }

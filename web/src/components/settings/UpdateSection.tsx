@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { fetchVersion, performUpdate, rollback, toErrorMessage } from "../../api/client";
+import { log } from "../../log";
 import type { VersionInfo } from "../../types";
 
 export default function UpdateSection({ online }: { online: boolean }) {
@@ -25,6 +26,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
       try {
         setInfo(await fetchVersion(force));
       } catch (e) {
+        log.warn("settings.update_check_failed", "检查更新失败", e);
         setError(toErrorMessage(e));
       } finally {
         setLoading(false);
@@ -62,6 +64,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
       setNotice("更新成功，正在重启，稍后手动刷新页面。");
       await load(true);
     } catch (e) {
+      log.warn("settings.update_apply_failed", "在线更新失败", e);
       setError(toErrorMessage(e));
     } finally {
       setUpdating(false);
@@ -79,6 +82,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
       setNotice((r.message || "已回滚到上版") + "，正在重启，稍后手动刷新页面。");
       await load(true);
     } catch (e) {
+      log.warn("settings.update_rollback_failed", "回滚失败", e);
       setError(toErrorMessage(e));
     } finally {
       setRolling(false);

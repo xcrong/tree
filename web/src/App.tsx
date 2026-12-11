@@ -69,7 +69,8 @@ function loadStored(key: string): string {
   try {
     const v = localStorage.getItem(key);
     return typeof v === "string" ? v : "";
-  } catch {
+  } catch (e) {
+    log.warn("storage.read_failed", "本地存储读取失败，返回空 key=" + key, e);
     return "";
   }
 }
@@ -79,7 +80,8 @@ function loadStoredList(key: string): string[] {
     const raw = localStorage.getItem(key);
     const arr: unknown = raw ? JSON.parse(raw) : [];
     return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : [];
-  } catch {
+  } catch (e) {
+    log.warn("storage.list_read_failed", "本地存储列表解析失败，返回空 key=" + key, e);
     return [];
   }
 }
@@ -183,21 +185,24 @@ export default function App() {
   useEffect(() => {
     try {
       localStorage.setItem(OPEN_BRANCHES_KEY, JSON.stringify(openBranchIds));
-    } catch {
+    } catch (e) {
+      log.warn("storage.write_failed", "展开态持久化失败，不影响本次展开 key=" + OPEN_BRANCHES_KEY, e);
       // 忽略无痕/禁用存储
     }
   }, [openBranchIds]);
   useEffect(() => {
     try {
       localStorage.setItem(SIDEBAR_KEY, sidebarOpen ? "1" : "0");
-    } catch {
+    } catch (e) {
+      log.warn("storage.write_failed", "侧栏开合持久化失败，不影响本次切换 key=" + SIDEBAR_KEY, e);
       // 忽略无痕/禁用存储
     }
   }, [sidebarOpen]);
   useEffect(() => {
     try {
       localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
-    } catch {
+    } catch (e) {
+      log.warn("storage.write_failed", "侧栏宽度持久化失败，不影响本次拖拽 key=" + SIDEBAR_WIDTH_KEY, e);
       // 忽略无痕/禁用存储
     }
   }, [sidebarWidth]);
@@ -207,14 +212,16 @@ export default function App() {
       // 旧版本的单值模型已失效：留着只会让回退版本读到错结构的记忆，顺手清掉。
       localStorage.removeItem("tree.mainViewByThread");
       localStorage.removeItem("tree.mainView");
-    } catch {
+    } catch (e) {
+      log.warn("storage.write_failed", "主视图 Tab 持久化/旧键清理失败，不影响本次切换 key=" + TABS_BY_THREAD_KEY, e);
       // 忽略无痕/禁用存储
     }
   }, [tabsByThread]);
   useEffect(() => {
     try {
       if (selectedThreadId) localStorage.setItem(SEL_THREAD_KEY, selectedThreadId);
-    } catch {
+    } catch (e) {
+      log.warn("storage.write_failed", "选中会话持久化失败，不影响本次选中 key=" + SEL_THREAD_KEY, e);
       // 忽略无痕/禁用存储
     }
   }, [selectedThreadId]);
@@ -301,7 +308,7 @@ export default function App() {
   usePolling(online && !!selectedThreadId, 5000, selectedThreadId, (current) => {
     getGitStatus(selectedThreadId)
       .then((g) => { if (current()) setGitStatus(g.isGit ? g : null); })
-      .catch(() => {});
+      .catch((e) => log.warn("app.git_status_poll_failed", "Git 状态轮询失败，保留旧值 thread=" + selectedThreadId, e));
   });
 
   // 底栏容量轮询：与 git 段同节奏。后端契约未上线前请求可能 404/501：
@@ -309,7 +316,7 @@ export default function App() {
   usePolling(online && !!selectedThreadId, 5000, selectedThreadId, (current) => {
     getThreadContext(selectedThreadId)
       .then((c) => { if (current()) setCtxInfo(c); })
-      .catch(() => {});
+      .catch((e) => log.warn("app.context_poll_failed", "底栏容量轮询失败，保留旧值 thread=" + selectedThreadId, e));
   });
 
   // 推拉结果 5s 自动消失：新结果重开计时，旧 timer 清掉防串台。
@@ -333,6 +340,7 @@ export default function App() {
         if (r.git) setGitStatus(r.git.isGit ? r.git : null);
         setGitNotice({ ok: true, text: r.message });
       } catch (e) {
+        log.warn("app.git_action_failed", "Git 推拉失败 kind=" + kind + " thread=" + selectedThreadId, e);
         setGitNotice({ ok: false, text: toErrorMessage(e) });
       } finally {
         gitBusyRef.current = null;
@@ -353,12 +361,13 @@ export default function App() {
         await getHealth();
         const [brs, ps] = await Promise.all([
           listBranches(),
-          listProviders().catch((): ProviderInfo[] => []),
+          listProviders().catch((e): ProviderInfo[] => { log.warn("app.providers_load_failed", "启动供应商列表加载失败，按空列表继续", e); return []; }),
         ]);
         try {
           const d = await getDefaults();
           if (!cancelled) setDefaults(d);
-        } catch {
+        } catch (e) {
+          log.warn("app.defaults_load_failed", "启动默认配置加载失败，子会话回落父主模型", e);
           // 默认配置拉不到不阻塞启动，子会话回落走父主模型
         }
         if (cancelled) return;
@@ -381,7 +390,8 @@ export default function App() {
               ].filter((id) => id !== "");
         try {
           localStorage.removeItem("tree.selectedBranchId");
-        } catch {
+        } catch (e) {
+          log.warn("storage.remove_failed", "旧选中筐键清理失败 key=tree.selectedBranchId", e);
           // 忽略无痕/禁用存储
         }
         if (cancelled) return;
@@ -394,7 +404,8 @@ export default function App() {
               const s = await loadBranchFullThreads(brs.find((b) => b.id === id));
               loadedRef.current.add(id);
               return s;
-            } catch {
+            } catch (e) {
+              log.warn("app.branch_summaries_load_failed", "单筐摘要加载失败，保持未加载态 branch=" + id, e);
               return [];
             }
           }),
@@ -407,7 +418,7 @@ export default function App() {
           .then((v) => {
             if (!cancelled && v.hasUpdate) setHasUpdate(true);
           })
-          .catch(() => {});
+          .catch((e) => log.warn("app.update_check_failed", "启动更新检查失败，不打扰用户", e));
         const storedThread = loadStored(SEL_THREAD_KEY);
         if (storedThread && full.some((t) => t.id === storedThread)) {
           setSelectedThreadId(storedThread);
@@ -415,7 +426,8 @@ export default function App() {
           const visible = full.filter((t) => t.status !== "archived");
           setSelectedThreadId((visible.length > 0 ? visible[0] : full[0])?.id ?? "");
         }
-      } catch {
+      } catch (e) {
+        log.error("app.startup_failed", "启动初始化失败，进入离线空态", e);
         if (!cancelled) {
           setOnline(false);
           setBackendText(OFFLINE_BACKEND);
@@ -538,6 +550,7 @@ export default function App() {
       setBackendText("connected（/api）");
       return nb;
     } catch (e) {
+      log.warn("app.create_branch_failed", "新建项目失败", e);
       setBackendText(`新建项目失败：${toErrorMessage(e)}`);
       return null;
     } finally {
@@ -577,6 +590,7 @@ export default function App() {
       setBackendText("connected（/api）");
       return true;
     } catch (e) {
+      log.warn("app.create_thread_failed", "新建会话失败 branch=" + bid, e);
       setBackendText(`新建失败：${toErrorMessage(e)}`);
       return false;
     }
@@ -617,6 +631,7 @@ export default function App() {
       try {
         await deleteBranch(branchId);
       } catch (e) {
+        log.warn("app.delete_branch_failed", "删除项目失败 branch=" + branchId, e);
         setBackendText(`删除项目失败：${toErrorMessage(e)}`);
         return;
       }
@@ -706,6 +721,7 @@ export default function App() {
           const updated = await setThreadProvider(selectedThreadId, next.provider, next.model, next.thinkingEffort ?? "");
           setThreads((prev) => replaceThread(prev, updated));
         } catch (e) {
+          log.warn("app.thinking_effort_failed", "思考强度修改失败 thread=" + selectedThreadId, e);
           setBackendText(`思考强度未改：${toErrorMessage(e)}`);
         }
         return;
@@ -725,6 +741,7 @@ export default function App() {
             const updated = await setThreadProvider(selectedThreadId, info.id, infoModel, next.thinkingEffort ?? "");
             setThreads((prev) => replaceThread(prev, updated));
           } catch (e) {
+            log.warn("app.session_model_failed", "会话模型修改失败 thread=" + selectedThreadId + " provider=" + info.id + " model=" + infoModel, e);
             setBackendText(`会话模型未改：${toErrorMessage(e)}`);
             return;
           }
@@ -761,6 +778,7 @@ export default function App() {
           setBackendText(`已压缩：${r.mode} ${r.before} → ${r.after} 条`);
           return true;
         } catch (e) {
+          log.warn("app.compact_failed", "compact 失败 thread=" + selected.id + " mode=" + (mode ?? "snapshot"), e);
           setBackendText(`compact 失败：${toErrorMessage(e)}`);
           return false;
         }
@@ -786,6 +804,7 @@ export default function App() {
         setThreads((prev) => replaceThread(prev, fresh));
         return true;
       } catch (e) {
+        log.warn("app.prompt_failed", (isSteer ? "steer" : "prompt") + " 失败 thread=" + selected.id, e);
         const msg = toErrorMessage(e);
         setBackendText(`${isSteer ? "steer" : "prompt"} 失败：${msg}`);
         return false;
@@ -804,6 +823,7 @@ export default function App() {
     try {
       await interruptThread(selected.id);
     } catch (e) {
+      log.warn("app.stop_failed", "停止失败 thread=" + selected.id, e);
       setBackendText(`停止失败：${toErrorMessage(e)}`);
     } finally {
       setStopping(false);
