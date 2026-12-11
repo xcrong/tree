@@ -1,5 +1,5 @@
 // 像素方块资产族：GrassBlock 草方块（Branch 图标）＋ StatusBlock 状态方块（底栏）。
-// 造型照搬 web/prototype/pixel-tree.html 的 grassBlock()（12×9、seed 5/9）与状态方块七态：
+// 造型为 grassBlock()（12×9、seed 5/9）与状态方块七态：
 // 顶面 2 行草 + 侧面土三档噪点；状态只画纯色 rect（禁 rgba／裸 hex，形状即语义）。
 // 写法对齐 PixelTree.tsx：确定性 hash、色一律走 --tree-px-*／--tree-status-*、模块级预计算、
 // shapeRendering="crispEdges"、aria-hidden（语义交给外层 span 的 role/aria-label）。
@@ -46,9 +46,10 @@ function buildGrass(): Block {
     for (let x = 0; x < GRASS_W; x++) {
       let fill: string;
       if (y < 2) {
-        // 顶面 2 行草：首行噪点亮格，读起来像草皮
+        // 顶面 2 行草：三档噪点（暗／中／亮）读起来像草皮
+        const gh = hash(x, y, 5);
         fill =
-          y === 0 && hash(x, y, 5) > 0.6 ? "var(--tree-px-grass-hi)" : "var(--tree-px-grass)";
+          gh < 0.25 ? "var(--tree-px-grass-lo)" : gh > 0.75 ? "var(--tree-px-grass-hi)" : "var(--tree-px-grass)";
       } else {
         // 侧面土：三档噪点（暗 / 中 / 亮）伪造土层颗粒
         const h = hash(x, y, 9);

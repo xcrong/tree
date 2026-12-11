@@ -18,7 +18,7 @@ export default function MessageNav({
 }) {
   if (items.length === 0) return null;
   return (
-    <nav className="msg-nav msg-nav-panel" aria-label="用户消息目录">
+    <nav className="msg-nav" aria-label="用户消息目录">
       {items.map((it) => {
         const isActive = it.id === activeId;
         return (

@@ -400,7 +400,7 @@ export default function Settings({
   const sysNav = filterNav(NAV_SYS);
 
   return (
-    <div className="set-wrap set-delta">
+    <div className="set-wrap">
       <div className="set-delta-layout">
         <aside className="set-delta-side" aria-label="设置导航">
           <div className="set-delta-search">

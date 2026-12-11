@@ -7,7 +7,8 @@
  * @media (prefers-color-scheme: dark) 块，只覆盖“无 data-theme”的根）。
  * 想锁浅色：html[data-theme="light"]（回落块会自动让路）。
  * 旧变量（--bg/--panel/--border/--text/--dim/--accent/--s1..s5/--set-*）
- * 全部保留为兼容别名：浅色值与原来一字不差，深色自动切换，现有组件不闪断。
+ * 已退场删除（styles.css/tsx 零引用），新代码只用 --tree-* 语义 token。
+ * --tree-delay / --tree-sidebar-width 由运行时内联定义，不在此文件声明。
  * 设计语言：纸 + 墨 + 苔——浅色纸面微暖、深色墨绿黑（非纯黑），
  * 主行动色沿用树蓝 #2f6feb，苔绿作状态点缀。字体只用系统栈。
  * ========================================================================== */
@@ -16,37 +17,35 @@
   color-scheme: light;
 
   /* —— 颜色：底 / 面 —— */
-  --tree-bg-base: #fafafa;            /* 页底（旧 --bg 同值） */
-  --tree-bg-panel: #fff;              /* 侧栏 / 卡片 / 弹窗（旧 --panel 同值） */
-  --tree-bg-warm: #f4f1ea;            /* 纸面微暖（点缀用，默认不铺底） */
+  --tree-bg-base: #fafafa;            /* 页底 */
+  --tree-bg-panel: #fff;              /* 侧栏 / 卡片 / 弹窗 */
   --tree-bg-hover: #f2f5ff;           /* 行 hover */
   --tree-bg-active: #eef3ff;         /* 行 active / dispatch 底 */
-  --tree-border: #e5e5e5;             /* 分隔线（旧 --border 同值） */
+  --tree-border: #e5e5e5;             /* 分隔线 */
 
   /* —— 颜色：文 —— */
-  --tree-text-primary: #1a1a1a;       /* 正文（旧 --text 同值） */
+  --tree-text-primary: #1a1a1a;       /* 正文 */
   --tree-text-secondary: #444;        /* 引用 / 推理正文 */
-  --tree-text-dim: #888;              /* 弱文案（旧 --dim 同值） */
+  --tree-text-dim: #888;              /* 弱文案 */
   --tree-text-faint: #999;            /* 流式 thinking 等最弱一档 */
 
   /* —— 颜色：行动 / 点缀 —— */
-  --tree-accent: #2f6feb;             /* 树蓝主行动色（旧 --accent 同值） */
+  --tree-accent: #2f6feb;             /* 树蓝主行动色 */
   --tree-accent-soft-bg: #eef3ff;     /* 淡蓝底（active / badge-up） */
   --tree-accent-soft-border: #c7d8ff; /* 淡蓝边 */
-  --tree-accent-hover-bg: #f2f5ff;    /* 按钮 hover 底 */
   --tree-accent-press-bg: #e2e8ff;    /* 按钮 hover 深一档 */
   --tree-moss: #4c7a57;               /* 苔绿：次级点缀（年轮 / 枝干意象） */
 
   /* —— 颜色：像素树资产（叶三点绿咬合 --tree-moss，木两阶，地块四色） ——
    * 2D 里伪造体素体积靠这组明暗阶 + 抖动噪点；色值只在 tokens 定义，组件禁裸 hex。 */
   --tree-px-leaf-hi: #7aa87f;         /* 叶受光面（左上） */
-  --tree-px-leaf: #4c7a57;            /* 叶主色（= --tree-moss） */
+  --tree-px-leaf: var(--tree-moss);    /* 叶主色（真引用 --tree-moss，值恒等） */
   --tree-px-leaf-lo: #35563d;         /* 叶背光 / 轮廓 */
   --tree-px-wood-hi: #8a6d4a;         /* 树干受光线 */
   --tree-px-wood: #6b5238;            /* 树干主色 */
   --tree-px-wood-lo: #4a3a28;         /* 树干暗缝 */
   --tree-px-grass-hi: #6f9a72;        /* 草方块顶面亮 */
-  --tree-px-grass: #4c7a57;           /* 草方块顶面 */
+  --tree-px-grass: var(--tree-moss);   /* 草方块顶面（真引用 --tree-moss，值恒等） */
   --tree-px-grass-lo: #35563d;        /* 草方块顶面暗 */
   --tree-px-dirt-hi: #8a6d4a;         /* 土亮 */
   --tree-px-dirt: #6b5238;            /* 土中 */
@@ -76,6 +75,7 @@
   /* —— 字体（只用系统栈） —— */
   --tree-font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --tree-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --tree-font-2xs: 11px;
   --tree-font-xs: 12px;
   --tree-font-sm: 13px;
   --tree-font-md: 14px;
@@ -96,7 +96,6 @@
   --tree-radius-xl: 10px;
 
   /* —— 阴影 —— */
-  --tree-shadow-sm: 0 1px 2px rgba(26, 26, 26, 0.08);
   --tree-shadow-md: 0 4px 12px rgba(26, 26, 26, 0.1);
   --tree-shadow-lg: 0 12px 32px rgba(26, 26, 26, 0.16);
 
@@ -107,26 +106,6 @@
   --tree-focus-ring: 0 0 0 2px rgba(47, 111, 235, 0.25);
   --tree-selection-bg: rgba(47, 111, 235, 0.18);
 
-  /* —— 兼容别名（浅色与旧值一字不差；深色由高优先级块覆盖） —— */
-  --bg: var(--tree-bg-base);
-  --panel: var(--tree-bg-panel);
-  --border: var(--tree-border);
-  --text: var(--tree-text-primary);
-  --dim: var(--tree-text-dim);
-  --accent: var(--tree-accent);
-  --s1: var(--tree-space-1);
-  --s2: var(--tree-space-2);
-  --s3: var(--tree-space-3);
-  --s4: var(--tree-space-4);
-  --s5: var(--tree-space-5);
-  --set-danger: var(--tree-status-danger);
-  --set-danger-bg: var(--tree-status-danger-bg);
-  --set-ok: var(--tree-status-ok);
-  --set-ok-bg: var(--tree-status-ok-bg);
-  --set-up-bg: var(--tree-accent-soft-bg);
-  --set-radius: var(--tree-radius-lg);
-  --set-radius-s: var(--tree-radius-md);
-  --set-mono: var(--tree-font-mono);
 }
 
 /* 深色：墨绿黑（非纯黑），纸暖 → 墨，树蓝提亮保对比 */
@@ -135,7 +114,6 @@ html[data-theme="dark"] {
 
   --tree-bg-base: #0e1310;
   --tree-bg-panel: #151b17;
-  --tree-bg-warm: #1a211c;
   --tree-bg-hover: #1d2620;
   --tree-bg-active: #18263e;
   --tree-border: #2b352e;
@@ -148,19 +126,18 @@ html[data-theme="dark"] {
   --tree-accent: #6b9bff;
   --tree-accent-soft-bg: #16233d;
   --tree-accent-soft-border: #2f4d84;
-  --tree-accent-hover-bg: #1b2947;
   --tree-accent-press-bg: #24365c;
   --tree-moss: #82b28d;
 
   /* 像素树资产：深色整体提亮保对比，--tree-px-leaf 仍等于 --tree-moss */
   --tree-px-leaf-hi: #a3cca9;
-  --tree-px-leaf: #82b28d;
+  --tree-px-leaf: var(--tree-moss);
   --tree-px-leaf-lo: #5f8a6a;
   --tree-px-wood-hi: #b08b5f;
   --tree-px-wood: #8a6b46;
   --tree-px-wood-lo: #5f4a31;
   --tree-px-grass-hi: #a3cca9;
-  --tree-px-grass: #82b28d;
+  --tree-px-grass: var(--tree-moss);
   --tree-px-grass-lo: #5f8a6a;
   --tree-px-dirt-hi: #b08b5f;
   --tree-px-dirt: #8a6b46;
@@ -179,33 +156,12 @@ html[data-theme="dark"] {
   --tree-badge-bg: #242c26;
   --tree-input-disabled-bg: #1a201c;
 
-  --tree-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
   --tree-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
   --tree-shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.55);
 
   --tree-focus-ring: 0 0 0 2px rgba(107, 155, 255, 0.4);
   --tree-selection-bg: rgba(107, 155, 255, 0.32);
 
-  /* 兼容别名：html[data-theme] 优先级高于 styles.css 的 :root，可靠覆盖 */
-  --bg: var(--tree-bg-base);
-  --panel: var(--tree-bg-panel);
-  --border: var(--tree-border);
-  --text: var(--tree-text-primary);
-  --dim: var(--tree-text-dim);
-  --accent: var(--tree-accent);
-  --s1: var(--tree-space-1);
-  --s2: var(--tree-space-2);
-  --s3: var(--tree-space-3);
-  --s4: var(--tree-space-4);
-  --s5: var(--tree-space-5);
-  --set-danger: var(--tree-status-danger);
-  --set-danger-bg: var(--tree-status-danger-bg);
-  --set-ok: var(--tree-status-ok);
-  --set-ok-bg: var(--tree-status-ok-bg);
-  --set-up-bg: var(--tree-accent-soft-bg);
-  --set-radius: var(--tree-radius-lg);
-  --set-radius-s: var(--tree-radius-md);
-  --set-mono: var(--tree-font-mono);
 }
 
 /* 无 data-theme 时跟随系统（:not 组合优先级高于 styles.css 的 :root） */
@@ -215,7 +171,6 @@ html[data-theme="dark"] {
 
     --tree-bg-base: #0e1310;
     --tree-bg-panel: #151b17;
-    --tree-bg-warm: #1a211c;
     --tree-bg-hover: #1d2620;
     --tree-bg-active: #18263e;
     --tree-border: #2b352e;
@@ -228,18 +183,17 @@ html[data-theme="dark"] {
     --tree-accent: #6b9bff;
     --tree-accent-soft-bg: #16233d;
     --tree-accent-soft-border: #2f4d84;
-    --tree-accent-hover-bg: #1b2947;
     --tree-accent-press-bg: #24365c;
     --tree-moss: #82b28d;
 
     --tree-px-leaf-hi: #a3cca9;
-    --tree-px-leaf: #82b28d;
+    --tree-px-leaf: var(--tree-moss);
     --tree-px-leaf-lo: #5f8a6a;
     --tree-px-wood-hi: #b08b5f;
     --tree-px-wood: #8a6b46;
     --tree-px-wood-lo: #5f4a31;
     --tree-px-grass-hi: #a3cca9;
-    --tree-px-grass: #82b28d;
+    --tree-px-grass: var(--tree-moss);
     --tree-px-grass-lo: #5f8a6a;
     --tree-px-dirt-hi: #b08b5f;
     --tree-px-dirt: #8a6b46;
@@ -258,32 +212,12 @@ html[data-theme="dark"] {
     --tree-badge-bg: #242c26;
     --tree-input-disabled-bg: #1a201c;
 
-    --tree-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.5);
     --tree-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
     --tree-shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.55);
 
     --tree-focus-ring: 0 0 0 2px rgba(107, 155, 255, 0.4);
     --tree-selection-bg: rgba(107, 155, 255, 0.32);
 
-    --bg: var(--tree-bg-base);
-    --panel: var(--tree-bg-panel);
-    --border: var(--tree-border);
-    --text: var(--tree-text-primary);
-    --dim: var(--tree-text-dim);
-    --accent: var(--tree-accent);
-    --s1: var(--tree-space-1);
-    --s2: var(--tree-space-2);
-    --s3: var(--tree-space-3);
-    --s4: var(--tree-space-4);
-    --s5: var(--tree-space-5);
-    --set-danger: var(--tree-status-danger);
-    --set-danger-bg: var(--tree-status-danger-bg);
-    --set-ok: var(--tree-status-ok);
-    --set-ok-bg: var(--tree-status-ok-bg);
-    --set-up-bg: var(--tree-accent-soft-bg);
-    --set-radius: var(--tree-radius-lg);
-    --set-radius-s: var(--tree-radius-md);
-    --set-mono: var(--tree-font-mono);
   }
 }
 

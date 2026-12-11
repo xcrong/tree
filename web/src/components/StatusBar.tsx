@@ -412,7 +412,7 @@ export function GitStatus({
     <>
       <button
         type="button"
-        className="status-item dim git-status git-status-open"
+        className="status-item dim git-status"
         title={`查看工作区改动（${full}）`}
         aria-label={`查看工作区改动（${full}）`}
         onClick={() => onOpenDiff?.()}

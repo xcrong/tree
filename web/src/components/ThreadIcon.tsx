@@ -1,5 +1,5 @@
 // 侧栏行状态位：Thread = 树、SubThread = 苗，树的形态即状态
-// （对应 web/prototype/pixel-tree.html 第 4 节「侧栏森林」与「筐 = 地块 / Thread = 树 / SubThread = 苗」）。
+// （对应「侧栏森林」与「筐 = 地块 / Thread = 树 / SubThread = 苗」）。
 // 本组件只做 Status → PixelTree(kind/state/growth) 的死映射，不碰资产本身的着色、掩码与生长节拍；
 // 语义（role="img" + aria-label）仍由 Sidebar 的外层 span 给，这里的 SVG 由 PixelTree 恒标 aria-hidden。
 import type { Status } from "../types";

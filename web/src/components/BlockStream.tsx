@@ -10,6 +10,7 @@ import { BOTTOM_GAP } from "../hooks/useScrollMemory";
 import { shouldShowLive } from "../utils/visible";
 import { liveKey, tailKey } from "../utils/streamKeys";
 import { TreeGrove } from "./TreeCursor";
+import { ThreadIcon } from "./ThreadIcon";
 import TailInput from "./TailInput";
 import LiveMarkdown from "./LiveMarkdown";
 
@@ -321,7 +322,13 @@ const ThreadHistory = memo(function ThreadHistory({
                       onClick={() => onOpenThread(item.subthreadId)}
                       title={item.subthreadId}
                     >
-                      <span className={`dot status-${child?.status ?? "pending"}`} />
+                      <span
+                        className={`dot status-${child?.status ?? "pending"}`}
+                        role="img"
+                        aria-label={child?.status ?? "pending"}
+                      >
+                        <ThreadIcon status={child?.status ?? "pending"} />
+                      </span>
                       <span className="subthread-text">
                         SubThread created: <b>{child?.title ?? item.title ?? ""}</b>
                         {child?.kind && <span className="subthread-kind"> ({child.kind})</span>}

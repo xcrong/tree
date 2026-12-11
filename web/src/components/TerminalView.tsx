@@ -80,7 +80,7 @@ export default function TerminalView({
     const term = new Terminal({
       cursorBlink: true,
       fontFamily: cssVar("--tree-font-mono"),
-      fontSize: 12,
+      fontSize: parseInt(cssVar("--tree-font-xs"), 10) || 12,
       lineHeight: 1.2,
       scrollback: 5000,
       theme: {

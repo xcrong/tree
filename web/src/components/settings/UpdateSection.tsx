@@ -89,12 +89,12 @@ export default function UpdateSection({ online }: { online: boolean }) {
   const badge = (() => {
     if (!info) return null;
     if (info.warning && !info.latestVersion) {
-      return <span className="settings-current">检查失败</span>;
+      return <span className="set-badge-ok">检查失败</span>;
     }
     if (info.hasUpdate) {
-      return <span className="settings-current">有新版</span>;
+      return <span className="set-badge-ok">有新版</span>;
     }
-    return <span className="settings-dim">最新版</span>;
+    return <span className="set-note">最新版</span>;
   })();
 
   return (
@@ -105,21 +105,21 @@ export default function UpdateSection({ online }: { online: boolean }) {
       </div>
       {error !== "" && <div className="set-error">{error}</div>}
       {notice !== "" && <div className="set-note">{notice}</div>}
-      <div className="settings-list">
-        <div className="settings-item">
-          <div className="settings-item-head">
-            <span className="settings-dim">当前版本</span>
-            <span className="settings-mono">{info?.currentVersion || "—"}</span>
+      <div className="set-list">
+        <div className="set-card">
+          <div className="set-card-head">
+            <span className="set-note">当前版本</span>
+            <span className="set-mono">{info?.currentVersion || "—"}</span>
           </div>
-          <div className="settings-item-head">
-            <span className="settings-dim">最新版本</span>
-            <span className="settings-mono">
+          <div className="set-card-head">
+            <span className="set-note">最新版本</span>
+            <span className="set-mono">
               {info?.latestVersion || "—"}
-              {info?.cached ? <span className="settings-dim">（缓存）</span> : null}
+              {info?.cached ? <span className="set-note">（缓存）</span> : null}
             </span>
           </div>
-          {info?.warning ? <div className="settings-dim">{info.warning}</div> : null}
-          <div className="settings-row">
+          {info?.warning ? <div className="set-note">{info.warning}</div> : null}
+          <div className="set-row">
             <button className="btn-ghost" onClick={handleCheck} disabled={busy}>
               {loading ? "检查中…" : "检查更新"}
             </button>
@@ -136,8 +136,8 @@ export default function UpdateSection({ online }: { online: boolean }) {
           </div>
         </div>
         {info?.releaseBody ? (
-          <div className="settings-item">
-            <div className="settings-item-head">
+          <div className="set-card">
+            <div className="set-card-head">
               <span>{info.releaseName || info.latestVersion}</span>
               {info.releaseURL ? (
                 <a href={info.releaseURL} target="_blank" rel="noreferrer">
@@ -145,7 +145,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
                 </a>
               ) : null}
             </div>
-            <pre className="settings-mono" style={{ whiteSpace: "pre-wrap" }}>
+            <pre className="set-pre">
               {info.releaseBody}
             </pre>
           </div>

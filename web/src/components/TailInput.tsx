@@ -112,7 +112,7 @@ function TailImageView(props: NodeViewProps) {
   const pid = node.attrs.pid as number | null;
   return (
     <NodeViewWrapper className={error ? "tail-image-block tail-image-block-error" : "tail-image-block"}>
-      <img src={src} alt={alt || "粘贴图片"} className="tail-image-img" draggable={false} />
+      <img src={src} alt={alt || "粘贴图片"} draggable={false} />
       {uploading && <span className="tail-image-mask">上传中…</span>}
       {error && (
         <span className="tail-image-actions">

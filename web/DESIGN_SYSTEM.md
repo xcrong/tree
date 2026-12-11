@@ -5,7 +5,7 @@
 
 ## 1. 设计语言（一句话）
 
-**纸 + 墨 + 苔，树蓝点睛**——浅色是微暖纸面（`#fafafa` 底，点缀 `#f4f1ea` 暖），深色是墨绿黑（`#0e1310` 底，非纯黑），主行动色沿用树蓝（浅 `#2f6feb`／深提亮 `#6b9bff`），苔绿（`#4c7a57`／`#82b28d`）只作状态点缀；像素树资产（叶三点绿 + 木两阶 + 抖动噪点）是「树」的唯一图形语言，只落在树图元与状态块上，不外溢到排版。
+**纸 + 墨 + 苔，树蓝点睛**——浅色是纸面（`#fafafa` 底），深色是墨绿黑（`#0e1310` 底，非纯黑），主行动色沿用树蓝（浅 `#2f6feb`／深提亮 `#6b9bff`），苔绿（`#4c7a57`／`#82b28d`）只作状态点缀；像素树资产（叶三点绿 + 木两阶 + 抖动噪点）是「树」的唯一图形语言，只落在树图元与状态块上，不外溢到排版。
 
 为什么不用三件套默认：BlockNote/Mantine 已退场（`package.json`／`bun.lock` 均无 `@blocknote/*`、`@mantine/*`，禁止重新引入）；当前栈是 `React + TipTap（仅尾输入一处实例）+ react-markdown/remark-gfm（历史只读渲染）`，样式全部手写 `var(--tree-*)`，无组件库主题可套，也不装任何 GPL/Proprietary 扩展。
 
@@ -19,7 +19,6 @@
 |---|---|---|
 | `--tree-bg-base` | `#fafafa` | `#0e1310` |
 | `--tree-bg-panel` | `#fff` | `#151b17` |
-| `--tree-bg-warm` | `#f4f1ea`（点缀用，默认不铺底） | `#1a211c` |
 | `--tree-bg-hover` | `#f2f5ff` | `#1d2620` |
 | `--tree-bg-active` | `#eef3ff` | `#18263e` |
 | `--tree-border` | `#e5e5e5` | `#2b352e` |
@@ -40,7 +39,6 @@
 | `--tree-accent` | `#2f6feb` 树蓝 | `#6b9bff`（提亮保对比） |
 | `--tree-accent-soft-bg` | `#eef3ff` | `#16233d` |
 | `--tree-accent-soft-border` | `#c7d8ff` | `#2f4d84` |
-| `--tree-accent-hover-bg` | `#f2f5ff` | `#1b2947` |
 | `--tree-accent-press-bg` | `#e2e8ff` | `#24365c` |
 | `--tree-moss` | `#4c7a57` | `#82b28d` |
 
@@ -49,19 +47,19 @@
 | Token | 浅 | 深 |
 |---|---|---|
 | `--tree-px-leaf-hi` | `#7aa87f` | `#a3cca9` |
-| `--tree-px-leaf`（恒 = 同模式 `--tree-moss`） | `#4c7a57` | `#82b28d` |
+| `--tree-px-leaf`（值 `var(--tree-moss)` 真引用） | `#4c7a57` | `#82b28d` |
 | `--tree-px-leaf-lo` | `#35563d` | `#5f8a6a` |
 | `--tree-px-wood-hi` | `#8a6d4a` | `#b08b5f` |
 | `--tree-px-wood` | `#6b5238` | `#8a6b46` |
 | `--tree-px-wood-lo` | `#4a3a28` | `#5f4a31` |
 | `--tree-px-grass-hi` | `#6f9a72` | `#a3cca9` |
-| `--tree-px-grass` | `#4c7a57` | `#82b28d` |
+| `--tree-px-grass`（值 `var(--tree-moss)` 真引用） | `#4c7a57` | `#82b28d` |
 | `--tree-px-grass-lo` | `#35563d` | `#5f8a6a` |
 | `--tree-px-dirt-hi` | `#8a6d4a` | `#b08b5f` |
 | `--tree-px-dirt` | `#6b5238` | `#8a6b46` |
 | `--tree-px-dirt-lo` | `#553f2a` | `#6d5435` |
 
-`--tree-px-leaf` 恒等于同模式 `--tree-moss`（咬合而非另起炉灶）；grass／dirt 两组由侧栏 `.branch-icon` 内的 `GrassBlock` 消费（色走该组 token）。
+`--tree-px-leaf`／`--tree-px-grass` 在 `tokens.css` 里以 `var(--tree-moss)` 真引用同模式 `--tree-moss`（值恒等，不是复制色值）；grass／dirt 两组由侧栏 `.branch-icon` 内的 `GrassBlock` 消费（色走该组 token）。
 
 ### 2.4 颜色：状态
 
@@ -89,14 +87,16 @@
 | 类别 | Token → 值 |
 |---|---|
 | 字体 | `--tree-font-sans` 系统栈（含 PingFang／YaHei）；`--tree-font-mono` 等宽栈 |
-| 字号 | `--tree-font-xs 12px` ／ `--tree-font-sm 13px` ／ `--tree-font-md 14px` ／ `--tree-font-lg 16px` ／ `--tree-font-xl 22px` |
+| 字号 | `--tree-font-2xs 11px` ／ `--tree-font-xs 12px` ／ `--tree-font-sm 13px` ／ `--tree-font-md 14px` ／ `--tree-font-lg 16px` ／ `--tree-font-xl 22px` |
 | 间距 | `--tree-space-1..5` → `4／8／12／16／24px` |
 | 圆角 | `--tree-radius-sm／md／lg／xl` → `4／6／8／10px` |
-| 阴影 | `--tree-shadow-sm／md／lg`（深色切大透明度黑） |
+| 阴影 | `--tree-shadow-md`／`--tree-shadow-lg`（深色切大透明度黑；小号 shadow token 已删） |
 | 动效 | `--tree-duration 120ms` ／ `--tree-ease ease` ／ `--tree-grow`（像素小树分层生长节拍，`@keyframes px-*` 在 `styles.css`） |
 | 焦点／选中 | `--tree-focus-ring`（2px accent 光环） ／ `--tree-selection-bg` |
 
-兼容别名（`--bg／--panel／--border／--text／--dim／--accent／--s1..s5／--set-*`）仅在 `tokens.css` 内定义，新代码禁用，老组件过渡用。
+旧兼容别名（`--bg／--panel／--border／--text／--dim／--accent／--s1..s5／--set-*`）已全部删除，`styles.css`／tsx 零引用，新代码只用 `--tree-*` 语义 token。
+
+已知例外（不收敛，见 §7）：圆角除 `--tree-radius-*`（4／6／8／10px）外还有裸值 `0`（方角按钮）／`50%`（圆点）／`999px`（pill）／`2px`（msg-nav bar）／`14px`（msg-nav 展开面板）；间距除 `--tree-space-*` 外也有尺度外裸值（如 `gap: 6px` 等），均为现行存量，本轮只登记不迁移。
 
 ## 3. 组件规范
 
@@ -113,7 +113,7 @@
 
 `.tree-row`（hover 上 `--tree-bg-hover`）／ `.active`（accent 边 + `--tree-bg-active` 底）／ `.is-archived`（`opacity .65`，归档态）。
 行内：`.chev`（无子节点加 `.hidden` 占位保对齐，展开加 `.open` 转 90°）＋ `.tree-node`（按钮本体）＋ `.node-title`（13px 单行省略）＋ `.node-actions`（默认隐藏，hover／focus-within／active 才 `display:flex`，内放 `.icon-btn`，危险项加 `.danger`）。
-状态位 `.dot`：16×16 居中容器，只负责对齐（**不设背景色、不画形状**），内部嵌 `ThreadIcon`（`Status → PixelTree` 死映射，**树的形态即状态**）：`running` sapling + 生长动画（活着正在长）／`succeeded` oak `fruit`（挂果）／`failed` oak `bare`（光秃）／`pending` sprout 苗／`awaiting_approval` sapling 静态（等审批不抢注意力）／`cancelled` sprout + `opacity .5`／`archived` oak bare + `opacity .4`；未知值兜底 pending。`scale` 按 kind 挑（oak 1.0／sapling 1.4／sprout 1.8），三种树显示高度都落在 14~16px。`.dot` 上的 `.status-*` 后缀只作语义钩子，不再供色。语义仍由外层 span 的 `role="img"` + `aria-label` 承担，SVG 一律 `aria-hidden`。**状态方块 `StatusBlock` 退到底栏专用**（backend 心跳），侧栏不再用色块。
+状态位 `.dot`：16×16 居中容器，只负责对齐（**不设背景色、不画形状**），内部嵌 `ThreadIcon`（`Status → PixelTree` 死映射，**树的形态即状态**）：`running` sapling + 生长动画（活着正在长）／`succeeded` oak `fruit`（挂果）／`failed` oak `bare`（光秃）／`pending` sprout 苗／`awaiting_approval` sapling 静态（等审批不抢注意力）／`cancelled` sprout + `opacity .5`／`archived` oak bare + `opacity .4`；未知值兜底 pending。`scale` 按 kind 挑（oak 1.0／sapling 1.4／sprout 1.8），三种树显示高度都落在 14~16px。`.dot` 有两种契约：侧栏／SubThread 卡为容器型（`role="img"`＋`aria-label={status}`，内嵌 `ThreadIcon` 出图，`.status-*` 后缀只作语义钩子、不供色）；唯一例外是 `.done-line` 的 6px 供色点（`.done-line .dot.status-succeeded／failed／pending` 以状态色填底），该处不嵌图标。语义仍由外层 span 的 `role="img"` + `aria-label` 承担，SVG 一律 `aria-hidden`。**状态方块 `StatusBlock` 退到底栏专用**（backend 心跳），侧栏不再用色块。
 
 - 项目图标 `.branch-icon`：同为容器，内嵌 `PixelBlock.GrassBlock` 草方块地块（12×9、`scale 1.2`，顶面 2 行草 + 侧面土三档噪点，色走 `--tree-px-grass*`／`--tree-px-dirt*`），CSS 不再手画文件夹。
 
@@ -122,7 +122,6 @@
 | 类 | 用法 |
 |---|---|
 | `.card` ＋ `.card-title` | 通用卡；标题 12px 加粗 dim 色 |
-| `.status-card` | 淡蓝底＋淡蓝边，13px（运行态提示） |
 | `.dispatch-card` | SubThread 首条父指令卡：`card`＋左侧 3px accent 边＋淡蓝底 |
 | `.subthread`（button） | SubThread 卡可点整行：hover 上 hover 底＋accent 边；内 `.subthread-text` 单行省略、`.subthread-kind` dim 色、`.subthread-chev` 右箭头 `›` |
 | `.done-line`（button） | 终态行：同 subthread hover 规则，内 `.done-text` 占满省略 |
@@ -134,21 +133,27 @@
 
 ### 3.5 reasoning details
 
-`details.reasoning-block`（panel 卡）＋ `summary.reasoning-head`（12px dim，可点）＋ `.reasoning-body`（12px secondary 色，`pre-wrap`，限高 320px 内滚）。流式中的思考增量走 `.live-thinking`（透明无框 faint 色，限高 160px），completed 后由全量 `.reasoning-block` 替换。
+`details.reasoning-block`（panel 卡）＋ `summary.reasoning-head`（12px dim，可点）＋ `.reasoning-body`（12px secondary 色，`pre-wrap`，限高 320px 内滚）。流式中的思考增量走 `.live-ticker`＋`.live-ticker-text`（`LiveMarkdown` 内单行 ticker：`nowrap`＋省略号截断、mono 12px faint 色、无框），正文走 `.live-md`，completed 后由全量 `.reasoning-block` 替换。
 
 ### 3.6 Dialog ／ Settings（`set-*` 命名空间）
 
-`.dialog-mask`（fixed 遮罩 `var(--tree-mask)`）＋ `.dialog`（panel 底 10px 圆角，限宽 560px；设置页加 `.settings-dialog` 放宽到 680px）。
-设置页一律 `set-*` 前缀（旧 `.settings-*` 仅存量兼容，不再新增）：`.set-wrap` 容器／`.set-head`＋`.set-title`／`.set-section`（顶部分隔线，首节免线）／`.set-card` 供应商卡（`.set-card-head`＋`.set-id`＋`.set-badge-ok`／`.set-kind`／`.set-meta`）／`.set-models` 虚线顶部分隔＋`summary.set-models-sum`＋`.set-picklist` 可点选列表（`.set-pickrow`，默认行 `.is-default` 上 ok 底；行内 `button.set-pickname` mono 省略，hover 变 accent；checkbox 用 `accent-color: var(--tree-accent)`）／`.set-drawer` 内联抽屉（accent 边）／`.set-form`＋`.set-field`＋`label.set-label`＋`.set-input`（focus 时 accent 边＋focus-ring，disabled 上 disabled 底）＋`.set-hint`／`.set-tabs`＋`.set-tab`（pill，激活态 `.is-active` 淡蓝底 accent 字）／`.set-kindrow`（三列 `72px 1fr 1fr`）／`.set-error` 红字／`.set-saved` 绿字。窄屏（≤560px）抽屉全宽、kindrow／grid2 单列。
+`.dialog-mask`（fixed 遮罩 `var(--tree-mask)`）＋ `.dialog`（panel 底 10px 圆角，限宽 560px；设置页加 `.settings-dialog` 放宽到 860px）。
+设置页一律 `set-*` 前缀：`.set-wrap` 容器／`.set-head`＋`.set-title`／`.set-section`（顶部分隔线，首节免线）／`.set-card` 供应商卡（`.set-card-head`＋`.set-id`＋`.set-badge-ok`／`.set-kind`／`.set-meta`）／`.set-models` 虚线顶部分隔＋`summary.set-models-sum`＋`.set-picklist` 可点选列表（`.set-pickrow`，默认行 `.is-default` 上 ok 底；行内 `button.set-pickname` mono 省略，hover 变 accent；checkbox 用 `accent-color: var(--tree-accent)`）／`.set-drawer` 内联抽屉（accent 边）／`.set-form`＋`.set-field`＋`label.set-label`＋`.set-input`（focus 时 accent 边＋focus-ring，disabled 上 disabled 底）＋`.set-hint`／`.set-tabs`＋`.set-tab`（pill，激活态 `.is-active` 淡蓝底 accent 字）／`.set-kindrow`（三列 `72px 1fr 1fr`）／`.set-error` 红字／`.set-saved` 绿字。窄屏（≤560px）抽屉全宽、kindrow／grid2 单列。
+
+设置布局 `set-delta-*`：`.set-delta-layout` 为左右两栏——左导航 `.set-delta-side` 宽 210px（顶部搜索 `.set-delta-search`、分组导航 `.set-delta-nav`／`.set-delta-group`／`.set-delta-item`（激活 `.is-active`）、底部 `.set-delta-foot` 放全宽关闭钮 `.set-delta-footbtn`），右主区 `.set-delta-main` 独立滚动。≤720px 时布局折叠为单列：侧栏全宽、底边框分隔，主区在下。
+
+焦点环例外（不止统一 2px outline）：`.set-input:focus` 走 `--tree-focus-ring` 影环（`box-shadow`）；底栏 `.ctx-tree-btn:focus-visible` 为 1px inset outline（`outline-offset: -1px`，见 §3.7）。
 
 ### 3.7 StatusBar（统一底栏，全宽沉底）
 
 `footer.statusbar` 全宽（`grid-column: 1 / -1`），左信息右操作：左侧 `.status-left` 放后端状态方块（空闲只留方块不占文案，running/失败等才显文字）＋ `.status-path` 当前会话工作区路径（等宽小字、超长省略、悬停看全路径；点路径走 `button` 点击复制（路径常驻不消失，成功在路径旁短显「已复制」、失败显「复制失败，点击重试」后 1800ms 收起））＋ `.status-item.dim` 的 usage；右侧 `.status-right` 放 provider／model 组合 `select`（文案 `provider / model`，默认项 `provider / （默认）`）＋主题图标按钮＋设置齿轮（同尺寸 `.status-icon-btn` 28px 盒装 16px SVG：主题 ☀太阳／月亮／显示器循环浅色／深色／跟随系统，设置齿轮 SVG）。
 `.status-dot`：16×16 居中容器（同 `.dot`，不设 background），内嵌 `StatusBlock`。`dotCls` 四值仍在组件内映射到七态——`ok→succeeded`／`busy→running`／`err→failed`／`off→pending`（只做展示映射，不改取值逻辑）；`.status-dot.ok／busy／err／off` 保留为语义钩子。
 
+上下文容量树 `ContextTree`（`StatusBar.tsx`，类族 `ctx-*`）：底栏小树 `.ctx-tree`（`.ctx-tree-wrap` / `.ctx-tree-btn` / `.ctx-tree-svg` 及 `.ctx-tree-body／hi／lo／trunk*／ground／outline*`，叶色走 `--tree-px-leaf*`、地走 `--tree-px-grass`）＋百分数字 `.ctx-tree-pct`；悬停／聚焦展开 `.ctx-panel`（320px 面板：`.ctx-panel-top／bottom／line(.strong/.warn)` 与容量条 `.ctx-bars／ctx-bar-row／label／track／fill／num`）。分级染色：`.ctx-tree.warn`／`.danger` 只染叶面（body／hi／lo 及叶 outline 改状态色），树干与地面不染；`.unknown` 时整树 SVG 降透明（`opacity .45`）、百分比数字降为 `--tree-text-faint`。焦点例外：`.ctx-tree-btn:focus-visible` 为 1px inset outline。
+
 ### 3.8 PixelTree 像素树资产族（`.pixel-tree`）
 
-`PixelTree.tsx` 出图：`kind` = `sprout` 苗（8×8）／`sapling` 小树（10×11）／`oak` 橡树（16×16），`state` = `normal`／`fruit`（冠上点 `--tree-status-warn` 挂果）／`bare`（叶子全剥、只留冠底两行残枝）。另有 `scale`（每格放大倍数）、`growth`（开生长动画）、`delay`（错峰起点）。
+`PixelTree.tsx` 出图：`kind` = `sprout` 苗（8×8）／`sapling` 小树（10×11）／`oak` 橡树（16×16），`state` = `normal`／`fruit`（冠上点 `--tree-status-warn` 挂果）／`bare`（叶子全剥、只留冠底两行残枝）。另有 `scale`（每格放大倍数）、`growth`（开生长动画）。错峰不走本组件 prop：小树林由 `TreeCursor` wrapper 以运行时内联 `--tree-delay` 逐棵递增。
 
 - 着色：叶 3 阶绿 + 抖动噪点（`hash(x,y,seed)` 确定性）+ 左上受光 + 四邻敞口压暗轮廓；干按每行最左/最右列分亮暗（伪圆柱）。全部取 `--tree-px-*`，组件内禁裸 hex。
 - 生长节拍：`.px-stem`（树干，9%）＋ `.px-b0..4`（冠 5 带，自下而上 19/34/49/64/79%），**只动 opacity、整树不缩放**。品牌位靠 `.brand-mark .tree-cursor * { animation: none }` 压成静态。
@@ -159,11 +164,18 @@
 - `fruit`／`bare` 现由 `ThreadIcon` 消费（侧栏行状态树：`succeeded` 挂果，`failed`／`archived` 光秃）。
 - 品牌位（`.brand-mark`）= `PixelTree` `oak` `scale=1.5` **静态**（`growth` 默认关）；`TreeCursor` 只属于流式光标，不进品牌位，所以 CSS 不再需要通配压制动画。
 
+### 3.9 现行类目补登（msg-nav／compact／codemode／slash）
+
+- `.msg-nav`（右侧用户消息目录）两态：默认态为 28px 窄轨只露小横条（`.msg-nav-item`＋`.msg-nav-bar`，激活项横条 accent 色加宽）；hover／`:focus-within` 展开为 220–280px 面板（panel 底＋边框＋14px 圆角＋大影环），此时才显 `.msg-nav-label` 文字、激活项标签走 accent。≤1100px 整体隐藏（`@media (max-width: 1100px)`）。
+- compact 两套：流式 `.compact-progress`（`.live-plain` 内，淡蓝底／边：`.compact-head`＋6px accent `.compact-dot`＋`.compact-body`）；历史 `.compact-history`（虚线边卡：`.compact-history-head`（`.compact-history-dot／summary／chev`）＋`.compact-history-body／snapshot／path`）。
+- `codemode-*` 专区（toolrun 内 codemode 工具展开正文，code 与 output 上下分区、容器复用 terminal 暗面 token）：`.codemode-code-wrap`（边框暗面）＋顶部 `.codemode-label`（js 角标）＋`.codemode-code`（term-fg 等宽 12px，限高 240px 内滚）。
+- `slash-*` 菜单（尾输入 `/ ` 命令）：`.slash-popover` 定位容器＋`.slash-hover-tip` 悬停提示＋`.slash-menu` 菜单面；`.slash-item`（文字 `var(--tree-text-primary)`，`.is-active` 淡蓝底，内 `code` 等宽、`.slash-desc` dim 省略）；未补全残影 `.slash-inline-ghost`（`-suffix`／`-desc`）。
+
 ## 4. 页面规范（三段式）
 
 `.app { grid-template-columns: 260px 1fr; grid-template-rows: 1fr 36px; height: 100vh }`：
 
-- **侧栏 260px**（`.sidebar`，只占首行 `grid-row: 1`；右缘 9px 拖拽把手改宽 180–480px，落盘 `tree.sidebarWidth`，双击回 260）：顶部 `.brand-row`（Logo 静态小树＋`tree` 字标＋右侧搜索／收起，DeepSeek 式；搜索按标题过滤已加载项目／Thread，`Esc` 关；收起只留 48px 图标轨，点 Logo 展开）→ `.sidebar-new`（全宽药丸主按钮 `.new-dialog-btn` 新建 Thread＋幽灵风 `.new-project-btn` 新建项目，走 BranchDialog 标题＋目录选择，空目录即临时会话）→ `.tree` 森林文件树（Branch 根节点：折叠箭头＋文件夹形＋标题＋计数，hover 出 `+` 在此筐建 Thread，空筐行内给新建入口；多筐并存、节点独立开合（展开 A 不收起 B、不碰主视图选中），首次展开懒加载该筐；其下 `.tree-children` 挂 Thread→SubThread，子级左缩 13px＋竖线；Thread 行无 `+` 开子入口，开子只走 agent 的 spawn 工具调用，历史展示卡保留）→ `.sidebar-foot`（归档过滤 link＋右侧计数，不放全局设置）。空库（无 Branch）侧栏与中央同时给空态引导新建项目。
+- **侧栏 260px**（`.sidebar`，只占首行 `grid-row: 1`；右缘 9px 拖拽把手改宽 180–480px，落盘 `tree.sidebarWidth`，双击回 260）：顶部 `.brand-row`（Logo 静态小树＋`tree` 字标＋右侧搜索／收起，DeepSeek 式；搜索按标题过滤已加载项目／Thread，`Esc` 关；收起只留 48px 图标轨，点 Logo 展开）→ `.sidebar-new`（全宽按钮 `.new-dialog-btn`：方角（`border-radius: 0`）、badge 底（`--tree-badge-bg`）、字色 primary——非 accent 主行动色）新建 Thread＋幽灵风 `.new-project-btn` 新建项目，走 BranchDialog 标题＋目录选择，空目录即临时会话）→ `.tree` 森林文件树（Branch 根节点：折叠箭头＋文件夹形＋标题＋计数，hover 出 `+` 在此筐建 Thread，空筐行内给新建入口；多筐并存、节点独立开合（展开 A 不收起 B、不碰主视图选中），首次展开懒加载该筐；其下 `.tree-children` 挂 Thread→SubThread，子级左缩 13px＋竖线；Thread 行无 `+` 开子入口，开子只走 agent 的 spawn 工具调用，历史展示卡保留）→ `.sidebar-foot`（归档过滤 link＋右侧计数，不放全局设置）。空库（无 Branch）侧栏与中央同时给空态引导新建项目。
 - **中央单文档**（`.main`）：顶部 `.main-tabs` 主视图切换（Thread＝对话单文档／改动＝选中会话工作区 diff，改动页签带 `+n −m` 徽标／终端＝会话工作区 PTY shell，走 xterm.js）→ 内容区。Thread 视图：`.scroll` 滚动区 → `.stream`（`max-width: 860px`，全宽左对齐无气泡）。块顺序：`h1.stream-title` → `.user-quote` 引用（左 3px 竖线）→ `.md-body` markdown（`pre` 走 code 块底，行内 `code` 走 inline 底，`a` 走 accent）→ `.toolrun`／`.reasoning-block`／`.subthread`／`.dispatch-card`／`.done-line` → 流式 `.live-plain`（去卡片化缀尾，工作期间恒在场 `.tree-grove` 一整行小树林，不随正文到达切换，上限一行、逐棵冒头）＋ `.grove-motto` 格言轮播 → 尾部 `.tail-input`（流最后一个可编辑段落，无边框无底色非 composer 卡，`min-height 96px＋padding-bottom 40vh` 吃掉剩余空间）。改动视图：`.gitdiff`（未暂存／已暂存按 `diff --git` 切文件，`.gitdiff-file` 折叠卡 + 复用 `.diff-*` 行配色；未跟踪只列路径；右上刷新 + 8s 轮询）。终端视图：`.terminal-area`（占满内容区，恒暗面）＋ `.terminal-pane`（xterm 宿主 + 退出态「重开」）；切到别的 Tab 只隐藏、连接与 shell 保活。终端 WS 只接受本机 + 同源升级（跨站 `Sec-Fetch-Site`、异 `Origin`、非 loopback 远端一律 403）。
 - **统一底栏 36px**（`.statusbar`，`grid-column: 1 / -1` 全宽沉底，左 `.status-left` 状态、右 `.status-right` 配置）。
 
@@ -176,7 +188,7 @@
 3. 无值回落：无 `data-theme` 时 `tokens.css` 底部 `prefers-color-scheme: dark` 块接管，无需 JS 监听系统变化。
 4. 首屏防闪：`main.tsx` 在首帧渲染前同步调 `initTheme()`（读缓存即设 `dataset`），import 顺序固定先 `tokens.css` 后 `styles.css`。
 5. 终端恒暗面：`.terminal` 只用 `--tree-term-*`，深浅两模式色值相同，截图断言时不做双份快照。
-6. AA 对照：正文 primary 两模式对比均 ＞10:1；`.new-btn`／`.btn-primary` 反白字取面板色，深色下面板为暗色、树蓝已提亮，对比约 6.5:1（见 `styles.css` 注释）；`--tree-text-dim`（浅 `#888`）对比仅约 3.5:1，只许用于辅助说明／占位，关键操作文案必须用 primary／secondary；`prefers-reduced-motion` 下全局关动效。
+6. AA 对照：正文 primary 两模式对比均 ＞10:1；`.btn-primary` 反白字取面板色（`.new-dialog-btn` 不在此列：badge 底＋primary 字，非反白），深色下面板为暗色、树蓝已提亮，对比约 6.5:1（见 `styles.css` 注释）；`--tree-text-dim`（浅 `#888`）对比仅约 3.5:1，只许用于辅助说明／占位，关键操作文案必须用 primary／secondary；`prefers-reduced-motion` 下全局关动效。
 
 ## 6. 用量示例与校验
 
@@ -201,9 +213,14 @@ import "./styles.css";
 # 校验（web/ 下执行，期望：前者只剩注释行、后者零命中）
 rg -n '#[0-9a-fA-F]{3,8}\b' src/styles.css src/styles/tokens.css
 rg -n 'var\(--(bg|panel|border|text|dim|accent|set-|s[1-5])\)' src/styles.css
+# 未定义变量差集：var(--…) 引用集合减 tokens.css 定义集合应为空（期望仅剩两个运行时内联定义）
+rg -oN 'var\(--[a-zA-Z0-9-]+' src/styles.css src --glob '*.{ts,tsx}' | sed 's/.*var(//' | sort -u > /tmp/tree-var-refs.txt
+rg -oN '^\s*(--[a-zA-Z0-9-]+)\s*:' src/styles/tokens.css -r '$1' | sort -u > /tmp/tree-var-defs.txt
+comm -23 /tmp/tree-var-refs.txt /tmp/tree-var-defs.txt   # 期望仅 --tree-delay / --tree-sidebar-width
 ```
 
-## 7. 后续 TODO
+## 7. 本轮延后项
 
-- Playwright 双模式截图断言：对同一 Thread 页（空态／运行中／toolrun 展开／Settings 抽屉）各拍 `light／dark／system（=无属性）` 三张，`terminal` 恒暗面只断言一次；阈值用像素差异比，避免字体渲染抖动误报。
-- `settings-*` 存量类收敛到 `set-*` 后，本文件的 §3.6 旧类名备注随之删除。
+- 图标系统统一：行内 SVG 图标（`TrashIcon`／`ArchiveIcon` 等手写路径）与状态图元（`ThreadIcon`／`StatusBlock`）尚未收敛为同一套图标接口，本轮不动。
+- 尺度外间距裸值：除 `--tree-space-*` 外的裸值间距／圆角（见 §2.6 例外清单）只登记不迁移，后续按类族分批收敛。
+- 深色 token 双写结构：`html[data-theme="dark"]` 与 `prefers-color-scheme` 回落块双写同一套深色值，本轮保留双写不重构。

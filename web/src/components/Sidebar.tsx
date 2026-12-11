@@ -317,7 +317,7 @@ export default memo(function Sidebar({
     const canDelete = !running;
     const canArchive = !running;
     return (
-      <div className="tree-item" key={t.id}>
+      <div key={t.id}>
         <div className={`tree-row${t.id === selectedThreadId ? " active" : ""}${archived ? " is-archived" : ""}`}>
           {kids.length > 0 ? (
             <button
@@ -434,7 +434,7 @@ export default memo(function Sidebar({
     const runningInBranch = list.some((t) => t.status === "running");
     const canDeleteBranch = !runningInBranch;
     return (
-      <div className="tree-item" key={b.id}>
+      <div key={b.id}>
         <div className={`tree-row${isSelected ? " active" : ""}`}>
           <button
             className={`chev${isOpen ? " open" : ""}`}

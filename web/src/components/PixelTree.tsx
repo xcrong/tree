@@ -1,9 +1,7 @@
 // 像素树资产族：sprout 苗 / sapling 小树 / oak 橡树，另有 fruit 挂果、bare 光秃。
-// 造型与着色移植自 web/prototype/pixel-tree.html：2D 里伪造体素体积靠
+// 造型与着色：2D 里伪造体素体积靠
 // 左上受光 + 抖动噪点 + 轮廓压暗 + 树干竖纹，而不是加色。
 // 色一律走 --tree-px-*（本组件禁裸 hex）；几何与色在模块级预计算，组件只拼 SVG。
-import type { CSSProperties } from "react";
-
 export type TreeKind = "sprout" | "sapling" | "oak";
 export type TreeState = "normal" | "fruit" | "bare";
 
@@ -202,8 +200,6 @@ export interface PixelTreeProps {
   scale?: number;
   /** 播放生长动画（只给流式/加载态用；静态展示请关） */
   growth?: boolean;
-  /** 生长错峰起点（小树林逐棵冒头靠它） */
-  delay?: string;
   /** 抖动种子：同 kind 多棵并排时换种子才长得不一样（缺省用 kind 自带种子） */
   seed?: number;
 }
@@ -213,7 +209,6 @@ export default function PixelTree({
   state = "normal",
   scale = 1,
   growth = false,
-  delay,
   seed,
 }: PixelTreeProps) {
   const { w, h, px } = build(kind, state, seed ?? MASKS[kind].seed);
@@ -226,7 +221,6 @@ export default function PixelTree({
       shapeRendering="crispEdges"
       aria-hidden="true"
       focusable="false"
-      style={delay === undefined ? undefined : ({ "--tree-delay": delay } as CSSProperties)}
     >
       {px.map((p, i) => (
         <rect
