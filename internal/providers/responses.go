@@ -362,9 +362,9 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	msg.Truncated = stopReason == "incomplete" && incompleteReason != "content_filter"
 	streamDone(sink)
 	if len(msg.Blocks) == 0 {
-		slog.WarnContext(ctx, "responses 空消息", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "stop", stopReason, "incompleteReason", incompleteReason, "hint", "网关可能只回 reasoning，未含 output_text/toolcall")
+		slog.WarnContext(ctx, "responses 空消息", "endpoint", p.endpoint(), "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "stop", stopReason, "incompleteReason", incompleteReason, "hint", "网关可能只回 reasoning，未含 output_text/toolcall")
 	} else {
-		slog.InfoContext(ctx, "responses 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "toolcalls", len(order), "stop", stopReason, "incompleteReason", incompleteReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+		slog.InfoContext(ctx, "responses 成功", "endpoint", p.endpoint(), "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "textLen", text.Len(), "toolcalls", len(order), "stop", stopReason, "incompleteReason", incompleteReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	}
 	return msg, nil
 }

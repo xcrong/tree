@@ -22,6 +22,9 @@ const (
 
 // judgeUnfinished 判最后一条无工具调用的 assistant 是否烂尾：true=续跑，false=放行。
 // 空正文直接放行（省一次调用）；prov 为空直接放行（runLoop 已提前 return，此处双保险）。
+// 判官只做 DONE/CONTINUE 二分类，不需要思考：显式 off 关闭思考，避免空强度回落
+// 到档案 ThinkingOptions[0]（如 muse-ember 首档 minimal，或某些模型首档 xhigh/max
+// 导致判官白白烧高档思考费，且网关日志里出现与主 turn 不一致的 minimal 干扰排查）。
 func (e *Engine) judgeUnfinished(ctx context.Context, prov providers.Provider, model, threadID, lastText string) bool {
 	if prov == nil {
 		return false
@@ -34,8 +37,9 @@ func (e *Engine) judgeUnfinished(ctx context.Context, prov providers.Provider, m
 	jctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), judgeTimeout)
 	defer cancel()
 	msg, err := prov.Stream(jctx, providers.ChatReq{
-		Model:    model,
-		Messages: []providers.Message{{Role: "user", Blocks: []providers.Block{{Kind: "text", Text: buildJudgePrompt(recent, lastText)}}}},
+		Model:          model,
+		Messages:       []providers.Message{{Role: "user", Blocks: []providers.Block{{Kind: "text", Text: buildJudgePrompt(recent, lastText)}}}},
+		ThinkingEffort: "off",
 	}, nil)
 	if err != nil {
 		slog.Warn("LLM二判失败按完工放行", "thread", threadID, "err", logging.ErrText(err, 200))

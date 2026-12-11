@@ -337,6 +337,6 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	// 长度截断直通 runLoop：stop_reason=max_tokens 即输出被砍半，续跑才有完整回复。
 	msg.Truncated = stopReason == "max_tokens"
 	streamDone(sink)
-	slog.InfoContext(ctx, "anthropic 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "blocks", len(msg.Blocks), "stopReason", stopReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+	slog.InfoContext(ctx, "anthropic 成功", "endpoint", p.endpoint(), "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "blocks", len(msg.Blocks), "stopReason", stopReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	return msg, nil
 }

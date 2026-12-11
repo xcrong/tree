@@ -302,6 +302,6 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 	// 长度截断直通 runLoop：finish_reason=length 即输出被砍半，续跑才有完整回复。
 	msg.Truncated = finishReason == "length"
 	streamDone(sink)
-	slog.InfoContext(ctx, "chat 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "reasoningLen", reasoning.Len(), "toolcalls", len(order), "finishReason", finishReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+	slog.InfoContext(ctx, "chat 成功", "endpoint", p.endpoint(), "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "textLen", text.Len(), "reasoningLen", reasoning.Len(), "toolcalls", len(order), "finishReason", finishReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	return msg, nil
 }
