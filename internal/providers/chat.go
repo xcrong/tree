@@ -250,6 +250,9 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 	var reasoning strings.Builder
 	accs := map[int]*chatCallAcc{}
 	order := []int{}
+	// finishReason 是各 choice 的 finish_reason（stop/length/tool_calls/content_filter 等），
+	// 取最后一个非空值，只记日志不改行为。
+	var finishReason string
 	usage, scanErr := scanCollectUsage(streamCtx, resp.Body, sink, func(se sseEvent, emit func(StreamEvent)) {
 		data := strings.TrimSpace(se.Data)
 		if data == "" || data == "[DONE]" {
@@ -270,6 +273,9 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 			return
 		}
 		for _, c := range ch.Choices {
+			if c.FinishReason != nil && *c.FinishReason != "" {
+				finishReason = *c.FinishReason
+			}
 			if c.Delta.Content != nil && *c.Delta.Content != "" {
 				text.WriteString(*c.Delta.Content)
 				emit(StreamEvent{Type: "text_delta", Text: *c.Delta.Content})
@@ -324,6 +330,6 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 	if sink != nil {
 		sink(StreamEvent{Type: "done"})
 	}
-	slog.Info("chat 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "reasoningLen", reasoning.Len(), "toolcalls", len(order), "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+	slog.Info("chat 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "reasoningLen", reasoning.Len(), "toolcalls", len(order), "finishReason", finishReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	return msg, nil
 }

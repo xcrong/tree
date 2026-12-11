@@ -239,6 +239,10 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	order := []*responsesFuncAcc{}
 	reasonByItem := map[string]*responsesReasonAcc{}
 	reasonOrder := []*responsesReasonAcc{}
+	// stopReason 是 response.completed/incomplete/failed 里 response.status，
+	// incompleteReason 是 status=incomplete 时 incomplete_details.reason
+	// （max_output_tokens/content_filter 等），只记日志不改行为。
+	var stopReason, incompleteReason string
 	reasonAcc := func(itemID string) *responsesReasonAcc {
 		a := reasonByItem[itemID]
 		if a == nil {
@@ -332,8 +336,16 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 					applyReasonItem(item)
 				}
 			}
-		case "response.completed":
+		case "response.completed", "response.incomplete", "response.failed":
 			if respObj, ok := raw["response"].(map[string]any); ok {
+				if st, ok := respObj["status"].(string); ok && st != "" {
+					stopReason = st
+				}
+				if det, ok := respObj["incomplete_details"].(map[string]any); ok {
+					if reason, ok := det["reason"].(string); ok {
+						incompleteReason = reason
+					}
+				}
 				if usage, ok := respObj["usage"].(map[string]any); ok {
 					emit(StreamEvent{Type: "usage", Usage: Usage{
 						InputTokens:  int(toFloat(usage["input_tokens"])),
@@ -377,9 +389,9 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		sink(StreamEvent{Type: "done"})
 	}
 	if len(msg.Blocks) == 0 {
-		slog.Warn("responses 空消息", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "hint", "网关可能只回 reasoning，未含 output_text/toolcall")
+		slog.Warn("responses 空消息", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "stop", stopReason, "incompleteReason", incompleteReason, "hint", "网关可能只回 reasoning，未含 output_text/toolcall")
 	} else {
-		slog.Info("responses 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "toolcalls", len(order), "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+		slog.Info("responses 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "toolcalls", len(order), "stop", stopReason, "incompleteReason", incompleteReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	}
 	return msg, nil
 }

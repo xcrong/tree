@@ -246,6 +246,9 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 
 	accs := map[int]*anthBlockAcc{}
 	order := []int{}
+	// stopReason 是 message_delta 里 delta.stop_reason（end_turn/max_tokens/tool_use/stop_sequence 等），
+	// 只记日志不改行为。
+	var stopReason string
 	usage, scanErr := scanCollectUsage(streamCtx, resp.Body, sink, func(se sseEvent, emit func(StreamEvent)) {
 		data := strings.TrimSpace(se.Data)
 		if data == "" {
@@ -319,6 +322,11 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 				}
 			}
 		case "message_delta":
+			if delta, ok := raw["delta"].(map[string]any); ok {
+				if sr, ok := delta["stop_reason"].(string); ok && sr != "" {
+					stopReason = sr
+				}
+			}
 			if u, ok := raw["usage"].(map[string]any); ok {
 				// Anthropic 与 OpenAI 口径相反：input_tokens 只是未命中尾巴，
 				// Hit 在 cache_read_input_tokens 外另计，总数需自加归一成 OpenAI 式。
@@ -359,6 +367,6 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	if sink != nil {
 		sink(StreamEvent{Type: "done"})
 	}
-	slog.Info("anthropic 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "blocks", len(msg.Blocks), "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+	slog.Info("anthropic 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "blocks", len(msg.Blocks), "stopReason", stopReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	return msg, nil
 }
