@@ -143,7 +143,7 @@
 
 ### 3.7 StatusBar（统一底栏，全宽沉底）
 
-`footer.statusbar` 全宽（`grid-column: 1 / -1`），左信息右操作：左侧 `.status-left` 放后端状态方块（空闲只留方块不占文案，running/失败等才显文字）＋ `.status-path` 当前会话工作区路径（等宽小字、超长省略、悬停看全路径）＋ `.status-item.dim` 的 usage；右侧 `.status-right` 放 provider／model 组合 `select`（文案 `provider / model`，默认项 `provider / （默认）`）＋主题图标按钮＋设置齿轮（同尺寸 `.status-icon-btn` 28px 盒装 16px SVG：主题 ☀太阳／月亮／显示器循环浅色／深色／跟随系统，设置齿轮 SVG）。
+`footer.statusbar` 全宽（`grid-column: 1 / -1`），左信息右操作：左侧 `.status-left` 放后端状态方块（空闲只留方块不占文案，running/失败等才显文字）＋ `.status-path` 当前会话工作区路径（等宽小字、超长省略、悬停看全路径；点路径走 `button` 点击复制（路径常驻不消失，成功在路径旁短显「已复制」、失败显「复制失败，点击重试」后 1800ms 收起））＋ `.status-item.dim` 的 usage；右侧 `.status-right` 放 provider／model 组合 `select`（文案 `provider / model`，默认项 `provider / （默认）`）＋主题图标按钮＋设置齿轮（同尺寸 `.status-icon-btn` 28px 盒装 16px SVG：主题 ☀太阳／月亮／显示器循环浅色／深色／跟随系统，设置齿轮 SVG）。
 `.status-dot`：16×16 居中容器（同 `.dot`，不设 background），内嵌 `StatusBlock`。`dotCls` 四值仍在组件内映射到七态——`ok→succeeded`／`busy→running`／`err→failed`／`off→pending`（只做展示映射，不改取值逻辑）；`.status-dot.ok／busy／err／off` 保留为语义钩子。
 
 ### 3.8 PixelTree 像素树资产族（`.pixel-tree`）

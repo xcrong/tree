@@ -351,8 +351,15 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .status-thinking-select { width: auto; }
 /* 状态栏用量：↑ 输入 ↓ 输出 Hit 缓存命中（SVG 箭头 + 紧凑 1.2k），读 Thread 元数据累计值 */
 .usage-stats { display: inline-flex; gap: 8px; align-items: center; }
-/* 状态栏工作区路径：当前会话 workspaces[0]，等宽小字，超长省略，悬停看全路径 */
-.status-path { font-family: var(--tree-font-mono); max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 状态栏工作区路径：当前会话 workspaces[0]，等宽小字，超长省略，悬停看全路径；
+ * 点击复制路径，故为 button 同款的中性样式（色仍走 dim，hover 提亮，不显按钮边框撑高底栏）。
+ * 路径常驻，复制反馈只在路径旁的 .status-path-copied 短显（与 git-notice 同款瞬时提示）。 */
+.status-path-wrap { display: inline-flex; gap: 4px; align-items: center; min-width: 0; }
+.status-path { font-family: var(--tree-font-mono); font-size: inherit; font-weight: inherit; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none; border: none; padding: 0; cursor: copy; text-align: left; }
+.status-path:hover { color: var(--tree-text-primary); }
+.status-path-copied { font-size: 11px; white-space: nowrap; flex-shrink: 0; }
+.status-path-copied.ok { color: var(--tree-status-ok); }
+.status-path-copied.err { color: var(--tree-status-danger); }
 /* 底栏 git 一眼状态：整段即开改动 Tab 的入口，用 button 语义让键盘也能触发；
  * 单行省略：容器可压（flex-shrink），内部各项不换行，悬停看完整口径。 */
 .git-status { font-family: var(--tree-font-mono); font-size: inherit; font-weight: inherit; max-width: 360px; min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; background: none; border: none; padding: 0; cursor: pointer; }

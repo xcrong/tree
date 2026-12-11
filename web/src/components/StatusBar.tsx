@@ -46,6 +46,34 @@ export function initTheme(): void {
   }
 }
 
+// 复制文本：优先异步 Clipboard API；非安全上下文（无 navigator.clipboard）回退临时 textarea + execCommand。
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // 落到下面的回退路径，不直接报失败
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "0";
+    ta.style.left = "0";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export interface StatusInfo {
   provider: string;
   model: string;
@@ -603,6 +631,25 @@ export default function StatusBar({
   const dotStatus = (cls: string): Status =>
     cls === "ok" ? "succeeded" : cls === "busy" ? "running" : cls === "err" ? "failed" : "pending";
 
+  // 工作区路径点击复制：路径常驻不消失，成功/失败在路径旁短显提示，1800ms 后收起。
+  // 反馈绑定当时 workdir，切 Thread 后 workdir 变了自动失效，不用 effect 复位。
+  const [copyFeedback, setCopyFeedback] = useState<{ forWorkdir: string; ok: boolean } | null>(null);
+  const copyTimer = useRef<number | undefined>(undefined);
+  const clearCopyTimer = () => {
+    if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current);
+    copyTimer.current = undefined;
+  };
+  useEffect(() => () => clearCopyTimer(), []);
+  const handleCopyPath = async () => {
+    if (!workdir) return;
+    clearCopyTimer();
+    const ok = await copyText(workdir);
+    setCopyFeedback({ forWorkdir: workdir, ok });
+    copyTimer.current = window.setTimeout(() => setCopyFeedback(null), 1800);
+  };
+  const copyState =
+    copyFeedback && copyFeedback.forWorkdir === workdir ? (copyFeedback.ok ? "ok" : "err") : null;
+
   // 主题三态图标：单图标点击循环 light → dark → system，持久化 + 即时设 dataset。
   const [theme, setTheme] = useState<ThemeMode>(loadTheme);
   useEffect(() => {
@@ -661,8 +708,21 @@ export default function StatusBar({
           </button>
         ) : null}
         {workdir ? (
-          <span className="status-item dim status-path" title={workdir}>
-            {workdir}
+          <span className="status-path-wrap">
+            <button
+              type="button"
+              className="status-item dim status-path"
+              title={copyState === "err" ? "复制失败，点击重试" : `点击复制路径：${workdir}`}
+              aria-label={copyState === "err" ? `复制路径失败，点击重试：${workdir}` : `复制路径：${workdir}`}
+              onClick={() => void handleCopyPath()}
+            >
+              {workdir}
+            </button>
+            {copyState ? (
+              <span className={copyState === "ok" ? "status-path-copied ok" : "status-path-copied err"} role="status">
+                {copyState === "ok" ? "已复制" : "复制失败，点击重试"}
+              </span>
+            ) : null}
           </span>
         ) : null}
         <GitStatus git={git} busy={gitBusy} notice={gitNotice} onGitAction={onGitAction} onOpenDiff={onOpenDiff} />
