@@ -23,7 +23,11 @@ const (
 // judgeUnfinished 判最后一条无工具调用的 assistant 是否烂尾：true=续跑，false=放行。
 // 空正文直接放行（省一次调用）；prov 为空直接放行（runLoop 已提前 return，此处双保险）。
 func (e *Engine) judgeUnfinished(ctx context.Context, prov providers.Provider, model, threadID, lastText string) bool {
-	if prov == nil || strings.TrimSpace(lastText) == "" {
+	if prov == nil {
+		return false
+	}
+	trimmed := strings.TrimSpace(lastText)
+	if trimmed == "" {
 		return false
 	}
 	recent := e.recentTranscript(threadID, judgeMaxMsgs, judgeMaxRunes)
@@ -87,11 +91,16 @@ func (e *Engine) recentTranscript(threadID string, maxMsgs, maxRunes int) string
 }
 
 // buildJudgePrompt 组二判 prompt：英文指令（与仓内 system 同口径）+ 最近 history + 待判末句，
-// 首行只回 CONTINUE/DONE 便于硬解析。
+// 首行只回 CONTINUE/DONE 便于硬解析。v2：显式等待态（等子会话 done、前提未到）判 DONE，
+// 悬置时偏 DONE（子回 done 会自动唤醒父起新 turn，误放行可恢复，误续跑只会空转）。
 func buildJudgePrompt(recent, last string) string {
 	return "You are a loop-termination judge for the tree agent. The agent just finished a turn WITHOUT calling any tools.\n" +
-		"Reply CONTINUE if the last reply promises, previews, or implies further verification, investigation, or follow-up work that was NOT performed in this turn (e.g. says it will verify/confirm/check something next), or if it ends mid-task with work obviously left undone.\n" +
-		"Reply DONE if the described work is complete, or the reply is a genuine final summary/report with no pending follow-up.\n" +
+		"Reply CONTINUE if the last reply promises, previews, or implies further verification, investigation, or follow-up work that can and should be done RIGHT NOW with tools in this turn, but was NOT performed (e.g. says it will verify/confirm/check something next).\n" +
+		"Reply DONE if ANY of these holds:\n" +
+		"- the described work is complete, or the reply is a genuine final summary/report with no pending follow-up;\n" +
+		"- the reply explicitly defers action until an external event (e.g. waiting for a sub-session's done message, or waiting for the user) with nothing actionable left in this turn (waiting state);\n" +
+		"- the reply only announces a future plan whose precondition has not arrived yet.\n" +
+		"When in doubt between a waiting state and unfinished work, prefer DONE: the agent will be woken with a new turn when the sub-session returns, so a missed continuation recovers by itself, while a wrong continuation only burns tokens.\n" +
 		"Recent history (oldest first, may be truncated):\n<recent>\n" + strings.TrimSpace(recent) + "\n</recent>\n" +
 		"Last reply under judgment:\n<last>\n" + strings.TrimSpace(last) + "\n</last>\n" +
 		"Output exactly one word on the first line: CONTINUE or DONE."
