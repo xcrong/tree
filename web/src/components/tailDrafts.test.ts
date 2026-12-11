@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { TailDraftStore, createSequencedSaver, hasBlocks, type Doc } from "./tailDrafts";
+import { TailDraftStore, createSequencedSaver, hasBlocks, isThreadGoneError, type Doc } from "./tailDrafts";
 
 function textDoc(text: string): Doc {
   return { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] };
@@ -101,5 +101,14 @@ describe("createSequencedSaver", () => {
     await save("坏").catch(() => {});
     await save("好");
     expect(order).toEqual(["坏", "好"]);
+  });
+});
+
+describe("isThreadGoneError", () => {
+  test("404/不存在判线程已删", () => {
+    expect(isThreadGoneError(new Error("Thread th_93 不存在"))).toBe(true);
+    expect(isThreadGoneError(new Error("PUT /api/threads/th_93/draft -> 404"))).toBe(true);
+    expect(isThreadGoneError(new Error("后端不可达：fetch failed"))).toBe(false);
+    expect(isThreadGoneError(null)).toBe(false);
   });
 });

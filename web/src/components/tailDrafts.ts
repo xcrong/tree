@@ -131,5 +131,11 @@ export function createSequencedSaver<T>(fn: (arg: T) => Promise<unknown>): (arg:
   };
 }
 
+// 线程已删（404/“不存在”）：内存草稿一并作废，免得反复 PUT 同一个已删 id。
+export function isThreadGoneError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /\b404\b/.test(msg) || msg.includes("不存在");
+}
+
 // 单例：草稿要跨 BlockStream 重挂载存活（切到空态再回来仍接得上）。
 export const tailDrafts = new TailDraftStore();
