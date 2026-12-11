@@ -459,7 +459,8 @@ type sseEvent struct {
 }
 
 // scanSSECtx 是流式唯一读取口：ctx 取消/超时即退；idleTimeout>0 时
-// 任意一行（含心跳 ":" 与空行 flush）都重置空闲计时，只杀真 stall。
+// 只有收到非空 data 载荷才重置空闲计时，心跳 ":" 与空行 flush 不续命，
+// 只杀真 stall（网关靠心跳保活也撑不住，防拖到 total 上限）。
 // EOF 按原语义 flush 后返回 nil；调用方仍按 io.EOF 兼容判断。
 func scanSSECtx(ctx context.Context, r io.Reader, idleTimeout time.Duration, emit func(sseEvent)) error {
 	if ctx == nil {
@@ -525,7 +526,6 @@ func scanSSECtx(ctx context.Context, r io.Reader, idleTimeout time.Duration, emi
 		case <-idleCh:
 			return fmt.Errorf("SSE 空闲超时 %s 未收到数据", idleTimeout)
 		case res := <-lineCh:
-			resetIdle()
 			line, err := res.line, res.err
 			if err != nil && err != io.EOF {
 				return err
@@ -549,6 +549,11 @@ func scanSSECtx(ctx context.Context, r io.Reader, idleTimeout time.Duration, emi
 				name = strings.TrimSpace(v)
 			} else if v, ok := strings.CutPrefix(trimmed, "data:"); ok {
 				d := strings.TrimPrefix(v, " ")
+				// 只有真实载荷才续命：心跳与空行在前面已 continue，走到这里的
+				// 空 data 行（如多行事件的空行）同样不续，只收非空载荷。
+				if strings.TrimSpace(d) != "" {
+					resetIdle()
+				}
 				dataLines = append(dataLines, d)
 			}
 			if err == io.EOF {

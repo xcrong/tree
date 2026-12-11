@@ -110,3 +110,35 @@ func TestWithStreamTimeout(t *testing.T) {
 		t.Fatalf("父更紧时应尊重父，实际 %s", time.Until(dl2))
 	}
 }
+
+// 回归：心跳保活（":" 行/空行）不得重置空闲计时——网关靠心跳撑住的 stall
+// 照样要在 idleTimeout 内判死，不能拖到 total 上限（th_157 现场：edit 后
+// provider Stream 被 hold 5 分钟+，全靠心跳续命）。
+func TestScanHeartbeatDoesNotResetIdle(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		fl, _ := w.(http.Flusher)
+		// 只发心跳和空行，不发任何 data：旧口径下 idle 被无限续命。
+		for i := 0; i < 20; i++ {
+			_, _ = w.Write([]byte(": heartbeat\n\n"))
+			fl.Flush()
+			time.Sleep(50 * time.Millisecond)
+		}
+	}))
+	defer srv.Close()
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	start := time.Now()
+	err = scanSSECtx(context.Background(), resp.Body, 150*time.Millisecond, func(sseEvent) {})
+	if err == nil || !strings.Contains(err.Error(), "空闲超时") {
+		t.Fatalf("纯心跳流应报空闲超时，实际 %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 600*time.Millisecond {
+		t.Fatalf("空闲超时应快速返回，实际 %s", elapsed)
+	}
+}
