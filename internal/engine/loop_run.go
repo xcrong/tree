@@ -177,6 +177,15 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			lastInput = lastUsage.InputTokens
 		}
 		calls := msg.ToolCalls()
+		if len(calls) == 0 {
+			// 文本回捞（删不得，见 textcalls.go 头注）：模型把调用写成正文时解析成 toolcall 再执行，
+			// 避免零调用静默成功。块在落盘前补齐，历史保持调用/结果配对。
+			if parsed := ParseTextToolCalls(msg.Text(), e.registry); len(parsed) > 0 {
+				msg.Blocks = append(msg.Blocks, parsed...)
+				calls = parsed
+				slog.Info("runLoop 文本回捞工具调用", "thread", threadID, "task", taskID, "calls", len(parsed))
+			}
+		}
 		assistantMsg, _, assistantOK := e.appendAssistant(threadID, msg)
 		if len(calls) == 0 {
 			// 成功收尾判定与清 running 同一临界区（与 SteerBlocks 跑中追加互斥）：
