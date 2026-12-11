@@ -4,3 +4,22 @@
 export function hasVisibleContent(s: string): boolean {
   return s.trim() !== "";
 }
+
+// 流式尾块挂载门控（唯一口径）：running 恒挂（空等位也转树林）；
+// 非 running 时只有增量里还有可见字符才挂（状态滞后窗口兜底），纯空白/空一律不挂，
+// 防闲置会话靠 "\n" 残留常驻一条小树林（切 master↔worker 多一条即此类幽灵）。
+// 调用方切到非 running 会话时应顺手清掉该 tid 的 liveMap（见 App handleSelectThread），
+// 此处是最后一道门：即使 liveMap 残留，纯空白也不挂载。
+export function shouldShowLive(
+  status: string | undefined,
+  live: { text: string; thinking: string; summary: string; tool: string; compact: string },
+): boolean {
+  if (status === "running") return true;
+  return (
+    hasVisibleContent(live.text) ||
+    hasVisibleContent(live.thinking) ||
+    hasVisibleContent(live.summary) ||
+    hasVisibleContent(live.tool) ||
+    hasVisibleContent(live.compact)
+  );
+}

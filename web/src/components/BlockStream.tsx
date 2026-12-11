@@ -7,6 +7,7 @@ import { ToolItemView, ToolRunView } from "./toolrun";
 import MessageNav, { type NavItem } from "./MessageNav";
 import { groupBody, groupTitle, planSeg, type GroupSeqItem } from "./segPlan";
 import { BOTTOM_GAP } from "../hooks/useScrollMemory";
+import { shouldShowLive } from "../utils/visible";
 import TailInput from "./TailInput";
 import LiveMarkdown from "./LiveMarkdown";
 
@@ -379,8 +380,16 @@ export default function BlockStream({
 
   if (!thread) return <div className="stream-empty">左侧选择一个 Thread 查看块流</div>;
 
-  const running = thread.status === "running";
-  const showLive = running || liveText !== "" || liveThinking !== "" || liveSummary !== "" || liveTool !== "" || liveCompact !== "";
+  // 流式尾块挂载门控收敛到 utils/visible.shouldShowLive（唯一口径）：
+  // running 恒挂；非 running 只有可见增量才挂（状态滞后兜底），纯空白不挂，
+  // 防闲置会话靠 "\n" 残留常驻幽灵小树林。
+  const showLive = shouldShowLive(thread?.status, {
+    text: liveText,
+    thinking: liveThinking,
+    summary: liveSummary,
+    tool: liveTool,
+    compact: liveCompact,
+  });
 
   return (
     <div className="stream-with-nav" ref={wrapRef}>

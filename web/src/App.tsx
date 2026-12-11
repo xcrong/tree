@@ -433,12 +433,24 @@ export default function App() {
   }, [selId, selProviderId, selModel, selEffort, selParentId, selKind, providers, defaults, threads]);
 
   // 选 Thread：切选中 + 补拉全量（选中项可能只有旧快照，直接渲染会缺块流）。
+  // 补拉回来的若已非 running，顺手清掉该 tid 的 liveMap 残留（终态拉取瞬时失败、
+  // 前导空白增量等幽灵，否则闲置会话常驻一条小树林，切 master↔worker 看着像每次多一条）。
   const handleSelectThread = useCallback((id: string) => {
     setSelectedThreadId(id);
     getThread(id)
-      .then((t) => setThreads((prev) => prev.map((x) => (x.id === t.id ? t : x))))
+      .then((t) => {
+        setThreads((prev) => prev.map((x) => (x.id === t.id ? t : x)));
+        if (t.status !== "running") {
+          setLiveMap((prev) => {
+            if (!(id in prev)) return prev;
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+        }
+      })
       .catch(() => {});
-  }, []);
+  }, [setLiveMap]);
 
   // 项目节点开合：纯节点操作，不碰主视图选中；首次展开懒加载该筐全量并入并集。
   const handleToggleBranch = useCallback(async (id: string) => {
