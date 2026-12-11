@@ -149,6 +149,7 @@ type ThreadStore interface {
 	SetThreadProviderWithEffort(threadID, providerID, model string, effort *string) error
 	SetDraft(threadID, draft string) error
 	ListThreads(includeArchived bool) []session.Thread
+	ListSubThreads(includeArchived bool) []session.SubThread
 	ListCommands(threadID string) ([]prompt.Command, error)
 	CompactManual(threadID, mode string) (string, int, int, error)
 }
