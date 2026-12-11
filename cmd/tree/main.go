@@ -1,17 +1,17 @@
-// Command tree 是 tree agent harness 的 Web 后端启动器（serve-only）。
+// Command tree 是 tree agent harness 的 Web 后端启动器。
 //
-// `go run ./cmd/tree` 直接起 REST+SSE 服务供浏览器用。
-// 用法：
+// 子命令在 cli.go 组装（Cobra）：
 //
-//	go run ./cmd/tree [--addr 127.0.0.1:3417] [--static web/dist] [--open] [--tray=false]
+//	tree web  [--addr 127.0.0.1:3417] [--port 3417] [--open] [--static web/dist]
+//	tree tray [--addr 127.0.0.1:3417] [--port 3417] [--static web/dist]
+//	tree open <path> [--addr ...] [--port ...] [--name 标题]
 //
-// --serve 保留为无操作兼容 flag（不传也 serve）。
+// 裸 `tree` 等同 tray（--tray=false 等同 web），兼容旧调用。
 // internal/* 的组装只在这里发生。
 package main
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"log"
 	"log/slog"
@@ -38,27 +38,11 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
+	// 命令树在 cli.go；错误由这里统一 Fatal，故根命令开了
+	// SilenceErrors/SilenceUsage，避免服务期错误再刷一屏 usage。
+	if err := newRootCmd().Execute(); err != nil {
 		log.Fatal(err)
 	}
-}
-
-func run() error {
-	addr := flag.String("addr", "127.0.0.1:3417", "监听地址")
-	staticDir := flag.String("static", "", "静态目录（默认自动找 web/dist，找不到走内嵌 dist/提示页）")
-	serve := flag.Bool("serve", true, "兼容 flag：当前唯一模式就是 serve")
-	open := flag.Bool("open", false, "serve 就绪后自动开浏览器（开发期默认关：bun dev 另起端口，再弹会干扰测试）")
-	tray := flag.Bool("tray", true, "菜单栏托盘图标（打开 UI/退出；无显示环境用 --tray=false 走纯 headless）")
-	showVersion := flag.Bool("version", false, "打印版本并退出")
-	flag.Parse()
-	if *showVersion {
-		fmt.Println(version.String())
-		return nil
-	}
-	if !*serve {
-		return fmt.Errorf("--serve=false 已无对应模式（旧桌面 GUI 已删除），请直接 serve")
-	}
-	return runServe(*addr, *staticDir, *open, *tray)
 }
 
 func runServe(addr, staticDir string, open, useTray bool) error {
@@ -153,13 +137,10 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return fmt.Errorf("监听 %s 失败（端口已被占用？先关掉旧进程：lsof -iTCP:3417 -sTCP:LISTEN）：%w", addr, err)
+		return fmt.Errorf("监听 %s 失败（端口已被占用？先关掉旧进程：lsof -iTCP:%s -sTCP:LISTEN）：%w", addr, listenPort(addr), err)
 	}
 	hs := &http.Server{Handler: srv.Handler()}
-	url := "http://" + addr
-	if len(addr) > 0 && addr[0] == ':' {
-		url = "http://127.0.0.1" + addr
-	}
+	url := browserURL(addr)
 	slog.Info("tree serve 就绪", "url", url, "active", "见 /api/branches")
 	fmt.Printf("tree serve: %s  (自查 /api/health)\n", url)
 	if open {

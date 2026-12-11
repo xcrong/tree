@@ -1,0 +1,267 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/xcrong/tree/internal/session"
+)
+
+// tree open 是无头服务器上新建 Branch 的命令：网页「新建项目」走系统文件夹选择框，
+// 无头环境点不出来；open 直接拿命令行路径建筐，与网页新建走同一服务接口。
+// 服务不在默认地址时用与 tree web 相同的 --addr/--port 指定。
+type openOptions struct {
+	addr string
+	port int
+	name string
+}
+
+type openBranchDTO struct {
+	ID         string `json:"id"`
+	Title      string `json:"title"`
+	Workspaces []struct {
+		Path string `json:"path"`
+	} `json:"workspaces"`
+}
+
+func newOpenCmd() *cobra.Command {
+	opts := openOptions{addr: defaultAddr}
+	cmd := &cobra.Command{
+		Use:   "open <path>",
+		Short: "新建 Branch 并绑定项目目录",
+		Long: `为已存在的项目目录新建一个项目筐（Branch），之后在 Web UI 里即可在该筐下建 Thread。
+
+headless 服务器上没有按钮可点，就用本命令，例：
+
+  tree open /path/to/project
+  tree open ~/code/myproject --name MyProject
+
+默认连本机运行中的 tree web/tray 服务（127.0.0.1:3417，用 --addr/--port 改），
+与网页新建项目走同一接口；服务未启动时回退写本地存储（~/.local/share/tree/threads），
+下次启动 tree web/tray 将直接出现。同一路径已打开则只报已有筐，不重复建。`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runOpen(cmd, args[0], opts)
+		},
+	}
+	cmd.Flags().StringVar(&opts.addr, "addr", defaultAddr, "运行中的 tree 服务地址（host:port，如 127.0.0.1:3417）")
+	cmd.Flags().IntVar(&opts.port, "port", defaultPortFlag, "运行中的 tree 服务端口（覆盖 --addr 的端口部分；0=用 --addr 的端口）")
+	cmd.Flags().StringVar(&opts.name, "name", "", "Branch 标题（默认取目录名）")
+	return cmd
+}
+
+func runOpen(cmd *cobra.Command, rawPath string, opts openOptions) error {
+	abs, err := resolveProjectPath(rawPath)
+	if err != nil {
+		return err
+	}
+	listenAddr, err := resolveAddr(opts.addr, opts.port)
+	if err != nil {
+		return err
+	}
+	base := browserURL(listenAddr)
+	client := &http.Client{Timeout: 10 * time.Second}
+	ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
+	defer cancel()
+
+	branches, ferr := fetchBranches(ctx, client, base)
+	if ferr != nil {
+		// 传输层连不上才回退本地直写；服务已应答并拒绝时以它为准，
+		// 绕开它写盘会与运行中服务的内存状态分叉（UI 重启前看不见、序号还可能撞）。
+		if isTransportErr(ferr) {
+			return openOffline(cmd, abs, strings.TrimSpace(opts.name), base)
+		}
+		return fmt.Errorf("查询 tree 服务 %s 失败：%w（服务不在默认地址时用 --addr/--port 指定，与启动命令一致）", base, ferr)
+	}
+	if hit, ok := findBranchByPathDTO(branches, abs); ok {
+		fmt.Fprintf(cmd.OutOrStdout(), "已打开：%s (%s) %s\n", hit.Title, hit.ID, abs)
+		return nil
+	}
+	b, err := postBranch(ctx, client, base, abs, strings.TrimSpace(opts.name))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "已新建 Branch：%s (%s) %s\n", b.Title, b.ID, abs)
+	return nil
+}
+
+// resolveProjectPath 把命令行路径收成服务要的绝对目录路径：展开 ~/、
+// 转绝对路径、校验存在且为目录、解析符号链接（macOS /tmp→/private/tmp 之类），
+// 与网页选择器给出的路径口径一致，避免同项目建出两个筐。
+func resolveProjectPath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", fmt.Errorf("项目路径为空")
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return "", fmt.Errorf("展开 %q 失败（取不到家目录）", p)
+		}
+		rest := strings.TrimPrefix(strings.TrimPrefix(p, "~"), "/")
+		if rest == "" {
+			p = home
+		} else {
+			p = filepath.Join(home, rest)
+		}
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", fmt.Errorf("解析项目路径 %q 失败: %w", p, err)
+	}
+	fi, err := os.Stat(abs)
+	if err != nil {
+		return "", fmt.Errorf("项目路径 %q 不存在或不可达: %w", abs, err)
+	}
+	if !fi.IsDir() {
+		return "", fmt.Errorf("项目路径 %q 不是目录", abs)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = resolved
+	}
+	return filepath.Clean(abs), nil
+}
+
+// canonicalPath 归一项目路径用于同项目判定：Clean 后尽量解符号链接，失败留原路径。
+func canonicalPath(p string) string {
+	p = filepath.Clean(strings.TrimSpace(p))
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return p
+}
+
+// isTransportErr 判是否为连不上服务（dial 拒绝/超时等传输层错误）。
+// http.Client.Do 的这类错误是 *url.Error；服务已应答的 HTTP 错误不是。
+func isTransportErr(err error) bool {
+	var ue *url.Error
+	return errors.As(err, &ue)
+}
+
+func findBranchByPathDTO(branches []openBranchDTO, abs string) (openBranchDTO, bool) {
+	want := canonicalPath(abs)
+	for _, b := range branches {
+		for _, ws := range b.Workspaces {
+			if canonicalPath(ws.Path) == want {
+				return b, true
+			}
+		}
+	}
+	return openBranchDTO{}, false
+}
+
+func fetchBranches(ctx context.Context, client *http.Client, base string) ([]openBranchDTO, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/branches", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("服务返回 HTTP %d：%s", resp.StatusCode, bodySnippet(raw))
+	}
+	var branches []openBranchDTO
+	if err := json.Unmarshal(raw, &branches); err != nil {
+		return nil, fmt.Errorf("解析服务响应失败: %w", err)
+	}
+	return branches, nil
+}
+
+func postBranch(ctx context.Context, client *http.Client, base, absPath, title string) (openBranchDTO, error) {
+	payload := map[string]string{"path": absPath}
+	if title != "" {
+		payload["title"] = title
+	}
+	rawReq, err := json.Marshal(payload)
+	if err != nil {
+		return openBranchDTO{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/branches", bytes.NewReader(rawReq))
+	if err != nil {
+		return openBranchDTO{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return openBranchDTO{}, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusCreated {
+		var e struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &e) == nil && e.Error != "" {
+			return openBranchDTO{}, fmt.Errorf("服务拒绝新建 Branch（HTTP %d）：%s", resp.StatusCode, e.Error)
+		}
+		return openBranchDTO{}, fmt.Errorf("服务拒绝新建 Branch（HTTP %d）：%s", resp.StatusCode, bodySnippet(raw))
+	}
+	var b openBranchDTO
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return openBranchDTO{}, fmt.Errorf("解析服务响应失败: %w", err)
+	}
+	return b, nil
+}
+
+func bodySnippet(raw []byte) string {
+	s := strings.TrimSpace(string(raw))
+	if len(s) > 200 {
+		s = s[:200] + "…"
+	}
+	return s
+}
+
+// openOffline 服务连不上时直写本地 Branch 存储（与引擎落盘同一格式 br_<n>.json）。
+// 仅适用于服务未运行的情形：运行中服务有内存副本且序号自持，绕开它写盘会分叉。
+func openOffline(cmd *cobra.Command, absPath, title, base string) error {
+	dir := session.ThreadsDir()
+	branches, err := session.LoadBranches(dir, nil)
+	if err != nil {
+		return fmt.Errorf("读本地 Branch 存储失败：%w", err)
+	}
+	want := canonicalPath(absPath)
+	for _, b := range branches {
+		for _, ws := range b.Workspaces {
+			if canonicalPath(ws.Path) == want {
+				fmt.Fprintf(cmd.OutOrStdout(), "已打开（本地存储）：%s (%s) %s\n", b.Title, b.ID, absPath)
+				return nil
+			}
+		}
+	}
+	if title == "" {
+		title = filepath.Base(absPath)
+		if title == "" || title == "." || title == "/" {
+			title = session.TempBranchTitle
+		}
+	}
+	next := session.MaxBranchNum(branches) + 1
+	if next < 1 {
+		next = 1
+	}
+	b := session.Branch{
+		ID:         fmt.Sprintf("br_%d", next),
+		Title:      title,
+		ThreadIDs:  []string{},
+		Workspaces: []session.Workspace{{Path: absPath}},
+	}
+	if err := session.SaveBranch(dir, b); err != nil {
+		return fmt.Errorf("写本地 Branch 存储失败：%w", err)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "已新建 Branch（本地存储，%s 连不上）：%s (%s) %s\n下次启动 tree web/tray 时将出现；若服务已在其它地址运行，请用 --addr/--port 指定其地址后重试，即时生效。\n", base, b.Title, b.ID, absPath)
+	return nil
+}
