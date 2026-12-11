@@ -310,3 +310,72 @@ func TestHTTPStaticHint(t *testing.T) {
 		t.Fatalf("提示页应为 html: %q", ct)
 	}
 }
+
+// TestHTTPListBranchThreadsSummaries 筐下摘要列表含主+子：子带 parentThreadId/title，
+// 主与子均无 messages 键，messageCount 为落盘消息条数。
+func TestHTTPListBranchThreadsSummaries(t *testing.T) {
+	srv, fake, _ := newTestServer()
+	rec := postJSON(t, srv, "/api/branches", `{"title":"p"}`)
+	if rec.Code != 201 {
+		t.Fatalf("建项目码=%d 体=%s", rec.Code, rec.Body.String())
+	}
+	var proj map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &proj); err != nil {
+		t.Fatal(err)
+	}
+	brID, _ := proj["id"].(string)
+	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"主会话"}`)
+	if rec.Code != 201 {
+		t.Fatalf("建 Thread 码=%d 体=%s", rec.Code, rec.Body.String())
+	}
+	var created map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	thID, _ := created["id"].(string)
+
+	// 直插子会话与主会话消息（摘要列表不应下发正文，只给计数与标题）。
+	fake.mu.Lock()
+	fake.threads[thID].Messages = []session.Message{{Role: "user"}}
+	fake.subs["th_sub"] = &session.SubThread{
+		ID: "th_sub", ParentThreadID: thID, BranchID: brID,
+		Kind: session.KindWorker, Title: "子标题", Status: session.StatusPending,
+		Messages: []session.Message{{Role: "user"}, {Role: "assistant"}},
+	}
+	fake.mu.Unlock()
+
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/branches/"+brID+"/threads", nil))
+	if rec.Code != 200 {
+		t.Fatalf("列摘要码=%d 体=%s", rec.Code, rec.Body.String())
+	}
+	var list []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("摘要应含主+子共 2 条，实际 %d：%s", len(list), rec.Body.String())
+	}
+	byID := map[string]map[string]any{}
+	for _, item := range list {
+		byID[item["id"].(string)] = item
+	}
+	sub, ok := byID["th_sub"]
+	if !ok {
+		t.Fatalf("摘要缺子会话：%s", rec.Body.String())
+	}
+	if sub["parentThreadId"] != thID || sub["title"] != "子标题" {
+		t.Fatalf("子摘要 parent/title 不对：%v", sub)
+	}
+	for id, item := range byID {
+		if _, has := item["messages"]; has {
+			t.Fatalf("摘要 %s 不应带 messages 正文：%v", id, item)
+		}
+	}
+	if got := byID[thID]["messageCount"]; got != float64(1) {
+		t.Fatalf("主摘要 messageCount 应为 1，实际 %v", got)
+	}
+	if got := sub["messageCount"]; got != float64(2) {
+		t.Fatalf("子摘要 messageCount 应为 2，实际 %v", got)
+	}
+}
