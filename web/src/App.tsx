@@ -107,6 +107,9 @@ export default function App() {
   // 各会话的 Tab 记忆（列表 + 选中项）：切选中即恢复该会话的一套，改 Tab 只写当前会话一项。
   const [tabsByThread, setTabsByThread] = useState<Record<string, ThreadTabs>>(() => loadTabsByThread());
   const [selectedThreadId, setSelectedThreadId] = useState(() => loadStored(SEL_THREAD_KEY));
+  // 移动端侧栏新建后的输入聚焦：只记刚建出的 thread id，TailInput 聚焦一次即消费清掉；
+  // 桌面端不设值，保持原行为；切会话回看旧 thread 不会再抢焦点。
+  const [pendingFocusThreadId, setPendingFocusThreadId] = useState<string | null>(null);
   const tabs = resolveThreadTabs(tabsByThread, selectedThreadId);
   const activeTab = tabs.active;
   const activeTerminal = activeTab !== "thread" && activeTab !== "diff" ? activeTab : null;
@@ -595,6 +598,11 @@ export default function App() {
       touchRecent(nt.id);
       setThreads((prev) => applyResidentLimit(upsertThread(prev, nt), residentKeepIds()));
       setSelectedThreadId(nt.id);
+      // 手机抽屉里新建即回主区并聚焦输入（桌面侧栏常驻，不关不抢焦点）。
+      if (window.matchMedia("(max-width: 768px)").matches) {
+        setSidebarOpen(false);
+        setPendingFocusThreadId(nt.id);
+      }
       setBackendText("connected（/api）");
       return true;
     } catch (e) {
@@ -851,6 +859,8 @@ export default function App() {
   const handleSidebarDeleteBranch = useCallback((id: string) => { void handleDeleteBranch(id); }, [handleDeleteBranch]);
   const handleSidebarArchive = useCallback((id: string, archived: boolean) => { void handleArchive(id, archived); }, [handleArchive]);
   const handleSidebarToggleArchived = useCallback(() => setShowArchived((v) => !v), []);
+  // 新建聚焦消费：TailInput 聚焦一次即清，免得切走再回来又抢焦点。
+  const handleFocusConsumed = useCallback(() => setPendingFocusThreadId(null), []);
   // StatusBar 当前非 memo，也一并稳定引用：避免日后包 memo 时再被 inline 击穿。
   const handleStatusBarChange = useCallback((next: StatusInfo) => { void handleStatusChange(next); }, [handleStatusChange]);
   const handleStatusBarOpenSettings = useCallback(() => setSettingsOpen(true), []);
@@ -949,6 +959,8 @@ export default function App() {
                 onSend={handleSend}
                 sending={sending}
                 live={live}
+                autoFocusThread={pendingFocusThreadId !== null && pendingFocusThreadId === selectedThreadId}
+                onAutoFocused={handleFocusConsumed}
               />
             )}
           </div>

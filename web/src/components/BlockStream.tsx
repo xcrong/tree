@@ -434,6 +434,8 @@ export default function BlockStream({
   onSend,
   sending,
   live = EMPTY_LIVE_BUF,
+  autoFocusThread = false,
+  onAutoFocused,
 }: {
   thread: Thread | undefined;
   childSubThreads: Thread[];
@@ -443,6 +445,9 @@ export default function BlockStream({
   onSend: (blocks: PromptBlock[]) => Promise<boolean>;
   sending: boolean;
   live?: LiveBuf;
+  /** 移动端侧栏新建后聚焦输入：true 时 TailInput 挂载即 focus，聚焦完回调消费。 */
+  autoFocusThread?: boolean;
+  onAutoFocused?: () => void;
 }) {
   // 子会话 Map 按签名 memo：childSubThreads 数组每次 filter 都是新引用，按签名冻住，
   // 否则 ThreadHistory 的 memo 会被新 Map 击穿，delta 期历史照样全量重解析。
@@ -567,7 +572,7 @@ export default function BlockStream({
         )}
         {/* Branch 筐无 loop 不显示输入；此处 thread 恒为非筐（Thread/SubThread），故恒显示。 */}
         {/* 后端草稿兜底刷新/重启：key 跟 thread 走，切 Thread 重挂装内存或后端草稿。 */}
-        <TailInput key={tailKey(thread.id)} threadId={thread.id} sending={sending} onSend={onSend} initialDraft={thread.draft} />
+        <TailInput key={tailKey(thread.id)} threadId={thread.id} sending={sending} onSend={onSend} initialDraft={thread.draft} autoFocus={autoFocusThread} onAutoFocused={onAutoFocused} />
       </div>
       <MessageNav items={navItems} activeId={activeId} onJump={handleJump} />
     </div>

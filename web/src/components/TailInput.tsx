@@ -237,11 +237,16 @@ export default function TailInput({
   sending,
   onSend,
   initialDraft,
+  autoFocus = false,
+  onAutoFocused,
 }: {
   threadId: string;
   sending: boolean;
   onSend: (blocks: PromptBlock[]) => Promise<boolean>;
   initialDraft?: Record<string, unknown> | null;
+  /** 移动端新建后聚焦：true 时编辑器就绪即 focus 到末尾，聚焦完回调消费。 */
+  autoFocus?: boolean;
+  onAutoFocused?: () => void;
 }) {
   const sendingRef = useRef(sending);
   sendingRef.current = sending;
@@ -708,6 +713,13 @@ export default function TailInput({
   useEffect(() => {
     editorRef.current = editor;
   }, [editor]);
+
+  // 移动端新建后聚焦：编辑器就绪即把光标放到末尾，聚焦完回调消费防重抢。
+  useEffect(() => {
+    if (!autoFocus || !editor || editor.isDestroyed) return;
+    editor.commands.focus("end");
+    onAutoFocused?.();
+  }, [autoFocus, editor, onAutoFocused]);
 
   // 把行内 ghost 数据写进插件：只发 meta 不改文档，不触发 onUpdate/refreshSlash。
   useEffect(() => {
