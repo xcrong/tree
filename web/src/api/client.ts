@@ -10,6 +10,8 @@
 //     （无 workspaces 入参，工作区后端从 Branch 快照派生，空筐兜底 /tmp/tree）
 //   GET    /api/threads/{id} -> Thread/SubThread 全量（共用 th_ 序列，先主后子）
 //   POST   /api/threads/{id}/prompt {blocks:[{kind,text?/imageId?}]} -> {taskId}（唯一图文入口，按序落盘）
+//   POST   /api/threads/{id}/steer {blocks}（跑中转向，与 prompt 同口径）
+//   POST   /api/threads/{id}/compact {mode?} -> {mode,before,after}（手动压缩，空 mode=snapshot）
 //   POST   /api/threads/{id}/interrupt
 //   DELETE /api/threads/{id}（Thread 级联删整棵子树，先子后父逐条发 thread.deleted）
 //   POST   /api/threads/{id}/archive {archived}
@@ -39,6 +41,7 @@
 import type {
   Block,
   Branch,
+  CommandInfo,
   ContextInfo,
   DefaultsInfo,
   GitDiffInfo,
@@ -462,6 +465,24 @@ export function steerThread(id: string, blocks: PromptBlock[]): Promise<{ taskId
   });
 }
 
+// 手动压缩：POST /api/threads/{id}/compact {mode?}，空 mode=后端默认 snapshot。
+// 成功回 {mode,before,after}（mode 为后端规范化后的 snapshot|soft，before/after 为消息条数）；
+// 失败抛后端 {error} 原文（跑中/归档/无需压缩等），调用方展示 err.message。
+export interface CompactResult {
+  mode: string;
+  before: number;
+  after: number;
+}
+
+export function compactThread(id: string, mode?: string): Promise<CompactResult> {
+  const body: Record<string, unknown> = {};
+  if (mode) body.mode = mode;
+  return req<CompactResult>(`/api/threads/${encodeURIComponent(id)}/compact`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
 // 附件上传：POST /api/threads/{id}/attachments（multipart，字段名 image）。
 // 成功 201 {attId,mime,size,url}；失败抛后端 {error} 原文。
 // 绕过 json req（Content-Type 由浏览器按 FormData 边界自动生成，不可手设）。
@@ -629,6 +650,22 @@ export function performUpdate(): Promise<UpdateResult> {
 // 成功后后端同样 500ms 原地重启。
 export function rollback(): Promise<UpdateResult> {
   return reqTimeout<UpdateResult>("/api/rollback", { method: "POST" }, 5 * 60 * 1000);
+}
+
+// 斜杠命令列表：GET /api/threads/{id}/commands，供输入框 / 补全（只读）。
+// 后端按工作区去重排序；失败抛后端 {error} 原文，调用方降级隐藏补全。
+export function listCommands(id: string): Promise<CommandInfo[]> {
+  return req<unknown[]>(`/api/threads/${encodeURIComponent(id)}/commands`).then((list) =>
+    list
+      .map((raw) => {
+        const r = asRecord(raw);
+        const name = asString(r.name);
+        if (name === "") return null;
+        const desc = asString(r.description);
+        return desc !== "" ? { name, description: desc } : { name };
+      })
+      .filter((x): x is CommandInfo => x !== null),
+  );
 }
 
 // SSE 订阅。返回取消函数。

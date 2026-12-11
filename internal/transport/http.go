@@ -115,6 +115,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/threads/{id}/git/push", s.gitPush)
 	mux.HandleFunc("POST /api/threads/{id}/prompt", s.prompt)
 	mux.HandleFunc("POST /api/threads/{id}/steer", s.steer)
+	mux.HandleFunc("GET /api/threads/{id}/commands", s.listCommands)
+	mux.HandleFunc("POST /api/threads/{id}/compact", s.compactThread)
 	mux.HandleFunc("POST /api/threads/{id}/attachments", s.uploadAttachment)
 	mux.HandleFunc("GET /api/threads/{id}/attachments/{attId}", s.downloadAttachment)
 	mux.HandleFunc("POST /api/threads/{id}/interrupt", s.interrupt)

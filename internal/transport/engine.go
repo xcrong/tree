@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xcrong/tree/internal/prompt"
 	"github.com/xcrong/tree/internal/session"
 )
 
@@ -26,7 +27,7 @@ const (
 	EventThreadTitleUpdated EventType = "thread.title_updated" // 标题并行生成完成（runLoop起手LLM精修，不再堵completed，前端refreshOne即可）
 	EventThreadDeleted      EventType = "thread.deleted"
 	EventThreadArchived     EventType = "thread.archived"  // Payload bool：true=归档，false=取消归档
-	EventThreadCompacted    EventType = "thread.compacted" // auto-compact 完成，Payload 为压缩后消息条数
+	EventThreadCompacted    EventType = "thread.compacted" // compact 完成（auto/手动），Payload 为压缩后消息条数
 	EventBranchDeleted      EventType = "branch.deleted"   // ThreadID 为空、BranchID 为被删项目筐（各被删会话的 thread.deleted 先行）
 )
 
@@ -103,6 +104,12 @@ type Engine interface {
 	ListThreads(includeArchived bool) []session.Thread
 	ListSubThreads(includeArchived bool) []session.SubThread
 	LoadThreads(includeArchived bool) error
+	// ListCommands 列该会话工作区的可用斜杠命令（供输入框 / 补全）。
+	// 不存在回中文错（404 口径）。
+	ListCommands(threadID string) ([]prompt.Command, error)
+	// CompactManual 手动压缩：mode 空/snapshot 走无 LLM 快照硬切，soft 走 LLM 摘要压缩。
+	// 成功回规范化 mode 与压缩前后消息条数；归档/不存在/消息过少/正在跑回中文错。
+	CompactManual(threadID, mode string) (string, int, int, error)
 	Subscribe() <-chan Event
 }
 

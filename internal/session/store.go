@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ThreadsDir 返回 ~/.local/share/tree/threads。
@@ -320,6 +321,33 @@ func RewriteThreadMessages(dir, id string, msgs []Message) error {
 		sb.WriteByte('\n')
 	}
 	return atomicWriteFile(threadDir(dir, id), "thread.jsonl", []byte(sb.String()), id)
+}
+
+// SaveSnapshot 把当前消息流原样另存为 snapshots/<id>/<timestamp>.jsonl，返回落盘路径。
+// 与 thread.jsonl 完全分离：只新增归档文件，不碰会话主消息流，调用方自行决定是否截断。
+// dir 空/ID 非法直接报错；时间戳带纳秒，避免同一会话连续快照撞名。
+func SaveSnapshot(dir, id string, msgs []Message) (string, error) {
+	if dir == "" {
+		return "", fmt.Errorf("会话目录为空")
+	}
+	if err := validThreadID(id); err != nil {
+		return "", err
+	}
+	var sb strings.Builder
+	for i := range msgs {
+		mraw, merr := json.Marshal(msgs[i])
+		if merr != nil {
+			return "", fmt.Errorf("会话 %s 快照消息 %d 编码失败: %w", id, i, merr)
+		}
+		sb.Write(mraw)
+		sb.WriteByte('\n')
+	}
+	name := time.Now().UTC().Format("20060102T150405.000000000Z") + ".jsonl"
+	sd := filepath.Join(dir, "snapshots", id)
+	if err := atomicWriteFile(sd, name, []byte(sb.String()), id); err != nil {
+		return "", err
+	}
+	return filepath.Join(sd, name), nil
 }
 
 // TruncateThreadMessages 把 thread.jsonl 重写为前 keep 条（Revert 截断的显式压实）。

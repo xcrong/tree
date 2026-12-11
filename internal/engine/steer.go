@@ -38,6 +38,12 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 			slog.Warn("steer 拒绝：未绑定工作区", "thread", threadID)
 			return "", fmt.Errorf("会话未绑定工作区，请先绑定后再发")
 		}
+		inputs, err := e.expandSlashInputs(t.Workspaces, inputs)
+		if err != nil {
+			e.mu.Unlock()
+			slog.Warn("steer 拒绝：未知斜杠命令", "thread", threadID, "err", err.Error())
+			return "", err
+		}
 		blocks, err := e.buildOrderedBlocksLocked(threadID, inputs)
 		if err != nil {
 			e.mu.Unlock()
@@ -78,6 +84,12 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 			e.mu.Unlock()
 			slog.Warn("steer 拒绝：子会话未绑定工作区", "thread", threadID)
 			return "", fmt.Errorf("会话未绑定工作区，请先绑定后再发")
+		}
+		inputs, err := e.expandSlashInputs(s.Workspaces, inputs)
+		if err != nil {
+			e.mu.Unlock()
+			slog.Warn("steer 拒绝：未知斜杠命令", "thread", threadID, "err", err.Error())
+			return "", err
 		}
 		blocks, err := e.buildOrderedBlocksLocked(threadID, inputs)
 		if err != nil {

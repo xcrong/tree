@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xcrong/tree/internal/prompt"
 	"github.com/xcrong/tree/internal/session"
 )
 
@@ -612,6 +613,26 @@ func (f *fakeStore) SetThreadThinkingEffort(threadID, effort string) error {
 }
 
 func (f *fakeStore) LoadThreads(includeArchived bool) error { return nil }
+
+func (f *fakeStore) ListCommands(threadID string) ([]prompt.Command, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if t, ok := f.threads[threadID]; ok {
+		return prompt.ListCommands(t.Workspaces), nil
+	}
+	if s, ok := f.subs[threadID]; ok {
+		return prompt.ListCommands(s.Workspaces), nil
+	}
+	return nil, fmt.Errorf("Thread %s 不存在", threadID)
+}
+
+// CompactManual 是 fakeStore 满足 ThreadStore 的空桩：不跑压缩，只回规范化 mode 与零计数。
+func (f *fakeStore) CompactManual(_, mode string) (string, int, int, error) {
+	if mode == "" {
+		mode = "snapshot"
+	}
+	return mode, 0, 0, nil
+}
 
 func newTestServer() (*Server, *fakeStore, *EventBus) {
 	bus := NewEventBus()

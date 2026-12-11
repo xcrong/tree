@@ -304,3 +304,9 @@ export interface UpdateResult {
   alreadyUpToDate?: boolean;
   message?: string;
 }
+
+// 斜杠命令（GET /api/threads/{id}/commands）：name 不带前导 /。
+export interface CommandInfo {
+  name: string;
+  description?: string;
+}

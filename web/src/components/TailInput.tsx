@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, type MouseEvent } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { Extension } from "@tiptap/core";
 import {
   EditorContent,
   NodeViewWrapper,
@@ -7,9 +8,11 @@ import {
   type NodeViewProps,
 } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import { EditorState } from "@tiptap/pm/state";
+import { EditorState, Plugin, PluginKey } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import Image from "@tiptap/extension-image";
-import { attachmentUrl, uploadAttachment, type PromptBlock } from "../api/client";
+import { attachmentUrl, listCommands, uploadAttachment, type PromptBlock } from "../api/client";
+import type { CommandInfo } from "../types";
 import { paragraphText, tailDrafts, type Doc } from "./tailDrafts";
 
 // 尾部输入块：真多块文档（Notion 式），消息流的最后一个可编辑块。
@@ -23,6 +26,62 @@ import { paragraphText, tailDrafts, type Doc } from "./tailDrafts";
 // 切走后才回来的上传回调改不到编辑器节点，转为补写该 thread 的草稿 JSON。
 
 let pidSeq = 0;
+
+// /compact 二级：空参等价 snapshot（默认快照硬切），soft 走 LLM 摘要。
+const COMPACT_SUBCOMMANDS: CommandInfo[] = [
+  { name: "snapshot", description: "默认快照硬切，空参同义" },
+  { name: "soft", description: "走 LLM 摘要" },
+];
+
+// 行内 ghost：ProseMirror widget 贴光标渲染首项剩余后缀 + 说明缩写。
+// 只写 meta（不改文档）→ 不触发 onUpdate/refreshSlash；decorations 每次按 selection.head 重算，
+// 光标移动时自动跟随。contentEditable=false + CSS pointer-events:none 保证不抢焦点、不进文档。
+type SlashGhost = { suffix: string; desc: string };
+const slashGhostKey = new PluginKey<SlashGhost | null>("slashInlineGhost");
+
+const SlashInlineGhost = Extension.create({
+  name: "slashInlineGhost",
+  addProseMirrorPlugins() {
+    return [
+      new Plugin<SlashGhost | null>({
+        key: slashGhostKey,
+        state: {
+          init: () => null,
+          apply(tr, value) {
+            const meta = tr.getMeta(slashGhostKey);
+            return meta === undefined ? value : (meta as SlashGhost | null);
+          },
+        },
+        props: {
+          decorations(state) {
+            const ghost = slashGhostKey.getState(state);
+            if (!ghost || (ghost.suffix === "" && ghost.desc === "")) return DecorationSet.empty;
+            const dom = document.createElement("span");
+            dom.className = "slash-inline-ghost";
+            dom.setAttribute("aria-hidden", "true");
+            dom.contentEditable = "false";
+            if (ghost.suffix) {
+              const suffix = document.createElement("span");
+              suffix.className = "slash-inline-ghost-suffix";
+              suffix.textContent = ghost.suffix;
+              dom.appendChild(suffix);
+            }
+            if (ghost.desc) {
+              const desc = document.createElement("span");
+              desc.className = "slash-inline-ghost-desc";
+              desc.textContent = ghost.desc;
+              dom.appendChild(desc);
+            }
+            const key = `slash-ghost:${ghost.suffix}\u0000${ghost.desc}`;
+            return DecorationSet.create(state.doc, [
+              Decoration.widget(state.selection.head, dom, { side: 1, key }),
+            ]);
+          },
+        },
+      }),
+    ];
+  },
+});
 
 function isImageFile(f: File | null | undefined): f is File {
   return !!f && typeof f.type === "string" && f.type.startsWith("image/");
@@ -137,6 +196,117 @@ export default function TailInput({
   // 切 Thread 不释放，草稿才能连图片一起装回来。
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
 
+  // 斜杠命令补全：只读列表，后端展开。首个非空文本块以 / 开头才弹。
+  const [cmds, setCmds] = useState<CommandInfo[]>([]);
+  const [slashOpen, setSlashOpen] = useState(false);
+  const slashOpenRef = useRef(false);
+  const [slashQuery, setSlashQuery] = useState("");
+  const [slashIdx, setSlashIdx] = useState(0);
+  // 鼠标悬停项：浮条显示完整 /name — description；只在离开菜单时清空，项间移动直接换内容不闪。
+  const [slashHover, setSlashHover] = useState<number | null>(null);
+  // /compact + 空格：下拉/补全切到二级子命令（soft / snapshot），而非顶层命令名。
+  const [compactMode, setCompactMode] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    setCmds([]);
+    setSlashOpen(false);
+    if (!threadId) return;
+    listCommands(threadId)
+      .then((list) => {
+        if (alive) setCmds(list);
+      })
+      .catch(() => {
+        if (alive) setCmds([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [threadId]);
+
+  const refreshSlash = useCallback(
+    (text: string) => {
+      setSlashHover(null);
+      // closed→open 翻转瞬间重拉一次：会话中新建 .md 后下次按 / 就能看到新命令；
+      // 打开状态下继续打字不重拉。threadRef 取最新 thread，切 Thread 后旧请求不回写。
+      const openSlash = () => {
+        if (!slashOpenRef.current) {
+          slashOpenRef.current = true;
+          const tid = threadRef.current;
+          if (tid) {
+            listCommands(tid)
+              .then((list) => {
+                if (threadRef.current === tid) setCmds(list);
+              })
+              .catch(() => {
+                // 拉取失败保持旧列表不动
+              });
+          }
+        }
+        setSlashOpen(true);
+      };
+      // /compact + 空格（大小写不敏感）切二级：arg 可为空，尾部空格也算进入该态。
+      const cm = /^\s*\/compact\s+(\S*)\s*$/i.exec(text);
+      if (cm) {
+        setCompactMode(true);
+        setSlashQuery(cm[1] ?? "");
+        setSlashIdx(0);
+        openSlash();
+        return;
+      }
+      setCompactMode(false);
+      const m = /^\s*\/([A-Za-z0-9_-]*)/.exec(text);
+      if (!m || cmds.length === 0) {
+        setSlashOpen(false);
+        return;
+      }
+      setSlashQuery(m[1] ?? "");
+      setSlashIdx(0);
+      openSlash();
+    },
+    [cmds],
+  );
+
+  const completeSlash = useCallback(
+    (name: string) => {
+      const ed = editorRef.current;
+      if (!ed) return;
+      // 定位首个非空文本节点里的 /：二级态只换参数段（保留 "/compact " 前缀和命令头大小写，
+      // 补小写参数），其余换命令名本体、保留后半 args。
+      let slashPos = -1;
+      let slashText = "";
+      ed.state.doc.descendants((node, pos) => {
+        if (slashPos >= 0) return false;
+        if (!node.isText || !node.text) return true;
+        if (node.text.trim() === "") return true;
+        const idx = node.text.indexOf("/");
+        if (idx < 0) return true;
+        if (node.text.slice(0, idx).trim() !== "") return false;
+        slashPos = pos + idx;
+        slashText = node.text.slice(idx);
+        return false;
+      });
+      if (slashPos < 0) return;
+      const compact = /^\/compact\s+(\S*)\s*$/i.exec(slashText);
+      let from = slashPos;
+      let to: number;
+      let insert: string;
+      if (compact) {
+        const ws = /^\/compact\s+/i.exec(slashText);
+        from = slashPos + (ws ? ws[0].length : slashText.length);
+        to = slashPos + slashText.length;
+        insert = name.toLowerCase();
+      } else {
+        const mm = /^[A-Za-z0-9_-]*/.exec(slashText.slice(1));
+        to = slashPos + 1 + (mm ? mm[0].length : 0);
+        insert = `/${name}`;
+      }
+      ed.view.dispatch(ed.state.tr.replaceWith(from, to, ed.schema.text(insert)));
+      ed.commands.focus();
+      setSlashOpen(false);
+    },
+    [],
+  );
+
   // 按 pid 改图片节点属性：该 thread 仍是当前文档就改编辑器节点，否则补写它的草稿 JSON
   //（切走后上传才回来）。两处都找不到（节点已删/草稿已丢）返回 false。
   const applyAttrs = useCallback((tid: string, pid: number, attrs: Record<string, unknown>): boolean => {
@@ -181,6 +351,35 @@ export default function TailInput({
   );
 
   const retryValue = useMemo(() => ({ retry: (pid: number) => void uploadOne(pid) }), [uploadOne]);
+
+  // 斜杠下拉的过滤与键盘索引：state 作渲染，ref 供 ProseMirror 回调读新鲜值。
+  // /compact + 空格时顶层命令换成二级子命令，同样按已输 arg 前缀过滤。
+  const activeCmds = compactMode ? COMPACT_SUBCOMMANDS : cmds;
+  const filteredCmds = useMemo(() => {
+    const q = slashQuery.toLowerCase();
+    const list = q === "" ? activeCmds : activeCmds.filter((c) => c.name.toLowerCase().startsWith(q));
+    return list.slice(0, 8);
+  }, [activeCmds, slashQuery]);
+  const labelOf = (c: CommandInfo) => (compactMode ? `/compact ${c.name}` : `/${c.name}`);
+  // 行内 ghost 取过滤首项的「剩余后缀 + 说明缩写」（/ne → w 新建同 Branch 会话）。
+  const ghostItem = slashOpen ? filteredCmds[0] : undefined;
+  const ghostSuffix = ghostItem ? ghostItem.name.slice(slashQuery.length) : "";
+  const ghostDesc = ghostItem?.description ?? "";
+  const ghostSigRef = useRef("");
+  const slashIdxRef = useRef(0);
+  const filteredCmdsRef = useRef<CommandInfo[]>([]);
+  useEffect(() => {
+    slashOpenRef.current = slashOpen;
+  }, [slashOpen]);
+  useEffect(() => {
+    slashIdxRef.current = slashIdx;
+  }, [slashIdx]);
+  useEffect(() => {
+    filteredCmdsRef.current = filteredCmds;
+  }, [filteredCmds]);
+  useEffect(() => {
+    if (slashIdx >= filteredCmds.length) setSlashIdx(0);
+  }, [filteredCmds.length, slashIdx]);
 
   const addFiles = useCallback(
     (files: File[]) => {
@@ -250,15 +449,41 @@ export default function TailInput({
         orderedList: false,
       }),
       TailImage,
+      SlashInlineGhost,
     ],
     content: "",
     editorProps: {
       attributes: { class: "tail-editor", "aria-label": "给 agent 的输入" },
-      handleKeyDown: (_view, event) => {
+      handleKeyDown: (view, event) => {
         if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
           event.preventDefault();
           submitRef.current();
           return true;
+        }
+        // 斜杠补全导航：开着才接管 Up/Down/Enter/Tab/→/Esc。
+        if (slashOpenRef.current) {
+          const list = filteredCmdsRef.current;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            setSlashOpen(false);
+            return true;
+          }
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            if (list.length > 0) {
+              const d = event.key === "ArrowDown" ? 1 : -1;
+              const next = (slashIdxRef.current + d + list.length) % list.length;
+              slashIdxRef.current = next;
+              setSlashIdx(next);
+            }
+            return true;
+          }
+          if ((event.key === "Enter" || event.key === "Tab" || event.key === "ArrowRight") && list.length > 0) {
+            event.preventDefault();
+            const pick = list[slashIdxRef.current] ?? list[0];
+            if (pick) completeSlash(pick.name);
+            return true;
+          }
         }
         return false;
       },
@@ -303,6 +528,19 @@ export default function TailInput({
     editorRef.current = editor;
   }, [editor]);
 
+  // 把行内 ghost 数据写进插件：只发 meta 不改文档，不触发 onUpdate/refreshSlash。
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed) return;
+    const active = slashOpen && filteredCmds.length > 0;
+    const suffix = active ? ghostSuffix : "";
+    const desc = active ? ghostDesc : "";
+    const sig = `${threadId}\u0000${suffix}\u0000${desc}`;
+    if (ghostSigRef.current === sig) return;
+    ghostSigRef.current = sig;
+    ed.view.dispatch(ed.state.tr.setMeta(slashGhostKey, { suffix, desc }));
+  }, [editor, threadId, slashOpen, filteredCmds.length, ghostSuffix, ghostDesc]);
+
   // 删除块的 GC：Backspace/×/clearContent 使节点离文档后，释放其 objectURL 与 File。
   useEffect(() => {
     if (!editor) return;
@@ -312,12 +550,16 @@ export default function TailInput({
         if (node.type.name === "image" && typeof node.attrs.pid === "number") live.add(node.attrs.pid as number);
       });
       tailDrafts.gc(threadRef.current, live);
+      const full = editor.getText();
+      const first = full.split("\n").find((l) => l.trim() !== "") ?? "";
+      refreshSlash(first);
     };
+    onUpdate();
     editor.on("update", onUpdate);
     return () => {
       editor.off("update", onUpdate);
     };
-  }, [editor]);
+  }, [editor, refreshSlash]);
 
   // 切 Thread 不清输入：先把当前文档按 threadId 存草稿，再把目标 Thread 的草稿装回来。
   // 记 (thread, editor) 对：编辑器实例换了（dev 重挂载重建）也要重装草稿，否则内容看着丢。
@@ -357,10 +599,51 @@ export default function TailInput({
     editor.commands.focus("end");
   };
 
+  // 悬浮条取当前 hover 项的完整描述；行内 ghost 已改由 ProseMirror widget 贴光标渲染。
+  const hoverCmd = slashHover !== null ? filteredCmds[slashHover] : undefined;
+
   return (
     <TailImageCtx.Provider value={retryValue}>
       <div className="tail-input" onClick={handleWrapClick}>
-        <EditorContent editor={editor} />
+        <div className="tail-editor-slot">
+          <EditorContent editor={editor} />
+        </div>
+        {slashOpen && filteredCmds.length > 0 && (
+          <div className="slash-popover">
+            {hoverCmd && (
+              <div className="slash-hover-tip">
+                {labelOf(hoverCmd)}
+                {hoverCmd.description ? ` — ${hoverCmd.description}` : ""}
+              </div>
+            )}
+            <div
+              className="slash-menu"
+              role="listbox"
+              aria-label="斜杠命令"
+              onMouseLeave={() => setSlashHover(null)}
+            >
+              {filteredCmds.map((c, i) => (
+                <button
+                  key={c.name}
+                  role="option"
+                  aria-selected={i === slashIdx}
+                  className={`slash-item${i === slashIdx ? " is-active" : ""}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => completeSlash(c.name)}
+                  onMouseEnter={() => {
+                    slashIdxRef.current = i;
+                    setSlashIdx(i);
+                    setSlashHover(i);
+                  }}
+                  title={c.description ?? ""}
+                >
+                  <code>{labelOf(c)}</code>
+                  {c.description && <span className="slash-desc">{c.description}</span>}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </TailImageCtx.Provider>
   );

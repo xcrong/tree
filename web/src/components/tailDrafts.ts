@@ -21,7 +21,7 @@ export interface DraftRes {
   url: string;
 }
 
-// 段落取文：text 直拼，hardBreak 还原换行，整体 trim（空段落提交时丢弃）。
+// 段落取文：text 直拼，hardBreak 还原换行，去尾留头（空段落提交时丢弃，开头空格/缩进保留）。
 export function paragraphText(node: DocNode): string {
   const inline = Array.isArray(node.content) ? node.content : [];
   let s = "";
@@ -29,7 +29,7 @@ export function paragraphText(node: DocNode): string {
     if (c.type === "hardBreak") s += "\n";
     else if (typeof c.text === "string") s += c.text;
   }
-  return s.trim();
+  return s.trimEnd();
 }
 
 // 有实质内容才算草稿：非空段落或图片块；全是空段落即视为空文档。

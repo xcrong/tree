@@ -470,7 +470,8 @@ func (e *Engine) Prompt(ctx context.Context, threadID, text string) (string, err
 	return e.PromptBlocks(ctx, threadID, []BlockInput{{Kind: "text", Text: text}})
 }
 
-// buildOrderedBlocksLocked 把 inputs 按文档顺序组为落盘块：text 块存 trim 后非空原文，
+// buildOrderedBlocksLocked 把 inputs 按文档顺序组为落盘块：text 块判空用 TrimSpace，
+// 落盘去尾留头（TrimRight 只去右侧空白，保留开头空格与缩进），
 // image 块 {Kind:"image", Name:attID, Args:mime(经 OpenAttachment 反查), Text:""}，空 text 块丢弃。
 // 调用方须持有 e.mu（读 e.storeDir）。kind 非法/空附件 ID/附件读不到均返回含“附件”的中文错；
 // 组完为空（无有效块）返回含“空/附件”的中文错（400 口径）。
@@ -479,11 +480,12 @@ func (e *Engine) buildOrderedBlocksLocked(threadID string, inputs []BlockInput) 
 	for _, in := range inputs {
 		switch in.Kind {
 		case "text":
-			trimmed := strings.TrimSpace(in.Text)
-			if trimmed == "" {
+			// 判空 TrimSpace（纯空白丢弃），落盘只 TrimRight 去右侧空白，
+			// 保留开头空格与缩进（代码块/排版敏感输入不被剥头）。
+			if strings.TrimSpace(in.Text) == "" {
 				continue
 			}
-			out = append(out, session.Block{Kind: "text", Text: trimmed})
+			out = append(out, session.Block{Kind: "text", Text: strings.TrimRight(in.Text, " \t\r\n\v\f")})
 		case "image":
 			attID := strings.TrimSpace(in.ImageID)
 			if attID == "" {
@@ -541,6 +543,12 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 			slog.Warn("prompt 拒绝：会话串行中", "thread", threadID, "textLen", textLen)
 			return "", fmt.Errorf("Thread %s 正在跑，单 Thread 串行", threadID)
 		}
+		inputs, err := e.expandSlashInputs(t.Workspaces, inputs)
+		if err != nil {
+			e.mu.Unlock()
+			slog.Warn("prompt 拒绝：未知斜杠命令", "thread", threadID, "err", err.Error())
+			return "", err
+		}
 		blocks, err := e.buildOrderedBlocksLocked(threadID, inputs)
 		if err != nil {
 			e.mu.Unlock()
@@ -580,6 +588,12 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 			e.mu.Unlock()
 			slog.Warn("prompt 拒绝：子会话串行中", "thread", threadID, "textLen", textLen)
 			return "", fmt.Errorf("子会话 %s 正在跑，单 Thread 串行", threadID)
+		}
+		inputs, err := e.expandSlashInputs(s.Workspaces, inputs)
+		if err != nil {
+			e.mu.Unlock()
+			slog.Warn("prompt 拒绝：未知斜杠命令", "thread", threadID, "err", err.Error())
+			return "", err
 		}
 		blocks, err := e.buildOrderedBlocksLocked(threadID, inputs)
 		if err != nil {

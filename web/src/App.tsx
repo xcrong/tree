@@ -9,6 +9,7 @@ import StatusBar, { type StatusInfo } from "./components/StatusBar";
 import type { Branch, ContextInfo, DefaultsInfo, GitStatusInfo, ProviderInfo, Thread } from "./types";
 import {
   archiveThread,
+  compactThread,
   createBranch,
   createThread,
   deleteBranch,
@@ -77,6 +78,12 @@ function loadStoredList(key: string): string[] {
     return [];
   }
 }
+
+// 输入框内置斜杠命令：允许前导空白（开头空格不再被剥除，仍要能触发）。
+// /new 后跟空白+参数一律忽略（大小写敏感）；/compact 大小写不敏感。
+// 判定前首个 text 块已 trim，^\s* 兼容 trim 之外的空白/缩进写法。
+const RE_BUILTIN_NEW = /^\s*\/new(?:\s|$)/;
+const RE_BUILTIN_COMPACT = /^\s*\/compact(?:\s|$)/i;
 
 export default function App() {
   // branches=项目筐列表；threads=已展开多筐的会话并集（含 SubThread，用 parentThreadId 区分）。
@@ -477,12 +484,12 @@ export default function App() {
   // 新建主会话：主只用显式。继承选中主会话显式；无选中则用底栏现值兜底，保证新 Thread 必有显式。
   // 空标题后端回退占位，首轮成功后自动改写。工作区不再前端绑定，后端从 Branch 快照派生。
   // 无筐（空库）时先引导新建项目，不自动建筐。
-  const handleCreate = useCallback(async (branchId?: string) => {
-    if (!online) return;
+  const handleCreate = useCallback(async (branchId?: string): Promise<boolean> => {
+    if (!online) return false;
     let bid = branchId ?? activeBranch?.id ?? branches[0]?.id ?? "";
     if (!bid) {
       const nb = await handlePickAndCreateBranch();
-      if (!nb) return;
+      if (!nb) return false;
       bid = nb.id;
     }
     try {
@@ -503,8 +510,10 @@ export default function App() {
       setThreads((prev) => upsertThread(prev, nt));
       setSelectedThreadId(nt.id);
       setStatus((s) => ({ ...s, backend: "connected（/api）" }));
+      return true;
     } catch (e) {
       setStatus((s) => ({ ...s, backend: `新建失败：${toErrorMessage(e)}` }));
+      return false;
     }
   }, [online, selected, activeBranch, branches, threads, status, handlePickAndCreateBranch]);
 
@@ -658,12 +667,35 @@ export default function App() {
     [online, status, selected, selectedThreadId],
   );
 
-  // 发送：空闲走 prompt，跑中走 steer（跑中转向不丢字）。
+  // 发送：内置 /new 与 /compact 先拦截（不进 prompt/steer），其余空闲走 prompt、跑中走 steer。
   // 返回成功与否供 TailInput 决定清稿与否：成功 true（TailInput 才清），失败 false 留稿。
   // stopping 飞行中禁发（底栏停止与发送互斥）；sending 仍是全局短闸。
   const handleSend = useCallback(
     async (blocks: PromptBlock[]): Promise<boolean> => {
-      if (!selected || sending || stopping || blocks.length === 0) return false;
+      if (sending || stopping || blocks.length === 0) return false;
+      // 内置命令只看首个 text 块（trim 后），避免正文里提到 /new、/compact 时误触发。
+      const first = blocks.find((b) => b.kind === "text")?.text?.trim() ?? "";
+      // /new：后跟空格/参数一律忽略，同 Branch 新建会话（复用 handleCreate 的模型继承与切选中逻辑）。
+      if (RE_BUILTIN_NEW.test(first)) {
+        return await handleCreate(activeBranch?.id);
+      }
+      // /compact[ soft]：soft 才传 mode，其余默认快照硬切；成功后拉全量刷新，失败展示后端文案。
+      if (RE_BUILTIN_COMPACT.test(first) && selected) {
+        const arg = first.slice("/compact".length).trim().toLowerCase();
+        const mode = arg === "soft" ? "soft" : undefined;
+        setStatus((s) => ({ ...s, backend: "compact 中…" }));
+        try {
+          const r = await compactThread(selected.id, mode);
+          const fresh = await getThread(selected.id);
+          setThreads((prev) => prev.map((t) => (t.id === fresh.id ? fresh : t)));
+          setStatus((s) => ({ ...s, backend: `已压缩：${r.mode} ${r.before} → ${r.after} 条` }));
+          return true;
+        } catch (e) {
+          setStatus((s) => ({ ...s, backend: `compact 失败：${toErrorMessage(e)}` }));
+          return false;
+        }
+      }
+      if (!selected) return false;
       const isSteer = selected.status === "running";
       setSending(true);
       setStatus((s) => ({ ...s, backend: "running…" }));
@@ -691,7 +723,7 @@ export default function App() {
         setSending(false);
       }
     },
-    [selected, sending, stopping, setLiveMap],
+    [selected, sending, stopping, setLiveMap, activeBranch, handleCreate],
   );
 
   // 底栏停止：只停选中 Thread/SubThread（后端主 ID 连带子 cancelDFS，子只自身）。
