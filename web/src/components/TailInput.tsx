@@ -287,6 +287,12 @@ export default function TailInput({
     [persistNow],
   );
 
+  // 按键即乐观清空，发送成功的确认只决定后端草稿：成功排清空 PUT，失败用快照恢复。
+  // 后端全量补拉可能带回发送前的陈旧 draft（prompt 前已在途的文本 PUT 落在 prompt
+  // 清空之后、前端清空 PUT 之前）：按键即记 tid，已开写（onUpdate 见实质内容）前一律
+  // 忽略该 thread 的后端装回，并顺手再排一次清空把陈旧文本洗掉；换 thread 按 tid 自然失效。
+  const sentSuppressRef = useRef<string | null>(null);
+
   // 图片本地上传资源（原文件供重试 + 预览 URL）按 pid 存全局 tailDrafts（带所属 thread），
   // 切 Thread 不释放，草稿才能连图片一起装回来。
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
@@ -519,28 +525,64 @@ export default function TailInput({
       }
     }
     if (blocks.length === 0) return;
-    // 成功才清稿：失败（steer/prompt 抛错）留字在编辑器，底栏 backend 已有文案。
+    // 乐观清空：按键即清编辑器，一闪窗口直接消掉；后端以 onSend 结果为准。
+    const tid = threadRef.current;
+    let snapshot: Doc | undefined;
+    try {
+      snapshot = ed.getJSON() as unknown as Doc;
+    } catch {
+      snapshot = undefined;
+    }
+    // 先记 suppress：飞行中的全量补拉带回陈旧 draft 不再装回编辑器（见同 thread effect）。
+    sentSuppressRef.current = tid;
+    if (draftTimer.current !== null) {
+      window.clearTimeout(draftTimer.current);
+      draftTimer.current = null;
+    }
+    if (!ed.isDestroyed) {
+      ed.commands.clearContent();
+      ed.commands.focus();
+    }
+    // clearContent 经 onUpdate 排了一个空文档 debounce，直接取消；后端写下面按成败显式排。
+    if (draftTimer.current !== null) {
+      window.clearTimeout(draftTimer.current);
+      draftTimer.current = null;
+    }
     let ok = false;
     try {
       ok = await onSendRef.current(blocks);
     } catch {
       ok = false;
     }
-    if (!ok) return;
-    // 成功清空文档 + 丢掉该 thread 草稿与其本地图片资源（内存+后端一起清）。
-    // 后端清空走串行队列（排在节流文本 PUT 之后），防文本后落盘复活。
-    // 发送期间切走了也照清旧 thread：ed 已销毁就跳过编辑器操作，只清草稿。
-    const tid = threadRef.current;
+    if (!ok) {
+      // 失败恢复：还在同 thread 就把快照装回编辑器（setContent 触发 onUpdate 顺带重排后端 PUT）；
+      // 发送期间切走了就把快照写回该 thread 的内存+后端，切回来接得上。
+      if (sentSuppressRef.current === tid) sentSuppressRef.current = null;
+      if (snapshot && hasBlocks(snapshot)) {
+        if (!ed.isDestroyed && threadRef.current === tid) {
+          ed.commands.setContent(snapshot);
+          ed.commands.focus();
+        } else {
+          tailDrafts.save(tid, snapshot);
+          persistNow(tid, snapshot);
+        }
+      }
+      return;
+    }
+    // 成功：飞行中用户又打了字（编辑器非空）则不动后端，debounce 会存新字；
+    // 仍空才丢内存草稿并排清空 PUT（串行队列里跟在节流文本 PUT 之后），把陈旧文本洗掉。
+    // 发送期间切走了（ed 已销毁）照清旧 thread 草稿。
+    try {
+      const cur = ed.isDestroyed ? null : (ed.getJSON() as unknown as Doc);
+      if (cur && hasBlocks(cur)) {
+        if (sentSuppressRef.current === tid) sentSuppressRef.current = null;
+        return;
+      }
+    } catch {
+      // 取档失败按仍空处理，继续清
+    }
     tailDrafts.drop(tid);
-    if (draftTimer.current !== null) {
-      window.clearTimeout(draftTimer.current);
-      draftTimer.current = null;
-    }
     persistNow(tid, undefined);
-    if (!ed.isDestroyed) {
-      ed.commands.clearContent();
-      ed.commands.focus();
-    }
   };
 
   const editor = useEditor({
@@ -659,6 +701,13 @@ export default function TailInput({
         if (node.type.name === "image" && typeof node.attrs.pid === "number") live.add(node.attrs.pid as number);
       });
       tailDrafts.gc(threadRef.current, live);
+      try {
+        const cur = editor.getJSON() as unknown as Doc;
+        // 用户已开写（实质内容）：发送后的 suppress 解除，后端装回恢复正常。
+        if (hasBlocks(cur)) sentSuppressRef.current = null;
+      } catch {
+        // 取档失败跳过 suppress 判断
+      }
       const full = editor.getText();
       const first = full.split("\n").find((l) => l.trim() !== "") ?? "";
       refreshSlash(first);
@@ -691,6 +740,16 @@ export default function TailInput({
       } catch {
         return;
       }
+      // 发送后 suppress 期：全量补拉的陈旧 draft 不装回，顺手再排一次清空洗掉它。
+      if (sentSuppressRef.current === threadId) {
+        try {
+          const stale = sanitizeLoadedDraft(initialDraftRef.current, threadId);
+          if (stale) persistNow(threadId, undefined);
+        } catch {
+          // 取档失败跳过补清
+        }
+        return;
+      }
       const backend = sanitizeLoadedDraft(initialDraftRef.current, threadId);
       if (backend) swapDoc(editor, backend);
       return;
@@ -712,7 +771,14 @@ export default function TailInput({
     last.current = { thread: threadId, editor };
     const mem = tailDrafts.load(threadId);
     if (mem) swapDoc(editor, mem);
-    else swapDoc(editor, sanitizeLoadedDraft(initialDraftRef.current, threadId));
+    else if (sentSuppressRef.current === threadId) {
+      // 发送后 suppress 期：重挂载也不装回陈旧 draft，顺手再排一次清空洗掉它。
+      try {
+        if (sanitizeLoadedDraft(initialDraftRef.current, threadId)) persistNow(threadId, undefined);
+      } catch {
+        // 取档失败跳过补清
+      }
+    } else swapDoc(editor, sanitizeLoadedDraft(initialDraftRef.current, threadId));
   }, [threadId, editor, initialDraft, persistNow]);
 
   // 卸载/pagehide 前刷一次后端（切到空态再回来仍接得上；刷新/关页把最后一秒也带上）。

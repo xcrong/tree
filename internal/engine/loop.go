@@ -559,6 +559,9 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 			Role:   "user",
 			Blocks: blocks,
 		})
+		// 发送即清草稿：与消息落盘同一次 save，原子覆盖后来的 getThread/turn_started 补拉，
+		// 前端清编辑器后不再被陈旧 draft 全量复活（Cmd+Enter 快发残留主因）。
+		t.Draft = ""
 		t.Status = session.StatusRunning
 		taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
 		// 生命周期由 Interrupt/cancelDFS 管理：剥离调用方取消，但保留 values/deadline
@@ -605,6 +608,8 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 			Role:   "user",
 			Blocks: blocks,
 		})
+		// 发送即清草稿：同主分支，与消息落盘同一次 save。
+		s.Draft = ""
 		s.Status = session.StatusRunning
 		taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
 		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))

@@ -54,6 +54,8 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 			Role:   "user",
 			Blocks: blocks,
 		})
+		// 发送即清草稿：与消息落盘同一次 save，前端清编辑器后不被补拉复活。
+		t.Draft = ""
 		if e.running[threadID] {
 			// 跑中：只落盘不惊动当前 loop，下一迭代边界的 buildReq 会带上它。
 			e.saveThreadLocked(t)
@@ -101,6 +103,8 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 			Role:   "user",
 			Blocks: blocks,
 		})
+		// 发送即清草稿：同主分支。
+		s.Draft = ""
 		if e.running[threadID] {
 			e.saveSubThreadLocked(s)
 			e.mu.Unlock()
