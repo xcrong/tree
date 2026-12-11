@@ -135,12 +135,24 @@ type threadSummaryDTO struct {
 }
 
 type blockDTO struct {
-	Kind   string `json:"kind"`
-	Text   string `json:"text"`
-	ToolID string `json:"toolId"`
-	Name   string `json:"name"`
-	Args   string `json:"args"`
-	IsErr  bool   `json:"isErr"`
+	Kind    string      `json:"kind"`
+	Text    string      `json:"text"`
+	ToolID  string      `json:"toolId"`
+	Name    string      `json:"name"`
+	Args    string      `json:"args"`
+	IsErr   bool        `json:"isErr"`
+	Compact *compactDTO `json:"compact,omitempty"`
+}
+
+// compactDTO 是压缩落盘块的结构化元数据（Kind==compact 时有效）：
+// mode=auto|soft|snapshot；before/after 为压缩前后消息条数；
+// at 为压缩时间 RFC3339；snapshotPath 只在 snapshot 模式有值。
+type compactDTO struct {
+	Mode         string `json:"mode"`
+	Before       int    `json:"before,omitempty"`
+	After        int    `json:"after,omitempty"`
+	At           string `json:"at,omitempty"`
+	SnapshotPath string `json:"snapshotPath,omitempty"`
 }
 
 type messageDTO struct {
@@ -287,10 +299,17 @@ func toBlockDTO(blk session.Block) (blockDTO, bool) {
 	if isReasoningKind(blk.Kind) {
 		args = ""
 	}
-	return blockDTO{
+	dto := blockDTO{
 		Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID,
 		Name: blk.Name, Args: args, IsErr: blk.IsErr,
-	}, true
+	}
+	if blk.Compact != nil {
+		dto.Compact = &compactDTO{
+			Mode: blk.Compact.Mode, Before: blk.Compact.Before, After: blk.Compact.After,
+			At: blk.Compact.At, SnapshotPath: blk.Compact.SnapshotPath,
+		}
+	}
+	return dto, true
 }
 
 // sanitizePayload 守 SSE 下发口：Payload 若携带 Thread/SubThread（或已序列化

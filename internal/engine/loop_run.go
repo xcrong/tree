@@ -155,7 +155,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			if isContextOverflow(err) && overflowCompacts < 2 {
 				overflowCompacts++
 				slog.Warn("runLoop context 穿透强制压缩", "thread", threadID, "task", taskID, "iter", iter+1, "err", logging.ErrText(err, 300))
-				if cerr := e.compactNow(ctx, threadID, taskID, prov, req.Model, 10000); cerr == nil {
+				if cerr := e.compactNow(ctx, threadID, taskID, prov, req.Model, 10000, "auto"); cerr == nil {
 					continue
 				} else {
 					slog.Warn("runLoop 强制压缩失败", "thread", threadID, "task", taskID, "err", logging.ErrText(cerr, 200))
@@ -338,7 +338,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 				})
 				continue
 			}
-			pb := providers.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted}
+			pb := providers.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted, Compact: toProviderCompact(blk.Compact)}
 			if blk.Kind == "reasoning" && blk.Signature == "" {
 				pb.Signature = blk.Args // 旧盘兼容：Signature 曾借 Args 存
 			}
@@ -393,7 +393,7 @@ func (e *Engine) appendAssistant(threadID string, msg providers.Message) (sessio
 		}
 		sm := session.Message{Role: msg.Role}
 		for _, blk := range msg.Blocks {
-			sb := session.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted}
+			sb := session.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted, Compact: toSessionCompact(blk.Compact)}
 			sm.Blocks = append(sm.Blocks, sb)
 		}
 		t.Messages = append(t.Messages, sm)
@@ -406,7 +406,7 @@ func (e *Engine) appendAssistant(threadID string, msg providers.Message) (sessio
 		}
 		sm := session.Message{Role: msg.Role}
 		for _, blk := range msg.Blocks {
-			sb := session.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted}
+			sb := session.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted, Compact: toSessionCompact(blk.Compact)}
 			sm.Blocks = append(sm.Blocks, sb)
 		}
 		s.Messages = append(s.Messages, sm)

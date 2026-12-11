@@ -125,21 +125,34 @@ type Workspace struct {
 	ReadOnly bool
 }
 
-// Block/Message 是内部统一表示，三协议只做转换。
+// Block/Message 是内部统一表示，三协议只做转换.
 // 思考三类与 providers.Block 同口径：reasoning=原文，reasoning_summary=摘要（Text），
 // reasoning_encrypted=加密原文（Text 恒空）；Signature/Encrypted/Redacted 为后端透传
 // 续链字段（anthropic 签名 / responses encrypted_content / anthropic redacted data），
 // 落盘保留但永不下发前端（transport.toBranch 剥离）。
+// compact=压缩落盘块（Role 恒为 user，单块独占一条消息，恒在流首）：
+// - summary 系（auto/soft）：Text 为压缩摘要正文，模型侧以前缀 [History summary] 透传；
+// - snapshot 系：Text 为空，模型侧由快照说明文代替，原文只在 SnapshotPath 文件里。
+// Compact 为 nil 即非压缩块；非压缩块的四个配套字段恒空。
+type CompactInfo struct {
+	Mode         string // auto|soft|snapshot
+	Before       int    // 压缩前消息条数
+	After        int    // 压缩后消息条数
+	At           string // 压缩时间 RFC3339
+	SnapshotPath string // snapshot 模式的归档路径，summary 系为空
+}
+
 type Block struct {
-	Kind      string // text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done|image（dispatch=父 Thread 派发给子会话的首条指令，按 user 文本透传；done=子会话终态回父的一行完成提示，Name=子会话ID供跳转，Text=完整结果供 provider 消费，展示层只取首行；image=图片附件引用，Name=attID，Args=mime，Text=alt，jsonl 只存引用不存 base64）
-	Text      string // image 时为 alt 文本
+	Kind      string // text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done|image|compact（dispatch=父 Thread 派发给子会话的首条指令，按 user 文本透传；done=子会话终态回父的一行完成提示，Name=子会话ID供跳转，Text=完整结果供 provider 消费，展示层只取首行；image=图片附件引用，Name=attID，Args=mime，Text=alt，jsonl 只存引用不存 base64；compact=压缩落盘块，见 CompactInfo）
+	Text      string // image 时为 alt 文本；compact-snapshot 时为空
 	ToolID    string
 	Name      string
 	Args      string
 	IsErr     bool
-	Signature string // anthropic thinking signature（仅后端透传；旧盘文件的同值曾借 Args 存）
-	Encrypted string // responses encrypted_content（仅后端透传）
-	Redacted  string // anthropic redacted_thinking data（仅后端透传）
+	Signature string       // anthropic thinking signature（仅后端透传；旧盘文件的同值曾借 Args 存）
+	Encrypted string       // responses encrypted_content（仅后端透传）
+	Redacted  string       // anthropic redacted_thinking data（仅后端透传）
+	Compact   *CompactInfo // Kind==compact 时有效，否则 nil
 }
 
 type Message struct {

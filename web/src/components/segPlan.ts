@@ -49,7 +49,18 @@ export type SegPlanItem =
   | { t: "text"; text: string; key: string }
   | { t: "group"; seq: GroupSeqItem[]; key: string }
   | { t: "spawn"; key: string; name: string; args: string; resultText: string | null; resultIsErr: boolean; subthreadId: string; title: string }
-  | { t: "orphan"; texts: string[]; key: string };
+  | { t: "orphan"; texts: string[]; key: string }
+  // 压缩落盘块：user 单块独占消息，恒在流首；此处只收 plan 段内顺序，渲染走压缩卡片。
+  | {
+      t: "compact";
+      key: string;
+      mode: "auto" | "soft" | "snapshot";
+      before?: number;
+      after?: number;
+      at?: string;
+      snapshotPath?: string;
+      text: string;
+    };
 
 export function planSeg(msgs: Message[], start: number, end: number): SegPlanItem[] {
   // 先扫段内结果：按 ToolID 配对供 toolrun 回填与 spawn 卡回填（只读展示层分组，不动数据）。
@@ -80,6 +91,25 @@ export function planSeg(msgs: Message[], start: number, end: number): SegPlanIte
 
   for (let k = start; k < end; k++) {
     const m = msgs[k];
+    // 压缩块是 user 消息：在 plan 段内按序收成卡片项（外层用户引用块不碰它）。
+    if (m.Role === "user") {
+      for (let bi = 0; bi < (m.Blocks ?? []).length; bi++) {
+        const b = m.Blocks[bi];
+        if (b.Kind !== "compact") continue;
+        flushGroup();
+        items.push({
+          t: "compact",
+          key: `c-${k}-${bi}`,
+          mode: b.Compact?.mode ?? "auto",
+          ...(b.Compact?.before !== undefined ? { before: b.Compact.before } : {}),
+          ...(b.Compact?.after !== undefined ? { after: b.Compact.after } : {}),
+          ...(b.Compact?.at ? { at: b.Compact.at } : {}),
+          ...(b.Compact?.snapshotPath ? { snapshotPath: b.Compact.snapshotPath } : {}),
+          text: b.Text ?? "",
+        });
+      }
+      continue;
+    }
     if (m.Role === "assistant") {
       for (let bi = 0; bi < (m.Blocks ?? []).length; bi++) {
         const b = m.Blocks[bi];

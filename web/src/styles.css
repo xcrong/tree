@@ -224,6 +224,15 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .live-plain .compact-body { font-size: 12px; line-height: 1.6; color: var(--tree-text-secondary); word-break: break-word; max-height: 200px; overflow-y: auto; }
 .live-plain .compact-body > *:first-child { margin-top: 0; }
 .live-plain .compact-body > *:last-child { margin-bottom: 0; }
+/* 历史压缩落档案：流首特殊块，虚线边框区别于压缩进度块（实线 accent 边） */
+.compact-history { border: 1px dashed var(--tree-border); border-radius: 8px; padding: var(--tree-space-2) var(--tree-space-3); margin: 0 0 var(--tree-space-3); background: transparent; }
+.compact-history-head { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; border: 0; background: none; padding: 0; font-size: 12px; color: var(--tree-text-dim); cursor: pointer; text-align: left; }
+.compact-history-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tree-text-faint); flex-shrink: 0; }
+.compact-history-summary { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compact-history-chev { flex-shrink: 0; color: var(--tree-text-faint); }
+.compact-history-body { margin-top: var(--tree-space-2); font-size: 12px; line-height: 1.6; color: var(--tree-text-secondary); word-break: break-word; }
+.compact-history-snapshot { color: var(--tree-text-dim); }
+.compact-history-path { font-family: var(--tree-font-mono); font-size: 11px; word-break: break-all; }
 /* 像素树资产基座：一切树图元硬边、禁抗锯齿（fill 由 PixelTree 直接给 --tree-px-*） */
 .pixel-tree { display: block; shape-rendering: crispEdges; image-rendering: pixelated; }
 /* 像素方块基座（GrassBlock／StatusBlock）：同款硬边、禁插值；

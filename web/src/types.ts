@@ -19,6 +19,9 @@ export type ProviderKind = "chat" | "responses" | "anthropic";
 // 后端 Block.Kind：text | reasoning | reasoning_summary | toolcall | toolresult | dispatch | done | image
 //（dispatch=父会话派发给子会话的首条指令，按 user 文本透传；done=子终态回父的一行完成提示，Name=子会话ID供跳转，Text=完整结果供 provider 消费，展示层只取首行）。
 //（image=图片附件引用，Name=attID，Args=mime，Text=alt，jsonl 只存引用不存 base64）。
+// compact=压缩落盘块（Role 恒为 user，单块独占一条消息，恒在流首）：
+// summary 系（auto/soft）的 Text 为压缩摘要正文；snapshot 系 Text 为空、原文只在快照文件里；
+// 元数据走 compact 对象（mode/before/after/at/snapshotPath），历史渲染走压缩卡片，不再伪装成用户引用。
 // compact_progress=压缩中的特殊进度块（只走 SSE，不落盘/不进正式历史），Text 为压缩摘要增量；
 // 压缩结束时后端发 compact_progress_done，前端据此清除该块。
 // reasoning=原文思考；reasoning_summary=摘要展示块（Text 为摘要文本）。
@@ -32,7 +35,17 @@ export type BlockKind =
   | "dispatch"
   | "done"
   | "image"
+  | "compact"
   | "compact_progress";
+
+// 压缩块元数据（Kind==compact 时有效，后端 blockDTO.compact 下发）。
+export interface CompactMeta {
+  mode: "auto" | "soft" | "snapshot";
+  before?: number;
+  after?: number;
+  at?: string;
+  snapshotPath?: string;
+}
 
 export interface Block {
   Kind: BlockKind;
@@ -45,6 +58,8 @@ export interface Block {
   // 历史兼容 Name=attID / Args=mime 时回退读取 Name/Args。
   ImageID?: string;
   ImageURL?: string;
+  // 压缩块元数据（compact 块）：mode 恒有值，其余缺失按未知处理。
+  Compact?: CompactMeta;
 }
 
 export type Role = "user" | "assistant" | "tool";

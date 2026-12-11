@@ -16,27 +16,63 @@ import (
 )
 
 // Block 是内部统一内容块，三协议只做转换。
-// Kind: text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done|image
+// Kind: text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done|image|compact
 // （dispatch=父 Thread 派发给 SubThread 的首条指令，按 user 文本透传；
 // done=子会话终态回父的一行完成提示，按 user 文本透传；
 // image=图片附件，buildReq 已预读拼成 data URL（Args=data:<mime>;base64,<b64>，Text 空），三转换器各按协议形态直发）。
+// compact=压缩落盘块（Role 恒为 user，单块独占一条消息，恒在流首）：
+// summary 系（auto/soft）Text 为摘要正文，三转换器以前缀 [History summary] 透传；
+// snapshot 系 Text 为空，三转换器以快照说明文代替，原文只在快照文件里。
 // 思考三类：reasoning=原文（Text），reasoning_summary=摘要（Text，responses 专有），
-// reasoning_encrypted=加密原文（Text 恒空，不可展示）：
-//
-//	Signature=anthropic thinking 签名（仅 reasoning）；
-//	Encrypted=responses encrypted_content；Redacted=anthropic redacted_thinking 的 data。
-//
-// 后两者及 Signature 只在后端存透传续链，永不下发前端（transport 剥离）。
+// reasoning_encrypted=加密原文（Text 恒空，不可展示）。
+// Signature/Encrypted/Redacted 为后端透传续链字段，永不下发前端（transport 剥离）。
+type CompactInfo struct {
+	Mode         string // auto|soft|snapshot
+	Before       int    // 压缩前消息条数
+	After        int    // 压缩后消息条数
+	At           string // 压缩时间 RFC3339
+	SnapshotPath string // snapshot 模式的归档路径，summary 系为空
+}
+
 type Block struct {
-	Kind      string // text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done|image|compact_progress（进度块只走 SSE 不落盘）
+	Kind      string // text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done|image|compact|compact_progress（进度块只走 SSE 不落盘）
 	Text      string
 	ToolID    string
 	Name      string
 	Args      string
 	IsErr     bool
-	Signature string // anthropic thinking signature，透传（仅后端）
-	Encrypted string // responses encrypted_content，透传（仅后端）
-	Redacted  string // anthropic redacted_thinking data，透传（仅后端）
+	Signature string       // anthropic thinking signature，透传（仅后端）
+	Encrypted string       // responses encrypted_content，透传（仅后端）
+	Redacted  string       // anthropic redacted_thinking data，透传（仅后端）
+	Compact   *CompactInfo // Kind==compact 时有效，否则 nil
+}
+
+// CompactPromptText 把压缩块转成喂给模型的正文：
+// summary 系带计数前缀加摘要正文；snapshot 系为快照说明文（原文只在快照文件里）。
+func CompactPromptText(b Block) string {
+	if b.Kind != "compact" {
+		return b.Text
+	}
+	if b.Compact == nil {
+		return b.Text
+	}
+	switch b.Compact.Mode {
+	case "snapshot":
+		path := b.Compact.SnapshotPath
+		if path == "" {
+			path = "(snapshot)"
+		}
+		return fmt.Sprintf("[History snapshot] First %d messages saved to snapshot: %s; current context keeps only tail messages, you may continue.", b.Compact.Before, path)
+	default:
+		prefix := "[History summary]"
+		if b.Compact.Before > 0 || b.Compact.After > 0 {
+			prefix = fmt.Sprintf("[History summary %s %d→%d]", b.Compact.Mode, b.Compact.Before, b.Compact.After)
+		}
+		if strings.TrimSpace(b.Text) == "" {
+			return prefix
+		}
+		return prefix + "\n" + b.Text
+	}
 }
 
 // CompactProgress / CompactProgressDone 是压缩进度的特殊块/增量类型。
@@ -44,7 +80,7 @@ type Block struct {
 // StreamEvent{Type: CompactProgress, Text: <delta>} 经事件总线直发前端，
 // 前端据此增量渲染独立的“压缩中”块；CompactProgressDone 通知前端清除该块。
 // 这类增量只走 SSE 事件，不进 buildReq、不落盘（中间流不计入正式历史）：
-// 压缩完成后正式历史只由“摘要 user 块 + 尾部保留 + append-only 新增”构成。
+// 压缩完成后正式历史只由“压缩块 user 消息 + 尾部保留 + append-only 新增”构成。
 const (
 	CompactProgress     = "compact_progress"
 	CompactProgressDone = "compact_progress_done"

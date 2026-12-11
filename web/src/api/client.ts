@@ -87,7 +87,7 @@ function asString(v: unknown): string {
 }
 function toBlock(raw: unknown): Block {
   const r = asRecord(raw);
-  const kind = pickEnum("block.kind", r.kind, ["text", "reasoning", "reasoning_summary", "toolcall", "toolresult", "dispatch", "done", "image"] as const, "text");
+  const kind = pickEnum("block.kind", r.kind, ["text", "reasoning", "reasoning_summary", "toolcall", "toolresult", "dispatch", "done", "image", "compact"] as const, "text");
   // image 引用归一：新键小写 imageId/imageUrl 优先，老盘 Name=attID / Args=mime 回退。
   const imageId =
     typeof r.imageId === "string" && r.imageId !== ""
@@ -105,6 +105,24 @@ function toBlock(raw: unknown): Block {
         : typeof r.ImageUrl === "string" && r.ImageUrl !== ""
           ? r.ImageUrl
           : undefined;
+  // 压缩块元数据归一：后端 blockDTO.compact 下发（小写键），缺失按未知处理。
+  const rc = asRecord(r.compact);
+  const numOrUndef = (v: unknown): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) ? v : undefined;
+  const strOrUndef = (v: unknown): string | undefined =>
+    typeof v === "string" && v !== "" ? v : undefined;
+  const compact =
+    kind === "compact"
+      ? {
+          mode: pickEnum("block.compact.mode", rc.mode, ["auto", "soft", "snapshot"] as const, "auto"),
+          ...(numOrUndef(rc.before) !== undefined ? { before: numOrUndef(rc.before) as number } : {}),
+          ...(numOrUndef(rc.after) !== undefined ? { after: numOrUndef(rc.after) as number } : {}),
+          ...(strOrUndef(rc.at) !== undefined ? { at: strOrUndef(rc.at) as string } : {}),
+          ...(strOrUndef(rc.snapshotPath) !== undefined
+            ? { snapshotPath: strOrUndef(rc.snapshotPath) as string }
+            : {}),
+        }
+      : undefined;
   return {
     Kind: kind,
     Text: asString(r.text),
@@ -114,6 +132,7 @@ function toBlock(raw: unknown): Block {
     IsErr: !!r.isErr,
     ...(imageId !== undefined ? { ImageID: imageId } : {}),
     ...(imageUrl !== undefined ? { ImageURL: imageUrl } : {}),
+    ...(compact !== undefined ? { Compact: compact } : {}),
   };
 }
 

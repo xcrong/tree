@@ -123,6 +123,8 @@ func toChatRequest(model string, req ChatReq) chatRequest {
 				for _, b := range m.Blocks {
 					if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "reasoning_summary" || b.Kind == "dispatch" || b.Kind == "done" {
 						texts = append(texts, b.Text)
+					} else if b.Kind == "compact" {
+						texts = append(texts, CompactPromptText(b))
 					}
 				}
 				out.Messages = append(out.Messages, chatMessage{Role: role, Content: strings.Join(texts, "")})
@@ -138,6 +140,12 @@ func toChatRequest(model string, req ChatReq) chatRequest {
 					texts = append(texts, b.Text)
 					if b.Text != "" {
 						ordered = append(ordered, map[string]any{"type": "text", "text": b.Text})
+					}
+				case "compact":
+					// 压缩块按 user 文本透传：正文由 CompactPromptText 派生（含计数/快照说明）。
+					if t := CompactPromptText(b); t != "" {
+						texts = append(texts, t)
+						ordered = append(ordered, map[string]any{"type": "text", "text": t})
 					}
 				case "image":
 					// image 块 Args 即 buildReq 拼好的 data URL；空图跳过。

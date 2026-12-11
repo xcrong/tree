@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/session"
@@ -77,7 +78,7 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 	}
 
 	if mode == "soft" {
-		if err := e.compactNow(context.Background(), threadID, "", prov, model, keepBudget); err != nil {
+		if err := e.compactNow(context.Background(), threadID, "", prov, model, keepBudget, "soft"); err != nil {
 			return mode, len(snap), 0, err
 		}
 		e.mu.Lock()
@@ -102,8 +103,8 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 	}
 	snapshotBlock := session.Message{
 		Role: "user",
-		Blocks: []session.Block{{Kind: "text", Text: fmt.Sprintf(
-			"[History snapshot]\nFirst %d messages saved to snapshot: %s; current context keeps only tail messages, you may continue.", split, snapshotPath)}},
+		Blocks: []session.Block{{Kind: "compact", Text: "",
+			Compact: &session.CompactInfo{Mode: "snapshot", At: time.Now().UTC().Format(time.RFC3339), SnapshotPath: snapshotPath}}},
 	}
 
 	e.mu.Lock()
@@ -133,6 +134,10 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 	next = append(next, tail...)
 	next = append(next, appended...)
 	before := len(cur)
+	if ci := next[0].Blocks[0].Compact; ci != nil {
+		ci.Before = before
+		ci.After = len(next)
+	}
 	if t, ok := e.threads[threadID]; ok {
 		t.Messages = next
 		if err := e.rewriteMessagesLocked(t.ID, next); err != nil {

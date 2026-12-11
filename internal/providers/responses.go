@@ -109,6 +109,8 @@ func toResponsesInput(req ChatReq) []any {
 				for _, b := range m.Blocks {
 					if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "reasoning_summary" || b.Kind == "dispatch" || b.Kind == "done" {
 						texts = append(texts, b.Text)
+					} else if b.Kind == "compact" {
+						texts = append(texts, CompactPromptText(b))
 					}
 				}
 				input = append(input, map[string]any{
@@ -127,6 +129,12 @@ func toResponsesInput(req ChatReq) []any {
 					texts = append(texts, b.Text)
 					if b.Text != "" {
 						content = append(content, map[string]any{"type": "input_text", "text": b.Text})
+					}
+				case "compact":
+					// 压缩块按 user 文本透传：正文由 CompactPromptText 派生。
+					if t := CompactPromptText(b); t != "" {
+						texts = append(texts, t)
+						content = append(content, map[string]any{"type": "input_text", "text": t})
 					}
 				case "image":
 					// image 块 Args 即 buildReq 拼好的 data URL；空图跳过。

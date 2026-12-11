@@ -68,6 +68,8 @@ func toAnthropicMessages(req ChatReq) (system string, messages []any) {
 			for _, b := range m.Blocks {
 				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "reasoning_summary" {
 					sysParts = append(sysParts, b.Text)
+				} else if b.Kind == "compact" {
+					sysParts = append(sysParts, CompactPromptText(b))
 				}
 			}
 			continue
@@ -138,6 +140,8 @@ func toAnthropicMessages(req ChatReq) (system string, messages []any) {
 			for _, b := range m.Blocks {
 				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "reasoning_summary" || b.Kind == "dispatch" || b.Kind == "done" {
 					content = append(content, map[string]any{"type": "text", "text": b.Text})
+				} else if b.Kind == "compact" {
+					content = append(content, map[string]any{"type": "text", "text": CompactPromptText(b)})
 				} else if b.Kind == "image" {
 					// image 块 Args=data URL，需拆回 mime+b64 走 base64 source；拆失败跳过。
 					if mime, b64, ok := splitDataURL(b.Args); ok {

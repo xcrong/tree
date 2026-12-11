@@ -47,13 +47,20 @@ function splitParas(text: string): string[] {
 
 // 按 user 切段：每段 = 一条 user + 其后非 user，直到下一条 user。
 // userIdx 为 msgs 下标，稳定，可做右侧目录锚点 id（seg-{userIdx}）。
+// 压缩块（user 单块独占的 compact 消息）不切段：它恒在流首，是历史的一部分，
+// 由段内 plan 按序收成压缩卡片；切段只认真正的用户发言。
+function isCompactOnly(m: Message): boolean {
+  const bs = m.Blocks ?? [];
+  return m.Role === "user" && bs.length > 0 && bs.every((b) => b.Kind === "compact");
+}
 function splitSegs(msgs: Message[]): { userIdx: number | null; start: number; end: number }[] {
   const segs: { userIdx: number | null; start: number; end: number }[] = [];
   if (msgs.length > 0) {
+    const firstIsUser = msgs[0].Role === "user" && !isCompactOnly(msgs[0]);
     let segStart = 0;
-    let segUser: number | null = msgs[0].Role === "user" ? 0 : null;
+    let segUser: number | null = firstIsUser ? 0 : null;
     for (let k = 1; k <= msgs.length; k++) {
-      if (k === msgs.length || msgs[k].Role === "user") {
+      if (k === msgs.length || (msgs[k].Role === "user" && !isCompactOnly(msgs[k]))) {
         segs.push({ userIdx: segUser, start: segStart, end: k });
         if (k < msgs.length) {
           segStart = k;
@@ -99,6 +106,73 @@ function RunGroupView({ seq }: { seq: GroupSeqItem[] }) {
   );
 }
 
+// 压缩落档案：恒在流首的特殊块。header 常显（模式+条数+时间），
+// 摘要正文默认收起、点开展示 markdown；snapshot 无摘要，只展示归档路径。
+function CompactHistoryCard({
+  mode,
+  before,
+  after,
+  at,
+  snapshotPath,
+  text,
+}: {
+  mode: "auto" | "soft" | "snapshot";
+  before?: number;
+  after?: number;
+  at?: string;
+  snapshotPath?: string;
+  text: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const modeLabel = mode === "snapshot" ? "手动快照" : mode === "soft" ? "手动摘要" : "自动";
+  const count = before !== undefined && after !== undefined ? ` · ${before}→${after} 条` : "";
+  let time = "";
+  if (at) {
+    const d = new Date(at);
+    if (!Number.isNaN(d.getTime())) time = ` · ${d.toLocaleString()}`;
+  }
+  const hasSummary = text.trim() !== "";
+  return (
+    <div className="compact-history">
+      <button
+        className="compact-history-head"
+        onClick={() => setOpen((o) => !o)}
+        title={snapshotPath ?? (hasSummary ? text.slice(0, 200) : "上下文压缩")}
+      >
+        <span className="compact-history-dot" />
+        <span className="compact-history-summary">
+          上下文压缩 · {modeLabel}
+          {count}
+          {time}
+        </span>
+        <span className="compact-history-chev">{open ? "⌄" : "›"}</span>
+      </button>
+      {open && (
+        <div className="compact-history-body">
+          {mode === "snapshot" ? (
+            <div className="compact-history-snapshot">
+              原始 {before ?? "前序"} 条消息已归档，快照无摘要、模型只保留尾部继续对话
+              {snapshotPath ? (
+                <>
+                  ：<span className="compact-history-path">{snapshotPath}</span>
+                </>
+              ) : (
+                "。"
+              )}
+            </div>
+          ) : hasSummary ? (
+            <div className="md-body">
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+            </div>
+          ) : (
+            <div className="compact-history-snapshot">(空摘要)</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // 历史流：memo 冻住，已完成的消息 delta 期不再重解析。
 // 父（BlockStream）每次 live 更新都会重渲染，但此处 props（thread 引用）不变即整棵跳过，
 // 只有 tool_finished/completed 带来的全量刷新才会真正重跑 ReactMarkdown。
@@ -126,9 +200,22 @@ const ThreadHistory = memo(function ThreadHistory({
 
         return (
           <section className="seg" key={si} id={seg.userIdx !== null ? `seg-${seg.userIdx}` : undefined}>
-            {/* 段首 user：dispatch/正文照常，done 内联在消息位置。 */}
+            {/* 段首 user：dispatch/正文照常，done 内联在消息位置；压缩块走压缩卡片。 */}
             {seg.userIdx !== null &&
               (msgs[seg.userIdx].Blocks ?? []).map((b, bi) => {
+                if (b.Kind === "compact") {
+                  return (
+                    <CompactHistoryCard
+                      key={bi}
+                      mode={b.Compact?.mode ?? "auto"}
+                      before={b.Compact?.before}
+                      after={b.Compact?.after}
+                      at={b.Compact?.at}
+                      snapshotPath={b.Compact?.snapshotPath}
+                      text={b.Text ?? ""}
+                    />
+                  );
+                }
                 if (b.Kind === "dispatch") {
                   if (!b.Text.trim()) return null;
                   return (
@@ -186,8 +273,21 @@ const ThreadHistory = memo(function ThreadHistory({
                 );
               })}
 
-            {/* 段内正文：渲染计划由 planSeg 按正文隔断分组（正文/分组/spawn/孤儿），spawn 卡保持调用处内联。 */}
+            {/* 段内正文：渲染计划由 planSeg 按正文隔断分组（正文/分组/spawn/孤儿/压缩），spawn 卡保持调用处内联。 */}
             {plan.map((item) => {
+              if (item.t === "compact") {
+                return (
+                  <CompactHistoryCard
+                    key={item.key}
+                    mode={item.mode}
+                    before={item.before}
+                    after={item.after}
+                    at={item.at}
+                    snapshotPath={item.snapshotPath}
+                    text={item.text}
+                  />
+                );
+              }
               if (item.t === "text") {
                 return (
                   <div className="md-body" key={item.key}>

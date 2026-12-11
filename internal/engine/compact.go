@@ -200,6 +200,19 @@ func renderCompactTranscript(msgs []session.Message) string {
 		sb.WriteString("[" + m.Role + "]\n")
 		for _, b := range m.Blocks {
 			switch b.Kind {
+			case "compact":
+				// 链式压缩：前序摘要是正文的一部分，原样带入总结输入，防信息逐轮丢失。
+				if b.Compact != nil && b.Compact.Mode == "snapshot" {
+					sb.WriteString(fmt.Sprintf("[Prior snapshot: first %d messages archived]\n", b.Compact.Before))
+					continue
+				}
+				t := b.Text
+				if r := []rune(t); len(r) > 4000 {
+					t = string(r[:4000]) + "\n[...truncated...]"
+				}
+				sb.WriteString("[Prior summary]\n")
+				sb.WriteString(t)
+				sb.WriteString("\n")
 			case "text", "dispatch", "done":
 				t := b.Text
 				if r := []rune(t); len(r) > 4000 {
@@ -241,12 +254,32 @@ func truncCompactArgs(s string) string {
 	return s
 }
 
+// toProviderCompact/session 互转压缩块元数据：session 与 providers 各持一份同形结构，
+// buildReq/appendAssistant 在边界处转换（压缩块恒为 user 消息，assistant 路径理论上走不到，防御性保留）。
+func toProviderCompact(ci *session.CompactInfo) *providers.CompactInfo {
+	if ci == nil {
+		return nil
+	}
+	return &providers.CompactInfo{Mode: ci.Mode, Before: ci.Before, After: ci.After, At: ci.At, SnapshotPath: ci.SnapshotPath}
+}
+
+func toSessionCompact(ci *providers.CompactInfo) *session.CompactInfo {
+	if ci == nil {
+		return nil
+	}
+	return &session.CompactInfo{Mode: ci.Mode, Before: ci.Before, After: ci.After, At: ci.At, SnapshotPath: ci.SnapshotPath}
+}
+
 // compactNow 执行一次压缩：快照→总结→替换→重写落盘。
+// mode 为 auto（自动触发/溢出兜底）或 soft（手动摘要），写入压缩块元数据。
 // 调用方须持有 threadLock（runLoop 全程持有），e.mu 只短持快照/落盘，LLM 总结在锁外。
 // steer/wakeParent 在总结窗口追加的消息按 append-only 合并，不丢。
 // taskID 只用于压缩进度事件的归属；压缩期间主 loop 全程阻塞在此（不再推进 provider/tool），
 // 摘要增量以 compact_progress 直发前端做可视化，结束时以 compact_progress_done 清除。
-func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov providers.Provider, model string, keepBudget int) error {
+func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov providers.Provider, model string, keepBudget int, mode string) error {
+	if mode != "soft" {
+		mode = "auto"
+	}
 	e.mu.Lock()
 	var snap []session.Message
 	var archived bool
@@ -308,9 +341,10 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	if summary == "" {
 		return fmt.Errorf("压缩总结为空")
 	}
-	summaryBlock := session.Message{
-		Role:   "user",
-		Blocks: []session.Block{{Kind: "text", Text: "[History summary]\n" + summary}},
+	compactMsg := session.Message{
+		Role: "user",
+		Blocks: []session.Block{{Kind: "compact", Text: summary,
+			Compact: &session.CompactInfo{Mode: mode, At: time.Now().UTC().Format(time.RFC3339)}}},
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -335,9 +369,13 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	}
 	tail := append([]session.Message(nil), snap[split:]...)
 	next := make([]session.Message, 0, len(tail)+len(appended)+1)
-	next = append(next, summaryBlock)
+	next = append(next, compactMsg)
 	next = append(next, tail...)
 	next = append(next, appended...)
+	if ci := next[0].Blocks[0].Compact; ci != nil {
+		ci.Before = len(cur)
+		ci.After = len(next)
+	}
 	if t, ok := e.threads[threadID]; ok {
 		t.Messages = next
 		if err := e.rewriteMessagesLocked(t.ID, next); err != nil {
@@ -351,8 +389,12 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 		}
 		e.saveSubThreadLocked(s)
 	}
-	slog.Info("auto-compact 已压缩", "thread", threadID, "before", len(cur), "split", split, "after", len(next))
-	e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("历史过长已自动压缩（%d→%d 条），摘要已保留，可继续对话", len(cur), len(next))})
+	slog.Info("compact 已压缩", "thread", threadID, "mode", mode, "before", len(cur), "split", split, "after", len(next))
+	if mode == "soft" {
+		e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("已手动压缩（%d→%d 条），摘要已保留，可继续对话", len(cur), len(next))})
+	} else {
+		e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("历史过长已自动压缩（%d→%d 条），摘要已保留，可继续对话", len(cur), len(next))})
+	}
 	e.bus.Publish(transport.Event{Type: transport.EventThreadCompacted, ThreadID: threadID, Payload: len(next)})
 	return nil
 }
@@ -381,7 +423,7 @@ func (e *Engine) ensureCompacted(ctx context.Context, threadID, taskID string, p
 		return req, false
 	}
 	slog.Info("auto-compact 触发", "thread", threadID, "threshold", threshold, "est", est, "lastInput", lastInput)
-	if err := e.compactNow(ctx, threadID, taskID, prov, model, compactKeepBudget(threshold)); err != nil {
+	if err := e.compactNow(ctx, threadID, taskID, prov, model, compactKeepBudget(threshold), "auto"); err != nil {
 		slog.Warn("auto-compact 跳过", "thread", threadID, "err", logging.ErrText(err, 200))
 		return req, false
 	}
