@@ -26,7 +26,7 @@ type Registry struct {
 
 // NewRegistry 返回 read/list/write/exec/edit/spawn/grep 七工具，均默认放行（无审批）。
 // Parameters 字段名必须与 exec.go Execute 取法一致：
-// read{path,offset,limit}/list{path}/write{path,content}/exec{cmd,cwd}/edit{path,oldString,newString,replaceAll}/spawn{title,task,kind}/grep{pattern,path,limit}。
+// read{path,offset,limit}/list{path}/write{path,content}/exec{cmd,cwd,timeout}/edit{path,oldString,newString,replaceAll}/spawn{title,task,kind}/grep{pattern,path,limit}。
 func NewRegistry() *Registry {
 	r := &Registry{tools: map[string]ToolDef{}}
 	r.Register(ToolDef{
@@ -88,14 +88,21 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "exec",
-		Description: "Run a shell command: cwd defaults to the Workspace root; cross-repo must pass cwd explicitly. Prefer read/list/grep for reading files; use exec only when a command or test must run",
+		Description: "Run shell command(s): single string, or array of commands run serially in the same cwd (each in its own shell; cd does not persist between array items, use cwd instead). Per-command timeout via timeout seconds (default 60, max 300). No background daemons (&/nohup/serve): survivors are killed after each command, use the terminal for long-running processes. Prefer read/list/grep for reading files; use exec only when a command or test must run",
 		ReadOnly:    false,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"cmd": map[string]any{"type": "string", "description": "Shell command"},
-				"cwd": map[string]any{"type": "string", "description": "Working directory, defaults to the Workspace root"},
+				"cmd": map[string]any{
+					"description": "Shell command string, or array of commands run serially in the same cwd",
+					"anyOf": []any{
+						map[string]any{"type": "string"},
+						map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					},
+				},
+				"cwd":     map[string]any{"type": "string", "description": "Working directory, defaults to the Workspace root"},
+				"timeout": map[string]any{"type": "number", "description": "Per-command timeout in seconds, default 60, max 300", "default": 60},
 			},
 			"required": []string{"cmd"},
 		},

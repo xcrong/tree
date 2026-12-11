@@ -88,7 +88,7 @@ func dispatch(ctx context.Context, ws []session.Workspace, cwdFn func() (string,
 		}
 		return runWriteFor(ws, cwdFn, p, content)
 	case "exec":
-		cmd, err := stringArg(args, "cmd", true)
+		cmds, err := parseExecCmd(args)
 		if err != nil {
 			return Result{IsErr: true}, err
 		}
@@ -96,7 +96,14 @@ func dispatch(ctx context.Context, ws []session.Workspace, cwdFn func() (string,
 		if err != nil {
 			return Result{IsErr: true}, err
 		}
-		return runExecFor(ctx, ws, cwdFn, cmd, cwd)
+		timeout, err := parseExecTimeout(args)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		if len(cmds) == 1 {
+			return runExecFor(ctx, ws, cwdFn, cmds[0], cwd, timeout)
+		}
+		return runExecCmds(ctx, ws, cwdFn, cmds, cwd, timeout)
 	case "edit":
 		p, err := stringArg(args, "path", true)
 		if err != nil {
