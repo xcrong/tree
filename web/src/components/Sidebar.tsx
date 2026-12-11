@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type JSX, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useMemo, useRef, useState, type JSX, type PointerEvent as ReactPointerEvent } from "react";
 import type { Branch, Thread } from "../types";
 import { GrassBlock } from "./PixelBlock";
 import PixelTree from "./PixelTree";
@@ -166,7 +166,12 @@ export default memo(function Sidebar({
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
   // 行内两步删除：arm 的 Thread id；点一次“删”变“确认删除？”，再点执行。
   // 复用 Settings 的 btn-danger armed + btn-ghost 取消，不新起样式。
-  const [armedId, setArmedId] = useState<string | null>(null);
+  // arm 态带快照（选中 + threads/branches 引用）：切选中/列表刷新即渲染期派生失效，
+  // 不再用 effect 同步清零（set-state-in-effect）；过期快照读出来就是 null。
+  const [armed, setArmed] = useState<{ id: string | null; sel: string; threads: Thread[]; branches: Branch[] } | null>(null);
+  const armedId =
+    armed && armed.sel === selectedThreadId && armed.threads === threads && armed.branches === branches ? armed.id : null;
+  const arm = (id: string) => setArmed({ id, sel: selectedThreadId, threads, branches });
   // 顶栏搜索：按标题过滤项目/Thread，只作用于已加载数据，不触发 fan-out。
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -188,11 +193,6 @@ export default memo(function Sidebar({
     if (dragRef.current?.pointerId === e.pointerId) dragRef.current = null;
     e.currentTarget.classList.remove("dragging");
   };
-
-  // 切选中项 / 列表刷新（SSE/删后）时自动解除 arm 态，不残留。
-  useEffect(() => {
-    setArmedId(null);
-  }, [selectedThreadId, threads, branches]);
 
   // 级联语义：按 parentThreadId 链数该 Thread 的全部子孙（含各级 SubThread）。
   const descendantCounts = useMemo(() => {
@@ -368,7 +368,7 @@ export default memo(function Sidebar({
                     aria-label="确认删除"
                     autoFocus
                     onClick={() => {
-                      setArmedId(null);
+                      setArmed(null);
                       onDelete(t.id);
                     }}
                   >
@@ -378,7 +378,7 @@ export default memo(function Sidebar({
                     className="btn-ghost"
                     title="取消"
                     aria-label="取消"
-                    onClick={() => setArmedId(null)}
+                    onClick={() => setArmed(null)}
                   >
                     取消
                   </button>
@@ -388,7 +388,7 @@ export default memo(function Sidebar({
                   className="icon-btn status-icon-btn danger"
                   title={deleteTitle(t)}
                   aria-label="删除"
-                  onClick={() => setArmedId(t.id)}
+                  onClick={() => arm(t.id)}
                 >
                   <TrashIcon />
                 </button>
@@ -474,7 +474,7 @@ export default memo(function Sidebar({
                     aria-label="确认删除项目"
                     autoFocus
                     onClick={() => {
-                      setArmedId(null);
+                      setArmed(null);
                       onDeleteBranch(b.id);
                     }}
                   >
@@ -484,7 +484,7 @@ export default memo(function Sidebar({
                     className="btn-ghost"
                     title="取消"
                     aria-label="取消"
-                    onClick={() => setArmedId(null)}
+                    onClick={() => setArmed(null)}
                   >
                     取消
                   </button>
@@ -494,7 +494,7 @@ export default memo(function Sidebar({
                   className="icon-btn status-icon-btn danger"
                   title={deleteBranchTitle(b)}
                   aria-label="删除项目"
-                  onClick={() => setArmedId(b.id)}
+                  onClick={() => arm(b.id)}
                 >
                   <TrashIcon />
                 </button>

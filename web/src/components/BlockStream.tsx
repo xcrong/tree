@@ -478,15 +478,19 @@ export default function BlockStream({
       });
     }
     return out;
-    // 依赖收到 messages 引用：标题/状态/用量变化不再重建目录（导航项只由 user 段决定）。
-  }, [thread?.id, thread?.messages]);
+    // 只依赖 messages 引用：标题/状态/用量变化不再重建目录，
+    // 且切 thread 时 messages 本就换引用，不必再列 thread.id（exhaustive-deps）。
+  }, [thread?.messages]);
 
-  const [activeId, setActiveId] = useState<string | null>(null);
+  // activeId 带 thread 快照：切 Thread 渲染期派生回首段，不用 effect 同步清零
+  //（set-state-in-effect）；滚动回调写的 active 是当前 thread 的。首屏位置仍交
+  // useScrollMemory 恢复，这里不抢滚。
+  const [activeSnap, setActiveSnap] = useState<{ tid: string; id: string | null }>({ tid: "", id: null });
+  const activeId = activeSnap.tid === (thread?.id ?? "") ? activeSnap.id : (navItems[0]?.id ?? null);
 
-  // 切 Thread 重置目录状态（首屏位置交由 useScrollMemory 恢复，这里不抢滚）。
+  // 切 Thread 时把计数基线对齐到新目录（ref 写在 effect 里，不触发渲染）。
   useEffect(() => {
     prevCountRef.current = navItems.length;
-    setActiveId(navItems[0]?.id ?? null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [thread?.id]);
 
@@ -517,7 +521,7 @@ export default function BlockStream({
           best = id;
         }
       }
-      if (best !== null) setActiveId(best);
+      if (best !== null) setActiveSnap({ tid: thread?.id ?? "", id: best });
     };
     const ob = new IntersectionObserver(
       (entries) => {
@@ -537,10 +541,13 @@ export default function BlockStream({
     return () => ob.disconnect();
   }, [thread?.id, navItems]);
 
-  const handleJump = useCallback((id: string) => {
-    setActiveId(id);
-    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, []);
+  const handleJump = useCallback(
+    (id: string) => {
+      setActiveSnap({ tid: thread?.id ?? "", id });
+      document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    },
+    [thread?.id],
+  );
 
   if (!thread) return <div className="stream-empty">左侧选择一个 Thread 查看块流</div>;
 

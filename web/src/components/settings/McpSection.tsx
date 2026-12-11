@@ -2,7 +2,7 @@
 // 一期只读：不增删改配置（改 ~/.config/tree/mcp.toml 后重启生效）。
 // 离线（online=false 或拉取失败）显示后端不可达；空列表显示暂无服务器。
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { getMCPServers, toErrorMessage } from "../../api/client";
 import { log } from "../../log";
 import type { MCPServerInfo } from "../../types";
@@ -11,25 +11,30 @@ export default function McpSection({ online }: { online: boolean }) {
   const [servers, setServers] = useState<MCPServerInfo[] | null>(null);
   const [error, setError] = useState("");
 
-  const load = useCallback(async () => {
-    if (!online) {
-      setError("后端不可达");
-      setServers(null);
-      return;
-    }
-    try {
-      setServers(await getMCPServers());
-      setError("");
-    } catch (e) {
-      log.warn("settings.mcp_load_failed", "MCP 服务器列表加载失败", e);
-      setError(toErrorMessage(e));
-      setServers(null);
-    }
+  // 拉取只在异步回调里落状态；离线态由渲染期派生（online 变 false 即显示不可达），
+  // 不在 effect 里同步 setState（set-state-in-effect）。
+  useEffect(() => {
+    if (!online) return;
+    let alive = true;
+    getMCPServers()
+      .then((list) => {
+        if (!alive) return;
+        setServers(list);
+        setError("");
+      })
+      .catch((e) => {
+        if (!alive) return;
+        log.warn("settings.mcp_load_failed", "MCP 服务器列表加载失败", e);
+        setError(toErrorMessage(e));
+        setServers(null);
+      });
+    return () => {
+      alive = false;
+    };
   }, [online]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const shownError = online ? error : "后端不可达";
+  const shownServers = online ? servers : null;
 
   return (
     <section className="set-section" aria-label="MCP 服务器">
@@ -37,16 +42,16 @@ export default function McpSection({ online }: { online: boolean }) {
         <h3 className="set-h">MCP Servers</h3>
         <span className="set-note">只读展示 · 配置文件 ~/.config/tree/mcp.toml，改后重启生效</span>
       </div>
-      {error !== "" && <div className="set-error">{error}</div>}
-      {servers === null ? (
-        error === "" ? (
+      {shownError !== "" && <div className="set-error">{shownError}</div>}
+      {shownServers === null ? (
+        shownError === "" ? (
           <div className="set-empty">加载中…</div>
         ) : null
-      ) : servers.length === 0 ? (
+      ) : shownServers.length === 0 ? (
         <div className="set-empty">暂无服务器</div>
       ) : (
         <div className="set-list">
-          {servers.map((s) => (
+          {shownServers.map((s) => (
             <div className="set-card" key={s.id}>
               <div className="set-card-head">
                 <span className="set-id">{s.id}</span>

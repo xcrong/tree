@@ -118,10 +118,16 @@ export default function App() {
   // 选中补拉在飞集合：同一 id 已在飞时 effect 重跑不再双发（不同 id 可并行，seq 只管指示灯）。
   const inFlightRef = useRef<Set<string>>(new Set());
   // 最新快照镜像：异步回调里同步读，不靠闭包旧值（与 useLiveFeed 的 threadsRef 同口径）。
+  // ref 只在 commit 后同步（render 期写 ref 会被 react/refs 拦）；选中补拉 effect 在下面声明，
+  // 本同步跑在它之前，同轮 effect 读到的就是最新快照。
   const threadsRef = useRef(threads);
-  threadsRef.current = threads;
   const selectedRef = useRef(selectedThreadId);
-  selectedRef.current = selectedThreadId;
+  useEffect(() => {
+    threadsRef.current = threads;
+  }, [threads]);
+  useEffect(() => {
+    selectedRef.current = selectedThreadId;
+  }, [selectedThreadId]);
   const touchRecent = useCallback((id: string) => {
     if (!id) return;
     recentRef.current = [id, ...recentRef.current.filter((x) => x !== id)].slice(0, 3);
@@ -149,10 +155,14 @@ export default function App() {
   const [hasUpdate, setHasUpdate] = useState(false);
   // 底栏 git 一眼状态：按选中会话 id 轮询 GET /api/threads/{id}/git（后端 3s 缓存，前端 5s 一轮）。
   // 非仓/离线/未选中置 null 即隐藏该段；失败静默不清旧值，避免底栏闪烁。
-  const [gitStatus, setGitStatus] = useState<GitStatusInfo | null>(null);
+  // 离线/未选中时渲染期派生 null（不在 effect 里同步清零，set-state-in-effect）；
+  // 选中间切换不查 tid、沿用旧值等新一轮收敛（与原口径一致，tid 只留痕写入来源）。
+  const [gitSnap, setGitSnap] = useState<{ tid: string; v: GitStatusInfo | null }>({ tid: "", v: null });
+  const gitStatus = online && selectedThreadId ? gitSnap.v : null;
   // 底栏容量树：选中变化即拉一次 + 5s 轮询 GET /api/threads/{id}/context（后端即将提供）。
   // 未就绪/离线/未选中置 null（空心树 + “—”）；失败不清旧值，避免底栏闪烁。
-  const [ctxInfo, setCtxInfo] = useState<ContextInfo | null>(null);
+  const [ctxSnap, setCtxSnap] = useState<{ tid: string; v: ContextInfo | null }>({ tid: "", v: null });
+  const ctxInfo = online && selectedThreadId ? ctxSnap.v : null;
   // 推拉飞行态：非空时底栏两按钮都禁用，防并发（后端单 workspace 串行）。
   const [gitBusy, setGitBusy] = useState<"push" | "pull" | null>(null);
   const gitBusyRef = useRef<"push" | "pull" | null>(null);
@@ -274,20 +284,14 @@ export default function App() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   useScrollMemory(scrollRef, selectedThreadId, activeTab === "thread");
 
-  // 底栏两段轮询清零：离线/未选中时隐藏（不闪旧会话数据）；选中间切换不清，等新一轮收敛。
-  useEffect(() => {
-    if (!online || !selectedThreadId) {
-      setGitStatus(null);
-      setCtxInfo(null);
-    }
-  }, [online, selectedThreadId]);
+  // 底栏两段清零已改渲染期派生（见 gitSnap/ctxSnap 处），这里不再同步清零。
 
   // 底栏 git 轮询：选中变化即刷一次 + 5s 一轮 + 窗口聚焦刷（切回来看最新）。
   // 后端按 path 3s 缓存，大仓也不轰；tool 跑完/切分支靠下一轮收敛，不另订阅 SSE。
   // 失败不清旧值（比如 git 二进制缺失的瞬间抖动），下轮再试。
   usePolling(online && !!selectedThreadId, 5000, selectedThreadId, (current) => {
     getGitStatus(selectedThreadId)
-      .then((g) => { if (current()) setGitStatus(g.isGit ? g : null); })
+      .then((g) => { if (current()) setGitSnap({ tid: selectedThreadId, v: g.isGit ? g : null }); })
       .catch((e) => log.warn("app.git_status_poll_failed", "Git 状态轮询失败，保留旧值 thread=" + selectedThreadId, e));
   });
 
@@ -295,7 +299,7 @@ export default function App() {
   // 失败静默保留旧值（或空态），不编假数据、不闪空树。
   usePolling(online && !!selectedThreadId, 5000, selectedThreadId, (current) => {
     getThreadContext(selectedThreadId)
-      .then((c) => { if (current()) setCtxInfo(c); })
+      .then((c) => { if (current()) setCtxSnap({ tid: selectedThreadId, v: c }); })
       .catch((e) => log.warn("app.context_poll_failed", "底栏容量轮询失败，保留旧值 thread=" + selectedThreadId, e));
   });
 
@@ -317,7 +321,7 @@ export default function App() {
       setGitNotice(null);
       try {
         const r = kind === "push" ? await gitPush(selectedThreadId) : await gitPull(selectedThreadId);
-        if (r.git) setGitStatus(r.git.isGit ? r.git : null);
+        if (r.git) setGitSnap({ tid: selectedThreadId, v: r.git.isGit ? r.git : null });
         setGitNotice({ ok: true, text: r.message });
       } catch (e) {
         log.warn("app.git_action_failed", "Git 推拉失败 kind=" + kind + " thread=" + selectedThreadId, e);

@@ -21,6 +21,8 @@ export default function UpdateSection({ online }: { online: boolean }) {
         setError("后端不可达");
         return;
       }
+      // loading/error 的同步置位只由事件处理（点按钮）触发；进页首拉走下面 effect 的静默路径，
+      // 避免 effect 里同步 setState 级联渲染（set-state-in-effect）。
       setLoading(true);
       setError("");
       try {
@@ -36,9 +38,27 @@ export default function UpdateSection({ online }: { online: boolean }) {
   );
 
   // 进设置页拉一次（非 force，读后端缓存即可；强制刷新走「检查更新」）。
+  // 只在 await 回调里落状态，不同步 setState；离线时渲染期派生错误文案（见 shownError）。
   useEffect(() => {
-    void load(false);
-  }, [load]);
+    if (!online) return;
+    let alive = true;
+    fetchVersion(false)
+      .then((v) => {
+        if (!alive) return;
+        setInfo(v);
+        setError("");
+      })
+      .catch((e) => {
+        if (!alive) return;
+        log.warn("settings.update_check_failed", "检查更新失败", e);
+        setError(toErrorMessage(e));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [online]);
+
+  const shownError = online ? error : "后端不可达";
 
   const busy = loading || updating || rolling;
 
@@ -107,7 +127,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
         <h3 className="set-h">软件更新</h3>
         {badge}
       </div>
-      {error !== "" && <div className="set-error">{error}</div>}
+      {shownError !== "" && <div className="set-error">{shownError}</div>}
       {notice !== "" && <div className="set-note">{notice}</div>}
       <div className="set-list">
         <div className="set-card">

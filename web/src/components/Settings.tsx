@@ -436,7 +436,7 @@ export default function Settings({
     setDefaultsState((d) => {
       const base: DefaultsInfo = d ?? { provider: "", kinds: {} };
       const prev = base.kinds?.[kind] ?? { provider: "", model: "" };
-      return { ...base, kinds: { ...(base.kinds ?? {}), [kind]: { ...prev, ...patch } } };
+      return { ...base, kinds: { ...base.kinds, [kind]: { ...prev, ...patch } } };
     });
 
   const editingSecretNote = (() => {

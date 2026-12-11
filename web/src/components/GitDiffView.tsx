@@ -159,12 +159,25 @@ export default function GitDiffView({ threadId }: { threadId: string }) {
   );
 
   useEffect(() => {
-    load(false);
+    // 首拉直接发请求、只在回调里落状态（load(false) 本身不同步 setState 时不算违规，
+    // 但 oxlint 静态追不到 spinning=false 分支，故这里直发并与 load 共用 seq 闸）。
+    const seq = ++seqRef.current;
+    getGitDiff(threadId)
+      .then((d) => {
+        if (seq !== seqRef.current) return;
+        setData(d);
+        setError("");
+      })
+      .catch((e) => {
+        if (seq !== seqRef.current) return;
+        log.warn("git_diff.load_failed", "Git diff 加载失败 thread=" + threadId, e);
+        setError(toErrorMessage(e));
+      });
     const timer = window.setInterval(() => {
       if (!document.hidden) load(false);
     }, 8000);
     return () => window.clearInterval(timer);
-  }, [load]);
+  }, [load, threadId]);
 
   const unstagedFiles = useMemo(() => parseUnifiedDiff(data?.unstaged ?? ""), [data?.unstaged]);
   const stagedFiles = useMemo(() => parseUnifiedDiff(data?.staged ?? ""), [data?.staged]);

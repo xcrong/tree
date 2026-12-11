@@ -98,11 +98,17 @@ export function useLiveFeed({
   // threads 快照 + 已确认长度：事件回调内同步读最新，不触发重订阅。
   // lenRef 优先（增量命中后同步更新，覆盖 render 滞后）；缺失回 threadsRef 全量长度。
   const threadsRef = useRef(threads);
-  threadsRef.current = threads;
   // showArchived 只影响归档事件的选中态处理：走 ref 读最新，不进订阅 effect 依赖，
   // 否则切视图会拆 SSE 并把在飞的终态重试定时器一并清掉。
   const showArchivedRef = useRef(showArchived);
-  showArchivedRef.current = showArchived;
+  // ref 只在 commit 后同步（render 期写 ref 会被 react/refs 拦）；SSE 回调都在 commit 后触发，
+  // 且本同步必须跑在订阅 effect 之前，声明顺序即保证。
+  useEffect(() => {
+    threadsRef.current = threads;
+  }, [threads]);
+  useEffect(() => {
+    showArchivedRef.current = showArchived;
+  }, [showArchived]);
   const lenRef = useRef<Record<string, number>>({});
 
   useEffect(() => {

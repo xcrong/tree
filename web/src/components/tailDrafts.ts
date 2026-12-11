@@ -81,9 +81,10 @@ export class TailDraftStore {
   }
 
   // 丢草稿并释放该 thread 名下全部本地图片资源（发送成功后清场）。
+  // 直接迭代 Map：删当前条目对迭代器安全，不必先摊平成数组快照。
   drop(threadId: string): void {
     this.docs.delete(threadId);
-    for (const [pid, r] of [...this.res]) {
+    for (const [pid, r] of this.res) {
       if (r.threadId === threadId) this.dropRes(pid);
     }
   }
@@ -105,7 +106,7 @@ export class TailDraftStore {
 
   // 节点删除后的回收：只动本 thread 且已不在文档里的 pid。
   gc(threadId: string, live: ReadonlySet<number>): void {
-    for (const [pid, r] of [...this.res]) {
+    for (const [pid, r] of this.res) {
       if (r.threadId === threadId && !live.has(pid)) this.dropRes(pid);
     }
   }

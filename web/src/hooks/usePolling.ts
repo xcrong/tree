@@ -10,7 +10,11 @@ export function usePolling(
   load: (stillCurrent: () => boolean) => void,
 ) {
   const loadRef = useRef(load);
-  loadRef.current = load;
+  // ref 只在 commit 后同步：render 期写 ref 会被 react/refs 拦，轮询回调也只在 commit 后触发。
+  // 本 effect 必须声明在订阅 effect 之前，同轮的 run() 才能读到最新 load。
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;

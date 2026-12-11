@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Extension } from "@tiptap/core";
 import {
   EditorContent,
@@ -28,6 +28,9 @@ import { createSequencedSaver, hasBlocks, isThreadGoneError, paragraphText, tail
 // 切走后才回来的上传回调改不到编辑器节点，转为补写该 thread 的草稿 JSON（内存+后端各刷一次）。
 
 let pidSeq = 0;
+
+// 空命令列表单例：切 Thread 后派生的 cmds 用它，避免每 render 新 [] 击穿 refreshSlash 的 memo。
+const EMPTY_CMDS: CommandInfo[] = [];
 
 // /compact 二级：空参等价 snapshot（默认快照硬切），soft 走 LLM 摘要。
 const COMPACT_SUBCOMMANDS: CommandInfo[] = [
@@ -150,7 +153,7 @@ function TailImageView(props: NodeViewProps) {
 const TailImage = Image.extend({
   addAttributes() {
     return {
-      ...(this.parent?.() ?? {}),
+      ...this.parent?.(),
       attId: { default: null },
       pid: { default: null },
       uploading: { default: false },
@@ -191,7 +194,7 @@ function toPersistableDoc(doc: Doc | undefined): Doc | null {
     } else if (n.type === "image") {
       const attId = (n.attrs as Record<string, unknown> | undefined)?.attId;
       if (typeof attId === "string" && attId !== "") {
-        const attrs = { ...((n.attrs as Record<string, unknown>) ?? {}), uploading: false, error: null };
+        const attrs = { ...n.attrs, uploading: false, error: null };
         kept.push({ ...n, attrs });
       }
     }
@@ -249,13 +252,23 @@ export default function TailInput({
   onAutoFocused?: () => void;
 }) {
   const sendingRef = useRef(sending);
-  sendingRef.current = sending;
   const onSendRef = useRef(onSend);
-  onSendRef.current = onSend;
   const threadRef = useRef(threadId);
-  threadRef.current = threadId;
   const initialDraftRef = useRef<Record<string, unknown> | null | undefined>(initialDraft);
-  initialDraftRef.current = initialDraft;
+  // ref 只在 commit 后同步（render 期写 ref 会被 react/refs 拦）；编辑器回调都在 commit 后触发，
+  // 且本同步声明在编辑器装配之前，读到的恒是最新值。
+  useLayoutEffect(() => {
+    sendingRef.current = sending;
+  }, [sending]);
+  useLayoutEffect(() => {
+    onSendRef.current = onSend;
+  }, [onSend]);
+  useLayoutEffect(() => {
+    threadRef.current = threadId;
+  }, [threadId]);
+  useLayoutEffect(() => {
+    initialDraftRef.current = initialDraft;
+  }, [initialDraft]);
 
   // 后端草稿节流：1s debounce + 切 Thread/卸载/pagehide 时刷一次；失败静默下次重试。
   // 内存 tailDrafts 照旧即时存（切 Thread 不丢），后端只存可重载形态（见 toPersistableDoc）。
@@ -306,8 +319,21 @@ export default function TailInput({
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
 
   // 斜杠命令补全：只读列表，后端展开。首个非空文本块以 / 开头才弹。
-  const [cmds, setCmds] = useState<CommandInfo[]>([]);
-  const [slashOpen, setSlashOpen] = useState(false);
+  // 带 thread 快照存：切 Thread 后旧 thread 的列表渲染期派生为空，不在 effect 里同步清零
+  //（set-state-in-effect）；refreshSlash 的 setCmds 同理带 tid。
+  const [cmdsSnap, setCmdsSnap] = useState<{ tid: string; list: CommandInfo[] }>({ tid: "", list: [] });
+  const cmds = cmdsSnap.tid === threadId ? cmdsSnap.list : EMPTY_CMDS;
+  const setCmds = useCallback(
+    (tid: string, list: CommandInfo[]) => setCmdsSnap({ tid, list }),
+    [],
+  );
+  // 切 Thread 时关下拉：渲染期派生（快照带 tid，对不上即关），不在 effect 里同步清零。
+  const [slashOpenSnap, setSlashOpenSnap] = useState<{ tid: string; open: boolean }>({ tid: "", open: false });
+  const slashOpen = slashOpenSnap.tid === threadId ? slashOpenSnap.open : false;
+  const setSlashOpen = useCallback(
+    (open: boolean) => setSlashOpenSnap({ tid: threadId, open }),
+    [threadId],
+  );
   const slashOpenRef = useRef(false);
   const [slashQuery, setSlashQuery] = useState("");
   const [slashIdx, setSlashIdx] = useState(0);
@@ -316,17 +342,15 @@ export default function TailInput({
   // /compact + 空格：下拉/补全切到二级子命令（soft / snapshot），而非顶层命令名。
   const [compactMode, setCompactMode] = useState(false);
   useEffect(() => {
-    let alive = true;
-    setCmds([]);
-    setSlashOpen(false);
     if (!threadId) return;
+    let alive = true;
     listCommands(threadId)
       .then((list) => {
-        if (alive) setCmds(list);
+        if (alive) setCmdsSnap({ tid: threadId, list });
       })
       .catch((e) => {
         log.warn("input.commands_load_failed", "斜杠命令列表加载失败 thread=" + threadId, e);
-        if (alive) setCmds([]);
+        if (alive) setCmdsSnap({ tid: threadId, list: [] });
       });
     return () => {
       alive = false;
@@ -345,7 +369,7 @@ export default function TailInput({
           if (tid) {
             listCommands(tid)
               .then((list) => {
-                if (threadRef.current === tid) setCmds(list);
+                if (threadRef.current === tid) setCmds(tid, list);
               })
               .catch((e) => {
                 log.warn("input.commands_refresh_failed", "斜杠命令列表刷新失败 thread=" + tid, e);
@@ -374,7 +398,7 @@ export default function TailInput({
       setSlashIdx(0);
       openSlash();
     },
-    [cmds],
+    [cmds, setCmds, setSlashOpen],
   );
 
   const completeSlash = useCallback(
@@ -415,7 +439,7 @@ export default function TailInput({
       ed.commands.focus();
       setSlashOpen(false);
     },
-    [],
+    [setSlashOpen],
   );
 
   // 按 pid 改图片节点属性：该 thread 仍是当前文档就改编辑器节点，否则补写它的草稿 JSON
@@ -486,15 +510,14 @@ export default function TailInput({
   useEffect(() => {
     slashOpenRef.current = slashOpen;
   }, [slashOpen]);
+  // 越界渲染期钳回 0，不用 effect 同步清零（set-state-in-effect）；ref 同步钳后的值供键盘回调读。
+  const clampedSlashIdx = slashIdx >= filteredCmds.length ? 0 : slashIdx;
   useEffect(() => {
-    slashIdxRef.current = slashIdx;
-  }, [slashIdx]);
+    slashIdxRef.current = clampedSlashIdx;
+  }, [clampedSlashIdx]);
   useEffect(() => {
     filteredCmdsRef.current = filteredCmds;
   }, [filteredCmds]);
-  useEffect(() => {
-    if (slashIdx >= filteredCmds.length) setSlashIdx(0);
-  }, [filteredCmds.length, slashIdx]);
 
   const addFiles = useCallback(
     (files: File[]) => {
@@ -537,9 +560,7 @@ export default function TailInput({
     [uploadOne],
   );
 
-  const submitRef = useRef(() => {});
-
-  submitRef.current = async () => {
+  const submit = useCallback(async () => {
     const ed = editorRef.current;
     if (!ed || sendingRef.current) return;
     const raw = ed.getJSON() as unknown as Doc;
@@ -619,7 +640,13 @@ export default function TailInput({
     }
     tailDrafts.drop(tid);
     persistNow(tid, undefined);
-  };
+  }, [persistNow]);
+
+  // 编辑器键盘回调只在 commit 后触发，ref 在 layout effect 里同步最新 submit 即可（不在 render 期写 ref）。
+  const submitRef = useRef(submit);
+  useLayoutEffect(() => {
+    submitRef.current = submit;
+  }, [submit]);
 
   const editor = useEditor({
     extensions: [
@@ -894,8 +921,8 @@ export default function TailInput({
                 <button
                   key={c.name}
                   role="option"
-                  aria-selected={i === slashIdx}
-                  className={`slash-item${i === slashIdx ? " is-active" : ""}`}
+                  aria-selected={i === clampedSlashIdx}
+                  className={`slash-item${i === clampedSlashIdx ? " is-active" : ""}`}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => completeSlash(c.name)}
                   onMouseEnter={() => {
