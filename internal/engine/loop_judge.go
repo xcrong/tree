@@ -1,0 +1,123 @@
+package engine
+
+import (
+	"context"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/xcrong/tree/internal/logging"
+	"github.com/xcrong/tree/internal/providers"
+	"github.com/xcrong/tree/internal/session"
+)
+
+// 实验性 LLM 二判：冒号快车道覆盖不了的非冒号偷懒收尾（如“再确认……。”说完就停），
+// 用本 turn 同款 provider/model（主会话即主 agent）对最后一条 assistant 做一次终止判定。
+// Fail-open：判官失败/超时/空回一律按完工放行，不堵正常收尾；是否续跑仍受同 turn 连续上限约束。
+const (
+	judgeTimeout  = 20 * time.Second
+	judgeMaxRunes = 2000
+	judgeMaxMsgs  = 8
+)
+
+// judgeUnfinished 判最后一条无工具调用的 assistant 是否烂尾：true=续跑，false=放行。
+// 空正文直接放行（省一次调用）；prov 为空直接放行（runLoop 已提前 return，此处双保险）。
+func (e *Engine) judgeUnfinished(ctx context.Context, prov providers.Provider, model, threadID, lastText string) bool {
+	if prov == nil || strings.TrimSpace(lastText) == "" {
+		return false
+	}
+	recent := e.recentTranscript(threadID, judgeMaxMsgs, judgeMaxRunes)
+	jctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), judgeTimeout)
+	defer cancel()
+	msg, err := prov.Stream(jctx, providers.ChatReq{
+		Model:    model,
+		Messages: []providers.Message{{Role: "user", Blocks: []providers.Block{{Kind: "text", Text: buildJudgePrompt(recent, lastText)}}}},
+	}, nil)
+	if err != nil {
+		slog.Warn("LLM二判失败按完工放行", "thread", threadID, "err", logging.ErrText(err, 200))
+		return false
+	}
+	verdict, raw := parseJudgeVerdict(msg.Text())
+	slog.Info("LLM二判结果", "thread", threadID, "continue", verdict, "verdict", raw)
+	return verdict
+}
+
+// recentTranscript 取最近若干条 user/assistant 正文拼证据（tool 结果体量大不带，只看人话），
+// 超长按 rune 截尾保留最近；调用方无需持锁。
+func (e *Engine) recentTranscript(threadID string, maxMsgs, maxRunes int) string {
+	e.mu.Lock()
+	var msgs []session.Message
+	if t, ok := e.threads[threadID]; ok {
+		msgs = append([]session.Message(nil), t.Messages...)
+	} else if s, ok := e.subThreads[threadID]; ok {
+		msgs = append([]session.Message(nil), s.Messages...)
+	}
+	e.mu.Unlock()
+	if len(msgs) > maxMsgs {
+		msgs = msgs[len(msgs)-maxMsgs:]
+	}
+	var sb strings.Builder
+	for _, m := range msgs {
+		if m.Role != "user" && m.Role != "assistant" {
+			continue
+		}
+		var parts []string
+		for _, b := range m.Blocks {
+			switch b.Kind {
+			case "text", "dispatch", "done":
+				if t := strings.TrimSpace(b.Text); t != "" {
+					parts = append(parts, t)
+				}
+			}
+		}
+		if len(parts) == 0 {
+			continue
+		}
+		role := "user"
+		if m.Role == "assistant" {
+			role = "assistant"
+		}
+		sb.WriteString("[" + role + "] " + strings.Join(parts, "\n") + "\n")
+	}
+	out := strings.TrimSpace(sb.String())
+	if r := []rune(out); len(r) > maxRunes {
+		out = string(r[len(r)-maxRunes:])
+	}
+	return out
+}
+
+// buildJudgePrompt 组二判 prompt：英文指令（与仓内 system 同口径）+ 最近 history + 待判末句，
+// 首行只回 CONTINUE/DONE 便于硬解析。
+func buildJudgePrompt(recent, last string) string {
+	return "You are a loop-termination judge for the tree agent. The agent just finished a turn WITHOUT calling any tools.\n" +
+		"Reply CONTINUE if the last reply promises, previews, or implies further verification, investigation, or follow-up work that was NOT performed in this turn (e.g. says it will verify/confirm/check something next), or if it ends mid-task with work obviously left undone.\n" +
+		"Reply DONE if the described work is complete, or the reply is a genuine final summary/report with no pending follow-up.\n" +
+		"Recent history (oldest first, may be truncated):\n<recent>\n" + strings.TrimSpace(recent) + "\n</recent>\n" +
+		"Last reply under judgment:\n<last>\n" + strings.TrimSpace(last) + "\n</last>\n" +
+		"Output exactly one word on the first line: CONTINUE or DONE."
+}
+
+// parseJudgeVerdict 硬解析二判首行：精确命中优先，混写时按关键词兜底（CONTINUE 需同时排除 DONE）；
+// 空回按完工放行。返回 (是否续跑, 首行原文供日志)。
+func parseJudgeVerdict(s string) (bool, string) {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return false, ""
+	}
+	first := t
+	if i := strings.Index(first, "\n"); i >= 0 {
+		first = first[:i]
+	}
+	first = strings.TrimSpace(first)
+	switch up := strings.ToUpper(first); up {
+	case "CONTINUE":
+		return true, first
+	case "DONE":
+		return false, first
+	default:
+		if strings.Contains(up, "CONTINUE") && !strings.Contains(up, "DONE") {
+			return true, first
+		}
+		return false, first
+	}
+}
