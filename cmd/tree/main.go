@@ -25,7 +25,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/getlantern/systray"
 	"github.com/xcrong/tree"
 	"github.com/xcrong/tree/internal/engine"
 	"github.com/xcrong/tree/internal/logging"
@@ -175,9 +174,9 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 		}
 		return nil
 	}
-	// 托盘模式：systray 接管主线程（macOS 要求），server 跑 goroutine；
-	// 预占端口成功后才进托盘：端口被占直接返回 error，不进 Run（否则 Quit 跑在 Run 之前丢失，主线程卡死，Ctrl-C 也退不出）。
-	// Quit 只在 Run 就绪后调（经 trayReady 门控），SIGTERM 也接（kill 默认信号）。
+	// 托盘模式：托盘事件循环接管主线程（macOS 要求），server 跑 goroutine；
+	// 预占端口成功后才进托盘：端口被占直接返回 error，不进 Run（否则 Remove 跑在 Run/Show 之前丢失，主线程卡死，Ctrl-C 也退不出）。
+	// Remove 只在 Run 就绪后调（经 trayReady 门控），SIGTERM 也接（kill 默认信号）。
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	serverErr := make(chan error, 1)
@@ -196,7 +195,7 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 			serverErr <- err
 		}
 		<-trayReady
-		systray.Quit()
+		quitTray()
 	}()
 	runTray(url, shutdown, func() { close(trayReady) })
 	shutdown()

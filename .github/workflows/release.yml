@@ -1,8 +1,7 @@
 # Release：tag v* 一推即构建单二进制（内嵌前端 dist）并挂到 GitHub Release。
-# darwin 双架构在 macos-15 上编（tray 走 CGO，旧 macos-14 标签在本 runner 组不可用）。
-# linux-amd64 在 ubuntu-24.04 上原生编：systray 必须 CGO（CGO_ENABLED=0 编不过，
-# 见 systray.go nativeLoop 未定义），不可从 mac 跨编；需 gtk3 + ayatana-appindicator3 头文件。
-# 无显示环境用 tree web / --tray=false 走纯 headless（tray 二进制仍需 GTK 运行库才能起 loader）。
+# 托盘是纯 Go（gogpu/systray，三端各调原生 API，无 CGO），故全平台 CGO_ENABLED=0，
+# 无需 gtk/appindicator 头文件与运行库；windows-amd64 也在矩阵内（产物为 .exe）。
+# 无显示环境用 tree web / --tray=false 走纯 headless。
 # 手动 dispatch 只验证构建（不触 release）；发版只走 tag。
 # 注意：artifact 类 action 仍是 Node20 基线，故构建与上传同 job，直调 gh，不经 artifact 中转。
 name: release
@@ -23,15 +22,23 @@ jobs:
           - goos: darwin
             goarch: arm64
             suffix: darwin-arm64
+            binary: tree-darwin-arm64
             os: macos-15
           - goos: darwin
             goarch: amd64
             suffix: darwin-amd64
+            binary: tree-darwin-amd64
             os: macos-15
           - goos: linux
             goarch: amd64
             suffix: linux-amd64
+            binary: tree-linux-amd64
             os: ubuntu-24.04
+          - goos: windows
+            goarch: amd64
+            suffix: windows-amd64
+            binary: tree-windows-amd64.exe
+            os: windows-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -39,22 +46,27 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: 安装 Linux 托盘构建依赖（gtk3 + appindicator，systray CGO 用）
-        if: matrix.goos == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y gcc libgtk-3-dev libayatana-appindicator3-dev
       - name: 红线校验（1000 行/gofmt/vet/单测）
+        shell: bash
         run: |
           test -z "$(gofmt -l cmd internal)" || (echo "gofmt 未通过" && gofmt -l cmd internal && exit 1)
           go vet ./...
           go test ./internal/... ./cmd/...
       - name: 构建前端
         run: cd web && bun install && bun run lint && bun run build
-      - name: 构建单二进制（含内嵌 dist）
-        run: GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} CGO_ENABLED=1 go build -tags release -o tree-${{ matrix.suffix }} ./cmd/tree
+      - name: 构建单二进制（含内嵌 dist，纯 Go 无 CGO）
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+        run: go build -tags release -o ${{ matrix.binary }} ./cmd/tree
       - name: 自检版本号
-        run: ./tree-${{ matrix.suffix }} --version
+        shell: bash
+        run: ./${{ matrix.binary }} --version
       - name: 建 release 并挂二进制（首个成功者建，其余只传）
         if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -66,7 +78,7 @@ jobs:
             echo "缺 $NOTES_FILE（请按 release skill 补写），回退静态模板" >&2
             NOTES="## ${GITHUB_REF_NAME#v}
 
-          单二进制，开箱即用（前端已内嵌，无需另起 \`bun dev\`）：
+          单二进制，开箱即用（前端已内嵌，无需另起 \`bun dev\`，托盘纯 Go 无需 CGO/gtk 运行库）：
 
           macOS：
 
@@ -76,14 +88,21 @@ jobs:
           # 菜单栏出现小树图标 → 打开 UI 即可使用
           \`\`\`
 
-          Linux x64（Debian/Ubuntu 先装运行库，有桌面和无头都要，loader 要链 GTK）：
+          Linux x64：
 
           \`\`\`bash
-          sudo apt install libgtk-3-dev libayatana-appindicator3-dev
           chmod +x tree-linux-amd64
-          ./tree-linux-amd64 --tray=false
-          # 无显示环境（ssh/服务器）用 --tray=false 或 tree web 走纯 headless；
-          # 有桌面直接 ./tree-linux-amd64 进托盘
+          ./tree-linux-amd64
+          # 有桌面直接进托盘（GNOME 需装 AppIndicator 扩展，否则图标不显示，SNI 协议限制）；
+          # 无显示环境（ssh/服务器）用 --tray=false 或 tree web 走纯 headless
+          \`\`\`
+
+          Windows x64（PowerShell）：
+
+          \`\`\`powershell
+          .\\tree-windows-amd64.exe
+          # 任务栏通知区域出现小树图标 → 打开 UI 即可使用；
+          # 无桌面/ssh 场景加 --tray=false 跑纯 headless
           \`\`\`
 
           需先写好 \`~/.config/tree/config.toml\`（供应商 + 模型档案），格式见仓库 \`AGENTS.md\` 第 3 节。
@@ -96,5 +115,5 @@ jobs:
           fi
           gh release create "${GITHUB_REF_NAME}" \
             --title "${GITHUB_REF_NAME#v}" "${NOTES_ARGS[@]}" \
-            ./tree-${{ matrix.suffix }} || \
-          gh release upload "${GITHUB_REF_NAME}" ./tree-${{ matrix.suffix }} --clobber
+            ./${{ matrix.binary }} || \
+          gh release upload "${GITHUB_REF_NAME}" ./${{ matrix.binary }} --clobber
