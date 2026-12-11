@@ -14,8 +14,6 @@ export type Status =
 
 export type ThreadKind = "worker" | "scout" | "reviewer";
 
-export type ProviderKind = "chat" | "responses" | "anthropic";
-
 // 后端 Block.Kind：text | reasoning | reasoning_summary | toolcall | toolresult | dispatch | done | image
 //（dispatch=父会话派发给子会话的首条指令，按 user 文本透传；done=子终态回父的一行完成提示，Name=子会话ID供跳转，Text=完整结果供 provider 消费，展示层只取首行）。
 //（image=图片附件引用，Name=attID，Args=mime，Text=alt，jsonl 只存引用不存 base64）。
@@ -176,16 +174,6 @@ export interface Thread {
 export interface SubThread extends Thread {
   parentThreadId: string;
 }
-
-// ---- 展示层扩展（后端没有，只在前端用） ----
-// user/assistant/tool/status/subthread：把 Message 按展示意图再分组。
-export type ViewSpan =
-  | { view: "user"; text: string }
-  | { view: "assistant"; text: string }
-  | { view: "reasoning"; text: string }
-  | { view: "tool"; calls: Block[]; results: Block[] }
-  | { view: "status"; text: string }
-  | { view: "subthread"; threadId: string; title: string; status: Status };
 
 // SSE 事件：GET /api/events -> {type, threadId?, parentThreadId?, branchId?, taskId?, callId?, payload, at}。
 // 事件统一 thread.*：thread.created/completed/failed/interrupted/deleted/archived/turn_started/

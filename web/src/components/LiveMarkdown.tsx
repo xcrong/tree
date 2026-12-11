@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import { TreeGrove } from "./TreeCursor";
 import GroveMotto from "./GroveMotto";
 import { hasVisibleContent } from "../utils/visible";
+import type { LiveBuf } from "../hooks/liveBuf";
 
 // 流式 markdown 预览补齐：只补渲染用串，不动原始累积串。
 // remark 本来就容错半截 * / link，唯一会吞布局的是未闭合围栏，奇数个 ``` 就临时闭合一个。
@@ -103,20 +104,9 @@ function pickTicker(tool: string, thinking: string, summary: string): string {
   return "";
 }
 // 流式尾块：正文 markdown + 单行走马灯 + 整行树林。
-// memo 按 string 浅比，已完成的历史不受它连带重解析（父重渲染时 props 不变即跳过）。
-const LiveMarkdown = memo(function LiveMarkdown({
-  text,
-  summary,
-  thinking,
-  tool,
-  compact,
-}: {
-  text: string;
-  summary: string;
-  thinking: string;
-  tool: string;
-  compact: string;
-}) {
+// memo 按 live 对象引用浅比（liveMap 条目稳定引用、空增量走 EMPTY_LIVE_BUF 常量），父重渲染时引用不变即跳过。
+const LiveMarkdown = memo(function LiveMarkdown({ live }: { live: LiveBuf }) {
+  const { text, summary, thinking, tool, compact } = live;
   const ref = useRef<HTMLDivElement>(null);
   // 用户上翻即松手：之前只看 gap<=160 就跟随，用户在底下想翻到第一章，
   // 滚轮刚滚起一点（gap 比如 50）下一帧 delta 又给拽回到底，根本翻不上去。

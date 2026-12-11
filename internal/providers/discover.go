@@ -42,19 +42,6 @@ type ModelInfo struct {
 	MaxOutputTokens int      `json:"max_output_tokens,omitempty"`
 }
 
-// FetchModels 按 Kind 向供应商拉模型列表，只取 ID（转调 FetchModelsFull）。
-func FetchModels(cp CustomProvider) ([]string, error) {
-	infos, err := FetchModelsFull(cp)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(infos))
-	for _, m := range infos {
-		out = append(out, m.ID)
-	}
-	return out, nil
-}
-
 // FetchModelsFull 按 Kind 向供应商拉模型列表（含思考能力解析，10s 超时，带该供应商真 Key）。
 // 解析兼容 {"data":[{"id":...}]} 与 {"models":[...]}（元素可为对象或纯字符串），去重保序。
 // 非 200/解析失败返回带状态码与截断 body 的 error（不记 Key/完整头）。

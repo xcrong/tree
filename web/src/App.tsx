@@ -35,6 +35,7 @@ import {
 } from "./api/client";
 import { collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDelete, upsertThread } from "./api/threads";
 import { useLiveFeed } from "./hooks/useLiveFeed";
+import { EMPTY_LIVE_BUF } from "./hooks/liveBuf";
 import { forgetScroll, useScrollMemory } from "./hooks/useScrollMemory";
 import {
   TABS_BY_THREAD_KEY,
@@ -50,9 +51,6 @@ import {
 } from "./utils/mainView";
 
 const OFFLINE: StatusInfo = { provider: "", model: "", thinkingEffort: "", backend: "后端不可达" };
-// 无增量时的空 buf：常量引用，避免每帧新建对象击穿下游 memo。
-const EMPTY_LIVE = { text: "", thinking: "", summary: "", tool: "", compact: "" };
-
 // 选中持久化：刷新后回到上次浏览的 Thread，不再强制回首个。
 const SEL_THREAD_KEY = "tree.selectedThreadId";
 // 展开态持久化：多筐并存，刷新后恢复森林开合（旧 SEL_BRANCH_KEY 只做一次性迁移）。
@@ -807,7 +805,7 @@ export default function App() {
   const handleStatusBarOpenSettings = useCallback(() => setSettingsOpen(true), []);
   const handleStatusBarStop = useCallback(() => { void handleStop(); }, [handleStop]);
 
-  const live = selectedThreadId ? (liveMap[selectedThreadId] ?? EMPTY_LIVE) : EMPTY_LIVE;
+  const live = selectedThreadId ? (liveMap[selectedThreadId] ?? EMPTY_LIVE_BUF) : EMPTY_LIVE_BUF;
   // 主视图分支：默认只 Thread；没有动态 Tab 时不渲染改动/终端任何内容区。
   const showDiff = activeTab === "diff" && branches.length > 0;
   const showThread = activeTab === "thread";
@@ -883,11 +881,7 @@ export default function App() {
                 onOpenThread={handleSelectThread}
                 onSend={handleSend}
                 sending={sending}
-                liveText={live.text}
-                liveThinking={live.thinking}
-                liveSummary={live.summary}
-                liveTool={live.tool}
-                liveCompact={live.compact}
+                live={live}
               />
             )}
           </div>

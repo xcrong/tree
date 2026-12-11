@@ -3,11 +3,9 @@ import type { Block, Branch, Message, Status, Thread } from "../types";
 import type { StatusInfo } from "../components/StatusBar";
 import { getThread, subscribeEvents } from "../api/client";
 import { isThreadGoneError } from "../components/tailDrafts";
-import { upsertThread } from "../api/threads";
+import { collectSubtreeIds, upsertThread } from "../api/threads";
 import { normalizeUsage } from "../utils/usage";
 import { EMPTY_LIVE_BUF, liveBufAfterEvent, mergeLiveDelta, type LiveBuf } from "./liveBuf";
-
-export type { LiveBuf };
 
 // tool_finished 增量载荷解析（后端 transport.ToolFinishedPayload，经 SSE 下发为小写键）。
 // 合法即 {messages(1-2 条), total}，非法/缺失回 null 调用方回退全量。
@@ -208,28 +206,18 @@ export function useLiveFeed({
         });
     };
     const removeSubtree = (id: string) => {
-      dropPending(id);
       // 先从当前 threadsRef 算整棵子树的 drop 集：选中态要连后代一起清，
       // 否则选中子会话被删后 selectedThreadId 悬空指向已不存在的会话。
-      const drop = new Set<string>([id]);
-      let grown = true;
-      while (grown) {
-        grown = false;
-        for (const t of threadsRef.current) {
-          if (t.parentThreadId && drop.has(t.parentThreadId) && !drop.has(t.id)) {
-            drop.add(t.id);
-            grown = true;
-          }
-        }
-      }
+      const drop = collectSubtreeIds(threadsRef.current, id);
+      for (const did of drop) dropPending(did);
       // 长度记忆随子树一起摘除，防复用旧 total 误判。
       for (const did of drop) delete lenRef.current[did];
       setThreads((prev) => prev.filter((t) => !drop.has(t.id)));
       setSelectedThreadId((prev) => (prev === "" || !drop.has(prev) ? prev : ""));
       setLiveMap((prev) => {
-        if (!(id in prev)) return prev;
+        if (![...drop].some((did) => did in prev)) return prev;
         const next = { ...prev };
-        delete next[id];
+        for (const did of drop) delete next[did];
         return next;
       });
     };

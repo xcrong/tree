@@ -31,7 +31,8 @@ provider = "magpie"
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	all, def, err := LoadConfigFile(p)
+	cfg, err := LoadConfigFileFull(p)
+	all, def := cfg.Providers, cfg.DefaultProvider
 	if err != nil {
 		t.Fatalf("解析失败: %v", err)
 	}
@@ -63,7 +64,7 @@ provider = "magpie"
 	if _, err := Find(all, "nope"); err == nil {
 		t.Fatal("未知 ID 应报错")
 	}
-	if _, _, err := LoadConfigFile(p + ".missing"); err == nil {
+	if _, err := LoadConfigFileFull(p + ".missing"); err == nil {
 		t.Fatal("缺失文件应报错")
 	}
 	// 旧配置（只有 model/models、无档案）不再合法：直接忽略旧键，Validate 报错提示重配。
@@ -72,7 +73,7 @@ provider = "magpie"
 	if err := os.WriteFile(old, []byte(oldBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := LoadConfigFile(old); err == nil || !strings.Contains(err.Error(), "模型档案") {
+	if _, err := LoadConfigFileFull(old); err == nil || !strings.Contains(err.Error(), "模型档案") {
 		t.Fatalf("旧配置应因无档案被拒，实际 %v", err)
 	}
 }

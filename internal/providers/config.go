@@ -474,15 +474,6 @@ func LoadConfigFileFull(path string) (Config, error) {
 	}, nil
 }
 
-// LoadConfigFile 解析 TOML，返回全部供应商 + 默认供应商 ID（转调 Full，旧签名不变）。
-func LoadConfigFile(path string) ([]CustomProvider, string, error) {
-	cfg, err := LoadConfigFileFull(path)
-	if err != nil {
-		return nil, "", err
-	}
-	return cfg.Providers, cfg.DefaultProvider, nil
-}
-
 // SaveConfigFile 用 go-toml Marshal 整文件写回（可接受丢失注释），0600 原子写：
 // 同目录临时文件 + rename，目录不存在则 MkdirAll 0700。保存前逐个 Validate 并校验 KindDefaults。
 // 供应商按 ID 排序写出，保证稳定输出。
@@ -544,18 +535,6 @@ func SaveConfigFile(path string, cfg Config) error {
 		return fmt.Errorf("落盘配置失败: %w", err)
 	}
 	return nil
-}
-
-// LoadDefaultProviders 读默认路径；文件不存在则返回空（不报错）。
-func LoadDefaultProviders() ([]CustomProvider, string, error) {
-	p, err := DefaultConfigPath()
-	if err != nil {
-		return nil, "", err
-	}
-	if _, serr := os.Stat(p); os.IsNotExist(serr) {
-		return nil, "", nil
-	}
-	return LoadConfigFile(p)
 }
 
 // Find 按 ID 取供应商。

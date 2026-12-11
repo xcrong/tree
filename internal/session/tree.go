@@ -92,10 +92,6 @@ const MaxRunningSubThreads = 4
 // 首轮成功后由 Engine 按首条 user 消息自动改写。
 const DefaultThreadTitle = "NewThread"
 
-// DefaultBranchTitle 历史兼容保留：CreateBranch 已改用 path Base/临时会话，不再用此值。
-// 老盘标题回放不受影响。
-const DefaultBranchTitle = "NewBranch"
-
 type Status string
 
 const (

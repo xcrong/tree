@@ -1,6 +1,4 @@
 // 思考强度共享档位与模型发现选项（底栏 / 供应商表单 / Subagents 共用）。
-import type { ModelDetailDTO } from "./types";
-
 export const THINKING_LEVELS = ["", "off", "low", "medium", "high", "xhigh", "max"] as const;
 
 export interface ThinkingOption {
@@ -74,7 +72,3 @@ export function profileThinkingOptions(
   return hit.thinkingOptions;
 }
 
-// ModelDetailDTO 兼容取档位（details 行可能是 ModelDetailDTO 或旧精简行）。
-export function detailLevels(d: ModelDetailDTO | { reasoningLevels?: string[] } | undefined): string[] {
-  return d?.reasoningLevels ?? [];
-}

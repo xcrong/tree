@@ -493,9 +493,13 @@ func TestFetchModelsFullReasoningLevels(t *testing.T) {
 	if infos[4].ID != "string-model" {
 		t.Fatalf("字符串元素应保留 ID: %+v", infos[4])
 	}
-	// FetchModels 旧签名只取 ID，行为不变。
-	ids, err := FetchModels(cp)
+	// FetchModelsFull 只取 ID 比对，行为不变。
+	full, err := FetchModelsFull(cp)
+	ids := make([]string, 0, len(full))
+	for _, m := range full {
+		ids = append(ids, m.ID)
+	}
 	if err != nil || strings.Join(ids, ",") != "gpt-x,claude-y,plain-model,both,string-model" {
-		t.Fatalf("FetchModels 应只返回 ID 列表，实际 %v %v", ids, err)
+		t.Fatalf("FetchModelsFull 应只返回 ID 列表，实际 %v %v", ids, err)
 	}
 }

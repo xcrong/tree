@@ -235,14 +235,6 @@ func intArg(args map[string]any, key string, def int) (int, error) {
 	}
 	return n, nil
 }
-func resolveThreadPath(t *session.Thread, p string) (string, error) {
-	return resolveFor(t.Workspaces, threadCWD(t), p)
-}
-
-// resolveSubThreadPath 把相对路径锚到子会话 CWD，口径与主会话一致。
-func resolveSubThreadPath(s *session.SubThread, p string) (string, error) {
-	return resolveFor(s.Workspaces, subThreadCWD(s), p)
-}
 
 // resolveFor 为 Thread/子会话共用的路径锚定核：口径一致，相对路径锚 CWD + Clean。
 // 对齐 pi：工具跑在启动用户 OS 权限上，不做 Scope/containment/软链二次校验，不设路径禁区，

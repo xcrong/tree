@@ -175,19 +175,3 @@ func skillBlockForWorkspace(wsPath string, seenFile map[string]bool) string {
 	}
 	return strings.TrimSpace(b.String())
 }
-
-// CombineSystemPrompt 把 AGENTS.md 正文与 skills 清单拼成一条 system 文本。
-// 合一条 system：三协议转换层对多条 system 的合并口径不一（anthropic 单抽 system 字段），
-// 合一条最稳；旧断言“首条 system 含 AGENTS.md”不受影响。
-func CombineSystemPrompt(instructions, skills string) string {
-	instructions = strings.TrimSpace(instructions)
-	skills = strings.TrimSpace(skills)
-	switch {
-	case instructions != "" && skills != "":
-		return instructions + "\n\n" + skills
-	case instructions != "":
-		return instructions
-	default:
-		return skills
-	}
-}

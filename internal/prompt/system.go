@@ -68,12 +68,6 @@ func Rules() string {
 		"</rules>"
 }
 
-// TODO: doc pointers (absolute README/docs paths, read on demand by the model, never inlined) — none yet.
-// Placeholder Docs always returns empty and is skipped by Assemble; implement once pointers exist.
-func Docs() string {
-	return ""
-}
-
 // Cwd is the trailing current-working-directory line: multiple repos joined by commas; empty
 // (skipped by Assemble) when there is no workspace.
 func Cwd(ws []session.Workspace) string {
@@ -91,7 +85,7 @@ func Cwd(ws []session.Workspace) string {
 
 // Assemble joins the given sections into one system message: drop empties, trim edge blank
 // lines, join non-empty sections with one blank line.
-// Callers pass preamble → tools → dispatch → rules → docs → project_context → skills →
+// Callers pass preamble → tools → dispatch → rules → project_context → skills →
 // commands → cwd; joined into one system message because the three protocol converters merge
 // multiple system messages inconsistently (anthropic extracts a single system field).
 func Assemble(sections ...string) string {

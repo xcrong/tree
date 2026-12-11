@@ -426,7 +426,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	if canSpawn {
 		dispatch = prompt.DispatchRules()
 	}
-	if sys := prompt.Assemble(prompt.Preamble(isThread, kind), prompt.ToolsSection(names), codemodeSection, dispatch, prompt.Rules(), prompt.Docs(), prompt.LoadInstructions(workspaces), prompt.LoadSkills(workspaces), prompt.LoadCommands(workspaces), prompt.Cwd(workspaces)); sys != "" {
+	if sys := prompt.Assemble(prompt.Preamble(isThread, kind), prompt.ToolsSection(names), codemodeSection, dispatch, prompt.Rules(), prompt.LoadInstructions(workspaces), prompt.LoadSkills(workspaces), prompt.LoadCommands(workspaces), prompt.Cwd(workspaces)); sys != "" {
 		out = append([]providers.Message{{
 			Role:   "system",
 			Blocks: []providers.Block{{Kind: "text", Text: sys}},

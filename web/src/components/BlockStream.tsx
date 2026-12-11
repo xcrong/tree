@@ -13,6 +13,7 @@ import { TreeGrove } from "./TreeCursor";
 import { ThreadIcon } from "./ThreadIcon";
 import TailInput from "./TailInput";
 import LiveMarkdown from "./LiveMarkdown";
+import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
 
 // 中央单文档（Notion 形）：纯 React 只读渲染 + 尾部 TipTap 输入。
 // 历史是 React（react-markdown + 纯组件），流式尾块是 LiveMarkdown（同样 markdown，rAF 节流后只重渲染尾块），输入是单 TipTap 实例。
@@ -374,21 +375,13 @@ const ThreadHistory = memo(function ThreadHistory({
   a.onOpenThread === b.onOpenThread,
 );
 
-export interface LiveFields {
-  text: string;
-  thinking: string;
-  summary: string;
-  tool: string;
-  compact: string;
-}
-
 // 历史去重（终态幽灵最后一道防线，不动 visible.ts 口径）：
 // 全量回来后历史已含落盘正文，若 live 各可见字段都被末尾 assistant 收录即视为重复，
 // 调用方此时不挂 LiveMarkdown，防“历史一条 + Live 又一条”双影与树林/格言残留。
 // - compact 是压缩进度独立块、从不落盘：有可见内容即非重复，直接返回 false。
 // - 只看最后一条有块的 assistant 消息：流中 history 滞后时 live 更长，不会被误判重复。
 // - 空 live（全空白）返回 false，交由 shouldShowLive 决定挂不挂，此处不抢口径。
-export function isLiveDuplicateOfHistory(thread: Thread | undefined, live: LiveFields): boolean {
+export function isLiveDuplicateOfHistory(thread: Thread | undefined, live: LiveBuf): boolean {
   if (!thread) return false;
   const norm = (s: string): string => s.trim();
   const lvText = norm(live.text ?? "");
@@ -440,11 +433,7 @@ export default function BlockStream({
   onOpenThread,
   onSend,
   sending,
-  liveText = "",
-  liveThinking = "",
-  liveSummary = "",
-  liveTool = "",
-  liveCompact = "",
+  live = EMPTY_LIVE_BUF,
 }: {
   thread: Thread | undefined;
   childSubThreads: Thread[];
@@ -453,11 +442,7 @@ export default function BlockStream({
   onOpenThread: (id: string) => void;
   onSend: (blocks: PromptBlock[]) => Promise<boolean>;
   sending: boolean;
-  liveText?: string;
-  liveThinking?: string;
-  liveSummary?: string;
-  liveTool?: string;
-  liveCompact?: string;
+  live?: LiveBuf;
 }) {
   // 子会话 Map 按签名 memo：childSubThreads 数组每次 filter 都是新引用，按签名冻住，
   // 否则 ThreadHistory 的 memo 会被新 Map 击穿，delta 期历史照样全量重解析。
@@ -559,22 +544,8 @@ export default function BlockStream({
   // 防闲置会话靠 "\n" 残留常驻幽灵小树林。
   // 终态幽灵第二道门：门控通过后若 live 已被历史末尾 assistant 收录（全量先回、live 晚清的竞态窗），
   // 同样不挂 LiveMarkdown，防双影 + 树林/格言残留。
-  const gatedLive = shouldShowLive(thread?.status, {
-    text: liveText,
-    thinking: liveThinking,
-    summary: liveSummary,
-    tool: liveTool,
-    compact: liveCompact,
-  });
-  const showLive =
-    gatedLive &&
-    !isLiveDuplicateOfHistory(thread, {
-      text: liveText,
-      thinking: liveThinking,
-      summary: liveSummary,
-      tool: liveTool,
-      compact: liveCompact,
-    });
+  const gatedLive = shouldShowLive(thread?.status, live);
+  const showLive = gatedLive && !isLiveDuplicateOfHistory(thread, live);
 
   // 切会话补拉指示：底部小树林（与流式期同款动画）。目标会话 running 且流式尾块在场时
   // 底部已有树林，不再叠第二份；非 running / 无尾块时才补这一份，拉到全量即收。
@@ -586,14 +557,7 @@ export default function BlockStream({
         <h1 className="stream-title">{thread.title || thread.id}</h1>
         <ThreadHistory thread={thread} childrenById={childrenById} onOpenThread={onOpenThread} />
         {showLive && (
-          <LiveMarkdown
-            key={liveKey(thread.id)}
-            text={liveText}
-            summary={liveSummary}
-            thinking={liveThinking}
-            tool={liveTool}
-            compact={liveCompact}
-          />
+          <LiveMarkdown key={liveKey(thread.id)} live={live} />
         )}
         {showSwitching && (
           <div className="switch-loading" role="status" aria-label="加载中">

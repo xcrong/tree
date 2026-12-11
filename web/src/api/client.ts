@@ -314,10 +314,6 @@ export function createBranch(input: { title?: string; path?: string }): Promise<
   }).then(toBranch);
 }
 
-export function getBranch(id: string): Promise<Branch> {
-  return req<unknown>(`/api/branches/${encodeURIComponent(id)}`).then(toBranch);
-}
-
 // 删项目筐：DELETE /api/branches/{branchId}，级联删筐下整棵子树（先子后父逐条 thread.deleted + 末条 branch.deleted）。
 // 跑中禁删（后端 409），调用方展示 {error} 原文。
 export function deleteBranch(id: string): Promise<void> {
