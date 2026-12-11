@@ -1,0 +1,40 @@
+import { log } from "../log";
+
+// App 持久化键与本地存储小工具：从 App.tsx 抽出，保证单文件 <1000 行红线。
+// 选中/展开/侧栏/旧分支选中均经 localStorage 落盘，读失败只记日志不抛。
+export const OFFLINE_BACKEND = "后端不可达";
+// 选中持久化：刷新后回到上次浏览的 Thread，不再强制回首个。
+export const SEL_THREAD_KEY = "tree.selectedThreadId";
+// 展开态持久化：多筐并存，刷新后恢复森林开合（旧 SEL_BRANCH_KEY 只做一次性迁移）。
+export const OPEN_BRANCHES_KEY = "tree.openBranches";
+// 侧栏开合："0"=收起只留图标轨，缺省展开。
+export const SIDEBAR_KEY = "tree.sidebarOpen";
+// 侧栏展开宽度（px）：拖拽把手改宽后落盘，非法值回默认 260（见 Sidebar.clampSidebarWidth）。
+export const SIDEBAR_WIDTH_KEY = "tree.sidebarWidth";
+
+// 输入框内置斜杠命令：允许前导空白（开头空格不再被剥除，仍要能触发）。
+// /new 后跟空白+参数一律忽略（大小写敏感）；/compact 大小写不敏感。
+// 判定前首个 text 块已 trim，^\s* 兼容 trim 之外的空白/缩进写法。
+export const RE_BUILTIN_NEW = /^\s*\/new(?:\s|$)/;
+export const RE_BUILTIN_COMPACT = /^\s*\/compact(?:\s|$)/i;
+
+export function loadStored(key: string): string {
+  try {
+    const v = localStorage.getItem(key);
+    return typeof v === "string" ? v : "";
+  } catch (e) {
+    log.warn("storage.read_failed", "本地存储读取失败，返回空 key=" + key, e);
+    return "";
+  }
+}
+
+export function loadStoredList(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(key);
+    const arr: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : [];
+  } catch (e) {
+    log.warn("storage.list_read_failed", "本地存储列表解析失败，返回空 key=" + key, e);
+    return [];
+  }
+}

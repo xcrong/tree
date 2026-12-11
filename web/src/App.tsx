@@ -40,6 +40,17 @@ import { usePolling } from "./hooks/usePolling";
 import { EMPTY_LIVE_BUF } from "./hooks/liveBuf";
 import { forgetScroll, useScrollMemory } from "./hooks/useScrollMemory";
 import {
+  OFFLINE_BACKEND,
+  OPEN_BRANCHES_KEY,
+  RE_BUILTIN_COMPACT,
+  RE_BUILTIN_NEW,
+  SEL_THREAD_KEY,
+  SIDEBAR_KEY,
+  SIDEBAR_WIDTH_KEY,
+  loadStored,
+  loadStoredList,
+} from "./utils/appStorage";
+import {
   TABS_BY_THREAD_KEY,
   activateTab,
   addTerminal,
@@ -51,46 +62,6 @@ import {
   type TabId,
   type ThreadTabs,
 } from "./utils/mainView";
-
-const OFFLINE_BACKEND = "后端不可达";
-// 选中持久化：刷新后回到上次浏览的 Thread，不再强制回首个。
-const SEL_THREAD_KEY = "tree.selectedThreadId";
-// 展开态持久化：多筐并存，刷新后恢复森林开合（旧 SEL_BRANCH_KEY 只做一次性迁移）。
-const OPEN_BRANCHES_KEY = "tree.openBranches";
-// 侧栏开合："0"=收起只留图标轨，缺省展开。
-const SIDEBAR_KEY = "tree.sidebarOpen";
-// 侧栏展开宽度（px）：拖拽把手改宽后落盘，非法值回默认 260（见 Sidebar.clampSidebarWidth）。
-const SIDEBAR_WIDTH_KEY = "tree.sidebarWidth";
-// 主视图 Tab 按会话隔离：thread=对话单文档，diff=改动（单例），terminal=终端（多开）。
-// 每个 Thread 记住自己的 Tab 列表与选中项，切会话恢复各自一套；无记忆即默认只有 Thread。
-// 落盘 map 见 TABS_BY_THREAD_KEY，旧 "tree.mainViewByThread"/"tree.mainView" 在持久化处清理。
-
-function loadStored(key: string): string {
-  try {
-    const v = localStorage.getItem(key);
-    return typeof v === "string" ? v : "";
-  } catch (e) {
-    log.warn("storage.read_failed", "本地存储读取失败，返回空 key=" + key, e);
-    return "";
-  }
-}
-
-function loadStoredList(key: string): string[] {
-  try {
-    const raw = localStorage.getItem(key);
-    const arr: unknown = raw ? JSON.parse(raw) : [];
-    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : [];
-  } catch (e) {
-    log.warn("storage.list_read_failed", "本地存储列表解析失败，返回空 key=" + key, e);
-    return [];
-  }
-}
-
-// 输入框内置斜杠命令：允许前导空白（开头空格不再被剥除，仍要能触发）。
-// /new 后跟空白+参数一律忽略（大小写敏感）；/compact 大小写不敏感。
-// 判定前首个 text 块已 trim，^\s* 兼容 trim 之外的空白/缩进写法。
-const RE_BUILTIN_NEW = /^\s*\/new(?:\s|$)/;
-const RE_BUILTIN_COMPACT = /^\s*\/compact(?:\s|$)/i;
 
 export default function App() {
   // branches=项目筐列表；threads=已展开多筐的会话并集（含 SubThread，用 parentThreadId 区分）。
