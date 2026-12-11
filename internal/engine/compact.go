@@ -270,6 +270,53 @@ func toSessionCompact(ci *providers.CompactInfo) *session.CompactInfo {
 	return &session.CompactInfo{Mode: ci.Mode, Before: ci.Before, After: ci.After, At: ci.At, SnapshotPath: ci.SnapshotPath}
 }
 
+// snapshotMsgsLocked 取会话消息快照与归档态（调用方须持有 e.mu）；不存在回 exists=false。
+func (e *Engine) snapshotMsgsLocked(threadID string) (snap []session.Message, archived bool, exists bool) {
+	h, ok := e.convLocked(threadID)
+	if !ok {
+		return nil, false, false
+	}
+	return append([]session.Message(nil), (*h.msgs)...), *h.status == session.StatusArchived, true
+}
+
+// applyCompactLocked 把压缩头块 + 保留尾部 + 窗口内 append-only 新消息拼成新流并落盘。
+// 调用方须持有 e.mu；snap 为操作前快照、split 为切分点（前 split 条被头块吸收）。
+// 返回 (before, after)：成功为压缩前后条数；失败按旧口径回值——归档 (len(snap), len(snap))、
+// 不存在 (len(snap), 0)、重写失败 (len(cur), 0)，错误文案与旧两段逐字一致。
+func (e *Engine) applyCompactLocked(threadID string, snap []session.Message, split int, head session.Message) (int, int, error) {
+	h, ok := e.convLocked(threadID)
+	if !ok {
+		return len(snap), 0, fmt.Errorf("Thread %s 不存在", threadID)
+	}
+	if *h.status == session.StatusArchived {
+		if h.isSub {
+			return len(snap), len(snap), fmt.Errorf("子会话 %s 已归档，跳过压缩", threadID)
+		}
+		return len(snap), len(snap), fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
+	}
+	cur := *h.msgs
+	// append-only 合并：总结/快照窗口内新增的消息（steer/done）全部保留。
+	var appended []session.Message
+	if len(cur) > len(snap) {
+		appended = append([]session.Message(nil), cur[len(snap):]...)
+	}
+	tail := append([]session.Message(nil), snap[split:]...)
+	next := make([]session.Message, 0, len(tail)+len(appended)+1)
+	next = append(next, head)
+	next = append(next, tail...)
+	next = append(next, appended...)
+	if ci := next[0].Blocks[0].Compact; ci != nil {
+		ci.Before = len(cur)
+		ci.After = len(next)
+	}
+	*h.msgs = next
+	if err := e.rewriteMessagesLocked(threadID, next); err != nil {
+		return len(cur), 0, err
+	}
+	h.save()
+	return len(cur), len(next), nil
+}
+
 // compactNow 执行一次压缩：快照→总结→替换→重写落盘。
 // mode 为 auto（自动触发/溢出兜底）或 soft（手动摘要），写入压缩块元数据。
 // 调用方须持有 threadLock（runLoop 全程持有），e.mu 只短持快照/落盘，LLM 总结在锁外。
@@ -282,19 +329,11 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 		mode = "auto"
 	}
 	e.mu.Lock()
-	var snap []session.Message
-	var archived bool
-	if t, ok := e.threads[threadID]; ok {
-		snap = append([]session.Message(nil), t.Messages...)
-		archived = t.Status == session.StatusArchived
-	} else if s, ok := e.subThreads[threadID]; ok {
-		snap = append([]session.Message(nil), s.Messages...)
-		archived = s.Status == session.StatusArchived
-	} else {
-		e.mu.Unlock()
+	snap, archived, exists := e.snapshotMsgsLocked(threadID)
+	e.mu.Unlock()
+	if !exists {
 		return fmt.Errorf("Thread %s 不存在", threadID)
 	}
-	e.mu.Unlock()
 	if archived {
 		return fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
 	}
@@ -349,54 +388,17 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	var cur []session.Message
-	if t, ok := e.threads[threadID]; ok {
-		if t.Status == session.StatusArchived {
-			return fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
-		}
-		cur = t.Messages
-	} else if s, ok := e.subThreads[threadID]; ok {
-		if s.Status == session.StatusArchived {
-			return fmt.Errorf("子会话 %s 已归档，跳过压缩", threadID)
-		}
-		cur = s.Messages
-	} else {
-		return fmt.Errorf("Thread %s 不存在", threadID)
+	before, after, err := e.applyCompactLocked(threadID, snap, split, compactMsg)
+	if err != nil {
+		return err
 	}
-	// append-only 合并：总结窗口内新增的消息（steer/done）全部保留。
-	var appended []session.Message
-	if len(cur) > len(snap) {
-		appended = append([]session.Message(nil), cur[len(snap):]...)
-	}
-	tail := append([]session.Message(nil), snap[split:]...)
-	next := make([]session.Message, 0, len(tail)+len(appended)+1)
-	next = append(next, compactMsg)
-	next = append(next, tail...)
-	next = append(next, appended...)
-	if ci := next[0].Blocks[0].Compact; ci != nil {
-		ci.Before = len(cur)
-		ci.After = len(next)
-	}
-	if t, ok := e.threads[threadID]; ok {
-		t.Messages = next
-		if err := e.rewriteMessagesLocked(t.ID, next); err != nil {
-			return err
-		}
-		e.saveThreadLocked(t)
-	} else if s, ok := e.subThreads[threadID]; ok {
-		s.Messages = next
-		if err := e.rewriteMessagesLocked(s.ID, next); err != nil {
-			return err
-		}
-		e.saveSubThreadLocked(s)
-	}
-	slog.Info("compact 已压缩", "thread", threadID, "mode", mode, "before", len(cur), "split", split, "after", len(next))
+	slog.Info("compact 已压缩", "thread", threadID, "mode", mode, "before", before, "split", split, "after", after)
 	if mode == "soft" {
-		e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("已手动压缩（%d→%d 条），摘要已保留，可继续对话", len(cur), len(next))})
+		e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("已手动压缩（%d→%d 条），摘要已保留，可继续对话", before, after)})
 	} else {
-		e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("历史过长已自动压缩（%d→%d 条），摘要已保留，可继续对话", len(cur), len(next))})
+		e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("历史过长已自动压缩（%d→%d 条），摘要已保留，可继续对话", before, after)})
 	}
-	e.bus.Publish(transport.Event{Type: transport.EventThreadCompacted, ThreadID: threadID, Payload: len(next)})
+	e.bus.Publish(transport.Event{Type: transport.EventThreadCompacted, ThreadID: threadID, Payload: after})
 	return nil
 }
 
@@ -415,12 +417,13 @@ func (e *Engine) rewriteMessagesLocked(id string, msgs []session.Message) error 
 }
 
 // ensureCompacted turn 内自触发：usage 真值或估算任一超阈即压，压完重建请求。
+// force=true 跳过阈值门槛（provider 已报 context 溢出时用），与阈值路径共用同一 keep 预算来源。
 // 返回新请求（未压则回原 req）与是否压缩。压缩全程同步阻塞本迭代（暂停任务推进），
 // 压完才重建请求交回 loop 续跑；失败只 warn 并返回原请求。
-func (e *Engine) ensureCompacted(ctx context.Context, threadID, taskID string, prov providers.Provider, model string, req *providers.ChatReq, lastInput int) (*providers.ChatReq, bool) {
+func (e *Engine) ensureCompacted(ctx context.Context, threadID, taskID string, prov providers.Provider, model string, req *providers.ChatReq, lastInput int, force bool) (*providers.ChatReq, bool) {
 	threshold := compactThreshold(e.contextTokensFor(prov, model))
 	est := estimateReqTokens(req)
-	if lastInput < threshold && est < threshold {
+	if !force && lastInput < threshold && est < threshold {
 		return req, false
 	}
 	slog.Info("auto-compact 触发", "thread", threadID, "threshold", threshold, "est", est, "lastInput", lastInput)

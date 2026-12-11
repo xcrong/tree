@@ -242,31 +242,31 @@ func toMessages(msgs []session.Message) []messageDTO {
 	return out
 }
 
+// draftJSON 校验草稿字符串：合法非空才下发（非法草稿不回显，防前端灌坏文档）。
+func draftJSON(draft string) json.RawMessage {
+	if draft != "" && json.Valid([]byte(draft)) {
+		return json.RawMessage(draft)
+	}
+	return nil
+}
+
 func toThread(t session.Thread) threadDTO {
 	children := t.Children
 	if children == nil {
 		children = []string{}
 	}
-	var draft json.RawMessage
-	if t.Draft != "" && json.Valid([]byte(t.Draft)) {
-		draft = json.RawMessage(t.Draft)
-	}
 	return threadDTO{
 		threadSummaryDTO: toThreadSummary(t),
 		Children:         children, Messages: toMessages(t.Messages),
-		Summary: t.Summary, Verdict: t.Verdict, Draft: draft,
+		Summary: t.Summary, Verdict: t.Verdict, Draft: draftJSON(t.Draft),
 	}
 }
 
 func toSubThread(st session.SubThread) threadDTO {
-	var draft json.RawMessage
-	if st.Draft != "" && json.Valid([]byte(st.Draft)) {
-		draft = json.RawMessage(st.Draft)
-	}
 	return threadDTO{
 		threadSummaryDTO: toSubThreadSummary(st),
 		Children:         []string{}, Messages: toMessages(st.Messages),
-		Summary: st.Summary, Verdict: st.Verdict, Draft: draft,
+		Summary: st.Summary, Verdict: st.Verdict, Draft: draftJSON(st.Draft),
 	}
 }
 
@@ -346,21 +346,11 @@ func sanitizePayload(p any) any {
 		}
 		return nil
 	case []session.Block:
-		out := make([]blockDTO, 0, len(v))
-		for _, blk := range v {
-			if dto, ok := toBlockDTO(blk); ok {
-				out = append(out, dto)
-			}
-		}
-		return out
+		return filterBlocks(v)
 	case session.Message:
 		return messageDTO{Role: v.Role, Blocks: filterBlocks(v.Blocks)}
 	case []session.Message:
-		msgs := make([]messageDTO, 0, len(v))
-		for _, m := range v {
-			msgs = append(msgs, messageDTO{Role: m.Role, Blocks: filterBlocks(m.Blocks)})
-		}
-		return msgs
+		return toMessages(v)
 	case map[string]any:
 		scrubReasoningMap(v)
 		return v

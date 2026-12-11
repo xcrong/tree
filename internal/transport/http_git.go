@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -31,67 +32,162 @@ type gitStatusDTO struct {
 	Dirty      bool   `json:"dirty,omitempty"`
 }
 
-// gitCacheEntry 是 per-path 的短 TTL 缓存：git status 在大仓 100ms+，
-// 底栏 5s 轮询 + 多端同看同一仓时不反复 fork。
-type gitCacheEntry struct {
-	at  time.Time
-	dto gitStatusDTO
+// gitPathState 是 per-path 的统一状态：短 TTL 缓存（git status 在大仓 100ms+，
+// 底栏 5s 轮询 + 多端同看同一仓时不反复 fork）+ 后台 fetch 节拍 + 写槽。
+type gitPathState struct {
+	cacheAt  time.Time
+	hasCache bool
+	dto      gitStatusDTO
+	fetchAt  time.Time
+	writing  bool
 }
 
+const gitCacheTTL = 3 * time.Second
+
+// gitStateMaxPaths 是 per-path 状态表上限，超出按活跃时间删最旧一半防无界增长。
+const gitStateMaxPaths = 256
+
 var (
-	gitCacheMu  sync.Mutex
-	gitCacheMap = map[string]gitCacheEntry{}
-	gitCacheTTL = 3 * time.Second
+	gitStateMu sync.Mutex
+	gitStates  = map[string]*gitPathState{}
 )
 
-func getGitCache(path string) (gitStatusDTO, bool) {
-	gitCacheMu.Lock()
-	defer gitCacheMu.Unlock()
-	e, ok := gitCacheMap[path]
+// gitStateFor 取（或建）path 状态，调用方须持有 gitStateMu。
+func gitStateFor(path string) *gitPathState {
+	st, ok := gitStates[path]
 	if !ok {
+		st = &gitPathState{}
+		gitStates[path] = st
+	}
+	return st
+}
+
+// evictGitStatesLocked 超上限按活跃时间（缓存/抓取取晚者）删最旧一半，调用方须持有 gitStateMu。
+func evictGitStatesLocked() {
+	if len(gitStates) < gitStateMaxPaths {
+		return
+	}
+	type kv struct {
+		k  string
+		at time.Time
+	}
+	items := make([]kv, 0, len(gitStates))
+	for k, st := range gitStates {
+		at := st.cacheAt
+		if st.fetchAt.After(at) {
+			at = st.fetchAt
+		}
+		items = append(items, kv{k, at})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].at.Before(items[j].at) })
+	for _, it := range items[:len(items)/2] {
+		delete(gitStates, it.k)
+	}
+}
+
+func getGitCache(path string) (gitStatusDTO, bool) {
+	gitStateMu.Lock()
+	defer gitStateMu.Unlock()
+	st, ok := gitStates[path]
+	if !ok || !st.hasCache {
 		return gitStatusDTO{}, false
 	}
-	if time.Since(e.at) > gitCacheTTL {
-		delete(gitCacheMap, path)
+	if time.Since(st.cacheAt) > gitCacheTTL {
+		st.hasCache = false
 		return gitStatusDTO{}, false
 	}
-	return e.dto, true
+	return st.dto, true
 }
 
 func setGitCache(path string, dto gitStatusDTO) {
-	gitCacheMu.Lock()
-	defer gitCacheMu.Unlock()
-	// 防无界增长：超 256 项按时间序删最旧一半（旧实现只删过期项+单个最旧，常删不满）。
-	if len(gitCacheMap) >= 256 {
-		type kv struct {
-			k  string
-			at time.Time
-		}
-		items := make([]kv, 0, len(gitCacheMap))
-		for k, e := range gitCacheMap {
-			items = append(items, kv{k, e.at})
-		}
-		sort.Slice(items, func(i, j int) bool { return items[i].at.Before(items[j].at) })
-		for _, it := range items[:len(items)/2] {
-			delete(gitCacheMap, it.k)
+	gitStateMu.Lock()
+	defer gitStateMu.Unlock()
+	if _, ok := gitStates[path]; !ok {
+		evictGitStatesLocked()
+	}
+	st := gitStateFor(path)
+	st.cacheAt = time.Now()
+	st.hasCache = true
+	st.dto = dto
+}
+
+// clearGitCache 删掉该 path 的短 TTL 缓存：写后状态已变，下一读必须重新采集。
+func clearGitCache(path string) {
+	gitStateMu.Lock()
+	defer gitStateMu.Unlock()
+	if st, ok := gitStates[path]; ok {
+		st.hasCache = false
+	}
+}
+
+const (
+	// gitReadTimeout 是只读小调用（rev-parse/status --porcelain 等）上限。
+	gitReadTimeout = 2 * time.Second
+	// gitWriteTimeout 是写操作（pull/push/fetch）上限：含网络往返。
+	gitWriteTimeout = 60 * time.Second
+)
+
+// gitRunOptions 是统一 runner 的口径开关。
+type gitRunOptions struct {
+	timeout  time.Duration
+	combined bool // true=合并 stderr 带回原因（写口）；false=只取 stdout，stderr 丢弃
+	maxBytes int  // >0 时 stdout 按上限采集并置截断标记
+}
+
+// runGitCmd 是唯一 git runner：固定 -C <dir> + opts 超时/输出口径。
+// combined 时输出上限不设、错误文本取末 800 字；maxBytes>0 且中途失败但已有输出时
+// 按采集口径回已得文本不回错（大仓 diff 超时已扫出部分不整单丢）。
+func runGitCmd(ctx context.Context, dir string, opts gitRunOptions, args ...string) (string, bool, error) {
+	full := append([]string{"-C", dir}, args...)
+	ctx, cancel := context.WithTimeout(ctx, opts.timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", full...)
+	var buf bytes.Buffer
+	var capW *capWriter
+	var outW io.Writer = &buf
+	if opts.maxBytes > 0 {
+		capW = &capWriter{limit: opts.maxBytes}
+		outW = capW
+	}
+	cmd.Stdout = outW
+	if opts.combined {
+		// GIT_TERMINAL_PROMPT=0 阻止 https 凭证交互导致死等到超时；stdin 不接（默认 /dev/null 语义）。
+		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+		cmd.Stderr = outW
+	}
+	err := cmd.Run()
+	raw := buf.String()
+	if capW != nil {
+		raw = capW.buf.String()
+	}
+	text := strings.TrimSpace(raw)
+	truncated := capW != nil && capW.trunc
+	if truncated {
+		if idx := strings.LastIndexByte(text, '\n'); idx >= 0 {
+			text = text[:idx]
 		}
 	}
-	gitCacheMap[path] = gitCacheEntry{at: time.Now(), dto: dto}
+	if err != nil {
+		if opts.combined {
+			msg := tailGitOutput(text)
+			if msg == "" {
+				msg = err.Error()
+			}
+			return "", false, fmt.Errorf("%s", msg)
+		}
+		if capW != nil && capW.buf.Len() > 0 {
+			return text, truncated, nil
+		}
+		return "", false, err
+	}
+	return text, truncated, nil
 }
 
 // runGit 是 git 只读调用：固定 -C <dir> + 2s 超时，输出 trim 后返回。
 // 调用方只传 status|rev-parse|diff|log 等只读子命令（写操作永不经此口）。
 func runGit(ctx context.Context, dir string, args ...string) (string, error) {
-	full := append([]string{"-C", dir}, args...)
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", full...)
-	// 只读不需要 stdin，环境继承即可；输出合并不做，stderr 丢弃（unborn HEAD 等走 error 分支）。
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
+	text, _, err := runGitCmd(ctx, dir, gitRunOptions{timeout: gitReadTimeout}, args...)
+	return text, err
 }
 
 // parseAheadBehind 解析 `## main...origin/main [ahead 1, behind 2]` 首行。
@@ -150,22 +246,40 @@ func atoiNonNeg(s string) int {
 	return n
 }
 
-// collectGitStatus 对 dir 跑只读 git 四连取一眼状态：非仓/无 git 二进制一律 IsGit=false（不 500）。
-func collectGitStatus(ctx context.Context, dir string) gitStatusDTO {
+// gitRepoHead 是 status/diff 共用的前置采集：LookPath + Stat + rev-parse 三连，
+// 顺带取 branch/hash/upstream 原值（detached 回退由各调用方按原口径处理）。
+// isGit=false 表示非仓/无 git 二进制/目录不存在（调用方回各自 IsGit=false 口径）。
+func gitRepoHead(ctx context.Context, dir string) (isGit bool, branch, hash, upstream string) {
 	if _, err := exec.LookPath("git"); err != nil {
-		return gitStatusDTO{IsGit: false}
+		return false, "", "", ""
 	}
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		return gitStatusDTO{IsGit: false}
+		return false, "", "", ""
 	}
 	if _, err := runGit(ctx, dir, "rev-parse", "--git-dir"); err != nil {
+		return false, "", "", ""
+	}
+	if b, err := runGit(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
+		branch = b
+	}
+	if h, err := runGit(ctx, dir, "rev-parse", "--short", "HEAD"); err == nil {
+		hash = h
+	}
+	if u, err := runGit(ctx, dir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); err == nil {
+		upstream = u
+	}
+	return true, branch, hash, upstream
+}
+
+// collectGitStatus 对 dir 跑只读 git 四连取一眼状态：非仓/无 git 二进制一律 IsGit=false（不 500）。
+func collectGitStatus(ctx context.Context, dir string) gitStatusDTO {
+	isGit, branch, hash, upstream := gitRepoHead(ctx, dir)
+	if !isGit {
 		return gitStatusDTO{IsGit: false}
 	}
 	dto := gitStatusDTO{IsGit: true}
-	if branch, err := runGit(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
-		dto.Branch = branch
-	}
-	if hash, err := runGit(ctx, dir, "rev-parse", "--short", "HEAD"); err == nil {
+	dto.Branch = branch
+	if hash != "" {
 		dto.Hash = hash
 		// detached HEAD 时 rev-parse --abbrev-ref 回 "HEAD"，用 hash 当 branch 展示。
 		if dto.Branch == "" || dto.Branch == "HEAD" {
@@ -174,9 +288,7 @@ func collectGitStatus(ctx context.Context, dir string) gitStatusDTO {
 	}
 	// 无提交的新仓：branch 有（如 main）但 hash 为空，照常展示 branch。
 	// upstream 取不到（未设/ detached）就留空，不影响其他字段。
-	if upstream, err := runGit(ctx, dir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); err == nil {
-		dto.Upstream = upstream
-	}
+	dto.Upstream = upstream
 	statusOut, err := runGit(ctx, dir, "status", "--porcelain=v1", "-b", "--untracked-files=normal")
 	if err == nil {
 		lines := strings.Split(statusOut, "\n")
@@ -238,39 +350,29 @@ func (s *Server) resolveThreadWorkdir(id string) (string, error) {
 // per-workdir 最多 5min 一次，首个请求即放行（新开会话不用等节拍）。
 const gitFetchEvery = 5 * time.Minute
 
-var (
-	gitFetchMu   sync.Mutex
-	gitFetchLast = map[string]time.Time{}
-)
-
 // maybeBackgroundFetch 在读状态的路上顺带触发一次后台 fetch（fire-and-forget）：
 // 抢不到写槽（pull/push 正在跑）就跳过等下一轮；成功清状态缓存，让下一次 GET 重新采集出
 // 真实的 behind；失败只留 debug 日志（私有仓凭证缺失、无 remote 等静默退化）。
 func maybeBackgroundFetch(dir string) {
-	gitFetchMu.Lock()
-	if at, ok := gitFetchLast[dir]; ok && time.Since(at) < gitFetchEvery {
-		gitFetchMu.Unlock()
+	gitStateMu.Lock()
+	if _, ok := gitStates[dir]; !ok {
+		evictGitStatesLocked()
+	}
+	st := gitStateFor(dir)
+	if !st.fetchAt.IsZero() && time.Since(st.fetchAt) < gitFetchEvery {
+		gitStateMu.Unlock()
 		return
 	}
-	// 超 256 项删最旧一半（只删过期项在全活跃时删不动，会无界增长）。
-	if len(gitFetchLast) >= 256 {
-		keys := make([]string, 0, len(gitFetchLast))
-		for k := range gitFetchLast {
-			keys = append(keys, k)
-		}
-		sort.Slice(keys, func(i, j int) bool { return gitFetchLast[keys[i]].Before(gitFetchLast[keys[j]]) })
-		for _, k := range keys[:len(keys)/2] {
-			delete(gitFetchLast, k)
-		}
-	}
-	gitFetchLast[dir] = time.Now()
-	gitFetchMu.Unlock()
+	st.fetchAt = time.Now()
+	gitStateMu.Unlock()
 	go func() {
 		if !tryAcquireGitWrite(dir) {
 			// 抢不到写槽（pull/push 在跑）：抹掉时间戳让下个 tick 立刻重试，不白等 5min。
-			gitFetchMu.Lock()
-			delete(gitFetchLast, dir)
-			gitFetchMu.Unlock()
+			gitStateMu.Lock()
+			if cur, ok := gitStates[dir]; ok {
+				cur.fetchAt = time.Time{}
+			}
+			gitStateMu.Unlock()
 			return
 		}
 		defer releaseGitWrite(dir)
@@ -354,22 +456,7 @@ func (w *capWriter) Write(p []byte) (int, error) {
 // runGitCapture 是带输出上限的只读 git 采集（diff 用，超时与 runGit 分开）。
 // 返回 (文本, 是否截断, err)；截断后按最后整行切，避免前端解析出半行假 @@ 头。
 func runGitCapture(ctx context.Context, dir string, args ...string) (string, bool, error) {
-	full := append([]string{"-C", dir}, args...)
-	ctx, cancel := context.WithTimeout(ctx, gitDiffTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", full...)
-	cw := &capWriter{limit: gitDiffMaxBytes}
-	cmd.Stdout = cw
-	if err := cmd.Run(); err != nil && cw.buf.Len() == 0 {
-		return "", false, err
-	}
-	text := strings.TrimSpace(cw.buf.String())
-	if cw.trunc {
-		if idx := strings.LastIndexByte(text, '\n'); idx >= 0 {
-			text = text[:idx]
-		}
-	}
-	return text, cw.trunc, nil
+	return runGitCmd(ctx, dir, gitRunOptions{timeout: gitDiffTimeout, maxBytes: gitDiffMaxBytes}, args...)
 }
 
 // parseUntracked 从 `git status --porcelain=v1 -z` 的输出里取未跟踪路径（?? 开头记录）。
@@ -392,25 +479,16 @@ func parseUntracked(out string, limit int) ([]string, bool) {
 // diff 失败（如 unborn HEAD）不致命，该侧留空，未跟踪列表仍照常回。
 func collectGitDiff(ctx context.Context, dir string) gitDiffDTO {
 	dto := gitDiffDTO{}
-	if _, err := exec.LookPath("git"); err != nil {
-		return dto
-	}
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		return dto
-	}
-	if _, err := runGit(ctx, dir, "rev-parse", "--git-dir"); err != nil {
+	isGit, branch, hash, _ := gitRepoHead(ctx, dir)
+	if !isGit {
 		return dto
 	}
 	dto.IsGit = true
-	if hash, err := runGit(ctx, dir, "rev-parse", "--short", "HEAD"); err == nil {
-		dto.Hash = hash
-	}
-	if branch, err := runGit(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
-		dto.Branch = branch
-		// detached HEAD 回 "HEAD"，用 hash 当 branch 展示（与底栏一眼状态同口径）。
-		if dto.Branch == "HEAD" && dto.Hash != "" {
-			dto.Branch = dto.Hash
-		}
+	dto.Hash = hash
+	dto.Branch = branch
+	// detached HEAD 回 "HEAD"，用 hash 当 branch 展示（与底栏一眼状态同口径）。
+	if dto.Branch == "HEAD" && dto.Hash != "" {
+		dto.Branch = dto.Hash
 	}
 	unstaged, ut, err := runGitCapture(ctx, dir, "diff", "--no-color", "--no-ext-diff", "--patch")
 	if err == nil {
@@ -452,28 +530,26 @@ type gitActionDTO struct {
 	Git     *gitStatusDTO `json:"git,omitempty"`
 }
 
-// git 写互斥：与只读缓存锁分开，粒度 per-workdir，防连点/多端并发 pull/push 互踩。
-var (
-	gitWriteMu      sync.Mutex
-	gitWriteRunning = map[string]bool{}
-)
-
+// git 写互斥：粒度 per-workdir（gitPathState.writing），防连点/多端并发 pull/push 互踩。
 // tryAcquireGitWrite 抢占 dir 写槽：已有人在跑立刻回 false（调用方回 409），不阻塞。
 func tryAcquireGitWrite(dir string) bool {
-	gitWriteMu.Lock()
-	defer gitWriteMu.Unlock()
-	if gitWriteRunning[dir] {
+	gitStateMu.Lock()
+	defer gitStateMu.Unlock()
+	st := gitStateFor(dir)
+	if st.writing {
 		return false
 	}
-	gitWriteRunning[dir] = true
+	st.writing = true
 	return true
 }
 
 // releaseGitWrite 释放 dir 写槽：成败都要调（defer）。
 func releaseGitWrite(dir string) {
-	gitWriteMu.Lock()
-	defer gitWriteMu.Unlock()
-	delete(gitWriteRunning, dir)
+	gitStateMu.Lock()
+	defer gitStateMu.Unlock()
+	if st, ok := gitStates[dir]; ok {
+		st.writing = false
+	}
 }
 
 // tailGitOutput 取 git 输出末 800 字（按 rune 防中文截断）：只为回前端看原因，不打日志。
@@ -487,102 +563,49 @@ func tailGitOutput(s string) string {
 }
 
 // runGitWrite 是 git 写调用：与只读 runGit 分开，写操作永不经只读口。
-// git -C <dir> + 60s 超时（网络操作），CombinedOutput 合并 stderr 便于带回原因。
+// git -C <dir> + 60s 超时（网络操作），合并 stderr 便于带回原因。
 func runGitWrite(ctx context.Context, dir string, args ...string) (string, error) {
-	full := append([]string{"-C", dir}, args...)
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", full...)
-	// GIT_TERMINAL_PROMPT=0 阻止 https 凭证交互导致死等到超时；stdin 不接（默认 /dev/null 语义）。
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		msg := tailGitOutput(string(out))
-		if msg == "" {
-			msg = err.Error()
-		}
-		return "", fmt.Errorf("%s", msg)
-	}
-	return strings.TrimSpace(string(out)), nil
+	text, _, err := runGitCmd(ctx, dir, gitRunOptions{timeout: gitWriteTimeout, combined: true}, args...)
+	return text, err
 }
 
-// clearGitCache 删掉该 path 的短 TTL 缓存：写后状态已变，下一读必须重新采集。
-func clearGitCache(path string) {
-	gitCacheMu.Lock()
-	defer gitCacheMu.Unlock()
-	delete(gitCacheMap, path)
+// detached 判 DTO 的 detached HEAD：collect 已把 branch 回退成 hash（相等即 detached），
+// hash 缺失时 branch 原值 "HEAD" 亦为 detached（与旧二次 rev-parse 口径一致）。
+func (d gitStatusDTO) detached() bool {
+	return d.Branch == "HEAD" || (d.Hash != "" && d.Branch == d.Hash)
 }
 
-// isDetachedHEAD 判 detached：collect 的 branch==hash，或只读 rev-parse --abbrev-ref HEAD 回 HEAD。
-func isDetachedHEAD(ctx context.Context, dir string, st gitStatusDTO) bool {
-	if st.IsGit && st.Hash != "" && st.Branch == st.Hash {
-		return true
-	}
-	if head, err := runGit(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
-		return strings.TrimSpace(head) == "HEAD"
-	}
-	return false
-}
-
-// gitPull 拉取快进：POST /api/threads/{id}/git/pull，只做 pull --ff-only（绝不产生 merge commit）。
-func (s *Server) gitPull(w http.ResponseWriter, r *http.Request) {
+// gitWriteAction 是 pull/push 共用骨架：定位 workdir → 一眼状态预检（非仓/detached/
+// push 无 upstream）→ per-path 写锁 → 执行 → 清缓存回最新状态。kind 为 "pull"|"push"。
+func (s *Server) gitWriteAction(w http.ResponseWriter, r *http.Request, kind string) {
 	id := r.PathValue("id")
 	dir, err := s.resolveThreadWorkdir(id)
 	if err != nil {
 		writeErr(w, r, http.StatusNotFound, err)
 		return
 	}
+	verb, failVerb, okMsg := "拉取", "拉取失败", "已拉取（快进）"
+	args := []string{"pull", "--ff-only"}
+	if kind == "push" {
+		verb, failVerb, okMsg = "推送", "推送失败", "已推送"
+		args = []string{"push"}
+	}
 	if strings.TrimSpace(dir) == "" {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("工作区路径为空，无法拉取"))
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("工作区路径为空，无法%s", verb))
 		return
 	}
 	st := collectGitStatus(r.Context(), dir)
 	if !st.IsGit {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("当前工作区不是 git 仓库，无法拉取"))
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("当前工作区不是 git 仓库，无法%s", verb))
 		return
 	}
-	if isDetachedHEAD(r.Context(), dir, st) {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("当前处于 detached HEAD，无法拉取"))
+	if st.detached() {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("当前处于 detached HEAD，无法%s", verb))
 		return
 	}
-	if !tryAcquireGitWrite(dir) {
-		writeErr(w, r, http.StatusConflict, fmt.Errorf("该工作区上一次 git 操作仍在进行，请稍后再试"))
-		return
-	}
-	defer releaseGitWrite(dir)
-	if _, err := runGitWrite(r.Context(), dir, "pull", "--ff-only"); err != nil {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("拉取失败：%s", err.Error()))
-		return
-	}
-	clearGitCache(dir)
-	fresh := collectGitStatus(r.Context(), dir)
-	setGitCache(dir, fresh)
-	writeJSON(w, http.StatusOK, gitActionDTO{OK: true, Message: "已拉取（快进）", Git: &fresh})
-}
-
-// gitPush 推送：POST /api/threads/{id}/git/push，只做 push（绝不 --force/--force-with-lease）。
-func (s *Server) gitPush(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	dir, err := s.resolveThreadWorkdir(id)
-	if err != nil {
-		writeErr(w, r, http.StatusNotFound, err)
-		return
-	}
-	if strings.TrimSpace(dir) == "" {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("工作区路径为空，无法推送"))
-		return
-	}
-	st := collectGitStatus(r.Context(), dir)
-	if !st.IsGit {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("当前工作区不是 git 仓库，无法推送"))
-		return
-	}
-	if isDetachedHEAD(r.Context(), dir, st) {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("当前处于 detached HEAD，无法推送"))
-		return
-	}
-	// 只读查 upstream：未设时 push 目标不明，直接 400 指回终端设 -u，不替用户猜。
-	if upstream, err := runGit(r.Context(), dir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"); err != nil || strings.TrimSpace(upstream) == "" {
+	// push 只看 DTO 已收集的 upstream（collect 与旧二次 rev-parse 同命令）：未设时目标不明，
+	// 直接 400 指回终端设 -u，不替用户猜；检查须在抢写锁之前（与旧序一致）。
+	if kind == "push" && st.Upstream == "" {
 		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("当前分支未设置 upstream，请先在终端 git push -u origin <分支>"))
 		return
 	}
@@ -591,12 +614,22 @@ func (s *Server) gitPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer releaseGitWrite(dir)
-	if _, err := runGitWrite(r.Context(), dir, "push"); err != nil {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("推送失败：%s", err.Error()))
+	if _, err := runGitWrite(r.Context(), dir, args...); err != nil {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("%s：%s", failVerb, err.Error()))
 		return
 	}
 	clearGitCache(dir)
 	fresh := collectGitStatus(r.Context(), dir)
 	setGitCache(dir, fresh)
-	writeJSON(w, http.StatusOK, gitActionDTO{OK: true, Message: "已推送", Git: &fresh})
+	writeJSON(w, http.StatusOK, gitActionDTO{OK: true, Message: okMsg, Git: &fresh})
+}
+
+// gitPull 拉取快进：POST /api/threads/{id}/git/pull，只做 pull --ff-only（绝不产生 merge commit）。
+func (s *Server) gitPull(w http.ResponseWriter, r *http.Request) {
+	s.gitWriteAction(w, r, "pull")
+}
+
+// gitPush 推送：POST /api/threads/{id}/git/push，只做 push（绝不 --force/--force-with-lease）。
+func (s *Server) gitPush(w http.ResponseWriter, r *http.Request) {
+	s.gitWriteAction(w, r, "push")
 }

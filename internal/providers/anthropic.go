@@ -8,37 +8,20 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/xcrong/tree/internal/logging"
 )
 
 // AnthropicProvider 是 Anthropic Messages 真实现。
 // 坑：thinking+signature 原样回传；tool_result 伪装成 user。
 type AnthropicProvider struct {
-	BaseURL       string
-	Model         string
-	APIKey        string
-	HTTP          *http.Client
-	ModelProfiles []ModelProfile
+	baseProvider
 }
 
 func NewAnthropicProvider(baseURL, model, apiKey string, client *http.Client) *AnthropicProvider {
-	return &AnthropicProvider{BaseURL: strings.TrimRight(baseURL, "/"), Model: model, APIKey: apiKey, HTTP: client}
-}
-
-func (p *AnthropicProvider) Kind() string      { return "anthropic" }
-func (p *AnthropicProvider) ModelName() string { return p.Model }
-
-// profileFor 取该模型档案（精确匹配），找不到回 nil。
-func (p *AnthropicProvider) profileFor(model string) *ModelProfile {
-	return profileForModel(p.ModelProfiles, model)
+	return &AnthropicProvider{baseProvider: newBaseProvider("anthropic", baseURL, model, apiKey, client)}
 }
 
 func (p *AnthropicProvider) endpoint() string {
-	if strings.HasSuffix(p.BaseURL, "/messages") {
-		return p.BaseURL
-	}
-	return p.BaseURL + "/messages"
+	return p.endpointFor("/messages")
 }
 
 // splitDataURL 把 buildReq 拼好的 data URL（data:<mime>;base64,<b64>）拆回 mime+b64，
@@ -65,13 +48,7 @@ func toAnthropicMessages(req ChatReq) (system string, messages []any) {
 	var sysParts []string
 	for _, m := range req.Messages {
 		if m.Role == "system" {
-			for _, b := range m.Blocks {
-				if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "reasoning_summary" {
-					sysParts = append(sysParts, b.Text)
-				} else if b.Kind == "compact" {
-					sysParts = append(sysParts, CompactPromptText(b))
-				}
-			}
+			sysParts = append(sysParts, plainTextParts(m.Blocks, "text", "reasoning", "reasoning_summary")...)
 			continue
 		}
 		switch m.Role {
@@ -228,30 +205,22 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	if len(tools) > 0 {
 		payload["tools"] = tools
 	}
-	body, err := json.Marshal(payload)
+	body, err := marshalStreamBody(ctx, "anthropic", p.endpoint(), model, start, req, payload)
 	if err != nil {
-		slog.ErrorContext(ctx, "anthropic 编码请求失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 200))
 		return Message{}, err
 	}
-	slog.DebugContext(ctx, "anthropic 请求", "endpoint", p.endpoint(), "model", model, "msgs", len(req.Messages), "tools", len(req.Tools), "payloadBytes", len(body))
 	headers := map[string]string{
 		"x-api-key":         p.APIKey,
 		"anthropic-version": "2023-06-01",
 	}
 	setSessionHeader(headers, req)
-	resp, err := postSSE(streamCtx, httpClientOrDefault(p.HTTP), p.endpoint(), headers, body)
-	if err != nil {
-		slog.ErrorContext(ctx, "anthropic 首字节失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
-		return Message{}, err
-	}
-	defer resp.Body.Close()
 
 	accs := map[int]*anthBlockAcc{}
 	order := []int{}
 	// stopReason 是 message_delta 里 delta.stop_reason（end_turn/max_tokens/tool_use/stop_sequence 等），
 	// 只记日志不改行为。
 	var stopReason string
-	usage, scanErr := scanCollectUsage(streamCtx, resp.Body, sink, func(se sseEvent, emit func(StreamEvent)) {
+	usage, err := p.postAndScan(ctx, streamCtx, "anthropic", p.endpoint(), model, start, headers, body, sink, func(se sseEvent, emit func(StreamEvent)) {
 		data := strings.TrimSpace(se.Data)
 		if data == "" {
 			return
@@ -342,7 +311,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			}
 		}
 	})
-	if err := streamErr(ctx, "anthropic", p.endpoint(), model, start, scanErr); err != nil {
+	if err != nil {
 		return Message{}, err
 	}
 	msg := Message{Role: "assistant"}

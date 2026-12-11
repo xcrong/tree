@@ -87,19 +87,46 @@ func (c *ProviderCtl) ListProviders() []transport.ProviderInfo {
 	return out
 }
 
+// findIdx 按 ID 找下标（调用方须持有 c.mu）；找不到回 -1。
+func (c *ProviderCtl) findIdx(id string) int {
+	for i, p := range c.all {
+		if p.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// pickAndBuild 物化模型并构建真 provider（Switch/SetDefaults 共用骨架）：
+// 依次以 model、fallback 为候选（空候选由 PickModel 跳过，与旧两处直调等价：
+// Switch 传当前运行时模型，SetDefaults 传 ""），模型空回落档案首项；
+// 构建失败回 ErrProviderBuild 包装（文案与旧两处逐字一致）。
+func pickAndBuild(cp providers.CustomProvider, model, fallback string) (providers.CustomProvider, providers.Provider, error) {
+	cp.Model = cp.PickModel(model, fallback)
+	built, berr := cp.Build(nil)
+	if berr != nil {
+		return cp, nil, fmt.Errorf("%w：供应商 %s 构建失败: %w", transport.ErrProviderBuild, cp.ID, berr)
+	}
+	return cp, built, nil
+}
+
+// activateLocked 热切换运行时快照并失效引擎缓存（调用方须持有 c.mu）：
+// swap 只换快照不断事件泵，失效缓存让绑定会话下次解析走新对象。
+// 落盘失败的回滚仍由各调用点在 saveLocked 失败时自行处理，本助手只管成功后半段。
+func (c *ProviderCtl) activateLocked(built providers.Provider, id string) {
+	c.swap(built)
+	if c.eng != nil {
+		c.eng.InvalidateProviderCache(id)
+	}
+}
+
 // SwitchProvider 切底栏当前供应商+模型：换运行时快照（不断事件泵，在跑 turn 保持旧实现），
 // 并把选择写回 [defaults].provider/model 落盘——重启由 LoadConfigFileFull 还原，
 // 这也是全局模型唯一的持久化位置（providers 段没有 default_model）。
 func (c *ProviderCtl) SwitchProvider(id, model string) (transport.ProviderInfo, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	idx := -1
-	for i, p := range c.all {
-		if p.ID == id {
-			idx = i
-			break
-		}
-	}
+	idx := c.findIdx(id)
 	if idx < 0 {
 		return transport.ProviderInfo{}, fmt.Errorf("%w %s", transport.ErrUnknownProvider, id)
 	}
@@ -108,11 +135,11 @@ func (c *ProviderCtl) SwitchProvider(id, model string) (transport.ProviderInfo, 
 		return transport.ProviderInfo{}, fmt.Errorf("%w：模型 %s 不在供应商 %s 的模型档案中", transport.ErrModelNotInProfiles, model, id)
 	}
 	// 模型未指定（或空）回落到该供应商当前模型，再回落首张档案。
-	cp.Model = cp.PickModel(model, c.pickCurrentModel(cp.ID))
-	built, berr := cp.Build(nil)
+	picked, built, berr := pickAndBuild(cp, model, c.pickCurrentModel(cp.ID))
 	if berr != nil {
-		return transport.ProviderInfo{}, fmt.Errorf("构建供应商 %s 失败: %w", id, berr)
+		return transport.ProviderInfo{}, berr
 	}
+	cp = picked
 	prevProvider, prevModel := c.defaultProvider, c.defaultModel
 	prevAll := c.all[idx]
 	c.all[idx] = cp
@@ -122,11 +149,8 @@ func (c *ProviderCtl) SwitchProvider(id, model string) (transport.ProviderInfo, 
 		c.defaultProvider, c.defaultModel = prevProvider, prevModel
 		return transport.ProviderInfo{}, serr
 	}
-	c.swap(built)
 	// 主会话绑定（ProviderID 非空）清缓存后重建走配置钉死模型；无绑定主会话直接走快照。
-	if c.eng != nil {
-		c.eng.InvalidateProviderCache(cp.ID)
-	}
+	c.activateLocked(built, cp.ID)
 	slog.Info("供应商已切换", "info", cp.Redacted(), "saved", c.cfgPath)
 	c.current, c.model = cp.ID, cp.Model
 	return toProviderInfo(cp, c.current, c.model), nil
@@ -150,7 +174,7 @@ func (c *ProviderCtl) BuildProvider(providerID string) (providers.Provider, erro
 	}
 	p, berr := cp.Build(nil)
 	if berr != nil {
-		return nil, fmt.Errorf("构建供应商 %s 失败: %w", providerID, berr)
+		return nil, fmt.Errorf("%w：供应商 %s 构建失败: %w", transport.ErrProviderBuild, providerID, berr)
 	}
 	return p, nil
 }
@@ -216,10 +240,8 @@ func (c *ProviderCtl) CreateProvider(w transport.ProviderWrite) (transport.Provi
 	if cp.ID == "" {
 		return transport.ProviderInfo{}, fmt.Errorf("id 为空")
 	}
-	for _, p := range c.all {
-		if p.ID == cp.ID {
-			return transport.ProviderInfo{}, fmt.Errorf("供应商 %s 已存在", cp.ID)
-		}
+	if c.findIdx(cp.ID) >= 0 {
+		return transport.ProviderInfo{}, fmt.Errorf("供应商 %s 已存在", cp.ID)
 	}
 	// 模型不是可写配置：新建取档案首项兜底。
 	cp.Model = cp.PickModel()
@@ -228,7 +250,7 @@ func (c *ProviderCtl) CreateProvider(w transport.ProviderWrite) (transport.Provi
 	}
 	// 先 Build 探活再落盘：key 文件缺失/env 未设/baseURL 非法直接失败，不写坏盘。
 	if _, berr := cp.Build(nil); berr != nil {
-		return transport.ProviderInfo{}, fmt.Errorf("构建供应商 %s 失败: %w", cp.ID, berr)
+		return transport.ProviderInfo{}, fmt.Errorf("%w：供应商 %s 构建失败: %w", transport.ErrProviderBuild, cp.ID, berr)
 	}
 	c.all = append(c.all, cp)
 	if err := c.saveLocked(); err != nil {
@@ -249,13 +271,7 @@ func (c *ProviderCtl) CreateProvider(w transport.ProviderWrite) (transport.Provi
 func (c *ProviderCtl) UpdateProvider(id string, w transport.ProviderWrite) (transport.ProviderInfo, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	idx := -1
-	for i, p := range c.all {
-		if p.ID == id {
-			idx = i
-			break
-		}
-	}
+	idx := c.findIdx(id)
 	if idx < 0 {
 		return transport.ProviderInfo{}, fmt.Errorf("供应商 %s 不存在", id)
 	}
@@ -289,7 +305,7 @@ func (c *ProviderCtl) UpdateProvider(id string, w transport.ProviderWrite) (tran
 	// 先 Build 探活再落盘：失败则内存与磁盘都不动，避免坏配置落盘后重启选中即炸。
 	built, berr := cur.Build(nil)
 	if berr != nil {
-		return transport.ProviderInfo{}, fmt.Errorf("构建供应商 %s 失败: %w", cur.ID, berr)
+		return transport.ProviderInfo{}, fmt.Errorf("%w：供应商 %s 构建失败: %w", transport.ErrProviderBuild, cur.ID, berr)
 	}
 	prev := c.all[idx]
 	prevModel, prevDefault, prevDefProv := c.model, c.defaultModel, c.defaultProvider
@@ -324,13 +340,7 @@ func (c *ProviderCtl) UpdateProvider(id string, w transport.ProviderWrite) (tran
 func (c *ProviderCtl) DeleteProvider(id string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	idx := -1
-	for i, p := range c.all {
-		if p.ID == id {
-			idx = i
-			break
-		}
-	}
+	idx := c.findIdx(id)
 	if idx < 0 {
 		return fmt.Errorf("供应商 %s 不存在", id)
 	}
@@ -435,24 +445,17 @@ func (c *ProviderCtl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsI
 	swapIdx := -1
 	var prevAll providers.CustomProvider
 	if needSwap {
-		swapIdx = -1
-		for i, p := range c.all {
-			if p.ID == provider {
-				swapIdx = i
-				break
-			}
-		}
+		swapIdx = c.findIdx(provider)
 		if swapIdx < 0 {
 			return transport.DefaultsInfo{}, fmt.Errorf("供应商 %s 不存在", provider)
 		}
 		cp := c.all[swapIdx]
 		// 模型空=物化成档案首项，落盘即自描述；有值已校验必命中档案。
-		cp.Model = cp.PickModel(model)
-		b, berr := cp.Build(nil)
+		picked, b, berr := pickAndBuild(cp, model, "")
 		if berr != nil {
-			return transport.DefaultsInfo{}, fmt.Errorf("构建供应商 %s 失败: %w", provider, berr)
+			return transport.DefaultsInfo{}, berr
 		}
-		cur, built = cp, b
+		cur, built = picked, b
 		prevAll = c.all[swapIdx]
 		model = cp.Model
 	}
@@ -471,11 +474,8 @@ func (c *ProviderCtl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsI
 		return transport.DefaultsInfo{}, err
 	}
 	if needSwap {
-		c.swap(built)
+		c.activateLocked(built, cur.ID)
 		c.current, c.model = cur.ID, cur.Model
-		if c.eng != nil {
-			c.eng.InvalidateProviderCache(cur.ID)
-		}
 	}
 	c.syncEngineKindDefaultsLocked()
 	slog.Info("默认绑定已更新", "provider", c.defaultProvider, "model", c.defaultModel, "kinds", len(c.kindDefaults))

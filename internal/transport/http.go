@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -21,7 +22,7 @@ import (
 	"github.com/xcrong/tree/internal/logging"
 )
 
-// ThreadStore 见 engine.go：transport.Engine 全集（engine.Engine 已实现，直接满足）。
+// ThreadStore 见 engine.go：HTTP 层实际需要的 Engine 子集（engine.Engine 直接满足）。
 // Server.eng 用它挂载 REST+SSE。
 
 // Server 是 Web 后端：REST + SSE + 静态。零值不可用，请用 NewServer。
@@ -51,11 +52,13 @@ type ProviderStore interface {
 	SetDefaults(d DefaultsInfo) (DefaultsInfo, error)
 }
 
-// 哨兵错误供 ProviderStore 实现按 %w 包装，http 按 errors.Is 分流 404/400，
-// 避免靠子串匹配文案（改文案即翻状态码）；旧串匹配保留作兼容回退。
+// 哨兵错误供 ProviderStore/Updater 实现按 %w 包装，http 按 errors.Is 分流状态码，
+// 避免靠文案子串定码（改文案即翻状态码）。
 var (
 	ErrUnknownProvider    = errors.New("未知供应商")
 	ErrModelNotInProfiles = errors.New("模型不在供应商的模型档案中")
+	ErrProviderBuild      = errors.New("构建供应商失败")
+	ErrNoBackup           = errors.New("没有可回滚的备份（未找到 .backup 文件，可能尚未更新过）")
 )
 
 // SetProviders 接上 provider 列表/切换（main 组装时调一次）。
@@ -162,8 +165,8 @@ func writeErr(w http.ResponseWriter, r *http.Request, status int, err error) {
 }
 
 // statusFor 把 Engine/供应商中文错映射成 HTTP 码：不存在/未知供应商→404，
-// 正在跑/已归档/满员/深度上限/权限禁开子/供应商重复/当前/至少保留→409，
-// 其余（含校验问题）→400。构建失败由调用方显式判 500。
+// 正在跑/已归档/满员/深度上限/权限禁开子/供应商重复/当前供应商/至少保留→409，
+// 其余（含校验问题）→400。构建失败由调用方显式判 500（ErrProviderBuild）。
 func statusFor(err error) int {
 	msg := err.Error()
 	switch {
@@ -181,12 +184,48 @@ func statusFor(err error) int {
 		strings.Contains(msg, "禁止"),
 		strings.Contains(msg, "重复"),
 		strings.Contains(msg, "已存在"),
-		strings.Contains(msg, "当前"),
+		strings.Contains(msg, "当前供应商"),
 		strings.Contains(msg, "至少"):
 		return http.StatusConflict
 	default:
 		return http.StatusBadRequest
 	}
+}
+
+// decodeOptionalBody 解可选请求体：空 body/NoBody/EOF 视为缺省（调用方用零值），
+// 其余非 JSON 回 400（compact 等可选 mode 的入口共用）。
+func decodeOptionalBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	if r.Body == nil || r.Body == http.NoBody {
+		return true
+	}
+	defer r.Body.Close()
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err := dec.Decode(v); err != nil {
+		if errors.Is(err, io.EOF) {
+			return true
+		}
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("请求体非 JSON: %v", err))
+		return false
+	}
+	return true
+}
+
+// requireProviders 是 providers 未启用守卫（main 未 SetProviders 时单测裸 Server 回 501）。
+func (s *Server) requireProviders(w http.ResponseWriter, r *http.Request) bool {
+	if s.provs == nil {
+		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("providers 未启用"))
+		return false
+	}
+	return true
+}
+
+// requireUpdater 是在线更新未启用守卫（main 未 SetUpdater 时回 501）。
+func (s *Server) requireUpdater(w http.ResponseWriter, r *http.Request) bool {
+	if s.upd == nil {
+		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("在线更新未启用"))
+		return false
+	}
+	return true
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {

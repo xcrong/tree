@@ -94,6 +94,14 @@ export interface ThreadUsage {
   CachedTokens?: number;
 }
 
+// 底栏状态：provider/model/thinkingEffort 由 App 从选中会话/供应商直派生，backend 为瞬时文案独立状态。
+export interface StatusInfo {
+  provider: string;
+  model: string;
+  thinkingEffort: string;
+  backend: string;
+}
+
 // 底栏 git 一眼状态（GET /api/threads/{id}/git 回包，workdir 只从服务端 session 取）。
 // isGit=false=非 git 仓（/tmp/tree、空目录等），前端直接隐藏该段，不抛错。
 export interface GitStatusInfo {

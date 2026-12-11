@@ -36,7 +36,7 @@ func (f *fakeProviders) SwitchProvider(id, model string) (ProviderInfo, error) {
 	for _, p := range f.all {
 		if p.ID == id {
 			if id == f.failID {
-				return ProviderInfo{}, fmt.Errorf("构建供应商 %s 失败: 假错", id)
+				return ProviderInfo{}, fmt.Errorf("%w：供应商 %s 构建失败: 假错", ErrProviderBuild, id)
 			}
 			// 模型空=守该供应商当前值，再空则档案首项（与真实现同口径）。
 			if model = strings.TrimSpace(model); model != "" {
@@ -49,7 +49,7 @@ func (f *fakeProviders) SwitchProvider(id, model string) (ProviderInfo, error) {
 			return p, nil
 		}
 	}
-	return ProviderInfo{}, fmt.Errorf("未知供应商 %s", id)
+	return ProviderInfo{}, fmt.Errorf("%w %s", ErrUnknownProvider, id)
 }
 
 func (f *fakeProviders) CreateProvider(w ProviderWrite) (ProviderInfo, error) {

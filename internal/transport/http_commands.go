@@ -1,10 +1,6 @@
 package transport
 
 import (
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
 	"net/http"
 )
 
@@ -34,12 +30,8 @@ type compactRequest struct {
 // 成功回 {mode, before, after}；失败统一走 statusFor 映射中文错。
 func (s *Server) compactThread(w http.ResponseWriter, r *http.Request) {
 	var req compactRequest
-	if r.Body != nil && r.Body != http.NoBody {
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-		if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			writeErr(w, r, http.StatusBadRequest, fmt.Errorf("请求体非 JSON: %v", err))
-			return
-		}
+	if !decodeOptionalBody(w, r, &req) {
+		return
 	}
 	mode, before, after, err := s.eng.CompactManual(r.PathValue("id"), req.Mode)
 	if err != nil {

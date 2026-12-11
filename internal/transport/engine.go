@@ -124,10 +124,33 @@ type Engine interface {
 	Subscribe() <-chan Event
 }
 
-// ThreadStore 是 HTTP 层需要的 Engine 能力：transport.Engine 全集
-// （engine.Engine 已实现，直接满足）。
+// ThreadStore 是 HTTP 层需要的 Engine 能力子集：按生产代码实际调用收窄
+// （transport.Engine 全集定义与 engine 实现不动，engine.Engine 直接满足本接口）。
 type ThreadStore interface {
-	Engine
+	CreateBranch(ctx context.Context, title string, ws []session.Workspace) (session.Branch, error)
+	DeleteBranch(branchID string) error
+	GetBranch(id string) (session.Branch, bool)
+	ListBranches() []session.Branch
+	AttachThread(branchID, threadID string) error
+	CreateThreadWithProviderEffort(ctx context.Context, title string, ws []session.Workspace, providerID, model, thinkingEffort string) session.Thread
+	GetThread(id string) (session.Thread, bool)
+	GetSubThread(id string) (session.SubThread, bool)
+	// ContextUsage 取上下文用量（used/limit/构成）；不存在回中文错（404 口径）。
+	ContextUsage(threadID string) (session.ContextUsage, error)
+	PromptBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error)
+	// SteerBlocks 空挡插入转向：跑中只落盘由当前 loop 消费，空闲时起新 loop。
+	SteerBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error)
+	StoreDir() string
+	Interrupt(threadID string) error
+	DeleteThread(threadID string) error
+	DeleteSubThread(subID string) error
+	ArchiveThread(threadID string, archived bool) error
+	ArchiveSubThread(subID string, archived bool) error
+	SetThreadProviderWithEffort(threadID, providerID, model string, effort *string) error
+	SetDraft(threadID, draft string) error
+	ListThreads(includeArchived bool) []session.Thread
+	ListCommands(threadID string) ([]prompt.Command, error)
+	CompactManual(threadID, mode string) (string, int, int, error)
 }
 
 // EventBus 是内存扇出，供 SSE 给所有 UI 订阅。

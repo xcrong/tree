@@ -5,8 +5,8 @@ import GitDiffView from "./components/GitDiffView";
 import MainTabs from "./components/MainTabs";
 import Settings from "./components/Settings";
 import TerminalView from "./components/TerminalView";
-import StatusBar, { type StatusInfo } from "./components/StatusBar";
-import type { Branch, ContextInfo, DefaultsInfo, GitStatusInfo, ProviderInfo, Thread } from "./types";
+import StatusBar from "./components/StatusBar";
+import type { Branch, ContextInfo, DefaultsInfo, GitStatusInfo, ProviderInfo, StatusInfo, Thread } from "./types";
 import {
   archiveThread,
   compactThread,
@@ -33,8 +33,9 @@ import {
   toErrorMessage,
   type PromptBlock,
 } from "./api/client";
-import { collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDelete, upsertThread } from "./api/threads";
+import { collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDelete, replaceThread, upsertThread } from "./api/threads";
 import { useLiveFeed } from "./hooks/useLiveFeed";
+import { usePolling } from "./hooks/usePolling";
 import { EMPTY_LIVE_BUF } from "./hooks/liveBuf";
 import { forgetScroll, useScrollMemory } from "./hooks/useScrollMemory";
 import {
@@ -50,7 +51,7 @@ import {
   type ThreadTabs,
 } from "./utils/mainView";
 
-const OFFLINE: StatusInfo = { provider: "", model: "", thinkingEffort: "", backend: "后端不可达" };
+const OFFLINE_BACKEND = "后端不可达";
 // 选中持久化：刷新后回到上次浏览的 Thread，不再强制回首个。
 const SEL_THREAD_KEY = "tree.selectedThreadId";
 // 展开态持久化：多筐并存，刷新后恢复森林开合（旧 SEL_BRANCH_KEY 只做一次性迁移）。
@@ -136,7 +137,8 @@ export default function App() {
   const [showArchived, setShowArchived] = useState(false);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [defaults, setDefaults] = useState<DefaultsInfo | null>(null);
-  const [status, setStatus] = useState<StatusInfo>({ ...OFFLINE, backend: "连接中…" });
+  // backend 瞬时文案独立状态；provider/model/effort 由下方直派生，不再混写同一对象。
+  const [backendText, setBackendText] = useState("连接中…");
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 底栏停止按钮飞行态：防重入，SSE thread.interrupted 回来后 useLiveFeed 置 cancelled。
   const [stopping, setStopping] = useState(false);
@@ -205,7 +207,7 @@ export default function App() {
     threads,
     setThreads,
     setSelectedThreadId,
-    setStatus,
+    setBackendText,
     setBranches,
     setOpenBranchIds,
   });
@@ -214,63 +216,30 @@ export default function App() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   useScrollMemory(scrollRef, selectedThreadId);
 
-  // 底栏 git 轮询：选中变化即刷一次 + 5s 一轮 + 窗口聚焦刷（切回来看最新）。
-  // 后端按 path 3s 缓存，大仓也不轰；tool 跑完/切分支靠下一轮收敛，不另订阅 SSE。
+  // 底栏两段轮询清零：离线/未选中时隐藏（不闪旧会话数据）；选中间切换不清，等新一轮收敛。
   useEffect(() => {
     if (!online || !selectedThreadId) {
       setGitStatus(null);
-      return;
+      setCtxInfo(null);
     }
-    let cancelled = false;
-    let seq = 0;
-    const load = () => {
-      const my = ++seq;
-      getGitStatus(selectedThreadId)
-        .then((g) => {
-          if (!cancelled && my === seq) setGitStatus(g.isGit ? g : null);
-        })
-        .catch(() => {
-          // 失败不清旧值（比如 git 二进制缺失的瞬间抖动），下轮再试。
-        });
-    };
-    load();
-    const timer = window.setInterval(load, 5000);
-    const onFocus = () => load();
-    window.addEventListener("focus", onFocus);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", onFocus);
-    };
   }, [online, selectedThreadId]);
 
-  // 底栏容量轮询：选中变化即刷一次 + 5s 一轮 + 窗口聚焦刷（与 git 段同节奏）。
-  // 后端契约未上线前请求可能 404/501：失败静默保留旧值（或空态），不编假数据、不闪空树。
-  useEffect(() => {
-    if (!online || !selectedThreadId) {
-      setCtxInfo(null);
-      return;
-    }
-    let cancelled = false;
-    let seq = 0;
-    const load = () => {
-      const my = ++seq;
-      getThreadContext(selectedThreadId)
-        .then((c) => { if (!cancelled && my === seq) setCtxInfo(c); })
-        .catch(() => {
-          // 失败不清旧值，下轮再试。
-        });
-    };
-    load();
-    const timer = window.setInterval(load, 5000);
-    const onFocus = () => load();
-    window.addEventListener("focus", onFocus);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", onFocus);
-    };
-  }, [online, selectedThreadId]);
+  // 底栏 git 轮询：选中变化即刷一次 + 5s 一轮 + 窗口聚焦刷（切回来看最新）。
+  // 后端按 path 3s 缓存，大仓也不轰；tool 跑完/切分支靠下一轮收敛，不另订阅 SSE。
+  // 失败不清旧值（比如 git 二进制缺失的瞬间抖动），下轮再试。
+  usePolling(online && !!selectedThreadId, 5000, selectedThreadId, (current) => {
+    getGitStatus(selectedThreadId)
+      .then((g) => { if (current()) setGitStatus(g.isGit ? g : null); })
+      .catch(() => {});
+  });
+
+  // 底栏容量轮询：与 git 段同节奏。后端契约未上线前请求可能 404/501：
+  // 失败静默保留旧值（或空态），不编假数据、不闪空树。
+  usePolling(online && !!selectedThreadId, 5000, selectedThreadId, (current) => {
+    getThreadContext(selectedThreadId)
+      .then((c) => { if (current()) setCtxInfo(c); })
+      .catch(() => {});
+  });
 
   // 推拉结果 5s 自动消失：新结果重开计时，旧 timer 清掉防串台。
   useEffect(() => {
@@ -323,14 +292,8 @@ export default function App() {
         }
         if (cancelled) return;
         setOnline(true);
-        const cur = ps.find((p) => p.current);
         setProviders(ps);
-        setStatus({
-          provider: cur?.id ?? "",
-          model: cur?.model ?? "",
-          thinkingEffort: "",
-          backend: "connected（/api）",
-        });
+        setBackendText("connected（/api）");
         setBranches(brs);
         // 多筐并存：恢复上次展开的筐（过滤掉已不存在的），无记录则回退上次选中/首筐；
         // 各筐独立 fan-out 拉全量，互不干扰。SEL_BRANCH_KEY 只做一次性迁移。
@@ -375,7 +338,7 @@ export default function App() {
       } catch {
         if (!cancelled) {
           setOnline(false);
-          setStatus({ ...OFFLINE });
+          setBackendText(OFFLINE_BACKEND);
         }
       }
     })();
@@ -417,45 +380,32 @@ export default function App() {
   );
 
   const isSubSelected = !!selected?.parentThreadId;
-  // 底栏=主模型：主会话显示其显式（无则回落运行时 current）；子会话显示其有效（工种值或父主模型，只读禁用）。
-  // 依赖收成 selected 的标量字段（对象引用随每帧 delta 变，不能当 effect 依赖）。
-  const selId = selected?.id;
-  const selParentId = selected?.parentThreadId;
-  const selKind = selected?.kind;
-  const selProviderId = selected?.providerId;
-  const selModel = selected?.model;
-  const selEffort = selected?.thinkingEffort ?? "";
-  useEffect(() => {
-    if (!selId) return;
-    const effort = selEffort;
-    if (selParentId) {
-      // 子：工种值优先，否则父主模型；思考强度取该会话 DTO（spawn 时快照）。
-      const kd = defaults?.kinds?.[selKind ?? "worker"] as { provider?: string; model?: string; thinkingEffort?: string } | undefined;
-      if (kd?.provider) {
-        const m = kd.model ?? "";
-        setStatus((s) => (s.provider === kd.provider && s.model === m && s.thinkingEffort === effort ? s : { ...s, provider: kd.provider as string, model: m, thinkingEffort: effort }));
-        return;
-      }
-      const parent = threads.find((x) => x.id === selParentId);
-      if (parent?.providerId) {
-        const m = parent.model ?? "";
-        setStatus((s) => (s.provider === parent.providerId && s.model === m && s.thinkingEffort === effort ? s : { ...s, provider: parent.providerId as string, model: m, thinkingEffort: effort }));
-        return;
-      }
-      return;
+  // 底栏选择直派生（无派生 effect、无乐观双写）：主会话显式优先（无则回落运行时 current）；
+  // 子会话工种值优先，否则父主模型（回落父级口径不变），再否则回落 current；思考强度取选中 DTO。
+  // backend 瞬时文案走独立 backendText 状态，与三字段不再混写。
+  const derivedSelection = useMemo(() => {
+    const effort = selected?.thinkingEffort ?? "";
+    const current = providers.find((p) => p.current) ?? providers[0];
+    const currentSel = current
+      ? { provider: current.id, model: current.model ?? "", thinkingEffort: effort }
+      : { provider: "", model: "", thinkingEffort: effort };
+    if (!selected) return currentSel;
+    if (selected.parentThreadId) {
+      const kd = defaults?.kinds?.[selected.kind ?? "worker"];
+      if (kd?.provider) return { provider: kd.provider, model: kd.model ?? "", thinkingEffort: effort };
+      const parent = threads.find((x) => x.id === selected.parentThreadId);
+      if (parent?.providerId) return { provider: parent.providerId, model: parent.model ?? "", thinkingEffort: effort };
+      return currentSel;
     }
-    const pid = selProviderId;
-    if (pid) {
-      const m = selModel ?? "";
-      setStatus((s) => (s.provider === pid && s.model === m && s.thinkingEffort === effort ? s : { ...s, provider: pid, model: m, thinkingEffort: effort }));
-      return;
+    if (selected.providerId) {
+      return { provider: selected.providerId, model: selected.model ?? "", thinkingEffort: effort };
     }
-    const cur = providers.find((p) => p.current) ?? providers[0];
-    if (cur) {
-      const curModel = cur.model ?? "";
-      setStatus((s) => (s.provider === cur.id && s.model === curModel && s.thinkingEffort === effort ? s : { ...s, provider: cur.id, model: curModel, thinkingEffort: effort }));
-    }
-  }, [selId, selProviderId, selModel, selEffort, selParentId, selKind, providers, defaults, threads]);
+    return currentSel;
+  }, [selected, providers, defaults, threads]);
+  const status: StatusInfo = useMemo(
+    () => ({ ...derivedSelection, backend: backendText }),
+    [derivedSelection, backendText],
+  );
 
   // 选 Thread：切选中 + 补拉全量（选中项可能只有旧快照，直接渲染会缺块流）。
   // 补拉回来的若已非 running，顺手清掉该 tid 的 liveMap 残留（终态拉取瞬时失败、
@@ -472,7 +422,7 @@ export default function App() {
     getThread(id)
       .then((t) => {
         settle();
-        setThreads((prev) => prev.map((x) => (x.id === t.id ? t : x)));
+        setThreads((prev) => replaceThread(prev, t));
         if (t.status !== "running") {
           setLiveMap((prev) => {
             if (!(id in prev)) return prev;
@@ -508,21 +458,21 @@ export default function App() {
   const handlePickAndCreateBranch = useCallback(async (): Promise<Branch | null> => {
     if (!online || branchPicking) return null;
     setBranchPicking(true);
-    setStatus((s) => ({ ...s, backend: "等待系统选择…" }));
+    setBackendText("等待系统选择…");
     try {
       const picked = await pickNativeDir();
       if (picked.cancelled || typeof picked.path !== "string" || picked.path === "") {
-        setStatus((s) => ({ ...s, backend: "connected（/api）" }));
+        setBackendText("connected（/api）");
         return null;
       }
       const nb = await createBranch({ path: picked.path });
       setBranches((prev) => [...prev, nb]);
       setOpenBranchIds((prev) => (prev.includes(nb.id) ? prev : [...prev, nb.id]));
       loadedRef.current.add(nb.id);
-      setStatus((s) => ({ ...s, backend: "connected（/api）" }));
+      setBackendText("connected（/api）");
       return nb;
     } catch (e) {
-      setStatus((s) => ({ ...s, backend: `新建项目失败：${toErrorMessage(e)}` }));
+      setBackendText(`新建项目失败：${toErrorMessage(e)}`);
       return null;
     } finally {
       setBranchPicking(false);
@@ -557,10 +507,10 @@ export default function App() {
       loadedRef.current.add(bid);
       setThreads((prev) => upsertThread(prev, nt));
       setSelectedThreadId(nt.id);
-      setStatus((s) => ({ ...s, backend: "connected（/api）" }));
+      setBackendText("connected（/api）");
       return true;
     } catch (e) {
-      setStatus((s) => ({ ...s, backend: `新建失败：${toErrorMessage(e)}` }));
+      setBackendText(`新建失败：${toErrorMessage(e)}`);
       return false;
     }
   }, [online, selected, activeBranch, branches, threads, status, handlePickAndCreateBranch]);
@@ -573,7 +523,7 @@ export default function App() {
         await deleteThread(id);
       } catch (e) {
         console.warn(`删除会话失败 id=${id}`, e);
-        setStatus((s) => ({ ...s, backend: "删除失败：运行中稍后重试，见控制台" }));
+        setBackendText("删除失败：运行中稍后重试，见控制台");
         return;
       }
       const drop = collectSubtreeIds(threads, id);
@@ -599,7 +549,7 @@ export default function App() {
       try {
         await deleteBranch(branchId);
       } catch (e) {
-        setStatus((s) => ({ ...s, backend: `删除项目失败：${toErrorMessage(e)}` }));
+        setBackendText(`删除项目失败：${toErrorMessage(e)}`);
         return;
       }
       const drop = new Set(threads.filter((t) => t.branchId === branchId).map((t) => t.id));
@@ -616,7 +566,7 @@ export default function App() {
         const order = displayOrder(nextBranches, nextThreads, showArchived);
         setSelectedThreadId(order[0]?.id ?? "");
       }
-      setStatus((s) => ({ ...s, backend: "connected（/api）" }));
+      setBackendText("connected（/api）");
     },
     [branches, threads, selectedThreadId, showArchived],
   );
@@ -627,7 +577,7 @@ export default function App() {
         await archiveThread(id, archived);
       } catch (e) {
         console.warn(`${archived ? "归档" : "取消归档"}会话失败 id=${id}`, e);
-        setStatus((s) => ({ ...s, backend: `${archived ? "归档" : "取消归档"}失败，见控制台` }));
+        setBackendText(`${archived ? "归档" : "取消归档"}失败，见控制台`);
         return;
       }
       setThreads((prev) =>
@@ -636,7 +586,7 @@ export default function App() {
         ),
       );
       getThread(id)
-        .then((full) => setThreads((prev) => prev.map((t) => (t.id === full.id ? full : t))))
+        .then((full) => setThreads((prev) => replaceThread(prev, full)))
         .catch(() => {});
       if (archived && !showArchived && selectedThreadId === id) {
         // 归档后该会话从展示序消失：与 handleDelete 同口径，焦点落到展示序里紧挨着上面的存活项（无上面则取下面）。
@@ -651,12 +601,13 @@ export default function App() {
   // 主：PUT /provider 改显式为唯一来源；POST /current 仅同步运行时快照做展示与老空主迁移兜底，不参与新主解析。
   const handleStatusChange = useCallback(
     async (next: StatusInfo) => {
+      // 选择三字段已改为直派生：本函数只做后端写入（PUT/切快照），成功回写 threads/providers
+      // 后派生自更新，下拉不再乐观双写；失败只写 backend 瞬时文案，三字段保持后端真值。
       if (!online) {
-        setStatus(next);
         return;
       }
       if (selected?.parentThreadId) {
-        setStatus((s) => ({ ...s, backend: "子会话模型请在设置 Subagents 配" }));
+        setBackendText("子会话模型请在设置 Subagents 配");
         return;
       }
       if (
@@ -664,25 +615,21 @@ export default function App() {
         next.model === status.model &&
         (next.thinkingEffort ?? "") === (status.thinkingEffort ?? "")
       ) {
-        setStatus(next);
         return;
       }
       if (!next.provider) {
-        setStatus(next);
         return;
       }
       // 只改思考强度：不重切运行时快照，直接 PUT 三字段（provider/model 带现值以免误清/误改）。
       if (next.provider === status.provider && next.model === status.model) {
         if (!selectedThreadId) {
-          setStatus(next);
           return;
         }
         try {
           const updated = await setThreadProvider(selectedThreadId, next.provider, next.model, next.thinkingEffort ?? "");
-          setThreads((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-          setStatus(next);
+          setThreads((prev) => replaceThread(prev, updated));
         } catch (e) {
-          setStatus({ ...status, backend: `思考强度未改：${toErrorMessage(e)}` });
+          setBackendText(`思考强度未改：${toErrorMessage(e)}`);
         }
         return;
       }
@@ -699,16 +646,15 @@ export default function App() {
         if (selectedThreadId) {
           try {
             const updated = await setThreadProvider(selectedThreadId, info.id, infoModel, next.thinkingEffort ?? "");
-            setThreads((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+            setThreads((prev) => replaceThread(prev, updated));
           } catch (e) {
-            setStatus({ ...next, provider: info.id, model: infoModel, thinkingEffort: status.thinkingEffort ?? "", backend: `会话模型未改：${toErrorMessage(e)}` });
+            setBackendText(`会话模型未改：${toErrorMessage(e)}`);
             return;
           }
         }
-        setStatus({ ...next, provider: info.id, model: infoModel });
       } catch (e) {
         console.warn(`切换 provider 失败 provider=${next.provider} model=${next.model ?? ""}`, e);
-        setStatus({ ...status, backend: "切换失败，见控制台" });
+        setBackendText("切换失败，见控制台");
       }
     },
     [online, status, selected, selectedThreadId],
@@ -730,22 +676,22 @@ export default function App() {
       if (RE_BUILTIN_COMPACT.test(first) && selected) {
         const arg = first.slice("/compact".length).trim().toLowerCase();
         const mode = arg === "soft" ? "soft" : undefined;
-        setStatus((s) => ({ ...s, backend: "compact 中…" }));
+        setBackendText("compact 中…");
         try {
           const r = await compactThread(selected.id, mode);
           const fresh = await getThread(selected.id);
-          setThreads((prev) => prev.map((t) => (t.id === fresh.id ? fresh : t)));
-          setStatus((s) => ({ ...s, backend: `已压缩：${r.mode} ${r.before} → ${r.after} 条` }));
+          setThreads((prev) => replaceThread(prev, fresh));
+          setBackendText(`已压缩：${r.mode} ${r.before} → ${r.after} 条`);
           return true;
         } catch (e) {
-          setStatus((s) => ({ ...s, backend: `compact 失败：${toErrorMessage(e)}` }));
+          setBackendText(`compact 失败：${toErrorMessage(e)}`);
           return false;
         }
       }
       if (!selected) return false;
       const isSteer = selected.status === "running";
       setSending(true);
-      setStatus((s) => ({ ...s, backend: "running…" }));
+      setBackendText("running…");
       // 先清掉上轮残留增量，turn_started 会再建空增量。
       setLiveMap((prev) => {
         if (!(selected.id in prev)) return prev;
@@ -760,11 +706,11 @@ export default function App() {
           await promptThread(selected.id, blocks);
         }
         const fresh = await getThread(selected.id);
-        setThreads((prev) => prev.map((t) => (t.id === fresh.id ? fresh : t)));
+        setThreads((prev) => replaceThread(prev, fresh));
         return true;
       } catch (e) {
         const msg = toErrorMessage(e);
-        setStatus((s) => ({ ...s, backend: `${isSteer ? "steer" : "prompt"} 失败：${msg}` }));
+        setBackendText(`${isSteer ? "steer" : "prompt"} 失败：${msg}`);
         return false;
       } finally {
         setSending(false);
@@ -781,7 +727,7 @@ export default function App() {
     try {
       await interruptThread(selected.id);
     } catch (e) {
-      setStatus((s) => ({ ...s, backend: `停止失败：${toErrorMessage(e)}` }));
+      setBackendText(`停止失败：${toErrorMessage(e)}`);
     } finally {
       setStopping(false);
     }

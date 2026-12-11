@@ -109,49 +109,11 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	var cur []session.Message
-	if t, ok := e.threads[threadID]; ok {
-		if t.Status == session.StatusArchived {
-			return mode, len(snap), len(snap), fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
-		}
-		cur = t.Messages
-	} else if s, ok := e.subThreads[threadID]; ok {
-		if s.Status == session.StatusArchived {
-			return mode, len(snap), len(snap), fmt.Errorf("子会话 %s 已归档，跳过压缩", threadID)
-		}
-		cur = s.Messages
-	} else {
-		return mode, len(snap), 0, fmt.Errorf("Thread %s 不存在", threadID)
+	before, after, err := e.applyCompactLocked(threadID, snap, split, snapshotBlock)
+	if err != nil {
+		return mode, before, after, err
 	}
-	// 快照窗口内 steer 追加的消息按 append-only 保留，不随前缀一起截掉。
-	var appended []session.Message
-	if len(cur) > len(snap) {
-		appended = append([]session.Message(nil), cur[len(snap):]...)
-	}
-	tail := append([]session.Message(nil), snap[split:]...)
-	next := make([]session.Message, 0, len(tail)+len(appended)+1)
-	next = append(next, snapshotBlock)
-	next = append(next, tail...)
-	next = append(next, appended...)
-	before := len(cur)
-	if ci := next[0].Blocks[0].Compact; ci != nil {
-		ci.Before = before
-		ci.After = len(next)
-	}
-	if t, ok := e.threads[threadID]; ok {
-		t.Messages = next
-		if err := e.rewriteMessagesLocked(t.ID, next); err != nil {
-			return mode, before, 0, err
-		}
-		e.saveThreadLocked(t)
-	} else if s, ok := e.subThreads[threadID]; ok {
-		s.Messages = next
-		if err := e.rewriteMessagesLocked(s.ID, next); err != nil {
-			return mode, before, 0, err
-		}
-		e.saveSubThreadLocked(s)
-	}
-	slog.Info("手动 compact 已快照硬切", "thread", threadID, "mode", mode, "before", before, "split", split, "after", len(next))
-	e.bus.Publish(transport.Event{Type: transport.EventThreadCompacted, ThreadID: threadID, Payload: len(next)})
-	return mode, before, len(next), nil
+	slog.Info("手动 compact 已快照硬切", "thread", threadID, "mode", mode, "before", before, "split", split, "after", after)
+	e.bus.Publish(transport.Event{Type: transport.EventThreadCompacted, ThreadID: threadID, Payload: after})
+	return mode, before, after, nil
 }

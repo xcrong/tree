@@ -2,9 +2,9 @@ package transport
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -12,8 +12,7 @@ import (
 
 // getVersion 查更新：GET /api/version（?force=1 强制刷新，默认读 20 分钟缓存）。
 func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
-	if s.upd == nil {
-		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("在线更新未启用"))
+	if !s.requireUpdater(w, r) {
 		return
 	}
 	force := r.URL.Query().Get("force") == "1"
@@ -29,8 +28,7 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 // （不 500）；真正更新成功后先写 200 再异步 ScheduleRestart（500ms 后原地重启，
 // 不让重启掐掉响应）。
 func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request) {
-	if s.upd == nil {
-		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("在线更新未启用"))
+	if !s.requireUpdater(w, r) {
 		return
 	}
 	res, err := s.upd.PerformUpdate(r.Context())
@@ -46,13 +44,12 @@ func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request) {
 
 // postRollback 回滚到上版：POST /api/rollback。无 .backup 回 409 中文错。
 func (s *Server) postRollback(w http.ResponseWriter, r *http.Request) {
-	if s.upd == nil {
-		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("在线更新未启用"))
+	if !s.requireUpdater(w, r) {
 		return
 	}
 	res, err := s.upd.Rollback(r.Context())
 	if err != nil {
-		if strings.Contains(err.Error(), "备份") {
+		if errors.Is(err, ErrNoBackup) {
 			writeErr(w, r, http.StatusConflict, err)
 			return
 		}

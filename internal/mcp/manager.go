@@ -54,9 +54,27 @@ type serverConn struct {
 
 // Manager 持有全部远程 MCP 会话与状态快照；工具经 Handler 闭包回调本管理器。
 type Manager struct {
-	mu       sync.RWMutex
-	statuses []ServerStatus
-	conns    map[string]*serverConn
+	mu            sync.RWMutex
+	statuses      []ServerStatus
+	conns         map[string]*serverConn
+	readOnlyTools map[string]map[string]bool // serverID -> 无 Annotations 时按只读兜底的工具名（启动层注入）
+}
+
+// SetServerReadOnlyTools 注入某服务器无 Annotations 时的只读兜底名单（启动层按厂商预置调用）。
+func (m *Manager) SetServerReadOnlyTools(serverID string, tools ...string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.readOnlyTools == nil {
+		m.readOnlyTools = map[string]map[string]bool{}
+	}
+	set := m.readOnlyTools[serverID]
+	if set == nil {
+		set = map[string]bool{}
+		m.readOnlyTools[serverID] = set
+	}
+	for _, name := range tools {
+		set[name] = true
+	}
 }
 
 // NewManager 新建空管理器。
@@ -149,7 +167,7 @@ func (m *Manager) registerTools(cfg ServerConfig, conn *serverConn, remote []*sd
 				continue
 			}
 		}
-		readOnly := isReadOnlyTool(cfg.ID, t)
+		readOnly := m.isReadOnlyTool(cfg.ID, t)
 		params := toolParameters(cfg, t)
 		desc := fmt.Sprintf("[MCP %s/%s] %s", cfg.ID, t.Name, t.Description)
 		remoteName := t.Name
@@ -234,24 +252,19 @@ func listAllTools(ctx context.Context, session *sdkmcp.ClientSession) ([]*sdkmcp
 	}
 }
 
-// exaReadOnlyTools 是 Exa 服务端无 Annotations 时按只读兜底的工具名白名单。
-var exaReadOnlyTools = map[string]bool{
-	"web_search_exa":          true,
-	"web_fetch_exa":           true,
-	"web_search_advanced_exa": true,
-}
-
 // isReadOnlyTool 判定远程工具是否只读：
-// Annotations 存在时用其 ReadOnlyHint；否则仅当服务端 id=="exa" 且工具在
-// 白名单内时判只读，其余一律按写处理（保守，宁可串行也不误放行）。
-func isReadOnlyTool(serverID string, t *sdkmcp.Tool) bool {
+// Annotations 存在时用其 ReadOnlyHint；否则仅当工具名在启动层注入的该服务器
+// 只读兜底名单内时判只读，其余一律按写处理（保守，宁可串行也不误放行）。
+func (m *Manager) isReadOnlyTool(serverID string, t *sdkmcp.Tool) bool {
 	if t.Annotations != nil {
 		return t.Annotations.ReadOnlyHint
 	}
-	if serverID == builtinExaID {
-		return exaReadOnlyTools[t.Name]
+	if m == nil || m.readOnlyTools == nil {
+		return false
 	}
-	return false
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.readOnlyTools[serverID][t.Name]
 }
 
 // toolParameters 把远程 InputSchema 归一为注册表 Parameters：

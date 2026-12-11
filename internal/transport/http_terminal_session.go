@@ -35,9 +35,6 @@ const (
 	terminalRows = 24
 	// terminalExitTimeout 是收尾 exit 帧的写超时：客户端已断时不至于一直挂着。
 	terminalExitTimeout = time.Second
-	// terminalAttachTimeout 限制 attach 首帧直写的等待，慢客户端不能长期占着会话锁。
-	terminalAttachTimeout = 10 * time.Second
-
 	// terminalMaxWriteBytes 是单条 write data 的字节上限，超限回 ack too-large 且不写 PTY。
 	terminalMaxWriteBytes = 16 << 10
 	// terminalInputWindow 是 ready 帧通告的输入窗口（未确认输入字节数上限）。
@@ -381,7 +378,9 @@ func (a *terminalAttach) enqueueLocked(frames ...downlinkFrame) bool {
 	for _, f := range frames {
 		bytes += len(f.data)
 	}
-	if n > terminalMaxQueueFrames || bytes > terminalMaxQueueBytes {
+	// 空队列首批（attach 快照回放）允许超过字节上限：快照由环上限有界（最大 4MB），
+	// 若按上限拒收大快照会静默丢回放；已有待发字节时仍按上限背压，慢消费者照常被摘除。
+	if n > terminalMaxQueueFrames || (bytes > terminalMaxQueueBytes && a.queuedBytes > 0) {
 		a.stopped = true
 		a.qCond.Broadcast()
 		return false
@@ -456,8 +455,9 @@ func (s *terminalSession) writableOwner() *terminalAttach {
 	return s.attaches[len(s.attaches)-1]
 }
 
-// Attach 注册一条 WS：注册前直写 ready/snapshot/回放（此时 readLoop 还看不到本 attach，
-// 顺序天然安全），注册后再入队 state 并启动写 goroutine。会话锁内不写实时广播。
+// Attach 注册一条 WS：锁内注册 attach 并把 ready/snapshot/回放/state 一并入队，
+// 启动 writeLoop 后解锁；readLoop 的实时广播也在同一把会话锁下入队，故帧序恒为
+// ready→snapshot→二进制回放→state→实时输出，锁内不做任何网络写（慢客户端只堵自己队列）。
 func (s *terminalSession) Attach(ctx context.Context, conn *websocket.Conn) (*terminalAttach, error) {
 	a := newTerminalAttach(conn, ctx)
 	s.mu.Lock()
@@ -467,32 +467,27 @@ func (s *terminalSession) Attach(ctx context.Context, conn *websocket.Conn) (*te
 		writeExitDirect(ctx, conn, msg)
 		return nil, errTerminalExited
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, terminalAttachTimeout)
-	defer cancel()
 	snap := s.ring.Snapshot()
-	first := [][]byte{
-		mustJSON(terminalReadyMsg{Type: "ready", Sequence: 0, InputWindow: terminalInputWindow}),
-		mustJSON(terminalSnapshotMsg{Type: "snapshot", Bytes: len(snap)}),
-	}
-	for _, b := range first {
-		if err := conn.Write(writeCtx, websocket.MessageText, b); err != nil {
-			s.mu.Unlock()
-			return nil, err
-		}
-	}
-	if len(snap) > 0 {
-		if err := conn.Write(writeCtx, websocket.MessageBinary, snap); err != nil {
-			s.mu.Unlock()
-			return nil, err
-		}
-	}
 	prev := s.writableOwner()
 	s.attaches = append(s.attaches, a)
-	stateTrue, _ := json.Marshal(terminalStateMsg{Type: "state", Writable: true})
-	a.enqueueLocked(downlinkFrame{websocket.MessageText, stateTrue})
+	frames := []downlinkFrame{
+		{websocket.MessageText, mustJSON(terminalReadyMsg{Type: "ready", Sequence: 0, InputWindow: terminalInputWindow})},
+		{websocket.MessageText, mustJSON(terminalSnapshotMsg{Type: "snapshot", Bytes: len(snap)})},
+	}
+	if len(snap) > 0 {
+		frames = append(frames, downlinkFrame{websocket.MessageBinary, snap})
+	}
+	frames = append(frames, downlinkFrame{websocket.MessageText, mustJSON(terminalStateMsg{Type: "state", Writable: true})})
+	if !a.enqueueLocked(frames...) {
+		// 新 attach 队列为空、帧数远低于上限，入队失败只可能是未预期的背压状态：摘除注册交调用方关连，
+		// 不把已停的 attach 留在表里等广播。
+		s.attaches = s.attaches[:len(s.attaches)-1]
+		s.mu.Unlock()
+		a.stopNow()
+		return nil, fmt.Errorf("终端 attach 入队失败")
+	}
 	if prev != nil {
-		stateFalse, _ := json.Marshal(terminalStateMsg{Type: "state", Writable: false})
-		prev.enqueueLocked(downlinkFrame{websocket.MessageText, stateFalse})
+		prev.enqueueLocked(downlinkFrame{websocket.MessageText, mustJSON(terminalStateMsg{Type: "state", Writable: false})})
 	}
 	go a.writeLoop()
 	s.mu.Unlock()

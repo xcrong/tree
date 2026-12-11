@@ -97,7 +97,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		}
 		// turn 内自触发：usage 真值或本轮估算任一超阈即压。压缩全程同步阻塞本迭代，
 		// 期间不再并发跑 provider/tool；压完重建请求后才继续本轮任务迭代（续跑）。
-		if compactedReq, ok := e.ensureCompacted(ctx, threadID, taskID, prov, req.Model, req, lastInput); ok {
+		if compactedReq, ok := e.ensureCompacted(ctx, threadID, taskID, prov, req.Model, req, lastInput, false); ok {
 			req = compactedReq
 			// 压缩用 WithoutCancel 不中断：若期间被 cancel，压缩完成后直接收尾，
 			// 不再用已取消的 ctx 发 provider/tool（真正的暂停→续跑/停）。
@@ -157,11 +157,12 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			if isContextOverflow(err) && overflowCompacts < 2 {
 				overflowCompacts++
 				slog.Warn("runLoop context 穿透强制压缩", "thread", threadID, "task", taskID, "iter", iter+1, "err", logging.ErrText(err, 300))
-				if cerr := e.compactNow(ctx, threadID, taskID, prov, req.Model, 10000, "auto"); cerr == nil {
+				// 溢出路径与阈值路径共用 ensureCompacted(force)：keep 预算由 compactKeepBudget(threshold) 统一派生
+				//（原固定 10000 改为 ≥20000，见汇报）。
+				if _, ok := e.ensureCompacted(ctx, threadID, taskID, prov, req.Model, req, lastInput, true); ok {
 					continue
-				} else {
-					slog.Warn("runLoop 强制压缩失败", "thread", threadID, "task", taskID, "err", logging.ErrText(cerr, 200))
 				}
+				slog.Warn("runLoop 强制压缩失败", "thread", threadID, "task", taskID)
 			}
 			e.setStatus(threadID, session.StatusFailed)
 			slog.Error("runLoop 会话失败", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens, "err", logging.ErrText(err, 500))
@@ -175,15 +176,6 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			lastInput = lastUsage.InputTokens
 		}
 		calls := msg.ToolCalls()
-		if len(calls) == 0 {
-			// 文本回捞：模型把调用写成正文（harness 文本格式）时解析成 toolcall 再执行，
-			// 避免零调用静默成功。块在落盘前补齐，历史保持调用/结果配对。
-			if parsed := ParseTextToolCalls(msg.Text(), e.registry); len(parsed) > 0 {
-				msg.Blocks = append(msg.Blocks, parsed...)
-				calls = parsed
-				slog.Info("runLoop 文本回捞工具调用", "thread", threadID, "task", taskID, "calls", len(parsed))
-			}
-		}
 		assistantMsg, _, assistantOK := e.appendAssistant(threadID, msg)
 		if len(calls) == 0 {
 			// 成功收尾判定与清 running 同一临界区（与 SteerBlocks 跑中追加互斥）：
@@ -207,69 +199,23 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				}
 			}
 			e.mu.Lock()
-			if t, ok := e.threads[threadID]; ok {
-				t.Summary = msg.Text()
-				if curLen := len(t.Messages); curLen > baseMsgs+1 {
-					e.saveThreadLocked(t)
-					e.mu.Unlock()
-					slog.Info("runLoop 发现新消息继续消费", "thread", threadID, "task", taskID, "base", baseMsgs, "cur", curLen)
-					continue
-				}
-				if lazy && contStrikes < maxContStrikes {
-					e.saveThreadLocked(t)
-					e.mu.Unlock()
-					contStrikes++
-					slog.Info("runLoop 冒号偷懒续跑", "thread", threadID, "task", taskID, "strikes", contStrikes)
-					continue
-				}
-				if judgeCont && contStrikes < maxContStrikes {
-					e.saveThreadLocked(t)
-					e.mu.Unlock()
-					contStrikes++
-					slog.Info("runLoop LLM判定续跑", "thread", threadID, "task", taskID, "strikes", contStrikes)
-					e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("LLM判定未完工，续跑第%d次", contStrikes)})
-					continue
-				}
-				if t.Status != session.StatusArchived {
-					t.Status = session.StatusSucceeded
-				}
-				delete(e.running, threadID)
-				delete(e.cancels, threadID)
-				e.saveThreadLocked(t)
-				e.mu.Unlock()
-			} else if s, ok := e.subThreads[threadID]; ok {
-				s.Summary = msg.Text()
-				if curLen := len(s.Messages); curLen > baseMsgs+1 {
-					e.saveSubThreadLocked(s)
-					e.mu.Unlock()
-					slog.Info("runLoop 发现新消息继续消费", "thread", threadID, "task", taskID, "base", baseMsgs, "cur", curLen)
-					continue
-				}
-				if lazy && contStrikes < maxContStrikes {
-					e.saveSubThreadLocked(s)
-					e.mu.Unlock()
-					contStrikes++
-					slog.Info("runLoop 冒号偷懒续跑", "thread", threadID, "task", taskID, "strikes", contStrikes)
-					continue
-				}
-				if judgeCont && contStrikes < maxContStrikes {
-					e.saveSubThreadLocked(s)
-					e.mu.Unlock()
-					contStrikes++
-					slog.Info("runLoop LLM判定续跑", "thread", threadID, "task", taskID, "strikes", contStrikes)
-					e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("LLM判定未完工，续跑第%d次", contStrikes)})
-					continue
-				}
-				if s.Status != session.StatusArchived {
-					s.Status = session.StatusSucceeded
-				}
-				delete(e.running, threadID)
-				delete(e.cancels, threadID)
-				e.saveSubThreadLocked(s)
-				e.mu.Unlock()
-			} else {
-				e.mu.Unlock()
+			action, curLen := e.finishDecisionLocked(threadID, baseMsgs, lazy, judgeCont, contStrikes, msg.Text())
+			e.mu.Unlock()
+			switch action {
+			case "gone":
 				return
+			case "continue-new":
+				slog.Info("runLoop 发现新消息继续消费", "thread", threadID, "task", taskID, "base", baseMsgs, "cur", curLen)
+				continue
+			case "continue-lazy":
+				contStrikes++
+				slog.Info("runLoop 冒号偷懒续跑", "thread", threadID, "task", taskID, "strikes", contStrikes)
+				continue
+			case "continue-judge":
+				contStrikes++
+				slog.Info("runLoop LLM判定续跑", "thread", threadID, "task", taskID, "strikes", contStrikes)
+				e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("LLM判定未完工，续跑第%d次", contStrikes)})
+				continue
 			}
 			slog.Info("runLoop 会话成功", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "iters", iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens)
 			e.bus.Publish(transport.Event{Type: transport.EventThreadCompleted, ThreadID: threadID, TaskID: taskID, Payload: msg.Text()})
@@ -291,6 +237,36 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 	}
 }
 
+// finishDecisionLocked 是零工具调用收尾的统一判定（调用方须持有 e.mu）：
+// 回写 Summary，按新消息>冒号续跑>LLM 二判续跑>成功收尾的优先序落盘并清 running，
+// 返回动作字串与判定时刻的消息条数（日志用）；会话不存在回 "gone"。
+func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, judgeCont bool, contStrikes int, text string) (string, int) {
+	h, ok := e.convLocked(threadID)
+	if !ok {
+		return "gone", 0
+	}
+	*h.summary = text
+	curLen := len(*h.msgs)
+	switch {
+	case curLen > baseMsgs+1:
+		h.save()
+		return "continue-new", curLen
+	case lazy && contStrikes < maxContStrikes:
+		h.save()
+		return "continue-lazy", curLen
+	case judgeCont && contStrikes < maxContStrikes:
+		h.save()
+		return "continue-judge", curLen
+	}
+	if *h.status != session.StatusArchived {
+		*h.status = session.StatusSucceeded
+	}
+	delete(e.running, threadID)
+	delete(e.cancels, threadID)
+	h.save()
+	return "done", curLen
+}
+
 func (e *Engine) finishCancel(threadID string) {
 	slog.Warn("runLoop 会话取消", "thread", threadID)
 	e.setStatus(threadID, session.StatusCancelled)
@@ -307,7 +283,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	var kind session.ThreadKind
 	var workspaces []session.Workspace
 	var msgs []session.Message
-	var providerID, model, thinkingEffort string
+	var providerID, model, thinkingEffort, parentThreadID string
 	var storeDir string
 	isThread := false
 	exists := false
@@ -331,6 +307,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 		isThread = false
 		kind = s.Kind
 		providerID, model = s.ProviderID, s.Model
+		parentThreadID = s.ParentThreadID
 		thinkingEffort = s.ThinkingEffort
 		storeDir = e.storeDir
 		workspaces = append([]session.Workspace(nil), s.Workspaces...)
@@ -346,8 +323,16 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	if !exists {
 		return nil
 	}
-	view := session.Thread{ID: threadID, Kind: kind, ProviderID: providerID, Model: model, ThinkingEffort: thinkingEffort}
-	_, reqModel := e.resolveBinding(view)
+	// 子会话模型与 runLoop 的 prov 同源（工种默认/父兜底），不取快照 ProviderID/Model，
+	// 否则工种默认被改后会出现新 provider 配旧模型名；resolveSubBinding 回落父会话需 e.mu，
+	// 只能在上面释放锁后调用，与 compact/context_usage 同范式。
+	var reqModel string
+	if isThread {
+		view := session.Thread{ID: threadID, Kind: kind, ProviderID: providerID, Model: model, ThinkingEffort: thinkingEffort}
+		_, reqModel = e.resolveBinding(view)
+	} else {
+		_, reqModel = e.resolveSubBinding(session.SubThread{ID: threadID, Kind: kind, ParentThreadID: parentThreadID})
+	}
 	var out []providers.Message
 	for _, m := range msgs {
 		pm := providers.Message{Role: m.Role}
@@ -435,37 +420,28 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: providers.NormalizeEffort(thinkingEffort), SessionID: threadID}
 }
 
+// providerBlocksToSession 把 provider 消息块转落盘块（appendAssistant 共用口径）。
+func providerBlocksToSession(blocks []providers.Block) []session.Block {
+	var out []session.Block
+	for _, blk := range blocks {
+		out = append(out, session.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted, Compact: toSessionCompact(blk.Compact)})
+	}
+	return out
+}
+
 func (e *Engine) appendAssistant(threadID string, msg providers.Message) (session.Message, int, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	// 归档封存：跑中被归档后消息不再追加（与 setStatus 同口径，只有归档方法能解封）。
-	if t, ok := e.threads[threadID]; ok {
-		if t.Status == session.StatusArchived {
-			return session.Message{}, 0, false
-		}
-		sm := session.Message{Role: msg.Role}
-		for _, blk := range msg.Blocks {
-			sb := session.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted, Compact: toSessionCompact(blk.Compact)}
-			sm.Blocks = append(sm.Blocks, sb)
-		}
-		t.Messages = append(t.Messages, sm)
-		e.saveThreadLocked(t)
-		return sm, len(t.Messages), true
+	// 归档封存守卫在 appendMessageLocked 内（与 setStatus 同口径，只有归档方法能解封）。
+	h, ok := e.convLocked(threadID)
+	if !ok {
+		return session.Message{}, 0, false
 	}
-	if s, ok := e.subThreads[threadID]; ok {
-		if s.Status == session.StatusArchived {
-			return session.Message{}, 0, false
-		}
-		sm := session.Message{Role: msg.Role}
-		for _, blk := range msg.Blocks {
-			sb := session.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted, Compact: toSessionCompact(blk.Compact)}
-			sm.Blocks = append(sm.Blocks, sb)
-		}
-		s.Messages = append(s.Messages, sm)
-		e.saveSubThreadLocked(s)
-		return sm, len(s.Messages), true
+	sm := session.Message{Role: msg.Role, Blocks: providerBlocksToSession(msg.Blocks)}
+	if !e.appendMessageLocked(h, sm) {
+		return session.Message{}, 0, false
 	}
-	return session.Message{}, 0, false
+	return sm, len(*h.msgs), true
 }
 
 // runTools 执行一批 toolcall，返回是否继续 loop。
@@ -651,30 +627,17 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 func (e *Engine) appendToolResult(threadID, callID, output string, isErr bool) (session.Message, int, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	// 归档封存：跑中被归档后消息不再追加（与 setStatus 同口径，只有归档方法能解封）。
-	if t, ok := e.threads[threadID]; ok {
-		if t.Status == session.StatusArchived {
-			return session.Message{}, 0, false
-		}
-		tm := session.Message{
-			Role:   "tool",
-			Blocks: []session.Block{{Kind: "toolresult", ToolID: callID, Text: output, IsErr: isErr}},
-		}
-		t.Messages = append(t.Messages, tm)
-		e.saveThreadLocked(t)
-		return tm, len(t.Messages), true
+	// 归档封存守卫在 appendMessageLocked 内（与 setStatus 同口径，只有归档方法能解封）。
+	h, ok := e.convLocked(threadID)
+	if !ok {
+		return session.Message{}, 0, false
 	}
-	if s, ok := e.subThreads[threadID]; ok {
-		if s.Status == session.StatusArchived {
-			return session.Message{}, 0, false
-		}
-		tm := session.Message{
-			Role:   "tool",
-			Blocks: []session.Block{{Kind: "toolresult", ToolID: callID, Text: output, IsErr: isErr}},
-		}
-		s.Messages = append(s.Messages, tm)
-		e.saveSubThreadLocked(s)
-		return tm, len(s.Messages), true
+	tm := session.Message{
+		Role:   "tool",
+		Blocks: []session.Block{{Kind: "toolresult", ToolID: callID, Text: output, IsErr: isErr}},
 	}
-	return session.Message{}, 0, false
+	if !e.appendMessageLocked(h, tm) {
+		return session.Message{}, 0, false
+	}
+	return tm, len(*h.msgs), true
 }

@@ -41,7 +41,6 @@ const (
 	updateTokenEnv     = "UPDATE_GITHUB_TOKEN"
 	updateBackupSuffix = ".backup"
 	updateTmpPattern   = ".tree-update-*"
-	updateNoBackupErr  = "没有可回滚的备份（未找到 .backup 文件，可能尚未更新过）"
 	updateDevErr       = "开发模式不支持在线更新（检测到 go-build 或临时目录，请手动构建替换）"
 	updateUA           = "TreeAgent-Updater"
 	updateReleaseAPI   = "https://api.github.com/repos/" + updateRepo + "/releases/latest"
@@ -250,7 +249,7 @@ func (u *updater) PerformUpdate(ctx context.Context) (transport.UpdateResult, er
 }
 
 // Rollback 把 .backup 原子换回（当前 exe 可丢弃不保留，避免链式混乱）。
-// 无 .backup 报 409 口径错（transport 按“备份”子串判 409）。
+// 无 .backup 包 transport.ErrNoBackup，transport 按哨兵判 409。
 func (u *updater) Rollback(_ context.Context) (transport.UpdateResult, error) {
 	exe, err := locateExecutable()
 	if err != nil {
@@ -258,7 +257,7 @@ func (u *updater) Rollback(_ context.Context) (transport.UpdateResult, error) {
 	}
 	backup := exe + updateBackupSuffix
 	if _, err := os.Stat(backup); err != nil {
-		return transport.UpdateResult{}, fmt.Errorf("%s", updateNoBackupErr)
+		return transport.UpdateResult{}, fmt.Errorf("%w", transport.ErrNoBackup)
 	}
 	if runtime.GOOS == "windows" {
 		// Windows rename 不覆盖已存在目标，先删当前 exe。

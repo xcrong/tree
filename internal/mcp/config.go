@@ -1,16 +1,14 @@
 // Package mcp 实现远程 MCP 客户端：仅 Streamable HTTP 传输，配置独立落
 // ~/.config/tree/mcp.toml，协议层一律走官方 SDK，不自研 JSON-RPC/SSE。
 //
-// 配置形态：
+// 配置形态（每服务器一段，可选 url/enabled/headers）：
 //
-//	[mcp_servers.exa]
-//	url = "https://mcp.exa.ai/mcp"   # 内置预设，keyless 免费层
-//	enabled = true
-//
-//	[mcp_servers.<id>]               # 可选 url/enabled/headers
+//	[mcp_servers.<id>]
 //	url = "https://..."
 //	enabled = true
 //	headers = { "x-api-key" = "..." }
+//
+// 厂商预置段由启动层（cmd/tree）以模板文本写入，本包只负责通用读写。
 package mcp
 
 import (
@@ -26,33 +24,8 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-// builtinExaID 与 builtinExaURL 是内置 Exa 预设的固定标识与端点。
-const (
-	builtinExaID  = "exa"
-	builtinExaURL = "https://mcp.exa.ai/mcp"
-)
-
 // serverIDRe 限定服务器 ID 字符集（同时保证注册工具名 mcp_<id>_<tool> 可预测）。
 var serverIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
-
-// exaSectionText 是新建文件时手写的预设段（带注释），追加时复用同一文本。
-const exaSectionText = `# MCP 服务器配置：每服务器一段 [mcp_servers.<id>]，url 须为 http/https，
-# enabled 缺省视为 true，headers 为可选的自定义请求头（值经 0600 文件落盘，永不打印）。
-# Exa 为内置预设（keyless 免费层，下发 web_search_exa/web_fetch_exa）；
-# 已存在的 exa 段启动时永不覆盖，可改 url 或设 enabled = false 禁用。
-
-[mcp_servers.exa]
-url = "https://mcp.exa.ai/mcp"
-enabled = true
-`
-
-// exaAppendText 是文件已存在但缺 exa 段时的追加文本。
-const exaAppendText = `
-# 内置 Exa 预设（keyless）：已存在 [mcp_servers.exa] 时本段不会出现。
-[mcp_servers.exa]
-url = "https://mcp.exa.ai/mcp"
-enabled = true
-`
 
 // ServerConfig 是单个 MCP 服务器的解析结果（ID 为表段名）。
 type ServerConfig struct {
@@ -119,13 +92,13 @@ func LoadMCPConfig(path string) ([]ServerConfig, error) {
 	return out, nil
 }
 
-// EnsureBuiltinExa 幂等地确保 [mcp_servers.exa] 段存在：
-//   - 文件不存在：建目录（0700）并以手写带注释文本新建（0600）；
-//   - 文件存在但缺 exa 段：追加该段（保证换行分隔），保留原文件其余内容；
-//   - 已有 exa 段（哪怕 enabled=false 或改过 URL）：一律不覆盖，直接返回。
+// EnsureSection 幂等地确保 [mcp_servers.<id>] 段存在（预置模板由调用方注入）：
+//   - 文件不存在：建目录（0700）并以 newFileText 新建（0600）；
+//   - 文件存在但缺该段：追加 appendText（保证换行分隔），保留原文件其余内容；
+//   - 已有该段（哪怕 enabled=false 或改过 URL）：一律不覆盖，直接返回。
 //
 // 解析失败只报错返回，绝不覆盖原文件。
-func EnsureBuiltinExa(path string) error {
+func EnsureSection(path, id, newFileText, appendText string) error {
 	dir := filepath.Dir(path)
 	if _, err := os.Stat(path); err != nil {
 		if !os.IsNotExist(err) {
@@ -136,7 +109,7 @@ func EnsureBuiltinExa(path string) error {
 				return fmt.Errorf("建配置目录失败: %w", merr)
 			}
 		}
-		if werr := os.WriteFile(path, []byte(exaSectionText), 0o600); werr != nil {
+		if werr := os.WriteFile(path, []byte(newFileText), 0o600); werr != nil {
 			return fmt.Errorf("写 MCP 配置失败: %w", werr)
 		}
 		return nil
@@ -149,7 +122,7 @@ func EnsureBuiltinExa(path string) error {
 	if err := toml.Unmarshal(raw, &fc); err != nil {
 		return fmt.Errorf("解析 MCP 配置失败: %w", err)
 	}
-	if _, ok := fc.MCPServers[builtinExaID]; ok {
+	if _, ok := fc.MCPServers[id]; ok {
 		return nil
 	}
 	f, ferr := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
@@ -160,9 +133,9 @@ func EnsureBuiltinExa(path string) error {
 	if cerr := f.Chmod(0o600); cerr != nil {
 		return fmt.Errorf("改 MCP 配置权限失败: %w", cerr)
 	}
-	text := exaAppendText
+	text := appendText
 	if len(raw) == 0 {
-		text = strings.TrimPrefix(exaAppendText, "\n")
+		text = strings.TrimPrefix(appendText, "\n")
 	} else if raw[len(raw)-1] != '\n' {
 		text = "\n" + text
 	}
@@ -170,12 +143,4 @@ func EnsureBuiltinExa(path string) error {
 		return fmt.Errorf("追加 MCP 配置失败: %w", werr)
 	}
 	return nil
-}
-
-// LoadOrEnsure 先幂等写入内置 Exa 预设，再整文件解析。
-func LoadOrEnsure(path string) ([]ServerConfig, error) {
-	if err := EnsureBuiltinExa(path); err != nil {
-		return nil, err
-	}
-	return LoadMCPConfig(path)
 }

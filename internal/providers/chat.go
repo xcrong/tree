@@ -8,37 +8,20 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/xcrong/tree/internal/logging"
 )
 
 // ChatProvider 是 OpenAI Chat Completion 真实现。
 // 坑：tool_calls 按 index 拼 arguments。
 type ChatProvider struct {
-	BaseURL       string
-	Model         string
-	APIKey        string
-	HTTP          *http.Client
-	ModelProfiles []ModelProfile
+	baseProvider
 }
 
 func NewChatProvider(baseURL, model, apiKey string, client *http.Client) *ChatProvider {
-	return &ChatProvider{BaseURL: strings.TrimRight(baseURL, "/"), Model: model, APIKey: apiKey, HTTP: client}
-}
-
-func (p *ChatProvider) Kind() string      { return "chat" }
-func (p *ChatProvider) ModelName() string { return p.Model }
-
-// profileFor 取该模型档案（精确匹配），找不到回 nil。
-func (p *ChatProvider) profileFor(model string) *ModelProfile {
-	return profileForModel(p.ModelProfiles, model)
+	return &ChatProvider{baseProvider: newBaseProvider("chat", baseURL, model, apiKey, client)}
 }
 
 func (p *ChatProvider) endpoint() string {
-	if strings.HasSuffix(p.BaseURL, "/chat/completions") {
-		return p.BaseURL
-	}
-	return p.BaseURL + "/chat/completions"
+	return p.endpointFor("/chat/completions")
 }
 
 type chatToolCall struct {
@@ -119,15 +102,7 @@ func toChatRequest(model string, req ChatReq) chatRequest {
 			}
 			if role == "system" {
 				// system 不带图：whitelist 保持，image 直接跳过，恒走字符串。
-				var texts []string
-				for _, b := range m.Blocks {
-					if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "reasoning_summary" || b.Kind == "dispatch" || b.Kind == "done" {
-						texts = append(texts, b.Text)
-					} else if b.Kind == "compact" {
-						texts = append(texts, CompactPromptText(b))
-					}
-				}
-				out.Messages = append(out.Messages, chatMessage{Role: role, Content: strings.Join(texts, "")})
+				out.Messages = append(out.Messages, chatMessage{Role: role, Content: strings.Join(plainTextParts(m.Blocks, "text", "reasoning", "reasoning_summary", "dispatch", "done"), "")})
 				continue
 			}
 			// user 按块原序发射：文本系非空成块，image 非空成块；无图时保持字符串老形态。
@@ -234,23 +209,15 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 		f := false
 		cr.ParallelToolCalls = &f
 	}
-	body, err := json.Marshal(cr)
+	body, err := marshalStreamBody(ctx, "chat", p.endpoint(), model, start, req, cr)
 	if err != nil {
-		slog.ErrorContext(ctx, "chat 编码请求失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 200))
 		return Message{}, err
 	}
-	slog.DebugContext(ctx, "chat 请求", "endpoint", p.endpoint(), "model", model, "msgs", len(req.Messages), "tools", len(req.Tools), "payloadBytes", len(body))
 	headers := map[string]string{}
 	if p.APIKey != "" {
 		headers["Authorization"] = "Bearer " + p.APIKey
 	}
 	setSessionHeader(headers, req)
-	resp, err := postSSE(streamCtx, httpClientOrDefault(p.HTTP), p.endpoint(), headers, body)
-	if err != nil {
-		slog.ErrorContext(ctx, "chat 首字节失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
-		return Message{}, err
-	}
-	defer resp.Body.Close()
 
 	var text strings.Builder
 	var reasoning strings.Builder
@@ -259,7 +226,7 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 	// finishReason 是各 choice 的 finish_reason（stop/length/tool_calls/content_filter 等），
 	// 取最后一个非空值，只记日志不改行为。
 	var finishReason string
-	usage, scanErr := scanCollectUsage(streamCtx, resp.Body, sink, func(se sseEvent, emit func(StreamEvent)) {
+	usage, err := p.postAndScan(ctx, streamCtx, "chat", p.endpoint(), model, start, headers, body, sink, func(se sseEvent, emit func(StreamEvent)) {
 		data := strings.TrimSpace(se.Data)
 		if data == "" || data == "[DONE]" {
 			return
@@ -318,7 +285,7 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 			}
 		}
 	})
-	if err := streamErr(ctx, "chat", p.endpoint(), model, start, scanErr); err != nil {
+	if err != nil {
 		return Message{}, err
 	}
 	msg := Message{Role: "assistant"}

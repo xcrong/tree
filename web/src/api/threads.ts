@@ -7,6 +7,12 @@ export function upsertThread(list: Thread[], t: Thread): Thread[] {
   return list.some((x) => x.id === t.id) ? list.map((x) => (x.id === t.id ? t : x)) : [...list, t];
 }
 
+// replaceThread 已存在则整快照替换，不存在则丢弃（返回原引用以便 React 跳过重渲）。
+// 与 upsertThread 的区别：补拉/切换类回写只认已在列表中的会话，幽灵 id 不入列。
+export function replaceThread(list: Thread[], t: Thread): Thread[] {
+  return list.some((x) => x.id === t.id) ? list.map((x) => (x.id === t.id ? t : x)) : list;
+}
+
 // 筐下全量拉取：Branch.threadIds 只装顶层 Thread，子会话在 parent.children 里，
 // 必须二次 fan-out 拉子会话，否则刷新/切筐即丢 SubThread。
 // boot 首屏与切筐两处原来各抄一份，这里收敛一处。

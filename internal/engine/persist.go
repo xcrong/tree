@@ -176,27 +176,33 @@ func (e *Engine) Sync() error {
 	return firstErr
 }
 
+// persistConvLocked meta 重写 + 消息尾部追加/压实共用段（调用方须持有 e.mu）。
+// storeDir 为空直接跳过（老单测 no-op 口径不变）。
+func (e *Engine) persistConvLocked(id string, msgs []session.Message, saveMeta func() error) error {
+	if e.storeDir == "" {
+		return nil
+	}
+	if err := saveMeta(); err != nil {
+		return err
+	}
+	return e.persistTailLocked(id, msgs)
+}
+
 // persistThreadLocked 落盘单个主会话：meta.json 重写 + 消息尾部追加/压实。
 // 调用方须持有 e.mu；返回落盘错误（Sync 汇总用，单点 save 只 warn）。
 func (e *Engine) persistThreadLocked(t *session.Thread) error {
-	if e.storeDir == "" || t == nil {
+	if t == nil {
 		return nil
 	}
-	if err := session.SaveThreadMeta(e.storeDir, *t); err != nil {
-		return err
-	}
-	return e.persistTailLocked(t.ID, t.Messages)
+	return e.persistConvLocked(t.ID, t.Messages, func() error { return session.SaveThreadMeta(e.storeDir, *t) })
 }
 
 // persistSubThreadLocked 落盘单个子会话，口径与 persistThreadLocked 一致。
 func (e *Engine) persistSubThreadLocked(s *session.SubThread) error {
-	if e.storeDir == "" || s == nil {
+	if s == nil {
 		return nil
 	}
-	if err := session.SaveSubThreadMeta(e.storeDir, *s); err != nil {
-		return err
-	}
-	return e.persistTailLocked(s.ID, s.Messages)
+	return e.persistConvLocked(s.ID, s.Messages, func() error { return session.SaveSubThreadMeta(e.storeDir, *s) })
 }
 
 // persistTailLocked 追加内存中尚未落盘的消息尾部（调用方须持有 e.mu）。
@@ -224,15 +230,20 @@ func (e *Engine) persistTailLocked(id string, msgs []session.Message) error {
 	return nil
 }
 
+// saveConvLocked 单点落盘共用尾段：失败只 warn（label 区分主/子会话原文），永不崩业务。
+func (e *Engine) saveConvLocked(id string, persistErr error, label string) {
+	if persistErr != nil {
+		slog.Warn(label+"落盘失败", "thread", id, "err", logging.ErrText(persistErr, 200))
+	}
+}
+
 // saveThreadLocked 主会话变异点后同步落盘。调用方须持有 e.mu；
 // storeDir 为空时 no-op；失败只 warn，永不崩业务。
 func (e *Engine) saveThreadLocked(t *session.Thread) {
 	if t == nil {
 		return
 	}
-	if err := e.persistThreadLocked(t); err != nil {
-		slog.Warn("主会话落盘失败", "thread", t.ID, "err", logging.ErrText(err, 200))
-	}
+	e.saveConvLocked(t.ID, e.persistThreadLocked(t), "主会话")
 }
 
 // saveSubThreadLocked 子会话变异点后同步落盘，口径与 saveThreadLocked 一致。
@@ -240,7 +251,5 @@ func (e *Engine) saveSubThreadLocked(s *session.SubThread) {
 	if s == nil {
 		return
 	}
-	if err := e.persistSubThreadLocked(s); err != nil {
-		slog.Warn("子会话落盘失败", "thread", s.ID, "err", logging.ErrText(err, 200))
-	}
+	e.saveConvLocked(s.ID, e.persistSubThreadLocked(s), "子会话")
 }

@@ -12,7 +12,7 @@
 // prefers-color-scheme 回落块接管，无需 JS 监听）；main.tsx 首屏先调 initTheme 防闪.
 
 import { useEffect, useId, useRef, useState, type ChangeEvent } from "react";
-import type { ContextInfo, GitStatusInfo, ProviderInfo, Status, ThreadUsage } from "../types";
+import type { ContextInfo, GitStatusInfo, ProviderInfo, Status, StatusInfo, ThreadUsage } from "../types";
 import { profileThinkingOptions, thinkingOptionsForModel } from "../thinking";
 import { normalizeUsage } from "../utils/usage";
 import { StatusBlock } from "./PixelBlock";
@@ -72,13 +72,6 @@ async function copyText(text: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-export interface StatusInfo {
-  provider: string;
-  model: string;
-  thinkingEffort: string;
-  backend: string;
 }
 
 // 状态栏用量即 Thread 元数据 usage（累计值）：空=未产生用量，展示占位“—”。

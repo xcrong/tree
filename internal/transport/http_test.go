@@ -318,10 +318,6 @@ func (f *fakeStore) ContextUsage(threadID string) (session.ContextUsage, error) 
 	return session.ContextUsage{}, nil
 }
 
-func (f *fakeStore) Prompt(_ context.Context, threadID, text string) (string, error) {
-	return f.PromptBlocks(context.Background(), threadID, []BlockInput{{Kind: "text", Text: text}})
-}
-
 // PromptBlocks 仿 engine 口径：按 inputs 文档顺序组块
 // （image 块 Name=attID，Args=经 OpenAttachment 反查的 mime）；附件非法报含附件/图片的错。
 func (f *fakeStore) PromptBlocks(_ context.Context, threadID string, inputs []BlockInput) (string, error) {
@@ -526,8 +522,6 @@ func (f *fakeStore) ArchiveSubThread(subID string, archived bool) error {
 	return nil
 }
 
-func (f *fakeStore) Subscribe() <-chan Event { return f.bus.Subscribe() }
-
 func (f *fakeStore) ListThreads(includeArchived bool) []session.Thread {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -552,10 +546,6 @@ func (f *fakeStore) ListSubThreads(includeArchived bool) []session.SubThread {
 		out = append(out, *s)
 	}
 	return out
-}
-
-func (f *fakeStore) SetThreadProvider(threadID, providerID, model string) error {
-	return f.SetThreadProviderWithEffort(threadID, providerID, model, nil)
 }
 
 // SetThreadProviderWithEffort 仿 engine 原子口径：全部校验先于改存量，
@@ -611,8 +601,6 @@ func (f *fakeStore) SetThreadThinkingEffort(threadID, effort string) error {
 	}
 	return fmt.Errorf("Thread %s 不存在", threadID)
 }
-
-func (f *fakeStore) LoadThreads(includeArchived bool) error { return nil }
 
 func (f *fakeStore) SetDraft(threadID, draft string) error {
 	f.mu.Lock()
@@ -950,5 +938,16 @@ func TestHTTPEventsSSE(t *testing.T) {
 		case <-dead:
 			t.Fatal("SSE 收不到事件")
 		}
+	}
+}
+
+// TestStatusForCurrentPhrase 锁定 statusFor 收窄：裸「当前」不再判 409（旧误判），
+// 仅「当前供应商」不可删一类冲突仍判 409。
+func TestStatusForCurrentPhrase(t *testing.T) {
+	if got := statusFor(fmt.Errorf("当前路径不是目录")); got != http.StatusBadRequest {
+		t.Fatalf("含「当前」但非冲突应 400，实际 %d", got)
+	}
+	if got := statusFor(fmt.Errorf("当前供应商 a 不可删")); got != http.StatusConflict {
+		t.Fatalf("当前供应商不可删应 409，实际 %d", got)
 	}
 }

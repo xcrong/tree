@@ -3,6 +3,7 @@ package providers
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -245,6 +246,86 @@ func setSessionHeader(headers map[string]string, req ChatReq) {
 	if id := strings.TrimSpace(req.SessionID); id != "" {
 		headers["x-session-id"] = id
 	}
+}
+
+// baseProvider 是三协议外壳共用基座：公共字段与 Kind/ModelName/profileFor/endpoint 拼装。
+// 协议内核（鉴权头形态、thinking 形状、usage 归一、call-id 处理）仍留在各协议文件。
+type baseProvider struct {
+	BaseURL       string
+	Model         string
+	APIKey        string
+	HTTP          *http.Client
+	ModelProfiles []ModelProfile
+	kind          string
+}
+
+// newBaseProvider 组装基座（BaseURL 去尾斜杠，与旧三构造器同口径）。
+func newBaseProvider(kind, baseURL, model, apiKey string, client *http.Client) baseProvider {
+	return baseProvider{kind: kind, BaseURL: strings.TrimRight(baseURL, "/"), Model: model, APIKey: apiKey, HTTP: client}
+}
+
+// Kind 返回协议名（chat|anthropic|responses，构造时钉死）。
+func (b *baseProvider) Kind() string { return b.kind }
+
+// ModelName 返回构造时钉死的模型名。
+func (b *baseProvider) ModelName() string { return b.Model }
+
+// profileFor 取该模型档案（精确匹配），找不到回 nil。
+func (b *baseProvider) profileFor(model string) *ModelProfile {
+	return profileForModel(b.ModelProfiles, model)
+}
+
+// endpointFor 拼协议端点：BaseURL 已带该后缀时原样用，否则追加。
+func (b *baseProvider) endpointFor(suffix string) string {
+	if strings.HasSuffix(b.BaseURL, suffix) {
+		return b.BaseURL
+	}
+	return b.BaseURL + suffix
+}
+
+// plainTextParts 把块序列抽成纯文本片段：compact 块走 CompactPromptText 正文，
+// 其余仅 kinds 命中的块取 Text（调用方按协议口径自选连接符）。
+func plainTextParts(blocks []Block, kinds ...string) []string {
+	want := make(map[string]bool, len(kinds))
+	for _, k := range kinds {
+		want[k] = true
+	}
+	var parts []string
+	for _, b := range blocks {
+		if b.Kind == "compact" {
+			parts = append(parts, CompactPromptText(b))
+		} else if want[b.Kind] {
+			parts = append(parts, b.Text)
+		}
+	}
+	return parts
+}
+
+// marshalStreamBody 编码流式请求体并打请求级日志（三协议共用口径：只记端点/模型/计数，不记 payload）。
+func marshalStreamBody(ctx context.Context, label, endpoint, model string, start time.Time, req ChatReq, payload any) ([]byte, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		slog.ErrorContext(ctx, label+" 编码请求失败", "endpoint", endpoint, "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 200))
+		return nil, err
+	}
+	slog.DebugContext(ctx, label+" 请求", "endpoint", endpoint, "model", model, "msgs", len(req.Messages), "tools", len(req.Tools), "payloadBytes", len(body))
+	return body, nil
+}
+
+// postAndScan 三协议发流共用尾段：postSSE 首字节 → scanCollectUsage → streamErr 口径。
+// label 为协议名（日志前缀与 "SSE 解析失败" 文案与旧各文件逐字一致）。
+func (b *baseProvider) postAndScan(ctx context.Context, streamCtx context.Context, label, endpoint, model string, start time.Time, headers map[string]string, body []byte, sink func(StreamEvent), parse func(se sseEvent, emit func(StreamEvent))) (Usage, error) {
+	resp, err := postSSE(streamCtx, httpClientOrDefault(b.HTTP), endpoint, headers, body)
+	if err != nil {
+		slog.ErrorContext(ctx, label+" 首字节失败", "endpoint", endpoint, "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
+		return Usage{}, err
+	}
+	defer resp.Body.Close()
+	usage, scanErr := scanCollectUsage(streamCtx, resp.Body, sink, parse)
+	if err := streamErr(ctx, label, endpoint, model, start, scanErr); err != nil {
+		return Usage{}, err
+	}
+	return usage, nil
 }
 
 // effectiveModel 请求模型优先：ChatReq.Model 非空时用它代替构造时钉死的 model。

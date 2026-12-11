@@ -126,13 +126,14 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 		kindMap[session.ThreadKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model}
 	}
 	eng.SetKindProviderDefaults(kindMap)
-	// MCP 远程工具：独立配置 ~/.config/tree/mcp.toml（不存在时幂等写入内置 Exa 预设）。
+	// MCP 远程工具：独立配置 ~/.config/tree/mcp.toml（不存在时幂等写入内置 Exa 预设，种子在 cmd 层）。
 	// 任何失败只 warn 后无 MCP 启动，绝不阻断服务。
 	mcpMgr := mcp.NewManager()
+	mcpMgr.SetServerReadOnlyTools(exaMCPServerID, exaMCPReadOnlyTools...)
 	var mcpCfgs []mcp.ServerConfig
 	if mcpPath, perr := mcp.DefaultMCPConfigPath(); perr != nil {
 		slog.Warn("MCP 配置路径获取失败，跳过 MCP", "err", logging.ErrText(perr, 200))
-	} else if cfgs, lerr := mcp.LoadOrEnsure(mcpPath); lerr != nil {
+	} else if cfgs, lerr := ensureBuiltinExaMCP(mcpPath); lerr != nil {
 		slog.Warn("MCP 配置加载失败，跳过 MCP", "path", mcpPath, "err", logging.ErrText(lerr, 200))
 	} else {
 		mcpCfgs = cfgs

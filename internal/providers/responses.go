@@ -8,37 +8,20 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/xcrong/tree/internal/logging"
 )
 
 // ResponsesProvider 是 OpenAI Responses 真实现。
 // 坑：区分 id（item） vs call_id（调用），tool 输出必须用 call_id。
 type ResponsesProvider struct {
-	BaseURL       string
-	Model         string
-	APIKey        string
-	HTTP          *http.Client
-	ModelProfiles []ModelProfile
+	baseProvider
 }
 
 func NewResponsesProvider(baseURL, model, apiKey string, client *http.Client) *ResponsesProvider {
-	return &ResponsesProvider{BaseURL: strings.TrimRight(baseURL, "/"), Model: model, APIKey: apiKey, HTTP: client}
-}
-
-func (p *ResponsesProvider) Kind() string      { return "responses" }
-func (p *ResponsesProvider) ModelName() string { return p.Model }
-
-// profileFor 取该模型档案（精确匹配），找不到回 nil。
-func (p *ResponsesProvider) profileFor(model string) *ModelProfile {
-	return profileForModel(p.ModelProfiles, model)
+	return &ResponsesProvider{baseProvider: newBaseProvider("responses", baseURL, model, apiKey, client)}
 }
 
 func (p *ResponsesProvider) endpoint() string {
-	if strings.HasSuffix(p.BaseURL, "/responses") {
-		return p.BaseURL
-	}
-	return p.BaseURL + "/responses"
+	return p.endpointFor("/responses")
 }
 
 func toResponsesInput(req ChatReq) []any {
@@ -105,17 +88,9 @@ func toResponsesInput(req ChatReq) []any {
 			}
 			if role == "system" {
 				// system 不带图：只收文本系，恒走单 input_text 数组。
-				var texts []string
-				for _, b := range m.Blocks {
-					if b.Kind == "text" || b.Kind == "reasoning" || b.Kind == "reasoning_summary" || b.Kind == "dispatch" || b.Kind == "done" {
-						texts = append(texts, b.Text)
-					} else if b.Kind == "compact" {
-						texts = append(texts, CompactPromptText(b))
-					}
-				}
 				input = append(input, map[string]any{
 					"type": "message", "role": role,
-					"content": []any{map[string]any{"type": "input_text", "text": strings.Join(texts, "")}},
+					"content": []any{map[string]any{"type": "input_text", "text": strings.Join(plainTextParts(m.Blocks, "text", "reasoning", "reasoning_summary", "dispatch", "done"), "")}},
 				})
 				continue
 			}
@@ -222,23 +197,15 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	if len(tools) > 0 {
 		payload["tools"] = tools
 	}
-	body, err := json.Marshal(payload)
+	body, err := marshalStreamBody(ctx, "responses", p.endpoint(), model, start, req, payload)
 	if err != nil {
-		slog.ErrorContext(ctx, "responses 编码请求失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 200))
 		return Message{}, err
 	}
-	slog.DebugContext(ctx, "responses 请求", "endpoint", p.endpoint(), "model", model, "msgs", len(req.Messages), "tools", len(req.Tools), "payloadBytes", len(body))
 	headers := map[string]string{}
 	if p.APIKey != "" {
 		headers["Authorization"] = "Bearer " + p.APIKey
 	}
 	setSessionHeader(headers, req)
-	resp, err := postSSE(streamCtx, httpClientOrDefault(p.HTTP), p.endpoint(), headers, body)
-	if err != nil {
-		slog.ErrorContext(ctx, "responses 首字节失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
-		return Message{}, err
-	}
-	defer resp.Body.Close()
 
 	var text strings.Builder
 	accByItem := map[string]*responsesFuncAcc{}
@@ -272,7 +239,7 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			}
 		}
 	}
-	usage, scanErr := scanCollectUsage(streamCtx, resp.Body, sink, func(se sseEvent, emit func(StreamEvent)) {
+	usage, err := p.postAndScan(ctx, streamCtx, "responses", p.endpoint(), model, start, headers, body, sink, func(se sseEvent, emit func(StreamEvent)) {
 		evType := se.Name
 		data := strings.TrimSpace(se.Data)
 		if data == "" || data == "[DONE]" {
@@ -362,7 +329,7 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			}
 		}
 	})
-	if err := streamErr(ctx, "responses", p.endpoint(), model, start, scanErr); err != nil {
+	if err != nil {
 		return Message{}, err
 	}
 	msg := Message{Role: "assistant"}

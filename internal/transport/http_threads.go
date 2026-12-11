@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +20,27 @@ func (s *Server) resolveThread(id string) (threadDTO, bool) {
 		return toSubThread(st), true
 	}
 	return threadDTO{}, false
+}
+
+// threadExists 判会话存在（主/子共用 th_ 序列；upload/download 只需存在性，不走 DTO 全量转换）。
+func (s *Server) threadExists(id string) bool {
+	if _, ok := s.eng.GetThread(id); ok {
+		return true
+	}
+	_, ok := s.eng.GetSubThread(id)
+	return ok
+}
+
+// dispatchByKind 按主/子分发删除/归档类动作（先主后子，与 resolveThread 同序）；
+// 不存在回中文错（statusFor 映射 404，文案口径不变）。
+func (s *Server) dispatchByKind(id string, onThread, onSub func(string) error) error {
+	if _, ok := s.eng.GetThread(id); ok {
+		return onThread(id)
+	}
+	if _, ok := s.eng.GetSubThread(id); ok {
+		return onSub(id)
+	}
+	return fmt.Errorf("Thread %s 不存在", id)
 }
 
 // listBranches 列项目筐（无归档态，全量）。
@@ -187,49 +209,39 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dto)
 }
 
+// submitBlocks 是 prompt/steer 共用骨架：解 blocks（缺即 400）→ submit → {taskId}。
+func (s *Server) submitBlocks(submit func(ctx context.Context, id string, blocks []BlockInput) (string, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		var req struct {
+			Blocks []BlockInput `json:"blocks"`
+		}
+		if !decodeBody(w, r, &req) {
+			return
+		}
+		// 无兼容：只收有序 blocks；缺 blocks 即 400（未知键直接忽略）。
+		if len(req.Blocks) == 0 {
+			writeErr(w, r, http.StatusBadRequest, fmt.Errorf("blocks 为空：至少一段非空文本或一个合法附件图片"))
+			return
+		}
+		taskID, err := submit(r.Context(), id, req.Blocks)
+		if err != nil {
+			writeErr(w, r, statusFor(err), err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"taskId": taskID})
+	}
+}
+
 func (s *Server) prompt(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	var req struct {
-		Blocks []BlockInput `json:"blocks"`
-	}
-	if !decodeBody(w, r, &req) {
-		return
-	}
-	// 无兼容：只收有序 blocks；缺 blocks 即 400（未知键直接忽略）。
-	if len(req.Blocks) == 0 {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("blocks 为空：至少一段非空文本或一个合法附件图片"))
-		return
-	}
-	taskID, err := s.eng.PromptBlocks(r.Context(), id, req.Blocks)
-	if err != nil {
-		writeErr(w, r, statusFor(err), err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"taskId": taskID})
+	s.submitBlocks(s.eng.PromptBlocks)(w, r)
 }
 
 // steer 空挡插入：收有序 blocks（同 prompt 口径），调 eng.SteerBlocks。
 // 空闲行为同 prompt（200 新 taskId）；跑中只追加落盘（200 空 taskId），当前 loop 在下一迭代边界消费，不 cancel。
 // 缺 blocks 400，校验/映射口径同 prompt。
 func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	var req struct {
-		Blocks []BlockInput `json:"blocks"`
-	}
-	if !decodeBody(w, r, &req) {
-		return
-	}
-	// 无兼容：只收有序 blocks；缺 blocks 即 400（未知键直接忽略）。
-	if len(req.Blocks) == 0 {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("blocks 为空：至少一段非空文本或一个合法附件图片"))
-		return
-	}
-	taskID, err := s.eng.SteerBlocks(r.Context(), id, req.Blocks)
-	if err != nil {
-		writeErr(w, r, statusFor(err), err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"taskId": taskID})
+	s.submitBlocks(s.eng.SteerBlocks)(w, r)
 }
 
 // uploadAttachment 上传单张图片：POST /api/threads/{id}/attachments
@@ -238,11 +250,9 @@ func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 // （经 session.SaveAttachment 配额口径）；成功 201 {attId,mime,size,url}。
 func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, ok := s.eng.GetThread(id); !ok {
-		if _, ok := s.eng.GetSubThread(id); !ok {
-			writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
-			return
-		}
+	if !s.threadExists(id) {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+		return
 	}
 	// multipart 开销上浮：6MB 截断，超限由尺寸口径转 400。
 	r.Body = http.MaxBytesReader(w, r.Body, 6<<20)
@@ -305,11 +315,9 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 func (s *Server) downloadAttachment(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	attID := r.PathValue("attId")
-	if _, ok := s.eng.GetThread(id); !ok {
-		if _, ok := s.eng.GetSubThread(id); !ok {
-			writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
-			return
-		}
+	if !s.threadExists(id) {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+		return
 	}
 	data, mime, err := session.OpenAttachment(s.eng.StoreDir(), id, attID)
 	if err != nil {
@@ -364,23 +372,11 @@ func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) removeThread(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, ok := s.eng.GetThread(id); ok {
-		if err := s.eng.DeleteThread(id); err != nil {
-			writeErr(w, r, statusFor(err), err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{})
+	if err := s.dispatchByKind(id, s.eng.DeleteThread, s.eng.DeleteSubThread); err != nil {
+		writeErr(w, r, statusFor(err), err)
 		return
 	}
-	if _, ok := s.eng.GetSubThread(id); ok {
-		if err := s.eng.DeleteSubThread(id); err != nil {
-			writeErr(w, r, statusFor(err), err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{})
-		return
-	}
-	writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
 func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
@@ -391,23 +387,14 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	if _, ok := s.eng.GetThread(id); ok {
-		if err := s.eng.ArchiveThread(id, req.Archived); err != nil {
-			writeErr(w, r, statusFor(err), err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{})
+	err := s.dispatchByKind(id,
+		func(tid string) error { return s.eng.ArchiveThread(tid, req.Archived) },
+		func(sid string) error { return s.eng.ArchiveSubThread(sid, req.Archived) })
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
 		return
 	}
-	if _, ok := s.eng.GetSubThread(id); ok {
-		if err := s.eng.ArchiveSubThread(id, req.Archived); err != nil {
-			writeErr(w, r, statusFor(err), err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{})
-		return
-	}
-	writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
 // setThreadProvider 只改主会话显式（底栏用）：provider 为空且 model 非空 400；子会话 400 去设置 Subagents。
@@ -445,6 +432,15 @@ func (s *Server) setThreadProvider(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dto)
 }
 
+// rawDraftString 把请求体 draft 原值归一为落盘字符串：缺省/空/null=清除，其余原样透传。
+func rawDraftString(raw json.RawMessage) string {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return ""
+	}
+	return string(raw)
+}
+
 // setDraft 写该会话未发送输入草稿：PUT /api/threads/{id}/draft {draft: Doc|null}。
 // draft 为 TipTap Doc JSON 对象，null/缺省=清除；Thread/SubThread 共用 th_ 序列。
 // 存的是输入态（文本+已上传图片引用），未上传完的本地 blob 图前端不发（重载也恢复不了 File）。
@@ -457,11 +453,7 @@ func (s *Server) setDraft(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	raw := strings.TrimSpace(string(req.Draft))
-	draftStr := ""
-	if raw != "" && raw != "null" {
-		draftStr = string(req.Draft)
-	}
+	draftStr := rawDraftString(req.Draft)
 	if err := s.eng.SetDraft(id, draftStr); err != nil {
 		writeErr(w, r, statusFor(err), err)
 		return

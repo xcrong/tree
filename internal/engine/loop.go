@@ -117,6 +117,100 @@ func (e *Engine) nextThreadID() string {
 	return fmt.Sprintf("th_%d", e.idSeq.Add(1))
 }
 
+// convHandle 是 Thread/SubThread 在 e.mu 内的统一操作面（内部 adapter）：
+// 字段指针直达会话本体，save 闭包保留原 saveThread/SubThreadLocked 落盘口径，
+// 调用方须持有 e.mu（与 save*Locked 同约定）。
+type convHandle struct {
+	id       string
+	isSub    bool
+	kind     session.ThreadKind
+	msgs     *[]session.Message
+	status   *session.Status
+	summary  *string
+	draft    *string
+	ws       []session.Workspace
+	parentID string
+	branchID string
+	save     func()
+}
+
+// convLocked 按 ID 取统一句柄（调用方须持有 e.mu）；不存在回 ok=false。
+func (e *Engine) convLocked(id string) (convHandle, bool) {
+	if t, ok := e.threads[id]; ok {
+		return convHandle{id: id, kind: t.Kind, msgs: &t.Messages, status: &t.Status, summary: &t.Summary, draft: &t.Draft, ws: t.Workspaces, branchID: t.BranchID, save: func() { e.saveThreadLocked(t) }}, true
+	}
+	if s, ok := e.subThreads[id]; ok {
+		return convHandle{id: id, isSub: true, kind: s.Kind, msgs: &s.Messages, status: &s.Status, summary: &s.Summary, draft: &s.Draft, ws: s.Workspaces, parentID: s.ParentThreadID, branchID: s.BranchID, save: func() { e.saveSubThreadLocked(s) }}, true
+	}
+	return convHandle{}, false
+}
+
+// appendMessageLocked 归档封存守卫 + 追加一条消息 + 落盘（appendAssistant/appendToolResult 共用）。
+func (e *Engine) appendMessageLocked(h convHandle, m session.Message) bool {
+	if *h.status == session.StatusArchived {
+		return false
+	}
+	*h.msgs = append(*h.msgs, m)
+	h.save()
+	return true
+}
+
+// setArchivedLocked 置会话 archived/pending 并落盘（ArchiveThread/SubThread 共用），回是否真变了。
+func (e *Engine) setArchivedLocked(id string, want session.Status) bool {
+	h, ok := e.convLocked(id)
+	if !ok || *h.status == want {
+		return false
+	}
+	*h.status = want
+	h.save()
+	return true
+}
+
+// deleteConvsLocked 从各内存表摘除会话（调用方须持有 e.mu）；落盘目录由 deleteDirsLocked 另删。
+func (e *Engine) deleteConvsLocked(ids ...string) {
+	for _, id := range ids {
+		delete(e.persisted, id)
+		delete(e.cancels, id)
+		delete(e.running, id)
+		delete(e.locks, id)
+		delete(e.threads, id)
+		delete(e.subThreads, id)
+	}
+}
+
+// deleteDirsLocked 逐个删会话落盘目录并汇总首错（调用方须持有 e.mu；storeDir 空时跳过）。
+func (e *Engine) deleteDirsLocked(ids []string) error {
+	if e.storeDir == "" {
+		return nil
+	}
+	var firstErr error
+	for _, id := range ids {
+		if err := session.DeleteThreadDir(e.storeDir, id); err != nil {
+			slog.Warn("会话删盘失败", "thread", id, "err", logging.ErrText(err, 200))
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
+// detachSubLocked 把子会话从父 Thread.Children 摘除并落盘父会话（删除收尾共用，调用方须持有 e.mu）。
+func (e *Engine) detachSubLocked(subID, parentID string) {
+	p, ok := e.threads[parentID]
+	if !ok {
+		return
+	}
+	kept := make([]string, 0, len(p.Children))
+	for _, cid := range p.Children {
+		if cid != subID {
+			kept = append(kept, cid)
+		}
+	}
+	p.Children = kept
+	e.saveThreadLocked(p)
+}
+
 // threadLock 取单 Thread 串行锁（Thread 与子会话共用一套锁表，统一 th_ 前缀不区分）。
 func (e *Engine) threadLock(id string) *sync.Mutex {
 	e.mu.Lock()
@@ -238,29 +332,10 @@ func (e *Engine) DeleteThread(threadID string) error {
 		}
 	}
 	e.cancelDFS(threadID)
-	var firstErr error
-	if e.storeDir != "" {
-		for _, id := range order {
-			if err := session.DeleteThreadDir(e.storeDir, id); err != nil {
-				slog.Warn("会话删盘失败", "thread", id, "err", logging.ErrText(err, 200))
-				if firstErr == nil {
-					firstErr = err
-				}
-			}
-		}
-	}
-	for _, id := range order {
-		delete(e.persisted, id)
-	}
+	firstErr := e.deleteDirsLocked(order)
 	branchID := t.BranchID
 	e.detachThreadFromBranchLocked(threadID)
-	for _, id := range order {
-		delete(e.cancels, id)
-		delete(e.running, id)
-		delete(e.locks, id)
-		delete(e.threads, id)
-		delete(e.subThreads, id)
-	}
+	e.deleteConvsLocked(order...)
 	parentOf := make(map[string]string, len(order))
 	parentOf[threadID] = ""
 	for _, cid := range order {
@@ -298,45 +373,18 @@ func (e *Engine) DeleteSubThread(subID string) error {
 		cancel()
 	}
 	parentID := s.ParentThreadID
+	branchID := s.BranchID
+	var delErr error
 	if e.storeDir != "" {
 		if err := session.DeleteThreadDir(e.storeDir, subID); err != nil {
 			slog.Warn("子会话删盘失败", "thread", subID, "err", logging.ErrText(err, 200))
-			delete(e.cancels, subID)
-			delete(e.running, subID)
-			delete(e.locks, subID)
-			delete(e.persisted, subID)
-			delete(e.subThreads, subID)
-			if p, ok := e.threads[parentID]; ok {
-				kept := make([]string, 0, len(p.Children))
-				for _, cid := range p.Children {
-					if cid != subID {
-						kept = append(kept, cid)
-					}
-				}
-				p.Children = kept
-				e.saveThreadLocked(p)
-			}
-			e.bus.Publish(transport.Event{Type: transport.EventThreadDeleted, ThreadID: subID, ParentThreadID: parentID, BranchID: s.BranchID})
-			return err
+			delErr = err
 		}
 	}
-	delete(e.cancels, subID)
-	delete(e.running, subID)
-	delete(e.locks, subID)
-	delete(e.persisted, subID)
-	delete(e.subThreads, subID)
-	if p, ok := e.threads[parentID]; ok {
-		kept := make([]string, 0, len(p.Children))
-		for _, cid := range p.Children {
-			if cid != subID {
-				kept = append(kept, cid)
-			}
-		}
-		p.Children = kept
-		e.saveThreadLocked(p)
-	}
-	e.bus.Publish(transport.Event{Type: transport.EventThreadDeleted, ThreadID: subID, ParentThreadID: parentID, BranchID: s.BranchID})
-	return nil
+	e.deleteConvsLocked(subID)
+	e.detachSubLocked(subID, parentID)
+	e.bus.Publish(transport.Event{Type: transport.EventThreadDeleted, ThreadID: subID, ParentThreadID: parentID, BranchID: branchID})
+	return delErr
 }
 
 // ArchiveThread 标 archived/取消归档：归档中断本会话及子会话运行（子由各自 runLoop 落
@@ -384,19 +432,10 @@ func (e *Engine) ArchiveThread(threadID string, archived bool) error {
 	}
 	branchID := t.BranchID
 	changed := make([]string, 0, len(ids))
-	if t.Status != want {
-		t.Status = want
-		e.saveThreadLocked(t)
-		changed = append(changed, threadID)
-	}
-	for _, cid := range ids[1:] {
-		s, ok := e.subThreads[cid]
-		if !ok || s.Status == want {
-			continue
+	for _, id := range ids {
+		if e.setArchivedLocked(id, want) {
+			changed = append(changed, id)
 		}
-		s.Status = want
-		e.saveSubThreadLocked(s)
-		changed = append(changed, cid)
 	}
 	// 幂等：全部同态则不发事件（重复归档/取消归档按 no-op）。
 	if len(changed) == 0 {
@@ -431,8 +470,7 @@ func (e *Engine) ArchiveSubThread(subID string, archived bool) error {
 	if archived {
 		e.cancelDFS(subID)
 	}
-	s.Status = want
-	e.saveSubThreadLocked(s)
+	e.setArchivedLocked(subID, want)
 	e.bus.Publish(transport.Event{Type: transport.EventThreadArchived, ThreadID: subID, BranchID: s.BranchID, Payload: archived})
 	return nil
 }

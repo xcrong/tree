@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import type { Block, Branch, Message, Status, Thread } from "../types";
-import type { StatusInfo } from "../components/StatusBar";
 import { getThread, subscribeEvents } from "../api/client";
 import { isThreadGoneError } from "../components/tailDrafts";
 import { collectSubtreeIds, upsertThread } from "../api/threads";
@@ -81,7 +80,7 @@ export function useLiveFeed({
   threads,
   setThreads,
   setSelectedThreadId,
-  setStatus,
+  setBackendText,
   setBranches,
   setOpenBranchIds,
 }: {
@@ -90,7 +89,7 @@ export function useLiveFeed({
   threads: Thread[];
   setThreads: React.Dispatch<React.SetStateAction<Thread[]>>;
   setSelectedThreadId: React.Dispatch<React.SetStateAction<string>>;
-  setStatus: React.Dispatch<React.SetStateAction<StatusInfo>>;
+  setBackendText: React.Dispatch<React.SetStateAction<string>>;
   setBranches?: React.Dispatch<React.SetStateAction<Branch[]>>;
   setOpenBranchIds?: React.Dispatch<React.SetStateAction<string[]>>;
 }) {
@@ -273,14 +272,14 @@ export function useLiveFeed({
         if (t === "thread.turn_started") {
           dropPending(ev.threadId);
           setLiveMap((prev) => ({ ...prev, [ev.threadId]: { ...EMPTY_LIVE_BUF } }));
-          setStatus((s) => ({ ...s, backend: "running…" }));
+          setBackendText("running…");
           refreshOne(ev.threadId);
           return;
         }
         if (t === "thread.task_updated") {
           const p = ev.payload as unknown;
           if (typeof p === "string") {
-            if (p.trim() !== "") setStatus((s) => ({ ...s, backend: p }));
+            if (p.trim() !== "") setBackendText(p);
             return;
           }
           if (p && typeof p === "object") {
@@ -342,7 +341,7 @@ export function useLiveFeed({
         }
         if (t === "thread.tool_started") {
           const name = (ev.payload as unknown)?.toString?.() ?? "";
-          if (name) setStatus((s) => ({ ...s, backend: `tool: ${name}` }));
+          if (name) setBackendText(`tool: ${name}`);
           // 工具切换只清本轮 tool 参数残留，不清已流出的正文/思考：
           // 之前直接整块 EMPTY 会把看着的正文抽掉（高塌一下），完成态再长回来就是一跳。
           if (pending[ev.threadId]) pending[ev.threadId].tool = "";
@@ -446,9 +445,9 @@ export function useLiveFeed({
           setThreads((prev) =>
             prev.map((x) => (x.id === terminalTid ? { ...x, status: optimistic } : x)),
           );
-          if (t === "thread.completed") setStatus((s) => ({ ...s, backend: "connected（/api）" }));
-          else if (t === "thread.failed") setStatus((s) => ({ ...s, backend: "failed，见日志" }));
-          else setStatus((s) => ({ ...s, backend: "cancelled" }));
+          if (t === "thread.completed") setBackendText("connected（/api）");
+          else if (t === "thread.failed") setBackendText("failed，见日志");
+          else setBackendText("cancelled");
           // 原子交接：完成瞬间先留着 live（高度不塌），等全量回来再同帧清 live + 并历史。
           // 之前“先清 live 再异步拉全量”两帧：新会话首轮 live 一清就塌到只剩短历史
           //（max=0，scrollTop 被 clamp 到开头），全量长回来时还停在开头。
@@ -488,7 +487,7 @@ export function useLiveFeed({
       for (const h of timers) clearTimeout(h);
       off();
     };
-  }, [online, setThreads, setSelectedThreadId, setStatus, setBranches, setOpenBranchIds]);
+  }, [online, setThreads, setSelectedThreadId, setBackendText, setBranches, setOpenBranchIds]);
 
   return { liveMap, setLiveMap };
 }
