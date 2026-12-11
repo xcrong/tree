@@ -1,5 +1,5 @@
 .delta/
-/tree/
+/tree
 dist/
 .DS_Store
 *.log
