@@ -1,7 +1,7 @@
 // 统一底栏：全宽沉底，左状态右配置（VSCode 式）。
 // 左侧=当前上下文（后端状态圆点 + 模型组合选择 + 底栏容量树），右侧=全局配置（主题图标 + 设置齿轮）。
 // 容量树来自 GET /api/threads/{id}/context（App 轮询传入，本组件只展示）；树按钮展开就地小面板，
-// 面板上段看上下文构成，下段收累计输入/输出/Hit（UsageStats 只搬位置，计算口径不变）。
+// 面板上段看上下文构成，下段收累计输入/输出/Hit/缓存率（UsageStats 只搬位置，计算口径不变）。
 // 空闲 connected 不占文案只留圆点；running/失败/离线等才显示文字，避免文案跳动.
 // 选项全部来自后端 GET /api/providers（每个供应商 × 其有效模型列表，去重合并当前模型置首位；
 // 无档案的供应商仅一项“id / （默认）”），文案格式 `provider / model`；
@@ -94,6 +94,14 @@ export function formatCompact(n?: number): string {
   return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
 }
 
+// 缓存命中率：命中 / 输入总数（后端 InputTokens 已含 Hit，见 providers.Usage 口径），
+// 保留 1 位小数去尾 0；分母缺失/为 0 或命中未知返回 null（未知不冒充 0%）。
+export function formatCacheRate(cached?: number, input?: number): string | null {
+  if (cached == null || input == null || input <= 0) return null;
+  const pct = Math.min(100, Math.max(0, (cached / input) * 100));
+  return `${pct.toFixed(1).replace(/\.0$/, "")}%`;
+}
+
 function ArrowUpIcon() {
   return (
     <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -145,10 +153,13 @@ export function UsageStats({ usage }: { usage: UsageProp }) {  const { input, ou
   const hit = cached != null && cached !== 0 ? cached : undefined;
   const fresh = input != null && hit != null && input >= hit ? input - hit : input;
   const showHit = hit != null;
+  // 缓存率 = 命中 / 输入总数；命中为 0 时也显示 0%（Hit 量为 0 时隐藏，但比率仍是 0）。
+  const cacheRate = formatCacheRate(cached, input);
+  const rateText = cacheRate ? ` / 缓存命中率 ${cacheRate}` : "";
   const full =
     showHit && input != null
-      ? `输入 ${fresh ?? "—"}（共 ${input}，命中 ${hit} 已排除） / 输出 ${output ?? "—"}（累计，存 Thread 元数据）`
-      : `输入 ${fresh ?? input ?? "—"} / 输出 ${output ?? "—"}${showHit ? ` / 缓存命中 ${hit}` : ""}（累计，存 Thread 元数据）`;
+      ? `输入 ${fresh ?? "—"}（共 ${input}，命中 ${hit} 已排除） / 输出 ${output ?? "—"}${rateText}（累计，存 Thread 元数据）`
+      : `输入 ${fresh ?? input ?? "—"} / 输出 ${output ?? "—"}${showHit ? ` / 缓存命中 ${hit}` : ""}${rateText}（累计，存 Thread 元数据）`;
   return (
     <span className="status-item dim usage-stats" title={full} aria-label={full}>
       <span className="usage-item" title={showHit && input != null ? `输入 ${fresh}（共 ${input}，命中 ${hit} 已排除）` : `输入 ${fresh ?? "—"}`}>
@@ -163,6 +174,12 @@ export function UsageStats({ usage }: { usage: UsageProp }) {  const { input, ou
         <span className="usage-item" title={`缓存命中 ${hit}`}>
           <span className="usage-hit">Hit</span>
           <span>{formatCompact(hit)}</span>
+        </span>
+      )}
+      {cacheRate && (
+        <span className="usage-item" title={`缓存命中率 ${cacheRate}（命中 ${cached ?? "—"} / 输入共 ${input ?? "—"}）`}>
+          <span className="usage-hit">缓存率</span>
+          <span>{cacheRate}</span>
         </span>
       )}
     </span>
@@ -528,7 +545,7 @@ export default function StatusBar({
   onStop,
 }: {
   status: StatusInfo;
-  /** 选中会话累计用量（输入/输出/Hit）：不再常驻底栏，只由容量树面板透传给 UsageStats。 */
+  /** 选中会话累计用量（输入/输出/Hit/缓存率）：不再常驻底栏，只由容量树面板透传给 UsageStats。 */
   usage: UsageProp;
   /** 选中会话上下文容量（App 轮询 GET /api/threads/{id}/context），本组件只展示不拉取。 */
   context?: ContextInfo | null;
