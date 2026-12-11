@@ -7,8 +7,8 @@
 html, body, #root { height: 100%; }
 body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-primary); background: var(--tree-bg-base); }
 
-.app { display: grid; grid-template-columns: var(--tree-sidebar-width, 260px) 1fr; grid-template-rows: 1fr 36px; height: 100vh; }
-/* 统一底栏：状态栏全宽沉底（VSCode 式），侧栏只占首行；侧栏底部收归档过滤，不放全局设置。 */
+.app { display: grid; grid-template-columns: var(--tree-sidebar-width, 260px) 1fr; grid-template-rows: 1fr 36px; height: 100vh; height: 100dvh; }
+/* 统一底栏：状态栏全宽沉底（VSCode 式），侧栏只占首行；侧栏底部收归档过滤，设置入口在品牌行。 */
 
 /* ---- 侧栏 ---- */
 .sidebar { grid-column: 1; grid-row: 1; border-right: 1px solid var(--tree-border); background: var(--tree-bg-panel); display: flex; flex-direction: column; min-height: 0; min-width: 0; position: relative; }
@@ -38,7 +38,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .tree { flex: 1; overflow-y: auto; padding: var(--tree-space-2); display: flex; flex-direction: column; gap: var(--tree-space-1); }
 /* 项目图标位：只负责对齐，草方块（12×9 地块）由 PixelBlock.GrassBlock 出 */
 .branch-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
-/* 侧栏底部：只放过滤类操作（已归档切换 + 计数），全局设置/主题收进统一底栏右侧。 */
+/* 侧栏底部：只放过滤类操作（已归档切换 + 计数）；设置入口在品牌行，主题在设置通用区。 */
 .sidebar-foot { border-top: 1px solid var(--tree-border); padding: var(--tree-space-2) var(--tree-space-4); display: flex; align-items: center; gap: var(--tree-space-2); }
 .sidebar-foot .link { font-size: var(--tree-font-xs); }
 .sidebar-foot-count { margin-left: auto; font-size: var(--tree-font-2xs); color: var(--tree-text-dim); white-space: nowrap; }
@@ -383,10 +383,10 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .usage-item { display: inline-flex; gap: 3px; align-items: center; }
 .usage-item svg { display: block; flex-shrink: 0; }
 .usage-hit { font-size: var(--tree-font-2xs); font-weight: 600; letter-spacing: 0.02em; }
-/* 右侧配置区：主题图标 + 设置齿轮，同尺寸 SVG 按钮 */
+/* 右侧配置区：模型/思考下拉；图标钮尺寸供底栏与侧栏品牌行共用（主题/齿轮已搬走） */
 .status-icon-btn { flex-shrink: 0; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
 .status-icon-btn svg { width: 16px; height: 16px; display: block; }
-/* 设置齿轮上的更新小红点：有新版时提示进设置页看软件更新 */
+/* 设置齿轮上的更新小红点：有新版时提示进设置页看软件更新（齿轮已搬侧栏品牌行，定位类名复用） */
 .status-gear-wrap { position: relative; display: inline-flex; }
 .status-update-dot { position: absolute; top: 2px; right: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--tree-status-danger); pointer-events: none; }
 /* 底栏上下文容量：12×12 空心树 + 就地小面板（hover 预展 / click 钉住，树与面板同一安全岛）。
@@ -582,3 +582,53 @@ textarea.set-input { resize: vertical; }
 .msg-nav:hover .msg-nav-item.is-active .msg-nav-bar, .msg-nav:focus-within .msg-nav-item.is-active .msg-nav-bar { background: var(--tree-accent); width: 12px; }
 /* 窄屏隐藏，不挡尾输入 */
 @media (max-width: 1100px) { .msg-nav { display: none; } }
+
+/* ---- 移动端（<=768px）：单列主区 + 侧栏抽屉，不复刻桌面网格 ---- */
+/* 顶部栏与遮罩只在移动端出现（桌面 display:none 不渲染视觉占位）；桌面布局规则保持原样。 */
+.mobile-topbar { display: none; }
+.sidebar-scrim { display: none; }
+@media (max-width: 768px) {
+  .app { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+  /* collapsed（抽屉关闭）同样单列：桌面 48px 图标轨规则不适用于移动端。 */
+  .app.collapsed { grid-template-columns: 1fr; }
+  .main { grid-column: 1; }
+  /* 侧栏变抽屉：收起态（.collapsed）离屏隐藏，打开态滑入；visibility 延时隐藏避免收起动画期间可聚焦残影。 */
+  .sidebar { position: fixed; top: 0; bottom: 0; left: 0; width: min(86vw, 340px); z-index: 45; transform: translateX(-105%); visibility: hidden; transition: transform 0.18s ease, visibility 0s linear 0.18s; box-shadow: var(--tree-shadow-lg); }
+  .app:not(.collapsed) .sidebar { transform: none; visibility: visible; transition: transform 0.18s ease; }
+  .app.collapsed .sidebar-rail { display: none; }
+  .sidebar-resizer { display: none; }
+  .sidebar-scrim { display: block; position: fixed; inset: 0; z-index: 40; padding: 0; border: none; background: var(--tree-mask); cursor: pointer; }
+  .mobile-topbar { display: flex; align-items: center; gap: var(--tree-space-2); flex-shrink: 0; min-height: 48px; padding: var(--tree-space-2) var(--tree-space-3); background: var(--tree-bg-panel); border-bottom: 1px solid var(--tree-border); }
+  .mobile-nav-btn { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; min-height: 44px; padding: 0 var(--tree-space-3); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); background: var(--tree-bg-panel); color: var(--tree-text-primary); font-size: var(--tree-font-sm); cursor: pointer; }
+  .mobile-nav-btn:active { background: var(--tree-bg-hover); }
+  .mobile-topbar-title { flex: 1; min-width: 0; font-size: var(--tree-font-sm); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .scroll { padding: 16px var(--tree-space-3) calc(16px + env(safe-area-inset-bottom, 0px)); }
+  .main-tabs { padding: 0 var(--tree-space-2); overflow-x: auto; }
+  .main-tab { flex-shrink: 0; white-space: nowrap; min-height: 44px; }
+  .main-tab-wrap { flex-shrink: 0; }
+  .main-tab-add { flex-shrink: 0; min-width: 44px; min-height: 44px; }
+  .main-tab-close { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
+  .tail-input { padding-bottom: calc(40vh + env(safe-area-inset-bottom, 0px)); scroll-margin-bottom: calc(40vh + env(safe-area-inset-bottom, 0px)); }
+  /* 16px 防 iOS 聚焦自动缩放（输入字号 <16px 时 Safari 会放大页面）。 */
+  .tail-input .tiptap, .tail-input .tail-editor, .set-input, .statusbar select, .statusbar input { font-size: 16px; }
+  .md-body table { display: block; max-width: 100%; overflow-x: auto; }
+  /* 状态栏只留关键项：底栏只剩 git 状态与容量树（移动端模型切换本次不动，其入口随右侧段一并藏起）；路径/后端文字/模型与思考下拉在窄屏隐藏。用量段收窄为底栏左侧直属：UsageStats 现只在容量树面板 .ctx-panel-bottom 内渲染，全局 .usage-stats 会把面板「累计用量」一并藏掉，故不全局命中。 */
+  .statusbar { height: auto; min-height: 44px; padding-top: var(--tree-space-1); padding-bottom: var(--tree-space-1); }
+  .status-right { display: none; }
+  .status-path-wrap, .status-left > .usage-stats { display: none; }
+  /* 后端连接文字在小屏收起：状态圆点保留，一眼状态不被长文案挤掉。 */
+  .statusbar .status-item .status-item.dim { display: none; }
+  .git-status { max-width: 34vw; }
+  .ctx-panel { width: min(320px, calc(100vw - 24px)); max-width: calc(100vw - 24px); }
+  .dialog { max-height: calc(100dvh - var(--tree-space-4)); }
+}
+/* 触屏：行操作常显、热区放大（桌面 hover 规则不动）。 */
+@media (max-width: 768px) and (hover: none) {
+  .node-actions { display: flex; }
+  .tree-node { padding: 8px 6px; }
+  .chev { width: 40px; height: 40px; }
+  .icon-btn { min-width: 40px; min-height: 40px; padding: 3px 10px; }
+  .git-action { width: 36px; height: 36px; min-width: 36px; min-height: 36px; }
+  .status-icon-btn { width: 40px; height: 40px; }
+  .ctx-tree-btn { min-height: 40px; }
+}

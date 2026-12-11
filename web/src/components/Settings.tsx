@@ -1,6 +1,6 @@
 // 设置页：Delta 式垂直标签。左导航 + 右内容。
 // Tab：LLM Providers（供应商增删改/拉模型）+ Subagents（只配子会话工种默认，主模型走底栏）。
-// 其余 General/Appearance 等仅占位，保持布局像 Delta，不过度实现。
+// General 通用区只放主题三态（入口自底栏搬来，持久化/防闪口径不变）；其余 Appearance 等仅占位，保持布局像 Delta，不过度实现。
 
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -22,6 +22,7 @@ import type {
   ProviderModelsResult,
   ThreadKind,
 } from "../types";
+import { THEME_KEY, applyTheme, loadTheme, type ThemeMode } from "./StatusBar";
 import ProviderCard from "./settings/ProviderCard";
 import ProviderForm from "./settings/ProviderForm";
 import DefaultsSection from "./settings/DefaultsSection";
@@ -130,6 +131,18 @@ export default function Settings({
   const [defaultsError, setDefaultsError] = useState("");
   const [defaultsSaving, setDefaultsSaving] = useState(false);
   const [savedTick, setSavedTick] = useState(false);
+  // 主题三态：打开弹窗读当前值，切换即 applyTheme 写 dataset + 落盘（与旧底栏同口径）。
+  const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
+
+  const handleThemeChange = (mode: ThemeMode) => {
+    setTheme(mode);
+    applyTheme(mode);
+    try {
+      localStorage.setItem(THEME_KEY, mode);
+    } catch (e) {
+      log.warn("theme.persist_failed", "主题持久化失败，不影响本次切换", e);
+    }
+  };
 
   useEffect(() => {
     if (!savedTick) return;
@@ -532,7 +545,29 @@ export default function Settings({
           )}
           {activeTab === "update" && <UpdateSection online={online} />}
           {activeTab === "mcp" && <McpSection online={online} />}
-          {activeTab !== "providers" && activeTab !== "subagents" && activeTab !== "update" && activeTab !== "mcp" && (
+          {activeTab === "general" && (
+            <section className="set-section" aria-label="通用">
+              <div className="set-section-head">
+                <h3 className="set-h">通用</h3>
+              </div>
+              <label className="set-field">
+                主题
+                <select
+                  className="set-input"
+                  value={theme}
+                  onChange={(e) => handleThemeChange(e.target.value as ThemeMode)}
+                  aria-label="主题"
+                  title="主题（浅色/深色/跟随系统）"
+                >
+                  <option value="light">浅色</option>
+                  <option value="dark">深色</option>
+                  <option value="system">跟随系统</option>
+                </select>
+              </label>
+              <p className="set-note">跟随系统时随系统外观切换，无需 JS 监听。</p>
+            </section>
+          )}
+          {activeTab !== "providers" && activeTab !== "subagents" && activeTab !== "update" && activeTab !== "mcp" && activeTab !== "general" && (
             <div>
               <h2 className="set-title">{[...NAV_TOP, ...NAV_AGENTS, ...NAV_SYS].find((x) => x.id === activeTab)?.label ?? activeTab}</h2>
               <p className="set-note">暂未实现，先用 LLM Providers / Subagents。</p>

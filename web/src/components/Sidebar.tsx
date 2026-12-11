@@ -28,6 +28,10 @@ interface Props {
   /** 侧栏开合（收起只留 48px 图标轨）。 */
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
+  /** 展开态品牌行设置入口：收起轨藏品牌行故天然不露；回调与底栏旧齿轮同口径（App 开设置弹窗）。 */
+  onOpenSettings: () => void;
+  /** 有新版时在品牌行齿轮上打小红点（App 启动空闲 fetchVersion 结果），缺省不显。 */
+  hasUpdate?: boolean;
   /** 侧栏当前宽度（展开态 px，App 落盘记忆）；onResize 拖拽/双击重置时回调，App 负责 clamp。 */
   sidebarWidth: number;
   onResizeSidebar: (width: number) => void;
@@ -153,6 +157,8 @@ export default memo(function Sidebar({
   onToggleArchived,
   archivedCount,
   onToggleSidebar,
+  onOpenSettings,
+  hasUpdate = false,
   sidebarOpen,
   sidebarWidth,
   onResizeSidebar,
@@ -550,6 +556,20 @@ export default memo(function Sidebar({
         </span>
         <span className="brand-name">tree</span>
         <span className="brand-actions">
+          <span className="status-gear-wrap">
+            <button
+              className="icon-btn status-icon-btn"
+              onClick={onOpenSettings}
+              title={hasUpdate ? "设置（有新版，去软件更新查看）" : "供应商配置与默认模型"}
+              aria-label="设置"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 0 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              </svg>
+            </button>
+            {hasUpdate ? <span className="status-update-dot" aria-hidden="true" /> : null}
+          </span>
           <button
             className="icon-btn status-icon-btn"
             onClick={() => setSearchOpen((v) => !v)}

@@ -1,5 +1,5 @@
 // 统一底栏：全宽沉底，左状态右配置（VSCode 式）。
-// 左侧=当前上下文（后端状态圆点 + 模型组合选择 + 底栏容量树），右侧=全局配置（主题图标 + 设置齿轮）。
+// 左侧=当前上下文（后端状态圆点 + 模型组合选择 + 底栏容量树），右侧=模型/思考下拉（设置齿轮已搬侧栏品牌行，主题已搬设置通用区）。
 // 容量树来自 GET /api/threads/{id}/context（App 轮询传入，本组件只展示）；树按钮展开就地小面板，
 // 面板上段看上下文构成，下段收累计输入/输出/Hit/缓存率（UsageStats 只搬位置，计算口径不变）。
 // 空闲 connected 不占文案只留圆点；running/失败/离线等才显示文字，避免文案跳动.
@@ -7,9 +7,10 @@
 // 无档案的供应商仅一项“id / （默认）”），文案格式 `provider / model`；
 // 当前生效项沿用后端 current 口径（provider 对且 model 对），由 App 传入的 status 回显；
 // 离线时下拉仅占位（“—”），不提供可选手感。
-// 主题（浅色/深色/跟随系统）：localStorage key tree.theme 持久化，
+// 主题三态工具（浅色/深色/跟随系统）留本文件导出：localStorage key tree.theme 持久化，
 // document.documentElement.dataset.theme 切换，无值=跟随系统（tokens 的
-// prefers-color-scheme 回落块接管，无需 JS 监听）；main.tsx 首屏先调 initTheme 防闪.
+// prefers-color-scheme 回落块接管，无需 JS 监听）；main.tsx 首屏先调 initTheme 防闪，
+// 切换入口在设置弹窗通用区（Settings 只 import 这组函数，首屏路径不动）.
 
 import { useEffect, useId, useRef, useState, type ChangeEvent } from "react";
 import type { ContextInfo, GitStatusInfo, ProviderInfo, Status, StatusInfo, ThreadUsage } from "../types";
@@ -533,11 +534,9 @@ export default function StatusBar({
   onOpenDiff,
   onChange,
   providers,
-  onOpenSettings,
   disabled,
   disabledHint,
   workdir,
-  updateDot,
   canStop,
   stopping,
   onStop,
@@ -559,13 +558,10 @@ export default function StatusBar({
   onOpenDiff?: () => void;
   onChange: (s: StatusInfo) => void;
   providers?: ProviderInfo[];
-  onOpenSettings: () => void;
   disabled?: boolean;
   disabledHint?: string;
   /** 当前会话工作区路径（选中 Thread 的 workspaces[0].Path），空则不展示。 */
   workdir?: string;
-  /** 有新版时在设置齿轮上打小红点（App 启动空闲 fetchVersion 结果）。 */
-  updateDot?: boolean;
   /** 选中 Thread/SubThread 为 running 时才为 true，底栏渲染停止键。 */
   canStop?: boolean;
   /** 中断请求飞行中：按钮禁用防重入。 */
@@ -665,42 +661,6 @@ export default function StatusBar({
   const copyState =
     copyFeedback && copyFeedback.forWorkdir === workdir ? (copyFeedback.ok ? "ok" : "err") : null;
 
-  // 主题三态图标：单图标点击循环 light → dark → system，持久化 + 即时设 dataset。
-  const [theme, setTheme] = useState<ThemeMode>(loadTheme);
-  useEffect(() => {
-    applyTheme(theme);
-    try {
-      localStorage.setItem(THEME_KEY, theme);
-    } catch (e) {
-      log.warn("theme.persist_failed", "主题持久化失败，不影响本次切换", e);
-      // 持久化失败不影响本次切换
-    }
-  }, [theme]);
-
-  const themeMeta =
-    theme === "light" ? { label: "浅色" } : theme === "dark" ? { label: "深色" } : { label: "跟随系统" };
-  const cycleTheme = () => {
-    setTheme((t) => (t === "light" ? "dark" : t === "dark" ? "system" : "light"));
-  };
-
-  const themeIcon =
-    theme === "light" ? (
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="4" />
-        <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
-      </svg>
-    ) : theme === "dark" ? (
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-      </svg>
-    ) : (
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect x="2" y="3" width="20" height="14" rx="2" />
-        <line x1="8" y1="21" x2="16" y2="21" />
-        <line x1="12" y1="17" x2="12" y2="21" />
-      </svg>
-    );
-
   return (
     <footer className="statusbar">
       <div className="status-left">
@@ -780,23 +740,6 @@ export default function StatusBar({
             ))}
           </select>
         </label>
-        <button
-          className="icon-btn status-icon-btn"
-          onClick={cycleTheme}
-          title={`主题：${themeMeta.label}（点击切换）`}
-          aria-label={`主题：${themeMeta.label}，点击切换`}
-        >
-          {themeIcon}
-        </button>
-        <span className="status-gear-wrap">
-          <button className="icon-btn status-icon-btn" onClick={onOpenSettings} title={updateDot ? "设置（有新版，去软件更新查看）" : "供应商配置与默认模型"} aria-label="设置">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 0 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
-          </button>
-          {updateDot ? <span className="status-update-dot" aria-hidden="true" /> : null}
-        </span>
       </div>
     </footer>
   );

@@ -97,7 +97,11 @@ export default function App() {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [openBranchIds, setOpenBranchIds] = useState<string[]>(() => loadStoredList(OPEN_BRANCHES_KEY));
-  const [sidebarOpen, setSidebarOpen] = useState(() => loadStored(SIDEBAR_KEY) !== "0");
+  const [sidebarOpen, setSidebarOpen] = useState(() => {
+    // 手机上侧栏是抽屉：默认关并唤出，不沿用桌面展开偏好（回桌面再恢复）。
+    if (window.matchMedia("(max-width: 768px)").matches) return false;
+    return loadStored(SIDEBAR_KEY) !== "0";
+  });
   // 侧栏展开宽度：拖拽改宽即写，收起态不参与 grid（collapsed 恒 48px）。
   const [sidebarWidth, setSidebarWidth] = useState(() => clampSidebarWidth(Number(loadStored(SIDEBAR_WIDTH_KEY))));
   // 各会话的 Tab 记忆（列表 + 选中项）：切选中即恢复该会话的一套，改 Tab 只写当前会话一项。
@@ -191,6 +195,8 @@ export default function App() {
     }
   }, [openBranchIds]);
   useEffect(() => {
+    // 手机抽屉的开关不落盘，避免覆盖桌面侧栏偏好。
+    if (window.matchMedia("(max-width: 768px)").matches) return;
     try {
       localStorage.setItem(SIDEBAR_KEY, sidebarOpen ? "1" : "0");
     } catch (e) {
@@ -504,6 +510,8 @@ export default function App() {
     (id: string) => {
       touchRecent(id);
       setSelectedThreadId(id);
+      // 手机抽屉里选完即回主区（桌面侧栏常驻，不关）。
+      if (window.matchMedia("(max-width: 768px)").matches) setSidebarOpen(false);
     },
     [touchRecent],
   );
@@ -868,6 +876,8 @@ export default function App() {
         onToggleBranch={handleSidebarToggleBranch}
         sidebarOpen={sidebarOpen}
         onToggleSidebar={handleSidebarToggle}
+        onOpenSettings={handleStatusBarOpenSettings}
+        hasUpdate={hasUpdate}
         sidebarWidth={sidebarWidth}
         onResizeSidebar={handleSidebarResize}
         onSelectThread={handleSelectThread}
@@ -881,7 +891,21 @@ export default function App() {
         onToggleArchived={handleSidebarToggleArchived}
         archivedCount={archivedCount}
       />
+      {sidebarOpen && (
+        <button
+          type="button"
+          className="sidebar-scrim"
+          aria-label="关闭会话列表"
+          onClick={handleSidebarToggle}
+        />
+      )}
       <main className="main">
+        <div className="mobile-topbar">
+          <button type="button" className="mobile-nav-btn" onClick={handleSidebarToggle}>
+            ☰ 会话
+          </button>
+          <span className="mobile-topbar-title">{selected?.title || "tree"}</span>
+        </div>
         {branches.length > 0 && (
           <MainTabs
             tabs={tabs}
@@ -943,7 +967,7 @@ export default function App() {
           );
         })}
       </main>
-      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} onOpenSettings={handleStatusBarOpenSettings} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} updateDot={hasUpdate} />
+      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} />
       {settingsOpen && (
         <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>
           <div
