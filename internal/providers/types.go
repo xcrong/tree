@@ -306,7 +306,7 @@ func postSSE(ctx context.Context, client *http.Client, url string, headers map[s
 	for attempt := 0; attempt < 3; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(string(body)))
 		if err != nil {
-			slog.Error("provider 建请求失败", "url", url, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
+			slog.ErrorContext(ctx, "provider 建请求失败", "url", url, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
 			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
@@ -319,13 +319,13 @@ func postSSE(ctx context.Context, client *http.Client, url string, headers map[s
 		if err != nil {
 			lastErr = err
 			if ctx.Err() != nil {
-				slog.Warn("provider 请求取消", "url", url, "attempt", attempt+1, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
+				slog.WarnContext(ctx, "provider 请求取消", "url", url, "attempt", attempt+1, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
 				return nil, err
 			}
-			slog.Warn("provider 请求异常退避", "url", url, "attempt", attempt+1, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
+			slog.WarnContext(ctx, "provider 请求异常退避", "url", url, "attempt", attempt+1, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
 			select {
 			case <-ctx.Done():
-				slog.Warn("provider 退避中取消", "url", url, "elapsed", time.Since(start), "err", logging.ErrText(ctx.Err(), 200))
+				slog.WarnContext(ctx, "provider 退避中取消", "url", url, "elapsed", time.Since(start), "err", logging.ErrText(ctx.Err(), 200))
 				return nil, ctx.Err()
 			case <-time.After(backoff):
 			}
@@ -333,7 +333,7 @@ func postSSE(ctx context.Context, client *http.Client, url string, headers map[s
 			continue
 		}
 		if resp.StatusCode == 200 {
-			slog.Debug("provider 首字节 200", "url", url, "attempt", attempt+1, "elapsed", time.Since(start))
+			slog.DebugContext(ctx, "provider 首字节 200", "url", url, "attempt", attempt+1, "elapsed", time.Since(start))
 			return resp, nil
 		}
 		wait := backoff
@@ -347,23 +347,23 @@ func postSSE(ctx context.Context, client *http.Client, url string, headers map[s
 		resp.Body.Close()
 		if resp.StatusCode == 429 || (resp.StatusCode >= 500 && resp.StatusCode < 600) {
 			lastErr = fmt.Errorf("provider %s 返回 %d：%s", url, resp.StatusCode, snip)
-			slog.Warn("provider 退避重试", "url", url, "status", resp.StatusCode, "attempt", attempt+1, "wait", wait.String(), "elapsed", time.Since(start), "body", snip)
+			slog.WarnContext(ctx, "provider 退避重试", "url", url, "status", resp.StatusCode, "attempt", attempt+1, "wait", wait.String(), "elapsed", time.Since(start), "body", snip)
 			select {
 			case <-ctx.Done():
-				slog.Warn("provider 退避中取消", "url", url, "elapsed", time.Since(start), "err", logging.ErrText(ctx.Err(), 200))
+				slog.WarnContext(ctx, "provider 退避中取消", "url", url, "elapsed", time.Since(start), "err", logging.ErrText(ctx.Err(), 200))
 				return nil, ctx.Err()
 			case <-time.After(wait):
 			}
 			backoff *= 2
 			continue
 		}
-		slog.Error("provider 非 200 不重试", "url", url, "status", resp.StatusCode, "attempt", attempt+1, "elapsed", time.Since(start), "body", snip)
+		slog.ErrorContext(ctx, "provider 非 200 不重试", "url", url, "status", resp.StatusCode, "attempt", attempt+1, "elapsed", time.Since(start), "body", snip)
 		return nil, fmt.Errorf("provider %s 返回 %d：%s", url, resp.StatusCode, snip)
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("provider %s 重试耗尽", url)
 	}
-	slog.Error("provider 重试耗尽", "url", url, "elapsed", time.Since(start), "err", logging.ErrText(lastErr, 500))
+	slog.ErrorContext(ctx, "provider 重试耗尽", "url", url, "elapsed", time.Since(start), "err", logging.ErrText(lastErr, 500))
 	return nil, lastErr
 }
 
@@ -502,10 +502,10 @@ func streamDone(sink func(StreamEvent)) {
 }
 
 // streamErr 收尾错误三协议共用：scanErr 非空且非 EOF 即判 SSE 解析失败。
-func streamErr(kind, endpoint, model string, start time.Time, scanErr error) error {
+func streamErr(ctx context.Context, kind, endpoint, model string, start time.Time, scanErr error) error {
 	if scanErr == nil || scanErr == io.EOF {
 		return nil
 	}
-	slog.Error(kind+" SSE 解析失败", "endpoint", endpoint, "model", model, "elapsed", time.Since(start), "err", logging.ErrText(scanErr, 200))
+	slog.ErrorContext(ctx, kind+" SSE 解析失败", "endpoint", endpoint, "model", model, "elapsed", time.Since(start), "err", logging.ErrText(scanErr, 200))
 	return fmt.Errorf("%s SSE 解析失败: %w", kind, scanErr)
 }

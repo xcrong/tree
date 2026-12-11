@@ -277,6 +277,7 @@ func toSessionCompact(ci *providers.CompactInfo) *session.CompactInfo {
 // taskID 只用于压缩进度事件的归属；压缩期间主 loop 全程阻塞在此（不再推进 provider/tool），
 // 摘要增量以 compact_progress 直发前端做可视化，结束时以 compact_progress_done 清除。
 func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov providers.Provider, model string, keepBudget int, mode string) error {
+	ctx = logging.WithThread(ctx, threadID, taskID)
 	if mode != "soft" {
 		mode = "auto"
 	}

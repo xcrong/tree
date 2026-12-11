@@ -236,10 +236,10 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 	}
 	body, err := json.Marshal(cr)
 	if err != nil {
-		slog.Error("chat 编码请求失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 200))
+		slog.ErrorContext(ctx, "chat 编码请求失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 200))
 		return Message{}, err
 	}
-	slog.Debug("chat 请求", "endpoint", p.endpoint(), "model", model, "msgs", len(req.Messages), "tools", len(req.Tools), "payloadBytes", len(body))
+	slog.DebugContext(ctx, "chat 请求", "endpoint", p.endpoint(), "model", model, "msgs", len(req.Messages), "tools", len(req.Tools), "payloadBytes", len(body))
 	headers := map[string]string{}
 	if p.APIKey != "" {
 		headers["Authorization"] = "Bearer " + p.APIKey
@@ -247,7 +247,7 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 	setSessionHeader(headers, req)
 	resp, err := postSSE(streamCtx, httpClientOrDefault(p.HTTP), p.endpoint(), headers, body)
 	if err != nil {
-		slog.Error("chat 首字节失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
+		slog.ErrorContext(ctx, "chat 首字节失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
 		return Message{}, err
 	}
 	defer resp.Body.Close()
@@ -318,7 +318,7 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 			}
 		}
 	})
-	if err := streamErr("chat", p.endpoint(), model, start, scanErr); err != nil {
+	if err := streamErr(ctx, "chat", p.endpoint(), model, start, scanErr); err != nil {
 		return Message{}, err
 	}
 	msg := Message{Role: "assistant"}
@@ -333,6 +333,6 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 		msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.id, Name: a.name, Args: a.args.String()})
 	}
 	streamDone(sink)
-	slog.Info("chat 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "reasoningLen", reasoning.Len(), "toolcalls", len(order), "finishReason", finishReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+	slog.InfoContext(ctx, "chat 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "reasoningLen", reasoning.Len(), "toolcalls", len(order), "finishReason", finishReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	return msg, nil
 }

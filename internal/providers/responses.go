@@ -224,10 +224,10 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		slog.Error("responses 编码请求失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 200))
+		slog.ErrorContext(ctx, "responses 编码请求失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 200))
 		return Message{}, err
 	}
-	slog.Debug("responses 请求", "endpoint", p.endpoint(), "model", model, "msgs", len(req.Messages), "tools", len(req.Tools), "payloadBytes", len(body))
+	slog.DebugContext(ctx, "responses 请求", "endpoint", p.endpoint(), "model", model, "msgs", len(req.Messages), "tools", len(req.Tools), "payloadBytes", len(body))
 	headers := map[string]string{}
 	if p.APIKey != "" {
 		headers["Authorization"] = "Bearer " + p.APIKey
@@ -235,7 +235,7 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	setSessionHeader(headers, req)
 	resp, err := postSSE(streamCtx, httpClientOrDefault(p.HTTP), p.endpoint(), headers, body)
 	if err != nil {
-		slog.Error("responses 首字节失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
+		slog.ErrorContext(ctx, "responses 首字节失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
 		return Message{}, err
 	}
 	defer resp.Body.Close()
@@ -362,7 +362,7 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			}
 		}
 	})
-	if err := streamErr("responses", p.endpoint(), model, start, scanErr); err != nil {
+	if err := streamErr(ctx, "responses", p.endpoint(), model, start, scanErr); err != nil {
 		return Message{}, err
 	}
 	msg := Message{Role: "assistant"}
@@ -385,16 +385,16 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	}
 	for _, a := range order {
 		if strings.TrimSpace(a.callID) == "" {
-			slog.Warn("responses 缺 call_id 跳过", "endpoint", p.endpoint(), "itemID", a.itemID, "name", a.name)
+			slog.WarnContext(ctx, "responses 缺 call_id 跳过", "endpoint", p.endpoint(), "itemID", a.itemID, "name", a.name)
 			continue
 		}
 		msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.callID, Name: a.name, Args: a.args.String()})
 	}
 	streamDone(sink)
 	if len(msg.Blocks) == 0 {
-		slog.Warn("responses 空消息", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "stop", stopReason, "incompleteReason", incompleteReason, "hint", "网关可能只回 reasoning，未含 output_text/toolcall")
+		slog.WarnContext(ctx, "responses 空消息", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "stop", stopReason, "incompleteReason", incompleteReason, "hint", "网关可能只回 reasoning，未含 output_text/toolcall")
 	} else {
-		slog.Info("responses 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "toolcalls", len(order), "stop", stopReason, "incompleteReason", incompleteReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+		slog.InfoContext(ctx, "responses 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "toolcalls", len(order), "stop", stopReason, "incompleteReason", incompleteReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	}
 	return msg, nil
 }

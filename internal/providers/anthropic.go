@@ -230,10 +230,10 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		slog.Error("anthropic 编码请求失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 200))
+		slog.ErrorContext(ctx, "anthropic 编码请求失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 200))
 		return Message{}, err
 	}
-	slog.Debug("anthropic 请求", "endpoint", p.endpoint(), "model", model, "msgs", len(req.Messages), "tools", len(req.Tools), "payloadBytes", len(body))
+	slog.DebugContext(ctx, "anthropic 请求", "endpoint", p.endpoint(), "model", model, "msgs", len(req.Messages), "tools", len(req.Tools), "payloadBytes", len(body))
 	headers := map[string]string{
 		"x-api-key":         p.APIKey,
 		"anthropic-version": "2023-06-01",
@@ -241,7 +241,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	setSessionHeader(headers, req)
 	resp, err := postSSE(streamCtx, httpClientOrDefault(p.HTTP), p.endpoint(), headers, body)
 	if err != nil {
-		slog.Error("anthropic 首字节失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
+		slog.ErrorContext(ctx, "anthropic 首字节失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
 		return Message{}, err
 	}
 	defer resp.Body.Close()
@@ -342,7 +342,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			}
 		}
 	})
-	if err := streamErr("anthropic", p.endpoint(), model, start, scanErr); err != nil {
+	if err := streamErr(ctx, "anthropic", p.endpoint(), model, start, scanErr); err != nil {
 		return Message{}, err
 	}
 	msg := Message{Role: "assistant"}
@@ -366,6 +366,6 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		}
 	}
 	streamDone(sink)
-	slog.Info("anthropic 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "blocks", len(msg.Blocks), "stopReason", stopReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+	slog.InfoContext(ctx, "anthropic 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "blocks", len(msg.Blocks), "stopReason", stopReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	return msg, nil
 }

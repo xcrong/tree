@@ -84,6 +84,7 @@ func isPlaceholderTitle(title string) bool {
 // 占位才覆盖，定制标题永不覆盖；成功后发 thread.title_updated，前端 refreshOne 即拿到。
 // 起名用该会话解析绑定（provider+model），不再只用全局。
 func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []session.Message) {
+	ctx = logging.WithThread(ctx, threadID, "")
 	e.mu.Lock()
 	t, isThread := e.threads[threadID]
 	s, isSub := e.subThreads[threadID]

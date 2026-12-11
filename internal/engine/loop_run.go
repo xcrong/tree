@@ -33,6 +33,7 @@ func isLazyColonEnding(s string) bool {
 }
 
 func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
+	ctx = logging.WithThread(ctx, threadID, taskID)
 	loopStart := time.Now()
 	l := e.threadLock(threadID)
 	l.Lock()
