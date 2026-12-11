@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -434,6 +435,35 @@ func (s *Server) setThreadProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	// 三字段一次原子写：强度非法时 provider/model 不落盘（effort 未传=nil 不动存量）。
 	if err := s.eng.SetThreadProviderWithEffort(id, providerID, model, req.ThinkingEffort); err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	dto, ok := s.resolveThread(id)
+	if !ok {
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+		return
+	}
+	writeJSON(w, http.StatusOK, dto)
+}
+
+// setDraft 写该会话未发送输入草稿：PUT /api/threads/{id}/draft {draft: Doc|null}。
+// draft 为 TipTap Doc JSON 对象，null/缺省=清除；Thread/SubThread 共用 th_ 序列。
+// 存的是输入态（文本+已上传图片引用），未上传完的本地 blob 图前端不发（重载也恢复不了 File）。
+// 成功回全量（含 draft），不存在 404，超限/非对象 400。
+func (s *Server) setDraft(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Draft json.RawMessage `json:"draft"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	raw := strings.TrimSpace(string(req.Draft))
+	draftStr := ""
+	if raw != "" && raw != "null" {
+		draftStr = string(req.Draft)
+	}
+	if err := s.eng.SetDraft(id, draftStr); err != nil {
 		writeErr(w, r, statusFor(err), err)
 		return
 	}

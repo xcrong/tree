@@ -614,6 +614,20 @@ func (f *fakeStore) SetThreadThinkingEffort(threadID, effort string) error {
 
 func (f *fakeStore) LoadThreads(includeArchived bool) error { return nil }
 
+func (f *fakeStore) SetDraft(threadID, draft string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if t, ok := f.threads[threadID]; ok {
+		t.Draft = draft
+		return nil
+	}
+	if s, ok := f.subs[threadID]; ok {
+		s.Draft = draft
+		return nil
+	}
+	return fmt.Errorf("Thread %s 不存在", threadID)
+}
+
 func (f *fakeStore) ListCommands(threadID string) ([]prompt.Command, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

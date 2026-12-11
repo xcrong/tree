@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/xcrong/tree/internal/session"
@@ -148,12 +149,14 @@ type messageDTO struct {
 }
 
 // threadDTO 是 Thread/SubThread 全量：摘要 + 子会话/消息/总结/audit。
+// draft 为未发送输入草稿（TipTap Doc JSON 原样透传，空=无；列表摘要不带，只在全量里带）。
 type threadDTO struct {
 	threadSummaryDTO
-	Children []string     `json:"children"`
-	Messages []messageDTO `json:"messages"`
-	Summary  string       `json:"summary"`
-	Verdict  string       `json:"verdict"`
+	Children []string        `json:"children"`
+	Messages []messageDTO    `json:"messages"`
+	Summary  string          `json:"summary"`
+	Verdict  string          `json:"verdict"`
+	Draft    json.RawMessage `json:"draft,omitempty"`
 }
 
 // branchDTO 是项目筐：绑定单个项目文件夹（不可改）+ Thread ID。
@@ -232,18 +235,26 @@ func toThread(t session.Thread) threadDTO {
 	if children == nil {
 		children = []string{}
 	}
+	var draft json.RawMessage
+	if t.Draft != "" && json.Valid([]byte(t.Draft)) {
+		draft = json.RawMessage(t.Draft)
+	}
 	return threadDTO{
 		threadSummaryDTO: toThreadSummary(t),
 		Children:         children, Messages: toMessages(t.Messages),
-		Summary: t.Summary, Verdict: t.Verdict,
+		Summary: t.Summary, Verdict: t.Verdict, Draft: draft,
 	}
 }
 
 func toSubThread(st session.SubThread) threadDTO {
+	var draft json.RawMessage
+	if st.Draft != "" && json.Valid([]byte(st.Draft)) {
+		draft = json.RawMessage(st.Draft)
+	}
 	return threadDTO{
 		threadSummaryDTO: toSubThreadSummary(st),
 		Children:         []string{}, Messages: toMessages(st.Messages),
-		Summary: st.Summary, Verdict: st.Verdict,
+		Summary: st.Summary, Verdict: st.Verdict, Draft: draft,
 	}
 }
 

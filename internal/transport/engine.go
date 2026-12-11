@@ -101,6 +101,9 @@ type Engine interface {
 	SetThreadProviderWithEffort(threadID, providerID, model string, effort *string) error
 	// SetThreadThinkingEffort 只改主会话思考强度；子会话拒绝，强度走设置 Subagents 工种默认。
 	SetThreadThinkingEffort(threadID, effort string) error
+	// SetDraft 写该会话未发送输入草稿（TipTap Doc JSON 字符串，空=清除；Thread/SubThread 共用）。
+	// 归档不拦；不存在/超限/非 JSON 对象回中文错。
+	SetDraft(threadID, draft string) error
 	ListThreads(includeArchived bool) []session.Thread
 	ListSubThreads(includeArchived bool) []session.SubThread
 	LoadThreads(includeArchived bool) error

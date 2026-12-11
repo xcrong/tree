@@ -123,6 +123,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("DELETE /api/threads/{id}", s.removeThread)
 	mux.HandleFunc("POST /api/threads/{id}/archive", s.archive)
 	mux.HandleFunc("PUT /api/threads/{id}/provider", s.setThreadProvider)
+	mux.HandleFunc("PUT /api/threads/{id}/draft", s.setDraft)
 	mux.HandleFunc("POST /api/fs/pick", s.fsPick)
 	mux.HandleFunc("GET /api/providers", s.listProviders)
 	mux.HandleFunc("POST /api/providers", s.createProvider)

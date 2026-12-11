@@ -153,6 +153,8 @@ export interface Thread {
   thinkingEffort: string;
   // 累计用量元数据（摘要+全量都有）：状态栏 ↑ ↓ Hit 即读此，非瞬时 status。
   usage?: ThreadUsage | null;
+  // 未发送输入草稿（全量才有，TipTap Doc JSON；null/缺失=无；刷新/重启后靠它恢复输入）。
+  draft?: Record<string, unknown> | null;
 }
 
 // 子会话：parentThreadId 必填；children 后端保证恒空（子会话禁开子）。

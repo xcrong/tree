@@ -11,9 +11,9 @@ import StarterKit from "@tiptap/starter-kit";
 import { EditorState, Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import Image from "@tiptap/extension-image";
-import { attachmentUrl, listCommands, uploadAttachment, type PromptBlock } from "../api/client";
+import { attachmentUrl, listCommands, saveThreadDraft, uploadAttachment, type PromptBlock } from "../api/client";
 import type { CommandInfo } from "../types";
-import { paragraphText, tailDrafts, type Doc } from "./tailDrafts";
+import { hasBlocks, paragraphText, tailDrafts, type Doc, type DocNode } from "./tailDrafts";
 
 // 尾部输入块：真多块文档（Notion 式），消息流的最后一个可编辑块。
 // 段落与图片节点混排：图片是块节点（inline:false），粘贴/拖拽只拦图片文件
@@ -21,9 +21,10 @@ import { paragraphText, tailDrafts, type Doc } from "./tailDrafts";
 // 光标原生导航（含块间 Gapcursor，StarterKit 自带）；图片是块可 Backspace/× 删除；
 // 上传中（任一 image 节点 uploading=true）禁发，直接 return 等传完；
 // 提交按 editor.getJSON().content 原序组 blocks（空段落丢弃，失败未重试的图跳过）。
-// 切 Thread 不清输入：当前文档按 threadId 存草稿（tailDrafts），切回原位装回来（含图片块本地态）；
+// 切 Thread 不清输入：内存按 threadId 存草稿（tailDrafts）即时切回；后端按 threadId 落盘兜底
+// （1s 节流+切 Thread/卸载/pagehide 刷一次，刷新/重启后靠 initialDraft 装回来；只存文本+已上传图）；
 // 本地 objectURL 只在发送成功、节点被删、或该 thread 草稿被丢弃时释放。
-// 切走后才回来的上传回调改不到编辑器节点，转为补写该 thread 的草稿 JSON。
+// 切走后才回来的上传回调改不到编辑器节点，转为补写该 thread 的草稿 JSON（内存+后端各刷一次）。
 
 let pidSeq = 0;
 
@@ -176,14 +177,69 @@ function swapDoc(ed: Ed, draft: Doc | undefined): void {
   }
 }
 
+// 后端可存形态：只留文本段 + 已上传图片（有 attId 才重载得了）；
+// 没传完/失败的本地 blob 图重载也恢复不了 File，直接丢掉（内存草稿仍留着等上传完再存）。
+// 空文档回 null（=清掉后端草稿）。
+function toPersistableDoc(doc: Doc | undefined): Doc | null {
+  if (!doc || !hasBlocks(doc)) return null;
+  const kept: DocNode[] = [];
+  for (const n of doc.content ?? []) {
+    if (n.type === "paragraph") {
+      kept.push(n);
+    } else if (n.type === "image") {
+      const attId = (n.attrs as Record<string, unknown> | undefined)?.attId;
+      if (typeof attId === "string" && attId !== "") {
+        const attrs = { ...((n.attrs as Record<string, unknown>) ?? {}), uploading: false, error: null };
+        kept.push({ ...n, attrs });
+      }
+    }
+  }
+  const out: Doc = { ...doc, content: kept };
+  return hasBlocks(out) ? out : null;
+}
+
+// 后端草稿装回编辑器：只认对象形 Doc；图片按 attId 重建远端 src（blob 丢弃），pid 重排防重撞。
+// 文本段原样留；无实质内容回 undefined（=空文档）。
+function sanitizeLoadedDraft(raw: unknown, threadId: string): Doc | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const content = (raw as Doc).content;
+  if (!Array.isArray(content)) return undefined;
+  const kept: DocNode[] = [];
+  for (const n of content as DocNode[]) {
+    if (n?.type === "paragraph") {
+      kept.push(n);
+    } else if (n?.type === "image") {
+      const attrs = (n.attrs ?? {}) as Record<string, unknown>;
+      const attId = attrs.attId;
+      if (typeof attId === "string" && attId !== "") {
+        pidSeq += 1;
+        kept.push({
+          ...n,
+          attrs: {
+            ...attrs,
+            src: attachmentUrl(threadId, attId),
+            pid: pidSeq,
+            uploading: false,
+            error: null,
+          },
+        });
+      }
+    }
+  }
+  const out: Doc = { type: "doc", content: kept };
+  return hasBlocks(out) ? out : undefined;
+}
+
 export default function TailInput({
   threadId,
   sending,
   onSend,
+  initialDraft,
 }: {
   threadId: string;
   sending: boolean;
   onSend: (blocks: PromptBlock[]) => Promise<boolean>;
+  initialDraft?: Record<string, unknown> | null;
 }) {
   const sendingRef = useRef(sending);
   sendingRef.current = sending;
@@ -191,6 +247,31 @@ export default function TailInput({
   onSendRef.current = onSend;
   const threadRef = useRef(threadId);
   threadRef.current = threadId;
+  const initialDraftRef = useRef<Record<string, unknown> | null | undefined>(initialDraft);
+  initialDraftRef.current = initialDraft;
+
+  // 后端草稿节流：1s debounce + 切 Thread/卸载/pagehide 时刷一次；失败静默下次重试。
+  // 内存 tailDrafts 照旧即时存（切 Thread 不丢），后端只存可重载形态（见 toPersistableDoc）。
+  const draftTimer = useRef<number | null>(null);
+  const persistNow = useCallback((tid: string, doc: Doc | undefined) => {
+    if (!tid) return;
+    const payload = toPersistableDoc(doc);
+    void saveThreadDraft(tid, payload as unknown as Record<string, unknown> | null).catch(() => {
+      // 静默：下次节流重试，不打断输入
+    });
+  }, []);
+  const scheduleBackendDraft = useCallback(
+    (doc: Doc | undefined) => {
+      const tid = threadRef.current;
+      if (!tid) return;
+      if (draftTimer.current !== null) window.clearTimeout(draftTimer.current);
+      draftTimer.current = window.setTimeout(() => {
+        draftTimer.current = null;
+        persistNow(tid, doc);
+      }, 1000);
+    },
+    [persistNow],
+  );
 
   // 图片本地上传资源（原文件供重试 + 预览 URL）按 pid 存全局 tailDrafts（带所属 thread），
   // 切 Thread 不释放，草稿才能连图片一起装回来。
@@ -309,6 +390,7 @@ export default function TailInput({
 
   // 按 pid 改图片节点属性：该 thread 仍是当前文档就改编辑器节点，否则补写它的草稿 JSON
   //（切走后上传才回来）。两处都找不到（节点已删/草稿已丢）返回 false。
+  // 补写内存草稿后顺手刷一次后端（该 thread 编辑器不在前台，无 onUpdate 节流兜底）。
   const applyAttrs = useCallback((tid: string, pid: number, attrs: Record<string, unknown>): boolean => {
     if (tid === threadRef.current) {
       const ed = editorRef.current;
@@ -326,8 +408,10 @@ export default function TailInput({
         if (found) return true;
       }
     }
-    return tailDrafts.patch(tid, pid, attrs);
-  }, []);
+    const ok = tailDrafts.patch(tid, pid, attrs);
+    if (ok) persistNow(tid, tailDrafts.load(tid));
+    return ok;
+  }, [persistNow]);
 
   const uploadOne = useCallback(
     async (pid: number) => {
@@ -429,8 +513,13 @@ export default function TailInput({
       ok = false;
     }
     if (!ok) return;
-    // 成功清空文档 + 丢掉该 thread 草稿与其本地图片资源。
+    // 成功清空文档 + 丢掉该 thread 草稿与其本地图片资源（内存+后端一起清）。
     tailDrafts.drop(threadRef.current);
+    if (draftTimer.current !== null) {
+      window.clearTimeout(draftTimer.current);
+      draftTimer.current = null;
+    }
+    void saveThreadDraft(threadRef.current, null).catch(() => {});
     ed.commands.clearContent();
     ed.commands.focus();
   };
@@ -542,6 +631,7 @@ export default function TailInput({
   }, [editor, threadId, slashOpen, filteredCmds.length, ghostSuffix, ghostDesc]);
 
   // 删除块的 GC：Backspace/×/clearContent 使节点离文档后，释放其 objectURL 与 File。
+  // 每次文档变化顺手 1s 节流刷一次后端（切 Thread/卸载/pagehide 时再立即刷一次）。
   useEffect(() => {
     if (!editor) return;
     const onUpdate = () => {
@@ -553,42 +643,85 @@ export default function TailInput({
       const full = editor.getText();
       const first = full.split("\n").find((l) => l.trim() !== "") ?? "";
       refreshSlash(first);
+      try {
+        scheduleBackendDraft(editor.getJSON() as unknown as Doc);
+      } catch {
+        // 取档失败跳过本次节流
+      }
     };
     onUpdate();
     editor.on("update", onUpdate);
     return () => {
       editor.off("update", onUpdate);
     };
-  }, [editor, refreshSlash]);
+  }, [editor, refreshSlash, scheduleBackendDraft]);
 
-  // 切 Thread 不清输入：先把当前文档按 threadId 存草稿，再把目标 Thread 的草稿装回来。
+  // 切 Thread 不清输入：先把当前文档按 threadId 存草稿（内存+后端各刷一次），
+  // 再把目标 Thread 的草稿装回来（内存优先，后端兜底刷新/重启恢复）。
   // 记 (thread, editor) 对：编辑器实例换了（dev 重挂载重建）也要重装草稿，否则内容看着丢。
+  // 后端迟到（getThread 比编辑器挂载晚）且编辑器仍空时也装一次；已开写不再覆盖。
   const last = useRef<{ thread: string | null; editor: Ed | null }>({ thread: null, editor: null });
   useEffect(() => {
     if (!editor) return;
     const prev = last.current;
-    if (prev.thread === threadId && prev.editor === editor) return;
+    if (prev.thread === threadId && prev.editor === editor) {
+      if (tailDrafts.load(threadId)) return;
+      try {
+        const cur = editor.getJSON() as unknown as Doc;
+        if (hasBlocks(cur)) return;
+      } catch {
+        return;
+      }
+      const backend = sanitizeLoadedDraft(initialDraftRef.current, threadId);
+      if (backend) swapDoc(editor, backend);
+      return;
+    }
     // 同一实例换 Thread 才需要存档；实例换了说明旧编辑器已销毁，草稿由卸载存档兜住。
-    if (prev.editor === editor && prev.thread !== null) {
-      tailDrafts.save(prev.thread, editor.getJSON() as unknown as Doc);
+    if (prev.editor === editor && prev.thread !== null && prev.thread !== threadId) {
+      try {
+        const doc = editor.getJSON() as unknown as Doc;
+        tailDrafts.save(prev.thread, doc);
+        if (draftTimer.current !== null) {
+          window.clearTimeout(draftTimer.current);
+          draftTimer.current = null;
+        }
+        persistNow(prev.thread, doc);
+      } catch {
+        // 取档失败跳过存档
+      }
     }
     last.current = { thread: threadId, editor };
-    swapDoc(editor, tailDrafts.load(threadId));
-  }, [threadId, editor]);
+    const mem = tailDrafts.load(threadId);
+    if (mem) swapDoc(editor, mem);
+    else swapDoc(editor, sanitizeLoadedDraft(initialDraftRef.current, threadId));
+  }, [threadId, editor, initialDraft, persistNow]);
 
-  // 卸载前存草稿（切到空态再回来仍接得上）；本地图片 URL 不释放，草稿可能再装回来。
+  // 卸载/pagehide 前刷一次后端（切到空态再回来仍接得上；刷新/关页把最后一秒也带上）。
+  // 本地图片 URL 不释放，草稿可能再装回来。
   useEffect(() => {
-    return () => {
+    const flushMemAndBackend = () => {
       const ed = editorRef.current;
-      const tid = last.current.thread;
+      const tid = last.current.thread ?? threadRef.current;
       if (!ed || !tid || ed.isDestroyed) return;
       try {
-        tailDrafts.save(tid, ed.getJSON() as unknown as Doc);
+        const doc = ed.getJSON() as unknown as Doc;
+        tailDrafts.save(tid, doc);
+        if (draftTimer.current !== null) {
+          window.clearTimeout(draftTimer.current);
+          draftTimer.current = null;
+        }
+        persistNow(tid, doc);
       } catch {
         // 编辑器已销毁则放弃存档
       }
     };
-  }, []);
+    const onPageHide = () => flushMemAndBackend();
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      flushMemAndBackend();
+    };
+  }, [persistNow]);
 
   // 尾块空白点击聚焦：ProseMirror 内容区内的点击交由编辑器自身定位，
   // 只有点到块内空白（尾块撑满后的剩余区域）才把光标放到末尾。
