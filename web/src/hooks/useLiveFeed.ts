@@ -106,6 +106,7 @@ export function useLiveFeed({
     type Pending = Record<string, LiveBuf>;
     const pending: Pending = {};
     let raf = 0;
+    const timers: number[] = [];
     const flushPending = () => {
       raf = 0;
       const keys = Object.keys(pending);
@@ -164,6 +165,20 @@ export function useLiveFeed({
         next[tid] = liveBufAfterEvent(prev[tid], "thread.tool_finished");
         return next;
       });
+    };
+    const deleteLive = (tid: string) => {
+      setLiveMap((prev) => {
+        if (!(tid in prev)) return prev;
+        const next = { ...prev };
+        delete next[tid];
+        return next;
+      });
+    };
+    const removeGoneThread = (tid: string) => {
+      delete lenRef.current[tid];
+      setThreads((prev) => prev.filter((x) => x.id !== tid));
+      setSelectedThreadId((prev) => (prev === tid ? "" : prev));
+      deleteLive(tid);
     };
     const getKnownLen = (id: string): number | null => {
       if (id in lenRef.current) return lenRef.current[id];
@@ -403,27 +418,34 @@ export function useLiveFeed({
             return;
           }
           // 载荷缺失/非法、长度对不上或本地无会话：回退全量，交接口径与终态一致。
-          getThread(ev.threadId)
-            .then((full) => {
-              lenRef.current[ev.threadId] = full.messages?.length ?? 0;
-              setThreads((prev) => upsertThread(prev, full));
-              clearLiveAfterToolFinished(ev.threadId);
-            })
-            .catch((err) => {
-              if (!isThreadGone(err)) {
-                console.warn(`[useLiveFeed] getThread(${ev.threadId}) 瞬时失败，保留本地会话`, err);
-                return;
-              }
-              delete lenRef.current[ev.threadId];
-              setThreads((prev) => prev.filter((x) => x.id !== ev.threadId));
-              setSelectedThreadId((prev) => (prev === ev.threadId ? "" : prev));
-              setLiveMap((prev) => {
-                if (!(ev.threadId in prev)) return prev;
-                const next = { ...prev };
-                delete next[ev.threadId];
-                return next;
+          // 单次重试兜底瞬时抖动；仍失败只清 tool 参数残留（ticker 幽灵），正文/思考保留等下次全量。
+          const toolTid = ev.threadId;
+          const fetchToolFull = (retriesLeft: number) => {
+            getThread(toolTid)
+              .then((full) => {
+                lenRef.current[toolTid] = full.messages?.length ?? 0;
+                setThreads((prev) => upsertThread(prev, full));
+                clearLiveAfterToolFinished(toolTid);
+              })
+              .catch((err) => {
+                if (isThreadGone(err)) {
+                  removeGoneThread(toolTid);
+                  return;
+                }
+                if (retriesLeft > 0) {
+                  timers.push(window.setTimeout(() => fetchToolFull(retriesLeft - 1), 1000));
+                  return;
+                }
+                console.warn(`[useLiveFeed] getThread(${toolTid}) tool_finished 回退失败，已重试仍失败，仅清 tool 防 ticker 幽灵`, err);
+                setLiveMap((prev) => {
+                  if (!(toolTid in prev) || prev[toolTid].tool === "") return prev;
+                  const next = { ...prev };
+                  next[toolTid] = liveBufAfterEvent(prev[toolTid], "thread.tool_started");
+                  return next;
+                });
               });
-            });
+          };
+          fetchToolFull(1);
           return;
         }
         if (t === "thread.compacted") {
@@ -439,6 +461,12 @@ export function useLiveFeed({
         }
         if (t === "thread.completed" || t === "thread.failed" || t === "thread.interrupted") {
           dropPending(ev.threadId);
+          const terminalTid = ev.threadId;
+          const optimistic: Status =
+            t === "thread.completed" ? "succeeded" : t === "thread.failed" ? "failed" : "cancelled";
+          setThreads((prev) =>
+            prev.map((x) => (x.id === terminalTid ? { ...x, status: optimistic } : x)),
+          );
           if (t === "thread.completed") setStatus((s) => ({ ...s, backend: "connected（/api）" }));
           else if (t === "thread.failed") setStatus((s) => ({ ...s, backend: "failed，见日志" }));
           else setStatus((s) => ({ ...s, backend: "cancelled" }));
@@ -446,32 +474,30 @@ export function useLiveFeed({
           // 之前“先清 live 再异步拉全量”两帧：新会话首轮 live 一清就塌到只剩短历史
           //（max=0，scrollTop 被 clamp 到开头），全量长回来时还停在开头。
           // 现在同帧交接，scrollTop 数字不动=视觉不动，完成是什么状态就 stay。
-          getThread(ev.threadId)
-            .then((full) => {
-              lenRef.current[ev.threadId] = full.messages?.length ?? 0;
-              setThreads((prev) => upsertThread(prev, full));
-              setLiveMap((prev) => {
-                if (!(ev.threadId in prev)) return prev;
-                const next = { ...prev };
-                delete next[ev.threadId];
-                return next;
+          // 乐观 status 先行：本地 status 不再卡 running，shouldShowLive 与 scroll streaming 类即时退场；
+          // 瞬时失败按 1s/2s/4s 最多重试 3 次，仍失败强制删 live 防永久幽灵（404 才摘除）。
+          const terminalDelays = [1000, 2000, 4000];
+          const fetchTerminal = (idx: number) => {
+            getThread(terminalTid)
+              .then((full) => {
+                lenRef.current[terminalTid] = full.messages?.length ?? 0;
+                setThreads((prev) => upsertThread(prev, full));
+                deleteLive(terminalTid);
+              })
+              .catch((err) => {
+                if (isThreadGone(err)) {
+                  removeGoneThread(terminalTid);
+                  return;
+                }
+                if (idx < terminalDelays.length) {
+                  timers.push(window.setTimeout(() => fetchTerminal(idx + 1), terminalDelays[idx]));
+                  return;
+                }
+                console.warn(`[useLiveFeed] getThread(${terminalTid}) 终态重试 3 次仍失败，强制清 live 防幽灵`, err);
+                deleteLive(terminalTid);
               });
-            })
-            .catch((err) => {
-              if (!isThreadGone(err)) {
-                console.warn(`[useLiveFeed] getThread(${ev.threadId}) 瞬时失败，保留本地会话`, err);
-                return;
-              }
-              delete lenRef.current[ev.threadId];
-              setThreads((prev) => prev.filter((x) => x.id !== ev.threadId));
-              setSelectedThreadId((prev) => (prev === ev.threadId ? "" : prev));
-              setLiveMap((prev) => {
-                if (!(ev.threadId in prev)) return prev;
-                const next = { ...prev };
-                delete next[ev.threadId];
-                return next;
-              });
-            });
+          };
+          fetchTerminal(0);
           return;
         }
         refreshOne(ev.threadId);
@@ -480,6 +506,7 @@ export function useLiveFeed({
     );
     return () => {
       if (raf) cancelAnimationFrame(raf);
+      for (const h of timers) clearTimeout(h);
       off();
     };
   }, [online, showArchived, setThreads, setSelectedThreadId, setStatus, setBranches, setOpenBranchIds]);

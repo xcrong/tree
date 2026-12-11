@@ -265,6 +265,65 @@ const ThreadHistory = memo(function ThreadHistory({
   a.onOpenThread === b.onOpenThread,
 );
 
+export interface LiveFields {
+  text: string;
+  thinking: string;
+  summary: string;
+  tool: string;
+  compact: string;
+}
+
+// 历史去重（终态幽灵最后一道防线，不动 visible.ts 口径）：
+// 全量回来后历史已含落盘正文，若 live 各可见字段都被末尾 assistant 收录即视为重复，
+// 调用方此时不挂 LiveMarkdown，防“历史一条 + Live 又一条”双影与树林/格言残留。
+// - compact 是压缩进度独立块、从不落盘：有可见内容即非重复，直接返回 false。
+// - 只看最后一条有块的 assistant 消息：流中 history 滞后时 live 更长，不会被误判重复。
+// - 空 live（全空白）返回 false，交由 shouldShowLive 决定挂不挂，此处不抢口径。
+export function isLiveDuplicateOfHistory(thread: Thread | undefined, live: LiveFields): boolean {
+  if (!thread) return false;
+  const norm = (s: string): string => s.trim();
+  const lvText = norm(live.text ?? "");
+  const lvThinking = norm(live.thinking ?? "");
+  const lvSummary = norm(live.summary ?? "");
+  const lvTool = norm(live.tool ?? "");
+  if (norm(live.compact ?? "") !== "") return false;
+  if (!lvText && !lvThinking && !lvSummary && !lvTool) return false;
+  const msgs = thread.messages ?? [];
+  let last: Message | null = null;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m.Role === "assistant" && (m.Blocks ?? []).length > 0) {
+      last = m;
+      break;
+    }
+  }
+  if (!last) return false;
+  const blocks = last.Blocks ?? [];
+  const histText = norm(blocks.filter((b) => b.Kind === "text").map((b) => b.Text ?? "").join("\n\n"));
+  const histThinking = norm(blocks.filter((b) => b.Kind === "reasoning").map((b) => b.Text ?? "").join("\n"));
+  const histSummary = norm(
+    blocks.filter((b) => b.Kind === "reasoning_summary").map((b) => b.Text ?? "").join("\n"),
+  );
+  const histTool = norm(
+    blocks
+      .filter((b) => b.Kind === "toolcall")
+      .map((b) => [b.Name ?? "", b.Args ?? ""].filter(Boolean).join(" "))
+      .join("\n"),
+  );
+  const pairs: Array<[string, string]> = [
+    [lvText, histText],
+    [lvThinking, histThinking],
+    [lvSummary, histSummary],
+    [lvTool, histTool],
+  ];
+  for (const [lv, hi] of pairs) {
+    if (!lv) continue;
+    if (!hi) return false;
+    if (!hi.includes(lv)) return false;
+  }
+  return true;
+}
+
 export default function BlockStream({
   thread,
   childSubThreads,
@@ -389,13 +448,24 @@ export default function BlockStream({
   // 流式尾块挂载门控收敛到 utils/visible.shouldShowLive（唯一口径）：
   // running 恒挂；非 running 只有可见增量才挂（状态滞后兜底），纯空白不挂，
   // 防闲置会话靠 "\n" 残留常驻幽灵小树林。
-  const showLive = shouldShowLive(thread?.status, {
+  // 终态幽灵第二道门：门控通过后若 live 已被历史末尾 assistant 收录（全量先回、live 晚清的竞态窗），
+  // 同样不挂 LiveMarkdown，防双影 + 树林/格言残留。
+  const gatedLive = shouldShowLive(thread?.status, {
     text: liveText,
     thinking: liveThinking,
     summary: liveSummary,
     tool: liveTool,
     compact: liveCompact,
   });
+  const showLive =
+    gatedLive &&
+    !isLiveDuplicateOfHistory(thread, {
+      text: liveText,
+      thinking: liveThinking,
+      summary: liveSummary,
+      tool: liveTool,
+      compact: liveCompact,
+    });
 
   return (
     <div className="stream-with-nav" ref={wrapRef}>
