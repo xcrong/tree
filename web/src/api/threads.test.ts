@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Branch, Thread } from "../types";
-import { displayOrder, neighborAfterDelete, upsertThread } from "./threads";
+import { applyResidentLimit, displayOrder, neighborAfterDelete, stripThread, upsertThread } from "./threads";
 
 function thread(id: string, opts?: Partial<Thread>): Thread {
   return {
@@ -109,5 +109,55 @@ describe("displayOrder", () => {
       "th_4",
       "th_3",
     ]);
+  });
+});
+
+function fullThread(id: string, opts?: Partial<Thread>): Thread {
+  return thread(id, {
+    messages: [
+      {
+        Role: "user",
+        Blocks: [{ Kind: "text", Text: "hi", ToolID: "", Name: "", Args: "", IsErr: false }],
+      },
+    ],
+    draft: { type: "doc", content: [{ type: "paragraph" }] },
+    ...opts,
+  });
+}
+
+describe("stripThread", () => {
+  test("剥离 messages 与 draft，其余字段保留且不改原对象", () => {
+    const full = fullThread("th_1", { title: "标题" });
+    const stripped = stripThread(full);
+    expect(stripped.messages).toBeUndefined();
+    expect(stripped.draft).toBeUndefined();
+    expect(stripped.id).toBe("th_1");
+    expect(stripped.title).toBe("标题");
+    expect(full.messages).toHaveLength(1);
+    expect(full.draft).toBeDefined();
+  });
+
+  test("摘要态原样返回同一引用", () => {
+    const summary = thread("th_2", { messages: undefined });
+    expect(stripThread(summary)).toBe(summary);
+  });
+});
+
+describe("applyResidentLimit", () => {
+  test("keep 外剥离，keep 内与摘要条目保引用", () => {
+    const kept = fullThread("th_1");
+    const evicted = fullThread("th_2");
+    const summary = thread("th_3", { messages: undefined });
+    const list = [kept, evicted, summary];
+    const next = applyResidentLimit(list, new Set(["th_1"]));
+    expect(next).not.toBe(list);
+    expect(next[0]).toBe(kept);
+    expect(next[1].messages).toBeUndefined();
+    expect(next[2]).toBe(summary);
+  });
+
+  test("无条目被剥时返回原数组引用", () => {
+    const list = [fullThread("th_1"), thread("th_2", { messages: undefined })];
+    expect(applyResidentLimit(list, ["th_1"])).toBe(list);
   });
 });

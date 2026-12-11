@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Block, Branch, Message, Status, Thread } from "../types";
 import { getThread, subscribeEvents } from "../api/client";
 import { isThreadGoneError } from "../components/tailDrafts";
-import { collectSubtreeIds, upsertThread } from "../api/threads";
+import { collectSubtreeIds, stripThread, upsertThread } from "../api/threads";
 import { normalizeUsage } from "../utils/usage";
 import { EMPTY_LIVE_BUF, liveBufAfterEvent, mergeLiveDelta, type LiveBuf } from "./liveBuf";
 
@@ -185,13 +185,24 @@ export function useLiveFeed({
     const getKnownLen = (id: string): number | null => {
       if (id in lenRef.current) return lenRef.current[id];
       const cur = threadsRef.current.find((x) => x.id === id);
-      return cur ? (cur.messages?.length ?? 0) : null;
+      if (!cur) return null;
+      if (cur.messages !== undefined) return cur.messages.length;
+      // 摘要态无常驻长度，回退摘要的 messageCount；老后端两者皆无则 null 走全量兜底。
+      return typeof cur.messageCount === "number" ? cur.messageCount : null;
+    };
+    // 驻留判定：该 id 在当前 threads 快照中有 messages（[] 亦算驻留，undefined 才是摘要态）。
+    const isResident = (id: string): boolean =>
+      threadsRef.current.find((x) => x.id === id)?.messages !== undefined;
+    // 全量落库按驻留剥离：非驻留会话只更新摘要字段，不把历史常驻内存；驻留判定以到达时刻快照为准。
+    const upsertWithResident = (id: string, full: Thread) => {
+      const resident = isResident(id);
+      lenRef.current[id] = full.messages?.length ?? 0;
+      setThreads((prev) => upsertThread(prev, resident ? full : stripThread(full)));
     };
     const refreshOne = (id: string) => {
       getThread(id)
         .then((t) => {
-          lenRef.current[id] = t.messages?.length ?? 0;
-          setThreads((prev) => upsertThread(prev, t));
+          upsertWithResident(id, t);
         })
         .catch((err) => {
           if (!isThreadGoneError(err)) {
@@ -245,8 +256,7 @@ export function useLiveFeed({
         if (t === "thread.created") {
           getThread(ev.threadId)
             .then((th) => {
-              lenRef.current[ev.threadId] = th.messages?.length ?? 0;
-              setThreads((prev) => upsertThread(prev, th));
+              upsertWithResident(ev.threadId, th);
             })
             .catch(() => {});
           return;
@@ -365,6 +375,8 @@ export function useLiveFeed({
           if (parsed && known !== null && known + parsed.messages.length === parsed.total) {
             lenRef.current[ev.threadId] = parsed.total;
             clearLiveAfterToolFinished(ev.threadId);
+            // 非驻留会话不把增量消息常驻：长度已更新、live 已清，历史待选中补拉时一并取回。
+            if (!isResident(ev.threadId)) return;
             setThreads((prev) => {
               // 同一 ToolID 已在历史里（重复事件/全量竞态）就不追加，防重复块。
               const seen = new Set<string>();
@@ -401,8 +413,7 @@ export function useLiveFeed({
           const fetchToolFull = (retriesLeft: number) => {
             getThread(toolTid)
               .then((full) => {
-                lenRef.current[toolTid] = full.messages?.length ?? 0;
-                setThreads((prev) => upsertThread(prev, full));
+                upsertWithResident(toolTid, full);
                 clearLiveAfterToolFinished(toolTid);
               })
               .catch((err) => {
@@ -458,8 +469,7 @@ export function useLiveFeed({
           const fetchTerminal = (idx: number) => {
             getThread(terminalTid)
               .then((full) => {
-                lenRef.current[terminalTid] = full.messages?.length ?? 0;
-                setThreads((prev) => upsertThread(prev, full));
+                upsertWithResident(terminalTid, full);
                 deleteLive(terminalTid);
               })
               .catch((err) => {

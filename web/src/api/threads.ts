@@ -1,5 +1,5 @@
 import type { Branch, Thread } from "../types";
-import { getThread } from "../api/client";
+import { listBranchThreads } from "../api/client";
 
 // 同 id 合并：已存在用新快照替换，不存在才追加。
 // 新建 Thread 竞态下 SSE 先到与 POST 后到可能各追加一次，裸追加会同 id 进两条（见 threads.test.ts）。
@@ -13,19 +13,32 @@ export function replaceThread(list: Thread[], t: Thread): Thread[] {
   return list.some((x) => x.id === t.id) ? list.map((x) => (x.id === t.id ? t : x)) : list;
 }
 
-// 筐下全量拉取：Branch.threadIds 只装顶层 Thread，子会话在 parent.children 里，
-// 必须二次 fan-out 拉子会话，否则刷新/切筐即丢 SubThread。
-// boot 首屏与切筐两处原来各抄一份，这里收敛一处。
+// 剥离全量为摘要态：删 messages（变 undefined 以区分空会话 []）与 draft（防过期草稿复活）。
+// 已是摘要态原样返回，保引用供 React memo / applyResidentLimit 判无变化。
+export function stripThread(t: Thread): Thread {
+  if (t.messages === undefined) return t;
+  return { ...t, messages: undefined, draft: undefined };
+}
+
+// 驻留上限：keep 集外的条目剥离为摘要态；集内原样。
+// 无任何条目被剥时返回原数组引用，保 React memo 不触发无谓重渲。
+export function applyResidentLimit(list: Thread[], keepIds: ReadonlySet<string> | readonly string[]): Thread[] {
+  const keep = keepIds instanceof Set ? keepIds : new Set(keepIds);
+  let changed = false;
+  const next = list.map((t) => {
+    if (keep.has(t.id) || t.messages === undefined) return t;
+    changed = true;
+    return stripThread(t);
+  });
+  return changed ? next : list;
+}
+
+// 筐下加载：走摘要列表接口（主+子摘要，无 messages），长期只存摘要；
+// 函数名沿用以减少 App 改动面，语义已变（只拉摘要，不再 fan-out 全量）。
+// 空筐短路省一发请求；失败向上抛由调用方处理（启动走离线空态、展开走静默）。
 export async function loadBranchFullThreads(branch: Branch | undefined): Promise<Thread[]> {
   if (!branch || branch.threadIds.length === 0) return [];
-  const settled = await Promise.all(branch.threadIds.map((id) => getThread(id).catch(() => null)));
-  const mains = settled.filter((t): t is Thread => t !== null);
-  const childIds = [...new Set(mains.flatMap((t) => t.children ?? []))].filter(
-    (id) => !mains.some((m) => m.id === id),
-  );
-  if (childIds.length === 0) return mains;
-  const settledSubs = await Promise.all(childIds.map((id) => getThread(id).catch(() => null)));
-  return [...mains, ...settledSubs.filter((t): t is Thread => t !== null)];
+  return listBranchThreads(branch.id);
 }
 
 // 展示顺序：筐序 → 筐内顶层（数组序）→ 其子（新的在上，与 Sidebar 渲染一致）。

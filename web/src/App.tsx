@@ -33,7 +33,7 @@ import {
   toErrorMessage,
   type PromptBlock,
 } from "./api/client";
-import { collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDelete, replaceThread, upsertThread } from "./api/threads";
+import { applyResidentLimit, collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDelete, replaceThread, stripThread, upsertThread } from "./api/threads";
 import { useLiveFeed } from "./hooks/useLiveFeed";
 import { usePolling } from "./hooks/usePolling";
 import { EMPTY_LIVE_BUF } from "./hooks/liveBuf";
@@ -126,12 +126,31 @@ export default function App() {
     },
     [selectedThreadId],
   );
-  // 已全量拉取过的筐（区分"空筐"与"未加载"，避免重复 fan-out）。
+  // 已拉过摘要的筐（区分"空筐"与"未加载"，避免重复拉摘要）。
   const loadedRef = useRef<Set<string>>(new Set());
   // 切会话补拉飞行态：getThread 在途的目标 tid（""=不在拉），底部加载动画据此显隐；
   // seq 闸防快速连切时旧请求回来把新请求的指示提前熄掉。
   const [switchingThreadId, setSwitchingThreadId] = useState("");
   const switchingSeqRef = useRef(0);
+  // messages 驻留 LRU：MRU 在前、上限 3；threads 长期只存摘要，选中+最近 3 个才常驻全量。
+  const recentRef = useRef<string[]>([]);
+  // 选中补拉在飞集合：同一 id 已在飞时 effect 重跑不再双发（不同 id 可并行，seq 只管指示灯）。
+  const inFlightRef = useRef<Set<string>>(new Set());
+  // 最新快照镜像：异步回调里同步读，不靠闭包旧值（与 useLiveFeed 的 threadsRef 同口径）。
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+  const selectedRef = useRef(selectedThreadId);
+  selectedRef.current = selectedThreadId;
+  const touchRecent = useCallback((id: string) => {
+    if (!id) return;
+    recentRef.current = [id, ...recentRef.current.filter((x) => x !== id)].slice(0, 3);
+  }, []);
+  // 驻留保活集：LRU 最近 3 个 ∪ 当前选中（选中永远保驻，哪怕刚被挤出 LRU）。
+  const residentKeepIds = useCallback((): Set<string> => {
+    const keep = new Set(recentRef.current);
+    if (selectedRef.current) keep.add(selectedRef.current);
+    return keep;
+  }, []);
   const [online, setOnline] = useState(false);
   const [sending, setSending] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
@@ -212,6 +231,56 @@ export default function App() {
     setOpenBranchIds,
   });
 
+  // 清某会话 live 残留：非 running 的全量落库时顺手清（防终态拉取失败/前导空白留下的幽灵小树林）。
+  const clearLiveFor = useCallback(
+    (id: string) => {
+      setLiveMap((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    },
+    [setLiveMap],
+  );
+
+  // 选中驻留保障：统管所有直达 setSelectedThreadId 的路径（点选/删除邻位/归档邻位/删筐回落/启动恢复/SSE 回落）。
+  // 驻留命中只 touchRecent+清幽灵+关指示灯不发请求；未驻留才补拉全量并按 LRU 剥离其余。
+  // 依赖另加 threads.length：启动恢复选中时 selected 初值即存档值不会变化，摘要到达（长度 0→N）须能触发补拉，
+  // 驻留命中/在飞守卫保证其余长度变化（新建/删除）重跑时不双发不误拉。
+  useEffect(() => {
+    if (!selectedThreadId) return;
+    touchRecent(selectedThreadId);
+    const cur = threadsRef.current.find((t) => t.id === selectedThreadId);
+    if (!cur) return;
+    if (cur.messages !== undefined) {
+      if (cur.status !== "running") clearLiveFor(selectedThreadId);
+      switchingSeqRef.current += 1;
+      setSwitchingThreadId("");
+      return;
+    }
+    if (inFlightRef.current.has(selectedThreadId)) return;
+    inFlightRef.current.add(selectedThreadId);
+    const seq = ++switchingSeqRef.current;
+    setSwitchingThreadId(selectedThreadId);
+    const settle = () => {
+      if (switchingSeqRef.current === seq) setSwitchingThreadId("");
+    };
+    getThread(selectedThreadId)
+      .then((full) => {
+        inFlightRef.current.delete(selectedThreadId);
+        touchRecent(selectedThreadId);
+        setThreads((prev) => applyResidentLimit(replaceThread(prev, full), residentKeepIds()));
+        if (full.status !== "running") clearLiveFor(selectedThreadId);
+        settle();
+      })
+      .catch((err) => {
+        inFlightRef.current.delete(selectedThreadId);
+        settle();
+        console.warn(`[App] 选中补拉全量失败，保留摘要态 id=${selectedThreadId}（下次切入再试）`, err);
+      });
+  }, [selectedThreadId, threads.length, touchRecent, residentKeepIds, clearLiveFor]);
+
   // 阅读位置记忆：ref 指 .scroll（唯一纵向滚动容器），按会话恢复刷新前的阅读位置。
   const scrollRef = useRef<HTMLDivElement | null>(null);
   useScrollMemory(scrollRef, selectedThreadId);
@@ -273,7 +342,7 @@ export default function App() {
 
   // 启动探活：health 通即 live（空列表也是 live，走空态）；
   // 不通只显示离线空态，不编任何假数据。
-  // branches 只装 ID：筐内 threadIds 走 loadBranchFullThreads fan-out 拉全量（含 SubThread 二次拉取）。
+  // branches 只装 ID：筐内会话走摘要列表接口拉摘要（含 SubThread），选中项全量由驻留 effect 补拉。
   // 冷启动空库：branches 可为空，后端不再自动建筐，首屏即空态引导新建项目。
   useEffect(() => {
     let cancelled = false;
@@ -296,7 +365,7 @@ export default function App() {
         setBackendText("connected（/api）");
         setBranches(brs);
         // 多筐并存：恢复上次展开的筐（过滤掉已不存在的），无记录则回退上次选中/首筐；
-        // 各筐独立 fan-out 拉全量，互不干扰。SEL_BRANCH_KEY 只做一次性迁移。
+        // 各筐独立拉摘要，互不干扰。SEL_BRANCH_KEY 只做一次性迁移。
         const storedOpen = loadStoredList(OPEN_BRANCHES_KEY).filter((id) => brs.some((b) => b.id === id));
         const storedBranch = loadStored("tree.selectedBranchId");
         const firstBranch = brs[0];
@@ -315,12 +384,21 @@ export default function App() {
         }
         if (cancelled) return;
         setOpenBranchIds(initialOpen);
-        const fulls = await Promise.all(
-          initialOpen.map((id) => loadBranchFullThreads(brs.find((b) => b.id === id))),
+        // 单筐摘要拉取失败不拖垮整屏（保持旧 fan-out 的逐条容错口径）；
+        // loadedRef 只记拉成功的筐，失败筐展开时还能重试。
+        const summaries = await Promise.all(
+          initialOpen.map(async (id) => {
+            try {
+              const s = await loadBranchFullThreads(brs.find((b) => b.id === id));
+              loadedRef.current.add(id);
+              return s;
+            } catch {
+              return [];
+            }
+          }),
         );
         if (cancelled) return;
-        const full = fulls.flat();
-        for (const id of initialOpen) loadedRef.current.add(id);
+        const full = summaries.flat();
         setThreads(full);
         // 启动空闲查一次更新：失败静默（不打扰），有更新只打小红点。
         fetchVersion()
@@ -407,37 +485,16 @@ export default function App() {
     [derivedSelection, backendText],
   );
 
-  // 选 Thread：切选中 + 补拉全量（选中项可能只有旧快照，直接渲染会缺块流）。
-  // 补拉回来的若已非 running，顺手清掉该 tid 的 liveMap 残留（终态拉取瞬时失败、
-  // 前导空白增量等幽灵，否则闲置会话常驻一条小树林，切 master↔worker 看着像每次多一条）。
-  const handleSelectThread = useCallback((id: string) => {
-    setSelectedThreadId(id);
-    // 补拉飞行态挂到底部动画：连切时只有在途那一次配得上这份指示，
-    // 旧请求回来（seq 已过期）不许熄掉新切入目标的指示。
-    const seq = ++switchingSeqRef.current;
-    setSwitchingThreadId(id);
-    const settle = () => {
-      if (switchingSeqRef.current === seq) setSwitchingThreadId("");
-    };
-    getThread(id)
-      .then((t) => {
-        settle();
-        setThreads((prev) => replaceThread(prev, t));
-        if (t.status !== "running") {
-          setLiveMap((prev) => {
-            if (!(id in prev)) return prev;
-            const next = { ...prev };
-            delete next[id];
-            return next;
-          });
-        }
-      })
-      .catch(() => {
-        settle();
-      });
-  }, [setLiveMap]);
+  // 选 Thread：只切选中+touch LRU，补拉/清幽灵/开关切换指示由驻留保障 effect 统一接管。
+  const handleSelectThread = useCallback(
+    (id: string) => {
+      touchRecent(id);
+      setSelectedThreadId(id);
+    },
+    [touchRecent],
+  );
 
-  // 项目节点开合：纯节点操作，不碰主视图选中；首次展开懒加载该筐全量并入并集。
+  // 项目节点开合：纯节点操作，不碰主视图选中；首次展开懒加载该筐摘要并入并集。
   const handleToggleBranch = useCallback(async (id: string) => {
     const isOpen = openBranchIds.includes(id);
     if (isOpen) {
@@ -447,10 +504,17 @@ export default function App() {
     setOpenBranchIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
     if (loadedRef.current.has(id)) return;
     const target = branches.find((b) => b.id === id);
-    // loadBranchFullThreads 内部处理空筐/空列表，返回 [] 即该筐暂无会话。
-    const full = await loadBranchFullThreads(target);
+    // loadBranchFullThreads 已改走摘要接口，返回 [] 即该筐暂无会话；拉取失败回滚展开态以便重试。
+    let summaries: Thread[];
+    try {
+      summaries = await loadBranchFullThreads(target);
+    } catch (e) {
+      console.warn(`展开项目拉摘要失败 branch=${id}`, e);
+      setOpenBranchIds((prev) => prev.filter((x) => x !== id));
+      return;
+    }
     loadedRef.current.add(id);
-    setThreads((prev) => [...prev.filter((t) => t.branchId !== id), ...full]);
+    setThreads((prev) => [...prev.filter((t) => t.branchId !== id), ...summaries]);
   }, [branches, openBranchIds]);
 
   // 新建项目：直接拉系统框，选定即建筐（标题后端取目录名），成功追加并展开；
@@ -505,7 +569,8 @@ export default function App() {
       // 多筐并集：建筐展开（防收起看不见），新 Thread 直接并入，主视图切过去。
       setOpenBranchIds((prev) => (prev.includes(bid) ? prev : [...prev, bid]));
       loadedRef.current.add(bid);
-      setThreads((prev) => upsertThread(prev, nt));
+      touchRecent(nt.id);
+      setThreads((prev) => applyResidentLimit(upsertThread(prev, nt), residentKeepIds()));
       setSelectedThreadId(nt.id);
       setBackendText("connected（/api）");
       return true;
@@ -513,7 +578,7 @@ export default function App() {
       setBackendText(`新建失败：${toErrorMessage(e)}`);
       return false;
     }
-  }, [online, selected, activeBranch, branches, threads, status, handlePickAndCreateBranch]);
+  }, [online, selected, activeBranch, branches, threads, status, handlePickAndCreateBranch, touchRecent, residentKeepIds]);
 
   // 删除已是 Sidebar 行内两步确认（arm →“确认删除？”再点才到这里），此处直接执行；
   // 级联语义：DELETE Thread 删整棵子树（子会话一并删），本地同步摘除整棵子树，SSE thread.deleted 兜底。
@@ -527,6 +592,7 @@ export default function App() {
         return;
       }
       const drop = collectSubtreeIds(threads, id);
+      recentRef.current = recentRef.current.filter((x) => !drop.has(x));
       forgetScroll(drop);
       const next = threads.filter((t) => !drop.has(t.id));
       setTabsByThread((prev) => withoutThreadTabs(prev, drop));
@@ -553,6 +619,7 @@ export default function App() {
         return;
       }
       const drop = new Set(threads.filter((t) => t.branchId === branchId).map((t) => t.id));
+      recentRef.current = recentRef.current.filter((x) => !drop.has(x));
       forgetScroll(drop);
       const nextBranches = branches.filter((b) => b.id !== branchId);
       const nextThreads = threads.filter((t) => t.branchId !== branchId);
@@ -586,7 +653,15 @@ export default function App() {
         ),
       );
       getThread(id)
-        .then((full) => setThreads((prev) => replaceThread(prev, full)))
+        .then((full) =>
+          setThreads((prev) => {
+            const resident =
+              prev.find((t) => t.id === id)?.messages !== undefined ||
+              recentRef.current.includes(id) ||
+              selectedRef.current === id;
+            return replaceThread(prev, resident ? full : stripThread(full));
+          }),
+        )
         .catch(() => {});
       if (archived && !showArchived && selectedThreadId === id) {
         // 归档后该会话从展示序消失：与 handleDelete 同口径，焦点落到展示序里紧挨着上面的存活项（无上面则取下面）。

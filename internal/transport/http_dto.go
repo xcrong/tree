@@ -132,6 +132,7 @@ type threadSummaryDTO struct {
 	ThinkingEffort string             `json:"thinkingEffort"`
 	Workspaces     []workspaceDTO     `json:"workspaces"`
 	Usage          usageDTO           `json:"usage"`
+	MessageCount   int                `json:"messageCount"`
 }
 
 type blockDTO struct {
@@ -215,7 +216,7 @@ func toThreadSummary(t session.Thread) threadSummaryDTO {
 		ID: t.ID, BranchID: t.BranchID, ParentThreadID: "",
 		Kind: t.Kind, Title: t.Title, Status: t.Status,
 		ProviderID: t.ProviderID, Model: t.Model, ThinkingEffort: t.ThinkingEffort, Workspaces: toWorkspaces(t.Workspaces),
-		Usage: toUsage(t.Usage),
+		Usage: toUsage(t.Usage), MessageCount: len(t.Messages),
 	}
 }
 
@@ -224,7 +225,7 @@ func toSubThreadSummary(st session.SubThread) threadSummaryDTO {
 		ID: st.ID, BranchID: st.BranchID, ParentThreadID: st.ParentThreadID,
 		Kind: st.Kind, Title: st.Title, Status: st.Status,
 		ProviderID: st.ProviderID, Model: st.Model, ThinkingEffort: st.ThinkingEffort, Workspaces: toWorkspaces(st.Workspaces),
-		Usage: toUsage(st.Usage),
+		Usage: toUsage(st.Usage), MessageCount: len(st.Messages),
 	}
 }
 

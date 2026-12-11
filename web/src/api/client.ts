@@ -206,7 +206,11 @@ function toThread(raw: unknown): Thread {
     title: asString(r.title),
     status: pickEnum("thread.status", r.status, ["pending", "running", "awaiting_approval", "succeeded", "failed", "cancelled", "archived"] as const, "pending"),
     children: kids.filter((x: unknown): x is string => typeof x === "string"),
-    messages: Array.isArray(r.messages) ? r.messages.map(toMessage) : [],
+    // 摘要接口无 messages：缺失即摘要态，不兜底 []（[] 只表示全量拉回的空会话）。
+    ...(Array.isArray(r.messages) ? { messages: r.messages.map(toMessage) } : {}),
+    ...(typeof r.messageCount === "number" && Number.isFinite(r.messageCount)
+      ? { messageCount: r.messageCount }
+      : {}),
     summary: typeof r.summary === "string" ? r.summary : "",
     ...(typeof r.verdict === "string" && r.verdict !== "" ? { verdict: r.verdict } : {}),
     workspaces: Array.isArray(r.workspaces) ? r.workspaces.map(toWorkspace) : [],
@@ -348,6 +352,13 @@ export function createThread(
 // 取 Thread 或 SubThread 全量（共用 th_ 序列，先主后子）。
 export function getThread(id: string): Promise<Thread> {
   return req<unknown>(`/api/threads/${encodeURIComponent(id)}`).then(toThread);
+}
+
+// 筐下摘要列表：主+子摘要（含 messageCount，无 messages/children/summary/draft），前端长期持有形态。
+export function listBranchThreads(branchId: string): Promise<Thread[]> {
+  return req<unknown[]>(`/api/branches/${encodeURIComponent(branchId)}/threads`).then((list) =>
+    list.map(toThread),
+  );
 }
 
 // 底栏 git 一眼状态：GET /api/threads/{id}/git（workdir 服务端从 session 取，不信任前端 path）。

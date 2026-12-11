@@ -114,6 +114,11 @@ func (s *Server) listBranchThreads(w http.ResponseWriter, r *http.Request) {
 			out = append(out, toThreadSummary(t))
 		}
 	}
+	for _, st := range s.eng.ListSubThreads(true) {
+		if st.BranchID == branchID {
+			out = append(out, toSubThreadSummary(st))
+		}
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 

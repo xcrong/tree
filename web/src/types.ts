@@ -162,7 +162,10 @@ export interface Thread {
   title: string;
   status: Status;
   children: string[];
-  messages: Message[];
+  // undefined=摘要态（未拉全量）；[] 是已拉全量且空会话，两者可区分，避免把未加载误判为空历史。
+  messages?: Message[];
+  // 后端摘要恒带的全量消息条数（驻留判定外的长度参照，tool_finished 增量对齐用）；缺失=未知。
+  messageCount?: number;
   summary: string;
   verdict?: string;
   workspaces: Workspace[];
