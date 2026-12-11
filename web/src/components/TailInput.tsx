@@ -8,7 +8,7 @@ import {
   type NodeViewProps,
 } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import { EditorState, Plugin, PluginKey } from "@tiptap/pm/state";
+import { EditorState, NodeSelection, Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import Image from "@tiptap/extension-image";
 import { attachmentUrl, listCommands, saveThreadDraft, uploadAttachment, type PromptBlock } from "../api/client";
@@ -499,6 +499,28 @@ export default function TailInput({
           .insertContent({ type: "image", attrs: { src: url, pid, uploading: true, attId: null, error: null } })
           .run();
         void uploadOne(pid);
+        // 光标停在图片后：空输入/段尾粘贴时 insertContent 给的是图片 NodeSelection
+        // （或段间的 GapCursor），直接打字（含空格）会替换选区删图；连粘时下一张
+        // insertContent 也会按该选区替换掉上一张。故逐张把光标落进图片后的
+        // 可打字段落：已有后段就进它的开头，没有就在图后补空段落再落光标。
+        // 补段时位置必须按新文档算（tr.doc），拿旧文档 resolve 会越界抛错、
+        // 事务发不出去等于没改。
+        const view = ed.view;
+        const sel = view.state.selection;
+        const afterImage = sel instanceof NodeSelection && sel.node.type.name === "image" ? sel.to : sel.head;
+        const $after = view.state.doc.resolve(afterImage);
+        if (!$after.parent.inlineContent) {
+          if ($after.nodeAfter?.isTextblock) {
+            view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, afterImage + 1)));
+          } else {
+            const para = view.state.schema.nodes.paragraph;
+            if (para) {
+              const tr = view.state.tr.insert(afterImage, para.create());
+              tr.setSelection(TextSelection.create(tr.doc, afterImage + 1));
+              view.dispatch(tr);
+            }
+          }
+        }
       }
     },
     [uploadOne],
