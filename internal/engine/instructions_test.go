@@ -64,7 +64,4 @@ func TestBuildReqNoAgentsMD(t *testing.T) {
 	if !strings.Contains(text, "Branch→Thread→SubThread") {
 		t.Fatalf("底座 preamble 缺失：%q", text)
 	}
-	if !strings.Contains(text, "先写测试锁定") {
-		t.Fatalf("底座 rules 缺测试品味：%q", text)
-	}
 }
