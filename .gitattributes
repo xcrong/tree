@@ -1,0 +1,4 @@
+# Go 源码强制 LF 换行：windows-latest 检出默认 CRLF 会导致 gofmt -l
+# 把所有文件标为未格式化，继而让发版矩阵的 Windows 作业红线校验失败。
+# 统一 LF 后四平台 `gofmt -l cmd internal` 行为一致。
+*.go text eol=lf
