@@ -339,6 +339,7 @@ export function GitStatus({
   busy,
   notice,
   onGitAction,
+  onOpenDiff,
 }: {
   git: GitStatusInfo | null | undefined;
   /** 推拉飞行态：非空时两按钮都禁用，正在执行的那个 title 显示 …中。 */
@@ -346,6 +347,8 @@ export function GitStatus({
   /** 推拉结果短提示：纯展示，消失计时由 App 侧管。 */
   notice?: { ok: boolean; text: string } | null;
   onGitAction?: (kind: "push" | "pull") => void;
+  /** 点整段打开工作区改动 Tab（由 App 做 diff 单例聚焦）。 */
+  onOpenDiff?: () => void;
 }) {
   if (!git || !git.isGit) return null;
   const branch = git.branch ?? "";
@@ -374,7 +377,13 @@ export function GitStatus({
     `${dirty ? " · 有未提交改动" : " · 干净"}`;
   return (
     <>
-      <span className="status-item dim git-status" title={full} aria-label={full}>
+      <button
+        type="button"
+        className="status-item dim git-status git-status-open"
+        title={`查看工作区改动（${full}）`}
+        aria-label={`查看工作区改动（${full}）`}
+        onClick={() => onOpenDiff?.()}
+      >
         <span className={dirty ? "git-branch is-dirty" : "git-branch"} title={dirty ? `${branch}（有未提交改动）` : branch}>
           {branch}
           {dirty ? "*" : ""}
@@ -416,14 +425,14 @@ export function GitStatus({
             <span className="git-del">-{del}</span>
           </span>
         ) : null}
-      </span>
+      </button>
       {/* 推拉按钮与结果提示放在 git-status 容器之外：该容器 max-width+overflow:hidden 会裁掉尾部按钮。 */}
       {showPush || showPull ? (
         <span className="status-item git-actions">
           {showPush ? (
             <button
               className="icon-btn status-icon-btn git-action"
-              onClick={() => onGitAction?.("push")}
+              onClick={(e) => { e.stopPropagation(); onGitAction?.("push"); }}
               disabled={isBusy}
               title={pushTitle}
               aria-label={pushTitle}
@@ -434,7 +443,7 @@ export function GitStatus({
           {showPull ? (
             <button
               className="icon-btn status-icon-btn git-action"
-              onClick={() => onGitAction?.("pull")}
+              onClick={(e) => { e.stopPropagation(); onGitAction?.("pull"); }}
               disabled={isBusy}
               title={pullTitle}
               aria-label={pullTitle}
@@ -490,6 +499,7 @@ export default function StatusBar({
   gitBusy,
   gitNotice,
   onGitAction,
+  onOpenDiff,
   onChange,
   providers,
   onOpenSettings,
@@ -514,6 +524,8 @@ export default function StatusBar({
   gitNotice?: { ok: boolean; text: string } | null;
   /** 推拉按钮回调（App 侧 handleGitAction 调后端 pull/push）。 */
   onGitAction?: (kind: "push" | "pull") => void;
+  /** 点底栏 git 状态打开/聚焦工作区改动 Tab（App 侧保证 diff 单例）。 */
+  onOpenDiff?: () => void;
   onChange: (s: StatusInfo) => void;
   providers?: ProviderInfo[];
   onOpenSettings: () => void;
@@ -665,7 +677,7 @@ export default function StatusBar({
             {workdir}
           </span>
         ) : null}
-        <GitStatus git={git} busy={gitBusy} notice={gitNotice} onGitAction={onGitAction} />
+        <GitStatus git={git} busy={gitBusy} notice={gitNotice} onGitAction={onGitAction} onOpenDiff={onOpenDiff} />
         <ContextTree ctx={context ?? null} usage={usage} />
       </div>
       <div className="status-right">

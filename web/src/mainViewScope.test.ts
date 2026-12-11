@@ -1,52 +1,76 @@
 import { describe, expect, test } from "bun:test";
 import {
-  parseViewByThread,
-  resolveMainView,
-  withViewForThread,
-  withoutThreadViews,
+  activateTab,
+  addTerminal,
+  closeTab,
+  openDiff,
+  parseTabsByThread,
+  resolveThreadTabs,
+  withoutThreadTabs,
+  type ThreadTabs,
 } from "./utils/mainView";
 
-// 回归：会话 A 在 Thread，切到会话 B 开终端，切回 A 应还是 Thread（原来全局串台）。
-// 覆盖 App.tsx 的派生口径：mainView = viewByThread[selectedThreadId] ?? "thread"。
-describe("主视图 Tab 按会话隔离（Thread/改动/终端）", () => {
-  test("A=Thread，切 B 开终端，切回 A 应还是 Thread", () => {
-    let store: Record<string, "thread" | "diff" | "terminal"> = {};
+// 覆盖 App.tsx 的派生口径：tabs = tabsByThread[selectedThreadId] ?? 默认（只有 Thread）。
+describe("主视图动态 Tab 按会话隔离", () => {
+  test("默认只有 Thread，切会话各自恢复自己的列表与选中", () => {
+    let store: Record<string, ThreadTabs> = {};
+    expect(resolveThreadTabs(store, "A").active).toBe("thread");
+    expect(resolveThreadTabs(store, "A").terminals).toEqual([]);
 
-    // 会话 A 打开 Thread
-    let selected = "A";
-    store = withViewForThread(store, selected, "thread");
-    expect(resolveMainView(store, selected)).toBe("thread");
-
-    // 切到会话 B（无记忆回落 thread，而不是跟随 A）
-    selected = "B";
-    expect(resolveMainView(store, selected)).toBe("thread");
-
-    // 在 B 打开终端，只写 B 一项
-    store = withViewForThread(store, selected, "terminal");
-    expect(resolveMainView(store, selected)).toBe("terminal");
-
-    // 切回 A：恢复 A 自己的 Thread，不被 B 污染
-    selected = "A";
-    expect(resolveMainView(store, selected)).toBe("thread");
-
-    // 再切回 B：B 仍是 terminal
-    selected = "B";
-    expect(resolveMainView(store, selected)).toBe("terminal");
+    store = openDiff(store, "A");
+    store = addTerminal(store, "A");
+    expect(resolveThreadTabs(store, "A").diff).toBe(true);
+    expect(resolveThreadTabs(store, "A").terminals).toEqual(["terminal:1"]);
+    // B 无记忆，不能跟随 A 的动态 Tab
+    expect(resolveThreadTabs(store, "B").active).toBe("thread");
+    expect(resolveThreadTabs(store, "B").diff).toBe(false);
   });
 
-  test("无记忆回落 thread，无选中回落 thread", () => {
-    expect(resolveMainView({}, "new-thread")).toBe("thread");
-    expect(resolveMainView({ A: "terminal" }, "")).toBe("thread");
+  test("改动单例：重复点击只聚焦，关闭后可重建", () => {
+    let store = openDiff({}, "A");
+    store = activateTab(store, "A", "thread");
+    const again = openDiff(store, "A");
+    expect(again.A.diff).toBe(true);
+    expect(again.A.active).toBe("diff");
+    // 同态返回原引用，不额外重渲
+    expect(openDiff(again, "A")).toBe(again);
+
+    const closed = closeTab(again, "A", "diff");
+    expect(closed.A.diff).toBe(false);
+    expect(closed.A.active).toBe("thread");
+    expect(openDiff(closed, "A").A.active).toBe("diff");
   });
 
-  test("脏数据不进记忆，删会话摘除记忆", () => {
-    const parsed = parseViewByThread({ A: "terminal", B: "nope", C: 1, "": "thread" });
-    expect(parsed).toEqual({ A: "terminal" });
+  test("终端可多开逐个关闭，Thread 不可关，id 不复用", () => {
+    let store = addTerminal({}, "A");
+    store = addTerminal(store, "A");
+    store = addTerminal(store, "A");
+    expect(store.A.terminals).toEqual(["terminal:1", "terminal:2", "terminal:3"]);
+    expect(store.A.active).toBe("terminal:3");
+    expect(closeTab(store, "A", "thread")).toBe(store);
 
-    let store = withViewForThread({ A: "thread" }, "B", "terminal");
-    store = withoutThreadViews(store, new Set(["B"]));
-    expect(store).toEqual({ A: "thread" });
-    // 无命中原样返回，不触发重渲
-    expect(withoutThreadViews(store, ["missing"])).toBe(store);
+    store = activateTab(store, "A", "terminal:1");
+    store = closeTab(store, "A", "terminal:1");
+    expect(store.A.terminals).toEqual(["terminal:2", "terminal:3"]);
+    expect(store.A.active).toBe("terminal:2");
+    const added = addTerminal(store, "A").A.terminals;
+    expect(added[added.length - 1]).toBe("terminal:4");
+  });
+
+  test("落盘脏数据过滤，删会话摘除记忆", () => {
+    const parsed = parseTabsByThread({
+      A: { diff: true, terminals: ["terminal:1", "terminal:1", "bad"], nextTerminal: 1, active: "nope" },
+      B: "terminal",
+      "": { diff: true, terminals: [], nextTerminal: 1, active: "thread" },
+    });
+    expect(Object.keys(parsed)).toEqual(["A"]);
+    expect(parsed.A.terminals).toEqual(["terminal:1"]);
+    expect(parsed.A.nextTerminal).toBe(2);
+    expect(parsed.A.active).toBe("thread");
+
+    let store = openDiff(parsed, "B");
+    store = withoutThreadTabs(store, new Set(["B"]));
+    expect(Object.keys(store)).toEqual(["A"]);
+    expect(withoutThreadTabs(store, ["missing"])).toBe(store);
   });
 });

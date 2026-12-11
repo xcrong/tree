@@ -87,6 +87,14 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .main-tab.is-active { color: var(--tree-text-primary); border-bottom-color: var(--tree-accent); }
 .main-tab-stat { display: inline-flex; gap: var(--tree-space-1); font-family: var(--tree-font-mono); font-size: 11px; }
 .main-tab-untracked { color: var(--tree-text-dim); }
+/* 关闭键与标签同一行：标签负责切 Tab，× 只关自己（thread 不渲染该键）。 */
+.main-tab-wrap { display: inline-flex; align-items: stretch; }
+.main-tab-close { align-self: center; background: none; border: none; padding: 0 5px; color: var(--tree-text-dim); font-size: 15px; line-height: 1; cursor: pointer; }
+.main-tab-close:hover { color: var(--tree-text-primary); }
+/* + 只新建终端：与 Tab 等高，禁用态（无选中会话）留位不响应。 */
+.main-tab-add { background: none; border: none; padding: 8px var(--tree-space-3); font-size: 15px; line-height: 1; color: var(--tree-text-dim); cursor: pointer; }
+.main-tab-add:hover { color: var(--tree-text-primary); background: var(--tree-bg-hover); }
+.main-tab-add:disabled { opacity: 0.4; cursor: default; background: none; }
 
 /* ---- 工作区改动（改动 Tab）：文件级折叠，行配色复用 .diff-*（恒暗面） ---- */
 .gitdiff { display: flex; flex-direction: column; gap: var(--tree-space-3); max-width: 1100px; }
@@ -336,9 +344,10 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .usage-stats { display: inline-flex; gap: 8px; align-items: center; }
 /* 状态栏工作区路径：当前会话 workspaces[0]，等宽小字，超长省略，悬停看全路径 */
 .status-path { font-family: var(--tree-font-mono); max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 底栏 git 一眼状态：分支/hash/前后计数/改动行（选中会话 workdir，非仓隐藏）。
+/* 底栏 git 一眼状态：整段即开改动 Tab 的入口，用 button 语义让键盘也能触发；
  * 单行省略：容器可压（flex-shrink），内部各项不换行，悬停看完整口径。 */
-.git-status { font-family: var(--tree-font-mono); max-width: 360px; min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; }
+.git-status { font-family: var(--tree-font-mono); font-size: inherit; font-weight: inherit; max-width: 360px; min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; background: none; border: none; padding: 0; cursor: pointer; }
+.git-status:hover { color: var(--tree-text-primary); }
 .git-branch { font-weight: 600; flex-shrink: 0; }
 .git-branch.is-dirty { color: var(--tree-status-warn); }
 .git-hash { flex-shrink: 0; }

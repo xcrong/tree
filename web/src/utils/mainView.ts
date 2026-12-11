@@ -1,81 +1,180 @@
-import type { MainView } from "../components/MainTabs";
+// 主视图 Tab 按会话隔离：Thread 固定首位不可关，改动单例，终端多开。
+// 落盘为 { [threadId]: ThreadTabs }；终端 id 只在会话内唯一且自增不复用，
+// 免得关掉再新建时 React 复用旧实例、误接上同一会话的旧 attach。
+export type TerminalTabId = `terminal:${number}`;
+export type TabId = "thread" | "diff" | TerminalTabId;
 
-// 主视图 Tab 按会话隔离：每个 Thread 记住自己上次停在哪个 Tab（Thread/改动/终端），
-// 切会话时恢复该会话自己的值，而不是被全局最后一个值污染。
-// 落盘 key 为 map：{ [threadId]: MainView }，旧全局 "tree.mainView" 已废弃（见 App 持久化处清理）。
-export const MAIN_VIEW_BY_THREAD_KEY = "tree.mainViewByThread";
-
-// 上限：防 SSE 跨端删除残留 + 常年累积撑大 localStorage；超限丢最旧（对象插入序首个）。
-export const MAIN_VIEW_MAX_ENTRIES = 200;
-
-export function isMainView(v: unknown): v is MainView {
-  return v === "thread" || v === "diff" || v === "terminal";
+export interface ThreadTabs {
+  /** 改动 Tab 是否已创建（只由底栏 git 状态点击创建）。 */
+  diff: boolean;
+  terminals: TerminalTabId[];
+  nextTerminal: number;
+  /** 当前选中 Tab；始终指向上面真实存在的一项。 */
+  active: TabId;
 }
 
-// 落盘解析：只认自有可枚举 string key + 合法 MainView，其余丢弃（防手改/旧版本脏数据）。
-export function parseViewByThread(raw: unknown): Record<string, MainView> {
+export const TABS_BY_THREAD_KEY = "tree.tabsByThread";
+// 上限：防跨端删除残留 + 常年累积撑大 localStorage；超限丢最旧（对象插入序首个）。
+export const TABS_MAX_ENTRIES = 200;
+
+const EMPTY_TABS: ThreadTabs = { diff: false, terminals: [], nextTerminal: 1, active: "thread" };
+const TERMINAL_ID = /^terminal:\d+$/;
+
+function isTerminalTabId(v: unknown): v is TerminalTabId {
+  return typeof v === "string" && TERMINAL_ID.test(v);
+}
+
+function isTabId(v: unknown): v is TabId {
+  return v === "thread" || v === "diff" || isTerminalTabId(v);
+}
+
+/** 展示顺序即关闭后的回落顺序：优先左侧邻居，最左则取右侧，全关完回到 Thread。 */
+export function tabOrder(t: ThreadTabs): TabId[] {
+  const out: TabId[] = ["thread"];
+  if (t.diff) out.push("diff");
+  out.push(...t.terminals);
+  return out;
+}
+
+// 落盘解析：脏结构整项丢弃；终端 id 去重、序号对齐 nextTerminal，
+// 否则手改过的旧值会让新建撞上已存在的 id。
+function parseThreadTabs(v: unknown): ThreadTabs | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const terminals: TerminalTabId[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(o.terminals)) {
+    for (const t of o.terminals) {
+      if (isTerminalTabId(t) && !seen.has(t)) {
+        seen.add(t);
+        terminals.push(t);
+      }
+    }
+  }
+  let nextTerminal =
+    typeof o.nextTerminal === "number" && Number.isInteger(o.nextTerminal) && o.nextTerminal > 0
+      ? o.nextTerminal
+      : 1;
+  for (const t of terminals) {
+    nextTerminal = Math.max(nextTerminal, Number(t.slice("terminal:".length)) + 1);
+  }
+  const parsed: ThreadTabs = {
+    diff: o.diff === true,
+    terminals,
+    nextTerminal,
+    active: "thread",
+  };
+  if (isTabId(o.active) && tabOrder(parsed).includes(o.active)) parsed.active = o.active;
+  return parsed;
+}
+
+export function parseTabsByThread(raw: unknown): Record<string, ThreadTabs> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const out: Record<string, MainView> = {};
+  const out: Record<string, ThreadTabs> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (k && isMainView(v)) out[k] = v;
+    const tabs = k ? parseThreadTabs(v) : null;
+    if (tabs) out[k] = tabs;
+    if (Object.keys(out).length >= TABS_MAX_ENTRIES) break;
   }
   return out;
 }
 
-export function loadViewByThread(): Record<string, MainView> {
+export function loadTabsByThread(): Record<string, ThreadTabs> {
   try {
     if (typeof localStorage === "undefined") return {};
-    const raw = localStorage.getItem(MAIN_VIEW_BY_THREAD_KEY);
+    const raw = localStorage.getItem(TABS_BY_THREAD_KEY);
     if (!raw) return {};
-    return parseViewByThread(JSON.parse(raw));
+    return parseTabsByThread(JSON.parse(raw));
   } catch {
     return {};
   }
 }
 
-// 选中会话当前 Tab：无选中回落 "thread"（空态恒回 Thread，不跟随上次全局值）。
-export function resolveMainView(
-  viewByThread: Record<string, MainView>,
+/** 无记忆即默认只有 Thread；返回常量引用，空会话不因派生而产生新对象。 */
+export function resolveThreadTabs(
+  store: Record<string, ThreadTabs>,
   threadId: string,
-  fallback: MainView = "thread",
-): MainView {
-  if (!threadId) return fallback;
-  return viewByThread[threadId] ?? fallback;
+): ThreadTabs {
+  return (threadId && store[threadId]) || EMPTY_TABS;
 }
 
-// 记住某会话的 Tab：空 id 直接原样返回（避免 [""] 脏 key）；同值同引用，防无效重渲。
-export function withViewForThread(
-  prev: Record<string, MainView>,
+function updateTabs(
+  store: Record<string, ThreadTabs>,
   threadId: string,
-  view: MainView,
-): Record<string, MainView> {
-  if (!threadId || !isMainView(view)) return prev;
-  if (prev[threadId] === view) return prev;
-  const next: Record<string, MainView> = { ...prev, [threadId]: view };
-  const keys = Object.keys(next);
-  if (keys.length > MAIN_VIEW_MAX_ENTRIES) {
-    const overflow = keys.length - MAIN_VIEW_MAX_ENTRIES;
-    for (let i = 0; i < overflow; i++) delete next[keys[i]];
+  fn: (t: ThreadTabs) => ThreadTabs,
+): Record<string, ThreadTabs> {
+  if (!threadId) return store;
+  const prev = store[threadId] ?? EMPTY_TABS;
+  const next = fn(prev);
+  if (next === prev) return store;
+  const out = { ...store, [threadId]: next };
+  const keys = Object.keys(out);
+  if (keys.length > TABS_MAX_ENTRIES) {
+    for (let i = 0; i < keys.length - TABS_MAX_ENTRIES; i++) delete out[keys[i]];
   }
-  return next;
+  return out;
 }
 
-// 删会话/删项目时摘除其 Tab 记忆：无命中原样返回，调用方直接 setViewByThread(prev => ...) 即可。
-export function withoutThreadViews(
-  prev: Record<string, MainView>,
+export function activateTab(store: Record<string, ThreadTabs>, threadId: string, id: TabId) {
+  return updateTabs(store, threadId, (t) => {
+    if (t.active === id || !tabOrder(t).includes(id)) return t;
+    return { ...t, active: id };
+  });
+}
+
+/** 改动单例：已存在只聚焦，重复点击不新建；Thread 固定不在 terminals 里。 */
+export function openDiff(store: Record<string, ThreadTabs>, threadId: string) {
+  return updateTabs(store, threadId, (t) =>
+    t.diff && t.active === "diff" ? t : { ...t, diff: true, active: "diff" },
+  );
+}
+
+/** 只有终端可新建：每次生成新 id 并聚焦，不影响 diff 与其他终端。 */
+export function addTerminal(store: Record<string, ThreadTabs>, threadId: string) {
+  return updateTabs(store, threadId, (t) => {
+    const id: TerminalTabId = `terminal:${t.nextTerminal}`;
+    return {
+      ...t,
+      terminals: [...t.terminals, id],
+      nextTerminal: t.nextTerminal + 1,
+      active: id,
+    };
+  });
+}
+
+/** Thread 不可关；关掉选中项后按展示顺序落到相邻项。 */
+export function closeTab(store: Record<string, ThreadTabs>, threadId: string, id: TabId) {
+  if (id === "thread") return store;
+  return updateTabs(store, threadId, (t) => {
+    const order = tabOrder(t);
+    const idx = order.indexOf(id);
+    if (idx < 0) return t;
+    const remaining = order.filter((x) => x !== id);
+    return {
+      diff: id === "diff" ? false : t.diff,
+      terminals: id === "diff" ? t.terminals : t.terminals.filter((x) => x !== id),
+      nextTerminal: t.nextTerminal,
+      active: remaining[Math.min(idx, remaining.length - 1)] ?? "thread",
+    };
+  });
+}
+
+/** 删会话/删项目时摘除其 Tab 记忆：无命中原样返回，调用方直接 set 即可。 */
+export function withoutThreadTabs(
+  store: Record<string, ThreadTabs>,
   dropIds: Set<string> | string[],
-): Record<string, MainView> {
+): Record<string, ThreadTabs> {
   const drop = dropIds instanceof Set ? dropIds : new Set(dropIds);
-  if (drop.size === 0) return prev;
+  if (drop.size === 0) return store;
   let changed = false;
   for (const id of drop) {
-    if (id && id in prev) {
+    if (id && id in store) {
       changed = true;
       break;
     }
   }
-  if (!changed) return prev;
-  const next = { ...prev };
+  if (!changed) return store;
+  const next = { ...store };
   for (const id of drop) delete next[id];
   return next;
 }

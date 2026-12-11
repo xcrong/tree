@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import Sidebar, { clampSidebarWidth } from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
 import GitDiffView from "./components/GitDiffView";
-import MainTabs, { type MainView } from "./components/MainTabs";
+import MainTabs from "./components/MainTabs";
 import Settings from "./components/Settings";
 import TerminalView from "./components/TerminalView";
 import StatusBar, { type StatusInfo } from "./components/StatusBar";
@@ -37,11 +37,16 @@ import { collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDe
 import { useLiveFeed } from "./hooks/useLiveFeed";
 import { forgetScroll, useScrollMemory } from "./hooks/useScrollMemory";
 import {
-  MAIN_VIEW_BY_THREAD_KEY,
-  loadViewByThread,
-  resolveMainView,
-  withViewForThread,
-  withoutThreadViews,
+  TABS_BY_THREAD_KEY,
+  activateTab,
+  addTerminal,
+  closeTab,
+  loadTabsByThread,
+  openDiff,
+  resolveThreadTabs,
+  withoutThreadTabs,
+  type TabId,
+  type ThreadTabs,
 } from "./utils/mainView";
 
 const OFFLINE: StatusInfo = { provider: "", model: "", thinkingEffort: "", backend: "后端不可达" };
@@ -56,9 +61,9 @@ const OPEN_BRANCHES_KEY = "tree.openBranches";
 const SIDEBAR_KEY = "tree.sidebarOpen";
 // 侧栏展开宽度（px）：拖拽把手改宽后落盘，非法值回默认 260（见 Sidebar.clampSidebarWidth）。
 const SIDEBAR_WIDTH_KEY = "tree.sidebarWidth";
-// 主视图 Tab 按会话隔离：thread=对话单文档，diff=选中会话工作区改动，terminal=工作区终端；
-// 每个 Thread 记住自己上次的 Tab，切会话恢复该会话的值（缺省 thread）；
-// 落盘为 map "tree.mainViewByThread"，旧全局 "tree.mainView" 已废弃，持久化处顺手清理。
+// 主视图 Tab 按会话隔离：thread=对话单文档，diff=改动（单例），terminal=终端（多开）。
+// 每个 Thread 记住自己的 Tab 列表与选中项，切会话恢复各自一套；无记忆即默认只有 Thread。
+// 落盘 map 见 TABS_BY_THREAD_KEY，旧 "tree.mainViewByThread"/"tree.mainView" 在持久化处清理。
 
 function loadStored(key: string): string {
   try {
@@ -93,17 +98,32 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(() => loadStored(SIDEBAR_KEY) !== "0");
   // 侧栏展开宽度：拖拽改宽即写，收起态不参与 grid（collapsed 恒 48px）。
   const [sidebarWidth, setSidebarWidth] = useState(() => clampSidebarWidth(Number(loadStored(SIDEBAR_WIDTH_KEY))));
-  // 各会话的 Tab 记忆 + 当前选中派生：切选中即恢复该会话的值，改 Tab 只写当前会话一项。
-  const [viewByThread, setViewByThread] = useState<Record<string, MainView>>(() => loadViewByThread());
-  // 终端 shell 绑定的会话（仅隐藏保活用）：可见终端 Tab 永远跟当前选中走，
-  // 切到 Thread/改动时才用它保活上次查看的会话；换选中、会话被删或组件卸载才断开。
-  const [terminalThreadId, setTerminalThreadId] = useState("");
+  // 各会话的 Tab 记忆（列表 + 选中项）：切选中即恢复该会话的一套，改 Tab 只写当前会话一项。
+  const [tabsByThread, setTabsByThread] = useState<Record<string, ThreadTabs>>(() => loadTabsByThread());
   const [selectedThreadId, setSelectedThreadId] = useState(() => loadStored(SEL_THREAD_KEY));
-  const mainView = resolveMainView(viewByThread, selectedThreadId);
-  const handleMainViewChange = useCallback(
-    (v: MainView) => {
+  const tabs = resolveThreadTabs(tabsByThread, selectedThreadId);
+  const activeTab = tabs.active;
+  const activeTerminal = activeTab !== "thread" && activeTab !== "diff" ? activeTab : null;
+  const handleActivateTab = useCallback(
+    (id: TabId) => {
       if (!selectedThreadId) return;
-      setViewByThread((prev) => withViewForThread(prev, selectedThreadId, v));
+      setTabsByThread((prev) => activateTab(prev, selectedThreadId, id));
+    },
+    [selectedThreadId],
+  );
+  // 底栏 git 状态点进来：改动单例，已存在只聚焦；× 关掉后可再点重建。
+  const handleOpenDiff = useCallback(() => {
+    if (!selectedThreadId) return;
+    setTabsByThread((prev) => openDiff(prev, selectedThreadId));
+  }, [selectedThreadId]);
+  const handleAddTerminal = useCallback(() => {
+    if (!selectedThreadId) return;
+    setTabsByThread((prev) => addTerminal(prev, selectedThreadId));
+  }, [selectedThreadId]);
+  const handleCloseTab = useCallback(
+    (id: TabId) => {
+      if (!selectedThreadId) return;
+      setTabsByThread((prev) => closeTab(prev, selectedThreadId, id));
     },
     [selectedThreadId],
   );
@@ -162,19 +182,14 @@ export default function App() {
   }, [sidebarWidth]);
   useEffect(() => {
     try {
-      localStorage.setItem(MAIN_VIEW_BY_THREAD_KEY, JSON.stringify(viewByThread));
+      localStorage.setItem(TABS_BY_THREAD_KEY, JSON.stringify(tabsByThread));
+      // 旧版本的单值模型已失效：留着只会让回退版本读到错结构的记忆，顺手清掉。
+      localStorage.removeItem("tree.mainViewByThread");
       localStorage.removeItem("tree.mainView");
     } catch {
       // 忽略无痕/禁用存储
     }
-  }, [viewByThread]);
-  // 可见终端永远跟当前选中（首漆即对，避免 terminalThreadId 滞后一帧闪出旧会话目录）；
-  // 隐藏态才用 terminalThreadId 保活上次查看的会话。
-  useEffect(() => {
-    if (mainView === "terminal" && selectedThreadId !== "") {
-      setTerminalThreadId((prev) => (prev === selectedThreadId ? prev : selectedThreadId));
-    }
-  }, [mainView, selectedThreadId]);
+  }, [tabsByThread]);
   useEffect(() => {
     try {
       if (selectedThreadId) localStorage.setItem(SEL_THREAD_KEY, selectedThreadId);
@@ -558,8 +573,7 @@ export default function App() {
       const drop = collectSubtreeIds(threads, id);
       forgetScroll(drop);
       const next = threads.filter((t) => !drop.has(t.id));
-      setTerminalThreadId((tid) => (drop.has(tid) ? "" : tid));
-      setViewByThread((prev) => withoutThreadViews(prev, drop));
+      setTabsByThread((prev) => withoutThreadTabs(prev, drop));
       setThreads(next);
       if (drop.has(selectedThreadId)) {
         // 焦点落到展示序里紧挨着上面的存活项（删首个则取下面），不再跳首个。
@@ -590,8 +604,7 @@ export default function App() {
       setThreads(nextThreads);
       setOpenBranchIds((prev) => prev.filter((id) => id !== branchId));
       loadedRef.current.delete(branchId);
-      setTerminalThreadId((tid) => (drop.has(tid) ? "" : tid));
-      setViewByThread((prev) => withoutThreadViews(prev, drop));
+      setTabsByThread((prev) => withoutThreadTabs(prev, drop));
       // 选中落到被删筐时切到展示序首个存活项，无存活即清空。
       if (drop.has(selectedThreadId)) {
         const order = displayOrder(nextBranches, nextThreads, showArchived);
@@ -786,10 +799,9 @@ export default function App() {
   const handleStatusBarStop = useCallback(() => { void handleStop(); }, [handleStop]);
 
   const live = selectedThreadId ? (liveMap[selectedThreadId] ?? EMPTY_LIVE) : EMPTY_LIVE;
-  // 主视图分支：无项目时恒回 Thread 空态；终端 pane 只在非终端 Tab 时隐藏保活。
-  const showDiff = mainView === "diff" && branches.length > 0;
-  const showTerminal = mainView === "terminal" && branches.length > 0;
-  const showThread = !showDiff && !showTerminal;
+  // 主视图分支：默认只 Thread；没有动态 Tab 时不渲染改动/终端任何内容区。
+  const showDiff = activeTab === "diff" && branches.length > 0;
+  const showThread = activeTab === "thread";
 
   return (
     <div
@@ -820,22 +832,22 @@ export default function App() {
         archivedCount={archivedCount}
       />
       <main className="main">
-        {branches.length > 0 && <MainTabs view={mainView} onChange={handleMainViewChange} git={gitStatus} />}
+        {branches.length > 0 && (
+          <MainTabs
+            tabs={tabs}
+            git={gitStatus}
+            onActivate={handleActivateTab}
+            onClose={handleCloseTab}
+            onAddTerminal={handleAddTerminal}
+            canAddTerminal={selectedThreadId !== ""}
+          />
+        )}
         {showDiff && (
           <div className="scroll">
             {selectedThreadId ? (
               <GitDiffView key={selectedThreadId} threadId={selectedThreadId} />
             ) : (
               <div className="stream-empty">先选一个 Thread，再看它的工作区改动</div>
-            )}
-          </div>
-        )}
-        {showTerminal && (
-          <div className="terminal-area">
-            {selectedThreadId !== "" ? (
-              <TerminalView key={selectedThreadId} threadId={selectedThreadId} active />
-            ) : (
-              <div className="stream-empty terminal-empty">先选一个 Thread，才有它的工作区终端</div>
             )}
           </div>
         )}
@@ -871,15 +883,21 @@ export default function App() {
             )}
           </div>
         )}
-        {/* 切到别的 Tab 只隐藏上次查看的终端：连接与 shell 保活，切回来历史还在；
-            可见态跟选中走，故切选中后再切回不会闪出旧目录，旧会话随空闲回收 */}
-        {terminalThreadId !== "" && branches.length > 0 && !showTerminal && (
-          <div className="terminal-area hidden">
-            <TerminalView key={terminalThreadId} threadId={terminalThreadId} active={false} />
-          </div>
-        )}
+        {/* 多终端 Tab 都是当前会话同一条常驻 PTY 的 attach（后端一 threadId 一 shell），
+            不是多个独立 shell；非激活项只隐藏（active=false）保活连接与历史，切会话才整体卸载。 */}
+        {branches.length > 0 && selectedThreadId !== "" && tabs.terminals.map((id) => {
+          const visible = activeTerminal === id;
+          return (
+            <div
+              key={`${selectedThreadId}:${id}`}
+              className={visible ? "terminal-area" : "terminal-area hidden"}
+            >
+              <TerminalView threadId={selectedThreadId} active={visible} />
+            </div>
+          );
+        })}
       </main>
-      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} onOpenSettings={handleStatusBarOpenSettings} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} updateDot={hasUpdate} />
+      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} onOpenSettings={handleStatusBarOpenSettings} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} updateDot={hasUpdate} />
       {settingsOpen && (
         <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>
           <div
