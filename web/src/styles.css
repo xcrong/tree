@@ -512,8 +512,16 @@ textarea.set-input { resize: vertical; }
 /* 模型档案卡：缩进复用 set-card，内部卡再缩一级 */
 .set-profile-card { margin-left: var(--tree-space-2); border-style: dashed; }
 .set-profile-card .set-card-head { justify-content: space-between; }
+/* 主题三卡（设计图抄）：浅色 / 深色 / 跟随系统横排，选中填充 badge 底，未选中描边空心。 */
+.set-theme-block { display: flex; flex-direction: column; gap: var(--tree-space-3); }
+.set-theme-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--tree-space-3); }
+.set-theme-card { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--tree-space-2); padding: var(--tree-space-4) var(--tree-space-2); background: transparent; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-xl); color: var(--tree-text-primary); font-size: var(--tree-font-md); line-height: 1.5; cursor: pointer; min-width: 0; }
+.set-theme-card:hover { border-color: var(--tree-accent); }
+.set-theme-card.is-active { background: var(--tree-badge-bg); border-color: var(--tree-badge-bg); }
+.set-theme-card:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 2px; }
 
 @media (max-width: 560px) {
+  .set-theme-cards { grid-template-columns: 1fr; }
   .dialog-mask { padding: var(--tree-space-2); }
   .dialog { padding: var(--tree-space-3); }
   .set-grid2 { grid-template-columns: 1fr; }
