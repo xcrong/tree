@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -45,12 +46,14 @@ func TestSaveOpenAttachment(t *testing.T) {
 	if _, err := SaveAttachment(dir, threadID, "image/gif", []byte{1}); err == nil {
 		t.Fatalf("非法 mime 应拒绝")
 	}
-	// 权限口径：目录 0700、文件 0600。
-	if fi, err := os.Stat(attachmentDir(dir, threadID)); err != nil || fi.Mode().Perm() != 0o700 {
-		t.Fatalf("附件目录权限错误: %+v %v", fi, err)
-	}
-	if fi, err := os.Stat(filepath.Join(attachmentDir(dir, threadID), attID)); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("附件文件权限错误: %+v %v", fi, err)
+	// 权限口径：目录 0700、文件 0600（Windows 无 Unix mode 位，功能不断言）。
+	if runtime.GOOS != "windows" {
+		if fi, err := os.Stat(attachmentDir(dir, threadID)); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("附件目录权限错误: %+v %v", fi, err)
+		}
+		if fi, err := os.Stat(filepath.Join(attachmentDir(dir, threadID), attID)); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("附件文件权限错误: %+v %v", fi, err)
+		}
 	}
 	// 越权 ../ 拒绝：threadID 与 attID 双向。
 	for _, badThread := range []string{"", "../evil", "th_../1", "th_1/../../etc", "evil"} {

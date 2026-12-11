@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -232,7 +233,11 @@ func TestLoadSkipsCorrupt(t *testing.T) {
 }
 
 // 目录 0700、文件 0600：组/他位必须全零（umask 再宽也得守住）。
+// Windows 无 Unix 权限位，整测跳过（功能由其它单测覆盖）。
 func TestStorePerms(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 无 Unix 权限位，权限口径不适用")
+	}
 	dir := filepath.Join(t.TempDir(), "threads")
 	saveFull(t, dir, Thread{ID: "th_1", BranchID: "b1"})
 	saveSubFull(t, dir, SubThread{ID: "th_2", ParentThreadID: "th_1", BranchID: "b1"})

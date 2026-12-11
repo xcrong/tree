@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -80,7 +81,9 @@ func (s *Server) staticOrHint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.hasEmbedIndex() {
-		p := strings.TrimPrefix(filepath.Clean("/"+strings.TrimPrefix(r.URL.Path, "/")), "/")
+		// URL 空间一律斜杠：filepath.Clean 在 Windows 下产反斜杠，
+		// fs.ReadFile 认不到会误回退 index（Windows 发版挂点）。
+		p := strings.TrimPrefix(path.Clean("/"+strings.TrimPrefix(r.URL.Path, "/")), "/")
 		s.serveEmbed(w, r, p)
 		return
 	}
