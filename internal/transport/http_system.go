@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -98,4 +100,66 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+// postClientLog 接收前端日志（web/src/log.ts）：校验后写入统一落盘日志，
+// event=frontend.<name>（如 frontend.api.http_error），detail/path 作附加字段；
+// 非法 level/event 回落 warn/frontend_log，字段截断，body 上限 8KB，密钥禁止经此通道上传。
+func (s *Server) postClientLog(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Level   string `json:"level"`
+		Event   string `json:"event"`
+		Message string `json:"message"`
+		Detail  string `json:"detail"`
+		Path    string `json:"path"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("日志体无效"))
+		return
+	}
+	level := slog.LevelWarn
+	switch strings.ToLower(strings.TrimSpace(body.Level)) {
+	case "debug":
+		level = slog.LevelDebug
+	case "info":
+		level = slog.LevelInfo
+	case "error":
+		level = slog.LevelError
+	}
+	event := strings.TrimSpace(body.Event)
+	if !validClientLogEvent(event) {
+		event = "frontend_log"
+	}
+	msg := truncateRunes(strings.TrimSpace(body.Message), 500)
+	if msg == "" {
+		msg = "frontend log"
+	}
+	slog.Log(r.Context(), level, msg,
+		"event", "frontend."+event,
+		"detail", truncateRunes(body.Detail, 2000),
+		"path", truncateRunes(body.Path, 300),
+	)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func validClientLogEvent(v string) bool {
+	if v == "" || len(v) > 64 {
+		return false
+	}
+	for _, c := range v {
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
 }

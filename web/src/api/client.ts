@@ -57,6 +57,7 @@ import type {
   VersionInfo,
   Workspace,
 } from "../types";
+import { log } from "../log";
 import { normalizeUsage } from "../utils/usage";
 
 const BASE = "";
@@ -72,7 +73,7 @@ function pickEnum<T extends string>(field: string, v: unknown, allow: readonly T
   const key = `${field}:${v}`;
   if (!badEnumWarned.has(key)) {
     badEnumWarned.add(key);
-    console.warn(`[api] 非法枚举已回退 ${key} -> ${fallback}`);
+    log.warn("api.enum_fallback", `非法枚举已回退 ${key} -> ${fallback}`);
   }
   return fallback;
 }
@@ -265,6 +266,7 @@ async function reqInner<T>(path: string, init: RequestInit | undefined, signal: 
       ...(signal ? { signal } : {}),
     });
   } catch (e) {
+    log.error("api.unreachable", `${init?.method ?? "GET"} ${path} 后端不可达`, e);
     throw new Error(`后端不可达：${toErrorMessage(e)}`);
   }
   if (!res.ok) {
@@ -284,6 +286,7 @@ async function reqInner<T>(path: string, init: RequestInit | undefined, signal: 
         // 忽略
       }
     }
+    log.warn("api.http_error", `${init?.method ?? "GET"} ${path} -> ${res.status}: ${msg}`);
     throw new ApiError(msg, res.status);
   }
   if (res.status === 204) return undefined as T;
@@ -548,6 +551,7 @@ export async function uploadAttachment(threadId: string, file: File | Blob): Pro
       body: form,
     });
   } catch (e) {
+    log.error("api.unreachable", `POST /api/threads/${threadId}/attachments 后端不可达`, e);
     throw new Error(`后端不可达：${toErrorMessage(e)}`);
   }
   if (!res.ok) {
@@ -566,6 +570,7 @@ export async function uploadAttachment(threadId: string, file: File | Blob): Pro
         // 忽略
       }
     }
+    log.warn("api.http_error", `POST /api/threads/${threadId}/attachments -> ${res.status}: ${msg}`);
     throw new ApiError(msg, res.status);
   }
   return (await res.json()) as UploadAttachmentResult;

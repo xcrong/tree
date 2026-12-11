@@ -3,6 +3,7 @@ import type { Block, Branch, Message, Status, Thread } from "../types";
 import { getThread, subscribeEvents } from "../api/client";
 import { isThreadGoneError } from "../components/tailDrafts";
 import { collectSubtreeIds, stripThread, upsertThread } from "../api/threads";
+import { log } from "../log";
 import { normalizeUsage } from "../utils/usage";
 import { EMPTY_LIVE_BUF, liveBufAfterEvent, mergeLiveDelta, type LiveBuf } from "./liveBuf";
 
@@ -206,7 +207,7 @@ export function useLiveFeed({
         })
         .catch((err) => {
           if (!isThreadGoneError(err)) {
-            console.warn(`[useLiveFeed] getThread(${id}) 瞬时失败，保留本地会话`, err);
+            log.warn("feed.refresh_failed", `getThread(${id}) 瞬时失败，保留本地会话`, err);
             return;
           }
           // 删后竞态：全量拉取 404 已无此会话，本地摘除；长度记忆一并清掉。
@@ -258,7 +259,11 @@ export function useLiveFeed({
             .then((th) => {
               upsertWithResident(ev.threadId, th);
             })
-            .catch(() => {});
+            .catch((err) => {
+              if (!isThreadGoneError(err)) {
+                log.warn("feed.thread_created_refetch_failed", `getThread(${ev.threadId}) 新建补拉失败`, err);
+              }
+            });
           return;
         }
         if (t === "thread.archived") {
@@ -425,7 +430,7 @@ export function useLiveFeed({
                   later(() => fetchToolFull(retriesLeft - 1), 1000);
                   return;
                 }
-                console.warn(`[useLiveFeed] getThread(${toolTid}) tool_finished 回退失败，已重试仍失败，仅清 tool 防 ticker 幽灵`, err);
+                log.warn("feed.tool_finished_refetch_failed", `getThread(${toolTid}) tool_finished 回退失败，已重试仍失败，仅清 tool 防 ticker 幽灵`, err);
                 setLiveMap((prev) => {
                   if (!(toolTid in prev) || prev[toolTid].tool === "") return prev;
                   const next = { ...prev };
@@ -481,7 +486,7 @@ export function useLiveFeed({
                   later(() => fetchTerminal(idx + 1), terminalDelays[idx]);
                   return;
                 }
-                console.warn(`[useLiveFeed] getThread(${terminalTid}) 终态重试 3 次仍失败，强制清 live 防幽灵`, err);
+                log.warn("feed.terminal_refetch_failed", `getThread(${terminalTid}) 终态重试 3 次仍失败，强制清 live 防幽灵`, err);
                 deleteLive(terminalTid);
               });
           };
@@ -490,7 +495,7 @@ export function useLiveFeed({
         }
         refreshOne(ev.threadId);
       },
-      () => {},
+      (err) => log.warn("feed.sse_error", "SSE 连接出错或事件解析失败（浏览器将自动重连）", err),
     );
     return () => {
       if (raf) cancelAnimationFrame(raf);

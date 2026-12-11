@@ -13,6 +13,7 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import Image from "@tiptap/extension-image";
 import { attachmentUrl, listCommands, saveThreadDraft, uploadAttachment, type PromptBlock } from "../api/client";
 import type { CommandInfo } from "../types";
+import { log } from "../log";
 import { createSequencedSaver, hasBlocks, isThreadGoneError, paragraphText, tailDrafts, type Doc, type DocNode } from "./tailDrafts";
 
 // 尾部输入块：真多块文档（Notion 式），消息流的最后一个可编辑块。
@@ -261,8 +262,9 @@ export default function TailInput({
       const payload = toPersistableDoc(doc);
       return saveThreadDraft(tid, payload as unknown as Record<string, unknown> | null).catch((e: unknown) => {
         // 静默：下次节流重试，不打断输入；线程已删（404/不存在）则内存草稿一并作废，
-        // 免得对着已删 id 反复 PUT（删会话那一下的刷盘 404 即此类，无害）。
+        // 免得对着已删 id 反复 PUT（删会话那一下的刷盘 404 即此类，无害）；其余仅 debug 留痕。
         if (isThreadGoneError(e)) tailDrafts.drop(tid);
+        else log.debug("input.draft_save_failed", `草稿保存失败（将重试）tid=${tid}`, e);
       });
     }),
   );

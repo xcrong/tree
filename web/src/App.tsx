@@ -34,6 +34,7 @@ import {
   type PromptBlock,
 } from "./api/client";
 import { applyResidentLimit, collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDelete, replaceThread, stripThread, upsertThread } from "./api/threads";
+import { log } from "./log";
 import { useLiveFeed } from "./hooks/useLiveFeed";
 import { usePolling } from "./hooks/usePolling";
 import { EMPTY_LIVE_BUF } from "./hooks/liveBuf";
@@ -277,7 +278,7 @@ export default function App() {
       .catch((err) => {
         inFlightRef.current.delete(selectedThreadId);
         settle();
-        console.warn(`[App] 选中补拉全量失败，保留摘要态 id=${selectedThreadId}（下次切入再试）`, err);
+        log.warn("app.select_refetch_failed", `选中补拉全量失败，保留摘要态 id=${selectedThreadId}（下次切入再试）`, err);
       });
   }, [selectedThreadId, threads.length, touchRecent, residentKeepIds, clearLiveFor]);
 
@@ -510,7 +511,7 @@ export default function App() {
     try {
       summaries = await loadBranchFullThreads(target);
     } catch (e) {
-      console.warn(`展开项目拉摘要失败 branch=${id}`, e);
+      log.warn("app.expand_branch_failed", `展开项目拉摘要失败 branch=${id}`, e);
       setOpenBranchIds((prev) => prev.filter((x) => x !== id));
       return;
     }
@@ -588,7 +589,7 @@ export default function App() {
       try {
         await deleteThread(id);
       } catch (e) {
-        console.warn(`删除会话失败 id=${id}`, e);
+        log.warn("app.delete_thread_failed", `删除会话失败 id=${id}`, e);
         setBackendText("删除失败：运行中稍后重试，见控制台");
         return;
       }
@@ -644,7 +645,7 @@ export default function App() {
       try {
         await archiveThread(id, archived);
       } catch (e) {
-        console.warn(`${archived ? "归档" : "取消归档"}会话失败 id=${id}`, e);
+        log.warn("app.archive_thread_failed", `${archived ? "归档" : "取消归档"}会话失败 id=${id}`, e);
         setBackendText(`${archived ? "归档" : "取消归档"}失败，见控制台`);
         return;
       }
@@ -663,7 +664,7 @@ export default function App() {
             return replaceThread(prev, resident ? full : stripThread(full));
           }),
         )
-        .catch(() => {});
+        .catch((e) => log.warn("app.archive_refetch_failed", `归档后补拉失败 id=${id}`, e));
       if (archived && !showArchived && selectedThreadId === id) {
         // 归档后该会话从展示序消失：与 handleDelete 同口径，焦点落到展示序里紧挨着上面的存活项（无上面则取下面）。
         const order = displayOrder(branches, threads, showArchived);
@@ -729,7 +730,7 @@ export default function App() {
           }
         }
       } catch (e) {
-        console.warn(`切换 provider 失败 provider=${next.provider} model=${next.model ?? ""}`, e);
+        log.warn("app.provider_switch_failed", `切换 provider 失败 provider=${next.provider} model=${next.model ?? ""}`, e);
         setBackendText("切换失败，见控制台");
       }
     },
@@ -933,7 +934,7 @@ export default function App() {
           >
             <Settings online={online} providers={providers} onProvidersChange={setProviders} onClose={() => {
             setSettingsOpen(false);
-            getDefaults().then((d) => setDefaults(d)).catch(() => {});
+            getDefaults().then((d) => setDefaults(d)).catch((e) => log.warn("app.defaults_refetch_failed", "关闭设置后补拉默认配置失败", e));
           }} />
           </div>
         </div>

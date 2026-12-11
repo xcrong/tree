@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
+import { log } from "../log";
 
 // 终端 Tab：xterm.js 只负责渲染与按键，真正的 shell 由后端 PTY 常驻在会话工作区里。
 // 一条 WS 只是该会话的一个 attach；断线重连靠服务端 snapshot 恢复屏幕，进程不被杀。
@@ -250,7 +251,8 @@ export default function TerminalView({
         term.write(new Uint8Array(ev.data as ArrayBuffer));
       };
       ws.onerror = () => {
-        // 具体原因在 onclose 里统一处理（重连/停手），这里不重复写屏。
+        // 具体原因在 onclose 里统一处理（重连/停手），这里不重复写屏；仅 debug 留痕。
+        log.debug("terminal.ws_error", `终端 WS 出错 thread=${threadId}`);
       };
       ws.onclose = () => {
         if (disposed || wsRef.current !== ws) return;
