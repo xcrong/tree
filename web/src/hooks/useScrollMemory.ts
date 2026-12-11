@@ -15,10 +15,25 @@ import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 // 用户一动手（滚轮/触摸/按下/按键）立即让位，窗口超时兜底。
 export const BOTTOM_GAP = 160;
 
-interface ScrollMemo {
+export interface ScrollMemo {
   top: number; // 绝对滚动位置
   gap: number; // 距底距离（scrollHeight - scrollTop - clientHeight）
   at: number; // 最近一次写入时间（LRU 裁剪用）
+}
+
+// 恢复落位：无记忆到底（新会话直接贴底，与手动滚到底同位，LiveMarkdown 的 gap<=160 跟随判定继续成立）、
+// 贴底按 gap 重贴、停在历史中间按绝对 top 并 clamp 到当前上限。
+export function restoreScrollTop(memo: ScrollMemo | undefined, max: number): number {
+  if (!memo) return max;
+  if (memo.gap <= BOTTOM_GAP) return Math.max(0, max - memo.gap);
+  return Math.min(memo.top, max);
+}
+
+// 恢复槽位：不在 Thread Tab 时 .scroll 已连同 BlockStream 一起卸载，切回是全新节点（scrollTop=0）。
+// 只认 threadId 变化的话，切去终端/改动 Tab 再切回同会话不会重跑恢复，位置就停在开头；
+// 故槽位随在场切换在 id 与 "" 间往返，回来时必然重跑恢复落回离开位置。
+export function scrollSlot(threadId: string, active: boolean): string {
+  return active ? threadId : "";
 }
 
 const KEY = "tree.scrollMemory";
@@ -98,21 +113,27 @@ export function forgetScroll(ids: Iterable<string>) {
   if (changed) writeAll(all);
 }
 
-// 接线：scroller 恒为 App 的 .scroll（唯一纵向滚动容器），threadId 变化即换记忆槽。
-export function useScrollMemory(scrollerRef: RefObject<HTMLElement | null>, threadId: string): void {
+// 接线：scroller 恒为 App 的 .scroll（唯一纵向滚动容器，Thread Tab 在场时），
+// 槽位（见 scrollSlot）变化即换记忆槽；active=false（终端/改动 Tab）时整体让位、不采集不恢复。
+export function useScrollMemory(
+  scrollerRef: RefObject<HTMLElement | null>,
+  threadId: string,
+  active: boolean,
+): void {
+  const slot = scrollSlot(threadId, active);
   const restoringRef = useRef(false);
 
   // 采集：只记用户真实滚动；恢复窗口内我们自己改 scrollTop，不覆盖记忆。
   useEffect(() => {
     const el = scrollerRef.current;
-    if (!el || !threadId) return;
+    if (!el || !slot) return;
     let raf = 0;
     const onScroll = () => {
       if (restoringRef.current || raf) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
         const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
-        rememberScroll(threadId, el.scrollTop, Math.max(0, gap));
+        rememberScroll(slot, el.scrollTop, Math.max(0, gap));
       });
     };
     el.addEventListener("scroll", onScroll, { passive: true });
@@ -120,32 +141,20 @@ export function useScrollMemory(scrollerRef: RefObject<HTMLElement | null>, thre
       el.removeEventListener("scroll", onScroll);
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [threadId, scrollerRef]);
+  }, [slot, scrollerRef]);
 
-  // 恢复：threadId 变化即进入恢复窗口，内容每长高一次就重新对齐一次。
+  // 恢复：槽位变化即进入恢复窗口，内容每长高一次就重新对齐一次。
   // 用 useLayoutEffect：commit 后、paint 前落位，切会话不会闪一帧顶部。
   useLayoutEffect(() => {
     const el = scrollerRef.current;
-    if (!el || !threadId) return;
+    if (!el || !slot) return;
 
-    const memo = readAll()[threadId];
+    const memo = readAll()[slot];
     restoringRef.current = true;
 
     const apply = () => {
       const max = Math.max(0, el.scrollHeight - el.clientHeight);
-      if (!memo) {
-        // 从未打开过（新会话/新子会话）：直接到底（gap=0），与用户手动滚到底同一位置；
-        // 也让 LiveMarkdown 的 gap<=160 跟随判定在流式期继续成立。
-        el.scrollTop = max;
-        return;
-      }
-      if (memo.gap <= BOTTOM_GAP) {
-        // 贴底：按距底距离重贴，内容增长后仍贴底（LiveMarkdown 的跟随判定继续成立）。
-        el.scrollTop = Math.max(0, max - memo.gap);
-        return;
-      }
-      // 停在历史中间：绝对位置，不随尾部增长漂移。
-      el.scrollTop = Math.min(memo.top, max);
+      el.scrollTop = restoreScrollTop(memo, max);
     };
 
     let stopped = false;
@@ -185,5 +194,5 @@ export function useScrollMemory(scrollerRef: RefObject<HTMLElement | null>, thre
     timer = window.setTimeout(stop, RESTORE_WINDOW_MS);
 
     return stop;
-  }, [threadId, scrollerRef]);
+  }, [slot, scrollerRef]);
 }

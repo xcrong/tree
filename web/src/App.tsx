@@ -212,9 +212,10 @@ export default function App() {
     setOpenBranchIds,
   });
 
-  // 阅读位置记忆：ref 指 .scroll（唯一纵向滚动容器），按会话恢复刷新前的阅读位置。
+  // 阅读位置记忆：ref 指 .scroll（唯一纵向滚动容器），按会话恢复刷新前的阅读位置；
+  // 只在 Thread Tab 在场时接线——切去终端/改动 Tab 时 .scroll 卸载，切回须重跑恢复（见 scrollSlot）。
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  useScrollMemory(scrollRef, selectedThreadId);
+  useScrollMemory(scrollRef, selectedThreadId, activeTab === "thread");
 
   // 底栏两段轮询清零：离线/未选中时隐藏（不闪旧会话数据）；选中间切换不清，等新一轮收敛。
   useEffect(() => {
