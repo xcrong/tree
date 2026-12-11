@@ -10,11 +10,13 @@ description: 发版：从上个 tag 汇总 commit 定版本，写 changelogs/<�
 ## 1. 确认区间
 
 - 上个 tag：`git describe --tags --abbrev=0`（无 tag 则从首个 commit 起）。
-- 读区间内全部 commit（含标题与 body）：`git log <tag>..HEAD --format='%H %s%n%b'`。
+- 读区间内全部 commit（含标题与 body）：`git log <tag>..HEAD --reverse --format='%H %s%n%b'` 全量读取，禁止 `head`/`tail` 截断、禁止只看 `--oneline`、只看标题或只看区间首尾（截断易漏区间头部最老的提交）。
+- 逐条核对每个 commit 的标题+body+`Release-Note:` 页脚；merge commit 跳过。
 
 ## 2. 归纳变更
 
-- 用户可见的（功能、修复、行为变化）逐条列出：优先取各 commit 的 `Release-Note:` 页脚，无页脚则从标题+body 提炼一句话。
+- 以 commit SHA 为单位列取舍清单（纳入正文/不纳入正文及理由），区间内每个 SHA 都要有交代，避免漏掉头部提交。
+- 用户可见的（功能、修复、行为变化）逐条列出：优先取各 commit 的 `Release-Note:` 页脚，只有无 `Release-Note:` 时才从标题+body 提炼一句话。
 - 纯内部的（重构、单测、CI、chore）不进正文，量大可合一句“内部整理”。
 
 ## 3. 定涨幅并改版本
