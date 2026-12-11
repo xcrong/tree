@@ -4,13 +4,17 @@ import "fmt"
 
 // TitlePrefix is the user-message prefix for title requests: test stubs recognize title
 // requests by it, distinguishing them from normal turns (normal turns never carry it).
-const TitlePrefix = "Write a short English title for the following user message. Output only the title itself, max 10 words, no punctuation, no quotes:\n"
+// The instruction stays in English (model-facing prompts are English), but the title
+// itself must follow the user message's language — never translate to a fixed language.
+const TitlePrefix = "Write a short title for the following user message, in the same language as the message (do not translate). Output only the title itself, at most 10 words or 10 CJK characters, no punctuation, no quotes:\n"
 
 // TitleMaxInput is the title input cap (runes); longer input is truncated before sending.
 const TitleMaxInput = 500
 
 // TitleMaxLen is the title result cap (runes); longer results gain ….
-const TitleMaxLen = 10
+// Safety net only, aligned with the 30-rune deriveTitle fallback cap: the prompt asks
+// for ~10 words/characters, but 10 runes would slice a valid English title mid-word.
+const TitleMaxLen = 30
 
 // TruncRunes truncates by rune: overlong returns first n + …, short returns as-is.
 // deriveTitle title truncation shares this with rewriteTitle (30 rune titles).

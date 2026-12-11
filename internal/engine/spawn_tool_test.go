@@ -360,6 +360,7 @@ type stubTitle struct {
 	title      string
 	errTitle   bool
 	titleCalls atomic.Int64
+	lastReq    atomic.Value // string：最近一条标题请求的全文（断言输出语言指令）
 }
 
 func (s *stubTitle) Kind() string      { return "stub" }
@@ -369,6 +370,7 @@ func (s *stubTitle) Stream(_ context.Context, req providers.ChatReq, _ func(prov
 		for _, b := range m.Blocks {
 			if strings.Contains(b.Text, llmTitlePrefix) {
 				s.titleCalls.Add(1)
+				s.lastReq.Store(b.Text)
 				if s.errTitle {
 					return providers.Message{}, context.DeadlineExceeded
 				}
@@ -461,6 +463,28 @@ func TestLLMTitleForMainThread(t *testing.T) {
 		}
 		if stub.titleCalls.Load() != 0 {
 			t.Fatalf("子会话不应触发 LLM 起名，实际 %d 次", stub.titleCalls.Load())
+		}
+	})
+	t.Run("标题跟随用户语言且英文不被10字截断", func(t *testing.T) {
+		// 复现：旧指令写死 English title（中文指令也被要求英文名），
+		// 且结果按 10 rune 截断，>10 字符的英文名必被切坏。
+		stub := &stubTitle{text: "ok", title: "Organizing Desktop Files"}
+		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
+		th := e.CreateThread(context.Background(), "", []session.Workspace{{Path: t.TempDir()}})
+		if _, err := e.Prompt(context.Background(), th.ID, "Please organize my desktop files by type into folders"); err != nil {
+			t.Fatal(err)
+		}
+		waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+		done := waitTitle(t, e, th.ID, "Organizing Desktop Files")
+		if done.Title != "Organizing Desktop Files" {
+			t.Fatalf("英文标题不应被截断，实际 %q", done.Title)
+		}
+		req, _ := stub.lastReq.Load().(string)
+		if strings.Contains(req, "English title") {
+			t.Fatalf("标题指令不应写死英文输出，实际请求 %q", req)
+		}
+		if !strings.Contains(req, "same language") {
+			t.Fatalf("标题指令应要求与用户消息同语言，实际请求 %q", req)
 		}
 	})
 }
