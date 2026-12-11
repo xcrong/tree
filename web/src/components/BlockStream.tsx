@@ -8,6 +8,7 @@ import MessageNav, { type NavItem } from "./MessageNav";
 import { groupBody, groupTitle, planSeg, type GroupSeqItem } from "./segPlan";
 import { BOTTOM_GAP } from "../hooks/useScrollMemory";
 import { shouldShowLive } from "../utils/visible";
+import { TreeGrove } from "./TreeCursor";
 import TailInput from "./TailInput";
 import LiveMarkdown from "./LiveMarkdown";
 
@@ -327,6 +328,7 @@ export function isLiveDuplicateOfHistory(thread: Thread | undefined, live: LiveF
 export default function BlockStream({
   thread,
   childSubThreads,
+  switching = false,
   onOpenThread,
   onSend,
   sending,
@@ -338,6 +340,8 @@ export default function BlockStream({
 }: {
   thread: Thread | undefined;
   childSubThreads: Thread[];
+  /** 切入本会话的补拉在途（App handleSelectThread）：底部放加载动画，拉到即收。 */
+  switching?: boolean;
   onOpenThread: (id: string) => void;
   onSend: (blocks: PromptBlock[]) => Promise<boolean>;
   sending: boolean;
@@ -467,6 +471,10 @@ export default function BlockStream({
       compact: liveCompact,
     });
 
+  // 切会话补拉指示：底部小树林（与流式期同款动画）。目标会话 running 且流式尾块在场时
+  // 底部已有树林，不再叠第二份；非 running / 无尾块时才补这一份，拉到全量即收。
+  const showSwitching = switching && !showLive;
+
   return (
     <div className="stream-with-nav" ref={wrapRef}>
       <div className="stream doc">
@@ -481,6 +489,12 @@ export default function BlockStream({
             tool={liveTool}
             compact={liveCompact}
           />
+        )}
+        {showSwitching && (
+          <div className="switch-loading" role="status" aria-label="加载中">
+            <TreeGrove />
+            <span className="switch-loading-text">加载中…</span>
+          </div>
         )}
         {/* Branch 筐无 loop 不显示输入；此处 thread 恒为非筐（Thread/SubThread），故恒显示。 */}
         {/* 后端草稿兜底刷新/重启：key 跟 thread 走，切 Thread 重挂装内存或后端草稿。 */}

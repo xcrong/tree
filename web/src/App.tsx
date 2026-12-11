@@ -109,6 +109,10 @@ export default function App() {
   );
   // 已全量拉取过的筐（区分"空筐"与"未加载"，避免重复 fan-out）。
   const loadedRef = useRef<Set<string>>(new Set());
+  // 切会话补拉飞行态：getThread 在途的目标 tid（""=不在拉），底部加载动画据此显隐；
+  // seq 闸防快速连切时旧请求回来把新请求的指示提前熄掉。
+  const [switchingThreadId, setSwitchingThreadId] = useState("");
+  const switchingSeqRef = useRef(0);
   const [online, setOnline] = useState(false);
   const [sending, setSending] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
@@ -437,8 +441,16 @@ export default function App() {
   // 前导空白增量等幽灵，否则闲置会话常驻一条小树林，切 master↔worker 看着像每次多一条）。
   const handleSelectThread = useCallback((id: string) => {
     setSelectedThreadId(id);
+    // 补拉飞行态挂到底部动画：连切时只有在途那一次配得上这份指示，
+    // 旧请求回来（seq 已过期）不许熄掉新切入目标的指示。
+    const seq = ++switchingSeqRef.current;
+    setSwitchingThreadId(id);
+    const settle = () => {
+      if (switchingSeqRef.current === seq) setSwitchingThreadId("");
+    };
     getThread(id)
       .then((t) => {
+        settle();
         setThreads((prev) => prev.map((x) => (x.id === t.id ? t : x)));
         if (t.status !== "running") {
           setLiveMap((prev) => {
@@ -449,7 +461,9 @@ export default function App() {
           });
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        settle();
+      });
   }, [setLiveMap]);
 
   // 项目节点开合：纯节点操作，不碰主视图选中；首次展开懒加载该筐全量并入并集。
@@ -844,6 +858,7 @@ export default function App() {
               <BlockStream
                 thread={selected}
                 childSubThreads={childrenThreads}
+                switching={switchingThreadId !== "" && switchingThreadId === selectedThreadId}
                 onOpenThread={handleSelectThread}
                 onSend={handleSend}
                 sending={sending}
