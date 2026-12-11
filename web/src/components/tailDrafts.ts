@@ -131,8 +131,10 @@ export function createSequencedSaver<T>(fn: (arg: T) => Promise<unknown>): (arg:
   };
 }
 
-// 线程已删（404/“不存在”）：内存草稿一并作废，免得反复 PUT 同一个已删 id。
+// 线程已删（ApiError.status===404 或旧文案兜底 “不存在”/“-> 404”）：内存草稿一并作废，免得反复 PUT 同一个已删 id。
+// 网络抖动为 “后端不可达：…”/5xx，绝不命中，防放大成误删。
 export function isThreadGoneError(err: unknown): boolean {
+  if (err instanceof Error && (err as { status?: unknown }).status === 404) return true;
   const msg = err instanceof Error ? err.message : String(err ?? "");
   return /\b404\b/.test(msg) || msg.includes("不存在");
 }

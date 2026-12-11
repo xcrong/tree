@@ -176,6 +176,7 @@ type terminalSessions struct {
 	bus       *EventBus
 	stop      chan struct{}
 	watchOnce sync.Once
+	stopOnce  sync.Once
 }
 
 func (s *Server) initTerminal() {
@@ -185,6 +186,29 @@ func (s *Server) initTerminal() {
 		ringCap:  terminalRingCap(),
 		bus:      s.bus,
 		stop:     make(chan struct{}),
+	}
+}
+
+// closeTerminal 停 watcher 并关掉全部终端会话（进程退出路径，幂等）。
+func (s *Server) closeTerminal() {
+	m := s.term
+	if m == nil {
+		return
+	}
+	m.stopOnce.Do(func() {
+		if m.stop != nil {
+			close(m.stop)
+		}
+	})
+	m.mu.Lock()
+	all := make([]*terminalSession, 0, len(m.sessions))
+	for _, sess := range m.sessions {
+		all = append(all, sess)
+	}
+	m.sessions = map[string]*terminalSession{}
+	m.mu.Unlock()
+	for _, sess := range all {
+		sess.closeWithCode(-1, "服务关闭")
 	}
 }
 

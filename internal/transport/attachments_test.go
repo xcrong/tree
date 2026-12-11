@@ -44,7 +44,7 @@ func TestPromptBlocksTransport(t *testing.T) {
 	thID, _ := created["id"].(string)
 
 	raw := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3}
-	attID, err := session.SaveAttachment(fake.StoreDir(), thID, "a.png", "image/png", raw)
+	attID, err := session.SaveAttachment(fake.StoreDir(), thID, "image/png", raw)
 	if err != nil {
 		t.Fatalf("预存附件失败: %v", err)
 	}

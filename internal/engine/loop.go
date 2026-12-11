@@ -119,15 +119,6 @@ func (e *Engine) threadLock(id string) *sync.Mutex {
 	return l
 }
 
-// repoLock 取同 Repo 锁：写互斥，读可并行。
-// key 由全部 Workspace 的 Path+Repo+Scope 哈希决定（防只看 [0] 导致的跨仓碰撞）；
-// 空 Workspace 用 threadID 回退（防所有空会话全挤在一把锁上）。
-// 调用方须在 e.mu 内拷贝 Workspaces 后再调 repoLockByKey（见 execWithRepoLock），
-// 防并发变异导致的数据竞态。
-func (e *Engine) repoLock(ws []session.Workspace, id string) *sync.RWMutex {
-	return e.repoLockByKey(repoKey(ws, id))
-}
-
 // repoKey 算同 Repo 锁的 key：全部 WS 的 Path|Repo|Scope 排序后 fnv64。
 // 空 WS 回退 thread:ID，保证隔离。
 func repoKey(ws []session.Workspace, threadID string) string {
@@ -509,6 +500,54 @@ func (e *Engine) buildOrderedBlocksLocked(threadID string, inputs []BlockInput) 
 	return out, nil
 }
 
+// startTurnLocked 起 turn 的登记尾段（调用方须持 e.mu 且已置 Status=Running）：
+// 发 taskID、挂可中断 ctx、登记 running/cancels。落盘与起 goroutine 由调用方做。
+func (e *Engine) startTurnLocked(ctx context.Context, threadID string) (context.Context, string) {
+	taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
+	// 生命周期由 Interrupt/cancelDFS 管理：WithoutCancel 只保留 values（deadline 一并丢弃），
+	// 使 UI 断开/上游超时不杀后台任务，再 WithCancel 挂可中断的 cancel。
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	e.cancels[threadID] = cancel
+	e.running[threadID] = true
+	return runCtx, taskID
+}
+
+// prepareTurnLocked 是 Prompt/Steer 共用的受理前半段（调用方须持 e.mu）：
+// 归档/工作区校验 → 斜杠展开 → 校验附件块 → 追加 user 消息并清草稿。
+// isSub 只影响错误文案的“子会话”前缀；msgs/draft 经指针回写会话字段。
+// 校验失败返回中文错（调用方负责 slog 与 Unlock，语义与旧四分支逐字一致）。
+func (e *Engine) prepareTurnLocked(op, threadID string, isSub bool, ws []session.Workspace, inputs []BlockInput, archived bool, msgs *[]session.Message, draft *string) error {
+	label := ""
+	if isSub {
+		label = "子会话"
+	}
+	if archived {
+		slog.Warn(op+" 拒绝："+label+"已归档", "thread", threadID)
+		if isSub {
+			return fmt.Errorf("子会话 %s 已归档，取消归档后可发", threadID)
+		}
+		return fmt.Errorf("Thread %s 已归档，取消归档后可发", threadID)
+	}
+	if len(ws) == 0 {
+		slog.Warn(op+" 拒绝："+label+"未绑定工作区", "thread", threadID)
+		return fmt.Errorf("会话未绑定工作区，请先绑定后再发")
+	}
+	expanded, err := e.expandSlashInputs(ws, inputs)
+	if err != nil {
+		slog.Warn(op+" 拒绝：未知斜杠命令", "thread", threadID, "err", err.Error())
+		return err
+	}
+	blocks, err := e.buildOrderedBlocksLocked(threadID, expanded)
+	if err != nil {
+		slog.Warn(op+" 拒绝：附件非法", "thread", threadID, "err", err.Error())
+		return err
+	}
+	*msgs = append(*msgs, session.Message{Role: "user", Blocks: blocks})
+	// 发送即清草稿：与消息同一次 save，前端清编辑器后不被补拉复活。
+	*draft = ""
+	return nil
+}
+
 // PromptBlocks 是唯一图文入口：接受真正的有序块（Notion 式），按文档顺序落盘。
 // 校验：至少一段非空 text 或一个合法 image 块，否则中文错（含空/附件，400 口径）；
 // image 块逐个经 OpenAttachment 反查 mime，非法直接中文错（400 口径含附件/图片）；
@@ -528,47 +567,23 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 	defer l.Unlock()
 	e.mu.Lock()
 	if t, ok := e.threads[threadID]; ok {
+		// 归档判定须先于 running（跑中归档合法，旧口径先回已归档）。
 		if t.Status == session.StatusArchived {
 			e.mu.Unlock()
 			slog.Warn("prompt 拒绝：已归档", "thread", threadID)
 			return "", fmt.Errorf("Thread %s 已归档，取消归档后可发", threadID)
-		}
-		if len(t.Workspaces) == 0 {
-			e.mu.Unlock()
-			slog.Warn("prompt 拒绝：未绑定工作区", "thread", threadID)
-			return "", fmt.Errorf("会话未绑定工作区，请先绑定后再发")
 		}
 		if e.running[threadID] {
 			e.mu.Unlock()
 			slog.Warn("prompt 拒绝：会话串行中", "thread", threadID, "textLen", textLen)
 			return "", fmt.Errorf("Thread %s 正在跑，单 Thread 串行", threadID)
 		}
-		inputs, err := e.expandSlashInputs(t.Workspaces, inputs)
-		if err != nil {
+		if err := e.prepareTurnLocked("prompt", threadID, false, t.Workspaces, inputs, t.Status == session.StatusArchived, &t.Messages, &t.Draft); err != nil {
 			e.mu.Unlock()
-			slog.Warn("prompt 拒绝：未知斜杠命令", "thread", threadID, "err", err.Error())
 			return "", err
 		}
-		blocks, err := e.buildOrderedBlocksLocked(threadID, inputs)
-		if err != nil {
-			e.mu.Unlock()
-			slog.Warn("prompt 拒绝：附件非法", "thread", threadID, "err", err.Error())
-			return "", err
-		}
-		t.Messages = append(t.Messages, session.Message{
-			Role:   "user",
-			Blocks: blocks,
-		})
-		// 发送即清草稿：与消息落盘同一次 save，原子覆盖后来的 getThread/turn_started 补拉，
-		// 前端清编辑器后不再被陈旧 draft 全量复活（Cmd+Enter 快发残留主因）。
-		t.Draft = ""
 		t.Status = session.StatusRunning
-		taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
-		// 生命周期由 Interrupt/cancelDFS 管理：剥离调用方取消，但保留 values/deadline
-		// （此处用 WithoutCancel 包一层再 WithCancel，使 UI 断开不杀后台任务）。
-		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		e.cancels[threadID] = cancel
-		e.running[threadID] = true
+		runCtx, taskID := e.startTurnLocked(ctx, threadID)
 		e.saveThreadLocked(t)
 		e.mu.Unlock()
 
@@ -582,39 +597,17 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 			slog.Warn("prompt 拒绝：子会话已归档", "thread", threadID)
 			return "", fmt.Errorf("子会话 %s 已归档，取消归档后可发", threadID)
 		}
-		if len(s.Workspaces) == 0 {
-			e.mu.Unlock()
-			slog.Warn("prompt 拒绝：子会话未绑定工作区", "thread", threadID)
-			return "", fmt.Errorf("会话未绑定工作区，请先绑定后再发")
-		}
 		if e.running[threadID] {
 			e.mu.Unlock()
 			slog.Warn("prompt 拒绝：子会话串行中", "thread", threadID, "textLen", textLen)
 			return "", fmt.Errorf("子会话 %s 正在跑，单 Thread 串行", threadID)
 		}
-		inputs, err := e.expandSlashInputs(s.Workspaces, inputs)
-		if err != nil {
+		if err := e.prepareTurnLocked("prompt", threadID, true, s.Workspaces, inputs, s.Status == session.StatusArchived, &s.Messages, &s.Draft); err != nil {
 			e.mu.Unlock()
-			slog.Warn("prompt 拒绝：未知斜杠命令", "thread", threadID, "err", err.Error())
 			return "", err
 		}
-		blocks, err := e.buildOrderedBlocksLocked(threadID, inputs)
-		if err != nil {
-			e.mu.Unlock()
-			slog.Warn("prompt 拒绝：附件非法", "thread", threadID, "err", err.Error())
-			return "", err
-		}
-		s.Messages = append(s.Messages, session.Message{
-			Role:   "user",
-			Blocks: blocks,
-		})
-		// 发送即清草稿：同主分支，与消息落盘同一次 save。
-		s.Draft = ""
 		s.Status = session.StatusRunning
-		taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
-		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		e.cancels[threadID] = cancel
-		e.running[threadID] = true
+		runCtx, taskID := e.startTurnLocked(ctx, threadID)
 		e.saveSubThreadLocked(s)
 		e.mu.Unlock()
 

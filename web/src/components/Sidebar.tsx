@@ -197,15 +197,18 @@ export default memo(function Sidebar({
       byParent.set(t.parentThreadId, arr);
     }
     const memo = new Map<string, number>();
-    const count = (id: string): number => {
+    const count = (id: string, visiting: Set<string>): number => {
       const hit = memo.get(id);
       if (hit !== undefined) return hit;
+      if (visiting.has(id)) return 0; // parent 链成环时切断递归，防爆栈
+      visiting.add(id);
       let n = 0;
-      for (const kid of byParent.get(id) ?? []) n += 1 + count(kid);
+      for (const kid of byParent.get(id) ?? []) n += 1 + count(kid, visiting);
+      visiting.delete(id);
       memo.set(id, n);
       return n;
     };
-    for (const t of source) count(t.id);
+    for (const t of source) count(t.id, new Set<string>());
     return memo;
   }, [allThreads, threads]);
 
@@ -598,7 +601,8 @@ export default memo(function Sidebar({
           {creatingBranch ? "等待系统选择…" : "＋ 新建项目"}
         </button>
       </div>
-      <div className="tree" role="tree" aria-label="项目文件树">
+      {/* 不是 ARIA tree pattern（无 treeitem/键盘导航语义），仅作分组容器，展开态由各 chevron 按钮的 aria-expanded 承担 */}
+      <div className="tree" aria-label="项目文件树">
         {visibleBranches.map(renderBranch)}
         {visibleBranches.length === 0 && (
           <div className="empty">

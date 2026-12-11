@@ -14,6 +14,7 @@
 import { useEffect, useId, useRef, useState, type ChangeEvent } from "react";
 import type { ContextInfo, GitStatusInfo, ProviderInfo, Status, ThreadUsage } from "../types";
 import { profileThinkingOptions, thinkingOptionsForModel } from "../thinking";
+import { normalizeUsage } from "../utils/usage";
 import { StatusBlock } from "./PixelBlock";
 
 export type ThemeMode = "light" | "dark" | "system";
@@ -55,20 +56,7 @@ export interface StatusInfo {
 // 状态栏用量即 Thread 元数据 usage（累计值）：空=未产生用量，展示占位“—”。
 export type UsageProp = ThreadUsage | null | undefined;
 
-function num(v: unknown): number | undefined {
-  return typeof v === "number" && Number.isFinite(v) ? v : undefined;
-}
 
-// 大小兼容：后端 usageDTO 小驼峰，旧 Go 直出首字母大写，前端统一归一。
-export function normalizeUsage(u: UsageProp): { input?: number; output?: number; cached?: number } {
-  if (!u) return {};
-  const r = u as Record<string, unknown>;
-  return {
-    input: num(r.inputTokens ?? r.InputTokens ?? r.input_tokens),
-    output: num(r.outputTokens ?? r.OutputTokens ?? r.output_tokens),
-    cached: num(r.cachedTokens ?? r.CachedTokens ?? r.cached_tokens ?? r.cache_read_input_tokens),
-  };
-}
 
 // 紧凑格式：<1000 原样，k/M 保留 1 位去尾 0（1200→1.2k，2000→2k，23400→23.4k）。
 export function formatCompact(n?: number): string {
@@ -682,7 +670,7 @@ export default function StatusBar({
       </div>
       <div className="status-right">
         <label className="status-item" title={disabled ? (disabledHint || "子会话模型请在设置 Subagents 配") : "供应商 / 模型（主模型，子会话在设置 Subagents 配）"}>
-          <select value={selectedValue} onChange={handleSelect} disabled={!live || !!disabled}>
+          <select value={selectedValue} onChange={handleSelect} disabled={!live || !!disabled} aria-label="供应商 / 模型">
             {(!live || selectedValue === "") && (
               <option key="" value="">
                 —

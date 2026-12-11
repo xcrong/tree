@@ -337,12 +337,6 @@ type sseEvent struct {
 	Data string
 }
 
-// scanSSE 逐帧回调，遇到 [DONE] 也原样透出由调用方处理。
-// 兼容保留：无空闲超时，等价于 scanSSECtx(Background, r, 0)。
-func scanSSE(r io.Reader, emit func(sseEvent)) error {
-	return scanSSECtx(context.Background(), r, 0, emit)
-}
-
 // scanSSECtx 是流式唯一读取口：ctx 取消/超时即退；idleTimeout>0 时
 // 任意一行（含心跳 ":" 与空行 flush）都重置空闲计时，只杀真 stall。
 // EOF 按原语义 flush 后返回 nil；调用方仍按 io.EOF 兼容判断。
@@ -462,4 +456,20 @@ func scanCollectUsage(ctx context.Context, r io.Reader, sink func(StreamEvent), 
 		return usage, err
 	}
 	return usage, nil
+}
+
+// streamDone 收尾三协议共用：done 事件 + scanErr 判错口径一致（调用方保留各自文案）。
+func streamDone(sink func(StreamEvent)) {
+	if sink != nil {
+		sink(StreamEvent{Type: "done"})
+	}
+}
+
+// streamErr 收尾错误三协议共用：scanErr 非空且非 EOF 即判 SSE 解析失败。
+func streamErr(kind, endpoint, model string, start time.Time, scanErr error) error {
+	if scanErr == nil || scanErr == io.EOF {
+		return nil
+	}
+	slog.Error(kind+" SSE 解析失败", "endpoint", endpoint, "model", model, "elapsed", time.Since(start), "err", logging.ErrText(scanErr, 200))
+	return fmt.Errorf("%s SSE 解析失败: %w", kind, scanErr)
 }

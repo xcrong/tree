@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
+
+	"github.com/xcrong/tree/internal/filewrite"
 )
 
 // ProviderKind 是自定义供应商协议种类。
@@ -538,39 +540,7 @@ func SaveConfigFile(path string, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("编码 TOML 失败: %w", err)
 	}
-	dir := filepath.Dir(path)
-	if dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("建配置目录失败: %w", err)
-		}
-	}
-	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
-	if err != nil {
-		return fmt.Errorf("建临时配置失败: %w", err)
-	}
-	tmpName := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpName) }
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return fmt.Errorf("写临时配置失败: %w", err)
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return fmt.Errorf("改配置权限失败: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return fmt.Errorf("同步临时配置失败: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		cleanup()
-		return fmt.Errorf("关临时配置失败: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		cleanup()
+	if err := filewrite.WriteAtomic(path, raw, 0o700); err != nil {
 		return fmt.Errorf("落盘配置失败: %w", err)
 	}
 	return nil

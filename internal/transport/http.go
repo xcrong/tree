@@ -93,6 +93,9 @@ func NewServer(eng ThreadStore, bus *EventBus, staticDir string) *Server {
 // Handler 返回已注册好的路由（api 优先，"/" 兜底静态/提示页）。
 func (s *Server) Handler() http.Handler { return s.handler }
 
+// CloseServer 关闭终端会话与后台 watcher（进程退出时调用，幂等）。
+func (s *Server) CloseServer() { s.closeTerminal() }
+
 func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)

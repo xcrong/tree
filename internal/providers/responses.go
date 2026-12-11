@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -356,9 +354,8 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			}
 		}
 	})
-	if scanErr != nil && scanErr != io.EOF {
-		slog.Error("responses SSE 解析失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(scanErr, 200))
-		return Message{}, fmt.Errorf("responses SSE 解析失败: %w", scanErr)
+	if err := streamErr("responses", p.endpoint(), model, start, scanErr); err != nil {
+		return Message{}, err
 	}
 	msg := Message{Role: "assistant"}
 	// 收尾发射累积 reasoning（reasonOrder 顺序）：摘要成块并发 delta；加密仅成块透传
@@ -385,9 +382,7 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		}
 		msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.callID, Name: a.name, Args: a.args.String()})
 	}
-	if sink != nil {
-		sink(StreamEvent{Type: "done"})
-	}
+	streamDone(sink)
 	if len(msg.Blocks) == 0 {
 		slog.Warn("responses 空消息", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "stop", stopReason, "incompleteReason", incompleteReason, "hint", "网关可能只回 reasoning，未含 output_text/toolcall")
 	} else {

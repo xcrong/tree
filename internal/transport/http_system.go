@@ -40,7 +40,7 @@ func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, res)
 	if res.Updated {
-		go s.upd.ScheduleRestart()
+		s.upd.ScheduleRestart()
 	}
 }
 
@@ -61,7 +61,7 @@ func (s *Server) postRollback(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, res)
 	if res.Updated {
-		go s.upd.ScheduleRestart()
+		s.upd.ScheduleRestart()
 	}
 }
 

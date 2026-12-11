@@ -33,7 +33,7 @@ function parseDoneLabel(text: string): { label: string; ok: boolean | null; id: 
   }
   const first = (text.split("\n")[0] ?? "").replace(/\s+/g, " ").trim() || text.replace(/\s+/g, " ").trim();
   const runes = [...first];
-  const label = runes.length > 60 ? runes.join("").slice(0, 60) + "…" : first;
+  const label = runes.length > 60 ? runes.slice(0, 60).join("") + "…" : first;
   const ok = /已失败|failed/i.test(text) ? false : /已完成|completed/i.test(text) ? true : null;
   return { label, ok, id: "" };
 }
@@ -354,16 +354,13 @@ export default function BlockStream({
 }) {
   // 子会话 Map 按签名 memo：childSubThreads 数组每次 filter 都是新引用，按签名冻住，
   // 否则 ThreadHistory 的 memo 会被新 Map 击穿，delta 期历史照样全量重解析。
-  const childSig = useMemo(
-    () => childSubThreads.map((c) => `${c.id}:${c.status}:${c.title}`).join("|"),
+  // 签名每渲染算一遍（子会话数小，成本低于 JSON.stringify 旧写法），Map 只依赖签名。
+  const childSig = childSubThreads.map((c) => `${c.id}:${c.status}:${c.title}`).join("|");
+  const childrenById = useMemo(
+    () => new Map(childSubThreads.map((c) => [c.id, c] as const)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [childSubThreads.length, JSON.stringify(childSubThreads.map((c) => [c.id, c.status, c.title]))],
+    [childSig],
   );
-  const childrenById = useMemo(() => {
-    void childSig;
-    return new Map(childSubThreads.map((c) => [c.id, c] as const));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [childSig]);
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const prevCountRef = useRef(0);

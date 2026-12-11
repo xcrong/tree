@@ -23,7 +23,7 @@ func TestPromptBlocksOrder(t *testing.T) {
 	mkThread := func() (string, string) {
 		th := e.CreateThread(ctx, "", []session.Workspace{{Path: t.TempDir()}})
 		raw := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02}
-		attID, err := session.SaveAttachment(store, th.ID, "a.png", "image/png", raw)
+		attID, err := session.SaveAttachment(store, th.ID, "image/png", raw)
 		if err != nil {
 			t.Fatalf("SaveAttachment 失败: %v", err)
 		}

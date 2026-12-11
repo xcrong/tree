@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -312,9 +310,8 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 			}
 		}
 	})
-	if scanErr != nil && scanErr != io.EOF {
-		slog.Error("chat SSE 解析失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(scanErr, 200))
-		return Message{}, fmt.Errorf("chat SSE 解析失败: %w", scanErr)
+	if err := streamErr("chat", p.endpoint(), model, start, scanErr); err != nil {
+		return Message{}, err
 	}
 	msg := Message{Role: "assistant"}
 	if reasoning.Len() > 0 {
@@ -327,9 +324,7 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 		a := accs[idx]
 		msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.id, Name: a.name, Args: a.args.String()})
 	}
-	if sink != nil {
-		sink(StreamEvent{Type: "done"})
-	}
+	streamDone(sink)
 	slog.Info("chat 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "textLen", text.Len(), "reasoningLen", reasoning.Len(), "toolcalls", len(order), "finishReason", finishReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	return msg, nil
 }

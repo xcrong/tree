@@ -29,6 +29,8 @@ func Setup() string {
 		if mkerr := os.MkdirAll(dir, 0o700); mkerr != nil {
 			return
 		}
+		// 旧日志清理：每次启动删 7 天前的 tree-*.log，防 Debug 日志无限堆积。
+		pruneOldLogs(dir, 7*24*time.Hour)
 		name := "tree-" + time.Now().Format("20060102-150405") + ".log"
 		p := filepath.Join(dir, name)
 		f, ferr := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -42,6 +44,24 @@ func Setup() string {
 		logPath = p
 	})
 	return logPath
+}
+
+// pruneOldLogs 删 dir 下超过 maxAge 的 tree-*.log（启动时调用，失败静默不挡启动）。
+func pruneOldLogs(dir string, maxAge time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, e := range entries {
+		if e.IsDir() || len(e.Name()) < 5 || e.Name()[:5] != "tree-" || filepath.Ext(e.Name()) != ".log" {
+			continue
+		}
+		info, err := e.Info()
+		if err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 // Path 返回本次日志路径（Setup 未成功时为空）。

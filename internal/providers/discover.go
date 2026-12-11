@@ -105,18 +105,6 @@ func FetchModelsFull(cp CustomProvider) ([]ModelInfo, error) {
 	return models, nil
 }
 
-func parseModelsList(raw []byte) ([]string, error) {
-	infos, err := parseModelsListFull(raw)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(infos))
-	for _, m := range infos {
-		out = append(out, m.ID)
-	}
-	return out, nil
-}
-
 // dedupLevels TrimSpace 过滤空串后去重保序。
 func dedupLevels(in []string) []string {
 	seen := map[string]bool{}

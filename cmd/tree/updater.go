@@ -116,12 +116,12 @@ func (u *updater) CheckUpdate(ctx context.Context, force bool) (transport.Update
 	return info, nil
 }
 
-// fetchLatest 拉 releases/latest 并组装 UpdateInfo（纯网络+判定，无缓存读写）。
-func (u *updater) fetchLatest(ctx context.Context) (transport.UpdateInfo, error) {
-	base := transport.UpdateInfo{CurrentVersion: u.current, CanRollback: exeBackupExists()}
+// fetchReleaseMeta 拉 releases/latest 全量（网络错误原文返回，判定层自行包装）。
+func (u *updater) fetchReleaseMeta(ctx context.Context) (releaseInfo, error) {
+	var rel releaseInfo
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, updateReleaseAPI, nil)
 	if err != nil {
-		return base, err
+		return rel, err
 	}
 	req.Header.Set("Accept", updateAccept)
 	req.Header.Set("User-Agent", updateUA+"/"+u.current)
@@ -131,19 +131,25 @@ func (u *updater) fetchLatest(ctx context.Context) (transport.UpdateInfo, error)
 	client := &http.Client{Timeout: updateAPITimeout}
 	resp, err := client.Do(req)
 	if err != nil {
-		base.Warning = "更新检查失败：" + err.Error()
-		return base, err
+		return rel, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		err = fmt.Errorf("GitHub API 返回 %d", resp.StatusCode)
-		base.Warning = "更新检查失败：" + err.Error()
-		return base, err
+		return rel, fmt.Errorf("GitHub API 返回 %d", resp.StatusCode)
 	}
-	var rel releaseInfo
 	dec := json.NewDecoder(io.LimitReader(resp.Body, 2<<20))
 	if err := dec.Decode(&rel); err != nil {
-		base.Warning = "更新检查失败：解析 release 失败：" + err.Error()
+		return rel, fmt.Errorf("解析 release 失败：%w", err)
+	}
+	return rel, nil
+}
+
+// fetchLatest 拉 releases/latest 并组装 UpdateInfo（纯网络+判定，无缓存读写）。
+func (u *updater) fetchLatest(ctx context.Context) (transport.UpdateInfo, error) {
+	base := transport.UpdateInfo{CurrentVersion: u.current, CanRollback: exeBackupExists()}
+	rel, err := u.fetchReleaseMeta(ctx)
+	if err != nil {
+		base.Warning = "更新检查失败：" + err.Error()
 		return base, err
 	}
 	base.LatestVersion = strings.TrimSpace(rel.TagName)
@@ -156,13 +162,11 @@ func (u *updater) fetchLatest(ctx context.Context) (transport.UpdateInfo, error)
 		base.Warning = "远端为预发布/草稿版本，暂无可用更新"
 		return base, nil
 	}
-	asset, err := matchAsset(rel.Assets, runtime.GOOS, runtime.GOARCH)
-	if err != nil {
+	if _, err := matchAsset(rel.Assets, runtime.GOOS, runtime.GOARCH); err != nil {
 		base.HasUpdate = false
 		base.Warning = err.Error()
 		return base, nil
 	}
-	_ = asset
 	base.HasUpdate = compareVersion(base.LatestVersion, u.current) > 0
 	return base, nil
 }
@@ -285,32 +289,9 @@ func (u *updater) ScheduleRestart() {
 	}()
 }
 
-// fetchRelease 重拉 releases/latest 全量（PerformUpdate 换包用）。
+// fetchRelease 重拉 releases/latest 全量（PerformUpdate 换包用），与 fetchLatest 共用 fetchReleaseMeta。
 func (u *updater) fetchRelease(ctx context.Context) (releaseInfo, error) {
-	var rel releaseInfo
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, updateReleaseAPI, nil)
-	if err != nil {
-		return rel, err
-	}
-	req.Header.Set("Accept", updateAccept)
-	req.Header.Set("User-Agent", updateUA+"/"+u.current)
-	if tok := strings.TrimSpace(os.Getenv(updateTokenEnv)); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	client := &http.Client{Timeout: updateAPITimeout}
-	resp, err := client.Do(req)
-	if err != nil {
-		return rel, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return rel, fmt.Errorf("GitHub API 返回 %d", resp.StatusCode)
-	}
-	dec := json.NewDecoder(io.LimitReader(resp.Body, 2<<20))
-	if err := dec.Decode(&rel); err != nil {
-		return rel, fmt.Errorf("解析 release 失败: %w", err)
-	}
-	return rel, nil
+	return u.fetchReleaseMeta(ctx)
 }
 
 // fetchChecksums 拉 release 内 checksums.txt（无则回 nil,nil=跳过校验）。

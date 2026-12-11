@@ -57,6 +57,7 @@ import type {
   VersionInfo,
   Workspace,
 } from "../types";
+import { normalizeUsage } from "../utils/usage";
 
 const BASE = "";
 
@@ -154,18 +155,11 @@ function toBranch(raw: unknown): Branch {
 function toThread(raw: unknown): Thread {
   const r = asRecord(raw);
   const kids = Array.isArray(r.children) ? r.children : [];
-  const u = (r.usage ?? r.Usage ?? null) as Record<string, unknown> | null;
-  const asNum = (v: unknown): number | undefined =>
-    typeof v === "number" && Number.isFinite(v) ? v : undefined;
+  const u = r.usage ?? r.Usage ?? null;
+  const n = u != null ? normalizeUsage(u) : undefined;
   const usage =
-    u != null
-      ? {
-          inputTokens: asNum(u.inputTokens ?? u.InputTokens ?? u.input_tokens),
-          outputTokens: asNum(u.outputTokens ?? u.OutputTokens ?? u.output_tokens),
-          cachedTokens: asNum(
-            u.cachedTokens ?? u.CachedTokens ?? u.cached_tokens ?? u.cache_read_input_tokens,
-          ),
-        }
+    n != null
+      ? { inputTokens: n.input, outputTokens: n.output, cachedTokens: n.cached }
       : undefined;
   // 全 0/全空也保留对象与否由调用方 normalize 决定；此处原样透传，空即 undefined。
   const hasUsage =
@@ -209,6 +203,16 @@ function toThread(raw: unknown): Thread {
 function toErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   return String(err ?? "请求失败");
+}
+
+// HTTP 错误：message 保持后端 {error} 原文（UI 直展），另挂 status 供调用方判型（如 404 删本地）。
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
 }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -257,7 +261,7 @@ async function reqInner<T>(path: string, init: RequestInit | undefined, signal: 
         // 忽略
       }
     }
-    throw new Error(msg);
+    throw new ApiError(msg, res.status);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -536,7 +540,7 @@ export async function uploadAttachment(threadId: string, file: File | Blob): Pro
         // 忽略
       }
     }
-    throw new Error(msg);
+    throw new ApiError(msg, res.status);
   }
   return (await res.json()) as UploadAttachmentResult;
 }

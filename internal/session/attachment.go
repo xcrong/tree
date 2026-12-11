@@ -17,7 +17,7 @@ const (
 	MaxThreadAttachmentsBytes = 50 * 1024 * 1024
 )
 
-// mime 白名单：扩展名按 mime 定，filenameHint 仅提示不参与定名（防逃逸）。
+// mime 白名单：扩展名按 mime 定名（不取客户端文件名，防逃逸）。
 func attachmentExt(mime string) (string, error) {
 	switch mime {
 	case "image/png":
@@ -129,9 +129,7 @@ func threadAttachmentsSize(adir, threadID string) (int64, error) {
 // SaveAttachment 存单个附件：attID=att_+16 位随机小写+按 mime 白名单的扩展名。
 // 目录 0700、文件 0600（复用 ensureThreadsDir/atomicWriteFile 口径：tmp+rename 原子写）。
 // 单文件超 5MB、单 thread 总量超 50MB 均拒绝；threadID/attID 双校验防 ../ 逃逸。
-// filenameHint 仅保留签名兼容，不参与定名与校验。
-func SaveAttachment(dir, threadID, filenameHint, mime string, data []byte) (string, error) {
-	_ = filenameHint
+func SaveAttachment(dir, threadID, mime string, data []byte) (string, error) {
 	if dir == "" {
 		return "", fmt.Errorf("会话目录为空")
 	}

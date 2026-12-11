@@ -123,7 +123,6 @@ func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []sessi
 	}
 	e.mu.Lock()
 	var branchID, parentID, finalTitle string
-	isThreadFinal := false
 	shouldPublish := false
 	if tt, ok := e.threads[threadID]; ok {
 		if isPlaceholderTitle(tt.Title) && tt.Title != title {
@@ -131,7 +130,6 @@ func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []sessi
 			e.saveThreadLocked(tt)
 			branchID = tt.BranchID
 			finalTitle = title
-			isThreadFinal = true
 			shouldPublish = true
 		}
 		e.mu.Unlock()
@@ -151,7 +149,6 @@ func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []sessi
 		}
 		e.mu.Unlock()
 		if shouldPublish {
-			_ = isThreadFinal
 			e.bus.Publish(transport.Event{Type: transport.EventThreadTitleUpdated, ThreadID: threadID, ParentThreadID: parentID, BranchID: branchID, Payload: finalTitle})
 		}
 		return
@@ -280,12 +277,7 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 	p.Children = append(p.Children, child.ID)
 	// 复用 Prompt 启动序列：running/taskSeq/WithoutCancel ctx/cancels。
 	child.Status = session.StatusRunning
-	taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
-	// 生命周期由 Interrupt/cancelDFS 管理：剥离调用方取消，保留 values/deadline
-	// （与 Prompt 同口径，UI/父 turn 结束不杀子任务）。
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	e.cancels[child.ID] = cancel
-	e.running[child.ID] = true
+	runCtx, taskID := e.startTurnLocked(ctx, child.ID)
 	e.saveSubThreadLocked(child)
 	e.saveThreadLocked(p)
 	e.bus.Publish(transport.Event{Type: transport.EventThreadCreated, ThreadID: child.ID, ParentThreadID: threadID, BranchID: p.BranchID, Payload: tidy})
@@ -423,10 +415,7 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 		Blocks: []session.Block{{Kind: "done", Name: childID, Text: wake}},
 	})
 	p2.Status = session.StatusRunning
-	taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(context.Background()))
-	e.cancels[parentID] = cancel
-	e.running[parentID] = true
+	runCtx, taskID := e.startTurnLocked(context.Background(), parentID)
 	e.saveThreadLocked(p2)
 	e.mu.Unlock()
 	slog.Info("wakeParent 已唤醒父 Thread", "child", childID, "parent", parentID, "task", taskID)

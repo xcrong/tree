@@ -251,7 +251,7 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var fdata io.Reader
-	var fname, partCT string
+	var partCT string
 	var fcloser io.Closer
 	got := false
 	for _, field := range []string{"image", "file"} {
@@ -261,7 +261,6 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		}
 		fdata = f
 		fcloser = f
-		fname = hdr.Filename
 		partCT = hdr.Header.Get("Content-Type")
 		got = true
 		break
@@ -289,7 +288,7 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("附件 mime 非法 %q，仅支持 image/png,image/jpeg,image/webp", partCT))
 		return
 	}
-	attID, err := session.SaveAttachment(s.eng.StoreDir(), id, fname, mime, data)
+	attID, err := session.SaveAttachment(s.eng.StoreDir(), id, mime, data)
 	if err != nil {
 		writeErr(w, r, statusFor(err), err)
 		return

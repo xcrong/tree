@@ -176,6 +176,7 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 				slog.Warn("退出同步会话失败", "dir", sessDir, "err", logging.ErrText(err, 200))
 			}
 			mcpMgr.Close()
+			srv.CloseServer()
 			_ = hs.Close()
 		})
 	}

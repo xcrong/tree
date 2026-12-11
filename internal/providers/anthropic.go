@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -340,9 +338,8 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			}
 		}
 	})
-	if scanErr != nil && scanErr != io.EOF {
-		slog.Error("anthropic SSE 解析失败", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "err", logging.ErrText(scanErr, 200))
-		return Message{}, fmt.Errorf("anthropic SSE 解析失败: %w", scanErr)
+	if err := streamErr("anthropic", p.endpoint(), model, start, scanErr); err != nil {
+		return Message{}, err
 	}
 	msg := Message{Role: "assistant"}
 	for _, idx := range order {
@@ -364,9 +361,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			}
 		}
 	}
-	if sink != nil {
-		sink(StreamEvent{Type: "done"})
-	}
+	streamDone(sink)
 	slog.Info("anthropic 成功", "endpoint", p.endpoint(), "model", model, "elapsed", time.Since(start), "blocks", len(msg.Blocks), "stopReason", stopReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	return msg, nil
 }

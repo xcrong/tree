@@ -19,3 +19,6 @@ type terminalSessions struct{}
 func terminalTrustCheck(*http.Request) error { return nil }
 
 func (s *Server) initTerminal() { s.term = &terminalSessions{} }
+
+// closeTerminal 非 unix 平台终端恒不可用，无会话可关。
+func (s *Server) closeTerminal() {}

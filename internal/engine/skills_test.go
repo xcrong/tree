@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/xcrong/tree/internal/prompt"
 	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/tools"
 	"github.com/xcrong/tree/internal/transport"
@@ -90,7 +91,7 @@ func TestLoadSkillsDedupAndFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := loadSkills([]session.Workspace{{Path: dir}, {Path: dir}})
+	got := prompt.LoadSkills([]session.Workspace{{Path: dir}, {Path: dir}})
 	if n := strings.Count(got, "Release"); n != 1 {
 		t.Fatalf("重复 Workspace 应去重，Release 出现 %d 次：%q", n, got)
 	}

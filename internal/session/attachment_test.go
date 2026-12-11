@@ -15,7 +15,7 @@ func TestSaveOpenAttachment(t *testing.T) {
 
 	// 存取：png round-trip。
 	png := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03}
-	attID, err := SaveAttachment(dir, threadID, "hint.png", "image/png", png)
+	attID, err := SaveAttachment(dir, threadID, "image/png", png)
 	if err != nil {
 		t.Fatalf("SaveAttachment png 失败: %v", err)
 	}
@@ -30,19 +30,19 @@ func TestSaveOpenAttachment(t *testing.T) {
 		t.Fatalf("回放不一致 mime=%q len=%d", mime, len(got))
 	}
 	// jpeg/webp 扩展名口径。
-	jpgID, err := SaveAttachment(dir, threadID, "a.jpg", "image/jpeg", []byte{0xff, 0xd8, 0xff})
+	jpgID, err := SaveAttachment(dir, threadID, "image/jpeg", []byte{0xff, 0xd8, 0xff})
 	if err != nil || !strings.HasSuffix(jpgID, ".jpg") {
 		t.Fatalf("jpeg 口径错误 id=%q err=%v", jpgID, err)
 	}
 	if _, m, err := OpenAttachment(dir, threadID, jpgID); err != nil || m != "image/jpeg" {
 		t.Fatalf("jpeg 回放错误 mime=%q err=%v", m, err)
 	}
-	webpID, err := SaveAttachment(dir, threadID, "a.webp", "image/webp", []byte{0x52, 0x49, 0x46, 0x46})
+	webpID, err := SaveAttachment(dir, threadID, "image/webp", []byte{0x52, 0x49, 0x46, 0x46})
 	if err != nil || !strings.HasSuffix(webpID, ".webp") {
 		t.Fatalf("webp 口径错误 id=%q err=%v", webpID, err)
 	}
 	// 非法 mime 拒绝。
-	if _, err := SaveAttachment(dir, threadID, "a.gif", "image/gif", []byte{1}); err == nil {
+	if _, err := SaveAttachment(dir, threadID, "image/gif", []byte{1}); err == nil {
 		t.Fatalf("非法 mime 应拒绝")
 	}
 	// 权限口径：目录 0700、文件 0600。
@@ -54,7 +54,7 @@ func TestSaveOpenAttachment(t *testing.T) {
 	}
 	// 越权 ../ 拒绝：threadID 与 attID 双向。
 	for _, badThread := range []string{"", "../evil", "th_../1", "th_1/../../etc", "evil"} {
-		if _, err := SaveAttachment(dir, badThread, "x.png", "image/png", png); err == nil {
+		if _, err := SaveAttachment(dir, badThread, "image/png", png); err == nil {
 			t.Fatalf("非法 threadID %q 应拒绝（Save）", badThread)
 		}
 		if _, _, err := OpenAttachment(dir, badThread, attID); err == nil {
@@ -68,7 +68,7 @@ func TestSaveOpenAttachment(t *testing.T) {
 	}
 	// 单文件超限拒绝（5MB+1）。
 	big := make([]byte, MaxAttachmentBytes+1)
-	if _, err := SaveAttachment(dir, threadID, "big.png", "image/png", big); err == nil {
+	if _, err := SaveAttachment(dir, threadID, "image/png", big); err == nil {
 		t.Fatalf("单文件超限应拒绝")
 	}
 	big = nil
@@ -86,7 +86,7 @@ func TestSaveOpenAttachment(t *testing.T) {
 		t.Fatalf("预填 Truncate 失败: %v", err)
 	}
 	fill.Close()
-	if _, err := SaveAttachment(dir, threadID, "over.png", "image/png", make([]byte, 3*1024*1024)); err == nil {
+	if _, err := SaveAttachment(dir, threadID, "image/png", make([]byte, 3*1024*1024)); err == nil {
 		t.Fatalf("总量超限应拒绝")
 	}
 	if err := os.Remove(filepath.Join(adir, "att_fill0000000000.png")); err != nil {

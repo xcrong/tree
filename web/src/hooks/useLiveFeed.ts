@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import type { Block, Branch, Message, Status, Thread } from "../types";
 import type { StatusInfo } from "../components/StatusBar";
 import { getThread, subscribeEvents } from "../api/client";
+import { isThreadGoneError } from "../components/tailDrafts";
 import { upsertThread } from "../api/threads";
+import { normalizeUsage } from "../utils/usage";
 import { EMPTY_LIVE_BUF, liveBufAfterEvent, mergeLiveDelta, type LiveBuf } from "./liveBuf";
 
 export type { LiveBuf };
@@ -99,6 +101,10 @@ export function useLiveFeed({
   // lenRef 优先（增量命中后同步更新，覆盖 render 滞后）；缺失回 threadsRef 全量长度。
   const threadsRef = useRef(threads);
   threadsRef.current = threads;
+  // showArchived 只影响归档事件的选中态处理：走 ref 读最新，不进订阅 effect 依赖，
+  // 否则切视图会拆 SSE 并把在飞的终态重试定时器一并清掉。
+  const showArchivedRef = useRef(showArchived);
+  showArchivedRef.current = showArchived;
   const lenRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
@@ -106,7 +112,14 @@ export function useLiveFeed({
     type Pending = Record<string, LiveBuf>;
     const pending: Pending = {};
     let raf = 0;
-    const timers: number[] = [];
+    const timers = new Set<number>();
+    const later = (fn: () => void, ms: number) => {
+      const h = window.setTimeout(() => {
+        timers.delete(h);
+        fn();
+      }, ms);
+      timers.add(h);
+    };
     const flushPending = () => {
       raf = 0;
       const keys = Object.keys(pending);
@@ -149,15 +162,7 @@ export function useLiveFeed({
         return next;
       });
     };
-    // 仅真不存在（404）才允许删本地会话：client.ts reqInner 抛错只保留 message，
-    // 有 {error} 时状态码被后端原文覆盖，GET /api/threads/{id} 的 404 是 "Thread {id} 不存在"
-    // （后端 statusFor 对含“不存在”一律 404）；无 JSON 体回退 "GET … -> 404"。
-    // 网络抖动为 "后端不可达：…" / 5xx，不含这两者，绝不能放大成误删。
-    const isThreadGone = (err: unknown): boolean => {
-      if ((err as { status?: unknown } | null)?.status === 404) return true;
-      const msg = err instanceof Error ? err.message : String(err ?? "");
-      return /\b404\b/.test(msg) || msg.includes("不存在");
-    };
+    // 仅真不存在（ApiError.status===404）才允许删本地会话，判定收敛在 tailDrafts.isThreadGoneError。
     const clearLiveAfterToolFinished = (tid: string) => {
       setLiveMap((prev) => {
         if (!(tid in prev)) return prev;
@@ -192,7 +197,7 @@ export function useLiveFeed({
           setThreads((prev) => upsertThread(prev, t));
         })
         .catch((err) => {
-          if (!isThreadGone(err)) {
+          if (!isThreadGoneError(err)) {
             console.warn(`[useLiveFeed] getThread(${id}) 瞬时失败，保留本地会话`, err);
             return;
           }
@@ -204,23 +209,23 @@ export function useLiveFeed({
     };
     const removeSubtree = (id: string) => {
       dropPending(id);
-      // 长度记忆随子树一起摘除，防复用旧 total 误判。
-      setThreads((prev) => {
-        const drop = new Set<string>([id]);
-        let grown = true;
-        while (grown) {
-          grown = false;
-          for (const t of prev) {
-            if (t.parentThreadId && drop.has(t.parentThreadId) && !drop.has(t.id)) {
-              drop.add(t.id);
-              grown = true;
-            }
+      // 先从当前 threadsRef 算整棵子树的 drop 集：选中态要连后代一起清，
+      // 否则选中子会话被删后 selectedThreadId 悬空指向已不存在的会话。
+      const drop = new Set<string>([id]);
+      let grown = true;
+      while (grown) {
+        grown = false;
+        for (const t of threadsRef.current) {
+          if (t.parentThreadId && drop.has(t.parentThreadId) && !drop.has(t.id)) {
+            drop.add(t.id);
+            grown = true;
           }
         }
-        for (const did of drop) delete lenRef.current[did];
-        return prev.filter((t) => !drop.has(t.id));
-      });
-      setSelectedThreadId((prev) => (prev === "" ? prev : prev === id ? "" : prev));
+      }
+      // 长度记忆随子树一起摘除，防复用旧 total 误判。
+      for (const did of drop) delete lenRef.current[did];
+      setThreads((prev) => prev.filter((t) => !drop.has(t.id)));
+      setSelectedThreadId((prev) => (prev === "" || !drop.has(prev) ? prev : ""));
       setLiveMap((prev) => {
         if (!(id in prev)) return prev;
         const next = { ...prev };
@@ -270,7 +275,7 @@ export function useLiveFeed({
                   : x,
               ),
             );
-            if (archived && !showArchived) {
+            if (archived && !showArchivedRef.current) {
               setSelectedThreadId((prev) => (prev === ev.threadId ? "" : prev));
             }
           }
@@ -325,30 +330,16 @@ export function useLiveFeed({
               return;
             }
             if (kind === "usage") {
-              const u = (o.Usage ?? o.usage ?? {}) as Record<string, unknown>;
-              const asNum = (v: unknown): number | undefined =>
-                typeof v === "number" && Number.isFinite(v) ? v : undefined;
-              // 大小兼容 + 多协议缓存键：responses input_tokens_details.cached_tokens、
-              // anthropic cache_read_input_tokens、chat prompt_tokens_details.cached_tokens
-              // 在后端已归一为 CachedTokens/cachedTokens，前端再兜底直读。
-              const inp = asNum(u.InputTokens ?? u.inputTokens ?? u.input_tokens);
-              const out = asNum(u.OutputTokens ?? u.outputTokens ?? u.output_tokens);
-              const details = (u.input_tokens_details ?? u.InputTokensDetails) as Record<string, unknown> | undefined;
-              const cached =
-                asNum(u.CachedTokens ?? u.cachedTokens ?? u.cached_tokens ?? u.cache_read_input_tokens) ??
-                (details ? asNum(details.cached_tokens ?? details.CachedTokens) : undefined);
+              const { input: inp, output: out, cached } = normalizeUsage(o.Usage ?? o.usage);
               if (inp == null && out == null && cached == null) return;
               setThreads((prev) =>
                 prev.map((t) => {
                   if (t.id !== ev.threadId) return t;
-                  const cur = (t.usage ?? {}) as Record<string, unknown>;
-                  const curIn = asNum(cur.inputTokens ?? cur.InputTokens);
-                  const curOut = asNum(cur.outputTokens ?? cur.OutputTokens);
-                  const curHit = asNum(cur.cachedTokens ?? cur.CachedTokens);
+                  const cur = normalizeUsage(t.usage);
                   // 累加口径与后端 addUsage 一致：已有 + 增量；任一侧有值即建账。
-                  const nextIn = inp != null || curIn != null ? (curIn ?? 0) + (inp ?? 0) : undefined;
-                  const nextOut = out != null || curOut != null ? (curOut ?? 0) + (out ?? 0) : undefined;
-                  const nextHit = cached != null || curHit != null ? (curHit ?? 0) + (cached ?? 0) : undefined;
+                  const nextIn = inp != null || cur.input != null ? (cur.input ?? 0) + (inp ?? 0) : undefined;
+                  const nextOut = out != null || cur.output != null ? (cur.output ?? 0) + (out ?? 0) : undefined;
+                  const nextHit = cached != null || cur.cached != null ? (cur.cached ?? 0) + (cached ?? 0) : undefined;
                   return {
                     ...t,
                     usage: { inputTokens: nextIn, outputTokens: nextOut, cachedTokens: nextHit },
@@ -428,12 +419,12 @@ export function useLiveFeed({
                 clearLiveAfterToolFinished(toolTid);
               })
               .catch((err) => {
-                if (isThreadGone(err)) {
+                if (isThreadGoneError(err)) {
                   removeGoneThread(toolTid);
                   return;
                 }
                 if (retriesLeft > 0) {
-                  timers.push(window.setTimeout(() => fetchToolFull(retriesLeft - 1), 1000));
+                  later(() => fetchToolFull(retriesLeft - 1), 1000);
                   return;
                 }
                 console.warn(`[useLiveFeed] getThread(${toolTid}) tool_finished 回退失败，已重试仍失败，仅清 tool 防 ticker 幽灵`, err);
@@ -485,12 +476,12 @@ export function useLiveFeed({
                 deleteLive(terminalTid);
               })
               .catch((err) => {
-                if (isThreadGone(err)) {
+                if (isThreadGoneError(err)) {
                   removeGoneThread(terminalTid);
                   return;
                 }
                 if (idx < terminalDelays.length) {
-                  timers.push(window.setTimeout(() => fetchTerminal(idx + 1), terminalDelays[idx]));
+                  later(() => fetchTerminal(idx + 1), terminalDelays[idx]);
                   return;
                 }
                 console.warn(`[useLiveFeed] getThread(${terminalTid}) 终态重试 3 次仍失败，强制清 live 防幽灵`, err);
@@ -509,7 +500,7 @@ export function useLiveFeed({
       for (const h of timers) clearTimeout(h);
       off();
     };
-  }, [online, showArchived, setThreads, setSelectedThreadId, setStatus, setBranches, setOpenBranchIds]);
+  }, [online, setThreads, setSelectedThreadId, setStatus, setBranches, setOpenBranchIds]);
 
   return { liveMap, setLiveMap };
 }

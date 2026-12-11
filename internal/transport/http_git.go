@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -60,21 +61,19 @@ func getGitCache(path string) (gitStatusDTO, bool) {
 func setGitCache(path string, dto gitStatusDTO) {
 	gitCacheMu.Lock()
 	defer gitCacheMu.Unlock()
-	// 防无界增长：同仓多分支/多机 path 不同，超 256 项清掉最旧一半。
+	// 防无界增长：超 256 项按时间序删最旧一半（旧实现只删过期项+单个最旧，常删不满）。
 	if len(gitCacheMap) >= 256 {
-		oldest := time.Now()
-		for _, e := range gitCacheMap {
-			if e.at.Before(oldest) {
-				oldest = e.at
-			}
+		type kv struct {
+			k  string
+			at time.Time
 		}
+		items := make([]kv, 0, len(gitCacheMap))
 		for k, e := range gitCacheMap {
-			if time.Since(e.at) > gitCacheTTL || e.at.Equal(oldest) {
-				delete(gitCacheMap, k)
-			}
-			if len(gitCacheMap) < 128 {
-				break
-			}
+			items = append(items, kv{k, e.at})
+		}
+		sort.Slice(items, func(i, j int) bool { return items[i].at.Before(items[j].at) })
+		for _, it := range items[:len(items)/2] {
+			delete(gitCacheMap, it.k)
 		}
 	}
 	gitCacheMap[path] = gitCacheEntry{at: time.Now(), dto: dto}
@@ -253,11 +252,15 @@ func maybeBackgroundFetch(dir string) {
 		gitFetchMu.Unlock()
 		return
 	}
+	// 超 256 项删最旧一半（只删过期项在全活跃时删不动，会无界增长）。
 	if len(gitFetchLast) >= 256 {
-		for k, at := range gitFetchLast {
-			if time.Since(at) >= gitFetchEvery {
-				delete(gitFetchLast, k)
-			}
+		keys := make([]string, 0, len(gitFetchLast))
+		for k := range gitFetchLast {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool { return gitFetchLast[keys[i]].Before(gitFetchLast[keys[j]]) })
+		for _, k := range keys[:len(keys)/2] {
+			delete(gitFetchLast, k)
 		}
 	}
 	gitFetchLast[dir] = time.Now()

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { ApiError } from "../api/client";
 import { TailDraftStore, createSequencedSaver, hasBlocks, isThreadGoneError, type Doc } from "./tailDrafts";
 
 function textDoc(text: string): Doc {
@@ -109,6 +110,8 @@ describe("isThreadGoneError", () => {
     expect(isThreadGoneError(new Error("Thread th_93 不存在"))).toBe(true);
     expect(isThreadGoneError(new Error("PUT /api/threads/th_93/draft -> 404"))).toBe(true);
     expect(isThreadGoneError(new Error("后端不可达：fetch failed"))).toBe(false);
+    expect(isThreadGoneError(new ApiError("whatever", 404))).toBe(true);
+    expect(isThreadGoneError(new ApiError("boom", 500))).toBe(false);
     expect(isThreadGoneError(null)).toBe(false);
   });
 });

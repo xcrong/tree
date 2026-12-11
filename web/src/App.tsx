@@ -155,6 +155,7 @@ export default function App() {
   const [ctxInfo, setCtxInfo] = useState<ContextInfo | null>(null);
   // 推拉飞行态：非空时底栏两按钮都禁用，防并发（后端单 workspace 串行）。
   const [gitBusy, setGitBusy] = useState<"push" | "pull" | null>(null);
+  const gitBusyRef = useRef<"push" | "pull" | null>(null);
   // 推拉结果短提示：成功/失败文案，5 秒后自动消失（纯展示，不进 backend 文案）。
   const [gitNotice, setGitNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -223,10 +224,12 @@ export default function App() {
       return;
     }
     let cancelled = false;
+    let seq = 0;
     const load = () => {
+      const my = ++seq;
       getGitStatus(selectedThreadId)
         .then((g) => {
-          if (!cancelled) setGitStatus(g.isGit ? g : null);
+          if (!cancelled && my === seq) setGitStatus(g.isGit ? g : null);
         })
         .catch(() => {
           // 失败不清旧值（比如 git 二进制缺失的瞬间抖动），下轮再试。
@@ -251,9 +254,11 @@ export default function App() {
       return;
     }
     let cancelled = false;
+    let seq = 0;
     const load = () => {
+      const my = ++seq;
       getThreadContext(selectedThreadId)
-        .then((c) => { if (!cancelled) setCtxInfo(c); })
+        .then((c) => { if (!cancelled && my === seq) setCtxInfo(c); })
         .catch(() => {
           // 失败不清旧值，下轮再试。
         });
@@ -280,7 +285,9 @@ export default function App() {
   // 成功用回包 git 直接刷底栏，不等下一轮 5s 轮询；失败原文展示在底栏 notice。
   const handleGitAction = useCallback(
     async (kind: "push" | "pull") => {
-      if (!selectedThreadId || gitBusy) return;
+      // 同步 ref 守卫：连点两次在 state 提交前也能拦住（旧代码只读 state 可能双发）。
+      if (!selectedThreadId || gitBusyRef.current) return;
+      gitBusyRef.current = kind;
       setGitBusy(kind);
       setGitNotice(null);
       try {
@@ -290,10 +297,11 @@ export default function App() {
       } catch (e) {
         setGitNotice({ ok: false, text: toErrorMessage(e) });
       } finally {
+        gitBusyRef.current = null;
         setGitBusy(null);
       }
     },
-    [selectedThreadId, gitBusy],
+    [selectedThreadId],
   );
 
   // 启动探活：health 通即 live（空列表也是 live，走空态）；
@@ -633,11 +641,12 @@ export default function App() {
         .then((full) => setThreads((prev) => prev.map((t) => (t.id === full.id ? full : t))))
         .catch(() => {});
       if (archived && !showArchived && selectedThreadId === id) {
-        const next = threads.filter((t) => t.id !== id && t.status !== "archived");
-        setSelectedThreadId(next.length > 0 ? next[0].id : "");
+        // 归档后该会话从展示序消失：与 handleDelete 同口径，焦点落到展示序里紧挨着上面的存活项（无上面则取下面）。
+        const order = displayOrder(branches, threads, showArchived);
+        setSelectedThreadId(neighborAfterDelete(order, new Set([id]), id));
       }
     },
-    [threads, selectedThreadId, showArchived],
+    [branches, threads, selectedThreadId, showArchived],
   );
 
   // 状态栏=主模型（只改主会话显式）：子选中禁用。

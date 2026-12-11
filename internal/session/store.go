@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/xcrong/tree/internal/filewrite"
 )
 
 // ThreadsDir 返回 ~/.local/share/tree/threads。
@@ -133,60 +135,15 @@ func threadDir(dir, id string) string {
 	return filepath.Join(dir, id)
 }
 
-// atomicWriteFile tmp+rename 原子写单个小文件（0600），供 meta.json 用。
-// tmp 建在目标同目录（同文件系统才可 rename）；写→改权限→Sync→关→rename。
-// 失败返回 error，调用方只 warn 不崩业务；中途 tmp 只清不留。
+// atomicWriteFile tmp+rename 原子写单个小文件（0600）：meta.json/thread.jsonl/附件/项目文件共用。
+// 实现收敛在 internal/filewrite，本处仅保目录 0700 口径与线程 id 上下文。
 func atomicWriteFile(td, name string, data []byte, id string) error {
 	if err := ensureThreadsDir(td); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(td, name+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("会话 %s 建临时文件失败: %w", id, err)
-	}
-	tmpName := tmp.Name()
-	// CreateTemp 已是 0600；显式 Chmod 一次，防 umask/平台差异。
-	if _, err := tmp.Write(data); err != nil {
-		if cerr := tmp.Close(); cerr != nil {
-			slog.Warn("会话临时文件关闭失败（写失败后故意忽略）", "thread", id, "err", cerr.Error())
-		}
-		if rerr := os.Remove(tmpName); rerr != nil && !os.IsNotExist(rerr) {
-			slog.Warn("会话临时文件清理失败（写失败后故意忽略）", "thread", id, "err", rerr.Error())
-		}
-		return fmt.Errorf("会话 %s 写临时文件失败: %w", id, err)
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		if cerr := tmp.Close(); cerr != nil {
-			slog.Warn("会话临时文件关闭失败（改权限失败后故意忽略）", "thread", id, "err", cerr.Error())
-		}
-		if rerr := os.Remove(tmpName); rerr != nil && !os.IsNotExist(rerr) {
-			slog.Warn("会话临时文件清理失败（改权限失败后故意忽略）", "thread", id, "err", rerr.Error())
-		}
-		return fmt.Errorf("会话 %s 改权限失败: %w", id, err)
-	}
-	// 落盘顺序：tmp.Sync 落盘内容（崩溃防丢 rename），再 Close，再 rename。
-	// 无 dir Sync：目录项持久性靠 OS/rename 原子性兜底，跨平台 portable 取舍；
-	// 崩溃窗口内最多丢最后一次 Sync，由上层 Sync 重试补齐。
-	if err := tmp.Sync(); err != nil {
-		if cerr := tmp.Close(); cerr != nil {
-			slog.Warn("会话临时文件关闭失败（Sync 失败后故意忽略）", "thread", id, "err", cerr.Error())
-		}
-		if rerr := os.Remove(tmpName); rerr != nil && !os.IsNotExist(rerr) {
-			slog.Warn("会话临时文件清理失败（Sync 失败后故意忽略）", "thread", id, "err", rerr.Error())
-		}
-		return fmt.Errorf("会话 %s 同步临时文件失败: %w", id, err)
-	}
-	if err := tmp.Close(); err != nil {
-		if rerr := os.Remove(tmpName); rerr != nil && !os.IsNotExist(rerr) {
-			slog.Warn("会话临时文件清理失败（关文件失败后故意忽略）", "thread", id, "err", rerr.Error())
-		}
-		return fmt.Errorf("会话 %s 关临时文件失败: %w", id, err)
-	}
-	if err := os.Rename(tmpName, filepath.Join(td, name)); err != nil {
-		if rerr := os.Remove(tmpName); rerr != nil && !os.IsNotExist(rerr) {
-			slog.Warn("会话临时文件清理失败（rename 失败后故意忽略）", "thread", id, "err", rerr.Error())
-		}
-		return fmt.Errorf("会话 %s 落盘失败: %w", id, err)
+	if err := filewrite.WriteAtomic(filepath.Join(td, name), data, 0o700); err != nil {
+		slog.Warn("原子写失败", "thread", id, "file", name, "err", err.Error())
+		return fmt.Errorf("文件 %s 落盘失败: %w", id, err)
 	}
 	return nil
 }
@@ -611,49 +568,7 @@ func SaveBranch(dir string, b Branch) error {
 		return fmt.Errorf("项目 %s 编码失败: %w", b.ID, err)
 	}
 	raw = append(raw, '\n')
-	tmp, err := os.CreateTemp(dir, b.ID+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("项目 %s 建临时文件失败: %w", b.ID, err)
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(raw); err != nil {
-		if cerr := tmp.Close(); cerr != nil {
-			slog.Warn("项目临时文件关闭失败（写失败后故意忽略）", "branch", b.ID, "err", cerr.Error())
-		}
-		if rerr := os.Remove(tmpName); rerr != nil && !os.IsNotExist(rerr) {
-			slog.Warn("项目临时文件清理失败（写失败后故意忽略）", "branch", b.ID, "err", rerr.Error())
-		}
-		return fmt.Errorf("项目 %s 写临时文件失败: %w", b.ID, err)
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		if cerr := tmp.Close(); cerr != nil {
-			slog.Warn("项目临时文件关闭失败（改权限失败后故意忽略）", "branch", b.ID, "err", cerr.Error())
-		}
-		if rerr := os.Remove(tmpName); rerr != nil && !os.IsNotExist(rerr) {
-			slog.Warn("项目临时文件清理失败（改权限失败后故意忽略）", "branch", b.ID, "err", rerr.Error())
-		}
-		return fmt.Errorf("项目 %s 改权限失败: %w", b.ID, err)
-	}
-	if err := tmp.Sync(); err != nil {
-		if cerr := tmp.Close(); cerr != nil {
-			slog.Warn("项目临时文件关闭失败（Sync 失败后故意忽略）", "branch", b.ID, "err", cerr.Error())
-		}
-		if rerr := os.Remove(tmpName); rerr != nil && !os.IsNotExist(rerr) {
-			slog.Warn("项目临时文件清理失败（Sync 失败后故意忽略）", "branch", b.ID, "err", rerr.Error())
-		}
-		return fmt.Errorf("项目 %s 同步临时文件失败: %w", b.ID, err)
-	}
-	if err := tmp.Close(); err != nil {
-		if rerr := os.Remove(tmpName); rerr != nil && !os.IsNotExist(rerr) {
-			slog.Warn("项目临时文件清理失败（关文件失败后故意忽略）", "branch", b.ID, "err", rerr.Error())
-		}
-		return fmt.Errorf("项目 %s 关临时文件失败: %w", b.ID, err)
-	}
-	dst := filepath.Join(dir, b.ID+".json")
-	if err := os.Rename(tmpName, dst); err != nil {
-		if rerr := os.Remove(tmpName); rerr != nil && !os.IsNotExist(rerr) {
-			slog.Warn("项目临时文件清理失败（rename 失败后故意忽略）", "branch", b.ID, "err", rerr.Error())
-		}
+	if err := atomicWriteFile(dir, b.ID+".json", raw, b.ID); err != nil {
 		return fmt.Errorf("项目 %s 落盘失败: %w", b.ID, err)
 	}
 	return nil

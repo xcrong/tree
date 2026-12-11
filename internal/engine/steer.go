@@ -28,34 +28,10 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 
 	e.mu.Lock()
 	if t, ok := e.threads[threadID]; ok {
-		if t.Status == session.StatusArchived {
+		if err := e.prepareTurnLocked("steer", threadID, false, t.Workspaces, inputs, t.Status == session.StatusArchived, &t.Messages, &t.Draft); err != nil {
 			e.mu.Unlock()
-			slog.Warn("steer 拒绝：已归档", "thread", threadID)
-			return "", fmt.Errorf("Thread %s 已归档，取消归档后可发", threadID)
-		}
-		if len(t.Workspaces) == 0 {
-			e.mu.Unlock()
-			slog.Warn("steer 拒绝：未绑定工作区", "thread", threadID)
-			return "", fmt.Errorf("会话未绑定工作区，请先绑定后再发")
-		}
-		inputs, err := e.expandSlashInputs(t.Workspaces, inputs)
-		if err != nil {
-			e.mu.Unlock()
-			slog.Warn("steer 拒绝：未知斜杠命令", "thread", threadID, "err", err.Error())
 			return "", err
 		}
-		blocks, err := e.buildOrderedBlocksLocked(threadID, inputs)
-		if err != nil {
-			e.mu.Unlock()
-			slog.Warn("steer 拒绝：附件非法", "thread", threadID, "err", err.Error())
-			return "", err
-		}
-		t.Messages = append(t.Messages, session.Message{
-			Role:   "user",
-			Blocks: blocks,
-		})
-		// 发送即清草稿：与消息落盘同一次 save，前端清编辑器后不被补拉复活。
-		t.Draft = ""
 		if e.running[threadID] {
 			// 跑中：只落盘不惊动当前 loop，下一迭代边界的 buildReq 会带上它。
 			e.saveThreadLocked(t)
@@ -64,11 +40,7 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 			return "", nil
 		}
 		t.Status = session.StatusRunning
-		taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
-		// 生命周期同 Prompt：剥离调用方取消，但保留 values/deadline。
-		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		e.cancels[threadID] = cancel
-		e.running[threadID] = true
+		runCtx, taskID := e.startTurnLocked(ctx, threadID)
 		e.saveThreadLocked(t)
 		e.mu.Unlock()
 
@@ -77,34 +49,10 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 		return taskID, nil
 	}
 	if s, ok := e.subThreads[threadID]; ok {
-		if s.Status == session.StatusArchived {
+		if err := e.prepareTurnLocked("steer", threadID, true, s.Workspaces, inputs, s.Status == session.StatusArchived, &s.Messages, &s.Draft); err != nil {
 			e.mu.Unlock()
-			slog.Warn("steer 拒绝：子会话已归档", "thread", threadID)
-			return "", fmt.Errorf("子会话 %s 已归档，取消归档后可发", threadID)
-		}
-		if len(s.Workspaces) == 0 {
-			e.mu.Unlock()
-			slog.Warn("steer 拒绝：子会话未绑定工作区", "thread", threadID)
-			return "", fmt.Errorf("会话未绑定工作区，请先绑定后再发")
-		}
-		inputs, err := e.expandSlashInputs(s.Workspaces, inputs)
-		if err != nil {
-			e.mu.Unlock()
-			slog.Warn("steer 拒绝：未知斜杠命令", "thread", threadID, "err", err.Error())
 			return "", err
 		}
-		blocks, err := e.buildOrderedBlocksLocked(threadID, inputs)
-		if err != nil {
-			e.mu.Unlock()
-			slog.Warn("steer 拒绝：附件非法", "thread", threadID, "err", err.Error())
-			return "", err
-		}
-		s.Messages = append(s.Messages, session.Message{
-			Role:   "user",
-			Blocks: blocks,
-		})
-		// 发送即清草稿：同主分支。
-		s.Draft = ""
 		if e.running[threadID] {
 			e.saveSubThreadLocked(s)
 			e.mu.Unlock()
@@ -112,10 +60,7 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 			return "", nil
 		}
 		s.Status = session.StatusRunning
-		taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
-		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		e.cancels[threadID] = cancel
-		e.running[threadID] = true
+		runCtx, taskID := e.startTurnLocked(ctx, threadID)
 		e.saveSubThreadLocked(s)
 		e.mu.Unlock()
 
