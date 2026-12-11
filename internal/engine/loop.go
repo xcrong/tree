@@ -3,9 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
-	"hash/fnv"
 	"log/slog"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,7 +16,7 @@ import (
 )
 
 // Engine 是最小可用后端链：prompt→runLoop。
-// 单 Thread 串行；同 Repo 写互斥读并行；取消 DFS；失败重试该 Thread；写先存 Diff。
+// 单 Thread 串行；工具锁按 thread 独立（同 thread 写互斥读并行，不跨 thread 共享）；取消 DFS；失败重试该 Thread；写先存 Diff。
 // 工具全自动放行，无审批（Approve 为形式 no-op）。
 type Engine struct {
 	mu         sync.Mutex
@@ -28,7 +26,7 @@ type Engine struct {
 	running    map[string]bool
 	locks      map[string]*sync.Mutex
 	cancels    map[string]context.CancelFunc
-	repoLocks  map[string]*sync.RWMutex
+	repoLocks  map[string]*sync.RWMutex // key 恒为 thread:ID，每 thread 独立一把，不跨 thread 共享
 
 	provider providers.Provider
 	provMu   sync.RWMutex // provider 热切换锁：切换只影响新 turn，在跑 turn 保持旧实现
@@ -223,26 +221,15 @@ func (e *Engine) threadLock(id string) *sync.Mutex {
 	return l
 }
 
-// repoKey 算同 Repo 锁的 key：全部 WS 的 Path|Repo|Scope 排序后 fnv64。
-// 空 WS 回退 thread:ID，保证隔离。
-func repoKey(ws []session.Workspace, threadID string) string {
-	if len(ws) == 0 {
-		return "thread:" + threadID
-	}
-	parts := make([]string, 0, len(ws))
-	for _, w := range ws {
-		parts = append(parts, w.Path+"\x00"+w.Repo+"\x00"+strings.Join(w.Scope, ","))
-	}
-	sort.Strings(parts)
-	h := fnv.New64a()
-	for _, p := range parts {
-		_, _ = h.Write([]byte(p))
-		_, _ = h.Write([]byte{0})
-	}
-	return fmt.Sprintf("repo:%x", h.Sum64())
+// repoKey 取同 thread 锁的 key：恒为 thread:ID，彻底忽略 WS。
+// 用户已明确选择去共享彻底独立、并发写后果自负：锁只保证同 thread 内
+// 并行工具调用互不影响，不跨 thread 共享（同目录多 Thread 不再抢同一把锁）。
+func repoKey(_ []session.Workspace, threadID string) string {
+	return "thread:" + threadID
 }
 
 // repoLockByKey 按 key 取锁（e.mu 内建锁，不做 IO，可持 e.mu 调）。
+// key 即 thread:ID，每 thread 独立一把（repoLocks 字段保留仅作兼容容器）。
 func (e *Engine) repoLockByKey(key string) *sync.RWMutex {
 	e.mu.Lock()
 	defer e.mu.Unlock()

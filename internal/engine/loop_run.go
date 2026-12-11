@@ -576,9 +576,9 @@ func (e *Engine) isReadOnly(name string) bool {
 	return false
 }
 
-// execWithRepoLock 同 Repo 写互斥、读可并行（按注册表 ReadOnly 划分）。
+// execWithRepoLock 同 thread 写互斥、读可并行（按注册表 ReadOnly 划分），不跨 thread 共享。
 // 记 name+args 长度+结果长度+isErr+耗时，不记 args/output 明文全量。
-// Workspaces 在 mu 内拷贝后算 repoKey（防并发变异竞态），锁 key 隔离到哈希。
+// 锁 key 为 thread:ID（repoKey 恒忽略 WS），改 key 后即隔离，无需删锁逻辑。
 func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args string) tools.Result {
 	toolStart := time.Now()
 	e.mu.Lock()
