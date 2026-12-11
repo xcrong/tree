@@ -9,7 +9,7 @@ package version
 const Product = "TreeAgent"
 
 // Version 是当前程序版本，与仓库根 VERSION 文件保持一致。
-var Version = "0.4.0"
+var Version = "0.4.1"
 
 // UserAgent 返回出站请求统一 UA，按 RFC 9110 产品形态 Product/Version。
 func UserAgent() string { return Product + "/" + Version }
