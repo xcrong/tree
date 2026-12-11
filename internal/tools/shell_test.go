@@ -71,6 +71,24 @@ func TestExecBackgroundNoHang(t *testing.T) {
 	}
 }
 
+// TestExecStringifiedArrayFallback 锁定本次炸点：模型把数组包成字符串时兜底拆串行。
+func TestExecStringifiedArrayFallback(t *testing.T) {
+	skipNoSh(t)
+	th := testThread(t, session.KindWorker)
+	r, err := Execute(context.Background(), th, "exec", `{"cmd":"[\"echo a\",\"echo b\"]","timeout":5}`)
+	if err != nil {
+		t.Fatalf("字符串化数组应兜底成功: %v", err)
+	}
+	if r.IsErr {
+		t.Fatalf("兜底后全成功不应 IsErr: %q", r.Output)
+	}
+	for _, want := range []string{"$ echo a", "a", "$ echo b", "b", "[exit 0]"} {
+		if !strings.Contains(r.Output, want) {
+			t.Fatalf("缺 %q: %q", want, r.Output)
+		}
+	}
+}
+
 // TestExecArraySerial 锁定 string[] 串行：同 cwd 挨个跑，全成功 IsErr=false。
 func TestExecArraySerial(t *testing.T) {
 	skipNoSh(t)

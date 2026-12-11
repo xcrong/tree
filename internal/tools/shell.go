@@ -3,6 +3,7 @@ package tools
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -161,6 +162,8 @@ func resolveExecCwd(ws []session.Workspace, cwdFn func() (string, error), cwd st
 
 // parseExecCmd 取 exec 的 cmd 参数：string 即单条，[]string 即多条串行。
 // 缺失/类型非法/空串/空数组/超限一律报错（由 dispatch 转 toolresult）。
+// 兜底：string 以 [ 开头时试按 JSON 数组解（模型常把 string[] 包成字符串下发），
+// 解出非空全字符串数组即按多条串行；解失败则按原单条直跑（`[` 开头的合法 shell 如 `[ -f x ]` 不受影响）。
 func parseExecCmd(args map[string]any) ([]string, error) {
 	if args == nil {
 		return nil, fmt.Errorf("cmd needs a string, missing")
@@ -171,8 +174,27 @@ func parseExecCmd(args map[string]any) ([]string, error) {
 	}
 	switch t := v.(type) {
 	case string:
-		if strings.TrimSpace(t) == "" {
+		trimmed := strings.TrimSpace(t)
+		if trimmed == "" {
 			return nil, fmt.Errorf("cmd is empty")
+		}
+		if strings.HasPrefix(trimmed, "[") {
+			var arr []string
+			if err := json.Unmarshal([]byte(trimmed), &arr); err == nil && len(arr) > 0 {
+				if len(arr) > execMaxCmds {
+					return nil, fmt.Errorf("cmd array too long (%d), max %d", len(arr), execMaxCmds)
+				}
+				valid := true
+				for _, s := range arr {
+					if strings.TrimSpace(s) == "" {
+						valid = false
+						break
+					}
+				}
+				if valid {
+					return arr, nil
+				}
+			}
 		}
 		return []string{t}, nil
 	case []any:
