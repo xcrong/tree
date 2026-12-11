@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { TailDraftStore, hasBlocks, type Doc } from "./tailDrafts";
+import { TailDraftStore, createSequencedSaver, hasBlocks, type Doc } from "./tailDrafts";
 
 function textDoc(text: string): Doc {
   return { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] };
@@ -71,5 +71,35 @@ describe("TailDraftStore", () => {
     expect(hasBlocks(textDoc("x"))).toBe(true);
     expect(hasBlocks({ type: "doc", content: [{ type: "image", attrs: { pid: 1 } }] })).toBe(true);
     expect(hasBlocks({ type: "doc" })).toBe(false);
+  });
+});
+
+describe("createSequencedSaver", () => {
+  // 回归：Cmd+Enter 成功后的清空 PUT 必须排在节流文本 PUT 之后落盘，
+  // 否则文本后到复活，下次切回来草稿残留。
+  test("慢文本先调、快清空后调：落盘顺序仍是文本→清空", async () => {
+    const order: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const save = createSequencedSaver<string>(async (v) => {
+      if (v === "文本") await gate;
+      order.push(v);
+    });
+    const p1 = save("文本");
+    const p2 = save("清空");
+    release();
+    await Promise.all([p1, p2]);
+    expect(order).toEqual(["文本", "清空"]);
+  });
+
+  test("中间失败不卡死后续", async () => {
+    const order: string[] = [];
+    const save = createSequencedSaver<string>(async (v) => {
+      order.push(v);
+      if (v === "坏") throw new Error("no");
+    });
+    await save("坏").catch(() => {});
+    await save("好");
+    expect(order).toEqual(["坏", "好"]);
   });
 });

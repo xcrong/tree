@@ -116,5 +116,20 @@ export class TailDraftStore {
   }
 }
 
+// 按调用顺序串行执行异步写：上一个落盘 resolve/reject 后才发下一个，
+// fire-and-forget 也不丢序。发送成功后的清空 PUT 永远排在文本 PUT 之后，
+// 文本不会后落盘复活（Cmd+Enter 残留主因）。
+export function createSequencedSaver<T>(fn: (arg: T) => Promise<unknown>): (arg: T) => Promise<void> {
+  let tail: Promise<void> = Promise.resolve();
+  return (arg: T) => {
+    const run = tail.then(() => fn(arg));
+    tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return tail;
+  };
+}
+
 // 单例：草稿要跨 BlockStream 重挂载存活（切到空态再回来仍接得上）。
 export const tailDrafts = new TailDraftStore();

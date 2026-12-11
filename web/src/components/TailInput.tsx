@@ -13,7 +13,7 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import Image from "@tiptap/extension-image";
 import { attachmentUrl, listCommands, saveThreadDraft, uploadAttachment, type PromptBlock } from "../api/client";
 import type { CommandInfo } from "../types";
-import { hasBlocks, paragraphText, tailDrafts, type Doc, type DocNode } from "./tailDrafts";
+import { createSequencedSaver, hasBlocks, paragraphText, tailDrafts, type Doc, type DocNode } from "./tailDrafts";
 
 // 尾部输入块：真多块文档（Notion 式），消息流的最后一个可编辑块。
 // 段落与图片节点混排：图片是块节点（inline:false），粘贴/拖拽只拦图片文件
@@ -252,14 +252,26 @@ export default function TailInput({
 
   // 后端草稿节流：1s debounce + 切 Thread/卸载/pagehide 时刷一次；失败静默下次重试。
   // 内存 tailDrafts 照旧即时存（切 Thread 不丢），后端只存可重载形态（见 toPersistableDoc）。
+  // 写通道串行化（draftSaver）：节流 PUT、切走刷盘、发送成功清空都走同一队列，
+  // 清空永远排在文本之后，文本 PUT 不会后落盘复活（Cmd+Enter 残留主因）。
+  // useState 惰性初始化：实例级单队列，渲染期不读 ref。
+  const [draftSaver] = useState(() =>
+    createSequencedSaver<{ tid: string; doc: Doc | undefined }>(({ tid, doc }) => {
+      if (!tid) return Promise.resolve();
+      const payload = toPersistableDoc(doc);
+      return saveThreadDraft(tid, payload as unknown as Record<string, unknown> | null).catch(() => {
+        // 静默：下次节流重试，不打断输入
+      });
+    }),
+  );
   const draftTimer = useRef<number | null>(null);
-  const persistNow = useCallback((tid: string, doc: Doc | undefined) => {
-    if (!tid) return;
-    const payload = toPersistableDoc(doc);
-    void saveThreadDraft(tid, payload as unknown as Record<string, unknown> | null).catch(() => {
-      // 静默：下次节流重试，不打断输入
-    });
-  }, []);
+  const persistNow = useCallback(
+    (tid: string, doc: Doc | undefined) => {
+      if (!tid) return;
+      void draftSaver({ tid, doc });
+    },
+    [draftSaver],
+  );
   const scheduleBackendDraft = useCallback(
     (doc: Doc | undefined) => {
       const tid = threadRef.current;
@@ -514,14 +526,19 @@ export default function TailInput({
     }
     if (!ok) return;
     // 成功清空文档 + 丢掉该 thread 草稿与其本地图片资源（内存+后端一起清）。
-    tailDrafts.drop(threadRef.current);
+    // 后端清空走串行队列（排在节流文本 PUT 之后），防文本后落盘复活。
+    // 发送期间切走了也照清旧 thread：ed 已销毁就跳过编辑器操作，只清草稿。
+    const tid = threadRef.current;
+    tailDrafts.drop(tid);
     if (draftTimer.current !== null) {
       window.clearTimeout(draftTimer.current);
       draftTimer.current = null;
     }
-    void saveThreadDraft(threadRef.current, null).catch(() => {});
-    ed.commands.clearContent();
-    ed.commands.focus();
+    persistNow(tid, undefined);
+    if (!ed.isDestroyed) {
+      ed.commands.clearContent();
+      ed.commands.focus();
+    }
   };
 
   const editor = useEditor({
