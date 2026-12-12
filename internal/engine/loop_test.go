@@ -321,3 +321,42 @@ func TestPromptEmptyWorkspaceFailsFast(t *testing.T) {
 		t.Fatal("拒绝后不应进 running")
 	}
 }
+
+// thinkOnceStub 首轮只回思考（零正文零调用），次轮回正文：
+// 判官调用（loop-termination judge）直接回 DONE，避免污染计数。
+type thinkOnceStub struct {
+	n atomic.Int64
+}
+
+func (s *thinkOnceStub) Kind() string      { return "stub" }
+func (s *thinkOnceStub) ModelName() string { return "stub" }
+func (s *thinkOnceStub) Stream(_ context.Context, req providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
+	for _, m := range req.Messages {
+		for _, b := range m.Blocks {
+			if strings.Contains(b.Text, "loop-termination judge") {
+				return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: "DONE"}}}, nil
+			}
+		}
+	}
+	if s.n.Add(1) == 1 {
+		return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "reasoning", Text: "先想一下"}}}, nil
+	}
+	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: "收尾完成"}}}, nil
+}
+
+// 纯思考尾必须同 turn 续跑而非空成功罢工：首轮思考后应再调一轮并以正文收尾。
+func TestThinkingOnlyContinuesSameTurn(t *testing.T) {
+	stub := &thinkOnceStub{}
+	e := New(stub, transport.NewEventBus(), tools.NewRegistry())
+	th := e.CreateThread(context.Background(), "思考尾", []session.Workspace{{Path: t.TempDir()}})
+	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
+		t.Fatal(err)
+	}
+	done := waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+	if done.Summary != "收尾完成" {
+		t.Fatalf("思考尾应续跑后以正文收尾，Summary=%q calls=%d", done.Summary, stub.n.Load())
+	}
+	if stub.n.Load() != 2 {
+		t.Fatalf("同 turn 应调 2 轮 provider，实际 %d", stub.n.Load())
+	}
+}
