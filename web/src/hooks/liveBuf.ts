@@ -14,12 +14,30 @@ export interface LiveBuf {
 
 export const EMPTY_LIVE_BUF: LiveBuf = { text: "", thinking: "", summary: "", tool: "", toolName: "", compact: "" };
 
+// thinking/tool 只供走马灯取末行（≤200 码点），全文常驻只会让长 reasoning/tool_args 无界攒内存、每帧全量扫描；
+// text/compact 是渲染数据源、summary 绑着判重口径，都不能截，故只有这两个字段留尾窗。
+const TAIL_WINDOW = 4096;
+
+function tailWindow(s: string): string {
+  // 窗口以最后一个非空白字符结尾，否则尾随超长空白独占窗口、走马灯为空且判重把新思考当已落盘。
+  // 残余：按字符截窗不保证超长空白之前的行首 token 留存（>4096 连续空白后仅剩尾词的极端情形只剩外观差）。
+  let end = s.length;
+  while (end > 0 && /\s/.test(s[end - 1])) end--;
+  let start = Math.max(0, end - TAIL_WINDOW);
+  if (start < end) {
+    const first = s.charCodeAt(start);
+    // 截断点若落在代理对中间，首码元会是孤低位代理、渲染成乱码，跳过它。
+    if (first >= 0xdc00 && first <= 0xdfff) start++;
+  }
+  return s.slice(start, end);
+}
+
 export function mergeLiveDelta(cur: LiveBuf, d: LiveBuf): LiveBuf {
   return {
     text: cur.text + d.text,
-    thinking: cur.thinking + d.thinking,
+    thinking: tailWindow(cur.thinking + d.thinking),
     summary: cur.summary + d.summary,
-    tool: cur.tool + d.tool,
+    tool: tailWindow(cur.tool + d.tool),
     toolName: d.toolName || cur.toolName,
     compact: cur.compact + d.compact,
   };

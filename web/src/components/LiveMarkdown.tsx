@@ -85,14 +85,17 @@ export function splitStableMarkdown(raw: string): [string, string] {
 // tool 优先（跑工具时只看参数），否则看 thinking，再看 summary；正文仍走下面 md 块。
 function pickTicker(tool: string, thinking: string, summary: string): string {
   const src = tool.trim() !== "" ? tool : thinking.trim() !== "" ? thinking : summary;
-  if (!src || src.trim() === "") return "";
-  const lines = src.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const t = lines[i].replace(/\s+/g, " ").trim();
+  // 倒取而非 split 全量：走马灯只看末个非空行，从尾逐段找即可，长串流时不每帧建整串行数组。
+  let end = src.length;
+  while (end > 0) {
+    const nl = src.lastIndexOf("\n", end - 1);
+    const t = src.slice(nl + 1, end).replace(/\s+/g, " ").trim();
     if (t !== "") {
       const runes = [...t];
       return runes.length > 200 ? runes.slice(runes.length - 200).join("") : t;
     }
+    if (nl === -1) break;
+    end = nl;
   }
   return "";
 }

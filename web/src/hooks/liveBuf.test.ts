@@ -11,6 +11,35 @@ describe("mergeLiveDelta", () => {
     expect(next).not.toBe(cur);
     expect(cur.text).toBe("A");
   });
+
+  test("thinking/tool 只留最后 4096 码元，text/summary/compact 不截", () => {
+    const long = "a".repeat(2000) + "b".repeat(3000);
+    const next = mergeLiveDelta(
+      EMPTY_LIVE_BUF,
+      delta({ thinking: long, tool: long, text: long, summary: long, compact: long }),
+    );
+    const tail = "a".repeat(1096) + "b".repeat(3000);
+    expect(next.thinking).toBe(tail);
+    expect(next.tool).toBe(tail);
+    expect(next.text).toBe(long);
+    expect(next.summary).toBe(long);
+    expect(next.compact).toBe(long);
+  });
+
+  test("尾窗截在代理对中间时丢掉孤低位代理", () => {
+    const next = mergeLiveDelta(EMPTY_LIVE_BUF, delta({ thinking: "😀".repeat(3000) + "a" }));
+    expect(next.thinking).toBe("😀".repeat(2047) + "a");
+  });
+
+  test("尾随超长换行不独占尾窗：窗口以最后一个非空白字符结尾", () => {
+    const next = mergeLiveDelta(EMPTY_LIVE_BUF, delta({ thinking: "hello" + "\n".repeat(5000) }));
+    expect(next.thinking).toBe("hello");
+  });
+
+  test("尾随超长空格不吞思考正文：新思考留在尾窗内不被判重跳过", () => {
+    const next = mergeLiveDelta(EMPTY_LIVE_BUF, delta({ thinking: "UNRECORDED new thought" + " ".repeat(5000) }));
+    expect(next.thinking).toBe("UNRECORDED new thought");
+  });
 });
 
 describe("liveBufAfterEvent", () => {
