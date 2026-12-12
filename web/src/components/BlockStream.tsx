@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Message, Thread } from "../types";
 import { type PromptBlock } from "../api/client";
 import MessageNav, { type NavItem } from "./MessageNav";
-import { BOTTOM_GAP } from "../hooks/useScrollMemory";
+import { FOLLOW_GAP, useFollowBottom } from "../hooks/useFollowBottom";
 import { shouldShowLive } from "../utils/visible";
 import { liveKey, segKey, tailKey } from "../utils/streamKeys";
 import { splitSegs } from "../utils/segSplit";
@@ -195,6 +195,10 @@ export default function BlockStream({
   );
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  // 新段跟随与 LiveMarkdown 共用 useFollowBottom 状态机（各挂一份监听、同源同步，见 hook 文件头）。
+  const followingRef = useFollowBottom(
+    () => (wrapRef.current?.closest(".scroll") as HTMLElement | null) ?? null,
+  );
   const prevCountRef = useRef(0);
 
   // 右侧目录：每 user 段一条，label 取该段 user 首个 text 块首行 trim 截 20 字，空回退“图片消息”。
@@ -224,23 +228,27 @@ export default function BlockStream({
   const activeId = activeSnap.tid === (thread?.id ?? "") ? activeSnap.id : (navItems[0]?.id ?? null);
 
   // 切 Thread 时把计数基线对齐到新目录（ref 写在 effect 里，不触发渲染）。
+  // 本实例跨 thread 常驻，跟随态按 thread 隔离：回默认 true，否则上个 thread 的上翻松手会漏到新 thread。
   useEffect(() => {
     prevCountRef.current = navItems.length;
+    followingRef.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [thread?.id]);
 
-  // 新 user 段进来（items 变长）且用户贴底时自动跟到新段，否则不抢滚。
+  // 新 user 段进来（items 变长）且贴底时自动跟到新段，否则不抢滚。贴底双闸：following 状态机
+  // 排除「刚上滚还没滚远」；gap<=FOLLOW_GAP 排除「被 useScrollMemory 恢复到历史中间」——
+  // 缺任一闸都会把刚翻上/恢复位的用户拽到底。
   useEffect(() => {
     if (navItems.length > prevCountRef.current) {
       const scroller = wrapRef.current?.closest(".scroll");
       const gap = scroller ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight : 0;
-      if (gap <= BOTTOM_GAP) {
+      if (followingRef.current && gap <= FOLLOW_GAP) {
         const last = navItems[navItems.length - 1];
         document.getElementById(last.id)?.scrollIntoView({ block: "start" });
       }
     }
     prevCountRef.current = navItems.length;
-  }, [navItems]);
+  }, [navItems, followingRef]);
 
   // active 跟随滚动：观察各 seg 在 .scroll 顶部带的可见性，取最接近顶部者。
   useEffect(() => {

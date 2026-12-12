@@ -1,8 +1,9 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, useLayoutEffect, useMemo, useRef } from "react";
 import { TreeGrove } from "./TreeCursor";
 import GroveMotto from "./GroveMotto";
 import { MemoMarkdown } from "./markdownParts";
 import { hasVisibleContent } from "../utils/visible";
+import { FOLLOW_GAP, useFollowBottom } from "../hooks/useFollowBottom";
 import type { LiveBuf } from "../hooks/liveBuf";
 
 // 流式 markdown 预览补齐：只补渲染用串，不动原始累积串。
@@ -106,45 +107,17 @@ function LiveMarkdownInner({ live }: { live: LiveBuf }) {
   const ref = useRef<HTMLDivElement>(null);
   // 用户上翻即松手：之前只看 gap<=160 就跟随，用户在底下想翻到第一章，
   // 滚轮刚滚起一点（gap 比如 50）下一帧 delta 又给拽回到底，根本翻不上去。
-  // 这里加 hold：只要检测到用户往上滚就停跟，直到用户自己回到距底 80 内才恢复。
-  const holdRef = useRef(false);
-  const lastTopRef = useRef<number | null>(null);
+  // 跟随态由 useFollowBottom 状态机管（同原 hold：上滚停跟、距底 80 内恢复），此处只读不定。
+  const followingRef = useFollowBottom(
+    () => (ref.current?.closest(".scroll") as HTMLElement | null) ?? null,
+  );
 
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const scroller = el.closest(".scroll") as HTMLElement | null;
-    if (!scroller) return;
-    lastTopRef.current = scroller.scrollTop;
-    const onScroll = () => {
-      const top = scroller.scrollTop;
-      const last = lastTopRef.current;
-      lastTopRef.current = top;
-      if (last === null) return;
-      if (top < last - 5) {
-        holdRef.current = true;
-        return;
-      }
-      const gap = scroller.scrollHeight - top - scroller.clientHeight;
-      if (gap <= 80) holdRef.current = false;
-    };
-    const onWheel = (e: WheelEvent) => {
-      if (e.deltaY < 0) holdRef.current = true;
-    };
-    scroller.addEventListener("scroll", onScroll, { passive: true });
-    scroller.addEventListener("wheel", onWheel, { passive: true });
-    return () => {
-      scroller.removeEventListener("scroll", onScroll);
-      scroller.removeEventListener("wheel", onWheel);
-    };
-  }, []);
-
-  // 贴底才跟随：用户上翻看历史时不抢滚动（hold 由上面的 scroll/wheel 接管）。
+  // 贴底才跟随：用户上翻看历史时不抢滚动（following 由 useFollowBottom 的 scroll/wheel 接管）。
   // 用 useLayoutEffect 而非 useEffect+rAF：DOM 变更后、paint 前同帧修 scrollTop，
   // 否则内容先画出来、滚动晚一帧补，肉眼看就是每帧"顶一下再回弹"。
   // 直接顶 scroller 到底，不用 scrollIntoView（后者受 scroll-margin-bottom:40vh 影响会抖）。
   useLayoutEffect(() => {
-    if (holdRef.current) return;
+    if (!followingRef.current) return;
     const el = ref.current;
     if (!el) return;
     const scroller = el.closest(".scroll");
@@ -153,9 +126,9 @@ function LiveMarkdownInner({ live }: { live: LiveBuf }) {
       return;
     }
     const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-    if (gap > 160) return;
+    if (gap > FOLLOW_GAP) return;
     scroller.scrollTop = scroller.scrollHeight;
-  }, [text, thinking, summary, tool, toolName, compact]);
+  }, [text, thinking, summary, tool, toolName, compact, followingRef]);
 
   // 各块按可见字符判是否渲染：前导空白（换行/空格）先到时不渲染对应块，
   // 整行树林在 LiveMarkdown 挂载期间恒定在场、不随正文/thinking/tool 到达切换（见 utils/visible）。

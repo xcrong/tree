@@ -1,5 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { BOTTOM_GAP } from "./useFollowBottom";
 import { log } from "../log";
+
+// BOTTOM_GAP 的定义点在 useFollowBottom（跟随与恢复共用同一数值，单一定义点防改漏）；
+// 此处只 re-export 兼容既有 importer，恢复算法本身仍只认这个值。
+export { BOTTOM_GAP };
 
 // 阅读位置记忆：刷新 / 切会话后回到上次看到的位置。
 // 原本只有「选中哪个会话」被持久化（tree.selectedThreadId），滚动位置一律从 0 开始 ——
@@ -14,8 +19,6 @@ import { log } from "../log";
 // 恢复窗口：历史是异步分片到齐的（boot 首帧只有空态，随后 setThreads 全量，子会话还要二次拉取），
 // 单次恢复会被内容变高 clamp 掉，所以窗口内用 MutationObserver + rAF 持续校正；
 // 用户一动手（滚轮/触摸/按下/按键）立即让位，窗口超时兜底。
-export const BOTTOM_GAP = 160;
-
 export interface ScrollMemo {
   top: number; // 绝对滚动位置
   gap: number; // 距底距离（scrollHeight - scrollTop - clientHeight）
