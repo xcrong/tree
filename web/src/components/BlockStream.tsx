@@ -473,6 +473,56 @@ const ThreadHistory = memo(function ThreadHistory({
 // - compact 是压缩进度独立块、从不落盘：有可见内容即非重复，直接返回 false。
 // - 只看最后一条有块的 assistant 消息：流中 history 滞后时 live 更长，不会被误判重复。
 // - 空 live（全空白）返回 false，交由 shouldShowLive 决定挂不挂，此处不抢口径。
+// 历史侧四字段聚合按 messages 数组引用缓存（WeakMap）：running 期每帧重渲染不必重跑 filter+join，
+// 键只认 messages 数组本身、不认 thread 对象（thread 每次状态/全量更新都会换新引用，认它缓存必碎）。
+// 缓存正确性依赖全仓 messages 不可变约定（append 展开新数组、全量替换），与 ThreadHistory memo 的
+// messages 引用比较同假设；若将来有人原地 mutate messages 数组，此缓存与 ThreadHistory memo 会一起
+// 失效——那是既有约定的固有风险，不是本缓存新增。live 侧不入缓存，逐字现算、逐项 includes，口径不变。
+type HistAggregates = {
+  none: boolean;
+  text: string;
+  thinking: string;
+  summary: string;
+  tool: string;
+};
+const histAggCache = new WeakMap<Message[], HistAggregates>();
+
+function historyAggregates(msgs: Message[]): HistAggregates {
+  const hit = histAggCache.get(msgs);
+  if (hit) return hit;
+  const norm = (s: string): string => s.trim();
+  let last: Message | null = null;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m.Role === "assistant" && (m.Blocks ?? []).length > 0) {
+      last = m;
+      break;
+    }
+  }
+  let agg: HistAggregates;
+  if (!last) {
+    agg = { none: true, text: "", thinking: "", summary: "", tool: "" };
+  } else {
+    const blocks = last.Blocks ?? [];
+    agg = {
+      none: false,
+      text: norm(blocks.filter((b) => b.Kind === "text").map((b) => b.Text ?? "").join("\n\n")),
+      thinking: norm(blocks.filter((b) => b.Kind === "reasoning").map((b) => b.Text ?? "").join("\n")),
+      summary: norm(
+        blocks.filter((b) => b.Kind === "reasoning_summary").map((b) => b.Text ?? "").join("\n"),
+      ),
+      tool: norm(
+        blocks
+          .filter((b) => b.Kind === "toolcall")
+          .map((b) => [b.Name ?? "", b.Args ?? ""].filter(Boolean).join(" "))
+          .join("\n"),
+      ),
+    };
+  }
+  histAggCache.set(msgs, agg);
+  return agg;
+}
+
 export function isLiveDuplicateOfHistory(thread: Thread | undefined, live: LiveBuf): boolean {
   if (!thread) return false;
   const norm = (s: string): string => s.trim();
@@ -482,28 +532,12 @@ export function isLiveDuplicateOfHistory(thread: Thread | undefined, live: LiveB
   const lvTool = norm(live.tool ?? "");
   if (norm(live.compact ?? "") !== "") return false;
   if (!lvText && !lvThinking && !lvSummary && !lvTool) return false;
-  const msgs = thread.messages ?? [];
-  let last: Message | null = null;
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    const m = msgs[i];
-    if (m.Role === "assistant" && (m.Blocks ?? []).length > 0) {
-      last = m;
-      break;
-    }
-  }
-  if (!last) return false;
-  const blocks = last.Blocks ?? [];
-  const histText = norm(blocks.filter((b) => b.Kind === "text").map((b) => b.Text ?? "").join("\n\n"));
-  const histThinking = norm(blocks.filter((b) => b.Kind === "reasoning").map((b) => b.Text ?? "").join("\n"));
-  const histSummary = norm(
-    blocks.filter((b) => b.Kind === "reasoning_summary").map((b) => b.Text ?? "").join("\n"),
-  );
-  const histTool = norm(
-    blocks
-      .filter((b) => b.Kind === "toolcall")
-      .map((b) => [b.Name ?? "", b.Args ?? ""].filter(Boolean).join(" "))
-      .join("\n"),
-  );
+  const agg = historyAggregates(thread.messages ?? []);
+  if (agg.none) return false;
+  const histText = agg.text;
+  const histThinking = agg.thinking;
+  const histSummary = agg.summary;
+  const histTool = agg.tool;
   const pairs: Array<[string, string]> = [
     [lvText, histText],
     [lvThinking, histThinking],

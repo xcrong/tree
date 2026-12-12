@@ -41,4 +41,20 @@ describe("isLiveDuplicateOfHistory", () => {
     expect(isLiveDuplicateOfHistory(th, live({ text: "hello world, still streaming" }))).toBe(false);
     expect(isLiveDuplicateOfHistory(th, live({ text: "hello", compact: "压…" }))).toBe(false);
   });
+
+  test("同 messages 引用先后不同 live 不串：缓存只冻历史侧，不冻 live 侧", () => {
+    const th = baseThread("hello world");
+    expect(isLiveDuplicateOfHistory(th, live({ text: "hello world" }))).toBe(true);
+    expect(isLiveDuplicateOfHistory(th, live({ text: "hello world, still streaming" }))).toBe(false);
+    expect(isLiveDuplicateOfHistory(th, live({ text: "hello" }))).toBe(true);
+  });
+
+  test("新 messages 数组同内容结果一致：换引用只是未命中重算，不变口径", () => {
+    const a = baseThread("hello world");
+    const b = baseThread("hello world");
+    expect(b.messages).not.toBe(a.messages);
+    expect(isLiveDuplicateOfHistory(a, live({ text: "hello world" }))).toBe(true);
+    expect(isLiveDuplicateOfHistory(b, live({ text: "hello world" }))).toBe(true);
+    expect(isLiveDuplicateOfHistory(b, live({ text: "beyond history" }))).toBe(false);
+  });
 });
