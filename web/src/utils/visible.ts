@@ -12,7 +12,7 @@ export function hasVisibleContent(s: string): boolean {
 // 此处是最后一道门：即使 liveMap 残留，纯空白也不挂载。
 export function shouldShowLive(
   status: string | undefined,
-  live: { text: string; thinking: string; summary: string; tool: string; compact: string },
+  live: { text: string; thinking: string; summary: string; tool: string; compact: string; toolName?: string },
 ): boolean {
   if (status === "running") return true;
   return (
@@ -20,6 +20,7 @@ export function shouldShowLive(
     hasVisibleContent(live.thinking) ||
     hasVisibleContent(live.summary) ||
     hasVisibleContent(live.tool) ||
+    hasVisibleContent(live.toolName ?? "") ||
     hasVisibleContent(live.compact)
   );
 }

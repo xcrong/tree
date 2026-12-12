@@ -65,6 +65,8 @@ export type Role = "user" | "assistant" | "tool";
 export interface Message {
   Role: Role;
   Blocks: Block[];
+  // 落盘时间章 RFC3339 UTC（后端 engine 盖章，旧盘为空不显示）。
+  At?: string;
 }
 
 export interface Workspace {

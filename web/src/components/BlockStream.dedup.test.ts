@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { isLiveDuplicateOfHistory } from "./BlockStream";
 import type { Thread } from "../types";
-import type { LiveBuf } from "../hooks/liveBuf";
+import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
 
 const baseThread = (text: string): Thread =>
   ({
@@ -24,11 +24,7 @@ const baseThread = (text: string): Thread =>
   }) as Thread;
 
 const live = (p: Partial<LiveBuf>): LiveBuf => ({
-  text: "",
-  thinking: "",
-  summary: "",
-  tool: "",
-  compact: "",
+  ...EMPTY_LIVE_BUF,
   ...p,
 });
 

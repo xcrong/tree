@@ -159,6 +159,7 @@ type compactDTO struct {
 type messageDTO struct {
 	Role   string     `json:"role"`
 	Blocks []blockDTO `json:"blocks"`
+	At     string     `json:"at,omitempty"`
 }
 
 // threadDTO 是 Thread/SubThread 全量：摘要 + 子会话/消息/总结/audit。
@@ -238,7 +239,7 @@ func toMessages(msgs []session.Message) []messageDTO {
 				blocks = append(blocks, dto)
 			}
 		}
-		out = append(out, messageDTO{Role: m.Role, Blocks: blocks})
+		out = append(out, messageDTO{Role: m.Role, Blocks: blocks, At: m.At})
 	}
 	return out
 }

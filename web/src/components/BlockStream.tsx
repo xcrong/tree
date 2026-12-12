@@ -13,6 +13,7 @@ import { TreeGrove } from "./TreeCursor";
 import { ThreadIcon } from "./ThreadIcon";
 import TailInput from "./TailInput";
 import LiveMarkdown from "./LiveMarkdown";
+import { markdownComponents } from "./markdownParts";
 import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
 
 // 中央单文档（Notion 形）：纯 React 只读渲染 + 尾部 TipTap 输入。
@@ -45,6 +46,80 @@ function splitParas(text: string): string[] {
     .split(/\n{2,}/)
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+// user 文本分片：围栏代码块单独直出，其余仍按段走引用块（保持纯文本口径，不渲染 markdown）。
+// 围栏认 ``` 起头行（语言标注可选），闭合为下一行单独的 ```；未闭合围栏整段按代码。
+type UserPart = { t: "text"; text: string } | { t: "code"; text: string };
+function splitUserParts(text: string): UserPart[] {
+  const lines = text.split("\n");
+  const parts: UserPart[] = [];
+  let buf: string[] = [];
+  let code: string[] | null = null;
+  const flushText = () => {
+    const t = buf.join("\n");
+    buf = [];
+    for (const p of splitParas(t)) parts.push({ t: "text", text: p });
+  };
+  const flushCode = () => {
+    if (code) {
+      const t = code.join("\n");
+      if (t.trim()) parts.push({ t: "code", text: t });
+    }
+    code = null;
+  };
+  for (const line of lines) {
+    const isFence = line.trimStart().startsWith("```");
+    if (code) {
+      if (isFence && line.trim() === "```") flushCode();
+      else code.push(line);
+      continue;
+    }
+    if (isFence) {
+      flushText();
+      code = [];
+      continue;
+    }
+    buf.push(line);
+  }
+  if (code) flushCode();
+  else flushText();
+  return parts;
+}
+
+// 消息时间章：RFC3339 → 本地时 HH:mm，跨天带日期（MM-DD HH:mm）；非法/缺失回空串不渲染。
+function formatMsgTime(at: string | undefined): string {
+  if (!at) return "";
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  if (sameDay) return `${hh}:${mm}`;
+  const mo = String(d.getMonth() + 1).padStart(2, "0");
+  const da = String(d.getDate()).padStart(2, "0");
+  return `${mo}-${da} ${hh}:${mm}`;
+}
+
+// user 文本块：代码围栏用 .user-code 直出，其余段落仍是引用块；整体包一层便于时间章对齐。
+function UserTextBlock({ text }: { text: string }) {
+  const parts = splitUserParts(text);
+  return (
+    <div className="user-text">
+      {parts.map((p, i) =>
+        p.t === "code" ? (
+          <pre className="user-code" key={i}>
+            {p.text}
+          </pre>
+        ) : (
+          <blockquote className="user-quote" key={i}>
+            {p.text}
+          </blockquote>
+        ),
+      )}
+    </div>
+  );
 }
 
 // 按 user 切段：每段 = 一条 user + 其后非 user，直到下一条 user。
@@ -86,6 +161,8 @@ function truncateRunes(s: string, n: number): string {
 function RunGroupView({ seq }: { seq: GroupSeqItem[] }) {
   const [open, setOpen] = useState(false);
   const summary = groupTitle(seq);
+  // 组内有失败工具时整行标红（与 ToolRunView failed 口径一致），不展开也能看出本组有错。
+  const failed = seq.some((s) => s.t === "tool" && s.item.isErr);
   // 组内按原顺序渲染：思考即原单卡，工具逐条平铺（组展开即见各行，点行看输出）。
   const body: ReactNode[] = groupBody(seq).map((s) =>
     s.t === "thought" ? (
@@ -98,8 +175,8 @@ function RunGroupView({ seq }: { seq: GroupSeqItem[] }) {
     ),
   );
   return (
-    <div className="toolrun">
-      <button className="toolrun-head" onClick={() => setOpen((o) => !o)} title={open ? "折叠" : "展开"}>
+    <div className={`toolrun${failed ? " failed" : ""}`}>
+      <button className="toolrun-head" aria-expanded={open} onClick={() => setOpen((o) => !o)} title={open ? "折叠" : "展开"}>
         <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
         <span className="toolrun-summary">{summary}</span>
       </button>
@@ -138,6 +215,7 @@ function CompactHistoryCard({
     <div className="compact-history">
       <button
         className="compact-history-head"
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
         title={snapshotPath ?? (hasSummary ? text.slice(0, 200) : "上下文压缩")}
       >
@@ -164,7 +242,7 @@ function CompactHistoryCard({
             </div>
           ) : hasSummary ? (
             <div className="md-body">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+              <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{text}</ReactMarkdown>
             </div>
           ) : (
             <div className="compact-history-snapshot">(空摘要)</div>
@@ -199,9 +277,17 @@ const ThreadHistory = memo(function ThreadHistory({
       {segs.map((seg, si) => {
         const restStart = seg.start + (seg.userIdx !== null ? 1 : 0);
         const plan = planSeg(msgs, restStart, seg.end);
+        // 段首时间章：取该段 user 消息的落盘时间（旧盘无章则整段不显，不编时间）。
+        const segAt = seg.userIdx !== null ? msgs[seg.userIdx]?.At : undefined;
+        const segTime = formatMsgTime(segAt);
 
         return (
           <section className="seg" key={si} id={seg.userIdx !== null ? `seg-${seg.userIdx}` : undefined}>
+            {segTime && (
+              <div className="seg-time">
+                <time dateTime={segAt}>{segTime}</time>
+              </div>
+            )}
             {/* 段首 user：dispatch/正文照常，done 内联在消息位置；压缩块走压缩卡片。 */}
             {seg.userIdx !== null &&
               (msgs[seg.userIdx].Blocks ?? []).map((b, bi) => {
@@ -245,6 +331,13 @@ const ThreadHistory = memo(function ThreadHistory({
                         className={`dot ${ok === true ? "status-succeeded" : ok === false ? "status-failed" : "status-pending"}`}
                       />
                       <span className="done-text">{parsed.label}</span>
+                      {ok === false ? (
+                        <span className="done-state failed">已失败</span>
+                      ) : ok === true ? (
+                        <span className="done-state ok">已完成</span>
+                      ) : (
+                        <span className="done-state unknown">状态未知</span>
+                      )}
                       <span className="subthread-chev">›</span>
                     </button>
                   );
@@ -266,11 +359,7 @@ const ThreadHistory = memo(function ThreadHistory({
                 }
                 return (
                   <div key={bi}>
-                    {splitParas(b.Text).map((p, pi) => (
-                      <blockquote className="user-quote" key={pi}>
-                        {p}
-                      </blockquote>
-                    ))}
+                    <UserTextBlock text={b.Text} />
                   </div>
                 );
               })}
@@ -293,7 +382,7 @@ const ThreadHistory = memo(function ThreadHistory({
               if (item.t === "text") {
                 return (
                   <div className="md-body" key={item.key}>
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.text}</ReactMarkdown>
+                    <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{item.text}</ReactMarkdown>
                   </div>
                 );
               }
@@ -334,6 +423,11 @@ const ThreadHistory = memo(function ThreadHistory({
                         SubThread created: <b>{child?.title ?? item.title ?? ""}</b>
                         {child?.kind && <span className="subthread-kind"> ({child.kind})</span>}
                       </span>
+                      {child?.status === "failed" || child?.status === "cancelled" ? (
+                        <span className="done-state failed">已失败</span>
+                      ) : child?.status === "succeeded" ? (
+                        <span className="done-state ok">已完成</span>
+                      ) : null}
                       <span className="subthread-chev">›</span>
                     </button>
                   );

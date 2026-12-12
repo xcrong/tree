@@ -135,6 +135,11 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 
 /* user 原话：引用块 */
 .user-quote { margin: 0; padding: 2px 0 2px var(--tree-space-3); border-left: 3px solid var(--tree-border); color: var(--tree-text-primary); font-size: var(--tree-font-sm); line-height: 1.7; white-space: pre-wrap; }
+/* 段首时间章：弱化小字，旧盘无时间时整段不渲染（见 BlockStream formatMsgTime）。 */
+.seg-time { color: var(--tree-text-faint); font-size: var(--tree-font-2xs); font-family: var(--tree-font-mono); line-height: 1.4; }
+/* user 文本里的围栏代码直出（同 .md-body pre 口径），不再挤在引用块竖线里。 */
+.user-text { display: flex; flex-direction: column; gap: var(--tree-space-2); }
+.user-code { margin: 0; background: var(--tree-code-block-bg); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-2) var(--tree-space-3); font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); line-height: 1.6; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
 
 /* user 图片附件：缩略图一行（~120px，lazy），与引用块同段展示 */
 .user-images { display: flex; gap: var(--tree-space-2); flex-wrap: wrap; margin: 2px 0; }
@@ -158,6 +163,17 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .md-body ul, .md-body ol { margin: 6px 0; padding-left: 22px; }
 .md-body blockquote { margin: 6px 0; padding: 2px 0 2px var(--tree-space-3); border-left: 3px solid var(--tree-border); color: var(--tree-text-secondary); }
 .md-body pre { background: var(--tree-code-block-bg); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-2) var(--tree-space-3); overflow-x: auto; font-size: var(--tree-font-xs); }
+/* 代码块复制按钮：覆在右上角，块 hover/focus 时显形（触屏靠 focus-visible 点按）；
+   wrap 是纯定位壳，pre 本身样式与原来逐字一致，不动 .md-body pre 规则。 */
+.code-block-wrap { position: relative; }
+/* 包裹层会挡住 .md-body > *:first/last-child 的边距归零，逐字补回（pre 默认 1em 与原直挂时一致）。 */
+.code-block-wrap > pre { margin-block: 1em; }
+.md-body > .code-block-wrap:first-child > pre { margin-top: 0; }
+.md-body > .code-block-wrap:last-child > pre { margin-bottom: 0; }
+.code-copy-btn { position: absolute; top: 6px; right: 6px; z-index: 1; border: 1px solid var(--tree-border); background: var(--tree-bg-panel); color: var(--tree-text-secondary); font-size: var(--tree-font-2xs); line-height: 1.4; border-radius: var(--tree-radius-sm); padding: 2px 8px; cursor: pointer; opacity: 0; transition: opacity var(--tree-duration) var(--tree-ease); }
+.code-block-wrap:hover .code-copy-btn, .code-block-wrap:focus-within .code-copy-btn, .code-copy-btn:focus-visible { opacity: 1; }
+.code-copy-btn:hover:not(:disabled) { color: var(--tree-text-primary); border-color: var(--tree-accent); }
+.code-copy-btn:disabled { cursor: not-allowed; opacity: 0; }
 .md-body code { font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); background: var(--tree-code-inline-bg); border-radius: var(--tree-radius-sm); padding: 1px 5px; }
 .md-body pre code { background: none; padding: 0; }
 .md-body table { border-collapse: collapse; margin: var(--tree-space-2) 0; font-size: var(--tree-font-xs); }
@@ -331,6 +347,13 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .done-line .dot.status-succeeded { background: var(--tree-status-ok); }
 .done-line .dot.status-failed { background: var(--tree-status-danger); }
 .done-line .dot.status-pending { background: var(--tree-status-pending); }
+/* 终态文字标签：除圆点外把成/败/未知写明白（done 行与子会话卡共用）。 */
+.done-state { flex-shrink: 0; font-size: var(--tree-font-2xs); border-radius: var(--tree-radius-sm); padding: 1px 6px; line-height: 1.4; }
+.done-state.ok { color: var(--tree-status-ok); background: var(--tree-status-ok-bg); }
+.done-state.failed { color: var(--tree-status-danger); background: var(--tree-status-danger-bg); }
+.done-state.unknown { color: var(--tree-text-dim); background: var(--tree-badge-bg); }
+/* 单条工具失败标签：与 .terminal.err 红框并存，一眼看出哪条挂了。 */
+.tool-failed-label { flex-shrink: 0; margin-left: var(--tree-space-2); color: var(--tree-status-danger); background: var(--tree-status-danger-bg); font-size: var(--tree-font-2xs); border-radius: var(--tree-radius-sm); padding: 1px 6px; line-height: 1.4; }
 .link { background: none; border: none; color: var(--tree-accent); cursor: pointer; font-size: var(--tree-font-xs); padding: 2px 0; }
 
 

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/providers"
@@ -143,12 +144,21 @@ func (e *Engine) convLocked(id string) (convHandle, bool) {
 	return convHandle{}, false
 }
 
+// stampMsg 给消息盖落盘时间章（RFC3339 UTC）：At 已有时不覆盖
+// （appendAssistant 先盖章再经 appendMessageLocked 追加，防止返回值副本丢时间）。
+func stampMsg(m session.Message) session.Message {
+	if m.At == "" {
+		m.At = time.Now().UTC().Format(time.RFC3339)
+	}
+	return m
+}
+
 // appendMessageLocked 归档封存守卫 + 追加一条消息 + 落盘（appendAssistant/appendToolResult 共用）。
 func (e *Engine) appendMessageLocked(h convHandle, m session.Message) bool {
 	if *h.status == session.StatusArchived {
 		return false
 	}
-	*h.msgs = append(*h.msgs, m)
+	*h.msgs = append(*h.msgs, stampMsg(m))
 	h.save()
 	return true
 }
@@ -577,7 +587,7 @@ func (e *Engine) prepareTurnLocked(op, threadID string, isSub bool, ws []session
 		slog.Warn(op+" 拒绝：附件非法", "thread", threadID, "err", err.Error())
 		return err
 	}
-	*msgs = append(*msgs, session.Message{Role: "user", Blocks: blocks})
+	*msgs = append(*msgs, stampMsg(session.Message{Role: "user", Blocks: blocks}))
 	// 发送即清草稿：与消息同一次 save，前端清编辑器后不被补拉复活。
 	*draft = ""
 	return nil

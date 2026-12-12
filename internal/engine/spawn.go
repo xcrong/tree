@@ -262,10 +262,10 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 		ThinkingEffort: childEffort,
 		// 只继承 Workspace（路径约束），不继承消息历史；首条为 dispatch 指令块
 		Workspaces: append([]session.Workspace(nil), p.Workspaces...),
-		Messages: []session.Message{{
+		Messages: []session.Message{stampMsg(session.Message{
 			Role:   "user",
 			Blocks: []session.Block{{Kind: "dispatch", Text: task}},
-		}},
+		})},
 	}
 	if err := child.ValidateSubThread(); err != nil {
 		e.mu.Unlock()
@@ -374,10 +374,10 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 		// 父跑中只追加，下次 buildReq 自然消费。
 		e.mu.Lock()
 		if p, ok := e.threads[parentID]; ok && p.Status != session.StatusArchived {
-			p.Messages = append(p.Messages, session.Message{
+			p.Messages = append(p.Messages, stampMsg(session.Message{
 				Role:   "user",
 				Blocks: []session.Block{{Kind: "done", Name: childID, Text: wake}},
-			})
+			}))
 			e.saveThreadLocked(p)
 		}
 		e.mu.Unlock()
@@ -403,20 +403,20 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 		return
 	}
 	if e.running[parentID] {
-		p2.Messages = append(p2.Messages, session.Message{
+		p2.Messages = append(p2.Messages, stampMsg(session.Message{
 			Role:   "user",
 			Blocks: []session.Block{{Kind: "done", Name: childID, Text: wake}},
-		})
+		}))
 		e.saveThreadLocked(p2)
 		e.mu.Unlock()
 		slog.Info("wakeParent 父跑中已追加", "child", childID, "parent", parentID)
 		return
 	}
 	// 父空闲起新 turn（同 Prompt 启动序列，ctx 用 Background）。
-	p2.Messages = append(p2.Messages, session.Message{
+	p2.Messages = append(p2.Messages, stampMsg(session.Message{
 		Role:   "user",
 		Blocks: []session.Block{{Kind: "done", Name: childID, Text: wake}},
-	})
+	}))
 	p2.Status = session.StatusRunning
 	runCtx, taskID := e.startTurnLocked(context.Background(), parentID)
 	e.saveThreadLocked(p2)

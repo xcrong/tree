@@ -60,6 +60,10 @@ function parseToolFinishedPayload(payload: unknown): IncrementalPayload | null {
     messages.push({
       Role: role as Message["Role"],
       Blocks: blocksRaw.map(parseIncrementalBlock),
+      ...(() => {
+        const at = mr.at ?? mr.At;
+        return typeof at === "string" && at !== "" ? { At: at } : {};
+      })(),
     });
   }
   return { messages, total: rawTotal };
@@ -137,7 +141,7 @@ export function useLiveFeed({
         let changed = false;
         const next = { ...prev };
         for (const [tid, d] of Object.entries(snap)) {
-          if (!d.text && !d.thinking && !d.summary && !d.tool && !d.compact) continue;
+          if (!d.text && !d.thinking && !d.summary && !d.tool && !d.toolName && !d.compact) continue;
           const cur = next[tid] ?? { ...EMPTY_LIVE_BUF };
           next[tid] = mergeLiveDelta(cur, d);
           changed = true;
@@ -145,10 +149,13 @@ export function useLiveFeed({
         return changed ? next : prev;
       });
     };
-    const queueDelta = (tid: string, field: keyof LiveBuf, d: string) => {
-      if (!d) return;
+    const queueDelta = (tid: string, field: keyof LiveBuf, d: string, toolName = "") => {
+      if (!d && !toolName) return;
       const cur = pending[tid] ?? { ...EMPTY_LIVE_BUF };
-      cur[field] += d;
+      if (field === "tool") cur.tool += d;
+      else if (field === "toolName") cur.toolName = d;
+      else cur[field] += d;
+      if (toolName) cur.toolName = toolName;
       pending[tid] = cur;
       if (!raf) raf = requestAnimationFrame(flushPending);
     };
@@ -334,7 +341,8 @@ export function useLiveFeed({
             }
             if (kind === "tool_args_delta") {
               const d = String(o.ToolArgsDelta ?? o.toolArgsDelta ?? o.args ?? "");
-              if (d) queueDelta(ev.threadId, "tool", d);
+              const toolName = String(o.ToolName ?? o.toolName ?? "");
+              if (d || toolName) queueDelta(ev.threadId, "tool", d, toolName);
               return;
             }
             if (kind === "usage") {
@@ -365,14 +373,16 @@ export function useLiveFeed({
           if (name) setBackendText(`tool: ${name}`);
           // 工具切换只清本轮 tool 参数残留，不清已流出的正文/思考：
           // 之前直接整块 EMPTY 会把看着的正文抽掉（高塌一下），完成态再长回来就是一跳。
-          if (pending[ev.threadId]) pending[ev.threadId].tool = "";
+          // toolName 同步记下（走马灯前缀），与参数残留一并清掉旧的。
+          if (pending[ev.threadId]) {
+            pending[ev.threadId].tool = "";
+            pending[ev.threadId].toolName = name;
+          }
           setLiveMap((prev) => {
-            if (!(ev.threadId in prev)) return prev;
             const cur = prev[ev.threadId];
-            if (cur.tool === "") return prev;
-            const next = { ...prev };
-            next[ev.threadId] = liveBufAfterEvent(cur, "thread.tool_started");
-            return next;
+            if (cur && cur.tool === "" && cur.toolName === name) return prev;
+            const base = cur ? liveBufAfterEvent(cur, "thread.tool_started") : { ...EMPTY_LIVE_BUF };
+            return { ...prev, [ev.threadId]: { ...base, toolName: name } };
           });
           return;
         }

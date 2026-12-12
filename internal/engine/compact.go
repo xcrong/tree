@@ -383,11 +383,11 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	if summary == "" {
 		return fmt.Errorf("压缩总结为空")
 	}
-	compactMsg := session.Message{
+	compactMsg := stampMsg(session.Message{
 		Role: "user",
 		Blocks: []session.Block{{Kind: "compact", Text: summary,
 			Compact: &session.CompactInfo{Mode: mode, At: time.Now().UTC().Format(time.RFC3339)}}},
-	}
+	})
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	before, after, err := e.applyCompactLocked(threadID, snap, split, compactMsg)

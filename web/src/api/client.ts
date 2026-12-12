@@ -139,9 +139,11 @@ function toBlock(raw: unknown): Block {
 
 function toMessage(raw: unknown): Message {
   const r = asRecord(raw);
+  const at = typeof r.at === "string" && r.at !== "" ? r.at : typeof r.At === "string" && r.At !== "" ? r.At : undefined;
   return {
     Role: pickEnum("message.role", r.role, ["user", "assistant", "tool"] as const, "user"),
     Blocks: Array.isArray(r.blocks) ? r.blocks.map(toBlock) : [],
+    ...(at !== undefined ? { At: at } : {}),
   };
 }
 

@@ -154,6 +154,8 @@ type Block struct {
 type Message struct {
 	Role   string // user|assistant|tool
 	Blocks []Block
+	// At 为落盘到达时间（RFC3339 UTC），由 engine 在追加时盖章；旧盘文件缺失为空，前端不显示时间。
+	At string
 }
 
 func validThreadKind(k ThreadKind) bool {

@@ -463,7 +463,7 @@ func (e *Engine) appendAssistant(threadID string, msg providers.Message) (sessio
 	if !ok {
 		return session.Message{}, 0, false
 	}
-	sm := session.Message{Role: msg.Role, Blocks: providerBlocksToSession(msg.Blocks)}
+	sm := stampMsg(session.Message{Role: msg.Role, Blocks: providerBlocksToSession(msg.Blocks)})
 	if !e.appendMessageLocked(h, sm) {
 		return session.Message{}, 0, false
 	}
@@ -658,10 +658,10 @@ func (e *Engine) appendToolResult(threadID, callID, output string, isErr bool) (
 	if !ok {
 		return session.Message{}, 0, false
 	}
-	tm := session.Message{
+	tm := stampMsg(session.Message{
 		Role:   "tool",
 		Blocks: []session.Block{{Kind: "toolresult", ToolID: callID, Text: output, IsErr: isErr}},
-	}
+	})
 	if !e.appendMessageLocked(h, tm) {
 		return session.Message{}, 0, false
 	}

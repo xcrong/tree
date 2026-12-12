@@ -3,6 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { TreeGrove } from "./TreeCursor";
 import GroveMotto from "./GroveMotto";
+import { markdownComponents } from "./markdownParts";
 import { hasVisibleContent } from "../utils/visible";
 import type { LiveBuf } from "../hooks/liveBuf";
 
@@ -85,7 +86,7 @@ export function splitStableMarkdown(raw: string): [string, string] {
 // 冻住的前缀：source 值不变（字符串按值比）就整棵跳过，不重解析。
 // markdown 重解析只降在 tail（最后一个块）；找切点的线性扫描仍是 O(n)，但远便宜于解析。
 const StableMarkdown = memo(function StableMarkdown({ source }: { source: string }) {
-  return <ReactMarkdown remarkPlugins={[remarkGfm]}>{source}</ReactMarkdown>;
+  return <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{source}</ReactMarkdown>;
 });
 
 // 单行 live 走马灯：思考 / 工具参数二选一（两者不可能同时来），取最后非空行放动画上面。
@@ -105,8 +106,8 @@ function pickTicker(tool: string, thinking: string, summary: string): string {
 }
 // 流式尾块：正文 markdown + 单行走马灯 + 整行树林。
 // memo 按 live 对象引用浅比（liveMap 条目稳定引用、空增量走 EMPTY_LIVE_BUF 常量），父重渲染时引用不变即跳过。
-const LiveMarkdown = memo(function LiveMarkdown({ live }: { live: LiveBuf }) {
-  const { text, summary, thinking, tool, compact } = live;
+function LiveMarkdownInner({ live }: { live: LiveBuf }) {
+  const { text, summary, thinking, tool, toolName, compact } = live;
   const ref = useRef<HTMLDivElement>(null);
   // 用户上翻即松手：之前只看 gap<=160 就跟随，用户在底下想翻到第一章，
   // 滚轮刚滚起一点（gap 比如 50）下一帧 delta 又给拽回到底，根本翻不上去。
@@ -159,13 +160,15 @@ const LiveMarkdown = memo(function LiveMarkdown({ live }: { live: LiveBuf }) {
     const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     if (gap > 160) return;
     scroller.scrollTop = scroller.scrollHeight;
-  }, [text, thinking, summary, tool, compact]);
+  }, [text, thinking, summary, tool, toolName, compact]);
 
   // 各块按可见字符判是否渲染：前导空白（换行/空格）先到时不渲染对应块，
   // 整行树林在 LiveMarkdown 挂载期间恒定在场、不随正文/thinking/tool 到达切换（见 utils/visible）。
   // live 走马灯单行：tool/thinking/summary 三选一取末行，动画上面一行，互斥不并排。
   const hasText = hasVisibleContent(text);
   const ticker = pickTicker(tool, thinking, summary);
+  // 工具在流时走马灯先给工具名，参数尾行缀在后面——只看参数串认不出在跑谁。
+  const tickerText = toolName ? (ticker ? `$ ${toolName} ${ticker}` : `$ ${toolName}`) : ticker;
   // 正文按块边界切两段：前缀冻住（memo 值比较命中即零重解析），只有尾段每帧走 markdown。
   const [head, tail] = useMemo(() => splitStableMarkdown(text), [text]);
 
@@ -179,19 +182,19 @@ const LiveMarkdown = memo(function LiveMarkdown({ live }: { live: LiveBuf }) {
             <span>上下文压缩 · 任务已暂停，压完自动续跑</span>
           </div>
           <div className="compact-body">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{normalizePartialMarkdown(compact)}</ReactMarkdown>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{normalizePartialMarkdown(compact)}</ReactMarkdown>
           </div>
         </div>
       )}
       {hasText && (
         <div className="md-body live-md">
           {head !== "" && <StableMarkdown source={head} />}
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{normalizePartialMarkdown(tail)}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{normalizePartialMarkdown(tail)}</ReactMarkdown>
         </div>
       )}
-      {ticker !== "" ? (
-        <div className="live-ticker" title={ticker}>
-          <span className="live-ticker-text">{ticker}</span>
+      {tickerText !== "" ? (
+        <div className="live-ticker" title={tickerText}>
+          <span className="live-ticker-text">{tickerText}</span>
         </div>
       ) : (
         <div className="live-ticker" aria-hidden="true">
@@ -204,6 +207,8 @@ const LiveMarkdown = memo(function LiveMarkdown({ live }: { live: LiveBuf }) {
       </div>
     </div>
   );
-});
+}
+
+const LiveMarkdown = memo(LiveMarkdownInner);
 
 export default LiveMarkdown;

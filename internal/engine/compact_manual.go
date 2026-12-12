@@ -101,11 +101,11 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 		}
 		snapshotPath = p
 	}
-	snapshotBlock := session.Message{
+	snapshotBlock := stampMsg(session.Message{
 		Role: "user",
 		Blocks: []session.Block{{Kind: "compact", Text: "",
 			Compact: &session.CompactInfo{Mode: "snapshot", At: time.Now().UTC().Format(time.RFC3339), SnapshotPath: snapshotPath}}},
-	}
+	})
 
 	e.mu.Lock()
 	defer e.mu.Unlock()

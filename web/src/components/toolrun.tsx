@@ -19,6 +19,7 @@ export function ToolRunView({ summary, items }: { summary: string; items: ToolIt
     <div className={`toolrun${failed ? " failed" : ""}`}>
       <button
         className="toolrun-head"
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
         title={open ? "折叠工具输出" : "展开工具输出"}
       >
@@ -312,12 +313,14 @@ export function ToolItemView({ it, defaultOpen }: { it: ToolItem; defaultOpen: b
     <div className={`terminal${it.isErr ? " err" : ""}`}>
       <button
         className="terminal-cmd terminal-toggle"
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
         title={open ? "折叠该条输出" : "展开该条输出"}
       >
         <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
         <span className="prompt">$</span>
         <span className="cmd-name">{it.name}</span>
+        {it.isErr && <span className="tool-failed-label">失败</span>}
         {argPreview && <code className="cmd-args">{argPreview}</code>}
       </button>
       {open && (
