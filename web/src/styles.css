@@ -131,7 +131,10 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .stream { display: flex; flex-direction: column; gap: var(--tree-space-4); max-width: 860px; }
 .stream-empty { color: var(--tree-text-dim); font-size: var(--tree-font-sm); padding: var(--tree-space-4) 0; }
 .stream-title { font-size: var(--tree-font-xl); line-height: 1.4; margin: 0; }
-.seg { display: flex; flex-direction: column; gap: var(--tree-space-2); }
+/* 离屏跳过渲染：长会话数百段历史离屏时浏览器跳过其布局/绘制，DOM 仍在场，IO/scrollIntoView/find 语义不变。
+ * contain-intrinsic-size 带 auto：曾渲染过的段按最后实际高度占位、只在首访用 240px 估值，避免虚拟化库
+ * 与 IO 观察、scrollIntoView 跳转、useScrollMemory 的 scrollHeight 恢复互相打架的接线成本。 */
+.seg { display: flex; flex-direction: column; gap: var(--tree-space-2); content-visibility: auto; contain-intrinsic-size: auto 240px; }
 
 /* user 原话：引用块 */
 .user-quote { margin: 0; padding: 2px 0 2px var(--tree-space-3); border-left: 3px solid var(--tree-border); color: var(--tree-text-primary); font-size: var(--tree-font-sm); line-height: 1.7; white-space: pre-wrap; }
