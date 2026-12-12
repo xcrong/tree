@@ -75,6 +75,18 @@ describe("planSeg", () => {
     expect(sp.title).toBe("kid");
   });
 
+  test("头部平移后同一 text 块 key 不变（压缩删头部消息后下标整体前移）", () => {
+    const orig: Message[] = [
+      assistant([text("被压缩删除的旧正文")]),
+      assistant([text("保留正文"), call("c9", "read")]),
+      toolMsg("c9", "out"),
+    ];
+    const shifted: Message[] = orig.slice(1);
+    const keyOf = (items: SegPlanItem[], t: string) => items.find((i) => i.t === t)?.key;
+    expect(keyOf(planSeg(shifted, 0, shifted.length), "text")).toBe(keyOf(planSeg(orig, 1, orig.length), "text"));
+    expect(keyOf(planSeg(shifted, 0, shifted.length), "group")).toBe(keyOf(planSeg(orig, 1, orig.length), "group"));
+  });
+
   test("孤儿 toolresult → orphan item", () => {
     const msgs: Message[] = [assistant([text("A")]), toolMsg("nope", "oops")];
     const items = planSeg(msgs, 0, msgs.length);

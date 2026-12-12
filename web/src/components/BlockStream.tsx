@@ -6,7 +6,7 @@ import MessageNav, { type NavItem } from "./MessageNav";
 import { groupBody, groupTitle, planSeg, type GroupSeqItem } from "./segPlan";
 import { BOTTOM_GAP } from "../hooks/useScrollMemory";
 import { shouldShowLive } from "../utils/visible";
-import { liveKey, tailKey } from "../utils/streamKeys";
+import { blockSig, dedupeKey, liveKey, segKey, tailKey } from "../utils/streamKeys";
 import { TreeGrove } from "./TreeCursor";
 import { ThreadIcon } from "./ThreadIcon";
 import TailInput from "./TailInput";
@@ -121,7 +121,8 @@ function UserTextBlock({ text }: { text: string }) {
 }
 
 // 按 user 切段：每段 = 一条 user + 其后非 user，直到下一条 user。
-// userIdx 为 msgs 下标，稳定，可做右侧目录锚点 id（seg-{userIdx}）。
+// userIdx 只定位消息内容；段 key/锚点 id 走 segKey(msgs, seg) 的内容签名，
+// 压缩改写头部平移下标后仍互相对齐（见 utils/streamKeys）。
 // 压缩块（user 单块独占的 compact 消息）不切段：它恒在流首，是历史的一部分，
 // 由段内 plan 按序收成压缩卡片；切段只认真正的用户发言。
 function isCompactOnly(m: Message): boolean {
@@ -272,15 +273,20 @@ const ThreadHistory = memo(function ThreadHistory({
 
   return (
     <>
-      {segs.map((seg, si) => {
+      {segs.map((seg) => {
         const restStart = seg.start + (seg.userIdx !== null ? 1 : 0);
         const plan = planSeg(msgs, restStart, seg.end);
         // 段首时间章：取该段 user 消息的落盘时间（旧盘无章则整段不显，不编时间）。
         const segAt = seg.userIdx !== null ? msgs[seg.userIdx]?.At : undefined;
         const segTime = formatMsgTime(segAt);
 
+        const sk = segKey(msgs, seg);
+        // 段首块位置 key 同样怕下标平移串位：先按内容签名算表，同签名块以块内次序消歧再进 map 取用。
+        const userBlocks = seg.userIdx !== null ? (msgs[seg.userIdx].Blocks ?? []) : [];
+        const userBlockSeen = new Map<string, number>();
+        const userBlockKeys = userBlocks.map((b) => dedupeKey(blockSig(b), userBlockSeen));
         return (
-          <section className="seg" key={si} id={seg.userIdx !== null ? `seg-${seg.userIdx}` : undefined}>
+          <section className="seg" key={sk} id={seg.userIdx !== null ? `seg-${sk}` : undefined}>
             {segTime && (
               <div className="seg-time">
                 <time dateTime={segAt}>{segTime}</time>
@@ -292,7 +298,7 @@ const ThreadHistory = memo(function ThreadHistory({
                 if (b.Kind === "compact") {
                   return (
                     <CompactHistoryCard
-                      key={bi}
+                      key={userBlockKeys[bi]}
                       mode={b.Compact?.mode ?? "auto"}
                       before={b.Compact?.before}
                       after={b.Compact?.after}
@@ -305,7 +311,7 @@ const ThreadHistory = memo(function ThreadHistory({
                 if (b.Kind === "dispatch") {
                   if (!b.Text.trim()) return null;
                   return (
-                    <div className="card dispatch-card" key={bi}>
+                    <div className="card dispatch-card" key={userBlockKeys[bi]}>
                       <div className="card-title">来自父 Thread 指令（{dispatchSrc}）</div>
                       <div className="subthread-text">{b.Text.trim()}</div>
                     </div>
@@ -319,7 +325,7 @@ const ThreadHistory = memo(function ThreadHistory({
                   return (
                     <button
                       className="card done-line"
-                      key={bi}
+                      key={userBlockKeys[bi]}
                       title={parsed.label}
                       onClick={() => {
                         if (targetId) onOpenThread(targetId);
@@ -348,7 +354,7 @@ const ThreadHistory = memo(function ThreadHistory({
                     const src = (b.ImageURL || "").trim() || attachmentUrl(thread.id, attId);
                     const alt = (b.Text || attId).trim() || attId;
                     return (
-                      <div className="user-images" key={bi}>
+                      <div className="user-images" key={userBlockKeys[bi]}>
                         <img className="user-thumb" src={src} alt={alt} loading="lazy" />
                       </div>
                     );
@@ -356,7 +362,7 @@ const ThreadHistory = memo(function ThreadHistory({
                   return null;
                 }
                 return (
-                  <div key={bi}>
+                  <div key={userBlockKeys[bi]}>
                     <UserTextBlock text={b.Text} />
                   </div>
                 );
@@ -598,7 +604,7 @@ export default function BlockStream({
       const firstText = blocks.find((b) => b.Kind === "text" && b.Text.trim());
       const full = (firstText?.Text ?? "").split("\n")[0]?.trim() ?? "";
       out.push({
-        id: `seg-${s.userIdx}`,
+        id: `seg-${segKey(msgs, s)}`,
         label: full ? truncateRunes(full, 20) : "图片消息",
         title: full || "图片消息",
       });

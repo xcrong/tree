@@ -1,6 +1,7 @@
 import type { Message } from "../types";
 import type { ToolItem } from "./toolrun";
 import { log } from "../log";
+import { blockSig, dedupeKey } from "../utils/streamKeys";
 
 // segPlan：ThreadHistory 段内渲染计划纯函数（无 React），折叠组按正文隔断：
 // 两段正文之间的思考+工具（跨多条 assistant 消息）合为一组，遇正文/spawn/孤儿/段尾才 flush。
@@ -84,6 +85,9 @@ export function planSeg(msgs: Message[], start: number, end: number): SegPlanIte
   }
 
   const items: SegPlanItem[] = [];
+  // 同一段内相同内容块可能重复出现（同文本两次），签名后按出现次序消歧防 React 同 key 警告与串位。
+  const seenKeys = new Map<string, number>();
+  const uniq = (base: string): string => dedupeKey(base, seenKeys);
   let pendingSeq: GroupSeqItem[] = [];
   const flushGroup = () => {
     if (pendingSeq.length === 0) return;
@@ -101,7 +105,7 @@ export function planSeg(msgs: Message[], start: number, end: number): SegPlanIte
         flushGroup();
         items.push({
           t: "compact",
-          key: `c-${k}-${bi}`,
+          key: uniq(`c-${blockSig(b)}`),
           mode: b.Compact?.mode ?? "auto",
           ...(b.Compact?.before !== undefined ? { before: b.Compact.before } : {}),
           ...(b.Compact?.after !== undefined ? { after: b.Compact.after } : {}),
@@ -118,13 +122,13 @@ export function planSeg(msgs: Message[], start: number, end: number): SegPlanIte
         if ((b.Kind as string) === "reasoning_encrypted") continue;
         if (b.Kind === "reasoning" || b.Kind === "reasoning_summary") {
           if (!b.Text.trim()) continue;
-          pendingSeq.push({ t: "thought", text: b.Text, key: `${k}-${bi}` });
+          pendingSeq.push({ t: "thought", text: b.Text, key: uniq(blockSig(b)) });
           continue;
         }
         if (b.Kind === "text") {
           if (!b.Text.trim()) continue;
           flushGroup();
-          items.push({ t: "text", text: b.Text, key: `t-${k}-${bi}` });
+          items.push({ t: "text", text: b.Text, key: uniq(`t-${blockSig(b)}`) });
           continue;
         }
         if (b.Kind === "toolcall") {
@@ -134,7 +138,7 @@ export function planSeg(msgs: Message[], start: number, end: number): SegPlanIte
             flushGroup();
             items.push({
               t: "spawn",
-              key: `sp-${k}-${bi}`,
+              key: uniq(`sp-${blockSig(b)}`),
               name: (b.Name || "tool").trim(),
               args: b.Args,
               resultText: r ? r.text : null,
@@ -148,7 +152,7 @@ export function planSeg(msgs: Message[], start: number, end: number): SegPlanIte
           const r = results.get(b.ToolID);
           pendingSeq.push({
             t: "tool",
-            key: `${k}-${bi}`,
+            key: uniq(blockSig(b)),
             item: { name, args: b.Args, output: r ? r.text : "(no result)", isErr: r ? r.isErr : false },
           });
           continue;
@@ -159,7 +163,7 @@ export function planSeg(msgs: Message[], start: number, end: number): SegPlanIte
       const orphans = (m.Blocks ?? []).filter((b) => b.Kind === "toolresult" && !callIds.has(b.ToolID));
       if (orphans.length === 0) continue;
       flushGroup();
-      items.push({ t: "orphan", texts: orphans.map((b) => b.Text), key: `o-${k}` });
+      items.push({ t: "orphan", texts: orphans.map((b) => b.Text), key: uniq(`o-${blockSig(orphans[0])}`) });
     }
   }
   flushGroup();
