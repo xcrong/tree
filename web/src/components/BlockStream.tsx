@@ -1,17 +1,15 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Message, Thread } from "../types";
-import { attachmentUrl, type PromptBlock } from "../api/client";
-import { ToolItemView, ToolRunView } from "./toolrun";
+import { type PromptBlock } from "../api/client";
 import MessageNav, { type NavItem } from "./MessageNav";
-import { groupBody, groupTitle, planSeg, type GroupSeqItem } from "./segPlan";
 import { BOTTOM_GAP } from "../hooks/useScrollMemory";
 import { shouldShowLive } from "../utils/visible";
-import { blockSig, dedupeKey, liveKey, segKey, tailKey } from "../utils/streamKeys";
+import { liveKey, segKey, tailKey } from "../utils/streamKeys";
+import { splitSegs } from "../utils/segSplit";
+import { SegView } from "./SegView";
 import { TreeGrove } from "./TreeCursor";
-import { ThreadIcon } from "./ThreadIcon";
 import TailInput from "./TailInput";
 import LiveMarkdown from "./LiveMarkdown";
-import { MemoMarkdown } from "./markdownParts";
 import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
 
 // 中央单文档（Notion 形）：纯 React 只读渲染 + 尾部 TipTap 输入。
@@ -21,235 +19,10 @@ import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
 //（Delta 式 `$ name ›`）；spawn 调用在调用位置内联 SubThread 卡（点卡跳 Thread）；done 在 user 消息位置内联一行。
 // 流式期 LiveMarkdown 渲染累积串（半截围栏预览补齐），completed 后全量 React 重渲染接管。
 
-// done one-line hint: extract "Sub-session {id} ({name}) completed/failed" (or the legacy
-// Chinese "子会话 {id}（{name}）已完成/已失败") from the full wake text; fall back to a
-// 60-char truncation when nothing matches.
-function parseDoneLabel(text: string): { label: string; ok: boolean | null; id: string } {
-  const m = text.match(/子会话\s*(\S+?)\s*[（(]\s*(.*?)\s*[）)]\s*已(完成|失败)/);
-  if (m) return { label: `子会话 ${m[1]}（${m[2]}）已${m[3]}`, ok: m[3] === "完成", id: m[1] };
-  const me = text.match(/Sub-session\s*(\S+?)\s*[（(]\s*(.*?)\s*[）)]\s*(completed|failed)/i);
-  if (me) {
-    const done = me[3].toLowerCase() === "completed";
-    return { label: `Sub-session ${me[1]} (${me[2]}) ${done ? "completed" : "failed"}`, ok: done, id: me[1] };
-  }
-  const first = (text.split("\n")[0] ?? "").replace(/\s+/g, " ").trim() || text.replace(/\s+/g, " ").trim();
-  const runes = [...first];
-  const label = runes.length > 60 ? runes.slice(0, 60).join("") + "…" : first;
-  const ok = /已失败|failed/i.test(text) ? false : /已完成|completed/i.test(text) ? true : null;
-  return { label, ok, id: "" };
-}
-
-function splitParas(text: string): string[] {
-  return text
-    .split(/\n{2,}/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-// user 文本分片：围栏代码块单独直出，其余仍按段走引用块（保持纯文本口径，不渲染 markdown）。
-// 围栏认 ``` 起头行（语言标注可选），闭合为下一行单独的 ```；未闭合围栏整段按代码。
-type UserPart = { t: "text"; text: string } | { t: "code"; text: string };
-function splitUserParts(text: string): UserPart[] {
-  const lines = text.split("\n");
-  const parts: UserPart[] = [];
-  let buf: string[] = [];
-  let code: string[] | null = null;
-  const flushText = () => {
-    const t = buf.join("\n");
-    buf = [];
-    for (const p of splitParas(t)) parts.push({ t: "text", text: p });
-  };
-  const flushCode = () => {
-    if (code) {
-      const t = code.join("\n");
-      if (t.trim()) parts.push({ t: "code", text: t });
-    }
-    code = null;
-  };
-  for (const line of lines) {
-    const isFence = line.trimStart().startsWith("```");
-    if (code) {
-      if (isFence && line.trim() === "```") flushCode();
-      else code.push(line);
-      continue;
-    }
-    if (isFence) {
-      flushText();
-      code = [];
-      continue;
-    }
-    buf.push(line);
-  }
-  if (code) flushCode();
-  else flushText();
-  return parts;
-}
-
-// 消息时间章：RFC3339 → 本地时 HH:mm，跨天带日期（MM-DD HH:mm）；非法/缺失回空串不渲染。
-function formatMsgTime(at: string | undefined): string {
-  if (!at) return "";
-  const d = new Date(at);
-  if (Number.isNaN(d.getTime())) return "";
-  const now = new Date();
-  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  if (sameDay) return `${hh}:${mm}`;
-  const mo = String(d.getMonth() + 1).padStart(2, "0");
-  const da = String(d.getDate()).padStart(2, "0");
-  return `${mo}-${da} ${hh}:${mm}`;
-}
-
-// user 文本块：代码围栏用 .user-code 直出，其余段落仍是引用块；整体包一层便于时间章对齐。
-function UserTextBlock({ text }: { text: string }) {
-  const parts = splitUserParts(text);
-  return (
-    <div className="user-text">
-      {parts.map((p, i) =>
-        p.t === "code" ? (
-          <pre className="user-code" key={i}>
-            {p.text}
-          </pre>
-        ) : (
-          <blockquote className="user-quote" key={i}>
-            {p.text}
-          </blockquote>
-        ),
-      )}
-    </div>
-  );
-}
-
-// 按 user 切段：每段 = 一条 user + 其后非 user，直到下一条 user。
-// userIdx 只定位消息内容；段 key/锚点 id 走 segKey(msgs, seg) 的内容签名，
-// 压缩改写头部平移下标后仍互相对齐（见 utils/streamKeys）。
-// 压缩块（user 单块独占的 compact 消息）不切段：它恒在流首，是历史的一部分，
-// 由段内 plan 按序收成压缩卡片；切段只认真正的用户发言。
-function isCompactOnly(m: Message): boolean {
-  const bs = m.Blocks ?? [];
-  return m.Role === "user" && bs.length > 0 && bs.every((b) => b.Kind === "compact");
-}
-function splitSegs(msgs: Message[]): { userIdx: number | null; start: number; end: number }[] {
-  const segs: { userIdx: number | null; start: number; end: number }[] = [];
-  if (msgs.length > 0) {
-    const firstIsUser = msgs[0].Role === "user" && !isCompactOnly(msgs[0]);
-    let segStart = 0;
-    let segUser: number | null = firstIsUser ? 0 : null;
-    for (let k = 1; k <= msgs.length; k++) {
-      if (k === msgs.length || (msgs[k].Role === "user" && !isCompactOnly(msgs[k]))) {
-        segs.push({ userIdx: segUser, start: segStart, end: k });
-        if (k < msgs.length) {
-          segStart = k;
-          segUser = k;
-        }
-      }
-    }
-  }
-  return segs;
-}
-
 // runes 截断：中文按字数，不断代理对，超长加 …。
 function truncateRunes(s: string, n: number): string {
   const runes = [...s];
   return runes.length > n ? `${runes.slice(0, n).join("")}…` : s;
-}
-
-// opencode 式折叠组：连续的思考+工具（无正文隔断）收成一行 “N tools, M thoughts”，默认收起。
-// 组内严格保序：按到达顺序穿插渲染，工具逐条平铺（无内层折叠），单工具组展开即看输出。
-
-function RunGroupView({ seq }: { seq: GroupSeqItem[] }) {
-  const [open, setOpen] = useState(false);
-  const summary = groupTitle(seq);
-  // 组内有失败工具时整行标红（与 ToolRunView failed 口径一致），不展开也能看出本组有错。
-  const failed = seq.some((s) => s.t === "tool" && s.item.isErr);
-  // 组内按原顺序渲染：思考即原单卡，工具逐条平铺（组展开即见各行，点行看输出）。
-  const body: ReactNode[] = groupBody(seq).map((s) =>
-    s.t === "thought" ? (
-      <details className="reasoning-block" key={s.key}>
-        <summary className="reasoning-head">思考</summary>
-        <pre className="reasoning-body">{s.text}</pre>
-      </details>
-    ) : (
-      <ToolItemView key={s.key} it={s.item} defaultOpen={s.defaultOpen} />
-    ),
-  );
-  return (
-    <div className={`toolrun${failed ? " failed" : ""}`}>
-      <button className="toolrun-head" aria-expanded={open} onClick={() => setOpen((o) => !o)} title={open ? "折叠" : "展开"}>
-        <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
-        <span className="toolrun-summary">{summary}</span>
-      </button>
-      {open && <div className="toolrun-body">{body}</div>}
-    </div>
-  );
-}
-
-// 压缩落档案：恒在流首的特殊块。header 常显（模式+条数+时间），
-// 摘要正文默认收起、点开展示 markdown；snapshot 无摘要，只展示归档路径。
-function CompactHistoryCard({
-  mode,
-  before,
-  after,
-  at,
-  snapshotPath,
-  text,
-}: {
-  mode: "auto" | "soft" | "snapshot";
-  before?: number;
-  after?: number;
-  at?: string;
-  snapshotPath?: string;
-  text: string;
-}) {
-  const [open, setOpen] = useState(false);
-  const modeLabel = mode === "snapshot" ? "手动快照" : mode === "soft" ? "手动摘要" : "自动";
-  const count = before !== undefined && after !== undefined ? ` · ${before}→${after} 条` : "";
-  let time = "";
-  if (at) {
-    const d = new Date(at);
-    if (!Number.isNaN(d.getTime())) time = ` · ${d.toLocaleString()}`;
-  }
-  const hasSummary = text.trim() !== "";
-  return (
-    <div className="compact-history">
-      <button
-        className="compact-history-head"
-        aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
-        title={snapshotPath ?? (hasSummary ? text.slice(0, 200) : "上下文压缩")}
-      >
-        <span className="compact-history-dot" />
-        <span className="compact-history-summary">
-          上下文压缩 · {modeLabel}
-          {count}
-          {time}
-        </span>
-        <span className="compact-history-chev">{open ? "⌄" : "›"}</span>
-      </button>
-      {open && (
-        <div className="compact-history-body">
-          {mode === "snapshot" ? (
-            <div className="compact-history-snapshot">
-              原始 {before ?? "前序"} 条消息已归档，快照无摘要、模型只保留尾部继续对话
-              {snapshotPath ? (
-                <>
-                  ：<span className="compact-history-path">{snapshotPath}</span>
-                </>
-              ) : (
-                "。"
-              )}
-            </div>
-          ) : hasSummary ? (
-            <div className="md-body">
-              <MemoMarkdown source={text} />
-            </div>
-          ) : (
-            <div className="compact-history-snapshot">(空摘要)</div>
-          )}
-        </div>
-      )}
-    </div>
-  );
 }
 
 // 历史流：memo 冻住，已完成的消息 delta 期不再重解析。
@@ -274,188 +47,18 @@ const ThreadHistory = memo(function ThreadHistory({
   return (
     <>
       {segs.map((seg) => {
-        const restStart = seg.start + (seg.userIdx !== null ? 1 : 0);
-        const plan = planSeg(msgs, restStart, seg.end);
-        // 段首时间章：取该段 user 消息的落盘时间（旧盘无章则整段不显，不编时间）。
-        const segAt = seg.userIdx !== null ? msgs[seg.userIdx]?.At : undefined;
-        const segTime = formatMsgTime(segAt);
-
         const sk = segKey(msgs, seg);
-        // 段首块位置 key 同样怕下标平移串位：先按内容签名算表，同签名块以块内次序消歧再进 map 取用。
-        const userBlocks = seg.userIdx !== null ? (msgs[seg.userIdx].Blocks ?? []) : [];
-        const userBlockSeen = new Map<string, number>();
-        const userBlockKeys = userBlocks.map((b) => dedupeKey(blockSig(b), userBlockSeen));
         return (
-          <section className="seg" key={sk} id={seg.userIdx !== null ? `seg-${sk}` : undefined}>
-            {segTime && (
-              <div className="seg-time">
-                <time dateTime={segAt}>{segTime}</time>
-              </div>
-            )}
-            {/* 段首 user：dispatch/正文照常，done 内联在消息位置；压缩块走压缩卡片。 */}
-            {seg.userIdx !== null &&
-              (msgs[seg.userIdx].Blocks ?? []).map((b, bi) => {
-                if (b.Kind === "compact") {
-                  return (
-                    <CompactHistoryCard
-                      key={userBlockKeys[bi]}
-                      mode={b.Compact?.mode ?? "auto"}
-                      before={b.Compact?.before}
-                      after={b.Compact?.after}
-                      at={b.Compact?.at}
-                      snapshotPath={b.Compact?.snapshotPath}
-                      text={b.Text ?? ""}
-                    />
-                  );
-                }
-                if (b.Kind === "dispatch") {
-                  if (!b.Text.trim()) return null;
-                  return (
-                    <div className="card dispatch-card" key={userBlockKeys[bi]}>
-                      <div className="card-title">来自父 Thread 指令（{dispatchSrc}）</div>
-                      <div className="subthread-text">{b.Text.trim()}</div>
-                    </div>
-                  );
-                }
-                if ((b.Kind as string) === "done") {
-                  const parsed = parseDoneLabel(b.Text ?? "");
-                  const targetId = (b.Name || parsed.id || "").trim();
-                  if (!parsed.label.trim() && !targetId) return null;
-                  const ok = parsed.ok === true ? true : parsed.ok === false ? false : null;
-                  return (
-                    <button
-                      className="card done-line"
-                      key={userBlockKeys[bi]}
-                      title={parsed.label}
-                      onClick={() => {
-                        if (targetId) onOpenThread(targetId);
-                      }}
-                    >
-                      <span
-                        className={`dot ${ok === true ? "status-succeeded" : ok === false ? "status-failed" : "status-pending"}`}
-                      />
-                      <span className="done-text">{parsed.label}</span>
-                      {ok === false ? (
-                        <span className="done-state failed">已失败</span>
-                      ) : ok === true ? (
-                        <span className="done-state ok">已完成</span>
-                      ) : (
-                        <span className="done-state unknown">状态未知</span>
-                      )}
-                      <span className="subthread-chev">›</span>
-                    </button>
-                  );
-                }
-                if (b.Kind !== "text" || !b.Text.trim()) {
-                  // 图片附件引用：Name=attID（老盘）/ ImageID（新键归一），src 回读附件二进制。
-                  if (b.Kind === "image") {
-                    const attId = (b.ImageID || b.Name || "").trim();
-                    if (!attId) return null;
-                    const src = (b.ImageURL || "").trim() || attachmentUrl(thread.id, attId);
-                    const alt = (b.Text || attId).trim() || attId;
-                    return (
-                      <div className="user-images" key={userBlockKeys[bi]}>
-                        <img className="user-thumb" src={src} alt={alt} loading="lazy" />
-                      </div>
-                    );
-                  }
-                  return null;
-                }
-                return (
-                  <div key={userBlockKeys[bi]}>
-                    <UserTextBlock text={b.Text} />
-                  </div>
-                );
-              })}
-
-            {/* 段内正文：渲染计划由 planSeg 按正文隔断分组（正文/分组/spawn/孤儿/压缩），spawn 卡保持调用处内联。 */}
-            {plan.map((item) => {
-              if (item.t === "compact") {
-                return (
-                  <CompactHistoryCard
-                    key={item.key}
-                    mode={item.mode}
-                    before={item.before}
-                    after={item.after}
-                    at={item.at}
-                    snapshotPath={item.snapshotPath}
-                    text={item.text}
-                  />
-                );
-              }
-              if (item.t === "text") {
-                return (
-                  <div className="md-body" key={item.key}>
-                    <MemoMarkdown source={item.text} />
-                  </div>
-                );
-              }
-              if (item.t === "group") {
-                const gkey = `g-${item.key.replace(/[^a-zA-Z0-9_-]/g, "")}`;
-                if (item.seq.length === 1 && item.seq[0].t === "thought") {
-                  // 单条思考免套娃，保持原单卡。
-                  const t = item.seq[0] as { t: "thought"; text: string; key: string };
-                  return (
-                    <div key={gkey}>
-                      <details className="reasoning-block">
-                        <summary className="reasoning-head">思考</summary>
-                        <pre className="reasoning-body">{t.text}</pre>
-                      </details>
-                    </div>
-                  );
-                }
-                return <RunGroupView key={gkey} seq={[...item.seq]} />;
-              }
-              if (item.t === "spawn") {
-                if (item.subthreadId) {
-                  const child = childrenById.get(item.subthreadId);
-                  return (
-                    <button
-                      className="card subthread"
-                      key={item.key}
-                      onClick={() => onOpenThread(item.subthreadId)}
-                      title={item.subthreadId}
-                    >
-                      <span
-                        className={`dot status-${child?.status ?? "pending"}`}
-                        role="img"
-                        aria-label={child?.status ?? "pending"}
-                      >
-                        <ThreadIcon status={child?.status ?? "pending"} />
-                      </span>
-                      <span className="subthread-text">
-                        SubThread created: <b>{child?.title ?? item.title ?? ""}</b>
-                        {child?.kind && <span className="subthread-kind"> ({child.kind})</span>}
-                      </span>
-                      {child?.status === "failed" || child?.status === "cancelled" ? (
-                        <span className="done-state failed">已失败</span>
-                      ) : child?.status === "succeeded" ? (
-                        <span className="done-state ok">已完成</span>
-                      ) : null}
-                      <span className="subthread-chev">›</span>
-                    </button>
-                  );
-                }
-                // spawn 结果无法解析时回退为普通单调用卡，保持不丢信息。
-                return (
-                  <ToolRunView
-                    key={item.key}
-                    summary={`$ ${item.name}`}
-                    items={[{ name: item.name, args: item.args, output: item.resultText ?? "(no result)", isErr: item.resultIsErr }]}
-                  />
-                );
-              }
-              return (
-                <div key={item.key}>
-                  {item.texts.map((txt, bi) => (
-                    <pre className="orphan-code" key={bi}>
-                      {txt || "(empty)"}
-                    </pre>
-                  ))}
-                </div>
-              );
-            })}
-          </section>
+          <SegView
+            key={sk}
+            msgs={msgs}
+            seg={seg}
+            segKeyStr={sk}
+            dispatchSrc={dispatchSrc}
+            threadId={thread.id}
+            childrenById={childrenById}
+            onOpenThread={onOpenThread}
+          />
         );
       })}
     </>
