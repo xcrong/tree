@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -271,6 +272,104 @@ func gitRepoHead(ctx context.Context, dir string) (isGit bool, branch, hash, ups
 	return true, branch, hash, upstream
 }
 
+// 未追踪新增行数有界口径：底栏 5s 轮询 + 3s 缓存下枚举/读文件不能无界（大仓可有上万未追踪）。
+// 按 ls-files --others 排序确定性取前 1000 个文件、累计读满 8 MiB 即停并截断，
+// 与 2s read 超时同向兜底：超限只少算新增行数，不拖死接口。
+const (
+	gitUntrackedMaxFiles = 1000
+	gitUntrackedMaxBytes = 8 << 20
+	// 二进制嗅探窗口：与 git 判定一致，前若干 KB 含 NUL 即二进制。
+	gitBinarySniffBytes = 8000
+)
+
+// untrackedLines 枚举 dir 下未追踪文件并累加文本行数（删除恒 0）。
+// status 参数不变（Untracked 仍按折叠口径计数），这里另用 ls-files --others 逐文件展开，
+// -z 输出免路径引号/空格/中文转义坑，且尊重 .gitignore；已 git add 的文件不在其列，
+// 与 --cached numstat 天然不重。读文件数行而非逐个 fork diff --no-index：
+// 后者每文件一次进程 + 退出码 1 的口径绕行，在 2s 超时内更容易雪崩。
+func untrackedLines(ctx context.Context, dir string) int {
+	out, _, err := runGitCmd(ctx, dir, gitRunOptions{timeout: gitReadTimeout, maxBytes: gitUntrackedMaxBytes}, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil && out == "" {
+		return 0
+	}
+	paths := strings.Split(out, "\x00")
+	sort.Strings(paths)
+	total := 0
+	budget := gitUntrackedMaxBytes
+	done := 0
+	for _, rel := range paths {
+		if done >= gitUntrackedMaxFiles || budget <= 0 {
+			break
+		}
+		if rel == "" {
+			continue
+		}
+		done++
+		full := filepath.Join(dir, rel)
+		// 非普通文件（FIFO/设备/软链）直接跳过：Open FIFO 可能阻塞到 2s 超时外。
+		if fi, err := os.Lstat(full); err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		f, err := os.Open(full)
+		if err != nil {
+			continue
+		}
+		n, read := countUntrackedFileLines(f, budget)
+		f.Close()
+		total += n
+		budget -= read
+	}
+	return total
+}
+
+// countUntrackedFileLines 数单个文件文本行数（与 parseNumstat 口径对齐）：
+// 二进制（含 NUL 于嗅探窗口）/空文件回 0；末行无换行符算 1 行；
+// 至多读 budget 字节（扫描窗口与行数口径同源，超界按已读字节算截断行数）。
+func countUntrackedFileLines(f *os.File, budget int) (lines, read int) {
+	// 预算按文件大小计账（二进制不读也能扣完），避免巨型二进制把后续文本全饿死。
+	if fi, err := f.Stat(); err == nil {
+		if fi.Size() <= int64(budget) {
+			read = int(fi.Size())
+		} else {
+			read = budget
+		}
+	}
+	buf := make([]byte, 32<<10)
+	var last byte
+	var got bool
+	consumed := 0
+	for consumed < budget {
+		want := min(len(buf), budget-consumed)
+		n, err := f.Read(buf[:want])
+		if n > 0 {
+			chunk := buf[:n]
+			if !got && consumed == 0 {
+				window := chunk
+				if len(window) > gitBinarySniffBytes {
+					window = window[:gitBinarySniffBytes]
+				}
+				if bytes.IndexByte(window, 0) >= 0 {
+					return 0, read
+				}
+			}
+			lines += bytes.Count(chunk, []byte("\n"))
+			last = chunk[n-1]
+			got = true
+			consumed += n
+		}
+		if err != nil {
+			break
+		}
+	}
+	if read == 0 {
+		read = consumed
+	}
+	if got && last != '\n' {
+		lines++
+	}
+	return lines, read
+}
+
 // collectGitStatus 对 dir 跑只读 git 四连取一眼状态：非仓/无 git 二进制一律 IsGit=false（不 500）。
 func collectGitStatus(ctx context.Context, dir string) gitStatusDTO {
 	isGit, branch, hash, upstream := gitRepoHead(ctx, dir)
@@ -323,6 +422,8 @@ func collectGitStatus(ctx context.Context, dir string) gitStatusDTO {
 		dto.Insertions += ins
 		dto.Deletions += del
 	}
+	// 未追踪文件不在任一 numstat 里（git diff 只看已跟踪），单独展开逐文件补新增行数。
+	dto.Insertions += untrackedLines(ctx, dir)
 	dto.Dirty = dto.Staged+dto.Unstaged+dto.Untracked > 0
 	return dto
 }
