@@ -25,12 +25,24 @@ import (
 // 任一轮真正调工具即清零，连续 maxContStrikes 次封顶防空转。
 //  4. 空正文直通：零工具调用且正文经 TrimSpace 为空（纯思考/空回复）视为未完工，
 //     不经二判直接续跑（判官无正文可判，recentTranscript 也不收思考，调了也白调）。
+//  5. 未知工具直通：零工具调用但正文为网关代偿的未知工具提示
+//     （如 "(The model asked for a tool this session doesn't have.)"），
+//     说明本轮调用被网关吞掉、未落成 toolcall/toolresult，不经二判直接续跑
+//     让模型用本会话实有工具重试。
 const maxContStrikes = 3
 
 // isLazyColonEnding 判偷懒收尾：TrimSpace 后以半角冒号或全角冒号结尾。
 func isLazyColonEnding(s string) bool {
 	trimmed := strings.TrimSpace(s)
 	return strings.HasSuffix(trimmed, ":") || strings.HasSuffix(trimmed, "：")
+}
+
+// isUnknownToolText 判网关代偿的未知工具提示：模型要调了本会话没有下发的工具，
+// 调用被网关吞掉后只剩一句英文代偿正文、零 toolcall。若按正常文本走 LLM 二判，
+// 判官会因“无具体任务”判 DONE 直接罢工，故须走直通续跑。
+func isUnknownToolText(s string) bool {
+	ls := strings.ToLower(s)
+	return strings.Contains(ls, "asked for a tool")
 }
 
 func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
@@ -210,11 +222,14 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			// 与工具尾同理，不断 turn、不注入用户消息，下一轮 buildReq 自然带上已落盘的思考块。
 			// 判官无正文可判（空直接放行），此处不经二判；仍受同 turn 连续上限约束。
 			empty := strings.TrimSpace(msg.Text()) == ""
-			// 实验性 LLM 二判：非冒号、非截断、非空、零工具调用时用本 turn 同款模型判是否烂尾（fail-open）。
+			// 未知工具直通：网关吞掉本会话未下发工具的调用后只剩代偿正文，
+			// 须同 turn 续跑让模型用实有工具重试；不经二判，仍受连续上限约束。
+			unknownTool := isUnknownToolText(msg.Text())
+			// 实验性 LLM 二判：非冒号、非截断、非空、非未知工具、零工具调用时用本 turn 同款模型判是否烂尾（fail-open）。
 			// 放锁前调用不占 e.mu；若判定期间有新消息（steer/子唤醒）落盘，下面新消息分支优先，
 			// 本次二判结果作废，只多花一次调用，防空转计数不受影响。
 			judgeCont := false
-			if !lazy && !truncated && !empty {
+			if !lazy && !truncated && !empty && !unknownTool {
 				judgeCont = e.judgeUnfinished(ctx, prov, req.Model, threadID, msg.Text())
 				if ctx.Err() != nil {
 					slog.Warn("runLoop 二判后已取消", "thread", threadID, "task", taskID)
@@ -223,7 +238,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				}
 			}
 			e.mu.Lock()
-			action, curLen := e.finishDecisionLocked(threadID, baseMsgs, lazy, truncated, empty, judgeCont, contStrikes, msg.Text())
+			action, curLen := e.finishDecisionLocked(threadID, baseMsgs, lazy, truncated, empty, unknownTool, judgeCont, contStrikes, msg.Text())
 			e.mu.Unlock()
 			switch action {
 			case "gone":
@@ -244,6 +259,11 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				contStrikes++
 				slog.Info("runLoop 空正文续跑", "thread", threadID, "task", taskID, "strikes", contStrikes)
 				e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("只返回思考无正文，续跑第%d次", contStrikes)})
+				continue
+			case "continue-unknown-tool":
+				contStrikes++
+				slog.Info("runLoop 未知工具续跑", "thread", threadID, "task", taskID, "strikes", contStrikes)
+				e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("模型请求了不存在的工具，续跑第%d次", contStrikes)})
 				continue
 			case "continue-judge":
 				contStrikes++
@@ -272,9 +292,9 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 }
 
 // finishDecisionLocked 是零工具调用收尾的统一判定（调用方须持有 e.mu）：
-// 回写 Summary，按新消息>截断直通>空正文直通>冒号续跑>LLM 二判续跑>成功收尾的优先序落盘并清 running，
+// 回写 Summary，按新消息>截断直通>空正文直通>未知工具直通>冒号续跑>LLM 二判续跑>成功收尾的优先序落盘并清 running，
 // 返回动作字串与判定时刻的消息条数（日志用）；会话不存在回 "gone"。
-func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, truncated, empty, judgeCont bool, contStrikes int, text string) (string, int) {
+func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, truncated, empty, unknownTool, judgeCont bool, contStrikes int, text string) (string, int) {
 	h, ok := e.convLocked(threadID)
 	if !ok {
 		return "gone", 0
@@ -291,6 +311,9 @@ func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, trunc
 	case empty && contStrikes < maxContStrikes:
 		h.save()
 		return "continue-empty", curLen
+	case unknownTool && contStrikes < maxContStrikes:
+		h.save()
+		return "continue-unknown-tool", curLen
 	case lazy && contStrikes < maxContStrikes:
 		h.save()
 		return "continue-lazy", curLen

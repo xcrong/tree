@@ -360,3 +360,42 @@ func TestThinkingOnlyContinuesSameTurn(t *testing.T) {
 		t.Fatalf("同 turn 应调 2 轮 provider，实际 %d", stub.n.Load())
 	}
 }
+
+// unknownToolOnceStub 首轮回网关未知工具代偿正文（零调用），次轮回正文。
+type unknownToolOnceStub struct {
+	n atomic.Int64
+}
+
+func (s *unknownToolOnceStub) Kind() string      { return "stub" }
+func (s *unknownToolOnceStub) ModelName() string { return "stub" }
+func (s *unknownToolOnceStub) Stream(_ context.Context, req providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
+	for _, m := range req.Messages {
+		for _, b := range m.Blocks {
+			if strings.Contains(b.Text, "loop-termination judge") {
+				return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: "DONE"}}}, nil
+			}
+		}
+	}
+	if s.n.Add(1) == 1 {
+		return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: "(The model asked for a tool this session doesn't have.)"}}}, nil
+	}
+	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: "收尾完成"}}}, nil
+}
+
+// 未知工具代偿文案也必须同 turn 续跑：网关吞掉调用后只剩一句英文提示，
+// 若走二判会因无具体任务判 DONE 罢工，故走直通续跑让模型用实有工具重试。
+func TestUnknownToolTextContinuesSameTurn(t *testing.T) {
+	stub := &unknownToolOnceStub{}
+	e := New(stub, transport.NewEventBus(), tools.NewRegistry())
+	th := e.CreateThread(context.Background(), "未知工具", []session.Workspace{{Path: t.TempDir()}})
+	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
+		t.Fatal(err)
+	}
+	done := waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+	if done.Summary != "收尾完成" {
+		t.Fatalf("未知工具提示后应续跑收尾，Summary=%q calls=%d", done.Summary, stub.n.Load())
+	}
+	if stub.n.Load() != 2 {
+		t.Fatalf("同 turn 应调 2 轮 provider，实际 %d", stub.n.Load())
+	}
+}
