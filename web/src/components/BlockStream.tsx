@@ -1,6 +1,4 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import type { Message, Thread } from "../types";
 import { attachmentUrl, type PromptBlock } from "../api/client";
 import { ToolItemView, ToolRunView } from "./toolrun";
@@ -13,7 +11,7 @@ import { TreeGrove } from "./TreeCursor";
 import { ThreadIcon } from "./ThreadIcon";
 import TailInput from "./TailInput";
 import LiveMarkdown from "./LiveMarkdown";
-import { markdownComponents } from "./markdownParts";
+import { MemoMarkdown } from "./markdownParts";
 import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
 
 // 中央单文档（Notion 形）：纯 React 只读渲染 + 尾部 TipTap 输入。
@@ -242,7 +240,7 @@ function CompactHistoryCard({
             </div>
           ) : hasSummary ? (
             <div className="md-body">
-              <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{text}</ReactMarkdown>
+              <MemoMarkdown source={text} />
             </div>
           ) : (
             <div className="compact-history-snapshot">(空摘要)</div>
@@ -382,7 +380,7 @@ const ThreadHistory = memo(function ThreadHistory({
               if (item.t === "text") {
                 return (
                   <div className="md-body" key={item.key}>
-                    <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{item.text}</ReactMarkdown>
+                    <MemoMarkdown source={item.text} />
                   </div>
                 );
               }

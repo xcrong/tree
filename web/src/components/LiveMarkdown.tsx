@@ -1,9 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { TreeGrove } from "./TreeCursor";
 import GroveMotto from "./GroveMotto";
-import { markdownComponents } from "./markdownParts";
+import { MemoMarkdown } from "./markdownParts";
 import { hasVisibleContent } from "../utils/visible";
 import type { LiveBuf } from "../hooks/liveBuf";
 
@@ -29,7 +27,7 @@ export function splitStableMarkdown(raw: string): [string, string] {
   let prevBlankOutside = false;
   let pos = 0;
   // indexOf 逐行扫描（不 split 建数组）：每帧仍是对原文的线性扫描，只是不做 markdown 解析——
-  // 重解析只降在 tail（最后一个块），head 走 StableMarkdown 值比较冻结。
+  // 重解析只降在 tail（最后一个块），head 走 MemoMarkdown 值比较冻结。
   while (pos <= raw.length) {
     const nl = raw.indexOf("\n", pos);
     const lineEnd = nl === -1 ? raw.length : nl;
@@ -82,12 +80,6 @@ export function splitStableMarkdown(raw: string): [string, string] {
   if (cut <= 0) return ["", raw];
   return [raw.slice(0, cut), raw.slice(cut)];
 }
-
-// 冻住的前缀：source 值不变（字符串按值比）就整棵跳过，不重解析。
-// markdown 重解析只降在 tail（最后一个块）；找切点的线性扫描仍是 O(n)，但远便宜于解析。
-const StableMarkdown = memo(function StableMarkdown({ source }: { source: string }) {
-  return <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{source}</ReactMarkdown>;
-});
 
 // 单行 live 走马灯：思考 / 工具参数二选一（两者不可能同时来），取最后非空行放动画上面。
 // tool 优先（跑工具时只看参数），否则看 thinking，再看 summary；正文仍走下面 md 块。
@@ -182,14 +174,14 @@ function LiveMarkdownInner({ live }: { live: LiveBuf }) {
             <span>上下文压缩 · 任务已暂停，压完自动续跑</span>
           </div>
           <div className="compact-body">
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{normalizePartialMarkdown(compact)}</ReactMarkdown>
+            <MemoMarkdown source={normalizePartialMarkdown(compact)} />
           </div>
         </div>
       )}
       {hasText && (
         <div className="md-body live-md">
-          {head !== "" && <StableMarkdown source={head} />}
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{normalizePartialMarkdown(tail)}</ReactMarkdown>
+          {head !== "" && <MemoMarkdown source={head} />}
+          <MemoMarkdown source={normalizePartialMarkdown(tail)} />
         </div>
       )}
       {tickerText !== "" ? (
