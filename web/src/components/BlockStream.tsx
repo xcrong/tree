@@ -1,11 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Message, Thread } from "../types";
 import { type PromptBlock } from "../api/client";
-import MessageNav, { type NavItem } from "./MessageNav";
+import MessageNav from "./MessageNav";
 import { FOLLOW_GAP, useFollowBottom } from "../hooks/useFollowBottom";
 import { shouldShowLive } from "../utils/visible";
 import { liveKey, segKey, tailKey } from "../utils/streamKeys";
 import { splitSegs } from "../utils/segSplit";
+import { buildMsgNavItems } from "../utils/msgNav";
 import { SegView } from "./SegView";
 import { TreeGrove } from "./TreeCursor";
 import TailInput from "./TailInput";
@@ -18,12 +19,6 @@ import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
 // reasoning -> 折叠思考块；toolcall+toolresult 按 ToolID 配对、按原顺序穿插各一张 toolrun 折叠块
 //（Delta 式 `$ name ›`）；spawn 调用在调用位置内联 SubThread 卡（点卡跳 Thread）；done 在 user 消息位置内联一行。
 // 流式期 LiveMarkdown 渲染累积串（半截围栏预览补齐），completed 后全量 React 重渲染接管。
-
-// runes 截断：中文按字数，不断代理对，超长加 …。
-function truncateRunes(s: string, n: number): string {
-  const runes = [...s];
-  return runes.length > n ? `${runes.slice(0, n).join("")}…` : s;
-}
 
 // 历史流：memo 冻住，已完成的消息 delta 期不再重解析。
 // 父（BlockStream）每次 live 更新都会重渲染，但此处 props（thread 引用）不变即整棵跳过，
@@ -201,25 +196,10 @@ export default function BlockStream({
   );
   const prevCountRef = useRef(0);
 
-  // 右侧目录：每 user 段一条，label 取该段 user 首个 text 块首行 trim 截 20 字，空回退“图片消息”。
-  const navItems = useMemo<NavItem[]>(() => {
-    const msgs = thread?.messages ?? [];
-    const out: NavItem[] = [];
-    for (const s of splitSegs(msgs)) {
-      if (s.userIdx === null) continue;
-      const blocks = msgs[s.userIdx]?.Blocks ?? [];
-      const firstText = blocks.find((b) => b.Kind === "text" && b.Text.trim());
-      const full = (firstText?.Text ?? "").split("\n")[0]?.trim() ?? "";
-      out.push({
-        id: `seg-${segKey(msgs, s)}`,
-        label: full ? truncateRunes(full, 20) : "图片消息",
-        title: full || "图片消息",
-      });
-    }
-    return out;
-    // 只依赖 messages 引用：标题/状态/用量变化不再重建目录，
-    // 且切 thread 时 messages 本就换引用，不必再列 thread.id（exhaustive-deps）。
-  }, [thread?.messages]);
+  // 右侧目录：只收真用户发言段（见 utils/msgNav），子会话 done 回调造成的段不进目录。
+  // 只依赖 messages 引用：标题/状态/用量变化不再重建目录，且切 thread 时 messages 本就
+  // 换引用，不必再列 thread.id（exhaustive-deps）。
+  const navItems = useMemo(() => buildMsgNavItems(thread?.messages ?? []), [thread?.messages]);
 
   // activeId 带 thread 快照：切 Thread 渲染期派生回首段，不用 effect 同步清零
   //（set-state-in-effect）；滚动回调写的 active 是当前 thread 的。首屏位置仍交
