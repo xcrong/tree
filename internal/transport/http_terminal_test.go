@@ -172,7 +172,7 @@ func terminalTestServer(t *testing.T) (*Server, *fakeStore, context.Context, str
 	t.Helper()
 	t.Setenv("SHELL", "/bin/sh")
 	srv, fake, _ := newTestServer()
-	th := fake.CreateThread(context.Background(), "终端测试", []domain.Workspace{{Path: t.TempDir()}})
+	th := fake.CreateThreadWithProviderEffort(context.Background(), "终端测试", []domain.Workspace{{Path: t.TempDir()}}, "", "", "")
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -692,7 +692,7 @@ func TestTerminalInstanceDeletedClosesAttach(t *testing.T) {
 func TestTerminalExitFrame(t *testing.T) {
 	dir := t.TempDir()
 	srv, fake, _ := newTestServer()
-	th := fake.CreateThread(context.Background(), "终端测试", []domain.Workspace{{Path: dir}})
+	th := fake.CreateThreadWithProviderEffort(context.Background(), "终端测试", []domain.Workspace{{Path: dir}}, "", "", "")
 
 	t.Setenv("SHELL", "/bin/sh")
 	ts := httptest.NewServer(srv.Handler())

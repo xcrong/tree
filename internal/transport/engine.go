@@ -53,13 +53,6 @@ type ToolFinishedPayload struct {
 	Total    int              `json:"total"`
 }
 
-// Engine 是后端接口（engine.Engine 实现，供 transport 挂载 REST+SSE）。
-// 无审批门控，Approve 为 engine 侧形式 no-op（transport 无路由调用）。
-// DeleteBranch 级联删 Branch 与其下整棵子树（每个 Thread map+落盘目录删、Branch 文件删，
-// 每被删 Thread 各发一条 thread.deleted 先子后父，最后一条 branch.deleted）；
-// 子树任一 Thread running 则整单拒绝。DeleteThread 级联删 Thread 与其 SubThread（每个 Thread map+落盘目录删，Branch ThreadIDs 摘除，
-// 每被删 Thread 各发一条 thread.deleted 先子后父）；DeleteSubThread 删单个 SubThread
-// （父 Thread Children 摘除，单条 deleted 带父 Thread）；归档禁 Prompt/禁止派发 SubThread。
 // BlockInput 是 POST /prompt 的有序块（Notion 式，按文档顺序落盘）：
 // text 块带 Text，image 块带 ImageID（附件 ID，经 OpenAttachment 反查 mime）。
 type BlockInput struct {
@@ -68,64 +61,8 @@ type BlockInput struct {
 	ImageID string `json:"imageId,omitempty"`
 }
 
-type Engine interface {
-	CreateBranch(ctx context.Context, title string, ws []domain.Workspace) (domain.Branch, error)
-	DeleteBranch(branchID string) error
-	GetBranch(id string) (domain.Branch, bool)
-	ListBranches() []domain.Branch
-	AttachThread(branchID, threadID string) error
-	CreateThread(ctx context.Context, title string, ws []domain.Workspace) domain.Thread
-	CreateThreadWithProvider(ctx context.Context, title string, ws []domain.Workspace, providerID, model string) domain.Thread
-	CreateThreadWithProviderEffort(ctx context.Context, title string, ws []domain.Workspace, providerID, model, thinkingEffort string) domain.Thread
-	SpawnSubThread(ctx context.Context, threadID, title, task string, kind domain.ThreadKind) (domain.SubThread, string, error)
-	GetThread(id string) (domain.Thread, bool)
-	GetSubThread(id string) (domain.SubThread, bool)
-	// ContextUsage 取上下文用量（used/limit/threshold/messages），按服务端 usage 真值（上轮 InputTokens），
-	// 供 GET /api/threads/{id}/context；不存在回中文错（404 口径）。
-	ContextUsage(threadID string) (domain.ContextUsage, error)
-	Prompt(ctx context.Context, threadID, text string) (string, error)
-	// PromptBlocks 是唯一图文入口：按 inputs 顺序组 domain.Blocks 落盘
-	// （text 块存 trim 后非空原文；image 块 {Kind:"image",Name:attID,Args:mime,Text:""}）。
-	// 校验：至少一段非空 text 或一个合法 image 块，否则中文错（含空/附件，400 口径）；
-	// 附件读不到/非法直接中文错（400 口径含附件/图片）；kind 非法同口径 400。
-	PromptBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error)
-	// SteerBlocks 空挡插入转向：跑中只追加 user 消息落盘返空 taskID，由当前 loop 在下一迭代
-	// 边界自然消费（不 cancel）；空闲时行为同 Prompt（起新 loop 返新 taskID）。
-	// 校验口径同 PromptBlocks（空/附件非法 400，归档 409，不存在 404，无工作区 400）。
-	SteerBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error)
-	// StoreDir 暴露 engine 落盘根（附件经 domain.Save/OpenAttachment 直读写，
-	// Server 不持 dir 依赖，只经此口取根）。
-	StoreDir() string
-	Interrupt(threadID string) error
-	Revert(threadID string, keepMsgs int) error
-	DeleteThread(threadID string) error
-	DeleteSubThread(subID string) error
-	ArchiveThread(threadID string, archived bool) error
-	ArchiveSubThread(subID string, archived bool) error
-	// SetThreadProvider 只改 Thread 显式（底栏用）；SubThread 拒绝，模型走设置 SubThreads。
-	SetThreadProvider(threadID, providerID, model string) error
-	// SetThreadProviderWithEffort 原子写 provider/model/思考强度（三字段同传）；effort nil=不动强度。
-	// 校验失败/SubThread/不存在整体拒绝，不落盘部分字段。
-	SetThreadProviderWithEffort(threadID, providerID, model string, effort *string) error
-	// SetThreadThinkingEffort 只改 Thread 思考强度；SubThread 拒绝，强度走设置 SubThreads 工种默认。
-	SetThreadThinkingEffort(threadID, effort string) error
-	// SetDraft 写该 Thread 未发送输入草稿（TipTap Doc JSON 字符串，空=清除；Thread/SubThread 共用）。
-	// 归档不拦；不存在/超限/非 JSON 对象回中文错。
-	SetDraft(threadID, draft string) error
-	ListThreads(includeArchived bool) []domain.Thread
-	ListSubThreads(includeArchived bool) []domain.SubThread
-	LoadThreads(includeArchived bool) error
-	// ListCommands 列该 Thread 工作区的可用斜杠命令（供输入框 / 补全）。
-	// 不存在回中文错（404 口径）。
-	ListCommands(threadID string) ([]prompt.Command, error)
-	// CompactManual 手动压缩：mode 空/snapshot 走无 LLM 快照硬切，soft 走 LLM 摘要压缩。
-	// 成功回规范化 mode 与压缩前后消息条数；归档/不存在/消息过少/正在跑回中文错。
-	CompactManual(threadID, mode string) (string, int, int, error)
-	Subscribe() <-chan Event
-}
-
-// ThreadStore 是 HTTP 层需要的 Engine 能力子集：按生产代码实际调用收窄
-// （transport.Engine 全集定义与 engine 实现不动，engine.Engine 直接满足本接口）。
+// ThreadStore 是 HTTP 层需要的后端能力接口：按生产代码实际调用收窄
+// （engine.Engine 直接满足本接口；旧 transport.Engine 全集接口已删）。
 type ThreadStore interface {
 	CreateBranch(ctx context.Context, title string, ws []domain.Workspace) (domain.Branch, error)
 	DeleteBranch(branchID string) error

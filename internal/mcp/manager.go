@@ -123,7 +123,7 @@ func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Reg
 		session, err := client.Connect(cctx, transport, nil)
 		if err != nil {
 			slog.Warn("MCP 连接失败", "server", cfg.ID, "err", logging.ErrText(err, errTruncateLen))
-			st.Error = truncateErr(err.Error())
+			st.Error = logging.HeadRunes(err.Error(), errTruncateLen)
 			cancel()
 			m.appendStatus(st)
 			continue
@@ -132,7 +132,7 @@ func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Reg
 		cancel()
 		if lerr != nil {
 			slog.Warn("MCP 拉工具列表失败", "server", cfg.ID, "err", logging.ErrText(lerr, errTruncateLen))
-			st.Error = truncateErr(lerr.Error())
+			st.Error = logging.HeadRunes(lerr.Error(), errTruncateLen)
 			_ = session.Close()
 			m.appendStatus(st)
 			continue
@@ -291,14 +291,6 @@ func sanitizeName(s string) string {
 		}
 		return '_'
 	}, s)
-}
-
-func truncateErr(s string) string {
-	r := []rune(s)
-	if len(r) > errTruncateLen {
-		r = r[:errTruncateLen]
-	}
-	return string(r)
 }
 
 // Close 关闭全部已连接连接并清表。重复调用安全。

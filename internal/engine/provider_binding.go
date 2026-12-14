@@ -76,12 +76,6 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// providerByID 按供应商 ID 取缓存或经 resolver 构建（模型空=供应商当前模型口径）；
-// 保留此入口供旧调用/测试，内部解析统一走 providerFor（带模型才选对端点实现）。
-func (e *Engine) providerByID(id string) (providers.Provider, error) {
-	return e.providerFor(id, "")
-}
-
 // providerFor 按供应商+模型取缓存或经 resolver 构建（每个供应商+模型只构建一次）；
 // resolver 未注入/报错返回 error。缓存键带模型，不同端点格式的模型互不遮蔽。
 // 锁序（与 ProviderCtl.c.mu 反序死锁规避）：resolver 构建可能回调抢 c.mu，
@@ -157,6 +151,7 @@ func (e *Engine) resolveSubBinding(s domain.SubThread) (providers.Provider, stri
 
 // SetThreadProvider 只改Thread显式（底栏用）：SubThread模型只走设置 SubThreads，不允许底栏改。
 // providerID 为空且 model 非空拒绝（无供应商有模型无意义）；全空视为清空回快照迁移态。
+// 仅测试便利入口，生产走 SetThreadProviderWithEffort。
 func (e *Engine) SetThreadProvider(threadID, providerID, model string) error {
 	return e.SetThreadProviderWithEffort(threadID, providerID, model, nil)
 }
@@ -172,7 +167,7 @@ func (e *Engine) SetThreadProviderWithEffort(threadID, providerID, model string,
 	if effort != nil {
 		normEffort = providers.NormalizeEffort(*effort)
 		if !providers.ValidEffort(normEffort) {
-			return fmt.Errorf("思考强度非法 %q，应为空或 off|none|minimal|low|medium|high|xhigh|max", normEffort)
+			return fmt.Errorf("思考强度非法 %q，%s", normEffort, domain.EffortHint)
 		}
 	}
 	e.mu.Lock()
@@ -194,10 +189,11 @@ func (e *Engine) SetThreadProviderWithEffort(threadID, providerID, model string,
 
 // SetThreadThinkingEffort 只改Thread思考强度（底栏用）：SubThread拒绝，强度走设置 SubThreads 工种默认。
 // effort 先规范化再校验白名单；合法（空=清除回自动）写入Thread存量并落盘。
+// 仅测试便利入口，生产走 SetThreadProviderWithEffort。
 func (e *Engine) SetThreadThinkingEffort(threadID, effort string) error {
 	effort = providers.NormalizeEffort(effort)
 	if !providers.ValidEffort(effort) {
-		return fmt.Errorf("思考强度非法 %q，应为空或 off|none|minimal|low|medium|high|xhigh|max", effort)
+		return fmt.Errorf("思考强度非法 %q，%s", effort, domain.EffortHint)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()

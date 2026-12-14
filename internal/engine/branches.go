@@ -58,14 +58,7 @@ func (e *Engine) CreateBranch(_ context.Context, title string, ws []domain.Works
 			title = domain.TempBranchTitle
 		}
 	}
-	cp := make([]domain.Workspace, 0, len(ws))
-	for _, w := range ws {
-		cp = append(cp, domain.Workspace{
-			Path: w.Path, Repo: w.Repo,
-			Scope:    append([]string(nil), w.Scope...),
-			ReadOnly: w.ReadOnly,
-		})
-	}
+	cp := domain.CloneWorkspaces(ws)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	b := &domain.Branch{ID: e.nextBranchID(), Title: title, ThreadIDs: []string{}, Workspaces: cp}
@@ -96,14 +89,7 @@ func (e *Engine) branchSubtreeLocked(branchID string) (roots, order []string, pa
 			extraRoots = append(extraRoots, id)
 		}
 	}
-	sort.Slice(extraRoots, func(i, j int) bool {
-		ni, oki := domain.ThreadNum(extraRoots[i])
-		nj, okj := domain.ThreadNum(extraRoots[j])
-		if oki && okj {
-			return ni < nj
-		}
-		return extraRoots[i] < extraRoots[j]
-	})
+	sort.Slice(extraRoots, func(i, j int) bool { return domain.CompareThreadID(extraRoots[i], extraRoots[j]) < 0 })
 	roots = append(roots, extraRoots...)
 	parentOf = make(map[string]string, len(roots))
 	seen := make(map[string]bool)
@@ -125,14 +111,7 @@ func (e *Engine) branchSubtreeLocked(branchID string) (roots, order []string, pa
 				extraKids = append(extraKids, id)
 			}
 		}
-		sort.Slice(extraKids, func(i, j int) bool {
-			ni, oki := domain.ThreadNum(extraKids[i])
-			nj, okj := domain.ThreadNum(extraKids[j])
-			if oki && okj {
-				return ni < nj
-			}
-			return extraKids[i] < extraKids[j]
-		})
+		sort.Slice(extraKids, func(i, j int) bool { return domain.CompareThreadID(extraKids[i], extraKids[j]) < 0 })
 		for _, cid := range append(kids, extraKids...) {
 			seen[cid] = true
 			parentOf[cid] = rid
@@ -251,17 +230,7 @@ func (e *Engine) ListBranches() []domain.Branch {
 	for _, b := range e.branches {
 		out = append(out, *b)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		ni, oki := domain.BranchNum(out[i].ID)
-		nj, okj := domain.BranchNum(out[j].ID)
-		if oki && okj {
-			return ni < nj
-		}
-		if oki != okj {
-			return oki
-		}
-		return out[i].ID < out[j].ID
-	})
+	sort.Slice(out, func(i, j int) bool { return domain.CompareBranchID(out[i].ID, out[j].ID) < 0 })
 	return out
 }
 

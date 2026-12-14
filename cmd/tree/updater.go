@@ -508,32 +508,43 @@ func downloadClient(timeout time.Duration) *http.Client {
 	}
 }
 
-// downloadFile 下载 url 到 dir 下临时文件（.tree-update-*，保证同文件系统可 rename），
-// 限 200MB，https 且白名单 host，返回落盘路径。
-func downloadFile(ctx context.Context, rawURL, dir string) (string, error) {
+// doDownload 校验并发出下载请求（Parse/https/白名单/host/UA/Do/状态），成功回 resp（调用方关 Body）。
+// 重定向白名单校验保留在 downloadClient 处，每跳复验不短路。
+func doDownload(ctx context.Context, rawURL string, timeout time.Duration) (*http.Response, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return "", fmt.Errorf("下载地址非法: %w", err)
+		return nil, fmt.Errorf("下载地址非法: %w", err)
 	}
 	if !strings.EqualFold(u.Scheme, "https") {
-		return "", fmt.Errorf("下载地址须为 https: %s", u.Host)
+		return nil, fmt.Errorf("下载地址须为 https: %s", u.Host)
 	}
 	if !allowedDownloadHost(u.Host) {
-		return "", fmt.Errorf("下载 host 不在白名单: %s", u.Host)
+		return nil, fmt.Errorf("下载 host 不在白名单: %s", u.Host)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("User-Agent", updateUA)
-	resp, err := downloadClient(updateDlTimeout).Do(req)
+	resp, err := downloadClient(timeout).Do(req)
 	if err != nil {
-		return "", fmt.Errorf("下载失败: %w", err)
+		return nil, fmt.Errorf("下载失败: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("下载返回 %d", resp.StatusCode)
+	}
+	return resp, nil
+}
+
+// downloadFile 下载 url 到 dir 下临时文件（.tree-update-*，保证同文件系统可 rename），
+// 限 200MB，https 且白名单 host，返回落盘路径。
+func downloadFile(ctx context.Context, rawURL, dir string) (string, error) {
+	resp, err := doDownload(ctx, rawURL, updateDlTimeout)
+	if err != nil {
+		return "", err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("下载返回 %d", resp.StatusCode)
-	}
 	f, err := os.CreateTemp(dir, updateTmpPattern)
 	if err != nil {
 		return "", fmt.Errorf("建临时文件失败: %w", err)
@@ -557,31 +568,13 @@ func downloadFile(ctx context.Context, rawURL, dir string) (string, error) {
 	return f.Name(), nil
 }
 
-// downloadBytes 小文件下载（checksums.txt 用，同样走白名单+上限）。
+// downloadBytes 小文件下载（checksums.txt 用，同样走白名单+上限：读入至多 1MB，超限截断行为不改）。
 func downloadBytes(ctx context.Context, rawURL string) ([]byte, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return nil, fmt.Errorf("下载地址非法: %w", err)
-	}
-	if !strings.EqualFold(u.Scheme, "https") {
-		return nil, fmt.Errorf("下载地址须为 https: %s", u.Host)
-	}
-	if !allowedDownloadHost(u.Host) {
-		return nil, fmt.Errorf("下载 host 不在白名单: %s", u.Host)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	resp, err := doDownload(ctx, rawURL, updateAPITimeout)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", updateUA)
-	resp, err := downloadClient(updateAPITimeout).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("下载失败: %w", err)
-	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("下载返回 %d", resp.StatusCode)
-	}
 	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 }
 

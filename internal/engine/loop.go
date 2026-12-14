@@ -18,7 +18,7 @@ import (
 
 // Engine 是最小可用后端链：prompt→runLoop。
 // 单 Thread 串行；工具锁按 thread 独立（同 thread 写互斥读并行，不跨 thread 共享）；取消 DFS；失败重试该 Thread；写先存 Diff。
-// 工具全自动放行，无审批（Approve 为形式 no-op）。
+// 工具全自动放行，无审批。
 type Engine struct {
 	mu         sync.Mutex
 	threads    map[string]*domain.Thread
@@ -258,6 +258,7 @@ func (e *Engine) repoLockByKey(key string) *sync.RWMutex {
 
 // CreateThread 建 Thread（跑主 agent 的单位）。
 // title 为空/空白时回退 DefaultThreadTitle（runLoop 起手并行 LLM 精修，保持 NewThread 等 LLM 回来再更新）。
+// 仅测试便利入口，生产走 CreateThreadWithProviderEffort。
 func (e *Engine) CreateThread(ctx context.Context, title string, ws []domain.Workspace) domain.Thread {
 	return e.CreateThreadWithProvider(ctx, title, ws, "", "")
 }
@@ -265,6 +266,7 @@ func (e *Engine) CreateThread(ctx context.Context, title string, ws []domain.Wor
 // CreateThreadWithProvider 同 CreateThread 并支持显式供应商/模型绑定。
 // Thread 只存显式（不物化工种默认）：父 Thread 模型走底栏（显式 > 快照），
 // 工种默认只给 SubThread 用，避免父 Thread 误用 Worker 模型。
+// 仅测试便利入口，生产走 CreateThreadWithProviderEffort。
 func (e *Engine) CreateThreadWithProvider(ctx context.Context, title string, ws []domain.Workspace, providerID, model string) domain.Thread {
 	return e.CreateThreadWithProviderEffort(ctx, title, ws, providerID, model, "")
 }
@@ -281,7 +283,7 @@ func (e *Engine) CreateThreadWithProviderEffort(_ context.Context, title string,
 		Kind:           domain.KindWorker,
 		Title:          title,
 		Status:         domain.StatusPending,
-		Workspaces:     ws,
+		Workspaces:     domain.CloneWorkspaces(ws),
 		ProviderID:     providerID,
 		Model:          model,
 		ThinkingEffort: providers.NormalizeEffort(thinkingEffort),
@@ -507,6 +509,7 @@ type BlockInput = transport.BlockInput
 // 用 TryLock 快拒：runLoop 全程持有Thread 锁，阻塞 Lock 会卡住 UI 线程，
 // 必须立即返回“正在跑”而不是等一整个流式循环。
 // 单 text 块最小情形：等价于 PromptBlocks(ctx, threadID, [{Kind:"text", Text:text}])。
+// 仅测试便利入口，生产走 PromptBlocks。
 func (e *Engine) Prompt(ctx context.Context, threadID, text string) (string, error) {
 	return e.PromptBlocks(ctx, threadID, []BlockInput{{Kind: "text", Text: text}})
 }
@@ -673,11 +676,6 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 	return "", fmt.Errorf("Thread %s 不存在", threadID)
 }
 
-// Approve 形式 no-op：无审批门控，任意 callID 直接返回 nil。
-func (e *Engine) Approve(_ context.Context, _ string, _ bool) error {
-	return nil
-}
-
 // Interrupt 取消运行：Thread ID 则中断自身及全部SubThread；SubThread ID 则只中断自身。
 func (e *Engine) Interrupt(threadID string) error {
 	e.mu.Lock()
@@ -714,11 +712,6 @@ func (e *Engine) cancelDFS(id string) {
 		}
 	}
 	dfs(id)
-}
-
-// Subscribe 订阅事件。
-func (e *Engine) Subscribe() <-chan transport.Event {
-	return e.bus.Subscribe()
 }
 
 // Revert 截断消息到光标并清 Diff（Diff 只是写审计快照，非文件快照，清即丢审计行）。

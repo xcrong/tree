@@ -39,17 +39,7 @@ func (e *Engine) ListThreads(includeArchived bool) []domain.Thread {
 		}
 		out = append(out, *t)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		ni, oki := domain.ThreadNum(out[i].ID)
-		nj, okj := domain.ThreadNum(out[j].ID)
-		if oki && okj {
-			return ni < nj
-		}
-		if oki != okj {
-			return oki
-		}
-		return out[i].ID < out[j].ID
-	})
+	sort.Slice(out, func(i, j int) bool { return domain.CompareThreadID(out[i].ID, out[j].ID) < 0 })
 	return out
 }
 
@@ -64,17 +54,7 @@ func (e *Engine) ListSubThreads(includeArchived bool) []domain.SubThread {
 		}
 		out = append(out, *s)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		ni, oki := domain.ThreadNum(out[i].ID)
-		nj, okj := domain.ThreadNum(out[j].ID)
-		if oki && okj {
-			return ni < nj
-		}
-		if oki != okj {
-			return oki
-		}
-		return out[i].ID < out[j].ID
-	})
+	sort.Slice(out, func(i, j int) bool { return domain.CompareThreadID(out[i].ID, out[j].ID) < 0 })
 	return out
 }
 

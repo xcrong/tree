@@ -169,7 +169,7 @@ func TestMainSubAllKinds(t *testing.T) {
 	}
 }
 
-// exec 无审批直跑；Approve 任意 callID 均为 no-op nil；全程无 approval_required。
+// exec 无审批直跑；全程无 approval_required。
 func TestExecRunsDirectly(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -192,10 +192,6 @@ func TestExecRunsDirectly(t *testing.T) {
 	sub := bus.Subscribe()
 	if _, err := e.Prompt(context.Background(), th.ID, "跑一下"); err != nil {
 		t.Fatalf("prompt 失败: %v", err)
-	}
-	// Approve 形式 no-op：任意 callID 返回 nil
-	if err := e.Approve(context.Background(), "任意不存在的call", true); err != nil {
-		t.Fatalf("Approve 应为 no-op nil: %v", err)
 	}
 	done := waitThread(t, e, th.ID, domain.StatusSucceeded, 10*time.Second)
 	if !strings.Contains(done.Summary, "执行完毕") {

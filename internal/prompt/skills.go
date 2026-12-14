@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/xcrong/tree/internal/domain"
@@ -79,31 +78,8 @@ func unquoteSkillValue(v string) string {
 // 只认 <Path>/.agents/skills/<skill>/SKILL.md（不向上爬、不递归）；
 // 多 Workspace 同路径去重，同文件只披露一次；缺目录/缺文件静默跳过。
 func LoadSkills(ws []domain.Workspace) string {
-	seenWS := map[string]bool{}
-	seenFile := map[string]bool{}
-	var blocks []string
-	for _, w := range ws {
-		if strings.TrimSpace(w.Path) == "" {
-			continue
-		}
-		wsPath := w.Path
-		if abs, err := filepath.Abs(wsPath); err == nil {
-			wsPath = abs
-		}
-		if seenWS[wsPath] {
-			continue
-		}
-		seenWS[wsPath] = true
-		block := skillBlockForWorkspace(wsPath, seenFile)
-		if block != "" {
-			blocks = append(blocks, block)
-		}
-	}
-	out := strings.Join(blocks, "\n\n")
-	if len(out) > MaxSkillManifestBytes {
-		out = strings.TrimSpace(TruncateRunes(out, MaxSkillManifestBytes)) + "\n[Skills manifest exceeded injection limit, latter half truncated]"
-	}
-	return out
+	out := scanManifestBlocks(ws, skillBlockForWorkspace)
+	return truncateManifest(out, MaxSkillManifestBytes, "[Skills manifest exceeded injection limit, latter half truncated]")
 }
 
 func skillBlockForWorkspace(wsPath string, seenFile map[string]bool) string {
@@ -115,10 +91,7 @@ func skillBlockForWorkspace(wsPath string, seenFile map[string]bool) string {
 		}
 		return ""
 	}
-	type item struct {
-		name, desc, file string
-	}
-	var items []item
+	var items []manifestItem
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -149,29 +122,14 @@ func skillBlockForWorkspace(wsPath string, seenFile map[string]bool) string {
 		if name == "" {
 			name = dirName
 		}
-		items = append(items, item{name: name, desc: desc, file: file})
+		items = append(items, manifestItem{name: name, desc: desc, file: file})
 	}
-	if len(items) == 0 {
-		return ""
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].name < items[j].name })
-	truncated := false
-	if len(items) > MaxSkillsPerWorkspace {
-		items = items[:MaxSkillsPerWorkspace]
-		truncated = true
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "[Available Skills: %s]\n", wsPath)
-	for _, it := range items {
+	items, truncated := sortLimitManifestItems(items, MaxSkillsPerWorkspace)
+	note := fmt.Sprintf("[This repo has more than %d skills, showing first %d]", MaxSkillsPerWorkspace, MaxSkillsPerWorkspace)
+	return buildManifestBlock(fmt.Sprintf("[Available Skills: %s]", wsPath), items, func(it manifestItem) string {
 		if it.desc != "" {
-			fmt.Fprintf(&b, "- %s: %s (read %s and follow the steps)\n", it.name, it.desc, it.file)
-		} else {
-			fmt.Fprintf(&b, "- %s (read %s and follow the steps)\n", it.name, it.file)
+			return fmt.Sprintf("- %s: %s (read %s and follow the steps)\n", it.name, it.desc, it.file)
 		}
-	}
-	b.WriteString("Load skills on demand: when relevant, read the corresponding SKILL.md fully before executing, do not guess.")
-	if truncated {
-		fmt.Fprintf(&b, "\n[This repo has more than %d skills, showing first %d]", MaxSkillsPerWorkspace, MaxSkillsPerWorkspace)
-	}
-	return strings.TrimSpace(b.String())
+		return fmt.Sprintf("- %s (read %s and follow the steps)\n", it.name, it.file)
+	}, "Load skills on demand: when relevant, read the corresponding SKILL.md fully before executing, do not guess.", truncated, note)
 }

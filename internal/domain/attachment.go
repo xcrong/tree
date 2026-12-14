@@ -48,20 +48,8 @@ func mimeFromExt(ext string) (string, error) {
 // validAttachmentID 校验附件 ID：拒空/超长/路径逃逸，必须 att_ 前缀 + 白名单扩展。
 // 随机段只允许 [a-z0-9]（与 SaveAttachment 生成口径一致），从根上拒 ../ 与分隔符。
 func validAttachmentID(id string) error {
-	if id == "" {
-		return fmt.Errorf("附件 ID 为空")
-	}
-	if len(id) > 128 {
-		return fmt.Errorf("附件 ID 过长 %q", id)
-	}
-	if !strings.HasPrefix(id, "att_") {
-		return fmt.Errorf("附件 ID 非法 %q，必须 att_ 前缀", id)
-	}
-	if id == "." || id == ".." || strings.Contains(id, "..") {
-		return fmt.Errorf("附件 ID 非法 %q", id)
-	}
-	if strings.ContainsAny(id, `/\`) || strings.ContainsRune(id, 0) {
-		return fmt.Errorf("附件 ID 非法 %q", id)
+	if err := validPrefixedID("附件", "att_", id); err != nil {
+		return err
 	}
 	ext := filepath.Ext(id)
 	if _, err := mimeFromExt(ext); err != nil {

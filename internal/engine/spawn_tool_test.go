@@ -576,7 +576,7 @@ func TestResolverCachesOnce(t *testing.T) {
 	})
 	th := domain.Thread{ID: "x", Kind: domain.KindWorker, ProviderID: "a"}
 	for i := 0; i < 3; i++ {
-		if _, err := e.providerByID("a"); err != nil {
+		if _, err := e.providerFor("a", ""); err != nil {
 			t.Fatal(err)
 		}
 		e.resolveBinding(th)
@@ -588,7 +588,7 @@ func TestResolverCachesOnce(t *testing.T) {
 		calls[id]++
 		return &countingStub{name: id, model: id}, nil
 	})
-	if _, err := e.providerByID("a"); err != nil {
+	if _, err := e.providerFor("a", ""); err != nil {
 		t.Fatal(err)
 	}
 	if calls["a"] != 2 {
@@ -648,6 +648,29 @@ func TestSpawnWithProviderInheritance(t *testing.T) {
 	}
 	if child5.ProviderID != "pa" || child5.Model != "pm" {
 		t.Fatalf("空绑定 reviewer 应继承父：%+v", child5)
+	}
+}
+
+// TestSpawnChildScopeDoesNotMutateParent 锁 spawn 浅拷 bug：子改 Scope 不得影响父。
+func TestSpawnChildScopeDoesNotMutateParent(t *testing.T) {
+	gate := &gateProvider{ch: make(chan struct{}), text: "ok"}
+	defer close(gate.ch)
+	e := New(gate, transport.NewEventBus(), tools.NewRegistry())
+	parent := e.CreateThread(context.Background(), "父", []domain.Workspace{{Path: t.TempDir(), Scope: []string{"orig"}}})
+	child, _, err := e.SpawnSubThread(context.Background(), parent.ID, "c", "task", domain.KindWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	if len(e.subThreads[child.ID].Workspaces) == 0 || len(e.subThreads[child.ID].Workspaces[0].Scope) == 0 {
+		e.mu.Unlock()
+		t.Fatal("子 Scope 为空")
+	}
+	e.subThreads[child.ID].Workspaces[0].Scope[0] = "mutated"
+	got := e.threads[parent.ID].Workspaces[0].Scope[0]
+	e.mu.Unlock()
+	if got != "orig" {
+		t.Fatalf("子改 Scope 不应影响父，实际 %q", got)
 	}
 }
 

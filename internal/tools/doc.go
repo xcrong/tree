@@ -6,7 +6,7 @@
 // - read/list/write/exec 默认全过，不弹 approval_required。
 // - spawn 按读处理（ReadOnly=true）：只建 SubThread 不碰盘、不拿写锁、不写 Diff，终态回摘要由父验收。
 // - 无路径禁区（对齐 pi）：工具跑在启动用户 OS 权限上，内外皆允许，以 OS 权限为准，见 exec.go resolveFor（仅锚定 CWD + Clean）。
-// - Engine.Approve 保留签名但为 no-op；StatusAwaitingApproval 保留枚举，loop 永不进入。
+// - StatusAwaitingApproval 保留枚举，loop 永不进入。
 //
 // 权限位口径：用户产物 0644（目录 0755，见 exec.go runWrite），密钥/Thread 数据/日志 0600
 // （目录 0700，见 internal/domain store / logging）：用户可读产物宽松，敏感落盘从严。

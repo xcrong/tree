@@ -127,6 +127,29 @@ type Workspace struct {
 	ReadOnly bool
 }
 
+// CloneWorkspaces 深拷 Workspace 切片：nil 保 nil，Scope 深拷（空 Scope 经 append 归 nil，与旧手写口径一致）。
+func CloneWorkspaces(ws []Workspace) []Workspace {
+	if ws == nil {
+		return nil
+	}
+	out := make([]Workspace, len(ws))
+	for i, w := range ws {
+		out[i] = w
+		out[i].Scope = append([]string(nil), w.Scope...)
+	}
+	return out
+}
+
+// firstWorkspacePath 取首个非空 Path 的 Workspace 路径（Thread/SubThread DefaultCWD 共用）。
+func firstWorkspacePath(ws []Workspace) (string, bool) {
+	for _, w := range ws {
+		if w.Path != "" {
+			return w.Path, true
+		}
+	}
+	return "", false
+}
+
 // Block/Message 是内部统一表示，三协议只做转换.
 // 思考三类与 providers.Block 同口径：reasoning=原文，reasoning_summary=摘要（Text），
 // reasoning_encrypted=加密原文（Text 恒空）；Signature/Encrypted/Redacted 为后端透传
@@ -209,10 +232,8 @@ func (t *Thread) CanSpawnSubThread() error {
 // DefaultCWD returns the first Workspace when a tool omits its path. Read-only display only,
 // never blocks writes; OS permissions are authoritative.
 func (t *Thread) DefaultCWD() (string, error) {
-	for _, w := range t.Workspaces {
-		if w.Path != "" {
-			return w.Path, nil
-		}
+	if p, ok := firstWorkspacePath(t.Workspaces); ok {
+		return p, nil
 	}
 	return "", fmt.Errorf("No Workspace, cross-repo calls must pass an explicit path")
 }
@@ -220,10 +241,8 @@ func (t *Thread) DefaultCWD() (string, error) {
 // DefaultCWD returns the first Workspace when a tool omits its path. Read-only display only,
 // never blocks writes; OS permissions are authoritative.
 func (s *SubThread) DefaultCWD() (string, error) {
-	for _, w := range s.Workspaces {
-		if w.Path != "" {
-			return w.Path, nil
-		}
+	if p, ok := firstWorkspacePath(s.Workspaces); ok {
+		return p, nil
 	}
 	return "", fmt.Errorf("No Workspace, cross-repo calls must pass an explicit path")
 }

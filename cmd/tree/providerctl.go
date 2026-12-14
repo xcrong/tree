@@ -37,24 +37,15 @@ func toProfileDTO(p providers.ModelProfile) transport.ModelProfileDTO {
 	return transport.ModelProfileDTO{
 		ID: p.ID, Kind: string(p.Kind), ContextTokens: p.ContextTokens, MaxOutputTokens: p.MaxOutputTokens,
 		ThinkingOptions:   append([]string(nil), p.ThinkingOptions...),
-		ParallelToolCalls: cloneBool(p.ParallelToolCalls), SystemPromptUpdates: cloneBool(p.SystemPromptUpdates),
+		ParallelToolCalls: providers.CloneBoolPtr(p.ParallelToolCalls), SystemPromptUpdates: providers.CloneBoolPtr(p.SystemPromptUpdates),
 	}
-}
-
-// cloneBool 深拷 *bool（nil 原样），避免与 providers 内部实现耦合。
-func cloneBool(b *bool) *bool {
-	if b == nil {
-		return nil
-	}
-	v := *b
-	return &v
 }
 
 func fromProfileDTO(d transport.ModelProfileDTO) providers.ModelProfile {
 	return providers.ModelProfile{
 		ID: strings.TrimSpace(d.ID), Kind: providers.ProviderKind(strings.ToLower(strings.TrimSpace(d.Kind))), ContextTokens: d.ContextTokens, MaxOutputTokens: d.MaxOutputTokens,
 		ThinkingOptions:   append([]string(nil), d.ThinkingOptions...),
-		ParallelToolCalls: cloneBool(d.ParallelToolCalls), SystemPromptUpdates: cloneBool(d.SystemPromptUpdates),
+		ParallelToolCalls: providers.CloneBoolPtr(d.ParallelToolCalls), SystemPromptUpdates: providers.CloneBoolPtr(d.SystemPromptUpdates),
 	}
 }
 
@@ -245,24 +236,6 @@ func (c *ProviderCtl) saveLocked() error {
 	return nil
 }
 
-func (c *ProviderCtl) syncEngineKindDefaultsLocked() {
-	if c.eng == nil {
-		return
-	}
-	// 锁序（与 engine.bindingMu 反序死锁规避）：SetDefaults 侧已移出 c.mu 调用；
-	// 其余调用（启动同步）持锁调用此助手仅做 map 拷贝+松手后再设，以保序。
-	m := make(map[domain.ThreadKind]engine.ProviderRef, len(c.kindDefaults))
-	for k, v := range c.kindDefaults {
-		m[domain.ThreadKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model, ThinkingEffort: v.ThinkingEffort}
-	}
-	engRef := c.eng
-	c.mu.Unlock()
-	if engRef != nil {
-		engRef.SetKindProviderDefaults(m)
-	}
-	c.mu.Lock()
-}
-
 // toEngineKindDefaults 把 providers.ProviderRef 映射为 engine.ProviderRef（SetDefaults 持锁拷贝后的转换）。
 func toEngineKindDefaults(kd map[string]providers.ProviderRef) map[domain.ThreadKind]engine.ProviderRef {
 	m := make(map[domain.ThreadKind]engine.ProviderRef, len(kd))
@@ -450,7 +423,7 @@ func fetchModelsFor(cp providers.CustomProvider) transport.ProviderModelsResult 
 			Model: info.ID, DisplayName: info.DisplayName, Reasoning: info.Reasoning, ReasoningLevels: info.ReasoningLevels,
 			ContextTokens: info.ContextTokens, MaxOutputTokens: info.MaxOutputTokens,
 			InputModalities: info.InputModalities, OutputModalities: info.OutputModalities,
-			ToolCall: cloneBool(info.ToolCall), Free: info.Free, NativeEndpoints: info.Endpoints,
+			ToolCall: providers.CloneBoolPtr(info.ToolCall), Free: info.Free, NativeEndpoints: info.Endpoints,
 		})
 	}
 	return transport.ProviderModelsResult{Models: models, Source: "upstream", Details: details}

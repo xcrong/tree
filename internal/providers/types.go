@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/version"
 )
@@ -175,19 +176,14 @@ type Provider interface {
 	Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error)
 }
 
-// NormalizeEffort 规范化思考强度：TrimSpace + 小写。
+// NormalizeEffort 规范化思考强度：TrimSpace + 小写（真源 domain.NormalizeEffort）。
 func NormalizeEffort(s string) string {
-	return strings.ToLower(strings.TrimSpace(s))
+	return domain.NormalizeEffort(s)
 }
 
-// ValidEffort 判断规范化后是否属于已知档位（含空、off、none、on 二进制档）。
+// ValidEffort 判断规范化后是否属于已知档位（含空、off、none、on 二进制档；真源 domain.ValidEffort）。
 func ValidEffort(s string) bool {
-	switch NormalizeEffort(s) {
-	case "", "off", "none", "on", "minimal", "low", "medium", "high", "xhigh", "max":
-		return true
-	default:
-		return false
-	}
+	return domain.ValidEffort(s)
 }
 
 // profileForModel 精确匹配档案 ID（两边 TrimSpace 后比较），找不到回 nil。

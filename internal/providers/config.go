@@ -11,6 +11,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/filewrite"
 )
 
@@ -93,8 +94,8 @@ type ModelProfile struct {
 	SystemPromptUpdates *bool
 }
 
-// cloneBoolPtr 深拷 *bool（nil 原样）。
-func cloneBoolPtr(b *bool) *bool {
+// CloneBoolPtr 深拷 *bool（nil 原样）。
+func CloneBoolPtr(b *bool) *bool {
 	if b == nil {
 		return nil
 	}
@@ -111,8 +112,8 @@ func (p ModelProfile) Normalized() ModelProfile {
 		Kind:                normalizeKind(p.Kind),
 		ContextTokens:       p.ContextTokens,
 		MaxOutputTokens:     p.MaxOutputTokens,
-		ParallelToolCalls:   cloneBoolPtr(p.ParallelToolCalls),
-		SystemPromptUpdates: cloneBoolPtr(p.SystemPromptUpdates),
+		ParallelToolCalls:   CloneBoolPtr(p.ParallelToolCalls),
+		SystemPromptUpdates: CloneBoolPtr(p.SystemPromptUpdates),
 	}
 	seen := map[string]bool{}
 	for _, opt := range p.ThinkingOptions {
@@ -436,7 +437,7 @@ func ValidateKindDefaults(kd map[string]ProviderRef, provs []CustomProvider) err
 			return fmt.Errorf("defaults.kinds kind 非法 %q，应为 worker|scout|reviewer", kind)
 		}
 		if !ValidEffort(ref.ThinkingEffort) {
-			return fmt.Errorf("defaults.kinds.%s thinking_effort 非法 %q，应为空或 off|none|minimal|low|medium|high|xhigh|max", kind, ref.ThinkingEffort)
+			return fmt.Errorf("defaults.kinds.%s thinking_effort 非法 %q，%s", kind, ref.ThinkingEffort, domain.EffortHint)
 		}
 		if ref.Provider == "" {
 			continue
@@ -485,7 +486,7 @@ func LoadConfigFileFull(path string) (Config, error) {
 			profiles = append(profiles, ModelProfile{
 				ID: fp2.ID, Kind: ProviderKind(fp2.Kind), ContextTokens: fp2.ContextTokens, MaxOutputTokens: fp2.MaxOutputTokens,
 				ThinkingOptions:   fp2.ThinkingOptions,
-				ParallelToolCalls: cloneBoolPtr(fp2.ParallelToolCalls), SystemPromptUpdates: cloneBoolPtr(fp2.SystemPromptUpdates),
+				ParallelToolCalls: CloneBoolPtr(fp2.ParallelToolCalls), SystemPromptUpdates: CloneBoolPtr(fp2.SystemPromptUpdates),
 			})
 		}
 		c := CustomProvider{
@@ -565,7 +566,7 @@ func SaveConfigFile(path string, cfg Config) error {
 			fps = append(fps, fileModelProfile{
 				ID: p.ID, Kind: string(normalizeKind(p.Kind)), ContextTokens: p.ContextTokens, MaxOutputTokens: p.MaxOutputTokens,
 				ThinkingOptions:   p.ThinkingOptions,
-				ParallelToolCalls: cloneBoolPtr(p.ParallelToolCalls), SystemPromptUpdates: cloneBoolPtr(p.SystemPromptUpdates),
+				ParallelToolCalls: CloneBoolPtr(p.ParallelToolCalls), SystemPromptUpdates: CloneBoolPtr(p.SystemPromptUpdates),
 			})
 		}
 		fc.Providers[c.ID] = fileProvider{

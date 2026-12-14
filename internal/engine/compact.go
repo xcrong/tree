@@ -172,27 +172,18 @@ func renderCompactTranscript(msgs []domain.Message) string {
 					sb.WriteString(fmt.Sprintf("[Prior snapshot: first %d messages archived]\n", b.Compact.Before))
 					continue
 				}
-				t := b.Text
-				if r := []rune(t); len(r) > 4000 {
-					t = string(r[:4000]) + "\n[...truncated...]"
-				}
+				t := truncCompactText(b.Text)
 				sb.WriteString("[Prior summary]\n")
 				sb.WriteString(t)
 				sb.WriteString("\n")
 			case "text", "dispatch", "done":
-				t := b.Text
-				if r := []rune(t); len(r) > 4000 {
-					t = string(r[:4000]) + "\n[...truncated...]"
-				}
+				t := truncCompactText(b.Text)
 				sb.WriteString(t)
 				sb.WriteString("\n")
 			case "toolcall":
-				sb.WriteString(fmt.Sprintf("Called %s %s\n", b.Name, truncCompactArgs(b.Args)))
+				sb.WriteString(fmt.Sprintf("Called %s %s\n", b.Name, truncRunes(b.Args, 2000)))
 			case "toolresult":
-				t := b.Text
-				if r := []rune(t); len(r) > 4000 {
-					t = string(r[:4000]) + "\n[...truncated...]"
-				}
+				t := truncCompactText(b.Text)
 				if b.IsErr {
 					sb.WriteString("[Tool error] ")
 				} else {
@@ -213,9 +204,10 @@ func renderCompactTranscript(msgs []domain.Message) string {
 	return sb.String()
 }
 
-func truncCompactArgs(s string) string {
-	if r := []rune(s); len(r) > 2000 {
-		return string(r[:2000]) + "…"
+// truncCompactText 截 4000 rune 并加截断后缀（renderCompactTranscript 三处共用）。
+func truncCompactText(s string) string {
+	if r := []rune(s); len(r) > 4000 {
+		return string(r[:4000]) + "\n[...truncated...]"
 	}
 	return s
 }

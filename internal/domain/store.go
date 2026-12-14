@@ -111,26 +111,30 @@ func (h threadHeader) subThread(msgs []Message) SubThread {
 	}
 }
 
-// validThreadID 校验 Thread ID：拒空/超长/路径逃逸，且必须为 th_ 前缀。
-// 至少拒 `.`/`..`/`..`子串/NUL 与 `/` `\`。
-// 超长上限 128：防止超长文件名拖慢目录扫描。
-func validThreadID(id string) error {
+// validPrefixedID 校验带前缀 ID 前段：拒空/超长/路径逃逸，且必须为 prefix 前缀（label 进错误文案）。
+// 至少拒 "."/".."/".."子串/NUL 与 "/" "\"。超长上限 128：防止超长文件名拖慢目录扫描。
+func validPrefixedID(label, prefix, id string) error {
 	if id == "" {
-		return fmt.Errorf("Thread ID 为空")
+		return fmt.Errorf("%s ID 为空", label)
 	}
 	if len(id) > 128 {
-		return fmt.Errorf("Thread ID 过长 %q", id)
+		return fmt.Errorf("%s ID 过长 %q", label, id)
 	}
-	if !strings.HasPrefix(id, "th_") {
-		return fmt.Errorf("Thread ID 非法 %q，必须 th_ 前缀", id)
+	if !strings.HasPrefix(id, prefix) {
+		return fmt.Errorf("%s ID 非法 %q，必须 %s 前缀", label, id, prefix)
 	}
 	if id == "." || id == ".." || strings.Contains(id, "..") {
-		return fmt.Errorf("Thread ID 非法 %q", id)
+		return fmt.Errorf("%s ID 非法 %q", label, id)
 	}
 	if strings.ContainsAny(id, `/\`) || strings.ContainsRune(id, 0) {
-		return fmt.Errorf("Thread ID 非法 %q", id)
+		return fmt.Errorf("%s ID 非法 %q", label, id)
 	}
 	return nil
+}
+
+// validThreadID 校验 Thread ID：拒空/超长/路径逃逸，且必须为 th_ 前缀。
+func validThreadID(id string) error {
+	return validPrefixedID("Thread", "th_", id)
 }
 
 // threadDir 返回该 Thread 的目录：storeDir/<th_ID>。
@@ -155,31 +159,19 @@ func atomicWriteFile(td, name string, data []byte, id string) error {
 // 空消息流也保证一个空 thread.jsonl 存在，目录形状恒为 meta.json + thread.jsonl。
 // 失败返回 error，调用方只 warn 不崩业务。
 func SaveThreadMeta(dir string, t Thread) error {
-	if dir == "" {
-		return fmt.Errorf("存储目录为空")
-	}
-	h := headerOfThread(t)
-	if err := validThreadID(h.ID); err != nil {
-		return err
-	}
-	raw, err := json.Marshal(h)
-	if err != nil {
-		return fmt.Errorf("Thread %s 元数据编码失败: %w", h.ID, err)
-	}
-	raw = append(raw, '\n')
-	td := threadDir(dir, h.ID)
-	if err := atomicWriteFile(td, "meta.json", raw, h.ID); err != nil {
-		return err
-	}
-	return ensureThreadFile(td, h.ID)
+	return saveMeta(dir, headerOfThread(t))
 }
 
 // SaveSubThreadMeta 重写该 SubThread 的 meta.json，与 SaveThreadMeta 共用 th_ 序列与目录形状。
 func SaveSubThreadMeta(dir string, s SubThread) error {
+	return saveMeta(dir, headerOfSubThread(s))
+}
+
+// saveMeta 重写 meta.json（Thread/SubThread 共用）：空消息流也保证 thread.jsonl 存在。
+func saveMeta(dir string, h threadHeader) error {
 	if dir == "" {
 		return fmt.Errorf("存储目录为空")
 	}
-	h := headerOfSubThread(s)
 	if err := validThreadID(h.ID); err != nil {
 		return err
 	}
@@ -470,28 +462,8 @@ func LoadAll(dir string) ([]Thread, []SubThread, error) {
 		}
 		threads[i].Children = kept
 	}
-	sort.Slice(threads, func(i, j int) bool {
-		ni, oki := ThreadNum(threads[i].ID)
-		nj, okj := ThreadNum(threads[j].ID)
-		if oki && okj {
-			return ni < nj
-		}
-		if oki != okj {
-			return oki
-		}
-		return threads[i].ID < threads[j].ID
-	})
-	sort.Slice(subs, func(i, j int) bool {
-		ni, oki := ThreadNum(subs[i].ID)
-		nj, okj := ThreadNum(subs[j].ID)
-		if oki && okj {
-			return ni < nj
-		}
-		if oki != okj {
-			return oki
-		}
-		return subs[i].ID < subs[j].ID
-	})
+	sort.Slice(threads, func(i, j int) bool { return CompareThreadID(threads[i].ID, threads[j].ID) < 0 })
+	sort.Slice(subs, func(i, j int) bool { return CompareThreadID(subs[i].ID, subs[j].ID) < 0 })
 	return threads, subs, nil
 }
 
@@ -524,22 +496,7 @@ type branchFile struct {
 // validBranchID 校验 Branch ID：拒空/超长/路径逃逸，且必须为 br_ 前缀
 // （与 th_ Thread 目录互斥，LoadAll 只收 th_ 前缀目录，互不干扰）。
 func validBranchID(id string) error {
-	if id == "" {
-		return fmt.Errorf("Branch ID 为空")
-	}
-	if len(id) > 128 {
-		return fmt.Errorf("Branch ID 过长 %q", id)
-	}
-	if !strings.HasPrefix(id, "br_") {
-		return fmt.Errorf("Branch ID 非法 %q，必须 br_ 前缀", id)
-	}
-	if id == "." || id == ".." || strings.Contains(id, "..") {
-		return fmt.Errorf("Branch ID 非法 %q", id)
-	}
-	if strings.ContainsAny(id, `/\`) || strings.ContainsRune(id, 0) {
-		return fmt.Errorf("Branch ID 非法 %q", id)
-	}
-	return nil
+	return validPrefixedID("Branch", "br_", id)
 }
 
 // SaveBranch 全量重写该 Branch 的 br_<n>.json（tmp+rename 原子写，0600）。
@@ -558,14 +515,7 @@ func SaveBranch(dir string, b Branch) error {
 	if ids == nil {
 		ids = []string{}
 	}
-	ws := make([]Workspace, 0, len(b.Workspaces))
-	for _, w := range b.Workspaces {
-		ws = append(ws, Workspace{
-			Path: w.Path, Repo: w.Repo,
-			Scope:    append([]string(nil), w.Scope...),
-			ReadOnly: w.ReadOnly,
-		})
-	}
+	ws := CloneWorkspaces(b.Workspaces)
 	raw, err := json.Marshal(branchFile{ID: b.ID, Title: b.Title, ThreadIDs: ids, Workspaces: ws})
 	if err != nil {
 		return fmt.Errorf("Branch %s 编码失败: %w", b.ID, err)
@@ -629,27 +579,10 @@ func LoadBranches(dir string, present map[string]bool) ([]Branch, error) {
 			}
 			kept = append(kept, tid)
 		}
-		wscopy := make([]Workspace, 0, len(bf.Workspaces))
-		for _, w := range bf.Workspaces {
-			wscopy = append(wscopy, Workspace{
-				Path: w.Path, Repo: w.Repo,
-				Scope:    append([]string(nil), w.Scope...),
-				ReadOnly: w.ReadOnly,
-			})
-		}
+		wscopy := CloneWorkspaces(bf.Workspaces)
 		out = append(out, Branch{ID: bf.ID, Title: bf.Title, ThreadIDs: kept, Workspaces: wscopy})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		ni, oki := BranchNum(out[i].ID)
-		nj, okj := BranchNum(out[j].ID)
-		if oki && okj {
-			return ni < nj
-		}
-		if oki != okj {
-			return oki
-		}
-		return out[i].ID < out[j].ID
-	})
+	sort.Slice(out, func(i, j int) bool { return CompareBranchID(out[i].ID, out[j].ID) < 0 })
 	return out, nil
 }
 
@@ -672,9 +605,9 @@ func DeleteBranchFile(dir, id string) error {
 	return nil
 }
 
-// BranchNum 解析 br_N 的 N；非 br_ 前缀/数字非法返回 false。
-func BranchNum(id string) (int, bool) {
-	s, ok := strings.CutPrefix(id, "br_")
+// parseNum 解析 prefix+N 的 N；非前缀/数字非法返回 false。
+func parseNum(prefix, id string) (int, bool) {
+	s, ok := strings.CutPrefix(id, prefix)
 	if !ok || s == "" {
 		return -1, false
 	}
@@ -683,6 +616,39 @@ func BranchNum(id string) (int, bool) {
 		return -1, false
 	}
 	return n, true
+}
+
+// ComparePrefixedID 比较带前缀 ID：合法（可解析序号）优先于非法；双合法按序号，双非法按字典序。
+func ComparePrefixedID(prefix, a, b string) int {
+	na, oka := parseNum(prefix, a)
+	nb, okb := parseNum(prefix, b)
+	switch {
+	case oka && okb:
+		if na != nb {
+			if na < nb {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	case oka:
+		return -1
+	case okb:
+		return 1
+	default:
+		return strings.Compare(a, b)
+	}
+}
+
+// CompareThreadID 比较 th_N ID（合法优先，见 ComparePrefixedID）。
+func CompareThreadID(a, b string) int { return ComparePrefixedID("th_", a, b) }
+
+// CompareBranchID 比较 br_N ID（合法优先，见 ComparePrefixedID）。
+func CompareBranchID(a, b string) int { return ComparePrefixedID("br_", a, b) }
+
+// BranchNum 解析 br_N 的 N；非 br_ 前缀/数字非法返回 false。
+func BranchNum(id string) (int, bool) {
+	return parseNum("br_", id)
 }
 
 // MaxBranchNum 取最大 N；无有效 br_ 时返回 -1。
@@ -700,15 +666,7 @@ func MaxBranchNum(branches []Branch) int {
 // 恢复时用它求 max(th_N) 置 idSeq；解析失败的 ID 不计入（idSeq 从 0 起，不崩）。
 // Thread 与 SubThread 共用单 th_ 序列。
 func ThreadNum(id string) (int, bool) {
-	s, ok := strings.CutPrefix(id, "th_")
-	if !ok || s == "" {
-		return -1, false
-	}
-	n, err := strconv.Atoi(s)
-	if err != nil || n < 0 {
-		return -1, false
-	}
-	return n, true
+	return parseNum("th_", id)
 }
 
 // MaxThreadNum 取 Thread 与 SubThread 合并后的最大 N；

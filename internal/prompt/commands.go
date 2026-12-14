@@ -135,22 +135,10 @@ func ExpandSlash(ws []domain.Workspace, text string) (expanded, cmdName string, 
 
 // ListCommands 列各 Workspace 的可用命令（去重、按名排序，供 /api 与错误提示用）。
 func ListCommands(ws []domain.Workspace) []Command {
-	seenWS := map[string]bool{}
 	seenName := map[string]bool{}
 	var out []Command
-	for _, w := range ws {
-		if strings.TrimSpace(w.Path) == "" {
-			continue
-		}
-		wsPath := w.Path
-		if abs, err := filepath.Abs(wsPath); err == nil {
-			wsPath = abs
-		}
-		if seenWS[wsPath] {
-			continue
-		}
-		seenWS[wsPath] = true
-		for _, c := range commandsInWorkspace(wsPath) {
+	for _, wsPath := range uniqueWorkspacePaths(ws) {
+		for _, c := range scanCommandItems(wsPath, nil, false) {
 			if seenName[c.Name] {
 				continue
 			}
@@ -162,7 +150,9 @@ func ListCommands(ws []domain.Workspace) []Command {
 	return append(out, builtinCommands...)
 }
 
-func commandsInWorkspace(wsPath string) []Command {
+// scanCommandItems 扫单个 Workspace 的 commands/*.md（List 与 manifest 共用）。
+// strict=清单口径：seenFile 去重、读失败 warn 跳过、空文件跳过；非 strict=列表口径：读失败 desc 空、不跳空文件。
+func scanCommandItems(wsPath string, seenFile map[string]bool, strict bool) []Command {
 	dir := filepath.Join(wsPath, ".agents", "commands")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -188,10 +178,27 @@ func commandsInWorkspace(wsPath string) []Command {
 		if abs, aerr := filepath.Abs(file); aerr == nil {
 			file = abs
 		}
-		desc := ""
-		if data, rerr := os.ReadFile(file); rerr == nil {
-			_, desc = ParseSkillFrontmatter(data)
+		if strict && seenFile != nil {
+			if seenFile[file] {
+				continue
+			}
+			seenFile[file] = true
 		}
+		data, rerr := os.ReadFile(file)
+		if rerr != nil {
+			if strict {
+				if !errors.Is(rerr, os.ErrNotExist) {
+					slog.Warn("读命令文件失败，跳过", "path", file)
+				}
+				continue
+			}
+			out = append(out, Command{Name: name, File: file})
+			continue
+		}
+		if strict && strings.TrimSpace(string(data)) == "" {
+			continue
+		}
+		_, desc := ParseSkillFrontmatter(data)
 		out = append(out, Command{Name: name, Description: desc, File: file})
 	}
 	return out
@@ -200,27 +207,7 @@ func commandsInWorkspace(wsPath string) []Command {
 // LoadCommands 扫各 Workspace 根的 .agents/commands/*.md，只拼清单进系统提示。
 // 全文不注入：用户以 /name 开头即由后端展开成全文，模型按展开后提示执行。
 func LoadCommands(ws []domain.Workspace) string {
-	seenWS := map[string]bool{}
-	seenFile := map[string]bool{}
-	var blocks []string
-	for _, w := range ws {
-		if strings.TrimSpace(w.Path) == "" {
-			continue
-		}
-		wsPath := w.Path
-		if abs, err := filepath.Abs(wsPath); err == nil {
-			wsPath = abs
-		}
-		if seenWS[wsPath] {
-			continue
-		}
-		seenWS[wsPath] = true
-		block := commandBlockForWorkspace(wsPath, seenFile)
-		if block != "" {
-			blocks = append(blocks, block)
-		}
-	}
-	out := strings.Join(blocks, "\n\n")
+	out := scanManifestBlocks(ws, commandBlockForWorkspace)
 	// 内置命令末尾追加：不读 .md，由输入框直接执行，不走提示词展开。
 	var b strings.Builder
 	b.WriteString("[Builtin slash commands]\n")
@@ -234,79 +221,21 @@ func LoadCommands(ws []domain.Workspace) string {
 	} else {
 		out += "\n\n" + builtinBlock
 	}
-	if len(out) > MaxCommandManifestBytes {
-		out = strings.TrimSpace(TruncateRunes(out, MaxCommandManifestBytes)) + "\n[Commands manifest exceeded injection limit, latter half truncated]"
-	}
-	return out
+	return truncateManifest(out, MaxCommandManifestBytes, "[Commands manifest exceeded injection limit, latter half truncated]")
 }
 
 func commandBlockForWorkspace(wsPath string, seenFile map[string]bool) string {
-	dir := filepath.Join(wsPath, ".agents", "commands")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			slog.Warn("读 commands 目录失败，跳过注入", "path", dir)
-		}
-		return ""
+	cmds := scanCommandItems(wsPath, seenFile, true)
+	items := make([]manifestItem, 0, len(cmds))
+	for _, c := range cmds {
+		items = append(items, manifestItem{name: c.Name, desc: c.Description, file: c.File})
 	}
-	type item struct {
-		name, desc, file string
-	}
-	var items []item
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		fn := e.Name()
-		if !strings.HasSuffix(fn, ".md") {
-			continue
-		}
-		name := strings.TrimSuffix(fn, ".md")
-		if name == "" || strings.HasPrefix(name, ".") {
-			continue
-		}
-		file := filepath.Join(dir, fn)
-		if abs, aerr := filepath.Abs(file); aerr == nil {
-			file = abs
-		}
-		if seenFile[file] {
-			continue
-		}
-		seenFile[file] = true
-		data, rerr := os.ReadFile(file)
-		if rerr != nil {
-			if !errors.Is(rerr, os.ErrNotExist) {
-				slog.Warn("读命令文件失败，跳过", "path", file)
-			}
-			continue
-		}
-		if strings.TrimSpace(string(data)) == "" {
-			continue
-		}
-		_, desc := ParseSkillFrontmatter(data)
-		items = append(items, item{name: name, desc: desc, file: file})
-	}
-	if len(items) == 0 {
-		return ""
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].name < items[j].name })
-	truncated := false
-	if len(items) > MaxCommandsPerWorkspace {
-		items = items[:MaxCommandsPerWorkspace]
-		truncated = true
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "[Available slash commands: %s]\n", wsPath)
-	for _, it := range items {
+	items, truncated := sortLimitManifestItems(items, MaxCommandsPerWorkspace)
+	note := fmt.Sprintf("[This repo has more than %d commands, showing first %d]", MaxCommandsPerWorkspace, MaxCommandsPerWorkspace)
+	return buildManifestBlock(fmt.Sprintf("[Available slash commands: %s]", wsPath), items, func(it manifestItem) string {
 		if it.desc != "" {
-			fmt.Fprintf(&b, "- /%s: %s\n", it.name, it.desc)
-		} else {
-			fmt.Fprintf(&b, "- /%s\n", it.name)
+			return fmt.Sprintf("- /%s: %s\n", it.name, it.desc)
 		}
-	}
-	b.WriteString("A user message starting with /name invokes the corresponding command; the backend has expanded it into full text, follow the expanded prompt.")
-	if truncated {
-		fmt.Fprintf(&b, "\n[This repo has more than %d commands, showing first %d]", MaxCommandsPerWorkspace, MaxCommandsPerWorkspace)
-	}
-	return strings.TrimSpace(b.String())
+		return fmt.Sprintf("- /%s\n", it.name)
+	}, "A user message starting with /name invokes the corresponding command; the backend has expanded it into full text, follow the expanded prompt.", truncated, note)
 }

@@ -135,7 +135,7 @@ func TestResolveBindingSources(t *testing.T) {
 
 // TestInvalidateProviderCacheUpdateDeleteSwitch 覆盖按 ID 失效语义：
 // Update 改实现后绑定Thread立即用新对象（旧缓存不遮蔽）；Delete 后该 ID 不可再解析
-// （providerByID 报错、resolveBinding 回落快照）；无关 ID 缓存不受影响。
+// （providerFor 报错、resolveBinding 回落快照）；无关 ID 缓存不受影响。
 // Switch 口径（见 InvalidateProviderCache 注释）：清缓存后绑定Thread Model 空时回落
 // 配置钉死模型，不保留运行时 model 覆盖；覆盖只对无绑定回落快照的Thread生效
 // （经 effectiveModel 取快照内置模型）。
@@ -156,11 +156,11 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	})
 
 	// 预热缓存：a/b 各构建一次。
-	p1, err := e.providerByID("a")
+	p1, err := e.providerFor("a", "")
 	if err != nil || p1.ModelName() != "v1" {
 		t.Fatalf("预热 a 失败：%v %v", p1, err)
 	}
-	if _, err := e.providerByID("b"); err != nil {
+	if _, err := e.providerFor("b", ""); err != nil {
 		t.Fatal(err)
 	}
 	if builds["a"] != 1 || builds["b"] != 1 {
@@ -169,13 +169,13 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 
 	// Update：换 backing 但不清缓存仍走旧对象，证明缓存遮蔽存在。
 	backing["a"] = &countingStub{name: "a", model: "v2"}
-	pStale, err := e.providerByID("a")
+	pStale, err := e.providerFor("a", "")
 	if err != nil || pStale.ModelName() != "v1" {
 		t.Fatalf("不清缓存应仍走旧对象：%v %v", pStale, err)
 	}
 	// 按 ID 失效后立即用新实现，且无关 ID 不重建。
 	e.InvalidateProviderCache("a")
-	p2, err := e.providerByID("a")
+	p2, err := e.providerFor("a", "")
 	if err != nil || p2.ModelName() != "v2" {
 		t.Fatalf("失效后应走新实现：%v %v", p2, err)
 	}
@@ -190,7 +190,7 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	// Delete：删 backing + 失效后该 ID 不可再解析，回落快照。
 	delete(backing, "a")
 	e.InvalidateProviderCache("a")
-	if _, err := e.providerByID("a"); err == nil {
+	if _, err := e.providerFor("a", ""); err == nil {
 		t.Fatalf("删掉的 ID 应不可再解析")
 	}
 	pDel, _ := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindScout, ProviderID: "a"})

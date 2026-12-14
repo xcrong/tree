@@ -100,14 +100,7 @@ func (e *Engine) ResumeInterrupted() {
 		}
 	}
 	e.mu.Unlock()
-	sort.Slice(ids, func(i, j int) bool {
-		ni, oki := domain.ThreadNum(ids[i])
-		nj, okj := domain.ThreadNum(ids[j])
-		if oki && okj {
-			return ni < nj
-		}
-		return ids[i] < ids[j]
-	})
+	sort.Slice(ids, func(i, j int) bool { return domain.CompareThreadID(ids[i], ids[j]) < 0 })
 	for _, id := range ids {
 		e.resumeOne(id)
 	}

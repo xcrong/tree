@@ -164,12 +164,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	}
 	var ws []domain.Workspace
 	if len(br.Workspaces) == 1 {
-		w := br.Workspaces[0]
-		ws = []domain.Workspace{{
-			Path: w.Path, Repo: w.Repo,
-			Scope:    append([]string(nil), w.Scope...),
-			ReadOnly: w.ReadOnly,
-		}}
+		ws = domain.CloneWorkspaces(br.Workspaces)
 	} else {
 		tmp, err := domain.EnsureTempWorkspace()
 		if err != nil {
@@ -183,11 +178,9 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
-	effort := strings.ToLower(strings.TrimSpace(req.ThinkingEffort))
-	switch effort {
-	case "", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max":
-	default:
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("思考强度非法 %q，应为空或 off|none|minimal|low|medium|high|xhigh|max", effort))
+	effort := domain.NormalizeEffort(req.ThinkingEffort)
+	if !domain.ValidEffort(effort) {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("思考强度非法 %q，%s", effort, domain.EffortHint))
 		return
 	}
 	t := s.eng.CreateThreadWithProviderEffort(r.Context(), strings.TrimSpace(req.Title), ws, providerID, strings.TrimSpace(req.Model), effort)

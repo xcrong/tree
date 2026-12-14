@@ -550,6 +550,18 @@ func Trunc(s string, n int) string {
 	return fmt.Sprintf("%s…[%d chars omitted]…%s", string(r[:head]), len(r)-n, string(r[len(r)-tail:]))
 }
 
+// HeadRunes 取前 n 个 rune（无后缀）；n<=0 回空串。
+func HeadRunes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}
+
 // ErrText 把 err 转成头尾截断后的单行文本，透传进日志/UI 时用。
 func ErrText(err error, n int) string {
 	if err == nil {

@@ -364,13 +364,10 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 		providerID, model = t.ProviderID, t.Model
 		thinkingEffort = t.ThinkingEffort
 		storeDir = e.storeDir
-		workspaces = append([]domain.Workspace(nil), t.Workspaces...)
+		workspaces = domain.CloneWorkspaces(t.Workspaces)
 		msgs = append([]domain.Message(nil), t.Messages...)
 		for i := range msgs {
 			msgs[i].Blocks = append([]domain.Block(nil), t.Messages[i].Blocks...)
-		}
-		for i := range workspaces {
-			workspaces[i].Scope = append([]string(nil), t.Workspaces[i].Scope...)
 		}
 	} else if s, ok := e.subThreads[threadID]; ok {
 		exists = true
@@ -380,13 +377,10 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 		parentThreadID = s.ParentThreadID
 		thinkingEffort = s.ThinkingEffort
 		storeDir = e.storeDir
-		workspaces = append([]domain.Workspace(nil), s.Workspaces...)
+		workspaces = domain.CloneWorkspaces(s.Workspaces)
 		msgs = append([]domain.Message(nil), s.Messages...)
 		for i := range msgs {
 			msgs[i].Blocks = append([]domain.Block(nil), s.Messages[i].Blocks...)
-		}
-		for i := range workspaces {
-			workspaces[i].Scope = append([]string(nil), s.Workspaces[i].Scope...)
 		}
 	}
 	e.mu.Unlock()
@@ -630,16 +624,10 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 	found := false
 	if t, ok := e.threads[threadID]; ok && t != nil {
 		found = true
-		wsCopy = append([]domain.Workspace(nil), t.Workspaces...)
-		for i := range wsCopy {
-			wsCopy[i].Scope = append([]string(nil), wsCopy[i].Scope...)
-		}
+		wsCopy = domain.CloneWorkspaces(t.Workspaces)
 	} else if s, ok := e.subThreads[threadID]; ok && s != nil {
 		found = true
-		wsCopy = append([]domain.Workspace(nil), s.Workspaces...)
-		for i := range wsCopy {
-			wsCopy[i].Scope = append([]string(nil), wsCopy[i].Scope...)
-		}
+		wsCopy = domain.CloneWorkspaces(s.Workspaces)
 	}
 	e.mu.Unlock()
 	if !found {

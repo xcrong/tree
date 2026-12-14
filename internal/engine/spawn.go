@@ -264,7 +264,7 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 		Model:          childModel,
 		ThinkingEffort: childEffort,
 		// 只继承 Workspace（路径约束），不继承消息历史；首条为 dispatch 指令块
-		Workspaces: append([]domain.Workspace(nil), p.Workspaces...),
+		Workspaces: domain.CloneWorkspaces(p.Workspaces),
 		Messages: []domain.Message{stampMsg(domain.Message{
 			Role:   "user",
 			Blocks: []domain.Block{{Kind: "dispatch", Text: task}},
@@ -295,8 +295,8 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 	return snap, taskID, nil
 }
 
-// runSpawnTool 解析 {title?, task required, kind worker|scout|reviewer default worker,
-// provider?/model? 可选透传}，调 SpawnSubThreadWithProvider 建SubThread并自动启动，
+// runSpawnTool 解析 {title?, task required, kind worker|scout|reviewer default worker}，
+// 调 SpawnSubThread 建SubThread并自动启动（不透传 model/provider，与 tools registry 口径一致），
 // 回 {subthreadId, title, taskId}。
 // 所有拒绝（参数缺失/SubThread禁开子/scout 禁开子/满员/非法工种）都回成 toolresult，不炸 loop。
 func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) tools.Result {

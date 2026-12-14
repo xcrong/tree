@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/xcrong/tree/internal/logging"
 )
 
 // ---------- 在线更新（Updater 未注入时 501，由 main 组装） ----------
@@ -131,14 +133,14 @@ func (s *Server) postClientLog(w http.ResponseWriter, r *http.Request) {
 	if !validClientLogEvent(event) {
 		event = "frontend_log"
 	}
-	msg := truncateRunes(strings.TrimSpace(body.Message), 500)
+	msg := logging.HeadRunes(strings.TrimSpace(body.Message), 500)
 	if msg == "" {
 		msg = "frontend log"
 	}
 	slog.Log(r.Context(), level, msg,
 		"event", "frontend."+event,
-		"detail", truncateRunes(body.Detail, 2000),
-		"path", truncateRunes(body.Path, 300),
+		"detail", logging.HeadRunes(body.Detail, 2000),
+		"path", logging.HeadRunes(body.Path, 300),
 	)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -154,12 +156,4 @@ func validClientLogEvent(v string) bool {
 		return false
 	}
 	return true
-}
-
-func truncateRunes(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max])
 }
