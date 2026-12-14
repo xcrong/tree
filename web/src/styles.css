@@ -286,7 +286,10 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .tail-input .ProseMirror:focus { outline: none; }
 .tail-input { position: relative; }
 .slash-popover { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 6px; z-index: 20; pointer-events: none; }
+/* 上方空间不足时 TailInput 量测后加 .is-below：面板翻到编辑行下方，悬停条随之到菜单下方 */
+.slash-popover.is-below { top: 100%; bottom: auto; margin-bottom: 0; margin-top: 6px; }
 .slash-hover-tip { position: absolute; left: 0; bottom: 100%; margin-bottom: 4px; max-width: 100%; background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-1) var(--tree-space-2); font-size: var(--tree-font-xs); line-height: 1.5; color: var(--tree-text-primary); white-space: normal; word-break: break-word; pointer-events: none; }
+.slash-popover.is-below .slash-hover-tip { top: 100%; bottom: auto; margin-bottom: 0; margin-top: 4px; }
 .slash-menu { pointer-events: auto; background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); padding: var(--tree-space-1); display: flex; flex-direction: column; gap: 2px; max-height: 240px; overflow: auto; }
 .slash-item { display: flex; align-items: baseline; gap: var(--tree-space-2); text-align: left; background: transparent; border: none; border-radius: var(--tree-radius-md); padding: 6px var(--tree-space-2); font-size: var(--tree-font-xs); color: var(--tree-text-primary); cursor: pointer; }
 .slash-item code { font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); }

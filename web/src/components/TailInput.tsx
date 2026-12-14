@@ -356,6 +356,16 @@ export default function TailInput({
   const [slashIdx, setSlashIdx] = useState(0);
   // 鼠标悬停项：浮条显示完整 /name — description；只在离开菜单时清空，项间移动直接换内容不闪。
   const [slashHover, setSlashHover] = useState<number | null>(null);
+  // 面板默认锚在编辑行上方；上方放不下且下方空间更大时翻转到编辑行下方（.is-below），
+  // 菜单限高也按所在侧可用空间算，避免被 .scroll 上/下沿裁剪。量测在下方 placement effect。
+  const [slashBelow, setSlashBelow] = useState(false);
+  const [slashMenuMaxH, setSlashMenuMaxH] = useState<number | null>(null);
+  const slashBelowRef = useRef(false);
+  const slashMenuMaxHRef = useRef<number | null>(null);
+  // 落位会话锁：打开瞬间定侧后整段会话不翻转（防打字过滤使菜单变矮又翻回上方、再被裁剪），关面板时解除。
+  const slashPlacedRef = useRef(false);
+  const editorSlotRef = useRef<HTMLDivElement>(null);
+  const slashPopoverRef = useRef<HTMLDivElement>(null);
   // /compact + 空格：下拉/补全切到二级子命令（soft / snapshot），而非顶层命令名。
   const [compactMode, setCompactMode] = useState(false);
   useEffect(() => {
@@ -914,48 +924,117 @@ export default function TailInput({
   // 悬浮条取当前 hover 项的完整描述；行内 ghost 已改由 ProseMirror widget 贴光标渲染。
   const hoverCmd = slashHover !== null ? filteredCmds[slashHover] : undefined;
 
+  // 面板落位：以编辑行 rect 对 .scroll 视口（无滚动容器时对窗口）的上下可用空间比，
+  // 需要高度 = 菜单自然高（scrollHeight 不受当前限高影响，防限高→误判够高→解除限高振荡）
+  // + 悬停条预留（打开时 hover 多半未出现，按至少一行预留，hover 后直接按实际高缩限高）+ 6px 间距；
+  // 上方放不下且下方更宽才翻到下方。打开瞬间定侧后会话锁死整段不翻转——打字过滤会让菜单
+  // 由满高变一两项，若每键重判就会上方/下方来回跳还会迎头撞回被裁剪的上沿；会话中只重算
+  // 限高（选中侧空间减悬停条实际高/间距/8px 边距，钳 [64, 240]），关面板在下方 effect 解除锁。
+  // useLayoutEffect 量测在绘制前纠正，无闪烁；打字（slashQuery 变）、hover 项变都重测限高，
+  // resize / 滚动由监听补测（编辑行被滚出/滚入视口时可用空间会变，但不换侧）。
+  const measureSlashPlacement = useCallback(() => {
+    const slot = editorSlotRef.current;
+    const pop = slashPopoverRef.current;
+    if (!slot || !pop) return;
+    const menu = pop.querySelector<HTMLElement>(".slash-menu");
+    if (!menu) return;
+    const anchor = slot.getBoundingClientRect();
+    const scroller = slot.closest(".scroll");
+    const bound = scroller ? scroller.getBoundingClientRect() : null;
+    const topBound = bound ? bound.top : 0;
+    const bottomBound = bound ? bound.bottom : window.innerHeight;
+    const tip = pop.querySelector<HTMLElement>(".slash-hover-tip");
+    const tipH = tip ? tip.offsetHeight + 4 : 0;
+    const menuNatural = Math.min(240, menu.scrollHeight + (menu.offsetHeight - menu.clientHeight));
+    const spaceAbove = anchor.top - topBound;
+    const spaceBelow = bottomBound - anchor.bottom;
+    // 首次打开定侧（悬停条按实际高与一行预留取大算需要高），之后会话锁死只跟限高不换侧。
+    let below = slashBelowRef.current;
+    if (!slashPlacedRef.current) {
+      const needed = menuNatural + Math.max(tipH, 36) + 6;
+      below = spaceAbove < needed + 8 && spaceBelow > spaceAbove;
+      slashPlacedRef.current = true;
+    }
+    const avail = (below ? spaceBelow : spaceAbove) - tipH - 6 - 8;
+    const maxH = Math.round(Math.min(240, Math.max(64, avail)));
+    if (slashBelowRef.current !== below) {
+      slashBelowRef.current = below;
+      setSlashBelow(below);
+    }
+    if (slashMenuMaxHRef.current !== maxH) {
+      slashMenuMaxHRef.current = maxH;
+      setSlashMenuMaxH(maxH);
+    }
+  }, []);
+  useLayoutEffect(() => {
+    if (!slashOpen) {
+      // 关面板解除落位锁并复位到默认上方：下次打开按新位置重新定侧（同一次打开内不跳）。
+      slashPlacedRef.current = false;
+      if (slashBelowRef.current) {
+        slashBelowRef.current = false;
+        setSlashBelow(false);
+      }
+      if (slashMenuMaxHRef.current !== null) {
+        slashMenuMaxHRef.current = null;
+        setSlashMenuMaxH(null);
+      }
+      return;
+    }
+    if (filteredCmds.length > 0) measureSlashPlacement();
+  }, [slashOpen, filteredCmds, hoverCmd, slashQuery, measureSlashPlacement]);
+  useEffect(() => {
+    if (!slashOpen || filteredCmds.length === 0) return;
+    window.addEventListener("resize", measureSlashPlacement);
+    window.addEventListener("scroll", measureSlashPlacement, true);
+    return () => {
+      window.removeEventListener("resize", measureSlashPlacement);
+      window.removeEventListener("scroll", measureSlashPlacement, true);
+    };
+  }, [slashOpen, filteredCmds.length, measureSlashPlacement]);
+
   return (
     <TailImageCtx.Provider value={retryValue}>
       <div className="tail-input" onClick={handleWrapClick}>
-        <div className="tail-editor-slot">
+        <div className="tail-editor-slot" ref={editorSlotRef}>
           <EditorContent editor={editor} />
-        </div>
-        {slashOpen && filteredCmds.length > 0 && (
-          <div className="slash-popover">
-            {hoverCmd && (
-              <div className="slash-hover-tip">
-                {labelOf(hoverCmd)}
-                {hoverCmd.description ? ` — ${hoverCmd.description}` : ""}
+          {slashOpen && filteredCmds.length > 0 && (
+            <div ref={slashPopoverRef} className={`slash-popover${slashBelow ? " is-below" : ""}`}>
+              {hoverCmd && (
+                <div className="slash-hover-tip">
+                  {labelOf(hoverCmd)}
+                  {hoverCmd.description ? ` — ${hoverCmd.description}` : ""}
+                </div>
+              )}
+              <div
+                className="slash-menu"
+                role="listbox"
+                aria-label="斜杠命令"
+                onMouseLeave={() => setSlashHover(null)}
+                style={slashMenuMaxH !== null ? { maxHeight: slashMenuMaxH } : undefined}
+              >
+                {filteredCmds.map((c, i) => (
+                  <button
+                    key={c.name}
+                    role="option"
+                    aria-selected={i === clampedSlashIdx}
+                    className={`slash-item${i === clampedSlashIdx ? " is-active" : ""}`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => completeSlash(c.name)}
+                    onMouseEnter={() => {
+                      slashIdxRef.current = i;
+                      setSlashIdx(i);
+                      setSlashHover(i);
+                    }}
+                    title={c.description ?? ""}
+                  >
+                    <code>{labelOf(c)}</code>
+                    {c.description && <span className="slash-desc">{c.description}</span>}
+                  </button>
+                ))}
               </div>
-            )}
-            <div
-              className="slash-menu"
-              role="listbox"
-              aria-label="斜杠命令"
-              onMouseLeave={() => setSlashHover(null)}
-            >
-              {filteredCmds.map((c, i) => (
-                <button
-                  key={c.name}
-                  role="option"
-                  aria-selected={i === clampedSlashIdx}
-                  className={`slash-item${i === clampedSlashIdx ? " is-active" : ""}`}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => completeSlash(c.name)}
-                  onMouseEnter={() => {
-                    slashIdxRef.current = i;
-                    setSlashIdx(i);
-                    setSlashHover(i);
-                  }}
-                  title={c.description ?? ""}
-                >
-                  <code>{labelOf(c)}</code>
-                  {c.description && <span className="slash-desc">{c.description}</span>}
-                </button>
-              ))}
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </TailImageCtx.Provider>
   );

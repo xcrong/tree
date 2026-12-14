@@ -169,7 +169,7 @@
 - `.msg-nav`（右侧用户消息目录）两态：默认态为 28px 窄轨只露小横条（`.msg-nav-item`＋`.msg-nav-bar`，激活项横条 accent 色加宽）；hover／`:focus-within` 展开为 220–280px 面板（panel 底＋边框＋14px 圆角＋大影环），此时才显 `.msg-nav-label` 文字、激活项标签走 accent。≤1100px 整体隐藏（`@media (max-width: 1100px)`）。
 - compact 两套：流式 `.compact-progress`（`.live-plain` 内，淡蓝底／边：`.compact-head`＋6px accent `.compact-dot`＋`.compact-body`）；历史 `.compact-history`（虚线边卡：`.compact-history-head`（`.compact-history-dot／summary／chev`）＋`.compact-history-body／snapshot／path`）。
 - `codemode-*` 专区（toolrun 内 codemode 工具展开正文，code 与 output 上下分区、容器复用 terminal 暗面 token）：`.codemode-code-wrap`（边框暗面）＋顶部 `.codemode-label`（js 角标）＋`.codemode-code`（term-fg 等宽 12px，限高 240px 内滚）。
-- `slash-*` 菜单（尾输入 `/ ` 命令）：`.slash-popover` 定位容器＋`.slash-hover-tip` 悬停提示＋`.slash-menu` 菜单面；`.slash-item`（文字 `var(--tree-text-primary)`，`.is-active` 淡蓝底，内 `code` 等宽、`.slash-desc` dim 省略）；未补全残影 `.slash-inline-ghost`（`-suffix`／`-desc`）。
+- `slash-*` 菜单（尾输入 `/ ` 命令）：`.slash-popover` 定位容器（锚编辑行，默认上方；空间不足且下方更宽时 `.is-below` 翻到编辑行下方，悬停条随之到菜单下方，菜单限高由 `TailInput` 按所在侧可用空间量测下发；落位在打开瞬间定死、整段会话不翻转（仅限高跟随），关面板才解除）＋`.slash-hover-tip` 悬停提示＋`.slash-menu` 菜单面；`.slash-item`（文字 `var(--tree-text-primary)`，`.is-active` 淡蓝底，内 `code` 等宽、`.slash-desc` dim 省略）；未补全残影 `.slash-inline-ghost`（`-suffix`／`-desc`）。
 
 ## 4. 页面规范（三段式）
 
