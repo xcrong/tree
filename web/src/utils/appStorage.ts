@@ -12,7 +12,7 @@ export const SIDEBAR_KEY = "tree.sidebarOpen";
 // 侧栏展开宽度（px）：拖拽把手改宽后落盘，非法值回默认 260（见 Sidebar.clampSidebarWidth）。
 export const SIDEBAR_WIDTH_KEY = "tree.sidebarWidth";
 
-// 输入框内置斜杠命令：允许前导空白（开头空格不再被剥除，仍要能触发）。
+// 编辑器内置斜杠命令：允许前导空白（开头空格不再被剥除，仍要能触发）。
 // /new 后跟空白+参数一律忽略（大小写敏感）；/compact 大小写不敏感。
 // 判定前首个 text 块已 trim，^\s* 兼容 trim 之外的空白/缩进写法。
 export const RE_BUILTIN_NEW = /^\s*\/new(?:\s|$)/;

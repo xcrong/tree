@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
@@ -56,9 +56,15 @@ function splitInput(s: string): string[] {
 export default function TerminalView({
   threadId,
   active,
+  onInsertToThread,
+  onSendToThread,
 }: {
   threadId: string;
   active: boolean;
+  // 右键菜单：把选中文本插进该 Thread 的编辑器草稿 / 直接提交一条 Thread 消息。
+  // xterm 只管渲染，文本经回调出终端组件（不感知草稿与发送通道）。
+  onInsertToThread?: (text: string) => void;
+  onSendToThread?: (text: string) => void;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -71,6 +77,27 @@ export default function TerminalView({
   const [exited, setExited] = useState<{ code: number; error: string } | null>(null);
   const [connState, setConnState] = useState<ConnState>("connecting");
   const [readOnly, setReadOnly] = useState(false);
+  // 右键菜单快照：坐标已夹到视口内，text 是右击那刻的选中（菜单点按后选区可能已变）。
+  const [menu, setMenu] = useState<{ x: number; y: number; text: string } | null>(null);
+
+  const closeMenu = () => setMenu(null);
+  const handleContextMenu = (e: MouseEvent) => {
+    e.preventDefault();
+    const text = termRef.current?.getSelection() ?? "";
+    setMenu({
+      x: Math.min(e.clientX, window.innerWidth - 196),
+      y: Math.min(e.clientY, window.innerHeight - 156),
+      text,
+    });
+  };
+  useEffect(() => {
+    if (!menu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenu(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menu]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -354,9 +381,62 @@ export default function TerminalView({
           ? "其他端正在输入（只读）"
           : "";
 
+  const hasSelection = (menu?.text.trim() ?? "") !== "";
+  const menuAction = (fn?: (text: string) => void) => () => {
+    if (menu && fn) fn(menu.text);
+    setMenu(null);
+  };
+
   return (
-    <div className="terminal-pane">
+    <div className="terminal-pane" onContextMenu={handleContextMenu}>
       <div ref={hostRef} className="terminal-host" />
+      {menu && (
+        <>
+          <div
+            className="term-menu-backdrop"
+            onClick={closeMenu}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              closeMenu();
+            }}
+          />
+          <div className="term-context-menu" style={{ left: menu.x, top: menu.y }} role="menu">
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!hasSelection}
+              onClick={() => {
+                const text = menu.text;
+                if (navigator.clipboard) {
+                  void navigator.clipboard.writeText(text).catch((e: unknown) => {
+                    log.warn("terminal.copy_failed", "复制终端选中文本失败 thread=" + threadId, e);
+                  });
+                }
+                closeMenu();
+              }}
+            >
+              复制选中文本
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!hasSelection || !onInsertToThread}
+              onClick={menuAction(onInsertToThread)}
+            >
+              插入到 Thread 编辑器
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!hasSelection || !onSendToThread}
+              onClick={menuAction(onSendToThread)}
+            >
+              发送到 Thread
+            </button>
+            {!hasSelection && <div className="term-context-menu-hint">先在终端里选中文本，再右键发送</div>}
+          </div>
+        </>
+      )}
       {showStatus && (
         <div className="terminal-foot">
           <span>{statusText}</span>

@@ -185,7 +185,7 @@ function swapDoc(ed: Ed, draft: Doc | undefined): void {
 // 后端可存形态：只留文本段 + 已上传图片（有 attId 才重载得了）；
 // 没传完/失败的本地 blob 图重载也恢复不了 File，直接丢掉（内存草稿仍留着等上传完再存）。
 // 空文档回 null（=清掉后端草稿）。
-function toPersistableDoc(doc: Doc | undefined): Doc | null {
+export function toPersistableDoc(doc: Doc | undefined): Doc | null {
   if (!doc || !hasBlocks(doc)) return null;
   const kept: DocNode[] = [];
   for (const n of doc.content ?? []) {
@@ -666,7 +666,7 @@ export default function TailInput({
     ],
     content: "",
     editorProps: {
-      attributes: { class: "tail-editor", "aria-label": "给 agent 的输入" },
+      attributes: { class: "tail-editor", "aria-label": "Thread 编辑器" },
       handleKeyDown: (view, event) => {
         if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
           event.preventDefault();

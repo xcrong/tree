@@ -5,6 +5,8 @@ import GitDiffView from "./components/GitDiffView";
 import MainTabs from "./components/MainTabs";
 import Settings from "./components/Settings";
 import TerminalView from "./components/TerminalView";
+import { toPersistableDoc } from "./components/TailInput";
+import { tailDrafts, terminalMessageText } from "./components/tailDrafts";
 import StatusBar from "./components/StatusBar";
 import type { Branch, ContextInfo, DefaultsInfo, GitStatusInfo, ProviderInfo, StatusInfo, Thread } from "./types";
 import {
@@ -28,6 +30,7 @@ import {
   listProviders,
   pickNativeDir,
   promptThread,
+  saveThreadDraft,
   steerThread,
   switchProvider,
   toErrorMessage,
@@ -821,6 +824,37 @@ export default function App() {
     [selected, sending, stopping, setLiveMap, activeBranch, handleCreate],
   );
 
+  // 终端选中 -> Thread：插入 = 进该 Thread 的编辑器草稿（内存+后端各存一份）并切过去，留空给用户加指令；
+  // 直接发送走同一 handleSend（空闲 prompt、跑中 steer），正忙发不出去时回落到插入，选中文本绝不丢。
+  const handleInsertTerminalText = useCallback(
+    (raw: string) => {
+      if (!selectedThreadId) return;
+      const message = terminalMessageText(raw);
+      if (message === "") return;
+      const doc = tailDrafts.appendText(selectedThreadId, message);
+      void saveThreadDraft(selectedThreadId, toPersistableDoc(doc) as unknown as Record<string, unknown> | null).catch(
+        (e: unknown) => {
+          log.warn(
+            "app.terminal_insert_draft_save_failed",
+            "终端选中插入草稿落盘失败（内存草稿仍在，切回 Thread 可见）thread=" + selectedThreadId,
+            e,
+          );
+        },
+      );
+      setTabsByThread((prev) => activateTab(prev, selectedThreadId, "thread"));
+    },
+    [selectedThreadId],
+  );
+  const handleSendTerminalText = useCallback(
+    async (raw: string) => {
+      const message = terminalMessageText(raw);
+      if (message === "") return;
+      const ok = await handleSend([{ kind: "text", text: message }]);
+      if (!ok) handleInsertTerminalText(raw);
+    },
+    [handleSend, handleInsertTerminalText],
+  );
+
   // 底栏停止：只停选中 Thread/SubThread（后端主 ID 连带子 cancelDFS，子只自身）。
   // 跑中删保护不受影响（DELETE 仍 409）。
   const handleStop = useCallback(async () => {
@@ -964,7 +998,12 @@ export default function App() {
               key={`${selectedThreadId}:${id}`}
               className={visible ? "terminal-area" : "terminal-area hidden"}
             >
-              <TerminalView threadId={selectedThreadId} active={visible} />
+              <TerminalView
+                threadId={selectedThreadId}
+                active={visible}
+                onInsertToThread={handleInsertTerminalText}
+                onSendToThread={handleSendTerminalText}
+              />
             </div>
           );
         })}

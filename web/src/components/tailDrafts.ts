@@ -33,6 +33,48 @@ export function paragraphText(node: DocNode): string {
   return s.trimEnd();
 }
 
+const TERMINAL_TEXT_MAX_LINES = 200;
+const TERMINAL_TEXT_MAX_CHARS = 12000;
+
+// 终端选中文本进 Thread 前的规整：统一换行、去首尾空行；过长只留头尾各半
+// （命令在头部、报错多在尾部，中间省略并标注，免得整段日志灌爆一条消息）。
+export function prepareTerminalText(raw: string): string {
+  const lines = raw.replace(/\r\n?/g, "\n").split("\n");
+  while (lines.length > 0 && lines[0].trim() === "") lines.shift();
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
+  let kept = lines;
+  if (lines.length > TERMINAL_TEXT_MAX_LINES) {
+    const half = TERMINAL_TEXT_MAX_LINES / 2;
+    kept = [
+      ...lines.slice(0, half),
+      `…（中间 ${lines.length - TERMINAL_TEXT_MAX_LINES} 行已省略）`,
+      ...lines.slice(-half),
+    ];
+  }
+  let text = kept.join("\n");
+  if (text.length > TERMINAL_TEXT_MAX_CHARS) {
+    text = text.slice(0, TERMINAL_TEXT_MAX_CHARS) + "\n…（选中内容过长，已截断）";
+  }
+  return text;
+}
+
+// 终端文本 -> 发进 Thread 的一条消息：围栏包住输出，免得日志里的 markdown 被当正文结构误读。
+export function terminalMessageText(raw: string): string {
+  const text = prepareTerminalText(raw);
+  return text === "" ? "" : "终端输出：\n```text\n" + text + "\n```";
+}
+
+// 整段文本收成一个段落：行间用 hardBreak，paragraphText 提交时还原 \n，
+// 仍是一块文本（逐行开段会拆成 N 个 text 块）。
+function textParagraph(text: string): DocNode {
+  const content: DocNode[] = [];
+  text.split("\n").forEach((line, i) => {
+    if (i > 0) content.push({ type: "hardBreak" });
+    if (line !== "") content.push({ type: "text", text: line });
+  });
+  return { type: "paragraph", content };
+}
+
 // 有实质内容才算草稿：非空段落或图片块；全是空段落即视为空文档。
 export function hasBlocks(doc: Doc): boolean {
   const content = Array.isArray(doc.content) ? doc.content : [];
@@ -78,6 +120,21 @@ export class TailDraftStore {
 
   load(threadId: string): Doc | undefined {
     return this.docs.get(threadId);
+  }
+
+  // 把外部文本（如终端选中）追加进该 Thread 草稿并回该份文档（供调用方落盘）：
+  // 已有实质内容先空一段隔开，追加段恒为一个段落节点。
+  // 追加恒在末尾：可编辑的只有尾块草稿，提交即封存成历史、不可更改——任何插入只能进尾部，绝不回写已提交的历史块。
+  appendText(threadId: string, text: string): Doc {
+    const prev = this.load(threadId);
+    const content: DocNode[] = prev?.content ? [...prev.content] : [];
+    if (content.length > 0 && hasBlocks({ type: "doc", content })) {
+      content.push({ type: "paragraph", content: [] });
+    }
+    content.push(textParagraph(text));
+    const doc: Doc = { type: "doc", content };
+    this.save(threadId, doc);
+    return doc;
   }
 
   // 丢草稿并释放该 thread 名下全部本地图片资源（发送成功后清场）。

@@ -726,7 +726,7 @@ export function rollback(): Promise<UpdateResult> {
   return reqTimeout<UpdateResult>("/api/rollback", { method: "POST" }, 5 * 60 * 1000);
 }
 
-// 斜杠命令列表：GET /api/threads/{id}/commands，供输入框 / 补全（只读）。
+// 斜杠命令列表：GET /api/threads/{id}/commands，供编辑器 / 补全（只读）。
 // 后端按工作区去重排序；失败抛后端 {error} 原文，调用方降级隐藏补全。
 export function listCommands(id: string): Promise<CommandInfo[]> {
   return req<unknown[]>(`/api/threads/${encodeURIComponent(id)}/commands`).then((list) =>
