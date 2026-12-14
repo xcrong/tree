@@ -707,7 +707,7 @@ export default function StatusBar({
           <span className={`status-dot ${dotCls}`}>
             <StatusBlock status={dotStatus(dotCls)} />
           </span>
-          {!isIdle && <span className="status-item dim">{backendText}</span>}
+          {!isIdle && <span className="status-item dim status-backend">{backendText}</span>}
         </span>
         {canStop ? (
           <button

@@ -146,7 +146,7 @@
 
 ### 3.7 StatusBar（统一底栏，全宽沉底）
 
-`footer.statusbar` 全宽（`grid-column: 1 / -1`），左信息右操作：左侧 `.status-left` 放后端状态方块（空闲只留方块不占文案，running/失败等才显文字）＋ `.status-path` 当前Thread工作区路径（等宽小字、超长省略、悬停看全路径；点路径走 `button` 点击复制（路径常驻不消失，成功在路径旁短显「已复制」、失败显「复制失败，点击重试」后 1800ms 收起））＋ `.status-item.dim` 的 usage；右侧 `.status-right` 放 provider／model 组合 `select`（文案 `provider / model`，默认项 `provider / （默认）`）＋主题图标按钮＋设置齿轮（同尺寸 `.status-icon-btn` 28px 盒装 16px SVG：主题 ☀太阳／月亮／显示器循环浅色／深色／跟随系统，设置齿轮 SVG）。
+`footer.statusbar` 全宽（`grid-column: 1 / -1`），左信息右操作：左侧 `.status-left` 放后端状态方块（空闲只留方块不占文案，running/失败等才显文字，文字走 `.status-backend` 定宽 8em 槽位＋省略号，全文在 `title`——瞬时文案宽度若随内容变会把右侧停止钮／路径／git／容量树整排推着左右跳）＋ `.status-path` 当前Thread工作区路径（等宽小字、超长省略、悬停看全路径；点路径走 `button` 点击复制（路径常驻不消失，成功在路径旁短显「已复制」、失败显「复制失败，点击重试」后 1800ms 收起））＋ `.status-item.dim` 的 usage；右侧 `.status-right` 放 provider／model 组合 `select`（文案 `provider / model`，默认项 `provider / （默认）`）＋主题图标按钮＋设置齿轮（同尺寸 `.status-icon-btn` 28px 盒装 16px SVG：主题 ☀太阳／月亮／显示器循环浅色／深色／跟随系统，设置齿轮 SVG）。
 `.status-dot`：16×16 居中容器（同 `.dot`，不设 background），内嵌 `StatusBlock`。`dotCls` 四值仍在组件内映射到七态——`ok→succeeded`／`busy→running`／`err→failed`／`off→pending`（只做展示映射，不改取值逻辑）；`.status-dot.ok／busy／err／off` 保留为语义钩子。
 
 上下文容量树 `ContextTree`（`StatusBar.tsx`，类族 `ctx-*`）：底栏小树 `.ctx-tree`（`.ctx-tree-wrap` / `.ctx-tree-btn` / `.ctx-tree-svg` 及 `.ctx-tree-body／hi／lo／trunk*／ground／outline*`，叶色走 `--tree-px-leaf*`、地走 `--tree-px-grass`）＋百分数字 `.ctx-tree-pct`；悬停／聚焦展开 `.ctx-panel`（320px 面板：`.ctx-panel-top／bottom／line(.strong/.warn)` 与容量条 `.ctx-bars／ctx-bar-row／label／track／fill／num`）。分级染色：`.ctx-tree.warn`／`.danger` 只染叶面（body／hi／lo 及叶 outline 改状态色），树干与地面不染；`.unknown` 时整树 SVG 降透明（`opacity .45`）、百分比数字降为 `--tree-text-faint`。焦点例外：`.ctx-tree-btn:focus-visible` 为 1px inset outline。

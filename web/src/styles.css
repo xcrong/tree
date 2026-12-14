@@ -436,6 +436,10 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .status-right { display: flex; gap: var(--tree-space-2); align-items: center; margin-left: auto; flex-shrink: 0; }
 .status-item { display: flex; gap: var(--tree-space-2); align-items: center; min-width: 0; }
 .status-item.dim { color: var(--tree-text-dim); white-space: nowrap; }
+/* 后端瞬时文案定宽槽位：文案宽度随 tool/running/失败在运行期反复变化，若按内容撑宽会把
+ * 右侧停止钮/路径/git/容量树整排推来推去；定宽 + 省略号让槽位恒定，全文仍在 title。
+ * display:block 是必须的——.status-item 为 flex 时 text-overflow 落在匿名 flex 项上不生效。 */
+.status-backend { display: block; flex: 0 0 auto; width: 8em; overflow: hidden; text-overflow: ellipsis; }
 /* 底栏状态位：16px 方块容器；ok／busy／err／off 仍是 StatusBar 挂类的语义钩子（契约不变），
  * 但不再设 background —— 色与形一律由 StatusBlock 出。 */
 .status-dot { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex-shrink: 0; }
