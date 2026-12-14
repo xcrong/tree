@@ -324,11 +324,15 @@ func (e *Engine) runCodemodeInner(ctx context.Context, threadID, argsJSON string
 				return finish(tools.Result{Output: codemodeWithPartial(col.output(), fmt.Sprintf("codemode: interrupted: %v", ie.Value())), IsErr: true})
 			}
 		}
-		// 模板字符串里的裸反引号（常见于 Go struct tag）是最高频的 SyntaxError：
-		// 这里点名 hint，引导模型转义或改用单调直写，而不是反复重试同一写法。
+		// 裸 shell 当 JS 是另一类高频 SyntaxError（如 git status 直接塞 code）：
+		// 先分流 shell 再提示反引号，否则 backtick hint 文不对题把人带偏。
 		msg := fmt.Sprintf("codemode: %v", runErr)
 		if strings.Contains(msg, "SyntaxError") {
-			msg += " [hint: JS template literals cannot contain raw backticks (e.g. Go struct tags); escape each as \\` or use a single direct edit/write call]"
+			if codemodeLooksLikeShell(in.Code) {
+				msg += " [hint: code MUST be JS, not shell; wrap shell like await tools.exec({cmd:\"git status --short\"}) or call exec directly instead of codemode]"
+			} else {
+				msg += " [hint: JS template literals cannot contain raw backticks (e.g. Go struct tags); escape each as \\` or use a single direct edit/write call]"
+			}
 		}
 		return finish(tools.Result{Output: codemodeWithPartial(col.output(), msg), IsErr: true})
 	}
@@ -891,6 +895,38 @@ func codemodeWithPartial(partial, msg string) string {
 		return msg
 	}
 	return partial + "\n[" + msg + "]"
+}
+
+// codemodeLooksLikeShell 识别裸 shell 误塞 code：不含 tools./await 等 JS 痕迹，
+// 却以常见 shell 动词开头或带 shell 管道符。只用于 SyntaxError 分流 hint，不拦正常 JS。
+func codemodeLooksLikeShell(code string) bool {
+	t := strings.TrimSpace(code)
+	if t == "" {
+		return false
+	}
+	if strings.Contains(t, "tools.") || strings.Contains(t, "await ") || strings.Contains(t, "text(") || strings.Contains(t, "console.") {
+		return false
+	}
+	// $ 开头或 shebang 几乎必是 shell 粘贴。
+	if strings.HasPrefix(t, "$") || strings.HasPrefix(t, "#!") {
+		return true
+	}
+	first := t
+	if i := strings.IndexAny(t, " \t\r\n;|&"); i >= 0 {
+		first = t[:i]
+	}
+	first = strings.TrimLeft(first, "$")
+	switch first {
+	case "git", "ls", "cd", "cat", "echo", "grep", "go", "bun", "npm", "node",
+		"mkdir", "rm", "cp", "mv", "touch", "chmod", "make", "docker", "kubectl",
+		"curl", "wget", "tar", "zip", "unzip", "find", "sed", "awk", "ps", "kill":
+		return true
+	}
+	// 无 JS 痕迹却带 shell 管道/链符，大概率是整行 shell。
+	if strings.Contains(t, " | ") || strings.Contains(t, "&&") || strings.Contains(t, "--short") {
+		return true
+	}
+	return false
 }
 
 // codemodeExport converts a JS value to plain Go via sobek's Export; the

@@ -141,13 +141,13 @@ func NewRegistry() *Registry {
 	// 本处再抄一份 TS 副本必然与 section 漂移，故禁止手写副本（section 是唯一真相源）。
 	r.Register(ToolDef{
 		Name:        "codemode",
-		Description: "Run a JS snippet combining many tool calls in one round trip: code is a JS async function body (top-level await and return allowed), nested results stay inside the snippet and only text()/console/return output comes back (throw Error to fail, exit(value) to stop early; if the script emits nothing, nested results are joined and returned). No fs/network/timers/event loop; codemode/spawn inside the snippet are rejected. The full JS surface (tools.* declarations, store/load, and discovery globals ALL_TOOLS/api/searchTools/describeTool/describeNamespace) is rendered in the <codemode> section of the system prompt from the registry schemas — see that section for callable tools and globals.",
+		Description: "Run a JS snippet combining many tool calls in one round trip: code MUST be JS (an async function body, top-level await and return allowed), NEVER raw shell. To run shell inside, wrap it like await tools.exec({cmd:\"git status --short\"}); to run one shell command prefer exec directly instead of codemode. Nested results stay inside the snippet and only text()/console/return output comes back (throw Error to fail, exit(value) to stop early; if the script emits nothing, nested results are joined and returned). No fs/network/timers/event loop; codemode/spawn inside the snippet are rejected. The full JS surface (tools.* declarations, store/load, and discovery globals ALL_TOOLS/api/searchTools/describeTool/describeNamespace) is rendered in the <codemode> section of the system prompt from the registry schemas — see that section for callable tools and globals.",
 		ReadOnly:    false,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"code": map[string]any{"type": "string", "description": "JS snippet body; top-level await/return allowed; see the <codemode> system section for callable tools and globals"},
+				"code": map[string]any{"type": "string", "description": "JS snippet body, NEVER raw shell (wrap shell like await tools.exec({cmd:\"git status --short\"})); top-level await/return allowed; see the <codemode> system section for callable tools and globals"},
 			},
 			"required": []string{"code"},
 		},
