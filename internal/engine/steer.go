@@ -19,6 +19,9 @@ import (
 // 校验在追加前做，输入非法不落盘、不影响跑中 turn。
 // 跑中可连发：多条 steer 各自追加，在同一迭代边界一并被下一请求带上。
 func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error) {
+	if e.restarting.Load() {
+		return "", fmt.Errorf("服务正在更新重启，请稍后重试")
+	}
 	textLen := 0
 	for _, in := range inputs {
 		if in.Kind == "text" {

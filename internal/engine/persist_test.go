@@ -13,7 +13,7 @@ import (
 )
 
 // 新 Engine 裸建：storeDir 为空时落盘 no-op，照常跑。
-// Create→Sync→新 Engine→Load：会话全在，idSeq 不回绕，running 按 pending 恢复。
+// Create→Sync→新 Engine→Load：会话全在，idSeq 不回绕，running 按 interrupted 恢复待续跑。
 func TestPersistRoundTripAndIDSeq(t *testing.T) {
 	dir := t.TempDir()
 	e1 := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
@@ -63,8 +63,8 @@ func TestPersistRoundTripAndIDSeq(t *testing.T) {
 	if len(subs) != 1 || subs[0].ID != "th_2" {
 		t.Fatalf("恢复子会话数量/排序错误: %+v", subs)
 	}
-	if all[0].Status != session.StatusPending {
-		t.Fatalf("running 重启后应按 pending 恢复，实际 %s", all[0].Status)
+	if all[0].Status != session.StatusInterrupted {
+		t.Fatalf("running 重启后应标 interrupted 待续跑，实际 %s", all[0].Status)
 	}
 	if _, ok := e2.GetSubThread(c.ID); !ok {
 		t.Fatalf("GetSubThread(%s) 应命中（复用现有接口恢复）", c.ID)

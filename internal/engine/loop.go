@@ -27,6 +27,10 @@ type Engine struct {
 	running    map[string]bool
 	locks      map[string]*sync.Mutex
 	cancels    map[string]context.CancelFunc
+	// restarting 为 true 时（线上 bin 更新重启收尾，见 restart.go PrepareRestart）：
+	// 新 prompt/steer/spawn 一律拒，取消落 interrupted 而非 cancelled，
+	// 子唤醒父只追加 done 不起新 loop，保证 syscall.Exec 前盘面干净。
+	restarting atomic.Bool
 	repoLocks  map[string]*sync.RWMutex // key 恒为 thread:ID，每 thread 独立一把，不跨 thread 共享
 
 	provider providers.Provider
@@ -598,6 +602,9 @@ func (e *Engine) prepareTurnLocked(op, threadID string, isSub bool, ws []session
 // image 块逐个经 OpenAttachment 反查 mime，非法直接中文错（400 口径含附件/图片）；
 // Thread/SubThread 双分支追加 user 消息，成功走现有 saveThreadLocked/runLoop 路。
 func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error) {
+	if e.restarting.Load() {
+		return "", fmt.Errorf("服务正在更新重启，请稍后重试")
+	}
 	textLen := 0
 	for _, in := range inputs {
 		if in.Kind == "text" {

@@ -331,6 +331,13 @@ func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, trunc
 }
 
 func (e *Engine) finishCancel(threadID string) {
+	// 重启收尾取消不是用户取消：落 interrupted 待新进程续跑，不落 cancelled（语义：没做完，非放弃）。
+	if e.restarting.Load() {
+		slog.Info("runLoop 重启收尾中断", "thread", threadID)
+		e.setStatus(threadID, session.StatusInterrupted)
+		e.bus.Publish(transport.Event{Type: transport.EventThreadInterrupted, ThreadID: threadID})
+		return
+	}
 	slog.Warn("runLoop 会话取消", "thread", threadID)
 	e.setStatus(threadID, session.StatusCancelled)
 	e.bus.Publish(transport.Event{Type: transport.EventThreadInterrupted, ThreadID: threadID})

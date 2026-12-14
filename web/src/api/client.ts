@@ -208,7 +208,7 @@ function toThread(raw: unknown): Thread {
       : {}),
     kind: pickEnum("thread.kind", r.kind, ["worker", "scout", "reviewer"] as const, "worker"),
     title: asString(r.title),
-    status: pickEnum("thread.status", r.status, ["pending", "running", "awaiting_approval", "succeeded", "failed", "cancelled", "archived"] as const, "pending"),
+    status: pickEnum("thread.status", r.status, ["pending", "running", "awaiting_approval", "succeeded", "failed", "cancelled", "interrupted", "archived"] as const, "pending"),
     children: kids.filter((x: unknown): x is string => typeof x === "string"),
     // 摘要接口无 messages：缺失即摘要态，不兜底 []（[] 只表示全量拉回的空会话）。
     ...(Array.isArray(r.messages) ? { messages: r.messages.map(toMessage) } : {}),

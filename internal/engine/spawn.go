@@ -202,6 +202,9 @@ func (e *Engine) llmTitle(ctx context.Context, first string, prov providers.Prov
 // 子模型单来源：设置工种值，空继承父主模型。此处不接受显式透传。
 // 返回子会话快照 + 新 turn 的 taskID。
 func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task string, kind session.ThreadKind) (session.SubThread, string, error) {
+	if e.restarting.Load() {
+		return session.SubThread{}, "", fmt.Errorf("服务正在更新重启，请稍后重试")
+	}
 	if strings.TrimSpace(task) == "" {
 		return session.SubThread{}, "", fmt.Errorf("spawn requires a task param")
 	}
@@ -402,11 +405,17 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 		slog.Warn("wakeParent 丢弃：父工种为空", "child", childID, "parent", parentID)
 		return
 	}
-	if e.running[parentID] {
+	// 父跑中、或进程正在更新重启收尾：只落 done 不起新 loop（重启收尾起的 loop 会被 Exec 半路掐死且状态回滚）。
+	if e.running[parentID] || e.restarting.Load() {
 		p2.Messages = append(p2.Messages, stampMsg(session.Message{
 			Role:   "user",
 			Blocks: []session.Block{{Kind: "done", Name: childID, Text: wake}},
 		}))
+		// 重启收尾且父未在跑：done 无须等新进程续跑入口——标 interrupted，ResumeInterrupted 见尾部 done 起 loop。
+		// 父在跑时不标：其 loop 的 finishCancel/收尾标记会处理，且成功收尾须能覆盖为 succeeded。
+		if e.restarting.Load() && !e.running[parentID] {
+			p2.Status = session.StatusInterrupted
+		}
 		e.saveThreadLocked(p2)
 		e.mu.Unlock()
 		slog.Info("wakeParent 父跑中已追加", "child", childID, "parent", parentID)

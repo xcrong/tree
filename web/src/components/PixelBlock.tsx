@@ -98,6 +98,8 @@ const STATUS: Record<Status, Block> = {
   pending: { w: 8, h: 8, rects: HOLLOW_4 },
   // cancelled：形状同 pending，语义靠外层 aria-label 区分
   cancelled: { w: 8, h: 8, rects: HOLLOW_4 },
+  // interrupted：被重启打断待续跑，同 cancelled 空心框，恢复完成即变 running→终态
+  interrupted: { w: 8, h: 8, rects: HOLLOW_4 },
   // archived：空心框整块压暗
   archived: {
     w: 8,

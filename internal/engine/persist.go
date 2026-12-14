@@ -82,7 +82,8 @@ func (e *Engine) ListSubThreads(includeArchived bool) []session.SubThread {
 // includeArchived=false 默认跳过已归档（侧栏默认隐藏同口径）；true 查全量。
 // 坏目录整目录跳过（store 层已定）；已删=目录没了，LoadAll 见不到即跳过。
 // nextThreadID 是 Add(1) 后用值，故存 max 即可让新会话=th_{max+1}；
-// 上次 running 的会话已随进程死亡，统一按 pending 恢复，避免重启后“假跑中”。
+// 上次 running 的会话已随进程死亡，统一标 interrupted 待 ResumeInterrupted 按尾部形状修复后续跑
+// （不按 pending：pending 分不清“从未启动”与“被重启打断”，续跑标记会丢）。
 func (e *Engine) LoadThreads(includeArchived bool) error {
 	e.mu.Lock()
 	dir := e.storeDir
@@ -103,7 +104,7 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 			continue
 		}
 		if t.Status == session.StatusRunning {
-			t.Status = session.StatusPending
+			t.Status = session.StatusInterrupted
 		}
 		cp := t
 		e.threads[cp.ID] = &cp
@@ -117,7 +118,7 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 			continue
 		}
 		if s.Status == session.StatusRunning {
-			s.Status = session.StatusPending
+			s.Status = session.StatusInterrupted
 		}
 		cp := s
 		e.subThreads[cp.ID] = &cp

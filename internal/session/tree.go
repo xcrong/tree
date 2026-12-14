@@ -103,6 +103,7 @@ const (
 	StatusSucceeded        Status = "succeeded"
 	StatusFailed           Status = "failed"
 	StatusCancelled        Status = "cancelled"
+	StatusInterrupted      Status = "interrupted" // 进程重启打断：turn 未收尾，恢复时按尾部形状修复后续跑（见 engine.ResumeInterrupted）
 	StatusArchived         Status = "archived"
 )
 

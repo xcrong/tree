@@ -129,7 +129,12 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 	srv := transport.NewServer(eng, bus, staticDir)
 	srv.SetProviders(ctl)
 	srv.SetMCP(mcpMgr)
-	srv.SetUpdater(newUpdater(version.Version))
+	upd := newUpdater(version.Version)
+	// 线上 bin 更新重启交接：Exec 前引擎收尾标 interrupted 落盘（见 engine.PrepareRestart），
+	// 新进程 serve 前由 ResumeInterrupted 续跑被打断的 turn（见下方 Listen 成功后）。
+	upd.SetPrepareRestart(eng.PrepareRestart)
+	upd.SetAbortRestart(eng.AbortRestart)
+	srv.SetUpdater(upd)
 	// release 单二进制：内嵌 dist 兜底（磁盘 web/dist 仍优先，见 transport/static.go）。
 	if efs := webdist.EmbeddedDist(); efs != nil {
 		srv.SetEmbeddedFS(efs)
@@ -139,6 +144,9 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 		return fmt.Errorf("监听 %s 失败（端口已被占用？先关掉旧进程：lsof -iTCP:%s -sTCP:LISTEN）：%w", addr, listenPort(addr), err)
 	}
 	hs := &http.Server{Handler: srv.Handler()}
+	// 端口已占下再续跑被打断的 turn：Listen 失败（端口被占）直接退出时不白跑一轮；
+	// resolver/MCP 已在上方接好，续跑 loop 与正常 turn 同路径。
+	eng.ResumeInterrupted()
 	url := browserURL(addr)
 	slog.Info("tree serve 就绪", "url", url, "active", "见 /api/branches")
 	fmt.Printf("tree serve: %s  (自查 /api/health)\n", url)

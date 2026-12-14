@@ -75,6 +75,13 @@ type updater struct {
 	mu       sync.Mutex
 	cached   transport.UpdateInfo
 	cachedAt time.Time
+	// prepareRestart 是重启前进行中工作的收尾回调（main 注入 engine.PrepareRestart）：
+	// 取消在跑 loop、标 interrupted、Sync 落盘后才 Exec，交接给新进程 ResumeInterrupted 续跑。
+	// nil 时退化为直接重启（单测裸建路径）。
+	prepareRestart func() error
+	// abortRestart 在 doRestart 返回（unix Exec 失败、进程继续存活）时回滚收尾：
+	// 清引擎拒收标志并续跑已中断会话（main 注入 engine.AbortRestart）。nil=无回滚。
+	abortRestart func()
 }
 
 // newUpdater 组装更新器（currentVersion 传 version.Version）。
@@ -274,17 +281,42 @@ func (u *updater) Rollback(_ context.Context) (transport.UpdateResult, error) {
 	}, nil
 }
 
+// SetPrepareRestart 注入重启前收尾回调（main 组装时调一次，engine.PrepareRestart）。
+func (u *updater) SetPrepareRestart(fn func() error) { u.prepareRestart = fn }
+
+// SetAbortRestart 注入 Exec 失败回滚回调（main 组装时调一次，engine.AbortRestart）。
+func (u *updater) SetAbortRestart(fn func()) { u.abortRestart = fn }
+
+// abortPrepare 回滚重启收尾（仅 prepare 已执行且进程未被换掉时调）：nil 安全。
+func (u *updater) abortPrepare() {
+	if u.abortRestart != nil {
+		u.abortRestart()
+	}
+}
+
 // ScheduleRestart 起 goroutine 睡 500ms 后原地重启（unix 原地 exec /
 // windows 直接退出靠手动拉起），调用方先写完 200 响应再调。
+// 重启前先 prepareRestart 收尾进行中会话（标 interrupted＋落盘），
+// 新进程启动恢复时 ResumeInterrupted 续跑；收尾失败只记日志仍重启
+// （停在已取消状态更糟；收尾失败仅 Sync 首错，逐会话标记已单独落盘）。
 func (u *updater) ScheduleRestart() {
 	go func() {
 		time.Sleep(updateRestartDelay)
+		if u.prepareRestart != nil {
+			if err := u.prepareRestart(); err != nil {
+				slog.Error("重启收尾落盘失败，仍继续重启", "err", err)
+			}
+		}
 		exe, err := locateExecutable()
 		if err != nil {
 			slog.Error("重启定位二进制失败", "err", err)
+			u.abortPrepare()
 			return
 		}
 		doRestart(exe)
+		// unix 下能返回到这里只有 syscall.Exec 失败（已记日志）：进程继续存活，回滚重启收尾。
+		// windows doRestart 直接 os.Exit，永远到不了这里。
+		u.abortPrepare()
 	}()
 }
 

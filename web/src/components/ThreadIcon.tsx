@@ -28,6 +28,8 @@ const SHAPES: Record<Status, Shape> = {
   awaiting_approval: { kind: "sapling", state: "normal" },
   // 苗 + 半透 = 中止
   cancelled: { kind: "sprout", state: "normal", opacity: 0.5 },
+  // 被重启打断待续跑：与 cancelled 同形半透，启动恢复后转 running
+  interrupted: { kind: "sprout", state: "normal", opacity: 0.5 },
   // 光秃橡树 + 更暗 = 归档
   archived: { kind: "oak", state: "bare", opacity: 0.4 },
 };

@@ -10,6 +10,7 @@ export type Status =
   | "succeeded"
   | "failed"
   | "cancelled"
+  | "interrupted"
   | "archived";
 
 export type ThreadKind = "worker" | "scout" | "reviewer";
