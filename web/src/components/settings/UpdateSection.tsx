@@ -109,16 +109,16 @@ export default function UpdateSection({ online }: { online: boolean }) {
     }
   };
 
-  // 状态徽：最新版 | 有新版 | 检查失败（带 Warning）。
+  // 状态徽：最新版（灰）| 有新版（蓝）| 检查失败（黄）。
   const badge = (() => {
     if (!info) return null;
     if (info.warning && !info.latestVersion) {
-      return <span className="set-badge-ok">检查失败</span>;
+      return <span className="set-badge-warn">检查失败</span>;
     }
     if (info.hasUpdate) {
-      return <span className="set-badge-ok">有新版</span>;
+      return <span className="set-badge-up">有新版</span>;
     }
-    return <span className="set-note">最新版</span>;
+    return <span className="set-kind">最新版</span>;
   })();
 
   return (

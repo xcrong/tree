@@ -22,9 +22,10 @@
 //   POST   /api/threads/{id}/git/push -> {ok,message,git}（推送当前分支，失败抛 {error} 原文）
 //   GET    /api/providers -> [{id,current,kind,baseUrl,keySource,model,modelProfiles}]
 //   POST   /api/providers {id,kind,baseUrl,modelProfiles?,apiKey?,apiKeyEnv?,apiKeyFile?} -> 201
-//   PUT    /api/providers/:id 同体更新（ModelProfiles 指针语义：nil=保持，非nil=整体替换；kind/baseUrl 空=保持；三 Key 全空=保持原 Key；模型不可写，只经 POST /current 落盘，未知 defaultModel 忽略）
+//   PUT    /api/providers/:id 同体更新（ModelProfiles/kind 指针语义：未传=保持，非nil=整体替换/覆盖，kind 显式空=清除默认逐模型指定；baseUrl 空=保持；三 Key 全空=保持原 Key；模型不可写，只经 POST /current 落盘；每模型档案可带 kind 端点格式）
 //   DELETE /api/providers/:id
 //   GET    /api/providers/{id}/models -> {models,source,error?,details?}（details 仅上游成功时有，含 reasoning/reasoningLevels/contextTokens/maxOutputTokens）
+//   POST   /api/providers/models/preview {kind,baseUrl,apiKey?...} -> 同上（未落盘表单值直拉）
 //   POST   /api/providers/current {id, model?}
 //   GET    /api/config/defaults
 //   PUT    /api/config/defaults
@@ -665,6 +666,14 @@ export function deleteProvider(id: string): Promise<void> {
 
 export function fetchProviderModels(id: string): Promise<ProviderModelsResult> {
   return req<ProviderModelsResult>(`/api/providers/${encodeURIComponent(id)}/models`);
+}
+
+// 用未落盘的表单值直拉上游模型（新建/编辑时先拉后存）；上游失败回 configured+error 且 200。
+export function previewProviderModels(input: ProviderWrite): Promise<ProviderModelsResult> {
+  return req<ProviderModelsResult>("/api/providers/models/preview", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 }
 
 // MCP 服务器只读列表：GET /api/mcp/servers -> {servers:[{id,url,enabled,connected,error?,tools}]}。

@@ -676,7 +676,7 @@ export default function StatusBar({
         <ContextTree ctx={context ?? null} usage={usage} />
       </div>
       <div className="status-right">
-        <label className="status-item" title={disabled ? (disabledHint || "SubThread 模型请在设置 SubThreads 配") : "供应商 / 模型（主模型，SubThread 在设置 SubThreads 配）"}>
+        <label className="status-item" title={disabled ? (disabledHint || "SubThread 模型请在设置的「子线程默认」配") : "供应商 / 模型（主模型，SubThread 在设置的「子线程默认」配）"}>
           <select value={selectedValue} onChange={handleSelect} disabled={!live || !!disabled} aria-label="供应商 / 模型">
             {(!live || selectedValue === "") && (
               <option key="" value="">
@@ -692,7 +692,7 @@ export default function StatusBar({
         </label>
         <label
           className="status-item"
-          title={disabled ? (disabledHint || "SubThread 思考强度请在设置 SubThreads 配") : "思考强度（Thread；SubThread 在设置 SubThreads 配）"}
+          title={disabled ? (disabledHint || "SubThread 思考强度请在设置的「子线程默认」配") : "思考强度（Thread；SubThread 在设置的「子线程默认」配）"}
         >
           <select
             className="status-thinking-select"

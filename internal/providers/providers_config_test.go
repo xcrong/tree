@@ -427,6 +427,88 @@ provider = "a"
 	}
 }
 
+// TestModelProfileKindPerModel 覆盖端点格式绑模型：TOML 逐模型 kind 往返、
+// 生效优先级（档案 > 供应商默认）、BuildFor 按模型选实现、供应商默认空时逐模型必填、非法值拒绝。
+func TestModelProfileKindPerModel(t *testing.T) {
+	t.Setenv("TREE_TEST_KEY", "k")
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.toml")
+	body := `[providers.gw]
+kind = "chat"
+base_url = "http://127.0.0.1:3425"
+api_key_env = "TREE_TEST_KEY"
+[[providers.gw.model_profiles]]
+id = "opencode-go/muse-ember-1.1-free"
+kind = "responses"
+[[providers.gw.model_profiles]]
+id = "zaiwen/deepseek-flash"
+
+[defaults]
+provider = "gw"
+`
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfigFileFull(p)
+	if err != nil {
+		t.Fatalf("逐模型 kind 解析失败: %v", err)
+	}
+	gw, err := Find(cfg.Providers, "gw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gw.EffectiveKindFor("opencode-go/muse-ember-1.1-free"); got != KindResponses {
+		t.Fatalf("档案 kind 应优先，实际 %q", got)
+	}
+	if got := gw.EffectiveKindFor("zaiwen/deepseek-flash"); got != KindChat {
+		t.Fatalf("未指定应跟随供应商默认，实际 %q", got)
+	}
+	// BuildFor 按模型选实现类型（不能只按供应商 kind）。
+	pr, err := gw.BuildFor("opencode-go/muse-ember-1.1-free", nil)
+	if err != nil {
+		t.Fatalf("BuildFor responses 失败: %v", err)
+	}
+	if _, ok := pr.(*ResponsesProvider); !ok {
+		t.Fatalf("仅 responses 模型应构建 ResponsesProvider，实际 %T", pr)
+	}
+	pc, err := gw.BuildFor("zaiwen/deepseek-flash", nil)
+	if err != nil {
+		t.Fatalf("BuildFor chat 失败: %v", err)
+	}
+	if _, ok := pc.(*ChatProvider); !ok {
+		t.Fatalf("跟随默认模型应构建 ChatProvider，实际 %T", pc)
+	}
+	// Save→Load 往返保留逐模型 kind。
+	if err := SaveConfigFile(p, cfg); err != nil {
+		t.Fatalf("Save 失败: %v", err)
+	}
+	cfg2, err := LoadConfigFileFull(p)
+	if err != nil {
+		t.Fatalf("往返 Load 失败: %v", err)
+	}
+	gw2, _ := Find(cfg2.Providers, "gw")
+	if pr2 := gw2.ProfileFor("opencode-go/muse-ember-1.1-free"); pr2 == nil || pr2.Kind != KindResponses {
+		t.Fatalf("往返后逐模型 kind 应保留，实际 %+v", pr2)
+	}
+	// 供应商默认空 + 档案未指定 kind：Validate 拒绝。
+	autoNoKind := CustomProvider{ID: "auto", Kind: KindAuto, BaseURL: "http://x", APIKeyEnv: "TREE_TEST_KEY",
+		ModelProfiles: []ModelProfile{{ID: "m"}}}
+	if err := autoNoKind.Validate(); err == nil {
+		t.Fatal("供应商默认空且档案未指定 kind 应被拒")
+	}
+	autoOK := CustomProvider{ID: "auto", Kind: KindAuto, BaseURL: "http://x", APIKeyEnv: "TREE_TEST_KEY",
+		ModelProfiles: []ModelProfile{{ID: "m", Kind: KindAnthropic}}}
+	if err := autoOK.Validate(); err != nil {
+		t.Fatalf("逐模型指定 kind 应合法: %v", err)
+	}
+	// 非法逐模型 kind 拒绝（值与供应商级一致）。
+	badKind := CustomProvider{ID: "t", Kind: KindChat, BaseURL: "http://x", APIKeyEnv: "TREE_TEST_KEY",
+		ModelProfiles: []ModelProfile{{ID: "m", Kind: "banana"}}}
+	if err := badKind.Validate(); err == nil {
+		t.Fatal("非法逐模型 kind 应被拒")
+	}
+}
+
 // TestKindDefaultThinkingEffortRoundTrip 工种默认 thinking_effort 的 Load→Save→Load 往返与非法拒绝。
 func TestKindDefaultThinkingEffortRoundTrip(t *testing.T) {
 	t.Setenv("TREE_TEST_KEY", "k")

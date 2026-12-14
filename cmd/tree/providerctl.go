@@ -35,7 +35,7 @@ type ProviderCtl struct {
 
 func toProfileDTO(p providers.ModelProfile) transport.ModelProfileDTO {
 	return transport.ModelProfileDTO{
-		ID: p.ID, ContextTokens: p.ContextTokens, MaxOutputTokens: p.MaxOutputTokens,
+		ID: p.ID, Kind: string(p.Kind), ContextTokens: p.ContextTokens, MaxOutputTokens: p.MaxOutputTokens,
 		ThinkingOptions:   append([]string(nil), p.ThinkingOptions...),
 		ParallelToolCalls: cloneBool(p.ParallelToolCalls), SystemPromptUpdates: cloneBool(p.SystemPromptUpdates),
 	}
@@ -52,7 +52,7 @@ func cloneBool(b *bool) *bool {
 
 func fromProfileDTO(d transport.ModelProfileDTO) providers.ModelProfile {
 	return providers.ModelProfile{
-		ID: strings.TrimSpace(d.ID), ContextTokens: d.ContextTokens, MaxOutputTokens: d.MaxOutputTokens,
+		ID: strings.TrimSpace(d.ID), Kind: providers.ProviderKind(strings.ToLower(strings.TrimSpace(d.Kind))), ContextTokens: d.ContextTokens, MaxOutputTokens: d.MaxOutputTokens,
 		ThinkingOptions:   append([]string(nil), d.ThinkingOptions...),
 		ParallelToolCalls: cloneBool(d.ParallelToolCalls), SystemPromptUpdates: cloneBool(d.SystemPromptUpdates),
 	}
@@ -103,7 +103,7 @@ func (c *ProviderCtl) findIdx(id string) int {
 // 构建失败回 ErrProviderBuild 包装（文案与旧两处逐字一致）。
 func pickAndBuild(cp providers.CustomProvider, model, fallback string) (providers.CustomProvider, providers.Provider, error) {
 	cp.Model = cp.PickModel(model, fallback)
-	built, berr := cp.Build(nil)
+	built, berr := cp.BuildFor(cp.Model, nil)
 	if berr != nil {
 		return cp, nil, fmt.Errorf("%w：供应商 %s 构建失败: %w", transport.ErrProviderBuild, cp.ID, berr)
 	}
@@ -125,18 +125,20 @@ func (c *ProviderCtl) activateLocked(built providers.Provider, id string) {
 // 这也是全局模型唯一的持久化位置（providers 段没有 default_model）。
 func (c *ProviderCtl) SwitchProvider(id, model string) (transport.ProviderInfo, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	idx := c.findIdx(id)
 	if idx < 0 {
+		c.mu.Unlock()
 		return transport.ProviderInfo{}, fmt.Errorf("%w %s", transport.ErrUnknownProvider, id)
 	}
 	cp := c.all[idx]
 	if model = strings.TrimSpace(model); model != "" && cp.ProfileFor(model) == nil {
+		c.mu.Unlock()
 		return transport.ProviderInfo{}, fmt.Errorf("%w：模型 %s 不在供应商 %s 的模型档案中", transport.ErrModelNotInProfiles, model, id)
 	}
 	// 模型未指定（或空）回落到该供应商当前模型，再回落首张档案。
 	picked, built, berr := pickAndBuild(cp, model, c.pickCurrentModel(cp.ID))
 	if berr != nil {
+		c.mu.Unlock()
 		return transport.ProviderInfo{}, berr
 	}
 	cp = picked
@@ -147,13 +149,21 @@ func (c *ProviderCtl) SwitchProvider(id, model string) (transport.ProviderInfo, 
 	if serr := c.saveLocked(); serr != nil {
 		c.all[idx] = prevAll
 		c.defaultProvider, c.defaultModel = prevProvider, prevModel
+		c.mu.Unlock()
 		return transport.ProviderInfo{}, serr
 	}
 	// Thread 绑定（ProviderID 非空）清缓存后重建走配置钉死模型；无绑定 Thread 直接走快照。
-	c.activateLocked(built, cp.ID)
+	// 锁序（与 engine.bindingMu 反序死锁规避）：activate 与快照写回移出 c.mu 临界区。
+	actBuilt, actID := built, cp.ID
+	out := toProviderInfo(cp, c.current, c.model)
+	c.mu.Unlock()
+	c.activateLocked(actBuilt, actID)
+	c.mu.Lock()
 	slog.Info("供应商已切换", "info", cp.Redacted(), "saved", c.cfgPath)
 	c.current, c.model = cp.ID, cp.Model
-	return toProviderInfo(cp, c.current, c.model), nil
+	out = toProviderInfo(cp, c.current, c.model)
+	c.mu.Unlock()
+	return out, nil
 }
 
 // pickCurrentModel 取该供应商当前的运行时模型（仅当前供应商有；空=未设）。
@@ -164,24 +174,37 @@ func (c *ProviderCtl) pickCurrentModel(id string) string {
 	return ""
 }
 
-// BuildProvider 按 ID 构建真 provider（供 engine resolver 按需调用，结果由 engine 缓存）。
-func (c *ProviderCtl) BuildProvider(providerID string) (providers.Provider, error) {
+// BuildProvider 按供应商+模型构建真 provider（供 engine resolver 按需调用，结果由 engine 按供应商+模型缓存）。
+// 模型空时回落该供应商当前模型；端点格式按模型档案解析（档案 kind 优先于供应商默认）。
+func (c *ProviderCtl) BuildProvider(providerID, model string) (providers.Provider, error) {
 	c.mu.Lock()
 	cp, err := providers.Find(c.all, providerID)
+	picked := ""
+	if err == nil {
+		picked = cp.PickModel(model, c.pickCurrentModel(cp.ID))
+	}
 	c.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	p, berr := cp.Build(nil)
+	p, berr := cp.BuildFor(picked, nil)
 	if berr != nil {
 		return nil, fmt.Errorf("%w：供应商 %s 构建失败: %w", transport.ErrProviderBuild, providerID, berr)
 	}
 	return p, nil
 }
 
+// kindPtrVal 解 Kind 指针（nil=空，创建/预览口径）。
+func kindPtrVal(k *string) string {
+	if k == nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(*k))
+}
+
 func writeToCustom(w transport.ProviderWrite) (providers.CustomProvider, error) {
 	id := strings.TrimSpace(w.ID)
-	kindStr := strings.TrimSpace(w.Kind)
+	kindStr := kindPtrVal(w.Kind)
 	base := strings.TrimSpace(w.BaseURL)
 	var profiles []providers.ModelProfile
 	if w.ModelProfiles != nil {
@@ -226,11 +249,27 @@ func (c *ProviderCtl) syncEngineKindDefaultsLocked() {
 	if c.eng == nil {
 		return
 	}
+	// 锁序（与 engine.bindingMu 反序死锁规避）：SetDefaults 侧已移出 c.mu 调用；
+	// 其余调用（启动同步）持锁调用此助手仅做 map 拷贝+松手后再设，以保序。
 	m := make(map[domain.ThreadKind]engine.ProviderRef, len(c.kindDefaults))
 	for k, v := range c.kindDefaults {
 		m[domain.ThreadKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model, ThinkingEffort: v.ThinkingEffort}
 	}
-	c.eng.SetKindProviderDefaults(m)
+	engRef := c.eng
+	c.mu.Unlock()
+	if engRef != nil {
+		engRef.SetKindProviderDefaults(m)
+	}
+	c.mu.Lock()
+}
+
+// toEngineKindDefaults 把 providers.ProviderRef 映射为 engine.ProviderRef（SetDefaults 持锁拷贝后的转换）。
+func toEngineKindDefaults(kd map[string]providers.ProviderRef) map[domain.ThreadKind]engine.ProviderRef {
+	m := make(map[domain.ThreadKind]engine.ProviderRef, len(kd))
+	for k, v := range kd {
+		m[domain.ThreadKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model, ThinkingEffort: v.ThinkingEffort}
+	}
+	return m
 }
 
 func (c *ProviderCtl) CreateProvider(w transport.ProviderWrite) (transport.ProviderInfo, error) {
@@ -270,14 +309,15 @@ func (c *ProviderCtl) CreateProvider(w transport.ProviderWrite) (transport.Provi
 
 func (c *ProviderCtl) UpdateProvider(id string, w transport.ProviderWrite) (transport.ProviderInfo, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	idx := c.findIdx(id)
 	if idx < 0 {
+		c.mu.Unlock()
 		return transport.ProviderInfo{}, fmt.Errorf("供应商 %s 不存在", id)
 	}
 	cur := c.all[idx]
-	if strings.TrimSpace(w.Kind) != "" {
-		cur.Kind = providers.ProviderKind(strings.TrimSpace(w.Kind))
+	// Kind 指针语义：nil=保持原默认；非 nil 按值覆盖（显式空=清除默认，逐模型指定）。
+	if w.Kind != nil {
+		cur.Kind = providers.ProviderKind(strings.ToLower(strings.TrimSpace(*w.Kind)))
 	}
 	if strings.TrimSpace(w.BaseURL) != "" {
 		cur.BaseURL = strings.TrimSpace(w.BaseURL)
@@ -300,11 +340,13 @@ func (c *ProviderCtl) UpdateProvider(id string, w transport.ProviderWrite) (tran
 		cur.APIKeyFile = strings.TrimSpace(w.APIKeyFile)
 	}
 	if err := cur.Validate(); err != nil {
+		c.mu.Unlock()
 		return transport.ProviderInfo{}, err
 	}
 	// 先 Build 探活再落盘：失败则内存与磁盘都不动，避免坏配置落盘后重启选中即炸。
 	built, berr := cur.Build(nil)
 	if berr != nil {
+		c.mu.Unlock()
 		return transport.ProviderInfo{}, fmt.Errorf("%w：供应商 %s 构建失败: %w", transport.ErrProviderBuild, cur.ID, berr)
 	}
 	prev := c.all[idx]
@@ -320,42 +362,52 @@ func (c *ProviderCtl) UpdateProvider(id string, w transport.ProviderWrite) (tran
 	}
 	if err := c.saveLocked(); err != nil {
 		c.all[idx] = prev
+		c.mu.Unlock()
 		c.model, c.defaultModel, c.defaultProvider = prevModel, prevDefault, prevDefProv
 		return transport.ProviderInfo{}, err
 	}
-	// 更新 current 时 swap 已探活对象；无论是否 current 都按 ID 失效引擎缓存，
+	// 更新 current 时 swap 已探活对象；无论是否 current 都按供应商失效其下全部模型缓存，
 	// 否则绑定 Thread 仍走 Update 前的旧对象（resolver 永不更换）。
-	if cur.ID == c.current {
+	// 锁序（与 engine.bindingMu 反序死锁规避）：swap 与失效调用移出 c.mu 临界区。
+	swapCur := cur.ID == c.current
+	invID := cur.ID
+	out := toProviderInfo(cur, c.current, c.model)
+	engRef := c.eng
+	c.mu.Unlock()
+	if swapCur {
 		c.swap(built)
 		slog.Info("供应商已更新并切换", "info", cur.Redacted())
 	} else {
 		slog.Info("供应商已更新", "info", cur.Redacted())
 	}
-	if c.eng != nil {
-		c.eng.InvalidateProviderCache(cur.ID)
+	if engRef != nil {
+		engRef.InvalidateProviderCache(invID)
 	}
-	return toProviderInfo(cur, c.current, c.model), nil
+	return out, nil
 }
 
 func (c *ProviderCtl) DeleteProvider(id string) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	idx := c.findIdx(id)
 	if idx < 0 {
+		c.mu.Unlock()
 		return fmt.Errorf("供应商 %s 不存在", id)
 	}
 	if id == c.current {
 		return fmt.Errorf("当前供应商 %s 不可删，请先切换", id)
 	}
 	if len(c.all) <= 1 {
+		c.mu.Unlock()
 		return fmt.Errorf("至少保留一个供应商，删空拒绝")
 	}
 	// 删前查引用：全局默认/kind 默认仍指它则拒绝，先改默认再删。
 	if strings.TrimSpace(c.defaultProvider) == id {
+		c.mu.Unlock()
 		return fmt.Errorf("供应商 %s 被全局默认引用，先改默认再删", id)
 	}
 	for kind, ref := range c.kindDefaults {
 		if strings.TrimSpace(ref.Provider) == id {
+			c.mu.Unlock()
 			return fmt.Errorf("供应商 %s 被 defaults.kinds.%s 引用，先改默认再删", id, kind)
 		}
 	}
@@ -371,11 +423,37 @@ func (c *ProviderCtl) DeleteProvider(id string) error {
 		return err
 	}
 	slog.Info("供应商已删除", "id", id)
-	// 删后逐出该 ID 缓存：providerByID 下次重建报错回落快照，即删掉的 ID 不可再解析。
-	if c.eng != nil {
-		c.eng.InvalidateProviderCache(id)
+	// 删后逐出该 ID 缓存：providerFor 下次重建报错回落快照即删掉的 ID 不可再解析；失效调用移出 c.mu 临界区防与 engine.bindingMu 反序死锁。
+	engRefDel := c.eng
+	c.mu.Unlock()
+	if engRefDel != nil {
+		engRefDel.InvalidateProviderCache(id)
 	}
 	return nil
+}
+
+func fetchModelsFor(cp providers.CustomProvider) transport.ProviderModelsResult {
+	configured := make([]string, 0, len(cp.ModelProfiles))
+	for _, p := range cp.ModelProfiles {
+		configured = append(configured, p.ID)
+	}
+	infos, ferr := providers.FetchModelsFull(cp)
+	if ferr != nil {
+		slog.Warn("拉模型列表失败回配置", "id", cp.ID, "err", logging.ErrText(ferr, 200))
+		return transport.ProviderModelsResult{Models: configured, Source: "configured", Error: logging.ErrText(ferr, 200)}
+	}
+	models := make([]string, 0, len(infos))
+	details := make([]transport.ModelDetailDTO, 0, len(infos))
+	for _, info := range infos {
+		models = append(models, info.ID)
+		details = append(details, transport.ModelDetailDTO{
+			Model: info.ID, DisplayName: info.DisplayName, Reasoning: info.Reasoning, ReasoningLevels: info.ReasoningLevels,
+			ContextTokens: info.ContextTokens, MaxOutputTokens: info.MaxOutputTokens,
+			InputModalities: info.InputModalities, OutputModalities: info.OutputModalities,
+			ToolCall: cloneBool(info.ToolCall), Free: info.Free, NativeEndpoints: info.Endpoints,
+		})
+	}
+	return transport.ProviderModelsResult{Models: models, Source: "upstream", Details: details}
 }
 
 func (c *ProviderCtl) FetchProviderModels(id string) (transport.ProviderModelsResult, error) {
@@ -385,25 +463,26 @@ func (c *ProviderCtl) FetchProviderModels(id string) (transport.ProviderModelsRe
 	if err != nil {
 		return transport.ProviderModelsResult{}, fmt.Errorf("供应商 %s 不存在", id)
 	}
-	configured := make([]string, 0, len(cp.ModelProfiles))
-	for _, p := range cp.ModelProfiles {
-		configured = append(configured, p.ID)
+	return fetchModelsFor(cp), nil
+}
+
+// PreviewProviderModels 用表单未落盘值直拉上游（新建先拉后存）；上游失败回
+// configured+error 且不报错，与 FetchProviderModels 的兜底同口径。
+// 编辑已存供应商且密钥框留空（=保持原样）时，回退存档 key，与写路径同语义；
+// 否则 ResolveKey 失败回 configured+error预览不可用（新建无存档可退则保持原行为）。
+func (c *ProviderCtl) PreviewProviderModels(w transport.ProviderWrite) (transport.ProviderModelsResult, error) {
+	cp, _ := writeToCustom(w)
+	if strings.TrimSpace(cp.BaseURL) == "" {
+		return transport.ProviderModelsResult{}, fmt.Errorf("baseUrl 为空")
 	}
-	infos, ferr := providers.FetchModelsFull(cp)
-	if ferr != nil {
-		slog.Warn("拉模型列表失败回配置", "id", id, "err", logging.ErrText(ferr, 200))
-		return transport.ProviderModelsResult{Models: configured, Source: "configured", Error: logging.ErrText(ferr, 200)}, nil
+	if strings.TrimSpace(cp.APIKey) == "" && strings.TrimSpace(cp.APIKeyEnv) == "" && strings.TrimSpace(cp.APIKeyFile) == "" && strings.TrimSpace(cp.ID) != "" {
+		c.mu.Lock()
+		if stored, serr := providers.Find(c.all, cp.ID); serr == nil {
+			cp.APIKey, cp.APIKeyEnv, cp.APIKeyFile = stored.APIKey, stored.APIKeyEnv, stored.APIKeyFile
+		}
+		c.mu.Unlock()
 	}
-	models := make([]string, 0, len(infos))
-	details := make([]transport.ModelDetailDTO, 0, len(infos))
-	for _, info := range infos {
-		models = append(models, info.ID)
-		details = append(details, transport.ModelDetailDTO{
-			Model: info.ID, Reasoning: info.Reasoning, ReasoningLevels: info.ReasoningLevels,
-			ContextTokens: info.ContextTokens, MaxOutputTokens: info.MaxOutputTokens,
-		})
-	}
-	return transport.ProviderModelsResult{Models: models, Source: "upstream", Details: details}, nil
+	return fetchModelsFor(cp), nil
 }
 
 func (c *ProviderCtl) GetDefaults() transport.DefaultsInfo {
@@ -422,20 +501,23 @@ func (c *ProviderCtl) GetDefaults() transport.DefaultsInfo {
 
 func (c *ProviderCtl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsInfo, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	// SetDefaults 多处提前返回与尾部失效均手动管锁无 defer。
 	kd := map[string]providers.ProviderRef{}
 	for k, v := range d.Kinds {
 		kd[k] = providers.ProviderRef{Provider: strings.TrimSpace(v.Provider), Model: strings.TrimSpace(v.Model), ThinkingEffort: providers.NormalizeEffort(v.ThinkingEffort)}
 	}
 	if err := providers.ValidateKindDefaults(kd, c.all); err != nil {
+		c.mu.Unlock()
 		return transport.DefaultsInfo{}, err
 	}
 	provider := strings.TrimSpace(d.Provider)
 	model := strings.TrimSpace(d.Model)
 	if err := providers.ValidateDefaultProvider(provider, c.all); err != nil {
+		c.mu.Unlock()
 		return transport.DefaultsInfo{}, err
 	}
 	if err := providers.ValidateDefaultModel(provider, model, c.all); err != nil {
+		c.mu.Unlock()
 		return transport.DefaultsInfo{}, err
 	}
 	// 全局选择变了就换运行时快照：底栏/设置两条路同源，重启后由 [defaults] 还原。
@@ -447,12 +529,14 @@ func (c *ProviderCtl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsI
 	if needSwap {
 		swapIdx = c.findIdx(provider)
 		if swapIdx < 0 {
+			c.mu.Unlock()
 			return transport.DefaultsInfo{}, fmt.Errorf("供应商 %s 不存在", provider)
 		}
 		cp := c.all[swapIdx]
 		// 模型空=物化成档案首项，落盘即自描述；有值已校验必命中档案。
 		picked, b, berr := pickAndBuild(cp, model, "")
 		if berr != nil {
+			c.mu.Unlock()
 			return transport.DefaultsInfo{}, berr
 		}
 		cur, built = picked, b
@@ -471,13 +555,31 @@ func (c *ProviderCtl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsI
 			c.all[swapIdx] = prevAll
 			c.model = prevModel
 		}
+		c.mu.Unlock()
 		return transport.DefaultsInfo{}, err
 	}
+	needSwapBuilt, needSwapID := built, ""
+	needSwapCurID, needSwapCurModel := "", ""
 	if needSwap {
-		c.activateLocked(built, cur.ID)
-		c.current, c.model = cur.ID, cur.Model
+		needSwapBuilt, needSwapID = built, cur.ID
+		needSwapCurID, needSwapCurModel = cur.ID, cur.Model
 	}
-	c.syncEngineKindDefaultsLocked()
+	kdCopy := make(map[string]providers.ProviderRef, len(c.kindDefaults))
+	for k, v := range c.kindDefaults {
+		kdCopy[k] = v
+	}
+	engRef := c.eng
+	c.mu.Unlock()
+	if needSwap {
+		c.activateLocked(needSwapBuilt, needSwapID)
+		c.mu.Lock()
+		c.current, c.model = needSwapCurID, needSwapCurModel
+		c.mu.Unlock()
+	}
+	if engRef != nil {
+		engRef.SetKindProviderDefaults(toEngineKindDefaults(kdCopy))
+	}
+	c.mu.Lock()
 	slog.Info("默认绑定已更新", "provider", c.defaultProvider, "model", c.defaultModel, "kinds", len(c.kindDefaults))
 	out := transport.DefaultsInfo{Provider: c.defaultProvider, Model: c.defaultModel}
 	if len(c.kindDefaults) > 0 {
@@ -486,5 +588,6 @@ func (c *ProviderCtl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsI
 			out.Kinds[k] = transport.KindDefaultDTO{Provider: v.Provider, Model: v.Model, ThinkingEffort: v.ThinkingEffort}
 		}
 	}
+	c.mu.Unlock()
 	return out, nil
 }

@@ -18,6 +18,37 @@ describe("thinkingOptionsForModel", () => {
     expect(opts[1].label).toBe("关闭");
   });
 
+  test("发现档位含 none：以 none 为关，不另加 off", () => {
+    const opts = thinkingOptionsForModel(
+      [{ model: "m1", reasoning: true, reasoningLevels: ["none", "high"] }],
+      "m1",
+    );
+    expect(opts.map((o) => o.value)).toEqual(["", "none", "high"]);
+    expect(opts[1].label).toBe("关闭");
+  });
+
+  test("档案大小写/off-none 去重归一：Off 与 none 只留首个", () => {
+    const opts = thinkingOptionsForModel(undefined, "m1", ["Off", "NONE", "High"]);
+    expect(opts.map((o) => o.value)).toEqual(["", "off", "high"]);
+  });
+
+  test("发现档位大小写归一：None 与 OFF 按首个保留（关语义互斥）", () => {
+    const opts = thinkingOptionsForModel(
+      [{ model: "m1", reasoning: true, reasoningLevels: ["None", "OFF", "High"] }],
+      "m1",
+    );
+    // 首个关语义（None→none）保留，后续 OFF 互斥丢弃；High 归一小写。
+    expect(opts.map((o) => o.value)).toEqual(["", "none", "high"]);
+  });
+
+  test("发现档位关语义互斥：含 none 时不另加 off", () => {
+    const opts = thinkingOptionsForModel(
+      [{ model: "m1", reasoning: true, reasoningLevels: ["none", "high"] }],
+      "m1"
+    );
+    expect(opts.map((o) => o.value)).toEqual(["", "none", "high"]);
+  });
+
   test("档案空回落发现档位", () => {
     const opts = thinkingOptionsForModel(
       [{ model: "m1", reasoning: true, reasoningLevels: ["low"] }],

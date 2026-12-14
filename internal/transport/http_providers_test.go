@@ -64,9 +64,12 @@ func (f *fakeProviders) CreateProvider(w ProviderWrite) (ProviderInfo, error) {
 			return ProviderInfo{}, fmt.Errorf("供应商 %s 已存在", id)
 		}
 	}
-	kind := strings.TrimSpace(w.Kind)
-	if kind != "chat" && kind != "responses" && kind != "anthropic" {
-		return ProviderInfo{}, fmt.Errorf("未知供应商种类 %q，应为 chat|responses|anthropic", w.Kind)
+	kind := ""
+	if w.Kind != nil {
+		kind = strings.ToLower(strings.TrimSpace(*w.Kind))
+	}
+	if kind != "" && kind != "chat" && kind != "responses" && kind != "anthropic" {
+		return ProviderInfo{}, fmt.Errorf("未知供应商种类 %q，应为 chat|responses|anthropic", kind)
 	}
 	if strings.TrimSpace(w.BaseURL) == "" {
 		return ProviderInfo{}, fmt.Errorf("供应商 %s BaseURL 为空", id)
@@ -74,6 +77,13 @@ func (f *fakeProviders) CreateProvider(w ProviderWrite) (ProviderInfo, error) {
 	var profiles []ModelProfileDTO
 	if w.ModelProfiles != nil {
 		profiles = append([]ModelProfileDTO(nil), *w.ModelProfiles...)
+	}
+	if kind == "" {
+		for _, pr := range profiles {
+			if strings.TrimSpace(pr.Kind) == "" {
+				return ProviderInfo{}, fmt.Errorf("供应商 %s 模型 %s 未指定端点格式 kind", id, pr.ID)
+			}
+		}
 	}
 	if len(profiles) == 0 {
 		return ProviderInfo{}, fmt.Errorf("供应商 %s 未配置模型档案（model_profiles 为空）", id)
@@ -94,23 +104,36 @@ func (f *fakeProviders) UpdateProvider(id string, w ProviderWrite) (ProviderInfo
 		if p.ID != id {
 			continue
 		}
-		if strings.TrimSpace(w.Kind) != "" {
-			kind := strings.TrimSpace(w.Kind)
-			if kind != "chat" && kind != "responses" && kind != "anthropic" {
-				return ProviderInfo{}, fmt.Errorf("未知供应商种类 %q，应为 chat|responses|anthropic", w.Kind)
+		if w.Kind != nil {
+			kind := strings.ToLower(strings.TrimSpace(*w.Kind))
+			if kind != "" && kind != "chat" && kind != "responses" && kind != "anthropic" {
+				return ProviderInfo{}, fmt.Errorf("未知供应商种类 %q，应为 chat|responses|anthropic", kind)
 			}
 			p.Kind = kind
 		}
 		if strings.TrimSpace(w.BaseURL) != "" {
 			p.BaseURL = strings.TrimSpace(w.BaseURL)
 		}
-		// 指针语义：nil=保持，非 nil=整体替换（空数组清空、模型按档案重算）。
+		// 指针语义：nil=保持，非 nil=整体替换（空数组清空、模型按档案重算）；与真实 ctl 同口径校验 kind。
 		if w.ModelProfiles != nil {
 			p.ModelProfiles = append([]ModelProfileDTO(nil), *w.ModelProfiles...)
 			p.Model = ""
 		}
 		if len(p.ModelProfiles) == 0 {
 			return ProviderInfo{}, fmt.Errorf("供应商 %s 未配置模型档案（model_profiles 为空）", id)
+		}
+		for _, pr := range p.ModelProfiles {
+			pk := strings.ToLower(strings.TrimSpace(pr.Kind))
+			if pk != "" && pk != "chat" && pk != "responses" && pk != "anthropic" {
+				return ProviderInfo{}, fmt.Errorf("未知模型端点格式 kind（模型 %s）", pr.ID)
+			}
+		}
+		if p.Kind == "" {
+			for _, pr := range p.ModelProfiles {
+				if strings.TrimSpace(pr.Kind) == "" {
+					return ProviderInfo{}, fmt.Errorf("供应商 %s 模型 %s 未指定端点格式 kind", id, pr.ID)
+				}
+			}
 		}
 		if p.Model == "" {
 			p.Model = strings.TrimSpace(p.ModelProfiles[0].ID)
@@ -168,6 +191,12 @@ func (f *fakeProviders) FetchProviderModels(id string) (ProviderModelsResult, er
 		return ProviderModelsResult{Models: configured, Source: "upstream"}, nil
 	}
 	return ProviderModelsResult{}, fmt.Errorf("供应商 %s 不存在", id)
+}
+
+func (f *fakeProviders) PreviewProviderModels(w ProviderWrite) (ProviderModelsResult, error) {
+	models := []string{"m-preview-1", "m-preview-2"}
+	details := []ModelDetailDTO{{Model: "m-preview-1", Reasoning: true, ReasoningLevels: []string{"low", "high"}, ContextTokens: 128000}}
+	return ProviderModelsResult{Models: models, Source: "upstream", Details: details}, nil
 }
 
 func (f *fakeProviders) GetDefaults() DefaultsInfo {
@@ -375,7 +404,7 @@ func TestHTTPProviderCRUD(t *testing.T) {
 		t.Fatalf("空数组清空档案应 400，实际 %d %s", rec.Code, rec.Body.String())
 	}
 	// 档案整体替换后模型按新档案重算。
-	req = httptest.NewRequest(http.MethodPut, "/api/providers/b", strings.NewReader(`{"modelProfiles":[{"id":"m3"}]}`))
+	req = httptest.NewRequest(http.MethodPut, "/api/providers/b", strings.NewReader(`{"kind":null,"modelProfiles":[{"id":"m3"}]}`))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != 200 {
@@ -387,6 +416,34 @@ func TestHTTPProviderCRUD(t *testing.T) {
 	}
 	if rederived.Model != "m3" {
 		t.Fatalf("模型应按新档案重算，实际 %s", rec.Body.String())
+	}
+	// fake 与真实 ctl 同口径（本 diff 新增）：供应商默认空+档案无 kind 应 400。
+	req = httptest.NewRequest(http.MethodPut, "/api/providers/b", strings.NewReader(`{"kind":"","modelProfiles":[{"id":"m4"}]}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("默认空+档案无 kind 应 400，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	// 档案 kind 非法应 400。
+	req = httptest.NewRequest(http.MethodPut, "/api/providers/b", strings.NewReader(`{"modelProfiles":[{"id":"m4","kind":"bad"}]}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("档案 kind 非法应 400，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	// nil 保持原默认：上一步失败未落盘，默认仍为 chat，合法档案替换应 200。
+	req = httptest.NewRequest(http.MethodPut, "/api/providers/b", strings.NewReader(`{"modelProfiles":[{"id":"m5","kind":"responses"}]}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("nil 保持原默认替换应 200，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	// 显式空串清除默认：档案自带 kind 时仍可 200。
+	req = httptest.NewRequest(http.MethodPut, "/api/providers/b", strings.NewReader(`{"kind":"","modelProfiles":[{"id":"m6","kind":"chat"}]}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("显式空清默认+档案自带 kind 应 200，实际 %d %s", rec.Code, rec.Body.String())
 	}
 
 	req = httptest.NewRequest(http.MethodDelete, "/api/providers/a", nil)
@@ -453,6 +510,34 @@ func TestHTTPProviderModels(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/providers/nope/models", nil))
 	if rec.Code != 404 {
 		t.Fatalf("不存在应 404，实际 %d", rec.Code)
+	}
+}
+
+// TestHTTPProviderModelsPreview 覆盖未落盘预览拉取：合法 body 回 upstream+details，空 baseUrl 400。
+func TestHTTPProviderModelsPreview(t *testing.T) {
+	srv, _, _ := newTestServer()
+	srv.SetProviders(&fakeProviders{all: []ProviderInfo{{ID: "a"}}, current: "a"})
+	h := srv.Handler()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/providers/models/preview", strings.NewReader(`{"kind":"chat","baseUrl":"https://example.com/v1"}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("预览拉取应 200，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	var res ProviderModelsResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Source != "upstream" || len(res.Models) != 2 || len(res.Details) != 1 || res.Details[0].Model != "m-preview-1" {
+		t.Fatalf("预览结果不对: %s", rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/providers/models/preview", strings.NewReader(`{"kind":"chat"}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("空 baseUrl 应 400，实际 %d %s", rec.Code, rec.Body.String())
 	}
 }
 

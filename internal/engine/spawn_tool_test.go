@@ -510,7 +510,7 @@ func TestResolveBindingPriority(t *testing.T) {
 	provA := &countingStub{name: "a", model: "a"}
 	provB := &countingStub{name: "b", model: "b"}
 	builds := map[string]int{}
-	e.SetProviderResolver(func(id string) (providers.Provider, error) {
+	e.SetProviderResolver(func(id string, _ string) (providers.Provider, error) {
 		builds[id]++
 		switch id {
 		case "a":
@@ -570,7 +570,7 @@ func TestResolveBindingPriority(t *testing.T) {
 func TestResolverCachesOnce(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	calls := map[string]int{}
-	e.SetProviderResolver(func(id string) (providers.Provider, error) {
+	e.SetProviderResolver(func(id string, _ string) (providers.Provider, error) {
 		calls[id]++
 		return &countingStub{name: id, model: id}, nil
 	})
@@ -584,7 +584,7 @@ func TestResolverCachesOnce(t *testing.T) {
 	if calls["a"] != 1 {
 		t.Fatalf("同 ID 应只构建一次，实际 %d", calls["a"])
 	}
-	e.SetProviderResolver(func(id string) (providers.Provider, error) {
+	e.SetProviderResolver(func(id string, _ string) (providers.Provider, error) {
 		calls[id]++
 		return &countingStub{name: id, model: id}, nil
 	})

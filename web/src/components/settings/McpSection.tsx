@@ -39,7 +39,7 @@ export default function McpSection({ online }: { online: boolean }) {
   return (
     <section className="set-section" aria-label="MCP 服务器">
       <div className="set-section-head">
-        <h3 className="set-h">MCP Servers</h3>
+        <h3 className="set-h">MCP 服务器</h3>
         <span className="set-note">只读展示 · 配置文件 ~/.config/tree/mcp.toml，改后重启生效</span>
       </div>
       {shownError !== "" && <div className="set-error">{shownError}</div>}

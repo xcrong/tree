@@ -1,6 +1,5 @@
-// 设置页：Delta 式垂直标签。左导航 + 右内容。
-// Tab：LLM Providers（供应商增删改/拉模型）+ SubThreads（只配 SubThread 工种默认，主模型走底栏）。
-// General 通用区只放主题三态（入口自底栏搬来，持久化/防闪口径不变）；其余 Appearance 等仅占位，保持布局像 Delta，不过度实现。
+// 设置页：左导航 + 右内容，只有已实现的页面才出现在这里。
+// 通用（主题三态，入口自底栏搬来）/ 供应商（增删改/拉模型）/ 子线程默认（只配 SubThread 工种默认，主模型走底栏）/ MCP（只读）/ 软件更新。
 
 import { useCallback, useEffect, useState, type ReactElement } from "react";
 import {
@@ -9,8 +8,10 @@ import {
   fetchProviderModels,
   getDefaults,
   listProviders,
+  previewProviderModels,
   setDefaults,
   toErrorMessage,
+  switchProvider,
   updateProvider,
 } from "../api/client";
 import { log } from "../log";
@@ -31,6 +32,7 @@ import McpSection from "./settings/McpSection";
 import {
   EMPTY_FORM,
   boolPtrToTri,
+  kindFromEndpoints,
   parseThinkingText,
   splitKeySource,
   thinkingToText,
@@ -39,32 +41,13 @@ import {
   type KeyTab,
 } from "./settings/providerUtils";
 
-type SettingsTab =
-  | "general"
-  | "appearance"
-  | "sidebar"
-  | "pane"
-  | "keymap"
-  | "thread"
-  | "providers"
-  | "subthreads"
-  | "skills"
-  | "mcp"
-  | "update";
+type SettingsTab = "general" | "providers" | "subthreads" | "mcp" | "update";
 
-const NAV_TOP: { id: SettingsTab; label: string }[] = [
-  { id: "general", label: "General" },
-  { id: "appearance", label: "Appearance" },
-  { id: "sidebar", label: "Sidebar" },
-  { id: "pane", label: "Pane" },
-  { id: "keymap", label: "Keymap" },
-];
+const NAV_TOP: { id: SettingsTab; label: string }[] = [{ id: "general", label: "通用" }];
 
 const NAV_AGENTS: { id: SettingsTab; label: string }[] = [
-  { id: "thread", label: "Thread" },
-  { id: "providers", label: "LLM Providers" },
-  { id: "subthreads", label: "SubThreads" },
-  { id: "skills", label: "Skills" },
+  { id: "providers", label: "供应商" },
+  { id: "subthreads", label: "子线程默认" },
   { id: "mcp", label: "MCP" },
 ];
 
@@ -75,13 +58,14 @@ function formFromProvider(p: ProviderInfo): FormState {
   const ks = splitKeySource(p.keySource);
   return {
     id: p.id,
-    kind: p.kind || "chat",
+    kind: p.kind ?? "",
     baseUrl: p.baseUrl || "",
     apiKey: "",
     apiKeyEnv: ks.env,
     apiKeyFile: ks.file,
     profiles: (p.modelProfiles ?? []).map((pr) => ({
       id: pr.id,
+      kind: pr.kind ?? "",
       contextTokens: pr.contextTokens ? String(pr.contextTokens) : "",
       maxOutputTokens: pr.maxOutputTokens ? String(pr.maxOutputTokens) : "",
       thinkingOptions: thinkingToText(pr.thinkingOptions),
@@ -123,8 +107,12 @@ const THEME_OPTIONS: { value: ThemeMode; label: string; Icon: () => ReactElement
   { value: "system", label: "跟随系统", Icon: ThemeSystemIcon },
 ];
 
-function detailToDTO(d: ModelDetailDTO): ModelProfileDTO {
+// fallbackKind=供应商默认 kind：多端点/无端点模型回跟随默认，避免逐模型必填被拦；
+// 供应商默认空时这类模型仍须手选 kind由提交校验指明。
+function detailToDTO(d: ModelDetailDTO, fallbackKind = ""): ModelProfileDTO {
   const out: ModelProfileDTO = { id: d.model };
+  const kind = kindFromEndpoints(d.nativeEndpoints, fallbackKind);
+  if (kind) out.kind = kind;
   if (d.contextTokens) out.contextTokens = d.contextTokens;
   if (d.maxOutputTokens) out.maxOutputTokens = d.maxOutputTokens;
   if (d.reasoningLevels && d.reasoningLevels.length > 0) out.thinkingOptions = [...d.reasoningLevels];
@@ -135,15 +123,23 @@ export default function Settings({
   online,
   providers,
   onProvidersChange,
+  currentSelection,
+  switchDisabledReason,
+  onSwitchModel,
   onClose,
 }: {
   online: boolean;
   providers: ProviderInfo[];
   onProvidersChange: (ps: ProviderInfo[]) => void;
+  /** 底栏当前派生选择（与右下角下拉同口径）：决定卡片模型的「使用中」高亮与同项禁点。 */
+  currentSelection?: { provider: string; model: string };
+  /** 子线程选中等不可切换原因：非空时模型标签全禁点并提示。 */
+  switchDisabledReason?: string;
+  /** 与底栏右下角相同的切换链（App 的 switchMainModel）：切快照+改当前 Thread 显式。 */
+  onSwitchModel?: (providerId: string, model: string) => Promise<boolean>;
   onClose: () => void;
 }) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>("subthreads");
-  const [query, setQuery] = useState("");
+  const [activeTab, setActiveTab] = useState<SettingsTab>("providers");
   const [formOpen, setFormOpen] = useState(false);
   const [formError, setFormError] = useState("");
   const [listError, setListError] = useState("");
@@ -158,6 +154,12 @@ export default function Settings({
   const [modelsError, setModelsError] = useState<Record<string, string>>({});
   const [pickSel, setPickSel] = useState<Record<string, string[]>>({});
   const [modelBusy, setModelBusy] = useState<Record<string, boolean>>({});
+  // 切换中键：任一模型切换飞行时整组标签禁点防连点（finally 按键匹配清零防互相覆盖）。
+  const [switchingKey, setSwitchingKey] = useState<string | null>(null);
+  // 编辑弹窗内的预览拉取（用表单未保存值直拉上游）。
+  const [formPreview, setFormPreview] = useState<ProviderModelsResult | undefined>(undefined);
+  const [formPreviewLoading, setFormPreviewLoading] = useState(false);
+  const [formPreviewError, setFormPreviewError] = useState("");
 
   const [defaults, setDefaultsState] = useState<DefaultsInfo | null>(null);
   const [defaultsError, setDefaultsError] = useState("");
@@ -175,6 +177,22 @@ export default function Settings({
       log.warn("theme.persist_failed", "主题持久化失败，不影响本次切换", e);
     }
   };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // 原生下拉展开/输入法组合中不劫持 Esc（window keydown 直达会误关弹窗）。
+      const t = e.target as HTMLElement | null;
+      if (e.isComposing || (t && (t.tagName === "SELECT" || t.tagName === "TEXTAREA"))) return;
+      if (formOpen) {
+        closeForm();
+      } else {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [formOpen, onClose]);
 
   useEffect(() => {
     if (!savedTick) return;
@@ -223,6 +241,8 @@ export default function Settings({
     setForm({ ...EMPTY_FORM, profiles: [] });
     setKeyTab("secret");
     setFormError("");
+    setFormPreview(undefined);
+    setFormPreviewError("");
     setFormOpen(true);
   };
 
@@ -232,6 +252,8 @@ export default function Settings({
     setForm({ ...formFromProvider(p), apiKeyEnv: ks.env, apiKeyFile: ks.file });
     setKeyTab(ks.tab);
     setFormError("");
+    setFormPreview(undefined);
+    setFormPreviewError("");
     setFormOpen(true);
   };
 
@@ -240,6 +262,84 @@ export default function Settings({
     setEditingId(null);
     setForm({ ...EMPTY_FORM, profiles: [] });
     setFormError("");
+    setFormPreview(undefined);
+    setFormPreviewError("");
+  };
+
+  // 弹窗内拉取：用表单当前连接值直拉上游（新建不用先保存；编辑中改了地址/key 也先拉到再决定存不存）。
+  const handlePreviewFetch = async () => {
+    if (form.baseUrl.trim() === "") {
+      setFormPreviewError("先填接口地址");
+      return;
+    }
+    setFormPreviewLoading(true);
+    setFormPreviewError("");
+    try {
+      const keyPayload =
+        keyTab === "secret"
+          ? form.apiKey !== ""
+            ? { apiKey: form.apiKey }
+            : {}
+          : keyTab === "env"
+            ? form.apiKeyEnv.trim() !== ""
+              ? { apiKeyEnv: form.apiKeyEnv.trim() }
+              : {}
+            : form.apiKeyFile.trim() !== ""
+              ? { apiKeyFile: form.apiKeyFile.trim() }
+              : {};
+      const r = await previewProviderModels({
+        id: form.id.trim(),
+        kind: form.kind,
+        baseUrl: form.baseUrl.trim(),
+        ...keyPayload,
+      });
+      setFormPreview(r);
+      if (r.source === "configured" && r.models.length === 0) {
+        setFormPreviewError(r.error || "拉取失败，请检查地址与密钥");
+      }
+    } catch (e) {
+      log.warn("settings.preview_models_failed", "预览拉取模型失败", e);
+      setFormPreviewError(toErrorMessage(e));
+    } finally {
+      setFormPreviewLoading(false);
+    }
+  };
+
+  // 卡片点模型与底栏右下角下拉同口径：走 App 的 switchMainModel
+  // （POST /current 切快照 + PUT /threads/{id}/provider 改当前 Thread 显式）。
+  // 无注入回调时回落旧的仅切快照路径（独立使用 Settings 时）。
+  const handleSwitchModel = async (p: ProviderInfo, model: string) => {
+    if (currentSelection && currentSelection.provider === p.id && currentSelection.model === model) return;
+    if (switchDisabledReason) {
+      setListError(switchDisabledReason);
+      return;
+    }
+    if (!online) {
+      setListError("后端不可达");
+      return;
+    }
+    const key = `${p.id}\u001f${model}`;
+    if (onSwitchModel) {
+      setSwitchingKey((prev) => prev ?? key);
+      try {
+        const ok = await onSwitchModel(p.id, model);
+        if (ok) setListError("");
+        else setListError("切换失败，见主界面底栏状态");
+      } catch (e) {
+        log.warn("settings.switch_model_failed", "切换模型失败 id=" + p.id + " model=" + model, e);
+        setListError(toErrorMessage(e));
+      } finally {
+        setSwitchingKey((prev) => (prev === key ? null : prev));
+      }
+      return;
+    }
+    try {
+      await switchProvider(p.id, model);
+      await refreshProviders();
+    } catch (e) {
+      log.warn("settings.switch_model_failed", "切换模型失败 id=" + p.id + " model=" + model, e);
+      setListError(toErrorMessage(e));
+    }
   };
 
   const handleSubmit = async () => {
@@ -252,7 +352,7 @@ export default function Settings({
       return;
     }
     if (form.profiles.length === 0) {
-      setFormError("至少 1 个模型档案（点 Add Model 新增）");
+      setFormError("至少 1 个模型档案（点「添加模型」新增）");
       return;
     }
     // 逐卡校验：ID 非空去重；数字非法报错不提交。
@@ -271,10 +371,15 @@ export default function Settings({
       }
       seen.add(pid);
       const dto: ModelProfileDTO = { id: pid };
+      if (pf.kind) dto.kind = pf.kind;
+      if (!form.kind && !pf.kind) {
+        setFormError(`模型 ${pid} 未选端点格式：供应商默认端点格式为空时每个模型必须选（或给供应商选默认）`);
+        return;
+      }
       if (pf.contextTokens.trim() !== "") {
         const n = Number(pf.contextTokens.trim());
         if (!Number.isInteger(n) || n < 0) {
-          setFormError(`档案 ${pid} Maximum Tokens 非法：${pf.contextTokens}`);
+          setFormError(`模型 ${pid} 的上下文上限非法：${pf.contextTokens}`);
           return;
         }
         if (n > 0) dto.contextTokens = n;
@@ -282,7 +387,7 @@ export default function Settings({
       if (pf.maxOutputTokens.trim() !== "") {
         const n = Number(pf.maxOutputTokens.trim());
         if (!Number.isInteger(n) || n < 0) {
-          setFormError(`档案 ${pid} Maximum Output Tokens 非法：${pf.maxOutputTokens}`);
+          setFormError(`模型 ${pid} 的单次输出上限非法：${pf.maxOutputTokens}`);
           return;
         }
         if (n > 0) dto.maxOutputTokens = n;
@@ -361,11 +466,13 @@ export default function Settings({
     setModelsError((m) => ({ ...m, [p.id]: "" }));
     try {
       const r = await fetchProviderModels(p.id);
-      // 整包（含 details）按 providerId 索引存，编辑表单与卡片发现展示共用。
+      // 整包（含 details）按 providerId 索引存；默认勾选只含未配置模型（卡片只列未配置的）。
       setModelsMap((m) => ({ ...m, [p.id]: r }));
-      setPickSel((prev) =>
-        prev[p.id] === undefined ? { ...prev, [p.id]: [...r.models] } : prev,
-      );
+      setPickSel((prev) => {
+        if (prev[p.id] !== undefined) return prev;
+        const configured = new Set((p.modelProfiles ?? []).map((pr) => pr.id));
+        return { ...prev, [p.id]: r.models.filter((m) => !configured.has(m)) };
+      });
     } catch (e) {
       log.warn("settings.models_fetch_failed", "拉取模型列表失败 id=" + p.id, e);
       setModelsError((m) => ({ ...m, [p.id]: toErrorMessage(e) }));
@@ -392,13 +499,27 @@ export default function Settings({
     try {
       const details = modelsMap[p.id]?.details ?? [];
       const profiles: ModelProfileDTO[] = [...(p.modelProfiles ?? [])];
+      const needKind: string[] = [];
       for (const m of sel) {
         if (profiles.some((x) => x.id === m)) continue;
         const d = details.find((x) => x.model === m);
-        profiles.push(d ? detailToDTO(d) : { id: m });
+        profiles.push(d ? detailToDTO(d, p.kind ?? "") : { id: m });
+        if (d && (d.nativeEndpoints ?? []).length !== 0) {
+          const kinds = new Set(
+            (d.nativeEndpoints ?? []).map((ep) =>
+              ep.endsWith("/chat/completions") ? "chat" : ep.endsWith("/responses") ? "responses" : ep.endsWith("/messages") ? "anthropic" : "",
+            ),
+          );
+          kinds.delete("");
+          if (kinds.size !== 1 && !(p.kind ?? "")) needKind.push(m);
+        } else if (d && !(p.kind ?? "")) needKind.push(m);
       }
+      if (needKind.length > 0) {
+        setModelsError((m0) => ({ ...m0, [p.id]: `这些模型端点不明须先设供应商默认或编辑手选端点：${needKind.slice(0, 5).join("、")}${needKind.length > 5 ? "…" : ""}` }));
+        return;
+      }
+      // kind 不传=保持原供应商默认（显式空串会清除默认，勿在此写 ""）。
       await updateProvider(p.id, {
-        kind: "",
         baseUrl: "",
         modelProfiles: profiles,
       });
@@ -445,26 +566,14 @@ export default function Settings({
   })();
   const isEditing = editingId !== null;
 
-  const q = query.trim().toLowerCase();
-  const filterNav = (items: { id: SettingsTab; label: string }[]) =>
-    q === "" ? items : items.filter((x) => x.label.toLowerCase().includes(q));
-  const topNav = filterNav(NAV_TOP);
-  const agentNav = filterNav(NAV_AGENTS);
-  const sysNav = filterNav(NAV_SYS);
+  const topNav = NAV_TOP;
+  const agentNav = NAV_AGENTS;
+  const sysNav = NAV_SYS;
 
   return (
     <div className="set-wrap">
       <div className="set-delta-layout">
         <aside className="set-delta-side" aria-label="设置导航">
-          <div className="set-delta-search">
-            <input
-              className="set-input"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search settings..."
-              aria-label="搜索设置"
-            />
-          </div>
           <nav className="set-delta-nav">
             {topNav.map((x) => (
               <button
@@ -475,7 +584,7 @@ export default function Settings({
                 {x.label}
               </button>
             ))}
-            {agentNav.length > 0 && <div className="set-delta-group">Agents</div>}
+            {agentNav.length > 0 && <div className="set-delta-group">智能体</div>}
             {agentNav.map((x) => (
               <button
                 key={x.id}
@@ -485,7 +594,7 @@ export default function Settings({
                 {x.label}
               </button>
             ))}
-            {sysNav.length > 0 && <div className="set-delta-group">System</div>}
+            {sysNav.length > 0 && <div className="set-delta-group">系统</div>}
             {sysNav.map((x) => (
               <button
                 key={x.id}
@@ -505,7 +614,7 @@ export default function Settings({
           {activeTab === "providers" && (
             <section className="set-section" aria-label="供应商列表">
               <div className="set-section-head">
-                <h3 className="set-h">LLM Providers</h3>
+                <h3 className="set-h">供应商</h3>
                 {!formOpen && (
                   <button className="btn-primary" onClick={openCreate}>
                     新建供应商
@@ -524,11 +633,10 @@ export default function Settings({
                 </div>
               ) : (
                 <div className="set-list">
-                  {providers.map((p, i) => (
+                  {providers.map((p) => (
                     <ProviderCard
                       key={p.id}
                       p={p}
-                      index={i}
                       fetched={modelsMap[p.id]}
                       loading={!!modelsLoading[p.id]}
                       merr={modelsError[p.id] || ""}
@@ -542,6 +650,10 @@ export default function Settings({
                       onArmCancel={() => setDeleteArmed(null)}
                       onTogglePick={togglePick}
                       onWriteModels={(pp) => void handleWriteModels(pp)}
+                      onSwitchModel={(pp, m) => void handleSwitchModel(pp, m)}
+                      currentSelection={currentSelection}
+                      switchDisabledReason={switchDisabledReason}
+                      switchingKey={switchingKey}
                     />
                   ))}
                 </div>
@@ -557,6 +669,10 @@ export default function Settings({
                   saving={saving}
                   formError={formError}
                   fetchedDetails={editingId !== null ? modelsMap[editingId]?.details : undefined}
+                  preview={formPreview}
+                  previewLoading={formPreviewLoading}
+                  previewError={formPreviewError}
+                  onFetchPreview={() => void handlePreviewFetch()}
                   editingSecretNote={editingSecretNote}
                   onSubmit={() => void handleSubmit()}
                   onClose={closeForm}
@@ -600,12 +716,6 @@ export default function Settings({
                 <p className="set-note">跟随系统时随系统外观切换，无需 JS 监听。</p>
               </div>
             </section>
-          )}
-          {activeTab !== "providers" && activeTab !== "subthreads" && activeTab !== "update" && activeTab !== "mcp" && activeTab !== "general" && (
-            <div>
-              <h2 className="set-title">{[...NAV_TOP, ...NAV_AGENTS, ...NAV_SYS].find((x) => x.id === activeTab)?.label ?? activeTab}</h2>
-              <p className="set-note">暂未实现，先用 LLM Providers / SubThreads。</p>
-            </div>
           )}
         </div>
       </div>

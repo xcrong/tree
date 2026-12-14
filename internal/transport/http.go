@@ -48,6 +48,7 @@ type ProviderStore interface {
 	UpdateProvider(id string, w ProviderWrite) (ProviderInfo, error)
 	DeleteProvider(id string) error
 	FetchProviderModels(id string) (ProviderModelsResult, error)
+	PreviewProviderModels(w ProviderWrite) (ProviderModelsResult, error)
 	GetDefaults() DefaultsInfo
 	SetDefaults(d DefaultsInfo) (DefaultsInfo, error)
 }
@@ -136,6 +137,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("PUT /api/providers/{id}", s.updateProvider)
 	mux.HandleFunc("DELETE /api/providers/{id}", s.deleteProvider)
 	mux.HandleFunc("GET /api/providers/{id}/models", s.providerModels)
+	mux.HandleFunc("POST /api/providers/models/preview", s.previewProviderModels)
 	mux.HandleFunc("POST /api/providers/current", s.switchProvider)
 	mux.HandleFunc("GET /api/config/defaults", s.getDefaults)
 	mux.HandleFunc("PUT /api/config/defaults", s.setDefaults)

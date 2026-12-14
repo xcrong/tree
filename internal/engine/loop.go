@@ -38,10 +38,11 @@ type Engine struct {
 	registry *tools.Registry
 	bus      *transport.EventBus
 
-	// 分模型绑定（见 provider_binding.go）：resolver 按 ID 构建并缓存，工种默认绑定给SubThread。
+	// 分模型绑定（见 provider_binding.go）：resolver 按供应商+模型构建并缓存
+	// （端点格式绑模型，同一供应商不同模型可走不同协议实现），工种默认绑定给SubThread。
 	bindingMu     sync.Mutex
-	resolver      func(providerID string) (providers.Provider, error)
-	providerCache map[string]providers.Provider
+	resolver      func(providerID, model string) (providers.Provider, error)
+	providerCache map[providerModelKey]providers.Provider
 	kindDefaults  map[domain.ThreadKind]ProviderRef
 
 	idSeq   atomic.Int64
@@ -89,7 +90,7 @@ func New(p providers.Provider, bus *transport.EventBus, reg *tools.Registry) *En
 		provider:        p,
 		registry:        reg,
 		bus:             bus,
-		providerCache:   map[string]providers.Provider{},
+		providerCache:   map[providerModelKey]providers.Provider{},
 		kindDefaults:    map[domain.ThreadKind]ProviderRef{},
 		persisted:       map[string]int{},
 		codestores:      map[string]map[string]any{},

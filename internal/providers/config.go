@@ -21,7 +21,24 @@ const (
 	KindChat      ProviderKind = "chat"
 	KindResponses ProviderKind = "responses"
 	KindAnthropic ProviderKind = "anthropic"
+	// KindAuto 空：未指定端点格式（模型档案空=跟随供应商默认；供应商空=必须由各模型档案指定）。
+	KindAuto ProviderKind = ""
 )
+
+// normalizeKind 规范化端点格式（trim+小写）。
+func normalizeKind(k ProviderKind) ProviderKind {
+	return ProviderKind(strings.ToLower(strings.TrimSpace(string(k))))
+}
+
+// validKind 指定值须为空（自动）或 chat|responses|anthropic 之一。
+func validKind(k ProviderKind) bool {
+	switch normalizeKind(k) {
+	case KindAuto, KindChat, KindResponses, KindAnthropic:
+		return true
+	default:
+		return false
+	}
+}
 
 // CustomProvider 是用户自定义供应商配置。
 // Key 三选一，优先级：api_key（明文） > api_key_file > api_key_env。
@@ -60,11 +77,15 @@ func (c CustomProvider) PickModel(candidates ...string) string {
 }
 
 // ModelProfile 是单模型结构化档案（落盘 config.toml 的 model_profiles）。
+// Kind 是该模型支持的端点格式（chat|responses|anthropic）：空=跟随供应商默认 kind。
+// 同一供应商可有多种端点格式的模型（如网关下某模型仅 responses、另一仅 chat），
+// 故格式绑模型而非绑渠道；供应商级 kind 只作未指定模型的默认值。
 // ThinkingOptions 第一项=该模型默认思考档位（可含 "on" 二进制档或网关自定义档位）；
 // ParallelToolCalls/SystemPromptUpdates 为 *bool：nil=未知。本轮 SystemPromptUpdates
 // 只存/透传，不改变系统提示注入行为。
 type ModelProfile struct {
 	ID                  string
+	Kind                ProviderKind
 	ContextTokens       int
 	MaxOutputTokens     int
 	ThinkingOptions     []string
@@ -87,6 +108,7 @@ func cloneBoolPtr(b *bool) *bool {
 func (p ModelProfile) Normalized() ModelProfile {
 	out := ModelProfile{
 		ID:                  strings.TrimSpace(p.ID),
+		Kind:                normalizeKind(p.Kind),
 		ContextTokens:       p.ContextTokens,
 		MaxOutputTokens:     p.MaxOutputTokens,
 		ParallelToolCalls:   cloneBoolPtr(p.ParallelToolCalls),
@@ -124,6 +146,14 @@ func (c CustomProvider) ProfileFor(model string) *ModelProfile {
 	return profileForModel(c.ModelProfiles, model)
 }
 
+// EffectiveKindFor 取模型的生效端点格式：档案 kind 非空优先，否则供应商默认 kind，都空回空。
+func (c CustomProvider) EffectiveKindFor(model string) ProviderKind {
+	if pr := c.ProfileFor(model); pr != nil && normalizeKind(pr.Kind) != KindAuto {
+		return normalizeKind(pr.Kind)
+	}
+	return normalizeKind(c.Kind)
+}
+
 // normalizeProviderProfiles 就地规范化 ModelProfiles。
 func normalizeProviderProfiles(c *CustomProvider) {
 	c.ModelProfiles = normalizedModelProfiles(c.ModelProfiles)
@@ -151,10 +181,15 @@ func (c CustomProvider) Validate() error {
 	if c.ID == "" {
 		return fmt.Errorf("供应商 ID 为空")
 	}
-	switch c.Kind {
-	case KindChat, KindResponses, KindAnthropic:
-	default:
-		return fmt.Errorf("未知供应商种类 %q，应为 chat|responses|anthropic", c.Kind)
+	// 供应商 kind 只是默认值：可空（“自动”）或合法三值；非空指定值非法仍报错。
+	if !validKind(c.Kind) {
+		return fmt.Errorf("未知供应商种类 %q，应为空或 chat|responses|anthropic", c.Kind)
+	}
+	// 供应商默认空时每个模型档案必须自带 kind，否则生效格式无法确定。
+	for _, p := range c.ModelProfiles {
+		if normalizeKind(c.Kind) == KindAuto && normalizeKind(p.Kind) == KindAuto {
+			return fmt.Errorf("供应商 %s 模型档案 %s 未指定端点格式 kind（供应商默认 kind 为空时每个模型必须指定）", c.ID, strings.TrimSpace(p.ID))
+		}
 	}
 	if strings.TrimSpace(c.BaseURL) == "" {
 		return fmt.Errorf("供应商 %s BaseURL 为空", c.ID)
@@ -178,6 +213,9 @@ func (c CustomProvider) Validate() error {
 			return fmt.Errorf("供应商 %s model_profiles 档案重复 %s", c.ID, pid)
 		}
 		seenProfiles[pid] = true
+		if !validKind(p.Kind) {
+			return fmt.Errorf("供应商 %s model_profiles[%s] kind 非法 %q，应为空或 chat|responses|anthropic", c.ID, pid, p.Kind)
+		}
 		if p.ContextTokens < 0 {
 			return fmt.Errorf("供应商 %s model_profiles[%s] context_tokens 为负 %d", c.ID, pid, p.ContextTokens)
 		}
@@ -233,9 +271,15 @@ func (c CustomProvider) Redacted() string {
 		c.ID, c.Kind, c.BaseURL, c.Model, c.keySource())
 }
 
-// Build 按 Kind 构造真 Provider（net/http+SSE，无 Fake）。
+// Build 按生效 Kind（供应商默认，除非 BuildFor 指定模型）构造真 Provider（net/http+SSE，无 Fake）。
 // 明文 api_key 命中时打一条启动 warn。
 func (c CustomProvider) Build(client *http.Client) (Provider, error) {
+	return c.BuildFor(c.Model, client)
+}
+
+// BuildFor 按指定模型的生效端点格式构造真 Provider（档案 kind 非空优先于供应商默认）。
+// model 空时沿用 c.Model（供应商当前模型）；生效格式为空（供应商默认与档案都未指定）报错。
+func (c CustomProvider) BuildFor(model string, client *http.Client) (Provider, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -247,8 +291,15 @@ func (c CustomProvider) Build(client *http.Client) (Provider, error) {
 		slog.Warn("供应商使用明文 api_key", "id", c.ID, "hint", "建议改用 api_key_env 或 api_key_file")
 	}
 	base := strings.TrimRight(c.BaseURL, "/")
-	model := strings.TrimSpace(c.Model)
-	switch c.Kind {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		model = strings.TrimSpace(c.Model)
+	}
+	if pr := c.ProfileFor(model); pr == nil {
+		return nil, fmt.Errorf("供应商 %s 模型 %s 不在模型档案中", c.ID, model)
+	}
+	kind := c.EffectiveKindFor(model)
+	switch kind {
 	case KindChat:
 		p := NewChatProvider(base, model, key, client)
 		p.ModelProfiles = normalizedModelProfiles(c.ModelProfiles)
@@ -262,17 +313,18 @@ func (c CustomProvider) Build(client *http.Client) (Provider, error) {
 		p.ModelProfiles = normalizedModelProfiles(c.ModelProfiles)
 		return p, nil
 	}
-	return nil, fmt.Errorf("未知供应商种类 %q", c.Kind)
+	return nil, fmt.Errorf("供应商 %s 模型 %s 未指定生效端点格式 kind（档案 kind 为空时须设供应商默认 kind）", c.ID, model)
 }
 
 // ---- ~/.config/tree/config.toml ----
 //
 //	[providers.magpie]
-//	kind = "responses"
+//	kind = "chat"                # 供应商默认端点格式（可空=自动，逐模型在档案指定）
 //	base_url = "http://127.0.0.1:3425"
 //	api_key = "..." | api_key_env = "..." | api_key_file = "..."
 //	[[providers.magpie.model_profiles]]
 //	id = "group/great"
+//	kind = "responses"           # 该模型端点格式（空=跟随供应商默认）
 //	context_tokens = 200000
 //	max_output_tokens = 32000
 //	thinking_options = ["low", "medium", "high"]
@@ -290,6 +342,7 @@ func (c CustomProvider) Build(client *http.Client) (Provider, error) {
 
 type fileModelProfile struct {
 	ID                  string   `toml:"id"`
+	Kind                string   `toml:"kind,omitempty"`
 	ContextTokens       int      `toml:"context_tokens,omitempty"`
 	MaxOutputTokens     int      `toml:"max_output_tokens,omitempty"`
 	ThinkingOptions     []string `toml:"thinking_options,omitempty"`
@@ -298,7 +351,7 @@ type fileModelProfile struct {
 }
 
 type fileProvider struct {
-	Kind          string             `toml:"kind"`
+	Kind          string             `toml:"kind,omitempty"`
 	BaseURL       string             `toml:"base_url"`
 	APIKey        string             `toml:"api_key,omitempty"`
 	APIKeyEnv     string             `toml:"api_key_env,omitempty"`
@@ -430,13 +483,13 @@ func LoadConfigFileFull(path string) (Config, error) {
 		var profiles []ModelProfile
 		for _, fp2 := range fp.ModelProfiles {
 			profiles = append(profiles, ModelProfile{
-				ID: fp2.ID, ContextTokens: fp2.ContextTokens, MaxOutputTokens: fp2.MaxOutputTokens,
+				ID: fp2.ID, Kind: ProviderKind(fp2.Kind), ContextTokens: fp2.ContextTokens, MaxOutputTokens: fp2.MaxOutputTokens,
 				ThinkingOptions:   fp2.ThinkingOptions,
 				ParallelToolCalls: cloneBoolPtr(fp2.ParallelToolCalls), SystemPromptUpdates: cloneBoolPtr(fp2.SystemPromptUpdates),
 			})
 		}
 		c := CustomProvider{
-			ID: id, Kind: ProviderKind(fp.Kind), BaseURL: fp.BaseURL,
+			ID: id, Kind: normalizeKind(ProviderKind(fp.Kind)), BaseURL: fp.BaseURL,
 			APIKey: fp.APIKey, APIKeyEnv: fp.APIKeyEnv, APIKeyFile: fp.APIKeyFile, ModelProfiles: profiles,
 		}
 		normalizeProviderProfiles(&c)
@@ -510,13 +563,13 @@ func SaveConfigFile(path string, cfg Config) error {
 		var fps []fileModelProfile
 		for _, p := range c.ModelProfiles {
 			fps = append(fps, fileModelProfile{
-				ID: p.ID, ContextTokens: p.ContextTokens, MaxOutputTokens: p.MaxOutputTokens,
+				ID: p.ID, Kind: string(normalizeKind(p.Kind)), ContextTokens: p.ContextTokens, MaxOutputTokens: p.MaxOutputTokens,
 				ThinkingOptions:   p.ThinkingOptions,
 				ParallelToolCalls: cloneBoolPtr(p.ParallelToolCalls), SystemPromptUpdates: cloneBoolPtr(p.SystemPromptUpdates),
 			})
 		}
 		fc.Providers[c.ID] = fileProvider{
-			Kind: string(c.Kind), BaseURL: c.BaseURL,
+			Kind: string(normalizeKind(c.Kind)), BaseURL: c.BaseURL,
 			APIKey: c.APIKey, APIKeyEnv: c.APIKeyEnv, APIKeyFile: c.APIKeyFile,
 			ModelProfiles: fps,
 		}

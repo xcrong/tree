@@ -214,6 +214,8 @@ export interface StreamEvent {
 // parallelToolCalls/systemPromptUpdates 为 nil/缺失=未知（省略）。
 export interface ModelProfileDTO {
   id: string;
+  // 该模型端点格式；缺失=跟随供应商默认 kind。
+  kind?: string;
   contextTokens?: number;
   maxOutputTokens?: number;
   thinkingOptions?: string[];
@@ -238,10 +240,11 @@ export interface ProviderInfo {
 // POST/PUT /api/providers 写入体（transport.ProviderWrite DTO）。
 // 更新时三 Key 全空=保持原 Key 不变；ModelProfiles 为指针语义：
 // undefined(nil)=保持原样；modelProfiles=[]=清空档案（后端400）。
+// kind 同为指针：undefined=保持原默认；显式 ""=清除默认（自动，逐模型端点格式）。
 // 模型不在此写：底栏 POST /api/providers/current 落盘 [defaults].model。
 export interface ProviderWrite {
   id?: string;
-  kind: string;
+  kind?: string;
   baseUrl: string;
   modelProfiles?: ModelProfileDTO[] | null;
   apiKey?: string;
@@ -263,12 +266,19 @@ export interface DefaultsInfo {
 }
 
 // 模型发现详情：是否支持思考及档位，外加上下文与输出上限（未知时省略）。
+// displayName/模态/工具/免费/原生端点为网关扩展展示字段（有则透传，缺失省略），不落盘模型档案。
 export interface ModelDetailDTO {
   model: string;
+  displayName?: string;
   reasoning: boolean;
   reasoningLevels?: string[];
   contextTokens?: number;
   maxOutputTokens?: number;
+  inputModalities?: string[];
+  outputModalities?: string[];
+  toolCall?: boolean;
+  free?: boolean;
+  nativeEndpoints?: string[];
 }
 
 // GET /api/providers/{id}/models -> {models,source,error?,details?}。

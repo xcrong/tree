@@ -448,7 +448,7 @@ func TestAnthropicThinkingEffort(t *testing.T) {
 
 func TestFetchModelsFullReasoningLevels(t *testing.T) {
 	body := `{"data":[
-		{"id":"gpt-x","reasoning":true,"reasoning_levels":["low"," medium ","low",""],"context_length":200000,"max_output_tokens":32000},
+		{"id":"gpt-x","display_name":"GPT X","reasoning":true,"reasoning_levels":["Low"," medium ","low",""],"context_length":200000,"max_output_tokens":32000,"modalities":{"input":["text","image","text"],"output":["text"]},"tool_call":true,"free":true,"native_endpoints":["/v1/chat/completions","/v1/responses"]},
 		{"id":"claude-y","supported_reasoning_levels":[{"effort":"high"},{"effort":"max"},{"effort":"high"},{"effort":" "}],"context_window":100000},
 		{"id":"plain-model","max_input_tokens":64000},
 		{"id":"both","context_length":111,"context_window":222,"max_input_tokens":333,"max_output_tokens":44},
@@ -473,6 +473,14 @@ func TestFetchModelsFullReasoningLevels(t *testing.T) {
 	}
 	if infos[0].ContextTokens != 200000 || infos[0].MaxOutputTokens != 32000 {
 		t.Fatalf("context_length/max_output_tokens 解析错误: %+v", infos[0])
+	}
+	// 网关扩展字段：display_name 透传；模态去重保序；tool_call/free/endpoints 透传；缺失为零值。
+	if infos[0].DisplayName != "GPT X" || strings.Join(infos[0].InputModalities, ",") != "text,image" || len(infos[0].OutputModalities) != 1 ||
+		infos[0].ToolCall == nil || !*infos[0].ToolCall || !infos[0].Free || strings.Join(infos[0].Endpoints, ",") != "/v1/chat/completions,/v1/responses" {
+		t.Fatalf("网关扩展字段解析错误: %+v", infos[0])
+	}
+	if infos[1].DisplayName != "" || infos[1].ToolCall != nil || infos[1].Free || len(infos[1].InputModalities) != 0 {
+		t.Fatalf("缺失扩展字段应为零值: %+v", infos[1])
 	}
 	if infos[1].ID != "claude-y" || !infos[1].Reasoning || strings.Join(infos[1].ReasoningLevels, ",") != "high,max" {
 		t.Fatalf("supported_reasoning_levels.effort 兜底解析错误: %+v", infos[1])

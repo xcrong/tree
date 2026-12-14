@@ -24,7 +24,9 @@ type ProviderInfo struct {
 // contextTokens/maxOutputTokens 为 0 表示未知（省略）；
 // parallelToolCalls/systemPromptUpdates 为 nil 表示未知（省略）。
 type ModelProfileDTO struct {
-	ID                  string   `json:"id"`
+	ID string `json:"id"`
+	// Kind 是该模型端点格式（chat|responses|anthropic）；空=跟随供应商默认 kind。
+	Kind                string   `json:"kind,omitempty"`
 	ContextTokens       int      `json:"contextTokens,omitempty"`
 	MaxOutputTokens     int      `json:"maxOutputTokens,omitempty"`
 	ThinkingOptions     []string `json:"thinkingOptions,omitempty"`
@@ -35,10 +37,11 @@ type ModelProfileDTO struct {
 // ProviderWrite 是 POST/PUT /api/providers 的写入体（transport DTO，不含 providers 依赖）。
 // 更新时三 Key 全空=保持原样；ModelProfiles 为指针语义：
 // 未传（nil）=保持原样，传了=整体替换（空数组清空档案，后端 400）。
+// Kind 同为指针：未传（nil）=保持原供应商默认；显式空字符串=清除默认（自动，逐模型指定）；传值=覆盖。
 // 模型不在此写：当前模型只经 POST /api/providers/current 与 [defaults].model 落盘。
 type ProviderWrite struct {
 	ID            string             `json:"id"`
-	Kind          string             `json:"kind"`
+	Kind          *string            `json:"kind"`
 	BaseURL       string             `json:"baseUrl"`
 	ModelProfiles *[]ModelProfileDTO `json:"modelProfiles,omitempty"`
 	APIKey        string             `json:"apiKey,omitempty"`
@@ -61,13 +64,19 @@ type DefaultsInfo struct {
 }
 
 // ModelDetailDTO 是模型发现详情：是否支持思考及档位，外加上下文与输出上限
-// （未知时为 0，省略）。
+// （未知时为 0，省略）。DisplayName/模态/工具/免费/原生端点为网关扩展展示字段，不落盘。
 type ModelDetailDTO struct {
-	Model           string   `json:"model"`
-	Reasoning       bool     `json:"reasoning"`
-	ReasoningLevels []string `json:"reasoningLevels,omitempty"`
-	ContextTokens   int      `json:"contextTokens,omitempty"`
-	MaxOutputTokens int      `json:"maxOutputTokens,omitempty"`
+	Model            string   `json:"model"`
+	DisplayName      string   `json:"displayName,omitempty"`
+	Reasoning        bool     `json:"reasoning"`
+	ReasoningLevels  []string `json:"reasoningLevels,omitempty"`
+	ContextTokens    int      `json:"contextTokens,omitempty"`
+	MaxOutputTokens  int      `json:"maxOutputTokens,omitempty"`
+	InputModalities  []string `json:"inputModalities,omitempty"`
+	OutputModalities []string `json:"outputModalities,omitempty"`
+	ToolCall         *bool    `json:"toolCall,omitempty"`
+	Free             bool     `json:"free,omitempty"`
+	NativeEndpoints  []string `json:"nativeEndpoints,omitempty"`
 }
 
 // ProviderModelsResult 是 GET /api/providers/{id}/models 的回包。

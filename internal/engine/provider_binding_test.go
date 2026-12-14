@@ -94,7 +94,7 @@ func TestResolveBindingSources(t *testing.T) {
 	e := New(snapshot, transport.NewEventBus(), tools.NewRegistry())
 	provA := &countingStub{name: "a", model: "a"}
 	provB := &countingStub{name: "b", model: "b"}
-	e.SetProviderResolver(func(id string) (providers.Provider, error) {
+	e.SetProviderResolver(func(id string, _ string) (providers.Provider, error) {
 		switch id {
 		case "a":
 			return provA, nil
@@ -147,7 +147,7 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 		"b": {name: "b", model: "cfg-m"},
 	}
 	builds := map[string]int{}
-	e.SetProviderResolver(func(id string) (providers.Provider, error) {
+	e.SetProviderResolver(func(id string, _ string) (providers.Provider, error) {
 		builds[id]++
 		if p, ok := backing[id]; ok {
 			return p, nil
@@ -212,6 +212,47 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	unbound, _ := e.resolveBinding(domain.Thread{ID: "y", Kind: domain.KindScout})
 	if unbound != runtime {
 		t.Fatalf("无绑定Thread应走运行时快照，实际 %v", unbound)
+	}
+}
+
+// TestProviderForPerModelCache 覆盖端点格式绑模型后的缓存键：
+// 同一供应商不同模型分别构建且互不遮蔽；Invalidate 按供应商清全部模型，他供应商不动。
+func TestProviderForPerModelCache(t *testing.T) {
+	e := New(&countingStub{name: "snapshot", model: "s"}, transport.NewEventBus(), tools.NewRegistry())
+	builds := map[string]int{}
+	e.SetProviderResolver(func(id, model string) (providers.Provider, error) {
+		builds[id+"/"+model]++
+		return &countingStub{name: id + "/" + model, model: model}, nil
+	})
+	p1, err := e.providerFor("gw", "m-responses")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := e.providerFor("gw", "m-chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1 == p2 || p1.ModelName() != "m-responses" || p2.ModelName() != "m-chat" {
+		t.Fatalf("同供应商不同模型应分别构建，实际 %v / %v", p1.ModelName(), p2.ModelName())
+	}
+	if _, err := e.providerFor("gw", "m-responses"); err != nil {
+		t.Fatal(err)
+	}
+	if builds["gw/m-responses"] != 1 || builds["gw/m-chat"] != 1 {
+		t.Fatalf("同供应商+模型应只构建一次，实际 %v", builds)
+	}
+	if _, err := e.providerFor("other", "m-chat"); err != nil {
+		t.Fatal(err)
+	}
+	e.InvalidateProviderCache("gw")
+	if _, err := e.providerFor("gw", "m-chat"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.providerFor("other", "m-chat"); err != nil {
+		t.Fatal(err)
+	}
+	if builds["gw/m-chat"] != 2 || builds["other/m-chat"] != 1 {
+		t.Fatalf("失效只应清目标供应商，实际 %v", builds)
 	}
 }
 

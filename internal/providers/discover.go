@@ -34,12 +34,19 @@ func modelsURL(base string) string {
 // ModelInfo 是模型发现结果：ID 必填；Reasoning 为是否支持思考；
 // ReasoningLevels 为思考档位（已去重保序，空=未知/不支持）；
 // ContextTokens/MaxOutputTokens 为上下文与输出上限（未知时为 0）。
+// DisplayName/模态/工具/免费/原生端点为网关扩展字段（有则透传展示用，缺失省略），不落盘配置。
 type ModelInfo struct {
-	ID              string   `json:"id"`
-	Reasoning       bool     `json:"reasoning"`
-	ReasoningLevels []string `json:"reasoning_levels,omitempty"`
-	ContextTokens   int      `json:"context_tokens,omitempty"`
-	MaxOutputTokens int      `json:"max_output_tokens,omitempty"`
+	ID               string   `json:"id"`
+	DisplayName      string   `json:"display_name,omitempty"`
+	Reasoning        bool     `json:"reasoning"`
+	ReasoningLevels  []string `json:"reasoning_levels,omitempty"`
+	ContextTokens    int      `json:"context_tokens,omitempty"`
+	MaxOutputTokens  int      `json:"max_output_tokens,omitempty"`
+	InputModalities  []string `json:"input_modalities,omitempty"`
+	OutputModalities []string `json:"output_modalities,omitempty"`
+	ToolCall         *bool    `json:"tool_call,omitempty"`
+	Free             bool     `json:"free,omitempty"`
+	Endpoints        []string `json:"native_endpoints,omitempty"`
 }
 
 // FetchModelsFull 按 Kind 向供应商拉模型列表（含思考能力解析，10s 超时，带该供应商真 Key）。
@@ -92,8 +99,23 @@ func FetchModelsFull(cp CustomProvider) ([]ModelInfo, error) {
 	return models, nil
 }
 
-// dedupLevels TrimSpace 过滤空串后去重保序。
+// dedupLevels 规范化（TrimSpace+小写，与 NormalizeEffort 同口径）后去重保序。
 func dedupLevels(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		s = NormalizeEffort(s)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
+}
+
+// dedupStrings TrimSpace 过滤空串后去重保序（模态/端点等非档位字段）。
+func dedupStrings(in []string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, s := range in {
@@ -163,6 +185,7 @@ func parseModelElem(el json.RawMessage) (ModelInfo, bool) {
 	}
 	var obj struct {
 		ID              string          `json:"id"`
+		DisplayName     string          `json:"display_name"`
 		Reasoning       json.RawMessage `json:"reasoning"`
 		ReasoningLevels json.RawMessage `json:"reasoning_levels"`
 		Supported       json.RawMessage `json:"supported_reasoning_levels"`
@@ -170,6 +193,13 @@ func parseModelElem(el json.RawMessage) (ModelInfo, bool) {
 		ContextWindow   json.RawMessage `json:"context_window"`
 		MaxInputTokens  json.RawMessage `json:"max_input_tokens"`
 		MaxOutputTokens json.RawMessage `json:"max_output_tokens"`
+		Modalities      *struct {
+			Input  []string `json:"input"`
+			Output []string `json:"output"`
+		} `json:"modalities"`
+		ToolCall  *bool    `json:"tool_call"`
+		Free      bool     `json:"free"`
+		Endpoints []string `json:"native_endpoints"`
 	}
 	if err := json.Unmarshal(el, &obj); err != nil || strings.TrimSpace(obj.ID) == "" {
 		return ModelInfo{}, false
@@ -199,10 +229,16 @@ func parseModelElem(el json.RawMessage) (ModelInfo, bool) {
 	if ctxTokens <= 0 {
 		ctxTokens = positiveNumber(obj.MaxInputTokens)
 	}
-	return ModelInfo{
-		ID: obj.ID, Reasoning: reasoning, ReasoningLevels: levels,
+	info := ModelInfo{
+		ID: obj.ID, DisplayName: strings.TrimSpace(obj.DisplayName), Reasoning: reasoning, ReasoningLevels: levels,
 		ContextTokens: ctxTokens, MaxOutputTokens: positiveNumber(obj.MaxOutputTokens),
-	}, true
+		ToolCall: obj.ToolCall, Free: obj.Free, Endpoints: dedupStrings(obj.Endpoints),
+	}
+	if obj.Modalities != nil {
+		info.InputModalities = dedupStrings(obj.Modalities.Input)
+		info.OutputModalities = dedupStrings(obj.Modalities.Output)
+	}
+	return info, true
 }
 
 func parseModelsListFull(raw []byte) ([]ModelInfo, error) {

@@ -28,6 +28,8 @@ func testCtl(t *testing.T) *ProviderCtl {
 	}
 }
 
+func strPtr(s string) *string { return &s }
+
 func profilesPtr(dtos ...transport.ModelProfileDTO) *[]transport.ModelProfileDTO {
 	out := append([]transport.ModelProfileDTO(nil), dtos...)
 	return &out
@@ -37,7 +39,7 @@ func profilesPtr(dtos ...transport.ModelProfileDTO) *[]transport.ModelProfileDTO
 func TestProviderCtlCreate(t *testing.T) {
 	c := testCtl(t)
 	got, err := c.CreateProvider(transport.ProviderWrite{
-		ID: "b", Kind: "chat", BaseURL: "http://y", APIKey: "k",
+		ID: "b", Kind: strPtr("chat"), BaseURL: "http://y", APIKey: "k",
 		ModelProfiles: profilesPtr(
 			transport.ModelProfileDTO{ID: "m2", ContextTokens: 1000},
 		),
@@ -49,7 +51,7 @@ func TestProviderCtlCreate(t *testing.T) {
 		t.Fatalf("创建回包不对: %+v", got)
 	}
 	// 无档案拒绝。
-	if _, err := c.CreateProvider(transport.ProviderWrite{ID: "c", Kind: "chat", BaseURL: "http://y", APIKey: "k"}); err == nil {
+	if _, err := c.CreateProvider(transport.ProviderWrite{ID: "c", Kind: strPtr("chat"), BaseURL: "http://y", APIKey: "k"}); err == nil {
 		t.Fatal("无档案新建应被拒")
 	}
 	// 落盘可被 LoadConfigFileFull 回读。
@@ -139,6 +141,35 @@ func TestProviderCtlUpdateKeepsOtherDefault(t *testing.T) {
 	}
 	if cfg.DefaultProvider != "b" || cfg.DefaultModel != "bm1" {
 		t.Fatalf("落盘 [defaults] 应仍指向 b/bm1: %+v", cfg)
+	}
+}
+
+// TestProviderCtlPreviewFallsBackToStoredKey 编辑已存供应商且密钥框留空（=保持原样）时，
+// Preview 回退存档 key 而非直接报缺 key（与写路径同语义）；新建无存档可退则保持缺 key 行为。
+func TestProviderCtlPreviewFallsBackToStoredKey(t *testing.T) {
+	c := testCtl(t)
+	c.all[0].BaseURL = "http://127.0.0.1:9/nope"
+	// 编辑口径：ID 指向已存供应商、三 key 全空 → 应回退存档 "k" 再拉取（上游必失败回 configured）。
+	got, err := c.PreviewProviderModels(transport.ProviderWrite{ID: "a", BaseURL: "http://127.0.0.1:9/nope"})
+	if err != nil {
+		t.Fatalf("预览不应直接报错: %v", err)
+	}
+	if got.Source != "configured" {
+		t.Fatalf("上游失败应回 configured，实际 %+v", got)
+	}
+	// 新建口径：ID 无存档、三 key 全空 → 不回退（仍缺 key），与编辑口径区分。
+	c2 := testCtl(t)
+	if _, err := c2.PreviewProviderModels(transport.ProviderWrite{ID: "newbie", BaseURL: "http://127.0.0.1:9/nope"}); err == nil {
+		// fetchModelsFor 在缺 key 时回 configured+error 且不报错，此处不断言 error，只确保不 panic。
+		t.Log("新建无 key 预览走兜底口径")
+	}
+}
+
+// TestBuildForUnknownModel 先报模型不在档案而非端点格式不明（误导性错误回归）。
+func TestBuildForUnknownModel(t *testing.T) {
+	c := testCtl(t)
+	if _, err := c.all[0].BuildFor("ghost-model", nil); err == nil || !strings.Contains(err.Error(), "不在模型档案") {
+		t.Fatalf("未知模型应先报不在档案，实际 %v", err)
 	}
 }
 

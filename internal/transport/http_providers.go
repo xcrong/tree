@@ -138,6 +138,32 @@ func (s *Server) providerModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// previewProviderModels 用未落盘的表单值直拉上游模型（新建/编辑时先拉后存）。
+// body 为 ProviderWrite，id 可空（仅取 kind/baseUrl/key）；上游失败回
+// {models:[], source:"configured", error} 且 200，与已存供应商口径一致。
+func (s *Server) previewProviderModels(w http.ResponseWriter, r *http.Request) {
+	if !s.requireProviders(w, r) {
+		return
+	}
+	var req ProviderWrite
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.BaseURL) == "" {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("baseUrl 为空"))
+		return
+	}
+	res, err := s.provs.PreviewProviderModels(req)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	if res.Models == nil {
+		res.Models = []string{}
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 // getDefaults 读默认绑定：GET /api/config/defaults。
 func (s *Server) getDefaults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireProviders(w, r) {

@@ -682,40 +682,42 @@ export default function App() {
 
   // 状态栏=主模型（只改 Thread 显式）：子选中禁用。
   // 主：PUT /provider 改显式为唯一来源；POST /current 仅同步运行时快照做展示与老空主迁移兜底，不参与新主解析。
-  const handleStatusChange = useCallback(
-    async (next: StatusInfo) => {
+  // 返回是否成功：底栏走 void 包装，设置页点击复用同一三步链并据此在弹窗内提示。
+  const switchMainModel = useCallback(
+    async (next: StatusInfo): Promise<boolean> => {
       // 选择三字段已改为直派生：本函数只做后端写入（PUT/切快照），成功回写 threads/providers
       // 后派生自更新，下拉不再乐观双写；失败只写 backend 瞬时文案，三字段保持后端真值。
       if (!online) {
-        return;
+        return false;
       }
       if (selected?.parentThreadId) {
-        setBackendText("SubThread 模型请在设置 SubThreads 配");
-        return;
+        setBackendText("SubThread 模型请在设置的「子线程默认」配");
+        return false;
       }
       if (
         next.provider === status.provider &&
         next.model === status.model &&
         (next.thinkingEffort ?? "") === (status.thinkingEffort ?? "")
       ) {
-        return;
+        return false;
       }
       if (!next.provider) {
-        return;
+        return false;
       }
       // 只改思考强度：不重切运行时快照，直接 PUT 三字段（provider/model 带现值以免误清/误改）。
       if (next.provider === status.provider && next.model === status.model) {
         if (!selectedThreadId) {
-          return;
+          return false;
         }
         try {
           const updated = await setThreadProvider(selectedThreadId, next.provider, next.model, next.thinkingEffort ?? "");
           setThreads((prev) => replaceThread(prev, updated));
+          return true;
         } catch (e) {
           log.warn("app.thinking_effort_failed", "思考强度修改失败 thread=" + selectedThreadId, e);
           setBackendText(`思考强度未改：${toErrorMessage(e)}`);
+          return false;
         }
-        return;
       }
       try {
         const info = await switchProvider(next.provider, next.model ? next.model : undefined);
@@ -734,15 +736,28 @@ export default function App() {
           } catch (e) {
             log.warn("app.thread_model_failed", "Thread 模型修改失败 thread=" + selectedThreadId + " provider=" + info.id + " model=" + infoModel, e);
             setBackendText(`Thread 模型未改：${toErrorMessage(e)}`);
-            return;
+            return false;
           }
         }
+        return true;
       } catch (e) {
         log.warn("app.provider_switch_failed", `切换 provider 失败 provider=${next.provider} model=${next.model ?? ""}`, e);
         setBackendText("切换失败，见控制台");
+        return false;
       }
     },
     [online, status, selected, selectedThreadId],
+  );
+  const handleStatusChange = useCallback(
+    (next: StatusInfo) => { void switchMainModel(next); },
+    [switchMainModel],
+  );
+  // 设置页模型点击与底栏右下角同口径：同一三步链（切快照+改当前 Thread 显式），
+  // 思考强度沿用当前选择；当前选中组合由 Settings 的 currentSelection 禁点同项。
+  const handleSettingsSwitchModel = useCallback(
+    (providerId: string, model: string) =>
+      switchMainModel({ provider: providerId, model, thinkingEffort: derivedSelection.thinkingEffort, backend: backendText }),
+    [switchMainModel, derivedSelection, backendText],
   );
 
   // 发送：内置 /new 与 /compact 先拦截（不进 prompt/steer），其余空闲走 prompt、跑中走 steer。
@@ -954,7 +969,7 @@ export default function App() {
           );
         })}
       </main>
-      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} disabled={isSubSelected} disabledHint="SubThread 模型请在设置 SubThreads 配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} />
+      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} disabled={isSubSelected} disabledHint="SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} />
       {settingsOpen && (
         <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>
           <div
@@ -963,7 +978,7 @@ export default function App() {
             aria-label="设置"
             onClick={(e) => e.stopPropagation()}
           >
-            <Settings online={online} providers={providers} onProvidersChange={setProviders} onClose={() => {
+            <Settings online={online} providers={providers} onProvidersChange={setProviders} currentSelection={{ provider: status.provider, model: status.model }} switchDisabledReason={isSubSelected ? "当前选中的是子线程，请在「子线程默认」配" : undefined} onSwitchModel={handleSettingsSwitchModel} onClose={() => {
             setSettingsOpen(false);
             getDefaults().then((d) => setDefaults(d)).catch((e) => log.warn("app.defaults_refetch_failed", "关闭设置后补拉默认配置失败", e));
           }} />

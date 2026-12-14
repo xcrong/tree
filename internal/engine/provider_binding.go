@@ -15,19 +15,25 @@ type ProviderRef struct {
 	ThinkingEffort string
 }
 
-// SetProviderResolver 注入按 ID 构建真 provider 的能力（main 侧注入）；
-// 构建结果在 Engine 内按 ID 缓存，缓存随 resolver 更换而清空。
-// 注意 resolver 指针永不更换时仍须靠 InvalidateProviderCache 逐 ID 失效，
+// providerModelKey 是缓存键：同一供应商下不同模型可走不同端点协议实现，必须分开缓存。
+type providerModelKey struct {
+	providerID string
+	model      string
+}
+
+// SetProviderResolver 注入按供应商+模型构建真 provider 的能力（main 侧注入）；
+// 构建结果在 Engine 内按供应商+模型缓存，缓存随 resolver 更换而清空。
+// 注意 resolver 指针永不更换时仍须靠 InvalidateProviderCache 逐供应商失效，
 // 否则 Update 改 BaseURL/Key/工种后绑定Thread仍走旧对象（见下）。
-func (e *Engine) SetProviderResolver(fn func(providerID string) (providers.Provider, error)) {
+func (e *Engine) SetProviderResolver(fn func(providerID, model string) (providers.Provider, error)) {
 	e.bindingMu.Lock()
 	defer e.bindingMu.Unlock()
 	e.resolver = fn
-	e.providerCache = map[string]providers.Provider{}
+	e.providerCache = map[providerModelKey]providers.Provider{}
 }
 
-// InvalidateProviderCache 按 ID 逐出 provider 缓存（Update/Delete/Switch 成功后各调一次）。
-// 选按 ID 精准失效而非全清；Delete 后该 ID 重建报错，父回快照、SubThread 回工种或父 Thread 模型，即“删掉的 ID 不可再解析”。
+// InvalidateProviderCache 按供应商逐出其下全部模型缓存（Update/Delete/Switch 成功后各调一次）。
+// 选按供应商精准失效而非全清；Delete 后该 ID 重建报错，父回快照、SubThread 回工种或父 Thread 模型，即“删掉的 ID 不可再解析”。
 // Switch 换运行时快照并写回 [defaults] 落盘（重启还原），做展示与老空 Thread 迁移兜底（新 Thread 只用显式，不看快照）。
 func (e *Engine) InvalidateProviderCache(providerID string) {
 	if providerID == "" {
@@ -35,8 +41,10 @@ func (e *Engine) InvalidateProviderCache(providerID string) {
 	}
 	e.bindingMu.Lock()
 	defer e.bindingMu.Unlock()
-	if e.providerCache != nil {
-		delete(e.providerCache, providerID)
+	for k := range e.providerCache {
+		if k.providerID == providerID {
+			delete(e.providerCache, k)
+		}
 	}
 }
 
@@ -68,29 +76,44 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// providerByID 按 ID 取缓存或经 resolver 构建（只构建一次）；resolver 未注入/报错返回 error。
+// providerByID 按供应商 ID 取缓存或经 resolver 构建（模型空=供应商当前模型口径）；
+// 保留此入口供旧调用/测试，内部解析统一走 providerFor（带模型才选对端点实现）。
 func (e *Engine) providerByID(id string) (providers.Provider, error) {
+	return e.providerFor(id, "")
+}
+
+// providerFor 按供应商+模型取缓存或经 resolver 构建（每个供应商+模型只构建一次）；
+// resolver 未注入/报错返回 error。缓存键带模型，不同端点格式的模型互不遮蔽。
+// 锁序（与 ProviderCtl.c.mu 反序死锁规避）：resolver 构建可能回调抢 c.mu，
+// 故构建全程不持 bindingMu；构建完加锁双重检查后插入（并发重复构建一次可接受）。
+func (e *Engine) providerFor(id, model string) (providers.Provider, error) {
+	key := providerModelKey{providerID: id, model: model}
 	e.bindingMu.Lock()
-	defer e.bindingMu.Unlock()
-	if e.providerCache != nil {
-		if p, ok := e.providerCache[id]; ok {
-			return p, nil
-		}
+	resolver := e.resolver
+	if p, ok := e.providerCache[key]; ok {
+		e.bindingMu.Unlock()
+		return p, nil
 	}
-	if e.resolver == nil {
+	e.bindingMu.Unlock()
+	if resolver == nil {
 		return nil, fmt.Errorf("未注入 provider resolver")
 	}
-	p, err := e.resolver(id)
+	p, err := resolver(id, model)
 	if err != nil {
 		return nil, err
 	}
 	if p == nil {
 		return nil, fmt.Errorf("provider resolver 返回空")
 	}
-	if e.providerCache == nil {
-		e.providerCache = map[string]providers.Provider{}
+	e.bindingMu.Lock()
+	defer e.bindingMu.Unlock()
+	if q, ok := e.providerCache[key]; ok {
+		return q, nil
 	}
-	e.providerCache[id] = p
+	if e.providerCache == nil {
+		e.providerCache = map[providerModelKey]providers.Provider{}
+	}
+	e.providerCache[key] = p
 	return p, nil
 }
 
@@ -98,7 +121,7 @@ func (e *Engine) providerByID(id string) (providers.Provider, error) {
 // 空显式为老数据迁移兜底走快照（新 Thread 建时必带显式，前端继承选中或底栏现值）。
 func (e *Engine) resolveBinding(t domain.Thread) (providers.Provider, string) {
 	if t.ProviderID != "" {
-		p, berr := e.providerByID(t.ProviderID)
+		p, berr := e.providerFor(t.ProviderID, t.Model)
 		if berr == nil && p != nil {
 			return p, t.Model
 		}
@@ -112,7 +135,7 @@ func (e *Engine) resolveBinding(t domain.Thread) (providers.Provider, string) {
 func (e *Engine) resolveSubBinding(s domain.SubThread) (providers.Provider, string) {
 	kd := e.kindDefault(s.Kind)
 	if kd.ProviderID != "" {
-		p, kerr := e.providerByID(kd.ProviderID)
+		p, kerr := e.providerFor(kd.ProviderID, kd.Model)
 		if kerr == nil && p != nil {
 			return p, kd.Model
 		}
@@ -125,7 +148,7 @@ func (e *Engine) resolveSubBinding(s domain.SubThread) (providers.Provider, stri
 	}
 	e.mu.Unlock()
 	if pid != "" {
-		if p, err := e.providerByID(pid); err == nil && p != nil {
+		if p, err := e.providerFor(pid, model); err == nil && p != nil {
 			return p, model
 		}
 	}
