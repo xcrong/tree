@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/transport"
 )
 
@@ -70,9 +70,9 @@ func estimateTextTokens(s string) int {
 	return (ascii+3)/4 + nonASCII*2
 }
 
-// estimateSessionMsgs 压缩切分用：直接对落盘消息估算（image 引用按 1500 封顶，
+// estimateThreadMsgs 压缩切分用：直接对落盘消息估算（image 引用按 1500 封顶，
 // 未展开的 base64 不计入，避免切分时高估尾部）。
-func estimateSessionMsgs(msgs []session.Message) int {
+func estimateThreadMsgs(msgs []domain.Message) int {
 	total := 0
 	for _, m := range msgs {
 		total += 8
@@ -125,14 +125,14 @@ func (e *Engine) contextTokensFor(prov providers.Provider, model string) int {
 // findCompactSplit 找切分点：从尾往前累加至 keep 预算，落点尽量在 user 边界
 // （避免把 assistant toolcall 和 toolresult 对半切开）。
 // 返回 split（前 split 条被总结），split<=0 表示无需/无法切。
-func findCompactSplit(msgs []session.Message, keepBudget int) int {
+func findCompactSplit(msgs []domain.Message, keepBudget int) int {
 	if len(msgs) < compactMinMsgs {
 		return 0
 	}
 	acc := 0
 	start := len(msgs)
 	for i := len(msgs) - 1; i >= 0; i-- {
-		acc += estimateSessionMsgs(msgs[i : i+1])
+		acc += estimateThreadMsgs(msgs[i : i+1])
 		if acc > keepBudget {
 			start = i + 1
 			break
@@ -160,7 +160,7 @@ func findCompactSplit(msgs []session.Message, keepBudget int) int {
 }
 
 // renderCompactTranscript 把待压缩前缀渲染成总结输入：逐块截断防单条巨输出撑爆总结请求。
-func renderCompactTranscript(msgs []session.Message) string {
+func renderCompactTranscript(msgs []domain.Message) string {
 	var sb strings.Builder
 	for _, m := range msgs {
 		sb.WriteString("[" + m.Role + "]\n")
@@ -220,54 +220,54 @@ func truncCompactArgs(s string) string {
 	return s
 }
 
-// toProviderCompact/session 互转压缩块元数据：session 与 providers 各持一份同形结构，
+// toProviderCompact/internal/domain 互转压缩块元数据：internal/domain 与 providers 各持一份同形结构，
 // buildReq/appendAssistant 在边界处转换（压缩块恒为 user 消息，assistant 路径理论上走不到，防御性保留）。
-func toProviderCompact(ci *session.CompactInfo) *providers.CompactInfo {
+func toProviderCompact(ci *domain.CompactInfo) *providers.CompactInfo {
 	if ci == nil {
 		return nil
 	}
 	return &providers.CompactInfo{Mode: ci.Mode, Before: ci.Before, After: ci.After, At: ci.At, SnapshotPath: ci.SnapshotPath}
 }
 
-func toSessionCompact(ci *providers.CompactInfo) *session.CompactInfo {
+func toThreadCompact(ci *providers.CompactInfo) *domain.CompactInfo {
 	if ci == nil {
 		return nil
 	}
-	return &session.CompactInfo{Mode: ci.Mode, Before: ci.Before, After: ci.After, At: ci.At, SnapshotPath: ci.SnapshotPath}
+	return &domain.CompactInfo{Mode: ci.Mode, Before: ci.Before, After: ci.After, At: ci.At, SnapshotPath: ci.SnapshotPath}
 }
 
-// snapshotMsgsLocked 取会话消息快照与归档态（调用方须持有 e.mu）；不存在回 exists=false。
-func (e *Engine) snapshotMsgsLocked(threadID string) (snap []session.Message, archived bool, exists bool) {
+// snapshotMsgsLocked 取Thread消息快照与归档态（调用方须持有 e.mu）；不存在回 exists=false。
+func (e *Engine) snapshotMsgsLocked(threadID string) (snap []domain.Message, archived bool, exists bool) {
 	h, ok := e.convLocked(threadID)
 	if !ok {
 		return nil, false, false
 	}
-	return append([]session.Message(nil), (*h.msgs)...), *h.status == session.StatusArchived, true
+	return append([]domain.Message(nil), (*h.msgs)...), *h.status == domain.StatusArchived, true
 }
 
 // applyCompactLocked 把压缩头块 + 保留尾部 + 窗口内 append-only 新消息拼成新流并落盘。
 // 调用方须持有 e.mu；snap 为操作前快照、split 为切分点（前 split 条被头块吸收）。
 // 返回 (before, after)：成功为压缩前后条数；失败按旧口径回值——归档 (len(snap), len(snap))、
 // 不存在 (len(snap), 0)、重写失败 (len(cur), 0)，错误文案与旧两段逐字一致。
-func (e *Engine) applyCompactLocked(threadID string, snap []session.Message, split int, head session.Message) (int, int, error) {
+func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, split int, head domain.Message) (int, int, error) {
 	h, ok := e.convLocked(threadID)
 	if !ok {
 		return len(snap), 0, fmt.Errorf("Thread %s 不存在", threadID)
 	}
-	if *h.status == session.StatusArchived {
+	if *h.status == domain.StatusArchived {
 		if h.isSub {
-			return len(snap), len(snap), fmt.Errorf("子会话 %s 已归档，跳过压缩", threadID)
+			return len(snap), len(snap), fmt.Errorf("SubThread %s 已归档，跳过压缩", threadID)
 		}
 		return len(snap), len(snap), fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
 	}
 	cur := *h.msgs
 	// append-only 合并：总结/快照窗口内新增的消息（steer/done）全部保留。
-	var appended []session.Message
+	var appended []domain.Message
 	if len(cur) > len(snap) {
-		appended = append([]session.Message(nil), cur[len(snap):]...)
+		appended = append([]domain.Message(nil), cur[len(snap):]...)
 	}
-	tail := append([]session.Message(nil), snap[split:]...)
-	next := make([]session.Message, 0, len(tail)+len(appended)+1)
+	tail := append([]domain.Message(nil), snap[split:]...)
+	next := make([]domain.Message, 0, len(tail)+len(appended)+1)
 	next = append(next, head)
 	next = append(next, tail...)
 	next = append(next, appended...)
@@ -336,7 +336,7 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	sumMsg, err := prov.Stream(sctx, providers.ChatReq{
 		Model: model,
 		Messages: []providers.Message{
-			{Role: "system", Blocks: []providers.Block{{Kind: "text", Text: "You are a session compressor. Summarize the following history in English, preserving: user goals, key decisions, completed work, todos, important file paths, errors and fixes. Output only the summary body, no small talk, max 2000 words."}}},
+			{Role: "system", Blocks: []providers.Block{{Kind: "text", Text: "You are a Thread compressor. Summarize the following history in English, preserving: user goals, key decisions, completed work, todos, important file paths, errors and fixes. Output only the summary body, no small talk, max 2000 words."}}},
 			{Role: "user", Blocks: []providers.Block{{Kind: "text", Text: transcript}}},
 		},
 		MaxTokens: compactSummaryBudget,
@@ -355,10 +355,10 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	if summary == "" {
 		return fmt.Errorf("压缩总结为空")
 	}
-	compactMsg := stampMsg(session.Message{
+	compactMsg := stampMsg(domain.Message{
 		Role: "user",
-		Blocks: []session.Block{{Kind: "compact", Text: summary,
-			Compact: &session.CompactInfo{Mode: mode, At: time.Now().UTC().Format(time.RFC3339)}}},
+		Blocks: []domain.Block{{Kind: "compact", Text: summary,
+			Compact: &domain.CompactInfo{Mode: mode, At: time.Now().UTC().Format(time.RFC3339)}}},
 	})
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -377,12 +377,12 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 }
 
 // rewriteMessagesLocked 全量重写消息流并推进 persisted 计数（调用方须持有 e.mu）。
-func (e *Engine) rewriteMessagesLocked(id string, msgs []session.Message) error {
+func (e *Engine) rewriteMessagesLocked(id string, msgs []domain.Message) error {
 	if e.storeDir == "" {
 		e.persisted[id] = len(msgs)
 		return nil
 	}
-	if err := session.RewriteThreadMessages(e.storeDir, id, msgs); err != nil {
+	if err := domain.RewriteThreadMessages(e.storeDir, id, msgs); err != nil {
 		slog.Warn("压缩重写落盘失败", "thread", id, "err", logging.ErrText(err, 200))
 		return err
 	}

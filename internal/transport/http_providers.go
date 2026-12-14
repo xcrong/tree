@@ -21,7 +21,7 @@ func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
 }
 
 // switchProvider 切底栏当前 provider+模型（不断事件泵）：{id, model?}（model 为空守该供应商当前值）。
-// 同时把选择写回 [defaults].provider/model 落盘，重启由配置还原；主会话只走显式>快照。
+// 同时把选择写回 [defaults].provider/model 落盘，重启由配置还原；Thread只走显式>快照。
 // 未知 id →404，模型不在档案/构建失败 →400/500；在跑 turn 保持旧实现。
 func (s *Server) switchProvider(w http.ResponseWriter, r *http.Request) {
 	if !s.requireProviders(w, r) {

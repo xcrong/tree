@@ -15,9 +15,9 @@ import (
 
 	"github.com/grafana/sobek"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/filewrite"
 	"github.com/xcrong/tree/internal/logging"
-	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/tools"
 )
 
@@ -41,7 +41,7 @@ var codemodeCallable = []string{"read", "list", "grep", "write", "edit", "exec"}
 // codemodeBanned tools exist only as rejecting stubs, so calling one fails
 // with a clear error instead of "not a function" or, worse, a silent no-op.
 // spawn 禁入是因为在片段内开子会绕过 Branch→Thread→SubThread 三层锁死：
-// 子会话的父子关系与唤醒链都由引擎外层管控，片段内程序化 spawn 无法追踪。
+// SubThread的父子关系与唤醒链都由引擎外层管控，片段内程序化 spawn 无法追踪。
 var codemodeBanned = []string{"codemode", "spawn"}
 
 // codemodeExit is the vm.Interrupt payload for exit(): an uncatchable stop
@@ -663,13 +663,13 @@ func (e *Engine) auditWriteCall(threadID, callID, name, args string) {
 	}
 }
 
-// isScoutSubThread 查会话快照：只有子会话池中的 scout 才算只读侦察会话，
-// 主会话即便 Kind 被标成 scout 也不适用（与 buildReq 的 isScoutSub 同口径）。
+// isScoutSubThread 查Thread快照：只有SubThread池中的 scout 才算只读侦察Thread，
+// Thread即便 Kind 被标成 scout 也不适用（与 buildReq 的 isScoutSub 同口径）。
 func (e *Engine) isScoutSubThread(threadID string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s, ok := e.subThreads[threadID]
-	return ok && s != nil && s.Kind == session.KindScout
+	return ok && s != nil && s.Kind == domain.KindScout
 }
 
 // codCallFunc bridges one nested call: JS args are JSON-round-tripped into
@@ -702,7 +702,7 @@ func (e *Engine) codDispatch(vm *sobek.Runtime, runCtx context.Context, threadID
 		return vm.ToValue(p)
 	}
 	if e.isScoutSubThread(threadID) && !e.isReadOnly(name) {
-		_ = reject(codemodeJSError(vm, fmt.Sprintf("codemode: scout sub-sessions may only call read-only tools; tools.%s denied", name)))
+		_ = reject(codemodeJSError(vm, fmt.Sprintf("codemode: scout SubThreads may only call read-only tools; tools.%s denied", name)))
 		return vm.ToValue(p)
 	}
 	if !e.isReadOnly(name) {
@@ -800,7 +800,7 @@ func cloneCodemodeMap(m map[string]any) map[string]any {
 
 // codestoreWorking 返回本次片段的 store 工作副本：内存有则克隆，无则从磁盘懒加载后克隆。
 // 懒加载只尝试一次（codestoreLoaded 标记），坏文件只 warn 回空表，
-// 因为 store 是辅助状态，读盘失败不该让整个会话主流程陪葬。
+// 因为 store 是辅助状态，读盘失败不该让整个Thread主流程陪葬。
 func (e *Engine) codestoreWorking(threadID string) map[string]any {
 	dir := e.StoreDir()
 	e.codestoreMu.Lock()
@@ -835,7 +835,7 @@ func (e *Engine) codestoreWorking(threadID string) map[string]any {
 }
 
 // commitCodemodeStore 把成功片段的 store 工作副本提交进内存并 best-effort 落盘：
-// 落盘失败只 warn 不回滚内存层（本次会话内仍可见），下次成功调用会重写整文件自愈。
+// 落盘失败只 warn 不回滚内存层（本次Thread内仍可见），下次成功调用会重写整文件自愈。
 func (e *Engine) commitCodemodeStore(threadID string, working map[string]any) {
 	dir := e.StoreDir()
 	e.codestoreMu.Lock()
@@ -857,7 +857,7 @@ func (e *Engine) commitCodemodeStore(threadID string, working map[string]any) {
 		slog.Warn("codemode store 编码失败已忽略", "thread", threadID, "err", logging.ErrText(err, 200))
 		return
 	}
-	// 与 session 落盘同口径（0700 目录 + 0600 文件原子写）：store 内容含模型中间状态，按敏感数据待。
+	// 与 internal/domain 落盘同口径（0700 目录 + 0600 文件原子写）：store 内容含模型中间状态，按敏感数据待。
 	if err := filewrite.WriteAtomic(p, raw, 0o700); err != nil {
 		slog.Warn("codemode store 落盘失败已忽略", "thread", threadID, "err", logging.ErrText(err, 200))
 	}

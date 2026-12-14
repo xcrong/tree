@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/prompt"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/tools"
 	"github.com/xcrong/tree/internal/transport"
 )
@@ -26,9 +26,9 @@ import (
 //  4. 空正文直通：零工具调用且正文经 TrimSpace 为空（纯思考/空回复）视为未完工，
 //     不经二判直接续跑（判官无正文可判，recentTranscript 也不收思考，调了也白调）。
 //  5. 未知工具直通：零工具调用但正文为网关代偿的未知工具提示
-//     （如 "(The model asked for a tool this session doesn't have.)"），
+//     （如 "(The model asked for a tool this Thread doesn't have.)"），
 //     说明本轮调用被网关吞掉、未落成 toolcall/toolresult，不经二判直接续跑
-//     让模型用本会话实有工具重试。
+//     让模型用本Thread实有工具重试。
 const maxContStrikes = 3
 
 // isLazyColonEnding 判偷懒收尾：TrimSpace 后以半角冒号或全角冒号结尾。
@@ -37,7 +37,7 @@ func isLazyColonEnding(s string) bool {
 	return strings.HasSuffix(trimmed, ":") || strings.HasSuffix(trimmed, "：")
 }
 
-// isUnknownToolText 判网关代偿的未知工具提示：模型要调了本会话没有下发的工具，
+// isUnknownToolText 判网关代偿的未知工具提示：模型要调了本Thread没有下发的工具，
 // 调用被网关吞掉后只剩一句英文代偿正文、零 toolcall。若按正常文本走 LLM 二判，
 // 判官会因“无具体任务”判 DONE 直接罢工，故须走直通续跑。
 func isUnknownToolText(s string) bool {
@@ -60,10 +60,10 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 
 	slog.Info("runLoop 开始", "thread", threadID, "task", taskID)
 	e.bus.Publish(transport.Event{Type: transport.EventTurnStarted, ThreadID: threadID, TaskID: taskID})
-	// turn 级快照：resolveBinding 取该会话 provider（绑定 > 工种默认 > 全局快照），切换只影响新 turn。
+	// turn 级快照：resolveBinding 取该Thread provider（绑定 > 工种默认 > 全局快照），切换只影响新 turn。
 	e.mu.Lock()
-	var snapT *session.Thread
-	var snapS *session.SubThread
+	var snapT *domain.Thread
+	var snapS *domain.SubThread
 	if tt, ok := e.threads[threadID]; ok {
 		cp := *tt
 		snapT = &cp
@@ -79,22 +79,22 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		prov, _ = e.resolveSubBinding(*snapS)
 	}
 	// 标题并行精修：起手就异步跑 LLM，不堵主回复流；占位才跑，定制标题直接跳过。
-	// 保持 NewThread 等 LLM 回来再更新（无秒写截断）；子会话仅占位时补截断（无 LLM）。
+	// 保持 NewThread 等 LLM 回来再更新（无秒写截断）；SubThread仅占位时补截断（无 LLM）。
 	if snapT != nil {
 		if isPlaceholderTitle(snapT.Title) {
-			snapCopy := append([]session.Message(nil), snapT.Messages...)
+			snapCopy := append([]domain.Message(nil), snapT.Messages...)
 			go e.rewriteTitle(context.Background(), threadID, snapCopy)
 		}
 	} else if snapS != nil {
 		if isPlaceholderTitle(snapS.Title) {
-			snapCopy := append([]session.Message(nil), snapS.Messages...)
+			snapCopy := append([]domain.Message(nil), snapS.Messages...)
 			go e.rewriteTitle(context.Background(), threadID, snapCopy)
 		}
 	}
 	if prov == nil {
 		// 裸 Engine（单测直调开子）无 provider：记失败不 panic，旧存在性断言不受影响。
 		slog.Error("runLoop 无 provider", "thread", threadID, "task", taskID)
-		e.setStatus(threadID, session.StatusFailed)
+		e.setStatus(threadID, domain.StatusFailed)
 		e.bus.Publish(transport.Event{Type: transport.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: "No provider"})
 		e.wakeParent(threadID, false, "No provider")
 		return
@@ -107,7 +107,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		}
 		req := e.buildReq(threadID)
 		if req == nil {
-			slog.Error("runLoop 会话消失", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart))
+			slog.Error("runLoop Thread消失", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart))
 			return
 		}
 		// turn 内自触发：usage 真值或本轮估算任一超阈即压。压缩全程同步阻塞本迭代，
@@ -157,7 +157,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			if attempt >= maxRetries {
 				break
 			}
-			// 失败只重试该会话：新 Attempt
+			// 失败只重试该Thread：新 Attempt
 			e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("attempt %d 重试", attempt+2)})
 			select {
 			case <-ctx.Done():
@@ -179,8 +179,8 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				}
 				slog.Warn("runLoop 强制压缩失败", "thread", threadID, "task", taskID)
 			}
-			e.setStatus(threadID, session.StatusFailed)
-			slog.Error("runLoop 会话失败", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens, "err", logging.ErrText(err, 500))
+			e.setStatus(threadID, domain.StatusFailed)
+			slog.Error("runLoop Thread失败", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens, "err", logging.ErrText(err, 500))
 			e.bus.Publish(transport.Event{Type: transport.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: err.Error()})
 			// 失败终态消息留给下个 turn：此处不做新消息检查，直接唤醒父。
 			e.wakeParent(threadID, false, err.Error())
@@ -222,7 +222,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			// 与工具尾同理，不断 turn、不注入用户消息，下一轮 buildReq 自然带上已落盘的思考块。
 			// 判官无正文可判（空直接放行），此处不经二判；仍受同 turn 连续上限约束。
 			empty := strings.TrimSpace(msg.Text()) == ""
-			// 未知工具直通：网关吞掉本会话未下发工具的调用后只剩代偿正文，
+			// 未知工具直通：网关吞掉本Thread未下发工具的调用后只剩代偿正文，
 			// 须同 turn 续跑让模型用实有工具重试；不经二判，仍受连续上限约束。
 			unknownTool := isUnknownToolText(msg.Text())
 			// 实验性 LLM 二判：非冒号、非截断、非空、非未知工具、零工具调用时用本 turn 同款模型判是否烂尾（fail-open）。
@@ -271,7 +271,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("LLM判定未完工，续跑第%d次", contStrikes)})
 				continue
 			}
-			slog.Info("runLoop 会话成功", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "iters", iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens)
+			slog.Info("runLoop Thread成功", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "iters", iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens)
 			e.bus.Publish(transport.Event{Type: transport.EventThreadCompleted, ThreadID: threadID, TaskID: taskID, Payload: msg.Text()})
 			e.wakeParent(threadID, true, msg.Text())
 			return
@@ -293,7 +293,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 
 // finishDecisionLocked 是零工具调用收尾的统一判定（调用方须持有 e.mu）：
 // 回写 Summary，按新消息>截断直通>空正文直通>未知工具直通>冒号续跑>LLM 二判续跑>成功收尾的优先序落盘并清 running，
-// 返回动作字串与判定时刻的消息条数（日志用）；会话不存在回 "gone"。
+// 返回动作字串与判定时刻的消息条数（日志用）；Thread不存在回 "gone"。
 func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, truncated, empty, unknownTool, judgeCont bool, contStrikes int, text string) (string, int) {
 	h, ok := e.convLocked(threadID)
 	if !ok {
@@ -321,8 +321,8 @@ func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, trunc
 		h.save()
 		return "continue-judge", curLen
 	}
-	if *h.status != session.StatusArchived {
-		*h.status = session.StatusSucceeded
+	if *h.status != domain.StatusArchived {
+		*h.status = domain.StatusSucceeded
 	}
 	delete(e.running, threadID)
 	delete(e.cancels, threadID)
@@ -334,25 +334,25 @@ func (e *Engine) finishCancel(threadID string) {
 	// 重启收尾取消不是用户取消：落 interrupted 待新进程续跑，不落 cancelled（语义：没做完，非放弃）。
 	if e.restarting.Load() {
 		slog.Info("runLoop 重启收尾中断", "thread", threadID)
-		e.setStatus(threadID, session.StatusInterrupted)
+		e.setStatus(threadID, domain.StatusInterrupted)
 		e.bus.Publish(transport.Event{Type: transport.EventThreadInterrupted, ThreadID: threadID})
 		return
 	}
-	slog.Warn("runLoop 会话取消", "thread", threadID)
-	e.setStatus(threadID, session.StatusCancelled)
+	slog.Warn("runLoop Thread取消", "thread", threadID)
+	e.setStatus(threadID, domain.StatusCancelled)
 	e.bus.Publish(transport.Event{Type: transport.EventThreadInterrupted, ThreadID: threadID})
 }
 
-// buildReq 把会话历史转统一请求。
-// 首条消息为注入的系统提示（底座 preamble(主子有别)/dispatch(仅主worker)/rules + 本 turn 实发工具 + 各 Workspace 根的 AGENTS.md 包成 project_context + .agents/skills 清单 + commands 清单 + cwd，见 internal/prompt）：
-// 无项目说明时底座照带，模型不裸奔；
+// buildReq 把Thread历史转统一请求。
+// 首条消息为注入的系统提示（底座 preamble(Thread/SubThread 有别)/dispatch(仅父 Thread worker)/rules + 本 turn 实发工具 + 各 Workspace 根的 AGENTS.md 包成 branch_context + .agents/skills 清单 + commands 清单 + cwd，见 internal/prompt）：
+// 无 Workspace 说明时底座照带，模型不裸奔；
 // 三协议转换层均支持 system role（anthropic 单独抽 system 字段）。
 func (e *Engine) buildReq(threadID string) *providers.ChatReq {
-	// 先锁内快照会话（含绑定），锁外解析模型并转换（避免 resolver/文件读在 e.mu 内阻塞）。
+	// 先锁内快照Thread（含绑定），锁外解析模型并转换（避免 resolver/文件读在 e.mu 内阻塞）。
 	e.mu.Lock()
-	var kind session.ThreadKind
-	var workspaces []session.Workspace
-	var msgs []session.Message
+	var kind domain.ThreadKind
+	var workspaces []domain.Workspace
+	var msgs []domain.Message
 	var providerID, model, thinkingEffort, parentThreadID string
 	var storeDir string
 	isThread := false
@@ -364,10 +364,10 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 		providerID, model = t.ProviderID, t.Model
 		thinkingEffort = t.ThinkingEffort
 		storeDir = e.storeDir
-		workspaces = append([]session.Workspace(nil), t.Workspaces...)
-		msgs = append([]session.Message(nil), t.Messages...)
+		workspaces = append([]domain.Workspace(nil), t.Workspaces...)
+		msgs = append([]domain.Message(nil), t.Messages...)
 		for i := range msgs {
-			msgs[i].Blocks = append([]session.Block(nil), t.Messages[i].Blocks...)
+			msgs[i].Blocks = append([]domain.Block(nil), t.Messages[i].Blocks...)
 		}
 		for i := range workspaces {
 			workspaces[i].Scope = append([]string(nil), t.Workspaces[i].Scope...)
@@ -380,10 +380,10 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 		parentThreadID = s.ParentThreadID
 		thinkingEffort = s.ThinkingEffort
 		storeDir = e.storeDir
-		workspaces = append([]session.Workspace(nil), s.Workspaces...)
-		msgs = append([]session.Message(nil), s.Messages...)
+		workspaces = append([]domain.Workspace(nil), s.Workspaces...)
+		msgs = append([]domain.Message(nil), s.Messages...)
 		for i := range msgs {
-			msgs[i].Blocks = append([]session.Block(nil), s.Messages[i].Blocks...)
+			msgs[i].Blocks = append([]domain.Block(nil), s.Messages[i].Blocks...)
 		}
 		for i := range workspaces {
 			workspaces[i].Scope = append([]string(nil), s.Workspaces[i].Scope...)
@@ -393,15 +393,15 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	if !exists {
 		return nil
 	}
-	// 子会话模型与 runLoop 的 prov 同源（工种默认/父兜底），不取快照 ProviderID/Model，
-	// 否则工种默认被改后会出现新 provider 配旧模型名；resolveSubBinding 回落父会话需 e.mu，
+	// SubThread模型与 runLoop 的 prov 同源（工种默认/父兜底），不取快照 ProviderID/Model，
+	// 否则工种默认被改后会出现新 provider 配旧模型名；resolveSubBinding 回落父Thread需 e.mu，
 	// 只能在上面释放锁后调用，与 compact/context_usage 同范式。
 	var reqModel string
 	if isThread {
-		view := session.Thread{ID: threadID, Kind: kind, ProviderID: providerID, Model: model, ThinkingEffort: thinkingEffort}
+		view := domain.Thread{ID: threadID, Kind: kind, ProviderID: providerID, Model: model, ThinkingEffort: thinkingEffort}
 		_, reqModel = e.resolveBinding(view)
 	} else {
-		_, reqModel = e.resolveSubBinding(session.SubThread{ID: threadID, Kind: kind, ParentThreadID: parentThreadID})
+		_, reqModel = e.resolveSubBinding(domain.SubThread{ID: threadID, Kind: kind, ParentThreadID: parentThreadID})
 	}
 	var out []providers.Message
 	for _, m := range msgs {
@@ -411,7 +411,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 				// image 块只存引用（Name=attID）：此处预读拼成 provider 可消费的 data URL，
 				// 塞 Args（data:<mime>;base64,<b64>），Text 留空，Kind 保持 image，
 				// 供下一轮三转换器直接用，不把盘路径漏进 provider。读不到则跳过该块。
-				raw, mime, err := session.OpenAttachment(storeDir, threadID, blk.Name)
+				raw, mime, err := domain.OpenAttachment(storeDir, threadID, blk.Name)
 				if err != nil {
 					slog.Warn("buildReq 跳过缺失附件", "thread", threadID, "att", blk.Name)
 					continue
@@ -435,11 +435,11 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 		out = append(out, pm)
 	}
 	var tdefs []providers.ToolDef
-	// 子会话不给 spawn 工具：子会话调了也注定被拒（禁开子），
+	// SubThread不给 spawn 工具：SubThread调了也注定被拒（禁开子），
 	// 不如直接不下发，省 token 与无效 tool 往返。动态条件（归档/满员）仍走 toolresult。
-	canSpawn := isThread && kind == session.KindWorker
-	// scout 子会话只读侦察：非只读 MCP 工具不下发（执行点亦拦截，双保险）。
-	isScoutSub := !isThread && kind == session.KindScout
+	canSpawn := isThread && kind == domain.KindWorker
+	// scout SubThread只读侦察：非只读 MCP 工具不下发（执行点亦拦截，双保险）。
+	isScoutSub := !isThread && kind == domain.KindScout
 	for _, t := range e.registry.List() {
 		if t.Name == "spawn" && !canSpawn {
 			continue
@@ -449,14 +449,14 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 		}
 		tdefs = append(tdefs, providers.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
 	}
-	// 首条 system：底座 preamble(主子有别) → 本 turn 实发工具(spawn 置顶) → dispatch(仅主 worker) → rules → docs(TODO 空) → project_context → skills → commands → cwd，
+	// 首条 system：底座 preamble(Thread/SubThread 有别) → 本 turn 实发工具(spawn 置顶) → dispatch(仅父 Thread worker) → rules → docs(TODO 空) → branch_context → skills → commands → cwd，
 	// 合一条（anthropic 单抽 system 字段，多条合并口径不一）。
 	names := make([]string, 0, len(tdefs))
 	for _, t := range tdefs {
 		names = append(names, t.Name)
 	}
-	// codemode 对主/子/scout 一律下发，声明按注册表 schema 动态渲染防漂移；
-	// scout 子会话只声明只读可调工具（执行点 codDispatch 还会再拦一层，声明只是省无效往返）。
+	// codemode 对 Thread/SubThread/scout 一律下发，声明按注册表 schema 动态渲染防漂移；
+	// scout SubThread只声明只读可调工具（执行点 codDispatch 还会再拦一层，声明只是省无效往返）。
 	var callable []tools.ToolDef
 	for _, n := range codemodeCallable {
 		if def, ok := e.registry.Get(n); ok {
@@ -487,29 +487,29 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 			Blocks: []providers.Block{{Kind: "text", Text: sys}},
 		}}, out...)
 	}
-	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: providers.NormalizeEffort(thinkingEffort), SessionID: threadID}
+	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: providers.NormalizeEffort(thinkingEffort), ThreadID: threadID}
 }
 
-// providerBlocksToSession 把 provider 消息块转落盘块（appendAssistant 共用口径）。
-func providerBlocksToSession(blocks []providers.Block) []session.Block {
-	var out []session.Block
+// providerBlocksToThread 把 provider 消息块转落盘块（appendAssistant 共用口径）。
+func providerBlocksToThread(blocks []providers.Block) []domain.Block {
+	var out []domain.Block
 	for _, blk := range blocks {
-		out = append(out, session.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted, Compact: toSessionCompact(blk.Compact)})
+		out = append(out, domain.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted, Compact: toThreadCompact(blk.Compact)})
 	}
 	return out
 }
 
-func (e *Engine) appendAssistant(threadID string, msg providers.Message) (session.Message, int, bool) {
+func (e *Engine) appendAssistant(threadID string, msg providers.Message) (domain.Message, int, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	// 归档封存守卫在 appendMessageLocked 内（与 setStatus 同口径，只有归档方法能解封）。
 	h, ok := e.convLocked(threadID)
 	if !ok {
-		return session.Message{}, 0, false
+		return domain.Message{}, 0, false
 	}
-	sm := stampMsg(session.Message{Role: msg.Role, Blocks: providerBlocksToSession(msg.Blocks)})
+	sm := stampMsg(domain.Message{Role: msg.Role, Blocks: providerBlocksToThread(msg.Blocks)})
 	if !e.appendMessageLocked(h, sm) {
-		return session.Message{}, 0, false
+		return domain.Message{}, 0, false
 	}
 	return sm, len(*h.msgs), true
 }
@@ -520,13 +520,13 @@ func (e *Engine) appendAssistant(threadID string, msg providers.Message) (sessio
 // 归档封存：入口及每轮检查 archived，跑中被归档即停（与 setStatus 同口径）。
 // 增量交接：pendingAssistant 为本轮刚落盘的 assistant（首个 tool_finished 附带下发，
 // 后续仅带各自 toolresult），total 为落盘后总条数，前端对齐即 append、不齐回退全量。
-func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []providers.Block, pendingAssistant *session.Message) bool {
+func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []providers.Block, pendingAssistant *domain.Message) bool {
 	e.mu.Lock()
-	if t, ok := e.threads[threadID]; !ok || t.Status == session.StatusArchived {
+	if t, ok := e.threads[threadID]; !ok || t.Status == domain.StatusArchived {
 		if _, ok2 := e.subThreads[threadID]; !ok2 {
 			e.mu.Unlock()
 			return false
-		} else if e.subThreads[threadID].Status == session.StatusArchived {
+		} else if e.subThreads[threadID].Status == domain.StatusArchived {
 			e.mu.Unlock()
 			return false
 		}
@@ -542,10 +542,10 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		missing := true
 		if t, ok := e.threads[threadID]; ok {
 			missing = false
-			archived = t.Status == session.StatusArchived
+			archived = t.Status == domain.StatusArchived
 		} else if s, ok := e.subThreads[threadID]; ok {
 			missing = false
-			archived = s.Status == session.StatusArchived
+			archived = s.Status == domain.StatusArchived
 		}
 		e.mu.Unlock()
 		if missing || archived {
@@ -561,22 +561,22 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		}
 		// 增量交接：首个工具附带本轮 assistant，后续仅带各自 toolresult；
 		// 落盘失败（归档/消失）则无 payload，前端回退全量。
-		publishFinished := func(toolMsg session.Message, total int, ok bool, first bool) {
+		publishFinished := func(toolMsg domain.Message, total int, ok bool, first bool) {
 			if !ok {
 				e.bus.Publish(transport.Event{Type: transport.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID})
 				return
 			}
-			var msgs []session.Message
+			var msgs []domain.Message
 			if first && pendingAssistant != nil {
-				msgs = []session.Message{*pendingAssistant, toolMsg}
+				msgs = []domain.Message{*pendingAssistant, toolMsg}
 			} else {
-				msgs = []session.Message{toolMsg}
+				msgs = []domain.Message{toolMsg}
 			}
 			e.bus.Publish(transport.Event{Type: transport.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID, Payload: transport.ToolFinishedPayload{Messages: msgs, Total: total}})
 		}
 		first := pendingAssistant != nil && c.ToolID == calls[0].ToolID
-		// spawn 特判：不走 shell，不走 repo 锁（读/写都不拿），调 SpawnSubThread 建子会话并自动启动。
-		// SpawnSubThread 的拒绝（缺 task/子会话禁开子/满员/非法工种）回成 toolresult，不炸 loop。
+		// spawn 特判：不走 shell，不走 repo 锁（读/写都不拿），调 SpawnSubThread 建SubThread并自动启动。
+		// SpawnSubThread 的拒绝（缺 task/SubThread禁开子/满员/非法工种）回成 toolresult，不炸 loop。
 		if c.Name == "spawn" {
 			res := e.runSpawnTool(ctx, threadID, c.Args)
 			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, res.Output, res.IsErr)
@@ -607,7 +607,7 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 }
 
 // isReadOnly 查注册表：未知工具按写处理（走互斥串行）。
-// spawn 按读处理：只建子会话，不碰磁盘，不写 Diff，不拿 repo 写锁。
+// spawn 按读处理：只建SubThread，不碰磁盘，不写 Diff，不拿 repo 写锁。
 // codemode 在注册表按写（ReadOnly=false）：runTools 特判绕过外层审计/锁，
 // 因为内层每次调用已单独审计（写）与拿 repo 锁，外层再叠一层只会重复记账或重入死锁。
 func (e *Engine) isReadOnly(name string) bool {
@@ -626,17 +626,17 @@ func (e *Engine) isReadOnly(name string) bool {
 func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args string) tools.Result {
 	toolStart := time.Now()
 	e.mu.Lock()
-	var wsCopy []session.Workspace
+	var wsCopy []domain.Workspace
 	found := false
 	if t, ok := e.threads[threadID]; ok && t != nil {
 		found = true
-		wsCopy = append([]session.Workspace(nil), t.Workspaces...)
+		wsCopy = append([]domain.Workspace(nil), t.Workspaces...)
 		for i := range wsCopy {
 			wsCopy[i].Scope = append([]string(nil), wsCopy[i].Scope...)
 		}
 	} else if s, ok := e.subThreads[threadID]; ok && s != nil {
 		found = true
-		wsCopy = append([]session.Workspace(nil), s.Workspaces...)
+		wsCopy = append([]domain.Workspace(nil), s.Workspaces...)
 		for i := range wsCopy {
 			wsCopy[i].Scope = append([]string(nil), wsCopy[i].Scope...)
 		}
@@ -654,7 +654,7 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 		rl.Lock()
 		defer rl.Unlock()
 	}
-	// 锁内重取会话指针（防 Delete/归档并发摘除后悬空复用拷贝）。
+	// 锁内重取Thread指针（防 Delete/归档并发摘除后悬空复用拷贝）。
 	e.mu.Lock()
 	tCur, okT := e.threads[threadID]
 	sCur, okS := e.subThreads[threadID]
@@ -663,11 +663,11 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 		slog.Error("tool thread not found", "thread", threadID, "tool", name, "elapsed", time.Since(toolStart))
 		return tools.Result{Output: "Thread not found", IsErr: true}
 	}
-	// scout 子会话禁调非只读 MCP 工具（buildReq 已不下发，此处拦截绕过下发的调用）。
-	if okS && sCur != nil && sCur.Kind == session.KindScout {
+	// scout SubThread禁调非只读 MCP 工具（buildReq 已不下发，此处拦截绕过下发的调用）。
+	if okS && sCur != nil && sCur.Kind == domain.KindScout {
 		if def, ok := e.registry.Get(name); ok && def.Handler != nil && !def.ReadOnly {
 			slog.Warn("scout tried non-readonly MCP tool", "thread", threadID, "tool", name)
-			return tools.Result{Output: "scout sub-sessions may only call read-only MCP tools", IsErr: true}
+			return tools.Result{Output: "scout SubThreads may only call read-only MCP tools", IsErr: true}
 		}
 	}
 	// 外部工具（MCP）优先走注册 Handler；无 Handler 才走内置分发。
@@ -694,20 +694,20 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 	return res
 }
 
-func (e *Engine) appendToolResult(threadID, callID, output string, isErr bool) (session.Message, int, bool) {
+func (e *Engine) appendToolResult(threadID, callID, output string, isErr bool) (domain.Message, int, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	// 归档封存守卫在 appendMessageLocked 内（与 setStatus 同口径，只有归档方法能解封）。
 	h, ok := e.convLocked(threadID)
 	if !ok {
-		return session.Message{}, 0, false
+		return domain.Message{}, 0, false
 	}
-	tm := stampMsg(session.Message{
+	tm := stampMsg(domain.Message{
 		Role:   "tool",
-		Blocks: []session.Block{{Kind: "toolresult", ToolID: callID, Text: output, IsErr: isErr}},
+		Blocks: []domain.Block{{Kind: "toolresult", ToolID: callID, Text: output, IsErr: isErr}},
 	})
 	if !e.appendMessageLocked(h, tm) {
-		return session.Message{}, 0, false
+		return domain.Message{}, 0, false
 	}
 	return tm, len(*h.msgs), true
 }

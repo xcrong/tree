@@ -45,14 +45,14 @@ type ServerStatus struct {
 	Tools     []ToolStatus `json:"tools"`
 }
 
-// serverConn 持有单服务器会话与其串行 mutex（同一会话调用串行化）。
+// serverConn 持有单服务器连接与其串行 mutex（同一连接调用串行化）。
 type serverConn struct {
 	cfg     ServerConfig
 	session *sdkmcp.ClientSession
 	mu      sync.Mutex
 }
 
-// Manager 持有全部远程 MCP 会话与状态快照；工具经 Handler 闭包回调本管理器。
+// Manager 持有全部远程 MCP 连接与状态快照；工具经 Handler 闭包回调本管理器。
 type Manager struct {
 	mu            sync.RWMutex
 	statuses      []ServerStatus
@@ -300,7 +300,7 @@ func truncateErr(s string) string {
 	return string(r)
 }
 
-// Close 关闭全部已连接会话并清表。重复调用安全。
+// Close 关闭全部已连接连接并清表。重复调用安全。
 func (m *Manager) Close() {
 	m.mu.Lock()
 	conns := m.conns
@@ -308,7 +308,7 @@ func (m *Manager) Close() {
 	m.mu.Unlock()
 	for id, c := range conns {
 		if err := c.session.Close(); err != nil {
-			slog.Warn("MCP 会话关闭失败", "server", id, "err", logging.ErrText(err, 200))
+			slog.Warn("MCP 连接关闭失败", "server", id, "err", logging.ErrText(err, 200))
 		}
 	}
 }

@@ -205,7 +205,7 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	if p.APIKey != "" {
 		headers["Authorization"] = "Bearer " + p.APIKey
 	}
-	setSessionHeader(headers, req)
+	setThreadHeader(headers, req)
 
 	var text strings.Builder
 	accByItem := map[string]*responsesFuncAcc{}

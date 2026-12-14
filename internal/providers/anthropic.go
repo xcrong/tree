@@ -213,7 +213,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		"x-api-key":         p.APIKey,
 		"anthropic-version": "2023-06-01",
 	}
-	setSessionHeader(headers, req)
+	setThreadHeader(headers, req)
 
 	accs := map[int]*anthBlockAcc{}
 	order := []int{}

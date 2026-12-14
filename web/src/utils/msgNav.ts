@@ -4,7 +4,7 @@ import { splitSegs } from "./segSplit";
 import { segKey } from "./streamKeys";
 
 // 右侧目录纯构建：只收真用户发言段（段首 user 含 text/image 块者）。
-// 子会话回调落盘为 user + done 单块（见 backend wakeParent），dispatch 指令同理是
+// SubThread 回调落盘为 user + done 单块（见 backend wakeParent），dispatch 指令同理是
 // user + dispatch 单块——splitSegs 只排压缩块，这两类裸奔切段且无 text 可取，
 // 目录若照单全收就会每条回调多一条、label 回退成“图片消息”。
 // 正文切段口径不动：done/dispatch 卡仍在 SegView 段首渲染，目录只是不收它们。

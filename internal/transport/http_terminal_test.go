@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 )
 
 type termFrame struct {
@@ -171,7 +171,7 @@ func terminalTestServer(t *testing.T) (*Server, *fakeStore, context.Context, str
 	t.Helper()
 	t.Setenv("SHELL", "/bin/sh")
 	srv, fake, _ := newTestServer()
-	th := fake.CreateThread(context.Background(), "终端测试", []session.Workspace{{Path: t.TempDir()}})
+	th := fake.CreateThread(context.Background(), "终端测试", []domain.Workspace{{Path: t.TempDir()}})
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -185,11 +185,11 @@ func terminalThreadID(url string) string {
 	return parts[len(parts)-2]
 }
 
-func terminalSessionFor(srv *Server, url string) *terminalSession {
+func terminalInstanceFor(srv *Server, url string) *terminalInstance {
 	id := terminalThreadID(url)
 	srv.term.mu.Lock()
 	defer srv.term.mu.Unlock()
-	return srv.term.sessions[id]
+	return srv.term.instances[id]
 }
 
 // TestTerminalAckSequence 逐条 ack：序号按上行顺序递增且无 refusal。
@@ -277,7 +277,7 @@ func TestTerminalRefusals(t *testing.T) {
 	}
 }
 
-// TestTerminalNotRunning 会话已退出后，上行帧回 not-running（直接置 exited，避免关闭握手竞态）。
+// TestTerminalNotRunning 终端已退出后，上行帧回 not-running（直接置 exited，避免关闭握手竞态）。
 func TestTerminalNotRunning(t *testing.T) {
 	// 直接置 exited，保持连接开着专门检查准入拒绝（避免退出关闭握手的竞态）。
 	srv, _, ctx, url := terminalTestServer(t)
@@ -285,9 +285,9 @@ func TestTerminalNotRunning(t *testing.T) {
 	if v := p.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second); !v.hasType("snapshot") {
 		t.Fatalf("attach 没收到 snapshot: %+v", v.controls)
 	}
-	sess := terminalSessionFor(srv, url)
+	sess := terminalInstanceFor(srv, url)
 	if sess == nil {
-		t.Fatal("会话未注册")
+		t.Fatal("终端实例未注册")
 	}
 	sess.mu.Lock()
 	sess.exited = true
@@ -354,14 +354,14 @@ func TestTerminalOutputSequence(t *testing.T) {
 func TestTerminalSlowConsumer(t *testing.T) {
 	srv, _, ctx, url := terminalTestServer(t)
 
-	// 慢消费者本身的首连会触发会话注册。
+	// 慢消费者本身的首连会触发终端实例注册。
 	slowConn, _, err := websocket.Dial(ctx, url, nil)
 	if err != nil {
 		t.Fatalf("慢消费者连接失败: %v", err)
 	}
-	sess := terminalSessionFor(srv, url)
+	sess := terminalInstanceFor(srv, url)
 	if sess == nil {
-		t.Fatal("会话未注册")
+		t.Fatal("终端实例未注册")
 	}
 	var fast atomic.Bool
 	readErr := make(chan error, 1)
@@ -439,12 +439,12 @@ func TestTerminalSlowConsumer(t *testing.T) {
 	}
 }
 
-// TestTerminalExitedSessionRemoved shell 退出后会话从管理器注册表摘除。
-func TestTerminalExitedSessionRemoved(t *testing.T) {
+// TestTerminalExitedInstanceRemoved shell 退出后终端实例从管理器注册表摘除。
+func TestTerminalExitedInstanceRemoved(t *testing.T) {
 	srv, _, ctx, url := terminalTestServer(t)
 	p := dialTap(ctx, t, url)
-	if terminalSessionFor(srv, url) == nil {
-		t.Fatal("会话未注册")
+	if terminalInstanceFor(srv, url) == nil {
+		t.Fatal("终端实例未注册")
 	}
 	p.sendWrite(1, "exit 0\n")
 	v := p.until(func(v tapView) bool { _, ok := v.exitCode(); return ok }, 5*time.Second)
@@ -453,11 +453,11 @@ func TestTerminalExitedSessionRemoved(t *testing.T) {
 	}
 	dead := time.Now().Add(5 * time.Second)
 	for {
-		if terminalSessionFor(srv, url) == nil {
+		if terminalInstanceFor(srv, url) == nil {
 			return
 		}
 		if time.Now().After(dead) {
-			t.Fatal("exited session 仍留在注册表")
+			t.Fatal("已退出的终端实例仍留在注册表")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -548,12 +548,12 @@ func TestTerminalMultiAttachWriteOwner(t *testing.T) {
 	}
 }
 
-// TestTerminalSessionDeletedClosesAttach 会话删除要立刻关掉常驻 shell，attach 收到 exit 帧。
-func TestTerminalSessionDeletedClosesAttach(t *testing.T) {
+// TestTerminalInstanceDeletedClosesAttach Thread 删除要立刻关掉常驻 shell，attach 收到 exit 帧。
+func TestTerminalInstanceDeletedClosesAttach(t *testing.T) {
 	srv, fake, ctx, url := terminalTestServer(t)
 	threads := fake.ListThreads(false)
 	if len(threads) == 0 {
-		t.Fatal("没有测试会话")
+		t.Fatal("没有测试 Thread")
 	}
 
 	p := dialTap(ctx, t, url)
@@ -561,10 +561,10 @@ func TestTerminalSessionDeletedClosesAttach(t *testing.T) {
 		t.Fatalf("attach 没收到 snapshot: %+v", v.controls)
 	}
 	if err := fake.DeleteThread(threads[0].ID); err != nil {
-		t.Fatalf("删会话失败: %v", err)
+		t.Fatalf("删 Thread 失败: %v", err)
 	}
 	if v := p.until(func(v tapView) bool { _, ok := v.exitCode(); return ok }, 5*time.Second); !v.hasType("exit") {
-		t.Fatalf("删会话后没收到 exit 帧: %+v", v.controls)
+		t.Fatalf("删 Thread 后没收到 exit 帧: %+v", v.controls)
 	}
 	_ = srv
 }
@@ -574,7 +574,7 @@ func TestTerminalSessionDeletedClosesAttach(t *testing.T) {
 func TestTerminalExitFrame(t *testing.T) {
 	dir := t.TempDir()
 	srv, fake, _ := newTestServer()
-	th := fake.CreateThread(context.Background(), "终端测试", []session.Workspace{{Path: dir}})
+	th := fake.CreateThread(context.Background(), "终端测试", []domain.Workspace{{Path: dir}})
 
 	t.Setenv("SHELL", "/bin/sh")
 	ts := httptest.NewServer(srv.Handler())
@@ -662,7 +662,7 @@ func TestTerminalTrustCheck(t *testing.T) {
 	}
 }
 
-// TestTerminalTrustHTTPReject 拒绝发生在握手前：不存在的会话 + 跨站头仍拿到 403 与中文错误体。
+// TestTerminalTrustHTTPReject 拒绝发生在握手前：不存在的 Thread + 跨站头仍拿到 403 与中文错误体。
 func TestTerminalTrustHTTPReject(t *testing.T) {
 	srv, _, _ := newTestServer()
 	ts := httptest.NewServer(srv.Handler())

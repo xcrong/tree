@@ -6,7 +6,7 @@ import { restoreScrollTop, scrollSlot } from "./hooks/useScrollMemory";
 // 故恢复槽位须随 Tab 在场切换走 id → "" → id，恢复 effect 才会重跑并落回离开位置；
 // 只认 threadId 变化时槽位恒为同一 id，回到 Thread 不触发任何恢复。
 describe("切去终端 Tab 再切回，Thread 阅读位置不丢", () => {
-  test("槽位随在场切换：离开清空、回来恢复同一会话", () => {
+  test("槽位随在场切换：离开清空、回来恢复同一 Thread", () => {
     const onThread = scrollSlot("T1", true);
     const onTerminal = scrollSlot("T1", false);
     const backOnThread = scrollSlot("T1", true);
@@ -18,7 +18,7 @@ describe("切去终端 Tab 再切回，Thread 阅读位置不丢", () => {
     expect(backOnThread).not.toBe(onTerminal);
   });
 
-  test("在终端 Tab 里切会话：槽位保持空，切回 Thread 才落到新会话", () => {
+  test("在终端 Tab 里切 Thread：槽位保持空，切回 Thread 才落到新 Thread", () => {
     expect(scrollSlot("T2", false)).toBe("");
     expect(scrollSlot("T2", true)).toBe("T2");
     expect(scrollSlot("", true)).toBe("");
@@ -33,7 +33,7 @@ describe("切去终端 Tab 再切回，Thread 阅读位置不丢", () => {
     expect(restoreScrollTop({ top: 8900, gap: 100, at: 1 }, 12000)).toBe(11900);
   });
 
-  test("离开时停在历史中间，切回原绝对位置；无记忆的新会话直接到底", () => {
+  test("离开时停在历史中间，切回原绝对位置；无记忆的新 Thread 直接到底", () => {
     expect(restoreScrollTop({ top: 3000, gap: 5000, at: 1 }, 9000)).toBe(3000);
     // 内容变短时 clamp 到当前底，不越界
     expect(restoreScrollTop({ top: 3000, gap: 5000, at: 1 }, 2000)).toBe(2000);

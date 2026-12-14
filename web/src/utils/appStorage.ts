@@ -5,7 +5,7 @@ import { log } from "../log";
 export const OFFLINE_BACKEND = "后端不可达";
 // 选中持久化：刷新后回到上次浏览的 Thread，不再强制回首个。
 export const SEL_THREAD_KEY = "tree.selectedThreadId";
-// 展开态持久化：多筐并存，刷新后恢复森林开合（旧 SEL_BRANCH_KEY 只做一次性迁移）。
+// 展开态持久化：多个 Branch并存，刷新后恢复森林开合（旧 SEL_BRANCH_KEY 只做一次性迁移）。
 export const OPEN_BRANCHES_KEY = "tree.openBranches";
 // 侧栏开合："0"=收起只留图标轨，缺省展开。
 export const SIDEBAR_KEY = "tree.sidebarOpen";

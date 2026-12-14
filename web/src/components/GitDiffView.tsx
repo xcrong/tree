@@ -133,7 +133,7 @@ export default function GitDiffView({ threadId }: { threadId: string }) {
   const [data, setData] = useState<GitDiffInfo | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  // 竞态闸：切会话/刷新时旧请求晚到不覆盖新结果。
+  // 竞态闸：切 Thread/刷新时旧请求晚到不覆盖新结果。
   const seqRef = useRef(0);
 
   const load = useCallback(

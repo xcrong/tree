@@ -21,14 +21,14 @@ import (
 	"github.com/creack/pty"
 )
 
-// 终端常驻会话：一个 threadId 对应一条常驻 shell（PTY 进程组），WebSocket 只是可插拔的 attach。
+// 终端常驻实例：一个 threadId 对应一条常驻 shell（PTY 进程组），WebSocket 只是可插拔的 attach。
 // 断开 WS 只 detach 不杀进程；新 attach 收 snapshot 重放屏幕；无 attach 空闲超时后回收。
 //
 // 帧约定（与 web/src/components/TerminalView.tsx 一致）：
 //   - 上行只有文本 JSON：write/resize，各自带递增 sequence；服务端逐条回 ack（可带 refusal）。
 //   - 下行的 ready/snapshot/state/ack/exit/output 都是文本 JSON；output 头后紧跟一帧二进制原文。
 //   - snapshot 后的裸二进制帧是屏幕回放；实时输出必须带 output 头，便于客户端检测序号缺口。
-//   - 所有下行帧经每 attach 的有界队列 + 单写 goroutine 发出，会话锁内只入队不做网络写。
+//   - 所有下行帧经每 attach 的有界队列 + 单写 goroutine 发出，终端锁内只入队不做网络写。
 
 const (
 	terminalCols = 80
@@ -46,7 +46,7 @@ const (
 	terminalMaxDim = 1000
 )
 
-var errTerminalExited = errors.New("终端会话已退出")
+var errTerminalExited = errors.New("终端已退出")
 
 // 上行文本帧：write 带 data，resize 带 cols/rows；sequence 每个 attach 从 1 递增。
 type terminalMsg struct {
@@ -164,10 +164,10 @@ func mustJSON(v any) []byte {
 
 // ---------- 管理器 ----------
 
-// terminalSessions 按 threadId 持有常驻会话。mu 只保护 sessions 表；会话内部状态由会话自己的 mu 保护。
-type terminalSessions struct {
+// terminalInstances 按 threadId 持有常驻终端实例。mu 只保护 instances 表；终端实例内部状态由终端实例自己的 mu 保护。
+type terminalInstances struct {
 	mu        sync.Mutex
-	sessions  map[string]*terminalSession
+	instances map[string]*terminalInstance
 	idleTTL   time.Duration
 	ringCap   int
 	bus       *EventBus
@@ -177,16 +177,16 @@ type terminalSessions struct {
 }
 
 func (s *Server) initTerminal() {
-	s.term = &terminalSessions{
-		sessions: map[string]*terminalSession{},
-		idleTTL:  2 * time.Hour,
-		ringCap:  terminalRingCap(),
-		bus:      s.bus,
-		stop:     make(chan struct{}),
+	s.term = &terminalInstances{
+		instances: map[string]*terminalInstance{},
+		idleTTL:   2 * time.Hour,
+		ringCap:   terminalRingCap(),
+		bus:       s.bus,
+		stop:      make(chan struct{}),
 	}
 }
 
-// closeTerminal 停 watcher 并关掉全部终端会话（进程退出路径，幂等）。
+// closeTerminal 停 watcher 并关掉全部终端（进程退出路径，幂等）。
 func (s *Server) closeTerminal() {
 	m := s.term
 	if m == nil {
@@ -198,27 +198,27 @@ func (s *Server) closeTerminal() {
 		}
 	})
 	m.mu.Lock()
-	all := make([]*terminalSession, 0, len(m.sessions))
-	for _, sess := range m.sessions {
-		all = append(all, sess)
+	all := make([]*terminalInstance, 0, len(m.instances))
+	for _, inst := range m.instances {
+		all = append(all, inst)
 	}
-	m.sessions = map[string]*terminalSession{}
+	m.instances = map[string]*terminalInstance{}
 	m.mu.Unlock()
-	for _, sess := range all {
-		sess.closeWithCode(-1, "服务关闭")
+	for _, inst := range all {
+		inst.closeWithCode(-1, "服务关闭")
 	}
 }
 
-// ensureWatch 首次创建会话时才启动后台观察（thread.deleted 立即关闭 + 空闲回收），
+// ensureWatch 首次创建终端实例时才启动后台观察（thread.deleted 立即关闭 + 空闲回收），
 // 避免没开过终端的测试/服务白留一个 goroutine。
-func (m *terminalSessions) ensureWatch() {
+func (m *terminalInstances) ensureWatch() {
 	m.watchOnce.Do(func() {
 		ch := m.bus.Subscribe()
 		go m.watch(ch)
 	})
 }
 
-func (m *terminalSessions) watch(ch <-chan Event) {
+func (m *terminalInstances) watch(ch <-chan Event) {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
 	for {
@@ -236,30 +236,30 @@ func (m *terminalSessions) watch(ch <-chan Event) {
 	}
 }
 
-func (m *terminalSessions) reapIdle() {
+func (m *terminalInstances) reapIdle() {
 	now := time.Now()
 	m.mu.Lock()
-	var dead []*terminalSession
-	for id, s := range m.sessions {
+	var dead []*terminalInstance
+	for id, s := range m.instances {
 		s.mu.Lock()
 		idle := len(s.attaches) == 0 && now.Sub(s.lastDetachAt) >= m.idleTTL
 		s.mu.Unlock()
 		if idle {
 			dead = append(dead, s)
-			delete(m.sessions, id)
+			delete(m.instances, id)
 		}
 	}
 	m.mu.Unlock()
 	for _, s := range dead {
-		s.closeWithCode(-1, "会话空闲超时已回收")
+		s.closeWithCode(-1, "终端空闲超时已回收")
 	}
 }
 
-func (m *terminalSessions) GetOrCreate(id, dir string) (*terminalSession, error) {
+func (m *terminalInstances) GetOrCreate(id, dir string) (*terminalInstance, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.ensureWatch()
-	if s, ok := m.sessions[id]; ok {
+	if s, ok := m.instances[id]; ok {
 		s.mu.Lock()
 		exited := s.exited
 		s.mu.Unlock()
@@ -267,46 +267,46 @@ func (m *terminalSessions) GetOrCreate(id, dir string) (*terminalSession, error)
 			return s, nil
 		}
 	}
-	s, err := startTerminalSession(id, dir, m.ringCap)
+	s, err := startTerminalInstance(id, dir, m.ringCap)
 	if err != nil {
 		return nil, err
 	}
 	s.mgr = m
-	m.sessions[id] = s
+	m.instances[id] = s
 	return s, nil
 }
 
-func (m *terminalSessions) Close(id string) {
+func (m *terminalInstances) Close(id string) {
 	m.mu.Lock()
-	s := m.sessions[id]
-	delete(m.sessions, id)
+	s := m.instances[id]
+	delete(m.instances, id)
 	m.mu.Unlock()
 	if s != nil {
-		s.closeWithCode(-1, "会话已删除")
+		s.closeWithCode(-1, "Thread 已删除")
 	}
 }
 
-// removeIfSame 只摘除自己持有的那条会话：会话退出比 GetOrCreate 换新的慢时，
-// 不能把新会话误删。closeWithCode 接上它，避免 exited session 残留到空闲回收。
-func (m *terminalSessions) removeIfSame(s *terminalSession) {
+// removeIfSame 只摘除自己持有的那条终端实例：终端退出比 GetOrCreate 换新的慢时，
+// 不能把新终端实例误删。closeWithCode 接上它，避免已退出的终端实例残留到空闲回收。
+func (m *terminalInstances) removeIfSame(s *terminalInstance) {
 	m.mu.Lock()
-	if m.sessions[s.id] == s {
-		delete(m.sessions, s.id)
+	if m.instances[s.id] == s {
+		delete(m.instances, s.id)
 	}
 	m.mu.Unlock()
 }
 
-// ---------- 会话 ----------
+// ---------- 终端实例 ----------
 
-// terminalSession 的 mu 保护 attaches/ring/exited/序号，并串行化所有入队与快照注册，
-// 保证「ready→snapshot→二进制回放→state→实时输出」在同一会话内严格有序。
+// terminalInstance 的 mu 保护 attaches/ring/exited/序号，并串行化所有入队与快照注册，
+// 保证「ready→snapshot→二进制回放→state→实时输出」在同一终端实例内严格有序。
 // 真正的网络写由每个 attach 的单写 goroutine 完成，mu 内绝不写网络。
-type terminalSession struct {
+type terminalInstance struct {
 	id   string
 	dir  string
 	cmd  *exec.Cmd
 	ptmx *os.File
-	mgr  *terminalSessions
+	mgr  *terminalInstances
 
 	mu           sync.Mutex
 	attaches     []*terminalAttach
@@ -322,7 +322,7 @@ type terminalSession struct {
 }
 
 // terminalAttach 是一条 WS 的输入窗口与发送队列。qMu 只保护队列字段；
-// 队列的入队都在会话 mu 下进行，故 outSeq 也由会话 mu 保护。
+// 队列的入队都在终端 mu 下进行，故 outSeq 也由终端 mu 保护。
 type terminalAttach struct {
 	conn *websocket.Conn
 	ctx  context.Context
@@ -335,10 +335,10 @@ type terminalAttach struct {
 	closeReason string
 	qCond       *sync.Cond
 
-	outSeq uint64 // 本 attach 的实时输出序号，从 1 递增（会话 mu 保护）
+	outSeq uint64 // 本 attach 的实时输出序号，从 1 递增（终端 mu 保护）
 }
 
-func startTerminalSession(id, dir string, ringCap int) (*terminalSession, error) {
+func startTerminalInstance(id, dir string, ringCap int) (*terminalInstance, error) {
 	sh := shellCommand()
 	cmd := exec.Command(sh[0], sh[1:]...)
 	cmd.Dir = dir
@@ -347,7 +347,7 @@ func startTerminalSession(id, dir string, ringCap int) (*terminalSession, error)
 	if err != nil {
 		return nil, fmt.Errorf("启动 shell 失败：%w", err)
 	}
-	s := &terminalSession{
+	s := &terminalInstance{
 		id:           id,
 		dir:          dir,
 		cmd:          cmd,
@@ -366,7 +366,7 @@ func newTerminalAttach(conn *websocket.Conn, ctx context.Context) *terminalAttac
 }
 
 // enqueueLocked 原子入队一组帧：帧数或字节数任一超限则整组拒绝并标记停止。
-// 调用方必须持会话 mu，保证与 attach 注册/快照的相对顺序。
+// 调用方必须持终端 mu，保证与 attach 注册/快照的相对顺序。
 func (a *terminalAttach) enqueueLocked(frames ...downlinkFrame) bool {
 	a.qMu.Lock()
 	defer a.qMu.Unlock()
@@ -410,7 +410,7 @@ func (a *terminalAttach) closeAfterDrain(code websocket.StatusCode, reason strin
 	a.qMu.Unlock()
 }
 
-// writeLoop 是该 attach 唯一的网络写者：会话锁内只入队，这里在锁外串行写出。
+// writeLoop 是该 attach 唯一的网络写者：终端锁内只入队，这里在锁外串行写出。
 func (a *terminalAttach) writeLoop() {
 	for {
 		a.qMu.Lock()
@@ -448,7 +448,7 @@ func writeExitDirect(ctx context.Context, conn *websocket.Conn, msg terminalExit
 	_ = conn.Close(websocket.StatusNormalClosure, "")
 }
 
-func (s *terminalSession) writableOwner() *terminalAttach {
+func (s *terminalInstance) writableOwner() *terminalAttach {
 	if len(s.attaches) == 0 {
 		return nil
 	}
@@ -456,9 +456,9 @@ func (s *terminalSession) writableOwner() *terminalAttach {
 }
 
 // Attach 注册一条 WS：锁内注册 attach 并把 ready/snapshot/回放/state 一并入队，
-// 启动 writeLoop 后解锁；readLoop 的实时广播也在同一把会话锁下入队，故帧序恒为
+// 启动 writeLoop 后解锁；readLoop 的实时广播也在同一把终端锁下入队，故帧序恒为
 // ready→snapshot→二进制回放→state→实时输出，锁内不做任何网络写（慢客户端只堵自己队列）。
-func (s *terminalSession) Attach(ctx context.Context, conn *websocket.Conn) (*terminalAttach, error) {
+func (s *terminalInstance) Attach(ctx context.Context, conn *websocket.Conn) (*terminalAttach, error) {
 	a := newTerminalAttach(conn, ctx)
 	s.mu.Lock()
 	if s.exited {
@@ -494,7 +494,7 @@ func (s *terminalSession) Attach(ctx context.Context, conn *websocket.Conn) (*te
 	return a, nil
 }
 
-func (s *terminalSession) Detach(a *terminalAttach) {
+func (s *terminalInstance) Detach(a *terminalAttach) {
 	s.mu.Lock()
 	idx := -1
 	for i, x := range s.attaches {
@@ -510,7 +510,7 @@ func (s *terminalSession) Detach(a *terminalAttach) {
 	wasWritable := s.writableOwner() == a
 	s.attaches = append(s.attaches[:idx], s.attaches[idx+1:]...)
 	s.lastDetachAt = time.Now()
-	// 会话正在退出时让写 goroutine 排空 exit 帧再关，别在这里掐断。
+	// 终端正在退出时让写 goroutine 排空 exit 帧再关，别在这里掐断。
 	if !s.exited {
 		a.stopNow()
 		if wasWritable {
@@ -523,7 +523,7 @@ func (s *terminalSession) Detach(a *terminalAttach) {
 }
 
 // Write 校验写权/运行状态/长度后回 ack；校验通过才写 PTY。PTY 写在锁外，避免阻塞广播。
-func (s *terminalSession) Write(a *terminalAttach, seq uint64, data string) {
+func (s *terminalInstance) Write(a *terminalAttach, seq uint64, data string) {
 	s.mu.Lock()
 	refusal := s.admitLocked(a)
 	if refusal == "" && len(data) > terminalMaxWriteBytes {
@@ -542,7 +542,7 @@ func (s *terminalSession) Write(a *terminalAttach, seq uint64, data string) {
 }
 
 // Resize 校验后钳制 cols/rows 到 1..1000 再 setsize，并回 ack。
-func (s *terminalSession) Resize(a *terminalAttach, seq uint64, cols, rows int) {
+func (s *terminalInstance) Resize(a *terminalAttach, seq uint64, cols, rows int) {
 	s.mu.Lock()
 	refusal := s.admitLocked(a)
 	a.enqueueLocked(downlinkFrame{websocket.MessageText, mustJSON(terminalAckMsg{Type: "ack", Sequence: seq, Refusal: refusal})})
@@ -555,8 +555,8 @@ func (s *terminalSession) Resize(a *terminalAttach, seq uint64, cols, rows int) 
 	s.ptyMu.Unlock()
 }
 
-// admitLocked 返回非空 refusal 表示拒绝；调用方持会话 mu。
-func (s *terminalSession) admitLocked(a *terminalAttach) string {
+// admitLocked 返回非空 refusal 表示拒绝；调用方持终端 mu。
+func (s *terminalInstance) admitLocked(a *terminalAttach) string {
 	if s.exited {
 		return "not-running"
 	}
@@ -566,7 +566,7 @@ func (s *terminalSession) admitLocked(a *terminalAttach) string {
 	return ""
 }
 
-func (s *terminalSession) readLoop() {
+func (s *terminalInstance) readLoop() {
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := s.ptmx.Read(buf)
@@ -618,7 +618,7 @@ func (s *terminalSession) readLoop() {
 	s.closeWithCode(s.wait(), "")
 }
 
-func (s *terminalSession) wait() int {
+func (s *terminalInstance) wait() int {
 	s.waitOnce.Do(func() {
 		if err := s.cmd.Wait(); err != nil {
 			s.waitCode = terminalExitCode(err)
@@ -629,7 +629,7 @@ func (s *terminalSession) wait() int {
 
 // closeWithCode 只生效一次：摘注册表→排空 exit 帧后关各 attach→杀进程组→回收 PTY/Wait。
 // 每 attach 的写 goroutine 负责把 exit 帧写完再握手工关，故这里不用自己写网络。
-func (s *terminalSession) closeWithCode(code int, reason string) {
+func (s *terminalInstance) closeWithCode(code int, reason string) {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		s.exited = true
@@ -654,7 +654,7 @@ func (s *terminalSession) closeWithCode(code int, reason string) {
 
 // ---------- 输出环形缓冲 ----------
 
-// outputRing 保留最近 cap 字节原始 PTY 输出。访问方（Attach/readLoop）都持会话 mu，故无内部锁。
+// outputRing 保留最近 cap 字节原始 PTY 输出。访问方（Attach/readLoop）都持终端 mu，故无内部锁。
 // dropped>0 表示开头被裁过：此时快照起点未必落在 UTF-8 边界，回放前先剥掉残缺首字节。
 type outputRing struct {
 	buf     []byte

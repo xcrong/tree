@@ -1,5 +1,5 @@
 // 右侧用户消息目录（DeepSeek 式）：长 Thread 右侧一条窄目录，点跳楼层、当前高亮。
-// 无 items 时不渲染（空会话 / 无 user 段）；窄屏由 CSS 直接隐藏。
+// 无 items 时不渲染（空 Thread / 无 user 段）；窄屏由 CSS 直接隐藏。
 
 export interface NavItem {
   id: string;

@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/session"
 )
 
 // ProviderRef 是 engine 内的供应商+模型引用（工种默认绑定用）。
@@ -18,7 +18,7 @@ type ProviderRef struct {
 // SetProviderResolver 注入按 ID 构建真 provider 的能力（main 侧注入）；
 // 构建结果在 Engine 内按 ID 缓存，缓存随 resolver 更换而清空。
 // 注意 resolver 指针永不更换时仍须靠 InvalidateProviderCache 逐 ID 失效，
-// 否则 Update 改 BaseURL/Key/工种后绑定会话仍走旧对象（见下）。
+// 否则 Update 改 BaseURL/Key/工种后绑定Thread仍走旧对象（见下）。
 func (e *Engine) SetProviderResolver(fn func(providerID string) (providers.Provider, error)) {
 	e.bindingMu.Lock()
 	defer e.bindingMu.Unlock()
@@ -27,8 +27,8 @@ func (e *Engine) SetProviderResolver(fn func(providerID string) (providers.Provi
 }
 
 // InvalidateProviderCache 按 ID 逐出 provider 缓存（Update/Delete/Switch 成功后各调一次）。
-// 选按 ID 精准失效而非全清；Delete 后该 ID 重建报错，主回快照、子回工种或父主，即“删掉的 ID 不可再解析”。
-// Switch 换运行时快照并写回 [defaults] 落盘（重启还原），做展示与老空主迁移兜底（新主只用显式，不看快照）。
+// 选按 ID 精准失效而非全清；Delete 后该 ID 重建报错，父回快照、SubThread 回工种或父 Thread 模型，即“删掉的 ID 不可再解析”。
+// Switch 换运行时快照并写回 [defaults] 落盘（重启还原），做展示与老空 Thread 迁移兜底（新 Thread 只用显式，不看快照）。
 func (e *Engine) InvalidateProviderCache(providerID string) {
 	if providerID == "" {
 		return
@@ -41,16 +41,16 @@ func (e *Engine) InvalidateProviderCache(providerID string) {
 }
 
 // SetKindProviderDefaults 设置各工种的默认供应商绑定（拷贝入参 map）。
-func (e *Engine) SetKindProviderDefaults(m map[session.ThreadKind]ProviderRef) {
+func (e *Engine) SetKindProviderDefaults(m map[domain.ThreadKind]ProviderRef) {
 	e.bindingMu.Lock()
 	defer e.bindingMu.Unlock()
-	e.kindDefaults = make(map[session.ThreadKind]ProviderRef, len(m))
+	e.kindDefaults = make(map[domain.ThreadKind]ProviderRef, len(m))
 	for k, v := range m {
 		e.kindDefaults[k] = v
 	}
 }
 
-func (e *Engine) kindDefault(kind session.ThreadKind) ProviderRef {
+func (e *Engine) kindDefault(kind domain.ThreadKind) ProviderRef {
 	e.bindingMu.Lock()
 	defer e.bindingMu.Unlock()
 	if e.kindDefaults == nil {
@@ -94,9 +94,9 @@ func (e *Engine) providerByID(id string) (providers.Provider, error) {
 	return p, nil
 }
 
-// resolveBinding 主会话只有显式（底栏）：直接用 Thread.ProviderID/Model，不看工种/全局/快照层。
+// resolveBinding Thread只有显式（底栏）：直接用 Thread.ProviderID/Model，不看工种/全局/快照层。
 // 空显式为老数据迁移兜底走快照（新 Thread 建时必带显式，前端继承选中或底栏现值）。
-func (e *Engine) resolveBinding(t session.Thread) (providers.Provider, string) {
+func (e *Engine) resolveBinding(t domain.Thread) (providers.Provider, string) {
 	if t.ProviderID != "" {
 		p, berr := e.providerByID(t.ProviderID)
 		if berr == nil && p != nil {
@@ -107,16 +107,16 @@ func (e *Engine) resolveBinding(t session.Thread) (providers.Provider, string) {
 	return e.getProvider(), t.Model
 }
 
-// resolveSubBinding 子会话只有一个来源：设置 Subagents 页工种值；空则用主模型（父 Thread 显式）兜底。
+// resolveSubBinding SubThread 只有一个来源：设置 SubThreads 页工种值；空则用父 Thread 模型（父 Thread 显式）兜底。
 // 忽略 SubThread 自身存的 ProviderID/Model（老数据兼容保留字段）、全局与快照层，不做多层打架。
-func (e *Engine) resolveSubBinding(s session.SubThread) (providers.Provider, string) {
+func (e *Engine) resolveSubBinding(s domain.SubThread) (providers.Provider, string) {
 	kd := e.kindDefault(s.Kind)
 	if kd.ProviderID != "" {
 		p, kerr := e.providerByID(kd.ProviderID)
 		if kerr == nil && p != nil {
 			return p, kd.Model
 		}
-		slog.Warn("子会话工种供应商解析失败回落主模型", "sub", s.ID, "kind", string(s.Kind), "provider", kd.ProviderID, "err", errText(kerr))
+		slog.Warn("SubThread 工种供应商解析失败回落父 Thread 模型", "sub", s.ID, "kind", string(s.Kind), "provider", kd.ProviderID, "err", errText(kerr))
 	}
 	e.mu.Lock()
 	var pid, model string
@@ -132,15 +132,15 @@ func (e *Engine) resolveSubBinding(s session.SubThread) (providers.Provider, str
 	return e.getProvider(), model
 }
 
-// SetThreadProvider 只改主会话显式（底栏用）：子会话模型只走设置 Subagents，不允许底栏改。
+// SetThreadProvider 只改Thread显式（底栏用）：SubThread模型只走设置 SubThreads，不允许底栏改。
 // providerID 为空且 model 非空拒绝（无供应商有模型无意义）；全空视为清空回快照迁移态。
 func (e *Engine) SetThreadProvider(threadID, providerID, model string) error {
 	return e.SetThreadProviderWithEffort(threadID, providerID, model, nil)
 }
 
-// SetThreadProviderWithEffort 原子写主会话 provider/model 与思考强度（底栏三字段同传）。
+// SetThreadProviderWithEffort 原子写Thread provider/model 与思考强度（底栏三字段同传）。
 // effort nil=不动强度，非 nil=规范化并校验白名单（空=清除回自动）；
-// 全部校验在加锁改存量之前完成，非法/子会话/不存在整体拒绝，不落盘部分字段，只存一次盘。
+// 全部校验在加锁改存量之前完成，非法/SubThread/不存在整体拒绝，不落盘部分字段，只存一次盘。
 func (e *Engine) SetThreadProviderWithEffort(threadID, providerID, model string, effort *string) error {
 	if providerID == "" && model != "" {
 		return fmt.Errorf("provider 为空时 model 须为空")
@@ -164,13 +164,13 @@ func (e *Engine) SetThreadProviderWithEffort(threadID, providerID, model string,
 		return nil
 	}
 	if _, ok := e.subThreads[threadID]; ok {
-		return fmt.Errorf("子会话模型请在设置 Subagents 配，底栏不改子会话")
+		return fmt.Errorf("SubThread 模型请在设置 SubThreads 配，底栏不改 SubThread")
 	}
 	return fmt.Errorf("Thread %s 不存在", threadID)
 }
 
-// SetThreadThinkingEffort 只改主会话思考强度（底栏用）：子会话拒绝，强度走设置 Subagents 工种默认。
-// effort 先规范化再校验白名单；合法（空=清除回自动）写入会话存量并落盘。
+// SetThreadThinkingEffort 只改Thread思考强度（底栏用）：SubThread拒绝，强度走设置 SubThreads 工种默认。
+// effort 先规范化再校验白名单；合法（空=清除回自动）写入Thread存量并落盘。
 func (e *Engine) SetThreadThinkingEffort(threadID, effort string) error {
 	effort = providers.NormalizeEffort(effort)
 	if !providers.ValidEffort(effort) {
@@ -184,7 +184,7 @@ func (e *Engine) SetThreadThinkingEffort(threadID, effort string) error {
 		return nil
 	}
 	if _, ok := e.subThreads[threadID]; ok {
-		return fmt.Errorf("子会话思考强度请在设置 Subagents 配")
+		return fmt.Errorf("SubThread 思考强度请在设置 SubThreads 配")
 	}
 	return fmt.Errorf("Thread %s 不存在", threadID)
 }

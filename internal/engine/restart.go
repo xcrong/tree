@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/transport"
 )
 
@@ -31,10 +31,10 @@ const syntheticRestartToolResultText = "[进程重启中断：该工具调用在
 // PrepareRestart 是 Exec 前收尾：关门拒新活（restarting 置位后 Prompt/Steer/Spawn 全拒、
 // 子唤醒父只落 done 不起 loop）、取消全部在跑 loop 并等其在落盘边界退出
 // （取消路径经 finishCancel 落 interrupted 而非 cancelled）、
-// 超时仍跑的残留会话直接标 interrupted、最后 Sync 全量落盘。
+// 超时仍跑的残留Thread直接标 interrupted、最后 Sync 全量落盘。
 // 调用方须在 HTTP 200 写完后调（ScheduleRestart 已睡 500ms 让响应出去）；
 // 返回 Sync 的首错仅供记日志——收尾已扰动在跑 loop，失败也必须继续重启，
-// 停在半路会让会话卡在 interrupted 无人续跑。
+// 停在半路会让Thread卡在 interrupted 无人续跑。
 func (e *Engine) PrepareRestart() error {
 	e.restarting.Store(true)
 	deadline := time.Now().Add(restartDrainTimeout)
@@ -53,7 +53,7 @@ func (e *Engine) PrepareRestart() error {
 			break
 		}
 		if time.Now().After(deadline) {
-			slog.Warn("重启收尾超时，仍有会话未退出直接重启", "running", runningCount)
+			slog.Warn("重启收尾超时，仍有Thread未退出直接重启", "running", runningCount)
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -61,28 +61,28 @@ func (e *Engine) PrepareRestart() error {
 	// 超时残留：loop 还没来得及经 finishCancel 落 interrupted，直接按盘面状态标好待续跑标记。
 	e.mu.Lock()
 	for _, t := range e.threads {
-		if t.Status == session.StatusRunning {
-			t.Status = session.StatusInterrupted
+		if t.Status == domain.StatusRunning {
+			t.Status = domain.StatusInterrupted
 			e.saveThreadLocked(t)
 		}
 	}
 	for _, s := range e.subThreads {
-		if s.Status == session.StatusRunning {
-			s.Status = session.StatusInterrupted
+		if s.Status == domain.StatusRunning {
+			s.Status = domain.StatusInterrupted
 			e.saveSubThreadLocked(s)
 		}
 	}
 	e.mu.Unlock()
 	if err := e.Sync(); err != nil {
-		slog.Warn("重启收尾同步会话失败", "err", err)
+		slog.Warn("重启收尾同步Thread失败", "err", err)
 		return err
 	}
 	slog.Info("重启收尾完成")
 	return nil
 }
 
-// ResumeInterrupted 续跑全部 interrupted 会话（新进程启动时、serve 前调一次）。
-// 逐会话按尾部形状分三档（见 resumeOne）：纯文本 assistant 尾＝推定已答完直接收尾，
+// ResumeInterrupted 续跑全部 interrupted Thread（新进程启动时、serve 前调一次）。
+// 逐Thread按尾部形状分三档（见 resumeOne）：纯文本 assistant 尾＝推定已答完直接收尾，
 // 其余（user/tool/空正文尾）＝新起 loop 续跑，悬空 toolcall 先补合成结果。
 // 顺序无关正确性：父子可并行跑（既有形态），子终态经 wakeParent 唤醒父，
 // 反之父先跑完时 done 到达时只追加待下迭代消费。
@@ -90,19 +90,19 @@ func (e *Engine) ResumeInterrupted() {
 	e.mu.Lock()
 	var ids []string
 	for _, t := range e.threads {
-		if t.Status == session.StatusInterrupted {
+		if t.Status == domain.StatusInterrupted {
 			ids = append(ids, t.ID)
 		}
 	}
 	for _, s := range e.subThreads {
-		if s.Status == session.StatusInterrupted {
+		if s.Status == domain.StatusInterrupted {
 			ids = append(ids, s.ID)
 		}
 	}
 	e.mu.Unlock()
 	sort.Slice(ids, func(i, j int) bool {
-		ni, oki := session.ThreadNum(ids[i])
-		nj, okj := session.ThreadNum(ids[j])
+		ni, oki := domain.ThreadNum(ids[i])
+		nj, okj := domain.ThreadNum(ids[j])
 		if oki && okj {
 			return ni < nj
 		}
@@ -114,20 +114,20 @@ func (e *Engine) ResumeInterrupted() {
 }
 
 // AbortRestart 是 Exec 失败回滚（进程没换成新 bin、继续以旧代码存活）：
-// 清 restarting 拒收标志并立即续跑 PrepareRestart 已中断的会话，免得服务卡在拒收状态。
+// 清 restarting 拒收标志并立即续跑 PrepareRestart 已中断的Thread，免得服务卡在拒收状态。
 // 仅 cmd/tree 在 doRestart 返回后调（unix Exec 失败才返回；windows 直接退出不走）。
 func (e *Engine) AbortRestart() {
 	e.restarting.Store(false)
-	slog.Warn("重启已中止，恢复被收尾中断的会话")
+	slog.Warn("重启已中止，恢复被收尾中断的Thread")
 	e.ResumeInterrupted()
 }
 
-// resumeOne 修复并续跑单个 interrupted 会话。非 interrupted（已被 wakeParent 等先行启动）、
+// resumeOne 修复并续跑单个 interrupted Thread。非 interrupted（已被 wakeParent 等先行启动）、
 // 或仍在 running 表中的（AbortRestart 时超时残留 loop 未退）直接跳过。
 func (e *Engine) resumeOne(id string) {
 	e.mu.Lock()
 	h, ok := e.convLocked(id)
-	if !ok || *h.status != session.StatusInterrupted || e.running[id] {
+	if !ok || *h.status != domain.StatusInterrupted || e.running[id] {
 		e.mu.Unlock()
 		return
 	}
@@ -136,15 +136,15 @@ func (e *Engine) resumeOne(id string) {
 	if missing := danglingToolCalls(*h.msgs); len(missing) > 0 {
 		slog.Info("恢复续跑：补悬空工具结果", "thread", id, "missing", missing)
 		for _, callID := range missing {
-			e.appendMessageLocked(h, session.Message{
+			e.appendMessageLocked(h, domain.Message{
 				Role:   "tool",
-				Blocks: []session.Block{{Kind: "toolresult", ToolID: callID, IsErr: true, Text: syntheticRestartToolResultText}},
+				Blocks: []domain.Block{{Kind: "toolresult", ToolID: callID, IsErr: true, Text: syntheticRestartToolResultText}},
 			})
 		}
 	}
 	msgs := *h.msgs
 	if len(msgs) == 0 {
-		*h.status = session.StatusPending
+		*h.status = domain.StatusPending
 		h.save()
 		e.mu.Unlock()
 		return
@@ -154,7 +154,7 @@ func (e *Engine) resumeOne(id string) {
 	// 不重跑 loop（重跑会让模型对着自己的完整答复再答一遍）；直接收尾。
 	// 冒号偷懒续跑窗口内重启时会把半句当完工——可接受，用户可再发一条。
 	if text, complete := completedTextTail(last); complete {
-		*h.status = session.StatusSucceeded
+		*h.status = domain.StatusSucceeded
 		*h.summary = text
 		h.save()
 		isSub := h.isSub
@@ -168,18 +168,18 @@ func (e *Engine) resumeOne(id string) {
 	}
 	// 其余尾部（user/tool/仅思考的 assistant）一律新起 loop：buildReq 从落盘历史重建请求，
 	// 跑中 steer 的 user 消息、子 done 块都已在历史里，自然带上。
-	*h.status = session.StatusRunning
+	*h.status = domain.StatusRunning
 	runCtx, taskID := e.startTurnLocked(context.Background(), id)
 	h.save()
 	e.mu.Unlock()
-	slog.Info("恢复续跑：已启动被打断会话", "thread", id, "task", taskID, "tailRole", last.Role)
+	slog.Info("恢复续跑：已启动被打断Thread", "thread", id, "task", taskID, "tailRole", last.Role)
 	go e.runLoop(runCtx, id, taskID)
 }
 
 // danglingToolCalls 返回最后一条带 toolcall 的 assistant 中缺配对 toolresult 的调用（按出现序）。
 // 只看尾部那条：loop 恒为「一轮 assistant＋其工具批次结果」成组落盘，
 // 更早批次若缺结果说明当时已被后续迭代越过（正常路径不会发生），不重复补。
-func danglingToolCalls(msgs []session.Message) []string {
+func danglingToolCalls(msgs []domain.Message) []string {
 	idx := -1
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i].Role != "assistant" {
@@ -219,7 +219,7 @@ func danglingToolCalls(msgs []session.Message) []string {
 
 // completedTextTail 判尾部消息是否为「纯文本答复」：assistant、无 toolcall、正文非空白。
 // 回正文与是否收尾。仅思考尾（text 空）不算——loop 本就该续跑一轮让模型出正文。
-func completedTextTail(m session.Message) (string, bool) {
+func completedTextTail(m domain.Message) (string, bool) {
 	if m.Role != "assistant" {
 		return "", false
 	}

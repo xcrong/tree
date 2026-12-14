@@ -1,5 +1,5 @@
 // 设置页：Delta 式垂直标签。左导航 + 右内容。
-// Tab：LLM Providers（供应商增删改/拉模型）+ Subagents（只配子会话工种默认，主模型走底栏）。
+// Tab：LLM Providers（供应商增删改/拉模型）+ SubThreads（只配 SubThread 工种默认，主模型走底栏）。
 // General 通用区只放主题三态（入口自底栏搬来，持久化/防闪口径不变）；其余 Appearance 等仅占位，保持布局像 Delta，不过度实现。
 
 import { useCallback, useEffect, useState, type ReactElement } from "react";
@@ -47,7 +47,7 @@ type SettingsTab =
   | "keymap"
   | "thread"
   | "providers"
-  | "subagents"
+  | "subthreads"
   | "skills"
   | "mcp"
   | "update";
@@ -63,7 +63,7 @@ const NAV_TOP: { id: SettingsTab; label: string }[] = [
 const NAV_AGENTS: { id: SettingsTab; label: string }[] = [
   { id: "thread", label: "Thread" },
   { id: "providers", label: "LLM Providers" },
-  { id: "subagents", label: "Subagents" },
+  { id: "subthreads", label: "SubThreads" },
   { id: "skills", label: "Skills" },
   { id: "mcp", label: "MCP" },
 ];
@@ -142,7 +142,7 @@ export default function Settings({
   onProvidersChange: (ps: ProviderInfo[]) => void;
   onClose: () => void;
 }) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>("subagents");
+  const [activeTab, setActiveTab] = useState<SettingsTab>("subthreads");
   const [query, setQuery] = useState("");
   const [formOpen, setFormOpen] = useState(false);
   const [formError, setFormError] = useState("");
@@ -564,7 +564,7 @@ export default function Settings({
               )}
             </section>
           )}
-          {activeTab === "subagents" && (
+          {activeTab === "subthreads" && (
             <DefaultsSection
               defaults={defaults}
               defaultsError={defaultsError}
@@ -601,10 +601,10 @@ export default function Settings({
               </div>
             </section>
           )}
-          {activeTab !== "providers" && activeTab !== "subagents" && activeTab !== "update" && activeTab !== "mcp" && activeTab !== "general" && (
+          {activeTab !== "providers" && activeTab !== "subthreads" && activeTab !== "update" && activeTab !== "mcp" && activeTab !== "general" && (
             <div>
               <h2 className="set-title">{[...NAV_TOP, ...NAV_AGENTS, ...NAV_SYS].find((x) => x.id === activeTab)?.label ?? activeTab}</h2>
-              <p className="set-note">暂未实现，先用 LLM Providers / Subagents。</p>
+              <p className="set-note">暂未实现，先用 LLM Providers / SubThreads。</p>
             </div>
           )}
         </div>

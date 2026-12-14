@@ -80,7 +80,7 @@ type updater struct {
 	// nil 时退化为直接重启（单测裸建路径）。
 	prepareRestart func() error
 	// abortRestart 在 doRestart 返回（unix Exec 失败、进程继续存活）时回滚收尾：
-	// 清引擎拒收标志并续跑已中断会话（main 注入 engine.AbortRestart）。nil=无回滚。
+	// 清引擎拒收标志并续跑已中断 Thread（main 注入 engine.AbortRestart）。nil=无回滚。
 	abortRestart func()
 }
 
@@ -296,9 +296,9 @@ func (u *updater) abortPrepare() {
 
 // ScheduleRestart 起 goroutine 睡 500ms 后原地重启（unix 原地 exec /
 // windows 直接退出靠手动拉起），调用方先写完 200 响应再调。
-// 重启前先 prepareRestart 收尾进行中会话（标 interrupted＋落盘），
+// 重启前先 prepareRestart 收尾进行中 Thread（标 interrupted＋落盘），
 // 新进程启动恢复时 ResumeInterrupted 续跑；收尾失败只记日志仍重启
-// （停在已取消状态更糟；收尾失败仅 Sync 首错，逐会话标记已单独落盘）。
+// （停在已取消状态更糟；收尾失败仅 Sync 首错，逐 Thread 标记已单独落盘）。
 func (u *updater) ScheduleRestart() {
 	go func() {
 		time.Sleep(updateRestartDelay)

@@ -1,7 +1,7 @@
 // Package transport 追加的 Web 后端：REST + SSE + 静态托管。
 //
-// 只依赖标准库 + session/logging（import 铁律：internal/* 永不 import 任何 UI）。
-// Engine 接口整体换新：Thread/SubThread 新类型，Branch 只剩项目筐。
+// 只依赖标准库 + domain/logging（import 铁律：internal/* 永不 import 任何 UI）。
+// Engine 接口整体换新：Thread/SubThread 新类型，Branch 只剩Branch。
 // 旧三级以前的形态（/api/branches/{id}/prompt|spawn|interrupt|archive/workspaces、
 // branch.* 事件、depth/parentId/goal JSON 键、provider 别名）全部作废，不做兼容。
 // 静态三级回退：磁盘 web/dist（开发即改即得）→ 内嵌 dist（release 单二进制，
@@ -32,10 +32,10 @@ type Server struct {
 	staticDir string // ""=磁盘无 dist，非 API 走内嵌/提示页
 	embedFS   fs.FS  // nil=无内嵌（dev 默认）；release 经 SetEmbeddedFS 注入
 	handler   http.Handler
-	provs     ProviderStore     // nil=providers 接口未启用（main 必须 SetProviders）
-	upd       Updater           // nil=在线更新未启用（main 组装时 SetUpdater）
-	mcpStore  MCPStore          // nil=MCP 未启用（main 组装时 SetMCP；未启用时列表返回空不 404）
-	term      *terminalSessions // 常驻终端会话管理器（unix 实现；非 unix 为 nil）
+	provs     ProviderStore      // nil=providers 接口未启用（main 必须 SetProviders）
+	upd       Updater            // nil=在线更新未启用（main 组装时 SetUpdater）
+	mcpStore  MCPStore           // nil=MCP 未启用（main 组装时 SetMCP；未启用时列表返回空不 404）
+	term      *terminalInstances // 常驻终端管理器（unix 实现；非 unix 为 nil）
 }
 
 // ProviderStore 是 provider 列表/切换/CRUD/模型/默认绑定能力：main 侧实现
@@ -96,22 +96,22 @@ func NewServer(eng ThreadStore, bus *EventBus, staticDir string) *Server {
 // Handler 返回已注册好的路由（api 优先，"/" 兜底静态/提示页）。
 func (s *Server) Handler() http.Handler { return s.handler }
 
-// CloseServer 关闭终端会话与后台 watcher（进程退出时调用，幂等）。
+// CloseServer 关闭终端Thread与后台 watcher（进程退出时调用，幂等）。
 func (s *Server) CloseServer() { s.closeTerminal() }
 
 func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
-	// 项目筐：建/列/单。
+	// Branch：建/列/单。
 	mux.HandleFunc("GET /api/branches", s.listBranches)
 	mux.HandleFunc("POST /api/branches", s.createBranch)
 	mux.HandleFunc("GET /api/branches/{branchId}", s.getBranch)
 	mux.HandleFunc("DELETE /api/branches/{branchId}", s.removeBranch)
-	// 筐下 Thread：建/列。
+	// Branch 下 Thread：建/列。
 	mux.HandleFunc("GET /api/branches/{branchId}/threads", s.listBranchThreads)
 	mux.HandleFunc("POST /api/branches/{branchId}/threads", s.createThread)
 	// Thread/SubThread（共用 th_ 序列，单取/动作按 ID 分流）：
-	// 取单、prompt、interrupt、删、归档、模型绑定（开子只走 agent spawn 工具，无手建口；工作区只随 Branch，不再单改）。
+	// 取单、prompt、interrupt、删、归档、模型绑定（派发 SubThread 只走 spawn 工具，无手建口；工作区只随 Branch，不再单改）。
 	mux.HandleFunc("GET /api/threads/{id}", s.getThread)
 	mux.HandleFunc("GET /api/threads/{id}/context", s.threadContext)
 	mux.HandleFunc("GET /api/threads/{id}/git", s.gitStatus)

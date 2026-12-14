@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/prompt"
-	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/tools"
 	"github.com/xcrong/tree/internal/transport"
 )
@@ -31,7 +31,7 @@ func TestBuildReqInjectsSkillsManifest(t *testing.T) {
 	writeSkill(t, dir, "release", "---\nname: Release\ndescription: 发版流程\n---\n\n# 发版\n正文含独特标记 UNIQUE_SKILL_BODY_123\n")
 
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
-	th := e.CreateThread(context.Background(), "g", []session.Workspace{{Path: dir}})
+	th := e.CreateThread(context.Background(), "g", []domain.Workspace{{Path: dir}})
 	req := e.buildReq(th.ID)
 	if req == nil {
 		t.Fatal("buildReq 返回 nil")
@@ -61,7 +61,7 @@ func TestBuildReqMergesAgentsAndSkills(t *testing.T) {
 	writeSkill(t, dir, "release", "---\nname: Release\ndescription: 发版流程\n---\n\nbody\n")
 
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
-	th := e.CreateThread(context.Background(), "g", []session.Workspace{{Path: dir}})
+	th := e.CreateThread(context.Background(), "g", []domain.Workspace{{Path: dir}})
 	req := e.buildReq(th.ID)
 	if req == nil || len(req.Messages) == 0 || req.Messages[0].Role != "system" {
 		t.Fatalf("首条应为 system，实际 %+v", req)
@@ -91,7 +91,7 @@ func TestLoadSkillsDedupAndFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := prompt.LoadSkills([]session.Workspace{{Path: dir}, {Path: dir}})
+	got := prompt.LoadSkills([]domain.Workspace{{Path: dir}, {Path: dir}})
 	if n := strings.Count(got, "Release"); n != 1 {
 		t.Fatalf("重复 Workspace 应去重，Release 出现 %d 次：%q", n, got)
 	}

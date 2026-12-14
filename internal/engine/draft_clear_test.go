@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/tools"
 	"github.com/xcrong/tree/internal/transport"
 )
@@ -19,7 +19,7 @@ func TestPromptAndSteerClearDraft(t *testing.T) {
 	e := New(buildProvider(t, providers.KindChat, srv), bus, tools.NewRegistry())
 	dir := t.TempDir()
 
-	th := e.CreateThread(context.Background(), "草稿清理", []session.Workspace{{Path: dir}})
+	th := e.CreateThread(context.Background(), "草稿清理", []domain.Workspace{{Path: dir}})
 	const draft = `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"未发送草稿"}]}]}`
 	if err := e.SetDraft(th.ID, draft); err != nil {
 		t.Fatalf("SetDraft 失败: %v", err)
@@ -44,7 +44,7 @@ func TestPromptAndSteerClearDraft(t *testing.T) {
 	}
 
 	// 跑完落盘不把草稿带回来。
-	done := waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+	done := waitThread(t, e, th.ID, domain.StatusSucceeded, 10*time.Second)
 	if done.Draft != "" {
 		t.Fatalf("终态草稿复活，Draft=%q", done.Draft)
 	}

@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 )
 
 // MaxSkillManifestBytes 是 skills 清单注入系统提示的上限：
@@ -78,7 +78,7 @@ func unquoteSkillValue(v string) string {
 //
 // 只认 <Path>/.agents/skills/<skill>/SKILL.md（不向上爬、不递归）；
 // 多 Workspace 同路径去重，同文件只披露一次；缺目录/缺文件静默跳过。
-func LoadSkills(ws []session.Workspace) string {
+func LoadSkills(ws []domain.Workspace) string {
 	seenWS := map[string]bool{}
 	seenFile := map[string]bool{}
 	var blocks []string

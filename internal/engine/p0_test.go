@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/tools"
 	"github.com/xcrong/tree/internal/transport"
 )
@@ -24,7 +24,7 @@ func testMsgP0(text string) providers.Message {
 	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: text}}}
 }
 
-// Revert 跑中快拒：runLoop 持会话锁时 Revert 须立即报“正在跑”，不得阻塞。
+// Revert 跑中快拒：runLoop 持Thread 锁时 Revert 须立即报“正在跑”，不得阻塞。
 func TestRevertWhileRunningFailsFast(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(2 * time.Second)
@@ -35,19 +35,19 @@ func TestRevertWhileRunningFailsFast(t *testing.T) {
 	defer srv.Close()
 	bus := transport.NewEventBus()
 	e := New(newChatProviderForP0(t, srv.URL), bus, tools.NewRegistry())
-	th := e.CreateThread(context.Background(), "慢任务", []session.Workspace{{Path: t.TempDir()}})
+	th := e.CreateThread(context.Background(), "慢任务", []domain.Workspace{{Path: t.TempDir()}})
 	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Now()
 	err := e.Revert(th.ID, 0)
 	if el := time.Since(start); el > 500*time.Millisecond {
-		t.Fatalf("Revert 跑中应快拒，实际耗时 %v（疑似阻塞在会话锁上）", el)
+		t.Fatalf("Revert 跑中应快拒，实际耗时 %v（疑似阻塞在Thread 锁上）", el)
 	}
 	if err == nil || !strings.Contains(err.Error(), "正在跑") {
 		t.Fatalf("跑中 Revert 应报“正在跑/稍后重试”，实际 err=%v", err)
 	}
-	waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+	waitThread(t, e, th.ID, domain.StatusSucceeded, 10*time.Second)
 }
 
 // Delete 跑中快拒：跑中删须报“正在跑”，防删 map/文件竞态。
@@ -62,7 +62,7 @@ func TestDeleteWhileRunningFailsFast(t *testing.T) {
 	bus := transport.NewEventBus()
 	e := New(newChatProviderForP0(t, srv.URL), bus, tools.NewRegistry())
 	e.SetStoreDir(t.TempDir())
-	th := e.CreateThread(context.Background(), "慢任务", []session.Workspace{{Path: t.TempDir()}})
+	th := e.CreateThread(context.Background(), "慢任务", []domain.Workspace{{Path: t.TempDir()}})
 	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
 		t.Fatal(err)
 	}
@@ -75,24 +75,24 @@ func TestDeleteWhileRunningFailsFast(t *testing.T) {
 		t.Fatalf("跑中 Delete 应报“正在跑/稍后重试”，实际 err=%v", err)
 	}
 	if _, ok := e.GetThread(th.ID); !ok {
-		t.Fatal("跑中快拒后会话应仍在（未删）")
+		t.Fatal("跑中快拒后Thread应仍在（未删）")
 	}
-	waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+	waitThread(t, e, th.ID, domain.StatusSucceeded, 10*time.Second)
 }
 
-// cancelDFS 环保护：Children 自环/重复不得栈溢出，且被环指向的子会话仍被取消。
+// cancelDFS 环保护：Children 自环/重复不得栈溢出，且被环指向的SubThread仍被取消。
 func TestCancelDFSWithCycle(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	ctx := context.Background()
 	a := e.CreateThread(ctx, "a", nil)
-	b, _, err := e.SpawnSubThread(ctx, a.ID, "b", "做点事", session.KindWorker)
+	b, _, err := e.SpawnSubThread(ctx, a.ID, "b", "做点事", domain.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// 先等后台 runLoop 全部落定（子成功会唤醒父跑新 turn），再装测试 cancel，
 	// 否则后台新 turn 会覆盖 e.cancels 造成 flake。
-	waitSub(t, e, b.ID, session.StatusSucceeded, 10*time.Second)
-	waitThread(t, e, a.ID, session.StatusSucceeded, 10*time.Second)
+	waitSub(t, e, b.ID, domain.StatusSucceeded, 10*time.Second)
+	waitThread(t, e, a.ID, domain.StatusSucceeded, 10*time.Second)
 	deadIdle := time.Now().Add(10 * time.Second)
 	for {
 		e.mu.Lock()
@@ -182,17 +182,17 @@ func TestSyncConcurrentAppendNoLoss(t *testing.T) {
 	wg.Wait()
 	mem, ok := e.GetThread(th.ID)
 	if !ok {
-		t.Fatal("会话丢失")
+		t.Fatal("Thread丢失")
 	}
 	if len(mem.Messages) != n {
 		t.Fatalf("内存消息应为 %d，实际 %d", n, len(mem.Messages))
 	}
 	// 不再补 Sync：并发期内最后一次持锁写即应为全量；陈旧快照覆盖会丢。
-	threads, _, err := session.LoadAll(dir)
+	threads, _, err := domain.LoadAll(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var disk *session.Thread
+	var disk *domain.Thread
 	for i := range threads {
 		if threads[i].ID == th.ID {
 			disk = &threads[i]
@@ -200,7 +200,7 @@ func TestSyncConcurrentAppendNoLoss(t *testing.T) {
 		}
 	}
 	if disk == nil {
-		t.Fatal("落盘会话丢失")
+		t.Fatal("落盘Thread丢失")
 	}
 	if len(disk.Messages) != n {
 		t.Fatalf("并发 Sync 丢更新：内存 %d，落盘 %d", len(mem.Messages), len(disk.Messages))

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/tools"
 	"github.com/xcrong/tree/internal/transport"
 )
@@ -67,7 +67,7 @@ func (e testErr) Error() string { return string(e) }
 // 否则 LLM 看不到字段（exec+{} 惨案重演）。
 func TestBuildReqPassesParameters(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
-	th := e.CreateThread(context.Background(), "g", []session.Workspace{{Path: t.TempDir()}})
+	th := e.CreateThread(context.Background(), "g", []domain.Workspace{{Path: t.TempDir()}})
 	req := e.buildReq(th.ID)
 	if req == nil {
 		t.Fatal("buildReq 返回 nil")
@@ -97,11 +97,11 @@ func TestBuildReqPassesParameters(t *testing.T) {
 	}
 }
 
-// TestSpawnToolCreatesSubThread spawn 工具建子会话并自动启动，回 {subthreadId,title,taskId}。
+// TestSpawnToolCreatesSubThread spawn 工具建SubThread并自动启动，回 {subthreadId,title,taskId}。
 func TestSpawnToolCreatesSubThread(t *testing.T) {
 	gate := &gateProvider{ch: make(chan struct{}), text: "子完成"}
 	e := New(gate, transport.NewEventBus(), tools.NewRegistry())
-	parent := e.CreateThread(context.Background(), "父目标", []session.Workspace{{Path: t.TempDir()}})
+	parent := e.CreateThread(context.Background(), "父目标", []domain.Workspace{{Path: t.TempDir()}})
 	calls := []providers.Block{{Kind: "toolcall", ToolID: "call_spawn1", Name: "spawn", Args: `{"title":"子任务","task":"做点事","kind":"worker"}`}}
 	if ok := e.runTools(context.Background(), parent.ID, "task_1", calls, nil); !ok {
 		t.Fatal("spawn 工具应继续 loop（返回 true）")
@@ -112,13 +112,13 @@ func TestSpawnToolCreatesSubThread(t *testing.T) {
 	}
 	child, ok := e.GetSubThread(p.Children[0])
 	if !ok {
-		t.Fatal("spawn 建的子会话取不到")
+		t.Fatal("spawn 建的SubThread取不到")
 	}
-	if child.Status != session.StatusRunning {
+	if child.Status != domain.StatusRunning {
 		t.Fatalf("spawn 应自动启动，子 Status = %s, want running", child.Status)
 	}
 	if child.Title != "子任务" {
-		t.Fatalf("子会话标题错误: %+v", child)
+		t.Fatalf("SubThread标题错误: %+v", child)
 	}
 	// 首条为 dispatch 指令块。
 	if len(child.Messages) == 0 || child.Messages[0].Role != "user" {
@@ -156,7 +156,7 @@ func TestSpawnToolCreatesSubThread(t *testing.T) {
 		t.Fatalf("成功 spawn 的 toolresult 不应标错: %+v", got)
 	}
 	close(gate.ch)
-	done := waitSub(t, e, child.ID, session.StatusSucceeded, 10*time.Second)
+	done := waitSub(t, e, child.ID, domain.StatusSucceeded, 10*time.Second)
 	if done.Summary == "" {
 		t.Fatal("子 Summary 为空")
 	}
@@ -165,7 +165,7 @@ func TestSpawnToolCreatesSubThread(t *testing.T) {
 // TestSpawnTitleFallback title 为空按 task 截断 30 字，再空回 DefaultThreadTitle。
 func TestSpawnTitleFallback(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
-	parent := e.CreateThread(context.Background(), "父", []session.Workspace{{Path: t.TempDir()}})
+	parent := e.CreateThread(context.Background(), "父", []domain.Workspace{{Path: t.TempDir()}})
 	calls := []providers.Block{{Kind: "toolcall", ToolID: "c1", Name: "spawn", Args: `{"task":"帮我整理目录结构"}`}}
 	e.runTools(context.Background(), parent.ID, "task_1", calls, nil)
 	p, _ := e.GetThread(parent.ID)
@@ -178,28 +178,28 @@ func TestSpawnTitleFallback(t *testing.T) {
 	}
 }
 
-// TestSpawnToolDeniedAsToolResult 子会话禁开子/scout/缺 task/非法工种的拒绝都回成
+// TestSpawnToolDeniedAsToolResult SubThread禁开子/scout/缺 task/非法工种的拒绝都回成
 // toolresult（IsErr），不炸 loop（runTools 仍返回 true）。
 func TestSpawnToolDeniedAsToolResult(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	dir := t.TempDir()
-	parent := e.CreateThread(context.Background(), "父", []session.Workspace{{Path: dir}})
-	deep, _, err := e.SpawnSubThread(context.Background(), parent.ID, "深子", "深任务", session.KindWorker)
+	parent := e.CreateThread(context.Background(), "父", []domain.Workspace{{Path: dir}})
+	deep, _, err := e.SpawnSubThread(context.Background(), parent.ID, "深子", "深任务", domain.KindWorker)
 	if err != nil {
-		t.Fatalf("建子会话失败: %v", err)
+		t.Fatalf("建SubThread失败: %v", err)
 	}
-	waitSub(t, e, deep.ID, session.StatusSucceeded, 10*time.Second)
-	scoutParent := e.CreateThread(context.Background(), "侦察父", []session.Workspace{{Path: dir}})
-	// 主会话 scout：同包直接置 Kind，测工种禁令。
+	waitSub(t, e, deep.ID, domain.StatusSucceeded, 10*time.Second)
+	scoutParent := e.CreateThread(context.Background(), "侦察父", []domain.Workspace{{Path: dir}})
+	// Thread scout：同包直接置 Kind，测工种禁令。
 	e.mu.Lock()
-	e.threads[scoutParent.ID].Kind = session.KindScout
+	e.threads[scoutParent.ID].Kind = domain.KindScout
 	e.mu.Unlock()
 	cases := []struct {
 		name     string
 		threadID string
 		args     string
 	}{
-		{"子会话禁开子", deep.ID, `{"title":"再深","task":"再做"}`},
+		{"SubThread禁开子", deep.ID, `{"title":"再深","task":"再做"}`},
 		{"scout禁开子", scoutParent.ID, `{"title":"再分","task":"再做"}`},
 		{"缺task", parent.ID, `{"title":"x","kind":"worker"}`},
 		{"空task", parent.ID, `{"title":"x","task":"  "}`},
@@ -211,13 +211,13 @@ func TestSpawnToolDeniedAsToolResult(t *testing.T) {
 			if ok := e.runTools(context.Background(), tc.threadID, "task_x", calls, nil); !ok {
 				t.Fatal("拒绝也应继续 loop（返回 true），不炸")
 			}
-			var last session.Message
+			var last domain.Message
 			if th, ok := e.GetThread(tc.threadID); ok {
 				last = th.Messages[len(th.Messages)-1]
 			} else if s, ok := e.GetSubThread(tc.threadID); ok {
 				last = s.Messages[len(s.Messages)-1]
 			} else {
-				t.Fatalf("会话 %s 不存在", tc.threadID)
+				t.Fatalf("Thread %s 不存在", tc.threadID)
 			}
 			if last.Role != "tool" || !last.Blocks[0].IsErr {
 				t.Fatalf("拒绝应回 IsErr toolresult，实际 %+v", last)
@@ -232,7 +232,7 @@ func TestSpawnIsReadOnly(t *testing.T) {
 	if !e.isReadOnly("spawn") {
 		t.Fatal("isReadOnly(spawn) 应为 true")
 	}
-	th := e.CreateThread(context.Background(), "父", []session.Workspace{{Path: t.TempDir()}})
+	th := e.CreateThread(context.Background(), "父", []domain.Workspace{{Path: t.TempDir()}})
 	calls := []providers.Block{{Kind: "toolcall", ToolID: "c1", Name: "spawn", Args: `{"title":"子","task":"做点事"}`}}
 	e.runTools(context.Background(), th.ID, "task_1", calls, nil)
 	got, _ := e.GetThread(th.ID)
@@ -241,13 +241,13 @@ func TestSpawnIsReadOnly(t *testing.T) {
 	}
 }
 
-// TestBuildReqHidesSpawnFromSubThread：子会话/scout/reviewer 收到的工具定义里没有 spawn
-// （调了也注定被拒，不如不下发）；主 worker 保留。
+// TestBuildReqHidesSpawnFromSubThread：SubThread/scout/reviewer 收到的工具定义里没有 spawn
+// （调了也注定被拒，不如不下发）；父 Thread worker 保留。
 func TestBuildReqHidesSpawnFromSubThread(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	dir := t.TempDir()
-	parent := e.CreateThread(context.Background(), "父目标", []session.Workspace{{Path: dir}})
-	child, _, err := e.SpawnSubThread(context.Background(), parent.ID, "子任务", "做点事", session.KindWorker)
+	parent := e.CreateThread(context.Background(), "父目标", []domain.Workspace{{Path: dir}})
+	child, _, err := e.SpawnSubThread(context.Background(), parent.ID, "子任务", "做点事", domain.KindWorker)
 	if err != nil {
 		t.Fatalf("spawn 失败: %v", err)
 	}
@@ -264,25 +264,25 @@ func TestBuildReqHidesSpawnFromSubThread(t *testing.T) {
 		return false
 	}
 	if !hasSpawn(parent.ID) {
-		t.Fatal("主 worker 应看到 spawn 工具")
+		t.Fatal("父 Thread worker 应看到 spawn 工具")
 	}
 	if hasSpawn(child.ID) {
-		t.Fatal("子会话不应看到 spawn 工具")
+		t.Fatal("SubThread不应看到 spawn 工具")
 	}
 	// 主 scout 同样隐藏（CanSpawnSubThread 禁止 scout 再开子）。
-	scout := e.CreateThread(context.Background(), "侦察", []session.Workspace{{Path: dir}})
+	scout := e.CreateThread(context.Background(), "侦察", []domain.Workspace{{Path: dir}})
 	e.mu.Lock()
-	e.threads[scout.ID].Kind = session.KindScout
+	e.threads[scout.ID].Kind = domain.KindScout
 	e.mu.Unlock()
 	if hasSpawn(scout.ID) {
 		t.Fatal("scout 不应看到 spawn 工具")
 	}
-	// 会话标识：父/子各自填自身 th_ ID（同会话固定、子会话独立），供请求头 x-session-id。
-	if req := e.buildReq(parent.ID); req == nil || req.SessionID != parent.ID {
-		t.Fatalf("主会话 SessionID 应为 %q，实际 %+v", parent.ID, req)
+	// Thread标识：父/子各自填自身 th_ ID（同Thread固定、SubThread独立），供请求头 x-thread-id。
+	if req := e.buildReq(parent.ID); req == nil || req.ThreadID != parent.ID {
+		t.Fatalf("父 Thread 的 ThreadID 应为 %q，实际 %+v", parent.ID, req)
 	}
-	if req := e.buildReq(child.ID); req == nil || req.SessionID != child.ID {
-		t.Fatalf("子会话 SessionID 应为自身 %q，实际 %+v", child.ID, req)
+	if req := e.buildReq(child.ID); req == nil || req.ThreadID != child.ID {
+		t.Fatalf("Sub父 Thread 的 ThreadID 应为自身 %q，实际 %+v", child.ID, req)
 	}
 }
 
@@ -290,23 +290,23 @@ func TestBuildReqHidesSpawnFromSubThread(t *testing.T) {
 func TestWakeParentOnChildDone(t *testing.T) {
 	t.Run("成功唤醒", func(t *testing.T) {
 		e := New(&stubText{text: "子收尾"}, transport.NewEventBus(), tools.NewRegistry())
-		parent := e.CreateThread(context.Background(), "父目标", []session.Workspace{{Path: t.TempDir()}})
-		child, _, err := e.SpawnSubThread(context.Background(), parent.ID, "子任务", "做点事", session.KindWorker)
+		parent := e.CreateThread(context.Background(), "父目标", []domain.Workspace{{Path: t.TempDir()}})
+		child, _, err := e.SpawnSubThread(context.Background(), parent.ID, "子任务", "做点事", domain.KindWorker)
 		if err != nil {
 			t.Fatalf("spawn 失败: %v", err)
 		}
-		waitSub(t, e, child.ID, session.StatusSucceeded, 10*time.Second)
+		waitSub(t, e, child.ID, domain.StatusSucceeded, 10*time.Second)
 		// 父被唤醒跑新 turn 至成功。
-		done := waitThread(t, e, parent.ID, session.StatusSucceeded, 10*time.Second)
+		done := waitThread(t, e, parent.ID, domain.StatusSucceeded, 10*time.Second)
 		found := false
 		for _, m := range done.Messages {
 			for _, blk := range m.Blocks {
-				if strings.Contains(blk.Text, "Sub-session "+child.ID) && strings.Contains(blk.Text, "completed") {
+				if strings.Contains(blk.Text, "SubThread "+child.ID) && strings.Contains(blk.Text, "completed") {
 					if blk.Kind != "done" {
 						t.Fatalf("wake 块 Kind 应为 done，实际 %q", blk.Kind)
 					}
 					if blk.Name != child.ID {
-						t.Fatalf("wake 块 Name 应为子会话ID %q，实际 %q", child.ID, blk.Name)
+						t.Fatalf("wake 块 Name 应为 SubThread ID %q，实际 %q", child.ID, blk.Name)
 					}
 					found = true
 				}
@@ -318,30 +318,30 @@ func TestWakeParentOnChildDone(t *testing.T) {
 	})
 	t.Run("失败唤醒", func(t *testing.T) {
 		e := New(&stubFailOnce{errMsg: "boom", okText: "父收尾"}, transport.NewEventBus(), tools.NewRegistry())
-		parent := e.CreateThread(context.Background(), "父目标", []session.Workspace{{Path: t.TempDir()}})
-		child, _, err := e.SpawnSubThread(context.Background(), parent.ID, "子任务", "做点事", session.KindWorker)
+		parent := e.CreateThread(context.Background(), "父目标", []domain.Workspace{{Path: t.TempDir()}})
+		child, _, err := e.SpawnSubThread(context.Background(), parent.ID, "子任务", "做点事", domain.KindWorker)
 		if err != nil {
 			t.Fatalf("spawn 失败: %v", err)
 		}
-		waitSub(t, e, child.ID, session.StatusFailed, 10*time.Second)
+		waitSub(t, e, child.ID, domain.StatusFailed, 10*time.Second)
 		dead := time.Now().Add(10 * time.Second)
 		for {
 			p, _ := e.GetThread(parent.ID)
 			hasWake := false
 			for _, m := range p.Messages {
 				for _, blk := range m.Blocks {
-					if strings.Contains(blk.Text, "Sub-session "+child.ID) && strings.Contains(blk.Text, "failed") {
+					if strings.Contains(blk.Text, "SubThread "+child.ID) && strings.Contains(blk.Text, "failed") {
 						if blk.Kind != "done" {
 							t.Fatalf("wake 块 Kind 应为 done，实际 %q", blk.Kind)
 						}
 						if blk.Name != child.ID {
-							t.Fatalf("wake 块 Name 应为子会话ID %q，实际 %q", child.ID, blk.Name)
+							t.Fatalf("wake 块 Name 应为 SubThread ID %q，实际 %q", child.ID, blk.Name)
 						}
 						hasWake = true
 					}
 				}
 			}
-			if hasWake && p.Status == session.StatusSucceeded {
+			if hasWake && p.Status == domain.StatusSucceeded {
 				return
 			}
 			if time.Now().After(dead) {
@@ -354,7 +354,7 @@ func TestWakeParentOnChildDone(t *testing.T) {
 }
 
 // stubTitle 按请求内容分流：标题请求（带 llmTitlePrefix）回 title，其余回 text，
-// 并计数标题调用（断言子会话不触发 LLM 起名）。errTitle 时标题请求失败测回退。
+// 并计数标题调用（断言SubThread不触发 LLM 起名）。errTitle 时标题请求失败测回退。
 type stubTitle struct {
 	text       string
 	title      string
@@ -381,10 +381,10 @@ func (s *stubTitle) Stream(_ context.Context, req providers.ChatReq, _ func(prov
 	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: s.text}}}, nil
 }
 
-// TestLLMTitleForMainThread 主会话 runLoop 起手并行 LLM 精修（保持 NewThread 等 LLM 回来再更新）；
-// 失败回退截断；子会话沿用父给的名字且不调 LLM。
+// TestLLMTitleForMainThread Thread runLoop 起手并行 LLM 精修（保持 NewThread 等 LLM 回来再更新）；
+// 失败回退截断；SubThread沿用父给的名字且不调 LLM。
 func TestLLMTitleForMainThread(t *testing.T) {
-	waitTitle := func(t *testing.T, e *Engine, id, want string) session.Thread {
+	waitTitle := func(t *testing.T, e *Engine, id, want string) domain.Thread {
 		t.Helper()
 		dead := time.Now().Add(10 * time.Second)
 		for time.Now().Before(dead) {
@@ -400,18 +400,18 @@ func TestLLMTitleForMainThread(t *testing.T) {
 	t.Run("LLM起名", func(t *testing.T) {
 		stub := &stubTitle{text: "收到这就去整理", title: "桌面整理"}
 		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
-		th := e.CreateThread(context.Background(), "", []session.Workspace{{Path: t.TempDir()}})
-		if th.Title != session.DefaultThreadTitle {
-			t.Fatalf("空标题应回退 %q，实际 %q", session.DefaultThreadTitle, th.Title)
+		th := e.CreateThread(context.Background(), "", []domain.Workspace{{Path: t.TempDir()}})
+		if th.Title != domain.DefaultThreadTitle {
+			t.Fatalf("空标题应回退 %q，实际 %q", domain.DefaultThreadTitle, th.Title)
 		}
 		if _, err := e.Prompt(context.Background(), th.ID, "帮我把桌面文件按类型整理到文件夹"); err != nil {
 			t.Fatal(err)
 		}
 		// runLoop 起手并行 LLM 精修覆盖：最终须为 LLM 标题（期间保持 NewThread）。
-		waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+		waitThread(t, e, th.ID, domain.StatusSucceeded, 10*time.Second)
 		done := waitTitle(t, e, th.ID, "桌面整理")
 		if done.Title != "桌面整理" {
-			t.Fatalf("主会话标题应为 LLM 生成，实际 %q", done.Title)
+			t.Fatalf("Thread标题应为 LLM 生成，实际 %q", done.Title)
 		}
 		if stub.titleCalls.Load() != 1 {
 			t.Fatalf("标题请求应恰调 1 次，实际 %d", stub.titleCalls.Load())
@@ -420,14 +420,14 @@ func TestLLMTitleForMainThread(t *testing.T) {
 	t.Run("历史带空格占位也改写", func(t *testing.T) {
 		stub := &stubTitle{text: "收到这就去整理", title: "桌面整理"}
 		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
-		th := e.CreateThread(context.Background(), "New Thread", []session.Workspace{{Path: t.TempDir()}})
+		th := e.CreateThread(context.Background(), "New Thread", []domain.Workspace{{Path: t.TempDir()}})
 		if th.Title != "New Thread" {
 			t.Fatalf("应保留传入的历史占位标题，实际 %q", th.Title)
 		}
 		if _, err := e.Prompt(context.Background(), th.ID, "帮我把桌面文件按类型整理到文件夹"); err != nil {
 			t.Fatal(err)
 		}
-		waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+		waitThread(t, e, th.ID, domain.StatusSucceeded, 10*time.Second)
 		done := waitTitle(t, e, th.ID, "桌面整理")
 		if done.Title != "桌面整理" {
 			t.Fatalf("历史占位标题应被 LLM 改写，实际 %q", done.Title)
@@ -439,30 +439,30 @@ func TestLLMTitleForMainThread(t *testing.T) {
 	t.Run("失败回退截断", func(t *testing.T) {
 		stub := &stubTitle{text: "收到", title: "用不上", errTitle: true}
 		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
-		th := e.CreateThread(context.Background(), "", []session.Workspace{{Path: t.TempDir()}})
+		th := e.CreateThread(context.Background(), "", []domain.Workspace{{Path: t.TempDir()}})
 		if _, err := e.Prompt(context.Background(), th.ID, "帮我把桌面文件按类型整理到文件夹"); err != nil {
 			t.Fatal(err)
 		}
-		waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+		waitThread(t, e, th.ID, domain.StatusSucceeded, 10*time.Second)
 		done := waitTitle(t, e, th.ID, "帮我把桌面文件按类型整理到文件夹")
 		if done.Title != "帮我把桌面文件按类型整理到文件夹" {
 			t.Fatalf("失败应回退截断标题，实际 %q", done.Title)
 		}
 	})
-	t.Run("子会话不用LLM", func(t *testing.T) {
+	t.Run("SubThread不用LLM", func(t *testing.T) {
 		stub := &stubTitle{text: "子收尾", title: "不该用"}
 		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
-		parent := e.CreateThread(context.Background(), "父目标", []session.Workspace{{Path: t.TempDir()}})
-		child, _, err := e.SpawnSubThread(context.Background(), parent.ID, "", "清掉 node_modules", session.KindWorker)
+		parent := e.CreateThread(context.Background(), "父目标", []domain.Workspace{{Path: t.TempDir()}})
+		child, _, err := e.SpawnSubThread(context.Background(), parent.ID, "", "清掉 node_modules", domain.KindWorker)
 		if err != nil {
 			t.Fatalf("spawn 失败: %v", err)
 		}
-		done := waitSub(t, e, child.ID, session.StatusSucceeded, 10*time.Second)
+		done := waitSub(t, e, child.ID, domain.StatusSucceeded, 10*time.Second)
 		if done.Title != "清掉 node_modules" {
-			t.Fatalf("子会话标题应沿用派生命名，实际 %q", done.Title)
+			t.Fatalf("SubThread标题应沿用派生命名，实际 %q", done.Title)
 		}
 		if stub.titleCalls.Load() != 0 {
-			t.Fatalf("子会话不应触发 LLM 起名，实际 %d 次", stub.titleCalls.Load())
+			t.Fatalf("SubThread不应触发 LLM 起名，实际 %d 次", stub.titleCalls.Load())
 		}
 	})
 	t.Run("标题跟随用户语言且英文不被10字截断", func(t *testing.T) {
@@ -470,11 +470,11 @@ func TestLLMTitleForMainThread(t *testing.T) {
 		// 且结果按 10 rune 截断，>10 字符的英文名必被切坏。
 		stub := &stubTitle{text: "ok", title: "Organizing Desktop Files"}
 		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
-		th := e.CreateThread(context.Background(), "", []session.Workspace{{Path: t.TempDir()}})
+		th := e.CreateThread(context.Background(), "", []domain.Workspace{{Path: t.TempDir()}})
 		if _, err := e.Prompt(context.Background(), th.ID, "Please organize my desktop files by type into folders"); err != nil {
 			t.Fatal(err)
 		}
-		waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+		waitThread(t, e, th.ID, domain.StatusSucceeded, 10*time.Second)
 		done := waitTitle(t, e, th.ID, "Organizing Desktop Files")
 		if done.Title != "Organizing Desktop Files" {
 			t.Fatalf("英文标题不应被截断，实际 %q", done.Title)
@@ -502,7 +502,7 @@ func (s *countingStub) Stream(_ context.Context, _ providers.ChatReq, _ func(pro
 }
 
 // TestResolveBindingPriority 覆盖新优先级：
-// 主会话显式 > 快照（不看工种/全局）；子会话显式 > 工种默认 > 全局，逐字段独立；
+// Thread显式 > 快照（不看工种/全局）；SubThread显式 > 工种默认 > 全局，逐字段独立；
 // resolver 未注入回落快照不 panic；失败 warn 回落下一层。
 func TestResolveBindingPriority(t *testing.T) {
 	global := &countingStub{name: "global", model: "g"}
@@ -521,48 +521,48 @@ func TestResolveBindingPriority(t *testing.T) {
 			return nil, errTest("未知供应商 " + id)
 		}
 	})
-	e.SetKindProviderDefaults(map[session.ThreadKind]ProviderRef{session.KindWorker: {ProviderID: "b", Model: "km"}})
+	e.SetKindProviderDefaults(map[domain.ThreadKind]ProviderRef{domain.KindWorker: {ProviderID: "b", Model: "km"}})
 
-	// 主会话显式全覆盖。
-	p, m := e.resolveBinding(session.Thread{ID: "x", Kind: session.KindWorker, ProviderID: "a", Model: "bm"})
+	// Thread显式全覆盖。
+	p, m := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindWorker, ProviderID: "a", Model: "bm"})
 	if p != provA || m != "bm" {
 		t.Fatalf("显式应赢：prov=%v model=%q", p, m)
 	}
-	// 主会话空绑定走快照，不看工种默认。
-	p, m = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindWorker})
+	// Thread空绑定走快照，不看工种默认。
+	p, m = e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindWorker})
 	if p != global || m != "" {
-		t.Fatalf("主会话空绑定应走快照：prov=%v model=%q", p, m)
+		t.Fatalf("Thread空绑定应走快照：prov=%v model=%q", p, m)
 	}
-	// 主会话逐字段独立：provider 显式 a，model 透传（不取工种默认 km）。
-	p, m = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindWorker, ProviderID: "a"})
+	// Thread逐字段独立：provider 显式 a，model 透传（不取工种默认 km）。
+	p, m = e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindWorker, ProviderID: "a"})
 	if p != provA || m != "" {
-		t.Fatalf("主会话 model 应透传空：prov=%v model=%q", p, m)
+		t.Fatalf("Thread model 应透传空：prov=%v model=%q", p, m)
 	}
-	// 主会话显式 provider 非法 warn 回落快照（不看工种）。
-	p, _ = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindWorker, ProviderID: "nope"})
+	// Thread显式 provider 非法 warn 回落快照（不看工种）。
+	p, _ = e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindWorker, ProviderID: "nope"})
 	if p != global {
-		t.Fatalf("显式非法主会话应回落快照，实际 %v", p)
+		t.Fatalf("显式非法Thread应回落快照，实际 %v", p)
 	}
-	// 子会话忽略自身显式与全局：空工种无父回落快照。
-	p, m = e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindScout, ProviderID: "nope"})
+	// SubThread忽略自身显式与全局：空工种无父回落快照。
+	p, m = e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: "x", Kind: domain.KindScout, ProviderID: "nope"})
 	if p != global || m != "" {
-		t.Fatalf("子会话应忽略显式/全局回落快照：prov=%v model=%q", p, m)
+		t.Fatalf("SubThread应忽略显式/全局回落快照：prov=%v model=%q", p, m)
 	}
-	// 子会话空绑定走工种默认。
-	ps, ms := e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindWorker})
+	// SubThread空绑定走工种默认。
+	ps, ms := e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: "x", Kind: domain.KindWorker})
 	if ps != provB || ms != "km" {
-		t.Fatalf("子会话工种默认应赢：prov=%v model=%q", ps, ms)
+		t.Fatalf("SubThread工种默认应赢：prov=%v model=%q", ps, ms)
 	}
-	// resolver 未注入时主会话回落快照不 panic，model 透传。
+	// resolver 未注入时Thread回落快照不 panic，model 透传。
 	e2 := New(global, transport.NewEventBus(), tools.NewRegistry())
-	p, m = e2.resolveBinding(session.Thread{ID: "y", Kind: session.KindWorker, ProviderID: "a", Model: "bm"})
+	p, m = e2.resolveBinding(domain.Thread{ID: "y", Kind: domain.KindWorker, ProviderID: "a", Model: "bm"})
 	if p != global || m != "bm" {
-		t.Fatalf("未注入 resolver 主会话应回落快照且透传 model：prov=%v model=%q", p, m)
+		t.Fatalf("未注入 resolver Thread应回落快照且透传 model：prov=%v model=%q", p, m)
 	}
-	// 子会话忽略显式：走工种默认。
-	ps, ms = e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindWorker, ProviderID: "a", Model: "bm"})
+	// SubThread忽略显式：走工种默认。
+	ps, ms = e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: "x", Kind: domain.KindWorker, ProviderID: "a", Model: "bm"})
 	if ps != provB || ms != "km" {
-		t.Fatalf("子会话应走工种忽略显式：prov=%v model=%q", ps, ms)
+		t.Fatalf("SubThread应走工种忽略显式：prov=%v model=%q", ps, ms)
 	}
 }
 
@@ -574,7 +574,7 @@ func TestResolverCachesOnce(t *testing.T) {
 		calls[id]++
 		return &countingStub{name: id, model: id}, nil
 	})
-	th := session.Thread{ID: "x", Kind: session.KindWorker, ProviderID: "a"}
+	th := domain.Thread{ID: "x", Kind: domain.KindWorker, ProviderID: "a"}
 	for i := 0; i < 3; i++ {
 		if _, err := e.providerByID("a"); err != nil {
 			t.Fatal(err)
@@ -599,50 +599,50 @@ func TestResolverCachesOnce(t *testing.T) {
 // TestSpawnWithProviderInheritance 子单来源：设置工种值；空则继承父。忽略显式透传。
 func TestSpawnWithProviderInheritance(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
-	e.SetKindProviderDefaults(map[session.ThreadKind]ProviderRef{
-		session.KindWorker: {ProviderID: "kw", Model: "kwm"},
+	e.SetKindProviderDefaults(map[domain.ThreadKind]ProviderRef{
+		domain.KindWorker: {ProviderID: "kw", Model: "kwm"},
 	})
 	ctx := context.Background()
 	dir := t.TempDir()
-	parent := e.CreateThreadWithProvider(ctx, "父", []session.Workspace{{Path: dir}}, "pa", "pm")
+	parent := e.CreateThreadWithProvider(ctx, "父", []domain.Workspace{{Path: dir}}, "pa", "pm")
 	// reviewer 无工种默认 → 继承父。
-	child, _, err := e.SpawnSubThread(ctx, parent.ID, "c", "task", session.KindReviewer)
+	child, _, err := e.SpawnSubThread(ctx, parent.ID, "c", "task", domain.KindReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if child.ProviderID != "pa" || child.Model != "pm" {
 		t.Fatalf("无工种默认应继承父：%+v", child)
 	}
-	waitSub(t, e, child.ID, session.StatusSucceeded, 10*time.Second)
+	waitSub(t, e, child.ID, domain.StatusSucceeded, 10*time.Second)
 	// worker 有工种默认 → 盖过父。
-	child2, _, err := e.SpawnSubThread(ctx, parent.ID, "c2", "task2", session.KindWorker)
+	child2, _, err := e.SpawnSubThread(ctx, parent.ID, "c2", "task2", domain.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if child2.ProviderID != "kw" || child2.Model != "kwm" {
 		t.Fatalf("工种默认应盖父：%+v", child2)
 	}
-	waitSub(t, e, child2.ID, session.StatusSucceeded, 10*time.Second)
+	waitSub(t, e, child2.ID, domain.StatusSucceeded, 10*time.Second)
 	// 无显式参数：走工种默认（单来源）。
-	child3, _, err := e.SpawnSubThread(ctx, parent.ID, "c3", "task3", session.KindWorker)
+	child3, _, err := e.SpawnSubThread(ctx, parent.ID, "c3", "task3", domain.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if child3.ProviderID != "kw" || child3.Model != "kwm" {
 		t.Fatalf("应走工种默认：%+v", child3)
 	}
-	waitSub(t, e, child3.ID, session.StatusSucceeded, 10*time.Second)
+	waitSub(t, e, child3.ID, domain.StatusSucceeded, 10*time.Second)
 	// 同上，无显式参数。
-	child4, _, err := e.SpawnSubThread(ctx, parent.ID, "c4", "task4", session.KindWorker)
+	child4, _, err := e.SpawnSubThread(ctx, parent.ID, "c4", "task4", domain.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if child4.ProviderID != "kw" || child4.Model != "kwm" {
 		t.Fatalf("应走工种默认：%+v", child4)
 	}
-	waitSub(t, e, child4.ID, session.StatusSucceeded, 10*time.Second)
+	waitSub(t, e, child4.ID, domain.StatusSucceeded, 10*time.Second)
 	// 空绑定 reviewer 继承父。
-	child5, _, err := e.SpawnSubThread(ctx, parent.ID, "c5", "task5", session.KindReviewer)
+	child5, _, err := e.SpawnSubThread(ctx, parent.ID, "c5", "task5", domain.KindReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -654,7 +654,7 @@ func TestSpawnWithProviderInheritance(t *testing.T) {
 // TestSpawnToolPassesProviderModel spawn 工具不再透传 provider/model：忽略为单来源。
 func TestSpawnToolPassesProviderModel(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
-	parent := e.CreateThreadWithProvider(context.Background(), "父", []session.Workspace{{Path: t.TempDir()}}, "pa", "pm")
+	parent := e.CreateThreadWithProvider(context.Background(), "父", []domain.Workspace{{Path: t.TempDir()}}, "pa", "pm")
 	res := e.runSpawnTool(context.Background(), parent.ID, `{"task":"做点事","provider":"pa","model":"pm"}`)
 	if res.IsErr {
 		t.Fatalf("忽略透传不应失败: %s", res.Output)

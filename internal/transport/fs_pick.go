@@ -132,7 +132,7 @@ func isDarwinCancel(stderr string) bool {
 // linuxPick Zenity 优先，缺了 fallback KDialog；都没装报 unsupported。
 func linuxPick(ctx context.Context) (string, bool, error) {
 	if bin, err := exec.LookPath("zenity"); err == nil {
-		return runLister(ctx, bin, []string{"--file-selection", "--directory", "--title=选择项目目录"})
+		return runLister(ctx, bin, []string{"--file-selection", "--directory", "--title=选择目录"})
 	}
 	if bin, err := exec.LookPath("kdialog"); err == nil {
 		return runLister(ctx, bin, []string{"--getexistingdirectory"})
@@ -186,7 +186,7 @@ func windowsPick(ctx context.Context) (string, bool, error) {
 	}
 	script := `Add-Type -AssemblyName System.Windows.Forms; ` +
 		`$d = New-Object System.Windows.Forms.FolderBrowserDialog; ` +
-		`$d.Description = '选择项目目录'; ` +
+		`$d.Description = '选择目录'; ` +
 		`$d.ShowDialog() | Out-Null; $d.SelectedPath`
 	cmd := exec.CommandContext(ctx, bin, "-NoProfile", "-NonInteractive", "-Command", script)
 	var stdout, stderr bytes.Buffer

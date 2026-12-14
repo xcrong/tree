@@ -109,15 +109,15 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "spawn",
-		Description: "Start a sub-session and run it automatically: title=short sub-session title (falls back to truncating task), task=task text for the sub-session (required, must state goal/scope/acceptance), kind=worker|scout|reviewer (default worker). Only creates the session, touches no disk and takes no write lock, treated as read; the child model only uses the Subagents settings (role defaults, empty inherits the parent main model), never pass a model here. One small task per call; when the child finishes it returns a done block with the full summary, you must verify its artifacts with tools and continue to closure, never reply with an empty ack.",
+		Description: "Start a SubThread and run it automatically: title=short SubThread title (falls back to truncating task), task=task text for the SubThread (required, must state goal/scope/acceptance), kind=worker|scout|reviewer (default worker). Only creates the SubThread, touches no disk and takes no write lock, treated as read; the child model only uses the SubThreads settings (role defaults, empty inherits the parent Thread model), never pass a model here. One small task per call; when the child finishes it returns a done block with the full summary, you must verify its artifacts with tools and continue to closure, never reply with an empty ack.",
 		ReadOnly:    true,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"title": map[string]any{"type": "string", "description": "Sub-session short title, falls back to truncating task (30 chars)"},
-				"task":  map[string]any{"type": "string", "description": "Instruction text dispatched to the sub-session"},
-				"kind":  map[string]any{"type": "string", "description": "Session kind", "enum": []string{"worker", "scout", "reviewer"}, "default": "worker"},
+				"title": map[string]any{"type": "string", "description": "SubThread short title, falls back to truncating task (30 chars)"},
+				"task":  map[string]any{"type": "string", "description": "Instruction text dispatched to the SubThread"},
+				"kind":  map[string]any{"type": "string", "description": "Thread kind", "enum": []string{"worker", "scout", "reviewer"}, "default": "worker"},
 			},
 			"required": []string{"task"},
 		},

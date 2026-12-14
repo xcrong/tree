@@ -72,7 +72,7 @@ function parseToolFinishedPayload(payload: unknown): IncrementalPayload | null {
 // SSE + liveMap 增量聚合：原来全挤在 App.tsx 的大 useEffect 里，这里收敛一处。
 // - 流式 delta（text/reasoning/summary/tool_args）攒在局部 pending，rAF 一帧 flush 一次 setLiveMap，
 //   把 50-100evt/s 合成 60fps（Vercel streamdown 同理），肉眼无差、React 压力降一个数量级。
-// - 结构性事件（turn_started/tool_started/终态/删除）直接改 liveMap 并丢弃该会话 pending，防旧增量清空后又冒出来。
+// - 结构性事件（turn_started/tool_started/终态/删除）直接改 liveMap 并丢弃该 Thread pending，防旧增量清空后又冒出来。
 // - turn_started/终态之外的 task.updated 未知载荷不拉全量，避免逐 delta 轰后端；
 //   tool_finished 命中增量载荷就免 GET（非法/对不上才兜底全量），
 //   completed/failed/interrupted/title_updated 仍拉全量兜底
@@ -173,7 +173,7 @@ export function useLiveFeed({
         return next;
       });
     };
-    // 仅真不存在（ApiError.status===404）才允许删本地会话，判定收敛在 tailDrafts.isThreadGoneError。
+    // 仅真不存在（ApiError.status===404）才允许删本地Thread，判定收敛在 tailDrafts.isThreadGoneError。
     const clearLiveAfterToolFinished = (tid: string) => {
       setLiveMap((prev) => {
         if (!(tid in prev)) return prev;
@@ -207,7 +207,7 @@ export function useLiveFeed({
     // 驻留判定：该 id 在当前 threads 快照中有 messages（[] 亦算驻留，undefined 才是摘要态）。
     const isResident = (id: string): boolean =>
       threadsRef.current.find((x) => x.id === id)?.messages !== undefined;
-    // 全量落库按驻留剥离：非驻留会话只更新摘要字段，不把历史常驻内存；驻留判定以到达时刻快照为准。
+    // 全量落库按驻留剥离：非驻留Thread 只更新摘要字段，不把历史常驻内存；驻留判定以到达时刻快照为准。
     const upsertWithResident = (id: string, full: Thread) => {
       const resident = isResident(id);
       lenRef.current[id] = full.messages?.length ?? 0;
@@ -220,10 +220,10 @@ export function useLiveFeed({
         })
         .catch((err) => {
           if (!isThreadGoneError(err)) {
-            log.warn("feed.refresh_failed", `getThread(${id}) 瞬时失败，保留本地会话`, err);
+            log.warn("feed.refresh_failed", `getThread(${id}) 瞬时失败，保留本地Thread`, err);
             return;
           }
-          // 删后竞态：全量拉取 404 已无此会话，本地摘除；长度记忆一并清掉。
+          // 删后竞态：全量拉取 404 已无此Thread，本地摘除；长度记忆一并清掉。
           delete lenRef.current[id];
           setThreads((prev) => prev.filter((x) => x.id !== id));
           setSelectedThreadId((prev) => (prev === id ? "" : prev));
@@ -231,7 +231,7 @@ export function useLiveFeed({
     };
     const removeSubtree = (id: string) => {
       // 先从当前 threadsRef 算整棵子树的 drop 集：选中态要连后代一起清，
-      // 否则选中子会话被删后 selectedThreadId 悬空指向已不存在的会话。
+      // 否则选中SubThread 被删后 selectedThreadId 悬空指向已不存在的 Thread。
       const drop = collectSubtreeIds(threadsRef.current, id);
       for (const did of drop) dropPending(did);
       // 长度记忆随子树一起摘除，防复用旧 total 误判。
@@ -248,14 +248,14 @@ export function useLiveFeed({
     const off = subscribeEvents(
       (ev) => {
         const t = ev.type;
-        // branch.deleted 的 ThreadID 为空、BranchID 为被删筐（各会话 thread.deleted 先行）：
-        // 跨端同步时摘筐 + 摘其下会话 + 收展开态；选中与增量由先行的 thread.deleted 逐条清，这里只兜底。
+        // branch.deleted 的 ThreadID 为空、BranchID 为被删 Branch（各 Thread thread.deleted 先行）：
+        // 跨端同步时摘 Branch + 摘其下 Thread + 收展开态；选中与增量由先行的 thread.deleted 逐条清，这里只兜底。
         if (t === "branch.deleted") {
           const bid = ev.branchId ?? "";
           if (!bid) return;
           setBranches?.((prev) => prev.filter((b) => b.id !== bid));
           setOpenBranchIds?.((prev) => prev.filter((id) => id !== bid));
-          // 长度记忆随筐内会话一起清，防残留 total 误判后续增量。
+          // 长度记忆随Branch 内Thread一起清，防残留 total 误判后续增量。
           for (const x of threadsRef.current) {
             if (x.branchId === bid) delete lenRef.current[x.id];
           }
@@ -396,7 +396,7 @@ export function useLiveFeed({
           if (parsed && known !== null && known + parsed.messages.length === parsed.total) {
             lenRef.current[ev.threadId] = parsed.total;
             clearLiveAfterToolFinished(ev.threadId);
-            // 非驻留会话不把增量消息常驻：长度已更新、live 已清，历史待选中补拉时一并取回。
+            // 非驻留Thread不把增量消息常驻：长度已更新、live 已清，历史待选中补拉时一并取回。
             if (!isResident(ev.threadId)) return;
             setThreads((prev) => {
               // 同一 ToolID 已在历史里（重复事件/全量竞态）就不追加，防重复块。
@@ -428,7 +428,7 @@ export function useLiveFeed({
             clearLiveAfterToolFinished(ev.threadId);
             return;
           }
-          // 载荷缺失/非法、长度对不上或本地无会话：回退全量，交接口径与终态一致。
+          // 载荷缺失/非法、长度对不上或本地无 Thread：回退全量，交接口径与终态一致。
           // 单次重试兜底瞬时抖动；仍失败只清 tool 参数残留（ticker 幽灵），正文/思考保留等下次全量。
           const toolTid = ev.threadId;
           const fetchToolFull = (retriesLeft: number) => {
@@ -465,7 +465,7 @@ export function useLiveFeed({
           return;
         }
         if (t === "thread.title_updated") {
-          // 标题并行精修完成：只刷该会话全量（侧栏+流顶标题），不碰 live 增量与后端状态。
+          // 标题并行精修完成：只刷该 Thread 全量（侧栏+流顶标题），不碰 live 增量与后端状态。
           refreshOne(ev.threadId);
           return;
         }
@@ -481,7 +481,7 @@ export function useLiveFeed({
           else if (t === "thread.failed") setBackendText("failed，见日志");
           else setBackendText("cancelled");
           // 原子交接：完成瞬间先留着 live（高度不塌），等全量回来再同帧清 live + 并历史。
-          // 之前“先清 live 再异步拉全量”两帧：新会话首轮 live 一清就塌到只剩短历史
+          // 之前“先清 live 再异步拉全量”两帧：新 Thread 首轮 live 一清就塌到只剩短历史
           //（max=0，scrollTop 被 clamp 到开头），全量长回来时还停在开头。
           // 现在同帧交接，scrollTop 数字不动=视觉不动，完成是什么状态就 stay。
           // 乐观 status 先行：本地 status 不再卡 running，shouldShowLive 与 scroll streaming 类即时退场；

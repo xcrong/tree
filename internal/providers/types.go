@@ -19,7 +19,7 @@ import (
 // Block 是内部统一内容块，三协议只做转换。
 // Kind: text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done|image|compact
 // （dispatch=父 Thread 派发给 SubThread 的首条指令，按 user 文本透传；
-// done=子会话终态回父的一行完成提示，按 user 文本透传；
+// done=SubThread终态回父的一行完成提示，按 user 文本透传；
 // image=图片附件，buildReq 已预读拼成 data URL（Args=data:<mime>;base64,<b64>，Text 空），三转换器各按协议形态直发）。
 // compact=压缩落盘块（Role 恒为 user，单块独占一条消息，恒在流首）：
 // summary 系（auto/soft）Text 为摘要正文，三转换器以前缀 [History summary] 透传；
@@ -135,10 +135,10 @@ type ChatReq struct {
 	// ThinkingEffort 是内部统一思考强度：空=不指定（走供应商/模型默认），
 	// off/none=关闭，其余为 minimal|low|medium|high|xhigh|max 或网关自定义档位。
 	ThinkingEffort string
-	// SessionID 是会话标识（Thread/SubThread 的 th_ ID）：非空时三协议各在请求头带
-	// x-session-id，同会话各轮固定不变，SubThread 用自身 ID 与父隔离；空则不发
+	// ThreadID 是Thread标识（Thread/SubThread 的 th_ ID）：非空时三协议各在请求头带
+	// x-thread-id，同Thread各轮固定不变，SubThread 用自身 ID 与父隔离；空则不发
 	// （如 LLM 起名等一次性调用）。只进请求头、不进请求体。
-	SessionID string
+	ThreadID string
 }
 
 // Usage 计费：输入/输出/缓存命中（Hit）。
@@ -245,10 +245,10 @@ func anthropicBudgetTokens(effort string) int {
 	}
 }
 
-// setSessionHeader 把 req.SessionID（去空白后非空）写入 headers 的 x-session-id。
-func setSessionHeader(headers map[string]string, req ChatReq) {
-	if id := strings.TrimSpace(req.SessionID); id != "" {
-		headers["x-session-id"] = id
+// setThreadHeader 把 req.ThreadID（去空白后非空）写入 headers 的 x-thread-id。
+func setThreadHeader(headers map[string]string, req ChatReq) {
+	if id := strings.TrimSpace(req.ThreadID); id != "" {
+		headers["x-thread-id"] = id
 	}
 }
 

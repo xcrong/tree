@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/tools"
 	"github.com/xcrong/tree/internal/transport"
 )
@@ -36,7 +36,7 @@ func TestSetThreadProvider(t *testing.T) {
 		t.Fatalf("不存在应报错")
 	}
 	// 子拒绝。
-	sub, _, err := e.SpawnSubThread(context.Background(), th.ID, "s", "做点事", session.KindWorker)
+	sub, _, err := e.SpawnSubThread(context.Background(), th.ID, "s", "做点事", domain.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,18 +77,18 @@ func TestSetThreadProviderWithEffortAtomic(t *testing.T) {
 	if err := e.SetThreadProviderWithEffort("th_999", "a", "m", &high); err == nil {
 		t.Fatalf("不存在应报错")
 	}
-	sub, _, err := e.SpawnSubThread(context.Background(), th.ID, "s", "做点事", session.KindWorker)
+	sub, _, err := e.SpawnSubThread(context.Background(), th.ID, "s", "做点事", domain.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := e.SetThreadProviderWithEffort(sub.ID, "a", "m", &high); err == nil {
 		t.Fatalf("子应拒绝底栏改")
 	}
-	waitSub(t, e, sub.ID, session.StatusSucceeded, 10*time.Second)
+	waitSub(t, e, sub.ID, domain.StatusSucceeded, 10*time.Second)
 }
 
-// TestResolveBindingSources 覆盖解析来源：主会话只有显式（空走快照），
-// 子会话只有一个来源（工种值，空则父主，再空回快照）。
+// TestResolveBindingSources 覆盖解析来源：Thread只有显式（空走快照），
+// SubThread只有一个来源（工种值，空则父 Thread 模型，再空回快照）。
 func TestResolveBindingSources(t *testing.T) {
 	snapshot := &countingStub{name: "snapshot", model: "s"}
 	e := New(snapshot, transport.NewEventBus(), tools.NewRegistry())
@@ -104,40 +104,40 @@ func TestResolveBindingSources(t *testing.T) {
 			return nil, errTest("未知供应商 " + id)
 		}
 	})
-	e.SetKindProviderDefaults(map[session.ThreadKind]ProviderRef{session.KindWorker: {ProviderID: "b"}})
+	e.SetKindProviderDefaults(map[domain.ThreadKind]ProviderRef{domain.KindWorker: {ProviderID: "b"}})
 
-	// 主会话空绑定直接走快照，不看工种默认。
-	p, _ := e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout})
+	// Thread空绑定直接走快照，不看工种默认。
+	p, _ := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindScout})
 	if p != snapshot {
-		t.Fatalf("主会话空绑定应走快照，实际 %v", p)
+		t.Fatalf("Thread空绑定应走快照，实际 %v", p)
 	}
-	// 主会话显式仍赢。
-	p, _ = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout, ProviderID: "a"})
+	// Thread显式仍赢。
+	p, _ = e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindScout, ProviderID: "a"})
 	if p != provA {
-		t.Fatalf("会话显式应赢，实际 %v", p)
+		t.Fatalf("Thread显式应赢，实际 %v", p)
 	}
-	// 主会话忽略工种默认（Worker 也不看 b）。
-	p, _ = e.resolveBinding(session.Thread{ID: "x", Kind: session.KindWorker})
+	// Thread忽略工种默认（Worker 也不看 b）。
+	p, _ = e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindWorker})
 	if p != snapshot {
-		t.Fatalf("主会话应忽略工种默认走快照，实际 %v", p)
+		t.Fatalf("Thread应忽略工种默认走快照，实际 %v", p)
 	}
-	// 子会话单来源：工种值；空工种则回落父主模型（此处无父，回落快照）。
-	ps, _ := e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindScout})
+	// SubThread单来源：工种值；空工种则回落父 Thread 模型（此处无父，回落快照）。
+	ps, _ := e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: "x", Kind: domain.KindScout})
 	if ps != snapshot {
-		t.Fatalf("子会话空工种无父应回落快照，实际 %v", ps)
+		t.Fatalf("SubThread空工种无父应回落快照，实际 %v", ps)
 	}
-	// 子会话工种默认仍有效。
-	ps, _ = e.resolveSubBinding(session.SubThread{ID: "s", ParentThreadID: "x", Kind: session.KindWorker})
+	// SubThread工种默认仍有效。
+	ps, _ = e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: "x", Kind: domain.KindWorker})
 	if ps != provB {
-		t.Fatalf("子会话工种应有效，实际 %v", ps)
+		t.Fatalf("SubThread工种应有效，实际 %v", ps)
 	}
 }
 
 // TestInvalidateProviderCacheUpdateDeleteSwitch 覆盖按 ID 失效语义：
-// Update 改实现后绑定会话立即用新对象（旧缓存不遮蔽）；Delete 后该 ID 不可再解析
+// Update 改实现后绑定Thread立即用新对象（旧缓存不遮蔽）；Delete 后该 ID 不可再解析
 // （providerByID 报错、resolveBinding 回落快照）；无关 ID 缓存不受影响。
-// Switch 口径（见 InvalidateProviderCache 注释）：清缓存后绑定会话 Model 空时回落
-// 配置钉死模型，不保留运行时 model 覆盖；覆盖只对无绑定回落快照的会话生效
+// Switch 口径（见 InvalidateProviderCache 注释）：清缓存后绑定Thread Model 空时回落
+// 配置钉死模型，不保留运行时 model 覆盖；覆盖只对无绑定回落快照的Thread生效
 // （经 effectiveModel 取快照内置模型）。
 func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	snapshot := &countingStub{name: "snapshot", model: "s"}
@@ -182,9 +182,9 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	if builds["a"] != 2 || builds["b"] != 1 {
 		t.Fatalf("应只重建 a：%v", builds)
 	}
-	pb, _ := e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout, ProviderID: "a"})
+	pb, _ := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindScout, ProviderID: "a"})
 	if pb.ModelName() != "v2" {
-		t.Fatalf("绑定会话应立即用新实现：%v", pb.ModelName())
+		t.Fatalf("绑定Thread应立即用新实现：%v", pb.ModelName())
 	}
 
 	// Delete：删 backing + 失效后该 ID 不可再解析，回落快照。
@@ -193,7 +193,7 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	if _, err := e.providerByID("a"); err == nil {
 		t.Fatalf("删掉的 ID 应不可再解析")
 	}
-	pDel, _ := e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout, ProviderID: "a"})
+	pDel, _ := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindScout, ProviderID: "a"})
 	if pDel != snapshot {
 		t.Fatalf("删掉的 ID 应回落快照，实际 %v", pDel)
 	}
@@ -202,20 +202,20 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	runtime := &countingStub{name: "b-runtime", model: "run-m"}
 	e.SetProvider(runtime)
 	e.InvalidateProviderCache("b")
-	bound, boundModel := e.resolveBinding(session.Thread{ID: "x", Kind: session.KindScout, ProviderID: "b"})
+	bound, boundModel := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindScout, ProviderID: "b"})
 	if bound.ModelName() != "cfg-m" {
-		t.Fatalf("绑定会话应回落配置钉死模型 cfg-m，实际 %v", bound.ModelName())
+		t.Fatalf("绑定Thread应回落配置钉死模型 cfg-m，实际 %v", bound.ModelName())
 	}
 	if boundModel != "" {
-		t.Fatalf("绑定会话 Model 空时不应保留运行时覆盖，实际 %q", boundModel)
+		t.Fatalf("绑定Thread Model 空时不应保留运行时覆盖，实际 %q", boundModel)
 	}
-	unbound, _ := e.resolveBinding(session.Thread{ID: "y", Kind: session.KindScout})
+	unbound, _ := e.resolveBinding(domain.Thread{ID: "y", Kind: domain.KindScout})
 	if unbound != runtime {
-		t.Fatalf("无绑定会话应走运行时快照，实际 %v", unbound)
+		t.Fatalf("无绑定Thread应走运行时快照，实际 %v", unbound)
 	}
 }
 
-// TestSetThreadThinkingEffort 主会话设/清强度、buildReq 携带、非法/子/不存在拒绝。
+// TestSetThreadThinkingEffort Thread设/清强度、buildReq 携带、非法/子/不存在拒绝。
 func TestSetThreadThinkingEffort(t *testing.T) {
 	snapshot := &countingStub{name: "snapshot", model: "s"}
 	e := New(snapshot, transport.NewEventBus(), tools.NewRegistry())
@@ -224,7 +224,7 @@ func TestSetThreadThinkingEffort(t *testing.T) {
 		t.Fatalf("建时强度应规范化存入，实际 %q", th.ThinkingEffort)
 	}
 	if req := e.buildReq(th.ID); req == nil || req.ThinkingEffort != "high" {
-		t.Fatalf("buildReq 应携带会话强度，实际 %+v", req)
+		t.Fatalf("buildReq 应携带Thread强度，实际 %+v", req)
 	}
 	if err := e.SetThreadThinkingEffort(th.ID, " LOW "); err != nil {
 		t.Fatalf("设强度失败：%v", err)
@@ -256,43 +256,43 @@ func TestSetThreadThinkingEffort(t *testing.T) {
 	if err := e.SetThreadThinkingEffort("th_999", "low"); err == nil {
 		t.Fatalf("不存在应报错")
 	}
-	// 子会话拒绝（强度走设置 Subagents）。
-	sub, _, err := e.SpawnSubThread(context.Background(), th.ID, "s", "做点事", session.KindWorker)
+	// SubThread拒绝（强度走设置 SubThreads）。
+	sub, _, err := e.SpawnSubThread(context.Background(), th.ID, "s", "做点事", domain.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := e.SetThreadThinkingEffort(sub.ID, "low"); err == nil {
-		t.Fatalf("子会话应拒绝底栏改强度")
+		t.Fatalf("SubThread应拒绝底栏改强度")
 	}
-	waitSub(t, e, sub.ID, session.StatusSucceeded, 10*time.Second)
+	waitSub(t, e, sub.ID, domain.StatusSucceeded, 10*time.Second)
 }
 
-// TestSpawnThinkingEffortSnapshot spawn 快照：工种默认非空用工种，空用父会话强度。
+// TestSpawnThinkingEffortSnapshot spawn 快照：工种默认非空用工种，空用父Thread强度。
 func TestSpawnThinkingEffortSnapshot(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
-	e.SetKindProviderDefaults(map[session.ThreadKind]ProviderRef{
-		session.KindWorker: {ProviderID: "kw", Model: "kwm", ThinkingEffort: " HIGH "},
+	e.SetKindProviderDefaults(map[domain.ThreadKind]ProviderRef{
+		domain.KindWorker: {ProviderID: "kw", Model: "kwm", ThinkingEffort: " HIGH "},
 	})
 	ctx := context.Background()
-	parent := e.CreateThreadWithProviderEffort(ctx, "父", []session.Workspace{{Path: t.TempDir()}}, "pa", "pm", "low")
-	child, _, err := e.SpawnSubThread(ctx, parent.ID, "c", "task", session.KindWorker)
+	parent := e.CreateThreadWithProviderEffort(ctx, "父", []domain.Workspace{{Path: t.TempDir()}}, "pa", "pm", "low")
+	child, _, err := e.SpawnSubThread(ctx, parent.ID, "c", "task", domain.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if child.ThinkingEffort != "high" {
 		t.Fatalf("工种默认非空应盖父强度，实际 %q", child.ThinkingEffort)
 	}
-	waitSub(t, e, child.ID, session.StatusSucceeded, 10*time.Second)
-	// reviewer 无工种强度 → 快照父会话强度。
-	child2, _, err := e.SpawnSubThread(ctx, parent.ID, "c2", "task2", session.KindReviewer)
+	waitSub(t, e, child.ID, domain.StatusSucceeded, 10*time.Second)
+	// reviewer 无工种强度 → 快照父Thread强度。
+	child2, _, err := e.SpawnSubThread(ctx, parent.ID, "c2", "task2", domain.KindReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if child2.ThinkingEffort != "low" {
 		t.Fatalf("工种强度为空应继承父强度，实际 %q", child2.ThinkingEffort)
 	}
-	waitSub(t, e, child2.ID, session.StatusSucceeded, 10*time.Second)
-	// 子会话 buildReq 读快照存量。
+	waitSub(t, e, child2.ID, domain.StatusSucceeded, 10*time.Second)
+	// SubThread buildReq 读快照存量。
 	if req := e.buildReq(child2.ID); req == nil || req.ThinkingEffort != "low" {
 		t.Fatalf("子 buildReq 应携带快照强度，实际 %+v", req)
 	}

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 
 // usePolling：enabled 时立即跑一次 load，之后每 intervalMs 跑一次，窗口 focus 也跑一次。
-// pollKey 变化视同重新订阅（seq 闸作废上一轮在途响应，防切会话后旧响应覆盖错位）。
+// pollKey 变化视同重新订阅（seq 闸作废上一轮在途响应，防切 Thread 后旧响应覆盖错位）。
 // load 收到 stillCurrent 守卫：回调里先判守卫再 setState。
 export function usePolling(
   enabled: boolean,

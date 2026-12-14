@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 )
 
 // shell 执行：超时/截断（从 exec.go 拆出，文件工具与 shell 执行分家）。
@@ -23,7 +23,7 @@ import (
 // cd 不在元素间继承（用 cwd 参数定目录）；正常非零退出继续往下跑并记 [exit N]，
 // 超时/中断则熔断后面并返回已产出。exec 内不养 daemon：每条跑完顺手杀整组残留
 // （&/nohup/serve 后台一律清理，长驻进程走终端）。
-func runExecFor(ctx context.Context, ws []session.Workspace, cwdFn func() (string, error), cmd, cwd string, timeout time.Duration) (Result, error) {
+func runExecFor(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, error), cmd, cwd string, timeout time.Duration) (Result, error) {
 	if strings.TrimSpace(cmd) == "" {
 		return Result{IsErr: true}, fmt.Errorf("cmd is empty")
 	}
@@ -70,7 +70,7 @@ func runExecFor(ctx context.Context, ws []session.Workspace, cwdFn func() (strin
 
 // runExecCmds 把 string[] 挨个串行跑在同一 dir 下：每条独立 sh + 独立进程组 +
 // 独立超时。输出按 `$ <cmd>` 分段并附 [exit N]；正常失败继续，超时/中断熔断。
-func runExecCmds(ctx context.Context, ws []session.Workspace, cwdFn func() (string, error), cmds []string, cwd string, timeout time.Duration) (Result, error) {
+func runExecCmds(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, error), cmds []string, cwd string, timeout time.Duration) (Result, error) {
 	dir, err := resolveExecCwd(ws, cwdFn, cwd)
 	if err != nil {
 		return Result{IsErr: true}, err
@@ -141,9 +141,9 @@ func runExecCmds(ctx context.Context, ws []session.Workspace, cwdFn func() (stri
 	return Result{Output: joined, IsErr: anyErr}, nil
 }
 
-// resolveExecCwd 定 exec 的工作目录：cwd 为空用会话 CWD（失败退首个 Workspace），
+// resolveExecCwd 定 exec 的工作目录：cwd 为空用Thread CWD（失败退首个 Workspace），
 // 非空仅锚定 CWD + Clean，不做 Scope/禁区校验，以 OS 权限为准。
-func resolveExecCwd(ws []session.Workspace, cwdFn func() (string, error), cwd string) (string, error) {
+func resolveExecCwd(ws []domain.Workspace, cwdFn func() (string, error), cwd string) (string, error) {
 	if cwd == "" {
 		var err error
 		cwd, err = cwdFn()

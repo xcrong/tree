@@ -64,7 +64,7 @@ import {
 } from "./utils/mainView";
 
 export default function App() {
-  // branches=项目筐列表；threads=已展开多筐的会话并集（含 SubThread，用 parentThreadId 区分）。
+  // branches=Branch 列表；threads=已展开多个 Branch的 Thread并集（含 SubThread，用 parentThreadId 区分）。
   const [branches, setBranches] = useState<Branch[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [openBranchIds, setOpenBranchIds] = useState<string[]>(() => loadStoredList(OPEN_BRANCHES_KEY));
@@ -75,11 +75,11 @@ export default function App() {
   });
   // 侧栏展开宽度：拖拽改宽即写，收起态不参与 grid（collapsed 恒 48px）。
   const [sidebarWidth, setSidebarWidth] = useState(() => clampSidebarWidth(Number(loadStored(SIDEBAR_WIDTH_KEY))));
-  // 各会话的 Tab 记忆（列表 + 选中项）：切选中即恢复该会话的一套，改 Tab 只写当前会话一项。
+  // 各 Thread的 Tab 记忆（列表 + 选中项）：切选中即恢复该 Thread的一套，改 Tab 只写当前 Thread一项。
   const [tabsByThread, setTabsByThread] = useState<Record<string, ThreadTabs>>(() => loadTabsByThread());
   const [selectedThreadId, setSelectedThreadId] = useState(() => loadStored(SEL_THREAD_KEY));
   // 移动端侧栏新建后的输入聚焦：只记刚建出的 thread id，TailInput 聚焦一次即消费清掉；
-  // 桌面端不设值，保持原行为；切会话回看旧 thread 不会再抢焦点。
+  // 桌面端不设值，保持原行为；切 Thread回看旧 thread 不会再抢焦点。
   const [pendingFocusThreadId, setPendingFocusThreadId] = useState<string | null>(null);
   const tabs = resolveThreadTabs(tabsByThread, selectedThreadId);
   const activeTab = tabs.active;
@@ -107,9 +107,9 @@ export default function App() {
     },
     [selectedThreadId],
   );
-  // 已拉过摘要的筐（区分"空筐"与"未加载"，避免重复拉摘要）。
+  // 已拉过摘要的Branch（区分"空 Branch"与"未加载"，避免重复拉摘要）。
   const loadedRef = useRef<Set<string>>(new Set());
-  // 切会话补拉飞行态：getThread 在途的目标 tid（""=不在拉），底部加载动画据此显隐；
+  // 切 Thread 补拉飞行态：getThread 在途的目标 tid（""=不在拉），底部加载动画据此显隐；
   // seq 闸防快速连切时旧请求回来把新请求的指示提前熄掉。
   const [switchingThreadId, setSwitchingThreadId] = useState("");
   const switchingSeqRef = useRef(0);
@@ -148,12 +148,12 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 底栏停止按钮飞行态：防重入，SSE thread.interrupted 回来后 useLiveFeed 置 cancelled。
   const [stopping, setStopping] = useState(false);
-  // 新建项目等待态：点“新建项目”即弹系统框，true 时禁用入口防重入；取消静默收场。
+  // 新建 Branch 等待态：点“新建 Branch”即弹系统框，true 时禁用入口防重入；取消静默收场。
   const [branchPicking, setBranchPicking] = useState(false);
   // 软件更新小红点：启动空闲调一次 fetchVersion（失败静默不打扰），
   // 有更新时在设置齿轮上打点；进设置页再按需 force 刷新（见 UpdateSection）。
   const [hasUpdate, setHasUpdate] = useState(false);
-  // 底栏 git 一眼状态：按选中会话 id 轮询 GET /api/threads/{id}/git（后端 3s 缓存，前端 5s 一轮）。
+  // 底栏 git 一眼状态：按选中 Thread id 轮询 GET /api/threads/{id}/git（后端 3s 缓存，前端 5s 一轮）。
   // 非仓/离线/未选中置 null 即隐藏该段；失败静默不清旧值，避免底栏闪烁。
   // 离线/未选中时渲染期派生 null（不在 effect 里同步清零，set-state-in-effect）；
   // 选中间切换不查 tid、沿用旧值等新一轮收敛（与原口径一致，tid 只留痕写入来源）。
@@ -211,13 +211,13 @@ export default function App() {
     try {
       if (selectedThreadId) localStorage.setItem(SEL_THREAD_KEY, selectedThreadId);
     } catch (e) {
-      log.warn("storage.write_failed", "选中会话持久化失败，不影响本次选中 key=" + SEL_THREAD_KEY, e);
+      log.warn("storage.write_failed", "选中 Thread 持久化失败，不影响本次选中 key=" + SEL_THREAD_KEY, e);
       // 忽略无痕/禁用存储
     }
   }, [selectedThreadId]);
 
   // 流式增量 + SSE 订阅收敛到 useLiveFeed（rAF 节流聚合 delta，终态清增量并拉全量兜底）。
-  // branch.deleted 跨端同步由 useLiveFeed 摘筐 + 摘其下会话（各会话 thread.deleted 先行）。
+  // branch.deleted 跨端同步由 useLiveFeed 摘 Branch + 摘其下 Thread（各 Thread thread.deleted 先行）。
   const { liveMap, setLiveMap } = useLiveFeed({
     online,
     showArchived,
@@ -229,7 +229,7 @@ export default function App() {
     setOpenBranchIds,
   });
 
-  // 清某会话 live 残留：非 running 的全量落库时顺手清（防终态拉取失败/前导空白留下的幽灵小树林）。
+  // 清某Thread live 残留：非 running 的全量落库时顺手清（防终态拉取失败/前导空白留下的幽灵小树林）。
   const clearLiveFor = useCallback(
     (id: string) => {
       setLiveMap((prev) => {
@@ -242,7 +242,7 @@ export default function App() {
     [setLiveMap],
   );
 
-  // 选中驻留保障：统管所有直达 setSelectedThreadId 的路径（点选/删除邻位/归档邻位/删筐回落/启动恢复/SSE 回落）。
+  // 选中驻留保障：统管所有直达 setSelectedThreadId 的路径（点选/删除邻位/归档邻位/删 Branch回落/启动恢复/SSE 回落）。
   // 驻留命中只 touchRecent+清幽灵+关指示灯不发请求；未驻留才补拉全量并按 LRU 剥离其余。
   // 依赖另加 threads.length：启动恢复选中时 selected 初值即存档值不会变化，摘要到达（长度 0→N）须能触发补拉，
   // 驻留命中/在飞守卫保证其余长度变化（新建/删除）重跑时不双发不误拉。
@@ -279,7 +279,7 @@ export default function App() {
       });
   }, [selectedThreadId, threads.length, touchRecent, residentKeepIds, clearLiveFor]);
 
-  // 阅读位置记忆：ref 指 .scroll（唯一纵向滚动容器），按会话恢复刷新前的阅读位置；
+  // 阅读位置记忆：ref 指 .scroll（唯一纵向滚动容器），按Thread 恢复刷新前的阅读位置；
   // 只在 Thread Tab 在场时接线——切去终端/改动 Tab 时 .scroll 卸载，切回须重跑恢复（见 scrollSlot）。
   const scrollRef = useRef<HTMLDivElement | null>(null);
   useScrollMemory(scrollRef, selectedThreadId, activeTab === "thread");
@@ -336,8 +336,8 @@ export default function App() {
 
   // 启动探活：health 通即 live（空列表也是 live，走空态）；
   // 不通只显示离线空态，不编任何假数据。
-  // branches 只装 ID：筐内会话走摘要列表接口拉摘要（含 SubThread），选中项全量由驻留 effect 补拉。
-  // 冷启动空库：branches 可为空，后端不再自动建筐，首屏即空态引导新建项目。
+  // branches 只装 ID：Branch 内Thread 走摘要列表接口拉摘要（含 SubThread），选中项全量由驻留 effect 补拉。
+  // 冷启动空库：branches 可为空，后端不再自动建 Branch，首屏即空态引导新建 Branch。
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -351,16 +351,16 @@ export default function App() {
           const d = await getDefaults();
           if (!cancelled) setDefaults(d);
         } catch (e) {
-          log.warn("app.defaults_load_failed", "启动默认配置加载失败，子会话回落父主模型", e);
-          // 默认配置拉不到不阻塞启动，子会话回落走父主模型
+          log.warn("app.defaults_load_failed", "启动默认配置加载失败，SubThread 回落父主模型", e);
+          // 默认配置拉不到不阻塞启动，SubThread回落走父主模型
         }
         if (cancelled) return;
         setOnline(true);
         setProviders(ps);
         setBackendText("connected（/api）");
         setBranches(brs);
-        // 多筐并存：恢复上次展开的筐（过滤掉已不存在的），无记录则回退上次选中/首筐；
-        // 各筐独立拉摘要，互不干扰。SEL_BRANCH_KEY 只做一次性迁移。
+        // 多个 Branch并存：恢复上次展开的Branch（过滤掉已不存在的），无记录则回退上次选中/首个 Branch；
+        // 各Branch独立拉摘要，互不干扰。SEL_BRANCH_KEY 只做一次性迁移。
         const storedOpen = loadStoredList(OPEN_BRANCHES_KEY).filter((id) => brs.some((b) => b.id === id));
         const storedBranch = loadStored("tree.selectedBranchId");
         const firstBranch = brs[0];
@@ -375,13 +375,13 @@ export default function App() {
         try {
           localStorage.removeItem("tree.selectedBranchId");
         } catch (e) {
-          log.warn("storage.remove_failed", "旧选中筐键清理失败 key=tree.selectedBranchId", e);
+          log.warn("storage.remove_failed", "旧选中 Branch键清理失败 key=tree.selectedBranchId", e);
           // 忽略无痕/禁用存储
         }
         if (cancelled) return;
         setOpenBranchIds(initialOpen);
-        // 单筐摘要拉取失败不拖垮整屏（保持旧 fan-out 的逐条容错口径）；
-        // loadedRef 只记拉成功的筐，失败筐展开时还能重试。
+        // 单个 Branch摘要拉取失败不拖垮整屏（保持旧 fan-out 的逐条容错口径）；
+        // loadedRef 只记拉成功的Branch，失败 Branch展开时还能重试。
         const summaries = await Promise.all(
           initialOpen.map(async (id) => {
             try {
@@ -389,7 +389,7 @@ export default function App() {
               loadedRef.current.add(id);
               return s;
             } catch (e) {
-              log.warn("app.branch_summaries_load_failed", "单筐摘要加载失败，保持未加载态 branch=" + id, e);
+              log.warn("app.branch_summaries_load_failed", "单个 Branch摘要加载失败，保持未加载态 branch=" + id, e);
               return [];
             }
           }),
@@ -436,7 +436,7 @@ export default function App() {
     () => threads.find((t) => t.id === selectedThreadId),
     [threads, selectedThreadId],
   );
-  // 当前项目：选中会话所在筐优先，回退首个展开筐，再回退首筐；无筐即 undefined。
+  // 当前 Branch：选中 Thread所在 Branch 优先，回退首个展开 Branch，再回退首个 Branch；无 Branch即 undefined。
   const activeBranch = useMemo(
     () =>
       (selected ? branches.find((b) => b.id === selected.branchId) : undefined) ??
@@ -456,8 +456,8 @@ export default function App() {
   );
 
   const isSubSelected = !!selected?.parentThreadId;
-  // 底栏选择直派生（无派生 effect、无乐观双写）：主会话显式优先（无则回落运行时 current）；
-  // 子会话工种值优先，否则父主模型（回落父级口径不变），再否则回落 current；思考强度取选中 DTO。
+  // 底栏选择直派生（无派生 effect、无乐观双写）：Thread 显式优先（无则回落运行时 current）；
+  // SubThread 工种值优先，否则父主模型（回落父级口径不变），再否则回落 current；思考强度取选中 DTO。
   // backend 瞬时文案走独立 backendText 状态，与三字段不再混写。
   const derivedSelection = useMemo(() => {
     const effort = selected?.thinkingEffort ?? "";
@@ -494,7 +494,7 @@ export default function App() {
     [touchRecent],
   );
 
-  // 项目节点开合：纯节点操作，不碰主视图选中；首次展开懒加载该筐摘要并入并集。
+  // Branch 节点开合：纯节点操作，不碰主视图选中；首次展开懒加载该 Branch摘要并入并集。
   const handleToggleBranch = useCallback(async (id: string) => {
     const isOpen = openBranchIds.includes(id);
     if (isOpen) {
@@ -504,12 +504,12 @@ export default function App() {
     setOpenBranchIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
     if (loadedRef.current.has(id)) return;
     const target = branches.find((b) => b.id === id);
-    // loadBranchFullThreads 已改走摘要接口，返回 [] 即该筐暂无会话；拉取失败回滚展开态以便重试。
+    // loadBranchFullThreads 已改走摘要接口，返回 [] 即该 Branch暂无 Thread；拉取失败回滚展开态以便重试。
     let summaries: Thread[];
     try {
       summaries = await loadBranchFullThreads(target);
     } catch (e) {
-      log.warn("app.expand_branch_failed", `展开项目拉摘要失败 branch=${id}`, e);
+      log.warn("app.expand_branch_failed", `展开 Branch 拉摘要失败 branch=${id}`, e);
       setOpenBranchIds((prev) => prev.filter((x) => x !== id));
       return;
     }
@@ -517,8 +517,8 @@ export default function App() {
     setThreads((prev) => [...prev.filter((t) => t.branchId !== id), ...summaries]);
   }, [branches, openBranchIds]);
 
-  // 新建项目：直接拉系统框，选定即建筐（标题后端取目录名），成功追加并展开；
-  // 取消静默收场，失败走底栏 backend 展示。返回新建筐，无新建返回 null。
+  // 新建 Branch：直接拉系统框，选定即建 Branch（标题后端取目录名），成功追加并展开；
+  // 取消静默收场，失败走底栏 backend 展示。返回新建 Branch，无新建返回 null。
   const handlePickAndCreateBranch = useCallback(async (): Promise<Branch | null> => {
     if (!online || branchPicking) return null;
     setBranchPicking(true);
@@ -536,17 +536,17 @@ export default function App() {
       setBackendText("connected（/api）");
       return nb;
     } catch (e) {
-      log.warn("app.create_branch_failed", "新建项目失败", e);
-      setBackendText(`新建项目失败：${toErrorMessage(e)}`);
+      log.warn("app.create_branch_failed", "新建 Branch 失败", e);
+      setBackendText(`新建 Branch 失败：${toErrorMessage(e)}`);
       return null;
     } finally {
       setBranchPicking(false);
     }
   }, [online, branchPicking]);
 
-  // 新建主会话：主只用显式。继承选中主会话显式；无选中则用底栏现值兜底，保证新 Thread 必有显式。
+  // 新建 Thread：主只用显式。继承选中 Thread 显式；无选中则用底栏现值兜底，保证新 Thread 必有显式。
   // 空标题后端回退占位，首轮成功后自动改写。工作区不再前端绑定，后端从 Branch 快照派生。
-  // 无筐（空库）时先引导新建项目，不自动建筐。
+  // 无 Branch（空库）时先引导新建 Branch，不自动建 Branch。
   const handleCreate = useCallback(async (branchId?: string): Promise<boolean> => {
     if (!online) return false;
     let bid = branchId ?? activeBranch?.id ?? branches[0]?.id ?? "";
@@ -567,7 +567,7 @@ export default function App() {
         thinkingEffort: effEffort,
       });
       setBranches((prev) => prev.map((b) => (b.id === bid ? { ...b, threadIds: [...b.threadIds, nt.id] } : b)));
-      // 多筐并集：建筐展开（防收起看不见），新 Thread 直接并入，主视图切过去。
+      // 多个 Branch 并集：建 Branch展开（防收起看不见），新 Thread 直接并入，主视图切过去。
       setOpenBranchIds((prev) => (prev.includes(bid) ? prev : [...prev, bid]));
       loadedRef.current.add(bid);
       touchRecent(nt.id);
@@ -581,20 +581,20 @@ export default function App() {
       setBackendText("connected（/api）");
       return true;
     } catch (e) {
-      log.warn("app.create_thread_failed", "新建会话失败 branch=" + bid, e);
+      log.warn("app.create_thread_failed", "新建 Thread 失败 branch=" + bid, e);
       setBackendText(`新建失败：${toErrorMessage(e)}`);
       return false;
     }
   }, [online, selected, activeBranch, branches, threads, status, handlePickAndCreateBranch, touchRecent, residentKeepIds]);
 
   // 删除已是 Sidebar 行内两步确认（arm →“确认删除？”再点才到这里），此处直接执行；
-  // 级联语义：DELETE Thread 删整棵子树（子会话一并删），本地同步摘除整棵子树，SSE thread.deleted 兜底。
+  // 级联语义：DELETE Thread 删整棵子树（SubThread 一并删），本地同步摘除整棵子树，SSE thread.deleted 兜底。
   const handleDelete = useCallback(
     async (id: string) => {
       try {
         await deleteThread(id);
       } catch (e) {
-        log.warn("app.delete_thread_failed", `删除会话失败 id=${id}`, e);
+        log.warn("app.delete_thread_failed", `删除 Thread 失败 id=${id}`, e);
         setBackendText("删除失败：运行中稍后重试，见控制台");
         return;
       }
@@ -613,8 +613,8 @@ export default function App() {
     [threads, selectedThreadId, showArchived, branches],
   );
 
-  // 删项目已是 Sidebar 行内两步确认，此处直接执行；
-  // 级联语义：DELETE Branch 删筐下整棵子树，本地同步摘筐 + 摘其下会话，SSE branch.deleted 兜底跨端。
+  // 删 Branch 已是 Sidebar 行内两步确认，此处直接执行；
+  // 级联语义：DELETE Branch 删 Branch 下整棵子树，本地同步摘 Branch + 摘其下 Thread，SSE branch.deleted 兜底跨端。
   const handleDeleteBranch = useCallback(
     async (branchId: string) => {
       const target = branches.find((b) => b.id === branchId);
@@ -622,8 +622,8 @@ export default function App() {
       try {
         await deleteBranch(branchId);
       } catch (e) {
-        log.warn("app.delete_branch_failed", "删除项目失败 branch=" + branchId, e);
-        setBackendText(`删除项目失败：${toErrorMessage(e)}`);
+        log.warn("app.delete_branch_failed", "删除 Branch 失败 branch=" + branchId, e);
+        setBackendText(`删除 Branch 失败：${toErrorMessage(e)}`);
         return;
       }
       const drop = new Set(threads.filter((t) => t.branchId === branchId).map((t) => t.id));
@@ -636,7 +636,7 @@ export default function App() {
       setOpenBranchIds((prev) => prev.filter((id) => id !== branchId));
       loadedRef.current.delete(branchId);
       setTabsByThread((prev) => withoutThreadTabs(prev, drop));
-      // 选中落到被删筐时切到展示序首个存活项，无存活即清空。
+      // 选中落到被删 Branch时切到展示序首个存活项，无存活即清空。
       if (drop.has(selectedThreadId)) {
         const order = displayOrder(nextBranches, nextThreads, showArchived);
         setSelectedThreadId(order[0]?.id ?? "");
@@ -651,7 +651,7 @@ export default function App() {
       try {
         await archiveThread(id, archived);
       } catch (e) {
-        log.warn("app.archive_thread_failed", `${archived ? "归档" : "取消归档"}会话失败 id=${id}`, e);
+        log.warn("app.archive_thread_failed", `${archived ? "归档" : "取消归档"} Thread 失败 id=${id}`, e);
         setBackendText(`${archived ? "归档" : "取消归档"}失败，见控制台`);
         return;
       }
@@ -672,7 +672,7 @@ export default function App() {
         )
         .catch((e) => log.warn("app.archive_refetch_failed", `归档后补拉失败 id=${id}`, e));
       if (archived && !showArchived && selectedThreadId === id) {
-        // 归档后该会话从展示序消失：与 handleDelete 同口径，焦点落到展示序里紧挨着上面的存活项（无上面则取下面）。
+        // 归档后该 Thread 从展示序消失：与 handleDelete 同口径，焦点落到展示序里紧挨着上面的存活项（无上面则取下面）。
         const order = displayOrder(branches, threads, showArchived);
         setSelectedThreadId(neighborAfterDelete(order, new Set([id]), id));
       }
@@ -680,7 +680,7 @@ export default function App() {
     [branches, threads, selectedThreadId, showArchived],
   );
 
-  // 状态栏=主模型（只改主会话显式）：子选中禁用。
+  // 状态栏=主模型（只改 Thread 显式）：子选中禁用。
   // 主：PUT /provider 改显式为唯一来源；POST /current 仅同步运行时快照做展示与老空主迁移兜底，不参与新主解析。
   const handleStatusChange = useCallback(
     async (next: StatusInfo) => {
@@ -690,7 +690,7 @@ export default function App() {
         return;
       }
       if (selected?.parentThreadId) {
-        setBackendText("子会话模型请在设置 Subagents 配");
+        setBackendText("SubThread 模型请在设置 SubThreads 配");
         return;
       }
       if (
@@ -732,8 +732,8 @@ export default function App() {
             const updated = await setThreadProvider(selectedThreadId, info.id, infoModel, next.thinkingEffort ?? "");
             setThreads((prev) => replaceThread(prev, updated));
           } catch (e) {
-            log.warn("app.session_model_failed", "会话模型修改失败 thread=" + selectedThreadId + " provider=" + info.id + " model=" + infoModel, e);
-            setBackendText(`会话模型未改：${toErrorMessage(e)}`);
+            log.warn("app.thread_model_failed", "Thread 模型修改失败 thread=" + selectedThreadId + " provider=" + info.id + " model=" + infoModel, e);
+            setBackendText(`Thread 模型未改：${toErrorMessage(e)}`);
             return;
           }
         }
@@ -753,7 +753,7 @@ export default function App() {
       if (sending || stopping || blocks.length === 0) return false;
       // 内置命令只看首个 text 块（trim 后），避免正文里提到 /new、/compact 时误触发。
       const first = blocks.find((b) => b.kind === "text")?.text?.trim() ?? "";
-      // /new：后跟空格/参数一律忽略，同 Branch 新建会话（复用 handleCreate 的模型继承与切选中逻辑）。
+      // /new：后跟空格/参数一律忽略，同 Branch 新建 Thread（复用 handleCreate 的模型继承与切选中逻辑）。
       if (RE_BUILTIN_NEW.test(first)) {
         return await handleCreate(activeBranch?.id);
       }
@@ -880,14 +880,14 @@ export default function App() {
         <button
           type="button"
           className="sidebar-scrim"
-          aria-label="关闭会话列表"
+          aria-label="关闭 Thread 列表"
           onClick={handleSidebarToggle}
         />
       )}
       <main className="main">
         <div className="mobile-topbar">
           <button type="button" className="mobile-nav-btn" onClick={handleSidebarToggle}>
-            ☰ 会话
+            ☰ Thread
           </button>
           <span className="mobile-topbar-title">{selected?.title || "tree"}</span>
         </div>
@@ -914,14 +914,14 @@ export default function App() {
           <div className={selected?.status === "running" ? "scroll streaming" : "scroll"} ref={scrollRef}>
             {branches.length === 0 ? (
               <div className="stream-empty">
-                暂无项目，先新建项目再建 Thread
+                暂无 Branch，先新建 Branch 再建 Thread
                 <div className="set-row" style={{ marginTop: 8 }}>
                   <button
                     className="btn-primary"
                     onClick={() => void handlePickAndCreateBranch()}
                     disabled={branchPicking}
                   >
-                    {branchPicking ? "等待系统选择…" : "+ 新建项目"}
+                    {branchPicking ? "等待系统选择…" : "+ 新建 Branch"}
                   </button>
                 </div>
               </div>
@@ -940,8 +940,8 @@ export default function App() {
             )}
           </div>
         )}
-        {/* 多终端 Tab 都是当前会话同一条常驻 PTY 的 attach（后端一 threadId 一 shell），
-            不是多个独立 shell；非激活项只隐藏（active=false）保活连接与历史，切会话才整体卸载。 */}
+        {/* 多终端 Tab 都是当前 Thread同一条常驻 PTY 的 attach（后端一 threadId 一 shell），
+            不是多个独立 shell；非激活项只隐藏（active=false）保活连接与历史，切 Thread才整体卸载。 */}
         {branches.length > 0 && selectedThreadId !== "" && tabs.terminals.map((id) => {
           const visible = activeTerminal === id;
           return (
@@ -954,7 +954,7 @@ export default function App() {
           );
         })}
       </main>
-      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} disabled={isSubSelected} disabledHint="子会话模型请在设置 Subagents 配，底栏只改主会话" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} />
+      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} disabled={isSubSelected} disabledHint="SubThread 模型请在设置 SubThreads 配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} />
       {settingsOpen && (
         <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>
           <div

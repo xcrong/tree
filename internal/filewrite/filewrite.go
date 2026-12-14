@@ -1,5 +1,5 @@
 // Package filewrite 收敛全仓的 tmp+rename 小文件原子写：写→0600→Sync→Close→rename，
-// 中途失败只清 tmp 不留残。供会话数据（0600）与供应商配置（0600）共用，避免各抄一份。
+// 中途失败只清 tmp 不留残。供Thread数据（0600）与供应商配置（0600）共用，避免各抄一份。
 package filewrite
 
 import (

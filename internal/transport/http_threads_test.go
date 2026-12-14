@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 )
 
 // TestHTTPThreadProviderBinding 建 Thread 透传 providerId/model 并回显；
@@ -22,13 +22,13 @@ func TestHTTPThreadProviderBinding(t *testing.T) {
 
 	rec := postJSON(t, srv, "/api/branches", `{"title":"p"}`)
 	if rec.Code != 201 {
-		t.Fatalf("建项目码=%d 体=%s", rec.Code, rec.Body.String())
+		t.Fatalf("建 Branch 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
-	var proj map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &proj); err != nil {
+	var branch map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &branch); err != nil {
 		t.Fatal(err)
 	}
-	brID, _ := proj["id"].(string)
+	brID, _ := branch["id"].(string)
 
 	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t","providerId":"a","model":"mm"}`)
 	if rec.Code != 201 {
@@ -71,13 +71,13 @@ func TestHTTPThreadThinkingEffort(t *testing.T) {
 	srv, fake, _ := newTestServer()
 	rec := postJSON(t, srv, "/api/branches", `{"title":"p"}`)
 	if rec.Code != 201 {
-		t.Fatalf("建项目码=%d 体=%s", rec.Code, rec.Body.String())
+		t.Fatalf("建 Branch 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
-	var proj map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &proj); err != nil {
+	var branch map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &branch); err != nil {
 		t.Fatal(err)
 	}
-	brID, _ := proj["id"].(string)
+	brID, _ := branch["id"].(string)
 	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t"}`)
 	if rec.Code != 201 {
 		t.Fatalf("建 Thread 应 201，实际 %d %s", rec.Code, rec.Body.String())
@@ -172,13 +172,13 @@ func TestThreadStripReasoningTransparents(t *testing.T) {
 	srv, fake, _ := newTestServer()
 	rec := postJSON(t, srv, "/api/branches", `{"title":"p"}`)
 	if rec.Code != 201 {
-		t.Fatalf("建项目码=%d 体=%s", rec.Code, rec.Body.String())
+		t.Fatalf("建 Branch 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
-	var proj map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &proj); err != nil {
+	var branch map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &branch); err != nil {
 		t.Fatal(err)
 	}
-	brID, _ := proj["id"].(string)
+	brID, _ := branch["id"].(string)
 	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t"}`)
 	if rec.Code != 201 {
 		t.Fatalf("建 Thread 码=%d 体=%s", rec.Code, rec.Body.String())
@@ -191,9 +191,9 @@ func TestThreadStripReasoningTransparents(t *testing.T) {
 
 	fake.mu.Lock()
 	th := fake.threads[thID]
-	th.Messages = []session.Message{{
+	th.Messages = []domain.Message{{
 		Role: "assistant",
-		Blocks: []session.Block{
+		Blocks: []domain.Block{
 			{Kind: "reasoning", Text: "想了一想", Args: sigVal, Signature: sigVal},
 			{Kind: "reasoning_summary", Text: "摘要", Signature: sigVal},
 			{Kind: "reasoning_encrypted", Text: "", Encrypted: encVal},
@@ -207,7 +207,7 @@ func TestThreadStripReasoningTransparents(t *testing.T) {
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/threads/"+thID, nil))
 	if rec.Code != 200 {
-		t.Fatalf("单会话码=%d 体=%s", rec.Code, rec.Body.String())
+		t.Fatalf("单个 Thread 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
 	for _, secret := range []string{sigVal, encVal, redVal, "reasoning_encrypted", "signature", "encrypted", "redacted"} {
@@ -261,20 +261,20 @@ func TestThreadStripReasoningTransparents(t *testing.T) {
 }
 
 // TestHTTPWorkspacesGone Thread 级绑定口已删：PUT /threads/{id}/workspaces 应 404。
-// 工作区只随 Branch（建筐时 path 绑定，不可改），不再单改。
+// 工作区只随 Branch（建 Branch时 path 绑定，不可改），不再单改。
 func TestHTTPWorkspacesGone(t *testing.T) {
 	srv, _, _ := newTestServer()
 	h := srv.Handler()
 
 	rec := postJSON(t, srv, "/api/branches", `{"title":"p"}`)
 	if rec.Code != 201 {
-		t.Fatalf("建项目码=%d 体=%s", rec.Code, rec.Body.String())
+		t.Fatalf("建 Branch 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
-	var proj map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &proj); err != nil {
+	var branch map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &branch); err != nil {
 		t.Fatal(err)
 	}
-	brID, _ := proj["id"].(string)
+	brID, _ := branch["id"].(string)
 	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t"}`)
 	if rec.Code != 201 {
 		t.Fatalf("建 Thread 码=%d 体=%s", rec.Code, rec.Body.String())
@@ -311,20 +311,20 @@ func TestHTTPStaticHint(t *testing.T) {
 	}
 }
 
-// TestHTTPListBranchThreadsSummaries 筐下摘要列表含主+子：子带 parentThreadId/title，
-// 主与子均无 messages 键，messageCount 为落盘消息条数。
+// TestHTTPListBranchThreadsSummaries Branch 下摘要列表含Thread+SubThread：子带 parentThreadId/title，
+// Thread 与 SubThread 均无 messages 键，messageCount 为落盘消息条数。
 func TestHTTPListBranchThreadsSummaries(t *testing.T) {
 	srv, fake, _ := newTestServer()
 	rec := postJSON(t, srv, "/api/branches", `{"title":"p"}`)
 	if rec.Code != 201 {
-		t.Fatalf("建项目码=%d 体=%s", rec.Code, rec.Body.String())
+		t.Fatalf("建 Branch 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
-	var proj map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &proj); err != nil {
+	var branch map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &branch); err != nil {
 		t.Fatal(err)
 	}
-	brID, _ := proj["id"].(string)
-	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"主会话"}`)
+	brID, _ := branch["id"].(string)
+	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"Thread"}`)
 	if rec.Code != 201 {
 		t.Fatalf("建 Thread 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
@@ -334,13 +334,13 @@ func TestHTTPListBranchThreadsSummaries(t *testing.T) {
 	}
 	thID, _ := created["id"].(string)
 
-	// 直插子会话与主会话消息（摘要列表不应下发正文，只给计数与标题）。
+	// 直插 SubThread 与 Thread 消息（摘要列表不应下发正文，只给计数与标题）。
 	fake.mu.Lock()
-	fake.threads[thID].Messages = []session.Message{{Role: "user"}}
-	fake.subs["th_sub"] = &session.SubThread{
+	fake.threads[thID].Messages = []domain.Message{{Role: "user"}}
+	fake.subs["th_sub"] = &domain.SubThread{
 		ID: "th_sub", ParentThreadID: thID, BranchID: brID,
-		Kind: session.KindWorker, Title: "子标题", Status: session.StatusPending,
-		Messages: []session.Message{{Role: "user"}, {Role: "assistant"}},
+		Kind: domain.KindWorker, Title: "SubThread 标题", Status: domain.StatusPending,
+		Messages: []domain.Message{{Role: "user"}, {Role: "assistant"}},
 	}
 	fake.mu.Unlock()
 
@@ -354,7 +354,7 @@ func TestHTTPListBranchThreadsSummaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(list) != 2 {
-		t.Fatalf("摘要应含主+子共 2 条，实际 %d：%s", len(list), rec.Body.String())
+		t.Fatalf("摘要应含 Thread+SubThread 共 2 条，实际 %d：%s", len(list), rec.Body.String())
 	}
 	byID := map[string]map[string]any{}
 	for _, item := range list {
@@ -362,10 +362,10 @@ func TestHTTPListBranchThreadsSummaries(t *testing.T) {
 	}
 	sub, ok := byID["th_sub"]
 	if !ok {
-		t.Fatalf("摘要缺子会话：%s", rec.Body.String())
+		t.Fatalf("摘要缺 SubThread：%s", rec.Body.String())
 	}
-	if sub["parentThreadId"] != thID || sub["title"] != "子标题" {
-		t.Fatalf("子摘要 parent/title 不对：%v", sub)
+	if sub["parentThreadId"] != thID || sub["title"] != "SubThread 标题" {
+		t.Fatalf("SubThread 摘要 parent/title 不对：%v", sub)
 	}
 	for id, item := range byID {
 		if _, has := item["messages"]; has {

@@ -2,7 +2,7 @@
 
 ## 1. 怎么工作
 
-- 主线程默认自己做：对齐、讨论、短活直接闭环；仅预估 >3min 大活、可后台并行（用户边聊边做且文件不冲突）、需多路并行或 reviewer 才派 SubThread（口语 subagent 即 SubThread）。
+- 主线程默认自己做：对齐、讨论、短活直接闭环；仅预估 >3min 大活、可后台并行（用户边聊边做且文件不冲突）、需多路并行或 reviewer 才派 SubThread。
 - 同类 2-3 处算一次原子任务（如发版三件套 VERSION+version.go+changelogs），不硬拆多人；给足目标/背景/路径/范围/约束/验收/验证，不全先补齐。无无关改动时 commit/tag/push 可由同一执行者串行连续执行。派完即结束，不轮询、不重复派。
 - 读可并行，写必串行；全部返回再综合，不提前下结论，不以点代面。先搜索/复用，不造轮子；看 GitHub 用 `gh`。
 - 探索/重构优先 ast-grep：先 outline 缩范围，再 rules 精搜，批量改先 dry-run，搞不定回退 `rg`；验收查此链。
@@ -15,7 +15,7 @@
 - 共享同一份磁盘 checkout，不拷贝；Workspace 随 Branch 走，不单独改；`--isolated` 默认关。
 - 工具全自动放行，唯一硬拦是 Workspace 越界；缺路径默认 `Workspaces[0]`，跨仓必须显式指。
 - 跑中消息用 steer 追加（下一迭代边界消费），硬停才用 Interrupt；合回/Pull/Revert 一律显式。
-- `internal/engine|session|tools|providers|transport` 永不 import UI，前后端只经 `transport/http` 通信。
+- `internal/engine|domain|tools|providers|transport` 永不 import UI，前后端只经 `transport/http` 通信。
 - 配置/模型/思考强度不猜：只认代码与 `[defaults]`，旧键忽略，不经 `spawn` 透传模型。
 - 没有遇到 bug 就不要写测试； 遇到 bug ， 先写测试锁定 bug。
 

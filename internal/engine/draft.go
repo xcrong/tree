@@ -29,7 +29,7 @@ func validateDraft(draft string) error {
 	return nil
 }
 
-// SetDraft 写该会话的未发送输入草稿（Thread/SubThread 共用 th_ 序列，先主后子）。
+// SetDraft 写该Thread的未发送输入草稿（Thread/SubThread 共用 th_ 序列，先主后子）。
 // draft 为 TipTap Doc JSON 字符串，空=清除；合法即入内存并随 meta 落盘（save 口径同强度绑定）。
 // 归档不拦（归档态也允许留草稿，取消归档后可继续发）；不存在回中文错（404 口径）。
 func (e *Engine) SetDraft(threadID, draft string) error {

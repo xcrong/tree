@@ -4,7 +4,7 @@ import (
 	"net/http"
 )
 
-// listCommands 列该会话的可用斜杠命令：GET /api/threads/{id}/commands。
+// listCommands 列该 Thread 的可用斜杠命令：GET /api/threads/{id}/commands。
 // 供输入框 / 补全（只读，不触发展开）；不存在 404，未知命令的展开错误仍走 prompt 400。
 func (s *Server) listCommands(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

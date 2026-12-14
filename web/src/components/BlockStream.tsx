@@ -33,7 +33,7 @@ const ThreadHistory = memo(function ThreadHistory({
   onOpenThread: (id: string) => void;
 }) {
   const msgs = thread.messages ?? [];
-  // dispatch 来源只取父 Thread（parentThreadId）；Branch 筐只装 ID，不下发指令。
+  // dispatch 来源只取父 Thread（parentThreadId）；Branch Branch 只装 ID，不下发指令。
   const dispatchSrc = thread.parentThreadId || "—";
 
   // 按 user 切段：每段 = 一条 user + 其后非 user，直到下一条 user。
@@ -169,7 +169,7 @@ export default function BlockStream({
 }: {
   thread: Thread | undefined;
   childSubThreads: Thread[];
-  /** 切入本会话的补拉在途（App handleSelectThread）：底部放加载动画，拉到即收。 */
+  /** 切入本 Thread的补拉在途（App handleSelectThread）：底部放加载动画，拉到即收。 */
   switching?: boolean;
   onOpenThread: (id: string) => void;
   onSend: (blocks: PromptBlock[]) => Promise<boolean>;
@@ -179,9 +179,9 @@ export default function BlockStream({
   autoFocusThread?: boolean;
   onAutoFocused?: () => void;
 }) {
-  // 子会话 Map 按签名 memo：childSubThreads 数组每次 filter 都是新引用，按签名冻住，
+  // SubThread Map 按签名 memo：childSubThreads 数组每次 filter 都是新引用，按签名冻住，
   // 否则 ThreadHistory 的 memo 会被新 Map 击穿，delta 期历史照样全量重解析。
-  // 签名每渲染算一遍（子会话数小，成本低于 JSON.stringify 旧写法），Map 只依赖签名。
+  // 签名每渲染算一遍（SubThread 数小，成本低于 JSON.stringify 旧写法），Map 只依赖签名。
   const childSig = childSubThreads.map((c) => `${c.id}:${c.status}:${c.title}`).join("|");
   const childrenById = useMemo(
     () => new Map(childSubThreads.map((c) => [c.id, c] as const)),
@@ -196,7 +196,7 @@ export default function BlockStream({
   );
   const prevCountRef = useRef(0);
 
-  // 右侧目录：只收真用户发言段（见 utils/msgNav），子会话 done 回调造成的段不进目录。
+  // 右侧目录：只收真用户发言段（见 utils/msgNav），SubThread done 回调造成的段不进目录。
   // 只依赖 messages 引用：标题/状态/用量变化不再重建目录，且切 thread 时 messages 本就
   // 换引用，不必再列 thread.id（exhaustive-deps）。
   const navItems = useMemo(() => buildMsgNavItems(thread?.messages ?? []), [thread?.messages]);
@@ -276,13 +276,13 @@ export default function BlockStream({
 
   // 流式尾块挂载门控收敛到 utils/visible.shouldShowLive（唯一口径）：
   // running 恒挂；非 running 只有可见增量才挂（状态滞后兜底），纯空白不挂，
-  // 防闲置会话靠 "\n" 残留常驻幽灵小树林。
+  // 防闲置Thread 靠 "\n" 残留常驻幽灵小树林。
   // 终态幽灵第二道门：门控通过后若 live 已被历史末尾 assistant 收录（全量先回、live 晚清的竞态窗），
   // 同样不挂 LiveMarkdown，防双影 + 树林/格言残留。
   const gatedLive = shouldShowLive(thread?.status, live);
   const showLive = gatedLive && !isLiveDuplicateOfHistory(thread, live);
 
-  // 切会话补拉指示：底部小树林（与流式期同款动画）。目标会话 running 且流式尾块在场时
+  // 切 Thread 补拉指示：底部小树林（与流式期同款动画）。目标 Thread running 且流式尾块在场时
   // 底部已有树林，不再叠第二份；非 running / 无尾块时才补这一份，拉到全量即收。
   const showSwitching = switching && !showLive;
 
@@ -300,7 +300,7 @@ export default function BlockStream({
             <span className="switch-loading-text">加载中…</span>
           </div>
         )}
-        {/* Branch 筐无 loop 不显示输入；此处 thread 恒为非筐（Thread/SubThread），故恒显示。 */}
+        {/* Branch Branch 无 loop 不显示输入；此处 thread 恒为非 Branch（Thread/SubThread），故恒显示。 */}
         {/* 后端草稿兜底刷新/重启：key 跟 thread 走，切 Thread 重挂装内存或后端草稿。 */}
         <TailInput key={tailKey(thread.id)} threadId={thread.id} sending={sending} onSend={onSend} initialDraft={thread.draft} autoFocus={autoFocusThread} onAutoFocused={onAutoFocused} />
       </div>

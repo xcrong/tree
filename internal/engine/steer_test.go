@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/tools"
 	"github.com/xcrong/tree/internal/transport"
 )
@@ -42,7 +42,7 @@ func (g *gapProvider) Stream(ctx context.Context, req providers.ChatReq, _ func(
 // 空闲 steer 同 prompt 路径：受理返 taskId，新 user 消息落盘，turn 成功收尾。
 func TestSteerIdleStartsTurn(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
-	th := e.CreateThread(context.Background(), "空闲转向", []session.Workspace{{Path: t.TempDir()}})
+	th := e.CreateThread(context.Background(), "空闲转向", []domain.Workspace{{Path: t.TempDir()}})
 	taskID, err := e.SteerBlocks(context.Background(), th.ID, []BlockInput{{Kind: "text", Text: "转向"}})
 	if err != nil {
 		t.Fatalf("空闲 steer 应受理: %v", err)
@@ -50,7 +50,7 @@ func TestSteerIdleStartsTurn(t *testing.T) {
 	if taskID == "" {
 		t.Fatal("空闲 steer 应返 taskId")
 	}
-	done := waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
+	done := waitThread(t, e, th.ID, domain.StatusSucceeded, 10*time.Second)
 	if len(done.Messages) != 2 { // user + assistant
 		t.Fatalf("steer 后应为 user+assistant 两条消息，实际 %d 条", len(done.Messages))
 	}
@@ -65,7 +65,7 @@ func TestSteerWhileRunningGapInsert(t *testing.T) {
 	gate := &gapProvider{gate: make(chan struct{})}
 	bus := transport.NewEventBus()
 	e := New(gate, bus, tools.NewRegistry())
-	th := e.CreateThread(context.Background(), "跑中转向", []session.Workspace{{Path: t.TempDir()}})
+	th := e.CreateThread(context.Background(), "跑中转向", []domain.Workspace{{Path: t.TempDir()}})
 	sub := bus.Subscribe()
 	oldTask, err := e.Prompt(context.Background(), th.ID, "开始")
 	if err != nil {
@@ -85,7 +85,7 @@ func TestSteerWhileRunningGapInsert(t *testing.T) {
 	time.Sleep(300 * time.Millisecond) // gate 未放：若被硬打断，此刻早已 interrupted 并换轮
 
 	// 阻塞期间：仍是同一轮在跑，无 interrupted，只有一条 turn_started。
-	if got, _ := e.GetThread(th.ID); got.Status != session.StatusRunning {
+	if got, _ := e.GetThread(th.ID); got.Status != domain.StatusRunning {
 		t.Fatalf("空挡插入期间应保持 running，实际 %s", got.Status)
 	}
 	var interrupted, started []string
@@ -108,8 +108,8 @@ drain:
 	}
 
 	close(gate.gate) // 放行首轮 Stream；空挡检查应发现两条 steer 并续跑第二轮
-	done := waitThread(t, e, th.ID, session.StatusSucceeded, 10*time.Second)
-	if done.Status != session.StatusSucceeded {
+	done := waitThread(t, e, th.ID, domain.StatusSucceeded, 10*time.Second)
+	if done.Status != domain.StatusSucceeded {
 		t.Fatalf("末轮应成功收尾，实际 %s", done.Status)
 	}
 	var users, assistants []string
@@ -154,7 +154,7 @@ drainAll:
 // steer 拒绝口径：归档 409（含已归档）、空块 400（含空）、不存在 404。
 func TestSteerRejects(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
-	th := e.CreateThread(context.Background(), "拒绝", []session.Workspace{{Path: t.TempDir()}})
+	th := e.CreateThread(context.Background(), "拒绝", []domain.Workspace{{Path: t.TempDir()}})
 	if err := e.ArchiveThread(th.ID, true); err != nil {
 		t.Fatal(err)
 	}

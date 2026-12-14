@@ -143,7 +143,7 @@ export interface GrassBlockProps {
   scale?: number;
 }
 
-/** 草方块地块：Branch 行的项目图标（外层 span 负责语义） */
+/** 草方块地块：Branch 行图标（外层 span 负责语义） */
 export function GrassBlock({ scale = 1.2 }: GrassBlockProps) {
   return render(GRASS, scale);
 }

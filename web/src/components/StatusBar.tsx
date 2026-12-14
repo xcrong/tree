@@ -331,7 +331,7 @@ export function ContextTree({ ctx, usage }: { ctx: ContextInfo | null; usage: Us
   );
 }
 
-// 底栏 git 一眼状态：选中会话 workdir 的分支/hash/前后计数/改动行（后端 GET /api/threads/{id}/git）。
+// 底栏 git 一眼状态：选中 Thread workdir 的分支/hash/前后计数/改动行（后端 GET /api/threads/{id}/git）。
 // isGit=false（非仓）直接隐藏；ahead/behind 为 0 不占位；增删行有一侧为 0 只显另一侧。
 // 前后计数箭头复用用量段同款 SVG（本文件禁用 unicode 箭头），~/?/+/- 走纯文本 + CSS 取色。
 // 推拉按钮按计数显示：无 upstream 推拉无可为，整组隐藏；有可推/可拉才露按钮。
@@ -361,7 +361,7 @@ export function GitStatus({
   const isBusy = !!busy;
   const ahead = git.ahead ?? 0;
   const behind = git.behind ?? 0;
-  // 无可推 / 无可拉就不露按钮（跨会话切回来也不会看见一个废按钮）；计数为真值靠后端后台 fetch。
+  // 无可推 / 无可拉就不露按钮（跨 Thread 切回来也不会看见一个废按钮）；计数为真值靠后端后台 fetch。
   const showPush = upstream !== "" && (ahead > 0 || busy === "push");
   const showPull = upstream !== "" && (behind > 0 || busy === "pull");
   const pushTitle = busy === "push" ? "推送中…" : `推送 ${branch} 到 ${upstream}`;
@@ -513,11 +513,11 @@ export default function StatusBar({
   onStop,
 }: {
   status: StatusInfo;
-  /** 选中会话累计用量（输入/输出/Hit/缓存率）：不再常驻底栏，只由容量树面板透传给 UsageStats。 */
+  /** 选中 Thread累计用量（输入/输出/Hit/缓存率）：不再常驻底栏，只由容量树面板透传给 UsageStats。 */
   usage: UsageProp;
-  /** 选中会话上下文容量（App 轮询 GET /api/threads/{id}/context），本组件只展示不拉取。 */
+  /** 选中 Thread上下文容量（App 轮询 GET /api/threads/{id}/context），本组件只展示不拉取。 */
   context?: ContextInfo | null;
-  /** 选中会话 workdir 的 git 一眼状态（App 按 selected.id 轮询 GET /api/threads/{id}/git），非仓传 {isGit:false} 即隐藏。 */
+  /** 选中 Thread workdir 的 git 一眼状态（App 按 selected.id 轮询 GET /api/threads/{id}/git），非仓传 {isGit:false} 即隐藏。 */
   git?: GitStatusInfo | null;
   /** 推拉飞行态（App 侧 gitBusy），透传给 GitStatus 禁用两按钮。 */
   gitBusy?: "push" | "pull" | null;
@@ -531,7 +531,7 @@ export default function StatusBar({
   providers?: ProviderInfo[];
   disabled?: boolean;
   disabledHint?: string;
-  /** 当前会话工作区路径（选中 Thread 的 workspaces[0].Path），空则不展示。 */
+  /** 当前 Thread 工作区路径（选中 Thread 的 workspaces[0].Path），空则不展示。 */
   workdir?: string;
   /** 选中 Thread/SubThread 为 running 时才为 true，底栏渲染停止键。 */
   canStop?: boolean;
@@ -646,8 +646,8 @@ export default function StatusBar({
             className="icon-btn status-icon-btn"
             onClick={onStop}
             disabled={!!stopping}
-            title={stopping ? "停止中…" : "停止当前会话"}
-            aria-label={stopping ? "停止中" : "停止当前会话"}
+            title={stopping ? "停止中…" : "停止当前 Thread"}
+            aria-label={stopping ? "停止中" : "停止当前 Thread"}
           >
             <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true">
               <rect x="6" y="6" width="12" height="12" />
@@ -676,7 +676,7 @@ export default function StatusBar({
         <ContextTree ctx={context ?? null} usage={usage} />
       </div>
       <div className="status-right">
-        <label className="status-item" title={disabled ? (disabledHint || "子会话模型请在设置 Subagents 配") : "供应商 / 模型（主模型，子会话在设置 Subagents 配）"}>
+        <label className="status-item" title={disabled ? (disabledHint || "SubThread 模型请在设置 SubThreads 配") : "供应商 / 模型（主模型，SubThread 在设置 SubThreads 配）"}>
           <select value={selectedValue} onChange={handleSelect} disabled={!live || !!disabled} aria-label="供应商 / 模型">
             {(!live || selectedValue === "") && (
               <option key="" value="">
@@ -692,7 +692,7 @@ export default function StatusBar({
         </label>
         <label
           className="status-item"
-          title={disabled ? (disabledHint || "子会话思考强度请在设置 Subagents 配") : "思考强度（主会话；子会话在设置 Subagents 配）"}
+          title={disabled ? (disabledHint || "SubThread 思考强度请在设置 SubThreads 配") : "思考强度（Thread；SubThread 在设置 SubThreads 配）"}
         >
           <select
             className="status-thinking-select"

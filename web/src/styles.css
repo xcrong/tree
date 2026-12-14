@@ -33,10 +33,10 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .sidebar-new { display: flex; flex-direction: column; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-3) var(--tree-space-1); }
 .new-dialog-btn { width: 100%; border: none; border-radius: 0; background: var(--tree-badge-bg); color: var(--tree-text-primary); font-size: var(--tree-font-sm); line-height: 1.5; padding: 10px 0; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; }
 .new-dialog-btn:hover { background: var(--tree-bg-active); }
-.new-project-btn { width: 100%; background: none; border: 1px dashed var(--tree-border); border-radius: 0; color: var(--tree-text-dim); font-size: var(--tree-font-xs); line-height: 1.5; padding: 7px 0; cursor: pointer; }
-.new-project-btn:hover { color: var(--tree-accent); border-color: var(--tree-accent); }
+.new-branch-btn { width: 100%; background: none; border: 1px dashed var(--tree-border); border-radius: 0; color: var(--tree-text-dim); font-size: var(--tree-font-xs); line-height: 1.5; padding: 7px 0; cursor: pointer; }
+.new-branch-btn:hover { color: var(--tree-accent); border-color: var(--tree-accent); }
 .tree { flex: 1; overflow-y: auto; padding: var(--tree-space-2); display: flex; flex-direction: column; gap: var(--tree-space-1); }
-/* 项目图标位：只负责对齐，草方块（12×9 地块）由 PixelBlock.GrassBlock 出 */
+/* Branch 图标位：只负责对齐，草方块（12×9 地块）由 PixelBlock.GrassBlock 出 */
 .branch-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 /* 侧栏底部：只放过滤类操作（已归档切换 + 计数）；设置入口在品牌行，主题在设置通用区。 */
 .sidebar-foot { border-top: 1px solid var(--tree-border); padding: var(--tree-space-2) var(--tree-space-4); display: flex; align-items: center; gap: var(--tree-space-2); }
@@ -73,7 +73,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* ---- 中央 ---- */
 .main { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .scroll { flex: 1; overflow-y: auto; padding: 20px var(--tree-space-5); }
-/* overflow-anchor: none 只在流式期（.streaming，选中会话 running 时挂）：
+/* overflow-anchor: none 只在流式期（.streaming，选中 Thread running 时挂）：
  * 贴底跟随时浏览器的 scroll anchoring 会和手动 follow 互相补偿（一个把位置往下锚、一个到底），
  * 两头抢就出现 2~8px 来回抖；非流式阅读历史时保留 anchoring，视口上方内容变化不跳位。 */
 .scroll.streaming { overflow-anchor: none; }
@@ -89,7 +89,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .main-tab-wrap { display: inline-flex; align-items: stretch; }
 .main-tab-close { align-self: center; background: none; border: none; padding: 0 5px; color: var(--tree-text-dim); font-size: var(--tree-font-lg); line-height: 1; cursor: pointer; }
 .main-tab-close:hover { color: var(--tree-text-primary); }
-/* + 只新建终端：与 Tab 等高，禁用态（无选中会话）留位不响应。 */
+/* + 只新建终端：与 Tab 等高，禁用态（无选中 Thread）留位不响应。 */
 .main-tab-add { background: none; border: none; padding: var(--tree-space-2) var(--tree-space-3); font-size: var(--tree-font-lg); line-height: 1; color: var(--tree-text-dim); cursor: pointer; }
 .main-tab-add:hover { color: var(--tree-text-primary); background: var(--tree-bg-hover); }
 .main-tab-add:disabled { opacity: 0.45; cursor: default; background: none; }
@@ -131,7 +131,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .stream { display: flex; flex-direction: column; gap: var(--tree-space-4); max-width: 860px; }
 .stream-empty { color: var(--tree-text-dim); font-size: var(--tree-font-sm); padding: var(--tree-space-4) 0; }
 .stream-title { font-size: var(--tree-font-xl); line-height: 1.4; margin: 0; }
-/* 离屏跳过渲染：长会话数百段历史离屏时浏览器跳过其布局/绘制，DOM 仍在场，IO/scrollIntoView/find 语义不变。
+/* 离屏跳过渲染：长Thread 数百段历史离屏时浏览器跳过其布局/绘制，DOM 仍在场，IO/scrollIntoView/find 语义不变。
  * contain-intrinsic-size 带 auto：曾渲染过的段按最后实际高度占位、只在首访用 240px 估值，避免虚拟化库
  * 与 IO 观察、scrollIntoView 跳转、useScrollMemory 的 scrollHeight 恢复互相打架的接线成本。 */
 .seg { display: flex; flex-direction: column; gap: var(--tree-space-2); content-visibility: auto; contain-intrinsic-size: auto 240px; }
@@ -285,7 +285,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .grove-motto { margin: 0; font-size: var(--tree-font-xs); color: var(--tree-text-dim); }
 .grove-motto-text { display: inline-block; animation: motto-in 0.6s var(--tree-ease); }
 @keyframes motto-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-/* 切会话补拉指示：底部整行小树林 + 加载字，与流式期 .grove-waiting 同位同高，
+/* 切 Thread 补拉指示：底部整行小树林 + 加载字，与流式期 .grove-waiting 同位同高，
  * TreeGrove 自带 role="img" aria-label="生成中"，这里改标由外层 role="status" 承接，不重复播报；
  * 动画时序复用 px-* 生长节拍（reduced-motion 由 tokens.css 全局兜底压制）。 */
 .switch-loading { display: flex; align-items: flex-end; gap: var(--tree-space-2); margin-top: var(--tree-space-2); }
@@ -350,7 +350,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .done-line .dot.status-succeeded { background: var(--tree-status-ok); }
 .done-line .dot.status-failed { background: var(--tree-status-danger); }
 .done-line .dot.status-pending { background: var(--tree-status-pending); }
-/* 终态文字标签：除圆点外把成/败/未知写明白（done 行与子会话卡共用）。 */
+/* 终态文字标签：除圆点外把成/败/未知写明白（done 行与 SubThread 卡共用）。 */
 .done-state { flex-shrink: 0; font-size: var(--tree-font-2xs); border-radius: var(--tree-radius-sm); padding: 1px 6px; line-height: 1.4; }
 .done-state.ok { color: var(--tree-status-ok); background: var(--tree-status-ok-bg); }
 .done-state.failed { color: var(--tree-status-danger); background: var(--tree-status-danger-bg); }
@@ -373,7 +373,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .status-thinking-select { width: auto; }
 /* 状态栏用量：↑ 输入 ↓ 输出 Hit 缓存命中（SVG 箭头 + 紧凑 1.2k），读 Thread 元数据累计值 */
 .usage-stats { display: inline-flex; gap: var(--tree-space-2); align-items: center; }
-/* 状态栏工作区路径：当前会话 workspaces[0]，等宽小字，超长省略，悬停看全路径；
+/* 状态栏工作区路径：当前 Thread workspaces[0]，等宽小字，超长省略，悬停看全路径；
  * 点击复制路径，故为 button 同款的中性样式（色仍走 dim，hover 提亮，不显按钮边框撑高底栏）。
  * 路径常驻，复制反馈只在路径旁的 .status-path-copied 短显（与 git-notice 同款瞬时提示）。 */
 .status-path-wrap { display: inline-flex; gap: var(--tree-space-1); align-items: center; min-width: 0; }

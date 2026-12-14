@@ -4,8 +4,8 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { log } from "../log";
 
-// 终端 Tab：xterm.js 只负责渲染与按键，真正的 shell 由后端 PTY 常驻在会话工作区里。
-// 一条 WS 只是该会话的一个 attach；断线重连靠服务端 snapshot 恢复屏幕，进程不被杀。
+// 终端 Tab：xterm.js 只负责渲染与按键，真正的 shell 由后端 PTY 常驻在 Thread 工作区里。
+// 一条 WS 只是该 Thread 的一个 attach；断线重连靠服务端 snapshot 恢复屏幕，进程不被杀。
 // 上行统一文本 JSON（write/resize 带 sequence），下行文本控制帧 + 二进制原文：
 // 实时输出帧前有 output 头，snapshot 后的裸二进制是回放（不计输出序号）。
 
@@ -66,8 +66,8 @@ export default function TerminalView({
   const wsRef = useRef<WebSocket | null>(null);
   const retryRef = useRef<() => void>(() => {});
   const resizeRef = useRef<(cols: number, rows: number) => void>(() => {});
-  // 重开会话：+1 触发 effect 重建（旧连接 detach、旧 xterm 由 cleanup 收尾），后端新建 shell。
-  const [session, setSession] = useState(0);
+  // 重开终端连接：+1 触发 effect 重建（旧连接 detach、旧 xterm 由 cleanup 收尾），后端新建 shell。
+  const [reopenSeq, setReopenSeq] = useState(0);
   const [exited, setExited] = useState<{ code: number; error: string } | null>(null);
   const [connState, setConnState] = useState<ConnState>("connecting");
   const [readOnly, setReadOnly] = useState(false);
@@ -323,7 +323,7 @@ export default function TerminalView({
       termRef.current = null;
       fitRef.current = null;
     };
-  }, [threadId, session]);
+  }, [threadId, reopenSeq]);
 
   // 从别的 Tab 切回：重新量尺寸、把焦点交还终端（进程与滚动历史一直活着）。
   useEffect(() => {
@@ -349,7 +349,7 @@ export default function TerminalView({
     connState === "reconnecting"
       ? "连接断开，重连中…"
       : connState === "offline"
-        ? "连接中断（服务端可能已重启，重连将恢复为新会话）"
+        ? "连接中断（服务端可能已重启，重连将恢复为新连接）"
         : readOnly
           ? "其他端正在输入（只读）"
           : "";
@@ -370,7 +370,7 @@ export default function TerminalView({
       {exited && (
         <div className="terminal-foot">
           <span>{exited.error !== "" ? exited.error : `进程已退出（code ${exited.code}）`}</span>
-          <button className="link" onClick={() => setSession((s) => s + 1)}>
+          <button className="link" onClick={() => setReopenSeq((s) => s + 1)}>
             重开
           </button>
         </div>

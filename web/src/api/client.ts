@@ -1,13 +1,13 @@
 // API client：严格按新后端契约（R3，无任何历史兼容）。
 //
 //   GET    /api/health
-//   GET    /api/branches -> [{id,title,threadIds,workspaces}]（空库可为空，后端不再自动建筐）
-//   POST   /api/branches {title?,path?} -> 201 Branch（只建筐+落盘，不跑 loop；
-//     path 为空=临时会话；非空须绝对路径已存在目录否则 400；空标题取 path Base 或“临时会话”）
+//   GET    /api/branches -> [{id,title,threadIds,workspaces}]（空库可为空，后端不再自动建 Branch）
+//   POST   /api/branches {title?,path?} -> 201 Branch（只建 Branch+落盘，不跑 loop；
+//     path 为空=临时 Branch；非空须绝对路径已存在目录否则 400；空标题取 path Base 或“临时 Branch”）
 //   GET    /api/branches/{branchId} -> Branch
-//   DELETE /api/branches/{branchId} -> 级联删筐下整棵子树（跑中整单 409，不存在 404）
+//   DELETE /api/branches/{branchId} -> 级联删 Branch 下整棵子树（跑中整单 409，不存在 404）
 //   POST   /api/branches/{branchId}/threads {title?,providerId?,model?,thinkingEffort?} -> 201 Thread 全量
-//     （无 workspaces 入参，工作区后端从 Branch 快照派生，空筐兜底 /tmp/tree）
+//     （无 workspaces 入参，工作区后端从 Branch 快照派生，空 Branch兜底 /tmp/tree）
 //   GET    /api/threads/{id} -> Thread/SubThread 全量（共用 th_ 序列，先主后子）
 //   POST   /api/threads/{id}/prompt {blocks:[{kind,text?/imageId?}]} -> {taskId}（唯一图文入口，按序落盘）
 //   POST   /api/threads/{id}/steer {blocks}（跑中转向，与 prompt 同口径）
@@ -17,7 +17,7 @@
 //   POST   /api/threads/{id}/archive {archived}
 //   GET    /api/threads/{id}/git/diff -> {isGit,branch,hash,unstaged,staged,untracked,truncated}（只读，未暂存+已暂存 diff 原文）
 //   GET    /api/threads/{id}/context -> {used,limit,limitSource,threshold,system,tools,history,images,messages,model,providerId}（底栏容量树）
-//   GET    /api/threads/{id}/terminal (WebSocket，会话工作区 PTY shell：二进制=按键/输出，文本=resize/exit；围栏：仅 loopback + 同源，跨站/异 Origin/非本机 403)
+//   GET    /api/threads/{id}/terminal (WebSocket，Thread 工作区 PTY shell：二进制=按键/输出，文本=resize/exit；围栏：仅 loopback + 同源，跨站/异 Origin/非本机 403)
 //   POST   /api/threads/{id}/git/pull -> {ok,message,git}（快进拉取，失败抛 {error} 原文）
 //   POST   /api/threads/{id}/git/push -> {ok,message,git}（推送当前分支，失败抛 {error} 原文）
 //   GET    /api/providers -> [{id,current,kind,baseUrl,keySource,model,modelProfiles}]
@@ -161,7 +161,7 @@ function toWorkspace(raw: unknown): Workspace {
   };
 }
 
-// 项目筐 DTO：{id,title,threadIds,workspaces}（workspaces 只 0 或 1 个，空=临时会话）。
+// Branch DTO：{id,title,threadIds,workspaces}（workspaces 只 0 或 1 个，空=临时 Branch）。
 function toBranch(raw: unknown): Branch {
   const r = asRecord(raw);
   const ids = Array.isArray(r.threadIds) ? r.threadIds : [];
@@ -173,7 +173,7 @@ function toBranch(raw: unknown): Branch {
   };
 }
 
-// 会话全量 DTO：Thread 与 SubThread 同形（后者多 parentThreadId、children 恒空）。
+// Thread 全量 DTO：Thread 与 SubThread 同形（后者多 parentThreadId、children 恒空）。
 function toThread(raw: unknown): Thread {
   const r = asRecord(raw);
   const kids = Array.isArray(r.children) ? r.children : [];
@@ -210,7 +210,7 @@ function toThread(raw: unknown): Thread {
     title: asString(r.title),
     status: pickEnum("thread.status", r.status, ["pending", "running", "awaiting_approval", "succeeded", "failed", "cancelled", "interrupted", "archived"] as const, "pending"),
     children: kids.filter((x: unknown): x is string => typeof x === "string"),
-    // 摘要接口无 messages：缺失即摘要态，不兜底 []（[] 只表示全量拉回的空会话）。
+    // 摘要接口无 messages：缺失即摘要态，不兜底 []（[] 只表示全量拉回的空 Thread）。
     ...(Array.isArray(r.messages) ? { messages: r.messages.map(toMessage) } : {}),
     ...(typeof r.messageCount === "number" && Number.isFinite(r.messageCount)
       ? { messageCount: r.messageCount }
@@ -313,8 +313,8 @@ export function listBranches(): Promise<Branch[]> {
   return req<unknown[]>("/api/branches").then((list) => list.map(toBranch));
 }
 
-// 建项目筐：POST /api/branches {title?,path?}（只建筐+落盘，不跑 loop）。
-// path 为空=临时会话（空标题后端取“临时会话”）；非空须绝对路径已存在目录，否则 400；
+// 建 Branch：POST /api/branches {title?,path?}（只建 Branch+落盘，不跑 loop）。
+// path 为空=临时 Branch（空标题后端取“临时 Branch”）；非空须绝对路径已存在目录，否则 400；
 // 空标题且已绑定取 path Base。
 export function createBranch(input: { title?: string; path?: string }): Promise<Branch> {
   const body: Record<string, unknown> = {};
@@ -326,7 +326,7 @@ export function createBranch(input: { title?: string; path?: string }): Promise<
   }).then(toBranch);
 }
 
-// 删项目筐：DELETE /api/branches/{branchId}，级联删筐下整棵子树（先子后父逐条 thread.deleted + 末条 branch.deleted）。
+// 删 Branch：DELETE /api/branches/{branchId}，级联删 Branch 下整棵子树（先子后父逐条 thread.deleted + 末条 branch.deleted）。
 // 跑中禁删（后端 409），调用方展示 {error} 原文。
 export function deleteBranch(id: string): Promise<void> {
   return req<void>(`/api/branches/${encodeURIComponent(id)}`, {
@@ -334,9 +334,9 @@ export function deleteBranch(id: string): Promise<void> {
   });
 }
 
-// 筐下建 Thread：POST /api/branches/{branchId}/threads {title?,providerId?,model?}。
+// Branch 下建 Thread：POST /api/branches/{branchId}/threads {title?,providerId?,model?}。
 // 空标题后端回退占位（首轮成功后自动改写）；provider 别名已作废，只认 providerId。
-// 无 workspaces 入参：工作区后端从 Branch 快照派生（空筐兜底 /tmp/tree）。
+// 无 workspaces 入参：工作区后端从 Branch 快照派生（空 Branch兜底 /tmp/tree）。
 export function createThread(
   branchId: string,
   input: {
@@ -362,14 +362,14 @@ export function getThread(id: string): Promise<Thread> {
   return req<unknown>(`/api/threads/${encodeURIComponent(id)}`).then(toThread);
 }
 
-// 筐下摘要列表：主+子摘要（含 messageCount，无 messages/children/summary/draft），前端长期持有形态。
+// Branch 下摘要列表：主+子摘要（含 messageCount，无 messages/children/summary/draft），前端长期持有形态。
 export function listBranchThreads(branchId: string): Promise<Thread[]> {
   return req<unknown[]>(`/api/branches/${encodeURIComponent(branchId)}/threads`).then((list) =>
     list.map(toThread),
   );
 }
 
-// 底栏 git 一眼状态：GET /api/threads/{id}/git（workdir 服务端从 session 取，不信任前端 path）。
+// 底栏 git 一眼状态：GET /api/threads/{id}/git（workdir 服务端从 Thread 取，不信任前端 path）。
 // 非 git 仓回 {isGit:false}（200，前端隐藏该段）；thread 不存在抛 404 原文。
 function toGitStatus(raw: unknown): GitStatusInfo {
   const r = asRecord(raw);
@@ -623,7 +623,7 @@ export function switchProvider(id: string, model?: string): Promise<ProviderInfo
   });
 }
 
-// 更新会话显式模型绑定：PUT /api/threads/{id}/provider {providerId,model,thinkingEffort?}。
+// 更新 Thread 显式模型绑定：PUT /api/threads/{id}/provider {providerId,model,thinkingEffort?}。
 // thinkingEffort 未传=不动、""=清除回自动；调用方须三字段一起传。失败抛后端 {error} 原文。
 export function setThreadProvider(id: string, providerId: string, model: string, thinkingEffort?: string): Promise<Thread> {
   const body: Record<string, unknown> = { providerId, model };

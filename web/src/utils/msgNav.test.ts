@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Block, Message } from "../types";
 import { buildMsgNavItems } from "./msgNav";
 
-// 回归：子会话回调落盘为 user + done 单块消息，splitSegs 照样给它切一段，
+// 回归：SubThread 回调落盘为 user + done 单块消息，splitSegs 照样给它切一段，
 // 目录若只认 Role=user 就会给每条回调多加一条，label 取不到 text 只能回退「图片消息」
 //（截图现场：一串“图片消息”混在真用户发言之间）。
 function blk(p: Partial<Block>): Block {
@@ -13,20 +13,20 @@ const assistant = (blocks: Block[] = []): Message => ({
   Role: "assistant",
   Blocks: blocks.length ? blocks : [blk({ Kind: "text", Text: "好的" })],
 });
-// 子会话回调原文（backend BuildWakeCompleted 形状）：首行是完成提示，全文供模型消费、展示层只取首行。
+// SubThread 回调原文（backend BuildWakeCompleted 形状）：首行是完成提示，全文供模型消费、展示层只取首行。
 const doneUser = (child: string): Message =>
   user([
     blk({
       Kind: "done",
       Name: child,
-      Text: `Sub-session ${child} (子任务) completed\n<subThreadResult id="${child}" status="completed">\n做完了\n</subThreadResult>`,
+      Text: `SubThread ${child} (子任务) completed\n<subThreadResult id="${child}" status="completed">\n做完了\n</subThreadResult>`,
     }),
   ]);
 
 describe("buildMsgNavItems", () => {
-  test("子会话回调（user+done 单块）不进目录，真用户发言一条不少", () => {
+  test("SubThread 回调（user+done 单块）不进目录，真用户发言一条不少", () => {
     const msgs: Message[] = [
-      user([blk({ Text: "我觉得我的项目里这个stream block有问题" })]),
+      user([blk({ Text: "我觉得我的仓库里这个stream block有问题" })]),
       assistant(),
       doneUser("th_177"),
       assistant(),
@@ -37,7 +37,7 @@ describe("buildMsgNavItems", () => {
     ];
     const items = buildMsgNavItems(msgs);
     expect(items.map((it) => it.label)).toEqual([
-      "我觉得我的项目里这个stream blo…",
+      "我觉得我的仓库里这个stream blo…",
       "请你帮我提交一下代码变更。",
       "请继续推进",
     ]);
@@ -59,7 +59,7 @@ describe("buildMsgNavItems", () => {
     ]);
   });
 
-  test("派发指令（user+dispatch 单块，子会话首条）不进目录", () => {
+  test("派发指令（user+dispatch 单块，SubThread 首条）不进目录", () => {
     const msgs: Message[] = [
       user([blk({ Kind: "dispatch", Text: "实现某某功能" })]),
       assistant(),
@@ -70,7 +70,7 @@ describe("buildMsgNavItems", () => {
   test("只有空白 text 块的消息不进目录；失败回调（done）同样不进", () => {
     const msgs: Message[] = [
       user([blk({ Text: "  \n " })]),
-      user([blk({ Kind: "done", Name: "th_9", Text: "Sub-session th_9 (x) failed\nboom" })]),
+      user([blk({ Kind: "done", Name: "th_9", Text: "SubThread th_9 (x) failed\nboom" })]),
       user([blk({ Text: "真发言" })]),
     ];
     expect(buildMsgNavItems(msgs).map((it) => it.label)).toEqual(["真发言"]);

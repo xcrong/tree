@@ -5,11 +5,11 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/prompt"
-	"github.com/xcrong/tree/internal/session"
 )
 
-// ListCommands 列该会话工作区的可用斜杠命令（供 /api 补全与错误提示）。
+// ListCommands 列该Thread工作区的可用斜杠命令（供 /api 补全与错误提示）。
 // 不存在回中文错（404 口径），与 GetThread 同语义。
 func (e *Engine) ListCommands(threadID string) ([]prompt.Command, error) {
 	e.mu.Lock()
@@ -25,7 +25,7 @@ func (e *Engine) ListCommands(threadID string) ([]prompt.Command, error) {
 
 // expandSlashInputs 若首个非空 text 块是 /name 则展开成命令全文（args 拼入）。
 // 调用方须持有 e.mu；未知命令回 400 中文错（含可用列表），非斜杠原样返回。
-func (e *Engine) expandSlashInputs(ws []session.Workspace, inputs []BlockInput) ([]BlockInput, error) {
+func (e *Engine) expandSlashInputs(ws []domain.Workspace, inputs []BlockInput) ([]BlockInput, error) {
 	idx := -1
 	for i, in := range inputs {
 		if in.Kind != "text" {

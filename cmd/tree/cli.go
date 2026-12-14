@@ -122,7 +122,7 @@ func newRootCmd() *cobra.Command {
 		Short: "TreeAgent — 浏览器里的 agent harness",
 		Long: `tree web   启动 Web 服务（无托盘），加 --open 自动开浏览器。
 tree tray  启动桌面托盘 + Web 服务，不主动打开浏览器，点托盘图标进入。
-tree open <path>  新建 Branch 并绑定项目目录（无头服务器用）。
+tree open <path>  新建 Branch 并绑定目录（无头服务器用）。
 
 裸运行 tree 等同 tree tray（--tray=false 时等同 tree web），保留旧行为。`,
 		Version:       version.String(),

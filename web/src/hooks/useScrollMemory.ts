@@ -6,9 +6,9 @@ import { log } from "../log";
 // 此处只 re-export 兼容既有 importer，恢复算法本身仍只认这个值。
 export { BOTTOM_GAP };
 
-// 阅读位置记忆：刷新 / 切会话后回到上次看到的位置。
-// 原本只有「选中哪个会话」被持久化（tree.selectedThreadId），滚动位置一律从 0 开始 ——
-// 于是刷新就跳回开头。这里把每个会话的滚动位置落 localStorage，并在内容到齐后恢复。
+// 阅读位置记忆：刷新 / 切 Thread 后回到上次看到的位置。
+// 原本只有「选中哪个Thread」被持久化（tree.selectedThreadId），滚动位置一律从 0 开始 ——
+// 于是刷新就跳回开头。这里把每个Thread的滚动位置落 localStorage，并在内容到齐后恢复。
 //
 // 两条口径（两者同时记录，按场景二选一）：
 // - gap = 距底距离。gap <= BOTTOM_GAP 视为「贴底」：刷新后按新高度重贴，
@@ -16,7 +16,7 @@ export { BOTTOM_GAP };
 // - top = 绝对滚动位置。用户停在历史中间时用它：内容只在尾部增长，绝对位置稳定，
 //   刷新后原样回到那一屏，不被「重贴底」拽走。
 //
-// 恢复窗口：历史是异步分片到齐的（boot 首帧只有空态，随后 setThreads 全量，子会话还要二次拉取），
+// 恢复窗口：历史是异步分片到齐的（boot 首帧只有空态，随后 setThreads 全量，SubThread 还要二次拉取），
 // 单次恢复会被内容变高 clamp 掉，所以窗口内用 MutationObserver + rAF 持续校正；
 // 用户一动手（滚轮/触摸/按下/按键）立即让位，窗口超时兜底。
 export interface ScrollMemo {
@@ -25,7 +25,7 @@ export interface ScrollMemo {
   at: number; // 最近一次写入时间（LRU 裁剪用）
 }
 
-// 恢复落位：无记忆到底（新会话直接贴底，与手动滚到底同位，LiveMarkdown 的 gap<=160 跟随判定继续成立）、
+// 恢复落位：无记忆到底（新 Thread 直接贴底，与手动滚到底同位，LiveMarkdown 的 gap<=160 跟随判定继续成立）、
 // 贴底按 gap 重贴、停在历史中间按绝对 top 并 clamp 到当前上限。
 export function restoreScrollTop(memo: ScrollMemo | undefined, max: number): number {
   if (!memo) return max;
@@ -34,7 +34,7 @@ export function restoreScrollTop(memo: ScrollMemo | undefined, max: number): num
 }
 
 // 恢复槽位：不在 Thread Tab 时 .scroll 已连同 BlockStream 一起卸载，切回是全新节点（scrollTop=0）。
-// 只认 threadId 变化的话，切去终端/改动 Tab 再切回同会话不会重跑恢复，位置就停在开头；
+// 只认 threadId 变化的话，切去终端/改动 Tab 再切回同一 Thread 不会重跑恢复，位置就停在开头；
 // 故槽位随在场切换在 id 与 "" 间往返，回来时必然重跑恢复落回离开位置。
 export function scrollSlot(threadId: string, active: boolean): string {
   return active ? threadId : "";
@@ -42,7 +42,7 @@ export function scrollSlot(threadId: string, active: boolean): string {
 
 const KEY = "tree.scrollMemory";
 const MAX_ENTRIES = 200;
-// 内容分片到齐（首屏 fan-out + 子会话二次拉取）都在此之内；超时后不再校正。
+// 内容分片到齐（首屏 fan-out + SubThread 二次拉取）都在此之内；超时后不再校正。
 const RESTORE_WINDOW_MS = 5000;
 // 用户主动交互即停止校正：滚轮/触摸/指针按下（含拖滚动条、点输入位）/按键翻页。
 const USER_INPUT_EVENTS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
@@ -74,7 +74,7 @@ function readAll(): Record<string, ScrollMemo> {
     return (cache = out);
   } catch (e) {
     log.warn("scroll_memory.load_failed", "滚动位置读取失败，退化为仅内存", e);
-    // 无痕/禁用存储：退化为仅内存（本次会话内仍可记忆）
+    // 无痕/禁用存储：退化为仅内存（本次运行内仍可记忆）
     return (cache = {});
   }
 }
@@ -106,7 +106,7 @@ export function rememberScroll(threadId: string, top: number, gap: number) {
   writeAll(prune(all));
 }
 
-// 会话删除时清位（级联删整棵子树，逐 id 传）。
+// Thread删除时清位（级联删整棵子树，逐 id 传）。
 export function forgetScroll(ids: Iterable<string>) {
   const all = { ...readAll() };
   let changed = false;
@@ -150,7 +150,7 @@ export function useScrollMemory(
   }, [slot, scrollerRef]);
 
   // 恢复：槽位变化即进入恢复窗口，内容每长高一次就重新对齐一次。
-  // 用 useLayoutEffect：commit 后、paint 前落位，切会话不会闪一帧顶部。
+  // 用 useLayoutEffect：commit 后、paint 前落位，切 Thread 不会闪一帧顶部。
   useLayoutEffect(() => {
     const el = scrollerRef.current;
     if (!el || !slot) return;

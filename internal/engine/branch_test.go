@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/tools"
 	"github.com/xcrong/tree/internal/transport"
 )
@@ -22,15 +22,15 @@ func TestDeleteSubThread(t *testing.T) {
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
 	ctx := context.Background()
-	m := e.CreateThread(ctx, "main", []session.Workspace{{Path: dir}})
-	c, _, err := e.SpawnSubThread(ctx, m.ID, "子", "做点事", session.KindWorker)
+	m := e.CreateThread(ctx, "main", []domain.Workspace{{Path: dir}})
+	c, _, err := e.SpawnSubThread(ctx, m.ID, "子", "做点事", domain.KindWorker)
 	if err != nil {
 		t.Fatalf("spawn 失败: %v", err)
 	}
 	// 子自动启动：等终态后再删（跑中禁删与 Prompt 同口径）。
-	waitSub(t, e, c.ID, session.StatusSucceeded, 10*time.Second)
+	waitSub(t, e, c.ID, domain.StatusSucceeded, 10*time.Second)
 	// 成功态先于 runLoop 返回（wakeParent 与 running 清理在 return/defer 才做）：
-	// 等子会话完全闲置再删，否则 TryLock/running 双检 flake（见 TestDeleteThreadCascade 同口径）。
+	// 等SubThread完全闲置再删，否则 TryLock/running 双检 flake（见 TestDeleteThreadCascade 同口径）。
 	deadIdle := time.Now().Add(10 * time.Second)
 	for {
 		e.mu.Lock()
@@ -42,12 +42,12 @@ func TestDeleteSubThread(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadIdle) {
-			t.Fatalf("子会话未闲置，无法删")
+			t.Fatalf("SubThread未闲置，无法删")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	if _, err := os.Stat(filepath.Join(dir, c.ID, "thread.jsonl")); err != nil {
-		t.Fatalf("子会话应已落盘: %v", err)
+		t.Fatalf("SubThread应已落盘: %v", err)
 	}
 	if err := e.DeleteSubThread(c.ID); err != nil {
 		t.Fatalf("删叶子失败: %v", err)
@@ -69,7 +69,7 @@ func TestDeleteSubThread(t *testing.T) {
 	}
 	// 子成功会 wakeParent 唤起父的新 turn：等父也终态再返回，
 	// 否则后台落盘与 TempDir 清理竞态（cleanup unlinkat flake）。
-	waitThread(t, e, m.ID, session.StatusSucceeded, 10*time.Second)
+	waitThread(t, e, m.ID, domain.StatusSucceeded, 10*time.Second)
 }
 
 // TestDeleteThreadCascade 删父级联删整棵：子 map/文件都不在（先子后父各发一条 deleted）；
@@ -81,14 +81,14 @@ func TestDeleteThreadCascade(t *testing.T) {
 	e.SetStoreDir(dir)
 	ctx := context.Background()
 	m := e.CreateThread(ctx, "main", nil)
-	c, _, err := e.SpawnSubThread(ctx, m.ID, "子", "做点事", session.KindWorker)
+	c, _, err := e.SpawnSubThread(ctx, m.ID, "子", "做点事", domain.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// 子自动启动：等终态后再删（跑中整单拒，与 Prompt 同口径）。
 	// 子成功后 wakeParent 会唤醒父跑新 turn，需等父也终态，否则父 running 导致整单拒。
-	waitSub(t, e, c.ID, session.StatusSucceeded, 10*time.Second)
-	waitThread(t, e, m.ID, session.StatusSucceeded, 10*time.Second)
+	waitSub(t, e, c.ID, domain.StatusSucceeded, 10*time.Second)
+	waitThread(t, e, m.ID, domain.StatusSucceeded, 10*time.Second)
 	// runLoop 先置 succeeded 再放锁/清 running，需等闲置再删，否则 TryLock flake。
 	dead := time.Now().Add(10 * time.Second)
 	for {
@@ -107,10 +107,10 @@ func TestDeleteThreadCascade(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if _, err := os.Stat(filepath.Join(dir, m.ID, "thread.jsonl")); err != nil {
-		t.Fatalf("父会话应已落盘: %v", err)
+		t.Fatalf("父Thread应已落盘: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, c.ID, "thread.jsonl")); err != nil {
-		t.Fatalf("子会话应已落盘: %v", err)
+		t.Fatalf("SubThread应已落盘: %v", err)
 	}
 	sub := bus.Subscribe()
 	if err := e.DeleteThread(m.ID); err != nil {
@@ -129,7 +129,7 @@ func TestDeleteThreadCascade(t *testing.T) {
 		t.Fatalf("子文件应没了: %v", err)
 	}
 	// 文件幂等：不存在视为已删。
-	if err := session.DeleteThreadDir(dir, c.ID); err != nil {
+	if err := domain.DeleteThreadDir(dir, c.ID); err != nil {
 		t.Fatalf("文件幂等应 nil: %v", err)
 	}
 	// 事件先子后父。
@@ -153,20 +153,20 @@ func TestDeleteThreadCascade(t *testing.T) {
 	}
 }
 
-// TestDeleteThreadRejectsWhenSubtreeRunning 子树中有 running 会话时整单拒绝（直接置标记构造，不起真 runLoop）；父子都在。
+// TestDeleteThreadRejectsWhenSubtreeRunning 子树中有 running Thread时整单拒绝（直接置标记构造，不起真 runLoop）；父子都在。
 func TestDeleteThreadRejectsWhenSubtreeRunning(t *testing.T) {
 	dir := t.TempDir()
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
 	ctx := context.Background()
 	m := e.CreateThread(ctx, "main", nil)
-	c, _, err := e.SpawnSubThread(ctx, m.ID, "子", "做点事", session.KindWorker)
+	c, _, err := e.SpawnSubThread(ctx, m.ID, "子", "做点事", domain.KindWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitSub(t, e, c.ID, session.StatusSucceeded, 10*time.Second)
+	waitSub(t, e, c.ID, domain.StatusSucceeded, 10*time.Second)
 	// 子成功后 wakeParent 会唤醒父，需等父终态且闲置后再构造子树 running，否则父自带 running/持锁干扰断言。
-	waitThread(t, e, m.ID, session.StatusSucceeded, 10*time.Second)
+	waitThread(t, e, m.ID, domain.StatusSucceeded, 10*time.Second)
 	dead := time.Now().Add(10 * time.Second)
 	for {
 		e.mu.Lock()
@@ -217,13 +217,13 @@ func TestArchiveThread(t *testing.T) {
 	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
 	ctx := context.Background()
-	_ = e.CreateThread(ctx, "main", []session.Workspace{{Path: dir}})
+	_ = e.CreateThread(ctx, "main", []domain.Workspace{{Path: dir}})
 	th := e.CreateThread(ctx, "b", nil)
 	if err := e.ArchiveThread(th.ID, true); err != nil {
 		t.Fatalf("归档失败: %v", err)
 	}
 	got, _ := e.GetThread(th.ID)
-	if got.Status != session.StatusArchived {
+	if got.Status != domain.StatusArchived {
 		t.Fatalf("状态应为 archived，实际 %s", got.Status)
 	}
 	if _, err := os.Stat(filepath.Join(dir, th.ID, "thread.jsonl")); err != nil {
@@ -232,7 +232,7 @@ func TestArchiveThread(t *testing.T) {
 	if _, err := e.Prompt(ctx, th.ID, "再来"); err == nil || !strings.Contains(err.Error(), "归档") {
 		t.Fatalf("归档后 Prompt 应禁，实际 err=%v", err)
 	}
-	if _, _, err := e.SpawnSubThread(ctx, th.ID, "子", "做点事", session.KindWorker); err == nil {
+	if _, _, err := e.SpawnSubThread(ctx, th.ID, "子", "做点事", domain.KindWorker); err == nil {
 		t.Fatal("归档后开子应禁")
 	}
 	if err := e.Revert(th.ID, 0); err == nil {
@@ -244,7 +244,7 @@ func TestArchiveThread(t *testing.T) {
 	if err := e.ArchiveThread(th.ID, false); err != nil {
 		t.Fatalf("取消归档失败: %v", err)
 	}
-	if got, _ := e.GetThread(th.ID); got.Status != session.StatusPending {
+	if got, _ := e.GetThread(th.ID); got.Status != domain.StatusPending {
 		t.Fatalf("取消后应回 pending，实际 %s", got.Status)
 	}
 	if err := e.ArchiveThread("th_404", true); err == nil {
@@ -273,7 +273,7 @@ func TestArchiveThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	got3, ok := e3.GetThread(th.ID)
-	if !ok || got3.Status != session.StatusArchived {
+	if !ok || got3.Status != domain.StatusArchived {
 		t.Fatalf("全量应含 archived %s: %+v %v", th.ID, got3, ok)
 	}
 	if n := len(e3.ListThreads(true)); n < len(e2.ListThreads(false))+1 {
@@ -281,12 +281,12 @@ func TestArchiveThread(t *testing.T) {
 	}
 }
 
-// TestArchiveSubThread 归档子会话：状态翻转，Prompt 禁发，取消后可发。
+// TestArchiveSubThread 归档SubThread：状态翻转，Prompt 禁发，取消后可发。
 func TestArchiveSubThread(t *testing.T) {
 	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
 	ctx := context.Background()
-	m := e.CreateThread(ctx, "main", []session.Workspace{{Path: t.TempDir()}})
-	c, _, err := e.SpawnSubThread(ctx, m.ID, "子", "做点事", session.KindWorker)
+	m := e.CreateThread(ctx, "main", []domain.Workspace{{Path: t.TempDir()}})
+	c, _, err := e.SpawnSubThread(ctx, m.ID, "子", "做点事", domain.KindWorker)
 	if err == nil {
 		// 裸 Engine 无 provider，子启动即失败终态，建本身应成功。
 		_ = c
@@ -300,13 +300,13 @@ func TestArchiveSubThread(t *testing.T) {
 	}
 	e.mu.Unlock()
 	if subID == "" {
-		t.Fatal("子会话应在 map 中")
+		t.Fatal("SubThread应在 map 中")
 	}
 	if err := e.ArchiveSubThread(subID, true); err != nil {
-		t.Fatalf("归档子会话失败: %v", err)
+		t.Fatalf("归档SubThread失败: %v", err)
 	}
 	if _, err := e.Prompt(ctx, subID, "再来"); err == nil || !strings.Contains(err.Error(), "归档") {
-		t.Fatalf("归档后子会话 Prompt 应禁，实际 err=%v", err)
+		t.Fatalf("归档后SubThread Prompt 应禁，实际 err=%v", err)
 	}
 	if err := e.ArchiveSubThread(subID, false); err != nil {
 		t.Fatalf("取消归档失败: %v", err)
@@ -316,26 +316,26 @@ func TestArchiveSubThread(t *testing.T) {
 	}
 }
 
-// TestArchiveThreadCascadesSubThreads 归档主会话级联归档其子会话：
-// 不级联则父在侧栏隐藏后，子会话的 parentThreadId 找不到父，会被当顶层孤儿行漏出来。
-// 取消归档把子树里 archived 的会话一并解封回 pending。
+// TestArchiveThreadCascadesSubThreads 归档Thread级联归档其SubThread：
+// 不级联则父在侧栏隐藏后，SubThread的 parentThreadId 找不到父，会被当顶层孤儿行漏出来。
+// 取消归档把子树里 archived 的Thread一并解封回 pending。
 func TestArchiveThreadCascadesSubThreads(t *testing.T) {
 	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
 	ctx := context.Background()
-	m := e.CreateThread(ctx, "main", []session.Workspace{{Path: t.TempDir()}})
+	m := e.CreateThread(ctx, "main", []domain.Workspace{{Path: t.TempDir()}})
 	// 裸 Engine 无 provider，子启动即失败终态；建本身应成功。
-	_, _, _ = e.SpawnSubThread(ctx, m.ID, "子", "做点事", session.KindWorker)
+	_, _, _ = e.SpawnSubThread(ctx, m.ID, "子", "做点事", domain.KindWorker)
 	got, _ := e.GetThread(m.ID)
 	if len(got.Children) != 1 {
-		t.Fatalf("父应有 1 个子会话，实际 %v", got.Children)
+		t.Fatalf("父应有 1 个SubThread，实际 %v", got.Children)
 	}
 	subID := got.Children[0]
 	if err := e.ArchiveThread(m.ID, true); err != nil {
 		t.Fatalf("归档失败: %v", err)
 	}
 	sub, ok := e.GetSubThread(subID)
-	if !ok || sub.Status != session.StatusArchived {
-		t.Fatalf("父归档应级联归档子会话 %s，实际 %+v %v", subID, sub, ok)
+	if !ok || sub.Status != domain.StatusArchived {
+		t.Fatalf("父归档应级联归档SubThread %s，实际 %+v %v", subID, sub, ok)
 	}
 	if err := e.ArchiveThread(m.ID, true); err != nil {
 		t.Fatalf("重复归档应幂等 nil: %v", err)
@@ -343,12 +343,12 @@ func TestArchiveThreadCascadesSubThreads(t *testing.T) {
 	if err := e.ArchiveThread(m.ID, false); err != nil {
 		t.Fatalf("取消归档失败: %v", err)
 	}
-	if sub, _ := e.GetSubThread(subID); sub.Status != session.StatusPending {
-		t.Fatalf("取消归档应级联解封子会话，实际 %s", sub.Status)
+	if sub, _ := e.GetSubThread(subID); sub.Status != domain.StatusPending {
+		t.Fatalf("取消归档应级联解封SubThread，实际 %s", sub.Status)
 	}
 }
 
-// TestArchiveKeepsArchivedAfterRun 归档封存：跑中会话被归档后，
+// TestArchiveKeepsArchivedAfterRun 归档封存：跑中Thread被归档后，
 // runLoop 尾态（cancelled）不得覆盖 archived。
 func TestArchiveKeepsArchivedAfterRun(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -357,7 +357,7 @@ func TestArchiveKeepsArchivedAfterRun(t *testing.T) {
 	}))
 	defer srv.Close()
 	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), transport.NewEventBus(), tools.NewRegistry())
-	th := e.CreateThread(context.Background(), "慢任务", []session.Workspace{{Path: t.TempDir()}})
+	th := e.CreateThread(context.Background(), "慢任务", []domain.Workspace{{Path: t.TempDir()}})
 	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +372,7 @@ func TestArchiveKeepsArchivedAfterRun(t *testing.T) {
 		running := e.running[th.ID]
 		e.mu.Unlock()
 		if !running {
-			if got.Status != session.StatusArchived {
+			if got.Status != domain.StatusArchived {
 				t.Fatalf("跑完后状态应仍为 archived，实际 %s", got.Status)
 			}
 			return

@@ -12,10 +12,10 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/engine"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/transport"
 )
 
@@ -111,7 +111,7 @@ func pickAndBuild(cp providers.CustomProvider, model, fallback string) (provider
 }
 
 // activateLocked 热切换运行时快照并失效引擎缓存（调用方须持有 c.mu）：
-// swap 只换快照不断事件泵，失效缓存让绑定会话下次解析走新对象。
+// swap 只换快照不断事件泵，失效缓存让绑定 Thread 下次解析走新对象。
 // 落盘失败的回滚仍由各调用点在 saveLocked 失败时自行处理，本助手只管成功后半段。
 func (c *ProviderCtl) activateLocked(built providers.Provider, id string) {
 	c.swap(built)
@@ -149,7 +149,7 @@ func (c *ProviderCtl) SwitchProvider(id, model string) (transport.ProviderInfo, 
 		c.defaultProvider, c.defaultModel = prevProvider, prevModel
 		return transport.ProviderInfo{}, serr
 	}
-	// 主会话绑定（ProviderID 非空）清缓存后重建走配置钉死模型；无绑定主会话直接走快照。
+	// Thread 绑定（ProviderID 非空）清缓存后重建走配置钉死模型；无绑定 Thread 直接走快照。
 	c.activateLocked(built, cp.ID)
 	slog.Info("供应商已切换", "info", cp.Redacted(), "saved", c.cfgPath)
 	c.current, c.model = cp.ID, cp.Model
@@ -226,9 +226,9 @@ func (c *ProviderCtl) syncEngineKindDefaultsLocked() {
 	if c.eng == nil {
 		return
 	}
-	m := make(map[session.ThreadKind]engine.ProviderRef, len(c.kindDefaults))
+	m := make(map[domain.ThreadKind]engine.ProviderRef, len(c.kindDefaults))
 	for k, v := range c.kindDefaults {
-		m[session.ThreadKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model, ThinkingEffort: v.ThinkingEffort}
+		m[domain.ThreadKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model, ThinkingEffort: v.ThinkingEffort}
 	}
 	c.eng.SetKindProviderDefaults(m)
 }

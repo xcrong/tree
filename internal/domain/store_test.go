@@ -1,4 +1,4 @@
-package session
+package domain
 
 import (
 	"encoding/json"
@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// 保存辅助：meta + 全量消息一次落盘（新会话初始化口径）。
+// 保存辅助：meta + 全量消息一次落盘（新Thread初始化口径）。
 func saveFull(t *testing.T, dir string, th Thread) {
 	t.Helper()
 	if err := SaveThreadMeta(dir, th); err != nil {
@@ -47,8 +47,8 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	}
 	for _, id := range []string{"th_10", "th_2", "th_9"} {
 		th := mkThread(id)
-		// th_9 自环脏边：LoadAll 应剪掉（th_9 指向自身，不在子会话存在集里）。
-		// 为让 th_2 保留一条合法边，先落一个 th_9 子会话。
+		// th_9 自环脏边：LoadAll 应剪掉（th_9 指向自身，不在 SubThread 存在集里）。
+		// 为让 th_2 保留一条合法边，先落一个 th_9 SubThread。
 		if id == "th_9" {
 			th.Children = nil
 		}
@@ -57,7 +57,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		}
 		saveFull(t, dir, th)
 	}
-	// 再落一个子会话 th_11，挂到 th_2 下，验证 Children 保留合法边。
+	// 再落一个 SubThread th_11，挂到 th_2 下，验证 Children 保留合法边。
 	sub := SubThread{
 		ID: "th_11", ParentThreadID: "th_2", BranchID: "b1",
 		Kind: KindWorker, Title: "sub-11", Status: StatusSucceeded,
@@ -78,7 +78,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		t.Fatalf("数字序错误: %+v", threads)
 	}
 	if len(subs) != 1 || subs[0].ID != "th_11" {
-		t.Fatalf("子会话回放缺损: %+v", subs)
+		t.Fatalf("SubThread回放缺损: %+v", subs)
 	}
 	b := threads[0]
 	if b.Title != "t-th_2" || b.Summary != "sum-th_2" || b.Verdict != "approve" ||
@@ -93,7 +93,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		t.Fatalf("MaxThreadNum 应为 11")
 	}
 	if subs[0].ParentThreadID != "th_2" || subs[0].Title != "sub-11" {
-		t.Fatalf("子会话字段回放缺损: %+v", subs[0])
+		t.Fatalf("SubThread字段回放缺损: %+v", subs[0])
 	}
 	// 目录布局：th_2/ 下 meta.json + thread.jsonl。
 	mraw, err := os.ReadFile(filepath.Join(dir, "th_2", "meta.json"))
@@ -105,7 +105,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		t.Fatalf("meta.json 须为合法 JSON: %v", err)
 	}
 	if head["ID"] != "th_2" || head["Title"] != "t-th_2" {
-		t.Fatalf("meta.json 须为会话头: %v", head)
+		t.Fatalf("meta.json 须为 Thread 头: %v", head)
 	}
 	if _, hasMsgs := head["Messages"]; hasMsgs {
 		t.Fatalf("meta.json 不应含 Messages: %v", head)
@@ -190,7 +190,7 @@ func TestLoadSkipsCorrupt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(badDir, "meta.json"), []byte("{not json\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// 半坏目录：meta 合法 + 一行坏消息 + 一行好消息 → 会话保留，好消息保留。
+	// 半坏目录：meta 合法 + 一行坏消息 + 一行好消息 → Thread保留，好消息保留。
 	goodDir := filepath.Join(dir, "th_7")
 	if err := os.MkdirAll(goodDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -218,7 +218,7 @@ func TestLoadSkipsCorrupt(t *testing.T) {
 		t.Fatalf("坏目录不应导致整体失败: %v", err)
 	}
 	if len(subs) != 0 {
-		t.Fatalf("不应有子会话: %+v", subs)
+		t.Fatalf("不应有SubThread: %+v", subs)
 	}
 	if len(threads) != 2 || threads[0].ID != "th_1" || threads[1].ID != "th_7" {
 		t.Fatalf("应剩 th_1 + 半坏 th_7: %+v", threads)
@@ -288,7 +288,7 @@ func TestThreadNum(t *testing.T) {
 }
 
 // TestDeleteThreadDir 删盘目录：删后 LoadAll 见不到；幂等（再删 nil）；
-// 归档会话目录留盘且状态回放。
+// 归档 Thread 目录留盘且状态回放。
 func TestDeleteThreadDir(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "threads")
 	saveFull(t, dir, Thread{ID: "th_1", BranchID: "b1", Title: "a"})
@@ -312,7 +312,7 @@ func TestDeleteThreadDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(threads) != 1 || threads[0].ID != "th_2" || threads[0].Status != StatusArchived {
-		t.Fatalf("归档会话应留盘且状态回放: %+v", threads)
+		t.Fatalf("归档Thread应留盘且状态回放: %+v", threads)
 	}
 }
 
@@ -349,10 +349,10 @@ func TestThinkingEffortMetaRoundTrip(t *testing.T) {
 		t.Fatalf("LoadAll 失败: %v", err)
 	}
 	if len(threads) != 2 || threads[0].ThinkingEffort != "high" || threads[1].ThinkingEffort != "" {
-		t.Fatalf("主会话强度往返/旧盘兼容错误: %+v", threads)
+		t.Fatalf("Thread 强度往返/旧盘兼容错误: %+v", threads)
 	}
 	if len(subs) != 1 || subs[0].ThinkingEffort != "low" {
-		t.Fatalf("子会话强度往返错误: %+v", subs)
+		t.Fatalf("SubThread 强度往返错误: %+v", subs)
 	}
 }
 

@@ -10,15 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/tools"
 	"github.com/xcrong/tree/internal/transport"
 )
 
 // codemodeSetup builds a bare engine on a temp workspace with two readable
 // files and one many-match file, no provider loop started.
-func codemodeSetup(t *testing.T) (*Engine, session.Thread, string) {
+func codemodeSetup(t *testing.T) (*Engine, domain.Thread, string) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello alpha\n"), 0o644); err != nil {
@@ -35,7 +35,7 @@ func codemodeSetup(t *testing.T) (*Engine, session.Thread, string) {
 		t.Fatal(err)
 	}
 	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
-	th := e.CreateThread(context.Background(), "cm", []session.Workspace{{Path: dir}})
+	th := e.CreateThread(context.Background(), "cm", []domain.Workspace{{Path: dir}})
 	return e, th, dir
 }
 
@@ -181,16 +181,16 @@ func TestCodemodeNestedWriteAudited(t *testing.T) {
 	}
 }
 
-// TestCodemodeScoutWriteRejected: scout 子会话嵌套写被执行点拦截且盘未动。
+// TestCodemodeScoutWriteRejected: scout SubThread嵌套写被执行点拦截且盘未动。
 func TestCodemodeScoutWriteRejected(t *testing.T) {
 	e, th, dir := codemodeSetup(t)
 	e.mu.Lock()
-	e.subThreads["th_scoutcm"] = &session.SubThread{
+	e.subThreads["th_scoutcm"] = &domain.SubThread{
 		ID:             "th_scoutcm",
 		ParentThreadID: th.ID,
-		Kind:           session.KindScout,
-		Status:         session.StatusRunning,
-		Workspaces:     []session.Workspace{{Path: dir}},
+		Kind:           domain.KindScout,
+		Status:         domain.StatusRunning,
+		Workspaces:     []domain.Workspace{{Path: dir}},
 	}
 	e.mu.Unlock()
 	res := e.runCodemode(context.Background(), "th_scoutcm", codemodeArgs(t, `await tools.write({path:"scout.txt", content:"nope"});`))

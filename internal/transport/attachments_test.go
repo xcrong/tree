@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 )
 
 // TestPromptBlocksTransport 带图 prompt 进 Messages：上传附件→prompt(blocks)→
@@ -25,13 +25,13 @@ func TestPromptBlocksTransport(t *testing.T) {
 
 	rec := postJSON(t, srv, "/api/branches", `{"title":"p"}`)
 	if rec.Code != 201 {
-		t.Fatalf("建项目码=%d 体=%s", rec.Code, rec.Body.String())
+		t.Fatalf("建 Branch 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
-	var proj map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &proj); err != nil {
+	var branch map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &branch); err != nil {
 		t.Fatal(err)
 	}
-	brID, _ := proj["id"].(string)
+	brID, _ := branch["id"].(string)
 
 	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t"}`)
 	if rec.Code != 201 {
@@ -44,7 +44,7 @@ func TestPromptBlocksTransport(t *testing.T) {
 	thID, _ := created["id"].(string)
 
 	raw := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3}
-	attID, err := session.SaveAttachment(fake.StoreDir(), thID, "image/png", raw)
+	attID, err := domain.SaveAttachment(fake.StoreDir(), thID, "image/png", raw)
 	if err != nil {
 		t.Fatalf("预存附件失败: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestPromptBlocksTransport(t *testing.T) {
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/threads/"+thID, nil))
 	if rec.Code != 200 {
-		t.Fatalf("单会话码=%d 体=%s", rec.Code, rec.Body.String())
+		t.Fatalf("单个 Thread 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
 	var single threadDTO
 	if err := json.Unmarshal(rec.Body.Bytes(), &single); err != nil {
@@ -131,13 +131,13 @@ func TestUploadGetAttachment(t *testing.T) {
 
 	rec := postJSON(t, srv, "/api/branches", `{"title":"p"}`)
 	if rec.Code != 201 {
-		t.Fatalf("建项目码=%d 体=%s", rec.Code, rec.Body.String())
+		t.Fatalf("建 Branch 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
-	var proj map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &proj); err != nil {
+	var branch map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &branch); err != nil {
 		t.Fatal(err)
 	}
-	brID, _ := proj["id"].(string)
+	brID, _ := branch["id"].(string)
 	mkThread := func(title string) string {
 		r := postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"`+title+`"}`)
 		if r.Code != 201 {
@@ -223,7 +223,7 @@ func TestUploadGetAttachment(t *testing.T) {
 		t.Fatalf("跨 thread 读应 404，实际 %d %s", get.Code, get.Body.String())
 	}
 
-	// 非法 ID →400（防 ../ 逃逸经 session 校验）。
+	// 非法 ID →400（防 ../ 逃逸经 domain 包校验）。
 	get = httptest.NewRecorder()
 	h.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/api/threads/"+th1+"/attachments/evil.png", nil))
 	if get.Code != http.StatusBadRequest {
@@ -243,7 +243,7 @@ func TestUploadGetAttachment(t *testing.T) {
 	}
 
 	// 超 5MB →400。
-	big := make([]byte, session.MaxAttachmentBytes+1)
+	big := make([]byte, domain.MaxAttachmentBytes+1)
 	rec = upload(th1, "image", "big.png", "image/png", big)
 	if rec.Code != 400 {
 		t.Fatalf("超限应 400，实际 %d %s", rec.Code, rec.Body.String())

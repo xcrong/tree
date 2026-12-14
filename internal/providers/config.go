@@ -282,7 +282,7 @@ func (c CustomProvider) Build(client *http.Client) (Provider, error) {
 //	provider = "magpie"   # 底栏当前选择，重启恢复
 //	model = "group/great" # 须命中该供应商 model_profiles 的 id
 //
-//	[defaults.kinds.worker] # 子会话工种默认（可选）
+//	[defaults.kinds.worker] # SubThread工种默认（可选）
 //	provider = "magpie"
 //	model = "group/great"
 //	thinking_effort = "high"
@@ -313,7 +313,7 @@ type fileKindDefault struct {
 }
 
 // fileDefaults 是全局当前选择：provider/model 记住底栏最后一次选择（重启恢复），
-// kinds 是子会话工种默认。providers 段不再有 default_model，模型只此一处落盘。
+// kinds 是SubThread工种默认。providers 段不再有 default_model，模型只此一处落盘。
 type fileDefaults struct {
 	Provider string                     `toml:"provider,omitempty"`
 	Model    string                     `toml:"model,omitempty"`
@@ -333,7 +333,7 @@ type ProviderRef struct {
 }
 
 // Config 是完整配置文件（LoadConfigFileFull / SaveConfigFile 共用）。
-// DefaultProvider/DefaultModel 是底栏全局当前选择（重启恢复用）；KindDefaults 为子会话工种默认。
+// DefaultProvider/DefaultModel 是底栏全局当前选择（重启恢复用）；KindDefaults 为SubThread工种默认。
 type Config struct {
 	Providers       []CustomProvider
 	DefaultProvider string

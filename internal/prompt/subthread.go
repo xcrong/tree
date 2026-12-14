@@ -28,17 +28,17 @@ func TruncRunes(s string, n int) string {
 
 // BuildWakeCompleted builds the parent wake message (child success): reposts the full Summary
 // (no truncation, no Diff).
-// First line stays "Sub-session {id} ({title}) completed" for frontend parseDoneLabel and old
+// First line stays "SubThread {id} ({title}) completed" for frontend parseDoneLabel and old
 // assertions, followed by the <subThreadResult> data block and verification instructions
 // (instructions outside the block, so they are not confused with child output).
 func BuildWakeCompleted(childID, childTitle, summary string) string {
-	return fmt.Sprintf("Sub-session %s (%s) completed\n<subThreadResult id=%q status=\"completed\">\n%s\n</subThreadResult>\nThe sub-session has completed your dispatched task. Verify its artifacts with tools and continue the work. Do not reply with only an acknowledgement.",
+	return fmt.Sprintf("SubThread %s (%s) completed\n<subThreadResult id=%q status=\"completed\">\n%s\n</subThreadResult>\nThe SubThread has completed your dispatched task. Verify its artifacts with tools and continue the work. Do not reply with only an acknowledgement.",
 		childID, childTitle, childID, summary)
 }
 
 // BuildWakeFailed builds the parent wake message (child failure): same shape as success,
 // status=failed.
 func BuildWakeFailed(childID, childTitle, errText string) string {
-	return fmt.Sprintf("Sub-session %s (%s) failed\n<subThreadResult id=%q status=\"failed\">\n%s\n</subThreadResult>\nThe sub-session task failed. Review the error and decide to retry or switch plans. Do not reply with only an acknowledgement.",
+	return fmt.Sprintf("SubThread %s (%s) failed\n<subThreadResult id=%q status=\"failed\">\n%s\n</subThreadResult>\nThe SubThread task failed. Review the error and decide to retry or switch plans. Do not reply with only an acknowledgement.",
 		childID, childTitle, childID, errText)
 }

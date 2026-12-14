@@ -15,17 +15,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/prompt"
-	"github.com/xcrong/tree/internal/session"
 )
 
 // fakeStore 是 HTTP 层冒烟用的内存 ThreadStore：
 // 只仿 Engine 的拒绝口径（不存在/已归档/串行），不跑 runLoop。
 type fakeStore struct {
 	mu         sync.Mutex
-	branches   map[string]*session.Branch
-	threads    map[string]*session.Thread
-	subs       map[string]*session.SubThread
+	branches   map[string]*domain.Branch
+	threads    map[string]*domain.Thread
+	subs       map[string]*domain.SubThread
 	bseq       int
 	tseq       int
 	bus        *EventBus
@@ -35,9 +35,9 @@ type fakeStore struct {
 
 func newFakeStore(bus *EventBus) *fakeStore {
 	return &fakeStore{
-		branches: map[string]*session.Branch{},
-		threads:  map[string]*session.Thread{},
-		subs:     map[string]*session.SubThread{},
+		branches: map[string]*domain.Branch{},
+		threads:  map[string]*domain.Thread{},
+		subs:     map[string]*domain.SubThread{},
 		bus:      bus,
 	}
 }
@@ -52,23 +52,23 @@ func (f *fakeStore) nextThreadID() string {
 	return fmt.Sprintf("th_%d", f.tseq)
 }
 
-func (f *fakeStore) CreateBranch(_ context.Context, title string, ws []session.Workspace) (session.Branch, error) {
+func (f *fakeStore) CreateBranch(_ context.Context, title string, ws []domain.Workspace) (domain.Branch, error) {
 	if len(ws) > 1 {
-		return session.Branch{}, fmt.Errorf("Branch 只绑定单个文件夹，实际 %d 个", len(ws))
+		return domain.Branch{}, fmt.Errorf("Branch 只绑定单个文件夹，实际 %d 个", len(ws))
 	}
 	if len(ws) == 1 {
 		if ws[0].Path == "" {
-			return session.Branch{}, fmt.Errorf("工作区 0 Path 为空")
+			return domain.Branch{}, fmt.Errorf("工作区 0 Path 为空")
 		}
 		if !filepath.IsAbs(ws[0].Path) {
-			return session.Branch{}, fmt.Errorf("工作区 0 Path 须为绝对路径：%q", ws[0].Path)
+			return domain.Branch{}, fmt.Errorf("工作区 0 Path 须为绝对路径：%q", ws[0].Path)
 		}
 		fi, err := os.Stat(ws[0].Path)
 		if err != nil {
-			return session.Branch{}, fmt.Errorf("工作区 Path 须指向已存在的目录：%q: %v", ws[0].Path, err)
+			return domain.Branch{}, fmt.Errorf("工作区 Path 须指向已存在的目录：%q: %v", ws[0].Path, err)
 		}
 		if !fi.IsDir() {
-			return session.Branch{}, fmt.Errorf("工作区 Path 须为目录：%q", ws[0].Path)
+			return domain.Branch{}, fmt.Errorf("工作区 Path 须为目录：%q", ws[0].Path)
 		}
 	}
 	title = strings.TrimSpace(title)
@@ -76,33 +76,33 @@ func (f *fakeStore) CreateBranch(_ context.Context, title string, ws []session.W
 		if len(ws) == 1 {
 			title = filepath.Base(ws[0].Path)
 			if title == "" || title == "." {
-				title = session.TempBranchTitle
+				title = domain.TempBranchTitle
 			}
 		} else {
-			title = session.TempBranchTitle
+			title = domain.TempBranchTitle
 		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	cp := make([]session.Workspace, 0, len(ws))
+	cp := make([]domain.Workspace, 0, len(ws))
 	for _, w := range ws {
-		cp = append(cp, session.Workspace{
+		cp = append(cp, domain.Workspace{
 			Path: w.Path, Repo: w.Repo,
 			Scope:    append([]string(nil), w.Scope...),
 			ReadOnly: w.ReadOnly,
 		})
 	}
-	b := &session.Branch{ID: f.nextBranchID(), Title: title, ThreadIDs: []string{}, Workspaces: cp}
+	b := &domain.Branch{ID: f.nextBranchID(), Title: title, ThreadIDs: []string{}, Workspaces: cp}
 	f.branches[b.ID] = b
 	return *b, nil
 }
 
-func (f *fakeStore) GetBranch(id string) (session.Branch, bool) {
+func (f *fakeStore) GetBranch(id string) (domain.Branch, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	b, ok := f.branches[id]
 	if !ok {
-		return session.Branch{}, false
+		return domain.Branch{}, false
 	}
 	return *b, true
 }
@@ -112,7 +112,7 @@ func (f *fakeStore) DeleteBranch(branchID string) error {
 	defer f.mu.Unlock()
 	b, ok := f.branches[branchID]
 	if !ok {
-		return fmt.Errorf("项目 %s 不存在", branchID)
+		return fmt.Errorf("Branch %s 不存在", branchID)
 	}
 	var roots []string
 	seen := map[string]bool{}
@@ -160,10 +160,10 @@ func (f *fakeStore) DeleteBranch(branchID string) error {
 	return nil
 }
 
-func (f *fakeStore) ListBranches() []session.Branch {
+func (f *fakeStore) ListBranches() []domain.Branch {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := make([]session.Branch, 0, len(f.branches))
+	out := make([]domain.Branch, 0, len(f.branches))
 	for _, b := range f.branches {
 		out = append(out, *b)
 	}
@@ -176,7 +176,7 @@ func (f *fakeStore) AttachThread(branchID, threadID string) error {
 	defer f.mu.Unlock()
 	b, ok := f.branches[branchID]
 	if !ok {
-		return fmt.Errorf("项目 %s 不存在", branchID)
+		return fmt.Errorf("Branch %s 不存在", branchID)
 	}
 	t, ok := f.threads[threadID]
 	if !ok {
@@ -192,25 +192,25 @@ func (f *fakeStore) AttachThread(branchID, threadID string) error {
 	return nil
 }
 
-func (f *fakeStore) CreateThread(_ context.Context, title string, ws []session.Workspace) session.Thread {
+func (f *fakeStore) CreateThread(_ context.Context, title string, ws []domain.Workspace) domain.Thread {
 	return f.CreateThreadWithProvider(context.Background(), title, ws, "", "")
 }
 
-func (f *fakeStore) CreateThreadWithProvider(_ context.Context, title string, ws []session.Workspace, providerID, model string) session.Thread {
+func (f *fakeStore) CreateThreadWithProvider(_ context.Context, title string, ws []domain.Workspace, providerID, model string) domain.Thread {
 	return f.CreateThreadWithProviderEffort(context.Background(), title, ws, providerID, model, "")
 }
 
-func (f *fakeStore) CreateThreadWithProviderEffort(_ context.Context, title string, ws []session.Workspace, providerID, model, thinkingEffort string) session.Thread {
+func (f *fakeStore) CreateThreadWithProviderEffort(_ context.Context, title string, ws []domain.Workspace, providerID, model, thinkingEffort string) domain.Thread {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if strings.TrimSpace(title) == "" {
-		title = session.DefaultThreadTitle
+		title = domain.DefaultThreadTitle
 	} else {
 		title = strings.TrimSpace(title)
 	}
-	t := &session.Thread{
-		ID: f.nextThreadID(), Kind: session.KindWorker,
-		Title: title, Status: session.StatusPending, Workspaces: ws,
+	t := &domain.Thread{
+		ID: f.nextThreadID(), Kind: domain.KindWorker,
+		Title: title, Status: domain.StatusPending, Workspaces: ws,
 		ProviderID: providerID, Model: model,
 		ThinkingEffort: strings.ToLower(strings.TrimSpace(thinkingEffort)),
 	}
@@ -219,50 +219,50 @@ func (f *fakeStore) CreateThreadWithProviderEffort(_ context.Context, title stri
 	return *t
 }
 
-func (f *fakeStore) SpawnSubThread(_ context.Context, threadID, title, task string, kind session.ThreadKind) (session.SubThread, string, error) {
+func (f *fakeStore) SpawnSubThread(_ context.Context, threadID, title, task string, kind domain.ThreadKind) (domain.SubThread, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if strings.TrimSpace(task) == "" {
-		return session.SubThread{}, "", fmt.Errorf("spawn 需要 task 参数")
+		return domain.SubThread{}, "", fmt.Errorf("spawn 需要 task 参数")
 	}
 	p, ok := f.threads[threadID]
 	if !ok {
 		if _, okS := f.subs[threadID]; okS {
-			return session.SubThread{}, "", fmt.Errorf("子会话禁止再开子")
+			return domain.SubThread{}, "", fmt.Errorf("SubThread 禁止再派发 SubThread")
 		}
-		return session.SubThread{}, "", fmt.Errorf("父 Thread %s 不存在", threadID)
+		return domain.SubThread{}, "", fmt.Errorf("父 Thread %s 不存在", threadID)
 	}
-	if p.Status == session.StatusArchived {
-		return session.SubThread{}, "", fmt.Errorf("已归档会话禁止再开子，请先取消归档")
+	if p.Status == domain.StatusArchived {
+		return domain.SubThread{}, "", fmt.Errorf("已归档 Thread 禁止派发 SubThread，请先取消归档")
 	}
 	running := 0
 	for _, cid := range p.Children {
-		if c, ok := f.subs[cid]; ok && c.Status == session.StatusRunning {
+		if c, ok := f.subs[cid]; ok && c.Status == domain.StatusRunning {
 			running++
 		}
 	}
-	if err := session.CheckRunningSubThreadLimit(running); err != nil {
-		return session.SubThread{}, "", err
+	if err := domain.CheckRunningSubThreadLimit(running); err != nil {
+		return domain.SubThread{}, "", err
 	}
 	if kind == "" {
-		kind = session.KindWorker
+		kind = domain.KindWorker
 	}
-	if kind != session.KindWorker && kind != session.KindScout && kind != session.KindReviewer {
-		return session.SubThread{}, "", fmt.Errorf("spawn kind 非法：%q，只允许 worker|scout|reviewer", string(kind))
+	if kind != domain.KindWorker && kind != domain.KindScout && kind != domain.KindReviewer {
+		return domain.SubThread{}, "", fmt.Errorf("spawn kind 非法：%q，只允许 worker|scout|reviewer", string(kind))
 	}
 	tidy := strings.TrimSpace(title)
 	if tidy == "" {
 		tidy = truncSubTitle(task)
 	}
-	child := &session.SubThread{
+	child := &domain.SubThread{
 		ID: f.nextThreadID(), ParentThreadID: threadID, BranchID: p.BranchID,
-		Kind: kind, Title: tidy, Status: session.StatusPending,
-		Workspaces: append([]session.Workspace(nil), p.Workspaces...),
-		Messages: []session.Message{{
-			Role: "user", Blocks: []session.Block{{Kind: "dispatch", Text: task}},
+		Kind: kind, Title: tidy, Status: domain.StatusPending,
+		Workspaces: append([]domain.Workspace(nil), p.Workspaces...),
+		Messages: []domain.Message{{
+			Role: "user", Blocks: []domain.Block{{Kind: "dispatch", Text: task}},
 		}},
 	}
-	if kind != session.KindWorker {
+	if kind != domain.KindWorker {
 		for i := range child.Workspaces {
 			child.Workspaces[i].ReadOnly = true
 		}
@@ -273,11 +273,11 @@ func (f *fakeStore) SpawnSubThread(_ context.Context, threadID, title, task stri
 	return *child, "task_1", nil
 }
 
-// truncSubTitle 按 task 截断 30 rune 作默认子会话标题。
+// truncSubTitle 按 task 截断 30 rune 作默认SubThread 标题。
 func truncSubTitle(task string) string {
 	t := strings.Join(strings.Fields(task), " ")
 	if t == "" {
-		return session.DefaultThreadTitle
+		return domain.DefaultThreadTitle
 	}
 	r := []rune(t)
 	if len(r) > 30 {
@@ -286,36 +286,36 @@ func truncSubTitle(task string) string {
 	return t
 }
 
-func (f *fakeStore) GetThread(id string) (session.Thread, bool) {
+func (f *fakeStore) GetThread(id string) (domain.Thread, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	t, ok := f.threads[id]
 	if !ok {
-		return session.Thread{}, false
+		return domain.Thread{}, false
 	}
 	return *t, true
 }
 
-func (f *fakeStore) GetSubThread(id string) (session.SubThread, bool) {
+func (f *fakeStore) GetSubThread(id string) (domain.SubThread, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s, ok := f.subs[id]
 	if !ok {
-		return session.SubThread{}, false
+		return domain.SubThread{}, false
 	}
 	return *s, true
 }
 
 // ContextUsage 是 fakeStore 满足 ThreadStore 的最小桩：本文件测试不跑容量树。
-func (f *fakeStore) ContextUsage(threadID string) (session.ContextUsage, error) {
+func (f *fakeStore) ContextUsage(threadID string) (domain.ContextUsage, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.threads[threadID]; !ok {
 		if _, ok := f.subs[threadID]; !ok {
-			return session.ContextUsage{}, fmt.Errorf("Thread %s 不存在", threadID)
+			return domain.ContextUsage{}, fmt.Errorf("Thread %s 不存在", threadID)
 		}
 	}
-	return session.ContextUsage{}, nil
+	return domain.ContextUsage{}, nil
 }
 
 // PromptBlocks 仿 engine 口径：按 inputs 文档顺序组块
@@ -323,8 +323,8 @@ func (f *fakeStore) ContextUsage(threadID string) (session.ContextUsage, error) 
 func (f *fakeStore) PromptBlocks(_ context.Context, threadID string, inputs []BlockInput) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	build := func() ([]session.Block, error) {
-		out := make([]session.Block, 0, len(inputs))
+	build := func() ([]domain.Block, error) {
+		out := make([]domain.Block, 0, len(inputs))
 		for _, in := range inputs {
 			switch in.Kind {
 			case "text":
@@ -332,17 +332,17 @@ func (f *fakeStore) PromptBlocks(_ context.Context, threadID string, inputs []Bl
 				if trimmed == "" {
 					continue
 				}
-				out = append(out, session.Block{Kind: "text", Text: trimmed})
+				out = append(out, domain.Block{Kind: "text", Text: trimmed})
 			case "image":
 				attID := strings.TrimSpace(in.ImageID)
 				if attID == "" {
-					return nil, fmt.Errorf("附件图片为空：image 块缺少附件 ID（会话 %s）", threadID)
+					return nil, fmt.Errorf("附件图片为空：image 块缺少附件 ID（Thread %s）", threadID)
 				}
-				_, mime, err := session.OpenAttachment(f.storeDir, threadID, attID)
+				_, mime, err := domain.OpenAttachment(f.storeDir, threadID, attID)
 				if err != nil {
 					return nil, fmt.Errorf("附件图片 %q 读失败: %w", attID, err)
 				}
-				out = append(out, session.Block{Kind: "image", Name: attID, Args: mime})
+				out = append(out, domain.Block{Kind: "image", Name: attID, Args: mime})
 			default:
 				return nil, fmt.Errorf("附件块 kind 非法 %q，仅支持 text/image", in.Kind)
 			}
@@ -353,25 +353,25 @@ func (f *fakeStore) PromptBlocks(_ context.Context, threadID string, inputs []Bl
 		return out, nil
 	}
 	if t, ok := f.threads[threadID]; ok {
-		if t.Status == session.StatusArchived {
+		if t.Status == domain.StatusArchived {
 			return "", fmt.Errorf("Thread %s 已归档，取消归档后可发", threadID)
 		}
 		blocks, err := build()
 		if err != nil {
 			return "", err
 		}
-		t.Messages = append(t.Messages, session.Message{Role: "user", Blocks: blocks})
+		t.Messages = append(t.Messages, domain.Message{Role: "user", Blocks: blocks})
 		return "task_1", nil
 	}
 	if s, ok := f.subs[threadID]; ok {
-		if s.Status == session.StatusArchived {
-			return "", fmt.Errorf("子会话 %s 已归档，取消归档后可发", threadID)
+		if s.Status == domain.StatusArchived {
+			return "", fmt.Errorf("SubThread %s 已归档，取消归档后可发", threadID)
 		}
 		blocks, err := build()
 		if err != nil {
 			return "", err
 		}
-		s.Messages = append(s.Messages, session.Message{Role: "user", Blocks: blocks})
+		s.Messages = append(s.Messages, domain.Message{Role: "user", Blocks: blocks})
 		return "task_1", nil
 	}
 	return "", fmt.Errorf("Thread %s 不存在", threadID)
@@ -405,23 +405,23 @@ func (f *fakeStore) Revert(threadID string, keepMsgs int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if t, ok := f.threads[threadID]; ok {
-		if t.Status == session.StatusArchived {
+		if t.Status == domain.StatusArchived {
 			return fmt.Errorf("Thread %s 已归档，取消归档后可改", threadID)
 		}
 		if keepMsgs < 0 || keepMsgs > len(t.Messages) {
 			return fmt.Errorf("keepMsgs %d 越界", keepMsgs)
 		}
-		t.Messages = append([]session.Message(nil), t.Messages[:keepMsgs]...)
+		t.Messages = append([]domain.Message(nil), t.Messages[:keepMsgs]...)
 		return nil
 	}
 	if s, ok := f.subs[threadID]; ok {
-		if s.Status == session.StatusArchived {
-			return fmt.Errorf("子会话 %s 已归档，取消归档后可改", threadID)
+		if s.Status == domain.StatusArchived {
+			return fmt.Errorf("SubThread %s 已归档，取消归档后可改", threadID)
 		}
 		if keepMsgs < 0 || keepMsgs > len(s.Messages) {
 			return fmt.Errorf("keepMsgs %d 越界", keepMsgs)
 		}
-		s.Messages = append([]session.Message(nil), s.Messages[:keepMsgs]...)
+		s.Messages = append([]domain.Message(nil), s.Messages[:keepMsgs]...)
 		return nil
 	}
 	return fmt.Errorf("Thread %s 不存在", threadID)
@@ -472,7 +472,7 @@ func (f *fakeStore) DeleteSubThread(subID string) error {
 	defer f.mu.Unlock()
 	s, ok := f.subs[subID]
 	if !ok {
-		return fmt.Errorf("子会话 %s 不存在", subID)
+		return fmt.Errorf("SubThread %s 不存在", subID)
 	}
 	parentID := s.ParentThreadID
 	branchID := s.BranchID
@@ -498,9 +498,9 @@ func (f *fakeStore) ArchiveThread(threadID string, archived bool) error {
 		return fmt.Errorf("Thread %s 不存在", threadID)
 	}
 	if archived {
-		t.Status = session.StatusArchived
+		t.Status = domain.StatusArchived
 	} else {
-		t.Status = session.StatusPending
+		t.Status = domain.StatusPending
 	}
 	f.bus.Publish(Event{Type: EventThreadArchived, ThreadID: threadID, BranchID: t.BranchID, Payload: archived})
 	return nil
@@ -511,23 +511,23 @@ func (f *fakeStore) ArchiveSubThread(subID string, archived bool) error {
 	defer f.mu.Unlock()
 	s, ok := f.subs[subID]
 	if !ok {
-		return fmt.Errorf("子会话 %s 不存在", subID)
+		return fmt.Errorf("SubThread %s 不存在", subID)
 	}
 	if archived {
-		s.Status = session.StatusArchived
+		s.Status = domain.StatusArchived
 	} else {
-		s.Status = session.StatusPending
+		s.Status = domain.StatusPending
 	}
 	f.bus.Publish(Event{Type: EventThreadArchived, ThreadID: subID, BranchID: s.BranchID, Payload: archived})
 	return nil
 }
 
-func (f *fakeStore) ListThreads(includeArchived bool) []session.Thread {
+func (f *fakeStore) ListThreads(includeArchived bool) []domain.Thread {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []session.Thread
+	var out []domain.Thread
 	for _, t := range f.threads {
-		if !includeArchived && t.Status == session.StatusArchived {
+		if !includeArchived && t.Status == domain.StatusArchived {
 			continue
 		}
 		out = append(out, *t)
@@ -535,12 +535,12 @@ func (f *fakeStore) ListThreads(includeArchived bool) []session.Thread {
 	return out
 }
 
-func (f *fakeStore) ListSubThreads(includeArchived bool) []session.SubThread {
+func (f *fakeStore) ListSubThreads(includeArchived bool) []domain.SubThread {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []session.SubThread
+	var out []domain.SubThread
 	for _, s := range f.subs {
-		if !includeArchived && s.Status == session.StatusArchived {
+		if !includeArchived && s.Status == domain.StatusArchived {
 			continue
 		}
 		out = append(out, *s)
@@ -577,7 +577,7 @@ func (f *fakeStore) SetThreadProviderWithEffort(threadID, providerID, model stri
 		return nil
 	}
 	if _, ok := f.subs[threadID]; ok {
-		return fmt.Errorf("子会话模型请在设置 Subagents 配，底栏不改子会话")
+		return fmt.Errorf("SubThread 模型请在设置 SubThreads 配，底栏不改 SubThread")
 	}
 	return fmt.Errorf("Thread %s 不存在", threadID)
 }
@@ -597,7 +597,7 @@ func (f *fakeStore) SetThreadThinkingEffort(threadID, effort string) error {
 		return nil
 	}
 	if _, ok := f.subs[threadID]; ok {
-		return fmt.Errorf("子会话思考强度请在设置 Subagents 配")
+		return fmt.Errorf("SubThread 思考强度请在设置 SubThreads 配")
 	}
 	return fmt.Errorf("Thread %s 不存在", threadID)
 }
@@ -650,7 +650,7 @@ func postJSON(t *testing.T, srv *Server, path, body string) *httptest.ResponseRe
 	return rec
 }
 
-// TestHTTPThreadLifecycle 走全链：建项目→建 Thread→筐下列→取单→prompt→归档→
+// TestHTTPThreadLifecycle 走全链：建 Branch→建 Thread→Branch 下列→取单→prompt→归档→
 // 取消→中断→删→404。错误体统一 {error}；旧键 goal/depth/parentId 不得出现。
 func TestHTTPThreadLifecycle(t *testing.T) {
 	srv, _, _ := newTestServer()
@@ -658,39 +658,39 @@ func TestHTTPThreadLifecycle(t *testing.T) {
 
 	rec := postJSON(t, srv, "/api/branches", `{"title":"demo"}`)
 	if rec.Code != 201 {
-		t.Fatalf("建项目码=%d 体=%s", rec.Code, rec.Body.String())
+		t.Fatalf("建 Branch 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
-	var proj map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &proj); err != nil {
+	var branch map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &branch); err != nil {
 		t.Fatal(err)
 	}
-	brID, _ := proj["id"].(string)
-	if brID == "" || proj["title"] != "demo" {
-		t.Fatalf("建项目回包不对: %s", rec.Body.String())
+	brID, _ := branch["id"].(string)
+	if brID == "" || branch["title"] != "demo" {
+		t.Fatalf("建 Branch回包不对: %s", rec.Body.String())
 	}
 
 	rec = postJSON(t, srv, "/api/branches", `{"title":""}`)
 	if rec.Code != 201 {
-		t.Fatalf("空标题建项目码=%d 体=%s", rec.Code, rec.Body.String())
+		t.Fatalf("空标题建 Branch 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
-	var proj2 map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &proj2); err != nil {
+	var branch2 map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &branch2); err != nil {
 		t.Fatal(err)
 	}
-	if proj2["title"] != session.TempBranchTitle {
-		t.Fatalf("空标题临时会话应回退临时名: %s", rec.Body.String())
+	if branch2["title"] != domain.TempBranchTitle {
+		t.Fatalf("空标题临时 Branch应回退临时名: %s", rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/branches", nil))
 	var plist []map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &plist); err != nil || len(plist) != 2 {
-		t.Fatalf("项目列表不对: %s err=%v", rec.Body.String(), err)
+		t.Fatalf("Branch 列表不对: %s err=%v", rec.Body.String(), err)
 	}
 
 	rec = postJSON(t, srv, "/api/branches/br_404/threads", `{"title":"x"}`)
 	if rec.Code != 404 {
-		t.Fatalf("未知项目建 Thread 应 404，实际 %d", rec.Code)
+		t.Fatalf("未知 Branch建 Thread 应 404，实际 %d", rec.Code)
 	}
 
 	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t1"}`)
@@ -720,7 +720,7 @@ func TestHTTPThreadLifecycle(t *testing.T) {
 	// 临时 Branch 派生：Thread 工作区应兜底 /tmp/tree。
 	if ws, _ := created["workspaces"].([]any); len(ws) != 1 {
 		t.Fatalf("临时派生应为单工作区: %s", body)
-	} else if m, _ := ws[0].(map[string]any); m["path"] != session.TempWorkspaceDir {
+	} else if m, _ := ws[0].(map[string]any); m["path"] != domain.TempWorkspaceDir {
 		t.Fatalf("临时派生应落 /tmp/tree: %s", body)
 	}
 
@@ -728,7 +728,7 @@ func TestHTTPThreadLifecycle(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/branches/"+brID+"/threads", nil))
 	var tlist []map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &tlist); err != nil || len(tlist) != 1 || tlist[0]["id"] != thID {
-		t.Fatalf("筐下列表不对: %s err=%v", rec.Body.String(), err)
+		t.Fatalf("Branch 下列表不对: %s err=%v", rec.Body.String(), err)
 	}
 
 	rec = httptest.NewRecorder()
@@ -738,7 +738,7 @@ func TestHTTPThreadLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, ok := single["messages"]; !ok {
-		t.Fatalf("单会话应含 messages: %s", rec.Body.String())
+		t.Fatalf("单个 Thread应含 messages: %s", rec.Body.String())
 	}
 
 	rec = postJSON(t, srv, "/api/threads/"+thID+"/prompt", `{"blocks":[{"kind":"text","text":"hi"}]}`)
@@ -809,11 +809,11 @@ func TestHTTPSteer(t *testing.T) {
 	srv, _, _ := newTestServer()
 
 	rec := postJSON(t, srv, "/api/branches", `{"title":"demo"}`)
-	var proj map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &proj); err != nil {
+	var branch map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &branch); err != nil {
 		t.Fatal(err)
 	}
-	brID, _ := proj["id"].(string)
+	brID, _ := branch["id"].(string)
 	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"t1"}`)
 	var created map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
@@ -855,13 +855,13 @@ func TestHTTPSubthreadGone(t *testing.T) {
 
 	rec := postJSON(t, srv, "/api/branches", `{"title":"main"}`)
 	if rec.Code != 201 {
-		t.Fatalf("建项目码=%d 体=%s", rec.Code, rec.Body.String())
+		t.Fatalf("建 Branch 码=%d 体=%s", rec.Code, rec.Body.String())
 	}
-	var proj map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &proj); err != nil {
+	var branch map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &branch); err != nil {
 		t.Fatal(err)
 	}
-	brID, _ := proj["id"].(string)
+	brID, _ := branch["id"].(string)
 
 	rec = postJSON(t, srv, "/api/branches/"+brID+"/threads", `{"title":"work"}`)
 	if rec.Code != 201 {

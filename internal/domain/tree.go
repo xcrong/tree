@@ -1,16 +1,16 @@
-package session
+package domain
 
 import (
 	"fmt"
 	"os"
 )
 
-// TempWorkspaceDir 是临时会话的落盘工作区：空 Branch 建 Thread 时兜底。
+// TempWorkspaceDir 是临时 Branch 的落盘工作区：空 Branch 建 Thread 时兜底。
 // 0755 幂等建目录，失败由调用方回 500。
 const TempWorkspaceDir = "/tmp/tree"
 
-// TempBranchTitle 是未绑定文件夹的 Branch 空标题回退：临时会话。
-const TempBranchTitle = "临时会话"
+// TempBranchTitle 是未绑定文件夹的 Branch 空标题回退：临时 Branch。
+const TempBranchTitle = "临时 Branch"
 
 // EnsureTempWorkspace 幂等建 /tmp/tree（0755），返回 [{Path:/tmp/tree}] 的单项。
 // 失败返回 error，调用方回 500。
@@ -21,28 +21,28 @@ func EnsureTempWorkspace() (Workspace, error) {
 	return Workspace{Path: TempWorkspaceDir}, nil
 }
 
-// Branch 是项目筐：绑定单个项目文件夹（不可改），只装 Thread ID，不跑 LLM。
-// Workspaces 只用第 0 个（>1 个直接报错）；为空表示临时会话，Thread 派生时落 /tmp/tree。
-// 调度域，跨项目默认不共享 Workspace。
+// Branch 绑定单个目录（不可改），只装 Thread ID，不跑 LLM。
+// Workspaces 只用第 0 个（>1 个直接报错）；为空表示临时 Branch，Thread 派生时落 /tmp/tree。
+// 调度域，跨 Branch 默认不共享 Workspace。
 type Branch struct {
 	ID        string
 	Title     string
 	ThreadIDs []string
-	// Workspaces 是该筐绑定的项目文件夹：只允许 0 或 1 个，不可改。
+	// Workspaces 是该 Branch 绑定的目录：只允许 0 或 1 个，不可改。
 	Workspaces []Workspace
 }
 
-// Usage 是会话累计用量元数据：输入/输出/缓存命中（Hit）。
-// 累计口径（多轮 tool 迭代累加，重启/重放不丢）；落盘在会话头里，旧盘缺失回 0。
+// Usage 是 Thread 累计用量元数据：输入/输出/缓存命中（Hit）。
+// 累计口径（多轮 tool 迭代累加，重启/重放不丢）；落盘在 Thread 头里，旧盘缺失回 0。
 type Usage struct {
 	InputTokens  int
 	OutputTokens int
 	CachedTokens int
 }
 
-// Thread 是 Branch 下的主会话：跑主 agent 的单位。
-// 主 agent 全工具（worker 为主力），可开子会话。
-// 主模型只走底栏：显式绑定 > 快照（POST /current 运行时），不看工种默认/全局。
+// Thread 是 Branch 下跑主 agent 的单位。
+// 主 agent 全工具（worker 为主力），可派发 SubThread。
+// Thread 模型只走底栏：显式绑定 > 快照（POST /current 运行时），不看工种默认/全局。
 type Thread struct {
 	ID              string
 	BranchID        string
@@ -55,17 +55,17 @@ type Thread struct {
 	Verdict         string // reviewer 专用：approve / request_changes（Thread 恒空）
 	Workspaces      []Workspace
 	Children        []string // 子 SubThreadIDs
-	ProviderID      string   // 显式绑定供应商 ID（空=跟底栏快照，主会话不看工种/全局）
+	ProviderID      string   // 显式绑定供应商 ID（空=跟底栏快照，Thread 不看工种/全局）
 	Model           string   // 显式绑定模型（空=跟快照钉死模型）
-	ThinkingEffort  string   // 会话显式思考强度（空=自动，走供应商默认；底栏可改）
+	ThinkingEffort  string   // Thread 显式思考强度（空=自动，走供应商默认；底栏可改）
 	Usage           Usage    // 累计用量（状态栏 ↑ ↓ Hit 即读此，非瞬时 status）
 	LastInputTokens int      // 上轮 provider 返回的输入总数（当前窗口真值；容量树 Used 即读此，估算只做占比；压缩后清零等下轮真值）
 	Draft           string   // 未发送输入草稿（TipTap Doc JSON 字符串，空=无；前端 1s 节流+切 Thread 时 PUT，后端随 meta 落盘；发送成功清掉）
 }
 
-// SubThread 是 Thread 下的子会话：由主 agent 调度起来的 subagent。
+// SubThread 是由 Thread 派发的 SubThread。
 // 只拿 Title + Workspace 路径约束包，不拿父全历史。
-// 子模型只有一个来源：设置 Subagents 页工种值；空则用主模型（父 Thread 显式）兜底。
+// 其模型只有一个来源：设置 SubThreads 页工种值；为空则用父 Thread 的显式模型兜底。
 // SubThread 自身 ProviderID/Model 为老数据兼容保留，解析时忽略。
 type SubThread struct {
 	ID              string
@@ -81,16 +81,16 @@ type SubThread struct {
 	Workspaces      []Workspace
 	ProviderID      string
 	Model           string
-	ThinkingEffort  string // spawn 时快照的思考强度（工种默认或父会话；空=自动，旧盘无此键兼容回空）
+	ThinkingEffort  string // spawn 时快照的思考强度（工种默认或父 Thread；空=自动，旧盘无此键兼容回空）
 	Usage           Usage  // 累计用量（口径同 Thread.Usage）
 	LastInputTokens int    // 上轮 provider 返回的输入总数（口径同 Thread.LastInputTokens；旧盘缺失回 0）
 	Draft           string // 未发送输入草稿（口径同 Thread.Draft）
 }
 
-// MaxRunningSubThreads 同一 Thread 下同时 running 子会话上限，第 5 个拒绝。
+// MaxRunningSubThreads 同一 Thread 下同时 running SubThread 上限，第 5 个拒绝。
 const MaxRunningSubThreads = 4
 
-// DefaultThreadTitle 新建会话不填标题时的默认名：首轮完成前占位，
+// DefaultThreadTitle 新建 Thread 不填标题时的默认名：首轮完成前占位，
 // 首轮成功后由 Engine 按首条 user 消息自动改写。
 const DefaultThreadTitle = "NewThread"
 
@@ -107,16 +107,16 @@ const (
 	StatusArchived         Status = "archived"
 )
 
-// ThreadKind 主/子会话工种划分。
+// ThreadKind 是 Thread/SubThread 的工种划分。
 type ThreadKind string
 
 const (
-	KindWorker   ThreadKind = "worker"   // 实现，全工具（仅主Thread可开子，SubThread禁开子）
-	KindScout    ThreadKind = "scout"    // 搜集，ReadOnly，禁开子
+	KindWorker   ThreadKind = "worker"   // 实现，全工具（仅 Thread 可派发 SubThread）
+	KindScout    ThreadKind = "scout"    // 搜集，ReadOnly，禁止派发 SubThread
 	KindReviewer ThreadKind = "reviewer" // 审 Diff，出 verdict，不自动合回
 )
 
-// Workspace 是范围不是拷贝。全会话共享同一份磁盘 checkout。
+// Workspace 是范围不是拷贝。全 Thread 共享同一份磁盘 checkout。
 type Workspace struct {
 	Path     string
 	Repo     string   // git remote 指纹，搬家后 Locate 用
@@ -142,7 +142,7 @@ type CompactInfo struct {
 }
 
 type Block struct {
-	Kind      string // text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done|image|compact（dispatch=父 Thread 派发给子会话的首条指令，按 user 文本透传；done=子会话终态回父的一行完成提示，Name=子会话ID供跳转，Text=完整结果供 provider 消费，展示层只取首行；image=图片附件引用，Name=attID，Args=mime，Text=alt，jsonl 只存引用不存 base64；compact=压缩落盘块，见 CompactInfo）
+	Kind      string // text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done|image|compact（dispatch=父 Thread 派发给 SubThread 的首条指令，按 user 文本透传；done=SubThread 终态回父的一行完成提示，Name=SubThread ID供跳转，Text=完整结果供 provider 消费，展示层只取首行；image=图片附件引用，Name=attID，Args=mime，Text=alt，jsonl 只存引用不存 base64；compact=压缩落盘块，见 CompactInfo）
 	Text      string // image 时为 alt 文本；compact-snapshot 时为空
 	ToolID    string
 	Name      string
@@ -165,7 +165,7 @@ func validThreadKind(k ThreadKind) bool {
 	return k == KindWorker || k == KindScout || k == KindReviewer
 }
 
-// ValidateThread checks the main session: Kind must be worker/scout/reviewer.
+// ValidateThread checks the Thread: Kind must be worker/scout/reviewer.
 // Only Kind is checked, not Status: archived is a seal state and does not change validation semantics.
 func (t *Thread) ValidateThread() error {
 	if t.Kind == "" {
@@ -177,16 +177,16 @@ func (t *Thread) ValidateThread() error {
 	return nil
 }
 
-// ValidateSubThread checks the sub-session: ParentThreadID + Kind must be non-empty with a valid Kind.
+// ValidateSubThread checks the SubThread: ParentThreadID + Kind must be non-empty with a valid Kind.
 func (s *SubThread) ValidateSubThread() error {
 	if s.ParentThreadID == "" {
-		return fmt.Errorf("Sub-session ParentThreadID must not be empty")
+		return fmt.Errorf("SubThread ParentThreadID must not be empty")
 	}
 	if s.Kind == "" {
-		return fmt.Errorf("Sub-session Kind must not be empty")
+		return fmt.Errorf("SubThread Kind must not be empty")
 	}
 	if !validThreadKind(s.Kind) {
-		return fmt.Errorf("Invalid Sub-session Kind: %q", string(s.Kind))
+		return fmt.Errorf("Invalid SubThread Kind: %q", string(s.Kind))
 	}
 	return nil
 }
@@ -225,7 +225,7 @@ func (s *SubThread) DefaultCWD() (string, error) {
 	return "", fmt.Errorf("No Workspace, cross-repo calls must pass an explicit path")
 }
 
-// CheckRunningSubThreadLimit caps running sub-sessions per Thread at 4; the 5th is rejected.
+// CheckRunningSubThreadLimit caps running SubThreads per Thread at 4; the 5th is rejected.
 // No real queue: callers retry later on rejection (UI hints, never blocks a queue).
 func CheckRunningSubThreadLimit(running int) error {
 	if running >= MaxRunningSubThreads {

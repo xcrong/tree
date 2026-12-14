@@ -1,8 +1,8 @@
 import { log } from "../log";
 
-// 主视图 Tab 按会话隔离：Thread 固定首位不可关，改动单例，终端多开。
-// 落盘为 { [threadId]: ThreadTabs }；终端 id 只在会话内唯一且自增不复用，
-// 免得关掉再新建时 React 复用旧实例、误接上同一会话的旧 attach。
+// 主视图 Tab 按 Thread 隔离：Thread 固定首位不可关，改动单例，终端多开。
+// 落盘为 { [threadId]: ThreadTabs }；终端 id 只在 Thread 内唯一且自增不复用，
+// 免得关掉再新建时 React 复用旧实例、误接上同一 Thread的旧 attach。
 export type TerminalTabId = `terminal:${number}`;
 export type TabId = "thread" | "diff" | TerminalTabId;
 
@@ -93,7 +93,7 @@ export function loadTabsByThread(): Record<string, ThreadTabs> {
   }
 }
 
-/** 无记忆即默认只有 Thread；返回常量引用，空会话不因派生而产生新对象。 */
+/** 无记忆即默认只有 Thread；返回常量引用，空 Thread不因派生而产生新对象。 */
 export function resolveThreadTabs(
   store: Record<string, ThreadTabs>,
   threadId: string,
@@ -162,7 +162,7 @@ export function closeTab(store: Record<string, ThreadTabs>, threadId: string, id
   });
 }
 
-/** 删会话/删项目时摘除其 Tab 记忆：无命中原样返回，调用方直接 set 即可。 */
+/** 删 Thread/删 Branch时摘除其 Tab 记忆：无命中原样返回，调用方直接 set 即可。 */
 export function withoutThreadTabs(
   store: Record<string, ThreadTabs>,
   dropIds: Set<string> | string[],

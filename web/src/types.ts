@@ -1,6 +1,6 @@
-// 与 internal/session/tree.go + internal/transport/http.go 对齐的前端类型。
+// 与 internal/domain/tree.go + internal/transport/http.go 对齐的前端类型。
 // 字段名严格跟新后端契约：id/branchId/parentThreadId/kind/title/status/children/messages/summary/verdict/workspaces/providerId/model。
-// 项目筐 Branch{id,title,threadIds} 只装 Thread ID；会话 Thread/SubThread 全量走 /api/threads/{id}。
+// Branch{id,title,threadIds} 只装 Thread ID；Thread/SubThread 全量走 /api/threads/{id}。
 // 旧键 depth/parentId/goal 与 provider 别名全部作废，不做任何历史兼容。
 
 export type Status =
@@ -16,7 +16,7 @@ export type Status =
 export type ThreadKind = "worker" | "scout" | "reviewer";
 
 // 后端 Block.Kind：text | reasoning | reasoning_summary | toolcall | toolresult | dispatch | done | image
-//（dispatch=父会话派发给子会话的首条指令，按 user 文本透传；done=子终态回父的一行完成提示，Name=子会话ID供跳转，Text=完整结果供 provider 消费，展示层只取首行）。
+//（dispatch=父 Thread 派发给 SubThread的首条指令，按 user 文本透传；done=子终态回父的一行完成提示，Name=SubThread ID供跳转，Text=完整结果供 provider 消费，展示层只取首行）。
 //（image=图片附件引用，Name=attID，Args=mime，Text=alt，jsonl 只存引用不存 base64）。
 // compact=压缩落盘块（Role 恒为 user，单块独占一条消息，恒在流首）：
 // summary 系（auto/soft）的 Text 为压缩摘要正文；snapshot 系 Text 为空、原文只在快照文件里；
@@ -77,8 +77,8 @@ export interface Workspace {
   ReadOnly: boolean;
 }
 
-// 项目筐：只装 Thread ID，不跑 loop。会话列表走 Branch.threadIds + GET /api/threads/{id}。
-// workspaces 快照只 0 或 1 个：有则为绑定目录，无则为空（临时会话）；展示层据此显示路径或“临时会话”。
+// Branch：只装 Thread ID，不跑 loop。Thread列表走 Branch.threadIds + GET /api/threads/{id}。
+// workspaces 快照只 0 或 1 个：有则为绑定目录，无则为空（临时 Branch）；展示层据此显示路径或“临时 Branch”。
 export interface Branch {
   id: string;
   title: string;
@@ -86,7 +86,7 @@ export interface Branch {
   workspaces: Workspace[];
 }
 
-// 会话累计用量（后端 Thread/SubThread 元数据 usage，直出累计总数；
+// Thread累计用量（后端 Thread/SubThread 元数据 usage，直出累计总数；
 // 前端展示时做大小兼容：camelCase 与首字母大写皆可，缺失按 0/空处理）。
 export interface ThreadUsage {
   inputTokens?: number;
@@ -97,7 +97,7 @@ export interface ThreadUsage {
   CachedTokens?: number;
 }
 
-// 底栏状态：provider/model/thinkingEffort 由 App 从选中会话/供应商直派生，backend 为瞬时文案独立状态。
+// 底栏状态：provider/model/thinkingEffort 由 App 从选中 Thread/供应商直派生，backend 为瞬时文案独立状态。
 export interface StatusInfo {
   provider: string;
   model: string;
@@ -105,7 +105,7 @@ export interface StatusInfo {
   backend: string;
 }
 
-// 底栏 git 一眼状态（GET /api/threads/{id}/git 回包，workdir 只从服务端 session 取）。
+// 底栏 git 一眼状态（GET /api/threads/{id}/git 回包，workdir 只从服务端 Thread 取）。
 // isGit=false=非 git 仓（/tmp/tree、空目录等），前端直接隐藏该段，不抛错。
 export interface GitStatusInfo {
   isGit: boolean;
@@ -154,8 +154,8 @@ export interface GitDiffInfo {
   truncated: boolean;
 }
 
-// 会话全量（GET /api/threads/{id}，Thread 与 SubThread 共用 th_ 序列）。
-// parentThreadId 为空=顶层 Thread；非空=子会话（R4b 前端用同一 threads 列表装两者，
+// Thread 全量（GET /api/threads/{id}，Thread 与 SubThread 共用 th_ 序列）。
+// parentThreadId 为空=顶层 Thread；非空=SubThread（R4b 前端用同一 threads 列表装两者，
 // 用 parentThreadId 是否存在区分；SubThread 类型即“parentThreadId 必填”的 Thread）。
 export interface Thread {
   id: string;
@@ -165,14 +165,14 @@ export interface Thread {
   title: string;
   status: Status;
   children: string[];
-  // undefined=摘要态（未拉全量）；[] 是已拉全量且空会话，两者可区分，避免把未加载误判为空历史。
+  // undefined=摘要态（未拉全量）；[] 是已拉全量且空 Thread，两者可区分，避免把未加载误判为空历史。
   messages?: Message[];
   // 后端摘要恒带的全量消息条数（驻留判定外的长度参照，tool_finished 增量对齐用）；缺失=未知。
   messageCount?: number;
   summary: string;
   verdict?: string;
   workspaces: Workspace[];
-  // 后端会话 DTO 新增（摘要+全量都有，camelCase）：
+  // 后端 Thread DTO 新增（摘要+全量都有，camelCase）：
   // 有值才展示，无值（空串/缺失）按未绑定处理。
   providerId?: string;
   model?: string;
@@ -184,14 +184,14 @@ export interface Thread {
   draft?: Record<string, unknown> | null;
 }
 
-// 子会话：parentThreadId 必填；children 后端保证恒空（子会话禁开子）。
+// SubThread：parentThreadId 必填；children 后端保证恒空（SubThread禁开子）。
 export interface SubThread extends Thread {
   parentThreadId: string;
 }
 
 // SSE 事件：GET /api/events -> {type, threadId?, parentThreadId?, branchId?, taskId?, callId?, payload, at}。
 // 事件统一 thread.*：thread.created/completed/failed/interrupted/deleted/archived/turn_started/
-// tool_started/tool_finished/task_updated/title_updated/approval_required。旧 branch.* 与 branchId-as-会话全部作废。
+// tool_started/tool_finished/task_updated/title_updated/approval_required。旧 branch.* 与 branchId-as-Thread全部作废。
 // task.updated 的 payload 是 provider 增量：
 //   {Type:"text_delta",Text} / {Type:"reasoning_delta",Text} /
 //   {Type:"tool_args_delta",ToolID,ToolName,ToolArgsDelta} /
@@ -298,7 +298,7 @@ export interface VersionInfo {
 
 // MCP 远程工具（GET /api/mcp/servers -> {servers:[...]}，后端 mcp.ServerStatus 只读展示）。
 // tools 为已注册到引擎的远程工具：registeredName=注册名（mcp_<server>_<tool>），
-// remoteName=服务端原名，readOnly=true 表示只读（scout 子会话可见）。
+// remoteName=服务端原名，readOnly=true 表示只读（scout SubThread可见）。
 export interface MCPToolInfo {
   registeredName: string;
   remoteName: string;

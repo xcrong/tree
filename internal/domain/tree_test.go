@@ -1,4 +1,4 @@
-package session
+package domain
 
 import (
 	"testing"
@@ -36,7 +36,7 @@ func TestValidateSubThread(t *testing.T) {
 	}
 	ok := &SubThread{ID: "th_2", ParentThreadID: "th_1", Kind: KindWorker}
 	if err := ok.ValidateSubThread(); err != nil {
-		t.Fatalf("合法子会话应通过: %v", err)
+		t.Fatalf("合法 SubThread 应通过: %v", err)
 	}
 }
 
@@ -72,7 +72,7 @@ func TestRunningSubThreadLimit(t *testing.T) {
 func TestArchivedStatus(t *testing.T) {
 	a := &Thread{ID: "th_1", Kind: KindWorker, Status: StatusArchived}
 	if err := a.CanSpawnSubThread(); err == nil {
-		t.Fatal("已归档会话应禁开子")
+		t.Fatal("已归档 Thread 应禁开子")
 	}
 	if err := a.ValidateThread(); err != nil {
 		t.Fatalf("archived 不应影响校验: %v", err)
@@ -90,7 +90,7 @@ func TestDefaultCWD(t *testing.T) {
 	}
 	sub := &SubThread{Kind: KindWorker, Workspaces: []Workspace{{Path: "/s"}}}
 	if cwd, err := sub.DefaultCWD(); err != nil || cwd != "/s" {
-		t.Fatalf("子会话应取首个，实际 %q %v", cwd, err)
+		t.Fatalf("SubThread 应取首个，实际 %q %v", cwd, err)
 	}
 	empty := &Thread{Kind: KindWorker}
 	if _, err := empty.DefaultCWD(); err == nil {
@@ -98,6 +98,6 @@ func TestDefaultCWD(t *testing.T) {
 	}
 	emptySub := &SubThread{Kind: KindWorker}
 	if _, err := emptySub.DefaultCWD(); err == nil {
-		t.Fatal("子会话无 Workspace 应报错")
+		t.Fatal("SubThread 无 Workspace 应报错")
 	}
 }

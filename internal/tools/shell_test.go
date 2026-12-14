@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 )
 
 func skipNoSh(t *testing.T) {
@@ -20,7 +20,7 @@ func skipNoSh(t *testing.T) {
 // TestExecSingleTimeout 锁定单条超时：sleep 远超 timeout 时须按 timeout 返回，不hang。
 func TestExecSingleTimeout(t *testing.T) {
 	skipNoSh(t)
-	th := testThread(t, session.KindWorker)
+	th := testThread(t, domain.KindWorker)
 	start := time.Now()
 	r, err := Execute(context.Background(), th, "exec", `{"cmd":"sleep 5","timeout":1}`)
 	if err != nil {
@@ -37,7 +37,7 @@ func TestExecSingleTimeout(t *testing.T) {
 // TestExecInterrupt 锁定手动中断：cancel 后须 promptly 返回 Interrupted，不hang。
 func TestExecInterrupt(t *testing.T) {
 	skipNoSh(t)
-	th := testThread(t, session.KindWorker)
+	th := testThread(t, domain.KindWorker)
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(300*time.Millisecond, cancel)
 	start := time.Now()
@@ -57,7 +57,7 @@ func TestExecInterrupt(t *testing.T) {
 // 前台结束后须在 WaitDelay 内返回，不等后台 30s；残留后台随整组清理。
 func TestExecBackgroundNoHang(t *testing.T) {
 	skipNoSh(t)
-	th := testThread(t, session.KindWorker)
+	th := testThread(t, domain.KindWorker)
 	start := time.Now()
 	r, err := Execute(context.Background(), th, "exec", `{"cmd":"sleep 30 & sleep 0.2; echo done","timeout":10}`)
 	if err != nil {
@@ -74,7 +74,7 @@ func TestExecBackgroundNoHang(t *testing.T) {
 // TestExecStringifiedArrayFallback 锁定本次炸点：模型把数组包成字符串时兜底拆串行。
 func TestExecStringifiedArrayFallback(t *testing.T) {
 	skipNoSh(t)
-	th := testThread(t, session.KindWorker)
+	th := testThread(t, domain.KindWorker)
 	r, err := Execute(context.Background(), th, "exec", `{"cmd":"[\"echo a\",\"echo b\"]","timeout":5}`)
 	if err != nil {
 		t.Fatalf("字符串化数组应兜底成功: %v", err)
@@ -92,7 +92,7 @@ func TestExecStringifiedArrayFallback(t *testing.T) {
 // TestExecArraySerial 锁定 string[] 串行：同 cwd 挨个跑，全成功 IsErr=false。
 func TestExecArraySerial(t *testing.T) {
 	skipNoSh(t)
-	th := testThread(t, session.KindWorker)
+	th := testThread(t, domain.KindWorker)
 	r, err := Execute(context.Background(), th, "exec", `{"cmd":["echo a","echo b"],"timeout":5}`)
 	if err != nil {
 		t.Fatalf("数组应成功: %v", err)
@@ -110,7 +110,7 @@ func TestExecArraySerial(t *testing.T) {
 // TestExecArrayContinuesAfterFailure 锁定数组失败语义：非零退出继续往下跑，整体 IsErr。
 func TestExecArrayContinuesAfterFailure(t *testing.T) {
 	skipNoSh(t)
-	th := testThread(t, session.KindWorker)
+	th := testThread(t, domain.KindWorker)
 	r, err := Execute(context.Background(), th, "exec", `{"cmd":["false","echo after"],"timeout":5}`)
 	if err != nil {
 		t.Fatalf("数组失败应回 toolresult: %v", err)

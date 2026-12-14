@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 )
 
 // MaxCommandManifestBytes 是 commands 清单注入上限：与 skills 同口径，
@@ -26,7 +26,7 @@ type Command struct {
 	File        string
 }
 
-// 内置斜杠命令：不读 .md，由输入框直接执行（/new 同 Branch 新建会话，/compact 手动压缩）。
+// 内置斜杠命令：不读 .md，由输入框直接执行（/new 同 Branch 新建 Thread，/compact 手动压缩）。
 // 与模板命令区分：ExpandSlash 见这两个名字直接报错，不展开成提示词。
 var builtinCommands = []Command{
 	{Name: "new", Description: "Create a new Thread in the same Branch"},
@@ -75,7 +75,7 @@ func stripCommandFrontmatter(data string) string {
 
 // ResolveCommand 按 Workspace 顺序找 <Path>/.agents/commands/<name>.md，首个命中为准。
 // 返回正文（去 frontmatter）、源文件绝对路径；找不到回 ok=false。
-func ResolveCommand(ws []session.Workspace, name string) (body, file string, ok bool) {
+func ResolveCommand(ws []domain.Workspace, name string) (body, file string, ok bool) {
 	name = strings.TrimSpace(name)
 	if name == "" || strings.Contains(name, "/") || strings.Contains(name, "\\") || strings.HasPrefix(name, ".") {
 		return "", "", false
@@ -105,7 +105,7 @@ func ResolveCommand(ws []session.Workspace, name string) (body, file string, ok 
 
 // ExpandSlash 若 text 为斜杠调用则展开成完整提示词：正文 + args（有参时包 <args>）。
 // 非斜杠回 ok=false；是斜杠但命令不存在回 err（调用方转 400）。
-func ExpandSlash(ws []session.Workspace, text string) (expanded, cmdName string, ok bool, err error) {
+func ExpandSlash(ws []domain.Workspace, text string) (expanded, cmdName string, ok bool, err error) {
 	name, args, isSlash := ParseSlash(text)
 	if !isSlash {
 		return "", "", false, nil
@@ -134,7 +134,7 @@ func ExpandSlash(ws []session.Workspace, text string) (expanded, cmdName string,
 }
 
 // ListCommands 列各 Workspace 的可用命令（去重、按名排序，供 /api 与错误提示用）。
-func ListCommands(ws []session.Workspace) []Command {
+func ListCommands(ws []domain.Workspace) []Command {
 	seenWS := map[string]bool{}
 	seenName := map[string]bool{}
 	var out []Command
@@ -199,7 +199,7 @@ func commandsInWorkspace(wsPath string) []Command {
 
 // LoadCommands 扫各 Workspace 根的 .agents/commands/*.md，只拼清单进系统提示。
 // 全文不注入：用户以 /name 开头即由后端展开成全文，模型按展开后提示执行。
-func LoadCommands(ws []session.Workspace) string {
+func LoadCommands(ws []domain.Workspace) string {
 	seenWS := map[string]bool{}
 	seenFile := map[string]bool{}
 	var blocks []string

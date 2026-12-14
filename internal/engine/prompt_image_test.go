@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/tools"
 	"github.com/xcrong/tree/internal/transport"
 )
@@ -21,9 +21,9 @@ func TestPromptBlocksOrder(t *testing.T) {
 	e.SetStoreDir(store)
 
 	mkThread := func() (string, string) {
-		th := e.CreateThread(ctx, "", []session.Workspace{{Path: t.TempDir()}})
+		th := e.CreateThread(ctx, "", []domain.Workspace{{Path: t.TempDir()}})
 		raw := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02}
-		attID, err := session.SaveAttachment(store, th.ID, "image/png", raw)
+		attID, err := domain.SaveAttachment(store, th.ID, "image/png", raw)
 		if err != nil {
 			t.Fatalf("SaveAttachment 失败: %v", err)
 		}
@@ -73,7 +73,7 @@ func TestPromptBlocksOrder(t *testing.T) {
 	}
 
 	// buildReq：图块拼出 data URL 且内容一致；system 注入不带图。
-	done := waitThread(t, e, thID, session.StatusSucceeded, 10*time.Second)
+	done := waitThread(t, e, thID, domain.StatusSucceeded, 10*time.Second)
 	_ = done
 	req := e.buildReq(thID)
 	if req == nil {
@@ -118,7 +118,7 @@ func TestPromptBlocksOrder(t *testing.T) {
 	}
 
 	// 非法附件：中文错（含附件/图片）且不追加消息。
-	th3 := e.CreateThread(ctx, "", []session.Workspace{{Path: t.TempDir()}})
+	th3 := e.CreateThread(ctx, "", []domain.Workspace{{Path: t.TempDir()}})
 	for _, bad := range []string{"att_xxxxxxxxxxxxxxxx.png", "bad-id"} {
 		if _, err := e.PromptBlocks(ctx, th3.ID, []BlockInput{{Kind: "image", ImageID: bad}}); err == nil {
 			t.Fatalf("非法附件 %q 应拒，实际 err=%v", bad, err)
@@ -128,12 +128,12 @@ func TestPromptBlocksOrder(t *testing.T) {
 	if len(got3.Messages) != 0 {
 		t.Fatalf("非法附件应不追加消息，实际 %d 条", len(got3.Messages))
 	}
-	if got3.Status == session.StatusRunning {
+	if got3.Status == domain.StatusRunning {
 		t.Fatal("非法附件拒绝后不应进 running")
 	}
 
 	// 全空 text+无合法图：400 口径中文错（含空/附件）且不追加。
-	th4 := e.CreateThread(ctx, "", []session.Workspace{{Path: t.TempDir()}})
+	th4 := e.CreateThread(ctx, "", []domain.Workspace{{Path: t.TempDir()}})
 	for _, inputs := range [][]BlockInput{
 		{},
 		{{Kind: "text", Text: "   "}},
@@ -154,7 +154,7 @@ func TestPromptBlocksOrder(t *testing.T) {
 	}
 
 	// 纯 text 输入：单 text 块落盘。
-	th5 := e.CreateThread(ctx, "", []session.Workspace{{Path: t.TempDir()}})
+	th5 := e.CreateThread(ctx, "", []domain.Workspace{{Path: t.TempDir()}})
 	if _, err := e.PromptBlocks(ctx, th5.ID, []BlockInput{{Kind: "text", Text: "纯文本"}}); err != nil {
 		t.Fatalf("纯文本应成功: %v", err)
 	}
@@ -163,10 +163,10 @@ func TestPromptBlocksOrder(t *testing.T) {
 		got5.Messages[0].Blocks[0].Kind != "text" || got5.Messages[0].Blocks[0].Text != "纯文本" {
 		t.Fatalf("纯文本应只剩单 text 块，实际 %+v", got5.Messages)
 	}
-	waitThread(t, e, th5.ID, session.StatusSucceeded, 10*time.Second)
+	waitThread(t, e, th5.ID, domain.StatusSucceeded, 10*time.Second)
 
 	// Prompt 单文本回归：等价于单 text 块。
-	th6 := e.CreateThread(ctx, "", []session.Workspace{{Path: t.TempDir()}})
+	th6 := e.CreateThread(ctx, "", []domain.Workspace{{Path: t.TempDir()}})
 	if _, err := e.Prompt(ctx, th6.ID, "单文本"); err != nil {
 		t.Fatalf("Prompt 应成功: %v", err)
 	}
@@ -175,10 +175,10 @@ func TestPromptBlocksOrder(t *testing.T) {
 		got6.Messages[0].Blocks[0].Kind != "text" {
 		t.Fatalf("Prompt 应只剩单 text 块，实际 %+v", got6.Messages)
 	}
-	waitThread(t, e, th6.ID, session.StatusSucceeded, 10*time.Second)
+	waitThread(t, e, th6.ID, domain.StatusSucceeded, 10*time.Second)
 
 	// 标题推导排除图片：mime/alt 与思考流不得污染。
-	titleMsgs := []session.Message{{Role: "user", Blocks: []session.Block{
+	titleMsgs := []domain.Message{{Role: "user", Blocks: []domain.Block{
 		{Kind: "text", Text: "整理桌面"},
 		{Kind: "image", Name: "att_xxxxxxxxxxxxxxxx.png", Args: "image/png", Text: "alt污染"},
 		{Kind: "reasoning", Text: "思考污染"},

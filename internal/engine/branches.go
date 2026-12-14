@@ -10,41 +10,41 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/logging"
-	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/transport"
 )
 
-// branches.go：项目筐（Branch）的建/查/挂载。
-// Branch 绑定单个项目文件夹（不可改），Thread 经 AttachThread 挂到筐下，
-// 落盘与会话同目录（br_*.json），LoadThreads/Sync 一并处理。
+// branches.go：Branch（Branch）的建/查/挂载。
+// Branch 绑定单个Branch文件夹（不可改），Thread 经 AttachThread 挂到 Branch 下，
+// 落盘与Thread同目录（br_*.json），LoadThreads/Sync 一并处理。
 
 // nextBranchID 生成 br_N（调用方须持有 e.mu）。
 func (e *Engine) nextBranchID() string {
 	return fmt.Sprintf("br_%d", e.branchSeq.Add(1))
 }
 
-// CreateBranch 建项目筐：绑定单个项目文件夹（不可改），只建筐+落盘，不跑 loop。
-// ws 为空表示临时会话；非空须恰为 1 个，且 Path 非空、为绝对路径、
+// CreateBranch 建 Branch：绑定单个Branch文件夹（不可改），只建 Branch+落盘，不跑 loop。
+// ws 为空表示临时Thread；非空须恰为 1 个，且 Path 非空、为绝对路径、
 // os.Stat 存在且是目录，否则整单报错。title 空时已绑定取 filepath.Base(path)、
-// 未绑定取"临时会话"。
-func (e *Engine) CreateBranch(_ context.Context, title string, ws []session.Workspace) (session.Branch, error) {
+// 未绑定取"临时Thread"。
+func (e *Engine) CreateBranch(_ context.Context, title string, ws []domain.Workspace) (domain.Branch, error) {
 	if len(ws) > 1 {
-		return session.Branch{}, fmt.Errorf("Branch 只绑定单个文件夹，实际 %d 个", len(ws))
+		return domain.Branch{}, fmt.Errorf("Branch 只绑定单个文件夹，实际 %d 个", len(ws))
 	}
 	if len(ws) == 1 {
 		if ws[0].Path == "" {
-			return session.Branch{}, fmt.Errorf("工作区 0 Path 为空")
+			return domain.Branch{}, fmt.Errorf("工作区 0 Path 为空")
 		}
 		if !filepath.IsAbs(ws[0].Path) {
-			return session.Branch{}, fmt.Errorf("工作区 0 Path 须为绝对路径：%q", ws[0].Path)
+			return domain.Branch{}, fmt.Errorf("工作区 0 Path 须为绝对路径：%q", ws[0].Path)
 		}
 		fi, err := os.Stat(ws[0].Path)
 		if err != nil {
-			return session.Branch{}, fmt.Errorf("工作区 Path 须指向已存在的目录：%q: %v", ws[0].Path, err)
+			return domain.Branch{}, fmt.Errorf("工作区 Path 须指向已存在的目录：%q: %v", ws[0].Path, err)
 		}
 		if !fi.IsDir() {
-			return session.Branch{}, fmt.Errorf("工作区 Path 须为目录：%q", ws[0].Path)
+			return domain.Branch{}, fmt.Errorf("工作区 Path 须为目录：%q", ws[0].Path)
 		}
 	}
 	title = strings.TrimSpace(title)
@@ -52,15 +52,15 @@ func (e *Engine) CreateBranch(_ context.Context, title string, ws []session.Work
 		if len(ws) == 1 {
 			title = filepath.Base(ws[0].Path)
 			if title == "" || title == "." {
-				title = session.TempBranchTitle
+				title = domain.TempBranchTitle
 			}
 		} else {
-			title = session.TempBranchTitle
+			title = domain.TempBranchTitle
 		}
 	}
-	cp := make([]session.Workspace, 0, len(ws))
+	cp := make([]domain.Workspace, 0, len(ws))
 	for _, w := range ws {
-		cp = append(cp, session.Workspace{
+		cp = append(cp, domain.Workspace{
 			Path: w.Path, Repo: w.Repo,
 			Scope:    append([]string(nil), w.Scope...),
 			ReadOnly: w.ReadOnly,
@@ -68,15 +68,15 @@ func (e *Engine) CreateBranch(_ context.Context, title string, ws []session.Work
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	b := &session.Branch{ID: e.nextBranchID(), Title: title, ThreadIDs: []string{}, Workspaces: cp}
+	b := &domain.Branch{ID: e.nextBranchID(), Title: title, ThreadIDs: []string{}, Workspaces: cp}
 	e.branches[b.ID] = b
 	e.saveBranchLocked(b)
 	return *b, nil
 }
 
-// branchSubtreeLocked 收集筐下整棵子树：根 Thread（筐 ThreadIDs 序优先，
+// branchSubtreeLocked 收集Branch 下整棵子树：根 Thread（Branch ThreadIDs 序优先，
 // 再补 BranchID 反向挂载者）+ 各自 SubThread（Children 序优先，再补反向者）。
-// 删除序先子后父；调用方须持有 e.mu。筐不存在 ok=false。
+// 删除序先子后父；调用方须持有 e.mu。Branch不存在 ok=false。
 func (e *Engine) branchSubtreeLocked(branchID string) (roots, order []string, parentOf map[string]string, ok bool) {
 	b, ok := e.branches[branchID]
 	if !ok {
@@ -97,8 +97,8 @@ func (e *Engine) branchSubtreeLocked(branchID string) (roots, order []string, pa
 		}
 	}
 	sort.Slice(extraRoots, func(i, j int) bool {
-		ni, oki := session.ThreadNum(extraRoots[i])
-		nj, okj := session.ThreadNum(extraRoots[j])
+		ni, oki := domain.ThreadNum(extraRoots[i])
+		nj, okj := domain.ThreadNum(extraRoots[j])
 		if oki && okj {
 			return ni < nj
 		}
@@ -126,8 +126,8 @@ func (e *Engine) branchSubtreeLocked(branchID string) (roots, order []string, pa
 			}
 		}
 		sort.Slice(extraKids, func(i, j int) bool {
-			ni, oki := session.ThreadNum(extraKids[i])
-			nj, okj := session.ThreadNum(extraKids[j])
+			ni, oki := domain.ThreadNum(extraKids[i])
+			nj, okj := domain.ThreadNum(extraKids[j])
 			if oki && okj {
 				return ni < nj
 			}
@@ -143,17 +143,17 @@ func (e *Engine) branchSubtreeLocked(branchID string) (roots, order []string, pa
 	return roots, order, parentOf, true
 }
 
-// DeleteBranch 级联删项目筐与其下整棵子树（会话 map/落盘 + 筐文件一并删）。
-// 跑中禁删：先逐会话 TryLock 快拒，再 e.mu 内复查整棵 running 并复核收集集未变
-// （快照后新挂会话整单拒绝重试），与 DeleteThread 同口径。文件删失败只 warn
-// 记首错返回、map 照删。事件：每会话一条 thread.deleted（先子后父），最后 branch.deleted。
-// 本函数整筐摘除，不走 detachThreadFromBranchLocked（其回写落盘会复活筐文件）。
+// DeleteBranch 级联删 Branch与其下整棵子树（Thread map/落盘 + Branch 文件一并删）。
+// 跑中禁删：先逐Thread TryLock 快拒，再 e.mu 内复查整棵 running 并复核收集集未变
+// （快照后新挂Thread整单拒绝重试），与 DeleteThread 同口径。文件删失败只 warn
+// 记首错返回、map 照删。事件：每Thread一条 thread.deleted（先子后父），最后 branch.deleted。
+// 本函数整 Branch摘除，不走 detachThreadFromBranchLocked（其回写落盘会复活Branch 文件）。
 func (e *Engine) DeleteBranch(branchID string) error {
 	e.mu.Lock()
 	_, order, _, ok := e.branchSubtreeLocked(branchID)
 	e.mu.Unlock()
 	if !ok {
-		return fmt.Errorf("项目 %s 不存在", branchID)
+		return fmt.Errorf("Branch %s 不存在", branchID)
 	}
 	var held []*sync.Mutex
 	unlockAll := func() {
@@ -165,8 +165,8 @@ func (e *Engine) DeleteBranch(branchID string) error {
 		l := e.threadLock(id)
 		if !l.TryLock() {
 			unlockAll()
-			slog.Warn("删项目拒绝：会话串行中", "branch", branchID, "thread", id)
-			return fmt.Errorf("项目 %s 下有正在跑的会话，稍后重试", branchID)
+			slog.Warn("删 Branch拒绝：Thread串行中", "branch", branchID, "thread", id)
+			return fmt.Errorf("Branch %s 下有正在跑的Thread，稍后重试", branchID)
 		}
 		held = append(held, l)
 	}
@@ -175,7 +175,7 @@ func (e *Engine) DeleteBranch(branchID string) error {
 	defer e.mu.Unlock()
 	roots, order2, parentOf, ok := e.branchSubtreeLocked(branchID)
 	if !ok {
-		return fmt.Errorf("项目 %s 不存在", branchID)
+		return fmt.Errorf("Branch %s 不存在", branchID)
 	}
 	changed := len(order2) != len(order)
 	if !changed {
@@ -187,13 +187,13 @@ func (e *Engine) DeleteBranch(branchID string) error {
 		}
 	}
 	if changed {
-		slog.Warn("删项目拒绝：子树已变更", "branch", branchID)
-		return fmt.Errorf("项目 %s 下有正在跑的会话，稍后重试", branchID)
+		slog.Warn("删 Branch拒绝：子树已变更", "branch", branchID)
+		return fmt.Errorf("Branch %s 下有正在跑的Thread，稍后重试", branchID)
 	}
 	for _, id := range order2 {
 		if e.running[id] {
-			slog.Warn("删项目拒绝：子树串行中", "branch", branchID, "running", id)
-			return fmt.Errorf("项目 %s 下有正在跑的会话，稍后重试", branchID)
+			slog.Warn("删 Branch拒绝：子树串行中", "branch", branchID, "running", id)
+			return fmt.Errorf("Branch %s 下有正在跑的Thread，稍后重试", branchID)
 		}
 	}
 	for _, rid := range roots {
@@ -202,15 +202,15 @@ func (e *Engine) DeleteBranch(branchID string) error {
 	var firstErr error
 	if e.storeDir != "" {
 		for _, id := range order2 {
-			if err := session.DeleteThreadDir(e.storeDir, id); err != nil {
-				slog.Warn("会话删盘失败", "branch", branchID, "thread", id, "err", logging.ErrText(err, 200))
+			if err := domain.DeleteThreadDir(e.storeDir, id); err != nil {
+				slog.Warn("Thread删盘失败", "branch", branchID, "thread", id, "err", logging.ErrText(err, 200))
 				if firstErr == nil {
 					firstErr = err
 				}
 			}
 		}
-		if err := session.DeleteBranchFile(e.storeDir, branchID); err != nil {
-			slog.Warn("项目删盘失败", "branch", branchID, "err", logging.ErrText(err, 200))
+		if err := domain.DeleteBranchFile(e.storeDir, branchID); err != nil {
+			slog.Warn("Branch删盘失败", "branch", branchID, "err", logging.ErrText(err, 200))
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -232,28 +232,28 @@ func (e *Engine) DeleteBranch(branchID string) error {
 	return firstErr
 }
 
-// GetBranch 取项目筐快照。
-func (e *Engine) GetBranch(id string) (session.Branch, bool) {
+// GetBranch 取Branch快照。
+func (e *Engine) GetBranch(id string) (domain.Branch, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	b, ok := e.branches[id]
 	if !ok {
-		return session.Branch{}, false
+		return domain.Branch{}, false
 	}
 	return *b, true
 }
 
-// ListBranches 返回项目筐快照，按 br_N 数字序排。
-func (e *Engine) ListBranches() []session.Branch {
+// ListBranches 返回Branch快照，按 br_N 数字序排。
+func (e *Engine) ListBranches() []domain.Branch {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := make([]session.Branch, 0, len(e.branches))
+	out := make([]domain.Branch, 0, len(e.branches))
 	for _, b := range e.branches {
 		out = append(out, *b)
 	}
 	sort.Slice(out, func(i, j int) bool {
-		ni, oki := session.BranchNum(out[i].ID)
-		nj, okj := session.BranchNum(out[j].ID)
+		ni, oki := domain.BranchNum(out[i].ID)
+		nj, okj := domain.BranchNum(out[j].ID)
 		if oki && okj {
 			return ni < nj
 		}
@@ -265,14 +265,14 @@ func (e *Engine) ListBranches() []session.Branch {
 	return out
 }
 
-// AttachThread 把 Thread 挂到项目筐下：置 Thread.BranchID + 筐 ThreadIDs 去重追加，双落盘。
-// 项目/会话不存在报错；已挂载同一筐幂等成功。
+// AttachThread 把 Thread 挂到 Branch 下：置 Thread.BranchID + Branch ThreadIDs 去重追加，双落盘。
+// Branch/Thread不存在报错；已挂载同一Branch幂等成功。
 func (e *Engine) AttachThread(branchID, threadID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	b, ok := e.branches[branchID]
 	if !ok {
-		return fmt.Errorf("项目 %s 不存在", branchID)
+		return fmt.Errorf("Branch %s 不存在", branchID)
 	}
 	t, ok := e.threads[threadID]
 	if !ok {
@@ -294,20 +294,20 @@ func (e *Engine) AttachThread(branchID, threadID string) error {
 	return nil
 }
 
-// saveBranchLocked 项目变异点后同步 Save。调用方须持有 e.mu；
+// saveBranchLocked Branch变异点后同步 Save。调用方须持有 e.mu；
 // storeDir 为空时 no-op；失败只 warn，永不崩业务。
-func (e *Engine) saveBranchLocked(b *session.Branch) {
+func (e *Engine) saveBranchLocked(b *domain.Branch) {
 	if e.storeDir == "" || b == nil {
 		return
 	}
-	if err := session.SaveBranch(e.storeDir, *b); err != nil {
-		slog.Warn("项目落盘失败", "branch", b.ID, "err", logging.ErrText(err, 200))
+	if err := domain.SaveBranch(e.storeDir, *b); err != nil {
+		slog.Warn("Branch落盘失败", "branch", b.ID, "err", logging.ErrText(err, 200))
 	}
 }
 
-// loadBranchesLocked 从 storeDir 恢复项目筐，并把 branchSeq 置为 max(br_N)。
-// 调用方须持有 e.mu；ThreadIDs dangling 的剪枝由 session.LoadBranches 按
-// present（主会话存在集）完成。
+// loadBranchesLocked 从 storeDir 恢复 Branch，并把 branchSeq 置为 max(br_N)。
+// 调用方须持有 e.mu；ThreadIDs dangling 的剪枝由 domain.LoadBranches 按
+// present（Thread存在集）完成。
 func (e *Engine) loadBranchesLocked() {
 	if e.storeDir == "" {
 		return
@@ -316,9 +316,9 @@ func (e *Engine) loadBranchesLocked() {
 	for id := range e.threads {
 		present[id] = true
 	}
-	branches, err := session.LoadBranches(e.storeDir, present)
+	branches, err := domain.LoadBranches(e.storeDir, present)
 	if err != nil {
-		slog.Warn("项目恢复失败", "dir", e.storeDir, "err", logging.ErrText(err, 200))
+		slog.Warn("Branch恢复失败", "dir", e.storeDir, "err", logging.ErrText(err, 200))
 		return
 	}
 	loaded := 0
@@ -327,7 +327,7 @@ func (e *Engine) loadBranchesLocked() {
 		e.branches[cp.ID] = &cp
 		loaded++
 	}
-	if max := session.MaxBranchNum(branches); max >= 0 {
+	if max := domain.MaxBranchNum(branches); max >= 0 {
 		for {
 			cur := e.branchSeq.Load()
 			if int64(max) <= cur || e.branchSeq.CompareAndSwap(cur, int64(max)) {
@@ -335,10 +335,10 @@ func (e *Engine) loadBranchesLocked() {
 			}
 		}
 	}
-	slog.Info("项目已恢复", "dir", e.storeDir, "count", loaded)
+	slog.Info("Branch已恢复", "dir", e.storeDir, "count", loaded)
 }
 
-// detachThreadFromBranchLocked 把 Thread 从其筐摘除（DeleteThread 级联时调）。
+// detachThreadFromBranchLocked 把 Thread 从其Branch摘除（DeleteThread 级联时调）。
 // 调用方须持有 e.mu。
 func (e *Engine) detachThreadFromBranchLocked(threadID string) {
 	t, ok := e.threads[threadID]

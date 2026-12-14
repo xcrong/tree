@@ -4,44 +4,44 @@ import (
 	"log/slog"
 	"sort"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/logging"
-	"github.com/xcrong/tree/internal/session"
 )
 
-// Thread 持久化胶水：Store 实现在 internal/session/store.go（选 session 而非 engine，
-// 因为 Thread 类型在 session，engine 本就依赖 session，无循环；transport 接口不动）。
+// Thread 持久化胶水：Store 实现在 internal/domain/store.go（选 domain 而非 engine，
+// 因为 Thread 类型在 internal/domain，engine 本就依赖 internal/domain，无循环；transport 接口不动）。
 // New 签名保持不变（headless 单测直调）：SetStoreDir+LoadThreads 由 main 组装时调。
 // storeDir 为空时所有落盘均为 no-op，老单测行为不变。
 
-// SetStoreDir 指定会话目录（~/.local/share/tree/threads，见 session.ThreadsDir）。
+// SetStoreDir 指定Thread目录（~/.local/share/tree/threads，见 domain.ThreadsDir）。
 func (e *Engine) SetStoreDir(dir string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.storeDir = dir
 }
 
-// StoreDir 返回当前会话目录（空=未启用持久化）。
+// StoreDir 返回当前Thread目录（空=未启用持久化）。
 func (e *Engine) StoreDir() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.storeDir
 }
 
-// ListThreads 返回主会话快照，按 th_N 数字序排（末尾即最新，供 main 恢复 active）。
+// ListThreads 返回 Thread 快照，按 th_N 数字序排（末尾即最新，供 main 恢复 active）。
 // includeArchived=false 默认隐藏已归档（侧栏同口径）；true 查全量（供取消归档/恢复）。
-func (e *Engine) ListThreads(includeArchived bool) []session.Thread {
+func (e *Engine) ListThreads(includeArchived bool) []domain.Thread {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := make([]session.Thread, 0, len(e.threads))
+	out := make([]domain.Thread, 0, len(e.threads))
 	for _, t := range e.threads {
-		if !includeArchived && t.Status == session.StatusArchived {
+		if !includeArchived && t.Status == domain.StatusArchived {
 			continue
 		}
 		out = append(out, *t)
 	}
 	sort.Slice(out, func(i, j int) bool {
-		ni, oki := session.ThreadNum(out[i].ID)
-		nj, okj := session.ThreadNum(out[j].ID)
+		ni, oki := domain.ThreadNum(out[i].ID)
+		nj, okj := domain.ThreadNum(out[j].ID)
 		if oki && okj {
 			return ni < nj
 		}
@@ -53,20 +53,20 @@ func (e *Engine) ListThreads(includeArchived bool) []session.Thread {
 	return out
 }
 
-// ListSubThreads 返回子会话快照，按 th_N 数字序排（与 ListThreads 同口径）。
-func (e *Engine) ListSubThreads(includeArchived bool) []session.SubThread {
+// ListSubThreads 返回SubThread快照，按 th_N 数字序排（与 ListThreads 同口径）。
+func (e *Engine) ListSubThreads(includeArchived bool) []domain.SubThread {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	out := make([]session.SubThread, 0, len(e.subThreads))
+	out := make([]domain.SubThread, 0, len(e.subThreads))
 	for _, s := range e.subThreads {
-		if !includeArchived && s.Status == session.StatusArchived {
+		if !includeArchived && s.Status == domain.StatusArchived {
 			continue
 		}
 		out = append(out, *s)
 	}
 	sort.Slice(out, func(i, j int) bool {
-		ni, oki := session.ThreadNum(out[i].ID)
-		nj, okj := session.ThreadNum(out[j].ID)
+		ni, oki := domain.ThreadNum(out[i].ID)
+		nj, okj := domain.ThreadNum(out[j].ID)
 		if oki && okj {
 			return ni < nj
 		}
@@ -78,11 +78,11 @@ func (e *Engine) ListSubThreads(includeArchived bool) []session.SubThread {
 	return out
 }
 
-// LoadThreads 从 storeDir 恢复主会话与子会话，并把 idSeq 置为 max(th_N)。
+// LoadThreads 从 storeDir 恢复Thread与SubThread，并把 idSeq 置为 max(th_N)。
 // includeArchived=false 默认跳过已归档（侧栏默认隐藏同口径）；true 查全量。
 // 坏目录整目录跳过（store 层已定）；已删=目录没了，LoadAll 见不到即跳过。
-// nextThreadID 是 Add(1) 后用值，故存 max 即可让新会话=th_{max+1}；
-// 上次 running 的会话已随进程死亡，统一标 interrupted 待 ResumeInterrupted 按尾部形状修复后续跑
+// nextThreadID 是 Add(1) 后用值，故存 max 即可让新Thread=th_{max+1}；
+// 上次 running 的Thread已随进程死亡，统一标 interrupted 待 ResumeInterrupted 按尾部形状修复后续跑
 // （不按 pending：pending 分不清“从未启动”与“被重启打断”，续跑标记会丢）。
 func (e *Engine) LoadThreads(includeArchived bool) error {
 	e.mu.Lock()
@@ -91,7 +91,7 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 	if dir == "" {
 		return nil
 	}
-	threads, subs, err := session.LoadAll(dir)
+	threads, subs, err := domain.LoadAll(dir)
 	if err != nil {
 		return err
 	}
@@ -100,11 +100,11 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 	loaded := 0
 	for i := range threads {
 		t := threads[i]
-		if !includeArchived && t.Status == session.StatusArchived {
+		if !includeArchived && t.Status == domain.StatusArchived {
 			continue
 		}
-		if t.Status == session.StatusRunning {
-			t.Status = session.StatusInterrupted
+		if t.Status == domain.StatusRunning {
+			t.Status = domain.StatusInterrupted
 		}
 		cp := t
 		e.threads[cp.ID] = &cp
@@ -114,18 +114,18 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 	}
 	for i := range subs {
 		s := subs[i]
-		if !includeArchived && s.Status == session.StatusArchived {
+		if !includeArchived && s.Status == domain.StatusArchived {
 			continue
 		}
-		if s.Status == session.StatusRunning {
-			s.Status = session.StatusInterrupted
+		if s.Status == domain.StatusRunning {
+			s.Status = domain.StatusInterrupted
 		}
 		cp := s
 		e.subThreads[cp.ID] = &cp
 		e.persisted[cp.ID] = len(cp.Messages)
 		loaded++
 	}
-	if max := session.MaxThreadNum(threads, subs); max >= 0 {
+	if max := domain.MaxThreadNum(threads, subs); max >= 0 {
 		for {
 			cur := e.idSeq.Load()
 			if int64(max) <= cur || e.idSeq.CompareAndSwap(cur, int64(max)) {
@@ -134,7 +134,7 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 		}
 	}
 	e.loadBranchesLocked()
-	slog.Info("会话已恢复", "dir", dir, "count", loaded, "threads", len(threads), "subs", len(subs), "includeArchived", includeArchived)
+	slog.Info("Thread已恢复", "dir", dir, "count", loaded, "threads", len(threads), "subs", len(subs), "includeArchived", includeArchived)
 	return nil
 }
 
@@ -151,7 +151,7 @@ func (e *Engine) Sync() error {
 	}
 	var firstErr error
 	fail := func(id string, err error) {
-		slog.Warn("会话同步失败", "thread", id, "err", logging.ErrText(err, 200))
+		slog.Warn("Thread同步失败", "thread", id, "err", logging.ErrText(err, 200))
 		if firstErr == nil {
 			firstErr = err
 		}
@@ -167,8 +167,8 @@ func (e *Engine) Sync() error {
 		}
 	}
 	for _, b := range e.branches {
-		if err := session.SaveBranch(dir, *b); err != nil {
-			slog.Warn("项目同步失败", "branch", b.ID, "err", logging.ErrText(err, 200))
+		if err := domain.SaveBranch(dir, *b); err != nil {
+			slog.Warn("Branch同步失败", "branch", b.ID, "err", logging.ErrText(err, 200))
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -179,7 +179,7 @@ func (e *Engine) Sync() error {
 
 // persistConvLocked meta 重写 + 消息尾部追加/压实共用段（调用方须持有 e.mu）。
 // storeDir 为空直接跳过（老单测 no-op 口径不变）。
-func (e *Engine) persistConvLocked(id string, msgs []session.Message, saveMeta func() error) error {
+func (e *Engine) persistConvLocked(id string, msgs []domain.Message, saveMeta func() error) error {
 	if e.storeDir == "" {
 		return nil
 	}
@@ -189,33 +189,33 @@ func (e *Engine) persistConvLocked(id string, msgs []session.Message, saveMeta f
 	return e.persistTailLocked(id, msgs)
 }
 
-// persistThreadLocked 落盘单个主会话：meta.json 重写 + 消息尾部追加/压实。
+// persistThreadLocked 落盘单个Thread：meta.json 重写 + 消息尾部追加/压实。
 // 调用方须持有 e.mu；返回落盘错误（Sync 汇总用，单点 save 只 warn）。
-func (e *Engine) persistThreadLocked(t *session.Thread) error {
+func (e *Engine) persistThreadLocked(t *domain.Thread) error {
 	if t == nil {
 		return nil
 	}
-	return e.persistConvLocked(t.ID, t.Messages, func() error { return session.SaveThreadMeta(e.storeDir, *t) })
+	return e.persistConvLocked(t.ID, t.Messages, func() error { return domain.SaveThreadMeta(e.storeDir, *t) })
 }
 
-// persistSubThreadLocked 落盘单个子会话，口径与 persistThreadLocked 一致。
-func (e *Engine) persistSubThreadLocked(s *session.SubThread) error {
+// persistSubThreadLocked 落盘单个SubThread，口径与 persistThreadLocked 一致。
+func (e *Engine) persistSubThreadLocked(s *domain.SubThread) error {
 	if s == nil {
 		return nil
 	}
-	return e.persistConvLocked(s.ID, s.Messages, func() error { return session.SaveSubThreadMeta(e.storeDir, *s) })
+	return e.persistConvLocked(s.ID, s.Messages, func() error { return domain.SaveSubThreadMeta(e.storeDir, *s) })
 }
 
 // persistTailLocked 追加内存中尚未落盘的消息尾部（调用方须持有 e.mu）。
 // 已落盘计数 e.persisted[id] 只增不减；内存短于计数时（Revert 截断）走显式压实对齐，
 // 这是消息流唯一的重写入口，正常路径只追加。
-func (e *Engine) persistTailLocked(id string, msgs []session.Message) error {
+func (e *Engine) persistTailLocked(id string, msgs []domain.Message) error {
 	n := e.persisted[id]
 	if n < 0 {
 		n = 0
 	}
 	if n > len(msgs) {
-		if err := session.TruncateThreadMessages(e.storeDir, id, len(msgs)); err != nil {
+		if err := domain.TruncateThreadMessages(e.storeDir, id, len(msgs)); err != nil {
 			return err
 		}
 		e.persisted[id] = len(msgs)
@@ -224,33 +224,33 @@ func (e *Engine) persistTailLocked(id string, msgs []session.Message) error {
 	if n == len(msgs) {
 		return nil
 	}
-	if err := session.AppendThreadMessages(e.storeDir, id, msgs[n:]); err != nil {
+	if err := domain.AppendThreadMessages(e.storeDir, id, msgs[n:]); err != nil {
 		return err
 	}
 	e.persisted[id] = len(msgs)
 	return nil
 }
 
-// saveConvLocked 单点落盘共用尾段：失败只 warn（label 区分主/子会话原文），永不崩业务。
+// saveConvLocked 单点落盘共用尾段：失败只 warn（label 区分主/SubThread原文），永不崩业务。
 func (e *Engine) saveConvLocked(id string, persistErr error, label string) {
 	if persistErr != nil {
 		slog.Warn(label+"落盘失败", "thread", id, "err", logging.ErrText(persistErr, 200))
 	}
 }
 
-// saveThreadLocked 主会话变异点后同步落盘。调用方须持有 e.mu；
+// saveThreadLocked Thread变异点后同步落盘。调用方须持有 e.mu；
 // storeDir 为空时 no-op；失败只 warn，永不崩业务。
-func (e *Engine) saveThreadLocked(t *session.Thread) {
+func (e *Engine) saveThreadLocked(t *domain.Thread) {
 	if t == nil {
 		return
 	}
-	e.saveConvLocked(t.ID, e.persistThreadLocked(t), "主会话")
+	e.saveConvLocked(t.ID, e.persistThreadLocked(t), "Thread")
 }
 
-// saveSubThreadLocked 子会话变异点后同步落盘，口径与 saveThreadLocked 一致。
-func (e *Engine) saveSubThreadLocked(s *session.SubThread) {
+// saveSubThreadLocked SubThread变异点后同步落盘，口径与 saveThreadLocked 一致。
+func (e *Engine) saveSubThreadLocked(s *domain.SubThread) {
 	if s == nil {
 		return
 	}
-	e.saveConvLocked(s.ID, e.persistSubThreadLocked(s), "子会话")
+	e.saveConvLocked(s.ID, e.persistSubThreadLocked(s), "SubThread")
 }

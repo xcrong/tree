@@ -6,24 +6,24 @@ import { ThreadIcon } from "./ThreadIcon";
 import { log } from "../log";
 
 interface Props {
-  /** 项目筐列表：森林文件树根节点，点切筐；选中筐展开挂 Thread。 */
+  /** Branch 列表：森林文件树根节点，点切Branch；选中 Branch展开挂 Thread。 */
   branches: Branch[];
-  /** 当前筐下会话列表（含 SubThread，用 parentThreadId 区分）。 */
+  /** 当前 Branch 下 Thread列表（含 SubThread，用 parentThreadId 区分）。 */
   threads: Thread[];
-  /** 全量会话（未做归档过滤），用于按 parentThreadId 链算级联删除的子孙数；缺省回落到 threads。 */
+  /** 全量Thread（未做归档过滤），用于按 parentThreadId 链算级联删除的子孙数；缺省回落到 threads。 */
   allThreads?: Thread[];
   selectedBranchId: string;
   selectedThreadId: string;
   onSelectThread: (id: string) => void;
-  /** 在指定项目筐下新建 Thread（项目行 hover + / 空项目行内入口）。 */
+  /** 在指定 Branch 下新建 Thread（Branch 行 hover + / 空 Branch 行内入口）。 */
   onCreateThread: (branchId: string) => void;
-  /** 展开的项目节点 id 集合（多筐并存，互不干扰）。 */
+  /** 展开的Branch 节点 id 集合（多个 Branch并存，互不干扰）。 */
   openBranchIds: string[];
-  /** 展开/收起项目节点：纯节点操作，不碰主视图选中；首次展开由 App 懒加载该筐。 */
+  /** 展开/收起Branch 节点：纯节点操作，不碰主视图选中；首次展开由 App 懒加载该 Branch。 */
   onToggleBranch: (id: string) => void;
-  /** 新建项目筐：直接拉系统框，选定即建筐（标题取目录名）。 */
+  /** 新建 Branch：直接拉系统框，选定即建 Branch（标题取目录名）。 */
   onCreateBranch: () => void;
-  /** 系统框等待态：true 时新建项目入口禁用防重入。 */
+  /** 系统框等待态：true 时新建 Branch 入口禁用防重入。 */
   creatingBranch?: boolean;
   /** 侧栏开合（收起只留 48px 图标轨）。 */
   sidebarOpen: boolean;
@@ -71,10 +71,10 @@ function loadCollapsed(): Set<string> {
   }
 }
 
-/** 筐行绑定路径：只用于 tooltip 全路径展示，行内不再铺路径。 */
+/** Branch 行绑定路径：只用于 tooltip 全路径展示，行内不再铺路径。 */
 function branchPath(b: Branch): string {
   const p = (b.workspaces ?? [])[0]?.Path ?? "";
-  return p !== "" ? p : "临时会话";
+  return p !== "" ? p : "临时 Branch";
 }
 
 /** 行内操作图标：描边 1.5 与顶栏搜索/收起同口径，16px 方格。 */
@@ -172,7 +172,7 @@ export default memo(function Sidebar({
   const armedId =
     armed && armed.sel === selectedThreadId && armed.threads === threads && armed.branches === branches ? armed.id : null;
   const arm = (id: string) => setArmed({ id, sel: selectedThreadId, threads, branches });
-  // 顶栏搜索：按标题过滤项目/Thread，只作用于已加载数据，不触发 fan-out。
+  // 顶栏搜索：按标题过滤 Branch/Thread，只作用于已加载数据，不触发 fan-out。
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   // 右缘拖拽改宽：pointer capture 锁在把手上，move 按起始偏移算宽，up/cancel 收尾。
@@ -229,13 +229,13 @@ export default memo(function Sidebar({
       : `删除 Thread“${name}”？磁盘文件清掉。`;
   };
 
-  // 项目级联文案：点名筐下 N 个 Thread 一并删除（T6 口径：动词中文，名词英文）。
+  // Branch 级联文案：点名Branch 下 N 个 Thread 一并删除（T6 口径：动词中文，名词英文）。
   const deleteBranchTitle = (b: Branch): string => {
     const n = b.threadIds.length;
     const name = b.title || b.id;
     return n > 0
-      ? `删除项目“${name}”？其下 ${n} 个 Thread 将一并删除，磁盘文件清掉。`
-      : `删除项目“${name}”？空项目只清筐文件。`;
+      ? `删除 Branch“${name}”？其下 ${n} 个 Thread 将一并删除，磁盘文件清掉。`
+      : `删除 Branch“${name}”？空 Branch 只清Branch 文件。`;
   };
 
   const toggle = (id: string) => {
@@ -254,8 +254,8 @@ export default memo(function Sidebar({
     });
   };
 
-  // 筐行计数口径：已归档的顶层 Thread 不再计入（归档只是封存，不该让筐的"个"虚高）。
-  // 已知归档态只来自已加载数据（allThreads 含归档），未加载筐的 id 无从判断，按存活计。
+  // Branch 行计数口径：已归档的顶层 Thread 不再计入（归档只是封存，不该让Branch 的"个"虚高）。
+  // 已知归档态只来自已加载数据（allThreads 含归档），未加载 Branch 的 id 无从判断，按存活计。
   // 删除文案仍用 threadIds.length 的全量口径（级联删的是整棵子树，含归档）。
   const archivedIds = useMemo(() => {
     const source = allThreads ?? threads;
@@ -264,7 +264,7 @@ export default memo(function Sidebar({
   const activeThreadCount = (b: Branch): number =>
     b.threadIds.reduce((n, id) => n + (archivedIds.has(id) ? 0 : 1), 0);
 
-  // 同筐内按 parentThreadId 组 SubThread（跨筐无父子，后端保证同筐继承）。
+  // 同Branch 内按 parentThreadId 组 SubThread（跨 Branch无父子，后端保证同 Branch继承）。
   const byBranch = useMemo(() => {
     const m = new Map<string, Thread[]>();
     for (const t of threads) {
@@ -275,8 +275,8 @@ export default memo(function Sidebar({
     return m;
   }, [threads]);
 
-  // 搜索只看已加载数据：项目名/路径/Thread 标题命中即留，不触发 fan-out；
-  // 有 query 时命中筐强制展开。
+  // 搜索只看已加载数据：Branch 名/路径/Thread 标题命中即留，不触发 fan-out；
+  // 有 query 时命中Branch强制展开。
   const q = query.trim().toLowerCase();
   const searching = searchOpen && q !== "";
   const filteredByBranch = useMemo(() => {
@@ -299,7 +299,7 @@ export default memo(function Sidebar({
       )
     : branches;
 
-  // 单筐内分组：顶层 Thread 保持原顺序；父→子表新的在上（输入为旧→新，展示时反转）。
+  // 单Branch 内分组：顶层 Thread 保持原顺序；父→子表新的在上（输入为旧→新，展示时反转）。
   const groupKids = (list: Thread[]) => {
     const byId = new Map(list.map((t) => [t.id, t]));
     const byParent = new Map<string, Thread[]>();
@@ -321,7 +321,7 @@ export default memo(function Sidebar({
     const running = t.status === "running";
     // SubThread 禁开子：行内无开子入口，开子只走 agent 的 spawn 工具调用。
     const isSub = !!t.parentThreadId;
-    // 直接子会话中处于 running 的数量，供行元信息展示。
+    // 直接SubThread 中处于 running 的数量，供行元信息展示。
     const runningKids = kids.filter((k) => k.status === "running").length;
     const canDelete = !running;
     const canArchive = !running;
@@ -349,7 +349,7 @@ export default memo(function Sidebar({
               <ThreadIcon status={t.status} />
             </span>
             <span className="node-title">{t.title || t.id}</span>
-            {/* 行元信息：子会话聚合（折叠/展开都显示，保证折叠时也看得到子树规模） */}
+            {/* 行元信息：SubThread聚合（折叠/展开都显示，保证折叠时也看得到子树规模） */}
             {kids.length > 0 && (
               <span className="child-count">
                 {kids.length} 子{runningKids > 0 ? ` · ${runningKids} 运行中` : ""}
@@ -431,15 +431,15 @@ export default memo(function Sidebar({
     );
   };
 
-  // 项目根节点：森林文件树顶层。开合只动本节点，主视图选中不动；
-  // 未展开的筐无数据（App 懒加载），展开即由 App 拉取；搜索命中时强制展开。
+  // Branch 根节点：森林文件树顶层。开合只动本节点，主视图选中不动；
+  // 未展开的Branch 无数据（App 懒加载），展开即由 App 拉取；搜索命中时强制展开。
   const renderBranch = (b: Branch): JSX.Element => {
     const isSelected = b.id === selectedBranchId;
     const isOpen = searching || openBranchIds.includes(b.id);
     const list = (searching ? filteredByBranch?.get(b.id) : byBranch.get(b.id)) ?? [];
     const { byParent: branchParents, topLevel: branchTop } = groupKids(list);
     const activeCount = activeThreadCount(b);
-    // 已加载会话中有 running 即禁用删除（与 Thread 行同口径）；未加载筐以后端 409 为准。
+    // 已加载 Thread 中有 running 即禁用删除（与 Thread 行同口径）；未加载 Branch以后端 409 为准。
     const runningInBranch = list.some((t) => t.status === "running");
     const canDeleteBranch = !runningInBranch;
     return (
@@ -456,7 +456,7 @@ export default memo(function Sidebar({
           <button
             className="tree-node"
             onClick={() => onToggleBranch(b.id)}
-            title={`项目：${b.title || b.id}（${activeCount} 个 Thread）\n${branchPath(b)}`}
+            title={`Branch：${b.title || b.id}（${activeCount} 个 Thread）\n${branchPath(b)}`}
           >
             <span className="branch-icon" aria-hidden="true">
               <GrassBlock />
@@ -471,7 +471,7 @@ export default memo(function Sidebar({
                   <button
                     className="btn-danger armed"
                     title={deleteBranchTitle(b)}
-                    aria-label="确认删除项目"
+                    aria-label="确认删除 Branch"
                     autoFocus
                     onClick={() => {
                       setArmed(null);
@@ -493,7 +493,7 @@ export default memo(function Sidebar({
                 <button
                   className="icon-btn status-icon-btn danger"
                   title={deleteBranchTitle(b)}
-                  aria-label="删除项目"
+                  aria-label="删除 Branch"
                   onClick={() => arm(b.id)}
                 >
                   <TrashIcon />
@@ -502,8 +502,8 @@ export default memo(function Sidebar({
             ) : (
               <button
                 className="icon-btn status-icon-btn"
-                title="项目下有运行中的会话，稍后重试"
-                aria-label="删除项目（运行中不可删）"
+                title="Branch 下有运行中的 Thread，稍后重试"
+                aria-label="删除 Branch（运行中不可删）"
                 disabled
               >
                 <TrashIcon />
@@ -511,8 +511,8 @@ export default memo(function Sidebar({
             )}
             <button
               className="icon-btn status-icon-btn"
-              title="在此项目下新建 Thread"
-              aria-label="在此项目下新建 Thread"
+              title="在此 Branch 下新建 Thread"
+              aria-label="在此 Branch 下新建 Thread"
               onClick={() => onCreateThread(b.id)}
             >
               <PlusIcon />
@@ -524,7 +524,7 @@ export default memo(function Sidebar({
             {branchTop.map((t) => renderNode(t, branchParents))}
             {branchTop.length === 0 && (
               <div className="empty">
-                空项目，
+                空 Branch，
                 <button className="link" onClick={() => onCreateThread(b.id)}>
                   新建 Thread
                 </button>
@@ -573,8 +573,8 @@ export default memo(function Sidebar({
           <button
             className="icon-btn status-icon-btn"
             onClick={() => setSearchOpen((v) => !v)}
-            title="搜索项目 / Thread（只看已加载）"
-            aria-label="搜索项目或 Thread"
+            title="搜索 Branch / Thread（只看已加载）"
+            aria-label="搜索 Branch 或 Thread"
           >
             <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
               <circle cx="7" cy="7" r="4.5" />
@@ -606,8 +606,8 @@ export default memo(function Sidebar({
                 setSearchOpen(false);
               }
             }}
-            placeholder="搜索项目 / Thread 标题"
-            aria-label="搜索项目或 Thread"
+            placeholder="搜索 Branch / Thread 标题"
+            aria-label="搜索 Branch 或 Thread"
             autoFocus
           />
         </div>
@@ -616,16 +616,16 @@ export default memo(function Sidebar({
         <button
           className="new-dialog-btn"
           onClick={() => onCreateThread(selectedBranchId)}
-          title="在当前项目下新建 Thread"
+          title="在当前 Branch 下新建 Thread"
         >
           <span aria-hidden="true">⊕</span> 新建 Thread
         </button>
-        <button className="new-project-btn" onClick={onCreateBranch} disabled={creatingBranch} title="新建项目">
-          {creatingBranch ? "等待系统选择…" : "＋ 新建项目"}
+        <button className="new-branch-btn" onClick={onCreateBranch} disabled={creatingBranch} title="新建 Branch">
+          {creatingBranch ? "等待系统选择…" : "＋ 新建 Branch"}
         </button>
       </div>
       {/* 不是 ARIA tree pattern（无 treeitem/键盘导航语义），仅作分组容器，展开态由各 chevron 按钮的 aria-expanded 承担 */}
-      <div className="tree" aria-label="项目文件树">
+      <div className="tree" aria-label="Branch 文件树">
         {visibleBranches.map(renderBranch)}
         {visibleBranches.length === 0 && (
           <div className="empty">
@@ -633,9 +633,9 @@ export default memo(function Sidebar({
               "无匹配结果，换个关键词试试"
             ) : (
               <>
-                暂无项目，
+                暂无 Branch，
                 <button className="link" onClick={onCreateBranch} disabled={creatingBranch}>
-                  新建项目
+                  新建 Branch
                 </button>
               </>
             )}
@@ -646,7 +646,7 @@ export default memo(function Sidebar({
         <button className="link" onClick={onToggleArchived}>
           {showArchived ? "隐藏已归档" : `已归档${archivedCount > 0 ? ` (${archivedCount})` : ""}`}
         </button>
-        <span className="sidebar-foot-count">{threads.length} 个会话</span>
+        <span className="sidebar-foot-count">{threads.length} 个 Thread</span>
       </div>
       {sidebarOpen && (
         <div

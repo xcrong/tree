@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 )
 
 // ProviderInfo 是 GET /api/providers 的一项：当前值标 Current。
@@ -118,21 +118,21 @@ type usageDTO struct {
 }
 
 // threadSummaryDTO 是 Thread/SubThread 列表项：Thread 的 parentThreadId 为空，
-// SubThread 的 children 恒空（子会话禁开子）。
+// SubThread 的 children 恒空（SubThread 禁止派发）。
 // 旧键 depth/parentId/goal 作废：goal→title，provider 别名作废（只留 providerId）。
 type threadSummaryDTO struct {
-	ID             string             `json:"id"`
-	BranchID       string             `json:"branchId"`
-	ParentThreadID string             `json:"parentThreadId,omitempty"`
-	Kind           session.ThreadKind `json:"kind"`
-	Title          string             `json:"title"`
-	Status         session.Status     `json:"status"`
-	ProviderID     string             `json:"providerId,omitempty"`
-	Model          string             `json:"model,omitempty"`
-	ThinkingEffort string             `json:"thinkingEffort"`
-	Workspaces     []workspaceDTO     `json:"workspaces"`
-	Usage          usageDTO           `json:"usage"`
-	MessageCount   int                `json:"messageCount"`
+	ID             string            `json:"id"`
+	BranchID       string            `json:"branchId"`
+	ParentThreadID string            `json:"parentThreadId,omitempty"`
+	Kind           domain.ThreadKind `json:"kind"`
+	Title          string            `json:"title"`
+	Status         domain.Status     `json:"status"`
+	ProviderID     string            `json:"providerId,omitempty"`
+	Model          string            `json:"model,omitempty"`
+	ThinkingEffort string            `json:"thinkingEffort"`
+	Workspaces     []workspaceDTO    `json:"workspaces"`
+	Usage          usageDTO          `json:"usage"`
+	MessageCount   int               `json:"messageCount"`
 }
 
 type blockDTO struct {
@@ -162,7 +162,7 @@ type messageDTO struct {
 	At     string     `json:"at,omitempty"`
 }
 
-// threadDTO 是 Thread/SubThread 全量：摘要 + 子会话/消息/总结/audit。
+// threadDTO 是 Thread/SubThread 全量：摘要 + SubThread/消息/总结/audit。
 // draft 为未发送输入草稿（TipTap Doc JSON 原样透传，空=无；列表摘要不带，只在全量里带）。
 type threadDTO struct {
 	threadSummaryDTO
@@ -173,7 +173,7 @@ type threadDTO struct {
 	Draft    json.RawMessage `json:"draft,omitempty"`
 }
 
-// branchDTO 是项目筐：绑定单个项目文件夹（不可改）+ Thread ID。
+// branchDTO 是 Branch：绑定单个目录（不可改）+ Thread ID。
 type branchDTO struct {
 	ID         string         `json:"id"`
 	Title      string         `json:"title"`
@@ -192,7 +192,7 @@ type eventDTO struct {
 	At             string `json:"at"`
 }
 
-func toWorkspaceDTO(w session.Workspace) workspaceDTO {
+func toWorkspaceDTO(w domain.Workspace) workspaceDTO {
 	scope := w.Scope
 	if scope == nil {
 		scope = []string{}
@@ -200,7 +200,7 @@ func toWorkspaceDTO(w session.Workspace) workspaceDTO {
 	return workspaceDTO{Path: w.Path, Repo: w.Repo, Scope: scope, ReadOnly: w.ReadOnly}
 }
 
-func toWorkspaces(ws []session.Workspace) []workspaceDTO {
+func toWorkspaces(ws []domain.Workspace) []workspaceDTO {
 	out := make([]workspaceDTO, 0, len(ws))
 	for _, w := range ws {
 		out = append(out, toWorkspaceDTO(w))
@@ -208,11 +208,11 @@ func toWorkspaces(ws []session.Workspace) []workspaceDTO {
 	return out
 }
 
-func toUsage(u session.Usage) usageDTO {
+func toUsage(u domain.Usage) usageDTO {
 	return usageDTO{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CachedTokens: u.CachedTokens}
 }
 
-func toThreadSummary(t session.Thread) threadSummaryDTO {
+func toThreadSummary(t domain.Thread) threadSummaryDTO {
 	return threadSummaryDTO{
 		ID: t.ID, BranchID: t.BranchID, ParentThreadID: "",
 		Kind: t.Kind, Title: t.Title, Status: t.Status,
@@ -221,7 +221,7 @@ func toThreadSummary(t session.Thread) threadSummaryDTO {
 	}
 }
 
-func toSubThreadSummary(st session.SubThread) threadSummaryDTO {
+func toSubThreadSummary(st domain.SubThread) threadSummaryDTO {
 	return threadSummaryDTO{
 		ID: st.ID, BranchID: st.BranchID, ParentThreadID: st.ParentThreadID,
 		Kind: st.Kind, Title: st.Title, Status: st.Status,
@@ -230,7 +230,7 @@ func toSubThreadSummary(st session.SubThread) threadSummaryDTO {
 	}
 }
 
-func toMessages(msgs []session.Message) []messageDTO {
+func toMessages(msgs []domain.Message) []messageDTO {
 	out := make([]messageDTO, 0, len(msgs))
 	for _, m := range msgs {
 		blocks := make([]blockDTO, 0, len(m.Blocks))
@@ -252,7 +252,7 @@ func draftJSON(draft string) json.RawMessage {
 	return nil
 }
 
-func toThread(t session.Thread) threadDTO {
+func toThread(t domain.Thread) threadDTO {
 	children := t.Children
 	if children == nil {
 		children = []string{}
@@ -264,7 +264,7 @@ func toThread(t session.Thread) threadDTO {
 	}
 }
 
-func toSubThread(st session.SubThread) threadDTO {
+func toSubThread(st domain.SubThread) threadDTO {
 	return threadDTO{
 		threadSummaryDTO: toSubThreadSummary(st),
 		Children:         []string{}, Messages: toMessages(st.Messages),
@@ -272,7 +272,7 @@ func toSubThread(st session.SubThread) threadDTO {
 	}
 }
 
-func toBranch(b session.Branch) branchDTO {
+func toBranch(b domain.Branch) branchDTO {
 	ids := b.ThreadIDs
 	if ids == nil {
 		ids = []string{}
@@ -289,11 +289,11 @@ func isReasoningKind(kind string) bool {
 	return false
 }
 
-// toBlockDTO 把 session.Block 转下发 DTO（不改入参，落盘不断链）：
+// toBlockDTO 把 domain.Block 转下发 DTO（不改入参，落盘不断链）：
 //   - reasoning_encrypted 直接过滤不发（加密原文永不到前端）；
 //   - 思考三类 Args 置空（思考块的 Args 借道透传 Signature，旧盘同理）；
 //   - Signature/Encrypted/Redacted 本就不在 DTO 字段里，天然不下发。
-func toBlockDTO(blk session.Block) (blockDTO, bool) {
+func toBlockDTO(blk domain.Block) (blockDTO, bool) {
 	if blk.Kind == "reasoning_encrypted" {
 		return blockDTO{}, false
 	}
@@ -326,32 +326,32 @@ func sanitizePayload(p any) any {
 			return nil
 		}
 		return map[string]any{"messages": toMessages(v.Messages), "total": v.Total}
-	case session.Thread:
+	case domain.Thread:
 		return toThread(v)
-	case []session.Thread:
+	case []domain.Thread:
 		out := make([]threadDTO, 0, len(v))
 		for _, t := range v {
 			out = append(out, toThread(t))
 		}
 		return out
-	case session.SubThread:
+	case domain.SubThread:
 		return toSubThread(v)
-	case []session.SubThread:
+	case []domain.SubThread:
 		out := make([]threadDTO, 0, len(v))
 		for _, st := range v {
 			out = append(out, toSubThread(st))
 		}
 		return out
-	case session.Block:
+	case domain.Block:
 		if dto, ok := toBlockDTO(v); ok {
 			return dto
 		}
 		return nil
-	case []session.Block:
+	case []domain.Block:
 		return filterBlocks(v)
-	case session.Message:
+	case domain.Message:
 		return messageDTO{Role: v.Role, Blocks: filterBlocks(v.Blocks)}
-	case []session.Message:
+	case []domain.Message:
 		return toMessages(v)
 	case map[string]any:
 		scrubReasoningMap(v)
@@ -368,7 +368,7 @@ func sanitizePayload(p any) any {
 	}
 }
 
-func filterBlocks(blocks []session.Block) []blockDTO {
+func filterBlocks(blocks []domain.Block) []blockDTO {
 	out := make([]blockDTO, 0, len(blocks))
 	for _, blk := range blocks {
 		if dto, ok := toBlockDTO(blk); ok {

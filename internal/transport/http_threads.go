@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 )
 
 // resolveThread 按 ID 取 Thread 或 SubThread 全量（共用 th_ 序列，先主后子）。
@@ -22,7 +22,7 @@ func (s *Server) resolveThread(id string) (threadDTO, bool) {
 	return threadDTO{}, false
 }
 
-// threadExists 判会话存在（主/子共用 th_ 序列；upload/download 只需存在性，不走 DTO 全量转换）。
+// threadExists 判Thread存在（主/子共用 th_ 序列；upload/download 只需存在性，不走 DTO 全量转换）。
 func (s *Server) threadExists(id string) bool {
 	if _, ok := s.eng.GetThread(id); ok {
 		return true
@@ -43,7 +43,7 @@ func (s *Server) dispatchByKind(id string, onThread, onSub func(string) error) e
 	return fmt.Errorf("Thread %s 不存在", id)
 }
 
-// listBranches 列项目筐（无归档态，全量）。
+// listBranches 列 Branch（无归档态，全量）。
 func (s *Server) listBranches(w http.ResponseWriter, _ *http.Request) {
 	all := s.eng.ListBranches()
 	out := make([]branchDTO, 0, len(all))
@@ -53,9 +53,9 @@ func (s *Server) listBranches(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// createBranch 建项目筐：POST /api/branches {title?,path?}（201）。
-// path 为空表示临时会话；非空校验 Path 非空、绝对路径、存在且是目录，否则 400。
-// 只建筐+落盘，不跑 loop；空标题已绑定取 path Base、未绑定取"临时会话"。
+// createBranch 建 Branch：POST /api/branches {title?,path?}（201）。
+// path 为空表示临时 Branch；非空校验 Path 非空、绝对路径、存在且是目录，否则 400。
+// 只建 Branch 并落盘，不跑 loop；空标题已绑定取 path Base、未绑定取"临时 Branch"。
 func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Title string `json:"title"`
@@ -64,9 +64,9 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	var ws []session.Workspace
+	var ws []domain.Workspace
 	if p := strings.TrimSpace(req.Path); p != "" {
-		ws = []session.Workspace{{Path: p}}
+		ws = []domain.Workspace{{Path: p}}
 	}
 	b, err := s.eng.CreateBranch(r.Context(), strings.TrimSpace(req.Title), ws)
 	if err != nil {
@@ -80,18 +80,18 @@ func (s *Server) getBranch(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("branchId")
 	b, ok := s.eng.GetBranch(id)
 	if !ok {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("项目 %s 不存在", id))
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Branch %s 不存在", id))
 		return
 	}
 	writeJSON(w, http.StatusOK, toBranch(b))
 }
 
-// removeBranch 删项目筐：DELETE /api/branches/{branchId}，级联删筐下整棵子树
+// removeBranch 删 Branch：DELETE /api/branches/{branchId}，级联删 Branch 下整棵子树
 // （运行中整单 409，不存在 404）。
 func (s *Server) removeBranch(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("branchId")
 	if _, ok := s.eng.GetBranch(id); !ok {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("项目 %s 不存在", id))
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Branch %s 不存在", id))
 		return
 	}
 	if err := s.eng.DeleteBranch(id); err != nil {
@@ -101,11 +101,11 @@ func (s *Server) removeBranch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-// listBranchThreads 列筐下 Thread 摘要（含归档，前端按 status 自行隐藏）。
+// listBranchThreads 列 Branch 下 Thread 摘要（含归档，前端按 status 自行隐藏）。
 func (s *Server) listBranchThreads(w http.ResponseWriter, r *http.Request) {
 	branchID := r.PathValue("branchId")
 	if _, ok := s.eng.GetBranch(branchID); !ok {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("项目 %s 不存在", branchID))
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Branch %s 不存在", branchID))
 		return
 	}
 	out := []threadSummaryDTO{}
@@ -138,7 +138,7 @@ func (s *Server) validateBinding(providerID, model string) error {
 	return fmt.Errorf("供应商 %s 不存在", providerID)
 }
 
-// createThread 筐下建 Thread：POST /api/branches/{branchId}/threads
+// createThread Branch 下建 Thread：POST /api/branches/{branchId}/threads
 // {title?, providerId?, model?, thinkingEffort?}（201 全量，workspaces 已作废：只随 Branch，不再单传）。
 // Thread 工作区从 Branch.Workspaces 快照拷贝派生；Branch 未绑定则兜底 /tmp/tree。
 // 空标题回退 DefaultThreadTitle（runLoop起手并行LLM精修）；provider 别名已作废，只认 providerId。
@@ -146,7 +146,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	branchID := r.PathValue("branchId")
 	br, ok := s.eng.GetBranch(branchID)
 	if !ok {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("项目 %s 不存在", branchID))
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Branch %s 不存在", branchID))
 		return
 	}
 	var req struct {
@@ -159,24 +159,24 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(br.Workspaces) > 1 {
-		writeErr(w, r, http.StatusInternalServerError, fmt.Errorf("项目 %s 绑定了多个文件夹", branchID))
+		writeErr(w, r, http.StatusInternalServerError, fmt.Errorf("Branch %s 绑定了多个文件夹", branchID))
 		return
 	}
-	var ws []session.Workspace
+	var ws []domain.Workspace
 	if len(br.Workspaces) == 1 {
 		w := br.Workspaces[0]
-		ws = []session.Workspace{{
+		ws = []domain.Workspace{{
 			Path: w.Path, Repo: w.Repo,
 			Scope:    append([]string(nil), w.Scope...),
 			ReadOnly: w.ReadOnly,
 		}}
 	} else {
-		tmp, err := session.EnsureTempWorkspace()
+		tmp, err := domain.EnsureTempWorkspace()
 		if err != nil {
 			writeErr(w, r, http.StatusInternalServerError, err)
 			return
 		}
-		ws = []session.Workspace{tmp}
+		ws = []domain.Workspace{tmp}
 	}
 	providerID := strings.TrimSpace(req.ProviderID)
 	if err := s.validateBinding(providerID, strings.TrimSpace(req.Model)); err != nil {
@@ -252,7 +252,7 @@ func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 // uploadAttachment 上传单张图片：POST /api/threads/{id}/attachments
 // （multipart form，字段名 image/file 二选一兼容，filename 仅提示）。
 // mime 白名单 image/png|image/jpeg|image/webp（part 头或嗅探），单文件 5MB 拦
-// （经 session.SaveAttachment 配额口径）；成功 201 {attId,mime,size,url}。
+// （经 domain.SaveAttachment 配额口径）；成功 201 {attId,mime,size,url}。
 func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !s.threadExists(id) {
@@ -285,7 +285,7 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer fcloser.Close()
-	data, err := io.ReadAll(io.LimitReader(fdata, session.MaxAttachmentBytes+1))
+	data, err := io.ReadAll(io.LimitReader(fdata, domain.MaxAttachmentBytes+1))
 	if err != nil {
 		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("图片读取失败: %v", err))
 		return
@@ -294,8 +294,8 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("图片为空"))
 		return
 	}
-	if len(data) > session.MaxAttachmentBytes {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("会话 %s 附件过大（%d 字节，上限 %d）", id, len(data), session.MaxAttachmentBytes))
+	if len(data) > domain.MaxAttachmentBytes {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("Thread %s 附件过大（%d 字节，上限 %d）", id, len(data), domain.MaxAttachmentBytes))
 		return
 	}
 	mime := normalizeImageMIME(partCT, data)
@@ -303,7 +303,7 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("附件 mime 非法 %q，仅支持 image/png,image/jpeg,image/webp", partCT))
 		return
 	}
-	attID, err := session.SaveAttachment(s.eng.StoreDir(), id, mime, data)
+	attID, err := domain.SaveAttachment(s.eng.StoreDir(), id, mime, data)
 	if err != nil {
 		writeErr(w, r, statusFor(err), err)
 		return
@@ -316,7 +316,7 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 
 // downloadAttachment 回读单张图片：GET /api/threads/{id}/attachments/{attId}。
 // 按 mime 设 Content-Type，二进制直回；thread 不存在 404，attID 非法 400，
-// 文件缺失 404（越权=跨 thread 读自然落空→404）。防 ../ 逃逸经 session 校验。
+// 文件缺失 404（越权=跨 thread 读自然落空→404）。防 ../ 逃逸经 domain 包校验。
 func (s *Server) downloadAttachment(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	attID := r.PathValue("attId")
@@ -324,7 +324,7 @@ func (s *Server) downloadAttachment(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
 		return
 	}
-	data, mime, err := session.OpenAttachment(s.eng.StoreDir(), id, attID)
+	data, mime, err := domain.OpenAttachment(s.eng.StoreDir(), id, attID)
 	if err != nil {
 		msg := err.Error()
 		// 缺文件（跨 thread 越权同口径）→404；ID 非法/目录未启用→400。
@@ -402,7 +402,7 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-// setThreadProvider 只改主会话显式（底栏用）：provider 为空且 model 非空 400；子会话 400 去设置 Subagents。
+// setThreadProvider 只改 Thread 显式（底栏用）：provider 为空且 model 非空 400；SubThread 400 去设置 SubThreads。
 func (s *Server) setThreadProvider(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
@@ -446,7 +446,7 @@ func rawDraftString(raw json.RawMessage) string {
 	return string(raw)
 }
 
-// setDraft 写该会话未发送输入草稿：PUT /api/threads/{id}/draft {draft: Doc|null}。
+// setDraft 写该 Thread 未发送输入草稿：PUT /api/threads/{id}/draft {draft: Doc|null}。
 // draft 为 TipTap Doc JSON 对象，null/缺省=清除；Thread/SubThread 共用 th_ 序列。
 // 存的是输入态（文本+已上传图片引用），未上传完的本地 blob 图前端不发（重载也恢复不了 File）。
 // 成功回全量（含 draft），不存在 404，超限/非对象 400。

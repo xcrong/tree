@@ -281,8 +281,8 @@ export default function TailInput({
       const payload = toPersistableDoc(doc);
       return saveThreadDraft(tid, payload as unknown as Record<string, unknown> | null).catch((e: unknown) => {
         // 不打断输入：下次节流重试；线程已删（404/不存在）则内存草稿一并作废，
-        // 免得对着已删 id 反复 PUT（删会话那一下的刷盘 404 即此类，无害）；其余 warn 留痕转发后端。
-        if (isThreadGoneError(e)) { log.debug("input.draft_save_thread_gone", "草稿保存时会话已删，丢弃内存草稿 tid=" + tid, e); tailDrafts.drop(tid); }
+        // 免得对着已删 id 反复 PUT（删 Thread那一下的刷盘 404 即此类，无害）；其余 warn 留痕转发后端。
+        if (isThreadGoneError(e)) { log.debug("input.draft_save_thread_gone", "草稿保存时Thread 已删，丢弃内存草稿 tid=" + tid, e); tailDrafts.drop(tid); }
         else log.warn("input.draft_save_failed", `草稿保存失败（将重试）tid=${tid}`, e);
       });
     }),
@@ -360,7 +360,7 @@ export default function TailInput({
   const refreshSlash = useCallback(
     (text: string) => {
       setSlashHover(null);
-      // closed→open 翻转瞬间重拉一次：会话中新建 .md 后下次按 / 就能看到新命令；
+      // closed→open 翻转瞬间重拉一次：Thread 中新建 .md 后下次按 / 就能看到新命令；
       // 打开状态下继续打字不重拉。threadRef 取最新 thread，切 Thread 后旧请求不回写。
       const openSlash = () => {
         if (!slashOpenRef.current) {
@@ -500,7 +500,7 @@ export default function TailInput({
     return list.slice(0, 8);
   }, [activeCmds, slashQuery]);
   const labelOf = (c: CommandInfo) => (compactMode ? `/compact ${c.name}` : `/${c.name}`);
-  // 行内 ghost 取过滤首项的「剩余后缀 + 说明缩写」（/ne → w 新建同 Branch 会话）。
+  // 行内 ghost 取过滤首项的「剩余后缀 + 说明缩写」（/ne → w 新建同 Branch Thread）。
   const ghostItem = slashOpen ? filteredCmds[0] : undefined;
   const ghostSuffix = ghostItem ? ghostItem.name.slice(slashQuery.length) : "";
   const ghostDesc = ghostItem?.description ?? "";
@@ -839,7 +839,7 @@ export default function TailInput({
         }
         persistNow(prev.thread, doc);
       } catch (e) {
-        log.warn("input.draft_switch_save_failed", "切会话存档取档失败，跳过存档 prevThread=" + prev.thread, e);
+        log.warn("input.draft_switch_save_failed", "切 Thread存档取档失败，跳过存档 prevThread=" + prev.thread, e);
         // 取档失败跳过存档
       }
     }

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { hasVisibleContent, shouldShowLive } from "./visible";
 
-// 加载动画串台回归：闲置会话靠 "\n"/空格残留就挂出小树林，
+// 加载动画串台回归：闲置Thread 靠 "\n"/空格残留就挂出小树林，
 // 切 master↔worker 看着像每次多一条。门控必须用可见字符判，不能裸 !== ""。
 describe("shouldShowLive", () => {
   test("running 恒挂，增量全空也转树林", () => {

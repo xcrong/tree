@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 )
 
-func testThread(t *testing.T, kind session.ThreadKind) *session.Thread {
+func testThread(t *testing.T, kind domain.ThreadKind) *domain.Thread {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello"), 0o644); err != nil {
@@ -21,13 +21,13 @@ func testThread(t *testing.T, kind session.ThreadKind) *session.Thread {
 	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return &session.Thread{
-		ID: "th_1", Kind: kind, Status: session.StatusRunning,
-		Workspaces: []session.Workspace{{Path: dir}},
+	return &domain.Thread{
+		ID: "th_1", Kind: kind, Status: domain.StatusRunning,
+		Workspaces: []domain.Workspace{{Path: dir}},
 	}
 }
 
-func testSubThread(t *testing.T, kind session.ThreadKind) *session.SubThread {
+func testSubThread(t *testing.T, kind domain.ThreadKind) *domain.SubThread {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello"), 0o644); err != nil {
@@ -36,15 +36,15 @@ func testSubThread(t *testing.T, kind session.ThreadKind) *session.SubThread {
 	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return &session.SubThread{
-		ID: "th_2", ParentThreadID: "th_1", Kind: kind, Status: session.StatusRunning,
-		Workspaces: []session.Workspace{{Path: dir}},
+	return &domain.SubThread{
+		ID: "th_2", ParentThreadID: "th_1", Kind: kind, Status: domain.StatusRunning,
+		Workspaces: []domain.Workspace{{Path: dir}},
 	}
 }
 
-// 全工种四工具直跑（无审批门控），主会话与子会话双口径。
+// 全工种四工具直跑（无审批门控），Thread与SubThread双口径。
 func TestAllKindsAllTools(t *testing.T) {
-	for _, k := range []session.ThreadKind{session.KindWorker, session.KindScout, session.KindReviewer} {
+	for _, k := range []domain.ThreadKind{domain.KindWorker, domain.KindScout, domain.KindReviewer} {
 		th := testThread(t, k)
 		r, err := Execute(context.Background(), th, "read", `{"path":"a.txt"}`)
 		if err != nil || r.Output != "hello" {
@@ -69,7 +69,7 @@ func TestAllKindsAllTools(t *testing.T) {
 		st := testSubThread(t, k)
 		r, err = ExecuteSubThread(context.Background(), st, "read", `{"path":"a.txt"}`)
 		if err != nil || r.Output != "hello" {
-			t.Fatalf("子会话 %s read 失败: %v %q", k, err, r.Output)
+			t.Fatalf("SubThread %s read 失败: %v %q", k, err, r.Output)
 		}
 	}
 }
@@ -77,7 +77,7 @@ func TestAllKindsAllTools(t *testing.T) {
 // Scope 新口径（用户拍板，对齐 pi）：工具跑在启动用户 OS 权限上，不做路径沙箱。
 // read/write/list/edit/grep/exec 内外皆允许，以 OS 权限为准，不设路径禁区。
 func TestPathNoRestriction(t *testing.T) {
-	th := testThread(t, session.KindWorker)
+	th := testThread(t, domain.KindWorker)
 	ctx := context.Background()
 	// 读仓外允许：另起目录落盘，跨仓读应成功。
 	crossDir := t.TempDir()
@@ -112,13 +112,13 @@ func TestPathNoRestriction(t *testing.T) {
 	if data, err := os.ReadFile(outsideWrite); err != nil || string(data) != "y" {
 		t.Fatalf("仓外 edit 应落盘: %v %q", err, data)
 	}
-	st := testSubThread(t, session.KindWorker)
+	st := testSubThread(t, domain.KindWorker)
 	if r, err := ExecuteSubThread(ctx, st, "read", `{"path":`+quoteJSON(crossFile)+`}`); err != nil || r.Output != "cross" {
-		t.Fatalf("子会话跨仓读应允许: %v %q", err, r.Output)
+		t.Fatalf("SubThread跨仓读应允许: %v %q", err, r.Output)
 	}
 	subOutside := filepath.Join(t.TempDir(), "sub-outside.txt")
 	if _, err := ExecuteSubThread(ctx, st, "write", `{"path":`+quoteJSON(subOutside)+`,"content":"y"}`); err != nil {
-		t.Fatalf("子会话仓外写应允许: %v", err)
+		t.Fatalf("SubThread仓外写应允许: %v", err)
 	}
 }
 
@@ -132,19 +132,19 @@ func quoteJSON(s string) string {
 // 空 oldString 报错、文件不存在报错（提示用 write 新建）。
 func TestEditTool(t *testing.T) {
 	ctx := context.Background()
-	newThreadWith := func(content string) (*session.Thread, string) {
+	newThreadWith := func(content string) (*domain.Thread, string) {
 		t.Helper()
 		dir := t.TempDir()
 		p := filepath.Join(dir, "f.txt")
 		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		return &session.Thread{
-			ID: "th_1", Kind: session.KindWorker, Status: session.StatusRunning,
-			Workspaces: []session.Workspace{{Path: dir}},
+		return &domain.Thread{
+			ID: "th_1", Kind: domain.KindWorker, Status: domain.StatusRunning,
+			Workspaces: []domain.Workspace{{Path: dir}},
 		}, p
 	}
-	call := func(th *session.Thread, oldString, newString, extra string) (Result, error) {
+	call := func(th *domain.Thread, oldString, newString, extra string) (Result, error) {
 		t.Helper()
 		args := `{"path":"f.txt","oldString":` + quoteJSON(oldString) + `,"newString":` + quoteJSON(newString) + extra + `}`
 		return Execute(ctx, th, "edit", args)
@@ -218,7 +218,7 @@ func TestEditTool(t *testing.T) {
 // offset 越界回空+提示不报错、负数钳 0、非 number 报错、上限 5000 钳制、64KB 兜底。
 func TestReadPagination(t *testing.T) {
 	ctx := context.Background()
-	newBigThread := func(n int) *session.Thread {
+	newBigThread := func(n int) *domain.Thread {
 		t.Helper()
 		dir := t.TempDir()
 		var sb strings.Builder
@@ -228,9 +228,9 @@ func TestReadPagination(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "big.txt"), []byte(sb.String()), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		return &session.Thread{
-			ID: "th_1", Kind: session.KindWorker, Status: session.StatusRunning,
-			Workspaces: []session.Workspace{{Path: dir}},
+		return &domain.Thread{
+			ID: "th_1", Kind: domain.KindWorker, Status: domain.StatusRunning,
+			Workspaces: []domain.Workspace{{Path: dir}},
 		}
 	}
 
@@ -311,9 +311,9 @@ func TestReadPagination(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "huge.txt"), []byte(huge), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	thHuge := &session.Thread{
-		ID: "th_1", Kind: session.KindWorker, Status: session.StatusRunning,
-		Workspaces: []session.Workspace{{Path: dir}},
+	thHuge := &domain.Thread{
+		ID: "th_1", Kind: domain.KindWorker, Status: domain.StatusRunning,
+		Workspaces: []domain.Workspace{{Path: dir}},
 	}
 	r, err = Execute(ctx, thHuge, "read", `{"path":"huge.txt"}`)
 	if err != nil {
@@ -329,7 +329,7 @@ func TestReadPagination(t *testing.T) {
 
 // TestListDirSuffix 覆盖 list 目录标记：目录带 /，文件不带，保持一行一个。
 func TestListDirSuffix(t *testing.T) {
-	th := testThread(t, session.KindWorker)
+	th := testThread(t, domain.KindWorker)
 	r, err := Execute(context.Background(), th, "list", `{"path":"."}`)
 	if err != nil {
 		t.Fatalf("list 应成功: %v", err)
@@ -352,15 +352,15 @@ func TestListDirSuffix(t *testing.T) {
 // limit 截断提示、跳过 .git/node_modules/二进制、越界文件跳过不炸批。
 func TestGrepTool(t *testing.T) {
 	ctx := context.Background()
-	newGrepThread := func() (*session.Thread, string) {
+	newGrepThread := func() (*domain.Thread, string) {
 		t.Helper()
 		dir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hello foo\nsecond foo line\nnope\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		return &session.Thread{
-			ID: "th_1", Kind: session.KindWorker, Status: session.StatusRunning,
-			Workspaces: []session.Workspace{{Path: dir}},
+		return &domain.Thread{
+			ID: "th_1", Kind: domain.KindWorker, Status: domain.StatusRunning,
+			Workspaces: []domain.Workspace{{Path: dir}},
 		}, dir
 	}
 
@@ -377,20 +377,20 @@ func TestGrepTool(t *testing.T) {
 		t.Fatalf("不应含非命中行: %q", r.Output)
 	}
 
-	// 只读 Workspace 纯读可用，主子双口径。
-	ro := &session.Thread{
-		ID: "th_1", Kind: session.KindScout, Status: session.StatusRunning,
-		Workspaces: []session.Workspace{{Path: dir, ReadOnly: true}},
+	// 只读 Workspace 纯读可用，Thread/SubThread 双口径。
+	ro := &domain.Thread{
+		ID: "th_1", Kind: domain.KindScout, Status: domain.StatusRunning,
+		Workspaces: []domain.Workspace{{Path: dir, ReadOnly: true}},
 	}
 	if r, err := Execute(ctx, ro, "grep", `{"pattern":"foo"}`); err != nil || !strings.Contains(r.Output, "a.txt:1:") {
 		t.Fatalf("只读 grep 应成功: %v %q", err, r.Output)
 	}
-	roSub := &session.SubThread{
-		ID: "th_2", ParentThreadID: "th_1", Kind: session.KindScout, Status: session.StatusRunning,
-		Workspaces: []session.Workspace{{Path: dir, ReadOnly: true}},
+	roSub := &domain.SubThread{
+		ID: "th_2", ParentThreadID: "th_1", Kind: domain.KindScout, Status: domain.StatusRunning,
+		Workspaces: []domain.Workspace{{Path: dir, ReadOnly: true}},
 	}
 	if r, err := ExecuteSubThread(ctx, roSub, "grep", `{"pattern":"foo"}`); err != nil || !strings.Contains(r.Output, "a.txt:1:") {
-		t.Fatalf("只读子会话 grep 应成功: %v %q", err, r.Output)
+		t.Fatalf("只读 SubThread grep 应成功: %v %q", err, r.Output)
 	}
 
 	// 跨仓 path 允许（纯读全放开）：仓外文件命中应回。
@@ -416,9 +416,9 @@ func TestGrepTool(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(manyDir, "m.txt"), []byte(sb.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	manyTh := &session.Thread{
-		ID: "th_1", Kind: session.KindWorker, Status: session.StatusRunning,
-		Workspaces: []session.Workspace{{Path: manyDir}},
+	manyTh := &domain.Thread{
+		ID: "th_1", Kind: domain.KindWorker, Status: domain.StatusRunning,
+		Workspaces: []domain.Workspace{{Path: manyDir}},
 	}
 	r, err = Execute(ctx, manyTh, "grep", `{"pattern":"hit","limit":10}`)
 	if err != nil || r.IsErr {
@@ -451,9 +451,9 @@ func TestGrepTool(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(skipDir, "ok.txt"), []byte("skipme\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	skipTh := &session.Thread{
-		ID: "th_1", Kind: session.KindWorker, Status: session.StatusRunning,
-		Workspaces: []session.Workspace{{Path: skipDir}},
+	skipTh := &domain.Thread{
+		ID: "th_1", Kind: domain.KindWorker, Status: domain.StatusRunning,
+		Workspaces: []domain.Workspace{{Path: skipDir}},
 	}
 	r, err = Execute(ctx, skipTh, "grep", `{"pattern":"skipme"}`)
 	if err != nil || r.IsErr {
@@ -476,9 +476,9 @@ func TestGrepTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.Symlink(outFile, filepath.Join(linkDir, "link.txt"))
-	linkTh := &session.Thread{
-		ID: "th_1", Kind: session.KindWorker, Status: session.StatusRunning,
-		Workspaces: []session.Workspace{{Path: linkDir}},
+	linkTh := &domain.Thread{
+		ID: "th_1", Kind: domain.KindWorker, Status: domain.StatusRunning,
+		Workspaces: []domain.Workspace{{Path: linkDir}},
 	}
 	r, err = Execute(ctx, linkTh, "grep", `{"pattern":"hit"}`)
 	if err != nil || r.IsErr {

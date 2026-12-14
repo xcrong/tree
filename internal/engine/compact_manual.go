@@ -7,14 +7,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/transport"
 )
 
 // CompactManual 手动压缩入口：mode 空/snapshot 走无 LLM 的快照硬切，soft 走 compactNow 摘要替换。
-// 两种模式共用 auto-compact 的切分点与 keep 预算（按会话绑定模型的 context 上限算），
-// 保证手动与自动触发后的尾部水位一致。调用方持有会话锁期间不得并发跑 runLoop。
+// 两种模式共用 auto-compact 的切分点与 keep 预算（按Thread绑定模型的 context 上限算），
+// 保证手动与自动触发后的尾部水位一致。调用方持有Thread 锁期间不得并发跑 runLoop。
 func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) {
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	if mode == "" {
@@ -25,7 +25,7 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 	}
 	l := e.threadLock(threadID)
 	if !l.TryLock() {
-		slog.Warn("compact 拒绝：会话串行中", "thread", threadID, "mode", mode)
+		slog.Warn("compact 拒绝：Thread串行中", "thread", threadID, "mode", mode)
 		return mode, 0, 0, fmt.Errorf("Thread %s 正在跑，稍后重试", threadID)
 	}
 	defer l.Unlock()
@@ -37,21 +37,21 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 		return mode, 0, 0, fmt.Errorf("Thread %s 正在跑，稍后重试", threadID)
 	}
 	var (
-		snap     []session.Message
+		snap     []domain.Message
 		archived bool
-		thread   *session.Thread
-		sub      *session.SubThread
+		thread   *domain.Thread
+		sub      *domain.SubThread
 	)
 	if t, ok := e.threads[threadID]; ok {
 		cp := *t
 		thread = &cp
-		snap = append([]session.Message(nil), cp.Messages...)
-		archived = cp.Status == session.StatusArchived
+		snap = append([]domain.Message(nil), cp.Messages...)
+		archived = cp.Status == domain.StatusArchived
 	} else if s, ok := e.subThreads[threadID]; ok {
 		cp := *s
 		sub = &cp
-		snap = append([]session.Message(nil), cp.Messages...)
-		archived = cp.Status == session.StatusArchived
+		snap = append([]domain.Message(nil), cp.Messages...)
+		archived = cp.Status == domain.StatusArchived
 	} else {
 		e.mu.Unlock()
 		return mode, 0, 0, fmt.Errorf("Thread %s 不存在", threadID)
@@ -59,7 +59,7 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 	e.mu.Unlock()
 	if archived {
 		if sub != nil {
-			return mode, len(snap), len(snap), fmt.Errorf("子会话 %s 已归档，跳过压缩", threadID)
+			return mode, len(snap), len(snap), fmt.Errorf("SubThread %s 已归档，跳过压缩", threadID)
 		}
 		return mode, len(snap), len(snap), fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
 	}
@@ -92,19 +92,19 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 		return mode, len(snap), after, nil
 	}
 
-	// 快照先落盘再改内存/主消息流：落盘失败时会话保持原样，不产生“截了却没归档”。
-	snapshotPath := "（未启用会话落盘，本次未生成快照文件）"
+	// 快照先落盘再改内存/主消息流：落盘失败时Thread保持原样，不产生“截了却没归档”。
+	snapshotPath := "（未启用Thread落盘，本次未生成快照文件）"
 	if e.storeDir != "" {
-		p, err := session.SaveSnapshot(e.storeDir, threadID, snap)
+		p, err := domain.SaveSnapshot(e.storeDir, threadID, snap)
 		if err != nil {
 			return mode, len(snap), 0, fmt.Errorf("历史快照落盘失败: %w", err)
 		}
 		snapshotPath = p
 	}
-	snapshotBlock := stampMsg(session.Message{
+	snapshotBlock := stampMsg(domain.Message{
 		Role: "user",
-		Blocks: []session.Block{{Kind: "compact", Text: "",
-			Compact: &session.CompactInfo{Mode: "snapshot", At: time.Now().UTC().Format(time.RFC3339), SnapshotPath: snapshotPath}}},
+		Blocks: []domain.Block{{Kind: "compact", Text: "",
+			Compact: &domain.CompactInfo{Mode: "snapshot", At: time.Now().UTC().Format(time.RFC3339), SnapshotPath: snapshotPath}}},
 	})
 
 	e.mu.Lock()

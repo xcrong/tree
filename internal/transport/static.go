@@ -122,6 +122,6 @@ func hintPage(w http.ResponseWriter, r *http.Request) {
 <li>开发联调：进 <code>web/</code> 跑 <code>bun run dev</code>，把 proxy 指到本服务。</li>
 <li>构建：<code>bun run build</code> 产出 <code>web/dist</code> 后重启本服务。</li>
 </ol>
-<p>自查：<a href="/api/health">/api/health</a> 应返回 <code>{"ok":true}</code>；项目筐列表 <code><a href="/api/branches">/api/branches</a></code>，单筐 <code>/api/branches/{branchId}</code>，筐下建 Thread <code>POST /api/branches/{branchId}/threads</code>，会话走 <code>/api/threads/{id}</code>（Thread/SubThread 共用 <code>th_</code> 序列），事件流 <code>/api/events</code>（SSE，统一 <code>thread.*</code>）。名词：Branch=项目筐 / Thread=主会话 / SubThread=子会话，标题键为 <code>title</code>（统一 <code>th_</code>）。</p>
+<p>自查：<a href="/api/health">/api/health</a> 应返回 <code>{"ok":true}</code>；Branch 列表 <code><a href="/api/branches">/api/branches</a></code>，单个 Branch <code>/api/branches/{branchId}</code>，Branch 下建 Thread <code>POST /api/branches/{branchId}/threads</code>，Thread/SubThread 走 <code>/api/threads/{id}</code>（共用 <code>th_</code> 序列），事件流 <code>/api/events</code>（SSE，统一 <code>thread.*</code>）。名词：Branch / Thread / SubThread，标题键为 <code>title</code>（统一 <code>th_</code>）。</p>
 </body></html>`, r.Host)
 }

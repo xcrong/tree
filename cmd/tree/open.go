@@ -15,11 +15,11 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 )
 
-// tree open 是无头服务器上新建 Branch 的命令：网页「新建项目」走系统文件夹选择框，
-// 无头环境点不出来；open 直接拿命令行路径建筐，与网页新建走同一服务接口。
+// tree open 是无头服务器上新建 Branch 的命令：网页「新建 Branch」走系统文件夹选择框，
+// 无头环境点不出来；open 直接拿命令行路径建 Branch，与网页新建走同一服务接口。
 // 服务不在默认地址时用与 tree web 相同的 --addr/--port 指定。
 type openOptions struct {
 	addr string
@@ -39,17 +39,17 @@ func newOpenCmd() *cobra.Command {
 	opts := openOptions{addr: defaultAddr}
 	cmd := &cobra.Command{
 		Use:   "open <path>",
-		Short: "新建 Branch 并绑定项目目录",
-		Long: `为已存在的项目目录新建一个项目筐（Branch），之后在 Web UI 里即可在该筐下建 Thread。
+		Short: "新建 Branch 并绑定目录",
+		Long: `为已存在的目录新建一个 Branch，之后在 Web UI 里即可在该 Branch 下建 Thread。
 
 headless 服务器上没有按钮可点，就用本命令，例：
 
-  tree open /path/to/project
-  tree open ~/code/myproject --name MyProject
+  tree open /path/to/workspace
+  tree open ~/code/my-workspace --name MyBranch
 
 默认连本机运行中的 tree web/tray 服务（127.0.0.1:3417，用 --addr/--port 改），
-与网页新建项目走同一接口；服务未启动时回退写本地存储（~/.local/share/tree/threads），
-下次启动 tree web/tray 将直接出现。同一路径已打开则只报已有筐，不重复建。`,
+与网页新建 Branch 走同一接口；服务未启动时回退写本地存储（~/.local/share/tree/threads），
+下次启动 tree web/tray 将直接出现。同一路径已打开则只报已有 Branch，不重复建。`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runOpen(cmd, args[0], opts)
@@ -62,7 +62,7 @@ headless 服务器上没有按钮可点，就用本命令，例：
 }
 
 func runOpen(cmd *cobra.Command, rawPath string, opts openOptions) error {
-	abs, err := resolveProjectPath(rawPath)
+	abs, err := resolveBranchPath(rawPath)
 	if err != nil {
 		return err
 	}
@@ -96,13 +96,13 @@ func runOpen(cmd *cobra.Command, rawPath string, opts openOptions) error {
 	return nil
 }
 
-// resolveProjectPath 把命令行路径收成服务要的绝对目录路径：展开 ~/、
+// resolveBranchPath 把命令行路径收成服务要的绝对目录路径：展开 ~/、
 // 转绝对路径、校验存在且为目录、解析符号链接（macOS /tmp→/private/tmp 之类），
-// 与网页选择器给出的路径口径一致，避免同项目建出两个筐。
-func resolveProjectPath(p string) (string, error) {
+// 与网页选择器给出的路径口径一致，避免同一路径建出两个 Branch。
+func resolveBranchPath(p string) (string, error) {
 	p = strings.TrimSpace(p)
 	if p == "" {
-		return "", fmt.Errorf("项目路径为空")
+		return "", fmt.Errorf("Branch 路径为空")
 	}
 	if p == "~" || strings.HasPrefix(p, "~/") {
 		home, err := os.UserHomeDir()
@@ -118,14 +118,14 @@ func resolveProjectPath(p string) (string, error) {
 	}
 	abs, err := filepath.Abs(p)
 	if err != nil {
-		return "", fmt.Errorf("解析项目路径 %q 失败: %w", p, err)
+		return "", fmt.Errorf("解析 Branch 路径 %q 失败: %w", p, err)
 	}
 	fi, err := os.Stat(abs)
 	if err != nil {
-		return "", fmt.Errorf("项目路径 %q 不存在或不可达: %w", abs, err)
+		return "", fmt.Errorf("Branch 路径 %q 不存在或不可达: %w", abs, err)
 	}
 	if !fi.IsDir() {
-		return "", fmt.Errorf("项目路径 %q 不是目录", abs)
+		return "", fmt.Errorf("Branch 路径 %q 不是目录", abs)
 	}
 	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
 		abs = resolved
@@ -133,7 +133,7 @@ func resolveProjectPath(p string) (string, error) {
 	return filepath.Clean(abs), nil
 }
 
-// canonicalPath 归一项目路径用于同项目判定：Clean 后尽量解符号链接，失败留原路径。
+// canonicalPath 归一 Branch 路径用于同 Branch 判定：Clean 后尽量解符号链接，失败留原路径。
 func canonicalPath(p string) string {
 	p = filepath.Clean(strings.TrimSpace(p))
 	if resolved, err := filepath.EvalSymlinks(p); err == nil {
@@ -229,8 +229,8 @@ func bodySnippet(raw []byte) string {
 // openOffline 服务连不上时直写本地 Branch 存储（与引擎落盘同一格式 br_<n>.json）。
 // 仅适用于服务未运行的情形：运行中服务有内存副本且序号自持，绕开它写盘会分叉。
 func openOffline(cmd *cobra.Command, absPath, title, base string) error {
-	dir := session.ThreadsDir()
-	branches, err := session.LoadBranches(dir, nil)
+	dir := domain.ThreadsDir()
+	branches, err := domain.LoadBranches(dir, nil)
 	if err != nil {
 		return fmt.Errorf("读本地 Branch 存储失败：%w", err)
 	}
@@ -246,20 +246,20 @@ func openOffline(cmd *cobra.Command, absPath, title, base string) error {
 	if title == "" {
 		title = filepath.Base(absPath)
 		if title == "" || title == "." || title == "/" {
-			title = session.TempBranchTitle
+			title = domain.TempBranchTitle
 		}
 	}
-	next := session.MaxBranchNum(branches) + 1
+	next := domain.MaxBranchNum(branches) + 1
 	if next < 1 {
 		next = 1
 	}
-	b := session.Branch{
+	b := domain.Branch{
 		ID:         fmt.Sprintf("br_%d", next),
 		Title:      title,
 		ThreadIDs:  []string{},
-		Workspaces: []session.Workspace{{Path: absPath}},
+		Workspaces: []domain.Workspace{{Path: absPath}},
 	}
-	if err := session.SaveBranch(dir, b); err != nil {
+	if err := domain.SaveBranch(dir, b); err != nil {
 		return fmt.Errorf("写本地 Branch 存储失败：%w", err)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "已新建 Branch（本地存储，%s 连不上）：%s (%s) %s\n下次启动 tree web/tray 时将出现；若服务已在其它地址运行，请用 --addr/--port 指定其地址后重试，即时生效。\n", base, b.Title, b.ID, absPath)

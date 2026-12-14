@@ -11,8 +11,8 @@ import {
 } from "./utils/mainView";
 
 // 覆盖 App.tsx 的派生口径：tabs = tabsByThread[selectedThreadId] ?? 默认（只有 Thread）。
-describe("主视图动态 Tab 按会话隔离", () => {
-  test("默认只有 Thread，切会话各自恢复自己的列表与选中", () => {
+describe("主视图动态 Tab 按Thread 隔离", () => {
+  test("默认只有 Thread，切 Thread各自恢复自己的列表与选中", () => {
     let store: Record<string, ThreadTabs> = {};
     expect(resolveThreadTabs(store, "A").active).toBe("thread");
     expect(resolveThreadTabs(store, "A").terminals).toEqual([]);
@@ -57,7 +57,7 @@ describe("主视图动态 Tab 按会话隔离", () => {
     expect(added[added.length - 1]).toBe("terminal:4");
   });
 
-  test("落盘脏数据过滤，删会话摘除记忆", () => {
+  test("落盘脏数据过滤，删 Thread摘除记忆", () => {
     const parsed = parseTabsByThread({
       A: { diff: true, terminals: ["terminal:1", "terminal:1", "bad"], nextTerminal: 1, active: "nope" },
       B: "terminal",

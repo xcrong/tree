@@ -1,11 +1,11 @@
-// Package session 追加的持久化：~/.local/share/tree/threads/<th_ID>/。
-// 一个会话一个目录：meta.json 存会话头（除 Messages 外全量），
+// Package domain 追加的持久化：~/.local/share/tree/threads/<th_ID>/。
+// 一个 Thread 一个目录：meta.json 存 Thread 头（除 Messages 外全量），
 // thread.jsonl 存消息流（每行一个 Message，只追加不重写）。
 // 目录 0700、文件 0600；meta.json 原子写（tmp+rename），
 // thread.jsonl O_APPEND 追加写（Sync+0600）。
 // 唯一的重写入口是 TruncateThreadMessages（Revert 截断的显式压实），
 // 正常写入路径只有 Save*Meta（重写小 meta）与 Append（追加消息）。
-package session
+package domain
 
 import (
 	"bufio"
@@ -35,7 +35,7 @@ func ThreadsDir() string {
 // ensureThreadsDir 建目录（0700，多级）。
 func ensureThreadsDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("建会话目录失败: %w", err)
+		return fmt.Errorf("建 Thread 目录失败: %w", err)
 	}
 	return nil
 }
@@ -111,34 +111,34 @@ func (h threadHeader) subThread(msgs []Message) SubThread {
 	}
 }
 
-// validThreadID 校验会话 ID：拒空/超长/路径逃逸，且必须为 th_ 前缀。
+// validThreadID 校验 Thread ID：拒空/超长/路径逃逸，且必须为 th_ 前缀。
 // 至少拒 `.`/`..`/`..`子串/NUL 与 `/` `\`。
 // 超长上限 128：防止超长文件名拖慢目录扫描。
 func validThreadID(id string) error {
 	if id == "" {
-		return fmt.Errorf("会话 ID 为空")
+		return fmt.Errorf("Thread ID 为空")
 	}
 	if len(id) > 128 {
-		return fmt.Errorf("会话 ID 过长 %q", id)
+		return fmt.Errorf("Thread ID 过长 %q", id)
 	}
 	if !strings.HasPrefix(id, "th_") {
-		return fmt.Errorf("会话 ID 非法 %q，必须 th_ 前缀", id)
+		return fmt.Errorf("Thread ID 非法 %q，必须 th_ 前缀", id)
 	}
 	if id == "." || id == ".." || strings.Contains(id, "..") {
-		return fmt.Errorf("会话 ID 非法 %q", id)
+		return fmt.Errorf("Thread ID 非法 %q", id)
 	}
 	if strings.ContainsAny(id, `/\`) || strings.ContainsRune(id, 0) {
-		return fmt.Errorf("会话 ID 非法 %q", id)
+		return fmt.Errorf("Thread ID 非法 %q", id)
 	}
 	return nil
 }
 
-// threadDir 返回该会话的目录：storeDir/<th_ID>。
+// threadDir 返回该 Thread 的目录：storeDir/<th_ID>。
 func threadDir(dir, id string) string {
 	return filepath.Join(dir, id)
 }
 
-// atomicWriteFile tmp+rename 原子写单个小文件（0600）：meta.json/thread.jsonl/附件/项目文件共用。
+// atomicWriteFile tmp+rename 原子写单个小文件（0600）：meta.json/thread.jsonl/附件/Branch 文件共用。
 // 实现收敛在 internal/filewrite，本处仅保目录 0700 口径与线程 id 上下文。
 func atomicWriteFile(td, name string, data []byte, id string) error {
 	if err := ensureThreadsDir(td); err != nil {
@@ -151,12 +151,12 @@ func atomicWriteFile(td, name string, data []byte, id string) error {
 	return nil
 }
 
-// SaveThreadMeta 重写该主会话的 meta.json（不碰 thread.jsonl 已有内容）。
+// SaveThreadMeta 重写该 Thread 的 meta.json（不碰 thread.jsonl 已有内容）。
 // 空消息流也保证一个空 thread.jsonl 存在，目录形状恒为 meta.json + thread.jsonl。
 // 失败返回 error，调用方只 warn 不崩业务。
 func SaveThreadMeta(dir string, t Thread) error {
 	if dir == "" {
-		return fmt.Errorf("会话目录为空")
+		return fmt.Errorf("存储目录为空")
 	}
 	h := headerOfThread(t)
 	if err := validThreadID(h.ID); err != nil {
@@ -164,7 +164,7 @@ func SaveThreadMeta(dir string, t Thread) error {
 	}
 	raw, err := json.Marshal(h)
 	if err != nil {
-		return fmt.Errorf("会话 %s 元数据编码失败: %w", h.ID, err)
+		return fmt.Errorf("Thread %s 元数据编码失败: %w", h.ID, err)
 	}
 	raw = append(raw, '\n')
 	td := threadDir(dir, h.ID)
@@ -174,10 +174,10 @@ func SaveThreadMeta(dir string, t Thread) error {
 	return ensureThreadFile(td, h.ID)
 }
 
-// SaveSubThreadMeta 重写该子会话的 meta.json，与 SaveThreadMeta 共用 th_ 序列与目录形状。
+// SaveSubThreadMeta 重写该 SubThread 的 meta.json，与 SaveThreadMeta 共用 th_ 序列与目录形状。
 func SaveSubThreadMeta(dir string, s SubThread) error {
 	if dir == "" {
-		return fmt.Errorf("会话目录为空")
+		return fmt.Errorf("存储目录为空")
 	}
 	h := headerOfSubThread(s)
 	if err := validThreadID(h.ID); err != nil {
@@ -185,7 +185,7 @@ func SaveSubThreadMeta(dir string, s SubThread) error {
 	}
 	raw, err := json.Marshal(h)
 	if err != nil {
-		return fmt.Errorf("会话 %s 元数据编码失败: %w", h.ID, err)
+		return fmt.Errorf("Thread %s 元数据编码失败: %w", h.ID, err)
 	}
 	raw = append(raw, '\n')
 	td := threadDir(dir, h.ID)
@@ -195,20 +195,20 @@ func SaveSubThreadMeta(dir string, s SubThread) error {
 	return ensureThreadFile(td, h.ID)
 }
 
-// ensureThreadFile 会话目录下缺 thread.jsonl 即建空（0600），已有不碰。
+// ensureThreadFile Thread 目录下缺 thread.jsonl 即建空（0600），已有不碰。
 func ensureThreadFile(td, id string) error {
 	mp := filepath.Join(td, "thread.jsonl")
 	if _, err := os.Stat(mp); err == nil {
 		return nil
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("会话 %s 消息流状态检查失败: %w", id, err)
+		return fmt.Errorf("Thread %s 消息流状态检查失败: %w", id, err)
 	}
 	f, err := os.OpenFile(mp, os.O_WRONLY|os.O_CREATE, 0o600)
 	if err != nil {
-		return fmt.Errorf("会话 %s 消息流建空失败: %w", id, err)
+		return fmt.Errorf("Thread %s 消息流建空失败: %w", id, err)
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("会话 %s 消息流建空关闭失败: %w", id, err)
+		return fmt.Errorf("Thread %s 消息流建空关闭失败: %w", id, err)
 	}
 	return nil
 }
@@ -221,7 +221,7 @@ func AppendThreadMessages(dir, id string, msgs []Message) error {
 		return nil
 	}
 	if dir == "" {
-		return fmt.Errorf("会话目录为空")
+		return fmt.Errorf("存储目录为空")
 	}
 	if err := validThreadID(id); err != nil {
 		return err
@@ -232,14 +232,14 @@ func AppendThreadMessages(dir, id string, msgs []Message) error {
 	}
 	f, err := os.OpenFile(filepath.Join(td, "thread.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
-		return fmt.Errorf("会话 %s 消息文件打开失败: %w", id, err)
+		return fmt.Errorf("Thread %s 消息文件打开失败: %w", id, err)
 	}
 	bw := bufio.NewWriter(f)
 	var werr error
 	for i := range msgs {
 		mraw, merr := json.Marshal(msgs[i])
 		if merr != nil {
-			werr = fmt.Errorf("会话 %s 消息 %d 编码失败: %w", id, i, merr)
+			werr = fmt.Errorf("Thread %s 消息 %d 编码失败: %w", id, i, merr)
 			break
 		}
 		if _, werr = bw.Write(mraw); werr != nil {
@@ -256,7 +256,7 @@ func AppendThreadMessages(dir, id string, msgs []Message) error {
 		werr = f.Sync()
 	}
 	if cerr := f.Close(); cerr != nil && werr == nil {
-		werr = fmt.Errorf("会话 %s 消息文件关闭失败: %w", id, cerr)
+		werr = fmt.Errorf("Thread %s 消息文件关闭失败: %w", id, cerr)
 	}
 	if werr != nil {
 		return werr
@@ -269,7 +269,7 @@ func AppendThreadMessages(dir, id string, msgs []Message) error {
 // dir 空/ID 非法直接报错；msgs 为空即清空为 0 条。
 func RewriteThreadMessages(dir, id string, msgs []Message) error {
 	if dir == "" {
-		return fmt.Errorf("会话目录为空")
+		return fmt.Errorf("存储目录为空")
 	}
 	if err := validThreadID(id); err != nil {
 		return err
@@ -278,7 +278,7 @@ func RewriteThreadMessages(dir, id string, msgs []Message) error {
 	for i := range msgs {
 		mraw, merr := json.Marshal(msgs[i])
 		if merr != nil {
-			return fmt.Errorf("会话 %s 消息 %d 编码失败: %w", id, i, merr)
+			return fmt.Errorf("Thread %s 消息 %d 编码失败: %w", id, i, merr)
 		}
 		sb.Write(mraw)
 		sb.WriteByte('\n')
@@ -287,11 +287,11 @@ func RewriteThreadMessages(dir, id string, msgs []Message) error {
 }
 
 // SaveSnapshot 把当前消息流原样另存为 snapshots/<id>/<timestamp>.jsonl，返回落盘路径。
-// 与 thread.jsonl 完全分离：只新增归档文件，不碰会话主消息流，调用方自行决定是否截断。
-// dir 空/ID 非法直接报错；时间戳带纳秒，避免同一会话连续快照撞名。
+// 与 thread.jsonl 完全分离：只新增归档文件，不碰Thread主消息流，调用方自行决定是否截断。
+// dir 空/ID 非法直接报错；时间戳带纳秒，避免同一Thread连续快照撞名。
 func SaveSnapshot(dir, id string, msgs []Message) (string, error) {
 	if dir == "" {
-		return "", fmt.Errorf("会话目录为空")
+		return "", fmt.Errorf("存储目录为空")
 	}
 	if err := validThreadID(id); err != nil {
 		return "", err
@@ -300,7 +300,7 @@ func SaveSnapshot(dir, id string, msgs []Message) (string, error) {
 	for i := range msgs {
 		mraw, merr := json.Marshal(msgs[i])
 		if merr != nil {
-			return "", fmt.Errorf("会话 %s 快照消息 %d 编码失败: %w", id, i, merr)
+			return "", fmt.Errorf("Thread %s 快照消息 %d 编码失败: %w", id, i, merr)
 		}
 		sb.Write(mraw)
 		sb.WriteByte('\n')
@@ -318,13 +318,13 @@ func SaveSnapshot(dir, id string, msgs []Message) (string, error) {
 // 文件缺失视为 0 条（keep==0 即 nil，keep>0 报错）。
 func TruncateThreadMessages(dir, id string, keep int) error {
 	if dir == "" {
-		return fmt.Errorf("会话目录为空")
+		return fmt.Errorf("存储目录为空")
 	}
 	if err := validThreadID(id); err != nil {
 		return err
 	}
 	if keep < 0 {
-		return fmt.Errorf("会话 %s 截断 keep %d 非法", id, keep)
+		return fmt.Errorf("Thread %s 截断 keep %d 非法", id, keep)
 	}
 	td := threadDir(dir, id)
 	msgs, err := readThreadMessages(td, id)
@@ -332,7 +332,7 @@ func TruncateThreadMessages(dir, id string, keep int) error {
 		return err
 	}
 	if keep > len(msgs) {
-		return fmt.Errorf("会话 %s 截断 keep %d 越界（现行 %d）", id, keep, len(msgs))
+		return fmt.Errorf("Thread %s 截断 keep %d 越界（现行 %d）", id, keep, len(msgs))
 	}
 	if keep == len(msgs) {
 		return nil
@@ -341,7 +341,7 @@ func TruncateThreadMessages(dir, id string, keep int) error {
 	for i := 0; i < keep; i++ {
 		mraw, merr := json.Marshal(msgs[i])
 		if merr != nil {
-			return fmt.Errorf("会话 %s 消息 %d 编码失败: %w", id, i, merr)
+			return fmt.Errorf("Thread %s 消息 %d 编码失败: %w", id, i, merr)
 		}
 		sb.Write(mraw)
 		sb.WriteByte('\n')
@@ -349,7 +349,7 @@ func TruncateThreadMessages(dir, id string, keep int) error {
 	return atomicWriteFile(td, "thread.jsonl", []byte(sb.String()), id)
 }
 
-// readThreadMessages 读会话目录下 thread.jsonl：每行一个 Message。
+// readThreadMessages 读 Thread 目录下 thread.jsonl：每行一个 Message。
 // 文件缺失视为 0 条（nil,nil）；坏行只 warn 跳过该行；读失败返回 error。
 func readThreadMessages(td, id string) ([]Message, error) {
 	f, err := os.Open(filepath.Join(td, "thread.jsonl"))
@@ -357,7 +357,7 @@ func readThreadMessages(td, id string) ([]Message, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("会话 %s 消息流读失败: %w", id, err)
+		return nil, fmt.Errorf("Thread %s 消息流读失败: %w", id, err)
 	}
 	defer f.Close()
 	var msgs []Message
@@ -370,29 +370,29 @@ func readThreadMessages(td, id string) ([]Message, error) {
 		}
 		var m Message
 		if uerr := json.Unmarshal([]byte(line), &m); uerr != nil {
-			slog.Warn("会话消息行损坏已跳过", "thread", id, "msgs", len(msgs), "err", uerr.Error())
+			slog.Warn("Thread 消息行损坏已跳过", "thread", id, "msgs", len(msgs), "err", uerr.Error())
 			continue
 		}
 		msgs = append(msgs, m)
 	}
 	if serr := sc.Err(); serr != nil {
-		return nil, fmt.Errorf("会话 %s 消息流读失败: %w", id, serr)
+		return nil, fmt.Errorf("Thread %s 消息流读失败: %w", id, serr)
 	}
 	return msgs, nil
 }
 
-// loadOne 读单个会话目录：meta.json + thread.jsonl。
-// 无 meta 即无此会话（旧扁平文件不读不迁）；meta 坏/ID 与目录名不符则整目录跳过。
+// loadOne 读单个 Thread 目录：meta.json + thread.jsonl。
+// 无 meta 即无此 Thread（旧扁平文件不读不迁）；meta 坏/ID 与目录名不符则整目录跳过。
 func loadOne(dir, id string) (threadHeader, []Message, bool) {
 	if err := validThreadID(id); err != nil {
-		slog.Warn("会话 ID 非法，整目录跳过", "thread", id)
+		slog.Warn("Thread ID 非法，整目录跳过", "thread", id)
 		return threadHeader{}, nil, false
 	}
 	td := threadDir(dir, id)
 	mraw, err := os.ReadFile(filepath.Join(td, "meta.json"))
 	if err != nil {
 		if !os.IsNotExist(err) {
-			slog.Warn("会话元数据读失败，整目录跳过", "thread", id, "err", err.Error())
+			slog.Warn("Thread 元数据读失败，整目录跳过", "thread", id, "err", err.Error())
 		}
 		return threadHeader{}, nil, false
 	}
@@ -402,25 +402,25 @@ func loadOne(dir, id string) (threadHeader, []Message, bool) {
 		if uerr != nil {
 			msg = uerr.Error()
 		}
-		slog.Warn("会话元数据损坏，整目录跳过", "thread", id, "err", msg)
+		slog.Warn("Thread 元数据损坏，整目录跳过", "thread", id, "err", msg)
 		return threadHeader{}, nil, false
 	}
 	if h.ID != id {
-		slog.Warn("会话目录名与元数据 ID 不符，整目录跳过", "dir", id, "id", h.ID)
+		slog.Warn("Thread 目录名与元数据 ID 不符，整目录跳过", "dir", id, "id", h.ID)
 		return threadHeader{}, nil, false
 	}
 	msgs, err := readThreadMessages(td, id)
 	if err != nil {
-		slog.Warn("会话消息流读失败，整目录跳过", "thread", id, "err", err.Error())
+		slog.Warn("Thread 消息流读失败，整目录跳过", "thread", id, "err", err.Error())
 		return threadHeader{}, nil, false
 	}
 	return h, msgs, true
 }
 
-// LoadAll 读 dir 下全部 th_*/ 会话目录，按 th_N 数字序排。
+// LoadAll 读 dir 下全部 th_*/ Thread 目录，按 th_N 数字序排。
 // 非目录条目一律忽略（旧扁平 th_*.jsonl 不读不迁）；非 th_ 前缀目录跳过。
 // 目录不存在=首次启动，返回空不报错。
-// 收录后做 Children 清洗：去重+剔除自环+剪掉 dangling（指向不存在子会话的边），
+// 收录后做 Children 清洗：去重+剔除自环+剪掉 dangling（指向不存在 SubThread 的边），
 // 防环/脏边导致 cancelDFS 栈溢出或侧栏挂空。
 func LoadAll(dir string) ([]Thread, []SubThread, error) {
 	entries, err := os.ReadDir(dir)
@@ -428,7 +428,7 @@ func LoadAll(dir string) ([]Thread, []SubThread, error) {
 		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("读会话目录失败: %w", err)
+		return nil, nil, fmt.Errorf("读 Thread 目录失败: %w", err)
 	}
 	var threads []Thread
 	var subs []SubThread
@@ -446,7 +446,7 @@ func LoadAll(dir string) ([]Thread, []SubThread, error) {
 			subs = append(subs, h.subThread(msgs))
 		}
 	}
-	// Children 清洗：建子会话存在集，先去重+剔自环，再剪 dangling。
+	// Children 清洗：建 SubThread 存在集，先去重+剔自环，再剪 dangling。
 	present := make(map[string]bool, len(subs))
 	for _, s := range subs {
 		present[s.ID] = true
@@ -463,7 +463,7 @@ func LoadAll(dir string) ([]Thread, []SubThread, error) {
 			}
 			seen[cid] = true
 			if !present[cid] {
-				slog.Warn("会话 Children 指向缺失子会话已剪枝", "thread", threads[i].ID, "child", cid)
+				slog.Warn("Thread Children 指向缺失 SubThread 已剪枝", "thread", threads[i].ID, "child", cid)
 				continue
 			}
 			kept = append(kept, cid)
@@ -495,25 +495,25 @@ func LoadAll(dir string) ([]Thread, []SubThread, error) {
 	return threads, subs, nil
 }
 
-// DeleteThreadDir 删 threads/<id>/ 整目录：删除会话的落盘（meta.json + thread.jsonl）。
+// DeleteThreadDir 删 threads/<id>/ 整目录：删除 Thread 的落盘（meta.json + thread.jsonl）。
 // 不存在视为已删，返回 nil（幂等，重试不报错）；
 // ID 非法拒绝（与 SaveThreadMeta 同口径 validThreadID，防路径逃逸）。
 func DeleteThreadDir(dir, id string) error {
 	if dir == "" {
-		return fmt.Errorf("会话目录为空")
+		return fmt.Errorf("存储目录为空")
 	}
 	if err := validThreadID(id); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(threadDir(dir, id)); err != nil {
-		return fmt.Errorf("会话 %s 删盘失败: %w", id, err)
+		return fmt.Errorf("Thread %s 删盘失败: %w", id, err)
 	}
 	return nil
 }
 
-// ---------- 项目筐落盘：storeDir 下 br_*.json（单对象 JSON，非 jsonl） ----------
+// ---------- Branch 落盘：storeDir 下 br_*.json（单对象 JSON，非 jsonl） ----------
 
-// branchFile 是项目筐的落盘形状：绑定单文件夹 + Thread ID，不跑 LLM。
+// branchFile 是 Branch 的落盘形状：绑定单文件夹 + Thread ID，不跑 LLM。
 type branchFile struct {
 	ID         string      `json:"id"`
 	Title      string      `json:"title"`
@@ -521,32 +521,32 @@ type branchFile struct {
 	Workspaces []Workspace `json:"workspaces,omitempty"`
 }
 
-// validBranchID 校验项目 ID：拒空/超长/路径逃逸，且必须为 br_ 前缀
-// （与 th_ 会话目录互斥，LoadAll 只收 th_ 前缀目录，互不干扰）。
+// validBranchID 校验 Branch ID：拒空/超长/路径逃逸，且必须为 br_ 前缀
+// （与 th_ Thread 目录互斥，LoadAll 只收 th_ 前缀目录，互不干扰）。
 func validBranchID(id string) error {
 	if id == "" {
-		return fmt.Errorf("项目 ID 为空")
+		return fmt.Errorf("Branch ID 为空")
 	}
 	if len(id) > 128 {
-		return fmt.Errorf("项目 ID 过长 %q", id)
+		return fmt.Errorf("Branch ID 过长 %q", id)
 	}
 	if !strings.HasPrefix(id, "br_") {
-		return fmt.Errorf("项目 ID 非法 %q，必须 br_ 前缀", id)
+		return fmt.Errorf("Branch ID 非法 %q，必须 br_ 前缀", id)
 	}
 	if id == "." || id == ".." || strings.Contains(id, "..") {
-		return fmt.Errorf("项目 ID 非法 %q", id)
+		return fmt.Errorf("Branch ID 非法 %q", id)
 	}
 	if strings.ContainsAny(id, `/\`) || strings.ContainsRune(id, 0) {
-		return fmt.Errorf("项目 ID 非法 %q", id)
+		return fmt.Errorf("Branch ID 非法 %q", id)
 	}
 	return nil
 }
 
-// SaveBranch 全量重写该项目的 br_<n>.json（tmp+rename 原子写，0600）。
+// SaveBranch 全量重写该 Branch 的 br_<n>.json（tmp+rename 原子写，0600）。
 // 失败返回 error，调用方只 warn 不崩业务。
 func SaveBranch(dir string, b Branch) error {
 	if dir == "" {
-		return fmt.Errorf("会话目录为空")
+		return fmt.Errorf("存储目录为空")
 	}
 	if err := validBranchID(b.ID); err != nil {
 		return err
@@ -568,11 +568,11 @@ func SaveBranch(dir string, b Branch) error {
 	}
 	raw, err := json.Marshal(branchFile{ID: b.ID, Title: b.Title, ThreadIDs: ids, Workspaces: ws})
 	if err != nil {
-		return fmt.Errorf("项目 %s 编码失败: %w", b.ID, err)
+		return fmt.Errorf("Branch %s 编码失败: %w", b.ID, err)
 	}
 	raw = append(raw, '\n')
 	if err := atomicWriteFile(dir, b.ID+".json", raw, b.ID); err != nil {
-		return fmt.Errorf("项目 %s 落盘失败: %w", b.ID, err)
+		return fmt.Errorf("Branch %s 落盘失败: %w", b.ID, err)
 	}
 	return nil
 }
@@ -587,7 +587,7 @@ func LoadBranches(dir string, present map[string]bool) ([]Branch, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("读项目目录失败: %w", err)
+		return nil, fmt.Errorf("读 Branch 目录失败: %w", err)
 	}
 	var out []Branch
 	for _, e := range entries {
@@ -596,7 +596,7 @@ func LoadBranches(dir string, present map[string]bool) ([]Branch, error) {
 		}
 		raw, rerr := os.ReadFile(filepath.Join(dir, e.Name()))
 		if rerr != nil {
-			slog.Warn("项目快照读失败已跳过", "file", e.Name(), "err", rerr.Error())
+			slog.Warn("Branch快照读失败已跳过", "file", e.Name(), "err", rerr.Error())
 			continue
 		}
 		var bf branchFile
@@ -605,15 +605,15 @@ func LoadBranches(dir string, present map[string]bool) ([]Branch, error) {
 			if uerr != nil {
 				msg = uerr.Error()
 			}
-			slog.Warn("项目文件损坏已跳过", "file", e.Name(), "err", msg)
+			slog.Warn("Branch 文件损坏已跳过", "file", e.Name(), "err", msg)
 			continue
 		}
 		if want := bf.ID + ".json"; e.Name() != want {
-			slog.Warn("项目文件名与头 ID 不符已跳过", "file", e.Name(), "id", bf.ID)
+			slog.Warn("Branch 文件名与头 ID 不符已跳过", "file", e.Name(), "id", bf.ID)
 			continue
 		}
 		if verr := validBranchID(bf.ID); verr != nil {
-			slog.Warn("项目 ID 非法已跳过", "file", e.Name(), "id", bf.ID)
+			slog.Warn("Branch ID 非法已跳过", "file", e.Name(), "id", bf.ID)
 			continue
 		}
 		seen := make(map[string]bool, len(bf.ThreadIDs))
@@ -624,7 +624,7 @@ func LoadBranches(dir string, present map[string]bool) ([]Branch, error) {
 			}
 			seen[tid] = true
 			if present != nil && !present[tid] {
-				slog.Warn("项目 ThreadIDs 指向缺失会话已剪枝", "branch", bf.ID, "thread", tid)
+				slog.Warn("Branch ThreadIDs 指向缺失 Thread 已剪枝", "branch", bf.ID, "thread", tid)
 				continue
 			}
 			kept = append(kept, tid)
@@ -653,11 +653,11 @@ func LoadBranches(dir string, present map[string]bool) ([]Branch, error) {
 	return out, nil
 }
 
-// DeleteBranchFile 删 <id>.json：删除项目的落盘文件。
+// DeleteBranchFile 删 <id>.json：删除 Branch 的落盘文件。
 // 文件不存在视为已删（幂等）；ID 非法拒绝（防路径逃逸）。
 func DeleteBranchFile(dir, id string) error {
 	if dir == "" {
-		return fmt.Errorf("会话目录为空")
+		return fmt.Errorf("存储目录为空")
 	}
 	if err := validBranchID(id); err != nil {
 		return err
@@ -667,7 +667,7 @@ func DeleteBranchFile(dir, id string) error {
 		if os.IsNotExist(err) {
 			return nil
 		}
-		return fmt.Errorf("项目 %s 删盘失败: %w", id, err)
+		return fmt.Errorf("Branch %s 删盘失败: %w", id, err)
 	}
 	return nil
 }

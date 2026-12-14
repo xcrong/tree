@@ -31,8 +31,8 @@ func CodemodeSection(callable, all []tools.ToolDef) string {
 	if hasWrite {
 		b.WriteString("code runs as a JS async function body: top-level await and return are allowed; there is no fs/network/timers/event loop, and codemode/spawn are unavailable inside. write/edit/exec are callable: every nested write is audited (Diff) and repo-locked individually. Throw an Error to fail the snippet, call exit(value) to stop early with value as output. If the script emits no text()/console/return output, the nested tool results are joined and returned instead.\n")
 	} else {
-		// scout 等只读会话只声明只读工具：文案随声明集走，避免声明说能写而执行点必拒的假承诺。
-		b.WriteString("code runs as a JS async function body: top-level await and return are allowed; there is no fs/network/timers/event loop, and codemode/spawn plus any write tool are unavailable inside (this session is read-only). Throw an Error to fail the snippet, call exit(value) to stop early with value as output. If the script emits no text()/console/return output, the nested tool results are joined and returned instead.\n")
+		// scout 等只读 SubThread只声明只读工具：文案随声明集走，避免声明说能写而执行点必拒的假承诺。
+		b.WriteString("code runs as a JS async function body: top-level await and return are allowed; there is no fs/network/timers/event loop, and codemode/spawn plus any write tool are unavailable inside (this SubThread is read-only). Throw an Error to fail the snippet, call exit(value) to stop early with value as output. If the script emits no text()/console/return output, the nested tool results are joined and returned instead.\n")
 	}
 	b.WriteString("declare const tools: {\n")
 	for _, t := range callable {

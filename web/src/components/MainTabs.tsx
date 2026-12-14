@@ -67,7 +67,7 @@ export default function MainTabs({
     <nav className="main-tabs" role="tablist" aria-label="主视图">
       {renderTab("thread", "Thread", false)}
       {tabs.diff ? renderTab("diff", "改动", true, diffStat) : null}
-      {/* 多终端 Tab 只是同一会话 PTY 的多个 attach（后端一 threadId 一条常驻 shell），
+      {/* 多终端 Tab 只是同一 Thread PTY 的多个 attach（后端一 threadId 一条常驻 shell），
           不是独立 shell；关闭只摘掉本端连接，标题按当前位置编号。 */}
       {tabs.terminals.map((id, i) => renderTab(id, i === 0 ? "终端" : `终端 ${i + 1}`, true))}
       <button
@@ -75,7 +75,7 @@ export default function MainTabs({
         className="main-tab-add"
         onClick={onAddTerminal}
         disabled={!canAddTerminal}
-        title="新建终端（当前会话的同一个 shell）"
+        title="新建终端（当前 Thread的同一个 shell）"
         aria-label="新建终端"
       >
         +

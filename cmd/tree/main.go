@@ -26,11 +26,11 @@ import (
 	"time"
 
 	"github.com/xcrong/tree"
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/engine"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/mcp"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/session"
 	"github.com/xcrong/tree/internal/tools"
 	"github.com/xcrong/tree/internal/transport"
 	"github.com/xcrong/tree/internal/version"
@@ -76,19 +76,19 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 	bus := transport.NewEventBus()
 	reg := tools.NewRegistry()
 	eng := engine.New(p, bus, reg)
-	// 会话持久化：先 Load 全量（含归档，前端按 status 自行隐藏/取消归档）。
-	sessDir := session.ThreadsDir()
-	eng.SetStoreDir(sessDir)
+	// Thread 持久化：先 Load 全量（含归档，前端按 status 自行隐藏/取消归档）。
+	threadDir := domain.ThreadsDir()
+	eng.SetStoreDir(threadDir)
 	if err := eng.LoadThreads(true); err != nil {
-		slog.Warn("会话恢复失败，从空启动", "dir", sessDir, "err", logging.ErrText(err, 200))
+		slog.Warn("Thread 恢复失败，从空启动", "dir", threadDir, "err", logging.ErrText(err, 200))
 	}
-	// 冷启动默认临时筐：空库建 tmp 项目绑 /tmp/tree，开箱就有地方说话（幂等：只在零筐时建一次）。
+	// 冷启动默认临时 Branch：空库建 tmp Branch 绑 /tmp/tree，开箱就有地方说话（幂等：只在零 Branch 时建一次）。
 	if len(eng.ListBranches()) == 0 {
-		tmpWS, tmpErr := session.EnsureTempWorkspace()
+		tmpWS, tmpErr := domain.EnsureTempWorkspace()
 		if tmpErr != nil {
-			slog.Warn("临时目录准备失败，跳过默认 tmp 筐", "err", logging.ErrText(tmpErr, 200))
-		} else if _, tmpErr := eng.CreateBranch(context.Background(), "tmp", []session.Workspace{tmpWS}); tmpErr != nil {
-			slog.Warn("默认 tmp 筐创建失败，跳过", "err", logging.ErrText(tmpErr, 200))
+			slog.Warn("临时目录准备失败，跳过默认 tmp Branch", "err", logging.ErrText(tmpErr, 200))
+		} else if _, tmpErr := eng.CreateBranch(context.Background(), "tmp", []domain.Workspace{tmpWS}); tmpErr != nil {
+			slog.Warn("默认 tmp Branch 创建失败，跳过", "err", logging.ErrText(tmpErr, 200))
 		}
 	}
 
@@ -104,9 +104,9 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 	// 分模型注入：resolver 按 ID 从已加载供应商 Build（结果由 engine 按 ID 缓存，
 	// 更换 resolver 清缓存）；kind 默认 + [defaults] 全局当前选择（底栏同源，重启还原）。
 	eng.SetProviderResolver(ctl.BuildProvider)
-	kindMap := make(map[session.ThreadKind]engine.ProviderRef, len(cfg.KindDefaults))
+	kindMap := make(map[domain.ThreadKind]engine.ProviderRef, len(cfg.KindDefaults))
 	for k, v := range cfg.KindDefaults {
-		kindMap[session.ThreadKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model}
+		kindMap[domain.ThreadKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model}
 	}
 	eng.SetKindProviderDefaults(kindMap)
 	// MCP 远程工具：独立配置 ~/.config/tree/mcp.toml（不存在时幂等写入内置 Exa 预设，种子在 cmd 层）。
@@ -160,9 +160,9 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 	var once sync.Once
 	shutdown := func() {
 		once.Do(func() {
-			slog.Info("关闭服务，同步会话")
+			slog.Info("关闭服务，同步 Thread")
 			if err := eng.Sync(); err != nil {
-				slog.Warn("退出同步会话失败", "dir", sessDir, "err", logging.ErrText(err, 200))
+				slog.Warn("退出同步 Thread 失败", "dir", threadDir, "err", logging.ErrText(err, 200))
 			}
 			mcpMgr.Close()
 			srv.CloseServer()
@@ -174,7 +174,7 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 		defer stop()
 		go func() {
 			<-ctx.Done()
-			slog.Info("收到退出信号，同步会话后关闭")
+			slog.Info("收到退出信号，同步 Thread 后关闭")
 			shutdown()
 		}()
 		if err := hs.Serve(ln); err != nil && err != http.ErrServerClosed {

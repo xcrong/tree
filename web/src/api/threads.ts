@@ -8,12 +8,12 @@ export function upsertThread(list: Thread[], t: Thread): Thread[] {
 }
 
 // replaceThread 已存在则整快照替换，不存在则丢弃（返回原引用以便 React 跳过重渲）。
-// 与 upsertThread 的区别：补拉/切换类回写只认已在列表中的会话，幽灵 id 不入列。
+// 与 upsertThread 的区别：补拉/切换类回写只认已在列表中的 Thread，幽灵 id 不入列。
 export function replaceThread(list: Thread[], t: Thread): Thread[] {
   return list.some((x) => x.id === t.id) ? list.map((x) => (x.id === t.id ? t : x)) : list;
 }
 
-// 剥离全量为摘要态：删 messages（变 undefined 以区分空会话 []）与 draft（防过期草稿复活）。
+// 剥离全量为摘要态：删 messages（变 undefined 以区分空 Thread []）与 draft（防过期草稿复活）。
 // 已是摘要态原样返回，保引用供 React memo / applyResidentLimit 判无变化。
 export function stripThread(t: Thread): Thread {
   if (t.messages === undefined) return t;
@@ -33,16 +33,16 @@ export function applyResidentLimit(list: Thread[], keepIds: ReadonlySet<string> 
   return changed ? next : list;
 }
 
-// 筐下加载：走摘要列表接口（主+子摘要，无 messages），长期只存摘要；
+// Branch 下加载：走摘要列表接口（主+子摘要，无 messages），长期只存摘要；
 // 函数名沿用以减少 App 改动面，语义已变（只拉摘要，不再 fan-out 全量）。
-// 空筐短路省一发请求；失败向上抛由调用方处理（启动走离线空态、展开走静默）。
+// 空 Branch短路省一发请求；失败向上抛由调用方处理（启动走离线空态、展开走静默）。
 export async function loadBranchFullThreads(branch: Branch | undefined): Promise<Thread[]> {
   if (!branch || branch.threadIds.length === 0) return [];
   return listBranchThreads(branch.id);
 }
 
-// 展示顺序：筐序 → 筐内顶层（数组序）→ 其子（新的在上，与 Sidebar 渲染一致）。
-// 删除后找“紧挨着上面”以此为准，不按 threads 数组裸序（跨筐追加会乱序）。
+// 展示顺序：Branch 序 → Branch 内顶层（数组序）→ 其子（新的在上，与 Sidebar 渲染一致）。
+// 删除后找“紧挨着上面”以此为准，不按 threads 数组裸序（跨 Branch追加会乱序）。
 export function displayOrder(branches: Branch[], threads: Thread[], showArchived: boolean): Thread[] {
   const vis = showArchived ? threads : threads.filter((t) => t.status !== "archived");
   const byId = new Map(vis.map((t) => [t.id, t]));

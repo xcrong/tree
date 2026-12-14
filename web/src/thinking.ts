@@ -1,4 +1,4 @@
-// 思考强度共享档位与模型发现选项（底栏 / 供应商表单 / Subagents 共用）。
+// 思考强度共享档位与模型发现选项（底栏 / 供应商表单 / SubThreads 共用）。
 // 后端 ValidEffort 白名单含 minimal（网关常用最低档，如 muse-ember 首档即 minimal）：
 // 前端内置表须同步包含，否则无档案模型选不到 minimal。
 export const THINKING_LEVELS = ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;

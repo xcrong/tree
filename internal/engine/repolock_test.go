@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 )
 
 // TestRepoKeyIsolatesThreads 同 WS 不同 thread 必须落到不同的锁 key（确定性，不依赖计时）。
 func TestRepoKeyIsolatesThreads(t *testing.T) {
-	ws := []session.Workspace{{Path: "/tmp/same", Repo: "r", Scope: []string{"a"}}}
+	ws := []domain.Workspace{{Path: "/tmp/same", Repo: "r", Scope: []string{"a"}}}
 	ka, kb := repoKey(ws, "th_1"), repoKey(ws, "th_2")
 	if ka == kb {
 		t.Fatalf("同 WS 双 thread 共用锁 key=%q，应彻底独立", ka)
@@ -34,7 +34,7 @@ func TestRepoKeyIsolatesThreads(t *testing.T) {
 func TestExecAcrossThreadsDoesNotBlock(t *testing.T) {
 	e := New(nil, nil, nil)
 	ctx := context.Background()
-	ws := []session.Workspace{{Path: t.TempDir()}}
+	ws := []domain.Workspace{{Path: t.TempDir()}}
 	ta := e.CreateThread(ctx, "a", ws)
 	tb := e.CreateThread(ctx, "b", ws)
 

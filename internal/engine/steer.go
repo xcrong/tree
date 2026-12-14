@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 )
 
 // SteerBlocks 空挡插入转向：不打断正在跑的 turn。
@@ -31,7 +31,7 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 
 	e.mu.Lock()
 	if t, ok := e.threads[threadID]; ok {
-		if err := e.prepareTurnLocked("steer", threadID, false, t.Workspaces, inputs, t.Status == session.StatusArchived, &t.Messages, &t.Draft); err != nil {
+		if err := e.prepareTurnLocked("steer", threadID, false, t.Workspaces, inputs, t.Status == domain.StatusArchived, &t.Messages, &t.Draft); err != nil {
 			e.mu.Unlock()
 			return "", err
 		}
@@ -42,7 +42,7 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 			slog.Info("steer 已插入（空挡消费）", "thread", threadID, "textLen", textLen)
 			return "", nil
 		}
-		t.Status = session.StatusRunning
+		t.Status = domain.StatusRunning
 		runCtx, taskID := e.startTurnLocked(ctx, threadID)
 		e.saveThreadLocked(t)
 		e.mu.Unlock()
@@ -52,7 +52,7 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 		return taskID, nil
 	}
 	if s, ok := e.subThreads[threadID]; ok {
-		if err := e.prepareTurnLocked("steer", threadID, true, s.Workspaces, inputs, s.Status == session.StatusArchived, &s.Messages, &s.Draft); err != nil {
+		if err := e.prepareTurnLocked("steer", threadID, true, s.Workspaces, inputs, s.Status == domain.StatusArchived, &s.Messages, &s.Draft); err != nil {
 			e.mu.Unlock()
 			return "", err
 		}
@@ -62,7 +62,7 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 			slog.Info("steer 已插入（空挡消费）", "thread", threadID, "textLen", textLen)
 			return "", nil
 		}
-		s.Status = session.StatusRunning
+		s.Status = domain.StatusRunning
 		runCtx, taskID := e.startTurnLocked(ctx, threadID)
 		e.saveSubThreadLocked(s)
 		e.mu.Unlock()
@@ -72,6 +72,6 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 		return taskID, nil
 	}
 	e.mu.Unlock()
-	slog.Warn("steer 拒绝：会话不存在", "thread", threadID, "known", len(e.threads)+len(e.subThreads))
+	slog.Warn("steer 拒绝：Thread不存在", "thread", threadID, "known", len(e.threads)+len(e.subThreads))
 	return "", fmt.Errorf("Thread %s 不存在", threadID)
 }

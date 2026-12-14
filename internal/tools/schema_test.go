@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 )
 
 // TestRegistryParameters 断言七工具补齐 JSON schema：
@@ -101,18 +101,18 @@ func TestRegistryReadPagination(t *testing.T) {
 	}
 }
 
-// TestExecReadOnlyCWD 全只读 Workspace（如开出的 scout 子会话）上命令全放行（对齐 pi）：
-// 空 cwd 与显式 cwd 都应成功；写/ exec 写同样允许，以 OS 权限为准，不设路径禁区。主会话与子会话双口径。
+// TestExecReadOnlyCWD 全只读 Workspace（如开出的 scout SubThread）上命令全放行（对齐 pi）：
+// 空 cwd 与显式 cwd 都应成功；写/ exec 写同样允许，以 OS 权限为准，不设路径禁区。Thread与SubThread双口径。
 func TestExecReadOnlyCWD(t *testing.T) {
 	dir := t.TempDir()
-	th := &session.Thread{
-		ID: "th_1", Kind: session.KindScout, Status: session.StatusRunning,
-		Workspaces: []session.Workspace{{Path: dir, ReadOnly: true}},
+	th := &domain.Thread{
+		ID: "th_1", Kind: domain.KindScout, Status: domain.StatusRunning,
+		Workspaces: []domain.Workspace{{Path: dir, ReadOnly: true}},
 	}
 	ctx := context.Background()
 	// 空 cwd：退到首个 Workspace，不再报“无 Workspace”。
 	if r, err := Execute(ctx, th, "exec", `{"cmd":"echo hi"}`); err != nil || !strings.Contains(r.Output, "hi") {
-		t.Fatalf("只读主会话空 cwd exec 应成功: %v %q", err, r.Output)
+		t.Fatalf("只读Thread空 cwd exec 应成功: %v %q", err, r.Output)
 	}
 	// 显式 cwd：仅锚定，不做 Scope 校验。在 dir 下放标记文件再相对读：
 	// 跨平台只认“相对路径能解析到该目录”，不比路径串形态（Windows 下
@@ -122,21 +122,21 @@ func TestExecReadOnlyCWD(t *testing.T) {
 		t.Fatalf("写 cwd 标记失败: %v", err)
 	}
 	if r, err := Execute(ctx, th, "exec", `{"cmd":"cat cwd_mark.txt","cwd":"."}`); err != nil || !strings.Contains(r.Output, "here") {
-		t.Fatalf("只读主会话显式 cwd exec 应成功: %v %q", err, r.Output)
+		t.Fatalf("只读Thread显式 cwd exec 应成功: %v %q", err, r.Output)
 	}
 	// 写全放行：只读仅展示，不卡写。
 	if _, err := Execute(ctx, th, "write", `{"path":"x.txt","content":"w"}`); err != nil {
-		t.Fatalf("只读主会话 write 应允许: %v", err)
+		t.Fatalf("只读Thread write 应允许: %v", err)
 	}
-	st := &session.SubThread{
-		ID: "th_2", ParentThreadID: "th_1", Kind: session.KindScout, Status: session.StatusRunning,
-		Workspaces: []session.Workspace{{Path: dir, ReadOnly: true}},
+	st := &domain.SubThread{
+		ID: "th_2", ParentThreadID: "th_1", Kind: domain.KindScout, Status: domain.StatusRunning,
+		Workspaces: []domain.Workspace{{Path: dir, ReadOnly: true}},
 	}
 	if r, err := ExecuteSubThread(ctx, st, "exec", `{"cmd":"echo hi"}`); err != nil || !strings.Contains(r.Output, "hi") {
-		t.Fatalf("只读子会话空 cwd exec 应成功: %v %q", err, r.Output)
+		t.Fatalf("只读 SubThread空 cwd exec 应成功: %v %q", err, r.Output)
 	}
 	if _, err := ExecuteSubThread(ctx, st, "write", `{"path":"x.txt","content":"w"}`); err != nil {
-		t.Fatalf("只读子会话 write 应允许: %v", err)
+		t.Fatalf("只读 SubThread write 应允许: %v", err)
 	}
 }
 
@@ -151,9 +151,9 @@ func TestExecReadOnlyAllowsWrite(t *testing.T) {
 	if err := os.WriteFile(victim, []byte("keep"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ro := &session.Thread{
-		ID: "th_1", Kind: session.KindScout, Status: session.StatusRunning,
-		Workspaces: []session.Workspace{{Path: dir, ReadOnly: true}},
+	ro := &domain.Thread{
+		ID: "th_1", Kind: domain.KindScout, Status: domain.StatusRunning,
+		Workspaces: []domain.Workspace{{Path: dir, ReadOnly: true}},
 	}
 	for _, cmd := range []string{`{"cmd":"touch pwned.txt"}`, `{"cmd":"echo x > f"}`, `{"cmd":"rm victim.txt"}`} {
 		if r, err := Execute(ctx, ro, "exec", cmd); err != nil || r.IsErr {
@@ -186,16 +186,16 @@ func TestExecReadOnlyAllowsWrite(t *testing.T) {
 	if r, err := Execute(ctx, ro, "exec", `{"cmd":"ls"}`); err != nil || !strings.Contains(r.Output, "pwned.txt") {
 		t.Fatalf("只读 ls 应放行：%v %q", err, r.Output)
 	}
-	// 只读子会话同样放行。
-	roSub := &session.SubThread{
-		ID: "th_2", ParentThreadID: "th_1", Kind: session.KindScout, Status: session.StatusRunning,
-		Workspaces: []session.Workspace{{Path: dir, ReadOnly: true}},
+	// 只读 SubThread同样放行。
+	roSub := &domain.SubThread{
+		ID: "th_2", ParentThreadID: "th_1", Kind: domain.KindScout, Status: domain.StatusRunning,
+		Workspaces: []domain.Workspace{{Path: dir, ReadOnly: true}},
 	}
 	if r, err := ExecuteSubThread(ctx, roSub, "exec", `{"cmd":"touch sub.txt"}`); err != nil || r.IsErr {
-		t.Fatalf("只读子会话 touch 应放行: %v %q", err, r.Output)
+		t.Fatalf("只读 SubThread touch 应放行: %v %q", err, r.Output)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "sub.txt")); err != nil {
-		t.Fatalf("只读子会话 touch 应落地: %v", err)
+		t.Fatalf("只读 SubThread touch 应落地: %v", err)
 	}
 
 	// 可写：同写命令仍成功。
@@ -204,9 +204,9 @@ func TestExecReadOnlyAllowsWrite(t *testing.T) {
 	if err := os.WriteFile(wvictim, []byte("keep"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rw := &session.Thread{
-		ID: "th_1", Kind: session.KindWorker, Status: session.StatusRunning,
-		Workspaces: []session.Workspace{{Path: wdir}},
+	rw := &domain.Thread{
+		ID: "th_1", Kind: domain.KindWorker, Status: domain.StatusRunning,
+		Workspaces: []domain.Workspace{{Path: wdir}},
 	}
 	if r, err := Execute(ctx, rw, "exec", `{"cmd":"touch pwned.txt"}`); err != nil || r.IsErr {
 		t.Fatalf("可写 touch 应成功：%v %q", err, r.Output)

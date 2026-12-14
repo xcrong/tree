@@ -79,12 +79,12 @@ describe("neighborAfterDelete", () => {
 });
 
 describe("displayOrder", () => {
-  test("按筐序排，子跟在父后面", () => {
+  test("按Branch 序排，子跟在父后面", () => {
     const branches = [branch("br_1"), branch("br_2")];
     const parent = thread("th_1", { branchId: "br_1", children: ["th_3"] });
     const kid = thread("th_3", { branchId: "br_1", parentThreadId: "th_1" });
     const other = thread("th_2", { branchId: "br_2" });
-    // 数组序打乱，展示序应按筐排、子随父
+    // 数组序打乱，展示序应按Branch排、子随父
     expect(displayOrder(branches, [other, kid, parent], true).map((t) => t.id)).toEqual([
       "th_1",
       "th_3",
@@ -98,7 +98,7 @@ describe("displayOrder", () => {
     expect(displayOrder(branches, list, false).map((t) => t.id)).toEqual(["th_1"]);
   });
 
-  test("多子会话新的在上", () => {
+  test("多个 SubThread 新的在上", () => {
     const branches = [branch("br_1")];
     const parent = thread("th_1", { branchId: "br_1" });
     const oldKid = thread("th_3", { branchId: "br_1", parentThreadId: "th_1" });

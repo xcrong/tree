@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// gitStatusDTO 是 GET /api/threads/{id}/git 的回包：选中会话工作区的 git 一眼状态。
+// gitStatusDTO 是 GET /api/threads/{id}/git 的回包：选中 Thread 工作区的 git 一眼状态。
 // IsGit=false 表示非 git 仓（/tmp/tree、空目录、无 HEAD 等），前端直接隐藏该段，不抛错。
 type gitStatusDTO struct {
 	IsGit      bool   `json:"isGit"`
@@ -448,7 +448,7 @@ func (s *Server) resolveThreadWorkdir(id string) (string, error) {
 
 // gitFetchEvery 是后台 fetch 节拍：ahead/behind 只跟本地 remote-tracking ref 比，
 // 不 fetch 就永远停在旧值，底栏 pull 按钮会在「远端其实有新提交」时一直藏死。
-// per-workdir 最多 5min 一次，首个请求即放行（新开会话不用等节拍）。
+// per-workdir 最多 5min 一次，首个请求即放行（新开 Thread 不用等节拍）。
 const gitFetchEvery = 5 * time.Minute
 
 // maybeBackgroundFetch 在读状态的路上顺带触发一次后台 fetch（fire-and-forget）：
@@ -485,8 +485,8 @@ func maybeBackgroundFetch(dir string) {
 	}()
 }
 
-// gitStatus 取选中会话工作区的 git 一眼状态：GET /api/threads/{id}/git。
-// workdir 只从服务端 session 取（workspaces[0].Path），不信任 query/body 的 path，防目录穿越。
+// gitStatus 取选中 Thread 工作区的 git 一眼状态：GET /api/threads/{id}/git。
+// workdir 只从服务端 Thread 取（workspaces[0].Path），不信任 query/body 的 path，防目录穿越。
 // 非仓回 {isGit:false}（200，前端隐藏该段）；thread 不存在 404；git 失败不 500。
 func (s *Server) gitStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -510,7 +510,7 @@ func (s *Server) gitStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dto)
 }
 
-// gitDiffDTO 是 GET /api/threads/{id}/git/diff 的回包：选中会话工作区的未提交改动。
+// gitDiffDTO 是 GET /api/threads/{id}/git/diff 的回包：选中 Thread 工作区的未提交改动。
 // Unstaged/Staged 是 -U3 统一 diff 原文（前端按文件切块渲染），Untracked 只有路径
 // （未跟踪文件不进 git diff）；Truncated=true 表示任一侧按行截断。
 type gitDiffDTO struct {
@@ -608,7 +608,7 @@ func collectGitDiff(ctx context.Context, dir string) gitDiffDTO {
 	return dto
 }
 
-// gitDiff 取选中会话工作区的未提交改动：GET /api/threads/{id}/git/diff。
+// gitDiff 取选中 Thread 工作区的未提交改动：GET /api/threads/{id}/git/diff。
 // 只读，不写缓存（改动随工具调用实时变，前端只在打开该 Tab 时拉 + 手动刷新）。
 func (s *Server) gitDiff(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

@@ -64,8 +64,8 @@ const KIND_META: Record<ThreadKind, { title: string; desc: string }> = {
   reviewer: { title: "Reviewer", desc: "Code review" },
 };
 
-// Subagents 页：只配子会话工种默认，主模型走底栏。
-// 空=Same as Parent（继承父会话显式绑定，父空则跟底栏快照）。
+// SubThreads 页：只配 SubThread 工种默认，主模型走底栏。
+// 空=Same as Parent（继承父 Thread 显式绑定，父空则跟底栏快照）。
 export default function DefaultsSection({
   defaults,
   defaultsError,
@@ -107,8 +107,8 @@ export default function DefaultsSection({
   };
   return (
     <div>
-      <h2 className="set-title">Subagents</h2>
-      <p className="set-note">主模型走底栏切换；这里只配子会话工种默认。空=Same as Parent（继承父会话）。</p>
+      <h2 className="set-title">SubThreads</h2>
+      <p className="set-note">主模型走底栏切换；这里只配 SubThread 工种默认。空=Same as Parent（继承父 Thread）。</p>
       {defaultsError !== "" && <div className="set-error">{defaultsError}</div>}
       {!defaults ? (
         <div className="set-empty">暂无默认配置</div>
@@ -175,7 +175,7 @@ export default function DefaultsSection({
       )}
       <div className="set-row set-foot">
         <button className="btn-primary" disabled={defaultsSaving || !defaults} onClick={onSave}>
-          {defaultsSaving ? "保存中…" : "保存 Subagents"}
+          {defaultsSaving ? "保存中…" : "保存 SubThreads"}
         </button>
         {savedTick && (
           <span className="set-saved" role="status">

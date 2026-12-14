@@ -6,13 +6,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/session"
 )
 
 // 实验性 LLM 二判：冒号快车道覆盖不了的非冒号偷懒收尾（如“再确认……。”说完就停），
-// 用本 turn 同款 provider/model（主会话即主 agent）对最后一条 assistant 做一次终止判定。
+// 用本 turn 同款 provider/model（Thread即主 agent）对最后一条 assistant 做一次终止判定。
 // Fail-open：判官失败/超时/空回一律按完工放行，不堵正常收尾；是否续跑仍受同 turn 连续上限约束。
 const (
 	judgeTimeout  = 20 * time.Second
@@ -54,11 +54,11 @@ func (e *Engine) judgeUnfinished(ctx context.Context, prov providers.Provider, m
 // 超长按 rune 截尾保留最近；调用方无需持锁。
 func (e *Engine) recentTranscript(threadID string, maxMsgs, maxRunes int) string {
 	e.mu.Lock()
-	var msgs []session.Message
+	var msgs []domain.Message
 	if t, ok := e.threads[threadID]; ok {
-		msgs = append([]session.Message(nil), t.Messages...)
+		msgs = append([]domain.Message(nil), t.Messages...)
 	} else if s, ok := e.subThreads[threadID]; ok {
-		msgs = append([]session.Message(nil), s.Messages...)
+		msgs = append([]domain.Message(nil), s.Messages...)
 	}
 	e.mu.Unlock()
 	if len(msgs) > maxMsgs {
@@ -95,7 +95,7 @@ func (e *Engine) recentTranscript(threadID string, maxMsgs, maxRunes int) string
 }
 
 // buildJudgePrompt 组二判 prompt：英文指令（与仓内 system 同口径）+ 最近 history + 待判末句，
-// 首行只回 CONTINUE/DONE 便于硬解析。v2：显式等待态（等子会话 done、前提未到）判 DONE，
+// 首行只回 CONTINUE/DONE 便于硬解析。v2：显式等待态（等SubThread done、前提未到）判 DONE，
 // 悬置时偏 DONE（子回 done 会自动唤醒父起新 turn，误放行可恢复，误续跑只会空转）。
 // v3：陈述式任务项 + 本轮零工具调用即未完工（th_137“长手写 margin…”误判 DONE 样本），
 // 用 history 里“说话→干活”模式作证；等待态规则不变。
@@ -106,9 +106,9 @@ func buildJudgePrompt(recent, last string) string {
 		"(b) the last reply states a concrete task, fix, or next step - even as a plain statement without promise words (e.g. '统一 X 与 Y', '替换 Z') - with no evidence it was performed. NOTE: this reply made ZERO tool calls this turn, so a task-style statement means the work was announced but NOT executed. Use the history as evidence: if similar steps previously each required tool calls, the same applies here.\n" +
 		"Reply DONE if ANY of these holds:\n" +
 		"- the described work is complete, or the reply is a genuine final summary/report with no pending follow-up;\n" +
-		"- the reply explicitly defers action until an external event (e.g. waiting for a sub-session's done message, or waiting for the user) with nothing actionable left in this turn (waiting state);\n" +
+		"- the reply explicitly defers action until an external event (e.g. waiting for a SubThread's done message, or waiting for the user) with nothing actionable left in this turn (waiting state);\n" +
 		"- the reply only announces a future plan whose precondition has not arrived yet.\n" +
-		"When in doubt between a waiting state and unfinished work, prefer DONE: the agent will be woken with a new turn when the sub-session returns, so a missed continuation recovers by itself, while a wrong continuation only burns tokens.\n" +
+		"When in doubt between a waiting state and unfinished work, prefer DONE: the agent will be woken with a new turn when the SubThread returns, so a missed continuation recovers by itself, while a wrong continuation only burns tokens.\n" +
 		"Recent history (oldest first, may be truncated):\n<recent>\n" + strings.TrimSpace(recent) + "\n</recent>\n" +
 		"Last reply under judgment:\n<last>\n" + strings.TrimSpace(last) + "\n</last>\n" +
 		"Output exactly one word on the first line: CONTINUE or DONE."

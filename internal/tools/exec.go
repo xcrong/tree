@@ -12,7 +12,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/xcrong/tree/internal/session"
+	"github.com/xcrong/tree/internal/domain"
 )
 
 // Result 是工具执行结果。
@@ -21,35 +21,35 @@ type Result struct {
 	IsErr  bool
 }
 
-// Execute 分发执行 read/list/write/exec/edit/grep（主会话口径）。全放行无审批，无路径禁区
+// Execute 分发执行 read/list/write/exec/edit/grep（Thread口径）。全放行无审批，无路径禁区
 // （对齐 pi：工具跑在启动用户 OS 权限上，相对路径锚 CWD + Clean，内外皆允许，以 OS 权限为准）。
 // 参数类型严格校验：path/cmd/cwd/content/oldString/newString 到场必须为 string，replaceAll 到场必须为 bool，否则报错。
-func Execute(ctx context.Context, t *session.Thread, toolName, argsJSON string) (Result, error) {
+func Execute(ctx context.Context, t *domain.Thread, toolName, argsJSON string) (Result, error) {
 	if t == nil {
 		return Result{}, fmt.Errorf("Thread is empty")
 	}
 	return dispatch(ctx, t.Workspaces, threadCWD(t), toolName, argsJSON)
 }
 
-// ExecuteSubThread dispatches read/list/write/exec/edit/grep (sub-session variant, same semantics).
+// ExecuteSubThread dispatches read/list/write/exec/edit/grep (SubThread variant, same semantics).
 // DefaultCWD is implemented per Thread/SubThread; semantics unified: first Workspace fallback, no path bans.
-func ExecuteSubThread(ctx context.Context, s *session.SubThread, toolName, argsJSON string) (Result, error) {
+func ExecuteSubThread(ctx context.Context, s *domain.SubThread, toolName, argsJSON string) (Result, error) {
 	if s == nil {
-		return Result{}, fmt.Errorf("Sub-session is empty")
+		return Result{}, fmt.Errorf("SubThread is empty")
 	}
 	return dispatch(ctx, s.Workspaces, subThreadCWD(s), toolName, argsJSON)
 }
 
-func threadCWD(t *session.Thread) func() (string, error) {
+func threadCWD(t *domain.Thread) func() (string, error) {
 	return func() (string, error) { return t.DefaultCWD() }
 }
 
-func subThreadCWD(s *session.SubThread) func() (string, error) {
+func subThreadCWD(s *domain.SubThread) func() (string, error) {
 	return func() (string, error) { return s.DefaultCWD() }
 }
 
-// dispatch 为 Thread/子会话共用的分发核：全放行无审批，无路径禁区，以 OS 权限为准。
-func dispatch(ctx context.Context, ws []session.Workspace, cwdFn func() (string, error), toolName, argsJSON string) (Result, error) {
+// dispatch 为 Thread/SubThread共用的分发核：全放行无审批，无路径禁区，以 OS 权限为准。
+func dispatch(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, error), toolName, argsJSON string) (Result, error) {
 	var args map[string]any
 	if argsJSON != "" {
 		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
@@ -236,10 +236,10 @@ func intArg(args map[string]any, key string, def int) (int, error) {
 	return n, nil
 }
 
-// resolveFor 为 Thread/子会话共用的路径锚定核：口径一致，相对路径锚 CWD + Clean。
+// resolveFor 为 Thread/SubThread共用的路径锚定核：口径一致，相对路径锚 CWD + Clean。
 // 对齐 pi：工具跑在启动用户 OS 权限上，不做 Scope/containment/软链二次校验，不设路径禁区，
 // 读写同口径，内外皆允许，越界与否以 OS 权限为准。forWrite 历史参数已删，统一即放行。
-func resolveFor(ws []session.Workspace, cwdFn func() (string, error), p string) (string, error) {
+func resolveFor(ws []domain.Workspace, cwdFn func() (string, error), p string) (string, error) {
 	cwd, err := cwdFn()
 	if err != nil {
 		if len(ws) > 0 && ws[0].Path != "" {
@@ -267,7 +267,7 @@ const (
 // readByteLimit 是 read 二进制/超大单行兜底：分页后仍超 64KB 再截一次。
 const readByteLimit = 64 << 10
 
-func runReadFor(ws []session.Workspace, cwdFn func() (string, error), p string, offset, limit int) (Result, error) {
+func runReadFor(ws []domain.Workspace, cwdFn func() (string, error), p string, offset, limit int) (Result, error) {
 	if offset < 0 {
 		offset = 0
 	}
@@ -314,7 +314,7 @@ func runReadFor(ws []session.Workspace, cwdFn func() (string, error), p string, 
 	return Result{Output: out}, nil
 }
 
-func runWriteFor(ws []session.Workspace, cwdFn func() (string, error), p, content string) (Result, error) {
+func runWriteFor(ws []domain.Workspace, cwdFn func() (string, error), p, content string) (Result, error) {
 	if strings.TrimSpace(p) == "" {
 		return Result{IsErr: true}, fmt.Errorf("path is empty")
 	}
@@ -331,7 +331,7 @@ func runWriteFor(ws []session.Workspace, cwdFn func() (string, error), p, conten
 	return Result{Output: abs}, nil
 }
 
-func runEditFor(ws []session.Workspace, cwdFn func() (string, error), p, oldString, newString string, replaceAll bool) (Result, error) {
+func runEditFor(ws []domain.Workspace, cwdFn func() (string, error), p, oldString, newString string, replaceAll bool) (Result, error) {
 	if strings.TrimSpace(p) == "" {
 		return Result{IsErr: true}, fmt.Errorf("path is empty")
 	}
@@ -491,7 +491,7 @@ func editLineAfter(line string, col int, oldString, newString string) string {
 	return line[:col] + newString + line[end:]
 }
 
-func runListFor(ws []session.Workspace, cwdFn func() (string, error), p string) (Result, error) {
+func runListFor(ws []domain.Workspace, cwdFn func() (string, error), p string) (Result, error) {
 	abs, err := resolveFor(ws, cwdFn, p)
 	if err != nil {
 		return Result{IsErr: true}, err
@@ -521,7 +521,7 @@ const (
 // errGrepTruncated 是 WalkDir 提前停走的哨兵（已凑够 limit 条）。
 var errGrepTruncated = errors.New("grep truncated")
 
-func runGrepFor(ws []session.Workspace, cwdFn func() (string, error), pattern, p string, limit int) (Result, error) {
+func runGrepFor(ws []domain.Workspace, cwdFn func() (string, error), pattern, p string, limit int) (Result, error) {
 	if strings.TrimSpace(pattern) == "" {
 		return Result{IsErr: true}, fmt.Errorf("pattern is empty")
 	}
