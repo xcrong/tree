@@ -16,7 +16,7 @@ export type Status =
 export type ThreadKind = "worker" | "scout" | "reviewer";
 
 // 后端 Block.Kind：text | reasoning | reasoning_summary | toolcall | toolresult | dispatch | done | image
-//（dispatch=父 Thread 派发给 SubThread的首条指令，按 user 文本透传；done=子终态回父的一行完成提示，Name=SubThread ID供跳转，Text=完整结果供 provider 消费，展示层只取首行）。
+//（dispatch=父 Thread 派发给 SubThread的首条指令，按 user 文本透传；done=子终态回父的一行完成提示，Name=SubThread ID供跳转，Text=完整结果供 provider 消费，展示层默认只显首行、展开卡显回报正文）。
 //（image=图片附件引用，Name=attID，Args=mime，Text=alt，jsonl 只存引用不存 base64）。
 // compact=压缩落盘块（Role 恒为 user，单块独占一条消息，恒在流首）：
 // summary 系（auto/soft）的 Text 为压缩摘要正文；snapshot 系 Text 为空、原文只在快照文件里；

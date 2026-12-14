@@ -13,7 +13,7 @@ const assistant = (blocks: Block[] = []): Message => ({
   Role: "assistant",
   Blocks: blocks.length ? blocks : [blk({ Kind: "text", Text: "好的" })],
 });
-// SubThread 回调原文（backend BuildWakeCompleted 形状）：首行是完成提示，全文供模型消费、展示层只取首行。
+// SubThread 回调原文（backend BuildWakeCompleted 形状）：首行是完成提示，全文供模型消费、展示层默认只显首行。
 const doneUser = (child: string): Message =>
   user([
     blk({

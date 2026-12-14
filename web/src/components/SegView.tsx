@@ -1,15 +1,193 @@
 // 不加 per-seg memo：全量刷新时后端解析的消息对象全是新引用，逐段引用比较必然未命中，与整树 memo 等价，逐块解析成本已由 MemoMarkdown 按值冻结承担，逐段 memo 无增益、徒增比较器复杂度。
-import type { Message, Thread } from "../types";
+import { useId, useState } from "react";
+import type { Message, Status, Thread } from "../types";
 import { attachmentUrl } from "../api/client";
-import { ToolRunView } from "./toolrun";
+import { ToolRunView, spawnTaskText } from "./toolrun";
 import { planSeg } from "./segPlan";
 import { blockSig, dedupeKey } from "../utils/streamKeys";
-import { parseDoneLabel } from "../utils/doneLabel";
+import { parseDoneBody, parseDoneLabel } from "../utils/doneLabel";
 import type { SegRange } from "../utils/segSplit";
 import { log } from "../log";
 import { CompactHistoryCard, RunGroupView, UserTextBlock, formatMsgTime } from "./BlockPieces";
 import { ThreadIcon } from "./ThreadIcon";
 import { MemoMarkdown } from "./markdownParts";
+import { rememberEntryCard } from "../hooks/useScrollMemory";
+
+// 可展开卡共用正文：全文 pre-wrap + 限高滚动（样式 .card-expand-body），
+// 长指令/长回报不把文档流撑爆，也不截断丢字。
+function ExpandableCardBody({ text, id }: { text: string; id?: string }) {
+  return (
+    <div className="card-expand-body" id={id}>
+      {text}
+    </div>
+  );
+}
+
+// dispatch 卡（SubThread 首段）：Master 写的派发指令默认单行省略，点标题展开全文。
+// 恒给展开钮、不按字数分静态分支：折叠态是否被 ellipsis 截断取决于视口宽与字宽（窄屏几十字即截断），
+// 字符阈值判断不了，各端统一留一个可靠展开出口，短指令展开只是原样多行呈现、无害。
+function DispatchCardView({ src, text }: { src: string; text: string }) {
+  const [open, setOpen] = useState(false);
+  const bodyId = useId().replace(/:/g, "");
+  const full = text.trim();
+  return (
+    <div className="card dispatch-card">
+      <button
+        type="button"
+        className="card-expand-head"
+        aria-expanded={open}
+        aria-controls={bodyId}
+        aria-label={open ? "收起父 Thread 指令" : "展开父 Thread 指令全文"}
+        title={open ? "收起父 Thread 指令" : "展开父 Thread 指令全文"}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="card-title">来自父 Thread 指令（{src}）</span>
+        <span className="subthread-chev" aria-hidden="true">
+          {open ? "⌄" : "›"}
+        </span>
+      </button>
+      {open ? <ExpandableCardBody id={bodyId} text={full} /> : <div className="subthread-text">{full}</div>}
+    </div>
+  );
+}
+
+// done 卡（Master 侧子终态回报）：默认首行 + 「查看回报」就地展开全文（body 已剥 wake 模板）；
+// 行整体不再是跳转钮（展开钮与跳转同行会嵌套），点左侧标签仍进该 SubThread 看 Diff/过程。
+function DoneCardView({
+  label,
+  ok,
+  body,
+  targetId,
+  hostThreadId,
+  onOpenThread,
+}: {
+  label: string;
+  ok: boolean | null;
+  body: string;
+  targetId: string;
+  hostThreadId: string;
+  onOpenThread: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const bodyId = useId().replace(/:/g, "");
+  const expandable = body.trim() !== "";
+  return (
+    <div className="card done-card" id={targetId ? `done-${targetId}` : undefined}>
+      <div className="done-line">
+        <button
+          type="button"
+          className="card-open-btn"
+          title={targetId ? `打开 ${label}` : label}
+          disabled={!targetId}
+          onClick={() => {
+            if (targetId) {
+              rememberEntryCard(hostThreadId, targetId, "done");
+              onOpenThread(targetId);
+            }
+          }}
+        >
+          <span
+            className={`dot ${ok === true ? "status-succeeded" : ok === false ? "status-failed" : "status-pending"}`}
+          />
+          <span className="done-text">{label}</span>
+          {targetId ? (
+            <span className="subthread-chev" aria-hidden="true">
+              ›
+            </span>
+          ) : null}
+        </button>
+        {ok === false ? (
+          <span className="done-state failed">已失败</span>
+        ) : ok === true ? (
+          <span className="done-state ok">已完成</span>
+        ) : (
+          <span className="done-state unknown">状态未知</span>
+        )}
+        {expandable && (
+          <button
+            type="button"
+            className="card-expand-toggle"
+            aria-expanded={open}
+            aria-controls={bodyId}
+            title={open ? "收起回报全文" : "展开 SubThread 回报全文"}
+            onClick={() => setOpen((v) => !v)}
+          >
+            {open ? "收起" : "查看回报"}
+          </button>
+        )}
+      </div>
+      {open && expandable && <ExpandableCardBody id={bodyId} text={body.trim()} />}
+    </div>
+  );
+}
+
+// spawn 卡（Master 侧派发点）：行内进子钮 + 「查看指令」展开 Master 写的 task 全文；
+// task 解析不出（半截/缺失）不渲染展开钮，created 信息不丢。
+function SpawnCardView({
+  subthreadId,
+  hostThreadId,
+  title,
+  kind,
+  status,
+  task,
+  onOpenThread,
+}: {
+  subthreadId: string;
+  hostThreadId: string;
+  title: string;
+  kind?: string;
+  status: Status;
+  task: string | null;
+  onOpenThread: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const bodyId = useId().replace(/:/g, "");
+  const expandable = !!task?.trim();
+  return (
+    <div className="card spawn-card" id={`spawn-${subthreadId}`}>
+      <div className="subthread-row">
+        <button
+          type="button"
+          className="card-open-btn"
+          onClick={() => {
+            rememberEntryCard(hostThreadId, subthreadId, "spawn");
+            onOpenThread();
+          }}
+          title="打开该 SubThread"
+        >
+          <span className={`dot status-${status}`} role="img" aria-label={status}>
+            <ThreadIcon status={status} />
+          </span>
+          <span className="subthread-text">
+            SubThread created: <b>{title}</b>
+            {kind && <span className="subthread-kind"> ({kind})</span>}
+          </span>
+          {status === "failed" || status === "cancelled" ? (
+            <span className="done-state failed">已失败</span>
+          ) : status === "succeeded" ? (
+            <span className="done-state ok">已完成</span>
+          ) : null}
+          <span className="subthread-chev" aria-hidden="true">
+            ›
+          </span>
+        </button>
+        {expandable && (
+          <button
+            type="button"
+            className="card-expand-toggle"
+            aria-expanded={open}
+            aria-controls={bodyId}
+            title={open ? "收起派发指令" : "展开 Master 派发给该 SubThread 的指令全文"}
+            onClick={() => setOpen((v) => !v)}
+          >
+            {open ? "收起" : "查看指令"}
+          </button>
+        )}
+      </div>
+      {open && expandable && <ExpandableCardBody id={bodyId} text={task!.trim()} />}
+    </div>
+  );
+}
 
 export function SegView({
   msgs,
@@ -63,40 +241,22 @@ export function SegView({
           }
           if (b.Kind === "dispatch") {
             if (!b.Text.trim()) return null;
-            return (
-              <div className="card dispatch-card" key={userBlockKeys[bi]}>
-                <div className="card-title">来自父 Thread 指令（{dispatchSrc}）</div>
-                <div className="subthread-text">{b.Text.trim()}</div>
-              </div>
-            );
+            return <DispatchCardView key={userBlockKeys[bi]} src={dispatchSrc} text={b.Text} />;
           }
           if ((b.Kind as string) === "done") {
             const parsed = parseDoneLabel(b.Text ?? "");
             const targetId = (b.Name || parsed.id || "").trim();
             if (!parsed.label.trim() && !targetId) return null;
-            const ok = parsed.ok === true ? true : parsed.ok === false ? false : null;
             return (
-              <button
-                className="card done-line"
+              <DoneCardView
                 key={userBlockKeys[bi]}
-                title={parsed.label}
-                onClick={() => {
-                  if (targetId) onOpenThread(targetId);
-                }}
-              >
-                <span
-                  className={`dot ${ok === true ? "status-succeeded" : ok === false ? "status-failed" : "status-pending"}`}
-                />
-                <span className="done-text">{parsed.label}</span>
-                {ok === false ? (
-                  <span className="done-state failed">已失败</span>
-                ) : ok === true ? (
-                  <span className="done-state ok">已完成</span>
-                ) : (
-                  <span className="done-state unknown">状态未知</span>
-                )}
-                <span className="subthread-chev">›</span>
-              </button>
+                label={parsed.label}
+                ok={parsed.ok}
+                body={parseDoneBody(b.Text ?? "")}
+                targetId={targetId}
+                hostThreadId={threadId}
+                onOpenThread={onOpenThread}
+              />
             );
           }
           if (b.Kind !== "text" || !b.Text.trim()) {
@@ -167,32 +327,19 @@ export function SegView({
         }
         if (item.t === "spawn") {
           if (item.subthreadId) {
-            const child = childrenById.get(item.subthreadId);
+            const sid = item.subthreadId;
+            const child = childrenById.get(sid);
             return (
-              <button
-                className="card subthread"
+              <SpawnCardView
                 key={item.key}
-                onClick={() => onOpenThread(item.subthreadId)}
-                title={item.subthreadId}
-              >
-                <span
-                  className={`dot status-${child?.status ?? "pending"}`}
-                  role="img"
-                  aria-label={child?.status ?? "pending"}
-                >
-                  <ThreadIcon status={child?.status ?? "pending"} />
-                </span>
-                <span className="subthread-text">
-                  SubThread created: <b>{child?.title ?? item.title ?? ""}</b>
-                  {child?.kind && <span className="subthread-kind"> ({child.kind})</span>}
-                </span>
-                {child?.status === "failed" || child?.status === "cancelled" ? (
-                  <span className="done-state failed">已失败</span>
-                ) : child?.status === "succeeded" ? (
-                  <span className="done-state ok">已完成</span>
-                ) : null}
-                <span className="subthread-chev">›</span>
-              </button>
+                subthreadId={sid}
+                hostThreadId={threadId}
+                title={child?.title ?? item.title ?? ""}
+                kind={child?.kind}
+                status={child?.status ?? "pending"}
+                task={spawnTaskText(item.args)}
+                onOpenThread={() => onOpenThread(sid)}
+              />
             );
           }
           // spawn 结果无法解析时回退为普通单调用卡，保持不丢信息。

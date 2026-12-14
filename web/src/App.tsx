@@ -43,7 +43,12 @@ import { useLiveFeed } from "./hooks/useLiveFeed";
 import { useRightPanelMount, useWideScreen } from "./hooks/useRightPanelMount";
 import { usePolling } from "./hooks/usePolling";
 import { EMPTY_LIVE_BUF } from "./hooks/liveBuf";
-import { forgetScroll, useScrollMemory } from "./hooks/useScrollMemory";
+import {
+  armCenterCard,
+  forgetScroll,
+  takeEntryCard,
+  useScrollMemory,
+} from "./hooks/useScrollMemory";
 import {
   OFFLINE_BACKEND,
   OPEN_BRANCHES_KEY,
@@ -571,9 +576,17 @@ export default function App() {
     [derivedSelection, backendText],
   );
 
-  // 选 Thread：只切选中+touch LRU，补拉/清幽灵/开关切换指示由驻留保障 effect 统一接管。
+  // 选 Thread：回父居中武装（内注）+ 切选中 + touch LRU，补拉/清幽灵/开关切换指示由驻留保障 effect 统一接管。
   const handleSelectThread = useCallback(
     (id: string) => {
+      // 回父居中（武装语义见 useScrollMemory 回父居中武装）：子→父时武装入口卡居中——
+      // 从 spawn 卡进入居中 spawn 卡、从 done 卡进入居中 done 卡，无入口卡（侧栏直达）默认 spawn；
+      // 必经此单入口，底部回父钮与侧栏点父行同覆盖。
+      // refs 读最新选中保回调身份稳定（进 ThreadHistory memo 比较的 onOpenThread 不可随线程表刷新）。
+      const current = threadsRef.current.find((t) => t.id === selectedRef.current);
+      if (current?.parentThreadId === id) {
+        armCenterCard(id, current.id, takeEntryCard(id, current.id) ?? "spawn");
+      }
       touchRecent(id);
       setSelectedThreadId(id);
       // 手机抽屉里选完即回主区（桌面侧栏常驻，不关）。

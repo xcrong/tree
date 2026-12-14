@@ -17,7 +17,7 @@ import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
 // 历史是 React（react-markdown + 纯组件），流式尾块是 LiveMarkdown（同样 markdown，rAF 节流后只重渲染尾块），输入是单 TipTap 实例。
 // 块规则与旧版一致：标题 h1 = title；user 原话 -> 引用块；assistant 正文 -> markdown 排版；
 // reasoning -> 折叠思考块；toolcall+toolresult 按 ToolID 配对、按原顺序穿插各一张 toolrun 折叠块
-//（Delta 式 `$ name ›`）；spawn 调用在调用位置内联 SubThread 卡（点卡跳 Thread）；done 在 user 消息位置内联一行。
+//（Delta 式 `$ name ›`）；spawn 调用在调用位置内联 SubThread 卡（点行进子线程、「查看指令」展派发全文）；done 在 user 消息位置内联一行卡（默认首行、「查看回报」展全文）。
 // 流式期 LiveMarkdown 渲染累积串（半截围栏预览补齐），completed 后全量 React 重渲染接管。
 
 // 历史流：memo 冻住，已完成的消息 delta 期不再重解析。
@@ -169,7 +169,7 @@ export default function BlockStream({
   onAutoFocused,
 }: {
   thread: Thread | undefined;
-  /** SubThread 的父 Thread：有值时标题上方出「回到父 Thread」快捷入口；顶层 Thread 恒 undefined。 */
+  /** SubThread 的父 Thread：有值时流尾出「回到父 Thread」快捷入口（阅读落点在底部）；顶层 Thread 恒 undefined。 */
   parentThread?: Thread;
   childSubThreads: Thread[];
   /** 切入本 Thread的补拉在途（App handleSelectThread）：底部放加载动画，拉到即收。 */
@@ -292,21 +292,6 @@ export default function BlockStream({
   return (
     <div className="stream-with-nav" ref={wrapRef}>
       <div className="stream doc">
-        {/* 回父快捷：SubThread 视图唯一指回父 Thread 的入口，不必回侧栏找父行（折叠/移动端抽屉尤甚）。 */}
-        {parentThread && (
-          <button
-            type="button"
-            className="parent-thread-back"
-            onClick={() => onOpenThread(parentThread.id)}
-            title={`回到父 Thread${parentThread.title ? `：${parentThread.title}` : `（${parentThread.id}）`}`}
-            aria-label="回到父 Thread"
-          >
-            <span aria-hidden="true">←</span>
-            <span className="parent-thread-back-text">
-              回到父 Thread{parentThread.title ? `：${parentThread.title}` : ""}
-            </span>
-          </button>
-        )}
         <h1 className="stream-title">{thread.title || thread.id}</h1>
         <ThreadHistory thread={thread} childrenById={childrenById} onOpenThread={onOpenThread} />
         {showLive && (
@@ -317,6 +302,22 @@ export default function BlockStream({
             <TreeGrove />
             <span className="switch-loading-text">加载中…</span>
           </div>
+        )}
+        {/* 回父快捷置底：SubThread 视图指回父 Thread 的入口（不必回侧栏找父行，折叠/移动端抽屉尤甚）；
+            放流尾而非标题上方——阅读从最底部读起、终态 Summary 在尾部，出口须在读完处（LiveMarkdown 之后、TailInput 之前）。 */}
+        {parentThread && (
+          <button
+            type="button"
+            className="parent-thread-back parent-thread-back-bottom"
+            onClick={() => onOpenThread(parentThread.id)}
+            title={`回到父 Thread${parentThread.title ? `：${parentThread.title}` : `（${parentThread.id}）`}`}
+            aria-label="回到父 Thread"
+          >
+            <span aria-hidden="true">←</span>
+            <span className="parent-thread-back-text">
+              回到父 Thread{parentThread.title ? `：${parentThread.title}` : ""}
+            </span>
+          </button>
         )}
         {/* Branch Branch 无 loop 不显示输入；此处 thread 恒为非 Branch（Thread/SubThread），故恒显示。 */}
         {/* 后端草稿兜底刷新/重启：key 跟 thread 走，切 Thread 重挂装内存或后端草稿。 */}

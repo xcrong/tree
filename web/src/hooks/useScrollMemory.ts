@@ -119,6 +119,57 @@ export function forgetScroll(ids: Iterable<string>) {
   if (changed) writeAll(all);
 }
 
+// 回父居中武装（纯内存）：子→父导航时记下「把该子线程在父文档里的入口卡按 id 居中」。
+// 入口卡类型随行：从 spawn 卡进入居中 spawn 卡、从 done 卡进入居中 done 卡——
+// 用户离开的那张卡原样居中，不许兜底成另一张（两卡相隔多轮，居中错卡等于没居中）；
+// 侧栏直达子线程无入口卡，回父时默认 spawn 卡（最早的对应卡）。
+// 不走绝对 scrollTop 恢复：长文档离屏段是 content-visibility 估算高度，
+// 绝对位会被估算高与浏览器 scroll anchoring 顶偏（实测落不回离开处）；按元素 id 定位绕开高度估算。
+// 武装在恢复窗口开始时消费一次、错配槽位一并清掉；过期（1 分钟）未消费视为陈旧武装丢弃。
+export type CenterCardKind = "spawn" | "done";
+
+interface PendingCenter {
+  threadId: string;
+  childId: string;
+  kind: CenterCardKind;
+  at: number;
+}
+
+let pendingCenter: PendingCenter | null = null;
+const CENTER_ARM_TTL_MS = 60_000;
+
+export function armCenterCard(threadId: string, childId: string, kind: CenterCardKind): void {
+  if (!threadId || !childId) return;
+  pendingCenter = { threadId, childId, kind, at: Date.now() };
+}
+
+export function consumePendingCenter(
+  threadId: string,
+): { childId: string; kind: CenterCardKind } | undefined {
+  if (!pendingCenter) return undefined;
+  const pending = pendingCenter;
+  pendingCenter = null;
+  if (pending.threadId !== threadId) return undefined;
+  if (Date.now() - pending.at > CENTER_ARM_TTL_MS) return undefined;
+  return { childId: pending.childId, kind: pending.kind };
+}
+
+// 入口卡记忆（纯内存）：点 spawn/done 卡进子线程那刻记下是从哪张卡离开的，
+// 子→父武装那一刻取出（消费即弃）；子线程对错配直接丢弃防陈旧记录误用。
+const entryCards = new Map<string, { childId: string; kind: CenterCardKind }>();
+
+export function rememberEntryCard(threadId: string, childId: string, kind: CenterCardKind): void {
+  if (!threadId || !childId) return;
+  entryCards.set(threadId, { childId, kind });
+}
+
+export function takeEntryCard(threadId: string, childId: string): CenterCardKind | undefined {
+  const entry = entryCards.get(threadId);
+  entryCards.delete(threadId);
+  if (!entry || entry.childId !== childId) return undefined;
+  return entry.kind;
+}
+
 // 接线：scroller 恒为 App 的 .scroll（唯一纵向滚动容器，Thread Tab 在场时），
 // 槽位（见 scrollSlot）变化即换记忆槽；active=false（终端/改动 Tab）时整体让位、不采集不恢复。
 export function useScrollMemory(
@@ -156,9 +207,22 @@ export function useScrollMemory(
     if (!el || !slot) return;
 
     const memo = readAll()[slot];
+    // 回父居中在恢复窗口开始时消费一次（错配槽位一并清掉防陈旧武装误落）；窗口内反复 apply 复用此值。
+    const center = consumePendingCenter(slot);
+    let centered = false;
     restoringRef.current = true;
 
     const apply = () => {
+      if (center) {
+        // 入口卡按 id 居中（从哪张卡进入就居中哪张，不互兜）：文档长高/估高变化不影响元素定位；
+        // 全量未到时卡尚不在场，靠 MutationObserver 在内容到齐后重试，用户一动手即让位（见 stop）。
+        const card = document.getElementById(`${center.kind}-${center.childId}`);
+        if (card) {
+          centered = true;
+          card.scrollIntoView({ block: "center" });
+        }
+        return;
+      }
       const max = Math.max(0, el.scrollHeight - el.clientHeight);
       el.scrollTop = restoreScrollTop(memo, max);
     };
@@ -197,7 +261,14 @@ export function useScrollMemory(
     mo.observe(el, { childList: true, subtree: true, characterData: true });
     el.addEventListener("load", onLoad, true);
     for (const t of USER_INPUT_EVENTS) window.addEventListener(t, onUserInput, { capture: true, passive: true });
-    timer = window.setTimeout(stop, RESTORE_WINDOW_MS);
+    timer = window.setTimeout(() => {
+      // 窗口超时仍未居中（对应卡已被压缩/不在场）：回落通用记忆落位，不把人留在切线程前的滚动位。
+      if (center && !centered) {
+        const max = Math.max(0, el.scrollHeight - el.clientHeight);
+        el.scrollTop = restoreScrollTop(memo, max);
+      }
+      stop();
+    }, RESTORE_WINDOW_MS);
 
     return stop;
   }, [slot, scrollerRef]);

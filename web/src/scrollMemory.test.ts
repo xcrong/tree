@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { restoreScrollTop, scrollSlot } from "./hooks/useScrollMemory";
+import {
+  armCenterCard,
+  consumePendingCenter,
+  rememberEntryCard,
+  restoreScrollTop,
+  scrollSlot,
+  takeEntryCard,
+} from "./hooks/useScrollMemory";
 
 // 复现：Thread 末尾新建终端再切回 Thread，阅读位置回到开头。
 // 切去终端/改动 Tab 时 .scroll 连同 BlockStream 一起卸载、切回是全新节点（scrollTop=0），
@@ -38,5 +45,31 @@ describe("切去终端 Tab 再切回，Thread 阅读位置不丢", () => {
     // 内容变短时 clamp 到当前底，不越界
     expect(restoreScrollTop({ top: 3000, gap: 5000, at: 1 }, 2000)).toBe(2000);
     expect(restoreScrollTop(undefined, 9000)).toBe(9000);
+  });
+});
+
+// 回父定位：子→父时武装「把进入时的那张卡居中」——从 spawn 卡进入居中 spawn 卡、
+// 从 done 卡进入居中 done 卡，两卡不互兜；恢复窗口里按卡 id 直接定位元素，
+// 不走绝对 scrollTop（离屏段 content-visibility 估算高度 + 浏览器 anchoring 会把绝对位顶偏，实测无效）。
+describe("回到父 Thread：居中进入时的那张卡（武装只消费一次）", () => {
+  test("武装带入口类型消费一次，再消费为空", () => {
+    armCenterCard("M1", "C1", "done");
+    expect(consumePendingCenter("M1")).toEqual({ childId: "C1", kind: "done" });
+    expect(consumePendingCenter("M1")).toBeUndefined();
+  });
+
+  test("错配槽位消费：陈旧武装被清，不落到别的线程上", () => {
+    armCenterCard("M2", "C2", "spawn");
+    expect(consumePendingCenter("M-OTHER")).toBeUndefined();
+    expect(consumePendingCenter("M2")).toBeUndefined();
+  });
+
+  test("入口卡记忆：记哪张卡进入，回父时取哪张；错配子线程丢弃", () => {
+    rememberEntryCard("M3", "C3", "spawn");
+    expect(takeEntryCard("M3", "C3")).toBe("spawn");
+    expect(takeEntryCard("M3", "C3")).toBeUndefined();
+    rememberEntryCard("M4", "C4", "done");
+    expect(takeEntryCard("M4", "C-OTHER")).toBeUndefined();
+    expect(takeEntryCard("M4", "C4")).toBeUndefined();
   });
 });

@@ -228,6 +228,15 @@ export function toolFullArgsText(it: ToolItem): string | null {
   }
 }
 
+// spawn 派发指令原文：Master 写给该 SubThread 的 task，供 created 卡展开区看全文；
+// 解析不出/无 task 回 null（不渲染展开控件），流式半截 args 不在此出现（卡只在结果配对后渲染）。
+export function spawnTaskText(args: string): string | null {
+  const a = parseToolArgs(args);
+  if (!a) return null;
+  const t = strField(a, "task");
+  return t ? t : null;
+}
+
 // write 成功正文：output 只有绝对路径（头部路径已够），正文改渲染 args.content 原文，
 // 不把多行内容塞进转义 JSON；失败仍走 output 报错 + 全 args（toolFullArgsText）。
 export function writeContent(it: ToolItem): string | null {

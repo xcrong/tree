@@ -145,7 +145,7 @@ type CompactInfo struct {
 }
 
 type Block struct {
-	Kind      string // text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done|image|compact（dispatch=父 Thread 派发给 SubThread 的首条指令，按 user 文本透传；done=SubThread 终态回父的一行完成提示，Name=SubThread ID供跳转，Text=完整结果供 provider 消费，展示层只取首行；image=图片附件引用，Name=attID，Args=mime，Text=alt，jsonl 只存引用不存 base64；compact=压缩落盘块，见 CompactInfo）
+	Kind      string // text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done|image|compact（dispatch=父 Thread 派发给 SubThread 的首条指令，按 user 文本透传；done=SubThread 终态回父的一行完成提示，Name=SubThread ID供跳转，Text=完整结果供 provider 消费，展示层默认只显首行、展开卡显回报正文；image=图片附件引用，Name=attID，Args=mime，Text=alt，jsonl 只存引用不存 base64；compact=压缩落盘块，见 CompactInfo）
 	Text      string // image 时为 alt 文本；compact-snapshot 时为空
 	ToolID    string
 	Name      string

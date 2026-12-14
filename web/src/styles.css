@@ -201,8 +201,9 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .stream { display: flex; flex-direction: column; gap: var(--tree-space-4); max-width: 860px; }
 .stream-empty { color: var(--tree-text-dim); font-size: var(--tree-font-sm); padding: var(--tree-space-4) 0; }
 .stream-title { font-size: var(--tree-font-xl); line-height: 1.4; margin: 0; }
- /* SubThread 回父快捷：标题上方贴左的面包屑按钮，窄屏标题截断不撑宽 */
+ /* SubThread 回父快捷：置于流尾终态正文之后（阅读落点在底部，出口随读点走），窄屏标题截断不撑宽 */
 .parent-thread-back { align-self: flex-start; display: inline-flex; align-items: center; gap: var(--tree-space-1); max-width: 100%; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); color: var(--tree-accent); font-size: var(--tree-font-sm); line-height: 1.5; padding: var(--tree-space-1) var(--tree-space-3); cursor: pointer; }
+.parent-thread-back-bottom { margin-top: var(--tree-space-3); }
 .parent-thread-back:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
 .parent-thread-back-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 离屏跳过渲染：长Thread 数百段历史离屏时浏览器跳过其布局/绘制，DOM 仍在场，IO/scrollIntoView/find 语义不变。
@@ -407,17 +408,26 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .diff-del { padding: 2px 10px; color: var(--tree-status-danger); background: var(--tree-status-danger-bg); white-space: pre-wrap; word-break: break-word; }
 .diff-ctx { padding: 2px 10px; color: var(--tree-term-fg); white-space: pre-wrap; word-break: break-word; }
 
-.subthread { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; text-align: left; cursor: pointer; }
-.subthread:hover { background: var(--tree-bg-hover); border-color: var(--tree-accent); }
 .subthread-text { font-size: var(--tree-font-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* dispatch：SubThread 首条父指令卡，复用 card 风格 */
+/* dispatch：SubThread 首条父指令卡，复用 card 风格；默认单行省略，点标题展开全文 */
 .dispatch-card { border-left: 3px solid var(--tree-accent); background: var(--tree-accent-soft-bg); }
 .dispatch-card .subthread-text { font-size: var(--tree-font-sm); }
 .dispatch-card .card-title { margin-bottom: var(--tree-space-1); }
+/* 可展开卡共用件（dispatch/done/spawn）：展开头钮、展开正文（限高滚动，长文本不撑爆文档流）、行内打开钮与展开切换钮 */
+.card-expand-head { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; background: none; border: none; padding: 0; cursor: pointer; color: inherit; font: inherit; text-align: left; }
+.card-expand-head .card-title { margin-bottom: 0; }
+.card-expand-body { margin-top: var(--tree-space-2); font-size: var(--tree-font-sm); line-height: 1.6; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow-y: auto; }
+.card-open-btn { display: flex; align-items: center; gap: var(--tree-space-2); flex: 1; min-width: 0; background: none; border: none; padding: 0; cursor: pointer; color: inherit; font: inherit; text-align: left; }
+.card-open-btn:disabled { cursor: default; }
+.card-expand-toggle { flex-shrink: 0; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-accent); font-size: var(--tree-font-xs); line-height: 1.4; padding: 2px 8px; cursor: pointer; }
+.card-expand-toggle:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
 .subthread-kind { color: var(--tree-text-dim); }
 .subthread-chev { margin-left: auto; color: var(--tree-text-dim); flex-shrink: 0; }
-.done-line { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; text-align: left; cursor: pointer; }
-.done-line:hover { background: var(--tree-bg-hover); border-color: var(--tree-accent); }
+/* spawn 卡（Master 侧）：外壳复用 card，行内「打开 SubThread」钮 + 「查看指令」展开钮，展开正文走共用 .card-expand-body */
+.subthread-row { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; }
+.subthread-row .subthread-text { flex: 1; min-width: 0; }
+.done-line { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; text-align: left; }
+.card-open-btn:hover { background: var(--tree-accent-soft-bg); border-radius: var(--tree-radius-sm); }
 .done-line .done-text { flex: 1; min-width: 0; font-size: var(--tree-font-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 完成行的小点仍靠 status-* 语义钩子取色（该行本期不走状态方块，保持 6px 硬角小点，不随 .dot 变 16px 容器） */
 .done-line .dot { width: 6px; height: 6px; }
@@ -776,4 +786,6 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
   .status-icon-btn { width: 40px; height: 40px; }
   .ctx-tree-btn { min-height: 40px; }
   .parent-thread-back { min-height: 40px; }
+  .card-expand-head, .card-open-btn { min-height: 40px; }
+  .card-expand-toggle { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
 }
