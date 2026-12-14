@@ -255,7 +255,7 @@ func (m *terminalInstances) reapIdle() {
 	}
 }
 
-func (m *terminalInstances) GetOrCreate(id, dir string) (*terminalInstance, error) {
+func (m *terminalInstances) GetOrCreate(id, dir string, cols, rows int) (*terminalInstance, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.ensureWatch()
@@ -267,7 +267,7 @@ func (m *terminalInstances) GetOrCreate(id, dir string) (*terminalInstance, erro
 			return s, nil
 		}
 	}
-	s, err := startTerminalInstance(id, dir, m.ringCap)
+	s, err := startTerminalInstance(id, dir, m.ringCap, cols, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -322,7 +322,9 @@ type terminalInstance struct {
 	exitMsg      terminalExitMsg
 	lastDetachAt time.Time
 
-	ptyMu     sync.Mutex // 串行化 ptmx 写与 setsize（写权交接时可能短暂重叠）
+	ptyMu     sync.Mutex // 串行化 ptmx 写与 setsize（写权交接时可能短暂重叠），并保护 cols/rows 镜像
+	cols      int
+	rows      int
 	waitOnce  sync.Once
 	waitCode  int
 	closeOnce sync.Once
@@ -345,12 +347,18 @@ type terminalAttach struct {
 	outSeq uint64 // 本 attach 的实时输出序号，从 1 递增（终端 mu 保护）
 }
 
-func startTerminalInstance(id, dir string, ringCap int) (*terminalInstance, error) {
+func startTerminalInstance(id, dir string, ringCap int, cols, rows int) (*terminalInstance, error) {
+	// 出生尺寸优先用握手尺寸（双正才采用，>1000 由 clampDim 钳制），缺失时回落默认 80x24。
+	birthCols, birthRows := terminalCols, terminalRows
+	if cols > 0 && rows > 0 {
+		birthCols = int(clampDim(cols))
+		birthRows = int(clampDim(rows))
+	}
 	sh := shellCommand()
 	cmd := exec.Command(sh[0], sh[1:]...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: terminalCols, Rows: terminalRows})
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: uint16(birthCols), Rows: uint16(birthRows)})
 	if err != nil {
 		return nil, fmt.Errorf("启动 shell 失败：%w", err)
 	}
@@ -361,6 +369,8 @@ func startTerminalInstance(id, dir string, ringCap int) (*terminalInstance, erro
 		ptmx:         ptmx,
 		ring:         &outputRing{cap: ringCap},
 		lastDetachAt: time.Now(),
+		cols:         birthCols,
+		rows:         birthRows,
 	}
 	go s.readLoop()
 	return s, nil
@@ -492,7 +502,7 @@ func (s *terminalInstance) Claim(a *terminalAttach) {
 // Attach 注册一条 WS：锁内注册 attach 并把 ready/snapshot/回放/state 一并入队，
 // 启动 writeLoop 后解锁；readLoop 的实时广播也在同一把终端锁下入队，故帧序恒为
 // ready→snapshot→二进制回放→state→实时输出，锁内不做任何网络写（慢客户端只堵自己队列）。
-func (s *terminalInstance) Attach(ctx context.Context, conn *websocket.Conn) (*terminalAttach, error) {
+func (s *terminalInstance) Attach(ctx context.Context, conn *websocket.Conn, cols, rows int) (*terminalAttach, error) {
 	a := newTerminalAttach(conn, ctx)
 	s.mu.Lock()
 	if s.exited {
@@ -522,6 +532,11 @@ func (s *terminalInstance) Attach(ctx context.Context, conn *websocket.Conn) (*t
 	}
 	if prev != nil {
 		prev.enqueueLocked(downlinkFrame{websocket.MessageText, mustJSON(terminalStateMsg{Type: "state", Writable: false})})
+	}
+	// 入队成功后、启动写者前定尺寸（仍持 s.mu，ptyMu 为内层锁，与既有锁序一致）：
+	// SIGWINCH 触发的重绘会被后续 readLoop 广播排到 snapshot/state 之后，入队失败分支绝不走到这里。
+	if cols > 0 && rows > 0 {
+		s.setSize(cols, rows)
 	}
 	go a.writeLoop()
 	s.mu.Unlock()
@@ -575,7 +590,23 @@ func (s *terminalInstance) Write(a *terminalAttach, seq uint64, data string) {
 	s.ptyMu.Unlock()
 }
 
-// Resize 校验后钳制 cols/rows 到 1..1000 再 setsize，并回 ack。
+// setSize 钳制后与镜像相同直接返回（同尺寸重复 resize 不再触发 SIGWINCH 重绘），
+// 不同才 Setsize 并更新镜像；ptyMu 同时保护镜像与 ptmx 写，调用方不得持 ptyMu。
+func (s *terminalInstance) setSize(cols, rows int) {
+	c, r := int(clampDim(cols)), int(clampDim(rows))
+	s.ptyMu.Lock()
+	defer s.ptyMu.Unlock()
+	if s.cols == c && s.rows == r {
+		return
+	}
+	if err := pty.Setsize(s.ptmx, &pty.Winsize{Cols: uint16(c), Rows: uint16(r)}); err != nil {
+		slog.Debug("终端设置 PTY 尺寸失败", "id", s.id, "err", err)
+		return
+	}
+	s.cols, s.rows = c, r
+}
+
+// Resize 校验后先回 ack，再经 setSize 钳制到 1..1000 并应用尺寸（同尺寸由镜像去重）。
 func (s *terminalInstance) Resize(a *terminalAttach, seq uint64, cols, rows int) {
 	s.mu.Lock()
 	refusal := s.admitLocked(a)
@@ -584,9 +615,7 @@ func (s *terminalInstance) Resize(a *terminalAttach, seq uint64, cols, rows int)
 	if refusal != "" {
 		return
 	}
-	s.ptyMu.Lock()
-	_ = pty.Setsize(s.ptmx, &pty.Winsize{Cols: clampDim(cols), Rows: clampDim(rows)})
-	s.ptyMu.Unlock()
+	s.setSize(cols, rows)
 }
 
 // admitLocked 返回非空 refusal 表示拒绝；调用方持终端 mu。

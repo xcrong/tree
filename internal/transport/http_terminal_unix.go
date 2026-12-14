@@ -8,10 +8,23 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/coder/websocket"
 )
+
+// parseAttachSize 解析握手 query 的 cols/rows：成对且双正才采用，缺一/非数字/非正整对忽略（返回 0,0），
+// >1000 的钳制留给 clampDim；握手尺寸不占上行 sequence。
+func parseAttachSize(r *http.Request) (int, int) {
+	q := r.URL.Query()
+	cols, errCols := strconv.Atoi(q.Get("cols"))
+	rows, errRows := strconv.Atoi(q.Get("rows"))
+	if errCols != nil || errRows != nil || cols <= 0 || rows <= 0 {
+		return 0, 0
+	}
+	return cols, rows
+}
 
 // terminal 打开选中 Thread 工作区的常驻终端：GET /api/threads/{id}/terminal（WebSocket）。
 // workdir 只从服务端 Thread 取（workspaces[0].Path），不信任 query，与 git 接口同口径。
@@ -30,6 +43,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 	if q := r.URL.Query().Get("slot"); q == "2" || q == "3" {
 		slot = q
 	}
+	cols, rows := parseAttachSize(r)
 	// 目录只按 threadId 解析；slot 只隔离实例键，不接受 query 指定的目录。
 	dir, err := s.resolveThreadWorkdir(id)
 	if err != nil {
@@ -51,12 +65,12 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	sess, err := s.term.GetOrCreate(id+"#"+slot, dir)
+	sess, err := s.term.GetOrCreate(id+"#"+slot, dir, cols, rows)
 	if err != nil {
 		writeExitDirect(ctx, conn, terminalExitMsg{Type: "exit", Code: 1, Error: err.Error()})
 		return
 	}
-	a, err := sess.Attach(ctx, conn)
+	a, err := sess.Attach(ctx, conn, cols, rows)
 	if err != nil {
 		slog.Debug("终端 attach 失败", "id", id, "err", err)
 		return

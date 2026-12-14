@@ -3,6 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { log } from "../log";
+import { sameTermSize, shouldDeferLocalFit } from "../utils/terminalFit";
 
 // 终端 Tab：xterm.js 只负责渲染与按键，真正的 shell 由后端 PTY 常驻在 Thread 工作区里。
 // 一条 WS 只是该 Thread 的一个 attach；断线重连靠服务端 snapshot 恢复屏幕，进程不被杀。
@@ -12,10 +13,19 @@ import { log } from "../log";
 const cssVar = (name: string): string =>
   getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-function wsUrl(threadId: string, slot?: string): string {
+function wsUrl(threadId: string, slot?: string, fit?: { cols: number; rows: number } | null): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const base = `${proto}//${window.location.host}/api/threads/${encodeURIComponent(threadId)}/terminal`;
-  return slot ? `${base}?slot=${encodeURIComponent(slot)}` : base;
+  // 握手尺寸取最近一次成功 fit（fitAndResize 成功路径记 fittedSize）：无记录时整对省略，
+  // URL 与旧版逐字不变；有记录时成对追加 cols/rows，不占上行 sequence。
+  const params = new URLSearchParams();
+  if (slot) params.set("slot", slot);
+  if (fit) {
+    params.set("cols", String(fit.cols));
+    params.set("rows", String(fit.rows));
+  }
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
 }
 
 // 意外断开的退避序列（ms）：到顶后转手动重连，避免无限重试刷屏/打死服务端。
@@ -28,6 +38,8 @@ type PendingFrame = {
   sequence: number;
   bytes: number; // 计入输入窗口的字节数；resize 为 0
 };
+
+const SETTLE_MS = 220; // 尺寸结算窗：面板动画停稳后才上报最后一帧 resize
 
 const FALLBACK_WINDOW = 64 * 1024; // ready 到达前的窗口兜底
 const MAX_WRITE_BYTES = 16 * 1024; // 与后端 terminalMaxWriteBytes 一致
@@ -78,10 +90,10 @@ export default function TerminalView({
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const retryRef = useRef<() => void>(() => {});
-  const resizeRef = useRef<(cols: number, rows: number) => void>(() => {});
+  // 主 effect 的 fitAndResize 出口：切回 Tab 时走同一回放闸/结算闸，不另开直报 resize 的后门。
+  const requestFitRef = useRef<() => void>(() => {});
   // 后端写权镜像（state 帧）：非属主端首次输入先 claim 夺权；只更新 ref，不渲染只读提示。
   const writableRef = useRef(true);
   // 重开终端连接：+1 触发 effect 重建（旧连接 detach、旧 xterm 由 cleanup 收尾），后端新建 shell。
@@ -138,7 +150,6 @@ export default function TerminalView({
     term.loadAddon(fit);
     term.open(host);
     termRef.current = term;
-    fitRef.current = fit;
 
     let disposed = false;
     let exitedReceived = false;
@@ -153,6 +164,15 @@ export default function TerminalView({
     const pending: PendingFrame[] = [];
     let expectedOutputSeq = 1; // 本 attach 期望的下一帧实时输出序号
     let broken = false; // 输出缺口/正常退出：忽略本连接的后续帧
+    // 回放闸：snapshot 回放写完前冻结尺寸（不 fit、不上报），防动画期逐帧 resize 冲乱回放。
+    let replayGate = true;
+    let replayLeft = 0;
+    // 结算闸：sentSize 是已上报尺寸、pendingSize 是结算窗内最后一帧候选尺寸。
+    let sentSize: { cols: number; rows: number } | null = null;
+    let pendingSize: { cols: number; rows: number } | null = null;
+    let settleTimer: number | null = null;
+    // 最近一次成功 fit 的尺寸：仅供重连握手 URL 携带，跨 attach 保留（不随 resetInputState 清）。
+    let fittedSize: { cols: number; rows: number } | null = null;
 
     const flushInput = () => {
       const ws = wsRef.current;
@@ -204,7 +224,6 @@ export default function TerminalView({
       });
       flushInput();
     };
-    resizeRef.current = queueResize;
 
     // 每条新连接都从干净的序号/窗口状态开始；旧连接未确认的输入随旧 attach 一起丢弃。
     const resetInputState = () => {
@@ -217,23 +236,98 @@ export default function TerminalView({
       pending.length = 0;
       expectedOutputSeq = 1;
       broken = false;
+      // 闸状态随每次 connect 重置（退避/缺口/手动重连都必经此函数）：先冻结、清结算候选与定时器。
+      replayGate = true;
+      replayLeft = 0;
+      sentSize = null;
+      pendingSize = null;
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer);
+        settleTimer = null;
+      }
     };
 
-    // 容器尺寸变了就重排并同步 PTY；Tab 隐藏时容器为 0，fit 会抛，直接跳过等下次可见。
-    const fitAndResize = () => {
+    // 结算闸到期：守卫（未 dispose/未 broken/未退出/容器可见/WS OPEN）全过才恰报一次；任一不过弃候选。
+    // 推迟的本地缩容在此刻执行并与后端 resize 成对到达：那次 SIGWINCH 重绘会修复缩容可能截断的光标行。
+    const flushPendingResize = () => {
+      const pending = pendingSize;
+      const ws = wsRef.current;
+      if (
+        disposed ||
+        broken ||
+        exitedReceived ||
+        !pending ||
+        host.clientWidth <= 0 ||
+        !ws ||
+        ws.readyState !== WebSocket.OPEN
+      ) {
+        pendingSize = null;
+        return;
+      }
+      pendingSize = null;
       try {
         fit.fit();
       } catch (e) {
         log.debug("terminal.fit_failed", "终端尺寸适配失败（容器隐藏时为预期） thread=" + threadId, e);
         return;
       }
-      if (wsRef.current?.readyState === WebSocket.OPEN) queueResize(term.cols, term.rows);
+      fittedSize = { cols: term.cols, rows: term.rows };
+      if (sameTermSize(sentSize, term)) return;
+      sentSize = { cols: term.cols, rows: term.rows };
+      queueResize(term.cols, term.rows);
     };
+
+    const scheduleSettleResize = (cols: number, rows: number) => {
+      if (sameTermSize(sentSize, { cols, rows })) {
+        // 与已报尺寸相同：丢弃候选并收掉计时，避免动画回摆到旧尺寸时把过期候选发出去。
+        pendingSize = null;
+        if (settleTimer !== null) {
+          window.clearTimeout(settleTimer);
+          settleTimer = null;
+        }
+        return;
+      }
+      pendingSize = { cols, rows };
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        settleTimer = null;
+        flushPendingResize();
+      }, SETTLE_MS);
+    };
+
+    // 容器尺寸变了就重排并同步 PTY；回放闸开期间本地也不 fit（冻结当前尺寸）；
+    // Tab 隐藏时容器为 0，fit 会抛，直接跳过等下次可见。放闸后本地变宽照旧跟随，缩容推迟结算（见下）。
+    const fitAndResize = () => {
+      if (replayGate) return;
+      let dims: { cols: number; rows: number } | undefined;
+      try {
+        dims = fit.proposeDimensions();
+      } catch (e) {
+        log.debug("terminal.fit_failed", "终端尺寸适配失败（容器隐藏时为预期） thread=" + threadId, e);
+        return;
+      }
+      if (!dims) return;
+      fittedSize = { cols: dims.cols, rows: dims.rows };
+      if (shouldDeferLocalFit(term, dims)) {
+        // 缩容推迟结算（原因见 utils/terminalFit.ts：本地缩容会截断光标行 cell 且不可恢复）。
+        scheduleSettleResize(dims.cols, dims.rows);
+        return;
+      }
+      try {
+        fit.fit();
+      } catch (e) {
+        log.debug("terminal.fit_failed", "终端尺寸适配失败（容器隐藏时为预期） thread=" + threadId, e);
+        return;
+      }
+      fittedSize = { cols: term.cols, rows: term.rows };
+      scheduleSettleResize(term.cols, term.rows);
+    };
+    requestFitRef.current = fitAndResize;
 
     const connect = () => {
       if (disposed || exitedReceived) return;
       resetInputState();
-      const ws = new WebSocket(wsUrl(threadId, slot));
+      const ws = new WebSocket(wsUrl(threadId, slot, fittedSize));
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
       setConnState((s) => (attempt === 0 ? "connecting" : s));
@@ -255,6 +349,7 @@ export default function TerminalView({
             writable?: boolean;
             sequence?: number;
             inputWindow?: number;
+            bytes?: number;
           };
           try {
             msg = JSON.parse(ev.data) as typeof msg;
@@ -271,7 +366,14 @@ export default function TerminalView({
               break;
             case "snapshot":
               // snapshot 文本帧后紧跟一帧二进制回放：先清空旧屏幕，回放落到干净缓冲区。
+              // 登记回放字节数：无回放立即放闸 fit；有回放等回放帧写完（见二进制分支）才放闸。
               term.reset();
+              replayLeft = msg.bytes ?? 0;
+              if (replayLeft <= 0) {
+                replayLeft = 0;
+                replayGate = false;
+                fitAndResize();
+              }
               break;
             case "state":
               writableRef.current = msg.writable !== false;
@@ -290,6 +392,11 @@ export default function TerminalView({
                 // 输出序号缺口：屏幕状态不可信，丢弃当前连接重连取新 snapshot（不增量补帧）。
                 broken = true;
                 log.warn("terminal.output_seq_gap", "终端输出序号缺口，丢弃连接重连 thread=" + threadId + " expected=" + expectedOutputSeq + " got=" + (msg.sequence ?? -1));
+                if (settleTimer !== null) {
+                  window.clearTimeout(settleTimer);
+                  settleTimer = null;
+                }
+                pendingSize = null;
                 term.reset();
                 ws.close();
                 return;
@@ -311,7 +418,24 @@ export default function TerminalView({
           return;
         }
         // 二进制：snapshot 回放或实时输出原文，两者都直接写屏幕。
-        term.write(new Uint8Array(ev.data as ArrayBuffer));
+        // 回放帧（闸开且 replayLeft 未归零）在 write 回调里放闸：回调=该帧解析完成，
+        // 放闸后 fitAndResize 一次（本地跟随 + 经结算闸上报），回调内复查连接状态防迟到放闸。
+        const bytes = new Uint8Array(ev.data as ArrayBuffer);
+        if (replayGate && replayLeft > 0) {
+          replayLeft -= bytes.byteLength;
+          if (replayLeft <= 0) {
+            replayLeft = 0;
+            term.write(bytes, () => {
+              if (disposed || broken || exitedReceived) return;
+              replayGate = false;
+              fitAndResize();
+            });
+          } else {
+            term.write(bytes);
+          }
+        } else {
+          term.write(bytes);
+        }
       };
       ws.onerror = () => {
         // 具体原因在 onclose 里统一处理（重连/停手），这里不重复写屏；仅 debug 留痕。
@@ -364,8 +488,9 @@ export default function TerminalView({
     return () => {
       disposed = true;
       retryRef.current = () => {};
-      resizeRef.current = () => {};
+      requestFitRef.current = () => {};
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
       observer.disconnect();
       if (raf) cancelAnimationFrame(raf);
       dataDisp.dispose();
@@ -381,24 +506,16 @@ export default function TerminalView({
       wsRef.current = null;
       term.dispose();
       termRef.current = null;
-      fitRef.current = null;
     };
   }, [threadId, slot, reopenSeq, autoFocus]);
 
-  // 从别的 Tab 切回：重新量尺寸、把焦点交还终端（进程与滚动历史一直活着）。
+  // 从别的 Tab 切回：经主 effect 的 fitAndResize 重新量尺寸（走同一回放闸/结算闸）、把焦点交还终端。
   useEffect(() => {
     if (!active) return;
     const term = termRef.current;
-    const fit = fitRef.current;
-    if (!term || !fit) return;
+    if (!term) return;
     const raf = requestAnimationFrame(() => {
-      try {
-        fit.fit();
-      } catch (e) {
-        log.debug("terminal.fit_failed", "终端尺寸适配失败（容器隐藏时为预期）", e);
-        return;
-      }
-      resizeRef.current(term.cols, term.rows);
+      requestFitRef.current();
       if (autoFocus) term.focus();
     });
     return () => cancelAnimationFrame(raf);

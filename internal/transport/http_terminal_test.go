@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/creack/pty"
 	"github.com/xcrong/tree/internal/domain"
 )
 
@@ -801,5 +802,205 @@ func TestTerminalTrustHTTPReject(t *testing.T) {
 	var body map[string]string
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || body["error"] == "" {
 		t.Fatalf("错误体=%v err=%v，期望非空 error", body, err)
+	}
+}
+
+// TestTerminalHandshakeSizeBirth 首连带尺寸、不发任何 resize，stty size 直接见出生尺寸，帧序仍 ready→snapshot。
+func TestTerminalHandshakeSizeBirth(t *testing.T) {
+	_, _, ctx, url := terminalTestServer(t)
+	p := dialTap(ctx, t, url+"?cols=100&rows=30")
+	v := p.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second)
+	if len(v.controls) < 2 || v.controls[0]["type"] != "ready" || v.controls[1]["type"] != "snapshot" {
+		t.Fatalf("带尺寸首连帧序不是 ready→snapshot: %+v", v.controls)
+	}
+	p.sendWrite(1, "stty size\n")
+	v = p.until(func(v tapView) bool { return v.hasBin("30 100") }, 5*time.Second)
+	if !v.hasBin("30 100") {
+		t.Fatalf("握手出生尺寸未生效（未发 resize 却非 30 100）: %q", v.bin)
+	}
+}
+
+// TestTerminalHandshakeSizeKeepsSequence 握手尺寸不占上行 sequence：带尺寸 attach 后首个 write ack 仍是 sequence=1 且无 refusal。
+func TestTerminalHandshakeSizeKeepsSequence(t *testing.T) {
+	_, _, ctx, url := terminalTestServer(t)
+	p := dialTap(ctx, t, url+"?cols=100&rows=30")
+	p.sendWrite(1, "echo HANDSHAKE_SEQ_MARK\n")
+	v := p.until(func(v tapView) bool {
+		return len(v.acks()) >= 1 && v.hasBin("HANDSHAKE_SEQ_MARK")
+	}, 5*time.Second)
+	if len(v.acks()) < 1 {
+		t.Fatalf("带尺寸 attach 没拿到 ack: %+v", v.controls)
+	}
+	if r := v.refusals()[1]; r != "" {
+		t.Fatalf("首个 write(seq=1) 意外 refusal=%q，期望无拒绝", r)
+	}
+}
+
+// TestTerminalHandshakeSizeReconnect 已存实例断开后带新尺寸重连：snapshot 含旧标记，且新尺寸在出生后（attach 时）即生效。
+func TestTerminalHandshakeSizeReconnect(t *testing.T) {
+	_, _, ctx, url := terminalTestServer(t)
+
+	first := dialTap(ctx, t, url)
+	first.sendWrite(1, "echo BEFORE_RECONNECT_SIZE_MARK\n")
+	if v := first.until(func(v tapView) bool { return v.hasBin("BEFORE_RECONNECT_SIZE_MARK") }, 5*time.Second); !v.hasBin("BEFORE_RECONNECT_SIZE_MARK") {
+		t.Fatalf("断开前输出没出现: %q", v.bin)
+	}
+	first.close()
+
+	second := dialTap(ctx, t, url+"?cols=110&rows=35")
+	v := second.until(func(v tapView) bool {
+		return v.hasType("snapshot") && v.hasBin("BEFORE_RECONNECT_SIZE_MARK")
+	}, 5*time.Second)
+	if !v.hasBin("BEFORE_RECONNECT_SIZE_MARK") {
+		t.Fatalf("带新尺寸重连 snapshot 没含旧标记: %q", v.bin)
+	}
+	if len(v.controls) < 2 || v.controls[0]["type"] != "ready" || v.controls[1]["type"] != "snapshot" {
+		t.Fatalf("重连帧序不是 ready→snapshot: %+v", v.controls)
+	}
+	// 不发 resize：attach 时的 setSize 应已把 PTY 定到新尺寸。
+	second.sendWrite(1, "stty size\n")
+	v = second.until(func(v tapView) bool { return v.hasBin("35 110") }, 5*time.Second)
+	if !v.hasBin("35 110") {
+		t.Fatalf("重连 attach 的握手尺寸未生效: %q", v.bin)
+	}
+}
+
+// TestTerminalHandshakeSizeInvalidPairIgnored cols/rows 缺一或非数字时整对忽略：出生回落默认 80x24，重连也不改尺寸。
+func TestTerminalHandshakeSizeInvalidPairIgnored(t *testing.T) {
+	_, _, ctx, url := terminalTestServer(t)
+
+	// 只带 cols（缺 rows）：出生应回落默认，stty size 为 "24 80"。
+	first := dialTap(ctx, t, url+"?cols=100")
+	first.sendWrite(1, "stty size\n")
+	v := first.until(func(v tapView) bool { return v.hasBin("24 80") }, 5*time.Second)
+	if !v.hasBin("24 80") {
+		t.Fatalf("缺 rows 的握手尺寸竟被采用（非默认 24 80）: %q", v.bin)
+	}
+	first.close()
+
+	// 非数字 cols：整对忽略，已存实例尺寸不变；stty 再执行一次应出现第二个 "24 80"（首个来自 snapshot 回放）。
+	second := dialTap(ctx, t, url+"?cols=abc&rows=30")
+	if v := second.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second); !v.hasType("snapshot") {
+		t.Fatalf("重连没收到 snapshot: %+v", v.controls)
+	}
+	second.sendWrite(1, "stty size\n")
+	v = second.until(func(v tapView) bool { return strings.Count(v.bin, "24 80") >= 2 }, 5*time.Second)
+	if strings.Count(v.bin, "24 80") < 2 {
+		t.Fatalf("非数字握手尺寸改变了已存实例尺寸: %q", v.bin)
+	}
+	if strings.Contains(v.bin, "30 100") {
+		t.Fatalf("非数字配对尺寸被部分采用: %q", v.bin)
+	}
+}
+
+// TestTerminalResizeSameSizeNoop 同尺寸连发两次 resize 均 ack 无 refusal，stty size 不变；白盒镜像与 PTY Getsize 一致。
+func TestTerminalResizeSameSizeNoop(t *testing.T) {
+	srv, _, ctx, url := terminalTestServer(t)
+	p := dialTap(ctx, t, url)
+	if v := p.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second); !v.hasType("snapshot") {
+		t.Fatalf("attach 没收到 snapshot: %+v", v.controls)
+	}
+	sess := terminalInstanceFor(srv, url)
+	if sess == nil {
+		t.Fatal("终端实例未注册")
+	}
+
+	p.sendResize(1, 90, 25)
+	p.sendResize(2, 90, 25)
+	v := p.until(func(v tapView) bool { return len(v.acks()) >= 2 }, 5*time.Second)
+	refs := v.refusals()
+	if refs[1] != "" || refs[2] != "" {
+		t.Fatalf("同尺寸重复 resize refusal=%+v，期望两条均无拒绝", refs)
+	}
+	p.sendWrite(3, "stty size\n")
+	v = p.until(func(v tapView) bool { return v.hasBin("25 90") }, 5*time.Second)
+	if !v.hasBin("25 90") {
+		t.Fatalf("重复 resize 后 stty size 不是 25 90: %q", v.bin)
+	}
+
+	sess.ptyMu.Lock()
+	mirrorCols, mirrorRows := sess.cols, sess.rows
+	sess.ptyMu.Unlock()
+	ptyRows, ptyCols, err := pty.Getsize(sess.ptmx)
+	if err != nil {
+		t.Fatalf("pty.Getsize 失败: %v", err)
+	}
+	if mirrorCols != 90 || mirrorRows != 25 || ptyCols != 90 || ptyRows != 25 {
+		t.Fatalf("镜像/PTY 尺寸不一致: 镜像=%dx%d PTY=%dx%d", mirrorCols, mirrorRows, ptyCols, ptyRows)
+	}
+}
+
+// TestTerminalHandshakeSizeArbitration 双 attach：后连者夺权并由其握手尺寸定大小，先者 resize 被 read-only 拒；先者 claim 夺回后尺寸转回。
+func TestTerminalHandshakeSizeArbitration(t *testing.T) {
+	_, _, ctx, url := terminalTestServer(t)
+
+	first := dialTap(ctx, t, url+"?cols=100&rows=30")
+	if v := first.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second); !v.hasType("snapshot") {
+		t.Fatalf("首 attach 没收到 snapshot: %+v", v.controls)
+	}
+	second := dialTap(ctx, t, url+"?cols=120&rows=40")
+	if v := second.until(func(v tapView) bool { return v.writable(true) }, 5*time.Second); !v.writable(true) {
+		t.Fatalf("后 attach 没拿到写权: %+v", v.controls)
+	}
+	if v := first.until(func(v tapView) bool { return v.writable(false) }, 5*time.Second); !v.writable(false) {
+		t.Fatalf("先 attach 没收到 writable:false: %+v", v.controls)
+	}
+
+	// 后连者握手尺寸已定 PTY 大小。
+	second.sendWrite(1, "stty size\n")
+	if v := second.until(func(v tapView) bool { return v.hasBin("40 120") }, 5*time.Second); !v.hasBin("40 120") {
+		t.Fatalf("后 attach 握手尺寸未生效（非 40 120）: %q", v.bin)
+	}
+	// 先者已非属主：其 resize 被 read-only 拒，不改尺寸。
+	first.sendResize(1, 100, 30)
+	v := first.until(func(v tapView) bool { return len(v.acks()) >= 1 }, 5*time.Second)
+	if r := v.refusals()[1]; r != "read-only" {
+		t.Fatalf("非属主 attach resize refusal=%q，期望 read-only", r)
+	}
+
+	// 先者 claim 夺回写权并 resize：尺寸转回其尺寸。
+	first.sendText(terminalMsg{Type: "claim"})
+	if v := second.until(func(v tapView) bool { return v.writable(false) }, 5*time.Second); !v.writable(false) {
+		t.Fatalf("claim 后后 attach 没收到 writable:false: %+v", v.controls)
+	}
+	first.sendResize(2, 100, 30)
+	first.sendWrite(3, "stty size\n")
+	v = first.until(func(v tapView) bool { return v.hasBin("30 100") }, 5*time.Second)
+	if !v.hasBin("30 100") {
+		t.Fatalf("claim+resize 后尺寸没转回 30 100: %q", v.bin)
+	}
+}
+
+// TestTerminalHandshakeSizeSlotIsolation 槽位隔离：主槽与 slot=2 各带不同握手尺寸，互不影响、输出不串槽。
+func TestTerminalHandshakeSizeSlotIsolation(t *testing.T) {
+	srv, _, ctx, url := terminalTestServer(t)
+	id := terminalThreadID(url)
+
+	mainTap := dialTap(ctx, t, url+"?cols=100&rows=30")
+	if v := mainTap.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second); !v.hasType("snapshot") {
+		t.Fatalf("主槽没收到 snapshot: %+v", v.controls)
+	}
+	slot2 := dialTap(ctx, t, url+"?slot=2&cols=120&rows=40")
+	if v := slot2.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second); !v.hasType("snapshot") {
+		t.Fatalf("slot=2 没收到 snapshot: %+v", v.controls)
+	}
+
+	mainInst := terminalInstanceFor(srv, url)
+	slot2Inst := terminalInstanceByKey(srv, id+"#2")
+	if mainInst == nil || slot2Inst == nil || mainInst == slot2Inst {
+		t.Fatalf("主槽/分屏槽实例异常: main=%v slot2=%v 同实例=%v", mainInst, slot2Inst, mainInst == slot2Inst)
+	}
+
+	slot2.sendWrite(1, "stty size\n")
+	if v := slot2.until(func(v tapView) bool { return v.hasBin("40 120") }, 5*time.Second); !v.hasBin("40 120") {
+		t.Fatalf("slot=2 握手尺寸未生效（非 40 120）: %q", v.bin)
+	}
+	mainTap.sendWrite(1, "stty size\n")
+	v := mainTap.until(func(v tapView) bool { return v.hasBin("30 100") }, 5*time.Second)
+	if !v.hasBin("30 100") {
+		t.Fatalf("主槽握手尺寸被分屏槽改动（非 30 100）: %q", v.bin)
+	}
+	if v := mainTap.view(); v.hasBin("40 120") {
+		t.Fatalf("分屏槽输出串到了主槽: %q", v.bin)
 	}
 }
