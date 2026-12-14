@@ -89,6 +89,11 @@
   --tree-space-4: 16px;
   --tree-space-5: 24px;
 
+  /* —— 布局尺寸 —— */
+  /* 顶部横条统一高度：主视图 Tab 栏与右侧终端面板头同处网格首行，底边必须落在同一条线上，
+     两处共用本值（各自 padding 或内容高度变化时不会各自漂移）。 */
+  --tree-tabbar-h: 34px;
+
   /* —— 圆角（4/6/8/10） —— */
   --tree-radius-sm: 4px;
   --tree-radius-md: 6px;

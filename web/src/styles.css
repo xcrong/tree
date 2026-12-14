@@ -95,7 +95,9 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .scroll.streaming { overflow-anchor: none; }
 
 /* ---- 主视图 Tab（Thread / 改动）：贴中央顶边，只切内容不动侧栏/底栏 ---- */
-.main-tabs { display: flex; align-items: stretch; gap: 2px; padding: 0 var(--tree-space-5); border-bottom: 1px solid var(--tree-border); background: var(--tree-bg-panel); flex-shrink: 0; }
+/* min-height（非 height）：只兜住横条高度与右侧面板头对齐（见 --tree-tabbar-h），
+ * 移动端 .main-tab 的 44px 触控下限仍能撑高本行，不裁内容。 */
+.main-tabs { display: flex; align-items: stretch; gap: 2px; padding: 0 var(--tree-space-5); border-bottom: 1px solid var(--tree-border); background: var(--tree-bg-panel); flex-shrink: 0; min-height: var(--tree-tabbar-h); }
 .main-tab { display: inline-flex; align-items: center; gap: 6px; background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: var(--tree-space-2) var(--tree-space-3); font-size: var(--tree-font-sm); color: var(--tree-text-dim); cursor: pointer; }
 .main-tab:hover { color: var(--tree-text-primary); background: var(--tree-bg-hover); }
 .main-tab.is-active { color: var(--tree-text-primary); border-bottom-color: var(--tree-accent); }
@@ -159,7 +161,9 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .right-panel-resizer:hover::after, .right-panel-resizer.dragging::after, .right-panel-resizer:focus-visible::after { background: var(--tree-accent); }
 /* 键盘焦点环即常态 accent 线（::after），不再叠浏览器默认 outline 方框。 */
 .right-panel-resizer:focus-visible, .right-panel-pane-separator:focus-visible { outline: none; }
-.right-panel-head { display: flex; align-items: center; gap: var(--tree-space-2); padding: var(--tree-space-2) var(--tree-space-3); border-bottom: 1px solid var(--tree-term-border); flex-shrink: 0; }
+/* 头高锁死 --tree-tabbar-h（与主视图 Tab 栏同值）：两者同在网格首行，等高才共一条底边；
+ * 竖向 padding 归零——高度已定，再留 padding 会把 28px 图标钮挤出内容盒（对齐靠 align-items: center）。 */
+.right-panel-head { display: flex; align-items: center; gap: var(--tree-space-2); height: var(--tree-tabbar-h); padding: 0 var(--tree-space-3); border-bottom: 1px solid var(--tree-term-border); flex-shrink: 0; }
 .right-panel-title { flex: 1; font-size: var(--tree-font-sm); font-weight: 600; color: var(--tree-term-fg); }
 .right-panel-close { width: 28px; height: 28px; background: none; border: none; padding: 0; color: var(--tree-term-dim); font-size: var(--tree-font-lg); line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .right-panel-close:hover { color: var(--tree-term-fg); }
