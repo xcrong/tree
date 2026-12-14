@@ -457,6 +457,14 @@ export default function App() {
         .reverse(),
     [threads, selectedThreadId, showArchived],
   );
+  // SubThread 的父 Thread（同 Branch 摘要必在并集内；缺失=孤儿/未加载，快捷入口不渲染死链）。
+  const parentThread = useMemo(
+    () =>
+      selected?.parentThreadId
+        ? threads.find((t) => t.id === selected.parentThreadId)
+        : undefined,
+    [threads, selected],
+  );
 
   const isSubSelected = !!selected?.parentThreadId;
   // 底栏选择直派生（无派生 effect、无乐观双写）：Thread 显式优先（无则回落运行时 current）；
@@ -977,6 +985,7 @@ export default function App() {
             ) : (
               <BlockStream
                 thread={selected}
+                parentThread={parentThread}
                 childSubThreads={childrenThreads}
                 switching={switchingThreadId !== "" && switchingThreadId === selectedThreadId}
                 onOpenThread={handleSelectThread}

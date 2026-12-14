@@ -158,6 +158,7 @@ export function isLiveDuplicateOfHistory(thread: Thread | undefined, live: LiveB
 
 export default function BlockStream({
   thread,
+  parentThread,
   childSubThreads,
   switching = false,
   onOpenThread,
@@ -168,6 +169,8 @@ export default function BlockStream({
   onAutoFocused,
 }: {
   thread: Thread | undefined;
+  /** SubThread 的父 Thread：有值时标题上方出「回到父 Thread」快捷入口；顶层 Thread 恒 undefined。 */
+  parentThread?: Thread;
   childSubThreads: Thread[];
   /** 切入本 Thread的补拉在途（App handleSelectThread）：底部放加载动画，拉到即收。 */
   switching?: boolean;
@@ -289,6 +292,21 @@ export default function BlockStream({
   return (
     <div className="stream-with-nav" ref={wrapRef}>
       <div className="stream doc">
+        {/* 回父快捷：SubThread 视图唯一指回父 Thread 的入口，不必回侧栏找父行（折叠/移动端抽屉尤甚）。 */}
+        {parentThread && (
+          <button
+            type="button"
+            className="parent-thread-back"
+            onClick={() => onOpenThread(parentThread.id)}
+            title={`回到父 Thread${parentThread.title ? `：${parentThread.title}` : `（${parentThread.id}）`}`}
+            aria-label="回到父 Thread"
+          >
+            <span aria-hidden="true">←</span>
+            <span className="parent-thread-back-text">
+              回到父 Thread{parentThread.title ? `：${parentThread.title}` : ""}
+            </span>
+          </button>
+        )}
         <h1 className="stream-title">{thread.title || thread.id}</h1>
         <ThreadHistory thread={thread} childrenById={childrenById} onOpenThread={onOpenThread} />
         {showLive && (

@@ -138,6 +138,10 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .stream { display: flex; flex-direction: column; gap: var(--tree-space-4); max-width: 860px; }
 .stream-empty { color: var(--tree-text-dim); font-size: var(--tree-font-sm); padding: var(--tree-space-4) 0; }
 .stream-title { font-size: var(--tree-font-xl); line-height: 1.4; margin: 0; }
+ /* SubThread 回父快捷：标题上方贴左的面包屑按钮，窄屏标题截断不撑宽 */
+.parent-thread-back { align-self: flex-start; display: inline-flex; align-items: center; gap: var(--tree-space-1); max-width: 100%; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); color: var(--tree-accent); font-size: var(--tree-font-sm); line-height: 1.5; padding: var(--tree-space-1) var(--tree-space-3); cursor: pointer; }
+.parent-thread-back:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
+.parent-thread-back-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 离屏跳过渲染：长Thread 数百段历史离屏时浏览器跳过其布局/绘制，DOM 仍在场，IO/scrollIntoView/find 语义不变。
  * contain-intrinsic-size 带 auto：曾渲染过的段按最后实际高度占位、只在首访用 240px 估值，避免虚拟化库
  * 与 IO 观察、scrollIntoView 跳转、useScrollMemory 的 scrollHeight 恢复互相打架的接线成本。 */
@@ -692,4 +696,5 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
   .git-action { width: 36px; height: 36px; min-width: 36px; min-height: 36px; }
   .status-icon-btn { width: 40px; height: 40px; }
   .ctx-tree-btn { min-height: 40px; }
+  .parent-thread-back { min-height: 40px; }
 }
