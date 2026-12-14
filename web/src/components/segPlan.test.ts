@@ -1,16 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import type { Block, Message } from "../types";
 import { groupBody, groupTitle, planSeg, type GroupSeqItem, type SegPlanItem } from "./segPlan";
+import { splitSegs } from "../utils/segSplit";
 
 function blk(p: Partial<Block>): Block {
   return { Kind: "text", Text: "", ToolID: "", Name: "", Args: "", IsErr: false, ...p };
 }
 const assistant = (blocks: Block[]): Message => ({ Role: "assistant", Blocks: blocks });
-const toolMsg = (id: string, text: string): Message => ({
-  Role: "tool",
-  Blocks: [blk({ Kind: "toolresult", ToolID: id, Text: text })],
-});
 const text = (t: string) => blk({ Kind: "text", Text: t });
+const toolMsg = (id: string, text: string, isErr = false): Message => ({
+  Role: "tool",
+  Blocks: [blk({ Kind: "toolresult", ToolID: id, Text: text, IsErr: isErr })],
+});
+const userMsg = (t: string): Message => ({ Role: "user", Blocks: [text(t)] });
+const neverItem = (): never => { throw new Error("expected tool seq"); };
+const toolItemsOf = (items: SegPlanItem[]) =>
+  items.flatMap((i) => (i.t === "group" ? i.seq.filter((s) => s.t === "tool").map((s) => (s.t === "tool" ? s.item : neverItem())) : []));
 const call = (id: string, name: string) => blk({ Kind: "toolcall", ToolID: id, Name: name, Args: "{}" });
 const kinds = (items: SegPlanItem[]) => items.map((i) => i.t);
 
@@ -87,22 +92,112 @@ describe("planSeg", () => {
     expect(keyOf(planSeg(shifted, 0, shifted.length), "group")).toBe(keyOf(planSeg(orig, 1, orig.length), "group"));
   });
 
-  test("孤儿 toolresult → orphan item", () => {
-    const msgs: Message[] = [assistant([text("A")]), toolMsg("nope", "oops")];
+  test("真孤儿 toolresult → group tool item（name=tool/output/IsErr 保真）", () => {
+    const msgs: Message[] = [assistant([text("A")]), toolMsg("nope", "oops", true)];
     const items = planSeg(msgs, 0, msgs.length);
-    expect(kinds(items)).toEqual(["text", "orphan"]);
-    const o = items[1];
-    if (o.t !== "orphan") throw new Error("expected orphan");
-    expect(o.texts).toEqual(["oops"]);
+    expect(kinds(items)).toEqual(["text", "group"]);
+    const g = items[1];
+    if (g.t !== "group") throw new Error("expected group");
+    expect(g.seq).toHaveLength(1);
+    const s = g.seq[0];
+    if (s.t !== "tool") throw new Error("expected tool");
+    expect(s.item.name).toBe("tool");
+    expect(s.item.output).toBe("oops");
+    expect(s.item.isErr).toBe(true);
+    expect(s.item.pending).toBe(false);
+  });
+
+  test("steer 三明治跨段：段1 配对超时失败结果且 key 稳定，段2 无 tool 项", () => {
+    const msgs: Message[] = [
+      assistant([call("c1", "exec")]),
+      userMsg("steer"),
+      toolMsg("c1", "...[Execution timed out]", true),
+    ];
+    const segs = splitSegs(msgs);
+    expect(segs).toHaveLength(2);
+    const seg1 = segs[0];
+    const seg2 = segs[1];
+    const plan1 = planSeg(msgs, seg1.start + (seg1.userIdx !== null ? 1 : 0), seg1.end);
+    const items1 = toolItemsOf(plan1);
+    expect(items1).toHaveLength(1);
+    expect(items1[0].output).toBe("...[Execution timed out]");
+    expect(items1[0].isErr).toBe(true);
+    expect(items1[0].pending).toBe(false);
+    // 结果未到达时同一 call 的 key 必须与到达后一致（结果到达只回填内容，不换身份）。
+    const before: Message[] = [msgs[0], msgs[1]];
+    const planBefore = planSeg(before, 0, 1);
+    const gBefore = planBefore.find((i) => i.t === "group");
+    const gAfter = plan1.find((i) => i.t === "group");
+    if (!gBefore || gBefore.t !== "group" || !gAfter || gAfter.t !== "group") throw new Error("expected groups");
+    expect(gAfter.seq[0].key).toBe(gBefore.seq[0].key);
+    expect(toolItemsOf(planBefore)[0].pending).toBe(true);
+    // 段2 只剩已配对结果，不再成孤儿。
+    const plan2 = planSeg(msgs, seg2.start + (seg2.userIdx !== null ? 1 : 0), seg2.end);
+    expect(toolItemsOf(plan2)).toEqual([]);
+    expect(plan2).toEqual([]);
+    // 失败条在组内必须默认展开。
+    const body = groupBody(gAfter.seq);
+    expect(body[0].t === "tool" && body[0].defaultOpen).toBe(true);
+    expect(groupTitle(gAfter.seq)).toBe("1 tool, 1 failed");
+  });
+
+  test("跨段 spawn：段1 spawn item 正确解析 subthreadId", () => {
+    const msgs: Message[] = [
+      assistant([call("c2", "spawn")]),
+      userMsg("steer"),
+      toolMsg("c2", JSON.stringify({ subthreadId: "th_9", title: "kid" })),
+    ];
+    const segs = splitSegs(msgs);
+    const seg1 = segs[0];
+    const plan1 = planSeg(msgs, seg1.start + (seg1.userIdx !== null ? 1 : 0), seg1.end);
+    expect(kinds(plan1)).toEqual(["spawn"]);
+    const sp = plan1[0];
+    if (sp.t !== "spawn") throw new Error("expected spawn");
+    expect(sp.subthreadId).toBe("th_9");
+    expect(sp.title).toBe("kid");
+    expect(sp.resultText).toBe(JSON.stringify({ subthreadId: "th_9", title: "kid" }));
+  });
+
+  test("pending：无结果 call→pending:true 且 groupTitle 无 failed 后缀", () => {
+    const msgs: Message[] = [assistant([call("c1", "read")])];
+    const items = planSeg(msgs, 0, msgs.length);
+    const tools = toolItemsOf(items);
+    expect(tools).toHaveLength(1);
+    expect(tools[0].pending).toBe(true);
+    expect(tools[0].output).toBe("(no result)");
+    const g = items.find((i) => i.t === "group");
+    if (!g || g.t !== "group") throw new Error("expected group");
+    expect(groupTitle(g.seq)).toBe("1 tool");
+  });
+
+  test("空 ToolID 守卫：两条空 ID call 与空 ID 结果跨段互不配对", () => {
+    const msgs: Message[] = [
+      assistant([call("", "read"), call("", "grep")]),
+      userMsg("steer"),
+      toolMsg("", "empty-out"),
+    ];
+    const segs = splitSegs(msgs);
+    const seg1 = segs[0];
+    const seg2 = segs[1];
+    const plan1 = planSeg(msgs, seg1.start + (seg1.userIdx !== null ? 1 : 0), seg1.end);
+    const tools1 = toolItemsOf(plan1);
+    expect(tools1).toHaveLength(2);
+    expect(tools1.every((it) => it.output === "(no result)" && it.pending === true && it.isErr === false)).toBe(true);
+    const plan2 = planSeg(msgs, seg2.start + (seg2.userIdx !== null ? 1 : 0), seg2.end);
+    const tools2 = toolItemsOf(plan2);
+    expect(tools2).toHaveLength(1);
+    expect(tools2[0].name).toBe("tool");
+    expect(tools2[0].output).toBe("empty-out");
+    expect(tools2[0].pending).toBe(false);
   });
 });
 
 // 折叠组标题与展开体是渲染唯一口径（RunGroupView 直接调用）：锁住标题格式与平铺结构，
 // 防回退到内层 $ names 折叠或按轮切组。
-const toolSeq = (key: string, name: string): GroupSeqItem => ({
+const toolSeq = (key: string, name: string, isErr = false): GroupSeqItem => ({
   t: "tool",
   key,
-  item: { name, args: "{}", output: "out", isErr: false },
+  item: { name, args: "{}", output: "out", isErr },
 });
 const thoughtSeq = (key: string, text = "想…"): GroupSeqItem => ({ t: "thought", key, text });
 
@@ -117,6 +212,12 @@ describe("groupTitle", () => {
     expect(groupTitle(seq)).toBe("2 tools, 2 thoughts");
   });
 
+  test("失败计数：纯失败组与工具+思考混合组末尾追加 N failed", () => {
+    expect(groupTitle([toolSeq("0-0", "read", true)])).toBe("1 tool, 1 failed");
+    const mixed = [thoughtSeq("0-0"), toolSeq("0-1", "read", true), toolSeq("0-2", "grep")];
+    expect(groupTitle(mixed)).toBe("2 tools, 1 thought, 1 failed");
+  });
+
   test("纯思考与空回退 run", () => {
     expect(groupTitle([thoughtSeq("0-0")])).toBe("1 thought");
     expect(groupTitle([])).toBe("run");
@@ -129,6 +230,11 @@ describe("groupBody", () => {
     const body = groupBody(seq);
     expect(body.map((b) => b.t)).toEqual(["tool", "thought", "tool"]);
     expect(body.map((b) => b.key)).toEqual(["0-0", "0-1", "0-2"]);
+  });
+
+  test("按条展开：[ok,err,ok] → [false,true,false]", () => {
+    const body = groupBody([toolSeq("0-0", "a"), toolSeq("0-1", "b", true), toolSeq("0-2", "c")]);
+    expect(body.map((b) => (b.t === "tool" ? b.defaultOpen : null))).toEqual([false, true, false]);
   });
 
   test("多工具：defaultOpen 全 false；单工具：defaultOpen true", () => {

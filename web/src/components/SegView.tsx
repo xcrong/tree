@@ -288,7 +288,7 @@ export function SegView({
           );
         })}
 
-      {/* 段内正文：渲染计划由 planSeg 按正文隔断分组（正文/分组/spawn/孤儿/压缩），spawn 卡保持调用处内联。 */}
+      {/* 段内正文：渲染计划由 planSeg 按正文隔断分组（正文/分组/spawn/压缩），spawn 卡保持调用处内联。 */}
       {plan.map((item) => {
         if (item.t === "compact") {
           return (
@@ -343,24 +343,17 @@ export function SegView({
               />
             );
           }
-          // spawn 结果无法解析时回退为普通单调用卡，保持不丢信息。
+          // spawn 结果无法解析时回退为普通单调用卡，保持不丢信息；无结果时映射为 pending 待结果态。
           return (
             <ToolRunView
               key={item.key}
               summary={`$ ${item.name}`}
-              items={[{ name: item.name, args: item.args, output: item.resultText ?? "(no result)", isErr: item.resultIsErr }]}
+              items={[{ name: item.name, args: item.args, output: item.resultText ?? "(no result)", isErr: item.resultIsErr, pending: item.resultText === null }]}
             />
           );
         }
-        return (
-          <div key={item.key}>
-            {item.texts.map((txt, bi) => (
-              <pre className="orphan-code" key={bi}>
-                {txt || "(empty)"}
-              </pre>
-            ))}
-          </div>
-        );
+        // 新变体必须在此显式处理，禁止回退裸文本。
+        return null;
       })}
     </section>
   );

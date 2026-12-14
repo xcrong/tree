@@ -22,7 +22,7 @@ import (
 // 挨个起独立 sh 串行跑，每条独立进程组 + 独立超时 + 可中断。数组元素是独立进程，
 // cd 不在元素间继承（用 cwd 参数定目录）；正常非零退出继续往下跑并记 [exit N]，
 // 超时/中断则熔断后面并返回已产出。exec 内不养 daemon：每条跑完顺手杀整组残留
-// （&/nohup/serve 后台一律清理，长驻进程走终端）。
+// （&/nohup/serve 后台一律清理，长驻进程走终端）。熔断尾注带 skipped 计数，单条失败带 [exit N] 等尾注。
 func runExecFor(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, error), cmd, cwd string, timeout time.Duration) (Result, error) {
 	if strings.TrimSpace(cmd) == "" {
 		return Result{IsErr: true}, fmt.Errorf("cmd is empty")
@@ -31,31 +31,24 @@ func runExecFor(ctx context.Context, ws []domain.Workspace, cwdFn func() (string
 	if err != nil {
 		return Result{IsErr: true}, err
 	}
+	budget := clampedExecTimeout(timeout)
+	start := time.Now()
 	cmdCtx, cancel := execCommandTimeout(ctx, timeout)
 	defer cancel()
 	c := exec.CommandContext(cmdCtx, "sh", "-c", cmd)
 	c.Dir = dir
 	configureCmd(c)
 	out, err := c.CombinedOutput()
+	elapsed := time.Since(start)
 	if c.Process != nil {
 		cleanupGroup(c.Process.Pid)
 	}
 	output := truncateOutput(out)
 	if cmdCtx.Err() == context.DeadlineExceeded {
-		if output != "" {
-			output += "\n...[Execution timed out]"
-		} else {
-			output = "...[Execution timed out]"
-		}
-		return Result{Output: output, IsErr: true}, nil
+		return Result{Output: appendExecTail(output, execAbortTail(true, budget, elapsed, output != "", 0, true)), IsErr: true}, nil
 	}
 	if ctx.Err() == context.Canceled || cmdCtx.Err() == context.Canceled {
-		if output != "" {
-			output += "\n...[Interrupted]"
-		} else {
-			output = "...[Interrupted]"
-		}
-		return Result{Output: output, IsErr: true}, nil
+		return Result{Output: appendExecTail(output, execAbortTail(false, budget, elapsed, output != "", 0, true)), IsErr: true}, nil
 	}
 	// WaitDelay 到期会回 "WaitDelay expired before I/O complete" 的 error，
 	// 但前台进程本身 exit 0 即算成功（输出已收齐，后台残留已随整组清理）。
@@ -63,7 +56,7 @@ func runExecFor(ctx context.Context, ws []domain.Workspace, cwdFn func() (string
 		return Result{Output: output}, nil
 	}
 	if err != nil {
-		return Result{Output: output, IsErr: true}, nil
+		return Result{Output: appendExecTail(output, execExitTail(err)), IsErr: true}, nil
 	}
 	return Result{Output: output}, nil
 }
@@ -77,17 +70,22 @@ func runExecCmds(ctx context.Context, ws []domain.Workspace, cwdFn func() (strin
 	}
 	var sb strings.Builder
 	anyErr := false
+	loopStart := time.Now()
+	var fuseTail string
 	for i, cmd := range cmds {
 		if ctx.Err() != nil {
-			sb.WriteString("...[Interrupted]\n")
+			fuseTail = execAbortTail(false, 0, time.Since(loopStart), false, len(cmds)-i, false)
 			anyErr = true
 			break
 		}
+		budget := clampedExecTimeout(timeout)
+		start := time.Now()
 		cmdCtx, cancel := execCommandTimeout(ctx, timeout)
 		c := exec.CommandContext(cmdCtx, "sh", "-c", cmd)
 		c.Dir = dir
 		configureCmd(c)
 		out, runErr := c.CombinedOutput()
+		elapsed := time.Since(start)
 		pid := 0
 		if c.Process != nil {
 			pid = c.Process.Pid
@@ -109,12 +107,12 @@ func runExecCmds(ctx context.Context, ws []domain.Workspace, cwdFn func() (strin
 			}
 		}
 		if cmdErr == context.DeadlineExceeded {
-			sb.WriteString("...[Execution timed out]\n")
+			fuseTail = execAbortTail(true, budget, elapsed, output != "", len(cmds)-i-1, true)
 			anyErr = true
 			break
 		}
 		if parentErr == context.Canceled || cmdErr == context.Canceled {
-			sb.WriteString("...[Interrupted]\n")
+			fuseTail = execAbortTail(false, budget, elapsed, output != "", len(cmds)-i-1, true)
 			anyErr = true
 			break
 		}
@@ -124,12 +122,7 @@ func runExecCmds(ctx context.Context, ws []domain.Workspace, cwdFn func() (strin
 			continue
 		}
 		anyErr = true
-		if ee, ok := runErr.(*exec.ExitError); ok {
-			fmt.Fprintf(&sb, "[exit %d]\n", ee.ExitCode())
-		} else {
-			sb.WriteString("[error]\n")
-		}
-		_ = i
+		sb.WriteString(execExitTail(runErr) + "\n")
 		continue
 	}
 	joined := sb.String()
@@ -137,6 +130,9 @@ func runExecCmds(ctx context.Context, ws []domain.Workspace, cwdFn func() (strin
 		r := io.LimitReader(bytes.NewReader([]byte(joined)), execOutputLimit)
 		buf, _ := io.ReadAll(r)
 		joined = string(buf) + "\n...[Output truncated, over 1MB]"
+	}
+	if fuseTail != "" {
+		joined = appendExecTail(joined, fuseTail)
 	}
 	return Result{Output: joined, IsErr: anyErr}, nil
 }
@@ -297,6 +293,11 @@ func defaultExecTimeout() time.Duration {
 // execCommandTimeout 给单条命令套超时：总是 wrap（父 deadline 更早则父先赢），
 // 非正用缺省，上限硬钳 5 分钟。修复旧口径“父有 deadline 就直接透传致超时旁路”。
 func execCommandTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, clampedExecTimeout(timeout))
+}
+
+// clampedExecTimeout 钳制单条预算：非正用缺省，上限硬钳 5 分钟。
+func clampedExecTimeout(timeout time.Duration) time.Duration {
 	d := timeout
 	if d <= 0 {
 		d = defaultExecTimeout()
@@ -304,7 +305,84 @@ func execCommandTimeout(ctx context.Context, timeout time.Duration) (context.Con
 	if d > execMaxTimeout {
 		d = execMaxTimeout
 	}
-	return context.WithTimeout(ctx, d)
+	return d
+}
+
+// formatExecSeconds 把时长渲染为秒：10ms 取整、整数去尾零。
+func formatExecSeconds(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	ms := int64(d.Round(10*time.Millisecond) / time.Millisecond)
+	sec := ms / 1000
+	rem := ms % 1000
+	if rem == 0 {
+		return fmt.Sprintf("%ds", sec)
+	}
+	frac := strings.TrimRight(fmt.Sprintf("%03d", rem), "0")
+	return fmt.Sprintf("%d.%ss", sec, frac)
+}
+
+// execAbortTail 拼超时/中断尾注：skipped 为 0 时省略该分句；
+// includeOutput 为 false 时不带输出分句（命令间中断）。
+func execAbortTail(timedOut bool, budget, elapsed time.Duration, hasOutput bool, skipped int, includeOutput bool) string {
+	var sb strings.Builder
+	if timedOut {
+		sb.WriteString("...[Execution timed out: timeout=")
+		sb.WriteString(formatExecSeconds(budget))
+		sb.WriteString(" elapsed=")
+	} else {
+		sb.WriteString("...[Interrupted: elapsed=")
+	}
+	sb.WriteString(formatExecSeconds(elapsed))
+	if includeOutput {
+		if hasOutput {
+			sb.WriteString(", output above is partial")
+		} else {
+			sb.WriteString(", no output")
+		}
+	}
+	if skipped > 0 {
+		sb.WriteString(fmt.Sprintf(", skipped %d command(s) not run", skipped))
+	}
+	sb.WriteString("]")
+	return sb.String()
+}
+
+// appendExecTail 把尾注接到输出尾部：空输出恰为尾注，否则新起一行。
+func appendExecTail(output, tail string) string {
+	if output == "" {
+		return tail
+	}
+	if strings.HasSuffix(output, "\n") {
+		return output + tail
+	}
+	return output + "\n" + tail
+}
+
+// execExitTail 拼失败退出尾注：ExitError 非零/信号与其它错误共用。
+func execExitTail(err error) string {
+	if err == nil {
+		return ""
+	}
+	if ee, ok := err.(*exec.ExitError); ok {
+		if ee.ExitCode() >= 0 {
+			return fmt.Sprintf("[exit %d]", ee.ExitCode())
+		}
+		s := ee.Error()
+		if idx := strings.Index(s, "signal: "); idx >= 0 {
+			name := s[idx+len("signal: "):]
+			if fields := strings.Fields(name); len(fields) > 0 {
+				return "[killed by signal: " + fields[0] + "]"
+			}
+		}
+		return "[killed by signal]"
+	}
+	reason := strings.Join(strings.Fields(err.Error()), " ")
+	if r := []rune(reason); len(r) > 160 {
+		reason = string(r[:160])
+	}
+	return "[error: " + reason + "]"
 }
 
 // truncateOutput 以 LimitReader 口径截断到 1MB 并打标记，防超大输出撑内存/日志。

@@ -273,9 +273,6 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .reasoning-block { border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); background: var(--tree-bg-panel); padding: var(--tree-space-2) var(--tree-space-3); }
 .reasoning-head { cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-dim); }
 .reasoning-body { font-size: var(--tree-font-xs); color: var(--tree-text-secondary); white-space: pre-wrap; word-break: break-word; margin: var(--tree-space-2) 0 0; max-height: 320px; overflow-y: auto; }
-/* 收敛：原 #f7f7f7 并入代码块底（浅色差 1 阶，深色跟随），不另起私有 token */
-.orphan-code { font-size: var(--tree-font-xs); background: var(--tree-code-block-bg); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-2) var(--tree-space-3); white-space: pre-wrap; word-break: break-word; margin: 0; }
-
 /* 尾输入块：消息流最后一个可编辑段落，与历史无缝拼成一页（无边框无底色，不是 composer 卡片） */
 /* flex:1 把 .stream 剩余纵向空间吃掉（历史短时撑满可视区，内容超一屏时 .stream 按内容长高、照常滚动）； */
 /* min-height 兜底空态高度；cursor:text 提示整块可点输入；纯 CSS flex，无 JS 量高，无回流抖动。 */
@@ -407,6 +404,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .cmd-args-full { display: block; white-space: pre-wrap; word-break: break-all; margin-top: 4px; }
 .terminal-out { margin: var(--tree-space-2) 0 0; padding: 0; white-space: pre-wrap; word-break: break-word; color: var(--tree-term-fg); max-height: 320px; overflow-y: auto; }
 .terminal.err { border-color: var(--tree-status-danger); }
+.terminal.pending { border-style: dashed; border-color: var(--tree-text-dim); }
 
 /* codemode 专区：code 与 output 上下分区，code 顶部挂 js 角标，容器复用 terminal 暗面 token */
 .codemode-code-wrap { margin: var(--tree-space-2) 0 0; border: 1px solid var(--tree-term-border); border-radius: var(--tree-radius-md); overflow: hidden; }
@@ -455,6 +453,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .done-state.unknown { color: var(--tree-text-dim); background: var(--tree-badge-bg); }
 /* 单条工具失败标签：与 .terminal.err 红框并存，一眼看出哪条挂了。 */
 .tool-failed-label { flex-shrink: 0; margin-left: var(--tree-space-2); color: var(--tree-status-danger); background: var(--tree-status-danger-bg); font-size: var(--tree-font-2xs); border-radius: var(--tree-radius-sm); padding: 1px 6px; line-height: 1.4; }
+.tool-pending-label { flex-shrink: 0; margin-left: var(--tree-space-2); color: var(--tree-text-dim); background: var(--tree-badge-bg); font-size: var(--tree-font-2xs); border-radius: var(--tree-radius-sm); padding: 1px 6px; line-height: 1.4; }
 .link { background: none; border: none; color: var(--tree-accent); cursor: pointer; font-size: var(--tree-font-xs); padding: 2px 0; }
 
 

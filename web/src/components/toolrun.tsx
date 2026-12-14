@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { log } from "../log";
 
 // toolrun：一次工具调用回合（Delta 式 `Ran N commands ›`）。
@@ -10,6 +10,8 @@ export interface ToolItem {
   args: string;
   output: string;
   isErr: boolean;
+  // 无结果待回填（流式中/跨段未达）：虚线边框 + 「待结果」徽章，与失败态互斥。
+  pending?: boolean;
 }
 
 export function ToolRunView({ summary, items }: { summary: string; items: ToolItem[] }) {
@@ -30,7 +32,7 @@ export function ToolRunView({ summary, items }: { summary: string; items: ToolIt
       {open && (
         <div className="toolrun-body">
           {items.map((it, i) => (
-            <ToolItemView key={i} it={it} defaultOpen={items.length === 1} />
+            <ToolItemView key={i} it={it} defaultOpen={items.length === 1 || it.isErr} />
           ))}
         </div>
       )}
@@ -314,12 +316,16 @@ function CodemodeView({ code, output }: { code: string | null; output: string })
 
 export function ToolItemView({ it, defaultOpen }: { it: ToolItem; defaultOpen: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
+  // 失败到达即展开一次：结果回填把 isErr 翻成 true 时命中，用户手动收起后不再反复弹开。
+  useEffect(() => {
+    if (it.isErr) setOpen(true);
+  }, [it.isErr]);
   const argPreview = toolHeaderPreview(it);
   const fullArgsText = toolFullArgsText(it);
   const content = writeContent(it);
   const code = it.name === "codemode" ? codemodeCode(it) : null;
   return (
-    <div className={`terminal${it.isErr ? " err" : ""}`}>
+    <div className={`terminal${it.isErr ? " err" : it.pending ? " pending" : ""}`}>
       <button
         className="terminal-cmd terminal-toggle"
         aria-expanded={open}
@@ -330,6 +336,7 @@ export function ToolItemView({ it, defaultOpen }: { it: ToolItem; defaultOpen: b
         <span className="prompt">$</span>
         <span className="cmd-name">{it.name}</span>
         {it.isErr && <span className="tool-failed-label">失败</span>}
+        {!it.isErr && it.pending && <span className="tool-pending-label">待结果</span>}
         {argPreview && <code className="cmd-args">{argPreview}</code>}
       </button>
       {open && (

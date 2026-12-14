@@ -88,7 +88,7 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "exec",
-		Description: "Run shell command(s): single string, or array of commands run serially in the same cwd (each in its own shell; cd does not persist between array items, use cwd instead). Per-command timeout via timeout seconds (default 60, max 300). No background daemons (&/nohup/serve): survivors are killed after each command, use the terminal for long-running processes. Prefer read/list/grep for reading files; use exec only when a command or test must run",
+		Description: "Run shell command(s): single string, or array of commands run serially in the same cwd (each in its own shell; cd does not persist between array items, use cwd instead). Per-command timeout via timeout seconds (default 60, max 300). For slow commands (builds, tests, downloads), pass a larger timeout explicitly (up to 300). No background daemons (&/nohup/serve): survivors are killed after each command, use the terminal for long-running processes. Prefer read/list/grep for reading files; use exec only when a command or test must run",
 		ReadOnly:    false,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -102,7 +102,7 @@ func NewRegistry() *Registry {
 					},
 				},
 				"cwd":     map[string]any{"type": "string", "description": "Working directory, defaults to the Workspace root"},
-				"timeout": map[string]any{"type": "number", "description": "Per-command timeout in seconds, default 60, max 300", "default": 60},
+				"timeout": map[string]any{"type": "number", "description": "Per-command timeout in seconds, default 60, raise for slow builds/tests", "default": 60},
 			},
 			"required": []string{"cmd"},
 		},
