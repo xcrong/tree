@@ -88,6 +88,7 @@ export function useLiveFeed({
   setBackendText,
   setBranches,
   setOpenBranchIds,
+  onThreadGone,
 }: {
   online: boolean;
   showArchived: boolean;
@@ -97,6 +98,8 @@ export function useLiveFeed({
   setBackendText: React.Dispatch<React.SetStateAction<string>>;
   setBranches?: React.Dispatch<React.SetStateAction<Branch[]>>;
   setOpenBranchIds?: React.Dispatch<React.SetStateAction<string[]>>;
+  // SSE 确认 Thread 已删除时通知宿主清理按 Thread 存的本地记忆（tabs）：hook 不感知 tabsByThread 的形状。
+  onThreadGone?: (drop: Set<string>) => void;
 }) {
   const [liveMap, setLiveMap] = useState<Record<string, LiveBuf>>({});
   // threads 快照 + 已确认长度：事件回调内同步读最新，不触发重订阅。
@@ -192,6 +195,7 @@ export function useLiveFeed({
     };
     const removeGoneThread = (tid: string) => {
       delete lenRef.current[tid];
+      onThreadGone?.(new Set([tid]));
       setThreads((prev) => prev.filter((x) => x.id !== tid));
       setSelectedThreadId((prev) => (prev === tid ? "" : prev));
       deleteLive(tid);
@@ -225,6 +229,7 @@ export function useLiveFeed({
           }
           // 删后竞态：全量拉取 404 已无此Thread，本地摘除；长度记忆一并清掉。
           delete lenRef.current[id];
+          onThreadGone?.(new Set([id]));
           setThreads((prev) => prev.filter((x) => x.id !== id));
           setSelectedThreadId((prev) => (prev === id ? "" : prev));
         });
@@ -233,6 +238,7 @@ export function useLiveFeed({
       // 先从当前 threadsRef 算整棵子树的 drop 集：选中态要连后代一起清，
       // 否则选中SubThread 被删后 selectedThreadId 悬空指向已不存在的 Thread。
       const drop = collectSubtreeIds(threadsRef.current, id);
+      onThreadGone?.(drop);
       for (const did of drop) dropPending(did);
       // 长度记忆随子树一起摘除，防复用旧 total 误判。
       for (const did of drop) delete lenRef.current[did];
@@ -256,9 +262,14 @@ export function useLiveFeed({
           setBranches?.((prev) => prev.filter((b) => b.id !== bid));
           setOpenBranchIds?.((prev) => prev.filter((id) => id !== bid));
           // 长度记忆随Branch 内Thread一起清，防残留 total 误判后续增量。
+          const branchDrop = new Set<string>();
           for (const x of threadsRef.current) {
-            if (x.branchId === bid) delete lenRef.current[x.id];
+            if (x.branchId === bid) {
+              delete lenRef.current[x.id];
+              branchDrop.add(x.id);
+            }
           }
+          if (branchDrop.size > 0) onThreadGone?.(branchDrop);
           setThreads((prev) => prev.filter((x) => x.branchId !== bid));
           return;
         }
@@ -518,7 +529,7 @@ export function useLiveFeed({
       for (const h of timers) clearTimeout(h);
       off();
     };
-  }, [online, setThreads, setSelectedThreadId, setBackendText, setBranches, setOpenBranchIds]);
+  }, [online, setThreads, setSelectedThreadId, setBackendText, setBranches, setOpenBranchIds, onThreadGone]);
 
   return { liveMap, setLiveMap };
 }

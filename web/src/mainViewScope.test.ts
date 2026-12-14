@@ -6,6 +6,7 @@ import {
   openDiff,
   parseTabsByThread,
   resolveThreadTabs,
+  setThreadPanelOpen,
   withoutThreadTabs,
   type ThreadTabs,
 } from "./utils/mainView";
@@ -72,5 +73,34 @@ describe("主视图动态 Tab 按Thread 隔离", () => {
     store = withoutThreadTabs(store, new Set(["B"]));
     expect(Object.keys(store)).toEqual(["A"]);
     expect(withoutThreadTabs(store, ["missing"])).toBe(store);
+  });
+
+  test("panelOpen：旧数据无字段回 false，setThreadPanelOpen 只改目标 Thread，closeTab 保留开合态", () => {
+    // 旧落盘数据没有 panelOpen 字段时解析为默认关，不因 undefined 误判开。
+    const parsed = parseTabsByThread({
+      A: { diff: false, terminals: [], nextTerminal: 1, active: "thread" },
+      B: { diff: false, terminals: [], nextTerminal: 1, active: "thread", panelOpen: true },
+    });
+    expect(parsed.A.panelOpen).toBe(false);
+    expect(parsed.B.panelOpen).toBe(true);
+    expect(resolveThreadTabs(parsed, "missing").panelOpen).toBe(false);
+
+    // 只改目标 Thread：A 开不影响 B，复位 A 也不影响 B。
+    let store = setThreadPanelOpen(parsed, "A", true);
+    expect(store.A.panelOpen).toBe(true);
+    expect(store.B.panelOpen).toBe(true);
+    store = setThreadPanelOpen(store, "A", false);
+    expect(store.A.panelOpen).toBe(false);
+    expect(store.B.panelOpen).toBe(true);
+    expect(setThreadPanelOpen(store, "A", false)).toBe(store);
+
+    // 关终端 Tab / 改动 Tab 都不能顺手关面板（面板开合与主区 Tab 彼此独立）。
+    store = setThreadPanelOpen(store, "B", true);
+    store = addTerminal(store, "B");
+    store = closeTab(store, "B", "terminal:1");
+    expect(store.B.panelOpen).toBe(true);
+    store = openDiff(store, "B");
+    store = closeTab(store, "B", "diff");
+    expect(store.B.panelOpen).toBe(true);
   });
 });

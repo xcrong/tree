@@ -25,6 +25,12 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	// 只认槽位 2/3（右侧面板分屏）；其余归主槽，避免任意 query 值造出无限实例键。
+	slot := "main"
+	if q := r.URL.Query().Get("slot"); q == "2" || q == "3" {
+		slot = q
+	}
+	// 目录只按 threadId 解析；slot 只隔离实例键，不接受 query 指定的目录。
 	dir, err := s.resolveThreadWorkdir(id)
 	if err != nil {
 		writeErr(w, r, http.StatusNotFound, err)
@@ -45,7 +51,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	sess, err := s.term.GetOrCreate(id, dir)
+	sess, err := s.term.GetOrCreate(id+"#"+slot, dir)
 	if err != nil {
 		writeExitDirect(ctx, conn, terminalExitMsg{Type: "exit", Code: 1, Error: err.Error()})
 		return
@@ -74,6 +80,8 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		switch msg.Type {
+		case "claim":
+			sess.Claim(a)
 		case "write":
 			sess.Write(a, msg.Sequence, msg.Data)
 		case "resize":

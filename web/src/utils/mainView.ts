@@ -13,13 +13,15 @@ export interface ThreadTabs {
   nextTerminal: number;
   /** 当前选中 Tab；始终指向上面真实存在的一项。 */
   active: TabId;
+  /** 右侧终端面板是否在该 Thread 打开（按 Thread 隔离，不跨 Thread 共享）。 */
+  panelOpen: boolean;
 }
 
 export const TABS_BY_THREAD_KEY = "tree.tabsByThread";
 // 上限：防跨端删除残留 + 常年累积撑大 localStorage；超限丢最旧（对象插入序首个）。
 export const TABS_MAX_ENTRIES = 200;
 
-const EMPTY_TABS: ThreadTabs = { diff: false, terminals: [], nextTerminal: 1, active: "thread" };
+const EMPTY_TABS: ThreadTabs = { diff: false, terminals: [], nextTerminal: 1, active: "thread", panelOpen: false };
 const TERMINAL_ID = /^terminal:\d+$/;
 
 function isTerminalTabId(v: unknown): v is TerminalTabId {
@@ -65,6 +67,7 @@ function parseThreadTabs(v: unknown): ThreadTabs | null {
     terminals,
     nextTerminal,
     active: "thread",
+    panelOpen: o.panelOpen === true,
   };
   if (isTabId(o.active) && tabOrder(parsed).includes(o.active)) parsed.active = o.active;
   return parsed;
@@ -125,6 +128,11 @@ export function activateTab(store: Record<string, ThreadTabs>, threadId: string,
   });
 }
 
+/** 右侧面板开合只写当前 Thread 一项：A 开着不影响 B 的默认关（Thread 间隔离）。 */
+export function setThreadPanelOpen(store: Record<string, ThreadTabs>, threadId: string, open: boolean) {
+  return updateTabs(store, threadId, (t) => (t.panelOpen === open ? t : { ...t, panelOpen: open }));
+}
+
 /** 改动单例：已存在只聚焦，重复点击不新建；Thread 固定不在 terminals 里。 */
 export function openDiff(store: Record<string, ThreadTabs>, threadId: string) {
   return updateTabs(store, threadId, (t) =>
@@ -158,6 +166,7 @@ export function closeTab(store: Record<string, ThreadTabs>, threadId: string, id
       terminals: id === "diff" ? t.terminals : t.terminals.filter((x) => x !== id),
       nextTerminal: t.nextTerminal,
       active: remaining[Math.min(idx, remaining.length - 1)] ?? "thread",
+      panelOpen: t.panelOpen,
     };
   });
 }

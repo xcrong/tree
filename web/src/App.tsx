@@ -5,6 +5,7 @@ import GitDiffView from "./components/GitDiffView";
 import MainTabs from "./components/MainTabs";
 import Settings from "./components/Settings";
 import TerminalView from "./components/TerminalView";
+import RightTerminalPanel, { clampRightPanelWidth } from "./components/RightTerminalPanel";
 import { toPersistableDoc } from "./components/TailInput";
 import { tailDrafts, terminalMessageText } from "./components/tailDrafts";
 import StatusBar from "./components/StatusBar";
@@ -39,6 +40,7 @@ import {
 import { applyResidentLimit, collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDelete, replaceThread, stripThread, upsertThread } from "./api/threads";
 import { log } from "./log";
 import { useLiveFeed } from "./hooks/useLiveFeed";
+import { useRightPanelMount, useWideScreen } from "./hooks/useRightPanelMount";
 import { usePolling } from "./hooks/usePolling";
 import { EMPTY_LIVE_BUF } from "./hooks/liveBuf";
 import { forgetScroll, useScrollMemory } from "./hooks/useScrollMemory";
@@ -47,6 +49,7 @@ import {
   OPEN_BRANCHES_KEY,
   RE_BUILTIN_COMPACT,
   RE_BUILTIN_NEW,
+  RIGHT_PANEL_WIDTH_KEY,
   SEL_THREAD_KEY,
   SIDEBAR_KEY,
   SIDEBAR_WIDTH_KEY,
@@ -61,6 +64,7 @@ import {
   loadTabsByThread,
   openDiff,
   resolveThreadTabs,
+  setThreadPanelOpen,
   withoutThreadTabs,
   type TabId,
   type ThreadTabs,
@@ -78,13 +82,69 @@ export default function App() {
   });
   // 侧栏展开宽度：拖拽改宽即写，收起态不参与 grid（collapsed 恒 48px）。
   const [sidebarWidth, setSidebarWidth] = useState(() => clampSidebarWidth(Number(loadStored(SIDEBAR_WIDTH_KEY))));
+  // 右侧终端面板开合按 Thread 存（tabs.panelOpen，与终端 Tab 同一隔离口径）；宽度是看屏习惯，全局落盘。
+  const [rightPanelWidth, setRightPanelWidth] = useState(() => clampRightPanelWidth(Number(loadStored(RIGHT_PANEL_WIDTH_KEY))));
   // 各 Thread的 Tab 记忆（列表 + 选中项）：切选中即恢复该 Thread的一套，改 Tab 只写当前 Thread一项。
   const [tabsByThread, setTabsByThread] = useState<Record<string, ThreadTabs>>(() => loadTabsByThread());
   const [selectedThreadId, setSelectedThreadId] = useState(() => loadStored(SEL_THREAD_KEY));
   // 移动端侧栏新建后的输入聚焦：只记刚建出的 thread id，TailInput 聚焦一次即消费清掉；
   // 桌面端不设值，保持原行为；切 Thread回看旧 thread 不会再抢焦点。
   const [pendingFocusThreadId, setPendingFocusThreadId] = useState<string | null>(null);
+  // 焦点是否在右侧面板内（focusin 镜像）：切 Thread 提交后旧格已卸载、焦点落 body 时靠它认出「人还在终端里」。
+  const panelFocusRef = useRef(false);
+  // 指针按下那刻的焦点归属（capture 先于按钮聚焦）：鼠标点侧栏切 Thread 时按钮会先抢焦点，
+  // 只看提交后的 activeElement 会漏掉「刚还在面板 xterm 里」这一路。
+  const panelPointerRef = useRef<{ inPanel: boolean; at: number }>({ inPanel: false, at: 0 });
+  const prevSelectedRef = useRef(selectedThreadId);
   const tabs = resolveThreadTabs(tabsByThread, selectedThreadId);
+  const rightPanelOpen = tabs.panelOpen;
+  const wideScreen = useWideScreen();
+  // 面板目标态（列宽用）；实际挂载由 useRightPanelMount 延迟卸载管。
+  const showRightPanel = rightPanelOpen && wideScreen && selectedThreadId !== "" && branches.length > 0;
+  const panelMount = useRightPanelMount(showRightPanel, selectedThreadId);
+  // 面板焦点镜像：focusin 持续记「焦点是否在面板内」，指针按下 capture 另记按下那刻的归属（见 panelPointerRef）。
+  useEffect(() => {
+    const onFocusIn = (e: FocusEvent) => {
+      panelFocusRef.current = e.target instanceof HTMLElement && e.target.closest(".right-panel") !== null;
+    };
+    const onPointerDown = () => {
+      const ae = document.activeElement;
+      panelPointerRef.current = {
+        inPanel: ae instanceof HTMLElement && ae.closest(".right-panel") !== null,
+        at: Date.now(),
+      };
+    };
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, []);
+  // 切 Thread 时人还在面板 xterm 里：新 Thread 视图提交后把焦点送进编辑器（借 pendingFocus 入口，
+  // TailInput 聚焦末尾即自清；移动端原逻辑只认新建流且面板在移动端不存在，故桌面限定、不动自动清）。
+  useEffect(() => {
+    const prev = prevSelectedRef.current;
+    prevSelectedRef.current = selectedThreadId;
+    if (prev === selectedThreadId || !selectedThreadId) return;
+    const ptr = panelPointerRef.current;
+    const fromPointer = ptr.inPanel && Date.now() - ptr.at < 2000;
+    panelPointerRef.current = { inPanel: false, at: 0 };
+    const focusLost = !document.activeElement || document.activeElement === document.body;
+    const wasInPanel = fromPointer || (panelFocusRef.current && focusLost);
+    panelFocusRef.current = false;
+    if (!wasInPanel) return;
+    if (window.matchMedia("(max-width: 768px)").matches) return;
+    if (resolveThreadTabs(tabsByThread, selectedThreadId).active === "thread") {
+      // 下一帧再置位：等新 Thread 视图先提交挂载，TailInput 消费时编辑器必在场，聚焦不落空。
+      requestAnimationFrame(() => setPendingFocusThreadId(selectedThreadId));
+    } else if (focusLost) {
+      // 非 Thread Tab 无编辑器可去：焦点已落 body 时回面板开关钮，焦点在别处（侧栏按钮）则不抢。
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>('[aria-label="右侧终端面板开关"]')?.focus();
+      });
+    }
+  }, [selectedThreadId, tabsByThread]);
   const activeTab = tabs.active;
   const activeTerminal = activeTab !== "thread" && activeTab !== "diff" ? activeTab : null;
   const handleActivateTab = useCallback(
@@ -201,10 +261,20 @@ export default function App() {
   }, [sidebarWidth]);
   useEffect(() => {
     try {
+      localStorage.setItem(RIGHT_PANEL_WIDTH_KEY, String(rightPanelWidth));
+    } catch (e) {
+      log.warn("storage.write_failed", "右侧终端面板宽度持久化失败，不影响本次拖拽 key=" + RIGHT_PANEL_WIDTH_KEY, e);
+      // 忽略无痕/禁用存储
+    }
+  }, [rightPanelWidth]);
+  useEffect(() => {
+    try {
       localStorage.setItem(TABS_BY_THREAD_KEY, JSON.stringify(tabsByThread));
       // 旧版本的单值模型已失效：留着只会让回退版本读到错结构的记忆，顺手清掉。
       localStorage.removeItem("tree.mainViewByThread");
       localStorage.removeItem("tree.mainView");
+      // 面板开合已并入 tabsByThread 按 Thread 存，旧全局单值键顺手清掉。
+      localStorage.removeItem("tree.rightPanelOpen");
     } catch (e) {
       log.warn("storage.write_failed", "主视图 Tab 持久化/旧键清理失败，不影响本次切换 key=" + TABS_BY_THREAD_KEY, e);
       // 忽略无痕/禁用存储
@@ -219,6 +289,12 @@ export default function App() {
     }
   }, [selectedThreadId]);
 
+  // 删 Thread 清 tabs 单点：本地删除与 SSE 删除（useLiveFeed onThreadGone）共用，只摘 drop 集，
+  // 不按 threads 列表剪枝（那会误删未加载/存档 Thread 的记忆）。
+  const removeThreadTabs = useCallback((drop: Set<string>) => {
+    setTabsByThread((prev) => withoutThreadTabs(prev, drop));
+  }, []);
+
   // 流式增量 + SSE 订阅收敛到 useLiveFeed（rAF 节流聚合 delta，终态清增量并拉全量兜底）。
   // branch.deleted 跨端同步由 useLiveFeed 摘 Branch + 摘其下 Thread（各 Thread thread.deleted 先行）。
   const { liveMap, setLiveMap } = useLiveFeed({
@@ -230,6 +306,7 @@ export default function App() {
     setBackendText,
     setBranches,
     setOpenBranchIds,
+    onThreadGone: removeThreadTabs,
   });
 
   // 清某Thread live 残留：非 running 的全量落库时顺手清（防终态拉取失败/前导空白留下的幽灵小树林）。
@@ -613,7 +690,7 @@ export default function App() {
       recentRef.current = recentRef.current.filter((x) => !drop.has(x));
       forgetScroll(drop);
       const next = threads.filter((t) => !drop.has(t.id));
-      setTabsByThread((prev) => withoutThreadTabs(prev, drop));
+      removeThreadTabs(drop);
       setThreads(next);
       if (drop.has(selectedThreadId)) {
         // 焦点落到展示序里紧挨着上面的存活项（删首个则取下面），不再跳首个。
@@ -621,7 +698,7 @@ export default function App() {
         setSelectedThreadId(neighborAfterDelete(order, drop, id));
       }
     },
-    [threads, selectedThreadId, showArchived, branches],
+    [threads, selectedThreadId, showArchived, branches, removeThreadTabs],
   );
 
   // 删 Branch 已是 Sidebar 行内两步确认，此处直接执行；
@@ -646,7 +723,7 @@ export default function App() {
       setThreads(nextThreads);
       setOpenBranchIds((prev) => prev.filter((id) => id !== branchId));
       loadedRef.current.delete(branchId);
-      setTabsByThread((prev) => withoutThreadTabs(prev, drop));
+      removeThreadTabs(drop);
       // 选中落到被删 Branch时切到展示序首个存活项，无存活即清空。
       if (drop.has(selectedThreadId)) {
         const order = displayOrder(nextBranches, nextThreads, showArchived);
@@ -654,7 +731,7 @@ export default function App() {
       }
       setBackendText("connected（/api）");
     },
-    [branches, threads, selectedThreadId, showArchived],
+    [branches, threads, selectedThreadId, showArchived, removeThreadTabs],
   );
 
   const handleArchive = useCallback(
@@ -885,6 +962,34 @@ export default function App() {
   const handleSidebarToggleBranch = useCallback((id: string) => { void handleToggleBranch(id); }, [handleToggleBranch]);
   const handleSidebarToggle = useCallback(() => setSidebarOpen((v) => !v), []);
   const handleSidebarResize = useCallback((w: number) => { setSidebarWidth(clampSidebarWidth(w)); }, []);
+  // 关面板焦点归位（× / 最后窗格 exit / 开关钮关闭共用）：焦点在面板内、开关钮上或已落 body 时才接管，
+  // 免得程序化关闭抢走别处正在用的焦点；Thread Tab 在场时借 pendingFocus 由 TailInput 聚焦末尾自清，
+  // 否则下一帧（提交后）回面板开关钮，避免 inert/卸载把焦点留在正在消失的节点上。
+  const restoreFocusAfterPanelClose = useCallback(() => {
+    const ae = document.activeElement;
+    const inPanel = ae instanceof HTMLElement && ae.closest(".right-panel") !== null;
+    const onToggle = ae instanceof HTMLElement && ae.closest('[aria-label="右侧终端面板开关"]') !== null;
+    if (!inPanel && !onToggle && ae && ae !== document.body) return;
+    if (selectedThreadId && document.querySelector(".main .tail-editor")) {
+      setPendingFocusThreadId(selectedThreadId);
+      return;
+    }
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('[aria-label="右侧终端面板开关"]')?.focus();
+    });
+  }, [selectedThreadId]);
+  const handleToggleRightPanel = useCallback(() => {
+    if (!selectedThreadId) return;
+    const willOpen = !rightPanelOpen;
+    setTabsByThread((prev) => setThreadPanelOpen(prev, selectedThreadId, willOpen));
+    if (!willOpen) restoreFocusAfterPanelClose();
+  }, [selectedThreadId, rightPanelOpen, restoreFocusAfterPanelClose]);
+  const handleCloseRightPanel = useCallback(() => {
+    if (!selectedThreadId) return;
+    setTabsByThread((prev) => setThreadPanelOpen(prev, selectedThreadId, false));
+    restoreFocusAfterPanelClose();
+  }, [selectedThreadId, restoreFocusAfterPanelClose]);
+  const handleRightPanelResize = useCallback((w: number) => { setRightPanelWidth(clampRightPanelWidth(w)); }, []);
   const handleSidebarCreateThread = useCallback((bid: string) => { void handleCreate(bid); }, [handleCreate]);
   const handleSidebarCreateBranch = useCallback(() => { void handlePickAndCreateBranch(); }, [handlePickAndCreateBranch]);
   const handleSidebarDelete = useCallback((id: string) => { void handleDelete(id); }, [handleDelete]);
@@ -905,8 +1010,13 @@ export default function App() {
 
   return (
     <div
-      className={sidebarOpen ? "app" : "app collapsed"}
-      style={{ "--tree-sidebar-width": `${sidebarWidth}px` } as CSSProperties}
+      className={`${sidebarOpen ? "app" : "app collapsed"}${showRightPanel ? " panel-open" : ""}`}
+      style={
+        {
+          "--tree-sidebar-width": `${sidebarWidth}px`,
+          "--tree-panel-width": `${rightPanelWidth}px`,
+        } as CSSProperties
+      }
     >
       <Sidebar
         branches={branches}
@@ -956,8 +1066,13 @@ export default function App() {
             onClose={handleCloseTab}
             onAddTerminal={handleAddTerminal}
             canAddTerminal={selectedThreadId !== ""}
+            rightPanelOpen={rightPanelOpen}
+            onToggleRightPanel={handleToggleRightPanel}
+            canToggleRightPanel={selectedThreadId !== ""}
           />
         )}
+        {/* 按 threadId 为键整块重挂：切换时走 thread-enter 淡入（见 styles.css），遮终端 snapshot 回放延迟的闪动 */}
+        <div className="thread-switch" key={selectedThreadId || "none"}>
         {showDiff && (
           <div className="scroll">
             {selectedThreadId ? (
@@ -1015,8 +1130,21 @@ export default function App() {
               />
             </div>
           );
-        })}
+          })}
+        </div>
       </main>
+      {panelMount && (
+        <RightTerminalPanel
+          key={panelMount.tid}
+          threadId={panelMount.tid}
+          width={rightPanelWidth}
+          panelOpen={showRightPanel}
+          onResize={handleRightPanelResize}
+          onClose={handleCloseRightPanel}
+          onInsertToThread={handleInsertTerminalText}
+          onSendToThread={handleSendTerminalText}
+        />
+      )}
       <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} disabled={isSubSelected} disabledHint="SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} />
       {settingsOpen && (
         <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>

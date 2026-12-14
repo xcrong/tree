@@ -277,11 +277,18 @@ func (m *terminalInstances) GetOrCreate(id, dir string) (*terminalInstance, erro
 }
 
 func (m *terminalInstances) Close(id string) {
+	// thread.deleted 回收主槽与全部分屏槽位（实例键为 id+"#"+slot），只精确匹配会漏掉分屏 shell。
+	prefix := id + "#"
 	m.mu.Lock()
-	s := m.instances[id]
-	delete(m.instances, id)
+	var dead []*terminalInstance
+	for key, s := range m.instances {
+		if key == id || strings.HasPrefix(key, prefix) {
+			dead = append(dead, s)
+			delete(m.instances, key)
+		}
+	}
 	m.mu.Unlock()
-	if s != nil {
+	for _, s := range dead {
 		s.closeWithCode(-1, "Thread 已删除")
 	}
 }
@@ -453,6 +460,33 @@ func (s *terminalInstance) writableOwner() *terminalAttach {
 		return nil
 	}
 	return s.attaches[len(s.attaches)-1]
+}
+
+// Claim 把写权转给请求方 attach：前端非属主端按键/缩放时先 claim 再发数据帧（同一 WS 顺序保证 claim 先于 write 到达），
+// 任意一端打字即可夺权，杜绝主槽双 attach 下非属主输入被静默拒绝。锁内只入队 state 帧，不写网络。
+func (s *terminalInstance) Claim(a *terminalAttach) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.exited {
+		return
+	}
+	idx := -1
+	for i, x := range s.attaches {
+		if x == a {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return
+	}
+	prev := s.writableOwner()
+	s.attaches = append(s.attaches[:idx], s.attaches[idx+1:]...)
+	s.attaches = append(s.attaches, a)
+	a.enqueueLocked(downlinkFrame{websocket.MessageText, mustJSON(terminalStateMsg{Type: "state", Writable: true})})
+	if prev != nil && prev != a {
+		prev.enqueueLocked(downlinkFrame{websocket.MessageText, mustJSON(terminalStateMsg{Type: "state", Writable: false})})
+	}
 }
 
 // Attach 注册一条 WS：锁内注册 attach 并把 ready/snapshot/回放/state 一并入队，

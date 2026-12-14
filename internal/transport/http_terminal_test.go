@@ -189,7 +189,20 @@ func terminalInstanceFor(srv *Server, url string) *terminalInstance {
 	id := terminalThreadID(url)
 	srv.term.mu.Lock()
 	defer srv.term.mu.Unlock()
-	return srv.term.instances[id]
+	// 测试 URL 无 slot 参数，走主槽键 id+"#main"。
+	return srv.term.instances[id+"#main"]
+}
+
+func terminalInstanceByKey(srv *Server, key string) *terminalInstance {
+	srv.term.mu.Lock()
+	defer srv.term.mu.Unlock()
+	return srv.term.instances[key]
+}
+
+func terminalAttachCount(s *terminalInstance) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.attaches)
 }
 
 // TestTerminalAckSequence 逐条 ack：序号按上行顺序递增且无 refusal。
@@ -545,6 +558,110 @@ func TestTerminalMultiAttachWriteOwner(t *testing.T) {
 	first.sendWrite(2, "echo WRITE_AFTER_FALLBACK\n")
 	if v := first.until(func(v tapView) bool { return v.hasBin("WRITE_AFTER_FALLBACK") }, 5*time.Second); !v.hasBin("WRITE_AFTER_FALLBACK") {
 		t.Fatalf("写权回退后输入没生效: %q", v.bin)
+	}
+}
+
+// TestTerminalClaimTransfersWriteOwnership 非属主发 claim 后夺权：原属主收 writable:false，
+// 夺权方随后的 write 生效（同一 WS 顺序保证 claim 先于 write 被处理）。
+func TestTerminalClaimTransfersWriteOwnership(t *testing.T) {
+	_, _, ctx, url := terminalTestServer(t)
+	first := dialTap(ctx, t, url)
+	second := dialTap(ctx, t, url)
+	if v := second.until(func(v tapView) bool { return v.writable(true) }, 5*time.Second); !v.writable(true) {
+		t.Fatalf("后 attach 没拿到写权: %+v", v.controls)
+	}
+	first.sendText(terminalMsg{Type: "claim"})
+	if v := second.until(func(v tapView) bool { return v.writable(false) }, 5*time.Second); !v.writable(false) {
+		t.Fatalf("原属主没收到 writable:false: %+v", v.controls)
+	}
+	first.sendWrite(1, "echo CLAIMED_MARKER\n")
+	if v := first.until(func(v tapView) bool { return v.hasBin("CLAIMED_MARKER") }, 5*time.Second); !v.hasBin("CLAIMED_MARKER") {
+		t.Fatalf("claim 后夺权方输入没生效: %q", v.bin)
+	}
+	second.sendWrite(1, "echo CLAIM_LOST_MARKER\n")
+	v := second.until(func(v tapView) bool { return len(v.acks()) >= 1 }, 5*time.Second)
+	if r := v.refusals()[1]; r != "read-only" {
+		t.Fatalf("失去写权方 refusal=%q，期望 read-only", r)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if v := first.view(); v.hasBin("CLAIM_LOST_MARKER") {
+		t.Fatalf("失去写权方的输入竟被执行: %q", v.bin)
+	}
+}
+
+// TestTerminalSlotInstances ?slot=2 是独立实例（输出不串主槽）；非法 slot（如 99）回落主槽。
+func TestTerminalSlotInstances(t *testing.T) {
+	srv, _, ctx, url := terminalTestServer(t)
+	id := terminalThreadID(url)
+	mainTap := dialTap(ctx, t, url)
+	if v := mainTap.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second); !v.hasType("snapshot") {
+		t.Fatalf("主槽没收到 snapshot: %+v", v.controls)
+	}
+	slot2 := dialTap(ctx, t, url+"?slot=2")
+	if v := slot2.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second); !v.hasType("snapshot") {
+		t.Fatalf("slot=2 没收到 snapshot: %+v", v.controls)
+	}
+	slot99 := dialTap(ctx, t, url+"?slot=99")
+	if v := slot99.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second); !v.hasType("snapshot") {
+		t.Fatalf("slot=99 没收到 snapshot: %+v", v.controls)
+	}
+
+	mainInst := terminalInstanceFor(srv, url)
+	slot2Inst := terminalInstanceByKey(srv, id+"#2")
+	if mainInst == nil || slot2Inst == nil {
+		t.Fatalf("实例缺失: main=%v slot2=%v", mainInst, slot2Inst)
+	}
+	if mainInst == slot2Inst {
+		t.Fatal("?slot=2 与主槽竟是同一实例")
+	}
+	if got := terminalInstanceByKey(srv, id+"#99"); got != nil {
+		t.Fatal("非法 slot=99 竟另建实例，应回落主槽")
+	}
+	// slot=99 回落主槽：主槽现有 main+99 两条 attach，分屏槽只有一条。
+	if n := terminalAttachCount(mainInst); n != 2 {
+		t.Fatalf("主槽 attach 数=%d，期望 2（本端+slot=99 回落）", n)
+	}
+	if n := terminalAttachCount(slot2Inst); n != 1 {
+		t.Fatalf("slot=2 attach 数=%d，期望 1", n)
+	}
+
+	slot2.sendWrite(1, "echo SLOT2_ONLY_MARKER\n")
+	if v := slot2.until(func(v tapView) bool { return v.hasBin("SLOT2_ONLY_MARKER") }, 5*time.Second); !v.hasBin("SLOT2_ONLY_MARKER") {
+		t.Fatalf("slot=2 自己的输出都没跑出来: %q", v.bin)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if v := mainTap.view(); v.hasBin("SLOT2_ONLY_MARKER") {
+		t.Fatalf("分屏槽输出串到了主槽: %q", v.bin)
+	}
+}
+
+// TestTerminalCloseReclaimsSlotInstances Close(threadId) 连带回收主槽与 #2/#3 分屏实例。
+func TestTerminalCloseReclaimsSlotInstances(t *testing.T) {
+	srv, _, ctx, url := terminalTestServer(t)
+	id := terminalThreadID(url)
+	taps := map[string]*wsTap{"main": dialTap(ctx, t, url)}
+	taps["2"] = dialTap(ctx, t, url+"?slot=2")
+	taps["3"] = dialTap(ctx, t, url+"?slot=3")
+	for name, p := range taps {
+		if v := p.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second); !v.hasType("snapshot") {
+			t.Fatalf("槽 %s 没收到 snapshot: %+v", name, v.controls)
+		}
+	}
+	for _, key := range []string{id + "#main", id + "#2", id + "#3"} {
+		if terminalInstanceByKey(srv, key) == nil {
+			t.Fatalf("Close 前实例 %s 未注册", key)
+		}
+	}
+
+	srv.term.Close(id)
+
+	for _, key := range []string{id, id + "#main", id + "#2", id + "#3"} {
+		if got := terminalInstanceByKey(srv, key); got != nil {
+			t.Fatalf("Close 后实例 %s 仍在表中", key)
+		}
+	}
+	if v := taps["2"].until(func(v tapView) bool { _, ok := v.exitCode(); return ok }, 5*time.Second); !v.hasType("exit") {
+		t.Fatalf("分屏槽 attach 没收到 exit 帧: %+v", v.controls)
 	}
 }
 

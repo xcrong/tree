@@ -2,6 +2,27 @@ import type { ReactNode } from "react";
 import type { GitStatusInfo } from "../types";
 import type { TabId, ThreadTabs } from "../utils/mainView";
 
+/** 右侧面板开关用终端图标（>_ 提示符）：开关的是终端而非侧栏，侧栏式图标会误导；描边 1.5 与侧栏行内图标同口径，16px 方格，开合态由按钮 accent 色区分。 */
+function TerminalIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+      <path d="M5 6.5 L7 8.5 L5 10.5" />
+      <line x1="8.5" y1="11" x2="11.5" y2="11" />
+    </svg>
+  );
+}
+
 // 主视图 Tab 动态化：Thread 固定单文档，改动单例，终端多开；只切中央内容，不动侧栏/底栏。
 // 改动只能从底栏 git 状态创建，故这里没有改动的“新建”入口；+ 只新建终端。
 export default function MainTabs({
@@ -11,6 +32,9 @@ export default function MainTabs({
   onClose,
   onAddTerminal,
   canAddTerminal = true,
+  rightPanelOpen = false,
+  onToggleRightPanel,
+  canToggleRightPanel = true,
 }: {
   tabs: ThreadTabs;
   git: GitStatusInfo | null;
@@ -18,6 +42,10 @@ export default function MainTabs({
   onClose: (id: TabId) => void;
   onAddTerminal: () => void;
   canAddTerminal?: boolean;
+  // 右侧终端面板开关（宽屏才显示，样式见 styles.css）：开时编辑器同屏看终端，关时回纯主区。
+  rightPanelOpen?: boolean;
+  onToggleRightPanel?: () => void;
+  canToggleRightPanel?: boolean;
 }) {
   const active = tabs.active;
   const dirty = !!git?.isGit && !!git.dirty;
@@ -80,6 +108,19 @@ export default function MainTabs({
       >
         +
       </button>
+      {onToggleRightPanel ? (
+        <button
+          type="button"
+          className={`main-tab-panel-toggle${rightPanelOpen ? " is-active" : ""}`}
+          onClick={onToggleRightPanel}
+          disabled={!canToggleRightPanel}
+          aria-pressed={rightPanelOpen}
+          title="右侧终端面板（宽屏）：与编辑器同屏看同一个终端"
+          aria-label="右侧终端面板开关"
+        >
+          <TerminalIcon />
+        </button>
+      ) : null}
     </nav>
   );
 }

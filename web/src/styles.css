@@ -7,7 +7,15 @@
 html, body, #root { height: 100%; }
 body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-primary); background: var(--tree-bg-base); }
 
-.app { display: grid; grid-template-columns: var(--tree-sidebar-width, 260px) 1fr; grid-template-rows: 1fr 36px; height: 100vh; height: 100dvh; }
+/* 面板列宽走可过渡的注册自定义属性：轨道数恒定（第三列 0↔面板宽），开/关与跨 Thread 切换只伸缩该列，不整页跳变；不支持 @property 的浏览器退回瞬时切换。 */
+@property --panel-track {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+.app { display: grid; --panel-track: 0px; transition: --panel-track 200ms ease; grid-template-columns: var(--tree-sidebar-width, 260px) 1fr var(--panel-track); grid-template-rows: 1fr 36px; height: 100vh; height: 100dvh; }
+/* 面板宽度拖拽中关掉列宽过渡：--panel-track 跟随 --tree-panel-width，留着过渡会橡皮筋滞后。 */
+.app:has(.right-panel-resizer.dragging) { transition: none; }
 /* 统一底栏：状态栏全宽沉底（VSCode 式），侧栏只占首行；侧栏底部收归档过滤，设置入口在品牌行。 */
 
 /* ---- 侧栏 ---- */
@@ -25,7 +33,9 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .brand-search { padding: 0 var(--tree-space-3) var(--tree-space-1); }
 .brand-search .set-input { width: 100%; }
 /* 收起态：侧栏只留 48px 图标轨，树/按钮/底栏全藏，点轨上 Logo 展开 */
-.app.collapsed { grid-template-columns: 48px 1fr; }
+.app.collapsed { grid-template-columns: 48px 1fr var(--panel-track); }
+/* 右侧终端面板占第三列（宽屏限定见下方 terminal 段的 media）：只把第三列从 0 伸到面板宽，底栏 1/-1 自动全宽 */
+.app.panel-open { --panel-track: var(--tree-panel-width, 440px); }
 .app.collapsed .brand-row, .app.collapsed .brand-search, .app.collapsed .sidebar-new, .app.collapsed .tree, .app.collapsed .sidebar-foot { display: none; }
 .app.collapsed .sidebar { align-items: center; padding-top: var(--tree-space-3); }
 .sidebar-rail { display: none; background: none; border: none; border-radius: 0; padding: var(--tree-space-1); cursor: pointer; }
@@ -73,6 +83,12 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* ---- 中央 ---- */
 .main { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .scroll { flex: 1; overflow-y: auto; padding: 20px var(--tree-space-5); }
+/* 切 Thread 时主区整块替换（终端 snapshot 回放还有延迟）：按 threadId 为键重挂淡入，遮住黑/白屏闪动。 */
+.thread-switch { display: flex; flex-direction: column; flex: 1; min-height: 0; animation: thread-enter 180ms ease-out; }
+/* 只淡 opacity 不位移：含 transform 的动画期 .thread-switch 会成为 fixed 后代（.msg-nav）的包含块，右偏移按主区算错位、动画结束再跳回。 */
+@keyframes thread-enter { from { opacity: 0; } to { opacity: 1; } }
+/* 面板挂载淡入（与 thread-enter 并列）：animation 只在挂载时跑，关闭延迟卸载期同一节点不重播；面板内容切 Thread 重挂时再淡入。 */
+@keyframes panel-enter { from { opacity: 0; } to { opacity: 1; } }
 /* overflow-anchor: none 只在流式期（.streaming，选中 Thread running 时挂）：
  * 贴底跟随时浏览器的 scroll anchoring 会和手动 follow 互相补偿（一个把位置往下锚、一个到底），
  * 两头抢就出现 2~8px 来回抖；非流式阅读历史时保留 anchoring，视口上方内容变化不跳位。 */
@@ -93,6 +109,13 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .main-tab-add { background: none; border: none; padding: var(--tree-space-2) var(--tree-space-3); font-size: var(--tree-font-lg); line-height: 1; color: var(--tree-text-dim); cursor: pointer; }
 .main-tab-add:hover { color: var(--tree-text-primary); background: var(--tree-bg-hover); }
 .main-tab-add:disabled { opacity: 0.45; cursor: default; background: none; }
+/* 右侧终端面板开关：靠右留位，宽屏限定（<1500px 由下方 media 整键隐藏）。 */
+/* 与侧栏 icon-btn 同口径的裸线性图标钮：无边框无底色，开合态只靠图标颜色（dim → hover 主色 → 开时 accent）。 */
+.main-tab-panel-toggle { margin-left: auto; align-self: center; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; background: none; border: none; padding: 0; color: var(--tree-text-dim); cursor: pointer; flex-shrink: 0; line-height: 1; }
+.main-tab-panel-toggle svg { display: block; }
+.main-tab-panel-toggle:hover:not(:disabled) { color: var(--tree-text-primary); }
+.main-tab-panel-toggle.is-active { color: var(--tree-accent); }
+.main-tab-panel-toggle:disabled { opacity: 0.45; cursor: default; }
 
 /* ---- 工作区改动（改动 Tab）：文件级折叠，行配色复用 .diff-*（恒暗面） ---- */
 .gitdiff { display: flex; flex-direction: column; gap: var(--tree-space-3); max-width: 1100px; }
@@ -126,6 +149,42 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .terminal-host .xterm { height: 100%; }
 .terminal-foot { display: flex; align-items: center; gap: var(--tree-space-2); flex-shrink: 0; padding-top: var(--tree-space-2); color: var(--tree-term-dim); font-size: var(--tree-font-xs); }
 .terminal-foot .link { color: var(--tree-term-cmd); }
+/* 右侧终端面板：第三列恒暗面，左缘拖拽把手与侧栏右缘同构；只装终端（同屏看同一 PTY 的另一个 attach） */
+/* overflow hidden：列宽过渡（0↔面板宽）期间内容按轨道裁剪，不会溢出盖住主区 */
+.right-panel { grid-column: 3; grid-row: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border-left: 1px solid var(--tree-border); background: var(--tree-term-bg); position: relative; animation: panel-enter 180ms ease-out; }
+/* 关闭动画期面板还挂着但已退场：禁交互，免得右键把上一个 Thread 的选中文本发进当前 Thread。 */
+.app:not(.panel-open) .right-panel { pointer-events: none; }
+.right-panel-resizer { position: absolute; top: 0; bottom: 0; left: -4px; width: 9px; cursor: ew-resize; touch-action: none; z-index: 5; }
+.right-panel-resizer::after { content: ""; position: absolute; top: 0; bottom: 0; right: 3px; width: 3px; background: transparent; }
+.right-panel-resizer:hover::after, .right-panel-resizer.dragging::after, .right-panel-resizer:focus-visible::after { background: var(--tree-accent); }
+/* 键盘焦点环即常态 accent 线（::after），不再叠浏览器默认 outline 方框。 */
+.right-panel-resizer:focus-visible, .right-panel-pane-separator:focus-visible { outline: none; }
+.right-panel-head { display: flex; align-items: center; gap: var(--tree-space-2); padding: var(--tree-space-2) var(--tree-space-3); border-bottom: 1px solid var(--tree-term-border); flex-shrink: 0; }
+.right-panel-title { flex: 1; font-size: var(--tree-font-sm); font-weight: 600; color: var(--tree-term-fg); }
+.right-panel-close { width: 28px; height: 28px; background: none; border: none; padding: 0; color: var(--tree-term-dim); font-size: var(--tree-font-lg); line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.right-panel-close:hover { color: var(--tree-term-fg); }
+.right-panel-body { flex: 1; display: flex; min-height: 0; }
+/* 分屏钮与开关钮同口径：裸线性图标，无边框无底色，悬停只亮图标色。 */
+.right-panel-split { width: 28px; height: 28px; background: none; border: none; padding: 0; color: var(--tree-term-dim); cursor: pointer; line-height: 1; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.right-panel-split:hover:not(:disabled) { color: var(--tree-term-fg); }
+/* disabled 光标与开关钮（.main-tab-panel-toggle:disabled）统一 default，不在两处钮上分叉。 */
+.right-panel-split:disabled { opacity: 0.45; cursor: default; }
+.right-panel-split svg { display: block; }
+/* 分屏窗格：上下纵列，高度比例由内联 flex-grow 权重决定（总和 1）；分隔条是权重拖拽的唯一入口 */
+.right-panel-panes { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.right-panel-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex-basis: 0%; }
+/* 窗格间只一条分隔线（兼高度拖拽把手）：常态 border 色、悬停/拖拽亮 accent；无窗格头、无关闭钮，exit 即关窗格。 */
+.right-panel-pane-separator { position: relative; height: 9px; flex-shrink: 0; cursor: ns-resize; touch-action: none; z-index: 4; }
+.right-panel-pane-separator::after { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 1px; background: var(--tree-term-border); }
+.right-panel-pane-separator:hover::after, .right-panel-pane-separator.dragging::after, .right-panel-pane-separator:focus-visible::after { background: var(--tree-accent); }
+/* 宽屏限定：1500px 是不随侧栏宽调整的固定阈值（<1500 时面板与开关直接不出现，笔记本无感）；
+   大侧栏 + 大面板并存时主区会被挤窄，接受现状，不按侧栏宽动态算阈值。 */
+@media (max-width: 1499px) {
+  .app.panel-open { grid-template-columns: var(--tree-sidebar-width, 260px) 1fr; }
+  .app.collapsed.panel-open { grid-template-columns: 48px 1fr; }
+  .right-panel { display: none; }
+  .main-tab-panel-toggle { display: none; }
+}
 /* 终端右键菜单：选中文本 -> 复制 / 进 Thread 编辑器 / 直接发送；遮罩点击即关 */
 .term-menu-backdrop { position: fixed; inset: 0; z-index: 60; }
 .term-context-menu { position: fixed; z-index: 61; display: flex; flex-direction: column; min-width: 188px; padding: var(--tree-space-1); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); box-shadow: var(--tree-shadow-lg); }
@@ -647,6 +706,11 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .msg-nav:hover .msg-nav-item.is-active .msg-nav-bar, .msg-nav:focus-within .msg-nav-item.is-active .msg-nav-bar { background: var(--tree-accent); width: 12px; }
 /* 窄屏隐藏，不挡尾输入 */
 @media (max-width: 1100px) { .msg-nav { display: none; } }
+/* 大纲锚流区右缘：fixed 按视口算，right 直接读动画中的 --panel-track 当前列宽（非目标宽），与终端列伸缩同帧同步归位；
+   关态 --panel-track=0 时等价原来的 10px。仅 ≥1500px（面板可见阈值）生效，窄屏面板隐藏时不留偏移。 */
+@media (min-width: 1500px) {
+  .app .msg-nav { right: calc(var(--panel-track, 0px) + 10px); }
+}
 
 /* ---- 移动端（<=768px）：单列主区 + 侧栏抽屉，不复刻桌面网格 ---- */
 /* 顶部栏与遮罩只在移动端出现（桌面 display:none 不渲染视觉占位）；桌面布局规则保持原样。 */
@@ -656,6 +720,8 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
   .app { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
   /* collapsed（抽屉关闭）同样单列：桌面 48px 图标轨规则不适用于移动端。 */
   .app.collapsed { grid-template-columns: 1fr; }
+  /* 面板开合类特异度更高，不显式压回单列会漏出第三列空轨。 */
+  .app.panel-open, .app.collapsed.panel-open { grid-template-columns: 1fr; }
   .main { grid-column: 1; }
   /* 侧栏变抽屉：收起态（.collapsed）离屏隐藏，打开态滑入；visibility 延时隐藏避免收起动画期间可聚焦残影。 */
   .sidebar { position: fixed; top: 0; bottom: 0; left: 0; width: min(86vw, 340px); z-index: 45; transform: translateX(-105%); visibility: hidden; transition: transform 0.18s ease, visibility 0s linear 0.18s; box-shadow: var(--tree-shadow-lg); }

@@ -50,7 +50,8 @@ export const DEFAULT_SIDEBAR_WIDTH = 260;
 export const MIN_SIDEBAR_WIDTH = 180;
 export const MAX_SIDEBAR_WIDTH = 480;
 export function clampSidebarWidth(w: number): number {
-  if (!Number.isFinite(w)) return DEFAULT_SIDEBAR_WIDTH;
+  // w<=0 只来自未存过（""→Number=0），回默认宽度而不是下限：从未拖过不该一上来就最窄。
+  if (!Number.isFinite(w) || w <= 0) return DEFAULT_SIDEBAR_WIDTH;
   return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(w)));
 }
 

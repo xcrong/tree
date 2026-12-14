@@ -12,9 +12,10 @@ import { log } from "../log";
 const cssVar = (name: string): string =>
   getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-function wsUrl(threadId: string): string {
+function wsUrl(threadId: string, slot?: string): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${window.location.host}/api/threads/${encodeURIComponent(threadId)}/terminal`;
+  const base = `${proto}//${window.location.host}/api/threads/${encodeURIComponent(threadId)}/terminal`;
+  return slot ? `${base}?slot=${encodeURIComponent(slot)}` : base;
 }
 
 // 意外断开的退避序列（ms）：到顶后转手动重连，避免无限重试刷屏/打死服务端。
@@ -56,11 +57,20 @@ function splitInput(s: string): string[] {
 export default function TerminalView({
   threadId,
   active,
+  slot,
+  autoFocus = true,
+  onExited,
   onInsertToThread,
   onSendToThread,
 }: {
   threadId: string;
   active: boolean;
+  // 右侧面板分屏槽位（"2"/"3"）：缺省连主槽，与主区终端同个常驻 shell；分屏槽位是独立 shell。
+  slot?: string;
+  // autoFocus=false：与编辑器同屏时（右侧面板）连接/切 Thread 只量尺寸不抢焦点（焦点归编辑器）。
+  autoFocus?: boolean;
+  // 正常退出（无 error 的 exit 帧，如手输 exit）回调：右侧面板据此自动关闭；异常退出不回调，报错留在面板里看。
+  onExited?: () => void;
   // 右键菜单：把选中文本插进该 Thread 的编辑器草稿 / 直接提交一条 Thread 消息。
   // xterm 只管渲染，文本经回调出终端组件（不感知草稿与发送通道）。
   onInsertToThread?: (text: string) => void;
@@ -72,13 +82,20 @@ export default function TerminalView({
   const wsRef = useRef<WebSocket | null>(null);
   const retryRef = useRef<() => void>(() => {});
   const resizeRef = useRef<(cols: number, rows: number) => void>(() => {});
+  // 后端写权镜像（state 帧）：非属主端首次输入先 claim 夺权；只更新 ref，不渲染只读提示。
+  const writableRef = useRef(true);
   // 重开终端连接：+1 触发 effect 重建（旧连接 detach、旧 xterm 由 cleanup 收尾），后端新建 shell。
   const [reopenSeq, setReopenSeq] = useState(0);
   const [exited, setExited] = useState<{ code: number; error: string } | null>(null);
   const [connState, setConnState] = useState<ConnState>("connecting");
-  const [readOnly, setReadOnly] = useState(false);
   // 右键菜单快照：坐标已夹到视口内，text 是右击那刻的选中（菜单点按后选区可能已变）。
   const [menu, setMenu] = useState<{ x: number; y: number; text: string } | null>(null);
+
+  // 退出回调走 ref：调用方传的内联关闭函数每 render 都变，进主 effect 依赖会反复重建连接。
+  const onExitedRef = useRef(onExited);
+  useEffect(() => {
+    onExitedRef.current = onExited;
+  }, [onExited]);
 
   const closeMenu = () => setMenu(null);
   const handleContextMenu = (e: MouseEvent) => {
@@ -103,7 +120,6 @@ export default function TerminalView({
     const host = hostRef.current;
     if (!host) return;
     setExited(null);
-    setReadOnly(false);
 
     const term = new Terminal({
       cursorBlink: true,
@@ -153,7 +169,18 @@ export default function TerminalView({
       }
     };
 
+    // 非属主时先夺权再排队：claim 直接走当前 WS、不占 sequence/输入窗口，
+    // 同一 WS 顺序保证 claim 先于随后 flush 的 write/resize 到达后端（乐观置位，state 帧随后确认）。
+    const claimIfNeeded = () => {
+      const ws = wsRef.current;
+      if (!writableRef.current && ws?.readyState === WebSocket.OPEN && !broken) {
+        ws.send(JSON.stringify({ type: "claim" }));
+        writableRef.current = true;
+      }
+    };
+
     const queueWrite = (data: string) => {
+      claimIfNeeded();
       for (const chunk of splitInput(data)) {
         const bytes = utf8Len(chunk);
         if (bytes === 0) continue;
@@ -168,6 +195,7 @@ export default function TerminalView({
     };
 
     const queueResize = (cols: number, rows: number) => {
+      claimIfNeeded();
       const sequence = nextSeq++;
       pending.push({
         wire: JSON.stringify({ type: "resize", sequence, cols, rows }),
@@ -180,6 +208,8 @@ export default function TerminalView({
 
     // 每条新连接都从干净的序号/窗口状态开始；旧连接未确认的输入随旧 attach 一起丢弃。
     const resetInputState = () => {
+      // 新 attach 注册即成为写权属主（服务端随即发 state 确认）：先回乐观属主态，免得沿用上一连接的 false 误发 claim。
+      writableRef.current = true;
       nextSeq = 1;
       inputWindow = FALLBACK_WINDOW;
       unacked = 0;
@@ -203,7 +233,7 @@ export default function TerminalView({
     const connect = () => {
       if (disposed || exitedReceived) return;
       resetInputState();
-      const ws = new WebSocket(wsUrl(threadId));
+      const ws = new WebSocket(wsUrl(threadId, slot));
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
       setConnState((s) => (attempt === 0 ? "connecting" : s));
@@ -213,7 +243,7 @@ export default function TerminalView({
         attempt = 0;
         setConnState("online");
         fitAndResize();
-        term.focus();
+        if (autoFocus) term.focus();
       };
       ws.onmessage = (ev: MessageEvent) => {
         if (disposed || wsRef.current !== ws || broken) return;
@@ -244,7 +274,7 @@ export default function TerminalView({
               term.reset();
               break;
             case "state":
-              setReadOnly(msg.writable === false);
+              writableRef.current = msg.writable !== false;
               break;
             case "ack": {
               const freed = unackedBySeq.get(msg.sequence ?? 0);
@@ -269,9 +299,12 @@ export default function TerminalView({
             case "exit":
               exitedReceived = true;
               broken = true;
-              setReadOnly(false);
               setExited({ code: msg.code ?? 0, error: msg.error ?? "" });
-              if (!msg.error) term.write(`\r\n[已退出，code ${msg.code ?? 0}]`);
+              if (!msg.error) {
+                term.write(`\r\n[已退出，code ${msg.code ?? 0}]`);
+                // 正常退出通知宿主（右侧面板自动关闭）；带 error 是启动失败，留面板展示错误与「重开」。
+                onExitedRef.current?.();
+              }
               setConnState("offline");
               break;
           }
@@ -350,7 +383,7 @@ export default function TerminalView({
       termRef.current = null;
       fitRef.current = null;
     };
-  }, [threadId, reopenSeq]);
+  }, [threadId, slot, reopenSeq, autoFocus]);
 
   // 从别的 Tab 切回：重新量尺寸、把焦点交还终端（进程与滚动历史一直活着）。
   useEffect(() => {
@@ -366,20 +399,14 @@ export default function TerminalView({
         return;
       }
       resizeRef.current(term.cols, term.rows);
-      term.focus();
+      if (autoFocus) term.focus();
     });
     return () => cancelAnimationFrame(raf);
-  }, [active]);
+  }, [active, autoFocus]);
 
-  const showStatus = !exited && (connState === "reconnecting" || connState === "offline" || readOnly);
+  const showStatus = !exited && (connState === "reconnecting" || connState === "offline");
   const statusText =
-    connState === "reconnecting"
-      ? "连接断开，重连中…"
-      : connState === "offline"
-        ? "连接中断（服务端可能已重启，重连将恢复为新连接）"
-        : readOnly
-          ? "其他端正在输入（只读）"
-          : "";
+    connState === "reconnecting" ? "连接断开，重连中…" : "连接中断（服务端可能已重启，重连将恢复为新连接）";
 
   const hasSelection = (menu?.text.trim() ?? "") !== "";
   const menuAction = (fn?: (text: string) => void) => () => {
