@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -308,7 +309,16 @@ func (m *Manager) Close() {
 	m.mu.Unlock()
 	for id, c := range conns {
 		if err := c.session.Close(); err != nil {
-			slog.Warn("MCP 连接关闭失败", "server", id, "err", logging.ErrText(err, 200))
+			// SDK 对 Streamable HTTP 在 Close 时发 DELETE 终止会话，只等 5s；
+			// 服务端不回应该 DELETE 即 deadline exceeded。该请求本就是
+			// best-effort：本地连接随后仍被取消，远端会话自行空闲过期，
+			// 故超时降为 Info，其余真实关闭失败仍 Warn。session.Close
+			// 幂等且底层 closeOnce 缓存结果，重试 Close 不会重发 DELETE。
+			if errors.Is(err, context.DeadlineExceeded) {
+				slog.Info("MCP 连接关闭失败", "server", id, "err", logging.ErrText(err, 200))
+			} else {
+				slog.Warn("MCP 连接关闭失败", "server", id, "err", logging.ErrText(err, 200))
+			}
 		}
 	}
 }
