@@ -8,8 +8,8 @@ import (
 )
 
 // ContextUsage 给底栏容量树提供权威口径：Used 只认服务端 usage 真值
-// （上轮 InputTokens），不做任何本地估算；首轮前无真值回 0。
-// System/Tools/History/Images 恒为 0（旧估算拆解已删除，前端只看 Used/Limit/Threshold/Messages）。
+// （上轮 InputTokens），不做任何本地估算拆解；首轮前/压缩后无真值回 0。
+// 前端只看 Used/Limit/Threshold/Messages（Messages 为 len(req.Messages) 真值）。
 func (e *Engine) ContextUsage(threadID string) (domain.ContextUsage, error) {
 	var u domain.ContextUsage
 	req := e.buildReq(threadID)

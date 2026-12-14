@@ -80,7 +80,7 @@ type Engine interface {
 	SpawnSubThread(ctx context.Context, threadID, title, task string, kind domain.ThreadKind) (domain.SubThread, string, error)
 	GetThread(id string) (domain.Thread, bool)
 	GetSubThread(id string) (domain.SubThread, bool)
-	// ContextUsage 取上下文用量（used/limit/构成），按服务端 usage 真值（上轮 InputTokens），
+	// ContextUsage 取上下文用量（used/limit/threshold/messages），按服务端 usage 真值（上轮 InputTokens），
 	// 供 GET /api/threads/{id}/context；不存在回中文错（404 口径）。
 	ContextUsage(threadID string) (domain.ContextUsage, error)
 	Prompt(ctx context.Context, threadID, text string) (string, error)
@@ -135,7 +135,7 @@ type ThreadStore interface {
 	CreateThreadWithProviderEffort(ctx context.Context, title string, ws []domain.Workspace, providerID, model, thinkingEffort string) domain.Thread
 	GetThread(id string) (domain.Thread, bool)
 	GetSubThread(id string) (domain.SubThread, bool)
-	// ContextUsage 取上下文用量（used/limit/构成）；不存在回中文错（404 口径）。
+	// ContextUsage 取上下文用量（used/limit/threshold/messages）；不存在回中文错（404 口径）。
 	ContextUsage(threadID string) (domain.ContextUsage, error)
 	PromptBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error)
 	// SteerBlocks 空挡插入转向：跑中只落盘由当前 loop 消费，空闲时起新 loop。

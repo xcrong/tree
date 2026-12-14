@@ -6,6 +6,8 @@ export interface NormalizedUsage {
   input?: number;
   output?: number;
   cached?: number;
+  /** 上轮生成速度 TPS；后端 lastTps，旧盘/旧串缺失即 undefined（未知不编数）。 */
+  tps?: number;
 }
 
 function asNum(v: unknown): number | undefined {
@@ -24,5 +26,6 @@ export function normalizeUsage(raw: unknown): NormalizedUsage {
     cached:
       asNum(u.cachedTokens ?? u.CachedTokens ?? u.cached_tokens ?? u.cache_read_input_tokens) ??
       (details ? asNum(details.cached_tokens ?? details.CachedTokens) : undefined),
+    tps: asNum(u.lastTps ?? u.LastTPS ?? u.last_tps),
   };
 }

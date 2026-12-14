@@ -92,9 +92,12 @@ export interface ThreadUsage {
   inputTokens?: number;
   outputTokens?: number;
   cachedTokens?: number;
+  /** 上轮 provider 流的输出生成速度（输出 ÷ 流时长）；0/缺失=未知。 */
+  lastTps?: number;
   InputTokens?: number;
   OutputTokens?: number;
   CachedTokens?: number;
+  LastTPS?: number;
 }
 
 // 底栏状态：provider/model/thinkingEffort 由 App 从选中 Thread/供应商直派生，backend 为瞬时文案独立状态。
@@ -123,19 +126,16 @@ export interface GitStatusInfo {
   dirty?: boolean;
 }
 
-// 底栏上下文容量（GET /api/threads/{id}/context，后端契约即将提供，前端先按此写）：
-// used/limit/threshold 及分项均为 token 数；limit=0 表示上限未知（只能估算，不保证触发压缩）；
-// limitSource=profile（模型档案）|default（默认估算）|unknown。
+// 底栏上下文容量（GET /api/threads/{id}/context）：
+// used 为上轮服务端 InputTokens 真值（首轮前/压缩后为 0，展示层按尚无真值处理，不冒充已用 0）；
+// limit/threshold 为 token 数口径值，messages 为上轮请求的消息条数（len 真值）；
+// limitSource=profile（模型档案真值）|default（200k 兜底估算，limit>0 但非档案真值）|unknown（上限未知，limit=0）。
 // 全字段可选：后端字段缺失/脏值在 fetch 边界归一为省略，展示层按“未知”处理。
 export interface ContextInfo {
   used?: number;
   limit?: number;
   limitSource?: "profile" | "default" | "unknown";
   threshold?: number;
-  system?: number;
-  tools?: number;
-  history?: number;
-  images?: number;
   messages?: number;
   model?: string;
   providerId?: string;

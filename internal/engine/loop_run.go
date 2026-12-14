@@ -141,7 +141,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			msg, err = prov.Stream(ctx, *req, func(ev providers.StreamEvent) {
 				if ev.Type == "usage" {
 					lastUsage = ev.Usage
-					e.addUsage(threadID, ev.Usage)
+					e.addUsage(threadID, ev.Usage, time.Since(provStart))
 				}
 				e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: ev})
 			})

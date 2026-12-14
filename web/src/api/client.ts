@@ -16,7 +16,7 @@
 //   DELETE /api/threads/{id}（Thread 级联删整棵子树，先子后父逐条发 thread.deleted）
 //   POST   /api/threads/{id}/archive {archived}
 //   GET    /api/threads/{id}/git/diff -> {isGit,branch,hash,unstaged,staged,untracked,truncated}（只读，未暂存+已暂存 diff 原文）
-//   GET    /api/threads/{id}/context -> {used,limit,limitSource,threshold,system,tools,history,images,messages,model,providerId}（底栏容量树）
+//   GET    /api/threads/{id}/context -> {used,limit,limitSource,threshold,messages,model,providerId}（底栏容量树）
 //   GET    /api/threads/{id}/terminal (WebSocket，Thread 工作区 PTY shell：二进制=按键/输出，文本=resize/exit；围栏：仅 loopback + 同源，跨站/异 Origin/非本机 403)
 //   POST   /api/threads/{id}/git/pull -> {ok,message,git}（快进拉取，失败抛 {error} 原文）
 //   POST   /api/threads/{id}/git/push -> {ok,message,git}（推送当前分支，失败抛 {error} 原文）
@@ -182,11 +182,12 @@ function toThread(raw: unknown): Thread {
   const n = u != null ? normalizeUsage(u) : undefined;
   const usage =
     n != null
-      ? { inputTokens: n.input, outputTokens: n.output, cachedTokens: n.cached }
+      ? { inputTokens: n.input, outputTokens: n.output, cachedTokens: n.cached, ...(n.tps != null ? { lastTps: n.tps } : {}) }
       : undefined;
   // 全 0/全空也保留对象与否由调用方 normalize 决定；此处原样透传，空即 undefined。
   const hasUsage =
-    usage != null && (usage.inputTokens != null || usage.outputTokens != null || usage.cachedTokens != null);
+    usage != null &&
+    (usage.inputTokens != null || usage.outputTokens != null || usage.cachedTokens != null || usage.lastTps != null);
   // 草稿：后端全量直透 TipTap Doc 对象（旧串形兼容 parse 一次）；非对象一律按无处理。
   let draft: Record<string, unknown> | undefined;
   const rawDraft: unknown = (r as RawRecord).draft ?? (r as RawRecord).Draft;
@@ -409,10 +410,6 @@ function toContextInfo(raw: unknown): ContextInfo {
   const used = pickNum("used", "Used");
   const limit = pickNum("limit", "Limit");
   const threshold = pickNum("threshold", "Threshold");
-  const system = pickNum("system", "System");
-  const tools = pickNum("tools", "Tools");
-  const history = pickNum("history", "History");
-  const images = pickNum("images", "Images");
   const messages = pickNum("messages", "Messages");
   const limitSource = pickEnum(
     "context.limitSource",
@@ -427,10 +424,6 @@ function toContextInfo(raw: unknown): ContextInfo {
     ...(limit !== undefined ? { limit } : {}),
     limitSource,
     ...(threshold !== undefined ? { threshold } : {}),
-    ...(system !== undefined ? { system } : {}),
-    ...(tools !== undefined ? { tools } : {}),
-    ...(history !== undefined ? { history } : {}),
-    ...(images !== undefined ? { images } : {}),
     ...(messages !== undefined ? { messages } : {}),
     ...(model !== "" ? { model } : {}),
     ...(providerId !== "" ? { providerId } : {}),

@@ -118,12 +118,13 @@ type workspaceDTO struct {
 	ReadOnly bool     `json:"readOnly"`
 }
 
-// usageDTO 是 Thread/SubThread 元数据里的累计用量：输入/输出/缓存命中（Hit）。
+// usageDTO 是 Thread/SubThread 元数据里的累计用量：输入/输出/缓存命中（Hit）+ 上轮生成速度 LastTPS。
 // 后端 Go struct 无 json tag 时键首字母大写，前端解析时大小兼容；此处显式小驼峰。
 type usageDTO struct {
-	InputTokens  int `json:"inputTokens"`
-	OutputTokens int `json:"outputTokens"`
-	CachedTokens int `json:"cachedTokens"`
+	InputTokens  int     `json:"inputTokens"`
+	OutputTokens int     `json:"outputTokens"`
+	CachedTokens int     `json:"cachedTokens"`
+	LastTPS      float64 `json:"lastTps,omitempty"`
 }
 
 // threadSummaryDTO 是 Thread/SubThread 列表项：Thread 的 parentThreadId 为空，
@@ -218,7 +219,7 @@ func toWorkspaces(ws []domain.Workspace) []workspaceDTO {
 }
 
 func toUsage(u domain.Usage) usageDTO {
-	return usageDTO{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CachedTokens: u.CachedTokens}
+	return usageDTO{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CachedTokens: u.CachedTokens, LastTPS: u.LastTPS}
 }
 
 func toThreadSummary(t domain.Thread) threadSummaryDTO {

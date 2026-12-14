@@ -34,10 +34,13 @@ type Branch struct {
 
 // Usage 是 Thread 累计用量元数据：输入/输出/缓存命中（Hit）。
 // 累计口径（多轮 tool 迭代累加，重启/重放不丢）；落盘在 Thread 头里，旧盘缺失回 0。
+// LastTPS 是上一次 provider 流的输出生成速度（OutputTokens ÷ 流时长，含首 token 等待），
+// 不是累计平均（累计含工具执行/间隔无意义）；0=未知，旧盘缺失回 0。
 type Usage struct {
 	InputTokens  int
 	OutputTokens int
 	CachedTokens int
+	LastTPS      float64
 }
 
 // Thread 是 Branch 下跑主 agent 的单位。

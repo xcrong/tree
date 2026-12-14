@@ -1,7 +1,7 @@
 // 统一底栏：全宽沉底，左状态右配置（VSCode 式）。
 // 左侧=当前上下文（后端状态圆点 + 模型组合选择 + 底栏容量树），右侧=模型/思考下拉（设置齿轮已搬侧栏品牌行，主题已搬设置通用区）。
 // 容量树来自 GET /api/threads/{id}/context（App 轮询传入，本组件只展示）；树按钮展开就地小面板，
-// 面板上段看上下文构成，下段收累计输入/输出/Hit/缓存率（UsageStats 只搬位置，计算口径不变）。
+// 面板上段看已用/上限/距阈值与消息条数（真值口径，无本地估算拆解），下段收累计输入/输出/Hit/缓存率（UsageStats 只搬位置，计算口径不变）。
 // 空闲 connected 不占文案只留圆点；running/失败/离线等才显示文字，避免文案跳动.
 // 选项全部来自后端 GET /api/providers（每个供应商 × 其有效模型列表，去重合并当前模型置首位；
 // 无档案的供应商仅一项“id / （默认）”），文案格式 `provider / model`；
@@ -51,7 +51,7 @@ export function initTheme(): void {
   }
 }
 
-// 状态栏用量即 Thread 元数据 usage（累计值）：空=未产生用量，展示占位“—”。
+// 状态栏用量即选中项（Thread/SubThread）元数据 usage（累计值）：空=未产生用量，展示占位“—”。
 export type UsageProp = ThreadUsage | null | undefined;
 
 
@@ -107,7 +107,15 @@ function PullIcon() {
   );
 }
 
-export function UsageStats({ usage }: { usage: UsageProp }) {  const { input, output, cached } = normalizeUsage(usage);
+export function UsageStats({
+  usage,
+  isSubThread,
+}: {
+  usage: UsageProp;
+  /** 选中项是否为 SubThread（tooltip 尾缀“存取”分档用）；缺省按 Thread 语境。 */
+  isSubThread?: boolean;
+}) {  const { input, output, cached, tps } = normalizeUsage(usage);
+  const storeText = isSubThread ? "存 SubThread 元数据" : "存 Thread 元数据";
   const noData =
     (input == null && output == null && cached == null) ||
     (input === 0 && output === 0 && (cached == null || cached === 0));
@@ -126,10 +134,14 @@ export function UsageStats({ usage }: { usage: UsageProp }) {  const { input, ou
   // 缓存率 = 命中 / 输入总数；命中为 0 时也显示 0%（Hit 量为 0 时隐藏，但比率仍是 0）。
   const cacheRate = formatCacheRate(cached, input);
   const rateText = cacheRate ? ` / 缓存命中率 ${cacheRate}` : "";
+  // TPS=上轮流输出速度：>=100 取整、<100 保留 1 位小数去尾 0；<=0/缺失整项隐藏（未知不冒充 0）。
+  const showTps = tps != null && tps > 0;
+  const tpsText = showTps ? (tps >= 100 ? `${Math.round(tps)}` : `${Math.round(tps * 10) / 10}`) : null;
+  const tpsTextFull = showTps ? ` / 生成速度 ${tpsText} TPS（上轮输出 ÷ 流时长）` : "";
   const full =
     showHit && input != null
-      ? `输入 ${fresh ?? "—"}（共 ${input}，命中 ${hit} 已排除） / 输出 ${output ?? "—"}${rateText}（累计，存 Thread 元数据）`
-      : `输入 ${fresh ?? input ?? "—"} / 输出 ${output ?? "—"}${showHit ? ` / 缓存命中 ${hit}` : ""}${rateText}（累计，存 Thread 元数据）`;
+      ? `输入 ${fresh ?? "—"}（共 ${input}，命中 ${hit} 已排除） / 输出 ${output ?? "—"}${rateText}${tpsTextFull}（累计，${storeText}）`
+      : `输入 ${fresh ?? input ?? "—"} / 输出 ${output ?? "—"}${showHit ? ` / 缓存命中 ${hit}` : ""}${rateText}${tpsTextFull}（累计，${storeText}）`;
   return (
     <span className="status-item dim usage-stats" title={full} aria-label={full}>
       <span className="usage-item" title={showHit && input != null ? `输入 ${fresh}（共 ${input}，命中 ${hit} 已排除）` : `输入 ${fresh ?? "—"}`}>
@@ -152,55 +164,76 @@ export function UsageStats({ usage }: { usage: UsageProp }) {  const { input, ou
           <span>{cacheRate}</span>
         </span>
       )}
+      {showTps && (
+        <span className="usage-item" title={`生成速度 ${tpsText} TPS（上轮输出 ÷ 流时长，含首 token 等待）`}>
+          <span className="usage-hit">TPS</span>
+          <span>{tpsText}</span>
+        </span>
+      )}
     </span>
   );
 }
 
-// ---- 底栏上下文容量：一棵 12×12 空心树 + 就地小面板（树与面板同一安全岛） ----
-// 构成条只画 system/tools/历史/图片四项，条长按四项之和归一（一眼看占比），
-// 精确 token 数放 title；messages 字段后端有，展示层不单列（已含在历史口径里）。
-const CTX_PARTS = [
-  { key: "system", label: "系统" },
-  { key: "tools", label: "工具" },
-  { key: "history", label: "历史" },
-  { key: "images", label: "图片" },
-] as const;
-
-export function ContextPanel({ ctx, usage, id }: { ctx: ContextInfo | null; usage: UsageProp; id?: string }) {
+// ---- 底栏上下文容量：一棵 16 viewBox 小树 + 就地小面板（树与面板同一安全岛） ----
+// 后端只给真值总量（Used 上轮 InputTokens），不再做本地估算拆解，
+// 故不画构成条；面板上段一条横条同示已用/阈值/上限（抄 Context Window 范式）：
+// 已用段 + 已用到阈值的淡色区 + 阈值刻度，条下左“已用/上限”、右“阈值”，不放百分比。
+export function ContextPanel({
+  ctx,
+  usage,
+  id,
+  isSubThread,
+}: {
+  ctx: ContextInfo | null;
+  usage: UsageProp;
+  id?: string;
+  /** 选中项是否为 SubThread（累计段范围标注用）；缺省按 Thread 语境。 */
+  isSubThread?: boolean;
+}) {
   const used = ctx?.used ?? 0;
   const limit = ctx?.limit ?? 0;
   const threshold = ctx?.threshold ?? 0;
-  const known = limit > 0;
-  const percent = known ? Math.round((used / limit) * 100) : null;
-  // auto-compact 水位：阈值已知才给剩余，透支夹到 0（不让剩余出现负数）。
-  const remaining = threshold > 0 ? Math.max(0, threshold - used) : null;
-  const parts = CTX_PARTS.map((p) => ({ ...p, value: Math.max(0, ctx?.[p.key] ?? 0) }));
-  const total = parts.reduce((sum, p) => sum + p.value, 0);
+  const limitSource = ctx?.limitSource ?? "unknown";
+  // used=0 为首轮前/压缩后清零待下轮的无真值态，不冒充已用 0。
+  const noTruth = used <= 0;
+  // 横条占比一律以 limit 为全长：已用段宽、阈值区宽与刻度位置同源，夹到 100 防脏值溢出。
+  const usedPctOfLimit = !noTruth && limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
+  const thresholdPctOfLimit = threshold > 0 && limit > 0 ? Math.min(100, (threshold / limit) * 100) : 0;
+  const showTick = threshold > 0 && limit > 0;
+  // 已越阈值（下一轮迭代才触发压缩的窗口内）已用段转 warn，与树变色同信号。
+  const overThreshold = !noTruth && threshold > 0 && used >= threshold;
+  const barLabel = noTruth
+    ? `尚无上轮真值，上限 ${limit > 0 ? limit : "未知"}，阈值 ${threshold > 0 ? threshold : "未知"}`
+    : `已用 ${used}，上限 ${limit > 0 ? limit : "未知"}，阈值 ${threshold > 0 ? threshold : "未知"}`;
   return (
     <div id={id} className="ctx-panel" role="group" aria-label="上下文容量详情">
       <div className="ctx-panel-top">
-        <div className="ctx-panel-line strong">已用 {formatCompact(used)} / 上限 {known ? formatCompact(limit) : "未知"} · {percent != null ? `${percent}%` : "—"}</div>
-        <div className="ctx-panel-line" title={threshold > 0 ? `auto-compact 阈值 ${threshold} tokens` : "auto-compact 阈值未知"}>
-          {remaining != null ? `距 auto-compact 还有 ${formatCompact(remaining)}` : "距 auto-compact 阈值未知"}
+        <div className="ctx-window-label">上下文窗口</div>
+        <div className="ctx-bar" role="img" aria-label={barLabel}>
+          <span className="ctx-bar-zone" style={{ width: `${thresholdPctOfLimit}%` }} />
+          <span className={`ctx-bar-used${overThreshold ? " over" : ""}`} style={{ width: `${usedPctOfLimit}%` }} />
+          {showTick ? <span className="ctx-bar-tick" style={{ left: `${thresholdPctOfLimit}%` }} /> : null}
         </div>
-        {!known ? <div className="ctx-panel-line warn">上限未知，按默认估算，不触发压缩保证</div> : null}
-        <div className="ctx-bars">
-          {parts.map((p) => {
-            const share = total > 0 ? Math.round((p.value / total) * 100) : 0;
-            const detail = `${p.label} ${p.value} tokens（占构成 ${share}%）`;
-            return (
-              <div className="ctx-bar-row" key={p.key} title={detail} aria-label={detail}>
-                <span className="ctx-bar-label">{p.label}</span>
-                <span className="ctx-bar-track"><span className="ctx-bar-fill" style={{ width: `${share}%` }} /></span>
-                <span className="ctx-bar-num">{formatCompact(p.value)}</span>
-              </div>
-            );
-          })}
+        <div className="ctx-window-labels">
+          <span className="ctx-window-used">
+            {noTruth
+              ? "尚无上轮真值"
+              : `${formatCompact(used)} / ${limit > 0 ? formatCompact(limit) : "未知"}`}
+          </span>
+          <span title={threshold > 0 ? `auto-compact 阈值 ${threshold} tokens` : "auto-compact 阈值未知"}>
+            {threshold > 0 ? `阈值 ${formatCompact(threshold)}` : "阈值未知"}
+          </span>
         </div>
+        {limitSource === "default" && limit > 0 ? (
+          <div className="ctx-panel-line warn">上限为默认估算值，非模型档案真值</div>
+        ) : null}
+        {limit <= 0 || limitSource === "unknown" ? (
+          <div className="ctx-panel-line warn">上限未知，按默认估算，不触发压缩保证</div>
+        ) : null}
       </div>
       <div className="ctx-panel-bottom">
-        <div className="ctx-panel-line">累计用量（输入已扣 Hit；存 Thread 元数据）</div>
-        <UsageStats usage={usage} />
+        <div className="ctx-panel-line">累计用量</div>
+        <UsageStats usage={usage} isSubThread={isSubThread} />
       </div>
     </div>
   );
@@ -212,7 +245,16 @@ const CTX_TREE_CANOPY =
   "M7 3H9V4H10V5H11V6H12V8H13V10H12V11H11V12H10V13H6V12H5V11H4V10H3V8H4V6H5V5H6V4H7Z";
 const CTX_TREE_TRUNK_OUTLINE = "M7 12H9V14H10V15H6V14H7Z";
 
-export function ContextTree({ ctx, usage }: { ctx: ContextInfo | null; usage: UsageProp }) {
+export function ContextTree({
+  ctx,
+  usage,
+  isSubThread,
+}: {
+  ctx: ContextInfo | null;
+  usage: UsageProp;
+  /** 选中项是否为 SubThread（透传面板累计段范围标注）；缺省按 Thread 语境。 */
+  isSubThread?: boolean;
+}) {
   const idBase = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const clipId = `${idBase}-clip`;
   const panelId = `${idBase}-panel`;
@@ -225,16 +267,36 @@ export function ContextTree({ ctx, usage }: { ctx: ContextInfo | null; usage: Us
 
   const used = ctx?.used ?? 0;
   const limit = ctx?.limit ?? 0;
-  const known = ctx != null && limit > 0 && ctx.used != null;
-  const percent = known ? Math.round((used / limit) * 100) : null;
-  // 空/未知上限置灰；>70% 黄、>90% 红（色值全走 --tree-status-* token）。
-  const level = percent == null ? "unknown" : percent > 90 ? "danger" : percent > 70 ? "warn" : "ok";
+  const threshold = ctx?.threshold ?? 0;
+  const limitSource = ctx?.limitSource ?? "unknown";
+  // used=0 为首轮前/压缩后无真值态：不显示百分比、树置灰（同面板口径）。
+  const noTruth = ctx == null || used <= 0;
+  // 上限真值已知只认模型档案：default 时 limit>0 仍是 200k 兜底估算，不冒充已知。
+  const limitKnown = limit > 0 && limitSource === "profile";
+  // 百分比文字仍为占上限百分比（default 时分母为估算值，title 标注来源）；无真值/上限未知时为 —。
+  const percent = !noTruth && limit > 0 ? Math.round((used / limit) * 100) : null;
+  const thresholdPct = !noTruth && threshold > 0 ? Math.round((used / threshold) * 100) : null;
+  // 变色按已达阈值比例（threshold>0 时），无阈值回落上限口径；四舍五入后 >=70% 触发 warn
+  // （如 209.4k/300k=69.8% 舍入 70%），>90% 危险；色值全走 --tree-status-* token。
+  const ratioPct = threshold > 0 ? thresholdPct : percent;
+  const level = noTruth || ratioPct == null ? "unknown" : ratioPct > 90 ? "danger" : ratioPct >= 70 ? "warn" : "ok";
+  const sourceNote =
+    limitKnown
+      ? "上限来自模型档案"
+      : limitSource === "default" && limit > 0
+        ? "上限为默认估算值，非模型档案真值"
+        : "上限未知";
   const title =
     ctx == null
       ? "暂无上下文数据"
-      : !known
-        ? "未知上限仅估算"
-        : `上下文 ${used} / ${limit}（${percent ?? "—"}%）${pinned ? " · 已钉住，点击收起" : " · 悬停看构成"}`;
+      : noTruth
+        ? `尚无上轮真值 · ${sourceNote}`
+        : `上下文 ${used} / ${limit > 0 ? limit : "未知"}（${percent != null ? `${percent}%` : "—"}）` +
+          (threshold > 0 && thresholdPct != null
+            ? ` · 已达阈值 ${thresholdPct}%（阈值 ${threshold}，距 auto-compact ${Math.max(0, threshold - used)}）`
+            : "") +
+          ` · ${sourceNote}` +
+          (pinned ? " · 已钉住，点击收起" : " · 悬停看详情");
 
   const clearEnter = () => {
     if (enterTimer.current !== undefined) window.clearTimeout(enterTimer.current);
@@ -285,7 +347,8 @@ export function ContextTree({ ctx, usage }: { ctx: ContextInfo | null; usage: Us
   };
 
   const fillPct = percent ?? 0;
-  // clip 矩形按 16 格算（viewBox 16×16），地平线 y15 不进 clip，常驻托底。
+  // clip 按 16 格算（viewBox 16×16），地平线 y15 不进 clip，常驻托底；
+  // clip 形 = 矩形 ∪ 填充面中心椭圆上半（arc 上沿替代直切，填充面有冠弧感而非一刀平）。
   const clipY = 16 - (fillPct * 16) / 100;
   const clipH = (fillPct * 16) / 100;
   return (
@@ -299,15 +362,17 @@ export function ContextTree({ ctx, usage }: { ctx: ContextInfo | null; usage: Us
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         aria-label={title}
-        title={title}
       >
         <span className={`ctx-tree ${level}`} aria-hidden="true">
-          <svg viewBox="0 0 16 16" width="14" height="14" className="ctx-tree-svg">
+          <svg viewBox="0 0 16 16" width="18" height="18" className="ctx-tree-svg">
             <defs>
               <clipPath id={clipId}>
                 <rect x="0" y={clipY} width="16" height={clipH} />
+                <ellipse cx="8" cy={clipY} rx="4.5" ry="1" />
               </clipPath>
             </defs>
+            {/* 冠部淡底常驻：低占用时整树仍读得出形状，不只剩细轮廓 */}
+            <path className="ctx-tree-base" d={CTX_TREE_CANOPY} />
             <g clipPath={`url(#${clipId})`}>
               <path className="ctx-tree-body" d={CTX_TREE_CANOPY} />
               <rect className="ctx-tree-hi" x="5" y="6" width="2" height="1" />
@@ -326,7 +391,7 @@ export function ContextTree({ ctx, usage }: { ctx: ContextInfo | null; usage: Us
         </span>
         <span className={`ctx-tree-pct ${level}`}>{percent != null ? `${percent}%` : "—"}</span>
       </button>
-      {open ? <ContextPanel id={panelId} ctx={ctx} usage={usage} /> : null}
+      {open ? <ContextPanel id={panelId} ctx={ctx} usage={usage} isSubThread={isSubThread} /> : null}
     </span>
   );
 }
@@ -506,6 +571,7 @@ export default function StatusBar({
   onChange,
   providers,
   disabled,
+  isSubThread,
   disabledHint,
   workdir,
   canStop,
@@ -530,6 +596,8 @@ export default function StatusBar({
   onChange: (s: StatusInfo) => void;
   providers?: ProviderInfo[];
   disabled?: boolean;
+  /** 选中项是否为 SubThread，累计段范围标注用，与 disabled 无关；缺省按 Thread 语境。 */
+  isSubThread?: boolean;
   disabledHint?: string;
   /** 当前 Thread 工作区路径（选中 Thread 的 workspaces[0].Path），空则不展示。 */
   workdir?: string;
@@ -673,7 +741,7 @@ export default function StatusBar({
           </span>
         ) : null}
         <GitStatus git={git} busy={gitBusy} notice={gitNotice} onGitAction={onGitAction} onOpenDiff={onOpenDiff} />
-        <ContextTree ctx={context ?? null} usage={usage} />
+        <ContextTree ctx={context ?? null} usage={usage} isSubThread={isSubThread} />
       </div>
       <div className="status-right">
         <label className="status-item" title={disabled ? (disabledHint || "SubThread 模型请在设置的「子线程默认」配") : "供应商 / 模型（主模型，SubThread 在设置的「子线程默认」配）"}>

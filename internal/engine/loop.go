@@ -789,8 +789,9 @@ func (e *Engine) setStatus(id string, s domain.Status) {
 
 // addUsage 累计用量进 Thread/SubThread 元数据并落盘（多轮 tool 迭代累加）。
 // prov.Stream 回调里调（此时未持 e.mu，加锁安全）；失败只 warn 不影响主流程。
-// Usage 累加存累计；LastInputTokens 覆盖存当前窗口真值（容量树 Used 与 compact 阈值即读此）。
-func (e *Engine) addUsage(id string, u providers.Usage) {
+// Usage 累加存累计；LastInputTokens 覆盖存当前窗口真值（容量树 Used 与 compact 阈值即读此）；
+// LastTPS 覆盖为本次流的输出生成速度（elapsed=调用方自 provStart 的流时长），无输出或无时长不更新。
+func (e *Engine) addUsage(id string, u providers.Usage, elapsed time.Duration) {
 	if u.InputTokens == 0 && u.OutputTokens == 0 && u.CachedTokens == 0 {
 		return
 	}
@@ -803,6 +804,9 @@ func (e *Engine) addUsage(id string, u providers.Usage) {
 		if u.InputTokens > 0 {
 			t.LastInputTokens = u.InputTokens
 		}
+		if elapsed > 0 && u.OutputTokens > 0 {
+			t.Usage.LastTPS = float64(u.OutputTokens) / elapsed.Seconds()
+		}
 		e.saveThreadLocked(t)
 		return
 	}
@@ -812,6 +816,9 @@ func (e *Engine) addUsage(id string, u providers.Usage) {
 		s.Usage.CachedTokens += u.CachedTokens
 		if u.InputTokens > 0 {
 			s.LastInputTokens = u.InputTokens
+		}
+		if elapsed > 0 && u.OutputTokens > 0 {
+			s.Usage.LastTPS = float64(u.OutputTokens) / elapsed.Seconds()
 		}
 		e.saveSubThreadLocked(s)
 	}
