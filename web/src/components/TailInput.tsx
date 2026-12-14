@@ -15,6 +15,7 @@ import { attachmentUrl, listCommands, saveThreadDraft, uploadAttachment, type Pr
 import type { CommandInfo } from "../types";
 import { log } from "../log";
 import { createSequencedSaver, hasBlocks, isThreadGoneError, paragraphText, tailDrafts, type Doc, type DocNode } from "./tailDrafts";
+import { ImageLightbox } from "./ImageLightbox";
 
 // 尾部输入块：真多块文档（Notion 式），消息流的最后一个可编辑块。
 // 段落与图片节点混排：图片是块节点（inline:false），粘贴/拖拽只拦图片文件
@@ -114,9 +115,12 @@ function TailImageView(props: NodeViewProps) {
   const uploading = !!node.attrs.uploading;
   const error = (node.attrs.error as string | null) ?? null;
   const pid = node.attrs.pid as number | null;
+  const [previewOpen, setPreviewOpen] = useState(false);
   return (
     <NodeViewWrapper className={error ? "tail-image-block tail-image-block-error" : "tail-image-block"}>
       <img src={src} alt={alt || "粘贴图片"} draggable={false} />
+      {/* 单击图片是编辑器选中语义，放大只走显式按钮，不抢选中/删除流。 */}
+      {previewOpen && src && <ImageLightbox src={src} alt={alt || "粘贴图片"} onClose={() => setPreviewOpen(false)} />}
       {uploading && <span className="tail-image-mask">上传中…</span>}
       {error && (
         <span className="tail-image-actions">
@@ -135,15 +139,28 @@ function TailImageView(props: NodeViewProps) {
           </button>
         </span>
       )}
-      {!uploading && !error && (
-        <button
-          className="tail-image-remove"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => deleteNode()}
-          title="删除"
-        >
-          ×
-        </button>
+      {!uploading && !error && src && (
+        <>
+          <button
+            className="tail-image-remove tail-image-zoom"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setPreviewOpen(true)}
+            title="放大查看"
+            aria-label="放大查看图片"
+          >
+            <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+              <path d="M9.5 3H3v6.5M6.5 13H13V6.5M3 3l4 4M13 13l-4-4" />
+            </svg>
+          </button>
+          <button
+            className="tail-image-remove"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => deleteNode()}
+            title="删除"
+          >
+            ×
+          </button>
+        </>
       )}
     </NodeViewWrapper>
   );

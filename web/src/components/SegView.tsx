@@ -11,6 +11,7 @@ import { log } from "../log";
 import { CompactHistoryCard, RunGroupView, UserTextBlock, formatMsgTime } from "./BlockPieces";
 import { ThreadIcon } from "./ThreadIcon";
 import { MemoMarkdown } from "./markdownParts";
+import { ZoomableImage } from "./ImageLightbox";
 import { rememberEntryCard } from "../hooks/useScrollMemory";
 
 // 可展开卡共用正文：全文 pre-wrap + 限高滚动（样式 .card-expand-body），
@@ -268,7 +269,7 @@ export function SegView({
               const alt = (b.Text || attId).trim() || attId;
               return (
                 <div className="user-images" key={userBlockKeys[bi]}>
-                  <img className="user-thumb" src={src} alt={alt} loading="lazy" />
+                  <ZoomableImage className="user-thumb" src={src} alt={alt} loading="lazy" />
                 </div>
               );
             }
