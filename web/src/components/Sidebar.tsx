@@ -38,9 +38,8 @@ interface Props {
   onDelete: (id: string) => void;
   onDeleteBranch: (id: string) => void;
   onArchive: (id: string, archived: boolean) => void;
-  showArchived: boolean;
-  onToggleArchived: () => void;
-  archivedCount: number;
+  /** 已归档份（App 经 partitionArchived 派生）；活跃 threads 恒不含归档。 */
+  archivedThreads: Thread[];
 }
 
 const COLLAPSED_KEY = "tree.threads.collapsed";
@@ -154,9 +153,7 @@ export default memo(function Sidebar({
   onDelete,
   onDeleteBranch,
   onArchive,
-  showArchived,
-  onToggleArchived,
-  archivedCount,
+  archivedThreads,
   onToggleSidebar,
   onOpenSettings,
   hasUpdate = false,
@@ -169,10 +166,13 @@ export default memo(function Sidebar({
   // 复用 Settings 的 btn-danger armed + btn-ghost 取消，不新起样式。
   // arm 态带快照（选中 + threads/branches 引用）：切选中/列表刷新即渲染期派生失效，
   // 不再用 effect 同步清零（set-state-in-effect）；过期快照读出来就是 null。
-  const [armed, setArmed] = useState<{ id: string | null; sel: string; threads: Thread[]; branches: Branch[] } | null>(null);
+  const [armed, setArmed] = useState<{ id: string | null; sel: string; threads: Thread[]; branches: Branch[]; allThreads?: Thread[] } | null>(null);
   const armedId =
-    armed && armed.sel === selectedThreadId && armed.threads === threads && armed.branches === branches ? armed.id : null;
-  const arm = (id: string) => setArmed({ id, sel: selectedThreadId, threads, branches });
+    armed && armed.sel === selectedThreadId && armed.threads === threads && armed.branches === branches && armed.allThreads === allThreads ? armed.id : null;
+  const arm = (id: string) => setArmed({ id, sel: selectedThreadId, threads, branches, allThreads });
+  // 归档分区开合仅会话内存；分支组收起同理，空集=全展开。
+  const [archivedOpen, setArchivedOpen] = useState(false);
+  const [archivedCollapsedBranches, setArchivedCollapsedBranches] = useState<Set<string>>(new Set());
   // 顶栏搜索：按标题过滤 Branch/Thread，只作用于已加载数据，不触发 fan-out。
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -276,6 +276,16 @@ export default memo(function Sidebar({
     return m;
   }, [threads]);
 
+  const archivedByBranch = useMemo(() => {
+    const m = new Map<string, Thread[]>();
+    for (const t of archivedThreads) {
+      const arr = m.get(t.branchId) ?? [];
+      arr.push(t);
+      m.set(t.branchId, arr);
+    }
+    return m;
+  }, [archivedThreads]);
+
   // 搜索只看已加载数据：Branch 名/路径/Thread 标题命中即留，不触发 fan-out；
   // 有 query 时命中Branch强制展开。
   const q = query.trim().toLowerCase();
@@ -291,14 +301,31 @@ export default memo(function Sidebar({
     }
     return m;
   }, [threads, searching, q]);
+  const filteredArchivedByBranch = useMemo(() => {
+    if (!searching) return null;
+    const m = new Map<string, Thread[]>();
+    for (const t of archivedThreads) {
+      if (!(t.title || t.id).toLowerCase().includes(q)) continue;
+      const arr = m.get(t.branchId) ?? [];
+      arr.push(t);
+      m.set(t.branchId, arr);
+    }
+    return m;
+  }, [archivedThreads, searching, q]);
   const visibleBranches = searching
     ? branches.filter(
         (b) =>
           (b.title || b.id).toLowerCase().includes(q) ||
           branchPath(b).toLowerCase().includes(q) ||
-          (filteredByBranch?.has(b.id) ?? false),
+          (filteredByBranch?.has(b.id) ?? false) ||
+          (filteredArchivedByBranch?.has(b.id) ?? false),
       )
     : branches;
+  // 强制展开派生（渲染期，不回写状态）：搜索有归档命中或选中归档项时分区必开。
+  const effectiveArchivedOpen =
+    archivedOpen ||
+    (searching && (filteredArchivedByBranch?.size ?? 0) > 0) ||
+    archivedThreads.some((t) => t.id === selectedThreadId);
 
   // 单Branch 内分组：顶层 Thread 保持原顺序；父→子表新的在上（输入为旧→新，展示时反转）。
   const groupKids = (list: Thread[]) => {
@@ -315,7 +342,36 @@ export default memo(function Sidebar({
     return { byParent, topLevel };
   };
 
-  const renderNode = (t: Thread, byParent: Map<string, Thread[]>): JSX.Element => {
+  // 分区内取消归档先保证活跃树可见：展开所属 Branch 并摘除自身/祖先折叠，否则行落到收起子树里看不见。
+  const handleArchivedRowArchive = (t: Thread, archived: boolean) => {
+    if (!archived) {
+      if (!openBranchIds.includes(t.branchId)) onToggleBranch(t.branchId);
+      const source = allThreads ?? threads;
+      const byId = new Map(source.map((x) => [x.id, x]));
+      const seen = new Set<string>();
+      let cur: Thread | undefined = t;
+      const toRemove = new Set<string>();
+      while (cur && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        toRemove.add(cur.id);
+        cur = cur.parentThreadId ? byId.get(cur.parentThreadId) : undefined;
+      }
+      setCollapsed((prev) => {
+        if (![...toRemove].some((id) => prev.has(id))) return prev;
+        const next = new Set(prev);
+        for (const id of toRemove) next.delete(id);
+        try {
+          localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
+        } catch (e) {
+          log.warn("sidebar.collapsed_save_failed", "取消归档摘折叠态持久化失败，不影响本次取消", e);
+        }
+        return next;
+      });
+    }
+    onArchive(t.id, archived);
+  };
+
+  const renderNode = (t: Thread, byParent: Map<string, Thread[]>, parentHint?: string, inArchivedPanel?: boolean): JSX.Element => {
     const kids = byParent.get(t.id) ?? [];
     const isCollapsed = collapsed.has(t.id);
     const archived = t.status === "archived";
@@ -350,6 +406,7 @@ export default memo(function Sidebar({
               <ThreadIcon status={t.status} />
             </span>
             <span className="node-title">{t.title || t.id}</span>
+            {parentHint && <span className="child-count">父：{parentHint}</span>}
             {/* 行元信息：SubThread聚合（折叠/展开都显示，保证折叠时也看得到子树规模） */}
             {kids.length > 0 && (
               <span className="child-count">
@@ -409,7 +466,7 @@ export default memo(function Sidebar({
                 className="icon-btn status-icon-btn"
                 title={archived ? "取消归档" : "归档"}
                 aria-label={archived ? "取消归档" : "归档"}
-                onClick={() => onArchive(t.id, !archived)}
+                onClick={() => (inArchivedPanel ? handleArchivedRowArchive(t, !archived) : onArchive(t.id, !archived))}
               >
                 <ArchiveIcon />
               </button>
@@ -426,7 +483,7 @@ export default memo(function Sidebar({
           </span>
         </div>
         {kids.length > 0 && !isCollapsed && (
-          <div className="tree-children">{kids.map((k) => renderNode(k, byParent))}</div>
+          <div className="tree-children">{kids.map((k) => renderNode(k, byParent, undefined, inArchivedPanel))}</div>
         )}
       </div>
     );
@@ -523,7 +580,7 @@ export default memo(function Sidebar({
         {isOpen && (
           <div className="tree-children">
             {branchTop.map((t) => renderNode(t, branchParents))}
-            {branchTop.length === 0 && (
+            {branchTop.length === 0 && !(searching && filteredArchivedByBranch?.has(b.id)) && (
               <div className="empty">
                 空 Branch，
                 <button className="link" onClick={() => onCreateThread(b.id)}>
@@ -643,12 +700,63 @@ export default memo(function Sidebar({
           </div>
         )}
       </div>
-      <div className="sidebar-foot">
-        <button className="link" onClick={onToggleArchived}>
-          {showArchived ? "隐藏已归档" : `已归档${archivedCount > 0 ? ` (${archivedCount})` : ""}`}
-        </button>
-        <span className="sidebar-foot-count">{threads.length} 个 Thread</span>
-      </div>
+      <section className="archived-panel">
+        <div className="archived-panel-head">
+          <button
+            className={`chev${effectiveArchivedOpen ? " open" : ""}`}
+            aria-expanded={effectiveArchivedOpen}
+            disabled={archivedThreads.length === 0}
+            title="已归档（仅含已加载 Branch）"
+            aria-label="已归档"
+            onClick={() => setArchivedOpen((v) => !v)}
+          >
+            ›
+          </button>
+          <span title="已归档（仅含已加载 Branch）">已归档 ({archivedThreads.length})</span>
+          {/* threads 现恒为活跃份（App partitionArchived 派生），与归档计数同一行展示。 */}
+          <span className="sidebar-foot-count">{threads.length} 个 Thread</span>
+        </div>
+        {effectiveArchivedOpen && archivedThreads.length > 0 && (
+          <div className="archived-panel-body">
+            {branches.map((b) => {
+              const list = (searching ? filteredArchivedByBranch?.get(b.id) : archivedByBranch.get(b.id)) ?? [];
+              if (list.length === 0) return null;
+              const groupCollapsed = archivedCollapsedBranches.has(b.id);
+              const { byParent: archivedParents, topLevel: archivedTop } = groupKids(list);
+              const groupIds = new Set(list.map((t) => t.id));
+              const parentHintFor = (t: Thread): string | undefined => {
+                if (!t.parentThreadId || groupIds.has(t.parentThreadId)) return undefined;
+                const parent = (allThreads ?? threads).find((x) => x.id === t.parentThreadId);
+                return parent ? parent.title || parent.id : undefined;
+              };
+              return (
+                <div key={b.id}>
+                  <div
+                    className="archived-branch-head"
+                    title={branchPath(b)}
+                    onClick={() =>
+                      setArchivedCollapsedBranches((prev) => {
+                        const next = new Set(prev);
+                        if (prev.has(b.id)) next.delete(b.id);
+                        else next.add(b.id);
+                        return next;
+                      })
+                    }
+                  >
+                    <span className="node-title">{b.title || b.id}</span>
+                    <span className="child-count">{list.length}</span>
+                  </div>
+                  {!groupCollapsed && (
+                    <div className="tree-children">
+                      {archivedTop.map((t) => renderNode(t, archivedParents, parentHintFor(t), true))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
       {sidebarOpen && (
         <div
           className="sidebar-resizer"

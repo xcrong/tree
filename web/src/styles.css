@@ -36,7 +36,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .app.collapsed { grid-template-columns: 48px 1fr var(--panel-track); }
 /* 右侧终端面板占第三列（宽屏限定见下方 terminal 段的 media）：只把第三列从 0 伸到面板宽，底栏 1/-1 自动全宽 */
 .app.panel-open { --panel-track: var(--tree-panel-width, 440px); }
-.app.collapsed .brand-row, .app.collapsed .brand-search, .app.collapsed .sidebar-new, .app.collapsed .tree, .app.collapsed .sidebar-foot { display: none; }
+.app.collapsed .brand-row, .app.collapsed .brand-search, .app.collapsed .sidebar-new, .app.collapsed .tree, .app.collapsed .archived-panel { display: none; }
 .app.collapsed .sidebar { align-items: center; padding-top: var(--tree-space-3); }
 .sidebar-rail { display: none; background: none; border: none; border-radius: 0; padding: var(--tree-space-1); cursor: pointer; }
 .app.collapsed .sidebar-rail { display: inline-flex; }
@@ -48,10 +48,14 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .tree { flex: 1; overflow-y: auto; padding: var(--tree-space-2); display: flex; flex-direction: column; gap: var(--tree-space-1); }
 /* Branch 图标位：只负责对齐，草方块（12×9 地块）由 PixelBlock.GrassBlock 出 */
 .branch-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
-/* 侧栏底部：只放过滤类操作（已归档切换 + 计数）；设置入口在品牌行，主题在设置通用区。 */
-.sidebar-foot { border-top: 1px solid var(--tree-border); padding: var(--tree-space-2) var(--tree-space-4); display: flex; align-items: center; gap: var(--tree-space-2); }
-.sidebar-foot .link { font-size: var(--tree-font-xs); }
+/* 归档头右侧活跃计数：margin-left auto 靠右，与左侧「已归档 (N)」同一行。 */
 .sidebar-foot-count { margin-left: auto; font-size: var(--tree-font-2xs); color: var(--tree-text-dim); white-space: nowrap; }
+/* 已归档分区：独立于活跃树的数据派生分区，只读分组头 + 复用树行渲染；同底色方角。 */
+.archived-panel { border-top: 1px solid var(--tree-border); background: var(--tree-bg-panel); display: flex; flex-direction: column; }
+.archived-panel-head { display: flex; align-items: center; gap: var(--tree-space-1); border-radius: 0; padding: var(--tree-space-1) var(--tree-space-2); font-size: var(--tree-font-sm); color: var(--tree-text-primary); }
+.archived-panel-body { max-height: min(38vh, 320px); overflow-y: auto; padding: var(--tree-space-2); display: flex; flex-direction: column; gap: var(--tree-space-1); }
+.archived-branch-head { display: flex; align-items: center; gap: var(--tree-space-1); font-size: var(--tree-font-2xs); color: var(--tree-text-dim); padding: 3px 6px; cursor: pointer; }
+.archived-branch-head:hover { background: var(--tree-bg-hover); }
 .tree-children { margin-left: 19px; margin-top: var(--tree-space-1); border-left: 1px solid var(--tree-border); padding-left: var(--tree-space-1); display: flex; flex-direction: column; gap: 2px; }
 /* 分界线：侧栏/底栏的操作件走方角像素语言，中央文档与弹窗容器保持柔角（勿一刀切全站砍圆角）。 */
 .tree-row { display: flex; align-items: center; gap: var(--tree-space-1); border-left: 2px solid transparent; border-radius: 0; padding-right: var(--tree-space-1); }
@@ -789,6 +793,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
   .git-status { max-width: 34vw; }
   .ctx-panel { width: min(320px, calc(100vw - 24px)); max-width: calc(100vw - 24px); }
   .dialog { max-height: calc(100dvh - var(--tree-space-4)); }
+  .archived-panel-body { max-height: min(38dvh, 320px); }
 }
 /* 触屏：行操作常显、热区放大（桌面 hover 规则不动）。 */
 @media (max-width: 768px) and (hover: none) {
@@ -801,5 +806,6 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
   .ctx-tree-btn { min-height: 40px; }
   .parent-thread-back { min-height: 40px; }
   .card-expand-head, .card-open-btn { min-height: 40px; }
+  .archived-panel-head { min-height: 44px; }
   .card-expand-toggle { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
 }

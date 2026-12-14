@@ -37,7 +37,7 @@ import {
   toErrorMessage,
   type PromptBlock,
 } from "./api/client";
-import { applyResidentLimit, collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDelete, replaceThread, stripThread, upsertThread } from "./api/threads";
+import { applyResidentLimit, collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDelete, partitionArchived, replaceThread, stripThread, upsertThread } from "./api/threads";
 import { log } from "./log";
 import { useLiveFeed } from "./hooks/useLiveFeed";
 import { useRightPanelMount, useWideScreen } from "./hooks/useRightPanelMount";
@@ -208,7 +208,6 @@ export default function App() {
   }, []);
   const [online, setOnline] = useState(false);
   const [sending, setSending] = useState(false);
-  const [showArchived, setShowArchived] = useState(false);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [defaults, setDefaults] = useState<DefaultsInfo | null>(null);
   // backend 瞬时文案独立状态；provider/model/effort 由下方直派生，不再混写同一对象。
@@ -304,7 +303,6 @@ export default function App() {
   // branch.deleted 跨端同步由 useLiveFeed 摘 Branch + 摘其下 Thread（各 Thread thread.deleted 先行）。
   const { liveMap, setLiveMap } = useLiveFeed({
     online,
-    showArchived,
     threads,
     setThreads,
     setSelectedThreadId,
@@ -508,12 +506,8 @@ export default function App() {
     };
   }, []);
 
-  const visibleThreads = useMemo(
-    () => (showArchived ? threads : threads.filter((t) => t.status !== "archived")),
-    [threads, showArchived],
-  );
-  const archivedCount = useMemo(
-    () => threads.filter((t) => t.status === "archived").length,
+  const { active: activeThreads, archived: archivedThreads } = useMemo(
+    () => partitionArchived(threads),
     [threads],
   );
 
@@ -532,12 +526,10 @@ export default function App() {
   const childrenThreads = useMemo(
     () =>
       threads
-        .filter(
-          (t) => t.parentThreadId === selectedThreadId && (showArchived || t.status !== "archived"),
-        )
+        .filter((t) => t.parentThreadId === selectedThreadId && t.status !== "archived")
         .slice()
         .reverse(),
-    [threads, selectedThreadId, showArchived],
+    [threads, selectedThreadId],
   );
   // SubThread 的父 Thread（同 Branch 摘要必在并集内；缺失=孤儿/未加载，快捷入口不渲染死链）。
   const parentThread = useMemo(
@@ -707,11 +699,12 @@ export default function App() {
       setThreads(next);
       if (drop.has(selectedThreadId)) {
         // 焦点落到展示序里紧挨着上面的存活项（删首个则取下面），不再跳首个。
-        const order = displayOrder(branches, threads, showArchived);
-        setSelectedThreadId(neighborAfterDelete(order, drop, id));
+        // 归档区删除选中归档项：该项不在活跃序内 neighbor 为空，回落活跃序首项。
+        const order = displayOrder(branches, threads);
+        setSelectedThreadId(neighborAfterDelete(order, drop, id) || order[0]?.id || "");
       }
     },
-    [threads, selectedThreadId, showArchived, branches, removeThreadTabs],
+    [threads, selectedThreadId, branches, removeThreadTabs],
   );
 
   // 删 Branch 已是 Sidebar 行内两步确认，此处直接执行；
@@ -739,12 +732,12 @@ export default function App() {
       removeThreadTabs(drop);
       // 选中落到被删 Branch时切到展示序首个存活项，无存活即清空。
       if (drop.has(selectedThreadId)) {
-        const order = displayOrder(nextBranches, nextThreads, showArchived);
+        const order = displayOrder(nextBranches, nextThreads);
         setSelectedThreadId(order[0]?.id ?? "");
       }
       setBackendText("connected（/api）");
     },
-    [branches, threads, selectedThreadId, showArchived, removeThreadTabs],
+    [branches, threads, selectedThreadId, removeThreadTabs],
   );
 
   const handleArchive = useCallback(
@@ -756,11 +749,14 @@ export default function App() {
         setBackendText(`${archived ? "归档" : "取消归档"}失败，见控制台`);
         return;
       }
-      setThreads((prev) =>
-        prev.map((t) =>
-          t.id === id ? { ...t, status: archived ? ("archived" as const) : ("pending" as const) } : t,
-        ),
-      );
+      // 与后端同口径：顶层目标整棵子树翻转，SubThread 目标单条翻转。
+      setThreads((prev) => {
+        const target = prev.find((t) => t.id === id);
+        const subtree = target && !target.parentThreadId ? collectSubtreeIds(prev, id) : new Set([id]);
+        return prev.map((t) =>
+          subtree.has(t.id) ? { ...t, status: archived ? ("archived" as const) : ("pending" as const) } : t,
+        );
+      });
       getThread(id)
         .then((full) =>
           setThreads((prev) => {
@@ -772,13 +768,13 @@ export default function App() {
           }),
         )
         .catch((e) => log.warn("app.archive_refetch_failed", `归档后补拉失败 id=${id}`, e));
-      if (archived && !showArchived && selectedThreadId === id) {
+      if (archived && selectedThreadId === id) {
         // 归档后该 Thread 从展示序消失：与 handleDelete 同口径，焦点落到展示序里紧挨着上面的存活项（无上面则取下面）。
-        const order = displayOrder(branches, threads, showArchived);
+        const order = displayOrder(branches, threads);
         setSelectedThreadId(neighborAfterDelete(order, new Set([id]), id));
       }
     },
-    [branches, threads, selectedThreadId, showArchived],
+    [branches, threads, selectedThreadId],
   );
 
   // 状态栏=主模型（只改 Thread 显式）：子选中禁用。
@@ -1008,7 +1004,6 @@ export default function App() {
   const handleSidebarDelete = useCallback((id: string) => { void handleDelete(id); }, [handleDelete]);
   const handleSidebarDeleteBranch = useCallback((id: string) => { void handleDeleteBranch(id); }, [handleDeleteBranch]);
   const handleSidebarArchive = useCallback((id: string, archived: boolean) => { void handleArchive(id, archived); }, [handleArchive]);
-  const handleSidebarToggleArchived = useCallback(() => setShowArchived((v) => !v), []);
   // 新建聚焦消费：TailInput 聚焦一次即清，免得切走再回来又抢焦点。
   const handleFocusConsumed = useCallback(() => setPendingFocusThreadId(null), []);
   // StatusBar 当前非 memo，也一并稳定引用：避免日后包 memo 时再被 inline 击穿。
@@ -1033,7 +1028,7 @@ export default function App() {
     >
       <Sidebar
         branches={branches}
-        threads={visibleThreads}
+        threads={activeThreads}
         allThreads={threads}
         selectedBranchId={activeBranch?.id ?? ""}
         selectedThreadId={selectedThreadId}
@@ -1052,9 +1047,7 @@ export default function App() {
         onDelete={handleSidebarDelete}
         onDeleteBranch={handleSidebarDeleteBranch}
         onArchive={handleSidebarArchive}
-        showArchived={showArchived}
-        onToggleArchived={handleSidebarToggleArchived}
-        archivedCount={archivedCount}
+        archivedThreads={archivedThreads}
       />
       {sidebarOpen && (
         <button

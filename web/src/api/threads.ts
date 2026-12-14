@@ -41,10 +41,23 @@ export async function loadBranchFullThreads(branch: Branch | undefined): Promise
   return listBranchThreads(branch.id);
 }
 
-// 展示顺序：Branch 序 → Branch 内顶层（数组序）→ 其子（新的在上，与 Sidebar 渲染一致）。
+// 归档分区：按 status 分组保持原序。活跃面恒吃 active 份、归档分区吃 archived 份，
+// 靠数据派生隔离而非渲染过滤，活跃面构造上永不含归档。
+export function partitionArchived(list: Thread[]): { active: Thread[]; archived: Thread[] } {
+  const active: Thread[] = [];
+  const archived: Thread[] = [];
+  for (const t of list) {
+    if (t.status === "archived") archived.push(t);
+    else active.push(t);
+  }
+  return { active, archived };
+}
+
+// 展示顺序：Branch 序 → Branch 内顶层（数组序）→ 递归 DFS 其子（新的在上，与 Sidebar 渲染一致），
+// 孙层及更深同样跟随；归档项无条件过滤（活跃面只吃 active 份）。
 // 删除后找“紧挨着上面”以此为准，不按 threads 数组裸序（跨 Branch追加会乱序）。
-export function displayOrder(branches: Branch[], threads: Thread[], showArchived: boolean): Thread[] {
-  const vis = showArchived ? threads : threads.filter((t) => t.status !== "archived");
+export function displayOrder(branches: Branch[], threads: Thread[]): Thread[] {
+  const vis = threads.filter((t) => t.status !== "archived");
   const byId = new Map(vis.map((t) => [t.id, t]));
   const kids = new Map<string, Thread[]>();
   for (const t of vis) {
@@ -55,12 +68,18 @@ export function displayOrder(branches: Branch[], threads: Thread[], showArchived
     }
   }
   const out: Thread[] = [];
+  const visited = new Set<string>();
+  const visit = (t: Thread) => {
+    if (visited.has(t.id)) return;
+    visited.add(t.id);
+    out.push(t);
+    for (const k of [...(kids.get(t.id) ?? [])].reverse()) visit(k);
+  };
   for (const b of branches) {
     for (const t of vis) {
       if (t.branchId !== b.id) continue;
       if (t.parentThreadId && byId.has(t.parentThreadId)) continue;
-      out.push(t);
-      for (const k of [...(kids.get(t.id) ?? [])].reverse()) out.push(k);
+      visit(t);
     }
   }
   return out;

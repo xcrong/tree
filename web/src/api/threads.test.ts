@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Branch, Thread } from "../types";
-import { applyResidentLimit, displayOrder, neighborAfterDelete, stripThread, upsertThread } from "./threads";
+import { applyResidentLimit, displayOrder, neighborAfterDelete, partitionArchived, stripThread, upsertThread } from "./threads";
 
 function thread(id: string, opts?: Partial<Thread>): Thread {
   return {
@@ -85,17 +85,17 @@ describe("displayOrder", () => {
     const kid = thread("th_3", { branchId: "br_1", parentThreadId: "th_1" });
     const other = thread("th_2", { branchId: "br_2" });
     // 数组序打乱，展示序应按Branch排、子随父
-    expect(displayOrder(branches, [other, kid, parent], true).map((t) => t.id)).toEqual([
+    expect(displayOrder(branches, [other, kid, parent]).map((t) => t.id)).toEqual([
       "th_1",
       "th_3",
       "th_2",
     ]);
   });
 
-  test("不看归档时过滤归档项", () => {
+  test("归档项无条件过滤", () => {
     const branches = [branch("br_1")];
     const list = [thread("th_1"), thread("th_2", { status: "archived" })];
-    expect(displayOrder(branches, list, false).map((t) => t.id)).toEqual(["th_1"]);
+    expect(displayOrder(branches, list).map((t) => t.id)).toEqual(["th_1"]);
   });
 
   test("多个 SubThread 新的在上", () => {
@@ -104,11 +104,49 @@ describe("displayOrder", () => {
     const oldKid = thread("th_3", { branchId: "br_1", parentThreadId: "th_1" });
     const newKid = thread("th_4", { branchId: "br_1", parentThreadId: "th_1" });
     // 输入为旧→新（后端 Children append 序），展示应为新→旧
-    expect(displayOrder(branches, [parent, oldKid, newKid], true).map((t) => t.id)).toEqual([
+    expect(displayOrder(branches, [parent, oldKid, newKid]).map((t) => t.id)).toEqual([
       "th_1",
       "th_4",
       "th_3",
     ]);
+  });
+
+  test("父→子→孙三级 DFS，孙在序内", () => {
+    const branches = [branch("br_1")];
+    const parent = thread("th_1", { branchId: "br_1" });
+    const kid = thread("th_2", { branchId: "br_1", parentThreadId: "th_1" });
+    const grandkid = thread("th_3", { branchId: "br_1", parentThreadId: "th_2" });
+    expect(displayOrder(branches, [grandkid, kid, parent]).map((t) => t.id)).toEqual([
+      "th_1",
+      "th_2",
+      "th_3",
+    ]);
+  });
+});
+
+describe("partitionArchived", () => {
+  test("按 status 拆活跃/归档，保持原序", () => {
+    const list = [
+      thread("th_1"),
+      thread("th_2", { status: "archived" }),
+      thread("th_3"),
+      thread("th_4", { status: "archived" }),
+    ];
+    const { active, archived } = partitionArchived(list);
+    expect(active.map((t) => t.id)).toEqual(["th_1", "th_3"]);
+    expect(archived.map((t) => t.id)).toEqual(["th_2", "th_4"]);
+  });
+
+  test("归档父+活跃子按各自 status 拆到两份", () => {
+    const parent = thread("th_1", { status: "archived" });
+    const kid = thread("th_2", { parentThreadId: "th_1" });
+    const { active, archived } = partitionArchived([parent, kid]);
+    expect(active.map((t) => t.id)).toEqual(["th_2"]);
+    expect(archived.map((t) => t.id)).toEqual(["th_1"]);
+  });
+
+  test("空列表回两空数组", () => {
+    expect(partitionArchived([])).toEqual({ active: [], archived: [] });
   });
 });
 

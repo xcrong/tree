@@ -81,7 +81,6 @@ function parseToolFinishedPayload(payload: unknown): IncrementalPayload | null {
 //   状态栏直接读选中 Thread.usage，不再走瞬时 status 字符串。
 export function useLiveFeed({
   online,
-  showArchived,
   threads,
   setThreads,
   setSelectedThreadId,
@@ -91,7 +90,6 @@ export function useLiveFeed({
   onThreadGone,
 }: {
   online: boolean;
-  showArchived: boolean;
   threads: Thread[];
   setThreads: React.Dispatch<React.SetStateAction<Thread[]>>;
   setSelectedThreadId: React.Dispatch<React.SetStateAction<string>>;
@@ -105,17 +103,11 @@ export function useLiveFeed({
   // threads 快照 + 已确认长度：事件回调内同步读最新，不触发重订阅。
   // lenRef 优先（增量命中后同步更新，覆盖 render 滞后）；缺失回 threadsRef 全量长度。
   const threadsRef = useRef(threads);
-  // showArchived 只影响归档事件的选中态处理：走 ref 读最新，不进订阅 effect 依赖，
-  // 否则切视图会拆 SSE 并把在飞的终态重试定时器一并清掉。
-  const showArchivedRef = useRef(showArchived);
   // ref 只在 commit 后同步（render 期写 ref 会被 react/refs 拦）；SSE 回调都在 commit 后触发，
   // 且本同步必须跑在订阅 effect 之前，声明顺序即保证。
   useEffect(() => {
     threadsRef.current = threads;
   }, [threads]);
-  useEffect(() => {
-    showArchivedRef.current = showArchived;
-  }, [showArchived]);
   const lenRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
@@ -301,7 +293,9 @@ export function useLiveFeed({
                   : x,
               ),
             );
-            if (archived && !showArchivedRef.current) {
+            // 与本地归档邻位落点不一致是既有行为（本地走 neighbor，这里清空），
+            // 本次只去开关耦合，不统一，列规划项。
+            if (archived) {
               setSelectedThreadId((prev) => (prev === ev.threadId ? "" : prev));
             }
           }
