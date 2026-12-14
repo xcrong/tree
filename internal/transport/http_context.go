@@ -17,8 +17,8 @@ type contextDTO struct {
 	ProviderID  string `json:"providerId"`
 }
 
-// threadContext 返回该会话的上下文用量：used=system+tools+history（含 images），
-// images 仅作 history 子项展示；不存在回 404，其余 Engine 错按 statusFor 映射。
+// threadContext 返回该会话的上下文用量：used 为服务端 usage 真值（上轮 InputTokens），
+// 首轮前为 0；system/tools/history/images 恒 0（估算已删）；不存在回 404，其余 Engine 错按 statusFor 映射。
 func (s *Server) threadContext(w http.ResponseWriter, r *http.Request) {
 	u, err := s.eng.ContextUsage(r.PathValue("id"))
 	if err != nil {

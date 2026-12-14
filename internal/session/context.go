@@ -7,9 +7,10 @@ const (
 	LimitSourceUnknown = "unknown"
 )
 
-// ContextUsage 是底栏容量树用的上下文用量：与 buildReq 实际请求同口径的估算拆解。
-// Used = System + Tools + History（History 含 Images）；Images 只是 History 的子项展示，
-// 不另加进 Used，避免重复计数。Messages 为 req.Messages 条数（含首条 system）。
+// ContextUsage 是底栏容量树用的上下文用量：Used 以服务端 usage 真值（上轮 InputTokens）为准，
+// 首轮前无真值时回 0（未知不编数）；System/Tools/History/Images 不再本地估算，恒为 0，
+// 前端只看 Used/Limit/Threshold/Messages。旧 buildReq 估算口径已删除。
+// Messages 为 req.Messages 条数（含首条 system）。
 type ContextUsage struct {
 	Used        int
 	Limit       int

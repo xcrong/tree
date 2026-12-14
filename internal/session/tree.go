@@ -44,22 +44,23 @@ type Usage struct {
 // 主 agent 全工具（worker 为主力），可开子会话。
 // 主模型只走底栏：显式绑定 > 快照（POST /current 运行时），不看工种默认/全局。
 type Thread struct {
-	ID             string
-	BranchID       string
-	Kind           ThreadKind
-	Title          string
-	Status         Status
-	Messages       []Message
-	Summary        string
-	Diff           []byte
-	Verdict        string // reviewer 专用：approve / request_changes（Thread 恒空）
-	Workspaces     []Workspace
-	Children       []string // 子 SubThreadIDs
-	ProviderID     string   // 显式绑定供应商 ID（空=跟底栏快照，主会话不看工种/全局）
-	Model          string   // 显式绑定模型（空=跟快照钉死模型）
-	ThinkingEffort string   // 会话显式思考强度（空=自动，走供应商默认；底栏可改）
-	Usage          Usage    // 累计用量（状态栏 ↑ ↓ Hit 即读此，非瞬时 status）
-	Draft          string   // 未发送输入草稿（TipTap Doc JSON 字符串，空=无；前端 1s 节流+切 Thread 时 PUT，后端随 meta 落盘；发送成功清掉）
+	ID              string
+	BranchID        string
+	Kind            ThreadKind
+	Title           string
+	Status          Status
+	Messages        []Message
+	Summary         string
+	Diff            []byte
+	Verdict         string // reviewer 专用：approve / request_changes（Thread 恒空）
+	Workspaces      []Workspace
+	Children        []string // 子 SubThreadIDs
+	ProviderID      string   // 显式绑定供应商 ID（空=跟底栏快照，主会话不看工种/全局）
+	Model           string   // 显式绑定模型（空=跟快照钉死模型）
+	ThinkingEffort  string   // 会话显式思考强度（空=自动，走供应商默认；底栏可改）
+	Usage           Usage    // 累计用量（状态栏 ↑ ↓ Hit 即读此，非瞬时 status）
+	LastInputTokens int      // 上轮 provider 返回的输入总数（当前窗口真值；容量树 Used 即读此，估算只做占比；压缩后清零等下轮真值）
+	Draft           string   // 未发送输入草稿（TipTap Doc JSON 字符串，空=无；前端 1s 节流+切 Thread 时 PUT，后端随 meta 落盘；发送成功清掉）
 }
 
 // SubThread 是 Thread 下的子会话：由主 agent 调度起来的 subagent。
@@ -67,22 +68,23 @@ type Thread struct {
 // 子模型只有一个来源：设置 Subagents 页工种值；空则用主模型（父 Thread 显式）兜底。
 // SubThread 自身 ProviderID/Model 为老数据兼容保留，解析时忽略。
 type SubThread struct {
-	ID             string
-	ParentThreadID string
-	BranchID       string
-	Kind           ThreadKind
-	Title          string
-	Status         Status
-	Messages       []Message
-	Summary        string
-	Diff           []byte
-	Verdict        string // reviewer 专用：approve / request_changes
-	Workspaces     []Workspace
-	ProviderID     string
-	Model          string
-	ThinkingEffort string // spawn 时快照的思考强度（工种默认或父会话；空=自动，旧盘无此键兼容回空）
-	Usage          Usage  // 累计用量（口径同 Thread.Usage）
-	Draft          string // 未发送输入草稿（口径同 Thread.Draft）
+	ID              string
+	ParentThreadID  string
+	BranchID        string
+	Kind            ThreadKind
+	Title           string
+	Status          Status
+	Messages        []Message
+	Summary         string
+	Diff            []byte
+	Verdict         string // reviewer 专用：approve / request_changes
+	Workspaces      []Workspace
+	ProviderID      string
+	Model           string
+	ThinkingEffort  string // spawn 时快照的思考强度（工种默认或父会话；空=自动，旧盘无此键兼容回空）
+	Usage           Usage  // 累计用量（口径同 Thread.Usage）
+	LastInputTokens int    // 上轮 provider 返回的输入总数（口径同 Thread.LastInputTokens；旧盘缺失回 0）
+	Draft           string // 未发送输入草稿（口径同 Thread.Draft）
 }
 
 // MaxRunningSubThreads 同一 Thread 下同时 running 子会话上限，第 5 个拒绝。

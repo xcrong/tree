@@ -781,6 +781,7 @@ func (e *Engine) setStatus(id string, s session.Status) {
 
 // addUsage 累计用量进 Thread/SubThread 元数据并落盘（多轮 tool 迭代累加）。
 // prov.Stream 回调里调（此时未持 e.mu，加锁安全）；失败只 warn 不影响主流程。
+// Usage 累加存累计；LastInputTokens 覆盖存当前窗口真值（容量树 Used 与 compact 阈值即读此）。
 func (e *Engine) addUsage(id string, u providers.Usage) {
 	if u.InputTokens == 0 && u.OutputTokens == 0 && u.CachedTokens == 0 {
 		return
@@ -791,6 +792,9 @@ func (e *Engine) addUsage(id string, u providers.Usage) {
 		t.Usage.InputTokens += u.InputTokens
 		t.Usage.OutputTokens += u.OutputTokens
 		t.Usage.CachedTokens += u.CachedTokens
+		if u.InputTokens > 0 {
+			t.LastInputTokens = u.InputTokens
+		}
 		e.saveThreadLocked(t)
 		return
 	}
@@ -798,6 +802,9 @@ func (e *Engine) addUsage(id string, u providers.Usage) {
 		s.Usage.InputTokens += u.InputTokens
 		s.Usage.OutputTokens += u.OutputTokens
 		s.Usage.CachedTokens += u.CachedTokens
+		if u.InputTokens > 0 {
+			s.LastInputTokens = u.InputTokens
+		}
 		e.saveSubThreadLocked(s)
 	}
 }

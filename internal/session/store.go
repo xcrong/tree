@@ -43,24 +43,25 @@ func ensureThreadsDir(dir string) error {
 // threadHeader 是 meta.json 的形状：除 Messages 外全量
 // （Children/Kind/Verdict/Diff/Usage/Draft 都在内，Diff 按 JSON base64 存）。
 // Thread 与 SubThread 共用同一落盘形状：Thread 的 ParentThreadID 为空，
-// SubThread 的 Children 为空。旧盘无 Usage/Draft 键时回零值。
+// SubThread 的 Children 为空。旧盘无 Usage/Draft/LastInputTokens 键时回零值。
 type threadHeader struct {
-	ID             string
-	BranchID       string
-	ParentThreadID string
-	Children       []string
-	Kind           ThreadKind
-	Title          string
-	Status         Status
-	Summary        string
-	Diff           []byte
-	Verdict        string
-	Workspaces     []Workspace
-	ProviderID     string
-	Model          string
-	ThinkingEffort string
-	Usage          Usage
-	Draft          string
+	ID              string
+	BranchID        string
+	ParentThreadID  string
+	Children        []string
+	Kind            ThreadKind
+	Title           string
+	Status          Status
+	Summary         string
+	Diff            []byte
+	Verdict         string
+	Workspaces      []Workspace
+	ProviderID      string
+	Model           string
+	ThinkingEffort  string
+	Usage           Usage
+	LastInputTokens int
+	Draft           string
 }
 
 func headerOfThread(t Thread) threadHeader {
@@ -70,7 +71,7 @@ func headerOfThread(t Thread) threadHeader {
 		Kind:     t.Kind, Title: t.Title, Status: t.Status,
 		Summary: t.Summary, Diff: t.Diff, Verdict: t.Verdict,
 		Workspaces: t.Workspaces, ProviderID: t.ProviderID, Model: t.Model,
-		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, Draft: t.Draft,
+		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft,
 	}
 }
 
@@ -80,7 +81,7 @@ func headerOfSubThread(s SubThread) threadHeader {
 		Kind: s.Kind, Title: s.Title, Status: s.Status,
 		Summary: s.Summary, Diff: s.Diff, Verdict: s.Verdict,
 		Workspaces: s.Workspaces, ProviderID: s.ProviderID, Model: s.Model,
-		ThinkingEffort: s.ThinkingEffort, Usage: s.Usage, Draft: s.Draft,
+		ThinkingEffort: s.ThinkingEffort, Usage: s.Usage, LastInputTokens: s.LastInputTokens, Draft: s.Draft,
 	}
 }
 
@@ -92,7 +93,8 @@ func (h threadHeader) thread(msgs []Message) Thread {
 		Summary:  h.Summary, Diff: h.Diff, Verdict: h.Verdict,
 		Workspaces: h.Workspaces, Children: h.Children,
 		ProviderID: h.ProviderID, Model: h.Model, ThinkingEffort: h.ThinkingEffort, Usage: h.Usage,
-		Draft: h.Draft,
+		LastInputTokens: h.LastInputTokens,
+		Draft:           h.Draft,
 	}
 }
 
@@ -104,7 +106,8 @@ func (h threadHeader) subThread(msgs []Message) SubThread {
 		Summary:  h.Summary, Diff: h.Diff, Verdict: h.Verdict,
 		Workspaces: h.Workspaces,
 		ProviderID: h.ProviderID, Model: h.Model, ThinkingEffort: h.ThinkingEffort, Usage: h.Usage,
-		Draft: h.Draft,
+		LastInputTokens: h.LastInputTokens,
+		Draft:           h.Draft,
 	}
 }
 

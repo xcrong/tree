@@ -13,15 +13,15 @@ import (
 	"github.com/xcrong/tree/internal/transport"
 )
 
-// auto-compact：usage 为准、估算兜底，turn 内自触发。
+// auto-compact：只以服务端 usage 真值为准，不做本地估算触发。
 //
 // 阈值（按用户口径）：
 //   - context < 300k：80% 压；
 //   - context >= 300k：300k 左右压（控成本/延迟，大 context 不吃满）；
 //   - context 未知/0：按 200k 的 80%（160k）兜底。
 //
-// 触发信号二选一即压：上轮 usage.InputTokens（真值）>= 阈值，或本轮请求估算 >= 阈值
-// （usage 只在 Stream 成功后才有，tool 爆涨的 turn 内增长靠估算补）。
+// 触发信号：上轮 usage.InputTokens（真值）>= 阈值即压，或 provider 已报 context 溢出
+// （force=true）。首轮前无真值不压，靠溢出兜底；turn 内爆涨靠下一轮真值触发。
 const (
 	compactLargeContext  = 300000
 	compactLargeTrigger  = 300000
@@ -68,40 +68,6 @@ func estimateTextTokens(s string) int {
 		}
 	}
 	return (ascii+3)/4 + nonASCII*2
-}
-
-// estimateBlockTokens 单块估算：toolcall/toolresult 另加调用开销，image 按 data URL 长度估
-// （buildReq 已把附件展开成 base64，长度即 token 主体）。
-func estimateBlockTokens(b providers.Block) int {
-	switch b.Kind {
-	case "image":
-		// Args 为 data:<mime>;base64,<b64>（ascii），按字节/4 + 固定开销。
-		return len(b.Args)/4 + 500
-	case "toolcall":
-		return 20 + estimateTextTokens(b.Name) + estimateTextTokens(b.Args)
-	case "toolresult":
-		return 20 + estimateTextTokens(b.Text)
-	default:
-		return estimateTextTokens(b.Text) + estimateTextTokens(b.Args)
-	}
-}
-
-// estimateReqTokens 整请求估算：消息 + 工具定义 + 单条开销。
-func estimateReqTokens(req *providers.ChatReq) int {
-	if req == nil {
-		return 0
-	}
-	total := 0
-	for _, m := range req.Messages {
-		total += 8
-		for _, b := range m.Blocks {
-			total += estimateBlockTokens(b)
-		}
-	}
-	for _, t := range req.Tools {
-		total += 50 + estimateTextTokens(t.Name) + estimateTextTokens(t.Description)
-	}
-	return total
 }
 
 // estimateSessionMsgs 压缩切分用：直接对落盘消息估算（image 引用按 1500 封顶，
@@ -313,6 +279,12 @@ func (e *Engine) applyCompactLocked(threadID string, snap []session.Message, spl
 	if err := e.rewriteMessagesLocked(threadID, next); err != nil {
 		return len(cur), 0, err
 	}
+	// 窗口已收缩：旧真值作废，清零等下轮 usage 真值，避免容量树显示压缩前旧高水位。
+	if t, ok := e.threads[threadID]; ok {
+		t.LastInputTokens = 0
+	} else if s, ok := e.subThreads[threadID]; ok {
+		s.LastInputTokens = 0
+	}
 	h.save()
 	return len(cur), len(next), nil
 }
@@ -424,11 +396,10 @@ func (e *Engine) rewriteMessagesLocked(id string, msgs []session.Message) error 
 // 压完才重建请求交回 loop 续跑；失败只 warn 并返回原请求。
 func (e *Engine) ensureCompacted(ctx context.Context, threadID, taskID string, prov providers.Provider, model string, req *providers.ChatReq, lastInput int, force bool) (*providers.ChatReq, bool) {
 	threshold := compactThreshold(e.contextTokensFor(prov, model))
-	est := estimateReqTokens(req)
-	if !force && lastInput < threshold && est < threshold {
+	if !force && lastInput < threshold {
 		return req, false
 	}
-	slog.Info("auto-compact 触发", "thread", threadID, "threshold", threshold, "est", est, "lastInput", lastInput)
+	slog.Info("auto-compact 触发", "thread", threadID, "threshold", threshold, "lastInput", lastInput)
 	if err := e.compactNow(ctx, threadID, taskID, prov, model, compactKeepBudget(threshold), "auto"); err != nil {
 		slog.Warn("auto-compact 跳过", "thread", threadID, "err", logging.ErrText(err, 200))
 		return req, false
