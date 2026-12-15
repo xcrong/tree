@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { ApiError } from "../api/client";
-import { TailDraftStore, createSequencedSaver, hasBlocks, isThreadGoneError, type Doc } from "./tailDrafts";
+import { TailDraftStore, createSequencedSaver, hasBlocks, isThreadGoneError, paragraphWithoutMarks, stripDocMarks, toPersistableDoc, type Doc, type DocNode } from "./tailDrafts";
 
 function textDoc(text: string): Doc {
   return { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] };
@@ -102,6 +102,49 @@ describe("createSequencedSaver", () => {
     await save("坏").catch(() => {});
     await save("好");
     expect(order).toEqual(["坏", "好"]);
+  });
+});
+
+describe("marks 剥离（旧含 marks 草稿/富文本粘贴残留）", () => {
+  const markedPara: DocNode = {
+    type: "paragraph",
+    content: [
+      { type: "text", text: "**保留**", marks: [{ type: "bold" }] },
+      { type: "hardBreak" },
+      { type: "text", text: "第二行", marks: [{ type: "italic" }, { type: "link", attrs: { href: "https://x" } }] },
+    ],
+  };
+
+  test("paragraphWithoutMarks：text/hardBreak 不变、marks 去除、不改原节点", () => {
+    const out = paragraphWithoutMarks(markedPara);
+    expect(out.type).toBe("paragraph");
+    expect(out.content?.[0]?.text).toBe("**保留**");
+    expect(out.content?.[1]?.type).toBe("hardBreak");
+    expect(out.content?.[2]?.text).toBe("第二行");
+    for (const c of out.content ?? []) expect(c.marks).toBeUndefined();
+    // 原对象不被改动
+    expect(markedPara.content?.[0]?.marks).toEqual([{ type: "bold" }]);
+  });
+
+  test("stripDocMarks：段落去 marks、图片原样、返回新 doc/新 content 数组", () => {
+    const image: DocNode = { type: "image", attrs: { pid: 1, attId: "att_1", src: "https://x/a.png" } };
+    const doc: Doc = { type: "doc", content: [markedPara, image] };
+    const out = stripDocMarks(doc);
+    expect(out).not.toBe(doc);
+    expect(out.content).not.toBe(doc.content);
+    expect(out.content?.[0]?.content?.[0]?.text).toBe("**保留**");
+    expect(out.content?.[0]?.content?.[0]?.marks).toBeUndefined();
+    expect(out.content?.[0]?.content?.[2]?.marks).toBeUndefined();
+    expect(out.content?.[1]).toEqual(image);
+  });
+
+  test("toPersistableDoc：含 marks 段落输出无 marks", () => {
+    const doc: Doc = { type: "doc", content: [markedPara] };
+    const out = toPersistableDoc(doc);
+    expect(out).not.toBeNull();
+    expect(out?.content?.[0]?.content?.[0]?.text).toBe("**保留**");
+    expect(out?.content?.[0]?.content?.[1]?.type).toBe("hardBreak");
+    for (const c of out?.content?.[0]?.content ?? []) expect(c.marks).toBeUndefined();
   });
 });
 

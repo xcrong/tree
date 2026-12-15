@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { Extension } from "@tiptap/core";
+import { Extension, type Content } from "@tiptap/core";
 import {
   EditorContent,
   NodeViewWrapper,
@@ -8,13 +8,13 @@ import {
   type NodeViewProps,
 } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import { EditorState, NodeSelection, Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
+import { EditorState, NodeSelection, Plugin, PluginKey, Selection, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import Image from "@tiptap/extension-image";
-import { attachmentUrl, listCommands, saveThreadDraft, uploadAttachment, type PromptBlock } from "../api/client";
+import { attachmentUrl, listCommands, uploadAttachment, type PromptBlock } from "../api/client";
 import type { CommandInfo } from "../types";
 import { log } from "../log";
-import { createSequencedSaver, hasBlocks, isThreadGoneError, paragraphText, tailDrafts, type Doc, type DocNode } from "./tailDrafts";
+import { hasBlocks, paragraphText, paragraphWithoutMarks, persistThreadDraft, stripDocMarks, tailDrafts, type Doc, type DocNode } from "./tailDrafts";
 import { ImageLightbox } from "./ImageLightbox";
 
 // 尾部输入块：真多块文档（Notion 式），消息流的最后一个可编辑块。
@@ -100,6 +100,14 @@ function collectImageFiles(dt: DataTransfer | null | undefined): File[] {
     for (const f of Array.from(dt.files)) {
       if (isImageFile(f)) out.push(f);
     }
+  } else if (dt.items) {
+    // files 为空时走 items 兜底（部分截图粘贴只在 items 里）
+    for (const item of Array.from(dt.items)) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const f = item.getAsFile();
+        if (isImageFile(f)) out.push(f);
+      }
+    }
   }
   return out;
 }
@@ -177,6 +185,9 @@ const TailImage = Image.extend({
       error: { default: null },
     };
   },
+  addInputRules() {
+    return [];
+  },
   addNodeView() {
     return ReactNodeViewRenderer(TailImageView);
   },
@@ -194,34 +205,13 @@ function swapDoc(ed: Ed, draft: Doc | undefined): void {
     ed.view.updateState(EditorState.create({ doc, plugins: ed.state.plugins }));
   } catch (e) {
     log.warn("input.swap_doc_failed", "编辑器文档重建失败，回退 setContent", e);
-    if (draft) ed.commands.setContent(draft, { emitUpdate: false });
+    if (draft) ed.commands.setContent(draft as unknown as Content, { emitUpdate: false });
     else ed.commands.clearContent();
   }
 }
 
-// 后端可存形态：只留文本段 + 已上传图片（有 attId 才重载得了）；
-// 没传完/失败的本地 blob 图重载也恢复不了 File，直接丢掉（内存草稿仍留着等上传完再存）。
-// 空文档回 null（=清掉后端草稿）。
-export function toPersistableDoc(doc: Doc | undefined): Doc | null {
-  if (!doc || !hasBlocks(doc)) return null;
-  const kept: DocNode[] = [];
-  for (const n of doc.content ?? []) {
-    if (n.type === "paragraph") {
-      kept.push(n);
-    } else if (n.type === "image") {
-      const attId = (n.attrs as Record<string, unknown> | undefined)?.attId;
-      if (typeof attId === "string" && attId !== "") {
-        const attrs = { ...n.attrs, uploading: false, error: null };
-        kept.push({ ...n, attrs });
-      }
-    }
-  }
-  const out: Doc = { ...doc, content: kept };
-  return hasBlocks(out) ? out : null;
-}
-
 // 后端草稿装回编辑器：只认对象形 Doc；图片按 attId 重建远端 src（blob 丢弃），pid 重排防重撞。
-// 文本段原样留；无实质内容回 undefined（=空文档）。
+// 文本段去 marks 留字面（旧含 marks 草稿回读不把富文本带回编辑器）；无实质内容回 undefined（=空文档）。
 function sanitizeLoadedDraft(raw: unknown, threadId: string): Doc | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;
   const content = (raw as Doc).content;
@@ -229,7 +219,7 @@ function sanitizeLoadedDraft(raw: unknown, threadId: string): Doc | undefined {
   const kept: DocNode[] = [];
   for (const n of content as DocNode[]) {
     if (n?.type === "paragraph") {
-      kept.push(n);
+      kept.push(paragraphWithoutMarks(n));
     } else if (n?.type === "image") {
       const attrs = (n.attrs ?? {}) as Record<string, unknown>;
       const attId = attrs.attId;
@@ -289,28 +279,29 @@ export default function TailInput({
 
   // 后端草稿节流：1s debounce + 切 Thread/卸载/pagehide 时刷一次；失败静默下次重试。
   // 内存 tailDrafts 照旧即时存（切 Thread 不丢），后端只存可重载形态（见 toPersistableDoc）。
-  // 写通道串行化（draftSaver）：节流 PUT、切走刷盘、发送成功清空都走同一队列，
-  // 清空永远排在文本之后，文本 PUT 不会后落盘复活（Cmd+Enter 残留主因）。
-  // useState 惰性初始化：实例级单队列，渲染期不读 ref。
-  const [draftSaver] = useState(() =>
-    createSequencedSaver<{ tid: string; doc: Doc | undefined }>(({ tid, doc }) => {
-      if (!tid) return Promise.resolve();
-      const payload = toPersistableDoc(doc);
-      return saveThreadDraft(tid, payload as unknown as Record<string, unknown> | null).catch((e: unknown) => {
-        // 不打断输入：下次节流重试；线程已删（404/不存在）则内存草稿一并作废，
-        // 免得对着已删 id 反复 PUT（删 Thread那一下的刷盘 404 即此类，无害）；其余 warn 留痕转发后端。
-        if (isThreadGoneError(e)) { log.debug("input.draft_save_thread_gone", "草稿保存时Thread 已删，丢弃内存草稿 tid=" + tid, e); tailDrafts.drop(tid); }
-        else log.warn("input.draft_save_failed", `草稿保存失败（将重试）tid=${tid}`, e);
-      });
-    }),
-  );
+  // 写通道串行化在 tailDrafts 模块单例 persistThreadDraft：节流 PUT、切走刷盘、发送成功清空
+  // 都走同一队列，清空永远排在文本之后，文本 PUT 不会后落盘复活（Cmd+Enter 残留主因）。
   const draftTimer = useRef<number | null>(null);
+  const clearDraftTimer = useCallback(() => {
+    if (draftTimer.current !== null) {
+      window.clearTimeout(draftTimer.current);
+      draftTimer.current = null;
+    }
+  }, []);
   const persistNow = useCallback(
     (tid: string, doc: Doc | undefined) => {
-      if (!tid) return;
-      void draftSaver({ tid, doc });
+      void persistThreadDraft(tid, doc);
     },
-    [draftSaver],
+    [],
+  );
+  // 内存+后端一起刷一次（卸载 flush 与发送失败恢复共用）：调用方保留各自 try/catch 与日志 tag。
+  const flushDraft = useCallback(
+    (tid: string, doc: Doc) => {
+      tailDrafts.save(tid, doc);
+      clearDraftTimer();
+      persistNow(tid, doc);
+    },
+    [clearDraftTimer, persistNow],
   );
   const scheduleBackendDraft = useCallback(
     (doc: Doc | undefined) => {
@@ -608,28 +599,18 @@ export default function TailInput({
     if (blocks.length === 0) return;
     // 乐观清空：按键即清编辑器，一闪窗口直接消掉；后端以 onSend 结果为准。
     const tid = threadRef.current;
-    let snapshot: Doc | undefined;
-    try {
-      snapshot = ed.getJSON() as unknown as Doc;
-    } catch (e) {
-      log.warn("input.snapshot_failed", "发送前快照取档失败（失败恢复将无快照可回）tid=" + tid, e);
-      snapshot = undefined;
-    }
+    // 快照复用首次取档 raw（不再二次 getJSON）：raw 已在函数头取到，取档失败走不到这里，
+    // 失败恢复快照恒可用；此处无单独 try 是刻意的失败隔离——二次取档失败曾静默丢恢复快照。
+    const snapshot = raw;
     // 先记 suppress：飞行中的全量补拉带回陈旧 draft 不再装回编辑器（见同 thread effect）。
     sentSuppressRef.current = tid;
-    if (draftTimer.current !== null) {
-      window.clearTimeout(draftTimer.current);
-      draftTimer.current = null;
-    }
+    clearDraftTimer();
     if (!ed.isDestroyed) {
       ed.commands.clearContent();
       ed.commands.focus();
     }
     // clearContent 经 onUpdate 排了一个空文档 debounce，直接取消；后端写下面按成败显式排。
-    if (draftTimer.current !== null) {
-      window.clearTimeout(draftTimer.current);
-      draftTimer.current = null;
-    }
+    clearDraftTimer();
     let ok = false;
     try {
       ok = await onSendRef.current(blocks);
@@ -643,11 +624,10 @@ export default function TailInput({
       if (sentSuppressRef.current === tid) sentSuppressRef.current = null;
       if (snapshot && hasBlocks(snapshot)) {
         if (!ed.isDestroyed && threadRef.current === tid) {
-          ed.commands.setContent(snapshot);
+          ed.commands.setContent(snapshot as unknown as Content);
           ed.commands.focus();
         } else {
-          tailDrafts.save(tid, snapshot);
-          persistNow(tid, snapshot);
+          flushDraft(tid, snapshot);
         }
       }
       return;
@@ -667,7 +647,7 @@ export default function TailInput({
     }
     tailDrafts.drop(tid);
     persistNow(tid, undefined);
-  }, [persistNow]);
+  }, [clearDraftTimer, flushDraft, persistNow]);
 
   // 编辑器键盘回调只在 commit 后触发，ref 在 layout effect 里同步最新 submit 即可（不在 render 期写 ref）。
   const submitRef = useRef(submit);
@@ -687,6 +667,13 @@ export default function TailInput({
         listItem: false,
         bulletList: false,
         orderedList: false,
+        bold: false,
+        code: false,
+        italic: false,
+        strike: false,
+        underline: false,
+        link: false,
+        listKeymap: false,
       }),
       TailImage,
       SlashInlineGhost,
@@ -732,19 +719,7 @@ export default function TailInput({
       handlePaste: (_view, event) => {
         const cd = event.clipboardData;
         if (!cd) return false;
-        const imgs: File[] = [];
-        if (cd.files && cd.files.length > 0) {
-          for (const f of Array.from(cd.files)) {
-            if (isImageFile(f)) imgs.push(f);
-          }
-        } else if (cd.items) {
-          for (const item of Array.from(cd.items)) {
-            if (item.kind === "file" && item.type.startsWith("image/")) {
-              const f = item.getAsFile();
-              if (isImageFile(f)) imgs.push(f);
-            }
-          }
-        }
+        const imgs = collectImageFiles(cd);
         if (imgs.length === 0) return false;
         // sending 期禁用粘贴：吞掉但不收图。
         if (sendingRef.current) return true;
@@ -752,12 +727,14 @@ export default function TailInput({
         addFiles(imgs);
         return true;
       },
-      // 图片拖拽：同粘贴口径，有图吞掉落光标处。
-      handleDrop: (_view, event) => {
+      // 图片拖拽：同粘贴口径，有图吞掉落光标处；落点按坐标定，免得图总插在旧光标处。
+      handleDrop: (view, event) => {
         const files = collectImageFiles(event.dataTransfer);
         if (files.length === 0) return false;
         if (sendingRef.current) return true;
         event.preventDefault();
+        const hit = view.posAtCoords({ left: event.clientX, top: event.clientY });
+        if (hit) view.dispatch(view.state.tr.setSelection(Selection.near(view.state.doc.resolve(hit.pos))));
         addFiles(files);
         return true;
       },
@@ -798,8 +775,9 @@ export default function TailInput({
         if (node.type.name === "image" && typeof node.attrs.pid === "number") live.add(node.attrs.pid as number);
       });
       tailDrafts.gc(threadRef.current, live);
+      let cur: Doc | undefined;
       try {
-        const cur = editor.getJSON() as unknown as Doc;
+        cur = editor.getJSON() as unknown as Doc;
         // 用户已开写（实质内容）：发送后的 suppress 解除，后端装回恢复正常。
         if (hasBlocks(cur)) sentSuppressRef.current = null;
       } catch (e) {
@@ -810,7 +788,8 @@ export default function TailInput({
       const first = full.split("\n").find((l) => l.trim() !== "") ?? "";
       refreshSlash(first);
       try {
-        scheduleBackendDraft(editor.getJSON() as unknown as Doc);
+        // 复用上方已取 cur，不再二次 getJSON；cur 为空即上方取档失败，本次节流跳过。
+        if (cur) scheduleBackendDraft(cur);
       } catch (e) {
         log.warn("input.draft_schedule_failed", "草稿节流取档失败，跳过本次节流 thread=" + threadRef.current, e);
         // 取档失败跳过本次节流
@@ -855,24 +834,11 @@ export default function TailInput({
       if (backend) swapDoc(editor, backend);
       return;
     }
-    // 同一实例换 Thread 才需要存档；实例换了说明旧编辑器已销毁，草稿由卸载存档兜住。
-    if (prev.editor === editor && prev.thread !== null && prev.thread !== threadId) {
-      try {
-        const doc = editor.getJSON() as unknown as Doc;
-        tailDrafts.save(prev.thread, doc);
-        if (draftTimer.current !== null) {
-          window.clearTimeout(draftTimer.current);
-          draftTimer.current = null;
-        }
-        persistNow(prev.thread, doc);
-      } catch (e) {
-        log.warn("input.draft_switch_save_failed", "切 Thread存档取档失败，跳过存档 prevThread=" + prev.thread, e);
-        // 取档失败跳过存档
-      }
-    }
+    // 切 Thread 存档走卸载 flush（下方 pagehide/卸载 effect）：App 按 threadId 整块重挂，
+    // 旧 TailInput 先卸载刷盘，这里不再同实例换 Thread 分支存档（死分支）。
     last.current = { thread: threadId, editor };
     const mem = tailDrafts.load(threadId);
-    if (mem) swapDoc(editor, mem);
+    if (mem) swapDoc(editor, stripDocMarks(mem));
     else if (sentSuppressRef.current === threadId) {
       // 发送后 suppress 期：重挂载也不装回陈旧 draft，顺手再排一次清空洗掉它。
       try {
@@ -893,12 +859,7 @@ export default function TailInput({
       if (!ed || !tid || ed.isDestroyed) return;
       try {
         const doc = ed.getJSON() as unknown as Doc;
-        tailDrafts.save(tid, doc);
-        if (draftTimer.current !== null) {
-          window.clearTimeout(draftTimer.current);
-          draftTimer.current = null;
-        }
-        persistNow(tid, doc);
+        flushDraft(tid, doc);
       } catch (e) {
         log.warn("input.draft_flush_failed", "卸载/pagehide 刷草稿失败 tid=" + tid, e);
         // 编辑器已销毁则放弃存档
@@ -910,7 +871,7 @@ export default function TailInput({
       window.removeEventListener("pagehide", onPageHide);
       flushMemAndBackend();
     };
-  }, [persistNow]);
+  }, [flushDraft]);
 
   // 尾块空白点击聚焦：ProseMirror 内容区内的点击交由编辑器自身定位，
   // 只有点到块内空白（尾块撑满后的剩余区域）才把光标放到末尾。

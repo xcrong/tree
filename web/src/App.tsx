@@ -6,8 +6,7 @@ import MainTabs from "./components/MainTabs";
 import Settings from "./components/Settings";
 import TerminalView from "./components/TerminalView";
 import RightTerminalPanel, { clampRightPanelWidth } from "./components/RightTerminalPanel";
-import { toPersistableDoc } from "./components/TailInput";
-import { tailDrafts, terminalMessageText } from "./components/tailDrafts";
+import { persistThreadDraft, tailDrafts, terminalMessageText } from "./components/tailDrafts";
 import StatusBar from "./components/StatusBar";
 import type { Branch, ContextInfo, DefaultsInfo, GitStatusInfo, ProviderInfo, StatusInfo, Thread } from "./types";
 import {
@@ -31,7 +30,6 @@ import {
   listProviders,
   pickNativeDir,
   promptThread,
-  saveThreadDraft,
   steerThread,
   switchProvider,
   toErrorMessage,
@@ -74,6 +72,11 @@ import {
   type TabId,
   type ThreadTabs,
 } from "./utils/mainView";
+
+// 右侧面板开关钮回焦：焦点落 body/面板关闭后把焦点送回开关钮（两处共用）。
+function focusPanelToggle(): void {
+  document.querySelector<HTMLElement>('[aria-label="右侧终端面板开关"]')?.focus();
+}
 
 export default function App() {
   // branches=Branch 列表；threads=已展开多个 Branch的 Thread并集（含 SubThread，用 parentThreadId 区分）。
@@ -146,7 +149,7 @@ export default function App() {
     } else if (focusLost) {
       // 非 Thread Tab 无编辑器可去：焦点已落 body 时回面板开关钮，焦点在别处（侧栏按钮）则不抢。
       requestAnimationFrame(() => {
-        document.querySelector<HTMLElement>('[aria-label="右侧终端面板开关"]')?.focus();
+        focusPanelToggle();
       });
     }
   }, [selectedThreadId, tabsByThread]);
@@ -926,15 +929,7 @@ export default function App() {
       const message = terminalMessageText(raw);
       if (message === "") return;
       const doc = tailDrafts.appendText(selectedThreadId, message);
-      void saveThreadDraft(selectedThreadId, toPersistableDoc(doc) as unknown as Record<string, unknown> | null).catch(
-        (e: unknown) => {
-          log.warn(
-            "app.terminal_insert_draft_save_failed",
-            "终端选中插入草稿落盘失败（内存草稿仍在，切回 Thread 可见）thread=" + selectedThreadId,
-            e,
-          );
-        },
-      );
+      void persistThreadDraft(selectedThreadId, doc);
       setTabsByThread((prev) => activateTab(prev, selectedThreadId, "thread"));
     },
     [selectedThreadId],
@@ -984,7 +979,7 @@ export default function App() {
       return;
     }
     requestAnimationFrame(() => {
-      document.querySelector<HTMLElement>('[aria-label="右侧终端面板开关"]')?.focus();
+      focusPanelToggle();
     });
   }, [selectedThreadId]);
   const handleToggleRightPanel = useCallback(() => {

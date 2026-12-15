@@ -2,11 +2,13 @@
 // 图片块的本地上传资源（File + objectURL）按 pid 登记并记所属 thread，切 Thread 不释放，
 // 只有发成功、节点被删（gc）、或该 thread 草稿被丢弃时才 revoke。
 import { log } from "../log";
+import { saveThreadDraft } from "../api/client";
 // 上传回调在切走后回来时改不到编辑器节点，走 patch() 补写该 thread 的草稿 JSON。
 
 export interface DocNode {
   type?: string;
   text?: string;
+  marks?: unknown;
   attrs?: Record<string, unknown>;
   content?: DocNode[];
 }
@@ -16,7 +18,7 @@ export interface Doc {
   content?: DocNode[];
 }
 
-export interface DraftRes {
+interface DraftRes {
   threadId: string;
   file: File;
   url: string;
@@ -38,7 +40,7 @@ const TERMINAL_TEXT_MAX_CHARS = 12000;
 
 // 终端选中文本进 Thread 前的规整：统一换行、去首尾空行；过长只留头尾各半
 // （命令在头部、报错多在尾部，中间省略并标注，免得整段日志灌爆一条消息）。
-export function prepareTerminalText(raw: string): string {
+function prepareTerminalText(raw: string): string {
   const lines = raw.replace(/\r\n?/g, "\n").split("\n");
   while (lines.length > 0 && lines[0].trim() === "") lines.shift();
   while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
@@ -81,6 +83,49 @@ export function hasBlocks(doc: Doc): boolean {
   return content.some((n) => n.type === "image" || (n.type === "paragraph" && paragraphText(n) !== ""));
 }
 
+// 段落去 marks：富文本粘贴/旧草稿可能带 bold/link 等 marks，输入位已禁这些 marks，
+// 装回/落盘前剥掉只留 text/hardBreak 字面内容；无 content 原样返回，不改原节点。
+export function paragraphWithoutMarks(n: DocNode): DocNode {
+  if (!Array.isArray(n.content)) return n;
+  return {
+    ...n,
+    content: n.content.map((c) => {
+      const copy: DocNode = { ...c };
+      delete copy.marks;
+      return copy;
+    }),
+  };
+}
+
+// 整档顶层去 marks：段落走 paragraphWithoutMarks，图片原样；返回新 doc + 新 content 数组，不改原对象。
+export function stripDocMarks(doc: Doc): Doc {
+  return {
+    ...doc,
+    content: (doc.content ?? []).map((n) => (n.type === "paragraph" ? paragraphWithoutMarks(n) : n)),
+  };
+}
+
+// 后端可存形态：只留文本段 + 已上传图片（有 attId 才重载得了）；
+// 没传完/失败的本地 blob 图重载也恢复不了 File，直接丢掉（内存草稿仍留着等上传完再存）。
+// 空文档回 null（=清掉后端草稿）。
+export function toPersistableDoc(doc: Doc | undefined): Doc | null {
+  if (!doc || !hasBlocks(doc)) return null;
+  const kept: DocNode[] = [];
+  for (const n of doc.content ?? []) {
+    if (n.type === "paragraph") {
+      kept.push(paragraphWithoutMarks(n));
+    } else if (n.type === "image") {
+      const attId = (n.attrs as Record<string, unknown> | undefined)?.attId;
+      if (typeof attId === "string" && attId !== "") {
+        const attrs = { ...n.attrs, uploading: false, error: null };
+        kept.push({ ...n, attrs });
+      }
+    }
+  }
+  const out: Doc = { ...doc, content: kept };
+  return hasBlocks(out) ? out : null;
+}
+
 function walk(node: DocNode, fn: (n: DocNode) => boolean): boolean {
   if (fn(node)) return true;
   for (const c of node.content ?? []) {
@@ -90,7 +135,7 @@ function walk(node: DocNode, fn: (n: DocNode) => boolean): boolean {
 }
 
 // 按 pid 改草稿里的图片节点属性；找不到（节点已删）返回 false。
-export function patchImageAttrs(doc: Doc, pid: number, attrs: Record<string, unknown>): boolean {
+function patchImageAttrs(doc: Doc, pid: number, attrs: Record<string, unknown>): boolean {
   return walk(doc as DocNode, (n) => {
     if (n.type !== "image" || n.attrs?.pid !== pid) return false;
     n.attrs = { ...n.attrs, ...attrs };
@@ -201,3 +246,22 @@ export function isThreadGoneError(err: unknown): boolean {
 
 // 单例：草稿要跨 BlockStream 重挂载存活（切到空态再回来仍接得上）。
 export const tailDrafts = new TailDraftStore();
+
+// 后端草稿落盘串行队列（模块单例，必须在 tailDrafts 单例之后初始化）：
+// 节流 PUT、切走刷盘、发送成功清空、终端插入都走同一队列，
+// 清空永远排在文本之后，文本 PUT 不会后落盘复活（Cmd+Enter 残留主因）。
+const draftSaver = createSequencedSaver<{ tid: string; doc: Doc | undefined }>(({ tid, doc }) => {
+  if (!tid) return Promise.resolve();
+  const payload = toPersistableDoc(doc);
+  return saveThreadDraft(tid, payload as unknown as Record<string, unknown> | null).catch((e: unknown) => {
+    // 不打断输入：下次节流重试；线程已删（404/不存在）则内存草稿一并作废，
+    // 免得对着已删 id 反复 PUT（删 Thread那一下的刷盘 404 即此类，无害）；其余 warn 留痕转发后端。
+    if (isThreadGoneError(e)) { log.debug("input.draft_save_thread_gone", "草稿保存时Thread 已删，丢弃内存草稿 tid=" + tid, e); tailDrafts.drop(tid); }
+    else log.warn("input.draft_save_failed", `草稿保存失败（将重试）tid=${tid}`, e);
+  });
+});
+
+export function persistThreadDraft(tid: string, doc: Doc | undefined): Promise<void> {
+  if (!tid) return Promise.resolve();
+  return draftSaver({ tid, doc });
+}
