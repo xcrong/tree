@@ -64,7 +64,7 @@ func Rules() string {
 		"- Comments explain why only, never restate what; code is the only truth.\n" +
 		"- Unknown changes in the repo may come from another parallel Agent; do not overwrite/rollback, verify with tools when needed.\n" +
 		"- Use the builtin editors, ban python/Worktree; no commit/push/tag without explicit permission, leave changes uncommitted for confirmation.\n" +
-		"- Reply concisely in English, always with explicit file paths.\n" +
+		"- Reply concisely, always with explicit file paths.\n" +
 		"</rules>"
 }
 
