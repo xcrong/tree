@@ -12,7 +12,7 @@
 // prefers-color-scheme 回落块接管，无需 JS 监听）；main.tsx 首屏先调 initTheme 防闪，
 // 切换入口在设置弹窗通用区（Settings 只 import 这组函数，首屏路径不动）.
 
-import { useEffect, useId, useRef, useState, type ChangeEvent } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type MouseEvent as ReactMouseEvent } from "react";
 import type { ContextInfo, GitStatusInfo, ProviderInfo, Status, StatusInfo, ThreadUsage } from "../types";
 import { profileThinkingOptions, thinkingOptionsForModel } from "../thinking";
 import { normalizeUsage } from "../utils/usage";
@@ -298,20 +298,21 @@ export function ContextTree({
           ` · ${sourceNote}` +
           (pinned ? " · 已钉住，点击收起" : " · 悬停看详情");
 
-  const clearEnter = () => {
+  // 计时器清理只碰 ref、收起只用稳定 setter，故可恒稳；稳定后 hover/开关回调才不会每帧换引用。
+  const clearEnter = useCallback(() => {
     if (enterTimer.current !== undefined) window.clearTimeout(enterTimer.current);
     enterTimer.current = undefined;
-  };
-  const clearLeave = () => {
+  }, []);
+  const clearLeave = useCallback(() => {
     if (leaveTimer.current !== undefined) window.clearTimeout(leaveTimer.current);
     leaveTimer.current = undefined;
-  };
-  const close = () => {
+  }, []);
+  const close = useCallback(() => {
     clearEnter();
     clearLeave();
     setPinned(false);
     setPreview(false);
-  };
+  }, [clearEnter, clearLeave]);
 
   // 面板打开时挂 Esc / 外面点击收起；树+面板是同一个 ref 容器，点面板内部不算“外面”。
   useEffect(() => {
@@ -328,23 +329,33 @@ export function ContextTree({
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("mousedown", onDown);
     };
-  }, [open]);
+  }, [open, close]);
 
-  useEffect(() => () => { clearEnter(); clearLeave(); }, []);
+  useEffect(() => () => { clearEnter(); clearLeave(); }, [clearEnter, clearLeave]);
 
   // hover 300ms 预展；移出 200ms 延时收（钉住态由 pinned 保住），给树→面板之间留移动余量。
-  const onEnter = () => {
+  const onEnter = useCallback(() => {
     clearLeave();
     if (!pinned && enterTimer.current === undefined) {
       enterTimer.current = window.setTimeout(() => { enterTimer.current = undefined; setPreview(true); }, 300);
     }
-  };
-  const onLeave = () => {
+  }, [clearLeave, pinned]);
+  const onLeave = useCallback(() => {
     clearEnter();
     if (leaveTimer.current === undefined) {
       leaveTimer.current = window.setTimeout(() => { leaveTimer.current = undefined; setPreview(false); }, 200);
     }
-  };
+  }, [clearEnter]);
+  const onTogglePin = useCallback(() => {
+    clearEnter();
+    clearLeave();
+    setPinned((v) => !v);
+    setPreview(false);
+  }, [clearEnter, clearLeave]);
+  const onFocusTree = useCallback(() => {
+    clearLeave();
+    setPreview(true);
+  }, [clearLeave]);
 
   const fillPct = percent ?? 0;
   // clip 按 16 格算（viewBox 16×16），地平线 y15 不进 clip，常驻托底；
@@ -356,8 +367,8 @@ export function ContextTree({
       <button
         type="button"
         className="icon-btn status-icon-btn ctx-tree-btn"
-        onClick={() => { clearEnter(); clearLeave(); setPinned((v) => !v); setPreview(false); }}
-        onFocus={() => { clearLeave(); setPreview(true); }}
+        onClick={onTogglePin}
+        onFocus={onFocusTree}
         onBlur={onLeave}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
@@ -418,6 +429,16 @@ export function GitStatus({
   /** 点整段打开工作区改动 Tab（由 App 做 diff 单例聚焦）。 */
   onOpenDiff?: () => void;
 }) {
+  // 回调须在早退前稳定：引用跟随 App 侧入参（handleGitAction/handleOpenDiff 本就 useCallback），勿在 JSX 内新建箭头。
+  const handleOpenDiffClick = useCallback(() => onOpenDiff?.(), [onOpenDiff]);
+  const handlePushClick = useCallback(
+    (e: ReactMouseEvent) => { e.stopPropagation(); onGitAction?.("push"); },
+    [onGitAction],
+  );
+  const handlePullClick = useCallback(
+    (e: ReactMouseEvent) => { e.stopPropagation(); onGitAction?.("pull"); },
+    [onGitAction],
+  );
   if (!git || !git.isGit) return null;
   const branch = git.branch ?? "";
   const hash = git.hash ?? "";
@@ -450,7 +471,7 @@ export function GitStatus({
         className="status-item dim git-status"
         title={`查看工作区改动（${full}）`}
         aria-label={`查看工作区改动（${full}）`}
-        onClick={() => onOpenDiff?.()}
+        onClick={handleOpenDiffClick}
       >
         <span className={dirty ? "git-branch is-dirty" : "git-branch"} title={dirty ? `${branch}（有未提交改动）` : branch}>
           {branch}
@@ -500,7 +521,7 @@ export function GitStatus({
           {showPush ? (
             <button
               className="icon-btn status-icon-btn git-action"
-              onClick={(e) => { e.stopPropagation(); onGitAction?.("push"); }}
+              onClick={handlePushClick}
               disabled={isBusy}
               title={pushTitle}
               aria-label={pushTitle}
@@ -511,7 +532,7 @@ export function GitStatus({
           {showPull ? (
             <button
               className="icon-btn status-icon-btn git-action"
-              onClick={(e) => { e.stopPropagation(); onGitAction?.("pull"); }}
+              onClick={handlePullClick}
               disabled={isBusy}
               title={pullTitle}
               aria-label={pullTitle}
@@ -559,7 +580,13 @@ function effectiveModels(p: ProviderInfo): string[] {
   return out;
 }
 
-export default function StatusBar({
+// dotCls 四值 → 状态方块七态：ok→succeeded／busy→running／err→failed／off→pending
+// （纯映射提模块级，避免每次渲染新建闭包；取值逻辑仍在 StatusBar 内 dotCls 处。）
+function statusForDot(cls: string): Status {
+  return cls === "ok" ? "succeeded" : cls === "busy" ? "running" : cls === "err" ? "failed" : "pending";
+}
+
+function StatusBar({
   status,
   usage,
   context,
@@ -610,62 +637,96 @@ export default function StatusBar({
 }) {
   const live = (providers ?? []).length > 0;
 
+  // memo 比对的是 status 整体引用；派生计算只取 provider/model 两个原始量作键，
+  // backend 等瞬时文案变化时不必重算下拉（App 侧 status 以 backendText 为键重建，见 App useMemo）。
+  const statusProviderId = status.provider;
+  const statusModel = status.model ?? "";
+  const statusThinkingEffort = status.thinkingEffort ?? "";
+
   // 组合项：每个供应商 × 其有效模型列表；无模型数据仅一项默认。
-  const combos: Combo[] = [];
-  for (const p of providers ?? []) {
-    const eff = effectiveModels(p);
-    if (eff.length === 0) {
-      combos.push({
-        providerId: p.id,
-        model: null,
-        label: `${p.id} / （默认）`,
-        value: `${p.id}${SEP}`,
-      });
-    } else {
-      for (const m of eff) {
-        combos.push({
+  // 依赖=真实输入 providers（后端模型列表）+ 回显键 provider/model（原始量），禁空依赖。
+  const combos = useMemo<Combo[]>(() => {
+    const out: Combo[] = [];
+    for (const p of providers ?? []) {
+      const eff = effectiveModels(p);
+      if (eff.length === 0) {
+        out.push({
           providerId: p.id,
-          model: m,
-          label: `${p.id} / ${m}`,
-          value: `${p.id}${SEP}${m}`,
+          model: null,
+          label: `${p.id} / （默认）`,
+          value: `${p.id}${SEP}`,
         });
+      } else {
+        for (const m of eff) {
+          out.push({
+            providerId: p.id,
+            model: m,
+            label: `${p.id} / ${m}`,
+            value: `${p.id}${SEP}${m}`,
+          });
+        }
       }
     }
-  }
-  // 回显兜底：status 指向的组合不在列表里时（如后端新增/旧快照），补一项保证下拉不丢回显。
-  if (
-    status.provider &&
-    !combos.some((c) => c.providerId === status.provider && (c.model ?? "") === (status.model ?? ""))
-  ) {
-    const m = status.model ?? "";
-    combos.push({
-      providerId: status.provider,
-      model: m || null,
-      label: m ? `${status.provider} / ${m}` : `${status.provider} / （默认）`,
-      value: `${status.provider}${SEP}${m}`,
-    });
-  }
+    // 回显兜底：status 指向的组合不在列表里时（如后端新增/旧快照），补一项保证下拉不丢回显。
+    if (
+      statusProviderId &&
+      !out.some((c) => c.providerId === statusProviderId && (c.model ?? "") === statusModel)
+    ) {
+      out.push({
+        providerId: statusProviderId,
+        model: statusModel || null,
+        label: statusModel ? `${statusProviderId} / ${statusModel}` : `${statusProviderId} / （默认）`,
+        value: `${statusProviderId}${SEP}${statusModel}`,
+      });
+    }
+    return out;
+  }, [providers, statusProviderId, statusModel]);
 
-  const hit = combos.find(
-    (c) => c.providerId === status.provider && (c.model ?? "") === (status.model ?? ""),
+  const selectedValue = useMemo(() => {
+    const hit = combos.find(
+      (c) => c.providerId === statusProviderId && (c.model ?? "") === statusModel,
+    );
+    return hit ? hit.value : "";
+  }, [combos, statusProviderId, statusModel]);
+
+  // 稳定处理器：闭包实取 onChange（App 稳定适配层）与 status 全量（展开保留三字段外字段），故依赖二者整体。
+  const handleSelect = useCallback(
+    (e: ChangeEvent<HTMLSelectElement>) => {
+      const raw = e.target.value;
+      if (!raw) return;
+      const idx = raw.indexOf(SEP);
+      const providerId = idx >= 0 ? raw.slice(0, idx) : raw;
+      const model = idx >= 0 ? raw.slice(idx + SEP.length) : "";
+      // 默认项 model 为空串：App 侧视为空守后端值，不传 model。
+      onChange({ ...status, provider: providerId, model });
+    },
+    [onChange, status],
   );
-  const selectedValue = hit ? hit.value : "";
 
-  const handleSelect = (e: ChangeEvent<HTMLSelectElement>) => {
-    const raw = e.target.value;
-    if (!raw) return;
-    const idx = raw.indexOf(SEP);
-    const providerId = idx >= 0 ? raw.slice(0, idx) : raw;
-    const model = idx >= 0 ? raw.slice(idx + SEP.length) : "";
-    // 默认项 model 为空串：App 侧视为空守后端值，不传 model。
-    onChange({ ...status, provider: providerId, model });
-  };
+  const handleThinkingChange = useCallback(
+    (e: ChangeEvent<HTMLSelectElement>) => {
+      onChange({ ...status, thinkingEffort: e.target.value });
+    },
+    [onChange, status],
+  );
 
   // 思考强度选项：当前模型的档案 ThinkingOptions 优先（第一项即默认，原样透传，仅前置自动），
   // 档案缺失/空档位时回落发现档位（本栏无 details 源，直接回落内置表；表单内有 details 时走 details）。
-  const statusProvider = (providers ?? []).find((x) => x.id === status.provider);
-  const profOpts = profileThinkingOptions(statusProvider?.modelProfiles, status.model ?? "");
-  const thinkingOpts = thinkingOptionsForModel(undefined, status.model ?? "", profOpts);
+  // 依赖=providers（找当前供应商档案）+ provider/model 原始量（定位模型档案），与 combos 同口径。
+  const thinkingOpts = useMemo(() => {
+    const statusProvider = (providers ?? []).find((x) => x.id === statusProviderId);
+    const profOpts = profileThinkingOptions(statusProvider?.modelProfiles, statusModel);
+    return thinkingOptionsForModel(undefined, statusModel, profOpts);
+  }, [providers, statusProviderId, statusModel]);
+
+  // 下拉实际选项：当前思考强度不在档位表时前置一项兜底（原 JSX 内三元每次新建数组/对象，现随档位+当前值缓存）。
+  const thinkingSelectOpts = useMemo(
+    () =>
+      thinkingOpts.some((o) => o.value === statusThinkingEffort)
+        ? thinkingOpts
+        : [{ value: statusThinkingEffort, label: statusThinkingEffort }, ...thinkingOpts],
+    [thinkingOpts, statusThinkingEffort],
+  );
   // connected 空闲=绿，running/tool/重试=蓝，后端不可达/失败=红，离线=灰。
   const backendText = status.backend || "—";
   const isIdle = backendText === "connected（/api）";
@@ -676,27 +737,24 @@ export default function StatusBar({
       : /running|tool:|重试|attempt/i.test(backendText)
         ? "busy"
         : "ok";
-  // dotCls 四值 → 状态方块七态：ok→succeeded／busy→running／err→failed／off→pending
-  // （只做展示映射，不改上面 dotCls 的取值逻辑；状态色/形由 StatusBlock 出）
-  const dotStatus = (cls: string): Status =>
-    cls === "ok" ? "succeeded" : cls === "busy" ? "running" : cls === "err" ? "failed" : "pending";
-
   // 工作区路径点击复制：路径常驻不消失，成功/失败在路径旁短显提示，1800ms 后收起。
   // 反馈绑定当时 workdir，切 Thread 后 workdir 变了自动失效，不用 effect 复位。
   const [copyFeedback, setCopyFeedback] = useState<{ forWorkdir: string; ok: boolean } | null>(null);
   const copyTimer = useRef<number | undefined>(undefined);
-  const clearCopyTimer = () => {
+  // 清计时只碰 ref 故恒稳；复制实取 workdir（切 Thread 后须拷新路径），反馈绑定同值，不可空依赖。
+  const clearCopyTimer = useCallback(() => {
     if (copyTimer.current !== undefined) window.clearTimeout(copyTimer.current);
     copyTimer.current = undefined;
-  };
-  useEffect(() => () => clearCopyTimer(), []);
-  const handleCopyPath = async () => {
+  }, []);
+  useEffect(() => () => clearCopyTimer(), [clearCopyTimer]);
+  const handleCopyPath = useCallback(async () => {
     if (!workdir) return;
     clearCopyTimer();
     const ok = await copyText(workdir);
     setCopyFeedback({ forWorkdir: workdir, ok });
     copyTimer.current = window.setTimeout(() => setCopyFeedback(null), 1800);
-  };
+  }, [workdir, clearCopyTimer]);
+  const handleCopyPathClick = useCallback(() => { void handleCopyPath(); }, [handleCopyPath]);
   const copyState =
     copyFeedback && copyFeedback.forWorkdir === workdir ? (copyFeedback.ok ? "ok" : "err") : null;
 
@@ -705,7 +763,7 @@ export default function StatusBar({
       <div className="status-left">
         <span className="status-item" title={isIdle ? "后端空闲" : `后端：${backendText}`}>
           <span className={`status-dot ${dotCls}`}>
-            <StatusBlock status={dotStatus(dotCls)} />
+            <StatusBlock status={statusForDot(dotCls)} />
           </span>
           {!isIdle && <span className="status-item dim status-backend">{backendText}</span>}
         </span>
@@ -729,7 +787,7 @@ export default function StatusBar({
               className="status-item dim status-path"
               title={copyState === "err" ? "复制失败，点击重试" : `点击复制路径：${workdir}`}
               aria-label={copyState === "err" ? `复制路径失败，点击重试：${workdir}` : `复制路径：${workdir}`}
-              onClick={() => void handleCopyPath()}
+              onClick={handleCopyPathClick}
             >
               {workdir}
             </button>
@@ -765,14 +823,11 @@ export default function StatusBar({
           <select
             className="status-thinking-select"
             value={status.thinkingEffort ?? ""}
-            onChange={(e) => onChange({ ...status, thinkingEffort: e.target.value })}
+            onChange={handleThinkingChange}
             disabled={!live || !!disabled}
             aria-label="思考强度"
           >
-            {(thinkingOpts.some((o) => o.value === (status.thinkingEffort ?? ""))
-              ? thinkingOpts
-              : [{ value: status.thinkingEffort ?? "", label: status.thinkingEffort ?? "" }, ...thinkingOpts]
-            ).map((o) => (
+            {thinkingSelectOpts.map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
               </option>
@@ -783,3 +838,7 @@ export default function StatusBar({
     </footer>
   );
 }
+
+// 流式期 App 每帧重渲（live delta）时，props 引用未变的帧在此整棵跳过（含 combos/轮询段展示）；
+// 真输入变化（status/providers/git/context 等引用或值变）照常重渲，行为与未包 memo 一致。默认导出名/签名不变。
+export default memo(StatusBar);
