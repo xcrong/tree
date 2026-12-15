@@ -12,6 +12,7 @@ import { TreeGrove } from "./TreeCursor";
 import TailInput from "./TailInput";
 import LiveMarkdown from "./LiveMarkdown";
 import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
+import { Icon } from "./icons";
 
 // 中央单文档（Notion 形）：纯 React 只读渲染 + 尾部 TipTap 输入。
 // 历史是 React（react-markdown + 纯组件），流式尾块是 LiveMarkdown（同样 markdown，rAF 节流后只重渲染尾块），输入是单 TipTap 实例。
@@ -318,7 +319,7 @@ export default function BlockStream({
             onClick={() => onOpenThread(parentThread.id)}
             title={`回到父 Thread${parentThread.title ? `：${parentThread.title}` : `（${parentThread.id}）`}`}
           >
-            ← 父 Thread
+            <Icon name="arrow-left" /> 父 Thread
           </button>
         )}
         <h1 className="stream-title">{thread.title || thread.id}</h1>
@@ -347,7 +348,7 @@ export default function BlockStream({
             title={`回到父 Thread${parentThread.title ? `：${parentThread.title}` : `（${parentThread.id}）`}`}
             aria-label="回到父 Thread"
           >
-            <span aria-hidden="true">←</span>
+            <Icon name="arrow-left" />
             <span className="parent-thread-back-text">
               回到父 Thread{parentThread.title ? `：${parentThread.title}` : ""}
             </span>

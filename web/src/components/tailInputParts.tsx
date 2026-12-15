@@ -8,6 +8,7 @@ import { attachmentUrl } from "../api/client";
 import { log } from "../log";
 import { hasBlocks, paragraphWithoutMarks, type Doc, type DocNode } from "./tailDrafts";
 import { ImageLightbox } from "./ImageLightbox";
+import { Icon } from "./icons";
 
 // TailInput 的编辑器扩展件：行内 ghost、图片块节点视图与草稿装回纯函数。
 // 与宿主组件同属尾部输入块，只是宿主还背着草稿节流/发送/斜杠面板状态，故单独成文件。
@@ -136,9 +137,7 @@ function TailImageView(props: NodeViewProps) {
             title="放大查看"
             aria-label="放大查看图片"
           >
-            <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-              <path d="M9.5 3H3v6.5M6.5 13H13V6.5M3 3l4 4M13 13l-4-4" />
-            </svg>
+            <Icon name="expand" size={11} strokeWidth={1.8} />
           </button>
           <button
             className="tail-image-remove"
@@ -146,7 +145,7 @@ function TailImageView(props: NodeViewProps) {
             onClick={() => deleteNode()}
             title="删除"
           >
-            ×
+            <Icon name="close" size={11} />
           </button>
         </>
       )}

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ImgHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
+import { Icon } from "./icons";
 
 // 图片放大预览：缩略图与原图是同一 URL，只是展示尺寸不同，故不另拉资源、不依赖后端。
 // 结构沿用设置弹窗的遮罩模式（点遮罩关），但挂 portal 到 body，避开正文段落容器的
@@ -51,7 +52,7 @@ export function ImageLightbox({
         aria-label="关闭图片预览"
         title="关闭 (Esc)"
       >
-        ×
+        <Icon name="close" size={18} />
       </button>
       <img
         className="img-lightbox-img"

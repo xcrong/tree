@@ -1,27 +1,7 @@
 import type { ReactNode } from "react";
 import type { GitStatusInfo } from "../types";
+import { Icon } from "./icons";
 import type { TabId, ThreadTabs } from "../utils/mainView";
-
-/** 右侧面板开关用终端图标（>_ 提示符）：开关的是终端而非侧栏，侧栏式图标会误导；描边 1.5 与侧栏行内图标同口径，16px 方格，开合态由按钮 accent 色区分。 */
-function TerminalIcon() {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      width="16"
-      height="16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
-      <path d="M5 6.5 L7 8.5 L5 10.5" />
-      <line x1="8.5" y1="11" x2="11.5" y2="11" />
-    </svg>
-  );
-}
 
 // 主视图 Tab 动态化：Thread 固定单文档，改动单例，终端多开；只切中央内容，不动侧栏/底栏。
 // 改动只能从底栏 git 状态创建，故这里没有改动的“新建”入口；+ 只新建终端。
@@ -84,7 +64,7 @@ export default function MainTabs({
           title={`关闭${label}`}
           aria-label={`关闭${label}`}
         >
-          ×
+          <Icon name="close" />
         </button>
       ) : null}
     </div>
@@ -107,7 +87,7 @@ export default function MainTabs({
         title="新建终端（当前 Thread的同一个 shell）"
         aria-label="新建终端"
       >
-        +
+        <Icon name="plus" />
       </button>
       {onToggleRightPanel ? (
         <button
@@ -116,10 +96,10 @@ export default function MainTabs({
           onClick={onToggleRightPanel}
           disabled={!canToggleRightPanel}
           aria-pressed={rightPanelOpen}
-          title="右侧终端面板（宽屏）：与编辑器同屏看同一个终端"
+          title="右侧终端面板（宽屏 ≥1500px 可见）：与编辑器同屏看同一个终端"
           aria-label="右侧终端面板开关"
         >
-          <TerminalIcon />
+          <Icon name="terminal" />
         </button>
       ) : null}
     </nav>

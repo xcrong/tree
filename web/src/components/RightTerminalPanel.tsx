@@ -1,5 +1,6 @@
 import { Fragment, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import TerminalView from "./TerminalView";
+import { Icon } from "./icons";
 
 // 右侧终端面板（宽屏 opt-in，默认关）：主槽与主区终端是同一个常驻 PTY（多一个 attach），
 // 分屏槽位 2/3 是独立 shell；Diff 在面板宽度下不可读，留主区 Tab；面板出现/开关的布局 CSS 在 styles.css（<1500px 不出现）。
@@ -42,27 +43,6 @@ function normalizeWeights(weights: number[]): number[] {
     if (!clamped) break;
   }
   return out;
-}
-
-/** 分屏钮图标：上下两窗格（终端提示符在上半格），描边 1.5 与行内图标同口径，16px 方格。 */
-function TerminalSplitIcon() {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      width="16"
-      height="16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <rect x="1.5" y="1.5" width="13" height="13" rx="2" />
-      <line x1="1.5" y1="8" x2="14.5" y2="8" />
-      <path d="M5 4.3 L6.8 6 L5 7.7" />
-    </svg>
-  );
 }
 
 export default function RightTerminalPanel({
@@ -238,7 +218,7 @@ export default function RightTerminalPanel({
           title="在下方新增一个终端窗格（最多 3 个）"
           aria-label="在下方新增一个终端窗格（最多 3 个）"
         >
-          <TerminalSplitIcon />
+          <Icon name="terminal-split" />
         </button>
         <button
           type="button"
@@ -247,7 +227,7 @@ export default function RightTerminalPanel({
           title="关闭右侧终端面板"
           aria-label="关闭右侧终端面板"
         >
-          ×
+          <Icon name="close" />
         </button>
       </div>
       <div className="right-panel-body">

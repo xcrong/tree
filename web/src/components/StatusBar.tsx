@@ -17,6 +17,7 @@ import { normalizeUsage } from "../utils/usage";
 import { copyText } from "../utils/clipboard";
 import { buildCombos, findCombo, parseCombo, type Combo } from "../utils/providerCombos";
 import { StatusBlock } from "./PixelBlock";
+import { Icon } from "./icons";
 
 // 状态栏用量即选中项（Thread/SubThread）元数据 usage（累计值）：空=未产生用量，展示占位“—”。
 export type UsageProp = ThreadUsage | null | undefined;
@@ -37,41 +38,6 @@ export function formatCacheRate(cached?: number, input?: number): string | null 
   if (cached == null || input == null || input <= 0) return null;
   const pct = Math.min(100, Math.max(0, (cached / input) * 100));
   return `${pct.toFixed(1).replace(/\.0$/, "")}%`;
-}
-
-function ArrowUpIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M12 19V5M5 12l7-7 7 7" />
-    </svg>
-  );
-}
-
-function ArrowDownIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M12 5v14M19 12l-7 7-7-7" />
-    </svg>
-  );
-}
-
-// 推拉托盘箭头（与计数用的 ArrowUp/Down 区分：带底部横线表示落盘/远端）。
-function PushIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M12 16V4M6 10l6-6 6 6" />
-      <path d="M4 20h16" />
-    </svg>
-  );
-}
-
-function PullIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M12 4v12M6 10l6 6 6-6" />
-      <path d="M4 20h16" />
-    </svg>
-  );
 }
 
 export function UsageStats({
@@ -112,11 +78,11 @@ export function UsageStats({
   return (
     <span className="status-item dim usage-stats" title={full} aria-label={full}>
       <span className="usage-item" title={showHit && input != null ? `输入 ${fresh}（共 ${input}，命中 ${hit} 已排除）` : `输入 ${fresh ?? "—"}`}>
-        <ArrowUpIcon />
+        <Icon name="arrow-up" size={12} strokeWidth={2} />
         <span>{formatCompact(fresh)}</span>
       </span>
       <span className="usage-item" title={`输出 ${output ?? "—"}`}>
-        <ArrowDownIcon />
+        <Icon name="arrow-down" size={12} strokeWidth={2} />
         <span>{formatCompact(output)}</span>
       </span>
       {showHit && (
@@ -473,13 +439,13 @@ export function GitStatus({
         ) : null}
         {ahead > 0 ? (
           <span className="git-item" title={`领先上游 ${ahead} 个提交`}>
-            <ArrowUpIcon />
+            <Icon name="arrow-up" size={12} strokeWidth={2} />
             <span>{ahead}</span>
           </span>
         ) : null}
         {behind > 0 ? (
           <span className="git-item" title={`落后上游 ${behind} 个提交`}>
-            <ArrowDownIcon />
+            <Icon name="arrow-down" size={12} strokeWidth={2} />
             <span>{behind}</span>
           </span>
         ) : null}
@@ -516,7 +482,7 @@ export function GitStatus({
               title={pushTitle}
               aria-label={pushTitle}
             >
-              <PushIcon />
+              <Icon name="git-push" size={12} strokeWidth={2} />
             </button>
           ) : null}
           {showPull ? (
@@ -528,7 +494,7 @@ export function GitStatus({
               title={pullTitle}
               aria-label={pullTitle}
             >
-              <PullIcon />
+              <Icon name="git-pull" size={12} strokeWidth={2} />
             </button>
           ) : null}
         </span>
@@ -728,9 +694,7 @@ function StatusBar({
             title={stopping ? "停止中…" : "停止当前 Thread"}
             aria-label={stopping ? "停止中" : "停止当前 Thread"}
           >
-            <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true">
-              <rect x="6" y="6" width="12" height="12" />
-            </svg>
+            <Icon name="stop" size={12} />
           </button>
         ) : null}
         {workdir ? (

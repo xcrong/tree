@@ -3,6 +3,7 @@ import type { Branch, Thread } from "../types";
 import { GrassBlock } from "./PixelBlock";
 import PixelTree from "./PixelTree";
 import { ThreadIcon } from "./ThreadIcon";
+import { Icon } from "./icons";
 import { log } from "../log";
 
 interface Props {
@@ -75,77 +76,6 @@ function loadCollapsed(): Set<string> {
 function branchPath(b: Branch): string {
   const p = (b.workspaces ?? [])[0]?.Path ?? "";
   return p !== "" ? p : "临时 Branch";
-}
-
-/** 行内操作图标：描边 1.5 与顶栏搜索/收起同口径，16px 方格。 */
-function ArchiveIcon() {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      width="16"
-      height="16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <rect x="2" y="2.5" width="12" height="3" rx="0.5" />
-      <path d="M3 5.5V13.5H13V5.5" />
-      <line x1="6.5" y1="9" x2="9.5" y2="9" />
-    </svg>
-  );
-}
-
-function TrashIcon() {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      width="16"
-      height="16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M2.5 4h11" />
-      <path d="M6 4V2.5h4V4" />
-      <path d="M4.5 4l.8 9.5h5.4L11.5 4" />
-      <line x1="7" y1="6.5" x2="7" y2="11" />
-      <line x1="9" y1="6.5" x2="9" y2="11" />
-    </svg>
-  );
-}
-
-function PlusIcon() {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      width="16"
-      height="16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      aria-hidden="true"
-    >
-      <line x1="8" y1="3" x2="8" y2="13" />
-      <line x1="3" y1="8" x2="13" y2="8" />
-    </svg>
-  );
-}
-
-/** 收起轨设置齿轮：与品牌行齿轮同描边口径。 */
-function GearIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 0 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-    </svg>
-  );
 }
 
 export default memo(function Sidebar({
@@ -409,7 +339,7 @@ export default memo(function Sidebar({
               title={isCollapsed ? "展开" : "折叠"}
               onClick={() => toggle(t.id)}
             >
-              ›
+              <Icon name="chevron-right" />
             </button>
           ) : (
             <span className="chev hidden" />
@@ -466,7 +396,7 @@ export default memo(function Sidebar({
                   aria-label="删除"
                   onClick={() => arm(t.id)}
                 >
-                  <TrashIcon />
+                  <Icon name="trash" />
                 </button>
               )
             ) : (
@@ -476,7 +406,7 @@ export default memo(function Sidebar({
                 aria-label="删除（运行中不可删）"
                 disabled
               >
-                <TrashIcon />
+                <Icon name="trash" />
               </button>
             )}
             {canArchive && armedId !== t.id ? (
@@ -486,7 +416,7 @@ export default memo(function Sidebar({
                 aria-label={archived ? "取消归档" : "归档"}
                 onClick={() => (inArchivedPanel ? handleArchivedRowArchive(t, !archived) : onArchive(t.id, !archived))}
               >
-                <ArchiveIcon />
+                <Icon name="archive" />
               </button>
             ) : running ? (
               <button
@@ -495,7 +425,7 @@ export default memo(function Sidebar({
                 aria-label="归档（运行中不可归档）"
                 disabled
               >
-                <ArchiveIcon />
+                <Icon name="archive" />
               </button>
             ) : null}
           </span>
@@ -527,7 +457,7 @@ export default memo(function Sidebar({
             title={isOpen ? "折叠" : "展开"}
             onClick={() => onToggleBranch(b.id)}
           >
-            ›
+            <Icon name="chevron-right" />
           </button>
           <button
             className="tree-node"
@@ -573,7 +503,7 @@ export default memo(function Sidebar({
                   aria-label="删除 Branch"
                   onClick={() => arm(b.id)}
                 >
-                  <TrashIcon />
+                  <Icon name="trash" />
                 </button>
               )
             ) : (
@@ -583,7 +513,7 @@ export default memo(function Sidebar({
                 aria-label="删除 Branch（运行中不可删）"
                 disabled
               >
-                <TrashIcon />
+                <Icon name="trash" />
               </button>
             )}
             <button
@@ -592,7 +522,7 @@ export default memo(function Sidebar({
               aria-label="在此 Branch 下新建 Thread"
               onClick={() => onCreateThread(b.id)}
             >
-              <PlusIcon />
+              <Icon name="plus" />
             </button>
           </span>
         </div>
@@ -638,7 +568,7 @@ export default memo(function Sidebar({
           title="在当前 Branch 下新建 Thread"
           aria-label="在当前 Branch 下新建 Thread"
         >
-          <PlusIcon />
+          <Icon name="plus" />
         </button>
         <span className="status-gear-wrap">
           <button
@@ -648,7 +578,7 @@ export default memo(function Sidebar({
             title={hasUpdate ? "设置（有新版，去软件更新查看）" : "供应商配置与默认模型"}
             aria-label="设置"
           >
-            <GearIcon />
+            <Icon name="gear" strokeWidth={2} />
           </button>
           {hasUpdate ? <span className="status-update-dot" aria-hidden="true" /> : null}
         </span>
@@ -670,10 +600,7 @@ export default memo(function Sidebar({
               title={hasUpdate ? "设置（有新版，去软件更新查看）" : "供应商配置与默认模型"}
               aria-label="设置"
             >
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 0 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-              </svg>
+              <Icon name="gear" strokeWidth={2} />
             </button>
             {hasUpdate ? <span className="status-update-dot" aria-hidden="true" /> : null}
           </span>
@@ -683,10 +610,7 @@ export default memo(function Sidebar({
             title="搜索 Branch / Thread（只看已加载）"
             aria-label="搜索 Branch 或 Thread"
           >
-            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-              <circle cx="7" cy="7" r="4.5" />
-              <line x1="10.5" y1="10.5" x2="14" y2="14" />
-            </svg>
+            <Icon name="search" />
           </button>
           <button
             className="icon-btn status-icon-btn"
@@ -694,10 +618,7 @@ export default memo(function Sidebar({
             title="收起侧栏"
             aria-label="收起侧栏"
           >
-            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-              <rect x="1.5" y="1.5" width="13" height="13" rx="2" />
-              <line x1="6" y1="1.5" x2="6" y2="14.5" />
-            </svg>
+            <Icon name="panel-left" />
           </button>
         </span>
       </div>
@@ -760,7 +681,7 @@ export default memo(function Sidebar({
             aria-label="已归档"
             onClick={() => setArchivedOpen((v) => !v)}
           >
-            ›
+            <Icon name="chevron-right" />
           </button>
           <span title="已归档（仅含已加载 Branch）">已归档 ({archivedThreads.length})</span>
           {/* threads 现恒为活跃份（App partitionArchived 派生），与归档计数同一行展示。 */}
