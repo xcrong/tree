@@ -26,8 +26,8 @@
   /* —— 颜色：文 —— */
   --tree-text-primary: #1a1a1a;       /* 正文 */
   --tree-text-secondary: #444;        /* 引用 / 推理正文 */
-  --tree-text-dim: #888;              /* 弱文案 */
-  --tree-text-faint: #999;            /* 流式 thinking 等最弱一档 */
+  --tree-text-dim: #5f5f5f;          /* 弱文案（达 AA：白底 6.39:1、badge 底 5.60:1） */
+  --tree-text-faint: #6b6b6b;         /* 流式 thinking 等最弱一档（达 AA：白底 5.33:1、badge 底 4.68:1） */
 
   /* —— 颜色：行动 / 点缀 —— */
   --tree-accent: #2f6feb;             /* 树蓝主行动色 */
@@ -60,6 +60,7 @@
   --tree-status-danger: #d1242f;
   --tree-status-danger-bg: #fdecea;
   --tree-status-warn: #e6a700;
+  --tree-status-warn-text: #8a5f00;   /* warn 文字色（填充色仍用 --tree-status-warn；达 AA：白底 5.65:1、badge 底 4.96:1） */
   --tree-status-pending: #bbb;
   --tree-mask: rgba(0, 0, 0, 0.35);   /* 弹窗遮罩 */
 
@@ -130,8 +131,8 @@ html[data-theme="dark"] {
 
   --tree-text-primary: #e6ebe6;
   --tree-text-secondary: #b7c1b7;
-  --tree-text-dim: #8d968d;
-  --tree-text-faint: #6b746b;
+  --tree-text-dim: #a8b3a8;
+  --tree-text-faint: #9aa59a;
 
   --tree-accent: #6b9bff;
   --tree-accent-soft-bg: #16233d;
@@ -159,9 +160,10 @@ html[data-theme="dark"] {
 
   --tree-status-ok: #3fb950;
   --tree-status-ok-bg: #122b1c;
-  --tree-status-danger: #e5534b;
+  --tree-status-danger: #ff7b72;
   --tree-status-danger-bg: #3d2222;
   --tree-status-warn: #d9a400;
+  --tree-status-warn-text: #d9a400;   /* 深色 warn 填充色本身达 AA（panel 7.71:1、badge 6.33:1），文字复用同值 */
   --tree-status-pending: #6b746b;
   --tree-mask: rgba(0, 0, 0, 0.6);
 
@@ -191,8 +193,8 @@ html[data-theme="dark"] {
 
     --tree-text-primary: #e6ebe6;
     --tree-text-secondary: #b7c1b7;
-    --tree-text-dim: #8d968d;
-    --tree-text-faint: #6b746b;
+    --tree-text-dim: #a8b3a8;
+    --tree-text-faint: #9aa59a;
 
     --tree-accent: #6b9bff;
     --tree-accent-soft-bg: #16233d;
@@ -219,9 +221,10 @@ html[data-theme="dark"] {
 
     --tree-status-ok: #3fb950;
     --tree-status-ok-bg: #122b1c;
-    --tree-status-danger: #e5534b;
+    --tree-status-danger: #ff7b72;
     --tree-status-danger-bg: #3d2222;
     --tree-status-warn: #d9a400;
+    --tree-status-warn-text: #d9a400;   /* 深色 warn 填充色本身达 AA（panel 7.71:1、badge 6.33:1），文字复用同值 */
     --tree-status-pending: #6b746b;
     --tree-mask: rgba(0, 0, 0, 0.6);
 
