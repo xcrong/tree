@@ -7,6 +7,22 @@ import (
 	"github.com/xcrong/tree/internal/providers"
 )
 
+// TestBrowserOpenCommand 守 issue #8：Windows 不得再走 rundll32 url.dll,FileOpenProtocol
+// （新版 Windows 该入口不存在，弹 RunDLL 错误框且浏览器打不开），改 cmd /c start。
+func TestBrowserOpenCommand(t *testing.T) {
+	url := "http://127.0.0.1:3417"
+	if name, args := browserOpenCommand("darwin", url); name != "open" || len(args) != 1 || args[0] != url {
+		t.Fatalf("darwin 应为 open <url>，实际 %q %v", name, args)
+	}
+	name, args := browserOpenCommand("windows", url)
+	if name != "cmd" || len(args) != 4 || args[0] != "/c" || args[1] != "start" || args[3] != url {
+		t.Fatalf("windows 应为 cmd /c start \"\" <url>，实际 %q %v", name, args)
+	}
+	if name, args := browserOpenCommand("linux", url); name != "xdg-open" || len(args) != 1 || args[0] != url {
+		t.Fatalf("linux 应为 xdg-open <url>，实际 %q %v", name, args)
+	}
+}
+
 // TestInitialProviderDegradesWithoutUsableProvider 守 issue #6：无可用供应商不得阻塞启动。
 // 空列表与构建失败都应降级为 nil provider + 空 current（引擎发消息时报无 provider），
 // 让服务照常起来、用户进设置页补配；健康配置则正常选中构建。

@@ -1,8 +1,33 @@
 package domain
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
+
+// TestTempWorkspaceDirPlatformAbsolute 守 issue #7：临时工作区须按平台系统临时目录派生。
+// 写死 POSIX "/tmp/tree" 在 Windows 不是绝对路径，会被 CreateBranch 的
+// filepath.IsAbs 校验拒绝，零 Branch 首启无处说话。
+func TestTempWorkspaceDirPlatformAbsolute(t *testing.T) {
+	want := filepath.Join(os.TempDir(), "tree")
+	if got := TempWorkspaceDir(); got != want {
+		t.Fatalf("临时工作区应派生自系统临时目录: got=%q want=%q", got, want)
+	}
+	if !filepath.IsAbs(TempWorkspaceDir()) {
+		t.Fatalf("临时工作区须为绝对路径: %q", TempWorkspaceDir())
+	}
+	ws, err := EnsureTempWorkspace()
+	if err != nil {
+		t.Fatalf("建临时工作区失败: %v", err)
+	}
+	if ws.Path != want {
+		t.Fatalf("EnsureTempWorkspace 应返回派生路径: got=%q want=%q", ws.Path, want)
+	}
+	if fi, err := os.Stat(want); err != nil || !fi.IsDir() {
+		t.Fatalf("临时工作区目录应存在: fi=%v err=%v", fi, err)
+	}
+}
 
 func TestValidateThread(t *testing.T) {
 	empty := &Thread{ID: "th_1"}

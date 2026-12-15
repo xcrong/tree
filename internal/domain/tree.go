@@ -3,26 +3,33 @@ package domain
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
-// TempWorkspaceDir 是临时 Branch 的落盘工作区：空 Branch 建 Thread 时兜底。
-// 0755 幂等建目录，失败由调用方回 500。
-const TempWorkspaceDir = "/tmp/tree"
+// TempWorkspaceDir 返回临时 Branch 的落盘工作区：空 Branch 建 Thread 时兜底。
+// 按平台系统临时目录派生（Unix /tmp/tree、Windows %TEMP%\tree），保证
+// filepath.IsAbs 成立——写死 "/tmp/tree" 在 Windows 非绝对路径，会被
+// CreateBranch 的绝对路径校验拒绝（issue #7）。0755 幂等建目录由
+// EnsureTempWorkspace 负责，失败由调用方处理。
+func TempWorkspaceDir() string {
+	return filepath.Join(os.TempDir(), "tree")
+}
 
 // TempBranchTitle 是未绑定文件夹的 Branch 空标题回退：临时 Branch。
 const TempBranchTitle = "临时 Branch"
 
-// EnsureTempWorkspace 幂等建 /tmp/tree（0755），返回 [{Path:/tmp/tree}] 的单项。
+// EnsureTempWorkspace 幂等建临时工作区（0755），返回单项 Workspace。
 // 失败返回 error，调用方回 500。
 func EnsureTempWorkspace() (Workspace, error) {
-	if err := os.MkdirAll(TempWorkspaceDir, 0o755); err != nil {
+	dir := TempWorkspaceDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return Workspace{}, fmt.Errorf("临时工作区建目录失败: %w", err)
 	}
-	return Workspace{Path: TempWorkspaceDir}, nil
+	return Workspace{Path: dir}, nil
 }
 
 // Branch 绑定单个目录（不可改），只装 Thread ID，不跑 LLM。
-// Workspaces 只用第 0 个（>1 个直接报错）；为空表示临时 Branch，Thread 派生时落 /tmp/tree。
+// Workspaces 只用第 0 个（>1 个直接报错）；为空表示临时 Branch，Thread 派生时落临时工作区。
 // 调度域，跨 Branch 默认不共享 Workspace。
 type Branch struct {
 	ID        string

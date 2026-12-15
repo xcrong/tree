@@ -615,11 +615,11 @@ func TestHTTPThreadLifecycle(t *testing.T) {
 			t.Fatalf("建 Thread 缺字段 %s: %s", k, body)
 		}
 	}
-	// 临时 Branch 派生：Thread 工作区应兜底 /tmp/tree。
+	// 临时 Branch 派生：Thread 工作区应兜底临时工作区（按平台派生，见 domain.TempWorkspaceDir）。
 	if ws, _ := created["workspaces"].([]any); len(ws) != 1 {
 		t.Fatalf("临时派生应为单工作区: %s", body)
-	} else if m, _ := ws[0].(map[string]any); m["path"] != domain.TempWorkspaceDir {
-		t.Fatalf("临时派生应落 /tmp/tree: %s", body)
+	} else if m, _ := ws[0].(map[string]any); m["path"] != domain.TempWorkspaceDir() {
+		t.Fatalf("临时派生应落临时工作区: %s", body)
 	}
 
 	rec = httptest.NewRecorder()

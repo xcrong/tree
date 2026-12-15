@@ -72,7 +72,7 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 	if err := eng.LoadThreads(true); err != nil {
 		slog.Warn("Thread 恢复失败，从空启动", "dir", threadDir, "err", logging.ErrText(err, 200))
 	}
-	// 冷启动默认临时 Branch：空库建 tmp Branch 绑 /tmp/tree，开箱就有地方说话（幂等：只在零 Branch 时建一次）。
+	// 冷启动默认临时 Branch：空库建 tmp Branch 绑临时工作区，开箱就有地方说话（幂等：只在零 Branch 时建一次）。
 	if len(eng.ListBranches()) == 0 {
 		tmpWS, tmpErr := domain.EnsureTempWorkspace()
 		if tmpErr != nil {
@@ -251,18 +251,24 @@ func pickProvider(provs []providers.CustomProvider, def string) string {
 	return provs[0].ID
 }
 
+// browserOpenCommand 按平台返回打开浏览器的命令与参数。
+// Windows 走 cmd /c start：rundll32 url.dll,FileOpenProtocol 的入口在新版
+// Windows 已不存在，会弹 RunDLL 错误框且浏览器打不开（issue #8）。
+func browserOpenCommand(goos, url string) (string, []string) {
+	switch goos {
+	case "darwin":
+		return "open", []string{url}
+	case "windows":
+		return "cmd", []string{"/c", "start", "", url}
+	default:
+		return "xdg-open", []string{url}
+	}
+}
+
 // openBrowser 尽力而为：失败只记 warn，不崩服务。
 func openBrowser(url string) {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", url)
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileOpenProtocol", url)
-	default:
-		cmd = exec.Command("xdg-open", url)
-	}
-	if err := cmd.Start(); err != nil {
+	name, args := browserOpenCommand(runtime.GOOS, url)
+	if err := exec.Command(name, args...).Start(); err != nil {
 		slog.Warn("自动开浏览器失败，请手动打开", "url", url, "err", logging.ErrText(err, 200))
 	}
 }
