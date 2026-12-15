@@ -1,0 +1,637 @@
+package engine
+
+import (
+	"context"
+	cryptorand "crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/prompt"
+	"github.com/xcrong/tree/internal/tools"
+)
+
+// bgjobs.go 是后台 exec 的引擎侧生命周期：登记（descriptor 落盘）→ 启动 → watcher 收终态 →
+// 先 enqueueWake 落盘再标终态（防崩溃窗口丢唤醒，重挂靠 done 块去重兜底）。
+// 程序停止（退出/重启收尾）强制杀全部在途后台命令，绝不孤立存活在程序之外（见 ShutdownBgJobs）。
+// 引擎拥有生命周期：tools 层只负责启动进程与等退出码（见 tools.StartBackgroundCmd）。
+
+const (
+	bgJobStatusRunning   = "running"
+	bgJobStatusCompleted = "completed"
+	bgJobStatusFailed    = "failed"
+	bgJobStatusTimeout   = "timeout"
+	bgJobStatusKilled    = "killed"
+	bgJobStatusLost      = "lost"
+
+	bgMaxTerminalJobs  = 8
+	bgOutputCapBytes   = 64 << 20
+	bgPreviewTailBytes = 64 << 10
+	bgPreviewMaxBytes  = 8 << 10
+)
+
+// bgRuntime 是单个在途后台 job 的内存态（descriptor 在 domain.Thread.BgJobs 落盘，两者不混）。
+type bgRuntime struct {
+	jobID    string
+	threadID string
+	handle   *tools.BgHandle
+	cancel   func()
+	once     sync.Once
+	killed   atomic.Bool // 程序停止强制终止标记：watcher 落 killed 且只入队不启 turn
+}
+
+func (e *Engine) bgRuntimeLocked(jobID string) *bgRuntime {
+	if e.bgJobs == nil {
+		e.bgJobs = map[string]*bgRuntime{}
+	}
+	return e.bgJobs[jobID]
+}
+
+func newBgJobID() (string, error) {
+	b := make([]byte, 8)
+	if _, err := cryptorand.Read(b); err != nil {
+		return "", err
+	}
+	return "bg_" + hex.EncodeToString(b), nil
+}
+
+func bgJobIndexLocked(t *domain.Thread, jobID string) int {
+	for i := range t.BgJobs {
+		if t.BgJobs[i].ID == jobID {
+			return i
+		}
+	}
+	return -1
+}
+
+func countRunningBgJobs(t *domain.Thread) int {
+	n := 0
+	for _, j := range t.BgJobs {
+		if j.Status == bgJobStatusRunning {
+			n++
+		}
+	}
+	return n
+}
+
+// pruneBgJobsLocked 保留全部 running 与最近 8 条终态（调用方须持 e.mu，与终态标记同一次落盘）。
+func pruneBgJobsLocked(t *domain.Thread) {
+	var terminalIdx []int
+	for i, j := range t.BgJobs {
+		if j.Status != bgJobStatusRunning {
+			terminalIdx = append(terminalIdx, i)
+		}
+	}
+	if len(terminalIdx) <= bgMaxTerminalJobs {
+		return
+	}
+	drop := map[int]bool{}
+	for _, i := range terminalIdx[:len(terminalIdx)-bgMaxTerminalJobs] {
+		drop[i] = true
+	}
+	kept := make([]domain.BackgroundJob, 0, len(t.BgJobs)-len(drop))
+	for i, j := range t.BgJobs {
+		if drop[i] {
+			// 终态日志随 descriptor 一并回收（唤醒块已含预览，旧日志全文不再保留）。
+			_ = os.Remove(j.OutputPath)
+			_ = os.Remove(j.PidPath)
+			_ = os.Remove(j.ExitPath)
+			continue
+		}
+		kept = append(kept, j)
+	}
+	t.BgJobs = kept
+}
+
+func resolveBgCwd(t *domain.Thread, cwdArg string) (string, error) {
+	if cwdArg == "" {
+		if dir, err := t.DefaultCWD(); err == nil {
+			return dir, nil
+		}
+		if len(t.Workspaces) > 0 && t.Workspaces[0].Path != "" {
+			return filepath.Clean(t.Workspaces[0].Path), nil
+		}
+		return t.DefaultCWD()
+	}
+	if filepath.IsAbs(cwdArg) {
+		return filepath.Clean(cwdArg), nil
+	}
+	base, err := t.DefaultCWD()
+	if err != nil {
+		if len(t.Workspaces) > 0 && t.Workspaces[0].Path != "" {
+			base = filepath.Clean(t.Workspaces[0].Path)
+		} else {
+			return "", err
+		}
+	}
+	return filepath.Clean(filepath.Join(base, cwdArg)), nil
+}
+
+func (e *Engine) bgJobDir(threadID string) string {
+	e.mu.Lock()
+	storeDir := e.storeDir
+	e.mu.Unlock()
+	if storeDir != "" {
+		if dir, err := domain.ThreadArtifactDir(storeDir, threadID, "bg-jobs"); err == nil {
+			return dir
+		}
+	}
+	return filepath.Join(os.TempDir(), "tree-bg-jobs", threadID)
+}
+
+// runBackgroundExec 是 exec-background 的引擎受理点（runTools 顶层特判与 codDispatch 嵌套拦截共用，镜像 runSpawnTool）：
+// 只受理顶层 Thread（SubThread 在此拒），登记先于启动落盘，启动失败只回 IsErr 不入 WakeQueue。
+func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID string, spec tools.BackgroundExecSpec) tools.Result {
+	jobID, err := newBgJobID()
+	if err != nil {
+		return tools.Result{Output: fmt.Sprintf("background exec id generation failed: %v", err), IsErr: true}
+	}
+	// 先取 Thread 快照定 cwd 与路径（纯字符串运算），上限检查与登记在同一持锁段内原子完成。
+	e.mu.Lock()
+	t, okT := e.threads[threadID]
+	_, okS := e.subThreads[threadID]
+	if okS && !okT {
+		e.mu.Unlock()
+		return tools.Result{Output: "background exec is only available to a top-level Thread exec call", IsErr: true}
+	}
+	if !okT || t == nil {
+		e.mu.Unlock()
+		return tools.Result{Output: "Thread not found", IsErr: true}
+	}
+	if t.Status == domain.StatusArchived {
+		e.mu.Unlock()
+		return tools.Result{Output: "Thread 已归档，取消归档后可发", IsErr: true}
+	}
+	if e.bgClosed.Load() || e.restarting.Load() {
+		e.mu.Unlock()
+		return tools.Result{Output: "background exec unavailable: program is stopping or restarting", IsErr: true}
+	}
+	if t.Kind == "" {
+		e.mu.Unlock()
+		return tools.Result{Output: "background exec unavailable: Thread has no kind", IsErr: true}
+	}
+	dir, err := resolveBgCwd(t, spec.Cwd)
+	if err != nil {
+		e.mu.Unlock()
+		return tools.Result{Output: err.Error(), IsErr: true}
+	}
+	if err := domain.CheckRunningBgJobLimit(countRunningBgJobs(t)); err != nil {
+		e.mu.Unlock()
+		return tools.Result{Output: err.Error(), IsErr: true}
+	}
+	e.mu.Unlock()
+
+	baseDir := e.bgJobDir(threadID)
+	outputPath := filepath.Join(baseDir, jobID+".log")
+	pidPath := filepath.Join(baseDir, jobID+".pid")
+	exitPath := filepath.Join(baseDir, jobID+".exit")
+	ttl := tools.ClampBgTimeout(spec.Timeout)
+	timeoutSec := int(math.Ceil(ttl.Seconds()))
+	desc := domain.BackgroundJob{
+		ID: jobID, ToolCallID: toolCallID, Cmd: spec.Cmd, Cwd: dir,
+		OutputPath: outputPath, PidPath: pidPath, ExitPath: exitPath, StartedAt: time.Now().UTC(),
+		TimeoutSec: timeoutSec, Status: bgJobStatusRunning,
+	}
+
+	// 登记必须在 Start 成功前持 e.mu 完成并 save：防极快结束的 job 在 watcher 收尾时找不到 descriptor。
+	e.mu.Lock()
+	t, okT = e.threads[threadID]
+	if !okT || t == nil || t.Status == domain.StatusArchived {
+		e.mu.Unlock()
+		return tools.Result{Output: "Thread not found", IsErr: true}
+	}
+	if err := domain.CheckRunningBgJobLimit(countRunningBgJobs(t)); err != nil {
+		e.mu.Unlock()
+		return tools.Result{Output: err.Error(), IsErr: true}
+	}
+	t.BgJobs = append(t.BgJobs, desc)
+	e.saveThreadLocked(t)
+	e.mu.Unlock()
+
+	bgCtx, cancelCtx := context.WithTimeout(context.WithoutCancel(callCtx), ttl)
+	handle, err := tools.StartBackgroundCmd(bgCtx, spec.Cmd, dir, outputPath, pidPath, exitPath)
+	if err != nil {
+		cancelCtx()
+		// 启动失败：不入 WakeQueue，descriptor 直接标 failed 落盘（保留现场供排查，不占终态名额外的特殊路径）。
+		e.mu.Lock()
+		if tt, ok := e.threads[threadID]; ok && tt != nil {
+			if idx := bgJobIndexLocked(tt, jobID); idx >= 0 && tt.BgJobs[idx].Status == bgJobStatusRunning {
+				tt.BgJobs[idx].Status = bgJobStatusFailed
+				tt.BgJobs[idx].ErrText = err.Error()
+				pruneBgJobsLocked(tt)
+				e.saveThreadLocked(tt)
+			}
+		}
+		e.mu.Unlock()
+		return tools.Result{Output: fmt.Sprintf("background exec %s failed to start: %v", jobID, err), IsErr: true}
+	}
+
+	rt := &bgRuntime{jobID: jobID, threadID: threadID, handle: handle, cancel: func() {
+		cancelCtx()
+		handle.Cancel()
+	}}
+	// 启动后回填 pid/pgid 再 save 一次，并同锁登记 runtime（watcher 只在此后启动，finish 必能找到 runtime）。
+	// 同锁段复查停机门与 descriptor 存活：归档/停机已抢先时立即整组杀并报错，绝不留无主进程。
+	e.mu.Lock()
+	tt, okTT := e.threads[threadID]
+	idx := -1
+	if okTT && tt != nil {
+		idx = bgJobIndexLocked(tt, jobID)
+	}
+	aborted := e.bgClosed.Load() || e.restarting.Load() || !okTT || tt == nil || tt.Status == domain.StatusArchived || idx < 0
+	if aborted {
+		e.mu.Unlock()
+		cancelCtx()
+		handle.Cancel()
+		// descriptor 若还在（停机路径）标 failed 落盘供排查；归档已清则无可标。
+		e.mu.Lock()
+		if tt2, ok2 := e.threads[threadID]; ok2 && tt2 != nil {
+			if idx2 := bgJobIndexLocked(tt2, jobID); idx2 >= 0 && tt2.BgJobs[idx2].Status == bgJobStatusRunning {
+				tt2.BgJobs[idx2].Status = bgJobStatusFailed
+				tt2.BgJobs[idx2].ErrText = "background exec aborted before start completed: program stopping or thread archived"
+				pruneBgJobsLocked(tt2)
+				e.saveThreadLocked(tt2)
+			}
+		}
+		e.mu.Unlock()
+		if e.bgClosed.Load() || e.restarting.Load() {
+			return tools.Result{Output: "background exec unavailable: program is stopping or restarting", IsErr: true}
+		}
+		return tools.Result{Output: "background exec aborted: thread archived while starting", IsErr: true}
+	}
+	if e.bgJobs == nil {
+		e.bgJobs = map[string]*bgRuntime{}
+	}
+	e.bgJobs[jobID] = rt
+	tt.BgJobs[idx].PID = handle.PID
+	tt.BgJobs[idx].PGID = handle.PGID
+	e.saveThreadLocked(tt)
+	e.mu.Unlock()
+
+	go e.watchBgJob(threadID, jobID, rt, bgCtx, cancelCtx, handle, outputPath)
+
+	out, merr := json.Marshal(map[string]any{"jobId": jobID, "logPath": outputPath, "pid": handle.PID, "status": bgJobStatusRunning})
+	if merr != nil {
+		return tools.Result{Output: fmt.Sprintf("background exec started: jobId=%s logPath=%s pid=%d", jobID, outputPath, handle.PID)}
+	}
+	return tools.Result{Output: string(out)}
+}
+
+// watchBgJob 等待正常启动的后台命令：wait 走 chan，200ms ticker 守日志上限。
+// 判定 timeout 须在自持 cancel 之前先取 ctx.Err()（沿用 runExecCmds 先取错误再 cancel 的坑口径）。
+func (e *Engine) watchBgJob(threadID, jobID string, rt *bgRuntime, ctx context.Context, cancel context.CancelFunc, handle *tools.BgHandle, outputPath string) {
+	waitCh := make(chan tools.BgWaitResult, 1)
+	go func() { waitCh <- handle.Wait() }()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	capped := false
+	for {
+		select {
+		case res := <-waitCh:
+			ctxErr := ctx.Err()
+			tools.CleanupGroup(handle.PID)
+			cancel()
+			if rt.killed.Load() {
+				e.finishBgJob(threadID, jobID, bgJobStatusKilled, res.ExitCode, res.HasExit, "killed: program stopped (background jobs do not outlive the program)")
+				return
+			}
+			// sidecar 已有退出码时以它为准（timeout 与自然完成同刻到达时不误标 timeout）。
+			if res.HasExit {
+				status := bgJobStatusFailed
+				if res.ExitCode == 0 {
+					status = bgJobStatusCompleted
+				}
+				e.finishBgJob(threadID, jobID, status, res.ExitCode, true, res.ErrText)
+				return
+			}
+			if capped {
+				e.finishBgJob(threadID, jobID, bgJobStatusFailed, res.ExitCode, res.HasExit, "output capped at 64MB")
+				return
+			}
+			if ctxErr == context.DeadlineExceeded {
+				e.finishBgJob(threadID, jobID, bgJobStatusTimeout, res.ExitCode, res.HasExit, res.ErrText)
+				return
+			}
+			status := res.Category
+			if status != bgJobStatusCompleted && status != bgJobStatusFailed {
+				if res.HasExit && res.ExitCode == 0 {
+					status = bgJobStatusCompleted
+				} else {
+					status = bgJobStatusFailed
+				}
+			}
+			e.finishBgJob(threadID, jobID, status, res.ExitCode, res.HasExit, res.ErrText)
+			return
+		case <-ticker.C:
+			if capped {
+				continue
+			}
+			if info, err := os.Stat(outputPath); err == nil && info.Size() > bgOutputCapBytes {
+				capped = true
+				handle.Cancel()
+			}
+		}
+	}
+}
+
+// finishBgJob 双守卫恰好一次：sync.Once 防并发双调重复入队，持锁查 Status==running 防归档已清 descriptor 后复活。
+func (e *Engine) finishBgJob(threadID, jobID, status string, exitCode int, hasExit bool, errText string) {
+	e.mu.Lock()
+	rt := e.bgRuntimeLocked(jobID)
+	if rt == nil {
+		rt = &bgRuntime{jobID: jobID, threadID: threadID}
+		if e.bgJobs == nil {
+			e.bgJobs = map[string]*bgRuntime{}
+		}
+		e.bgJobs[jobID] = rt
+	}
+	e.mu.Unlock()
+	rt.once.Do(func() { e.finishBgJobOnce(rt, threadID, jobID, status, exitCode, hasExit, errText) })
+}
+
+func (e *Engine) finishBgJobOnce(rt *bgRuntime, threadID, jobID, status string, exitCode int, hasExit bool, errText string) {
+	e.mu.Lock()
+	t, ok := e.threads[threadID]
+	if !ok || t == nil {
+		if e.bgJobs != nil {
+			delete(e.bgJobs, jobID)
+		}
+		e.mu.Unlock()
+		return
+	}
+	idx := bgJobIndexLocked(t, jobID)
+	if idx < 0 || t.BgJobs[idx].Status != bgJobStatusRunning {
+		// 归档已清 descriptor（或已终态）：丢弃不复活。
+		if e.bgJobs != nil {
+			delete(e.bgJobs, jobID)
+		}
+		e.mu.Unlock()
+		return
+	}
+	desc := t.BgJobs[idx]
+	e.mu.Unlock()
+
+	duration := time.Since(desc.StartedAt)
+	if duration < 0 {
+		duration = 0
+	}
+	preview := readBgPreview(desc.OutputPath)
+	timeout := time.Duration(desc.TimeoutSec) * time.Second
+	text := prompt.BuildWakeExec(jobID, desc.Cmd, status, exitCode, hasExit, duration, timeout, desc.OutputPath, preview, errText)
+	// 提交顺序防崩溃窗口：先 enqueueWake 落盘（必要时已 pop 成消息），再持锁标终态+修剪+save；
+	// 两步之间崩溃时 descriptor 仍是 running，重挂靠扫 done 块 Name==jobID 去重只标终态不重入队。
+	blk := domain.Block{Kind: "done", Name: jobID, Args: "exec", Text: text}
+	if rt.killed.Load() {
+		e.enqueueWakeMode(threadID, blk, false)
+	} else {
+		e.enqueueWake(threadID, blk)
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.bgJobs != nil && e.bgJobs[jobID] == rt {
+		delete(e.bgJobs, jobID)
+	}
+	t, ok = e.threads[threadID]
+	if !ok || t == nil {
+		return
+	}
+	idx = bgJobIndexLocked(t, jobID)
+	if idx < 0 || t.BgJobs[idx].Status != bgJobStatusRunning {
+		return
+	}
+	t.BgJobs[idx].Status = status
+	t.BgJobs[idx].ExitCode = exitCode
+	t.BgJobs[idx].HasExit = hasExit
+	t.BgJobs[idx].ErrText = errText
+	pruneBgJobsLocked(t)
+	e.saveThreadLocked(t)
+}
+
+// markBgJobTerminalOnly 只标终态不入队（重挂发现 done 块已存在时的去重路径）。
+func (e *Engine) markBgJobTerminalOnly(rt *bgRuntime, threadID, jobID, status string, exitCode int, hasExit bool, errText string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.bgJobs != nil && e.bgJobs[jobID] == rt {
+		delete(e.bgJobs, jobID)
+	}
+	t, ok := e.threads[threadID]
+	if !ok || t == nil {
+		return
+	}
+	idx := bgJobIndexLocked(t, jobID)
+	if idx < 0 || t.BgJobs[idx].Status != bgJobStatusRunning {
+		return
+	}
+	t.BgJobs[idx].Status = status
+	t.BgJobs[idx].ExitCode = exitCode
+	t.BgJobs[idx].HasExit = hasExit
+	t.BgJobs[idx].ErrText = errText
+	pruneBgJobsLocked(t)
+	e.saveThreadLocked(t)
+}
+
+// readBgPreview 读日志尾部窗口（≤64KB）再截 ≤8KB 预览，绝不整文件读入内存。
+func readBgPreview(path string) string {
+	if path == "" {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	var buf []byte
+	if info.Size() > bgPreviewTailBytes {
+		if _, err := f.Seek(info.Size()-bgPreviewTailBytes, io.SeekStart); err != nil {
+			return ""
+		}
+		buf = make([]byte, bgPreviewTailBytes)
+		n, _ := io.ReadFull(f, buf)
+		buf = buf[:n]
+		// 尾部窗口起点多半在半行中间：跳到下一个换行后展示。
+		if i := strings.IndexByte(string(buf), '\n'); i >= 0 && i+1 < len(buf) {
+			buf = buf[i+1:]
+		}
+	} else {
+		buf = make([]byte, min(int64(bgPreviewTailBytes), info.Size()))
+		n, _ := io.ReadFull(f, buf)
+		buf = buf[:n]
+	}
+	if len(buf) > bgPreviewMaxBytes {
+		buf = buf[len(buf)-bgPreviewMaxBytes:]
+		if i := strings.IndexByte(string(buf), '\n'); i >= 0 && i+1 < len(buf) {
+			buf = buf[i+1:]
+		}
+	}
+	return string(buf)
+}
+
+var bgResultStatusRe = regexp.MustCompile(`<backgroundExecResult[^>]*\bstatus="([^"]*)"`)
+var bgResultExitRe = regexp.MustCompile(`<backgroundExecResult[^>]*\bexitCode="(-?\d+)"`)
+
+// parseBgDoneStatus 从已落盘 done 块文本解析终态（解析不到回 lost）。
+func parseBgDoneStatus(text string) (string, int, bool) {
+	status := bgJobStatusLost
+	if m := bgResultStatusRe.FindStringSubmatch(text); m != nil && m[1] != "" {
+		status = m[1]
+	}
+	exitCode, hasExit := 0, false
+	if m := bgResultExitRe.FindStringSubmatch(text); m != nil {
+		if n, err := strconv.Atoi(m[1]); err == nil {
+			exitCode, hasExit = n, true
+		}
+	}
+	return status, exitCode, hasExit
+}
+
+// reattachBgJobs 启动清理：上个进程已停止，对遗留 running descriptor 做收尾——
+// 已完成（sidecar/既有 done 块）照常投递，未结束的孤儿整组杀掉落 killed，绝不收养续跑（防无主进程泄漏；幂等护栏，AbortRestart 重入安全）。
+func (e *Engine) reattachBgJobs() {
+	type todo struct {
+		threadID string
+		desc     domain.BackgroundJob
+	}
+	e.mu.Lock()
+	var todos []todo
+	for _, t := range e.threads {
+		if t == nil {
+			continue
+		}
+		for _, j := range t.BgJobs {
+			if j.Status != bgJobStatusRunning {
+				continue
+			}
+			if e.bgJobs != nil {
+				if _, exists := e.bgJobs[j.ID]; exists {
+					continue
+				}
+			}
+			todos = append(todos, todo{threadID: t.ID, desc: j})
+		}
+	}
+	e.mu.Unlock()
+
+	for _, td := range todos {
+		jobID := td.desc.ID
+		pid := td.desc.PID
+		rt := &bgRuntime{jobID: jobID, threadID: td.threadID, cancel: func() { tools.CleanupGroup(pid) }}
+		e.mu.Lock()
+		if e.bgJobs == nil {
+			e.bgJobs = map[string]*bgRuntime{}
+		}
+		if _, exists := e.bgJobs[jobID]; exists {
+			e.mu.Unlock()
+			continue
+		}
+		e.bgJobs[jobID] = rt
+		e.mu.Unlock()
+
+		// 先扫 WakeQueue+Messages 的 done 块 Name==jobID：命中只标终态不重入队。
+		if status, exitCode, hasExit, found := e.findBgDoneBlock(td.threadID, jobID); found {
+			e.markBgJobTerminalOnly(rt, td.threadID, jobID, status, exitCode, hasExit, "")
+			continue
+		}
+		if code, ok := tools.ReadExitSidecar(td.desc.ExitPath); ok {
+			status := bgJobStatusFailed
+			if code == 0 {
+				status = bgJobStatusCompleted
+			}
+			e.finishBgJob(td.threadID, jobID, status, code, true, "")
+			continue
+		}
+		// PID 身份解析：登记回填前崩溃时读 pidfile（脚本头 $$），pgid 缺省即 pid（组长）。
+		if pid <= 0 && td.desc.PidPath != "" {
+			if p, ok := tools.ReadBgPidFile(td.desc.PidPath); ok {
+				pid = p
+			}
+		}
+		pgid := td.desc.PGID
+		if pgid <= 0 {
+			pgid = pid
+		}
+		// 身份校验通过（组长仍在）或进程组仍有存活子孙才整组杀：防 PID 复用误杀无关进程组。
+		if (pid > 0 && tools.SameBgProcess(pid, pgid)) || (pgid > 0 && tools.BgGroupAlive(pgid)) {
+			tools.KillBgGroup(pid, pgid)
+			e.finishBgJob(td.threadID, jobID, bgJobStatusKilled, 0, false, "killed: previous program stopped with this background job still running")
+			continue
+		}
+		e.finishBgJob(td.threadID, jobID, bgJobStatusLost, 0, false, "background exec lost: pid not alive and no exit sidecar")
+	}
+}
+
+func (e *Engine) findBgDoneBlock(threadID, jobID string) (string, int, bool, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, ok := e.threads[threadID]
+	if !ok || t == nil {
+		return "", 0, false, false
+	}
+	for _, b := range t.WakeQueue {
+		if b.Kind == "done" && b.Name == jobID {
+			s, c, h := parseBgDoneStatus(b.Text)
+			return s, c, h, true
+		}
+	}
+	for _, m := range t.Messages {
+		for _, b := range m.Blocks {
+			if b.Kind == "done" && b.Name == jobID {
+				s, c, h := parseBgDoneStatus(b.Text)
+				return s, c, h, true
+			}
+		}
+	}
+	return "", 0, false, false
+}
+
+// ShutdownBgJobs 程序停止（优雅退出/重启收尾）强制终止全部在途后台命令：
+// 后台进程绝不孤立存活在程序之外（防泄露）——先置 killed 标记再整组杀，同步落 killed 终态与唤醒块。
+// 唤醒块只入队不启 turn，留盘待下次启动尾扫消费；与 watcher 的 finish 经 Once 恰好一次。
+func (e *Engine) ShutdownBgJobs() {
+	e.bgClosed.Store(true)
+	e.mu.Lock()
+	rts := make([]*bgRuntime, 0, len(e.bgJobs))
+	for _, rt := range e.bgJobs {
+		if rt != nil {
+			rts = append(rts, rt)
+		}
+	}
+	e.mu.Unlock()
+	for _, rt := range rts {
+		rt.killed.Store(true)
+		if rt.cancel != nil {
+			rt.cancel()
+		}
+		e.finishBgJob(rt.threadID, rt.jobID, bgJobStatusKilled, 0, false, "killed: program stopped (background jobs do not outlive the program)")
+	}
+}
+
+// collectBgRuntimesLocked 收集并摘除某 Thread 的在途 runtime（调用方须持 e.mu；归档路径用）。
+func (e *Engine) collectBgRuntimesLocked(threadID string) []*bgRuntime {
+	if e.bgJobs == nil {
+		return nil
+	}
+	var out []*bgRuntime
+	for id, rt := range e.bgJobs {
+		if rt != nil && rt.threadID == threadID {
+			out = append(out, rt)
+			delete(e.bgJobs, id)
+		}
+	}
+	return out
+}

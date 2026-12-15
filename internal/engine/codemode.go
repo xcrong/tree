@@ -767,10 +767,24 @@ func (e *Engine) codDispatch(vm *sobek.Runtime, runCtx context.Context, threadID
 		_ = reject(codemodeJSError(vm, fmt.Sprintf("codemode: scout SubThreads may only call read-only tools; tools.%s denied", name)))
 		return vm.ToValue(p)
 	}
+	callID := fmt.Sprintf("codemode-%s-%d", name, time.Now().UnixNano())
 	if !e.isReadOnly(name) {
-		e.auditWriteCall(threadID, fmt.Sprintf("codemode-%s-%d", name, time.Now().UnixNano()), name, argsJSON)
+		e.auditWriteCall(threadID, callID, name, argsJSON)
 	}
-	res := e.execWithRepoLock(runCtx, threadID, name, argsJSON)
+	// codemode 嵌套 bg 与顶层 exec 共用 runBackgroundExec（SubThread 在其中拒）：参数面与 exec 同源，
+	// 语义面靠这里拦截才成立，否则 background 会落前台 dispatch 被片段 60s 超时误杀。
+	// 解析失败不拦截，交 dispatch 回既有错误口径（非 bool/数组>1 的拒绝文案不变）。
+	var res tools.Result
+	handled := false
+	if name == "exec" {
+		if spec, perr := tools.ParseBackgroundExec(argsJSON); perr == nil && spec.Background {
+			res = e.runBackgroundExec(runCtx, threadID, callID, spec)
+			handled = true
+		}
+	}
+	if !handled {
+		res = e.execWithRepoLock(runCtx, threadID, name, argsJSON)
+	}
 	if res.IsErr {
 		_ = reject(codemodeJSError(vm, res.Output))
 	} else {

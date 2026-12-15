@@ -53,7 +53,9 @@ func (e *Engine) ListThreads(includeArchived bool) []domain.Thread {
 		if !includeArchived && t.Status == domain.StatusArchived {
 			continue
 		}
-		out = append(out, *t)
+		cp := *t
+		cp.BgJobs = append([]domain.BackgroundJob(nil), t.BgJobs...)
+		out = append(out, cp)
 	}
 	sort.Slice(out, func(i, j int) bool { return domain.CompareThreadID(out[i].ID, out[j].ID) < 0 })
 	return out

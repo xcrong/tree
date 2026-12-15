@@ -11,6 +11,53 @@ import (
 // 一条队列项 = 一个独立 turn：父当前 turn 跑完（或空闲时入队）才逐条 pop 起新 turn，
 // done 永不插进父跑流（steer 的 pendingSteer 只服务手动转向，与本队列无关）。
 
+// enqueueWake 把一条 done 块持久化入 WakeQueue 并视空闲程度当场起新 turn：
+// 持 e.mu 校验父存在且未归档（工种为空同样丢弃，与 wakeParent 原口径一致）、append、save、startQueuedLocked，
+// 解锁后按 started 起 go runLoop。回 false 表示已丢弃（不存在/归档/工种空），调用方不得再假定已唤醒。
+func (e *Engine) enqueueWake(threadID string, blk domain.Block) bool {
+	return e.enqueueWakeMode(threadID, blk, true)
+}
+
+// enqueueWakeMode 是 enqueueWake 的核心；startTurn=false 时只入队落盘不启 turn，
+// 供程序停止路径用（退出/重启收尾在即，唤醒块留盘待下次启动尾扫消费）。
+func (e *Engine) enqueueWakeMode(threadID string, blk domain.Block, startTurn bool) bool {
+	e.mu.Lock()
+	p, ok := e.threads[threadID]
+	if !ok {
+		e.mu.Unlock()
+		slog.Warn("enqueueWake 丢弃：Thread 不存在", "thread", threadID, "name", blk.Name)
+		return false
+	}
+	if p.Status == domain.StatusArchived {
+		e.mu.Unlock()
+		slog.Warn("enqueueWake 丢弃：Thread 已归档", "thread", threadID, "name", blk.Name)
+		return false
+	}
+	if p.Kind == "" {
+		e.mu.Unlock()
+		slog.Warn("enqueueWake 丢弃：Thread 工种为空", "thread", threadID, "name", blk.Name)
+		return false
+	}
+	p.WakeQueue = append(p.WakeQueue, blk)
+	e.saveThreadLocked(p)
+	if !startTurn || e.bgClosed.Load() {
+		queued := len(p.WakeQueue)
+		e.mu.Unlock()
+		slog.Info("enqueueWake 已入队（不启 turn）", "thread", threadID, "name", blk.Name, "queued", queued)
+		return true
+	}
+	runCtx, taskID, started := e.startQueuedLocked(threadID)
+	queued := len(p.WakeQueue)
+	e.mu.Unlock()
+	if started {
+		slog.Info("enqueueWake 已唤醒 Thread", "thread", threadID, "name", blk.Name, "task", taskID)
+		go e.runLoop(runCtx, threadID, taskID)
+		return true
+	}
+	slog.Info("enqueueWake 已入队", "thread", threadID, "name", blk.Name, "queued", queued)
+	return true
+}
+
 // startQueuedLocked 尝试从父 Thread 的 WakeQueue 消费队首并起一个新 turn（调用方须持 e.mu）：
 // Thread 存在、未归档、非 running、非 restarting 且队列非空才 pop；满足时队首落成
 // 一条单 done 块 user 消息、Status=running 并登记 turn，落盘由本函数收口。

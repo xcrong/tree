@@ -28,7 +28,7 @@ type Registry struct {
 
 // NewRegistry 返回 read/list/write/exec/edit/spawn/grep/codemode 八工具，均默认放行（无审批）。
 // Parameters 字段名必须与 exec.go Execute 取法一致：
-// read{path,offset,limit}/list{path}/write{path,content}/exec{cmd,cwd,timeout}/edit{path,oldString,newString,replaceAll}/spawn{title,task,kind}/grep{pattern,path,limit}/codemode{code}。
+// read{path,offset,limit}/list{path}/write{path,content}/exec{cmd,cwd,timeout,background}/edit{path,oldString,newString,replaceAll}/spawn{title,task,kind}/grep{pattern,path,limit}/codemode{code}。
 func NewRegistry() *Registry {
 	r := &Registry{tools: map[string]ToolDef{}}
 	r.Register(ToolDef{
@@ -90,7 +90,7 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "exec",
-		Description: "Run shell command(s): single string, or array of commands run serially in the same cwd (each in its own shell; cd does not persist between array items, use cwd instead). Per-command timeout via timeout seconds (default 60, max 300). For slow commands (builds, tests, downloads), pass a larger timeout explicitly (up to 300). No background daemons (&/nohup/serve): survivors are killed after each command, use the terminal for long-running processes. Output is capped at 2000 lines / 64KB (last lines kept); when truncated, the full output is saved to a file and its path is included in the result for read with offset/limit. Prefer read/list/grep for reading files; use exec only when a command or test must run",
+		Description: "Run shell command(s): single string, or array of commands run serially in the same cwd (each in its own shell; cd does not persist between array items, use cwd instead). Foreground: per-command timeout via timeout seconds (default 60, max 300); pass a larger timeout explicitly (up to 300) for slow commands. Background (background=true, single command only, top-level Thread direct or codemode-nested only, SubThreads rejected): timeout is the max lifetime (default 900, max 900); returns immediately with a jobId and logPath, and when the job finishes it automatically wakes this Thread with a new turn, so do not poll — use it for finite long tasks (builds/tests/downloads/CI waits). Interactive or resident services belong in the terminal; parallel work needing mid-course judgement should go to spawn SubThreads. Foreground child-process leftovers are still killed after each command. No background daemons (&/nohup/serve) in foreground mode. Foreground output is capped at 2000 lines / 64KB (last lines kept); when truncated, the full output is saved to a file and its path is included in the result for read with offset/limit. Background logs are capped at about 64MB (the job is killed and reported failed beyond that), and background jobs are killed when this Thread is archived or the program stops. Prefer read/list/grep for reading files; use exec only when a command or test must run",
 		ReadOnly:    false,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -103,8 +103,9 @@ func NewRegistry() *Registry {
 						map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					},
 				},
-				"cwd":     map[string]any{"type": "string", "description": "Working directory, defaults to the Workspace root"},
-				"timeout": map[string]any{"type": "number", "description": "Per-command timeout in seconds, default 60, raise for slow builds/tests", "default": 60},
+				"cwd":        map[string]any{"type": "string", "description": "Working directory, defaults to the Workspace root"},
+				"timeout":    map[string]any{"type": "number", "description": "Foreground: per-command timeout in seconds, default 60, max 300. Background: max lifetime in seconds, default 900, max 900"},
+				"background": map[string]any{"type": "boolean", "description": "Run as a background job (single command only, top-level Thread incl. codemode-nested; SubThreads rejected): returns immediately with jobId/logPath and wakes this Thread on completion; do not poll", "default": false},
 			},
 			"required": []string{"cmd"},
 		},

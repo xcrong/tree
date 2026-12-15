@@ -144,6 +144,7 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 	shutdown := func() {
 		once.Do(func() {
 			slog.Info("关闭服务，同步 Thread")
+			eng.ShutdownBgJobs() // 后台命令不孤立存活：退出前强制杀全部在途 bg 并落 killed 唤醒块
 			if err := eng.Sync(); err != nil {
 				slog.Warn("退出同步 Thread 失败", "dir", threadDir, "err", logging.ErrText(err, 200))
 			}
@@ -161,6 +162,7 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 			shutdown()
 		}()
 		if err := hs.Serve(ln); err != nil && err != http.ErrServerClosed {
+			shutdown()
 			return err
 		}
 		return nil

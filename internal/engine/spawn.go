@@ -380,36 +380,5 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 	} else {
 		wake = prompt.BuildWakeFailed(childID, childTitle, summaryOrErr)
 	}
-	// 入队须在 e.mu 内并落盘真正的队列（meta.json），重启后由 ResumeInterrupted 尾部扫描捞回；
-	// running 才是父是否在跑的权威标记，不再用 threadLock.TryLock 猜（窗口内锁空、turn 未登记时误判）。
-	e.mu.Lock()
-	p2, ok := e.threads[parentID]
-	if !ok {
-		e.mu.Unlock()
-		slog.Warn("wakeParent 丢弃：父 Thread 不存在", "child", childID, "parent", parentID)
-		return
-	}
-	if p2.Status == domain.StatusArchived {
-		e.mu.Unlock()
-		slog.Warn("wakeParent 丢弃：父已归档", "child", childID, "parent", parentID)
-		return
-	}
-	if p2.Kind == "" {
-		e.mu.Unlock()
-		slog.Warn("wakeParent 丢弃：父工种为空", "child", childID, "parent", parentID)
-		return
-	}
-	p2.WakeQueue = append(p2.WakeQueue, domain.Block{Kind: "done", Name: childID, Text: wake})
-	e.saveThreadLocked(p2)
-	// 空闲（非 running、非重启收尾）才当场出队起新 turn；跑中/收尾留队，
-	// 由当前 turn 收尾的 defer（成功/失败）或新进程 ResumeInterrupted 尾部扫描消费。
-	runCtx, taskID, started := e.startQueuedLocked(parentID)
-	queued := len(p2.WakeQueue)
-	e.mu.Unlock()
-	if started {
-		slog.Info("wakeParent 已唤醒父 Thread", "child", childID, "parent", parentID, "task", taskID)
-		go e.runLoop(runCtx, parentID, taskID)
-		return
-	}
-	slog.Info("wakeParent 已入队", "child", childID, "parent", parentID, "queued", queued)
+	e.enqueueWake(parentID, domain.Block{Kind: "done", Name: childID, Text: wake})
 }

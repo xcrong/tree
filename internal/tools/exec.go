@@ -103,6 +103,16 @@ func dispatch(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, 
 		}
 		return runWriteFor(ws, cwdFn, p, content)
 	case "exec":
+		// background 只由引擎受理（runTools 顶层特判与 codDispatch 嵌套拦截共用 runBackgroundExec，SubThread 在引擎层拒）：
+		// 凡直达 dispatch 的 bg 一律拒（MCP/直调/未被拦截的嵌套），
+		// 且 boolArg 严格校验在 dispatch 与 ParseBackgroundExec 两处都做，非 bool 不静默当 false。
+		bg, err := boolArg(args, "background")
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		if bg {
+			return Result{IsErr: true, Output: "background exec is only available via a top-level Thread exec call (direct or codemode-nested)"}, fmt.Errorf("background exec is only available via a top-level Thread exec call (direct or codemode-nested)")
+		}
 		cmds, err := parseExecCmd(args)
 		if err != nil {
 			return Result{IsErr: true}, err

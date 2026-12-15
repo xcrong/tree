@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // TempWorkspaceDir 返回临时 Branch 的落盘工作区：空 Branch 建 Thread 时兜底。
@@ -74,6 +75,29 @@ type Thread struct {
 	// WakeQueue 是 SubThread 终态回调的持久化 FIFO：每项一个 done 块，父当前 turn 跑完才逐条起新 turn 消费，
 	// 避免 done 插进父跑流 mid-task；取消/中断保留待后续，归档清空；随 meta.json 落盘。
 	WakeQueue []Block
+	// BgJobs 是本 Thread 后台 exec 的持久化登记：running 条供上限/删除校验与启动清理孤儿，
+	// 终态保留最近 8 条供去重与审计；不进 SubThread。
+	BgJobs []BackgroundJob
+}
+
+// BackgroundJob 是一条后台 exec 的落盘登记（meta.json 内，见 threadHeader）。
+// Status 取值 running|completed|failed|timeout|killed|lost；HasExit=false 时 ExitCode 无意义。
+type BackgroundJob struct {
+	ID         string
+	ToolCallID string
+	Cmd        string
+	Cwd        string
+	OutputPath string
+	PidPath    string
+	ExitPath   string
+	StartedAt  time.Time
+	PID        int
+	PGID       int
+	TimeoutSec int
+	Status     string
+	ExitCode   int
+	HasExit    bool
+	ErrText    string
 }
 
 // SubThread 是由 Thread 派发的 SubThread。
@@ -102,6 +126,9 @@ type SubThread struct {
 
 // MaxRunningSubThreads 同一 Thread 下同时 running SubThread 上限，第 5 个拒绝。
 const MaxRunningSubThreads = 4
+
+// MaxRunningBgJobs 同一 Thread 同时 running 的后台 exec 上限，第 5 个拒绝。
+const MaxRunningBgJobs = 4
 
 // DefaultThreadTitle 新建 Thread 不填标题时的默认名：首轮完成前占位，
 // 首轮成功后由 Engine 按首条 user 消息自动改写。
@@ -258,6 +285,14 @@ func (s *SubThread) DefaultCWD() (string, error) {
 func CheckRunningSubThreadLimit(running int) error {
 	if running >= MaxRunningSubThreads {
 		return fmt.Errorf("Same-Thread running limit reached (%d), retry later", MaxRunningSubThreads)
+	}
+	return nil
+}
+
+// CheckRunningBgJobLimit caps running background exec jobs per Thread at 4; the 5th is rejected.
+func CheckRunningBgJobLimit(running int) error {
+	if running >= MaxRunningBgJobs {
+		return fmt.Errorf("Same-Thread running background exec limit reached (%d), retry later", MaxRunningBgJobs)
 	}
 	return nil
 }

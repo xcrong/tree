@@ -1,6 +1,12 @@
 // done one-line hint: extract "SubThread {id} ({title}) completed/failed" from the
 // full wake text; fall back to a 60-char truncation when nothing matches.
 export function parseDoneLabel(text: string): { label: string; ok: boolean | null; id: string } {
+  // 锚定行首且只看首行、贪婪到最后一个状态词：cmd 里出现 ") completed" 或正文提到 Background exec 都不误判。
+  const bg = (text.split("\n")[0] ?? "").match(/^Background\s+exec\s+(\S+)\s*[（(].*[）)]\s*(completed|failed)/i);
+  if (bg) {
+    const done = bg[2].toLowerCase() === "completed";
+    return { label: `Background exec ${bg[1]} ${done ? "completed" : "failed"}`, ok: done, id: bg[1] };
+  }
   const me = text.match(/SubThread\s*(\S+?)\s*[（(]\s*(.*?)\s*[）)]\s*(completed|failed)/i);
   if (me) {
     const done = me[3].toLowerCase() === "completed";
@@ -17,6 +23,10 @@ export function parseDoneLabel(text: string): { label: string; ok: boolean | nul
 //（首行状态头 + 尾部「Verify its artifacts…」指令句），否则用户展开读到的全是模板噪音。
 // 无标签的老数据回退：去首行状态头、剔尾部模板句。
 export function parseDoneBody(text: string): string {
+  const bgm = text.match(
+    /<backgroundExecResult[^>]*>([\s\S]*?)<\/backgroundExecResult>(?=\s*(?:Full output log:|Check the artifacts)|\s*$)/i,
+  );
+  if (bgm) return (bgm[1] ?? "").trim();
   // 闭合标签后须接 wake 模板句或文本终尾才算真正闭合：正文里字面提到 </subThreadResult> 时，
   // 靠这道 lookahead 跳过假闭合、续读到真闭合（非贪婪匹配会自行扩张）。
   const m = text.match(

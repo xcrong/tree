@@ -613,6 +613,26 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 			pendingAssistant = nil
 			continue
 		}
+		// exec-background 特判（镜像 spawn）：仅顶层 Thread 受理，不拿 repo 锁（受理仍走 auditWriteCall 与嵌套口径一致）；
+		// 参数错误（含 background 非 bool、数组>1）回 IsErr toolresult 不炸 loop，前台 exec 走原路径不变。
+		if c.Name == "exec" {
+			spec, perr := tools.ParseBackgroundExec(c.Args)
+			if perr != nil {
+				res := tools.Result{Output: perr.Error(), IsErr: true}
+				toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
+				publishFinished(toolMsg, total, ok, first)
+				pendingAssistant = nil
+				continue
+			}
+			if spec.Background {
+				e.auditWriteCall(threadID, c.ToolID, c.Name, c.Args)
+				res := e.runBackgroundExec(callCtx, threadID, c.ToolID, spec)
+				toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
+				publishFinished(toolMsg, total, ok, first)
+				pendingAssistant = nil
+				continue
+			}
+		}
 		// codemode 特判：不拿外层 repo 锁、不走外层写审计，内层每次调用走 execWithRepoLock
 		// 细粒度锁（同 goroutine 重入 RWMutex 必死锁），写审计也下沉到每次嵌套调用（auditWriteCall）。
 		if c.Name == "codemode" {

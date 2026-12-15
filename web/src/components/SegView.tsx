@@ -258,7 +258,8 @@ export function SegView({
       }
       if ((b.Kind as string) === "done") {
         const parsed = parseDoneLabel(b.Text ?? "");
-        const targetId = (b.Name || parsed.id || "").trim();
+        // 后台 exec 的 done（Args=="exec"）是本 Thread 回调不是子 Thread，无处可跳：不触发导航。
+        const targetId = b.Args === "exec" ? "" : (b.Name || parsed.id || "").trim();
         if (!parsed.label.trim() && !targetId) return;
         flushBand();
         userNodes.push(

@@ -34,7 +34,12 @@ type Engine struct {
 	// 新 prompt/steer/spawn 一律拒，取消落 interrupted 而非 cancelled，
 	// 子唤醒父只入 WakeQueue 不起新 loop（队列已落盘，新进程恢复时消费），保证 syscall.Exec 前盘面干净。
 	restarting atomic.Bool
-	repoLocks  map[string]*sync.RWMutex // key 恒为 thread:ID，每 thread 独立一把，不跨 thread 共享
+	// bgClosed 为程序停止受理门：ShutdownBgJobs 置位后不再受理新后台命令，AbortRestart 回滚时清除。
+	bgClosed  atomic.Bool
+	repoLocks map[string]*sync.RWMutex // key 恒为 thread:ID，每 thread 独立一把，不跨 thread 共享
+
+	// bgJobs 是在途后台 exec 的内存 runtime（jobID → runtime），由 e.mu 保护；落盘登记在 Thread.BgJobs。
+	bgJobs map[string]*bgRuntime
 
 	// pendingSteer 暂存工具批次未闭合时收到的 steer 块（见 steer.go hasOpenToolBatch）：
 	// user 消息若插在 assistant toolcall 与 toolresult 之间，下一请求与压缩切点都会出现无主结果。
@@ -96,6 +101,7 @@ func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engin
 		turnTask:        map[string]string{},
 		repoLocks:       map[string]*sync.RWMutex{},
 		pendingSteer:    map[string][]domain.Block{},
+		bgJobs:          map[string]*bgRuntime{},
 		provider:        p,
 		registry:        reg,
 		bus:             bus,
@@ -186,9 +192,16 @@ func (e *Engine) setArchivedLocked(id string, want domain.Status) bool {
 	}
 	*h.status = want
 	if want == domain.StatusArchived && !h.isSub {
-		if t, ok := e.threads[id]; ok && len(t.WakeQueue) > 0 {
-			slog.Warn("唤醒队列已清空：父已归档", "thread", id, "blocks", len(t.WakeQueue))
-			t.WakeQueue = nil
+		if t, ok := e.threads[id]; ok {
+			if len(t.WakeQueue) > 0 {
+				slog.Warn("唤醒队列已清空：父已归档", "thread", id, "blocks", len(t.WakeQueue))
+				t.WakeQueue = nil
+			}
+			// 归档同步清 BgJobs：在途 runtime 由 ArchiveThread 路径收集 cancel，watcher 收尾因 descriptor 不存在而丢弃不复活。
+			if len(t.BgJobs) > 0 {
+				slog.Warn("后台 exec 登记已清空：Thread 已归档", "thread", id, "jobs", len(t.BgJobs))
+				t.BgJobs = nil
+			}
 		}
 	}
 	h.save()
@@ -348,6 +361,13 @@ func (e *Engine) DeleteThread(threadID string) error {
 			return fmt.Errorf("子树中有正在跑的Thread，稍后重试")
 		}
 	}
+	// 有 running 后台 exec 时拒删：bg 不是 turn，running 标记查不到它，须单查 descriptor。
+	for _, job := range t.BgJobs {
+		if job.Status == bgJobStatusRunning {
+			slog.Warn("delete 拒绝：有运行中后台 exec", "thread", threadID, "job", job.ID)
+			return fmt.Errorf("Thread %s 有运行中的后台 exec %s，稍后重试", threadID, job.ID)
+		}
+	}
 	e.cancelDFS(threadID)
 	firstErr := e.deleteDirsLocked(order)
 	branchID := t.BranchID
@@ -444,6 +464,14 @@ func (e *Engine) ArchiveThread(threadID string, archived bool) error {
 		}
 	}
 	walk(threadID)
+	// 归档先收集在途 bg runtime（setArchivedLocked 随即清 descriptor），解锁后 cancel 整组；
+	// watcher 收尾时 descriptor 已不存在而丢弃，不会复活唤醒。
+	var bgToCancel []*bgRuntime
+	if archived {
+		for _, id := range ids {
+			bgToCancel = append(bgToCancel, e.collectBgRuntimesLocked(id)...)
+		}
+	}
 	if archived {
 		e.cancelDFS(threadID)
 	}
@@ -452,6 +480,14 @@ func (e *Engine) ArchiveThread(threadID string, archived bool) error {
 	for _, id := range ids {
 		if e.setArchivedLocked(id, want) {
 			changed = append(changed, id)
+		}
+	}
+	// cancel 异步放行：杀组含 taskkill 等子进程等待，不同步持 e.mu 阻塞（watcher 收尾也要抢此锁丢弃）。
+	// 须在下方 changed==0 早返回之前执行：重复归档时窗口内新登记的 runtime 也不能漏杀。
+	for _, rt := range bgToCancel {
+		if rt != nil && rt.cancel != nil {
+			cancel := rt.cancel
+			go cancel()
 		}
 	}
 	// 幂等：全部同态则不发事件（重复归档/取消归档按 no-op）。
@@ -492,7 +528,7 @@ func (e *Engine) ArchiveSubThread(subID string, archived bool) error {
 	return nil
 }
 
-// GetThread 取Thread快照。
+// GetThread 取Thread快照。BgJobs 元素会被 watcher 持锁原地改终态，故快照须深拷该切片防读端竞态。
 func (e *Engine) GetThread(id string) (domain.Thread, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -500,7 +536,9 @@ func (e *Engine) GetThread(id string) (domain.Thread, bool) {
 	if !ok {
 		return domain.Thread{}, false
 	}
-	return *t, true
+	cp := *t
+	cp.BgJobs = append([]domain.BackgroundJob(nil), t.BgJobs...)
+	return cp, true
 }
 
 // GetSubThread 取SubThread快照。
@@ -695,6 +733,7 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 }
 
 // Interrupt 取消运行：Thread ID 则中断自身及全部SubThread；SubThread ID 则只中断自身。
+// Interrupt 不杀 background exec job：bg 不是 turn（其 ctx 由 WithoutCancel 派生），归档才杀（见 ArchiveThread）。
 func (e *Engine) Interrupt(threadID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()

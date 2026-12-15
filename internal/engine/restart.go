@@ -37,6 +37,9 @@ const syntheticRestartToolResultText = "[进程重启中断：该工具调用在
 // 停在半路会让Thread卡在 interrupted 无人续跑。
 func (e *Engine) PrepareRestart() error {
 	e.restarting.Store(true)
+	// 后台命令不孤立存活：换镜像前先强制杀全部在途 bg 并落 killed 唤醒块，
+	// 新进程只消费已入队的 killed 通知、不收养任何在途进程（防无主进程泄漏）。
+	e.ShutdownBgJobs()
 	deadline := time.Now().Add(restartDrainTimeout)
 	for {
 		e.mu.Lock()
@@ -125,6 +128,7 @@ func (e *Engine) ResumeInterrupted() {
 			go e.runLoop(runCtx, id, taskID)
 		}
 	}
+	e.reattachBgJobs()
 }
 
 // AbortRestart 是 Exec 失败回滚（进程没换成新 bin、继续以旧代码存活）：
@@ -132,6 +136,7 @@ func (e *Engine) ResumeInterrupted() {
 // 仅 cmd/tree 在 doRestart 返回后调（unix Exec 失败才返回；windows 直接退出不走）。
 func (e *Engine) AbortRestart() {
 	e.restarting.Store(false)
+	e.bgClosed.Store(false)
 	slog.Warn("重启已中止，恢复被收尾中断的Thread")
 	e.ResumeInterrupted()
 }
