@@ -739,7 +739,7 @@ export default function Settings({
             ))}
           </nav>
           <div className="set-delta-foot">
-            <button className="btn-ghost set-delta-footbtn" onClick={requestCloseSettings}>关闭</button>
+            <button className="btn is-ghost set-delta-footbtn" onClick={requestCloseSettings}>关闭</button>
           </div>
         </aside>
         <div className="set-delta-main">
@@ -747,10 +747,10 @@ export default function Settings({
           {discardFor === "settings" && (
             <div className="set-row set-dirty-confirm" role="alertdialog" aria-label="放弃修改确认">
               <span>放弃修改？</span>
-              <button type="button" className="btn-danger" onClick={confirmDiscard}>
+              <button type="button" className="btn is-danger" onClick={confirmDiscard}>
                 放弃
               </button>
-              <button type="button" className="btn-ghost" autoFocus onClick={cancelDiscard}>
+              <button type="button" className="btn is-ghost" autoFocus onClick={cancelDiscard}>
                 继续
               </button>
             </div>
@@ -760,7 +760,7 @@ export default function Settings({
               <div className="set-section-head">
                 <h3 className="set-h">供应商</h3>
                 {!formOpen && (
-                  <button className="btn-primary" onClick={openCreate}>
+                  <button className="btn is-primary" onClick={openCreate}>
                     新建供应商
                   </button>
                 )}
@@ -775,7 +775,7 @@ export default function Settings({
                 <div className="set-empty">
                   还没有供应商，新建一个开始
                   {!formOpen && (
-                    <button className="btn-primary" onClick={openCreate}>
+                    <button className="btn is-primary" onClick={openCreate}>
                       新建供应商
                     </button>
                   )}

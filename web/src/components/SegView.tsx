@@ -77,7 +77,7 @@ function DoneCardView({
       <div className="done-line">
         <button
           type="button"
-          className="card-open-btn"
+          className="btn card-open-btn"
           title={targetId ? `打开 ${label}` : label}
           disabled={!targetId}
           onClick={() => {
@@ -98,11 +98,11 @@ function DoneCardView({
           ) : null}
         </button>
         {ok === false ? (
-          <span className="done-state failed">已失败</span>
+          <span className="badge is-danger">已失败</span>
         ) : ok === true ? (
-          <span className="done-state ok">已完成</span>
+          <span className="badge is-ok">已完成</span>
         ) : (
-          <span className="done-state unknown">状态未知</span>
+          <span className="badge is-neutral">状态未知</span>
         )}
         {expandable && (
           <button
@@ -149,7 +149,7 @@ function SpawnCardView({
       <div className="subthread-row">
         <button
           type="button"
-          className="card-open-btn"
+          className="btn card-open-btn"
           onClick={() => {
             rememberEntryCard(hostThreadId, subthreadId, "spawn");
             onOpenThread();
@@ -164,19 +164,19 @@ function SpawnCardView({
             {kind && <span className="subthread-kind"> ({kind})</span>}
           </span>
           {status === "failed" || status === "cancelled" ? (
-            <span className="done-state failed">已失败</span>
+            <span className="badge is-danger">已失败</span>
           ) : status === "succeeded" ? (
-            <span className="done-state ok">已完成</span>
+            <span className="badge is-ok">已完成</span>
           ) : status === "running" ? (
-            <span className="done-state unknown">运行中</span>
+            <span className="badge is-neutral">运行中</span>
           ) : status === "pending" ? (
-            <span className="done-state unknown">待启动</span>
+            <span className="badge is-neutral">待启动</span>
           ) : status === "awaiting_approval" ? (
-            <span className="done-state unknown">待审批</span>
+            <span className="badge is-neutral">待审批</span>
           ) : status === "interrupted" ? (
-            <span className="done-state unknown">已中断</span>
+            <span className="badge is-neutral">已中断</span>
           ) : status === "archived" ? (
-            <span className="done-state unknown">已归档</span>
+            <span className="badge is-neutral">已归档</span>
           ) : null}
           <span className="subthread-chev" aria-hidden="true">
             ›

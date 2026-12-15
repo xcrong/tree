@@ -27,7 +27,7 @@ export function ToolRunView({ summary, items }: { summary: string; items: ToolIt
       >
         <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
         <span className="toolrun-summary">{summary || "tools"}</span>
-        <span className="toolrun-count">{items.length}</span>
+        <span className="badge is-neutral toolrun-count">{items.length}</span>
       </button>
       {open && (
         <div className="toolrun-body">
@@ -335,8 +335,8 @@ export function ToolItemView({ it, defaultOpen }: { it: ToolItem; defaultOpen: b
         <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
         <span className="prompt">$</span>
         <span className="cmd-name">{it.name}</span>
-        {it.isErr && <span className="tool-failed-label">失败</span>}
-        {!it.isErr && it.pending && <span className="tool-pending-label">待结果</span>}
+        {it.isErr && <span className="badge is-danger tool-failed-label">失败</span>}
+        {!it.isErr && it.pending && <span className="badge is-neutral tool-pending-label">待结果</span>}
         {argPreview && <code className="cmd-args">{argPreview}</code>}
       </button>
       {open && (

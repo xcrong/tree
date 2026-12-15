@@ -51,14 +51,14 @@ export default function ProviderCard({
     <div className="set-card">
       <div className="set-card-head">
         <span className="set-id">{p.id}</span>
-        {p.current && <span className="set-badge-ok">当前供应商</span>}
-        <span className="set-kind">{p.kind ? `默认端点 ${p.kind}` : "端点逐模型"}</span>
+        {p.current && <span className="badge is-ok">当前供应商</span>}
+        <span className="badge is-neutral">{p.kind ? `默认端点 ${p.kind}` : "端点逐模型"}</span>
         <span className="set-card-actions">
-          <button className="btn-ghost" onClick={() => onEdit(p)} title={`编辑 ${p.id}`}>
+          <button className="btn is-ghost" onClick={() => onEdit(p)} title={`编辑 ${p.id}`}>
             编辑
           </button>
           <button
-            className="btn-ghost"
+            className="btn is-ghost"
             onClick={() => onFetchModels(p)}
             disabled={loading}
             title={`从上游拉取 ${p.id} 的模型列表，只显示未配置的`}
@@ -68,20 +68,20 @@ export default function ProviderCard({
           {armed ? (
             <>
               <button
-                className="btn-danger armed"
+                className="btn is-danger armed"
                 disabled={deletingId === p.id}
                 onClick={() => onDelete(p)}
                 title={`确认删除 ${p.id}`}
               >
                 {deletingId === p.id ? "删除中…" : "确认删除？"}
               </button>
-              <button className="btn-ghost" disabled={deletingId === p.id} onClick={onArmCancel}>
+              <button className="btn is-ghost" disabled={deletingId === p.id} onClick={onArmCancel}>
                 取消
               </button>
             </>
           ) : (
             <button
-              className="btn-danger"
+              className="btn is-danger"
               onClick={() => onDelete(p)}
               title={p.current ? `当前供应商 ${p.id} 不可删，请先切换` : `删除 ${p.id}`}
               disabled={p.current}
@@ -134,7 +134,7 @@ export default function ProviderCard({
       {fetched && (
         <div className="set-fetch">
           <div className="set-fetch-head">
-            <span className={fetched.source === "upstream" ? "set-badge-up" : "set-badge-cfg"}>
+            <span className={fetched.source === "upstream" ? "badge is-accent" : "badge is-neutral"}>
               {fetched.source === "upstream" ? "上游拉取" : "已配置"}
             </span>
             {fetched.error ? (
@@ -184,7 +184,7 @@ export default function ProviderCard({
               </ul>
               <div className="set-row">
                 <button
-                  className="btn-ghost"
+                  className="btn is-ghost"
                   disabled={busy}
                   onClick={() => onWriteModels(p)}
                   title={`把勾选的 ${sel.length} 个模型（带发现详情）写入 ${p.id}`}

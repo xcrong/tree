@@ -103,7 +103,7 @@ export default memo(function Sidebar({
 }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
   // 行内两步删除：arm 的 Thread id；点一次“删”变“确认删除？”，再点执行。
-  // 复用 Settings 的 btn-danger armed + btn-ghost 取消，不新起样式。
+  // 复用 Settings 的 btn is-danger armed + btn is-ghost 取消，不新起样式。
   // arm 态带快照（选中 + threads/branches 引用）：切选中/列表刷新即渲染期派生失效，
   // 不再用 effect 同步清零（set-state-in-effect）；过期快照读出来就是 null。
   const [armed, setArmed] = useState<{ id: string | null; sel: string; threads: Thread[]; branches: Branch[]; allThreads?: Thread[] } | null>(null);
@@ -361,7 +361,7 @@ export default memo(function Sidebar({
               </span>
             )}
             {/* SubThread 工种徽标：worker / scout / reviewer；顶层 Thread 不显示 */}
-            {isSub && <span className="kind-badge">{t.kind}</span>}
+            {isSub && <span className="badge is-neutral is-square">{t.kind}</span>}
           </button>
           <span className="node-actions">
             {canDelete ? (
@@ -369,7 +369,7 @@ export default memo(function Sidebar({
                 <>
                   <span className="delete-consequence">{deleteTitle(t)}</span>
                   <button
-                    className="btn-danger armed"
+                    className="btn is-danger armed"
                     title={deleteTitle(t)}
                     aria-label="确认删除"
                     onClick={() => {
@@ -380,7 +380,7 @@ export default memo(function Sidebar({
                     确认删除？
                   </button>
                   <button
-                    className="btn-ghost"
+                    className="btn is-ghost"
                     title="取消"
                     aria-label="取消"
                     autoFocus
@@ -391,7 +391,7 @@ export default memo(function Sidebar({
                 </>
               ) : (
                 <button
-                  className="icon-btn status-icon-btn danger"
+                  className="btn is-icon status-icon-btn danger"
                   title={deleteTitle(t)}
                   aria-label="删除"
                   onClick={() => arm(t.id)}
@@ -401,7 +401,7 @@ export default memo(function Sidebar({
               )
             ) : (
               <button
-                className="icon-btn status-icon-btn"
+                className="btn is-icon status-icon-btn"
                 title={running ? "运行中，稍后重试" : "不可删"}
                 aria-label="删除（运行中不可删）"
                 disabled
@@ -411,7 +411,7 @@ export default memo(function Sidebar({
             )}
             {canArchive && armedId !== t.id ? (
               <button
-                className="icon-btn status-icon-btn"
+                className="btn is-icon status-icon-btn"
                 title={archived ? "取消归档" : "归档"}
                 aria-label={archived ? "取消归档" : "归档"}
                 onClick={() => (inArchivedPanel ? handleArchivedRowArchive(t, !archived) : onArchive(t.id, !archived))}
@@ -420,7 +420,7 @@ export default memo(function Sidebar({
               </button>
             ) : running ? (
               <button
-                className="icon-btn status-icon-btn"
+                className="btn is-icon status-icon-btn"
                 title="运行中，稍后重试"
                 aria-label="归档（运行中不可归档）"
                 disabled
@@ -476,7 +476,7 @@ export default memo(function Sidebar({
                 <>
                   <span className="delete-consequence">{deleteBranchTitle(b)}</span>
                   <button
-                    className="btn-danger armed"
+                    className="btn is-danger armed"
                     title={deleteBranchTitle(b)}
                     aria-label="确认删除 Branch"
                     onClick={() => {
@@ -487,7 +487,7 @@ export default memo(function Sidebar({
                     确认删除？
                   </button>
                   <button
-                    className="btn-ghost"
+                    className="btn is-ghost"
                     title="取消"
                     aria-label="取消"
                     autoFocus
@@ -498,7 +498,7 @@ export default memo(function Sidebar({
                 </>
               ) : (
                 <button
-                  className="icon-btn status-icon-btn danger"
+                  className="btn is-icon status-icon-btn danger"
                   title={deleteBranchTitle(b)}
                   aria-label="删除 Branch"
                   onClick={() => arm(b.id)}
@@ -508,7 +508,7 @@ export default memo(function Sidebar({
               )
             ) : (
               <button
-                className="icon-btn status-icon-btn"
+                className="btn is-icon status-icon-btn"
                 title="Branch 下有运行中的 Thread，稍后重试"
                 aria-label="删除 Branch（运行中不可删）"
                 disabled
@@ -517,7 +517,7 @@ export default memo(function Sidebar({
               </button>
             )}
             <button
-              className="icon-btn status-icon-btn"
+              className="btn is-icon status-icon-btn"
               title="在此 Branch 下新建 Thread"
               aria-label="在此 Branch 下新建 Thread"
               onClick={() => onCreateThread(b.id)}
@@ -551,7 +551,7 @@ export default memo(function Sidebar({
       <div className="sidebar-rail">
         <button
           type="button"
-          className="icon-btn status-icon-btn rail-action rail-logo"
+          className="btn is-icon status-icon-btn rail-action rail-logo"
           onClick={onToggleSidebar}
           title="展开侧栏"
           aria-label="展开侧栏"
@@ -563,7 +563,7 @@ export default memo(function Sidebar({
         </button>
         <button
           type="button"
-          className="icon-btn status-icon-btn rail-action"
+          className="btn is-icon status-icon-btn rail-action"
           onClick={() => onCreateThread(selectedBranchId)}
           title="在当前 Branch 下新建 Thread"
           aria-label="在当前 Branch 下新建 Thread"
@@ -573,7 +573,7 @@ export default memo(function Sidebar({
         <span className="status-gear-wrap">
           <button
             type="button"
-            className="icon-btn status-icon-btn rail-action"
+            className="btn is-icon status-icon-btn rail-action"
             onClick={onOpenSettings}
             title={hasUpdate ? "设置（有新版，去软件更新查看）" : "供应商配置与默认模型"}
             aria-label="设置"
@@ -595,7 +595,7 @@ export default memo(function Sidebar({
         <span className="brand-actions">
           <span className="status-gear-wrap">
             <button
-              className="icon-btn status-icon-btn"
+              className="btn is-icon status-icon-btn"
               onClick={onOpenSettings}
               title={hasUpdate ? "设置（有新版，去软件更新查看）" : "供应商配置与默认模型"}
               aria-label="设置"
@@ -605,7 +605,7 @@ export default memo(function Sidebar({
             {hasUpdate ? <span className="status-update-dot" aria-hidden="true" /> : null}
           </span>
           <button
-            className="icon-btn status-icon-btn"
+            className="btn is-icon status-icon-btn"
             onClick={() => setSearchOpen((v) => !v)}
             title="搜索 Branch / Thread（只看已加载）"
             aria-label="搜索 Branch 或 Thread"
@@ -613,7 +613,7 @@ export default memo(function Sidebar({
             <Icon name="search" />
           </button>
           <button
-            className="icon-btn status-icon-btn"
+            className="btn is-icon status-icon-btn"
             onClick={onToggleSidebar}
             title="收起侧栏"
             aria-label="收起侧栏"

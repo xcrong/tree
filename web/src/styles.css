@@ -7,6 +7,23 @@
 html, body, #root { height: 100%; }
 body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-primary); background: var(--tree-bg-base); }
 
+/* ---- WP21 徽章/按钮基座（收敛八份同构 badge 复制与 .btn-* 三态）----
+ * 色值全走 --tree-* token。基座放文件靠前：后文一次性类（如 .card-open-btn）以同级
+ * 后置规则覆盖 min-height 等基座声明，保留各自尺寸/定位而不丢基座重置。
+ * 兼容别名：set-badge-ok/set-kind/set-badge-warn/set-badge-up 仍被锁外
+ * settings 文件（McpSection/ProviderForm/UpdateSection）引用，与对应变体共用同一规则，
+ * 旧 tsx 一字不改；.btn-* 旧名在下方按钮段与 btn+变体共用同一规则（App/StatusBar 等锁外）。
+ * kind-badge 方角口径：保持方角，不向 radius-sm 圆角归一 — 见 .badge.is-square。 */
+.badge, .set-badge-ok, .set-kind, .set-badge-warn, .set-badge-up { flex-shrink: 0; font-size: var(--tree-font-2xs); line-height: 1.4; padding: 1px 6px; border-radius: var(--tree-radius-sm); border: 1px solid transparent; white-space: nowrap; }
+.badge.is-ok, .set-badge-ok { color: var(--tree-status-ok); background: var(--tree-status-ok-bg); }
+.badge.is-danger { color: var(--tree-status-danger); background: var(--tree-status-danger-bg); }
+.badge.is-warn, .set-badge-warn { color: var(--tree-status-warn-text); border-color: var(--tree-status-warn); }
+.badge.is-accent, .set-badge-up { color: var(--tree-accent); background: var(--tree-accent-soft-bg); }
+.badge.is-neutral, .set-kind { color: var(--tree-text-dim); background: var(--tree-badge-bg); }
+.badge.is-square { border-radius: 0; padding: 0 var(--tree-space-1); border-color: var(--tree-border); text-transform: none; }
+.btn { background: none; border: none; padding: 0; cursor: pointer; font: inherit; color: inherit; min-height: 28px; }
+.btn:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 2px; }
+
 /* 面板列宽走可过渡的注册自定义属性：轨道数恒定（第三列 0↔面板宽），开/关与跨 Thread 切换只伸缩该列，不整页跳变；不支持 @property 的浏览器退回瞬时切换。 */
 @property --panel-track {
   syntax: "<length>";
@@ -84,7 +101,6 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .icon-btn:disabled { opacity: 0.45; cursor: default; }
 .icon-btn.danger:hover:not(:disabled) { background: var(--tree-status-danger-bg); color: var(--tree-status-danger); }
 .node-title { flex: 1; min-width: 0; font-size: var(--tree-font-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.kind-badge { flex-shrink: 0; font-size: var(--tree-font-2xs); line-height: 1.4; padding: 0 var(--tree-space-1); border-radius: 0; border: 1px solid var(--tree-border); background: var(--tree-badge-bg); color: var(--tree-text-dim); text-transform: none; }
 .child-count { flex-shrink: 0; font-size: var(--tree-font-2xs); color: var(--tree-text-dim); white-space: nowrap; }
 .empty { color: var(--tree-text-dim); font-size: var(--tree-font-sm); padding: var(--tree-space-3) var(--tree-space-4); }
 
@@ -436,7 +452,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .toolrun-head:hover { background: var(--tree-bg-hover); }
 .toolrun-chev { color: var(--tree-text-dim); width: 12px; flex-shrink: 0; }
 .toolrun-summary { font-family: var(--tree-font-mono); color: var(--tree-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.toolrun-count { margin-left: auto; font-size: var(--tree-font-2xs); color: var(--tree-text-dim); background: var(--tree-badge-bg); border-radius: var(--tree-radius-sm); padding: 1px 6px; flex-shrink: 0; }
+.toolrun-count { margin-left: auto; }
 .toolrun.failed .toolrun-summary { color: var(--tree-status-danger); }
 .toolrun-body { display: flex; flex-direction: column; gap: var(--tree-space-2); padding: 0 var(--tree-space-2) var(--tree-space-2); }
 .terminal { background: var(--tree-term-bg); color: var(--tree-term-fg); border: 1px solid var(--tree-term-border); border-radius: var(--tree-radius-lg); padding: 10px var(--tree-space-3); font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); }
@@ -475,7 +491,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .card-expand-head { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; background: none; border: none; padding: 0; cursor: pointer; color: inherit; font: inherit; text-align: left; }
 .card-expand-head .card-title { margin-bottom: 0; }
 .card-expand-body { margin-top: var(--tree-space-2); font-size: var(--tree-font-sm); line-height: 1.6; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow-y: auto; }
-.card-open-btn { display: flex; align-items: center; gap: var(--tree-space-2); flex: 1; min-width: 0; background: none; border: none; padding: 0; cursor: pointer; color: inherit; font: inherit; text-align: left; }
+.card-open-btn { display: flex; align-items: center; gap: var(--tree-space-2); flex: 1; min-width: 0; min-height: 0; text-align: left; }
 .card-open-btn:disabled { cursor: default; }
 .card-expand-toggle, .user-turn-toggle { flex-shrink: 0; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-accent); font-size: var(--tree-font-xs); line-height: 1.4; padding: 2px 8px; cursor: pointer; }
 .card-expand-toggle:hover, .user-turn-toggle:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
@@ -492,14 +508,10 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .done-line .dot.status-succeeded { background: var(--tree-status-ok); }
 .done-line .dot.status-failed { background: var(--tree-status-danger); }
 .done-line .dot.status-pending { background: var(--tree-status-pending); }
-/* 终态文字标签：除圆点外把成/败/未知写明白（done 行与 SubThread 卡共用）。 */
-.done-state { flex-shrink: 0; font-size: var(--tree-font-2xs); border-radius: var(--tree-radius-sm); padding: 1px 6px; line-height: 1.4; }
-.done-state.ok { color: var(--tree-status-ok); background: var(--tree-status-ok-bg); }
-.done-state.failed { color: var(--tree-status-danger); background: var(--tree-status-danger-bg); }
-.done-state.unknown { color: var(--tree-text-dim); background: var(--tree-badge-bg); }
-/* 单条工具失败标签：与 .terminal.err 红框并存，一眼看出哪条挂了。 */
-.tool-failed-label { flex-shrink: 0; margin-left: var(--tree-space-2); color: var(--tree-status-danger); background: var(--tree-status-danger-bg); font-size: var(--tree-font-2xs); border-radius: var(--tree-radius-sm); padding: 1px 6px; line-height: 1.4; }
-.tool-pending-label { flex-shrink: 0; margin-left: var(--tree-space-2); color: var(--tree-text-dim); background: var(--tree-badge-bg); font-size: var(--tree-font-2xs); border-radius: var(--tree-radius-sm); padding: 1px 6px; line-height: 1.4; }
+/* 终态文字标签（done 行与 SubThread 卡）：WP21 起走基座 .badge.is-ok/is-danger/is-neutral，无独立 .done-state。 */
+/* 单条工具失败标签：与 .terminal.err 红框并存，一眼看出哪条挂了；颜色走 badge 变体，此处仅留定位边距。 */
+.tool-failed-label { margin-left: var(--tree-space-2); }
+.tool-pending-label { margin-left: var(--tree-space-2); }
 .link { background: none; border: none; color: var(--tree-accent); cursor: pointer; font-size: var(--tree-font-xs); padding: 2px 0; }
 
 
@@ -630,7 +642,6 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .ctx-panel-top { display: flex; flex-direction: column; gap: 2px; }
 .ctx-panel-bottom { display: flex; flex-direction: column; gap: var(--tree-space-1); margin-top: var(--tree-space-2); padding-top: var(--tree-space-2); border-top: 1px solid var(--tree-border); }
 .ctx-panel-line { color: var(--tree-text-dim); line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ctx-panel-line.strong { color: var(--tree-text-primary); font-weight: 600; }
 .ctx-panel-line.warn { color: var(--tree-status-warn-text); }
 /* 上下文横条（抄 Context Window 范式）：全长=上限，淡色区到阈值刻度，已用段压其上，刻度竖点标阈值位。 */
 .ctx-window-label { color: var(--tree-text-dim); line-height: 1.5; }
@@ -649,18 +660,25 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 
 /* ---- 设置页组件（set-* 命名空间，色值/字体系 --tree-* 别名，不再自建私有 token） ---- */
 
-/* 按钮三态：主 / 次 / 危险 */
-.btn-primary { background: var(--tree-accent); color: var(--tree-bg-panel); border: 1px solid transparent; border-radius: var(--tree-radius-md); padding: 6px var(--tree-space-3); cursor: pointer; font-size: var(--tree-font-xs); line-height: 1.5; }
-.btn-primary:hover:not(:disabled) { filter: brightness(0.93); }
-.btn-primary:active:not(:disabled) { filter: brightness(0.88); }
-.btn-ghost { background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-primary); padding: 5px var(--tree-space-3); line-height: 1.5; }
-.btn-ghost:hover:not(:disabled) { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
-.btn-ghost:active:not(:disabled) { background: var(--tree-accent-press-bg); border-color: var(--tree-accent); }
-.btn-danger { background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-dim); padding: 5px var(--tree-space-3); line-height: 1.5; }
-.btn-danger:hover:not(:disabled) { background: var(--tree-status-danger-bg); border-color: var(--tree-status-danger); color: var(--tree-status-danger); }
-.btn-danger.armed { background: var(--tree-status-danger); border-color: var(--tree-status-danger); color: var(--tree-bg-panel); }
-.btn-danger.armed:hover:not(:disabled) { filter: brightness(0.9); background: var(--tree-status-danger); color: var(--tree-bg-panel); }
-.btn-primary:disabled, .btn-ghost:disabled, .btn-danger:disabled { opacity: 0.45; cursor: default; }
+/* 按钮三态：主 / 次 / 危险 / 图标 — WP21 变体（.btn.is-*）与旧名（.btn-primary 等）共用同一规则，
+ * 视觉值逐字沿用旧 .btn-* / .icon-btn，锁外文件继续用旧名零回归。基座 .btn 与 :focus-visible 见文件头基座段。 */
+.btn.is-primary, .btn-primary { background: var(--tree-accent); color: var(--tree-bg-panel); border: 1px solid transparent; border-radius: var(--tree-radius-md); padding: 6px var(--tree-space-3); cursor: pointer; font-size: var(--tree-font-xs); line-height: 1.5; min-height: 28px; }
+.btn.is-primary:hover:not(:disabled), .btn-primary:hover:not(:disabled) { filter: brightness(0.93); }
+.btn.is-primary:active:not(:disabled), .btn-primary:active:not(:disabled) { filter: brightness(0.88); }
+.btn.is-ghost, .btn-ghost { background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-primary); padding: 5px var(--tree-space-3); line-height: 1.5; min-height: 28px; }
+.btn.is-ghost:hover:not(:disabled), .btn-ghost:hover:not(:disabled) { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
+.btn.is-ghost:active:not(:disabled), .btn-ghost:active:not(:disabled) { background: var(--tree-accent-press-bg); border-color: var(--tree-accent); }
+.btn.is-danger, .btn-danger { background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-dim); padding: 5px var(--tree-space-3); line-height: 1.5; min-height: 28px; }
+.btn.is-danger:hover:not(:disabled), .btn-danger:hover:not(:disabled) { background: var(--tree-status-danger-bg); border-color: var(--tree-status-danger); color: var(--tree-status-danger); }
+.btn.is-danger.armed, .btn-danger.armed { background: var(--tree-status-danger); border-color: var(--tree-status-danger); color: var(--tree-bg-panel); }
+.btn.is-danger.armed:hover:not(:disabled), .btn-danger.armed:hover:not(:disabled) { filter: brightness(0.9); background: var(--tree-status-danger); color: var(--tree-bg-panel); }
+/* 图标变体：逐字映射 .icon-btn（侧栏段的旧名规则保留给锁外 StatusBar，两处不可合并—
+ * .icon-btn 若后置会覆盖 .status-icon-btn/.ctx-tree-btn 的 padding:0，故旧名原地不动）。 */
+.btn.is-icon { background: none; border: 1px solid transparent; border-radius: 0; cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-dim); padding: 3px 7px; line-height: 1.5; min-width: 28px; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; }
+.btn.is-icon:hover:not(:disabled) { background: var(--tree-accent-press-bg); color: var(--tree-text-primary); border-color: var(--tree-border); }
+.btn.is-icon:active:not(:disabled) { background: var(--tree-accent-press-bg); filter: brightness(0.94); color: var(--tree-text-primary); border-color: var(--tree-border); }
+.btn.is-icon.danger:hover:not(:disabled) { background: var(--tree-status-danger-bg); color: var(--tree-status-danger); }
+.btn.is-primary:disabled, .btn-primary:disabled, .btn.is-ghost:disabled, .btn-ghost:disabled, .btn.is-danger:disabled, .btn-danger:disabled, .btn.is-icon:disabled { opacity: 0.45; cursor: default; }
 .btn-primary:focus-visible, .btn-ghost:focus-visible, .btn-danger:focus-visible,
 .set-tab:focus-visible, .prov-profile-sum:focus-visible {
   outline: 2px solid var(--tree-accent);
@@ -689,9 +707,6 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .set-card { border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); padding: var(--tree-space-3); display: flex; flex-direction: column; gap: var(--tree-space-1); min-width: 0; background: var(--tree-bg-panel); }
 .set-card-head { display: flex; gap: var(--tree-space-2); align-items: center; min-width: 0; flex-wrap: wrap; }
 .set-id { font-size: var(--tree-font-sm); font-weight: 600; word-break: break-all; }
-.set-badge-ok { font-size: var(--tree-font-2xs); color: var(--tree-status-ok); background: var(--tree-status-ok-bg); border-radius: var(--tree-radius-sm); padding: 1px 6px; white-space: nowrap; }
-.set-kind { font-size: var(--tree-font-2xs); color: var(--tree-text-dim); background: var(--tree-badge-bg); border-radius: var(--tree-radius-sm); padding: 1px 6px; white-space: nowrap; }
-.set-badge-warn { font-size: var(--tree-font-2xs); color: var(--tree-status-warn-text); border: 1px solid var(--tree-status-warn); border-radius: var(--tree-radius-sm); padding: 1px 6px; white-space: nowrap; }
 .set-meta { color: var(--tree-text-dim); font-size: var(--tree-font-xs); word-break: break-all; }
 .set-mono, .set-mono.set-input { font-family: var(--tree-font-mono); }
 .set-pre { font-family: var(--tree-font-mono); white-space: pre-wrap; word-break: break-word; }
@@ -708,8 +723,6 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* 拉取结果：可点选列表 */
 .set-fetch { border-top: 1px dashed var(--tree-border); padding-top: var(--tree-space-2); display: flex; flex-direction: column; gap: var(--tree-space-2); min-width: 0; }
 .set-fetch-head { display: flex; gap: var(--tree-space-2); align-items: center; flex-wrap: wrap; }
-.set-badge-up { font-size: var(--tree-font-2xs); color: var(--tree-accent); background: var(--tree-accent-soft-bg); border-radius: var(--tree-radius-sm); padding: 1px 6px; white-space: nowrap; }
-.set-badge-cfg { font-size: var(--tree-font-2xs); color: var(--tree-text-dim); background: var(--tree-badge-bg); border-radius: var(--tree-radius-sm); padding: 1px 6px; white-space: nowrap; }
 .set-picklist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; max-height: 220px; overflow-y: auto; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); }
 .set-pickrow { display: flex; gap: var(--tree-space-2); align-items: center; padding: 5px var(--tree-space-2); border-top: 1px solid var(--tree-border); min-width: 0; }
 .set-pickrow:first-child { border-top: none; }
@@ -857,6 +870,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
   .mobile-nav-btn { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; min-height: 44px; padding: 0 var(--tree-space-3); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); background: var(--tree-bg-panel); color: var(--tree-text-primary); font-size: var(--tree-font-sm); cursor: pointer; }
   .mobile-nav-btn:active { background: var(--tree-bg-hover); }
   .mobile-topbar-title { flex: 1; min-width: 0; font-size: var(--tree-font-sm); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mobile-model-select { flex-shrink: 0; min-height: 44px; max-width: 38vw; font-size: 16px; color: var(--tree-text-primary); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: 0 var(--tree-space-2); }
   .scroll { padding: 16px var(--tree-space-3) calc(16px + env(safe-area-inset-bottom, 0px)); }
   .main-tabs { padding: 0 var(--tree-space-2); overflow-x: auto; }
   .main-tab { flex-shrink: 0; white-space: nowrap; min-height: 44px; }
