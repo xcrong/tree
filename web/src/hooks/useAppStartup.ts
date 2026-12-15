@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useState, type RefObject } from "react";
 import {
   fetchVersion,
   getDefaults,
@@ -10,6 +10,10 @@ import { loadBranchFullThreads } from "../api/threads";
 import { log } from "../log";
 import type { Branch, DefaultsInfo, ProviderInfo, Thread } from "../types";
 import { OFFLINE_BACKEND, OPEN_BRANCHES_KEY, SEL_THREAD_KEY, loadStored, loadStoredList } from "../utils/appStorage";
+
+// 启动三态（App 主区空态/加载/离线三分的唯一判定源）：loading=尚未完成（含首帧），
+// ready=探活与首屏数据已落地（真空库也在此态，空态才可信），failed=启动链抛错进离线。
+export type StartupState = "loading" | "ready" | "failed";
 
 // 冷启动加载：探活 → Branch/Provider/默认配置 → 恢复展开态并拉各 Branch 摘要 →
 // 恢复选中 Thread，全量补拉由 App 的驻留保障 effect 接管。失败精确沿用原口径：
@@ -37,6 +41,7 @@ export function useAppStartup({
   setHasUpdate: React.Dispatch<React.SetStateAction<boolean>>;
   loadedRef: RefObject<Set<string>>;
 }) {
+  const [startupState, setStartupState] = useState<StartupState>("loading");
   // 启动探活：health 通即 live（空列表也是 live，走空态）；
   // 不通只显示离线空态，不编任何假数据。
   // branches 只装 ID：Branch 内Thread 走摘要列表接口拉摘要（含 SubThread），选中项全量由驻留 effect 补拉。
@@ -113,11 +118,13 @@ export function useAppStartup({
           const visible = full.filter((t) => t.status !== "archived");
           setSelectedThreadId((visible.length > 0 ? visible[0] : full[0])?.id ?? "");
         }
+        if (!cancelled) setStartupState("ready");
       } catch (e) {
         log.error("app.startup_failed", "启动初始化失败，进入离线空态", e);
         if (!cancelled) {
           setOnline(false);
           setBackendText(OFFLINE_BACKEND);
+          setStartupState("failed");
         }
       }
     })();
@@ -125,5 +132,6 @@ export function useAppStartup({
       cancelled = true;
     };
     // 启动只跑一次：deps 里的 setter 均为 useState 稳定引用、loadedRef 为 ref，身份恒定不会重跑。
-  }, [loadedRef, setOnline, setProviders, setDefaults, setBackendText, setBranches, setOpenBranchIds, setThreads, setSelectedThreadId, setHasUpdate]);
+  }, [loadedRef, setOnline, setProviders, setDefaults, setBackendText, setBranches, setOpenBranchIds, setThreads, setSelectedThreadId, setHasUpdate, setStartupState]);
+  return { startupState };
 }

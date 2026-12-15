@@ -1,11 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Sidebar, { clampSidebarWidth } from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
-import GitDiffView from "./components/GitDiffView";
 import MainTabs from "./components/MainTabs";
-import Settings from "./components/Settings";
-import TerminalView from "./components/TerminalView";
-import RightTerminalPanel, { clampRightPanelWidth } from "./components/RightTerminalPanel";
 import { persistThreadDraft, tailDrafts, terminalMessageText } from "./components/tailDrafts";
 import StatusBar from "./components/StatusBar";
 import type { Branch, DefaultsInfo, ProviderInfo, StatusInfo, Thread } from "./types";
@@ -65,6 +61,22 @@ import {
   type TabId,
   type ThreadTabs,
 } from "./utils/mainView";
+
+// 重组件懒加载：设置/终端（xterm）/改动/右侧面板拆出首屏包，首次打开才拉 chunk；
+// 挂载语义不变——已挂载实例的显隐/卸载仍由各处原渲染条件管，Suspense 只在首次挂载 suspend 时出 fallback。
+const Settings = lazy(() => import("./components/Settings"));
+const TerminalView = lazy(() => import("./components/TerminalView"));
+const GitDiffView = lazy(() => import("./components/GitDiffView"));
+const RightTerminalPanel = lazy(() => import("./components/RightTerminalPanel"));
+// clamp 不随面板静态导入：静态 import 同模块会把面板（及传递的 xterm）留在首屏包，懒加载失效。
+// 数字与 RightTerminalPanel 的 DEFAULT/MIN/MAX（440/320/640）同口径，面板文件仍是该组常量唯一出处。
+function clampRightPanelWidth(w: number): number {
+  if (!Number.isFinite(w) || w <= 0) return 440;
+  return Math.min(640, Math.max(320, Math.round(w)));
+}
+function LazyFallback() {
+  return <div className="stream-empty">加载中…</div>;
+}
 
 export default function App() {
   // branches=Branch 列表；threads=已展开多个 Branch的 Thread并集（含 SubThread，用 parentThreadId 区分）。
@@ -255,7 +267,7 @@ export default function App() {
     selectedThreadId,
   });
 
-  useAppStartup({
+  const { startupState } = useAppStartup({
     setOnline,
     setProviders,
     setDefaults,
@@ -750,6 +762,8 @@ export default function App() {
   const handleStatusBarStop = useCallback(() => { void handleStop(); }, [handleStop]);
 
   const live = selectedThreadId ? (liveMap[selectedThreadId] ?? EMPTY_LIVE_BUF) : EMPTY_LIVE_BUF;
+  // 转向口径与 handleSend 内 isSteer 同源：当前选中 Thread running 才走 steer、底栏钮才转「转向发送」。
+  const isSteer = selected?.status === "running";
   // 主视图分支：默认只 Thread；没有动态 Tab 时不渲染改动/终端任何内容区。
   const showDiff = activeTab === "diff" && branches.length > 0;
   const showThread = activeTab === "thread";
@@ -820,7 +834,9 @@ export default function App() {
         {showDiff && (
           <div className="scroll">
             {selectedThreadId ? (
-              <GitDiffView key={selectedThreadId} threadId={selectedThreadId} />
+              <Suspense fallback={<LazyFallback />}>
+                <GitDiffView key={selectedThreadId} threadId={selectedThreadId} />
+              </Suspense>
             ) : (
               <div className="stream-empty">先选一个 Thread，再看它的工作区改动</div>
             )}
@@ -828,7 +844,11 @@ export default function App() {
         )}
         {showThread && (
           <div className={selected?.status === "running" ? "scroll streaming" : "scroll"} ref={scrollRef}>
-            {branches.length === 0 ? (
+            {startupState === "loading" ? (
+              <div className="stream-empty">加载中…</div>
+            ) : startupState === "failed" ? (
+              <div className="stream-empty">后端不可达，检查服务是否启动</div>
+            ) : branches.length === 0 ? (
               <div className="stream-empty">
                 暂无 Branch，先新建 Branch 再建 Thread
                 <div className="set-row" style={{ marginTop: 8 }}>
@@ -850,6 +870,7 @@ export default function App() {
                 onOpenThread={handleSelectThread}
                 onSend={handleSend}
                 sending={sending}
+                isSteer={isSteer}
                 live={live}
                 autoFocusThread={pendingFocusThreadId !== null && pendingFocusThreadId === selectedThreadId}
                 onAutoFocused={handleFocusConsumed}
@@ -866,28 +887,32 @@ export default function App() {
               key={`${selectedThreadId}:${id}`}
               className={visible ? "terminal-area" : "terminal-area hidden"}
             >
-              <TerminalView
-                threadId={selectedThreadId}
-                active={visible}
-                onInsertToThread={handleInsertTerminalText}
-                onSendToThread={handleSendTerminalText}
-              />
+              <Suspense fallback={<LazyFallback />}>
+                <TerminalView
+                  threadId={selectedThreadId}
+                  active={visible}
+                  onInsertToThread={handleInsertTerminalText}
+                  onSendToThread={handleSendTerminalText}
+                />
+              </Suspense>
             </div>
           );
           })}
         </div>
       </main>
       {panelMount && (
-        <RightTerminalPanel
-          key={panelMount.tid}
-          threadId={panelMount.tid}
-          width={rightPanelWidth}
-          panelOpen={showRightPanel}
-          onResize={handleRightPanelResize}
-          onClose={handleCloseRightPanel}
-          onInsertToThread={handleInsertTerminalText}
-          onSendToThread={handleSendTerminalText}
-        />
+        <Suspense fallback={<div className="right-panel"><LazyFallback /></div>}>
+          <RightTerminalPanel
+            key={panelMount.tid}
+            threadId={panelMount.tid}
+            width={rightPanelWidth}
+            panelOpen={showRightPanel}
+            onResize={handleRightPanelResize}
+            onClose={handleCloseRightPanel}
+            onInsertToThread={handleInsertTerminalText}
+            onSendToThread={handleSendTerminalText}
+          />
+        </Suspense>
       )}
       <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint="SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} />
       {settingsOpen && (
@@ -898,10 +923,12 @@ export default function App() {
             aria-label="设置"
             onClick={(e) => e.stopPropagation()}
           >
+            <Suspense fallback={<LazyFallback />}>
             <Settings online={online} providers={providers} onProvidersChange={setProviders} currentSelection={{ provider: status.provider, model: status.model }} switchDisabledReason={isSubSelected ? "当前选中的是子线程，请在「子线程默认」配" : undefined} onSwitchModel={handleSettingsSwitchModel} onClose={() => {
             setSettingsOpen(false);
             getDefaults().then((d) => setDefaults(d)).catch((e) => log.warn("app.defaults_refetch_failed", "关闭设置后补拉默认配置失败", e));
           }} />
+            </Suspense>
           </div>
         </div>
       )}
