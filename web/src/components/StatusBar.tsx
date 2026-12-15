@@ -398,13 +398,29 @@ export function GitStatus({
 }) {
   // 回调须在早退前稳定：引用跟随 App 侧入参（handleGitAction/handleOpenDiff 本就 useCallback），勿在 JSX 内新建箭头。
   const handleOpenDiffClick = useCallback(() => onOpenDiff?.(), [onOpenDiff]);
+  // 推拉两步确认：图标钮只展开确认行（再点同钮收起），确认钮才真正执行；stopPropagation 与原直推逻辑一致防外层面板误关。
+  const [pendingConfirm, setPendingConfirm] = useState<"push" | "pull" | null>(null);
   const handlePushClick = useCallback(
-    (e: ReactMouseEvent) => { e.stopPropagation(); onGitAction?.("push"); },
-    [onGitAction],
+    (e: ReactMouseEvent) => { e.stopPropagation(); setPendingConfirm((cur) => (cur === "push" ? null : "push")); },
+    [],
   );
   const handlePullClick = useCallback(
-    (e: ReactMouseEvent) => { e.stopPropagation(); onGitAction?.("pull"); },
-    [onGitAction],
+    (e: ReactMouseEvent) => { e.stopPropagation(); setPendingConfirm((cur) => (cur === "pull" ? null : "pull")); },
+    [],
+  );
+  const handleConfirmClick = useCallback(
+    (e: ReactMouseEvent) => {
+      e.stopPropagation();
+      if (!pendingConfirm) return;
+      const kind = pendingConfirm;
+      setPendingConfirm(null);
+      onGitAction?.(kind);
+    },
+    [pendingConfirm, onGitAction],
+  );
+  const handleCancelConfirmClick = useCallback(
+    (e: ReactMouseEvent) => { e.stopPropagation(); setPendingConfirm(null); },
+    [],
   );
   if (!git || !git.isGit) return null;
   const branch = git.branch ?? "";
@@ -417,8 +433,14 @@ export function GitStatus({
   // 无可推 / 无可拉就不露按钮（跨 Thread 切回来也不会看见一个废按钮）；计数为真值靠后端后台 fetch。
   const showPush = upstream !== "" && (ahead > 0 || busy === "push");
   const showPull = upstream !== "" && (behind > 0 || busy === "pull");
-  const pushTitle = busy === "push" ? "推送中…" : `推送 ${branch} 到 ${upstream}`;
-  const pullTitle = busy === "pull" ? "拉取中…" : `拉取 ${upstream} 并快进合并（不产生 merge commit）`;
+  const pushTitle = busy === "push" ? "推送中…" : pendingConfirm === "push" ? `确认推送 ${branch} 到 ${upstream}（领先 ${ahead}）` : `推送 ${branch} 到 ${upstream}（需确认）`;
+  const pullTitle = busy === "pull" ? "拉取中…" : pendingConfirm === "pull" ? `确认拉取 ${branch} → ${upstream}（落后 ${behind}）` : `拉取 ${upstream} 并快进合并（不产生 merge commit，需确认）`;
+  // 确认行文案：分支与 upstream 同显，计数取现有 git.ahead/git.behind 真值字段；busy 时不露确认行（飞行态与反馈不变）。
+  const confirmVisible = !isBusy && ((pendingConfirm === "push" && showPush) || (pendingConfirm === "pull" && showPull));
+  const confirmText = pendingConfirm
+    ? `${pendingConfirm === "push" ? "推送" : "拉取"} ${branch} → ${upstream}` +
+      (pendingConfirm === "push" ? `（领先 ${ahead}）` : `（落后 ${behind}，快进合并）`)
+    : "";
   const staged = git.staged ?? 0;
   const unstaged = git.unstaged ?? 0;
   const untracked = git.untracked ?? 0;
@@ -490,6 +512,7 @@ export function GitStatus({
               className="icon-btn status-icon-btn git-action"
               onClick={handlePushClick}
               disabled={isBusy}
+              aria-expanded={pendingConfirm === "push"}
               title={pushTitle}
               aria-label={pushTitle}
             >
@@ -501,12 +524,36 @@ export function GitStatus({
               className="icon-btn status-icon-btn git-action"
               onClick={handlePullClick}
               disabled={isBusy}
+              aria-expanded={pendingConfirm === "pull"}
               title={pullTitle}
               aria-label={pullTitle}
             >
               <PullIcon />
             </button>
           ) : null}
+        </span>
+      ) : null}
+      {confirmVisible ? (
+        <span className="git-confirm" role="group" aria-label={confirmText}>
+          <span className="git-confirm-text">{confirmText}</span>
+          <button
+            type="button"
+            className="git-confirm-btn"
+            onClick={handleConfirmClick}
+            title={confirmText}
+            aria-label={confirmText}
+          >
+            {pendingConfirm === "push" ? "确认推送" : "确认拉取"}
+          </button>
+          <button
+            type="button"
+            className="btn-ghost git-confirm-cancel"
+            onClick={handleCancelConfirmClick}
+            title="取消"
+            aria-label="取消"
+          >
+            取消
+          </button>
         </span>
       ) : null}
       {notice ? (

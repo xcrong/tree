@@ -138,6 +138,16 @@ function PlusIcon() {
   );
 }
 
+/** 收起轨设置齿轮：与品牌行齿轮同描边口径。 */
+function GearIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 0 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  );
+}
+
 export default memo(function Sidebar({
   branches,
   threads,
@@ -603,19 +613,49 @@ export default memo(function Sidebar({
     );
   };
 
+  // 收起轨红点只看已加载的活跃 threads（与搜索同口径）：任一 running 即亮，无数据则不显。
+  const hasRunning = threads.some((t) => t.status === "running");
+
   return (
     <aside className="sidebar">
-      <button
-        className="sidebar-rail"
-        onClick={onToggleSidebar}
-        title="展开侧栏"
-        aria-label="展开侧栏"
-      >
-        <span className="brand-mark" aria-hidden="true">
-          {/* 品牌位是静态橡树（growth 默认关）；TreeCursor 只属于流式光标 */}
-          <PixelTree kind="oak" scale={1.5} />
+      <div className="sidebar-rail">
+        <button
+          type="button"
+          className="icon-btn status-icon-btn rail-action rail-logo"
+          onClick={onToggleSidebar}
+          title="展开侧栏"
+          aria-label="展开侧栏"
+        >
+          <span className="brand-mark" aria-hidden="true">
+            {/* 品牌位是静态橡树（growth 默认关）；TreeCursor 只属于流式光标 */}
+            <PixelTree kind="oak" scale={1.5} />
+          </span>
+        </button>
+        <button
+          type="button"
+          className="icon-btn status-icon-btn rail-action"
+          onClick={() => onCreateThread(selectedBranchId)}
+          title="在当前 Branch 下新建 Thread"
+          aria-label="在当前 Branch 下新建 Thread"
+        >
+          <PlusIcon />
+        </button>
+        <span className="status-gear-wrap">
+          <button
+            type="button"
+            className="icon-btn status-icon-btn rail-action"
+            onClick={onOpenSettings}
+            title={hasUpdate ? "设置（有新版，去软件更新查看）" : "供应商配置与默认模型"}
+            aria-label="设置"
+          >
+            <GearIcon />
+          </button>
+          {hasUpdate ? <span className="status-update-dot" aria-hidden="true" /> : null}
         </span>
-      </button>
+        {hasRunning ? (
+          <span className="rail-running-dot" role="img" title="有子任务运行中" aria-label="有子任务运行中" />
+        ) : null}
+      </div>
       <div className="brand-row">
         <span className="brand-mark" aria-hidden="true">
           {/* 品牌位是静态橡树（growth 默认关）；TreeCursor 只属于流式光标 */}
@@ -677,6 +717,7 @@ export default memo(function Sidebar({
             aria-label="搜索 Branch 或 Thread"
             autoFocus
           />
+          <div className="search-scope-hint">仅搜索已展开的 Branch，展开全部后更全</div>
         </div>
       )}
       <div className="sidebar-new">
@@ -725,6 +766,7 @@ export default memo(function Sidebar({
           {/* threads 现恒为活跃份（App partitionArchived 派生），与归档计数同一行展示。 */}
           <span className="sidebar-foot-count">{threads.length} 个 Thread</span>
         </div>
+        <div className="search-scope-hint archived-scope-hint">仅含已加载 Branch</div>
         {effectiveArchivedOpen && archivedThreads.length > 0 && (
           <div className="archived-panel-body">
             {branches.map((b) => {
