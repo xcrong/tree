@@ -72,24 +72,26 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 		prov, model = e.resolveSubBinding(*sub)
 	}
 	keepBudget := compactKeepBudget(compactThreshold(e.contextTokensFor(prov, model)))
-	split := findCompactSplit(snap, keepBudget)
+	// 切分点与条数只在模型窗口（最后一个压缩块之后）里算，窗口外旧消息留作展示历史。
+	win := contextWindowStart(snap)
+	split := findCompactSplit(snap[win:], keepBudget)
 	if split <= 0 {
 		return mode, len(snap), len(snap), fmt.Errorf("消息过少或尾部过大，无需压缩")
 	}
 
 	if mode == "soft" {
 		if err := e.compactNow(context.Background(), threadID, "", prov, model, keepBudget, "soft"); err != nil {
-			return mode, len(snap), 0, err
+			return mode, len(snap) - win, 0, err
 		}
 		e.mu.Lock()
 		after := 0
 		if t, ok := e.threads[threadID]; ok {
-			after = len(t.Messages)
+			after = len(t.Messages) - contextWindowStart(t.Messages)
 		} else if s, ok := e.subThreads[threadID]; ok {
-			after = len(s.Messages)
+			after = len(s.Messages) - contextWindowStart(s.Messages)
 		}
 		e.mu.Unlock()
-		return mode, len(snap), after, nil
+		return mode, len(snap) - win, after, nil
 	}
 
 	// 快照先落盘再改内存/主消息流：落盘失败时Thread保持原样，不产生“截了却没归档”。
@@ -109,7 +111,7 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	before, after, err := e.applyCompactLocked(threadID, snap, split, snapshotBlock)
+	before, after, err := e.applyCompactLocked(threadID, snap, win+split, snapshotBlock)
 	if err != nil {
 		return mode, before, after, err
 	}

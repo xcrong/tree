@@ -114,7 +114,7 @@ export function RunGroupView({ seq }: { seq: GroupSeqItem[] }) {
   );
 }
 
-// 压缩落档案：恒在流首的特殊块。header 常显（模式+条数+时间），
+// 压缩落档案：插在压缩切分点的特殊块。header 常显（模式+条数+时间），
 // 摘要正文默认收起、点开展示 markdown；snapshot 无摘要，只展示归档路径。
 export function CompactHistoryCard({
   mode,

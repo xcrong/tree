@@ -22,9 +22,10 @@ import (
 // （dispatch=父 Thread 派发给 SubThread 的首条指令，按 user 文本透传；
 // done=SubThread终态回父的一行完成提示，按 user 文本透传；
 // image=图片附件，buildReq 已预读拼成 data URL（Args=data:<mime>;base64,<b64>，Text 空），三转换器各按协议形态直发）。
-// compact=压缩落盘块（Role 恒为 user，单块独占一条消息，恒在流首）：
+// compact=压缩落盘块（Role 恒为 user，单块独占一条消息，插在压缩切分点）：
 // summary 系（auto/soft）Text 为摘要正文，三转换器以前缀 [History summary] 透传；
-// snapshot 系 Text 为空，三转换器以快照说明文代替，原文只在快照文件里。
+// snapshot 系 Text 为空，三转换器以快照说明文代替，原文只在快照文件里；
+// 块之前的消息是展示历史，buildReq 只从最后一个压缩块起拼请求。
 // 思考三类：reasoning=原文（Text），reasoning_summary=摘要（Text，responses 专有），
 // reasoning_encrypted=加密原文（Text 恒空，不可展示）。
 // Signature/Encrypted/Redacted 为后端透传续链字段，永不下发前端（transport 剥离）。

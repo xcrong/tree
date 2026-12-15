@@ -237,11 +237,35 @@ func (e *Engine) snapshotMsgsLocked(threadID string) (snap []domain.Message, arc
 	return append([]domain.Message(nil), (*h.msgs)...), *h.status == domain.StatusArchived, true
 }
 
-// applyCompactLocked 把压缩头块 + 保留尾部 + 窗口内 append-only 新消息拼成新流并落盘。
-// 调用方须持有 e.mu；snap 为操作前快照、split 为切分点（前 split 条被头块吸收）。
-// 返回 (before, after)：成功为压缩前后条数；失败按旧口径回值——归档 (len(snap), len(snap))、
-// 不存在 (len(snap), 0)、重写失败 (len(cur), 0)，错误文案与旧两段逐字一致。
-func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, split int, head domain.Message) (int, int, error) {
+// isCompactOnly 判压缩块独占的 user 消息（与前端 segSplit.isCompactOnly 同口径）。
+func isCompactOnly(m domain.Message) bool {
+	if m.Role != "user" || len(m.Blocks) == 0 {
+		return false
+	}
+	for _, b := range m.Blocks {
+		if b.Kind != "compact" {
+			return false
+		}
+	}
+	return true
+}
+
+// contextWindowStart 返回模型可见窗口起点：最后一个压缩块的全局下标，无压缩块回 0。
+// 压缩只在切分点插压缩块、不删旧消息（旧消息留作展示历史），故模型窗口必须由这里切出来。
+func contextWindowStart(msgs []domain.Message) int {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if isCompactOnly(msgs[i]) {
+			return i
+		}
+	}
+	return 0
+}
+
+// applyCompactLocked 把压缩头块插到切分点并落盘：展示前缀 + 压缩头块 + 保留尾部 + 窗口内 append-only 新消息。
+// 调用方须持有 e.mu；snap 为操作前快照、insert 为切分点全局下标（前 insert 条留作展示历史，头块插在 snap[insert] 前）。
+// 返回 (before, after)：模型窗口压缩前后条数（与头块 Compact.Before/After 同口径）；
+// 失败按旧口径回值——归档 (len(snap), len(snap))、不存在 (len(snap), 0)、重写失败 (before, 0)，错误文案与旧两段逐字一致。
+func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, insert int, head domain.Message) (int, int, error) {
 	h, ok := e.convLocked(threadID)
 	if !ok {
 		return len(snap), 0, fmt.Errorf("Thread %s 不存在", threadID)
@@ -258,18 +282,23 @@ func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, spli
 	if len(cur) > len(snap) {
 		appended = append([]domain.Message(nil), cur[len(snap):]...)
 	}
-	tail := append([]domain.Message(nil), snap[split:]...)
-	next := make([]domain.Message, 0, len(tail)+len(appended)+1)
+	tail := append([]domain.Message(nil), snap[insert:]...)
+	next := make([]domain.Message, 0, len(snap)+len(appended)+1)
+	next = append(next, snap[:insert]...)
 	next = append(next, head)
 	next = append(next, tail...)
 	next = append(next, appended...)
-	if ci := next[0].Blocks[0].Compact; ci != nil {
-		ci.Before = len(cur)
-		ci.After = len(next)
+	// 窗口口径：压缩前 = 上一压缩块起（含）到流尾，压缩后 = 新头块 + 保留尾部 + 窗口内新增。
+	// 展示前缀不计入，防“11→5 条”被历史总条数污染。
+	before := len(cur) - contextWindowStart(snap)
+	after := 1 + len(tail) + len(appended)
+	if len(head.Blocks) > 0 && head.Blocks[0].Compact != nil {
+		head.Blocks[0].Compact.Before = before
+		head.Blocks[0].Compact.After = after
 	}
 	*h.msgs = next
 	if err := e.rewriteMessagesLocked(threadID, next); err != nil {
-		return len(cur), 0, err
+		return before, 0, err
 	}
 	// 窗口已收缩：旧真值作废，清零等下轮 usage 真值，避免容量树显示压缩前旧高水位。
 	if t, ok := e.threads[threadID]; ok {
@@ -278,10 +307,11 @@ func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, spli
 		s.LastInputTokens = 0
 	}
 	h.save()
-	return len(cur), len(next), nil
+	return before, after, nil
 }
 
-// compactNow 执行一次压缩：快照→总结→替换→重写落盘。
+// compactNow 执行一次压缩：快照→总结→切分点插块→重写落盘。
+// 切分点与总结输入都只看模型窗口（最后一个压缩块之后）；窗口外的旧消息留作展示历史不动。
 // mode 为 auto（自动触发/溢出兜底）或 soft（手动摘要），写入压缩块元数据。
 // 调用方须持有 threadLock（runLoop 全程持有），e.mu 只短持快照/落盘，LLM 总结在锁外。
 // steer/wakeParent 在总结窗口追加的消息按 append-only 合并，不丢。
@@ -301,11 +331,12 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	if archived {
 		return fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
 	}
-	split := findCompactSplit(snap, keepBudget)
+	win := contextWindowStart(snap)
+	split := findCompactSplit(snap[win:], keepBudget)
 	if split <= 0 {
 		return fmt.Errorf("消息过少或尾部过大，无需压缩")
 	}
-	transcript := renderCompactTranscript(snap[:split])
+	transcript := renderCompactTranscript(snap[win : win+split])
 	if strings.TrimSpace(transcript) == "" {
 		return fmt.Errorf("待压缩内容为空")
 	}
@@ -354,11 +385,11 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	})
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	before, after, err := e.applyCompactLocked(threadID, snap, split, compactMsg)
+	before, after, err := e.applyCompactLocked(threadID, snap, win+split, compactMsg)
 	if err != nil {
 		return err
 	}
-	slog.Info("compact 已压缩", "thread", threadID, "mode", mode, "before", before, "split", split, "after", after)
+	slog.Info("compact 已压缩", "thread", threadID, "mode", mode, "before", before, "split", win+split, "after", after)
 	if mode == "soft" {
 		e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("已手动压缩（%d→%d 条），摘要已保留，可继续对话", before, after)})
 	} else {

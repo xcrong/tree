@@ -56,7 +56,7 @@ export type SegPlanItem =
   | { t: "text"; text: string; key: string }
   | { t: "group"; seq: GroupSeqItem[]; key: string }
   | { t: "spawn"; key: string; name: string; args: string; resultText: string | null; resultIsErr: boolean; subthreadId: string; title: string }
-  // 压缩落盘块：user 单块独占消息，恒在流首；此处只收 plan 段内顺序，渲染走压缩卡片。
+  // 压缩落盘块：user 单块独占消息，插在压缩切分点（块前消息保留作展示历史）；此处只收 plan 段内顺序，渲染走压缩卡片。
   | {
       t: "compact";
       key: string;

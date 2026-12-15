@@ -123,7 +123,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			}
 		}
 		// baseMsgs 取压缩后的消息数（不含注入的 system 消息），与收尾时 curLen 同口径对比；
-		// Revert 跑中被禁故单调（压缩是唯一的合法收缩，已在此处对齐）。
+		// Revert 跑中被禁故单调（压缩只插块不删消息，此处已对齐压缩后的基准）。
 		e.mu.Lock()
 		baseMsgs := 0
 		if tt, ok := e.threads[threadID]; ok {
@@ -387,6 +387,8 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	if !exists {
 		return nil
 	}
+	// 压缩保留展示前缀：模型窗口只从最后一个压缩块起（含摘要块），无压缩块即从流首。
+	msgs = msgs[contextWindowStart(msgs):]
 	// SubThread模型与 runLoop 的 prov 同源（工种默认/父兜底），不取快照 ProviderID/Model，
 	// 否则工种默认被改后会出现新 provider 配旧模型名；resolveSubBinding 回落父Thread需 e.mu，
 	// 只能在上面释放锁后调用，与 compact/context_usage 同范式。

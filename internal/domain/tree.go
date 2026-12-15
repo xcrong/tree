@@ -155,14 +155,15 @@ func firstWorkspacePath(ws []Workspace) (string, bool) {
 // reasoning_encrypted=加密原文（Text 恒空）；Signature/Encrypted/Redacted 为后端透传
 // 续链字段（anthropic 签名 / responses encrypted_content / anthropic redacted data），
 // 落盘保留但永不下发前端（transport.toBranch 剥离）。
-// compact=压缩落盘块（Role 恒为 user，单块独占一条消息，恒在流首）：
+// compact=压缩落盘块（Role 恒为 user，单块独占一条消息，插在压缩切分点，流里可有多个）：
 // - summary 系（auto/soft）：Text 为压缩摘要正文，模型侧以前缀 [History summary] 透传；
 // - snapshot 系：Text 为空，模型侧由快照说明文代替，原文只在 SnapshotPath 文件里。
+// 块之前的消息保留作展示历史，不进模型请求（buildReq 只从最后一个压缩块起拼）。
 // Compact 为 nil 即非压缩块；非压缩块的四个配套字段恒空。
 type CompactInfo struct {
 	Mode         string // auto|soft|snapshot
-	Before       int    // 压缩前消息条数
-	After        int    // 压缩后消息条数
+	Before       int    // 压缩前模型窗口消息条数
+	After        int    // 压缩后模型窗口消息条数
 	At           string // 压缩时间 RFC3339
 	SnapshotPath string // snapshot 模式的归档路径，summary 系为空
 }
