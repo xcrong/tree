@@ -111,7 +111,7 @@ export function UserTextBlock({ text }: { text: string }) {
       <div className={`user-text${open ? " is-open" : ""}`} ref={ref}>
         {parts.map((p, i) =>
           p.t === "code" ? (
-            <pre className="user-code" key={i} tabIndex={0} role="region" aria-label="代码块">
+            <pre className="user-code" key={i} tabIndex={open || !tall ? 0 : -1} role="region" aria-label="代码块">
               {p.text}
             </pre>
           ) : (
