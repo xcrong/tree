@@ -27,7 +27,7 @@ import { applyResidentLimit, collectSubtreeIds, displayOrder, loadBranchFullThre
 import { log } from "./log";
 import ToastHost from "./components/Toast";
 import { showToast } from "./utils/toast";
-import type { SettingsTab } from "./components/Settings";
+import type { SettingsCloseGuard, SettingsTab } from "./components/Settings";
 import { useLiveFeed } from "./hooks/useLiveFeed";
 import { useAppPersistence } from "./hooks/useAppPersistence";
 import { useAppStartup } from "./hooks/useAppStartup";
@@ -177,6 +177,13 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 打开设置时定位的初始 Tab（契约：Settings 的 initialTab）；undefined 走 Settings 默认页。
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(undefined);
+  // Settings 脏确认守卫注册点：Settings 挂载时注册 {requestClose}、卸载清 null，遮罩点击经此拦截。
+  const settingsCloseGuardRef = useRef<SettingsCloseGuard | null>(null);
+  // Settings 关闭单点：遮罩放行（无脏）与 Settings 自关（确认放弃）共用，关后补拉默认配置。
+  const handleSettingsClose = useCallback(() => {
+    setSettingsOpen(false);
+    getDefaults().then((d) => setDefaults(d)).catch((e) => log.warn("app.defaults_refetch_failed", "关闭设置后补拉默认配置失败", e));
+  }, []);
   // 底栏停止按钮飞行态：防重入，SSE thread.interrupted 回来后 useLiveFeed 置 cancelled。
   const [stopping, setStopping] = useState(false);
   // 新建 Branch 等待态：点“新建 Branch”即弹系统框，true 时禁用入口防重入；取消静默收场。
@@ -622,17 +629,17 @@ export default function App() {
 
   // 状态栏=主模型（只改 Thread 显式）：子选中禁用。
   // 主：PUT /provider 改显式为唯一来源；POST /current 仅同步运行时快照做展示与老空主迁移兜底，不参与新主解析。
-  // 返回是否成功：底栏走 void 包装，设置页点击复用同一三步链并据此在弹窗内提示。
+  // 返回契约：true=成功、string=失败原文（由调用方落面：底栏写 backendText、设置页直显弹窗内联错误，
+  // 本函数不再自写底栏/Toast 免双报）、false=无原文失败（离线/同项/空 provider 等无-op 守卫）。
   const switchMainModel = useCallback(
-    async (next: StatusInfo): Promise<boolean> => {
+    async (next: StatusInfo): Promise<boolean | string> => {
       // 选择三字段已改为直派生：本函数只做后端写入（PUT/切快照），成功回写 threads/providers
-      // 后派生自更新，下拉不再乐观双写；失败只写 backend 瞬时文案，三字段保持后端真值。
+      // 后派生自更新，下拉不再乐观双写；失败原文经返回值透传，三字段保持后端真值。
       if (!online) {
         return false;
       }
       if (selected?.parentThreadId) {
-        setBackendText("SubThread 模型请在设置的「子线程默认」配");
-        return false;
+        return "SubThread 模型请在设置的「子线程默认」配";
       }
       if (
         next.provider === status.provider &&
@@ -655,8 +662,7 @@ export default function App() {
           return true;
         } catch (e) {
           log.warn("app.thinking_effort_failed", "思考强度修改失败 thread=" + selectedThreadId, e);
-          setBackendText(`思考强度未改：${toErrorMessage(e)}`);
-          return false;
+          return `思考强度未改：${toErrorMessage(e)}`;
         }
       }
       try {
@@ -675,21 +681,24 @@ export default function App() {
             setThreads((prev) => replaceThread(prev, updated));
           } catch (e) {
             log.warn("app.thread_model_failed", "Thread 模型修改失败 thread=" + selectedThreadId + " provider=" + info.id + " model=" + infoModel, e);
-            setBackendText(`Thread 模型未改：${toErrorMessage(e)}`);
-            return false;
+            return `Thread 模型未改：${toErrorMessage(e)}`;
           }
         }
         return true;
       } catch (e) {
         log.warn("app.provider_switch_failed", `切换 provider 失败 provider=${next.provider} model=${next.model ?? ""}`, e);
-        showToast(`切换失败：${toErrorMessage(e)}`, "error");
-        return false;
+        return `切换失败：${toErrorMessage(e)}`;
       }
     },
     [online, status, selected, selectedThreadId],
   );
   const handleStatusChange = useCallback(
-    (next: StatusInfo) => { void switchMainModel(next); },
+    (next: StatusInfo) => {
+      // 底栏面：switchMainModel 只透传原文，本入口落 backendText（设置页入口则由 Settings 内联直显，不写底栏免双报）。
+      void switchMainModel(next).then((r) => {
+        if (typeof r === "string" && r !== "") setBackendText(r);
+      });
+    },
     [switchMainModel],
   );
   // 设置页模型点击与底栏右下角同口径：同一三步链（切快照+改当前 Thread 显式），
@@ -1054,7 +1063,7 @@ export default function App() {
       )}
       <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint="SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} />
       {settingsOpen && (
-        <div className="dialog-mask" onClick={() => setSettingsOpen(false)}>
+        <div className="dialog-mask" onClick={() => { if (settingsCloseGuardRef.current?.requestClose() === false) return; handleSettingsClose(); }}>
           <div
             className="dialog settings-dialog"
             role="dialog"
@@ -1062,10 +1071,7 @@ export default function App() {
             onClick={(e) => e.stopPropagation()}
           >
             <Suspense fallback={<LazyFallback />}>
-            <Settings online={online} providers={providers} onProvidersChange={setProviders} initialTab={settingsInitialTab} currentSelection={{ provider: status.provider, model: status.model }} switchDisabledReason={isSubSelected ? "当前选中的是子线程，请在「子线程默认」配" : undefined} onSwitchModel={handleSettingsSwitchModel} onClose={() => {
-            setSettingsOpen(false);
-            getDefaults().then((d) => setDefaults(d)).catch((e) => log.warn("app.defaults_refetch_failed", "关闭设置后补拉默认配置失败", e));
-          }} />
+            <Settings online={online} providers={providers} onProvidersChange={setProviders} initialTab={settingsInitialTab} currentSelection={{ provider: status.provider, model: status.model }} switchDisabledReason={isSubSelected ? "当前选中的是子线程，请在「子线程默认」配" : undefined} onSwitchModel={handleSettingsSwitchModel} closeGuardRef={settingsCloseGuardRef} onClose={handleSettingsClose} />
             </Suspense>
           </div>
         </div>

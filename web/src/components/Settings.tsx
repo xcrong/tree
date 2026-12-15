@@ -1,7 +1,7 @@
 // 设置页：左导航 + 右内容，只有已实现的页面才出现在这里。
 // 通用（主题三态，入口自底栏搬来）/ 供应商（增删改/拉模型）/ 子线程默认（只配 SubThread 工种默认，主模型走底栏）/ MCP（只读）/ 软件更新。
 
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement, type RefObject } from "react";
 import {
   createProvider,
   deleteProvider,
@@ -42,6 +42,12 @@ import {
 } from "./settings/providerUtils";
 
 export type SettingsTab = "general" | "providers" | "subthreads" | "mcp" | "update";
+
+/** App 遮罩点击守卫契约：无脏返回 true（App 照常卸载、Settings 不自关）；
+ *  有脏弹行内放弃确认并返回 false（App 不卸载），确认放弃后走原关闭路径自关。 */
+export interface SettingsCloseGuard {
+  requestClose: () => boolean;
+}
 
 const NAV_TOP: { id: SettingsTab; label: string }[] = [{ id: "general", label: "通用" }];
 
@@ -140,6 +146,7 @@ export default function Settings({
   switchDisabledReason,
   onSwitchModel,
   onClose,
+  closeGuardRef,
   initialTab,
 }: {
   online: boolean;
@@ -153,6 +160,9 @@ export default function Settings({
    *  返回 true=成功、string=失败时后端原文（弹窗内直显）、false=无原文失败。 */
   onSwitchModel?: (providerId: string, model: string) => Promise<boolean | string>;
   onClose: () => void;
+  /** App 遮罩点击守卫注册点（可选）：挂载注册 requestClose、卸载清 null；
+   *  与内部「关闭」钮/Esc 共用同一守卫函数（有脏拦截、无脏放行不自关）。 */
+  closeGuardRef?: RefObject<SettingsCloseGuard | null>;
   /** 打开时的初始 tab（缺省 providers）。 */
   initialTab?: SettingsTab;
 }) {
@@ -328,17 +338,33 @@ export default function Settings({
     closeForm();
   };
 
-  const requestCloseSettings = () => {
+  // 关设置守卫（内部「关闭」钮/Esc 与 App 遮罩经 closeGuardRef 共用同一函数）：
+  // 有脏弹行内放弃确认并返回 false；无脏返回 true 且不自关——由调用方决定卸载
+  // （内部路径调 onClose，遮罩路径走 App 的 onClose）。
+  const guardedRequestCloseSettings = useCallback((): boolean => {
     if (formOpen && formDirty) {
       setDiscardFor("form");
-      return;
+      return false;
     }
     if (defaultsDirty) {
       setDiscardFor("settings");
-      return;
+      return false;
     }
-    onClose();
+    return true;
+  }, [formOpen, formDirty, defaultsDirty]);
+
+  const requestCloseSettings = () => {
+    if (guardedRequestCloseSettings()) onClose();
   };
+
+  // 向 App 暴露遮罩守卫：守卫闭包随脏状态刷新后重注册，卸载清回 null 防遮罩点到已卸载实例。
+  useEffect(() => {
+    if (!closeGuardRef) return;
+    closeGuardRef.current = { requestClose: guardedRequestCloseSettings };
+    return () => {
+      closeGuardRef.current = null;
+    };
+  }, [closeGuardRef, guardedRequestCloseSettings]);
 
   const cancelDiscard = () => {
     setDiscardFor(null);
