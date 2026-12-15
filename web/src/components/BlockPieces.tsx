@@ -64,7 +64,8 @@ export function formatMsgTime(at: string | undefined): string {
   return `${mo}-${da} ${hh}:${mm}`;
 }
 
-// user 文本块：代码围栏用 .user-code 直出，其余段落仍是引用块；整体包一层便于时间章对齐。
+// user 文本块：代码围栏用 .user-code 直出，其余段落是普通正文段落。
+// 着色已上移到外层 .user-turn 色带，段内不再自带引用符，避免色带里再套一层竖线。
 export function UserTextBlock({ text }: { text: string }) {
   const parts = splitUserParts(text);
   return (
@@ -75,9 +76,9 @@ export function UserTextBlock({ text }: { text: string }) {
             {p.text}
           </pre>
         ) : (
-          <blockquote className="user-quote" key={i}>
+          <div className="user-para" key={i}>
             {p.text}
-          </blockquote>
+          </div>
         ),
       )}
     </div>

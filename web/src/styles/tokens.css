@@ -35,6 +35,9 @@
   --tree-accent-soft-border: #c7d8ff; /* 淡蓝边 */
   --tree-accent-press-bg: #e2e8ff;    /* 按钮 hover 深一档 */
   --tree-moss: #4c7a57;               /* 苔绿：次级点缀（年轮 / 枝干意象） */
+  /* 用户发言色带：树蓝同族但比 accent-soft-bg 实一档，读流时"我说的那段"要一眼能捞出来 */
+  --tree-user-bg: #e9f0ff;
+  --tree-user-border: #cbdcff;
 
   /* —— 颜色：像素树资产（叶三点绿咬合 --tree-moss，木两阶，地块四色） ——
    * 2D 里伪造体素体积靠这组明暗阶 + 抖动噪点；色值只在 tokens 定义，组件禁裸 hex。 */
@@ -134,6 +137,10 @@ html[data-theme="dark"] {
   --tree-accent-press-bg: #24365c;
   --tree-moss: #82b28d;
 
+  /* 用户发言色带：墨底上压蓝，底与边都要和 #0e1310 拉开可见差 */
+  --tree-user-bg: #16213a;
+  --tree-user-border: #2c4066;
+
   /* 像素树资产：深色整体提亮保对比，--tree-px-leaf 仍等于 --tree-moss */
   --tree-px-leaf-hi: #a3cca9;
   --tree-px-leaf: var(--tree-moss);
@@ -190,6 +197,10 @@ html[data-theme="dark"] {
     --tree-accent-soft-border: #2f4d84;
     --tree-accent-press-bg: #24365c;
     --tree-moss: #82b28d;
+
+    /* 用户发言色带：同 html[data-theme="dark"]，系统深色回落块逐字补齐 */
+    --tree-user-bg: #16213a;
+    --tree-user-border: #2c4066;
 
     --tree-px-leaf-hi: #a3cca9;
     --tree-px-leaf: var(--tree-moss);

@@ -214,17 +214,24 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
  * contain-intrinsic-size 带 auto：曾渲染过的段按最后实际高度占位、只在首访用 240px 估值，避免虚拟化库
  * 与 IO 观察、scrollIntoView 跳转、useScrollMemory 的 scrollHeight 恢复互相打架的接线成本。 */
 .seg { display: flex; flex-direction: column; gap: var(--tree-space-2); content-visibility: auto; contain-intrinsic-size: auto 240px; }
+/* 轮次之间再让一步：.stream 的 gap(16) 之上多 8px，长 Thread 里"下一轮从哪开始"不靠色带也分得开 */
+.seg + .seg { margin-top: var(--tree-space-2); }
 
-/* user 原话：引用块 */
-.user-quote { margin: 0; padding: 2px 0 2px var(--tree-space-3); border-left: 3px solid var(--tree-border); color: var(--tree-text-primary); font-size: var(--tree-font-sm); line-height: 1.7; white-space: pre-wrap; }
+/* 用户发言色带：一轮"你说的话"整块着色，把轮次边界从几乎看不见的灰竖线升级成看得见的色带。
+   只包 text/image 发言块；dispatch/done/compact 是系统卡、不染色（口径见 SegView userNodes）。 */
+.user-turn { display: flex; flex-direction: column; gap: var(--tree-space-2); background: var(--tree-user-bg); border: 1px solid var(--tree-user-border); border-radius: var(--tree-radius-lg); padding: var(--tree-space-2) var(--tree-space-3); }
+/* 色带内正文：字号比 assistant 正文（.md-body = sm）大一档 + 中黑，扫读时先落到"我说的"。 */
+.user-para { margin: 0; color: var(--tree-text-primary); font-size: var(--tree-font-md); font-weight: 500; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
 /* 段首时间章：弱化小字，旧盘无时间时整段不渲染（见 BlockStream formatMsgTime）。 */
 .seg-time { color: var(--tree-text-faint); font-size: var(--tree-font-2xs); font-family: var(--tree-font-mono); line-height: 1.4; }
-/* user 文本里的围栏代码直出（同 .md-body pre 口径），不再挤在引用块竖线里。 */
+/* user 文本里的围栏代码直出（同 .md-body pre 口径），与正文段落同列排在色带里。 */
 .user-text { display: flex; flex-direction: column; gap: var(--tree-space-2); }
 .user-code { margin: 0; background: var(--tree-code-block-bg); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-2) var(--tree-space-3); font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); line-height: 1.6; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+/* 色带里的围栏代码改用面板底色：代码块自身的灰底比色带更淡，会像被挖了个洞 */
+.user-turn .user-code { background: var(--tree-bg-panel); }
 
-/* user 图片附件：缩略图一行（~120px，lazy），与引用块同段展示 */
-.user-images { display: flex; gap: var(--tree-space-2); flex-wrap: wrap; margin: 2px 0; }
+/* user 图片附件：缩略图一行（~120px，lazy），与发言正文同处一条色带 */
+.user-images { display: flex; gap: var(--tree-space-2); flex-wrap: wrap; margin: 0; }
 .user-thumb { width: 120px; height: 120px; object-fit: cover; border-radius: var(--tree-radius-md); border: 1px solid var(--tree-border); }
 /* 可放大缩略图：按钮只做点击壳与键盘可达，尺寸/裁切仍由内层 img 类决定。 */
 .zoomable-img-btn { display: inline-flex; padding: 0; border: none; background: none; cursor: zoom-in; border-radius: var(--tree-radius-md); line-height: 0; }

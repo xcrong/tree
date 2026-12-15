@@ -1,5 +1,5 @@
 // 不加 per-seg memo：全量刷新时后端解析的消息对象全是新引用，逐段引用比较必然未命中，与整树 memo 等价，逐块解析成本已由 MemoMarkdown 按值冻结承担，逐段 memo 无增益、徒增比较器复杂度。
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import type { Message, Status, Thread } from "../types";
 import { attachmentUrl } from "../api/client";
 import { ToolRunView, spawnTaskText } from "./toolrun";
@@ -217,6 +217,92 @@ export function SegView({
   const userBlocks = seg.userIdx !== null ? (msgs[seg.userIdx].Blocks ?? []) : [];
   const userBlockSeen = new Map<string, number>();
   const userBlockKeys = userBlocks.map((b) => dedupeKey(blockSig(b), userBlockSeen));
+
+  // 段首 user 节点：发言块（text/image）连成一条 .user-turn 色带，让"这轮是你说的"一眼可分。
+  // dispatch/done/compact 是系统卡不是发言——遇到即闭合色带、卡各自独立，否则派发指令卡会被染成用户发言。
+  const userNodes: ReactNode[] = [];
+  if (seg.userIdx !== null) {
+    let band: ReactNode[] = [];
+    let bandKey = "";
+    const flushBand = () => {
+      if (band.length === 0) return;
+      userNodes.push(
+        <div className="user-turn" key={`turn-${bandKey}`}>
+          {band}
+        </div>,
+      );
+      band = [];
+    };
+    userBlocks.forEach((b, bi) => {
+      const k = userBlockKeys[bi];
+      if (b.Kind === "compact") {
+        flushBand();
+        userNodes.push(
+          <CompactHistoryCard
+            key={k}
+            mode={b.Compact?.mode ?? "auto"}
+            before={b.Compact?.before}
+            after={b.Compact?.after}
+            at={b.Compact?.at}
+            snapshotPath={b.Compact?.snapshotPath}
+            text={b.Text ?? ""}
+          />,
+        );
+        return;
+      }
+      if (b.Kind === "dispatch") {
+        if (!b.Text.trim()) return;
+        flushBand();
+        userNodes.push(<DispatchCardView key={k} src={dispatchSrc} text={b.Text} />);
+        return;
+      }
+      if ((b.Kind as string) === "done") {
+        const parsed = parseDoneLabel(b.Text ?? "");
+        const targetId = (b.Name || parsed.id || "").trim();
+        if (!parsed.label.trim() && !targetId) return;
+        flushBand();
+        userNodes.push(
+          <DoneCardView
+            key={k}
+            label={parsed.label}
+            ok={parsed.ok}
+            body={parseDoneBody(b.Text ?? "")}
+            targetId={targetId}
+            hostThreadId={threadId}
+            onOpenThread={onOpenThread}
+          />,
+        );
+        return;
+      }
+      if (b.Kind !== "text" || !b.Text.trim()) {
+        // 图片附件引用：Name=attID（老盘）/ ImageID（新键归一），src 回读附件二进制。
+        if (b.Kind === "image") {
+          const attId = (b.ImageID || b.Name || "").trim();
+          if (!attId) return;
+          const src = (b.ImageURL || "").trim() || attachmentUrl(threadId, attId);
+          const alt = (b.Text || attId).trim() || attId;
+          if (band.length === 0) bandKey = k;
+          band.push(
+            <div className="user-images" key={k}>
+              <ZoomableImage className="user-thumb" src={src} alt={alt} loading="lazy" />
+            </div>,
+          );
+          return;
+        }
+        if (b.Text.trim()) {
+          log.warn(
+            "blockstream.unknown_user_block_kind",
+            `段首 user 块 Kind 未识别，跳过 thread=${threadId} kind=${b.Kind} len=${b.Text.length}`,
+          );
+        }
+        return;
+      }
+      if (band.length === 0) bandKey = k;
+      band.push(<UserTextBlock key={k} text={b.Text} />);
+    });
+    flushBand();
+  }
+
   return (
     <section className="seg" id={seg.userIdx !== null ? `seg-${segKeyStr}` : undefined}>
       {segTime && (
@@ -224,69 +310,8 @@ export function SegView({
           <time dateTime={segAt}>{segTime}</time>
         </div>
       )}
-      {/* 段首 user：dispatch/正文照常，done 内联在消息位置；压缩块走压缩卡片。 */}
-      {seg.userIdx !== null &&
-        (msgs[seg.userIdx].Blocks ?? []).map((b, bi) => {
-          if (b.Kind === "compact") {
-            return (
-              <CompactHistoryCard
-                key={userBlockKeys[bi]}
-                mode={b.Compact?.mode ?? "auto"}
-                before={b.Compact?.before}
-                after={b.Compact?.after}
-                at={b.Compact?.at}
-                snapshotPath={b.Compact?.snapshotPath}
-                text={b.Text ?? ""}
-              />
-            );
-          }
-          if (b.Kind === "dispatch") {
-            if (!b.Text.trim()) return null;
-            return <DispatchCardView key={userBlockKeys[bi]} src={dispatchSrc} text={b.Text} />;
-          }
-          if ((b.Kind as string) === "done") {
-            const parsed = parseDoneLabel(b.Text ?? "");
-            const targetId = (b.Name || parsed.id || "").trim();
-            if (!parsed.label.trim() && !targetId) return null;
-            return (
-              <DoneCardView
-                key={userBlockKeys[bi]}
-                label={parsed.label}
-                ok={parsed.ok}
-                body={parseDoneBody(b.Text ?? "")}
-                targetId={targetId}
-                hostThreadId={threadId}
-                onOpenThread={onOpenThread}
-              />
-            );
-          }
-          if (b.Kind !== "text" || !b.Text.trim()) {
-            // 图片附件引用：Name=attID（老盘）/ ImageID（新键归一），src 回读附件二进制。
-            if (b.Kind === "image") {
-              const attId = (b.ImageID || b.Name || "").trim();
-              if (!attId) return null;
-              const src = (b.ImageURL || "").trim() || attachmentUrl(threadId, attId);
-              const alt = (b.Text || attId).trim() || attId;
-              return (
-                <div className="user-images" key={userBlockKeys[bi]}>
-                  <ZoomableImage className="user-thumb" src={src} alt={alt} loading="lazy" />
-                </div>
-              );
-            }
-            if (b.Text.trim()) {
-              log.warn(
-                "blockstream.unknown_user_block_kind",
-                `段首 user 块 Kind 未识别，跳过 thread=${threadId} kind=${b.Kind} len=${b.Text.length}`,
-              );
-            }
-            return null;
-          }
-          return (
-            <div key={userBlockKeys[bi]}>
-              <UserTextBlock text={b.Text} />
-            </div>
-          );
-        })}
+      {/* 段首 user：发言块已成色带（见 userNodes），系统卡按原顺序插在色带之间。 */}
+      {userNodes}
 
       {/* 段内正文：渲染计划由 planSeg 按正文隔断分组（正文/分组/spawn/压缩），spawn 卡保持调用处内联。 */}
       {plan.map((item) => {
