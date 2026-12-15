@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Icon } from "./icons";
 import { dismissToast, getToasts, subscribeToasts, type ToastItem } from "../utils/toast";
 
 // toast 宿主：固定角落堆叠（样式由 styles 包按 toast/toast-item 钩子补，本组件只留 className）。
@@ -22,7 +23,7 @@ function ToastItemView({ item }: { item: ToastItem }) {
           aria-label="关闭通知"
           onClick={() => dismissToast(item.id)}
         >
-          ×
+          <Icon name="close" />
         </button>
       )}
     </div>

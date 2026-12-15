@@ -26,6 +26,8 @@ import {
 import { applyResidentLimit, collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDelete, partitionArchived, replaceThread, stripThread, upsertThread } from "./api/threads";
 import { log } from "./log";
 import ToastHost from "./components/Toast";
+import Dialog from "./components/Dialog";
+import { Icon } from "./components/icons";
 import { showToast } from "./utils/toast";
 import type { SettingsCloseGuard, SettingsTab } from "./components/Settings";
 import { useLiveFeed } from "./hooks/useLiveFeed";
@@ -948,7 +950,7 @@ export default function App() {
       <main className="main">
         <div className="mobile-topbar">
           <button type="button" className="mobile-nav-btn" onClick={handleSidebarToggle}>
-            ☰ Thread
+            <Icon name="panel-left" /> Thread
           </button>
           <span className="mobile-topbar-title">{selected?.title || "tree"}</span>
         </div>
@@ -1063,18 +1065,17 @@ export default function App() {
       )}
       <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint="SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} />
       {settingsOpen && (
-        <div className="dialog-mask" onClick={() => { if (settingsCloseGuardRef.current?.requestClose() === false) return; handleSettingsClose(); }}>
-          <div
-            className="dialog settings-dialog"
-            role="dialog"
-            aria-label="设置"
-            onClick={(e) => e.stopPropagation()}
-          >
+        <Dialog
+          open={settingsOpen}
+          label="设置"
+          maskClassName="dialog-mask"
+          className="dialog settings-dialog"
+          onRequestClose={() => { if (settingsCloseGuardRef.current?.requestClose() === false) return; handleSettingsClose(); }}
+        >
             <Suspense fallback={<LazyFallback />}>
             <Settings online={online} providers={providers} onProvidersChange={setProviders} initialTab={settingsInitialTab} currentSelection={{ provider: status.provider, model: status.model }} switchDisabledReason={isSubSelected ? "当前选中的是子线程，请在「子线程默认」配" : undefined} onSwitchModel={handleSettingsSwitchModel} closeGuardRef={settingsCloseGuardRef} onClose={handleSettingsClose} />
             </Suspense>
-          </div>
-        </div>
+        </Dialog>
       )}
       <ToastHost />
     </div>

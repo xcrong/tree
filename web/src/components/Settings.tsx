@@ -1,7 +1,7 @@
 // 设置页：左导航 + 右内容，只有已实现的页面才出现在这里。
 // 通用（主题三态，入口自底栏搬来）/ 供应商（增删改/拉模型）/ 子线程默认（只配 SubThread 工种默认，主模型走底栏）/ MCP（只读）/ 软件更新。
 
-import { useCallback, useEffect, useRef, useState, type ReactElement, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import {
   createProvider,
   deleteProvider,
@@ -24,6 +24,7 @@ import type {
   ThreadKind,
 } from "../types";
 import { THEME_KEY, applyTheme, loadTheme, type ThemeMode } from "../utils/theme";
+import { Icon, type IconName } from "./icons";
 import ProviderCard from "./settings/ProviderCard";
 import ProviderForm from "./settings/ProviderForm";
 import DefaultsSection from "./settings/DefaultsSection";
@@ -81,36 +82,10 @@ function formFromProvider(p: ProviderInfo): FormState {
   };
 }
 
-function ThemeSunIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="4" />
-      <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
-    </svg>
-  );
-}
-
-function ThemeMoonIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
-    </svg>
-  );
-}
-
-function ThemeSystemIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-      <rect x="2.5" y="4" width="19" height="13" rx="2" />
-      <path d="M8 21h8M12 17v4" />
-    </svg>
-  );
-}
-
-const THEME_OPTIONS: { value: ThemeMode; label: string; Icon: () => ReactElement }[] = [
-  { value: "light", label: "浅色", Icon: ThemeSunIcon },
-  { value: "dark", label: "深色", Icon: ThemeMoonIcon },
-  { value: "system", label: "跟随系统", Icon: ThemeSystemIcon },
+const THEME_OPTIONS: { value: ThemeMode; label: string; icon: IconName }[] = [
+  { value: "light", label: "浅色", icon: "sun" },
+  { value: "dark", label: "深色", icon: "moon" },
+  { value: "system", label: "跟随系统", icon: "monitor" },
 ];
 
 // fallbackKind=供应商默认 kind：多端点/无端点模型回跟随默认，避免逐模型必填被拦；
@@ -226,7 +201,14 @@ export default function Settings({
       // 原生下拉展开/输入法组合中不劫持 Esc（window keydown 直达会误关弹窗）。
       const t = e.target as HTMLElement | null;
       if (e.isComposing || (t && (t.tagName === "SELECT" || t.tagName === "TEXTAREA"))) return;
-      // 放弃确认行已在时 Esc 落「继续」侧取消确认，不直接丢弃修改。
+      // Dialog 捕获阶段已先处理本拍 Esc（defaultPrevented 为其标记）：它调的
+      // onRequestClose 已走守卫/表单脏确认——确认行本拍刚上膛则到此为止不重复关；
+      // 确认行在按 Esc 之前已在时，Esc 语义是落「继续」侧取消确认，故在此补取消。
+      if (e.defaultPrevented) {
+        if (discardFor) cancelDiscard();
+        return;
+      }
+      // 无 Dialog 处理时（兜底）：放弃确认行已在时 Esc 落「继续」侧取消确认，不直接丢弃修改。
       if (discardFor) {
         cancelDiscard();
       } else if (formOpen) {
@@ -870,7 +852,7 @@ export default function Settings({
               <div className="set-theme-block">
                 <h3 className="set-h">主题</h3>
                 <div className="set-theme-cards" role="radiogroup" aria-label="主题">
-                  {THEME_OPTIONS.map(({ value, label, Icon }) => (
+                  {THEME_OPTIONS.map(({ value, label, icon }) => (
                     <button
                       key={value}
                       type="button"
@@ -880,7 +862,7 @@ export default function Settings({
                       onClick={() => handleThemeChange(value)}
                       title={`${label}（${value === "system" ? "跟随系统外观" : value === "light" ? "锁浅色" : "锁深色"}）`}
                     >
-                      <Icon />
+                      <Icon name={icon} size={20} strokeWidth={1.8} />
                       <span>{label}</span>
                     </button>
                   ))}

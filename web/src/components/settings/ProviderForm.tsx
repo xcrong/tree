@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import Dialog from "../Dialog";
 import type { ProviderModelsResult } from "../../types";
 import { THINKING_LEVELS, thinkingLabel } from "../../thinking";
 import {
@@ -57,6 +58,8 @@ export default function ProviderForm({
   onConfirmClose?: () => void;
   onCancelCloseConfirm?: () => void;
 }) {
+  // 新建时初始焦点目标（编辑时该输入 disabled，Dialog 回落首个可聚焦项=关闭钮）。
+  const idInputRef = useRef<HTMLInputElement>(null);
   const [discoverQuery, setDiscoverQuery] = useState("");
   // 档案手风琴：只展开一张（默认第一张），避免受控 open 在输入重渲染时弹回。
   // null/undefined=全部收起（删除展开项本身时用）；number=展开该下标。
@@ -114,14 +117,14 @@ export default function ProviderForm({
   const detailHint = detailMeta;
 
   return (
-    <div className="prov-modal-mask" onClick={onClose}>
-      <div
-        className="prov-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={isEditing ? `编辑供应商 ${editingId ?? ""}` : "新建供应商"}
-        onClick={(e) => e.stopPropagation()}
-      >
+    <Dialog
+      open
+      label={isEditing ? `编辑供应商 ${editingId ?? ""}` : "新建供应商"}
+      maskClassName="prov-modal-mask"
+      className="prov-modal"
+      onRequestClose={onClose}
+      initialFocusRef={idInputRef}
+    >
         <div className="prov-modal-head">
           <h3 className="set-h">{isEditing ? `编辑供应商 ${editingId}` : "新建供应商"}</h3>
           <button className="btn-ghost" onClick={onClose} aria-label="关闭">
@@ -142,10 +145,10 @@ export default function ProviderForm({
               <label className="set-field">
                 名称 id{isEditing ? "（不可改）" : ""}
                 <input
+                  ref={idInputRef}
                   className="set-input"
                   value={form.id}
                   disabled={isEditing}
-                  autoFocus={!isEditing}
                   placeholder="如 my-openai"
                   onChange={(e) => setForm((f) => ({ ...f, id: e.target.value }))}
                 />
@@ -570,7 +573,6 @@ export default function ProviderForm({
             </button>
           </span>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }
