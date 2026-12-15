@@ -171,6 +171,12 @@ function SpawnCardView({
             <span className="done-state unknown">运行中</span>
           ) : status === "pending" ? (
             <span className="done-state unknown">待启动</span>
+          ) : status === "awaiting_approval" ? (
+            <span className="done-state unknown">待审批</span>
+          ) : status === "interrupted" ? (
+            <span className="done-state unknown">已中断</span>
+          ) : status === "archived" ? (
+            <span className="done-state unknown">已归档</span>
           ) : null}
           <span className="subthread-chev" aria-hidden="true">
             ›

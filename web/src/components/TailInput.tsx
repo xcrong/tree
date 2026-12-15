@@ -150,6 +150,29 @@ export default function TailInput({
   // 空文档显 placeholder；canSend 按 submit 组块口径（上传中禁发），供发送钮 disabled（onUpdate 里算）。
   const [isEmptyDoc, setIsEmptyDoc] = useState(true);
   const [canSend, setCanSend] = useState(false);
+  // swapDoc 静默换文档不发 update 事件（updateState 主路径/setContent emitUpdate:false），
+  // 故装回后须显式 recompute 一次，否则发送钮/placeholder 陈旧到下次击键。
+  const recompute = useCallback((doc: Doc | undefined) => {
+    if (!doc) {
+      setIsEmptyDoc(true);
+      setCanSend(false);
+      return;
+    }
+    // 与 submit 组块同规：空段落丢弃、任一图 uploading 整单禁发、无 attId 图不计入可发。
+    let sendable = false;
+    let uploading = false;
+    for (const n of Array.isArray(doc.content) ? doc.content : []) {
+      if (n.type === "paragraph") {
+        if (paragraphText(n) !== "") sendable = true;
+      } else if (n.type === "image") {
+        const a = n.attrs ?? {};
+        if (a.uploading) uploading = true;
+        else if (typeof a.attId === "string" && a.attId !== "") sendable = true;
+      }
+    }
+    setIsEmptyDoc(!hasBlocks(doc));
+    setCanSend(sendable && !uploading);
+  }, []);
   // 面板默认锚在编辑行上方；上方放不下且下方空间更大时翻转到编辑行下方（.is-below），
   // 菜单限高也按所在侧可用空间算，避免被 .scroll 上/下沿裁剪。量测在下方 placement effect。
   const [slashBelow, setSlashBelow] = useState(false);
@@ -586,22 +609,7 @@ export default function TailInput({
         log.warn("input.suppress_check_failed", "发送抑制判断取档失败，已跳过本次判断", e);
         // 取档失败跳过 suppress 判断
       }
-      if (cur) {
-        // 与 submit 组块同规：空段落丢弃、任一图 uploading 整单禁发、无 attId 图不计入可发。
-        let sendable = false;
-        let uploading = false;
-        for (const n of Array.isArray(cur.content) ? cur.content : []) {
-          if (n.type === "paragraph") {
-            if (paragraphText(n) !== "") sendable = true;
-          } else if (n.type === "image") {
-            const a = n.attrs ?? {};
-            if (a.uploading) uploading = true;
-            else if (typeof a.attId === "string" && a.attId !== "") sendable = true;
-          }
-        }
-        setIsEmptyDoc(!hasBlocks(cur));
-        setCanSend(sendable && !uploading);
-      }
+      if (cur) recompute(cur);
       const full = editor.getText();
       const first = full.split("\n").find((l) => l.trim() !== "") ?? "";
       refreshSlash(first);
@@ -618,7 +626,7 @@ export default function TailInput({
     return () => {
       editor.off("update", onUpdate);
     };
-  }, [editor, refreshSlash, scheduleBackendDraft]);
+  }, [editor, refreshSlash, scheduleBackendDraft, recompute]);
 
   // 切 Thread 不清输入：先把当前文档按 threadId 存草稿（内存+后端各刷一次），
   // 再把目标 Thread 的草稿装回来（内存优先，后端兜底刷新/重启恢复）。
@@ -649,15 +657,21 @@ export default function TailInput({
         return;
       }
       const backend = sanitizeLoadedDraft(initialDraftRef.current, threadId);
-      if (backend) swapDoc(editor, backend);
+      if (backend) {
+        swapDoc(editor, backend);
+        recompute(backend);
+      }
       return;
     }
     // 切 Thread 存档走卸载 flush（下方 pagehide/卸载 effect）：App 按 threadId 整块重挂，
     // 旧 TailInput 先卸载刷盘，这里不再同实例换 Thread 分支存档（死分支）。
     last.current = { thread: threadId, editor };
     const mem = tailDrafts.load(threadId);
-    if (mem) swapDoc(editor, stripDocMarks(mem));
-    else if (sentSuppressRef.current === threadId) {
+    if (mem) {
+      const stripped = stripDocMarks(mem);
+      swapDoc(editor, stripped);
+      recompute(stripped);
+    } else if (sentSuppressRef.current === threadId) {
       // 发送后 suppress 期：重挂载也不装回陈旧 draft，顺手再排一次清空洗掉它。
       try {
         if (sanitizeLoadedDraft(initialDraftRef.current, threadId)) persistNow(threadId, undefined);
@@ -665,8 +679,12 @@ export default function TailInput({
         log.warn("input.stale_draft_clear_failed", "重挂载时陈旧草稿清理失败 thread=" + threadId, e);
         // 取档失败跳过补清
       }
-    } else swapDoc(editor, sanitizeLoadedDraft(initialDraftRef.current, threadId));
-  }, [threadId, editor, initialDraft, persistNow]);
+    } else {
+      const backend = sanitizeLoadedDraft(initialDraftRef.current, threadId);
+      swapDoc(editor, backend);
+      recompute(backend);
+    }
+  }, [threadId, editor, initialDraft, persistNow, recompute]);
 
   // 卸载/pagehide 前刷一次后端（切到空态再回来仍接得上；刷新/关页把最后一秒也带上）。
   // 本地图片 URL 不释放，草稿可能再装回来。
