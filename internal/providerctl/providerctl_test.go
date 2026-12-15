@@ -68,6 +68,50 @@ func TestCtlCreate(t *testing.T) {
 	}
 }
 
+// TestCtlCreateFirstActivates 守 issue #6 首启闭环：空 current 时新建首个供应商
+// 应自动激活（swap 运行时快照 + current/default 落盘），建完即可发消息；
+// 已有 current 时新建不抢占。
+func TestCtlCreateFirstActivates(t *testing.T) {
+	dir := t.TempDir()
+	swaps := 0
+	c := &Ctl{
+		cfgPath:      filepath.Join(dir, "config.toml"),
+		swap:         func(p providers.Provider) { swaps++ },
+		kindDefaults: map[string]providers.ProviderRef{},
+	}
+	got, err := c.CreateProvider(transport.ProviderWrite{
+		ID: "first", Kind: strPtr("chat"), BaseURL: "http://y", APIKey: "k",
+		ModelProfiles: profilesPtr(transport.ModelProfileDTO{ID: "m1"}),
+	})
+	if err != nil {
+		t.Fatalf("首个创建失败: %v", err)
+	}
+	if !got.Current || got.Model != "m1" {
+		t.Fatalf("首个新建应回包 Current 且模型取档案首项: %+v", got)
+	}
+	if c.current != "first" || c.model != "m1" || swaps != 1 {
+		t.Fatalf("首个新建应自动激活并 swap 一次: current=%q model=%q swaps=%d", c.current, c.model, swaps)
+	}
+	cfg, err := providers.LoadConfigFileFull(c.cfgPath)
+	if err != nil {
+		t.Fatalf("落盘回读失败: %v", err)
+	}
+	if cfg.DefaultProvider != "first" || cfg.DefaultModel != "m1" {
+		t.Fatalf("[defaults] 应落盘首个供应商: %+v", cfg)
+	}
+	// 已有 current 时再新建不得抢占。
+	got2, err := c.CreateProvider(transport.ProviderWrite{
+		ID: "second", Kind: strPtr("chat"), BaseURL: "http://z", APIKey: "k",
+		ModelProfiles: profilesPtr(transport.ModelProfileDTO{ID: "m2"}),
+	})
+	if err != nil {
+		t.Fatalf("第二个创建失败: %v", err)
+	}
+	if got2.Current || c.current != "first" || swaps != 1 {
+		t.Fatalf("已有 current 时新建不应抢占: got2.Current=%v current=%q swaps=%d", got2.Current, c.current, swaps)
+	}
+}
+
 // TestCtlUpdatePointer 指针语义：未传保持、空数组清空（400）；
 // 模型不可写，档案变化后按当前选择/首项重算。
 func TestCtlUpdatePointer(t *testing.T) {

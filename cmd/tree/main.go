@@ -57,23 +57,12 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 		return err
 	}
 	provs, def := cfg.Providers, cfg.DefaultProvider
-	if len(provs) == 0 {
-		return fmt.Errorf("无可用供应商：请先写 ~/.config/tree/config.toml（见 internal/providers/config.go 注释）")
-	}
-	current := pickProvider(provs, def)
 	slog.Info("供应商列表", "default", def, "count", len(provs))
 	for _, p := range provs {
 		slog.Info("供应商", "info", p.Redacted())
 	}
+	p, current, curModel := initialProvider(provs, def)
 	slog.Info("选择供应商", "id", current, "config", cfgPath, "log", logPath)
-	cp, err := providers.Find(provs, current)
-	if err != nil {
-		return err
-	}
-	p, err := cp.Build(nil)
-	if err != nil {
-		return fmt.Errorf("构建供应商 %s 失败: %w", current, err)
-	}
 	bus := transport.NewEventBus()
 	reg := tools.NewRegistry()
 	eng := engine.New(p, bus, reg)
@@ -94,7 +83,7 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 	}
 
 	ctl := providerctl.New(providerctl.Options{
-		Providers: provs, Current: cp.ID, Model: cp.Model, CfgPath: cfgPath,
+		Providers: provs, Current: current, Model: curModel, CfgPath: cfgPath,
 		Swap: eng.SetProvider, Hooks: eng,
 		DefaultProvider: cfg.DefaultProvider, DefaultModel: cfg.DefaultModel,
 		KindDefaults: cfg.KindDefaults,
@@ -209,7 +198,29 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 	}
 }
 
-// loadFullConfig 读全量配置：缺文件视为空（上层报无可用供应商），
+// initialProvider 选并构建启动供应商：无供应商、找不到或构建失败时降级
+// 返回 nil provider 与空 current/model（只 warn 不 error）——服务照常启动，
+// 用户进设置页补配/修复，绝不堵首启（issue #6）；引擎对 nil provider 已有守卫。
+func initialProvider(provs []providers.CustomProvider, def string) (providers.Provider, string, string) {
+	if len(provs) == 0 {
+		slog.Warn("无可用供应商：服务降级启动，请在设置页新建供应商（配置路径见上方启动日志）")
+		return nil, "", ""
+	}
+	current := pickProvider(provs, def)
+	cp, err := providers.Find(provs, current)
+	if err != nil {
+		slog.Warn("默认供应商不存在，降级启动", "id", current, "err", logging.ErrText(err, 200))
+		return nil, "", ""
+	}
+	p, err := cp.Build(nil)
+	if err != nil {
+		slog.Warn("启动供应商构建失败，降级启动（可进设置页修复）", "id", current, "err", logging.ErrText(err, 200))
+		return nil, "", ""
+	}
+	return p, cp.ID, cp.Model
+}
+
+// loadFullConfig 读全量配置：缺文件视为空（上层降级启动），
 // 家目录失败或解析失败返回 error。
 func loadFullConfig(cfgPath string, cfgErr error) (providers.Config, error) {
 	if cfgErr != nil {

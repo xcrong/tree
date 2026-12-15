@@ -97,8 +97,8 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		// 裸 Engine（单测直调开子）无 provider：记失败不 panic，旧存在性断言不受影响。
 		slog.Error("runLoop 无 provider", "thread", threadID, "task", taskID)
 		e.setStatus(threadID, domain.StatusFailed)
-		e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: "No provider"})
-		e.wakeParent(threadID, false, "No provider")
+		e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: "未配置可用供应商，请先在设置页新建供应商后重试"})
+		e.wakeParent(threadID, false, "未配置可用供应商")
 		return
 	}
 	for iter, lastInput, overflowCompacts, contStrikes := 0, 0, 0, 0; ; iter++ {

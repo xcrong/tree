@@ -282,26 +282,39 @@ func (c *Ctl) saveLocked() error {
 
 func (c *Ctl) CreateProvider(w transport.ProviderWrite) (transport.ProviderInfo, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	cp, _ := writeToCustom(w)
 	if cp.ID == "" {
+		c.mu.Unlock()
 		return transport.ProviderInfo{}, fmt.Errorf("id 为空")
 	}
 	if c.findIdx(cp.ID) >= 0 {
+		c.mu.Unlock()
 		return transport.ProviderInfo{}, fmt.Errorf("供应商 %s 已存在", cp.ID)
 	}
 	// 模型不是可写配置：新建取档案首项兜底。
 	cp.Model = cp.PickModel()
 	if err := cp.Validate(); err != nil {
+		c.mu.Unlock()
 		return transport.ProviderInfo{}, err
 	}
 	// 先 Build 探活再落盘：key 文件缺失/env 未设/baseURL 非法直接失败，不写坏盘。
-	if _, berr := cp.Build(nil); berr != nil {
+	built, berr := cp.Build(nil)
+	if berr != nil {
+		c.mu.Unlock()
 		return transport.ProviderInfo{}, fmt.Errorf("%w：供应商 %s 构建失败: %w", transport.ErrProviderBuild, cp.ID, berr)
 	}
+	// 空 current（首启降级态）自动激活首个新建供应商，建完即可用；
+	// 已有 current 时新建不抢占（切换仍走 SwitchProvider）。
+	activate := c.current == ""
+	prevCurrent, prevModel := c.current, c.model
+	prevDefProv, prevDefModel := c.defaultProvider, c.defaultModel
 	c.all = append(c.all, cp)
+	if activate {
+		c.current, c.model = cp.ID, cp.Model
+		c.defaultProvider, c.defaultModel = cp.ID, cp.Model
+	}
 	if err := c.saveLocked(); err != nil {
-		// 回滚内存追加，防内存与落盘不一致。
+		// 回滚内存追加与激活，防内存与落盘不一致。
 		kept := c.all[:0]
 		for _, p := range c.all {
 			if p.ID != cp.ID {
@@ -309,10 +322,25 @@ func (c *Ctl) CreateProvider(w transport.ProviderWrite) (transport.ProviderInfo,
 			}
 		}
 		c.all = kept
+		c.current, c.model = prevCurrent, prevModel
+		c.defaultProvider, c.defaultModel = prevDefProv, prevDefModel
+		c.mu.Unlock()
 		return transport.ProviderInfo{}, err
 	}
+	out := toProviderInfo(cp, c.current, c.model)
+	hooksRef := c.hooks
+	c.mu.Unlock()
+	if activate {
+		// 锁序与 Switch 同口径：swap 与缓存失效移出 c.mu 临界区。
+		if c.swap != nil {
+			c.swap(built)
+		}
+		if hooksRef != nil {
+			hooksRef.InvalidateProviderCache(cp.ID)
+		}
+	}
 	slog.Info("供应商已创建", "info", cp.Redacted())
-	return toProviderInfo(cp, c.current, c.model), nil
+	return out, nil
 }
 
 func (c *Ctl) UpdateProvider(id string, w transport.ProviderWrite) (transport.ProviderInfo, error) {
