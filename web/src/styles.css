@@ -76,6 +76,8 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* 已归档分区：独立于活跃树的数据派生分区，只读分组头 + 复用树行渲染；同底色方角。 */
 .archived-panel { border-top: 1px solid var(--tree-border); background: var(--tree-bg-panel); display: flex; flex-direction: column; }
 .archived-panel-head { display: flex; align-items: center; gap: var(--tree-space-1); border-radius: 0; padding: var(--tree-space-1) var(--tree-space-2); font-size: var(--tree-font-sm); color: var(--tree-text-primary); }
+.archived-panel-toggle { display: flex; align-items: center; gap: var(--tree-space-1); background: none; border: none; font: inherit; color: inherit; padding: 0; cursor: pointer; text-align: left; }
+.archived-panel-toggle:disabled { cursor: default; }
 .archived-panel-body { max-height: min(38vh, 320px); overflow-y: auto; padding: var(--tree-space-2); display: flex; flex-direction: column; gap: var(--tree-space-1); }
 .archived-branch-head { display: flex; align-items: center; gap: var(--tree-space-1); font: inherit; font-size: var(--tree-font-2xs); color: var(--tree-text-dim); padding: 3px 6px; cursor: pointer; background: none; border: none; text-align: left; width: 100%; }
 .archived-branch-head:hover { background: var(--tree-bg-hover); }
