@@ -32,6 +32,9 @@ export default function ProviderForm({
   editingSecretNote,
   onSubmit,
   onClose,
+  closeConfirm = false,
+  onConfirmClose,
+  onCancelCloseConfirm,
 }: {
   form: FormState;
   setForm: React.Dispatch<React.SetStateAction<FormState>>;
@@ -49,11 +52,17 @@ export default function ProviderForm({
   editingSecretNote: string;
   onSubmit: () => void;
   onClose: () => void;
+  /** 脏关闭确认中（Settings 持有）：行内「放弃修改？」+放弃/继续按钮。 */
+  closeConfirm?: boolean;
+  onConfirmClose?: () => void;
+  onCancelCloseConfirm?: () => void;
 }) {
   const [discoverQuery, setDiscoverQuery] = useState("");
   // 档案手风琴：只展开一张（默认第一张），避免受控 open 在输入重渲染时弹回。
   // null/undefined=全部收起（删除展开项本身时用）；number=展开该下标。
   const [openIdx, setOpenIdx] = useState<number | null>(0);
+  // 删除模型档案两步确认中的下标（与全站删除口径一致）。
+  const [armedRemoveIdx, setArmedRemoveIdx] = useState<number | null>(null);
   const patchProfile = (idx: number, patch: Partial<FormState["profiles"][number]>) =>
     setForm((f) => ({
       ...f,
@@ -61,6 +70,7 @@ export default function ProviderForm({
     }));
 
   const removeProfile = (idx: number) => {
+    setArmedRemoveIdx(null);
     // 删开项之前的档案后展开错位/全关：按身份修正 openIdx（删开项本身则关闭）。
     setOpenIdx((cur) => (cur === null || cur === undefined ? cur : cur === idx ? null : cur > idx ? cur - 1 : cur));
     setForm((f) => ({ ...f, profiles: f.profiles.filter((_, i) => i !== idx) }));
@@ -194,6 +204,7 @@ export default function ProviderForm({
                 {keyTab === "secret" && (
                   <input
                     className="set-input"
+                    aria-label="密钥密文"
                     type={"pass" + "word"}
                     value={form.apiKey}
                     autoComplete={"new-" + "pass" + "word"}
@@ -204,6 +215,7 @@ export default function ProviderForm({
                 {keyTab === "env" && (
                   <input
                     className="set-input set-mono"
+                    aria-label="环境变量名"
                     value={form.apiKeyEnv}
                     placeholder="ENV_NAME"
                     onChange={(e) => setForm((f) => ({ ...f, apiKeyEnv: e.target.value }))}
@@ -212,6 +224,7 @@ export default function ProviderForm({
                 {keyTab === "file" && (
                   <input
                     className="set-input set-mono"
+                    aria-label="密钥文件路径"
                     value={form.apiKeyFile}
                     placeholder="/path/to/key"
                     onChange={(e) => setForm((f) => ({ ...f, apiKeyFile: e.target.value }))}
@@ -298,17 +311,47 @@ export default function ProviderForm({
                     <summary className="prov-profile-sum">
                       <span className="set-kind">#{idx + 1}</span>
                       <span className="prov-profile-name">{summaryBits.join(" · ")}</span>
-                      <button
-                        type="button"
-                        className="btn-danger"
-                        onClick={(e) => {
-                          e.preventDefault();
-                          removeProfile(idx);
-                        }}
-                        title={`删除模型 ${pf.id || idx + 1}`}
-                      >
-                        删除
-                      </button>
+                      {armedRemoveIdx === idx ? (
+                        <>
+                          <span className="set-hint prov-profile-remove-confirm">
+                            删除「{pf.id.trim() || `档案 ${idx + 1}`}」？
+                          </span>
+                          <button
+                            type="button"
+                            className="btn-danger armed"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              removeProfile(idx);
+                            }}
+                            title={`确认删除模型 ${pf.id || idx + 1}`}
+                          >
+                            确认删除
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            autoFocus
+                            onClick={(e) => {
+                              e.preventDefault();
+                              setArmedRemoveIdx(null);
+                            }}
+                          >
+                            取消
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn-danger"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            setArmedRemoveIdx(idx);
+                          }}
+                          title={`删除模型 ${pf.id || idx + 1}`}
+                        >
+                          删除
+                        </button>
+                      )}
                     </summary>
                     <div className="set-form">
                       <div className="set-grid2">
@@ -503,6 +546,18 @@ export default function ProviderForm({
             </section>
           )}
         </div>
+
+        {closeConfirm && (
+          <div className="set-row set-dirty-confirm prov-modal-discard-confirm" role="alertdialog" aria-label="放弃修改确认">
+            <span>放弃修改？</span>
+            <button type="button" className="btn-danger" onClick={onConfirmClose}>
+              放弃
+            </button>
+            <button type="button" className="btn-ghost" autoFocus onClick={onCancelCloseConfirm}>
+              继续
+            </button>
+          </div>
+        )}
 
         <div className="prov-modal-foot">
           {formError !== "" && <span className="set-error prov-foot-error">{formError}</span>}

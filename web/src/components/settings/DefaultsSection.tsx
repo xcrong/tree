@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import type { DefaultsInfo, ProviderInfo, ThreadKind } from "../../types";
 import { THINKING_OPTIONS } from "../../thinking";
 import { buildCombos, comboValue, parseCombo, withComboFallback } from "../../utils/providerCombos";
@@ -9,6 +10,15 @@ const KIND_META: Record<ThreadKind, { title: string; desc: string }> = {
   reviewer: { title: "Reviewer（评审）", desc: "审查代码" },
 };
 
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "";
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`);
+  return `{${entries.join(",")}}`;
+}
+
 // 子线程默认页：只配 SubThread 工种默认，主模型走底栏。
 // 空=跟随父级（继承父 Thread 显式绑定，父空则跟底栏快照）。
 export default function DefaultsSection({
@@ -19,6 +29,8 @@ export default function DefaultsSection({
   providers,
   onSetKindDefault,
   onSave,
+  savedDefaults,
+  onDirtyChange,
 }: {
   defaults: DefaultsInfo | null;
   defaultsError: string;
@@ -27,7 +39,15 @@ export default function DefaultsSection({
   providers: ProviderInfo[];
   onSetKindDefault: (kind: ThreadKind, patch: Partial<{ provider: string; model: string; thinkingEffort: string }>) => void;
   onSave: () => void;
+  /** 最近加载/保存成功的基线（缺省则不报脏）；与 defaults 不一致即未保存修改。 */
+  savedDefaults?: DefaultsInfo | null;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
+  const isDirty =
+    savedDefaults !== undefined && stableStringify(defaults) !== stableStringify(savedDefaults);
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
   const combos = buildCombos(providers);
   const allOptions = (provider: string, model: string) => withComboFallback(combos, provider, model);
   return (

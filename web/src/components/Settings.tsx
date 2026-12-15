@@ -1,7 +1,7 @@
 // 设置页：左导航 + 右内容，只有已实现的页面才出现在这里。
 // 通用（主题三态，入口自底栏搬来）/ 供应商（增删改/拉模型）/ 子线程默认（只配 SubThread 工种默认，主模型走底栏）/ MCP（只读）/ 软件更新。
 
-import { useCallback, useEffect, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import {
   createProvider,
   deleteProvider,
@@ -41,7 +41,7 @@ import {
   type KeyTab,
 } from "./settings/providerUtils";
 
-type SettingsTab = "general" | "providers" | "subthreads" | "mcp" | "update";
+export type SettingsTab = "general" | "providers" | "subthreads" | "mcp" | "update";
 
 const NAV_TOP: { id: SettingsTab; label: string }[] = [{ id: "general", label: "通用" }];
 
@@ -119,6 +119,19 @@ function detailToDTO(d: ModelDetailDTO, fallbackKind = ""): ModelProfileDTO {
   return out;
 }
 
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "";
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`);
+  return `{${entries.join(",")}}`;
+}
+
+function cloneDefaults(d: DefaultsInfo | null): DefaultsInfo | null {
+  return d === null ? null : (JSON.parse(JSON.stringify(d)) as DefaultsInfo);
+}
+
 export default function Settings({
   online,
   providers,
@@ -127,6 +140,7 @@ export default function Settings({
   switchDisabledReason,
   onSwitchModel,
   onClose,
+  initialTab,
 }: {
   online: boolean;
   providers: ProviderInfo[];
@@ -135,11 +149,14 @@ export default function Settings({
   currentSelection?: { provider: string; model: string };
   /** 子线程选中等不可切换原因：非空时模型标签全禁点并提示。 */
   switchDisabledReason?: string;
-  /** 与底栏右下角相同的切换链（App 的 switchMainModel）：切快照+改当前 Thread 显式。 */
-  onSwitchModel?: (providerId: string, model: string) => Promise<boolean>;
+  /** 与底栏右下角相同的切换链（App 的 switchMainModel）：切快照+改当前 Thread 显式。
+   *  返回 true=成功、string=失败时后端原文（弹窗内直显）、false=无原文失败。 */
+  onSwitchModel?: (providerId: string, model: string) => Promise<boolean | string>;
   onClose: () => void;
+  /** 打开时的初始 tab（缺省 providers）。 */
+  initialTab?: SettingsTab;
 }) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>("providers");
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab ?? "providers");
   const [formOpen, setFormOpen] = useState(false);
   const [formError, setFormError] = useState("");
   const [listError, setListError] = useState("");
@@ -160,8 +177,23 @@ export default function Settings({
   const [formPreview, setFormPreview] = useState<ProviderModelsResult | undefined>(undefined);
   const [formPreviewLoading, setFormPreviewLoading] = useState(false);
   const [formPreviewError, setFormPreviewError] = useState("");
+  // 切模型失败行：弹窗盖住底栏，错误原文直显在 providers 区（不指向底栏）。
+  const [switchError, setSwitchError] = useState("");
+  // 表单脏基线：打开表单那刻的 form+keyTab 快照，当前值与之不一致即未保存修改。
+  const formBaselineRef = useRef<{ form: FormState; keyTab: KeyTab } | null>(null);
+  const formDirty =
+    formOpen &&
+    formBaselineRef.current !== null &&
+    (stableStringify(form) !== stableStringify(formBaselineRef.current.form) ||
+      keyTab !== formBaselineRef.current.keyTab);
+  // 放弃确认汇合点：form=表单关闭/切tab（弹窗内行）、settings=子线程默认脏时切tab/关设置（主区行）。
+  const [discardFor, setDiscardFor] = useState<"form" | "settings" | null>(null);
+  const [pendingTab, setPendingTab] = useState<SettingsTab | null>(null);
 
   const [defaults, setDefaultsState] = useState<DefaultsInfo | null>(null);
+  // 子线程默认脏基线：最近加载/保存成功的服务端值；DefaultsSection 据此 onDirtyChange 上报。
+  const [defaultsBaseline, setDefaultsBaseline] = useState<DefaultsInfo | null>(null);
+  const [defaultsDirty, setDefaultsDirty] = useState(false);
   const [defaultsError, setDefaultsError] = useState("");
   const [defaultsSaving, setDefaultsSaving] = useState(false);
   const [savedTick, setSavedTick] = useState(false);
@@ -184,15 +216,18 @@ export default function Settings({
       // 原生下拉展开/输入法组合中不劫持 Esc（window keydown 直达会误关弹窗）。
       const t = e.target as HTMLElement | null;
       if (e.isComposing || (t && (t.tagName === "SELECT" || t.tagName === "TEXTAREA"))) return;
-      if (formOpen) {
-        closeForm();
+      // 放弃确认行已在时 Esc 落「继续」侧取消确认，不直接丢弃修改。
+      if (discardFor) {
+        cancelDiscard();
+      } else if (formOpen) {
+        requestCloseForm();
       } else {
-        onClose();
+        requestCloseSettings();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [formOpen, onClose]);
+  }, [formOpen, onClose, discardFor, formDirty, defaultsDirty]);
 
   useEffect(() => {
     if (!savedTick) return;
@@ -219,6 +254,8 @@ export default function Settings({
     try {
       const d = await getDefaults();
       setDefaultsState(d);
+      setDefaultsBaseline(cloneDefaults(d));
+      setDefaultsDirty(false);
       setDefaultsError("");
     } catch (e) {
       log.warn("settings.defaults_load_failed", "默认配置加载失败", e);
@@ -238,8 +275,15 @@ export default function Settings({
 
   const openCreate = () => {
     setEditingId(null);
-    setForm({ ...EMPTY_FORM, profiles: [] });
+    const nextForm: FormState = { ...EMPTY_FORM, profiles: [] };
+    setForm(nextForm);
     setKeyTab("secret");
+    formBaselineRef.current = {
+      form: JSON.parse(JSON.stringify(nextForm)) as FormState,
+      keyTab: "secret",
+    };
+    setDiscardFor(null);
+    setPendingTab(null);
     setFormError("");
     setFormPreview(undefined);
     setFormPreviewError("");
@@ -249,8 +293,15 @@ export default function Settings({
   const openEdit = (p: ProviderInfo) => {
     setEditingId(p.id);
     const ks = splitKeySource(p.keySource);
-    setForm({ ...formFromProvider(p), apiKeyEnv: ks.env, apiKeyFile: ks.file });
+    const nextForm: FormState = { ...formFromProvider(p), apiKeyEnv: ks.env, apiKeyFile: ks.file };
+    setForm(nextForm);
     setKeyTab(ks.tab);
+    formBaselineRef.current = {
+      form: JSON.parse(JSON.stringify(nextForm)) as FormState,
+      keyTab: ks.tab,
+    };
+    setDiscardFor(null);
+    setPendingTab(null);
     setFormError("");
     setFormPreview(undefined);
     setFormPreviewError("");
@@ -261,9 +312,70 @@ export default function Settings({
     setFormOpen(false);
     setEditingId(null);
     setForm({ ...EMPTY_FORM, profiles: [] });
+    formBaselineRef.current = null;
+    setDiscardFor(null);
+    setPendingTab(null);
     setFormError("");
     setFormPreview(undefined);
     setFormPreviewError("");
+  };
+
+  const requestCloseForm = () => {
+    if (formDirty) {
+      setDiscardFor("form");
+      return;
+    }
+    closeForm();
+  };
+
+  const requestCloseSettings = () => {
+    if (formOpen && formDirty) {
+      setDiscardFor("form");
+      return;
+    }
+    if (defaultsDirty) {
+      setDiscardFor("settings");
+      return;
+    }
+    onClose();
+  };
+
+  const cancelDiscard = () => {
+    setDiscardFor(null);
+    setPendingTab(null);
+  };
+
+  const confirmDiscard = () => {
+    const tab = pendingTab;
+    const kind = discardFor;
+    if (kind === "form") {
+      closeForm();
+    } else if (kind === "settings") {
+      setDefaultsState(cloneDefaults(defaultsBaseline));
+      setDefaultsDirty(false);
+    }
+    setDiscardFor(null);
+    setPendingTab(null);
+    if (tab) {
+      setActiveTab(tab);
+    } else if (kind === "settings") {
+      onClose();
+    }
+  };
+
+  const requestTabChange = (tab: SettingsTab) => {
+    if (tab === activeTab) return;
+    if (formOpen && formDirty) {
+      setPendingTab(tab);
+      setDiscardFor("form");
+      return;
+    }
+    if (activeTab === "subthreads" && defaultsDirty) {
+      setPendingTab(tab);
+      setDiscardFor("settings");
+      return;
+    }
+    setActiveTab(tab);
   };
 
   // 弹窗内拉取：用表单当前连接值直拉上游（新建不用先保存；编辑中改了地址/key 也先拉到再决定存不存）。
@@ -311,23 +423,30 @@ export default function Settings({
   const handleSwitchModel = async (p: ProviderInfo, model: string) => {
     if (currentSelection && currentSelection.provider === p.id && currentSelection.model === model) return;
     if (switchDisabledReason) {
-      setListError(switchDisabledReason);
+      setSwitchError(switchDisabledReason);
       return;
     }
     if (!online) {
-      setListError("后端不可达");
+      setSwitchError("后端不可达");
       return;
     }
     const key = `${p.id}\u001f${model}`;
     if (onSwitchModel) {
       setSwitchingKey((prev) => prev ?? key);
       try {
-        const ok = await onSwitchModel(p.id, model);
-        if (ok) setListError("");
-        else setListError("切换失败，见主界面底栏状态");
+        const result = await onSwitchModel(p.id, model);
+        if (result === true) {
+          setSwitchError("");
+          setListError("");
+        } else if (typeof result === "string" && result !== "") {
+          // 回调透传的后端原文在弹窗内直显（不再指向被遮住的主界面底栏）。
+          setSwitchError(result);
+        } else {
+          setSwitchError(`切换模型失败：${p.id} / ${model}`);
+        }
       } catch (e) {
         log.warn("settings.switch_model_failed", "切换模型失败 id=" + p.id + " model=" + model, e);
-        setListError(toErrorMessage(e));
+        setSwitchError(toErrorMessage(e));
       } finally {
         setSwitchingKey((prev) => (prev === key ? null : prev));
       }
@@ -336,9 +455,10 @@ export default function Settings({
     try {
       await switchProvider(p.id, model);
       await refreshProviders();
+      setSwitchError("");
     } catch (e) {
       log.warn("settings.switch_model_failed", "切换模型失败 id=" + p.id + " model=" + model, e);
-      setListError(toErrorMessage(e));
+      setSwitchError(toErrorMessage(e));
     }
   };
 
@@ -544,6 +664,8 @@ export default function Settings({
     try {
       const saved = await setDefaults(defaults);
       setDefaultsState(saved);
+      setDefaultsBaseline(cloneDefaults(saved));
+      setDefaultsDirty(false);
       setSavedTick(true);
     } catch (e) {
       log.warn("settings.defaults_save_failed", "默认配置保存失败", e);
@@ -578,8 +700,9 @@ export default function Settings({
             {topNav.map((x) => (
               <button
                 key={x.id}
+                aria-current={activeTab === x.id ? "true" : undefined}
                 className={`set-delta-item${activeTab === x.id ? " is-active" : ""}`}
-                onClick={() => setActiveTab(x.id)}
+                onClick={() => requestTabChange(x.id)}
               >
                 {x.label}
               </button>
@@ -588,8 +711,9 @@ export default function Settings({
             {agentNav.map((x) => (
               <button
                 key={x.id}
+                aria-current={activeTab === x.id ? "true" : undefined}
                 className={`set-delta-item${activeTab === x.id ? " is-active" : ""}`}
-                onClick={() => setActiveTab(x.id)}
+                onClick={() => requestTabChange(x.id)}
               >
                 {x.label}
               </button>
@@ -598,19 +722,31 @@ export default function Settings({
             {sysNav.map((x) => (
               <button
                 key={x.id}
+                aria-current={activeTab === x.id ? "true" : undefined}
                 className={`set-delta-item${activeTab === x.id ? " is-active" : ""}`}
-                onClick={() => setActiveTab(x.id)}
+                onClick={() => requestTabChange(x.id)}
               >
                 {x.label}
               </button>
             ))}
           </nav>
           <div className="set-delta-foot">
-            <button className="btn-ghost set-delta-footbtn" onClick={onClose}>关闭</button>
+            <button className="btn-ghost set-delta-footbtn" onClick={requestCloseSettings}>关闭</button>
           </div>
         </aside>
         <div className="set-delta-main">
           {!online && <div className="set-error">后端不可达</div>}
+          {discardFor === "settings" && (
+            <div className="set-row set-dirty-confirm" role="alertdialog" aria-label="放弃修改确认">
+              <span>放弃修改？</span>
+              <button type="button" className="btn-danger" onClick={confirmDiscard}>
+                放弃
+              </button>
+              <button type="button" className="btn-ghost" autoFocus onClick={cancelDiscard}>
+                继续
+              </button>
+            </div>
+          )}
           {activeTab === "providers" && (
             <section className="set-section" aria-label="供应商列表">
               <div className="set-section-head">
@@ -622,6 +758,11 @@ export default function Settings({
                 )}
               </div>
               {listError !== "" && <div className="set-error">{listError}</div>}
+              {switchError !== "" && (
+                <div className="set-error" role="alert">
+                  {switchError}
+                </div>
+              )}
               {providers.length === 0 ? (
                 <div className="set-empty">
                   还没有供应商，新建一个开始
@@ -675,7 +816,10 @@ export default function Settings({
                   onFetchPreview={() => void handlePreviewFetch()}
                   editingSecretNote={editingSecretNote}
                   onSubmit={() => void handleSubmit()}
-                  onClose={closeForm}
+                  onClose={requestCloseForm}
+                  closeConfirm={discardFor === "form"}
+                  onConfirmClose={confirmDiscard}
+                  onCancelCloseConfirm={cancelDiscard}
                 />
               )}
             </section>
@@ -689,6 +833,8 @@ export default function Settings({
               providers={providers}
               onSetKindDefault={setKindDefault}
               onSave={() => void handleSaveDefaults()}
+              savedDefaults={defaultsBaseline}
+              onDirtyChange={setDefaultsDirty}
             />
           )}
           {activeTab === "update" && <UpdateSection online={online} />}
