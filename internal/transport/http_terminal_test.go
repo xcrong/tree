@@ -48,6 +48,20 @@ func (v tapView) writable(v2 bool) bool {
 	return false
 }
 
+// lastWritable 返回最近一帧 state 的 writable 值：历史里出现过同值帧时会假阳性，
+// 等待状态翻转（如写权回退）须看最新帧而非历史扫描。
+func (v tapView) lastWritable() (bool, bool) {
+	found := false
+	val := false
+	for _, c := range v.controls {
+		if c["type"] == "state" {
+			b, _ := c["writable"].(bool)
+			val, found = b, true
+		}
+	}
+	return val, found
+}
+
 func (v tapView) exitCode() (int, bool) {
 	for _, c := range v.controls {
 		if c["type"] == "exit" {
@@ -564,8 +578,10 @@ func TestTerminalMultiAttachWriteOwner(t *testing.T) {
 	}
 
 	// 写权者断开：剩余最新 attach 收到 writable:true，输入重新生效。
+	// 须等最新 state 为 true：first 历史里有一帧初始的 writable:true，历史扫描会假阳性在 Detach 前返回。
 	second.close()
-	if v := first.until(func(v tapView) bool { return v.writable(true) }, 5*time.Second); !v.writable(true) {
+	v := first.until(func(v tapView) bool { w, ok := v.lastWritable(); return ok && w }, 5*time.Second)
+	if w, ok := v.lastWritable(); !ok || !w {
 		t.Fatalf("写权没回退给剩余 attach: %+v", v.controls)
 	}
 	first.sendWrite(2, "echo WRITE_AFTER_FALLBACK\n")
