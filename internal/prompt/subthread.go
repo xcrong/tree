@@ -1,6 +1,10 @@
 package prompt
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/xcrong/tree/internal/textutil"
+)
 
 // TitlePrefix is the user-message prefix for title requests: test stubs recognize title
 // requests by it, distinguishing them from normal turns (normal turns never carry it).
@@ -18,12 +22,9 @@ const TitleMaxLen = 30
 
 // TruncRunes truncates by rune: overlong returns first n + …, short returns as-is.
 // deriveTitle title truncation shares this with rewriteTitle (30 rune titles).
+// 真源 internal/textutil.TruncRunes（带 n<=0 守卫）。
 func TruncRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n]) + "…"
+	return textutil.TruncRunes(s, n)
 }
 
 // BuildWakeCompleted builds the parent wake message (child success): reposts the full Summary

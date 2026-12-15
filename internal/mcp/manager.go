@@ -196,11 +196,12 @@ func (m *Manager) registerTools(cfg ServerConfig, conn *serverConn, remote []*sd
 
 // callTool 在服务器 mutex 下发起单次远程调用（90s 超时），把结果拼成文本。
 func (c *serverConn) callTool(ctx context.Context, remoteName, argsJSON string) (tools.Result, error) {
-	args := map[string]any{}
-	if strings.TrimSpace(argsJSON) != "" {
-		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-			return tools.Result{IsErr: true}, fmt.Errorf("MCP 工具 %s 参数非 JSON: %w", remoteName, err)
-		}
+	args, perr := tools.ParseArgsMap(argsJSON)
+	if perr != nil {
+		return tools.Result{IsErr: true}, fmt.Errorf("MCP 工具 %s 参数非 JSON: %w", remoteName, perr)
+	}
+	if args == nil {
+		args = map[string]any{}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

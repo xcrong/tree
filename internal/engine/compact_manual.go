@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // CompactManual 手动压缩入口：mode 空/snapshot 走无 LLM 的快照硬切，soft 走 compactNow 摘要替换。
@@ -116,6 +116,6 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 		return mode, before, after, err
 	}
 	slog.Info("手动 compact 已快照硬切", "thread", threadID, "mode", mode, "before", before, "split", split, "after", after)
-	e.bus.Publish(transport.Event{Type: transport.EventThreadCompacted, ThreadID: threadID, Payload: after})
+	e.bus.Publish(events.Event{Type: events.EventThreadCompacted, ThreadID: threadID, Payload: after})
 	return mode, before, after, nil
 }

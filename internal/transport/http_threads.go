@@ -178,9 +178,9 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
-	effort := domain.NormalizeEffort(req.ThinkingEffort)
-	if !domain.ValidEffort(effort) {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("思考强度非法 %q，%s", effort, domain.EffortHint))
+	effort, verr := domain.ValidateEffort(req.ThinkingEffort)
+	if verr != nil {
+		writeErr(w, r, http.StatusBadRequest, verr)
 		return
 	}
 	t := s.eng.CreateThreadWithProviderEffort(r.Context(), strings.TrimSpace(req.Title), ws, providerID, strings.TrimSpace(req.Model), effort)

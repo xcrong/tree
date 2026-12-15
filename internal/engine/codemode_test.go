@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // codemodeSetup builds a bare engine on a temp workspace with two readable
@@ -34,7 +34,7 @@ func codemodeSetup(t *testing.T) (*Engine, domain.Thread, string) {
 	if err := os.WriteFile(filepath.Join(dir, "big.txt"), []byte(big.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "cm", []domain.Workspace{{Path: dir}})
 	return e, th, dir
 }

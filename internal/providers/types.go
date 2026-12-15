@@ -17,38 +17,13 @@ import (
 	"github.com/xcrong/tree/internal/version"
 )
 
-// Block 是内部统一内容块，三协议只做转换。
-// Kind: text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done|image|compact
-// （dispatch=父 Thread 派发给 SubThread 的首条指令，按 user 文本透传；
-// done=SubThread终态回父的一行完成提示，按 user 文本透传；
-// image=图片附件，buildReq 已预读拼成 data URL（Args=data:<mime>;base64,<b64>，Text 空），三转换器各按协议形态直发）。
-// compact=压缩落盘块（Role 恒为 user，单块独占一条消息，插在压缩切分点）：
-// summary 系（auto/soft）Text 为摘要正文，三转换器以前缀 [History summary] 透传；
-// snapshot 系 Text 为空，三转换器以快照说明文代替，原文只在快照文件里；
-// 块之前的消息是展示历史，buildReq 只从最后一个压缩块起拼请求。
-// 思考三类：reasoning=原文（Text），reasoning_summary=摘要（Text，responses 专有），
-// reasoning_encrypted=加密原文（Text 恒空，不可展示）。
-// Signature/Encrypted/Redacted 为后端透传续链字段，永不下发前端（transport 剥离）。
-type CompactInfo struct {
-	Mode         string // auto|soft|snapshot
-	Before       int    // 压缩前消息条数
-	After        int    // 压缩后消息条数
-	At           string // 压缩时间 RFC3339
-	SnapshotPath string // snapshot 模式的归档路径，summary 系为空
-}
+// Block/CompactInfo 真源在 internal/domain（落盘模型与 provider 模型共用一份，
+// 不再各持同形结构做镜像转换）；这里用别名，providers 内外语义不变。
+// image 块由 buildReq 预读拼成 data URL（Args=data:<mime>;base64,<b64>，Text 空），三转换器各按协议形态直发；
+// compact_progress（进度块）只走 SSE 不落盘，永不进 Block。
+type CompactInfo = domain.CompactInfo
 
-type Block struct {
-	Kind      string // text|reasoning|reasoning_summary|reasoning_encrypted|toolcall|toolresult|dispatch|done|image|compact|compact_progress（进度块只走 SSE 不落盘）
-	Text      string
-	ToolID    string
-	Name      string
-	Args      string
-	IsErr     bool
-	Signature string       // anthropic thinking signature，透传（仅后端）
-	Encrypted string       // responses encrypted_content，透传（仅后端）
-	Redacted  string       // anthropic redacted_thinking data，透传（仅后端）
-	Compact   *CompactInfo // Kind==compact 时有效，否则 nil
-}
+type Block = domain.Block
 
 // CompactPromptText 把压缩块转成喂给模型的正文：
 // summary 系带计数前缀加摘要正文；snapshot 系为快照说明文（原文只在快照文件里）。

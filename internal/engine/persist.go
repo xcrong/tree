@@ -210,7 +210,7 @@ func (e *Engine) persistSubThreadLocked(s *domain.SubThread) error {
 }
 
 // persistTailLocked 追加内存中尚未落盘的消息尾部（调用方须持有 e.mu）。
-// 已落盘计数 e.persisted[id] 只增不减；内存短于计数时（Revert 截断）走显式压实对齐，
+// 已落盘计数 e.persisted[id] 只增不减；内存短于计数时（消息流被重写压实）走显式压实对齐，
 // 这是消息流唯一的重写入口，正常路径只追加。
 func (e *Engine) persistTailLocked(id string, msgs []domain.Message) error {
 	n := e.persisted[id]

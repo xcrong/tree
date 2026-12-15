@@ -52,13 +52,24 @@ func subThreadCWD(s *domain.SubThread) func() (string, error) {
 	return func() (string, error) { return s.DefaultCWD() }
 }
 
+// ParseArgsMap 把工具参数 JSON 解成 map（空串=无参数回 nil）：所有工具入口（dispatch/spawn/MCP）
+// 共用的唯一解析骨架，各自只包装错误通道。
+func ParseArgsMap(argsJSON string) (map[string]any, error) {
+	if argsJSON == "" {
+		return nil, nil
+	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+		return nil, err
+	}
+	return args, nil
+}
+
 // dispatch 为 Thread/SubThread共用的分发核：全放行无审批，无路径禁区，以 OS 权限为准。
 func dispatch(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, error), toolName, argsJSON string) (Result, error) {
-	var args map[string]any
-	if argsJSON != "" {
-		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-			return Result{}, fmt.Errorf("Tool args are not JSON: %w", err)
-		}
+	args, err := ParseArgsMap(argsJSON)
+	if err != nil {
+		return Result{}, fmt.Errorf("Tool args are not JSON: %w", err)
 	}
 	switch toolName {
 	case "read":
@@ -172,6 +183,57 @@ func stringArg(args map[string]any, key string, required bool) (string, error) {
 	return s, nil
 }
 
+// StringArg 取 string 参数（导出别名，engine/mcp 等外部工具入口共用同一类型口径）：
+// 键缺席按缺省返回，值为 nil 视同缺席；到场但非 string 必须报错，避免静默转空串。
+func StringArg(args map[string]any, key string, required bool) (string, error) {
+	return stringArg(args, key, required)
+}
+
+// numberArg 取 number 参数：返回（值, 是否到场, error）；float/int/uint/json.Number 类型开关的单一真源。
+func numberArg(args map[string]any, key string) (float64, bool, error) {
+	if args == nil {
+		return 0, false, nil
+	}
+	v, ok := args[key]
+	if !ok || v == nil {
+		return 0, false, nil
+	}
+	switch x := v.(type) {
+	case float64:
+		return x, true, nil
+	case float32:
+		return float64(x), true, nil
+	case int:
+		return float64(x), true, nil
+	case int8:
+		return float64(x), true, nil
+	case int16:
+		return float64(x), true, nil
+	case int32:
+		return float64(x), true, nil
+	case int64:
+		return float64(x), true, nil
+	case uint:
+		return float64(x), true, nil
+	case uint8:
+		return float64(x), true, nil
+	case uint16:
+		return float64(x), true, nil
+	case uint32:
+		return float64(x), true, nil
+	case uint64:
+		return float64(x), true, nil
+	case json.Number:
+		f, err := x.Float64()
+		if err != nil {
+			return 0, true, fmt.Errorf("%s needs a number, got %s", key, x.String())
+		}
+		return f, true, nil
+	default:
+		return 0, true, fmt.Errorf("%s needs a number, got %T", key, v)
+	}
+}
+
 // boolArg 取 bool 参数：键缺席/值为 nil 视同缺省 false；
 // 到场但非 bool（如 string/number）必须报错，避免静默误读。
 func boolArg(args map[string]any, key string) (bool, error) {
@@ -190,50 +252,16 @@ func boolArg(args map[string]any, key string) (bool, error) {
 }
 
 // intArg 取 int 参数：键缺席/值为 nil 视同缺省 def；
-// 到场必须为 number（JSON 解为 float64，兼顾 int 系），否则报错；负数钳 0。
+// 到场必须为 number（开关在 numberArg），否则报错；负数钳 0。
 func intArg(args map[string]any, key string, def int) (int, error) {
-	if args == nil {
+	f, ok, err := numberArg(args, key)
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
 		return def, nil
 	}
-	v, ok := args[key]
-	if !ok || v == nil {
-		return def, nil
-	}
-	var n int
-	switch x := v.(type) {
-	case float64:
-		n = int(x)
-	case float32:
-		n = int(x)
-	case int:
-		n = x
-	case int8:
-		n = int(x)
-	case int16:
-		n = int(x)
-	case int32:
-		n = int(x)
-	case int64:
-		n = int(x)
-	case uint:
-		n = int(x)
-	case uint8:
-		n = int(x)
-	case uint16:
-		n = int(x)
-	case uint32:
-		n = int(x)
-	case uint64:
-		n = int(x)
-	case json.Number:
-		parsed, err := x.Int64()
-		if err != nil {
-			return 0, fmt.Errorf("%s needs a number, got %s", key, x.String())
-		}
-		n = int(parsed)
-	default:
-		return 0, fmt.Errorf("%s needs a number, got %T", key, v)
-	}
+	n := int(f)
 	if n < 0 {
 		n = 0
 	}

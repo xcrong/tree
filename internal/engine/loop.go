@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // Engine 是最小可用后端链：prompt→runLoop。
@@ -40,7 +40,7 @@ type Engine struct {
 	provider providers.Provider
 	provMu   sync.RWMutex // provider 热切换锁：切换只影响新 turn，在跑 turn 保持旧实现
 	registry *tools.Registry
-	bus      *transport.EventBus
+	bus      *events.EventBus
 
 	// 分模型绑定（见 provider_binding.go）：resolver 按供应商+模型构建并缓存
 	// （端点格式绑模型，同一供应商不同模型可走不同协议实现），工种默认绑定给SubThread。
@@ -56,7 +56,7 @@ type Engine struct {
 
 	// persisted 是各Thread已落盘到 thread.jsonl 的消息条数（新布局消息流只追加）：
 	// save 时只追加内存中超出该计数的尾部，计数随成功追加推进；
-	// Revert 截断后内存短于计数，下次 save 走显式压实对齐。
+	// 压实路径（如重写消息流）后内存可短于计数，下次 save 走显式压实对齐。
 	// 由 e.mu 保护；LoadThreads 按载入条数初始化。
 	persisted map[string]int
 
@@ -76,9 +76,9 @@ type Engine struct {
 const maxRetries = 2
 
 // New 组装 Engine。provider 必须为真 net/http+SSE 实现。
-func New(p providers.Provider, bus *transport.EventBus, reg *tools.Registry) *Engine {
+func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engine {
 	if bus == nil {
-		bus = transport.NewEventBus()
+		bus = events.NewEventBus()
 	}
 	if reg == nil {
 		reg = tools.NewRegistry()
@@ -270,22 +270,9 @@ func (e *Engine) repoLockByKey(key string) *sync.RWMutex {
 	return l
 }
 
-// CreateThread 建 Thread（跑主 agent 的单位）。
-// title 为空/空白时回退 DefaultThreadTitle（runLoop 起手并行 LLM 精修，保持 NewThread 等 LLM 回来再更新）。
-// 仅测试便利入口，生产走 CreateThreadWithProviderEffort。
-func (e *Engine) CreateThread(ctx context.Context, title string, ws []domain.Workspace) domain.Thread {
-	return e.CreateThreadWithProvider(ctx, title, ws, "", "")
-}
-
-// CreateThreadWithProvider 同 CreateThread 并支持显式供应商/模型绑定。
-// Thread 只存显式（不物化工种默认）：父 Thread 模型走底栏（显式 > 快照），
-// 工种默认只给 SubThread 用，避免父 Thread 误用 Worker 模型。
-// 仅测试便利入口，生产走 CreateThreadWithProviderEffort。
-func (e *Engine) CreateThreadWithProvider(ctx context.Context, title string, ws []domain.Workspace, providerID, model string) domain.Thread {
-	return e.CreateThreadWithProviderEffort(ctx, title, ws, providerID, model, "")
-}
-
-// CreateThreadWithProviderEffort 同 CreateThreadWithProvider 并支持显式思考强度（存规范化值，空=自动）。
+// CreateThreadWithProviderEffort 建 Thread（跑主 agent 的单位）：title 空/空白回退 DefaultThreadTitle
+// （runLoop 起手并行 LLM 精修）；Thread 只存显式供应商/模型（不物化工种默认：父 Thread 模型走底栏，
+// 工种默认只给 SubThread，避免父 Thread 误用 Worker 模型）；思考强度存规范化值（空=自动）。
 func (e *Engine) CreateThreadWithProviderEffort(_ context.Context, title string, ws []domain.Workspace, providerID, model, thinkingEffort string) domain.Thread {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -304,7 +291,7 @@ func (e *Engine) CreateThreadWithProviderEffort(_ context.Context, title string,
 	}
 	e.threads[t.ID] = t
 	e.saveThreadLocked(t)
-	e.bus.Publish(transport.Event{Type: transport.EventThreadCreated, ThreadID: t.ID, Payload: title})
+	e.bus.Publish(events.Event{Type: events.EventThreadCreated, ThreadID: t.ID, Payload: title})
 	return *t
 }
 
@@ -313,7 +300,7 @@ func (e *Engine) CreateThreadWithProviderEffort(_ context.Context, title string,
 // 通过检查后 cancelDFS 中断整棵运行；Thread内任一 running（含调用时 running 标记）则整单拒绝。
 // 文件不存在视为已删；文件删失败只 warn 记首错返回（map 照删，供 UI 提示后重试不管）。
 // 跑中禁删：只取根锁 TryLock 快拒（不逐个加锁防死锁），失败报“正在跑”（与 Prompt 同口径），
-// e.mu 内再查整棵 running 标记（与 Prompt/Revert 双重口径一致），防删 map/文件与 runLoop 并发竞态。
+// e.mu 内再查整棵 running 标记（与 Prompt 同口径），防删 map/文件与 runLoop 并发竞态。
 // 事件：每被删Thread各发一条 deleted（先子后父，供前端逐个摘除），Payload 沿用无 Payload 口径。
 func (e *Engine) DeleteThread(threadID string) error {
 	l := e.threadLock(threadID)
@@ -342,7 +329,7 @@ func (e *Engine) DeleteThread(threadID string) error {
 		order = append(order, cid)
 	}
 	order = append(order, threadID)
-	// 同 Revert：runLoop 异步抢锁窗口内 TryLock 可能成功，须再查整棵 running 快拒。
+	// 同 Prompt：runLoop 异步抢锁窗口内 TryLock 可能成功，须再查整棵 running 快拒。
 	for _, id := range order {
 		if e.running[id] {
 			slog.Warn("delete 拒绝：子树串行中", "thread", threadID, "running", id)
@@ -362,7 +349,7 @@ func (e *Engine) DeleteThread(threadID string) error {
 		}
 	}
 	for _, id := range order {
-		e.bus.Publish(transport.Event{Type: transport.EventThreadDeleted, ThreadID: id, ParentThreadID: parentOf[id], BranchID: branchID})
+		e.bus.Publish(events.Event{Type: events.EventThreadDeleted, ThreadID: id, ParentThreadID: parentOf[id], BranchID: branchID})
 	}
 	return firstErr
 }
@@ -401,7 +388,7 @@ func (e *Engine) DeleteSubThread(subID string) error {
 	}
 	e.deleteConvsLocked(subID)
 	e.detachSubLocked(subID, parentID)
-	e.bus.Publish(transport.Event{Type: transport.EventThreadDeleted, ThreadID: subID, ParentThreadID: parentID, BranchID: branchID})
+	e.bus.Publish(events.Event{Type: events.EventThreadDeleted, ThreadID: subID, ParentThreadID: parentID, BranchID: branchID})
 	return delErr
 }
 
@@ -464,7 +451,7 @@ func (e *Engine) ArchiveThread(threadID string, archived bool) error {
 		if id != threadID {
 			parentID = threadID
 		}
-		e.bus.Publish(transport.Event{Type: transport.EventThreadArchived, ThreadID: id, ParentThreadID: parentID, BranchID: branchID, Payload: archived})
+		e.bus.Publish(events.Event{Type: events.EventThreadArchived, ThreadID: id, ParentThreadID: parentID, BranchID: branchID, Payload: archived})
 	}
 	return nil
 }
@@ -489,7 +476,7 @@ func (e *Engine) ArchiveSubThread(subID string, archived bool) error {
 		e.cancelDFS(subID)
 	}
 	e.setArchivedLocked(subID, want)
-	e.bus.Publish(transport.Event{Type: transport.EventThreadArchived, ThreadID: subID, BranchID: s.BranchID, Payload: archived})
+	e.bus.Publish(events.Event{Type: events.EventThreadArchived, ThreadID: subID, BranchID: s.BranchID, Payload: archived})
 	return nil
 }
 
@@ -515,18 +502,9 @@ func (e *Engine) GetSubThread(id string) (domain.SubThread, bool) {
 	return *s, true
 }
 
-// BlockInput 是有序块输入（与 transport.BlockInput 同形，engine 侧别名）：
+// BlockInput 是有序块输入（真源 internal/events.BlockInput，engine 侧别名）：
 // text 块带 Text，image 块带 ImageID（附件 ID，经 OpenAttachment 反查 mime）。
-type BlockInput = transport.BlockInput
-
-// Prompt 追加用户消息并起 runLoop（Thread 与SubThread共用入口，按 ID 分流）。单Thread串行：已在跑则拒绝。
-// 用 TryLock 快拒：runLoop 全程持有Thread 锁，阻塞 Lock 会卡住 UI 线程，
-// 必须立即返回“正在跑”而不是等一整个流式循环。
-// 单 text 块最小情形：等价于 PromptBlocks(ctx, threadID, [{Kind:"text", Text:text}])。
-// 仅测试便利入口，生产走 PromptBlocks。
-func (e *Engine) Prompt(ctx context.Context, threadID, text string) (string, error) {
-	return e.PromptBlocks(ctx, threadID, []BlockInput{{Kind: "text", Text: text}})
-}
+type BlockInput = events.BlockInput
 
 // buildOrderedBlocksLocked 把 inputs 按文档顺序组为落盘块：text 块判空用 TrimSpace，
 // 落盘去尾留头（TrimRight 只去右侧空白，保留开头空格与缩进），
@@ -736,60 +714,6 @@ func (e *Engine) cancelDFS(id string) {
 		}
 	}
 	dfs(id)
-}
-
-// Revert 截断消息到光标并清 Diff（Diff 只是写审计快照，非文件快照，清即丢审计行）。
-func (e *Engine) Revert(threadID string, keepMsgs int) error {
-	l := e.threadLock(threadID)
-	if !l.TryLock() {
-		slog.Warn("revert 拒绝：Thread串行中", "thread", threadID)
-		return fmt.Errorf("Thread %s 正在跑，稍后重试", threadID)
-	}
-	defer l.Unlock()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	// runLoop 起后先置 running 再异步抢Thread 锁：TryLock 成功也须再查 running，
-	// 否则快拒窗口漏检（与 Prompt 双重口径一致）。
-	if e.running[threadID] {
-		slog.Warn("revert 拒绝：Thread串行中", "thread", threadID)
-		return fmt.Errorf("Thread %s 正在跑，稍后重试", threadID)
-	}
-	if t, ok := e.threads[threadID]; ok {
-		if t.Status == domain.StatusArchived {
-			return fmt.Errorf("Thread %s 已归档，取消归档后可改", threadID)
-		}
-		if keepMsgs < 0 || keepMsgs > len(t.Messages) {
-			return fmt.Errorf("keepMsgs %d 越界", keepMsgs)
-		}
-		if keepMsgs > 0 && keepMsgs < len(t.Messages) && t.Messages[keepMsgs].Role != "user" {
-			return fmt.Errorf("keepMsgs %d 不在 turn 起点", keepMsgs)
-		}
-		t.Messages = append([]domain.Message(nil), t.Messages[:keepMsgs]...)
-		// 回滚上下文：批次内入队的 steer/done 一并丢弃，防下次发消息时落到截断尾部之后。
-		delete(e.pendingSteer, threadID)
-		t.Diff = nil
-		t.Status = domain.StatusPending
-		e.saveThreadLocked(t)
-		return nil
-	}
-	if s, ok := e.subThreads[threadID]; ok {
-		if s.Status == domain.StatusArchived {
-			return fmt.Errorf("SubThread %s 已归档，取消归档后可改", threadID)
-		}
-		if keepMsgs < 0 || keepMsgs > len(s.Messages) {
-			return fmt.Errorf("keepMsgs %d 越界", keepMsgs)
-		}
-		if keepMsgs > 0 && keepMsgs < len(s.Messages) && s.Messages[keepMsgs].Role != "user" {
-			return fmt.Errorf("keepMsgs %d 不在 turn 起点", keepMsgs)
-		}
-		s.Messages = append([]domain.Message(nil), s.Messages[:keepMsgs]...)
-		delete(e.pendingSteer, threadID)
-		s.Diff = nil
-		s.Status = domain.StatusPending
-		e.saveSubThreadLocked(s)
-		return nil
-	}
-	return fmt.Errorf("Thread %s 不存在", threadID)
 }
 
 func (e *Engine) setStatus(id string, s domain.Status) {

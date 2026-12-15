@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // scriptedServer 按“是否已含 tool 结果”分发：首轮给 toolcall，后续给收尾文本。
@@ -142,7 +142,7 @@ func TestMainSubAllKinds(t *testing.T) {
 	for _, kind := range []providers.ProviderKind{providers.KindChat, providers.KindResponses, providers.KindAnthropic} {
 		t.Run(string(kind), func(t *testing.T) {
 			srv := scriptedServer(t, kind)
-			bus := transport.NewEventBus()
+			bus := events.NewEventBus()
 			e := New(buildProvider(t, kind, srv), bus, tools.NewRegistry())
 			dir := t.TempDir()
 
@@ -185,7 +185,7 @@ func TestExecRunsDirectly(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	bus := transport.NewEventBus()
+	bus := events.NewEventBus()
 	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), bus, tools.NewRegistry())
 	dir := t.TempDir()
 	th := e.CreateThread(context.Background(), "跑命令", []domain.Workspace{{Path: dir}})
@@ -212,12 +212,13 @@ func TestExecRunsDirectly(t *testing.T) {
 }
 
 // assertNoApproval 排空订阅通道，断言全程无 approval_required。
-func assertNoApproval(t *testing.T, sub <-chan transport.Event) {
+// events.EventApprovalRequired 无生产发送方，专作本负向断言哨兵保留（唯一引用面）。
+func assertNoApproval(t *testing.T, sub <-chan events.Event) {
 	t.Helper()
 	for {
 		select {
 		case ev := <-sub:
-			if ev.Type == transport.EventApprovalRequired {
+			if ev.Type == events.EventApprovalRequired {
 				t.Fatalf("不应再发送 approval_required: %+v", ev)
 			}
 		default:
@@ -236,7 +237,7 @@ func TestPromptSecondFailsFastWhileRunning(t *testing.T) {
 		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 	}))
 	defer srv.Close()
-	bus := transport.NewEventBus()
+	bus := events.NewEventBus()
 	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), bus, tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "慢任务", []domain.Workspace{{Path: t.TempDir()}})
 	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
@@ -261,7 +262,7 @@ func TestInterruptCancels(t *testing.T) {
 		w.WriteHeader(200)
 	}))
 	defer srv.Close()
-	bus := transport.NewEventBus()
+	bus := events.NewEventBus()
 	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), bus, tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "慢任务", []domain.Workspace{{Path: t.TempDir()}})
 	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
@@ -290,7 +291,7 @@ func TestRunLoopBeyond8ItersSucceeds(t *testing.T) {
 		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 	}))
 	defer srv.Close()
-	bus := transport.NewEventBus()
+	bus := events.NewEventBus()
 	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), bus, tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "十轮任务", []domain.Workspace{{Path: t.TempDir()}})
 	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
@@ -304,7 +305,7 @@ func TestRunLoopBeyond8ItersSucceeds(t *testing.T) {
 
 // Prompt 空 Workspace 直接拒绝（含“绑定”二字供前端匹配），不追加消息、不跑 loop。
 func TestPromptEmptyWorkspaceFailsFast(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "空Thread", nil)
 	if _, err := e.Prompt(context.Background(), th.ID, "hi"); err == nil {
 		t.Fatalf("空 Workspace 应拒，实际 err=%v", err)
@@ -343,7 +344,7 @@ func (s *thinkOnceStub) Stream(_ context.Context, req providers.ChatReq, _ func(
 // 纯思考尾必须同 turn 续跑而非空成功罢工：首轮思考后应再调一轮并以正文收尾。
 func TestThinkingOnlyContinuesSameTurn(t *testing.T) {
 	stub := &thinkOnceStub{}
-	e := New(stub, transport.NewEventBus(), tools.NewRegistry())
+	e := New(stub, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "思考尾", []domain.Workspace{{Path: t.TempDir()}})
 	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
 		t.Fatal(err)
@@ -382,7 +383,7 @@ func (s *unknownToolOnceStub) Stream(_ context.Context, req providers.ChatReq, _
 // 若走二判会因无具体任务判 DONE 罢工，故走直通续跑让模型用实有工具重试。
 func TestUnknownToolTextContinuesSameTurn(t *testing.T) {
 	stub := &unknownToolOnceStub{}
-	e := New(stub, transport.NewEventBus(), tools.NewRegistry())
+	e := New(stub, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "未知工具", []domain.Workspace{{Path: t.TempDir()}})
 	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
 		t.Fatal(err)

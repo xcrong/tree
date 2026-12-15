@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // stubText 是开子新行为配套的最小 provider：New(nil) 会在子自动启动时撞 nil panic，
@@ -66,7 +66,7 @@ func (e testErr) Error() string { return string(e) }
 // TestBuildReqPassesParameters buildReq 必须把 registry Parameters 透传给 provider，
 // 否则 LLM 看不到字段（exec+{} 惨案重演）。
 func TestBuildReqPassesParameters(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "g", []domain.Workspace{{Path: t.TempDir()}})
 	req := e.buildReq(th.ID)
 	if req == nil {
@@ -100,7 +100,7 @@ func TestBuildReqPassesParameters(t *testing.T) {
 // TestSpawnToolCreatesSubThread spawn 工具建SubThread并自动启动，回 {subthreadId,title,taskId}。
 func TestSpawnToolCreatesSubThread(t *testing.T) {
 	gate := &gateProvider{ch: make(chan struct{}), text: "子完成"}
-	e := New(gate, transport.NewEventBus(), tools.NewRegistry())
+	e := New(gate, events.NewEventBus(), tools.NewRegistry())
 	parent := e.CreateThread(context.Background(), "父目标", []domain.Workspace{{Path: t.TempDir()}})
 	calls := []providers.Block{{Kind: "toolcall", ToolID: "call_spawn1", Name: "spawn", Args: `{"title":"子任务","task":"做点事","kind":"worker"}`}}
 	if ok := e.runTools(context.Background(), parent.ID, "task_1", calls, nil); !ok {
@@ -164,7 +164,7 @@ func TestSpawnToolCreatesSubThread(t *testing.T) {
 
 // TestSpawnTitleFallback title 为空按 task 截断 30 字，再空回 DefaultThreadTitle。
 func TestSpawnTitleFallback(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	parent := e.CreateThread(context.Background(), "父", []domain.Workspace{{Path: t.TempDir()}})
 	calls := []providers.Block{{Kind: "toolcall", ToolID: "c1", Name: "spawn", Args: `{"task":"帮我整理目录结构"}`}}
 	e.runTools(context.Background(), parent.ID, "task_1", calls, nil)
@@ -181,7 +181,7 @@ func TestSpawnTitleFallback(t *testing.T) {
 // TestSpawnToolDeniedAsToolResult SubThread禁开子/scout/缺 task/非法工种的拒绝都回成
 // toolresult（IsErr），不炸 loop（runTools 仍返回 true）。
 func TestSpawnToolDeniedAsToolResult(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	dir := t.TempDir()
 	parent := e.CreateThread(context.Background(), "父", []domain.Workspace{{Path: dir}})
 	deep, _, err := e.SpawnSubThread(context.Background(), parent.ID, "深子", "深任务", domain.KindWorker)
@@ -228,7 +228,7 @@ func TestSpawnToolDeniedAsToolResult(t *testing.T) {
 
 // TestSpawnIsReadOnly spawn 按读处理：不写 Diff，不拿 repo 写锁。
 func TestSpawnIsReadOnly(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	if !e.isReadOnly("spawn") {
 		t.Fatal("isReadOnly(spawn) 应为 true")
 	}
@@ -244,7 +244,7 @@ func TestSpawnIsReadOnly(t *testing.T) {
 // TestBuildReqHidesSpawnFromSubThread：SubThread/scout/reviewer 收到的工具定义里没有 spawn
 // （调了也注定被拒，不如不下发）；父 Thread worker 保留。
 func TestBuildReqHidesSpawnFromSubThread(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	dir := t.TempDir()
 	parent := e.CreateThread(context.Background(), "父目标", []domain.Workspace{{Path: dir}})
 	child, _, err := e.SpawnSubThread(context.Background(), parent.ID, "子任务", "做点事", domain.KindWorker)
@@ -289,7 +289,7 @@ func TestBuildReqHidesSpawnFromSubThread(t *testing.T) {
 // TestWakeParentOnChildDone 子成功/失败后父被唤醒：父多出 wake 消息且跑过新 turn。
 func TestWakeParentOnChildDone(t *testing.T) {
 	t.Run("成功唤醒", func(t *testing.T) {
-		e := New(&stubText{text: "子收尾"}, transport.NewEventBus(), tools.NewRegistry())
+		e := New(&stubText{text: "子收尾"}, events.NewEventBus(), tools.NewRegistry())
 		parent := e.CreateThread(context.Background(), "父目标", []domain.Workspace{{Path: t.TempDir()}})
 		child, _, err := e.SpawnSubThread(context.Background(), parent.ID, "子任务", "做点事", domain.KindWorker)
 		if err != nil {
@@ -317,7 +317,7 @@ func TestWakeParentOnChildDone(t *testing.T) {
 		}
 	})
 	t.Run("失败唤醒", func(t *testing.T) {
-		e := New(&stubFailOnce{errMsg: "boom", okText: "父收尾"}, transport.NewEventBus(), tools.NewRegistry())
+		e := New(&stubFailOnce{errMsg: "boom", okText: "父收尾"}, events.NewEventBus(), tools.NewRegistry())
 		parent := e.CreateThread(context.Background(), "父目标", []domain.Workspace{{Path: t.TempDir()}})
 		child, _, err := e.SpawnSubThread(context.Background(), parent.ID, "子任务", "做点事", domain.KindWorker)
 		if err != nil {
@@ -399,7 +399,7 @@ func TestLLMTitleForMainThread(t *testing.T) {
 	}
 	t.Run("LLM起名", func(t *testing.T) {
 		stub := &stubTitle{text: "收到这就去整理", title: "桌面整理"}
-		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
+		e := New(stub, events.NewEventBus(), tools.NewRegistry())
 		th := e.CreateThread(context.Background(), "", []domain.Workspace{{Path: t.TempDir()}})
 		if th.Title != domain.DefaultThreadTitle {
 			t.Fatalf("空标题应回退 %q，实际 %q", domain.DefaultThreadTitle, th.Title)
@@ -419,7 +419,7 @@ func TestLLMTitleForMainThread(t *testing.T) {
 	})
 	t.Run("历史带空格占位也改写", func(t *testing.T) {
 		stub := &stubTitle{text: "收到这就去整理", title: "桌面整理"}
-		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
+		e := New(stub, events.NewEventBus(), tools.NewRegistry())
 		th := e.CreateThread(context.Background(), "New Thread", []domain.Workspace{{Path: t.TempDir()}})
 		if th.Title != "New Thread" {
 			t.Fatalf("应保留传入的历史占位标题，实际 %q", th.Title)
@@ -438,7 +438,7 @@ func TestLLMTitleForMainThread(t *testing.T) {
 	})
 	t.Run("失败回退截断", func(t *testing.T) {
 		stub := &stubTitle{text: "收到", title: "用不上", errTitle: true}
-		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
+		e := New(stub, events.NewEventBus(), tools.NewRegistry())
 		th := e.CreateThread(context.Background(), "", []domain.Workspace{{Path: t.TempDir()}})
 		if _, err := e.Prompt(context.Background(), th.ID, "帮我把桌面文件按类型整理到文件夹"); err != nil {
 			t.Fatal(err)
@@ -451,7 +451,7 @@ func TestLLMTitleForMainThread(t *testing.T) {
 	})
 	t.Run("SubThread不用LLM", func(t *testing.T) {
 		stub := &stubTitle{text: "子收尾", title: "不该用"}
-		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
+		e := New(stub, events.NewEventBus(), tools.NewRegistry())
 		parent := e.CreateThread(context.Background(), "父目标", []domain.Workspace{{Path: t.TempDir()}})
 		child, _, err := e.SpawnSubThread(context.Background(), parent.ID, "", "清掉 node_modules", domain.KindWorker)
 		if err != nil {
@@ -469,7 +469,7 @@ func TestLLMTitleForMainThread(t *testing.T) {
 		// 复现：旧指令写死 English title（中文指令也被要求英文名），
 		// 且结果按 10 rune 截断，>10 字符的英文名必被切坏。
 		stub := &stubTitle{text: "ok", title: "Organizing Desktop Files"}
-		e := New(stub, transport.NewEventBus(), tools.NewRegistry())
+		e := New(stub, events.NewEventBus(), tools.NewRegistry())
 		th := e.CreateThread(context.Background(), "", []domain.Workspace{{Path: t.TempDir()}})
 		if _, err := e.Prompt(context.Background(), th.ID, "Please organize my desktop files by type into folders"); err != nil {
 			t.Fatal(err)
@@ -506,7 +506,7 @@ func (s *countingStub) Stream(_ context.Context, _ providers.ChatReq, _ func(pro
 // resolver 未注入回落快照不 panic；失败 warn 回落下一层。
 func TestResolveBindingPriority(t *testing.T) {
 	global := &countingStub{name: "global", model: "g"}
-	e := New(global, transport.NewEventBus(), tools.NewRegistry())
+	e := New(global, events.NewEventBus(), tools.NewRegistry())
 	provA := &countingStub{name: "a", model: "a"}
 	provB := &countingStub{name: "b", model: "b"}
 	builds := map[string]int{}
@@ -521,7 +521,7 @@ func TestResolveBindingPriority(t *testing.T) {
 			return nil, errTest("未知供应商 " + id)
 		}
 	})
-	e.SetKindProviderDefaults(map[domain.ThreadKind]ProviderRef{domain.KindWorker: {ProviderID: "b", Model: "km"}})
+	e.SetKindProviderDefaults(map[domain.ThreadKind]ProviderRef{domain.KindWorker: {Provider: "b", Model: "km"}})
 
 	// Thread显式全覆盖。
 	p, m := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindWorker, ProviderID: "a", Model: "bm"})
@@ -554,7 +554,7 @@ func TestResolveBindingPriority(t *testing.T) {
 		t.Fatalf("SubThread工种默认应赢：prov=%v model=%q", ps, ms)
 	}
 	// resolver 未注入时Thread回落快照不 panic，model 透传。
-	e2 := New(global, transport.NewEventBus(), tools.NewRegistry())
+	e2 := New(global, events.NewEventBus(), tools.NewRegistry())
 	p, m = e2.resolveBinding(domain.Thread{ID: "y", Kind: domain.KindWorker, ProviderID: "a", Model: "bm"})
 	if p != global || m != "bm" {
 		t.Fatalf("未注入 resolver Thread应回落快照且透传 model：prov=%v model=%q", p, m)
@@ -568,7 +568,7 @@ func TestResolveBindingPriority(t *testing.T) {
 
 // TestResolverCachesOnce resolver 结果按 ID 缓存，只构建一次；更换 resolver 清缓存。
 func TestResolverCachesOnce(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	calls := map[string]int{}
 	e.SetProviderResolver(func(id string, _ string) (providers.Provider, error) {
 		calls[id]++
@@ -598,9 +598,9 @@ func TestResolverCachesOnce(t *testing.T) {
 
 // TestSpawnWithProviderInheritance 子单来源：设置工种值；空则继承父。忽略显式透传。
 func TestSpawnWithProviderInheritance(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	e.SetKindProviderDefaults(map[domain.ThreadKind]ProviderRef{
-		domain.KindWorker: {ProviderID: "kw", Model: "kwm"},
+		domain.KindWorker: {Provider: "kw", Model: "kwm"},
 	})
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -655,7 +655,7 @@ func TestSpawnWithProviderInheritance(t *testing.T) {
 func TestSpawnChildScopeDoesNotMutateParent(t *testing.T) {
 	gate := &gateProvider{ch: make(chan struct{}), text: "ok"}
 	defer close(gate.ch)
-	e := New(gate, transport.NewEventBus(), tools.NewRegistry())
+	e := New(gate, events.NewEventBus(), tools.NewRegistry())
 	parent := e.CreateThread(context.Background(), "父", []domain.Workspace{{Path: t.TempDir(), Scope: []string{"orig"}}})
 	child, _, err := e.SpawnSubThread(context.Background(), parent.ID, "c", "task", domain.KindWorker)
 	if err != nil {
@@ -676,7 +676,7 @@ func TestSpawnChildScopeDoesNotMutateParent(t *testing.T) {
 
 // TestSpawnToolPassesProviderModel spawn 工具不再透传 provider/model：忽略为单来源。
 func TestSpawnToolPassesProviderModel(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	parent := e.CreateThreadWithProvider(context.Background(), "父", []domain.Workspace{{Path: t.TempDir()}}, "pa", "pm")
 	res := e.runSpawnTool(context.Background(), parent.ID, `{"task":"做点事","provider":"pa","model":"pm"}`)
 	if res.IsErr {

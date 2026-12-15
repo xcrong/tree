@@ -8,9 +8,9 @@ import (
 	"testing"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/prompt"
 	"github.com/xcrong/tree/internal/tools"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 func writeSkill(t *testing.T, wsDir, dirname, body string) {
@@ -30,7 +30,7 @@ func TestBuildReqInjectsSkillsManifest(t *testing.T) {
 	dir := t.TempDir()
 	writeSkill(t, dir, "release", "---\nname: Release\ndescription: 发版流程\n---\n\n# 发版\n正文含独特标记 UNIQUE_SKILL_BODY_123\n")
 
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "g", []domain.Workspace{{Path: dir}})
 	req := e.buildReq(th.ID)
 	if req == nil {
@@ -60,7 +60,7 @@ func TestBuildReqMergesAgentsAndSkills(t *testing.T) {
 	}
 	writeSkill(t, dir, "release", "---\nname: Release\ndescription: 发版流程\n---\n\nbody\n")
 
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "g", []domain.Workspace{{Path: dir}})
 	req := e.buildReq(th.ID)
 	if req == nil || len(req.Messages) == 0 || req.Messages[0].Role != "system" {

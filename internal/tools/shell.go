@@ -166,39 +166,7 @@ func resolveExecCwd(ws []domain.Workspace, cwdFn func() (string, error), cwd str
 // 兜底：string 以 [ 开头时试按 JSON 数组解（模型常把 string[] 包成字符串下发），
 // 解出非空全字符串数组即按多条串行；解失败则按原单条直跑（`[` 开头的合法 shell 如 `[ -f x ]` 不受影响）。
 func parseExecCmd(args map[string]any) ([]string, error) {
-	if args == nil {
-		return nil, fmt.Errorf("cmd needs a string, missing")
-	}
-	v, ok := args["cmd"]
-	if !ok || v == nil {
-		return nil, fmt.Errorf("cmd needs a string, missing")
-	}
-	switch t := v.(type) {
-	case string:
-		trimmed := strings.TrimSpace(t)
-		if trimmed == "" {
-			return nil, fmt.Errorf("cmd is empty")
-		}
-		if strings.HasPrefix(trimmed, "[") {
-			var arr []string
-			if err := json.Unmarshal([]byte(trimmed), &arr); err == nil && len(arr) > 0 {
-				if len(arr) > execMaxCmds {
-					return nil, fmt.Errorf("cmd array too long (%d), max %d", len(arr), execMaxCmds)
-				}
-				valid := true
-				for _, s := range arr {
-					if strings.TrimSpace(s) == "" {
-						valid = false
-						break
-					}
-				}
-				if valid {
-					return arr, nil
-				}
-			}
-		}
-		return []string{t}, nil
-	case []any:
+	if t, ok := args["cmd"].([]any); ok {
 		if len(t) == 0 {
 			return nil, fmt.Errorf("cmd is empty")
 		}
@@ -217,48 +185,43 @@ func parseExecCmd(args map[string]any) ([]string, error) {
 			out = append(out, s)
 		}
 		return out, nil
-	default:
-		return nil, fmt.Errorf("cmd needs a string, got %T", v)
 	}
+	// string 分支与缺失/类型错误统一走 stringArg（与其它工具同一个取参口径）。
+	raw, err := stringArg(args, "cmd", true)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmed, "[") {
+		var arr []string
+		if err := json.Unmarshal([]byte(trimmed), &arr); err == nil && len(arr) > 0 {
+			if len(arr) > execMaxCmds {
+				return nil, fmt.Errorf("cmd array too long (%d), max %d", len(arr), execMaxCmds)
+			}
+			valid := true
+			for _, s := range arr {
+				if strings.TrimSpace(s) == "" {
+					valid = false
+					break
+				}
+			}
+			if valid {
+				return arr, nil
+			}
+		}
+	}
+	return []string{raw}, nil
 }
 
 // parseExecTimeout 取 exec 的 timeout 参数（秒）：缺席回默认，须为正数，上限钳制。
+// 数值类型开关复用 numberArg（与 intArg 同一真源，含 json.Number 分支）。
 func parseExecTimeout(args map[string]any) (time.Duration, error) {
-	if args == nil {
-		return defaultExecTimeout(), nil
+	secs, ok, err := numberArg(args, "timeout")
+	if err != nil {
+		return 0, err
 	}
-	v, ok := args["timeout"]
-	if !ok || v == nil {
+	if !ok {
 		return defaultExecTimeout(), nil
-	}
-	var secs float64
-	switch t := v.(type) {
-	case float64:
-		secs = t
-	case float32:
-		secs = float64(t)
-	case int:
-		secs = float64(t)
-	case int8:
-		secs = float64(t)
-	case int16:
-		secs = float64(t)
-	case int32:
-		secs = float64(t)
-	case int64:
-		secs = float64(t)
-	case uint:
-		secs = float64(t)
-	case uint8:
-		secs = float64(t)
-	case uint16:
-		secs = float64(t)
-	case uint32:
-		secs = float64(t)
-	case uint64:
-		secs = float64(t)
-	default:
-		return 0, fmt.Errorf("timeout needs a number, got %T", v)
 	}
 	if secs <= 0 {
 		return 0, fmt.Errorf("timeout needs a positive number of seconds")

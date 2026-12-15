@@ -7,9 +7,9 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // gapProvider 首轮阻塞在 gate 上（ctx 取消会立刻返回 ctx.Err，供区分硬打断与空挡插入）；
@@ -41,7 +41,7 @@ func (g *gapProvider) Stream(ctx context.Context, req providers.ChatReq, _ func(
 
 // 空闲 steer 同 prompt 路径：受理返 taskId，新 user 消息落盘，turn 成功收尾。
 func TestSteerIdleStartsTurn(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "空闲转向", []domain.Workspace{{Path: t.TempDir()}})
 	taskID, err := e.SteerBlocks(context.Background(), th.ID, []BlockInput{{Kind: "text", Text: "转向"}})
 	if err != nil {
@@ -63,7 +63,7 @@ func TestSteerIdleStartsTurn(t *testing.T) {
 // 不起新 task），只追加 user 消息；放行后 loop 在迭代边界续跑并把 steer 带进下一请求。
 func TestSteerWhileRunningGapInsert(t *testing.T) {
 	gate := &gapProvider{gate: make(chan struct{})}
-	bus := transport.NewEventBus()
+	bus := events.NewEventBus()
 	e := New(gate, bus, tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "跑中转向", []domain.Workspace{{Path: t.TempDir()}})
 	sub := bus.Subscribe()
@@ -94,9 +94,9 @@ drain:
 		select {
 		case ev := <-sub:
 			switch ev.Type {
-			case transport.EventThreadInterrupted:
+			case events.EventThreadInterrupted:
 				interrupted = append(interrupted, ev.TaskID)
-			case transport.EventTurnStarted:
+			case events.EventTurnStarted:
 				started = append(started, ev.TaskID)
 			}
 		default:
@@ -137,9 +137,9 @@ drainAll:
 		select {
 		case ev := <-sub:
 			switch ev.Type {
-			case transport.EventThreadInterrupted:
+			case events.EventThreadInterrupted:
 				interrupted = append(interrupted, ev.TaskID)
-			case transport.EventTurnStarted:
+			case events.EventTurnStarted:
 				started = append(started, ev.TaskID)
 			}
 		default:
@@ -153,7 +153,7 @@ drainAll:
 
 // steer 拒绝口径：归档 409（含已归档）、空块 400（含空）、不存在 404。
 func TestSteerRejects(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "拒绝", []domain.Workspace{{Path: t.TempDir()}})
 	if err := e.ArchiveThread(th.ID, true); err != nil {
 		t.Fatal(err)
@@ -179,7 +179,7 @@ func TestSteerRejects(t *testing.T) {
 // 工具批次执行中 steer 只入队，批次收口后补成一条 user 消息：
 // user 消息若插在 assistant toolcall 与 toolresult 之间，下一请求与压缩切点都会出现无主结果块。
 func TestSteerDefersUntilToolBatchCloses(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "批次内转向", []domain.Workspace{{Path: t.TempDir()}})
 
 	e.mu.Lock()
@@ -219,7 +219,7 @@ func TestSteerDefersUntilToolBatchCloses(t *testing.T) {
 
 // 取消/重启等终态退出：入队的 steer 必须落盘，不能随内存队列丢失，也不能留到下次发消息复活。
 func TestPendingSteerFlushedOnExit(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "终态落盘", []domain.Workspace{{Path: t.TempDir()}})
 	e.mu.Lock()
 	thr := e.threads[th.ID]
@@ -257,7 +257,7 @@ func TestPendingSteerFlushedOnExit(t *testing.T) {
 
 // wakeParent 在父工具批次执行中回报 done：不得插进 call/result 之间，改为入队，批次收口后落盘。
 func TestWakeParentDefersDuringToolBatch(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "父跑中回报", []domain.Workspace{{Path: t.TempDir()}})
 	e.mu.Lock()
 	p := e.threads[th.ID]

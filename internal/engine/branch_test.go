@@ -11,15 +11,15 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // TestDeleteSubThread 删叶子：map 摘除 + 落盘文件删 + 父 Children 摘除；不存在报错；文件幂等。
 func TestDeleteSubThread(t *testing.T) {
 	dir := t.TempDir()
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
 	ctx := context.Background()
 	m := e.CreateThread(ctx, "main", []domain.Workspace{{Path: dir}})
@@ -76,7 +76,7 @@ func TestDeleteSubThread(t *testing.T) {
 // 不存在仍报错；文件幂等（不存在视为已删）。
 func TestDeleteThreadCascade(t *testing.T) {
 	dir := t.TempDir()
-	bus := transport.NewEventBus()
+	bus := events.NewEventBus()
 	e := New(&stubText{text: "ok"}, bus, tools.NewRegistry())
 	e.SetStoreDir(dir)
 	ctx := context.Background()
@@ -133,12 +133,12 @@ func TestDeleteThreadCascade(t *testing.T) {
 		t.Fatalf("文件幂等应 nil: %v", err)
 	}
 	// 事件先子后父。
-	var got []transport.Event
+	var got []events.Event
 	timeout := time.After(2 * time.Second)
 	for len(got) < 2 {
 		select {
 		case ev := <-sub:
-			if ev.Type == transport.EventThreadDeleted {
+			if ev.Type == events.EventThreadDeleted {
 				got = append(got, ev)
 			}
 		case <-timeout:
@@ -156,7 +156,7 @@ func TestDeleteThreadCascade(t *testing.T) {
 // TestDeleteThreadRejectsWhenSubtreeRunning 子树中有 running Thread时整单拒绝（直接置标记构造，不起真 runLoop）；父子都在。
 func TestDeleteThreadRejectsWhenSubtreeRunning(t *testing.T) {
 	dir := t.TempDir()
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
 	ctx := context.Background()
 	m := e.CreateThread(ctx, "main", nil)
@@ -211,10 +211,10 @@ func TestDeleteThreadRejectsWhenSubtreeRunning(t *testing.T) {
 }
 
 // TestArchiveThread 归档/取消：状态翻转落盘，默认隐藏、带参查全量；
-// 归档禁 Prompt/禁开子/禁 Revert；不存在报错；重复标幂等。
+// 归档禁 Prompt/禁开子/禁替身入口提示；不存在报错；重复标幂等。
 func TestArchiveThread(t *testing.T) {
 	dir := t.TempDir()
-	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
 	ctx := context.Background()
 	_ = e.CreateThread(ctx, "main", []domain.Workspace{{Path: dir}})
@@ -235,9 +235,6 @@ func TestArchiveThread(t *testing.T) {
 	if _, _, err := e.SpawnSubThread(ctx, th.ID, "子", "做点事", domain.KindWorker); err == nil {
 		t.Fatal("归档后开子应禁")
 	}
-	if err := e.Revert(th.ID, 0); err == nil {
-		t.Fatal("归档后 Revert 应禁")
-	}
 	if err := e.ArchiveThread(th.ID, true); err != nil {
 		t.Fatalf("重复归档应幂等 nil: %v", err)
 	}
@@ -254,7 +251,7 @@ func TestArchiveThread(t *testing.T) {
 	if err := e.ArchiveThread(th.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	e2 := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e2 := New(nil, events.NewEventBus(), tools.NewRegistry())
 	e2.SetStoreDir(dir)
 	if err := e2.LoadThreads(false); err != nil {
 		t.Fatal(err)
@@ -267,7 +264,7 @@ func TestArchiveThread(t *testing.T) {
 	if _, ok := e2.GetThread(th.ID); ok {
 		t.Fatal("默认 map 里也不应有 archived")
 	}
-	e3 := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e3 := New(nil, events.NewEventBus(), tools.NewRegistry())
 	e3.SetStoreDir(dir)
 	if err := e3.LoadThreads(true); err != nil {
 		t.Fatal(err)
@@ -283,7 +280,7 @@ func TestArchiveThread(t *testing.T) {
 
 // TestArchiveSubThread 归档SubThread：状态翻转，Prompt 禁发，取消后可发。
 func TestArchiveSubThread(t *testing.T) {
-	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
 	ctx := context.Background()
 	m := e.CreateThread(ctx, "main", []domain.Workspace{{Path: t.TempDir()}})
 	c, _, err := e.SpawnSubThread(ctx, m.ID, "子", "做点事", domain.KindWorker)
@@ -320,7 +317,7 @@ func TestArchiveSubThread(t *testing.T) {
 // 不级联则父在侧栏隐藏后，SubThread的 parentThreadId 找不到父，会被当顶层孤儿行漏出来。
 // 取消归档把子树里 archived 的Thread一并解封回 pending。
 func TestArchiveThreadCascadesSubThreads(t *testing.T) {
-	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
 	ctx := context.Background()
 	m := e.CreateThread(ctx, "main", []domain.Workspace{{Path: t.TempDir()}})
 	// 裸 Engine 无 provider，子启动即失败终态；建本身应成功。
@@ -356,7 +353,7 @@ func TestArchiveKeepsArchivedAfterRun(t *testing.T) {
 		w.WriteHeader(200)
 	}))
 	defer srv.Close()
-	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), transport.NewEventBus(), tools.NewRegistry())
+	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "慢任务", []domain.Workspace{{Path: t.TempDir()}})
 	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
 		t.Fatal(err)

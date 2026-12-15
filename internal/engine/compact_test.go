@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/tools"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // 报告事故回归：预算落点落在 turn 中间时，切分必须回到 turn（user）起点，
@@ -108,7 +108,7 @@ func TestFindCompactSplitRepeatedToolIDs(t *testing.T) {
 
 // 切分算法失效时宁可不落盘：非 turn 边界切点被 applyCompactLocked 拒绝；合法切点正常插入头块。
 func TestApplyCompactRejectsNonTurnInsert(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "切点校验", []domain.Workspace{{Path: t.TempDir()}})
 	head := domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "compact", Text: "summary"}}}
 	snap := []domain.Message{

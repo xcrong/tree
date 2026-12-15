@@ -100,14 +100,15 @@ const DefaultThreadTitle = "NewThread"
 type Status string
 
 const (
-	StatusPending          Status = "pending"
-	StatusRunning          Status = "running"
-	StatusAwaitingApproval Status = "awaiting_approval" // 已废弃：loop 永不进入，仅保留兼容前端映射，Approve 形式通过
-	StatusSucceeded        Status = "succeeded"
-	StatusFailed           Status = "failed"
-	StatusCancelled        Status = "cancelled"
-	StatusInterrupted      Status = "interrupted" // 进程重启打断：turn 未收尾，恢复时按尾部形状修复后续跑（见 engine.ResumeInterrupted）
-	StatusArchived         Status = "archived"
+	StatusPending Status = "pending"
+	StatusRunning Status = "running"
+	// "awaiting_approval" 已废弃：loop 永不进入，Go 侧不再定义常量；
+	// 旧盘记录仍由前端映射渲染（web/src/api/client.ts pickEnum）。
+	StatusSucceeded   Status = "succeeded"
+	StatusFailed      Status = "failed"
+	StatusCancelled   Status = "cancelled"
+	StatusInterrupted Status = "interrupted" // 进程重启打断：turn 未收尾，恢复时按尾部形状修复后续跑（见 engine.ResumeInterrupted）
+	StatusArchived    Status = "archived"
 )
 
 // ThreadKind 是 Thread/SubThread 的工种划分。
@@ -188,20 +189,14 @@ type Message struct {
 	At string
 }
 
-func validThreadKind(k ThreadKind) bool {
-	return k == KindWorker || k == KindScout || k == KindReviewer
+// AllThreadKinds 列出全部合法工种（顺序即 UI/schema 顺序）。
+func AllThreadKinds() []ThreadKind {
+	return []ThreadKind{KindWorker, KindScout, KindReviewer}
 }
 
-// ValidateThread checks the Thread: Kind must be worker/scout/reviewer.
-// Only Kind is checked, not Status: archived is a seal state and does not change validation semantics.
-func (t *Thread) ValidateThread() error {
-	if t.Kind == "" {
-		return fmt.Errorf("Thread Kind must not be empty")
-	}
-	if !validThreadKind(t.Kind) {
-		return fmt.Errorf("Invalid Thread Kind: %q", string(t.Kind))
-	}
-	return nil
+// ValidThreadKind 判工种是否为 worker|scout|reviewer（白名单真源，providers/tools/engine 均由此派生）。
+func ValidThreadKind(k ThreadKind) bool {
+	return k == KindWorker || k == KindScout || k == KindReviewer
 }
 
 // ValidateSubThread checks the SubThread: ParentThreadID + Kind must be non-empty with a valid Kind.
@@ -212,7 +207,7 @@ func (s *SubThread) ValidateSubThread() error {
 	if s.Kind == "" {
 		return fmt.Errorf("SubThread Kind must not be empty")
 	}
-	if !validThreadKind(s.Kind) {
+	if !ValidThreadKind(s.Kind) {
 		return fmt.Errorf("Invalid SubThread Kind: %q", string(s.Kind))
 	}
 	return nil

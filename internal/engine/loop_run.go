@@ -9,11 +9,11 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/prompt"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // runLoop 核心循环：provider→toolcall→exec→toolresult，直到无工具调用成功、provider 失败或取消。
@@ -61,7 +61,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 	}()
 
 	slog.Info("runLoop 开始", "thread", threadID, "task", taskID)
-	e.bus.Publish(transport.Event{Type: transport.EventTurnStarted, ThreadID: threadID, TaskID: taskID})
+	e.bus.Publish(events.Event{Type: events.EventTurnStarted, ThreadID: threadID, TaskID: taskID})
 	// turn 级快照：resolveBinding 取该Thread provider（绑定 > 工种默认 > 全局快照），切换只影响新 turn。
 	e.mu.Lock()
 	var snapT *domain.Thread
@@ -97,7 +97,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		// 裸 Engine（单测直调开子）无 provider：记失败不 panic，旧存在性断言不受影响。
 		slog.Error("runLoop 无 provider", "thread", threadID, "task", taskID)
 		e.setStatus(threadID, domain.StatusFailed)
-		e.bus.Publish(transport.Event{Type: transport.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: "No provider"})
+		e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: "No provider"})
 		e.wakeParent(threadID, false, "No provider")
 		return
 	}
@@ -127,7 +127,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			}
 		}
 		// baseMsgs 取压缩后的消息数（不含注入的 system 消息），与收尾时 curLen 同口径对比；
-		// Revert 跑中被禁故单调（压缩只插块不删消息，此处已对齐压缩后的基准）。
+		// 消息只追加不删（压缩只插块不删消息，此处已对齐压缩后的基准），计数单调。
 		e.mu.Lock()
 		baseMsgs := 0
 		if tt, ok := e.threads[threadID]; ok {
@@ -147,7 +147,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 					lastUsage = ev.Usage
 					e.addUsage(threadID, ev.Usage, time.Since(provStart))
 				}
-				e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: ev})
+				e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: ev})
 			})
 			if err == nil {
 				break
@@ -162,7 +162,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				break
 			}
 			// 失败只重试该Thread：新 Attempt
-			e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("attempt %d 重试", attempt+2)})
+			e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("attempt %d 重试", attempt+2)})
 			select {
 			case <-ctx.Done():
 				slog.Warn("runLoop 退避中取消", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart))
@@ -185,7 +185,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			}
 			e.setStatus(threadID, domain.StatusFailed)
 			slog.Error("runLoop Thread失败", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens, "err", logging.ErrText(err, 500))
-			e.bus.Publish(transport.Event{Type: transport.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: err.Error()})
+			e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: err.Error()})
 			// 失败终态消息留给下个 turn：此处不做新消息检查，直接唤醒父。
 			e.wakeParent(threadID, false, err.Error())
 			return
@@ -257,26 +257,26 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			case "continue-truncated":
 				contStrikes++
 				slog.Info("runLoop 截断续跑", "thread", threadID, "task", taskID, "strikes", contStrikes)
-				e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("输出被截断，续跑第%d次", contStrikes)})
+				e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("输出被截断，续跑第%d次", contStrikes)})
 				continue
 			case "continue-empty":
 				contStrikes++
 				slog.Info("runLoop 空正文续跑", "thread", threadID, "task", taskID, "strikes", contStrikes)
-				e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("只返回思考无正文，续跑第%d次", contStrikes)})
+				e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("只返回思考无正文，续跑第%d次", contStrikes)})
 				continue
 			case "continue-unknown-tool":
 				contStrikes++
 				slog.Info("runLoop 未知工具续跑", "thread", threadID, "task", taskID, "strikes", contStrikes)
-				e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("模型请求了不存在的工具，续跑第%d次", contStrikes)})
+				e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("模型请求了不存在的工具，续跑第%d次", contStrikes)})
 				continue
 			case "continue-judge":
 				contStrikes++
 				slog.Info("runLoop LLM判定续跑", "thread", threadID, "task", taskID, "strikes", contStrikes)
-				e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("LLM判定未完工，续跑第%d次", contStrikes)})
+				e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("LLM判定未完工，续跑第%d次", contStrikes)})
 				continue
 			}
 			slog.Info("runLoop Thread成功", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "iters", iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens)
-			e.bus.Publish(transport.Event{Type: transport.EventThreadCompleted, ThreadID: threadID, TaskID: taskID, Payload: msg.Text()})
+			e.bus.Publish(events.Event{Type: events.EventThreadCompleted, ThreadID: threadID, TaskID: taskID, Payload: msg.Text()})
 			e.wakeParent(threadID, true, msg.Text())
 			return
 		}
@@ -339,12 +339,12 @@ func (e *Engine) finishCancel(threadID string) {
 	if e.restarting.Load() {
 		slog.Info("runLoop 重启收尾中断", "thread", threadID)
 		e.setStatus(threadID, domain.StatusInterrupted)
-		e.bus.Publish(transport.Event{Type: transport.EventThreadInterrupted, ThreadID: threadID})
+		e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID})
 		return
 	}
 	slog.Warn("runLoop Thread取消", "thread", threadID)
 	e.setStatus(threadID, domain.StatusCancelled)
-	e.bus.Publish(transport.Event{Type: transport.EventThreadInterrupted, ThreadID: threadID})
+	e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID})
 }
 
 // buildReq 把Thread历史转统一请求。
@@ -423,7 +423,8 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 				})
 				continue
 			}
-			pb := providers.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted, Compact: toProviderCompact(blk.Compact)}
+			// providers.Block 是 domain.Block 的别名，直接值拷，只需补旧盘兼容的 Signature。
+			pb := blk
 			if blk.Kind == "reasoning" && blk.Signature == "" {
 				pb.Signature = blk.Args // 旧盘兼容：Signature 曾借 Args 存
 			}
@@ -490,13 +491,10 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: providers.NormalizeEffort(thinkingEffort), ThreadID: threadID}
 }
 
-// providerBlocksToThread 把 provider 消息块转落盘块（appendAssistant 共用口径）。
+// providerBlocksToThread 把 provider 消息块拷成落盘块（appendAssistant 共用口径）。
+// providers.Block 是 domain.Block 的别名（同一份真源），只需拷切片不共享底层数组。
 func providerBlocksToThread(blocks []providers.Block) []domain.Block {
-	var out []domain.Block
-	for _, blk := range blocks {
-		out = append(out, domain.Block{Kind: blk.Kind, Text: blk.Text, ToolID: blk.ToolID, Name: blk.Name, Args: blk.Args, IsErr: blk.IsErr, Signature: blk.Signature, Encrypted: blk.Encrypted, Redacted: blk.Redacted, Compact: toThreadCompact(blk.Compact)})
-	}
-	return out
+	return append([]domain.Block(nil), blocks...)
 }
 
 func (e *Engine) appendAssistant(threadID string, msg providers.Message) (domain.Message, int, bool) {
@@ -551,7 +549,7 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		if missing || archived {
 			return false
 		}
-		e.bus.Publish(transport.Event{Type: transport.EventToolStarted, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID, Payload: c.Name})
+		e.bus.Publish(events.Event{Type: events.EventToolStarted, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID, Payload: c.Name})
 		e.mu.Lock()
 		_, okT := e.threads[threadID]
 		_, okS := e.subThreads[threadID]
@@ -563,7 +561,7 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		// 落盘失败（归档/消失）则无 payload，前端回退全量。
 		publishFinished := func(toolMsg domain.Message, total int, ok bool, first bool) {
 			if !ok {
-				e.bus.Publish(transport.Event{Type: transport.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID})
+				e.bus.Publish(events.Event{Type: events.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID})
 				return
 			}
 			var msgs []domain.Message
@@ -572,7 +570,7 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 			} else {
 				msgs = []domain.Message{toolMsg}
 			}
-			e.bus.Publish(transport.Event{Type: transport.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID, Payload: transport.ToolFinishedPayload{Messages: msgs, Total: total}})
+			e.bus.Publish(events.Event{Type: events.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID, Payload: events.ToolFinishedPayload{Messages: msgs, Total: total}})
 		}
 		first := pendingAssistant != nil && c.ToolID == calls[0].ToolID
 		// 工具输出落盘目标：<threadDir>/tool-outputs/<callID>.txt，同 Thread 产物归堆，

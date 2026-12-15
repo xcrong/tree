@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/xcrong/tree/internal/textutil"
 )
 
 var (
@@ -293,7 +295,6 @@ var eventByMsg = map[string]string{
 	"删 Branch拒绝：Thread串行中":   "branch_delete_rejected_busy",
 	"删 Branch拒绝：子树已变更":       "branch_delete_rejected_changed",
 	"删 Branch拒绝：子树串行中":       "branch_delete_rejected_subtree_busy",
-	"revert 拒绝：Thread串行中":    "revert_rejected_busy",
 	// 标题精修
 	"LLM 起名失败回退截断": "title_llm_failed_fallback",
 	// spawn / wake
@@ -547,19 +548,12 @@ func Trunc(s string, n int) string {
 	}
 	head := n / 2
 	tail := n - head
-	return fmt.Sprintf("%s…[%d chars omitted]…%s", string(r[:head]), len(r)-n, string(r[len(r)-tail:]))
+	return fmt.Sprintf("%s…[%d chars omitted]…%s", textutil.HeadRunes(s, head), len(r)-n, textutil.TailRunes(s, tail))
 }
 
-// HeadRunes 取前 n 个 rune（无后缀）；n<=0 回空串。
+// HeadRunes 取前 n 个 rune（无后缀）；n<=0 回空串（真源 internal/textutil.HeadRunes）。
 func HeadRunes(s string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n])
+	return textutil.HeadRunes(s, n)
 }
 
 // ErrText 把 err 转成头尾截断后的单行文本，透传进日志/UI 时用。

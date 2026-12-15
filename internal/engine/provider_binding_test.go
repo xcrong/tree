@@ -6,15 +6,15 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // TestSetThreadProvider 只改主显式：provider 空 + model 非空拒绝；子拒绝；全空允许（老空主迁移态）。
 func TestSetThreadProvider(t *testing.T) {
 	snapshot := &countingStub{name: "snapshot", model: "s"}
-	e := New(snapshot, transport.NewEventBus(), tools.NewRegistry())
+	e := New(snapshot, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThreadWithProvider(context.Background(), "t", nil, "a", "m1")
 	if th.ProviderID != "a" || th.Model != "m1" {
 		t.Fatalf("建时绑定应透传：%+v", th)
@@ -47,7 +47,7 @@ func TestSetThreadProvider(t *testing.T) {
 
 // TestSetThreadProviderWithEffortAtomic 三字段原子写：非法强度整体拒绝不改 provider/model；nil 不动强度；子/不存在拒绝。
 func TestSetThreadProviderWithEffortAtomic(t *testing.T) {
-	e := New(&countingStub{name: "snapshot", model: "s"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&countingStub{name: "snapshot", model: "s"}, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThreadWithProviderEffort(context.Background(), "t", nil, "a", "m1", "low")
 	high := " HIGH "
 	if err := e.SetThreadProviderWithEffort(th.ID, "b", "m2", &high); err != nil {
@@ -91,7 +91,7 @@ func TestSetThreadProviderWithEffortAtomic(t *testing.T) {
 // SubThread只有一个来源（工种值，空则父 Thread 模型，再空回快照）。
 func TestResolveBindingSources(t *testing.T) {
 	snapshot := &countingStub{name: "snapshot", model: "s"}
-	e := New(snapshot, transport.NewEventBus(), tools.NewRegistry())
+	e := New(snapshot, events.NewEventBus(), tools.NewRegistry())
 	provA := &countingStub{name: "a", model: "a"}
 	provB := &countingStub{name: "b", model: "b"}
 	e.SetProviderResolver(func(id string, _ string) (providers.Provider, error) {
@@ -104,7 +104,7 @@ func TestResolveBindingSources(t *testing.T) {
 			return nil, errTest("未知供应商 " + id)
 		}
 	})
-	e.SetKindProviderDefaults(map[domain.ThreadKind]ProviderRef{domain.KindWorker: {ProviderID: "b"}})
+	e.SetKindProviderDefaults(map[domain.ThreadKind]ProviderRef{domain.KindWorker: {Provider: "b"}})
 
 	// Thread空绑定直接走快照，不看工种默认。
 	p, _ := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindScout})
@@ -141,7 +141,7 @@ func TestResolveBindingSources(t *testing.T) {
 // （经 effectiveModel 取快照内置模型）。
 func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	snapshot := &countingStub{name: "snapshot", model: "s"}
-	e := New(snapshot, transport.NewEventBus(), tools.NewRegistry())
+	e := New(snapshot, events.NewEventBus(), tools.NewRegistry())
 	backing := map[string]*countingStub{
 		"a": {name: "a", model: "v1"},
 		"b": {name: "b", model: "cfg-m"},
@@ -218,7 +218,7 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 // TestProviderForPerModelCache 覆盖端点格式绑模型后的缓存键：
 // 同一供应商不同模型分别构建且互不遮蔽；Invalidate 按供应商清全部模型，他供应商不动。
 func TestProviderForPerModelCache(t *testing.T) {
-	e := New(&countingStub{name: "snapshot", model: "s"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&countingStub{name: "snapshot", model: "s"}, events.NewEventBus(), tools.NewRegistry())
 	builds := map[string]int{}
 	e.SetProviderResolver(func(id, model string) (providers.Provider, error) {
 		builds[id+"/"+model]++
@@ -259,7 +259,7 @@ func TestProviderForPerModelCache(t *testing.T) {
 // TestSetThreadThinkingEffort Thread设/清强度、buildReq 携带、非法/子/不存在拒绝。
 func TestSetThreadThinkingEffort(t *testing.T) {
 	snapshot := &countingStub{name: "snapshot", model: "s"}
-	e := New(snapshot, transport.NewEventBus(), tools.NewRegistry())
+	e := New(snapshot, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThreadWithProviderEffort(context.Background(), "t", nil, "a", "m1", " High ")
 	if th.ThinkingEffort != "high" {
 		t.Fatalf("建时强度应规范化存入，实际 %q", th.ThinkingEffort)
@@ -310,9 +310,9 @@ func TestSetThreadThinkingEffort(t *testing.T) {
 
 // TestSpawnThinkingEffortSnapshot spawn 快照：工种默认非空用工种，空用父Thread强度。
 func TestSpawnThinkingEffortSnapshot(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	e.SetKindProviderDefaults(map[domain.ThreadKind]ProviderRef{
-		domain.KindWorker: {ProviderID: "kw", Model: "kwm", ThinkingEffort: " HIGH "},
+		domain.KindWorker: {Provider: "kw", Model: "kwm", ThinkingEffort: " HIGH "},
 	})
 	ctx := context.Background()
 	parent := e.CreateThreadWithProviderEffort(ctx, "父", []domain.Workspace{{Path: t.TempDir()}}, "pa", "pm", "low")

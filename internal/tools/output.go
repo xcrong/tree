@@ -159,8 +159,8 @@ func spillOutput(dir, callID, output string) (string, bool, error) {
 	return path, capped, nil
 }
 
-// countOutputLines 行数口径：尾换行不另计一行（"a\n" 算 1 行）。
-func countOutputLines(s string) int {
+// CountOutputLines 行数口径：尾换行不另计一行（"a\n" 算 1 行）。导出为唯一实现，engine codemode 直接复用。
+func CountOutputLines(s string) int {
 	if s == "" {
 		return 0
 	}
@@ -216,7 +216,7 @@ func buildSpillResult(preview, path string, totalBytes int64, totalLines int, ta
 	}
 	noteFor := func(pv string) string {
 		note := fmt.Sprintf("...[Output truncated: showing %s %d of %d lines (%d of %d bytes)]",
-			pos, countOutputLines(pv), totalLines, len(pv), totalBytes)
+			pos, CountOutputLines(pv), totalLines, len(pv), totalBytes)
 		if path != "" {
 			if capped {
 				note += fmt.Sprintf("\n...[spill file capped at %d bytes; later output omitted]", ToolOutputMaxSpillBytes)
@@ -269,7 +269,7 @@ func TrimToolOutput(dir, callID, toolName, output string, alreadySpilled bool) s
 	}
 	// 行数留 4 行尾注余量：read 的 Truncated/Use offset 提示本身会多占两行，
 	// 不能因为提示行把刚好 2000 行的正常分页结果再落盘一次。
-	if len(output) <= ToolOutputMaxBytes && countOutputLines(output) <= ToolOutputMaxLines+4 {
+	if len(output) <= ToolOutputMaxBytes && CountOutputLines(output) <= ToolOutputMaxLines+4 {
 		return output
 	}
 	path := ""
@@ -277,7 +277,7 @@ func TrimToolOutput(dir, callID, toolName, output string, alreadySpilled bool) s
 	if p, c, err := spillOutput(dir, callID, output); err == nil {
 		path, capped = p, c
 	}
-	return buildSpillResult(output, path, int64(len(output)), countOutputLines(output), toolName == "exec", capped)
+	return buildSpillResult(output, path, int64(len(output)), CountOutputLines(output), toolName == "exec", capped)
 }
 
 // execOutputWriter 流式收 exec 输出：内存只留最后 64KB，超过字节/行数上限即把

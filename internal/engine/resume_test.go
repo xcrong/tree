@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // recordingStub 记录每次 Stream 的请求消息，供断言恢复时合成的 toolresult 已喂给模型。
@@ -49,7 +49,7 @@ func (s *recordingStub) sawToolResult(callID string) (bool, bool) {
 func TestRestartHandoverResumesInterruptedTurn(t *testing.T) {
 	dir := t.TempDir()
 	gate := &gateProvider{ch: make(chan struct{}), text: "不应到达"}
-	e1 := New(gate, transport.NewEventBus(), tools.NewRegistry())
+	e1 := New(gate, events.NewEventBus(), tools.NewRegistry())
 	e1.SetStoreDir(dir)
 	th := e1.CreateThread(context.Background(), "活儿", []domain.Workspace{{Path: dir}})
 	if _, err := e1.Prompt(context.Background(), th.ID, "做活"); err != nil {
@@ -68,7 +68,7 @@ func TestRestartHandoverResumesInterruptedTurn(t *testing.T) {
 		t.Fatalf("Sync 失败: %v", err)
 	}
 
-	e2 := New(&stubText{text: "续完"}, transport.NewEventBus(), tools.NewRegistry())
+	e2 := New(&stubText{text: "续完"}, events.NewEventBus(), tools.NewRegistry())
 	e2.SetStoreDir(dir)
 	if err := e2.LoadThreads(true); err != nil {
 		t.Fatalf("LoadThreads 失败: %v", err)
@@ -98,7 +98,7 @@ func TestRestartHandoverResumesInterruptedTurn(t *testing.T) {
 func TestResumeRepairsDanglingToolCall(t *testing.T) {
 	dir := t.TempDir()
 	stub := &recordingStub{text: "已核实，任务完成"}
-	e := New(stub, transport.NewEventBus(), tools.NewRegistry())
+	e := New(stub, events.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
 	th := e.CreateThread(context.Background(), "t", []domain.Workspace{{Path: dir}})
 
@@ -138,7 +138,7 @@ func TestResumeRepairsDanglingToolCall(t *testing.T) {
 // 恢复应直接推定完成置 succeeded 并补唤醒父，而不是重跑一轮子回复。
 func TestResumeCompletesTextTailSubAndWakesParent(t *testing.T) {
 	dir := t.TempDir()
-	e := New(&stubText{text: "父继续"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "父继续"}, events.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
 	parent := e.CreateThread(context.Background(), "父", []domain.Workspace{{Path: dir}})
 

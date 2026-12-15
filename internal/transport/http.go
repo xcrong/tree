@@ -195,22 +195,28 @@ func statusFor(err error) int {
 	}
 }
 
-// decodeOptionalBody 解可选请求体：空 body/NoBody/EOF 视为缺省（调用方用零值），
-// 其余非 JSON 回 400（compact 等可选 mode 的入口共用）。
-func decodeOptionalBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	if r.Body == nil || r.Body == http.NoBody {
+// decodeJSONBody 解请求体的唯一骨架：bodyLimit 字节上限、allowEOF=空 body/EOF 视为缺省（调用方用零值）；
+// 其余非 JSON 一律 400「请求体非 JSON」，所有 JSON 入口（含 client log 的小上限）都走这里。
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, v any, bodyLimit int64, allowEOF bool) bool {
+	if allowEOF && (r.Body == nil || r.Body == http.NoBody) {
 		return true
 	}
 	defer r.Body.Close()
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, bodyLimit))
 	if err := dec.Decode(v); err != nil {
-		if errors.Is(err, io.EOF) {
+		if allowEOF && errors.Is(err, io.EOF) {
 			return true
 		}
 		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("请求体非 JSON: %v", err))
 		return false
 	}
 	return true
+}
+
+// decodeOptionalBody 解可选请求体：空 body/NoBody/EOF 视为缺省（调用方用零值），
+// 其余非 JSON 回 400（compact 等可选 mode 的入口共用）。
+func decodeOptionalBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeJSONBody(w, r, v, 1<<20, true)
 }
 
 // requireProviders 是 providers 未启用守卫（main 未 SetProviders 时单测裸 Server 回 501）。
@@ -232,13 +238,7 @@ func (s *Server) requireUpdater(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	defer r.Body.Close()
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	if err := dec.Decode(v); err != nil {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("请求体非 JSON: %v", err))
-		return false
-	}
-	return true
+	return decodeJSONBody(w, r, v, 1<<20, false)
 }
 
 // ---------- handlers ----------

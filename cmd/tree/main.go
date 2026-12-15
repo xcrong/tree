@@ -30,6 +30,7 @@ import (
 	"github.com/xcrong/tree/internal/engine"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/mcp"
+	"github.com/xcrong/tree/internal/providerctl"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
 	"github.com/xcrong/tree/internal/transport"
@@ -92,19 +93,16 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 		}
 	}
 
-	ctl := &ProviderCtl{
-		all: provs, current: cp.ID, model: cp.Model, cfgPath: cfgPath,
-		swap: eng.SetProvider, eng: eng,
-		defaultProvider: cfg.DefaultProvider, defaultModel: cfg.DefaultModel,
-		kindDefaults: cfg.KindDefaults,
-	}
-	if ctl.kindDefaults == nil {
-		ctl.kindDefaults = map[string]providers.ProviderRef{}
-	}
+	ctl := providerctl.New(providerctl.Options{
+		Providers: provs, Current: cp.ID, Model: cp.Model, CfgPath: cfgPath,
+		Swap: eng.SetProvider, Hooks: eng,
+		DefaultProvider: cfg.DefaultProvider, DefaultModel: cfg.DefaultModel,
+		KindDefaults: cfg.KindDefaults,
+	})
 	// 分模型注入：resolver 按 ID 从已加载供应商 Build（结果由 engine 按 ID 缓存，
 	// 更换 resolver 清缓存）；kind 默认 + [defaults] 全局当前选择（底栏同源，重启还原）。
 	eng.SetProviderResolver(ctl.BuildProvider)
-	eng.SetKindProviderDefaults(startupKindDefaults(cfg.KindDefaults))
+	eng.SetKindProviderDefaults(providers.KindDefaultsByThreadKind(cfg.KindDefaults))
 	// MCP 远程工具：独立配置 ~/.config/tree/mcp.toml（不存在时幂等写入内置 Exa 预设，种子在 cmd 层）。
 	// 任何失败只 warn 后无 MCP 启动，绝不阻断服务。
 	mcpMgr := mcp.NewManager()
@@ -209,12 +207,6 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 	default:
 		return nil
 	}
-}
-
-// startupKindDefaults 把配置里的工种默认转成 engine 侧引用（冷启动注入）；
-// 与运行期 ProviderCtl 保存共用 toEngineKindDefaults，避免两份拷贝漂移（曾漏 ThinkingEffort）。
-func startupKindDefaults(kd map[string]providers.ProviderRef) map[domain.ThreadKind]engine.ProviderRef {
-	return toEngineKindDefaults(kd)
 }
 
 // loadFullConfig 读全量配置：缺文件视为空（上层报无可用供应商），

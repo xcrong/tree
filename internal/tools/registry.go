@@ -4,6 +4,8 @@ import (
 	"context"
 	"sort"
 	"sync"
+
+	"github.com/xcrong/tree/internal/domain"
 )
 
 // ToolDef 是最小工具定义。
@@ -107,6 +109,11 @@ func NewRegistry() *Registry {
 			"required": []string{"cmd"},
 		},
 	})
+	// 工种白名单由 domain 派生（与 engine/providers 同一真源，防漂移）。
+	kindEnum := make([]string, 0, 3)
+	for _, k := range domain.AllThreadKinds() {
+		kindEnum = append(kindEnum, string(k))
+	}
 	r.Register(ToolDef{
 		Name:        "spawn",
 		Description: "Start a SubThread and run it automatically: title=short SubThread title (falls back to truncating task), task=task text for the SubThread (required, must state goal/scope/acceptance), kind=worker|scout|reviewer (default worker). Only creates the SubThread, touches no disk and takes no write lock, treated as read; the child model only uses the SubThreads settings (role defaults, empty inherits the parent Thread model), never pass a model here. One small task per call; when the child finishes it returns a done block with the full summary, you must verify its artifacts with tools and continue to closure, never reply with an empty ack.",
@@ -117,7 +124,7 @@ func NewRegistry() *Registry {
 			"properties": map[string]any{
 				"title": map[string]any{"type": "string", "description": "SubThread short title, falls back to truncating task (30 chars)"},
 				"task":  map[string]any{"type": "string", "description": "Instruction text dispatched to the SubThread"},
-				"kind":  map[string]any{"type": "string", "description": "Thread kind", "enum": []string{"worker", "scout", "reviewer"}, "default": "worker"},
+				"kind":  map[string]any{"type": "string", "description": "Thread kind", "enum": kindEnum, "default": string(domain.KindWorker)},
 			},
 			"required": []string{"task"},
 		},

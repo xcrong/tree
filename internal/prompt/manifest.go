@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/textutil"
 )
 
 // manifestItem 是清单扫描的统一行项（skills/commands 共用骨架）。
@@ -76,7 +77,7 @@ func buildManifestBlock(header string, items []manifestItem, line func(manifestI
 // truncateManifest 超字节上限时纯截断并只加本域一条 marker（无 AGENTS.md 标记）。
 func truncateManifest(out string, maxBytes int, marker string) string {
 	if len(out) > maxBytes {
-		out = strings.TrimSpace(truncateRunesPlain(out, maxBytes)) + "\n" + marker
+		out = textutil.TruncBytesPlain(out, maxBytes) + "\n" + marker
 	}
 	return out
 }

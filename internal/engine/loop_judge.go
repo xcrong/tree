@@ -9,6 +9,7 @@ import (
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/providers"
+	"github.com/xcrong/tree/internal/textutil"
 )
 
 // 实验性 LLM 二判：冒号快车道覆盖不了的非冒号偷懒收尾（如“再确认……。”说完就停），
@@ -88,10 +89,7 @@ func (e *Engine) recentTranscript(threadID string, maxMsgs, maxRunes int) string
 		sb.WriteString("[" + role + "] " + strings.Join(parts, "\n") + "\n")
 	}
 	out := strings.TrimSpace(sb.String())
-	if r := []rune(out); len(r) > maxRunes {
-		out = string(r[len(r)-maxRunes:])
-	}
-	return out
+	return textutil.TailRunes(out, maxRunes)
 }
 
 // buildJudgePrompt 组二判 prompt：英文指令（与仓内 system 同口径）+ 最近 history + 待判末句，

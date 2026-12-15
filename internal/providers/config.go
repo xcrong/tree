@@ -26,14 +26,14 @@ const (
 	KindAuto ProviderKind = ""
 )
 
-// normalizeKind 规范化端点格式（trim+小写）。
-func normalizeKind(k ProviderKind) ProviderKind {
+// NormalizeKind 规范化端点格式（trim+小写；真源，cmd 层 DTO 归一也走这里）。
+func NormalizeKind(k ProviderKind) ProviderKind {
 	return ProviderKind(strings.ToLower(strings.TrimSpace(string(k))))
 }
 
 // validKind 指定值须为空（自动）或 chat|responses|anthropic 之一。
 func validKind(k ProviderKind) bool {
-	switch normalizeKind(k) {
+	switch NormalizeKind(k) {
 	case KindAuto, KindChat, KindResponses, KindAnthropic:
 		return true
 	default:
@@ -109,21 +109,13 @@ func CloneBoolPtr(b *bool) *bool {
 func (p ModelProfile) Normalized() ModelProfile {
 	out := ModelProfile{
 		ID:                  strings.TrimSpace(p.ID),
-		Kind:                normalizeKind(p.Kind),
+		Kind:                NormalizeKind(p.Kind),
 		ContextTokens:       p.ContextTokens,
 		MaxOutputTokens:     p.MaxOutputTokens,
 		ParallelToolCalls:   CloneBoolPtr(p.ParallelToolCalls),
 		SystemPromptUpdates: CloneBoolPtr(p.SystemPromptUpdates),
 	}
-	seen := map[string]bool{}
-	for _, opt := range p.ThinkingOptions {
-		n := NormalizeEffort(opt)
-		if n == "" || seen[n] {
-			continue
-		}
-		seen[n] = true
-		out.ThinkingOptions = append(out.ThinkingOptions, n)
-	}
+	out.ThinkingOptions = dedupLevels(p.ThinkingOptions)
 	return out
 }
 
@@ -149,10 +141,10 @@ func (c CustomProvider) ProfileFor(model string) *ModelProfile {
 
 // EffectiveKindFor 取模型的生效端点格式：档案 kind 非空优先，否则供应商默认 kind，都空回空。
 func (c CustomProvider) EffectiveKindFor(model string) ProviderKind {
-	if pr := c.ProfileFor(model); pr != nil && normalizeKind(pr.Kind) != KindAuto {
-		return normalizeKind(pr.Kind)
+	if pr := c.ProfileFor(model); pr != nil && NormalizeKind(pr.Kind) != KindAuto {
+		return NormalizeKind(pr.Kind)
 	}
-	return normalizeKind(c.Kind)
+	return NormalizeKind(c.Kind)
 }
 
 // normalizeProviderProfiles 就地规范化 ModelProfiles。
@@ -188,7 +180,7 @@ func (c CustomProvider) Validate() error {
 	}
 	// 供应商默认空时每个模型档案必须自带 kind，否则生效格式无法确定。
 	for _, p := range c.ModelProfiles {
-		if normalizeKind(c.Kind) == KindAuto && normalizeKind(p.Kind) == KindAuto {
+		if NormalizeKind(c.Kind) == KindAuto && NormalizeKind(p.Kind) == KindAuto {
 			return fmt.Errorf("供应商 %s 模型档案 %s 未指定端点格式 kind（供应商默认 kind 为空时每个模型必须指定）", c.ID, strings.TrimSpace(p.ID))
 		}
 	}
@@ -351,6 +343,24 @@ type fileModelProfile struct {
 	SystemPromptUpdates *bool    `toml:"system_prompt_updates,omitempty"`
 }
 
+// toFile 转落盘形态（Load/Save 共用唯一映射，加字段只改这里）。
+func (p ModelProfile) toFile() fileModelProfile {
+	return fileModelProfile{
+		ID: p.ID, Kind: string(NormalizeKind(p.Kind)), ContextTokens: p.ContextTokens, MaxOutputTokens: p.MaxOutputTokens,
+		ThinkingOptions:   p.ThinkingOptions,
+		ParallelToolCalls: CloneBoolPtr(p.ParallelToolCalls), SystemPromptUpdates: CloneBoolPtr(p.SystemPromptUpdates),
+	}
+}
+
+// profileFromFile 由落盘形态还原档案（LoadConfigFileFull 用，字段归一由 Normalized 负责）。
+func profileFromFile(f fileModelProfile) ModelProfile {
+	return ModelProfile{
+		ID: f.ID, Kind: ProviderKind(f.Kind), ContextTokens: f.ContextTokens, MaxOutputTokens: f.MaxOutputTokens,
+		ThinkingOptions:   f.ThinkingOptions,
+		ParallelToolCalls: CloneBoolPtr(f.ParallelToolCalls), SystemPromptUpdates: CloneBoolPtr(f.SystemPromptUpdates),
+	}
+}
+
 type fileProvider struct {
 	Kind          string             `toml:"kind,omitempty"`
 	BaseURL       string             `toml:"base_url"`
@@ -395,7 +405,15 @@ type Config struct {
 	KindDefaults    map[string]ProviderRef
 }
 
-var validKinds = map[string]bool{"worker": true, "scout": true, "reviewer": true}
+// threadKindList 返回 "worker|scout|reviewer"（错误文案用，由 domain 白名单派生）。
+func threadKindList() string {
+	ks := domain.AllThreadKinds()
+	out := make([]string, 0, len(ks))
+	for _, k := range ks {
+		out = append(out, string(k))
+	}
+	return strings.Join(out, "|")
+}
 
 // ValidateDefaultProvider 校验全局默认供应商存在性：空=未设跳过，列表为空跳过。
 func ValidateDefaultProvider(provider string, provs []CustomProvider) error {
@@ -429,15 +447,24 @@ func ValidateDefaultModel(provider, model string, provs []CustomProvider) error 
 	return nil
 }
 
+// KindDefaultsByThreadKind 把 defaults.kinds 的字符串键映射为 domain.ThreadKind（engine 注入用唯一转换点）。
+func KindDefaultsByThreadKind(kd map[string]ProviderRef) map[domain.ThreadKind]ProviderRef {
+	out := make(map[domain.ThreadKind]ProviderRef, len(kd))
+	for k, v := range kd {
+		out[domain.ThreadKind(k)] = v
+	}
+	return out
+}
+
 // ValidateKindDefaults 校验 kind 默认绑定：kind 必须合法，provider 非空时
 // 必须存在于已加载供应商中（供应商列表为空时跳过存在性校验，只查 kind 白名单）。
 func ValidateKindDefaults(kd map[string]ProviderRef, provs []CustomProvider) error {
 	for kind, ref := range kd {
-		if !validKinds[kind] {
-			return fmt.Errorf("defaults.kinds kind 非法 %q，应为 worker|scout|reviewer", kind)
+		if !domain.ValidThreadKind(domain.ThreadKind(kind)) {
+			return fmt.Errorf("defaults.kinds kind 非法 %q，应为 %s", kind, threadKindList())
 		}
-		if !ValidEffort(ref.ThinkingEffort) {
-			return fmt.Errorf("defaults.kinds.%s thinking_effort 非法 %q，%s", kind, ref.ThinkingEffort, domain.EffortHint)
+		if _, verr := domain.ValidateEffort(ref.ThinkingEffort); verr != nil {
+			return fmt.Errorf("defaults.kinds.%s thinking_effort：%w", kind, verr)
 		}
 		if ref.Provider == "" {
 			continue
@@ -483,14 +510,10 @@ func LoadConfigFileFull(path string) (Config, error) {
 	for id, fp := range fc.Providers {
 		var profiles []ModelProfile
 		for _, fp2 := range fp.ModelProfiles {
-			profiles = append(profiles, ModelProfile{
-				ID: fp2.ID, Kind: ProviderKind(fp2.Kind), ContextTokens: fp2.ContextTokens, MaxOutputTokens: fp2.MaxOutputTokens,
-				ThinkingOptions:   fp2.ThinkingOptions,
-				ParallelToolCalls: CloneBoolPtr(fp2.ParallelToolCalls), SystemPromptUpdates: CloneBoolPtr(fp2.SystemPromptUpdates),
-			})
+			profiles = append(profiles, profileFromFile(fp2))
 		}
 		c := CustomProvider{
-			ID: id, Kind: normalizeKind(ProviderKind(fp.Kind)), BaseURL: fp.BaseURL,
+			ID: id, Kind: NormalizeKind(ProviderKind(fp.Kind)), BaseURL: fp.BaseURL,
 			APIKey: fp.APIKey, APIKeyEnv: fp.APIKeyEnv, APIKeyFile: fp.APIKeyFile, ModelProfiles: profiles,
 		}
 		normalizeProviderProfiles(&c)
@@ -563,14 +586,10 @@ func SaveConfigFile(path string, cfg Config) error {
 	for _, c := range provs {
 		var fps []fileModelProfile
 		for _, p := range c.ModelProfiles {
-			fps = append(fps, fileModelProfile{
-				ID: p.ID, Kind: string(normalizeKind(p.Kind)), ContextTokens: p.ContextTokens, MaxOutputTokens: p.MaxOutputTokens,
-				ThinkingOptions:   p.ThinkingOptions,
-				ParallelToolCalls: CloneBoolPtr(p.ParallelToolCalls), SystemPromptUpdates: CloneBoolPtr(p.SystemPromptUpdates),
-			})
+			fps = append(fps, p.toFile())
 		}
 		fc.Providers[c.ID] = fileProvider{
-			Kind: string(normalizeKind(c.Kind)), BaseURL: c.BaseURL,
+			Kind: string(NormalizeKind(c.Kind)), BaseURL: c.BaseURL,
 			APIKey: c.APIKey, APIKeyEnv: c.APIKeyEnv, APIKeyFile: c.APIKeyFile,
 			ModelProfiles: fps,
 		}

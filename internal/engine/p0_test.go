@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 func newChatProviderForP0(t *testing.T, url string) providers.Provider {
@@ -24,32 +24,6 @@ func testMsgP0(text string) providers.Message {
 	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: text}}}
 }
 
-// Revert 跑中快拒：runLoop 持Thread 锁时 Revert 须立即报“正在跑”，不得阻塞。
-func TestRevertWhileRunningFailsFast(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(2 * time.Second)
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(200)
-		_, _ = w.Write([]byte("data: [DONE]\n\n"))
-	}))
-	defer srv.Close()
-	bus := transport.NewEventBus()
-	e := New(newChatProviderForP0(t, srv.URL), bus, tools.NewRegistry())
-	th := e.CreateThread(context.Background(), "慢任务", []domain.Workspace{{Path: t.TempDir()}})
-	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	err := e.Revert(th.ID, 0)
-	if el := time.Since(start); el > 500*time.Millisecond {
-		t.Fatalf("Revert 跑中应快拒，实际耗时 %v（疑似阻塞在Thread 锁上）", el)
-	}
-	if err == nil || !strings.Contains(err.Error(), "正在跑") {
-		t.Fatalf("跑中 Revert 应报“正在跑/稍后重试”，实际 err=%v", err)
-	}
-	waitThread(t, e, th.ID, domain.StatusSucceeded, 10*time.Second)
-}
-
 // Delete 跑中快拒：跑中删须报“正在跑”，防删 map/文件竞态。
 func TestDeleteWhileRunningFailsFast(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,7 +33,7 @@ func TestDeleteWhileRunningFailsFast(t *testing.T) {
 		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 	}))
 	defer srv.Close()
-	bus := transport.NewEventBus()
+	bus := events.NewEventBus()
 	e := New(newChatProviderForP0(t, srv.URL), bus, tools.NewRegistry())
 	e.SetStoreDir(t.TempDir())
 	th := e.CreateThread(context.Background(), "慢任务", []domain.Workspace{{Path: t.TempDir()}})
@@ -82,7 +56,7 @@ func TestDeleteWhileRunningFailsFast(t *testing.T) {
 
 // cancelDFS 环保护：Children 自环/重复不得栈溢出，且被环指向的SubThread仍被取消。
 func TestCancelDFSWithCycle(t *testing.T) {
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	ctx := context.Background()
 	a := e.CreateThread(ctx, "a", nil)
 	b, _, err := e.SpawnSubThread(ctx, a.ID, "b", "做点事", domain.KindWorker)
@@ -162,7 +136,7 @@ func closeOnceP0(ch chan struct{}, cancel context.CancelFunc) {
 // 旧快照外写会丢更新（快照陈旧覆盖后写），此回归锁住该语义。
 func TestSyncConcurrentAppendNoLoss(t *testing.T) {
 	dir := t.TempDir()
-	e := New(nil, transport.NewEventBus(), tools.NewRegistry())
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
 	th := e.CreateThread(context.Background(), "并发", nil)
 	const n = 20

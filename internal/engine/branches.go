@@ -11,8 +11,8 @@ import (
 	"sync"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/logging"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // branches.go：Branch（Branch）的建/查/挂载。
@@ -205,9 +205,9 @@ func (e *Engine) DeleteBranch(branchID string) error {
 	}
 	delete(e.branches, branchID)
 	for _, id := range order2 {
-		e.bus.Publish(transport.Event{Type: transport.EventThreadDeleted, ThreadID: id, ParentThreadID: parentOf[id], BranchID: branchID})
+		e.bus.Publish(events.Event{Type: events.EventThreadDeleted, ThreadID: id, ParentThreadID: parentOf[id], BranchID: branchID})
 	}
-	e.bus.Publish(transport.Event{Type: transport.EventBranchDeleted, BranchID: branchID})
+	e.bus.Publish(events.Event{Type: events.EventBranchDeleted, BranchID: branchID})
 	return firstErr
 }
 

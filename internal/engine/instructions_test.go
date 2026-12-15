@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/tools"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // TestBuildReqInjectsAgentsMD Workspace 根的 AGENTS.md 必须成为首条 system 消息，
@@ -24,7 +24,7 @@ func TestBuildReqInjectsAgentsMD(t *testing.T) {
 	}
 	mustWrite("AGENTS.md", "无独立 composer，尾空段落即输入位")
 
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	// 同路径重复 Workspace 只应注入一份。
 	th := e.CreateThread(context.Background(), "g", []domain.Workspace{{Path: dir}, {Path: dir}})
 	req := e.buildReq(th.ID)

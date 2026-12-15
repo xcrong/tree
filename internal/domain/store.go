@@ -3,7 +3,7 @@
 // thread.jsonl 存消息流（每行一个 Message，只追加不重写）。
 // 目录 0700、文件 0600；meta.json 原子写（tmp+rename），
 // thread.jsonl O_APPEND 追加写（Sync+0600）。
-// 唯一的重写入口是 TruncateThreadMessages（Revert 截断的显式压实），
+// 唯一的重写入口是 TruncateThreadMessages（持久层自对齐的显式压实，见 engine.persistTailLocked），
 // 正常写入路径只有 Save*Meta（重写小 meta）与 Append（追加消息）。
 package domain
 
@@ -339,7 +339,7 @@ func SaveSnapshot(dir, id string, msgs []Message) (string, error) {
 	return filepath.Join(sd, name), nil
 }
 
-// TruncateThreadMessages 把 thread.jsonl 重写为前 keep 条（Revert 截断的显式压实）。
+// TruncateThreadMessages 把 thread.jsonl 重写为前 keep 条（内存消息流短于已落盘计数时的显式压实）。
 // 这是消息流唯一的重写入口；正常写入路径只追加。keep 越界报错。
 // 文件缺失视为 0 条（keep==0 即 nil，keep>0 报错）。
 func TruncateThreadMessages(dir, id string, keep int) error {

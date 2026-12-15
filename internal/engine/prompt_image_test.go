@@ -8,15 +8,15 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/tools"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // TestPromptBlocksOrder 覆盖有序块核心：[text,image,text] 与 [image,text] 两种序
 // 按输入序落盘进 Messages，且 buildReq 拼出 data URL；非法附件中文错且不追加。
 func TestPromptBlocksOrder(t *testing.T) {
 	ctx := context.Background()
-	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	store := t.TempDir()
 	e.SetStoreDir(store)
 

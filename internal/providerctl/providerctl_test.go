@@ -1,4 +1,4 @@
-package main
+package providerctl
 
 import (
 	"encoding/json"
@@ -12,10 +12,10 @@ import (
 	"github.com/xcrong/tree/internal/transport"
 )
 
-func testCtl(t *testing.T) *ProviderCtl {
+func testCtl(t *testing.T) *Ctl {
 	t.Helper()
 	dir := t.TempDir()
-	return &ProviderCtl{
+	return &Ctl{
 		current:      "a",
 		model:        "m1",
 		cfgPath:      filepath.Join(dir, "config.toml"),
@@ -35,8 +35,8 @@ func profilesPtr(dtos ...transport.ModelProfileDTO) *[]transport.ModelProfileDTO
 	return &out
 }
 
-// TestProviderCtlCreate 新建要求至少 1 个档案，成功落盘且可回读。
-func TestProviderCtlCreate(t *testing.T) {
+// TestCtlCreate 新建要求至少 1 个档案，成功落盘且可回读。
+func TestCtlCreate(t *testing.T) {
 	c := testCtl(t)
 	got, err := c.CreateProvider(transport.ProviderWrite{
 		ID: "b", Kind: strPtr("chat"), BaseURL: "http://y", APIKey: "k",
@@ -68,9 +68,9 @@ func TestProviderCtlCreate(t *testing.T) {
 	}
 }
 
-// TestProviderCtlUpdatePointer 指针语义：未传保持、空数组清空（400）；
+// TestCtlUpdatePointer 指针语义：未传保持、空数组清空（400）；
 // 模型不可写，档案变化后按当前选择/首项重算。
-func TestProviderCtlUpdatePointer(t *testing.T) {
+func TestCtlUpdatePointer(t *testing.T) {
 	c := testCtl(t)
 
 	// 未传保持。
@@ -113,9 +113,9 @@ func TestProviderCtlUpdatePointer(t *testing.T) {
 	}
 }
 
-// TestProviderCtlUpdateKeepsOtherDefault 回归：更新当前供应商 a 的档案致模型回落时，
+// TestCtlUpdateKeepsOtherDefault 回归：更新当前供应商 a 的档案致模型回落时，
 // 不得把 a 的模型覆写进指向 b 的 [defaults].model。
-func TestProviderCtlUpdateKeepsOtherDefault(t *testing.T) {
+func TestCtlUpdateKeepsOtherDefault(t *testing.T) {
 	c := testCtl(t)
 	c.all = append(c.all, providers.CustomProvider{
 		ID: "b", Kind: providers.KindChat, BaseURL: "http://y", APIKey: "k",
@@ -144,9 +144,9 @@ func TestProviderCtlUpdateKeepsOtherDefault(t *testing.T) {
 	}
 }
 
-// TestProviderCtlPreviewFallsBackToStoredKey 编辑已存供应商且密钥框留空（=保持原样）时，
+// TestCtlPreviewFallsBackToStoredKey 编辑已存供应商且密钥框留空（=保持原样）时，
 // Preview 回退存档 key 而非直接报缺 key（与写路径同语义）；新建无存档可退则保持缺 key 行为。
-func TestProviderCtlPreviewFallsBackToStoredKey(t *testing.T) {
+func TestCtlPreviewFallsBackToStoredKey(t *testing.T) {
 	c := testCtl(t)
 	c.all[0].BaseURL = "http://127.0.0.1:9/nope"
 	// 编辑口径：ID 指向已存供应商、三 key 全空 → 应回退存档 "k" 再拉取（上游必失败回 configured）。
@@ -216,8 +216,8 @@ func TestSwitchProviderPersistsDefaults(t *testing.T) {
 	}
 }
 
-// TestProviderCtlFetchModels details 补上下文/输出上限；上游失败回 configured。
-func TestProviderCtlFetchModels(t *testing.T) {
+// TestCtlFetchModels details 补上下文/输出上限；上游失败回 configured。
+func TestCtlFetchModels(t *testing.T) {
 	body := `{"data":[{"id":"m1","reasoning":true,"reasoning_levels":["low"],"context_length":64000,"max_output_tokens":8000}]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

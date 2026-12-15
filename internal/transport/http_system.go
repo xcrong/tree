@@ -115,9 +115,7 @@ func (s *Server) postClientLog(w http.ResponseWriter, r *http.Request) {
 		Detail  string `json:"detail"`
 		Path    string `json:"path"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("日志体无效"))
+	if !decodeJSONBody(w, r, &body, 8<<10, false) {
 		return
 	}
 	level := slog.LevelWarn

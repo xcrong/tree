@@ -8,12 +8,8 @@ import (
 	"github.com/xcrong/tree/internal/providers"
 )
 
-// ProviderRef 是 engine 内的供应商+模型引用（工种默认绑定用）。
-type ProviderRef struct {
-	ProviderID     string
-	Model          string
-	ThinkingEffort string
-}
+// ProviderRef 是工种默认绑定的供应商+模型引用：真源 providers.ProviderRef（不再各持一份同形结构）。
+type ProviderRef = providers.ProviderRef
 
 // providerModelKey 是缓存键：同一供应商下不同模型可走不同端点协议实现，必须分开缓存。
 type providerModelKey struct {
@@ -48,13 +44,47 @@ func (e *Engine) InvalidateProviderCache(providerID string) {
 	}
 }
 
-// SetKindProviderDefaults 设置各工种的默认供应商绑定（拷贝入参 map）。
+// SetKindProviderDefaults 设置各工种的默认供应商绑定（拷贝入参 map），
+// 并把 SubThread 展示快照对齐新默认（防设置页改默认后侧栏仍显示 spawn 时的旧值）。
 func (e *Engine) SetKindProviderDefaults(m map[domain.ThreadKind]ProviderRef) {
 	e.bindingMu.Lock()
-	defer e.bindingMu.Unlock()
 	e.kindDefaults = make(map[domain.ThreadKind]ProviderRef, len(m))
 	for k, v := range m {
 		e.kindDefaults[k] = v
+	}
+	e.bindingMu.Unlock()
+	// 锁序 e.mu → bindingMu（与 spawn/refresh 一致），先放 bindingMu 再拿 e.mu，不反序。
+	e.mu.Lock()
+	e.refreshSubSnapshotsLocked("")
+	e.mu.Unlock()
+}
+
+// subSnapshotRef 是 SubThread 展示/创建快照的口径：工种默认 → 父 Thread 显式 → 空。
+// 与 resolveSubBinding 的解析优先级同源（工种默认优先，其次父 Thread 显式）。
+func subSnapshotRef(kd providers.ProviderRef, parent *domain.Thread) (providerID, model string) {
+	if kd.Provider != "" {
+		return kd.Provider, kd.Model
+	}
+	if parent != nil && parent.ProviderID != "" {
+		return parent.ProviderID, parent.Model
+	}
+	return "", ""
+}
+
+// refreshSubSnapshotsLocked 把全部（parentThreadID 为空）或指定父的 SubThread 展示快照
+// 对齐当前解析口径，并落盘变更项（调用方须持有 e.mu；kindDefault 内部取 bindingMu）。
+// 快照只服务侧栏展示（运行解析仍走 resolveSubBinding），刷新保证展示不落后于运行真值。
+func (e *Engine) refreshSubSnapshotsLocked(parentThreadID string) {
+	for _, s := range e.subThreads {
+		if parentThreadID != "" && s.ParentThreadID != parentThreadID {
+			continue
+		}
+		pid, model := subSnapshotRef(e.kindDefault(s.Kind), e.threads[s.ParentThreadID])
+		if s.ProviderID == pid && s.Model == model {
+			continue
+		}
+		s.ProviderID, s.Model = pid, model
+		e.saveSubThreadLocked(s)
 	}
 }
 
@@ -78,7 +108,7 @@ func firstNonEmpty(vals ...string) string {
 
 // providerFor 按供应商+模型取缓存或经 resolver 构建（每个供应商+模型只构建一次）；
 // resolver 未注入/报错返回 error。缓存键带模型，不同端点格式的模型互不遮蔽。
-// 锁序（与 ProviderCtl.c.mu 反序死锁规避）：resolver 构建可能回调抢 c.mu，
+// 锁序（与 providerctl.Ctl 的 mu 反序死锁规避）：resolver 构建可能回调抢 c.mu，
 // 故构建全程不持 bindingMu；构建完加锁双重检查后插入（并发重复构建一次可接受）。
 func (e *Engine) providerFor(id, model string) (providers.Provider, error) {
 	key := providerModelKey{providerID: id, model: model}
@@ -128,12 +158,12 @@ func (e *Engine) resolveBinding(t domain.Thread) (providers.Provider, string) {
 // 忽略 SubThread 自身存的 ProviderID/Model（老数据兼容保留字段）、全局与快照层，不做多层打架。
 func (e *Engine) resolveSubBinding(s domain.SubThread) (providers.Provider, string) {
 	kd := e.kindDefault(s.Kind)
-	if kd.ProviderID != "" {
-		p, kerr := e.providerFor(kd.ProviderID, kd.Model)
+	if kd.Provider != "" {
+		p, kerr := e.providerFor(kd.Provider, kd.Model)
 		if kerr == nil && p != nil {
 			return p, kd.Model
 		}
-		slog.Warn("SubThread 工种供应商解析失败回落父 Thread 模型", "sub", s.ID, "kind", string(s.Kind), "provider", kd.ProviderID, "err", errText(kerr))
+		slog.Warn("SubThread 工种供应商解析失败回落父 Thread 模型", "sub", s.ID, "kind", string(s.Kind), "provider", kd.Provider, "err", errText(kerr))
 	}
 	e.mu.Lock()
 	var pid, model string
@@ -149,13 +179,6 @@ func (e *Engine) resolveSubBinding(s domain.SubThread) (providers.Provider, stri
 	return e.getProvider(), model
 }
 
-// SetThreadProvider 只改Thread显式（底栏用）：SubThread模型只走设置 SubThreads，不允许底栏改。
-// providerID 为空且 model 非空拒绝（无供应商有模型无意义）；全空视为清空回快照迁移态。
-// 仅测试便利入口，生产走 SetThreadProviderWithEffort。
-func (e *Engine) SetThreadProvider(threadID, providerID, model string) error {
-	return e.SetThreadProviderWithEffort(threadID, providerID, model, nil)
-}
-
 // SetThreadProviderWithEffort 原子写Thread provider/model 与思考强度（底栏三字段同传）。
 // effort nil=不动强度，非 nil=规范化并校验白名单（空=清除回自动）；
 // 全部校验在加锁改存量之前完成，非法/SubThread/不存在整体拒绝，不落盘部分字段，只存一次盘。
@@ -165,10 +188,11 @@ func (e *Engine) SetThreadProviderWithEffort(threadID, providerID, model string,
 	}
 	normEffort := ""
 	if effort != nil {
-		normEffort = providers.NormalizeEffort(*effort)
-		if !providers.ValidEffort(normEffort) {
-			return fmt.Errorf("思考强度非法 %q，%s", normEffort, domain.EffortHint)
+		v, verr := domain.ValidateEffort(*effort)
+		if verr != nil {
+			return verr
 		}
+		normEffort = v
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -179,31 +203,12 @@ func (e *Engine) SetThreadProviderWithEffort(threadID, providerID, model string,
 			t.ThinkingEffort = normEffort
 		}
 		e.saveThreadLocked(t)
+		// 子单兜底父显式模型：父绑定变了，同步刷新子单展示快照。
+		e.refreshSubSnapshotsLocked(t.ID)
 		return nil
 	}
 	if _, ok := e.subThreads[threadID]; ok {
 		return fmt.Errorf("SubThread 模型请在设置 SubThreads 配，底栏不改 SubThread")
-	}
-	return fmt.Errorf("Thread %s 不存在", threadID)
-}
-
-// SetThreadThinkingEffort 只改Thread思考强度（底栏用）：SubThread拒绝，强度走设置 SubThreads 工种默认。
-// effort 先规范化再校验白名单；合法（空=清除回自动）写入Thread存量并落盘。
-// 仅测试便利入口，生产走 SetThreadProviderWithEffort。
-func (e *Engine) SetThreadThinkingEffort(threadID, effort string) error {
-	effort = providers.NormalizeEffort(effort)
-	if !providers.ValidEffort(effort) {
-		return fmt.Errorf("思考强度非法 %q，%s", effort, domain.EffortHint)
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if t, ok := e.threads[threadID]; ok {
-		t.ThinkingEffort = effort
-		e.saveThreadLocked(t)
-		return nil
-	}
-	if _, ok := e.subThreads[threadID]; ok {
-		return fmt.Errorf("SubThread 思考强度请在设置 SubThreads 配")
 	}
 	return fmt.Errorf("Thread %s 不存在", threadID)
 }

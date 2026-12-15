@@ -6,16 +6,16 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // 发送即清草稿：Prompt/Steer 受理与消息落盘同一次 save，后来的
 // getThread/turn_started 补拉不再带回陈旧 draft，前端清编辑器后不复活。
 func TestPromptAndSteerClearDraft(t *testing.T) {
 	srv := scriptedServer(t, providers.KindChat)
-	bus := transport.NewEventBus()
+	bus := events.NewEventBus()
 	e := New(buildProvider(t, providers.KindChat, srv), bus, tools.NewRegistry())
 	dir := t.TempDir()
 

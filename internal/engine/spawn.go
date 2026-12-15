@@ -9,11 +9,11 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/prompt"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // spawn.go：SubThread派发与唤醒（SpawnSubThread 起新 turn + wakeParent 回父），与 loop.go 跑法分离。
@@ -135,7 +135,7 @@ func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []domai
 		}
 		e.mu.Unlock()
 		if shouldPublish {
-			e.bus.Publish(transport.Event{Type: transport.EventThreadTitleUpdated, ThreadID: threadID, BranchID: branchID, Payload: finalTitle})
+			e.bus.Publish(events.Event{Type: events.EventThreadTitleUpdated, ThreadID: threadID, BranchID: branchID, Payload: finalTitle})
 		}
 		return
 	}
@@ -150,7 +150,7 @@ func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []domai
 		}
 		e.mu.Unlock()
 		if shouldPublish {
-			e.bus.Publish(transport.Event{Type: transport.EventThreadTitleUpdated, ThreadID: threadID, ParentThreadID: parentID, BranchID: branchID, Payload: finalTitle})
+			e.bus.Publish(events.Event{Type: events.EventThreadTitleUpdated, ThreadID: threadID, ParentThreadID: parentID, BranchID: branchID, Payload: finalTitle})
 		}
 		return
 	}
@@ -235,9 +235,9 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 	if kind == "" {
 		kind = domain.KindWorker
 	}
-	if kind != domain.KindWorker && kind != domain.KindScout && kind != domain.KindReviewer {
+	if !domain.ValidThreadKind(kind) {
 		e.mu.Unlock()
-		return domain.SubThread{}, "", fmt.Errorf("Invalid spawn kind %q, only worker|scout|reviewer allowed", string(kind))
+		return domain.SubThread{}, "", fmt.Errorf("Invalid spawn kind %q, only %s allowed", string(kind), kindList())
 	}
 	tidy := strings.TrimSpace(title)
 	if tidy == "" {
@@ -248,9 +248,9 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 		}
 	}
 	kd := e.kindDefault(kind)
-	// 子单来源：设置工种值；空则用父 Thread 模型兜底。忽略调用方透传的 providerID/model（弹窗/spawn 工具不再传）。
-	childProvider := firstNonEmpty(kd.ProviderID, p.ProviderID)
-	childModel := firstNonEmpty(kd.Model, p.Model)
+	// 子单来源：设置工种值；空则用父 Thread 模型兜底（与运行解析 resolveSubBinding 同口径）。
+	// 忽略调用方透传的 providerID/model（弹窗/spawn 工具不再传）。
+	childProvider, childModel := subSnapshotRef(kd, p)
 	// 思考强度 spawn 时快照：工种默认优先，空回父Thread强度（均为规范化值）。
 	childEffort := firstNonEmpty(providers.NormalizeEffort(kd.ThinkingEffort), providers.NormalizeEffort(p.ThinkingEffort))
 	child := &domain.SubThread{
@@ -286,7 +286,7 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 	runCtx, taskID := e.startTurnLocked(ctx, child.ID)
 	e.saveSubThreadLocked(child)
 	e.saveThreadLocked(p)
-	e.bus.Publish(transport.Event{Type: transport.EventThreadCreated, ThreadID: child.ID, ParentThreadID: threadID, BranchID: p.BranchID, Payload: tidy})
+	e.bus.Publish(events.Event{Type: events.EventThreadCreated, ThreadID: child.ID, ParentThreadID: threadID, BranchID: p.BranchID, Payload: tidy})
 	snap := *child
 	e.mu.Unlock()
 
@@ -295,32 +295,37 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 	return snap, taskID, nil
 }
 
+// kindList 返回 "worker|scout|reviewer"（错误文案用，由 domain 白名单派生）。
+func kindList() string {
+	ks := domain.AllThreadKinds()
+	out := make([]string, 0, len(ks))
+	for _, k := range ks {
+		out = append(out, string(k))
+	}
+	return strings.Join(out, "|")
+}
+
 // runSpawnTool 解析 {title?, task required, kind worker|scout|reviewer default worker}，
 // 调 SpawnSubThread 建SubThread并自动启动（不透传 model/provider，与 tools registry 口径一致），
 // 回 {subthreadId, title, taskId}。
 // 所有拒绝（参数缺失/SubThread禁开子/scout 禁开子/满员/非法工种）都回成 toolresult，不炸 loop。
 func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) tools.Result {
-	var args map[string]any
-	if argsJSON != "" {
-		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
-			return tools.Result{Output: fmt.Sprintf("Tool args are not JSON: %v", err), IsErr: true}
-		}
+	args, perr := tools.ParseArgsMap(argsJSON)
+	if perr != nil {
+		return tools.Result{Output: fmt.Sprintf("Tool args are not JSON: %v", perr), IsErr: true}
 	}
-	task, _ := args["task"].(string)
-	if strings.TrimSpace(task) == "" {
+	task, terr := tools.StringArg(args, "task", true)
+	if terr != nil || strings.TrimSpace(task) == "" {
 		return tools.Result{Output: "spawn requires a task param", IsErr: true}
 	}
-	title, _ := args["title"].(string)
+	title, titleErr := tools.StringArg(args, "title", false)
+	if titleErr != nil {
+		return tools.Result{Output: titleErr.Error(), IsErr: true}
+	}
 	kindStr, _ := args["kind"].(string)
-	kind := domain.ThreadKind(kindStr)
-	if kind == "" {
-		kind = domain.KindWorker
-	}
-	if kind != domain.KindWorker && kind != domain.KindScout && kind != domain.KindReviewer {
-		return tools.Result{Output: fmt.Sprintf("Invalid spawn kind %q, only worker|scout|reviewer allowed", kindStr), IsErr: true}
-	}
+	// 工种校验/默认只在 SpawnSubThread 一处（空=worker，非法回 err，由下面统一转 toolresult）。
 	// 子单来源：只走设置工种值（空继承父 Thread 模型），此处不传模型。
-	child, taskID, err := e.SpawnSubThread(ctx, parentID, title, task, kind)
+	child, taskID, err := e.SpawnSubThread(ctx, parentID, title, task, domain.ThreadKind(kindStr))
 	if err != nil {
 		return tools.Result{Output: err.Error(), IsErr: true}
 	}

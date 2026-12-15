@@ -8,9 +8,10 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/transport"
+	"github.com/xcrong/tree/internal/textutil"
 )
 
 // auto-compact：只以服务端 usage 真值为准，不做本地估算触发。
@@ -236,26 +237,10 @@ func renderCompactTranscript(msgs []domain.Message) string {
 
 // truncCompactText 截 4000 rune 并加截断后缀（renderCompactTranscript 三处共用）。
 func truncCompactText(s string) string {
-	if r := []rune(s); len(r) > 4000 {
-		return string(r[:4000]) + "\n[...truncated...]"
+	if len([]rune(s)) > 4000 {
+		return textutil.HeadRunes(s, 4000) + "\n[...truncated...]"
 	}
 	return s
-}
-
-// toProviderCompact/internal/domain 互转压缩块元数据：internal/domain 与 providers 各持一份同形结构，
-// buildReq/appendAssistant 在边界处转换（压缩块恒为 user 消息，assistant 路径理论上走不到，防御性保留）。
-func toProviderCompact(ci *domain.CompactInfo) *providers.CompactInfo {
-	if ci == nil {
-		return nil
-	}
-	return &providers.CompactInfo{Mode: ci.Mode, Before: ci.Before, After: ci.After, At: ci.At, SnapshotPath: ci.SnapshotPath}
-}
-
-func toThreadCompact(ci *providers.CompactInfo) *domain.CompactInfo {
-	if ci == nil {
-		return nil
-	}
-	return &domain.CompactInfo{Mode: ci.Mode, Before: ci.Before, After: ci.After, At: ci.At, SnapshotPath: ci.SnapshotPath}
 }
 
 // snapshotMsgsLocked 取Thread消息快照与归档态（调用方须持有 e.mu）；不存在回 exists=false。
@@ -380,13 +365,13 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	}
 	// 至此确认要真跑总结：开一段可中断的压缩进度流。仅走事件总线，不进正式历史/落盘。
 	emitProgress := func(text string) {
-		e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID,
+		e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, TaskID: taskID,
 			Payload: providers.StreamEvent{Type: providers.CompactProgress, Text: text}})
 	}
 	emitProgress("正在压缩历史上下文…\n")
 	defer func() {
 		// 总结成功/失败都清进度块：失败只 warn 不崩主流程，前端不留悬挂“压缩中”。
-		e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, TaskID: taskID,
+		e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, TaskID: taskID,
 			Payload: providers.StreamEvent{Type: providers.CompactProgressDone}})
 	}()
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
@@ -426,11 +411,11 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	}
 	slog.Info("compact 已压缩", "thread", threadID, "mode", mode, "before", before, "split", win+split, "after", after)
 	if mode == "soft" {
-		e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("已手动压缩（%d→%d 条），摘要已保留，可继续对话", before, after)})
+		e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("已手动压缩（%d→%d 条），摘要已保留，可继续对话", before, after)})
 	} else {
-		e.bus.Publish(transport.Event{Type: transport.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("历史过长已自动压缩（%d→%d 条），摘要已保留，可继续对话", before, after)})
+		e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("历史过长已自动压缩（%d→%d 条），摘要已保留，可继续对话", before, after)})
 	}
-	e.bus.Publish(transport.Event{Type: transport.EventThreadCompacted, ThreadID: threadID, Payload: after})
+	e.bus.Publish(events.Event{Type: events.EventThreadCompacted, ThreadID: threadID, Payload: after})
 	return nil
 }
 

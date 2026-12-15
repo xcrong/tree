@@ -99,12 +99,12 @@ func FetchModelsFull(cp CustomProvider) ([]ModelInfo, error) {
 	return models, nil
 }
 
-// dedupLevels 规范化（TrimSpace+小写，与 NormalizeEffort 同口径）后去重保序。
-func dedupLevels(in []string) []string {
+// dedupBy 归一（norm）后去空去重保序：dedupLevels/dedupStrings 的唯一骨架。
+func dedupBy(in []string, norm func(string) string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, s := range in {
-		s = NormalizeEffort(s)
+		s = norm(s)
 		if s == "" || seen[s] {
 			continue
 		}
@@ -114,19 +114,14 @@ func dedupLevels(in []string) []string {
 	return out
 }
 
+// dedupLevels 规范化（TrimSpace+小写，与 NormalizeEffort 同口径）后去重保序。
+func dedupLevels(in []string) []string {
+	return dedupBy(in, NormalizeEffort)
+}
+
 // dedupStrings TrimSpace 过滤空串后去重保序（模态/端点等非档位字段）。
 func dedupStrings(in []string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, s := range in {
-		s = strings.TrimSpace(s)
-		if s == "" || seen[s] {
-			continue
-		}
-		seen[s] = true
-		out = append(out, s)
-	}
-	return out
+	return dedupBy(in, strings.TrimSpace)
 }
 
 // parseLevelsRaw 解析档位数组：优先 []string，其次 [{"effort":...}]。

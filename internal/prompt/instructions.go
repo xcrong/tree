@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/textutil"
 )
 
 // MaxInstructionsBytes 是单份 AGENTS.md 注入系统提示的上限：
@@ -50,30 +51,15 @@ func LoadInstructions(ws []domain.Workspace) string {
 		if text == "" {
 			continue
 		}
-		parts = append(parts, fmt.Sprintf("<branch_context path=%q>\n%s\n</branch_context>", path, TruncateRunes(text, MaxInstructionsBytes)))
+		parts = append(parts, fmt.Sprintf("<branch_context path=%q>\n%s\n</branch_context>", path, TruncateBytes(text, MaxInstructionsBytes)))
 	}
 	return strings.Join(parts, "\n\n")
 }
 
-// truncateRunesPlain 按字节上限纯截断（无标记），尽量不在 rune 中间切断；清单截断由各自标记 own。
-func truncateRunesPlain(s string, maxBytes int) string {
+// TruncateBytes 按字节上限截断并在尾部标明，尽量不在 rune 中间切断（原 TruncateRunes 名为 Runes 实为字节口径，改名标单位）。
+func TruncateBytes(s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s
 	}
-	n := 0
-	for i := range s {
-		if i > maxBytes {
-			break
-		}
-		n = i
-	}
-	return strings.TrimSpace(s[:n])
-}
-
-// TruncateRunes 按字节上限截断并在尾部标明，尽量不在 rune 中间切断。
-func TruncateRunes(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	return truncateRunesPlain(s, maxBytes) + "\n[AGENTS.md exceeded injection limit, latter half truncated]"
+	return textutil.TruncBytesPlain(s, maxBytes) + "\n[AGENTS.md exceeded injection limit, latter half truncated]"
 }

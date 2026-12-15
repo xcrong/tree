@@ -47,7 +47,7 @@ func (e *Engine) ContextUsage(threadID string) (domain.ContextUsage, error) {
 		prov, u.Model = e.resolveBinding(t)
 	} else {
 		kd := e.kindDefault(s.Kind)
-		u.ProviderID = kd.ProviderID
+		u.ProviderID = kd.Provider
 		if u.ProviderID == "" {
 			u.ProviderID = parentProviderID
 		}

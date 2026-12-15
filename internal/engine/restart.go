@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
-	"github.com/xcrong/tree/internal/transport"
+	"github.com/xcrong/tree/internal/events"
 )
 
 // restart.go 是线上 bin 自更新重启的进行中工作交接（本地开发仓无稳锚点，不走这条）：
@@ -153,7 +153,7 @@ func (e *Engine) resumeOne(id string) {
 		isSub := h.isSub
 		e.mu.Unlock()
 		slog.Info("恢复续跑：文本尾推定完成", "thread", id, "isSub", isSub)
-		e.bus.Publish(transport.Event{Type: transport.EventThreadCompleted, ThreadID: id, Payload: text})
+		e.bus.Publish(events.Event{Type: events.EventThreadCompleted, ThreadID: id, Payload: text})
 		if isSub {
 			e.wakeParent(id, true, text)
 		}
