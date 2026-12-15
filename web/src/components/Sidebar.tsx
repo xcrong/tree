@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState, type JSX, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useMemo, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { Branch, Thread } from "../types";
 import { GrassBlock } from "./PixelBlock";
 import PixelTree from "./PixelTree";
@@ -193,6 +193,13 @@ export default memo(function Sidebar({
   const endResize = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (dragRef.current?.pointerId === e.pointerId) dragRef.current = null;
     e.currentTarget.classList.remove("dragging");
+  };
+  // 宽度把手键盘调整：侧栏在左，→ 往右扩宽、← 收窄，与拖拽方向同向（右面板在右侧故反向）；步长同右面板，Shift 加速。
+  const handleResizeKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const step = e.shiftKey ? 50 : 10;
+    onResizeSidebar(sidebarWidth + (e.key === "ArrowRight" ? step : -step));
   };
 
   // 级联语义：按 parentThreadId 链数该 Thread 的全部子孙（含各级 SubThread）。
@@ -420,11 +427,11 @@ export default memo(function Sidebar({
             {canDelete ? (
               armedId === t.id ? (
                 <>
+                  <span className="delete-consequence">{deleteTitle(t)}</span>
                   <button
                     className="btn-danger armed"
                     title={deleteTitle(t)}
                     aria-label="确认删除"
-                    autoFocus
                     onClick={() => {
                       setArmed(null);
                       onDelete(t.id);
@@ -436,6 +443,7 @@ export default memo(function Sidebar({
                     className="btn-ghost"
                     title="取消"
                     aria-label="取消"
+                    autoFocus
                     onClick={() => setArmed(null)}
                   >
                     取消
@@ -526,11 +534,11 @@ export default memo(function Sidebar({
             {canDeleteBranch ? (
               armedId === b.id ? (
                 <>
+                  <span className="delete-consequence">{deleteBranchTitle(b)}</span>
                   <button
                     className="btn-danger armed"
                     title={deleteBranchTitle(b)}
                     aria-label="确认删除 Branch"
-                    autoFocus
                     onClick={() => {
                       setArmed(null);
                       onDeleteBranch(b.id);
@@ -542,6 +550,7 @@ export default memo(function Sidebar({
                     className="btn-ghost"
                     title="取消"
                     aria-label="取消"
+                    autoFocus
                     onClick={() => setArmed(null)}
                   >
                     取消
@@ -731,9 +740,11 @@ export default memo(function Sidebar({
               };
               return (
                 <div key={b.id}>
-                  <div
+                  <button
+                    type="button"
                     className="archived-branch-head"
                     title={branchPath(b)}
+                    aria-expanded={!groupCollapsed}
                     onClick={() =>
                       setArchivedCollapsedBranches((prev) => {
                         const next = new Set(prev);
@@ -745,7 +756,7 @@ export default memo(function Sidebar({
                   >
                     <span className="node-title">{b.title || b.id}</span>
                     <span className="child-count">{list.length}</span>
-                  </div>
+                  </button>
                   {!groupCollapsed && (
                     <div className="tree-children">
                       {archivedTop.map((t) => renderNode(t, archivedParents, parentHintFor(t), true))}
@@ -763,11 +774,17 @@ export default memo(function Sidebar({
           role="separator"
           aria-orientation="vertical"
           aria-label="拖拽调整侧栏宽度，双击恢复默认"
-          title="拖拽调整宽度，双击恢复默认"
+          aria-valuemin={MIN_SIDEBAR_WIDTH}
+          aria-valuemax={MAX_SIDEBAR_WIDTH}
+          aria-valuenow={sidebarWidth}
+          aria-valuetext={`${sidebarWidth}px`}
+          tabIndex={0}
+          title="拖拽调整宽度（←/→ 每按 10px，Shift 加速），双击恢复默认"
           onPointerDown={handleResizeDown}
           onPointerMove={handleResizeMove}
           onPointerUp={endResize}
           onPointerCancel={endResize}
+          onKeyDown={handleResizeKeyDown}
           onDoubleClick={() => onResizeSidebar(DEFAULT_SIDEBAR_WIDTH)}
         />
       )}
