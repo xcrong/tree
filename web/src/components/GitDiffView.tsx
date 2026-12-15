@@ -89,8 +89,12 @@ function DiffLines({ lines }: { lines: DiffLine[] }) {
   );
 }
 
+// 单文件默认展开阈值：内滚窗高 460px 约能看 20 行，超 300 行已是十余屏全文，
+// 全量进 DOM 只增加渲染/滚动成本，点标题即可展开；常规文件（<300 行）行为不变。
+const DIFF_FILE_EXPAND_LINE_LIMIT = 300;
+
 function DiffFileCard({ file }: { file: DiffFile }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(() => file.lines.length <= DIFF_FILE_EXPAND_LINE_LIMIT);
   return (
     <div className="gitdiff-file">
       <button
@@ -99,7 +103,7 @@ function DiffFileCard({ file }: { file: DiffFile }) {
         title={open ? "折叠该文件" : "展开该文件"}
       >
         <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
-        <code className="gitdiff-file-path">{file.path}</code>
+        <code className="gitdiff-file-path" title={file.path}>{file.path}</code>
         <span className="gitdiff-file-stat">
           <span className="git-add">+{file.additions}</span>
           <span className="git-del">−{file.deletions}</span>

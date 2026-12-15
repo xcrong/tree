@@ -73,7 +73,7 @@ function DoneCardView({
   const bodyId = useId().replace(/:/g, "");
   const expandable = body.trim() !== "";
   return (
-    <div className="card done-card" id={targetId ? `done-${targetId}` : undefined}>
+    <div className="card" id={targetId ? `done-${targetId}` : undefined}>
       <div className="done-line">
         <button
           type="button"
@@ -145,7 +145,7 @@ function SpawnCardView({
   const bodyId = useId().replace(/:/g, "");
   const expandable = !!task?.trim();
   return (
-    <div className="card spawn-card" id={`spawn-${subthreadId}`}>
+    <div className="card" id={`spawn-${subthreadId}`}>
       <div className="subthread-row">
         <button
           type="button"
@@ -167,6 +167,10 @@ function SpawnCardView({
             <span className="done-state failed">已失败</span>
           ) : status === "succeeded" ? (
             <span className="done-state ok">已完成</span>
+          ) : status === "running" ? (
+            <span className="done-state unknown">运行中</span>
+          ) : status === "pending" ? (
+            <span className="done-state unknown">待启动</span>
           ) : null}
           <span className="subthread-chev" aria-hidden="true">
             ›

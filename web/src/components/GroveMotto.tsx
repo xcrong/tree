@@ -26,14 +26,23 @@ const MOTTOS: { kind: "motto" | "tip"; text: string }[] = [
 
 export default function GroveMotto() {
   const [index, setIndex] = useState(0);
+  const [reduceMotion, setReduceMotion] = useState(
+    () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
   useEffect(() => {
-    if (MOTTOS.length < 2) return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = (e: MediaQueryListEvent) => setReduceMotion(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  useEffect(() => {
+    if (reduceMotion || MOTTOS.length < 2) return;
     const id = setInterval(() => setIndex((i) => (i + 1) % MOTTOS.length), 5000);
     return () => clearInterval(id);
-  }, []);
+  }, [reduceMotion]);
   const item = MOTTOS[index];
   return (
-    <p className="grove-motto">
+    <p className="grove-motto" aria-hidden="true">
       {item.kind === "tip" ? "小贴士 · " : ""}
       <span key={index} className="grove-motto-text">
         {item.text}

@@ -69,8 +69,7 @@ export default function MainTabs({
     <div className="main-tab-wrap" key={id}>
       <button
         type="button"
-        role="tab"
-        aria-selected={active === id}
+        aria-current={active === id ? true : undefined}
         className={`main-tab${active === id ? " is-active" : ""}`}
         onClick={() => onActivate(id)}
       >
@@ -91,8 +90,10 @@ export default function MainTabs({
     </div>
   );
 
+  // 只作普通按钮组：无 tabpanel/aria-controls/方向键漫游，tablist/tab 是假 ARIA，
+  // 补全需触及中央面板（各视图 id 与键盘焦点管理），成本远超本包；激活态改用 aria-current。
   return (
-    <nav className="main-tabs" role="tablist" aria-label="主视图">
+    <nav className="main-tabs" aria-label="主视图">
       {renderTab("thread", "Thread", false)}
       {tabs.diff ? renderTab("diff", "改动", true, diffStat) : null}
       {/* 多终端 Tab 只是同一 Thread PTY 的多个 attach（后端一 threadId 一条常驻 shell），

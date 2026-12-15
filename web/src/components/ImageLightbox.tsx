@@ -56,7 +56,7 @@ export function ImageLightbox({
       <img
         className="img-lightbox-img"
         src={src}
-        alt={alt}
+        alt=""
         onClick={(e) => {
           e.stopPropagation();
           onCloseRef.current();
@@ -91,7 +91,7 @@ export function ZoomableImage({
         title={title ?? "点击放大查看"}
         aria-label={alt ? `放大查看图片：${alt}` : "放大查看图片"}
       >
-        <img src={src} alt={alt} {...rest} />
+        <img src={src} alt="" {...rest} />
       </button>
       {open && (
         <ImageLightbox
