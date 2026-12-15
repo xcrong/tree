@@ -225,12 +225,18 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* 段首时间章：弱化小字，旧盘无时间时整段不渲染（见 BlockStream formatMsgTime）。 */
 .seg-time { color: var(--tree-text-faint); font-size: var(--tree-font-2xs); font-family: var(--tree-font-mono); line-height: 1.4; }
 /* user 文本里的围栏代码直出（同 .md-body pre 口径），与正文段落同列排在色带里。 */
-.user-text { display: flex; flex-direction: column; gap: var(--tree-space-2); }
-/* 长发言折叠：收到 --tree-user-clamp（4 行）高 + 底部 26px 渐隐当"还有下文"的提示；
+/* 长发言折叠：max-height 恒定生效——短发言够不着 96px，零影响；判高只决定"展开全文"钮在不在。
+   折叠态必须是 CSS 常态：改成等 JS 判高再折，首帧会先按全文撑高再塌回去，发送/切 Thread 时整条流跳一下。
+   渐隐用绝对像素（70px→96px）而非百分比：元素矮于 70px 时整块不透明，只有真被截断时渐隐才落在末尾 26px。
    mask 而非叠加遮罩色块——遮罩要跟色带底色对齐，换主题/换底色就错位。 */
-.user-text.is-clamped { max-height: var(--tree-user-clamp); overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent); }
+.user-text-wrap { position: relative; }
+.user-text { display: flex; flex-direction: column; gap: var(--tree-space-2); max-height: var(--tree-user-clamp); overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 70px, transparent var(--tree-user-clamp)); mask-image: linear-gradient(to bottom, #000 70px, transparent var(--tree-user-clamp)); }
+.user-text.is-open { max-height: none; overflow: visible; -webkit-mask-image: none; mask-image: none; }
 /* 展开钮在色带内左对齐：.user-turn 是列向 flex，缺省会被拉满整行 */
 .user-turn-toggle { align-self: flex-start; }
+/* 折起态浮在渐隐带上：不占高度，按钮晚一帧出现也不推版；底色取色带底免得文字从钮后透出来 */
+.user-turn-toggle.is-float { position: absolute; right: 0; bottom: 0; background: var(--tree-user-bg); border-color: var(--tree-user-border); }
+.user-turn-toggle.is-float:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
 .user-code { margin: 0; background: var(--tree-code-block-bg); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-2) var(--tree-space-3); font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); line-height: 1.6; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
 /* 色带里的围栏代码改用面板底色：代码块自身的灰底比色带更淡，会像被挖了个洞 */
 .user-turn .user-code { background: var(--tree-bg-panel); }

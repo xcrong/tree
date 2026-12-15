@@ -105,8 +105,10 @@ export function UserTextBlock({ text }: { text: string }) {
   }, [text]);
 
   return (
-    <>
-      <div className={`user-text${tall && !open ? " is-clamped" : ""}`} ref={ref}>
+    <div className="user-text-wrap">
+      {/* 折叠是 CSS 常态（.user-text 恒带 max-height），不靠 JS 判高：判定要等 IO 异步回来，
+          首帧会先按全文撑高再塌回去，发送/切 Thread 时整条流会跳一下。 */}
+      <div className={`user-text${open ? " is-open" : ""}`} ref={ref}>
         {parts.map((p, i) =>
           p.t === "code" ? (
             <pre className="user-code" key={i}>
@@ -119,10 +121,12 @@ export function UserTextBlock({ text }: { text: string }) {
           ),
         )}
       </div>
+      {/* 折起态按钮浮在渐隐带上（绝对定位）：按钮晚一帧出现也只是淡入，不占高度、不推版。
+          展开态按钮回到流里跟在末尾（此时"收起"是用户主动点的，让位排布可接受）。 */}
       {tall && (
         <button
           type="button"
-          className="user-turn-toggle"
+          className={`user-turn-toggle${open ? "" : " is-float"}`}
           aria-expanded={open}
           title={open ? "收起这条发言" : "展开这条发言的全文"}
           onClick={() => setOpen((o) => !o)}
@@ -130,7 +134,7 @@ export function UserTextBlock({ text }: { text: string }) {
           {open ? "收起" : "展开全文"}
         </button>
       )}
-    </>
+    </div>
   );
 }
 
