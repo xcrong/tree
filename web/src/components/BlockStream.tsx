@@ -310,7 +310,7 @@ export default function BlockStream({
 
   return (
     <div className="stream-with-nav" ref={wrapRef}>
-      <div className="stream doc">
+      <div className="stream">
         {/* 回父常驻小入口置标题区：流尾同款入口保留（出口须在读完处），这里补阅读起点一步可达。 */}
         {parentThread && (
           <button
