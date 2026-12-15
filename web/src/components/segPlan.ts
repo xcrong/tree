@@ -4,8 +4,9 @@ import { log } from "../log";
 import { blockSig, dedupeKey } from "../utils/streamKeys";
 
 // segPlan：ThreadHistory 段内渲染计划纯函数（无 React），折叠组按正文隔断：
-// 两段正文之间的思考+工具（跨多条 assistant 消息）合为一组，遇正文/spawn/段尾才 flush；
-// 真孤儿结果（全量无 call）自成一组，不再回退裸文本。
+// 两段正文之间的思考+工具（跨多条 assistant 消息）合为一组，遇正文/spawn/段尾才 flush。
+// 已配对 toolresult 在调用点并入 toolrun；未配对的直接跳过——后端保证 call/result 同侧，
+// 旧版在这里伪造 `$ tool` 卡片，反被误认成一个真实工具。
 // spawn 配对结果 JSON：{subthreadId,title,taskId}，只认新后端键，不做历史兼容。
 export function parseSpawnResult(text: string): { subthreadId: string; title: string } {
   try {
@@ -70,7 +71,6 @@ export type SegPlanItem =
 
 type ToolIndex = {
   results: Map<string, { text: string; isErr: boolean }>;
-  callIds: Set<string>;
 };
 
 // 全量索引按 msgs 数组引用缓存（仿 streamKeys 的 msgSigCache）：约定 msgs 不可变、append 换新数组，
@@ -83,17 +83,10 @@ function toolIndex(msgs: Message[]): ToolIndex {
   // 扫全量而非段内：steer 等 user 消息可把 call 与 result 切到不同段，配对必须跨段（只读展示层分组，不动数据）。
   // ToolID.trim() 为空的块不进索引，防空 ID 在全量范围被全局串配；结果 first-wins 不变。
   const results = new Map<string, { text: string; isErr: boolean }>();
-  const callIds = new Set<string>();
   for (let k = 0; k < msgs.length; k++) {
     const m = msgs[k];
     if (!m) continue;
-    if (m.Role === "assistant") {
-      for (const b of m.Blocks ?? []) {
-        if (b.Kind !== "toolcall") continue;
-        const id = (b.ToolID ?? "").trim();
-        if (id) callIds.add(id);
-      }
-    } else if (m.Role === "tool") {
+    if (m.Role === "tool") {
       for (const b of m.Blocks ?? []) {
         if (b.Kind !== "toolresult") continue;
         const id = (b.ToolID ?? "").trim();
@@ -103,13 +96,13 @@ function toolIndex(msgs: Message[]): ToolIndex {
       }
     }
   }
-  const idx: ToolIndex = { results, callIds };
+  const idx: ToolIndex = { results };
   toolIndexCache.set(msgs, idx);
   return idx;
 }
 
 export function planSeg(msgs: Message[], start: number, end: number): SegPlanItem[] {
-  const { results, callIds } = toolIndex(msgs);
+  const { results } = toolIndex(msgs);
 
   const items: SegPlanItem[] = [];
   // 同一段内相同内容块可能重复出现（同文本两次），签名后按出现次序消歧防 React 同 key 警告与串位。
@@ -159,7 +152,12 @@ export function planSeg(msgs: Message[], start: number, end: number): SegPlanIte
           continue;
         }
         if (b.Kind === "toolcall") {
-          if ((b.Name || "").trim() === "spawn") {
+          const name = (b.Name ?? "").trim();
+          if (!name) {
+            // 名称缺失是坏数据：不伪造 "tool" 卡片，跳过（配对结果也不会被引用）。
+            continue;
+          }
+          if (name === "spawn") {
             const sid = (b.ToolID ?? "").trim();
             const r = sid ? results.get(sid) : undefined;
             const info = parseSpawnResult(r?.text ?? "");
@@ -167,7 +165,7 @@ export function planSeg(msgs: Message[], start: number, end: number): SegPlanIte
             items.push({
               t: "spawn",
               key: uniq(`sp-${blockSig(b)}`),
-              name: (b.Name || "tool").trim(),
+              name,
               args: b.Args,
               resultText: r ? r.text : null,
               resultIsErr: r ? r.isErr : false,
@@ -176,7 +174,6 @@ export function planSeg(msgs: Message[], start: number, end: number): SegPlanIte
             });
             continue;
           }
-          const name = (b.Name || "tool").trim();
           const tid = (b.ToolID ?? "").trim();
           const r = tid ? results.get(tid) : undefined;
           pendingSeq.push({
@@ -187,25 +184,6 @@ export function planSeg(msgs: Message[], start: number, end: number): SegPlanIte
           continue;
         }
       }
-    } else if (m.Role === "tool") {
-      // 已配对结果已在调用点并入 toolrun，不再展开；真孤儿（全量无 call，含空 ToolID）建成工具项自成一组，
-      // 保住 IsErr 大方展示（失败红框/徽章/自动展开），禁止回退裸文本。先 flush 待合并组保序。
-      const orphans = (m.Blocks ?? []).filter((b) => {
-        if (b.Kind !== "toolresult") return false;
-        const id = (b.ToolID ?? "").trim();
-        return !id || !callIds.has(id);
-      });
-      if (orphans.length === 0) continue;
-      flushGroup();
-      // 同一条 tool 消息的多个孤儿合并一组：先入 pendingSeq，再整组 flush 成一个 group 项。
-      for (const b of orphans) {
-        pendingSeq.push({
-          t: "tool",
-          key: uniq(blockSig(b)),
-          item: { name: (b.Name || "tool").trim(), args: b.Args || "", output: b.Text, isErr: b.IsErr, pending: false },
-        });
-      }
-      flushGroup();
     }
   }
   flushGroup();

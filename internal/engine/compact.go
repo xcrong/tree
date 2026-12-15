@@ -27,7 +27,6 @@ const (
 	compactLargeTrigger  = 300000
 	compactRatio         = 0.8
 	compactDefaultCtx    = 200000
-	compactMinMsgs       = 6
 	compactSummaryBudget = 4000
 )
 
@@ -122,41 +121,72 @@ func (e *Engine) contextTokensFor(prov providers.Provider, model string) int {
 	return providers.ContextLimit(prov, model)
 }
 
-// findCompactSplit 找切分点：从尾往前累加至 keep 预算，落点尽量在 user 边界
-// （避免把 assistant toolcall 和 toolresult 对半切开）。
-// 返回 split（前 split 条被总结），split<=0 表示无需/无法切。
-func findCompactSplit(msgs []domain.Message, keepBudget int) int {
-	if len(msgs) < compactMinMsgs {
+// findCompactSplit 找 turn 对齐切点（返回窗口内相对下标，0=不切）：按整 turn 从尾往前累加估算，
+// 落点必须是真实 user 起点且前缀里至少有一条非压缩头块的消息（否则只总结头块自身：条数不减、
+// 反复压缩），并保证配对的 assistant toolcall 与 toolresult 同侧——否则模型窗口会以孤儿 toolresult
+// 开头（UI 旧版显示为 `$ tool`），严格网关也会 400。切点检查基于完整 snap（含 win 前历史），
+// 与 applyCompactLocked 同口径，避免 ID 重复时两侧判断不一致。
+// 最后一个 turn 永远整体保留（压缩不切进当前 turn）；全窗口在预算内或无可切真实 turn 时返回 0。
+func findCompactSplit(snap []domain.Message, win, keepBudget int) int {
+	msgs := snap[win:]
+	if estimateThreadMsgs(msgs) <= keepBudget {
 		return 0
 	}
+	starts := make([]int, 0, len(msgs))
+	realBefore := false // 该点之前窗口内是否已有非压缩头块的真实消息
+	for i := range msgs {
+		if isCompactOnly(msgs[i]) {
+			continue
+		}
+		if msgs[i].Role == "user" && realBefore && callResultSplit(snap, win+i) {
+			starts = append(starts, i)
+		}
+		realBefore = true
+	}
+	if len(starts) == 0 {
+		return 0
+	}
+	// best 至少保留最后一个 turn：尾部独占超预算时也只压它前面的历史。
+	best := len(starts) - 1
 	acc := 0
-	start := len(msgs)
-	for i := len(msgs) - 1; i >= 0; i-- {
-		acc += estimateThreadMsgs(msgs[i : i+1])
+	for k := len(starts) - 1; k >= 0; k-- {
+		end := len(msgs)
+		if k+1 < len(starts) {
+			end = starts[k+1]
+		}
+		acc += estimateThreadMsgs(msgs[starts[k]:end])
 		if acc > keepBudget {
-			start = i + 1
 			break
 		}
-		start = i
+		best = k
 	}
-	if start <= 1 {
-		// 尾部就占了几乎全部，切了也没意义（单条巨消息场景走强制截断兜底）。
-		return 0
-	}
-	if start >= len(msgs) {
-		return 0
-	}
-	// 尽量把落点推到 user 边界：前后各扫 3 条。
-	for d := 0; d < 3 && start+d < len(msgs); d++ {
-		if msgs[start+d].Role == "user" {
-			start += d
-			break
+	return starts[best]
+}
+
+// callResultSplit 判 s 处能否把消息分成两侧：配对的 toolcall 与 toolresult 必须同侧。
+// 按出现顺序 FIFO 位置配对，不按 ID 集合全局匹配——textcall-N 等 ID 按轮重置会重复，
+// 集合匹配会把后轮的配对误判成跨侧（永不压缩）；只有单侧的悬空 call / 孤儿 result 不算跨侧。
+func callResultSplit(msgs []domain.Message, s int) bool {
+	pending := map[string][]int{} // ToolID -> 未配对 call 所在消息下标（FIFO）
+	for i, m := range msgs {
+		for _, b := range m.Blocks {
+			switch b.Kind {
+			case "toolcall":
+				pending[b.ToolID] = append(pending[b.ToolID], i)
+			case "toolresult":
+				q := pending[b.ToolID]
+				if len(q) == 0 {
+					continue
+				}
+				callIdx := q[0]
+				pending[b.ToolID] = q[1:]
+				if (callIdx < s) != (i < s) {
+					return false
+				}
+			}
 		}
 	}
-	if start <= 1 || start >= len(msgs) {
-		return 0
-	}
-	return start
+	return true
 }
 
 // renderCompactTranscript 把待压缩前缀渲染成总结输入：逐块截断防单条巨输出撑爆总结请求。
@@ -266,6 +296,11 @@ func contextWindowStart(msgs []domain.Message) int {
 // 返回 (before, after)：模型窗口压缩前后条数（与头块 Compact.Before/After 同口径）；
 // 失败按旧口径回值——归档 (len(snap), len(snap))、不存在 (len(snap), 0)、重写失败 (before, 0)，错误文案与旧两段逐字一致。
 func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, insert int, head domain.Message) (int, int, error) {
+	// 切点必须是 turn 起点（user）且不切开工具批次：否则头块 + 尾部会让模型窗口以 assistant/tool 开头，
+	// 出现无主结果块。切分算法已保证，这里做最后一道硬校验，坏了宁可报错也不落盘。
+	if insert <= 0 || insert >= len(snap) || snap[insert].Role != "user" || !callResultSplit(snap, insert) {
+		return len(snap), 0, fmt.Errorf("压缩切分点不在 turn 边界（insert=%d）", insert)
+	}
 	h, ok := e.convLocked(threadID)
 	if !ok {
 		return len(snap), 0, fmt.Errorf("Thread %s 不存在", threadID)
@@ -332,7 +367,7 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 		return fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
 	}
 	win := contextWindowStart(snap)
-	split := findCompactSplit(snap[win:], keepBudget)
+	split := findCompactSplit(snap, win, keepBudget)
 	if split <= 0 {
 		return fmt.Errorf("消息过少或尾部过大，无需压缩")
 	}

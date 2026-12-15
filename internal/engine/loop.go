@@ -33,6 +33,10 @@ type Engine struct {
 	restarting atomic.Bool
 	repoLocks  map[string]*sync.RWMutex // key 恒为 thread:ID，每 thread 独立一把，不跨 thread 共享
 
+	// pendingSteer 暂存工具批次未闭合时收到的 steer 块（见 steer.go hasOpenToolBatch）：
+	// user 消息若插在 assistant toolcall 与 toolresult 之间，下一请求与压缩切点都会出现无主结果。
+	pendingSteer map[string][]domain.Block
+
 	provider providers.Provider
 	provMu   sync.RWMutex // provider 热切换锁：切换只影响新 turn，在跑 turn 保持旧实现
 	registry *tools.Registry
@@ -87,6 +91,7 @@ func New(p providers.Provider, bus *transport.EventBus, reg *tools.Registry) *En
 		locks:           map[string]*sync.Mutex{},
 		cancels:         map[string]context.CancelFunc{},
 		repoLocks:       map[string]*sync.RWMutex{},
+		pendingSteer:    map[string][]domain.Block{},
 		provider:        p,
 		registry:        reg,
 		bus:             bus,
@@ -185,6 +190,7 @@ func (e *Engine) deleteConvsLocked(ids ...string) {
 		delete(e.persisted, id)
 		delete(e.cancels, id)
 		delete(e.running, id)
+		delete(e.pendingSteer, id)
 		delete(e.locks, id)
 		delete(e.threads, id)
 		delete(e.subThreads, id)
@@ -575,9 +581,11 @@ func (e *Engine) startTurnLocked(ctx context.Context, threadID string) (context.
 
 // prepareTurnLocked 是 Prompt/Steer 共用的受理前半段（调用方须持 e.mu）：
 // 归档/工作区校验 → 斜杠展开 → 校验附件块 → 追加 user 消息并清草稿。
+// deferInBatch 只在跑中 steer 置 true：工具批次未闭合时改为入队，由 runLoop 在批次收口后补落盘，
+// 避免 user 消息把 assistant toolcall 与 toolresult 切开。
 // isSub 只影响错误文案的“SubThread”前缀；msgs/draft 经指针回写Thread字段。
 // 校验失败返回中文错（调用方负责 slog 与 Unlock，语义与旧四分支逐字一致）。
-func (e *Engine) prepareTurnLocked(op, threadID string, isSub bool, ws []domain.Workspace, inputs []BlockInput, archived bool, msgs *[]domain.Message, draft *string) error {
+func (e *Engine) prepareTurnLocked(op, threadID string, isSub bool, ws []domain.Workspace, inputs []BlockInput, archived, deferInBatch bool, msgs *[]domain.Message, draft *string) error {
 	label := ""
 	if isSub {
 		label = "SubThread"
@@ -603,6 +611,14 @@ func (e *Engine) prepareTurnLocked(op, threadID string, isSub bool, ws []domain.
 		slog.Warn(op+" 拒绝：附件非法", "thread", threadID, "err", err.Error())
 		return err
 	}
+	if deferInBatch && hasOpenToolBatch(*msgs) {
+		e.pendingSteer[threadID] = append(e.pendingSteer[threadID], blocks...)
+		*draft = ""
+		slog.Info("steer 延后到工具批次收口", "thread", threadID)
+		return nil
+	}
+	// 先补落此前批次内延后的 steer/done，保 user 消息顺序（turn 终态已落盘，此处只兜残余）。
+	e.flushPendingSteerLocked(threadID)
 	*msgs = append(*msgs, stampMsg(domain.Message{Role: "user", Blocks: blocks}))
 	// 发送即清草稿：与消息同一次 save，前端清编辑器后不被补拉复活。
 	*draft = ""
@@ -642,7 +658,7 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 			slog.Warn("prompt 拒绝：Thread串行中", "thread", threadID, "textLen", textLen)
 			return "", fmt.Errorf("Thread %s 正在跑，单 Thread 串行", threadID)
 		}
-		if err := e.prepareTurnLocked("prompt", threadID, false, t.Workspaces, inputs, t.Status == domain.StatusArchived, &t.Messages, &t.Draft); err != nil {
+		if err := e.prepareTurnLocked("prompt", threadID, false, t.Workspaces, inputs, t.Status == domain.StatusArchived, false, &t.Messages, &t.Draft); err != nil {
 			e.mu.Unlock()
 			return "", err
 		}
@@ -666,7 +682,7 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 			slog.Warn("prompt 拒绝：SubThread串行中", "thread", threadID, "textLen", textLen)
 			return "", fmt.Errorf("SubThread %s 正在跑，单 Thread 串行", threadID)
 		}
-		if err := e.prepareTurnLocked("prompt", threadID, true, s.Workspaces, inputs, s.Status == domain.StatusArchived, &s.Messages, &s.Draft); err != nil {
+		if err := e.prepareTurnLocked("prompt", threadID, true, s.Workspaces, inputs, s.Status == domain.StatusArchived, false, &s.Messages, &s.Draft); err != nil {
 			e.mu.Unlock()
 			return "", err
 		}
@@ -745,7 +761,12 @@ func (e *Engine) Revert(threadID string, keepMsgs int) error {
 		if keepMsgs < 0 || keepMsgs > len(t.Messages) {
 			return fmt.Errorf("keepMsgs %d 越界", keepMsgs)
 		}
+		if keepMsgs > 0 && keepMsgs < len(t.Messages) && t.Messages[keepMsgs].Role != "user" {
+			return fmt.Errorf("keepMsgs %d 不在 turn 起点", keepMsgs)
+		}
 		t.Messages = append([]domain.Message(nil), t.Messages[:keepMsgs]...)
+		// 回滚上下文：批次内入队的 steer/done 一并丢弃，防下次发消息时落到截断尾部之后。
+		delete(e.pendingSteer, threadID)
 		t.Diff = nil
 		t.Status = domain.StatusPending
 		e.saveThreadLocked(t)
@@ -758,7 +779,11 @@ func (e *Engine) Revert(threadID string, keepMsgs int) error {
 		if keepMsgs < 0 || keepMsgs > len(s.Messages) {
 			return fmt.Errorf("keepMsgs %d 越界", keepMsgs)
 		}
+		if keepMsgs > 0 && keepMsgs < len(s.Messages) && s.Messages[keepMsgs].Role != "user" {
+			return fmt.Errorf("keepMsgs %d 不在 turn 起点", keepMsgs)
+		}
 		s.Messages = append([]domain.Message(nil), s.Messages[:keepMsgs]...)
+		delete(e.pendingSteer, threadID)
 		s.Diff = nil
 		s.Status = domain.StatusPending
 		e.saveSubThreadLocked(s)

@@ -331,9 +331,21 @@ func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) to
 	return tools.Result{Output: string(out)}
 }
 
+// appendWakeParentLocked 把子任务 done 回报写进父 Thread（调用方须持 e.mu，随后自行落盘）。
+// 父正在执行工具批次时先入队（与 steer 同一队列），由 runLoop 在批次收口或 turn 终态补成 user 消息，
+// 避免 user 消息插进 assistant toolcall 与其 toolresult 之间。
+func (e *Engine) appendWakeParentLocked(p *domain.Thread, childID, wake string) {
+	blk := domain.Block{Kind: "done", Name: childID, Text: wake}
+	if e.running[p.ID] && hasOpenToolBatch(p.Messages) {
+		e.pendingSteer[p.ID] = append(e.pendingSteer[p.ID], blk)
+		return
+	}
+	p.Messages = append(p.Messages, stampMsg(domain.Message{Role: "user", Blocks: []domain.Block{blk}}))
+}
+
 // wakeParent 子终态后事件驱动唤醒父：成功/ provider 失败终态才调，
 // 取消（Interrupt/归档封存）不调。父不存在/已归档/工种为空则丢弃记日志。
-// 父跑中只追加（下次 buildReq 自然消费）；父空闲起新 turn（同 Prompt 启动序列，ctx 用 Background）。
+// 父跑中只追加（下次 buildReq 自然消费，工具批次执行中先入队）；父空闲起新 turn（同 Prompt 启动序列，ctx 用 Background）。
 func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 	e.mu.Lock()
 	child, ok := e.subThreads[childID]
@@ -376,13 +388,10 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 	}
 	pl := e.threadLock(parentID)
 	if !pl.TryLock() {
-		// 父跑中只追加，下次 buildReq 自然消费。
+		// 父跑中只追加，下次 buildReq 自然消费（工具批次执行中则入队，批次收口后补落盘）。
 		e.mu.Lock()
 		if p, ok := e.threads[parentID]; ok && p.Status != domain.StatusArchived {
-			p.Messages = append(p.Messages, stampMsg(domain.Message{
-				Role:   "user",
-				Blocks: []domain.Block{{Kind: "done", Name: childID, Text: wake}},
-			}))
+			e.appendWakeParentLocked(p, childID, wake)
 			e.saveThreadLocked(p)
 		}
 		e.mu.Unlock()
@@ -409,10 +418,7 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 	}
 	// 父跑中、或进程正在更新重启收尾：只落 done 不起新 loop（重启收尾起的 loop 会被 Exec 半路掐死且状态回滚）。
 	if e.running[parentID] || e.restarting.Load() {
-		p2.Messages = append(p2.Messages, stampMsg(domain.Message{
-			Role:   "user",
-			Blocks: []domain.Block{{Kind: "done", Name: childID, Text: wake}},
-		}))
+		e.appendWakeParentLocked(p2, childID, wake)
 		// 重启收尾且父未在跑：done 无须等新进程续跑入口——标 interrupted，ResumeInterrupted 见尾部 done 起 loop。
 		// 父在跑时不标：其 loop 的 finishCancel/收尾标记会处理，且成功收尾须能覆盖为 succeeded。
 		if e.restarting.Load() && !e.running[parentID] {

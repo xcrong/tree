@@ -74,7 +74,7 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 	keepBudget := compactKeepBudget(compactThreshold(e.contextTokensFor(prov, model)))
 	// 切分点与条数只在模型窗口（最后一个压缩块之后）里算，窗口外旧消息留作展示历史。
 	win := contextWindowStart(snap)
-	split := findCompactSplit(snap[win:], keepBudget)
+	split := findCompactSplit(snap, win, keepBudget)
 	if split <= 0 {
 		return mode, len(snap), len(snap), fmt.Errorf("消息过少或尾部过大，无需压缩")
 	}

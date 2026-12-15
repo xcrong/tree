@@ -175,3 +175,144 @@ func TestSteerRejects(t *testing.T) {
 		t.Fatalf("拒绝后不应追加消息，实际 %d 条", len(got.Messages))
 	}
 }
+
+// 工具批次执行中 steer 只入队，批次收口后补成一条 user 消息：
+// user 消息若插在 assistant toolcall 与 toolresult 之间，下一请求与压缩切点都会出现无主结果块。
+func TestSteerDefersUntilToolBatchCloses(t *testing.T) {
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	th := e.CreateThread(context.Background(), "批次内转向", []domain.Workspace{{Path: t.TempDir()}})
+
+	e.mu.Lock()
+	thr := e.threads[th.ID]
+	thr.Messages = []domain.Message{
+		{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "开始"}}},
+		{Role: "assistant", Blocks: []domain.Block{{Kind: "toolcall", ToolID: "c1", Name: "read", Args: "{}"}}},
+	}
+	e.running[th.ID] = true
+	e.mu.Unlock()
+
+	if _, err := e.SteerBlocks(context.Background(), th.ID, []BlockInput{{Kind: "text", Text: "转向"}}); err != nil {
+		t.Fatalf("批次内 steer 应受理: %v", err)
+	}
+	e.mu.Lock()
+	if len(thr.Messages) != 2 {
+		n := len(thr.Messages)
+		e.mu.Unlock()
+		t.Fatalf("批次未闭合不得追加 user 消息，实际 %d 条", n)
+	}
+	thr.Messages = append(thr.Messages, domain.Message{Role: "tool", Blocks: []domain.Block{{Kind: "toolresult", ToolID: "c1", Text: "out"}}})
+	e.mu.Unlock()
+
+	e.flushPendingSteer(th.ID)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(thr.Messages) != 4 || thr.Messages[3].Role != "user" {
+		t.Fatalf("批次闭合后应补一条 user 消息，实际 %+v", thr.Messages)
+	}
+	if got := thr.Messages[3].Blocks[0].Text; got != "转向" {
+		t.Fatalf("补落内容应为 steer 文本，实际 %q", got)
+	}
+	if len(e.pendingSteer[th.ID]) != 0 {
+		t.Fatalf("补落后队列应清空，实际 %d 块", len(e.pendingSteer[th.ID]))
+	}
+}
+
+// 取消/重启等终态退出：入队的 steer 必须落盘，不能随内存队列丢失，也不能留到下次发消息复活。
+func TestPendingSteerFlushedOnExit(t *testing.T) {
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	th := e.CreateThread(context.Background(), "终态落盘", []domain.Workspace{{Path: t.TempDir()}})
+	e.mu.Lock()
+	thr := e.threads[th.ID]
+	thr.Messages = []domain.Message{
+		{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "开始"}}},
+		{Role: "assistant", Blocks: []domain.Block{{Kind: "toolcall", ToolID: "c1", Name: "read", Args: "{}"}}},
+	}
+	e.running[th.ID] = true
+	e.mu.Unlock()
+	if _, err := e.SteerBlocks(context.Background(), th.ID, []BlockInput{{Kind: "text", Text: "转向"}}); err != nil {
+		t.Fatalf("批次内 steer 应受理: %v", err)
+	}
+	// 工具被硬停、批次始终未闭合：迭代边界的 flush 应让位，终态收尾必须落盘。
+	e.flushPendingSteer(th.ID)
+	e.mu.Lock()
+	if len(thr.Messages) != 2 {
+		n := len(thr.Messages)
+		e.mu.Unlock()
+		t.Fatalf("批次未闭合时迭代边界不应插 user，实际 %d 条", n)
+	}
+	e.mu.Unlock()
+	e.flushPendingSteerOnExit(th.ID)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(thr.Messages) != 3 || thr.Messages[2].Role != "user" {
+		t.Fatalf("终态应落盘入队的 steer，实际 %+v", thr.Messages)
+	}
+	if got := thr.Messages[2].Blocks[0].Text; got != "转向" {
+		t.Fatalf("终态落盘内容应为 steer 文本，实际 %q", got)
+	}
+	if len(e.pendingSteer[th.ID]) != 0 {
+		t.Fatalf("终态后队列应清空")
+	}
+}
+
+// wakeParent 在父工具批次执行中回报 done：不得插进 call/result 之间，改为入队，批次收口后落盘。
+func TestWakeParentDefersDuringToolBatch(t *testing.T) {
+	e := New(&stubText{text: "ok"}, transport.NewEventBus(), tools.NewRegistry())
+	th := e.CreateThread(context.Background(), "父跑中回报", []domain.Workspace{{Path: t.TempDir()}})
+	e.mu.Lock()
+	p := e.threads[th.ID]
+	p.Messages = []domain.Message{
+		{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "开始"}}},
+		{Role: "assistant", Blocks: []domain.Block{{Kind: "toolcall", ToolID: "c1", Name: "spawn", Args: "{}"}}},
+	}
+	e.running[p.ID] = true
+	e.appendWakeParentLocked(p, "th_kid", "子任务完成")
+	if len(p.Messages) != 2 {
+		n := len(p.Messages)
+		e.mu.Unlock()
+		t.Fatalf("批次中 done 不得直接插进消息流，实际 %d 条", n)
+	}
+	if len(e.pendingSteer[p.ID]) != 1 {
+		e.mu.Unlock()
+		t.Fatalf("批次中 done 应入队，实际 %d 块", len(e.pendingSteer[p.ID]))
+	}
+	p.Messages = append(p.Messages, domain.Message{Role: "tool", Blocks: []domain.Block{{Kind: "toolresult", ToolID: "c1", Text: "out"}}})
+	e.mu.Unlock()
+
+	e.flushPendingSteer(p.ID)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(p.Messages) != 4 || p.Messages[3].Role != "user" || p.Messages[3].Blocks[0].Kind != "done" {
+		t.Fatalf("批次收口后 done 应落成 user 消息，实际 %+v", p.Messages)
+	}
+}
+
+// 空 ID / 同批重复 ID 都不能提前判批次闭合（否则 steer 仍会插进 call/result 之间）。
+func TestHasOpenToolBatchEdgeIDs(t *testing.T) {
+	asst := func(ids ...string) domain.Message {
+		bs := make([]domain.Block, 0, len(ids))
+		for _, id := range ids {
+			bs = append(bs, domain.Block{Kind: "toolcall", ToolID: id, Name: "read"})
+		}
+		return domain.Message{Role: "assistant", Blocks: bs}
+	}
+	res := func(id string) domain.Message {
+		return domain.Message{Role: "tool", Blocks: []domain.Block{{Kind: "toolresult", ToolID: id, Text: "x"}}}
+	}
+	cases := []struct {
+		name string
+		msgs []domain.Message
+		want bool
+	}{
+		{"空 ID call 无结果未闭合", []domain.Message{asst("")}, true},
+		{"空 ID call 被空 ID 结果配对后闭合", []domain.Message{asst(""), res("")}, false},
+		{"重复 ID 只有一条结果仍未闭合", []domain.Message{asst("c1", "c1"), res("c1")}, true},
+		{"重复 ID 等量结果后闭合", []domain.Message{asst("c1", "c1"), res("c1"), res("c1")}, false},
+		{"正常单批闭合", []domain.Message{asst("c1"), res("c1")}, false},
+	}
+	for _, c := range cases {
+		if got := hasOpenToolBatch(c.msgs); got != c.want {
+			t.Errorf("%s: 期望 %v，实际 %v", c.name, c.want, got)
+		}
+	}
+}

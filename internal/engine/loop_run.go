@@ -52,6 +52,8 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 	l.Lock()
 	defer l.Unlock()
 	defer func() {
+		// 终态收尾：批次内入队的 steer/done 直接落盘防丢（取消/重启/失败都走这里）。
+		e.flushPendingSteerOnExit(threadID)
 		e.mu.Lock()
 		delete(e.running, threadID)
 		delete(e.cancels, threadID)
@@ -105,6 +107,8 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			e.finishCancel(threadID)
 			return
 		}
+		// 上一迭代的工具批次已收口：补落批次内延后的 steer，buildReq 才能带上。
+		e.flushPendingSteer(threadID)
 		req := e.buildReq(threadID)
 		if req == nil {
 			slog.Error("runLoop Thread消失", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart))

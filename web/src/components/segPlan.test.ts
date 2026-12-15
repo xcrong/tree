@@ -92,19 +92,24 @@ describe("planSeg", () => {
     expect(keyOf(planSeg(shifted, 0, shifted.length), "group")).toBe(keyOf(planSeg(orig, 1, orig.length), "group"));
   });
 
-  test("真孤儿 toolresult → group tool item（name=tool/output/IsErr 保真）", () => {
+  test("未配对 toolresult → 直接跳过，不伪造 $ tool 卡片", () => {
     const msgs: Message[] = [assistant([text("A")]), toolMsg("nope", "oops", true)];
     const items = planSeg(msgs, 0, msgs.length);
-    expect(kinds(items)).toEqual(["text", "group"]);
-    const g = items[1];
-    if (g.t !== "group") throw new Error("expected group");
-    expect(g.seq).toHaveLength(1);
-    const s = g.seq[0];
-    if (s.t !== "tool") throw new Error("expected tool");
-    expect(s.item.name).toBe("tool");
-    expect(s.item.output).toBe("oops");
-    expect(s.item.isErr).toBe(true);
-    expect(s.item.pending).toBe(false);
+    expect(kinds(items)).toEqual(["text"]);
+    expect(toolItemsOf(items)).toEqual([]);
+  });
+
+  test("空名 toolcall → 跳过不伪造卡片，其配对结果也不展示", () => {
+    const msgs: Message[] = [
+      assistant([blk({ Kind: "toolcall", ToolID: "c1", Name: "", Args: "{}" }), call("c2", "read")]),
+      toolMsg("c1", "bad", true),
+      toolMsg("c2", "ok"),
+    ];
+    const items = planSeg(msgs, 0, msgs.length);
+    const tools = toolItemsOf(items);
+    expect(tools).toHaveLength(1);
+    expect(tools[0].name).toBe("read");
+    expect(tools[0].output).toBe("ok");
   });
 
   test("steer 三明治跨段：段1 配对超时失败结果且 key 稳定，段2 无 tool 项", () => {
@@ -184,11 +189,8 @@ describe("planSeg", () => {
     expect(tools1).toHaveLength(2);
     expect(tools1.every((it) => it.output === "(no result)" && it.pending === true && it.isErr === false)).toBe(true);
     const plan2 = planSeg(msgs, seg2.start + (seg2.userIdx !== null ? 1 : 0), seg2.end);
-    const tools2 = toolItemsOf(plan2);
-    expect(tools2).toHaveLength(1);
-    expect(tools2[0].name).toBe("tool");
-    expect(tools2[0].output).toBe("empty-out");
-    expect(tools2[0].pending).toBe(false);
+    expect(toolItemsOf(plan2)).toEqual([]);
+    expect(plan2).toEqual([]);
   });
 });
 
