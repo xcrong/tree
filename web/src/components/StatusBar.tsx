@@ -7,49 +7,16 @@
 // 无档案的供应商仅一项“id / （默认）”），文案格式 `provider / model`；
 // 当前生效项沿用后端 current 口径（provider 对且 model 对），由 App 传入的 status 回显；
 // 离线时下拉仅占位（“—”），不提供可选手感。
-// 主题三态工具（浅色/深色/跟随系统）留本文件导出：localStorage key tree.theme 持久化，
-// document.documentElement.dataset.theme 切换，无值=跟随系统（tokens 的
-// prefers-color-scheme 回落块接管，无需 JS 监听）；main.tsx 首屏先调 initTheme 防闪，
-// 切换入口在设置弹窗通用区（Settings 只 import 这组函数，首屏路径不动）.
+// 主题三态工具在 utils/theme（main.tsx 首屏 initTheme 防闪，Settings 通用区切换），本文件不再寄居导出；
+// provider/model 组合在 utils/providerCombos，与子线程默认共用同一口径（含回显兜底）.
 
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type MouseEvent as ReactMouseEvent } from "react";
 import type { ContextInfo, GitStatusInfo, ProviderInfo, Status, StatusInfo, ThreadUsage } from "../types";
 import { profileThinkingOptions, thinkingOptionsForModel } from "../thinking";
 import { normalizeUsage } from "../utils/usage";
 import { copyText } from "../utils/clipboard";
+import { buildCombos, findCombo, parseCombo, type Combo } from "../utils/providerCombos";
 import { StatusBlock } from "./PixelBlock";
-import { log } from "../log";
-
-export type ThemeMode = "light" | "dark" | "system";
-
-export const THEME_KEY = "tree.theme";
-
-export function loadTheme(): ThemeMode {
-  try {
-    const raw = localStorage.getItem(THEME_KEY);
-    return raw === "light" || raw === "dark" ? raw : "system";
-  } catch (e) {
-    log.warn("theme.load_failed", "主题读取失败，按跟随系统处理", e);
-    return "system";
-  }
-}
-
-export function applyTheme(mode: ThemeMode): void {
-  const root = document.documentElement;
-  if (mode === "light") root.dataset.theme = "light";
-  else if (mode === "dark") root.dataset.theme = "dark";
-  else delete root.dataset.theme;
-}
-
-/** 首屏调用：读缓存即设 dataset，抢在首帧渲染前，避免浅/深闪烁。 */
-export function initTheme(): void {
-  try {
-    applyTheme(loadTheme());
-  } catch (e) {
-    log.warn("theme.init_failed", "主题初始化失败，保持跟随系统", e);
-    // localStorage 不可用时保持跟随系统
-  }
-}
 
 // 状态栏用量即选中项（Thread/SubThread）元数据 usage（累计值）：空=未产生用量，展示占位“—”。
 export type UsageProp = ThreadUsage | null | undefined;
@@ -554,32 +521,6 @@ export function GitStatus({
   );
 }
 
-// 组合项 value 编码分隔符（U+001F，providerId 与 model 均不可能包含该字符）。
-const SEP = "\u001f";
-
-interface Combo {
-  providerId: string;
-  // null=默认项（选中后不传 model，守后端配置值）；非空=具体模型。
-  model: string | null;
-  label: string;
-  value: string;
-}
-
-// 有效模型列表：当前模型 model 与 modelProfiles[].id 去重合并，model 置首位，空串过滤。
-function effectiveModels(p: ProviderInfo): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  const push = (m?: string) => {
-    if (m && !seen.has(m)) {
-      seen.add(m);
-      out.push(m);
-    }
-  };
-  push(p.model);
-  for (const pr of p.modelProfiles ?? []) push(pr.id);
-  return out;
-}
-
 // dotCls 四值 → 状态方块七态：ok→succeeded／busy→running／err→failed／off→pending
 // （纯映射提模块级，避免每次渲染新建闭包；取值逻辑仍在 StatusBar 内 dotCls 处。）
 function statusForDot(cls: string): Status {
@@ -645,47 +586,14 @@ function StatusBar({
 
   // 组合项：每个供应商 × 其有效模型列表；无模型数据仅一项默认。
   // 依赖=真实输入 providers（后端模型列表）+ 回显键 provider/model（原始量），禁空依赖。
-  const combos = useMemo<Combo[]>(() => {
-    const out: Combo[] = [];
-    for (const p of providers ?? []) {
-      const eff = effectiveModels(p);
-      if (eff.length === 0) {
-        out.push({
-          providerId: p.id,
-          model: null,
-          label: `${p.id} / （默认）`,
-          value: `${p.id}${SEP}`,
-        });
-      } else {
-        for (const m of eff) {
-          out.push({
-            providerId: p.id,
-            model: m,
-            label: `${p.id} / ${m}`,
-            value: `${p.id}${SEP}${m}`,
-          });
-        }
-      }
-    }
-    // 回显兜底：status 指向的组合不在列表里时（如后端新增/旧快照），补一项保证下拉不丢回显。
-    if (
-      statusProviderId &&
-      !out.some((c) => c.providerId === statusProviderId && (c.model ?? "") === statusModel)
-    ) {
-      out.push({
-        providerId: statusProviderId,
-        model: statusModel || null,
-        label: statusModel ? `${statusProviderId} / ${statusModel}` : `${statusProviderId} / （默认）`,
-        value: `${statusProviderId}${SEP}${statusModel}`,
-      });
-    }
-    return out;
-  }, [providers, statusProviderId, statusModel]);
+  // 回显兜底在 buildCombos 内：status 指向的组合不在列表里时补一项保证下拉不丢回显。
+  const combos = useMemo<Combo[]>(
+    () => buildCombos(providers, { providerId: statusProviderId, model: statusModel }),
+    [providers, statusProviderId, statusModel],
+  );
 
   const selectedValue = useMemo(() => {
-    const hit = combos.find(
-      (c) => c.providerId === statusProviderId && (c.model ?? "") === statusModel,
-    );
+    const hit = findCombo(combos, statusProviderId, statusModel);
     return hit ? hit.value : "";
   }, [combos, statusProviderId, statusModel]);
 
@@ -694,9 +602,7 @@ function StatusBar({
     (e: ChangeEvent<HTMLSelectElement>) => {
       const raw = e.target.value;
       if (!raw) return;
-      const idx = raw.indexOf(SEP);
-      const providerId = idx >= 0 ? raw.slice(0, idx) : raw;
-      const model = idx >= 0 ? raw.slice(idx + SEP.length) : "";
+      const { provider: providerId, model } = parseCombo(raw);
       // 默认项 model 为空串：App 侧视为空守后端值，不传 model。
       onChange({ ...status, provider: providerId, model });
     },

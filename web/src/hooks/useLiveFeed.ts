@@ -4,6 +4,7 @@ import { getThread, subscribeEvents } from "../api/client";
 import { isThreadGoneError } from "../components/tailDrafts";
 import { collectSubtreeIds, stripThread, upsertThread } from "../api/threads";
 import { log } from "../log";
+import { asRecord, asString } from "../utils/asRecord";
 import { normalizeUsage } from "../utils/usage";
 import {
   EMPTY_LIVE_BUF,
@@ -16,12 +17,6 @@ import {
 // tool_finished 增量载荷解析（后端 transport.ToolFinishedPayload，经 SSE 下发为小写键）。
 // 合法即 {messages(1-2 条), total}，非法/缺失回 null 调用方回退全量。
 type IncrementalPayload = { messages: Message[]; total: number };
-function asRecord(raw: unknown): Record<string, unknown> {
-  return typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
-}
-function asString(v: unknown): string {
-  return typeof v === "string" ? v : "";
-}
 const BLOCK_KINDS = new Set([
   "text",
   "reasoning",

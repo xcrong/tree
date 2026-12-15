@@ -23,7 +23,7 @@ import type {
   ProviderModelsResult,
   ThreadKind,
 } from "../types";
-import { THEME_KEY, applyTheme, loadTheme, type ThemeMode } from "./StatusBar";
+import { THEME_KEY, applyTheme, loadTheme, type ThemeMode } from "../utils/theme";
 import ProviderCard from "./settings/ProviderCard";
 import ProviderForm from "./settings/ProviderForm";
 import DefaultsSection from "./settings/DefaultsSection";

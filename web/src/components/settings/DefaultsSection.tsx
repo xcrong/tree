@@ -1,62 +1,7 @@
 import type { DefaultsInfo, ProviderInfo, ThreadKind } from "../../types";
 import { THINKING_OPTIONS } from "../../thinking";
+import { buildCombos, comboValue, parseCombo, withComboFallback } from "../../utils/providerCombos";
 import { KINDS } from "./providerUtils";
-
-// 组合 value 编码与底栏一致（U+001F，provider/model 均不可能包含）。
-const SEP = "\u001f";
-
-// 有效模型列表与底栏同口径：当前模型置首 + modelProfiles[] id 去重合并，空串过滤。
-function effectiveModels(p: ProviderInfo): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  const push = (m?: string) => {
-    if (m && !seen.has(m)) {
-      seen.add(m);
-      out.push(m);
-    }
-  };
-  push(p.model);
-  for (const pr of p.modelProfiles ?? []) push(pr.id);
-  return out;
-}
-
-interface Combo {
-  providerId: string;
-  model: string;
-  label: string;
-  value: string;
-}
-
-function buildCombos(providers: ProviderInfo[]): Combo[] {
-  const combos: Combo[] = [];
-  for (const p of providers) {
-    const eff = effectiveModels(p);
-    if (eff.length === 0) {
-      combos.push({
-        providerId: p.id,
-        model: "",
-        label: `${p.id} / （默认）`,
-        value: `${p.id}${SEP}`,
-      });
-    } else {
-      for (const m of eff) {
-        combos.push({
-          providerId: p.id,
-          model: m,
-          label: `${p.id} / ${m}`,
-          value: `${p.id}${SEP}${m}`,
-        });
-      }
-    }
-  }
-  return combos;
-}
-
-function parseCombo(raw: string): { provider: string; model: string } {
-  const idx = raw.indexOf(SEP);
-  if (idx < 0) return { provider: raw, model: "" };
-  return { provider: raw.slice(0, idx), model: raw.slice(idx + SEP.length) };
-}
 
 const KIND_META: Record<ThreadKind, { title: string; desc: string }> = {
   worker: { title: "Worker（执行）", desc: "改代码" },
@@ -84,27 +29,7 @@ export default function DefaultsSection({
   onSave: () => void;
 }) {
   const combos = buildCombos(providers);
-  const comboValue = (provider: string, model: string): string => {
-    if (!provider && !model) return "";
-    const hit = combos.find((c) => c.providerId === provider && c.model === (model ?? ""));
-    if (hit) return hit.value;
-    if (provider) return `${provider}${SEP}${model ?? ""}`;
-    return "";
-  };
-  const comboLabel = (provider: string, model: string): string =>
-    model ? `${provider} / ${model}` : provider ? `${provider} / （默认）` : "";
-  const allOptions = (provider: string, model: string): Combo[] => {
-    const out = [...combos];
-    if (provider && !out.some((c) => c.providerId === provider && c.model === (model ?? ""))) {
-      out.push({
-        providerId: provider,
-        model: model ?? "",
-        label: comboLabel(provider, model ?? ""),
-        value: `${provider}${SEP}${model ?? ""}`,
-      });
-    }
-    return out;
-  };
+  const allOptions = (provider: string, model: string) => withComboFallback(combos, provider, model);
   return (
     <div>
       <h2 className="set-title">子线程默认</h2>
@@ -118,7 +43,7 @@ export default function DefaultsSection({
           {KINDS.map((k) => {
             const kd = defaults.kinds?.[k] ?? { provider: "", model: "" };
             const opts = allOptions(kd.provider || "", kd.model || "");
-            const val = (kd.provider || kd.model) ? comboValue(kd.provider || "", kd.model || "") : "";
+            const val = (kd.provider || kd.model) ? comboValue(combos, kd.provider || "", kd.model || "") : "";
             const meta = KIND_META[k];
             const effort = kd.thinkingEffort ?? "";
             const effortOptions = THINKING_OPTIONS.map((o) => (o.value === "" ? { ...o, label: "跟随父级" } : o));

@@ -59,6 +59,7 @@ import type {
   Workspace,
 } from "../types";
 import { log } from "../log";
+import { asRecord, asString, type RawRecord } from "../utils/asRecord";
 import { normalizeUsage } from "../utils/usage";
 
 const BASE = "";
@@ -78,15 +79,8 @@ function pickEnum<T extends string>(field: string, v: unknown, allow: readonly T
   }
   return fallback;
 }
-// fetch 边界的未类型化 JSON 一律先收成 Record<string, unknown>，
+// fetch 边界的未类型化 JSON 一律先收成 Record<string, unknown>（utils/asRecord 唯一入口），
 // 字段读取靠 typeof 窄化（asString/coerce），禁止 any 透传到展示层类型。
-type RawRecord = Record<string, unknown>;
-function asRecord(raw: unknown): RawRecord {
-  return typeof raw === "object" && raw !== null ? (raw as RawRecord) : {};
-}
-function asString(v: unknown): string {
-  return typeof v === "string" ? v : "";
-}
 function toBlock(raw: unknown): Block {
   const r = asRecord(raw);
   const kind = pickEnum("block.kind", r.kind, ["text", "reasoning", "reasoning_summary", "toolcall", "toolresult", "dispatch", "done", "image", "compact"] as const, "text");

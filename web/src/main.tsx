@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { installGlobalLogHandlers } from "./log";
-import { initTheme } from "./components/StatusBar";
+import { initTheme } from "./utils/theme";
 import "./styles/tokens.css";
 import "./styles.css";
 
