@@ -74,6 +74,12 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		snapS = &cp
 	}
 	e.mu.Unlock()
+	seededLastInput := 0
+	if snapT != nil {
+		seededLastInput = snapT.LastInputTokens
+	} else if snapS != nil {
+		seededLastInput = snapS.LastInputTokens
+	}
 	var prov providers.Provider
 	if snapT != nil {
 		prov, _ = e.resolveBinding(*snapT)
@@ -101,7 +107,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		e.wakeParent(threadID, false, "未配置可用供应商")
 		return
 	}
-	for iter, lastInput, overflowCompacts, contStrikes := 0, 0, 0, 0; ; iter++ {
+	for iter, lastInput, overflowCompacts, contStrikes := 0, seededLastInput, 0, 0; ; iter++ {
 		if ctx.Err() != nil {
 			slog.Warn("runLoop 迭代前已取消", "thread", threadID, "task", taskID, "iter", iter+1, "elapsed", time.Since(loopStart))
 			e.finishCancel(threadID)
@@ -114,10 +120,11 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			slog.Error("runLoop Thread消失", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart))
 			return
 		}
-		// turn 内自触发：usage 真值或本轮估算任一超阈即压。压缩全程同步阻塞本迭代，
+		// turn 内自触发：只认上一轮 usage 真值（首轮由持久化 LastInputTokens 播种，无真值靠溢出 force 兜底）。压缩全程同步阻塞本迭代，
 		// 期间不再并发跑 provider/tool；压完重建请求后才继续本轮任务迭代（续跑）。
 		if compactedReq, ok := e.ensureCompacted(ctx, threadID, taskID, prov, req.Model, req, lastInput, false); ok {
 			req = compactedReq
+			lastInput = 0
 			// 压缩用 WithoutCancel 不中断：若期间被 cancel，压缩完成后直接收尾，
 			// 不再用已取消的 ctx 发 provider/tool（真正的暂停→续跑/停）。
 			if ctx.Err() != nil {
@@ -179,6 +186,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				// 溢出路径与阈值路径共用 ensureCompacted(force)：keep 预算由 compactKeepBudget(threshold) 统一派生
 				//（原固定 10000 改为 ≥20000，见汇报）。
 				if _, ok := e.ensureCompacted(ctx, threadID, taskID, prov, req.Model, req, lastInput, true); ok {
+					lastInput = 0
 					continue
 				}
 				slog.Warn("runLoop 强制压缩失败", "thread", threadID, "task", taskID)
@@ -190,7 +198,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			e.wakeParent(threadID, false, err.Error())
 			return
 		}
-		// usage 真值记一轮：下一迭代的压缩阈值以此为准（估算只补 turn 内爆涨）。
+		// usage 真值记一轮：下一迭代的压缩阈值以此为准（触发只认上一轮 usage 真值，无真值不压）。
 		if lastUsage.InputTokens > 0 {
 			lastInput = lastUsage.InputTokens
 		}

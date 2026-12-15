@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/events"
@@ -21,14 +22,17 @@ import (
 //   - context >= 300k：300k 左右压（控成本/延迟，大 context 不吃满）；
 //   - context 未知/0：按 200k 的 80%（160k）兜底。
 //
-// 触发信号：上轮 usage.InputTokens（真值）>= 阈值即压，或 provider 已报 context 溢出
-// （force=true）。首轮前无真值不压，靠溢出兜底；turn 内爆涨靠下一轮真值触发。
+// 触发只认上一轮 usage 真值（无真值不压，靠溢出 force 兜底；首轮真值由持久化 LastInputTokens 播种）。
 const (
 	compactLargeContext  = 300000
 	compactLargeTrigger  = 300000
 	compactRatio         = 0.8
 	compactDefaultCtx    = 200000
 	compactSummaryBudget = 4000
+	// compactTranscriptBudget 总结输入转录总量上限（token，口径同 estimateTextTokens）：
+	// 逐块封顶之外再设总量闸，防多条消息累加顶穿总结请求的 2 分钟超时。
+	// 按 token 而非 rune 计数：中文 1 rune≈2 token，rune 口径在中文历史上会低估一倍。
+	compactTranscriptBudget = 60_000
 )
 
 // compactThreshold 算触发阈值（token 数）。
@@ -122,12 +126,40 @@ func (e *Engine) contextTokensFor(prov providers.Provider, model string) int {
 	return providers.ContextLimit(prov, model)
 }
 
-// findCompactSplit 找 turn 对齐切点（返回窗口内相对下标，0=不切）：按整 turn 从尾往前累加估算，
-// 落点必须是真实 user 起点且前缀里至少有一条非压缩头块的消息（否则只总结头块自身：条数不减、
-// 反复压缩），并保证配对的 assistant toolcall 与 toolresult 同侧——否则模型窗口会以孤儿 toolresult
-// 开头（UI 旧版显示为 `$ tool`），严格网关也会 400。切点检查基于完整 snap（含 win 前历史），
-// 与 applyCompactLocked 同口径，避免 ID 重复时两侧判断不一致。
-// 最后一个 turn 永远整体保留（压缩不切进当前 turn）；全窗口在预算内或无可切真实 turn 时返回 0。
+// cutAnchorOK 判切点消息作为模型窗口首条之后的首块是否可见：assistant 若只剩 reasoning 类块，
+// 三协议转换会整条丢弃，窗口退化成 user,user 相邻，严格网关会 400，故排除。
+func cutAnchorOK(m domain.Message) bool {
+	if m.Role != "assistant" {
+		return true
+	}
+	for _, b := range m.Blocks {
+		if b.Kind == "text" && strings.TrimSpace(b.Text) != "" {
+			return true
+		}
+		if b.Kind == "toolcall" && b.Name != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// legalCut 判全局下标 s 能否作为压缩切点（工具批次边界）：
+// 非首非尾、非 tool 消息（否则尾部以孤儿 toolresult 开头）、非 compact 头块、配对不跨侧、锚点可见。
+func legalCut(snap []domain.Message, s int) bool {
+	if s <= 0 || s >= len(snap) {
+		return false
+	}
+	if snap[s].Role == "tool" || isCompactOnly(snap[s]) {
+		return false
+	}
+	return callResultSplit(snap, s) && cutAnchorOK(snap[s])
+}
+
+// findCompactSplit 找压缩切点（返回窗口内相对下标，0=不切）：切点必须落在工具批次边界
+// （不切开 call/result、尾部首条不得为 tool/compact 头块、锚点可见），且前缀里至少有一条
+// 非压缩头块的消息（否则只总结头块自身：条数不减、反复压缩）。切点检查基于完整 snap
+// （含 win 前历史），与 applyCompactLocked 同口径（legalCut），避免两侧判断不一致。
+// 末段超预算时只保留最后一个合法切点，保证每次压缩都有进展；全窗口在预算内时返回 0。
 func findCompactSplit(snap []domain.Message, win, keepBudget int) int {
 	msgs := snap[win:]
 	if estimateThreadMsgs(msgs) <= keepBudget {
@@ -139,7 +171,7 @@ func findCompactSplit(snap []domain.Message, win, keepBudget int) int {
 		if isCompactOnly(msgs[i]) {
 			continue
 		}
-		if msgs[i].Role == "user" && realBefore && callResultSplit(snap, win+i) {
+		if realBefore && legalCut(snap, win+i) {
 			starts = append(starts, i)
 		}
 		realBefore = true
@@ -190,8 +222,62 @@ func callResultSplit(msgs []domain.Message, s int) bool {
 	return true
 }
 
-// renderCompactTranscript 把待压缩前缀渲染成总结输入：逐块截断防单条巨输出撑爆总结请求。
+// renderCompactTranscript 把待压缩前缀渲染成总结输入：逐块封顶防单条巨输出撑爆总结请求，
+// 再以总量闸兜底（compactTranscriptBudget）：依次降低封顶取首个达标结果；最小封顶仍超预算时
+// 保留第一条消息（用户目标）+ omitted 标记 + 从最新端取能装下的后缀（按消息边界切，不切断块）。
 func renderCompactTranscript(msgs []domain.Message) string {
+	for _, capRunes := range []int{4000, 2000, 1000, 500, 200} {
+		if out := renderCompactTranscriptWithCap(msgs, capRunes); estimateTextTokens(out) <= compactTranscriptBudget {
+			return out
+		}
+	}
+	if len(msgs) == 0 {
+		return ""
+	}
+	first := renderCompactTranscriptWithCap(msgs[:1], 200)
+	firstLen := estimateTextTokens(first)
+	suffixStart := len(msgs)
+	suffixLen := 0
+	var suffixRev []string
+	for i := len(msgs) - 1; i >= 1; i-- {
+		part := renderCompactTranscriptWithCap(msgs[i:i+1], 200)
+		partLen := estimateTextTokens(part)
+		omitted := i - 1
+		markerLen := estimateTextTokens(fmt.Sprintf("[...omitted %d earlier messages...]\n", omitted))
+		if firstLen+markerLen+suffixLen+partLen > compactTranscriptBudget {
+			break
+		}
+		suffixRev = append(suffixRev, part)
+		suffixLen += partLen
+		suffixStart = i
+	}
+	var sb strings.Builder
+	sb.WriteString(first)
+	if omitted := suffixStart - 1; omitted > 0 {
+		sb.WriteString(fmt.Sprintf("[...omitted %d earlier messages...]\n", omitted))
+	}
+	for i := len(suffixRev) - 1; i >= 0; i-- {
+		sb.WriteString(suffixRev[i])
+	}
+	out := sb.String()
+	if estimateTextTokens(out) > compactTranscriptBudget {
+		// 仅第一条消息渲染本身就超预算时走到这里：按 rune 二分截断，保总量闸硬上限。
+		lo, hi := 0, utf8.RuneCountInString(out)
+		for lo < hi {
+			mid := (lo + hi + 1) / 2
+			if estimateTextTokens(textutil.HeadRunes(out, mid)) <= compactTranscriptBudget {
+				lo = mid
+			} else {
+				hi = mid - 1
+			}
+		}
+		return textutil.HeadRunes(out, lo)
+	}
+	return out
+}
+
+// renderCompactTranscriptWithCap 以 per-block 封顶 capRunes 渲染（toolcall Args 取半额，与旧 4000/2000 配比一致）。
+func renderCompactTranscriptWithCap(msgs []domain.Message, capRunes int) string {
 	var sb strings.Builder
 	for _, m := range msgs {
 		sb.WriteString("[" + m.Role + "]\n")
@@ -203,18 +289,18 @@ func renderCompactTranscript(msgs []domain.Message) string {
 					sb.WriteString(fmt.Sprintf("[Prior snapshot: first %d messages archived]\n", b.Compact.Before))
 					continue
 				}
-				t := truncCompactText(b.Text)
+				t := truncCompactText(b.Text, capRunes)
 				sb.WriteString("[Prior summary]\n")
 				sb.WriteString(t)
 				sb.WriteString("\n")
 			case "text", "dispatch", "done":
-				t := truncCompactText(b.Text)
+				t := truncCompactText(b.Text, capRunes)
 				sb.WriteString(t)
 				sb.WriteString("\n")
 			case "toolcall":
-				sb.WriteString(fmt.Sprintf("Called %s %s\n", b.Name, truncRunes(b.Args, 2000)))
+				sb.WriteString(fmt.Sprintf("Called %s %s\n", b.Name, truncRunes(b.Args, capRunes/2)))
 			case "toolresult":
-				t := truncCompactText(b.Text)
+				t := truncCompactText(b.Text, capRunes)
 				if b.IsErr {
 					sb.WriteString("[Tool error] ")
 				} else {
@@ -226,7 +312,7 @@ func renderCompactTranscript(msgs []domain.Message) string {
 				sb.WriteString("[Image attachment omitted]\n")
 			default:
 				if strings.TrimSpace(b.Text) != "" {
-					sb.WriteString(b.Text)
+					sb.WriteString(truncCompactText(b.Text, capRunes))
 					sb.WriteString("\n")
 				}
 			}
@@ -235,10 +321,10 @@ func renderCompactTranscript(msgs []domain.Message) string {
 	return sb.String()
 }
 
-// truncCompactText 截 4000 rune 并加截断后缀（renderCompactTranscript 三处共用）。
-func truncCompactText(s string) string {
-	if len([]rune(s)) > 4000 {
-		return textutil.HeadRunes(s, 4000) + "\n[...truncated...]"
+// truncCompactText 按 capRunes 截断并加截断后缀（renderCompactTranscriptWithCap 共用）。
+func truncCompactText(s string, capRunes int) string {
+	if utf8.RuneCountInString(s) > capRunes {
+		return textutil.HeadRunes(s, capRunes) + "\n[...truncated...]"
 	}
 	return s
 }
@@ -281,10 +367,10 @@ func contextWindowStart(msgs []domain.Message) int {
 // 返回 (before, after)：模型窗口压缩前后条数（与头块 Compact.Before/After 同口径）；
 // 失败按旧口径回值——归档 (len(snap), len(snap))、不存在 (len(snap), 0)、重写失败 (before, 0)，错误文案与旧两段逐字一致。
 func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, insert int, head domain.Message) (int, int, error) {
-	// 切点必须是 turn 起点（user）且不切开工具批次：否则头块 + 尾部会让模型窗口以 assistant/tool 开头，
-	// 出现无主结果块。切分算法已保证，这里做最后一道硬校验，坏了宁可报错也不落盘。
-	if insert <= 0 || insert >= len(snap) || snap[insert].Role != "user" || !callResultSplit(snap, insert) {
-		return len(snap), 0, fmt.Errorf("压缩切分点不在 turn 边界（insert=%d）", insert)
+	// 切点必须落在工具批次边界（legalCut，与 findCompactSplit 同一谓词）：尾部首条不得为
+	// tool/compact 头块、配对不跨侧、锚点可见。切分算法已保证，这里做最后一道硬校验，坏了宁可报错也不落盘。
+	if insert <= 0 || insert >= len(snap) || !legalCut(snap, insert) {
+		return len(snap), 0, fmt.Errorf("压缩切分点不在工具批次边界（insert=%d）", insert)
 	}
 	h, ok := e.convLocked(threadID)
 	if !ok {
@@ -433,7 +519,7 @@ func (e *Engine) rewriteMessagesLocked(id string, msgs []domain.Message) error {
 	return nil
 }
 
-// ensureCompacted turn 内自触发：usage 真值或估算任一超阈即压，压完重建请求。
+// ensureCompacted turn 内自触发：只认上一轮 usage 真值（无真值不压，靠溢出 force 兜底；首轮真值由持久化 LastInputTokens 播种），压完重建请求。
 // force=true 跳过阈值门槛（provider 已报 context 溢出时用），与阈值路径共用同一 keep 预算来源。
 // 返回新请求（未压则回原 req）与是否压缩。压缩全程同步阻塞本迭代（暂停任务推进），
 // 压完才重建请求交回 loop 续跑；失败只 warn 并返回原请求。
