@@ -167,6 +167,7 @@ export function isLiveDuplicateOfHistory(thread: Thread | undefined, live: LiveB
 export default function BlockStream({
   thread,
   parentThread,
+  subSummary,
   childSubThreads,
   switching = false,
   onOpenThread,
@@ -180,6 +181,8 @@ export default function BlockStream({
   thread: Thread | undefined;
   /** SubThread 的父 Thread：有值时流尾出「回到父 Thread」快捷入口（阅读落点在底部）；顶层 Thread 恒 undefined。 */
   parentThread?: Thread;
+  /** 当前 Thread 的直属子任务汇总（App 按 threads 列表算好传入）：running+failed>0 时标题区下方出一行。 */
+  subSummary?: { running: number; failed: number } | null;
   childSubThreads: Thread[];
   /** 切入本 Thread的补拉在途（App handleSelectThread）：底部放加载动画，拉到即收。 */
   switching?: boolean;
@@ -281,7 +284,11 @@ export default function BlockStream({
   const handleJump = useCallback(
     (id: string) => {
       setActiveSnap({ tid: thread?.id ?? "", id });
-      document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      // reduced-motion 时不做平滑滚动，跳目标即瞬时定位。
+      const behavior: ScrollBehavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "auto"
+        : "smooth";
+      document.getElementById(id)?.scrollIntoView({ behavior, block: "start" });
     },
     [thread?.id],
   );
@@ -303,7 +310,23 @@ export default function BlockStream({
   return (
     <div className="stream-with-nav" ref={wrapRef}>
       <div className="stream doc">
+        {/* 回父常驻小入口置标题区：流尾同款入口保留（出口须在读完处），这里补阅读起点一步可达。 */}
+        {parentThread && (
+          <button
+            type="button"
+            className="parent-thread-back parent-thread-back-top"
+            onClick={() => onOpenThread(parentThread.id)}
+            title={`回到父 Thread${parentThread.title ? `：${parentThread.title}` : `（${parentThread.id}）`}`}
+          >
+            ← 父 Thread
+          </button>
+        )}
         <h1 className="stream-title">{thread.title || thread.id}</h1>
+        {subSummary && subSummary.running + subSummary.failed > 0 && (
+          <div className="sub-summary">
+            子任务 运行中 {subSummary.running} · 失败 {subSummary.failed}
+          </div>
+        )}
         <ThreadHistory thread={thread} childrenById={childrenById} onOpenThread={onOpenThread} />
         {showLive && (
           <LiveMarkdown key={liveKey(thread.id)} live={live} />
