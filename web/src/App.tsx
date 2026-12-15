@@ -924,8 +924,6 @@ export default function App() {
   const handleStatusBarStop = useCallback(() => { void handleStop(); }, [handleStop]);
 
   const live = selectedThreadId ? (liveMap[selectedThreadId] ?? EMPTY_LIVE_BUF) : EMPTY_LIVE_BUF;
-  // 转向口径与 handleSend 内 isSteer 同源：当前选中 Thread running 才走 steer、底栏钮才转「转向发送」。
-  const isSteer = selected?.status === "running";
   // 主视图分支：默认只 Thread；没有动态 Tab 时不渲染改动/终端任何内容区。
   const showDiff = activeTab === "diff" && branches.length > 0;
   const showThread = activeTab === "thread";
@@ -1108,7 +1106,6 @@ export default function App() {
                 onOpenThread={handleSelectThread}
                 onSend={handleSend}
                 sending={sending}
-                isSteer={isSteer}
                 live={live}
                 autoFocusThread={pendingFocusThreadId !== null && pendingFocusThreadId === selectedThreadId}
                 onAutoFocused={handleFocusConsumed}

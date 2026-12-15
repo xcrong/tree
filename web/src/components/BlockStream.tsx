@@ -174,7 +174,6 @@ export default function BlockStream({
   onOpenThread,
   onSend,
   sending,
-  isSteer = false,
   live = EMPTY_LIVE_BUF,
   autoFocusThread = false,
   onAutoFocused,
@@ -190,8 +189,6 @@ export default function BlockStream({
   onOpenThread: (id: string) => void;
   onSend: (blocks: PromptBlock[]) => Promise<boolean>;
   sending: boolean;
-  /** 当前 Thread running（App 以 selected.status 判定，与 handleSend 转向同口径）：只透传 TailInput.isSteer 切换发送钮文案。 */
-  isSteer?: boolean;
   live?: LiveBuf;
   /** 移动端侧栏新建后聚焦输入：true 时 TailInput 挂载即 focus，聚焦完回调消费。 */
   autoFocusThread?: boolean;
@@ -356,7 +353,7 @@ export default function BlockStream({
         )}
         {/* Branch Branch 无 loop 不显示输入；此处 thread 恒为非 Branch（Thread/SubThread），故恒显示。 */}
         {/* 后端草稿兜底刷新/重启：key 跟 thread 走，切 Thread 重挂装内存或后端草稿。 */}
-        <TailInput key={tailKey(thread.id)} threadId={thread.id} sending={sending} isSteer={isSteer} onSend={onSend} initialDraft={thread.draft} autoFocus={autoFocusThread} onAutoFocused={onAutoFocused} />
+        <TailInput key={tailKey(thread.id)} threadId={thread.id} sending={sending} onSend={onSend} initialDraft={thread.draft} autoFocus={autoFocusThread} onAutoFocused={onAutoFocused} />
       </div>
       <MessageNav items={navItems} activeId={activeId} onJump={handleJump} />
     </div>

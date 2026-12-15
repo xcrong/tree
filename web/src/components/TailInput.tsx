@@ -42,7 +42,6 @@ const COMPACT_SUBCOMMANDS: CommandInfo[] = [
 export default function TailInput({
   threadId,
   sending,
-  isSteer = false,
   onSend,
   initialDraft,
   autoFocus = false,
@@ -50,8 +49,6 @@ export default function TailInput({
 }: {
   threadId: string;
   sending: boolean;
-  /** 父层 Thread 正 running（App handleSend 的 isSteer 同口径）：发送钮文案转「转向发送」。sending 只是飞行短闸，不可代判。 */
-  isSteer?: boolean;
   onSend: (blocks: PromptBlock[]) => Promise<boolean>;
   initialDraft?: Record<string, unknown> | null;
   /** 移动端新建后聚焦：true 时编辑器就绪即 focus 到末尾，聚焦完回调消费。 */
@@ -147,31 +144,10 @@ export default function TailInput({
   const [slashIdx, setSlashIdx] = useState(0);
   // 鼠标悬停项：浮条显示完整 /name — description；只在离开菜单时清空，项间移动直接换内容不闪。
   const [slashHover, setSlashHover] = useState<number | null>(null);
-  // 空文档显 placeholder；canSend 按 submit 组块口径（上传中禁发），供发送钮 disabled（onUpdate 里算）。
+  // 空文档显 placeholder（onUpdate 里算；swapDoc 装回静默不发 update，装回后须显式 recompute 一次）。
   const [isEmptyDoc, setIsEmptyDoc] = useState(true);
-  const [canSend, setCanSend] = useState(false);
-  // swapDoc 静默换文档不发 update 事件（updateState 主路径/setContent emitUpdate:false），
-  // 故装回后须显式 recompute 一次，否则发送钮/placeholder 陈旧到下次击键。
   const recompute = useCallback((doc: Doc | undefined) => {
-    if (!doc) {
-      setIsEmptyDoc(true);
-      setCanSend(false);
-      return;
-    }
-    // 与 submit 组块同规：空段落丢弃、任一图 uploading 整单禁发、无 attId 图不计入可发。
-    let sendable = false;
-    let uploading = false;
-    for (const n of Array.isArray(doc.content) ? doc.content : []) {
-      if (n.type === "paragraph") {
-        if (paragraphText(n) !== "") sendable = true;
-      } else if (n.type === "image") {
-        const a = n.attrs ?? {};
-        if (a.uploading) uploading = true;
-        else if (typeof a.attId === "string" && a.attId !== "") sendable = true;
-      }
-    }
-    setIsEmptyDoc(!hasBlocks(doc));
-    setCanSend(sendable && !uploading);
+    setIsEmptyDoc(!doc || !hasBlocks(doc));
   }, []);
   // 面板默认锚在编辑行上方；上方放不下且下方空间更大时翻转到编辑行下方（.is-below），
   // 菜单限高也按所在侧可用空间算，避免被 .scroll 上/下沿裁剪。量测在下方 placement effect。
@@ -718,14 +694,6 @@ export default function TailInput({
     editor.commands.focus("end");
   };
 
-  // 发送钮与 ⌘↵ 共用同一 submit 函数（⌘↵ 经 submitRef 调用），不复制组块/清稿逻辑。
-  // 斜杠菜单开着时先关菜单再发编辑器原文：补全再发会先改字面、可能误触 /new /compact。
-  const handleSendClick = (e: MouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    if (slashOpen) setSlashOpen(false);
-    void submit();
-  };
-
   // 悬浮条取当前 hover 项的完整描述；行内 ghost 已改由 ProseMirror widget 贴光标渲染。
   const hoverCmd = slashHover !== null ? filteredCmds[slashHover] : undefined;
 
@@ -845,16 +813,6 @@ export default function TailInput({
             </div>
           )}
         </div>
-        <button
-          type="button"
-          className="btn-primary tail-send"
-          disabled={!canSend || sending}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={handleSendClick}
-          title={isSteer ? "转向发送 (⌘/Ctrl+Enter)" : "发送 (⌘/Ctrl+Enter)"}
-        >
-          {isSteer ? "转向发送" : "发送"}
-        </button>
       </div>
     </TailImageCtx.Provider>
   );

@@ -337,9 +337,6 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .tail-input .tiptap p, .tail-input .tail-editor p { margin: var(--tree-space-1) 0; }
 .tail-input .ProseMirror:focus { outline: none; }
 .tail-input { position: relative; }
-/* 发送钮与编辑器同行右对齐：容器转横向 flex（不改 DOM），编辑槽吃满剩余宽度、钮 margin-left:auto 推到首行右侧 */
-.tail-input { display: flex; align-items: flex-start; }
-.tail-send { margin-left: auto; flex-shrink: 0; }
 /* 空态占位铺在编辑器文字起始位：top = .tiptap padding-top(.tail-input .tiptap 的 var(--tree-space-1)) + 首行 p margin-top(var(--tree-space-1))；left 与编辑器 padding-left(0) 对齐；字色走达标 dim（pointer-events:none 已内联） */
 .tail-placeholder { position: absolute; top: calc(var(--tree-space-1) + var(--tree-space-1)); left: 0; font-size: var(--tree-font-sm); line-height: 1.7; color: var(--tree-text-dim); }
 .slash-popover { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 6px; z-index: 20; pointer-events: none; }
@@ -352,7 +349,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .slash-item code { font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); }
 .slash-item .slash-desc { color: var(--tree-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slash-item.is-active { background: var(--tree-accent-soft-bg); }
-.tail-editor-slot { position: relative; flex: 1; min-width: 0; }
+.tail-editor-slot { position: relative; }
 /* 行内 ghost：ProseMirror widget 挂在 selection.head 后，灰字提示首项剩余后缀 + 说明缩写。
  * inline + pointer-events:none + user-select:none，不占行、不遮点击、不抢焦点。 */
 .slash-inline-ghost { display: inline; color: var(--tree-text-dim); font-size: var(--tree-font-sm); line-height: inherit; pointer-events: none; user-select: none; white-space: nowrap; }
