@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties } from "react";
 import Sidebar, { clampSidebarWidth } from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
 import MainTabs from "./components/MainTabs";
@@ -31,7 +31,8 @@ import { Icon } from "./components/icons";
 import { showToast } from "./utils/toast";
 import type { SettingsCloseGuard, SettingsTab } from "./components/Settings";
 import { useLiveFeed } from "./hooks/useLiveFeed";
-import { useAppPersistence } from "./hooks/useAppPersistence";
+import { threadIdFromHash, useAppPersistence } from "./hooks/useAppPersistence";
+import { buildCombos, comboValue, parseCombo } from "./utils/providerCombos";
 import { useAppStartup } from "./hooks/useAppStartup";
 import { useGitContextPolling } from "./hooks/useGitContextPolling";
 import { usePanelFocus } from "./hooks/usePanelFocus";
@@ -99,7 +100,11 @@ export default function App() {
   const [rightPanelWidth, setRightPanelWidth] = useState(() => clampRightPanelWidth(Number(loadStored(RIGHT_PANEL_WIDTH_KEY))));
   // 各 Thread的 Tab 记忆（列表 + 选中项）：切选中即恢复该 Thread的一套，改 Tab 只写当前 Thread一项。
   const [tabsByThread, setTabsByThread] = useState<Record<string, ThreadTabs>>(() => loadTabsByThread());
-  const [selectedThreadId, setSelectedThreadId] = useState(() => loadStored(SEL_THREAD_KEY));
+  // 选中初值：落地 hash 优先于 localStorage（分享链接直达）；useAppStartup 启动恢复只认
+  // localStorage、会在摘要到达后覆写此处初值，故 ready 后须按当前 hash 纠正一次（见下方恢复 effect）。
+  const [selectedThreadId, setSelectedThreadId] = useState(
+    () => threadIdFromHash(window.location.hash) || loadStored(SEL_THREAD_KEY),
+  );
   // 移动端侧栏新建后的输入聚焦：只记刚建出的 thread id，TailInput 聚焦一次即消费清掉；
   // 桌面端不设值，保持原行为；切 Thread回看旧 thread 不会再抢焦点。
   const [pendingFocusThreadId, setPendingFocusThreadId] = useState<string | null>(null);
@@ -198,6 +203,12 @@ export default function App() {
   // 软件更新小红点：启动空闲调一次 fetchVersion（失败静默不打扰），
   // 有更新时在设置齿轮上打点；进设置页再按需 force 刷新（见 UpdateSection）。
   const [hasUpdate, setHasUpdate] = useState(false);
+  // hash 同步的跨 hook 协调 ref：ready 镜像由 useAppStartup 之后的 effect 写（本 hook 的
+  // effect 在同 commit 先跑，ready 当帧仍按启动中口径）；apply 标记由 hash 读侧置位、
+  // useAppPersistence 写侧消费。hashRestoredRef 保证落地 hash 只在 ready 后纠正一次。
+  const startupReadyRef = useRef(false);
+  const hashApplyRef = useRef(false);
+  const hashRestoredRef = useRef(false);
   useAppPersistence({
     openBranchIds,
     sidebarOpen,
@@ -205,6 +216,9 @@ export default function App() {
     rightPanelWidth,
     tabsByThread,
     selectedThreadId,
+    setSelectedThreadId,
+    startupReadyRef,
+    hashApplyRef,
   });
 
   // 删 Thread 清 tabs 单点：本地删除与 SSE 删除（useLiveFeed onThreadGone）共用，只摘 drop 集，
@@ -299,6 +313,46 @@ export default function App() {
     loadedRef,
   });
 
+  // ready 镜像（写给 useAppPersistence 的启动中守卫）：effect 声明在 persistence 之后，
+  // 同 commit 里 persistence 的 effect 先读旧值、随后本 effect 才翻转，ready 当帧的选中
+  // 变化继续走启动中口径（保落地 hash / replace 对齐），绝不在此帧 pushState 添历史条目。
+  useEffect(() => {
+    startupReadyRef.current = startupState === "ready";
+  }, [startupState]);
+  // 落地 hash 纠正（只一次）：useAppStartup 的恢复只认 localStorage，已可能把选中覆写成
+  // 存档 Thread 或首个 Thread；ready 当帧读当前 hash——命中已加载摘要才切过去（与初值同
+  // 口径的 hash 优先），未命中（不存在/摘要未加载）降级空态并 replace 掉坏 hash，等后续
+  // 校验 effect 不再重复处理。置标记前先比对选中，保证标记必被写侧消费、不残留误判。
+  useEffect(() => {
+    if (startupState !== "ready" || hashRestoredRef.current) return;
+    hashRestoredRef.current = true;
+    const hashId = threadIdFromHash(window.location.hash);
+    if (!hashId) return;
+    if (threadsRef.current.some((t) => t.id === hashId)) {
+      if (hashId !== selectedRef.current) {
+        hashApplyRef.current = true;
+        setSelectedThreadId(hashId);
+      }
+      return;
+    }
+    if (selectedRef.current !== "") {
+      hashApplyRef.current = true;
+      setSelectedThreadId("");
+    } else {
+      // 选中已空（含启动回落空库）：状态不变不会触发写侧 effect，直接 replace 坏 hash。
+      window.history.replaceState(null, "", "#/");
+    }
+  }, [startupState]);
+  // hash 失效兜底：ready 且摘要已到齐后，选中项不在已加载并集（hash 指向不存在 Thread、
+  // 或其 Branch 未展开摘要未加载）即降级空态选择，不白屏；清选走 apply 标记让写侧 replace，
+  // 不 push 历史。正常点选/新建/删除回落的选中恒在并集内，不误清。
+  useEffect(() => {
+    if (startupState !== "ready" || !selectedThreadId) return;
+    if (threads.some((t) => t.id === selectedThreadId)) return;
+    hashApplyRef.current = true;
+    setSelectedThreadId("");
+  }, [startupState, threads, selectedThreadId]);
+
   const { active: activeThreads, archived: archivedThreads } = useMemo(
     () => partitionArchived(threads),
     [threads],
@@ -371,6 +425,16 @@ export default function App() {
   const status: StatusInfo = useMemo(
     () => ({ ...derivedSelection, backend: backendText }),
     [derivedSelection, backendText],
+  );
+  // 移动端顶栏模型下拉的组合（与底栏 StatusBar 同源同口径：buildCombos 带回显兜底，
+  // comboValue 取当前值，命不中现拼 value）；只放模型主下拉，思考强度仍只在桌面底栏。
+  const mobileCombos = useMemo(
+    () => buildCombos(providers, { providerId: status.provider, model: status.model }),
+    [providers, status.provider, status.model],
+  );
+  const mobileComboValue = useMemo(
+    () => comboValue(mobileCombos, status.provider, status.model ?? ""),
+    [mobileCombos, status.provider, status.model],
   );
 
   // 选 Thread：回父居中武装（内注）+ 切选中 + touch LRU，补拉/清幽灵/开关切换指示由驻留保障 effect 统一接管。
@@ -703,6 +767,16 @@ export default function App() {
     },
     [switchMainModel],
   );
+  // 移动端顶栏模型下拉：与底栏同一落字通道（handleStatusChange）；思考强度沿用 status 现值透传。
+  const handleMobileModelChange = useCallback(
+    (e: ChangeEvent<HTMLSelectElement>) => {
+      const raw = e.target.value;
+      if (!raw) return;
+      const { provider: providerId, model } = parseCombo(raw);
+      handleStatusChange({ ...status, provider: providerId, model });
+    },
+    [handleStatusChange, status],
+  );
   // 设置页模型点击与底栏右下角同口径：同一三步链（切快照+改当前 Thread 显式），
   // 思考强度沿用当前选择；当前选中组合由 Settings 的 currentSelection 禁点同项。
   const handleSettingsSwitchModel = useCallback(
@@ -953,6 +1027,29 @@ export default function App() {
             <Icon name="panel-left" /> Thread
           </button>
           <span className="mobile-topbar-title">{selected?.title || "tree"}</span>
+          {/* ≤768px 底栏 .status-right 整段隐藏，故顶栏标题旁补紧凑模型下拉（仅模型主项）；
+              本容器桌面 display:none，className=mobile-model-select 留给 styles 包补尺寸规则，
+              可见性不依赖该规则、也不依赖改 .status-right 的隐藏规则。禁用口径与底栏一致：
+              无供应商（!live）或 SubThread 选中时禁用，直达行仍是下方 .sub-disabled-hint。 */}
+          <select
+            className="mobile-model-select"
+            value={mobileComboValue}
+            onChange={handleMobileModelChange}
+            disabled={providers.length === 0 || isSubSelected}
+            aria-label="供应商 / 模型"
+            title={isSubSelected ? "SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread" : "供应商 / 模型（主模型，SubThread 在设置的「子线程默认」配）"}
+          >
+            {(providers.length === 0 || mobileComboValue === "") && (
+              <option key="" value="">
+                —
+              </option>
+            )}
+            {mobileCombos.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </select>
         </div>
         {branches.length > 0 && (
           <MainTabs
