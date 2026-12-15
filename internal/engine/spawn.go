@@ -366,6 +366,8 @@ func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
 	}
 	e.mu.Unlock()
 
+	// 子回报全文过长时同样落父 Thread 的 tool-outputs，父上下文只收预览 + 路径。
+	summaryOrErr = e.trimToolOutput(parentID, "wake-"+childID, "spawn", summaryOrErr, false)
 	var wake string
 	if success {
 		wake = prompt.BuildWakeCompleted(childID, childTitle, summaryOrErr)

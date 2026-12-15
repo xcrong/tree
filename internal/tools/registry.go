@@ -31,14 +31,14 @@ func NewRegistry() *Registry {
 	r := &Registry{tools: map[string]ToolDef{}}
 	r.Register(ToolDef{
 		Name:        "read",
-		Description: "Read a file (read-only): paged by lines by default, use offset/limit for large files. Relative paths anchor to the Workspace root; cross-repo must use explicit paths; read before editing",
+		Description: "Read a file (read-only): paged by lines (default 2000, max 5000, 64KB cap), offset is 1-based like an editor. Relative paths anchor to the Workspace root; cross-repo must use explicit paths; read before editing. When output is truncated, the result includes the next offset to use.",
 		ReadOnly:    true,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
 				"path":   map[string]any{"type": "string", "description": "File path; relative paths anchor to the writable Workspace"},
-				"offset": map[string]any{"type": "integer", "description": "Start line (0-based), default 0", "default": 0},
+				"offset": map[string]any{"type": "integer", "description": "Start line (1-based), default 1", "default": 1},
 				"limit":  map[string]any{"type": "integer", "description": "Lines to read, default 2000, max 5000", "default": 2000},
 			},
 			"required": []string{"path"},
@@ -46,7 +46,7 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "list",
-		Description: "List a directory (read-only): directory names carry a trailing /, one per line. Defaults to the Workspace root; relative paths anchor to the Workspace root",
+		Description: "List a directory (read-only): directory names carry a trailing /, one per line. Defaults to the Workspace root; relative paths anchor to the Workspace root. Capped at 500 entries with a truncation notice.",
 		ReadOnly:    true,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -88,7 +88,7 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "exec",
-		Description: "Run shell command(s): single string, or array of commands run serially in the same cwd (each in its own shell; cd does not persist between array items, use cwd instead). Per-command timeout via timeout seconds (default 60, max 300). For slow commands (builds, tests, downloads), pass a larger timeout explicitly (up to 300). No background daemons (&/nohup/serve): survivors are killed after each command, use the terminal for long-running processes. Prefer read/list/grep for reading files; use exec only when a command or test must run",
+		Description: "Run shell command(s): single string, or array of commands run serially in the same cwd (each in its own shell; cd does not persist between array items, use cwd instead). Per-command timeout via timeout seconds (default 60, max 300). For slow commands (builds, tests, downloads), pass a larger timeout explicitly (up to 300). No background daemons (&/nohup/serve): survivors are killed after each command, use the terminal for long-running processes. Output is capped at 2000 lines / 64KB (last lines kept); when truncated, the full output is saved to a file and its path is included in the result for read with offset/limit. Prefer read/list/grep for reading files; use exec only when a command or test must run",
 		ReadOnly:    false,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -124,7 +124,7 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "grep",
-		Description: "Search file contents by regex (read-only), returning path:line:text, skipping .git/node_modules/binaries. Locate with grep first, then inspect with read; defaults to the Workspace root, relative paths anchor to the Workspace root",
+		Description: "Search file contents by regex (read-only), returning path:line:text, skipping .git/node_modules/binaries. Default 50 matches (max 200); match lines longer than 500 chars are clipped with a notice. Locate with grep first, then inspect with read; defaults to the Workspace root, relative paths anchor to the Workspace root",
 		ReadOnly:    true,
 		Parameters: map[string]any{
 			"type":                 "object",

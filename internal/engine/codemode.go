@@ -26,8 +26,8 @@ import (
 var codemodeTimeout = 60 * time.Second
 
 const (
-	codemodeMaxOutputBytes = 512 << 10
-	codemodeMaxOutputItems = 2000
+	codemodeMaxOutputBytes = tools.ToolOutputMaxBytes
+	codemodeMaxOutputItems = tools.ToolOutputMaxLines
 	// store 上限防单脚本把跨调用仓库写成无界内存/磁盘：单值与全量同时设顶，
 	// 超限以 RangeError 抛回 JS 让脚本自己降级，而不是静默截断坏数据。
 	codemodeStoreMaxValueBytes = 256 << 10
@@ -58,34 +58,52 @@ type codemodeTimedOut struct{}
 type codemodeCollector struct {
 	parts     []string
 	bytes     int
+	lines     int
 	truncated bool
 	// toolResults backs the silent-script fallback (bare await aggregate),
 	// capped separately so discarded reads cannot grow memory without bound.
 	toolResults []string
 	toolBytes   int
+	toolLines   int
 	toolCapped  bool
-	// spillDir/spill/spillPath/spillOff/spillDone 组成截断落盘状态：
-	// spillDir 为空时落系统临时目录，非空时优先用 storeDir/codemode 子目录；
+	// spillDir/spillName/spill/spillPath/spillOff/spillDone 组成截断落盘状态：
+	// spillDir 为 Thread 的 tool-outputs 目录（ctx 注入），为空时落系统临时目录；
 	// spillOff 表示建文件失败后停试（结果仍回截断文本，不因落盘失败炸片段）。
-	spillDir  string
-	spill     *os.File
-	spillPath string
-	spillOff  bool
-	spillDone bool
+	spillDir    string
+	spillName   string
+	spill       *os.File
+	spillPath   string
+	spillBytes  int64
+	spillOff    bool
+	spillCapped bool
+	spillDone   bool
 }
 
-func newCodemodeCollector(storeDir string) *codemodeCollector {
-	c := &codemodeCollector{}
-	if storeDir != "" {
-		c.spillDir = filepath.Join(storeDir, "codemode")
+func newCodemodeCollector(dir, callID string) *codemodeCollector {
+	return &codemodeCollector{spillDir: dir, spillName: callID + "-codemode"}
+}
+
+// codemodeLineCount 行数口径与 tools.countOutputLines 一致：尾换行不另计一行。
+func codemodeLineCount(s string) int {
+	if s == "" {
+		return 0
 	}
-	return c
+	n := strings.Count(s, "\n") + 1
+	if strings.HasSuffix(s, "\n") {
+		n--
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n
 }
 
 func (c *codemodeCollector) add(part string) {
-	if !c.truncated && len(c.parts)+1 <= codemodeMaxOutputItems && c.bytes+len(part)+1 <= codemodeMaxOutputBytes {
+	partLines := codemodeLineCount(part)
+	if !c.truncated && len(c.parts)+1 <= codemodeMaxOutputItems && c.lines+partLines <= codemodeMaxOutputItems && c.bytes+len(part)+1 <= codemodeMaxOutputBytes {
 		c.parts = append(c.parts, part)
 		c.bytes += len(part) + 1
+		c.lines += partLines
 		return
 	}
 	c.truncated = true
@@ -102,22 +120,14 @@ func (c *codemodeCollector) openSpillMode(writePrefix bool) {
 	if c.spill != nil || c.spillOff || c.spillDone {
 		return
 	}
-	dir := c.spillDir
-	if dir != "" {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			slog.Warn("codemode 截断落盘目录创建失败", "dir", dir, "err", logging.ErrText(err, 200))
-			c.spillOff = true
-			return
-		}
-	}
-	f, err := os.CreateTemp(dir, "codemode-output-*.txt")
+	f, path, err := tools.OpenSpillFile(c.spillDir, c.spillName)
 	if err != nil {
-		slog.Warn("codemode 截断落盘失败", "dir", dir, "err", logging.ErrText(err, 200))
+		slog.Warn("codemode 截断落盘失败", "dir", c.spillDir, "err", logging.ErrText(err, 200))
 		c.spillOff = true
 		return
 	}
 	c.spill = f
-	c.spillPath = f.Name()
+	c.spillPath = path
 	if writePrefix {
 		for _, p := range c.parts {
 			c.writeSpill(p)
@@ -134,12 +144,35 @@ func (c *codemodeCollector) spillWrite(part string) {
 }
 
 func (c *codemodeCollector) writeSpill(part string) {
-	if c.spill == nil {
+	if c.spill == nil || c.spillOff {
 		return
 	}
-	if _, err := c.spill.WriteString(part + "\n"); err != nil {
-		slog.Warn("codemode 截断落盘写入失败", "path", c.spillPath, "err", logging.ErrText(err, 200))
-		c.spillOff = true
+	data := part + "\n"
+	remain := int64(tools.ToolOutputMaxSpillBytes) - c.spillBytes
+	if remain <= 0 {
+		c.spillCapped = true
+		return
+	}
+	if int64(len(data)) > remain {
+		data = data[:remain]
+		c.spillCapped = true
+	}
+	n, err := c.spill.WriteString(data)
+	c.spillBytes += int64(n)
+	if err == nil && n == len(data) {
+		return
+	}
+	slog.Warn("codemode 截断落盘写入失败", "path", c.spillPath, "err", logging.ErrText(err, 200))
+	c.spillOff = true
+	path := c.spillPath
+	if c.spill != nil {
+		_ = c.spill.Close()
+		c.spill = nil
+	}
+	c.spillPath = ""
+	c.spillBytes = 0
+	if path != "" {
+		_ = os.Remove(path)
 	}
 }
 
@@ -158,6 +191,7 @@ func (c *codemodeCollector) spillText(full string) {
 // closeSpill 关 spill 文件并返回路径（幂等）：收尾时调用，之后溢出写入直接丢弃。
 func (c *codemodeCollector) closeSpill() string {
 	if c.spill != nil {
+		_ = c.spill.Sync()
 		_ = c.spill.Close()
 		c.spill = nil
 	}
@@ -167,30 +201,51 @@ func (c *codemodeCollector) closeSpill() string {
 	return c.spillPath
 }
 
-// spillNote 返回截断落盘的尾注，收尾统一拼在截断文本之后（与 exec 的 full_output_path 同语义）。
+// spilled 表示本次 codemode 结果已带落盘路径（结构化标记，供引擎跳过二次截断）。
+func (c *codemodeCollector) spilled() bool {
+	return c.spillPath != "" && !c.spillOff
+}
+
+// spillNote 返回截断落盘的尾注，收尾统一拼在截断文本之后（与工具统一落盘口径同语义）：
+// 路径单独一行，下一步读取指引另起一行，模型可直接用 read 的 offset/limit 续读。
 func (c *codemodeCollector) spillNote() string {
-	if p := c.closeSpill(); p != "" && c.truncated {
-		return "full output: " + p
+	if c.spillOff {
+		return ""
 	}
-	return ""
+	p := c.closeSpill()
+	if p == "" || !c.truncated {
+		return ""
+	}
+	note := "full output: " + p + "\nUse read with offset/limit to continue."
+	if c.spillCapped {
+		note = fmt.Sprintf("...[spill file capped at %d bytes; later output omitted]\n", tools.ToolOutputMaxSpillBytes) + note
+	}
+	return note
 }
 
 func (c *codemodeCollector) addToolResult(out string) {
 	if c.toolCapped {
 		return
 	}
-	if c.toolBytes+len(out)+1 > codemodeMaxOutputBytes {
+	if c.toolBytes+len(out)+1 > codemodeMaxOutputBytes || c.toolLines+codemodeLineCount(out) > codemodeMaxOutputItems {
 		c.toolCapped = true
 		return
 	}
 	c.toolResults = append(c.toolResults, out)
 	c.toolBytes += len(out) + 1
+	c.toolLines += codemodeLineCount(out)
 }
 
 func (c *codemodeCollector) String() string {
 	out := strings.Join(c.parts, "\n")
 	if c.truncated {
 		note := fmt.Sprintf("...[codemode output truncated: over %d bytes or %d items]", codemodeMaxOutputBytes, codemodeMaxOutputItems)
+		if budget := codemodeMaxOutputBytes - len(note) - 1; budget >= 0 && len(out) > budget {
+			out = out[:budget]
+			if i := strings.LastIndexByte(out, '\n'); i > 0 {
+				out = out[:i]
+			}
+		}
 		if out != "" {
 			out += "\n"
 		}
@@ -199,16 +254,26 @@ func (c *codemodeCollector) String() string {
 	return out
 }
 
+// appendCodemodeNote 追加 spill 尾注并保证最终文本不超过字节上限（尾注优先保留）。
+func appendCodemodeNote(out, note string) string {
+	if note == "" {
+		return out
+	}
+	if budget := codemodeMaxOutputBytes - len(note) - 1; budget >= 0 && len(out) > budget {
+		out = out[:budget]
+		if i := strings.LastIndexByte(out, '\n'); i > 0 {
+			out = out[:i]
+		}
+	}
+	if out != "" {
+		out += "\n"
+	}
+	return out + note
+}
+
 // output 是收尾口径：截断文本后拼 spill 尾注并关文件，错误路径与成功路径共用同一拼法。
 func (c *codemodeCollector) output() string {
-	out := c.String()
-	if note := c.spillNote(); note != "" {
-		if out != "" {
-			out += "\n"
-		}
-		out += note
-	}
-	return out
+	return appendCodemodeNote(c.String(), c.spillNote())
 }
 
 // assemble merges emitted output, an optional return/exit value, and the
@@ -224,6 +289,17 @@ func (c *codemodeCollector) assemble(extra string, hasExtra bool) string {
 	if out == "" && !hasExtra && !c.truncated && len(c.parts) == 0 && len(c.toolResults) > 0 {
 		out = strings.Join(c.toolResults, "\n")
 	}
+	if codemodeLineCount(out) > codemodeMaxOutputItems {
+		if !c.truncated {
+			c.truncated = true
+			c.spillText(out)
+		}
+		lines := strings.Split(out, "\n")
+		if len(lines) > codemodeMaxOutputItems {
+			out = strings.Join(lines[:codemodeMaxOutputItems], "\n")
+		}
+		out += fmt.Sprintf("\n...[codemode output truncated: over %d lines]", codemodeMaxOutputItems)
+	}
 	if len(out) > codemodeMaxOutputBytes {
 		// 返回值/静默回退也可能单独溢出：尚未走 add 溢出路径时整段落盘，
 		// 已走过时 spill 文件已含 emit 全文，这里只截断显示文本。
@@ -231,16 +307,16 @@ func (c *codemodeCollector) assemble(extra string, hasExtra bool) string {
 			c.truncated = true
 			c.spillText(out)
 		}
-		out = out[:codemodeMaxOutputBytes] + fmt.Sprintf("\n...[codemode output truncated: over %d bytes]", codemodeMaxOutputBytes)
-	}
-	if note := c.spillNote(); note != "" && !strings.Contains(out, "full output:") {
-		// 硬截断可能把尾注切掉：仅当尾注不在显示文本里时补尾注，防重复行。
-		if out != "" {
-			out += "\n"
+		marker := fmt.Sprintf("\n...[codemode output truncated: over %d bytes]", codemodeMaxOutputBytes)
+		if budget := codemodeMaxOutputBytes - len(marker); budget >= 0 && len(out) > budget {
+			out = out[:budget]
+			if i := strings.LastIndexByte(out, '\n'); i > 0 {
+				out = out[:i]
+			}
 		}
-		out += note
+		out += marker
 	}
-	return out
+	return appendCodemodeNote(out, c.spillNote())
 }
 
 // runCodemode executes one JS snippet in a fresh VM per call, because a
@@ -267,7 +343,13 @@ func (e *Engine) runCodemodeInner(ctx context.Context, threadID, argsJSON string
 	if strings.TrimSpace(in.Code) == "" {
 		return tools.Result{Output: "codemode: code is required", IsErr: true}
 	}
+	vm := sobek.New()
+	spillDir, spillCallID := tools.SpillTargetFromCtx(ctx)
+	col := newCodemodeCollector(spillDir, spillCallID)
 	finish := func(res tools.Result) tools.Result {
+		if col.spilled() {
+			res.Spilled = true
+		}
 		if res.IsErr {
 			slog.Warn("codemode 执行失败", "thread", threadID, "codeLen", len(in.Code), "outLen", len(res.Output), "elapsed", time.Since(start))
 		} else {
@@ -275,9 +357,6 @@ func (e *Engine) runCodemodeInner(ctx context.Context, threadID, argsJSON string
 		}
 		return res
 	}
-
-	vm := sobek.New()
-	col := newCodemodeCollector(e.StoreDir())
 	runCtx, cancel := context.WithTimeout(ctx, codemodeTimeout)
 	stopCh := make(chan struct{})
 	watchDone := make(chan struct{})
@@ -769,13 +848,46 @@ func codemodeThrowNamed(vm *sobek.Runtime, ctorName, msg string) {
 	panic(codemodeNamedErrorValue(vm, ctorName, msg))
 }
 
-// codemodeStorePath 返回 store 落盘路径（storeDir/codemode_<threadID>.json）：
-// threadID 进文件名必须先挡分隔符与 ..，否则明文 ID 可逃出 storeDir 写任意路径。
+// codemodeStorePath 返回 store 落盘路径（<threadDir>/codemode/store.json）：
+// 与 thread.jsonl 同属一个 Thread 目录，删除 Thread 时随 RemoveAll 级联清理。
 func codemodeStorePath(storeDir, threadID string) string {
+	dir, err := domain.ThreadCodemodeDir(storeDir, threadID)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "store.json")
+}
+
+// codemodeLegacyStorePath 保留旧扁平路径（storeDir/codemode_<threadID>.json）读取，
+// 供升级后首次加载旧 store；新写入一律走 codemodeStorePath，提交成功后删除旧文件。
+func codemodeLegacyStorePath(storeDir, threadID string) string {
 	if storeDir == "" || threadID == "" || strings.ContainsAny(threadID, "/\\\x00") || strings.Contains(threadID, "..") {
 		return ""
 	}
 	return filepath.Join(storeDir, "codemode_"+threadID+".json")
+}
+
+// migrateLegacyCodemodeStore 启动时把旧扁平 store 文件迁进 Thread 目录（懒迁移）：
+// 新路径已存在则旧文件直接清掉；新路径缺失则 rename 旧文件过去，失败保留旧文件由读取兜底。
+func migrateLegacyCodemodeStore(storeDir, threadID string) {
+	newPath := codemodeStorePath(storeDir, threadID)
+	oldPath := codemodeLegacyStorePath(storeDir, threadID)
+	if newPath == "" || oldPath == "" {
+		return
+	}
+	if _, err := os.Stat(oldPath); err != nil {
+		return
+	}
+	if _, err := os.Stat(newPath); err == nil {
+		_ = os.Remove(oldPath)
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(newPath), 0o700); err != nil {
+		return
+	}
+	if err := os.Rename(oldPath, newPath); err != nil {
+		slog.Warn("codemode store 旧文件迁移失败，继续读旧路径", "thread", threadID, "err", logging.ErrText(err, 200))
+	}
 }
 
 func cloneCodemodeValue(v any) any {
@@ -818,7 +930,14 @@ func (e *Engine) codestoreWorking(threadID string) map[string]any {
 	if !e.codestoreLoaded[threadID] {
 		e.codestoreLoaded[threadID] = true
 		if p := codemodeStorePath(dir, threadID); p != "" {
-			if raw, err := os.ReadFile(p); err == nil {
+			raw, err := os.ReadFile(p)
+			if os.IsNotExist(err) {
+				// 旧扁平文件兜底读一次；下次成功 store() 会写到新目录并删旧文件。
+				if legacy := codemodeLegacyStorePath(dir, threadID); legacy != "" {
+					raw, err = os.ReadFile(legacy)
+				}
+			}
+			if err == nil {
 				var disk map[string]any
 				if uerr := json.Unmarshal(raw, &disk); uerr == nil && disk != nil {
 					m = disk
@@ -860,6 +979,11 @@ func (e *Engine) commitCodemodeStore(threadID string, working map[string]any) {
 	// 与 internal/domain 落盘同口径（0700 目录 + 0600 文件原子写）：store 内容含模型中间状态，按敏感数据待。
 	if err := filewrite.WriteAtomic(p, raw, 0o700); err != nil {
 		slog.Warn("codemode store 落盘失败已忽略", "thread", threadID, "err", logging.ErrText(err, 200))
+		return
+	}
+	// 新路径写成功即清旧扁平文件，完成一次懒迁移。
+	if legacy := codemodeLegacyStorePath(dir, threadID); legacy != "" {
+		_ = os.Remove(legacy)
 	}
 }
 
@@ -894,7 +1018,27 @@ func codemodeWithPartial(partial, msg string) string {
 	if strings.TrimSpace(partial) == "" {
 		return msg
 	}
-	return partial + "\n[" + msg + "]"
+	suffix := "\n[" + msg + "]"
+	// 尾注（full output 路径 + 续读提示）永远保留：错误后缀插在尾注之前，
+	// 预览超预算时先裁预览正文，避免把落盘路径挤出上限。
+	if idx := strings.LastIndex(partial, "\nfull output: "); idx >= 0 {
+		head, note := partial[:idx], partial[idx:]
+		budget := codemodeMaxOutputBytes - len(note) - len(suffix)
+		if budget >= 0 && len(head) > budget {
+			head = head[:budget]
+			if i := strings.LastIndexByte(head, '\n'); i > 0 {
+				head = head[:i]
+			}
+		}
+		return head + suffix + note
+	}
+	if budget := codemodeMaxOutputBytes - len(suffix); budget >= 0 && len(partial) > budget {
+		partial = partial[:budget]
+		if i := strings.LastIndexByte(partial, '\n'); i > 0 {
+			partial = partial[:i]
+		}
+	}
+	return partial + suffix
 }
 
 // codemodeLooksLikeShell 识别裸 shell 误塞 code：不含 tools./await 等 JS 痕迹，

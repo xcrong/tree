@@ -1,11 +1,9 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,27 +36,43 @@ func runExecFor(ctx context.Context, ws []domain.Workspace, cwdFn func() (string
 	c := exec.CommandContext(cmdCtx, "sh", "-c", cmd)
 	c.Dir = dir
 	configureCmd(c)
-	out, err := c.CombinedOutput()
+	// 流式收输出：内存只留尾部预览，超过 64KB 全文落 spill 文件，
+	// 不再先 CombinedOutput 全量驻留再截断。
+	w := newExecOutputWriter(ctx)
+	c.Stdout = w
+	c.Stderr = w
+	err = c.Run()
 	elapsed := time.Since(start)
 	if c.Process != nil {
 		cleanupGroup(c.Process.Pid)
 	}
-	output := truncateOutput(out)
-	if cmdCtx.Err() == context.DeadlineExceeded {
-		return Result{Output: appendExecTail(output, execAbortTail(true, budget, elapsed, output != "", 0, true)), IsErr: true}, nil
+	// 尾注先于 finish 写入 writer：落盘全文与回模型的预览都包含退出/超时语义，
+	// 顺序为「输出 → [exit N]/超时尾注 → full output 路径」。
+	hasOutput := w.written() > 0
+	var tail string
+	isErr := false
+	switch {
+	case cmdCtx.Err() == context.DeadlineExceeded:
+		tail = execAbortTail(true, budget, elapsed, hasOutput, 0, true)
+		isErr = true
+	case ctx.Err() == context.Canceled || cmdCtx.Err() == context.Canceled:
+		tail = execAbortTail(false, budget, elapsed, hasOutput, 0, true)
+		isErr = true
+	case c.ProcessState != nil && c.ProcessState.Success():
+		// WaitDelay 到期会回 "WaitDelay expired before I/O complete" 的 error，
+		// 但前台进程本身 exit 0 即算成功（输出已收齐，后台残留已随整组清理），不加尾注。
+	case err != nil:
+		tail = execExitTail(err)
+		isErr = true
 	}
-	if ctx.Err() == context.Canceled || cmdCtx.Err() == context.Canceled {
-		return Result{Output: appendExecTail(output, execAbortTail(false, budget, elapsed, output != "", 0, true)), IsErr: true}, nil
+	if tail != "" {
+		if hasOutput && !w.endsWithNewline() {
+			_, _ = w.WriteString("\n")
+		}
+		_, _ = w.WriteString(tail)
 	}
-	// WaitDelay 到期会回 "WaitDelay expired before I/O complete" 的 error，
-	// 但前台进程本身 exit 0 即算成功（输出已收齐，后台残留已随整组清理）。
-	if c.ProcessState != nil && c.ProcessState.Success() {
-		return Result{Output: output}, nil
-	}
-	if err != nil {
-		return Result{Output: appendExecTail(output, execExitTail(err)), IsErr: true}, nil
-	}
-	return Result{Output: output}, nil
+	out := w.finish()
+	return Result{Output: out, IsErr: isErr, Spilled: w.spilled()}, nil
 }
 
 // runExecCmds 把 string[] 挨个串行跑在同一 dir 下：每条独立 sh + 独立进程组 +
@@ -68,13 +82,12 @@ func runExecCmds(ctx context.Context, ws []domain.Workspace, cwdFn func() (strin
 	if err != nil {
 		return Result{IsErr: true}, err
 	}
-	var sb strings.Builder
+	w := newExecOutputWriter(ctx)
 	anyErr := false
 	loopStart := time.Now()
-	var fuseTail string
 	for i, cmd := range cmds {
 		if ctx.Err() != nil {
-			fuseTail = execAbortTail(false, 0, time.Since(loopStart), false, len(cmds)-i, false)
+			_, _ = w.WriteString(execAbortTail(false, 0, time.Since(loopStart), false, len(cmds)-i, false) + "\n")
 			anyErr = true
 			break
 		}
@@ -84,7 +97,11 @@ func runExecCmds(ctx context.Context, ws []domain.Workspace, cwdFn func() (strin
 		c := exec.CommandContext(cmdCtx, "sh", "-c", cmd)
 		c.Dir = dir
 		configureCmd(c)
-		out, runErr := c.CombinedOutput()
+		c.Stdout = w
+		c.Stderr = w
+		_, _ = w.WriteString("$ " + cmd + "\n")
+		before := w.written()
+		runErr := c.Run()
 		elapsed := time.Since(start)
 		pid := 0
 		if c.Process != nil {
@@ -98,43 +115,31 @@ func runExecCmds(ctx context.Context, ws []domain.Workspace, cwdFn func() (strin
 		if pid > 0 {
 			cleanupGroup(pid)
 		}
-		output := truncateOutput(out)
-		sb.WriteString("$ " + cmd + "\n")
-		if output != "" {
-			sb.WriteString(output)
-			if !strings.HasSuffix(output, "\n") {
-				sb.WriteString("\n")
-			}
+		hasOutput := w.written() > before
+		if hasOutput && !w.endsWithNewline() {
+			_, _ = w.WriteString("\n")
 		}
 		if cmdErr == context.DeadlineExceeded {
-			fuseTail = execAbortTail(true, budget, elapsed, output != "", len(cmds)-i-1, true)
+			_, _ = w.WriteString(execAbortTail(true, budget, elapsed, hasOutput, len(cmds)-i-1, true) + "\n")
 			anyErr = true
 			break
 		}
 		if parentErr == context.Canceled || cmdErr == context.Canceled {
-			fuseTail = execAbortTail(false, budget, elapsed, output != "", len(cmds)-i-1, true)
+			_, _ = w.WriteString(execAbortTail(false, budget, elapsed, hasOutput, len(cmds)-i-1, true) + "\n")
 			anyErr = true
 			break
 		}
 		// WaitDelay 到期 error 但 exit 0 即成功（输出已收齐，后台已清）。
 		if c.ProcessState != nil && c.ProcessState.Success() {
-			sb.WriteString("[exit 0]\n")
+			_, _ = w.WriteString("[exit 0]\n")
 			continue
 		}
 		anyErr = true
-		sb.WriteString(execExitTail(runErr) + "\n")
+		_, _ = w.WriteString(execExitTail(runErr) + "\n")
 		continue
 	}
-	joined := sb.String()
-	if len(joined) > execOutputLimit {
-		r := io.LimitReader(bytes.NewReader([]byte(joined)), execOutputLimit)
-		buf, _ := io.ReadAll(r)
-		joined = string(buf) + "\n...[Output truncated, over 1MB]"
-	}
-	if fuseTail != "" {
-		joined = appendExecTail(joined, fuseTail)
-	}
-	return Result{Output: joined, IsErr: anyErr}, nil
+	out := w.finish()
+	return Result{Output: out, IsErr: anyErr, Spilled: w.spilled()}, nil
 }
 
 // resolveExecCwd 定 exec 的工作目录：cwd 为空用Thread CWD（失败退首个 Workspace），
@@ -274,9 +279,6 @@ const execMaxTimeout = 300 * time.Second
 // execMaxCmds 是 cmd 数组最多元素数，防一次派几十条把写锁占满。
 const execMaxCmds = 32
 
-// execOutputLimit 是 exec 输出上限 1MB，超限截断并打标记。
-const execOutputLimit = 1 << 20
-
 // defaultExecTimeout 取缺省单条超时：环境变量合法则用（钳上限），否则 60s。
 func defaultExecTimeout() time.Duration {
 	if s := strings.TrimSpace(os.Getenv("TREE_EXEC_TIMEOUT")); s != "" {
@@ -349,17 +351,6 @@ func execAbortTail(timedOut bool, budget, elapsed time.Duration, hasOutput bool,
 	return sb.String()
 }
 
-// appendExecTail 把尾注接到输出尾部：空输出恰为尾注，否则新起一行。
-func appendExecTail(output, tail string) string {
-	if output == "" {
-		return tail
-	}
-	if strings.HasSuffix(output, "\n") {
-		return output + tail
-	}
-	return output + "\n" + tail
-}
-
 // execExitTail 拼失败退出尾注：ExitError 非零/信号与其它错误共用。
 func execExitTail(err error) string {
 	if err == nil {
@@ -383,14 +374,4 @@ func execExitTail(err error) string {
 		reason = string(r[:160])
 	}
 	return "[error: " + reason + "]"
-}
-
-// truncateOutput 以 LimitReader 口径截断到 1MB 并打标记，防超大输出撑内存/日志。
-func truncateOutput(out []byte) string {
-	if len(out) <= execOutputLimit {
-		return string(out)
-	}
-	r := io.LimitReader(bytes.NewReader(out), execOutputLimit)
-	buf, _ := io.ReadAll(r)
-	return string(buf) + "\n...[Output truncated, over 1MB]"
 }

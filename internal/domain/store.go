@@ -278,7 +278,38 @@ func RewriteThreadMessages(dir, id string, msgs []Message) error {
 	return atomicWriteFile(threadDir(dir, id), "thread.jsonl", []byte(sb.String()), id)
 }
 
-// SaveSnapshot 把当前消息流原样另存为 snapshots/<id>/<timestamp>.jsonl，返回落盘路径。
+// ThreadArtifactDir 返回 Thread 目录下的子产物目录（tool-outputs/codemode/snapshots）。
+// 子产物与 meta.json/thread.jsonl 同属一个 Thread 目录，删除 Thread 时随 RemoveAll 级联清理；
+// dir 空/ID 非法/子目录名非法直接报错。
+func ThreadArtifactDir(dir, id, sub string) (string, error) {
+	if dir == "" {
+		return "", fmt.Errorf("存储目录为空")
+	}
+	if err := validThreadID(id); err != nil {
+		return "", err
+	}
+	if sub == "" || sub == "." || strings.ContainsAny(sub, "/\\\x00") || strings.Contains(sub, "..") {
+		return "", fmt.Errorf("Thread %s 子目录名非法: %q", id, sub)
+	}
+	return filepath.Join(threadDir(dir, id), sub), nil
+}
+
+// ThreadToolOutputDir 是工具截断全文的落盘目录：storeDir/<th_ID>/tool-outputs。
+func ThreadToolOutputDir(dir, id string) (string, error) {
+	return ThreadArtifactDir(dir, id, "tool-outputs")
+}
+
+// ThreadCodemodeDir 是 codemode 跨调用 store 的落盘目录：storeDir/<th_ID>/codemode。
+func ThreadCodemodeDir(dir, id string) (string, error) {
+	return ThreadArtifactDir(dir, id, "codemode")
+}
+
+// ThreadSnapshotDir 是手动压缩快照目录：storeDir/<th_ID>/snapshots。
+func ThreadSnapshotDir(dir, id string) (string, error) {
+	return ThreadArtifactDir(dir, id, "snapshots")
+}
+
+// SaveSnapshot 把当前消息流原样另存为 <th_ID>/snapshots/<timestamp>.jsonl，返回落盘路径。
 // 与 thread.jsonl 完全分离：只新增归档文件，不碰Thread主消息流，调用方自行决定是否截断。
 // dir 空/ID 非法直接报错；时间戳带纳秒，避免同一Thread连续快照撞名。
 func SaveSnapshot(dir, id string, msgs []Message) (string, error) {
@@ -298,7 +329,10 @@ func SaveSnapshot(dir, id string, msgs []Message) (string, error) {
 		sb.WriteByte('\n')
 	}
 	name := time.Now().UTC().Format("20060102T150405.000000000Z") + ".jsonl"
-	sd := filepath.Join(dir, "snapshots", id)
+	sd, err := ThreadSnapshotDir(dir, id)
+	if err != nil {
+		return "", err
+	}
 	if err := atomicWriteFile(sd, name, []byte(sb.String()), id); err != nil {
 		return "", err
 	}
@@ -480,6 +514,10 @@ func DeleteThreadDir(dir, id string) error {
 	if err := os.RemoveAll(threadDir(dir, id)); err != nil {
 		return fmt.Errorf("Thread %s 删盘失败: %w", id, err)
 	}
+	// 旧布局残留（storeDir/snapshots/<id>/、storeDir/codemode_<id>.json）同步清理；
+	// 旧全局 codemode spill 无 thread 归属映射，保留不动避免误删其他 Thread 引用。
+	_ = os.RemoveAll(filepath.Join(dir, "snapshots", id))
+	_ = os.Remove(filepath.Join(dir, "codemode_"+id+".json"))
 	return nil
 }
 

@@ -215,7 +215,7 @@ func TestEditTool(t *testing.T) {
 }
 
 // TestReadPagination 覆盖 read 分页：小文件行为不变、大文件 limit 截断、
-// offset 越界回空+提示不报错、负数钳 0、非 number 报错、上限 5000 钳制、64KB 兜底。
+// offset 为 1-based；越界回空+提示不报错、负数钳 1、非 number 报错、上限 5000 钳制、64KB 兜底。
 func TestReadPagination(t *testing.T) {
 	ctx := context.Background()
 	newBigThread := func(n int) *domain.Thread {
@@ -246,7 +246,7 @@ func TestReadPagination(t *testing.T) {
 	}
 
 	// 大文件 limit=10：只回 10 行 + 截断提示。
-	r, err = Execute(ctx, th, "read", `{"path":"big.txt","offset":0,"limit":10}`)
+	r, err = Execute(ctx, th, "read", `{"path":"big.txt","offset":1,"limit":10}`)
 	if err != nil {
 		t.Fatalf("分页 read 应成功: %v", err)
 	}
@@ -254,11 +254,11 @@ func TestReadPagination(t *testing.T) {
 		t.Fatalf("缺截断提示: %q", r.Output)
 	}
 	if !strings.Contains(r.Output, "line09") || strings.Contains(r.Output, "line10") {
-		t.Fatalf("应只示 0-9 行: %q", r.Output)
+		t.Fatalf("应只示 1-10 行: %q", r.Output)
 	}
 
 	// 中段分页。
-	r, err = Execute(ctx, th, "read", `{"path":"big.txt","offset":5,"limit":5}`)
+	r, err = Execute(ctx, th, "read", `{"path":"big.txt","offset":6,"limit":5}`)
 	if err != nil {
 		t.Fatalf("中段分页应成功: %v", err)
 	}
@@ -266,7 +266,7 @@ func TestReadPagination(t *testing.T) {
 		t.Fatalf("中段缺截断提示: %q", r.Output)
 	}
 	if !strings.Contains(r.Output, "line05") || !strings.Contains(r.Output, "line09") {
-		t.Fatalf("中段应含 5-9 行: %q", r.Output)
+		t.Fatalf("中段应含 line05-line09 行: %q", r.Output)
 	}
 	if strings.Contains(r.Output, "line04") || strings.Contains(r.Output, "line10") {
 		t.Fatalf("中段不应含界外行: %q", r.Output)
@@ -281,10 +281,10 @@ func TestReadPagination(t *testing.T) {
 		t.Fatalf("越界应回空+提示: %q", r.Output)
 	}
 
-	// 负数钳 0：offset=-5 视同 0。
+	// 负数钳 1：offset=-5 视同 1。
 	r, err = Execute(ctx, th, "read", `{"path":"big.txt","offset":-5,"limit":5}`)
 	if err != nil || !strings.Contains(r.Output, "line00") {
-		t.Fatalf("负 offset 应钳 0: %v %q", err, r.Output)
+		t.Fatalf("负 offset 应钳 1: %v %q", err, r.Output)
 	}
 
 	// 到场非 number 报错。
@@ -297,11 +297,11 @@ func TestReadPagination(t *testing.T) {
 
 	// 上限 5000 钳制：6000 行取 limit=10000 只示 5000。
 	thBig := newBigThread(6000)
-	r, err = Execute(ctx, thBig, "read", `{"path":"big.txt","offset":0,"limit":10000}`)
+	r, err = Execute(ctx, thBig, "read", `{"path":"big.txt","offset":1,"limit":10000}`)
 	if err != nil {
 		t.Fatalf("大 limit 应钳制不断言错: %v", err)
 	}
-	if !strings.Contains(r.Output, "[Truncated: 6000 lines total, showing 0-5000]") {
+	if !strings.Contains(r.Output, "[Truncated: 6000 lines total, showing 1-5000]") {
 		t.Fatalf("上限应钳 5000: %q", r.Output[len(r.Output)-200:])
 	}
 

@@ -60,7 +60,7 @@ type Engine struct {
 	storeDir string
 
 	// codestores 是 codemode store()/load() 的跨调用内存层（threadID → key → JSON 值）：
-	// storeDir 非空时经 codemode_<threadID>.json 落盘并懒加载，重启后免丢；
+	// storeDir 非空时经 <threadDir>/codemode/store.json 落盘并懒加载，重启后免丢；
 	// codestoreLoaded 记录已尝试过磁盘加载的Thread，防每次调用重读盘。
 	// 独立锁而非复用 e.mu：VM 执行期间不持Thread 锁，这里只护两张表自身。
 	codestoreMu     sync.Mutex
@@ -189,6 +189,14 @@ func (e *Engine) deleteConvsLocked(ids ...string) {
 		delete(e.threads, id)
 		delete(e.subThreads, id)
 	}
+	// codemode 跨调用内存 store 也按 threadID 索引：删除/级联删后必须同步摘除，
+	// 否则进程内仍残留已删 Thread 的数据，且磁盘新路径已随目录删除。
+	e.codestoreMu.Lock()
+	for _, id := range ids {
+		delete(e.codestores, id)
+		delete(e.codestoreLoaded, id)
+	}
+	e.codestoreMu.Unlock()
 }
 
 // deleteDirsLocked 逐个删Thread落盘目录并汇总首错（调用方须持有 e.mu；storeDir 空时跳过）。

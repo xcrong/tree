@@ -2,6 +2,8 @@ package engine
 
 import (
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sort"
 
 	"github.com/xcrong/tree/internal/domain"
@@ -25,6 +27,20 @@ func (e *Engine) StoreDir() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.storeDir
+}
+
+// threadSpillDir 返回该 Thread 的 tool-outputs 目录；Thread 目录不存在（已删/尚未落盘）
+// 时回空，调用方退系统临时目录，避免 trim 竞态把已删 Thread 的目录重新建出来。
+func (e *Engine) threadSpillDir(threadID string) string {
+	dir, err := domain.ThreadToolOutputDir(e.StoreDir(), threadID)
+	if err != nil {
+		return ""
+	}
+	info, err := os.Stat(filepath.Dir(dir))
+	if err != nil || !info.IsDir() {
+		return ""
+	}
+	return dir
 }
 
 // ListThreads 返回 Thread 快照，按 th_N 数字序排（末尾即最新，供 main 恢复 active）。
@@ -74,6 +90,13 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 	threads, subs, err := domain.LoadAll(dir)
 	if err != nil {
 		return err
+	}
+	// 旧扁平 codemode store（storeDir/codemode_<id>.json）迁入各 Thread 目录。
+	for i := range threads {
+		migrateLegacyCodemodeStore(dir, threads[i].ID)
+	}
+	for i := range subs {
+		migrateLegacyCodemodeStore(dir, subs[i].ID)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()

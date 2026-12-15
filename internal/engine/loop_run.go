@@ -571,11 +571,14 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 			e.bus.Publish(transport.Event{Type: transport.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID, Payload: transport.ToolFinishedPayload{Messages: msgs, Total: total}})
 		}
 		first := pendingAssistant != nil && c.ToolID == calls[0].ToolID
+		// 工具输出落盘目标：<threadDir>/tool-outputs/<callID>.txt，同 Thread 产物归堆，
+		// 删除 Thread 时随目录级联清理；ctx 供 exec/codemode 在截断前拿到目标路径。
+		callCtx := e.withSpillTarget(ctx, threadID, c.ToolID)
 		// spawn 特判：不走 shell，不走 repo 锁（读/写都不拿），调 SpawnSubThread 建SubThread并自动启动。
 		// SpawnSubThread 的拒绝（缺 task/SubThread禁开子/满员/非法工种）回成 toolresult，不炸 loop。
 		if c.Name == "spawn" {
-			res := e.runSpawnTool(ctx, threadID, c.Args)
-			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, res.Output, res.IsErr)
+			res := e.runSpawnTool(callCtx, threadID, c.Args)
+			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
 			publishFinished(toolMsg, total, ok, first)
 			pendingAssistant = nil
 			continue
@@ -583,8 +586,8 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		// codemode 特判：不拿外层 repo 锁、不走外层写审计，内层每次调用走 execWithRepoLock
 		// 细粒度锁（同 goroutine 重入 RWMutex 必死锁），写审计也下沉到每次嵌套调用（auditWriteCall）。
 		if c.Name == "codemode" {
-			res := e.runCodemode(ctx, threadID, c.Args)
-			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, res.Output, res.IsErr)
+			res := e.runCodemode(callCtx, threadID, c.Args)
+			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
 			publishFinished(toolMsg, total, ok, first)
 			pendingAssistant = nil
 			continue
@@ -594,8 +597,8 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		if !e.isReadOnly(c.Name) {
 			e.auditWriteCall(threadID, c.ToolID, c.Name, c.Args)
 		}
-		res := e.execWithRepoLock(ctx, threadID, c.Name, c.Args)
-		toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, res.Output, res.IsErr)
+		res := e.execWithRepoLock(callCtx, threadID, c.Name, c.Args)
+		toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
 		publishFinished(toolMsg, total, ok, first)
 		pendingAssistant = nil
 	}
@@ -684,17 +687,46 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 	return res
 }
 
-func (e *Engine) appendToolResult(threadID, callID, output string, isErr bool) (domain.Message, int, bool) {
+// withSpillTarget 把本 Thread 的 tool-outputs 目录与 callID 注入 ctx：
+// exec/codemode 在截断前即可拿到落盘目标，读类工具无需感知。storeDir 未启用时透传原 ctx。
+func (e *Engine) withSpillTarget(ctx context.Context, threadID, callID string) context.Context {
+	dir := e.threadSpillDir(threadID)
+	if dir == "" {
+		return ctx
+	}
+	return tools.WithSpillTarget(ctx, dir, callID)
+}
+
+// trimToolOutput 是工具结果回主上下文的统一收口：超 64KB/2000 行先落盘再回预览。
+// 已由工具自身流式落盘的结果用结构化 alreadySpilled 标记透传，不靠正文猜测。
+func (e *Engine) trimToolOutput(threadID, callID, toolName, output string, alreadySpilled bool) string {
+	if output == "" {
+		return output
+	}
+	dir := e.threadSpillDir(threadID)
+	return tools.TrimToolOutput(dir, callID, toolName, output, alreadySpilled)
+}
+
+func (e *Engine) appendToolResult(threadID, callID, toolName string, res tools.Result) (domain.Message, int, bool) {
+	// trim 会落盘，先确认会话仍存在且未归档，避免为已删/已归档 Thread 写无引用文件。
+	e.mu.Lock()
+	h, ok := e.convLocked(threadID)
+	if !ok || *h.status == domain.StatusArchived {
+		e.mu.Unlock()
+		return domain.Message{}, 0, false
+	}
+	e.mu.Unlock()
+	output := e.trimToolOutput(threadID, callID, toolName, res.Output, res.Spilled)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	// 归档封存守卫在 appendMessageLocked 内（与 setStatus 同口径，只有归档方法能解封）。
-	h, ok := e.convLocked(threadID)
+	h, ok = e.convLocked(threadID)
 	if !ok {
 		return domain.Message{}, 0, false
 	}
 	tm := stampMsg(domain.Message{
 		Role:   "tool",
-		Blocks: []domain.Block{{Kind: "toolresult", ToolID: callID, Text: output, IsErr: isErr}},
+		Blocks: []domain.Block{{Kind: "toolresult", ToolID: callID, Text: output, IsErr: res.IsErr}},
 	})
 	if !e.appendMessageLocked(h, tm) {
 		return domain.Message{}, 0, false
