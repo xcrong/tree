@@ -226,6 +226,11 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .seg-time { color: var(--tree-text-faint); font-size: var(--tree-font-2xs); font-family: var(--tree-font-mono); line-height: 1.4; }
 /* user 文本里的围栏代码直出（同 .md-body pre 口径），与正文段落同列排在色带里。 */
 .user-text { display: flex; flex-direction: column; gap: var(--tree-space-2); }
+/* 长发言折叠：收到 --tree-user-clamp（4 行）高 + 底部 26px 渐隐当"还有下文"的提示；
+   mask 而非叠加遮罩色块——遮罩要跟色带底色对齐，换主题/换底色就错位。 */
+.user-text.is-clamped { max-height: var(--tree-user-clamp); overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), transparent); }
+/* 展开钮在色带内左对齐：.user-turn 是列向 flex，缺省会被拉满整行 */
+.user-turn-toggle { align-self: flex-start; }
 .user-code { margin: 0; background: var(--tree-code-block-bg); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-2) var(--tree-space-3); font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); line-height: 1.6; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
 /* 色带里的围栏代码改用面板底色：代码块自身的灰底比色带更淡，会像被挖了个洞 */
 .user-turn .user-code { background: var(--tree-bg-panel); }
@@ -444,8 +449,8 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .card-expand-body { margin-top: var(--tree-space-2); font-size: var(--tree-font-sm); line-height: 1.6; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow-y: auto; }
 .card-open-btn { display: flex; align-items: center; gap: var(--tree-space-2); flex: 1; min-width: 0; background: none; border: none; padding: 0; cursor: pointer; color: inherit; font: inherit; text-align: left; }
 .card-open-btn:disabled { cursor: default; }
-.card-expand-toggle { flex-shrink: 0; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-accent); font-size: var(--tree-font-xs); line-height: 1.4; padding: 2px 8px; cursor: pointer; }
-.card-expand-toggle:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
+.card-expand-toggle, .user-turn-toggle { flex-shrink: 0; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-accent); font-size: var(--tree-font-xs); line-height: 1.4; padding: 2px 8px; cursor: pointer; }
+.card-expand-toggle:hover, .user-turn-toggle:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
 .subthread-kind { color: var(--tree-text-dim); }
 .subthread-chev { margin-left: auto; color: var(--tree-text-dim); flex-shrink: 0; }
 /* spawn 卡（Master 侧）：外壳复用 card，行内「打开 SubThread」钮 + 「查看指令」展开钮，展开正文走共用 .card-expand-body */
@@ -816,5 +821,5 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
   .parent-thread-back { min-height: 40px; }
   .card-expand-head, .card-open-btn { min-height: 40px; }
   .archived-panel-head { min-height: 44px; }
-  .card-expand-toggle { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
+  .card-expand-toggle, .user-turn-toggle { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
 }

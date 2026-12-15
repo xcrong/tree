@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ToolItemView } from "./toolrun";
 import { groupBody, groupTitle, type GroupSeqItem } from "./segPlan";
 import { MemoMarkdown } from "./markdownParts";
@@ -64,24 +64,73 @@ export function formatMsgTime(at: string | undefined): string {
   return `${mo}-${da} ${hh}:${mm}`;
 }
 
+// 长发言折叠高度：4 行 × --tree-font-md(14px) × 1.7 行高 = 95.2px，与 --tree-user-clamp 同一个数。
+const USER_CLAMP_PX = 96;
+// 预量提前量：进入视口前这么远就先把折叠判定算好，滚动时看不到"展开态闪一下再收起"。
+const PRIME_MARGIN = "1200px 0px";
+
 // user 文本块：代码围栏用 .user-code 直出，其余段落是普通正文段落。
 // 着色已上移到外层 .user-turn 色带，段内不再自带引用符，避免色带里再套一层竖线。
+// 超长发言折成 4 行 + 底部渐隐，按钮展开全文。
 export function UserTextBlock({ text }: { text: string }) {
   const parts = splitUserParts(text);
+  const ref = useRef<HTMLDivElement>(null);
+  const [tall, setTall] = useState(false);
+  const [open, setOpen] = useState(false);
+
+  // 量高必须门控：.seg 是 content-visibility:auto，挂载期逐个读 scrollHeight 会强制渲染离屏段，
+  // 把长 Thread 的挂载成本从"几屏"抬成"全篇"；故先在 .scroll 外扩 1200px 内预量，量过即断开观察。
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let ro: ResizeObserver | null = null;
+    // 折叠态下 scrollHeight 仍是全文高度（overflow:hidden 不缩内容），量高不受折叠态影响。
+    const check = () => setTall(el.scrollHeight > USER_CLAMP_PX + 1);
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        io.disconnect();
+        check();
+        // 改窗 / 收侧栏 / 关右面板都会改行数，宽度变了要重判。
+        ro = new ResizeObserver(check);
+        ro.observe(el);
+      },
+      { root: el.closest(".scroll"), rootMargin: PRIME_MARGIN },
+    );
+    io.observe(el);
+    return () => {
+      io.disconnect();
+      ro?.disconnect();
+    };
+  }, [text]);
+
   return (
-    <div className="user-text">
-      {parts.map((p, i) =>
-        p.t === "code" ? (
-          <pre className="user-code" key={i}>
-            {p.text}
-          </pre>
-        ) : (
-          <div className="user-para" key={i}>
-            {p.text}
-          </div>
-        ),
+    <>
+      <div className={`user-text${tall && !open ? " is-clamped" : ""}`} ref={ref}>
+        {parts.map((p, i) =>
+          p.t === "code" ? (
+            <pre className="user-code" key={i}>
+              {p.text}
+            </pre>
+          ) : (
+            <div className="user-para" key={i}>
+              {p.text}
+            </div>
+          ),
+        )}
+      </div>
+      {tall && (
+        <button
+          type="button"
+          className="user-turn-toggle"
+          aria-expanded={open}
+          title={open ? "收起这条发言" : "展开这条发言的全文"}
+          onClick={() => setOpen((o) => !o)}
+        >
+          {open ? "收起" : "展开全文"}
+        </button>
       )}
-    </div>
+    </>
   );
 }
 

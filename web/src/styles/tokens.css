@@ -93,6 +93,8 @@
   --tree-space-5: 24px;
 
   /* —— 布局尺寸 —— */
+  /* 用户长发言折叠高度：4 行 × --tree-font-md(14px) × 1.7 行高 = 95.2px，改动时与 BlockPieces USER_CLAMP_PX 同步 */
+  --tree-user-clamp: 96px;
   /* 顶部横条统一高度：主视图 Tab 栏与右侧终端面板头同处网格首行，底边必须落在同一条线上，
      两处共用本值（各自 padding 或内容高度变化时不会各自漂移）。 */
   --tree-tabbar-h: 34px;
