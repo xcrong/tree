@@ -194,6 +194,8 @@ export interface SubThread extends Thread {
 // tool_started/tool_finished/task_updated/title_updated/approval_required。旧 branch.* 与 branchId-as-Thread全部作废。
 // task.updated 的 payload 是 provider 增量：
 //   {Type:"text_delta",Text} / {Type:"reasoning_delta",Text} /
+//   {Type:"reasoning_done",Text} / {Type:"reasoning_summary_delta",Text} / {Type:"reasoning_summary_done",Text}
+//   （done=思考块结束的全量文本，前端立即落折叠块，不等 assistant 落盘）/
 //   {Type:"tool_args_delta",ToolID,ToolName,ToolArgsDelta} /
 //   {Type:"usage",Usage:{InputTokens,OutputTokens,CachedTokens}} / {Type:"done"} / string(重试提示)
 //   {Type:"compact_progress",Text} / {Type:"compact_progress_done"}（压缩暂停期进度，据此渲染压缩块）

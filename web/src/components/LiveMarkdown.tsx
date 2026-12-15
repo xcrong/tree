@@ -100,10 +100,10 @@ function pickTicker(tool: string, thinking: string, summary: string): string {
   }
   return "";
 }
-// 流式尾块：正文 markdown + 单行走马灯 + 整行树林。
+// 流式尾块：已结束思考块 + 正文 markdown + 单行走马灯 + 整行树林。
 // memo 按 live 对象引用浅比（liveMap 条目稳定引用、空增量走 EMPTY_LIVE_BUF 常量），父重渲染时引用不变即跳过。
 function LiveMarkdownInner({ live }: { live: LiveBuf }) {
-  const { text, summary, thinking, tool, toolName, compact } = live;
+  const { text, summary, thinking, tool, toolName, compact, reasoning } = live;
   const ref = useRef<HTMLDivElement>(null);
   // 用户上翻即松手：之前只看 gap<=160 就跟随，用户在底下想翻到第一章，
   // 滚轮刚滚起一点（gap 比如 50）下一帧 delta 又给拽回到底，根本翻不上去。
@@ -128,7 +128,7 @@ function LiveMarkdownInner({ live }: { live: LiveBuf }) {
     const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     if (gap > FOLLOW_GAP) return;
     scroller.scrollTop = scroller.scrollHeight;
-  }, [text, thinking, summary, tool, toolName, compact, followingRef]);
+  }, [text, thinking, summary, tool, toolName, compact, reasoning, followingRef]);
 
   // 各块按可见字符判是否渲染：前导空白（换行/空格）先到时不渲染对应块，
   // 整行树林在 LiveMarkdown 挂载期间恒定在场、不随正文/thinking/tool 到达切换（见 utils/visible）。
@@ -153,6 +153,15 @@ function LiveMarkdownInner({ live }: { live: LiveBuf }) {
             <MemoMarkdown source={normalizePartialMarkdown(compact)} />
           </div>
         </div>
+      )}
+      {/* 已结束的思考块：reasoning_done 到达即从走马灯切成默认收起的 details，正文继续流不耽误。 */}
+      {(reasoning ?? []).map((r, i) =>
+        hasVisibleContent(r.text) ? (
+          <details className="reasoning-block" key={`${r.kind}-${i}`}>
+            <summary className="reasoning-head">思考</summary>
+            <pre className="reasoning-body">{r.text}</pre>
+          </details>
+        ) : null,
       )}
       {hasText && (
         <div className="md-body live-md">

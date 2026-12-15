@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { EMPTY_LIVE_BUF, liveBufAfterEvent, mergeLiveDelta, type LiveBuf } from "./liveBuf";
+import { EMPTY_LIVE_BUF, liveBufAfterEvent, liveBufAfterReasoningDone, mergeLiveDelta, type LiveBuf } from "./liveBuf";
 
 const delta = (p: Partial<LiveBuf>): LiveBuf => ({ ...EMPTY_LIVE_BUF, ...p });
 
@@ -7,7 +7,7 @@ describe("mergeLiveDelta", () => {
   test("四字段逐项拼接，返回新对象", () => {
     const cur = delta({ text: "A", thinking: "t1", summary: "s1", tool: "$x" });
     const next = mergeLiveDelta(cur, delta({ text: "B", thinking: "t2", summary: "s2", tool: "y" }));
-    expect(next).toEqual({ text: "AB", thinking: "t1t2", summary: "s1s2", tool: "$xy", toolName: "", compact: "" });
+    expect(next).toEqual({ text: "AB", thinking: "t1t2", summary: "s1s2", tool: "$xy", toolName: "", compact: "", reasoning: [] });
     expect(next).not.toBe(cur);
     expect(cur.text).toBe("A");
   });
@@ -42,9 +42,39 @@ describe("mergeLiveDelta", () => {
   });
 });
 
+describe("liveBufAfterReasoningDone", () => {
+  test("全量思考落块并清空当前走马灯", () => {
+    const cur = delta({ text: "正文", thinking: "走马灯尾窗", tool: "$cmd" });
+    const next = liveBufAfterReasoningDone(cur, "reasoning", "完整思考");
+    expect(next.reasoning).toEqual([{ kind: "reasoning", text: "完整思考" }]);
+    expect(next.thinking).toBe("");
+    expect(next.text).toBe("正文");
+    expect(next.tool).toBe("$cmd");
+  });
+
+  test("多段思考依次落块，后续增量从头攒新的走马灯", () => {
+    let buf = liveBufAfterReasoningDone(EMPTY_LIVE_BUF, "reasoning", "第一段");
+    buf = mergeLiveDelta(buf, delta({ thinking: "第二段" }));
+    expect(buf.thinking).toBe("第二段");
+    expect(buf.reasoning).toEqual([{ kind: "reasoning", text: "第一段" }]);
+    buf = liveBufAfterReasoningDone(buf, "reasoning", "第二段");
+    expect(buf.thinking).toBe("");
+    expect(buf.reasoning).toEqual([
+      { kind: "reasoning", text: "第一段" },
+      { kind: "reasoning", text: "第二段" },
+    ]);
+  });
+
+  test("summary_done 同样落块，走马灯切到 summary 之外的字段", () => {
+    const next = liveBufAfterReasoningDone(delta({ summary: "摘要尾窗" }), "summary", "完整摘要");
+    expect(next.reasoning).toEqual([{ kind: "summary", text: "完整摘要" }]);
+    expect(next.summary).toBe("");
+  });
+});
+
 describe("liveBufAfterEvent", () => {
-  test("tool_started 只清 tool，不清 text/thinking/summary", () => {
-    const cur = delta({ text: "A", thinking: "t", summary: "s", tool: "$cmd" });
+  test("tool_started 只清 tool，不清 text/thinking/summary/reasoning", () => {
+    const cur = delta({ text: "A", thinking: "t", summary: "s", tool: "$cmd", reasoning: [{ kind: "reasoning", text: "想" }] });
     expect(liveBufAfterEvent(cur, "thread.tool_started")).toEqual({
       text: "A",
       thinking: "t",
@@ -52,6 +82,7 @@ describe("liveBufAfterEvent", () => {
       tool: "",
       toolName: "",
       compact: "",
+      reasoning: [{ kind: "reasoning", text: "想" }],
     });
   });
 
@@ -64,7 +95,7 @@ describe("liveBufAfterEvent", () => {
   });
 
   test("turn_started/completed/failed/interrupted 全清，其余原样返回", () => {
-    const cur = delta({ text: "A" });
+    const cur = delta({ text: "A", reasoning: [{ kind: "reasoning", text: "想" }] });
     for (const t of ["thread.turn_started", "thread.completed", "thread.failed", "thread.interrupted"]) {
       expect(liveBufAfterEvent(cur, t)).toEqual(EMPTY_LIVE_BUF);
     }

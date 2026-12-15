@@ -312,6 +312,8 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .live-plain .live-md { font-size: var(--tree-font-sm); line-height: 1.7; word-break: break-word; }
 .live-plain .live-md > *:first-child { margin-top: 0; }
 .live-plain .live-md > *:last-child { margin-bottom: 0; }
+/* 已结束思考块与后续正文/下一块的间距，和 .seg 的 gap 观感对齐 */
+.live-plain .reasoning-block { margin: 0 0 var(--tree-space-2); }
 .live-plain .live-ticker { margin: 0 0 var(--tree-space-1); overflow: hidden; }
 /* 行高锁死：mono 栈无 CJK/emoji 字形，中文回退苹方、emoji 回退 Apple Color Emoji，
  * normal 行盒会从 14px 撑到 17/20px，下面的小树林与格言随之上下抖 3~6px；

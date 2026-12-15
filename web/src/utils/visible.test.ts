@@ -37,5 +37,15 @@ describe("shouldShowLive", () => {
     expect(
       shouldShowLive("succeeded", { text: "", thinking: "", summary: "", tool: "$ cmd", compact: "" }),
     ).toBe(true);
+    expect(
+      shouldShowLive("succeeded", {
+        text: "",
+        thinking: "",
+        summary: "",
+        tool: "",
+        compact: "",
+        reasoning: [{ kind: "reasoning", text: "已结束的思考" }],
+      }),
+    ).toBe(true);
   });
 });

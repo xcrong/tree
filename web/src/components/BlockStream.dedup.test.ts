@@ -49,6 +49,22 @@ describe("isLiveDuplicateOfHistory", () => {
     expect(isLiveDuplicateOfHistory(th, live({ text: "hello" }))).toBe(true);
   });
 
+  test("已结束思考块落进历史即判重；同块后面又流新思考则不判重", () => {
+    const th = baseThread("");
+    th.messages![1].Blocks = [
+      { Kind: "reasoning", Text: "思考全文", ToolID: "", Name: "", Args: "", IsErr: false },
+    ];
+    expect(
+      isLiveDuplicateOfHistory(th, live({ reasoning: [{ kind: "reasoning", text: "思考全文" }] })),
+    ).toBe(true);
+    expect(
+      isLiveDuplicateOfHistory(
+        th,
+        live({ reasoning: [{ kind: "reasoning", text: "思考全文" }], thinking: "新想法" }),
+      ),
+    ).toBe(false);
+  });
+
   test("新 messages 数组同内容结果一致：换引用只是未命中重算，不变口径", () => {
     const a = baseThread("hello world");
     const b = baseThread("hello world");

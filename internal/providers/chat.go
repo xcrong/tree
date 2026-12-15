@@ -226,6 +226,18 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 	// finishReason 是各 choice 的 finish_reason（stop/length/tool_calls/content_filter 等），
 	// 取最后一个非空值，只记日志不改行为。
 	var finishReason string
+	// chat 协议没有独立的思考块结束事件：正文/工具增量第一次出现即视为思考结束，
+	// 把全量思考单独下发一次，前端立刻切折叠块；流尾兜底覆盖只有思考的响应。
+	reasoningDone := false
+	finishReasoning := func() {
+		if reasoningDone || reasoning.Len() == 0 {
+			return
+		}
+		reasoningDone = true
+		if sink != nil {
+			sink(StreamEvent{Type: "reasoning_done", Text: reasoning.String()})
+		}
+	}
 	usage, err := p.postAndScan(ctx, streamCtx, "chat", p.endpoint(), model, start, headers, body, sink, func(se sseEvent, emit func(StreamEvent)) {
 		data := strings.TrimSpace(se.Data)
 		if data == "" || data == "[DONE]" {
@@ -249,10 +261,7 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 			if c.FinishReason != nil && *c.FinishReason != "" {
 				finishReason = *c.FinishReason
 			}
-			if c.Delta.Content != nil && *c.Delta.Content != "" {
-				text.WriteString(*c.Delta.Content)
-				emit(StreamEvent{Type: "text_delta", Text: *c.Delta.Content})
-			}
+			// 先收思考增量：同一 chunk 若同时带 reasoning+content/tool，reasoning_done 仍排在后续增量前。
 			rc := ""
 			if c.Delta.ReasoningContent != nil {
 				rc = *c.Delta.ReasoningContent
@@ -262,6 +271,15 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 			if rc != "" {
 				reasoning.WriteString(rc)
 				emit(StreamEvent{Type: "reasoning_delta", Text: rc})
+			}
+			hasContent := c.Delta.Content != nil && *c.Delta.Content != ""
+			hasToolDelta := len(c.Delta.ToolCalls) > 0
+			if hasContent || hasToolDelta {
+				finishReasoning()
+			}
+			if hasContent {
+				text.WriteString(*c.Delta.Content)
+				emit(StreamEvent{Type: "text_delta", Text: *c.Delta.Content})
 			}
 			for _, tc := range c.Delta.ToolCalls {
 				a, ok := accs[tc.Index]
@@ -299,6 +317,8 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 		a := accs[idx]
 		msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.id, Name: a.name, Args: a.args.String()})
 	}
+	// 只有思考、没有正文/工具时也要在流尾把思考块交出去。
+	finishReasoning()
 	// 长度截断直通 runLoop：finish_reason=length 即输出被砍半，续跑才有完整回复。
 	msg.Truncated = finishReason == "length"
 	streamDone(sink)

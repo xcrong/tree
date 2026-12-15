@@ -146,6 +146,9 @@ type anthBlockAcc struct {
 	signature strings.Builder
 	jsonInput strings.Builder
 	data      string // redacted_thinking 的 data（加密不渲染，仅透传）
+	// doneEmitted：thinking 块结束只发一次 reasoning_done；content_block_stop 正常发，
+	// 网关缺 stop 时由收尾兜底补发，二者不得重复。
+	doneEmitted bool
 }
 
 func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error) {
@@ -217,6 +220,17 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 
 	accs := map[int]*anthBlockAcc{}
 	order := []int{}
+	// thinking 块结束时把全量思考单独下发一次：前端据此立刻把走马灯换成折叠块，
+	// 不必等 assistant 消息在 runLoop 落盘（有工具时还要等首个 tool_finished）。
+	emitReasoningDone := func(a *anthBlockAcc) {
+		if a == nil || a.doneEmitted || a.kind != "thinking" || a.thinking.Len() == 0 {
+			return
+		}
+		a.doneEmitted = true
+		if sink != nil {
+			sink(StreamEvent{Type: "reasoning_done", Text: a.thinking.String()})
+		}
+	}
 	// stopReason 是 message_delta 里 delta.stop_reason（end_turn/max_tokens/tool_use/stop_sequence 等），
 	// 只记日志不改行为。
 	var stopReason string
@@ -292,6 +306,8 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 					emit(StreamEvent{Type: "tool_args_delta", ToolIndex: idx, ToolID: a.id, ToolName: a.name, ToolArgsDelta: s})
 				}
 			}
+		case "content_block_stop":
+			emitReasoningDone(accs[int(toFloat(raw["index"]))])
 		case "message_delta":
 			if delta, ok := raw["delta"].(map[string]any); ok {
 				if sr, ok := delta["stop_reason"].(string); ok && sr != "" {
@@ -333,6 +349,10 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 				msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.id, Name: a.name, Args: a.jsonInput.String()})
 			}
 		}
+	}
+	// 网关未发 content_block_stop 时收尾兜底；正常流已在 stop 处即时发过，doneEmitted 防重。
+	for _, idx := range order {
+		emitReasoningDone(accs[idx])
 	}
 	// 长度截断直通 runLoop：stop_reason=max_tokens 即输出被砍半，续跑才有完整回复。
 	msg.Truncated = stopReason == "max_tokens"

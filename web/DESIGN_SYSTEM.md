@@ -133,7 +133,7 @@
 
 ### 3.5 reasoning details
 
-`details.reasoning-block`（panel 卡）＋ `summary.reasoning-head`（12px dim，可点）＋ `.reasoning-body`（12px secondary 色，`pre-wrap`，限高 320px 内滚）。流式中的思考增量走 `.live-ticker`＋`.live-ticker-text`（`LiveMarkdown` 内单行 ticker：`nowrap`＋省略号截断、mono 12px faint 色、无框），正文走 `.live-md`，completed 后由全量 `.reasoning-block` 替换。
+`details.reasoning-block`（panel 卡）＋ `summary.reasoning-head`（12px dim，可点）＋ `.reasoning-body`（12px secondary 色，`pre-wrap`，限高 320px 内滚）。流式中的思考增量走 `.live-ticker`＋`.live-ticker-text`（`LiveMarkdown` 内单行 ticker：`nowrap`＋省略号截断、mono 12px faint 色、无框），正文走 `.live-md`。思考块结束（provider `reasoning_done` / `reasoning_summary_done` 带全量文本）即把 ticker 换成全量 `.reasoning-block`，正文继续流；整个 assistant 落盘后仍由历史块替换兜底。
 
 ### 3.6 Dialog ／ Settings（`set-*` 命名空间）
 

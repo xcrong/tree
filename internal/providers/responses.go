@@ -146,6 +146,9 @@ type responsesReasonAcc struct {
 	summary   strings.Builder // reasoning_summary_text.delta 拼接
 	encrypted string          // encrypted_content（output_item.added/done，加密不进 Text）
 	streamed  bool            // 已逐片 emit 增量，收尾不再重发全量（防 double）
+	// doneEmitted：summary 结束只发一次 reasoning_summary_done；output_item.done 正常发，
+	// 网关缺 done 时由正文/工具首增量或收尾兜底，三者不得重复。
+	doneEmitted bool
 }
 
 // summaryTextFromItem 取 reasoning item 的 summary[] 文本拼接（done 兜底用）。
@@ -239,6 +242,27 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			}
 		}
 	}
+	// reasoning summary 结束时下发全量：前端立即把走马灯换成折叠块。
+	// 没流过增量时先补一次全量 delta（沿用收尾兜底契约），再发 done；已发过不重复。
+	// 没有摘要（仅加密）不发。
+	finishReasoning := func(a *responsesReasonAcc) {
+		if a == nil || a.doneEmitted || a.summary.Len() == 0 {
+			return
+		}
+		if !a.streamed && sink != nil {
+			sink(StreamEvent{Type: "reasoning_summary_delta", Text: a.summary.String()})
+		}
+		a.streamed = true
+		a.doneEmitted = true
+		if sink != nil {
+			sink(StreamEvent{Type: "reasoning_summary_done", Text: a.summary.String()})
+		}
+	}
+	finishAllReasoning := func() {
+		for _, a := range reasonOrder {
+			finishReasoning(a)
+		}
+	}
 	usage, err := p.postAndScan(ctx, streamCtx, "responses", p.endpoint(), model, start, headers, body, sink, func(se sseEvent, emit func(StreamEvent)) {
 		evType := se.Name
 		data := strings.TrimSpace(se.Data)
@@ -256,11 +280,15 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		}
 		switch evType {
 		case "response.output_text.delta":
+			// 正文已开始：reasoning item 的 done 若缺失，在此兜底结束思考块。
+			finishAllReasoning()
 			if d, ok := raw["delta"].(string); ok {
 				text.WriteString(d)
 				emit(StreamEvent{Type: "text_delta", Text: d})
 			}
 		case "response.function_call_arguments.delta":
+			// 工具参数已开始：同上兜底，保证 reasoning_summary_done 在工具增量之前。
+			finishAllReasoning()
 			itemID, _ := raw["item_id"].(string)
 			delta, _ := raw["delta"].(string)
 			acc := accByItem[itemID]
@@ -307,6 +335,8 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			if item, ok := raw["item"].(map[string]any); ok {
 				if kind, _ := item["type"].(string); kind == "reasoning" {
 					applyReasonItem(item)
+					id, _ := item["id"].(string)
+					finishReasoning(reasonAcc(id))
 				}
 			}
 		case "response.completed", "response.incomplete", "response.failed":
@@ -333,15 +363,14 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		return Message{}, err
 	}
 	msg := Message{Role: "assistant"}
-	// 收尾发射累积 reasoning（reasonOrder 顺序）：摘要成块并发 delta；加密仅成块透传
+	// 收尾发射累积 reasoning（reasonOrder 顺序）：摘要成块；加密仅成块透传
 	// （Text 恒空、无 delta 字段承载且禁止下发）；原文 raw 不成块、不拍平进 output_text。
-	// 增量已逐片 emit 的不再重发全量（防 double），没流过增量才补发一次全量。
+	// finishReasoning 内部按 streamed 决定是否补全量 delta，再发 done，防 double。
 	for _, a := range reasonOrder {
 		if s := a.summary.String(); s != "" {
 			msg.Blocks = append(msg.Blocks, Block{Kind: "reasoning_summary", Text: s})
-			if sink != nil && !a.streamed {
-				sink(StreamEvent{Type: "reasoning_summary_delta", Text: s})
-			}
+			// 网关缺 output_item.done 且无后续正文/工具时，流尾兜底结束思考块。
+			finishReasoning(a)
 		}
 		if a.encrypted != "" {
 			msg.Blocks = append(msg.Blocks, Block{Kind: "reasoning_encrypted", Encrypted: a.encrypted})

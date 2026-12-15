@@ -5,7 +5,13 @@ import { isThreadGoneError } from "../components/tailDrafts";
 import { collectSubtreeIds, stripThread, upsertThread } from "../api/threads";
 import { log } from "../log";
 import { normalizeUsage } from "../utils/usage";
-import { EMPTY_LIVE_BUF, liveBufAfterEvent, mergeLiveDelta, type LiveBuf } from "./liveBuf";
+import {
+  EMPTY_LIVE_BUF,
+  liveBufAfterEvent,
+  liveBufAfterReasoningDone,
+  mergeLiveDelta,
+  type LiveBuf,
+} from "./liveBuf";
 
 // tool_finished 增量载荷解析（后端 transport.ToolFinishedPayload，经 SSE 下发为小写键）。
 // 合法即 {messages(1-2 条), total}，非法/缺失回 null 调用方回退全量。
@@ -144,7 +150,8 @@ export function useLiveFeed({
         return changed ? next : prev;
       });
     };
-    const queueDelta = (tid: string, field: keyof LiveBuf, d: string, toolName = "") => {
+    type LiveDeltaField = "text" | "thinking" | "summary" | "tool" | "toolName" | "compact";
+    const queueDelta = (tid: string, field: LiveDeltaField, d: string, toolName = "") => {
       if (!d && !toolName) return;
       const cur = pending[tid] ?? { ...EMPTY_LIVE_BUF };
       if (field === "tool") cur.tool += d;
@@ -329,6 +336,23 @@ export function useLiveFeed({
             }
             // 压缩进度块若在，说明压缩已结束、正式增量开始：done 事件即便丢了也顺手清掉。
             clearCompact(ev.threadId);
+            // 思考块结束：先 flush 同帧 pending（保证尾片不漏），再用后端全量文本落块并清走马灯。
+            // reasoning_done 与 reasoning_summary_done 是独立字段的结束边界，不等整个 assistant 落盘。
+            if (kind === "reasoning_done" || kind === "reasoning_summary_done") {
+              const d = String(o.Text ?? o.text ?? "");
+              if (!d) return;
+              flushPending();
+              setLiveMap((prev) => {
+                const cur = prev[ev.threadId] ?? { ...EMPTY_LIVE_BUF };
+                const next = liveBufAfterReasoningDone(
+                  cur,
+                  kind === "reasoning_done" ? "reasoning" : "summary",
+                  d,
+                );
+                return next === cur ? prev : { ...prev, [ev.threadId]: next };
+              });
+              return;
+            }
             if (kind === "text_delta") {
               const d = String(o.Text ?? o.text ?? "");
               if (d) queueDelta(ev.threadId, "text", d);

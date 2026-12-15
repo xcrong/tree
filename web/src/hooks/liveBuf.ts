@@ -1,4 +1,13 @@
 // liveBuf：流式增量缓冲纯逻辑（无 React/import 副作用），供 useLiveFeed 与单测共用。
+export type LiveReasoningKind = "reasoning" | "summary";
+
+// 已结束的思考块：后端在思考块结束（reasoning_done / reasoning_summary_done）时带全量文本下发。
+// 与 thinking/summary 的“当前走马灯”分离：落块后立即清走马灯字段，后续新思考重新攒。
+export interface LiveReasoningBlock {
+  kind: LiveReasoningKind;
+  text: string;
+}
+
 export interface LiveBuf {
   text: string;
   thinking: string;
@@ -10,12 +19,23 @@ export interface LiveBuf {
   // 压缩暂停期的独立进度块：只由 compact_progress 增量累积，
   // compact_progress_done/压缩完成/终态时清除，不并入正文/思考。
   compact: string;
+  // 已结束的思考块，按到达顺序渲染为 details.reasoning-block；turn 终态/tool_finished 随全清。
+  reasoning: LiveReasoningBlock[];
 }
 
-export const EMPTY_LIVE_BUF: LiveBuf = { text: "", thinking: "", summary: "", tool: "", toolName: "", compact: "" };
+export const EMPTY_LIVE_BUF: LiveBuf = {
+  text: "",
+  thinking: "",
+  summary: "",
+  tool: "",
+  toolName: "",
+  compact: "",
+  reasoning: [],
+};
 
-// thinking/tool 只供走马灯取末行（≤200 码点），全文常驻只会让长 reasoning/tool_args 无界攒内存、每帧全量扫描；
-// text/compact 是渲染数据源、summary 绑着判重口径，都不能截，故只有这两个字段留尾窗。
+// thinking/tool 只供走马灯取末行（≤200 码点），流式期间全文常驻只会让长 reasoning/tool_args
+// 无界攒内存、每帧全量扫描；text/compact 是渲染数据源、summary 绑着判重口径，都不能截，故只有这两个字段留尾窗。
+// 思考块结束后由 reasoning_done 的全量文本一次性接管，尾窗不影响最终折叠块内容。
 const TAIL_WINDOW = 4096;
 
 function tailWindow(s: string): string {
@@ -40,6 +60,22 @@ export function mergeLiveDelta(cur: LiveBuf, d: LiveBuf): LiveBuf {
     tool: tailWindow(cur.tool + d.tool),
     toolName: d.toolName || cur.toolName,
     compact: cur.compact + d.compact,
+    reasoning: cur.reasoning ?? [],
+  };
+}
+
+// 思考块结束：全量文本落成折叠块，当前走马灯清空（后续新思考从空串重新攒）。
+export function liveBufAfterReasoningDone(
+  cur: LiveBuf,
+  kind: LiveReasoningKind,
+  text: string,
+): LiveBuf {
+  if (text.trim() === "") return cur;
+  return {
+    ...cur,
+    thinking: kind === "reasoning" ? "" : cur.thinking,
+    summary: kind === "summary" ? "" : cur.summary,
+    reasoning: [...(cur.reasoning ?? []), { kind, text }],
   };
 }
 

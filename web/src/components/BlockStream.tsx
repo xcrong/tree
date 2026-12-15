@@ -130,9 +130,17 @@ function historyAggregates(msgs: Message[]): HistAggregates {
 export function isLiveDuplicateOfHistory(thread: Thread | undefined, live: LiveBuf): boolean {
   if (!thread) return false;
   const norm = (s: string): string => s.trim();
+  const settled = live.reasoning ?? [];
+  // 已结束思考块已从走马灯字段清空，判重时按后端落盘同口径（多块换行拼接）并回思考/摘要。
+  const joinBlocks = (kind: "reasoning" | "summary", tail: string): string =>
+    norm(
+      [...settled.filter((r) => r.kind === kind).map((r) => r.text), tail]
+        .filter((s) => s.trim() !== "")
+        .join("\n"),
+    );
   const lvText = norm(live.text ?? "");
-  const lvThinking = norm(live.thinking ?? "");
-  const lvSummary = norm(live.summary ?? "");
+  const lvThinking = joinBlocks("reasoning", live.thinking ?? "");
+  const lvSummary = joinBlocks("summary", live.summary ?? "");
   const lvTool = norm(live.tool ?? "");
   if (norm(live.compact ?? "") !== "") return false;
   if (!lvText && !lvThinking && !lvSummary && !lvTool) return false;

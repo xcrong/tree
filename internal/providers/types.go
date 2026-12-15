@@ -156,10 +156,12 @@ type Usage struct {
 
 // StreamEvent 是流式增量，start→delta→stop 在各协议内拼完再投递。
 // reasoning_delta=原文增量，reasoning_summary_delta=摘要增量；加密内容从不进 Text。
+// reasoning_done/reasoning_summary_done=思考块结束的全量文本（Text），供前端立即把走马灯
+// 换成折叠块，不等 assistant 消息落盘；三协议在块边界/正文工具首增量/流尾择一保证发出。
 // compact_progress/compact_progress_done 不是 provider 产出，而是压缩暂停期由 engine 注入
 // 的同结构增量（见 providers.CompactProgress），前端据此渲染压缩块。
 type StreamEvent struct {
-	Type          string // text_delta|reasoning_delta|reasoning_summary_delta|tool_args_delta|done|usage|compact_progress|compact_progress_done
+	Type          string // text_delta|reasoning_delta|reasoning_done|reasoning_summary_delta|reasoning_summary_done|tool_args_delta|done|usage|compact_progress|compact_progress_done
 	Text          string
 	ToolIndex     int
 	ToolID        string
