@@ -22,6 +22,7 @@
   --tree-bg-hover: #f2f5ff;           /* 行 hover */
   --tree-bg-active: #eef3ff;         /* 行 active / dispatch 底 */
   --tree-border: #e5e5e5;             /* 分隔线 */
+  --tree-scrollbar-thumb: #b5b5b5; /* 滚动条 thumb：比 border 深一档（白底约 2.0:1，border 仅 1.26:1 几不可见） */
 
   /* —— 颜色：文 —— */
   --tree-text-primary: #1a1a1a;       /* 正文 */
@@ -128,6 +129,7 @@ html[data-theme="dark"] {
   --tree-bg-hover: #1d2620;
   --tree-bg-active: #18263e;
   --tree-border: #2b352e;
+  --tree-scrollbar-thumb: #4d5f53; /* 深底上比 border 亮一档（对 panel 约 2.6:1），与浅色档同为可见的非文本灰绿 */
 
   --tree-text-primary: #e6ebe6;
   --tree-text-secondary: #b7c1b7;
@@ -190,6 +192,7 @@ html[data-theme="dark"] {
     --tree-bg-hover: #1d2620;
     --tree-bg-active: #18263e;
     --tree-border: #2b352e;
+    --tree-scrollbar-thumb: #4d5f53; /* 深底上比 border 亮一档（对 panel 约 2.6:1），与浅色档同为可见的非文本灰绿 */
 
     --tree-text-primary: #e6ebe6;
     --tree-text-secondary: #b7c1b7;
@@ -249,14 +252,14 @@ html[data-theme="dark"] {
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--tree-border) transparent;
+  scrollbar-color: var(--tree-scrollbar-thumb) transparent;
 }
 *::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
 *::-webkit-scrollbar-thumb {
-  background: var(--tree-border);
+  background: var(--tree-scrollbar-thumb);
   border-radius: var(--tree-radius-lg);
   border: 2px solid transparent;
   background-clip: content-box;
