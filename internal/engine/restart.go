@@ -29,7 +29,7 @@ const restartDrainTimeout = 8 * time.Second
 const syntheticRestartToolResultText = "[进程重启中断：该工具调用在重启时未返回结果，是否已执行未知（可能已生效）。不要默认成功或失败，请先核实工作区现状再决定是否重试。]"
 
 // PrepareRestart 是 Exec 前收尾：关门拒新活（restarting 置位后 Prompt/Steer/Spawn 全拒、
-// 子唤醒父只落 done 不起 loop）、取消全部在跑 loop 并等其在落盘边界退出
+// 子唤醒父只入队不起 loop）、取消全部在跑 loop 并等其在落盘边界退出
 // （取消路径经 finishCancel 落 interrupted 而非 cancelled）、
 // 超时仍跑的残留Thread直接标 interrupted、最后 Sync 全量落盘。
 // 调用方须在 HTTP 200 写完后调（ScheduleRestart 已睡 500ms 让响应出去）；
@@ -84,8 +84,9 @@ func (e *Engine) PrepareRestart() error {
 // ResumeInterrupted 续跑全部 interrupted Thread（新进程启动时、serve 前调一次）。
 // 逐Thread按尾部形状分三档（见 resumeOne）：纯文本 assistant 尾＝推定已答完直接收尾，
 // 其余（user/tool/空正文尾）＝新起 loop 续跑，悬空 toolcall 先补合成结果。
-// 顺序无关正确性：父子可并行跑（既有形态），子终态经 wakeParent 唤醒父，
-// 反之父先跑完时 done 到达时只追加待下迭代消费。
+// 尾部再扫一遍 WakeQueue 非空的 Thread 出队续跑：重启收尾期入队的 done 已落盘在此，
+// 父当时空闲未标 interrupted 也靠这遍捡回（见 wakeParent）。
+// 顺序无关正确性：父子可并行跑（既有形态），子终态经 wakeParent 入父队列，父空闲才起新 turn。
 func (e *Engine) ResumeInterrupted() {
 	e.mu.Lock()
 	var ids []string
@@ -103,6 +104,26 @@ func (e *Engine) ResumeInterrupted() {
 	sort.Slice(ids, func(i, j int) bool { return domain.CompareThreadID(ids[i], ids[j]) < 0 })
 	for _, id := range ids {
 		e.resumeOne(id)
+	}
+	// 尾部扫描：WakeQueue 非空的 Thread（重启收尾期子 done 入队落盘）逐个出队起独立 turn。
+	// resumeOne 已起 loop 的 Thread 此刻 running=true，startQueuedLocked 自然跳过不重复起。
+	e.mu.Lock()
+	var queuedIDs []string
+	for _, t := range e.threads {
+		if len(t.WakeQueue) > 0 {
+			queuedIDs = append(queuedIDs, t.ID)
+		}
+	}
+	e.mu.Unlock()
+	sort.Slice(queuedIDs, func(i, j int) bool { return domain.CompareThreadID(queuedIDs[i], queuedIDs[j]) < 0 })
+	for _, id := range queuedIDs {
+		e.mu.Lock()
+		runCtx, taskID, started := e.startQueuedLocked(id)
+		e.mu.Unlock()
+		if started {
+			slog.Info("恢复续跑：已启动排队唤醒Thread", "thread", id, "task", taskID)
+			go e.runLoop(runCtx, id, taskID)
+		}
 	}
 }
 
@@ -160,7 +181,8 @@ func (e *Engine) resumeOne(id string) {
 		return
 	}
 	// 其余尾部（user/tool/仅思考的 assistant）一律新起 loop：buildReq 从落盘历史重建请求，
-	// 跑中 steer 的 user 消息、子 done 块都已在历史里，自然带上。
+	// 跑中 steer 的 user 消息都已在历史里，自然带上；WakeQueue 里的 done 不在此路，
+	// 由本 turn 收尾 defer 或 ResumeInterrupted 尾部扫描逐条出队。
 	*h.status = domain.StatusRunning
 	runCtx, taskID := e.startTurnLocked(context.Background(), id)
 	h.save()

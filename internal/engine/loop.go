@@ -27,9 +27,12 @@ type Engine struct {
 	running    map[string]bool
 	locks      map[string]*sync.Mutex
 	cancels    map[string]context.CancelFunc
+	// turnTask 记每个 Thread 当前 turn 的归属 taskID：成功收尾先清 running 与 defer 清理之间有窗口，
+	// 窗口内新 turn 可抢跑登记；旧 loop 的 defer 凭归属不匹配不抹新 turn 的 running/cancels。
+	turnTask map[string]string
 	// restarting 为 true 时（线上 bin 更新重启收尾，见 restart.go PrepareRestart）：
 	// 新 prompt/steer/spawn 一律拒，取消落 interrupted 而非 cancelled，
-	// 子唤醒父只追加 done 不起新 loop，保证 syscall.Exec 前盘面干净。
+	// 子唤醒父只入 WakeQueue 不起新 loop（队列已落盘，新进程恢复时消费），保证 syscall.Exec 前盘面干净。
 	restarting atomic.Bool
 	repoLocks  map[string]*sync.RWMutex // key 恒为 thread:ID，每 thread 独立一把，不跨 thread 共享
 
@@ -90,6 +93,7 @@ func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engin
 		running:         map[string]bool{},
 		locks:           map[string]*sync.Mutex{},
 		cancels:         map[string]context.CancelFunc{},
+		turnTask:        map[string]string{},
 		repoLocks:       map[string]*sync.RWMutex{},
 		pendingSteer:    map[string][]domain.Block{},
 		provider:        p,
@@ -174,12 +178,19 @@ func (e *Engine) appendMessageLocked(h convHandle, m domain.Message) bool {
 }
 
 // setArchivedLocked 置Thread archived/pending 并落盘（ArchiveThread/SubThread 共用），回是否真变了。
+// 归档 Thread 时顺手清空 WakeQueue：防取消归档后旧回调复活出其不意起 turn（归档语义为封存）。
 func (e *Engine) setArchivedLocked(id string, want domain.Status) bool {
 	h, ok := e.convLocked(id)
 	if !ok || *h.status == want {
 		return false
 	}
 	*h.status = want
+	if want == domain.StatusArchived && !h.isSub {
+		if t, ok := e.threads[id]; ok && len(t.WakeQueue) > 0 {
+			slog.Warn("唤醒队列已清空：父已归档", "thread", id, "blocks", len(t.WakeQueue))
+			t.WakeQueue = nil
+		}
+	}
 	h.save()
 	return true
 }
@@ -190,6 +201,7 @@ func (e *Engine) deleteConvsLocked(ids ...string) {
 		delete(e.persisted, id)
 		delete(e.cancels, id)
 		delete(e.running, id)
+		delete(e.turnTask, id)
 		delete(e.pendingSteer, id)
 		delete(e.locks, id)
 		delete(e.threads, id)
@@ -546,14 +558,18 @@ func (e *Engine) buildOrderedBlocksLocked(threadID string, inputs []BlockInput) 
 }
 
 // startTurnLocked 起 turn 的登记尾段（调用方须持 e.mu 且已置 Status=Running）：
-// 发 taskID、挂可中断 ctx、登记 running/cancels。落盘与起 goroutine 由调用方做。
+// 发 taskID、挂可中断 ctx、登记 running/cancels/turnTask。落盘与起 goroutine 由调用方做。
 func (e *Engine) startTurnLocked(ctx context.Context, threadID string) (context.Context, string) {
 	taskID := fmt.Sprintf("task_%d", e.taskSeq.Add(1))
 	// 生命周期由 Interrupt/cancelDFS 管理：WithoutCancel 只保留 values（deadline 一并丢弃），
 	// 使 UI 断开/上游超时不杀后台任务，再 WithCancel 挂可中断的 cancel。
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	if e.turnTask == nil {
+		e.turnTask = map[string]string{}
+	}
 	e.cancels[threadID] = cancel
 	e.running[threadID] = true
+	e.turnTask[threadID] = taskID
 	return runCtx, taskID
 }
 
@@ -595,7 +611,7 @@ func (e *Engine) prepareTurnLocked(op, threadID string, isSub bool, ws []domain.
 		slog.Info("steer 延后到工具批次收口", "thread", threadID)
 		return nil
 	}
-	// 先补落此前批次内延后的 steer/done，保 user 消息顺序（turn 终态已落盘，此处只兜残余）。
+	// 先补落此前批次内延后的 steer，保 user 消息顺序（turn 终态已落盘，此处只兜残余；done 走 WakeQueue 不经此路）。
 	e.flushPendingSteerLocked(threadID)
 	*msgs = append(*msgs, stampMsg(domain.Message{Role: "user", Blocks: blocks}))
 	// 发送即清草稿：与消息同一次 save，前端清编辑器后不被补拉复活。

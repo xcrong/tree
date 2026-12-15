@@ -14,7 +14,7 @@
 - SubThread 只能 `spawn` 创建，只给 `Title + Workspace 路径约束`，不给父全历史；终态只回 `Summary/Diff/Verdict`，绝不自动合回。
 - 共享同一份磁盘 checkout，不拷贝；Workspace 随 Branch 走，不单独改；`--isolated` 默认关。
 - 工具全自动放行，唯一硬拦是 Workspace 越界；缺路径默认 `Workspaces[0]`，跨仓必须显式指。
-- 跑中消息用 steer 追加（下一迭代边界消费），硬停才用 Interrupt；合回/Pull/Revert 一律显式。
+- 跑中消息用 steer 追加（下一迭代边界消费），硬停才用 Interrupt；SubThread 终态回调走父 Thread 的 WakeQueue 持久化队列（落盘 meta，父 turn 收尾逐条 pop 各起独立 turn），不走 steer；合回/Pull/Revert 一律显式。
 - `internal/engine|domain|tools|providers|transport` 永不 import UI，前后端只经 `transport/http` 通信。
 - 配置/模型/思考强度不猜：只认代码与 `[defaults]`，旧键忽略，不经 `spawn` 透传模型。
 - 没有遇到 bug 就不要写测试； 遇到 bug ， 先写测试锁定 bug。

@@ -420,7 +420,7 @@ func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, inse
 // 切分点与总结输入都只看模型窗口（最后一个压缩块之后）；窗口外的旧消息留作展示历史不动。
 // mode 为 auto（自动触发/溢出兜底）或 soft（手动摘要），写入压缩块元数据。
 // 调用方须持有 threadLock（runLoop 全程持有），e.mu 只短持快照/落盘，LLM 总结在锁外。
-// steer/wakeParent 在总结窗口追加的消息按 append-only 合并，不丢。
+// steer 在总结窗口追加的消息按 append-only 合并，不丢；wakeParent 的 done 只入 WakeQueue 不进消息流，无须合并。
 // taskID 只用于压缩进度事件的归属；压缩期间主 loop 全程阻塞在此（不再推进 provider/tool），
 // 摘要增量以 compact_progress 直发前端做可视化，结束时以 compact_progress_done 清除。
 func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov providers.Provider, model string, keepBudget int, mode string) error {

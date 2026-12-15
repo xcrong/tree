@@ -300,7 +300,9 @@ var eventByMsg = map[string]string{
 	// spawn / wake
 	"spawn 已启动 SubThread":        "subthread_spawned",
 	"wakeParent 已唤醒父 Thread":     "parent_woken",
-	"wakeParent 父跑中已追加":          "parent_wake_appended_busy",
+	"wakeParent 已入队":             "parent_wake_queued",
+	"唤醒队列已清空：父已归档":               "wake_queue_cleared_archived",
+	"恢复续跑：已启动排队唤醒Thread":         "resume_started_queued_wake",
 	"wakeParent 丢弃：父 Thread 不存在": "parent_wake_dropped_parent_gone",
 	"wakeParent 丢弃：父已归档":         "parent_wake_dropped_parent_archived",
 	"wakeParent 丢弃：父工种为空":        "parent_wake_dropped_no_kind",

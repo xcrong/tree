@@ -52,12 +52,30 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 	l.Lock()
 	defer l.Unlock()
 	defer func() {
-		// 终态收尾：批次内入队的 steer/done 直接落盘防丢（取消/重启/失败都走这里）。
+		// 终态收尾：批次内入队的 steer 直接落盘防丢（取消/重启/失败都走这里；done 走 WakeQueue 不经此路）。
 		e.flushPendingSteerOnExit(threadID)
 		e.mu.Lock()
+		// 归属守卫：抢跑的新 turn 已把 turnTask 改成自己的 taskID 时，本 defer 无权清其
+		// running/cancels（旧行为会把新 turn 的登记抹掉、留下无主 loop），直接退出。
+		if e.turnTask[threadID] != taskID {
+			e.mu.Unlock()
+			return
+		}
 		delete(e.running, threadID)
 		delete(e.cancels, threadID)
+		delete(e.turnTask, threadID)
+		// 成功/失败终态才自动续跑队首回调；取消/中断/归档保留队列不续跑（归档已由归档入口清队）。
+		var runCtx context.Context
+		var queuedTask string
+		queued := false
+		if h, ok := e.convLocked(threadID); ok && (*h.status == domain.StatusSucceeded || *h.status == domain.StatusFailed) {
+			runCtx, queuedTask, queued = e.startQueuedLocked(threadID)
+		}
 		e.mu.Unlock()
+		if queued {
+			// 新 goroutine 会卡在 threadLock 上，等本 loop 的 defer l.Unlock 后才真正开跑，顺序安全。
+			go e.runLoop(runCtx, threadID, queuedTask)
+		}
 	}()
 
 	slog.Info("runLoop 开始", "thread", threadID, "task", taskID)
@@ -221,9 +239,10 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		assistantMsg, _, assistantOK := e.appendAssistant(threadID, msg)
 		if len(calls) == 0 {
 			// 成功收尾判定与清 running 同一临界区（与 SteerBlocks 跑中追加互斥）：
-			// 本次 buildReq 后有新消息（子唤醒 done/跑中 steer 追加，curLen>base+1，+1 为刚追加的
-			// assistant）则继续同 task 再迭代消费；无则在同一锁内清 running 并置 succeeded，
+			// 本次 buildReq 后有新消息（只有跑中 steer 直接追加能触发，子 done 走 WakeQueue 不进消息流，
+			// curLen>base+1，+1 为刚追加的 assistant）则继续同 task 再迭代消费；无则在同一锁内清 running 并置 succeeded，
 			// 此后 steer 追加必走启新 loop 分支，不会插进已收尾的空隙无人消费。
+			// 此处清 running 后到 defer 之间可被 steer/入队抢跑起新 turn，turnTask 归属守卫防旧 defer 误清。
 			// 冒号偷懒续跑：无工具调用且正文以 :/：结尾视为未完工，同 turn 直接再迭代（不注入
 			// 用户消息，上一轮 assistant 已落盘，下一轮 buildReq 自然带上）；连续封顶后按正常成功收尾。
 			// 标题由 runLoop 起手异步精修，此处只存 Summary，不再同步堵 completed。
@@ -238,7 +257,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			// 须同 turn 续跑让模型用实有工具重试；不经二判，仍受连续上限约束。
 			unknownTool := isUnknownToolText(msg.Text())
 			// 实验性 LLM 二判：非冒号、非截断、非空、非未知工具、零工具调用时用本 turn 同款模型判是否烂尾（fail-open）。
-			// 放锁前调用不占 e.mu；若判定期间有新消息（steer/子唤醒）落盘，下面新消息分支优先，
+			// 放锁前调用不占 e.mu；若判定期间有新消息（steer）落盘，下面新消息分支优先，
 			// 本次二判结果作废，只多花一次调用，防空转计数不受影响。
 			judgeCont := false
 			if !lazy && !truncated && !empty && !unknownTool {
@@ -306,6 +325,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 // finishDecisionLocked 是零工具调用收尾的统一判定（调用方须持有 e.mu）：
 // 回写 Summary，按新消息>截断直通>空正文直通>未知工具直通>冒号续跑>LLM 二判续跑>成功收尾的优先序落盘并清 running，
 // 返回动作字串与判定时刻的消息条数（日志用）；Thread不存在回 "gone"。
+// 成功收尾只清 running/cancels 不清 turnTask：归属标记留给 runLoop defer 在同一临界区核对后清。
 func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, truncated, empty, unknownTool, judgeCont bool, contStrikes int, text string) (string, int) {
 	h, ok := e.convLocked(threadID)
 	if !ok {

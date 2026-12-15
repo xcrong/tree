@@ -255,7 +255,8 @@ func TestPendingSteerFlushedOnExit(t *testing.T) {
 	}
 }
 
-// wakeParent 在父工具批次执行中回报 done：不得插进 call/result 之间，改为入队，批次收口后落盘。
+// wakeParent 在父工具批次执行中回报 done：只进持久化 WakeQueue，不插消息流、也不进 pendingSteer。
+// 父当前 turn 跑完才由收尾 defer 逐条出队（FIFO 一条一个 turn，见 queue_test 新不变量测试）。
 func TestWakeParentDefersDuringToolBatch(t *testing.T) {
 	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "父跑中回报", []domain.Workspace{{Path: t.TempDir()}})
@@ -266,24 +267,26 @@ func TestWakeParentDefersDuringToolBatch(t *testing.T) {
 		{Role: "assistant", Blocks: []domain.Block{{Kind: "toolcall", ToolID: "c1", Name: "spawn", Args: "{}"}}},
 	}
 	e.running[p.ID] = true
-	e.appendWakeParentLocked(p, "th_kid", "子任务完成")
-	if len(p.Messages) != 2 {
-		n := len(p.Messages)
-		e.mu.Unlock()
-		t.Fatalf("批次中 done 不得直接插进消息流，实际 %d 条", n)
-	}
-	if len(e.pendingSteer[p.ID]) != 1 {
-		e.mu.Unlock()
-		t.Fatalf("批次中 done 应入队，实际 %d 块", len(e.pendingSteer[p.ID]))
-	}
-	p.Messages = append(p.Messages, domain.Message{Role: "tool", Blocks: []domain.Block{{Kind: "toolresult", ToolID: "c1", Text: "out"}}})
+	kidID := e.nextThreadID()
+	e.subThreads[kidID] = &domain.SubThread{ID: kidID, ParentThreadID: p.ID, Kind: domain.KindWorker, Title: "子任务"}
 	e.mu.Unlock()
 
-	e.flushPendingSteer(p.ID)
+	e.wakeParent(kidID, true, "子任务完成")
+
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if len(p.Messages) != 4 || p.Messages[3].Role != "user" || p.Messages[3].Blocks[0].Kind != "done" {
-		t.Fatalf("批次收口后 done 应落成 user 消息，实际 %+v", p.Messages)
+	if len(p.Messages) != 2 {
+		t.Fatalf("父跑中 done 不得插进消息流，实际 %d 条", len(p.Messages))
+	}
+	if len(e.pendingSteer[p.ID]) != 0 {
+		t.Fatalf("done 不得进 pendingSteer（那是 steer 专用），实际 %d 块", len(e.pendingSteer[p.ID]))
+	}
+	if len(p.WakeQueue) != 1 {
+		t.Fatalf("done 应入 WakeQueue，实际 %d 项", len(p.WakeQueue))
+	}
+	blk := p.WakeQueue[0]
+	if blk.Kind != "done" || blk.Name != kidID {
+		t.Fatalf("队列项应为 done 且 Name=子 ID，实际 %+v", blk)
 	}
 }
 

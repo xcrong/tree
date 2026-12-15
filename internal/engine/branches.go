@@ -199,6 +199,7 @@ func (e *Engine) DeleteBranch(branchID string) error {
 		delete(e.persisted, id)
 		delete(e.cancels, id)
 		delete(e.running, id)
+		delete(e.turnTask, id)
 		delete(e.locks, id)
 		delete(e.threads, id)
 		delete(e.subThreads, id)

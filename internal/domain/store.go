@@ -62,6 +62,7 @@ type threadHeader struct {
 	Usage           Usage
 	LastInputTokens int
 	Draft           string
+	WakeQueue       []Block
 }
 
 func headerOfThread(t Thread) threadHeader {
@@ -71,7 +72,7 @@ func headerOfThread(t Thread) threadHeader {
 		Kind:     t.Kind, Title: t.Title, Status: t.Status,
 		Summary: t.Summary, Diff: t.Diff, Verdict: t.Verdict,
 		Workspaces: t.Workspaces, ProviderID: t.ProviderID, Model: t.Model,
-		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft,
+		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue,
 	}
 }
 
@@ -95,6 +96,7 @@ func (h threadHeader) thread(msgs []Message) Thread {
 		ProviderID: h.ProviderID, Model: h.Model, ThinkingEffort: h.ThinkingEffort, Usage: h.Usage,
 		LastInputTokens: h.LastInputTokens,
 		Draft:           h.Draft,
+		WakeQueue:       h.WakeQueue,
 	}
 }
 

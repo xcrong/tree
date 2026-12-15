@@ -116,7 +116,7 @@ func hasOpenToolBatch(msgs []domain.Message) bool {
 	return len(pending) > 0
 }
 
-// flushPendingSteerLocked 把延后的 user 块（steer / wake done）补成一条 user 消息（调用方须持 e.mu）。
+// flushPendingSteerLocked 把延后的 user 块（仅 steer；done 走 WakeQueue 不经此）补成一条 user 消息（调用方须持 e.mu）。
 // 追加成功才出队；Thread 已删或已归档则丢弃并记日志，不静默吞块。
 func (e *Engine) flushPendingSteerLocked(threadID string) bool {
 	blocks := e.pendingSteer[threadID]
@@ -150,7 +150,7 @@ func (e *Engine) flushPendingSteer(threadID string) {
 }
 
 // flushPendingSteerOnExit 是 runLoop 退出收尾用：turn 已结束，不再有批次闭合时机，
-// 入队的 steer/done 直接落盘防丢（取消/重启都走这里），归档或已删则丢弃。
+// 入队的 steer 直接落盘防丢（取消/重启都走这里），归档或已删则丢弃。
 func (e *Engine) flushPendingSteerOnExit(threadID string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
