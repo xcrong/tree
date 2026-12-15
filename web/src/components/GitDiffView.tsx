@@ -79,7 +79,7 @@ export function parseUnifiedDiff(text: string): DiffFile[] {
 
 function DiffLines({ lines }: { lines: DiffLine[] }) {
   return (
-    <div className="diff">
+    <div className="diff" tabIndex={0} role="region" aria-label="代码差异">
       {lines.map((l, i) => (
         <div key={i} className={`diff-${l.kind}`}>
           {l.text || " "}

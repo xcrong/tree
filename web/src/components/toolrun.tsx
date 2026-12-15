@@ -78,9 +78,9 @@ export function parseEditDiff(output: string): EditDiffRow[] | null {
 
 function EditDiffView({ output }: { output: string }) {
   const rows = parseEditDiff(output);
-  if (!rows) return <pre className="terminal-out">{output || "(empty)"}</pre>;
+  if (!rows) return <pre className="terminal-out" tabIndex={0} role="region" aria-label="终端输出">{output || "(empty)"}</pre>;
   return (
-    <div className="diff">
+    <div className="diff" tabIndex={0} role="region" aria-label="代码差异">
       {rows.map((r, i) => {
         if (r.kind === "hunk") return <div key={i} className="diff-hunk">{r.text || " "}</div>;
         if (r.kind === "add") return <div key={i} className="diff-add">{r.text || " "}</div>;
@@ -306,10 +306,10 @@ function CodemodeView({ code, output }: { code: string | null; output: string })
       {code !== null && code !== "" && (
         <div className="codemode-code-wrap">
           <div className="codemode-label">js</div>
-          <pre className="codemode-code">{code}</pre>
+          <pre className="codemode-code" tabIndex={0} role="region" aria-label="代码">{code}</pre>
         </div>
       )}
-      <pre className="terminal-out">{output || "(empty)"}</pre>
+      <pre className="terminal-out" tabIndex={0} role="region" aria-label="终端输出">{output || "(empty)"}</pre>
     </>
   );
 };
@@ -351,9 +351,9 @@ export function ToolItemView({ it, defaultOpen }: { it: ToolItem; defaultOpen: b
           ) : it.name === "edit" ? (
             <EditDiffView output={it.output} />
           ) : content !== null ? (
-            <pre className="terminal-out">{content || "(empty)"}</pre>
+            <pre className="terminal-out" tabIndex={0} role="region" aria-label="终端输出">{content || "(empty)"}</pre>
           ) : (
-            <pre className="terminal-out">{it.output || "(empty)"}</pre>
+            <pre className="terminal-out" tabIndex={0} role="region" aria-label="终端输出">{it.output || "(empty)"}</pre>
           )}
         </>
       )}

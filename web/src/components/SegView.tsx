@@ -18,7 +18,7 @@ import { rememberEntryCard } from "../hooks/useScrollMemory";
 // 长指令/长回报不把文档流撑爆，也不截断丢字。
 function ExpandableCardBody({ text, id }: { text: string; id?: string }) {
   return (
-    <div className="card-expand-body" id={id}>
+    <div className="card-expand-body" id={id} tabIndex={0} role="region" aria-label="展开内容">
       {text}
     </div>
   );
@@ -355,7 +355,7 @@ export function SegView({
               <div key={gkey}>
                 <details className="reasoning-block">
                   <summary className="reasoning-head">思考</summary>
-                  <pre className="reasoning-body">{t.text}</pre>
+                  <pre className="reasoning-body" tabIndex={0} role="region" aria-label="推理过程">{t.text}</pre>
                 </details>
               </div>
             );

@@ -149,7 +149,7 @@ function LiveMarkdownInner({ live }: { live: LiveBuf }) {
             <span className="compact-dot" />
             <span>上下文压缩 · 任务已暂停，压完自动续跑</span>
           </div>
-          <div className="compact-body">
+          <div className="compact-body" tabIndex={0} role="region" aria-label="上下文压缩内容">
             <MemoMarkdown source={normalizePartialMarkdown(compact)} />
           </div>
         </div>
@@ -159,7 +159,7 @@ function LiveMarkdownInner({ live }: { live: LiveBuf }) {
         hasVisibleContent(r.text) ? (
           <details className="reasoning-block" key={`${r.kind}-${i}`}>
             <summary className="reasoning-head">思考</summary>
-            <pre className="reasoning-body">{r.text}</pre>
+            <pre className="reasoning-body" tabIndex={0} role="region" aria-label="推理过程">{r.text}</pre>
           </details>
         ) : null,
       )}

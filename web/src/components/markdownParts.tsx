@@ -29,7 +29,7 @@ function CodeBlock({ children, node: _node, ...rest }: PreProps) {
   const text = collectText(children).replace(/\n$/, "");
   return (
     <div className="code-block-wrap">
-      <pre {...rest}>{children}</pre>
+      <pre {...rest} tabIndex={0} role="region" aria-label="代码块">{children}</pre>
       <button
         type="button"
         className="code-copy-btn"

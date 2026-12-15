@@ -111,7 +111,7 @@ export function UserTextBlock({ text }: { text: string }) {
       <div className={`user-text${open ? " is-open" : ""}`} ref={ref}>
         {parts.map((p, i) =>
           p.t === "code" ? (
-            <pre className="user-code" key={i}>
+            <pre className="user-code" key={i} tabIndex={0} role="region" aria-label="代码块">
               {p.text}
             </pre>
           ) : (
@@ -151,7 +151,7 @@ export function RunGroupView({ seq }: { seq: GroupSeqItem[] }) {
     s.t === "thought" ? (
       <details className="reasoning-block" key={s.key}>
         <summary className="reasoning-head">思考</summary>
-        <pre className="reasoning-body">{s.text}</pre>
+        <pre className="reasoning-body" tabIndex={0} role="region" aria-label="推理过程">{s.text}</pre>
       </details>
     ) : (
       <ToolItemView key={s.key} it={s.item} defaultOpen={s.defaultOpen} />
