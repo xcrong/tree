@@ -1,21 +1,23 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { Extension, type Content } from "@tiptap/core";
-import {
-  EditorContent,
-  NodeViewWrapper,
-  ReactNodeViewRenderer,
-  useEditor,
-  type NodeViewProps,
-} from "@tiptap/react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { type Content } from "@tiptap/core";
+import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import { EditorState, NodeSelection, Plugin, PluginKey, Selection, TextSelection } from "@tiptap/pm/state";
-import { Decoration, DecorationSet } from "@tiptap/pm/view";
-import Image from "@tiptap/extension-image";
+import { NodeSelection, Selection, TextSelection } from "@tiptap/pm/state";
 import { attachmentUrl, listCommands, uploadAttachment, type PromptBlock } from "../api/client";
 import type { CommandInfo } from "../types";
 import { log } from "../log";
-import { hasBlocks, paragraphText, paragraphWithoutMarks, persistThreadDraft, stripDocMarks, tailDrafts, type Doc, type DocNode } from "./tailDrafts";
-import { ImageLightbox } from "./ImageLightbox";
+import { hasBlocks, paragraphText, persistThreadDraft, stripDocMarks, tailDrafts, type Doc } from "./tailDrafts";
+import {
+  SlashInlineGhost,
+  TailImage,
+  TailImageCtx,
+  collectImageFiles,
+  nextTailPid,
+  sanitizeLoadedDraft,
+  slashGhostKey,
+  swapDoc,
+  type TailEditor,
+} from "./tailInputParts";
 
 // 尾部输入块：真多块文档（Notion 式），消息流的最后一个可编辑块。
 // 段落与图片节点混排：图片是块节点（inline:false），粘贴/拖拽只拦图片文件
@@ -28,8 +30,6 @@ import { ImageLightbox } from "./ImageLightbox";
 // 本地 objectURL 只在发送成功、节点被删、或该 thread 草稿被丢弃时释放。
 // 切走后才回来的上传回调改不到编辑器节点，转为补写该 thread 的草稿 JSON（内存+后端各刷一次）。
 
-let pidSeq = 0;
-
 // 空命令列表单例：切 Thread 后派生的 cmds 用它，避免每 render 新 [] 击穿 refreshSlash 的 memo。
 const EMPTY_CMDS: CommandInfo[] = [];
 
@@ -38,209 +38,6 @@ const COMPACT_SUBCOMMANDS: CommandInfo[] = [
   { name: "snapshot", description: "默认快照硬切，空参同义" },
   { name: "soft", description: "走 LLM 摘要" },
 ];
-
-// 行内 ghost：ProseMirror widget 贴光标渲染首项剩余后缀 + 说明缩写。
-// 只写 meta（不改文档）→ 不触发 onUpdate/refreshSlash；decorations 每次按 selection.head 重算，
-// 光标移动时自动跟随。contentEditable=false + CSS pointer-events:none 保证不抢焦点、不进文档。
-type SlashGhost = { suffix: string; desc: string };
-const slashGhostKey = new PluginKey<SlashGhost | null>("slashInlineGhost");
-
-const SlashInlineGhost = Extension.create({
-  name: "slashInlineGhost",
-  addProseMirrorPlugins() {
-    return [
-      new Plugin<SlashGhost | null>({
-        key: slashGhostKey,
-        state: {
-          init: () => null,
-          apply(tr, value) {
-            const meta = tr.getMeta(slashGhostKey);
-            return meta === undefined ? value : (meta as SlashGhost | null);
-          },
-        },
-        props: {
-          decorations(state) {
-            const ghost = slashGhostKey.getState(state);
-            if (!ghost || (ghost.suffix === "" && ghost.desc === "")) return DecorationSet.empty;
-            const dom = document.createElement("span");
-            dom.className = "slash-inline-ghost";
-            dom.setAttribute("aria-hidden", "true");
-            dom.contentEditable = "false";
-            if (ghost.suffix) {
-              const suffix = document.createElement("span");
-              suffix.className = "slash-inline-ghost-suffix";
-              suffix.textContent = ghost.suffix;
-              dom.appendChild(suffix);
-            }
-            if (ghost.desc) {
-              const desc = document.createElement("span");
-              desc.className = "slash-inline-ghost-desc";
-              desc.textContent = ghost.desc;
-              dom.appendChild(desc);
-            }
-            const key = `slash-ghost:${ghost.suffix}\u0000${ghost.desc}`;
-            return DecorationSet.create(state.doc, [
-              Decoration.widget(state.selection.head, dom, { side: 1, key }),
-            ]);
-          },
-        },
-      }),
-    ];
-  },
-});
-
-function isImageFile(f: File | null | undefined): f is File {
-  return !!f && typeof f.type === "string" && f.type.startsWith("image/");
-}
-
-function collectImageFiles(dt: DataTransfer | null | undefined): File[] {
-  if (!dt) return [];
-  const out: File[] = [];
-  if (dt.files && dt.files.length > 0) {
-    for (const f of Array.from(dt.files)) {
-      if (isImageFile(f)) out.push(f);
-    }
-  } else if (dt.items) {
-    // files 为空时走 items 兜底（部分截图粘贴只在 items 里）
-    for (const item of Array.from(dt.items)) {
-      if (item.kind === "file" && item.type.startsWith("image/")) {
-        const f = item.getAsFile();
-        if (isImageFile(f)) out.push(f);
-      }
-    }
-  }
-  return out;
-}
-
-// NodeView 重试入口：单编辑器实例，Context 透传（NodeView 在 EditorContent 树内）。
-const TailImageCtx = createContext<{ retry: (pid: number) => void } | null>(null);
-
-function TailImageView(props: NodeViewProps) {
-  const ctx = useContext(TailImageCtx);
-  const { node, deleteNode } = props;
-  const src = (node.attrs.src as string | null) ?? "";
-  const alt = (node.attrs.alt as string | null) ?? "";
-  const uploading = !!node.attrs.uploading;
-  const error = (node.attrs.error as string | null) ?? null;
-  const pid = node.attrs.pid as number | null;
-  const [previewOpen, setPreviewOpen] = useState(false);
-  return (
-    <NodeViewWrapper className={error ? "tail-image-block tail-image-block-error" : "tail-image-block"}>
-      <img src={src} alt={alt || "粘贴图片"} draggable={false} />
-      {/* 单击图片是编辑器选中语义，放大只走显式按钮，不抢选中/删除流。 */}
-      {previewOpen && src && <ImageLightbox src={src} alt={alt || "粘贴图片"} onClose={() => setPreviewOpen(false)} />}
-      {uploading && <span className="tail-image-mask">上传中…</span>}
-      {error && (
-        <span className="tail-image-actions">
-          <button
-            className="btn-ghost"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              if (typeof pid === "number") ctx?.retry(pid);
-            }}
-            title={error}
-          >
-            重试
-          </button>
-          <button className="btn-ghost" onMouseDown={(e) => e.preventDefault()} onClick={() => deleteNode()}>
-            删除
-          </button>
-        </span>
-      )}
-      {!uploading && !error && src && (
-        <>
-          <button
-            className="tail-image-remove tail-image-zoom"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => setPreviewOpen(true)}
-            title="放大查看"
-            aria-label="放大查看图片"
-          >
-            <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-              <path d="M9.5 3H3v6.5M6.5 13H13V6.5M3 3l4 4M13 13l-4-4" />
-            </svg>
-          </button>
-          <button
-            className="tail-image-remove"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => deleteNode()}
-            title="删除"
-          >
-            ×
-          </button>
-        </>
-      )}
-    </NodeViewWrapper>
-  );
-}
-
-// 段落-only + 图片块：StarterKit 保持段落-only 禁用配置，Image 扩展自定义属性，inline:false 块级。
-const TailImage = Image.extend({
-  addAttributes() {
-    return {
-      ...this.parent?.(),
-      attId: { default: null },
-      pid: { default: null },
-      uploading: { default: false },
-      error: { default: null },
-    };
-  },
-  addInputRules() {
-    return [];
-  },
-  addNodeView() {
-    return ReactNodeViewRenderer(TailImageView);
-  },
-}).configure({ inline: false });
-
-type Ed = ReturnType<typeof useEditor>;
-
-// 换文档：整份 editor state 重建（新 doc + 原插件表），顺带把 undo 历史清零。
-// 直接 setContent 会把换文档压进 history，之后 Cmd+Z 能跨 Thread 回滚出别人的草稿，
-// 再把串台内容存成另一个 Thread 的草稿。失败回退 setContent/clearContent，宁可留历史也别丢草稿。
-function swapDoc(ed: Ed, draft: Doc | undefined): void {
-  try {
-    const doc = draft ? ed.schema.nodeFromJSON(draft) : ed.schema.topNodeType.createAndFill();
-    if (!doc) throw new Error("empty doc");
-    ed.view.updateState(EditorState.create({ doc, plugins: ed.state.plugins }));
-  } catch (e) {
-    log.warn("input.swap_doc_failed", "编辑器文档重建失败，回退 setContent", e);
-    if (draft) ed.commands.setContent(draft as unknown as Content, { emitUpdate: false });
-    else ed.commands.clearContent();
-  }
-}
-
-// 后端草稿装回编辑器：只认对象形 Doc；图片按 attId 重建远端 src（blob 丢弃），pid 重排防重撞。
-// 文本段去 marks 留字面（旧含 marks 草稿回读不把富文本带回编辑器）；无实质内容回 undefined（=空文档）。
-function sanitizeLoadedDraft(raw: unknown, threadId: string): Doc | undefined {
-  if (typeof raw !== "object" || raw === null) return undefined;
-  const content = (raw as Doc).content;
-  if (!Array.isArray(content)) return undefined;
-  const kept: DocNode[] = [];
-  for (const n of content as DocNode[]) {
-    if (n?.type === "paragraph") {
-      kept.push(paragraphWithoutMarks(n));
-    } else if (n?.type === "image") {
-      const attrs = (n.attrs ?? {}) as Record<string, unknown>;
-      const attId = attrs.attId;
-      if (typeof attId === "string" && attId !== "") {
-        pidSeq += 1;
-        kept.push({
-          ...n,
-          attrs: {
-            ...attrs,
-            src: attachmentUrl(threadId, attId),
-            pid: pidSeq,
-            uploading: false,
-            error: null,
-          },
-        });
-      }
-    }
-  }
-  const out: Doc = { type: "doc", content: kept };
-  return hasBlocks(out) ? out : undefined;
-}
 
 export default function TailInput({
   threadId,
@@ -542,8 +339,7 @@ export default function TailInput({
       const ed = editorRef.current;
       if (!ed || files.length === 0 || sendingRef.current) return;
       for (const file of files) {
-        pidSeq += 1;
-        const pid = pidSeq;
+        const pid = nextTailPid();
         const url = URL.createObjectURL(file);
         tailDrafts.addRes(pid, threadRef.current, file, url);
         ed.chain()
@@ -806,7 +602,7 @@ export default function TailInput({
   // 再把目标 Thread 的草稿装回来（内存优先，后端兜底刷新/重启恢复）。
   // 记 (thread, editor) 对：编辑器实例换了（dev 重挂载重建）也要重装草稿，否则内容看着丢。
   // 后端迟到（getThread 比编辑器挂载晚）且编辑器仍空时也装一次；已开写不再覆盖。
-  const last = useRef<{ thread: string | null; editor: Ed | null }>({ thread: null, editor: null });
+  const last = useRef<{ thread: string | null; editor: TailEditor | null }>({ thread: null, editor: null });
   useEffect(() => {
     if (!editor) return;
     const prev = last.current;

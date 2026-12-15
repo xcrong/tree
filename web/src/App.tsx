@@ -8,7 +8,7 @@ import TerminalView from "./components/TerminalView";
 import RightTerminalPanel, { clampRightPanelWidth } from "./components/RightTerminalPanel";
 import { persistThreadDraft, tailDrafts, terminalMessageText } from "./components/tailDrafts";
 import StatusBar from "./components/StatusBar";
-import type { Branch, ContextInfo, DefaultsInfo, GitStatusInfo, ProviderInfo, StatusInfo, Thread } from "./types";
+import type { Branch, DefaultsInfo, ProviderInfo, StatusInfo, Thread } from "./types";
 import {
   archiveThread,
   compactThread,
@@ -17,17 +17,9 @@ import {
   deleteBranch,
   deleteThread,
   setThreadProvider,
-  fetchVersion,
-  getHealth,
-  getGitStatus,
-  getThreadContext,
-  gitPull,
-  gitPush,
   getThread,
   getDefaults,
   interruptThread,
-  listBranches,
-  listProviders,
   pickNativeDir,
   promptThread,
   steerThread,
@@ -38,8 +30,11 @@ import {
 import { applyResidentLimit, collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDelete, partitionArchived, replaceThread, stripThread, upsertThread } from "./api/threads";
 import { log } from "./log";
 import { useLiveFeed } from "./hooks/useLiveFeed";
+import { useAppPersistence } from "./hooks/useAppPersistence";
+import { useAppStartup } from "./hooks/useAppStartup";
+import { useGitContextPolling } from "./hooks/useGitContextPolling";
+import { usePanelFocus } from "./hooks/usePanelFocus";
 import { useRightPanelMount, useWideScreen } from "./hooks/useRightPanelMount";
-import { usePolling } from "./hooks/usePolling";
 import { EMPTY_LIVE_BUF } from "./hooks/liveBuf";
 import {
   armCenterCard,
@@ -48,7 +43,6 @@ import {
   useScrollMemory,
 } from "./hooks/useScrollMemory";
 import {
-  OFFLINE_BACKEND,
   OPEN_BRANCHES_KEY,
   RE_BUILTIN_COMPACT,
   RE_BUILTIN_NEW,
@@ -60,7 +54,6 @@ import {
   loadStoredList,
 } from "./utils/appStorage";
 import {
-  TABS_BY_THREAD_KEY,
   activateTab,
   addTerminal,
   closeTab,
@@ -72,11 +65,6 @@ import {
   type TabId,
   type ThreadTabs,
 } from "./utils/mainView";
-
-// 右侧面板开关钮回焦：焦点落 body/面板关闭后把焦点送回开关钮（两处共用）。
-function focusPanelToggle(): void {
-  document.querySelector<HTMLElement>('[aria-label="右侧终端面板开关"]')?.focus();
-}
 
 export default function App() {
   // branches=Branch 列表；threads=已展开多个 Branch的 Thread并集（含 SubThread，用 parentThreadId 区分）。
@@ -98,61 +86,17 @@ export default function App() {
   // 移动端侧栏新建后的输入聚焦：只记刚建出的 thread id，TailInput 聚焦一次即消费清掉；
   // 桌面端不设值，保持原行为；切 Thread回看旧 thread 不会再抢焦点。
   const [pendingFocusThreadId, setPendingFocusThreadId] = useState<string | null>(null);
-  // 焦点是否在右侧面板内（focusin 镜像）：切 Thread 提交后旧格已卸载、焦点落 body 时靠它认出「人还在终端里」。
-  const panelFocusRef = useRef(false);
-  // 指针按下那刻的焦点归属（capture 先于按钮聚焦）：鼠标点侧栏切 Thread 时按钮会先抢焦点，
-  // 只看提交后的 activeElement 会漏掉「刚还在面板 xterm 里」这一路。
-  const panelPointerRef = useRef<{ inPanel: boolean; at: number }>({ inPanel: false, at: 0 });
-  const prevSelectedRef = useRef(selectedThreadId);
   const tabs = resolveThreadTabs(tabsByThread, selectedThreadId);
   const rightPanelOpen = tabs.panelOpen;
   const wideScreen = useWideScreen();
   // 面板目标态（列宽用）；实际挂载由 useRightPanelMount 延迟卸载管。
   const showRightPanel = rightPanelOpen && wideScreen && selectedThreadId !== "" && branches.length > 0;
   const panelMount = useRightPanelMount(showRightPanel, selectedThreadId);
-  // 面板焦点镜像：focusin 持续记「焦点是否在面板内」，指针按下 capture 另记按下那刻的归属（见 panelPointerRef）。
-  useEffect(() => {
-    const onFocusIn = (e: FocusEvent) => {
-      panelFocusRef.current = e.target instanceof HTMLElement && e.target.closest(".right-panel") !== null;
-    };
-    const onPointerDown = () => {
-      const ae = document.activeElement;
-      panelPointerRef.current = {
-        inPanel: ae instanceof HTMLElement && ae.closest(".right-panel") !== null,
-        at: Date.now(),
-      };
-    };
-    document.addEventListener("focusin", onFocusIn);
-    document.addEventListener("pointerdown", onPointerDown, true);
-    return () => {
-      document.removeEventListener("focusin", onFocusIn);
-      document.removeEventListener("pointerdown", onPointerDown, true);
-    };
-  }, []);
-  // 切 Thread 时人还在面板 xterm 里：新 Thread 视图提交后把焦点送进编辑器（借 pendingFocus 入口，
-  // TailInput 聚焦末尾即自清；移动端原逻辑只认新建流且面板在移动端不存在，故桌面限定、不动自动清）。
-  useEffect(() => {
-    const prev = prevSelectedRef.current;
-    prevSelectedRef.current = selectedThreadId;
-    if (prev === selectedThreadId || !selectedThreadId) return;
-    const ptr = panelPointerRef.current;
-    const fromPointer = ptr.inPanel && Date.now() - ptr.at < 2000;
-    panelPointerRef.current = { inPanel: false, at: 0 };
-    const focusLost = !document.activeElement || document.activeElement === document.body;
-    const wasInPanel = fromPointer || (panelFocusRef.current && focusLost);
-    panelFocusRef.current = false;
-    if (!wasInPanel) return;
-    if (window.matchMedia("(max-width: 768px)").matches) return;
-    if (resolveThreadTabs(tabsByThread, selectedThreadId).active === "thread") {
-      // 下一帧再置位：等新 Thread 视图先提交挂载，TailInput 消费时编辑器必在场，聚焦不落空。
-      requestAnimationFrame(() => setPendingFocusThreadId(selectedThreadId));
-    } else if (focusLost) {
-      // 非 Thread Tab 无编辑器可去：焦点已落 body 时回面板开关钮，焦点在别处（侧栏按钮）则不抢。
-      requestAnimationFrame(() => {
-        focusPanelToggle();
-      });
-    }
-  }, [selectedThreadId, tabsByThread]);
+  const { restoreFocusAfterPanelClose } = usePanelFocus({
+    selectedThreadId,
+    tabsByThread,
+    setPendingFocusThreadId,
+  });
   const activeTab = tabs.active;
   const activeTerminal = activeTab !== "thread" && activeTab !== "diff" ? activeTab : null;
   const handleActivateTab = useCallback(
@@ -223,78 +167,14 @@ export default function App() {
   // 软件更新小红点：启动空闲调一次 fetchVersion（失败静默不打扰），
   // 有更新时在设置齿轮上打点；进设置页再按需 force 刷新（见 UpdateSection）。
   const [hasUpdate, setHasUpdate] = useState(false);
-  // 底栏 git 一眼状态：按选中 Thread id 轮询 GET /api/threads/{id}/git（后端 3s 缓存，前端 5s 一轮）。
-  // 非仓/离线/未选中置 null 即隐藏该段；失败静默不清旧值，避免底栏闪烁。
-  // 离线/未选中时渲染期派生 null（不在 effect 里同步清零，set-state-in-effect）；
-  // 选中间切换不查 tid、沿用旧值等新一轮收敛（与原口径一致，tid 只留痕写入来源）。
-  const [gitSnap, setGitSnap] = useState<{ tid: string; v: GitStatusInfo | null }>({ tid: "", v: null });
-  const gitStatus = online && selectedThreadId ? gitSnap.v : null;
-  // 底栏容量树：选中变化即拉一次 + 5s 轮询 GET /api/threads/{id}/context（后端即将提供）。
-  // 未就绪/离线/未选中置 null（空心树 + “—”）；失败不清旧值，避免底栏闪烁。
-  const [ctxSnap, setCtxSnap] = useState<{ tid: string; v: ContextInfo | null }>({ tid: "", v: null });
-  const ctxInfo = online && selectedThreadId ? ctxSnap.v : null;
-  // 推拉飞行态：非空时底栏两按钮都禁用，防并发（后端单 workspace 串行）。
-  const [gitBusy, setGitBusy] = useState<"push" | "pull" | null>(null);
-  const gitBusyRef = useRef<"push" | "pull" | null>(null);
-  // 推拉结果短提示：成功/失败文案，5 秒后自动消失（纯展示，不进 backend 文案）。
-  const [gitNotice, setGitNotice] = useState<{ ok: boolean; text: string } | null>(null);
-
-  // 展开态持久化：切开合即写 localStorage，刷新恢复（启动时做存在性过滤）。
-  useEffect(() => {
-    try {
-      localStorage.setItem(OPEN_BRANCHES_KEY, JSON.stringify(openBranchIds));
-    } catch (e) {
-      log.warn("storage.write_failed", "展开态持久化失败，不影响本次展开 key=" + OPEN_BRANCHES_KEY, e);
-      // 忽略无痕/禁用存储
-    }
-  }, [openBranchIds]);
-  useEffect(() => {
-    // 手机抽屉的开关不落盘，避免覆盖桌面侧栏偏好。
-    if (window.matchMedia("(max-width: 768px)").matches) return;
-    try {
-      localStorage.setItem(SIDEBAR_KEY, sidebarOpen ? "1" : "0");
-    } catch (e) {
-      log.warn("storage.write_failed", "侧栏开合持久化失败，不影响本次切换 key=" + SIDEBAR_KEY, e);
-      // 忽略无痕/禁用存储
-    }
-  }, [sidebarOpen]);
-  useEffect(() => {
-    try {
-      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
-    } catch (e) {
-      log.warn("storage.write_failed", "侧栏宽度持久化失败，不影响本次拖拽 key=" + SIDEBAR_WIDTH_KEY, e);
-      // 忽略无痕/禁用存储
-    }
-  }, [sidebarWidth]);
-  useEffect(() => {
-    try {
-      localStorage.setItem(RIGHT_PANEL_WIDTH_KEY, String(rightPanelWidth));
-    } catch (e) {
-      log.warn("storage.write_failed", "右侧终端面板宽度持久化失败，不影响本次拖拽 key=" + RIGHT_PANEL_WIDTH_KEY, e);
-      // 忽略无痕/禁用存储
-    }
-  }, [rightPanelWidth]);
-  useEffect(() => {
-    try {
-      localStorage.setItem(TABS_BY_THREAD_KEY, JSON.stringify(tabsByThread));
-      // 旧版本的单值模型已失效：留着只会让回退版本读到错结构的记忆，顺手清掉。
-      localStorage.removeItem("tree.mainViewByThread");
-      localStorage.removeItem("tree.mainView");
-      // 面板开合已并入 tabsByThread 按 Thread 存，旧全局单值键顺手清掉。
-      localStorage.removeItem("tree.rightPanelOpen");
-    } catch (e) {
-      log.warn("storage.write_failed", "主视图 Tab 持久化/旧键清理失败，不影响本次切换 key=" + TABS_BY_THREAD_KEY, e);
-      // 忽略无痕/禁用存储
-    }
-  }, [tabsByThread]);
-  useEffect(() => {
-    try {
-      if (selectedThreadId) localStorage.setItem(SEL_THREAD_KEY, selectedThreadId);
-    } catch (e) {
-      log.warn("storage.write_failed", "选中 Thread 持久化失败，不影响本次选中 key=" + SEL_THREAD_KEY, e);
-      // 忽略无痕/禁用存储
-    }
-  }, [selectedThreadId]);
+  useAppPersistence({
+    openBranchIds,
+    sidebarOpen,
+    sidebarWidth,
+    rightPanelWidth,
+    tabsByThread,
+    selectedThreadId,
+  });
 
   // 删 Thread 清 tabs 单点：本地删除与 SSE 删除（useLiveFeed onThreadGone）共用，只摘 drop 集，
   // 不按 threads 列表剪枝（那会误删未加载/存档 Thread 的记忆）。
@@ -370,144 +250,23 @@ export default function App() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   useScrollMemory(scrollRef, selectedThreadId, activeTab === "thread");
 
-  // 底栏两段清零已改渲染期派生（见 gitSnap/ctxSnap 处），这里不再同步清零。
-
-  // 底栏 git 轮询：选中变化即刷一次 + 5s 一轮 + 窗口聚焦刷（切回来看最新）。
-  // 后端按 path 3s 缓存，大仓也不轰；tool 跑完/切分支靠下一轮收敛，不另订阅 SSE。
-  // 失败不清旧值（比如 git 二进制缺失的瞬间抖动），下轮再试。
-  usePolling(online && !!selectedThreadId, 5000, selectedThreadId, (current) => {
-    getGitStatus(selectedThreadId)
-      .then((g) => { if (current()) setGitSnap({ tid: selectedThreadId, v: g.isGit ? g : null }); })
-      .catch((e) => log.warn("app.git_status_poll_failed", "Git 状态轮询失败，保留旧值 thread=" + selectedThreadId, e));
+  const { gitStatus, ctxInfo, gitBusy, gitNotice, handleGitAction } = useGitContextPolling({
+    online,
+    selectedThreadId,
   });
 
-  // 底栏容量轮询：与 git 段同节奏。后端契约未上线前请求可能 404/501：
-  // 失败静默保留旧值（或空态），不编假数据、不闪空树。
-  usePolling(online && !!selectedThreadId, 5000, selectedThreadId, (current) => {
-    getThreadContext(selectedThreadId)
-      .then((c) => { if (current()) setCtxSnap({ tid: selectedThreadId, v: c }); })
-      .catch((e) => log.warn("app.context_poll_failed", "底栏容量轮询失败，保留旧值 thread=" + selectedThreadId, e));
+  useAppStartup({
+    setOnline,
+    setProviders,
+    setDefaults,
+    setBackendText,
+    setBranches,
+    setOpenBranchIds,
+    setThreads,
+    setSelectedThreadId,
+    setHasUpdate,
+    loadedRef,
   });
-
-  // 推拉结果 5s 自动消失：新结果重开计时，旧 timer 清掉防串台。
-  useEffect(() => {
-    if (!gitNotice) return;
-    const t = window.setTimeout(() => setGitNotice(null), 5000);
-    return () => window.clearTimeout(t);
-  }, [gitNotice]);
-
-  // 底栏推拉：飞行中禁用（后端同 workspace 串行，409 兜底）；
-  // 成功用回包 git 直接刷底栏，不等下一轮 5s 轮询；失败原文展示在底栏 notice。
-  const handleGitAction = useCallback(
-    async (kind: "push" | "pull") => {
-      // 同步 ref 守卫：连点两次在 state 提交前也能拦住（旧代码只读 state 可能双发）。
-      if (!selectedThreadId || gitBusyRef.current) return;
-      gitBusyRef.current = kind;
-      setGitBusy(kind);
-      setGitNotice(null);
-      try {
-        const r = kind === "push" ? await gitPush(selectedThreadId) : await gitPull(selectedThreadId);
-        if (r.git) setGitSnap({ tid: selectedThreadId, v: r.git.isGit ? r.git : null });
-        setGitNotice({ ok: true, text: r.message });
-      } catch (e) {
-        log.warn("app.git_action_failed", "Git 推拉失败 kind=" + kind + " thread=" + selectedThreadId, e);
-        setGitNotice({ ok: false, text: toErrorMessage(e) });
-      } finally {
-        gitBusyRef.current = null;
-        setGitBusy(null);
-      }
-    },
-    [selectedThreadId],
-  );
-
-  // 启动探活：health 通即 live（空列表也是 live，走空态）；
-  // 不通只显示离线空态，不编任何假数据。
-  // branches 只装 ID：Branch 内Thread 走摘要列表接口拉摘要（含 SubThread），选中项全量由驻留 effect 补拉。
-  // 冷启动空库：branches 可为空，后端不再自动建 Branch，首屏即空态引导新建 Branch。
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        await getHealth();
-        const [brs, ps] = await Promise.all([
-          listBranches(),
-          listProviders().catch((e): ProviderInfo[] => { log.warn("app.providers_load_failed", "启动供应商列表加载失败，按空列表继续", e); return []; }),
-        ]);
-        try {
-          const d = await getDefaults();
-          if (!cancelled) setDefaults(d);
-        } catch (e) {
-          log.warn("app.defaults_load_failed", "启动默认配置加载失败，SubThread 回落父主模型", e);
-          // 默认配置拉不到不阻塞启动，SubThread回落走父主模型
-        }
-        if (cancelled) return;
-        setOnline(true);
-        setProviders(ps);
-        setBackendText("connected（/api）");
-        setBranches(brs);
-        // 多个 Branch并存：恢复上次展开的Branch（过滤掉已不存在的），无记录则回退上次选中/首个 Branch；
-        // 各Branch独立拉摘要，互不干扰。SEL_BRANCH_KEY 只做一次性迁移。
-        const storedOpen = loadStoredList(OPEN_BRANCHES_KEY).filter((id) => brs.some((b) => b.id === id));
-        const storedBranch = loadStored("tree.selectedBranchId");
-        const firstBranch = brs[0];
-        const initialOpen =
-          storedOpen.length > 0
-            ? storedOpen
-            : [
-                storedBranch && brs.some((b) => b.id === storedBranch)
-                  ? storedBranch
-                  : (firstBranch?.id ?? ""),
-              ].filter((id) => id !== "");
-        try {
-          localStorage.removeItem("tree.selectedBranchId");
-        } catch (e) {
-          log.warn("storage.remove_failed", "旧选中 Branch键清理失败 key=tree.selectedBranchId", e);
-          // 忽略无痕/禁用存储
-        }
-        if (cancelled) return;
-        setOpenBranchIds(initialOpen);
-        // 单个 Branch摘要拉取失败不拖垮整屏（保持旧 fan-out 的逐条容错口径）；
-        // loadedRef 只记拉成功的Branch，失败 Branch展开时还能重试。
-        const summaries = await Promise.all(
-          initialOpen.map(async (id) => {
-            try {
-              const s = await loadBranchFullThreads(brs.find((b) => b.id === id));
-              loadedRef.current.add(id);
-              return s;
-            } catch (e) {
-              log.warn("app.branch_summaries_load_failed", "单个 Branch摘要加载失败，保持未加载态 branch=" + id, e);
-              return [];
-            }
-          }),
-        );
-        if (cancelled) return;
-        const full = summaries.flat();
-        setThreads(full);
-        // 启动空闲查一次更新：失败静默（不打扰），有更新只打小红点。
-        fetchVersion()
-          .then((v) => {
-            if (!cancelled && v.hasUpdate) setHasUpdate(true);
-          })
-          .catch((e) => log.warn("app.update_check_failed", "启动更新检查失败，不打扰用户", e));
-        const storedThread = loadStored(SEL_THREAD_KEY);
-        if (storedThread && full.some((t) => t.id === storedThread)) {
-          setSelectedThreadId(storedThread);
-        } else {
-          const visible = full.filter((t) => t.status !== "archived");
-          setSelectedThreadId((visible.length > 0 ? visible[0] : full[0])?.id ?? "");
-        }
-      } catch (e) {
-        log.error("app.startup_failed", "启动初始化失败，进入离线空态", e);
-        if (!cancelled) {
-          setOnline(false);
-          setBackendText(OFFLINE_BACKEND);
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const { active: activeThreads, archived: archivedThreads } = useMemo(
     () => partitionArchived(threads),
@@ -966,22 +725,6 @@ export default function App() {
   const handleSidebarToggleBranch = useCallback((id: string) => { void handleToggleBranch(id); }, [handleToggleBranch]);
   const handleSidebarToggle = useCallback(() => setSidebarOpen((v) => !v), []);
   const handleSidebarResize = useCallback((w: number) => { setSidebarWidth(clampSidebarWidth(w)); }, []);
-  // 关面板焦点归位（× / 最后窗格 exit / 开关钮关闭共用）：焦点在面板内、开关钮上或已落 body 时才接管，
-  // 免得程序化关闭抢走别处正在用的焦点；Thread Tab 在场时借 pendingFocus 由 TailInput 聚焦末尾自清，
-  // 否则下一帧（提交后）回面板开关钮，避免 inert/卸载把焦点留在正在消失的节点上。
-  const restoreFocusAfterPanelClose = useCallback(() => {
-    const ae = document.activeElement;
-    const inPanel = ae instanceof HTMLElement && ae.closest(".right-panel") !== null;
-    const onToggle = ae instanceof HTMLElement && ae.closest('[aria-label="右侧终端面板开关"]') !== null;
-    if (!inPanel && !onToggle && ae && ae !== document.body) return;
-    if (selectedThreadId && document.querySelector(".main .tail-editor")) {
-      setPendingFocusThreadId(selectedThreadId);
-      return;
-    }
-    requestAnimationFrame(() => {
-      focusPanelToggle();
-    });
-  }, [selectedThreadId]);
   const handleToggleRightPanel = useCallback(() => {
     if (!selectedThreadId) return;
     const willOpen = !rightPanelOpen;
