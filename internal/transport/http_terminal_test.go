@@ -200,6 +200,23 @@ func terminalInstanceByKey(srv *Server, key string) *terminalInstance {
 	return srv.term.instances[key]
 }
 
+// mustTerminalInstance 等终端实例注册进管理器后返回。
+// 客户端 Dial 在握手完成时即返回，服务端此时还没在 handler goroutine 里调 GetOrCreate
+// 注册（拉起 shell 更慢），直查注册表断言非空会与服务端竞态，慢 runner 上必偶发误报。
+func mustTerminalInstance(t *testing.T, srv *Server, url string) *terminalInstance {
+	t.Helper()
+	dead := time.Now().Add(5 * time.Second)
+	for {
+		if s := terminalInstanceFor(srv, url); s != nil {
+			return s
+		}
+		if time.Now().After(dead) {
+			t.Fatal("终端实例未注册")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func terminalAttachCount(s *terminalInstance) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -368,15 +385,12 @@ func TestTerminalOutputSequence(t *testing.T) {
 func TestTerminalSlowConsumer(t *testing.T) {
 	srv, _, ctx, url := terminalTestServer(t)
 
-	// 慢消费者本身的首连会触发终端实例注册。
+	// 慢消费者本身的首连会触发终端实例注册；Dial 返回时注册未必落地，须等它。
 	slowConn, _, err := websocket.Dial(ctx, url, nil)
 	if err != nil {
 		t.Fatalf("慢消费者连接失败: %v", err)
 	}
-	sess := terminalInstanceFor(srv, url)
-	if sess == nil {
-		t.Fatal("终端实例未注册")
-	}
+	sess := mustTerminalInstance(t, srv, url)
 	var fast atomic.Bool
 	readErr := make(chan error, 1)
 	go func() {
@@ -457,9 +471,7 @@ func TestTerminalSlowConsumer(t *testing.T) {
 func TestTerminalExitedInstanceRemoved(t *testing.T) {
 	srv, _, ctx, url := terminalTestServer(t)
 	p := dialTap(ctx, t, url)
-	if terminalInstanceFor(srv, url) == nil {
-		t.Fatal("终端实例未注册")
-	}
+	mustTerminalInstance(t, srv, url) // Dial 返回时注册未必落地，须等它（防与 handler goroutine 竞态）
 	p.sendWrite(1, "exit 0\n")
 	v := p.until(func(v tapView) bool { _, ok := v.exitCode(); return ok }, 5*time.Second)
 	if code, ok := v.exitCode(); !ok || code != 0 {
