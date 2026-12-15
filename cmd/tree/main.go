@@ -104,11 +104,7 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 	// 分模型注入：resolver 按 ID 从已加载供应商 Build（结果由 engine 按 ID 缓存，
 	// 更换 resolver 清缓存）；kind 默认 + [defaults] 全局当前选择（底栏同源，重启还原）。
 	eng.SetProviderResolver(ctl.BuildProvider)
-	kindMap := make(map[domain.ThreadKind]engine.ProviderRef, len(cfg.KindDefaults))
-	for k, v := range cfg.KindDefaults {
-		kindMap[domain.ThreadKind(k)] = engine.ProviderRef{ProviderID: v.Provider, Model: v.Model}
-	}
-	eng.SetKindProviderDefaults(kindMap)
+	eng.SetKindProviderDefaults(startupKindDefaults(cfg.KindDefaults))
 	// MCP 远程工具：独立配置 ~/.config/tree/mcp.toml（不存在时幂等写入内置 Exa 预设，种子在 cmd 层）。
 	// 任何失败只 warn 后无 MCP 启动，绝不阻断服务。
 	mcpMgr := mcp.NewManager()
@@ -213,6 +209,12 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 	default:
 		return nil
 	}
+}
+
+// startupKindDefaults 把配置里的工种默认转成 engine 侧引用（冷启动注入）；
+// 与运行期 ProviderCtl 保存共用 toEngineKindDefaults，避免两份拷贝漂移（曾漏 ThinkingEffort）。
+func startupKindDefaults(kd map[string]providers.ProviderRef) map[domain.ThreadKind]engine.ProviderRef {
+	return toEngineKindDefaults(kd)
 }
 
 // loadFullConfig 读全量配置：缺文件视为空（上层报无可用供应商），
