@@ -678,7 +678,6 @@ export default memo(function Sidebar({
             className="archived-panel-toggle"
             aria-expanded={effectiveArchivedOpen}
             disabled={archivedThreads.length === 0}
-            title="已归档（仅含已加载 Branch）"
             aria-label="已归档"
             onClick={() => setArchivedOpen((v) => !v)}
           >
@@ -690,7 +689,6 @@ export default memo(function Sidebar({
           {/* threads 现恒为活跃份（App partitionArchived 派生），与归档计数同一行展示。 */}
           <span className="sidebar-foot-count">{threads.length} 个 Thread</span>
         </div>
-        <div className="search-scope-hint archived-scope-hint">仅含已加载 Branch</div>
         {effectiveArchivedOpen && archivedThreads.length > 0 && (
           <div className="archived-panel-body">
             {branches.map((b) => {

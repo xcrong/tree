@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { GitStatusInfo } from "../types";
 import { Icon } from "./icons";
 import type { TabId, ThreadTabs } from "../utils/mainView";
@@ -27,6 +27,18 @@ export default function MainTabs({
   onToggleRightPanel?: () => void;
   canToggleRightPanel?: boolean;
 }) {
+  // 全屏钮：整页进浏览器全屏（文档根元素）；状态只听 fullscreenchange 同步，Esc/系统手势退出也跟随，不乐观置态。
+  const [isFullscreen, setIsFullscreen] = useState(() => document.fullscreenElement != null);
+  useEffect(() => {
+    const sync = () => setIsFullscreen(document.fullscreenElement != null);
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, []);
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    else if (typeof document.documentElement.requestFullscreen === "function")
+      void document.documentElement.requestFullscreen().catch(() => undefined);
+  };
   const active = tabs.active;
   const dirty = !!git?.isGit && !!git.dirty;
   const ins = git?.insertions ?? 0;
@@ -89,19 +101,34 @@ export default function MainTabs({
       >
         <Icon name="plus" />
       </button>
-      {onToggleRightPanel ? (
-        <button
-          type="button"
-          className={`main-tab-panel-toggle${rightPanelOpen ? " is-active" : ""}`}
-          onClick={onToggleRightPanel}
-          disabled={!canToggleRightPanel}
-          aria-pressed={rightPanelOpen}
-          title="右侧终端面板（宽屏 ≥1500px 可见）：与编辑器同屏看同一个终端"
-          aria-label="右侧终端面板开关"
-        >
-          <Icon name="terminal" />
-        </button>
-      ) : null}
+      {/* 右侧钮组整体靠右：组级 auto 边距与单钮渲染无关，终端钮/全屏钮任一不渲染另一钮仍贴右端 */}
+      <div className="main-tabs-actions">
+        {document.fullscreenEnabled ? (
+          <button
+            type="button"
+            className={`main-tab-fullscreen-toggle${isFullscreen ? " is-active" : ""}`}
+            onClick={toggleFullscreen}
+            aria-pressed={isFullscreen}
+            title={isFullscreen ? "退出全屏" : "全屏"}
+            aria-label={isFullscreen ? "退出全屏" : "全屏"}
+          >
+            <Icon name={isFullscreen ? "minimize" : "maximize"} strokeWidth={2} />
+          </button>
+        ) : null}
+        {onToggleRightPanel ? (
+          <button
+            type="button"
+            className={`main-tab-panel-toggle${rightPanelOpen ? " is-active" : ""}`}
+            onClick={onToggleRightPanel}
+            disabled={!canToggleRightPanel}
+            aria-pressed={rightPanelOpen}
+            title="右侧终端面板（宽屏 ≥1500px 可见）：与编辑器同屏看同一个终端"
+            aria-label="右侧终端面板开关"
+          >
+            <Icon name="terminal" />
+          </button>
+        ) : null}
+      </div>
     </nav>
   );
 }

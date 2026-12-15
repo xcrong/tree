@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Sidebar, { clampSidebarWidth } from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
 import MainTabs from "./components/MainTabs";
@@ -26,13 +26,12 @@ import {
 import { applyResidentLimit, collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDelete, partitionArchived, replaceThread, stripThread, upsertThread } from "./api/threads";
 import { log } from "./log";
 import ToastHost from "./components/Toast";
-import Dialog from "./components/Dialog";
 import { Icon } from "./components/icons";
+import { LazyFallback, ManualBranchForm, MobileModelSelect, RightPanelMount, SettingsDialog, SubDisabledHint, TerminalAreas, ThreadMainEmpty, clampRightPanelWidth, computeSubSummary, useManualBranch } from "./components/AppChrome";
 import { showToast } from "./utils/toast";
 import type { SettingsCloseGuard, SettingsTab } from "./components/Settings";
 import { useLiveFeed } from "./hooks/useLiveFeed";
 import { threadIdFromHash, useAppPersistence } from "./hooks/useAppPersistence";
-import { buildCombos, comboValue, parseCombo } from "./utils/providerCombos";
 import { useAppStartup } from "./hooks/useAppStartup";
 import { useGitContextPolling } from "./hooks/useGitContextPolling";
 import { usePanelFocus } from "./hooks/usePanelFocus";
@@ -68,21 +67,9 @@ import {
   type ThreadTabs,
 } from "./utils/mainView";
 
-// 重组件懒加载：设置/终端（xterm）/改动/右侧面板拆出首屏包，首次打开才拉 chunk；
-// 挂载语义不变——已挂载实例的显隐/卸载仍由各处原渲染条件管，Suspense 只在首次挂载 suspend 时出 fallback。
-const Settings = lazy(() => import("./components/Settings"));
-const TerminalView = lazy(() => import("./components/TerminalView"));
+// 改动视图懒加载拆出首屏包（设置/终端/右面板的懒加载与展示块在 AppChrome）；
+// 挂载语义不变——Suspense 只在首次挂载 suspend 时出 fallback。
 const GitDiffView = lazy(() => import("./components/GitDiffView"));
-const RightTerminalPanel = lazy(() => import("./components/RightTerminalPanel"));
-// clamp 不随面板静态导入：静态 import 同模块会把面板（及传递的 xterm）留在首屏包，懒加载失效。
-// 数字与 RightTerminalPanel 的 DEFAULT/MIN/MAX（440/320/640）同口径，面板文件仍是该组常量唯一出处。
-function clampRightPanelWidth(w: number): number {
-  if (!Number.isFinite(w) || w <= 0) return 440;
-  return Math.min(640, Math.max(320, Math.round(w)));
-}
-function LazyFallback() {
-  return <div className="stream-empty">加载中…</div>;
-}
 
 export default function App() {
   // branches=Branch 列表；threads=已展开多个 Branch的 Thread并集（含 SubThread，用 parentThreadId 区分）。
@@ -195,11 +182,6 @@ export default function App() {
   const [stopping, setStopping] = useState(false);
   // 新建 Branch 等待态：点“新建 Branch”即弹系统框，true 时禁用入口防重入；取消静默收场。
   const [branchPicking, setBranchPicking] = useState(false);
-  // 原生目录框不可用（后端 501 等）时的手动路径回落：pick 失败才展开，提交失败原文显示在框下。
-  const [manualBranchOpen, setManualBranchOpen] = useState(false);
-  const [manualBranchPath, setManualBranchPath] = useState("");
-  const [manualBranchError, setManualBranchError] = useState("");
-  const [manualBranchSubmitting, setManualBranchSubmitting] = useState<"path" | "temp" | null>(null);
   // 软件更新小红点：启动空闲调一次 fetchVersion（失败静默不打扰），
   // 有更新时在设置齿轮上打点；进设置页再按需 force 刷新（见 UpdateSection）。
   const [hasUpdate, setHasUpdate] = useState(false);
@@ -386,18 +368,8 @@ export default function App() {
         : undefined,
     [threads, selected],
   );
-  // 选中 Thread 的直属子任务汇总：从 threads 并集按 parentThreadId===selected 算（BlockStream 只在合计>0 时渲染）。
-  const subSummary = useMemo(() => {
-    if (!selectedThreadId) return null;
-    let running = 0;
-    let failed = 0;
-    for (const t of threads) {
-      if (t.parentThreadId !== selectedThreadId) continue;
-      if (t.status === "running") running += 1;
-      else if (t.status === "failed") failed += 1;
-    }
-    return { running, failed };
-  }, [threads, selectedThreadId]);
+  // 选中 Thread 的直属子任务汇总（计算在 AppChrome.computeSubSummary，BlockStream 只在合计>0 时渲染）。
+  const subSummary = useMemo(() => computeSubSummary(threads, selectedThreadId), [threads, selectedThreadId]);
 
   const isSubSelected = !!selected?.parentThreadId;
   // 底栏选择直派生（无派生 effect、无乐观双写）：Thread 显式优先（无则回落运行时 current）；
@@ -426,17 +398,6 @@ export default function App() {
     () => ({ ...derivedSelection, backend: backendText }),
     [derivedSelection, backendText],
   );
-  // 移动端顶栏模型下拉的组合（与底栏 StatusBar 同源同口径：buildCombos 带回显兜底，
-  // comboValue 取当前值，命不中现拼 value）；只放模型主下拉，思考强度仍只在桌面底栏。
-  const mobileCombos = useMemo(
-    () => buildCombos(providers, { providerId: status.provider, model: status.model }),
-    [providers, status.provider, status.model],
-  );
-  const mobileComboValue = useMemo(
-    () => comboValue(mobileCombos, status.provider, status.model ?? ""),
-    [mobileCombos, status.provider, status.model],
-  );
-
   // 选 Thread：回父居中武装（内注）+ 切选中 + touch LRU，补拉/清幽灵/开关切换指示由驻留保障 effect 统一接管。
   const handleSelectThread = useCallback(
     (id: string) => {
@@ -485,6 +446,9 @@ export default function App() {
     setOpenBranchIds((prev) => (prev.includes(nb.id) ? prev : [...prev, nb.id]));
     loadedRef.current.add(nb.id);
   }, []);
+  // 手动回落建 Branch（状态与提交在 AppChrome.useManualBranch）：原生框失败时由此展开表单，pick 处理沿用同组 setter。
+  const manualBranch = useManualBranch(adoptCreatedBranch, () => setBackendText("connected（/api）"));
+  const { open: manualBranchOpen, setOpen: setManualBranchOpen, path: manualBranchPath, setPath: setManualBranchPath, error: manualBranchError, setError: setManualBranchError, submitting: manualBranchSubmitting, submitPath: handleCreateBranchManual, submitTemp: handleCreateTempBranch, cancel: handleCancelManualBranch } = manualBranch;
 
   // 新建 Branch：直接拉系统框，选定即建 Branch（标题后端取目录名），成功追加并展开；
   // 取消静默收场。原生框本身失败（无桌面/缺 zenity 等后端回 501）时原位展开手动路径回落；
@@ -521,37 +485,6 @@ export default function App() {
       setBranchPicking(false);
     }
   }, [online, branchPicking, adoptCreatedBranch]);
-
-  // 手动回落建 Branch：path 给绝对路径走绑定目录；null 走临时 Branch（后端 POST /api/branches 支持空 path）。
-  // 失败把后端 {error} 原文（toErrorMessage 取 message）留在框下，不走底栏，避免被瞬时文案冲掉。
-  const submitManualBranch = useCallback(
-    async (path: string | null, kind: "path" | "temp"): Promise<Branch | null> => {
-      if (manualBranchSubmitting) return null;
-      setManualBranchSubmitting(kind);
-      setManualBranchError("");
-      try {
-        const nb = path === null ? await createBranch({}) : await createBranch({ path });
-        adoptCreatedBranch(nb);
-        setManualBranchOpen(false);
-        setManualBranchPath("");
-        setBackendText("connected（/api）");
-        return nb;
-      } catch (e) {
-        log.warn("app.create_branch_manual_failed", "手动路径新建 Branch 失败", e);
-        setManualBranchError(toErrorMessage(e));
-        return null;
-      } finally {
-        setManualBranchSubmitting(null);
-      }
-    },
-    [adoptCreatedBranch, manualBranchSubmitting],
-  );
-  const handleCreateBranchManual = useCallback(() => {
-    void submitManualBranch(manualBranchPath.trim(), "path");
-  }, [submitManualBranch, manualBranchPath]);
-  const handleCreateTempBranch = useCallback(() => {
-    void submitManualBranch(null, "temp");
-  }, [submitManualBranch]);
 
   // 新建 Thread：主只用显式。继承选中 Thread 显式；无选中则用底栏现值兜底，保证新 Thread 必有显式。
   // 空标题后端回退占位，首轮成功后自动改写。工作区不再前端绑定，后端从 Branch 快照派生。
@@ -767,16 +700,6 @@ export default function App() {
     },
     [switchMainModel],
   );
-  // 移动端顶栏模型下拉：与底栏同一落字通道（handleStatusChange）；思考强度沿用 status 现值透传。
-  const handleMobileModelChange = useCallback(
-    (e: ChangeEvent<HTMLSelectElement>) => {
-      const raw = e.target.value;
-      if (!raw) return;
-      const { provider: providerId, model } = parseCombo(raw);
-      handleStatusChange({ ...status, provider: providerId, model });
-    },
-    [handleStatusChange, status],
-  );
   // 设置页模型点击与底栏右下角同口径：同一三步链（切快照+改当前 Thread 显式），
   // 思考强度沿用当前选择；当前选中组合由 Settings 的 currentSelection 禁点同项。
   const handleSettingsSwitchModel = useCallback(
@@ -930,52 +853,15 @@ export default function App() {
   // 手动路径回落表单：空态在「+ 新建 Branch」钮原位展开（见 branches.length===0 分支）；
   // 已有 Branch 时同一表单在主区上方展开（侧栏新建入口触发、无空态时也够得着）。
   const manualBranchForm = manualBranchOpen ? (
-    <form
-      className="manual-branch-fallback"
-      onSubmit={(e) => {
-        e.preventDefault();
-        handleCreateBranchManual();
-      }}
-    >
-      <label className="manual-branch-label">
-        Branch 目录（绝对路径）
-        <input
-          type="text"
-          className="manual-branch-input"
-          value={manualBranchPath}
-          onChange={(e) => setManualBranchPath(e.target.value)}
-          placeholder="/absolute/path/to/repo"
-          disabled={manualBranchSubmitting !== null}
-        />
-      </label>
-      <div className="set-row">
-        <button
-          type="submit"
-          className="btn-primary"
-          disabled={manualBranchSubmitting !== null || manualBranchPath.trim() === ""}
-        >
-          {manualBranchSubmitting === "path" ? "建 Branch 中…" : "确认建 Branch"}
-        </button>
-        <button type="button" onClick={handleCreateTempBranch} disabled={manualBranchSubmitting !== null}>
-          {manualBranchSubmitting === "temp" ? "建 Branch 中…" : "建临时 Branch（无目录）"}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setManualBranchOpen(false);
-            setManualBranchError("");
-          }}
-          disabled={manualBranchSubmitting !== null}
-        >
-          取消
-        </button>
-      </div>
-      {manualBranchError && (
-        <div className="manual-branch-error" role="alert">
-          {manualBranchError}
-        </div>
-      )}
-    </form>
+    <ManualBranchForm
+      path={manualBranchPath}
+      submitting={manualBranchSubmitting}
+      error={manualBranchError}
+      onPathChange={setManualBranchPath}
+      onSubmitPath={handleCreateBranchManual}
+      onSubmitTemp={handleCreateTempBranch}
+      onCancel={handleCancelManualBranch}
+    />
   ) : null;
 
   return (
@@ -1025,29 +911,8 @@ export default function App() {
             <Icon name="panel-left" /> Thread
           </button>
           <span className="mobile-topbar-title">{selected?.title || "tree"}</span>
-          {/* ≤768px 底栏 .status-right 整段隐藏，故顶栏标题旁补紧凑模型下拉（仅模型主项）；
-              本容器桌面 display:none，className=mobile-model-select 留给 styles 包补尺寸规则，
-              可见性不依赖该规则、也不依赖改 .status-right 的隐藏规则。禁用口径与底栏一致：
-              无供应商（!live）或 SubThread 选中时禁用，直达行仍是下方 .sub-disabled-hint。 */}
-          <select
-            className="mobile-model-select"
-            value={mobileComboValue}
-            onChange={handleMobileModelChange}
-            disabled={providers.length === 0 || isSubSelected}
-            aria-label="供应商 / 模型"
-            title={isSubSelected ? "SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread" : "供应商 / 模型（主模型，SubThread 在设置的「子线程默认」配）"}
-          >
-            {(providers.length === 0 || mobileComboValue === "") && (
-              <option key="" value="">
-                —
-              </option>
-            )}
-            {mobileCombos.map((c) => (
-              <option key={c.value} value={c.value}>
-                {c.label}
-              </option>
-            ))}
-          </select>
+          {/* ≤768px 底栏 .status-right 整段隐藏，顶栏补紧凑模型下拉（组件在 AppChrome） */}
+          <MobileModelSelect providers={providers} status={status} isSubSelected={isSubSelected} onStatusChange={handleStatusChange} />
         </div>
         {branches.length > 0 && (
           <MainTabs
@@ -1078,24 +943,13 @@ export default function App() {
         )}
         {showThread && (
           <div className={selected?.status === "running" ? "scroll streaming" : "scroll"} ref={scrollRef}>
-            {startupState === "loading" ? (
-              <div className="stream-empty">加载中…</div>
-            ) : startupState === "failed" ? (
-              <div className="stream-empty">后端不可达，检查服务是否启动</div>
-            ) : branches.length === 0 ? (
-              <div className="stream-empty">
-                暂无 Branch，先新建 Branch 再建 Thread
-                <div className="set-row" style={{ marginTop: 8 }}>
-                  <button
-                    className="btn-primary"
-                    onClick={() => void handlePickAndCreateBranch()}
-                    disabled={branchPicking}
-                  >
-                    {branchPicking ? "等待系统选择…" : "+ 新建 Branch"}
-                  </button>
-                </div>
-                {manualBranchForm}
-              </div>
+            {startupState === "loading" || startupState === "failed" || branches.length === 0 ? (
+              <ThreadMainEmpty
+                kind={startupState === "loading" ? "loading" : startupState === "failed" ? "failed" : "empty"}
+                branchPicking={branchPicking}
+                onCreateBranch={() => void handlePickAndCreateBranch()}
+                manualForm={manualBranchForm}
+              />
             ) : (
               <BlockStream
                 thread={selected}
@@ -1115,61 +969,29 @@ export default function App() {
         )}
         {/* 多终端 Tab 都是当前 Thread同一条常驻 PTY 的 attach（后端一 threadId 一 shell），
             不是多个独立 shell；非激活项只隐藏（active=false）保活连接与历史，切 Thread才整体卸载。 */}
-        {branches.length > 0 && selectedThreadId !== "" && tabs.terminals.map((id) => {
-          const visible = activeTerminal === id;
-          return (
-            <div
-              key={`${selectedThreadId}:${id}`}
-              className={visible ? "terminal-area" : "terminal-area hidden"}
-            >
-              <Suspense fallback={<LazyFallback />}>
-                <TerminalView
-                  threadId={selectedThreadId}
-                  active={visible}
-                  onInsertToThread={handleInsertTerminalText}
-                  onSendToThread={handleSendTerminalText}
-                />
-              </Suspense>
-            </div>
-          );
-          })}
+        {branches.length > 0 && selectedThreadId !== "" && (
+          <TerminalAreas threadId={selectedThreadId} terminals={tabs.terminals} activeTerminal={activeTerminal} onInsert={handleInsertTerminalText} onSend={handleSendTerminalText} />
+        )}
         </div>
       </main>
       {panelMount && (
-        <Suspense fallback={<div className="right-panel"><LazyFallback /></div>}>
-          <RightTerminalPanel
-            key={panelMount.tid}
-            threadId={panelMount.tid}
-            width={rightPanelWidth}
-            panelOpen={showRightPanel}
-            onResize={handleRightPanelResize}
-            onClose={handleCloseRightPanel}
-            onInsertToThread={handleInsertTerminalText}
-            onSendToThread={handleSendTerminalText}
-          />
-        </Suspense>
+        <RightPanelMount tid={panelMount.tid} width={rightPanelWidth} panelOpen={showRightPanel} onResize={handleRightPanelResize} onClose={handleCloseRightPanel} onInsert={handleInsertTerminalText} onSend={handleSendTerminalText} />
       )}
-      {isSubSelected && (
-        <div className="sub-disabled-hint">
-          <span>SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread</span>
-          <button type="button" className="sub-disabled-hint-btn" onClick={handleOpenSubthreadSettings}>
-            打开设置
-          </button>
-        </div>
-      )}
+      {isSubSelected && <SubDisabledHint onOpenSettings={handleOpenSubthreadSettings} />}
       <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint="SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} />
       {settingsOpen && (
-        <Dialog
-          open={settingsOpen}
-          label="设置"
-          maskClassName="dialog-mask"
-          className="dialog settings-dialog"
+        <SettingsDialog
+          online={online}
+          providers={providers}
+          onProvidersChange={setProviders}
+          initialTab={settingsInitialTab}
+          currentSelection={{ provider: status.provider, model: status.model }}
+          switchDisabledReason={isSubSelected ? "当前选中的是子线程，请在「子线程默认」配" : undefined}
+          onSwitchModel={handleSettingsSwitchModel}
+          closeGuardRef={settingsCloseGuardRef}
+          onClose={handleSettingsClose}
           onRequestClose={() => { if (settingsCloseGuardRef.current?.requestClose() === false) return; handleSettingsClose(); }}
-        >
-            <Suspense fallback={<LazyFallback />}>
-            <Settings online={online} providers={providers} onProvidersChange={setProviders} initialTab={settingsInitialTab} currentSelection={{ provider: status.provider, model: status.model }} switchDisabledReason={isSubSelected ? "当前选中的是子线程，请在「子线程默认」配" : undefined} onSwitchModel={handleSettingsSwitchModel} closeGuardRef={settingsCloseGuardRef} onClose={handleSettingsClose} />
-            </Suspense>
-        </Dialog>
+        />
       )}
       <ToastHost />
     </div>

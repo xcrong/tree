@@ -23,6 +23,8 @@ export type IconName =
   | "terminal"
   | "terminal-split"
   | "expand"
+  | "maximize"
+  | "minimize"
   | "chevron-right"
   | "chevron-down"
   | "close"
@@ -189,6 +191,16 @@ const DEFS: Record<IconName, IconDef> = {
   expand: {
     viewBox: "0 0 16 16",
     children: <path d="M9.5 3H3v6.5M6.5 13H13V6.5M3 3l4 4M13 13l-4-4" />,
+  },
+  // MainTabs 全屏钮进全屏（24 方格，Feather maximize 路径；调用点 size 16 / strokeWidth 2）
+  maximize: {
+    viewBox: "0 0 24 24",
+    children: <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />,
+  },
+  // MainTabs 全屏钮退出全屏（24 方格，Feather minimize 路径）
+  minimize: {
+    viewBox: "0 0 24 24",
+    children: <path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3" />,
   },
   // 字形 › 的图标形（16 方格新画；› 原靠按钮 CSS rotate 90deg 表展开，图标同口径）
   "chevron-right": {
