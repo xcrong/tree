@@ -12,6 +12,7 @@ import { appendTextNodes, blockToPromptText, hasBlocks, persistThreadDraft, sani
 import { registerTailInsert } from "./tailInsert";
 import { normalizePasteText, shouldFencePaste } from "./pasteFence";
 import { inputHistory, textToDoc } from "./inputHistory";
+import { moveSelectedImage } from "./imageMove";
 import SlashMenu, { slashSuggestionKey, type SlashMenuHandle } from "./SlashMenu";
 import { createFileSuggestionExtension, fileSuggestionKey } from "./FileMenu";
 import { Icon } from "./icons";
@@ -549,6 +550,19 @@ export default function TailInput({
         // 这里只处理无修饰键、非发送中的 ↑↓/Esc，组词期已由首行守卫交还输入法。
         if (slashSuggestionKey.getState(view.state)?.active) return false;
         if (fileSuggestionKey.getState(view.state)?.active) return false;
+        // 图片块键盘换位（Mac ⌘⌥↑↓ / 其它 Ctrl+Alt+↑↓）：只认显式选中的图片 NodeSelection，
+        // 与相邻顶层块整块交换（attrs 原样，一按一步 undo）。排在 IME 守卫与两套建议菜单避让
+        // 之后（菜单开着时不抢），排在历史召回之前——召回准入只认无修饰键的裸 ↑↓，带
+        // meta/ctrl+alt 的组合本不会被它吃，前置只为把口径写死；到头（首/末块）吃键不派事务，
+        // 免得落到浏览器默认行为。
+        if ((event.metaKey || event.ctrlKey) && event.altKey && !event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+          const res = moveSelectedImage(view.state, event.key === "ArrowUp" ? "up" : "down");
+          if (res) {
+            event.preventDefault();
+            if (res.tr) view.dispatch(res.tr);
+            return true;
+          }
+        }
         if (!event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !sendingRef.current) {
           const loadRecall = (doc: Doc): boolean => {
             const ed = editorRef.current;
