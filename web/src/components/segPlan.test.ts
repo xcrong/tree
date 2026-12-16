@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Block, Message } from "../types";
-import { groupBody, groupTitle, planSeg, type GroupSeqItem, type SegPlanItem } from "./segPlan";
+import { groupBody, groupTitle, parseSpawnResult, planSeg, type GroupSeqItem, type SegPlanItem } from "./segPlan";
 import { splitSegs } from "../utils/segSplit";
 
 function blk(p: Partial<Block>): Block {
@@ -191,6 +191,60 @@ describe("planSeg", () => {
     const plan2 = planSeg(msgs, seg2.start + (seg2.userIdx !== null ? 1 : 0), seg2.end);
     expect(toolItemsOf(plan2)).toEqual([]);
     expect(plan2).toEqual([]);
+  });
+});
+
+// spawn 失败回纯文本错误（同 Thread 并发上限/缺参/归档禁开子），pending 时结果为空——
+// 都是预期无配对（SegView 回退普通卡展示原文），不得按“成功 JSON 损坏”告警刷 console。
+describe("parseSpawnResult", () => {
+  const captureWarn = (fn: () => void): unknown[][] => {
+    const orig = console.warn;
+    const seen: unknown[][] = [];
+    console.warn = (...args: unknown[]) => {
+      seen.push(args);
+    };
+    try {
+      fn();
+    } finally {
+      console.warn = orig;
+    }
+    return seen;
+  };
+
+  test("pending 空结果与限流错误文本：无配对且不告警", () => {
+    for (const text of ["", "Same-Thread running limit reached (4), retry later"]) {
+      let got: ReturnType<typeof parseSpawnResult> | undefined;
+      const seen = captureWarn(() => {
+        got = parseSpawnResult(text);
+      });
+      expect(got).toEqual({ subthreadId: "", title: "" });
+      expect(seen).toEqual([]);
+    }
+  });
+
+  test("像成功载荷却截断的 JSON：仍告警（真损坏要可见）", () => {
+    let got: ReturnType<typeof parseSpawnResult> | undefined;
+    const seen = captureWarn(() => {
+      got = parseSpawnResult('{"subthreadId":"th_1",');
+    });
+    expect(got).toEqual({ subthreadId: "", title: "" });
+    // 只数本事件告警：bun 环境无 window 时 log 转发失败另有一条无关提示。
+    expect(seen.filter((a) => String(a[0]).includes("segplan.spawn_result_parse_failed"))).toHaveLength(1);
+  });
+
+  test("planSeg：spawn 被限流拒绝 → spawn 项保留错误原文且不告警", () => {
+    const err = "Same-Thread running limit reached (4), retry later";
+    const msgs: Message[] = [assistant([call("c2", "spawn")]), toolMsg("c2", err, true)];
+    let items: SegPlanItem[] = [];
+    const seen = captureWarn(() => {
+      items = planSeg(msgs, 0, msgs.length);
+    });
+    expect(seen).toEqual([]);
+    const sp = items[0];
+    if (sp.t !== "spawn") throw new Error("expected spawn");
+    expect(sp.subthreadId).toBe("");
+    expect(sp.resultText).toBe(err);
+    expect(sp.resultIsErr).toBe(true);
   });
 });
 

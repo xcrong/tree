@@ -8,7 +8,10 @@ import { blockSig, dedupeKey } from "../utils/streamKeys";
 // 已配对 toolresult 在调用点并入 toolrun；未配对的直接跳过——后端保证 call/result 同侧，
 // 旧版在这里伪造 `$ tool` 卡片，反被误认成一个真实工具。
 // spawn 配对结果 JSON：{subthreadId,title,taskId}，只认新后端键，不做历史兼容。
+// 失败结果是纯文本错误（限流/缺参/归档禁开子等，后端 runSpawnTool 口径）、pending 时为空：
+// 都是预期无配对（SegView 回退普通卡显原文），不告警；只有形似成功载荷的坏 JSON 才告警。
 export function parseSpawnResult(text: string): { subthreadId: string; title: string } {
+  if (!text.trim().startsWith("{")) return { subthreadId: "", title: "" };
   try {
     const v: unknown = JSON.parse(text);
     if (typeof v !== "object" || v === null) return { subthreadId: "", title: "" };

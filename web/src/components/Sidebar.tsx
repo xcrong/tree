@@ -49,6 +49,17 @@ const COLLAPSED_KEY = "tree.threads.collapsed";
 export const DEFAULT_SIDEBAR_WIDTH = 260;
 export const MIN_SIDEBAR_WIDTH = 180;
 export const MAX_SIDEBAR_WIDTH = 480;
+/** 已归档分区强制展开键：搜索命中归档优先，其次选中归档项；都没有回 null。键不变=同一强制态，键变化=新信号。 */
+export function archivedForcedKey(searching: boolean, hasArchivedHit: boolean, selectedArchivedId: string | null): string | null {
+  if (searching && hasArchivedHit) return "search";
+  return selectedArchivedId ? `sel:${selectedArchivedId}` : null;
+}
+
+/** 强制键变化时的开合：新键到达（非 null）自动展开，键解除保持用户手动态——同一强制态下手动折叠不再被顶开。 */
+export function archivedOpenAfterForcedChange(prevForcedKey: string | null, forcedKey: string | null, open: boolean): boolean {
+  return prevForcedKey !== forcedKey && forcedKey !== null ? true : open;
+}
+
 export function clampSidebarWidth(w: number): number {
   // w<=0 只来自未存过（""→Number=0），回默认宽度而不是下限：从未拖过不该一上来就最窄。
   if (!Number.isFinite(w) || w <= 0) return DEFAULT_SIDEBAR_WIDTH;
@@ -112,6 +123,8 @@ export default memo(function Sidebar({
   const arm = (id: string) => setArmed({ id, sel: selectedThreadId, threads, branches, allThreads });
   // 归档分区开合仅会话内存；分支组收起同理，空集=全展开。
   const [archivedOpen, setArchivedOpen] = useState(false);
+  // 上一渲染的强制展开键：键变化时在渲染期按 archivedOpenAfterForcedChange 顶开（不走 effect 同步）。
+  const [prevArchivedForcedKey, setPrevArchivedForcedKey] = useState<string | null>(null);
   const [archivedCollapsedBranches, setArchivedCollapsedBranches] = useState<Set<string>>(new Set());
   // 顶栏搜索：按标题过滤 Branch/Thread，只作用于已加载数据，不触发 fan-out。
   const [searchOpen, setSearchOpen] = useState(false);
@@ -268,11 +281,18 @@ export default memo(function Sidebar({
           (filteredArchivedByBranch?.has(b.id) ?? false),
       )
     : branches;
-  // 强制展开派生（渲染期，不回写状态）：搜索有归档命中或选中归档项时分区必开。
-  const effectiveArchivedOpen =
-    archivedOpen ||
-    (searching && (filteredArchivedByBranch?.size ?? 0) > 0) ||
-    archivedThreads.some((t) => t.id === selectedThreadId);
+  // 强制展开信号：搜索命中归档或选中归档项时成键——新键自动展开，同一键内点标题折叠生效，
+  // 不再像旧口径恒顶开（选中归档项时点「已归档」折不掉）。键变化的顶开在渲染期做状态调整。
+  const archivedForced = archivedForcedKey(
+    searching,
+    (filteredArchivedByBranch?.size ?? 0) > 0,
+    archivedThreads.some((t) => t.id === selectedThreadId) ? selectedThreadId : null,
+  );
+  if (prevArchivedForcedKey !== archivedForced) {
+    setPrevArchivedForcedKey(archivedForced);
+    setArchivedOpen(archivedOpenAfterForcedChange(prevArchivedForcedKey, archivedForced, archivedOpen));
+  }
+  const effectiveArchivedOpen = archivedOpen;
 
   // 单Branch 内分组：顶层 Thread 保持原顺序；父→子表新的在上（输入为旧→新，展示时反转）。
   const groupKids = (list: Thread[]) => {
@@ -679,7 +699,7 @@ export default memo(function Sidebar({
             aria-expanded={effectiveArchivedOpen}
             disabled={archivedThreads.length === 0}
             aria-label="已归档"
-            onClick={() => setArchivedOpen((v) => !v)}
+            onClick={() => setArchivedOpen(!effectiveArchivedOpen)}
           >
             <span className={`chev${effectiveArchivedOpen ? " open" : ""}`} aria-hidden="true">
               <Icon name="chevron-right" />
