@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
+import { Placeholder } from "@tiptap/extensions";
 import { NodeSelection, Selection, TextSelection } from "@tiptap/pm/state";
 import { attachmentUrl, listCommands, uploadAttachment, type PromptBlock } from "../api/client";
 import type { CommandInfo } from "../types";
@@ -149,11 +150,6 @@ export default function TailInput({
   const [slashIdx, setSlashIdx] = useState(0);
   // 鼠标悬停项：浮条显示完整 /name — description；只在离开菜单时清空，项间移动直接换内容不闪。
   const [slashHover, setSlashHover] = useState<number | null>(null);
-  // 空文档显 placeholder（onUpdate 里算；swapDoc 装回静默不发 update，装回后须显式 recompute 一次）。
-  const [isEmptyDoc, setIsEmptyDoc] = useState(true);
-  const recompute = useCallback((doc: Doc | undefined) => {
-    setIsEmptyDoc(!doc || !hasBlocks(doc));
-  }, []);
   // 面板默认锚在编辑行上方；上方放不下且下方空间更大时翻转到编辑行下方（.is-below），
   // 菜单限高也按所在侧可用空间算，避免被 .scroll 上/下沿裁剪。量测在下方 placement effect。
   const [slashBelow, setSlashBelow] = useState(false);
@@ -436,12 +432,11 @@ export default function TailInput({
       // 失败恢复：还在同 thread 就把快照装回编辑器；发送期间切走了就把快照写回该 thread 的内存+后端，切回来接得上。
       // suppress 留到装回后才解除：飞行/恢复期文档可能暂空或只有刚开写的内容，此期 gc 会 revoke
       // 快照图片的 blob URL，装回即裂图、重试也取不到 File；swapDoc 整表重建不压 undo 历史
-      // （setContent 会让 ⌘Z 回滚出重复内容），且不发 update，故装回后手动 recompute 并重排
+      // （setContent 会让 ⌘Z 回滚出重复内容），且不发 update，故装回后须手动重排
       // 后端草稿 PUT，补齐旧 setContent 经 onUpdate 的副作用。
       if (snapshot && hasBlocks(snapshot)) {
         if (!ed.isDestroyed && threadRef.current === tid) {
           swapDoc(ed, snapshot);
-          recompute(snapshot);
           scheduleBackendDraft(snapshot);
           ed.commands.focus();
         } else {
@@ -469,7 +464,7 @@ export default function TailInput({
     tailDrafts.drop(tid);
     persistNow(tid, undefined);
     if (sendFlightRef.current === tid) sendFlightRef.current = null;
-  }, [clearDraftTimer, flushDraft, persistNow, recompute, scheduleBackendDraft]);
+  }, [clearDraftTimer, flushDraft, persistNow, scheduleBackendDraft]);
 
   // 编辑器键盘回调只在 commit 后触发，ref 在 layout effect 里同步最新 submit 即可（不在 render 期写 ref）。
   const submitRef = useRef(submit);
@@ -496,6 +491,10 @@ export default function TailInput({
         underline: false,
         link: false,
         listKeymap: false,
+      }),
+      Placeholder.configure({
+        placeholder: "描述任务，⌘↵ 发送，输入 / 看命令",
+        // 保持默认 showOnlyCurrent/includeChildren=false：只在光标所在空段落提示，多段空行不铺满。
       }),
       TailImage,
       SlashInlineGhost,
@@ -635,7 +634,6 @@ export default function TailInput({
         log.warn("input.suppress_check_failed", "发送抑制判断取档失败，已跳过本次判断", e);
         // 取档失败跳过 suppress 判断
       }
-      if (cur) recompute(cur);
       const full = editor.getText();
       const first = full.split("\n").find((l) => l.trim() !== "") ?? "";
       // 组词中间态是拼音串不是命令前缀，喂给斜杠过滤会逐帧抖动菜单；组词结束的那次 update 再恢复。
@@ -653,7 +651,7 @@ export default function TailInput({
     return () => {
       editor.off("update", onUpdate);
     };
-  }, [editor, refreshSlash, scheduleBackendDraft, recompute]);
+  }, [editor, refreshSlash, scheduleBackendDraft]);
 
   // 切 Thread 不清输入：先把当前文档按 threadId 存草稿（内存+后端各刷一次），
   // 再把目标 Thread 的草稿装回来（内存优先，后端兜底刷新/重启恢复）。
@@ -686,7 +684,6 @@ export default function TailInput({
       const backend = sanitizeLoadedDraft(initialDraftRef.current, threadId);
       if (backend) {
         swapDoc(editor, backend);
-        recompute(backend);
       }
       return;
     }
@@ -697,7 +694,6 @@ export default function TailInput({
     if (mem) {
       const stripped = stripDocMarks(mem);
       swapDoc(editor, stripped);
-      recompute(stripped);
     } else if (sentSuppressRef.current === threadId) {
       // 发送后 suppress 期：重挂载也不装回陈旧 draft，顺手再排一次清空洗掉它。
       try {
@@ -709,9 +705,8 @@ export default function TailInput({
     } else {
       const backend = sanitizeLoadedDraft(initialDraftRef.current, threadId);
       swapDoc(editor, backend);
-      recompute(backend);
     }
-  }, [threadId, editor, initialDraft, persistNow, recompute]);
+  }, [threadId, editor, initialDraft, persistNow]);
 
   // 卸载/pagehide 前刷一次后端（切到空态再回来仍接得上；刷新/关页把最后一秒也带上）。
   // 本地图片 URL 不释放，草稿可能再装回来。
@@ -821,11 +816,6 @@ export default function TailInput({
       <div className="tail-input" onClick={handleWrapClick}>
         <div className="tail-editor-slot" ref={editorSlotRef}>
           <EditorContent editor={editor} />
-          {isEmptyDoc && (
-            <div className="tail-placeholder" style={{ pointerEvents: "none" }} aria-hidden="true">
-              描述任务，⌘↵ 发送，输入 / 看命令
-            </div>
-          )}
           {slashOpen && filteredCmds.length > 0 && (
             <div ref={slashPopoverRef} className={`slash-popover${slashBelow ? " is-below" : ""}`}>
               {hoverCmd && (

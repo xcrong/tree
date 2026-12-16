@@ -36,6 +36,7 @@ const CLASS_ALLOWLIST = [
   [/^px-b\d+$/, "PixelTree.phase() 以 `px-b${band}` 拼接（band∈0..4），静态扫描只能见前缀 px-b"],
   [/^tiptap$/, "TipTap EditorContent 根元素自加类（styles.css .tail-input .tiptap），与 ProseMirror 同批由库产生"],
   [/^ProseMirror/, "TipTap 内核自加类（ProseMirror / ProseMirror-selectednode 等），本仓 CSS 只覆盖不产生"],
+  [/^is-(editor-)?empty$/, "TipTap Placeholder 扩展自加类（is-empty / is-editor-empty），本仓 CSS 只覆盖不产生，与 ProseMirror 同批由库产生"],
   [/^xterm/, "xterm.js 终端宿主自加类（xterm / xterm-viewport 等），本仓 CSS 只覆盖不产生"],
 ];
 

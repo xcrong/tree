@@ -344,8 +344,9 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .tail-input .tiptap p, .tail-input .tail-editor p { margin: var(--tree-space-1) 0; }
 .tail-input .ProseMirror:focus { outline: none; }
 .tail-input { position: relative; }
-/* 空态占位铺在编辑器文字起始位：top = .tiptap padding-top(.tail-input .tiptap 的 var(--tree-space-1)) + 首行 p margin-top(var(--tree-space-1))；left 与编辑器 padding-left(0) 对齐；字色走达标 dim（pointer-events:none 已内联） */
-.tail-placeholder { position: absolute; top: calc(var(--tree-space-1) + var(--tree-space-1)); left: 0; font-size: var(--tree-font-sm); line-height: 1.7; color: var(--tree-text-dim); }
+/* Placeholder 扩展给空文本块挂 data-placeholder（.is-empty），伪元素贴与正文同一起点，不再靠绝对定位对齐。
+ * float:left;height:0 是 TipTap 官方写法，保证占位不撑高、不参与光标命中；字号/行高继承自编辑器段落（含移动端 16px 覆盖）。 */
+.tail-input .tail-editor p.is-empty::before { content: attr(data-placeholder); color: var(--tree-text-dim); pointer-events: none; height: 0; float: left; }
 .slash-popover { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 6px; z-index: 20; pointer-events: none; }
 /* 上方空间不足时 TailInput 量测后加 .is-below：面板翻到编辑行下方，悬停条随之到菜单下方 */
 .slash-popover.is-below { top: 100%; bottom: auto; margin-bottom: 0; margin-top: 6px; }
