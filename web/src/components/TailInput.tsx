@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { type Content } from "@tiptap/core";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { NodeSelection, Selection, TextSelection } from "@tiptap/pm/state";
@@ -118,6 +117,9 @@ export default function TailInput({
   // 清空之后、前端清空 PUT 之前）：按键即记 tid，已开写（onUpdate 见实质内容）前一律
   // 忽略该 thread 的后端装回，并顺手再排一次清空把陈旧文本洗掉；换 thread 按 tid 自然失效。
   const sentSuppressRef = useRef<string | null>(null);
+  // 发送飞行守卫：与「陈旧草稿 suppress」生命周期不同——用户一开写 suppress 就清，
+  // 但资源回收必须撑到 onSend 结算，否则飞行期第 2 次变更就会 revoke 快照里待重试图片的 blob URL。
+  const sendFlightRef = useRef<string | null>(null);
 
   // 图片本地上传资源（原文件供重试 + 预览 URL）按 pid 存全局 tailDrafts（带所属 thread），
   // 切 Thread 不释放，草稿才能连图片一起装回来。
@@ -405,6 +407,7 @@ export default function TailInput({
     const snapshot = raw;
     // 先记 suppress：飞行中的全量补拉带回陈旧 draft 不再装回编辑器（见同 thread effect）。
     sentSuppressRef.current = tid;
+    sendFlightRef.current = tid;
     clearDraftTimer();
     if (!ed.isDestroyed) {
       ed.commands.clearContent();
@@ -420,17 +423,23 @@ export default function TailInput({
       ok = false;
     }
     if (!ok) {
-      // 失败恢复：还在同 thread 就把快照装回编辑器（setContent 触发 onUpdate 顺带重排后端 PUT）；
-      // 发送期间切走了就把快照写回该 thread 的内存+后端，切回来接得上。
-      if (sentSuppressRef.current === tid) sentSuppressRef.current = null;
+      // 失败恢复：还在同 thread 就把快照装回编辑器；发送期间切走了就把快照写回该 thread 的内存+后端，切回来接得上。
+      // suppress 留到装回后才解除：飞行/恢复期文档可能暂空或只有刚开写的内容，此期 gc 会 revoke
+      // 快照图片的 blob URL，装回即裂图、重试也取不到 File；swapDoc 整表重建不压 undo 历史
+      // （setContent 会让 ⌘Z 回滚出重复内容），且不发 update，故装回后手动 recompute 并重排
+      // 后端草稿 PUT，补齐旧 setContent 经 onUpdate 的副作用。
       if (snapshot && hasBlocks(snapshot)) {
         if (!ed.isDestroyed && threadRef.current === tid) {
-          ed.commands.setContent(snapshot as unknown as Content);
+          swapDoc(ed, snapshot);
+          recompute(snapshot);
+          scheduleBackendDraft(snapshot);
           ed.commands.focus();
         } else {
           flushDraft(tid, snapshot);
         }
       }
+      if (sentSuppressRef.current === tid) sentSuppressRef.current = null;
+      if (sendFlightRef.current === tid) sendFlightRef.current = null;
       return;
     }
     // 成功：飞行中用户又打了字（编辑器非空）则不动后端，debounce 会存新字；
@@ -440,6 +449,7 @@ export default function TailInput({
       const cur = ed.isDestroyed ? null : (ed.getJSON() as unknown as Doc);
       if (cur && hasBlocks(cur)) {
         if (sentSuppressRef.current === tid) sentSuppressRef.current = null;
+        if (sendFlightRef.current === tid) sendFlightRef.current = null;
         return;
       }
     } catch (e) {
@@ -448,7 +458,8 @@ export default function TailInput({
     }
     tailDrafts.drop(tid);
     persistNow(tid, undefined);
-  }, [clearDraftTimer, flushDraft, persistNow]);
+    if (sendFlightRef.current === tid) sendFlightRef.current = null;
+  }, [clearDraftTimer, flushDraft, persistNow, recompute, scheduleBackendDraft]);
 
   // 编辑器键盘回调只在 commit 后触发，ref 在 layout effect 里同步最新 submit 即可（不在 render 期写 ref）。
   const submitRef = useRef(submit);
@@ -566,7 +577,7 @@ export default function TailInput({
     ed.view.dispatch(ed.state.tr.setMeta(slashGhostKey, { suffix, desc }));
   }, [editor, threadId, slashOpen, filteredCmds.length, ghostSuffix, ghostDesc]);
 
-  // 删除块的 GC：Backspace/×/clearContent 使节点离文档后，释放其 objectURL 与 File。
+  // 删除块的 GC：Backspace/× 使节点离文档后释放其 objectURL 与 File（发送飞行期 clearContent 例外，见下方飞行守卫）。
   // 每次文档变化顺手 1s 节流刷一次后端（切 Thread/卸载/pagehide 时再立即刷一次）。
   useEffect(() => {
     if (!editor) return;
@@ -575,7 +586,12 @@ export default function TailInput({
       editor.state.doc.descendants((node) => {
         if (node.type.name === "image" && typeof node.attrs.pid === "number") live.add(node.attrs.pid as number);
       });
-      tailDrafts.gc(threadRef.current, live);
+      // 发送飞行/恢复期绝不 gc：clearContent 后文档暂空，gc 会把快照里
+      // 上传失败待重试图片的 blob URL revoke 掉，失败装回即裂图且重试取不到 File。
+      // 两个 ref 语义不同必须解耦：sentSuppressRef 只管「陈旧后端草稿别装回」，用户一开写
+      // （下方 hasBlocks）就清；sendFlightRef 只管「在途快照资源别回收」，撑到 onSend
+      // 结算才清。若共用一个 ref，飞行期第 1 次变更清掉 suppress、第 2 次就会误 revoke。
+      if (sendFlightRef.current !== threadRef.current && sentSuppressRef.current !== threadRef.current) tailDrafts.gc(threadRef.current, live);
       let cur: Doc | undefined;
       try {
         cur = editor.getJSON() as unknown as Doc;
