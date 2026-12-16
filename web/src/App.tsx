@@ -31,6 +31,7 @@ import { LazyFallback, ManualBranchForm, MobileModelSelect, RightPanelMount, Set
 import { showToast } from "./utils/toast";
 import type { SettingsCloseGuard, SettingsTab } from "./components/Settings";
 import { useLiveFeed } from "./hooks/useLiveFeed";
+import { useThreadTabActions } from "./hooks/useThreadTabActions";
 import { threadIdFromHash, useAppPersistence } from "./hooks/useAppPersistence";
 import { useAppStartup } from "./hooks/useAppStartup";
 import { useGitContextPolling } from "./hooks/useGitContextPolling";
@@ -56,14 +57,10 @@ import {
 } from "./utils/appStorage";
 import {
   activateTab,
-  addTerminal,
-  closeTab,
   loadTabsByThread,
-  openDiff,
   resolveThreadTabs,
   setThreadPanelOpen,
   withoutThreadTabs,
-  type TabId,
   type ThreadTabs,
 } from "./utils/mainView";
 
@@ -108,28 +105,9 @@ export default function App() {
   });
   const activeTab = tabs.active;
   const activeTerminal = activeTab !== "thread" && activeTab !== "diff" ? activeTab : null;
-  const handleActivateTab = useCallback(
-    (id: TabId) => {
-      if (!selectedThreadId) return;
-      setTabsByThread((prev) => activateTab(prev, selectedThreadId, id));
-    },
-    [selectedThreadId],
-  );
-  // 底栏 git 状态点进来：改动单例，已存在只聚焦；× 关掉后可再点重建。
-  const handleOpenDiff = useCallback(() => {
-    if (!selectedThreadId) return;
-    setTabsByThread((prev) => openDiff(prev, selectedThreadId));
-  }, [selectedThreadId]);
-  const handleAddTerminal = useCallback(() => {
-    if (!selectedThreadId) return;
-    setTabsByThread((prev) => addTerminal(prev, selectedThreadId));
-  }, [selectedThreadId]);
-  const handleCloseTab = useCallback(
-    (id: TabId) => {
-      if (!selectedThreadId) return;
-      setTabsByThread((prev) => closeTab(prev, selectedThreadId, id));
-    },
-    [selectedThreadId],
+  const { handleActivateTab, handleOpenDiff, handleAddTerminal, handleCloseTab } = useThreadTabActions(
+    selectedThreadId,
+    setTabsByThread,
   );
   // 已拉过摘要的Branch（区分"空 Branch"与"未加载"，避免重复拉摘要）。
   const loadedRef = useRef<Set<string>>(new Set());
