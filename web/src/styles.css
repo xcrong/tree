@@ -347,12 +347,13 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* Placeholder 扩展给空文本块挂 data-placeholder（.is-empty），伪元素贴与正文同一起点，不再靠绝对定位对齐。
  * float:left;height:0 是 TipTap 官方写法，保证占位不撑高、不参与光标命中；字号/行高继承自编辑器段落（含移动端 16px 覆盖）。 */
 .tail-input .tail-editor p.is-empty::before { content: attr(data-placeholder); color: var(--tree-text-dim); pointer-events: none; height: 0; float: left; }
-.slash-popover { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: 6px; z-index: 20; pointer-events: none; }
-/* 上方空间不足时 TailInput 量测后加 .is-below：面板翻到编辑行下方，悬停条随之到菜单下方 */
-.slash-popover.is-below { top: 100%; bottom: auto; margin-bottom: 0; margin-top: 6px; }
+/* 定位由 @tiptap/suggestion 的 mount()+floating-ui 接管（left/top 内联写入此元素），
+ * 本规则只给尺寸钳制；pointer-events:none 让空隙不挡正文点击，菜单自身再开 auto。 */
+.slash-popover { position: absolute; z-index: 20; min-width: 240px; max-width: 420px; pointer-events: none; }
 .slash-hover-tip { position: absolute; left: 0; bottom: 100%; margin-bottom: 4px; max-width: 100%; background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-1) var(--tree-space-2); font-size: var(--tree-font-xs); line-height: 1.5; color: var(--tree-text-primary); white-space: normal; word-break: break-word; pointer-events: none; }
-.slash-popover.is-below .slash-hover-tip { top: 100%; bottom: auto; margin-bottom: 0; margin-top: 4px; }
-.slash-menu { pointer-events: auto; background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); box-shadow: var(--tree-shadow-md); padding: var(--tree-space-1); display: flex; flex-direction: column; gap: 2px; max-height: 240px; overflow: auto; }
+/* 菜单被 flip 到光标下方时悬停条改挂菜单下沿：否则它压住正在输入的 /… 那一行。 */
+.slash-popover[data-placement^="bottom"] .slash-hover-tip { top: 100%; bottom: auto; margin-bottom: 0; margin-top: 4px; }
+.slash-menu { pointer-events: auto; background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); box-shadow: var(--tree-shadow-md); padding: var(--tree-space-1); display: flex; flex-direction: column; gap: 2px; max-height: min(320px, 50vh); overflow-y: auto; }
 .slash-item { display: flex; align-items: baseline; gap: var(--tree-space-2); text-align: left; background: transparent; border: none; border-radius: var(--tree-radius-md); padding: 6px var(--tree-space-2); font-size: var(--tree-font-xs); color: var(--tree-text-primary); cursor: pointer; }
 .slash-item code { font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); }
 .slash-item .slash-desc { color: var(--tree-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { EditorContent, useEditor } from "@tiptap/react";
+import { Extension } from "@tiptap/core";
+import { EditorContent, ReactRenderer, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Placeholder } from "@tiptap/extensions";
+import Suggestion, { exitSuggestion, type SuggestionProps } from "@tiptap/suggestion";
 import { NodeSelection, Selection, TextSelection } from "@tiptap/pm/state";
 import { attachmentUrl, listCommands, uploadAttachment, type PromptBlock } from "../api/client";
 import type { CommandInfo } from "../types";
 import { log } from "../log";
 import { hasBlocks, paragraphText, persistThreadDraft, stripDocMarks, tailDrafts, type Doc } from "./tailDrafts";
+import SlashMenu, { slashSuggestionKey, type SlashMenuHandle } from "./SlashMenu";
+import { resolveSlashItems, sliceSlashRange, type SlashItem } from "./slashItems";
 import {
   SlashInlineGhost,
   TailImage,
@@ -30,14 +34,100 @@ import {
 // 本地 objectURL 只在发送成功、节点被删、或该 thread 草稿被丢弃时释放。
 // 切走后才回来的上传回调改不到编辑器节点，转为补写该 thread 的草稿 JSON（内存+后端各刷一次）。
 
-// 空命令列表单例：切 Thread 后派生的 cmds 用它，避免每 render 新 [] 击穿 refreshSlash 的 memo。
+// 空命令列表单例：切 Thread 后派生的 cmds 用它，避免每 render 新 [] 波及 cmdsRef 同步与 items 读取。
 const EMPTY_CMDS: CommandInfo[] = [];
 
-// /compact 二级：空参等价 snapshot（默认快照硬切），soft 走 LLM 摘要。
-const COMPACT_SUBCOMMANDS: CommandInfo[] = [
-  { name: "snapshot", description: "默认快照硬切，空参同义" },
-  { name: "soft", description: "走 LLM 摘要" },
-];
+type SlashSnap = { tid: string; active: boolean; query: string; items: SlashItem[] };
+
+// @tiptap/suggestion 扩展工厂（模块级）：组件侧每次渲染只调一次拿扩展对象，
+// 真正读 ref 都发生在编辑器回调里（items/onStart 等事务后时机），不在渲染期。
+// placement top-start 贴光标上方（菜单常驻上方阅读口径），空间不足由插件 flip 自动翻到下方；
+// allowSpaces+allowedPrefixes:null 是 /compact <参数> 进二级与任意行内位置触发的前提。
+// mount() 定位的是 ReactRenderer wrapper，故 wrapper 挂 .slash-popover 类让量测含菜单尺寸
+//（否则 wrapper 高度塌陷为 0，flip 判据全错）；SlashMenu 只出 hover 条 + 菜单片段。
+function createSlashSuggestionExtension(deps: {
+  // 传 getter 而非 ref 对象：读值都发生在插件回调里，构造期不碰 ref。
+  getCmds: () => CommandInfo[];
+  getThreadId: () => string;
+  isExited: () => boolean;
+  setExited: (value: boolean) => void;
+  onSnapshot: (snap: SlashSnap) => void;
+  onOpenRefresh: () => void;
+}) {
+  return Extension.create({
+    name: "slashSuggestion",
+    addProseMirrorPlugins() {
+      return [
+        Suggestion<SlashItem, SlashItem>({
+          editor: this.editor,
+          pluginKey: slashSuggestionKey,
+          char: "/",
+          allowSpaces: true,
+          allowedPrefixes: null,
+          startOfLine: false,
+          placement: "top-start",
+          offset: { mainAxis: 6 },
+          // 任何文档变更都清掉 dismissed：选中 /compact 后打空格要能进二级（触发点位置不变，
+          // 默认的 from 判等会一直保持 dismissed）；也让 Esc 后继续打字能重开菜单，与重写前一致。
+          shouldResetDismissed: ({ transaction }) => transaction.docChanged,
+          items: ({ query }) => resolveSlashItems(deps.getCmds(), query),
+          command: ({ editor, range, props }) => {
+            const r = sliceSlashRange(range, props);
+            editor.chain().focus().insertContentAt(r, props.insert).run();
+            // 插入的是纯文本仍匹配 / 触发符，不主动 exit 菜单会常驻并让二次 Enter 空转选中。
+            exitSuggestion(editor.view, slashSuggestionKey);
+          },
+          render: () => {
+            let component: ReactRenderer<SlashMenuHandle, SuggestionProps<SlashItem, SlashItem>> | null = null;
+            let unmount: (() => void) | undefined;
+            return {
+              onStart: (props) => {
+                component = new ReactRenderer(SlashMenu, {
+                  props,
+                  editor: props.editor,
+                  className: "slash-popover",
+                });
+                // 传 onPosition 后插件不再自己写 style（内部直接 return），故这三件要自己补：
+                // visibility 隐藏到定位完成防首帧闪在左上角；width 必须在 mount 前设好——首次
+                // computePosition 是异步量测，写在回调里对首帧来说太晚，flip 会按错误的宽度判空间。
+                // placement 写入 dataset 供 CSS 在 flip 到下方时把悬停条改挂菜单下沿。
+                const el = component.element;
+                el.style.visibility = "hidden";
+                el.style.width = "max-content";
+                unmount = props.mount(el, {
+                  onPosition: ({ x, y, placement, strategy }) => {
+                    el.style.position = strategy;
+                    el.style.left = `${x}px`;
+                    el.style.top = `${y}px`;
+                    el.dataset.placement = placement;
+                    el.style.visibility = "";
+                  },
+                });
+                deps.onSnapshot({ tid: deps.getThreadId(), active: true, query: props.query, items: props.items });
+                if (deps.isExited()) {
+                  deps.setExited(false);
+                  deps.onOpenRefresh();
+                }
+              },
+              onUpdate: (props) => {
+                component?.updateProps(props);
+                deps.onSnapshot({ tid: deps.getThreadId(), active: true, query: props.query, items: props.items });
+              },
+              onExit: () => {
+                unmount?.();
+                component?.destroy();
+                component = null;
+                deps.setExited(true);
+                deps.onSnapshot({ tid: deps.getThreadId(), active: false, query: "", items: [] });
+              },
+              onKeyDown: (props) => component?.ref?.onKeyDown(props) ?? false,
+            };
+          },
+        }),
+      ];
+    },
+  });
+}
 
 export default function TailInput({
   threadId,
@@ -121,47 +211,26 @@ export default function TailInput({
   // 发送飞行守卫：与「陈旧草稿 suppress」生命周期不同——用户一开写 suppress 就清，
   // 但资源回收必须撑到 onSend 结算，否则飞行期第 2 次变更就会 revoke 快照里待重试图片的 blob URL。
   const sendFlightRef = useRef<string | null>(null);
-  // IME 组合态：组词期按键属输入法而非产品交互（Safari 事件乱序、Android Chrome 抑制
-  // composition 期 Enter 都靠这条兜底）；组词中间态也不喂斜杠过滤，免得拼音串抖动菜单。
-  const composingRef = useRef(false);
 
   // 图片本地上传资源（原文件供重试 + 预览 URL）按 pid 存全局 tailDrafts（带所属 thread），
   // 切 Thread 不释放，草稿才能连图片一起装回来。
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
 
-  // 斜杠命令补全：只读列表，后端展开。首个非空文本块以 / 开头才弹。
-  // 带 thread 快照存：切 Thread 后旧 thread 的列表渲染期派生为空，不在 effect 里同步清零
-  //（set-state-in-effect）；refreshSlash 的 setCmds 同理带 tid。
+  // 斜杠命令补全：触发/过滤/定位全归 @tiptap/suggestion 插件，本组件只留命令表与行内 ghost 的数据源。
+  // 命令表带 thread 快照存：切 Thread 后旧 thread 的列表渲染期派生为空，不在 effect 里同步清零
+  //（set-state-in-effect）；菜单本身随编辑器重挂载销毁，无需再手写开合状态。
   const [cmdsSnap, setCmdsSnap] = useState<{ tid: string; list: CommandInfo[] }>({ tid: "", list: [] });
   const cmds = cmdsSnap.tid === threadId ? cmdsSnap.list : EMPTY_CMDS;
-  const setCmds = useCallback(
-    (tid: string, list: CommandInfo[]) => setCmdsSnap({ tid, list }),
-    [],
-  );
-  // 切 Thread 时关下拉：渲染期派生（快照带 tid，对不上即关），不在 effect 里同步清零。
-  const [slashOpenSnap, setSlashOpenSnap] = useState<{ tid: string; open: boolean }>({ tid: "", open: false });
-  const slashOpen = slashOpenSnap.tid === threadId ? slashOpenSnap.open : false;
-  const setSlashOpen = useCallback(
-    (open: boolean) => setSlashOpenSnap({ tid: threadId, open }),
-    [threadId],
-  );
-  const slashOpenRef = useRef(false);
-  const [slashQuery, setSlashQuery] = useState("");
-  const [slashIdx, setSlashIdx] = useState(0);
-  // 鼠标悬停项：浮条显示完整 /name — description；只在离开菜单时清空，项间移动直接换内容不闪。
-  const [slashHover, setSlashHover] = useState<number | null>(null);
-  // 面板默认锚在编辑行上方；上方放不下且下方空间更大时翻转到编辑行下方（.is-below），
-  // 菜单限高也按所在侧可用空间算，避免被 .scroll 上/下沿裁剪。量测在下方 placement effect。
-  const [slashBelow, setSlashBelow] = useState(false);
-  const [slashMenuMaxH, setSlashMenuMaxH] = useState<number | null>(null);
-  const slashBelowRef = useRef(false);
-  const slashMenuMaxHRef = useRef<number | null>(null);
-  // 落位会话锁：打开瞬间定侧后整段会话不翻转（防打字过滤使菜单变矮又翻回上方、再被裁剪），关面板时解除。
-  const slashPlacedRef = useRef(false);
-  const editorSlotRef = useRef<HTMLDivElement>(null);
-  const slashPopoverRef = useRef<HTMLDivElement>(null);
-  // /compact + 空格：下拉/补全切到二级子命令（soft / snapshot），而非顶层命令名。
-  const [compactMode, setCompactMode] = useState(false);
+  // Suggestion 的 items 回调只在编辑器装配时绑定一次首渲闭包，命令表经 ref 读最新值防 stale 成空列表。
+  const cmdsRef = useRef(cmds);
+  useLayoutEffect(() => {
+    cmdsRef.current = cmds;
+  }, [cmds]);
+  // 当前建议的 {query, items} 快照：行内 ghost 只吃首项，后缀/说明都从这里算，不再自维护过滤态。
+  const [slashSnap, setSlashSnap] = useState<SlashSnap>({ tid: "", active: false, query: "", items: [] });
+  // closed→open 重拉标记：上次已 exit（或初次）时 onStart 才重拉，打开状态下打字只过滤不重拉。
+  const slashExitedRef = useRef(true);
+  const ghostSigRef = useRef("");
   useEffect(() => {
     if (!threadId) return;
     let alive = true;
@@ -178,97 +247,20 @@ export default function TailInput({
     };
   }, [threadId]);
 
-  const refreshSlash = useCallback(
-    (text: string) => {
-      setSlashHover(null);
-      // closed→open 翻转瞬间重拉一次：Thread 中新建 .md 后下次按 / 就能看到新命令；
-      // 打开状态下继续打字不重拉。threadRef 取最新 thread，切 Thread 后旧请求不回写。
-      const openSlash = () => {
-        if (!slashOpenRef.current) {
-          slashOpenRef.current = true;
-          const tid = threadRef.current;
-          if (tid) {
-            listCommands(tid)
-              .then((list) => {
-                if (threadRef.current === tid) setCmds(tid, list);
-              })
-              .catch((e) => {
-                log.warn("input.commands_refresh_failed", "斜杠命令列表刷新失败 thread=" + tid, e);
-                // 拉取失败保持旧列表不动
-              });
-          }
-        }
-        setSlashOpen(true);
-      };
-      // /compact + 空格（大小写不敏感）切二级：arg 可为空，尾部空格也算进入该态。
-      const cm = /^\s*\/compact\s+(\S*)\s*$/i.exec(text);
-      if (cm) {
-        setCompactMode(true);
-        setSlashQuery(cm[1] ?? "");
-        setSlashIdx(0);
-        openSlash();
-        return;
-      }
-      setCompactMode(false);
-      const m = /^\s*\/([A-Za-z0-9_-]*)/.exec(text);
-      if (!m || cmds.length === 0) {
-        setSlashOpen(false);
-        return;
-      }
-      setSlashQuery(m[1] ?? "");
-      setSlashIdx(0);
-      openSlash();
-    },
-    [cmds, setCmds, setSlashOpen],
-  );
-
-  // 编辑器回调只吃首渲闭包，refreshSlash 依赖 cmds 会变、直接捕获会 stale 成空列表；
-  // 同 submitRef 式经 ref 取最新。
-  const refreshSlashRef = useRef(refreshSlash);
-  useLayoutEffect(() => {
-    refreshSlashRef.current = refreshSlash;
-  }, [refreshSlash]);
-
-  const completeSlash = useCallback(
-    (name: string) => {
-      const ed = editorRef.current;
-      if (!ed) return;
-      // 定位首个非空文本节点里的 /：二级态只换参数段（保留 "/compact " 前缀和命令头大小写，
-      // 补小写参数），其余换命令名本体、保留后半 args。
-      let slashPos = -1;
-      let slashText = "";
-      ed.state.doc.descendants((node, pos) => {
-        if (slashPos >= 0) return false;
-        if (!node.isText || !node.text) return true;
-        if (node.text.trim() === "") return true;
-        const idx = node.text.indexOf("/");
-        if (idx < 0) return true;
-        if (node.text.slice(0, idx).trim() !== "") return false;
-        slashPos = pos + idx;
-        slashText = node.text.slice(idx);
-        return false;
+  // closed→open 时重拉一次命令表：Thread 中新建 .md 后下次按 / 就能看到新命令；
+  // 打开状态下继续打字不重拉。threadRef 取最新 thread，切 Thread 后旧请求不回写，
+  // 拉取失败保持旧列表不动。
+  const refreshSlashCommands = useCallback(() => {
+    const tid = threadRef.current;
+    if (!tid) return;
+    listCommands(tid)
+      .then((list) => {
+        if (threadRef.current === tid) setCmdsSnap({ tid, list });
+      })
+      .catch((e) => {
+        log.warn("input.commands_refresh_failed", "斜杠命令列表刷新失败 thread=" + tid, e);
       });
-      if (slashPos < 0) return;
-      const compact = /^\/compact\s+(\S*)\s*$/i.exec(slashText);
-      let from = slashPos;
-      let to: number;
-      let insert: string;
-      if (compact) {
-        const ws = /^\/compact\s+/i.exec(slashText);
-        from = slashPos + (ws ? ws[0].length : slashText.length);
-        to = slashPos + slashText.length;
-        insert = name.toLowerCase();
-      } else {
-        const mm = /^[A-Za-z0-9_-]*/.exec(slashText.slice(1));
-        to = slashPos + 1 + (mm ? mm[0].length : 0);
-        insert = `/${name}`;
-      }
-      ed.view.dispatch(ed.state.tr.replaceWith(from, to, ed.schema.text(insert)));
-      ed.commands.focus();
-      setSlashOpen(false);
-    },
-    [setSlashOpen],
-  );
+  }, []);
 
   // 按 pid 改图片节点属性：该 thread 仍是当前文档就改编辑器节点，否则补写它的草稿 JSON
   //（切走后上传才回来）。两处都找不到（节点已删/草稿已丢）返回 false。
@@ -318,34 +310,6 @@ export default function TailInput({
   );
 
   const retryValue = useMemo(() => ({ retry: (pid: number) => void uploadOne(pid) }), [uploadOne]);
-
-  // 斜杠下拉的过滤与键盘索引：state 作渲染，ref 供 ProseMirror 回调读新鲜值。
-  // /compact + 空格时顶层命令换成二级子命令，同样按已输 arg 前缀过滤。
-  const activeCmds = compactMode ? COMPACT_SUBCOMMANDS : cmds;
-  const filteredCmds = useMemo(() => {
-    const q = slashQuery.toLowerCase();
-    const list = q === "" ? activeCmds : activeCmds.filter((c) => c.name.toLowerCase().startsWith(q));
-    return list.slice(0, 8);
-  }, [activeCmds, slashQuery]);
-  const labelOf = (c: CommandInfo) => (compactMode ? `/compact ${c.name}` : `/${c.name}`);
-  // 行内 ghost 取过滤首项的「剩余后缀 + 说明缩写」（/ne → w 新建同 Branch Thread）。
-  const ghostItem = slashOpen ? filteredCmds[0] : undefined;
-  const ghostSuffix = ghostItem ? ghostItem.name.slice(slashQuery.length) : "";
-  const ghostDesc = ghostItem?.description ?? "";
-  const ghostSigRef = useRef("");
-  const slashIdxRef = useRef(0);
-  const filteredCmdsRef = useRef<CommandInfo[]>([]);
-  useEffect(() => {
-    slashOpenRef.current = slashOpen;
-  }, [slashOpen]);
-  // 越界渲染期钳回 0，不用 effect 同步清零（set-state-in-effect）；ref 同步钳后的值供键盘回调读。
-  const clampedSlashIdx = slashIdx >= filteredCmds.length ? 0 : slashIdx;
-  useEffect(() => {
-    slashIdxRef.current = clampedSlashIdx;
-  }, [clampedSlashIdx]);
-  useEffect(() => {
-    filteredCmdsRef.current = filteredCmds;
-  }, [filteredCmds]);
 
   const addFiles = useCallback(
     (files: File[]) => {
@@ -498,31 +462,21 @@ export default function TailInput({
       }),
       TailImage,
       SlashInlineGhost,
+      // oxlint-disable-next-line react/refs -- getters 只在插件事务回调里读 ref，构造期不执行，分析器无法证明故定向放行
+      createSlashSuggestionExtension({
+        getCmds: () => cmdsRef.current,
+        getThreadId: () => threadRef.current,
+        isExited: () => slashExitedRef.current,
+        setExited: (value) => {
+          slashExitedRef.current = value;
+        },
+        onSnapshot: setSlashSnap,
+        onOpenRefresh: refreshSlashCommands,
+      }),
     ],
     content: "",
     editorProps: {
       attributes: { class: "tail-editor", "aria-label": "Thread 编辑器" },
-      // 必须 return false：返回 true 会被 PM 视为已处理而跳过其自身组词收尾，输入法行为被打断。
-      handleDOMEvents: {
-        compositionstart: () => {
-          composingRef.current = true;
-          return false;
-        },
-        compositionend: () => {
-          composingRef.current = false;
-          // ProseMirror 只在组词结束时尚有 pending DOM 记录时才补派事务（leaveComposition），
-          // 组词文本若已在组词期 flush 完，endComposition 仅 updateState 不派发 → onUpdate 不触发。
-          // 延一拍补刷：等 PM 的同步/微任务 flush 落地后用 ref 读提交后的 getText()；
-          // PM 若在 20ms 的 endComposition 再派发，onUpdate 以已清的 composingRef 再刷一次（同值幂等）。
-          window.setTimeout(() => {
-            const ed = editorRef.current;
-            if (!ed || ed.isDestroyed) return;
-            const first = ed.getText().split("\n").find((l) => l.trim() !== "") ?? "";
-            refreshSlashRef.current(first);
-          }, 0);
-          return false;
-        },
-      },
       handleKeyDown: (view, event) => {
         // 组词期一律交还输入法：keyCode 229 是 IME 占用键盘的通用标记（Safari/Android 必备），
         // 只判 isComposing 会漏掉部分浏览器的乱序事件（如 Safari 先 compositionend 后 keydown）。
@@ -532,31 +486,8 @@ export default function TailInput({
           submitRef.current();
           return true;
         }
-        // 斜杠补全导航：开着才接管 Up/Down/Enter/Tab/→/Esc。
-        if (slashOpenRef.current) {
-          const list = filteredCmdsRef.current;
-          if (event.key === "Escape") {
-            event.preventDefault();
-            setSlashOpen(false);
-            return true;
-          }
-          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-            event.preventDefault();
-            if (list.length > 0) {
-              const d = event.key === "ArrowDown" ? 1 : -1;
-              const next = (slashIdxRef.current + d + list.length) % list.length;
-              slashIdxRef.current = next;
-              setSlashIdx(next);
-            }
-            return true;
-          }
-          if ((event.key === "Enter" || event.key === "Tab" || event.key === "ArrowRight") && list.length > 0) {
-            event.preventDefault();
-            const pick = list[slashIdxRef.current] ?? list[0];
-            if (pick) completeSlash(pick.name);
-            return true;
-          }
-        }
+        // 斜杠导航（↑↓/Enter/Tab/→/Esc）由建议插件的 render().onKeyDown 转发给 SlashMenu，
+        // 本守卫只保 IME 与 Cmd/Ctrl+Enter 发送两条硬口径（插件侧另有组词/修饰键守卫呼应）。
         return false;
       },
       // 图片粘贴：有图即吞掉（return true，不进 ProseMirror），在光标处插图片节点；
@@ -597,18 +528,23 @@ export default function TailInput({
     onAutoFocused?.();
   }, [autoFocus, editor, onAutoFocused]);
 
-  // 把行内 ghost 数据写进插件：只发 meta 不改文档，不触发 onUpdate/refreshSlash。
-  useEffect(() => {
-    const ed = editorRef.current;
-    if (!ed || ed.isDestroyed) return;
-    const active = slashOpen && filteredCmds.length > 0;
-    const suffix = active ? ghostSuffix : "";
-    const desc = active ? ghostDesc : "";
+  // 把行内 ghost 数据写进插件：数据源是建议插件的 {query, items} 快照首项，只发 meta 不改文档。
+  // compact 模式 query 含 "/compact " 头，已输入段长取 item.arg 而非 query 长，免得后缀算偏。
+  useLayoutEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    // 快照带 tid：同实例切 Thread 时旧建议的首项绝不喂给新 Thread 的 ghost（串台守卫）。
+    const first = slashSnap.active && slashSnap.tid === threadId ? slashSnap.items[0] : undefined;
+    const suffix = first
+      ? first.mode === "compact"
+        ? first.name.slice(first.arg.length)
+        : first.name.slice(slashSnap.query.length)
+      : "";
+    const desc = first?.description ?? "";
     const sig = `${threadId}\u0000${suffix}\u0000${desc}`;
     if (ghostSigRef.current === sig) return;
     ghostSigRef.current = sig;
-    ed.view.dispatch(ed.state.tr.setMeta(slashGhostKey, { suffix, desc }));
-  }, [editor, threadId, slashOpen, filteredCmds.length, ghostSuffix, ghostDesc]);
+    editor.view.dispatch(editor.state.tr.setMeta(slashGhostKey, { suffix, desc }));
+  }, [editor, threadId, slashSnap]);
 
   // 删除块的 GC：Backspace/× 使节点离文档后释放其 objectURL 与 File（发送飞行期 clearContent 例外，见下方飞行守卫）。
   // 每次文档变化顺手 1s 节流刷一次后端（切 Thread/卸载/pagehide 时再立即刷一次）。
@@ -634,10 +570,6 @@ export default function TailInput({
         log.warn("input.suppress_check_failed", "发送抑制判断取档失败，已跳过本次判断", e);
         // 取档失败跳过 suppress 判断
       }
-      const full = editor.getText();
-      const first = full.split("\n").find((l) => l.trim() !== "") ?? "";
-      // 组词中间态是拼音串不是命令前缀，喂给斜杠过滤会逐帧抖动菜单；组词结束的那次 update 再恢复。
-      if (!composingRef.current) refreshSlash(first);
       try {
         // 复用上方已取 cur，不再二次 getJSON；cur 为空即上方取档失败，本次节流跳过。
         if (cur) scheduleBackendDraft(cur);
@@ -651,7 +583,7 @@ export default function TailInput({
     return () => {
       editor.off("update", onUpdate);
     };
-  }, [editor, refreshSlash, scheduleBackendDraft]);
+  }, [editor, scheduleBackendDraft]);
 
   // 切 Thread 不清输入：先把当前文档按 threadId 存草稿（内存+后端各刷一次），
   // 再把目标 Thread 的草稿装回来（内存优先，后端兜底刷新/重启恢复）。
@@ -740,119 +672,11 @@ export default function TailInput({
     editor.commands.focus("end");
   };
 
-  // 悬浮条取当前 hover 项的完整描述；行内 ghost 已改由 ProseMirror widget 贴光标渲染。
-  const hoverCmd = slashHover !== null ? filteredCmds[slashHover] : undefined;
-
-  // 面板落位：以编辑行 rect 对 .scroll 视口（无滚动容器时对窗口）的上下可用空间比，
-  // 需要高度 = 菜单自然高（scrollHeight 不受当前限高影响，防限高→误判够高→解除限高振荡）
-  // + 悬停条预留（打开时 hover 多半未出现，按至少一行预留，hover 后直接按实际高缩限高）+ 6px 间距；
-  // 上方放不下且下方更宽才翻到下方。打开瞬间定侧后会话锁死整段不翻转——打字过滤会让菜单
-  // 由满高变一两项，若每键重判就会上方/下方来回跳还会迎头撞回被裁剪的上沿；会话中只重算
-  // 限高（选中侧空间减悬停条实际高/间距/8px 边距，钳 [64, 240]），关面板在下方 effect 解除锁。
-  // useLayoutEffect 量测在绘制前纠正，无闪烁；打字（slashQuery 变）、hover 项变都重测限高，
-  // resize / 滚动由监听补测（编辑行被滚出/滚入视口时可用空间会变，但不换侧）。
-  const measureSlashPlacement = useCallback(() => {
-    const slot = editorSlotRef.current;
-    const pop = slashPopoverRef.current;
-    if (!slot || !pop) return;
-    const menu = pop.querySelector<HTMLElement>(".slash-menu");
-    if (!menu) return;
-    const anchor = slot.getBoundingClientRect();
-    const scroller = slot.closest(".scroll");
-    const bound = scroller ? scroller.getBoundingClientRect() : null;
-    const topBound = bound ? bound.top : 0;
-    const bottomBound = bound ? bound.bottom : window.innerHeight;
-    const tip = pop.querySelector<HTMLElement>(".slash-hover-tip");
-    const tipH = tip ? tip.offsetHeight + 4 : 0;
-    const menuNatural = Math.min(240, menu.scrollHeight + (menu.offsetHeight - menu.clientHeight));
-    const spaceAbove = anchor.top - topBound;
-    const spaceBelow = bottomBound - anchor.bottom;
-    // 首次打开定侧（悬停条按实际高与一行预留取大算需要高），之后会话锁死只跟限高不换侧。
-    let below = slashBelowRef.current;
-    if (!slashPlacedRef.current) {
-      const needed = menuNatural + Math.max(tipH, 36) + 6;
-      below = spaceAbove < needed + 8 && spaceBelow > spaceAbove;
-      slashPlacedRef.current = true;
-    }
-    const avail = (below ? spaceBelow : spaceAbove) - tipH - 6 - 8;
-    const maxH = Math.round(Math.min(240, Math.max(64, avail)));
-    if (slashBelowRef.current !== below) {
-      slashBelowRef.current = below;
-      setSlashBelow(below);
-    }
-    if (slashMenuMaxHRef.current !== maxH) {
-      slashMenuMaxHRef.current = maxH;
-      setSlashMenuMaxH(maxH);
-    }
-  }, []);
-  useLayoutEffect(() => {
-    if (!slashOpen) {
-      // 关面板解除落位锁并复位到默认上方：下次打开按新位置重新定侧（同一次打开内不跳）。
-      slashPlacedRef.current = false;
-      if (slashBelowRef.current) {
-        slashBelowRef.current = false;
-        setSlashBelow(false);
-      }
-      if (slashMenuMaxHRef.current !== null) {
-        slashMenuMaxHRef.current = null;
-        setSlashMenuMaxH(null);
-      }
-      return;
-    }
-    if (filteredCmds.length > 0) measureSlashPlacement();
-  }, [slashOpen, filteredCmds, hoverCmd, slashQuery, measureSlashPlacement]);
-  useEffect(() => {
-    if (!slashOpen || filteredCmds.length === 0) return;
-    window.addEventListener("resize", measureSlashPlacement);
-    window.addEventListener("scroll", measureSlashPlacement, true);
-    return () => {
-      window.removeEventListener("resize", measureSlashPlacement);
-      window.removeEventListener("scroll", measureSlashPlacement, true);
-    };
-  }, [slashOpen, filteredCmds.length, measureSlashPlacement]);
-
   return (
     <TailImageCtx.Provider value={retryValue}>
       <div className="tail-input" onClick={handleWrapClick}>
-        <div className="tail-editor-slot" ref={editorSlotRef}>
+        <div className="tail-editor-slot">
           <EditorContent editor={editor} />
-          {slashOpen && filteredCmds.length > 0 && (
-            <div ref={slashPopoverRef} className={`slash-popover${slashBelow ? " is-below" : ""}`}>
-              {hoverCmd && (
-                <div className="slash-hover-tip">
-                  {labelOf(hoverCmd)}
-                  {hoverCmd.description ? ` — ${hoverCmd.description}` : ""}
-                </div>
-              )}
-              <div
-                className="slash-menu"
-                role="listbox"
-                aria-label="斜杠命令"
-                onMouseLeave={() => setSlashHover(null)}
-                style={slashMenuMaxH !== null ? { maxHeight: slashMenuMaxH } : undefined}
-              >
-                {filteredCmds.map((c, i) => (
-                  <button
-                    key={c.name}
-                    role="option"
-                    aria-selected={i === clampedSlashIdx}
-                    className={`slash-item${i === clampedSlashIdx ? " is-active" : ""}`}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => completeSlash(c.name)}
-                    onMouseEnter={() => {
-                      slashIdxRef.current = i;
-                      setSlashIdx(i);
-                      setSlashHover(i);
-                    }}
-                    title={c.description ?? ""}
-                  >
-                    <code>{labelOf(c)}</code>
-                    {c.description && <span className="slash-desc">{c.description}</span>}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </TailImageCtx.Provider>

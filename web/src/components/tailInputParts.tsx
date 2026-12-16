@@ -21,7 +21,7 @@ export function nextTailPid(): number {
 }
 
 // 行内 ghost：ProseMirror widget 贴光标渲染首项剩余后缀 + 说明缩写。
-// 只写 meta（不改文档）→ 不触发 onUpdate/refreshSlash；decorations 每次按 selection.head 重算，
+// 只写 meta（不改文档）→ 不触发 onUpdate；decorations 每次按 selection.head 重算，
 // 光标移动时自动跟随。contentEditable=false + CSS pointer-events:none 保证不抢焦点、不进文档。
 type SlashGhost = { suffix: string; desc: string };
 export const slashGhostKey = new PluginKey<SlashGhost | null>("slashInlineGhost");
