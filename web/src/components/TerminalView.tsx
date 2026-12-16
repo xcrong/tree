@@ -1,9 +1,39 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { log } from "../log";
 import { sameTermSize, shouldDeferLocalFit } from "../utils/terminalFit";
+
+// Cmd（mac）/ Ctrl（win/linux）+ 点击才跳转：裸点击保留给选中文本，防误触（对齐 VSCode/iTerm）。
+// 只放行 http(s)，防 javascript: 等伪协议 XSS。
+function openExternalLink(uri: string): void {
+  let url: URL;
+  try {
+    url = new URL(uri);
+  } catch {
+    return;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return;
+  const win = window.open();
+  if (win) {
+    try {
+      win.opener = null;
+    } catch {
+      // Electron 下置空 opener 可能抛，忽略即可。
+    }
+    win.location.href = url.href;
+  } else {
+    log.warn("terminal.link_blocked", "浏览器拦截了链接弹窗 uri=" + url.href);
+  }
+}
+
+function handleLinkClick(e: globalThis.MouseEvent, uri: string): void {
+  if (!e.metaKey && !e.ctrlKey) return;
+  e.preventDefault();
+  openExternalLink(uri);
+}
 
 // 终端 Tab：xterm.js 只负责渲染与按键，真正的 shell 由后端 PTY 按实例键常驻（主区 tab 与右侧窗格各一份，互不相干）。
 // 一条 WS 只是该实例的一个 attach；断线重连靠服务端 snapshot 恢复屏幕，进程不被杀。
@@ -139,6 +169,8 @@ export default function TerminalView({
       fontSize: parseInt(cssVar("--tree-font-xs"), 10) || 12,
       lineHeight: 1.2,
       scrollback: 5000,
+      // OSC 8 超链接（程序下发的富链接）：同样要求 Cmd/Ctrl+ 点击，不设就会弹 confirm 确认框。
+      linkHandler: { activate: handleLinkClick },
       theme: {
         background: cssVar("--tree-term-bg"),
         foreground: cssVar("--tree-term-fg"),
@@ -148,6 +180,8 @@ export default function TerminalView({
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    // 纯文本 URL 识别（裸 http(s) 链接）：无此 addon 时链接只是普通文本，点什么都没用。
+    term.loadAddon(new WebLinksAddon(handleLinkClick));
     term.open(host);
     termRef.current = term;
 
