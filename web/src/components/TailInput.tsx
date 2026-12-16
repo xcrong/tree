@@ -13,6 +13,7 @@ import { registerTailInsert } from "./tailInsert";
 import { normalizePasteText, shouldFencePaste } from "./pasteFence";
 import { inputHistory, textToDoc } from "./inputHistory";
 import SlashMenu, { slashSuggestionKey, type SlashMenuHandle } from "./SlashMenu";
+import { createFileSuggestionExtension, fileSuggestionKey } from "./FileMenu";
 import { Icon } from "./icons";
 import { resolveSlashItems, sliceSlashRange, type SlashItem } from "./slashItems";
 import {
@@ -79,7 +80,15 @@ function createSlashSuggestionExtension(deps: {
           startOfLine: false,
           // 代码块里的 / 是待提交的代码字面量，不是命令入口：消息只许在段落里触发，
           // 否则粘贴进来的路径/日志里随手一个 / 就会弹命令菜单还可能误替换代码。
-          allow: ({ state, range }) => state.doc.resolve(range.from).parent.type.name === "paragraph",
+          allow: ({ state, range }) => {
+            const $from = state.doc.resolve(range.from);
+            if ($from.parent.type.name !== "paragraph") return false;
+            // @ 文件补全路径里的 / 不是斜杠命令入口：否则 @web/ 会同时激活两套建议，
+            // 斜杠菜单（query 为空=全部命令）晚挂载盖在 @ 菜单上，还带行内 ghost 与二次 Esc。
+            const before = $from.parent.textBetween(0, $from.parentOffset, "\n", "\n");
+            const token = before.slice(Math.max(before.lastIndexOf(" "), before.lastIndexOf("\n")) + 1);
+            return !token.startsWith("@");
+          },
           placement: "top-start",
           offset: { mainAxis: 6 },
           // 任何文档变更都清掉 dismissed：选中 /compact 后打空格要能进二级（触发点位置不变，
@@ -518,6 +527,10 @@ export default function TailInput({
         onSnapshot: setSlashSnap,
         onOpenRefresh: refreshSlashCommands,
       }),
+      // oxlint-disable-next-line react/refs -- 同上：threadRef 只在异步 items 回调里读，构造期不碰 ref
+      createFileSuggestionExtension({
+        getThreadId: () => threadRef.current,
+      }),
     ],
     content: "",
     editorProps: {
@@ -531,9 +544,11 @@ export default function TailInput({
           submitRef.current();
           return true;
         }
-        // 历史召回排在 IME 守卫之后，且斜杠菜单打开时直接放行给插件（↑↓/Esc 归菜单导航）；
+        // 历史召回排在 IME 守卫之后，且任一建议菜单（/ 命令、@ 文件）打开时直接放行给插件
+        // （↑↓/Esc 归菜单导航，否则第一个菜单开着时按 ↑↓ 会被历史召回抢走）；
         // 这里只处理无修饰键、非发送中的 ↑↓/Esc，组词期已由首行守卫交还输入法。
         if (slashSuggestionKey.getState(view.state)?.active) return false;
+        if (fileSuggestionKey.getState(view.state)?.active) return false;
         if (!event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !sendingRef.current) {
           const loadRecall = (doc: Doc): boolean => {
             const ed = editorRef.current;

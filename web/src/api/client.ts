@@ -11,6 +11,8 @@
 //   GET    /api/threads/{id} -> Thread/SubThread 全量（共用 th_ 序列，先主后子）
 //   POST   /api/threads/{id}/prompt {blocks:[{kind,text?/imageId?}]} -> {taskId}（唯一图文入口，按序落盘）
 //   POST   /api/threads/{id}/steer {blocks}（跑中转向，与 prompt 同口径）
+//   GET    /api/threads/{id}/commands -> [{name,description}]（斜杠命令，只读）
+//   GET    /api/threads/{id}/files?q=&limit= -> [{path}]（工作区文件相对路径，@ 补全，只读）
 //   POST   /api/threads/{id}/compact {mode?} -> {mode,before,after}（手动压缩，空 mode=snapshot）
 //   POST   /api/threads/{id}/interrupt
 //   DELETE /api/threads/{id}（Thread 级联删整棵子树，先子后父逐条发 thread.deleted）
@@ -265,6 +267,11 @@ async function reqInner<T>(path: string, init: RequestInit | undefined, signal: 
       ...(signal ? { signal } : {}),
     });
   } catch (e) {
+    // 取消是调用方的正常流程（@ 补全连打取消上一个请求 / reqTimeout 超时自取消）：
+    // 不是后端不可达，不记 error 日志，但仍抛错让调用方按 signal.aborted 判型丢弃。
+    if (signal?.aborted === true || init?.signal?.aborted === true) {
+      throw new Error(`请求已取消：${path}`);
+    }
     log.error("api.unreachable", `${init?.method ?? "GET"} ${path} 后端不可达`, e);
     throw new Error(`后端不可达：${toErrorMessage(e)}`);
   }
@@ -726,6 +733,28 @@ export function listCommands(id: string): Promise<CommandInfo[]> {
         return desc !== "" ? { name, description: desc } : { name };
       })
       .filter((x): x is CommandInfo => x !== null),
+  );
+}
+
+// 工作区文件索引（@ 补全）：GET /api/threads/{id}/files?q=&limit=，后端已在 Thread 的
+// 工作区内遍历过滤（忽略表 + 缓存），前端只做 query 透传与 path 归一。
+// signal 供连打取消上一个在途请求（abort 抛错，调用方按 signal.aborted 丢弃即可）；
+// 其余失败同既有口径抛后端 {error} 原文，调用方静默降级为空候选。
+export function searchWorkspaceFiles(
+  threadId: string,
+  query: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const params = new URLSearchParams();
+  if (query !== "") params.set("q", query);
+  const qs = params.toString();
+  return req<unknown[]>(
+    `/api/threads/${encodeURIComponent(threadId)}/files${qs === "" ? "" : `?${qs}`}`,
+    signal ? { signal } : undefined,
+  ).then((list) =>
+    (Array.isArray(list) ? list : [])
+      .map((raw) => asString(asRecord(raw).path))
+      .filter((p) => p !== ""),
   );
 }
 
