@@ -33,8 +33,8 @@ func TestParsePipeExplicitName(t *testing.T) {
 	if got[0].Kind != "toolcall" || got[0].Name != "exec" {
 		t.Fatalf("工具形态错误: %+v", got[0])
 	}
-	if got[0].ToolID != "fn_fc8e5e00bc85" {
-		t.Fatalf("内部 id 应透传做 ToolID，实际 %q", got[0].ToolID)
+	if got[0].ToolID == "" || !strings.HasPrefix(got[0].ToolID, "fn_fc8e5e00bc85-") {
+		t.Fatalf("内部 id 应做可读前缀+随机后缀，实际 %q", got[0].ToolID)
 	}
 	if m := pipeArgs(t, got[0].Args); m["cmd"] != "echo ok" {
 		t.Fatalf("参数错误: %v", m)
@@ -93,8 +93,8 @@ func TestParseAtemFnIDInferCode(t *testing.T) {
 	if len(got) != 1 || got[0].Name != "codemode" {
 		t.Fatalf("fn_ id + code 应推断 codemode，实际 %+v", got)
 	}
-	if got[0].ToolID != "fn_fc8e5e00bc85" {
-		t.Fatalf("内部 id 应透传做 ToolID，实际 %q", got[0].ToolID)
+	if got[0].ToolID == "" || !strings.HasPrefix(got[0].ToolID, "fn_fc8e5e00bc85-") {
+		t.Fatalf("内部 id 应做可读前缀+随机后缀，实际 %q", got[0].ToolID)
 	}
 	if m := pipeArgs(t, got[0].Args); m["code"] != "text(1);" {
 		t.Fatalf("参数错误: %v", m)
@@ -120,5 +120,25 @@ func TestScrubKeepsProseDropsMarkup(t *testing.T) {
 	}
 	if !strings.Contains(cleaned, "构建全绿") || !strings.Contains(cleaned, "尾巴留着") {
 		t.Fatalf("自然语言应保留，实际 %q", cleaned)
+	}
+}
+
+// 回归：同文本两轮回捞 ID 必须全局互异（th_415 textcall-1 跨轮复用致网关 400）。
+func TestTextCallIDsUniqueAcrossParses(t *testing.T) {
+	reg := tools.NewRegistry()
+	text := `来跑一下 <|close|>tool<|sep|>fn_dup<|tool|><|sep|>{"name":"exec","arguments":{"cmd":"echo ok"}}`
+	a := ParseTextToolCalls(text, reg)
+	b := ParseTextToolCalls(text, reg)
+	if len(a) != 1 || len(b) != 1 {
+		t.Fatalf("两轮应各回捞 1 个，实际 %d/%d", len(a), len(b))
+	}
+	if a[0].ToolID == "" || b[0].ToolID == "" {
+		t.Fatalf("ToolID 不得为空")
+	}
+	if a[0].ToolID == b[0].ToolID {
+		t.Fatalf("跨轮 ToolID 复用，实际 %q", a[0].ToolID)
+	}
+	if !strings.HasPrefix(a[0].ToolID, "fn_dup-") || !strings.HasPrefix(b[0].ToolID, "fn_dup-") {
+		t.Fatalf("hint 前缀应保留，实际 %q/%q", a[0].ToolID, b[0].ToolID)
 	}
 }

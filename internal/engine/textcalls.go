@@ -1,11 +1,13 @@
 package engine
 
 import (
+	cryptorand "crypto/rand"
+	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
@@ -29,7 +31,42 @@ import (
 //   - 仅解析注册表内工具，未知工具整块跳过；
 //   - 参数按注册表 schema 强转（integer/boolean 转失败整块丢弃，不猜）；
 //   - 单条消息最多回捞 maxTextCalls 个；路径问题仍由 tools.dispatch 按 OS 权限兜底。
+//
+// ID 口径：ToolID 必须全局唯一（消费侧是全 Thread 历史 + 网关 call_id 唯一校验）。
+// 透传 hint（pipe 头 ID / atem invoke 名）只做可读前缀，一律追加随机后缀；
+// 空/非法 hint 回退 textcall-<hex>。不再按单消息计数，避免跨轮复用 textcall-N。
 const maxTextCalls = 8
+
+// newTextCallID 生成全局唯一回捞 ToolID，无状态、不读历史。
+func newTextCallID(hint string) string {
+	var rnd [8]byte
+	if _, err := cryptorand.Read(rnd[:]); err == nil {
+		suffix := hex.EncodeToString(rnd[:])
+		if h := cleanTextCallHint(hint); h != "" {
+			return h + "-" + suffix
+		}
+		return "textcall-" + suffix
+	}
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 16)
+	if h := cleanTextCallHint(hint); h != "" {
+		return h + "-" + suffix
+	}
+	return "textcall-" + suffix
+}
+
+// cleanTextCallHint 清洗透传 hint 做前缀：仅留字母数字与 _.-，空/超长/非法回空。
+func cleanTextCallHint(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" || len(id) > 64 {
+		return ""
+	}
+	for _, r := range id {
+		if ok := r == '_' || r == '-' || r == '.' || ('0' <= r && r <= '9') || ('a' <= r && r <= 'z') || ('A' <= r && r <= 'Z'); !ok {
+			return ""
+		}
+	}
+	return id
+}
 
 const (
 	textCallsMarker  = "<atem:function_calls>"
@@ -55,7 +92,7 @@ var textCallParamAlias = map[string]map[string]string{
 }
 
 // pipe 系头：<|close|>tool<|sep|>任意ID<|tool|><|sep|>，ID 段按任意短串兼容，
-// 工具名不从这里取。ID 允许空（空则回退 textcall-N），超长视为误匹配跳过。
+// 工具名不从这里取。ID 只做可读前缀（见 newTextCallID），空回退随机，换行/超长视为误匹配跳过。
 var pipeHeadRe = regexp.MustCompile(`<\|close\|>\s*tool\s*<\|sep\|>\s*([\s\S]*?)\s*<\|tool\|>\s*<\|sep\|>`)
 
 // 清洗用正则：atem 整包与纯元数据行。闭合标签一律拼接写法，防与外层调用格式冲突。
@@ -107,7 +144,7 @@ func parseAtemTextCalls(text string, reg *tools.Registry, out []providers.Block)
 			}
 			out = append(out, providers.Block{
 				Kind:   "toolcall",
-				ToolID: fmt.Sprintf("textcall-%d", len(out)+1),
+				ToolID: newTextCallID(""),
 				Name:   name,
 				Args:   string(raw),
 			})
@@ -131,16 +168,12 @@ func parseAtemTextCalls(text string, reg *tools.Registry, out []providers.Block)
 		if err != nil {
 			continue
 		}
-		toolID := sanitizePipeID(rawName, len(out)+1)
-		dup := false
+		toolID := newTextCallID(rawName)
 		for _, b := range out {
 			if b.ToolID == toolID {
-				dup = true
+				toolID = newTextCallID(rawName)
 				break
 			}
-		}
-		if dup {
-			toolID = fmt.Sprintf("textcall-%d", len(out)+1)
 		}
 		out = append(out, providers.Block{
 			Kind:   "toolcall",
@@ -153,7 +186,7 @@ func parseAtemTextCalls(text string, reg *tools.Registry, out []providers.Block)
 }
 
 // parsePipeTextCalls 解析 pipe 系（<|close|>tool<|sep|>ID<|tool|><|sep|>JSON），追加到 out。
-// ID 只做 ToolID，不做工具名；工具名与参数一律从 JSON 里取（见 resolvePipeToolMap）。
+// ID 只做可读前缀，不做工具名；工具名与参数一律从 JSON 里取（见 resolvePipeToolMap）。
 func parsePipeTextCalls(text string, reg *tools.Registry, out []providers.Block) []providers.Block {
 	if !strings.Contains(text, "<|close|>") || !strings.Contains(text, "<|tool|>") || !strings.Contains(text, "<|sep|>") {
 		return out
@@ -217,11 +250,9 @@ func parsePipeTextCalls(text string, reg *tools.Registry, out []providers.Block)
 			if err != nil {
 				continue
 			}
-			toolID := sanitizePipeID(id, len(out)+1)
+			toolID := newTextCallID(id)
 			for seen[toolID] {
-				toolID = fmt.Sprintf("textcall-%d", len(out)+1)
-				// 兜底计数递增防死循环：seen 恒为真时最多绕一圈即跳出。
-				break
+				toolID = newTextCallID(id)
 			}
 			seen[toolID] = true
 			out = append(out, providers.Block{
@@ -534,25 +565,6 @@ func extractJSONFrom(s string, pos int) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// sanitizePipeID 清洗 pipe 系内部 id 做 ToolID：允许字母数字与 _.-，
-// 空/非法回退 textcall-N。调用方另做 seen 去重。
-func sanitizePipeID(id string, n int) string {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return fmt.Sprintf("textcall-%d", n)
-	}
-	if len(id) > 128 {
-		return fmt.Sprintf("textcall-%d", n)
-	}
-	for _, r := range id {
-		ok := r == '_' || r == '-' || r == '.' || ('0' <= r && r <= '9') || ('a' <= r && r <= 'z') || ('A' <= r && r <= 'Z')
-		if !ok {
-			return fmt.Sprintf("textcall-%d", n)
-		}
-	}
-	return id
 }
 
 // textArgs 按注册表 schema 组装 atem 系参数：integer/boolean 做强转，转失败整块丢弃；
