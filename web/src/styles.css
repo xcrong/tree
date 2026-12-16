@@ -249,9 +249,13 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* 离屏跳过渲染：长Thread 数百段历史离屏时浏览器跳过其布局/绘制，DOM 仍在场，IO/scrollIntoView/find 语义不变。
  * contain-intrinsic-size 带 auto：曾渲染过的段按最后实际高度占位、只在首访用 240px 估值，避免虚拟化库
  * 与 IO 观察、scrollIntoView 跳转、useScrollMemory 的 scrollHeight 恢复互相打架的接线成本。 */
-.seg { display: flex; flex-direction: column; gap: var(--tree-space-2); content-visibility: auto; contain-intrinsic-size: auto 240px; }
-/* 轮次之间再让一步：.stream 的 gap(16) 之上多 8px，长 Thread 里"下一轮从哪开始"不靠色带也分得开 */
-.seg + .seg { margin-top: var(--tree-space-2); }
+/* 顶部留 14px padding 再用负 margin 抵掉布局位移：.seg 的 content-visibility:auto 隐含 paint containment，
+   后代一律被裁到 padding box——消息操作条（.msg-actions）浮出上沿 14px 会整颗被裁掉（实测只画得出约 3px）。
+   padding 把裁剪边抬到浮出量之上，负 margin 让视觉布局与原先逐像素一致。 */
+.seg { display: flex; flex-direction: column; gap: var(--tree-space-2); content-visibility: auto; contain-intrinsic-size: auto 240px; padding-top: 14px; margin-top: -14px; }
+/* 轮次之间再让一步：.stream 的 gap(16) 之上多 8px，长 Thread 里"下一轮从哪开始"不靠色带也分得开；
+   -14 抵掉下方 .seg 的 padding-top，净间距仍是 8px。 */
+.seg + .seg { margin-top: calc(var(--tree-space-2) - 14px); }
 
 /* 用户发言色带：一轮"你说的话"整块着色，把轮次边界从几乎看不见的灰竖线升级成看得见的色带。
    只包 text/image 发言块；dispatch/done/compact 是系统卡、不染色（口径见 SegView userNodes）。 */
@@ -330,6 +334,19 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .md-body table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: var(--tree-space-2) 0; font-size: var(--tree-font-xs); }
 .md-body th, .md-body td { border: 1px solid var(--tree-border); padding: var(--tree-space-1) var(--tree-space-2); }
 .md-body a { color: var(--tree-accent); }
+/* 消息级操作条（复制 / 填入输入框）：浮在消息容器（.user-text-wrap / .md-body-wrap）右上角，
+   hover 或键盘聚焦时显形。.md-body-wrap 是纯定位壳（同 .code-block-wrap 口径），.md-body 排版规则不动。
+   top 取负值浮出上沿：按钮行高 11×1.2 + 上下 padding 2 + 边框 2 ≈ 17px，-14px 时下沿只落回容器内
+   ~3px——在首行字形（半行距约 4.9px）之上，也让开首个子块是代码块时的 .code-copy-btn（top: 6px），
+   两套复制钮不叠不串位。 */
+.md-body-wrap { position: relative; }
+.msg-actions { position: absolute; top: -14px; right: 0; z-index: 2; display: flex; align-items: center; gap: var(--tree-space-1); opacity: 0; pointer-events: none; transition: opacity var(--tree-duration) var(--tree-ease); }
+.user-text-wrap:hover > .msg-actions, .user-text-wrap:focus-within > .msg-actions,
+.md-body-wrap:hover > .msg-actions, .md-body-wrap:focus-within > .msg-actions { opacity: 1; pointer-events: auto; }
+.msg-action-btn { display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); background: var(--tree-bg-panel); color: var(--tree-text-secondary); font-size: var(--tree-font-2xs); line-height: 1.2; padding: 1px 6px; cursor: pointer; white-space: nowrap; }
+.msg-action-btn:hover { color: var(--tree-text-primary); border-color: var(--tree-accent); }
+.msg-action-btn.is-ok { color: var(--tree-status-ok); border-color: var(--tree-status-ok); }
+.msg-action-btn.is-danger { color: var(--tree-status-danger); border-color: var(--tree-status-danger); }
 
 /* reasoning：原生 details 折叠 */
 .reasoning-block { border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); background: var(--tree-bg-panel); padding: var(--tree-space-2) var(--tree-space-3); }
@@ -936,6 +953,10 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 @media (hover: none) {
   .node-actions { opacity: 1; pointer-events: auto; }
   .code-copy-btn { opacity: 0.85; min-height: 32px; }
+  /* 消息操作条触屏常显：绝对定位浮在右上会压住首行（且没有 hover 能把它叫出来），
+     改回文档流在消息上方常驻一行，40px 触控热区才不遮挡正文。 */
+  .msg-actions { position: static; opacity: 1; pointer-events: auto; justify-content: flex-end; }
+  .msg-action-btn { min-height: 40px; }
 }
 /* WP9 移动端：toast 让开移动底栏（min-height 44px）且左右各留一档；提示行插入后底栏行高改 auto（移动底栏非固定 36px） */
 @media (max-width: 768px) {

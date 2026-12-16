@@ -27,7 +27,9 @@ const PRIME_MARGIN = "1200px 0px";
 // user 文本块：代码围栏用 .user-code 直出，其余段落是普通正文段落。
 // 着色已上移到外层 .user-turn 色带，段内不再自带引用符，避免色带里再套一层竖线。
 // 超长发言折成 4 行 + 底部渐隐，按钮展开全文。
-export function UserTextBlock({ text }: { text: string }) {
+// actions 由调用方给（SegView 传 MsgActions）：消息级操作条与"用户块"解耦，助手正文能复用同一组件；
+// 挂在 .user-text-wrap 内（该壳已是 position:relative），由它定位到右上角。
+export function UserTextBlock({ text, actions }: { text: string; actions?: ReactNode }) {
   const parts: UserPart[] = splitUserParts(text);
   const ref = useRef<HTMLDivElement>(null);
   const [tall, setTall] = useState(false);
@@ -61,6 +63,7 @@ export function UserTextBlock({ text }: { text: string }) {
 
   return (
     <div className="user-text-wrap">
+      {actions}
       {/* 折叠是 CSS 常态（.user-text 恒带 max-height），不靠 JS 判高：判定要等 IO 异步回来，
           首帧会先按全文撑高再塌回去，发送/切 Thread 时整条流会跳一下。 */}
       <div className={`user-text${open ? " is-open" : ""}`} ref={ref}>

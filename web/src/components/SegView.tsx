@@ -12,6 +12,7 @@ import { CompactHistoryCard, RunGroupView, UserTextBlock, formatMsgTime } from "
 import { ThreadIcon } from "./ThreadIcon";
 import { MemoMarkdown } from "./markdownParts";
 import { ZoomableImage } from "./ImageLightbox";
+import MsgActions from "./MsgActions";
 import { rememberEntryCard } from "../hooks/useScrollMemory";
 
 // 可展开卡共用正文：全文 pre-wrap + 限高滚动（样式 .card-expand-body），
@@ -338,7 +339,8 @@ export function SegView({
         return;
       }
       if (band.length === 0) bandKey = k;
-      band.push(<UserTextBlock key={k} text={b.Text} />);
+      // 操作条走 actions 插槽而不是塞进 UserTextBlock 内部：组件不绑死用户块，助手正文共用同一份 MsgActions。
+      band.push(<UserTextBlock key={k} text={b.Text} actions={<MsgActions threadId={threadId} text={b.Text} />} />);
     });
     flushBand();
   }
@@ -369,9 +371,13 @@ export function SegView({
           );
         }
         if (item.t === "text") {
+          // .md-body-wrap 是纯定位壳（同 .code-block-wrap 口径）：操作条浮在它右上角，.md-body 排版规则不动。
           return (
-            <div className="md-body" key={item.key}>
-              <MemoMarkdown source={item.text} />
+            <div className="md-body-wrap" key={item.key}>
+              <MsgActions threadId={threadId} text={item.text} label="助手回答" />
+              <div className="md-body">
+                <MemoMarkdown source={item.text} />
+              </div>
             </div>
           );
         }
