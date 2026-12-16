@@ -8,7 +8,8 @@ import { NodeSelection, Selection, TextSelection } from "@tiptap/pm/state";
 import { attachmentUrl, listCommands, uploadAttachment, type PromptBlock } from "../api/client";
 import type { CommandInfo } from "../types";
 import { log } from "../log";
-import { hasBlocks, paragraphText, persistThreadDraft, sanitizeDocMarks, tailDrafts, type Doc } from "./tailDrafts";
+import { blockToPromptText, hasBlocks, persistThreadDraft, sanitizeDocMarks, tailDrafts, type Doc } from "./tailDrafts";
+import { normalizePasteText, shouldFencePaste } from "./pasteFence";
 import SlashMenu, { slashSuggestionKey, type SlashMenuHandle } from "./SlashMenu";
 import { resolveSlashItems, sliceSlashRange, type SlashItem } from "./slashItems";
 import {
@@ -25,7 +26,9 @@ import {
 
 // 尾部输入块：真多块文档（Notion 式），消息流的最后一个可编辑块。
 // 段落与图片节点混排：图片是块节点（inline:false），粘贴/拖拽只拦图片文件
-// （文本走默认），在光标处插入图片节点，后台上传成功后按 pid 原位换 remoteUrl。
+// （短文本走默认），在光标处插入图片节点，后台上传成功后按 pid 原位换 remoteUrl。
+// 大段纯文本粘贴改落代码块节点（见 pasteFence 阈值）：编辑器里限高可滚动，
+// 提交经 blockToPromptText 序列化成围栏 markdown，免得日志在尾框里铺成一堆行。
 // 光标原生导航（含块间 Gapcursor，StarterKit 自带）；图片是块可 Backspace/× 删除；
 // 上传中（任一 image 节点 uploading=true）禁发，直接 return 等传完；
 // 提交按 editor.getJSON().content 原序组 blocks（空段落丢弃，失败未重试的图跳过）。
@@ -65,6 +68,9 @@ function createSlashSuggestionExtension(deps: {
           allowSpaces: true,
           allowedPrefixes: null,
           startOfLine: false,
+          // 代码块里的 / 是待提交的代码字面量，不是命令入口：消息只许在段落里触发，
+          // 否则粘贴进来的路径/日志里随手一个 / 就会弹命令菜单还可能误替换代码。
+          allow: ({ state, range }) => state.doc.resolve(range.from).parent.type.name === "paragraph",
           placement: "top-start",
           offset: { mainAxis: 6 },
           // 任何文档变更都清掉 dismissed：选中 /compact 后打空格要能进二级（触发点位置不变，
@@ -358,15 +364,16 @@ export default function TailInput({
     const content = Array.isArray(raw.content) ? raw.content : [];
     const blocks: PromptBlock[] = [];
     for (const n of content) {
-      if (n.type === "paragraph") {
-        const text = paragraphText(n);
-        if (text) blocks.push({ kind: "text", text });
-      } else if (n.type === "image") {
+      if (n.type === "image") {
         const a = n.attrs ?? {};
         // 任一 image 节点 uploading=true 即禁发，直接 return（等传完再按）。
         if (a.uploading) return;
         if (typeof a.attId === "string" && a.attId) blocks.push({ kind: "image", imageId: a.attId });
         // 无 attId 的（失败未重试）跳过，不拦整单。
+      } else {
+        // 文本块统一经 blockToPromptText：段落原样、代码块围栏，空块回空串自然丢弃。
+        const text = blockToPromptText(n);
+        if (text) blocks.push({ kind: "text", text });
       }
     }
     if (blocks.length === 0) return;
@@ -439,12 +446,12 @@ export default function TailInput({
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
-        // 输入位仍只收段落+图片块：标题/引用/代码块/表格全禁（块级结构会碎掉尾块拼接）；
-        // 行内 marks（bold/italic/strike/code/link）放开，经 paragraphText 序列化成 markdown
-        // 落库，历史侧 react-markdown 本就渲染这套语法，故后端/消息区零改动。
+        // 输入位仍只收段落+图片块+代码块：标题/引用/列表等仍禁（块级结构会碎掉尾块拼接）；
+        // 代码块放开仅为大段粘贴落地限高灰盒（粘贴拦截见下方），其序列化走围栏 markdown；
+        // 行内 marks（bold/italic/strike/code/link）与 codeBlock 互不冲突（行内 mark vs 块节点），
+        // 经 blockToPromptText 序列化成 markdown 落库，历史侧 react-markdown 本就渲染这套语法，故后端/消息区零改动。
         heading: false,
         blockquote: false,
-        codeBlock: false,
         horizontalRule: false,
         listItem: false,
         bulletList: false,
@@ -488,17 +495,52 @@ export default function TailInput({
         // 本守卫只保 IME 与 Cmd/Ctrl+Enter 发送两条硬口径（插件侧另有组词/修饰键守卫呼应）。
         return false;
       },
-      // 图片粘贴：有图即吞掉（return true，不进 ProseMirror），在光标处插图片节点；
-      // 纯文本返回 false 走默认。
-      handlePaste: (_view, event) => {
+      // 粘贴拦截：有图即吞掉（return true，不进 ProseMirror），在光标处插图片节点；
+      // 大段纯文本改落代码块节点（见 pasteFence 阈值），短文本返回 false 走默认。
+      handlePaste: (view, event) => {
         const cd = event.clipboardData;
         if (!cd) return false;
         const imgs = collectImageFiles(cd);
-        if (imgs.length === 0) return false;
-        // sending 期禁用粘贴：吞掉但不收图。
+        if (imgs.length > 0) {
+          // sending 期禁用图片粘贴：吞掉但不收图。
+          if (sendingRef.current) return true;
+          event.preventDefault();
+          addFiles(imgs);
+          return true;
+        }
+        const text = cd.getData("text/plain");
+        if (!text || !shouldFencePaste(text)) return false;
+        // sending 期大段文本同样吞掉不落块（与图片口径一致）；短文本已在上一行放行默认插入，不在此误吞。
         if (sendingRef.current) return true;
+        // 已在代码块内续粘时直插原文：再围一层只会把内容关进嵌套灰盒。
+        if (view.state.selection.$from.parent.type.name === "codeBlock") return false;
+        const codeBlockType = view.state.schema.nodes.codeBlock;
+        const paragraphType = view.state.schema.nodes.paragraph;
+        if (!codeBlockType) return false;
         event.preventDefault();
-        addFiles(imgs);
+        // 尾换行在灰盒里只剩空行、序列化时本就归一，插入前先齐平。
+        const pasted = normalizePasteText(text).replace(/\n+$/, "");
+        // PM 的 text 节点可带 \n（实测 schema.text/create 与 nodeFromJSON 的 getJSON 都保住换行，
+        // TipTap 代码块自带的 VSCode 粘贴插件也是 schema.text 整段建节点），故整段原文一个 text 子节点即可。
+        const node = codeBlockType.create(null, pasted ? view.state.schema.text(pasted) : null);
+        const tr = view.state.tr.replaceSelectionWith(node);
+        // 落点可能停在代码块内、或把紧随其后的叶子节点（图片）选成 NodeSelection：
+        // 后者不补段落，下一次打字会直接替换掉那张图，故两种都要收口。
+        const sel = tr.selection;
+        const inCodeBlock = sel.$from.parent.type.name === "codeBlock";
+        const nodeSel = sel instanceof NodeSelection ? sel : null;
+        const codeNodeSelected = nodeSel?.node.type.name === "codeBlock";
+        if (inCodeBlock || nodeSel) {
+          const after = codeNodeSelected && nodeSel ? nodeSel.to : nodeSel ? nodeSel.from : sel.$from.after();
+          const nodeAfter = tr.doc.nodeAt(after);
+          if (nodeAfter?.isTextblock) {
+            tr.setSelection(TextSelection.create(tr.doc, after + 1));
+          } else if (paragraphType) {
+            tr.insert(after, paragraphType.create());
+            tr.setSelection(TextSelection.create(tr.doc, after + 1));
+          }
+        }
+        view.dispatch(tr);
         return true;
       },
       // 图片拖拽：同粘贴口径，有图吞掉落光标处；落点按坐标定，免得图总插在旧光标处。

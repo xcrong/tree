@@ -11,13 +11,22 @@ function splitParas(text: string): string[] {
 }
 
 // user 文本分片：围栏代码块单独直出，其余仍按段走引用块（保持纯文本口径，不渲染 markdown）。
-// 围栏认 ``` 起头行（语言标注可选），闭合为下一行单独的 ```；未闭合围栏整段按代码。
-type UserPart = { t: "text"; text: string } | { t: "code"; text: string };
-function splitUserParts(text: string): UserPart[] {
+// 围栏认 ``` 起头行（语言标注可选），闭合按 CommonMark 口径：整行只有反引号且个数 ≥ 开启围栏。
+// 闭合必须比长短——若只认「正好 3 个」，内容里一行 ``` 会把 ```` 围栏提前闭合，后半段裸奔成正文。
+export type UserPart = { t: "text"; text: string } | { t: "code"; text: string };
+
+function backtickRun(line: string): number {
+  const trimmed = line.trim();
+  const run = /^`+/.exec(trimmed)?.[0].length ?? 0;
+  return run === trimmed.length ? run : 0;
+}
+
+export function splitUserParts(text: string): UserPart[] {
   const lines = text.split("\n");
   const parts: UserPart[] = [];
   let buf: string[] = [];
   let code: string[] | null = null;
+  let fenceLen = 0;
   const flushText = () => {
     const t = buf.join("\n");
     buf = [];
@@ -29,17 +38,19 @@ function splitUserParts(text: string): UserPart[] {
       if (t.trim()) parts.push({ t: "code", text: t });
     }
     code = null;
+    fenceLen = 0;
   };
   for (const line of lines) {
-    const isFence = line.trimStart().startsWith("```");
     if (code) {
-      if (isFence && line.trim() === "```") flushCode();
+      if (backtickRun(line) >= fenceLen) flushCode();
       else code.push(line);
       continue;
     }
-    if (isFence) {
+    const head = line.trimStart();
+    if (head.startsWith("```")) {
       flushText();
       code = [];
+      fenceLen = /^`+/.exec(head)?.[0].length ?? 3;
       continue;
     }
     buf.push(line);

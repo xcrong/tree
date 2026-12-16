@@ -347,6 +347,9 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .tail-input .tail-editor em { font-style: italic; }
 .tail-input .tail-editor s { text-decoration: line-through; }
 .tail-input .tail-editor code { font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); background: var(--tree-code-inline-bg); border-radius: var(--tree-radius-sm); padding: 1px 5px; }
+/* 代码块限高自滚：大段粘贴不把尾输入框顶爆，与历史 .md-body pre 同底色/圆角；内层 code 只继承字体不叠底。 */
+.tail-input .tail-editor pre { margin: var(--tree-space-1) 0; padding: var(--tree-space-2) var(--tree-space-3); max-height: 240px; overflow: auto; background: var(--tree-code-block-bg); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); line-height: 1.6; }
+.tail-input .tail-editor pre code { background: none; padding: 0; border-radius: 0; font-size: inherit; }
 .tail-input .tail-editor a { color: var(--tree-accent); text-decoration: underline; cursor: pointer; }
 .tail-input .ProseMirror:focus { outline: none; }
 .tail-input { position: relative; }

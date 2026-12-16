@@ -3,6 +3,7 @@
 // 只有发成功、节点被删（gc）、或该 thread 草稿被丢弃时才 revoke。
 import { log } from "../log";
 import { saveThreadDraft } from "../api/client";
+import { codeBlockToMarkdown } from "./pasteFence";
 // 上传回调在切走后回来时改不到编辑器节点，走 patch() 补写该 thread 的草稿 JSON。
 
 export interface DocNode {
@@ -81,6 +82,27 @@ export function paragraphText(node: DocNode): string {
   return s.trimEnd();
 }
 
+// 代码块取文：只认 text 子节点拼原文（marks 在代码块里无意义、schema 本就禁），
+// 再走围栏序列化；空/纯空白回空串与段落口径一致，免得围栏骨架被当正文发出去。
+export function codeBlockText(node: DocNode): string {
+  const inline = Array.isArray(node.content) ? node.content : [];
+  let raw = "";
+  for (const c of inline) {
+    if (c.type === "text" && typeof c.text === "string") raw += c.text;
+  }
+  if (raw.trim() === "") return "";
+  const lang = node.attrs?.language;
+  return codeBlockToMarkdown(raw, typeof lang === "string" && lang !== "" ? lang : undefined);
+}
+
+// 块 → 提交文本的唯一出口：段落走 paragraphText、代码块走围栏，其余（图片等）回空串。
+// hasBlocks/submit/toPersistableDoc 全走这里，免得各调用点再各写一遍类型分支后漏改。
+export function blockToPromptText(node: DocNode): string {
+  if (node.type === "paragraph") return paragraphText(node);
+  if (node.type === "codeBlock") return codeBlockText(node);
+  return "";
+}
+
 const TERMINAL_TEXT_MAX_LINES = 200;
 const TERMINAL_TEXT_MAX_CHARS = 12000;
 
@@ -123,10 +145,10 @@ function textParagraph(text: string): DocNode {
   return { type: "paragraph", content };
 }
 
-// 有实质内容才算草稿：非空段落或图片块；全是空段落即视为空文档。
+// 有实质内容才算草稿：非空段落/非空代码块或图片块；全是空段落即视为空文档。
 export function hasBlocks(doc: Doc): boolean {
   const content = Array.isArray(doc.content) ? doc.content : [];
-  return content.some((n) => n.type === "image" || (n.type === "paragraph" && paragraphText(n) !== ""));
+  return content.some((n) => n.type === "image" || blockToPromptText(n) !== "");
 }
 
 // 草稿规整：只保留本版编辑器认得的五个行内 marks（bold/italic/strike/code/link）。
@@ -167,15 +189,34 @@ export function sanitizeParagraphMarks(n: DocNode): DocNode {
   };
 }
 
-// 整档规整：段落走 sanitizeParagraphMarks，图片原样；返回新 doc + 新 content 数组，不改原对象。
+// 代码块规整：schema 是 marks:"" 的 text*，任何 mark 或非 text 子节点装回都会坏档，
+// 故带 mark 的 text 降级成纯文本（保内容）、hardBreak 降回换行字符、其余子节点丢弃；
+// language 非字符串一并丢掉，免得脏 attrs 进编辑器后渲染成坏类名。
+export function sanitizeCodeBlockMarks(n: DocNode): DocNode {
+  let raw = "";
+  for (const c of Array.isArray(n.content) ? n.content : []) {
+    if (c?.type === "text" && typeof c.text === "string") raw += c.text;
+    else if (c?.type === "hardBreak") raw += "\n";
+  }
+  const lang = n.attrs?.language;
+  const content: DocNode[] = raw === "" ? [] : [{ type: "text", text: raw }];
+  return typeof lang === "string" && lang !== ""
+    ? { type: "codeBlock", attrs: { language: lang }, content }
+    : { type: "codeBlock", content };
+}
+
+// 整档规整：段落走 sanitizeParagraphMarks、代码块走 sanitizeCodeBlockMarks，图片原样；
+// 返回新 doc + 新 content 数组，不改原对象。
 export function sanitizeDocMarks(doc: Doc): Doc {
   return {
     ...doc,
-    content: (doc.content ?? []).map((n) => (n.type === "paragraph" ? sanitizeParagraphMarks(n) : n)),
+    content: (doc.content ?? []).map((n) =>
+      n.type === "paragraph" ? sanitizeParagraphMarks(n) : n.type === "codeBlock" ? sanitizeCodeBlockMarks(n) : n,
+    ),
   };
 }
 
-// 后端可存形态：只留文本段 + 已上传图片（有 attId 才重载得了）；
+// 后端可存形态：只留文本段 + 代码块 + 已上传图片（有 attId 才重载得了）；
 // 没传完/失败的本地 blob 图重载也恢复不了 File，直接丢掉（内存草稿仍留着等上传完再存）。
 // 空文档回 null（=清掉后端草稿）。
 export function toPersistableDoc(doc: Doc | undefined): Doc | null {
@@ -184,6 +225,10 @@ export function toPersistableDoc(doc: Doc | undefined): Doc | null {
   for (const n of doc.content ?? []) {
     if (n.type === "paragraph") {
       kept.push(sanitizeParagraphMarks(n));
+    } else if (n.type === "codeBlock") {
+      const clean = sanitizeCodeBlockMarks(n);
+      // 空代码块不落盘：盘上留一只空灰盒装回也只是占位，判空口径与提交时一致。
+      if (blockToPromptText(clean) !== "") kept.push(clean);
     } else if (n.type === "image") {
       const attId = (n.attrs as Record<string, unknown> | undefined)?.attId;
       if (typeof attId === "string" && attId !== "") {
