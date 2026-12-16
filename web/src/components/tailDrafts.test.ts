@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { ApiError } from "../api/client";
-import { TailDraftStore, createSequencedSaver, hasBlocks, isThreadGoneError, paragraphWithoutMarks, stripDocMarks, toPersistableDoc, type Doc, type DocNode } from "./tailDrafts";
+import { TailDraftStore, createSequencedSaver, hasBlocks, isThreadGoneError, paragraphText, sanitizeDocMarks, sanitizeParagraphMarks, toPersistableDoc, type Doc, type DocNode } from "./tailDrafts";
 
 function textDoc(text: string): Doc {
   return { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] };
@@ -105,46 +105,155 @@ describe("createSequencedSaver", () => {
   });
 });
 
-describe("marks 剥离（旧含 marks 草稿/富文本粘贴残留）", () => {
+describe("paragraphText markdown 序列化", () => {
+  const para = (...content: DocNode[]): DocNode => ({ type: "paragraph", content });
+  const t = (text: string, marks?: unknown): DocNode =>
+    marks === undefined ? { type: "text", text } : { type: "text", text, marks };
+  const link = (href: string) => ({ type: "link", attrs: { href } });
+
+  test("纯文本原样、hardBreak 还原换行、去尾留头", () => {
+    expect(paragraphText(para(t("第一行"), { type: "hardBreak" }, t("第二行")))).toBe("第一行\n第二行");
+    expect(paragraphText(para(t("  开头保留，尾随去掉  ")))).toBe("  开头保留，尾随去掉");
+    expect(paragraphText(para(t("a"), { type: "hardBreak" }, t("b   ")))).toBe("a\nb");
+    // 不做 markdown 转义：字面星号原样透传给模型/历史渲染。
+    expect(paragraphText(para(t("**字面**")))).toBe("**字面**");
+  });
+
+  test("单 mark 五种各一例", () => {
+    expect(paragraphText(para(t("粗", [{ type: "bold" }])))).toBe("**粗**");
+    expect(paragraphText(para(t("斜", [{ type: "italic" }])))).toBe("*斜*");
+    expect(paragraphText(para(t("删", [{ type: "strike" }])))).toBe("~~删~~");
+    expect(paragraphText(para(t("code", [{ type: "code" }])))).toBe("`code`");
+    expect(paragraphText(para(t("链接", [link("https://example.com")])))).toBe("[链接](https://example.com)");
+  });
+
+  test("嵌套按固定顺序：斜体在内、加粗次之、删线再外、链接最外", () => {
+    expect(paragraphText(para(t("混合", [{ type: "bold" }, { type: "italic" }])))).toBe("***混合***");
+    expect(paragraphText(para(t("混合", [{ type: "strike" }, { type: "bold" }, { type: "italic" }])))).toBe("~~***混合***~~");
+    expect(paragraphText(para(t("链接", [{ type: "bold" }, link("https://example.com")])))).toBe(
+      "[**链接**](https://example.com)",
+    );
+    expect(
+      paragraphText(para(t("全", [{ type: "italic" }, { type: "strike" }, { type: "bold" }, link("https://x")]))),
+    ).toBe("[~~***全***~~](https://x)");
+  });
+
+  test("code 独占：忽略 bold/italic/strike，链接仍在外层", () => {
+    expect(paragraphText(para(t("x", [{ type: "code" }, { type: "bold" }, { type: "italic" }, { type: "strike" }])))).toBe(
+      "`x`",
+    );
+    expect(paragraphText(para(t("x", [{ type: "code" }, { type: "bold" }, link("https://x")])))).toBe("[`x`](https://x)");
+  });
+
+  test("行内代码含反引号：双反引号+两端空格", () => {
+    expect(paragraphText(para(t("a`b", [{ type: "code" }])))).toBe("`` a`b ``");
+    expect(paragraphText(para(t("`x`", [{ type: "code" }])))).toBe("`` `x` ``");
+  });
+
+  test("无合法 href 的 link 不包裹；空段落回空串（hasBlocks 依赖）", () => {
+    expect(paragraphText(para(t("x", [{ type: "link" }])))).toBe("x");
+    expect(paragraphText(para(t("x", [{ type: "link", attrs: { href: "" } }])))).toBe("x");
+    expect(paragraphText(para())).toBe("");
+    expect(paragraphText({ type: "paragraph" })).toBe("");
+    expect(hasBlocks({ type: "doc", content: [para()] })).toBe(false);
+    expect(hasBlocks({ type: "doc", content: [para(t("粗", [{ type: "bold" }]))] })).toBe(true);
+  });
+
+  // PM 里「选中含空白的范围再加粗」会产出首尾带空格的 text 节点；`** b**` 在 CommonMark 里
+  // 不是强调（定界符后不能紧跟空白），不提空白就会把星号字面渲染进历史。
+  test("首尾空白提到定界符外", () => {
+    expect(paragraphText(para(t("a"), t(" b", [{ type: "bold" }]), t(" c")))).toBe("a **b** c");
+    expect(paragraphText(para(t("a"), t("b ", [{ type: "bold" }]), t("c")))).toBe("a**b** c");
+    expect(paragraphText(para(t(" b", [{ type: "italic" }])))).toBe(" *b*");
+    expect(paragraphText(para(t("a"), t(" b ", [{ type: "strike" }]), t("c")))).toBe("a ~~b~~ c");
+    expect(paragraphText(para(t(" b", [{ type: "bold" }, { type: "italic" }])))).toBe(" ***b***");
+    // 链接仍在最外层：首尾空白留在括号内、定界符外。
+    expect(paragraphText(para(t(" b", [{ type: "bold" }, link("https://x")])))).toBe("[ **b**](https://x)");
+  });
+
+  test("全空白带 mark 一律不包裹，hasBlocks 仍判空", () => {
+    expect(paragraphText(para(t("  ", [{ type: "bold" }])))).toBe("");
+    expect(paragraphText(para(t("  ", [{ type: "code" }])))).toBe("");
+    expect(paragraphText(para(t("  ", [link("https://x")])))).toBe("");
+    expect(hasBlocks({ type: "doc", content: [para(t("  ", [{ type: "bold" }]))] })).toBe(false);
+    expect(hasBlocks({ type: "doc", content: [para({ type: "hardBreak" })] })).toBe(false);
+  });
+
+  test("行内代码单侧空白原样保留（代码段空白合法，不提）", () => {
+    expect(paragraphText(para(t(" b", [{ type: "code" }])))).toBe("` b`");
+    expect(paragraphText(para(t("b ", [{ type: "code" }])))).toBe("`b `");
+  });
+});
+
+describe("草稿规整 sanitize*Marks（只留合法 marks）", () => {
+  const firstMarks: unknown[] = [
+    { type: "bold" },
+    { type: "unknownMark" },
+    "坏条目",
+    null,
+    { noType: true },
+    { type: "link", attrs: { href: "https://x" } },
+  ];
   const markedPara: DocNode = {
     type: "paragraph",
     content: [
-      { type: "text", text: "**保留**", marks: [{ type: "bold" }] },
+      { type: "text", text: "保留", marks: firstMarks },
       { type: "hardBreak" },
-      { type: "text", text: "第二行", marks: [{ type: "italic" }, { type: "link", attrs: { href: "https://x" } }] },
+      { type: "text", text: "第二行", marks: [{ type: "link" }] },
     ],
   };
 
-  test("paragraphWithoutMarks：text/hardBreak 不变、marks 去除、不改原节点", () => {
-    const out = paragraphWithoutMarks(markedPara);
+  test("sanitizeParagraphMarks：合法 mark 保留、未知/非法丢弃、无 href 的 link 丢弃、不改原节点", () => {
+    const out = sanitizeParagraphMarks(markedPara);
     expect(out.type).toBe("paragraph");
-    expect(out.content?.[0]?.text).toBe("**保留**");
+    expect(out.content?.[0]?.text).toBe("保留");
+    expect(out.content?.[0]?.marks).toEqual([{ type: "bold" }, { type: "link", attrs: { href: "https://x" } }]);
     expect(out.content?.[1]?.type).toBe("hardBreak");
-    expect(out.content?.[2]?.text).toBe("第二行");
-    for (const c of out.content ?? []) expect(c.marks).toBeUndefined();
+    expect(out.content?.[1]?.marks).toBeUndefined();
+    expect(out.content?.[2]?.marks).toBeUndefined();
     // 原对象不被改动
-    expect(markedPara.content?.[0]?.marks).toEqual([{ type: "bold" }]);
+    expect(markedPara.content?.[0]?.marks).toBe(firstMarks);
   });
 
-  test("stripDocMarks：段落去 marks、图片原样、返回新 doc/新 content 数组", () => {
+  test("旧无 marks 草稿原样通过（深等），无 content 数组原样返回", () => {
+    const legacy: DocNode = {
+      type: "paragraph",
+      content: [{ type: "text", text: "plain" }, { type: "hardBreak" }, { type: "text", text: "第二行" }],
+    };
+    expect(sanitizeParagraphMarks(legacy).content).toEqual(legacy.content);
+    const bare: DocNode = { type: "paragraph" };
+    expect(sanitizeParagraphMarks(bare)).toBe(bare);
+  });
+
+  test("sanitizeDocMarks：段落规整、图片原样、返回新 doc/新 content 数组", () => {
     const image: DocNode = { type: "image", attrs: { pid: 1, attId: "att_1", src: "https://x/a.png" } };
     const doc: Doc = { type: "doc", content: [markedPara, image] };
-    const out = stripDocMarks(doc);
+    const out = sanitizeDocMarks(doc);
     expect(out).not.toBe(doc);
     expect(out.content).not.toBe(doc.content);
-    expect(out.content?.[0]?.content?.[0]?.text).toBe("**保留**");
-    expect(out.content?.[0]?.content?.[0]?.marks).toBeUndefined();
-    expect(out.content?.[0]?.content?.[2]?.marks).toBeUndefined();
-    expect(out.content?.[1]).toEqual(image);
+    expect(out.content?.[0]?.content?.[0]?.marks).toEqual([
+      { type: "bold" },
+      { type: "link", attrs: { href: "https://x" } },
+    ]);
+    expect(out.content?.[1]).toBe(image);
   });
 
-  test("toPersistableDoc：含 marks 段落输出无 marks", () => {
-    const doc: Doc = { type: "doc", content: [markedPara] };
+  test("toPersistableDoc：合法 marks 落盘保留、未知 mark 与未上传图丢弃", () => {
+    const doc: Doc = {
+      type: "doc",
+      content: [
+        markedPara,
+        { type: "image", attrs: { pid: 2, attId: null, src: "blob:local", uploading: true, error: null } },
+      ],
+    };
     const out = toPersistableDoc(doc);
     expect(out).not.toBeNull();
-    expect(out?.content?.[0]?.content?.[0]?.text).toBe("**保留**");
+    expect(out?.content).toHaveLength(1);
+    expect(out?.content?.[0]?.content?.[0]?.marks).toEqual([
+      { type: "bold" },
+      { type: "link", attrs: { href: "https://x" } },
+    ]);
     expect(out?.content?.[0]?.content?.[1]?.type).toBe("hardBreak");
-    for (const c of out?.content?.[0]?.content ?? []) expect(c.marks).toBeUndefined();
   });
 });
 

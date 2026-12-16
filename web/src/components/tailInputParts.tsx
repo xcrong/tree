@@ -6,7 +6,7 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import Image from "@tiptap/extension-image";
 import { attachmentUrl } from "../api/client";
 import { log } from "../log";
-import { hasBlocks, paragraphWithoutMarks, type Doc, type DocNode } from "./tailDrafts";
+import { hasBlocks, sanitizeParagraphMarks, type Doc, type DocNode } from "./tailDrafts";
 import { ImageLightbox } from "./ImageLightbox";
 import { Icon } from "./icons";
 
@@ -190,7 +190,7 @@ export function swapDoc(ed: TailEditor, draft: Doc | undefined): void {
 }
 
 // 后端草稿装回编辑器：只认对象形 Doc；图片按 attId 重建远端 src（blob 丢弃），pid 重排防重撞。
-// 文本段去 marks 留字面（旧含 marks 草稿回读不把富文本带回编辑器）；无实质内容回 undefined（=空文档）。
+// 文本段只留合法 marks：旧无 marks 草稿原样通过，未知/非法 mark 丢弃，免得装回时 schema 不认整档失败；无实质内容回 undefined（=空文档）。
 export function sanitizeLoadedDraft(raw: unknown, threadId: string): Doc | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;
   const content = (raw as Doc).content;
@@ -198,7 +198,7 @@ export function sanitizeLoadedDraft(raw: unknown, threadId: string): Doc | undef
   const kept: DocNode[] = [];
   for (const n of content as DocNode[]) {
     if (n?.type === "paragraph") {
-      kept.push(paragraphWithoutMarks(n));
+      kept.push(sanitizeParagraphMarks(n));
     } else if (n?.type === "image") {
       const attrs = (n.attrs ?? {}) as Record<string, unknown>;
       const attId = attrs.attId;

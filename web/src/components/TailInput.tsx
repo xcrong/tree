@@ -8,7 +8,7 @@ import { NodeSelection, Selection, TextSelection } from "@tiptap/pm/state";
 import { attachmentUrl, listCommands, uploadAttachment, type PromptBlock } from "../api/client";
 import type { CommandInfo } from "../types";
 import { log } from "../log";
-import { hasBlocks, paragraphText, persistThreadDraft, stripDocMarks, tailDrafts, type Doc } from "./tailDrafts";
+import { hasBlocks, paragraphText, persistThreadDraft, sanitizeDocMarks, tailDrafts, type Doc } from "./tailDrafts";
 import SlashMenu, { slashSuggestionKey, type SlashMenuHandle } from "./SlashMenu";
 import { resolveSlashItems, sliceSlashRange, type SlashItem } from "./slashItems";
 import {
@@ -439,8 +439,9 @@ export default function TailInput({
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
-        // 输入位只收纯文本段落+图片块：标题/引用/代码/表格全禁，
-        // 历史渲染走 react-markdown，不走编辑器 schema。
+        // 输入位仍只收段落+图片块：标题/引用/代码块/表格全禁（块级结构会碎掉尾块拼接）；
+        // 行内 marks（bold/italic/strike/code/link）放开，经 paragraphText 序列化成 markdown
+        // 落库，历史侧 react-markdown 本就渲染这套语法，故后端/消息区零改动。
         heading: false,
         blockquote: false,
         codeBlock: false,
@@ -448,12 +449,9 @@ export default function TailInput({
         listItem: false,
         bulletList: false,
         orderedList: false,
-        bold: false,
-        code: false,
-        italic: false,
-        strike: false,
         underline: false,
-        link: false,
+        // 编辑期点链接不跳转（会把人带离输入框），只做识别/粘贴成链。
+        link: { openOnClick: false, autolink: true, linkOnPaste: true },
         listKeymap: false,
       }),
       Placeholder.configure({
@@ -624,8 +622,8 @@ export default function TailInput({
     last.current = { thread: threadId, editor };
     const mem = tailDrafts.load(threadId);
     if (mem) {
-      const stripped = stripDocMarks(mem);
-      swapDoc(editor, stripped);
+      const sanitized = sanitizeDocMarks(mem);
+      swapDoc(editor, sanitized);
     } else if (sentSuppressRef.current === threadId) {
       // 发送后 suppress 期：重挂载也不装回陈旧 draft，顺手再排一次清空洗掉它。
       try {

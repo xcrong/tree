@@ -24,14 +24,60 @@ interface DraftRes {
   url: string;
 }
 
-// 段落取文：text 直拼，hardBreak 还原换行，去尾留头（空段落提交时丢弃，开头空格/缩进保留）。
+// 段落取文（提交/草稿空判的唯一出口）：序列化成 markdown 文本，hardBreak 还原换行，
+// 去尾留头（空段落提交时丢弃，开头空格/缩进保留）。
+// 不做 markdown 转义：这是喂给模型的纯文本，转义会污染原意；历史侧本来就按 markdown 渲染。
+// 包裹顺序固定：code 独占（GFM 代码段内不解析其它标记，故有 code 时忽略 bold/italic/strike，
+// 链接仍在外层）→ 由内向外 italic、bold、strike → link 最外层 [text](href)。
+function inlineText(c: DocNode): string {
+  if (c.type === "hardBreak") return "\n";
+  if (typeof c.text !== "string" || c.text === "") return "";
+  // 全空白文本不包裹任何标记（含链接）：CommonMark 里「定界符紧跟空白」不成立，包了只会
+  // 字面渲染出星号/反引号；更要紧的是 paragraphText 是 hasBlocks 的判空口径，包上定界符后
+  // trimEnd 再也剥不干净，纯空白段落会被当成有内容提交出去。
+  if (c.text.trim() === "") return c.text;
+  let bold = false;
+  let italic = false;
+  let strike = false;
+  let code = false;
+  let href: string | null = null;
+  if (Array.isArray(c.marks)) {
+    for (const raw of c.marks) {
+      if (typeof raw !== "object" || raw === null) continue;
+      const m = raw as { type?: unknown; attrs?: { href?: unknown } };
+      if (m.type === "bold") bold = true;
+      else if (m.type === "italic") italic = true;
+      else if (m.type === "strike") strike = true;
+      else if (m.type === "code") code = true;
+      else if (m.type === "link" && href === null && typeof m.attrs?.href === "string" && m.attrs.href !== "") href = m.attrs.href;
+    }
+  }
+  let s = c.text;
+  if (code) {
+    // 文本含反引号时单反引号会提前闭合，双反引号+两端空格是 CommonMark 口径，
+    // 解析时剥掉配对空格后原文可还原；无反引号保持单反引号的紧凑形态。
+    // code 不提出首尾空白：代码段单侧空白合法且原样保留，提出去会改变样式范围与语义。
+    s = s.includes("`") ? "`` " + s + " ``" : "`" + s + "`";
+  } else {
+    // 首尾空白提到定界符外：`** b**` 在 CommonMark 里不是强调（定界符后不能紧跟空白），
+    // 会把星号字面渲染到历史里；提出去语义不变，强调只作用在非空白部分。
+    const lead = /^\s+/.exec(s)?.[0] ?? "";
+    const rest = s.slice(lead.length);
+    const trail = /\s+$/.exec(rest)?.[0] ?? "";
+    let w = trail ? rest.slice(0, rest.length - trail.length) : rest;
+    if (italic) w = `*${w}*`;
+    if (bold) w = `**${w}**`;
+    if (strike) w = `~~${w}~~`;
+    s = lead + w + trail;
+  }
+  if (href !== null) s = `[${s}](${href})`;
+  return s;
+}
+
 export function paragraphText(node: DocNode): string {
   const inline = Array.isArray(node.content) ? node.content : [];
   let s = "";
-  for (const c of inline) {
-    if (c.type === "hardBreak") s += "\n";
-    else if (typeof c.text === "string") s += c.text;
-  }
+  for (const c of inline) s += inlineText(c);
   return s.trimEnd();
 }
 
@@ -83,25 +129,49 @@ export function hasBlocks(doc: Doc): boolean {
   return content.some((n) => n.type === "image" || (n.type === "paragraph" && paragraphText(n) !== ""));
 }
 
-// 段落去 marks：富文本粘贴/旧草稿可能带 bold/link 等 marks，输入位已禁这些 marks，
-// 装回/落盘前剥掉只留 text/hardBreak 字面内容；无 content 原样返回，不改原节点。
-export function paragraphWithoutMarks(n: DocNode): DocNode {
+// 草稿规整：只保留本版编辑器认得的五个行内 marks（bold/italic/strike/code/link）。
+// 为什么过滤而不是剥离：旧盘草稿无 marks 须原样通过，新盘/未来版本可能带本版 schema
+// 不认的 mark 或结构非法的 mark 条目，整档装回会因未知 mark 失败，故未知/非法条目丢弃、
+// 合法 mark 保留；link 缺合法 href 时一并丢弃（无目标的链接装回只会变成坏链）。不改原节点。
+const VALID_MARKS = new Set(["bold", "italic", "strike", "code", "link"]);
+
+function sanitizeMarks(raw: unknown): Record<string, unknown>[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: Record<string, unknown>[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const m = item as { type?: unknown; attrs?: unknown };
+    if (typeof m.type !== "string" || !VALID_MARKS.has(m.type)) continue;
+    if (m.type === "link") {
+      const attrs = typeof m.attrs === "object" && m.attrs !== null ? (m.attrs as Record<string, unknown>) : null;
+      if (!attrs || typeof attrs.href !== "string" || attrs.href === "") continue;
+      out.push({ type: "link", attrs: { ...attrs } });
+    } else {
+      out.push({ type: m.type });
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function sanitizeParagraphMarks(n: DocNode): DocNode {
   if (!Array.isArray(n.content)) return n;
   return {
     ...n,
     content: n.content.map((c) => {
       const copy: DocNode = { ...c };
-      delete copy.marks;
+      const marks = sanitizeMarks(c.marks);
+      if (marks) copy.marks = marks;
+      else delete copy.marks;
       return copy;
     }),
   };
 }
 
-// 整档顶层去 marks：段落走 paragraphWithoutMarks，图片原样；返回新 doc + 新 content 数组，不改原对象。
-export function stripDocMarks(doc: Doc): Doc {
+// 整档规整：段落走 sanitizeParagraphMarks，图片原样；返回新 doc + 新 content 数组，不改原对象。
+export function sanitizeDocMarks(doc: Doc): Doc {
   return {
     ...doc,
-    content: (doc.content ?? []).map((n) => (n.type === "paragraph" ? paragraphWithoutMarks(n) : n)),
+    content: (doc.content ?? []).map((n) => (n.type === "paragraph" ? sanitizeParagraphMarks(n) : n)),
   };
 }
 
@@ -113,7 +183,7 @@ export function toPersistableDoc(doc: Doc | undefined): Doc | null {
   const kept: DocNode[] = [];
   for (const n of doc.content ?? []) {
     if (n.type === "paragraph") {
-      kept.push(paragraphWithoutMarks(n));
+      kept.push(sanitizeParagraphMarks(n));
     } else if (n.type === "image") {
       const attId = (n.attrs as Record<string, unknown> | undefined)?.attId;
       if (typeof attId === "string" && attId !== "") {

@@ -342,6 +342,12 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .tail-input { flex: 1; min-height: 96px; margin-top: var(--tree-space-1); padding-bottom: 40vh; scroll-margin-bottom: 40vh; cursor: text; }
 .tail-input .tiptap, .tail-input .tail-editor { background: transparent; border: none; padding: var(--tree-space-1) 0; font-size: var(--tree-font-sm); line-height: 1.7; outline: none; }
 .tail-input .tiptap p, .tail-input .tail-editor p { margin: var(--tree-space-1) 0; }
+/* 行内 marks 与历史 markdown 同口径：粗/斜/删线为浏览器默认语义的显式钉版，code/a 走既有 token 不写死颜色。 */
+.tail-input .tail-editor strong { font-weight: 600; }
+.tail-input .tail-editor em { font-style: italic; }
+.tail-input .tail-editor s { text-decoration: line-through; }
+.tail-input .tail-editor code { font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); background: var(--tree-code-inline-bg); border-radius: var(--tree-radius-sm); padding: 1px 5px; }
+.tail-input .tail-editor a { color: var(--tree-accent); text-decoration: underline; cursor: pointer; }
 .tail-input .ProseMirror:focus { outline: none; }
 .tail-input { position: relative; }
 /* Placeholder 扩展给空文本块挂 data-placeholder（.is-empty），伪元素贴与正文同一起点，不再靠绝对定位对齐。
