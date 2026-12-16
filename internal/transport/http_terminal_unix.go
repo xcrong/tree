@@ -26,22 +26,55 @@ func parseAttachSize(r *http.Request) (int, int) {
 	return cols, rows
 }
 
+// maxAttachedTerminalInstancesPerThread 是同 Thread 同时有 attach 的终端实例上限：
+// 前端 tab/窗格数受 UI 约束（主区可连点新建），上限只防无限新建耗尽本机 PTY 进程，
+// 超限在握手前明确拒绝而不是悄悄并进别人的 shell。
+const maxAttachedTerminalInstancesPerThread = 16
+
+// validTerminalSlot 只认前端命名空间实例键：主区 tab 为 tab:terminal:N（N 为递增序号），
+// 右侧窗格为 right:main|2|3；其余（含缺省）一律非法，handler 直接拒绝、不回落主槽。
+func validTerminalSlot(slot string) bool {
+	if rest, ok := strings.CutPrefix(slot, "tab:"); ok {
+		num, ok := strings.CutPrefix(rest, "terminal:")
+		if !ok || num == "" || len(slot) > 48 {
+			return false
+		}
+		for _, c := range num {
+			if c < '0' || c > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	if rest, ok := strings.CutPrefix(slot, "right:"); ok {
+		return rest == "main" || rest == "2" || rest == "3"
+	}
+	return false
+}
+
 // terminal 打开选中 Thread 工作区的常驻终端：GET /api/threads/{id}/terminal（WebSocket）。
 // workdir 只从服务端 Thread 取（workspaces[0].Path），不信任 query，与 git 接口同口径。
 // 权限与 exec 工具一致：跑在启动用户的 OS 权限上，无额外审批。
 //
-// 一条 WS 只是终端实例的一个 attach：握手后 attach 到按 threadId 常驻的 shell，WS 断开只 detach；
-// shell 进程由终端管理器持有，空闲超时/Thread 删除/自身退出才回收。
+// 一条 WS 只是终端实例的一个 attach：握手后 attach 到 slot 对应的常驻 shell（不同 slot 互不相干），
+// WS 断开只 detach；shell 进程由终端管理器持有，空闲超时/Thread 删除/自身退出才回收。
 func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 	if err := terminalTrustCheck(r); err != nil {
 		writeErr(w, r, http.StatusForbidden, err)
 		return
 	}
 	id := r.PathValue("id")
-	// 只认槽位 2/3（右侧面板分屏）；其余归主槽，避免任意 query 值造出无限实例键。
-	slot := "main"
-	if q := r.URL.Query().Get("slot"); q == "2" || q == "3" {
-		slot = q
+	// slot 必填且只认命名空间键（见 validTerminalSlot）：非法直接拒绝，不回落任何已有实例——
+	// 静默回落会把多个本应独立的终端并进同一 shell，正是历史共享 bug 的根源。
+	slot := r.URL.Query().Get("slot")
+	if !validTerminalSlot(slot) {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("终端实例参数非法：slot 须为 tab:terminal:N 或 right:main|2|3"))
+		return
+	}
+	key := terminalInstanceKey(id, slot)
+	if !s.term.hasCapacityFor(id, key) {
+		writeErr(w, r, http.StatusTooManyRequests, fmt.Errorf("该 Thread 活跃终端已达上限（%d）", maxAttachedTerminalInstancesPerThread))
+		return
 	}
 	cols, rows := parseAttachSize(r)
 	// 目录只按 threadId 解析；slot 只隔离实例键，不接受 query 指定的目录。
@@ -65,7 +98,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	sess, err := s.term.GetOrCreate(id+"#"+slot, dir, cols, rows)
+	sess, err := s.term.GetOrCreate(key, dir, cols, rows)
 	if err != nil {
 		writeExitDirect(ctx, conn, terminalExitMsg{Type: "exit", Code: 1, Error: err.Error()})
 		return

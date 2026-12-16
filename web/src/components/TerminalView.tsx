@@ -5,21 +5,21 @@ import "@xterm/xterm/css/xterm.css";
 import { log } from "../log";
 import { sameTermSize, shouldDeferLocalFit } from "../utils/terminalFit";
 
-// 终端 Tab：xterm.js 只负责渲染与按键，真正的 shell 由后端 PTY 常驻在 Thread 工作区里。
-// 一条 WS 只是该 Thread 的一个 attach；断线重连靠服务端 snapshot 恢复屏幕，进程不被杀。
+// 终端 Tab：xterm.js 只负责渲染与按键，真正的 shell 由后端 PTY 按实例键常驻（主区 tab 与右侧窗格各一份，互不相干）。
+// 一条 WS 只是该实例的一个 attach；断线重连靠服务端 snapshot 恢复屏幕，进程不被杀。
 // 上行统一文本 JSON（write/resize 带 sequence），下行文本控制帧 + 二进制原文：
 // 实时输出帧前有 output 头，snapshot 后的裸二进制是回放（不计输出序号）。
 
 const cssVar = (name: string): string =>
   getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-function wsUrl(threadId: string, slot?: string, fit?: { cols: number; rows: number } | null): string {
+function wsUrl(threadId: string, instanceId: string, fit?: { cols: number; rows: number } | null): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const base = `${proto}//${window.location.host}/api/threads/${encodeURIComponent(threadId)}/terminal`;
   // 握手尺寸取最近一次成功 fit（fitAndResize 成功路径记 fittedSize）：无记录时整对省略，
-  // URL 与旧版逐字不变；有记录时成对追加 cols/rows，不占上行 sequence。
+  // 有记录时成对追加 cols/rows，不占上行 sequence。slot 必填实例键，缺省连错实例的历史语义已删。
   const params = new URLSearchParams();
-  if (slot) params.set("slot", slot);
+  params.set("slot", instanceId);
   if (fit) {
     params.set("cols", String(fit.cols));
     params.set("rows", String(fit.rows));
@@ -69,7 +69,7 @@ function splitInput(s: string): string[] {
 export default function TerminalView({
   threadId,
   active,
-  slot,
+  instanceId,
   autoFocus = true,
   onExited,
   onInsertToThread,
@@ -77,8 +77,8 @@ export default function TerminalView({
 }: {
   threadId: string;
   active: boolean;
-  // 右侧面板分屏槽位（"2"/"3"）：缺省连主槽，与主区终端同个常驻 shell；分屏槽位是独立 shell。
-  slot?: string;
+  // 实例身份（命名空间键）：主区 tab 为 tab:terminal:N、右侧窗格为 right:main|2|3，决定连哪个常驻 shell，不同实例互不相干。
+  instanceId: string;
   // autoFocus=false：与编辑器同屏时（右侧面板）连接/切 Thread 只量尺寸不抢焦点（焦点归编辑器）。
   autoFocus?: boolean;
   // 正常退出（无 error 的 exit 帧，如手输 exit）回调：右侧面板据此自动关闭；异常退出不回调，报错留在面板里看。
@@ -327,7 +327,7 @@ export default function TerminalView({
     const connect = () => {
       if (disposed || exitedReceived) return;
       resetInputState();
-      const ws = new WebSocket(wsUrl(threadId, slot, fittedSize));
+      const ws = new WebSocket(wsUrl(threadId, instanceId, fittedSize));
       ws.binaryType = "arraybuffer";
       wsRef.current = ws;
       setConnState((s) => (attempt === 0 ? "connecting" : s));
@@ -507,7 +507,7 @@ export default function TerminalView({
       term.dispose();
       termRef.current = null;
     };
-  }, [threadId, slot, reopenSeq, autoFocus]);
+  }, [threadId, instanceId, reopenSeq, autoFocus]);
 
   // 从别的 Tab 切回：经主 effect 的 fitAndResize 重新量尺寸（走同一回放闸/结算闸）、把焦点交还终端。
   useEffect(() => {

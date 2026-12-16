@@ -17,7 +17,7 @@
 //   POST   /api/threads/{id}/archive {archived}
 //   GET    /api/threads/{id}/git/diff -> {isGit,branch,hash,unstaged,staged,untracked,truncated}（只读，未暂存+已暂存 diff 原文）
 //   GET    /api/threads/{id}/context -> {used,limit,limitSource,threshold,messages,model,providerId}（底栏容量树）
-//   GET    /api/threads/{id}/terminal (WebSocket，Thread 工作区 PTY shell：二进制=按键/输出，文本=resize/exit；围栏：仅 loopback + 同源，跨站/异 Origin/非本机 403)
+//   GET    /api/threads/{id}/terminal (WebSocket，Thread 工作区 PTY shell：上行文本 JSON write/resize/claim，下行文本控制帧+二进制输出；必带 ?slot=tab:terminal:N|right:main|2|3 命名空间实例键；围栏：仅 loopback + 同源，跨站/异 Origin/非本机 403)
 //   POST   /api/threads/{id}/git/pull -> {ok,message,git}（快进拉取，失败抛 {error} 原文）
 //   POST   /api/threads/{id}/git/push -> {ok,message,git}（推送当前分支，失败抛 {error} 原文）
 //   GET    /api/providers -> [{id,current,kind,baseUrl,keySource,model,modelProfiles}]

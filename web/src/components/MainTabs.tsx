@@ -88,15 +88,14 @@ export default function MainTabs({
     <nav className="main-tabs" aria-label="主视图">
       {renderTab("thread", "Thread", false)}
       {tabs.diff ? renderTab("diff", "改动", true, diffStat) : null}
-      {/* 多终端 Tab 只是同一 Thread PTY 的多个 attach（后端一 threadId 一条常驻 shell），
-          不是独立 shell；关闭只摘掉本端连接，标题按当前位置编号。 */}
+      {/* 多终端 Tab 各是独立 shell（实例键 tab:terminal:N，后端按 slot 分实例）；标题按当前位置编号。 */}
       {tabs.terminals.map((id, i) => renderTab(id, i === 0 ? "终端" : `终端 ${i + 1}`, true))}
       <button
         type="button"
         className="main-tab-add"
         onClick={onAddTerminal}
         disabled={!canAddTerminal}
-        title="新建终端（当前 Thread的同一个 shell）"
+        title="新建终端"
         aria-label="新建终端"
       >
         <Icon name="plus" />
@@ -122,7 +121,7 @@ export default function MainTabs({
             onClick={onToggleRightPanel}
             disabled={!canToggleRightPanel}
             aria-pressed={rightPanelOpen}
-            title="右侧终端面板（宽屏 ≥1500px 可见）：与编辑器同屏看同一个终端"
+            title="右侧终端面板（宽屏 ≥1500px 可见）：与编辑器同屏看终端"
             aria-label="右侧终端面板开关"
           >
             <Icon name="terminal" />

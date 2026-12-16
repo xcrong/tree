@@ -967,8 +967,7 @@ export default function App() {
             )}
           </div>
         )}
-        {/* 多终端 Tab 都是当前 Thread同一条常驻 PTY 的 attach（后端一 threadId 一 shell），
-            不是多个独立 shell；非激活项只隐藏（active=false）保活连接与历史，切 Thread才整体卸载。 */}
+        {/* 多终端 Tab 各是独立常驻 shell（实例键 tab:terminal:N）；非激活项只隐藏（active=false）保活连接与历史，切 Thread才整体卸载。 */}
         {branches.length > 0 && selectedThreadId !== "" && (
           <TerminalAreas threadId={selectedThreadId} terminals={tabs.terminals} activeTerminal={activeTerminal} onInsert={handleInsertTerminalText} onSend={handleSendTerminalText} />
         )}

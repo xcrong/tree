@@ -212,7 +212,7 @@ export function ThreadMainEmpty({
   );
 }
 
-/** 多终端区：同一 PTY 多 attach，非激活项只隐藏保活（active=false），切 Thread 才整体卸载（key 在 App 侧）。 */
+/** 多终端区：每 tab 一个独立终端实例（instanceId=tab:terminal:N），非激活项只隐藏保活（active=false），切 Thread 才整体卸载（key 在 App 侧）。 */
 export function TerminalAreas({
   threadId,
   terminals,
@@ -233,7 +233,7 @@ export function TerminalAreas({
         return (
           <div key={`${threadId}:${id}`} className={visible ? "terminal-area" : "terminal-area hidden"}>
             <Suspense fallback={<LazyFallback />}>
-              <TerminalView threadId={threadId} active={visible} onInsertToThread={onInsert} onSendToThread={onSend} />
+              <TerminalView key={`tab:${id}`} threadId={threadId} active={visible} instanceId={`tab:${id}`} onInsertToThread={onInsert} onSendToThread={onSend} />
             </Suspense>
           </div>
         );

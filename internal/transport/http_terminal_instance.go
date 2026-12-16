@@ -255,6 +255,34 @@ func (m *terminalInstances) reapIdle() {
 	}
 }
 
+// terminalInstanceKey 是实例表键的唯一格式：<threadId>#<slot>，slot 为命名空间实例键
+// （tab:terminal:N / right:main|2|3，合法性只在 handler 边界校验，表内键不透明）。
+func terminalInstanceKey(threadID, slot string) string { return threadID + "#" + slot }
+
+// hasCapacityFor 判断再 attach 到 key 是否会超同 Thread 活跃实例上限：只数有 attach 的实例，
+// 已有活跃 attach 的同实例追加 attach 不占新额；关窗格/关 tab 的 detach 实例不占额，靠 idleTTL 回收。
+func (m *terminalInstances) hasCapacityFor(threadID, key string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	active := 0
+	for k, inst := range m.instances {
+		if !strings.HasPrefix(k, terminalInstanceKey(threadID, "")) {
+			continue
+		}
+		inst.mu.Lock()
+		n := len(inst.attaches)
+		inst.mu.Unlock()
+		if n == 0 {
+			continue
+		}
+		if k == key {
+			return true
+		}
+		active++
+	}
+	return active < maxAttachedTerminalInstancesPerThread
+}
+
 func (m *terminalInstances) GetOrCreate(id, dir string, cols, rows int) (*terminalInstance, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -277,8 +305,8 @@ func (m *terminalInstances) GetOrCreate(id, dir string, cols, rows int) (*termin
 }
 
 func (m *terminalInstances) Close(id string) {
-	// thread.deleted 回收主槽与全部分屏槽位（实例键为 id+"#"+slot），只精确匹配会漏掉分屏 shell。
-	prefix := id + "#"
+	// thread.deleted 回收该 Thread 的全部实例槽位（键格式见 terminalInstanceKey），只精确匹配会漏掉分屏 shell。
+	prefix := terminalInstanceKey(id, "")
 	m.mu.Lock()
 	var dead []*terminalInstance
 	for key, s := range m.instances {

@@ -2,8 +2,8 @@ import { Fragment, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, t
 import TerminalView from "./TerminalView";
 import { Icon } from "./icons";
 
-// 右侧终端面板（宽屏 opt-in，默认关）：主槽与主区终端是同一个常驻 PTY（多一个 attach），
-// 分屏槽位 2/3 是独立 shell；Diff 在面板宽度下不可读，留主区 Tab；面板出现/开关的布局 CSS 在 styles.css（<1500px 不出现）。
+// 右侧终端面板（宽屏 opt-in，默认关）：每格是独立常驻 shell（实例键 right:<slot>，含首格main），
+// 与主区 tab 互不共用；Diff 在面板宽度下不可读，留主区 Tab；面板出现/开关的布局 CSS 在 styles.css（<1500px 不出现）。
 export const DEFAULT_RIGHT_PANEL_WIDTH = 440;
 export const MIN_RIGHT_PANEL_WIDTH = 320;
 export const MAX_RIGHT_PANEL_WIDTH = 640;
@@ -255,7 +255,7 @@ export default function RightTerminalPanel({
                 <TerminalView
                   threadId={threadId}
                   active
-                  slot={slot === "main" ? undefined : slot}
+                  instanceId={`right:${slot}`}
                   autoFocus={false}
                   onExited={() => removePane(slot)}
                   onInsertToThread={onInsertToThread}

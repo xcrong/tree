@@ -49,7 +49,7 @@ func TestTerminalHandshakeSizeArbitration(t *testing.T) {
 	}
 }
 
-// TestTerminalHandshakeSizeSlotIsolation 槽位隔离：主槽与 slot=2 各带不同握手尺寸，互不影响、输出不串槽。
+// TestTerminalHandshakeSizeSlotIsolation 槽位隔离：tab 实例与 right:2 各带不同握手尺寸，互不影响、输出不串槽。
 func TestTerminalHandshakeSizeSlotIsolation(t *testing.T) {
 	srv, _, ctx, url := terminalTestServer(t)
 	id := terminalThreadID(url)
@@ -58,27 +58,27 @@ func TestTerminalHandshakeSizeSlotIsolation(t *testing.T) {
 	if v := mainTap.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second); !v.hasType("snapshot") {
 		t.Fatalf("主槽没收到 snapshot: %+v", v.controls)
 	}
-	slot2 := dialTap(ctx, t, url+"?slot=2&cols=120&rows=40")
+	slot2 := dialTap(ctx, t, url+"?slot=right:2&cols=120&rows=40")
 	if v := slot2.until(func(v tapView) bool { return v.hasType("snapshot") }, 5*time.Second); !v.hasType("snapshot") {
-		t.Fatalf("slot=2 没收到 snapshot: %+v", v.controls)
+		t.Fatalf("right:2 没收到 snapshot: %+v", v.controls)
 	}
 
 	mainInst := terminalInstanceFor(srv, url)
-	slot2Inst := terminalInstanceByKey(srv, id+"#2")
+	slot2Inst := terminalInstanceByKey(srv, terminalInstanceKey(id, "right:2"))
 	if mainInst == nil || slot2Inst == nil || mainInst == slot2Inst {
-		t.Fatalf("主槽/分屏槽实例异常: main=%v slot2=%v 同实例=%v", mainInst, slot2Inst, mainInst == slot2Inst)
+		t.Fatalf("tab/right 实例异常: tab=%v right=%v 同实例=%v", mainInst, slot2Inst, mainInst == slot2Inst)
 	}
 
 	slot2.sendWrite(1, "stty size\n")
 	if v := slot2.until(func(v tapView) bool { return v.hasBin("40 120") }, 5*time.Second); !v.hasBin("40 120") {
-		t.Fatalf("slot=2 握手尺寸未生效（非 40 120）: %q", v.bin)
+		t.Fatalf("right:2 握手尺寸未生效（非 40 120）: %q", v.bin)
 	}
 	mainTap.sendWrite(1, "stty size\n")
 	v := mainTap.until(func(v tapView) bool { return v.hasBin("30 100") }, 5*time.Second)
 	if !v.hasBin("30 100") {
-		t.Fatalf("主槽握手尺寸被分屏槽改动（非 30 100）: %q", v.bin)
+		t.Fatalf("tab 实例握手尺寸被 right 槽改动（非 30 100）: %q", v.bin)
 	}
 	if v := mainTap.view(); v.hasBin("40 120") {
-		t.Fatalf("分屏槽输出串到了主槽: %q", v.bin)
+		t.Fatalf("right 槽输出串到了 tab 实例: %q", v.bin)
 	}
 }
