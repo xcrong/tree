@@ -120,6 +120,9 @@ export default function TailInput({
   // 发送飞行守卫：与「陈旧草稿 suppress」生命周期不同——用户一开写 suppress 就清，
   // 但资源回收必须撑到 onSend 结算，否则飞行期第 2 次变更就会 revoke 快照里待重试图片的 blob URL。
   const sendFlightRef = useRef<string | null>(null);
+  // IME 组合态：组词期按键属输入法而非产品交互（Safari 事件乱序、Android Chrome 抑制
+  // composition 期 Enter 都靠这条兜底）；组词中间态也不喂斜杠过滤，免得拼音串抖动菜单。
+  const composingRef = useRef(false);
 
   // 图片本地上传资源（原文件供重试 + 预览 URL）按 pid 存全局 tailDrafts（带所属 thread），
   // 切 Thread 不释放，草稿才能连图片一起装回来。
@@ -222,6 +225,13 @@ export default function TailInput({
     },
     [cmds, setCmds, setSlashOpen],
   );
+
+  // 编辑器回调只吃首渲闭包，refreshSlash 依赖 cmds 会变、直接捕获会 stale 成空列表；
+  // 同 submitRef 式经 ref 取最新。
+  const refreshSlashRef = useRef(refreshSlash);
+  useLayoutEffect(() => {
+    refreshSlashRef.current = refreshSlash;
+  }, [refreshSlash]);
 
   const completeSlash = useCallback(
     (name: string) => {
@@ -493,7 +503,31 @@ export default function TailInput({
     content: "",
     editorProps: {
       attributes: { class: "tail-editor", "aria-label": "Thread 编辑器" },
+      // 必须 return false：返回 true 会被 PM 视为已处理而跳过其自身组词收尾，输入法行为被打断。
+      handleDOMEvents: {
+        compositionstart: () => {
+          composingRef.current = true;
+          return false;
+        },
+        compositionend: () => {
+          composingRef.current = false;
+          // ProseMirror 只在组词结束时尚有 pending DOM 记录时才补派事务（leaveComposition），
+          // 组词文本若已在组词期 flush 完，endComposition 仅 updateState 不派发 → onUpdate 不触发。
+          // 延一拍补刷：等 PM 的同步/微任务 flush 落地后用 ref 读提交后的 getText()；
+          // PM 若在 20ms 的 endComposition 再派发，onUpdate 以已清的 composingRef 再刷一次（同值幂等）。
+          window.setTimeout(() => {
+            const ed = editorRef.current;
+            if (!ed || ed.isDestroyed) return;
+            const first = ed.getText().split("\n").find((l) => l.trim() !== "") ?? "";
+            refreshSlashRef.current(first);
+          }, 0);
+          return false;
+        },
+      },
       handleKeyDown: (view, event) => {
+        // 组词期一律交还输入法：keyCode 229 是 IME 占用键盘的通用标记（Safari/Android 必备），
+        // 只判 isComposing 会漏掉部分浏览器的乱序事件（如 Safari 先 compositionend 后 keydown）。
+        if (event.isComposing || event.keyCode === 229) return false;
         if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
           event.preventDefault();
           submitRef.current();
@@ -604,7 +638,8 @@ export default function TailInput({
       if (cur) recompute(cur);
       const full = editor.getText();
       const first = full.split("\n").find((l) => l.trim() !== "") ?? "";
-      refreshSlash(first);
+      // 组词中间态是拼音串不是命令前缀，喂给斜杠过滤会逐帧抖动菜单；组词结束的那次 update 再恢复。
+      if (!composingRef.current) refreshSlash(first);
       try {
         // 复用上方已取 cur，不再二次 getJSON；cur 为空即上方取档失败，本次节流跳过。
         if (cur) scheduleBackendDraft(cur);
