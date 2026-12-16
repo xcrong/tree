@@ -2,63 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ToolItemView } from "./toolrun";
 import { groupBody, groupTitle, type GroupSeqItem } from "./segPlan";
 import { MemoMarkdown } from "./markdownParts";
-
-function splitParas(text: string): string[] {
-  return text
-    .split(/\n{2,}/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-// user 文本分片：围栏代码块单独直出，其余仍按段走引用块（保持纯文本口径，不渲染 markdown）。
-// 围栏认 ``` 起头行（语言标注可选），闭合按 CommonMark 口径：整行只有反引号且个数 ≥ 开启围栏。
-// 闭合必须比长短——若只认「正好 3 个」，内容里一行 ``` 会把 ```` 围栏提前闭合，后半段裸奔成正文。
-export type UserPart = { t: "text"; text: string } | { t: "code"; text: string };
-
-function backtickRun(line: string): number {
-  const trimmed = line.trim();
-  const run = /^`+/.exec(trimmed)?.[0].length ?? 0;
-  return run === trimmed.length ? run : 0;
-}
-
-export function splitUserParts(text: string): UserPart[] {
-  const lines = text.split("\n");
-  const parts: UserPart[] = [];
-  let buf: string[] = [];
-  let code: string[] | null = null;
-  let fenceLen = 0;
-  const flushText = () => {
-    const t = buf.join("\n");
-    buf = [];
-    for (const p of splitParas(t)) parts.push({ t: "text", text: p });
-  };
-  const flushCode = () => {
-    if (code) {
-      const t = code.join("\n");
-      if (t.trim()) parts.push({ t: "code", text: t });
-    }
-    code = null;
-    fenceLen = 0;
-  };
-  for (const line of lines) {
-    if (code) {
-      if (backtickRun(line) >= fenceLen) flushCode();
-      else code.push(line);
-      continue;
-    }
-    const head = line.trimStart();
-    if (head.startsWith("```")) {
-      flushText();
-      code = [];
-      fenceLen = /^`+/.exec(head)?.[0].length ?? 3;
-      continue;
-    }
-    buf.push(line);
-  }
-  if (code) flushCode();
-  else flushText();
-  return parts;
-}
+import { splitUserParts, type UserPart } from "./userParts";
 
 // 消息时间章：RFC3339 → 本地时 HH:mm，跨天带日期（MM-DD HH:mm）；非法/缺失回空串不渲染。
 export function formatMsgTime(at: string | undefined): string {
@@ -84,7 +28,7 @@ const PRIME_MARGIN = "1200px 0px";
 // 着色已上移到外层 .user-turn 色带，段内不再自带引用符，避免色带里再套一层竖线。
 // 超长发言折成 4 行 + 底部渐隐，按钮展开全文。
 export function UserTextBlock({ text }: { text: string }) {
-  const parts = splitUserParts(text);
+  const parts: UserPart[] = splitUserParts(text);
   const ref = useRef<HTMLDivElement>(null);
   const [tall, setTall] = useState(false);
   const [open, setOpen] = useState(false);

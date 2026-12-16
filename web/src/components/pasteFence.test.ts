@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { splitUserParts } from "./BlockPieces";
+import { splitUserParts } from "./userParts";
 import {
   PASTE_FENCE_MIN_CHARS,
   PASTE_FENCE_MIN_LINES,
@@ -76,7 +76,7 @@ describe("fenceFor 围栏退化", () => {
     expect(fenceFor("a\r\n```\r\nb")).toBe("````");
   });
 
-  // 渲染侧（BlockPieces.backtickRun）按 trim 后判围栏行，CommonMark 也允许围栏带 ≤3 空格缩进：
+  // 渲染侧（userParts.backtickRun）按 trim 后判围栏行，CommonMark 也允许围栏带 ≤3 空格缩进：
   // 序列化若只认列 0，缩进围栏行会被渲染侧当成闭合围栏，围栏照样提前结束。
   test("行首带空格的围栏行同样参与退化", () => {
     expect(fenceFor("a\n  ```\nb")).toBe("````");

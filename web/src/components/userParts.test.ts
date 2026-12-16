@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { splitUserParts } from "./BlockPieces";
+import { splitUserParts } from "./userParts";
 
 describe("splitUserParts 围栏配对", () => {
   // 回归：闭合曾硬编码成「正好 3 个反引号」，粘贴含 ``` 行的代码时（序列化按内容退化

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { Extension } from "@tiptap/core";
+import { Extension, type Content } from "@tiptap/core";
 import { EditorContent, ReactRenderer, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Placeholder } from "@tiptap/extensions";
@@ -10,6 +10,7 @@ import type { CommandInfo } from "../types";
 import { log } from "../log";
 import { blockToPromptText, hasBlocks, persistThreadDraft, sanitizeDocMarks, tailDrafts, type Doc } from "./tailDrafts";
 import { normalizePasteText, shouldFencePaste } from "./pasteFence";
+import { inputHistory, textToDoc } from "./inputHistory";
 import SlashMenu, { slashSuggestionKey, type SlashMenuHandle } from "./SlashMenu";
 import { resolveSlashItems, sliceSlashRange, type SlashItem } from "./slashItems";
 import {
@@ -218,6 +219,11 @@ export default function TailInput({
   // 但资源回收必须撑到 onSend 结算，否则飞行期第 2 次变更就会 revoke 快照里待重试图片的 blob URL。
   const sendFlightRef = useRef<string | null>(null);
 
+  // 召回游标是实例态（重挂即重置，切回 Thread 从最新一条重新开始）：
+  // recallIdx -1 = 未召回，0 = 最新一条，越大越旧；recalling 挡住装回引发的 onUpdate 清零。
+  const recallIdxRef = useRef(-1);
+  const recallingRef = useRef(false);
+
   // 图片本地上传资源（原文件供重试 + 预览 URL）按 pid 存全局 tailDrafts（带所属 thread），
   // 切 Thread 不释放，草稿才能连图片一起装回来。
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
@@ -379,6 +385,14 @@ export default function TailInput({
     if (blocks.length === 0) return;
     // 乐观清空：按键即清编辑器，一闪窗口直接消掉；后端以 onSend 结果为准。
     const tid = threadRef.current;
+    // 历史召回只记文本部分（图片不参与）：在清空前入栈，连发同句由 InputHistory 去重。
+    inputHistory.push(
+      tid,
+      blocks
+        .filter((b) => b.kind === "text")
+        .map((b) => b.text)
+        .join("\n\n"),
+    );
     // 快照复用首次取档 raw（不再二次 getJSON）：raw 已在函数头取到，取档失败走不到这里，
     // 失败恢复快照恒可用；此处无单独 try 是刻意的失败隔离——二次取档失败曾静默丢恢复快照。
     const snapshot = raw;
@@ -491,6 +505,79 @@ export default function TailInput({
           submitRef.current();
           return true;
         }
+        // 历史召回排在 IME 守卫之后，且斜杠菜单打开时直接放行给插件（↑↓/Esc 归菜单导航）；
+        // 这里只处理无修饰键、非发送中的 ↑↓/Esc，组词期已由首行守卫交还输入法。
+        if (slashSuggestionKey.getState(view.state)?.active) return false;
+        if (!event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !sendingRef.current) {
+          const loadRecall = (doc: Doc): boolean => {
+            const ed = editorRef.current;
+            if (!ed || ed.isDestroyed) return false;
+            // recalling 挡住 setContent 引发的 onUpdate 清零：装回本身不算手动编辑。
+            recallingRef.current = true;
+            ed.commands.setContent(doc as unknown as Content);
+            ed.commands.focus("end");
+            recallingRef.current = false;
+            return true;
+          };
+          // 召回按「逻辑行」判据而非「文档首尾」：召回多行文本后最常见的动作就是在行内上下移动改字，
+          // 若进入召回态就无条件劫持 ↑↓，改中间几行都做不到（shell 式取舍不适用于多行输入框）。
+          // 单行条目没有 hardBreak/换行，末尾仍是首/末行，故连按逐条翻不受影响。
+          // depth 0 是块间位置（NodeSelection/GapCursor），before/after 会抛 RangeError，先排除。
+          const sel = view.state.selection;
+          const $from = sel.$from;
+          const parent = $from.parent;
+          const atBlockEdge = sel.empty && $from.depth > 0;
+          // 段落内的 hardBreak 与代码块内的 \n 都通过 leafText 还原成 "\n" 后判定。
+          const onFirstLine = atBlockEdge && $from.before($from.depth) === 0 && !parent.textBetween(0, $from.parentOffset, "\n", "\n").includes("\n");
+          const onLastLine =
+            atBlockEdge &&
+            $from.after($from.depth) === view.state.doc.content.size &&
+            !parent.textBetween($from.parentOffset, parent.content.size, "\n", "\n").includes("\n");
+          // 文档里有图片时禁止召回：整档替换会触发 onUpdate 的 gc 回收未发送图片的 blob URL，
+          // 本地 File 也一并销毁，⌘Z 回来的只是死链。
+          const hasImage = () => {
+            let found = false;
+            view.state.doc.descendants((n) => {
+              if (n.type.name === "image") {
+                found = true;
+                return false;
+              }
+              return !found;
+            });
+            return found;
+          };
+          if (event.key === "ArrowUp") {
+            if (!view.state.selection.empty || !onFirstLine || hasImage()) return false;
+            const list = inputHistory.list(threadRef.current);
+            const next = recallIdxRef.current + 1;
+            // 越界放行默认行为（光标正常上移），已到最旧一条时不再吞键。
+            if (next >= list.length) return false;
+            const text = list[list.length - 1 - next];
+            if (text === undefined) return false;
+            // 索引等装回成功后再写：装回失败不消耗位置。
+            if (!loadRecall(textToDoc(text))) return false;
+            recallIdxRef.current = next;
+            event.preventDefault();
+            return true;
+          }
+          if (event.key === "ArrowDown") {
+            if (!view.state.selection.empty || !onLastLine || recallIdxRef.current < 0 || hasImage()) return false;
+            const list = inputHistory.list(threadRef.current);
+            const next = recallIdxRef.current - 1;
+            const text = next < 0 ? null : list[list.length - 1 - next];
+            if (next >= 0 && text === undefined) return false;
+            if (!loadRecall(text === null ? { type: "doc", content: [{ type: "paragraph" }] } : textToDoc(text))) return false;
+            recallIdxRef.current = next;
+            event.preventDefault();
+            return true;
+          }
+          if (event.key === "Escape") {
+            if (recallIdxRef.current < 0) return false;
+            recallIdxRef.current = -1;
+            event.preventDefault();
+            return true;
+          }
+        }
         // 斜杠导航（↑↓/Enter/Tab/→/Esc）由建议插件的 render().onKeyDown 转发给 SlashMenu，
         // 本守卫只保 IME 与 Cmd/Ctrl+Enter 发送两条硬口径（插件侧另有组词/修饰键守卫呼应）。
         return false;
@@ -591,6 +678,8 @@ export default function TailInput({
   useEffect(() => {
     if (!editor) return;
     const onUpdate = () => {
+      // 手动编辑即退出召回；装回历史时 recalling 为 true，本行不触发清零。
+      if (!recallingRef.current) recallIdxRef.current = -1;
       const live = new Set<number>();
       editor.state.doc.descendants((node) => {
         if (node.type.name === "image" && typeof node.attrs.pid === "number") live.add(node.attrs.pid as number);
