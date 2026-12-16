@@ -365,6 +365,11 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* 定位由 @tiptap/suggestion 的 mount()+floating-ui 接管（left/top 内联写入此元素），
  * 本规则只给尺寸钳制；pointer-events:none 让空隙不挡正文点击，菜单自身再开 auto。 */
 .slash-popover { position: absolute; z-index: 20; min-width: 240px; max-width: 420px; pointer-events: none; }
+/* 选区引用浮条：fixed 由 SelectionQuote 按选区矩形算 left/top（上方放不下翻下方、钳入视口）；z-index 与 .slash-popover 同档 20，钮高 40px 满足触控目标。 */
+.sel-quote-bar { position: fixed; z-index: 20; padding: 4px; background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); box-shadow: var(--tree-shadow-md); }
+.sel-quote-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 7px var(--tree-space-3); background: var(--tree-accent-soft-bg); border: 1px solid transparent; border-radius: var(--tree-radius-sm); color: var(--tree-accent); font-size: var(--tree-font-sm); line-height: 1.5; cursor: pointer; white-space: nowrap; touch-action: manipulation; }
+.sel-quote-btn:hover { background: var(--tree-accent-press-bg); }
+.sel-quote-btn:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 2px; }
 .slash-hover-tip { position: absolute; left: 0; bottom: 100%; margin-bottom: 4px; max-width: 100%; background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-1) var(--tree-space-2); font-size: var(--tree-font-xs); line-height: 1.5; color: var(--tree-text-primary); white-space: normal; word-break: break-word; pointer-events: none; }
 /* 菜单被 flip 到光标下方时悬停条改挂菜单下沿：否则它压住正在输入的 /… 那一行。 */
 .slash-popover[data-placement^="bottom"] .slash-hover-tip { top: 100%; bottom: auto; margin-bottom: 0; margin-top: 4px; }

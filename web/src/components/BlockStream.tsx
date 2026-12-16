@@ -10,6 +10,7 @@ import { buildMsgNavItems } from "../utils/msgNav";
 import { SegView } from "./SegView";
 import { TreeGrove } from "./TreeCursor";
 import TailInput from "./TailInput";
+import SelectionQuote from "./SelectionQuote";
 import LiveMarkdown from "./LiveMarkdown";
 import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
 import { Icon } from "./icons";
@@ -358,6 +359,8 @@ export default function BlockStream({
         <TailInput key={tailKey(thread.id)} threadId={thread.id} sending={sending} running={thread.status === "running"} onSend={onSend} initialDraft={thread.draft} autoFocus={autoFocusThread} onAutoFocused={onAutoFocused} />
       </div>
       <MessageNav items={navItems} activeId={activeId} onJump={handleJump} />
+      {/* 选区引用浮条：只认本流区（wrapRef）内的选区，尾输入内的选区由浮条自身排除。 */}
+      <SelectionQuote threadId={thread.id} containerRef={wrapRef} />
     </div>
   );
 }

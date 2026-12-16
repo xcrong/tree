@@ -268,6 +268,20 @@ function revoke(url: string): void {
   }
 }
 
+// 「在已有 doc 后面追加一段文本」的节点拼装唯一口径（纯函数）：
+// 已有实质内容（hasBlocks）先塞一个空段落隔开，再追加 textParagraph 的段落；
+// 无草稿/无实质内容不塞分隔——空草稿在 store 里本就不存在（save 删空档），
+// 若沿用其 content 只会平白多出一只空段，与 appendText 落盘形态不一致。
+// prev.content 只浅拷数组、不改原节点；store 落盘与编辑器尾部插入（取新增尾巴节点）共用这一份规则。
+export function appendTextNodes(prev: Doc | undefined, text: string): Doc {
+  const content: DocNode[] = prev?.content ? [...prev.content] : [];
+  if (content.length > 0 && hasBlocks({ type: "doc", content })) {
+    content.push({ type: "paragraph", content: [] });
+  }
+  content.push(textParagraph(text));
+  return { type: "doc", content };
+}
+
 export class TailDraftStore {
   private docs = new Map<string, Doc>();
   private res = new Map<number, DraftRes>();
@@ -282,17 +296,11 @@ export class TailDraftStore {
     return this.docs.get(threadId);
   }
 
-  // 把外部文本（如终端选中）追加进该 Thread 草稿并回该份文档（供调用方落盘）：
-  // 已有实质内容先空一段隔开，追加段恒为一个段落节点。
+  // 把外部文本（如终端选中、选区引用）追加进该 Thread 草稿并回该份文档（供调用方落盘），
+  // 节点拼装统一走 appendTextNodes（已挂载编辑器的尾部追加复用同一口径，勿在此另写一份分隔规则）。
   // 追加恒在末尾：可编辑的只有尾块草稿，提交即封存成历史、不可更改——任何插入只能进尾部，绝不回写已提交的历史块。
   appendText(threadId: string, text: string): Doc {
-    const prev = this.load(threadId);
-    const content: DocNode[] = prev?.content ? [...prev.content] : [];
-    if (content.length > 0 && hasBlocks({ type: "doc", content })) {
-      content.push({ type: "paragraph", content: [] });
-    }
-    content.push(textParagraph(text));
-    const doc: Doc = { type: "doc", content };
+    const doc = appendTextNodes(this.load(threadId), text);
     this.save(threadId, doc);
     return doc;
   }

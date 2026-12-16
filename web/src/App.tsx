@@ -2,7 +2,8 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type
 import Sidebar, { clampSidebarWidth } from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
 import MainTabs from "./components/MainTabs";
-import { persistThreadDraft, tailDrafts, terminalMessageText } from "./components/tailDrafts";
+import { terminalMessageText } from "./components/tailDrafts";
+import { insertIntoThread } from "./components/tailInsert";
 import StatusBar from "./components/StatusBar";
 import type { Branch, DefaultsInfo, ProviderInfo, StatusInfo, Thread } from "./types";
 import {
@@ -763,15 +764,16 @@ export default function App() {
     [selected, sending, stopping, setLiveMap, activeBranch, handleCreate],
   );
 
-  // 终端选中 -> Thread：插入 = 进该 Thread 的编辑器草稿（内存+后端各存一份）并切过去，留空给用户加指令；
+  // 终端选中 -> Thread：插入 = 进该 Thread 的编辑器草稿并切过去，留空给用户加指令；
+  // 走 insertIntoThread 统一通道：TailInput 已挂载（右侧面板插入时）只 dispatch 进编辑器、由其 onUpdate 落盘，
+  // 未挂载（终端 Tab 下流区已卸载）回落 store + 落盘、切过去重挂载时从 store 装回——两路互斥才不会重复追加。
   // 直接发送走同一 handleSend（空闲 prompt、跑中 steer），正忙发不出去时回落到插入，选中文本绝不丢。
   const handleInsertTerminalText = useCallback(
     (raw: string) => {
       if (!selectedThreadId) return;
       const message = terminalMessageText(raw);
       if (message === "") return;
-      const doc = tailDrafts.appendText(selectedThreadId, message);
-      void persistThreadDraft(selectedThreadId, doc);
+      insertIntoThread(selectedThreadId, message);
       setTabsByThread((prev) => activateTab(prev, selectedThreadId, "thread"));
     },
     [selectedThreadId],

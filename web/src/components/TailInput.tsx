@@ -8,7 +8,8 @@ import { NodeSelection, Selection, TextSelection } from "@tiptap/pm/state";
 import { attachmentUrl, listCommands, uploadAttachment, type PromptBlock } from "../api/client";
 import type { CommandInfo } from "../types";
 import { log } from "../log";
-import { blockToPromptText, hasBlocks, persistThreadDraft, sanitizeDocMarks, tailDrafts, type Doc } from "./tailDrafts";
+import { appendTextNodes, blockToPromptText, hasBlocks, persistThreadDraft, sanitizeDocMarks, tailDrafts, type Doc } from "./tailDrafts";
+import { registerTailInsert } from "./tailInsert";
 import { normalizePasteText, shouldFencePaste } from "./pasteFence";
 import { inputHistory, textToDoc } from "./inputHistory";
 import SlashMenu, { slashSuggestionKey, type SlashMenuHandle } from "./SlashMenu";
@@ -672,6 +673,45 @@ export default function TailInput({
   useEffect(() => {
     editorRef.current = editor;
   }, [editor]);
+
+  // 外部文本的已挂载插入口（选区引用 / 终端插入在 Thread 视图时）：只做尾部追加事务，
+  // onUpdate 会自己持久化草稿，故这里不写 store（两路互斥防重，见 tailInsert.ts 文件头）。
+  // 整档 setContent/swapDoc 会清 undo 历史并把光标打回开头，所以只插入 appendTextNodes
+  // 新增的尾巴节点；无实质内容时 store 侧 load 本就按空档回 undefined（save 删空档），
+  // 故 prev 按 undefined 算、整段替换那几只空块，落盘形态与 appendText 逐字一致。
+  // 退订在清理里：卸载/换 thread 后不再把文本插进别的 thread 的编辑器（threadRef 守卫同理）。
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const tid = threadId;
+    return registerTailInsert(tid, (text) => {
+      const ed = editorRef.current;
+      if (!ed || ed.isDestroyed || text === "" || threadRef.current !== tid) return false;
+      try {
+        const cur = ed.getJSON() as unknown as Doc;
+        const curContent = Array.isArray(cur.content) ? cur.content : [];
+        const substantive = hasBlocks(cur);
+        const next = appendTextNodes(substantive ? cur : undefined, text);
+        const added = substantive ? (next.content ?? []).slice(curContent.length) : (next.content ?? []);
+        if (added.length === 0) return false;
+        const nodes = added.map((n) => ed.schema.nodeFromJSON(n));
+        const tr = ed.view.state.tr;
+        if (substantive) tr.insert(ed.view.state.doc.content.size, nodes);
+        else tr.replaceWith(0, ed.view.state.doc.content.size, nodes);
+        tr.scrollIntoView();
+        ed.view.dispatch(tr);
+      } catch (e) {
+        log.warn("input.external_insert_failed", "外部文本插入编辑器失败，回落草稿存储 thread=" + tid, e);
+        return false;
+      }
+      // 已 dispatch 的插入不回滚：focus 失败只留日志，绝不能让调用方回落 store 再追加一份。
+      try {
+        ed.commands.focus("end");
+      } catch (e) {
+        log.warn("input.external_insert_focus_failed", "外部文本插入后聚焦失败（文本已入编辑器）thread=" + tid, e);
+      }
+      return true;
+    });
+  }, [editor, threadId]);
 
   // 移动端新建后聚焦：编辑器就绪即把光标放到末尾，聚焦完回调消费防重抢。
   useEffect(() => {

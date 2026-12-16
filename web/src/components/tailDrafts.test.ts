@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { ApiError } from "../api/client";
-import { TailDraftStore, blockToPromptText, codeBlockText, createSequencedSaver, hasBlocks, isThreadGoneError, paragraphText, sanitizeCodeBlockMarks, sanitizeDocMarks, sanitizeParagraphMarks, toPersistableDoc, type Doc, type DocNode } from "./tailDrafts";
+import { TailDraftStore, appendTextNodes, blockToPromptText, codeBlockText, createSequencedSaver, hasBlocks, isThreadGoneError, paragraphText, sanitizeCodeBlockMarks, sanitizeDocMarks, sanitizeParagraphMarks, toPersistableDoc, type Doc, type DocNode } from "./tailDrafts";
 import { sanitizeLoadedDraft } from "./tailInputParts";
 
 function textDoc(text: string): Doc {
@@ -347,6 +347,63 @@ describe("codeBlock 序列化与草稿链路", () => {
     expect(out?.content?.[0]?.attrs).toEqual({ language: "text" });
     expect(out?.content?.[0]?.content).toEqual([{ type: "text", text: "第一行\n第二行" }]);
     expect(sanitizeLoadedDraft({ type: "doc", content: [codeBlock([t("  ")])] }, "th_1")).toBeUndefined();
+  });
+});
+
+describe("appendTextNodes 分隔规则（与 appendText 旧行为逐字一致，回归）", () => {
+  const para = (...content: DocNode[]): DocNode => ({ type: "paragraph", content });
+  const t = (text: string): DocNode => ({ type: "text", text });
+  const textsOf = (d: Doc): string[] => (d.content ?? []).map((n) => blockToPromptText(n));
+
+  test("无草稿：只追加一个段落，多行经 hardBreak 成一段", () => {
+    expect(appendTextNodes(undefined, "甲\n乙")).toEqual({
+      type: "doc",
+      content: [para(t("甲"), { type: "hardBreak" }, t("乙"))],
+    });
+    // prev 存在但无 content 数组同口径
+    expect(appendTextNodes({ type: "doc" }, "甲")).toEqual({ type: "doc", content: [para(t("甲"))] });
+  });
+
+  test("已有实质段落：空段分隔 + 新段；与 store.appendText 结果逐字一致", () => {
+    const prev = textDoc("已有");
+    const expected: Doc = { type: "doc", content: [para(t("已有")), para(), para(t("追加"))] };
+    expect(appendTextNodes(prev, "追加")).toEqual(expected);
+    const s = new TailDraftStore();
+    s.save("th_1", prev);
+    expect(s.appendText("th_1", "追加")).toEqual(expected);
+    expect(appendTextNodes(prev, "追加")).toEqual(s.load("th_1"));
+  });
+
+  test("末尾已是代码块：空段分隔 + 新段，可序列化文本逐块对上", () => {
+    const prev: Doc = {
+      type: "doc",
+      content: [para(t("前")), { type: "codeBlock", content: [t("log 一行")] }],
+    };
+    const out = appendTextNodes(prev, "引用");
+    expect(out.content?.map((n) => n.type)).toEqual(["paragraph", "codeBlock", "paragraph", "paragraph"]);
+    expect(textsOf(out)).toEqual(["前", "```\nlog 一行\n```", "", "引用"]);
+    const s = new TailDraftStore();
+    s.save("th_1", prev);
+    expect(s.appendText("th_1", "引用")).toEqual(out);
+  });
+
+  test("无实质内容（只有空段）：不塞分隔段，沿用其 content 只追加一段", () => {
+    const prev: Doc = { type: "doc", content: [para()] };
+    expect(appendTextNodes(prev, "新")).toEqual({ type: "doc", content: [para(), para(t("新"))] });
+    // store 层更进一步：空草稿在 save 时即被删，load 回 undefined，appendText 只剩新段一段
+    // ——这正是已挂载编辑器对空档传 undefined 给 appendTextNodes 的依据，两口径在此对齐。
+    const s = new TailDraftStore();
+    s.save("th_1", prev);
+    expect(s.load("th_1")).toBeUndefined();
+    expect(s.appendText("th_1", "新")).toEqual(appendTextNodes(undefined, "新"));
+  });
+
+  test("不改传入的 prev（新数组、原 content 长度不变）", () => {
+    const prev = textDoc("已有");
+    const out = appendTextNodes(prev, "追加");
+    expect(out.content).not.toBe(prev.content);
+    expect(prev.content).toHaveLength(1);
+    expect(textsOf(prev)).toEqual(["已有"]);
   });
 });
 
