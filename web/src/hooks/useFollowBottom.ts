@@ -4,6 +4,11 @@ export const FOLLOW_GAP = 160;
 export const RESUME_GAP = 80;
 export const BOTTOM_GAP = FOLLOW_GAP;
 
+// 回到底部按钮显隐与跟随恢复共用 FOLLOW_GAP：按钮出现区与「贴底」定义同源，不另立阈值。
+export function shouldShowBackToBottom(gap: number): boolean {
+  return gap > FOLLOW_GAP;
+}
+
 export type FollowEvent =
   | { type: "scrollUp" }
   | { type: "wheelUp" }

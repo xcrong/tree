@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { BOTTOM_GAP, FOLLOW_GAP, RESUME_GAP, nextFollowing } from "./useFollowBottom";
+import { BOTTOM_GAP, FOLLOW_GAP, RESUME_GAP, nextFollowing, shouldShowBackToBottom } from "./useFollowBottom";
 
 // 跟随状态机口径：迟滞双阈值——上滚立即松手，距底 80 内才恢复，中间带保持原状。
 describe("nextFollowing", () => {
@@ -30,6 +30,15 @@ describe("nextFollowing", () => {
   test("gap>160 保持 prev", () => {
     expect(nextFollowing(true, { type: "gap", gap: FOLLOW_GAP + 1 })).toBe(true);
     expect(nextFollowing(false, { type: "gap", gap: FOLLOW_GAP + 1 })).toBe(false);
+  });
+});
+
+describe("shouldShowBackToBottom", () => {
+  test("边界：gap 正好 FOLLOW_GAP 不显示，超出 1px 即显示", () => {
+    expect(shouldShowBackToBottom(FOLLOW_GAP)).toBe(false);
+    expect(shouldShowBackToBottom(FOLLOW_GAP + 1)).toBe(true);
+    expect(shouldShowBackToBottom(0)).toBe(false);
+    expect(shouldShowBackToBottom(-12)).toBe(false);
   });
 });
 

@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Message, Thread } from "../types";
 import { type PromptBlock } from "../api/client";
 import MessageNav from "./MessageNav";
-import { FOLLOW_GAP, isScrollRestoring, useFollowBottom } from "../hooks/useFollowBottom";
+import { FOLLOW_GAP, isScrollRestoring, shouldShowBackToBottom, useFollowBottom } from "../hooks/useFollowBottom";
 import { shouldShowLive } from "../utils/visible";
 import { liveKey, segKey, tailKey } from "../utils/streamKeys";
 import { splitSegs } from "../utils/segSplit";
@@ -212,6 +212,11 @@ export default function BlockStream({
   );
   const prevCountRef = useRef(0);
 
+  // 回到底部钮显隐：followingRef 是 ref 变化不促渲染，故自持一份带 thread 快照的态
+  //（切 Thread 渲染期派生为 false，不残留上一 Thread 的显示）。
+  const [backSnap, setBackSnap] = useState<{ tid: string; show: boolean }>({ tid: "", show: false });
+  const showBackToBottom = backSnap.tid === (thread?.id ?? "") && backSnap.show;
+
   // 右侧目录：只收真用户发言段（见 utils/msgNav），SubThread done 回调造成的段不进目录。
   // 只依赖 messages 引用：标题/状态/用量变化不再重建目录，且切 thread 时 messages 本就
   // 换引用，不必再列 thread.id（exhaustive-deps）。
@@ -229,6 +234,39 @@ export default function BlockStream({
     prevCountRef.current = navItems.length;
     followingRef.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [thread?.id]);
+
+  // 回到底部钮按 gap 重算（阈值与跟随共用 shouldShowBackToBottom）：rAF 节流滚动回调；
+  // 另观察流内容与滚动视口尺寸，切 Thread/流式新段/改窗都会改 gap，不重算会残留上一态。
+  useEffect(() => {
+    const tid = thread?.id ?? "";
+    const scroller = wrapRef.current?.closest(".scroll") as HTMLElement | null;
+    const content = wrapRef.current;
+    if (!scroller || !content || !tid) return;
+    let raf = 0;
+    const measure = () => {
+      const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+      const show = shouldShowBackToBottom(gap);
+      setBackSnap((prev) => (prev.tid === tid && prev.show === show ? prev : { tid, show }));
+    };
+    const schedule = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        measure();
+      });
+    };
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+    ro?.observe(scroller);
+    ro?.observe(content);
+    scroller.addEventListener("scroll", schedule, { passive: true });
+    // 挂载/切 Thread 的初次量测也走 rAF：effect 体内不直接 setState（set-state-in-effect）。
+    schedule();
+    return () => {
+      scroller.removeEventListener("scroll", schedule);
+      ro?.disconnect();
+      if (raf) cancelAnimationFrame(raf);
+    };
   }, [thread?.id]);
 
   // 新 user 段进来（items 变长）且贴底时自动跟到新段，否则不抢滚。贴底双闸：following 状态机
@@ -294,6 +332,18 @@ export default function BlockStream({
     [thread?.id],
   );
 
+  const handleBackToBottom = useCallback(() => {
+    const scroller = wrapRef.current?.closest(".scroll") as HTMLElement | null;
+    if (!scroller) return;
+    // 光滚回去不够：恢复跟随态，否则新消息仍被 following=false 挡在自动跟随之外。
+    followingRef.current = true;
+    // reduced-motion 下不滑：直接跳到底（与 handleJump 同口径）。
+    const behavior: ScrollBehavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "auto"
+      : "smooth";
+    scroller.scrollTo({ top: scroller.scrollHeight, behavior });
+  }, [followingRef]);
+
   if (!thread) return <div className="stream-empty">左侧选择一个 Thread 查看块流</div>;
 
   // 流式尾块挂载门控收敛到 utils/visible.shouldShowLive（唯一口径）：
@@ -358,6 +408,22 @@ export default function BlockStream({
         {/* 后端草稿兜底刷新/重启：key 跟 thread 走，切 Thread 重挂装内存或后端草稿。 */}
         <TailInput key={tailKey(thread.id)} threadId={thread.id} sending={sending} running={thread.status === "running"} onSend={onSend} initialDraft={thread.draft} autoFocus={autoFocusThread} onAutoFocused={onAutoFocused} />
       </div>
+      {/* 回到底部钮：零高 sticky dock 贴 .scroll 视口底右（随主区列宽/底栏自动让位，
+          不占滚动高度故不改 gap 口径）；贴底时按 gap 卸载，不留在 Tab 序里。 */}
+      {showBackToBottom && (
+        <div className="back-to-bottom-dock">
+          <button
+            type="button"
+            className="back-to-bottom"
+            aria-label="回到最新消息"
+            title="回到底部并恢复自动跟随新消息"
+            onClick={handleBackToBottom}
+          >
+            <Icon name="arrow-down" size={16} />
+            回到底部
+          </button>
+        </div>
+      )}
       <MessageNav items={navItems} activeId={activeId} onJump={handleJump} />
       {/* 选区引用浮条：只认本流区（wrapRef）内的选区，尾输入内的选区由浮条自身排除。 */}
       <SelectionQuote threadId={thread.id} containerRef={wrapRef} />

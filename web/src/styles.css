@@ -892,6 +892,16 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
   .app .msg-nav { right: calc(var(--panel-track, 0px) + 10px); }
 }
 
+/* 回到底部：零高 sticky dock 钉在 .scroll 视口底右（随主区列宽/底栏让位，不占滚动高度故不改 gap 口径）。
+   垂直避开居中的 .msg-nav，底部余量盖住底栏与安全区。
+   已知窄带：触屏下 gap 落在 ~260–320px 时本钮与 .tail-send-row 的发送钮同位重叠（点它先回底、再点才发；
+   药丸随 gap 收敛立刻消失，数据无损），暂不做避让——两钮都只在各自阈值内出现，叠带很窄。 */
+.back-to-bottom-dock { position: sticky; bottom: 0; z-index: 20; display: flex; justify-content: flex-end; align-items: flex-end; height: 0; pointer-events: none; }
+.back-to-bottom { pointer-events: auto; display: inline-flex; align-items: center; gap: var(--tree-space-1); margin-bottom: var(--tree-space-3); min-width: 40px; min-height: 40px; padding: 0 var(--tree-space-3); font: inherit; font-size: var(--tree-font-xs); line-height: 1.4; color: var(--tree-text-primary); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: 999px; box-shadow: var(--tree-shadow-md); cursor: pointer; }
+.back-to-bottom:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); color: var(--tree-accent); }
+.back-to-bottom:active { background: var(--tree-accent-press-bg); }
+.back-to-bottom:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 2px; }
+
 /* ---- 移动端（<=768px）：单列主区 + 侧栏抽屉，不复刻桌面网格 ---- */
 /* 顶部栏与遮罩只在移动端出现（桌面 display:none 不渲染视觉占位）；桌面布局规则保持原样。 */
 .mobile-topbar { display: none; }
