@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Message, Thread } from "../types";
 import { type PromptBlock } from "../api/client";
 import MessageNav from "./MessageNav";
-import { FOLLOW_GAP, useFollowBottom } from "../hooks/useFollowBottom";
+import { FOLLOW_GAP, isScrollRestoring, useFollowBottom } from "../hooks/useFollowBottom";
 import { shouldShowLive } from "../utils/visible";
 import { liveKey, segKey, tailKey } from "../utils/streamKeys";
 import { splitSegs } from "../utils/segSplit";
@@ -235,11 +235,13 @@ export default function BlockStream({
   // 缺任一闸都会把刚翻上/恢复位的用户拽到底。
   useEffect(() => {
     if (navItems.length > prevCountRef.current) {
-      const scroller = wrapRef.current?.closest(".scroll");
-      const gap = scroller ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight : 0;
-      if (followingRef.current && gap <= FOLLOW_GAP) {
-        const last = navItems[navItems.length - 1];
-        document.getElementById(last.id)?.scrollIntoView({ block: "start" });
+      if (!isScrollRestoring()) {
+        const scroller = wrapRef.current?.closest(".scroll");
+        const gap = scroller ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight : 0;
+        if (followingRef.current && gap <= FOLLOW_GAP) {
+          const last = navItems[navItems.length - 1];
+          document.getElementById(last.id)?.scrollIntoView({ block: "start" });
+        }
       }
     }
     prevCountRef.current = navItems.length;

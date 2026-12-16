@@ -3,7 +3,7 @@ import { TreeGrove } from "./TreeCursor";
 import GroveMotto from "./GroveMotto";
 import { MemoMarkdown } from "./markdownParts";
 import { hasVisibleContent } from "../utils/visible";
-import { FOLLOW_GAP, useFollowBottom } from "../hooks/useFollowBottom";
+import { FOLLOW_GAP, isScrollRestoring, useFollowBottom } from "../hooks/useFollowBottom";
 import type { LiveBuf } from "../hooks/liveBuf";
 
 // 流式 markdown 预览补齐：只补渲染用串，不动原始累积串。
@@ -118,6 +118,7 @@ function LiveMarkdownInner({ live }: { live: LiveBuf }) {
   // 直接顶 scroller 到底，不用 scrollIntoView（后者受 scroll-margin-bottom:40vh 影响会抖）。
   useLayoutEffect(() => {
     if (!followingRef.current) return;
+    if (isScrollRestoring()) return;
     const el = ref.current;
     if (!el) return;
     const scroller = el.closest(".scroll");

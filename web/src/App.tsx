@@ -136,7 +136,9 @@ export default function App() {
   // 切 Thread 补拉飞行态：getThread 在途的目标 tid（""=不在拉），底部加载动画据此显隐；
   // seq 闸防快速连切时旧请求回来把新请求的指示提前熄掉。
   const [switchingThreadId, setSwitchingThreadId] = useState("");
+  const [switchRetrySeq, setSwitchRetrySeq] = useState(0);
   const switchingSeqRef = useRef(0);
+  const switchRetryRef = useRef(new Map<string, number>());
   // messages 驻留 LRU：MRU 在前、上限 3；threads 长期只存摘要，选中+最近 3 个才常驻全量。
   const recentRef = useRef<string[]>([]);
   // 选中补拉在飞集合：同一 id 已在飞时 effect 重跑不再双发（不同 id 可并行，seq 只管指示灯）。
@@ -260,8 +262,11 @@ export default function App() {
     getThread(selectedThreadId)
       .then((full) => {
         inFlightRef.current.delete(selectedThreadId);
+        switchRetryRef.current.delete(selectedThreadId);
         touchRecent(selectedThreadId);
-        setThreads((prev) => applyResidentLimit(replaceThread(prev, full), residentKeepIds()));
+        const keep = residentKeepIds();
+        keep.add(full.id);
+        setThreads((prev) => applyResidentLimit(replaceThread(prev, full), keep));
         if (full.status !== "running") clearLiveFor(selectedThreadId);
         settle();
       })
@@ -269,13 +274,24 @@ export default function App() {
         inFlightRef.current.delete(selectedThreadId);
         settle();
         log.warn("app.select_refetch_failed", `选中补拉全量失败，保留摘要态 id=${selectedThreadId}（下次切入再试）`, err);
+        const id = selectedThreadId;
+        const n = (switchRetryRef.current.get(id) ?? 0) + 1;
+        switchRetryRef.current.set(id, n);
+        if (n <= 2) {
+          window.setTimeout(() => {
+            if (selectedRef.current !== id) return;
+            if (threadsRef.current.find((t) => t.id === id)?.messages !== undefined) return;
+            setSwitchRetrySeq((s) => s + 1);
+          }, 2000);
+        }
       });
-  }, [selectedThreadId, threads.length, touchRecent, residentKeepIds, clearLiveFor]);
+  }, [selectedThreadId, threads.length, switchRetrySeq, touchRecent, residentKeepIds, clearLiveFor]);
 
-  // 阅读位置记忆：ref 指 .scroll（唯一纵向滚动容器），按Thread 恢复刷新前的阅读位置；
-  // 只在 Thread Tab 在场时接线——切去终端/改动 Tab 时 .scroll 卸载，切回须重跑恢复（见 scrollSlot）。
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  useScrollMemory(scrollRef, selectedThreadId, activeTab === "thread");
+  const scrollRevision = selectedThreadId
+    ? `${threads.find((t) => t.id === selectedThreadId)?.messages?.length ?? -1}:${threads.find((t) => t.id === selectedThreadId)?.status ?? ""}`
+    : "none";
+  useScrollMemory(scrollRef, selectedThreadId, activeTab === "thread", scrollRevision);
 
   const { gitStatus, ctxInfo, gitBusy, gitNotice, handleGitAction } = useGitContextPolling({
     online,
