@@ -4,6 +4,8 @@
  */
 
 * { box-sizing: border-box; }
+/* 读屏专用说明（尾输入块的 aria-describedby 指向它）：视觉隐藏但留在无障碍树里，不占布局。 */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 html, body, #root { height: 100%; }
 body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-primary); background: var(--tree-bg-base); }
 
@@ -303,7 +305,11 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .tail-image-mask { position: absolute; inset: auto 0 0 0; font-size: var(--tree-font-2xs); text-align: center; padding: 2px 0; background: var(--tree-mask); color: var(--tree-bg-panel); }
 .tail-image-actions { position: absolute; inset: auto 0 0 0; display: flex; gap: var(--tree-space-1); justify-content: center; padding: var(--tree-space-1); background: var(--tree-mask); }
 .tail-image-remove { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--tree-border); background: var(--tree-bg-panel); cursor: pointer; font-size: var(--tree-font-xs); line-height: 1; padding: 0; }
-.tail-image-zoom { right: 26px; cursor: zoom-in; }
+/* 图片角标钮的触控热区：视觉仍是 20px 圆，::after 把可点区撑到 32×32（inset 已扣掉 1px 边框与 padding box 偏移）。
+   刻意不对称（左/下溢 10px、右/上溢 2px）：对称 -7px 会越出 .tail-image-block 的 overflow:hidden 被裁成 28×28。 */
+.tail-image-remove::after { content: ""; position: absolute; inset: -3px -3px -11px -11px; }
+/* zoom 右移 8px 给上面两块 32px 热区让位，否则两块（中心距 24px）必然重叠、点放大左半边会删图。 */
+.tail-image-zoom { right: 34px; cursor: zoom-in; }
 
 /* assistant 正文：react-markdown 排版 */
 .md-body { font-size: var(--tree-font-md); line-height: 1.7; word-break: break-word; }

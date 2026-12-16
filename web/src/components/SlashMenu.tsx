@@ -1,7 +1,8 @@
-import { forwardRef, useImperativeHandle, useState } from "react";
+import { forwardRef, useId, useImperativeHandle, useState } from "react";
 import { PluginKey } from "@tiptap/pm/state";
 import { exitSuggestion, type SuggestionKeyDownProps, type SuggestionProps } from "@tiptap/suggestion";
 import type { SlashItem } from "./slashItems";
+import { menuOptionId, useMenuA11y } from "./tailEditorA11y";
 
 // 斜杠建议的具名 pluginKey：TailInput 构造 Suggestion 时用同一把钥匙，
 // Esc 时 exitSuggestion 才能精确退掉本插件（不用默认 'suggestion' 键防与其它建议插件撞键）。
@@ -31,6 +32,11 @@ const SlashMenu = forwardRef<SlashMenuHandle, SlashMenuProps>(function SlashMenu
   // 越界钳回首项：items 变短时旧索引不合法，直接渲染期判，不用 effect 同步清零。
   const clampedSelected = selected >= items.length ? 0 : selected;
   const hoverItem = hover !== null && hover < items.length ? items[hover] : undefined;
+  // listbox 与 option 的 id 前缀取 React useId()：斜杠 / @ 两套菜单同时挂载也不撞 id。
+  const uid = useId();
+  const listboxId = `${uid}-slash-listbox`;
+  // 开合与高亮项同步到编辑器 DOM 的 combobox 语义：空候选时菜单不渲染 listbox，按收起算。
+  useMenuA11y(props.editor, listboxId, items.length > 0 ? menuOptionId(listboxId, clampedSelected) : null);
 
   // 无 deps 数组：每次渲染都重建 handle，保证 onKeyDown 读到最新 items/command/选中项。
   useImperativeHandle(ref, () => ({
@@ -72,12 +78,15 @@ const SlashMenu = forwardRef<SlashMenuHandle, SlashMenuProps>(function SlashMenu
           {hoverItem.description ? ` — ${hoverItem.description}` : ""}
         </div>
       )}
-      <div className="slash-menu" role="listbox" aria-label="斜杠命令" onMouseLeave={() => setHover(null)}>
+      <div id={listboxId} className="slash-menu" role="listbox" aria-label="斜杠命令" onMouseLeave={() => setHover(null)}>
         {items.map((item, i) => (
           <button
+            id={menuOptionId(listboxId, i)}
             key={`${item.mode}:${item.name}`}
             type="button"
             role="option"
+            // 选项不进 Tab 序：菜单内导航只走 ↑↓，Tab 不该逐项穿行（Tab 键本身语义不动，仍由 onKeyDown 选中当前项）。
+            tabIndex={-1}
             aria-selected={i === clampedSelected}
             className={`slash-item${i === clampedSelected ? " is-active" : ""}`}
             onMouseDown={(e) => e.preventDefault()}

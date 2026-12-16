@@ -143,7 +143,8 @@ function TailImageView(props: NodeViewProps) {
             className="tail-image-remove"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => deleteNode()}
-            title="删除"
+            title="移除图片"
+            aria-label="移除图片"
           >
             <Icon name="close" size={11} />
           </button>

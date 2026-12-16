@@ -6,12 +6,15 @@ import { moveSelectedImage } from "./imageMove";
 import { slashSuggestionKey } from "./SlashMenu";
 import { fileSuggestionKey } from "./FileMenu";
 import { collectImageFiles, type TailEditor } from "./tailInputParts";
+import { editorComboboxAttrs } from "./tailEditorA11y";
 import type { Doc } from "./tailDrafts";
 
 // 尾部输入块的编辑器回调组（DOM attributes / 键盘 / 粘贴 / 拖拽）：与宿主组件同属尾输入块，
 // 独立成文件只为让 TailInput.tsx 守住单文件行数红线（宿主还背着草稿节流/发送/斜杠面板状态）。
 // 传 getter 而非 ref 对象：读值都发生在编辑器回调里（commit 之后），构造期不碰 ref。
 export function createTailEditorProps(deps: {
+  // aria-describedby 指的视觉隐藏说明节点 id（由 TailInput 的 useId 生成，跟着组件实例走）。
+  helpId: string;
   onSubmit: () => void;
   isSending: () => boolean;
   getEditor: () => TailEditor | null;
@@ -22,7 +25,9 @@ export function createTailEditorProps(deps: {
   addFiles: (files: File[]) => void;
 }): EditorOptions["editorProps"] {
   return {
-    attributes: { class: "tail-editor", "aria-label": "Thread 编辑器" },
+    // combobox 静态语义（role/aria-autocomplete/aria-haspopup/aria-describedby + expanded 默认值）；
+    // 动态三属性由菜单写 DOM，见 tailEditorA11y。
+    attributes: editorComboboxAttrs(deps.helpId),
     handleKeyDown: (view, event) => {
       // 组词期一律交还输入法：keyCode 229 是 IME 占用键盘的通用标记（Safari/Android 必备），
       // 只判 isComposing 会漏掉部分浏览器的乱序事件（如 Safari 先 compositionend 后 keydown）。

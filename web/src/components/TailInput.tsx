@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Extension } from "@tiptap/core";
 import { EditorContent, ReactRenderer, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
@@ -17,6 +17,7 @@ import { Icon } from "./icons";
 import { resolveSlashItems, sliceSlashRange, type SlashItem } from "./slashItems";
 import { countChars, estimateTokens, formatStats, isOverWarn } from "./textStats";
 import { createTailEditorProps } from "./tailInputEditorProps";
+import { TAIL_EDITOR_HELP } from "./tailEditorA11y";
 import {
   SlashInlineGhost,
   TailImage,
@@ -531,6 +532,9 @@ export default function TailInput({
     submitRef.current = submit;
   }, [submit]);
 
+  // 编辑器无障碍说明节点 id：占位符是 aria-hidden 伪元素，读屏听不到，改由 aria-describedby 关联说明节点。
+  const helpId = useId();
+
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
@@ -574,6 +578,7 @@ export default function TailInput({
     content: "",
     // oxlint-disable-next-line react/refs -- getters 只在编辑器回调里读 ref，构造期不执行，分析器无法证明故定向放行
     editorProps: createTailEditorProps({
+      helpId,
       onSubmit: () => submitRef.current(),
       isSending: () => sendingRef.current,
       getEditor: () => editorRef.current,
@@ -803,6 +808,8 @@ export default function TailInput({
         <div className="tail-editor-slot">
           <EditorContent editor={editor} />
         </div>
+        {/* 视觉隐藏但可读的快捷键说明：占位符是 aria-hidden 伪元素，读屏用户只能靠它知道这几路键位。 */}
+        <p id={helpId} className="sr-only">{TAIL_EDITOR_HELP}</p>
         {NO_HOVER_DEVICE && (
           <div className="tail-send-row">
             {/* mousedown 先 preventDefault：点钮不让编辑器失焦丢选区；submit 本身会清稿并重新聚焦。 */}

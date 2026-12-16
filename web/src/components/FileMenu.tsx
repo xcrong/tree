@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useState } from "react";
+import { forwardRef, useId, useImperativeHandle, useState } from "react";
 import { Extension } from "@tiptap/core";
 import { ReactRenderer } from "@tiptap/react";
 import { PluginKey } from "@tiptap/pm/state";
@@ -6,6 +6,7 @@ import Suggestion, { exitSuggestion, type SuggestionKeyDownProps, type Suggestio
 import { searchWorkspaceFiles } from "../api/client";
 import { log } from "../log";
 import { filterFileItems, toFileItems, type FileItem } from "./fileMention";
+import { menuOptionId, useMenuA11y } from "./tailEditorA11y";
 
 // @ 文件建议的具名 pluginKey：TailInput 构造 Suggestion、历史召回避让与 Esc/选中后
 // exitSuggestion 都用同一把钥匙（不用默认 'suggestion' 键，防与 / 建议插件撞键）。
@@ -34,6 +35,11 @@ const FileMenu = forwardRef<FileMenuHandle, FileMenuProps>(function FileMenu(pro
   // 越界钳回首项：异步结果变短时旧索引不合法。
   const clampedSelected = selected >= items.length ? 0 : selected;
   const hoverItem = hover !== null && hover < items.length ? items[hover] : undefined;
+  // listbox 与 option 的 id 前缀取 React useId()：斜杠 / @ 两套菜单同时挂载也不撞 id。
+  const uid = useId();
+  const listboxId = `${uid}-file-listbox`;
+  // 开合与高亮项同步到编辑器 DOM 的 combobox 语义（与 SlashMenu 同口径）：空候选不渲染 listbox，按收起算。
+  useMenuA11y(props.editor, listboxId, items.length > 0 ? menuOptionId(listboxId, clampedSelected) : null);
 
   // 无 deps 数组：每次渲染都重建 handle，保证 onKeyDown 读到最新 items/command/选中项。
   useImperativeHandle(ref, () => ({
@@ -70,12 +76,15 @@ const FileMenu = forwardRef<FileMenuHandle, FileMenuProps>(function FileMenu(pro
   return (
     <>
       {hoverItem && <div className="slash-hover-tip">{hoverItem.path}</div>}
-      <div className="slash-menu" role="listbox" aria-label="工作区文件" onMouseLeave={() => setHover(null)}>
+      <div id={listboxId} className="slash-menu" role="listbox" aria-label="工作区文件" onMouseLeave={() => setHover(null)}>
         {items.map((item, i) => (
           <button
+            id={menuOptionId(listboxId, i)}
             key={item.path}
             type="button"
             role="option"
+            // 选项不进 Tab 序：菜单内导航只走 ↑↓，Tab 不该逐项穿行（Tab 键本身语义不动，仍由 onKeyDown 选中当前项）。
+            tabIndex={-1}
             aria-selected={i === clampedSelected}
             className={`slash-item${i === clampedSelected ? " is-active" : ""}`}
             onMouseDown={(e) => e.preventDefault()}
