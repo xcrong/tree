@@ -545,7 +545,7 @@ export default function App() {
     }
   }, [online, selected, activeBranch, branches, threads, status, handlePickAndCreateBranch, touchRecent, residentKeepIds]);
 
-  // 删除已是 Sidebar 行内两步确认（arm →“确认删除？”再点才到这里），此处直接执行；
+  // 删除已过 Sidebar 就地弹窗两步确认，此处直接执行；
   // 级联语义：DELETE Thread 删整棵子树（SubThread 一并删），本地同步摘除整棵子树，SSE thread.deleted 兜底。
   const handleDelete = useCallback(
     async (id: string) => {
@@ -572,7 +572,7 @@ export default function App() {
     [threads, selectedThreadId, branches, removeThreadTabs],
   );
 
-  // 删 Branch 已是 Sidebar 行内两步确认，此处直接执行；
+  // 删 Branch 已过 Sidebar 就地弹窗两步确认，此处直接执行；
   // 级联语义：DELETE Branch 删 Branch 下整棵子树，本地同步摘 Branch + 摘其下 Thread，SSE branch.deleted 兜底跨端。
   const handleDeleteBranch = useCallback(
     async (branchId: string) => {

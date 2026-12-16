@@ -92,10 +92,15 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .chev.open { transform: rotate(90deg); }
 .chev.hidden { visibility: hidden; }
 .node-actions { display: flex; gap: var(--tree-space-1); align-items: center; flex-shrink: 0; opacity: 0; pointer-events: none; transition: opacity var(--tree-duration) var(--tree-ease); }
-.tree-row:hover .node-actions, .tree-row:focus-within .node-actions, .tree-row.active .node-actions { opacity: 1; pointer-events: auto; }
-/* 删除二次确认后果文案：warn 文字色常驻可见，行内最多两行、再长截断（全文在按钮 title 上）；
-   max-width 是截断的触发宽度——无上限时 flex 项按 max-content 撑宽，两行 clamp 永不生效。 */
-.delete-consequence { font-size: var(--tree-font-xs); line-height: 1.4; color: var(--tree-status-warn-text); max-width: 160px; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.tree-row:hover .node-actions, .tree-row:focus-within .node-actions, .tree-row.active .node-actions, .tree-row.is-confirming .node-actions { opacity: 1; pointer-events: auto; }
+/* 确认中的行保持 hover 底，垃圾桶不因鼠标移开而消失。 */
+.tree-row.is-confirming { background: var(--tree-bg-hover); }
+/* 就地删除弹窗：挂侧栏根、锚行边浮现，不占行内布局（旧行内 .delete-consequence 已删）。
+   贴右侧窄卡（宽 240px、窄侧栏时收至边内），不跟侧栏一样宽；top 由行锚点下发，上沿贴靠时改 translateY(-100%)。 */
+.delete-popover { position: absolute; right: var(--tree-space-2); width: 240px; max-width: calc(100% - var(--tree-space-3)); z-index: 30; display: flex; flex-direction: column; gap: var(--tree-space-2); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); box-shadow: var(--tree-shadow-lg); padding: var(--tree-space-2) var(--tree-space-3); }
+.delete-popover-title { font-size: var(--tree-font-sm); font-weight: 600; color: var(--tree-text-primary); word-break: break-all; }
+.delete-popover-desc { font-size: var(--tree-font-xs); line-height: 1.5; color: var(--tree-status-warn-text); }
+.delete-popover-actions { display: flex; justify-content: flex-end; gap: var(--tree-space-2); }
 .icon-btn { background: none; border: 1px solid transparent; border-radius: 0; cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-dim); padding: 3px 7px; line-height: 1.5; min-width: 28px; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; }
 .icon-btn:hover:not(:disabled) { background: var(--tree-accent-press-bg); color: var(--tree-text-primary); border-color: var(--tree-border); }
 .icon-btn:active:not(:disabled) { background: var(--tree-accent-press-bg); filter: brightness(0.94); color: var(--tree-text-primary); border-color: var(--tree-border); }

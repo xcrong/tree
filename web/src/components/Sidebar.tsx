@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { Branch, Thread } from "../types";
 import { GrassBlock } from "./PixelBlock";
 import PixelTree from "./PixelTree";
@@ -113,14 +113,99 @@ export default memo(function Sidebar({
   onResizeSidebar,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
-  // 行内两步删除：arm 的 Thread id；点一次“删”变“确认删除？”，再点执行。
-  // 复用 Settings 的 btn is-danger armed + btn is-ghost 取消，不新起样式。
-  // arm 态带快照（选中 + threads/branches 引用）：切选中/列表刷新即渲染期派生失效，
+  // 就地弹窗删除：点垃圾桶在行边浮一确认卡（不撑行高），再点删除才执行。
+  // 复用 Settings 的 btn is-danger armed + btn is-ghost 取消，不新起按钮样式。
+  // arm 态带快照（选中 + threads/branches/allThreads 引用）：切选中/列表刷新即渲染期派生失效，
   // 不再用 effect 同步清零（set-state-in-effect）；过期快照读出来就是 null。
-  const [armed, setArmed] = useState<{ id: string | null; sel: string; threads: Thread[]; branches: Branch[]; allThreads?: Thread[] } | null>(null);
-  const armedId =
-    armed && armed.sel === selectedThreadId && armed.threads === threads && armed.branches === branches && armed.allThreads === allThreads ? armed.id : null;
-  const arm = (id: string) => setArmed({ id, sel: selectedThreadId, threads, branches, allThreads });
+  // kind 必存：Thread id 与 Branch id 同为随机串，单 id 会串行。
+  type ArmedDelete = {
+    kind: "thread" | "branch";
+    id: string;
+    sel: string;
+    threads: Thread[];
+    branches: Branch[];
+    allThreads?: Thread[];
+    archived: Thread[];
+    confirmTitle: string;
+    confirmDesc: string;
+    anchorTop: number;
+    anchorBottom: number;
+    above: boolean;
+    open: boolean;
+  };
+  const [armed, setArmed] = useState<ArmedDelete | null>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const armedValid =
+    armed &&
+    armed.sel === selectedThreadId &&
+    armed.open === sidebarOpen &&
+    armed.threads === threads &&
+    armed.branches === branches &&
+    armed.allThreads === allThreads &&
+    armed.archived === archivedThreads
+      ? armed
+      : null;
+  const isConfirming = (kind: "thread" | "branch", id: string): boolean =>
+    armedValid !== null && armedValid.kind === kind && armedValid.id === id;
+  // 锚点：行相对侧栏的上下边，弹窗贴行下沿（下方不够贴上沿，用 translateY(-100%) 免量弹窗高）。
+  const anchorOf = (e: ReactMouseEvent<HTMLElement>): { anchorTop: number; anchorBottom: number; above: boolean } | null => {
+    const sidebar = sidebarRef.current;
+    const row = (e.currentTarget as HTMLElement).closest(".tree-row");
+    if (!sidebar || !row) return null;
+    const s = sidebar.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    const spaceBelow = s.bottom - r.bottom;
+    const spaceAbove = r.top - s.top;
+    const above = spaceBelow < 150 && spaceAbove > spaceBelow;
+    return { anchorTop: r.top - s.top, anchorBottom: r.bottom - s.top, above };
+  };
+  const armThread = (t: Thread, e: ReactMouseEvent<HTMLElement>) => {
+    if (isConfirming("thread", t.id)) return;
+    const anchor = anchorOf(e);
+    if (!anchor) return;
+    const c = threadConfirm(t);
+    triggerRef.current = e.currentTarget as HTMLElement;
+    setArmed({ kind: "thread", id: t.id, sel: selectedThreadId, open: sidebarOpen, threads, branches, allThreads, archived: archivedThreads, confirmTitle: c.title, confirmDesc: c.desc, ...anchor });
+  };
+  const armBranch = (b: Branch, e: ReactMouseEvent<HTMLElement>) => {
+    if (isConfirming("branch", b.id)) return;
+    const anchor = anchorOf(e);
+    if (!anchor) return;
+    const c = branchConfirm(b);
+    triggerRef.current = e.currentTarget as HTMLElement;
+    setArmed({ kind: "branch", id: b.id, sel: selectedThreadId, open: sidebarOpen, threads, branches, allThreads, archived: archivedThreads, confirmTitle: c.title, confirmDesc: c.desc, ...anchor });
+  };
+  const disarm = (retarget = false) => {
+    setArmed(null);
+    if (retarget) triggerRef.current?.focus();
+  };
+  // 弹窗期：Esc 关（焦点归还垃圾桶），弹窗/垃圾桶外点按关，滚轮/resize 关（锚点会漂移）。
+  useEffect(() => {
+    if (!armedValid) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      disarm(true);
+    };
+    const onPointer = (e: PointerEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t?.closest?.(".delete-popover") || t?.closest?.("[data-delete-btn]")) return;
+      disarm();
+    };
+    const onScrollOrResize = () => disarm();
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("pointerdown", onPointer, true);
+    document.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("pointerdown", onPointer, true);
+      document.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, [armedValid]);
   // 归档分区开合仅会话内存；分支组收起同理，空集=全展开。
   const [archivedOpen, setArchivedOpen] = useState(false);
   // 上一渲染的强制展开键：键变化时在渲染期按 archivedOpenAfterForcedChange 顶开（不走 effect 同步）。
@@ -181,13 +266,13 @@ export default memo(function Sidebar({
     return memo;
   }, [allThreads, threads]);
 
-  // 级联文案：有子孙点名 N 个 SubThread 一并删除，无子孙只提示清磁盘文件（T6：动词中文，名词英文）。
+  // 级联文案：有子孙点名 N 个 SubThread 一并删除，无子孙只提示删磁盘文件（T6：动词中文，名词英文）。
   const deleteTitle = (t: Thread): string => {
     const n = descendantCounts.get(t.id) ?? 0;
     const name = t.title || t.id;
     return n > 0
-      ? `删除 Thread“${name}”？其下 ${n} 个 SubThread 将一并删除，磁盘文件清掉。`
-      : `删除 Thread“${name}”？磁盘文件清掉。`;
+      ? `删除 Thread“${name}”？其下 ${n} 个 SubThread 将一并删除，相关文件会从磁盘删除。`
+      : `删除 Thread“${name}”？该 Thread 的相关文件会从磁盘删除。`;
   };
 
   // Branch 级联文案：点名Branch 下 N 个 Thread 一并删除（T6 口径：动词中文，名词英文）。
@@ -195,8 +280,24 @@ export default memo(function Sidebar({
     const n = b.threadIds.length;
     const name = b.title || b.id;
     return n > 0
-      ? `删除 Branch“${name}”？其下 ${n} 个 Thread 将一并删除，磁盘文件清掉。`
-      : `删除 Branch“${name}”？空 Branch 只清Branch 文件。`;
+      ? `删除 Branch“${name}”？其下 ${n} 个 Thread 将一并删除，相关文件会从磁盘删除。`
+      : `删除 Branch“${name}”？该 Branch 的相关文件会从磁盘删除。`;
+  };
+
+  // 弹窗拆分版：标题加粗、后果 warn 色，tooltip 仍用上两 full 串。
+  const threadConfirm = (t: Thread): { title: string; desc: string } => {
+    const n = descendantCounts.get(t.id) ?? 0;
+    const name = t.title || t.id;
+    return n > 0
+      ? { title: `删除 Thread“${name}”？`, desc: `其下 ${n} 个 SubThread 将一并删除，相关文件会从磁盘删除。` }
+      : { title: `删除 Thread“${name}”？`, desc: `该 Thread 的相关文件会从磁盘删除。` };
+  };
+  const branchConfirm = (b: Branch): { title: string; desc: string } => {
+    const n = b.threadIds.length;
+    const name = b.title || b.id;
+    return n > 0
+      ? { title: `删除 Branch“${name}”？`, desc: `其下 ${n} 个 Thread 将一并删除，相关文件会从磁盘删除。` }
+      : { title: `删除 Branch“${name}”？`, desc: `该 Branch 的相关文件会从磁盘删除。` };
   };
 
   const toggle = (id: string) => {
@@ -349,9 +450,10 @@ export default memo(function Sidebar({
     const runningKids = kids.filter((k) => k.status === "running").length;
     const canDelete = !running;
     const canArchive = !running;
+    const confirming = isConfirming("thread", t.id);
     return (
       <div key={t.id}>
-        <div className={`tree-row${t.id === selectedThreadId ? " active" : ""}${archived ? " is-archived" : ""}`}>
+        <div className={`tree-row${t.id === selectedThreadId ? " active" : ""}${archived ? " is-archived" : ""}${confirming ? " is-confirming" : ""}`}>
           {kids.length > 0 ? (
             <button
               className={`chev${isCollapsed ? "" : " open"}`}
@@ -385,40 +487,16 @@ export default memo(function Sidebar({
           </button>
           <span className="node-actions">
             {canDelete ? (
-              armedId === t.id ? (
-                <>
-                  <span className="delete-consequence">{deleteTitle(t)}</span>
-                  <button
-                    className="btn is-danger armed"
-                    title={deleteTitle(t)}
-                    aria-label="确认删除"
-                    onClick={() => {
-                      setArmed(null);
-                      onDelete(t.id);
-                    }}
-                  >
-                    确认删除？
-                  </button>
-                  <button
-                    className="btn is-ghost"
-                    title="取消"
-                    aria-label="取消"
-                    autoFocus
-                    onClick={() => setArmed(null)}
-                  >
-                    取消
-                  </button>
-                </>
-              ) : (
-                <button
-                  className="btn is-icon status-icon-btn danger"
-                  title={deleteTitle(t)}
-                  aria-label="删除"
-                  onClick={() => arm(t.id)}
-                >
-                  <Icon name="trash" />
-                </button>
-              )
+              <button
+                className="btn is-icon status-icon-btn danger"
+                data-delete-btn
+                title={deleteTitle(t)}
+                aria-label={`删除 Thread ${t.title || t.id}`}
+                aria-expanded={confirming}
+                onClick={(e) => armThread(t, e)}
+              >
+                <Icon name="trash" />
+              </button>
             ) : (
               <button
                 className="btn is-icon status-icon-btn"
@@ -429,7 +507,7 @@ export default memo(function Sidebar({
                 <Icon name="trash" />
               </button>
             )}
-            {canArchive && armedId !== t.id ? (
+            {canArchive ? (
               <button
                 className="btn is-icon status-icon-btn"
                 title={archived ? "取消归档" : "归档"}
@@ -438,7 +516,7 @@ export default memo(function Sidebar({
               >
                 <Icon name="archive" />
               </button>
-            ) : running ? (
+            ) : (
               <button
                 className="btn is-icon status-icon-btn"
                 title="运行中，稍后重试"
@@ -447,7 +525,7 @@ export default memo(function Sidebar({
               >
                 <Icon name="archive" />
               </button>
-            ) : null}
+            )}
           </span>
         </div>
         {kids.length > 0 && !isCollapsed && (
@@ -468,9 +546,10 @@ export default memo(function Sidebar({
     // 已加载 Thread 中有 running 即禁用删除（与 Thread 行同口径）；未加载 Branch以后端 409 为准。
     const runningInBranch = list.some((t) => t.status === "running");
     const canDeleteBranch = !runningInBranch;
+    const confirmingBranch = isConfirming("branch", b.id);
     return (
       <div key={b.id}>
-        <div className={`tree-row${isSelected ? " active" : ""}`}>
+        <div className={`tree-row${isSelected ? " active" : ""}${confirmingBranch ? " is-confirming" : ""}`}>
           <button
             className={`chev${isOpen ? " open" : ""}`}
             aria-expanded={isOpen}
@@ -492,40 +571,16 @@ export default memo(function Sidebar({
           </button>
           <span className="node-actions">
             {canDeleteBranch ? (
-              armedId === b.id ? (
-                <>
-                  <span className="delete-consequence">{deleteBranchTitle(b)}</span>
-                  <button
-                    className="btn is-danger armed"
-                    title={deleteBranchTitle(b)}
-                    aria-label="确认删除 Branch"
-                    onClick={() => {
-                      setArmed(null);
-                      onDeleteBranch(b.id);
-                    }}
-                  >
-                    确认删除？
-                  </button>
-                  <button
-                    className="btn is-ghost"
-                    title="取消"
-                    aria-label="取消"
-                    autoFocus
-                    onClick={() => setArmed(null)}
-                  >
-                    取消
-                  </button>
-                </>
-              ) : (
-                <button
-                  className="btn is-icon status-icon-btn danger"
-                  title={deleteBranchTitle(b)}
-                  aria-label="删除 Branch"
-                  onClick={() => arm(b.id)}
-                >
-                  <Icon name="trash" />
-                </button>
-              )
+              <button
+                className="btn is-icon status-icon-btn danger"
+                data-delete-btn
+                title={deleteBranchTitle(b)}
+                aria-label={`删除 Branch ${b.title || b.id}`}
+                aria-expanded={confirmingBranch}
+                onClick={(e) => armBranch(b, e)}
+              >
+                <Icon name="trash" />
+              </button>
             ) : (
               <button
                 className="btn is-icon status-icon-btn"
@@ -567,7 +622,7 @@ export default memo(function Sidebar({
   const hasRunning = threads.some((t) => t.status === "running");
 
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" ref={sidebarRef}>
       <div className="sidebar-rail">
         <button
           type="button"
@@ -752,6 +807,39 @@ export default memo(function Sidebar({
           </div>
         )}
       </section>
+      {armedValid && (
+        <div
+          ref={popoverRef}
+          className="delete-popover"
+          role="alertdialog"
+          aria-label={armedValid.confirmTitle}
+          style={
+            armedValid.above
+              ? { top: armedValid.anchorTop - 4, transform: "translateY(-100%)" }
+              : { top: armedValid.anchorBottom + 4 }
+          }
+        >
+          <div className="delete-popover-title">{armedValid.confirmTitle}</div>
+          <div className="delete-popover-desc">{armedValid.confirmDesc}</div>
+          <div className="delete-popover-actions">
+            <button type="button" className="btn is-ghost" autoFocus onClick={() => disarm(true)}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn is-danger armed"
+              onClick={() => {
+                const cur = armedValid;
+                disarm();
+                if (cur.kind === "thread") onDelete(cur.id);
+                else onDeleteBranch(cur.id);
+              }}
+            >
+              {armedValid.kind === "branch" ? "删除 Branch" : "删除"}
+            </button>
+          </div>
+        </div>
+      )}
       {sidebarOpen && (
         <div
           className="sidebar-resizer"
