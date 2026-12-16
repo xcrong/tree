@@ -12,6 +12,7 @@ import { blockToPromptText, hasBlocks, persistThreadDraft, sanitizeDocMarks, tai
 import { normalizePasteText, shouldFencePaste } from "./pasteFence";
 import { inputHistory, textToDoc } from "./inputHistory";
 import SlashMenu, { slashSuggestionKey, type SlashMenuHandle } from "./SlashMenu";
+import { Icon } from "./icons";
 import { resolveSlashItems, sliceSlashRange, type SlashItem } from "./slashItems";
 import {
   SlashInlineGhost,
@@ -40,6 +41,12 @@ import {
 
 // 空命令列表单例：切 Thread 后派生的 cmds 用它，避免每 render 新 [] 波及 cmdsRef 同步与 items 读取。
 const EMPTY_CMDS: CommandInfo[] = [];
+
+// 无 hover 设备（手机/平板，软键盘没有 ⌘/Ctrl）才渲染发送钮：桌面端有 ⌘↵，多一个浮动钮反而突兀，
+// 且桌面上不挂 DOM 就不多一个 Tab 焦点/读屏噪音。与 styles.css 的 @media (hover: none) 同口径。
+// 取模块常量而非 hook：占位符文案烘进 Placeholder 扩展配置、改它要重建编辑器，而 hover 能力在
+// 设备会话内基本不翻转（接上硬键盘的平板本来也有 ⌘↵ 可用），不值得为它引入动态重建。
+const NO_HOVER_DEVICE = typeof window !== "undefined" && window.matchMedia("(hover: none)").matches;
 
 type SlashSnap = { tid: string; active: boolean; query: string; items: SlashItem[] };
 
@@ -139,6 +146,7 @@ function createSlashSuggestionExtension(deps: {
 export default function TailInput({
   threadId,
   sending,
+  running = false,
   onSend,
   initialDraft,
   autoFocus = false,
@@ -146,6 +154,8 @@ export default function TailInput({
 }: {
   threadId: string;
   sending: boolean;
+  /** Thread 正在跑（BlockStream 按 thread.status 传入）：发送钮标「转向」走 steer 打断当前 loop。 */
+  running?: boolean;
   onSend: (blocks: PromptBlock[]) => Promise<boolean>;
   initialDraft?: Record<string, unknown> | null;
   /** 移动端新建后聚焦：true 时编辑器就绪即 focus 到末尾，聚焦完回调消费。 */
@@ -227,6 +237,20 @@ export default function TailInput({
   // 图片本地上传资源（原文件供重试 + 预览 URL）按 pid 存全局 tailDrafts（带所属 thread），
   // 切 Thread 不释放，草稿才能连图片一起装回来。
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
+
+  // 发送钮可用态与 hasBlocks 同口径：编辑器 update 时同步（见下方 onUpdate），
+  // swapDoc 整表重建不发 update，故草稿装回/失败恢复后须显式 syncHasContent 补一次。
+  // 桌面端不渲染按钮，这路状态没人读，直接跳过 getJSON 省掉每次装回的一次整档序列化。
+  const [hasContent, setHasContent] = useState(false);
+  const syncHasContent = useCallback((doc?: Doc) => {
+    if (!NO_HOVER_DEVICE) return;
+    try {
+      const cur = doc ?? (editorRef.current && !editorRef.current.isDestroyed ? (editorRef.current.getJSON() as unknown as Doc) : undefined);
+      if (cur) setHasContent(hasBlocks(cur));
+    } catch (e) {
+      log.warn("input.send_ready_check_failed", "发送钮可用态检查取档失败，保持上次状态", e);
+    }
+  }, []);
 
   // 斜杠命令补全：触发/过滤/定位全归 @tiptap/suggestion 插件，本组件只留命令表与行内 ghost 的数据源。
   // 命令表带 thread 快照存：切 Thread 后旧 thread 的列表渲染期派生为空，不在 effect 里同步清零
@@ -422,6 +446,7 @@ export default function TailInput({
       if (snapshot && hasBlocks(snapshot)) {
         if (!ed.isDestroyed && threadRef.current === tid) {
           swapDoc(ed, snapshot);
+          syncHasContent(snapshot);
           scheduleBackendDraft(snapshot);
           ed.commands.focus();
         } else {
@@ -449,7 +474,7 @@ export default function TailInput({
     tailDrafts.drop(tid);
     persistNow(tid, undefined);
     if (sendFlightRef.current === tid) sendFlightRef.current = null;
-  }, [clearDraftTimer, flushDraft, persistNow, scheduleBackendDraft]);
+  }, [clearDraftTimer, flushDraft, persistNow, scheduleBackendDraft, syncHasContent]);
 
   // 编辑器键盘回调只在 commit 后触发，ref 在 layout effect 里同步最新 submit 即可（不在 render 期写 ref）。
   const submitRef = useRef(submit);
@@ -476,7 +501,7 @@ export default function TailInput({
         listKeymap: false,
       }),
       Placeholder.configure({
-        placeholder: "描述任务，⌘↵ 发送，输入 / 看命令",
+        placeholder: NO_HOVER_DEVICE ? "描述任务，点下方「发送」，输入 / 看命令" : "描述任务，⌘↵ 发送，输入 / 看命令",
         // 保持默认 showOnlyCurrent/includeChildren=false：只在光标所在空段落提示，多段空行不铺满。
       }),
       TailImage,
@@ -694,7 +719,10 @@ export default function TailInput({
       try {
         cur = editor.getJSON() as unknown as Doc;
         // 用户已开写（实质内容）：发送后的 suppress 解除，后端装回恢复正常。
-        if (hasBlocks(cur)) sentSuppressRef.current = null;
+        const has = hasBlocks(cur);
+        if (has) sentSuppressRef.current = null;
+        // 桌面端不渲染发送钮，别为没人读的状态引发一次多余重渲染。
+        if (NO_HOVER_DEVICE) setHasContent(has);
       } catch (e) {
         log.warn("input.suppress_check_failed", "发送抑制判断取档失败，已跳过本次判断", e);
         // 取档失败跳过 suppress 判断
@@ -745,6 +773,7 @@ export default function TailInput({
       const backend = sanitizeLoadedDraft(initialDraftRef.current, threadId);
       if (backend) {
         swapDoc(editor, backend);
+        syncHasContent(backend);
       }
       return;
     }
@@ -755,6 +784,7 @@ export default function TailInput({
     if (mem) {
       const sanitized = sanitizeDocMarks(mem);
       swapDoc(editor, sanitized);
+      syncHasContent(sanitized);
     } else if (sentSuppressRef.current === threadId) {
       // 发送后 suppress 期：重挂载也不装回陈旧 draft，顺手再排一次清空洗掉它。
       try {
@@ -766,8 +796,9 @@ export default function TailInput({
     } else {
       const backend = sanitizeLoadedDraft(initialDraftRef.current, threadId);
       swapDoc(editor, backend);
+      syncHasContent(backend);
     }
-  }, [threadId, editor, initialDraft, persistNow]);
+  }, [threadId, editor, initialDraft, persistNow, syncHasContent]);
 
   // 卸载/pagehide 前刷一次后端（切到空态再回来仍接得上；刷新/关页把最后一秒也带上）。
   // 本地图片 URL 不释放，草稿可能再装回来。
@@ -807,6 +838,26 @@ export default function TailInput({
         <div className="tail-editor-slot">
           <EditorContent editor={editor} />
         </div>
+        {NO_HOVER_DEVICE && (
+          <div className="tail-send-row">
+            {/* mousedown 先 preventDefault：点钮不让编辑器失焦丢选区；submit 本身会清稿并重新聚焦。 */}
+            <button
+              type="button"
+              className="tail-send-btn"
+              disabled={!hasContent}
+              title={running ? "取消当前运行并改发这条" : "发送"}
+              aria-label={running ? "转向：取消当前运行并改发这条" : "发送"}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                e.stopPropagation();
+                submitRef.current();
+              }}
+            >
+              <Icon name="arrow-up" size={16} strokeWidth={2} />
+              {running ? "转向" : "发送"}
+            </button>
+          </div>
+        )}
       </div>
     </TailImageCtx.Provider>
   );

@@ -355,7 +355,7 @@ export default function BlockStream({
         )}
         {/* Branch Branch 无 loop 不显示输入；此处 thread 恒为非 Branch（Thread/SubThread），故恒显示。 */}
         {/* 后端草稿兜底刷新/重启：key 跟 thread 走，切 Thread 重挂装内存或后端草稿。 */}
-        <TailInput key={tailKey(thread.id)} threadId={thread.id} sending={sending} onSend={onSend} initialDraft={thread.draft} autoFocus={autoFocusThread} onAutoFocused={onAutoFocused} />
+        <TailInput key={tailKey(thread.id)} threadId={thread.id} sending={sending} running={thread.status === "running"} onSend={onSend} initialDraft={thread.draft} autoFocus={autoFocusThread} onAutoFocused={onAutoFocused} />
       </div>
       <MessageNav items={navItems} activeId={activeId} onJump={handleJump} />
     </div>

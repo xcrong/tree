@@ -353,6 +353,12 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .tail-input .tail-editor a { color: var(--tree-accent); text-decoration: underline; cursor: pointer; }
 .tail-input .ProseMirror:focus { outline: none; }
 .tail-input { position: relative; }
+/* 发送钮在编辑器正文之后右对齐占位（不浮在正文上）：长文本/代码块时它随文尾落位，绝不压最后一行；钮底垫安全区，钮下本就是 .tail-input 的 40vh 内边距。 */
+.tail-send-row { display: flex; justify-content: flex-end; margin-top: var(--tree-space-2); padding-bottom: env(safe-area-inset-bottom, 0px); }
+.tail-send-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--tree-space-1); min-height: 44px; min-width: 88px; padding: 6px var(--tree-space-3); background: var(--tree-accent); color: var(--tree-bg-panel); border: 1px solid transparent; border-radius: var(--tree-radius-md); font-size: var(--tree-font-sm); line-height: 1.5; cursor: pointer; }
+.tail-send-btn:hover:not(:disabled) { filter: brightness(0.93); }
+.tail-send-btn:active:not(:disabled) { filter: brightness(0.88); }
+.tail-send-btn:disabled { opacity: 0.45; cursor: default; }
 /* Placeholder 扩展给空文本块挂 data-placeholder（.is-empty），伪元素贴与正文同一起点，不再靠绝对定位对齐。
  * float:left;height:0 是 TipTap 官方写法，保证占位不撑高、不参与光标命中；字号/行高继承自编辑器段落（含移动端 16px 覆盖）。 */
 .tail-input .tail-editor p.is-empty::before { content: attr(data-placeholder); color: var(--tree-text-dim); pointer-events: none; height: 0; float: left; }
