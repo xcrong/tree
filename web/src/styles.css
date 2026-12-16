@@ -376,6 +376,9 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .tail-send-btn:hover:not(:disabled) { filter: brightness(0.93); }
 .tail-send-btn:active:not(:disabled) { filter: brightness(0.88); }
 .tail-send-btn:disabled { opacity: 0.45; cursor: default; }
+/* 尾输入字数/token 统计：dim 小字右对齐贴文尾，pointer-events:none 让它只作视觉辅助（点击穿透给 .tail-input 聚焦——光标形态仍由 .tail-input 的 cursor:text 决定），超提示线转 warn 文字色。 */
+.tail-stats { margin-top: var(--tree-space-1); text-align: right; font-size: var(--tree-font-xs); line-height: 1.5; color: var(--tree-text-dim); pointer-events: none; }
+.tail-stats.is-over { color: var(--tree-status-warn-text); }
 /* Placeholder 扩展给空文本块挂 data-placeholder（.is-empty），伪元素贴与正文同一起点，不再靠绝对定位对齐。
  * float:left;height:0 是 TipTap 官方写法，保证占位不撑高、不参与光标命中；字号/行高继承自编辑器段落（含移动端 16px 覆盖）。 */
 .tail-input .tail-editor p.is-empty::before { content: attr(data-placeholder); color: var(--tree-text-dim); pointer-events: none; height: 0; float: left; }

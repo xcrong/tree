@@ -17,6 +17,7 @@ import SlashMenu, { slashSuggestionKey, type SlashMenuHandle } from "./SlashMenu
 import { createFileSuggestionExtension, fileSuggestionKey } from "./FileMenu";
 import { Icon } from "./icons";
 import { resolveSlashItems, sliceSlashRange, type SlashItem } from "./slashItems";
+import { countChars, estimateTokens, formatStats, isOverWarn } from "./textStats";
 import {
   SlashInlineGhost,
   TailImage,
@@ -154,6 +155,15 @@ function createSlashSuggestionExtension(deps: {
   });
 }
 
+// 文档纯文本，供字数/token 统计：textBetween 的 leafText 传 "\n" 只是占位——图片节点、硬换行
+// 都退化成空白，块分隔符同理，统计侧一并剔除，故图片节点的 src/attId 等 attrs 一个字符都进不来。
+// 不走 editor.getText()：v3 会按 schema 上各节点的 toText 序列化，结果随扩展变动，
+// 这里要的只是「人打出来的字」。
+function docPlainText(ed: TailEditor): string {
+  const doc = ed.state.doc;
+  return doc.textBetween(0, doc.content.size, "\n", "\n");
+}
+
 export default function TailInput({
   threadId,
   sending,
@@ -250,7 +260,7 @@ export default function TailInput({
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
 
   // 发送钮可用态与 hasBlocks 同口径：编辑器 update 时同步（见下方 onUpdate），
-  // swapDoc 整表重建不发 update，故草稿装回/失败恢复后须显式 syncHasContent 补一次。
+  // swapDoc 整表重建不发 update，故草稿装回/失败恢复后须显式 syncDocState 补一次。
   // 桌面端不渲染按钮，这路状态没人读，直接跳过 getJSON 省掉每次装回的一次整档序列化。
   const [hasContent, setHasContent] = useState(false);
   const syncHasContent = useCallback((doc?: Doc) => {
@@ -262,6 +272,34 @@ export default function TailInput({
       log.warn("input.send_ready_check_failed", "发送钮可用态检查取档失败，保持上次状态", e);
     }
   }, []);
+
+  // 尾块下方的「N 字 · 约 M tokens」统计行：与发送钮可用态同源（都由文档现算），
+  // 但它桌面端也要显示，故不走 hasContent 那路「非触屏跳过」的省算分支。
+  // 存两个原始值而非一个对象：值没变时（只敲空格/只加空行）React 按 Object.is 直接跳过重渲染。
+  const [statsLabel, setStatsLabel] = useState("");
+  const [statsWarn, setStatsWarn] = useState(false);
+  // 统计口径只此一处：onUpdate 与 swapDoc 后的显式补刷共用，免得两条路算出两个数。
+  const applyStats = useCallback((text: string) => {
+    const chars = countChars(text);
+    const tokens = estimateTokens(text);
+    // 没有可见字符（空文档、只剩图片）就整行不渲染：文案空串即 DOM 都不出，不留空占位。
+    setStatsLabel(chars === 0 ? "" : formatStats(chars, tokens));
+    setStatsWarn(isOverWarn(tokens));
+  }, []);
+  const syncStats = useCallback(() => {
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed) return;
+    applyStats(docPlainText(ed));
+  }, [applyStats]);
+  // 换档（草稿装回/失败恢复）走 swapDoc，整表重建不发 update：两路派生状态都得显式补刷一次，
+  // 否则统计行还留着上一档的数字、发送钮停在旧的可用态。
+  const syncDocState = useCallback(
+    (doc?: Doc) => {
+      syncHasContent(doc);
+      syncStats();
+    },
+    [syncHasContent, syncStats],
+  );
 
   // 斜杠命令补全：触发/过滤/定位全归 @tiptap/suggestion 插件，本组件只留命令表与行内 ghost 的数据源。
   // 命令表带 thread 快照存：切 Thread 后旧 thread 的列表渲染期派生为空，不在 effect 里同步清零
@@ -457,7 +495,7 @@ export default function TailInput({
       if (snapshot && hasBlocks(snapshot)) {
         if (!ed.isDestroyed && threadRef.current === tid) {
           swapDoc(ed, snapshot);
-          syncHasContent(snapshot);
+          syncDocState(snapshot);
           scheduleBackendDraft(snapshot);
           ed.commands.focus();
         } else {
@@ -485,7 +523,7 @@ export default function TailInput({
     tailDrafts.drop(tid);
     persistNow(tid, undefined);
     if (sendFlightRef.current === tid) sendFlightRef.current = null;
-  }, [clearDraftTimer, flushDraft, persistNow, scheduleBackendDraft, syncHasContent]);
+  }, [clearDraftTimer, flushDraft, persistNow, scheduleBackendDraft, syncDocState]);
 
   // 编辑器键盘回调只在 commit 后触发，ref 在 layout effect 里同步最新 submit 即可（不在 render 期写 ref）。
   const submitRef = useRef(submit);
@@ -803,13 +841,19 @@ export default function TailInput({
         log.warn("input.draft_schedule_failed", "草稿节流取档失败，跳过本次节流 thread=" + threadRef.current, e);
         // 取档失败跳过本次节流
       }
+      // 字数/token 统计：跟着这次文档更新现算，不另挂监听、不碰 getJSON（纯文本直读文档）。
+      try {
+        applyStats(docPlainText(editor));
+      } catch (e) {
+        log.warn("input.text_stats_failed", "尾输入字数统计失败，跳过本次刷新", e);
+      }
     };
     onUpdate();
     editor.on("update", onUpdate);
     return () => {
       editor.off("update", onUpdate);
     };
-  }, [editor, scheduleBackendDraft]);
+  }, [editor, scheduleBackendDraft, applyStats]);
 
   // 切 Thread 不清输入：先把当前文档按 threadId 存草稿（内存+后端各刷一次），
   // 再把目标 Thread 的草稿装回来（内存优先，后端兜底刷新/重启恢复）。
@@ -842,7 +886,7 @@ export default function TailInput({
       const backend = sanitizeLoadedDraft(initialDraftRef.current, threadId);
       if (backend) {
         swapDoc(editor, backend);
-        syncHasContent(backend);
+        syncDocState(backend);
       }
       return;
     }
@@ -853,7 +897,7 @@ export default function TailInput({
     if (mem) {
       const sanitized = sanitizeDocMarks(mem);
       swapDoc(editor, sanitized);
-      syncHasContent(sanitized);
+      syncDocState(sanitized);
     } else if (sentSuppressRef.current === threadId) {
       // 发送后 suppress 期：重挂载也不装回陈旧 draft，顺手再排一次清空洗掉它。
       try {
@@ -865,9 +909,9 @@ export default function TailInput({
     } else {
       const backend = sanitizeLoadedDraft(initialDraftRef.current, threadId);
       swapDoc(editor, backend);
-      syncHasContent(backend);
+      syncDocState(backend);
     }
-  }, [threadId, editor, initialDraft, persistNow, syncHasContent]);
+  }, [threadId, editor, initialDraft, persistNow, syncDocState]);
 
   // 卸载/pagehide 前刷一次后端（切到空态再回来仍接得上；刷新/关页把最后一秒也带上）。
   // 本地图片 URL 不释放，草稿可能再装回来。
@@ -925,6 +969,14 @@ export default function TailInput({
               <Icon name="arrow-up" size={16} strokeWidth={2} />
               {running ? "转向" : "发送"}
             </button>
+          </div>
+        )}
+        {/* 字数/token 统计行：没有可见字符时整行不渲染（不留空占位）。
+            排在发送钮之后而不是编辑器与钮之间——首字才冒出来的这一行若排在钮前面，触屏下会把发送钮顶下去一截。
+            aria-hidden：它只是视觉辅助，逐键变化的朗读会盖住输入本身；读屏用户本就在编辑自己的文本，不缺这条信息。 */}
+        {statsLabel !== "" && (
+          <div className={statsWarn ? "tail-stats is-over" : "tail-stats"} aria-hidden="true">
+            {statsLabel}
           </div>
         )}
       </div>
