@@ -1,6 +1,6 @@
 // 不加 per-seg memo：全量刷新时后端解析的消息对象全是新引用，逐段引用比较必然未命中，与整树 memo 等价，逐块解析成本已由 MemoMarkdown 按值冻结承担，逐段 memo 无增益、徒增比较器复杂度。
 import { useId, useState, type ReactNode } from "react";
-import type { Message, Status, Thread } from "../types";
+import type { Block, Message, Status, Thread } from "../types";
 import { attachmentUrl } from "../api/client";
 import { ToolRunView, spawnTaskText } from "./toolrun";
 import { planSeg } from "./segPlan";
@@ -200,6 +200,35 @@ function SpawnCardView({
   );
 }
 
+// 同轮连续 text 块合并：尾输入按段落提交（一段一 text 块），
+// th_408 那种 28 个单行段落各走一个 UserTextBlock 时每个都够不着 96px，
+// 整条色带再高也不折。连续文本先以 \n\n 拼成一块再进 UserTextBlock，
+// 与 splitUserParts 的段落切分（\n{2,}）互逆，段内 hardBreak 的单 \n 不受影响；
+// 图片/系统卡天然断开，图文混排顺序不变。纯空白 text 块按旧口径丢弃且不断开。
+export interface MergedUserBlock {
+  block: Block;
+  key: string;
+}
+export function mergeConsecutiveTextBlocks(blocks: Block[], keys: string[]): MergedUserBlock[] {
+  const out: MergedUserBlock[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    const k = keys[i] ?? "m" + i;
+    if (b.Kind === "text") {
+      if (!b.Text.trim()) continue;
+      const prev = out[out.length - 1];
+      if (prev && prev.block.Kind === "text") {
+        prev.block = { ...prev.block, Text: prev.block.Text + "\n\n" + b.Text };
+        continue;
+      }
+      out.push({ block: { ...b }, key: k });
+      continue;
+    }
+    out.push({ block: b, key: k });
+  }
+  return out;
+}
+
 export function SegView({
   msgs,
   seg,
@@ -243,8 +272,8 @@ export function SegView({
       );
       band = [];
     };
-    userBlocks.forEach((b, bi) => {
-      const k = userBlockKeys[bi];
+    // 连续 text 块已在上游拼成一块（见 mergeConsecutiveTextBlocks），此处逐项成卡即可。
+    mergeConsecutiveTextBlocks(userBlocks, userBlockKeys).forEach(({ block: b, key: k }) => {
       if (b.Kind === "compact") {
         flushBand();
         userNodes.push(
