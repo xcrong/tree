@@ -21,6 +21,7 @@ const MOTTOS: { kind: "motto" | "tip"; text: string }[] = [
   { kind: "motto", text: "年轮又添一圈" },
   { kind: "motto", text: "冬有冬藏，树有年轮" },
   { kind: "motto", text: "岁末盘根，静蓄新芽" },
+  { kind: "motto", text: "要想富，先撸树" },
   { kind: "tip", text: "上翻看历史也不会打断生长，滑到底部自动跟随" },
 ];
 

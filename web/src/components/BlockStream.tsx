@@ -385,7 +385,7 @@ export default function BlockStream({
         {showSwitching && (
           <div className="switch-loading" role="status" aria-label="加载中">
             <TreeGrove />
-            <span className="switch-loading-text">加载中…</span>
+            <span className="switch-loading-text">加载中… · 要想富，先撸树</span>
           </div>
         )}
         {/* 回父快捷置底：SubThread 视图指回父 Thread 的入口（不必回侧栏找父行，折叠/移动端抽屉尤甚）；
