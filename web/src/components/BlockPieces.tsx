@@ -96,7 +96,7 @@ export function UserTextBlock({ text, actions }: { text: string; actions?: React
   );
 }
 
-// opencode 式折叠组：连续的思考+工具（无正文隔断）收成一行 “N tools, M thoughts”，默认收起。
+// opencode 式折叠组：连续的思考+工具（无正文隔断）收成一行按工具名分桶的计数（“3 execs, 2 reads, 5 thoughts”），默认收起。
 // 组内严格保序：按到达顺序穿插渲染，工具逐条平铺（无内层折叠），单工具组展开即看输出。
 
 export function RunGroupView({ seq }: { seq: GroupSeqItem[] }) {

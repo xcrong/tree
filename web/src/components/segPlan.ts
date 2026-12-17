@@ -29,18 +29,32 @@ export type GroupSeqItem =
   | { t: "thought"; text: string; key: string }
   | { t: "tool"; item: ToolItem; key: string };
 
-// 折叠组标题（唯一口径）：纯工具为 “N tools”，混思考为 “N tools, M thoughts”；
-// 有失败条时末尾追加 “N failed”（无失败时逐字不变）。
+// 折叠组标题（唯一口径）：按工具名分桶计数（mcp_* 一律并成 mcp），多得排前、同数按首次出现，
+// 如 “6 execs, 5 codemodes, 2 reads, 1 mcp”；思考接在后面，有失败条时末尾追加 “N failed”。
+// 报名字而非总数：一眼看出这一组主要在干什么，不必展开翻。
 export function groupTitle(seq: GroupSeqItem[]): string {
-  const tools = seq.filter((s) => s.t === "tool").length;
-  const thoughts = seq.filter((s) => s.t === "thought").length;
-  const failed = seq.filter((s) => s.t === "tool" && s.item.isErr).length;
+  const counts = new Map<string, number>();
+  let thoughts = 0;
+  let failed = 0;
+  for (const s of seq) {
+    if (s.t === "thought") {
+      thoughts++;
+      continue;
+    }
+    // MCP 注册名一律 mcp_<server>_<tool>（internal/mcp/manager.go），展示上不分服务器，统一计 mcps。
+    const kind = s.item.name.startsWith("mcp_") ? "mcp" : s.item.name || "tool";
+    counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    if (s.item.isErr) failed++;
+  }
   const parts: string[] = [];
-  if (tools > 0) parts.push(`${tools} tool${tools > 1 ? "s" : ""}`);
-  if (thoughts > 0) parts.push(`${thoughts} thought${thoughts > 1 ? "s" : ""}`);
+  // sort 稳定：同数的桶保持首次出现序，同输入必同标题。
+  for (const [kind, n] of [...counts].sort((a, b) => b[1] - a[1])) parts.push(`${n} ${plural(kind, n)}`);
+  if (thoughts > 0) parts.push(`${thoughts} ${plural("thought", thoughts)}`);
   if (failed > 0) parts.push(`${failed} failed`);
   return parts.join(", ") || "run";
 }
+
+const plural = (word: string, n: number) => `${word}${n > 1 ? (/(?:s|x|z|ch|sh)$/.test(word) ? "es" : "s") : ""}`;
 
 // 折叠组展开体（唯一口径）：按 seq 原序逐条平铺，工具行无内层分组；
 // 单条组（仅一个工具）或失败条默认打开该条输出。

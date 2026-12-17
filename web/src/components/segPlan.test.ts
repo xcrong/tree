@@ -143,7 +143,7 @@ describe("planSeg", () => {
     // 失败条在组内必须默认展开。
     const body = groupBody(gAfter.seq);
     expect(body[0].t === "tool" && body[0].defaultOpen).toBe(true);
-    expect(groupTitle(gAfter.seq)).toBe("1 tool, 1 failed");
+    expect(groupTitle(gAfter.seq)).toBe("1 exec, 1 failed");
   });
 
   test("跨段 spawn：段1 spawn item 正确解析 subthreadId", () => {
@@ -172,7 +172,7 @@ describe("planSeg", () => {
     expect(tools[0].output).toBe("(no result)");
     const g = items.find((i) => i.t === "group");
     if (!g || g.t !== "group") throw new Error("expected group");
-    expect(groupTitle(g.seq)).toBe("1 tool");
+    expect(groupTitle(g.seq)).toBe("1 read");
   });
 
   test("空 ToolID 守卫：两条空 ID call 与空 ID 结果跨段互不配对", () => {
@@ -258,20 +258,32 @@ const toolSeq = (key: string, name: string, isErr = false): GroupSeqItem => ({
 const thoughtSeq = (key: string, text = "想…"): GroupSeqItem => ({ t: "thought", key, text });
 
 describe("groupTitle", () => {
-  test("纯工具：N tools（单数 tool）", () => {
-    expect(groupTitle([toolSeq("0-0", "read")])).toBe("1 tool");
-    expect(groupTitle(Array.from({ length: 11 }, (_, i) => toolSeq(`${i}-0`, "grep")))).toBe("11 tools");
+  test("按工具名分桶：单数裸名、复数加 s、多得排前", () => {
+    expect(groupTitle([toolSeq("0-0", "read")])).toBe("1 read");
+    expect(groupTitle(Array.from({ length: 11 }, (_, i) => toolSeq(`${i}-0`, "grep")))).toBe("11 greps");
+    const seq = [toolSeq("0-0", "read"), toolSeq("0-1", "exec"), toolSeq("0-2", "exec"), toolSeq("0-3", "codemode")];
+    expect(groupTitle(seq)).toBe("2 execs, 1 read, 1 codemode");
   });
 
-  test("工具+思考：N tools, M thoughts", () => {
+  test("所有 mcp_* 并成一个 mcps 桶（不分服务器/远端工具名）", () => {
+    const seq = [
+      toolSeq("0-0", "mcp_exa_web_search_exa"),
+      toolSeq("0-1", "mcp_fs_read_file"),
+      toolSeq("0-2", "mcp_exa_web_fetch_exa"),
+      toolSeq("0-3", "read"),
+    ];
+    expect(groupTitle(seq)).toBe("3 mcps, 1 read");
+  });
+
+  test("工具+思考：分桶计数后接 M thoughts", () => {
     const seq = [thoughtSeq("0-0"), toolSeq("0-1", "read"), toolSeq("0-2", "grep"), thoughtSeq("0-3")];
-    expect(groupTitle(seq)).toBe("2 tools, 2 thoughts");
+    expect(groupTitle(seq)).toBe("1 read, 1 grep, 2 thoughts");
   });
 
   test("失败计数：纯失败组与工具+思考混合组末尾追加 N failed", () => {
-    expect(groupTitle([toolSeq("0-0", "read", true)])).toBe("1 tool, 1 failed");
+    expect(groupTitle([toolSeq("0-0", "read", true)])).toBe("1 read, 1 failed");
     const mixed = [thoughtSeq("0-0"), toolSeq("0-1", "read", true), toolSeq("0-2", "grep")];
-    expect(groupTitle(mixed)).toBe("2 tools, 1 thought, 1 failed");
+    expect(groupTitle(mixed)).toBe("1 read, 1 grep, 1 thought, 1 failed");
   });
 
   test("纯思考与空回退 run", () => {
@@ -316,7 +328,7 @@ describe("groupBody", () => {
     expect(kinds(items)).toEqual(["text", "group", "text"]);
     const g = items[1];
     if (g.t !== "group") throw new Error("expected group");
-    expect(groupTitle(g.seq)).toBe("11 tools");
+    expect(groupTitle(g.seq)).toBe("11 reads");
     const body = groupBody(g.seq);
     expect(body).toHaveLength(11);
     expect(body.every((b) => b.t === "tool")).toBe(true);
