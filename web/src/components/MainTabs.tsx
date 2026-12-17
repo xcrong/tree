@@ -87,7 +87,7 @@ export default function MainTabs({
   return (
     <nav className="main-tabs" aria-label="主视图">
       {renderTab("thread", "Thread", false)}
-      {tabs.diff ? renderTab("diff", "改动", true, diffStat) : null}
+      {tabs.diff ? renderTab("diff", "Git", true, diffStat) : null}
       {/* 多终端 Tab 各是独立 shell（实例键 tab:terminal:N，后端按 slot 分实例）；标题按当前位置编号。 */}
       {tabs.terminals.map((id, i) => renderTab(id, i === 0 ? "终端" : `终端 ${i + 1}`, true))}
       <button

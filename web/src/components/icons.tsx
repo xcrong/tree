@@ -28,7 +28,9 @@ export type IconName =
   | "chevron-right"
   | "chevron-down"
   | "close"
-  | "arrow-left";
+  | "arrow-left"
+  | "refresh"
+  | "text-wrap";
 
 interface IconDef {
   viewBox: string;
@@ -221,6 +223,28 @@ const DEFS: Record<IconName, IconDef> = {
   "arrow-left": {
     viewBox: "0 0 16 16",
     children: <path d="M13 8H3M7 4L3 8l4 4" />,
+  },
+  // Git 视图状态栏刷新钮（24 方格，Feather refresh-cw 路径；调用点 size 14 / strokeWidth 2）
+  refresh: {
+    viewBox: "0 0 24 24",
+    children: (
+      <>
+        <path d="M23 4v6h-6M1 20v-6h6" />
+        <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+      </>
+    ),
+  },
+  // Git 视图折行开关（24 方格，Lucide wrap-text 路径；调用点 size 14 / strokeWidth 2）
+  "text-wrap": {
+    viewBox: "0 0 24 24",
+    children: (
+      <>
+        <line x1="3" y1="6" x2="21" y2="6" />
+        <path d="M3 12h15a3 3 0 1 1 0 6h-4" />
+        <path d="M16 16l-2 2 2 2" />
+        <line x1="3" y1="18" x2="10" y2="18" />
+      </>
+    ),
   },
 };
 

@@ -74,6 +74,10 @@ func evictGitStatesLocked() {
 	}
 	items := make([]kv, 0, len(gitStates))
 	for k, st := range gitStates {
+		if st.writing {
+			// 写槽在用的条目不能淘汰：releaseGitWrite 找不到条目会静默 no-op，写槽就漏了。
+			continue
+		}
 		at := st.cacheAt
 		if st.fetchAt.After(at) {
 			at = st.fetchAt
@@ -133,6 +137,11 @@ type gitRunOptions struct {
 	timeout  time.Duration
 	combined bool // true=合并 stderr 带回原因（写口）；false=只取 stdout，stderr 丢弃
 	maxBytes int  // >0 时 stdout 按上限采集并置截断标记
+	// raw=true 时 stdout 原样返回不 trim：diff 原文要原封不动喂回 git apply，
+	// 末行行尾空白被剪掉会让上下文匹配失败。
+	raw bool
+	// stderrReason=true 时失败原因取 stderr 末 800 字（stdout 仍单独给，不被 stderr 污染）。
+	stderrReason bool
 }
 
 // runGitCmd 是唯一 git runner：固定 -C <dir> + opts 超时/输出口径。
@@ -144,6 +153,7 @@ func runGitCmd(ctx context.Context, dir string, opts gitRunOptions, args ...stri
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", full...)
 	var buf bytes.Buffer
+	var errBuf bytes.Buffer
 	var capW *capWriter
 	var outW io.Writer = &buf
 	if opts.maxBytes > 0 {
@@ -152,16 +162,27 @@ func runGitCmd(ctx context.Context, dir string, opts gitRunOptions, args ...stri
 	}
 	cmd.Stdout = outW
 	if opts.combined {
-		// GIT_TERMINAL_PROMPT=0 阻止 https 凭证交互导致死等到超时；stdin 不接（默认 /dev/null 语义）。
-		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-		cmd.Stderr = outW
+		// GIT_TERMINAL_PROMPT=0 阻止 https 凭证交互导致死等到超时；GIT_LITERAL_PATHSPECS=1
+		// 让路径参数一律按字面处理，挡住 ':'/'*' 等 pathspec magic。stdin 不接（默认 /dev/null 语义）。
+		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_LITERAL_PATHSPECS=1")
+	} else {
+		// 只读口：GIT_OPTIONAL_LOCKS=0 不拿 index 锁（status 不回写索引），读写并发时
+		// 不互相顶掉 index.lock（与 crossh 只读口同口径）。
+		// stderrReason 时失败原因另收一份，stdout 保持干净；GIT_LITERAL_PATHSPECS=1 同上。
+		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_LITERAL_PATHSPECS=1")
+		if opts.stderrReason {
+			cmd.Stderr = &errBuf
+		}
 	}
 	err := cmd.Run()
-	raw := buf.String()
+	out := buf.String()
 	if capW != nil {
-		raw = capW.buf.String()
+		out = capW.buf.String()
 	}
-	text := strings.TrimSpace(raw)
+	text := strings.TrimSpace(out)
+	if opts.raw {
+		text = out
+	}
 	truncated := capW != nil && capW.trunc
 	if truncated {
 		if idx := strings.LastIndexByte(text, '\n'); idx >= 0 {
@@ -178,6 +199,9 @@ func runGitCmd(ctx context.Context, dir string, opts gitRunOptions, args ...stri
 		}
 		if capW != nil && capW.buf.Len() > 0 {
 			return text, truncated, nil
+		}
+		if msg := tailGitOutput(errBuf.String()); msg != "" {
+			return "", false, fmt.Errorf("%s", msg)
 		}
 		return "", false, err
 	}
@@ -247,17 +271,24 @@ func atoiNonNeg(s string) int {
 	return n
 }
 
+// gitIsRepo 是「目录是不是 git 仓」的判定：无 git 二进制/目录不存在/非仓都回 false。
+// 是 status 与 Git View 各只读口共用的前置守卫。
+func gitIsRepo(ctx context.Context, dir string) bool {
+	if _, err := exec.LookPath("git"); err != nil {
+		return false
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return false
+	}
+	_, err := runGit(ctx, dir, "rev-parse", "--git-dir")
+	return err == nil
+}
+
 // gitRepoHead 是 status/diff 共用的前置采集：LookPath + Stat + rev-parse 三连，
 // 顺带取 branch/hash/upstream 原值（detached 回退由各调用方按原口径处理）。
 // isGit=false 表示非仓/无 git 二进制/目录不存在（调用方回各自 IsGit=false 口径）。
 func gitRepoHead(ctx context.Context, dir string) (isGit bool, branch, hash, upstream string) {
-	if _, err := exec.LookPath("git"); err != nil {
-		return false, "", "", ""
-	}
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		return false, "", "", ""
-	}
-	if _, err := runGit(ctx, dir, "rev-parse", "--git-dir"); err != nil {
+	if !gitIsRepo(ctx, dir) {
 		return false, "", "", ""
 	}
 	if b, err := runGit(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD"); err == nil {
@@ -510,29 +541,6 @@ func (s *Server) gitStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dto)
 }
 
-// gitDiffDTO 是 GET /api/threads/{id}/git/diff 的回包：选中 Thread 工作区的未提交改动。
-// Unstaged/Staged 是 -U3 统一 diff 原文（前端按文件切块渲染），Untracked 只有路径
-// （未跟踪文件不进 git diff）；Truncated=true 表示任一侧按行截断。
-type gitDiffDTO struct {
-	IsGit     bool     `json:"isGit"`
-	Branch    string   `json:"branch,omitempty"`
-	Hash      string   `json:"hash,omitempty"`
-	Unstaged  string   `json:"unstaged,omitempty"`
-	Staged    string   `json:"staged,omitempty"`
-	Untracked []string `json:"untracked,omitempty"`
-	Truncated bool     `json:"truncated,omitempty"`
-}
-
-// gitDiffMaxBytes 是单侧 diff 文本上限：超出即截断并置 truncated，
-// 防生成物/锁文件这类超大改动把回包和前端渲染撑爆。
-const gitDiffMaxBytes = 512 << 10
-
-// gitDiffTimeout 比只读 runGit 的 2s 宽：大仓首次 diff 要扫全树，2s 会误杀。
-const gitDiffTimeout = 10 * time.Second
-
-// gitDiffUntrackedMax 是未跟踪路径列表上限（只影响展示，超出置 truncated）。
-const gitDiffUntrackedMax = 500
-
 // capWriter 是带上限的 io.Writer：收满即丢弃后续（返回 nil 不打断 git），内存有界。
 type capWriter struct {
 	buf   bytes.Buffer
@@ -552,76 +560,6 @@ func (w *capWriter) Write(p []byte) (int, error) {
 	}
 	w.buf.Write(p)
 	return len(p), nil
-}
-
-// runGitCapture 是带输出上限的只读 git 采集（diff 用，超时与 runGit 分开）。
-// 返回 (文本, 是否截断, err)；截断后按最后整行切，避免前端解析出半行假 @@ 头。
-func runGitCapture(ctx context.Context, dir string, args ...string) (string, bool, error) {
-	return runGitCmd(ctx, dir, gitRunOptions{timeout: gitDiffTimeout, maxBytes: gitDiffMaxBytes}, args...)
-}
-
-// parseUntracked 从 `git status --porcelain=v1 -z` 的输出里取未跟踪路径（?? 开头记录）。
-// -z 下路径不转义，空格/中文原样保留；超过 limit 条即截断。
-func parseUntracked(out string, limit int) ([]string, bool) {
-	paths := make([]string, 0, 16)
-	for _, rec := range strings.Split(out, "\x00") {
-		if len(rec) < 4 || rec[0] != '?' || rec[1] != '?' || rec[2] != ' ' {
-			continue
-		}
-		if len(paths) >= limit {
-			return paths, true
-		}
-		paths = append(paths, rec[3:])
-	}
-	return paths, false
-}
-
-// collectGitDiff 对 dir 跑只读 git 采集：非仓/无 git 二进制一律 IsGit=false（不 500）。
-// diff 失败（如 unborn HEAD）不致命，该侧留空，未跟踪列表仍照常回。
-func collectGitDiff(ctx context.Context, dir string) gitDiffDTO {
-	dto := gitDiffDTO{}
-	isGit, branch, hash, _ := gitRepoHead(ctx, dir)
-	if !isGit {
-		return dto
-	}
-	dto.IsGit = true
-	dto.Hash = hash
-	dto.Branch = branch
-	// detached HEAD 回 "HEAD"，用 hash 当 branch 展示（与底栏一眼状态同口径）。
-	if dto.Branch == "HEAD" && dto.Hash != "" {
-		dto.Branch = dto.Hash
-	}
-	unstaged, ut, err := runGitCapture(ctx, dir, "diff", "--no-color", "--no-ext-diff", "--patch")
-	if err == nil {
-		dto.Unstaged = unstaged
-	}
-	staged, st, err := runGitCapture(ctx, dir, "diff", "--cached", "--no-color", "--no-ext-diff", "--patch")
-	if err == nil {
-		dto.Staged = staged
-	}
-	untracked, unt := []string(nil), false
-	if out, err := runGit(ctx, dir, "status", "--porcelain=v1", "-z", "--untracked-files=normal"); err == nil {
-		untracked, unt = parseUntracked(out, gitDiffUntrackedMax)
-	}
-	dto.Untracked = untracked
-	dto.Truncated = ut || st || unt
-	return dto
-}
-
-// gitDiff 取选中 Thread 工作区的未提交改动：GET /api/threads/{id}/git/diff。
-// 只读，不写缓存（改动随工具调用实时变，前端只在打开该 Tab 时拉 + 手动刷新）。
-func (s *Server) gitDiff(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	dir, err := s.resolveThreadWorkdir(id)
-	if err != nil {
-		writeErr(w, r, http.StatusNotFound, err)
-		return
-	}
-	if strings.TrimSpace(dir) == "" {
-		writeJSON(w, http.StatusOK, gitDiffDTO{IsGit: false})
-		return
-	}
-	writeJSON(w, http.StatusOK, collectGitDiff(r.Context(), dir))
 }
 
 // gitActionDTO 是 pull/push 写操作的回包：ok + 简短中文 + 拉取后的最新一眼状态。

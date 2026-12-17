@@ -17,7 +17,10 @@
 //   POST   /api/threads/{id}/interrupt
 //   DELETE /api/threads/{id}（Thread 级联删整棵子树，先子后父逐条发 thread.deleted）
 //   POST   /api/threads/{id}/archive {archived}
-//   GET    /api/threads/{id}/git/diff -> {isGit,branch,hash,unstaged,staged,untracked,truncated}（只读，未暂存+已暂存 diff 原文）
+//   GET    /api/threads/{id}/git/changes -> {isGit,branch,hash,ahead,behind,insertions,deletions,changes[]}（Git 视图状态栏 + 变更列表）
+//   GET    /api/threads/{id}/git/file-diff?path=&staged=&orig= -> {binary,tooLarge,lines[]}
+//   POST   /api/threads/{id}/git/{stage,unstage,discard,hunk,conflict,commit} -> {ok}
+//   GET    /api/threads/{id}/git/{history,commit/{rev},branches,stashes,remotes,worktrees} + 对应写操作
 //   GET    /api/threads/{id}/context -> {used,limit,limitSource,threshold,messages,model,providerId}（底栏容量树）
 //   GET    /api/threads/{id}/terminal (WebSocket，Thread 工作区 PTY shell：上行文本 JSON write/resize/claim，下行文本控制帧+二进制输出；必带 ?slot=tab:terminal:N|right:main|2|3 命名空间实例键；围栏：仅 loopback + 同源，跨站/异 Origin/非本机 403)
 //   POST   /api/threads/{id}/git/pull -> {ok,message,git}（快进拉取，失败抛 {error} 原文）
@@ -47,7 +50,6 @@ import type {
   CommandInfo,
   ContextInfo,
   DefaultsInfo,
-  GitDiffInfo,
   GitStatusInfo,
   MCPServerInfo,
   Message,
@@ -61,26 +63,12 @@ import type {
   Workspace,
 } from "../types";
 import { log } from "../log";
-import { asRecord, asString, type RawRecord } from "../utils/asRecord";
+import { asRecord, asString, pickEnum, type RawRecord } from "../utils/asRecord";
 import { normalizeUsage } from "../utils/usage";
-
-const BASE = "";
+import { ApiError, BASE, req, reqTimeout, toErrorMessage } from "./http";
 
 // 后端 DTO 是小写键（role/blocks/kind/text/toolId/...），前端类型是大写键
 // （Role/Blocks/Kind/Text/...）：fetch 边界统一归一化，展示层只认大写。
-// 枚举白名单：后端回脏枚举会静默污染联合类型，故在边界校验。
-// 缺失/空静默回退默认；非空非法值去重 warn 一次后回退。
-const badEnumWarned = new Set<string>();
-function pickEnum<T extends string>(field: string, v: unknown, allow: readonly T[], fallback: T): T {
-  if (typeof v !== "string" || v === "") return fallback;
-  if ((allow as readonly string[]).includes(v)) return v as T;
-  const key = `${field}:${v}`;
-  if (!badEnumWarned.has(key)) {
-    badEnumWarned.add(key);
-    log.warn("api.enum_fallback", `非法枚举已回退 ${key} -> ${fallback}`);
-  }
-  return fallback;
-}
 // fetch 边界的未类型化 JSON 一律先收成 Record<string, unknown>（utils/asRecord 唯一入口），
 // 字段读取靠 typeof 窄化（asString/coerce），禁止 any 透传到展示层类型。
 function toBlock(raw: unknown): Block {
@@ -224,84 +212,7 @@ function toThread(raw: unknown): Thread {
   };
 }
 
-// 后端错误体一律 {error} 中文；网络层异常走 fetch 原错。
-function toErrorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err ?? "请求失败");
-}
-
-// HTTP 错误：message 保持后端 {error} 原文（UI 直展），另挂 status 供调用方判型（如 404 删本地）。
-export class ApiError extends Error {
-  readonly status: number;
-  constructor(message: string, status: number) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-  }
-}
-
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  return reqInner<T>(path, init, undefined);
-}
-
-// 带超时的请求（在线更新下载替换耗时，fetch 超时 5 分钟；超时抛中文错）。
-async function reqTimeout<T>(path: string, init: RequestInit | undefined, ms: number): Promise<T> {
-  const ctl = new AbortController();
-  const timer = window.setTimeout(() => ctl.abort(), ms);
-  try {
-    return await reqInner<T>(path, init, ctl.signal);
-  } catch (e) {
-    if (ctl.signal.aborted) { log.warn("api.timeout", (init?.method ?? "GET") + " " + path + " 请求超时", e); throw new Error(`${init?.method ?? "GET"} ${path} 请求超时`); }
-    throw e;
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
-
-async function reqInner<T>(path: string, init: RequestInit | undefined, signal: AbortSignal | undefined): Promise<T> {
-  let res: Response;
-  try {
-    res = await fetch(`${BASE}${path}`, {
-      headers: { "Content-Type": "application/json" },
-      ...init,
-      ...(signal ? { signal } : {}),
-    });
-  } catch (e) {
-    // 取消是调用方的正常流程（@ 补全连打取消上一个请求 / reqTimeout 超时自取消）：
-    // 不是后端不可达，不记 error 日志，但仍抛错让调用方按 signal.aborted 判型丢弃。
-    if (signal?.aborted === true || init?.signal?.aborted === true) {
-      throw new Error(`请求已取消：${path}`);
-    }
-    log.error("api.unreachable", `${init?.method ?? "GET"} ${path} 后端不可达`, e);
-    throw new Error(`后端不可达：${toErrorMessage(e)}`);
-  }
-  if (!res.ok) {
-    let msg = `${init?.method ?? "GET"} ${path} -> ${res.status}`;
-    try {
-      const body: unknown = await res.clone().json();
-      if (typeof body === "object" && body !== null) {
-        const errText = (body as Record<string, unknown>)["error"];
-        if (typeof errText === "string" && errText.trim() !== "") msg = errText;
-      }
-    } catch (e) {
-      log.debug("api.error_body_parse_failed", "错误体非 JSON，回退状态码原文 path=" + path, e);
-      // 非 JSON 错误体：回退状态码原文
-      try {
-        const text = await res.text();
-        if (text.trim() !== "") msg = text.trim().slice(0, 300);
-      } catch (e) {
-        log.debug("api.error_body_read_failed", "错误体读取失败 path=" + path, e);
-        // 忽略
-      }
-    }
-    log.warn("api.http_error", `${init?.method ?? "GET"} ${path} -> ${res.status}: ${msg}`);
-    throw new ApiError(msg, res.status);
-  }
-  if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
-}
-
-export { toErrorMessage };
+export { ApiError, toErrorMessage } from "./http";
 
 export interface Health {
   ok: boolean;
@@ -435,26 +346,7 @@ export function getThreadContext(id: string): Promise<ContextInfo> {
   return req<unknown>(`/api/threads/${encodeURIComponent(id)}/context`).then(toContextInfo);
 }
 
-// 工作区改动：GET /api/threads/{id}/git/diff（只读，workdir 服务端取，不信任前端 path）。
-// diff 原文原样透传（后端已按行截断并给 truncated），非 git 仓回 {isGit:false}。
-function toGitDiff(raw: unknown): GitDiffInfo {
-  const r = asRecord(raw);
-  return {
-    isGit: !!r.isGit,
-    ...(asString(r.branch) !== "" ? { branch: asString(r.branch) } : {}),
-    ...(asString(r.hash) !== "" ? { hash: asString(r.hash) } : {}),
-    unstaged: asString(r.unstaged),
-    staged: asString(r.staged),
-    untracked: Array.isArray(r.untracked)
-      ? r.untracked.filter((x): x is string => typeof x === "string")
-      : [],
-    truncated: !!r.truncated,
-  };
-}
-
-export function getGitDiff(id: string): Promise<GitDiffInfo> {
-  return req<unknown>(`/api/threads/${encodeURIComponent(id)}/git/diff`).then(toGitDiff);
-}
+export * from "./gitView";
 
 // 推拉结果：POST /api/threads/{id}/git/pull|push 回包（ok/message/git，git 缺失时省略）。
 export interface GitActionResult {

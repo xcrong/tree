@@ -65,9 +65,9 @@ import {
   type ThreadTabs,
 } from "./utils/mainView";
 
-// 改动视图懒加载拆出首屏包（设置/终端/右面板的懒加载与展示块在 AppChrome）；
+// Git 视图懒加载拆出首屏包（设置/终端/右面板的懒加载与展示块在 AppChrome）；
 // 挂载语义不变——Suspense 只在首次挂载 suspend 时出 fallback。
-const GitDiffView = lazy(() => import("./components/GitDiffView"));
+const GitView = lazy(() => import("./components/GitView"));
 
 export default function App() {
   // branches=Branch 列表；threads=已展开多个 Branch的 Thread并集（含 SubThread，用 parentThreadId 区分）。
@@ -926,17 +926,17 @@ export default function App() {
         {branches.length > 0 && manualBranchForm}
         {/* 按 threadId 为键整块重挂：切换时走 thread-enter 淡入（见 styles.css），遮终端 snapshot 回放延迟的闪动 */}
         <div className="thread-switch" key={selectedThreadId || "none"}>
-        {showDiff && (
-          <div className="scroll">
-            {selectedThreadId ? (
-              <Suspense fallback={<LazyFallback />}>
-                <GitDiffView key={selectedThreadId} threadId={selectedThreadId} />
-              </Suspense>
-            ) : (
-              <div className="stream-empty">先选一个 Thread，再看它的工作区改动</div>
-            )}
-          </div>
-        )}
+        {/* Git 视图自己占满主视图剩余高度（双栏 + 底栏），不再套 .scroll 滚动容器 */}
+        {showDiff &&
+          (selectedThreadId ? (
+            <Suspense fallback={<LazyFallback />}>
+              <GitView key={selectedThreadId} threadId={selectedThreadId} />
+            </Suspense>
+          ) : (
+            <div className="scroll">
+              <div className="stream-empty">先选一个 Thread，再看它的 Git 改动</div>
+            </div>
+          ))}
         {showThread && (
           <div className={selected?.status === "running" ? "scroll streaming" : "scroll"} ref={scrollRef}>
             {startupState === "loading" || startupState === "failed" || branches.length === 0 ? (

@@ -1,6 +1,6 @@
 # tree Web 设计系统（DESIGN_SYSTEM）
 
-> 范围：`web/src/styles/tokens.css` + `web/src/styles.css` + 组件类名。
+> 范围：`web/src/styles/tokens.css` + `web/src/styles.css` + `web/src/styles/gitview.css` + 组件类名。
 > 只描述现状，不新增样式；数值以 `tokens.css` 为准，类名以 `styles.css` 为准。
 
 ## 1. 设计语言（一句话）
@@ -176,7 +176,7 @@
 `.app { grid-template-columns: 260px 1fr; grid-template-rows: 1fr 36px; height: 100vh }`：
 
 - **侧栏 260px**（`.sidebar`，只占首行 `grid-row: 1`；右缘 9px 拖拽把手改宽 180–480px，落盘 `tree.sidebarWidth`，双击回 260）：顶部 `.brand-row`（Logo 静态小树＋`tree` 字标＋右侧搜索／收起，DeepSeek 式；搜索按标题过滤已加载 Branch／Thread，`Esc` 关；收起只留 48px 图标轨，点 Logo 展开）→ `.sidebar-new`（全宽按钮 `.new-dialog-btn`：方角（`border-radius: 0`）、badge 底（`--tree-badge-bg`）、字色 primary——非 accent 主行动色）新建 Thread＋幽灵风 `.new-branch-btn` 新建 Branch，走 BranchDialog 标题＋目录选择，空目录即临时Thread）→ `.tree` 森林文件树（Branch 根节点：折叠箭头＋文件夹形＋标题＋计数，hover 出 `+` 在此Branch建 Thread，空Branch 行内给新建入口；多Branch并存、节点独立开合（展开 A 不收起 B、不碰主视图选中），首次展开懒加载该Branch；其下 `.tree-children` 挂 Thread→SubThread，子级左缩 13px＋竖线；Thread 行无 `+` 开子入口，开子只走 agent 的 spawn 工具调用，历史展示卡保留）→ `.sidebar-foot`（归档过滤 link＋右侧计数，不放全局设置）。空库（无 Branch）侧栏与中央同时给空态引导新建 Branch。
-- **中央单文档**（`.main`）：顶部 `.main-tabs` 主视图切换（Thread＝对话单文档／改动＝选中Thread工作区 diff，改动页签带 `+n −m` 徽标／终端＝Thread工作区 PTY shell，走 xterm.js）→ 内容区。Thread 视图：`.scroll` 滚动区 → `.stream`（`max-width: 860px`，全宽左对齐无气泡）。块顺序：`h1.stream-title` → `.user-quote` 引用（左 3px 竖线）→ `.md-body` markdown（`pre` 走 code 块底，行内 `code` 走 inline 底，`a` 走 accent）→ `.toolrun`／`.reasoning-block`／`.subthread`／`.dispatch-card`／`.done-line` → 流式 `.live-plain`（去卡片化缀尾，工作期间恒在场 `.tree-grove` 一整行小树林，不随正文到达切换，上限一行、逐棵冒头）＋ `.grove-motto` 格言轮播 → 尾部 `.tail-input`（流最后一个可编辑段落，无边框无底色非 composer 卡，`min-height 96px＋padding-bottom 40vh` 吃掉剩余空间）。改动视图：`.gitdiff`（未暂存／已暂存按 `diff --git` 切文件，`.gitdiff-file` 折叠卡 + 复用 `.diff-*` 行配色；未跟踪只列路径；右上刷新 + 8s 轮询）。终端视图：`.terminal-area`（占满内容区，恒暗面）＋ `.terminal-pane`（xterm 宿主 + 退出态「重开」）；切到别的 Tab 只隐藏、连接与 shell 保活。终端 WS 只接受本机 + 同源升级（跨站 `Sec-Fetch-Site`、异 `Origin`、非 loopback 远端一律 403）。
+- **中央单文档**（`.main`）：顶部 `.main-tabs` 主视图切换（Thread＝对话单文档／Git＝crossh 风格 Git 视图，页签带 `+n −m` 徽标／终端＝Thread工作区 PTY shell，走 xterm.js）→ 内容区。Thread 视图：`.scroll` 滚动区 → `.stream`（`max-width: 860px`，全宽左对齐无气泡）。块顺序：`h1.stream-title` → `.user-quote` 引用（左 3px 竖线）→ `.md-body` markdown（`pre` 走 code 块底，行内 `code` 走 inline 底，`a` 走 accent）→ `.toolrun`／`.reasoning-block`／`.subthread`／`.dispatch-card`／`.done-line` → 流式 `.live-plain`（去卡片化缀尾，工作期间恒在场 `.tree-grove` 一整行小树林，不随正文到达切换，上限一行、逐棵冒头）＋ `.grove-motto` 格言轮播 → 尾部 `.tail-input`（流最后一个可编辑段落，无边框无底色非 composer 卡，`min-height 96px＋padding-bottom 40vh` 吃掉剩余空间）。Git 视图（`gitview.css`，`.gv` 占满主视图剩余高度，不套 `.scroll`）：顶部 `.gv-tabs` 六个子页（更改／历史／分支／暂存／远端／工作树）→ `.gv-body` 当前子页（更改与历史为左列表右详情双栏，栏宽可拖拽 260–720px、默认 420px；<900px 单列且详情带返回钮）→ 底部 `.gv-status`（分支／短 hash／计数／`+n −m` + 拉取·推送·刷新·折行图标钮）。行配色全用 `--tree-*` token，加删行文字复用 `.git-add`/`.git-del`。终端视图：`.terminal-area`（占满内容区，恒暗面）＋ `.terminal-pane`（xterm 宿主 + 退出态「重开」）；切到别的 Tab 只隐藏、连接与 shell 保活。终端 WS 只接受本机 + 同源升级（跨站 `Sec-Fetch-Site`、异 `Origin`、非 loopback 远端一律 403）。
 - **统一底栏 36px**（`.statusbar`，`grid-column: 1 / -1` 全宽沉底，左 `.status-left` 状态、右 `.status-right` 配置）。
 
 四态：**空态**（`.stream-empty`／`.empty`／`.set-empty`，dim 色 13px 占位文案）；**离线**（StatusBar 下拉只留 `—` 占位且 `disabled`，backend 显示离线文案）；**运行中**（流尾 `.live-plain`＋`.tree-cursor`，backend 非空闲态显示）；**归档态**（行 `.is-archived` 降透明，状态方块 archived 空心框压暗）。
@@ -186,7 +186,7 @@
 1. 三态切换：`document.documentElement.dataset.theme = light／dark`，跟随系统则**删属性**（`StatusBar.tsx` `applyTheme`）。
 2. 持久化：`localStorage` key 为 `tree.theme`（`THEME_KEY`），非法值回落 `system`；写失败只影响下次，不拦本次切换。
 3. 无值回落：无 `data-theme` 时 `tokens.css` 底部 `prefers-color-scheme: dark` 块接管，无需 JS 监听系统变化。
-4. 首屏防闪：`main.tsx` 在首帧渲染前同步调 `initTheme()`（读缓存即设 `dataset`），import 顺序固定先 `tokens.css` 后 `styles.css`。
+4. 首屏防闪：`main.tsx` 在首帧渲染前同步调 `initTheme()`（读缓存即设 `dataset`），import 顺序固定 `tokens.css` → `styles.css` → `gitview.css`。
 5. 终端恒暗面：`.terminal` 只用 `--tree-term-*`，深浅两模式色值相同，截图断言时不做双份快照。
 6. AA 对照：正文 primary 两模式对比均 ＞10:1；`.btn-primary` 反白字取面板色（`.new-dialog-btn` 不在此列：badge 底＋primary 字，非反白），深色下面板为暗色、树蓝已提亮，对比约 6.5:1（见 `styles.css` 注释）；`--tree-text-dim`（浅 `#888`）对比仅约 3.5:1，只许用于辅助说明／占位，关键操作文案必须用 primary／secondary；`prefers-reduced-motion` 下全局关动效。
 
@@ -196,6 +196,7 @@
 // main.tsx：顺序不可换（tokens 先、样式后）
 import "./styles/tokens.css";
 import "./styles.css";
+import "./styles/gitview.css";
 ```
 
 ```css
@@ -211,10 +212,10 @@ import "./styles.css";
 
 ```bash
 # 校验（web/ 下执行，期望：前者只剩注释行、后者零命中）
-rg -n '#[0-9a-fA-F]{3,8}\b' src/styles.css src/styles/tokens.css
-rg -n 'var\(--(bg|panel|border|text|dim|accent|set-|s[1-5])\)' src/styles.css
+rg -n '#[0-9a-fA-F]{3,8}\b' src/styles.css src/styles/tokens.css src/styles/gitview.css
+rg -n 'var\(--(bg|panel|border|text|dim|accent|set-|s[1-5])\)' src/styles.css src/styles/gitview.css
 # 未定义变量差集：var(--…) 引用集合减 tokens.css 定义集合应为空（期望仅剩两个运行时内联定义）
-rg -oN 'var\(--[a-zA-Z0-9-]+' src/styles.css src --glob '*.{ts,tsx}' | sed 's/.*var(//' | sort -u > /tmp/tree-var-refs.txt
+rg -oN 'var\(--[a-zA-Z0-9-]+' src/styles.css src/styles/gitview.css src --glob '*.{ts,tsx}' | sed 's/.*var(//' | sort -u > /tmp/tree-var-refs.txt
 rg -oN '^\s*(--[a-zA-Z0-9-]+)\s*:' src/styles/tokens.css -r '$1' | sort -u > /tmp/tree-var-defs.txt
 comm -23 /tmp/tree-var-refs.txt /tmp/tree-var-defs.txt   # 期望仅 --tree-delay / --tree-sidebar-width
 ```

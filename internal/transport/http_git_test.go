@@ -148,3 +148,19 @@ func TestCollectGitStatusStagedUntrackedNotDoubleCounted(t *testing.T) {
 		t.Errorf("Staged=%d Untracked=%d, want 1/0", dto.Staged, dto.Untracked)
 	}
 }
+
+// 空仓（还没有提交）取历史必须回空列表而非报错；非英文 locale 下 git 报错文案会本地化，
+// 不能靠错误子串判空仓（回归：曾因显式传 HEAD 且匹配英文报错失败）。
+func TestCollectGitHistoryEmptyRepo(t *testing.T) {
+	t.Setenv("LC_ALL", "zh_CN.UTF-8")
+	t.Setenv("LANG", "zh_CN.UTF-8")
+	dir := gitStatusTestRepo(t)
+
+	entries, err := collectGitHistory(context.Background(), dir, 50)
+	if err != nil {
+		t.Fatalf("空仓取历史报错: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("entries=%d, want 0", len(entries))
+	}
+}

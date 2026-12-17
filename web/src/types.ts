@@ -141,17 +141,126 @@ export interface ContextInfo {
   providerId?: string;
 }
 
-// 工作区未提交改动（GET /api/threads/{id}/git/diff）：
-// unstaged/staged 是统一 diff 原文（前端按 `diff --git` 切文件渲染），untracked 只有路径，
-// truncated=任一侧超限按行截断（前端顶部提示不完整）。
-export interface GitDiffInfo {
+// ---- Git 视图（GET /api/threads/{id}/git/*，crossh 风格 6 页）----
+// 变更状态：M 修改 / A 新增 / D 删除 / R 重命名 / ! 冲突 / ? 未跟踪。
+// staged=true 是索引侧、false 是工作区侧（同一路径两侧可各占一行）。
+export type GitChangeStatus = "M" | "A" | "D" | "R" | "!" | "?";
+
+export interface GitChange {
+  path: string;
+  origPath?: string;
+  status: GitChangeStatus;
+  staged: boolean;
+  insertions: number;
+  deletions: number;
+}
+
+// GET /api/threads/{id}/git/changes：状态栏（分支/短 hash/计数/增删行）+ 变更列表同一份数据。
+// truncated=true 表示变更列表超限被截断，前端需要提示。
+export interface GitChangesResult {
   isGit: boolean;
   branch?: string;
   hash?: string;
-  unstaged: string;
-  staged: string;
-  untracked: string[];
-  truncated: boolean;
+  ahead?: number;
+  behind?: number;
+  insertions?: number;
+  deletions?: number;
+  changes: GitChange[];
+  truncated?: boolean;
+}
+
+// 差异行：hunk 行的 text 是 `@@ -a,b +c,d @@` 原文，hunkIndex 从 0 起；
+// 未跟踪文件的 add 行没有 hunkIndex/oldLn。
+export type GitDiffLineKind = "hunk" | "ctx" | "add" | "del";
+
+export interface GitDiffLine {
+  kind: GitDiffLineKind;
+  hunkIndex?: number;
+  oldLn?: number;
+  newLn?: number;
+  text: string;
+}
+
+export interface GitFileDiff {
+  binary?: boolean;
+  tooLarge?: boolean;
+  lines: GitDiffLine[];
+}
+
+// 历史/提交：entries 与 commit summary 同形（parents 多于一个即合并提交）。
+export interface GitCommitSummary {
+  id: string;
+  shortId: string;
+  author: string;
+  date: string;
+  subject: string;
+  parents: string[];
+}
+
+export type GitHistoryEntry = GitCommitSummary;
+
+export type GitRefKind = "branch" | "remote" | "tag" | "head";
+
+export interface GitRef {
+  name: string;
+  target: string;
+  kind: GitRefKind;
+  current: boolean;
+}
+
+export interface GitHistory {
+  entries: GitHistoryEntry[];
+  refs: GitRef[];
+}
+
+export interface GitCommitFile {
+  path: string;
+  oldPath?: string;
+  insertions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+export interface GitCommitDetail {
+  summary: GitCommitSummary;
+  body: string;
+  files: GitCommitFile[];
+}
+
+export interface GitBranch {
+  name: string;
+  current: boolean;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  upstreamGone: boolean;
+  subject: string;
+}
+
+export interface GitStash {
+  selector: string;
+  id: string;
+  date: string;
+  message: string;
+}
+
+export interface GitRemote {
+  name: string;
+  fetchUrl?: string;
+  pushUrl?: string;
+}
+
+export interface GitWorktree {
+  path: string;
+  head: string;
+  branch?: string;
+  detached: boolean;
+  bare: boolean;
+  locked: boolean;
+  lockReason?: string;
+  prunable: boolean;
+  prunableReason?: string;
+  isMain: boolean;
 }
 
 // Thread 全量（GET /api/threads/{id}，Thread 与 SubThread 共用 th_ 序列）。

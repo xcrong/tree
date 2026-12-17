@@ -1,0 +1,112 @@
+import { useState } from "react";
+import { getGitBranches, gitSwitchBranch, toErrorMessage } from "../../api/client";
+import { usePolling } from "../../hooks/usePolling";
+import { log } from "../../log";
+import type { GitBranch } from "../../types";
+import { copyText } from "../../utils/clipboard";
+import { Hint, OpError, RefreshButton, useGitOp } from "./shared";
+
+// 「分支」页：本地分支列表。切换失败原文进 banner，复制分支名静默（失败不打扰）。
+export default function BranchesPage({
+  threadId,
+  tick,
+  onRefresh,
+}: {
+  threadId: string;
+  tick: number;
+  onRefresh: () => void;
+}) {
+  const [branches, setBranches] = useState<GitBranch[] | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [copied, setCopied] = useState("");
+  const { busy, opError, run } = useGitOp(threadId, onRefresh);
+
+  usePolling(true, 8000, `${threadId}|${tick}`, (current) => {
+    if (document.hidden) return;
+    getGitBranches(threadId)
+      .then((list) => {
+        if (!current()) return;
+        setBranches(list);
+        setError("");
+        setLoading(false);
+      })
+      .catch((e) => {
+        if (!current()) return;
+        log.warn("git_view.branches_failed", "分支列表加载失败 thread=" + threadId, e);
+        setError(toErrorMessage(e));
+        setLoading(false);
+      });
+  });
+
+  const copyName = (name: string) => {
+    void copyText(name).then((ok) => {
+      if (!ok) return;
+      setCopied(name);
+      window.setTimeout(() => setCopied((cur) => (cur === name ? "" : cur)), 1500);
+    });
+  };
+
+  const renderList = () => {
+    if (error !== "" && branches === null) return <Hint text={error} />;
+    if (branches === null) return <Hint text="加载中…" />;
+    if (branches.length === 0) return <Hint text="暂无本地分支" />;
+    return (
+      <div className="gv-list">
+        {branches.map((b) => {
+          const tracking = b.upstream
+            ? b.upstreamGone
+              ? `${b.upstream} · 上游已删除`
+              : b.upstream
+            : "未配置上游";
+          return (
+            <div className="gv-row gv-card-row" key={b.name}>
+              <div className="gv-card-top">
+                <span className="gv-card-title">{b.name}</span>
+                {b.current ? <span className="gv-badge gv-badge-ok">当前</span> : null}
+                {b.ahead > 0 ? <span className="gv-badge gv-badge-info">↑{b.ahead}</span> : null}
+                {b.behind > 0 ? <span className="gv-badge gv-badge-info">↓{b.behind}</span> : null}
+              </div>
+              <div className="gv-card-detail">
+                <span className="gv-card-sub">{tracking}</span>
+                <span className="gv-card-sub gv-card-ellipsis" title={b.subject}>
+                  {b.subject}
+                </span>
+                <span className="gv-toolbar-spacer" />
+                <button
+                  type="button"
+                  className="gv-btn"
+                  disabled={b.current || busy}
+                  onClick={() => void run(() => gitSwitchBranch(threadId, b.name), "git_view.switch_failed")}
+                >
+                  切换
+                </button>
+                <button type="button" className="gv-btn" onClick={() => copyName(b.name)}>
+                  {copied === b.name ? "已复制" : "复制分支名"}
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  return (
+    <div className="gv-pane gv-pane-full">
+      <div className="gv-toolbar">
+        <span className="gv-toolbar-title">分支</span>
+        <span className="gv-toolbar-spacer" />
+        <RefreshButton
+          loading={loading}
+          onRefresh={() => {
+            setLoading(true);
+            onRefresh();
+          }}
+        />
+      </div>
+      <OpError text={opError !== "" ? opError : branches !== null ? error : ""} />
+      {renderList()}
+    </div>
+  );
+}

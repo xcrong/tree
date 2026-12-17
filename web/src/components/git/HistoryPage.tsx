@@ -1,0 +1,314 @@
+import { useEffect, useState } from "react";
+import { getGitCommit, getGitCommitDiff, getGitHistory, toErrorMessage } from "../../api/client";
+import { usePolling } from "../../hooks/usePolling";
+import { log } from "../../log";
+import type { GitCommitDetail, GitFileDiff, GitHistory, GitRef } from "../../types";
+import { Icon } from "../icons";
+import { DiffBody } from "./DiffLines";
+import { Hint, OpError, PaneResizer, RefreshButton, StatPair, useIsCompact } from "./shared";
+
+// 「历史」页：左提交列表（筛选 + refs 徽标），右提交详情（message + 文件列 + 选中文件 diff）。
+// 提交图 lane 不做绘制：只保留 refs 徽标与列表，避免为此引入图形依赖。
+
+function RefBadge({ r }: { r: GitRef }) {
+  const cls = `gv-ref gv-ref-${r.kind}${r.current ? " is-current" : ""}`;
+  return (
+    <span className={cls} title={r.target}>
+      {r.name}
+    </span>
+  );
+}
+
+export default function HistoryPage({
+  threadId,
+  tick,
+  wrap,
+  paneWidth,
+  onPaneWidth,
+  onRefresh,
+}: {
+  threadId: string;
+  tick: number;
+  wrap: boolean;
+  paneWidth: number;
+  onPaneWidth: (w: number) => void;
+  onRefresh: () => void;
+}) {
+  const compact = useIsCompact();
+  const [history, setHistory] = useState<GitHistory | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [query, setQuery] = useState("");
+  const [selectedId, setSelectedId] = useState("");
+  const [detail, setDetail] = useState<{ id: string; value?: GitCommitDetail; error?: string } | null>(null);
+  const [selectedFile, setSelectedFile] = useState("");
+  const [fileDiff, setFileDiff] = useState<{ key: string; value?: GitFileDiff; error?: string } | null>(null);
+
+  usePolling(true, 8000, `${threadId}|${tick}`, (current) => {
+    if (document.hidden) return;
+    getGitHistory(threadId)
+      .then((h) => {
+        if (!current()) return;
+        setHistory(h);
+        setError("");
+        setLoading(false);
+      })
+      .catch((e) => {
+        if (!current()) return;
+        log.warn("git_view.history_failed", "提交历史加载失败 thread=" + threadId, e);
+        setError(toErrorMessage(e));
+        setLoading(false);
+      });
+  });
+
+  useEffect(() => {
+    if (selectedId === "") return;
+    let cancelled = false;
+    getGitCommit(threadId, selectedId)
+      .then((d) => {
+        if (!cancelled) setDetail({ id: selectedId, value: d });
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        log.warn("git_view.commit_failed", "提交详情加载失败 rev=" + selectedId, e);
+        setDetail({ id: selectedId, error: toErrorMessage(e) });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [threadId, selectedId, tick]);
+
+  const detailValue = detail?.id === selectedId ? detail.value : undefined;
+  const detailError = detail?.id === selectedId ? detail.error : undefined;
+  const selectedFileEntry = detailValue?.files.find((f) => f.path === selectedFile) ?? null;
+  const selFilePath = selectedFileEntry?.path ?? "";
+  const selFileOld = selectedFileEntry?.oldPath ?? "";
+
+  useEffect(() => {
+    if (selectedId === "" || selFilePath === "") return;
+    const key = `${selectedId}:${selFilePath}`;
+    let cancelled = false;
+    getGitCommitDiff(threadId, selectedId, selFilePath, selFileOld === "" ? undefined : selFileOld)
+      .then((d) => {
+        if (!cancelled) setFileDiff({ key, value: d });
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        log.warn("git_view.commit_diff_failed", "提交文件差异加载失败 path=" + selFilePath, e);
+        setFileDiff({ key, error: toErrorMessage(e) });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [threadId, selectedId, selFilePath, selFileOld, tick]);
+
+  const entries = history?.entries ?? [];
+  const refs = history?.refs ?? [];
+  const refsFor = (id: string) => refs.filter((r) => r.target === id);
+  const q = query.trim().toLowerCase();
+  const shown = entries.filter(
+    (e) =>
+      q === "" ||
+      e.subject.toLowerCase().includes(q) ||
+      e.author.toLowerCase().includes(q) ||
+      e.id.toLowerCase().includes(q) ||
+      e.shortId.toLowerCase().includes(q),
+  );
+
+  const selectCommit = (id: string) => {
+    setSelectedId(id);
+    setSelectedFile("");
+  };
+
+  const renderList = () => {
+    if (error !== "" && !history) return <Hint text={error} />;
+    if (!history) return <Hint text="加载中…" />;
+    if (entries.length === 0) return <Hint text="暂无提交" />;
+    if (shown.length === 0) return <Hint text="没有匹配的提交" />;
+    return (
+      <div className="gv-list">
+        {shown.map((entry) => {
+          const selected = entry.id === selectedId;
+          const entryRefs = refsFor(entry.id);
+          return (
+            <div
+              key={entry.id}
+              className={selected ? "gv-row gv-history-row is-selected" : "gv-row gv-history-row"}
+              role="button"
+              tabIndex={0}
+              onClick={() => selectCommit(entry.id)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" && e.key !== " ") return;
+                e.preventDefault();
+                selectCommit(entry.id);
+              }}
+            >
+              <div className="gv-history-top">
+                {entryRefs.slice(0, 3).map((r) => (
+                  <RefBadge key={`${r.kind}:${r.name}`} r={r} />
+                ))}
+                <span className="gv-history-subject">{entry.subject}</span>
+              </div>
+              <div className="gv-history-meta">
+                <span className="gv-history-hash">{entry.shortId}</span>
+                <span className="gv-history-author">{entry.author}</span>
+                <span className="gv-history-date">{entry.date}</span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const listPane = (
+    <div className="gv-pane gv-pane-list" style={compact ? undefined : { width: paneWidth }}>
+      <div className="gv-toolbar">
+        <input
+          className="gv-input"
+          placeholder="筛选提交"
+          aria-label="筛选提交"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setQuery("");
+          }}
+        />
+        <RefreshButton
+          loading={loading}
+          onRefresh={() => {
+            setLoading(true);
+            onRefresh();
+          }}
+        />
+      </div>
+      <OpError text={history ? error : ""} />
+      {renderList()}
+      {compact ? null : <PaneResizer width={paneWidth} onWidth={onPaneWidth} />}
+    </div>
+  );
+
+  const fileDiffKey = `${selectedId}:${selFilePath}`;
+  const detailPane = (
+    <div className="gv-pane gv-pane-diff">
+      {selectedId === "" ? (
+        <Hint text="选择一个提交查看详情" />
+      ) : (
+        <>
+          <div className="gv-toolbar">
+            {compact ? (
+              <button
+                type="button"
+                className="gv-icon-btn"
+                title="返回历史"
+                aria-label="返回历史"
+                onClick={() => setSelectedId("")}
+              >
+                <Icon name="arrow-left" size={14} />
+              </button>
+            ) : null}
+            <span className="gv-toolbar-title">{detailValue?.summary.subject || "提交详情"}</span>
+            {refsFor(selectedId).slice(0, 3).map((r) => (
+              <RefBadge key={`${r.kind}:${r.name}`} r={r} />
+            ))}
+          </div>
+          {detailError ? (
+            <Hint text={detailError} />
+          ) : !detailValue ? (
+            <Hint text="加载中…" />
+          ) : (
+            <>
+              <div className="gv-commit-meta">
+                <span className="gv-commit-hash">{detailValue.summary.shortId}</span>
+                <span className="gv-commit-fullhash" title="完整 hash">
+                  {detailValue.summary.id}
+                </span>
+                <span className="gv-toolbar-spacer" />
+                <span>{detailValue.summary.author}</span>
+                <span>{detailValue.summary.date}</span>
+              </div>
+              <div className="gv-commit-body">
+                {detailValue.body.trim() === "" ? detailValue.summary.subject : detailValue.body}
+              </div>
+              <div className="gv-commit-split">
+                <div className="gv-commit-filecol">
+                  <div className="gv-commit-filesbar">{detailValue.files.length} 个文件变更</div>
+                  {detailValue.files.length === 0 ? (
+                    <Hint text="没有变更文件" />
+                  ) : (
+                    <div className="gv-list">
+                      {detailValue.files.map((f) => (
+                        <div
+                          key={f.path}
+                          className={f.path === selectedFile ? "gv-row gv-file-row is-selected" : "gv-row gv-file-row"}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => setSelectedFile(f.path)}
+                          onKeyDown={(e) => {
+                            if (e.key !== "Enter" && e.key !== " ") return;
+                            e.preventDefault();
+                            setSelectedFile(f.path);
+                          }}
+                        >
+                          <span className="gv-file-path" title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}>
+                            {f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
+                          </span>
+                          {f.binary ? (
+                            <span className="gv-stat">二进制</span>
+                          ) : (
+                            <StatPair insertions={f.insertions} deletions={f.deletions} />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="gv-commit-diffcol">
+                  {selectedFileEntry ? (
+                    <>
+                      <div className="gv-toolbar">
+                        <span className="gv-toolbar-path" title={selectedFile}>
+                          {selFileOld === "" ? selFilePath : `${selFileOld} → ${selFilePath}`}
+                        </span>
+                        {selectedFileEntry.binary ? null : (
+                          <StatPair
+                            insertions={selectedFileEntry.insertions}
+                            deletions={selectedFileEntry.deletions}
+                          />
+                        )}
+                      </div>
+                      <DiffBody
+                        file={fileDiff?.key === fileDiffKey ? fileDiff.value : undefined}
+                        error={fileDiff?.key === fileDiffKey ? fileDiff.error : undefined}
+                        wrap={wrap}
+                      />
+                    </>
+                  ) : (
+                    <Hint text="选择一个文件以查看差异" />
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="gv-split">
+      {compact ? (
+        selectedId !== "" ? (
+          detailPane
+        ) : (
+          listPane
+        )
+      ) : (
+        <>
+          {listPane}
+          {detailPane}
+        </>
+      )}
+    </div>
+  );
+}

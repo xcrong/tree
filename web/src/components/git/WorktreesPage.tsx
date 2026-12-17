@@ -1,0 +1,267 @@
+import { useState } from "react";
+import { getGitWorktrees, gitWorktree, toErrorMessage } from "../../api/client";
+import { usePolling } from "../../hooks/usePolling";
+import { log } from "../../log";
+import type { GitWorktree } from "../../types";
+import { copyText } from "../../utils/clipboard";
+import { ConfirmBar, Hint, OpError, RefreshButton, useGitOp } from "./shared";
+
+// 「工作树」页：新建/清理/删除 + 加解锁。删除遇未提交改动时后端原文触发二次确认，确认后带 force 重发。
+// 下面这串必须与后端 internal/transport/http_git_view_ops.go 里 removeWorktree 返回的错误原文
+// 精确一致（逐字符比对，改一边就得改另一边），否则确认条永远不弹、错误只当普通失败展示。
+const DIRTY_REMOVE_ERROR = "工作树有未提交改动，需二次确认后强制删除";
+
+export default function WorktreesPage({
+  threadId,
+  tick,
+  onRefresh,
+}: {
+  threadId: string;
+  tick: number;
+  onRefresh: () => void;
+}) {
+  const [worktrees, setWorktrees] = useState<GitWorktree[] | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [formOpen, setFormOpen] = useState(false);
+  const [path, setPath] = useState("");
+  const [branch, setBranch] = useState("");
+  const [pendingRemove, setPendingRemove] = useState("");
+  const [pendingForce, setPendingForce] = useState("");
+  const [copied, setCopied] = useState("");
+  const { busy, opError, run } = useGitOp(threadId, onRefresh);
+
+  usePolling(true, 8000, `${threadId}|${tick}`, (current) => {
+    if (document.hidden) return;
+    getGitWorktrees(threadId)
+      .then((list) => {
+        if (!current()) return;
+        setWorktrees(list);
+        setError("");
+        setLoading(false);
+      })
+      .catch((e) => {
+        if (!current()) return;
+        log.warn("git_view.worktrees_failed", "工作树列表加载失败 thread=" + threadId, e);
+        setError(toErrorMessage(e));
+        setLoading(false);
+      });
+  });
+
+  const submit = () => {
+    const p = path.trim();
+    if (p === "") return;
+    void run(async () => {
+      await gitWorktree(threadId, "add", { path: p, ...(branch.trim() !== "" ? { branch: branch.trim() } : {}) });
+      setPath("");
+      setBranch("");
+      setFormOpen(false);
+    }, "git_view.worktree_add_failed");
+  };
+
+  const removeWorktree = (target: string, force: boolean) => {
+    void run(
+      () => gitWorktree(threadId, "remove", { path: target, ...(force ? { force: true } : {}) }),
+      "git_view.worktree_remove_failed",
+      (message) => {
+        // 后端要求二次确认的错误原文 → 弹确认，确认后带 force 重发。
+        if (message !== DIRTY_REMOVE_ERROR || force) return false;
+        setPendingForce(target);
+        return true;
+      },
+    );
+  };
+
+  // 浏览器不能替用户开本地目录：按钮实为复制路径，给 1.5s「已复制」反馈（与分支/远端页同口径）。
+  const copyPath = (target: string) => {
+    void copyText(target).then((ok) => {
+      if (!ok) return;
+      setCopied(target);
+      window.setTimeout(() => setCopied((cur) => (cur === target ? "" : cur)), 1500);
+    });
+  };
+
+  const renderList = () => {
+    if (error !== "" && worktrees === null) return <Hint text={error} />;
+    if (worktrees === null) return <Hint text="加载中…" />;
+    if (worktrees.length === 0) return <Hint text="暂无工作树" />;
+    return (
+      <div className="gv-list">
+        {worktrees.map((w) => {
+          const head = w.head.slice(0, 7);
+          const subtitle = w.branch ?? (w.detached ? `detached ${head}` : head);
+          return (
+            <div className="gv-row gv-card-row" key={w.path}>
+              <div className="gv-card-top">
+                <span className="gv-card-title gv-card-ellipsis" title={w.path}>
+                  {w.path}
+                </span>
+                {w.isMain ? <span className="gv-badge gv-badge-ok">主</span> : null}
+                {w.locked ? (
+                  <span className="gv-badge gv-badge-info" title={w.lockReason}>
+                    已锁定
+                  </span>
+                ) : null}
+                {w.prunable ? (
+                  <span className="gv-badge gv-badge-warn" title={w.prunableReason}>
+                    可清理
+                  </span>
+                ) : null}
+                {w.bare ? <span className="gv-badge gv-badge-info">裸</span> : null}
+              </div>
+              <div className="gv-card-detail">
+                <span className="gv-card-sub">{head}</span>
+                <span className="gv-card-sub gv-card-ellipsis" title={subtitle}>
+                  {subtitle}
+                </span>
+                <span className="gv-toolbar-spacer" />
+                <button
+                  type="button"
+                  className="gv-btn"
+                  title="复制工作树路径"
+                  onClick={() => copyPath(w.path)}
+                >
+                  {copied === w.path ? "已复制" : "复制路径"}
+                </button>
+                {w.locked ? (
+                  <button
+                    type="button"
+                    className="gv-btn"
+                    disabled={busy}
+                    onClick={() => void run(() => gitWorktree(threadId, "unlock", { path: w.path }), "git_view.worktree_unlock_failed")}
+                  >
+                    解锁
+                  </button>
+                ) : w.isMain ? null : (
+                  <button
+                    type="button"
+                    className="gv-btn"
+                    disabled={busy}
+                    onClick={() => void run(() => gitWorktree(threadId, "lock", { path: w.path }), "git_view.worktree_lock_failed")}
+                  >
+                    加锁
+                  </button>
+                )}
+                {w.isMain ? null : (
+                  <button
+                    type="button"
+                    className="gv-btn is-danger"
+                    disabled={busy}
+                    onClick={() => setPendingRemove(w.path)}
+                  >
+                    删除
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  return (
+    <div className="gv-pane gv-pane-full">
+      <div className="gv-toolbar">
+        <span className="gv-toolbar-title">工作树</span>
+        <button type="button" className="gv-btn" disabled={busy} onClick={() => setFormOpen(true)}>
+          新建工作树
+        </button>
+        <button
+          type="button"
+          className="gv-btn"
+          disabled={busy}
+          onClick={() => void run(() => gitWorktree(threadId, "prune"), "git_view.worktree_prune_failed")}
+        >
+          清理
+        </button>
+        <span className="gv-toolbar-spacer" />
+        <RefreshButton
+          loading={loading}
+          onRefresh={() => {
+            setLoading(true);
+            onRefresh();
+          }}
+        />
+      </div>
+      {formOpen ? (
+        <div className="gv-form">
+          <label className="gv-form-row">
+            <span className="gv-form-label">路径</span>
+            <input
+              className="gv-input"
+              placeholder="/path/to/linked"
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+            />
+          </label>
+          <label className="gv-form-row">
+            <span className="gv-form-label">分支</span>
+            <input
+              className="gv-input"
+              placeholder="留空用当前 HEAD，已存在则检出，不存在则新建"
+              value={branch}
+              onChange={(e) => setBranch(e.target.value)}
+            />
+          </label>
+          <div className="gv-form-actions">
+            <button
+              type="button"
+              className="gv-btn"
+              onClick={() => {
+                setFormOpen(false);
+                setPath("");
+                setBranch("");
+              }}
+            >
+              取消
+            </button>
+            <button type="button" className="gv-btn" disabled={busy || path.trim() === ""} onClick={submit}>
+              添加
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {pendingRemove !== "" ? (
+        <ConfirmBar title="确定删除这个工作树？" detail={pendingRemove}>
+          <button type="button" className="gv-btn" onClick={() => setPendingRemove("")}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="gv-btn is-danger-solid"
+            disabled={busy}
+            onClick={() => {
+              const target = pendingRemove;
+              setPendingRemove("");
+              removeWorktree(target, false);
+            }}
+          >
+            删除
+          </button>
+        </ConfirmBar>
+      ) : null}
+      {pendingForce !== "" ? (
+        <ConfirmBar title="有未提交改动，确定强制删除？" detail={pendingForce}>
+          <button type="button" className="gv-btn" onClick={() => setPendingForce("")}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="gv-btn is-danger-solid"
+            disabled={busy}
+            onClick={() => {
+              const target = pendingForce;
+              setPendingForce("");
+              removeWorktree(target, true);
+            }}
+          >
+            强制删除
+          </button>
+        </ConfirmBar>
+      ) : null}
+      <OpError text={opError !== "" ? opError : worktrees !== null ? error : ""} />
+      {renderList()}
+    </div>
+  );
+}

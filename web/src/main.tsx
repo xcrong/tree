@@ -6,6 +6,7 @@ import { installGlobalLogHandlers } from "./log";
 import { initTheme } from "./utils/theme";
 import "./styles/tokens.css";
 import "./styles.css";
+import "./styles/gitview.css";
 
 // 首屏先读缓存设 dataset（light/dark 显式值；system/无值则删属性跟随系统），防浅/深闪烁。
 initTheme();

@@ -1,0 +1,539 @@
+import { Fragment, useState } from "react";
+import {
+  getGitFileDiff,
+  gitCommit,
+  gitConflict,
+  gitDiscard,
+  gitHunk,
+  gitStage,
+  gitUnstage,
+  toErrorMessage,
+  type GitConflictResolution,
+} from "../../api/client";
+import { usePolling } from "../../hooks/usePolling";
+import { log } from "../../log";
+import type { GitChange, GitChangesResult, GitFileDiff } from "../../types";
+import { Icon } from "../icons";
+import { DiffBody } from "./DiffLines";
+import {
+  ConfirmBar,
+  Hint,
+  OpError,
+  PaneResizer,
+  StatPair,
+  StatusGlyph,
+  splitPath,
+  useGitOp,
+  useIsCompact,
+} from "./shared";
+
+// 「更改」页：左提交面板 + 变更列表，右 diff 面板。
+// 勾选批量暂存/丢弃、分组折叠、hunk 级暂存、冲突三按钮均按 crossh 口径。
+
+const keyOf = (c: { path: string; staged: boolean }): string => `${c.staged ? "1" : "0"}:${c.path}`;
+
+function SectionHeader({
+  staged,
+  count,
+  collapsed,
+  busy,
+  onToggle,
+  onSelectAll,
+  onToggleStage,
+}: {
+  staged: boolean;
+  count: number;
+  collapsed: boolean;
+  busy: boolean;
+  onToggle: () => void;
+  onSelectAll: () => void;
+  onToggleStage: () => void;
+}) {
+  return (
+    <div className="gv-section">
+      <button type="button" className="gv-section-toggle" aria-expanded={!collapsed} onClick={onToggle}>
+        <Icon name={collapsed ? "chevron-right" : "chevron-down"} size={13} />
+        <span className={staged ? "gv-section-label is-staged" : "gv-section-label"}>
+          {staged ? "已暂存更改" : "更改"} · {count}
+        </span>
+      </button>
+      <button type="button" className="gv-linkbtn" disabled={count === 0} onClick={onSelectAll}>
+        全选
+      </button>
+      <button type="button" className="gv-linkbtn" disabled={count === 0 || busy} onClick={onToggleStage}>
+        {staged ? "取消暂存全部" : "暂存全部"}
+      </button>
+    </div>
+  );
+}
+
+export default function ChangesPage({
+  threadId,
+  changes,
+  error: loadError,
+  tick,
+  wrap,
+  onToggleWrap,
+  paneWidth,
+  onPaneWidth,
+  onChanged,
+}: {
+  threadId: string;
+  changes: GitChangesResult | null;
+  error: string;
+  tick: number;
+  wrap: boolean;
+  onToggleWrap: () => void;
+  paneWidth: number;
+  onPaneWidth: (w: number) => void;
+  onChanged: () => void;
+}) {
+  const compact = useIsCompact();
+  const [message, setMessage] = useState("");
+  const [filter, setFilter] = useState("");
+  const [selectedKey, setSelectedKey] = useState("");
+  const [checked, setChecked] = useState<ReadonlySet<string>>(() => new Set<string>());
+  const [pendingDiscard, setPendingDiscard] = useState<readonly string[] | null>(null);
+  const [stagedCollapsed, setStagedCollapsed] = useState(false);
+  const [workingCollapsed, setWorkingCollapsed] = useState(false);
+  const [diff, setDiff] = useState<{ key: string; value?: GitFileDiff; error?: string } | null>(null);
+
+  const { busy, opError, run } = useGitOp(threadId, onChanged);
+
+    const all = changes?.changes ?? [];
+    const truncated = changes?.truncated ?? false;
+  const q = filter.trim().toLowerCase();
+  const matches = (c: GitChange) =>
+    q === "" || c.path.toLowerCase().includes(q) || (c.origPath ?? "").toLowerCase().includes(q);
+  const stagedAll = all.filter((c) => c.staged);
+  const workingAll = all.filter((c) => !c.staged);
+  // 冲突行单走解决按钮：批量暂存会把带冲突标记的内容直接标成已解决，丢弃也无效。
+  const stageableWorking = workingAll.filter((c) => c.status !== "!");
+  const stagedShown = stagedAll.filter(matches);
+  const workingShown = workingAll.filter(matches);
+
+  // 暂存/取消暂存后同一路径会换到另一侧：按路径兜底续选，diff 不因换侧而清空。
+  const selectedKeyPath = selectedKey === "" ? "" : selectedKey.slice(2);
+  const selectedEntry =
+    all.find((c) => keyOf(c) === selectedKey) ??
+    (selectedKeyPath === "" ? undefined : all.find((c) => c.path === selectedKeyPath)) ??
+    null;
+  const activeKey = selectedEntry ? keyOf(selectedEntry) : selectedKey;
+  const selPath = selectedEntry?.path ?? "";
+  const selStaged = selectedEntry?.staged ?? false;
+  const selOrig = selectedEntry?.origPath ?? "";
+  const selStatus = selectedEntry?.status ?? "M";
+  // 未跟踪与冲突文件没有可拆的 hunk，按 hunk 暂存对它们无意义，故不给按钮；
+  // 已暂存的重命名反向 apply 会把整条重命名回滚（后端拒），同样不给按钮。
+  const canHunk = selectedEntry !== null && selStatus !== "?" && selStatus !== "!";
+  const renameStaged = selStaged && selStatus === "R";
+
+
+  const visibleKeys = new Set(all.map(keyOf));
+  const checkedKeys = [...checked].filter((k) => visibleKeys.has(k));
+  const stageableWorkingPaths = new Set(stageableWorking.map((c) => c.path));
+  const checkedWorking = checkedKeys
+    .filter((k) => k.startsWith("0:"))
+    .map((k) => k.slice(2))
+    .filter((p) => stageableWorkingPaths.has(p));
+  const checkedStaged = checkedKeys.filter((k) => k.startsWith("1:")).map((k) => k.slice(2));
+  const checkedStagedEntries = stagedAll.filter((c) => checkedStaged.includes(c.path));
+
+  // 选中文件差异：切文件、tick 变化（暂存/丢弃/手动刷新）即重拉，并 8s 跟进（页面隐藏不拉）。
+  usePolling(selPath !== "", 8000, `${threadId}|${activeKey}|${tick}`, (current) => {
+    if (document.hidden || selPath === "") return;
+    const key = activeKey;
+    getGitFileDiff(threadId, selPath, selStaged, selOrig === "" ? undefined : selOrig)
+      .then((d) => {
+        if (current()) setDiff({ key, value: d });
+      })
+      .catch((e) => {
+        if (!current()) return;
+        log.warn("git_view.file_diff_failed", "文件差异加载失败 path=" + selPath, e);
+        setDiff({ key, error: toErrorMessage(e) });
+      });
+  });
+
+  // 勾选键含侧（0=工作区 1=索引）：文件换侧后要把勾选迁到新侧，否则旧侧 key 残留，
+  // 文件换回来会被「幽灵复选」。在操作成功的回调里迁（render 期不看副作用，也不放进 effect）。
+  const moveChecked = (fromSide: string, toSide: string, paths: string[]) => {
+    setChecked((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      for (const p of paths) {
+        if (next.delete(`${fromSide}:${p}`)) {
+          next.add(`${toSide}:${p}`);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  };
+  const dropCheckedPath = (path: string) => {
+    setChecked((prev) => {
+      if (!prev.has(`0:${path}`) && !prev.has(`1:${path}`)) return prev;
+      const next = new Set(prev);
+      next.delete(`0:${path}`);
+      next.delete(`1:${path}`);
+      return next;
+    });
+  };
+  const stagePaths = (paths: string[]) => {
+    if (paths.length === 0) return;
+    void run(async () => {
+      await gitStage(threadId, paths);
+      moveChecked("0", "1", paths);
+    }, "git_view.stage_failed");
+  };
+  // 重命名（R/C）的暂存记录带 origPath：取消暂存要同时带上源路径，否则旧路径的删除仍留在索引里。
+  const unstageChanges = (list: GitChange[]) => {
+    if (list.length === 0) return;
+    const paths: string[] = [];
+    for (const c of list) {
+      paths.push(c.path);
+      if (c.origPath && c.origPath !== c.path) paths.push(c.origPath);
+    }
+    void run(async () => {
+      await gitUnstage(threadId, paths);
+      moveChecked("1", "0", list.map((c) => c.path));
+    }, "git_view.unstage_failed");
+  };
+  const resolveConflict = (path: string, resolution: GitConflictResolution) => {
+    void run(async () => {
+      await gitConflict(threadId, path, resolution);
+      dropCheckedPath(path);
+    }, "git_view.conflict_failed");
+  };
+
+  const stagedCount = stagedAll.length;
+  const blocker =
+    stagedCount === 0
+      ? "请先暂存至少一个文件再提交"
+      : message.trim() === ""
+        ? "请先输入提交信息再提交"
+        : "";
+  const commit = () => {
+    if (blocker !== "" || busy) return;
+    void run(async () => {
+      await gitCommit(threadId, message.trim());
+      setMessage("");
+      setChecked(new Set<string>());
+    }, "git_view.commit_failed");
+  };
+
+  const toggleChecked = (key: string) => {
+    setChecked((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+  const toggleAllChecked = (list: GitChange[]) => {
+    setChecked((prev) => {
+      const next = new Set(prev);
+      const allIn = list.length > 0 && list.every((c) => prev.has(keyOf(c)));
+      for (const c of list) {
+        if (allIn) next.delete(keyOf(c));
+        else next.add(keyOf(c));
+      }
+      return next;
+    });
+  };
+
+  const conflictRow = (c: GitChange) => (
+    <div className="gv-conflict" role="group" aria-label="解决此冲突">
+      <span className="gv-conflict-title">解决此冲突</span>
+      <button type="button" className="gv-btn" disabled={busy} onClick={() => resolveConflict(c.path, "ours")}>
+        使用当前版本
+      </button>
+      <button type="button" className="gv-btn" disabled={busy} onClick={() => resolveConflict(c.path, "theirs")}>
+        使用目标版本
+      </button>
+      <button type="button" className="gv-btn" disabled={busy} onClick={() => resolveConflict(c.path, "mark")}>
+        标记已解决
+      </button>
+    </div>
+  );
+
+  const renderRow = (c: GitChange) => {
+    const key = keyOf(c);
+    const selected = key === activeKey;
+    const { base, dir } = splitPath(c.path);
+    return (
+      <Fragment key={key}>
+        <div
+          className={selected ? "gv-row gv-change-row is-selected" : "gv-row gv-change-row"}
+          role="button"
+          tabIndex={0}
+          onClick={() => setSelectedKey(key)}
+          onKeyDown={(e) => {
+            // 行内有 checkbox 与暂存按钮：子控件冒泡上来的 Enter/Space 不能吞掉（preventDefault 会取消原生激活）。
+            if (e.target !== e.currentTarget) return;
+            if (e.key !== "Enter" && e.key !== " ") return;
+            e.preventDefault();
+            setSelectedKey(key);
+          }}
+        >
+          {c.status !== "!" ? (
+            <input
+              type="checkbox"
+              className="gv-check"
+              checked={checkedKeys.includes(key)}
+              aria-label={`勾选 ${c.path}`}
+              onChange={() => toggleChecked(key)}
+              onClick={(e) => e.stopPropagation()}
+            />
+          ) : null}
+          <StatusGlyph status={c.status} />
+          <span className="gv-change-name" title={c.origPath ? `${c.origPath} → ${c.path}` : c.path}>
+            <span className="gv-change-base">{base}</span>
+            {dir !== "" ? <span className="gv-change-dir">{dir}</span> : null}
+          </span>
+          <StatPair insertions={c.insertions} deletions={c.deletions} />
+            {c.status !== "!" ? (
+              <button
+                type="button"
+                className="gv-btn"
+                disabled={busy}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (c.staged) unstageChanges([c]);
+                  else stagePaths([c.path]);
+                }}
+              >
+                {c.staged ? "取消暂存" : "暂存"}
+              </button>
+            ) : null}
+        </div>
+        {selected && c.status === "!" ? conflictRow(c) : null}
+      </Fragment>
+    );
+  };
+
+  const renderList = () => {
+    if (!changes) return <Hint text="加载中…" />;
+      if (all.length === 0) return <Hint text={truncated ? "变更文件过多，列表已截断" : "没有更改"} />;
+    if (stagedShown.length === 0 && workingShown.length === 0) return <Hint text="没有匹配筛选的变更文件" />;
+    return (
+      <div className="gv-list">
+        {truncated ? (
+          <div className="gv-truncated" role="status">
+            变更文件过多，列表已截断，仅显示前部分文件
+          </div>
+        ) : null}
+        {/* 段头的计数与「全选/暂存全部」都按整段算（stagedAll/workingAll）：筛选只改可见行，
+            「全部」若只动筛选子集，按钮文案就与实际作用范围不符。 */}
+        <SectionHeader
+          staged
+          count={stagedAll.length}
+          collapsed={stagedCollapsed}
+          busy={busy}
+          onToggle={() => setStagedCollapsed((v) => !v)}
+          onSelectAll={() => toggleAllChecked(stagedAll)}
+          onToggleStage={() => unstageChanges(stagedAll)}
+        />
+        {stagedCollapsed ? null : stagedShown.map(renderRow)}
+        <SectionHeader
+          staged={false}
+          count={workingAll.length}
+          collapsed={workingCollapsed}
+          busy={busy}
+          onToggle={() => setWorkingCollapsed((v) => !v)}
+          onSelectAll={() => toggleAllChecked(stageableWorking)}
+          onToggleStage={() => stagePaths(stageableWorking.map((c) => c.path))}
+        />
+        {workingCollapsed ? null : workingShown.map(renderRow)}
+      </div>
+    );
+  };
+
+  const listPane = (
+    <div className="gv-pane gv-pane-list" style={compact ? undefined : { width: paneWidth }}>
+      <div className="gv-commit">
+        <textarea
+          className="gv-commit-input"
+          placeholder="输入提交信息"
+          aria-label="提交信息"
+          spellCheck={false}
+          value={message}
+          onChange={(e) => setMessage(e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            }
+          }}
+        />
+        <div className="gv-commit-side">
+          <button
+            type="button"
+            className="btn-primary gv-commit-btn"
+            disabled={blocker !== "" || busy}
+            onClick={commit}
+          >
+            提交 {stagedCount} 个文件
+          </button>
+          {blocker !== "" ? <div className="gv-commit-blocker">{blocker}</div> : null}
+        </div>
+      </div>
+      <OpError text={opError !== "" ? opError : loadError} />
+      {checkedKeys.length > 0 ? (
+        <div className="gv-selbar">
+          <span className="gv-selbar-count">已选 {checkedKeys.length} 项</span>
+          {checkedWorking.length > 0 ? (
+            <button type="button" className="gv-btn" disabled={busy} onClick={() => stagePaths(checkedWorking)}>
+              暂存选中 {checkedWorking.length} 个文件
+            </button>
+          ) : null}
+          {checkedStagedEntries.length > 0 ? (
+            <button type="button" className="gv-btn" disabled={busy} onClick={() => unstageChanges(checkedStagedEntries)}>
+              取消暂存选中 {checkedStagedEntries.length} 个文件
+            </button>
+          ) : null}
+          {checkedWorking.length > 0 ? (
+            <button
+              type="button"
+              className="gv-btn is-danger"
+              disabled={busy}
+              onClick={() => setPendingDiscard(checkedWorking)}
+            >
+              丢弃选中的工作区修改
+            </button>
+          ) : null}
+          <button type="button" className="gv-btn" onClick={() => setChecked(new Set())}>
+            清除选择
+          </button>
+        </div>
+      ) : null}
+      {pendingDiscard ? (
+        <ConfirmBar title={`丢弃 ${pendingDiscard.length} 个工作区修改？`} detail="此操作不可撤销，索引中的内容不会受到影响。">
+          <button type="button" className="gv-btn" onClick={() => setPendingDiscard(null)}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="gv-btn is-danger-solid"
+            disabled={busy}
+            onClick={() => {
+              const paths = [...pendingDiscard];
+              setPendingDiscard(null);
+              void run(async () => {
+                await gitDiscard(threadId, paths);
+                for (const p of paths) dropCheckedPath(p);
+              }, "git_view.discard_failed");
+            }}
+          >
+            丢弃修改
+          </button>
+        </ConfirmBar>
+      ) : null}
+      <div className="gv-filter">
+        <input
+          className="gv-input"
+          placeholder="筛选变更文件"
+          aria-label="筛选变更文件"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setFilter("");
+          }}
+        />
+      </div>
+      {renderList()}
+      {compact ? null : <PaneResizer width={paneWidth} onWidth={onPaneWidth} />}
+    </div>
+  );
+
+  const diffValue = diff?.key === activeKey ? diff.value : undefined;
+  const diffError = diff?.key === activeKey ? diff.error : undefined;
+  const hunkAction = canHunk && !renameStaged
+    ? {
+        label: selStaged ? "取消暂存此 Hunk" : "暂存此 Hunk",
+        disabled: busy,
+        onAct: (index: number) => {
+          void run(
+            () =>
+              gitHunk(threadId, {
+                path: selPath,
+                ...(selOrig !== "" ? { orig: selOrig } : {}),
+                staged: selStaged,
+                index,
+              }),
+            "git_view.hunk_failed",
+          );
+        },
+      }
+    : undefined;
+
+  const diffPane = (
+    <div className="gv-pane gv-pane-diff">
+      {selectedEntry ? (
+        <>
+          <div className="gv-toolbar">
+            {compact ? (
+              <button
+                type="button"
+                className="gv-icon-btn"
+                title="返回更改列表"
+                aria-label="返回更改列表"
+                onClick={() => setSelectedKey("")}
+              >
+                <Icon name="arrow-left" size={14} />
+              </button>
+            ) : null}
+            <span className="gv-toolbar-path" title={selectedEntry.path}>
+              {selectedEntry.path}
+            </span>
+            <StatusGlyph status={selStatus} />
+            <span className="gv-toolbar-tag">{selStaged ? "已暂存" : "工作区"}</span>
+            <StatPair insertions={selectedEntry.insertions} deletions={selectedEntry.deletions} />
+            <span className="gv-toolbar-spacer" />
+            <button
+              type="button"
+              className={wrap ? "gv-icon-btn is-active" : "gv-icon-btn"}
+              title="折行"
+              aria-label="折行"
+              aria-pressed={wrap}
+              onClick={onToggleWrap}
+            >
+              <Icon name="text-wrap" size={14} strokeWidth={2} />
+            </button>
+          </div>
+          <DiffBody
+            file={diffValue}
+            error={diffError}
+            wrap={wrap}
+            hunkAction={hunkAction}
+            hunkTitle={
+              !canHunk
+                ? "未跟踪或冲突文件无法按 Hunk 暂存"
+                : renameStaged
+                  ? "重命名文件不支持按 Hunk 取消暂存"
+                  : undefined
+            }
+          />
+        </>
+      ) : (
+        <Hint text="选择一个文件以查看差异" />
+      )}
+    </div>
+  );
+
+  return (
+    <div className="gv-split">
+      {compact ? (
+        selectedEntry ? (
+          diffPane
+        ) : (
+          listPane
+        )
+      ) : (
+        <>
+          {listPane}
+          {diffPane}
+        </>
+      )}
+    </div>
+  );
+}

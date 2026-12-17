@@ -158,30 +158,6 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .main-tab-panel-toggle.is-active, .main-tab-fullscreen-toggle.is-active { color: var(--tree-accent); }
 .main-tab-panel-toggle:disabled, .main-tab-fullscreen-toggle:disabled { opacity: 0.45; cursor: default; }
 
-/* ---- 工作区改动（改动 Tab）：文件级折叠，行配色复用 .diff-*（恒暗面） ---- */
-.gitdiff { display: flex; flex-direction: column; gap: var(--tree-space-3); max-width: 1100px; }
-.gitdiff-head { display: flex; align-items: center; gap: var(--tree-space-3); font-size: var(--tree-font-xs); color: var(--tree-text-dim); }
-.gitdiff-branch { font-family: var(--tree-font-mono); color: var(--tree-text-primary); font-weight: 600; }
-.gitdiff-sum { display: inline-flex; gap: var(--tree-space-2); font-family: var(--tree-font-mono); }
-.gitdiff-refresh { margin-left: auto; background: none; border: none; padding: 0; color: var(--tree-accent); cursor: pointer; font-size: var(--tree-font-xs); }
-.gitdiff-refresh:disabled { opacity: 0.45; cursor: default; }
-.gitdiff-error { color: var(--tree-status-danger); font-size: var(--tree-font-xs); white-space: pre-wrap; word-break: break-word; }
-.gitdiff-section { display: flex; flex-direction: column; gap: var(--tree-space-2); }
-.gitdiff-section-title { font-size: var(--tree-font-xs); color: var(--tree-text-dim); }
-.gitdiff-file { border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); overflow: hidden; background: var(--tree-bg-panel); }
-.gitdiff-file-head { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; padding: 5px var(--tree-space-2); background: var(--tree-bg-panel); border: none; border-bottom: 1px solid var(--tree-border); color: var(--tree-text-primary); font-size: var(--tree-font-xs); text-align: left; cursor: pointer; }
-.gitdiff-file-head:hover { background: var(--tree-bg-hover); }
-.gitdiff-file-path { flex: 1; min-width: 0; font-family: var(--tree-font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.gitdiff-file-stat { display: inline-flex; gap: var(--tree-space-2); font-family: var(--tree-font-mono); font-size: var(--tree-font-2xs); flex-shrink: 0; }
-/* 文件体内复用 .diff 行配色：去掉卡片外边距/圆角，限高内滚 */
-.gitdiff .diff { margin: 0; border: none; border-radius: 0; max-height: 460px; }
-.gitdiff-plain-note { padding: var(--tree-space-2); color: var(--tree-text-dim); font-size: var(--tree-font-xs); }
-.gitdiff-untracked { border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); background: var(--tree-bg-panel); padding: var(--tree-space-1) 0; }
-.gitdiff-untracked-row { display: flex; gap: var(--tree-space-2); align-items: center; padding: 2px var(--tree-space-3); font-size: var(--tree-font-xs); }
-.gitdiff-untracked-row code { font-family: var(--tree-font-mono); word-break: break-all; }
-.gitdiff-q { color: var(--tree-status-warn-text); font-family: var(--tree-font-mono); }
-.gitdiff-note { color: var(--tree-text-dim); font-size: var(--tree-font-2xs); }
-
 /* ---- 终端（终端 Tab，xterm.js）：恒暗面，占满内容区；切走 Tab 只隐藏，连接与 shell 保活 ---- */
 .terminal-area { flex: 1; min-height: 0; display: flex; background: var(--tree-term-bg); }
 .terminal-area.hidden { display: none; }

@@ -29,7 +29,7 @@ import { fileURLToPath } from "node:url";
 
 const WEB_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SRC = join(WEB_ROOT, "src");
-const CSS_PATHS = [join(SRC, "styles.css"), join(SRC, "styles", "tokens.css")];
+const CSS_PATHS = [join(SRC, "styles.css"), join(SRC, "styles", "tokens.css"), join(SRC, "styles", "gitview.css")];
 
 // 外部库自加 / 运行时拼接、静态扫描注定看不见的类。每条理由必须能指到真实代码。
 const CLASS_ALLOWLIST = [
