@@ -1,7 +1,7 @@
 import type { ProviderInfo, ProviderModelsResult } from "../../types";
 import { detailMeta } from "./providerUtils";
 
-// 单个供应商卡：头信息 + 模型标签墙（平铺可见）+ 拉取新增模型。
+// 单个供应商卡：头信息 + 模型标签墙（平铺可见）+ 拉取模型（以上游覆盖本地档案）。
 // 纯展示组件，状态由 Settings 持有。
 export default function ProviderCard({
   p,
@@ -17,7 +17,7 @@ export default function ProviderCard({
   onDelete,
   onArmCancel,
   onTogglePick,
-  onWriteModels,
+  onSyncModels,
   onSwitchModel,
   currentSelection,
   switchDisabledReason,
@@ -36,7 +36,7 @@ export default function ProviderCard({
   onDelete: (p: ProviderInfo) => void;
   onArmCancel: () => void;
   onTogglePick: (id: string, m: string) => void;
-  onWriteModels: (p: ProviderInfo) => void;
+  onSyncModels: (p: ProviderInfo) => void;
   onSwitchModel: (p: ProviderInfo, model: string) => void;
   currentSelection?: { provider: string; model: string };
   switchDisabledReason?: string;
@@ -45,7 +45,22 @@ export default function ProviderCard({
   const profiles = p.modelProfiles ?? [];
   const detailOf = (m: string) => (fetched?.details ?? []).find((d) => d.model === m);
   const configured = new Set(profiles.map((pr) => pr.id));
-  const newModels = (fetched?.models ?? []).filter((m) => !configured.has(m));
+  // 只有上游成功返回才算「权威列表」：source=configured 是兜底回显，不能拿来覆盖。
+  const upstream = fetched?.source === "upstream" ? fetched.models : [];
+  const upstreamSet = new Set(upstream);
+  const selSet = new Set(sel);
+  const pickedCount = upstream.filter((m) => selSet.has(m)).length;
+  // 本地有、上游已无（供应商侧删了模型）：不删就在选择器里留着，一调用就报错。
+  const gone = profiles.filter((pr) => !upstreamSet.has(pr.id)).map((pr) => pr.id);
+  const addCount = upstream.filter((m) => selSet.has(m) && !configured.has(m)).length;
+  const dropCount = profiles.filter((pr) => !selSet.has(pr.id)).length;
+  const noChange = addCount === 0 && dropCount === 0;
+  const changeText =
+    pickedCount === 0
+      ? "至少勾选 1 个（供应商至少留 1 个档案）"
+      : noChange
+        ? "已与上游一致，无改动"
+        : `将新增 ${addCount} 个、移除 ${dropCount} 个`;
 
   return (
     <div className="set-card">
@@ -61,7 +76,7 @@ export default function ProviderCard({
             className="btn is-ghost"
             onClick={() => onFetchModels(p)}
             disabled={loading}
-            title={`从上游拉取 ${p.id} 的模型列表，只显示未配置的`}
+            title={`从上游拉取 ${p.id} 的模型列表，勾选后用上游覆盖本地档案（上游已删的会被移除）`}
           >
             {loading ? "拉取中…" : "拉取模型"}
           </button>
@@ -137,18 +152,24 @@ export default function ProviderCard({
             <span className={fetched.source === "upstream" ? "badge is-accent" : "badge is-neutral"}>
               {fetched.source === "upstream" ? "上游拉取" : "已配置"}
             </span>
-            {fetched.error ? (
-              <span className="set-meta">{fetched.error}</span>
-            ) : newModels.length === 0 ? (
-              <span className="set-meta">上游模型都已配置</span>
+            {fetched.source === "upstream" ? (
+              <span className="set-meta">
+                上游 {upstream.length} 个 · 本地 {profiles.length} 个
+                {gone.length > 0 ? ` · 上游已无 ${gone.length} 个（写入即移除）` : ""}
+              </span>
             ) : (
-              <span className="set-meta">勾选未配置模型后写入</span>
+              fetched.error && <span className="set-meta">{fetched.error}</span>
             )}
           </div>
-          {newModels.length > 0 && (
+
+          {fetched.source === "upstream" && upstream.length === 0 && (
+            <div className="set-meta">上游没返回模型列表，无法覆盖本地档案</div>
+          )}
+
+          {fetched.source === "upstream" && upstream.length > 0 && (
             <>
               <ul className="set-picklist">
-                {newModels.map((m) => {
+                {upstream.map((m) => {
                   const d = detailOf(m);
                   const name = d?.displayName?.trim() ? d.displayName : m;
                   const meta = [
@@ -161,15 +182,20 @@ export default function ProviderCard({
                     <li key={m} className="set-pickrow">
                       <input
                         type="checkbox"
-                        checked={sel.includes(m)}
+                        checked={selSet.has(m)}
                         disabled={busy}
                         onChange={() => onTogglePick(p.id, m)}
-                        title={`勾选 ${m}`}
-                        aria-label={`勾选 ${m}`}
+                        title={`勾选保留 ${m}（不勾的写入时移除）`}
+                        aria-label={`勾选保留 ${m}`}
                       />
                       <span className="set-pickname" title={d?.displayName ? `${d.displayName}（${m}）` : m}>
                         {name}
                       </span>
+                      {configured.has(m) && (
+                        <span className="badge is-neutral" title={`本地已配置 ${m}`}>
+                          已配置
+                        </span>
+                      )}
                       {meta !== "" && (
                         <span
                           className="set-meta set-mono"
@@ -182,15 +208,25 @@ export default function ProviderCard({
                   );
                 })}
               </ul>
+              {gone.length > 0 && (
+                <div className="set-meta" title={`上游已无，覆盖写入时移除：${gone.join("、")}`}>
+                  上游已无（写入时移除）：
+                  <span className="set-mono">
+                    {gone.slice(0, 5).join("、")}
+                    {gone.length > 5 ? `…（共 ${gone.length} 个）` : ""}
+                  </span>
+                </div>
+              )}
               <div className="set-row">
                 <button
                   className="btn is-ghost"
-                  disabled={busy}
-                  onClick={() => onWriteModels(p)}
-                  title={`把勾选的 ${sel.length} 个模型（带发现详情）写入 ${p.id}`}
+                  disabled={busy || noChange || pickedCount === 0}
+                  onClick={() => onSyncModels(p)}
+                  title={`用上游覆盖 ${p.id} 的模型档案：勾选的保留，其余（含上游已无的 ${gone.length} 个）移除`}
                 >
-                  {busy ? "写入中…" : `加入已配置（已选 ${sel.length}）`}
+                  {busy ? "写入中…" : `用上游覆盖已配置（已选 ${pickedCount}/${upstream.length}）`}
                 </button>
+                <span className="set-meta">{changeText}</span>
               </div>
             </>
           )}

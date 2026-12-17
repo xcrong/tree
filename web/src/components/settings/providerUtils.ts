@@ -1,4 +1,4 @@
-import type { ModelDetailDTO, ThreadKind } from "../../types";
+import type { ModelDetailDTO, ModelProfileDTO, ThreadKind } from "../../types";
 
 export const KINDS: ThreadKind[] = ["worker", "scout", "reviewer"];
 export const PROVIDER_KINDS = ["chat", "responses", "anthropic"] as const;
@@ -139,4 +139,65 @@ export function parseThinkingText(s: string): string[] {
     }
   }
   return out;
+}
+
+// 发现详情 -> 档案 DTO（覆盖写入新增行用）。fallbackKind=供应商默认 kind：
+// 多端点/无端点模型回跟随默认，避免逐模型必填被拦；默认空时须由提交校验指明。
+export function detailToDTO(d: ModelDetailDTO, fallbackKind = ""): ModelProfileDTO {
+  const out: ModelProfileDTO = { id: d.model };
+  const kind = kindFromEndpoints(d.nativeEndpoints, fallbackKind);
+  if (kind) out.kind = kind;
+  if (d.contextTokens) out.contextTokens = d.contextTokens;
+  if (d.maxOutputTokens) out.maxOutputTokens = d.maxOutputTokens;
+  if (d.reasoningLevels && d.reasoningLevels.length > 0) out.thinkingOptions = [...d.reasoningLevels];
+  return out;
+}
+
+export interface UpstreamSyncPlan {
+  // 覆盖后应写入的档案（按上游顺序）：留下的行原样保留，新增行按发现值建。
+  profiles: ModelProfileDTO[];
+  added: string[];
+  // 本地有、上游已无（供应商侧删了模型）：不删就会在选择器里留着，一调用就报错。
+  gone: string[];
+  // 上游仍有但没勾选：一起删。
+  dropped: string[];
+  // 新增行缺端点格式且供应商默认 kind 为空：写不进去，须先设默认或手选。
+  needKind: string[];
+}
+
+// planUpstreamSync 以上游列表为权威重算本地档案（设置页「拉取模型」的覆盖语义）：
+// 上游有的按勾选留、上游没有的全删；已配置行原样保留（手调上限/档位不被发现值覆盖）。
+export function planUpstreamSync(
+  existing: ModelProfileDTO[],
+  upstreamModels: string[],
+  picked: string[],
+  details: ModelDetailDTO[],
+  fallbackKind = "",
+): UpstreamSyncPlan {
+  const byId = new Map(existing.map((p) => [p.id, p]));
+  const upstream = new Set(upstreamModels);
+  const pick = new Set(picked);
+  const detailOf = new Map(details.map((d) => [d.model, d]));
+  const profiles: ModelProfileDTO[] = [];
+  const added: string[] = [];
+  const needKind: string[] = [];
+  const seen = new Set<string>();
+  for (const m of upstreamModels) {
+    if (!pick.has(m) || seen.has(m)) continue;
+    seen.add(m);
+    const kept = byId.get(m);
+    if (kept) {
+      profiles.push(kept);
+      continue;
+    }
+    const d = detailOf.get(m);
+    const dto = d ? detailToDTO(d, fallbackKind) : { id: m };
+    // 无发现详情时档案跟随供应商默认 kind：默认非空即可写，空才拦。
+    if (!dto.kind && fallbackKind === "") needKind.push(m);
+    profiles.push(dto);
+    added.push(m);
+  }
+  const gone = existing.filter((p) => !upstream.has(p.id)).map((p) => p.id);
+  const dropped = existing.filter((p) => upstream.has(p.id) && !pick.has(p.id)).map((p) => p.id);
+  return { profiles, added, gone, dropped, needKind };
 }

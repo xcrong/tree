@@ -17,7 +17,6 @@ import {
 import { log } from "../log";
 import type {
   DefaultsInfo,
-  ModelDetailDTO,
   ModelProfileDTO,
   ProviderInfo,
   ProviderModelsResult,
@@ -33,8 +32,8 @@ import McpSection from "./settings/McpSection";
 import {
   EMPTY_FORM,
   boolPtrToTri,
-  kindFromEndpoints,
   parseThinkingText,
+  planUpstreamSync,
   splitKeySource,
   thinkingToText,
   triToBoolPtr,
@@ -87,18 +86,6 @@ const THEME_OPTIONS: { value: ThemeMode; label: string; icon: IconName }[] = [
   { value: "dark", label: "深色", icon: "moon" },
   { value: "system", label: "跟随系统", icon: "monitor" },
 ];
-
-// fallbackKind=供应商默认 kind：多端点/无端点模型回跟随默认，避免逐模型必填被拦；
-// 供应商默认空时这类模型仍须手选 kind由提交校验指明。
-function detailToDTO(d: ModelDetailDTO, fallbackKind = ""): ModelProfileDTO {
-  const out: ModelProfileDTO = { id: d.model };
-  const kind = kindFromEndpoints(d.nativeEndpoints, fallbackKind);
-  if (kind) out.kind = kind;
-  if (d.contextTokens) out.contextTokens = d.contextTokens;
-  if (d.maxOutputTokens) out.maxOutputTokens = d.maxOutputTokens;
-  if (d.reasoningLevels && d.reasoningLevels.length > 0) out.thinkingOptions = [...d.reasoningLevels];
-  return out;
-}
 
 function stableStringify(value: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "";
@@ -594,13 +581,10 @@ export default function Settings({
     setModelsError((m) => ({ ...m, [p.id]: "" }));
     try {
       const r = await fetchProviderModels(p.id);
-      // 整包（含 details）按 providerId 索引存；默认勾选只含未配置模型（卡片只列未配置的）。
+      // 整包（含 details）按 providerId 索引存；默认勾选=上游全量（覆盖语义：
+      // 勾选即保留，上游已无的本地档案不在列表里→写入时被删）。每次拉取重算勾选。
       setModelsMap((m) => ({ ...m, [p.id]: r }));
-      setPickSel((prev) => {
-        if (prev[p.id] !== undefined) return prev;
-        const configured = new Set((p.modelProfiles ?? []).map((pr) => pr.id));
-        return { ...prev, [p.id]: r.models.filter((m) => !configured.has(m)) };
-      });
+      setPickSel((prev) => ({ ...prev, [p.id]: r.source === "upstream" ? [...r.models] : [] }));
     } catch (e) {
       log.warn("settings.models_fetch_failed", "拉取模型列表失败 id=" + p.id, e);
       setModelsError((m) => ({ ...m, [p.id]: toErrorMessage(e) }));
@@ -616,40 +600,42 @@ export default function Settings({
     });
   };
 
-  // 快捷：将勾选模型的发现详情写入档案（已存在行不覆盖；缺发现行则只建最小 ID 行）。
-  const handleWriteModels = async (p: ProviderInfo) => {
-    const sel = pickSel[p.id] ?? [];
-    if (sel.length === 0) {
-      setModelsError((m0) => ({ ...m0, [p.id]: "先勾选要写入档案的模型" }));
+  // 用上游覆盖本地档案：上游为权威，勾选外的（含上游已删的）一律删掉；
+  // 留下的行原样保留（手调上限/档位不被发现值覆盖），新增行按发现详情建。
+  const handleSyncModels = async (p: ProviderInfo) => {
+    const fetched = modelsMap[p.id];
+    if (!fetched || fetched.source !== "upstream") {
+      setModelsError((m0) => ({ ...m0, [p.id]: "上游没拉到模型列表，不能覆盖本地档案" }));
+      return;
+    }
+    if (fetched.models.length === 0) {
+      setModelsError((m0) => ({ ...m0, [p.id]: "上游返回空模型列表，不能覆盖本地档案（否则档案会被清空）" }));
+      return;
+    }
+    const plan = planUpstreamSync(
+      p.modelProfiles ?? [],
+      fetched.models,
+      pickSel[p.id] ?? [],
+      fetched.details ?? [],
+      p.kind ?? "",
+    );
+    if (plan.profiles.length === 0) {
+      setModelsError((m0) => ({ ...m0, [p.id]: "至少勾选 1 个模型（供应商至少要留 1 个档案）" }));
+      return;
+    }
+    if (plan.needKind.length > 0) {
+      setModelsError((m0) => ({
+        ...m0,
+        [p.id]: `这些模型端点不明须先设供应商默认或编辑手选端点：${plan.needKind.slice(0, 5).join("、")}${plan.needKind.length > 5 ? "…" : ""}`,
+      }));
       return;
     }
     setModelBusy((b) => ({ ...b, [p.id]: true }));
     try {
-      const details = modelsMap[p.id]?.details ?? [];
-      const profiles: ModelProfileDTO[] = [...(p.modelProfiles ?? [])];
-      const needKind: string[] = [];
-      for (const m of sel) {
-        if (profiles.some((x) => x.id === m)) continue;
-        const d = details.find((x) => x.model === m);
-        profiles.push(d ? detailToDTO(d, p.kind ?? "") : { id: m });
-        if (d && (d.nativeEndpoints ?? []).length !== 0) {
-          const kinds = new Set(
-            (d.nativeEndpoints ?? []).map((ep) =>
-              ep.endsWith("/chat/completions") ? "chat" : ep.endsWith("/responses") ? "responses" : ep.endsWith("/messages") ? "anthropic" : "",
-            ),
-          );
-          kinds.delete("");
-          if (kinds.size !== 1 && !(p.kind ?? "")) needKind.push(m);
-        } else if (d && !(p.kind ?? "")) needKind.push(m);
-      }
-      if (needKind.length > 0) {
-        setModelsError((m0) => ({ ...m0, [p.id]: `这些模型端点不明须先设供应商默认或编辑手选端点：${needKind.slice(0, 5).join("、")}${needKind.length > 5 ? "…" : ""}` }));
-        return;
-      }
       // kind 不传=保持原供应商默认（显式空串会清除默认，勿在此写 ""）。
       await updateProvider(p.id, {
         baseUrl: "",
-        modelProfiles: profiles,
+        modelProfiles: plan.profiles,
       });
       await refreshProviders();
       setModelsError((m0) => ({ ...m0, [p.id]: "" }));
@@ -798,7 +784,7 @@ export default function Settings({
                       onDelete={(pp) => void handleDelete(pp)}
                       onArmCancel={() => setDeleteArmed(null)}
                       onTogglePick={togglePick}
-                      onWriteModels={(pp) => void handleWriteModels(pp)}
+                      onSyncModels={(pp) => void handleSyncModels(pp)}
                       onSwitchModel={(pp, m) => void handleSwitchModel(pp, m)}
                       currentSelection={currentSelection}
                       switchDisabledReason={switchDisabledReason}
