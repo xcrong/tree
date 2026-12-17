@@ -7,7 +7,7 @@
 
 **纸 + 墨 + 苔，树蓝点睛**——浅色是纸面（`#fafafa` 底），深色是墨绿黑（`#0e1310` 底，非纯黑），主行动色沿用树蓝（浅 `#2f6feb`／深提亮 `#6b9bff`），苔绿（`#4c7a57`／`#82b28d`）只作状态点缀；像素树资产（叶三点绿 + 木两阶 + 抖动噪点）是「树」的唯一图形语言，只落在树图元与状态块上，不外溢到排版。
 
-为什么不用三件套默认：BlockNote/Mantine 已退场（`package.json`／`bun.lock` 均无 `@blocknote/*`、`@mantine/*`，禁止重新引入）；当前栈是 `React + TipTap（仅尾输入一处实例）+ react-markdown/remark-gfm（历史只读渲染）`，样式全部手写 `var(--tree-*)`，无组件库主题可套，也不装任何 GPL/Proprietary 扩展。
+为什么不用三件套默认：BlockNote/Mantine 已退场（`package.json`／`bun.lock` 均无 `@blocknote/*`、`@mantine/*`，禁止重新引入）；当前栈是 `React + TipTap（仅尾输入一处实例）+ react-markdown/remark-gfm/remark-math+rehype-katex（历史只读渲染，含 KaTeX 数学公式）`，样式全部手写 `var(--tree-*)`，无组件库主题可套，也不装任何 GPL/Proprietary 扩展。
 
 ## 2. Token 表（浅 → 深两列）
 

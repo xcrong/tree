@@ -1,8 +1,12 @@
 import { memo, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
+import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import "katex/dist/katex.min.css";
 import { copyText } from "../utils/clipboard";
 import { ZoomableImage } from "./ImageLightbox";
+import remarkDisplayMath from "./remarkDisplayMath";
 
 // markdown 渲染共用件：块流历史与流式尾块共用同一套链接口径与代码块复制按钮，
 // 免得历史与流式各写一遍 components 后漂移。
@@ -69,14 +73,23 @@ export const markdownComponents: Components = {
 };
 
 // 模块级常量而非内联数组：内联每次渲染新建引用，会击穿下游按引用比较的缓存。
-const REMARK_GFM = [remarkGfm];
+const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkDisplayMath];
+// 数学公式：remark-math 认 `$…$`（行内）与 `$$…$$`（行间），rehype-katex 换成 KaTeX 排版；
+// 单行 `$$…$$` 由 remarkDisplayMath 提成行间块（见该文件头）。
+// 语法不合法时 rehype-katex 自己兜成带原文的 katex-error 节点，不抛错、不会白屏：
+// 流式半截公式（`$\frac{1}{`）会短暂露红字原文，闭合后即转正排。
+const REHYPE_PLUGINS = [rehypeKatex];
 
 // 逐块按 source 值冻结：历史块即使随 messages 引用变化重渲染，source 未变即整棵跳过 remark 管线；
 // 流式尾块 source 每帧在变，memo 不挡更新、只统一走这一入口。
 export const MemoMarkdown = memo(
   function MemoMarkdown({ source }: { source: string }) {
     return (
-      <ReactMarkdown remarkPlugins={REMARK_GFM} components={markdownComponents}>
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
+        components={markdownComponents}
+      >
         {source}
       </ReactMarkdown>
     );

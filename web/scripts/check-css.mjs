@@ -38,6 +38,7 @@ const CLASS_ALLOWLIST = [
   [/^ProseMirror/, "TipTap 内核自加类（ProseMirror / ProseMirror-selectednode 等），本仓 CSS 只覆盖不产生"],
   [/^is-(editor-)?empty$/, "TipTap Placeholder 扩展自加类（is-empty / is-editor-empty），本仓 CSS 只覆盖不产生，与 ProseMirror 同批由库产生"],
   [/^xterm/, "xterm.js 终端宿主自加类（xterm / xterm-viewport 等），本仓 CSS 只覆盖不产生"],
+  [/^katex/, "KaTeX 渲染自加类（katex / katex-display 等），本仓 CSS 只覆盖不产生"],
 ];
 
 const VAR_NAME = "--tree-[\\w-]+";
