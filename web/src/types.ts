@@ -46,6 +46,27 @@ export interface CompactMeta {
   snapshotPath?: string;
 }
 
+// 引用块高亮定位锚（纯展示元数据，不进模型上下文）：seg=源段 segKey（DOM #seg-<key>）、
+// block=源块 key（容器 data-block）、lead/tail=选区首尾原文片段（已去空白）、
+// prefix/suffix=选区前后上下文（已去空白，同块多次命中时消歧）。
+// 定位在渲染期按去空白归一化后的文本搜索现场算 Range，不用 DOM 偏移（渲染器换版偏移会漂）。
+export interface QuoteAnchor {
+  seg?: string;
+  block?: string;
+  lead?: string;
+  tail?: string;
+  prefix?: string;
+  suffix?: string;
+}
+
+// 引用块元数据（Kind==text 的用户「引用前文 + 评论」块）：引文摘录 + 评论 + 定位锚。
+// 后端随 block.quote 下发，历史侧据此渲染引用卡片并高亮被引用的前文。
+export interface QuoteInfo {
+  text: string;
+  comment: string;
+  anchor?: QuoteAnchor;
+}
+
 export interface Block {
   Kind: BlockKind;
   Text: string;
@@ -59,6 +80,8 @@ export interface Block {
   ImageURL?: string;
   // 压缩块元数据（compact 块）：mode 恒有值，其余缺失按未知处理。
   Compact?: CompactMeta;
+  // 引用块元数据（text 块）：后端 block.quote 归一，缺引文/评论按普通文本块处理。
+  Quote?: QuoteInfo;
 }
 
 export type Role = "user" | "assistant" | "tool";

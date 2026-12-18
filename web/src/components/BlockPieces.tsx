@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { QuoteInfo } from "../types";
 import { ToolItemView } from "./toolrun";
 import { groupBody, groupTitle, type GroupSeqItem } from "./segPlan";
 import { MemoMarkdown } from "./markdownParts";
@@ -29,7 +30,7 @@ const PRIME_MARGIN = "1200px 0px";
 // 超长发言折成 4 行 + 底部渐隐，按钮展开全文。
 // actions 由调用方给（SegView 传 MsgActions）：消息级操作条与"用户块"解耦，助手正文能复用同一组件；
 // 挂在 .user-text-wrap 内（该壳已是 position:relative），由它定位到右上角。
-export function UserTextBlock({ text, actions }: { text: string; actions?: ReactNode }) {
+export function UserTextBlock({ text, blockKey, actions }: { text: string; blockKey?: string; actions?: ReactNode }) {
   const parts: UserPart[] = splitUserParts(text);
   const ref = useRef<HTMLDivElement>(null);
   const [tall, setTall] = useState(false);
@@ -66,7 +67,7 @@ export function UserTextBlock({ text, actions }: { text: string; actions?: React
       {actions}
       {/* 折叠是 CSS 常态（.user-text 恒带 max-height），不靠 JS 判高：判定要等 IO 异步回来，
           首帧会先按全文撑高再塌回去，发送/切 Thread 时整条流会跳一下。 */}
-      <div className={`user-text${open ? " is-open" : ""}`} ref={ref}>
+      <div className={`user-text${open ? " is-open" : ""}`} data-block={blockKey} ref={ref}>
         {parts.map((p, i) =>
           p.t === "code" ? (
             <pre className="user-code" key={i} tabIndex={open || !tall ? 0 : -1} role="region" aria-label="代码块">
@@ -92,6 +93,36 @@ export function UserTextBlock({ text, actions }: { text: string; actions?: React
           {open ? "收起" : "展开全文"}
         </button>
       )}
+    </div>
+  );
+}
+
+// user 引用块（引用前文 + 评论）：整块是历史里的「特殊块」，引文默认折 3 行可展开，评论跟在下面。
+// 外层复用 .user-text-wrap 定位壳（MsgActions 浮条挂点同口径），不套 .user-text 的 4 行折叠与渐隐遮罩：
+// 引用卡片自己管折叠，压进 4 行会把评论整条吃掉。
+// 源文高亮由 ThreadHistory 侧统一按锚算（见 quoteAnchor.ts），这里只渲染卡片本体。
+export function UserQuoteCard({ quote, actions }: { quote: QuoteInfo; actions?: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const long = quote.text.split("\n").length > 3 || quote.text.length > 160;
+  return (
+    <div className="user-text-wrap">
+      {actions}
+      <div className="user-quote-card">
+        <div className="user-quote-head">引用前文</div>
+        <div className={`user-quote-src${open ? " is-open" : ""}`}>{quote.text}</div>
+        {long && (
+          <button
+            type="button"
+            className="user-quote-toggle"
+            aria-expanded={open}
+            title={open ? "收起引文" : "展开这条引文"}
+            onClick={() => setOpen((o) => !o)}
+          >
+            {open ? "收起引文" : "展开引文"}
+          </button>
+        )}
+        <div className="user-quote-comment">{quote.comment}</div>
+      </div>
     </div>
   );
 }

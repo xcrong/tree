@@ -553,13 +553,49 @@ func (e *Engine) GetSubThread(id string) (domain.SubThread, bool) {
 }
 
 // BlockInput 是有序块输入（真源 internal/events.BlockInput，engine 侧别名）：
-// text 块带 Text，image 块带 ImageID（附件 ID，经 OpenAttachment 反查 mime）。
+// text 块带 Text，image 块带 ImageID（附件 ID，经 OpenAttachment 反查 mime），
+// quote 块带 Quote（引文+评论+定位锚，落盘成带 Quote 元数据的 text 块）。
 type BlockInput = events.BlockInput
+
+// QuoteInput 是引用块载荷（真源 internal/events.QuoteInput，engine 侧别名）。
+type QuoteInput = events.QuoteInput
+
+// inputsTextLen 是日志口径的块文本量：text 计 Text，quote 计模型侧文本全长（含 `> ` 前缀与空行，
+// 与实际进模型的字符数同口径），image 不计。
+func inputsTextLen(inputs []BlockInput) int {
+	n := 0
+	for _, in := range inputs {
+		switch in.Kind {
+		case "text":
+			n += len(in.Text)
+		case "quote":
+			if in.Quote != nil {
+				n += len(domain.QuotePromptText(quoteInfoFromInput(in.Quote)))
+			}
+		}
+	}
+	return n
+}
+
+// quoteInfoFromInput 把线上载荷（events.QuoteInput，小写键）转成领域形态（domain.QuoteInfo，磁盘 PascalCase）。
+func quoteInfoFromInput(in *QuoteInput) domain.QuoteInfo {
+	q := domain.QuoteInfo{Text: in.Text, Comment: in.Comment}
+	if in.Anchor != nil {
+		q.Anchor = domain.QuoteAnchor{
+			Seg: in.Anchor.Seg, Block: in.Anchor.Block,
+			Lead: in.Anchor.Lead, Tail: in.Anchor.Tail,
+			Prefix: in.Anchor.Prefix, Suffix: in.Anchor.Suffix,
+		}
+	}
+	return q
+}
 
 // buildOrderedBlocksLocked 把 inputs 按文档顺序组为落盘块：text 块判空用 TrimSpace，
 // 落盘去尾留头（TrimRight 只去右侧空白，保留开头空格与缩进），
-// image 块 {Kind:"image", Name:attID, Args:mime(经 OpenAttachment 反查), Text:""}，空 text 块丢弃。
-// 调用方须持有 e.mu（读 e.storeDir）。kind 非法/空附件 ID/附件读不到均返回含“附件”的中文错；
+// image 块 {Kind:"image", Name:attID, Args:mime(经 OpenAttachment 反查), Text:""}，空 text 块丢弃，
+// quote 块落成 {Kind:"text", Text:QuotePromptText(引文+评论), Quote:&QuoteInfo}（Kind 保持 text，
+// 三协议 provider/压缩摘要/判官/spawn 都按 text 透传，零分支改动；Quote 只作展示与高亮元数据）。
+// 调用方须持有 e.mu（读 e.storeDir）。kind 非法/空附件 ID/附件读不到/引用块缺引文或评论均返回含中文错；
 // 组完为空（无有效块）返回含“空/附件”的中文错（400 口径）。
 func (e *Engine) buildOrderedBlocksLocked(threadID string, inputs []BlockInput) ([]domain.Block, error) {
 	out := make([]domain.Block, 0, len(inputs))
@@ -572,6 +608,20 @@ func (e *Engine) buildOrderedBlocksLocked(threadID string, inputs []BlockInput) 
 				continue
 			}
 			out = append(out, domain.Block{Kind: "text", Text: strings.TrimRight(in.Text, " \t\r\n\v\f")})
+		case "quote":
+			if in.Quote == nil {
+				return nil, fmt.Errorf("引用块缺少 quote 内容（Thread %s）", threadID)
+			}
+			q := quoteInfoFromInput(in.Quote)
+			// 引文与评论都必填：空评论的引用块对模型无意义，前端已禁发，此处兜 400。
+			if strings.TrimSpace(q.Text) == "" {
+				return nil, fmt.Errorf("引用块缺少被引用的前文（Thread %s）", threadID)
+			}
+			if strings.TrimSpace(q.Comment) == "" {
+				return nil, fmt.Errorf("引用块评论为空（Thread %s）", threadID)
+			}
+			q.Comment = strings.TrimRight(q.Comment, " \t\r\n\v\f")
+			out = append(out, domain.Block{Kind: "text", Text: domain.QuotePromptText(q), Quote: &q})
 		case "image":
 			attID := strings.TrimSpace(in.ImageID)
 			if attID == "" {
@@ -586,7 +636,7 @@ func (e *Engine) buildOrderedBlocksLocked(threadID string, inputs []BlockInput) 
 			}
 			out = append(out, domain.Block{Kind: "image", Name: attID, Args: mime, Text: ""})
 		default:
-			return nil, fmt.Errorf("附件块 kind 非法 %q，仅支持 text/image", in.Kind)
+			return nil, fmt.Errorf("附件块 kind 非法 %q，仅支持 text/image/quote", in.Kind)
 		}
 	}
 	if len(out) == 0 {
@@ -640,7 +690,9 @@ func (e *Engine) prepareTurnLocked(op, threadID string, isSub bool, ws []domain.
 	}
 	blocks, err := e.buildOrderedBlocksLocked(threadID, expanded)
 	if err != nil {
-		slog.Warn(op+" 拒绝：附件非法", "thread", threadID, "err", err.Error())
+		// 「块非法」统称：buildOrderedBlocksLocked 除附件外还校验引用块（空评论/缺引文），
+		// 只提附件会误导排障；具体原因在 err 里。
+		slog.Warn(op+" 拒绝：块非法", "thread", threadID, "err", err.Error())
 		return err
 	}
 	if deferInBatch && hasOpenToolBatch(*msgs) {
@@ -665,12 +717,7 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 	if e.restarting.Load() {
 		return "", fmt.Errorf("服务正在更新重启，请稍后重试")
 	}
-	textLen := 0
-	for _, in := range inputs {
-		if in.Kind == "text" {
-			textLen += len(in.Text)
-		}
-	}
+	textLen := inputsTextLen(inputs)
 	l := e.threadLock(threadID)
 	if !l.TryLock() {
 		slog.Warn("prompt 拒绝：Thread串行中", "thread", threadID, "textLen", textLen)

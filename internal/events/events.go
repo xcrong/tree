@@ -55,11 +55,31 @@ type ToolFinishedPayload struct {
 }
 
 // BlockInput 是 POST /prompt 的有序块（Notion 式，按文档顺序落盘）：
-// text 块带 Text，image 块带 ImageID（附件 ID，经 OpenAttachment 反查 mime）。
+// text 块带 Text，image 块带 ImageID（附件 ID，经 OpenAttachment 反查 mime），
+// quote 块带 Quote（引文摘录 + 评论 + 高亮定位锚，落盘成 Kind=text 且带 Quote 元数据的块）。
+// 以 Kind 为准，其余字段忽略（text 带 quote / quote 带 text 都是各自的字段，混传不报错也不生效）。
 type BlockInput struct {
-	Kind    string `json:"kind"`
-	Text    string `json:"text,omitempty"`
-	ImageID string `json:"imageId,omitempty"`
+	Kind    string      `json:"kind"`
+	Text    string      `json:"text,omitempty"`
+	ImageID string      `json:"imageId,omitempty"`
+	Quote   *QuoteInput `json:"quote,omitempty"`
+}
+
+// QuoteInput 是 BlockInput.Kind=="quote" 的载荷（线上小写键；领域层 domain.QuoteInfo 不带 tag）。
+type QuoteInput struct {
+	Text    string            `json:"text,omitempty"`
+	Comment string            `json:"comment,omitempty"`
+	Anchor  *QuoteAnchorInput `json:"anchor,omitempty"`
+}
+
+// QuoteAnchorInput 是引用块的定位锚载荷（字段含义见 domain.QuoteAnchor）。
+type QuoteAnchorInput struct {
+	Seg    string `json:"seg,omitempty"`
+	Block  string `json:"block,omitempty"`
+	Lead   string `json:"lead,omitempty"`
+	Tail   string `json:"tail,omitempty"`
+	Prefix string `json:"prefix,omitempty"`
+	Suffix string `json:"suffix,omitempty"`
 }
 
 // EventBus 是内存扇出，供 SSE 给所有 UI 订阅。

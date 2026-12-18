@@ -153,6 +153,26 @@ type blockDTO struct {
 	Args    string      `json:"args"`
 	IsErr   bool        `json:"isErr"`
 	Compact *compactDTO `json:"compact,omitempty"`
+	// Quote 是「引用前文 + 评论」块（Kind==text）的结构化元数据：引文/评论/高亮定位锚。
+	Quote *quoteDTO `json:"quote,omitempty"`
+}
+
+// quoteDTO 是引用块元数据的下发形态（逐字段值拷贝，与 compactDTO 同范式：
+// 线上小写键与磁盘 PascalCase 解耦，DTO 也不把 domain 指针递给下游）。
+type quoteDTO struct {
+	Text    string     `json:"text"`
+	Comment string     `json:"comment"`
+	Anchor  *anchorDTO `json:"anchor,omitempty"`
+}
+
+// anchorDTO 是引用块高亮定位锚的下发形态。
+type anchorDTO struct {
+	Seg    string `json:"seg,omitempty"`
+	Block  string `json:"block,omitempty"`
+	Lead   string `json:"lead,omitempty"`
+	Tail   string `json:"tail,omitempty"`
+	Prefix string `json:"prefix,omitempty"`
+	Suffix string `json:"suffix,omitempty"`
 }
 
 // compactDTO 是压缩落盘块的结构化元数据（Kind==compact 时有效）：
@@ -319,6 +339,16 @@ func toBlockDTO(blk domain.Block) (blockDTO, bool) {
 		dto.Compact = &compactDTO{
 			Mode: blk.Compact.Mode, Before: blk.Compact.Before, After: blk.Compact.After,
 			At: blk.Compact.At, SnapshotPath: blk.Compact.SnapshotPath,
+		}
+	}
+	if blk.Quote != nil {
+		a := blk.Quote.Anchor
+		dto.Quote = &quoteDTO{
+			Text: blk.Quote.Text, Comment: blk.Quote.Comment,
+			Anchor: &anchorDTO{
+				Seg: a.Seg, Block: a.Block, Lead: a.Lead,
+				Tail: a.Tail, Prefix: a.Prefix, Suffix: a.Suffix,
+			},
 		}
 	}
 	return dto, true

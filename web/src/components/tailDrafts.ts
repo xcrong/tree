@@ -2,8 +2,10 @@
 // 图片块的本地上传资源（File + objectURL）按 pid 登记并记所属 thread，切 Thread 不释放，
 // 只有发成功、节点被删（gc）、或该 thread 草稿被丢弃时才 revoke。
 import { log } from "../log";
+import type { PromptQuote } from "../api/client";
 import { saveThreadDraft } from "../api/client";
 import { codeBlockToMarkdown } from "./pasteFence";
+import { QUOTE_NODE, quoteAttrsToPrompt, quoteNodeAttrs, quotePromptText, sanitizeQuoteAttrs } from "./quoteBlock";
 // 上传回调在切走后回来时改不到编辑器节点，走 patch() 补写该 thread 的草稿 JSON。
 
 export interface DocNode {
@@ -95,11 +97,16 @@ export function codeBlockText(node: DocNode): string {
   return codeBlockToMarkdown(raw, typeof lang === "string" && lang !== "" ? lang : undefined);
 }
 
-// 块 → 提交文本的唯一出口：段落走 paragraphText、代码块走围栏，其余（图片等）回空串。
-// hasBlocks/submit/toPersistableDoc 全走这里，免得各调用点再各写一遍类型分支后漏改。
+// 块 → 提交文本的唯一出口：段落走 paragraphText、代码块走围栏、引用块走引文+评论，
+// 其余（图片等）回空串。hasBlocks/toPersistableDoc 全走这里，免得各调用点再各写一遍类型分支后漏改；
+// 提交时引用块另走 PromptBlock{kind:"quote"}（见 submit），不经这里的文本。
 export function blockToPromptText(node: DocNode): string {
   if (node.type === "paragraph") return paragraphText(node);
   if (node.type === "codeBlock") return codeBlockText(node);
+  if (node.type === QUOTE_NODE) {
+    const prompt = quoteAttrsToPrompt(node.attrs);
+    return prompt ? quotePromptText(prompt) : "";
+  }
   return "";
 }
 
@@ -235,6 +242,10 @@ export function toPersistableDoc(doc: Doc | undefined): Doc | null {
         const attrs = { ...n.attrs, uploading: false, error: null };
         kept.push({ ...n, attrs });
       }
+    } else if (n.type === QUOTE_NODE) {
+      // 引用块：attrs 逐字段规整（引文/评论必填），脏块不落盘。
+      const attrs = sanitizeQuoteAttrs(n.attrs);
+      if (attrs) kept.push({ type: QUOTE_NODE, attrs });
     }
   }
   const out: Doc = { ...doc, content: kept };
@@ -282,6 +293,23 @@ export function appendTextNodes(prev: Doc | undefined, text: string): Doc {
   return { type: "doc", content };
 }
 
+// 「在已有 doc 后面追加一个引用块节点」：分隔规则与 appendTextNodes 同口径（有实质内容先塞空段落），
+// store 落盘与编辑器尾部插入共用这一份拼装。
+export function appendQuoteNodes(prev: Doc | undefined, quote: PromptQuote): Doc {
+  const content = prev?.content ? [...prev.content] : [];
+  const attrs = quoteNodeAttrs(quote);
+  // 脏块（引文/评论为空）不进编辑器：卡片能显示却发不出去、刷新又被 toPersistableDoc 丢掉，成僵尸块。
+  if (!quoteAttrsToPrompt(attrs)) return { type: "doc", content };
+  if (content.length > 0 && hasBlocks({ type: "doc", content })) {
+    content.push({ type: "paragraph", content: [] });
+  }
+  content.push({ type: QUOTE_NODE, attrs: { ...attrs } });
+  // 尾随空段落必不可少：引用块是块级 atom，文档以它结尾时 focus("end") 会选成该块的 NodeSelection，
+  // 首次按键（replaceSelectionWith）直接把整块删掉（仓内图片粘贴处踩过同款）。
+  content.push({ type: "paragraph", content: [] });
+  return { type: "doc", content };
+}
+
 export class TailDraftStore {
   private docs = new Map<string, Doc>();
   private res = new Map<number, DraftRes>();
@@ -301,6 +329,15 @@ export class TailDraftStore {
   // 追加恒在末尾：可编辑的只有尾块草稿，提交即封存成历史、不可更改——任何插入只能进尾部，绝不回写已提交的历史块。
   appendText(threadId: string, text: string): Doc {
     const doc = appendTextNodes(this.load(threadId), text);
+    this.save(threadId, doc);
+    return doc;
+  }
+
+  // 把引用块追加进该 Thread 草稿并回该份文档（编辑器未挂载时的回落路径）。
+  // 正常路径是编辑器挂载时走 tailInsert 直接进文档（onUpdate 会写回 store），这里只兜「编辑器不在场」；
+  // 若编辑器其实在，它下一次 onUpdate/卸载 flush 会用编辑器内容覆盖 store，故 caller 只在无编辑器时调。
+  appendQuote(threadId: string, quote: PromptQuote): Doc {
+    const doc = appendQuoteNodes(this.load(threadId), quote);
     this.save(threadId, doc);
     return doc;
   }

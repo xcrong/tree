@@ -43,6 +43,11 @@ func firstUserText(msgs []domain.Message) string {
 		}
 		var sb strings.Builder
 		for _, blk := range m.Blocks {
+			// 引用块只取用户写的评论：blk.Text 是模型侧文本（引文行首带 `> `），会把标题污染成 "`> 引文…`"。
+			if blk.Quote != nil {
+				sb.WriteString(blk.Quote.Comment)
+				continue
+			}
 			if blk.Kind == "text" || blk.Kind == "dispatch" || blk.Kind == "done" {
 				sb.WriteString(blk.Text)
 			}

@@ -8,8 +8,9 @@ import { NodeSelection, TextSelection } from "@tiptap/pm/state";
 import { attachmentUrl, listCommands, uploadAttachment, type PromptBlock } from "../api/client";
 import type { CommandInfo } from "../types";
 import { log } from "../log";
-import { appendTextNodes, blockToPromptText, hasBlocks, persistThreadDraft, sanitizeDocMarks, tailDrafts, type Doc } from "./tailDrafts";
-import { registerTailInsert } from "./tailInsert";
+import { appendQuoteNodes, appendTextNodes, blockToPromptText, hasBlocks, persistThreadDraft, sanitizeDocMarks, tailDrafts, type Doc } from "./tailDrafts";
+import { registerTailInsert, registerTailQuoteInsert } from "./tailInsert";
+import { QUOTE_NODE, quoteAttrsToPrompt } from "./quoteBlock";
 import { inputHistory } from "./inputHistory";
 import SlashMenu, { slashSuggestionKey, type SlashMenuHandle } from "./SlashMenu";
 import { createFileSuggestionExtension } from "./FileMenu";
@@ -22,6 +23,7 @@ import {
   SlashInlineGhost,
   TailImage,
   TailImageCtx,
+  TailQuote,
   nextTailPid,
   sanitizeLoadedDraft,
   slashGhostKey,
@@ -450,6 +452,11 @@ export default function TailInput({
         if (a.uploading) return;
         if (typeof a.attId === "string" && a.attId) blocks.push({ kind: "image", imageId: a.attId });
         // 无 attId 的（失败未重试）跳过，不拦整单。
+      } else if (n.type === QUOTE_NODE) {
+        // 引用块走结构化 PromptBlock{kind:"quote"}（引文/评论/定位锚），模型侧文本由后端生成；
+        // 引文或评论缺一的脏块跳过，不拦整单。
+        const q = quoteAttrsToPrompt(n.attrs);
+        if (q) blocks.push({ kind: "quote", quote: q });
       } else {
         // 文本块统一经 blockToPromptText：段落原样、代码块围栏，空块回空串自然丢弃。
         const text = blockToPromptText(n);
@@ -459,7 +466,7 @@ export default function TailInput({
     if (blocks.length === 0) return;
     // 乐观清空：按键即清编辑器，一闪窗口直接消掉；后端以 onSend 结果为准。
     const tid = threadRef.current;
-    // 历史召回只记文本部分（图片不参与）：在清空前入栈，连发同句由 InputHistory 去重。
+    // 历史召回只记文本部分（图片、引用块不参与）：在清空前入栈，连发同句由 InputHistory 去重。
     inputHistory.push(
       tid,
       blocks
@@ -558,6 +565,7 @@ export default function TailInput({
         // 保持默认 showOnlyCurrent/includeChildren=false：只在光标所在空段落提示，多段空行不铺满。
       }),
       TailImage,
+      TailQuote,
       SlashInlineGhost,
       // oxlint-disable-next-line react/refs -- getters 只在插件事务回调里读 ref，构造期不执行，分析器无法证明故定向放行
       createSlashSuggestionExtension({
@@ -598,23 +606,45 @@ export default function TailInput({
     editorRef.current = editor;
   }, [editor]);
 
-  // 外部文本的已挂载插入口（选区引用 / 终端插入在 Thread 视图时）：只做尾部追加事务，
+  // 直发（选区评论浮层的「发送」/ 终端发送）成功后补刷一次草稿：后端 prompt 受理会清 Draft，
+  // 而编辑器里的暂存草稿原样保留（发送与草稿两码事）；不补刷的话刷新/重启后这份草稿就没了。
+  // 经本组件 submit 发成功的那条路编辑器已清空（hasBlocks false），此处自然跳过。
+  // 声明在 editorRef 同步之后：React Compiler 不允许"先被 effect 读、后被另一个 effect 写"的 ref。
+  const wasSendingRef = useRef(false);
+  useEffect(() => {
+    const was = wasSendingRef.current;
+    wasSendingRef.current = sending;
+    if (!was || sending) return;
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed) return;
+    try {
+      const cur = ed.getJSON() as unknown as Doc;
+      if (!hasBlocks(cur)) return;
+      tailDrafts.save(threadRef.current, cur);
+      persistNow(threadRef.current, cur);
+    } catch (e) {
+      log.warn("input.draft_repersist_failed", "直发后补刷草稿失败 thread=" + threadId, e);
+    }
+  }, [sending, persistNow, threadId]);
+
+  // 外部内容的已挂载插入口（选区引用块 / 文本 / 终端插入在 Thread 视图时）：只做尾部追加事务，
   // onUpdate 会自己持久化草稿，故这里不写 store（两路互斥防重，见 tailInsert.ts 文件头）。
-  // 整档 setContent/swapDoc 会清 undo 历史并把光标打回开头，所以只插入 appendTextNodes
+  // 整档 setContent/swapDoc 会清 undo 历史并把光标打回开头，所以只插入 append*Nodes
   // 新增的尾巴节点；无实质内容时 store 侧 load 本就按空档回 undefined（save 删空档），
-  // 故 prev 按 undefined 算、整段替换那几只空块，落盘形态与 appendText 逐字一致。
-  // 退订在清理里：卸载/换 thread 后不再把文本插进别的 thread 的编辑器（threadRef 守卫同理）。
+  // 故 prev 按 undefined 算、整段替换那几只空块，落盘形态与 append* 逐字一致。
+  // 退订在清理里：卸载/换 thread 后不再把内容插进别的 thread 的编辑器（threadRef 守卫同理）。
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
     const tid = threadId;
-    return registerTailInsert(tid, (text) => {
+    // 尾部插入事务的唯一实现（文本/引用块共用）：不整档替换，保 undo 历史与光标落点。
+    const insertTail = (build: (cur: Doc | undefined) => Doc): boolean => {
       const ed = editorRef.current;
-      if (!ed || ed.isDestroyed || text === "" || threadRef.current !== tid) return false;
+      if (!ed || ed.isDestroyed || threadRef.current !== tid) return false;
       try {
         const cur = ed.getJSON() as unknown as Doc;
         const curContent = Array.isArray(cur.content) ? cur.content : [];
         const substantive = hasBlocks(cur);
-        const next = appendTextNodes(substantive ? cur : undefined, text);
+        const next = build(substantive ? cur : undefined);
         const added = substantive ? (next.content ?? []).slice(curContent.length) : (next.content ?? []);
         if (added.length === 0) return false;
         const nodes = added.map((n) => ed.schema.nodeFromJSON(n));
@@ -624,17 +654,23 @@ export default function TailInput({
         tr.scrollIntoView();
         ed.view.dispatch(tr);
       } catch (e) {
-        log.warn("input.external_insert_failed", "外部文本插入编辑器失败，回落草稿存储 thread=" + tid, e);
+        log.warn("input.external_insert_failed", "外部内容插入编辑器失败，回落草稿存储 thread=" + tid, e);
         return false;
       }
       // 已 dispatch 的插入不回滚：focus 失败只留日志，绝不能让调用方回落 store 再追加一份。
       try {
         ed.commands.focus("end");
       } catch (e) {
-        log.warn("input.external_insert_focus_failed", "外部文本插入后聚焦失败（文本已入编辑器）thread=" + tid, e);
+        log.warn("input.external_insert_focus_failed", "外部内容插入后聚焦失败（内容已入编辑器）thread=" + tid, e);
       }
       return true;
-    });
+    };
+    const unsubText = registerTailInsert(tid, (text) => (text === "" ? false : insertTail((cur) => appendTextNodes(cur, text))));
+    const unsubQuote = registerTailQuoteInsert(tid, (quote) => insertTail((cur) => appendQuoteNodes(cur, quote)));
+    return () => {
+      unsubText();
+      unsubQuote();
+    };
   }, [editor, threadId]);
 
   // 移动端新建后聚焦：编辑器就绪即把光标放到末尾，聚焦完回调消费防重抢。
@@ -755,6 +791,9 @@ export default function TailInput({
       const sanitized = sanitizeDocMarks(mem);
       swapDoc(editor, sanitized);
       syncDocState(sanitized);
+      // 装回时补刷后端：终端 Tab 直发时本组件已卸载，「发送成功回写草稿」的 effect 跑不到，
+      // 后端草稿被 prompt 清空而内存还在 —— 不补刷则刷新页面草稿就没了。
+      persistNow(threadId, sanitized);
     } else if (sentSuppressRef.current === threadId) {
       // 发送后 suppress 期：重挂载也不装回陈旧 draft，顺手再排一次清空洗掉它。
       try {

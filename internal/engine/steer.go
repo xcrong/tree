@@ -15,7 +15,7 @@ import (
 // 无工具调用的收尾迭代由 runLoop 成功收尾处的新消息检查同理继续消费（原子判定，见 loop.go）。
 // 硬停仍走 Interrupt（cancelDFS），steer 不碰它。
 //
-// 校验同 PromptBlocks：空/附件非法→400 中文错（含空/附件）；归档→409；不存在→404；无 Workspace→400。
+// 校验同 PromptBlocks：空/块非法（附件、引用块）→400 中文错；归档→409；不存在→404；无 Workspace→400。
 // 校验在追加前做，输入非法不落盘、不影响跑中 turn。
 // 跑中可连发：工具批次执行中先入队（不插进 call/result 之间），批次收口后由 runLoop 一并补成一条
 // user 消息；turn 取消/重启等终态退出时也会落盘（不丢），退回/删除则丢弃。其余时机直接追加，
@@ -24,12 +24,7 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 	if e.restarting.Load() {
 		return "", fmt.Errorf("服务正在更新重启，请稍后重试")
 	}
-	textLen := 0
-	for _, in := range inputs {
-		if in.Kind == "text" {
-			textLen += len(in.Text)
-		}
-	}
+	textLen := inputsTextLen(inputs)
 
 	e.mu.Lock()
 	if t, ok := e.threads[threadID]; ok {

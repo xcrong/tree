@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -217,6 +218,52 @@ type Block struct {
 	Encrypted string       // responses encrypted_content（仅后端透传）
 	Redacted  string       // anthropic redacted_thinking data（仅后端透传）
 	Compact   *CompactInfo // Kind==compact 时有效，否则 nil
+	Quote     *QuoteInfo   // Kind==text 且为用户「引用前文 + 评论」块时有效，否则 nil
+}
+
+// QuoteAnchor 是引用块的高亮定位锚（纯展示元数据，不进模型上下文）：
+// Seg=源段 segKey（前端 DOM #seg-<key>）；Block=源块 key（容器 data-block，空=段内任意块）；
+// Lead/Tail=选区首/尾原文片段（已去空白；选区去空白后 ≤240 字时 Tail 为空，高亮终点=Lead 尾）；
+// Prefix/Suffix=选区前后上下文（已去空白，≤32 字），同块内多次命中时用来消歧。
+// 定位在渲染期按「去空白归一化后的文本搜索」现场算 Range，不存 DOM 偏移：
+// markdown/KaTeX 渲染器换版会让偏移整体漂移，文本内容不会。
+// 磁盘形态无 json tag（与 Block 其余字段同口径 PascalCase）；线上小写键由 events.QuoteInput
+// 与 transport 的 quoteDTO 各写一份，领域层不背 wire 契约。
+type QuoteAnchor struct {
+	Seg    string
+	Block  string
+	Lead   string
+	Tail   string
+	Prefix string
+	Suffix string
+}
+
+// QuoteInfo 是用户「引用前文 + 评论」块的结构化元数据：Kind 恒为 text，
+// Block.Text 是模型侧文本（引文逐行 `> ` 前缀 + 空行 + 评论，见 QuotePromptText），
+// Quote 存引文摘录/评论/定位锚，供历史侧渲染引用卡片与高亮被引用的前文。
+// 前端 PromptBlock{kind:"quote"} 经 buildOrderedBlocksLocked 转成这个形态落盘；旧盘无此字段即普通文本块。
+type QuoteInfo struct {
+	Text    string      // 引文摘录（展示+模型；截断上限由前端 quoteExcerpt 卡）
+	Comment string      // 用户评论（非空，校验在 buildOrderedBlocksLocked）
+	Anchor  QuoteAnchor // 高亮定位锚（纯展示元数据）
+}
+
+// QuotePromptText 把引用块转成模型侧文本：引文逐行 `> ` 前缀（空行留 `>`，合法 GFM blockquote），
+// 空行后接评论。截断在前端已完成，这里只做前缀化，避免两处各写一份上限口径。
+func QuotePromptText(q QuoteInfo) string {
+	var sb strings.Builder
+	for _, line := range strings.Split(strings.ReplaceAll(q.Text, "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(line) == "" {
+			sb.WriteString(">\n")
+			continue
+		}
+		sb.WriteString("> ")
+		sb.WriteString(line)
+		sb.WriteString("\n")
+	}
+	sb.WriteString("\n")
+	sb.WriteString(q.Comment)
+	return sb.String()
 }
 
 type Message struct {

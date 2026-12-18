@@ -8,7 +8,7 @@ import { blockSig, dedupeKey } from "../utils/streamKeys";
 import { parseDoneBody, parseDoneLabel } from "../utils/doneLabel";
 import type { SegRange } from "../utils/segSplit";
 import { log } from "../log";
-import { CompactHistoryCard, RunGroupView, UserTextBlock, formatMsgTime } from "./BlockPieces";
+import { CompactHistoryCard, RunGroupView, UserQuoteCard, UserTextBlock, formatMsgTime } from "./BlockPieces";
 import { ThreadIcon } from "./ThreadIcon";
 import { MemoMarkdown } from "./markdownParts";
 import { ZoomableImage } from "./ImageLightbox";
@@ -215,10 +215,12 @@ export function mergeConsecutiveTextBlocks(blocks: Block[], keys: string[]): Mer
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     const k = keys[i] ?? "m" + i;
-    if (b.Kind === "text") {
+    // 引用块（Kind=text 但带 Quote 元数据）不参与合并：并进相邻文本块会把 Quote 元数据吃掉，
+    // 历史里就退化成一段裸文本，高亮锚也丢了。
+    if (b.Kind === "text" && !b.Quote) {
       if (!b.Text.trim()) continue;
       const prev = out[out.length - 1];
-      if (prev && prev.block.Kind === "text") {
+      if (prev && prev.block.Kind === "text" && !prev.block.Quote) {
         prev.block = { ...prev.block, Text: prev.block.Text + "\n\n" + b.Text };
         continue;
       }
@@ -315,6 +317,12 @@ export function SegView({
         );
         return;
       }
+      // 引用块（Kind=text 带 Quote）：整块渲染成引用卡片（引文 + 评论），不进纯文本口径。
+      if (b.Quote) {
+        if (band.length === 0) bandKey = k;
+        band.push(<UserQuoteCard key={k} quote={b.Quote} actions={<MsgActions threadId={threadId} text={b.Text} />} />);
+        return;
+      }
       if (b.Kind !== "text" || !b.Text.trim()) {
         // 图片附件引用：Name=attID（老盘）/ ImageID（新键归一），src 回读附件二进制。
         if (b.Kind === "image") {
@@ -340,7 +348,8 @@ export function SegView({
       }
       if (band.length === 0) bandKey = k;
       // 操作条走 actions 插槽而不是塞进 UserTextBlock 内部：组件不绑死用户块，助手正文共用同一份 MsgActions。
-      band.push(<UserTextBlock key={k} text={b.Text} actions={<MsgActions threadId={threadId} text={b.Text} />} />);
+      // blockKey 落到 .user-text 的 data-block：引用块的高亮锚要按块精确定位源文（见 quoteAnchor.ts）。
+      band.push(<UserTextBlock key={k} blockKey={k} text={b.Text} actions={<MsgActions threadId={threadId} text={b.Text} />} />);
     });
     flushBand();
   }
@@ -375,7 +384,8 @@ export function SegView({
           return (
             <div className="md-body-wrap" key={item.key}>
               <MsgActions threadId={threadId} text={item.text} label="助手回答" />
-              <div className="md-body">
+              {/* data-block=plan item key：引用块高亮锚按块精确定位源文（见 quoteAnchor.ts）。 */}
+              <div className="md-body" data-block={item.key}>
                 <MemoMarkdown source={item.text} />
               </div>
             </div>

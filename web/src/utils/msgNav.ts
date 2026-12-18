@@ -22,7 +22,9 @@ export function buildMsgNavItems(msgs: Message[]): NavItem[] {
     // 非发言段（done 回调 / dispatch 指令 / 空白 text）整段跳过，不产生目录项。
     if (!blocks.some((b) => b.Kind === "image" || (b.Kind === "text" && b.Text.trim()))) continue;
     const firstText = blocks.find((b) => b.Kind === "text" && b.Text.trim());
-    const full = (firstText?.Text ?? "").split("\n")[0]?.trim() ?? "";
+    // 引用块：目录标签取用户写的评论（Text 是模型侧文本，行首带 `> ` 引用前缀，显示出来是「> 引文首行」）。
+    const label = firstText?.Quote?.comment.trim() || firstText?.Text || "";
+    const full = label.split("\n")[0]?.trim() ?? "";
     out.push({
       id: `seg-${segKey(msgs, s)}`,
       label: full ? truncateRunes(full, 20) : "图片消息",

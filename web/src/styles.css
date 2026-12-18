@@ -258,6 +258,14 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .user-code { margin: 0; background: var(--tree-code-block-bg); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-2) var(--tree-space-3); font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); line-height: 1.6; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
 /* 色带里的围栏代码改用面板底色：代码块自身的灰底比色带更淡，会像被挖了个洞 */
 .user-turn .user-code { background: var(--tree-bg-panel); }
+/* 引用块卡片（历史侧 user 消息里的「引用前文 + 评论」特殊块）：引文可折可展，评论永远可见。
+   不套 .user-text 的 4 行折叠与渐隐遮罩——压进 4 行会把评论整条吃掉，卡片自己管引文的折叠。 */
+.user-quote-card { display: flex; flex-direction: column; gap: var(--tree-space-1); padding: var(--tree-space-2) var(--tree-space-3); background: var(--tree-bg-panel); border: 1px solid var(--tree-user-border); border-left: 3px solid var(--tree-accent); border-radius: var(--tree-radius-md); }
+.user-quote-head { font-size: var(--tree-font-2xs); color: var(--tree-text-dim); }
+.user-quote-src { max-height: 4.8em; overflow: hidden; font-size: var(--tree-font-sm); line-height: 1.6; color: var(--tree-text-secondary); white-space: pre-wrap; word-break: break-word; -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent); mask-image: linear-gradient(to bottom, #000 55%, transparent); }
+.user-quote-src.is-open { max-height: none; -webkit-mask-image: none; mask-image: none; }
+.user-quote-toggle { align-self: flex-start; }
+.user-quote-comment { font-size: var(--tree-font-md); font-weight: 500; line-height: 1.7; color: var(--tree-text-primary); white-space: pre-wrap; word-break: break-word; }
 
 /* user 图片附件：缩略图一行（~120px，lazy），与发言正文同处一条色带 */
 .user-images { display: flex; gap: var(--tree-space-2); flex-wrap: wrap; margin: 0; }
@@ -278,6 +286,16 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .tail-image-block img { display: block; width: 100%; height: auto; }
 .tail-image-block.ProseMirror-selectednode { outline: 2px solid var(--tree-accent); outline-offset: 1px; }
 .tail-image-block-error { border-color: var(--tree-status-danger); }
+/* 尾输入里的引用块（引用前文 + 评论）：与历史侧引用卡片同形，选中态描边（atom 节点可整块选中/删除） */
+.tail-quote-block { display: flex; flex-direction: column; gap: var(--tree-space-1); margin: 6px 0; padding: var(--tree-space-2) var(--tree-space-3); background: var(--tree-bg-base); border: 1px solid var(--tree-border); border-left: 3px solid var(--tree-accent); border-radius: var(--tree-radius-md); }
+.tail-quote-block.ProseMirror-selectednode { outline: 2px solid var(--tree-accent); outline-offset: 1px; }
+.tail-quote-head { display: flex; align-items: center; justify-content: space-between; gap: var(--tree-space-2); font-size: var(--tree-font-2xs); color: var(--tree-text-dim); }
+.tail-quote-remove { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-text-secondary); cursor: pointer; }
+.tail-quote-remove:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); color: var(--tree-accent); }
+.tail-quote-src { max-height: 4.8em; overflow: hidden; font-size: var(--tree-font-sm); line-height: 1.6; color: var(--tree-text-secondary); white-space: pre-wrap; word-break: break-word; -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent); mask-image: linear-gradient(to bottom, #000 55%, transparent); }
+.tail-quote-src.is-open { max-height: none; -webkit-mask-image: none; mask-image: none; }
+.tail-quote-toggle { align-self: flex-start; }
+.tail-quote-comment { font-size: var(--tree-font-md); line-height: 1.7; color: var(--tree-text-primary); white-space: pre-wrap; word-break: break-word; }
 .tail-image-mask { position: absolute; inset: auto 0 0 0; font-size: var(--tree-font-2xs); text-align: center; padding: 2px 0; background: var(--tree-mask); color: var(--tree-bg-panel); }
 .tail-image-actions { position: absolute; inset: auto 0 0 0; display: flex; gap: var(--tree-space-1); justify-content: center; padding: var(--tree-space-1); background: var(--tree-mask); }
 .tail-image-remove { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--tree-border); background: var(--tree-bg-panel); cursor: pointer; font-size: var(--tree-font-xs); line-height: 1; padding: 0; }
@@ -369,11 +387,26 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* 定位由 @tiptap/suggestion 的 mount()+floating-ui 接管（left/top 内联写入此元素），
  * 本规则只给尺寸钳制；pointer-events:none 让空隙不挡正文点击，菜单自身再开 auto。 */
 .slash-popover { position: absolute; z-index: 20; min-width: 240px; max-width: 420px; pointer-events: none; }
-/* 选区引用浮条：fixed 由 SelectionQuote 按选区矩形算 left/top（上方放不下翻下方、钳入视口）；z-index 与 .slash-popover 同档 20，钮高 40px 满足触控目标。 */
-.sel-quote-bar { position: fixed; z-index: 20; padding: 4px; background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); box-shadow: var(--tree-shadow-md); }
+/* 选区评论浮层：fixed 由 SelectionQuote 按选区末端矩形算 left/top（下方放不下翻上方、钳入视口）；
+   z-index 与 .slash-popover 同档 20，钮高 40px 满足触控目标。 */
+.sel-quote-panel { position: fixed; z-index: 20; display: flex; flex-direction: column; gap: var(--tree-space-2); width: min(340px, calc(100vw - 16px)); padding: var(--tree-space-2); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); box-shadow: var(--tree-shadow-md); }
+.sel-quote-preview { max-height: 4.8em; overflow: hidden; padding-left: var(--tree-space-2); border-left: 2px solid var(--tree-accent-soft-border); font-size: var(--tree-font-xs); line-height: 1.6; color: var(--tree-text-secondary); white-space: pre-wrap; word-break: break-word; -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent); mask-image: linear-gradient(to bottom, #000 55%, transparent); }
+.sel-quote-input { width: 100%; min-height: 64px; max-height: 40vh; resize: vertical; padding: var(--tree-space-2); background: var(--tree-bg-base); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-text-primary); font-family: inherit; font-size: var(--tree-font-sm); line-height: 1.5; }
+.sel-quote-input:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 1px; }
+.sel-quote-actions { display: flex; align-items: center; gap: var(--tree-space-2); }
+.sel-quote-hint { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--tree-font-xs); color: var(--tree-text-dim); }
 .sel-quote-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 7px var(--tree-space-3); background: var(--tree-accent-soft-bg); border: 1px solid transparent; border-radius: var(--tree-radius-sm); color: var(--tree-accent); font-size: var(--tree-font-sm); line-height: 1.5; cursor: pointer; white-space: nowrap; touch-action: manipulation; }
-.sel-quote-btn:hover { background: var(--tree-accent-press-bg); }
+.sel-quote-btn:hover:not(:disabled) { background: var(--tree-accent-press-bg); }
 .sel-quote-btn:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 2px; }
+.sel-quote-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+/* 主操作（发送）：实心强调色，与「插入」的软底区分主次 */
+.sel-quote-btn-primary { background: var(--tree-accent); color: var(--tree-bg-panel); }
+.sel-quote-btn-primary:hover:not(:disabled) { background: var(--tree-accent); filter: brightness(1.08); }
+/* 引用源文高亮：CSS Custom Highlight API（不动 React 管理的 DOM）。
+   颜色写字面 rgba 不用 --tree-* 变量：::highlight() 伪元素对自定义属性支持不稳，
+   写死一档半透明琥珀在浅纸/深墨底上都可辨（正文色不动，只加底）。 */
+::highlight(tree-quote-src) { background-color: rgba(217, 164, 0, 0.34); }
+::highlight(tree-quote-pending) { background-color: rgba(47, 111, 235, 0.28); }
 .slash-hover-tip { position: absolute; left: 0; bottom: 100%; margin-bottom: 4px; max-width: 100%; background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-1) var(--tree-space-2); font-size: var(--tree-font-xs); line-height: 1.5; color: var(--tree-text-primary); white-space: normal; word-break: break-word; pointer-events: none; }
 /* 菜单被 flip 到光标下方时悬停条改挂菜单下沿：否则它压住正在输入的 /… 那一行。 */
 .slash-popover[data-placement^="bottom"] .slash-hover-tip { top: 100%; bottom: auto; margin-bottom: 0; margin-top: 4px; }
@@ -523,8 +556,8 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .card-expand-body { margin-top: var(--tree-space-2); font-size: var(--tree-font-sm); line-height: 1.6; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow-y: auto; }
 .card-open-btn { display: flex; align-items: center; gap: var(--tree-space-2); flex: 1; min-width: 0; min-height: 0; text-align: left; }
 .card-open-btn:disabled { cursor: default; }
-.card-expand-toggle, .user-turn-toggle { flex-shrink: 0; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-accent); font-size: var(--tree-font-xs); line-height: 1.4; padding: 2px 8px; cursor: pointer; }
-.card-expand-toggle:hover, .user-turn-toggle:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
+.card-expand-toggle, .user-turn-toggle, .user-quote-toggle, .tail-quote-toggle { flex-shrink: 0; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-accent); font-size: var(--tree-font-xs); line-height: 1.4; padding: 2px 8px; cursor: pointer; }
+.card-expand-toggle:hover, .user-turn-toggle:hover, .user-quote-toggle:hover, .tail-quote-toggle:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
 .subthread-kind { color: var(--tree-text-dim); }
 .subthread-chev { margin-left: auto; color: var(--tree-text-dim); flex-shrink: 0; }
 /* spawn 卡（Master 侧）：外壳复用 card，行内「打开 SubThread」钮 + 「查看指令」展开钮，展开正文走共用 .card-expand-body */
@@ -944,7 +977,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
   .parent-thread-back { min-height: 40px; }
   .card-expand-head, .card-open-btn { min-height: 40px; }
   .archived-panel-head { min-height: 44px; }
-  .card-expand-toggle, .user-turn-toggle { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
+  .card-expand-toggle, .user-turn-toggle, .user-quote-toggle, .tail-quote-toggle { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
 }
 /* 无 hover 设备：行操作与代码复制钮常显（不绑视口宽度——大平板/触屏横屏同样没有 hover） */
 @media (hover: none) {

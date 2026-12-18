@@ -258,6 +258,16 @@ func (f *fakeStore) PromptBlocks(_ context.Context, threadID string, inputs []Bl
 					continue
 				}
 				out = append(out, domain.Block{Kind: "text", Text: trimmed})
+			case "quote":
+				// 与 engine.buildOrderedBlocksLocked 同构：引用块落盘成 Kind=text + Quote 元数据。
+				if in.Quote == nil || strings.TrimSpace(in.Quote.Text) == "" || strings.TrimSpace(in.Quote.Comment) == "" {
+					return nil, fmt.Errorf("引用块非法：引文与评论都必填（Thread %s）", threadID)
+				}
+				q := domain.QuoteInfo{Text: in.Quote.Text, Comment: in.Quote.Comment}
+				if a := in.Quote.Anchor; a != nil {
+					q.Anchor = domain.QuoteAnchor{Seg: a.Seg, Block: a.Block, Lead: a.Lead, Tail: a.Tail, Prefix: a.Prefix, Suffix: a.Suffix}
+				}
+				out = append(out, domain.Block{Kind: "text", Text: domain.QuotePromptText(q), Quote: &q})
 			case "image":
 				attID := strings.TrimSpace(in.ImageID)
 				if attID == "" {
@@ -269,7 +279,7 @@ func (f *fakeStore) PromptBlocks(_ context.Context, threadID string, inputs []Bl
 				}
 				out = append(out, domain.Block{Kind: "image", Name: attID, Args: mime})
 			default:
-				return nil, fmt.Errorf("附件块 kind 非法 %q，仅支持 text/image", in.Kind)
+				return nil, fmt.Errorf("附件块 kind 非法 %q，仅支持 text/image/quote", in.Kind)
 			}
 		}
 		if len(out) == 0 {

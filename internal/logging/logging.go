@@ -355,8 +355,8 @@ func EventFor(msg string) string {
 			return "prompt_rejected_no_workspace"
 		case strings.HasSuffix(rest, "未知斜杠命令"):
 			return "prompt_rejected_unknown_slash"
-		case strings.HasSuffix(rest, "附件非法"):
-			return "prompt_rejected_bad_attachment"
+		case strings.HasSuffix(rest, "块非法"), strings.HasSuffix(rest, "附件非法"):
+			return "prompt_rejected_bad_block"
 		case strings.HasSuffix(rest, "Thread串行中"), strings.HasSuffix(rest, "SubThread串行中"):
 			return "prompt_rejected_busy"
 		}

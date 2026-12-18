@@ -1,97 +1,174 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { quoteText } from "./quoteText";
-import { insertIntoThread } from "./tailInsert";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { PromptBlock, PromptQuote } from "../api/client";
+import type { QuoteAnchor } from "../types";
+import { log } from "../log";
+import { quoteExcerpt } from "./quoteText";
+import { insertQuoteIntoThread } from "./tailInsert";
+import { QUOTE_HOST_SELECTOR, captureQuoteAnchor, setPendingQuoteHighlight } from "./quoteAnchor";
 
-// 消息流选区浮条：在 .stream-with-nav 里选中原文 → 选区上方（放不下翻下方）出现「引用追问」，
-// 点击把原文以 blockquote 追加进尾输入并聚焦末尾。无有效选区不渲染任何 DOM。
-// bar 带 tid 快照存（与 TailInput 的 cmdsSnap 同口径）：切 thread 后旧选区的浮条只在渲染期
-// 派生失效，不在 effect 里同步清零，文本快照也在清理里作废，绝不串到新 thread。
-interface BarPos {
+// 消息流选区浮层：在历史正文（助手回答 / 用户发言）里选中原文 → 弹出评论编辑框
+// （引用预览 + 评论文本框 + 插入/发送两钮）。
+//  - 插入：把「引用前文 + 评论」特殊块追加进尾输入草稿（已有草稿原样保留，光标落到块后）；
+//  - 发送：立即作为一条独立 user 消息发出（编辑器里的草稿不动，是暂存草稿，与发送两码事）。
+// 高亮：面板打开期间用 CSS Custom Highlight 即时标出选区；发送后由落盘锚在历史里持久高亮。
+// 面板带 tid 快照存（与 TailInput 的 cmdsSnap 同口径）：切 thread 后旧面板只在渲染期派生失效，
+// 不在 effect 里同步清零，绝不串到新 thread。
+interface Panel {
   tid: string;
+  quote: string;
+  anchor: QuoteAnchor;
   x: number;
   y: number;
+}
+
+// 面板未挂载时的估算尺寸（挂载后按真实 offsetWidth/Height 再校一次）。
+const PANEL_EST_W = 340;
+const PANEL_EST_H = 196;
+const MARGIN = 8;
+const GAP = 8;
+// 提示文案按平台切：代码同时支持 ⌘↵ 与 Ctrl+Enter，文案只写本机那套。
+const MAC_LIKE = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
+// 选区末端的矩形（多行选区取最后一个 client rect）：面板贴在选区落点处，跨行长选区不会把面板推很远。
+function endRect(range: Range): DOMRect | null {
+  const rects = range.getClientRects();
+  if (rects.length > 0) return rects[rects.length - 1];
+  const r = range.getBoundingClientRect();
+  return r.width === 0 && r.height === 0 ? null : r;
 }
 
 export default function SelectionQuote({
   threadId,
   containerRef,
+  onSend,
 }: {
   threadId: string;
   containerRef: { current: HTMLElement | null };
+  onSend: (blocks: PromptBlock[]) => Promise<boolean>;
 }) {
-  const [bar, setBar] = useState<BarPos | null>(null);
-  const barRef = useRef<HTMLDivElement | null>(null);
-  // 选中原文快照：点浮条时焦点/选区可能已被按下动作收起，快照才是当时选到的文字。
-  const textRef = useRef("");
-  const anchorRef = useRef<{ top: number; bottom: number; left: number; width: number } | null>(null);
-  // 正按在浮条上时（触屏点按会先把焦点挪到钮上、选区随之收起）：这期间的 selectionchange 先不处理，
-  // 等 click（用快照执行）或指针取消/离开后恢复，避免浮条在 click 落地前就被收掉、或滚动起手误触发引用。
-  const interactingRef = useRef(false);
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const [comment, setComment] = useState("");
+  const [busy, setBusy] = useState(false);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  // 面板代次：每次开/关都 +1。发送在途被 Esc 关掉或选区换成新面板后，旧请求落地时据此
+  // 判断「这个面板还在不在」，不在就不再动 panel/comment/busy（否则会误关新面板）。
+  const genRef = useRef(0);
+  // 面板打开前谁拿着焦点：关面板时若焦点还在面板里就还回去（键盘用户不丢位置）。
+  const prevFocusRef = useRef<HTMLElement | null>(null);
+  // 选区克隆：面板打开后浏览器选区会因点进 textarea 塌陷，位置/即时高亮都靠这一份。
+  const rangeRef = useRef<Range | null>(null);
+  // 用户主动关掉面板时留在页面上的那份选区（Esc / 点外部 / 已提交）。面板不再自动聚焦，
+  // 选区不会被收掉，滚动/改窗的 schedule 又走到 update()，没这个判据面板会自己弹回来。
+  // 新的 pointerdown 或新的选区都会清掉它（重新比划一次就该能再弹）。
+  const dismissedRef = useRef<Range | null>(null);
+  // 面板是否打开（事件回调里要同步读，不能靠 state 闭包）。
+  const openRef = useRef(false);
+  // 指针是否还按着（拖选途中不弹面板，否则抢焦点会把选区打断）。
+  const pointerDownRef = useRef(false);
+  // 选区落定定时器（键盘 shift+方向连续扩选时连续重置，停手才判一次）。
+  const selTimerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
-  const scheduleRef = useRef<(() => void) | null>(null);
   const placeRef = useRef<(() => void) | null>(null);
+  const onSendRef = useRef(onSend);
 
-  const visible = bar !== null && bar.tid === threadId ? bar : null;
+  useLayoutEffect(() => {
+    onSendRef.current = onSend;
+  }, [onSend]);
+
+  const visible = panel !== null && panel.tid === threadId ? panel : null;
+  // 布尔化的「面板开着」：事件监听/重排的 effect 依赖它而不是 panel 对象，否则每次坐标微调
+  // （滚动/改窗）都会重挂监听、重跑副作用。
+  const open = visible !== null;
+
+  useLayoutEffect(() => {
+    openRef.current = open;
+  }, [open]);
+
+  const close = useCallback(() => {
+    genRef.current += 1;
+    dismissedRef.current = rangeRef.current?.cloneRange() ?? null;
+    rangeRef.current = null;
+    setPendingQuoteHighlight(null);
+    setPanel(null);
+    setComment("");
+    setBusy(false);
+    // 焦点只还回「打开面板前那个元素」，且仅当焦点还在面板里（插入路径已把焦点交给尾输入，
+    // 那时不能抢回来）。
+    const el = panelRef.current;
+    const active = document.activeElement;
+    const prev = prevFocusRef.current;
+    prevFocusRef.current = null;
+    if (prev && prev !== document.body && prev.isConnected && el && active instanceof Node && el.contains(active)) {
+      prev.focus({ preventScroll: true });
+    }
+    // 不清 DOM 选区：「插入」路径的收尾是 editor.commands.focus("end")，此处再
+    // removeAllRanges 会让 PM 的 onSelectionChange 读到空选区把光标抹掉（旧浮条注释里踩过的坑）。
+    // 面板不自动抢焦点，所以关掉后选区多半还在：update() 里 open=false 时若立即重判会又弹回来，
+    // 靠 selectionchange 只在选区真的再变化时才触发（关面板本身不发 selectionchange）。
+  }, []);
 
   useEffect(() => {
-    textRef.current = "";
-    anchorRef.current = null;
-    interactingRef.current = false;
+    rangeRef.current = null;
+    setPendingQuoteHighlight(null);
+    pointerDownRef.current = false;
 
-    const clear = () => {
-      textRef.current = "";
-      anchorRef.current = null;
-      setBar(null);
-    };
-
-    // 定位：以选区矩形为锚居中于上方，上方放不下翻到下方，横向钳入视口（浮条未挂载时用估算尺寸，
-    // 挂载后量测到真实尺寸，后续 selectionchange/scroll 重算即按真实尺寸钳位）。
+    // 定位：以选区末端的矩形为锚，优先贴其下方，放不下翻上方，横向钳入视口。
     const place = () => {
-      const a = anchorRef.current;
-      if (!a) return;
-      const bw = barRef.current?.offsetWidth || 168;
-      const bh = barRef.current?.offsetHeight || 52;
-      const margin = 8;
-      const gap = 8;
-      const maxX = Math.max(margin, window.innerWidth - bw - margin);
-      const maxY = Math.max(margin, window.innerHeight - bh - margin);
-      const x = Math.min(Math.max(a.left + a.width / 2 - bw / 2, margin), maxX);
-      let y = a.top - bh - gap;
-      if (y < margin) y = a.bottom + gap;
-      y = Math.min(Math.max(y, margin), maxY);
-      setBar((prev) => (prev && prev.tid === threadId && prev.x === x && prev.y === y ? prev : { tid: threadId, x, y }));
+      const range = rangeRef.current;
+      if (!range) return;
+      const rect = endRect(range);
+      if (!rect) return;
+      const el = panelRef.current;
+      const w = el?.offsetWidth || PANEL_EST_W;
+      const h = el?.offsetHeight || PANEL_EST_H;
+      const maxX = Math.max(MARGIN, window.innerWidth - w - MARGIN);
+      const maxY = Math.max(MARGIN, window.innerHeight - h - MARGIN);
+      const x = Math.min(Math.max(rect.left, MARGIN), maxX);
+      let y = rect.bottom + GAP;
+      if (y + h > window.innerHeight - MARGIN) y = rect.top - h - GAP;
+      y = Math.min(Math.max(y, MARGIN), maxY);
+      setPanel((prev) => (prev && (prev.x !== x || prev.y !== y) ? { ...prev, x, y } : prev));
     };
 
     const update = () => {
-      if (interactingRef.current) return;
+      // 面板打开期间冻结选区感知：选区塌陷/移动都由面板自己管，不被 selectionchange 收掉。
+      if (openRef.current) return;
+      // 拖选途中（指针还按着）不弹面板：面板贴在半个词的选区上会乱跳，等松手（pointerup/mouseup）再判。
+      if (pointerDownRef.current) return;
       const container = containerRef.current;
       const sel = window.getSelection();
-      if (!container || !sel || sel.rangeCount === 0 || sel.isCollapsed || sel.toString().trim() === "") {
-        clear();
-        return;
-      }
+      if (!container || !sel || sel.rangeCount === 0 || sel.isCollapsed || sel.toString().trim() === "") return;
       const range = sel.getRangeAt(0);
-      // 起止容器都必须在流区内：跨界选区的公共祖先必然在流区外，一并挡掉；尾输入/表单控件内的选区是编辑行为，不出浮条。
-      if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) {
-        clear();
-        return;
+      if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) return;
+      const d = dismissedRef.current;
+      if (
+        d &&
+        d.startContainer.isConnected &&
+        range.compareBoundaryPoints(Range.START_TO_START, d) === 0 &&
+        range.compareBoundaryPoints(Range.END_TO_END, d) === 0
+      ) {
+        return; // 还是刚被关掉的那份选区：不弹回来
       }
-      const EXCLUDE = ".tail-input, input, textarea, button, select, [contenteditable='true']";
       const elOf = (n: Node) => (n.nodeType === Node.ELEMENT_NODE ? (n as Element) : n.parentElement);
-      // 端点也要查：跨「消息 → 尾输入」的拖选公共祖先落在 .stream 上，只查公共祖先会放行，
-      // 点一次引用就把用户自己还没发的草稿一起引进来（草稿里立刻多一份）。
-      const hitExcluded = (n: Node) => !!elOf(n)?.closest(EXCLUDE);
-      if (hitExcluded(range.startContainer) || hitExcluded(range.endContainer) || hitExcluded(range.commonAncestorContainer)) {
-        clear();
-        return;
-      }
-      const rect = range.getBoundingClientRect();
-      if (rect.width === 0 && rect.height === 0) {
-        clear();
-        return;
-      }
-      textRef.current = sel.toString();
-      anchorRef.current = { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width };
+      // 可评论范围只认历史正文：助手回答（.md-body）/ 用户发言（.user-text），且选区两端在同一个容器里
+      //（跨容器选区没有唯一源块，锚无从落）。流式 live（.live-plain）不算：文本还在长、segKey 尚未产生；
+      // 压缩摘要卡（.compact-history）也不算：它不是谁的原话。
+      const host = elOf(range.startContainer)?.closest(QUOTE_HOST_SELECTOR) ?? null;
+      if (!host || !host.contains(range.endContainer)) return;
+      if (host.closest(".live-plain") || host.closest(".compact-history")) return;
+      const quote = quoteExcerpt(sel.toString());
+      if (quote === "") return;
+      const anchor = captureQuoteAnchor(range, host);
+      if (!anchor) return;
+      genRef.current += 1;
+      dismissedRef.current = null;
+      prevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      rangeRef.current = range.cloneRange();
+      setPendingQuoteHighlight(rangeRef.current);
+      setComment("");
+      setBusy(false);
+      setPanel({ tid: threadId, quote, anchor, x: 0, y: 0 });
+      // 面板刚 setPanel 还没挂载，这里先按估算尺寸放置；挂载后 layoutEffect 按真实尺寸再校一次。
       place();
     };
 
@@ -99,97 +176,172 @@ export default function SelectionQuote({
       if (rafRef.current !== null) return;
       rafRef.current = window.requestAnimationFrame(() => {
         rafRef.current = null;
-        update();
+        // 面板开着时滚动/改窗只重排位置，不重新判定选区（选区已经塌陷）。
+        if (openRef.current) place();
+        else update();
       });
     };
-    scheduleRef.current = schedule;
+
+    // 选区落定才弹（键盘 shift+方向连续扩选时每条 selectionchange 都重置定时器，松手后弹一次）；
+    // 指针路径另有 mouseup/touchend 的 schedule 快速兜底。
+    const onSelChange = () => {
+      if (openRef.current) return;
+      if (selTimerRef.current !== null) window.clearTimeout(selTimerRef.current);
+      selTimerRef.current = window.setTimeout(() => {
+        selTimerRef.current = null;
+        update();
+      }, 160);
+    };
+    const onPointerDown = () => {
+      pointerDownRef.current = true;
+      dismissedRef.current = null;
+    };
+    // 抬起/失焦都要复位：拖选拖出窗口外松手时 pointerup 未必落在文档里，
+    // 不复位会让 pointerDownRef 永远为 true → 之后选区怎么选都不弹面板（功能像随机失效）。
+    const onPointerUp = () => {
+      pointerDownRef.current = false;
+    };
+    const onBlur = () => {
+      pointerDownRef.current = false;
+    };
     placeRef.current = place;
 
-    // 失焦兜底：按在浮条上又把指针挪出窗口松开时不会再有 pointerup/cancel，靠 blur 解开 interacting 守卫免得选区感知永久冻结。
-    const onBlur = () => {
-      interactingRef.current = false;
-      schedule();
-    };
-    document.addEventListener("selectionchange", update);
+    document.addEventListener("selectionchange", onSelChange);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("pointercancel", onPointerUp, true);
+    window.addEventListener("blur", onBlur);
     document.addEventListener("mouseup", schedule);
     document.addEventListener("touchend", schedule);
     window.addEventListener("scroll", schedule, true);
     window.addEventListener("resize", schedule);
-    window.addEventListener("blur", onBlur);
     return () => {
-      document.removeEventListener("selectionchange", update);
+      document.removeEventListener("selectionchange", onSelChange);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointerup", onPointerUp, true);
+      window.removeEventListener("pointercancel", onPointerUp, true);
+      window.removeEventListener("blur", onBlur);
       document.removeEventListener("mouseup", schedule);
       document.removeEventListener("touchend", schedule);
       window.removeEventListener("scroll", schedule, true);
       window.removeEventListener("resize", schedule);
-      window.removeEventListener("blur", onBlur);
       if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
-      scheduleRef.current = null;
+      if (selTimerRef.current !== null) window.clearTimeout(selTimerRef.current);
+      selTimerRef.current = null;
       placeRef.current = null;
-      textRef.current = "";
-      anchorRef.current = null;
-      interactingRef.current = false;
+      rangeRef.current = null;
+      pointerDownRef.current = false;
+      setPendingQuoteHighlight(null);
     };
   }, [threadId, containerRef]);
 
-  // 浮条首次挂载前 place() 只能用估算尺寸（168/52）居中，挂载后按真实 offsetWidth/Height 再校一次：
-  // 否则实际宽度与估算差一截时浮条会偏离选区几十像素，且在下次选区事件前不会自愈。
+  // 面板挂载后按真实尺寸重排一次：估算尺寸与实际宽度差几十像素时面板会偏离选区。
   useLayoutEffect(() => {
-    if (visible) placeRef.current?.();
-  }, [visible]);
+    if (open) placeRef.current?.();
+  }, [open]);
 
-  // 执行引用：优先用快照原文（按下后选区可能已收起），插入后清选区并隐藏浮条。
-  // 先清空快照再走插入：click 路径若被重复触发也只有第一次生效，不会重复追加。
-  const takeQuote = () => {
-    const rawText = textRef.current || window.getSelection()?.toString() || "";
-    if (rawText.trim() === "") {
-      setBar(null);
-      return;
-    }
-    textRef.current = "";
-    interactingRef.current = false;
-    const quoted = quoteText(rawText);
-    // 清选区必须在插入之前：插入的收尾是 editor.commands.focus("end")，它会经 PM 的 selectionToDOM
-    // 把 DOM 选区写到编辑器末尾；若之后再 removeAllRanges，PM 的 onSelectionChange 读到空选区
-    // 会把 DOM 光标抹掉（state.selection 仍停在末尾但页面里没有光标，继续打字落点异常）。
-    window.getSelection()?.removeAllRanges();
-    if (quoted !== "") insertIntoThread(threadId, quoted);
-    setBar(null);
+  // 面板开着时的退出：Esc 关、点面板外关（点面板内不关）。
+  // 不自动聚焦文本框：一聚焦 DOM 选区就塌陷，「选中 → ⌘C 复制原文」立刻失效
+  //（旧浮条用 preventDefault 专门保过选区）。评论由用户点文本框再写。
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // 输入法候选期按 Esc 是取消候选，不是关面板（否则拼音打到一半评论就没了）。
+      if (e.isComposing || e.keyCode === 229) return;
+      e.stopPropagation();
+      close();
+    };
+    const onDown = (e: PointerEvent) => {
+      const el = panelRef.current;
+      if (el && e.target instanceof Node && el.contains(e.target)) return;
+      close();
+    };
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("pointerdown", onDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("pointerdown", onDown, true);
+    };
+  }, [open, close]);
+
+  // 空评论不允许：插入/发送都要求评论非空（后端也兜 400）。
+  const canSubmit = visible !== null && comment.trim() !== "" && !busy;
+
+  const payload = (): PromptQuote | null => {
+    if (!visible || comment.trim() === "") return null;
+    return { text: visible.quote, comment: comment.trim(), anchor: visible.anchor };
   };
 
-  // 指针取消/离开/抬起而没有落到 click（如从浮条上起手滚动）：延迟一拍恢复选区感知并重算，
-  // 延迟保证正常 click（抬指后立即派发）先执行完、不会被这趟重算用已清的选区误收（此时本也无选区了）。
-  const releaseInteract = () => {
-    window.setTimeout(() => {
-      interactingRef.current = false;
-      scheduleRef.current?.();
-    }, 80);
+  const doInsert = () => {
+    const p = payload();
+    if (!p) return;
+    insertQuoteIntoThread(threadId, p);
+    close();
+  };
+
+  const doSend = async () => {
+    const p = payload();
+    if (!p || busy) return;
+    const gen = genRef.current;
+    setBusy(true);
+    let ok = false;
+    try {
+      ok = await onSendRef.current([{ kind: "quote", quote: p }]);
+    } catch (e) {
+      log.warn("quote.send_threw", "引用评论发送回调异常 thread=" + threadId, e);
+      ok = false;
+    }
+    if (genRef.current !== gen) {
+      // 在途期间面板已被 Esc/外部点击关掉或被新选区换掉：绝不再动现在的 panel/comment/busy
+      //（否则会误关用户新开的面板）。这属于用户主动放弃，失败也不再往草稿塞旧引用，只留日志。
+      if (!ok) log.warn("quote.send_orphaned", "引用评论在途取消且发送失败 thread=" + threadId);
+      return;
+    }
+    // 发送失败回落草稿：评论不丢（与终端选中文本发送失败回落同口径）。
+    if (!ok) insertQuoteIntoThread(threadId, p);
+    close();
   };
 
   if (!visible) return null;
 
   return (
-    <div className="sel-quote-bar" ref={barRef} style={{ left: visible.x, top: visible.y }}>
-      <button
-        type="button"
-        className="sel-quote-btn"
-        aria-label="引用选中文字追问"
-        onPointerDown={() => {
-          interactingRef.current = true;
+    <div
+      className="sel-quote-panel"
+      ref={panelRef}
+      style={{ left: visible.x, top: visible.y }}
+      role="dialog"
+      aria-label="评论选中的前文"
+    >
+      <div className="sel-quote-preview" title={visible.quote}>
+        {visible.quote}
+      </div>
+      <textarea
+        className="sel-quote-input"
+        placeholder="写下你的评论…（必填）"
+        aria-label="评论内容"
+        rows={3}
+        value={comment}
+        onChange={(e) => setComment(e.target.value)}
+        onKeyDown={(e) => {
+          // 输入法候选期的回车是确认候选（半成品拼音），不能当发送。
+          if (e.nativeEvent.isComposing) return;
+          if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+            e.preventDefault();
+            void doSend();
+          }
         }}
-        onMouseDown={(e) => {
-          // 鼠标按下默认行为会把焦点挪走并收起选区，先挡掉保住快照对应的选区现场；click 照常派发。
-          e.preventDefault();
-          interactingRef.current = true;
-        }}
-        onPointerUp={releaseInteract}
-        onPointerCancel={releaseInteract}
-        onPointerLeave={releaseInteract}
-        onClick={takeQuote}
-      >
-        引用追问
-      </button>
+      />
+      <div className="sel-quote-actions">
+        <span className="sel-quote-hint">Esc 取消 · {MAC_LIKE ? "⌘↵" : "Ctrl+Enter"} 发送</span>
+        <button type="button" className="sel-quote-btn" disabled={!canSubmit} onClick={doInsert}>
+          插入
+        </button>
+        <button type="button" className="sel-quote-btn sel-quote-btn-primary" disabled={!canSubmit} onClick={() => void doSend()}>
+          {busy ? "发送中…" : "发送"}
+        </button>
+      </div>
     </div>
   );
 }

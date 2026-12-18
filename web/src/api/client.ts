@@ -56,6 +56,8 @@ import type {
   ProviderInfo,
   ProviderModelsResult,
   ProviderWrite,
+  QuoteAnchor,
+  QuoteInfo,
   StreamEvent,
   Thread,
   UpdateResult,
@@ -109,6 +111,22 @@ function toBlock(raw: unknown): Block {
             : {}),
         }
       : undefined;
+  // 引用块元数据归一：后端 blockDTO.quote 下发（小写键）；引文/评论缺一即按普通文本块处理
+  // （宁可不渲染引用卡片，也不把不完整元数据当引用块展示）。
+  const rq = asRecord(r.quote);
+  const rqa = asRecord(rq.anchor);
+  const anchor: QuoteAnchor = {
+    ...(strOrUndef(rqa.seg) !== undefined ? { seg: strOrUndef(rqa.seg) as string } : {}),
+    ...(strOrUndef(rqa.block) !== undefined ? { block: strOrUndef(rqa.block) as string } : {}),
+    ...(strOrUndef(rqa.lead) !== undefined ? { lead: strOrUndef(rqa.lead) as string } : {}),
+    ...(strOrUndef(rqa.tail) !== undefined ? { tail: strOrUndef(rqa.tail) as string } : {}),
+    ...(strOrUndef(rqa.prefix) !== undefined ? { prefix: strOrUndef(rqa.prefix) as string } : {}),
+    ...(strOrUndef(rqa.suffix) !== undefined ? { suffix: strOrUndef(rqa.suffix) as string } : {}),
+  };
+  const quote: QuoteInfo | undefined =
+    kind === "text" && strOrUndef(rq.text) !== undefined && strOrUndef(rq.comment) !== undefined
+      ? { text: strOrUndef(rq.text) as string, comment: strOrUndef(rq.comment) as string, anchor }
+      : undefined;
   return {
     Kind: kind,
     Text: asString(r.text),
@@ -119,6 +137,7 @@ function toBlock(raw: unknown): Block {
     ...(imageId !== undefined ? { ImageID: imageId } : {}),
     ...(imageUrl !== undefined ? { ImageURL: imageUrl } : {}),
     ...(compact !== undefined ? { Compact: compact } : {}),
+    ...(quote !== undefined ? { Quote: quote } : {}),
   };
 }
 
@@ -380,12 +399,18 @@ export function gitPush(id: string): Promise<GitActionResult> {
 }
 
 // PromptBlocks：POST /api/threads/{id}/prompt 唯一图文入口（无兼容）：
-// {blocks:[{kind:"text",text}|{kind:"image",imageId}]}，顺序即落盘/历史顺序。
-export interface PromptBlock {
-  kind: "text" | "image";
-  text?: string;
-  imageId?: string;
+// {blocks:[{kind:"text",text}|{kind:"image",imageId}|{kind:"quote",quote:{text,comment,anchor}}]}，
+// 顺序即落盘/历史顺序。quote 块由后端落成 Kind=text 且带 quote 元数据的块（见 domain.QuotePromptText）。
+export interface PromptQuote {
+  text: string;
+  comment: string;
+  anchor?: QuoteAnchor;
 }
+
+export type PromptBlock =
+  | { kind: "text"; text: string }
+  | { kind: "image"; imageId: string }
+  | { kind: "quote"; quote: PromptQuote };
 
 export function promptThread(id: string, blocks: PromptBlock[]): Promise<{ taskId: string }> {
   return req<{ taskId: string }>(`/api/threads/${encodeURIComponent(id)}/prompt`, {

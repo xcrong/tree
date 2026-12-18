@@ -1,7 +1,8 @@
 import { createContext, useContext, useState } from "react";
-import { Extension, type Content, type Editor } from "@tiptap/core";
+import { Node, Extension, type Content, type Editor } from "@tiptap/core";
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from "@tiptap/react";
-import { EditorState, Plugin, PluginKey } from "@tiptap/pm/state";
+import type { Node as PMNode } from "@tiptap/pm/model";
+import { EditorState, Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import Image from "@tiptap/extension-image";
 import { attachmentUrl } from "../api/client";
@@ -9,6 +10,7 @@ import { log } from "../log";
 import { hasBlocks, sanitizeCodeBlockMarks, sanitizeParagraphMarks, type Doc, type DocNode } from "./tailDrafts";
 import { ImageLightbox } from "./ImageLightbox";
 import { Icon } from "./icons";
+import { QUOTE_NODE, sanitizeQuoteAttrs } from "./quoteBlock";
 
 // TailInput 的编辑器扩展件：行内 ghost、图片块节点视图与草稿装回纯函数。
 // 与宿主组件同属尾部输入块，只是宿主还背着草稿节流/发送/斜杠面板状态，故单独成文件。
@@ -173,16 +175,107 @@ export const TailImage = Image.extend({
   },
 }).configure({ inline: false });
 
+// 引用块节点视图：引文摘录（默认折 3 行，可展开）+ 评论，内容只读。
+// 它是 atom 块：光标进不去、Backspace 一次删整块；要改评论就删块重来（评论编辑在历史浮层里做）。
+function TailQuoteView(props: NodeViewProps) {
+  const { node, deleteNode } = props;
+  const text = (node.attrs.text as string | null) ?? "";
+  const comment = (node.attrs.comment as string | null) ?? "";
+  const [open, setOpen] = useState(false);
+  const long = text.split("\n").length > 3 || text.length > 160;
+  return (
+    <NodeViewWrapper className="tail-quote-block" contentEditable={false}>
+      <div className="tail-quote-head">
+        <span>引用前文</span>
+        <button
+          type="button"
+          className="tail-quote-remove"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => deleteNode()}
+          title="移除引用块"
+          aria-label="移除引用块"
+        >
+          <Icon name="close" size={11} />
+        </button>
+      </div>
+      <div className={`tail-quote-src${open ? " is-open" : ""}`}>{text}</div>
+      {long && (
+        <button
+          type="button"
+          className="tail-quote-toggle"
+          aria-expanded={open}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? "收起引文" : "展开引文"}
+        </button>
+      )}
+      <div className="tail-quote-comment">{comment}</div>
+    </NodeViewWrapper>
+  );
+}
+
+// 引用块节点（尾输入里的「引用前文 + 评论」特殊块）：atom + block 级，
+// attrs 平铺 8 个字符串（见 quoteBlock.ts），提交时转 PromptBlock{kind:"quote"}。
+// 不认粘贴 HTML（parseHTML 空表）：半截 quote 节点没有意义，粘贴内容仍按段落/代码块口径落。
+export const TailQuote = Node.create({
+  name: QUOTE_NODE,
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: false,
+  addAttributes() {
+    return {
+      text: { default: "" },
+      comment: { default: "" },
+      seg: { default: "" },
+      block: { default: "" },
+      lead: { default: "" },
+      tail: { default: "" },
+      prefix: { default: "" },
+      suffix: { default: "" },
+    };
+  },
+  parseHTML() {
+    return [];
+  },
+  // 不铺 attrs 到 DOM：8 个 attrs 含整段引文/评论/锚，复制进剪贴板 HTML 会带出去；
+  // 编辑器内落地走 NodeView，这份序列化只服务剪贴板，留个空壳标记即可（parseHTML: [] 粘贴不认它）。
+  renderHTML() {
+    return ["div", { "data-tail-quote": "" }];
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(TailQuoteView);
+  },
+});
+
 export type TailEditor = Editor;
+
+// 文末必须是可放光标的文本块：文档头/尾是块级 atom（引用块、图片）时，Selection.atStart/atEnd
+// 会选中该 atom 的 NodeSelection，首次按键 replaceSelectionWith 就把整块替换掉。
+// 新插入的引用块由 appendQuoteNodes 补尾随空段落；这里兜「纯引用块草稿 / 后端旧草稿」装回这一路。
+function ensureTrailingTextblock(doc: PMNode): PMNode {
+  const last = doc.lastChild;
+  if (last && last.isTextblock) return doc;
+  return doc.copy(doc.content.addToEnd(doc.type.schema.nodes.paragraph.create()));
+}
 
 // 换文档：整份 editor state 重建（新 doc + 原插件表），顺带把 undo 历史清零。
 // 直接 setContent 会把换文档压进 history，之后 Cmd+Z 能跨 Thread 回滚出别人的草稿，
 // 再把串台内容存成另一个 Thread 的草稿。失败回退 setContent/clearContent，宁可留历史也别丢草稿。
+// 选区显式钉在文末文本块内：默认 Selection.atStart 在「首块是引用块/图片」的草稿上会选成 NodeSelection。
 export function swapDoc(ed: TailEditor, draft: Doc | undefined): void {
   try {
-    const doc = draft ? ed.schema.nodeFromJSON(draft) : ed.schema.topNodeType.createAndFill();
-    if (!doc) throw new Error("empty doc");
-    ed.view.updateState(EditorState.create({ doc, plugins: ed.state.plugins }));
+    const raw = draft ? ed.schema.nodeFromJSON(draft) : ed.schema.topNodeType.createAndFill();
+    if (!raw) throw new Error("empty doc");
+    const doc = ensureTrailingTextblock(raw);
+    ed.view.updateState(
+      EditorState.create({
+        doc,
+        plugins: ed.state.plugins,
+        selection: TextSelection.near(doc.resolve(doc.content.size), -1),
+      }),
+    );
   } catch (e) {
     log.warn("input.swap_doc_failed", "编辑器文档重建失败，回退 setContent", e);
     if (draft) ed.commands.setContent(draft as unknown as Content, { emitUpdate: false });
@@ -218,6 +311,10 @@ export function sanitizeLoadedDraft(raw: unknown, threadId: string): Doc | undef
           },
         });
       }
+    } else if (n?.type === QUOTE_NODE) {
+      // 引用块：attrs 逐字段规整（只留字符串 + 引文/评论必填），脏块直接丢，免得装回整档失败。
+      const attrs = sanitizeQuoteAttrs(n.attrs);
+      if (attrs) kept.push({ type: QUOTE_NODE, attrs });
     }
   }
   const out: Doc = { type: "doc", content: kept };

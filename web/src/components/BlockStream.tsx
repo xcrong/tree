@@ -11,6 +11,7 @@ import { SegView } from "./SegView";
 import { TreeGrove } from "./TreeCursor";
 import TailInput from "./TailInput";
 import SelectionQuote from "./SelectionQuote";
+import QuoteSourceHighlight from "./QuoteSourceHighlight";
 import LiveMarkdown from "./LiveMarkdown";
 import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
 import { Icon } from "./icons";
@@ -21,6 +22,9 @@ import { Icon } from "./icons";
 // reasoning -> 折叠思考块；toolcall+toolresult 按 ToolID 配对、按原顺序穿插各一张 toolrun 折叠块
 //（Delta 式 `$ name ›`）；spawn 调用在调用位置内联 SubThread 卡（点行进子线程、「查看指令」展派发全文）；done 在 user 消息位置内联一行卡（默认首行、「查看回报」展全文）。
 // 流式期 LiveMarkdown 渲染累积串（半截围栏预览补齐），completed 后全量 React 重渲染接管。
+
+// 空消息列表单例：thread.messages 缺失时给稳定引用，免得 QuoteSourceHighlight 每次渲染都重算高亮。
+const EMPTY_MESSAGES: Message[] = [];
 
 // 历史流：memo 冻住，已完成的消息 delta 期不再重解析。
 // 父（BlockStream）每次 live 更新都会重渲染，但此处 props（thread 引用）不变即整棵跳过，
@@ -379,6 +383,8 @@ export default function BlockStream({
           </div>
         )}
         <ThreadHistory thread={thread} childrenById={childrenById} onOpenThread={onOpenThread} />
+        {/* 引用源文高亮：只吃 messages 引用，历史有新消息才重算。 */}
+        <QuoteSourceHighlight messages={thread.messages ?? EMPTY_MESSAGES} />
         {showLive && (
           <LiveMarkdown key={liveKey(thread.id)} live={live} />
         )}
@@ -425,8 +431,9 @@ export default function BlockStream({
         </div>
       )}
       <MessageNav items={navItems} activeId={activeId} onJump={handleJump} />
-      {/* 选区引用浮条：只认本流区（wrapRef）内的选区，尾输入内的选区由浮条自身排除。 */}
-      <SelectionQuote threadId={thread.id} containerRef={wrapRef} />
+      {/* 选区评论浮层：只认本流区（wrapRef）内历史正文的选区；「发送」直接走 onSend（与终端同口径）。 */}
+      {/* key 跟 thread 走：切 Thread 重挂把面板/选区快照整份丢掉（不靠 effect 里 setState 清零）。 */}
+      <SelectionQuote key={thread.id} threadId={thread.id} containerRef={wrapRef} onSend={onSend} />
     </div>
   );
 }
