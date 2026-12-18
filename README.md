@@ -1,0 +1,222 @@
+# TreeAgent
+
+TreeAgent (`tree`) is a self-hosted, browser-based agent harness for coding agents. A Go backend runs the agent loop, tool execution, and model-provider integrations, while a React web UI is served locally (optionally behind a desktop tray icon). In release builds the production frontend is embedded into a single binary with no runtime dependencies and no CGO.
+
+## Features
+
+- **Browser UI with a full coding workbench** — streaming chat with markdown, reasoning, and tool blocks; attachments and image input; built-in terminal (xterm.js); git status/diff/pull/push; light and dark themes.
+- **Rich composer** — inline formatting, code-block paste handling, input history (`↑`/`↓`), per-thread draft persistence, selection quoting, `@` file-path completion, and slash commands.
+- **Multi-provider support** — `chat`, `responses`, and `anthropic` protocol adapters; structured model profiles with context window, max output, thinking options, and parallel tool-call settings; model fetching from gateways; per-thread thinking effort and provider/model switching.
+- **Built-in agent tools** — `read`, `list`, `write`, `edit`, `grep`, `exec` (foreground and background jobs), `spawn` (sub-threads), and `codemode` (compose many tool calls in one JS round trip).
+- **Remote MCP tools** — Streamable HTTP MCP servers configured in `~/.config/tree/mcp.toml` are exposed to the model as `mcp_<server>_<tool>`.
+- **Project-aware prompting** — injects `AGENTS.md`, discovers skills under `.agents/skills`, and expands slash commands from `.agents/commands/*.md`.
+- **Hierarchical delegation** — `Branch → Thread → SubThread` with bounded concurrency, durable wake-up queues, and explicit merge/acceptance.
+- **Persistence and recovery** — branches, threads, messages, drafts, token usage, and background jobs are stored as JSON; interrupted turns resume after a restart.
+- **Desktop and headless modes** — tray mode for local desktops, headless `tree web` for remote/SSH servers, plus built-in update and rollback in Settings.
+
+## Core Concepts
+
+TreeAgent organizes work in three levels:
+
+| Level | Role |
+|---|---|
+| **Branch** | A scheduling domain bound to a single workspace directory. It groups threads and never runs the model itself. |
+| **Thread** | The main agent unit: owns a conversation, runs tools, and can spawn SubThreads. Thread kinds are `worker` (full toolset), `scout` (read-only research), and `reviewer` (reviews diffs and returns a verdict). |
+| **SubThread** | Delegated child task created via the `spawn` tool. It receives only a title and workspace path constraints — not the parent's full history — and returns `Summary` / `Diff` / `Verdict`. It never merges back automatically. |
+
+Key constraints:
+
+- All threads in a branch share the same on-disk checkout; workspaces are path scopes, not copies.
+- A Thread can have at most 4 running SubThreads and 4 running background `exec` jobs at a time.
+- Tool calls run fully automatically under the user's OS permissions; there is no approval prompt.
+- A finished SubThread wakes its parent through a durable FIFO queue, consumed one turn at a time.
+- While a turn is running, new user messages are appended as *steer* input and consumed at the next iteration boundary; hard stops use an interrupt.
+
+## Requirements
+
+- [Go](https://go.dev/) 1.27 or newer (for building from source)
+- [Bun](https://bun.sh/) (for building the web frontend)
+- A model provider endpoint compatible with the OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages protocol
+
+## Quick Start
+
+### Prebuilt binaries
+
+Download a release binary for your platform (`tree-darwin-arm64`, `tree-darwin-amd64`, `tree-linux-amd64`, or `tree-windows-amd64.exe`) from the GitHub Releases page.
+
+```bash
+# macOS / Linux
+chmod +x ./tree-linux-amd64
+./tree-linux-amd64
+```
+
+```powershell
+# Windows (PowerShell)
+.\tree-windows-amd64.exe
+```
+
+The release binary embeds the web frontend. By default it starts the service on `http://127.0.0.1:3417` with a desktop tray icon.
+
+Before the first run, create `~/.config/tree/config.toml` (see [Configuration](#configuration)). If no provider is configured, the service still starts in degraded mode so you can complete setup in the Settings page.
+
+### Build from source
+
+```bash
+git clone https://github.com/xcrong/tree.git
+cd tree
+
+# Build the frontend
+cd web
+bun install
+bun run lint
+bun run build
+cd ..
+
+# Run in headless web mode
+go run ./cmd/tree web --open
+```
+
+To build a single binary with the frontend embedded:
+
+```bash
+go build -tags release -o tree ./cmd/tree
+```
+
+On Windows, use `tree.exe` as the output name.
+
+### Development
+
+Two processes give you a faster frontend loop:
+
+```bash
+# Terminal 1: backend (http://127.0.0.1:3417)
+go run ./cmd/tree web
+
+# Terminal 2: Vite dev server (http://localhost:5173, proxies /api to 3417)
+cd web
+bun run dev
+```
+
+The backend can also be started via `scripts/dev.sh`, which builds the frontend and launches `tree web`.
+
+Before committing, run the checks:
+
+```bash
+gofmt -l cmd internal          # must be empty
+go vet ./...
+
+cd web
+bun run lint                   # oxlint + CSS checks
+bun run build                  # tsc --noEmit && vite build
+```
+
+## CLI Reference
+
+Bare `tree` is equivalent to `tree tray`; pass `--tray=false` to behave like `tree web`.
+
+```text
+tree [flags]                     Start the desktop tray + web service (legacy default)
+tree web [flags]                 Start the web service without a tray icon
+tree tray [flags]                Start the desktop tray + web service, without opening a browser
+tree open <path> [flags]         Create a Branch bound to <path> on a running server
+tree --version                   Print the version
+```
+
+Common flags for `web` / `tray` / root:
+
+| Flag | Default | Description |
+|---|---|---|
+| `--addr` | `127.0.0.1:3417` | Listen address (`host:port` or `:port`) |
+| `--port` | `0` | Override the port portion of `--addr` (`0` = use `--addr`'s port) |
+| `--static` | auto | Static frontend directory (falls back to embedded dist, then a hint page) |
+| `--open` | `false` | Open the browser once the server is ready (`web` / root only) |
+
+`tree open` connects to a running server at `127.0.0.1:3417` by default (use `--addr` / `--port` to change it) and accepts `--name` for the branch title. It is intended for headless servers where no native folder picker is available. If the server is unreachable, the branch is written directly to local storage and appears on the next startup.
+
+## Configuration
+
+All configuration lives under `~/.config/tree/`.
+
+### `config.toml`
+
+Defines providers, model profiles, and defaults:
+
+```toml
+[providers.mygateway]
+kind = "chat"                                  # Default endpoint format: chat | responses | anthropic
+base_url = "https://api.example.com/v1"
+api_key_env = "MY_GATEWAY_KEY"                 # One of: api_key, api_key_env, api_key_file
+
+[[providers.mygateway.model_profiles]]
+id = "my-model"
+kind = "responses"                             # Optional per-model override
+context_tokens = 200000
+max_output_tokens = 32000
+thinking_options = ["low", "medium", "high"]   # First entry is the model default
+parallel_tool_calls = true
+
+[defaults]
+provider = "mygateway"                         # Restored on restart
+model = "my-model"                             # Must match a model_profiles id
+```
+
+Notes:
+
+- API keys can be supplied via `api_key` (plaintext, allowed but discouraged), `api_key_env` (environment variable name), or `api_key_file` (path to a file containing the key).
+- Provider-level `kind` is the default; a model profile's own `kind` takes precedence. If the provider-level `kind` is omitted, every model profile must specify one.
+- `[defaults.kinds.worker]`, `[defaults.kinds.scout]`, and `[defaults.kinds.reviewer]` optionally set per-kind provider/model defaults.
+- Legacy keys such as `default_model` or `models` are ignored.
+
+### `mcp.toml`
+
+Remote MCP servers use Streamable HTTP:
+
+```toml
+[mcp_servers.exa]
+url = "https://mcp.exa.ai/mcp"
+enabled = true                                  # Omitted = enabled
+headers = { "x-api-key" = "..." }
+```
+
+On first start, a built-in Exa preset may be seeded automatically when this file does not exist.
+
+### Data locations
+
+| Path | Contents |
+|---|---|
+| `~/.config/tree/config.toml` | Providers, model profiles, defaults |
+| `~/.config/tree/mcp.toml` | Remote MCP servers |
+| `~/.local/share/tree/threads/` | Branches, threads, messages, drafts, background-job metadata |
+| `~/.local/share/tree/log/` | Structured logs (`tree-*.log`, rotated, older than 7 days pruned) |
+
+## Project Layout
+
+```text
+cmd/tree/            CLI entry point, server bootstrap, tray, updater, offline branch open
+internal/
+  domain/            Branch / Thread / SubThread / message models and persistent store
+  engine/            Agent loop, spawning, steering, compaction, background jobs, resume
+  providers/         chat / responses / anthropic adapters and config parsing
+  tools/             Built-in tool registry and execution (files, exec, spawn, codemode)
+  prompt/            System prompt assembly, AGENTS.md, skills, slash commands
+  mcp/               Streamable HTTP MCP client and configuration
+  transport/         HTTP API, SSE event stream, terminals, static hosting
+  providerctl/       Provider switching and model discovery orchestration
+  guard/             Workspace path boundary checks
+  events/            Event bus
+  filewrite/         Safe file writing helpers
+  logging/           Structured logging setup
+  textutil/          Text utilities
+  version/           Version source (kept in sync with root VERSION)
+web/                 React + TypeScript + TipTap frontend (Bun, Vite, oxlint)
+scripts/             Development helper scripts
+changelogs/          Per-version release notes
+```
+
+The backend exposes a small HTTP API under `/api/` (branches, threads, providers, MCP, git, terminals, events, updates). The frontend communicates with the backend exclusively through these endpoints.
+
+## Further Documentation
+
+- [`AGENTS.md`](AGENTS.md) — engineering conventions and architectural invariants
+- [`web/DESIGN_SYSTEM.md`](web/DESIGN_SYSTEM.md) — UI design tokens and styling rules
+- [`changelogs/`](changelogs/) — per-version release notes
