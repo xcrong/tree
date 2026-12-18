@@ -81,7 +81,8 @@ export function UserTextBlock({ text, blockKey, actions }: { text: string; block
         )}
       </div>
       {/* 折起态按钮浮在渐隐带上（绝对定位）：按钮晚一帧出现也只是淡入，不占高度、不推版。
-          展开态按钮回到流里跟在末尾（此时"收起"是用户主动点的，让位排布可接受）。 */}
+          展开态按钮回到流里跟在末尾、贴右（.user-text-wrap 列向 flex + align-self:flex-end），
+          与折起态右下角同一右缘，来回切换不横跳。 */}
       {tall && (
         <button
           type="button"

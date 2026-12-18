@@ -247,11 +247,12 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
    折叠态必须是 CSS 常态：改成等 JS 判高再折，首帧会先按全文撑高再塌回去，发送/切 Thread 时整条流跳一下。
    渐隐用绝对像素（70px→96px）而非百分比：元素矮于 70px 时整块不透明，只有真被截断时渐隐才落在末尾 26px。
    mask 而非叠加遮罩色块——遮罩要跟色带底色对齐，换主题/换底色就错位。 */
-.user-text-wrap { position: relative; }
+/* 列向 flex 只为让末尾的展开/收起钮贴右：与折起态浮在右下角同一右缘，展开前后按钮不横跳。 */
+.user-text-wrap { position: relative; display: flex; flex-direction: column; }
 .user-text { display: flex; flex-direction: column; gap: var(--tree-space-2); max-height: var(--tree-user-clamp); overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 70px, transparent var(--tree-user-clamp)); mask-image: linear-gradient(to bottom, #000 70px, transparent var(--tree-user-clamp)); }
 .user-text.is-open { max-height: none; overflow: visible; -webkit-mask-image: none; mask-image: none; }
-/* 展开钮在色带内左对齐：.user-turn 是列向 flex，缺省会被拉满整行 */
-.user-turn-toggle { align-self: flex-start; }
+/* 展开态钮跟在正文末尾、贴右：与折起态 .is-float 的 right:0 同一右缘 */
+.user-turn-toggle { align-self: flex-end; }
 /* 折起态浮在渐隐带上：不占高度，按钮晚一帧出现也不推版；底色取色带底免得文字从钮后透出来 */
 .user-turn-toggle.is-float { position: absolute; right: 0; bottom: 0; background: var(--tree-user-bg); border-color: var(--tree-user-border); }
 .user-turn-toggle.is-float:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
