@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -194,8 +195,12 @@ func gitTestServer(t *testing.T, dir string) (*Server, string) {
 }
 
 // installFakeGit 把假 git 脚本放到 PATH 最前面，让 git 调用走脚本可控的时序。
+// 假脚本依赖 POSIX sh/touch，Windows 下不可执行，跳过（真实 git 用例照常跑）。
 func installFakeGit(t *testing.T, dir, script string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("假 git 依赖 POSIX sh 脚本，Windows 下跳过时序注入用例")
+	}
 	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

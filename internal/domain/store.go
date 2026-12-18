@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -213,7 +214,7 @@ func ensureThreadFile(td, id string) error {
 	return nil
 }
 
-// AppendThreadMessages 把一批 Message 追加到 thread.jsonl 尾部（O_APPEND，只追加不重写）。
+// AppendThreadMessages 把一批 Message 追加到 thread.jsonl 尾部（只追加不重写）。
 // 追加前先校正尾部记录边界（prepareAppendTail）：flush 中断/断电/ENOSPC 留下的半截尾行
 // 不先处理，新消息会拼在残片后面合成非法 JSON 行，读时整行丢弃。
 // 写入中途失败把文件截回写前 offset（rollbackAppend）：调用方不推进已落盘计数，
@@ -234,8 +235,10 @@ func AppendThreadMessages(dir, id string, msgs []Message) error {
 	if err := ensureThreadsDir(td); err != nil {
 		return err
 	}
-	// O_RDWR：尾部校正要读回尾段。读/写共用同一次打开与同一次 Stat，不多开文件。
-	f, err := os.OpenFile(filepath.Join(td, "thread.jsonl"), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
+	// O_RDWR：尾部校正要读回尾段，且残尾截断/写失败回滚都要截断权限。
+	// 不带 O_APPEND：Windows 下 O_APPEND 句柄不含 FILE_WRITE_DATA，Truncate 会 Access denied；
+	// 改为校正完尾边界后显式 Seek 到 start 再写（调用方持有串行写锁，不靠 O_APPEND 原子追加）。
+	f, err := os.OpenFile(filepath.Join(td, "thread.jsonl"), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return fmt.Errorf("Thread %s 消息文件打开失败: %w", id, err)
 	}
@@ -244,6 +247,10 @@ func AppendThreadMessages(dir, id string, msgs []Message) error {
 	if terr != nil {
 		_ = f.Close()
 		return terr
+	}
+	if _, serr := f.Seek(start, io.SeekStart); serr != nil {
+		_ = f.Close()
+		return fmt.Errorf("Thread %s 消息文件定位追加点失败: %w", id, serr)
 	}
 	bw := bufio.NewWriter(f)
 	var werr error
@@ -313,8 +320,8 @@ func prepareAppendTail(f *os.File, id string) (int64, error) {
 	}
 	var m Message
 	if json.Unmarshal([]byte(strings.TrimSpace(string(seg))), &m) == nil {
-		// O_APPEND 下 Write 落在 EOF，正好给这条完整记录补上结尾换行。
-		if _, err := f.Write([]byte{'\n'}); err != nil {
+		// 显式写在 EOF，给这条完整记录补上结尾换行（不依赖 O_APPEND）。
+		if _, err := f.WriteAt([]byte{'\n'}, size); err != nil {
 			return 0, fmt.Errorf("Thread %s 消息文件补尾换行失败: %w", id, err)
 		}
 		return size + 1, nil
