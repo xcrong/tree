@@ -22,6 +22,17 @@ export class ApiError extends Error {
 }
 
 export async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await reqWithHeaders<T>(path, init)).data;
+}
+
+// 快照回包：数据 + 响应头。快照接口的 X-Event-Cursor 是事件续传起点，必须与快照同一次请求取回
+// （后端保证「读状态前先取游标」，分两次请求就会错位）。
+export interface RequestResult<T> {
+  data: T;
+  headers: Headers;
+}
+
+export function reqWithHeaders<T>(path: string, init?: RequestInit): Promise<RequestResult<T>> {
   return reqInner<T>(path, init, undefined);
 }
 
@@ -30,7 +41,7 @@ export async function reqTimeout<T>(path: string, init: RequestInit | undefined,
   const ctl = new AbortController();
   const timer = window.setTimeout(() => ctl.abort(), ms);
   try {
-    return await reqInner<T>(path, init, ctl.signal);
+    return (await reqInner<T>(path, init, ctl.signal)).data;
   } catch (e) {
     if (ctl.signal.aborted) { log.warn("api.timeout", (init?.method ?? "GET") + " " + path + " 请求超时", e); throw new Error(`${init?.method ?? "GET"} ${path} 请求超时`); }
     throw e;
@@ -39,12 +50,15 @@ export async function reqTimeout<T>(path: string, init: RequestInit | undefined,
   }
 }
 
-async function reqInner<T>(path: string, init: RequestInit | undefined, signal: AbortSignal | undefined): Promise<T> {
+async function reqInner<T>(path: string, init: RequestInit | undefined, signal: AbortSignal | undefined): Promise<RequestResult<T>> {
   let res: Response;
+  // 调用方自带的头（如 Idempotency-Key）与默认 Content-Type 合并：
+  // 直接 spread init 会把整个 headers 覆盖掉，丢默认 JSON 头。
+  const { headers: initHeaders, ...rest } = init ?? {};
   try {
     res = await fetch(`${BASE}${path}`, {
-      headers: { "Content-Type": "application/json" },
-      ...init,
+      ...rest,
+      headers: { "Content-Type": "application/json", ...(initHeaders as Record<string, string> | undefined) },
       ...(signal ? { signal } : {}),
     });
   } catch (e) {
@@ -78,8 +92,8 @@ async function reqInner<T>(path: string, init: RequestInit | undefined, signal: 
     log.warn("api.http_error", `${init?.method ?? "GET"} ${path} -> ${res.status}: ${msg}`);
     throw new ApiError(msg, res.status);
   }
-  if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  if (res.status === 204) return { data: undefined as T, headers: res.headers };
+  return { data: (await res.json()) as T, headers: res.headers };
 }
 
 export { toErrorMessage };

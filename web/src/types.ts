@@ -300,8 +300,12 @@ export interface Thread {
   children: string[];
   // undefined=摘要态（未拉全量）；[] 是已拉全量且空 Thread，两者可区分，避免把未加载误判为空历史。
   messages?: Message[];
-  // 后端摘要恒带的全量消息条数（驻留判定外的长度参照，tool_finished 增量对齐用）；缺失=未知。
+  // 后端摘要恒带的全量消息条数（纯信息字段，工具结果增量落下后同步更新）；缺失=未知。
   messageCount?: number;
+  // per-thread 状态版本（随 meta.json 持久化，后端重启不归零）：事件续传的版本守卫基准。
+  // 语义约束：rev 是「这份 messages 对应的版本」——驻留 Thread 只同步摘要字段时会保留本地旧 rev，
+  // 不冒充新版本；缺失（老后端）时守卫退化为「每次落盘事件都拉一次全量」。
+  rev?: number;
   summary: string;
   verdict?: string;
   workspaces: Workspace[];
@@ -325,6 +329,17 @@ export interface SubThread extends Thread {
 // SSE 事件：GET /api/events -> {type, threadId?, parentThreadId?, branchId?, taskId?, callId?, payload, at}。
 // 事件统一 thread.*：thread.created/completed/failed/interrupted/deleted/archived/turn_started/
 // tool_started/tool_finished/task_updated/title_updated/approval_required。旧 branch.* 与 branchId-as-Thread全部作废。
+//
+// 信封（后端 EventBus 统一分配，全字段可选以兼容老后端）：
+//   v          schema 版本（当前 1）；
+//   seq        全局单调事件序号，只当续传游标用（去重靠 seq <= lastSeq），不参与业务排序；
+//   epoch      后端进程启动 ID，变了=重启过，本地游标作废；
+//   rev        本次变更后该 Thread 的 rev（持久事件才有）；
+//   baseRev    变更前的 rev（持久事件才有）；
+//   commandId  产生该事件的写命令 ID（与 Idempotency-Key 对齐，后端可选）。
+// SSE 每条另带 `id: <epoch>-<seq>`，浏览器自动重连自动回带 Last-Event-ID；首连用 ?since=<epoch>-<seq>。
+// 游标不可续传时后端发具名帧 `event: resync`（data: {cursor, reason:epoch|evicted|unknown}）：
+// 调用方收到后重拉当前可见快照即可自愈。
 // task.updated 的 payload 是 provider 增量：
 //   {Type:"text_delta",Text} / {Type:"reasoning_delta",Text} /
 //   {Type:"reasoning_done",Text} / {Type:"reasoning_summary_delta",Text} / {Type:"reasoning_summary_done",Text}
@@ -334,6 +349,12 @@ export interface SubThread extends Thread {
 //   {Type:"compact_progress",Text} / {Type:"compact_progress_done"}（压缩暂停期进度，据此渲染压缩块）
 // 后端 Go struct 无 json tag，键名首字母大写；usageDTO 显式小驼峰，前端解析时大小兼容。
 export interface StreamEvent {
+  v?: number;
+  seq?: number;
+  epoch?: string;
+  rev?: number;
+  baseRev?: number;
+  commandId?: string;
   type: string;
   threadId: string;
   parentThreadId?: string;

@@ -3,8 +3,8 @@
 // thread.jsonl 存消息流（每行一个 Message，只追加不重写）。
 // 目录 0700、文件 0600；meta.json 原子写（tmp+rename），
 // thread.jsonl 追加写（打开后先校正尾部记录边界，Sync+0600，写失败回滚到写前 offset）。
-// 唯一的重写入口是 TruncateThreadMessages（持久层自对齐的显式压实，见 engine.persistTailLocked），
-// 正常写入路径只有 Save*Meta（重写小 meta）与 Append（追加消息）。
+// 消息流只追加不重写：写入路径只有 Save*Meta（重写小 meta）与 Append（追加消息，
+// 压缩也只追加压缩块），没有任何重写整份 thread.jsonl 的入口。
 package domain
 
 import (
@@ -65,6 +65,7 @@ type threadHeader struct {
 	Draft           string
 	WakeQueue       []Block
 	BgJobs          []BackgroundJob
+	Rev             uint64
 }
 
 func headerOfThread(t Thread) threadHeader {
@@ -74,7 +75,7 @@ func headerOfThread(t Thread) threadHeader {
 		Kind:     t.Kind, Title: t.Title, Status: t.Status,
 		Summary: t.Summary, Diff: t.Diff, Verdict: t.Verdict,
 		Workspaces: t.Workspaces, ProviderID: t.ProviderID, Model: t.Model,
-		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue, BgJobs: t.BgJobs,
+		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue, BgJobs: t.BgJobs, Rev: t.Rev,
 	}
 }
 
@@ -84,7 +85,7 @@ func headerOfSubThread(s SubThread) threadHeader {
 		Kind: s.Kind, Title: s.Title, Status: s.Status,
 		Summary: s.Summary, Diff: s.Diff, Verdict: s.Verdict,
 		Workspaces: s.Workspaces, ProviderID: s.ProviderID, Model: s.Model,
-		ThinkingEffort: s.ThinkingEffort, Usage: s.Usage, LastInputTokens: s.LastInputTokens, Draft: s.Draft,
+		ThinkingEffort: s.ThinkingEffort, Usage: s.Usage, LastInputTokens: s.LastInputTokens, Draft: s.Draft, Rev: s.Rev,
 	}
 }
 
@@ -100,6 +101,7 @@ func (h threadHeader) thread(msgs []Message) Thread {
 		Draft:           h.Draft,
 		WakeQueue:       h.WakeQueue,
 		BgJobs:          h.BgJobs,
+		Rev:             h.Rev,
 	}
 }
 
@@ -113,6 +115,7 @@ func (h threadHeader) subThread(msgs []Message) SubThread {
 		ProviderID: h.ProviderID, Model: h.Model, ThinkingEffort: h.ThinkingEffort, Usage: h.Usage,
 		LastInputTokens: h.LastInputTokens,
 		Draft:           h.Draft,
+		Rev:             h.Rev,
 	}
 }
 
@@ -356,28 +359,6 @@ func rollbackAppend(f *os.File, start int64) error {
 	return nil
 }
 
-// RewriteThreadMessages 全量重写 thread.jsonl（压缩的唯一重写入口）：
-// 把 msgs 原样落盘，调用方须持有 engine 锁做并发串行。
-// dir 空/ID 非法直接报错；msgs 为空即清空为 0 条。
-func RewriteThreadMessages(dir, id string, msgs []Message) error {
-	if dir == "" {
-		return fmt.Errorf("存储目录为空")
-	}
-	if err := validThreadID(id); err != nil {
-		return err
-	}
-	var sb strings.Builder
-	for i := range msgs {
-		mraw, merr := json.Marshal(msgs[i])
-		if merr != nil {
-			return fmt.Errorf("Thread %s 消息 %d 编码失败: %w", id, i, merr)
-		}
-		sb.Write(mraw)
-		sb.WriteByte('\n')
-	}
-	return atomicWriteFile(threadDir(dir, id), "thread.jsonl", []byte(sb.String()), id)
-}
-
 // ThreadArtifactDir 返回 Thread 目录下的子产物目录（tool-outputs/codemode/snapshots）。
 // 子产物与 meta.json/thread.jsonl 同属一个 Thread 目录，删除 Thread 时随 RemoveAll 级联清理；
 // dir 空/ID 非法/子目录名非法直接报错。
@@ -437,42 +418,6 @@ func SaveSnapshot(dir, id string, msgs []Message) (string, error) {
 		return "", err
 	}
 	return filepath.Join(sd, name), nil
-}
-
-// TruncateThreadMessages 把 thread.jsonl 重写为前 keep 条（内存消息流短于已落盘计数时的显式压实）。
-// 这是消息流唯一的重写入口；正常写入路径只追加。keep 越界报错。
-// 文件缺失视为 0 条（keep==0 即 nil，keep>0 报错）。
-func TruncateThreadMessages(dir, id string, keep int) error {
-	if dir == "" {
-		return fmt.Errorf("存储目录为空")
-	}
-	if err := validThreadID(id); err != nil {
-		return err
-	}
-	if keep < 0 {
-		return fmt.Errorf("Thread %s 截断 keep %d 非法", id, keep)
-	}
-	td := threadDir(dir, id)
-	msgs, err := readThreadMessages(td, id)
-	if err != nil {
-		return err
-	}
-	if keep > len(msgs) {
-		return fmt.Errorf("Thread %s 截断 keep %d 越界（现行 %d）", id, keep, len(msgs))
-	}
-	if keep == len(msgs) {
-		return nil
-	}
-	var sb strings.Builder
-	for i := 0; i < keep; i++ {
-		mraw, merr := json.Marshal(msgs[i])
-		if merr != nil {
-			return fmt.Errorf("Thread %s 消息 %d 编码失败: %w", id, i, merr)
-		}
-		sb.Write(mraw)
-		sb.WriteByte('\n')
-	}
-	return atomicWriteFile(td, "thread.jsonl", []byte(sb.String()), id)
 }
 
 // readThreadMessages 读 Thread 目录下 thread.jsonl：每行一个 Message。

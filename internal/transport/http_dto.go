@@ -132,6 +132,9 @@ type usageDTO struct {
 // threadSummaryDTO 是 Thread/SubThread 列表项：Thread 的 parentThreadId 为空，
 // SubThread 的 children 恒空（SubThread 禁止派发）。
 // 旧键 depth/parentId/goal 作废：goal→title，provider 别名作废（只留 providerId）。
+//
+// rev 是该 Thread 的状态版本（随 meta.json 落盘）：前端拿快照里的 rev 与本地 rev 比，
+// 对不上就重拉快照（事件只带增量，rev 对不上说明漏了事件）。
 type threadSummaryDTO struct {
 	ID             string            `json:"id"`
 	BranchID       string            `json:"branchId"`
@@ -139,6 +142,7 @@ type threadSummaryDTO struct {
 	Kind           domain.ThreadKind `json:"kind"`
 	Title          string            `json:"title"`
 	Status         domain.Status     `json:"status"`
+	Rev            uint64            `json:"rev"`
 	ProviderID     string            `json:"providerId,omitempty"`
 	Model          string            `json:"model,omitempty"`
 	ThinkingEffort string            `json:"thinkingEffort"`
@@ -213,7 +217,21 @@ type branchDTO struct {
 	Workspaces []workspaceDTO `json:"workspaces"`
 }
 
+// eventDTO 是 SSE 事件帧的 data 载荷：既有业务字段，也有信封字段。
+//
+// 信封（见 events.Event）：
+//   - v         schema 版本，恒有值（客户端只认同版本，新字段一律可选）；
+//   - seq/epoch 全局序号 + 本次运行随机 ID，拼成 SSE 帧的 id: <epoch>-<seq>；
+//   - rev/baseRev 持久事件对应的 Thread 版本（引擎填），前端仅当 baseRev == 本地 rev
+//     才应用补丁，否则拉单 Thread 快照；非持久事件（如 branch.deleted）为 0，不占键；
+//   - commandId  触发该事件的命令幂等键（客户端带过来的那个），呼应请求用。
 type eventDTO struct {
+	V              int    `json:"v"`
+	Seq            uint64 `json:"seq"`
+	Epoch          string `json:"epoch"`
+	Rev            uint64 `json:"rev,omitempty"`
+	BaseRev        uint64 `json:"baseRev,omitempty"`
+	CommandID      string `json:"commandId,omitempty"`
 	Type           string `json:"type"`
 	ThreadID       string `json:"threadId,omitempty"`
 	ParentThreadID string `json:"parentThreadId,omitempty"`
@@ -247,7 +265,7 @@ func toUsage(u domain.Usage) usageDTO {
 func toThreadSummary(t domain.Thread) threadSummaryDTO {
 	return threadSummaryDTO{
 		ID: t.ID, BranchID: t.BranchID, ParentThreadID: "",
-		Kind: t.Kind, Title: t.Title, Status: t.Status,
+		Kind: t.Kind, Title: t.Title, Status: t.Status, Rev: t.Rev,
 		ProviderID: t.ProviderID, Model: t.Model, ThinkingEffort: t.ThinkingEffort, Workspaces: toWorkspaces(t.Workspaces),
 		Usage: toUsage(t.Usage), MessageCount: len(t.Messages),
 	}
@@ -256,7 +274,7 @@ func toThreadSummary(t domain.Thread) threadSummaryDTO {
 func toSubThreadSummary(st domain.SubThread) threadSummaryDTO {
 	return threadSummaryDTO{
 		ID: st.ID, BranchID: st.BranchID, ParentThreadID: st.ParentThreadID,
-		Kind: st.Kind, Title: st.Title, Status: st.Status,
+		Kind: st.Kind, Title: st.Title, Status: st.Status, Rev: st.Rev,
 		ProviderID: st.ProviderID, Model: st.Model, ThinkingEffort: st.ThinkingEffort, Workspaces: toWorkspaces(st.Workspaces),
 		Usage: toUsage(st.Usage), MessageCount: len(st.Messages),
 	}
@@ -450,6 +468,8 @@ func fromEvent(e Event) eventDTO {
 		at = time.Now()
 	}
 	return eventDTO{
+		V: e.V, Seq: e.Seq, Epoch: e.Epoch,
+		Rev: e.Rev, BaseRev: e.BaseRev, CommandID: e.CommandID,
 		Type: string(e.Type), ThreadID: e.ThreadID,
 		ParentThreadID: e.ParentThreadID, BranchID: e.BranchID,
 		TaskID: e.TaskID, CallID: e.CallID,

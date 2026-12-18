@@ -129,10 +129,12 @@ func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []domai
 	}
 	e.mu.Lock()
 	var branchID, parentID, finalTitle string
+	var baseRev, rev uint64
 	shouldPublish := false
 	if tt, ok := e.threads[threadID]; ok {
 		if isPlaceholderTitle(tt.Title) && tt.Title != title {
 			tt.Title = title
+			baseRev, rev = e.bumpRevLocked(threadID)
 			e.saveThreadLocked(tt)
 			branchID = tt.BranchID
 			finalTitle = title
@@ -140,13 +142,14 @@ func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []domai
 		}
 		e.mu.Unlock()
 		if shouldPublish {
-			e.bus.Publish(events.Event{Type: events.EventThreadTitleUpdated, ThreadID: threadID, BranchID: branchID, Payload: finalTitle})
+			e.bus.Publish(events.Event{Type: events.EventThreadTitleUpdated, ThreadID: threadID, BranchID: branchID, Payload: finalTitle, Rev: rev, BaseRev: baseRev})
 		}
 		return
 	}
 	if ss, ok := e.subThreads[threadID]; ok {
 		if isPlaceholderTitle(ss.Title) && ss.Title != title {
 			ss.Title = title
+			baseRev, rev = e.bumpRevLocked(threadID)
 			e.saveSubThreadLocked(ss)
 			branchID = ss.BranchID
 			parentID = ss.ParentThreadID
@@ -155,7 +158,7 @@ func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []domai
 		}
 		e.mu.Unlock()
 		if shouldPublish {
-			e.bus.Publish(events.Event{Type: events.EventThreadTitleUpdated, ThreadID: threadID, ParentThreadID: parentID, BranchID: branchID, Payload: finalTitle})
+			e.bus.Publish(events.Event{Type: events.EventThreadTitleUpdated, ThreadID: threadID, ParentThreadID: parentID, BranchID: branchID, Payload: finalTitle, Rev: rev, BaseRev: baseRev})
 		}
 		return
 	}
@@ -289,9 +292,10 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 	// 复用 Prompt 启动序列：running/taskSeq/WithoutCancel ctx/cancels。
 	child.Status = domain.StatusRunning
 	runCtx, taskID := e.startTurnLocked(ctx, child.ID)
+	baseRev, rev := e.bumpRevLocked(child.ID)
 	e.saveSubThreadLocked(child)
 	e.saveThreadLocked(p)
-	e.bus.Publish(events.Event{Type: events.EventThreadCreated, ThreadID: child.ID, ParentThreadID: threadID, BranchID: p.BranchID, Payload: tidy})
+	e.bus.Publish(events.Event{Type: events.EventThreadCreated, ThreadID: child.ID, ParentThreadID: threadID, BranchID: p.BranchID, Payload: tidy, Rev: rev, BaseRev: baseRev})
 	snap := *child
 	e.mu.Unlock()
 

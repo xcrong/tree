@@ -174,11 +174,12 @@ func (e *Engine) resumeOne(id string) {
 	if text, complete := completedTextTail(last); complete {
 		*h.status = domain.StatusSucceeded
 		*h.summary = text
+		baseRev, rev := e.bumpRevLocked(id)
 		h.save()
 		isSub := h.isSub
 		e.mu.Unlock()
 		slog.Info("恢复续跑：文本尾推定完成", "thread", id, "isSub", isSub)
-		e.bus.Publish(events.Event{Type: events.EventThreadCompleted, ThreadID: id, Payload: text})
+		e.bus.Publish(events.Event{Type: events.EventThreadCompleted, ThreadID: id, Payload: text, Rev: rev, BaseRev: baseRev})
 		if isSub {
 			e.wakeParent(id, true, text)
 		}

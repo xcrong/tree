@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Branch, Thread } from "../types";
-import { applyResidentLimit, displayOrder, neighborAfterDelete, partitionArchived, reconcileThreads, stripThread, upsertThread } from "./threads";
+import { acceptSnapshot, applyResidentLimit, canApplyToolPatch, displayOrder, neighborAfterDelete, partitionArchived, replaceThread, stripThread, upsertThread } from "./threads";
 
 function thread(id: string, opts?: Partial<Thread>): Thread {
   return {
@@ -150,6 +150,35 @@ describe("partitionArchived", () => {
   });
 });
 
+// 最小复现：重启/重连后补拉的全量快照可能比本地旧（事件先到、快照后到），
+// 旧快照盖上来就是把新落的消息回退。rev 守卫是唯一的挡板：新的放行、旧的不盖。
+describe("rev 守卫", () => {
+  test("收到更新的快照才覆盖，旧快照被拦", () => {
+    const local = thread("th_1", { rev: 5, status: "running" });
+    const stale = thread("th_1", { rev: 4, status: "succeeded" });
+    const fresh = thread("th_1", { rev: 6, status: "succeeded" });
+    expect(acceptSnapshot(local, stale)).toBe(false);
+    expect(upsertThread([local], stale)[0]).toBe(local);
+    expect(replaceThread([local], stale)[0]).toBe(local);
+    expect(upsertThread([local], fresh)[0].status).toBe("succeeded");
+    expect(replaceThread([local], fresh)[0].rev).toBe(6);
+  });
+
+  test("本地无 rev（首次加载）或快照无 rev（老后端）直接放行", () => {
+    const noRev = thread("th_1", { status: "running" });
+    const fresh = thread("th_1", { rev: 1, status: "succeeded" });
+    expect(acceptSnapshot(noRev, fresh)).toBe(true);
+    expect(acceptSnapshot(fresh, noRev)).toBe(true);
+    expect(replaceThread([noRev], fresh)[0].rev).toBe(1);
+  });
+
+  test("同 rev 快照不丢（幂等重拉）", () => {
+    const local = thread("th_1", { rev: 7, status: "running" });
+    const same = thread("th_1", { rev: 7, status: "succeeded" });
+    expect(replaceThread([local], same)[0].status).toBe("succeeded");
+  });
+});
+
 function fullThread(id: string, opts?: Partial<Thread>): Thread {
   return thread(id, {
     messages: [
@@ -181,6 +210,33 @@ describe("stripThread", () => {
   });
 });
 
+describe("canApplyToolPatch", () => {
+  test("载荷正好是本地之后的尾部：可贴", () => {
+    // 本地 4 条，载荷带 [assistant, toolresult] 2 条，服务端落盘后 6 条。
+    expect(canApplyToolPatch(4, 2, 6)).toBe(true);
+    expect(canApplyToolPatch(4, 1, 5)).toBe(true);
+  });
+
+  test("本地比服务端少（跑中 steer 补落、续跑上一轮 assistant 不进事件流）：不可贴", () => {
+    // 服务端 6 条里有一条本地没有的 steer，只贴 2 条会让本地 6 条但位置错。
+    expect(canApplyToolPatch(3, 2, 6)).toBe(false);
+  });
+
+  test("本地多一条（工具执行期间落过全量快照，assistant 已被带过）：不可贴", () => {
+    // 快照已带 assistant（本地 5 条），载荷又带了 [assistant, toolresult] → 会重复。
+    expect(canApplyToolPatch(5, 2, 6)).toBe(false);
+  });
+
+  test("缺 total 时不贴（宁可拉全量）", () => {
+    expect(canApplyToolPatch(4, 2, undefined)).toBe(false);
+  });
+
+  test("非驻留（无 messages）不受约束", () => {
+    expect(canApplyToolPatch(undefined, 2, 6)).toBe(true);
+    expect(canApplyToolPatch(undefined, 2, undefined)).toBe(true);
+  });
+});
+
 describe("applyResidentLimit", () => {
   test("keep 外剥离，keep 内与摘要条目保引用", () => {
     const kept = fullThread("th_1");
@@ -200,45 +256,3 @@ describe("applyResidentLimit", () => {
   });
 });
 
-// 最小复现：SSE 断线重连后的对账。后端断线期丢的终态事件不会补发，
-// 对账拉回真值摘要后发现 status 早已不是 running；但本地驻留的全量消息与草稿不能因此被洗掉
-// （洗掉就是正在看的 Thread 历史清空、滚动位置重置、输入被清）。
-describe("reconcileThreads", () => {
-  test("驻留保本地 messages 与 draft，只同步真值摘要字段", () => {
-    const local = fullThread("th_1", { status: "running", messageCount: 1 });
-    const fresh = thread("th_1", { messages: undefined, status: "succeeded", messageCount: 7 });
-    const next = reconcileThreads([local], [fresh], new Set());
-    expect(next).toHaveLength(1);
-    expect(next[0].status).toBe("succeeded");
-    expect(next[0].messageCount).toBe(7);
-    expect(next[0].messages).toBe(local.messages);
-    expect(next[0].draft).toEqual(local.draft);
-  });
-
-  test("非驻留直接换成真值摘要，不带本地旧字段", () => {
-    const local = thread("th_2", { messages: undefined, status: "running" });
-    const fresh = thread("th_2", { messages: undefined, status: "failed" });
-    const next = reconcileThreads([local], [fresh], new Set());
-    expect(next[0]).toBe(fresh);
-    expect(next[0].status).toBe("failed");
-  });
-
-  test("gone 集丢弃、未参与对账的本地条目（摘要拉取失败）保留", () => {
-    const kept = fullThread("th_3");
-    const next = reconcileThreads(
-      [fullThread("th_1"), fullThread("th_2"), kept],
-      [thread("th_1", { messages: undefined })],
-      new Set(["th_2"]),
-    );
-    expect(next.map((t) => t.id)).toEqual(["th_1", "th_3"]);
-    expect(next[1]).toBe(kept);
-  });
-
-  test("真值新增的 Thread 入列，本地其余条目（未参与对账/不在 gone）保留", () => {
-    const local = fullThread("th_1");
-    const fresh = thread("th_9", { messages: undefined });
-    const next = reconcileThreads([local], [fresh], new Set());
-    expect(next.map((t) => t.id)).toEqual(["th_9", "th_1"]);
-    expect(next[1]).toBe(local);
-  });
-});

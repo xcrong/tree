@@ -3,21 +3,24 @@ import {
   fetchVersion,
   getDefaults,
   getHealth,
-  listBranches,
+  listBranchesSnapshot,
   listProviders,
 } from "../api/client";
-import { loadBranchFullThreads } from "../api/threads";
+import { loadBranchThreads } from "../api/threads";
 import { log } from "../log";
 import type { Branch, DefaultsInfo, ProviderInfo, Thread } from "../types";
 import { OFFLINE_BACKEND, OPEN_BRANCHES_KEY, SEL_THREAD_KEY, loadStored, loadStoredList } from "../utils/appStorage";
+import { pickEarliestCursor } from "../utils/eventCursor";
 
 // 启动三态（App 主区空态/加载/离线三分的唯一判定源）：loading=尚未完成（含首帧），
 // ready=探活与首屏数据已落地（真空库也在此态，空态才可信），failed=启动链抛错进离线。
 export type StartupState = "loading" | "ready" | "failed";
 
 // 冷启动加载：探活 → Branch/Provider/默认配置 → 恢复展开态并拉各 Branch 摘要 →
-// 恢复选中 Thread，全量补拉由 App 的驻留保障 effect 接管。失败精确沿用原口径：
-// health 不通进离线空态、单个 Branch 摘要失败保持未加载态、更新检查失败静默。
+// 记录快照游标（事件订阅起点） → 恢复选中 Thread，全量补拉由 App 的驻留保障 effect 接管。
+// 失败精确沿用原口径：health 不通进离线空态、单个 Branch 摘要失败保持未加载态、更新检查失败静默。
+// 「先取快照再订阅」很关键：setEventCursor 落地之前 useLiveFeed 不建 SSE（sinceCursor=undefined），
+// 游标取的是所有快照里最早那个，所以订阅开始后服务端重放的事件与快照重叠也不会丢更新。
 export function useAppStartup({
   setOnline,
   setProviders,
@@ -29,6 +32,7 @@ export function useAppStartup({
   setSelectedThreadId,
   setHasUpdate,
   loadedRef,
+  setEventCursor,
 }: {
   setOnline: React.Dispatch<React.SetStateAction<boolean>>;
   setProviders: React.Dispatch<React.SetStateAction<ProviderInfo[]>>;
@@ -40,6 +44,8 @@ export function useAppStartup({
   setSelectedThreadId: React.Dispatch<React.SetStateAction<string>>;
   setHasUpdate: React.Dispatch<React.SetStateAction<boolean>>;
   loadedRef: RefObject<Set<string>>;
+  // 事件订阅起点（最早快照的 X-Event-Cursor；无游标头时为空串）。
+  setEventCursor: (cursor: string) => void;
 }) {
   const [startupState, setStartupState] = useState<StartupState>("loading");
   // 启动探活：health 通即 live（空列表也是 live，走空态）；
@@ -51,10 +57,13 @@ export function useAppStartup({
     (async () => {
       try {
         await getHealth();
-        const [brs, ps] = await Promise.all([
-          listBranches(),
+        const [brSnap, ps] = await Promise.all([
+          listBranchesSnapshot(),
           listProviders().catch((e): ProviderInfo[] => { log.warn("app.providers_load_failed", "启动供应商列表加载失败，按空列表继续", e); return []; }),
         ]);
+        const brs = brSnap.data;
+        // 启动快照游标（最早一个）：事件订阅的 since 起点。
+        const cursors: string[] = [brSnap.cursor];
         try {
           const d = await getDefaults();
           if (!cancelled) setDefaults(d);
@@ -93,9 +102,10 @@ export function useAppStartup({
         const summaries = await Promise.all(
           initialOpen.map(async (id) => {
             try {
-              const s = await loadBranchFullThreads(brs.find((b) => b.id === id));
+              const snap = await loadBranchThreads(brs.find((b) => b.id === id));
               loadedRef.current.add(id);
-              return s;
+              cursors.push(snap.cursor);
+              return snap.threads;
             } catch (e) {
               log.warn("app.branch_summaries_load_failed", "单个 Branch摘要加载失败，保持未加载态 branch=" + id, e);
               return [];
@@ -105,6 +115,8 @@ export function useAppStartup({
         if (cancelled) return;
         const full = summaries.flat();
         setThreads(full);
+        // 快照已到齐才放行 SSE（先取快照再订阅，且 since 取最早那个游标）。
+        setEventCursor(pickEarliestCursor(cursors));
         // 启动空闲查一次更新：失败静默（不打扰），有更新只打小红点。
         fetchVersion()
           .then((v) => {
@@ -132,6 +144,6 @@ export function useAppStartup({
       cancelled = true;
     };
     // 启动只跑一次：deps 里的 setter 均为 useState 稳定引用、loadedRef 为 ref，身份恒定不会重跑。
-  }, [loadedRef, setOnline, setProviders, setDefaults, setBackendText, setBranches, setOpenBranchIds, setThreads, setSelectedThreadId, setHasUpdate, setStartupState]);
+  }, [loadedRef, setOnline, setProviders, setDefaults, setBackendText, setBranches, setOpenBranchIds, setThreads, setSelectedThreadId, setHasUpdate, setStartupState, setEventCursor]);
   return { startupState };
 }

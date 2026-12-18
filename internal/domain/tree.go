@@ -79,6 +79,9 @@ type Thread struct {
 	// BgJobs 是本 Thread 后台 exec 的持久化登记：running 条供上限/删除校验与启动清理孤儿，
 	// 终态保留最近 8 条供去重与审计；不进 SubThread。
 	BgJobs []BackgroundJob
+	// Rev 是 per-thread 状态版本（随 meta.json 落盘）：每次「进入事件流的持久变更」自增一次，
+	// 事件的 Rev/BaseRev 与前端快照守卫都读它（旧盘缺该键回 0）。草稿不改 Rev。
+	Rev uint64
 }
 
 // BackgroundJob 是一条后台 exec 的落盘登记（meta.json 内，见 threadHeader）。
@@ -123,6 +126,7 @@ type SubThread struct {
 	Usage           Usage  // 累计用量（口径同 Thread.Usage）
 	LastInputTokens int    // 上轮 provider 返回的输入总数（口径同 Thread.LastInputTokens；旧盘缺失回 0）
 	Draft           string // 未发送输入草稿（口径同 Thread.Draft）
+	Rev             uint64 // per-thread 状态版本（口径同 Thread.Rev）
 }
 
 // MaxRunningSubThreads 同一 Thread 下同时 running SubThread 上限，第 5 个拒绝。

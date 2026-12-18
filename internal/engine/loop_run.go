@@ -80,7 +80,11 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 	}()
 
 	slog.Info("runLoop 开始", "thread", threadID, "task", taskID)
-	e.bus.Publish(events.Event{Type: events.EventTurnStarted, ThreadID: threadID, TaskID: taskID})
+	// turn_started 标一个持久变化（running）：bump 版本 → 落盘 meta（rev 随盘）→ 再发事件。
+	e.mu.Lock()
+	baseRev, rev := e.bumpRevSaveLocked(threadID)
+	e.mu.Unlock()
+	e.bus.Publish(events.Event{Type: events.EventTurnStarted, ThreadID: threadID, TaskID: taskID, Rev: rev, BaseRev: baseRev})
 	// turn 级快照：resolveBinding 取该Thread provider（绑定 > 工种默认 > 全局快照），切换只影响新 turn。
 	e.mu.Lock()
 	var snapT *domain.Thread
@@ -121,8 +125,8 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 	if prov == nil {
 		// 裸 Engine（单测直调开子）无 provider：记失败不 panic，旧存在性断言不受影响。
 		slog.Error("runLoop 无 provider", "thread", threadID, "task", taskID)
-		e.setStatus(threadID, domain.StatusFailed)
-		e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: "未配置可用供应商，请先在设置页新建供应商后重试"})
+		baseRev, rev := e.setStatus(threadID, domain.StatusFailed)
+		e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: "未配置可用供应商，请先在设置页新建供应商后重试", Rev: rev, BaseRev: baseRev})
 		e.wakeParent(threadID, false, "未配置可用供应商")
 		return
 	}
@@ -213,9 +217,9 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				}
 				slog.Warn("runLoop 强制压缩失败", "thread", threadID, "task", taskID)
 			}
-			e.setStatus(threadID, domain.StatusFailed)
+			baseRev, rev := e.setStatus(threadID, domain.StatusFailed)
 			slog.Error("runLoop Thread失败", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens, "err", logging.ErrText(err, 500))
-			e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: err.Error()})
+			e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: err.Error(), Rev: rev, BaseRev: baseRev})
 			// 失败终态消息留给下个 turn：此处不做新消息检查，直接唤醒父。
 			e.wakeParent(threadID, false, err.Error())
 			return
@@ -274,7 +278,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				}
 			}
 			e.mu.Lock()
-			action, curLen := e.finishDecisionLocked(threadID, baseMsgs, lazy, truncated, empty, unknownTool, judgeCont, contStrikes, msg.Text())
+			action, curLen, baseRev, rev := e.finishDecisionLocked(threadID, baseMsgs, lazy, truncated, empty, unknownTool, judgeCont, contStrikes, msg.Text())
 			e.mu.Unlock()
 			switch action {
 			case "gone":
@@ -308,7 +312,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				continue
 			}
 			slog.Info("runLoop Thread成功", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "iters", iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens)
-			e.bus.Publish(events.Event{Type: events.EventThreadCompleted, ThreadID: threadID, TaskID: taskID, Payload: msg.Text()})
+			e.bus.Publish(events.Event{Type: events.EventThreadCompleted, ThreadID: threadID, TaskID: taskID, Payload: msg.Text(), Rev: rev, BaseRev: baseRev})
 			e.wakeParent(threadID, true, msg.Text())
 			return
 		}
@@ -331,53 +335,57 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 // 回写 Summary，按新消息>截断直通>空正文直通>未知工具直通>冒号续跑>LLM 二判续跑>成功收尾的优先序落盘并清 running，
 // 返回动作字串与判定时刻的消息条数（日志用）；Thread不存在回 "gone"。
 // 成功收尾只清 running/cancels 不清 turnTask：归属标记留给 runLoop defer 在同一临界区核对后清。
-func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, truncated, empty, unknownTool, judgeCont bool, contStrikes int, text string) (string, int) {
+// finishDecisionLocked 完成判定与成功收尾（调用方须持 e.mu）：返回 (动作, 当前消息数, 版本前, 版本后)。
+// 版本只在本轮真的收尾（done）时推进，且与成功尾态的 meta 同一次落盘——
+// 再单独补一次 save 就会在「状态已可观察」之后再写盘。
+func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, truncated, empty, unknownTool, judgeCont bool, contStrikes int, text string) (string, int, uint64, uint64) {
 	h, ok := e.convLocked(threadID)
 	if !ok {
-		return "gone", 0
+		return "gone", 0, 0, 0
 	}
 	*h.summary = text
 	curLen := len(*h.msgs)
 	switch {
 	case curLen > baseMsgs+1:
 		h.save()
-		return "continue-new", curLen
+		return "continue-new", curLen, 0, 0
 	case truncated && contStrikes < maxContStrikes:
 		h.save()
-		return "continue-truncated", curLen
+		return "continue-truncated", curLen, 0, 0
 	case empty && contStrikes < maxContStrikes:
 		h.save()
-		return "continue-empty", curLen
+		return "continue-empty", curLen, 0, 0
 	case unknownTool && contStrikes < maxContStrikes:
 		h.save()
-		return "continue-unknown-tool", curLen
+		return "continue-unknown-tool", curLen, 0, 0
 	case lazy && contStrikes < maxContStrikes:
 		h.save()
-		return "continue-lazy", curLen
+		return "continue-lazy", curLen, 0, 0
 	case judgeCont && contStrikes < maxContStrikes:
 		h.save()
-		return "continue-judge", curLen
+		return "continue-judge", curLen, 0, 0
 	}
 	if *h.status != domain.StatusArchived {
 		*h.status = domain.StatusSucceeded
 	}
 	delete(e.running, threadID)
 	delete(e.cancels, threadID)
+	base, rev := e.bumpRevLocked(threadID)
 	h.save()
-	return "done", curLen
+	return "done", curLen, base, rev
 }
 
 func (e *Engine) finishCancel(threadID string) {
 	// 重启收尾取消不是用户取消：落 interrupted 待新进程续跑，不落 cancelled（语义：没做完，非放弃）。
 	if e.restarting.Load() {
 		slog.Info("runLoop 重启收尾中断", "thread", threadID)
-		e.setStatus(threadID, domain.StatusInterrupted)
-		e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID})
+		baseRev, rev := e.setStatus(threadID, domain.StatusInterrupted)
+		e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Rev: rev, BaseRev: baseRev})
 		return
 	}
 	slog.Warn("runLoop Thread取消", "thread", threadID)
-	e.setStatus(threadID, domain.StatusCancelled)
-	e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID})
+	baseRev, rev := e.setStatus(threadID, domain.StatusCancelled)
+	e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Rev: rev, BaseRev: baseRev})
 }
 
 // buildReq 把Thread历史转统一请求。
@@ -607,7 +615,12 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 			} else {
 				msgs = []domain.Message{toolMsg}
 			}
-			e.bus.Publish(events.Event{Type: events.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID, Payload: events.ToolFinishedPayload{Messages: msgs, Total: total}})
+			// 工具结果已落盘（appendToolResult 成功）→ 本次 tool_finished 是持久变更：bump → 落盘 meta → 发事件。
+			e.mu.Lock()
+			baseRev, rev := e.bumpRevSaveLocked(threadID)
+			e.mu.Unlock()
+			e.bus.Publish(events.Event{Type: events.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID,
+				Payload: events.ToolFinishedPayload{Messages: msgs, Total: total}, Rev: rev, BaseRev: baseRev})
 		}
 		first := pendingAssistant != nil && c.ToolID == calls[0].ToolID
 		// 工具输出落盘目标：<threadDir>/tool-outputs/<callID>.txt，同 Thread 产物归堆，

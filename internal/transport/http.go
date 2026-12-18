@@ -36,6 +36,7 @@ type Server struct {
 	upd          Updater             // nil=在线更新未启用（main 组装时 SetUpdater）
 	mcpStore     MCPStore            // nil=MCP 未启用（main 组装时 SetMCP；未启用时列表返回空不 404）
 	term         *terminalInstances  // 常驻终端管理器（unix 实现；非 unix 为 nil）
+	idem         *idemCache          // 命令幂等缓存（Idempotency-Key；见 http_idempotency.go）
 	trustedHosts map[string]struct{} // 显式信任的 Host 名（小写，--trusted-host；见 http_origin_guard.go）
 }
 
@@ -89,7 +90,7 @@ func NewServer(eng ThreadStore, bus *EventBus, staticDir string) *Server {
 	if staticDir == "" {
 		staticDir = resolveStaticDir("")
 	}
-	s := &Server{eng: eng, bus: bus, staticDir: staticDir}
+	s := &Server{eng: eng, bus: bus, staticDir: staticDir, idem: newIdemCache()}
 	s.initTerminal()
 	// 来源圃栏包在最外层：本地服务无鉴权，跨站网页/rebinding 域名不得碰到任何路由。
 	s.handler = s.guardOrigin(s.routes())
@@ -141,16 +142,17 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/threads/{id}/git/remote", s.gitRemote)
 	mux.HandleFunc("GET /api/threads/{id}/git/worktrees", s.gitWorktrees)
 	mux.HandleFunc("POST /api/threads/{id}/git/worktree", s.gitWorktree)
-	mux.HandleFunc("POST /api/threads/{id}/prompt", s.prompt)
-	mux.HandleFunc("POST /api/threads/{id}/steer", s.steer)
+	// 客户端重试不能把同一条消息发两次：这四条命令挂上 Idempotency-Key 缓存（见 http_idempotency.go）。
+	mux.HandleFunc("POST /api/threads/{id}/prompt", s.idempotent(s.prompt))
+	mux.HandleFunc("POST /api/threads/{id}/steer", s.idempotent(s.steer))
 	mux.HandleFunc("GET /api/threads/{id}/commands", s.listCommands)
 	mux.HandleFunc("GET /api/threads/{id}/files", s.listWorkspaceFiles)
-	mux.HandleFunc("POST /api/threads/{id}/compact", s.compactThread)
+	mux.HandleFunc("POST /api/threads/{id}/compact", s.idempotent(s.compactThread))
 	mux.HandleFunc("POST /api/threads/{id}/attachments", s.uploadAttachment)
 	mux.HandleFunc("GET /api/threads/{id}/attachments/{attId}", s.downloadAttachment)
 	mux.HandleFunc("POST /api/threads/{id}/interrupt", s.interrupt)
 	mux.HandleFunc("DELETE /api/threads/{id}", s.removeThread)
-	mux.HandleFunc("POST /api/threads/{id}/archive", s.archive)
+	mux.HandleFunc("POST /api/threads/{id}/archive", s.idempotent(s.archive))
 	mux.HandleFunc("PUT /api/threads/{id}/provider", s.setThreadProvider)
 	mux.HandleFunc("PUT /api/threads/{id}/draft", s.setDraft)
 	mux.HandleFunc("POST /api/fs/pick", s.fsPick)

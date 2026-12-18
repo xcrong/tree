@@ -1,11 +1,14 @@
 package transport
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -66,41 +69,146 @@ func (s *Server) postRollback(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// events 是全局 SSE 流：data: {type,threadId?,parentThreadId?,branchId?,taskId?,callId?,payload,at}。
-// 心跳 25s 防代理掐线；客户端断开即退订（bus.Unsubscribe 只摘除不 close）。
+// ---------- SSE 游标与快照游标头 ----------
+
+// ssePingInterval 是 SSE 空闲心跳间隔（比常见的 30s 代理超时留余量，防代理掐线）。
+const ssePingInterval = 25 * time.Second
+
+// formatCursor 把游标格式化为线上形式 "<epoch>-<seq>"（SSE 帧的 id: 与 X-Event-Cursor 同形）。
+func formatCursor(c Cursor) string { return fmt.Sprintf("%s-%d", c.Epoch, c.Seq) }
+
+// parseCursor 解 "<epoch>-<seq>"；任何不合法形态（空/无分隔/seq 非数字）都按零值处理：
+// 零值游标就是「不可续传」，服务端先发 resync 帧，不用单独的错误路径。
+func parseCursor(s string) Cursor {
+	s = strings.TrimSpace(s)
+	i := strings.LastIndex(s, "-")
+	if i <= 0 || i == len(s)-1 {
+		return Cursor{}
+	}
+	seq, err := strconv.ParseUint(s[i+1:], 10, 64)
+	if err != nil {
+		return Cursor{}
+	}
+	return Cursor{Epoch: s[:i], Seq: seq}
+}
+
+// sseCursor 取本次连接想要续传的游标：Last-Event-ID 头（EventSource 自动带）优先，
+// 其次查询参数 since=<epoch>-<seq>（自建客户端/测试），都没有就是零值。
+func sseCursor(r *http.Request) Cursor {
+	if v := r.Header.Get("Last-Event-ID"); v != "" {
+		return parseCursor(v)
+	}
+	if v := r.URL.Query().Get("since"); v != "" {
+		return parseCursor(v)
+	}
+	return Cursor{}
+}
+
+// resyncReason 说明为何不可续传（只作前端日志/提示，不参与逻辑）。
+// 判定与 EventBus.SubscribeSince 同源：零值游标 / epoch 变了（服务端重启）/ 其余视为被窗口淘汰。
+func resyncReason(c, head Cursor) string {
+	switch {
+	case c.Epoch == "" && c.Seq == 0:
+		return "unknown"
+	case c.Epoch != head.Epoch:
+		return "epoch"
+	default:
+		return "evicted"
+	}
+}
+
+// resyncFrame 是 resync 控制帧的 data 载荷：cursor 是本次订阅的起点，
+// 前端据此全量刷新状态并记住新游标（与快照头的坐标系一致）。
+type resyncFrame struct {
+	Cursor string `json:"cursor"`
+	Reason string `json:"reason"`
+}
+
+// writeSSEResync 写一帧具名事件 event: resync（全流唯一的具名事件，业务事件仍是默认 message）。
+// 同时带 id: 行：否则浏览器记住的 Last-Event-ID 会停在上一帧业务事件上，
+// 「连接内 gap resync → 随后断线重连」会回过期的游标再吃一帧 resync。
+func writeSSEResync(w io.Writer, flusher http.Flusher, cur Cursor, reason string) {
+	raw, err := json.Marshal(resyncFrame{Cursor: formatCursor(cur), Reason: reason})
+	if err != nil {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "id: %s\nevent: resync\ndata: %s\n\n", formatCursor(cur), raw)
+	flusher.Flush()
+}
+
+// snapshotCursor 在**读状态之前**取快照游标（X-Event-Cursor 的值）。
+// 顺序不能反：先读状态再取 Head 会把「读完之后、取 Head 之前」的变更算进游标，
+// 前端拿着这个游标续传就永远漏掉那几条事件。
+func (s *Server) snapshotCursor() Cursor { return s.bus.Head() }
+
+// writeSnapshot 写快照响应并带上游标头 X-Event-Cursor：
+// 前端拿快照 + 游标后，用游标续传 /api/events，两边在同一个坐标系里（不漏事件）。
+func writeSnapshot(w http.ResponseWriter, status int, cur Cursor, v any) {
+	w.Header().Set("X-Event-Cursor", formatCursor(cur))
+	writeJSON(w, status, v)
+}
+
+// events 是全局 SSE 流。
+//
+// 帧格式：业务事件是默认 message 事件，带 id: <epoch>-<seq>（EventSource 自动回带
+// Last-Event-ID 给断线续传）：
+//
+//	id: <epoch>-<seq>
+//	data: {"v":1,"seq":..,"epoch":"..","rev":..,"baseRev":..,"type":"thread.*",...,"payload":..,"at":".."}
+//
+// 游标不可续传（首次连接 / 服务端重启 / 落后窗口）时先写一帧具名 event: resync，
+// 随后从当前 head 起实时推送；订阅者太慢被窗口淘汰（Next 报 gap）时在同一连接内
+// 再发一帧 resync 并重新 SubscribeSince，不断连接。
+// 空闲 25s 发 : ping 心跳防代理掐线；客户端断开即 Close 订阅。
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, r, http.StatusInternalServerError, fmt.Errorf("SSE 不可用"))
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprint(w, ": connected\n\n")
 	flusher.Flush()
 
-	sub := s.bus.Subscribe()
-	defer s.bus.Unsubscribe(sub)
-	ticker := time.NewTicker(25 * time.Second)
-	defer ticker.Stop()
+	cur := sseCursor(r)
+	sub, resync := s.bus.SubscribeSince(cur)
+	defer func() { sub.Close() }() // 闭包取最新的 sub（gap 后会换一个）
+	if resync {
+		// 报订阅的实际起点（不是另外取的 head）：两者之间发布的事件本订阅不投递。
+		start := sub.Start()
+		writeSSEResync(w, flusher, start, resyncReason(cur, start))
+	}
 	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case ev := <-sub:
-			raw, err := json.Marshal(fromEvent(ev))
-			if err != nil {
+		// 单次等待只限时 25s：超时即发 : ping 心跳（事件流中断才会真返回）。
+		waitCtx, cancel := context.WithTimeout(r.Context(), ssePingInterval)
+		ev, gap, ok := sub.Next(waitCtx)
+		cancel()
+		if !ok {
+			if gap {
+				// 订阅太慢被窗口淘汰：同一连接内 resync 后从当前 head 重新订阅，不断连接。
+				sub.Close()
+				sub, _ = s.bus.SubscribeSince(s.bus.Head())
+				writeSSEResync(w, flusher, sub.Start(), "evicted")
 				continue
 			}
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
-			flusher.Flush()
-		case <-ticker.C:
+			if r.Context().Err() != nil {
+				return // 客户端断开
+			}
 			_, _ = fmt.Fprint(w, ": ping\n\n")
 			flusher.Flush()
+			continue
 		}
+		raw, err := json.Marshal(fromEvent(ev))
+		if err != nil {
+			continue
+		}
+		_, _ = fmt.Fprintf(w, "id: %s\ndata: %s\n\n", formatCursor(Cursor{Epoch: ev.Epoch, Seq: ev.Seq}), raw)
+		flusher.Flush()
 	}
 }
 

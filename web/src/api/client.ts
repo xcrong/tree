@@ -11,6 +11,7 @@
 //   GET    /api/threads/{id} -> Thread/SubThread 全量（共用 th_ 序列，先主后子）
 //   POST   /api/threads/{id}/prompt {blocks:[{kind,text?/imageId?}]} -> {taskId}（唯一图文入口，按序落盘）
 //   POST   /api/threads/{id}/steer {blocks}（跑中转向，与 prompt 同口径）
+//   POST   /api/threads/{id}/compact /archive /prompt /steer 均带 Idempotency-Key（同一 key 重发只回放不重做）
 //   GET    /api/threads/{id}/commands -> [{name,description}]（斜杠命令，只读）
 //   GET    /api/threads/{id}/files?q=&limit= -> [{path}]（工作区文件相对路径，@ 补全，只读）
 //   POST   /api/threads/{id}/compact {mode?} -> {mode,before,after}（手动压缩，空 mode=snapshot）
@@ -34,7 +35,9 @@
 //   POST   /api/providers/current {id, model?}
 //   GET    /api/config/defaults
 //   PUT    /api/config/defaults
-//   GET    /api/events  (SSE，事件形如 {type, threadId, parentThreadId?, branchId?, taskId?, callId?, payload, at})
+//   GET    /api/events  (SSE，事件形如 {type, threadId, parentThreadId?, branchId?, taskId?, callId?, payload, at}；
+//     信封额外带 v/seq/epoch/rev/baseRev/commandId，每条带 `id: <epoch>-<seq>` 行，首连可带 ?since=<epoch>-<seq>，
+//     游标不可续传时发具名帧 `event: resync`)
 //
 // 已删除：POST /api/threads/{id}/subthreads（前端不再手建子，唯一开子入口是 agent 的 spawn 工具），
 //   PUT /api/threads/{id}/workspaces（前端不再绑定工作区）。
@@ -67,7 +70,7 @@ import type {
 import { log } from "../log";
 import { asRecord, asString, pickEnum, type RawRecord } from "../utils/asRecord";
 import { normalizeUsage } from "../utils/usage";
-import { ApiError, BASE, req, reqTimeout, toErrorMessage } from "./http";
+import { ApiError, BASE, req, reqTimeout, reqWithHeaders, toErrorMessage } from "./http";
 
 // 后端 DTO 是小写键（role/blocks/kind/text/toolId/...），前端类型是大写键
 // （Role/Blocks/Kind/Text/...）：fetch 边界统一归一化，展示层只认大写。
@@ -220,6 +223,8 @@ function toThread(raw: unknown): Thread {
     ...(typeof r.messageCount === "number" && Number.isFinite(r.messageCount)
       ? { messageCount: r.messageCount }
       : {}),
+    // per-thread 版本号（事件 rev 守卫的基准）：缺失=老后端，守卫自动退化为全量。
+    ...(typeof r.rev === "number" && Number.isFinite(r.rev) ? { rev: r.rev } : {}),
     summary: typeof r.summary === "string" ? r.summary : "",
     ...(typeof r.verdict === "string" && r.verdict !== "" ? { verdict: r.verdict } : {}),
     workspaces: Array.isArray(r.workspaces) ? r.workspaces.map(toWorkspace) : [],
@@ -242,8 +247,26 @@ export function getHealth(): Promise<Health> {
   return req<Health>("/api/health");
 }
 
-export function listBranches(): Promise<Branch[]> {
-  return req<unknown[]>("/api/branches").then((list) => list.map(toBranch));
+// 快照回包：数据 + 该快照的事件游标（X-Event-Cursor 头，形如 <epoch>-<seq>）。
+// 后端保证「读状态前先取游标」，所以该游标总能安全地当作 SSE 的 since 起点；
+// 无该头（老后端/无事件总线）时 cursor 为 ""，调用方按不续传处理。
+// 只有启动链需要游标（先用游标定下标再订阅），其余调用方拿纯数据即可。
+export interface Snapshot<T> {
+  data: T;
+  cursor: string;
+}
+
+function cursorOf(headers: Headers): string {
+  return (headers.get("X-Event-Cursor") ?? "").trim();
+}
+
+export async function listBranchesSnapshot(): Promise<Snapshot<Branch[]>> {
+  const r = await reqWithHeaders<unknown[]>("/api/branches");
+  return { data: r.data.map(toBranch), cursor: cursorOf(r.headers) };
+}
+
+export async function listBranches(): Promise<Branch[]> {
+  return (await listBranchesSnapshot()).data;
 }
 
 // 建 Branch：POST /api/branches {title?,path?}（只建 Branch+落盘，不跑 loop）。
@@ -296,10 +319,13 @@ export function getThread(id: string): Promise<Thread> {
 }
 
 // Branch 下摘要列表：主+子摘要（含 messageCount，无 messages/children/summary/draft），前端长期持有形态。
-export function listBranchThreads(branchId: string): Promise<Thread[]> {
-  return req<unknown[]>(`/api/branches/${encodeURIComponent(branchId)}/threads`).then((list) =>
-    list.map(toThread),
-  );
+export async function listBranchThreadsSnapshot(branchId: string): Promise<Snapshot<Thread[]>> {
+  const r = await reqWithHeaders<unknown[]>(`/api/branches/${encodeURIComponent(branchId)}/threads`);
+  return { data: r.data.map(toThread), cursor: cursorOf(r.headers) };
+}
+
+export async function listBranchThreads(branchId: string): Promise<Thread[]> {
+  return (await listBranchThreadsSnapshot(branchId)).data;
 }
 
 // 底栏 git 一眼状态：GET /api/threads/{id}/git（workdir 服务端从 Thread 取，不信任前端 path）。
@@ -412,9 +438,22 @@ export type PromptBlock =
   | { kind: "image"; imageId: string }
   | { kind: "quote"; quote: PromptQuote };
 
-export function promptThread(id: string, blocks: PromptBlock[]): Promise<{ taskId: string }> {
+// 幂等键：同一 key 重复 POST 后端只回放上次响应、不重复执行。
+// 默认每次调用新发一个（一次点击 = 一次提交）；调用方自己重试时把同一次的 key 传回来。
+// 非安全上下文（http://<LAN-IP>）无 crypto.randomUUID，退回时间+随机数（幂等只需够用的唯一性）。
+export function newIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return `k-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function writeHeaders(idempotencyKey?: string): Record<string, string> {
+  return { "Idempotency-Key": idempotencyKey ?? newIdempotencyKey() };
+}
+
+export function promptThread(id: string, blocks: PromptBlock[], idempotencyKey?: string): Promise<{ taskId: string }> {
   return req<{ taskId: string }>(`/api/threads/${encodeURIComponent(id)}/prompt`, {
     method: "POST",
+    headers: writeHeaders(idempotencyKey),
     body: JSON.stringify({ blocks }),
   });
 }
@@ -422,9 +461,10 @@ export function promptThread(id: string, blocks: PromptBlock[]): Promise<{ taskI
 // 跑中转向：POST /api/threads/{id}/steer {blocks}（与 prompt 同口径）。
 // 空闲行为同 prompt；跑中 cancel 旧 loop 起新 turn（200 新 taskId）。
 // 失败抛后端 {error} 原文，调用方展示 err.message。
-export function steerThread(id: string, blocks: PromptBlock[]): Promise<{ taskId: string }> {
+export function steerThread(id: string, blocks: PromptBlock[], idempotencyKey?: string): Promise<{ taskId: string }> {
   return req<{ taskId: string }>(`/api/threads/${encodeURIComponent(id)}/steer`, {
     method: "POST",
+    headers: writeHeaders(idempotencyKey),
     body: JSON.stringify({ blocks }),
   });
 }
@@ -438,11 +478,12 @@ export interface CompactResult {
   after: number;
 }
 
-export function compactThread(id: string, mode?: string): Promise<CompactResult> {
+export function compactThread(id: string, mode?: string, idempotencyKey?: string): Promise<CompactResult> {
   const body: Record<string, unknown> = {};
   if (mode) body.mode = mode;
   return req<CompactResult>(`/api/threads/${encodeURIComponent(id)}/compact`, {
     method: "POST",
+    headers: writeHeaders(idempotencyKey),
     body: JSON.stringify(body),
   });
 }
@@ -514,9 +555,10 @@ export function deleteThread(id: string): Promise<void> {
   });
 }
 
-export function archiveThread(id: string, archived: boolean): Promise<void> {
+export function archiveThread(id: string, archived: boolean, idempotencyKey?: string): Promise<void> {
   return req<void>(`/api/threads/${encodeURIComponent(id)}/archive`, {
     method: "POST",
+    headers: writeHeaders(idempotencyKey),
     body: JSON.stringify({ archived }),
   });
 }
@@ -676,24 +718,28 @@ export function searchWorkspaceFiles(
 }
 
 // SSE 订阅。返回取消函数。
-// onReconnect：仅「断线后浏览器自动重连成功」时回调，首连不回调（首屏数据启动链已拉过，
-// 混成一次会白多一轮全量）。后端 SSE 是内存 fanout，没有 id/Last-Event-ID，断线期间的事件
-// 直接丢，调用方只能借这个信号做一次全量对账。
-export function subscribeEvents(
-  onEvent: (ev: StreamEvent) => void,
-  onError?: (err: unknown) => void,
-  onReconnect?: () => void,
-): () => void {
-  const src = new EventSource("/api/events");
-  // EventSource 每次建连成功（含自动重连）都会再触发一次 onopen：用标志位把首连与重连分开。
-  let opened = false;
-  src.onopen = () => {
-    if (!opened) {
-      opened = true;
-      return;
-    }
-    onReconnect?.();
-  };
+// since：建连游标（<epoch>-<seq>，来自快照响应头 X-Event-Cursor）。服务端从该游标之后补发；
+//   之后的断线重连不需前端插手——每条事件带 `id: <epoch>-<seq>` 行，浏览器自动回带
+//   Last-Event-ID，续传由协议本身负责（旧的重连回调启发式已不需要）。
+// onResync：收到具名帧 `event: resync`（data: {cursor, reason}），表示游标不可续传
+//  （后端重启/落后于回放窗口），调用方重拉当前可见快照即可。具名帧不进 onmessage，
+//   必须在同一个 EventSource 上另挂 listener。
+export interface ResyncFrame {
+  // 服务端当前游标（<epoch>-<seq>）：本地基线据此对齐。
+  cursor: string;
+  reason: string;
+}
+
+export interface EventStreamOptions {
+  since?: string;
+  onEvent: (ev: StreamEvent) => void;
+  onResync?: (frame: ResyncFrame) => void;
+  onError?: (err: unknown) => void;
+}
+
+export function subscribeEvents({ since, onEvent, onResync, onError }: EventStreamOptions): () => void {
+  const url = since ? `/api/events?since=${encodeURIComponent(since)}` : "/api/events";
+  const src = new EventSource(url);
   src.onmessage = (msg) => {
     try {
       onEvent(JSON.parse(msg.data) as StreamEvent);
@@ -701,6 +747,18 @@ export function subscribeEvents(
       onError?.(err);
     }
   };
+  // resync 是具名事件（event: resync），不会进 onmessage，必须单独监听。
+  // 载荷解析失败也当不可续传处理（reason=unknown）：宁可多拉一次快照。
+  src.addEventListener("resync", (ev) => {
+    const raw = (ev as MessageEvent).data as unknown;
+    try {
+      const o = asRecord(typeof raw === "string" ? JSON.parse(raw) : raw);
+      onResync?.({ cursor: asString(o.cursor), reason: asString(o.reason) || "unknown" });
+    } catch (err) {
+      onError?.(err);
+      onResync?.({ cursor: "", reason: "unknown" });
+    }
+  });
   src.onerror = (err) => onError?.(err);
   return () => src.close();
 }

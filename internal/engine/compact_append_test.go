@@ -11,16 +11,17 @@ import (
 	"github.com/xcrong/tree/internal/tools"
 )
 
-// 复现：压缩「先改内存再重写盘」。重写失败（磁盘满/原子写失败）时 compactNow 报错
+// 复现：压缩「先改内存再落盘」。落盘失败（磁盘满/追加失败）时 compactNow 报错
 // 被 ensureCompacted 只 warn 掉，但内存已是压缩后的 next、persisted 还是旧值，
 // 下一次 saveThreadLocked 的尾部追加从此与盘上错位。
-// 锁死口径：重写失败 ⇒ 内存消息序列、persisted、入参头块元数据都保持调用前原样，
+// 压缩只追加（只写那条压缩块），故这里从「重写失败」改为「追加失败」注入。
+// 锁死口径：追加失败 ⇒ 内存消息序列、persisted、入参头块元数据都保持调用前原样，
 // 下次 save 只追加真正的新消息（不重复、不多出压缩头块）。
-func TestCompactRewriteFailureCommitsNothing(t *testing.T) {
+func TestCompactAppendFailureCommitsNothing(t *testing.T) {
 	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	storeDir := t.TempDir()
 	e.SetStoreDir(storeDir)
-	th := e.CreateThread(context.Background(), "重写失败", []domain.Workspace{{Path: t.TempDir()}})
+	th := e.CreateThread(context.Background(), "追加失败", []domain.Workspace{{Path: t.TempDir()}})
 	snap := []domain.Message{
 		{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "q1"}}},
 		{Role: "assistant", Blocks: []domain.Block{{Kind: "text", Text: "a1"}}},
@@ -37,7 +38,7 @@ func TestCompactRewriteFailureCommitsNothing(t *testing.T) {
 	}
 	e.mu.Unlock()
 
-	// 注入写失败：把 Thread 目录换成同名普通文件，RewriteThreadMessages 的 MkdirAll 必然报错
+	// 注入写失败：把 Thread 目录换成同名普通文件，AppendThreadMessages 的 MkdirAll 必然报错
 	// （不依赖 chmod，root 下也稳定失败）。
 	threadDir := filepath.Join(storeDir, th.ID)
 	backup := filepath.Join(storeDir, "backup-"+th.ID)
@@ -56,24 +57,24 @@ func TestCompactRewriteFailureCommitsNothing(t *testing.T) {
 	persisted := e.persisted[th.ID]
 	e.mu.Unlock()
 	if err == nil {
-		t.Fatal("重写应失败")
+		t.Fatal("追加应失败")
 	}
 	if before != len(snap) || after != 0 {
-		t.Fatalf("重写失败回值应为 (%d, 0)，实际 (%d, %d)", len(snap), before, after)
+		t.Fatalf("追加失败回值应为 (%d, 0)，实际 (%d, %d)", len(snap), before, after)
 	}
 	if len(got) != len(snap) {
-		t.Fatalf("重写失败后内存不得多出压缩头块：条数 %d，期望 %d", len(got), len(snap))
+		t.Fatalf("追加失败后内存不得多出压缩头块：条数 %d，期望 %d", len(got), len(snap))
 	}
 	for i := range snap {
 		if got[i].Role != snap[i].Role || got[i].Blocks[0].Text != snap[i].Blocks[0].Text {
-			t.Fatalf("重写失败后内存第 %d 条被改动：%+v", i, got[i])
+			t.Fatalf("追加失败后内存第 %d 条被改动：%+v", i, got[i])
 		}
 	}
 	if persisted != len(snap) {
-		t.Fatalf("重写失败后 persisted 应仍为 %d，实际 %d", len(snap), persisted)
+		t.Fatalf("追加失败后 persisted 应仍为 %d，实际 %d", len(snap), persisted)
 	}
 	if ci := head.Blocks[0].Compact; ci.Before != 0 || ci.After != 0 || ci.KeptFrom != 0 {
-		t.Fatalf("重写失败时不得污染入参头块元数据：%+v", ci)
+		t.Fatalf("追加失败时不得污染入参头块元数据：%+v", ci)
 	}
 
 	// 恢复目录后追加一条新消息再 save：盘上应为原流 + 新消息，

@@ -384,11 +384,14 @@ func modelMsgs(msgs []domain.Message) []domain.Message {
 	return append(heads, out...)
 }
 
-// applyCompactLocked 把压缩块追加到流尾并落盘：原流（含展示历史与保留尾部）原样 + 压缩块（发生处）
-// + 窗口内 append-only 新消息。压缩块不插进历史：块永远留在它发生的那一刻（当时流尾）。
+// applyCompactLocked 把压缩块追加到当时流尾并只追加落盘：原流（含展示历史与保留尾部）原样 +
+// 总结期间新落盘的消息（appended）+ 压缩块（本次追加的最后一条，即它真正发生的那一刻）。
+// 压缩块不插进历史、不前移后移：块永远留在它发生的那一刻（当时流尾），之后的新消息接在它后面。
+// 模型窗口仍由头块 KeptFrom 切出（windowStart），窗口内的压缩块拼请求时提到最前（modelMsgs），
+// 故 head 改落在 appended 之后不影响请求顺序：[摘要, 保留尾部..., 期间新增...]。
 // 调用方须持有 e.mu；snap 为操作前快照、keptFrom 为保留尾部首条的全局下标（模型窗口起点）。
 // 返回 (before, after)：模型窗口压缩前后条数（与头块 Compact.Before/After 同口径）；
-// 失败按旧口径回值——归档 (len(snap), len(snap))、不存在 (len(snap), 0)、重写失败 (before, 0)，错误文案与旧两段逐字一致。
+// 失败按旧口径回值——归档 (len(snap), len(snap))、不存在 (len(snap), 0)、追加失败 (before, 0)，错误文案与旧两段逐字一致。
 func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, keptFrom int, head domain.Message) (int, int, error) {
 	// 压缩块元数据是模型窗口的真源（KeptFrom），缺了会把窗口错切到块自身：宁可报错也不落盘。
 	if len(head.Blocks) == 0 || head.Blocks[0].Kind != "compact" || head.Blocks[0].Compact == nil {
@@ -410,7 +413,7 @@ func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, kept
 		return len(snap), len(snap), fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
 	}
 	cur := *h.msgs
-	// append-only 合并：总结/快照窗口内新增的消息（steer/done）全部保留在压缩块之后。
+	// 总结/快照窗口内新增的消息（steer/done）留在压缩块之前：块落在它真正发生的那一刻（当时流尾）。
 	var appended []domain.Message
 	if len(cur) > len(snap) {
 		appended = append([]domain.Message(nil), cur[len(snap):]...)
@@ -419,7 +422,7 @@ func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, kept
 	// 展示前缀不计入，防“11→5 条”被历史总条数污染。
 	before := len(cur) - windowStart(cur)
 	after := 1 + (len(snap) - keptFrom) + len(appended)
-	// 元数据写在头块副本上：重写失败时连入参头块都不被污染。
+	// 元数据写在头块副本上：追加失败时连入参头块都不被污染。
 	ci := *head.Blocks[0].Compact
 	ci.Before, ci.After, ci.KeptFrom = before, after, keptFrom
 	blocks := append([]domain.Block(nil), head.Blocks...)
@@ -427,12 +430,14 @@ func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, kept
 	head.Blocks = blocks
 	next := make([]domain.Message, 0, len(snap)+len(appended)+1)
 	next = append(next, snap...)
-	next = append(next, head)
 	next = append(next, appended...)
-	// 内存与落盘同一提交点：重写成功（persisted 同处推进）后才提交 *h.msgs。
-	// 先改内存再重写会让失败后“内存已压缩、盘上还是旧流”错位：下一次 save 追加的尾部
-	// 是相隔错位的下一段，压缩头块与窗口起点从此对不上。
-	if err := e.rewriteMessagesLocked(threadID, next); err != nil {
+	next = append(next, head)
+	// 内存与落盘同一提交点：只追加 next 尚未落盘的尾部（正常就是这条压缩块，带尾部探针与失败回滚），
+	// 追加成功（persisted 同处推进）后才提交 *h.msgs。先改内存再追加会让失败后
+	// “内存已压缩、盘上还是旧流”错位：下一次 save 追加的尾部是相隔错位的下一段，
+	// 压缩头块与窗口起点从此对不上。
+	if err := e.persistTailLocked(threadID, next); err != nil {
+		slog.Warn("压缩追加落盘失败", "thread", threadID, "err", logging.ErrText(err, 200))
 		return before, 0, err
 	}
 	*h.msgs = next
@@ -446,7 +451,7 @@ func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, kept
 	return before, after, nil
 }
 
-// compactNow 执行一次压缩：快照→总结→流尾追加压缩块→重写落盘。
+// compactNow 执行一次压缩：快照→总结→流尾追加压缩块→追加落盘（只追加，不重写整份 thread.jsonl）。
 // 切分点只决定保留尾部（模型窗口起点），总结输入与保留尾部都只看模型窗口（windowStart 之后）；
 // 窗口外的旧消息留作展示历史不动，压缩块追加在流尾（压缩发生的那一刻）。
 // mode 为 auto（自动触发/溢出兜底）或 soft（手动摘要），写入压缩块元数据。
@@ -532,21 +537,9 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	} else {
 		e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("历史过长已自动压缩（%d→%d 条），摘要已保留，可继续对话", before, after)})
 	}
-	e.bus.Publish(events.Event{Type: events.EventThreadCompacted, ThreadID: threadID, Payload: after})
-	return nil
-}
-
-// rewriteMessagesLocked 全量重写消息流并推进 persisted 计数（调用方须持有 e.mu）。
-func (e *Engine) rewriteMessagesLocked(id string, msgs []domain.Message) error {
-	if e.storeDir == "" {
-		e.persisted[id] = len(msgs)
-		return nil
-	}
-	if err := domain.RewriteThreadMessages(e.storeDir, id, msgs); err != nil {
-		slog.Warn("压缩重写落盘失败", "thread", id, "err", logging.ErrText(err, 200))
-		return err
-	}
-	e.persisted[id] = len(msgs)
+	// 压缩是持久变更：bump 版本 → 落盘 meta（rev 随盘）→ 再发事件。
+	baseRev, rev := e.bumpRevSaveLocked(threadID)
+	e.bus.Publish(events.Event{Type: events.EventThreadCompacted, ThreadID: threadID, Payload: after, Rev: rev, BaseRev: baseRev})
 	return nil
 }
 

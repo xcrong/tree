@@ -1,8 +1,11 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -424,6 +427,92 @@ func TestCompactBlockStaysAtOccurrencePosition(t *testing.T) {
 	}
 	if model2[1].Blocks[0].Text != "q3" || model2[2].Blocks[0].Text != "a3" {
 		t.Fatalf("模型窗口应接着保留尾部（q3/a3），实际 %q/%q", model2[1].Blocks[0].Text, model2[2].Blocks[0].Text)
+	}
+}
+
+// 压缩总结期间有新消息落盘（steer）：压缩块落在它真正发生的那一刻（当时流尾，期间新增之后），
+// 不前移；落盘只追加那条压缩块（不重写整份 thread.jsonl）；模型请求顺序仍是
+// [摘要, 保留尾部..., 期间新增...]（窗口由头块 KeptFrom 决定，块拼请求时提到最前）。
+func TestCompactAppendsAfterInFlightMessages(t *testing.T) {
+	storeDir := t.TempDir()
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(storeDir)
+	th := e.CreateThread(context.Background(), "压缩追加", []domain.Workspace{{Path: storeDir}})
+	snap := []domain.Message{
+		{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "q1"}}},
+		{Role: "assistant", Blocks: []domain.Block{{Kind: "text", Text: "a1"}}},
+		{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "q2"}}},
+		{Role: "assistant", Blocks: []domain.Block{{Kind: "text", Text: "a2"}}},
+	}
+	head := domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "compact", Text: "summary",
+		Compact: &domain.CompactInfo{Mode: "auto"}}}}
+	e.mu.Lock()
+	thr := e.threads[th.ID]
+	thr.Messages = append([]domain.Message(nil), snap...)
+	if err := e.persistThreadLocked(thr); err != nil {
+		e.mu.Unlock()
+		t.Fatalf("初始落盘失败: %v", err)
+	}
+	// 总结期间的 steer 落盘：已落盘流 = snap + steer。
+	thr.Messages = append(thr.Messages, domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "steer"}}})
+	e.saveThreadLocked(thr)
+	e.mu.Unlock()
+	streamPath := filepath.Join(storeDir, th.ID, "thread.jsonl")
+	beforeBytes, rerr := os.ReadFile(streamPath)
+	if rerr != nil {
+		t.Fatalf("读落盘流失败: %v", rerr)
+	}
+
+	e.mu.Lock()
+	before, after, err := e.applyCompactLocked(th.ID, snap, 2, head)
+	got := append([]domain.Message(nil), thr.Messages...)
+	persisted := e.persisted[th.ID]
+	e.mu.Unlock()
+	if err != nil {
+		t.Fatalf("applyCompactLocked 应成功: %v", err)
+	}
+
+	// 1) 流顺序：snap + 期间新增 + 压缩块（块在它发生的那一刻＝当时流尾）。
+	if len(got) != len(snap)+2 {
+		t.Fatalf("流应为 snap + steer + 压缩块（%d 条），实际 %d", len(snap)+2, len(got))
+	}
+	if got[len(snap)].Blocks[0].Text != "steer" {
+		t.Fatalf("期间新增的消息应留在压缩块之前，下标 %d 实测 %q", len(snap), got[len(snap)].Blocks[0].Text)
+	}
+	if last := got[len(got)-1]; !isCompactOnly(last) || last.Blocks[0].Text != "summary" {
+		t.Fatalf("压缩块应落在流尾（下标 %d），实际 %+v", len(got)-1, last)
+	}
+	for i := range snap {
+		if got[i].Blocks[0].Text != snap[i].Blocks[0].Text {
+			t.Fatalf("下标 %d 的历史消息被改动：%q → %q", i, snap[i].Blocks[0].Text, got[i].Blocks[0].Text)
+		}
+	}
+	// 2) 落盘只追加：压缩块接在原落盘流之后，前一段字节原样不动（整份重写会让前缀变样）。
+	afterBytes, rerr := os.ReadFile(streamPath)
+	if rerr != nil {
+		t.Fatalf("读落盘流失败: %v", rerr)
+	}
+	if !bytes.HasPrefix(afterBytes, beforeBytes) {
+		t.Fatalf("压缩落盘不得重写既有消息流：原 %d 字节不再是前缀（现 %d 字节）", len(beforeBytes), len(afterBytes))
+	}
+	if persisted != len(got) {
+		t.Fatalf("persisted 应推进到 %d，实际 %d", len(got), persisted)
+	}
+	// 3) 口径不变：before = len(cur) - windowStart(cur)，after = 1 + 保留尾部 + 期间新增。
+	if before != len(snap)+1 || after != 4 {
+		t.Fatalf("窗口条数应为 %d→4，实际 %d→%d", len(snap)+1, before, after)
+	}
+	// 4) 模型请求顺序：窗口仍由 KeptFrom 切，摘要在最前，期间新增接在保留尾部之后。
+	if windowStart(got) != 2 {
+		t.Fatalf("窗口起点应为 keptFrom=2，实际 %d", windowStart(got))
+	}
+	var order []string
+	for _, m := range modelMsgs(got) {
+		order = append(order, m.Blocks[0].Kind+":"+m.Blocks[0].Text)
+	}
+	want := []string{"compact:summary", "text:q2", "text:a2", "text:steer"}
+	if strings.Join(order, "|") != strings.Join(want, "|") {
+		t.Fatalf("模型窗口应为 %v，实际 %v", want, order)
 	}
 }
 

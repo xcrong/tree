@@ -155,20 +155,6 @@ func TestAppendOnly(t *testing.T) {
 	if err := AppendThreadMessages(dir, "th_1", nil); err != nil {
 		t.Fatalf("空追加应为 nil: %v", err)
 	}
-	// 截断压实：回到 1 条。
-	if err := TruncateThreadMessages(dir, "th_1", 1); err != nil {
-		t.Fatalf("截断失败: %v", err)
-	}
-	msgs, err = readThreadMessages(filepath.Join(dir, "th_1"), "th_1")
-	if err != nil || len(msgs) != 1 || msgs[0].Blocks[0].Text != "one" {
-		t.Fatalf("截断应剩首条: %+v %v", msgs, err)
-	}
-	if err := TruncateThreadMessages(dir, "th_1", 5); err == nil {
-		t.Fatal("越界截断应报错")
-	}
-	if err := TruncateThreadMessages(dir, "th_1", -1); err == nil {
-		t.Fatal("负数截断应报错")
-	}
 }
 
 // 坏目录整目录跳过、坏消息行只跳过该行；不存在的目录返回空不报错。

@@ -13,6 +13,7 @@ import (
 type (
 	EventType           = events.EventType
 	Event               = events.Event
+	Cursor              = events.Cursor
 	ToolFinishedPayload = events.ToolFinishedPayload
 	BlockInput          = events.BlockInput
 	EventBus            = events.EventBus

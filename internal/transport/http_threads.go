@@ -45,12 +45,13 @@ func (s *Server) dispatchByKind(id string, onThread, onSub func(string) error) e
 
 // listBranches 列 Branch（无归档态，全量）。
 func (s *Server) listBranches(w http.ResponseWriter, _ *http.Request) {
+	cur := s.snapshotCursor() // 先取游标再读状态（见 snapshotCursor）
 	all := s.eng.ListBranches()
 	out := make([]branchDTO, 0, len(all))
 	for _, b := range all {
 		out = append(out, toBranch(b))
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeSnapshot(w, http.StatusOK, cur, out)
 }
 
 // createBranch 建 Branch：POST /api/branches {title?,path?}（201）。
@@ -78,12 +79,13 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getBranch(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("branchId")
+	cur := s.snapshotCursor()
 	b, ok := s.eng.GetBranch(id)
 	if !ok {
 		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Branch %s 不存在", id))
 		return
 	}
-	writeJSON(w, http.StatusOK, toBranch(b))
+	writeSnapshot(w, http.StatusOK, cur, toBranch(b))
 }
 
 // removeBranch 删 Branch：DELETE /api/branches/{branchId}，级联删 Branch 下整棵子树
@@ -104,6 +106,7 @@ func (s *Server) removeBranch(w http.ResponseWriter, r *http.Request) {
 // listBranchThreads 列 Branch 下 Thread 摘要（含归档，前端按 status 自行隐藏）。
 func (s *Server) listBranchThreads(w http.ResponseWriter, r *http.Request) {
 	branchID := r.PathValue("branchId")
+	cur := s.snapshotCursor()
 	if _, ok := s.eng.GetBranch(branchID); !ok {
 		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Branch %s 不存在", branchID))
 		return
@@ -119,7 +122,7 @@ func (s *Server) listBranchThreads(w http.ResponseWriter, r *http.Request) {
 			out = append(out, toSubThreadSummary(st))
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeSnapshot(w, http.StatusOK, cur, out)
 }
 
 // validateBinding 校验绑定的供应商存在性：空=继承回落跳过；
@@ -199,12 +202,13 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 // getThread 取 Thread 或 SubThread 全量（共用 th_ 序列，先主后子）。
 func (s *Server) getThread(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	cur := s.snapshotCursor()
 	dto, ok := s.resolveThread(id)
 	if !ok {
 		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
 		return
 	}
-	writeJSON(w, http.StatusOK, dto)
+	writeSnapshot(w, http.StatusOK, cur, dto)
 }
 
 // submitBlocks 是 prompt/steer 共用骨架：解 blocks（缺即 400）→ submit → {taskId}。

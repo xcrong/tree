@@ -116,6 +116,8 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 		return mode, before, after, err
 	}
 	slog.Info("手动 compact 已快照硬切", "thread", threadID, "mode", mode, "before", before, "keptFrom", win+split, "after", after)
-	e.bus.Publish(events.Event{Type: events.EventThreadCompacted, ThreadID: threadID, Payload: after})
+	// 压缩是持久变更：bump 版本 → 落盘 meta（rev 随盘）→ 再发事件。
+	baseRev, rev := e.bumpRevSaveLocked(threadID)
+	e.bus.Publish(events.Event{Type: events.EventThreadCompacted, ThreadID: threadID, Payload: after, Rev: rev, BaseRev: baseRev})
 	return mode, before, after, nil
 }

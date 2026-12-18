@@ -182,7 +182,7 @@ func (e *Engine) Sync() error {
 	return firstErr
 }
 
-// persistConvLocked meta 重写 + 消息尾部追加/压实共用段（调用方须持有 e.mu）。
+// persistConvLocked meta 重写 + 消息尾部追加共用段（调用方须持有 e.mu）。
 // storeDir 为空直接跳过（老单测 no-op 口径不变）。
 func (e *Engine) persistConvLocked(id string, msgs []domain.Message, saveMeta func() error) error {
 	if e.storeDir == "" {
@@ -194,7 +194,7 @@ func (e *Engine) persistConvLocked(id string, msgs []domain.Message, saveMeta fu
 	return e.persistTailLocked(id, msgs)
 }
 
-// persistThreadLocked 落盘单个Thread：meta.json 重写 + 消息尾部追加/压实。
+// persistThreadLocked 落盘单个Thread：meta.json 重写 + 消息尾部追加。
 // 调用方须持有 e.mu；返回落盘错误（Sync 汇总用，单点 save 只 warn）。
 func (e *Engine) persistThreadLocked(t *domain.Thread) error {
 	if t == nil {
@@ -212,21 +212,17 @@ func (e *Engine) persistSubThreadLocked(s *domain.SubThread) error {
 }
 
 // persistTailLocked 追加内存中尚未落盘的消息尾部（调用方须持有 e.mu）。
-// 已落盘计数 e.persisted[id] 只增不减；内存短于计数时（消息流被重写压实）走显式压实对齐，
-// 这是消息流唯一的重写入口，正常路径只追加。
+// 消息流只追加不重写（压缩也只追加压缩块），已落盘计数 e.persisted[id] 只增不减，
+// 内存恒不短于计数，故这里只有追加一种形态；追加失败不推进计数，下次 save 重发同一批。
 func (e *Engine) persistTailLocked(id string, msgs []domain.Message) error {
+	if e.storeDir == "" {
+		return nil
+	}
 	n := e.persisted[id]
 	if n < 0 {
 		n = 0
 	}
-	if n > len(msgs) {
-		if err := domain.TruncateThreadMessages(e.storeDir, id, len(msgs)); err != nil {
-			return err
-		}
-		e.persisted[id] = len(msgs)
-		return nil
-	}
-	if n == len(msgs) {
+	if n >= len(msgs) {
 		return nil
 	}
 	if err := domain.AppendThreadMessages(e.storeDir, id, msgs[n:]); err != nil {
@@ -258,4 +254,33 @@ func (e *Engine) saveSubThreadLocked(s *domain.SubThread) {
 		return
 	}
 	e.saveConvLocked(s.ID, e.persistSubThreadLocked(s), "SubThread")
+}
+
+// bumpRevLocked 把该 Thread/SubThread 的状态版本 +1，返回 (变更前, 变更后)。
+// 版本随 meta.json 落盘；只给「进入事件流的持久变更」用，草稿改动不得调用。
+// 找不到 id 时返回 (0,0) 且不 panic（事件照样发，只是不承诺 rev）；调用方须持有 e.mu。
+func (e *Engine) bumpRevLocked(id string) (base, rev uint64) {
+	if t, ok := e.threads[id]; ok {
+		base = t.Rev
+		t.Rev = base + 1
+		return base, t.Rev
+	}
+	if s, ok := e.subThreads[id]; ok {
+		base = s.Rev
+		s.Rev = base + 1
+		return base, s.Rev
+	}
+	return 0, 0
+}
+
+// bumpRevSaveLocked 是持久事件发布点前的统一前置（调用方须持有 e.mu）：
+// bump 内存版本 → 落盘 meta.json（rev 随 meta 落盘）→ 返回 (base, rev)，调用方随后 Publish。
+// 顺序不可颠倒：先 bump 再落盘再发事件，客户端拿到的 rev 不得大于盘上的 rev。
+// 发布点前已有 save 在同一锁内时改用 bumpRevLocked + 那次 save（不重复写 meta）。
+func (e *Engine) bumpRevSaveLocked(id string) (base, rev uint64) {
+	base, rev = e.bumpRevLocked(id)
+	if h, ok := e.convLocked(id); ok {
+		h.save()
+	}
+	return base, rev
 }

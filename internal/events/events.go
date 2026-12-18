@@ -4,6 +4,10 @@
 package events
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
 	"sync"
 	"time"
 
@@ -31,10 +35,35 @@ const (
 	EventBranchDeleted      EventType = "branch.deleted"   // ThreadID 为空、BranchID 为被删 Branch（各被删 Thread 的 thread.deleted 先行）
 )
 
+// EventSchemaV 是事件信封的 schema 版本（Event.V 恒等于它）。
+const EventSchemaV = 1
+
+// Cursor 是事件流游标（SSE 断线续传入口）：Epoch 定位一次进程运行，Seq 定位其中的事件。
+// 零值表示「未知游标」，服务端按不可续传处理（发 resync）。
+type Cursor struct {
+	Epoch string
+	Seq   uint64
+}
+
 // Event 是 Engine 发出的统一事件。
 // ThreadID 是 Thread ID（Thread/SubThread 共用 th_ 序列）；ParentThreadID 仅 SubThread
 // 事件非空（指向父 Thread）；BranchID 是 Branch ID（建 Branch/删 Branch时 ThreadID 为空）。
+//
+// 信封字段（由 EventBus.Publish 分配，engine 侧不要填）：
+//   - V      schema 版本，恒 EventSchemaV（客户端只认同版本，新字段一律可选）；
+//   - Seq    全局单调事件序号（进程内），SSE 游标与断线续传都读它；
+//   - Epoch  进程启动随机 ID，重启后变化 → 旧游标判为不可续传（resync）。
+//
+// 持久事件自带该 Thread 的版本号（engine 填）：
+//   - Rev     本次变更后的 Thread.Rev；BaseRev 变更前的 Thread.Rev。
+//     前端仅当 baseRev == 本地 rev 才应用补丁，否则拉单 Thread 快照。
 type Event struct {
+	V              int
+	Seq            uint64
+	Epoch          string
+	Rev            uint64
+	BaseRev        uint64
+	CommandID      string
 	Type           EventType
 	ThreadID       string
 	ParentThreadID string
@@ -46,8 +75,9 @@ type Event struct {
 }
 
 // ToolFinishedPayload 是 thread.tool_finished 的增量交接：本轮新落盘消息 + 落盘后总条数。
-// 前端本地长度 + len(Messages) == Total 时直接 append，不再 GET 全量；
-// 不等则回退全量（跑中 steer/丢事件等 divergent 场景），completed 仍全量兜底。
+// 前端贴补丁需同时满足两个条件：事件信封的 BaseRev 等于本地 rev（事件序列没漏），
+// 且本地条数 + len(Messages) == Total（载荷恰好是本地之后的尾部——消息流里有不进事件流的
+// 追加，rev 对得上不等于本地就是服务端的前缀）。任一不满足就 GET 单 Thread 全量。
 type ToolFinishedPayload struct {
 	Messages []domain.Message `json:"messages"`
 	Total    int              `json:"total"`
@@ -81,169 +111,247 @@ type QuoteAnchorInput struct {
 	Suffix string `json:"suffix,omitempty"`
 }
 
-// subscriberBuffer 是每个订阅者消费通道的容量（SSE handler 一次读一条写一条）。
+// windowCap 是回放窗口容量（条）：SSE 断线重连最多回放这么多事件，更早的游标
+// 判为不可续传（Next 报 gap / SubscribeSince 报 resync），由前端全量刷新兜底。
+const windowCap = 4096
+
+// subscriberBuffer 是旧 API 订阅通道（见 Subscribe）的容量。
 const subscriberBuffer = 1024
 
-// EventBus 是内存扇出，供 SSE 给所有 UI 订阅。
+// EventBus 是事件扇出 + 有界回放窗口，供 SSE 给所有 UI 订阅。
+//
+// 为什么不是「每订阅者一个通道」的纯扇出：SSE 断线重连要补上断线期间漏掉的事件，
+// 而慢订阅者又绝不能拖慢发布方（发布方是 runLoop，completed/failed/interrupted 之后
+// 紧接 wakeParent，一个休眠标签页就能把整条父唤醒链拖住）。所以事件一律先进有序
+// 回放窗口（Seq 全局递增），订阅者按游标自己从窗口取：Publish 只做「入窗口 + 唤醒」，
+// 不碰任何订阅者状态，永远不阻塞；慢订阅者落后超过窗口只是丢增量（Next 报 gap），
+// 状态由快照兜底——不存在「哪类事件必须补送」的特殊照顾。
 type EventBus struct {
-	mu   sync.RWMutex
-	subs map[chan Event]*subscriber
+	mu     sync.Mutex
+	epoch  string        // 进程启动随机 ID（NewEventBus 生成一次，永不变）
+	head   uint64        // 已发布的最大 Seq（0=还没发布过）
+	window []Event       // 回放窗口：window 里依次是最新的 len(window) 条事件（环形写，见 appendLocked）
+	ring   int           // 窗口写满后最旧事件的槽位（未满时恒 0）
+	wake   chan struct{} // 有事件发布时 close 并换新，唤醒所有阻塞的 Next
+
+	legacy map[chan Event]*legacySub // 旧 API（Subscribe/Unsubscribe）的订阅表
 }
 
-// subscriber 是一个订阅者的投递状态：消费通道 out + 终端事件积压槽位 + 补送 goroutine 状态。
-//
-// 为什么 Publish 不能对满缓冲订阅者同步等：发布方是 runLoop，completed/failed/interrupted
-// 之后紧接 wakeParent，一个休眠标签页的 SSE 连接就能把整条父唤醒链拖慢 5s；等超了还丢事件，
-// 前端失去 completed 的全量兜底而卡在 running。所以 Publish 对每个订阅者只做非阻塞投递：
-//   - out 有空位：直接入队；
-//   - out 满：非终端事件直接丢（由 completed 全量兜底）；终端事件进覆盖式槽位，
-//     由补送 goroutine 在消费端腾出空间后送出，按 ThreadID 覆盖，只留每个 Thread 的最新终态。
-//
-// 取舍：溢出后补送的终端事件可能晚于之后直接入队的事件到达（跨 Thread 顺序不再严格），
-// 但终端事件表达的是"该 Thread 的最终状态"，晚到只让前端多做一次 refresh，不会丢状态；
-// 常态零 goroutine，只有真正出现满缓冲终端事件时才起补送 goroutine，Unsubscribe 会等它退出。
-type subscriber struct {
-	out chan Event
-
-	mu      sync.Mutex
-	pending []Event       // 终端事件积压槽位，按 ThreadID 覆盖（见 pushTerminalLocked）
-	stopped bool          // Unsubscribe 已退订，禁止再向 out 发送
-	running bool          // 补送 goroutine 在跑
-	stop    chan struct{} // Unsubscribe 关闭，叫停补送
-	done    chan struct{} // 补送 goroutine 退出时关闭（每次启动新建）
-}
-
-// NewEventBus 新建总线。
+// NewEventBus 新建总线：每次新建都换一个随机 Epoch（重启即换，旧游标一律判不可续传）。
 func NewEventBus() *EventBus {
-	return &EventBus{subs: map[chan Event]*subscriber{}}
+	return &EventBus{
+		epoch:  newEpoch(),
+		wake:   make(chan struct{}),
+		legacy: map[chan Event]*legacySub{},
+	}
 }
 
-// Publish 广播，终端事件（completed/failed/interrupted）对活跃订阅者永不丢，且发布方不等慢订阅者：
-// 先 RLock 拷贝订阅表即释放，投递全在锁外；out 满时非终端事件直接丢弃（丢失的增量由
-// ThreadCompleted 全量兜底），终端事件进订阅者的覆盖式槽位由补送 goroutine 补送。
+// newEpoch 生成 8 字节随机 hex 作 epoch：读系统熵失败（极罕见）时退化成纳秒时间戳，
+// 仍保证同机不同次启动取值不同——epoch 只用来区分「是不是同一次运行」。
+func newEpoch() string {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		binary.LittleEndian.PutUint64(buf[:], uint64(time.Now().UnixNano()))
+	}
+	return hex.EncodeToString(buf[:])
+}
+
+// Publish 发布一条事件：填信封（Seq 全局 +1、Epoch、V），追加进回放窗口，唤醒所有订阅者。
+// 发布方绝不等任何订阅者：窗口满只是让最旧的事件失去续传资格（慢订阅者随后拿到 gap）。
 func (b *EventBus) Publish(e Event) {
 	if e.At.IsZero() {
 		e.At = time.Now()
 	}
-	terminal := e.Type == EventThreadCompleted ||
-		e.Type == EventThreadFailed ||
-		e.Type == EventThreadInterrupted
-	b.mu.RLock()
-	subs := make([]*subscriber, 0, len(b.subs))
-	for _, s := range b.subs {
-		subs = append(subs, s)
-	}
-	b.mu.RUnlock()
-	for _, s := range subs {
-		s.enqueue(e, terminal)
-	}
-}
-
-// enqueue 非阻塞投递一条事件：调用方（Publish）只拿订阅者自己的短锁，绝不等消费端。
-func (s *subscriber) enqueue(e Event, terminal bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stopped {
-		return
-	}
-	// 非阻塞 send 放在锁内做：Unsubscribe 在同一把锁上置 stopped，
-	// 保证 Unsubscribe 返回后不会再有事件落进 out（通道不 close，故无 panic 风险）。
-	select {
-	case s.out <- e:
-		return
-	default:
-	}
-	if !terminal {
-		return
-	}
-	s.pushTerminalLocked(e)
-}
-
-// pushTerminalLocked 把终端事件放进覆盖式槽位（调用方持 s.mu）：
-// 同一 Thread 只留最新终态（后到的 completed/failed/interrupted 覆盖前一条），
-// 不同 Thread 各占一槽互不挤掉；槽位非空时补送 goroutine 必然在跑（见 deliver 退出条件）。
-func (s *subscriber) pushTerminalLocked(e Event) {
-	for i := range s.pending {
-		if s.pending[i].ThreadID == e.ThreadID {
-			s.pending[i] = e
-			return
-		}
-	}
-	s.pending = append(s.pending, e)
-	if !s.running {
-		s.running = true
-		s.done = make(chan struct{})
-		go s.deliver(s.done)
-	}
-}
-
-// deliver 逐条把积压的终端事件送进 out：可能阻塞在满通道上，直到消费端腾出空间或被退订。
-// 先摘下再送（不是先看后摘）：送的过程中同 Thread 再来终端事件会另占槽位排在后面，
-// 最新终态一定是最后送达的那条；若先看后摘，送完再删除会把新终态当成已送而丢掉。
-func (s *subscriber) deliver(done chan struct{}) {
-	defer close(done)
-	for {
-		s.mu.Lock()
-		if s.stopped || len(s.pending) == 0 {
-			s.running = false
-			s.mu.Unlock()
-			return
-		}
-		ev := s.pending[0]
-		s.pending = s.pending[1:]
-		s.mu.Unlock()
-		select {
-		case s.out <- ev:
-		case <-s.stop:
-			return
-		}
-	}
-}
-
-// close 退订收尾：置 stopped、清积压、叫停补送并等它退出。
-func (s *subscriber) close() {
-	s.mu.Lock()
-	if s.stopped {
-		s.mu.Unlock()
-		return
-	}
-	s.stopped = true
-	s.pending = nil
-	close(s.stop)
-	done := s.done
-	s.mu.Unlock()
-	if done != nil {
-		<-done
-	}
-}
-
-// Subscribe 订阅，返回 buffered 通道；用 Unsubscribe 退订。
-func (b *EventBus) Subscribe() <-chan Event {
-	s := &subscriber{
-		out:  make(chan Event, subscriberBuffer),
-		stop: make(chan struct{}),
-	}
 	b.mu.Lock()
-	b.subs[s.out] = s
+	b.head++
+	e.Seq = b.head
+	e.Epoch = b.epoch
+	e.V = EventSchemaV
+	b.appendLocked(e)
+	// 唤醒 = 关掉当前 wake 并换新；阻塞的 Next 立刻返回，解锁后再判窗口，不会漏事件。
+	close(b.wake)
+	b.wake = make(chan struct{})
 	b.mu.Unlock()
-	return s.out
 }
 
-// Unsubscribe 退订：摘除并停掉该订阅者的补送，只允许调用方自己停止接收，通道不 close。
-// 通道不 close 是因为订阅方仍可能并发读，close 会 send on closed panic；
-// 阻塞发送的补送 goroutine 由 stop 叫停，close 等它退出后才返回——
-// 因此 Unsubscribe 返回后既不会再向该通道发送，也不留 goroutine。
+// appendLocked 把 e 写进有界窗口（调用方持 b.mu）：未满就追加，满了覆盖最旧槽位
+// （环形 O(1)，不搬 4096 条）；被覆盖的事件从此不可续传。
+func (b *EventBus) appendLocked(e Event) {
+	if len(b.window) < windowCap {
+		b.window = append(b.window, e)
+		return
+	}
+	b.window[b.ring] = e
+	b.ring = (b.ring + 1) % windowCap
+}
+
+// firstSeqLocked 返回窗口里最旧事件的 Seq；窗口为空时返回 head+1（没有可回放的事件）。
+func (b *EventBus) firstSeqLocked() uint64 {
+	if len(b.window) == 0 {
+		return b.head + 1
+	}
+	return b.head - uint64(len(b.window)) + 1
+}
+
+// atLocked 取窗口里 Seq 为 seq 的事件（调用方已确认 firstSeqLocked() <= seq <= head）。
+func (b *EventBus) atLocked(seq uint64) Event {
+	return b.window[(b.ring+int(seq-b.firstSeqLocked()))%windowCap]
+}
+
+// Head 返回当前最新游标（Epoch + 已发布的最大 Seq）：快照响应据此带 X-Event-Cursor。
+func (b *EventBus) Head() Cursor {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return Cursor{Epoch: b.epoch, Seq: b.head}
+}
+
+// Epoch 返回本次运行的随机 epoch（重启即变）。
+func (b *EventBus) Epoch() string { return b.epoch }
+
+// Subscription 是一次游标订阅：Next 按 Seq 严格递增地取事件，Close 退订。
+// 只被一个调用方使用（一条 SSE 连接），自身不起 goroutine，不 Close 也只是放着不干活。
+type Subscription struct {
+	bus    *EventBus
+	next   uint64        // 下一条期望的 Seq（b.mu 保护）
+	closed bool          // 已 Close（b.mu 保护）
+	done   chan struct{} // Close 时 close，唤醒阻塞在 Next 上的调用方
+}
+
+// SubscribeSince 订阅「c 之后」的事件。resync=true 表示 c 不可续传
+// （Epoch 不同 / c.Seq 落后窗口基址 / 零值），此时订阅从当前 head 起实时，
+// 调用方应先发一条 resync 控制帧。
+func (b *EventBus) SubscribeSince(c Cursor) (sub *Subscription, resync bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	// 可续传 ⇔ 同一次运行（同 epoch）、c 不超前（<= head）、且 c 之后的事件都还在窗口里
+	// （窗口最旧 Seq 为 first 时，c 至少要到 first-1 才能把 first..head 一路取全）。
+	if c.Epoch == b.epoch && c.Seq <= b.head && c.Seq >= b.firstSeqLocked()-1 {
+		return &Subscription{bus: b, next: c.Seq + 1, done: make(chan struct{})}, false
+	}
+	return &Subscription{bus: b, next: b.head + 1, done: make(chan struct{})}, true
+}
+
+// Start 返回订阅的实际起点游标（下一条待取事件的前一条）。
+// 发 resync 帧时必须报这个游标，而不是订阅前另外取的 Head()：两者之间发布的事件
+// 不会被本订阅投递，报成「你已经有」会让客户端白吃一帧空缺。
+func (s *Subscription) Start() Cursor {
+	s.bus.mu.Lock()
+	defer s.bus.mu.Unlock()
+	return Cursor{Epoch: s.bus.epoch, Seq: s.next - 1}
+}
+
+// Next 阻塞等下一个事件（按 Seq 严格递增）。
+//   - ok=true：拿到 ev；
+//   - ok=false, gap=false：ctx 结束或 sub 已 Close；
+//   - ok=false, gap=true：订阅者太慢，下一事件已被窗口淘汰——调用方应发 resync 并重新
+//     SubscribeSince（该订阅作废，继续调用 Next 只会再报 gap）。
+func (s *Subscription) Next(ctx context.Context) (ev Event, gap bool, ok bool) {
+	b := s.bus
+	for {
+		b.mu.Lock()
+		if s.closed {
+			b.mu.Unlock()
+			return Event{}, false, false
+		}
+		if s.next < b.firstSeqLocked() {
+			b.mu.Unlock()
+			return Event{}, true, false
+		}
+		if s.next <= b.head {
+			ev := b.atLocked(s.next)
+			s.next++
+			b.mu.Unlock()
+			return ev, false, true
+		}
+		wake := b.wake
+		b.mu.Unlock()
+		// 解锁之后再等：发布方 close(wake) 即唤醒；close 前后发生的发布也不会漏（醒来重判窗口）。
+		select {
+		case <-wake:
+		case <-s.done:
+			return Event{}, false, false
+		case <-ctx.Done():
+			return Event{}, false, false
+		}
+	}
+}
+
+// Close 退订（幂等）：唤醒阻塞的 Next，此后不再收到事件。
+func (s *Subscription) Close() {
+	s.bus.mu.Lock()
+	defer s.bus.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.closed = true
+	close(s.done)
+}
+
+// rearm 把游标拨到当前 head（跳过错过的部分），只给旧 API 的泵在 gap 后自愈用。
+func (s *Subscription) rearm() {
+	s.bus.mu.Lock()
+	s.next = s.bus.head + 1
+	s.bus.mu.Unlock()
+}
+
+// legacySub 是旧 API 订阅的状态：一个游标订阅 + 一台泵 + 外部可见的缓冲通道。
+type legacySub struct {
+	sub  *Subscription
+	ch   chan Event
+	done chan struct{} // 泵退出时 close
+}
+
+// Subscribe 订阅「现在起」的事件，返回 buffered 通道；用 Unsubscribe 退订。
+//
+// 旧签名保留给进程内 watcher（如 http_terminal_instance 的 thread.deleted 观察）。
+// 没有终态事件特殊照顾：泵从游标订阅取事件灌进 1024 缓冲通道，满即丢（发布方不受影响）。
+// 通道不 close：订阅方可能仍在读，close 会 send on closed panic。
+func (b *EventBus) Subscribe() <-chan Event {
+	sub, _ := b.SubscribeSince(b.Head())
+	l := &legacySub{sub: sub, ch: make(chan Event, subscriberBuffer), done: make(chan struct{})}
+	b.mu.Lock()
+	b.legacy[l.ch] = l
+	b.mu.Unlock()
+	go l.pump()
+	return l.ch
+}
+
+// pump 把游标订阅的事件搬进通道：只做非阻塞投递，通道满即丢。
+// 极端落后（真被窗口淘汰）时从当前 head 重新对表，别让 watcher 静默死掉。
+func (l *legacySub) pump() {
+	defer close(l.done)
+	for {
+		ev, gap, ok := l.sub.Next(context.Background())
+		if !ok {
+			if !gap {
+				return // Unsubscribe 已 Close
+			}
+			l.sub.rearm()
+			continue
+		}
+		select {
+		case l.ch <- ev:
+		default:
+		}
+	}
+}
+
+// Unsubscribe 退订：摘除订阅并停掉它的泵，只允许调用方自己停止接收，通道不 close。
+// 返回后既不会再向该通道发送，也不留 goroutine。
 func (b *EventBus) Unsubscribe(ch <-chan Event) {
 	b.mu.Lock()
-	var s *subscriber
-	for c, cand := range b.subs {
+	var l *legacySub
+	for c, cand := range b.legacy {
 		if (<-chan Event)(c) == ch {
-			s = cand
-			delete(b.subs, c)
+			l = cand
+			delete(b.legacy, c)
+			break
 		}
 	}
 	b.mu.Unlock()
-	if s != nil {
-		s.close()
+	if l == nil {
+		return
 	}
+	l.sub.Close()
+	<-l.done
 }

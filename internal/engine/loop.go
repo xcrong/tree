@@ -66,8 +66,8 @@ type Engine struct {
 	branchSeq atomic.Int64
 
 	// persisted 是各Thread已落盘到 thread.jsonl 的消息条数（新布局消息流只追加）：
-	// save 时只追加内存中超出该计数的尾部，计数随成功追加推进；
-	// 压实路径（如重写消息流）后内存可短于计数，下次 save 走显式压实对齐。
+	// save 时只追加内存中超出该计数的尾部，计数随成功追加推进；消息流不重写（压缩也只追加压缩块），
+	// 所以计数只增不减、内存恒不短于计数。
 	// 由 e.mu 保护；LoadThreads 按载入条数初始化。
 	persisted map[string]int
 
@@ -186,12 +186,13 @@ func (e *Engine) appendMessageLocked(h convHandle, m domain.Message) bool {
 	return true
 }
 
-// setArchivedLocked 置Thread archived/pending 并落盘（ArchiveThread/SubThread 共用），回是否真变了。
+// setArchivedLocked 置Thread archived/pending 并落盘（ArchiveThread/SubThread 共用），
+// 回 (是否真变了, 变更前 rev, 变更后 rev)；rev 先 bump 再落盘，调用方随后发 thread.archived。
 // 归档 Thread 时顺手清空 WakeQueue：防取消归档后旧回调复活出其不意起 turn（归档语义为封存）。
-func (e *Engine) setArchivedLocked(id string, want domain.Status) bool {
+func (e *Engine) setArchivedLocked(id string, want domain.Status) (bool, uint64, uint64) {
 	h, ok := e.convLocked(id)
 	if !ok || *h.status == want {
-		return false
+		return false, 0, 0
 	}
 	*h.status = want
 	if want == domain.StatusArchived && !h.isSub {
@@ -207,8 +208,9 @@ func (e *Engine) setArchivedLocked(id string, want domain.Status) bool {
 			}
 		}
 	}
+	base, rev := e.bumpRevLocked(id)
 	h.save()
-	return true
+	return true, base, rev
 }
 
 // deleteConvsLocked 从各内存表摘除Thread（调用方须持有 e.mu）；落盘目录由 deleteDirsLocked 另删。
@@ -318,8 +320,9 @@ func (e *Engine) CreateThreadWithProviderEffort(_ context.Context, title string,
 		ThinkingEffort: providers.NormalizeEffort(thinkingEffort),
 	}
 	e.threads[t.ID] = t
+	base, rev := e.bumpRevLocked(t.ID)
 	e.saveThreadLocked(t)
-	e.bus.Publish(events.Event{Type: events.EventThreadCreated, ThreadID: t.ID, Payload: title})
+	e.bus.Publish(events.Event{Type: events.EventThreadCreated, ThreadID: t.ID, Payload: title, Rev: rev, BaseRev: base})
 	return *t
 }
 
@@ -478,10 +481,16 @@ func (e *Engine) ArchiveThread(threadID string, archived bool) error {
 		e.cancelDFS(threadID)
 	}
 	branchID := t.BranchID
-	changed := make([]string, 0, len(ids))
+	// 归档是每个被翻状态的 Thread 的持久变更：逐条 bump 版本（setArchivedLocked 已先 bump 后落盘）。
+	type archivedChange struct {
+		id   string
+		base uint64
+		rev  uint64
+	}
+	changed := make([]archivedChange, 0, len(ids))
 	for _, id := range ids {
-		if e.setArchivedLocked(id, want) {
-			changed = append(changed, id)
+		if ok, base, rev := e.setArchivedLocked(id, want); ok {
+			changed = append(changed, archivedChange{id: id, base: base, rev: rev})
 		}
 	}
 	// cancel 异步放行：杀组含 taskkill 等子进程等待，不同步持 e.mu 阻塞（watcher 收尾也要抢此锁丢弃）。
@@ -496,12 +505,12 @@ func (e *Engine) ArchiveThread(threadID string, archived bool) error {
 	if len(changed) == 0 {
 		return nil
 	}
-	for _, id := range changed {
+	for _, c := range changed {
 		parentID := ""
-		if id != threadID {
+		if c.id != threadID {
 			parentID = threadID
 		}
-		e.bus.Publish(events.Event{Type: events.EventThreadArchived, ThreadID: id, ParentThreadID: parentID, BranchID: branchID, Payload: archived})
+		e.bus.Publish(events.Event{Type: events.EventThreadArchived, ThreadID: c.id, ParentThreadID: parentID, BranchID: branchID, Payload: archived, Rev: c.rev, BaseRev: c.base})
 	}
 	return nil
 }
@@ -525,8 +534,8 @@ func (e *Engine) ArchiveSubThread(subID string, archived bool) error {
 	if archived {
 		e.cancelDFS(subID)
 	}
-	e.setArchivedLocked(subID, want)
-	e.bus.Publish(events.Event{Type: events.EventThreadArchived, ThreadID: subID, BranchID: s.BranchID, Payload: archived})
+	_, base, rev := e.setArchivedLocked(subID, want)
+	e.bus.Publish(events.Event{Type: events.EventThreadArchived, ThreadID: subID, BranchID: s.BranchID, Payload: archived, Rev: rev, BaseRev: base})
 	return nil
 }
 
@@ -820,25 +829,33 @@ func (e *Engine) cancelDFS(id string) {
 	dfs(id)
 }
 
-func (e *Engine) setStatus(id string, s domain.Status) {
+// setStatus 置状态并推进该 Thread 的版本（版本随同一次 meta 落盘），返回 (变更前, 变更后) 供事件带出。
+// 为什么不先 setStatus 再单独 bump+save：状态一旦可被外部观察到（轮询 GetThread），
+// 再多写一次 meta 就会把「终态之后还在写盘」的窗口拉长（测试 TempDir 清理、备份脚本都能撞上）。
+// 归档封存（只有 Archive 能解封）时不动状态也不动版本，返回 (0,0)。
+func (e *Engine) setStatus(id string, s domain.Status) (base, rev uint64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if t, ok := e.threads[id]; ok {
 		// 归档封存：只有 Archive 方法能解封，runLoop 成功/失败/取消尾态不得覆盖。
 		if t.Status == domain.StatusArchived && s != domain.StatusArchived {
-			return
+			return 0, 0
 		}
 		t.Status = s
+		base, rev = e.bumpRevLocked(id)
 		e.saveThreadLocked(t)
-		return
+		return base, rev
 	}
 	if sub, ok := e.subThreads[id]; ok {
 		if sub.Status == domain.StatusArchived && s != domain.StatusArchived {
-			return
+			return 0, 0
 		}
 		sub.Status = s
+		base, rev = e.bumpRevLocked(id)
 		e.saveSubThreadLocked(sub)
+		return base, rev
 	}
+	return 0, 0
 }
 
 // addUsage 累计用量进 Thread/SubThread 元数据并落盘（多轮 tool 迭代累加）。

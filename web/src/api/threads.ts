@@ -1,44 +1,45 @@
 import type { Branch, Thread } from "../types";
-import { listBranchThreads } from "../api/client";
+import { listBranchThreadsSnapshot } from "../api/client";
 
-// 同 id 合并：已存在用新快照替换，不存在才追加。
+// 快照 rev 守卫（唯一口径）：新快照的 rev 不小于本地 rev 才允许覆盖。
+// 首次加载本地无 rev、或老后端不带 rev（fresh.rev 缺失）时一律放行，
+// 因此无 rev 环境下行为与改动前一致（每次事件都回退全量，但不丢更新）。
+export function acceptSnapshot(local: Thread | undefined, fresh: Thread): boolean {
+  if (typeof fresh.rev !== "number") return true;
+  const cur = local?.rev;
+  if (typeof cur !== "number") return true;
+  return fresh.rev >= cur;
+}
+
+// tool_finished 增量载荷能否直接贴到本地消息尾部（patch 判定的第二道条件，第一道是事件 rev）。
+// 仅 rev 对得上不够：消息流里有进得了盘、但不进事件流的追加（跑中 steer 的批次外补落
+// flushPendingSteer、续跑迭代里的上一轮 assistant），它们不推进任何事件的 baseRev；
+// 反向地，工具执行期间落过全量快照会把同一条 assistant 先带进本地。
+// 两种都会把补丁贴错位置，所以要求「载荷恰好是本地之后的尾部」：
+//   本地条数 + 载荷条数 == total（服务端落盘后总条数）。
+// 非驻留（localCount 为 undefined，只有摘要、无 messages）不贴消息，不受这条约束。
+export function canApplyToolPatch(localCount: number | undefined, incoming: number, total: number | undefined): boolean {
+  if (localCount === undefined) return true;
+  if (typeof total !== "number") return false;
+  return localCount + incoming === total;
+}
+
+// 同 id 合并：已存在用新快照替换（受 rev 守卫约束，过旧快照被拦下），不存在才追加。
 // 新建 Thread 竞态下 SSE 先到与 POST 后到可能各追加一次，裸追加会同 id 进两条（见 threads.test.ts）。
 export function upsertThread(list: Thread[], t: Thread): Thread[] {
-  return list.some((x) => x.id === t.id) ? list.map((x) => (x.id === t.id ? t : x)) : [...list, t];
+  const cur = list.find((x) => x.id === t.id);
+  if (!cur) return [...list, t];
+  if (!acceptSnapshot(cur, t)) return list;
+  return list.map((x) => (x.id === t.id ? t : x));
 }
 
-// replaceThread 已存在则整快照替换，不存在则丢弃（返回原引用以便 React 跳过重渲）。
+// replaceThread 已存在则整快照替换（同样受 rev 守卫），不存在则丢弃（返回原引用以便 React 跳过重渲）。
 // 与 upsertThread 的区别：补拉/切换类回写只认已在列表中的 Thread，幽灵 id 不入列。
 export function replaceThread(list: Thread[], t: Thread): Thread[] {
-  return list.some((x) => x.id === t.id) ? list.map((x) => (x.id === t.id ? t : x)) : list;
-}
-
-// 重连对账合并：fresh 是后端真值摘要（仅来自本轮已核对的 Branch），gone 是确认已删的 Thread 集。
-// 本地驻留（messages!==undefined）的保留本地全量消息与草稿，只把真值摘要字段盖上来（滚动位置与
-// 输入草稿都不动）；非驻留直接吃真值摘要（历史待选中时再拉）。
-// gone 集内的本地条目丢弃；未参与本轮对账的（摘要拉取失败/未展开的 Branch）原样保留。
-export function reconcileThreads(
-  cur: Thread[],
-  fresh: Thread[],
-  gone: ReadonlySet<string>,
-): Thread[] {
-  const curById = new Map(cur.map((t) => [t.id, t]));
-  const placed = new Set<string>();
-  const out: Thread[] = [];
-  for (const t of fresh) {
-    placed.add(t.id);
-    const local = curById.get(t.id);
-    out.push(
-      local && local.messages !== undefined
-        ? { ...t, messages: local.messages, ...(local.draft !== undefined ? { draft: local.draft } : {}) }
-        : t,
-    );
-  }
-  for (const t of cur) {
-    if (placed.has(t.id) || gone.has(t.id)) continue;
-    out.push(t);
-  }
-  return out;
+  const cur = list.find((x) => x.id === t.id);
+  if (!cur) return list;
+  if (!acceptSnapshot(cur, t)) return list;
+  return list.map((x) => (x.id === t.id ? t : x));
 }
 
 // 剥离全量为摘要态：删 messages（变 undefined 以区分空 Thread []）与 draft（防过期草稿复活）。
@@ -61,12 +62,29 @@ export function applyResidentLimit(list: Thread[], keepIds: ReadonlySet<string> 
   return changed ? next : list;
 }
 
-// Branch 下加载：走摘要列表接口（主+子摘要，无 messages），长期只存摘要；
-// 函数名沿用以减少 App 改动面，语义已变（只拉摘要，不再 fan-out 全量）。
+// Branch 摘要快照落地：该 Branch 的旧条目录以本次拉取为真值（服务端已删的靠它排除），
+// 但本地 rev 更新的条目保留——拉取在途时 SSE 可能已把该 Thread 推到新版本。
+export function landBranchSummaries(prev: Thread[], branchId: string, summaries: Thread[]): Thread[] {
+  const localById = new Map(prev.filter((t) => t.branchId === branchId).map((t) => [t.id, t]));
+  const merged = summaries.map((s) => {
+    const cur = localById.get(s.id);
+    return cur && !acceptSnapshot(cur, s) ? cur : s;
+  });
+  return [...prev.filter((t) => t.branchId !== branchId), ...merged];
+}
+
+// Branch 下加载：走摘要列表接口（主+子摘要，无 messages），长期只存摘要。
 // 空 Branch短路省一发请求；失败向上抛由调用方处理（启动走离线空态、展开走静默）。
-export async function loadBranchFullThreads(branch: Branch | undefined): Promise<Thread[]> {
-  if (!branch || branch.threadIds.length === 0) return [];
-  return listBranchThreads(branch.id);
+// cursor 是该快照的事件游标（启动链用它定 SSE 起点，无头时为空串）。
+export interface BranchThreadsSnapshot {
+  threads: Thread[];
+  cursor: string;
+}
+
+export async function loadBranchThreads(branch: Branch | undefined): Promise<BranchThreadsSnapshot> {
+  if (!branch || branch.threadIds.length === 0) return { threads: [], cursor: "" };
+  const snap = await listBranchThreadsSnapshot(branch.id);
+  return { threads: snap.data, cursor: snap.cursor };
 }
 
 // 归档分区：按 status 分组保持原序。活跃面恒吃 active 份、归档分区吃 archived 份，

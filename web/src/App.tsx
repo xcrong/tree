@@ -24,7 +24,7 @@ import {
   toErrorMessage,
   type PromptBlock,
 } from "./api/client";
-import { applyResidentLimit, collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDelete, partitionArchived, replaceThread, stripThread, upsertThread } from "./api/threads";
+import { applyResidentLimit, collectSubtreeIds, displayOrder, landBranchSummaries, loadBranchThreads, neighborAfterDelete, partitionArchived, replaceThread, stripThread, upsertThread } from "./api/threads";
 import { removeThreadSubtree } from "./utils/threadDelete";
 import { log } from "./log";
 import ToastHost from "./components/Toast";
@@ -148,6 +148,9 @@ export default function App() {
     if (selectedRef.current) keep.add(selectedRef.current);
     return keep;
   }, []);
+  // 事件订阅起点（启动快照的 X-Event-Cursor）：undefined=启动快照还没回来，此时不建 SSE。
+  // 只在启动链里写一次，之后不变（自动重连靠浏览器回带 Last-Event-ID）。
+  const [eventCursor, setEventCursor] = useState<string | undefined>(undefined);
   const [online, setOnline] = useState(false);
   const [sending, setSending] = useState(false);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
@@ -195,11 +198,13 @@ export default function App() {
     setTabsByThread((prev) => withoutThreadTabs(prev, drop));
   }, []);
 
-  // 流式增量 + SSE 订阅收敛到 useLiveFeed（rAF 节流聚合 delta，终态清增量并拉全量兜底）。
+  // 流式增量 + SSE 订阅收敛到 useLiveFeed（rAF 节流聚合 delta，rev 守卫落地快照，seq 游标续传）。
   // branch.deleted 跨端同步由 useLiveFeed 摘 Branch + 摘其下 Thread（各 Thread thread.deleted 先行）。
-  // loadedRef 交给它：SSE 断线重连后要按“已展开 Branch”做一次全量对账（见 useLiveFeed 的 resyncOnce）。
+  // loadedRef 交给它：收到 resync 帧/检测到 seq 缺号后按「已展开 Branch」重拉可见快照（resyncOnce）。
+  // sinceCursor 为启动快照游标：未就绪时 hook 不订阅，保证「先取快照再订阅」。
   const { liveMap, setLiveMap } = useLiveFeed({
     online,
+    sinceCursor: eventCursor,
     threads,
     setThreads,
     setSelectedThreadId,
@@ -295,6 +300,7 @@ export default function App() {
     setSelectedThreadId,
     setHasUpdate,
     loadedRef,
+    setEventCursor,
   });
 
   // ready 镜像（写给 useAppPersistence 的启动中守卫）：effect 声明在 persistence 之后，
@@ -429,17 +435,17 @@ export default function App() {
     setOpenBranchIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
     if (loadedRef.current.has(id)) return;
     const target = branches.find((b) => b.id === id);
-    // loadBranchFullThreads 已改走摘要接口，返回 [] 即该 Branch暂无 Thread；拉取失败回滚展开态以便重试。
+    // loadBranchThreads 走摘要接口，返回空即该 Branch暂无 Thread；拉取失败回滚展开态以便重试。
     let summaries: Thread[];
     try {
-      summaries = await loadBranchFullThreads(target);
+      summaries = (await loadBranchThreads(target)).threads;
     } catch (e) {
       log.warn("app.expand_branch_failed", `展开 Branch 拉摘要失败 branch=${id}`, e);
       setOpenBranchIds((prev) => prev.filter((x) => x !== id));
       return;
     }
     loadedRef.current.add(id);
-    setThreads((prev) => [...prev.filter((t) => t.branchId !== id), ...summaries]);
+    setThreads((prev) => landBranchSummaries(prev, id, summaries));
   }, [branches, openBranchIds]);
 
   // 新建 Branch 成功落点（原生框与手动回落共用）：追加进列表、展开、标记已加载。

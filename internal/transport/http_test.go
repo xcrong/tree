@@ -811,6 +811,7 @@ func TestHTTPEventsSSE(t *testing.T) {
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	dead := time.After(5 * time.Second)
+	resync := false // 首帧 resync（连接未带游标）不是业务事件：跳过它的 data 行
 	for {
 		type res struct {
 			line string
@@ -829,8 +830,16 @@ func TestHTTPEventsSSE(t *testing.T) {
 			if !r.ok {
 				t.Fatalf("SSE 断流: %v", sc.Err())
 			}
+			if strings.HasPrefix(r.line, "event: ") {
+				resync = strings.TrimSpace(strings.TrimPrefix(r.line, "event: ")) == "resync"
+				continue
+			}
 			if !strings.HasPrefix(r.line, "data: ") {
-				continue // : connected / : ping 跳过
+				continue // : connected / : ping / id: 跳过
+			}
+			if resync {
+				resync = false
+				continue
 			}
 			var ev map[string]any
 			if err := json.Unmarshal([]byte(strings.TrimPrefix(r.line, "data: ")), &ev); err != nil {
@@ -841,6 +850,9 @@ func TestHTTPEventsSSE(t *testing.T) {
 			}
 			if _, ok := ev["at"].(string); !ok {
 				t.Fatalf("事件缺 at: %v", ev)
+			}
+			if ev["v"] != float64(1) || ev["epoch"] != bus.Epoch() {
+				t.Fatalf("事件信封不对: %v", ev)
 			}
 			return
 		case <-dead:
