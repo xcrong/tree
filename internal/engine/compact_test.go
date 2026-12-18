@@ -155,10 +155,11 @@ func TestT1SingleTurnGiantWindowSplit(t *testing.T) {
 	if tail := estimateThreadMsgs(snap[split:]); tail > 60000 {
 		t.Fatalf("T1 尾部估算 %d 超过预算 60000（切点 %d）", tail, split)
 	}
-	// 用该切点真正落盘：窗口首条应为 compact 头块，其后一条不得为 tool。
+	// 用该切点真正落盘：保留尾部首条不得为 tool，模型窗口首条为 compact 头块（块本体追加在流尾）。
 	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "T1事故复现", []domain.Workspace{{Path: t.TempDir()}})
-	head := domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "compact", Text: "summary"}}}
+	head := domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "compact", Text: "summary",
+		Compact: &domain.CompactInfo{Mode: "auto"}}}}
 	e.mu.Lock()
 	thr := e.threads[th.ID]
 	thr.Messages = append([]domain.Message(nil), snap...)
@@ -168,12 +169,12 @@ func TestT1SingleTurnGiantWindowSplit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("T1 applyCompactLocked 应成功: %v", err)
 	}
-	win := contextWindowStart(got)
-	if win >= len(got) || !isCompactOnly(got[win]) {
-		t.Fatalf("T1 窗口首条应为 compact 头块，win=%d", win)
+	if win := windowStart(got); win != split || got[win].Role == "tool" {
+		t.Fatalf("T1 窗口起点应为切点 %d 且不得为 tool，win=%d", split, win)
 	}
-	if win+1 >= len(got) || got[win+1].Role == "tool" {
-		t.Fatalf("T1 窗口头块后一条不得为 tool，win=%d", win)
+	model := modelMsgs(got)
+	if len(model) < 2 || !isCompactOnly(model[0]) || model[1].Blocks[0].Kind == "toolresult" {
+		t.Fatalf("T1 模型窗口首条应为 compact 头块、次条不得为 toolresult")
 	}
 }
 
@@ -258,11 +259,12 @@ func TestT3RenderCompactTranscriptBudget(t *testing.T) {
 	}
 }
 
-// 切分算法失效时宁可不落盘：非批次边界切点被 applyCompactLocked 拒绝；合法切点正常插入头块。
+// 切分算法失效时宁可不落盘：非批次边界切点被 applyCompactLocked 拒绝；合法切点正常追加压缩块。
 func TestApplyCompactRejectsNonTurnInsert(t *testing.T) {
 	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "切点校验", []domain.Workspace{{Path: t.TempDir()}})
-	head := domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "compact", Text: "summary"}}}
+	head := domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "compact", Text: "summary",
+		Compact: &domain.CompactInfo{Mode: "auto"}}}}
 	snap := []domain.Message{
 		{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "q"}}},
 		{Role: "assistant", Blocks: []domain.Block{{Kind: "toolcall", ToolID: "c1", Name: "read"}}},
@@ -293,20 +295,20 @@ func TestApplyCompactRejectsNonTurnInsert(t *testing.T) {
 		e.mu.Unlock()
 	}
 
-	// 正向对照 1：insert=1（assistant toolcall，call/result 同在尾部）是合法批次边界，正常插入头块。
+	// 正向对照 1：keptFrom=1（assistant toolcall，call/result 同在尾部）是合法批次边界，正常追加压缩块。
 	e.mu.Lock()
 	thr.Messages = append([]domain.Message(nil), snap...)
 	_, _, err := e.applyCompactLocked(th.ID, snap, 1, head)
 	got1 := append([]domain.Message(nil), thr.Messages...)
 	e.mu.Unlock()
 	if err != nil {
-		t.Fatalf("合法切点 1 应成功: %v", err)
+		t.Fatalf("合法保留起点 1 应成功: %v", err)
 	}
-	if len(got1) != len(snap)+1 || !isCompactOnly(got1[1]) || got1[2].Role != "assistant" {
-		t.Fatalf("insert=1 头块应插在下标 1 且其后为 assistant toolcall，实际 %+v", got1)
+	if len(got1) != len(snap)+1 || !isCompactOnly(got1[len(snap)]) || windowStart(got1) != 1 {
+		t.Fatalf("keptFrom=1 压缩块应追加在流尾（下标 %d）且窗口起点为 1，实际 %+v", len(snap), got1)
 	}
 
-	// 正向对照 2：合法切点（最后一个 user，批次全在前缀）正常插入头块并收缩窗口。
+	// 正向对照 2：合法切点（最后一个 user，批次全在前缀）正常追加压缩块并收缩窗口。
 	e.mu.Lock()
 	thr.Messages = append([]domain.Message(nil), snap...)
 	before, after, err := e.applyCompactLocked(th.ID, snap, 4, head)
@@ -318,7 +320,125 @@ func TestApplyCompactRejectsNonTurnInsert(t *testing.T) {
 	if before != len(snap) || after != 3 {
 		t.Fatalf("窗口条数应为 %d→3，实际 %d→%d", len(snap), before, after)
 	}
-	if len(got) != len(snap)+1 || !isCompactOnly(got[4]) {
-		t.Fatalf("头块应插在切点前（下标 4），实际 %+v", got)
+	if len(got) != len(snap)+1 || !isCompactOnly(got[len(snap)]) || windowStart(got) != 4 {
+		t.Fatalf("压缩块应追加在流尾（下标 %d）且窗口起点为 4，实际 %+v", len(snap), got)
+	}
+}
+
+// 块的位置原则：流水是线性的、有隐含时间的。压缩块必须留在它发生的位置（当时流尾），
+// 不得插进历史、不得被后来的压缩挤走；后续新消息接在它后面。
+// 模型窗口仍按「摘要 → 保留尾部 → 后续消息」拼（摘要在它所总结的历史之前），展示流顺序不动。
+func TestCompactBlockStaysAtOccurrencePosition(t *testing.T) {
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
+	th := e.CreateThread(context.Background(), "压缩块留原位", []domain.Workspace{{Path: t.TempDir()}})
+	snap := []domain.Message{
+		{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "q1"}}},
+		{Role: "assistant", Blocks: []domain.Block{{Kind: "text", Text: "a1"}}},
+		{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "q2"}}},
+		{Role: "assistant", Blocks: []domain.Block{{Kind: "text", Text: "a2"}}},
+	}
+	head := domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "compact", Text: "summary",
+		Compact: &domain.CompactInfo{Mode: "auto", At: "2026-12-18T02:50:09Z"}}}}
+	e.mu.Lock()
+	thr := e.threads[th.ID]
+	thr.Messages = append([]domain.Message(nil), snap...)
+	// keptFrom=2 只决定模型窗口起点（保留尾部从 q2 起），压缩块本体追加到当时流尾。
+	before, after, err := e.applyCompactLocked(th.ID, snap, 2, head)
+	got := append([]domain.Message(nil), thr.Messages...)
+	e.mu.Unlock()
+	if err != nil {
+		t.Fatalf("applyCompactLocked 应成功: %v", err)
+	}
+	// 1) 压缩块就在发生处：当时流尾（下标 len(snap)），前面的消息一条不动、顺序不变。
+	if len(got) != len(snap)+1 {
+		t.Fatalf("流应只多一条压缩块（%d），实际 %d", len(snap)+1, len(got))
+	}
+	for i := range snap {
+		if got[i].Blocks[0].Text != snap[i].Blocks[0].Text {
+			t.Fatalf("下标 %d 的历史消息被改动：%q → %q", i, snap[i].Blocks[0].Text, got[i].Blocks[0].Text)
+		}
+	}
+	if !isCompactOnly(got[len(snap)]) || got[len(snap)].Blocks[0].Text != "summary" {
+		t.Fatalf("压缩块应落在发生处（下标 %d），实际 %+v", len(snap), got[len(snap)])
+	}
+	// 2) 窗口口径与元数据：窗口从 keptFrom 起，before/after 按窗口算。
+	if windowStart(got) != 2 {
+		t.Fatalf("窗口起点应为 keptFrom=2，实际 %d", windowStart(got))
+	}
+	if before != len(snap) || after != 3 {
+		t.Fatalf("窗口条数应为 %d→3，实际 %d→%d", len(snap), before, after)
+	}
+	if ci := got[len(snap)].Blocks[0].Compact; ci == nil || ci.KeptFrom != 2 {
+		t.Fatalf("压缩块应记下 KeptFrom=2，实际 %+v", ci)
+	}
+	// 3) 模型请求顺序：摘要在保留尾部之前（展示流里块在尾部之后，拼请求时提前）。
+	model := modelMsgs(got)
+	want := []string{"compact", "text", "text"}
+	if len(model) != len(want) {
+		t.Fatalf("模型窗口应 %d 条（头块+保留尾部），实际 %d", len(want), len(model))
+	}
+	for i, w := range want {
+		if model[i].Blocks[0].Kind != w {
+			t.Fatalf("模型窗口第 %d 条应为 %s，实际 %s", i, w, model[i].Blocks[0].Kind)
+		}
+	}
+	if model[1].Blocks[0].Text != "q2" || model[2].Blocks[0].Text != "a2" {
+		t.Fatalf("模型窗口应接着 keptFrom 的保留尾部（q2/a2），实际 %q/%q", model[1].Blocks[0].Text, model[2].Blocks[0].Text)
+	}
+
+	// 4) 后续新消息接在压缩块之后；再压缩一次，旧压缩块仍在原处（不被挤走/不被覆盖）。
+	e.mu.Lock()
+	next := append(append([]domain.Message(nil), got...),
+		domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "q3"}}},
+		domain.Message{Role: "assistant", Blocks: []domain.Block{{Kind: "text", Text: "a3"}}},
+	)
+	thr.Messages = next
+	e.mu.Unlock()
+	if next[len(snap)].Blocks[0].Text != "summary" || next[len(snap)+1].Blocks[0].Text != "q3" {
+		t.Fatalf("新消息应接在压缩块之后，实际 %+v", next[len(snap):])
+	}
+
+	head2 := domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "compact", Text: "summary2",
+		Compact: &domain.CompactInfo{Mode: "auto"}}}}
+	e.mu.Lock()
+	// next 共 7 条（q1,a1,q2,a2,summary,q3,a3），keptFrom=5 保留尾部 q3/a3。
+	before2, after2, err := e.applyCompactLocked(th.ID, next, 5, head2)
+	got2 := append([]domain.Message(nil), thr.Messages...)
+	e.mu.Unlock()
+	if err != nil {
+		t.Fatalf("第二次 applyCompactLocked 应成功: %v", err)
+	}
+	if got2[len(snap)].Blocks[0].Text != "summary" {
+		t.Fatalf("二次压缩不得动上一次的压缩块，实际 %+v", got2[len(snap)])
+	}
+	if !isCompactOnly(got2[len(next)]) || got2[len(next)].Blocks[0].Text != "summary2" {
+		t.Fatalf("第二个压缩块应落在它发生的流尾（下标 %d），实际 %+v", len(next), got2[len(next)])
+	}
+	if before2 != 5 || after2 != 3 {
+		t.Fatalf("二次压缩窗口条数应为 5→3（窗口从 keptFrom=2 起算），实际 %d→%d", before2, after2)
+	}
+	// 二次压缩后模型窗口 = 新摘要 + 保留尾部（q3/a3），旧摘要已在窗口外不进请求。
+	model2 := modelMsgs(got2)
+	if len(model2) != 3 || model2[0].Blocks[0].Text != "summary2" {
+		t.Fatalf("模型窗口应 3 条且首条为新摘要，实际 %d 条", len(model2))
+	}
+	if model2[1].Blocks[0].Text != "q3" || model2[2].Blocks[0].Text != "a3" {
+		t.Fatalf("模型窗口应接着保留尾部（q3/a3），实际 %q/%q", model2[1].Blocks[0].Text, model2[2].Blocks[0].Text)
+	}
+}
+
+// 旧盘压缩块没有 KeptFrom：窗口退回“从压缩块起”的旧口径，不因新字段缺失而错切窗口。
+func TestWindowStartLegacyCompactBlock(t *testing.T) {
+	msgs := []domain.Message{
+		{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "q1"}}},
+		{Role: "user", Blocks: []domain.Block{{Kind: "compact", Text: "summary"}}},
+		{Role: "assistant", Blocks: []domain.Block{{Kind: "text", Text: "a1"}}},
+	}
+	if got := windowStart(msgs); got != 1 {
+		t.Fatalf("旧盘压缩块应退回从块起算窗口（1），实际 %d", got)
+	}
+	model := modelMsgs(msgs)
+	if len(model) != 2 || !isCompactOnly(model[0]) || model[1].Blocks[0].Text != "a1" {
+		t.Fatalf("旧盘窗口应为 [压缩块, a1]，实际 %+v", model)
 	}
 }

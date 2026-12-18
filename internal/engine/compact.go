@@ -351,26 +351,53 @@ func isCompactOnly(m domain.Message) bool {
 	return true
 }
 
-// contextWindowStart 返回模型可见窗口起点：最后一个压缩块的全局下标，无压缩块回 0。
-// 压缩只在切分点插压缩块、不删旧消息（旧消息留作展示历史），故模型窗口必须由这里切出来。
-func contextWindowStart(msgs []domain.Message) int {
+// windowStart 返回模型可见窗口起点（全局下标）：最后一个压缩块的 KeptFrom（该次压缩保留尾部的
+// 首条下标，流 append-only 故下标恒稳）；旧盘块没有 KeptFrom 时退回“从压缩块起”的旧口径；
+// 无压缩块回 0。压缩只追加压缩块、不删旧消息（旧消息留作展示历史），故模型窗口必须由这里切出来。
+func windowStart(msgs []domain.Message) int {
 	for i := len(msgs) - 1; i >= 0; i-- {
-		if isCompactOnly(msgs[i]) {
-			return i
+		if !isCompactOnly(msgs[i]) {
+			continue
 		}
+		if ci := msgs[i].Blocks[0].Compact; ci != nil && ci.KeptFrom > 0 && ci.KeptFrom <= i {
+			return ci.KeptFrom
+		}
+		return i
 	}
 	return 0
 }
 
-// applyCompactLocked 把压缩头块插到切分点并落盘：展示前缀 + 压缩头块 + 保留尾部 + 窗口内 append-only 新消息。
-// 调用方须持有 e.mu；snap 为操作前快照、insert 为切分点全局下标（前 insert 条留作展示历史，头块插在 snap[insert] 前）。
+// modelMsgs 返回模型可见窗口的消息（拼请求用）：取流尾窗口 msgs[windowStart:]，
+// 并把窗口内的压缩块按序提到最前——摘要要在它所总结的历史之前。
+// 展示流顺序不动：压缩块就留在它发生的位置（当时流尾），之后的新消息接在它后面。
+func modelMsgs(msgs []domain.Message) []domain.Message {
+	win := msgs[windowStart(msgs):]
+	heads := make([]domain.Message, 0, 1)
+	out := make([]domain.Message, 0, len(win))
+	for _, m := range win {
+		if isCompactOnly(m) {
+			heads = append(heads, m)
+			continue
+		}
+		out = append(out, m)
+	}
+	return append(heads, out...)
+}
+
+// applyCompactLocked 把压缩块追加到流尾并落盘：原流（含展示历史与保留尾部）原样 + 压缩块（发生处）
+// + 窗口内 append-only 新消息。压缩块不插进历史：块永远留在它发生的那一刻（当时流尾）。
+// 调用方须持有 e.mu；snap 为操作前快照、keptFrom 为保留尾部首条的全局下标（模型窗口起点）。
 // 返回 (before, after)：模型窗口压缩前后条数（与头块 Compact.Before/After 同口径）；
 // 失败按旧口径回值——归档 (len(snap), len(snap))、不存在 (len(snap), 0)、重写失败 (before, 0)，错误文案与旧两段逐字一致。
-func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, insert int, head domain.Message) (int, int, error) {
-	// 切点必须落在工具批次边界（legalCut，与 findCompactSplit 同一谓词）：尾部首条不得为
-	// tool/compact 头块、配对不跨侧、锚点可见。切分算法已保证，这里做最后一道硬校验，坏了宁可报错也不落盘。
-	if insert <= 0 || insert >= len(snap) || !legalCut(snap, insert) {
-		return len(snap), 0, fmt.Errorf("压缩切分点不在工具批次边界（insert=%d）", insert)
+func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, keptFrom int, head domain.Message) (int, int, error) {
+	// 压缩块元数据是模型窗口的真源（KeptFrom），缺了会把窗口错切到块自身：宁可报错也不落盘。
+	if len(head.Blocks) == 0 || head.Blocks[0].Kind != "compact" || head.Blocks[0].Compact == nil {
+		return len(snap), 0, fmt.Errorf("压缩块缺少 Compact 元数据")
+	}
+	// 保留尾部必须起于工具批次边界（legalCut，与 findCompactSplit 同一谓词）：模型窗口从它起，
+	// 首条不得为 tool/compact 头块、配对不得跨侧、锚点可见。切分算法已保证，这里做最后一道硬校验，坏了宁可报错也不落盘。
+	if keptFrom <= 0 || keptFrom >= len(snap) || !legalCut(snap, keptFrom) {
+		return len(snap), 0, fmt.Errorf("压缩保留起点不在工具批次边界（keptFrom=%d）", keptFrom)
 	}
 	h, ok := e.convLocked(threadID)
 	if !ok {
@@ -383,25 +410,22 @@ func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, inse
 		return len(snap), len(snap), fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
 	}
 	cur := *h.msgs
-	// append-only 合并：总结/快照窗口内新增的消息（steer/done）全部保留。
+	// append-only 合并：总结/快照窗口内新增的消息（steer/done）全部保留在压缩块之后。
 	var appended []domain.Message
 	if len(cur) > len(snap) {
 		appended = append([]domain.Message(nil), cur[len(snap):]...)
 	}
-	tail := append([]domain.Message(nil), snap[insert:]...)
-	next := make([]domain.Message, 0, len(snap)+len(appended)+1)
-	next = append(next, snap[:insert]...)
-	next = append(next, head)
-	next = append(next, tail...)
-	next = append(next, appended...)
-	// 窗口口径：压缩前 = 上一压缩块起（含）到流尾，压缩后 = 新头块 + 保留尾部 + 窗口内新增。
+	// 窗口口径：压缩前 = 上一保留起点起（含）到流尾，压缩后 = 保留尾部 + 新头块 + 窗口内新增。
 	// 展示前缀不计入，防“11→5 条”被历史总条数污染。
-	before := len(cur) - contextWindowStart(snap)
-	after := 1 + len(tail) + len(appended)
-	if len(head.Blocks) > 0 && head.Blocks[0].Compact != nil {
-		head.Blocks[0].Compact.Before = before
-		head.Blocks[0].Compact.After = after
-	}
+	before := len(cur) - windowStart(cur)
+	after := 1 + (len(snap) - keptFrom) + len(appended)
+	head.Blocks[0].Compact.Before = before
+	head.Blocks[0].Compact.After = after
+	head.Blocks[0].Compact.KeptFrom = keptFrom
+	next := make([]domain.Message, 0, len(snap)+len(appended)+1)
+	next = append(next, snap...)
+	next = append(next, head)
+	next = append(next, appended...)
 	*h.msgs = next
 	if err := e.rewriteMessagesLocked(threadID, next); err != nil {
 		return before, 0, err
@@ -416,8 +440,9 @@ func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, inse
 	return before, after, nil
 }
 
-// compactNow 执行一次压缩：快照→总结→切分点插块→重写落盘。
-// 切分点与总结输入都只看模型窗口（最后一个压缩块之后）；窗口外的旧消息留作展示历史不动。
+// compactNow 执行一次压缩：快照→总结→流尾追加压缩块→重写落盘。
+// 切分点只决定保留尾部（模型窗口起点），总结输入与保留尾部都只看模型窗口（windowStart 之后）；
+// 窗口外的旧消息留作展示历史不动，压缩块追加在流尾（压缩发生的那一刻）。
 // mode 为 auto（自动触发/溢出兜底）或 soft（手动摘要），写入压缩块元数据。
 // 调用方须持有 threadLock（runLoop 全程持有），e.mu 只短持快照/落盘，LLM 总结在锁外。
 // steer 在总结窗口追加的消息按 append-only 合并，不丢；wakeParent 的 done 只入 WakeQueue 不进消息流，无须合并。
@@ -437,7 +462,7 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	if archived {
 		return fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
 	}
-	win := contextWindowStart(snap)
+	win := windowStart(snap)
 	split := findCompactSplit(snap, win, keepBudget)
 	if split <= 0 {
 		return fmt.Errorf("消息过少或尾部过大，无需压缩")
@@ -495,7 +520,7 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	if err != nil {
 		return err
 	}
-	slog.Info("compact 已压缩", "thread", threadID, "mode", mode, "before", before, "split", win+split, "after", after)
+	slog.Info("compact 已压缩", "thread", threadID, "mode", mode, "before", before, "keptFrom", win+split, "after", after)
 	if mode == "soft" {
 		e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("已手动压缩（%d→%d 条），摘要已保留，可继续对话", before, after)})
 	} else {

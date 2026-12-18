@@ -18,7 +18,8 @@ export type ThreadKind = "worker" | "scout" | "reviewer";
 // 后端 Block.Kind：text | reasoning | reasoning_summary | toolcall | toolresult | dispatch | done | image
 //（dispatch=父 Thread 派发给 SubThread的首条指令，按 user 文本透传；done=子终态回父的一行完成提示，Name=SubThread ID供跳转，Text=完整结果供 provider 消费，展示层默认只显首行、展开卡显回报正文）。
 //（image=图片附件引用，Name=attID，Args=mime，Text=alt，jsonl 只存引用不存 base64）。
-// compact=压缩落盘块（Role 恒为 user，单块独占一条消息，插在压缩切分点，流里可有多个；块前消息是展示历史）：
+// compact=压缩落盘块（Role 恒为 user，单块独占一条消息，流里可有多个）：压缩发生时追加在流尾，
+// 之后的新消息接在它后面——块留在它发生的位置（展示流是线性时间流，不插进历史）。
 // summary 系（auto/soft）的 Text 为压缩摘要正文；snapshot 系 Text 为空、原文只在快照文件里；
 // 元数据走 compact 对象（mode/before/after/at/snapshotPath），历史渲染走压缩卡片，不再伪装成用户引用。
 // compact_progress=压缩中的特殊进度块（只走 SSE，不落盘/不进正式历史），Text 为压缩摘要增量；

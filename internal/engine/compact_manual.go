@@ -72,8 +72,8 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 		prov, model = e.resolveSubBinding(*sub)
 	}
 	keepBudget := compactKeepBudget(compactThreshold(e.contextTokensFor(prov, model)))
-	// 切分点与条数只在模型窗口（最后一个压缩块之后）里算，窗口外旧消息留作展示历史。
-	win := contextWindowStart(snap)
+	// 切分点与条数只在模型窗口（上一保留起点之后）里算，窗口外旧消息留作展示历史。
+	win := windowStart(snap)
 	split := findCompactSplit(snap, win, keepBudget)
 	if split <= 0 {
 		return mode, len(snap), len(snap), fmt.Errorf("消息过少或尾部过大，无需压缩")
@@ -86,9 +86,9 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 		e.mu.Lock()
 		after := 0
 		if t, ok := e.threads[threadID]; ok {
-			after = len(t.Messages) - contextWindowStart(t.Messages)
+			after = len(t.Messages) - windowStart(t.Messages)
 		} else if s, ok := e.subThreads[threadID]; ok {
-			after = len(s.Messages) - contextWindowStart(s.Messages)
+			after = len(s.Messages) - windowStart(s.Messages)
 		}
 		e.mu.Unlock()
 		return mode, len(snap) - win, after, nil
@@ -115,7 +115,7 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 	if err != nil {
 		return mode, before, after, err
 	}
-	slog.Info("手动 compact 已快照硬切", "thread", threadID, "mode", mode, "before", before, "split", split, "after", after)
+	slog.Info("手动 compact 已快照硬切", "thread", threadID, "mode", mode, "before", before, "keptFrom", win+split, "after", after)
 	e.bus.Publish(events.Event{Type: events.EventThreadCompacted, ThreadID: threadID, Payload: after})
 	return mode, before, after, nil
 }

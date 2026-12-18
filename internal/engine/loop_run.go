@@ -419,8 +419,9 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	if !exists {
 		return nil
 	}
-	// 压缩保留展示前缀：模型窗口只从最后一个压缩块起（含摘要块），无压缩块即从流首。
-	msgs = msgs[contextWindowStart(msgs):]
+	// 展示历史不进模型：窗口取上一个压缩块记下的保留起点到流尾，
+	// 窗口内的压缩块在拼请求时提到最前（摘要先于它所总结的历史）；展示流顺序不动。
+	msgs = modelMsgs(msgs)
 	// SubThread模型与 runLoop 的 prov 同源（工种默认/父兜底），不取快照 ProviderID/Model，
 	// 否则工种默认被改后会出现新 provider 配旧模型名；resolveSubBinding 回落父Thread需 e.mu，
 	// 只能在上面释放锁后调用，与 compact/context_usage 同范式。

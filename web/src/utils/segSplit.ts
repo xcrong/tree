@@ -2,8 +2,8 @@ import type { Message } from "../types";
 
 // 按 user 切段：每段 = 一条 user + 其后非 user，直到下一条 user。
 // userIdx 只定位消息内容；段 key/锚点 id 走 segKey(msgs, seg) 的内容签名，
-// 压缩在切分点插块平移其后下标后仍互相对齐（见 utils/streamKeys）。
-// 压缩块（user 单块独占的 compact 消息）不切段：它插在压缩切分点、是历史的一部分，
+// 压缩在流尾追加压缩块不移动已有消息下标，前后仍互相对齐（见 utils/streamKeys）。
+// 压缩块（user 单块独占的 compact 消息）不切段：它是流里按时间发生的普通一员，
 // 由段内 plan 按序收成压缩卡片；切段只认真正的用户发言。
 function isCompactOnly(m: Message): boolean {
   const bs = m.Blocks ?? [];

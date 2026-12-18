@@ -17,6 +17,7 @@
 - 跑中消息用 steer 追加（下一迭代边界消费），硬停才用 Interrupt；SubThread 终态回调走父 Thread 的 WakeQueue 持久化队列（落盘 meta，父 turn 收尾逐条 pop 各起独立 turn），不走 steer；合回/Pull/Revert 一律显式。
 - `internal/engine|domain|tools|providers|transport` 永不 import UI，前后端只经 `transport/http` 通信。
 - 配置/模型/思考强度不猜：只认代码与 `[defaults]`，旧键忽略，不经 `spawn` 透传模型。
+- 消息流是线性时间流：落盘的块必须留在它发生的位置（追加在当时流尾，不插进历史、不前移后移、不被后来的块挤走）。只有不落盘的临时块（如压缩进度 `compact_progress`）允许消失。位置错了就是误导，就是缺陷。
 - 没有遇到 bug 就不要写测试； 遇到 bug ， 先写测试锁定 bug。
 
 ## 3. 改代码红线
