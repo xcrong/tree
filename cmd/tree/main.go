@@ -6,7 +6,7 @@
 //	tree tray [--addr 127.0.0.1:3417] [--port 3417] [--static web/dist]
 //	tree open <path> [--addr ...] [--port ...] [--name 标题]
 //
-// 裸 `tree` 等同 tray（--tray=false 等同 web），兼容旧调用。
+// 裸 `tree`（无子命令）只打印用法提示；启动模式由 web/tray 子命令显式指定。
 // internal/* 的组装只在这里发生。
 package main
 

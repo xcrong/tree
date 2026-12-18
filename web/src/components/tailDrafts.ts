@@ -3,7 +3,7 @@
 // 只有发成功、节点被删（gc）、或该 thread 草稿被丢弃时才 revoke。
 import { log } from "../log";
 import type { PromptQuote } from "../api/client";
-import { saveThreadDraft } from "../api/client";
+import { ApiError, saveThreadDraft } from "../api/client";
 import { codeBlockToMarkdown } from "./pasteFence";
 import { QUOTE_NODE, quoteAttrsToPrompt, quoteNodeAttrs, quotePromptText, sanitizeQuoteAttrs } from "./quoteBlock";
 // 上传回调在切走后回来时改不到编辑器节点，走 patch() 补写该 thread 的草稿 JSON。
@@ -159,8 +159,8 @@ export function hasBlocks(doc: Doc): boolean {
 }
 
 // 草稿规整：只保留本版编辑器认得的五个行内 marks（bold/italic/strike/code/link）。
-// 为什么过滤而不是剥离：旧盘草稿无 marks 须原样通过，新盘/未来版本可能带本版 schema
-// 不认的 mark 或结构非法的 mark 条目，整档装回会因未知 mark 失败，故未知/非法条目丢弃、
+// 为什么过滤而不是剥离：无 marks 的合法节点须原样通过，但带本版 schema 不认的 mark
+// 或结构非法的 mark 条目时，整档装回会因未知 mark 失败，故未知/非法条目丢弃、
 // 合法 mark 保留；link 缺合法 href 时一并丢弃（无目标的链接装回只会变成坏链）。不改原节点。
 const VALID_MARKS = new Set(["bold", "italic", "strike", "code", "link"]);
 
@@ -396,12 +396,10 @@ export function createSequencedSaver<T>(fn: (arg: T) => Promise<unknown>): (arg:
   };
 }
 
-// 线程已删（ApiError.status===404 或旧文案兜底 “不存在”/“-> 404”）：内存草稿一并作废，免得反复 PUT 同一个已删 id。
+// 线程已删（ApiError.status===404）：内存草稿一并作废，免得反复 PUT 同一个已删 id。
 // 网络抖动为 “后端不可达：…”/5xx，绝不命中，防放大成误删。
 export function isThreadGoneError(err: unknown): boolean {
-  if (err instanceof Error && (err as { status?: unknown }).status === 404) return true;
-  const msg = err instanceof Error ? err.message : String(err ?? "");
-  return /\b404\b/.test(msg) || msg.includes("不存在");
+  return err instanceof ApiError && err.status === 404;
 }
 
 // 单例：草稿要跨 BlockStream 重挂载存活（切到空态再回来仍接得上）。

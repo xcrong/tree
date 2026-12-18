@@ -6,7 +6,7 @@ export interface EventCursor {
   seq: number;
 }
 
-// 非法/空串（老后端无游标）返回 null，调用方按「不续传」处理。
+// 非法/空串（快照未给可续传游标，属契约违背）返回 null，调用方按「不续传」处理。
 export function parseCursor(raw: string | null | undefined): EventCursor | null {
   if (typeof raw !== "string") return null;
   const s = raw.trim();

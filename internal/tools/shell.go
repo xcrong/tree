@@ -16,7 +16,7 @@ import (
 // shell 执行：超时/截断（从 exec.go 拆出，文件工具与 shell 执行分家）。
 // 对齐 pi：工具跑在启动用户 OS 权限上，不做路径沙箱，exec 全放行，以 OS 权限为准。
 //
-// cmd 支持 string | string[]：string 单条直跑（兼容旧调用）；string[] 在同一 cwd 下
+// cmd 支持 string | string[]（schema 本就如此声明）：string 单条直跑；string[] 在同一 cwd 下
 // 挨个起独立 sh 串行跑，每条独立进程组 + 独立超时 + 可中断。数组元素是独立进程，
 // cd 不在元素间继承（用 cwd 参数定目录）；正常非零退出继续往下跑并记 [exit N]，
 // 超时/中断则熔断后面并返回已产出。exec 内不养 daemon：每条跑完顺手杀整组残留

@@ -515,19 +515,3 @@ func TestCompactAppendsAfterInFlightMessages(t *testing.T) {
 		t.Fatalf("模型窗口应为 %v，实际 %v", want, order)
 	}
 }
-
-// 旧盘压缩块没有 KeptFrom：窗口退回“从压缩块起”的旧口径，不因新字段缺失而错切窗口。
-func TestWindowStartLegacyCompactBlock(t *testing.T) {
-	msgs := []domain.Message{
-		{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "q1"}}},
-		{Role: "user", Blocks: []domain.Block{{Kind: "compact", Text: "summary"}}},
-		{Role: "assistant", Blocks: []domain.Block{{Kind: "text", Text: "a1"}}},
-	}
-	if got := windowStart(msgs); got != 1 {
-		t.Fatalf("旧盘压缩块应退回从块起算窗口（1），实际 %d", got)
-	}
-	model := modelMsgs(msgs)
-	if len(model) != 2 || !isCompactOnly(model[0]) || model[1].Blocks[0].Text != "a1" {
-		t.Fatalf("旧盘窗口应为 [压缩块, a1]，实际 %+v", model)
-	}
-}

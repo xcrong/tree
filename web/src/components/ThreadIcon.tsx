@@ -24,8 +24,6 @@ const SHAPES: Record<Status, Shape> = {
   failed: { kind: "oak", state: "bare" },
   // 还没冒头 = 待启动
   pending: { kind: "sprout", state: "normal" },
-  // 与小树同形但不长（等审批，不该抢注意力）
-  awaiting_approval: { kind: "sapling", state: "normal" },
   // 苗 + 半透 = 中止
   cancelled: { kind: "sprout", state: "normal", opacity: 0.5 },
   // 被重启打断待续跑：与 cancelled 同形半透，启动恢复后转 running
@@ -44,7 +42,7 @@ function shapeFor(status: Status | string): Shape {
 }
 
 export interface ThreadIconProps {
-  /** Thread 状态（七态；未知值兜底 pending） */
+  /** Thread 状态（未知值兜底 pending） */
   status: Status | string;
 }
 

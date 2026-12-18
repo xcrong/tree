@@ -2,7 +2,6 @@ package events
 
 import (
 	"context"
-	"runtime"
 	"testing"
 	"time"
 )
@@ -109,8 +108,8 @@ func TestSlowSubscriberGetsGapAfterWindowEviction(t *testing.T) {
 	}
 }
 
-// Close / Unsubscribe 之后不再收到事件，且旧 API 的泵 goroutine 必须退出。
-func TestCloseAndUnsubscribeStopDelivery(t *testing.T) {
+// Close 之后不再收到事件（订阅不自己起 goroutine，Close 只唤醒阻塞中的 Next）。
+func TestCloseStopsDelivery(t *testing.T) {
 	bus := NewEventBus()
 	sub, _ := bus.SubscribeSince(bus.Head())
 	bus.Publish(Event{Type: EventTaskUpdated, ThreadID: "th_1"})
@@ -120,34 +119,18 @@ func TestCloseAndUnsubscribeStopDelivery(t *testing.T) {
 	if _, gap, ok := sub.Next(ctx); ok || gap {
 		t.Fatalf("Close 后 Next 应 ok=false，实际 ok=%v gap=%v", ok, gap)
 	}
-
-	base := runtime.NumGoroutine()
-	ch := bus.Subscribe()
-	bus.Unsubscribe(ch)
-	bus.Publish(Event{Type: EventThreadCompleted, ThreadID: "th_1"})
-	select {
-	case ev := <-ch:
-		t.Fatalf("Unsubscribe 后仍收到事件: %+v", ev)
-	default:
-	}
-	for deadline := time.Now().Add(time.Second); runtime.NumGoroutine() > base && time.Now().Before(deadline); {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if cur := runtime.NumGoroutine(); cur > base {
-		t.Fatalf("Unsubscribe 后泵 goroutine 未退出：base=%d cur=%d", base, cur)
-	}
 }
 
-// 慢订阅者不得阻塞 Publish：旧 API 的通道填满即丢，游标窗口照旧推进，正常订阅者不受影响。
+// 慢订阅者不得阻塞 Publish：游标窗口照旧推进，正常订阅者不受影响。
 // 发布方是 runLoop（completed/failed/interrupted 之后紧接 wakeParent），一次慢客户端
 // 就能把整条父唤醒链拖住——这条语义必须永远成立。
 func TestPublishDoesNotBlockOnSlowSubscriber(t *testing.T) {
 	bus := NewEventBus()
-	slow := bus.Subscribe() // 永不消费
-	defer bus.Unsubscribe(slow)
+	slow, _ := bus.SubscribeSince(bus.Head()) // 永不调用 Next：只会落后在窗口上
+	defer slow.Close()
 
 	start := time.Now()
-	for i := 0; i < subscriberBuffer*4; i++ {
+	for i := 0; i < windowCap+100; i++ {
 		bus.Publish(Event{Type: EventTaskUpdated, ThreadID: "th_fill", Payload: i})
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
@@ -161,17 +144,5 @@ func TestPublishDoesNotBlockOnSlowSubscriber(t *testing.T) {
 	ev, _ := nextCtx(t, fast)
 	if ev.Type != EventThreadCompleted || ev.ThreadID != "th_a" {
 		t.Fatalf("正常订阅者收到错误事件 %+v", ev)
-	}
-	// 旧 API 订阅者填满前也能照常收到事件（满了才丢，不阻塞）。
-	old := bus.Subscribe()
-	defer bus.Unsubscribe(old)
-	bus.Publish(Event{Type: EventThreadFailed, ThreadID: "th_b"})
-	select {
-	case ev := <-old:
-		if ev.Type != EventThreadFailed || ev.ThreadID != "th_b" {
-			t.Fatalf("旧 API 订阅者收到错误事件 %+v", ev)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("旧 API 订阅者未收到事件")
 	}
 }

@@ -1,9 +1,6 @@
 package main
 
 import (
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -40,12 +37,11 @@ func TestCompareVersion(t *testing.T) {
 	}
 }
 
-// 资产匹配：连字符/下划线/大小写不敏感、tar.gz 优先、无命中中文错。
+// 资产匹配：连字符/下划线/大小写不敏感、size=0 跳过、无命中中文错。
 func TestMatchAsset(t *testing.T) {
 	assets := []releaseAsset{
 		{Name: "tree-DARWIN-arm64", BrowserDownloadURL: "https://github.com/x", Size: 10},
-		{Name: "tree_darwin_arm64.tar.gz", BrowserDownloadURL: "https://github.com/y", Size: 9},
-		{Name: "tree-linux-amd64", BrowserDownloadURL: "https://github.com/z", Size: 8},
+		{Name: "tree_linux_amd64", BrowserDownloadURL: "https://github.com/z", Size: 8},
 		{Name: "checksums.txt", BrowserDownloadURL: "https://github.com/w", Size: 7},
 		{Name: "tree-darwin-arm64", BrowserDownloadURL: "https://github.com/e", Size: 0}, // size=0 跳过
 	}
@@ -53,17 +49,16 @@ func TestMatchAsset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("匹配失败: %v", err)
 	}
-	if got.Name != "tree_darwin_arm64.tar.gz" {
-		t.Fatalf("tar.gz 应优先，实际 %q", got.Name)
-	}
-
-	// 无 tar.gz 时裸二进制可装。
-	got, err = matchAsset(assets[:1], "darwin", "arm64")
-	if err != nil {
-		t.Fatalf("裸二进制应可装: %v", err)
-	}
 	if got.Name != "tree-DARWIN-arm64" {
 		t.Fatalf("大小写应不敏感，实际 %q", got.Name)
+	}
+
+	got, err = matchAsset(assets, "linux", "amd64")
+	if err != nil {
+		t.Fatalf("下划线应可匹配: %v", err)
+	}
+	if got.Name != "tree_linux_amd64" {
+		t.Fatalf("下划线应不敏感，实际 %q", got.Name)
 	}
 
 	// 无命中：中文错且含当前平台。
@@ -80,7 +75,7 @@ func TestMatchAsset(t *testing.T) {
 func TestParseChecksums(t *testing.T) {
 	data := []byte("# 注释行\n" +
 		"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  tree-darwin-arm64\n" +
-		"E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855 *tree-darwin-amd64.tar.gz\n" +
+		"E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855 *tree-darwin-amd64\n" +
 		"不是一行合法的校验和\n" +
 		"xyz  tree-linux-amd64\n")
 	sums := parseChecksums(data)
@@ -90,7 +85,7 @@ func TestParseChecksums(t *testing.T) {
 	if sums["tree-darwin-arm64"] != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" {
 		t.Fatalf("裸二进制行解析错: %v", sums)
 	}
-	if sums["tree-darwin-amd64.tar.gz"] != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" {
+	if sums["tree-darwin-amd64"] != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" {
 		t.Fatalf("BSD 星号/大写应归一，实际: %v", sums)
 	}
 }
@@ -135,27 +130,6 @@ func writeTemp(t *testing.T, dir string, data []byte) (string, error) {
 	return f.Name(), nil
 }
 
-// buildTarGz 造一个只含单个普通文件的 tar.gz。
-func buildTarGz(t *testing.T, name string, data []byte) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
-	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
-		t.Fatalf("写 tar header 失败: %v", err)
-	}
-	if _, err := tw.Write(data); err != nil {
-		t.Fatalf("写 tar 内容失败: %v", err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("关 tar 失败: %v", err)
-	}
-	if err := gz.Close(); err != nil {
-		t.Fatalf("关 gzip 失败: %v", err)
-	}
-	return buf.Bytes()
-}
-
 // 缺陷 3 复现：release 带 checksums.txt 但下载/解析失败时，旧实现把错误当成“无校验文件”
 // 跳过校验，静默装上未校验的二进制。现在必须中止更新，且不替换 exe、不留下 .backup。
 func TestPerformUpdateFailsWhenChecksumsUnavailable(t *testing.T) {
@@ -194,43 +168,5 @@ func TestPerformUpdateFailsWhenChecksumsUnavailable(t *testing.T) {
 				t.Fatalf("中止更新不应留下 .backup: %v", serr)
 			}
 		})
-	}
-}
-
-// 缺陷 4 复现：extractSingleBinary 对解压流只管限流不管长度，超限文件被静默截断后当新二进制安装。
-// 现在必须与 downloadFile 同口径：超限报错、清半成品、不替换 exe。
-func TestPerformUpdateRejectsOversizedExtractedBinary(t *testing.T) {
-	dir := t.TempDir()
-	exe := filepath.Join(dir, "tree")
-	if err := os.WriteFile(exe, []byte("old-binary"), 0o755); err != nil {
-		t.Fatalf("写假 exe 失败: %v", err)
-	}
-	// 压缩后很小（全 0 高压缩）、解压后超上限：上限临时调到 1024 字节，不造 200MB 真数据。
-	oldMax := updateMaxBytes
-	updateMaxBytes = 1024
-	t.Cleanup(func() { updateMaxBytes = oldMax })
-	tarball := buildTarGz(t, "tree", make([]byte, 4096))
-
-	assetName := "tree-" + runtime.GOOS + "-" + runtime.GOARCH + ".tar.gz"
-	srv := fakeReleaseServer(t, []releaseAsset{{
-		Name: assetName, BrowserDownloadURL: "https://github.com/xcrong/tree/releases/download/v9.9.9/" + assetName, Size: int64(len(tarball)),
-	}})
-	u := newTestUpdater(t, exe, srv.URL)
-	u.downloadFile = func(_ context.Context, _, dir string) (string, error) {
-		return writeTemp(t, dir, tarball)
-	}
-
-	if _, err := u.PerformUpdate(context.Background()); err == nil {
-		t.Fatal("解压超上限应报错，实际安装成功")
-	}
-	if got, rerr := os.ReadFile(exe); rerr != nil || string(got) != "old-binary" {
-		t.Fatalf("exe 已被替换（读回 err=%v 内容=%q）", rerr, got)
-	}
-	entries, rerr := os.ReadDir(dir)
-	if rerr != nil {
-		t.Fatalf("读临时目录失败: %v", rerr)
-	}
-	if len(entries) != 1 || entries[0].Name() != "tree" {
-		t.Fatalf("失败后应只剩原 exe，实际目录内容 %v", entries)
 	}
 }

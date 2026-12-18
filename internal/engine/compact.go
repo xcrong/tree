@@ -351,9 +351,10 @@ func isCompactOnly(m domain.Message) bool {
 	return true
 }
 
-// windowStart 返回模型可见窗口起点（全局下标）：最后一个压缩块的 KeptFrom（该次压缩保留尾部的
-// 首条下标，流 append-only 故下标恒稳）；旧盘块没有 KeptFrom 时退回“从压缩块起”的旧口径；
-// 无压缩块回 0。压缩只追加压缩块、不删旧消息（旧消息留作展示历史），故模型窗口必须由这里切出来。
+// windowStart 返回模型可见窗口起点（全局下标）：最后一个带有效 KeptFrom 的压缩块记下的
+// 保留尾部首条下标（流 append-only 故下标恒稳）。块缺 KeptFrom 或该下标越界即视为无窗口信息，
+// 忽略该块继续往前找；一个有效块也没有就回 0（整个流都可见）。
+// 压缩只追加压缩块、不删旧消息（旧消息留作展示历史），故模型窗口必须由这里切出来。
 func windowStart(msgs []domain.Message) int {
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if !isCompactOnly(msgs[i]) {
@@ -362,7 +363,6 @@ func windowStart(msgs []domain.Message) int {
 		if ci := msgs[i].Blocks[0].Compact; ci != nil && ci.KeptFrom > 0 && ci.KeptFrom <= i {
 			return ci.KeptFrom
 		}
-		return i
 	}
 	return 0
 }

@@ -307,7 +307,7 @@ var eventByMsg = map[string]string{
 	"wakeParent 丢弃：父已归档":         "parent_wake_dropped_parent_archived",
 	"wakeParent 丢弃：父工种为空":        "parent_wake_dropped_no_kind",
 	// provider 绑定回落
-	"Thread 绑定供应商解析失败回落快照":             "thread_provider_fallback",
+	"Thread 绑定供应商解析失败":                 "thread_provider_unresolvable",
 	"SubThread 工种供应商解析失败回落父 Thread 模型": "subthread_provider_fallback",
 	// MCP
 	"MCP 配置路径获取失败，跳过 MCP":          "mcp_config_path_failed",

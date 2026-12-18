@@ -645,7 +645,7 @@ export default function App() {
   );
 
   // 状态栏=主模型（只改 Thread 显式）：子选中禁用。
-  // 主：PUT /provider 改显式为唯一来源；POST /current 仅同步运行时快照做展示与老空主迁移兜底，不参与新主解析。
+  // 主：PUT /provider 改显式为唯一来源；POST /current 仅同步运行时快照做展示，不参与 Thread 主解析。
   // 返回契约：true=成功、string=失败原文（由调用方落面：底栏写 backendText、设置页直显弹窗内联错误，
   // 本函数不再自写底栏/Toast 免双报）、false=无原文失败（离线/同项/空 provider 等无-op 守卫）。
   const switchMainModel = useCallback(

@@ -68,7 +68,7 @@ import type {
   Workspace,
 } from "../types";
 import { log } from "../log";
-import { asRecord, asString, pickEnum, type RawRecord } from "../utils/asRecord";
+import { asRecord, asString, pickEnum } from "../utils/asRecord";
 import { normalizeUsage } from "../utils/usage";
 import { ApiError, BASE, req, reqTimeout, reqWithHeaders, toErrorMessage } from "./http";
 
@@ -79,23 +79,6 @@ import { ApiError, BASE, req, reqTimeout, reqWithHeaders, toErrorMessage } from 
 function toBlock(raw: unknown): Block {
   const r = asRecord(raw);
   const kind = pickEnum("block.kind", r.kind, ["text", "reasoning", "reasoning_summary", "toolcall", "toolresult", "dispatch", "done", "image", "compact"] as const, "text");
-  // image 引用归一：新键小写 imageId/imageUrl 优先，老盘 Name=attID / Args=mime 回退。
-  const imageId =
-    typeof r.imageId === "string" && r.imageId !== ""
-      ? r.imageId
-      : typeof r.ImageID === "string" && r.ImageID !== ""
-        ? r.ImageID
-        : kind === "image" && typeof r.name === "string"
-          ? r.name
-          : undefined;
-  const imageUrl =
-    typeof r.imageUrl === "string" && r.imageUrl !== ""
-      ? r.imageUrl
-      : typeof r.ImageURL === "string" && r.ImageURL !== ""
-        ? r.ImageURL
-        : typeof r.ImageUrl === "string" && r.ImageUrl !== ""
-          ? r.ImageUrl
-          : undefined;
   // 压缩块元数据归一：后端 blockDTO.compact 下发（小写键），缺失按未知处理。
   const rc = asRecord(r.compact);
   const numOrUndef = (v: unknown): number | undefined =>
@@ -137,8 +120,6 @@ function toBlock(raw: unknown): Block {
     Name: asString(r.name),
     Args: asString(r.args),
     IsErr: !!r.isErr,
-    ...(imageId !== undefined ? { ImageID: imageId } : {}),
-    ...(imageUrl !== undefined ? { ImageURL: imageUrl } : {}),
     ...(compact !== undefined ? { Compact: compact } : {}),
     ...(quote !== undefined ? { Quote: quote } : {}),
   };
@@ -146,7 +127,7 @@ function toBlock(raw: unknown): Block {
 
 function toMessage(raw: unknown): Message {
   const r = asRecord(raw);
-  const at = typeof r.at === "string" && r.at !== "" ? r.at : typeof r.At === "string" && r.At !== "" ? r.At : undefined;
+  const at = typeof r.at === "string" && r.at !== "" ? r.at : undefined;
   return {
     Role: pickEnum("message.role", r.role, ["user", "assistant", "tool"] as const, "user"),
     Blocks: Array.isArray(r.blocks) ? r.blocks.map(toBlock) : [],
@@ -156,15 +137,12 @@ function toMessage(raw: unknown): Message {
 
 function toWorkspace(raw: unknown): Workspace {
   const r = asRecord(raw);
-  const path = typeof r.path === "string" ? r.path : (typeof r.Path === "string" ? r.Path : "");
-  const repo = typeof r.repo === "string" ? r.repo : (typeof r.Repo === "string" ? r.Repo : "");
-  const scopeRaw = Array.isArray(r.scope) ? r.scope : (Array.isArray(r.Scope) ? r.Scope : []);
-  const readOnly = typeof r.readOnly === "boolean" ? r.readOnly : !!r.ReadOnly;
+  const scopeRaw = Array.isArray(r.scope) ? r.scope : [];
   return {
-    Path: path,
-    Repo: repo,
+    Path: asString(r.path),
+    Repo: asString(r.repo),
     Scope: scopeRaw.filter((x: unknown): x is string => typeof x === "string"),
-    ReadOnly: readOnly,
+    ReadOnly: !!r.readOnly,
   };
 }
 
@@ -184,7 +162,7 @@ function toBranch(raw: unknown): Branch {
 function toThread(raw: unknown): Thread {
   const r = asRecord(raw);
   const kids = Array.isArray(r.children) ? r.children : [];
-  const u = r.usage ?? r.Usage ?? null;
+  const u = r.usage ?? null;
   const n = u != null ? normalizeUsage(u) : undefined;
   const usage =
     n != null
@@ -194,20 +172,10 @@ function toThread(raw: unknown): Thread {
   const hasUsage =
     usage != null &&
     (usage.inputTokens != null || usage.outputTokens != null || usage.cachedTokens != null || usage.lastTps != null);
-  // 草稿：后端全量直透 TipTap Doc 对象（旧串形兼容 parse 一次）；非对象一律按无处理。
-  let draft: Record<string, unknown> | undefined;
-  const rawDraft: unknown = (r as RawRecord).draft ?? (r as RawRecord).Draft;
-  if (typeof rawDraft === "string" && rawDraft.trim() !== "") {
-    try {
-      const parsed: unknown = JSON.parse(rawDraft);
-      if (typeof parsed === "object" && parsed !== null) draft = parsed as Record<string, unknown>;
-    } catch (e) {
-      log.warn("api.draft_parse_failed", "旧串形草稿解析失败，按无草稿处理", e);
-      // 脏草稿按无处理，不污染输入
-    }
-  } else if (typeof rawDraft === "object" && rawDraft !== null) {
-    draft = rawDraft as Record<string, unknown>;
-  }
+  // 草稿：后端全量直透 TipTap Doc 对象（DTO draft 字段）；非对象一律按无处理。
+  const rawDraft: unknown = r.draft;
+  const draft =
+    typeof rawDraft === "object" && rawDraft !== null ? (rawDraft as Record<string, unknown>) : undefined;
   return {
     id: asString(r.id),
     branchId: asString(r.branchId),
@@ -216,15 +184,15 @@ function toThread(raw: unknown): Thread {
       : {}),
     kind: pickEnum("thread.kind", r.kind, ["worker", "scout", "reviewer"] as const, "worker"),
     title: asString(r.title),
-    status: pickEnum("thread.status", r.status, ["pending", "running", "awaiting_approval", "succeeded", "failed", "cancelled", "interrupted", "archived"] as const, "pending"),
+    status: pickEnum("thread.status", r.status, ["pending", "running", "succeeded", "failed", "cancelled", "interrupted", "archived"] as const, "pending"),
     children: kids.filter((x: unknown): x is string => typeof x === "string"),
     // 摘要接口无 messages：缺失即摘要态，不兜底 []（[] 只表示全量拉回的空 Thread）。
     ...(Array.isArray(r.messages) ? { messages: r.messages.map(toMessage) } : {}),
     ...(typeof r.messageCount === "number" && Number.isFinite(r.messageCount)
       ? { messageCount: r.messageCount }
       : {}),
-    // per-thread 版本号（事件 rev 守卫的基准）：缺失=老后端，守卫自动退化为全量。
-    ...(typeof r.rev === "number" && Number.isFinite(r.rev) ? { rev: r.rev } : {}),
+    // per-thread 版本号（事件 rev 守卫的基准）：DTO 恒带；缺失/脏值按 0（等价本地未知版本，下一快照恒被接受）。
+    rev: typeof r.rev === "number" && Number.isFinite(r.rev) ? r.rev : 0,
     summary: typeof r.summary === "string" ? r.summary : "",
     ...(typeof r.verdict === "string" && r.verdict !== "" ? { verdict: r.verdict } : {}),
     workspaces: Array.isArray(r.workspaces) ? r.workspaces.map(toWorkspace) : [],
@@ -248,8 +216,8 @@ export function getHealth(): Promise<Health> {
 }
 
 // 快照回包：数据 + 该快照的事件游标（X-Event-Cursor 头，形如 <epoch>-<seq>）。
-// 后端保证「读状态前先取游标」，所以该游标总能安全地当作 SSE 的 since 起点；
-// 无该头（老后端/无事件总线）时 cursor 为 ""，调用方按不续传处理。
+// 后端保证「读状态前先取游标」，所以该游标总能安全地当作 SSE 的 since 起点。
+// 该头是契约必给项：缺失/空串记 warn 并按不可续传处理（cursor 为 ""），不静默当正常路径。
 // 只有启动链需要游标（先用游标定下标再订阅），其余调用方拿纯数据即可。
 export interface Snapshot<T> {
   data: T;
@@ -257,7 +225,11 @@ export interface Snapshot<T> {
 }
 
 function cursorOf(headers: Headers): string {
-  return (headers.get("X-Event-Cursor") ?? "").trim();
+  const raw = (headers.get("X-Event-Cursor") ?? "").trim();
+  if (raw === "") {
+    log.warn("api.event_cursor_missing", "快照响应缺少 X-Event-Cursor 头，本次快照不可作为事件续传起点");
+  }
+  return raw;
 }
 
 export async function listBranchesSnapshot(): Promise<Snapshot<Branch[]>> {
@@ -356,26 +328,24 @@ export function getGitStatus(id: string): Promise<GitStatusInfo> {
   return req<unknown>(`/api/threads/${encodeURIComponent(id)}/git`).then(toGitStatus);
 }
 
-// 底栏上下文容量：GET /api/threads/{id}/context。后端全小写键（used/limit/limitSource/...），
-// 旧大写首字母键回退；数字只收有限数，缺失/非法按省略（展示层据 undefined 判未知，不编数）。
+// 底栏上下文容量：GET /api/threads/{id}/context。后端全小写键（used/limit/limitSource/...）；
+// 数字只收有限数，缺失/非法按省略（展示层据 undefined 判未知，不编数）。
 function toContextInfo(raw: unknown): ContextInfo {
   const r = asRecord(raw);
   const asNum = (v: unknown): number | undefined =>
     typeof v === "number" && Number.isFinite(v) ? v : undefined;
-  // 小写键优先，旧首字母大写键回退；不把非法/缺失值编成 0。
-  const pickNum = (lower: string, upper: string): number | undefined => asNum(r[lower]) ?? asNum(r[upper]);
-  const used = pickNum("used", "Used");
-  const limit = pickNum("limit", "Limit");
-  const threshold = pickNum("threshold", "Threshold");
-  const messages = pickNum("messages", "Messages");
+  const used = asNum(r.used);
+  const limit = asNum(r.limit);
+  const threshold = asNum(r.threshold);
+  const messages = asNum(r.messages);
   const limitSource = pickEnum(
     "context.limitSource",
-    r.limitSource ?? r.LimitSource ?? r.limit_source,
+    r.limitSource,
     ["profile", "default", "unknown"] as const,
     "unknown",
   );
-  const model = asString(r.model) || asString(r.Model);
-  const providerId = asString(r.providerId) || asString(r.ProviderId);
+  const model = asString(r.model);
+  const providerId = asString(r.providerId);
   return {
     ...(used !== undefined ? { used } : {}),
     ...(limit !== undefined ? { limit } : {}),

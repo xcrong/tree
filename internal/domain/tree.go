@@ -42,9 +42,9 @@ type Branch struct {
 }
 
 // Usage 是 Thread 累计用量元数据：输入/输出/缓存命中（Hit）。
-// 累计口径（多轮 tool 迭代累加，重启/重放不丢）；落盘在 Thread 头里，旧盘缺失回 0。
+// 累计口径（多轮 tool 迭代累加，重启/重放不丢）；落盘在 Thread 头里，缺键按零值解码。
 // LastTPS 是上一次 provider 流的输出生成速度（OutputTokens ÷ 流时长，含首 token 等待），
-// 不是累计平均（累计含工具执行/间隔无意义）；0=未知，旧盘缺失回 0。
+// 不是累计平均（累计含工具执行/间隔无意义）；0=未知。
 type Usage struct {
 	InputTokens  int
 	OutputTokens int
@@ -54,7 +54,7 @@ type Usage struct {
 
 // Thread 是 Branch 下跑主 agent 的单位。
 // 主 agent 全工具（worker 为主力），可派发 SubThread。
-// Thread 模型只走底栏：显式绑定 > 快照（POST /current 运行时），不看工种默认/全局。
+// Thread 模型只走底栏显式绑定，不看工种默认/全局/运行时快照（空绑定 = 未配置，不跑）。
 type Thread struct {
 	ID              string
 	BranchID        string
@@ -67,8 +67,8 @@ type Thread struct {
 	Verdict         string // reviewer 专用：approve / request_changes（Thread 恒空）
 	Workspaces      []Workspace
 	Children        []string // 子 SubThreadIDs
-	ProviderID      string   // 显式绑定供应商 ID（空=跟底栏快照，Thread 不看工种/全局）
-	Model           string   // 显式绑定模型（空=跟快照钉死模型）
+	ProviderID      string   // 显式绑定供应商 ID（空=未配置，runLoop 直接判该 turn 失败）
+	Model           string   // 显式绑定模型（空=用供应商档案首项）
 	ThinkingEffort  string   // Thread 显式思考强度（空=自动，走供应商默认；底栏可改）
 	Usage           Usage    // 累计用量（状态栏 ↑ ↓ Hit 即读此，非瞬时 status）
 	LastInputTokens int      // 上轮 provider 返回的输入总数（当前窗口真值；容量树 Used 即读此，估算只做占比；压缩后清零等下轮真值）
@@ -80,7 +80,7 @@ type Thread struct {
 	// 终态保留最近 8 条供去重与审计；不进 SubThread。
 	BgJobs []BackgroundJob
 	// Rev 是 per-thread 状态版本（随 meta.json 落盘）：每次「进入事件流的持久变更」自增一次，
-	// 事件的 Rev/BaseRev 与前端快照守卫都读它（旧盘缺该键回 0）。草稿不改 Rev。
+	// 事件的 Rev/BaseRev 与前端快照守卫都读它。草稿不改 Rev。
 	Rev uint64
 }
 
@@ -107,7 +107,7 @@ type BackgroundJob struct {
 // SubThread 是由 Thread 派发的 SubThread。
 // 只拿 Title + Workspace 路径约束包，不拿父全历史。
 // 其模型只有一个来源：设置 SubThreads 页工种值；为空则用父 Thread 的显式模型兜底。
-// SubThread 自身 ProviderID/Model 为老数据兼容保留，解析时忽略。
+// ProviderID/Model 只是侧栏展示快照（随工种默认/父绑定变化刷新），运行解析不看它。
 type SubThread struct {
 	ID              string
 	ParentThreadID  string
@@ -120,11 +120,11 @@ type SubThread struct {
 	Diff            []byte
 	Verdict         string // reviewer 专用：approve / request_changes
 	Workspaces      []Workspace
-	ProviderID      string
-	Model           string
-	ThinkingEffort  string // spawn 时快照的思考强度（工种默认或父 Thread；空=自动，旧盘无此键兼容回空）
+	ProviderID      string // 展示快照（spawn 时取工种默认/父 Thread 显式）
+	Model           string // 展示快照（口径同 ProviderID）
+	ThinkingEffort  string // spawn 时快照的思考强度（工种默认或父 Thread；空=自动）
 	Usage           Usage  // 累计用量（口径同 Thread.Usage）
-	LastInputTokens int    // 上轮 provider 返回的输入总数（口径同 Thread.LastInputTokens；旧盘缺失回 0）
+	LastInputTokens int    // 上轮 provider 返回的输入总数（口径同 Thread.LastInputTokens）
 	Draft           string // 未发送输入草稿（口径同 Thread.Draft）
 	Rev             uint64 // per-thread 状态版本（口径同 Thread.Rev）
 }
@@ -142,10 +142,8 @@ const DefaultThreadTitle = "NewThread"
 type Status string
 
 const (
-	StatusPending Status = "pending"
-	StatusRunning Status = "running"
-	// "awaiting_approval" 已废弃：loop 永不进入，Go 侧不再定义常量；
-	// 旧盘记录仍由前端映射渲染（web/src/api/client.ts pickEnum）。
+	StatusPending     Status = "pending"
+	StatusRunning     Status = "running"
 	StatusSucceeded   Status = "succeeded"
 	StatusFailed      Status = "failed"
 	StatusCancelled   Status = "cancelled"
@@ -170,7 +168,7 @@ type Workspace struct {
 	ReadOnly bool
 }
 
-// CloneWorkspaces 深拷 Workspace 切片：nil 保 nil，Scope 深拷（空 Scope 经 append 归 nil，与旧手写口径一致）。
+// CloneWorkspaces 深拷 Workspace 切片：nil 保 nil，Scope 深拷。
 func CloneWorkspaces(ws []Workspace) []Workspace {
 	if ws == nil {
 		return nil
@@ -212,7 +210,7 @@ type CompactInfo struct {
 	At           string // 压缩时间 RFC3339
 	SnapshotPath string // snapshot 模式的归档路径，summary 系为空
 	// KeptFrom 是本次压缩保留尾部首条的全局下标（模型窗口起点）。流 append-only、下标恒稳；
-	// 0 表示旧盘没有该字段，模型窗口退回“从压缩块起”的旧口径。
+	// 只有持久化成功的压缩块才有值（见 engine.applyCompactLocked），无效值不参与切窗口。
 	KeptFrom int
 }
 
@@ -223,7 +221,7 @@ type Block struct {
 	Name      string
 	Args      string
 	IsErr     bool
-	Signature string       // anthropic thinking signature（仅后端透传；旧盘文件的同值曾借 Args 存）
+	Signature string       // anthropic thinking signature（仅后端透传）
 	Encrypted string       // responses encrypted_content（仅后端透传）
 	Redacted  string       // anthropic redacted_thinking data（仅后端透传）
 	Compact   *CompactInfo // Kind==compact 时有效，否则 nil
@@ -250,7 +248,7 @@ type QuoteAnchor struct {
 // QuoteInfo 是用户「引用前文 + 评论」块的结构化元数据：Kind 恒为 text，
 // Block.Text 是模型侧文本（引文逐行 `> ` 前缀 + 空行 + 评论，见 QuotePromptText），
 // Quote 存引文摘录/评论/定位锚，供历史侧渲染引用卡片与高亮被引用的前文。
-// 前端 PromptBlock{kind:"quote"} 经 buildOrderedBlocksLocked 转成这个形态落盘；旧盘无此字段即普通文本块。
+// 前端 PromptBlock{kind:"quote"} 经 buildOrderedBlocksLocked 转成这个形态落盘；Quote 为 nil 即普通文本块。
 type QuoteInfo struct {
 	Text    string      // 引文摘录（展示+模型；截断上限由前端 quoteExcerpt 卡）
 	Comment string      // 用户评论（非空，校验在 buildOrderedBlocksLocked）
@@ -278,7 +276,7 @@ func QuotePromptText(q QuoteInfo) string {
 type Message struct {
 	Role   string // user|assistant|tool
 	Blocks []Block
-	// At 为落盘到达时间（RFC3339 UTC），由 engine 在追加时盖章；旧盘文件缺失为空，前端不显示时间。
+	// At 为落盘到达时间（RFC3339 UTC），由 engine 在追加时盖章；空=未盖章（前端不显示时间）。
 	At string
 }
 

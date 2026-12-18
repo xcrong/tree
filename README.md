@@ -47,15 +47,15 @@ Download a release binary for your platform (`tree-darwin-arm64`, `tree-darwin-a
 ```bash
 # macOS / Linux
 chmod +x ./tree-linux-amd64
-./tree-linux-amd64
+./tree-linux-amd64 tray     # 桌面托盘；无显示环境（ssh/服务器）用 ./tree-linux-amd64 web
 ```
 
 ```powershell
 # Windows (PowerShell)
-.\tree-windows-amd64.exe
+.\tree-windows-amd64.exe tray
 ```
 
-The release binary embeds the web frontend. By default it starts the service on `http://127.0.0.1:3417` with a desktop tray icon.
+The release binary embeds the web frontend. `tree tray` starts the service on `http://127.0.0.1:3417` with a desktop tray icon; `tree web` runs it headless (add `--open` to open a browser).
 
 Before the first run, create `~/.config/tree/config.toml` (see [Configuration](#configuration)). If no provider is configured, the service still starts in degraded mode so you can complete setup in the Settings page.
 
@@ -112,17 +112,16 @@ bun run build                  # tsc --noEmit && vite build
 
 ## CLI Reference
 
-Bare `tree` is equivalent to `tree tray`; pass `--tray=false` to behave like `tree web`.
+启动模式一律由子命令显式指定：`tree` 不带子命令只打印用法。
 
 ```text
-tree [flags]                     Start the desktop tray + web service (legacy default)
 tree web [flags]                 Start the web service without a tray icon
 tree tray [flags]                Start the desktop tray + web service, without opening a browser
 tree open <path> [flags]         Create a Branch bound to <path> on a running server
 tree --version                   Print the version
 ```
 
-Common flags for `web` / `tray` / root:
+Common flags for `web` / `tray`:
 
 | Flag | Default | Description |
 |---|---|---|

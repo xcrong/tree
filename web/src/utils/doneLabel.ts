@@ -21,7 +21,7 @@ export function parseDoneLabel(text: string): { label: string; ok: boolean | nul
 
 // done 展开正文：只抽 <subThreadResult> 包裹的回报本体，剥掉给 provider 的 wake 模板
 //（首行状态头 + 尾部「Verify its artifacts…」指令句），否则用户展开读到的全是模板噪音。
-// 无标签的老数据回退：去首行状态头、剔尾部模板句。
+// 无标签正文回退：去首行状态头、剔尾部模板句。
 export function parseDoneBody(text: string): string {
   const bgm = text.match(
     /<backgroundExecResult[^>]*>([\s\S]*?)<\/backgroundExecResult>(?=\s*(?:Full output log:|Check the artifacts)|\s*$)/i,
@@ -35,7 +35,7 @@ export function parseDoneBody(text: string): string {
   if (m) return (m[1] ?? "").trim();
   const lines = text.split("\n");
   const head = (lines[0] ?? "").trim();
-  // 状态头容忍尾随标点（老数据 `completed.`）：剥头正则放行非字词尾随符。
+  // 状态头容忍尾随标点（如 `completed.`）：剥头正则放行非字词尾随符。
   const rest = /^SubThread\s+\S+.*\b(completed|failed)[^\w\s]*\s*$/i.test(head) ? lines.slice(1) : lines;
   // 模板句只削尾段：正文中间以同类句开头的行是正文内容，不可整行误删。
   while (

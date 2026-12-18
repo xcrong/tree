@@ -44,7 +44,7 @@ func ensureThreadsDir(dir string) error {
 // threadHeader 是 meta.json 的形状：除 Messages 外全量
 // （Children/Kind/Verdict/Diff/Usage/Draft 都在内，Diff 按 JSON base64 存）。
 // Thread 与 SubThread 共用同一落盘形状：Thread 的 ParentThreadID 为空，
-// SubThread 的 Children 为空。旧盘无 Usage/Draft/LastInputTokens 键时回零值。
+// SubThread 的 Children 为空；缺键按零值解码。
 type threadHeader struct {
 	ID              string
 	BranchID        string
@@ -453,7 +453,7 @@ func readThreadMessages(td, id string) ([]Message, error) {
 }
 
 // loadOne 读单个 Thread 目录：meta.json + thread.jsonl。
-// 无 meta 即无此 Thread（旧扁平文件不读不迁）；meta 坏/ID 与目录名不符则整目录跳过。
+// 无 meta 即无此 Thread；meta 坏/ID 与目录名不符则整目录跳过。
 func loadOne(dir, id string) (threadHeader, []Message, bool) {
 	if err := validThreadID(id); err != nil {
 		slog.Warn("Thread ID 非法，整目录跳过", "thread", id)
@@ -489,7 +489,7 @@ func loadOne(dir, id string) (threadHeader, []Message, bool) {
 }
 
 // LoadAll 读 dir 下全部 th_*/ Thread 目录，按 th_N 数字序排。
-// 非目录条目一律忽略（旧扁平 th_*.jsonl 不读不迁）；非 th_ 前缀目录跳过。
+// 非目录条目一律忽略；非 th_ 前缀目录跳过。
 // 目录不存在=首次启动，返回空不报错。
 // 收录后做 Children 清洗：去重+剔除自环+剪掉 dangling（指向不存在 SubThread 的边），
 // 防环/脏边导致 cancelDFS 栈溢出或侧栏挂空。
@@ -546,7 +546,8 @@ func LoadAll(dir string) ([]Thread, []SubThread, error) {
 	return threads, subs, nil
 }
 
-// DeleteThreadDir 删 threads/<id>/ 整目录：删除 Thread 的落盘（meta.json + thread.jsonl）。
+// DeleteThreadDir 删 threads/<id>/ 整目录：删除 Thread 的落盘（meta.json + thread.jsonl）及其子产物
+// （tool-outputs/codemode/snapshots 随 RemoveAll 级联）。
 // 不存在视为已删，返回 nil（幂等，重试不报错）；
 // ID 非法拒绝（与 SaveThreadMeta 同口径 validThreadID，防路径逃逸）。
 func DeleteThreadDir(dir, id string) error {
@@ -559,10 +560,6 @@ func DeleteThreadDir(dir, id string) error {
 	if err := os.RemoveAll(threadDir(dir, id)); err != nil {
 		return fmt.Errorf("Thread %s 删盘失败: %w", id, err)
 	}
-	// 旧布局残留（storeDir/snapshots/<id>/、storeDir/codemode_<id>.json）同步清理；
-	// 旧全局 codemode spill 无 thread 归属映射，保留不动避免误删其他 Thread 引用。
-	_ = os.RemoveAll(filepath.Join(dir, "snapshots", id))
-	_ = os.Remove(filepath.Join(dir, "codemode_"+id+".json"))
 	return nil
 }
 

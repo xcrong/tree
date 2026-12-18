@@ -113,13 +113,8 @@ export function useAppPersistence({
   useEffect(() => {
     try {
       localStorage.setItem(TABS_BY_THREAD_KEY, JSON.stringify(tabsByThread));
-      // 旧版本的单值模型已失效：留着只会让回退版本读到错结构的记忆，顺手清掉。
-      localStorage.removeItem("tree.mainViewByThread");
-      localStorage.removeItem("tree.mainView");
-      // 面板开合已并入 tabsByThread 按 Thread 存，旧全局单值键顺手清掉。
-      localStorage.removeItem("tree.rightPanelOpen");
     } catch (e) {
-      log.warn("storage.write_failed", "主视图 Tab 持久化/旧键清理失败，不影响本次切换 key=" + TABS_BY_THREAD_KEY, e);
+      log.warn("storage.write_failed", "主视图 Tab 持久化失败，不影响本次切换 key=" + TABS_BY_THREAD_KEY, e);
       // 忽略无痕/禁用存储
     }
   }, [tabsByThread]);

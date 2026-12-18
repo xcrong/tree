@@ -39,7 +39,7 @@ export function blockSig(b: Block): string {
   const compact = b.Compact
     ? [b.Compact.mode ?? "", b.Compact.before ?? "", b.Compact.after ?? "", b.Compact.at ?? "", b.Compact.snapshotPath ?? ""].join("\0")
     : "";
-  const payload = [b.Kind ?? "", b.ToolID ?? "", b.Name ?? "", b.Text ?? "", b.Args ?? "", b.ImageID ?? "", compact].join("\0");
+  const payload = [b.Kind ?? "", b.ToolID ?? "", b.Name ?? "", b.Text ?? "", b.Args ?? "", compact].join("\0");
   return `b-${hashStr(payload)}`;
 }
 

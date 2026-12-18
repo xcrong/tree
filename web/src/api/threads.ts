@@ -2,10 +2,8 @@ import type { Branch, Thread } from "../types";
 import { listBranchThreadsSnapshot } from "../api/client";
 
 // 快照 rev 守卫（唯一口径）：新快照的 rev 不小于本地 rev 才允许覆盖。
-// 首次加载本地无 rev、或老后端不带 rev（fresh.rev 缺失）时一律放行，
-// 因此无 rev 环境下行为与改动前一致（每次事件都回退全量，但不丢更新）。
+// 本地尚无该 Thread（首次加载）时无 rev 可比，直接放行。
 export function acceptSnapshot(local: Thread | undefined, fresh: Thread): boolean {
-  if (typeof fresh.rev !== "number") return true;
   const cur = local?.rev;
   if (typeof cur !== "number") return true;
   return fresh.rev >= cur;
@@ -75,7 +73,7 @@ export function landBranchSummaries(prev: Thread[], branchId: string, summaries:
 
 // Branch 下加载：走摘要列表接口（主+子摘要，无 messages），长期只存摘要。
 // 空 Branch短路省一发请求；失败向上抛由调用方处理（启动走离线空态、展开走静默）。
-// cursor 是该快照的事件游标（启动链用它定 SSE 起点，无头时为空串）。
+// cursor 是该快照的事件游标（启动链用它定 SSE 起点；空串=缺游标头，不可续传）。
 export interface BranchThreadsSnapshot {
   threads: Thread[];
   cursor: string;

@@ -6,7 +6,6 @@
 export type Status =
   | "pending"
   | "running"
-  | "awaiting_approval"
   | "succeeded"
   | "failed"
   | "cancelled"
@@ -75,10 +74,6 @@ export interface Block {
   Name: string;
   Args: string;
   IsErr: boolean;
-  // 图片附件引用（image 块）：后端小写 imageId/imageUrl 归一，
-  // 历史兼容 Name=attID / Args=mime 时回退读取 Name/Args。
-  ImageID?: string;
-  ImageURL?: string;
   // 压缩块元数据（compact 块）：mode 恒有值，其余缺失按未知处理。
   Compact?: CompactMeta;
   // 引用块元数据（text 块）：后端 block.quote 归一，缺引文/评论按普通文本块处理。
@@ -90,7 +85,7 @@ export type Role = "user" | "assistant" | "tool";
 export interface Message {
   Role: Role;
   Blocks: Block[];
-  // 落盘时间章 RFC3339 UTC（后端 engine 盖章，旧盘为空不显示）。
+  // 落盘时间章 RFC3339 UTC（后端 engine 盖章；缺失/非法不显示）。
   At?: string;
 }
 
@@ -110,18 +105,14 @@ export interface Branch {
   workspaces: Workspace[];
 }
 
-// Thread累计用量（后端 Thread/SubThread 元数据 usage，直出累计总数；
-// 前端展示时做大小兼容：camelCase 与首字母大写皆可，缺失按 0/空处理）。
+// Thread累计用量（前端归一后的展示形态，唯一来源是 utils/usage.normalizeUsage；
+// 缺失按 undefined=未知处理，不编 0）。
 export interface ThreadUsage {
   inputTokens?: number;
   outputTokens?: number;
   cachedTokens?: number;
   /** 上轮 provider 流的输出生成速度（输出 ÷ 流时长）；0/缺失=未知。 */
   lastTps?: number;
-  InputTokens?: number;
-  OutputTokens?: number;
-  CachedTokens?: number;
-  LastTPS?: number;
 }
 
 // 底栏状态：provider/model/thinkingEffort 由 App 从选中 Thread/供应商直派生，backend 为瞬时文案独立状态。
@@ -304,8 +295,8 @@ export interface Thread {
   messageCount?: number;
   // per-thread 状态版本（随 meta.json 持久化，后端重启不归零）：事件续传的版本守卫基准。
   // 语义约束：rev 是「这份 messages 对应的版本」——驻留 Thread 只同步摘要字段时会保留本地旧 rev，
-  // 不冒充新版本；缺失（老后端）时守卫退化为「每次落盘事件都拉一次全量」。
-  rev?: number;
+  // 不冒充新版本。DTO 恒带 rev（缺失/脏值在 client 边界归一为 0）。
+  rev: number;
   summary: string;
   verdict?: string;
   workspaces: Workspace[];
@@ -313,7 +304,7 @@ export interface Thread {
   // 有值才展示，无值（空串/缺失）按未绑定处理。
   providerId?: string;
   model?: string;
-  // 思考强度（DTO 恒输出，""=自动）；归一化时旧数据缺失给 ""。
+  // 思考强度（DTO 恒输出，""=自动）；缺失/非字符串在 client 边界归为 ""。
   thinkingEffort: string;
   // 累计用量元数据（摘要+全量都有）：状态栏 ↑ ↓ Hit 即读此，非瞬时 status。
   usage?: ThreadUsage | null;
@@ -330,7 +321,7 @@ export interface SubThread extends Thread {
 // 事件统一 thread.*：thread.created/completed/failed/interrupted/deleted/archived/turn_started/
 // tool_started/tool_finished/task_updated/title_updated/approval_required。旧 branch.* 与 branchId-as-Thread全部作废。
 //
-// 信封（后端 EventBus 统一分配，全字段可选以兼容老后端）：
+// 信封（后端 EventBus 统一分配；v/seq/epoch 恒有值，rev/baseRev 只有持久事件才带，commandId 只有写命令才带）：
 //   v          schema 版本（当前 1）；
 //   seq        全局单调事件序号，只当续传游标用（去重靠 seq <= lastSeq），不参与业务排序；
 //   epoch      后端进程启动 ID，变了=重启过，本地游标作废；
@@ -347,11 +338,12 @@ export interface SubThread extends Thread {
 //   {Type:"tool_args_delta",ToolID,ToolName,ToolArgsDelta} /
 //   {Type:"usage",Usage:{InputTokens,OutputTokens,CachedTokens}} / {Type:"done"} / string(重试提示)
 //   {Type:"compact_progress",Text} / {Type:"compact_progress_done"}（压缩暂停期进度，据此渲染压缩块）
-// 后端 Go struct 无 json tag，键名首字母大写；usageDTO 显式小驼峰，前端解析时大小兼容。
+// task_updated 的 payload 是 provider 增量 Go struct（无 json tag，键名首字母大写，见上方字段清单）；
+// usageDTO 显式小驼峰，键名大小写以各自 DTO 为准，不做跨形态兼容。
 export interface StreamEvent {
-  v?: number;
-  seq?: number;
-  epoch?: string;
+  v: number;
+  seq: number;
+  epoch: string;
   rev?: number;
   baseRev?: number;
   commandId?: string;

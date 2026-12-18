@@ -147,7 +147,7 @@ func TestMainSubAllKinds(t *testing.T) {
 			dir := t.TempDir()
 
 			main := e.CreateThread(context.Background(), "整理目录", []domain.Workspace{{Path: dir}})
-			sub := bus.Subscribe()
+			sub := subscribeEvents(t, bus)
 			if _, err := e.Prompt(context.Background(), main.ID, "开始"); err != nil {
 				t.Fatalf("prompt 失败: %v", err)
 			}
@@ -189,7 +189,7 @@ func TestExecRunsDirectly(t *testing.T) {
 	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), bus, tools.NewRegistry())
 	dir := t.TempDir()
 	th := e.CreateThread(context.Background(), "跑命令", []domain.Workspace{{Path: dir}})
-	sub := bus.Subscribe()
+	sub := subscribeEvents(t, bus)
 	if _, err := e.Prompt(context.Background(), th.ID, "跑一下"); err != nil {
 		t.Fatalf("prompt 失败: %v", err)
 	}

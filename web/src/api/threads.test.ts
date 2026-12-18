@@ -11,6 +11,7 @@ function thread(id: string, opts?: Partial<Thread>): Thread {
     status: "pending",
     children: [],
     messages: [],
+    rev: 0,
     summary: "",
     workspaces: [],
     thinkingEffort: "",
@@ -164,12 +165,10 @@ describe("rev 守卫", () => {
     expect(replaceThread([local], fresh)[0].rev).toBe(6);
   });
 
-  test("本地无 rev（首次加载）或快照无 rev（老后端）直接放行", () => {
-    const noRev = thread("th_1", { status: "running" });
+  test("本地尚无该 Thread（首次加载，无 rev 可比）直接放行", () => {
     const fresh = thread("th_1", { rev: 1, status: "succeeded" });
-    expect(acceptSnapshot(noRev, fresh)).toBe(true);
-    expect(acceptSnapshot(fresh, noRev)).toBe(true);
-    expect(replaceThread([noRev], fresh)[0].rev).toBe(1);
+    expect(acceptSnapshot(undefined, fresh)).toBe(true);
+    expect(upsertThread([], fresh)[0].rev).toBe(1);
   });
 
   test("同 rev 快照不丢（幂等重拉）", () => {

@@ -171,18 +171,21 @@ type terminalInstances struct {
 	idleTTL   time.Duration
 	ringCap   int
 	bus       *EventBus
-	stop      chan struct{}
+	stopCtx   context.Context    // 服务停机（closeTerminal）时取消，watcher 随之退出
+	stop      context.CancelFunc // 只被 closeTerminal 调一次（stopOnce 幂等）
 	watchOnce sync.Once
 	stopOnce  sync.Once
 }
 
 func (s *Server) initTerminal() {
+	stopCtx, stop := context.WithCancel(context.Background())
 	s.term = &terminalInstances{
 		instances: map[string]*terminalInstance{},
 		idleTTL:   2 * time.Hour,
 		ringCap:   terminalRingCap(),
 		bus:       s.bus,
-		stop:      make(chan struct{}),
+		stopCtx:   stopCtx,
+		stop:      stop,
 	}
 }
 
@@ -194,7 +197,7 @@ func (s *Server) closeTerminal() {
 	}
 	m.stopOnce.Do(func() {
 		if m.stop != nil {
-			close(m.stop)
+			m.stop()
 		}
 	})
 	m.mu.Lock()
@@ -213,25 +216,39 @@ func (s *Server) closeTerminal() {
 // 避免没开过终端的测试/服务白留一个 goroutine。
 func (m *terminalInstances) ensureWatch() {
 	m.watchOnce.Do(func() {
-		ch := m.bus.Subscribe()
-		go m.watch(ch)
+		go m.watch()
 	})
 }
 
-func (m *terminalInstances) watch(ch <-chan Event) {
-	tick := time.NewTicker(time.Minute)
-	defer tick.Stop()
+// watch 是终端的后台观察者：游标订阅事件（起点取当前 head，只关心此后的事件），
+// thread.deleted 立即关闭该 Thread 的全部终端实例，每分钟 reapIdle 回收空闲实例；
+// 服务停机（m.stopCtx 结束）即退出，单 goroutine 不留残留。
+// Next 的等待窗口就是距下次回收的剩余时间：到点没事件就回收一轮再继续等，
+// 不必另起泵 goroutine（事件流不断时也按钟回收，不被事件饿死）。
+// 落后超过回放窗口（gap）时丢失的事件不影响正确性，重订即可：实例最迟由 reapIdle 回收。
+func (m *terminalInstances) watch() {
+	sub, _ := m.bus.SubscribeSince(m.bus.Head())
+	defer func() { sub.Close() }()
+	nextReap := time.Now().Add(time.Minute)
 	for {
-		select {
-		case ev := <-ch:
-			if ev.Type == EventThreadDeleted && ev.ThreadID != "" {
-				m.Close(ev.ThreadID)
+		wait, cancel := context.WithDeadline(m.stopCtx, nextReap)
+		ev, gap, ok := sub.Next(wait)
+		cancel()
+		if gap {
+			sub.Close()
+			sub, _ = m.bus.SubscribeSince(m.bus.Head())
+			continue
+		}
+		if !ok {
+			if m.stopCtx.Err() != nil {
+				return
 			}
-		case <-tick.C:
+		} else if ev.Type == EventThreadDeleted && ev.ThreadID != "" {
+			m.Close(ev.ThreadID)
+		}
+		if !time.Now().Before(nextReap) {
 			m.reapIdle()
-		case <-m.stop:
-			m.bus.Unsubscribe(ch)
-			return
+			nextReap = time.Now().Add(time.Minute)
 		}
 	}
 }

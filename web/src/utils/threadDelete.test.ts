@@ -11,6 +11,7 @@ function thread(id: string, opts?: Partial<Thread>): Thread {
     status: "pending",
     children: [],
     messages: [],
+    rev: 0,
     summary: "",
     workspaces: [],
     thinkingEffort: "",

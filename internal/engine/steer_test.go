@@ -66,7 +66,7 @@ func TestSteerWhileRunningGapInsert(t *testing.T) {
 	bus := events.NewEventBus()
 	e := New(gate, bus, tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "跑中转向", []domain.Workspace{{Path: t.TempDir()}})
-	sub := bus.Subscribe()
+	sub := subscribeEvents(t, bus)
 	oldTask, err := e.Prompt(context.Background(), th.ID, "开始")
 	if err != nil {
 		t.Fatalf("首个 prompt 应受理: %v", err)

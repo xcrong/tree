@@ -7,7 +7,7 @@ import { blockSig, dedupeKey } from "../utils/streamKeys";
 // 两段正文之间的思考+工具（跨多条 assistant 消息）合为一组，遇正文/spawn/段尾才 flush。
 // 已配对 toolresult 在调用点并入 toolrun；未配对的直接跳过——后端保证 call/result 同侧，
 // 旧版在这里伪造 `$ tool` 卡片，反被误认成一个真实工具。
-// spawn 配对结果 JSON：{subthreadId,title,taskId}，只认新后端键，不做历史兼容。
+// spawn 配对结果 JSON：{subthreadId,title,taskId}，只认后端实际写出的 subthreadId/title。
 // 失败结果是纯文本错误（限流/缺参/归档禁开子等，后端 runSpawnTool 口径）、pending 时为空：
 // 都是预期无配对（SegView 回退普通卡显原文），不告警；只有形似成功载荷的坏 JSON 才告警。
 export function parseSpawnResult(text: string): { subthreadId: string; title: string } {
@@ -16,9 +16,9 @@ export function parseSpawnResult(text: string): { subthreadId: string; title: st
     const v: unknown = JSON.parse(text);
     if (typeof v !== "object" || v === null) return { subthreadId: "", title: "" };
     const r = v as Record<string, unknown>;
-    const sid = r.subthreadId ?? r.subthreadID ?? r.id ?? "";
-    const title = r.title ?? "";
-    return { subthreadId: typeof sid === "string" ? sid : String(sid ?? ""), title: typeof title === "string" ? String(title ?? "") : String(title ?? "") };
+    const sid = typeof r.subthreadId === "string" ? r.subthreadId : "";
+    const title = typeof r.title === "string" ? r.title : "";
+    return { subthreadId: sid, title };
   } catch (e) {
     log.warn("segplan.spawn_result_parse_failed", "spawn 结果解析失败，按无配对处理", e);
     return { subthreadId: "", title: "" };

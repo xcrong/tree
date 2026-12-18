@@ -85,7 +85,8 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 	baseRev, rev := e.bumpRevSaveLocked(threadID)
 	e.mu.Unlock()
 	e.bus.Publish(events.Event{Type: events.EventTurnStarted, ThreadID: threadID, TaskID: taskID, Rev: rev, BaseRev: baseRev})
-	// turn 级快照：resolveBinding 取该Thread provider（绑定 > 工种默认 > 全局快照），切换只影响新 turn。
+	// turn 级快照：Thread 只按显式绑定解析（空绑定/解析不了 = 该 turn 失败，不猜快照），
+	// SubThread 按工种默认或父 Thread 绑定（见 resolveSubBinding）；切换只影响新 turn。
 	e.mu.Lock()
 	var snapT *domain.Thread
 	var snapS *domain.SubThread
@@ -123,10 +124,16 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		}
 	}
 	if prov == nil {
+		// threadUnbound 区分两种「没 provider」：Thread 从未绑定供应商（可在设置页选模型自愈），
+		// 与「没有可用供应商/绑定的 ID 解析不了」，后者只能先建/修供应商。
+		msg := "未配置可用供应商，请先在设置页新建供应商后重试"
+		if snapT != nil && snapT.ProviderID == "" {
+			msg = "该 Thread 未绑定供应商，请在设置页选择模型后重试"
+		}
 		// 裸 Engine（单测直调开子）无 provider：记失败不 panic，旧存在性断言不受影响。
 		slog.Error("runLoop 无 provider", "thread", threadID, "task", taskID)
 		baseRev, rev := e.setStatus(threadID, domain.StatusFailed)
-		e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: "未配置可用供应商，请先在设置页新建供应商后重试", Rev: rev, BaseRev: baseRev})
+		e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: msg, Rev: rev, BaseRev: baseRev})
 		e.wakeParent(threadID, false, "未配置可用供应商")
 		return
 	}
@@ -465,12 +472,8 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 				})
 				continue
 			}
-			// providers.Block 是 domain.Block 的别名，直接值拷，只需补旧盘兼容的 Signature。
-			pb := blk
-			if blk.Kind == "reasoning" && blk.Signature == "" {
-				pb.Signature = blk.Args // 旧盘兼容：Signature 曾借 Args 存
-			}
-			pm.Blocks = append(pm.Blocks, pb)
+			// providers.Block 是 domain.Block 的别名，直接值拷（签名/加密字段随块原样透传）。
+			pm.Blocks = append(pm.Blocks, blk)
 		}
 		if len(pm.Blocks) == 0 && len(m.Blocks) != 0 {
 			continue

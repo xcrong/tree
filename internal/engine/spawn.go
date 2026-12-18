@@ -76,11 +76,10 @@ func deriveTitle(msgs []domain.Message) string {
 	return truncRunes(t, 30)
 }
 
-// isPlaceholderTitle 认三种占位标题（需首轮改写）：TrimSpace 后为空、DefaultThreadTitle 与历史写死的 "New Thread"。
-// 第三项为历史存量兼容：前端曾写死带空格版，与后端默认差一空格致改写永不触发。
+// isPlaceholderTitle 认占位标题（需首轮改写）：TrimSpace 后为空或 DefaultThreadTitle。
 func isPlaceholderTitle(title string) bool {
 	t := strings.TrimSpace(title)
-	return t == "" || t == domain.DefaultThreadTitle || t == "New Thread"
+	return t == "" || t == domain.DefaultThreadTitle
 }
 
 // rewriteTitle 并行精修占位标题：Thread调 LLM 按首条消息起名，
@@ -108,11 +107,10 @@ func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []domai
 			return
 		}
 	}
+	// 起名只用 Thread 自己的显式绑定（SubThread 沿用派发名，不走 LLM）。
 	var view domain.Thread
 	if isThread {
 		view = *t
-	} else {
-		view = domain.Thread{ID: s.ID, Kind: s.Kind, ProviderID: s.ProviderID, Model: s.Model}
 	}
 	e.mu.Unlock()
 	first := firstUserText(snap)

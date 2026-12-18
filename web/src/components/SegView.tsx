@@ -172,8 +172,6 @@ function SpawnCardView({
             <span className="badge is-neutral">运行中</span>
           ) : status === "pending" ? (
             <span className="badge is-neutral">待启动</span>
-          ) : status === "awaiting_approval" ? (
-            <span className="badge is-neutral">待审批</span>
           ) : status === "interrupted" ? (
             <span className="badge is-neutral">已中断</span>
           ) : status === "archived" ? (
@@ -205,7 +203,7 @@ function SpawnCardView({
 // th_408 那种 28 个单行段落各走一个 UserTextBlock 时每个都够不着 96px，
 // 整条色带再高也不折。连续文本先以 \n\n 拼成一块再进 UserTextBlock，
 // 与 splitUserParts 的段落切分（\n{2,}）互逆，段内 hardBreak 的单 \n 不受影响；
-// 图片/系统卡天然断开，图文混排顺序不变。纯空白 text 块按旧口径丢弃且不断开。
+// 图片/系统卡天然断开，图文混排顺序不变。纯空白 text 块按既有口径丢弃且不断开。
 export interface MergedUserBlock {
   block: Block;
   key: string;
@@ -251,7 +249,7 @@ export function SegView({
 }) {
   const restStart = seg.start + (seg.userIdx !== null ? 1 : 0);
   const plan = planSeg(msgs, restStart, seg.end);
-  // 段首时间章：取该段 user 消息的落盘时间（旧盘无章则整段不显，不编时间）。
+  // 段首时间章：取该段 user 消息的落盘时间（缺时间则整段不显，不编时间）。
   const segAt = seg.userIdx !== null ? msgs[seg.userIdx]?.At : undefined;
   const segTime = formatMsgTime(segAt);
 
@@ -324,11 +322,11 @@ export function SegView({
         return;
       }
       if (b.Kind !== "text" || !b.Text.trim()) {
-        // 图片附件引用：Name=attID（老盘）/ ImageID（新键归一），src 回读附件二进制。
+        // 图片附件引用：后端 image 块只写 Name=attID、Args=mime（见 domain.Block），src 回读附件二进制。
         if (b.Kind === "image") {
-          const attId = (b.ImageID || b.Name || "").trim();
+          const attId = (b.Name || "").trim();
           if (!attId) return;
-          const src = (b.ImageURL || "").trim() || attachmentUrl(threadId, attId);
+          const src = attachmentUrl(threadId, attId);
           const alt = (b.Text || attId).trim() || attId;
           if (band.length === 0) bandKey = k;
           band.push(

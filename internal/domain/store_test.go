@@ -313,12 +313,13 @@ func TestThreadsDir(t *testing.T) {
 	}
 }
 
-// TestThinkingEffortMetaRoundTrip 守 ThinkingEffort 落盘往返（主/子）与旧盘无键兼容回空。
+// TestThinkingEffortMetaRoundTrip 守 ThinkingEffort 落盘往返（主/子），
+// 以及 meta.json 缺该键时按零值（空）解码。
 func TestThinkingEffortMetaRoundTrip(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "threads")
 	saveFull(t, dir, Thread{ID: "th_1", Kind: KindWorker, Title: "t", Status: StatusSucceeded, ThinkingEffort: "high"})
 	saveSubFull(t, dir, SubThread{ID: "th_2", ParentThreadID: "th_1", Kind: KindWorker, Title: "s", Status: StatusSucceeded, ThinkingEffort: "low"})
-	// 旧盘：手写无 ThinkingEffort 键的 meta.json。
+	// 手写一份无 ThinkingEffort 键的 meta.json：缺键即零值。
 	oldDir := filepath.Join(dir, "th_3")
 	if err := os.MkdirAll(oldDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -335,7 +336,7 @@ func TestThinkingEffortMetaRoundTrip(t *testing.T) {
 		t.Fatalf("LoadAll 失败: %v", err)
 	}
 	if len(threads) != 2 || threads[0].ThinkingEffort != "high" || threads[1].ThinkingEffort != "" {
-		t.Fatalf("Thread 强度往返/旧盘兼容错误: %+v", threads)
+		t.Fatalf("Thread 强度往返/缺键零值错误: %+v", threads)
 	}
 	if len(subs) != 1 || subs[0].ThinkingEffort != "low" {
 		t.Fatalf("SubThread 强度往返错误: %+v", subs)

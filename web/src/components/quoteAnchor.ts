@@ -191,7 +191,7 @@ function resolveQuoteRange(host: Element, anchor: QuoteAnchor): Range | null {
   return r;
 }
 
-// 在整篇历史里定位锚：先按 block 精确定位源块，未命中回退段内全部正文容器（旧盘/块 key 漂移时兜底）。
+// 在整篇历史里定位锚：先按 block 精确定位源块，未命中回退段内全部正文容器（块 key 未命中或容器切分不同时兜底）。
 function resolveAnchorRange(root: ParentNode, anchor: QuoteAnchor): Range | null {
   const seg = anchor.seg ?? "";
   let scope: ParentNode = root;

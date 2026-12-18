@@ -216,7 +216,7 @@ describe("草稿规整 sanitize*Marks（只留合法 marks）", () => {
     expect(markedPara.content?.[0]?.marks).toBe(firstMarks);
   });
 
-  test("旧无 marks 草稿原样通过（深等），无 content 数组原样返回", () => {
+  test("无 marks 草稿原样通过（深等），无 content 数组原样返回", () => {
     const legacy: DocNode = {
       type: "paragraph",
       content: [{ type: "text", text: "plain" }, { type: "hardBreak" }, { type: "text", text: "第二行" }],
@@ -408,9 +408,9 @@ describe("appendTextNodes 分隔规则（与 appendText 旧行为逐字一致，
 });
 
 describe("isThreadGoneError", () => {
-  test("404/不存在判线程已删", () => {
-    expect(isThreadGoneError(new Error("Thread th_93 不存在"))).toBe(true);
-    expect(isThreadGoneError(new Error("PUT /api/threads/th_93/draft -> 404"))).toBe(true);
+  test("只看 ApiError.status===404", () => {
+    expect(isThreadGoneError(new Error("Thread th_93 不存在"))).toBe(false);
+    expect(isThreadGoneError(new Error("PUT /api/threads/th_93/draft -> 404"))).toBe(false);
     expect(isThreadGoneError(new Error("后端不可达：fetch failed"))).toBe(false);
     expect(isThreadGoneError(new ApiError("whatever", 404))).toBe(true);
     expect(isThreadGoneError(new ApiError("boom", 500))).toBe(false);

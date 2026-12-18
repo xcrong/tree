@@ -18,8 +18,7 @@ func TestRevBumpsOnPersistentEventsOnly(t *testing.T) {
 	bus := events.NewEventBus()
 	e := New(&stubText{text: "ok"}, bus, tools.NewRegistry())
 	e.SetStoreDir(dir)
-	sub := bus.Subscribe()
-	defer bus.Unsubscribe(sub)
+	sub := subscribeEvents(t, bus)
 
 	th := e.CreateThread(context.Background(), "版本号", []domain.Workspace{{Path: dir}})
 	if th.Rev != 1 {

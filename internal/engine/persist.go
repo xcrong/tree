@@ -93,13 +93,6 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 	if err != nil {
 		return err
 	}
-	// 旧扁平 codemode store（storeDir/codemode_<id>.json）迁入各 Thread 目录。
-	for i := range threads {
-		migrateLegacyCodemodeStore(dir, threads[i].ID)
-	}
-	for i := range subs {
-		migrateLegacyCodemodeStore(dir, subs[i].ID)
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	loaded := 0

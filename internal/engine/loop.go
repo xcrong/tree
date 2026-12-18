@@ -288,7 +288,7 @@ func repoKey(_ []domain.Workspace, threadID string) string {
 }
 
 // repoLockByKey 按 key 取锁（e.mu 内建锁，不做 IO，可持 e.mu 调）。
-// key 即 thread:ID，每 thread 独立一把（repoLocks 字段保留仅作兼容容器）。
+// key 即 thread:ID，每 thread 独立一把。
 func (e *Engine) repoLockByKey(key string) *sync.RWMutex {
 	e.mu.Lock()
 	defer e.mu.Unlock()

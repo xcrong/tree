@@ -307,7 +307,7 @@ export function SettingsDialog({
   initialTab?: SettingsTab;
   currentSelection?: { provider: string; model: string };
   switchDisabledReason?: string;
-  onSwitchModel?: (providerId: string, model: string) => Promise<boolean | string>;
+  onSwitchModel: (providerId: string, model: string) => Promise<boolean | string>;
   closeGuardRef?: RefObject<SettingsCloseGuard | null>;
   onClose: () => void;
   onRequestClose: () => void;

@@ -79,7 +79,7 @@ func TestWakeQueueFIFOOneTurnEach(t *testing.T) {
 	bus := events.NewEventBus()
 	e := New(prov, bus, tools.NewRegistry())
 	parent := e.CreateThread(context.Background(), "父跑中两子回调", []domain.Workspace{{Path: t.TempDir()}})
-	sub := bus.Subscribe()
+	sub := subscribeEvents(t, bus)
 	if _, err := e.Prompt(context.Background(), parent.ID, "开始"); err != nil {
 		t.Fatalf("首个 prompt 应受理: %v", err)
 	}

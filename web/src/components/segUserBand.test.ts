@@ -6,7 +6,7 @@ function blk(p: Partial<Block>): Block {
   return { Kind: "text", Text: "", ToolID: "", Name: "", Args: "", IsErr: false, ...p };
 }
 const text = (t: string) => blk({ Kind: "text", Text: t });
-const image = (id: string) => blk({ Kind: "image", Text: "", ImageID: id });
+const image = (id: string) => blk({ Kind: "image", Text: "", Name: id, Args: "image/png" });
 
 describe("mergeConsecutiveTextBlocks", () => {
   test("408 回归：28 个单行 text 块拼成一块，整条色带才能折叠", () => {

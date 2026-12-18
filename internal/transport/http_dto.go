@@ -341,7 +341,7 @@ func isReasoningKind(kind string) bool {
 
 // toBlockDTO 把 domain.Block 转下发 DTO（不改入参，落盘不断链）：
 //   - reasoning_encrypted 直接过滤不发（加密原文永不到前端）；
-//   - 思考三类 Args 置空（思考块的 Args 借道透传 Signature，旧盘同理）；
+//   - 思考三类 Args 置空（思考块的签名/加密字段本就不在 DTO，不下发前端）；
 //   - Signature/Encrypted/Redacted 本就不在 DTO 字段里，天然不下发。
 func toBlockDTO(blk domain.Block) (blockDTO, bool) {
 	if blk.Kind == "reasoning_encrypted" {

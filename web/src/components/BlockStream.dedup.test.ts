@@ -11,6 +11,7 @@ const baseThread = (text: string): Thread =>
     title: "t",
     status: "succeeded",
     children: [],
+    rev: 0,
     messages: [
       { Role: "user", Blocks: [{ Kind: "text", Text: "hi", ToolID: "", Name: "", Args: "", IsErr: false }] },
       {

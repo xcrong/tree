@@ -253,7 +253,7 @@ export type TailEditor = Editor;
 
 // 文末必须是可放光标的文本块：文档头/尾是块级 atom（引用块、图片）时，Selection.atStart/atEnd
 // 会选中该 atom 的 NodeSelection，首次按键 replaceSelectionWith 就把整块替换掉。
-// 新插入的引用块由 appendQuoteNodes 补尾随空段落；这里兜「纯引用块草稿 / 后端旧草稿」装回这一路。
+// 新插入的引用块由 appendQuoteNodes 补尾随空段落；这里兜「草稿首尾是块级 atom（纯引用块/纯图片）」装回这一路。
 function ensureTrailingTextblock(doc: PMNode): PMNode {
   const last = doc.lastChild;
   if (last && last.isTextblock) return doc;
@@ -284,7 +284,7 @@ export function swapDoc(ed: TailEditor, draft: Doc | undefined): void {
 }
 
 // 后端草稿装回编辑器：只认对象形 Doc；图片按 attId 重建远端 src（blob 丢弃），pid 重排防重撞。
-// 文本段只留合法 marks：旧无 marks 草稿原样通过，未知/非法 mark 丢弃，免得装回时 schema 不认整档失败；
+// 文本段只留合法 marks：无 marks 的合法段原样通过，未知/非法 mark 丢弃，免得装回时 schema 不认整档失败；
 // 代码块只留纯文本（见 sanitizeCodeBlockMarks）；无实质内容回 undefined（=空文档）。
 export function sanitizeLoadedDraft(raw: unknown, threadId: string): Doc | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;

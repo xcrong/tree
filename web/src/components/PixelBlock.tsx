@@ -94,7 +94,6 @@ const STATUS: Record<Status, Block> = {
       box(3, 3, 2, 2, "var(--tree-status-danger-bg)"),
     ],
   },
-  awaiting_approval: { w: 8, h: 8, rects: [box(1, 1, 6, 6, "var(--tree-status-warn)")] },
   pending: { w: 8, h: 8, rects: HOLLOW_4 },
   // cancelled：形状同 pending，语义靠外层 aria-label 区分
   cancelled: { w: 8, h: 8, rects: HOLLOW_4 },

@@ -417,26 +417,7 @@ func TestLLMTitleForMainThread(t *testing.T) {
 			t.Fatalf("标题请求应恰调 1 次，实际 %d", stub.titleCalls.Load())
 		}
 	})
-	t.Run("历史带空格占位也改写", func(t *testing.T) {
-		stub := &stubTitle{text: "收到这就去整理", title: "桌面整理"}
-		e := New(stub, events.NewEventBus(), tools.NewRegistry())
-		th := e.CreateThread(context.Background(), "New Thread", []domain.Workspace{{Path: t.TempDir()}})
-		if th.Title != "New Thread" {
-			t.Fatalf("应保留传入的历史占位标题，实际 %q", th.Title)
-		}
-		if _, err := e.Prompt(context.Background(), th.ID, "帮我把桌面文件按类型整理到文件夹"); err != nil {
-			t.Fatal(err)
-		}
-		waitThread(t, e, th.ID, domain.StatusSucceeded, 10*time.Second)
-		done := waitTitle(t, e, th.ID, "桌面整理")
-		if done.Title != "桌面整理" {
-			t.Fatalf("历史占位标题应被 LLM 改写，实际 %q", done.Title)
-		}
-		if stub.titleCalls.Load() != 1 {
-			t.Fatalf("标题请求应恰调 1 次，实际 %d", stub.titleCalls.Load())
-		}
-	})
-	t.Run("失败回退截断", func(t *testing.T) {
+	t.Run("失败回掤截断", func(t *testing.T) {
 		stub := &stubTitle{text: "收到", title: "用不上", errTitle: true}
 		e := New(stub, events.NewEventBus(), tools.NewRegistry())
 		th := e.CreateThread(context.Background(), "", []domain.Workspace{{Path: t.TempDir()}})
@@ -501,9 +482,9 @@ func (s *countingStub) Stream(_ context.Context, _ providers.ChatReq, _ func(pro
 	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: "ok"}}}, nil
 }
 
-// TestResolveBindingPriority 覆盖新优先级：
-// Thread显式 > 快照（不看工种/全局）；SubThread显式 > 工种默认 > 全局，逐字段独立；
-// resolver 未注入回落快照不 panic；失败 warn 回落下一层。
+// TestResolveBindingPriority 覆盖解析优先级：
+// Thread 只认显式绑定（空/解析不了回 nil，不看工种默认/全局/快照）；
+// SubThread 只认工种默认 > 父显式 > 快照，忽略自身快照字段；resolver 未注入不应 panic。
 func TestResolveBindingPriority(t *testing.T) {
 	global := &countingStub{name: "global", model: "g"}
 	e := New(global, events.NewEventBus(), tools.NewRegistry())
@@ -528,20 +509,20 @@ func TestResolveBindingPriority(t *testing.T) {
 	if p != provA || m != "bm" {
 		t.Fatalf("显式应赢：prov=%v model=%q", p, m)
 	}
-	// Thread空绑定走快照，不看工种默认。
+	// Thread 空绑定无 provider（不看工种默认，也不静默走快照）。
 	p, m = e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindWorker})
-	if p != global || m != "" {
-		t.Fatalf("Thread空绑定应走快照：prov=%v model=%q", p, m)
+	if p != nil || m != "" {
+		t.Fatalf("Thread空绑定应无 provider：prov=%v model=%q", p, m)
 	}
 	// Thread逐字段独立：provider 显式 a，model 透传（不取工种默认 km）。
 	p, m = e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindWorker, ProviderID: "a"})
 	if p != provA || m != "" {
 		t.Fatalf("Thread model 应透传空：prov=%v model=%q", p, m)
 	}
-	// Thread显式 provider 非法 warn 回落快照（不看工种）。
+	// Thread显式 provider 非法：无 provider（不回落快照，不看工种）。
 	p, _ = e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindWorker, ProviderID: "nope"})
-	if p != global {
-		t.Fatalf("显式非法Thread应回落快照，实际 %v", p)
+	if p != nil {
+		t.Fatalf("显式非法Thread应无 provider，实际 %v", p)
 	}
 	// SubThread忽略自身显式与全局：空工种无父回落快照。
 	p, m = e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: "x", Kind: domain.KindScout, ProviderID: "nope"})
@@ -553,11 +534,11 @@ func TestResolveBindingPriority(t *testing.T) {
 	if ps != provB || ms != "km" {
 		t.Fatalf("SubThread工种默认应赢：prov=%v model=%q", ps, ms)
 	}
-	// resolver 未注入时Thread回落快照不 panic，model 透传。
+	// resolver 未注入时Thread 不应 panic，无 provider、model 透传。
 	e2 := New(global, events.NewEventBus(), tools.NewRegistry())
 	p, m = e2.resolveBinding(domain.Thread{ID: "y", Kind: domain.KindWorker, ProviderID: "a", Model: "bm"})
-	if p != global || m != "bm" {
-		t.Fatalf("未注入 resolver Thread应回落快照且透传 model：prov=%v model=%q", p, m)
+	if p != nil || m != "bm" {
+		t.Fatalf("未注入 resolver 的Thread不应 panic 且无 provider：prov=%v model=%q", p, m)
 	}
 	// SubThread忽略显式：走工种默认。
 	ps, ms = e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: "x", Kind: domain.KindWorker, ProviderID: "a", Model: "bm"})

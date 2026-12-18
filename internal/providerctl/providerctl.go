@@ -466,7 +466,7 @@ func (c *Ctl) DeleteProvider(id string) error {
 		return err
 	}
 	slog.Info("供应商已删除", "id", id)
-	// 删后逐出该 ID 缓存：providerFor 下次重建报错回落快照即删掉的 ID 不可再解析；失效调用移出 c.mu 临界区防与 engine.bindingMu 反序死锁。
+	// 删后逐出该 ID 缓存：providerFor 下次重建即报错（删掉的 ID 不可再解析）；失效调用移出 c.mu 临界区防与 engine.bindingMu 反序死锁。
 	hooksDel := c.hooks
 	c.mu.Unlock()
 	if hooksDel != nil {

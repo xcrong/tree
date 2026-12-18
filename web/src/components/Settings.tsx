@@ -11,7 +11,6 @@ import {
   previewProviderModels,
   setDefaults,
   toErrorMessage,
-  switchProvider,
   updateProvider,
 } from "../api/client";
 import { log } from "../log";
@@ -120,7 +119,7 @@ export default function Settings({
   switchDisabledReason?: string;
   /** 与底栏右下角相同的切换链（App 的 switchMainModel）：切快照+改当前 Thread 显式。
    *  返回 true=成功、string=失败时后端原文（弹窗内直显）、false=无原文失败。 */
-  onSwitchModel?: (providerId: string, model: string) => Promise<boolean | string>;
+  onSwitchModel: (providerId: string, model: string) => Promise<boolean | string>;
   onClose: () => void;
   /** App 遮罩点击守卫注册点（可选）：挂载注册 requestClose、卸载清 null；
    *  与内部「关闭」钮/Esc 共用同一守卫函数（有脏拦截、无脏放行不自关）。 */
@@ -412,9 +411,8 @@ export default function Settings({
     }
   };
 
-  // 卡片点模型与底栏右下角下拉同口径：走 App 的 switchMainModel
-  // （POST /current 切快照 + PUT /threads/{id}/provider 改当前 Thread 显式）。
-  // 无注入回调时回落旧的仅切快照路径（独立使用 Settings 时）。
+  // 卡片点模型与底栏右下角同口径：只走 App 的 switchMainModel
+  // （PUT /threads/{id}/provider 改 Thread 显式 + POST /current 同步运行时快照）。
   const handleSwitchModel = async (p: ProviderInfo, model: string) => {
     if (currentSelection && currentSelection.provider === p.id && currentSelection.model === model) return;
     if (switchDisabledReason) {
@@ -426,34 +424,23 @@ export default function Settings({
       return;
     }
     const key = `${p.id}\u001f${model}`;
-    if (onSwitchModel) {
-      setSwitchingKey((prev) => prev ?? key);
-      try {
-        const result = await onSwitchModel(p.id, model);
-        if (result === true) {
-          setSwitchError("");
-          setListError("");
-        } else if (typeof result === "string" && result !== "") {
-          // 回调透传的后端原文在弹窗内直显（不再指向被遮住的主界面底栏）。
-          setSwitchError(result);
-        } else {
-          setSwitchError(`切换模型失败：${p.id} / ${model}`);
-        }
-      } catch (e) {
-        log.warn("settings.switch_model_failed", "切换模型失败 id=" + p.id + " model=" + model, e);
-        setSwitchError(toErrorMessage(e));
-      } finally {
-        setSwitchingKey((prev) => (prev === key ? null : prev));
-      }
-      return;
-    }
+    setSwitchingKey((prev) => prev ?? key);
     try {
-      await switchProvider(p.id, model);
-      await refreshProviders();
-      setSwitchError("");
+      const result = await onSwitchModel(p.id, model);
+      if (result === true) {
+        setSwitchError("");
+        setListError("");
+      } else if (typeof result === "string" && result !== "") {
+        // 回调透传的后端原文在弹窗内直显（不再指向被遮住的主界面底栏）。
+        setSwitchError(result);
+      } else {
+        setSwitchError(`切换模型失败：${p.id} / ${model}`);
+      }
     } catch (e) {
       log.warn("settings.switch_model_failed", "切换模型失败 id=" + p.id + " model=" + model, e);
       setSwitchError(toErrorMessage(e));
+    } finally {
+      setSwitchingKey((prev) => (prev === key ? null : prev));
     }
   };
 

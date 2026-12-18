@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -20,7 +19,7 @@ const (
 	defaultPortFlag = 0 // --port 的哨兵值：0 表示未指定，用 --addr 的端口/host-only 时用 defaultPort
 )
 
-// serveOptions 是 web/tray/root 三个命令共用的一组启动参数，
+// serveOptions 是 web/tray 两个命令共用的一组启动参数，
 // 每条命令各持一份实例、各自绑 flag，互不串扰。
 type serveOptions struct {
 	addr      string
@@ -150,35 +149,20 @@ func runWithOptions(o serveOptions, useTray bool) error {
 	return runServe(addr, o.staticDir, o.open, useTray, o.trustedHosts)
 }
 
-// newRootCmd 组装命令树：web（无托盘）/ tray（桌面托盘）/ open（新建 Branch，见 open.go），
-// 裸 `tree` 保留旧行为走 tray 模式（--tray=false 则纯 web），不破坏存量脚本。
+// newRootCmd 组装命令树：web（无托盘）/ tray（桌面托盘）/ open（新建 Branch，见 open.go）。
+// 根命令本身不执行：`tree` 不带子命令时只打印用法提示，启动模式一律由子命令显式指定。
 func newRootCmd() *cobra.Command {
-	rootOpts := serveOptions{addr: defaultAddr}
-	var rootTray, rootServe bool
-
 	root := &cobra.Command{
 		Use:   "tree",
 		Short: "TreeAgent — 浏览器里的 agent harness",
 		Long: `tree web   启动 Web 服务（无托盘），加 --open 自动开浏览器。
 tree tray  启动桌面托盘 + Web 服务，不主动打开浏览器，点托盘图标进入。
-tree open <path>  新建 Branch 并绑定目录（无头服务器用）。
-
-裸运行 tree 等同 tree tray（--tray=false 时等同 tree web），保留旧行为。`,
+tree open <path>  新建 Branch 并绑定目录（无头服务器用）。`,
 		Version:       version.String(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		Args:          cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if !rootServe {
-				return errors.New("--serve=false 已无对应模式（旧桌面 GUI 已删除），请用 tree web / tree tray")
-			}
-			return runWithOptions(rootOpts, rootTray)
-		},
 	}
 	root.SetVersionTemplate("{{.Version}}\n")
-	addServeFlags(root, &rootOpts, true)
-	root.Flags().BoolVar(&rootTray, "tray", true, "菜单栏托盘图标（打开 UI/退出；无显示环境用 --tray=false 走纯 headless，等同 tree web）")
-	root.Flags().BoolVar(&rootServe, "serve", true, "兼容 flag：无操作，模式由子命令决定（web/tray）")
 
 	webOpts := serveOptions{addr: defaultAddr}
 	webCmd := &cobra.Command{

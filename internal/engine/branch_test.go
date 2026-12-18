@@ -112,7 +112,7 @@ func TestDeleteThreadCascade(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, c.ID, "thread.jsonl")); err != nil {
 		t.Fatalf("SubThread应已落盘: %v", err)
 	}
-	sub := bus.Subscribe()
+	sub := subscribeEvents(t, bus)
 	if err := e.DeleteThread(m.ID); err != nil {
 		t.Fatalf("删父失败: %v", err)
 	}

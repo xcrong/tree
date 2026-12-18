@@ -29,8 +29,8 @@ func (e *Engine) SetProviderResolver(fn func(providerID, model string) (provider
 }
 
 // InvalidateProviderCache 按供应商逐出其下全部模型缓存（Update/Delete/Switch 成功后各调一次）。
-// 选按供应商精准失效而非全清；Delete 后该 ID 重建报错，父回快照、SubThread 回工种或父 Thread 模型，即“删掉的 ID 不可再解析”。
-// Switch 换运行时快照并写回 [defaults] 落盘（重启还原），做展示与老空 Thread 迁移兜底（新 Thread 只用显式，不看快照）。
+// 选按供应商精准失效而非全清；Delete 后该 ID 重建报错，父 Thread 无可用 provider（runLoop 判该 turn 失败）、
+// SubThread 回工种或父 Thread 模型，即“删掉的 ID 不可再解析”。
 func (e *Engine) InvalidateProviderCache(providerID string) {
 	if providerID == "" {
 		return
@@ -141,21 +141,24 @@ func (e *Engine) providerFor(id, model string) (providers.Provider, error) {
 	return p, nil
 }
 
-// resolveBinding Thread只有显式（底栏）：直接用 Thread.ProviderID/Model，不看工种/全局/快照层。
-// 空显式为老数据迁移兜底走快照（新 Thread 建时必带显式，前端继承选中或底栏现值）。
+// resolveBinding Thread只有一个来源：底栏显式绑定（直接按 Thread.ProviderID/Model 取），
+// 不看工种默认、全局与运行时快照。空绑定或解析失败一律回 nil：调用方（runLoop 的 prov==nil 分支）
+// 判该 turn 失败并报“未配置可用供应商”，绝不静默换成别的供应商去跑。
 func (e *Engine) resolveBinding(t domain.Thread) (providers.Provider, string) {
-	if t.ProviderID != "" {
-		p, berr := e.providerFor(t.ProviderID, t.Model)
-		if berr == nil && p != nil {
-			return p, t.Model
-		}
-		slog.Warn("Thread 绑定供应商解析失败回落快照", "thread", t.ID, "provider", t.ProviderID, "err", errText(berr))
+	if t.ProviderID == "" {
+		return nil, t.Model
 	}
-	return e.getProvider(), t.Model
+	p, berr := e.providerFor(t.ProviderID, t.Model)
+	if berr == nil && p != nil {
+		return p, t.Model
+	}
+	slog.Warn("Thread 绑定供应商解析失败", "thread", t.ID, "provider", t.ProviderID, "err", errText(berr))
+	return nil, t.Model
 }
 
 // resolveSubBinding SubThread 只有一个来源：设置 SubThreads 页工种值；空则用父 Thread 模型（父 Thread 显式）兜底。
-// 忽略 SubThread 自身存的 ProviderID/Model（老数据兼容保留字段）、全局与快照层，不做多层打架。
+// 忽略 SubThread 自身存的 ProviderID/Model（只是侧栏展示快照，见 refreshSubSnapshotsLocked）、
+// 全局与快照层，不做多层打架；工种与父都空才回运行时快照（此时没有更具体的来源）。
 func (e *Engine) resolveSubBinding(s domain.SubThread) (providers.Provider, string) {
 	kd := e.kindDefault(s.Kind)
 	if kd.Provider != "" {

@@ -32,41 +32,36 @@ const BLOCK_KINDS = new Set([
 ]);
 function parseIncrementalBlock(raw: unknown): Block {
   const r = asRecord(raw);
-  const kindRaw = asString(r.kind ?? r.Kind);
+  const kindRaw = asString(r.kind);
   const kind = (BLOCK_KINDS.has(kindRaw) ? kindRaw : "text") as Block["Kind"];
-  const out: Block = {
+  return {
     Kind: kind,
-    Text: asString(r.text ?? r.Text),
-    ToolID: asString(r.toolId ?? r.ToolID),
-    Name: asString(r.name ?? r.Name),
-    Args: asString(r.args ?? r.Args),
-    IsErr: !!((r as Record<string, unknown>).isErr ?? r.IsErr),
+    Text: asString(r.text),
+    ToolID: asString(r.toolId),
+    Name: asString(r.name),
+    Args: asString(r.args),
+    IsErr: !!r.isErr,
   };
-  const imageId = r.imageId ?? r.ImageID;
-  const imageUrl = r.imageUrl ?? r.ImageURL ?? r.ImageUrl;
-  if (typeof imageId === "string" && imageId !== "") out.ImageID = imageId;
-  if (typeof imageUrl === "string" && imageUrl !== "") out.ImageURL = imageUrl;
-  return out;
 }
 function parseToolFinishedPayload(payload: unknown): IncrementalPayload | null {
   const r = asRecord(payload);
-  const rawMsgs = r.messages ?? r.Messages;
-  const rawTotal = r.total ?? r.Total;
+  const rawMsgs = r.messages;
+  const rawTotal = r.total;
   if (!Array.isArray(rawMsgs)) return null;
   if (rawMsgs.length === 0 || rawMsgs.length > 2) return null;
   const total = typeof rawTotal === "number" && Number.isInteger(rawTotal) && rawTotal >= 0 ? rawTotal : undefined;
   const messages: Message[] = [];
   for (const m of rawMsgs) {
     const mr = asRecord(m);
-    const role = asString(mr.role ?? mr.Role);
+    const role = asString(mr.role);
     if (role !== "assistant" && role !== "tool" && role !== "user") return null;
-    const blocksRaw = mr.blocks ?? mr.Blocks;
+    const blocksRaw = mr.blocks;
     if (!Array.isArray(blocksRaw)) return null;
     messages.push({
       Role: role as Message["Role"],
       Blocks: blocksRaw.map(parseIncrementalBlock),
       ...(() => {
-        const at = mr.at ?? mr.At;
+        const at = mr.at;
         return typeof at === "string" && at !== "" ? { At: at } : {};
       })(),
     });
@@ -105,7 +100,7 @@ export function useLiveFeed({
 }: {
   online: boolean;
   // 事件续传起点（启动快照的 X-Event-Cursor）：undefined=启动快照还没回来，先不订阅；
-  // 空串=后端没给游标（老后端），直接不续传。
+  // 空串=快照缺游标头（契约违背，client 已记 warn），按不可续传处理。
   sinceCursor: string | undefined;
   threads: Thread[];
   setThreads: React.Dispatch<React.SetStateAction<Thread[]>>;
@@ -209,19 +204,17 @@ export function useLiveFeed({
     // 驻留判定：该 id 在当前 threads 快照中有 messages（[] 亦算驻留，undefined 才是摘要态）。
     const isResident = (id: string): boolean =>
       threadsRef.current.find((x) => x.id === id)?.messages !== undefined;
-    // 本地 rev（rev 守卫的比对基准）：无 rev（首次加载/老后端）= undefined。
-    const localRev = (id: string): number | undefined => {
-      const t = threadsRef.current.find((x) => x.id === id);
-      return typeof t?.rev === "number" ? t.rev : undefined;
-    };
+    // 本地 rev（rev 守卫的比对基准）：列表里还没有该 Thread（首次加载）= undefined。
+    const localRev = (id: string): number | undefined => threadsRef.current.find((x) => x.id === id)?.rev;
     // 持久事件的版本判定（唯一口径）：
     //   applied  = 本地 rev 已 ≥ 事件 rev（重放/重复），整条事件无需落地；
     //   patch    = baseRev 跟本地 rev 对得上，可直接把载荷补丁并进本地；
-    //   snapshot = 对不上（本地落后/超前/无 rev），拉一次全量快照。
+    //   snapshot = 对不上（本地落后/超前/列表里没有该 Thread）或事件没带 rev，拉一次全量快照。
     const revVerdict = (ev: { rev?: number; baseRev?: number }, id: string): "applied" | "patch" | "snapshot" => {
       const local = localRev(id);
-      if (typeof ev.rev === "number" && local !== undefined && ev.rev <= local) return "applied";
-      if (local !== undefined && typeof ev.baseRev === "number" && ev.baseRev === local) return "patch";
+      if (typeof ev.rev !== "number") return "snapshot";
+      if (local !== undefined && ev.rev <= local) return "applied";
+      if (local !== undefined && ev.baseRev === local) return "patch";
       return "snapshot";
     };
     // 全量快照落地的唯一入口：rev 守卫 + 驻留剥离（非驻留Thread 只更新摘要字段，
@@ -339,7 +332,7 @@ export function useLiveFeed({
       // - 驻留：本地全量消息与草稿保留，只同步摘要字段（状态不卡 running），
       //   但 rev 仍记本地那个（rev 描述的是本地这份 messages 的版本，不能冒充新版本）；
       //   本地缺的消息由下面的驻留补拉收敛。
-      // 例外：服务端 rev 反而更小（meta.json 回滚/换回旧二进制丢了 rev 键）——resync 是权威对账，
+      // 例外：服务端 rev 反而更小（meta.json 回滚）——resync 是权威对账，
       // 此时本地 rev 不可信，按服务端把 rev 降回去，否则 rev 守卫会把这个 Thread 永久冻在旧状态上。
       const residents = prev.filter((t) => t.messages !== undefined && !gone.has(t.id));
       setThreads((cur) => {
@@ -350,7 +343,7 @@ export function useLiveFeed({
             out = [...out, f];
             continue;
           }
-          const regressed = typeof f.rev === "number" && typeof local.rev === "number" && f.rev < local.rev;
+          const regressed = f.rev < local.rev;
           if (!regressed && !acceptSnapshot(local, f)) continue;
           if (local.messages === undefined) {
             out = out.map((t) => (t.id === f.id ? f : t));
@@ -383,17 +376,11 @@ export function useLiveFeed({
         }
         return changed ? next : cur;
       });
-      // 驻留 Thread 的历史可能缺空窗期的后半段：真值 rev 比本地新（或老后端无 rev，
-      // 退化为旧口径：已非 running / 条数对不上）、或该 Branch 摘要本轮没核到，就补一次全量；
-      // 本地已到同一 rev 的不动，不重置滚动、不碰正在看的正文。
+      // 驻留 Thread 的历史可能缺空窗期的后半段：真值 rev 与本地不同、或该 Branch 摘要本轮没核到，
+      // 就补一次全量；本地已到同一 rev 的不动，不重置滚动、不碰正在看的正文。
       for (const t of residents) {
         const f = freshById.get(t.id);
-        const localLen = t.messages?.length ?? 0;
-        const needFull = !f
-          ? true
-          : typeof f.rev === "number" && typeof t.rev === "number"
-            ? f.rev !== t.rev
-            : f.status !== "running" || (typeof f.messageCount === "number" && f.messageCount !== localLen);
+        const needFull = !f ? true : f.rev !== t.rev;
         if (needFull) refreshOne(t.id);
       }
       // 底栏瞬时文案也可能停在 running…/tool: x：真值里（含未参与对账的本地条目）无人 running 就复位。
@@ -525,6 +512,7 @@ export function useLiveFeed({
           return;
         }
         if (t === "thread.task_updated") {
+          // payload 是 providers.StreamEvent（Go struct 无 json tag，键名首字母大写）或重试提示字符串。
           const p = ev.payload as unknown;
           if (typeof p === "string") {
             if (p.trim() !== "") setBackendText(p);
@@ -532,9 +520,9 @@ export function useLiveFeed({
           }
           if (p && typeof p === "object") {
             const o = p as Record<string, unknown>;
-            const kind = String(o.Type ?? o.type ?? "");
+            const kind = String(o.Type ?? "");
             if (kind === "compact_progress") {
-              const d = String(o.Text ?? o.text ?? "");
+              const d = String(o.Text ?? "");
               if (d) queueDelta(ev.threadId, "compact", d);
               return;
             }
@@ -547,7 +535,7 @@ export function useLiveFeed({
             // 思考块结束：先 flush 同帧 pending（保证尾片不漏），再用后端全量文本落块并清走马灯。
             // reasoning_done 与 reasoning_summary_done 是独立字段的结束边界，不等整个 assistant 落盘。
             if (kind === "reasoning_done" || kind === "reasoning_summary_done") {
-              const d = String(o.Text ?? o.text ?? "");
+              const d = String(o.Text ?? "");
               if (!d) return;
               flushPending();
               setLiveMap((prev) => {
@@ -562,28 +550,28 @@ export function useLiveFeed({
               return;
             }
             if (kind === "text_delta") {
-              const d = String(o.Text ?? o.text ?? "");
+              const d = String(o.Text ?? "");
               if (d) queueDelta(ev.threadId, "text", d);
               return;
             }
             if (kind === "reasoning_delta") {
-              const d = String(o.Text ?? o.text ?? "");
+              const d = String(o.Text ?? "");
               if (d) queueDelta(ev.threadId, "thinking", d);
               return;
             }
             if (kind === "reasoning_summary_delta") {
-              const d = String(o.Text ?? o.text ?? "");
+              const d = String(o.Text ?? "");
               if (d) queueDelta(ev.threadId, "summary", d);
               return;
             }
             if (kind === "tool_args_delta") {
-              const d = String(o.ToolArgsDelta ?? o.toolArgsDelta ?? o.args ?? "");
-              const toolName = String(o.ToolName ?? o.toolName ?? "");
+              const d = String(o.ToolArgsDelta ?? "");
+              const toolName = String(o.ToolName ?? "");
               if (d || toolName) queueDelta(ev.threadId, "tool", d, toolName);
               return;
             }
             if (kind === "usage") {
-              const { input: inp, output: out, cached } = normalizeUsage(o.Usage ?? o.usage);
+              const { input: inp, output: out, cached } = normalizeUsage(o.Usage);
               if (inp == null && out == null && cached == null) return;
               setThreads((prev) =>
                 prev.map((t) => {
@@ -647,16 +635,17 @@ export function useLiveFeed({
             parsed?.messages.length ?? 0,
             parsed?.total,
           );
-          if (verdict === "patch" && parsed && patchTailOK) {
+          const evRev = ev.rev;
+          if (verdict === "patch" && parsed && patchTailOK && typeof evRev === "number") {
             clearLiveAfterToolFinished(ev.threadId);
             setThreads((prev) =>
               prev.map((x) => {
                 if (x.id !== ev.threadId) return x;
                 // 版本二次确认（以状态为准）：镜像可能滞后一帧，而状态已被另一路快照推到更新版本。
-                if (typeof x.rev === "number" && x.rev !== ev.baseRev) return x;
+                if (x.rev !== ev.baseRev) return x;
                 const next: Thread = {
                   ...x,
-                  rev: ev.rev,
+                  rev: evRev,
                   ...(parsed.total !== undefined ? { messageCount: parsed.total } : {}),
                 };
                 // 非驻留（摘要态）不把增量消息常驻内存：只推进版本与条数，历史待选中补拉时一并取回。

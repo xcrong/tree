@@ -44,7 +44,7 @@ export function useAppStartup({
   setSelectedThreadId: React.Dispatch<React.SetStateAction<string>>;
   setHasUpdate: React.Dispatch<React.SetStateAction<boolean>>;
   loadedRef: RefObject<Set<string>>;
-  // 事件订阅起点（最早快照的 X-Event-Cursor；无游标头时为空串）。
+  // 事件订阅起点（最早快照的 X-Event-Cursor；缺游标头时为空串）。
   setEventCursor: (cursor: string) => void;
 }) {
   const [startupState, setStartupState] = useState<StartupState>("loading");
@@ -76,28 +76,16 @@ export function useAppStartup({
         setProviders(ps);
         setBackendText("connected（/api）");
         setBranches(brs);
-        // 多个 Branch并存：恢复上次展开的Branch（过滤掉已不存在的），无记录则回退上次选中/首个 Branch；
-        // 各Branch独立拉摘要，互不干扰。SEL_BRANCH_KEY 只做一次性迁移。
+        // 多个 Branch并存：恢复上次展开的Branch（过滤掉已不存在的），无记录则回退首个 Branch；
+        // 各Branch独立拉摘要，互不干扰。
         const storedOpen = loadStoredList(OPEN_BRANCHES_KEY).filter((id) => brs.some((b) => b.id === id));
-        const storedBranch = loadStored("tree.selectedBranchId");
         const firstBranch = brs[0];
-        const initialOpen =
-          storedOpen.length > 0
-            ? storedOpen
-            : [
-                storedBranch && brs.some((b) => b.id === storedBranch)
-                  ? storedBranch
-                  : (firstBranch?.id ?? ""),
-              ].filter((id) => id !== "");
-        try {
-          localStorage.removeItem("tree.selectedBranchId");
-        } catch (e) {
-          log.warn("storage.remove_failed", "旧选中 Branch键清理失败 key=tree.selectedBranchId", e);
-          // 忽略无痕/禁用存储
-        }
+        const initialOpen = (storedOpen.length > 0 ? storedOpen : [firstBranch?.id ?? ""]).filter(
+          (id) => id !== "",
+        );
         if (cancelled) return;
         setOpenBranchIds(initialOpen);
-        // 单个 Branch摘要拉取失败不拖垮整屏（保持旧 fan-out 的逐条容错口径）；
+        // 单个 Branch摘要拉取失败不拖垮整屏（逐条容错口径）；
         // loadedRef 只记拉成功的Branch，失败 Branch展开时还能重试。
         const summaries = await Promise.all(
           initialOpen.map(async (id) => {

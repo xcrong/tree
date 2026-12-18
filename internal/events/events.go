@@ -115,9 +115,6 @@ type QuoteAnchorInput struct {
 // 判为不可续传（Next 报 gap / SubscribeSince 报 resync），由前端全量刷新兜底。
 const windowCap = 4096
 
-// subscriberBuffer 是旧 API 订阅通道（见 Subscribe）的容量。
-const subscriberBuffer = 1024
-
 // EventBus 是事件扇出 + 有界回放窗口，供 SSE 给所有 UI 订阅。
 //
 // 为什么不是「每订阅者一个通道」的纯扇出：SSE 断线重连要补上断线期间漏掉的事件，
@@ -133,16 +130,13 @@ type EventBus struct {
 	window []Event       // 回放窗口：window 里依次是最新的 len(window) 条事件（环形写，见 appendLocked）
 	ring   int           // 窗口写满后最旧事件的槽位（未满时恒 0）
 	wake   chan struct{} // 有事件发布时 close 并换新，唤醒所有阻塞的 Next
-
-	legacy map[chan Event]*legacySub // 旧 API（Subscribe/Unsubscribe）的订阅表
 }
 
 // NewEventBus 新建总线：每次新建都换一个随机 Epoch（重启即换，旧游标一律判不可续传）。
 func NewEventBus() *EventBus {
 	return &EventBus{
-		epoch:  newEpoch(),
-		wake:   make(chan struct{}),
-		legacy: map[chan Event]*legacySub{},
+		epoch: newEpoch(),
+		wake:  make(chan struct{}),
 	}
 }
 
@@ -285,73 +279,4 @@ func (s *Subscription) Close() {
 	}
 	s.closed = true
 	close(s.done)
-}
-
-// rearm 把游标拨到当前 head（跳过错过的部分），只给旧 API 的泵在 gap 后自愈用。
-func (s *Subscription) rearm() {
-	s.bus.mu.Lock()
-	s.next = s.bus.head + 1
-	s.bus.mu.Unlock()
-}
-
-// legacySub 是旧 API 订阅的状态：一个游标订阅 + 一台泵 + 外部可见的缓冲通道。
-type legacySub struct {
-	sub  *Subscription
-	ch   chan Event
-	done chan struct{} // 泵退出时 close
-}
-
-// Subscribe 订阅「现在起」的事件，返回 buffered 通道；用 Unsubscribe 退订。
-//
-// 旧签名保留给进程内 watcher（如 http_terminal_instance 的 thread.deleted 观察）。
-// 没有终态事件特殊照顾：泵从游标订阅取事件灌进 1024 缓冲通道，满即丢（发布方不受影响）。
-// 通道不 close：订阅方可能仍在读，close 会 send on closed panic。
-func (b *EventBus) Subscribe() <-chan Event {
-	sub, _ := b.SubscribeSince(b.Head())
-	l := &legacySub{sub: sub, ch: make(chan Event, subscriberBuffer), done: make(chan struct{})}
-	b.mu.Lock()
-	b.legacy[l.ch] = l
-	b.mu.Unlock()
-	go l.pump()
-	return l.ch
-}
-
-// pump 把游标订阅的事件搬进通道：只做非阻塞投递，通道满即丢。
-// 极端落后（真被窗口淘汰）时从当前 head 重新对表，别让 watcher 静默死掉。
-func (l *legacySub) pump() {
-	defer close(l.done)
-	for {
-		ev, gap, ok := l.sub.Next(context.Background())
-		if !ok {
-			if !gap {
-				return // Unsubscribe 已 Close
-			}
-			l.sub.rearm()
-			continue
-		}
-		select {
-		case l.ch <- ev:
-		default:
-		}
-	}
-}
-
-// Unsubscribe 退订：摘除订阅并停掉它的泵，只允许调用方自己停止接收，通道不 close。
-// 返回后既不会再向该通道发送，也不留 goroutine。
-func (b *EventBus) Unsubscribe(ch <-chan Event) {
-	b.mu.Lock()
-	var l *legacySub
-	for c, cand := range b.legacy {
-		if (<-chan Event)(c) == ch {
-			l = cand
-			delete(b.legacy, c)
-			break
-		}
-	}
-	b.mu.Unlock()
-	if l == nil {
-		return
-	}
-	l.sub.Close()
-	<-l.done
 }

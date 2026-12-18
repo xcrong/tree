@@ -384,6 +384,7 @@ func TestBgJobPrepareRestartKillsBg(t *testing.T) {
 	if err := e2.LoadThreads(true); err != nil {
 		t.Fatalf("LoadThreads 失败: %v", err)
 	}
+	e2.ensureTestSnapshotBinding() // 落盘的显式绑定 ID 需 resolver 才能解析（见 export_test.go）
 	e2.ResumeInterrupted()
 	done := waitThread(t, e2, th.ID, domain.StatusSucceeded, 10*time.Second)
 	blocks := bgDoneBlocks(done)

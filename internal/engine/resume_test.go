@@ -73,6 +73,7 @@ func TestRestartHandoverResumesInterruptedTurn(t *testing.T) {
 	if err := e2.LoadThreads(true); err != nil {
 		t.Fatalf("LoadThreads 失败: %v", err)
 	}
+	e2.ensureTestSnapshotBinding() // 落盘的显式绑定 ID 需 resolver 才能解析（见 export_test.go）
 	if got, _ := e2.GetThread(th.ID); got.Status != domain.StatusInterrupted {
 		t.Fatalf("恢复后应保留 interrupted 标记待续跑，实际 %s", got.Status)
 	}

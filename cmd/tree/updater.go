@@ -3,13 +3,11 @@
 // 对标 sub2api 已定稿，tree 适配点：单二进制（release tag 内嵌 web/dist），
 // 替换正在跑的二进制即完成更新，无需动前端产物。
 // 当前 release 资产是裸二进制（无 tar.gz、无 checksums.txt）：
-// updater 兼容裸二进制直装，也能解 .tar.gz（取包内单个可执行文件），
-// checksums.txt 有则必须验（下载/解析失败即中止，不装未校验的二进制），无则跳过（本轮不动 release.yml）。
+// updater 直接原地替换裸二进制；checksums.txt 有则必须验
+// （下载/解析失败即中止，不装未校验的二进制），无则跳过（本轮不动 release.yml）。
 package main
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -49,9 +47,8 @@ const (
 	updateRestartDelay = 500 * time.Millisecond
 )
 
-// updateMaxBytes 是单次下载 / 解包上限（200MB）。变量而非 const：
-// 单测临时调小以构造“压缩后很小、解压后超上限”的包，不写 200MB 真实数据。
-var updateMaxBytes int64 = 200 << 20
+// updateMaxBytes 是单次下载上限（200MB）。
+const updateMaxBytes int64 = 200 << 20
 
 // releaseAsset 是 GitHub releases/latest 下单个资产的最小子集。
 type releaseAsset struct {
@@ -243,17 +240,7 @@ func (u *updater) PerformUpdate(ctx context.Context) (transport.UpdateResult, er
 			return transport.UpdateResult{}, err
 		}
 	}
-	newBin := dl
-	isTarball := strings.HasSuffix(strings.ToLower(asset.Name), ".tar.gz")
-	if isTarball {
-		extracted, err := extractSingleBinary(dl, dir)
-		if err != nil {
-			return transport.UpdateResult{}, err
-		}
-		defer os.Remove(extracted) // 成功 rename 后路径已不在，no-op
-		newBin = extracted
-	}
-	if err := os.Chmod(newBin, 0o755); err != nil {
+	if err := os.Chmod(dl, 0o755); err != nil {
 		return transport.UpdateResult{}, fmt.Errorf("chmod 新二进制失败: %w", err)
 	}
 	backup := exe + updateBackupSuffix
@@ -261,7 +248,7 @@ func (u *updater) PerformUpdate(ctx context.Context) (transport.UpdateResult, er
 	if err := os.Rename(exe, backup); err != nil {
 		return transport.UpdateResult{}, fmt.Errorf("备份当前二进制失败: %w", err)
 	}
-	if err := os.Rename(newBin, exe); err != nil {
+	if err := os.Rename(dl, exe); err != nil {
 		_ = os.Rename(backup, exe) // 第二步失败恢复 backup
 		return transport.UpdateResult{}, fmt.Errorf("替换新二进制失败，已恢复备份: %w", err)
 	}
@@ -409,14 +396,11 @@ func normalizeAssetName(s string) string {
 	return strings.ReplaceAll(strings.ToLower(s), "_", "-")
 }
 
-// matchAsset 在 release 资产中找同时含 goos 与 goarch 的项：
-// 大小写/`-`/`_` 不敏感；.tar.gz 优先于裸二进制；同类取 size>0 第一个；
-// 无命中回中文错（含当前平台）。
+// matchAsset 在 release 资产中找同时含 goos 与 goarch 的裸二进制项：
+// 大小写/`-`/`_` 不敏感；取 size>0 的第一个；无命中回中文错（含当前平台）。
 func matchAsset(assets []releaseAsset, goos, goarch string) (releaseAsset, error) {
 	wantOS := normalizeAssetName(goos)
 	wantArch := normalizeAssetName(goarch)
-	var bare []releaseAsset
-	var packed []releaseAsset
 	for _, a := range assets {
 		if a.Size <= 0 {
 			continue
@@ -425,17 +409,7 @@ func matchAsset(assets []releaseAsset, goos, goarch string) (releaseAsset, error
 		if !strings.Contains(norm, wantOS) || !strings.Contains(norm, wantArch) {
 			continue
 		}
-		if strings.HasSuffix(norm, ".tar.gz") {
-			packed = append(packed, a)
-		} else {
-			bare = append(bare, a)
-		}
-	}
-	if len(packed) > 0 {
-		return packed[0], nil
-	}
-	if len(bare) > 0 {
-		return bare[0], nil
+		return a, nil
 	}
 	return releaseAsset{}, fmt.Errorf("当前平台 %s/%s 暂无可用更新资产", goos, goarch)
 }
@@ -646,59 +620,6 @@ func verifyChecksum(path string, sums map[string]string, assetName string) error
 		return fmt.Errorf("校验和不匹配（资产 %s），拒绝安装", assetName)
 	}
 	return nil
-}
-
-// extractSingleBinary 解 .tar.gz：只取包内第一个普通文件（拒绝 `..`/绝对路径/
-// 目录穿越，LimitReader 防炸弹），落到 dir 临时文件返回路径。
-func extractSingleBinary(tarball, dir string) (string, error) {
-	f, err := os.Open(tarball)
-	if err != nil {
-		return "", fmt.Errorf("打开更新包失败: %w", err)
-	}
-	defer f.Close()
-	gz, err := gzip.NewReader(io.LimitReader(f, updateMaxBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("解 gzip 失败: %w", err)
-	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return "", fmt.Errorf("读 tar 失败: %w", err)
-		}
-		if !hdr.FileInfo().Mode().IsRegular() {
-			continue
-		}
-		name := filepath.Clean(hdr.Name)
-		if filepath.IsAbs(hdr.Name) || strings.HasPrefix(name, "..") || strings.Contains(name, ".."+string(filepath.Separator)) {
-			continue // 目录穿越拒绝，看下一个
-		}
-		out, err := os.CreateTemp(dir, updateTmpPattern)
-		if err != nil {
-			return "", fmt.Errorf("建临时文件失败: %w", err)
-		}
-		// 与 downloadFile 同口径：LimitReader 只限流，超限必须看长度报错，
-		// 否则超限解压文件会被静默截断后当新二进制安装。
-		n, copyErr := io.Copy(out, io.LimitReader(tr, updateMaxBytes+1))
-		closeErr := out.Close()
-		if copyErr != nil || closeErr != nil {
-			_ = os.Remove(out.Name())
-			if copyErr != nil {
-				return "", fmt.Errorf("解包写入失败: %w", copyErr)
-			}
-			return "", fmt.Errorf("解包落盘失败: %w", closeErr)
-		}
-		if n > updateMaxBytes {
-			_ = os.Remove(out.Name())
-			return "", fmt.Errorf("解包后的可执行文件超过 %d 字节上限", updateMaxBytes)
-		}
-		return out.Name(), nil
-	}
-	return "", fmt.Errorf("更新包内没有可用的可执行文件")
 }
 
 // runVersionProbe 外部进程探版本（`exe --version` 首行），供回滚填 Version。
