@@ -57,10 +57,12 @@ type KindDefaultDTO struct {
 }
 
 // DefaultsInfo 是 GET/PUT /api/config/defaults 的 DTO。
+// LLMJudgeContinue 是实验性 LLM 二判续跑开关（[defaults].llm_judge_continue，缺省 false=关）。
 type DefaultsInfo struct {
-	Provider string                    `json:"provider"`
-	Model    string                    `json:"model,omitempty"`
-	Kinds    map[string]KindDefaultDTO `json:"kinds,omitempty"`
+	Provider         string                    `json:"provider"`
+	Model            string                    `json:"model,omitempty"`
+	LLMJudgeContinue bool                      `json:"llmJudgeContinue"`
+	Kinds            map[string]KindDefaultDTO `json:"kinds,omitempty"`
 }
 
 // ModelDetailDTO 是模型发现详情：是否支持思考及档位，外加上下文与输出上限

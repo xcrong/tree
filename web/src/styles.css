@@ -836,6 +836,14 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .set-theme-card.is-active { background: var(--tree-badge-bg); border-color: var(--tree-badge-bg); }
 .set-theme-card:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 2px; }
 
+/* 通用页开关行（LLM 判定续跑）：checkbox + 标题/说明纵向排，禁用整行降透明度。 */
+.set-general-block { display: flex; flex-direction: column; gap: var(--tree-space-2); border-top: 1px solid var(--tree-border); padding-top: var(--tree-space-4); }
+.set-toggle-row { display: flex; gap: var(--tree-space-2); align-items: flex-start; cursor: pointer; min-width: 0; }
+.set-toggle-row.is-disabled { cursor: default; opacity: 0.6; }
+.set-toggle-row input[type="checkbox"] { flex-shrink: 0; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--tree-accent); }
+.set-toggle-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.set-toggle-title { font-size: var(--tree-font-sm); color: var(--tree-text-primary); }
+
 @media (max-width: 560px) {
   .set-theme-cards { grid-template-columns: 1fr; }
   .dialog-mask { padding: var(--tree-space-2); }

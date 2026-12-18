@@ -394,9 +394,11 @@ export interface KindDefault {
 }
 
 // GET/PUT /api/config/defaults。kinds 只认 worker|scout|reviewer。
+// llmJudgeContinue 是实验性 LLM 二判续跑开关（缺省 false=关，通用页可开）。
 export interface DefaultsInfo {
   provider: string;
   model?: string;
+  llmJudgeContinue?: boolean;
   kinds?: Partial<Record<ThreadKind, KindDefault>>;
 }
 

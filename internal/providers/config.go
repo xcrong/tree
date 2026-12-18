@@ -326,6 +326,7 @@ func (c CustomProvider) BuildFor(model string, client *http.Client) (Provider, e
 //	[defaults]
 //	provider = "magpie"   # 底栏当前选择，重启恢复
 //	model = "group/great" # 须命中该供应商 model_profiles 的 id
+//	llm_judge_continue = false # 实验性 LLM 二判续跑（默认关，设置页通用可开）
 //
 //	[defaults.kinds.worker] # SubThread工种默认（可选）
 //	provider = "magpie"
@@ -376,12 +377,14 @@ type fileKindDefault struct {
 	ThinkingEffort string `toml:"thinking_effort,omitempty"`
 }
 
-// fileDefaults 是全局当前选择：provider/model 记住底栏最后一次选择（重启恢复），
-// kinds 是SubThread工种默认。providers 段不再有 default_model，模型只此一处落盘。
+// fileDefaults 是全局配置：provider/model 记住底栏最后一次选择（重启恢复），
+// kinds 是SubThread工种默认，llm_judge_continue 是实验性 LLM 二判续跑开关（缺省 false=关）。
+// providers 段不再有 default_model，模型只此一处落盘。
 type fileDefaults struct {
-	Provider string                     `toml:"provider,omitempty"`
-	Model    string                     `toml:"model,omitempty"`
-	Kinds    map[string]fileKindDefault `toml:"kinds,omitempty"`
+	Provider         string                     `toml:"provider,omitempty"`
+	Model            string                     `toml:"model,omitempty"`
+	LLMJudgeContinue bool                       `toml:"llm_judge_continue,omitempty"`
+	Kinds            map[string]fileKindDefault `toml:"kinds,omitempty"`
 }
 
 type fileConfig struct {
@@ -397,12 +400,14 @@ type ProviderRef struct {
 }
 
 // Config 是完整配置文件（LoadConfigFileFull / SaveConfigFile 共用）。
-// DefaultProvider/DefaultModel 是底栏全局当前选择（重启恢复用）；KindDefaults 为SubThread工种默认。
+// DefaultProvider/DefaultModel 是底栏全局当前选择（重启恢复用）；KindDefaults 为SubThread工种默认；
+// LLMJudgeContinue 是实验性 LLM 二判续跑开关（默认 false）。
 type Config struct {
-	Providers       []CustomProvider
-	DefaultProvider string
-	DefaultModel    string
-	KindDefaults    map[string]ProviderRef
+	Providers        []CustomProvider
+	DefaultProvider  string
+	DefaultModel     string
+	LLMJudgeContinue bool
+	KindDefaults     map[string]ProviderRef
 }
 
 // threadKindList 返回 "worker|scout|reviewer"（错误文案用，由 domain 白名单派生）。
@@ -548,6 +553,7 @@ func LoadConfigFileFull(path string) (Config, error) {
 	return Config{
 		Providers: out, DefaultProvider: defProvider,
 		DefaultModel: defModel, KindDefaults: kd,
+		LLMJudgeContinue: fc.Defaults.LLMJudgeContinue,
 	}, nil
 }
 
@@ -581,6 +587,7 @@ func SaveConfigFile(path string, cfg Config) error {
 		Providers: map[string]fileProvider{},
 		Defaults: fileDefaults{
 			Provider: cfg.DefaultProvider, Model: cfg.DefaultModel,
+			LLMJudgeContinue: cfg.LLMJudgeContinue,
 		},
 	}
 	for _, c := range provs {

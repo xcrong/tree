@@ -669,6 +669,32 @@ export default function Settings({
     }
   };
 
+  // 通用页的 LLM 判定续跑开关：单开关即点即存（走同一 PUT defaults 落盘，无需保存钮）；
+  // 失败回滚勾选态并显错误，避免界面与盘上不一致。
+  const handleLLMJudgeToggle = async (next: boolean) => {
+    if (!defaults) return;
+    if (!online) {
+      setDefaultsError("后端不可达");
+      return;
+    }
+    const prev = defaults;
+    setDefaultsSaving(true);
+    setDefaultsError("");
+    setDefaultsState({ ...defaults, llmJudgeContinue: next });
+    try {
+      const saved = await setDefaults({ ...defaults, llmJudgeContinue: next });
+      setDefaultsState(saved);
+      setDefaultsBaseline(cloneDefaults(saved));
+      setDefaultsDirty(false);
+    } catch (e) {
+      log.warn("settings.llm_judge_toggle_failed", "切换 LLM 判定续跑失败", e);
+      setDefaultsState(prev);
+      setDefaultsError(toErrorMessage(e));
+    } finally {
+      setDefaultsSaving(false);
+    }
+  };
+
   const setKindDefault = (kind: ThreadKind, patch: Partial<{ provider: string; model: string; thinkingEffort: string }>) =>
     setDefaultsState((d) => {
       const base: DefaultsInfo = d ?? { provider: "", kinds: {} };
@@ -854,6 +880,26 @@ export default function Settings({
                   ))}
                 </div>
                 <p className="set-note">跟随系统时随系统外观切换，无需 JS 监听。</p>
+              </div>
+              <div className="set-general-block">
+                <h3 className="set-h">续跑</h3>
+                <label className={`set-toggle-row${!online || !defaults || defaultsSaving ? " is-disabled" : ""}`}>
+                  <input
+                    type="checkbox"
+                    checked={!!defaults?.llmJudgeContinue}
+                    disabled={!online || !defaults || defaultsSaving}
+                    onChange={(e) => void handleLLMJudgeToggle(e.target.checked)}
+                    aria-label="LLM 判定未完工续跑"
+                  />
+                  <span className="set-toggle-text">
+                    <span className="set-toggle-title">LLM 判定未完工续跑（实验性）</span>
+                    <span className="set-note">
+                      默认关闭。关闭时只按确定性信号续跑（冒号结尾、输出截断、空正文、未知工具提示）；打开后模型零工具调用收尾时还会额外用本 turn
+                      同款模型判断是否烂尾并自动续跑，每轮多一次模型调用，仅在需要时手动打开。
+                    </span>
+                  </span>
+                </label>
+                {defaultsError !== "" && <div className="set-error">{defaultsError}</div>}
               </div>
             </section>
           )}

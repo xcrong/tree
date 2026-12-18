@@ -19,37 +19,40 @@ import (
 	"github.com/xcrong/tree/internal/transport"
 )
 
-// EngineHooks 是 Ctl 需要的引擎能力（缓存失效 + 工种默认注入）。
+// EngineHooks 是 Ctl 需要的引擎能力（缓存失效 + 工种默认注入 + LLM 二判续跑开关）。
 // 用窄接口而非 *engine.Engine：providerctl 不反向 import engine。
 type EngineHooks interface {
 	InvalidateProviderCache(providerID string)
 	SetKindProviderDefaults(map[domain.ThreadKind]providers.ProviderRef)
+	SetLLMJudgeContinue(on bool)
 }
 
 // Options 是组装层 wiring 用的构造参数。
 type Options struct {
-	Providers       []providers.CustomProvider
-	Current, Model  string
-	CfgPath         string
-	Swap            func(providers.Provider)
-	Hooks           EngineHooks
-	DefaultProvider string
-	DefaultModel    string
-	KindDefaults    map[string]providers.ProviderRef
+	Providers        []providers.CustomProvider
+	Current, Model   string
+	CfgPath          string
+	Swap             func(providers.Provider)
+	Hooks            EngineHooks
+	DefaultProvider  string
+	DefaultModel     string
+	LLMJudgeContinue bool
+	KindDefaults     map[string]providers.ProviderRef
 }
 
 // Ctl 管 provider 列表与当前值（transport.ProviderStore 实现）。
 type Ctl struct {
-	mu              sync.Mutex
-	all             []providers.CustomProvider
-	current         string
-	model           string
-	cfgPath         string
-	swap            func(providers.Provider)
-	hooks           EngineHooks
-	defaultProvider string
-	defaultModel    string
-	kindDefaults    map[string]providers.ProviderRef
+	mu               sync.Mutex
+	all              []providers.CustomProvider
+	current          string
+	model            string
+	cfgPath          string
+	swap             func(providers.Provider)
+	hooks            EngineHooks
+	defaultProvider  string
+	defaultModel     string
+	llmJudgeContinue bool
+	kindDefaults     map[string]providers.ProviderRef
 }
 
 // New 组装 Ctl：kindDefaults nil 归一成空 map，避免各调用点重复判空。
@@ -61,7 +64,8 @@ func New(o Options) *Ctl {
 	return &Ctl{
 		all: o.Providers, current: o.Current, model: o.Model, cfgPath: o.CfgPath,
 		swap: o.Swap, hooks: o.Hooks,
-		defaultProvider: o.DefaultProvider, defaultModel: o.DefaultModel, kindDefaults: kd,
+		defaultProvider: o.DefaultProvider, defaultModel: o.DefaultModel,
+		llmJudgeContinue: o.LLMJudgeContinue, kindDefaults: kd,
 	}
 }
 
@@ -269,7 +273,8 @@ func (c *Ctl) saveLocked() error {
 	provs := append([]providers.CustomProvider(nil), c.all...)
 	cfg := providers.Config{
 		Providers: provs, DefaultProvider: defProvider,
-		DefaultModel: defModel, KindDefaults: map[string]providers.ProviderRef{},
+		DefaultModel: defModel, LLMJudgeContinue: c.llmJudgeContinue,
+		KindDefaults: map[string]providers.ProviderRef{},
 	}
 	for k, v := range c.kindDefaults {
 		cfg.KindDefaults[k] = v
@@ -525,7 +530,7 @@ func (c *Ctl) GetDefaults() transport.DefaultsInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defProvider, defModel := c.globalSelectionLocked()
-	out := transport.DefaultsInfo{Provider: defProvider, Model: defModel, Kinds: kindDefaultsDTO(c.kindDefaults)}
+	out := transport.DefaultsInfo{Provider: defProvider, Model: defModel, LLMJudgeContinue: c.llmJudgeContinue, Kinds: kindDefaultsDTO(c.kindDefaults)}
 	return out
 }
 
@@ -574,13 +579,16 @@ func (c *Ctl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsInfo, err
 		model = cp.Model
 	}
 	prevProvider, prevDefaultModel, prevKD := c.defaultProvider, c.defaultModel, c.kindDefaults
+	prevJudge := c.llmJudgeContinue
 	c.defaultProvider, c.defaultModel = provider, model
+	c.llmJudgeContinue = d.LLMJudgeContinue
 	c.kindDefaults = kd
 	if needSwap {
 		c.all[swapIdx] = cur
 	}
 	if err := c.saveLocked(); err != nil {
 		c.defaultProvider, c.defaultModel, c.kindDefaults = prevProvider, prevDefaultModel, prevKD
+		c.llmJudgeContinue = prevJudge
 		if needSwap {
 			c.all[swapIdx] = prevAll
 			c.model = prevModel
@@ -598,6 +606,7 @@ func (c *Ctl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsInfo, err
 	for k, v := range c.kindDefaults {
 		kdCopy[k] = v
 	}
+	judgeVal := c.llmJudgeContinue
 	hooksRef := c.hooks
 	c.mu.Unlock()
 	if needSwap {
@@ -608,10 +617,13 @@ func (c *Ctl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsInfo, err
 	}
 	if hooksRef != nil {
 		hooksRef.SetKindProviderDefaults(providers.KindDefaultsByThreadKind(kdCopy))
+		if judgeVal != prevJudge {
+			hooksRef.SetLLMJudgeContinue(judgeVal)
+		}
 	}
 	c.mu.Lock()
-	slog.Info("默认绑定已更新", "provider", c.defaultProvider, "model", c.defaultModel, "kinds", len(c.kindDefaults))
-	out := transport.DefaultsInfo{Provider: c.defaultProvider, Model: c.defaultModel, Kinds: kindDefaultsDTO(c.kindDefaults)}
+	slog.Info("默认绑定已更新", "provider", c.defaultProvider, "model", c.defaultModel, "llmJudge", c.llmJudgeContinue, "kinds", len(c.kindDefaults))
+	out := transport.DefaultsInfo{Provider: c.defaultProvider, Model: c.defaultModel, LLMJudgeContinue: c.llmJudgeContinue, Kinds: kindDefaultsDTO(c.kindDefaults)}
 	c.mu.Unlock()
 	return out, nil
 }

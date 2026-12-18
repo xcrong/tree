@@ -158,6 +158,7 @@ parallel_tool_calls = true
 [defaults]
 provider = "mygateway"                         # Restored on restart
 model = "my-model"                             # Must match a model_profiles id
+llm_judge_continue = false                     # Experimental: LLM-judged continuation (default off)
 ```
 
 Notes:
@@ -165,6 +166,7 @@ Notes:
 - API keys can be supplied via `api_key` (plaintext, allowed but discouraged), `api_key_env` (environment variable name), or `api_key_file` (path to a file containing the key).
 - Provider-level `kind` is the default; a model profile's own `kind` takes precedence. If the provider-level `kind` is omitted, every model profile must specify one.
 - `[defaults.kinds.worker]`, `[defaults.kinds.scout]`, and `[defaults.kinds.reviewer]` optionally set per-kind provider/model defaults.
+- `[defaults].llm_judge_continue` (default `false`; toggle in Settings → General) enables the experimental LLM termination judge: when a turn ends with no tool calls, the same model is asked once more whether the work is actually unfinished, and the turn auto-continues if so. Deterministic continuations (colon ending, truncated output, empty body, unknown-tool notice) stay on either way.
 - Legacy keys such as `default_model` or `models` are ignored.
 
 ### `mcp.toml`

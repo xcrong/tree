@@ -14,12 +14,20 @@ import (
 
 // 实验性 LLM 二判：冒号快车道覆盖不了的非冒号偷懒收尾（如“再确认……。”说完就停），
 // 用本 turn 同款 provider/model（Thread即主 agent）对最后一条 assistant 做一次终止判定。
+// 默认关闭（[defaults].llm_judge_continue，设置页通用可开）：每轮收尾都多一次模型调用，
+// 不打开的既有确定性续跑（冒号/截断/空正文/未知工具）不受影响。
 // Fail-open：判官失败/超时/空回一律按完工放行，不堵正常收尾；是否续跑仍受同 turn 连续上限约束。
 const (
 	judgeTimeout  = 20 * time.Second
 	judgeMaxRunes = 2000
 	judgeMaxMsgs  = 8
 )
+
+// SetLLMJudgeContinue 热开关 LLM 二判续跑（providerctl 落盘 [defaults].llm_judge_continue 后经 hooks 调用）。
+// 新 turn 生效：在跑的 turn 每次收尾重新读该标志。
+func (e *Engine) SetLLMJudgeContinue(on bool) {
+	e.llmJudge.Store(on)
+}
 
 // judgeUnfinished 判最后一条无工具调用的 assistant 是否烂尾：true=续跑，false=放行。
 // 空正文直接放行（省一次调用）；prov 为空直接放行（runLoop 已提前 return，此处双保险）。

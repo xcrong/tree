@@ -35,7 +35,10 @@ type Engine struct {
 	// 子唤醒父只入 WakeQueue 不起新 loop（队列已落盘，新进程恢复时消费），保证 syscall.Exec 前盘面干净。
 	restarting atomic.Bool
 	// bgClosed 为程序停止受理门：ShutdownBgJobs 置位后不再受理新后台命令，AbortRestart 回滚时清除。
-	bgClosed  atomic.Bool
+	bgClosed atomic.Bool
+	// llmJudge 是实验性 LLM 二判续跑开关（[defaults].llm_judge_continue，默认关）：
+	// 关时零工具调用收尾直接成功，不再额外调一次判官模型。
+	llmJudge  atomic.Bool
 	repoLocks map[string]*sync.RWMutex // key 恒为 thread:ID，每 thread 独立一把，不跨 thread 共享
 
 	// bgJobs 是在途后台 exec 的内存 runtime（jobID → runtime），由 e.mu 保护；落盘登记在 Thread.BgJobs。

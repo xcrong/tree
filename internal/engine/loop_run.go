@@ -20,7 +20,8 @@ import (
 // 未完工续跑（同 turn 直接再迭代，不注入用户消息，上一轮 assistant 已落盘，下一轮 buildReq 自然带上）：
 //  1. 冒号快车道：正文以 :/：结尾视为未完工，零成本直接续跑；
 //  2. 截断直通：provider 报长度截断（Message.Truncated）即输出被砍半，不经二判直接续跑；
-//  3. 实验性 LLM 二判：非冒号、非截断、零工具调用时用本 turn 同款模型判是否烂尾（见 loop_judge.go，fail-open）。
+//  3. 实验性 LLM 二判（默认关，[defaults].llm_judge_continue 打开才跑）：非冒号、非截断、
+//     零工具调用时用本 turn 同款模型判是否烂尾（见 loop_judge.go，fail-open）。
 //
 // 任一轮真正调工具即清零，连续 maxContStrikes 次封顶防空转。
 //  4. 空正文直通：零工具调用且正文经 TrimSpace 为空（纯思考/空回复）视为未完工，
@@ -257,10 +258,11 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			// 须同 turn 续跑让模型用实有工具重试；不经二判，仍受连续上限约束。
 			unknownTool := isUnknownToolText(msg.Text())
 			// 实验性 LLM 二判：非冒号、非截断、非空、非未知工具、零工具调用时用本 turn 同款模型判是否烂尾（fail-open）。
+			// 默认关闭（e.llmJudge，[defaults].llm_judge_continue 手动打开）：关时省掉这次额外模型调用。
 			// 放锁前调用不占 e.mu；若判定期间有新消息（steer）落盘，下面新消息分支优先，
 			// 本次二判结果作废，只多花一次调用，防空转计数不受影响。
 			judgeCont := false
-			if !lazy && !truncated && !empty && !unknownTool {
+			if e.llmJudge.Load() && !lazy && !truncated && !empty && !unknownTool {
 				judgeCont = e.judgeUnfinished(ctx, prov, req.Model, threadID, msg.Text())
 				if ctx.Err() != nil {
 					slog.Warn("runLoop 二判后已取消", "thread", threadID, "task", taskID)
