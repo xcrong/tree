@@ -28,6 +28,10 @@ const restartDrainTimeout = 8 * time.Second
 // 模型据此先核实再重试，不默认已成功、也不默认未执行（write/exec 无幂等保证）。
 const syntheticRestartToolResultText = "[进程重启中断：该工具调用在重启时未返回结果，是否已执行未知（可能已生效）。不要默认成功或失败，请先核实工作区现状再决定是否重试。]"
 
+// syntheticUserInterruptToolResultText 补给被用户中断（Interrupt/归档打断）的批次的合成结果（IsErr）：
+// 与重启文案分开，模型才不会把用户叫停误读成进程重启。
+const syntheticUserInterruptToolResultText = "[用户中断：该工具调用被中断，未返回结果，是否已执行未知（可能已生效）。不要默认成功或失败，请先核实工作区现状再决定是否重试。]"
+
 // PrepareRestart 是 Exec 前收尾：关门拒新活（restarting 置位后 Prompt/Steer/Spawn 全拒、
 // 子唤醒父只入队不起 loop）、取消全部在跑 loop 并等其在落盘边界退出
 // （取消路径经 finishCancel 落 interrupted 而非 cancelled）、
@@ -154,12 +158,7 @@ func (e *Engine) resumeOne(id string) {
 	// 补完尾部变为 tool 消息，与正常 loop「工具批次完成、未进下一迭代」的盘面同形，可安全续跑。
 	if missing := danglingToolCalls(*h.msgs); len(missing) > 0 {
 		slog.Info("恢复续跑：补悬空工具结果", "thread", id, "missing", missing)
-		for _, callID := range missing {
-			e.appendMessageLocked(h, domain.Message{
-				Role:   "tool",
-				Blocks: []domain.Block{{Kind: "toolresult", ToolID: callID, IsErr: true, Text: syntheticRestartToolResultText}},
-			})
-		}
+		e.appendSyntheticToolResultsLocked(h, missing, syntheticRestartToolResultText)
 	}
 	msgs := *h.msgs
 	if len(msgs) == 0 {
@@ -194,6 +193,43 @@ func (e *Engine) resumeOne(id string) {
 	e.mu.Unlock()
 	slog.Info("恢复续跑：已启动被打断Thread", "thread", id, "task", taskID, "tailRole", last.Role)
 	go e.runLoop(runCtx, id, taskID)
+}
+
+// appendSyntheticToolResultsLocked 给缺配对结果的 toolcall 按出现序各补一条合成错误 toolresult
+// （调用方须持有 e.mu）。appendMessageLocked 的归档封存守卫原样生效：写不进即停手返回已补条数，
+// 不绕过守卫硬写（归档中的批次结果留给解封后发请求前的收口）。
+func (e *Engine) appendSyntheticToolResultsLocked(h convHandle, missing []string, text string) int {
+	added := 0
+	for _, callID := range missing {
+		if !e.appendMessageLocked(h, domain.Message{
+			Role:   "tool",
+			Blocks: []domain.Block{{Kind: "toolresult", ToolID: callID, IsErr: true, Text: text}},
+		}) {
+			break
+		}
+		added++
+	}
+	return added
+}
+
+// repairDanglingToolResults 是每次发请求前的统一收口（runLoop 调 buildReq 前调用）：
+// 尾部若停在缺配对 toolresult 的 toolcall（用户中断/归档解封/历史遗留等路径漏下的结果），
+// 按出现序在流尾补合成错误结果并落盘，保证请求里每个 toolcall 都有配对 toolresult，
+// 不插回历史、不挪动既有块。返回补写条数。
+func (e *Engine) repairDanglingToolResults(threadID, text string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	h, ok := e.convLocked(threadID)
+	if !ok {
+		return 0
+	}
+	missing := danglingToolCalls(*h.msgs)
+	if len(missing) == 0 {
+		return 0
+	}
+	added := e.appendSyntheticToolResultsLocked(h, missing, text)
+	slog.Warn("发请求前补悬空工具结果", "thread", threadID, "missing", missing, "added", added)
+	return added
 }
 
 // danglingToolCalls 返回最后一条带 toolcall 的 assistant 中缺配对 toolresult 的调用（按出现序）。

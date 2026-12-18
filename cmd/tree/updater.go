@@ -4,7 +4,7 @@
 // 替换正在跑的二进制即完成更新，无需动前端产物。
 // 当前 release 资产是裸二进制（无 tar.gz、无 checksums.txt）：
 // updater 兼容裸二进制直装，也能解 .tar.gz（取包内单个可执行文件），
-// checksums.txt 有则验、无则跳过（本轮不动 release.yml）。
+// checksums.txt 有则必须验（下载/解析失败即中止，不装未校验的二进制），无则跳过（本轮不动 release.yml）。
 package main
 
 import (
@@ -37,7 +37,6 @@ const (
 	updateCacheTTL     = 20 * time.Minute
 	updateAPITimeout   = 30 * time.Second
 	updateDlTimeout    = 10 * time.Minute
-	updateMaxBytes     = 200 << 20 // 200MB 下载上限
 	updateTokenEnv     = "UPDATE_GITHUB_TOKEN"
 	updateBackupSuffix = ".backup"
 	updateTmpPattern   = ".tree-update-*"
@@ -49,6 +48,10 @@ const (
 	updateChecksumName = "checksums.txt"
 	updateRestartDelay = 500 * time.Millisecond
 )
+
+// updateMaxBytes 是单次下载 / 解包上限（200MB）。变量而非 const：
+// 单测临时调小以构造“压缩后很小、解压后超上限”的包，不写 200MB 真实数据。
+var updateMaxBytes int64 = 200 << 20
 
 // releaseAsset 是 GitHub releases/latest 下单个资产的最小子集。
 type releaseAsset struct {
@@ -82,6 +85,14 @@ type updater struct {
 	// abortRestart 在 doRestart 返回（unix Exec 失败、进程继续存活）时回滚收尾：
 	// 清引擎拒收标志并续跑已中断 Thread（main 注入 engine.AbortRestart）。nil=无回滚。
 	abortRestart func()
+
+	// 测试注入点（替换外部依赖与环境判定，判定/替换逻辑本身不替换）：
+	// newUpdater 填生产默认实现，单测按需覆盖。
+	releaseAPI    string                                                        // releases/latest 地址
+	downloadFile  func(ctx context.Context, rawURL, dir string) (string, error) // 主资产下载
+	downloadBytes func(ctx context.Context, rawURL string) ([]byte, error)      // 小文件下载（checksums.txt）
+	locateExe     func() (string, error)                                        // 定位被替换二进制
+	isDevExe      func(exe string) bool                                         // 开发模式守卫
 }
 
 // newUpdater 组装更新器（currentVersion 传 version.Version）。
@@ -89,7 +100,14 @@ func newUpdater(current string) *updater {
 	if strings.TrimSpace(current) == "" {
 		current = version.Version
 	}
-	return &updater{current: strings.TrimSpace(current)}
+	return &updater{
+		current:       strings.TrimSpace(current),
+		releaseAPI:    updateReleaseAPI,
+		downloadFile:  downloadFile,
+		downloadBytes: downloadBytes,
+		locateExe:     locateExecutable,
+		isDevExe:      isDevBinary,
+	}
 }
 
 // CheckUpdate 查更新：非 force 读内存缓存（20 分钟）；失败先回缓存带 Warning，
@@ -125,7 +143,7 @@ func (u *updater) CheckUpdate(ctx context.Context, force bool) (transport.Update
 // fetchReleaseMeta 拉 releases/latest 全量（网络错误原文返回，判定层自行包装）。
 func (u *updater) fetchReleaseMeta(ctx context.Context) (releaseInfo, error) {
 	var rel releaseInfo
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, updateReleaseAPI, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.releaseAPI, nil)
 	if err != nil {
 		return rel, err
 	}
@@ -202,24 +220,29 @@ func (u *updater) PerformUpdate(ctx context.Context) (transport.UpdateResult, er
 	if err != nil {
 		return transport.UpdateResult{}, err
 	}
-	exe, err := locateExecutable()
+	exe, err := u.locateExe()
 	if err != nil {
 		return transport.UpdateResult{}, err
 	}
-	if isDevBinary(exe) {
+	if u.isDevExe(exe) {
 		return transport.UpdateResult{}, fmt.Errorf("%s", updateDevErr)
 	}
 	dir := filepath.Dir(exe)
-	dl, err := downloadFile(ctx, asset.BrowserDownloadURL, dir)
+	dl, err := u.downloadFile(ctx, asset.BrowserDownloadURL, dir)
 	if err != nil {
 		return transport.UpdateResult{}, err
 	}
 	defer os.Remove(dl) // 成功路径 rename 后文件已不在，失败路径清残留
-	if sums, err := u.fetchChecksums(ctx, rel); err == nil && sums != nil {
+	// 三态：present=false 才允许跳过校验；下载/解析失败直接中止，不得 fail-open。
+	sums, present, err := u.fetchChecksums(ctx, rel)
+	if err != nil {
+		return transport.UpdateResult{}, err
+	}
+	if present {
 		if err := verifyChecksum(dl, sums, asset.Name); err != nil {
 			return transport.UpdateResult{}, err
 		}
-	} // 无 checksums.txt 则跳过（给以后加 checksum 留口子）
+	}
 	newBin := dl
 	isTarball := strings.HasSuffix(strings.ToLower(asset.Name), ".tar.gz")
 	if isTarball {
@@ -258,7 +281,7 @@ func (u *updater) PerformUpdate(ctx context.Context) (transport.UpdateResult, er
 // Rollback 把 .backup 原子换回（当前 exe 可丢弃不保留，避免链式混乱）。
 // 无 .backup 包 transport.ErrNoBackup，transport 按哨兵判 409。
 func (u *updater) Rollback(_ context.Context) (transport.UpdateResult, error) {
-	exe, err := locateExecutable()
+	exe, err := u.locateExe()
 	if err != nil {
 		return transport.UpdateResult{}, err
 	}
@@ -325,19 +348,26 @@ func (u *updater) fetchRelease(ctx context.Context) (releaseInfo, error) {
 	return u.fetchReleaseMeta(ctx)
 }
 
-// fetchChecksums 拉 release 内 checksums.txt（无则回 nil,nil=跳过校验）。
-func (u *updater) fetchChecksums(ctx context.Context, rel releaseInfo) (map[string]string, error) {
+// fetchChecksums 拉 release 内 checksums.txt，返回三态（不再用 nil,nil 混表两种意思）：
+//   - present=false, err=nil：release 确实没有 checksums.txt 资产，调用方可跳过校验；
+//   - present=true,  err=nil：已解析出至少一条合法校验和，调用方必须校验；
+//   - err!=nil：资产存在但下载/解析失败，必须中止更新（不得退化成“无校验文件”跳过）。
+func (u *updater) fetchChecksums(ctx context.Context, rel releaseInfo) (map[string]string, bool, error) {
 	for _, a := range rel.Assets {
 		if strings.ToLower(strings.TrimSpace(a.Name)) != updateChecksumName {
 			continue
 		}
-		data, err := downloadBytes(ctx, a.BrowserDownloadURL)
+		data, err := u.downloadBytes(ctx, a.BrowserDownloadURL)
 		if err != nil {
-			return nil, err
+			return nil, false, fmt.Errorf("下载 %s 失败，拒绝安装未校验的更新: %w", updateChecksumName, err)
 		}
-		return parseChecksums(data), nil
+		sums := parseChecksums(data)
+		if len(sums) == 0 {
+			return nil, false, fmt.Errorf("%s 解析失败：无合法校验和行，拒绝安装未校验的更新", updateChecksumName)
+		}
+		return sums, true, nil
 	}
-	return nil, nil
+	return nil, false, nil
 }
 
 // ---------- 纯函数（单测覆盖） ----------
@@ -568,14 +598,24 @@ func downloadFile(ctx context.Context, rawURL, dir string) (string, error) {
 	return f.Name(), nil
 }
 
-// downloadBytes 小文件下载（checksums.txt 用，同样走白名单+上限：读入至多 1MB，超限截断行为不改）。
+// downloadBytes 小文件下载（checksums.txt 用，同样走白名单+上限）。
+// 读入至多 1MB，超限报错：旧实现默默截断，截断后漏掉本资产行会被 verifyChecksum
+// 当成“无此行”跳过，与 checksums 下载失败同类的 fail-open。
 func downloadBytes(ctx context.Context, rawURL string) ([]byte, error) {
 	resp, err := doDownload(ctx, rawURL, updateAPITimeout)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	const maxBytes = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("读取响应失败: %w", err)
+	}
+	if len(data) > maxBytes {
+		return nil, fmt.Errorf("响应超过 %d 字节上限", maxBytes)
+	}
+	return data, nil
 }
 
 // verifyChecksum 校验下载物：sums 中按资产名找期望 hash，无行则跳过（nil 错）。
@@ -641,7 +681,9 @@ func extractSingleBinary(tarball, dir string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("建临时文件失败: %w", err)
 		}
-		_, copyErr := io.Copy(out, io.LimitReader(tr, updateMaxBytes+1))
+		// 与 downloadFile 同口径：LimitReader 只限流，超限必须看长度报错，
+		// 否则超限解压文件会被静默截断后当新二进制安装。
+		n, copyErr := io.Copy(out, io.LimitReader(tr, updateMaxBytes+1))
 		closeErr := out.Close()
 		if copyErr != nil || closeErr != nil {
 			_ = os.Remove(out.Name())
@@ -649,6 +691,10 @@ func extractSingleBinary(tarball, dir string) (string, error) {
 				return "", fmt.Errorf("解包写入失败: %w", copyErr)
 			}
 			return "", fmt.Errorf("解包落盘失败: %w", closeErr)
+		}
+		if n > updateMaxBytes {
+			_ = os.Remove(out.Name())
+			return "", fmt.Errorf("解包后的可执行文件超过 %d 字节上限", updateMaxBytes)
 		}
 		return out.Name(), nil
 	}

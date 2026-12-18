@@ -26,8 +26,10 @@ var codemodeTimeout = 60 * time.Second
 const (
 	codemodeMaxOutputBytes = tools.ToolOutputMaxBytes
 	codemodeMaxOutputItems = tools.ToolOutputMaxLines
-	// store 上限防单脚本把跨调用仓库写成无界内存/磁盘：单值与全量同时设顶，
+	// store 上限防单脚本把跨调用仓库写成无界内存/磁盘：单条目与全量同时设顶，
 	// 超限以 RangeError 抛回 JS 让脚本自己降级，而不是静默截断坏数据。
+	// 计量口径与 store.json 落盘形状一致（见 codemodeStoreEntryBytes）：key 与 value 都计入，
+	// 单条目上限含 key+value，全量上限为全部条目之和。
 	codemodeStoreMaxValueBytes = 256 << 10
 	codemodeStoreMaxTotalBytes = 1 << 20
 )
@@ -308,6 +310,14 @@ func (c *codemodeCollector) assemble(extra string, hasExtra bool) string {
 func (e *Engine) runCodemode(ctx context.Context, threadID, argsJSON string) (res tools.Result) {
 	defer func() {
 		if r := recover(); r != nil {
+			// 物化/错误文案阶段再进 JS 被看门狗中断时会以不可捕获异常 panic 到这里：按超时口径返回。
+			var ie *sobek.InterruptedError
+			if err, ok := r.(error); ok && errors.As(err, &ie) {
+				if _, timedOut := ie.Value().(codemodeTimedOut); timedOut {
+					res = tools.Result{Output: codemodeInterruptOutput("", ctx), IsErr: true}
+					return
+				}
+			}
 			slog.Error("codemode panic", "thread", threadID, "err", logging.ErrText(fmt.Errorf("%v", r), 300))
 			res = tools.Result{Output: fmt.Sprintf("codemode: %v", r), IsErr: true}
 		}
@@ -356,6 +366,7 @@ func (e *Engine) runCodemodeInner(ctx context.Context, threadID, argsJSON string
 		defer close(watchDone)
 		select {
 		case <-runCtx.Done():
+			// 看门狗活到物化与错误文案构造结束：这些阶段会再进 JS，getter/toString 可死循环。
 			vm.Interrupt(codemodeTimedOut{})
 		case <-stopCh:
 		}
@@ -366,7 +377,6 @@ func (e *Engine) runCodemodeInner(ctx context.Context, threadID, argsJSON string
 	// Same-line opener keeps sobek line numbers aligned with the model's code.
 	src := "(async () => {" + in.Code + "\n})()"
 	v, runErr := vm.RunString(src)
-	stopWatchdog()
 
 	if runErr != nil {
 		var ie *sobek.InterruptedError
@@ -406,14 +416,17 @@ func (e *Engine) runCodemodeInner(ctx context.Context, threadID, argsJSON string
 	}
 	switch p.State() {
 	case sobek.PromiseStateFulfilled:
+		extra, hasExtra := "", false
+		if ret := p.Result(); ret != nil && !sobek.IsUndefined(ret) && !sobek.IsNull(ret) {
+			extra, hasExtra = codemodeStringify(vm, ret), true
+		}
+		if runCtx.Err() != nil { // 物化期被看门狗打断（如 getter 吞掉中断）：半截值不能当成功
+			return finish(tools.Result{Output: codemodeInterruptOutput(col.output(), ctx), IsErr: true})
+		}
 		// 只有成功脚本的 store 写入才提交：失败脚本整体丢弃写入，
 		// 否则半截状态会被下次调用当真值读走（与 pi 的事务语义一致）。
 		e.commitCodemodeStore(threadID, tx.working)
-		ret := p.Result()
-		if ret == nil || sobek.IsUndefined(ret) || sobek.IsNull(ret) {
-			return finish(tools.Result{Output: col.assemble("", false)})
-		}
-		return finish(tools.Result{Output: col.assemble(codemodeStringify(vm, ret), true)})
+		return finish(tools.Result{Output: col.assemble(extra, hasExtra)})
 	case sobek.PromiseStateRejected:
 		msg := codemodeRejectMessage(vm, p.Result())
 		return finish(tools.Result{Output: codemodeWithPartial(col.output(), "codemode: "+msg), IsErr: true})
@@ -423,26 +436,6 @@ func (e *Engine) runCodemodeInner(ctx context.Context, threadID, argsJSON string
 		// nothing in codemode can ever resolve.
 		return finish(tools.Result{Output: codemodeWithPartial(col.output(), "codemode: script did not settle (pending promise; no timers/event loop in codemode)"), IsErr: true})
 	}
-}
-
-// codemodeStoreTx 是单次片段的 store 事务工作副本：store() 只写这里，
-// 片段失败时整体丢弃、成功时才由 commitCodemodeStore 落内存与磁盘，
-// 这样半截状态不会污染下一次调用读到的值。
-type codemodeStoreTx struct {
-	working map[string]any
-	sizes   map[string]int
-	total   int
-}
-
-func newCodemodeStoreTx(m map[string]any) *codemodeStoreTx {
-	tx := &codemodeStoreTx{working: m, sizes: make(map[string]int, len(m))}
-	for k, v := range m {
-		if b, err := json.Marshal(v); err == nil {
-			tx.sizes[k] = len(b)
-			tx.total += len(b)
-		}
-	}
-	return tx
 }
 
 // injectCodemode wires the JS surface; every nested call goes through
@@ -478,35 +471,7 @@ func (e *Engine) injectCodemode(vm *sobek.Runtime, runCtx context.Context, threa
 
 	e.injectCodemodeDiscovery(vm, runCtx, threadID, col)
 
-	tx := newCodemodeStoreTx(e.codestoreWorking(threadID))
-	_ = vm.Set("store", func(call sobek.FunctionCall) sobek.Value {
-		if len(call.Arguments) == 0 {
-			return sobek.Undefined()
-		}
-		key := call.Argument(0).String()
-		var val any
-		if len(call.Arguments) > 1 && !sobek.IsUndefined(call.Arguments[1]) {
-			val = codemodeExport(call.Arguments[1])
-		}
-		raw, err := json.Marshal(val)
-		if err != nil {
-			codemodeThrowNamed(vm, "TypeError", fmt.Sprintf("codemode: store(%q) value is not JSON-serializable: %v", key, err))
-		}
-		if len(raw) > codemodeStoreMaxValueBytes {
-			codemodeThrowNamed(vm, "RangeError", fmt.Sprintf("codemode: store(%q) value over %d bytes", key, codemodeStoreMaxValueBytes))
-		}
-		var norm any
-		if err := json.Unmarshal(raw, &norm); err != nil {
-			codemodeThrowNamed(vm, "TypeError", fmt.Sprintf("codemode: store(%q) value is not JSON-serializable: %v", key, err))
-		}
-		if tx.total-tx.sizes[key]+len(raw) > codemodeStoreMaxTotalBytes {
-			codemodeThrowNamed(vm, "RangeError", fmt.Sprintf("codemode: store total over %d bytes", codemodeStoreMaxTotalBytes))
-		}
-		tx.total += len(raw) - tx.sizes[key]
-		tx.sizes[key] = len(raw)
-		tx.working[key] = norm
-		return sobek.Undefined()
-	})
+	tx := e.injectCodemodeStore(vm, threadID)
 	_ = vm.Set("load", func(call sobek.FunctionCall) sobek.Value {
 		if len(call.Arguments) == 0 {
 			return sobek.Undefined()

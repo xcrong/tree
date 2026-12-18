@@ -365,11 +365,10 @@ func (e *Engine) DeleteThread(threadID string) error {
 		}
 	}
 	// 有 running 后台 exec 时拒删：bg 不是 turn，running 标记查不到它，须单查 descriptor。
-	for _, job := range t.BgJobs {
-		if job.Status == bgJobStatusRunning {
-			slog.Warn("delete 拒绝：有运行中后台 exec", "thread", threadID, "job", job.ID)
-			return fmt.Errorf("Thread %s 有运行中的后台 exec %s，稍后重试", threadID, job.ID)
-		}
+	// 与 DeleteBranch 共用同一份守卫（branches.go 的 runningBgJobLocked）。
+	if job, blocked := runningBgJobLocked(t); blocked {
+		slog.Warn("delete 拒绝：有运行中后台 exec", "thread", threadID, "job", job.ID)
+		return fmt.Errorf("Thread %s 有运行中的后台 exec %s，稍后重试", threadID, job.ID)
 	}
 	e.cancelDFS(threadID)
 	firstErr := e.deleteDirsLocked(order)

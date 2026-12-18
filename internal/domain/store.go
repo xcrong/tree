@@ -2,13 +2,14 @@
 // 一个 Thread 一个目录：meta.json 存 Thread 头（除 Messages 外全量），
 // thread.jsonl 存消息流（每行一个 Message，只追加不重写）。
 // 目录 0700、文件 0600；meta.json 原子写（tmp+rename），
-// thread.jsonl O_APPEND 追加写（Sync+0600）。
+// thread.jsonl 追加写（打开后先校正尾部记录边界，Sync+0600，写失败回滚到写前 offset）。
 // 唯一的重写入口是 TruncateThreadMessages（持久层自对齐的显式压实，见 engine.persistTailLocked），
 // 正常写入路径只有 Save*Meta（重写小 meta）与 Append（追加消息）。
 package domain
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -210,6 +211,10 @@ func ensureThreadFile(td, id string) error {
 }
 
 // AppendThreadMessages 把一批 Message 追加到 thread.jsonl 尾部（O_APPEND，只追加不重写）。
+// 追加前先校正尾部记录边界（prepareAppendTail）：flush 中断/断电/ENOSPC 留下的半截尾行
+// 不先处理，新消息会拼在残片后面合成非法 JSON 行，读时整行丢弃。
+// 写入中途失败把文件截回写前 offset（rollbackAppend）：调用方不推进已落盘计数，
+// 下次重发同一批，不截回去就会整批重复。
 // 空批次直接 nil；目录不存在即建（0700），文件不存在即建（0600）。
 // 失败返回 error，调用方只 warn 不崩业务（计数不推进，下次 save 重试补齐）。
 func AppendThreadMessages(dir, id string, msgs []Message) error {
@@ -226,9 +231,16 @@ func AppendThreadMessages(dir, id string, msgs []Message) error {
 	if err := ensureThreadsDir(td); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(td, "thread.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	// O_RDWR：尾部校正要读回尾段。读/写共用同一次打开与同一次 Stat，不多开文件。
+	f, err := os.OpenFile(filepath.Join(td, "thread.jsonl"), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("Thread %s 消息文件打开失败: %w", id, err)
+	}
+	// start 是校正后的记录边界：既是追加起点，也是写失败时回滚的落点。
+	start, terr := prepareAppendTail(f, id)
+	if terr != nil {
+		_ = f.Close()
+		return terr
 	}
 	bw := bufio.NewWriter(f)
 	var werr error
@@ -251,11 +263,95 @@ func AppendThreadMessages(dir, id string, msgs []Message) error {
 	if werr == nil {
 		werr = f.Sync()
 	}
+	if werr != nil {
+		// 回滚本身失败要进错误串，不能静默：文件处于半截状态，下次重发会拼在残片后面。
+		if rerr := rollbackAppend(f, start); rerr != nil {
+			werr = fmt.Errorf("Thread %s 追加失败: %w；回滚失败: %v", id, werr, rerr)
+		}
+	}
 	if cerr := f.Close(); cerr != nil && werr == nil {
 		werr = fmt.Errorf("Thread %s 消息文件关闭失败: %w", id, cerr)
 	}
-	if werr != nil {
-		return werr
+	return werr
+}
+
+// prepareAppendTail 校正 thread.jsonl 尾部到完整记录边界，返回追加起点。
+// 判据与读侧 readThreadMessages 同口径（一行一条 Message，以 '\n' 结尾）：
+//   - 空文件或末尾已是 '\n'：正常路径，一次 Stat + 读 1 字节，不碰文件，返回 size；
+//   - 末尾不是 '\n'：取末段（上一个 '\n' 之后到 EOF）试 json.Unmarshal 成 Message——
+//     能解析说明记录写全了只是缺结尾换行，补一个 '\n' 保住它（读侧已把它计为有效条数，
+//     擅自定义为「残片」截掉会让下次追加重复落一条）；解析不了才是残片，截到上一个 '\n' 之后。
+//
+// 只动尾部这一截，不重写整个文件（热路径上不加 IO）。
+func prepareAppendTail(f *os.File, id string) (int64, error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("Thread %s 消息文件状态检查失败: %w", id, err)
+	}
+	size := fi.Size()
+	if size == 0 {
+		return 0, nil
+	}
+	last := make([]byte, 1)
+	if _, err := f.ReadAt(last, size-1); err != nil {
+		return 0, fmt.Errorf("Thread %s 消息文件尾部读取失败: %w", id, err)
+	}
+	if last[0] == '\n' {
+		return size, nil
+	}
+	nl, err := lastNewlineOffset(f, size-1)
+	if err != nil {
+		return 0, fmt.Errorf("Thread %s 消息文件尾部定位失败: %w", id, err)
+	}
+	segStart := nl + 1 // 一个换行都没有时为 0（整个文件就是一条残行）
+	seg := make([]byte, size-segStart)
+	if _, err := f.ReadAt(seg, segStart); err != nil {
+		return 0, fmt.Errorf("Thread %s 消息文件残尾读取失败: %w", id, err)
+	}
+	var m Message
+	if json.Unmarshal([]byte(strings.TrimSpace(string(seg))), &m) == nil {
+		// O_APPEND 下 Write 落在 EOF，正好给这条完整记录补上结尾换行。
+		if _, err := f.Write([]byte{'\n'}); err != nil {
+			return 0, fmt.Errorf("Thread %s 消息文件补尾换行失败: %w", id, err)
+		}
+		return size + 1, nil
+	}
+	if err := f.Truncate(segStart); err != nil {
+		return 0, fmt.Errorf("Thread %s 消息残尾截断失败: %w", id, err)
+	}
+	slog.Warn("Thread 消息流尾部残片已截除", "thread", id, "from", segStart, "to", size)
+	return segStart, nil
+}
+
+// lastNewlineOffset 反向分块找 [0,end) 内最后一个 '\n' 的偏移；没有返回 -1。
+func lastNewlineOffset(f *os.File, end int64) (int64, error) {
+	const chunk = 64 * 1024
+	buf := make([]byte, chunk)
+	for end > 0 {
+		n := int64(chunk)
+		if end < n {
+			n = end
+		}
+		start := end - n
+		if _, err := f.ReadAt(buf[:n], start); err != nil {
+			return -1, err
+		}
+		if i := bytes.LastIndexByte(buf[:n], '\n'); i >= 0 {
+			return start + int64(i), nil
+		}
+		end = start
+	}
+	return -1, nil
+}
+
+// rollbackAppend 把文件截回写前 offset 并落盘：写入中途失败时调用方不推进已落盘计数，
+// 下次 save 会重发整批，半截写进去的行必须先抹掉。
+func rollbackAppend(f *os.File, start int64) error {
+	if err := f.Truncate(start); err != nil {
+		return fmt.Errorf("截回 offset %d 失败: %w", start, err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("截回 offset %d 后落盘失败: %w", start, err)
 	}
 	return nil
 }

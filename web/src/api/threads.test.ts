@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Branch, Thread } from "../types";
-import { applyResidentLimit, displayOrder, neighborAfterDelete, partitionArchived, stripThread, upsertThread } from "./threads";
+import { applyResidentLimit, displayOrder, neighborAfterDelete, partitionArchived, reconcileThreads, stripThread, upsertThread } from "./threads";
 
 function thread(id: string, opts?: Partial<Thread>): Thread {
   return {
@@ -197,5 +197,48 @@ describe("applyResidentLimit", () => {
   test("无条目被剥时返回原数组引用", () => {
     const list = [fullThread("th_1"), thread("th_2", { messages: undefined })];
     expect(applyResidentLimit(list, ["th_1"])).toBe(list);
+  });
+});
+
+// 最小复现：SSE 断线重连后的对账。后端断线期丢的终态事件不会补发，
+// 对账拉回真值摘要后发现 status 早已不是 running；但本地驻留的全量消息与草稿不能因此被洗掉
+// （洗掉就是正在看的 Thread 历史清空、滚动位置重置、输入被清）。
+describe("reconcileThreads", () => {
+  test("驻留保本地 messages 与 draft，只同步真值摘要字段", () => {
+    const local = fullThread("th_1", { status: "running", messageCount: 1 });
+    const fresh = thread("th_1", { messages: undefined, status: "succeeded", messageCount: 7 });
+    const next = reconcileThreads([local], [fresh], new Set());
+    expect(next).toHaveLength(1);
+    expect(next[0].status).toBe("succeeded");
+    expect(next[0].messageCount).toBe(7);
+    expect(next[0].messages).toBe(local.messages);
+    expect(next[0].draft).toEqual(local.draft);
+  });
+
+  test("非驻留直接换成真值摘要，不带本地旧字段", () => {
+    const local = thread("th_2", { messages: undefined, status: "running" });
+    const fresh = thread("th_2", { messages: undefined, status: "failed" });
+    const next = reconcileThreads([local], [fresh], new Set());
+    expect(next[0]).toBe(fresh);
+    expect(next[0].status).toBe("failed");
+  });
+
+  test("gone 集丢弃、未参与对账的本地条目（摘要拉取失败）保留", () => {
+    const kept = fullThread("th_3");
+    const next = reconcileThreads(
+      [fullThread("th_1"), fullThread("th_2"), kept],
+      [thread("th_1", { messages: undefined })],
+      new Set(["th_2"]),
+    );
+    expect(next.map((t) => t.id)).toEqual(["th_1", "th_3"]);
+    expect(next[1]).toBe(kept);
+  });
+
+  test("真值新增的 Thread 入列，本地其余条目（未参与对账/不在 gone）保留", () => {
+    const local = fullThread("th_1");
+    const fresh = thread("th_9", { messages: undefined });
+    const next = reconcileThreads([local], [fresh], new Set());
+    expect(next.map((t) => t.id)).toEqual(["th_9", "th_1"]);
+    expect(next[1]).toBe(local);
   });
 });

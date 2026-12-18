@@ -13,6 +13,34 @@ export function replaceThread(list: Thread[], t: Thread): Thread[] {
   return list.some((x) => x.id === t.id) ? list.map((x) => (x.id === t.id ? t : x)) : list;
 }
 
+// 重连对账合并：fresh 是后端真值摘要（仅来自本轮已核对的 Branch），gone 是确认已删的 Thread 集。
+// 本地驻留（messages!==undefined）的保留本地全量消息与草稿，只把真值摘要字段盖上来（滚动位置与
+// 输入草稿都不动）；非驻留直接吃真值摘要（历史待选中时再拉）。
+// gone 集内的本地条目丢弃；未参与本轮对账的（摘要拉取失败/未展开的 Branch）原样保留。
+export function reconcileThreads(
+  cur: Thread[],
+  fresh: Thread[],
+  gone: ReadonlySet<string>,
+): Thread[] {
+  const curById = new Map(cur.map((t) => [t.id, t]));
+  const placed = new Set<string>();
+  const out: Thread[] = [];
+  for (const t of fresh) {
+    placed.add(t.id);
+    const local = curById.get(t.id);
+    out.push(
+      local && local.messages !== undefined
+        ? { ...t, messages: local.messages, ...(local.draft !== undefined ? { draft: local.draft } : {}) }
+        : t,
+    );
+  }
+  for (const t of cur) {
+    if (placed.has(t.id) || gone.has(t.id)) continue;
+    out.push(t);
+  }
+  return out;
+}
+
 // 剥离全量为摘要态：删 messages（变 undefined 以区分空 Thread []）与 draft（防过期草稿复活）。
 // 已是摘要态原样返回，保引用供 React memo / applyResidentLimit 判无变化。
 export function stripThread(t: Thread): Thread {

@@ -122,10 +122,26 @@ func (e *Engine) branchSubtreeLocked(branchID string) (roots, order []string, pa
 	return roots, order, parentOf, true
 }
 
+// runningBgJobLocked 是删除路径的后台 exec 守卫（调用方须持 e.mu）：有 running descriptor 即拒删。
+// 删 Thread 目录会让 watcher 收尾时 finishBgJobOnce 找不到线程，完成唤醒块被丢弃、
+// e.bgJobs 里的 runtime 滞留。分支子树里的 SubThread 没有 BgJobs，传 nil 自然放行。
+func runningBgJobLocked(t *domain.Thread) (domain.BackgroundJob, bool) {
+	if t == nil {
+		return domain.BackgroundJob{}, false
+	}
+	for _, job := range t.BgJobs {
+		if job.Status == bgJobStatusRunning {
+			return job, true
+		}
+	}
+	return domain.BackgroundJob{}, false
+}
+
 // DeleteBranch 级联删 Branch与其下整棵子树（Thread map/落盘 + Branch 文件一并删）。
-// 跑中禁删：先逐Thread TryLock 快拒，再 e.mu 内复查整棵 running 并复核收集集未变
-// （快照后新挂Thread整单拒绝重试），与 DeleteThread 同口径。文件删失败只 warn
-// 记首错返回、map 照删。事件：每Thread一条 thread.deleted（先子后父），最后 branch.deleted。
+// 跑中禁删：先逐Thread TryLock 快拒，再 e.mu 内复查整棵 running / running 后台 exec
+// 并复核收集集未变（快照后新挂Thread整单拒绝重试），与 DeleteThread 同口径。
+// 内存表摘除复用 deleteConvsLocked（含 pendingSteer 与 codemode store 内存层）。
+// 文件删失败只 warn 记首错返回、map 照删。事件：每Thread一条 thread.deleted（先子后父），最后 branch.deleted。
 // 本函数整 Branch摘除，不走 detachThreadFromBranchLocked（其回写落盘会复活Branch 文件）。
 func (e *Engine) DeleteBranch(branchID string) error {
 	e.mu.Lock()
@@ -175,6 +191,14 @@ func (e *Engine) DeleteBranch(branchID string) error {
 			return fmt.Errorf("Branch %s 下有正在跑的Thread，稍后重试", branchID)
 		}
 	}
+	// 有 running 后台 exec 时拒删：bg 不是 turn，e.running 查不到它；删目录会让 watcher 收尾时
+	// finishBgJobOnce 找不到线程而丢弃唤醒块、runtime 滞留（与 DeleteThread 同一规则）。
+	for _, id := range order2 {
+		if job, blocked := runningBgJobLocked(e.threads[id]); blocked {
+			slog.Warn("删 Branch拒绝：有运行中后台 exec", "branch", branchID, "thread", id, "job", job.ID)
+			return fmt.Errorf("Branch %s 下有正在跑的后台 exec（Thread %s job %s），稍后重试", branchID, id, job.ID)
+		}
+	}
 	for _, rid := range roots {
 		e.cancelDFS(rid)
 	}
@@ -195,15 +219,8 @@ func (e *Engine) DeleteBranch(branchID string) error {
 			}
 		}
 	}
-	for _, id := range order2 {
-		delete(e.persisted, id)
-		delete(e.cancels, id)
-		delete(e.running, id)
-		delete(e.turnTask, id)
-		delete(e.locks, id)
-		delete(e.threads, id)
-		delete(e.subThreads, id)
-	}
+	// 与 DeleteThread 共用同一份内存表摘除（含 pendingSteer 与 codemode store 内存层）。
+	e.deleteConvsLocked(order2...)
 	delete(e.branches, branchID)
 	for _, id := range order2 {
 		e.bus.Publish(events.Event{Type: events.EventThreadDeleted, ThreadID: id, ParentThreadID: parentOf[id], BranchID: branchID})

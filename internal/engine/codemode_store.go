@@ -2,15 +2,84 @@ package engine
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/grafana/sobek"
+
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/filewrite"
 	"github.com/xcrong/tree/internal/logging"
 )
+
+// codemodeStoreTx 是单次片段的 store 事务工作副本：store() 只写这里，
+// 片段失败时整体丢弃、成功时才由 commitCodemodeStore 落内存与磁盘，
+// 这样半截状态不会污染下一次调用读到的值。
+type codemodeStoreTx struct {
+	working map[string]any
+	sizes   map[string]int
+	total   int
+}
+
+// codemodeStoreEntryBytes 按 store.json 的落盘形状计一条键值的字节：
+// key 的 JSON 编码（含引号与转义，与 json.Marshal(map) 写出的键逐字节一致）+ 冒号 + value 的 JSON + 逗号。
+// 全量口径另加 2 字节花括号（见 newCodemodeStoreTx），比文件实际字节多 1 字节（末条无逗号），
+// 偏保守：记在账上的数永不小于写进 store.json 的字节数。
+func codemodeStoreEntryBytes(key string, rawValue []byte) int {
+	kr, _ := json.Marshal(key)
+	return len(kr) + 1 + len(rawValue) + 1
+}
+
+func newCodemodeStoreTx(m map[string]any) *codemodeStoreTx {
+	tx := &codemodeStoreTx{working: m, sizes: make(map[string]int, len(m)), total: 2}
+	for k, v := range m {
+		if b, err := json.Marshal(v); err == nil {
+			tx.sizes[k] = codemodeStoreEntryBytes(k, b)
+			tx.total += tx.sizes[k]
+		}
+	}
+	return tx
+}
+
+// injectCodemodeStore 注入 store(key, value) 绑定并返回本次片段的 store 事务
+// （load/exit 在 injectCodemode 里注入，共用同一事务）。key 与 value 都计入上限：
+// 单条目上限覆盖 key+value，全量上限覆盖所有条目之和（口径见 codemodeStoreEntryBytes）。
+func (e *Engine) injectCodemodeStore(vm *sobek.Runtime, threadID string) *codemodeStoreTx {
+	tx := newCodemodeStoreTx(e.codestoreWorking(threadID))
+	_ = vm.Set("store", func(call sobek.FunctionCall) sobek.Value {
+		if len(call.Arguments) == 0 {
+			return sobek.Undefined()
+		}
+		key := call.Argument(0).String()
+		var val any
+		if len(call.Arguments) > 1 && !sobek.IsUndefined(call.Arguments[1]) {
+			val = codemodeExport(call.Arguments[1])
+		}
+		raw, err := json.Marshal(val)
+		if err != nil {
+			codemodeThrowNamed(vm, "TypeError", fmt.Sprintf("codemode: store(%q) value is not JSON-serializable: %v", key, err))
+		}
+		entry := codemodeStoreEntryBytes(key, raw)
+		if entry > codemodeStoreMaxValueBytes {
+			codemodeThrowNamed(vm, "RangeError", fmt.Sprintf("codemode: store(%q) entry over %d bytes", key, codemodeStoreMaxValueBytes))
+		}
+		var norm any
+		if err := json.Unmarshal(raw, &norm); err != nil {
+			codemodeThrowNamed(vm, "TypeError", fmt.Sprintf("codemode: store(%q) value is not JSON-serializable: %v", key, err))
+		}
+		if tx.total-tx.sizes[key]+entry > codemodeStoreMaxTotalBytes {
+			codemodeThrowNamed(vm, "RangeError", fmt.Sprintf("codemode: store total over %d bytes", codemodeStoreMaxTotalBytes))
+		}
+		tx.total += entry - tx.sizes[key]
+		tx.sizes[key] = entry
+		tx.working[key] = norm
+		return sobek.Undefined()
+	})
+	return tx
+}
 
 // codemode store 的落盘/迁移/克隆（store()/load() 的跨调用持久层），
 // 从 codemode.go 按职责拆出（单文件 <1000 行）。

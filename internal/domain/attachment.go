@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // 附件配额：单文件 5MB，单 thread 总量 50MB，超限拒绝写入。
@@ -16,6 +17,15 @@ const (
 	MaxAttachmentBytes        = 5 * 1024 * 1024
 	MaxThreadAttachmentsBytes = 50 * 1024 * 1024
 )
+
+// attachmentQuotaMu 串行化 SaveAttachment 的「算配额 + 落盘」。
+// 配额是 check-then-act：threadAttachmentsSize 与 atomicWriteFile 之间若无互斥，
+// 并发上传会同时读到尚未计入的新文件、一起通过检查，把 50MB/Thread 约束突破
+// （transport 的 uploadAttachment 直调 SaveAttachment，调用方不持任何锁）。
+// 取舍：用包级单锁而不做 per-thread 锁表——上传是低频人工动作，临界区只是一次 ≤5MB 写盘，
+// 不值得为减少跨 Thread 串行引入锁表与回收；且持锁期间无并发 rename 移走写临时文件，
+// 顺带消除了 threadAttachmentsSize 的 e.Info() 撞上 .tmp-* 消失而报「状态检查失败」的假失败。
+var attachmentQuotaMu sync.Mutex
 
 // mime 白名单：扩展名按 mime 定名（不取客户端文件名，防逃逸）。
 func attachmentExt(mime string) (string, error) {
@@ -131,6 +141,9 @@ func SaveAttachment(dir, threadID, mime string, data []byte) (string, error) {
 	if len(data) > MaxAttachmentBytes {
 		return "", fmt.Errorf("Thread %s 附件过大（%d 字节，上限 %d）", threadID, len(data), MaxAttachmentBytes)
 	}
+	// 配额检查与落盘串行成一次原子动作（互斥说明见 attachmentQuotaMu）。
+	attachmentQuotaMu.Lock()
+	defer attachmentQuotaMu.Unlock()
 	adir := attachmentDir(dir, threadID)
 	used, err := threadAttachmentsSize(adir, threadID)
 	if err != nil {

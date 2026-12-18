@@ -91,6 +91,25 @@ var textCallParamAlias = map[string]map[string]string{
 	"exec": {"command": "cmd", "workdir": "cwd"},
 }
 
+// normalizeArgKey 把参数键归一到本仓参数名（exec: command→cmd、workdir→cwd），大小写不敏感；
+// 无别名原样返回。atem 已知名/atem 推断/pipe 三条路径共用这一份口径，不让某条路径自己挑键时
+// 把 background/timeout/workdir 静默丢掉。
+func normalizeArgKey(defName, key string) string {
+	if alias, ok := textCallParamAlias[defName][strings.ToLower(key)]; ok {
+		return alias
+	}
+	return key
+}
+
+// blankExecCwd 判 exec.cwd 是否为空值（缺键/nil/空白串）：空 cwd 会误传空目录，两条路径共用删除口径。
+func blankExecCwd(v any, ok bool) bool {
+	if !ok || v == nil {
+		return true
+	}
+	s, isStr := v.(string)
+	return isStr && strings.TrimSpace(s) == ""
+}
+
 // pipe 系头：<|close|>tool<|sep|>任意ID<|tool|><|sep|>，ID 段按任意短串兼容，
 // 工具名不从这里取。ID 只做可读前缀（见 newTextCallID），空回退随机，换行/超长视为误匹配跳过。
 var pipeHeadRe = regexp.MustCompile(`<\|close\|>\s*tool\s*<\|sep\|>\s*([\s\S]*?)\s*<\|tool\|>\s*<\|sep\|>`)
@@ -354,29 +373,17 @@ func resolvePipeToolMap(m map[string]any, reg *tools.Registry) (string, map[stri
 		}
 	}
 	if _, ok := reg.Get("exec"); ok {
-		if k := lowerKey(m, "cmd"); k != "" {
-			return "exec", map[string]any{"cmd": m[k], "cwd": m[lowerKey(m, "cwd")]}, true
-		}
-		if k := lowerKey(m, "command"); k != "" {
-			args := map[string]any{"cmd": m[k]}
-			if w := lowerKey(m, "workdir"); w != "" {
-				args["cwd"] = m[w]
-			} else if w := lowerKey(m, "cwd"); w != "" {
-				args["cwd"] = m[w]
-			}
-			return "exec", args, true
+		if lowerKey(m, "cmd") != "" || lowerKey(m, "command") != "" {
+			// 整块交给 coercePipeArgs：别名归一与 schema 强转与显式名/atem 路径同一口径，
+			// cwd/timeout/background 等参数不再被静默丢掉。
+			return "exec", clonePipeMap(m), true
 		}
 	}
 	if _, ok := reg.Get("grep"); ok {
-		if k := lowerKey(m, "pattern"); k != "" {
-			args := map[string]any{"pattern": m[k]}
-			if p := lowerKey(m, "path"); p != "" {
-				args["path"] = m[p]
-			}
-			if l := lowerKey(m, "limit"); l != "" {
-				args["limit"] = m[l]
-			}
-			return "grep", args, true
+		if lowerKey(m, "pattern") != "" {
+			// 整块交给 coercePipeArgs（与 exec 推断同一口径）：schema 的 pattern/path/limit/context
+			// 全部透传，文本形态的 limit/context 同样按 schema 强转，不再手挑键把 context 丢掉。
+			return "grep", clonePipeMap(m), true
 		}
 	}
 	if _, ok := reg.Get("spawn"); ok {
@@ -435,22 +442,23 @@ func clonePipeMap(m map[string]any) map[string]any {
 // coercePipeArgs 按注册表 schema 强转 pipe 系参数：
 // JSON 里数字已是 float64、bool 已是 bool，原样保留；
 // 文本形态的数字/布尔字符串才转（limit:"20"→20），转失败整块丢弃。
-// exec 的 command/workdir 别名在此归一，cwd 空值删除防误传 null。
+// exec 的 command/workdir 别名在此归一（与 atem 路径共用 normalizeArgKey），cwd 空值删除防误传 null。
 func coercePipeArgs(args map[string]any, def tools.ToolDef) (map[string]any, bool) {
 	if args == nil {
 		args = map[string]any{}
 	}
 	if def.Name == "exec" {
-		if v, ok := args["command"]; ok && args["cmd"] == nil {
-			args["cmd"] = v
+		for k, v := range args {
+			nk := normalizeArgKey(def.Name, k)
+			if nk == k {
+				continue
+			}
+			delete(args, k)
+			if args[nk] == nil {
+				args[nk] = v
+			}
 		}
-		delete(args, "command")
-		if v, ok := args["workdir"]; ok && args["cwd"] == nil {
-			args["cwd"] = v
-		}
-		delete(args, "workdir")
-		if v, ok := args["cwd"]; !ok || v == nil || (func() bool { s, ok := v.(string); return ok && strings.TrimSpace(s) == "" })() {
-			_ = ok
+		if v, ok := args["cwd"]; blankExecCwd(v, ok) {
 			delete(args, "cwd")
 		}
 	}
@@ -474,6 +482,19 @@ func coercePipeArgs(args map[string]any, def tools.ToolDef) (map[string]any, boo
 					return nil, false
 				}
 				args[k] = iv
+			default:
+				return nil, false
+			}
+		case "number":
+			switch n := v.(type) {
+			case int:
+			case float64:
+			case string:
+				fv, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
+				if err != nil {
+					return nil, false
+				}
+				args[k] = fv
 			default:
 				return nil, false
 			}
@@ -567,44 +588,10 @@ func extractJSONFrom(s string, pos int) (string, bool) {
 	return "", false
 }
 
-// textArgs 按注册表 schema 组装 atem 系参数：integer/boolean 做强转，转失败整块丢弃；
-// 未知键原样透传；required 缺失交给 dispatch 报错。
+// textArgs 按注册表 schema 组装 atem 系参数（已知工具名路径）：直接复用 coerceAtemStringMap，
+// 与 atem 推断路径同一份别名归一/schema 强转，不再各自维护一套转义与类型开关。
 func textArgs(body string, def tools.ToolDef) (map[string]any, bool) {
-	var props map[string]any
-	if def.Parameters != nil {
-		props, _ = def.Parameters["properties"].(map[string]any)
-	}
-	args := map[string]any{}
-	for _, m := range textParamRe.FindAllStringSubmatch(body, -1) {
-		key := strings.TrimSpace(m[1])
-		if key == "" {
-			continue
-		}
-		if alias, ok := textCallParamAlias[def.Name][key]; ok {
-			key = alias
-		}
-		if _, dup := args[key]; dup {
-			continue
-		}
-		val := xmlUnescape(strings.TrimSpace(m[2]))
-		switch propType(props, key) {
-		case "integer":
-			n, err := strconv.Atoi(strings.TrimSpace(val))
-			if err != nil {
-				return nil, false
-			}
-			args[key] = n
-		case "boolean":
-			b, err := strconv.ParseBool(strings.TrimSpace(val))
-			if err != nil {
-				return nil, false
-			}
-			args[key] = b
-		default:
-			args[key] = val
-		}
-	}
-	return args, true
+	return coerceAtemStringMap(collectAtemParams(body), def)
 }
 
 // collectAtemParams 收集 atem 系原始参数（键保留原大小写、值已去转义裁边，重复键首胜）。
@@ -679,27 +666,17 @@ func inferToolFromParamKeys(rawParams map[string]string, reg *tools.Registry) (s
 }
 
 // coerceAtemStringMap 把 atem 原始字符串参数按注册表 schema 组装强转
-// （exec 的 command/workdir 别名在此归一，转失败整块丢弃）。
+// （exec 的 command/workdir 别名经 normalizeArgKey 归一，转失败整块丢弃）。
 func coerceAtemStringMap(rawParams map[string]string, def tools.ToolDef) (map[string]any, bool) {
+	var props map[string]any
+	if def.Parameters != nil {
+		props, _ = def.Parameters["properties"].(map[string]any)
+	}
 	args := map[string]any{}
 	for k, v := range rawParams {
-		key := k
-		if alias, ok := textCallParamAlias[def.Name][k]; ok {
-			key = alias
-		} else if def.Name == "exec" {
-			lk := strings.ToLower(k)
-			if lk == "command" {
-				key = "cmd"
-			} else if lk == "workdir" {
-				key = "cwd"
-			}
-		}
+		key := normalizeArgKey(def.Name, k)
 		if _, dup := args[key]; dup {
 			continue
-		}
-		var props map[string]any
-		if def.Parameters != nil {
-			props, _ = def.Parameters["properties"].(map[string]any)
 		}
 		switch propType(props, key) {
 		case "integer":
@@ -708,6 +685,13 @@ func coerceAtemStringMap(rawParams map[string]string, def tools.ToolDef) (map[st
 				return nil, false
 			}
 			args[key] = n
+		case "number":
+			// schema 声明为 number（exec.timeout 等）：文本按 float64 强转，否则 dispatch 的 numberArg 会报 string。
+			f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+			if err != nil {
+				return nil, false
+			}
+			args[key] = f
 		case "boolean":
 			b, err := strconv.ParseBool(strings.TrimSpace(v))
 			if err != nil {
@@ -719,7 +703,7 @@ func coerceAtemStringMap(rawParams map[string]string, def tools.ToolDef) (map[st
 		}
 	}
 	if def.Name == "exec" {
-		if v, ok := args["cwd"]; !ok || v == nil || (func() bool { s, ok := v.(string); return ok && strings.TrimSpace(s) == "" })() {
+		if v, ok := args["cwd"]; blankExecCwd(v, ok) {
 			delete(args, "cwd")
 		}
 	}

@@ -3,8 +3,10 @@ import { getGitStatus, getThreadContext, gitPull, gitPush, toErrorMessage } from
 import { log } from "../log";
 import type { ContextInfo, GitStatusInfo } from "../types";
 import { usePolling } from "./usePolling";
+import { snapshotForThread } from "./gitContextSnap";
 
 // 底栏 git 一眼状态 + 容量树轮询与推拉：选中 Thread 维度，失败不清旧值防底栏闪烁。
+// 但“防闪烁”只限同一 Thread 内；tid 不匹配（切 Thread）必须视为无数据，见 gitStatus/ctxInfo。
 export function useGitContextPolling({
   online,
   selectedThreadId,
@@ -13,15 +15,17 @@ export function useGitContextPolling({
   selectedThreadId: string;
 }) {
   // 底栏 git 一眼状态：按选中 Thread id 轮询 GET /api/threads/{id}/git（后端 3s 缓存，前端 5s 一轮）。
-  // 非仓/离线/未选中置 null 即隐藏该段；失败静默不清旧值，避免底栏闪烁。
-  // 离线/未选中时渲染期派生 null（不在 effect 里同步清零，set-state-in-effect）；
-  // 选中间切换不查 tid、沿用旧值等新一轮收敛（与原口径一致，tid 只留痕写入来源）。
+  // 非仓/离线/未选中置 null 即隐藏该段；失败静默不清旧值，避免同一 Thread 底栏闪烁。
+  // 离线/未选中时渲染期派生 null（不在 effect 里同步清零，set-state-in-effect）。
+  // 切 Thread 时 tid 不匹配即视为无数据，等新一轮收敛：不把 A 的分支/计数/推拉按钮挂到 B 上。
   const [gitSnap, setGitSnap] = useState<{ tid: string; v: GitStatusInfo | null }>({ tid: "", v: null });
-  const gitStatus = online && selectedThreadId ? gitSnap.v : null;
+  const gitStatus =
+    online && selectedThreadId ? snapshotForThread(gitSnap, selectedThreadId) : null;
   // 底栏容量树：选中变化即拉一次 + 5s 轮询 GET /api/threads/{id}/context（后端即将提供）。
-  // 未就绪/离线/未选中置 null（空心树 + “—”）；失败不清旧值，避免底栏闪烁。
+  // 未就绪/离线/未选中置 null（空心树 + “—”）；失败不清旧值，同样只限同一 Thread 防闪烁。
   const [ctxSnap, setCtxSnap] = useState<{ tid: string; v: ContextInfo | null }>({ tid: "", v: null });
-  const ctxInfo = online && selectedThreadId ? ctxSnap.v : null;
+  const ctxInfo =
+    online && selectedThreadId ? snapshotForThread(ctxSnap, selectedThreadId) : null;
   // 推拉飞行态：非空时底栏两按钮都禁用，防并发（后端单 workspace 串行）。
   const [gitBusy, setGitBusy] = useState<"push" | "pull" | null>(null);
   const gitBusyRef = useRef<"push" | "pull" | null>(null);

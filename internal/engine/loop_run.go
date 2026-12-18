@@ -132,6 +132,9 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			e.finishCancel(threadID)
 			return
 		}
+		// 发请求前统一收口：历史尾部若还停在缺配对 toolresult 的 toolcall（用户中断、归档解封等），
+		// 先在流尾按出现序补合成错误结果，buildReq 拼出的请求才不含悬空 toolcall。
+		e.repairDanglingToolResults(threadID, syntheticUserInterruptToolResultText)
 		// 上一迭代的工具批次已收口：补落批次内延后的 steer，buildReq 才能带上。
 		e.flushPendingSteer(threadID)
 		req := e.buildReq(threadID)
@@ -561,8 +564,11 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		}
 	}
 	e.mu.Unlock()
-	for _, c := range calls {
+	for i, c := range calls {
 		if ctx.Err() != nil {
+			// 批次被中断：尚未执行的剩余调用当场各落一条合成 toolresult 闭合批次，
+			// 不让历史尾部停在悬空 toolcall（否则下次请求被网关 400，失败还被固化成 Failed）。
+			e.fillInterruptedToolCalls(threadID, calls[i:])
 			e.finishCancel(threadID)
 			return false
 		}
@@ -656,6 +662,34 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		pendingAssistant = nil
 	}
 	return true
+}
+
+// fillInterruptedToolCalls 批次中途被打断时，给尚未执行的剩余 toolcall 按出现序各落一条合成错误结果，
+// 当场闭合批次。重启收尾用“进程重启”文案、用户 Interrupt 用“用户中断”文案，语义不同不混写。
+// 已归档时 appendMessageLocked 的封存守卫会拒绝写入（不绕过），留给解封后发请求前的收口。
+func (e *Engine) fillInterruptedToolCalls(threadID string, remaining []providers.Block) {
+	if len(remaining) == 0 {
+		return
+	}
+	text := syntheticUserInterruptToolResultText
+	if e.restarting.Load() {
+		text = syntheticRestartToolResultText
+	}
+	ids := make([]string, 0, len(remaining))
+	for _, c := range remaining {
+		ids = append(ids, c.ToolID)
+	}
+	e.mu.Lock()
+	h, ok := e.convLocked(threadID)
+	if !ok {
+		e.mu.Unlock()
+		return
+	}
+	added := e.appendSyntheticToolResultsLocked(h, ids, text)
+	e.mu.Unlock()
+	if added < len(ids) {
+		slog.Warn("打断收尾未能补齐剩余工具结果", "thread", threadID, "remaining", len(ids), "added", added)
+	}
 }
 
 // isReadOnly 查注册表：未知工具按写处理（走互斥串行）。

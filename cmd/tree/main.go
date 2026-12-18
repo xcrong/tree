@@ -45,7 +45,7 @@ func main() {
 	}
 }
 
-func runServe(addr, staticDir string, open, useTray bool) error {
+func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string) error {
 	logPath := logging.Setup()
 	cfgPath, cfgErr := providers.DefaultConfigPath()
 	if cfgErr != nil {
@@ -114,6 +114,7 @@ func runServe(addr, staticDir string, open, useTray bool) error {
 	}
 	srv := transport.NewServer(eng, bus, staticDir)
 	srv.SetProviders(ctl)
+	srv.SetTrustedHosts(trustedHosts)
 	srv.SetMCP(mcpMgr)
 	upd := newUpdater(version.Version)
 	// 线上 bin 更新重启交接：Exec 前引擎收尾标 interrupted 落盘（见 engine.PrepareRestart），

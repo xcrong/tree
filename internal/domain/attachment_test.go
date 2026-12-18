@@ -2,10 +2,12 @@ package domain
 
 import (
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -116,5 +118,70 @@ func TestSaveOpenAttachment(t *testing.T) {
 	}
 	if _, err := os.Stat(threadDir(dir, threadID)); !os.IsNotExist(err) {
 		t.Fatalf("级联删后目录应消失: %v", err)
+	}
+}
+
+// 缺陷 2 复现：并发上传时「算配额 + 落盘」是 check-then-act，
+// N 个并发 5MB 上传可同时通过检查，把 50MB/Thread 配额突破。
+func TestSaveAttachmentConcurrentQuota(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "threads")
+	const threadID = "th_quota"
+	// 每个附件顶格 5MB；预填小文件先占 4000 字节，配额内恰好再放 9 个。
+	const n = 16
+	const preFiles = 4000
+	maxFit := int((MaxThreadAttachmentsBytes - preFiles) / MaxAttachmentBytes)
+	// 预填一批小文件把「算配额」的目录扫描拉长到毫秒级，
+	// 让并发调用在第一个 5MB 写完前全部进入检查（锁住 check-then-act 窗口，不靠调度运气）。
+	adir := attachmentDir(dir, threadID)
+	if err := ensureThreadsDir(adir); err != nil {
+		t.Fatalf("建附件目录失败: %v", err)
+	}
+	for i := 0; i < preFiles; i++ {
+		name := filepath.Join(adir, fmt.Sprintf("att_pre%04d.png", i))
+		if err := os.WriteFile(name, []byte{1}, 0o600); err != nil {
+			t.Fatalf("预填小文件失败: %v", err)
+		}
+	}
+	data := make([]byte, MaxAttachmentBytes) // 只读共享，各 goroutine 不写它
+	start := make(chan struct{})
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := SaveAttachment(dir, threadID, "image/png", data)
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	ok, failed := 0, 0
+	var firstErr error
+	for err := range errs {
+		if err == nil {
+			ok++
+		} else {
+			failed++
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	t.Logf("并发 %d 个 5MB 附件：成功 %d、拒绝 %d（首个错：%v）", n, ok, failed, firstErr)
+	if failed == 0 {
+		t.Fatalf("并发 %d 个 5MB 附件全部通过配额检查，无一被拒", n)
+	}
+	if ok != maxFit {
+		t.Fatalf("成功落盘 %d 个，配额恰好只允许 %d 个", ok, maxFit)
+	}
+	total, err := threadAttachmentsSize(attachmentDir(dir, threadID), threadID)
+	if err != nil {
+		t.Fatalf("统计落盘总量失败: %v", err)
+	}
+	if total > MaxThreadAttachmentsBytes {
+		t.Fatalf("落盘总量 %d 超过配额 %d", total, MaxThreadAttachmentsBytes)
 	}
 }

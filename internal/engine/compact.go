@@ -419,17 +419,23 @@ func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, kept
 	// 展示前缀不计入，防“11→5 条”被历史总条数污染。
 	before := len(cur) - windowStart(cur)
 	after := 1 + (len(snap) - keptFrom) + len(appended)
-	head.Blocks[0].Compact.Before = before
-	head.Blocks[0].Compact.After = after
-	head.Blocks[0].Compact.KeptFrom = keptFrom
+	// 元数据写在头块副本上：重写失败时连入参头块都不被污染。
+	ci := *head.Blocks[0].Compact
+	ci.Before, ci.After, ci.KeptFrom = before, after, keptFrom
+	blocks := append([]domain.Block(nil), head.Blocks...)
+	blocks[0].Compact = &ci
+	head.Blocks = blocks
 	next := make([]domain.Message, 0, len(snap)+len(appended)+1)
 	next = append(next, snap...)
 	next = append(next, head)
 	next = append(next, appended...)
-	*h.msgs = next
+	// 内存与落盘同一提交点：重写成功（persisted 同处推进）后才提交 *h.msgs。
+	// 先改内存再重写会让失败后“内存已压缩、盘上还是旧流”错位：下一次 save 追加的尾部
+	// 是相隔错位的下一段，压缩头块与窗口起点从此对不上。
 	if err := e.rewriteMessagesLocked(threadID, next); err != nil {
 		return before, 0, err
 	}
+	*h.msgs = next
 	// 窗口已收缩：旧真值作废，清零等下轮 usage 真值，避免容量树显示压缩前旧高水位。
 	if t, ok := e.threads[threadID]; ok {
 		t.LastInputTokens = 0

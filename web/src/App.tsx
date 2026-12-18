@@ -25,6 +25,7 @@ import {
   type PromptBlock,
 } from "./api/client";
 import { applyResidentLimit, collectSubtreeIds, displayOrder, loadBranchFullThreads, neighborAfterDelete, partitionArchived, replaceThread, stripThread, upsertThread } from "./api/threads";
+import { removeThreadSubtree } from "./utils/threadDelete";
 import { log } from "./log";
 import ToastHost from "./components/Toast";
 import { Icon } from "./components/icons";
@@ -126,10 +127,14 @@ export default function App() {
   // ref 只在 commit 后同步（render 期写 ref 会被 react/refs 拦）；选中补拉 effect 在下面声明，
   // 本同步跑在它之前，同轮 effect 读到的就是最新快照。
   const threadsRef = useRef(threads);
+  const branchesRef = useRef(branches);
   const selectedRef = useRef(selectedThreadId);
   useEffect(() => {
     threadsRef.current = threads;
   }, [threads]);
+  useEffect(() => {
+    branchesRef.current = branches;
+  }, [branches]);
   useEffect(() => {
     selectedRef.current = selectedThreadId;
   }, [selectedThreadId]);
@@ -192,6 +197,7 @@ export default function App() {
 
   // 流式增量 + SSE 订阅收敛到 useLiveFeed（rAF 节流聚合 delta，终态清增量并拉全量兜底）。
   // branch.deleted 跨端同步由 useLiveFeed 摘 Branch + 摘其下 Thread（各 Thread thread.deleted 先行）。
+  // loadedRef 交给它：SSE 断线重连后要按“已展开 Branch”做一次全量对账（见 useLiveFeed 的 resyncOnce）。
   const { liveMap, setLiveMap } = useLiveFeed({
     online,
     threads,
@@ -200,6 +206,7 @@ export default function App() {
     setBackendText,
     setBranches,
     setOpenBranchIds,
+    loadedRef,
     onThreadGone: removeThreadTabs,
   });
 
@@ -526,6 +533,8 @@ export default function App() {
 
   // 删除已过 Sidebar 就地弹窗两步确认，此处直接执行；
   // 级联语义：DELETE Thread 删整棵子树（SubThread 一并删），本地同步摘除整棵子树，SSE thread.deleted 兜底。
+  // DELETE 要做磁盘级联删除，await 期间 SSE 可能已写入新 Thread/增量消息；回写一律走函数式更新，
+  // 子树集与展示序以最新快照重算，不用点击那一刻的 threads/branches 闭包整表回写（否则并发新增被回滚）。
   const handleDelete = useCallback(
     async (id: string) => {
       try {
@@ -535,28 +544,30 @@ export default function App() {
         showToast(`删除失败：${toErrorMessage(e)}`, "error");
         return;
       }
-      const drop = collectSubtreeIds(threads, id);
+      // 副作用（tabs/滚动/最近）用最新快照算一次 drop；列表过滤在 updater 里按 prev 再算，
+      // 晚到的子线程也不会漏摘。DELETE 已成功，此刻 state 里剩下的该子树条目就是本地要补摘的部分。
+      const { drop } = removeThreadSubtree(threadsRef.current, id);
       recentRef.current = recentRef.current.filter((x) => !drop.has(x));
       forgetScroll(drop);
-      const next = threads.filter((t) => !drop.has(t.id));
       removeThreadTabs(drop);
-      setThreads(next);
-      if (drop.has(selectedThreadId)) {
-        // 焦点落到展示序里紧挨着上面的存活项（删首个则取下面），不再跳首个。
-        // 归档区删除选中归档项：该项不在活跃序内 neighbor 为空，回落活跃序首项。
-        const order = displayOrder(branches, threads);
-        setSelectedThreadId(neighborAfterDelete(order, drop, id) || order[0]?.id || "");
-      }
+      setThreads((prev) => removeThreadSubtree(prev, id).next);
+      // 焦点落到展示序里紧挨着上面的存活项（删首个则取下面），不再跳首个。
+      // 归档区删除选中归档项：该项不在活跃序内 neighbor 为空，回落活跃序首项。
+      // 展示序同样按最新快照算，避免并发新建/删除让邻位错位。
+      const order = displayOrder(branchesRef.current, threadsRef.current);
+      const focus = neighborAfterDelete(order, drop, id) || order[0]?.id || "";
+      setSelectedThreadId((prev) => (drop.has(prev) ? focus : prev));
     },
-    [threads, selectedThreadId, branches, removeThreadTabs],
+    [removeThreadTabs],
   );
 
   // 删 Branch 已过 Sidebar 就地弹窗两步确认，此处直接执行；
   // 级联语义：DELETE Branch 删 Branch 下整棵子树，本地同步摘 Branch + 摘其下 Thread，SSE branch.deleted 兜底跨端。
+  // 同 handleDelete：await 期间 SSE 可能已并发摘除/新增，回写全走函数式更新，
+  // 子树集与展示序按最新快照算，不用点击时的 branches/threads 闭包整表回写。
   const handleDeleteBranch = useCallback(
     async (branchId: string) => {
-      const target = branches.find((b) => b.id === branchId);
-      if (!target) return;
+      if (!branchesRef.current.some((b) => b.id === branchId)) return;
       try {
         await deleteBranch(branchId);
       } catch (e) {
@@ -564,24 +575,30 @@ export default function App() {
         setBackendText(`删除 Branch 失败：${toErrorMessage(e)}`);
         return;
       }
-      const drop = new Set(threads.filter((t) => t.branchId === branchId).map((t) => t.id));
+      const drop = new Set(
+        threadsRef.current.filter((t) => t.branchId === branchId).map((t) => t.id),
+      );
       recentRef.current = recentRef.current.filter((x) => !drop.has(x));
       forgetScroll(drop);
-      const nextBranches = branches.filter((b) => b.id !== branchId);
-      const nextThreads = threads.filter((t) => t.branchId !== branchId);
-      setBranches(nextBranches);
-      setThreads(nextThreads);
+      removeThreadTabs(drop);
+      setBranches((prev) => prev.filter((b) => b.id !== branchId));
+      setThreads((prev) => prev.filter((t) => t.branchId !== branchId));
       setOpenBranchIds((prev) => prev.filter((id) => id !== branchId));
       loadedRef.current.delete(branchId);
-      removeThreadTabs(drop);
-      // 选中落到被删 Branch时切到展示序首个存活项，无存活即清空。
-      if (drop.has(selectedThreadId)) {
-        const order = displayOrder(nextBranches, nextThreads);
-        setSelectedThreadId(order[0]?.id ?? "");
-      }
+      // 选中落到被删 Branch 时切到展示序首个存活项，无存活即清空。
+      // 并发新增到该 Branch 的 Thread 不在 drop 里，故按当前快照的 branchId 判定；
+      // 已被 SSE 摘掉的选中项（快照里找不到）也一并回落，不留悬空 id。
+      const nextBranches = branchesRef.current.filter((b) => b.id !== branchId);
+      const nextThreads = threadsRef.current.filter((t) => t.branchId !== branchId);
+      const focus = displayOrder(nextBranches, nextThreads)[0]?.id ?? "";
+      setSelectedThreadId((prev) => {
+        if (prev === "") return prev;
+        const cur = threadsRef.current.find((t) => t.id === prev);
+        return !cur || cur.branchId === branchId ? focus : prev;
+      });
       setBackendText("connected（/api）");
     },
-    [branches, threads, selectedThreadId, removeThreadTabs],
+    [removeThreadTabs],
   );
 
   const handleArchive = useCallback(

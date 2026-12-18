@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { Block, Branch, Message, Status, Thread } from "../types";
-import { getThread, subscribeEvents } from "../api/client";
+import { getThread, listBranches, subscribeEvents } from "../api/client";
 import { isThreadGoneError } from "../components/tailDrafts";
-import { collectSubtreeIds, stripThread, upsertThread } from "../api/threads";
+import { collectSubtreeIds, loadBranchFullThreads, reconcileThreads, stripThread, upsertThread } from "../api/threads";
 import { log } from "../log";
 import { asRecord, asString } from "../utils/asRecord";
 import { normalizeUsage } from "../utils/usage";
@@ -88,6 +88,7 @@ export function useLiveFeed({
   setBackendText,
   setBranches,
   setOpenBranchIds,
+  loadedRef,
   onThreadGone,
 }: {
   online: boolean;
@@ -97,6 +98,8 @@ export function useLiveFeed({
   setBackendText: React.Dispatch<React.SetStateAction<string>>;
   setBranches?: React.Dispatch<React.SetStateAction<Branch[]>>;
   setOpenBranchIds?: React.Dispatch<React.SetStateAction<string[]>>;
+  // 已拉过摘要的Branch集（App 持有）：重连对账只重拉已展开的 Branch，未展开的不惊动。
+  loadedRef: React.RefObject<Set<string>>;
   // SSE 确认 Thread 已删除时通知宿主清理按 Thread 存的本地记忆（tabs）：hook 不感知 tabsByThread 的形状。
   onThreadGone?: (drop: Set<string>) => void;
 }) {
@@ -116,6 +119,8 @@ export function useLiveFeed({
     type Pending = Record<string, LiveBuf>;
     const pending: Pending = {};
     let raf = 0;
+    // 取消订阅（下线/重订）后，在途的重连对账请求不再落地。
+    let cancelled = false;
     const timers = new Set<number>();
     const later = (fn: () => void, ms: number) => {
       const h = window.setTimeout(() => {
@@ -189,6 +194,8 @@ export function useLiveFeed({
     };
     const removeGoneThread = (tid: string) => {
       delete lenRef.current[tid];
+      // 增量与 live 一并清：只摘列表不清缓冲，残留的 rAF 增量会把已删 Thread 又画回来。
+      dropPending(tid);
       onThreadGone?.(new Set([tid]));
       setThreads((prev) => prev.filter((x) => x.id !== tid));
       setSelectedThreadId((prev) => (prev === tid ? "" : prev));
@@ -221,11 +228,9 @@ export function useLiveFeed({
             log.warn("feed.refresh_failed", `getThread(${id}) 瞬时失败，保留本地Thread`, err);
             return;
           }
-          // 删后竞态：全量拉取 404 已无此Thread，本地摘除；长度记忆一并清掉。
-          delete lenRef.current[id];
-          onThreadGone?.(new Set([id]));
-          setThreads((prev) => prev.filter((x) => x.id !== id));
-          setSelectedThreadId((prev) => (prev === id ? "" : prev));
+          // 删后竞态：全量拉取 404 已无此Thread，本地摘除。走 removeGoneThread 统一口径
+          //（长度记忆/pending/live/tabs/列表/选中一起摘），不留半摘除的幽灵。
+          removeGoneThread(id);
         });
     };
     const removeSubtree = (id: string) => {
@@ -243,6 +248,112 @@ export function useLiveFeed({
         const next = { ...prev };
         for (const did of drop) delete next[did];
         return next;
+      });
+    };
+    // 断线重连后的一次全量对账。
+    // 为何需要：后端 SSE 是内存 fanout（无 id/Last-Event-ID，Publish 无订阅者即丢），断线期间
+    // （后端原地重启/网络抖动/休眠唤醒）的 thread.tool_finished/completed/failed/interrupted/deleted
+    // 不会补发；而本 hook 全部状态迁移只靠事件驱动，于是一个 turn 如果在断线里收尾，
+    // status 就永远停在 running（底栏停止钮常驻、shouldShowLive 恒真、消息缺后半段）。
+    // 所以在重连成功这一个离散时刻主动拉一次真值（Branch + 已展开 Branch 的摘要 + 驻留全量），
+    // 不加轮询定时器：续传能力属于后端协议，这里只是把丢事件造成的不一致补回来。
+    const resyncOnce = async () => {
+      // 旧连接残留的 rAF 增量先落地，后续按真值统一清理（否则清理后迟到又被加回来）。
+      flushPending();
+      let brs: Branch[];
+      try {
+        brs = await listBranches();
+      } catch (e) {
+        log.warn("feed.resync_branches_failed", "重连对账拉 Branch 列表失败，保留本地状态等下次重连", e);
+        return;
+      }
+      if (cancelled) return;
+      const liveBranchIds = new Set(brs.map((b) => b.id));
+      setBranches?.(brs);
+      setOpenBranchIds?.((prev) => prev.filter((id) => liveBranchIds.has(id)));
+      // 断线期被删的 Branch：展开记忆一并清，与 branch.deleted 同口径，也防它日后被展开时被 loadedRef 短路。
+      for (const id of loadedRef.current) if (!liveBranchIds.has(id)) loadedRef.current.delete(id);
+      // 只重拉「已展开加载过摘要」的 Branch；未展开的保持未加载（展开时自会拉）。
+      const loaded = brs.filter((b) => loadedRef.current.has(b.id));
+      const fetched = await Promise.all(
+        loaded.map(async (b) => {
+          try {
+            return { id: b.id, list: await loadBranchFullThreads(b) };
+          } catch (e) {
+            log.warn("feed.resync_branch_failed", `重连对账拉摘要失败，该 Branch 保持本地状态 branch=${b.id}`, e);
+            return { id: b.id, list: null };
+          }
+        }),
+      );
+      if (cancelled) return;
+      const reconciled = new Set(fetched.filter((r) => r.list !== null).map((r) => r.id));
+      const fresh = fetched.flatMap((r) => r.list ?? []);
+      const freshById = new Map(fresh.map((t) => [t.id, t]));
+      const prev = threadsRef.current;
+      // 断线期被删的 Thread（含整棵子树、含被删 Branch 下的）：与 thread.deleted 同口径摘除。
+      const roots = new Set<string>();
+      for (const t of prev) {
+        if (!liveBranchIds.has(t.branchId)) roots.add(t.id);
+        else if (reconciled.has(t.branchId) && !freshById.has(t.id)) roots.add(t.id);
+      }
+      const gone = new Set<string>();
+      for (const id of roots) for (const did of collectSubtreeIds(prev, id)) gone.add(did);
+      if (gone.size > 0) {
+        onThreadGone?.(gone);
+        for (const id of gone) delete lenRef.current[id];
+        setSelectedThreadId((cur) => (cur !== "" && gone.has(cur) ? "" : cur));
+      }
+      // 长度记忆整体作废：断线期丢过落盘事件，旧 total 已不可信。删掉让 getKnownLen 回落
+      // 到摘要 messageCount/本地实际长度，增量对不上只会退回一次全量，不会误判「已是最新」。
+      for (const id of Object.keys(lenRef.current)) delete lenRef.current[id];
+      // 驻留（有 messages）的本地条目：保留本地全量消息与草稿，只同步真值摘要字段，
+      // 当前在看的 Thread 不会因对账而丢内容，滚动位置与正在输入的草稿也不动。
+      const residents = prev.filter((t) => t.messages !== undefined && !gone.has(t.id));
+      setThreads((cur) => reconcileThreads(cur, fresh, gone));
+      // live 增量按真值清理：已非 running 的（断线期已收尾）增量属于上轮 turn，
+      // 留着会常驻走马灯/小树林；已删的一并摘掉。仍在 running 的保留（流续上就是同一段正文）。
+      setLiveMap((cur) => {
+        let changed = false;
+        const next = { ...cur };
+        for (const tid of Object.keys(cur)) {
+          const t = freshById.get(tid);
+          if (gone.has(tid) || (t && t.status !== "running")) {
+            delete next[tid];
+            changed = true;
+          }
+        }
+        return changed ? next : cur;
+      });
+      // 驻留 Thread 的历史可能缺断线期的后半段：真值已非 running（终态丢了）、条数对不上
+      //（中途丢过 tool_finished 落盘）或该 Branch 摘要本轮没核到，就补一次全量；
+      // 仍在 running 且条数相符的不动，不重置滚动、不碰正在看的正文。
+      for (const t of residents) {
+        const f = freshById.get(t.id);
+        const localLen = t.messages?.length ?? 0;
+        if (!f || f.status !== "running" || (typeof f.messageCount === "number" && f.messageCount !== localLen)) {
+          refreshOne(t.id);
+        }
+      }
+      // 底栏瞬时文案也可能停在 running…/tool: x：真值里（含未参与对账的本地条目）无人 running 就复位。
+      const anyRunning =
+        fresh.some((t) => t.status === "running") ||
+        prev.some((t) => t.status === "running" && !gone.has(t.id) && !freshById.has(t.id));
+      if (!anyRunning) setBackendText("connected（/api）");
+    };
+    // 一次重连只对账一次；对账在途时又重连只置位，收尾后补跑一轮，防连续抖动拉爆。
+    let resyncing = false;
+    let resyncQueued = false;
+    const onReconnect = () => {
+      if (resyncing) {
+        resyncQueued = true;
+        return;
+      }
+      resyncing = true;
+      void resyncOnce().finally(() => {
+        resyncing = false;
+        if (cancelled || !resyncQueued) return;
+        resyncQueued = false;
+        onReconnect();
       });
     };
     const off = subscribeEvents(
@@ -536,13 +647,15 @@ export function useLiveFeed({
         refreshOne(ev.threadId);
       },
       (err) => log.warn("feed.sse_error", "SSE 连接出错或事件解析失败（浏览器将自动重连）", err),
+      onReconnect,
     );
     return () => {
+      cancelled = true;
       if (raf) cancelAnimationFrame(raf);
       for (const h of timers) clearTimeout(h);
       off();
     };
-  }, [online, setThreads, setSelectedThreadId, setBackendText, setBranches, setOpenBranchIds, onThreadGone]);
+  }, [online, setThreads, setSelectedThreadId, setBackendText, setBranches, setOpenBranchIds, loadedRef, onThreadGone]);
 
   return { liveMap, setLiveMap };
 }

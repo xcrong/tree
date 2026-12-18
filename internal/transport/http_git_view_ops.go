@@ -385,6 +385,7 @@ func (s *Server) gitWorktrees(w http.ResponseWriter, r *http.Request) {
 
 // validateWorktreePath 校验工作树路径（照 crossh validate_worktree_path）：
 // 必填、≤4096、不以 - 开头、无控制字符——路径进 git 参数，`--` 与选项样式的值必挡。
+// 只挡恶形不入参；是否在受管范围内由 resolveManagedWorktreePath 判。
 func validateWorktreePath(path string) (string, error) {
 	trimmed := strings.TrimSpace(path)
 	if trimmed == "" || len(trimmed) > 4096 || trimmed == "--" || strings.HasPrefix(trimmed, "-") ||
@@ -392,6 +393,54 @@ func validateWorktreePath(path string) (string, error) {
 		return "", fmt.Errorf("工作树路径无效")
 	}
 	return trimmed, nil
+}
+
+// resolveManagedWorktreePath 是工作树受管边界：add/remove 共用同一口径——
+// 工作树路径必须落在该 Thread 的 workspace 根之内，且不能位于 .git 目录下。
+// 相对路径按 workspace 根解释；绝对路径同样必须已在根内。路径可能尚不存在（add 是新建），
+// 所以沿目录向下找最深的存在祖先先 EvalSymlinks，再拼回剩余部分判断：
+// 不能经软链目录（workspace/link-out/wt）逃出工作区。workspace 本身先归一到真实路径
+// （macOS /var 到 /private/var），与 worktreePathsEqual 的比法同源。
+func resolveManagedWorktreePath(workspace, path string) (string, error) {
+	base, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		base = filepath.Clean(workspace)
+	}
+	candidate := path
+	if !filepath.IsAbs(candidate) {
+		candidate = filepath.Join(base, candidate)
+	}
+	candidate = filepath.Clean(candidate)
+	real := candidate
+	probe := candidate
+	for {
+		if resolved, rerr := filepath.EvalSymlinks(probe); rerr == nil {
+			if probe == candidate {
+				real = resolved
+			} else if rest, rerr := filepath.Rel(probe, candidate); rerr == nil {
+				real = filepath.Join(resolved, rest)
+			}
+			break
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			break
+		}
+		probe = parent
+	}
+	rel, err := filepath.Rel(base, real)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("工作树路径超出当前工作区范围：只允许工作区 %s 内的路径（且不能位于 .git 目录下）", base)
+	}
+	if rel == "." {
+		return "", fmt.Errorf("工作树路径不能是工作区根目录本身：只允许工作区 %s 内的子目录", base)
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		if strings.EqualFold(seg, ".git") {
+			return "", fmt.Errorf("工作树路径不能位于 .git 目录下：只允许工作区 %s 内的普通目录", base)
+		}
+	}
+	return real, nil
 }
 
 // worktreePathsEqual 比两个工作树路径：macOS 上 /var 是到 /private/var 的符号链接，
@@ -465,8 +514,17 @@ func (s *Server) gitWorktree(w http.ResponseWriter, r *http.Request) {
 	s.gitViewWrite(w, r, func(ctx context.Context, dir string) error {
 		switch action {
 		case "add":
-			return addWorktree(ctx, dir, req.Path, req.Branch)
+			// 新建与删除同一受管口径：只能在工作区根内（且不在 .git 下）建工作树，
+			// 不能凭参数在工作区外任意可写目录落盘。
+			managed, err := resolveManagedWorktreePath(dir, req.Path)
+			if err != nil {
+				return err
+			}
+			return addWorktree(ctx, dir, managed, req.Branch)
 		case "remove":
+			if _, err := resolveManagedWorktreePath(dir, req.Path); err != nil {
+				return err
+			}
 			return removeWorktree(ctx, dir, req.Path, req.Force)
 		case "prune":
 			_, err := runGitWrite(ctx, dir, "worktree", "prune")
@@ -507,8 +565,8 @@ func addWorktree(ctx context.Context, dir, path, branch string) error {
 	return gitWriteFail(err, "新建工作树失败")
 }
 
-// removeWorktree 删除工作树：主工作树与列表外的路径一律拒（防越界删任意目录），
-// 脏工作树要 force 二次确认（照 crossh remove_worktree）。
+// removeWorktree 删除工作树：主工作树、列表外路径、工作区外路径一律拒（防越界删任意目录），
+// 脏工作树要 force 二次确认（照 crossh remove_worktree）。调用方已先过 resolveManagedWorktreePath。
 func removeWorktree(ctx context.Context, dir, path string, force bool) error {
 	out, err := runGitView(ctx, dir, "worktree", "list", "--porcelain")
 	if err != nil {

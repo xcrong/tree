@@ -164,7 +164,10 @@ func runGitCmd(ctx context.Context, dir string, opts gitRunOptions, args ...stri
 	if opts.combined {
 		// GIT_TERMINAL_PROMPT=0 阻止 https 凭证交互导致死等到超时；GIT_LITERAL_PATHSPECS=1
 		// 让路径参数一律按字面处理，挡住 ':'/'*' 等 pathspec magic。stdin 不接（默认 /dev/null 语义）。
+		// stderr 另收一份（失败时再与 stdout 合并）：写操作的真原因（push 被拒/分叉/缺 user.name）
+		// 都在 stderr，只收 stdout 会退化成「exit status 1」。combined 只作失败原因，不参与 stdout 解析。
 		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_LITERAL_PATHSPECS=1")
+		cmd.Stderr = &errBuf
 	} else {
 		// 只读口：GIT_OPTIONAL_LOCKS=0 不拿 index 锁（status 不回写索引），读写并发时
 		// 不互相顶掉 index.lock（与 crossh 只读口同口径）。
@@ -191,7 +194,8 @@ func runGitCmd(ctx context.Context, dir string, opts gitRunOptions, args ...stri
 	}
 	if err != nil {
 		if opts.combined {
-			msg := tailGitOutput(text)
+			// stdout 为空时原因通常全在 stderr（如 git pull 无 upstream）：两份合起来取末 800 字。
+			msg := tailGitOutput(text + "\n" + errBuf.String())
 			if msg == "" {
 				msg = err.Error()
 			}
@@ -601,6 +605,16 @@ func tailGitOutput(s string) string {
 	return strings.TrimSpace(string(r))
 }
 
+// gitWriteContext 让已开始的 git 写操作脱离浏览器连接的生命周期：写操作一旦进 git
+// （pull/push/apply/commit/worktree…），用户刷新或关标签页只该中断只读请求，不能把写操作
+// 半途杀掉——exec.CommandContext 的默认取消是 SIGKILL，残留 .git/index.lock 或半写索引会
+// 让后续所有 GUI git 操作持续失败。与 engine 侧 startTurnLocked 用 context.WithoutCancel
+// 保护已开始的写操作同口径；超时仍由 runGitCmd / runGitWriteInput 自己的 gitWriteTimeout 兜底。
+// 只读口（status/diff/log…）不经过这里，保持跟随请求取消。
+func gitWriteContext(ctx context.Context) context.Context {
+	return context.WithoutCancel(ctx)
+}
+
 // runGitWrite 是 git 写调用：与只读 runGit 分开，写操作永不经只读口。
 // git -C <dir> + 60s 超时（网络操作），合并 stderr 便于带回原因。
 func runGitWrite(ctx context.Context, dir string, args ...string) (string, error) {
@@ -653,12 +667,15 @@ func (s *Server) gitWriteAction(w http.ResponseWriter, r *http.Request, kind str
 		return
 	}
 	defer releaseGitWrite(dir)
-	if _, err := runGitWrite(r.Context(), dir, args...); err != nil {
+	// 拿到写槽即表示写操作开始：之后与请求上下文解耦（见 gitWriteContext），
+	// 写后状态刷新也走同一 ctx（否则缓存会被已取消的请求写成 IsGit=false）。
+	writeCtx := gitWriteContext(r.Context())
+	if _, err := runGitWrite(writeCtx, dir, args...); err != nil {
 		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("%s：%s", failVerb, err.Error()))
 		return
 	}
 	clearGitCache(dir)
-	fresh := collectGitStatus(r.Context(), dir)
+	fresh := collectGitStatus(writeCtx, dir)
 	setGitCache(dir, fresh)
 	writeJSON(w, http.StatusOK, gitActionDTO{OK: true, Message: okMsg, Git: &fresh})
 }

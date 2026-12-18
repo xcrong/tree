@@ -27,15 +27,16 @@ import (
 
 // Server 是 Web 后端：REST + SSE + 静态。零值不可用，请用 NewServer。
 type Server struct {
-	eng       ThreadStore
-	bus       *EventBus
-	staticDir string // ""=磁盘无 dist，非 API 走内嵌/提示页
-	embedFS   fs.FS  // nil=无内嵌（dev 默认）；release 经 SetEmbeddedFS 注入
-	handler   http.Handler
-	provs     ProviderStore      // nil=providers 接口未启用（main 必须 SetProviders）
-	upd       Updater            // nil=在线更新未启用（main 组装时 SetUpdater）
-	mcpStore  MCPStore           // nil=MCP 未启用（main 组装时 SetMCP；未启用时列表返回空不 404）
-	term      *terminalInstances // 常驻终端管理器（unix 实现；非 unix 为 nil）
+	eng          ThreadStore
+	bus          *EventBus
+	staticDir    string // ""=磁盘无 dist，非 API 走内嵌/提示页
+	embedFS      fs.FS  // nil=无内嵌（dev 默认）；release 经 SetEmbeddedFS 注入
+	handler      http.Handler
+	provs        ProviderStore       // nil=providers 接口未启用（main 必须 SetProviders）
+	upd          Updater             // nil=在线更新未启用（main 组装时 SetUpdater）
+	mcpStore     MCPStore            // nil=MCP 未启用（main 组装时 SetMCP；未启用时列表返回空不 404）
+	term         *terminalInstances  // 常驻终端管理器（unix 实现；非 unix 为 nil）
+	trustedHosts map[string]struct{} // 显式信任的 Host 名（小写，--trusted-host；见 http_origin_guard.go）
 }
 
 // ProviderStore 是 provider 列表/切换/CRUD/模型/默认绑定能力：main 侧实现
@@ -90,7 +91,8 @@ func NewServer(eng ThreadStore, bus *EventBus, staticDir string) *Server {
 	}
 	s := &Server{eng: eng, bus: bus, staticDir: staticDir}
 	s.initTerminal()
-	s.handler = s.routes()
+	// 来源圃栏包在最外层：本地服务无鉴权，跨站网页/rebinding 域名不得碰到任何路由。
+	s.handler = s.guardOrigin(s.routes())
 	return s
 }
 

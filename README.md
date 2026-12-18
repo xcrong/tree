@@ -126,8 +126,10 @@ Common flags for `web` / `tray` / root:
 
 | Flag | Default | Description |
 |---|---|---|
-| `--addr` | `127.0.0.1:3417` | Listen address (`host:port` or `:port`) |
+| `--addr` | `127.0.0.1:3417` | Listen address (`host:port`); non-loopback values (`:port`, `0.0.0.0`) are refused unless `--allow-remote` is set |
 | `--port` | `0` | Override the port portion of `--addr` (`0` = use `--addr`'s port) |
+| `--allow-remote` | `false` | Allow a non-loopback listen address. The service has no authentication: anyone who can reach it can read/write workspace files and run commands |
+| `--trusted-host` | none | Extra Host names treated as this service's own (reverse proxy / custom domain). By default only IP literals and `localhost` are accepted for browser requests |
 | `--static` | auto | Static frontend directory (falls back to embedded dist, then a hint page) |
 | `--open` | `false` | Open the browser once the server is ready (`web` / root only) |
 

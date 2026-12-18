@@ -4,7 +4,6 @@
 package events
 
 import (
-	"log/slog"
 	"sync"
 	"time"
 
@@ -82,21 +81,46 @@ type QuoteAnchorInput struct {
 	Suffix string `json:"suffix,omitempty"`
 }
 
+// subscriberBuffer 是每个订阅者消费通道的容量（SSE handler 一次读一条写一条）。
+const subscriberBuffer = 1024
+
 // EventBus 是内存扇出，供 SSE 给所有 UI 订阅。
 type EventBus struct {
 	mu   sync.RWMutex
-	subs map[chan Event]struct{}
+	subs map[chan Event]*subscriber
+}
+
+// subscriber 是一个订阅者的投递状态：消费通道 out + 终端事件积压槽位 + 补送 goroutine 状态。
+//
+// 为什么 Publish 不能对满缓冲订阅者同步等：发布方是 runLoop，completed/failed/interrupted
+// 之后紧接 wakeParent，一个休眠标签页的 SSE 连接就能把整条父唤醒链拖慢 5s；等超了还丢事件，
+// 前端失去 completed 的全量兜底而卡在 running。所以 Publish 对每个订阅者只做非阻塞投递：
+//   - out 有空位：直接入队；
+//   - out 满：非终端事件直接丢（由 completed 全量兜底）；终端事件进覆盖式槽位，
+//     由补送 goroutine 在消费端腾出空间后送出，按 ThreadID 覆盖，只留每个 Thread 的最新终态。
+//
+// 取舍：溢出后补送的终端事件可能晚于之后直接入队的事件到达（跨 Thread 顺序不再严格），
+// 但终端事件表达的是"该 Thread 的最终状态"，晚到只让前端多做一次 refresh，不会丢状态；
+// 常态零 goroutine，只有真正出现满缓冲终端事件时才起补送 goroutine，Unsubscribe 会等它退出。
+type subscriber struct {
+	out chan Event
+
+	mu      sync.Mutex
+	pending []Event       // 终端事件积压槽位，按 ThreadID 覆盖（见 pushTerminalLocked）
+	stopped bool          // Unsubscribe 已退订，禁止再向 out 发送
+	running bool          // 补送 goroutine 在跑
+	stop    chan struct{} // Unsubscribe 关闭，叫停补送
+	done    chan struct{} // 补送 goroutine 退出时关闭（每次启动新建）
 }
 
 // NewEventBus 新建总线。
 func NewEventBus() *EventBus {
-	return &EventBus{subs: map[chan Event]struct{}{}}
+	return &EventBus{subs: map[chan Event]*subscriber{}}
 }
 
-// Publish 广播，终端事件（completed/failed/interrupted）永不丢：
-// 先 RLock 拷贝订阅表即释放，发送全在锁外；终端事件锁外重试最多 5s，
-// 仍满则丢弃并计数日志；TaskUpdated 等增量允许直接丢弃，
-// 丢失的增量由 ThreadCompleted 全量兜底。
+// Publish 广播，终端事件（completed/failed/interrupted）对活跃订阅者永不丢，且发布方不等慢订阅者：
+// 先 RLock 拷贝订阅表即释放，投递全在锁外；out 满时非终端事件直接丢弃（丢失的增量由
+// ThreadCompleted 全量兜底），终端事件进订阅者的覆盖式槽位由补送 goroutine 补送。
 func (b *EventBus) Publish(e Event) {
 	if e.At.IsZero() {
 		e.At = time.Now()
@@ -105,56 +129,121 @@ func (b *EventBus) Publish(e Event) {
 		e.Type == EventThreadFailed ||
 		e.Type == EventThreadInterrupted
 	b.mu.RLock()
-	subs := make([]chan Event, 0, len(b.subs))
-	for ch := range b.subs {
-		subs = append(subs, ch)
+	subs := make([]*subscriber, 0, len(b.subs))
+	for _, s := range b.subs {
+		subs = append(subs, s)
 	}
 	b.mu.RUnlock()
-	dropped := 0
-	for _, ch := range subs {
-		select {
-		case ch <- e:
-		default:
-			if !terminal {
-				continue
-			}
-			timer := time.NewTimer(5 * time.Second)
-			select {
-			case ch <- e:
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-			case <-timer.C:
-				dropped++
-			}
+	for _, s := range subs {
+		s.enqueue(e, terminal)
+	}
+}
+
+// enqueue 非阻塞投递一条事件：调用方（Publish）只拿订阅者自己的短锁，绝不等消费端。
+func (s *subscriber) enqueue(e Event, terminal bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return
+	}
+	// 非阻塞 send 放在锁内做：Unsubscribe 在同一把锁上置 stopped，
+	// 保证 Unsubscribe 返回后不会再有事件落进 out（通道不 close，故无 panic 风险）。
+	select {
+	case s.out <- e:
+		return
+	default:
+	}
+	if !terminal {
+		return
+	}
+	s.pushTerminalLocked(e)
+}
+
+// pushTerminalLocked 把终端事件放进覆盖式槽位（调用方持 s.mu）：
+// 同一 Thread 只留最新终态（后到的 completed/failed/interrupted 覆盖前一条），
+// 不同 Thread 各占一槽互不挤掉；槽位非空时补送 goroutine 必然在跑（见 deliver 退出条件）。
+func (s *subscriber) pushTerminalLocked(e Event) {
+	for i := range s.pending {
+		if s.pending[i].ThreadID == e.ThreadID {
+			s.pending[i] = e
+			return
 		}
 	}
-	if dropped > 0 {
-		slog.Warn("事件总线丢弃终端事件", "type", string(e.Type), "thread", e.ThreadID, "task", e.TaskID, "dropped", dropped)
+	s.pending = append(s.pending, e)
+	if !s.running {
+		s.running = true
+		s.done = make(chan struct{})
+		go s.deliver(s.done)
+	}
+}
+
+// deliver 逐条把积压的终端事件送进 out：可能阻塞在满通道上，直到消费端腾出空间或被退订。
+// 先摘下再送（不是先看后摘）：送的过程中同 Thread 再来终端事件会另占槽位排在后面，
+// 最新终态一定是最后送达的那条；若先看后摘，送完再删除会把新终态当成已送而丢掉。
+func (s *subscriber) deliver(done chan struct{}) {
+	defer close(done)
+	for {
+		s.mu.Lock()
+		if s.stopped || len(s.pending) == 0 {
+			s.running = false
+			s.mu.Unlock()
+			return
+		}
+		ev := s.pending[0]
+		s.pending = s.pending[1:]
+		s.mu.Unlock()
+		select {
+		case s.out <- ev:
+		case <-s.stop:
+			return
+		}
+	}
+}
+
+// close 退订收尾：置 stopped、清积压、叫停补送并等它退出。
+func (s *subscriber) close() {
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return
+	}
+	s.stopped = true
+	s.pending = nil
+	close(s.stop)
+	done := s.done
+	s.mu.Unlock()
+	if done != nil {
+		<-done
 	}
 }
 
 // Subscribe 订阅，返回 buffered 通道；用 Unsubscribe 退订。
 func (b *EventBus) Subscribe() <-chan Event {
-	ch := make(chan Event, 1024)
+	s := &subscriber{
+		out:  make(chan Event, subscriberBuffer),
+		stop: make(chan struct{}),
+	}
 	b.mu.Lock()
-	b.subs[ch] = struct{}{}
+	b.subs[s.out] = s
 	b.mu.Unlock()
-	return ch
+	return s.out
 }
 
-// Unsubscribe 退订：只摘除不 close。
-// Publish 已在锁外并发发送，close 会导致 send on closed panic；
-// 摘除后订阅方停止接收即可，通道由 GC 回收。
+// Unsubscribe 退订：摘除并停掉该订阅者的补送，只允许调用方自己停止接收，通道不 close。
+// 通道不 close 是因为订阅方仍可能并发读，close 会 send on closed panic；
+// 阻塞发送的补送 goroutine 由 stop 叫停，close 等它退出后才返回——
+// 因此 Unsubscribe 返回后既不会再向该通道发送，也不留 goroutine。
 func (b *EventBus) Unsubscribe(ch <-chan Event) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	for c := range b.subs {
+	var s *subscriber
+	for c, cand := range b.subs {
 		if (<-chan Event)(c) == ch {
+			s = cand
 			delete(b.subs, c)
 		}
+	}
+	b.mu.Unlock()
+	if s != nil {
+		s.close()
 	}
 }

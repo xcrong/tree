@@ -676,11 +676,24 @@ export function searchWorkspaceFiles(
 }
 
 // SSE 订阅。返回取消函数。
+// onReconnect：仅「断线后浏览器自动重连成功」时回调，首连不回调（首屏数据启动链已拉过，
+// 混成一次会白多一轮全量）。后端 SSE 是内存 fanout，没有 id/Last-Event-ID，断线期间的事件
+// 直接丢，调用方只能借这个信号做一次全量对账。
 export function subscribeEvents(
   onEvent: (ev: StreamEvent) => void,
   onError?: (err: unknown) => void,
+  onReconnect?: () => void,
 ): () => void {
   const src = new EventSource("/api/events");
+  // EventSource 每次建连成功（含自动重连）都会再触发一次 onopen：用标志位把首连与重连分开。
+  let opened = false;
+  src.onopen = () => {
+    if (!opened) {
+      opened = true;
+      return;
+    }
+    onReconnect?.();
+  };
   src.onmessage = (msg) => {
     try {
       onEvent(JSON.parse(msg.data) as StreamEvent);

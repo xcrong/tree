@@ -586,7 +586,9 @@ func (s *Server) gitViewWrite(w http.ResponseWriter, r *http.Request, fn func(ct
 		return
 	}
 	defer releaseGitWrite(dir)
-	err = fn(r.Context(), dir)
+	// 写操作已开始：fn 拿到的 ctx 与请求取消解耦（见 gitWriteContext）；
+	// 上面的只读预检（gitIsRepo）仍用 r.Context，用户切走就该停。
+	err = fn(gitWriteContext(r.Context()), dir)
 	// 失败也可能已经动了索引（如 apply 部分成功），一律清缓存让下一次读重新采集。
 	clearGitCache(dir)
 	if err != nil {

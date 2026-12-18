@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 )
 
@@ -15,7 +14,7 @@ func terminalTrustCheck(r *http.Request) error {
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
 		return fmt.Errorf("拒绝跨站请求访问终端")
 	}
-	if origin := r.Header.Get("Origin"); origin != "" && !terminalOriginMatches(origin, r) {
+	if origin := r.Header.Get("Origin"); origin != "" && !originMatchesRequest(origin, r) {
 		return fmt.Errorf("终端仅允许同源访问")
 	}
 	// 反代时 RemoteAddr 是代理地址而非真实客户端：本机反代会把外网请求伪装成 loopback，
@@ -24,21 +23,6 @@ func terminalTrustCheck(r *http.Request) error {
 		return fmt.Errorf("终端仅允许本机访问")
 	}
 	return nil
-}
-
-func terminalOriginMatches(origin string, r *http.Request) bool {
-	u, err := url.Parse(origin)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return false
-	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	} else if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-		// 反代终止 TLS 后服务端看不到 TLS，靠它还原浏览器 Origin 的 scheme。
-		scheme = strings.ToLower(strings.TrimSpace(strings.Split(proto, ",")[0]))
-	}
-	return strings.EqualFold(u.Scheme, scheme) && strings.EqualFold(u.Host, r.Host)
 }
 
 func terminalRemoteAllowed(remoteAddr string) bool {
