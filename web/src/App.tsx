@@ -39,6 +39,8 @@ import { useAppStartup } from "./hooks/useAppStartup";
 import { useGitContextPolling } from "./hooks/useGitContextPolling";
 import { usePanelFocus } from "./hooks/usePanelFocus";
 import { useRightPanelMount, useWideScreen } from "./hooks/useRightPanelMount";
+import { useMirrorRef } from "./hooks/useMirrorRef";
+import { deriveModelSelection } from "./utils/modelSelection";
 import { EMPTY_LIVE_BUF } from "./hooks/liveBuf";
 import {
   armCenterCard,
@@ -124,20 +126,10 @@ export default function App() {
   // 选中补拉在飞集合：同一 id 已在飞时 effect 重跑不再双发（不同 id 可并行，seq 只管指示灯）。
   const inFlightRef = useRef<Set<string>>(new Set());
   // 最新快照镜像：异步回调里同步读，不靠闭包旧值（与 useLiveFeed 的 threadsRef 同口径）。
-  // ref 只在 commit 后同步（render 期写 ref 会被 react/refs 拦）；选中补拉 effect 在下面声明，
-  // 本同步跑在它之前，同轮 effect 读到的就是最新快照。
-  const threadsRef = useRef(threads);
-  const branchesRef = useRef(branches);
-  const selectedRef = useRef(selectedThreadId);
-  useEffect(() => {
-    threadsRef.current = threads;
-  }, [threads]);
-  useEffect(() => {
-    branchesRef.current = branches;
-  }, [branches]);
-  useEffect(() => {
-    selectedRef.current = selectedThreadId;
-  }, [selectedThreadId]);
+  // 选中补拉 effect 在下面声明，镜像同步先于它跑，同轮 effect 读到的就是最新快照。
+  const threadsRef = useMirrorRef(threads);
+  const branchesRef = useMirrorRef(branches);
+  const selectedRef = useMirrorRef(selectedThreadId);
   const touchRecent = useCallback((id: string) => {
     if (!id) return;
     recentRef.current = [id, ...recentRef.current.filter((x) => x !== id)].slice(0, 3);
@@ -380,28 +372,11 @@ export default function App() {
   const subSummary = useMemo(() => computeSubSummary(threads, selectedThreadId), [threads, selectedThreadId]);
 
   const isSubSelected = !!selected?.parentThreadId;
-  // 底栏选择直派生（无派生 effect、无乐观双写）：Thread 显式优先（无则回落运行时 current）；
-  // SubThread 工种值优先，否则父主模型（回落父级口径不变），再否则回落 current；思考强度取选中 DTO。
-  // backend 瞬时文案走独立 backendText 状态，与三字段不再混写。
-  const derivedSelection = useMemo(() => {
-    const effort = selected?.thinkingEffort ?? "";
-    const current = providers.find((p) => p.current) ?? providers[0];
-    const currentSel = current
-      ? { provider: current.id, model: current.model ?? "", thinkingEffort: effort }
-      : { provider: "", model: "", thinkingEffort: effort };
-    if (!selected) return currentSel;
-    if (selected.parentThreadId) {
-      const kd = defaults?.kinds?.[selected.kind ?? "worker"];
-      if (kd?.provider) return { provider: kd.provider, model: kd.model ?? "", thinkingEffort: effort };
-      const parent = threads.find((x) => x.id === selected.parentThreadId);
-      if (parent?.providerId) return { provider: parent.providerId, model: parent.model ?? "", thinkingEffort: effort };
-      return currentSel;
-    }
-    if (selected.providerId) {
-      return { provider: selected.providerId, model: selected.model ?? "", thinkingEffort: effort };
-    }
-    return currentSel;
-  }, [selected, providers, defaults, threads]);
+  // 底栏选择直派生（规则见 deriveModelSelection，无派生 effect、无乐观双写）。
+  const derivedSelection = useMemo(
+    () => deriveModelSelection(selected, providers, defaults, threads),
+    [selected, providers, defaults, threads],
+  );
   const status: StatusInfo = useMemo(
     () => ({ ...derivedSelection, backend: backendText }),
     [derivedSelection, backendText],

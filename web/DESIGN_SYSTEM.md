@@ -1,6 +1,6 @@
 # tree Web 设计系统（DESIGN_SYSTEM）
 
-> 范围：`web/src/styles/tokens.css` + `web/src/styles.css` + `web/src/styles/gitview.css` + 组件类名。
+> 范围：`web/src/styles/tokens.css` + `web/src/styles.css` + `web/src/styles/gitview.css` + `web/src/styles/mobile.css` + 组件类名。
 > 只描述现状，不新增样式；数值以 `tokens.css` 为准，类名以 `styles.css` 为准。
 
 ## 1. 设计语言（一句话）
@@ -186,7 +186,7 @@
 1. 三态切换：`document.documentElement.dataset.theme = light／dark`，跟随系统则**删属性**（`StatusBar.tsx` `applyTheme`）。
 2. 持久化：`localStorage` key 为 `tree.theme`（`THEME_KEY`），非法值回落 `system`；写失败只影响下次，不拦本次切换。
 3. 无值回落：无 `data-theme` 时 `tokens.css` 底部 `prefers-color-scheme: dark` 块接管，无需 JS 监听系统变化。
-4. 首屏防闪：`main.tsx` 在首帧渲染前同步调 `initTheme()`（读缓存即设 `dataset`），import 顺序固定 `tokens.css` → `styles.css` → `gitview.css`。
+4. 首屏防闪：`main.tsx` 在首帧渲染前同步调 `initTheme()`（读缓存即设 `dataset`），import 顺序固定 `tokens.css` → `styles.css` → `gitview.css` → `mobile.css`。
 5. 终端恒暗面：`.terminal` 只用 `--tree-term-*`，深浅两模式色值相同，截图断言时不做双份快照。
 6. AA 对照：正文 primary 两模式对比均 ＞10:1；`.btn-primary` 反白字取面板色（`.new-dialog-btn` 不在此列：badge 底＋primary 字，非反白），深色下面板为暗色、树蓝已提亮，对比约 6.5:1（见 `styles.css` 注释）；`--tree-text-dim`（浅 `#888`）对比仅约 3.5:1，只许用于辅助说明／占位，关键操作文案必须用 primary／secondary；`prefers-reduced-motion` 下全局关动效。
 
@@ -197,6 +197,7 @@
 import "./styles/tokens.css";
 import "./styles.css";
 import "./styles/gitview.css";
+import "./styles/mobile.css";
 ```
 
 ```css
@@ -212,10 +213,10 @@ import "./styles/gitview.css";
 
 ```bash
 # 校验（web/ 下执行，期望：前者只剩注释行、后者零命中）
-rg -n '#[0-9a-fA-F]{3,8}\b' src/styles.css src/styles/tokens.css src/styles/gitview.css
-rg -n 'var\(--(bg|panel|border|text|dim|accent|set-|s[1-5])\)' src/styles.css src/styles/gitview.css
+rg -n '#[0-9a-fA-F]{3,8}\b' src/styles.css src/styles/tokens.css src/styles/gitview.css src/styles/mobile.css
+rg -n 'var\(--(bg|panel|border|text|dim|accent|set-|s[1-5])\)' src/styles.css src/styles/gitview.css src/styles/mobile.css
 # 未定义变量差集：var(--…) 引用集合减 tokens.css 定义集合应为空（期望仅剩两个运行时内联定义）
-rg -oN 'var\(--[a-zA-Z0-9-]+' src/styles.css src/styles/gitview.css src --glob '*.{ts,tsx}' | sed 's/.*var(//' | sort -u > /tmp/tree-var-refs.txt
+rg -oN 'var\(--[a-zA-Z0-9-]+' src/styles.css src/styles/gitview.css src/styles/mobile.css src --glob '*.{ts,tsx}' | sed 's/.*var(//' | sort -u > /tmp/tree-var-refs.txt
 rg -oN '^\s*(--[a-zA-Z0-9-]+)\s*:' src/styles/tokens.css -r '$1' | sort -u > /tmp/tree-var-defs.txt
 comm -23 /tmp/tree-var-refs.txt /tmp/tree-var-defs.txt   # 期望仅 --tree-delay / --tree-sidebar-width
 ```
