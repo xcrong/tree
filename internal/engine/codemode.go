@@ -786,7 +786,9 @@ func (e *Engine) codDispatch(vm *sobek.Runtime, runCtx context.Context, threadID
 		res = e.execWithRepoLock(runCtx, threadID, name, argsJSON)
 	}
 	if res.IsErr {
-		_ = reject(codemodeJSError(vm, res.Output))
+		// 点名失败工具：一段片段里常见多次嵌套调用，只回输出（如 [exit 1]）
+		// 模型定位不到是哪一次调用炸的。
+		_ = reject(codemodeJSError(vm, fmt.Sprintf("tools.%s failed: %s", name, res.Output)))
 	} else {
 		col.addToolResult(res.Output)
 		// A resolve error here means the VM was interrupted mid-call;

@@ -138,7 +138,8 @@ func TestExecArrayContinuesAfterFailure(t *testing.T) {
 	}
 }
 
-// TestExecSingleNonZeroExit 锁定单条非零退出尾注：带 [exit N]，空输出时恰为尾注。
+// TestExecSingleNonZeroExit 锁定单条非零退出尾注：带 [exit N] + 命令回显（单条 cmd 没有
+// `$ cmd` 前缀，只回一个 [exit 1] 时模型看不出是哪条命令，也分不清无匹配与崩溃）。
 func TestExecSingleNonZeroExit(t *testing.T) {
 	skipNoSh(t)
 	th := testThread(t, domain.KindWorker)
@@ -146,15 +147,15 @@ func TestExecSingleNonZeroExit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("非零退出应回 toolresult: %v", err)
 	}
-	if !r.IsErr || !strings.Contains(r.Output, "oops") || !strings.Contains(r.Output, "[exit 3]") {
+	if !r.IsErr || !strings.Contains(r.Output, "oops") || !strings.Contains(r.Output, "[exit 3]") || !strings.Contains(r.Output, "$ echo oops; exit 3") {
 		t.Fatalf("单条非零尾注不对: isErr=%v %q", r.IsErr, r.Output)
 	}
 	r, err = Execute(context.Background(), th, "exec", `{"cmd":"exit 7","timeout":5}`)
 	if err != nil {
 		t.Fatalf("非零退出应回 toolresult: %v", err)
 	}
-	if !r.IsErr || r.Output != "[exit 7]" {
-		t.Fatalf("空输出非零 Output 应恰为 [exit 7]: isErr=%v %q", r.IsErr, r.Output)
+	if !r.IsErr || r.Output != "[exit 7] $ exit 7" {
+		t.Fatalf("空输出非零 Output 应恰为 [exit 7] + 命令回显: isErr=%v %q", r.IsErr, r.Output)
 	}
 }
 

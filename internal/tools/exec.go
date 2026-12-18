@@ -160,7 +160,11 @@ func dispatch(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, 
 		if err != nil {
 			return Result{IsErr: true}, err
 		}
-		return runGrepFor(ws, cwdFn, pattern, p, limit)
+		context, err := intArg(args, "context", 0)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		return runGrepFor(ws, cwdFn, pattern, p, limit, context)
 	}
 	// Unknown tools are treated as writes (conservative deny): unregistered means a potential
 	// write op, not allowlisted; must be explicitly registered before use.
@@ -697,13 +701,15 @@ const listMaxEntries = 500
 const (
 	grepDefaultLimit = 50
 	grepMaxLimit     = 200
+	// grepMaxContext 是 context（命中前后各展示几行）的上限钳制。
+	grepMaxContext   = 50
 	grepMaxLineChars = 500
 )
 
 // errGrepTruncated 是 WalkDir 提前停走的哨兵（已凑够 limit 条）。
 var errGrepTruncated = errors.New("grep truncated")
 
-func runGrepFor(ws []domain.Workspace, cwdFn func() (string, error), pattern, p string, limit int) (Result, error) {
+func runGrepFor(ws []domain.Workspace, cwdFn func() (string, error), pattern, p string, limit, context int) (Result, error) {
 	if strings.TrimSpace(pattern) == "" {
 		return Result{IsErr: true}, fmt.Errorf("pattern is empty")
 	}
@@ -716,6 +722,9 @@ func runGrepFor(ws []domain.Workspace, cwdFn func() (string, error), pattern, p 
 	}
 	if limit > grepMaxLimit {
 		limit = grepMaxLimit
+	}
+	if context > grepMaxContext {
+		context = grepMaxContext
 	}
 	base, err := resolveFor(ws, cwdFn, p)
 	if err != nil {
@@ -734,7 +743,7 @@ func runGrepFor(ws []domain.Workspace, cwdFn func() (string, error), pattern, p 
 	truncated := false
 	lineClipped := false
 	if !fi.IsDir() {
-		grepOneFile(re, base, &out, limit, &truncated, &lineClipped)
+		grepOneFile(re, base, &out, limit, context, &truncated, &lineClipped)
 	} else {
 		err = filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -749,7 +758,7 @@ func runGrepFor(ws []domain.Workspace, cwdFn func() (string, error), pattern, p 
 			if !d.Type().IsRegular() && d.Type()&fs.ModeSymlink == 0 {
 				return nil
 			}
-			grepOneFile(re, path, &out, limit, &truncated, &lineClipped)
+			grepOneFile(re, path, &out, limit, context, &truncated, &lineClipped)
 			if truncated {
 				return errGrepTruncated
 			}
@@ -770,9 +779,10 @@ func runGrepFor(ws []domain.Workspace, cwdFn func() (string, error), pattern, p 
 }
 
 // grepOneFile 扫单个文件：按行匹配 re，命中记 `abs:行:文本`；含 NUL 整文件丢弃；
-// 超 limit 置 truncated 并截到 limit；超长命中行按 grepMaxLineChars 截断并置 lineClipped。
+// context>0 时每个命中前后各带 context 行（相邻命中的重叠上下文不重复，同一行只产一次）；
+// 产出行数（含上下文行）超 limit 置 truncated 并截到 limit；超长行按 grepMaxLineChars 截断并置 lineClipped。
 // 用 Reader 逐行读而非 Scanner，避免超长行触发 token 上限后静默放弃整个文件。
-func grepOneFile(re *regexp.Regexp, abs string, out *[]string, limit int, truncated, lineClipped *bool) {
+func grepOneFile(re *regexp.Regexp, abs string, out *[]string, limit, context int, truncated, lineClipped *bool) {
 	f, err := os.Open(abs)
 	if err != nil {
 		return
@@ -781,7 +791,35 @@ func grepOneFile(re *regexp.Regexp, abs string, out *[]string, limit int, trunca
 	br := bufio.NewReaderSize(f, 64*1024)
 	var local []string
 	lineNum := 0
-	for {
+	emitted := 0 // 已产出到的行号：before 窗口与 after 行重叠时靠它去重
+	afterLeft := 0
+	type ctxLine struct {
+		num  int
+		text string
+	}
+	before := make([]ctxLine, 0, context)
+	// push 产出一行（超长截断）；超 limit 置 truncated 并回 false 叫停。
+	push := func(num int, text string) bool {
+		shown := text
+		if r := []rune(shown); len(r) > grepMaxLineChars {
+			shown = string(r[:grepMaxLineChars]) + " ... [truncated]"
+			*lineClipped = true
+		}
+		local = append(local, fmt.Sprintf("%s:%d:%s", abs, num, shown))
+		emitted = num
+		if len(*out)+len(local) > limit {
+			*truncated = true
+			if keep := limit - len(*out); keep > 0 {
+				local = local[:keep]
+			} else {
+				local = nil
+			}
+			return false
+		}
+		return true
+	}
+	stop := false
+	for !stop {
 		raw, rerr := br.ReadString('\n')
 		if len(raw) > 0 {
 			lineNum++
@@ -790,21 +828,33 @@ func grepOneFile(re *regexp.Regexp, abs string, out *[]string, limit int, trunca
 			if strings.Contains(line, "\x00") {
 				return
 			}
-			if re.MatchString(line) {
-				shown := line
-				if r := []rune(line); len(r) > grepMaxLineChars {
-					shown = string(r[:grepMaxLineChars]) + " ... [truncated]"
-					*lineClipped = true
-				}
-				local = append(local, fmt.Sprintf("%s:%d:%s", abs, lineNum, shown))
-				if len(*out)+len(local) > limit {
-					*truncated = true
-					if keep := limit - len(*out); keep > 0 {
-						local = local[:keep]
-					} else {
-						local = nil
+			matched := re.MatchString(line)
+			switch {
+			case matched:
+				// 先补命中前的空白上下文行，再产出命中行；产过的行由 emitted 跳过。
+				for _, b := range before {
+					if b.num > emitted && !push(b.num, b.text) {
+						stop = true
+						break
 					}
-					break
+				}
+				if !stop {
+					afterLeft = context
+					stop = !push(lineNum, line)
+				}
+			case afterLeft > 0:
+				afterLeft--
+				stop = !push(lineNum, line)
+			}
+			// 命中后窗口清空、其余行进滑动窗口：下一个命中能看到紧邻的 context 行。
+			if context > 0 {
+				if matched {
+					before = before[:0]
+				} else {
+					if len(before) == context {
+						before = before[1:]
+					}
+					before = append(before, ctxLine{num: lineNum, text: line})
 				}
 			}
 		}

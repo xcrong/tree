@@ -69,7 +69,9 @@ func runExecFor(ctx context.Context, ws []domain.Workspace, cwdFn func() (string
 		if hasOutput && !w.endsWithNewline() {
 			_, _ = w.WriteString("\n")
 		}
-		_, _ = w.WriteString(tail)
+		// 单条 cmd 没有数组形式的 `$ cmd` 回显，失败尾注自己带命令：只回一个 [exit 1]
+		// 时模型看不出是哪条命令，也无法区分「rg/grep 无匹配」与真崩溃。
+		_, _ = w.WriteString(tail + " " + execCmdNote(cmd))
 	}
 	out := w.finish()
 	return Result{Output: out, IsErr: isErr, Spilled: w.spilled()}, nil
@@ -242,6 +244,9 @@ const execMaxTimeout = 300 * time.Second
 // execMaxCmds 是 cmd 数组最多元素数，防一次派几十条把写锁占满。
 const execMaxCmds = 32
 
+// execCmdNoteMax 是失败尾注里命令回显的最大字符数（多行/超长命令只留开头）。
+const execCmdNoteMax = 200
+
 // defaultExecTimeout 取缺省单条超时：环境变量合法则用（钳上限），否则 60s。
 func defaultExecTimeout() time.Duration {
 	if s := strings.TrimSpace(os.Getenv("TREE_EXEC_TIMEOUT")); s != "" {
@@ -312,6 +317,16 @@ func execAbortTail(timedOut bool, budget, elapsed time.Duration, hasOutput bool,
 	}
 	sb.WriteString("]")
 	return sb.String()
+}
+
+// execCmdNote 把命令压成失败尾注可带的单行回显（与数组形式的 `$ cmd` 同形）：
+// 空白折叠成单空格、超长截断，多行命令也不撑破尾注行。
+func execCmdNote(cmd string) string {
+	s := strings.Join(strings.Fields(cmd), " ")
+	if r := []rune(s); len(r) > execCmdNoteMax {
+		s = string(r[:execCmdNoteMax]) + "..."
+	}
+	return "$ " + s
 }
 
 // execExitTail 拼失败退出尾注：ExitError 非零/信号与其它错误共用。

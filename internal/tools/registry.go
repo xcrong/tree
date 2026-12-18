@@ -132,7 +132,7 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "grep",
-		Description: "Search file contents by regex (read-only), returning path:line:text, skipping .git/node_modules/binaries. Default 50 matches (max 200); match lines longer than 500 chars are clipped with a notice. Locate with grep first, then inspect with read; defaults to the Workspace root, relative paths anchor to the Workspace root",
+		Description: "Search file contents by regex (read-only), returning path:line:text, skipping .git/node_modules/binaries. Default 50 matching lines (max 200); context=N also shows N lines before and after each match (max 50) and those lines count toward the limit; lines longer than 500 chars are clipped with a notice. Locate with grep first, then inspect with read; defaults to the Workspace root, relative paths anchor to the Workspace root",
 		ReadOnly:    true,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -140,7 +140,8 @@ func NewRegistry() *Registry {
 			"properties": map[string]any{
 				"pattern": map[string]any{"type": "string", "description": "Regular expression"},
 				"path":    map[string]any{"type": "string", "description": "File or directory to search from, defaults to the Workspace root"},
-				"limit":   map[string]any{"type": "integer", "description": "Max matches to return, default 50, max 200", "default": 50},
+				"limit":   map[string]any{"type": "integer", "description": "Max matching lines to return, default 50, max 200", "default": 50},
+				"context": map[string]any{"type": "integer", "description": "Lines of context to show before and after each match (like rg -C), default 0, max 50; context lines count toward limit", "default": 0},
 			},
 			"required": []string{"pattern"},
 		},

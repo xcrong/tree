@@ -118,7 +118,7 @@ const numField = (a: Record<string, unknown>, k: string) => {
 };
 const rawPreviewOf = (args: string) => collapseWs(args || "").slice(0, 80);
 
-// 头部摘要：主键直显，在场次要字段缀在后面（read 的 offset/limit、grep 的 path/limit、exec 的 cwd）。
+// 头部摘要：主键直显，在场次要字段缀在后面（read 的 offset/limit、grep 的 path/limit/context、exec 的 cwd）。
 export function toolHeaderPreview(it: ToolItem): string {
   const a = parseToolArgs(it.args);
   if (!a) {
@@ -160,6 +160,8 @@ export function toolHeaderPreview(it: ToolItem): string {
       if (p) parts.push(`in ${p}`);
       const lim = numField(a, "limit");
       if (lim) parts.push(`limit=${lim}`);
+      const ctx = numField(a, "context");
+      if (ctx) parts.push(`context=${ctx}`);
       return parts.filter(Boolean).join(" ");
     }
     case "exec": {
