@@ -234,6 +234,33 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	// stopReason 是 message_delta 里 delta.stop_reason（end_turn/max_tokens/tool_use/stop_sequence 等），
 	// 只记日志不改行为。
 	var stopReason string
+	// token 口径：官方 Anthropic 把 input/cache 计数放在 message_start.message.usage，
+	// message_delta.usage 是累计整轮值但常只带 output_tokens。两者合并才是真值：
+	// delta 里出现且非 null 的字段覆盖 start，缺失字段保留 start（缺 start 时退化为原行为）。
+	var startUsage map[string]any
+	mergedUsage := func(delta map[string]any) Usage {
+		num := func(key string) int {
+			if delta != nil {
+				if v, ok := delta[key]; ok && v != nil {
+					return int(toFloat(v))
+				}
+			}
+			if startUsage != nil {
+				if v, ok := startUsage[key]; ok && v != nil {
+					return int(toFloat(v))
+				}
+			}
+			return 0
+		}
+		return Usage{
+			// Anthropic 与 OpenAI 口径相反：input_tokens 只是未命中尾巴，Hit 在
+			// cache_read_input_tokens 另计，creation 同属输入总数，一并归一成 OpenAI 式。
+			InputTokens:  num("input_tokens") + num("cache_read_input_tokens") + num("cache_creation_input_tokens"),
+			OutputTokens: num("output_tokens"),
+			CachedTokens: num("cache_read_input_tokens"),
+		}
+	}
+	usageEmitted := false
 	usage, err := p.postAndScan(ctx, streamCtx, "anthropic", p.endpoint(), model, start, headers, body, sink, func(se sseEvent, emit func(StreamEvent)) {
 		data := strings.TrimSpace(se.Data)
 		if data == "" {
@@ -246,11 +273,9 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			return
 		}
 		evType := se.Name
-		if t, ok := raw["type"].(string); ok && (evType == "" || evType == "message" || evType == "content_block") {
-			// SSE frame 的 event 名即类型；data 内 type 兜底
-			if evType == "" {
-				evType = t
-			}
+		if t, ok := raw["type"].(string); ok && evType == "" {
+			// SSE frame 的 event 名即类型；缺 event 行时用 data 内 type 兜底
+			evType = t
 		}
 		switch evType {
 		case "content_block_start":
@@ -308,6 +333,12 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			}
 		case "content_block_stop":
 			emitReasoningDone(accs[int(toFloat(raw["index"]))])
+		case "message_start":
+			if msg, ok := raw["message"].(map[string]any); ok {
+				if u, ok := msg["usage"].(map[string]any); ok {
+					startUsage = u
+				}
+			}
 		case "message_delta":
 			if delta, ok := raw["delta"].(map[string]any); ok {
 				if sr, ok := delta["stop_reason"].(string); ok && sr != "" {
@@ -315,15 +346,8 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 				}
 			}
 			if u, ok := raw["usage"].(map[string]any); ok {
-				// Anthropic 与 OpenAI 口径相反：input_tokens 只是未命中尾巴，
-				// Hit 在 cache_read_input_tokens 外另计，总数需自加归一成 OpenAI 式。
-				// creation 同属输入总数，一并计入（费率另算，展示 fresh 里含写入）。
-				totalIn := int(toFloat(u["input_tokens"])) + int(toFloat(u["cache_read_input_tokens"])) + int(toFloat(u["cache_creation_input_tokens"]))
-				emit(StreamEvent{Type: "usage", Usage: Usage{
-					InputTokens:  totalIn,
-					OutputTokens: int(toFloat(u["output_tokens"])),
-					CachedTokens: cachedFromDetails(u),
-				}})
+				usageEmitted = true
+				emit(StreamEvent{Type: "usage", Usage: mergedUsage(u)})
 			}
 		}
 	})
@@ -353,6 +377,14 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	// 网关未发 content_block_stop 时收尾兜底；正常流已在 stop 处即时发过，doneEmitted 防重。
 	for _, idx := range order {
 		emitReasoningDone(accs[idx])
+	}
+	// 网关整条流只在 message_start 给过 usage（message_delta 无 usage）时收尾补一发，
+	// 否则输入 token 会记为 0，容量树与阈值压缩（只认 usage 真值）跟着失效。
+	if !usageEmitted && startUsage != nil {
+		usage = mergedUsage(nil)
+		if sink != nil {
+			sink(StreamEvent{Type: "usage", Usage: usage})
+		}
 	}
 	// 长度截断直通 runLoop：stop_reason=max_tokens 即输出被砍半，续跑才有完整回复。
 	msg.Truncated = stopReason == "max_tokens"

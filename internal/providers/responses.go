@@ -337,6 +337,25 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 					applyReasonItem(item)
 					id, _ := item["id"].(string)
 					finishReasoning(reasonAcc(id))
+				} else if kind == "function_call" {
+					// 只发 added/done、不发 arguments 增量的网关：done 里的完整 arguments 兜底
+					// （增量已拼到就不覆盖，防双拼）。
+					itemID, _ := item["id"].(string)
+					acc := accByItem[itemID]
+					if acc == nil {
+						acc = &responsesFuncAcc{itemID: itemID}
+						accByItem[itemID] = acc
+						order = append(order, acc)
+					}
+					if callID, _ := item["call_id"].(string); callID != "" && acc.callID == "" {
+						acc.callID = callID
+					}
+					if name, _ := item["name"].(string); name != "" && acc.name == "" {
+						acc.name = name
+					}
+					if args, _ := item["arguments"].(string); args != "" && acc.args.Len() == 0 {
+						acc.args.WriteString(args)
+					}
 				}
 			}
 		case "response.completed", "response.incomplete", "response.failed":

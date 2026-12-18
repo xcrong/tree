@@ -255,7 +255,8 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 				cached = ch.Usage.PromptTokensDetails.CachedTokens
 			}
 			emit(StreamEvent{Type: "usage", Usage: Usage{InputTokens: ch.Usage.PromptTokens, OutputTokens: ch.Usage.CompletionTokens, CachedTokens: cached}})
-			return
+			// 不 return：网关常把 usage 塞进带最后一段 delta/finish_reason 的同一 chunk，
+			// 早退会丢内容/丢 finish_reason（length 截断就不再续跑）。
 		}
 		for _, c := range ch.Choices {
 			if c.FinishReason != nil && *c.FinishReason != "" {

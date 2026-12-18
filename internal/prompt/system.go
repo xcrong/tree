@@ -59,7 +59,7 @@ func DispatchRules() string {
 func Rules() string {
 	return "<rules>\n" +
 		"- Read before editing: locate with grep, inspect with read; small edits use edit (unique match), new files use write; use exec only when a command must run.\n" +
-		"- Paths are anchored at CWD; missing path defaults to Workspaces[0], cross-repo must be explicit; Workspace escape is the only hard block.\n" +
+		"- Paths are anchored at CWD; a missing path defaults to Workspaces[0], cross-repo must be explicit. Tools are NOT confined to the workspace: they run with the user's OS permissions, so any path outside it (including absolute paths, .. and symlinks) is really read or written; keep inside unless the task explicitly needs otherwise, and say so when you write outside.\n" +
 		"- Do not write tests unless there is a bug; on a bug, first lock it with a minimal repro, then fix; default to targeted verification, never full suite by default.\n" +
 		"- Comments explain why only, never restate what; code is the only truth.\n" +
 		"- Unknown changes in the repo may come from another parallel Agent; do not overwrite/rollback, verify with tools when needed.\n" +

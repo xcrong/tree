@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
@@ -325,19 +326,29 @@ const (
 	streamHeaderTimeout = 60 * time.Second
 )
 
+var (
+	defaultClientOnce sync.Once
+	defaultClient     *http.Client
+)
+
 // httpClientOrDefault 统一流式客户端：无全局 Timeout，首字节超时走 Transport。
-// 传入非 nil 直接沿用（测试 httptest 客户端）；nil 则按流式口径新建。
+// 传入非 nil 直接沿用（测试 httptest 客户端）；nil 用进程级共享实例：只 clone 一次
+// DefaultTransport，跨 Stream 复用连接池，不再每轮新建 Transport（新建既丢连接复用，
+// 又让旧池的空闲连接拖到 IdleConnTimeout 才释放）。
 func httpClientOrDefault(c *http.Client) *http.Client {
 	if c != nil {
 		return c
 	}
-	transport := http.DefaultTransport
-	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
-		cloned := dt.Clone()
-		cloned.ResponseHeaderTimeout = streamHeaderTimeout
-		transport = cloned
-	}
-	return &http.Client{Transport: transport}
+	defaultClientOnce.Do(func() {
+		transport := http.DefaultTransport
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+			cloned := dt.Clone()
+			cloned.ResponseHeaderTimeout = streamHeaderTimeout
+			transport = cloned
+		}
+		defaultClient = &http.Client{Transport: transport}
+	})
+	return defaultClient
 }
 
 // withStreamTimeout 给单次 Stream 加总上限：父 deadline 更紧时尊重父，否则 10min。

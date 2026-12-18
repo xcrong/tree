@@ -435,6 +435,7 @@ func (c *Ctl) DeleteProvider(id string) error {
 		return fmt.Errorf("供应商 %s 不存在", id)
 	}
 	if id == c.current {
+		c.mu.Unlock()
 		return fmt.Errorf("当前供应商 %s 不可删，请先切换", id)
 	}
 	if len(c.all) <= 1 {
@@ -461,6 +462,7 @@ func (c *Ctl) DeleteProvider(id string) error {
 		restored = append(restored, removed)
 		restored = append(restored, c.all[idx:]...)
 		c.all = restored
+		c.mu.Unlock()
 		return err
 	}
 	slog.Info("供应商已删除", "id", id)

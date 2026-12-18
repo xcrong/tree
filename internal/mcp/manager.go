@@ -46,12 +46,30 @@ type ServerStatus struct {
 	Tools     []ToolStatus `json:"tools"`
 }
 
-// serverConn 持有单服务器连接与其串行 mutex（同一连接调用串行化）。
+// serverConn 持有单服务器连接与其串行槽（同一连接调用串行化）。
 type serverConn struct {
 	cfg     ServerConfig
 	session *sdkmcp.ClientSession
-	mu      sync.Mutex
+	// sem 是容量 1 的信号量（替代不可取消的 Mutex）：等锁时响应 ctx。
+	// 用 Mutex 时父 ctx 已取消也要等前序调用跑完（最长 callTimeout=90s）才返回。
+	sem chan struct{}
 }
+
+func newServerConn(cfg ServerConfig, session *sdkmcp.ClientSession) *serverConn {
+	return &serverConn{cfg: cfg, session: session, sem: make(chan struct{}, 1)}
+}
+
+// acquire 抢同一连接的串行槽：ctx 取消/超时即返回 false（调用方立刻回错，不空等）。
+func (c *serverConn) acquire(ctx context.Context) bool {
+	select {
+	case c.sem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (c *serverConn) release() { <-c.sem }
 
 // Manager 持有全部远程 MCP 连接与状态快照；工具经 Handler 闭包回调本管理器。
 type Manager struct {
@@ -137,7 +155,7 @@ func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Reg
 			m.appendStatus(st)
 			continue
 		}
-		conn := &serverConn{cfg: cfg, session: session}
+		conn := newServerConn(cfg, session)
 		m.mu.Lock()
 		m.conns[cfg.ID] = conn
 		m.mu.Unlock()
@@ -194,7 +212,7 @@ func (m *Manager) registerTools(cfg ServerConfig, conn *serverConn, remote []*sd
 	return out
 }
 
-// callTool 在服务器 mutex 下发起单次远程调用（90s 超时），把结果拼成文本。
+// callTool 在服务器串行槽下发起单次远程调用（90s 超时），等槽期间响应 ctx，把结果拼成文本。
 func (c *serverConn) callTool(ctx context.Context, remoteName, argsJSON string) (tools.Result, error) {
 	args, perr := tools.ParseArgsMap(argsJSON)
 	if perr != nil {
@@ -203,8 +221,10 @@ func (c *serverConn) callTool(ctx context.Context, remoteName, argsJSON string) 
 	if args == nil {
 		args = map[string]any{}
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if !c.acquire(ctx) {
+		return tools.Result{IsErr: true}, fmt.Errorf("MCP 工具 %s 等待前序调用时被取消: %w", remoteName, ctx.Err())
+	}
+	defer c.release()
 	cctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	res, err := c.session.CallTool(cctx, &sdkmcp.CallToolParams{Name: remoteName, Arguments: args})

@@ -97,7 +97,9 @@ func dispatch(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, 
 		if err != nil {
 			return Result{IsErr: true}, err
 		}
-		content, err := stringArg(args, "content", false)
+		// content 必填：键缺席静默当空串会把已有文件清空（schema 也标 required），
+		// 显式 content:"" 仍合法（写空文件是调用方本意）。
+		content, err := stringArg(args, "content", true)
 		if err != nil {
 			return Result{IsErr: true}, err
 		}
@@ -164,7 +166,7 @@ func dispatch(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, 
 		if err != nil {
 			return Result{IsErr: true}, err
 		}
-		return runGrepFor(ws, cwdFn, pattern, p, limit, context)
+		return runGrepFor(ctx, ws, cwdFn, pattern, p, limit, context)
 	}
 	// Unknown tools are treated as writes (conservative deny): unregistered means a potential
 	// write op, not allowlisted; must be explicitly registered before use.
@@ -709,7 +711,9 @@ const (
 // errGrepTruncated 是 WalkDir 提前停走的哨兵（已凑够 limit 条）。
 var errGrepTruncated = errors.New("grep truncated")
 
-func runGrepFor(ws []domain.Workspace, cwdFn func() (string, error), pattern, p string, limit, context int) (Result, error) {
+// runGrepFor 扫文件：ctx 取消即停走（复用 errGrepTruncated 哨兵提前结束 WalkDir），
+// 已产出命中原样返回并附中断尾注。
+func runGrepFor(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, error), pattern, p string, limit, context int) (Result, error) {
 	if strings.TrimSpace(pattern) == "" {
 		return Result{IsErr: true}, fmt.Errorf("pattern is empty")
 	}
@@ -742,10 +746,15 @@ func runGrepFor(ws []domain.Workspace, cwdFn func() (string, error), pattern, p 
 	var out []string
 	truncated := false
 	lineClipped := false
+	canceled := false
 	if !fi.IsDir() {
-		grepOneFile(re, base, &out, limit, context, &truncated, &lineClipped)
+		grepOneFile(ctx, re, base, &out, limit, context, &truncated, &lineClipped, &canceled)
 	} else {
 		err = filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
+			if ctx.Err() != nil {
+				canceled = true
+				return errGrepTruncated
+			}
 			if err != nil {
 				return nil
 			}
@@ -758,8 +767,8 @@ func runGrepFor(ws []domain.Workspace, cwdFn func() (string, error), pattern, p 
 			if !d.Type().IsRegular() && d.Type()&fs.ModeSymlink == 0 {
 				return nil
 			}
-			grepOneFile(re, path, &out, limit, context, &truncated, &lineClipped)
-			if truncated {
+			grepOneFile(ctx, re, path, &out, limit, context, &truncated, &lineClipped, &canceled)
+			if truncated || canceled {
 				return errGrepTruncated
 			}
 			return nil
@@ -772,17 +781,47 @@ func runGrepFor(ws []domain.Workspace, cwdFn func() (string, error), pattern, p 
 	if truncated {
 		notice = fmt.Sprintf("\n...[Truncated, showing first %d; use limit=%d for more, or refine pattern]", limit, limit*2)
 	}
+	if canceled {
+		notice += "\n...[Interrupted, results above are partial]"
+	}
 	if lineClipped {
 		notice += fmt.Sprintf("\n...[Some lines truncated to %d chars; use read to see full lines]", grepMaxLineChars)
 	}
 	return Result{Output: strings.Join(out, "\n") + notice}, nil
 }
 
+// grepMaxLineBytes 是 grep 单行读入上限：超长行只留前 1MB 参与匹配/展示，其余读掉不驻留，
+// 防无换行的巨大文本文件（minified bundle / 长 base64）被整行读进内存。
+const grepMaxLineBytes = 1 << 20
+
+// readLineCapped 按行读且单行最多留 max 字节：over=true 表示该行超限已截断（余下分片只读不存）。
+func readLineCapped(br *bufio.Reader, max int) (line string, over bool, err error) {
+	var buf []byte
+	for {
+		frag, rerr := br.ReadSlice('\n')
+		if len(frag) > 0 && !over {
+			if room := max - len(buf); len(frag) > room {
+				if room > 0 {
+					buf = append(buf, frag[:room]...)
+				}
+				over = true
+			} else {
+				buf = append(buf, frag...)
+			}
+		}
+		if rerr == bufio.ErrBufferFull {
+			continue
+		}
+		return string(buf), over, rerr
+	}
+}
+
 // grepOneFile 扫单个文件：按行匹配 re，命中记 `abs:行:文本`；含 NUL 整文件丢弃；
 // context>0 时每个命中前后各带 context 行（相邻命中的重叠上下文不重复，同一行只产一次）；
 // 产出行数（含上下文行）超 limit 置 truncated 并截到 limit；超长行按 grepMaxLineChars 截断并置 lineClipped。
+// ctx 取消停扫并置 canceled；单行超 grepMaxLineBytes 置 lineClipped。
 // 用 Reader 逐行读而非 Scanner，避免超长行触发 token 上限后静默放弃整个文件。
-func grepOneFile(re *regexp.Regexp, abs string, out *[]string, limit, context int, truncated, lineClipped *bool) {
+func grepOneFile(ctx context.Context, re *regexp.Regexp, abs string, out *[]string, limit, context int, truncated, lineClipped, canceled *bool) {
 	f, err := os.Open(abs)
 	if err != nil {
 		return
@@ -820,11 +859,19 @@ func grepOneFile(re *regexp.Regexp, abs string, out *[]string, limit, context in
 	}
 	stop := false
 	for !stop {
-		raw, rerr := br.ReadString('\n')
+		if ctx.Err() != nil {
+			*canceled = true
+			break
+		}
+		raw, over, rerr := readLineCapped(br, grepMaxLineBytes)
+		if over {
+			*lineClipped = true
+		}
 		if len(raw) > 0 {
 			lineNum++
 			line := strings.TrimSuffix(raw, "\n")
 			line = strings.TrimSuffix(line, "\r")
+			// 含 NUL 视为二进制整文件丢弃（超 1MB 的行只看前 1MB，NUL 在更后面时可能漏判）。
 			if strings.Contains(line, "\x00") {
 				return
 			}
