@@ -149,11 +149,15 @@ func pickAndBuild(cp providers.CustomProvider, model, fallback string) (provider
 	return cp, built, nil
 }
 
-// activateLocked 热切换运行时快照并失效引擎缓存（调用方须持有 c.mu）：
+// activateLocked 热切换运行时快照并失效引擎缓存：
 // swap 只换快照不断事件泵，失效缓存让绑定 Thread 下次解析走新对象。
+// swap 判 nil：裸构造的 Ctl（无 swap 注入）不该 panic，与 CreateProvider 旧口径统一；
+// 调用方在 c.mu 外调它（锁序与 engine.bindingMu 反序死锁规避），本助手自身不碰锁。
 // 落盘失败的回滚仍由各调用点在 saveLocked 失败时自行处理，本助手只管成功后半段。
 func (c *Ctl) activateLocked(built providers.Provider, id string) {
-	c.swap(built)
+	if c.swap != nil {
+		c.swap(built)
+	}
 	if c.hooks != nil {
 		c.hooks.InvalidateProviderCache(id)
 	}
@@ -193,14 +197,14 @@ func (c *Ctl) SwitchProvider(id, model string) (transport.ProviderInfo, error) {
 	}
 	// Thread 绑定（ProviderID 非空）清缓存后重建走配置钉死模型；无绑定 Thread 直接走快照。
 	// 锁序（与 engine.bindingMu 反序死锁规避）：activate 与快照写回移出 c.mu 临界区。
+	// 回读的 out 才是返回值（current/model 此时才更新），故临界区内不再预先物化一份。
 	actBuilt, actID := built, cp.ID
-	out := toProviderInfo(cp, c.current, c.model)
 	c.mu.Unlock()
 	c.activateLocked(actBuilt, actID)
 	c.mu.Lock()
 	slog.Info("供应商已切换", "info", cp.Redacted(), "saved", c.cfgPath)
 	c.current, c.model = cp.ID, cp.Model
-	out = toProviderInfo(cp, c.current, c.model)
+	out := toProviderInfo(cp, c.current, c.model)
 	c.mu.Unlock()
 	return out, nil
 }
@@ -241,7 +245,8 @@ func kindPtrVal(k *string) string {
 	return string(providers.NormalizeKind(providers.ProviderKind(*k)))
 }
 
-func writeToCustom(w transport.ProviderWrite) (providers.CustomProvider, error) {
+// writeToCustom 把写请求 DTO 转成 CustomProvider：纯字段搬运，恒不失败。
+func writeToCustom(w transport.ProviderWrite) providers.CustomProvider {
 	id := strings.TrimSpace(w.ID)
 	kindStr := kindPtrVal(w.Kind)
 	base := strings.TrimSpace(w.BaseURL)
@@ -251,12 +256,11 @@ func writeToCustom(w transport.ProviderWrite) (providers.CustomProvider, error) 
 			profiles = append(profiles, fromProfileDTO(d))
 		}
 	}
-	cp := providers.CustomProvider{
+	return providers.CustomProvider{
 		ID: id, Kind: providers.ProviderKind(kindStr), BaseURL: base,
 		ModelProfiles: profiles,
 		APIKey:        strings.TrimSpace(w.APIKey), APIKeyEnv: strings.TrimSpace(w.APIKeyEnv), APIKeyFile: strings.TrimSpace(w.APIKeyFile),
 	}
-	return cp, nil
 }
 
 // globalSelectionLocked 返回要落盘/展示的全局当前选择（底栏当前项）：
@@ -287,7 +291,7 @@ func (c *Ctl) saveLocked() error {
 
 func (c *Ctl) CreateProvider(w transport.ProviderWrite) (transport.ProviderInfo, error) {
 	c.mu.Lock()
-	cp, _ := writeToCustom(w)
+	cp := writeToCustom(w)
 	if cp.ID == "" {
 		c.mu.Unlock()
 		return transport.ProviderInfo{}, fmt.Errorf("id 为空")
@@ -333,16 +337,10 @@ func (c *Ctl) CreateProvider(w transport.ProviderWrite) (transport.ProviderInfo,
 		return transport.ProviderInfo{}, err
 	}
 	out := toProviderInfo(cp, c.current, c.model)
-	hooksRef := c.hooks
 	c.mu.Unlock()
 	if activate {
 		// 锁序与 Switch 同口径：swap 与缓存失效移出 c.mu 临界区。
-		if c.swap != nil {
-			c.swap(built)
-		}
-		if hooksRef != nil {
-			hooksRef.InvalidateProviderCache(cp.ID)
-		}
+		c.activateLocked(built, cp.ID)
 	}
 	slog.Info("供应商已创建", "info", cp.Redacted())
 	return out, nil
@@ -402,9 +400,11 @@ func (c *Ctl) UpdateProvider(id string, w transport.ProviderWrite) (transport.Pr
 		c.defaultModel = cur.Model
 	}
 	if err := c.saveLocked(); err != nil {
+		// 回滚三字段必须与 c.all[idx]=prev 同处临界区：锁外改它们会与并发
+		// SwitchProvider/ListProviders 读到半回滚状态（数据竞争）。
 		c.all[idx] = prev
-		c.mu.Unlock()
 		c.model, c.defaultModel, c.defaultProvider = prevModel, prevDefault, prevDefProv
+		c.mu.Unlock()
 		return transport.ProviderInfo{}, err
 	}
 	// 更新 current 时 swap 已探活对象；无论是否 current 都按供应商失效其下全部模型缓存，
@@ -416,13 +416,13 @@ func (c *Ctl) UpdateProvider(id string, w transport.ProviderWrite) (transport.Pr
 	hooksRef := c.hooks
 	c.mu.Unlock()
 	if swapCur {
-		c.swap(built)
+		c.activateLocked(built, invID)
 		slog.Info("供应商已更新并切换", "info", cur.Redacted())
 	} else {
+		if hooksRef != nil {
+			hooksRef.InvalidateProviderCache(invID)
+		}
 		slog.Info("供应商已更新", "info", cur.Redacted())
-	}
-	if hooksRef != nil {
-		hooksRef.InvalidateProviderCache(invID)
 	}
 	return out, nil
 }
@@ -434,23 +434,25 @@ func (c *Ctl) DeleteProvider(id string) error {
 		c.mu.Unlock()
 		return fmt.Errorf("供应商 %s 不存在", id)
 	}
+	// 四条拒绝一律 wrap transport.ErrProviderInUse：http 层按 errors.Is 判 409，
+	// 不靠文案子串（同是 DELETE 拒绝不能一半 409 一半 400）。
 	if id == c.current {
 		c.mu.Unlock()
-		return fmt.Errorf("当前供应商 %s 不可删，请先切换", id)
+		return fmt.Errorf("当前供应商 %s 不可删，请先切换: %w", id, transport.ErrProviderInUse)
 	}
 	if len(c.all) <= 1 {
 		c.mu.Unlock()
-		return fmt.Errorf("至少保留一个供应商，删空拒绝")
+		return fmt.Errorf("至少保留一个供应商，删空拒绝: %w", transport.ErrProviderInUse)
 	}
 	// 删前查引用：全局默认/kind 默认仍指它则拒绝，先改默认再删。
 	if strings.TrimSpace(c.defaultProvider) == id {
 		c.mu.Unlock()
-		return fmt.Errorf("供应商 %s 被全局默认引用，先改默认再删", id)
+		return fmt.Errorf("供应商 %s 被全局默认引用，先改默认再删: %w", id, transport.ErrProviderInUse)
 	}
 	for kind, ref := range c.kindDefaults {
 		if strings.TrimSpace(ref.Provider) == id {
 			c.mu.Unlock()
-			return fmt.Errorf("供应商 %s 被 defaults.kinds.%s 引用，先改默认再删", id, kind)
+			return fmt.Errorf("供应商 %s 被 defaults.kinds.%s 引用，先改默认再删: %w", id, kind, transport.ErrProviderInUse)
 		}
 	}
 	removed := c.all[idx]
@@ -514,7 +516,7 @@ func (c *Ctl) FetchProviderModels(id string) (transport.ProviderModelsResult, er
 // 编辑已存供应商且密钥框留空（=保持原样）时，回退存档 key，与写路径同语义；
 // 否则 ResolveKey 失败回 configured+error预览不可用（新建无存档可退则保持原行为）。
 func (c *Ctl) PreviewProviderModels(w transport.ProviderWrite) (transport.ProviderModelsResult, error) {
-	cp, _ := writeToCustom(w)
+	cp := writeToCustom(w)
 	if strings.TrimSpace(cp.BaseURL) == "" {
 		return transport.ProviderModelsResult{}, fmt.Errorf("baseUrl 为空")
 	}

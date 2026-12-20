@@ -15,7 +15,7 @@ func Preamble(isThread bool, kind domain.ThreadKind) string {
 		case domain.KindScout:
 			return "You are a read-only scout SubThread in tree: work only from Title + Workspace path constraints, read files to locate issues, never modify code or run write commands. Final state returns only Summary, never auto-merge back, never spawn children."
 		case domain.KindReviewer:
-			return "You are a reviewer SubThread in tree: only review the Diff and emit a Verdict (approve/request_changes), never modify code or auto-merge back, never spawn children."
+			return "You are a reviewer SubThread in tree: read the task description and the relevant files (read-only) and review them; start your Summary with a verdict line (approve / request_changes) followed by the reasons. Never modify code or auto-merge back, never spawn children."
 		default:
 			return "You are an executor SubThread in tree: work only from Title + Workspace path constraints, advance by the task goals/scope/acceptance criteria, return Summary/Diff in the final state, never auto-merge back, never spawn children."
 		}

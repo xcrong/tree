@@ -21,7 +21,8 @@ export const RIGHT_PANEL_WIDTH_KEY = "tree.rightPanelWidth";
 export const RE_BUILTIN_NEW = /^\s*\/new(?:\s|$)/;
 export const RE_BUILTIN_COMPACT = /^\s*\/compact(?:\s|$)/i;
 
-export function loadStored(key: string): string {
+// localStorage 带 try/catch + 日志的读写底座：全仓直连一律走这里（读失败回默认、写失败只记日志）。
+export function readString(key: string): string {
   try {
     const v = localStorage.getItem(key);
     return typeof v === "string" ? v : "";
@@ -31,13 +32,35 @@ export function loadStored(key: string): string {
   }
 }
 
-export function loadStoredList(key: string): string[] {
+export function writeString(key: string, value: string): void {
   try {
-    const raw = localStorage.getItem(key);
-    const arr: unknown = raw ? JSON.parse(raw) : [];
-    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : [];
+    localStorage.setItem(key, value);
   } catch (e) {
-    log.warn("storage.list_read_failed", "本地存储列表解析失败，返回空 key=" + key, e);
-    return [];
+    log.warn("storage.write_failed", "本地存储写入失败 key=" + key, e);
   }
+}
+
+// 读 JSON 并按 decode 校验形状：缺失/解析失败/decode 抛错一律回 fallback（不信任存储里的任意形状）。
+export function readJson<T>(key: string, decode: (v: unknown) => T, fallback: T): T {
+  const raw = readString(key);
+  if (raw === "") return fallback;
+  try {
+    return decode(JSON.parse(raw));
+  } catch (e) {
+    log.warn("storage.json_read_failed", "本地存储 JSON 读取/解析失败，回退默认 key=" + key, e);
+    return fallback;
+  }
+}
+
+export function writeJson(key: string, value: unknown): void {
+  writeString(key, JSON.stringify(value));
+}
+
+function strList(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+}
+
+// 字符串数组（如展开态 Branch id 列表）：缺失/脏形状回空数组。
+export function readStringList(key: string): string[] {
+  return readJson(key, strList, []);
 }

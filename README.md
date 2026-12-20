@@ -21,14 +21,14 @@ TreeAgent organizes work in three levels:
 | Level | Role |
 |---|---|
 | **Branch** | A scheduling domain bound to a single workspace directory. It groups threads and never runs the model itself. |
-| **Thread** | The main agent unit: owns a conversation, runs tools, and can spawn SubThreads. Thread kinds are `worker` (full toolset), `scout` (read-only research), and `reviewer` (reviews diffs and returns a verdict). |
-| **SubThread** | Delegated child task created via the `spawn` tool. It receives only a title and workspace path constraints — not the parent's full history — and returns `Summary` / `Diff` / `Verdict`. It never merges back automatically. |
+| **Thread** | The main agent unit: owns a conversation, runs tools, and can spawn SubThreads. Thread kinds are `worker` (full toolset), `scout` (read-only research), and `reviewer` (reviews the task read-only and puts an approve/request_changes recommendation in its Summary). |
+| **SubThread** | Delegated child task created via the `spawn` tool. It receives only a title and workspace path constraints — not the parent's full history — and returns only a `Summary`. It never merges back automatically. |
 
 Key constraints:
 
-- All threads in a branch share the same on-disk checkout; workspaces are path scopes, not copies.
+- All threads in a branch share the same on-disk checkout; workspaces are path anchors, not copies.
 - A Thread can have at most 4 running SubThreads and 4 running background `exec` jobs at a time.
-- Tool calls run fully automatically under the user's OS permissions; there is no approval prompt.
+- Tool calls run fully automatically under the user's OS permissions; there is no approval prompt and no path sandbox (paths outside the workspace are read/written with the same OS permissions).
 - A finished SubThread wakes its parent through a durable FIFO queue, consumed one turn at a time.
 - While a turn is running, new user messages are appended as *steer* input and consumed at the next iteration boundary; hard stops use an interrupt.
 
@@ -130,7 +130,7 @@ Common flags for `web` / `tray`:
 | `--allow-remote` | `false` | Allow a non-loopback listen address. The service has no authentication: anyone who can reach it can read/write workspace files and run commands |
 | `--trusted-host` | none | Extra Host names treated as this service's own (reverse proxy / custom domain). By default only IP literals and `localhost` are accepted for browser requests |
 | `--static` | auto | Static frontend directory (falls back to embedded dist, then a hint page) |
-| `--open` | `false` | Open the browser once the server is ready (`web` / root only) |
+| `--open` | `false` | Open the browser once the server is ready (`tree web` only; `tree tray` never opens a browser by design) |
 
 `tree open` connects to a running server at `127.0.0.1:3417` by default (use `--addr` / `--port` to change it) and accepts `--name` for the branch title. It is intended for headless servers where no native folder picker is available. If the server is unreachable, the branch is written directly to local storage and appears on the next startup.
 
@@ -205,7 +205,7 @@ internal/
   mcp/               Streamable HTTP MCP client and configuration
   transport/         HTTP API, SSE event stream, terminals, static hosting
   providerctl/       Provider switching and model discovery orchestration
-  guard/             Workspace path boundary checks
+  guard/             Release red-line gates as tests (file <1000 lines, layered import checks)
   events/            Event bus
   filewrite/         Safe file writing helpers
   logging/           Structured logging setup

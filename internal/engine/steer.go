@@ -73,44 +73,6 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 	return "", fmt.Errorf("Thread %s 不存在", threadID)
 }
 
-// hasOpenToolBatch 判消息流尾部是否停在未闭合的工具批次：最后一条 assistant 的 toolcall
-// 尚有未配对 toolresult（工具正在跑）。loop 不会在批次收口前追加下一条 assistant，
-// 故只需看最后一条；按 ID 计数配对：空 ID（网关缺 id）与同批重复 ID 都不能提前判闭合。
-func hasOpenToolBatch(msgs []domain.Message) bool {
-	idx := -1
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == "assistant" {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return false
-	}
-	pending := make(map[string]int)
-	for _, b := range msgs[idx].Blocks {
-		if b.Kind == "toolcall" {
-			pending[b.ToolID]++
-		}
-	}
-	if len(pending) == 0 {
-		return false
-	}
-	for _, m := range msgs[idx+1:] {
-		for _, b := range m.Blocks {
-			if b.Kind != "toolresult" {
-				continue
-			}
-			if n := pending[b.ToolID]; n > 1 {
-				pending[b.ToolID] = n - 1
-			} else if n == 1 {
-				delete(pending, b.ToolID)
-			}
-		}
-	}
-	return len(pending) > 0
-}
-
 // flushPendingSteerLocked 把延后的 user 块（仅 steer；done 走 WakeQueue 不经此）补成一条 user 消息（调用方须持 e.mu）。
 // 追加成功才出队；Thread 已删或已归档则丢弃并记日志，不静默吞块。
 func (e *Engine) flushPendingSteerLocked(threadID string) bool {
@@ -144,10 +106,15 @@ func (e *Engine) flushPendingSteer(threadID string) {
 	e.flushPendingSteerLocked(threadID)
 }
 
-// flushPendingSteerOnExit 是 runLoop 退出收尾用：turn 已结束，不再有批次闭合时机，
-// 入队的 steer 直接落盘防丢（取消/重启都走这里），归档或已删则丢弃。
+// flushPendingSteerOnExit 是 runLoop 退出收尾用：turn 已结束，入队的 steer 直接落盘防丢
+// （取消/重启都走这里），归档或已删则丢弃。与迭代边界同一守卫：批次仍未闭合（异常收尾，
+// 如归档封存拒写结果）时不插进 call/result 之间，块留在 pendingSteer 内存表，
+// 下一 turn 迭代边界（或下次退出收尾）批次闭合后再 flush。
 func (e *Engine) flushPendingSteerOnExit(threadID string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if h, ok := e.convLocked(threadID); ok && hasOpenToolBatch(*h.msgs) {
+		return
+	}
 	e.flushPendingSteerLocked(threadID)
 }

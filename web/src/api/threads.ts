@@ -1,5 +1,6 @@
 import type { Branch, Thread } from "../types";
 import { listBranchThreadsSnapshot } from "../api/client";
+import { preferTerminalStatus } from "../utils/threadStatus";
 
 // 快照 rev 守卫（唯一口径）：新快照的 rev 不小于本地 rev 才允许覆盖。
 // 本地尚无该 Thread（首次加载）时无 rev 可比，直接放行。
@@ -58,6 +59,29 @@ export function applyResidentLimit(list: Thread[], keepIds: ReadonlySet<string> 
     return stripThread(t);
   });
   return changed ? next : list;
+}
+
+// 全量快照落地的唯一入口（SSE 补拉、选中补拉、归档/压缩/发送回写、新建共用）：
+// - rev 守卫：acceptSnapshot，旧快照不覆盖新版本（prev 引用不变则 React 跳过重渲）；
+// - 驻留判定只认 keep（App 的 residentKeepIds：LRU 最近 N ∪ 选中）：集内保留全量 messages，
+//   集外剥离成摘要态（stripThread），并顺手按 LRU 把集外驻留条目一并剥离（applyResidentLimit）；
+// - upsert=true 仅给 SSE 首见/新建路径（列表里没有则追加）；补拉/回写默认只更新已在列条目，
+//   防异步响应落地时把已删 Thread 复活成幽灵。
+export function landThreadFull(
+  prev: Thread[],
+  rawFull: Thread,
+  opts: { keep: ReadonlySet<string>; upsert?: boolean },
+): Thread[] {
+  // 取消归档后后端快照回到 pending：按终态记忆恢复，避免被本次快照又冲掉（见 utils/threadStatus）。
+  const full = { ...rawFull, status: preferTerminalStatus(rawFull.id, rawFull.status) };
+  const next = opts.keep.has(full.id) ? full : stripThread(full);
+  const cur = prev.find((x) => x.id === full.id);
+  if (!cur) return opts.upsert ? applyResidentLimit([...prev, next], opts.keep) : prev;
+  if (!acceptSnapshot(cur, next)) return prev;
+  return applyResidentLimit(
+    prev.map((x) => (x.id === full.id ? next : x)),
+    opts.keep,
+  );
 }
 
 // Branch 摘要快照落地：该 Branch 的旧条目录以本次拉取为真值（服务端已删的靠它排除），

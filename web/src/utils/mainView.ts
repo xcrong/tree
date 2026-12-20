@@ -1,4 +1,4 @@
-import { log } from "../log";
+import { readJson } from "./appStorage";
 
 // 主视图 Tab 按 Thread 隔离：Thread 固定首位不可关，改动单例，终端多开。
 // 落盘为 { [threadId]: ThreadTabs }；终端 id 只在 Thread 内唯一且自增不复用，
@@ -85,15 +85,8 @@ export function parseTabsByThread(raw: unknown): Record<string, ThreadTabs> {
 }
 
 export function loadTabsByThread(): Record<string, ThreadTabs> {
-  try {
-    if (typeof localStorage === "undefined") return {};
-    const raw = localStorage.getItem(TABS_BY_THREAD_KEY);
-    if (!raw) return {};
-    return parseTabsByThread(JSON.parse(raw));
-  } catch (e) {
-    log.warn("mainview.tabs_load_failed", "主视图 Tab 记忆读取失败，按默认单视图处理", e);
-    return {};
-  }
+  // 走 appStorage 唯一存储底座：无痕/JSON 脏数据由底座记日志并回退空表。
+  return readJson(TABS_BY_THREAD_KEY, parseTabsByThread, {});
 }
 
 /** 无记忆即默认只有 Thread；返回常量引用，空 Thread不因派生而产生新对象。 */

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/xcrong/tree/internal/textutil"
 )
 
 // errPickUnsupported 系统选择框不可用：平台不支持或缺桌面工具。
@@ -219,13 +221,11 @@ func windowsPick(ctx context.Context) (string, bool, error) {
 }
 
 // firstLine 取首行做错误展示，避免多行 AppleScript 堆栈刷屏。
+// 截断走 textutil.TruncRunes（按 rune 防切碎 UTF-8 中文，超长才带 …）。
 func firstLine(s string) string {
 	s = strings.TrimSpace(s)
 	if i := strings.Index(s, "\n"); i >= 0 {
 		return strings.TrimSpace(s[:i])
 	}
-	if len(s) > 200 {
-		return s[:200]
-	}
-	return s
+	return textutil.TruncRunes(s, 200)
 }

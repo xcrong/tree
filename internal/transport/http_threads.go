@@ -3,8 +3,10 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"strings"
 
@@ -323,10 +325,9 @@ func (s *Server) downloadAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	data, mime, err := domain.OpenAttachment(s.eng.StoreDir(), id, attID)
 	if err != nil {
-		msg := err.Error()
-		// 缺文件（跨 thread 越权同口径）→404；ID 非法/目录未启用→400。
-		if strings.Contains(msg, "no such file") || strings.Contains(msg, "not exist") ||
-			strings.Contains(msg, "读失败") {
+		// 缺文件（跨 thread 越权同口径）→404：按 fs.ErrNotExist 判（domain 把 os.ReadFile 的
+		// 错误 %w 出来了），不看中文文案；ID 非法/mime 非法等校验错交 statusFor→400。
+		if errors.Is(err, fs.ErrNotExist) {
 			writeErr(w, r, http.StatusNotFound, fmt.Errorf("附件 %s 不存在", attID))
 			return
 		}

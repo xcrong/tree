@@ -4,7 +4,8 @@ import { GrassBlock } from "./PixelBlock";
 import PixelTree from "./PixelTree";
 import { ThreadIcon } from "./ThreadIcon";
 import { Icon } from "./icons";
-import { log } from "../log";
+import { useEscapeKey } from "../hooks/useEscapeKey";
+import { readJson, writeJson } from "../utils/appStorage";
 
 interface Props {
   /** Branch 列表：森林文件树根节点，点切Branch；选中 Branch展开挂 Thread。 */
@@ -73,14 +74,13 @@ function label(t: Thread): string {
 }
 
 function loadCollapsed(): Set<string> {
-  try {
-    const raw = localStorage.getItem(COLLAPSED_KEY);
-    const arr: unknown = raw ? JSON.parse(raw) : [];
-    return new Set(Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : []);
-  } catch (e) {
-    log.warn("sidebar.collapsed_load_failed", "折叠态读取失败，按全部展开处理", e);
-    return new Set([]);
-  }
+  // 走 appStorage 唯一存储底座：缺失/脏形状/无痕统一回空集（全展开）。
+  const arr = readJson(
+    COLLAPSED_KEY,
+    (v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []),
+    [],
+  );
+  return new Set(arr);
 }
 
 /** Branch 行绑定路径：只用于 tooltip 全路径展示，行内不再铺路径。 */
@@ -181,26 +181,21 @@ export default memo(function Sidebar({
     setArmed(null);
     if (retarget) triggerRef.current?.focus();
   };
-  // 弹窗期：Esc 关（焦点归还垃圾桶），弹窗/垃圾桶外点按关，滚轮/resize 关（锚点会漂移）。
+  // 弹窗期：Esc 关（焦点归还垃圾桶；IME 组字豁免走 useEscapeKey 捕获阶段），
+  // 弹窗/垃圾桶外点按关，滚轮/resize 关（锚点会漂移）。
+  useEscapeKey(armedValid != null, () => disarm(true), { capture: true, preventDefault: true });
   useEffect(() => {
     if (!armedValid) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      disarm(true);
-    };
     const onPointer = (e: PointerEvent) => {
       const t = e.target as HTMLElement | null;
       if (t?.closest?.(".delete-popover") || t?.closest?.("[data-delete-btn]")) return;
       disarm();
     };
     const onScrollOrResize = () => disarm();
-    document.addEventListener("keydown", onKey, true);
     document.addEventListener("pointerdown", onPointer, true);
     document.addEventListener("scroll", onScrollOrResize, true);
     window.addEventListener("resize", onScrollOrResize);
     return () => {
-      document.removeEventListener("keydown", onKey, true);
       document.removeEventListener("pointerdown", onPointer, true);
       document.removeEventListener("scroll", onScrollOrResize, true);
       window.removeEventListener("resize", onScrollOrResize);
@@ -306,12 +301,7 @@ export default memo(function Sidebar({
       // 有则删、无则加
       if (prev.has(id)) next.delete(id);
       else next.add(id);
-      try {
-        localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
-      } catch (e) {
-        log.warn("sidebar.collapsed_save_failed", "折叠态持久化失败，不影响本次折叠", e);
-        // 持久化失败不影响折叠本身
-      }
+      writeJson(COLLAPSED_KEY, [...next]);
       return next;
     });
   };
@@ -428,11 +418,7 @@ export default memo(function Sidebar({
         if (![...toRemove].some((id) => prev.has(id))) return prev;
         const next = new Set(prev);
         for (const id of toRemove) next.delete(id);
-        try {
-          localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
-        } catch (e) {
-          log.warn("sidebar.collapsed_save_failed", "取消归档摘折叠态持久化失败，不影响本次取消", e);
-        }
+        writeJson(COLLAPSED_KEY, [...next]);
         return next;
       });
     }
@@ -704,7 +690,7 @@ export default memo(function Sidebar({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") {
+              if (e.key === "Escape" && !e.nativeEvent.isComposing) {
                 setQuery("");
                 setSearchOpen(false);
               }

@@ -106,12 +106,18 @@ type ToolDef struct {
 
 // ChatReq 是 loop 传给 Provider 的统一请求。
 type ChatReq struct {
-	Model     string
-	Messages  []Message
-	Tools     []ToolDef
+	Model    string
+	Messages []Message
+	Tools    []ToolDef
+	// MaxTokens 是本次请求的输出上限：口径三协议统一为「>0 优先用它；否则用档案
+	// MaxOutputTokens（>0 时）；都没有则 chat/responses 不发字段（走网关默认），
+	// anthropic 因必填回落 4096」。压缩请求（engine/compact）靠它做有界输出。
 	MaxTokens int
-	// ThinkingEffort 是内部统一思考强度：空=不指定（走供应商/模型默认），
-	// off/none=关闭，其余为 minimal|low|medium|high|xhigh|max 或网关自定义档位。
+	// ThinkingEffort 是内部统一思考强度：空=不指定（走供应商/模型默认），其余为
+	// minimal|low|medium|high|xhigh|max 或网关自定义档位（规范化见 NormalizeEffort）。
+	// off/none 的落地方式按协议不同、不保证真关：anthropic 显式下发
+	// thinking.type=disabled；chat 省略 reasoning_effort、responses 省略 reasoning 字段
+	// =走网关默认（可能仍开）。协议能力不确定，故不猜、不强行发关闭字段。
 	ThinkingEffort string
 	// ThreadID 是Thread标识（Thread/SubThread 的 th_ ID）：非空时三协议各在请求头带
 	// x-thread-id，同Thread各轮固定不变，SubThread 用自身 ID 与父隔离；空则不发
@@ -160,11 +166,6 @@ func NormalizeEffort(s string) string {
 	return domain.NormalizeEffort(s)
 }
 
-// ValidEffort 判断规范化后是否属于已知档位（含空、off、none、on 二进制档；真源 domain.ValidEffort）。
-func ValidEffort(s string) bool {
-	return domain.ValidEffort(s)
-}
-
 // profileForModel 精确匹配档案 ID（两边 TrimSpace 后比较），找不到回 nil。
 func profileForModel(profiles []ModelProfile, model string) *ModelProfile {
 	want := strings.TrimSpace(model)
@@ -194,6 +195,35 @@ func resolveEffort(reqEffort string, profiles []ModelProfile, model string) stri
 		return e
 	}
 	return profileFirstEffort(profiles, model)
+}
+
+// resolveMaxTokens 是三协议共用的输出上限口径：req.MaxTokens > 0 优先，
+// 否则档案 MaxOutputTokens > 0 用它，都没有回 0（chat/responses 不发该字段，
+// anthropic 因 max_tokens 必填自行回落 4096）。
+func resolveMaxTokens(reqMax int, prof *ModelProfile) int {
+	if reqMax > 0 {
+		return reqMax
+	}
+	if prof != nil && prof.MaxOutputTokens > 0 {
+		return prof.MaxOutputTokens
+	}
+	return 0
+}
+
+// msgBlockStats 统计拼好的 assistant 消息：正文/思考字节数 + 工具调用数。
+// 三协议成功日志用同一组字段（textLen/reasoningLen/toolcalls），口径一致才可横向比。
+func msgBlockStats(m Message) (textLen, reasoningLen, toolcalls int) {
+	for _, b := range m.Blocks {
+		switch b.Kind {
+		case "text":
+			textLen += len(b.Text)
+		case "reasoning", "reasoning_summary":
+			reasoningLen += len(b.Text)
+		case "toolcall":
+			toolcalls++
+		}
+	}
+	return textLen, reasoningLen, toolcalls
 }
 
 // anthropicBudgetTokens 把思考强度映射为 Anthropic budget_tokens。

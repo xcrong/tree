@@ -1,24 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { QuoteInfo } from "../types";
+import { formatTimeLong } from "../utils/time";
+import { ReasoningDetails } from "./ReasoningDetails";
 import { ToolItemView } from "./toolrun";
 import { groupBody, groupTitle, type GroupSeqItem } from "./segPlan";
 import { MemoMarkdown } from "./markdownParts";
 import { splitUserParts, type UserPart } from "./userParts";
-
-// 消息时间章：RFC3339 → 本地时 HH:mm，跨天带日期（MM-DD HH:mm）；非法/缺失回空串不渲染。
-export function formatMsgTime(at: string | undefined): string {
-  if (!at) return "";
-  const d = new Date(at);
-  if (Number.isNaN(d.getTime())) return "";
-  const now = new Date();
-  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  if (sameDay) return `${hh}:${mm}`;
-  const mo = String(d.getMonth() + 1).padStart(2, "0");
-  const da = String(d.getDate()).padStart(2, "0");
-  return `${mo}-${da} ${hh}:${mm}`;
-}
 
 // 长发言折叠高度：4 行 × --tree-font-md(14px) × 1.7 行高 = 95.2px，与 --tree-user-clamp 同一个数。
 const USER_CLAMP_PX = 96;
@@ -139,19 +126,23 @@ export function RunGroupView({ seq }: { seq: GroupSeqItem[] }) {
   // 组内按原顺序渲染：思考即原单卡，工具逐条平铺（组展开即见各行，点行看输出）。
   const body: ReactNode[] = groupBody(seq).map((s) =>
     s.t === "thought" ? (
-      <details className="reasoning-block" key={s.key}>
-        <summary className="reasoning-head">思考</summary>
-        <pre className="reasoning-body" tabIndex={0} role="region" aria-label="推理过程">{s.text}</pre>
-      </details>
+      <ReasoningDetails key={s.key} text={s.text} />
     ) : (
       <ToolItemView key={s.key} it={s.item} defaultOpen={s.defaultOpen} />
     ),
   );
+  // 头部与 ToolRunView 同形：箭头 + 摘要 + 条数徽章（右侧对齐），标题措辞同口径。
   return (
     <div className={`toolrun${failed ? " failed" : ""}`}>
-      <button className="toolrun-head" aria-expanded={open} onClick={() => setOpen((o) => !o)} title={open ? "折叠" : "展开"}>
+      <button
+        className="toolrun-head"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        title={open ? "折叠工具输出" : "展开工具输出"}
+      >
         <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
         <span className="toolrun-summary">{summary}</span>
+        <span className="badge is-neutral toolrun-count">{seq.length}</span>
       </button>
       {open && <div className="toolrun-body">{body}</div>}
     </div>
@@ -178,11 +169,7 @@ export function CompactHistoryCard({
   const [open, setOpen] = useState(false);
   const modeLabel = mode === "snapshot" ? "手动快照" : mode === "soft" ? "手动摘要" : "自动";
   const count = before !== undefined && after !== undefined ? ` · ${before}→${after} 条` : "";
-  let time = "";
-  if (at) {
-    const d = new Date(at);
-    if (!Number.isNaN(d.getTime())) time = ` · ${d.toLocaleString()}`;
-  }
+  const time = formatTimeLong(at);
   const hasSummary = text.trim() !== "";
   return (
     <div className="compact-history">
@@ -196,7 +183,12 @@ export function CompactHistoryCard({
         <span className="compact-history-summary">
           上下文压缩 · {modeLabel}
           {count}
-          {time}
+          {time !== "" ? (
+            <>
+              {" · "}
+              <time dateTime={at}>{time}</time>
+            </>
+          ) : null}
         </span>
         <span className="compact-history-chev">{open ? "⌄" : "›"}</span>
       </button>

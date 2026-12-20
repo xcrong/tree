@@ -3,6 +3,7 @@ import { getGitStashes, gitStash, toErrorMessage, type GitStashAction } from "..
 import { usePolling } from "../../hooks/usePolling";
 import { log } from "../../log";
 import type { GitStash } from "../../types";
+import { formatTimeLong } from "../../utils/time";
 import { ConfirmBar, Hint, OpError, RefreshButton, useGitOp } from "./shared";
 
 // 「暂存」（Stash）页：暂存当前修改 + 逐条应用/应用并删除/删除（删除二次确认）。
@@ -22,7 +23,6 @@ export default function StashesPage({
   const { busy, opError, run } = useGitOp(threadId, onRefresh);
 
   usePolling(true, 8000, `${threadId}|${tick}`, (current) => {
-    if (document.hidden) return;
     getGitStashes(threadId)
       .then((list) => {
         if (!current()) return;
@@ -54,7 +54,9 @@ export default function StashesPage({
               <span className="gv-card-ellipsis" title={s.message}>
                 {s.message}
               </span>
-              <span className="gv-card-sub">{s.date}</span>
+              <time className="gv-card-sub" dateTime={s.date} title={s.date}>
+                {formatTimeLong(s.date)}
+              </time>
             </div>
             <div className="gv-card-detail">
               <span className="gv-card-sub gv-card-ellipsis" title={s.id}>

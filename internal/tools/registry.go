@@ -33,7 +33,7 @@ func NewRegistry() *Registry {
 	r := &Registry{tools: map[string]ToolDef{}}
 	r.Register(ToolDef{
 		Name:        "read",
-		Description: "Read a file (read-only): paged by lines (default 2000, max 5000, 64KB cap), offset is 1-based like an editor. Relative paths anchor to the Workspace root; cross-repo must use explicit paths; read before editing. When output is truncated, the result includes the next offset to use.",
+		Description: "Read a file (read-only): paged by lines (default 2000, max 2000, 64KB cap), offset is 1-based like an editor. Relative paths anchor to the Workspace root; cross-repo must use explicit paths; read before editing. When output is truncated, the result includes the next offset to use.",
 		ReadOnly:    true,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -41,7 +41,7 @@ func NewRegistry() *Registry {
 			"properties": map[string]any{
 				"path":   map[string]any{"type": "string", "description": "File path; relative paths anchor to the writable Workspace"},
 				"offset": map[string]any{"type": "integer", "description": "Start line (1-based), default 1", "default": 1},
-				"limit":  map[string]any{"type": "integer", "description": "Lines to read, default 2000, max 5000", "default": 2000},
+				"limit":  map[string]any{"type": "integer", "description": "Lines to read, default 2000, max 2000", "default": 2000},
 			},
 			"required": []string{"path"},
 		},

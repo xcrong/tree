@@ -33,7 +33,7 @@ const (
 // （相对索引）。同一个文件两侧都变就给两条（与 crossh scan 一致，前端按侧分块渲染）。
 type gitViewChangeDTO struct {
 	Path       string `json:"path"`
-	OrigPath   string `json:"origPath,omitempty"`
+	OldPath    string `json:"oldPath,omitempty"`
 	Status     string `json:"status"`
 	Staged     bool   `json:"staged"`
 	Insertions int    `json:"insertions"`
@@ -382,14 +382,14 @@ func collectGitChanges(ctx context.Context, dir string) (gitChangesDTO, error) {
 			if !ok {
 				continue
 			}
-			origPath := ""
+			oldPath := ""
 			if rec[0] == '2' {
 				// -z 下重命名记录的源路径是下一个 NUL 段；截断后缺段就丢掉这条残缺记录，
-				// 免得 OrigPath 为空的重命名混进列表。
+				// 免得 OldPath 为空的重命名混进列表。
 				if i+1 >= len(records) || records[i+1] == "" {
 					continue
 				}
-				origPath = records[i+1]
+				oldPath = records[i+1]
 				i++
 			}
 			parts := strings.Fields(prefix)
@@ -405,13 +405,13 @@ func collectGitChanges(ctx context.Context, dir string) (gitChangesDTO, error) {
 				worktreeStatus = xy[1]
 			}
 			if indexStatus != '.' {
-				changes = append(changes, gitViewChange(path, origPath, indexStatus, true, stagedCounts))
+				changes = append(changes, gitViewChange(path, oldPath, indexStatus, true, stagedCounts))
 			}
 			if worktreeStatus != '.' {
 				// 工作区侧的源路径只在索引侧也是重命名时才有意义（照 crossh）。
 				workOrig := ""
 				if indexStatus == 'R' || indexStatus == 'C' {
-					workOrig = origPath
+					workOrig = oldPath
 				}
 				changes = append(changes, gitViewChange(path, workOrig, worktreeStatus, false, workingCounts))
 			}
@@ -469,11 +469,11 @@ func collectGitChanges(ctx context.Context, dir string) (gitChangesDTO, error) {
 }
 
 // gitViewChange 造一条带 numstat 行数的改动：查表用原始字节路径（与 -z 输出同源）。
-func gitViewChange(path, origPath string, status byte, staged bool, counts map[string][2]int) gitViewChangeDTO {
+func gitViewChange(path, oldPath string, status byte, staged bool, counts map[string][2]int) gitViewChangeDTO {
 	c := counts[path]
 	return gitViewChangeDTO{
 		Path:       path,
-		OrigPath:   origPath,
+		OldPath:    oldPath,
 		Status:     changeStatusGlyph(status),
 		Staged:     staged,
 		Insertions: c[0],
@@ -522,7 +522,7 @@ func (s *Server) gitChanges(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dto)
 }
 
-// gitFileDiff 是 GET /api/threads/{id}/git/file-diff?path=&staged=0|1&orig=：单文件差异行。
+// gitFileDiff 是 GET /api/threads/{id}/git/file-diff?path=&staged=0|1&oldPath=：单文件差异行。
 func (s *Server) gitFileDiff(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	path := q.Get("path")
@@ -530,9 +530,9 @@ func (s *Server) gitFileDiff(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
-	orig := q.Get("orig")
-	if orig != "" {
-		if err := validateRepoRelPath(orig); err != nil {
+	oldPath := q.Get("oldPath")
+	if oldPath != "" {
+		if err := validateRepoRelPath(oldPath); err != nil {
 			writeErr(w, r, http.StatusBadRequest, err)
 			return
 		}
@@ -550,7 +550,7 @@ func (s *Server) gitFileDiff(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, untrackedFileDiff(dir, path))
 		return
 	}
-	out, truncated, err := runGitViewRaw(r.Context(), dir, gitViewDiffMaxBytes, gitDiffArgs(path, orig, staged)...)
+	out, truncated, err := runGitViewRaw(r.Context(), dir, gitViewDiffMaxBytes, gitDiffArgs(path, oldPath, staged)...)
 	if err != nil {
 		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("读取差异失败：%s", err.Error()))
 		return
@@ -582,7 +582,7 @@ func (s *Server) gitViewWrite(w http.ResponseWriter, r *http.Request, fn func(ct
 		return
 	}
 	if !tryAcquireGitWrite(dir) {
-		writeErr(w, r, http.StatusConflict, fmt.Errorf("该工作区上一次 git 操作仍在进行，请稍后再试"))
+		writeErr(w, r, http.StatusConflict, fmt.Errorf("%s", gitWriteBusyMessage(dir)))
 		return
 	}
 	defer releaseGitWrite(dir)

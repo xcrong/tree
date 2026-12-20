@@ -199,6 +199,8 @@ func findCompactSplit(snap []domain.Message, win, keepBudget int) int {
 // callResultSplit 判 s 处能否把消息分成两侧：配对的 toolcall 与 toolresult 必须同侧。
 // 按出现顺序 FIFO 位置配对，不按 ID 集合全局匹配——textcall-N 等 ID 按轮重置会重复，
 // 集合匹配会把后轮的配对误判成跨侧（永不压缩）；只有单侧的悬空 call / 孤儿 result 不算跨侧。
+// 不复用 toolbatch.go 的 openToolBatchCalls：那问的是「流尾批次是否闭合」（只锚最后一条
+// 带 toolcall 的 assistant、计数配对），这里问「整表能否在 s 处切开」，须按出现序逐对跨切点比对。
 func callResultSplit(msgs []domain.Message, s int) bool {
 	pending := map[string][]int{} // ToolID -> 未配对 call 所在消息下标（FIFO）
 	for i, m := range msgs {

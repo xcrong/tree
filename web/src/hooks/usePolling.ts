@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 
 // usePolling：enabled 时立即跑一次 load，之后每 intervalMs 跑一次，窗口 focus 也跑一次。
+// 页面隐藏（document.hidden）时跳过本轮，focus 回来立即补一次（各调用点不再各自手写守卫）。
 // pollKey 变化视同重新订阅（seq 闸作废上一轮在途响应，防切 Thread 后旧响应覆盖错位）。
 // load 收到 stillCurrent 守卫：回调里先判守卫再 setState。
 export function usePolling(
@@ -20,6 +21,8 @@ export function usePolling(
     let cancelled = false;
     let seq = 0;
     const run = () => {
+      // 后台标签页不刷接口：隐藏时直接跳过（不占 seq），focus 回来立即补一次。
+      if (document.hidden) return;
       const my = ++seq;
       loadRef.current(() => !cancelled && my === seq);
     };

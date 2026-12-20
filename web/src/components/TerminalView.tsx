@@ -4,6 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { log } from "../log";
+import { useEscapeKey } from "../hooks/useEscapeKey";
 import { sameTermSize, shouldDeferLocalFit } from "../utils/terminalFit";
 
 // Cmd（mac）/ Ctrl（win/linux）+ 点击才跳转：裸点击保留给选中文本，防误触（对齐 VSCode/iTerm）。
@@ -149,14 +150,8 @@ export default function TerminalView({
       text,
     });
   };
-  useEffect(() => {
-    if (!menu) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenu(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [menu]);
+  // 右键菜单开着时 Esc 收起（IME 组字豁免走 useEscapeKey）。
+  useEscapeKey(menu !== null, () => setMenu(null));
 
   useEffect(() => {
     const host = hostRef.current;

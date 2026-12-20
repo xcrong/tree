@@ -6,6 +6,8 @@ import {
   SEL_THREAD_KEY,
   SIDEBAR_KEY,
   SIDEBAR_WIDTH_KEY,
+  writeJson,
+  writeString,
 } from "../utils/appStorage";
 import { TABS_BY_THREAD_KEY, type ThreadTabs } from "../utils/mainView";
 
@@ -75,56 +77,26 @@ export function useAppPersistence({
     return () => window.removeEventListener("hashchange", onHashChange);
   }, [hashApplyRef, setSelectedThreadId]);
 
-  // 展开态持久化：切开合即写 localStorage，刷新恢复（启动时做存在性过滤）。
+  // 展开态持久化：切开合即写盘（appStorage 底座统一记日志），刷新恢复（启动时做存在性过滤）。
   useEffect(() => {
-    try {
-      localStorage.setItem(OPEN_BRANCHES_KEY, JSON.stringify(openBranchIds));
-    } catch (e) {
-      log.warn("storage.write_failed", "展开态持久化失败，不影响本次展开 key=" + OPEN_BRANCHES_KEY, e);
-      // 忽略无痕/禁用存储
-    }
+    writeJson(OPEN_BRANCHES_KEY, openBranchIds);
   }, [openBranchIds]);
   useEffect(() => {
     // 手机抽屉的开关不落盘，避免覆盖桌面侧栏偏好。
     if (window.matchMedia("(max-width: 768px)").matches) return;
-    try {
-      localStorage.setItem(SIDEBAR_KEY, sidebarOpen ? "1" : "0");
-    } catch (e) {
-      log.warn("storage.write_failed", "侧栏开合持久化失败，不影响本次切换 key=" + SIDEBAR_KEY, e);
-      // 忽略无痕/禁用存储
-    }
+    writeString(SIDEBAR_KEY, sidebarOpen ? "1" : "0");
   }, [sidebarOpen]);
   useEffect(() => {
-    try {
-      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
-    } catch (e) {
-      log.warn("storage.write_failed", "侧栏宽度持久化失败，不影响本次拖拽 key=" + SIDEBAR_WIDTH_KEY, e);
-      // 忽略无痕/禁用存储
-    }
+    writeString(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
   }, [sidebarWidth]);
   useEffect(() => {
-    try {
-      localStorage.setItem(RIGHT_PANEL_WIDTH_KEY, String(rightPanelWidth));
-    } catch (e) {
-      log.warn("storage.write_failed", "右侧终端面板宽度持久化失败，不影响本次拖拽 key=" + RIGHT_PANEL_WIDTH_KEY, e);
-      // 忽略无痕/禁用存储
-    }
+    writeString(RIGHT_PANEL_WIDTH_KEY, String(rightPanelWidth));
   }, [rightPanelWidth]);
   useEffect(() => {
-    try {
-      localStorage.setItem(TABS_BY_THREAD_KEY, JSON.stringify(tabsByThread));
-    } catch (e) {
-      log.warn("storage.write_failed", "主视图 Tab 持久化失败，不影响本次切换 key=" + TABS_BY_THREAD_KEY, e);
-      // 忽略无痕/禁用存储
-    }
+    writeJson(TABS_BY_THREAD_KEY, tabsByThread);
   }, [tabsByThread]);
   useEffect(() => {
-    try {
-      if (selectedThreadId) localStorage.setItem(SEL_THREAD_KEY, selectedThreadId);
-    } catch (e) {
-      log.warn("storage.write_failed", "选中 Thread 持久化失败，不影响本次选中 key=" + SEL_THREAD_KEY, e);
-      // 忽略无痕/禁用存储
-    }
+    if (selectedThreadId) writeString(SEL_THREAD_KEY, selectedThreadId);
     // hash 写侧（与上方 localStorage 同 effect 同步）：URL 已等于目标即 no-op
     //（hashchange 应用时浏览器已先改 URL，正落在这一支，标记顺手消费）；
     // hash 应用/启动对齐走 replace，启动中且有落地 hash 时整段跳过保 hash；

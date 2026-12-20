@@ -104,7 +104,7 @@ export default function ChangesPage({
     const truncated = changes?.truncated ?? false;
   const q = filter.trim().toLowerCase();
   const matches = (c: GitChange) =>
-    q === "" || c.path.toLowerCase().includes(q) || (c.origPath ?? "").toLowerCase().includes(q);
+    q === "" || c.path.toLowerCase().includes(q) || (c.oldPath ?? "").toLowerCase().includes(q);
   const stagedAll = all.filter((c) => c.staged);
   const workingAll = all.filter((c) => !c.staged);
   // 冲突行单走解决按钮：批量暂存会把带冲突标记的内容直接标成已解决，丢弃也无效。
@@ -121,7 +121,7 @@ export default function ChangesPage({
   const activeKey = selectedEntry ? keyOf(selectedEntry) : selectedKey;
   const selPath = selectedEntry?.path ?? "";
   const selStaged = selectedEntry?.staged ?? false;
-  const selOrig = selectedEntry?.origPath ?? "";
+  const selOrig = selectedEntry?.oldPath ?? "";
   const selStatus = selectedEntry?.status ?? "M";
   // 未跟踪与冲突文件没有可拆的 hunk，按 hunk 暂存对它们无意义，故不给按钮；
   // 已暂存的重命名反向 apply 会把整条重命名回滚（后端拒），同样不给按钮。
@@ -141,7 +141,7 @@ export default function ChangesPage({
 
   // 选中文件差异：切文件、tick 变化（暂存/丢弃/手动刷新）即重拉，并 8s 跟进（页面隐藏不拉）。
   usePolling(selPath !== "", 8000, `${threadId}|${activeKey}|${tick}`, (current) => {
-    if (document.hidden || selPath === "") return;
+    if (selPath === "") return;
     const key = activeKey;
     getGitFileDiff(threadId, selPath, selStaged, selOrig === "" ? undefined : selOrig)
       .then((d) => {
@@ -185,13 +185,13 @@ export default function ChangesPage({
       moveChecked("0", "1", paths);
     }, "git_view.stage_failed");
   };
-  // 重命名（R/C）的暂存记录带 origPath：取消暂存要同时带上源路径，否则旧路径的删除仍留在索引里。
+  // 重命名（R/C）的暂存记录带 oldPath：取消暂存要同时带上源路径，否则旧路径的删除仍留在索引里。
   const unstageChanges = (list: GitChange[]) => {
     if (list.length === 0) return;
     const paths: string[] = [];
     for (const c of list) {
       paths.push(c.path);
-      if (c.origPath && c.origPath !== c.path) paths.push(c.origPath);
+      if (c.oldPath && c.oldPath !== c.path) paths.push(c.oldPath);
     }
     void run(async () => {
       await gitUnstage(threadId, paths);
@@ -286,7 +286,7 @@ export default function ChangesPage({
             />
           ) : null}
           <StatusGlyph status={c.status} />
-          <span className="gv-change-name" title={c.origPath ? `${c.origPath} → ${c.path}` : c.path}>
+          <span className="gv-change-name" title={c.oldPath ? `${c.oldPath} → ${c.path}` : c.path}>
             <span className="gv-change-base">{base}</span>
             {dir !== "" ? <span className="gv-change-dir">{dir}</span> : null}
           </span>
@@ -436,7 +436,7 @@ export default function ChangesPage({
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Escape") setFilter("");
+            if (e.key === "Escape" && !e.nativeEvent.isComposing) setFilter("");
           }}
         />
       </div>

@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/xcrong/tree/internal/domain"
 )
 
 // TOML 解析：providers 表（含模型档案）与用户真实 config 同形。
@@ -422,7 +424,7 @@ provider = "a"
 	if err := emptyDef.Validate(); err != nil {
 		t.Fatalf("Model 为空=未设，应合法: %v", err)
 	}
-	if !ValidEffort(" HIGH ") || !ValidEffort("on") || ValidEffort("banana") {
+	if !domain.ValidEffort(" HIGH ") || !domain.ValidEffort("on") || domain.ValidEffort("banana") {
 		t.Fatal("ValidEffort 应规范化后判定（含 on 白名单）")
 	}
 }

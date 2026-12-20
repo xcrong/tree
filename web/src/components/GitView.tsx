@@ -1,16 +1,16 @@
 import { useCallback, useState } from "react";
-import { getGitChanges, gitPull, gitPush, toErrorMessage } from "../api/client";
+import { getGitChanges, toErrorMessage } from "../api/client";
 import { usePolling } from "../hooks/usePolling";
 import { log } from "../log";
-import type { GitChangesResult } from "../types";
-import { showToast } from "../utils/toast";
+import type { GitChangesResult, GitStatusInfo } from "../types";
 import BranchesPage from "./git/BranchesPage";
 import ChangesPage from "./git/ChangesPage";
 import HistoryPage from "./git/HistoryPage";
 import RemotesPage from "./git/RemotesPage";
-import { GitBusyContext, Hint, OpError, PANE_DEFAULT_WIDTH, useGitBusyGate } from "./git/shared";
+import { Hint, OpError, PANE_DEFAULT_WIDTH } from "./git/shared";
 import StashesPage from "./git/StashesPage";
 import WorktreesPage from "./git/WorktreesPage";
+import { GitPushPullActions } from "./GitPushPull";
 import { Icon } from "./icons";
 
 // Git 视图容器（crossh 风格）：顶部子页签条 + 当前子页 + 底部状态栏。
@@ -28,7 +28,26 @@ const PAGES: readonly { id: GitPage; label: string }[] = [
   { id: "worktrees", label: "工作树" },
 ];
 
-export default function GitView({ threadId }: { threadId: string }) {
+export default function GitView({
+  threadId,
+  git,
+  workdir,
+  gitBusy,
+  gitAction,
+  onGitAction,
+}: {
+  threadId: string;
+  /** 底栏同源 git 一眼状态（含 upstream）：推拉可用性谓词两边同口径。 */
+  git: GitStatusInfo | null;
+  /** 当前 Thread 工作区路径（进确认快照做身份三元组之一）。 */
+  workdir: string;
+  /** 共享写操作闸门飞行态（底栏推拉与各子页写操作共用 App 层同一把闸门）。 */
+  gitBusy: boolean;
+  /** 正在执行的推拉类型（按钮标题“推送中…”并保住该钮可见）。 */
+  gitAction: "push" | "pull" | null;
+  /** 走 App 侧同一推拉执行入口（闸门/确认/反馈同底栏），成功返回 true。 */
+  onGitAction: (kind: "push" | "pull") => Promise<boolean>;
+}) {
   const [page, setPage] = useState<GitPage>("changes");
   const [tick, setTick] = useState(0);
   const [changes, setChanges] = useState<GitChangesResult | null>(null);
@@ -36,13 +55,9 @@ export default function GitView({ threadId }: { threadId: string }) {
   const [loading, setLoading] = useState(true);
   const [wrap, setWrap] = useState(false);
   const [paneWidth, setPaneWidth] = useState(PANE_DEFAULT_WIDTH);
-  // 状态栏推拉与各子页写操作共用这一把 busy（Provider 往下给 useGitOp）。
-  const gitBusy = useGitBusyGate();
-  const busy = gitBusy.busy;
   const refresh = useCallback(() => setTick((t) => t + 1), []);
 
   usePolling(true, 8000, `${threadId}|${tick}`, (current) => {
-    if (document.hidden) return;
     getGitChanges(threadId)
       .then((c) => {
         if (!current()) return;
@@ -63,19 +78,9 @@ export default function GitView({ threadId }: { threadId: string }) {
     refresh();
   };
 
-  const doGitAction = async (kind: "pull" | "push") => {
-    if (!gitBusy.tryStart()) return;
-    try {
-      const r = kind === "pull" ? await gitPull(threadId) : await gitPush(threadId);
-      const fallback = kind === "pull" ? "拉取成功" : "推送成功";
-      showToast(r.message !== "" ? r.message : fallback, "success");
-      manualRefresh();
-    } catch (e) {
-      log.warn("git_view.git_action_failed", "Git 推拉失败 kind=" + kind + " thread=" + threadId, e);
-      showToast(toErrorMessage(e), "error");
-    } finally {
-      gitBusy.end();
-    }
+  // 推拉走 App 侧同一入口（共享闸门 + 同一套确认/反馈）；成功后刷本视图状态栏与当前子页。
+  const doGitAction = async (kind: "push" | "pull") => {
+    if (await onGitAction(kind)) manualRefresh();
   };
 
   const all = changes?.changes ?? [];
@@ -143,8 +148,7 @@ export default function GitView({ threadId }: { threadId: string }) {
   };
 
   return (
-    <GitBusyContext.Provider value={gitBusy}>
-      <div className="gv">
+    <div className="gv">
         <nav className="gv-tabs" aria-label="Git 页面">
           {PAGES.map((p) => (
             <button
@@ -195,32 +199,20 @@ export default function GitView({ threadId }: { threadId: string }) {
           ) : null}
           <span className="gv-toolbar-spacer" />
           <div className="gv-status-actions">
-            <button
-              type="button"
-              className="gv-icon-btn"
-              title="拉取"
-              aria-label="拉取"
-              disabled={busy}
-              onClick={() => void doGitAction("pull")}
-            >
-              <Icon name="git-pull" size={14} strokeWidth={2} />
-            </button>
-            <button
-              type="button"
-              className="gv-icon-btn"
-              title="推送"
-              aria-label="推送"
-              disabled={busy}
-              onClick={() => void doGitAction("push")}
-            >
-              <Icon name="git-push" size={14} strokeWidth={2} />
-            </button>
+            <GitPushPullActions
+              git={git}
+              busy={gitBusy}
+              inflight={gitAction}
+              workdir={workdir}
+              buttonClassName="gv-icon-btn"
+              onAction={(kind) => void doGitAction(kind)}
+            />
             <button
               type="button"
               className="gv-icon-btn"
               title="刷新"
               aria-label="刷新"
-              disabled={loading || busy}
+              disabled={loading || gitBusy}
               onClick={manualRefresh}
             >
               <Icon name="refresh" size={14} strokeWidth={2} />
@@ -237,7 +229,6 @@ export default function GitView({ threadId }: { threadId: string }) {
             </button>
           </div>
         </div>
-      </div>
-    </GitBusyContext.Provider>
+    </div>
   );
 }

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { BOTTOM_GAP, setScrollRestoring } from "./useFollowBottom";
-import { log } from "../log";
+import { readJson, writeJson } from "../utils/appStorage";
 
 export { BOTTOM_GAP };
 
@@ -27,40 +27,32 @@ const NAV_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "Arrow
 
 let cache: Record<string, ScrollMemo> | null = null;
 
+function decodeScroll(v: unknown): Record<string, ScrollMemo> {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return {};
+  const out: Record<string, ScrollMemo> = {};
+  for (const [id, m] of Object.entries(v as Record<string, unknown>)) {
+    const r = m as Partial<ScrollMemo> | null;
+    if (!r || typeof r !== "object") continue;
+    const top = Number(r.top);
+    const gap = Number(r.gap);
+    if (!Number.isFinite(top) || !Number.isFinite(gap)) continue;
+    out[id] = {
+      top: Math.max(0, top),
+      gap: Math.max(0, gap),
+      at: Number.isFinite(Number(r.at)) ? Number(r.at) : 0,
+    };
+  }
+  return out;
+}
+
 function readAll(): Record<string, ScrollMemo> {
   if (cache) return cache;
-  try {
-    const raw = window.localStorage.getItem(KEY);
-    if (!raw) return (cache = {});
-    const v: unknown = JSON.parse(raw);
-    if (typeof v !== "object" || v === null || Array.isArray(v)) return (cache = {});
-    const out: Record<string, ScrollMemo> = {};
-    for (const [id, m] of Object.entries(v as Record<string, unknown>)) {
-      const r = m as Partial<ScrollMemo> | null;
-      if (!r || typeof r !== "object") continue;
-      const top = Number(r.top);
-      const gap = Number(r.gap);
-      if (!Number.isFinite(top) || !Number.isFinite(gap)) continue;
-      out[id] = {
-        top: Math.max(0, top),
-        gap: Math.max(0, gap),
-        at: Number.isFinite(Number(r.at)) ? Number(r.at) : 0,
-      };
-    }
-    return (cache = out);
-  } catch (e) {
-    log.warn("scroll_memory.load_failed", "滚动位置读取失败，退化为仅内存", e);
-    return (cache = {});
-  }
+  return (cache = readJson(KEY, decodeScroll, {}));
 }
 
 function writeAll(all: Record<string, ScrollMemo>) {
   cache = all;
-  try {
-    window.localStorage.setItem(KEY, JSON.stringify(all));
-  } catch (e) {
-    log.warn("scroll_memory.save_failed", "滚动位置持久化失败（配额满/无痕），仅内存保留", e);
-  }
+  writeJson(KEY, all);
 }
 
 function prune(all: Record<string, ScrollMemo>): Record<string, ScrollMemo> {

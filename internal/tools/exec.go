@@ -307,9 +307,11 @@ func resolveFor(ws []domain.Workspace, cwdFn func() (string, error), p string) (
 }
 
 // readDefaultLimit 是 read 缺省按行取的行数；readMaxLimit 为上限钳制。
+// 上限与 output.ToolOutputMaxLines 对齐：再大也会在回主上下文时被二次截断，
+// 对模型承诺超过它的行数就是假契约。
 const (
 	readDefaultLimit = 2000
-	readMaxLimit     = 5000
+	readMaxLimit     = 2000
 )
 
 // readByteLimit 是 read 二进制/超大单行兜底：分页后仍超 64KB 再截一次。

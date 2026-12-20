@@ -106,13 +106,17 @@ func (s *Server) updateProvider(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteProvider 删除供应商：DELETE /api/providers/{id}。
-// 不存在 404；删 current 或删至空 409。
+// 不存在 404；删 current/删至空/仍被全局默认或 defaults.kinds 引用一律 409（errors.Is 哨兵）。
 func (s *Server) deleteProvider(w http.ResponseWriter, r *http.Request) {
 	if !s.requireProviders(w, r) {
 		return
 	}
 	id := r.PathValue("id")
 	if err := s.provs.DeleteProvider(id); err != nil {
+		if errors.Is(err, ErrProviderInUse) {
+			writeErr(w, r, http.StatusConflict, err)
+			return
+		}
 		writeErr(w, r, statusFor(err), err)
 		return
 	}

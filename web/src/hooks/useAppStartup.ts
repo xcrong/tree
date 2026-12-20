@@ -9,7 +9,7 @@ import {
 import { loadBranchThreads } from "../api/threads";
 import { log } from "../log";
 import type { Branch, DefaultsInfo, ProviderInfo, Thread } from "../types";
-import { OFFLINE_BACKEND, OPEN_BRANCHES_KEY, SEL_THREAD_KEY, loadStored, loadStoredList } from "../utils/appStorage";
+import { OFFLINE_BACKEND, OPEN_BRANCHES_KEY, SEL_THREAD_KEY, readString, readStringList } from "../utils/appStorage";
 import { pickEarliestCursor } from "../utils/eventCursor";
 
 // 启动三态（App 主区空态/加载/离线三分的唯一判定源）：loading=尚未完成（含首帧），
@@ -78,7 +78,7 @@ export function useAppStartup({
         setBranches(brs);
         // 多个 Branch并存：恢复上次展开的Branch（过滤掉已不存在的），无记录则回退首个 Branch；
         // 各Branch独立拉摘要，互不干扰。
-        const storedOpen = loadStoredList(OPEN_BRANCHES_KEY).filter((id) => brs.some((b) => b.id === id));
+        const storedOpen = readStringList(OPEN_BRANCHES_KEY).filter((id) => brs.some((b) => b.id === id));
         const firstBranch = brs[0];
         const initialOpen = (storedOpen.length > 0 ? storedOpen : [firstBranch?.id ?? ""]).filter(
           (id) => id !== "",
@@ -111,7 +111,7 @@ export function useAppStartup({
             if (!cancelled && v.hasUpdate) setHasUpdate(true);
           })
           .catch((e) => log.warn("app.update_check_failed", "启动更新检查失败，不打扰用户", e));
-        const storedThread = loadStored(SEL_THREAD_KEY);
+        const storedThread = readString(SEL_THREAD_KEY);
         if (storedThread && full.some((t) => t.id === storedThread)) {
           setSelectedThreadId(storedThread);
         } else {

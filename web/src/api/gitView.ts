@@ -69,10 +69,10 @@ const CHANGE_STATUSES = ["M", "A", "D", "R", "!", "?"] as const;
 
 function toGitChange(raw: unknown): GitChange {
   const r = asRecord(raw);
-  const origPath = optStr(r.origPath);
+  const oldPath = optStr(r.oldPath);
   return {
     path: asString(r.path),
-    ...(origPath !== undefined ? { origPath } : {}),
+    ...(oldPath !== undefined ? { oldPath } : {}),
     status: pickEnum("git.change.status", r.status, CHANGE_STATUSES, "M"),
     staged: !!r.staged,
     insertions: numOr0(r.insertions),
@@ -131,8 +131,8 @@ function toGitFileDiff(raw: unknown): GitFileDiff {
   };
 }
 
-export function getGitFileDiff(id: string, path: string, staged: boolean, orig?: string): Promise<GitFileDiff> {
-  const q = `path=${encodeURIComponent(path)}&staged=${staged ? 1 : 0}${orig ? `&orig=${encodeURIComponent(orig)}` : ""}`;
+export function getGitFileDiff(id: string, path: string, staged: boolean, oldPath?: string): Promise<GitFileDiff> {
+  const q = `path=${encodeURIComponent(path)}&staged=${staged ? 1 : 0}${oldPath ? `&oldPath=${encodeURIComponent(oldPath)}` : ""}`;
   return req<unknown>(`${gitBase(id)}/file-diff?${q}`).then(toGitFileDiff);
 }
 

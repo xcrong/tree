@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import type { DefaultsInfo, ProviderInfo, ThreadKind } from "../../types";
 import { THINKING_OPTIONS } from "../../thinking";
 import { buildCombos, comboValue, parseCombo, withComboFallback } from "../../utils/providerCombos";
+import { stableStringify } from "../../utils/stableStringify";
 import { KINDS } from "./providerUtils";
 
 const KIND_META: Record<ThreadKind, { title: string; desc: string }> = {
@@ -9,15 +10,6 @@ const KIND_META: Record<ThreadKind, { title: string; desc: string }> = {
   scout: { title: "Scout（调研）", desc: "检索与探索" },
   reviewer: { title: "Reviewer（评审）", desc: "审查代码" },
 };
-
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "";
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`);
-  return `{${entries.join(",")}}`;
-}
 
 // 子线程默认页：只配 SubThread 工种默认，主模型走底栏。
 // 空=跟随父级（继承父 Thread 显式绑定，父空则跟底栏快照）。

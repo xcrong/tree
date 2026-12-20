@@ -44,12 +44,14 @@ type chatMessage struct {
 }
 
 type chatRequest struct {
-	Model             string        `json:"model"`
-	Messages          []chatMessage `json:"messages"`
-	Tools             []any         `json:"tools,omitempty"`
-	Stream            bool          `json:"stream"`
-	ReasoningEffort   string        `json:"reasoning_effort,omitempty"`
-	ParallelToolCalls *bool         `json:"parallel_tool_calls,omitempty"`
+	Model    string        `json:"model"`
+	Messages []chatMessage `json:"messages"`
+	Tools    []any         `json:"tools,omitempty"`
+	Stream   bool          `json:"stream"`
+	// MaxTokens 为空不发（走网关默认）：口径见 ChatReq.MaxTokens / resolveMaxTokens。
+	MaxTokens         int    `json:"max_tokens,omitempty"`
+	ReasoningEffort   string `json:"reasoning_effort,omitempty"`
+	ParallelToolCalls *bool  `json:"parallel_tool_calls,omitempty"`
 }
 
 // toProvider 内部统一转 Chat 协议。
@@ -199,8 +201,13 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 	defer cancel()
 	model := effectiveModel(p.Model, req.Model)
 	cr := toChatRequest(model, req)
-	// 思考强度：req 显式优先，否则档案 ThinkingOptions 第一项；空/off/none 省略。
-	// "on" 照常发送（reasoning_effort="on"）。
+	// 输出上限：与 anthropic 同口径（req.MaxTokens 优先，否则档案 MaxOutputTokens），
+	// 两者都没有就不发 max_tokens，走网关默认（算法见 resolveMaxTokens）。
+	if mt := resolveMaxTokens(req.MaxTokens, p.profileFor(model)); mt > 0 {
+		cr.MaxTokens = mt
+	}
+	// 思考强度：req 显式优先，否则档案 ThinkingOptions 第一项；空/off/none 一律省略字段
+	// （=走网关默认，网关可能仍开着思考，本协议不主动发关闭值）。"on" 照常发送。
 	if effort := resolveEffort(req.ThinkingEffort, p.ModelProfiles, model); effort != "" && effort != "off" && effort != "none" {
 		cr.ReasoningEffort = effort
 	}
@@ -323,6 +330,8 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 	// 长度截断直通 runLoop：finish_reason=length 即输出被砍半，续跑才有完整回复。
 	msg.Truncated = finishReason == "length"
 	streamDone(sink)
-	slog.InfoContext(ctx, "chat 成功", "endpoint", p.endpoint(), "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "textLen", text.Len(), "reasoningLen", reasoning.Len(), "toolcalls", len(order), "finishReason", finishReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+	// 成功日志字段三协议统一：protocol/stopReason/stopDetail/textLen/reasoningLen/toolcalls
+	// （chat 的 finish_reason 是唯一停止原因明细，stopDetail 留空）。
+	slog.InfoContext(ctx, "chat 成功", "endpoint", p.endpoint(), "protocol", "chat", "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "stopReason", finishReason, "stopDetail", "", "textLen", text.Len(), "reasoningLen", reasoning.Len(), "toolcalls", len(order), "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	return msg, nil
 }

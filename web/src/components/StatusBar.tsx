@@ -10,7 +10,9 @@
 // 主题三态工具在 utils/theme（main.tsx 首屏 initTheme 防闪，Settings 通用区切换），本文件不再寄居导出；
 // provider/model 组合在 utils/providerCombos，与子线程默认共用同一口径（含回显兜底）.
 
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useEscapeKey } from "../hooks/useEscapeKey";
+import { GitPushPullActions } from "./GitPushPull";
 import type { ContextInfo, GitStatusInfo, ProviderInfo, Status, StatusInfo, ThreadUsage } from "../types";
 import { profileThinkingOptions, thinkingOptionsForModel } from "../thinking";
 import { normalizeUsage } from "../utils/usage";
@@ -247,21 +249,15 @@ export function ContextTree({
     setPreview(false);
   }, [clearEnter, clearLeave]);
 
-  // 面板打开时挂 Esc / 外面点击收起；树+面板是同一个 ref 容器，点面板内部不算“外面”。
+  // 面板打开时 Esc 收起（IME 组字豁免走 useEscapeKey）；树+面板是同一个 ref 容器，点面板内部不算“外面”。
+  useEscapeKey(open, close);
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
-    };
     const onDown = (e: MouseEvent) => {
       if (wrapRef.current && e.target instanceof Node && !wrapRef.current.contains(e.target)) close();
     };
-    document.addEventListener("keydown", onKey);
     document.addEventListener("mousedown", onDown);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      document.removeEventListener("mousedown", onDown);
-    };
+    return () => document.removeEventListener("mousedown", onDown);
   }, [open, close]);
 
   useEffect(() => () => { clearEnter(); clearLeave(); }, [clearEnter, clearLeave]);
@@ -349,16 +345,16 @@ export function ContextTree({
 export function GitStatus({
   git,
   busy,
-  notice,
+  action,
   onGitAction,
   onOpenDiff,
   workdir,
 }: {
   git: GitStatusInfo | null | undefined;
-  /** 推拉飞行态：非空时两按钮都禁用，正在执行的那个 title 显示 …中。 */
-  busy?: "push" | "pull" | null;
-  /** 推拉结果短提示：纯展示，消失计时由 App 侧管。 */
-  notice?: { ok: boolean; text: string } | null;
+  /** 共享闸门飞行态（含 Git 视图写操作）：透传 GitPushPullActions 禁用按钮。 */
+  busy?: boolean;
+  /** 正在执行的推拉类型（仅 push/pull 飞行时有值）：标题“推送中…”并保住正在跑的钮。 */
+  action?: "push" | "pull" | null;
   onGitAction?: (kind: "push" | "pull") => void;
   /** 点整段打开工作区改动 Tab（由 App 做 diff 单例聚焦）。 */
   onOpenDiff?: () => void;
@@ -367,83 +363,13 @@ export function GitStatus({
 }) {
   // 回调须在早退前稳定：引用跟随 App 侧入参（handleGitAction/handleOpenDiff 本就 useCallback），勿在 JSX 内新建箭头。
   const handleOpenDiffClick = useCallback(() => onOpenDiff?.(), [onOpenDiff]);
-  // 推拉两步确认：图标钮只展开确认行（再点同钮收起），确认钮才真正执行；stopPropagation 与原直推逻辑一致防外层面板误关。
-  // arm 时快照 {kind, branch, upstream, workdir}：身份三元组任一变化（切 Thread/新分支/换 upstream/换 workdir，
-  // 含 5s 轮询替换 git 快照）即失效；ahead/behind 数值不入快照，同分支正常增减不失效。
-  const currentBranch = git?.branch ?? "";
-  const currentUpstream = git?.upstream ?? "";
-  const currentWorkdir = workdir ?? "";
-  const [pendingConfirm, setPendingConfirm] = useState<{ kind: "push" | "pull"; branch: string; upstream: string; workdir: string } | null>(null);
-  // 渲染期派生遮蔽：快照与当前三元组不全等本帧即视为无确认（不露旧对象配新文案的一拍闪烁）；
-  // 全部渲染面（标题/aria-expanded/确认行/钮文案）只认 activePending，raw pendingConfirm 不进 JSX。
-  const activePending =
-    pendingConfirm != null &&
-    pendingConfirm.branch === currentBranch &&
-    pendingConfirm.upstream === currentUpstream &&
-    pendingConfirm.workdir === currentWorkdir
-      ? pendingConfirm
-      : null;
-  // 失效清理 effect（早退前无条件 hook）：派生已遮蔽，effect 只把陈旧快照落盘清空防切回原三元组复活；
-  // 清一次即止（null 后守卫不成立不再 setState），不构成渲染循环。
-  useEffect(() => {
-    if (pendingConfirm != null && activePending == null) setPendingConfirm(null);
-  }, [pendingConfirm, activePending]);
-  const handlePushClick = useCallback(
-    (e: ReactMouseEvent) => {
-      e.stopPropagation();
-      setPendingConfirm(activePending?.kind === "push" ? null : { kind: "push", branch: currentBranch, upstream: currentUpstream, workdir: currentWorkdir });
-    },
-    [activePending, currentBranch, currentUpstream, currentWorkdir],
-  );
-  const handlePullClick = useCallback(
-    (e: ReactMouseEvent) => {
-      e.stopPropagation();
-      setPendingConfirm(activePending?.kind === "pull" ? null : { kind: "pull", branch: currentBranch, upstream: currentUpstream, workdir: currentWorkdir });
-    },
-    [activePending, currentBranch, currentUpstream, currentWorkdir],
-  );
-  const handleConfirmClick = useCallback(
-    (e: ReactMouseEvent) => {
-      e.stopPropagation();
-      // 执行前再校验快照全等：派生遮蔽的是渲染面，这里兜点击竞态；不等只清不执行，绝不替漂移对象动手。
-      if (
-        !pendingConfirm ||
-        pendingConfirm.branch !== currentBranch ||
-        pendingConfirm.upstream !== currentUpstream ||
-        pendingConfirm.workdir !== currentWorkdir
-      ) {
-        setPendingConfirm(null);
-        return;
-      }
-      const kind = pendingConfirm.kind;
-      setPendingConfirm(null);
-      onGitAction?.(kind);
-    },
-    [pendingConfirm, currentBranch, currentUpstream, currentWorkdir, onGitAction],
-  );
-  const handleCancelConfirmClick = useCallback(
-    (e: ReactMouseEvent) => { e.stopPropagation(); setPendingConfirm(null); },
-    [],
-  );
+  const handleAction = useCallback((kind: "push" | "pull") => onGitAction?.(kind), [onGitAction]);
   if (!git || !git.isGit) return null;
   const branch = git.branch ?? "";
   const hash = git.hash ?? "";
   if (!branch && !hash) return null;
-  const upstream = git.upstream ?? "";
-  const isBusy = !!busy;
   const ahead = git.ahead ?? 0;
   const behind = git.behind ?? 0;
-  // 无可推 / 无可拉就不露按钮（跨 Thread 切回来也不会看见一个废按钮）；计数为真值靠后端后台 fetch。
-  const showPush = upstream !== "" && (ahead > 0 || busy === "push");
-  const showPull = upstream !== "" && (behind > 0 || busy === "pull");
-  const pushTitle = busy === "push" ? "推送中…" : activePending?.kind === "push" ? `确认推送 ${branch} 到 ${upstream}（领先 ${ahead}）` : `推送 ${branch} 到 ${upstream}（需确认）`;
-  const pullTitle = busy === "pull" ? "拉取中…" : activePending?.kind === "pull" ? `确认拉取 ${branch} → ${upstream}（落后 ${behind}）` : `拉取 ${upstream} 并快进合并（不产生 merge commit，需确认）`;
-  // 确认行文案：分支与 upstream 同显，计数取现有 git.ahead/git.behind 真值字段；busy 时不露确认行（飞行态与反馈不变）。
-  const confirmVisible = !isBusy && ((activePending?.kind === "push" && showPush) || (activePending?.kind === "pull" && showPull));
-  const confirmText = activePending
-    ? `${activePending.kind === "push" ? "推送" : "拉取"} ${branch} → ${upstream}` +
-      (activePending.kind === "push" ? `（领先 ${ahead}）` : `（落后 ${behind}，快进合并）`)
-    : "";
   const staged = git.staged ?? 0;
   const unstaged = git.unstaged ?? 0;
   const untracked = git.untracked ?? 0;
@@ -507,63 +433,15 @@ export function GitStatus({
           </span>
         ) : null}
       </button>
-      {/* 推拉按钮与结果提示放在 git-status 容器之外：该容器 max-width+overflow:hidden 会裁掉尾部按钮。 */}
-      {showPush || showPull ? (
-        <span className="status-item git-actions">
-          {showPush ? (
-            <button
-              className="icon-btn status-icon-btn git-action"
-              onClick={handlePushClick}
-              disabled={isBusy}
-              aria-expanded={activePending?.kind === "push"}
-              title={pushTitle}
-              aria-label={pushTitle}
-            >
-              <Icon name="git-push" size={12} strokeWidth={2} />
-            </button>
-          ) : null}
-          {showPull ? (
-            <button
-              className="icon-btn status-icon-btn git-action"
-              onClick={handlePullClick}
-              disabled={isBusy}
-              aria-expanded={activePending?.kind === "pull"}
-              title={pullTitle}
-              aria-label={pullTitle}
-            >
-              <Icon name="git-pull" size={12} strokeWidth={2} />
-            </button>
-          ) : null}
-        </span>
-      ) : null}
-      {confirmVisible ? (
-        <span className="git-confirm" role="group" aria-label={confirmText}>
-          <span className="git-confirm-text">{confirmText}</span>
-          <button
-            type="button"
-            className="git-confirm-btn"
-            onClick={handleConfirmClick}
-            title={confirmText}
-            aria-label={confirmText}
-          >
-            {activePending?.kind === "push" ? "确认推送" : "确认拉取"}
-          </button>
-          <button
-            type="button"
-            className="btn-ghost git-confirm-cancel"
-            onClick={handleCancelConfirmClick}
-            title="取消"
-            aria-label="取消"
-          >
-            取消
-          </button>
-        </span>
-      ) : null}
-      {notice ? (
-        <span className={notice.ok ? "git-notice ok" : "git-notice err"} title={notice.text}>
-          {notice.text}
-        </span>
-      ) : null}
+      {/* 推拉按钮与确认行放在 git-status 容器之外：该容器 max-width+overflow:hidden 会裁掉尾部按钮。 */}
+      <GitPushPullActions
+        git={git}
+        busy={!!busy}
+        inflight={action ?? null}
+        workdir={workdir}
+        buttonClassName="icon-btn status-icon-btn git-action"
+        onAction={handleAction}
+      />
       <span className="status-div" aria-hidden="true">
         |
       </span>
@@ -583,7 +461,7 @@ function StatusBar({
   context,
   git,
   gitBusy,
-  gitNotice,
+  gitAction,
   onGitAction,
   onOpenDiff,
   onChange,
@@ -603,11 +481,11 @@ function StatusBar({
   context?: ContextInfo | null;
   /** 选中 Thread workdir 的 git 一眼状态（App 按 selected.id 轮询 GET /api/threads/{id}/git），非仓传 {isGit:false} 即隐藏。 */
   git?: GitStatusInfo | null;
-  /** 推拉飞行态（App 侧 gitBusy），透传给 GitStatus 禁用两按钮。 */
-  gitBusy?: "push" | "pull" | null;
-  /** 推拉结果短提示（App 侧 gitNotice），GitStatus 内纯展示不计时。 */
-  gitNotice?: { ok: boolean; text: string } | null;
-  /** 推拉按钮回调（App 侧 handleGitAction 调后端 pull/push）。 */
+  /** 共享写操作闸门飞行态（App 层同一把 gate）：透传给 GitStatus 禁用推拉按钮。 */
+  gitBusy?: boolean;
+  /** 正在执行的推拉类型（仅 push/pull 飞行时有值）：标题“推送中…”并保住该钮可见。 */
+  gitAction?: "push" | "pull" | null;
+  /** 推拉按钮回调（App 侧 handleGitAction 调后端 pull/push，结果 toast 统一反馈）。 */
   onGitAction?: (kind: "push" | "pull") => void;
   /** 点底栏 git 状态打开/聚焦工作区改动 Tab（App 侧保证 diff 单例）。 */
   onOpenDiff?: () => void;
@@ -752,7 +630,7 @@ function StatusBar({
             ) : null}
           </span>
         ) : null}
-        <GitStatus git={git} busy={gitBusy} notice={gitNotice} onGitAction={onGitAction} onOpenDiff={onOpenDiff} workdir={workdir} />
+        <GitStatus git={git} busy={gitBusy} action={gitAction} onGitAction={onGitAction} onOpenDiff={onOpenDiff} workdir={workdir} />
         <ContextTree ctx={context ?? null} usage={usage} isSubThread={isSubThread} />
       </div>
       <div className="status-right">

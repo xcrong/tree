@@ -19,7 +19,7 @@
 //   DELETE /api/threads/{id}（Thread 级联删整棵子树，先子后父逐条发 thread.deleted）
 //   POST   /api/threads/{id}/archive {archived}
 //   GET    /api/threads/{id}/git/changes -> {isGit,branch,hash,ahead,behind,insertions,deletions,changes[]}（Git 视图状态栏 + 变更列表）
-//   GET    /api/threads/{id}/git/file-diff?path=&staged=&orig= -> {binary,tooLarge,lines[]}
+//   GET    /api/threads/{id}/git/file-diff?path=&staged=&oldPath= -> {binary,tooLarge,lines[]}
 //   POST   /api/threads/{id}/git/{stage,unstage,discard,hunk,conflict,commit} -> {ok}
 //   GET    /api/threads/{id}/git/{history,commit/{rev},branches,stashes,remotes,worktrees} + 对应写操作
 //   GET    /api/threads/{id}/context -> {used,limit,limitSource,threshold,messages,model,providerId}（底栏容量树）
@@ -49,11 +49,13 @@
 
 import type {
   Block,
+  BlockKind,
   Branch,
   CommandInfo,
   ContextInfo,
   DefaultsInfo,
   GitStatusInfo,
+  KindDefault,
   MCPServerInfo,
   Message,
   ProviderInfo,
@@ -63,22 +65,42 @@ import type {
   QuoteInfo,
   StreamEvent,
   Thread,
+  ThreadKind,
   UpdateResult,
   VersionInfo,
   Workspace,
 } from "../types";
 import { log } from "../log";
 import { asRecord, asString, pickEnum } from "../utils/asRecord";
-import { normalizeUsage } from "../utils/usage";
+import { usageFromRaw } from "../utils/usage";
 import { ApiError, BASE, req, reqTimeout, reqWithHeaders, toErrorMessage } from "./http";
 
 // 后端 DTO 是小写键（role/blocks/kind/text/toolId/...），前端类型是大写键
 // （Role/Blocks/Kind/Text/...）：fetch 边界统一归一化，展示层只认大写。
 // fetch 边界的未类型化 JSON 一律先收成 Record<string, unknown>（utils/asRecord 唯一入口），
 // 字段读取靠 typeof 窄化（asString/coerce），禁止 any 透传到展示层类型。
-function toBlock(raw: unknown): Block {
+// BlockKind 白名单唯一真源（含 compact_progress）：fetch 边界（toBlock）与 SSE 增量解析共用，
+// 未知/脏 kind 一律归 text（不把脏枚举透传成未知渲染分支）。
+export const BLOCK_KINDS = [
+  "text",
+  "reasoning",
+  "reasoning_summary",
+  "toolcall",
+  "toolresult",
+  "dispatch",
+  "done",
+  "image",
+  "compact",
+  "compact_progress",
+] as const satisfies readonly BlockKind[];
+
+export function isBlockKind(v: unknown): v is BlockKind {
+  return typeof v === "string" && (BLOCK_KINDS as readonly string[]).includes(v);
+}
+
+export function toBlock(raw: unknown): Block {
   const r = asRecord(raw);
-  const kind = pickEnum("block.kind", r.kind, ["text", "reasoning", "reasoning_summary", "toolcall", "toolresult", "dispatch", "done", "image", "compact"] as const, "text");
+  const kind = pickEnum("block.kind", r.kind, BLOCK_KINDS, "text");
   // 压缩块元数据归一：后端 blockDTO.compact 下发（小写键），缺失按未知处理。
   const rc = asRecord(r.compact);
   const numOrUndef = (v: unknown): number | undefined =>
@@ -162,16 +184,8 @@ function toBranch(raw: unknown): Branch {
 function toThread(raw: unknown): Thread {
   const r = asRecord(raw);
   const kids = Array.isArray(r.children) ? r.children : [];
-  const u = r.usage ?? null;
-  const n = u != null ? normalizeUsage(u) : undefined;
-  const usage =
-    n != null
-      ? { inputTokens: n.input, outputTokens: n.output, cachedTokens: n.cached, ...(n.tps != null ? { lastTps: n.tps } : {}) }
-      : undefined;
-  // 全 0/全空也保留对象与否由调用方 normalize 决定；此处原样透传，空即 undefined。
-  const hasUsage =
-    usage != null &&
-    (usage.inputTokens != null || usage.outputTokens != null || usage.cachedTokens != null || usage.lastTps != null);
+  // usage 归一/构造走 utils/usage 唯一入口（空/全未知省略，不编 0）。
+  const usage = usageFromRaw(r.usage);
   // 草稿：后端全量直透 TipTap Doc 对象（DTO draft 字段）；非对象一律按无处理。
   const rawDraft: unknown = r.draft;
   const draft =
@@ -199,7 +213,7 @@ function toThread(raw: unknown): Thread {
     ...(typeof r.providerId === "string" && r.providerId !== "" ? { providerId: r.providerId } : {}),
     ...(typeof r.model === "string" && r.model !== "" ? { model: r.model } : {}),
     thinkingEffort: typeof r.thinkingEffort === "string" ? r.thinkingEffort : "",
-    ...(hasUsage ? { usage } : {}),
+    ...(usage !== undefined ? { usage } : {}),
     ...(draft !== undefined ? { draft } : {}),
   };
 }
@@ -607,15 +621,44 @@ export function getMCPServers(): Promise<MCPServerInfo[]> {
   );
 }
 
+// DefaultsInfo 边界归一（与 toThread 同风格）：kinds 只认 worker|scout|reviewer，
+// provider/model/thinkingEffort 缺失或空串省略（空=跟随父级），展示层不必到处 \"\" 兜底。
+const THREAD_KINDS: readonly ThreadKind[] = ["worker", "scout", "reviewer"];
+
+function toDefaultsInfo(raw: unknown): DefaultsInfo {
+  const r = asRecord(raw);
+  const kindsRaw = asRecord(r.kinds);
+  const kinds: Partial<Record<ThreadKind, KindDefault>> = {};
+  for (const k of THREAD_KINDS) {
+    const kr = asRecord(kindsRaw[k]);
+    const provider = asString(kr.provider);
+    const model = asString(kr.model);
+    const thinkingEffort = asString(kr.thinkingEffort);
+    if (provider === "" && model === "" && thinkingEffort === "") continue;
+    kinds[k] = {
+      ...(provider !== "" ? { provider } : {}),
+      ...(model !== "" ? { model } : {}),
+      ...(thinkingEffort !== "" ? { thinkingEffort } : {}),
+    };
+  }
+  const model = asString(r.model);
+  return {
+    provider: asString(r.provider),
+    ...(model !== "" ? { model } : {}),
+    llmJudgeContinue: r.llmJudgeContinue === true,
+    ...(Object.keys(kinds).length > 0 ? { kinds } : {}),
+  };
+}
+
 export function getDefaults(): Promise<DefaultsInfo> {
-  return req<DefaultsInfo>("/api/config/defaults");
+  return req<unknown>("/api/config/defaults").then(toDefaultsInfo);
 }
 
 export function setDefaults(input: DefaultsInfo): Promise<DefaultsInfo> {
-  return req<DefaultsInfo>("/api/config/defaults", {
+  return req<unknown>("/api/config/defaults", {
     method: "PUT",
     body: JSON.stringify(input),
-  });
+  }).then(toDefaultsInfo);
 }
 
 // 原生目录选择（后端在宿主机显示器上弹系统框）：
@@ -707,12 +750,47 @@ export interface EventStreamOptions {
   onError?: (err: unknown) => void;
 }
 
+// SSE 事件信封边界归一（与 toThread 同风格）：threadId 等可选字段缺失/空串省略
+// （branch.deleted 无 threadId）；rev/baseRev 只有持久事件才带，缺失保持 undefined
+// （不能归 0——0 会被 rev 守卫误判成已应用）；payload 形状随 type 原样透传，由 useLiveFeed 解析。
+function toStreamEvent(raw: unknown): StreamEvent {
+  const r = asRecord(raw);
+  const num = (v: unknown): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) ? v : undefined;
+  const opt = (v: unknown): string | undefined =>
+    typeof v === "string" && v !== "" ? v : undefined;
+  const rev = num(r.rev);
+  const baseRev = num(r.baseRev);
+  const commandId = opt(r.commandId);
+  const threadId = opt(r.threadId);
+  const parentThreadId = opt(r.parentThreadId);
+  const branchId = opt(r.branchId);
+  const taskId = opt(r.taskId);
+  const callId = opt(r.callId);
+  return {
+    v: num(r.v) ?? 0,
+    seq: num(r.seq) ?? 0,
+    epoch: asString(r.epoch),
+    ...(rev !== undefined ? { rev } : {}),
+    ...(baseRev !== undefined ? { baseRev } : {}),
+    ...(commandId !== undefined ? { commandId } : {}),
+    type: asString(r.type),
+    ...(threadId !== undefined ? { threadId } : {}),
+    ...(parentThreadId !== undefined ? { parentThreadId } : {}),
+    ...(branchId !== undefined ? { branchId } : {}),
+    ...(taskId !== undefined ? { taskId } : {}),
+    ...(callId !== undefined ? { callId } : {}),
+    payload: r.payload,
+    at: asString(r.at),
+  };
+}
+
 export function subscribeEvents({ since, onEvent, onResync, onError }: EventStreamOptions): () => void {
   const url = since ? `/api/events?since=${encodeURIComponent(since)}` : "/api/events";
   const src = new EventSource(url);
   src.onmessage = (msg) => {
     try {
-      onEvent(JSON.parse(msg.data) as StreamEvent);
+      onEvent(toStreamEvent(JSON.parse(msg.data)));
     } catch (err) {
       onError?.(err);
     }

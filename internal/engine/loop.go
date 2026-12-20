@@ -346,20 +346,8 @@ func (e *Engine) DeleteThread(threadID string) error {
 	if !ok {
 		return fmt.Errorf("Thread %s 不存在", threadID)
 	}
-	// 收集删除序（先子后父）。
-	order := make([]string, 0, len(t.Children)+1)
-	seen := make(map[string]bool, len(t.Children)+1)
-	for _, cid := range t.Children {
-		if cid == threadID || seen[cid] {
-			continue
-		}
-		seen[cid] = true
-		if _, ok := e.subThreads[cid]; !ok {
-			continue
-		}
-		order = append(order, cid)
-	}
-	order = append(order, threadID)
+	// 收集删除序（先子后父）：合并 Children 与反向挂载子单（见 childSubThreadsLocked）。
+	order := append(e.childSubThreadsLocked(threadID), threadID)
 	// 同 Prompt：runLoop 异步抢锁窗口内 TryLock 可能成功，须再查整棵 running 快拒。
 	for _, id := range order {
 		if e.running[id] {
@@ -450,25 +438,8 @@ func (e *Engine) ArchiveThread(threadID string, archived bool) error {
 	if !archived {
 		want = domain.StatusPending
 	}
-	// 先按父→子 DFS 收集子树（SubThread children 恒空，仍走 DFS 与 Delete 同口径、防重访）。
-	ids := []string{threadID}
-	seen := map[string]bool{threadID: true}
-	var walk func(cur string)
-	walk = func(cur string) {
-		p, ok := e.threads[cur]
-		if !ok {
-			return
-		}
-		for _, cid := range p.Children {
-			if seen[cid] {
-				continue
-			}
-			seen[cid] = true
-			ids = append(ids, cid)
-			walk(cid)
-		}
-	}
-	walk(threadID)
+	// 先按父→子前序收集子树（含反向挂载子单，见 collectSubtreeLocked）：与 Delete 同口径、防重访。
+	ids := e.collectSubtreeLocked(threadID)
 	// 归档先收集在途 bg runtime（setArchivedLocked 随即清 descriptor），解锁后 cancel 整组；
 	// watcher 收尾时 descriptor 已不存在而丢弃，不会复活唤醒。
 	var bgToCancel []*bgRuntime
@@ -805,28 +776,11 @@ func (e *Engine) Interrupt(threadID string) error {
 }
 
 func (e *Engine) cancelDFS(id string) {
-	visited := make(map[string]bool)
-	var dfs func(cur string)
-	dfs = func(cur string) {
-		if visited[cur] {
-			return
-		}
-		visited[cur] = true
-		if cancel, ok := e.cancels[cur]; ok {
+	for _, cid := range e.collectSubtreeLocked(id) {
+		if cancel, ok := e.cancels[cid]; ok {
 			cancel()
 		}
-		if t, ok := e.threads[cur]; ok {
-			seen := make(map[string]bool, len(t.Children))
-			for _, cid := range t.Children {
-				if cid == cur || seen[cid] {
-					continue
-				}
-				seen[cid] = true
-				dfs(cid)
-			}
-		}
 	}
-	dfs(id)
 }
 
 // setStatus 置状态并推进该 Thread 的版本（版本随同一次 meta 落盘），返回 (变更前, 变更后) 供事件带出。

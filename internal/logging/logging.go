@@ -121,9 +121,6 @@ func isLogName(name string) bool {
 	return strings.HasSuffix(name, ".log")
 }
 
-// Path 返回本次日志路径（Setup 未成功时为空）。
-func Path() string { return logPath }
-
 // ---- ctx 关联字段（thread/task） ----
 
 type ctxKey struct{}
@@ -297,15 +294,17 @@ var eventByMsg = map[string]string{
 	"删 Branch拒绝：子树串行中":       "branch_delete_rejected_subtree_busy",
 	// 标题精修
 	"LLM 起名失败回退截断": "title_llm_failed_fallback",
-	// spawn / wake
+	// spawn / wake（键必须是现行 slog 文案：调用点在 engine/queue.go 的 enqueueWake 系列，
+	// 旧 "wakeParent …" 文案已不存在，留着就是永远命中不了的死键）
 	"spawn 已启动 SubThread":        "subthread_spawned",
-	"wakeParent 已唤醒父 Thread":     "parent_woken",
-	"wakeParent 已入队":             "parent_wake_queued",
+	"enqueueWake 已唤醒 Thread":     "parent_woken",
+	"enqueueWake 已入队":            "parent_wake_queued",
+	"enqueueWake 已入队（不启 turn）":   "parent_wake_queued_no_turn",
 	"唤醒队列已清空：父已归档":               "wake_queue_cleared_archived",
 	"恢复续跑：已启动排队唤醒Thread":         "resume_started_queued_wake",
-	"wakeParent 丢弃：父 Thread 不存在": "parent_wake_dropped_parent_gone",
-	"wakeParent 丢弃：父已归档":         "parent_wake_dropped_parent_archived",
-	"wakeParent 丢弃：父工种为空":        "parent_wake_dropped_no_kind",
+	"enqueueWake 丢弃：Thread 不存在":  "parent_wake_dropped_parent_gone",
+	"enqueueWake 丢弃：Thread 已归档":  "parent_wake_dropped_parent_archived",
+	"enqueueWake 丢弃：Thread 工种为空": "parent_wake_dropped_no_kind",
 	// provider 绑定回落
 	"Thread 绑定供应商解析失败":                 "thread_provider_unresolvable",
 	"SubThread 工种供应商解析失败回落父 Thread 模型": "subthread_provider_fallback",
@@ -327,6 +326,12 @@ var eventByMsg = map[string]string{
 	"读 commands 目录失败，跳过注入":    "commands_dir_read_failed",
 	"读命令文件失败，跳过":              "command_file_read_failed",
 	"读斜杠命令失败，跳过":              "slash_command_read_failed",
+	// 启动降级 / 无鉴权外露 / 托盘：纯 CJK 文案不补映射就会 fallback 成 event="msg"
+	"监听非本机地址且无鉴权": "serve_remote_no_auth",
+	"无可用供应商：服务降级启动，请在设置页新建供应商（配置路径见上方启动日志）": "startup_degraded_no_provider",
+	"默认供应商不存在，降级启动":           "startup_degraded_provider_missing",
+	"启动供应商构建失败，降级启动（可进设置页修复）": "startup_degraded_provider_build_failed",
+	"托盘事件循环退出":                "tray_loop_exited",
 	// api / 事件总线 / 终端
 	"api 失败":            "api_failed",
 	"事件总线丢弃终端事件":        "event_bus_dropped_terminal",
@@ -336,6 +341,7 @@ var eventByMsg = map[string]string{
 	"终端 WebSocket 握手失败": "terminal_ws_handshake_failed",
 	"终端写 PTY 失败":        "terminal_pty_write_failed",
 	"终端退出帧写入失败":         "terminal_exit_frame_failed",
+	"终端设置 PTY 尺寸失败":     "terminal_pty_resize_failed",
 	"后台 git fetch 失败":   "git_fetch_background_failed",
 }
 

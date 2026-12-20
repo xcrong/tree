@@ -160,21 +160,18 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	if messages == nil {
 		messages = []any{}
 	}
-	// max_tokens 口径：req.MaxTokens > 0 用 req；否则档案 MaxOutputTokens > 0 用它；否则 4096。
-	maxTokens := req.MaxTokens
+	// max_tokens 口径与 chat/responses 统一（resolveMaxTokens）：req.MaxTokens > 0 用 req；
+	// 否则档案 MaxOutputTokens > 0 用它；都没有时本协议字段必填，回落 4096。
+	maxTokens := resolveMaxTokens(req.MaxTokens, p.profileFor(model))
 	if maxTokens <= 0 {
-		if prof := p.profileFor(model); prof != nil && prof.MaxOutputTokens > 0 {
-			maxTokens = prof.MaxOutputTokens
-		} else {
-			maxTokens = 4096
-		}
+		maxTokens = 4096
 	}
 	payload := map[string]any{
 		"model": model, "max_tokens": maxTokens,
 		"messages": messages, "stream": true,
 	}
-	// 思考强度：req 显式优先，否则档案 ThinkingOptions 第一项；空不加字段，
-	// off/none 走 disabled，"on" 走 enabled+8192。
+	// 思考强度：req 显式优先，否则档案 ThinkingOptions 第一项；空不加字段（走网关默认），
+	// off/none 显式 disabled（三协议里只有本协议真发关闭），"on" 走 enabled+8192。
 	switch effort := resolveEffort(req.ThinkingEffort, p.ModelProfiles, model); effort {
 	case "":
 		// 不指定：不加 thinking 字段（保持现状）。
@@ -389,6 +386,9 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	// 长度截断直通 runLoop：stop_reason=max_tokens 即输出被砍半，续跑才有完整回复。
 	msg.Truncated = stopReason == "max_tokens"
 	streamDone(sink)
-	slog.InfoContext(ctx, "anthropic 成功", "endpoint", p.endpoint(), "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "blocks", len(msg.Blocks), "stopReason", stopReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+	// 成功日志字段三协议统一：protocol/stopReason/stopDetail/textLen/reasoningLen/toolcalls
+	// （anthropic 的 stop_reason 已含全部原因，stopDetail 留空）。
+	textLen, reasoningLen, toolcalls := msgBlockStats(msg)
+	slog.InfoContext(ctx, "anthropic 成功", "endpoint", p.endpoint(), "protocol", "anthropic", "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "stopReason", stopReason, "stopDetail", "", "textLen", textLen, "reasoningLen", reasoningLen, "toolcalls", toolcalls, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	return msg, nil
 }

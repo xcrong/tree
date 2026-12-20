@@ -215,7 +215,7 @@ func TestEditTool(t *testing.T) {
 }
 
 // TestReadPagination 覆盖 read 分页：小文件行为不变、大文件 limit 截断、
-// offset 为 1-based；越界回空+提示不报错、负数钳 1、非 number 报错、上限 5000 钳制、64KB 兜底。
+// offset 为 1-based；越界回空+提示不报错、负数钳 1、非 number 报错、上限 2000 钳制、64KB 兜底。
 func TestReadPagination(t *testing.T) {
 	ctx := context.Background()
 	newBigThread := func(n int) *domain.Thread {
@@ -295,14 +295,14 @@ func TestReadPagination(t *testing.T) {
 		t.Fatalf("limit 非 number 应报错: %v %q", err, r.Output)
 	}
 
-	// 上限 5000 钳制：6000 行取 limit=10000 只示 5000。
+	// 上限 2000 钳制（与回主上下文的 ToolOutputMaxLines 一致）：6000 行取 limit=10000 只示 2000。
 	thBig := newBigThread(6000)
 	r, err = Execute(ctx, thBig, "read", `{"path":"big.txt","offset":1,"limit":10000}`)
 	if err != nil {
 		t.Fatalf("大 limit 应钳制不断言错: %v", err)
 	}
-	if !strings.Contains(r.Output, "[Truncated: 6000 lines total, showing 1-5000]") {
-		t.Fatalf("上限应钳 5000: %q", r.Output[len(r.Output)-200:])
+	if !strings.Contains(r.Output, "[Truncated: 6000 lines total, showing 1-2000]") {
+		t.Fatalf("上限应钳 2000: %q", r.Output[len(r.Output)-200:])
 	}
 
 	// 64KB 兜底：超大单行截一次。

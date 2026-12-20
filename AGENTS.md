@@ -11,11 +11,11 @@
 ## 2. 铁律（绝不违反）
 
 - 三层锁死，不扩展、不套娃：`Branch → Thread → SubThread`；SubThread 不再开子，同父同时 running ≤4。
-- SubThread 只能 `spawn` 创建，只给 `Title + Workspace 路径约束`，不给父全历史；终态只回 `Summary/Diff/Verdict`，绝不自动合回。
-- 共享同一份磁盘 checkout，不拷贝；Workspace 随 Branch 走，不单独改；`--isolated` 默认关。
-- 工具全自动放行，唯一硬拦是 Workspace 越界；缺路径默认 `Workspaces[0]`，跨仓必须显式指。
+- SubThread 只能 `spawn` 创建，只给 `Title + Workspace 路径约束`，不给父全历史；终态只回 `Summary`（reviewer 的 approve/request_changes 结论写在 Summary 里），绝不自动合回。
+- 共享同一份磁盘 checkout，不拷贝；Workspace 随 Branch 走，不单独改。
+- 工具全自动放行，无路径沙箱：工具跑在启动用户 OS 权限上，仓外路径读写与仓内同口径（见 `internal/tools/exec.go` resolveFor 与系统提示词）；缺路径默认 `Workspaces[0]`，跨仓必须显式指，写在仓外要在回复里说明。
 - 跑中消息用 steer 追加（下一迭代边界消费），硬停才用 Interrupt；SubThread 终态回调走父 Thread 的 WakeQueue 持久化队列（落盘 meta，父 turn 收尾逐条 pop 各起独立 turn），不走 steer；合回/Pull/Revert 一律显式。
-- `internal/engine|domain|tools|providers|transport` 永不 import UI，前后端只经 `transport/http` 通信。
+- `internal/engine|domain|tools|providers|transport` 永不 import UI，前后端只经 `internal/transport`（HTTP 层 `http_*.go`）通信。
 - 配置/模型/思考强度不猜：只认代码与 `[defaults]`，旧键忽略，不经 `spawn` 透传模型。
 - 消息流是线性时间流：落盘的块必须留在它发生的位置（追加在当时流尾，不插进历史、不前移后移、不被后来的块挤走）。只有不落盘的临时块（如压缩进度 `compact_progress`）允许消失。位置错了就是误导，就是缺陷。
 - 没有遇到 bug 就不要写测试； 遇到 bug ， 先写测试锁定 bug。

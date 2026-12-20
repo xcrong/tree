@@ -21,7 +21,8 @@ import type {
   ProviderModelsResult,
   ThreadKind,
 } from "../types";
-import { THEME_KEY, applyTheme, loadTheme, type ThemeMode } from "../utils/theme";
+import { applyTheme, loadTheme, saveTheme, type ThemeMode } from "../utils/theme";
+import { stableStringify } from "../utils/stableStringify";
 import { Icon, type IconName } from "./icons";
 import ProviderCard from "./settings/ProviderCard";
 import ProviderForm from "./settings/ProviderForm";
@@ -85,15 +86,6 @@ const THEME_OPTIONS: { value: ThemeMode; label: string; icon: IconName }[] = [
   { value: "dark", label: "深色", icon: "moon" },
   { value: "system", label: "跟随系统", icon: "monitor" },
 ];
-
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "";
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`);
-  return `{${entries.join(",")}}`;
-}
 
 function cloneDefaults(d: DefaultsInfo | null): DefaultsInfo | null {
   return d === null ? null : (JSON.parse(JSON.stringify(d)) as DefaultsInfo);
@@ -171,14 +163,11 @@ export default function Settings({
   // 主题三态：打开弹窗读当前值，切换即 applyTheme 写 dataset + 落盘（与旧底栏同口径）。
   const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
 
+  // 写盘走 utils/theme.saveTheme（appStorage 底座统一记日志），组件不直连 localStorage。
   const handleThemeChange = (mode: ThemeMode) => {
     setTheme(mode);
     applyTheme(mode);
-    try {
-      localStorage.setItem(THEME_KEY, mode);
-    } catch (e) {
-      log.warn("theme.persist_failed", "主题持久化失败，不影响本次切换", e);
-    }
+    saveTheme(mode);
   };
 
   useEffect(() => {
@@ -186,7 +175,7 @@ export default function Settings({
       if (e.key !== "Escape") return;
       // 原生下拉展开/输入法组合中不劫持 Esc（window keydown 直达会误关弹窗）。
       const t = e.target as HTMLElement | null;
-      if (e.isComposing || (t && (t.tagName === "SELECT" || t.tagName === "TEXTAREA"))) return;
+      if (e.isComposing || e.keyCode === 229 || (t && (t.tagName === "SELECT" || t.tagName === "TEXTAREA"))) return;
       // Dialog 捕获阶段已先处理本拍 Esc（defaultPrevented 为其标记）：它调的
       // onRequestClose 已走守卫/表单脏确认——确认行本拍刚上膛则到此为止不重复关；
       // 确认行在按 Esc 之前已在时，Esc 语义是落「继续」侧取消确认，故在此补取消。

@@ -1,15 +1,12 @@
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
-  useMemo,
-  useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { toErrorMessage } from "../../api/client";
+import { useGitGate } from "../../hooks/useGitBusyGate";
 import { log } from "../../log";
 import type { GitChangeStatus } from "../../types";
 import { Icon } from "../icons";
@@ -183,41 +180,11 @@ export function RefreshButton({ loading, onRefresh }: { loading: boolean; onRefr
   );
 }
 
-// 状态栏推拉与各子页写操作打的是后端同一个工作区：共用一把 busy，否则前端两套状态
-// 各自放行、并发撞后端 409。ref 是同一 tick 内的同步闸门（state 要等下次渲染才生效），
-// 只在回调里读写，不在渲染期碰。
-export type GitBusyGate = {
-  busy: boolean;
-  tryStart: () => boolean;
-  end: () => void;
-};
-
-export const GitBusyContext = createContext<GitBusyGate | null>(null);
-
-// GitView 顶层用它造闸门，下游 useGitOp 与状态栏推拉共用它。
-export function useGitBusyGate(): GitBusyGate {
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
-  const tryStart = useCallback(() => {
-    if (busyRef.current) return false;
-    busyRef.current = true;
-    setBusy(true);
-    return true;
-  }, []);
-  const end = useCallback(() => {
-    busyRef.current = false;
-    setBusy(false);
-  }, []);
-  return useMemo(() => ({ busy, tryStart, end }), [busy, tryStart, end]);
-}
-
 // 写操作统一口径：飞行中不并发（后端同一工作区串行操作），失败把后端中文原文落到页面 banner。
 // onFail 返回 true 表示调用方已接管这条错误（如工作树需二次确认后强制删除），此时不再显示 banner。
-// 有 GitBusyContext 就挂共享闸门（状态栏推拉与子页写操作互相禁用），没有则退回本地闸门。
+// 闸门由 App 层 Provider 下发（底栏推拉与 Git 视图各页写操作共用同一把），没有则退回本地闸门。
 export function useGitOp(threadId: string, onDone: () => void) {
-  const shared = useContext(GitBusyContext);
-  const local = useGitBusyGate();
-  const gate = shared ?? local;
+  const gate = useGitGate();
   const [opError, setOpError] = useState("");
   const run = useCallback(
     async (fn: () => Promise<void>, event: string, onFail?: (message: string) => boolean) => {

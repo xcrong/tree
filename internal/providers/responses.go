@@ -177,8 +177,13 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		"input":  toResponsesInput(req),
 		"stream": true,
 	}
-	// 思考强度：req 显式优先，否则档案 ThinkingOptions 第一项；空/off/none 省略。
-	// "on" 照常发送（reasoning.effort="on"）。
+	// 输出上限：与 chat/anthropic 同口径（req.MaxTokens 优先，否则档案 MaxOutputTokens），
+	// 两者都没有就不发 max_output_tokens，走网关默认（算法见 resolveMaxTokens）。
+	if mt := resolveMaxTokens(req.MaxTokens, p.profileFor(model)); mt > 0 {
+		payload["max_output_tokens"] = mt
+	}
+	// 思考强度：req 显式优先，否则档案 ThinkingOptions 第一项；空/off/none 一律省略字段
+	// （=走网关默认，网关可能仍开着思考，本协议不主动发关闭值）。"on" 照常发送。
 	if effort := resolveEffort(req.ThinkingEffort, p.ModelProfiles, model); effort != "" && effort != "off" && effort != "none" {
 		payload["reasoning"] = map[string]any{"effort": effort}
 	}
@@ -218,6 +223,7 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	// stopReason 是 response.completed/incomplete/failed 里 response.status，
 	// incompleteReason 是 status=incomplete 时 incomplete_details.reason
 	// （max_output_tokens/content_filter 等），只记日志不改行为。
+	// 日志里这对字段统一叫 stopReason/stopDetail（stopDetail 可空），与另两协议同键。
 	var stopReason, incompleteReason string
 	reasonAcc := func(itemID string) *responsesReasonAcc {
 		a := reasonByItem[itemID]
@@ -409,10 +415,13 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	// 被审查看续跑也无用，不直通），续跑才有完整回复。
 	msg.Truncated = stopReason == "incomplete" && incompleteReason != "content_filter"
 	streamDone(sink)
+	// 成功/空消息日志字段三协议统一：protocol/stopReason/stopDetail/textLen/reasoningLen/toolcalls
+	// （stopDetail=incomplete_details.reason，非 incomplete 时为空）。
+	textLen, reasoningLen, toolcalls := msgBlockStats(msg)
 	if len(msg.Blocks) == 0 {
-		slog.WarnContext(ctx, "responses 空消息", "endpoint", p.endpoint(), "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "stop", stopReason, "incompleteReason", incompleteReason, "hint", "网关可能只回 reasoning，未含 output_text/toolcall")
+		slog.WarnContext(ctx, "responses 空消息", "endpoint", p.endpoint(), "protocol", "responses", "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "stopReason", stopReason, "stopDetail", incompleteReason, "textLen", textLen, "reasoningLen", reasoningLen, "toolcalls", toolcalls, "hint", "网关可能只回 reasoning，未含 output_text/toolcall")
 	} else {
-		slog.InfoContext(ctx, "responses 成功", "endpoint", p.endpoint(), "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "textLen", text.Len(), "toolcalls", len(order), "stop", stopReason, "incompleteReason", incompleteReason, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+		slog.InfoContext(ctx, "responses 成功", "endpoint", p.endpoint(), "protocol", "responses", "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "stopReason", stopReason, "stopDetail", incompleteReason, "textLen", textLen, "reasoningLen", reasoningLen, "toolcalls", toolcalls, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	}
 	return msg, nil
 }

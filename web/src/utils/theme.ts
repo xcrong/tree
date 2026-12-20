@@ -3,19 +3,20 @@
 // document.documentElement.dataset.theme 切换，无值=跟随系统（tokens 的
 // prefers-color-scheme 回落块接管，无需 JS 监听）。
 import { log } from "../log";
+import { readString, writeString } from "./appStorage";
 
 export type ThemeMode = "light" | "dark" | "system";
 
 export const THEME_KEY = "tree.theme";
 
 export function loadTheme(): ThemeMode {
-  try {
-    const raw = localStorage.getItem(THEME_KEY);
-    return raw === "light" || raw === "dark" ? raw : "system";
-  } catch (e) {
-    log.warn("theme.load_failed", "主题读取失败，按跟随系统处理", e);
-    return "system";
-  }
+  const raw = readString(THEME_KEY);
+  return raw === "light" || raw === "dark" ? raw : "system";
+}
+
+// 主题写盘（走 appStorage 底座：失败只记日志，不影响本次切换）。
+export function saveTheme(mode: ThemeMode): void {
+  writeString(THEME_KEY, mode);
 }
 
 export function applyTheme(mode: ThemeMode): void {

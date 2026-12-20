@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/textutil"
 )
 
 // tree open 是无头服务器上新建 Branch 的命令：网页「新建 Branch」走系统文件夹选择框，
@@ -218,12 +219,10 @@ func postBranch(ctx context.Context, client *http.Client, base, absPath, title s
 	return b, nil
 }
 
+// bodySnippet 取响应体首段做错误展示：按 rune 截断（textutil.TruncRunes 与
+// 其他层同一实现，不按字节切碎 UTF-8 中文）。
 func bodySnippet(raw []byte) string {
-	s := strings.TrimSpace(string(raw))
-	if len(s) > 200 {
-		s = s[:200] + "…"
-	}
-	return s
+	return textutil.TruncRunes(strings.TrimSpace(string(raw)), 200)
 }
 
 // openOffline 服务连不上时直写本地 Branch 存储（与引擎落盘同一格式 br_<n>.json）。

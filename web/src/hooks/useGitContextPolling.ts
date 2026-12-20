@@ -1,18 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { getGitStatus, getThreadContext, gitPull, gitPush, toErrorMessage } from "../api/client";
 import { log } from "../log";
 import type { ContextInfo, GitStatusInfo } from "../types";
-import { usePolling } from "./usePolling";
+import { showToast } from "../utils/toast";
 import { snapshotForThread } from "./gitContextSnap";
+import type { GitBusyGate } from "./useGitBusyGate";
+import { usePolling } from "./usePolling";
 
 // 底栏 git 一眼状态 + 容量树轮询与推拉：选中 Thread 维度，失败不清旧值防底栏闪烁。
 // 但“防闪烁”只限同一 Thread 内；tid 不匹配（切 Thread）必须视为无数据，见 gitStatus/ctxInfo。
+// 推拉写操作共用 App 层注入的 gate（与 GitView 各页同一把闸门），结果反馈统一走全局 toast。
 export function useGitContextPolling({
   online,
   selectedThreadId,
+  gate,
 }: {
   online: boolean;
   selectedThreadId: string;
+  /** App 层共享写操作闸门：底栏推拉与 GitView 写操作互斥（后端同 workspace 串行，防并发撞 409）。 */
+  gate: GitBusyGate;
 }) {
   // 底栏 git 一眼状态：按选中 Thread id 轮询 GET /api/threads/{id}/git（后端 3s 缓存，前端 5s 一轮）。
   // 非仓/离线/未选中置 null 即隐藏该段；失败静默不清旧值，避免同一 Thread 底栏闪烁。
@@ -26,17 +32,15 @@ export function useGitContextPolling({
   const [ctxSnap, setCtxSnap] = useState<{ tid: string; v: ContextInfo | null }>({ tid: "", v: null });
   const ctxInfo =
     online && selectedThreadId ? snapshotForThread(ctxSnap, selectedThreadId) : null;
-  // 推拉飞行态：非空时底栏两按钮都禁用，防并发（后端单 workspace 串行）。
-  const [gitBusy, setGitBusy] = useState<"push" | "pull" | null>(null);
-  const gitBusyRef = useRef<"push" | "pull" | null>(null);
-  // 推拉结果短提示：成功/失败文案，5 秒后自动消失（纯展示，不进 backend 文案）。
-  const [gitNotice, setGitNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  // 推拉飞行类型：仅 push/pull 飞行时有值（按钮标题“推送中…”并按类型保住正在跑的钮）；
+  // 禁用/互斥看 gate.busy（共享闸门，含 Git 视图里的其它写操作）。
+  const [gitAction, setGitAction] = useState<"push" | "pull" | null>(null);
 
   // 底栏两段清零已改渲染期派生（见 gitSnap/ctxSnap 处），这里不再同步清零。
 
   // 底栏 git 轮询：选中变化即刷一次 + 5s 一轮 + 窗口聚焦刷（切回来看最新）。
   // 后端按 path 3s 缓存，大仓也不轰；tool 跑完/切分支靠下一轮收敛，不另订阅 SSE。
-  // 失败不清旧值（比如 git 二进制缺失的瞬间抖动），下轮再试。
+  // 失败不清旧值（比如 git 二进制缺失的瞬间抖动），下轮再试。页面隐藏由 usePolling 统一跳过。
   usePolling(online && !!selectedThreadId, 5000, selectedThreadId, (current) => {
     getGitStatus(selectedThreadId)
       .then((g) => { if (current()) setGitSnap({ tid: selectedThreadId, v: g.isGit ? g : null }); })
@@ -51,36 +55,28 @@ export function useGitContextPolling({
       .catch((e) => log.warn("app.context_poll_failed", "底栏容量轮询失败，保留旧值 thread=" + selectedThreadId, e));
   });
 
-  // 推拉结果 5s 自动消失：新结果重开计时，旧 timer 清掉防串台。
-  useEffect(() => {
-    if (!gitNotice) return;
-    const t = window.setTimeout(() => setGitNotice(null), 5000);
-    return () => window.clearTimeout(t);
-  }, [gitNotice]);
-
-  // 底栏推拉：飞行中禁用（后端同 workspace 串行，409 兜底）；
-  // 成功用回包 git 直接刷底栏，不等下一轮 5s 轮询；失败原文展示在底栏 notice。
+  // 推拉执行：成功用回包 git 直接刷底栏，不等下一轮 5s 轮询；
+  // 结果反馈统一走 toast（与 Git 视图写操作同载体），返回 true=执行且成功（Git 视图据此刷新自身数据）。
   const handleGitAction = useCallback(
-    async (kind: "push" | "pull") => {
-      // 同步 ref 守卫：连点两次在 state 提交前也能拦住（旧代码只读 state 可能双发）。
-      if (!selectedThreadId || gitBusyRef.current) return;
-      gitBusyRef.current = kind;
-      setGitBusy(kind);
-      setGitNotice(null);
+    async (kind: "push" | "pull"): Promise<boolean> => {
+      if (!selectedThreadId || !gate.tryStart()) return false;
+      setGitAction(kind);
       try {
         const r = kind === "push" ? await gitPush(selectedThreadId) : await gitPull(selectedThreadId);
         if (r.git) setGitSnap({ tid: selectedThreadId, v: r.git.isGit ? r.git : null });
-        setGitNotice({ ok: true, text: r.message });
+        showToast(r.message !== "" ? r.message : kind === "push" ? "推送成功" : "拉取成功", "success");
+        return true;
       } catch (e) {
         log.warn("app.git_action_failed", "Git 推拉失败 kind=" + kind + " thread=" + selectedThreadId, e);
-        setGitNotice({ ok: false, text: toErrorMessage(e) });
+        showToast(toErrorMessage(e), "error");
+        return false;
       } finally {
-        gitBusyRef.current = null;
-        setGitBusy(null);
+        setGitAction(null);
+        gate.end();
       }
     },
-    [selectedThreadId],
+    [selectedThreadId, gate],
   );
 
-  return { gitStatus, ctxInfo, gitBusy, gitNotice, handleGitAction };
+  return { gitStatus, ctxInfo, gitBusy: gate.busy, gitAction, handleGitAction };
 }

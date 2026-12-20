@@ -27,7 +27,6 @@ export default function RemotesPage({
   const { busy, opError, run } = useGitOp(threadId, onRefresh);
 
   usePolling(true, 8000, `${threadId}|${tick}`, (current) => {
-    if (document.hidden) return;
     getGitRemotes(threadId)
       .then((list) => {
         if (!current()) return;

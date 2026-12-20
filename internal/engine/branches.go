@@ -293,15 +293,11 @@ func (e *Engine) saveBranchLocked(b *domain.Branch) {
 }
 
 // loadBranchesLocked 从 storeDir 恢复 Branch，并把 branchSeq 置为 max(br_N)。
-// 调用方须持有 e.mu；ThreadIDs dangling 的剪枝由 domain.LoadBranches 按
-// present（Thread存在集）完成。
-func (e *Engine) loadBranchesLocked() {
+// 调用方须持有 e.mu；present 是全量盘上 Thread 存在集（由 LoadThreads 传入，含未载入的归档），
+// 只剪真正缺盘的 dangling 边，归档 Thread 的 Branch 关联保留不写丢。
+func (e *Engine) loadBranchesLocked(present map[string]bool) {
 	if e.storeDir == "" {
 		return
-	}
-	present := make(map[string]bool, len(e.threads))
-	for id := range e.threads {
-		present[id] = true
 	}
 	branches, err := domain.LoadBranches(e.storeDir, present)
 	if err != nil {

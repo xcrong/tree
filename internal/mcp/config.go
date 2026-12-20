@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
+	"github.com/xcrong/tree/internal/filewrite"
 )
 
 // serverIDRe 限定服务器 ID 字符集（同时保证注册工具名 mcp_<id>_<tool> 可预测）。
@@ -93,23 +94,19 @@ func LoadMCPConfig(path string) ([]ServerConfig, error) {
 }
 
 // EnsureSection 幂等地确保 [mcp_servers.<id>] 段存在（预置模板由调用方注入）：
-//   - 文件不存在：建目录（0700）并以 newFileText 新建（0600）；
-//   - 文件存在但缺该段：追加 appendText（保证换行分隔），保留原文件其余内容；
+//   - 文件不存在：以 newFileText 新建（目录 0700、文件 0600）；
+//   - 文件存在但缺该段：读全量 → 拼上 appendText（保证换行分隔）→ 整写回，保留原文件其余内容；
 //   - 已有该段（哪怕 enabled=false 或改过 URL）：一律不覆盖，直接返回。
 //
+// 落盘统一走 filewrite.WriteAtomic（tmp+fsync+rename，0600）：O_APPEND 直接追加既无
+// fsync 也没有原子性，写一半崩溃就留下半截段，整文件重写才是这个包该有的口径。
 // 解析失败只报错返回，绝不覆盖原文件。
 func EnsureSection(path, id, newFileText, appendText string) error {
-	dir := filepath.Dir(path)
 	if _, err := os.Stat(path); err != nil {
 		if !os.IsNotExist(err) {
 			return fmt.Errorf("读 MCP 配置失败: %w", err)
 		}
-		if dir != "" && dir != "." {
-			if merr := os.MkdirAll(dir, 0o700); merr != nil {
-				return fmt.Errorf("建配置目录失败: %w", merr)
-			}
-		}
-		if werr := os.WriteFile(path, []byte(newFileText), 0o600); werr != nil {
+		if werr := filewrite.WriteAtomic(path, []byte(newFileText), 0o700); werr != nil {
 			return fmt.Errorf("写 MCP 配置失败: %w", werr)
 		}
 		return nil
@@ -125,21 +122,13 @@ func EnsureSection(path, id, newFileText, appendText string) error {
 	if _, ok := fc.MCPServers[id]; ok {
 		return nil
 	}
-	f, ferr := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
-	if ferr != nil {
-		return fmt.Errorf("追加 MCP 配置失败: %w", ferr)
-	}
-	defer f.Close()
-	if cerr := f.Chmod(0o600); cerr != nil {
-		return fmt.Errorf("改 MCP 配置权限失败: %w", cerr)
-	}
 	text := appendText
 	if len(raw) == 0 {
 		text = strings.TrimPrefix(appendText, "\n")
 	} else if raw[len(raw)-1] != '\n' {
 		text = "\n" + text
 	}
-	if _, werr := f.WriteString(text); werr != nil {
+	if werr := filewrite.WriteAtomic(path, []byte(string(raw)+text), 0o700); werr != nil {
 		return fmt.Errorf("追加 MCP 配置失败: %w", werr)
 	}
 	return nil

@@ -96,8 +96,13 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	loaded := 0
+	// present 是全量盘上存在集（含 includeArchived=false 时未载入内存的归档 Thread）：
+	// Branch 剪枝只剔除真正缺盘（已删）的 dangling 边，归档 Thread 的 Branch 关联必须保留，
+	// 否则 Sync 回写会把归档 Thread 从 Branch.ThreadIDs 永久抹掉。
+	present := make(map[string]bool, len(threads)+len(subs))
 	for i := range threads {
 		t := threads[i]
+		present[t.ID] = true
 		if !includeArchived && t.Status == domain.StatusArchived {
 			continue
 		}
@@ -112,6 +117,7 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 	}
 	for i := range subs {
 		s := subs[i]
+		present[s.ID] = true
 		if !includeArchived && s.Status == domain.StatusArchived {
 			continue
 		}
@@ -131,7 +137,7 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 			}
 		}
 	}
-	e.loadBranchesLocked()
+	e.loadBranchesLocked(present)
 	slog.Info("Thread已恢复", "dir", dir, "count", loaded, "threads", len(threads), "subs", len(subs), "includeArchived", includeArchived)
 	return nil
 }

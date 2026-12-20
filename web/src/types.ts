@@ -163,7 +163,7 @@ export type GitChangeStatus = "M" | "A" | "D" | "R" | "!" | "?";
 
 export interface GitChange {
   path: string;
-  origPath?: string;
+  oldPath?: string;
   status: GitChangeStatus;
   staged: boolean;
   insertions: number;
@@ -317,9 +317,17 @@ export interface SubThread extends Thread {
   parentThreadId: string;
 }
 
-// SSE 事件：GET /api/events -> {type, threadId?, parentThreadId?, branchId?, taskId?, callId?, payload, at}。
-// 事件统一 thread.*：thread.created/completed/failed/interrupted/deleted/archived/turn_started/
-// tool_started/tool_finished/task_updated/title_updated/approval_required。旧 branch.* 与 branchId-as-Thread全部作废。
+// SSE 事件：GET /api/events -> {v, seq, epoch, rev?, baseRev?, commandId?, type, threadId?, parentThreadId?, branchId?, taskId?, callId?, payload, at}。
+// 事件统一 thread.* 一套（Thread/SubThread 共用；SubThread 事件带 parentThreadId），另有 branch.deleted
+// （ThreadID 为空、branchId 为被删 Branch，各被删 Thread 的 thread.deleted 先行）；branchId-as-Thread 已作废。
+// 实际枚举（internal/events/events.go EventType）：
+//   thread.created / thread.turn_started / thread.tool_started / thread.tool_finished /
+//   thread.task_updated / thread.completed / thread.failed / thread.interrupted /
+//   thread.title_updated / thread.deleted / thread.archived / thread.compacted /
+//   thread.approval_required（保留枚举，去权限门后 loop 不再发送）/ branch.deleted。
+// 载荷口径：thread.interrupted payload 为终态字符串 "cancelled"|"interrupted"（缺失/非法回退 cancelled）；
+// thread.archived payload 为 bool（true=归档，false=取消归档）；thread.tool_finished 为 {messages,total}；
+// thread.compacted payload 为压缩后模型窗口条数；thread.task_updated 见下方增量清单。
 //
 // 信封（后端 EventBus 统一分配；v/seq/epoch 恒有值，rev/baseRev 只有持久事件才带，commandId 只有写命令才带）：
 //   v          schema 版本（当前 1）；
@@ -348,7 +356,8 @@ export interface StreamEvent {
   baseRev?: number;
   commandId?: string;
   type: string;
-  threadId: string;
+  // branch.deleted 无 threadId（后端 json:"threadId,omitempty"）：消费方先判空再按 Thread 处理。
+  threadId?: string;
   parentThreadId?: string;
   branchId?: string;
   taskId?: string;
@@ -400,9 +409,10 @@ export interface ProviderWrite {
   apiKeyFile?: string;
 }
 
+// 工种默认：三字段后端均 omitempty（缺失=未设，由 client 边界归一为省略）。
 export interface KindDefault {
-  provider: string;
-  model: string;
+  provider?: string;
+  model?: string;
   thinkingEffort?: string;
 }
 

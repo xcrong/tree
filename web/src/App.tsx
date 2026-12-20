@@ -24,7 +24,8 @@ import {
   toErrorMessage,
   type PromptBlock,
 } from "./api/client";
-import { applyResidentLimit, collectSubtreeIds, displayOrder, landBranchSummaries, loadBranchThreads, neighborAfterDelete, partitionArchived, replaceThread, stripThread, upsertThread } from "./api/threads";
+import { collectSubtreeIds, displayOrder, landBranchSummaries, landThreadFull, loadBranchThreads, neighborAfterDelete, partitionArchived } from "./api/threads";
+import { forgetTerminalStatus, unarchivedStatus } from "./utils/threadStatus";
 import { removeThreadSubtree } from "./utils/threadDelete";
 import { log } from "./log";
 import ToastHost from "./components/Toast";
@@ -37,6 +38,7 @@ import { useThreadTabActions } from "./hooks/useThreadTabActions";
 import { threadIdFromHash, useAppPersistence } from "./hooks/useAppPersistence";
 import { useAppStartup } from "./hooks/useAppStartup";
 import { useGitContextPolling } from "./hooks/useGitContextPolling";
+import { GitBusyContext, useGitBusyGate } from "./hooks/useGitBusyGate";
 import { usePanelFocus } from "./hooks/usePanelFocus";
 import { useRightPanelMount, useWideScreen } from "./hooks/useRightPanelMount";
 import { useMirrorRef } from "./hooks/useMirrorRef";
@@ -56,8 +58,8 @@ import {
   SEL_THREAD_KEY,
   SIDEBAR_KEY,
   SIDEBAR_WIDTH_KEY,
-  loadStored,
-  loadStoredList,
+  readString,
+  readStringList,
 } from "./utils/appStorage";
 import {
   activateTab,
@@ -76,22 +78,22 @@ export default function App() {
   // branches=Branch 列表；threads=已展开多个 Branch的 Thread并集（含 SubThread，用 parentThreadId 区分）。
   const [branches, setBranches] = useState<Branch[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
-  const [openBranchIds, setOpenBranchIds] = useState<string[]>(() => loadStoredList(OPEN_BRANCHES_KEY));
+  const [openBranchIds, setOpenBranchIds] = useState<string[]>(() => readStringList(OPEN_BRANCHES_KEY));
   const [sidebarOpen, setSidebarOpen] = useState(() => {
     // 手机上侧栏是抽屉：默认关并唤出，不沿用桌面展开偏好（回桌面再恢复）。
     if (window.matchMedia("(max-width: 768px)").matches) return false;
-    return loadStored(SIDEBAR_KEY) !== "0";
+    return readString(SIDEBAR_KEY) !== "0";
   });
   // 侧栏展开宽度：拖拽改宽即写，收起态不参与 grid（collapsed 恒 48px）。
-  const [sidebarWidth, setSidebarWidth] = useState(() => clampSidebarWidth(Number(loadStored(SIDEBAR_WIDTH_KEY))));
+  const [sidebarWidth, setSidebarWidth] = useState(() => clampSidebarWidth(Number(readString(SIDEBAR_WIDTH_KEY))));
   // 右侧终端面板开合按 Thread 存（tabs.panelOpen，与终端 Tab 同一隔离口径）；宽度是看屏习惯，全局落盘。
-  const [rightPanelWidth, setRightPanelWidth] = useState(() => clampRightPanelWidth(Number(loadStored(RIGHT_PANEL_WIDTH_KEY))));
+  const [rightPanelWidth, setRightPanelWidth] = useState(() => clampRightPanelWidth(Number(readString(RIGHT_PANEL_WIDTH_KEY))));
   // 各 Thread的 Tab 记忆（列表 + 选中项）：切选中即恢复该 Thread的一套，改 Tab 只写当前 Thread一项。
   const [tabsByThread, setTabsByThread] = useState<Record<string, ThreadTabs>>(() => loadTabsByThread());
   // 选中初值：落地 hash 优先于 localStorage（分享链接直达）；useAppStartup 启动恢复只认
   // localStorage、会在摘要到达后覆写此处初值，故 ready 后须按当前 hash 纠正一次（见下方恢复 effect）。
   const [selectedThreadId, setSelectedThreadId] = useState(
-    () => threadIdFromHash(window.location.hash) || loadStored(SEL_THREAD_KEY),
+    () => threadIdFromHash(window.location.hash) || readString(SEL_THREAD_KEY),
   );
   // 移动端侧栏新建后的输入聚焦：只记刚建出的 thread id，TailInput 聚焦一次即消费清掉；
   // 桌面端不设值，保持原行为；切 Thread回看旧 thread 不会再抢焦点。
@@ -205,6 +207,7 @@ export default function App() {
     setOpenBranchIds,
     loadedRef,
     onThreadGone: removeThreadTabs,
+    residentKeep: residentKeepIds,
   });
 
   // 清某Thread live 残留：非 running 的全量落库时顺手清（防终态拉取失败/前导空白留下的幽灵小树林）。
@@ -249,7 +252,7 @@ export default function App() {
         touchRecent(selectedThreadId);
         const keep = residentKeepIds();
         keep.add(full.id);
-        setThreads((prev) => applyResidentLimit(replaceThread(prev, full), keep));
+        setThreads((prev) => landThreadFull(prev, full, { keep }));
         if (full.status !== "running") clearLiveFor(selectedThreadId);
         settle();
       })
@@ -276,10 +279,9 @@ export default function App() {
     : "none";
   useScrollMemory(scrollRef, selectedThreadId, activeTab === "thread", scrollRevision);
 
-  const { gitStatus, ctxInfo, gitBusy, gitNotice, handleGitAction } = useGitContextPolling({
-    online,
-    selectedThreadId,
-  });
+  // 写操作闸门提到 App 层：底栏推拉与 GitView 各页写操作共用同一把（Provider 下发），防并发撞 409。
+  const gitGate = useGitBusyGate();
+  const { gitStatus, ctxInfo, gitBusy, gitAction, handleGitAction } = useGitContextPolling({ online, selectedThreadId, gate: gitGate });
 
   const { startupState } = useAppStartup({
     setOnline,
@@ -496,7 +498,7 @@ export default function App() {
       setOpenBranchIds((prev) => (prev.includes(bid) ? prev : [...prev, bid]));
       loadedRef.current.add(bid);
       touchRecent(nt.id);
-      setThreads((prev) => applyResidentLimit(upsertThread(prev, nt), residentKeepIds()));
+      setThreads((prev) => landThreadFull(prev, nt, { keep: residentKeepIds(), upsert: true }));
       setSelectedThreadId(nt.id);
       // 手机抽屉里新建即回主区并聚焦输入（桌面侧栏常驻，不关不抢焦点）。
       if (window.matchMedia("(max-width: 768px)").matches) {
@@ -530,6 +532,7 @@ export default function App() {
       const { drop } = removeThreadSubtree(threadsRef.current, id);
       recentRef.current = recentRef.current.filter((x) => !drop.has(x));
       forgetScroll(drop);
+      for (const did of drop) forgetTerminalStatus(did);
       removeThreadTabs(drop);
       setThreads((prev) => removeThreadSubtree(prev, id).next);
       // 焦点落到展示序里紧挨着上面的存活项（删首个则取下面），不再跳首个。
@@ -561,6 +564,7 @@ export default function App() {
       );
       recentRef.current = recentRef.current.filter((x) => !drop.has(x));
       forgetScroll(drop);
+      for (const did of drop) forgetTerminalStatus(did);
       removeThreadTabs(drop);
       setBranches((prev) => prev.filter((b) => b.id !== branchId));
       setThreads((prev) => prev.filter((t) => t.branchId !== branchId));
@@ -596,19 +600,16 @@ export default function App() {
         const target = prev.find((t) => t.id === id);
         const subtree = target && !target.parentThreadId ? collectSubtreeIds(prev, id) : new Set([id]);
         return prev.map((t) =>
-          subtree.has(t.id) ? { ...t, status: archived ? ("archived" as const) : ("pending" as const) } : t,
+          subtree.has(t.id)
+            ? { ...t, status: archived ? ("archived" as const) : unarchivedStatus(t.id, t.status) }
+            : t,
         );
       });
       getThread(id)
-        .then((full) =>
-          setThreads((prev) => {
-            const resident =
-              prev.find((t) => t.id === id)?.messages !== undefined ||
-              recentRef.current.includes(id) ||
-              selectedRef.current === id;
-            return replaceThread(prev, resident ? full : stripThread(full));
-          }),
-        )
+        .then((full) => {
+          const keep = residentKeepIds();
+          setThreads((prev) => landThreadFull(prev, full, { keep }));
+        })
         .catch((e) => log.warn("app.archive_refetch_failed", `归档后补拉失败 id=${id}`, e));
       if (archived && selectedThreadId === id) {
         // 归档后该 Thread 从展示序消失：与 handleDelete 同口径，焦点落到展示序里紧挨着上面的存活项（无上面则取下面）。
@@ -616,7 +617,7 @@ export default function App() {
         setSelectedThreadId(neighborAfterDelete(order, new Set([id]), id));
       }
     },
-    [branches, threads, selectedThreadId],
+    [branches, threads, selectedThreadId, residentKeepIds],
   );
 
   // 状态栏=主模型（只改 Thread 显式）：子选中禁用。
@@ -650,7 +651,7 @@ export default function App() {
         }
         try {
           const updated = await setThreadProvider(selectedThreadId, next.provider, next.model, next.thinkingEffort ?? "");
-          setThreads((prev) => replaceThread(prev, updated));
+          setThreads((prev) => landThreadFull(prev, updated, { keep: residentKeepIds() }));
           return true;
         } catch (e) {
           log.warn("app.thinking_effort_failed", "思考强度修改失败 thread=" + selectedThreadId, e);
@@ -670,7 +671,7 @@ export default function App() {
         if (selectedThreadId) {
           try {
             const updated = await setThreadProvider(selectedThreadId, info.id, infoModel, next.thinkingEffort ?? "");
-            setThreads((prev) => replaceThread(prev, updated));
+            setThreads((prev) => landThreadFull(prev, updated, { keep: residentKeepIds() }));
           } catch (e) {
             log.warn("app.thread_model_failed", "Thread 模型修改失败 thread=" + selectedThreadId + " provider=" + info.id + " model=" + infoModel, e);
             return `Thread 模型未改：${toErrorMessage(e)}`;
@@ -682,7 +683,7 @@ export default function App() {
         return `切换失败：${toErrorMessage(e)}`;
       }
     },
-    [online, status, selected, selectedThreadId],
+    [online, status, selected, selectedThreadId, residentKeepIds],
   );
   const handleStatusChange = useCallback(
     (next: StatusInfo) => {
@@ -721,7 +722,8 @@ export default function App() {
         try {
           const r = await compactThread(selected.id, mode);
           const fresh = await getThread(selected.id);
-          setThreads((prev) => replaceThread(prev, fresh));
+          const keep = residentKeepIds();
+          setThreads((prev) => landThreadFull(prev, fresh, { keep }));
           setBackendText(`已压缩：${r.mode} ${r.before} → ${r.after} 条`);
           return true;
         } catch (e) {
@@ -748,7 +750,8 @@ export default function App() {
           await promptThread(selected.id, blocks);
         }
         const fresh = await getThread(selected.id);
-        setThreads((prev) => replaceThread(prev, fresh));
+        const keep = residentKeepIds();
+        setThreads((prev) => landThreadFull(prev, fresh, { keep }));
         return true;
       } catch (e) {
         log.warn("app.prompt_failed", (isSteer ? "steer" : "prompt") + " 失败 thread=" + selected.id, e);
@@ -759,7 +762,7 @@ export default function App() {
         setSending(false);
       }
     },
-    [selected, sending, stopping, setLiveMap, activeBranch, handleCreate],
+    [selected, sending, stopping, setLiveMap, activeBranch, handleCreate, residentKeepIds],
   );
 
   // 终端选中 -> Thread：插入 = 进该 Thread 的编辑器草稿并切过去，留空给用户加指令；
@@ -928,7 +931,10 @@ export default function App() {
         {showDiff &&
           (selectedThreadId ? (
             <Suspense fallback={<LazyFallback />}>
-              <GitView key={selectedThreadId} threadId={selectedThreadId} />
+              {/* 闸门 Provider 只罩 GitView 子树：各子页 useGitOp 与推拉按钮共用 App 层同一把 gate。 */}
+              <GitBusyContext.Provider value={gitGate}>
+                <GitView key={selectedThreadId} threadId={selectedThreadId} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} gitBusy={gitBusy} gitAction={gitAction} onGitAction={handleGitAction} />
+              </GitBusyContext.Provider>
             </Suspense>
           ) : (
             <div className="scroll">
@@ -971,7 +977,7 @@ export default function App() {
         <RightPanelMount tid={panelMount.tid} width={rightPanelWidth} panelOpen={showRightPanel} onResize={handleRightPanelResize} onClose={handleCloseRightPanel} onInsert={handleInsertTerminalText} onSend={handleSendTerminalText} />
       )}
       {isSubSelected && <SubDisabledHint onOpenSettings={handleOpenSubthreadSettings} />}
-      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint="SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitNotice={gitNotice} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} />
+      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint="SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitAction={gitAction} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} />
       {settingsOpen && (
         <SettingsDialog
           online={online}

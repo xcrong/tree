@@ -42,6 +42,9 @@
 .gv-count-untracked { color: var(--tree-text-dim); }
 .gv-count-conflict { color: var(--tree-status-danger); }
 .gv-status-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+/* 推拉行内确认在状态栏内可收缩：文案单行省略，不把刷新/折行钮顶出可视区（复用底栏 .git-confirm 样式）。 */
+.gv-status .git-confirm { flex-shrink: 1; min-width: 0; }
+.gv-status .git-confirm-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---- 复用件：图标钮 / 文本钮 / 小链接钮 ---- */
 .gv-icon-btn { flex-shrink: 0; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0; background: none; border: none; border-radius: var(--tree-radius-sm); color: var(--tree-text-dim); font-size: var(--tree-font-xs); line-height: 1; cursor: pointer; }

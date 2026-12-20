@@ -410,7 +410,8 @@ func sanitizePayload(p any) any {
 	case []domain.Block:
 		return filterBlocks(v)
 	case domain.Message:
-		return messageDTO{Role: v.Role, Blocks: filterBlocks(v.Blocks)}
+		// 复用 toMessages：单条也要带上 At（手搓 messageDTO 会漏掉时间戳）。
+		return toMessages([]domain.Message{v})[0]
 	case []domain.Message:
 		return toMessages(v)
 	case map[string]any:

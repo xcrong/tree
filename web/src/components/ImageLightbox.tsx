@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState, type ImgHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
+import Dialog from "./Dialog";
 import { Icon } from "./icons";
 
 // 图片放大预览：缩略图与原图是同一 URL，只是展示尺寸不同，故不另拉资源、不依赖后端。
-// 结构沿用设置弹窗的遮罩模式（点遮罩关），但挂 portal 到 body，避开正文段落容器的
-// content-visibility/动画裁剪；只管单图全貌查看，不做轮播与手势缩放。
+// 弹窗行为（焦点陷阱 / Esc / 背景 inert / 焦点归还）复用 Dialog；仍 portal 到 body，
+// 避开正文段落容器的 content-visibility/动画裁剪。视觉保留 .img-lightbox-mask（z-index 70
+// 高于普通弹窗），面板 .img-lightbox-panel 用 display:contents 不破坏遮罩的 flex 居中。
+// 只管单图全貌查看，不做轮播与手势缩放。
 
 export function ImageLightbox({
   src,
@@ -15,40 +18,27 @@ export function ImageLightbox({
   alt: string;
   onClose: () => void;
 }) {
-  const closeBtnRef = useRef<HTMLButtonElement>(null);
-  // 调用方多传内联 onClose，关门回调只认挂载那一刻的引用，免得每次渲染重绑监听/重抢焦点。
-  const onCloseRef = useRef(onClose);
+  // Dialog 不管滚动锁：灯箱全屏时锁住页面滚动防穿透。
   useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing) onCloseRef.current();
-    };
-    document.addEventListener("keydown", onKey);
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    closeBtnRef.current?.focus();
     return () => {
-      document.removeEventListener("keydown", onKey);
       document.body.style.overflow = prevOverflow;
     };
   }, []);
 
   return createPortal(
-    <div
-      className="img-lightbox-mask"
-      role="dialog"
-      aria-modal="true"
-      aria-label={alt ? `图片预览：${alt}` : "图片预览"}
-      onClick={() => onCloseRef.current()}
+    <Dialog
+      open
+      onRequestClose={onClose}
+      label={alt ? `图片预览：${alt}` : "图片预览"}
+      maskClassName="img-lightbox-mask"
+      className="img-lightbox-panel"
     >
       <button
-        ref={closeBtnRef}
         type="button"
         className="img-lightbox-close"
-        onClick={() => onCloseRef.current()}
+        onClick={onClose}
         aria-label="关闭图片预览"
         title="关闭 (Esc)"
       >
@@ -60,10 +50,10 @@ export function ImageLightbox({
         alt=""
         onClick={(e) => {
           e.stopPropagation();
-          onCloseRef.current();
+          onClose();
         }}
       />
-    </div>,
+    </Dialog>,
     document.body,
   );
 }

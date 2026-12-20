@@ -1,6 +1,8 @@
 // Package transport 追加的 Web 后端：REST + SSE + 静态托管。
 //
-// 只依赖标准库 + domain/logging（import 铁律：internal/* 永不 import 任何 UI）。
+// 依赖：标准库 + internal/domain、internal/events、internal/logging、internal/mcp、
+// internal/prompt；providers 与 engine 经接口反转（ProviderStore/ThreadStore），本包不 import
+// 它们（import 铁律：internal/* 永不 import 任何 UI）。
 // Engine 接口整体换新：Thread/SubThread 新类型，Branch 只剩Branch。
 // 旧三级以前的形态（/api/branches/{id}/prompt|spawn|interrupt|archive/workspaces、
 // branch.* 事件、depth/parentId/goal JSON 键、provider 别名）全部作废，不做兼容。
@@ -61,7 +63,10 @@ var (
 	ErrUnknownProvider    = errors.New("未知供应商")
 	ErrModelNotInProfiles = errors.New("模型不在供应商的模型档案中")
 	ErrProviderBuild      = errors.New("构建供应商失败")
-	ErrNoBackup           = errors.New("没有可回滚的备份（未找到 .backup 文件，可能尚未更新过）")
+	// ErrProviderInUse 是 DELETE 拒绝（当前供应商/删空/被全局默认或 defaults.kinds 引用）：
+	// 语义归 409，四条单一哨兵，免得靠中文子串一半命中一半落 400。
+	ErrProviderInUse = errors.New("供应商正在被引用")
+	ErrNoBackup      = errors.New("没有可回滚的备份（未找到 .backup 文件，可能尚未更新过）")
 )
 
 // SetProviders 接上 provider 列表/切换（main 组装时调一次）。
@@ -194,6 +199,8 @@ func writeErr(w http.ResponseWriter, r *http.Request, status int, err error) {
 // statusFor 把 Engine/供应商中文错映射成 HTTP 码：不存在/未知供应商→404，
 // 正在跑/已归档/满员/深度上限/权限禁开子/供应商重复/当前供应商/至少保留→409，
 // 其余（含校验问题）→400。构建失败由调用方显式判 500（ErrProviderBuild）。
+// 只作最后兜底：有哨兵的拒绝分支（ErrProviderInUse→409 等）由调用方先按 errors.Is 判掉，
+// 文案一改不会翻状态码。
 func statusFor(err error) int {
 	msg := err.Error()
 	switch {

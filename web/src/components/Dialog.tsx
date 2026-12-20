@@ -119,7 +119,7 @@ export default function Dialog({
       // IME 组字中 / 原生下拉（select，与设置页既有口径一致）里不触发关闭：
       // Esc 在那些场景是收起组字/下拉的原生语义，冒泡到这里会误关弹窗。
       // textarea 同样豁免：与 Settings 既有守卫叠加后两边同判，行为不漂移。
-      if (e.isComposing) return;
+      if (e.isComposing || e.keyCode === 229) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "SELECT" || t.tagName === "TEXTAREA")) return;
       // 只 preventDefault 不停传播：Settings 的 window 冒泡监听靠 defaultPrevented

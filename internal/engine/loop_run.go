@@ -382,17 +382,19 @@ func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, trunc
 	return "done", curLen, base, rev
 }
 
+// finishCancel 落终态并发 thread.interrupted：Payload 带真实终态字符串（cancelled|interrupted，
+// 与 domain.Status 值一致），前端据此区分用户取消与重启中断，不再一律乐观成 cancelled。
 func (e *Engine) finishCancel(threadID string) {
 	// 重启收尾取消不是用户取消：落 interrupted 待新进程续跑，不落 cancelled（语义：没做完，非放弃）。
 	if e.restarting.Load() {
 		slog.Info("runLoop 重启收尾中断", "thread", threadID)
 		baseRev, rev := e.setStatus(threadID, domain.StatusInterrupted)
-		e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Rev: rev, BaseRev: baseRev})
+		e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Payload: string(domain.StatusInterrupted), Rev: rev, BaseRev: baseRev})
 		return
 	}
 	slog.Warn("runLoop Thread取消", "thread", threadID)
 	baseRev, rev := e.setStatus(threadID, domain.StatusCancelled)
-	e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Rev: rev, BaseRev: baseRev})
+	e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Payload: string(domain.StatusCancelled), Rev: rev, BaseRev: baseRev})
 }
 
 // buildReq 把Thread历史转统一请求。

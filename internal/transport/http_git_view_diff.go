@@ -161,14 +161,14 @@ func selectHunkPatch(output string, index int) (string, bool) {
 
 // gitDiffArgs 拼文件级 diff 参数（照 crossh diff_args）：重命名要同时给源与目标路径，
 // 否则 Git 会把新文件当作全新文件比较。
-func gitDiffArgs(path, orig string, staged bool) []string {
+func gitDiffArgs(path, oldPath string, staged bool) []string {
 	args := []string{"diff", "--no-color", "--no-ext-diff", "--unified=3"}
 	if staged {
 		args = append(args, "--cached")
 	}
 	args = append(args, "--")
-	if orig != "" {
-		args = append(args, orig)
+	if oldPath != "" {
+		args = append(args, oldPath)
 	}
 	return append(args, path)
 }

@@ -2,6 +2,7 @@ import { memo, useLayoutEffect, useMemo, useRef } from "react";
 import { TreeGrove } from "./TreeCursor";
 import GroveMotto from "./GroveMotto";
 import { MemoMarkdown } from "./markdownParts";
+import { ReasoningDetails } from "./ReasoningDetails";
 import { hasVisibleContent } from "../utils/visible";
 import { FOLLOW_GAP, isScrollRestoring, useFollowBottom } from "../hooks/useFollowBottom";
 import type { LiveBuf } from "../hooks/liveBuf";
@@ -157,12 +158,7 @@ function LiveMarkdownInner({ live }: { live: LiveBuf }) {
       )}
       {/* 已结束的思考块：reasoning_done 到达即从走马灯切成默认收起的 details，正文继续流不耽误。 */}
       {(reasoning ?? []).map((r, i) =>
-        hasVisibleContent(r.text) ? (
-          <details className="reasoning-block" key={`${r.kind}-${i}`}>
-            <summary className="reasoning-head">思考</summary>
-            <pre className="reasoning-body" tabIndex={0} role="region" aria-label="推理过程">{r.text}</pre>
-          </details>
-        ) : null,
+        hasVisibleContent(r.text) ? <ReasoningDetails key={`${r.kind}-${i}`} text={r.text} /> : null,
       )}
       {hasText && (
         <div className="md-body live-md">

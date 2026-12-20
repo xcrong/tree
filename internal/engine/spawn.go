@@ -229,8 +229,10 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 		return domain.SubThread{}, "", err
 	}
 	running := 0
-	for _, cid := range p.Children {
-		if c, ok := e.subThreads[cid]; ok && c.Status == domain.StatusRunning {
+	for _, cid := range e.childSubThreadsLocked(p.ID) {
+		// 并发真相是 e.running（thread/sub 的活 loop 都登记于此）；Status 是落盘/展示态，
+		// ArchiveThread/PrepareRestart 会在 loop 未退时先翻它，按 Status 计数会漏限。
+		if e.running[cid] {
 			running++
 		}
 	}

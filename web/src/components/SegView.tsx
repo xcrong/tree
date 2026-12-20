@@ -8,7 +8,9 @@ import { blockSig, dedupeKey } from "../utils/streamKeys";
 import { parseDoneBody, parseDoneLabel } from "../utils/doneLabel";
 import type { SegRange } from "../utils/segSplit";
 import { log } from "../log";
-import { CompactHistoryCard, RunGroupView, UserQuoteCard, UserTextBlock, formatMsgTime } from "./BlockPieces";
+import { CompactHistoryCard, RunGroupView, UserQuoteCard, UserTextBlock } from "./BlockPieces";
+import { ReasoningDetails } from "./ReasoningDetails";
+import { formatTimeShort } from "../utils/time";
 import { ThreadIcon } from "./ThreadIcon";
 import { MemoMarkdown } from "./markdownParts";
 import { ZoomableImage } from "./ImageLightbox";
@@ -251,7 +253,7 @@ export function SegView({
   const plan = planSeg(msgs, restStart, seg.end);
   // 段首时间章：取该段 user 消息的落盘时间（缺时间则整段不显，不编时间）。
   const segAt = seg.userIdx !== null ? msgs[seg.userIdx]?.At : undefined;
-  const segTime = formatMsgTime(segAt);
+  const segTime = formatTimeShort(segAt);
 
   // 段首块位置 key 同样怕下标平移串位：先按内容签名算表，同签名块以块内次序消歧再进 map 取用。
   const userBlocks = seg.userIdx !== null ? (msgs[seg.userIdx].Blocks ?? []) : [];
@@ -396,10 +398,7 @@ export function SegView({
             const t = item.seq[0] as { t: "thought"; text: string; key: string };
             return (
               <div key={gkey}>
-                <details className="reasoning-block">
-                  <summary className="reasoning-head">思考</summary>
-                  <pre className="reasoning-body" tabIndex={0} role="region" aria-label="推理过程">{t.text}</pre>
-                </details>
+                <ReasoningDetails text={t.text} />
               </div>
             );
           }

@@ -79,8 +79,10 @@ type Thread struct {
 	// BgJobs 是本 Thread 后台 exec 的持久化登记：running 条供上限/删除校验与启动清理孤儿，
 	// 终态保留最近 8 条供去重与审计；不进 SubThread。
 	BgJobs []BackgroundJob
-	// Rev 是 per-thread 状态版本（随 meta.json 落盘）：每次「进入事件流的持久变更」自增一次，
-	// 事件的 Rev/BaseRev 与前端快照守卫都读它。草稿不改 Rev。
+	// Rev 是事件粒度版本（随 meta.json 落盘）：每个「发事件且改持久状态」的变更自增一次
+	// （turn_started、每批工具结果 toolresult、compact(auto/手动)、重启修复、spawn 终态等）；
+	// assistant 正文、跑中 steer 入流、WakeQueue done 落盘是「无事件追加」不 bump
+	// （前端靠 tool_finished 的 Total 与全量快照对齐）。事件的 Rev/BaseRev 与前端快照守卫都读它；草稿不改 Rev。
 	Rev uint64
 }
 
@@ -106,7 +108,8 @@ type BackgroundJob struct {
 
 // SubThread 是由 Thread 派发的 SubThread。
 // 只拿 Title + Workspace 路径约束包，不拿父全历史。
-// 其模型只有一个来源：设置 SubThreads 页工种值；为空则用父 Thread 的显式模型兜底。
+// 其模型只有两个来源：设置 SubThreads 页工种值；为空则用父 Thread 的显式绑定兜底；
+// 两源都解析不出即未配置（该 turn 失败），不回落全局运行时快照。
 // ProviderID/Model 只是侧栏展示快照（随工种默认/父绑定变化刷新），运行解析不看它。
 type SubThread struct {
 	ID              string
@@ -164,8 +167,8 @@ const (
 type Workspace struct {
 	Path     string
 	Repo     string   // git remote 指纹，搬家后 Locate 用
-	Scope    []string // 允许的路径前缀，空=全仓
-	ReadOnly bool
+	Scope    []string // 允许的路径前缀，空=全仓；仅展示/协议透传，运行时不做路径强制（见 internal/tools/exec.go resolveFor）
+	ReadOnly bool     // 仅展示/协议透传，运行时不做路径强制（见 internal/tools/exec.go resolveFor）
 }
 
 // CloneWorkspaces 深拷 Workspace 切片：nil 保 nil，Scope 深拷。

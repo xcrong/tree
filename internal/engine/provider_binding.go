@@ -156,9 +156,10 @@ func (e *Engine) resolveBinding(t domain.Thread) (providers.Provider, string) {
 	return nil, t.Model
 }
 
-// resolveSubBinding SubThread 只有一个来源：设置 SubThreads 页工种值；空则用父 Thread 模型（父 Thread 显式）兜底。
-// 忽略 SubThread 自身存的 ProviderID/Model（只是侧栏展示快照，见 refreshSubSnapshotsLocked）、
-// 全局与快照层，不做多层打架；工种与父都空才回运行时快照（此时没有更具体的来源）。
+// resolveSubBinding SubThread 只有两个来源：设置 SubThreads 页工种值；空则用父 Thread 显式绑定兜底。
+// 忽略 SubThread 自身存的 ProviderID/Model（只是侧栏展示快照，见 refreshSubSnapshotsLocked）。
+// 两源都解析不出回 nil（runLoop 的 prov==nil 分支照常判该 turn 失败并报「未配置可用供应商」），
+// 绝不静默回落到全局运行时快照（不猜）。
 func (e *Engine) resolveSubBinding(s domain.SubThread) (providers.Provider, string) {
 	kd := e.kindDefault(s.Kind)
 	if kd.Provider != "" {
@@ -175,11 +176,13 @@ func (e *Engine) resolveSubBinding(s domain.SubThread) (providers.Provider, stri
 	}
 	e.mu.Unlock()
 	if pid != "" {
-		if p, err := e.providerFor(pid, model); err == nil && p != nil {
+		p, err := e.providerFor(pid, model)
+		if err == nil && p != nil {
 			return p, model
 		}
+		slog.Warn("SubThread 父 Thread 供应商解析失败", "sub", s.ID, "parent", s.ParentThreadID, "provider", pid, "err", errText(err))
 	}
-	return e.getProvider(), model
+	return nil, model
 }
 
 // SetThreadProviderWithEffort 原子写Thread provider/model 与思考强度（底栏三字段同传）。

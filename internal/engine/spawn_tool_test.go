@@ -484,7 +484,7 @@ func (s *countingStub) Stream(_ context.Context, _ providers.ChatReq, _ func(pro
 
 // TestResolveBindingPriority 覆盖解析优先级：
 // Thread 只认显式绑定（空/解析不了回 nil，不看工种默认/全局/快照）；
-// SubThread 只认工种默认 > 父显式 > 快照，忽略自身快照字段；resolver 未注入不应 panic。
+// SubThread 只认工种默认 > 父显式，两源都解析不出回 nil（不回落快照），忽略自身快照字段；resolver 未注入不应 panic。
 func TestResolveBindingPriority(t *testing.T) {
 	global := &countingStub{name: "global", model: "g"}
 	e := New(global, events.NewEventBus(), tools.NewRegistry())
@@ -524,10 +524,10 @@ func TestResolveBindingPriority(t *testing.T) {
 	if p != nil {
 		t.Fatalf("显式非法Thread应无 provider，实际 %v", p)
 	}
-	// SubThread忽略自身显式与全局：空工种无父回落快照。
+	// SubThread忽略自身显式：工种空、无父（不回落全局快照）→ nil。
 	p, m = e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: "x", Kind: domain.KindScout, ProviderID: "nope"})
-	if p != global || m != "" {
-		t.Fatalf("SubThread应忽略显式/全局回落快照：prov=%v model=%q", p, m)
+	if p != nil || m != "" {
+		t.Fatalf("SubThread空工种无父应无 provider（不回落快照）：prov=%v model=%q", p, m)
 	}
 	// SubThread空绑定走工种默认。
 	ps, ms := e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: "x", Kind: domain.KindWorker})
@@ -580,6 +580,9 @@ func TestResolverCachesOnce(t *testing.T) {
 // TestSpawnWithProviderInheritance 子单来源：设置工种值；空则继承父。忽略显式透传。
 func TestSpawnWithProviderInheritance(t *testing.T) {
 	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
+	e.SetProviderResolver(func(id, model string) (providers.Provider, error) {
+		return &countingStub{name: id, model: model}, nil
+	})
 	e.SetKindProviderDefaults(map[domain.ThreadKind]ProviderRef{
 		domain.KindWorker: {Provider: "kw", Model: "kwm"},
 	})

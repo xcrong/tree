@@ -233,47 +233,6 @@ func (e *Engine) repairDanglingToolResults(threadID, text string) int {
 	return added
 }
 
-// danglingToolCalls 返回最后一条带 toolcall 的 assistant 中缺配对 toolresult 的调用（按出现序）。
-// 只看尾部那条：loop 恒为「一轮 assistant＋其工具批次结果」成组落盘，
-// 更早批次若缺结果说明当时已被后续迭代越过（正常路径不会发生），不重复补。
-func danglingToolCalls(msgs []domain.Message) []string {
-	idx := -1
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role != "assistant" {
-			continue
-		}
-		has := false
-		for _, b := range msgs[i].Blocks {
-			if b.Kind == "toolcall" {
-				has = true
-				break
-			}
-		}
-		if has {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return nil
-	}
-	done := map[string]bool{}
-	for _, m := range msgs[idx+1:] {
-		for _, b := range m.Blocks {
-			if b.Kind == "toolresult" {
-				done[b.ToolID] = true
-			}
-		}
-	}
-	var missing []string
-	for _, b := range msgs[idx].Blocks {
-		if b.Kind == "toolcall" && !done[b.ToolID] {
-			missing = append(missing, b.ToolID)
-		}
-	}
-	return missing
-}
-
 // completedTextTail 判尾部消息是否为「纯文本答复」：assistant、无 toolcall、正文非空白。
 // 回正文与是否收尾。仅思考尾（text 空）不算——loop 本就该续跑一轮让模型出正文。
 func completedTextTail(m domain.Message) (string, bool) {

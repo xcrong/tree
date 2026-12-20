@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { PromptBlock, PromptQuote } from "../api/client";
 import type { QuoteAnchor } from "../types";
 import { log } from "../log";
+import { useEscapeKey } from "../hooks/useEscapeKey";
 import { quoteExcerpt } from "./quoteText";
 import { insertQuoteIntoThread } from "./tailInsert";
 import { QUOTE_HOST_SELECTOR, captureQuoteAnchor, setPendingQuoteHighlight } from "./quoteAnchor";
@@ -241,29 +242,19 @@ export default function SelectionQuote({
     if (open) placeRef.current?.();
   }, [open]);
 
-  // 面板开着时的退出：Esc 关、点面板外关（点面板内不关）。
+  // 面板开着时的退出：Esc 关（IME 组字豁免走 useEscapeKey 捕获 + 停传播）、点面板外关（点面板内不关）。
   // 不自动聚焦文本框：一聚焦 DOM 选区就塌陷，「选中 → ⌘C 复制原文」立刻失效
   //（旧浮条用 preventDefault 专门保过选区）。评论由用户点文本框再写。
+  useEscapeKey(open, close, { capture: true, stopPropagation: true });
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      // 输入法候选期按 Esc 是取消候选，不是关面板（否则拼音打到一半评论就没了）。
-      if (e.isComposing || e.keyCode === 229) return;
-      e.stopPropagation();
-      close();
-    };
     const onDown = (e: PointerEvent) => {
       const el = panelRef.current;
       if (el && e.target instanceof Node && el.contains(e.target)) return;
       close();
     };
-    document.addEventListener("keydown", onKey, true);
     document.addEventListener("pointerdown", onDown, true);
-    return () => {
-      document.removeEventListener("keydown", onKey, true);
-      document.removeEventListener("pointerdown", onDown, true);
-    };
+    return () => document.removeEventListener("pointerdown", onDown, true);
   }, [open, close]);
 
   // 空评论不允许：插入/发送都要求评论非空（后端也兜 400）。

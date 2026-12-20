@@ -219,3 +219,23 @@ func TestArchiveToolBatchRepairsBeforeNextRequest(t *testing.T) {
 	}
 	assertNoDanglingMsgs(t, reqs[len(reqs)-1])
 }
+
+// 同批重复 ToolID 必须按计数配对：一条 toolresult 不得提前闭合两条 call（否则漏补合成结果，
+// 悬空 toolcall 进下一请求被网关 400）；空 ID 同样不豁免。
+func TestDanglingToolCallsCountDuplicateIDs(t *testing.T) {
+	msgs := []domain.Message{
+		{Role: "assistant", Blocks: []domain.Block{
+			{Kind: "toolcall", ToolID: "c1", Name: "read"},
+			{Kind: "toolcall", ToolID: "c1", Name: "read"},
+			{Kind: "toolcall", ToolID: "", Name: "read"},
+		}},
+		{Role: "tool", Blocks: []domain.Block{{Kind: "toolresult", ToolID: "c1", Text: "one"}}},
+	}
+	got := danglingToolCalls(msgs)
+	if len(got) != 2 || got[0] != "c1" || got[1] != "" {
+		t.Fatalf("缺配对应为 [c1 \"\"]（重复 ID 计数、空 ID 不豁免），实际 %q", got)
+	}
+	if !hasOpenToolBatch(msgs) {
+		t.Fatal("仍有缺配对调用应判批次未闭合")
+	}
+}

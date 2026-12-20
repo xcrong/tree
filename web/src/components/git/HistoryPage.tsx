@@ -3,6 +3,7 @@ import { getGitCommit, getGitCommitDiff, getGitHistory, toErrorMessage } from ".
 import { usePolling } from "../../hooks/usePolling";
 import { log } from "../../log";
 import type { GitCommitDetail, GitFileDiff, GitHistory, GitRef } from "../../types";
+import { formatTimeLong } from "../../utils/time";
 import { Icon } from "../icons";
 import { DiffBody } from "./DiffLines";
 import { Hint, OpError, PaneResizer, RefreshButton, StatPair, useIsCompact } from "./shared";
@@ -45,7 +46,6 @@ export default function HistoryPage({
   const [fileDiff, setFileDiff] = useState<{ key: string; value?: GitFileDiff; error?: string } | null>(null);
 
   usePolling(true, 8000, `${threadId}|${tick}`, (current) => {
-    if (document.hidden) return;
     getGitHistory(threadId)
       .then((h) => {
         if (!current()) return;
@@ -152,7 +152,9 @@ export default function HistoryPage({
               <div className="gv-history-meta">
                 <span className="gv-history-hash">{entry.shortId}</span>
                 <span className="gv-history-author">{entry.author}</span>
-                <span className="gv-history-date">{entry.date}</span>
+                <time className="gv-history-date" dateTime={entry.date} title={entry.date}>
+                  {formatTimeLong(entry.date)}
+                </time>
               </div>
             </div>
           );
@@ -171,7 +173,7 @@ export default function HistoryPage({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Escape") setQuery("");
+            if (e.key === "Escape" && !e.nativeEvent.isComposing) setQuery("");
           }}
         />
         <RefreshButton
@@ -225,7 +227,9 @@ export default function HistoryPage({
                 </span>
                 <span className="gv-toolbar-spacer" />
                 <span>{detailValue.summary.author}</span>
-                <span>{detailValue.summary.date}</span>
+                <time dateTime={detailValue.summary.date} title={detailValue.summary.date}>
+                  {formatTimeLong(detailValue.summary.date)}
+                </time>
               </div>
               <div className="gv-commit-body">
                 {detailValue.body.trim() === "" ? detailValue.summary.subject : detailValue.body}

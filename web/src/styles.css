@@ -278,6 +278,8 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .md-body .zoomable-img-btn img { max-width: 100%; height: auto; }
 /* 图片放大预览：全屏遮罩看原图全貌，点任意处/Esc/× 关闭（挂 body portal，盖过正文/弹窗）。 */
 .img-lightbox-mask { position: fixed; inset: 0; z-index: 70; background: var(--tree-mask); display: flex; align-items: center; justify-content: center; padding: var(--tree-space-5); cursor: zoom-out; }
+/* Dialog 面板壳在灯箱里只做行为容器：display:contents 让关闭钮/图片仍是遮罩的 flex 子项。 */
+.img-lightbox-panel { display: contents; }
 .img-lightbox-img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: var(--tree-radius-md); box-shadow: var(--tree-shadow-lg); }
 .img-lightbox-close { position: absolute; top: var(--tree-space-3); right: var(--tree-space-3); width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--tree-border); background: var(--tree-bg-panel); color: var(--tree-text-primary); font-size: var(--tree-font-lg); cursor: pointer; line-height: 1; padding: 0; }
 .img-lightbox-close:hover { border-color: var(--tree-accent); color: var(--tree-accent); }
@@ -628,7 +630,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .usage-stats { display: inline-flex; gap: var(--tree-space-2); align-items: center; }
 /* 状态栏工作区路径：当前 Thread workspaces[0]，等宽小字，超长省略，悬停看全路径；
  * 点击复制路径，故为 button 同款的中性样式（色仍走 dim，hover 提亮，不显按钮边框撑高底栏）。
- * 路径常驻，复制反馈只在路径旁的 .status-path-copied 短显（与 git-notice 同款瞬时提示）。 */
+ * 路径常驻，复制反馈只在路径旁的 .status-path-copied 短显（瞬时提示同款）。 */
 .status-path-wrap { display: inline-flex; gap: var(--tree-space-1); align-items: center; min-width: 0; }
 .status-path { font-family: var(--tree-font-mono); font-size: inherit; font-weight: inherit; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none; border: none; padding: 0; cursor: copy; text-align: left; }
 .status-path:hover { color: var(--tree-text-primary); }
@@ -650,13 +652,9 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .git-untracked { color: var(--tree-text-dim); }
 /* git 推拉按钮：比常规图标钮小一圈（20px 钮 + 12px 图），不撑高底栏；
  * disabled 复用 .icon-btn 的降透明 + default 光标。 */
-.git-actions { gap: 2px; flex-shrink: 0; }
+.git-actions { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .git-action { width: 20px; height: 20px; min-width: 20px; min-height: 20px; }
 .git-action svg { width: 12px; height: 12px; }
-/* 推拉结果短提示：单行省略，全文在 title，5s 后由 App 清掉，故不留固定占位。 */
-.git-notice { font-size: var(--tree-font-2xs); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 1; }
-.git-notice.ok { color: var(--tree-status-ok); }
-.git-notice.err { color: var(--tree-status-danger); }
 /* git 推拉行内确认：紧贴底栏，确认钮走危险填充（同 .btn-danger.armed），取消钮复用 .btn-ghost 只收紧纵向内边距不撑高 36px 底栏 */
 .git-confirm { display: inline-flex; align-items: center; gap: var(--tree-space-1); flex-shrink: 0; min-width: 0; }
 .git-confirm-text { color: var(--tree-status-warn-text); font-size: var(--tree-font-xs); line-height: 1.5; white-space: nowrap; }

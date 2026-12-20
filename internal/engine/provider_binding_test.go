@@ -48,6 +48,9 @@ func TestSetThreadProvider(t *testing.T) {
 // TestSetThreadProviderWithEffortAtomic 三字段原子写：非法强度整体拒绝不改 provider/model；nil 不动强度；子/不存在拒绝。
 func TestSetThreadProviderWithEffortAtomic(t *testing.T) {
 	e := New(&countingStub{name: "snapshot", model: "s"}, events.NewEventBus(), tools.NewRegistry())
+	e.SetProviderResolver(func(id, model string) (providers.Provider, error) {
+		return &countingStub{name: id, model: model}, nil
+	})
 	th := e.CreateThreadWithProviderEffort(context.Background(), "t", nil, "a", "m1", "low")
 	high := " HIGH "
 	if err := e.SetThreadProviderWithEffort(th.ID, "b", "m2", &high); err != nil {
@@ -88,7 +91,7 @@ func TestSetThreadProviderWithEffortAtomic(t *testing.T) {
 }
 
 // TestResolveBindingSources 覆盖解析来源：Thread 只认显式绑定（空绑定/解析不了回 nil，不回落快照），
-// SubThread 只有一个来源（工种值，空则父 Thread 模型，再空回快照）。
+// SubThread 只有两个来源（工种值，空则父 Thread 显式绑定），两源都解析不出回 nil（不回落快照）。
 func TestResolveBindingSources(t *testing.T) {
 	snapshot := &countingStub{name: "snapshot", model: "s"}
 	e := New(snapshot, events.NewEventBus(), tools.NewRegistry())
@@ -123,15 +126,28 @@ func TestResolveBindingSources(t *testing.T) {
 	if p, _ := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindWorker}); p != nil {
 		t.Fatalf("Thread应忽略工种默认，实际 %v", p)
 	}
-	// SubThread单来源：工种值；空工种则回落父 Thread 模型（此处无父，回落快照）。
+	// SubThread两源都空：工种空 + 无父 → nil（不回落全局快照）。
 	ps, _ := e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: "x", Kind: domain.KindScout})
-	if ps != snapshot {
-		t.Fatalf("SubThread空工种无父应回落快照，实际 %v", ps)
+	if ps != nil {
+		t.Fatalf("SubThread空工种无父应无 provider（不回落快照），实际 %v", ps)
+	}
+	// 父 Thread 存在但显式绑定为空：同样 nil。
+	emptyParent := e.CreateThreadWithProvider(context.Background(), "空父", nil, "", "")
+	ps, _ = e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: emptyParent.ID, Kind: domain.KindScout})
+	if ps != nil {
+		t.Fatalf("父 Thread 显式绑定为空应无 provider，实际 %v", ps)
 	}
 	// SubThread工种默认仍有效。
 	ps, _ = e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: "x", Kind: domain.KindWorker})
 	if ps != provB {
 		t.Fatalf("SubThread工种应有效，实际 %v", ps)
+	}
+	// 工种默认解析失败时用父显式绑定兜底（第二源）。
+	e.SetKindProviderDefaults(map[domain.ThreadKind]ProviderRef{domain.KindReviewer: {Provider: "nope"}})
+	parentA := e.CreateThreadWithProvider(context.Background(), "父", nil, "a", "am")
+	ps, ms := e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: parentA.ID, Kind: domain.KindReviewer})
+	if ps != provA || ms != "am" {
+		t.Fatalf("工种解析失败应回落父显式：prov=%v model=%q", ps, ms)
 	}
 }
 
@@ -261,6 +277,9 @@ func TestProviderForPerModelCache(t *testing.T) {
 func TestSetThreadThinkingEffort(t *testing.T) {
 	snapshot := &countingStub{name: "snapshot", model: "s"}
 	e := New(snapshot, events.NewEventBus(), tools.NewRegistry())
+	e.SetProviderResolver(func(id, model string) (providers.Provider, error) {
+		return &countingStub{name: id, model: model}, nil
+	})
 	th := e.CreateThreadWithProviderEffort(context.Background(), "t", nil, "a", "m1", " High ")
 	if th.ThinkingEffort != "high" {
 		t.Fatalf("建时强度应规范化存入，实际 %q", th.ThinkingEffort)
@@ -312,6 +331,9 @@ func TestSetThreadThinkingEffort(t *testing.T) {
 // TestSpawnThinkingEffortSnapshot spawn 快照：工种默认非空用工种，空用父Thread强度。
 func TestSpawnThinkingEffortSnapshot(t *testing.T) {
 	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
+	e.SetProviderResolver(func(id, model string) (providers.Provider, error) {
+		return &countingStub{name: id, model: model}, nil
+	})
 	e.SetKindProviderDefaults(map[domain.ThreadKind]ProviderRef{
 		domain.KindWorker: {Provider: "kw", Model: "kwm", ThinkingEffort: " HIGH "},
 	})

@@ -41,7 +41,19 @@ type gitPathState struct {
 	dto      gitStatusDTO
 	fetchAt  time.Time
 	writing  bool
+	// writeKind 记录写槽持有者（空=无人持槽）：用户写操作抢不到槽时据此区分
+	// 「后台 fetch 在跑」与「另一次用户操作在跑」，不改写前者文案为后者。
+	writeKind gitWriteKind
 }
+
+// gitWriteKind 是写槽持有者类型（见 gitPathState.writeKind）。
+type gitWriteKind string
+
+const (
+	gitWriteNone    gitWriteKind = ""
+	gitWriteUserOp  gitWriteKind = "userOp"  // 用户触发的 pull/push/暂存/提交/切分支等
+	gitWriteBgFetch gitWriteKind = "bgFetch" // 后台节流 fetch（读状态时顺带触发）
+)
 
 const gitCacheTTL = 3 * time.Second
 
@@ -502,7 +514,7 @@ func maybeBackgroundFetch(dir string) {
 	st.fetchAt = time.Now()
 	gitStateMu.Unlock()
 	go func() {
-		if !tryAcquireGitWrite(dir) {
+		if !tryAcquireGitWriteKind(dir, gitWriteBgFetch) {
 			// 抢不到写槽（pull/push 在跑）：抹掉时间戳让下个 tick 立刻重试，不白等 5min。
 			gitStateMu.Lock()
 			if cur, ok := gitStates[dir]; ok {
@@ -574,8 +586,13 @@ type gitActionDTO struct {
 }
 
 // git 写互斥：粒度 per-workdir（gitPathState.writing），防连点/多端并发 pull/push 互踩。
-// tryAcquireGitWrite 抢占 dir 写槽：已有人在跑立刻回 false（调用方回 409），不阻塞。
+// tryAcquireGitWrite 抢占 dir 写槽（用户写操作）：已有人在跑立刻回 false（调用方回 409），不阻塞。
 func tryAcquireGitWrite(dir string) bool {
+	return tryAcquireGitWriteKind(dir, gitWriteUserOp)
+}
+
+// tryAcquireGitWriteKind 按持有者类型抢写槽：同一时刻只允许一个持有者。
+func tryAcquireGitWriteKind(dir string, kind gitWriteKind) bool {
 	gitStateMu.Lock()
 	defer gitStateMu.Unlock()
 	st := gitStateFor(dir)
@@ -583,7 +600,19 @@ func tryAcquireGitWrite(dir string) bool {
 		return false
 	}
 	st.writing = true
+	st.writeKind = kind
 	return true
+}
+
+// gitWriteBusyMessage 是抢不到写槽时给前端的文案：持有者是后台 fetch 时说清是同步在跑，
+// 别让用户以为自己「上一次操作」没结束。
+func gitWriteBusyMessage(dir string) string {
+	gitStateMu.Lock()
+	defer gitStateMu.Unlock()
+	if st, ok := gitStates[dir]; ok && st.writeKind == gitWriteBgFetch {
+		return "后台同步中，请稍后重试"
+	}
+	return "该工作区上一次 git 操作仍在进行，请稍后再试"
 }
 
 // releaseGitWrite 释放 dir 写槽：成败都要调（defer）。
@@ -592,6 +621,7 @@ func releaseGitWrite(dir string) {
 	defer gitStateMu.Unlock()
 	if st, ok := gitStates[dir]; ok {
 		st.writing = false
+		st.writeKind = gitWriteNone
 	}
 }
 
@@ -663,7 +693,7 @@ func (s *Server) gitWriteAction(w http.ResponseWriter, r *http.Request, kind str
 		return
 	}
 	if !tryAcquireGitWrite(dir) {
-		writeErr(w, r, http.StatusConflict, fmt.Errorf("该工作区上一次 git 操作仍在进行，请稍后再试"))
+		writeErr(w, r, http.StatusConflict, fmt.Errorf("%s", gitWriteBusyMessage(dir)))
 		return
 	}
 	defer releaseGitWrite(dir)

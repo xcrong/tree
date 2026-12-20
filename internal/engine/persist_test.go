@@ -99,3 +99,46 @@ func TestPersistRoundTripAndIDSeq(t *testing.T) {
 		t.Fatalf("坏目录应跳过，Thread数应为 3，实际 %d", got)
 	}
 }
+
+// 归档 Thread 的 Branch 关联不因 LoadThreads(false) 剪枝而写丢：剪枝基准是全量盘上存在集，
+// Sync 回写 Branch 时归档 Thread 的 ThreadIDs 必须保留。
+func TestLoadThreadsFalseKeepsArchivedBranchLink(t *testing.T) {
+	dir := t.TempDir()
+	e1 := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
+	e1.SetStoreDir(dir)
+	th := e1.CreateThread(context.Background(), "归档关联", []domain.Workspace{{Path: dir}})
+	b, err := e1.CreateBranch(context.Background(), "br", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e1.AttachThread(b.ID, th.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e1.ArchiveThread(th.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	e2 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e2.SetStoreDir(dir)
+	if err := e2.LoadThreads(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := e2.GetThread(th.ID); ok {
+		t.Fatal("LoadThreads(false) 不应载入归档 Thread")
+	}
+	got, ok := e2.GetBranch(b.ID)
+	if !ok || len(got.ThreadIDs) != 1 || got.ThreadIDs[0] != th.ID {
+		t.Fatalf("归档 Thread 的 Branch 关联应在内存视图保留，实际 %+v ok=%v", got, ok)
+	}
+	if err := e2.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	e3 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e3.SetStoreDir(dir)
+	if err := e3.LoadThreads(true); err != nil {
+		t.Fatal(err)
+	}
+	b3, ok := e3.GetBranch(b.ID)
+	if !ok || len(b3.ThreadIDs) != 1 || b3.ThreadIDs[0] != th.ID {
+		t.Fatalf("Sync 回写后盘上 Branch 关联不得丢失，实际 %+v ok=%v", b3, ok)
+	}
+}

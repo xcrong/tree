@@ -217,7 +217,8 @@ func TestSteerDefersUntilToolBatchCloses(t *testing.T) {
 	}
 }
 
-// 取消/重启等终态退出：入队的 steer 必须落盘，不能随内存队列丢失，也不能留到下次发消息复活。
+// 退出收尾与迭代边界共用批次守卫：批次未闭合（异常收尾）时退出也不把 steer 插进
+// call/result 之间，块留在 pendingSteer（内存表）；批次闭合后再 flush 落盘，内容不丢。
 func TestPendingSteerFlushedOnExit(t *testing.T) {
 	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "终态落盘", []domain.Workspace{{Path: t.TempDir()}})
@@ -232,7 +233,7 @@ func TestPendingSteerFlushedOnExit(t *testing.T) {
 	if _, err := e.SteerBlocks(context.Background(), th.ID, []BlockInput{{Kind: "text", Text: "转向"}}); err != nil {
 		t.Fatalf("批次内 steer 应受理: %v", err)
 	}
-	// 工具被硬停、批次始终未闭合：迭代边界的 flush 应让位，终态收尾必须落盘。
+	// 工具被硬停、批次始终未闭合：迭代边界的 flush 应让位。
 	e.flushPendingSteer(th.ID)
 	e.mu.Lock()
 	if len(thr.Messages) != 2 {
@@ -241,17 +242,33 @@ func TestPendingSteerFlushedOnExit(t *testing.T) {
 		t.Fatalf("批次未闭合时迭代边界不应插 user，实际 %d 条", n)
 	}
 	e.mu.Unlock()
+	// 退出收尾同守卫：批次仍未闭合则不插 user，块留在 pendingSteer。
+	e.flushPendingSteerOnExit(th.ID)
+	e.mu.Lock()
+	if len(thr.Messages) != 2 {
+		n := len(thr.Messages)
+		e.mu.Unlock()
+		t.Fatalf("批次未闭合时退出收尾不应插 user，实际 %d 条", n)
+	}
+	if len(e.pendingSteer[th.ID]) != 1 {
+		n := len(e.pendingSteer[th.ID])
+		e.mu.Unlock()
+		t.Fatalf("未 flush 的块应留在 pendingSteer 待下一边界，实际 %d 块", n)
+	}
+	// 批次闭合后（下一 turn 迭代边界/再退出）补落盘，内容不丢。
+	thr.Messages = append(thr.Messages, domain.Message{Role: "tool", Blocks: []domain.Block{{Kind: "toolresult", ToolID: "c1", Text: "out"}}})
+	e.mu.Unlock()
 	e.flushPendingSteerOnExit(th.ID)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if len(thr.Messages) != 3 || thr.Messages[2].Role != "user" {
-		t.Fatalf("终态应落盘入队的 steer，实际 %+v", thr.Messages)
+	if len(thr.Messages) != 4 || thr.Messages[3].Role != "user" {
+		t.Fatalf("批次闭合后应补落一条 user 消息，实际 %+v", thr.Messages)
 	}
-	if got := thr.Messages[2].Blocks[0].Text; got != "转向" {
-		t.Fatalf("终态落盘内容应为 steer 文本，实际 %q", got)
+	if got := thr.Messages[3].Blocks[0].Text; got != "转向" {
+		t.Fatalf("补落内容应为 steer 文本，实际 %q", got)
 	}
 	if len(e.pendingSteer[th.ID]) != 0 {
-		t.Fatalf("终态后队列应清空")
+		t.Fatalf("补落后队列应清空")
 	}
 }
 
