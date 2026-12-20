@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   getGitFileDiff,
   gitCommit,
@@ -31,6 +31,86 @@ import {
 // 勾选批量暂存/丢弃、分组折叠、hunk 级暂存、冲突三按钮均按 crossh 口径。
 
 const keyOf = (c: { path: string; staged: boolean }): string => `${c.staged ? "1" : "0"}:${c.path}`;
+
+// 变更列表的目录树：按路径分段建 trie，目录在前、文件在后，各自按名字排序。
+interface ChangeNode {
+  name: string;
+  path: string;
+  dir: boolean;
+  children: ChangeNode[];
+  changes: GitChange[];
+}
+
+function buildChangeTree(changes: GitChange[]): ChangeNode[] {
+  const root: ChangeNode = { name: "", path: "", dir: true, children: [], changes: [] };
+  for (const c of changes) {
+    const parts = c.path.split("/");
+    let node = root;
+    for (let i = 0; i < parts.length; i++) {
+      const isDir = i < parts.length - 1;
+      let next = node.children.find((ch) => ch.dir === isDir && ch.name === parts[i]);
+      if (!next) {
+        next = {
+          name: parts[i],
+          path: parts.slice(0, i + 1).join("/"),
+          dir: isDir,
+          children: [],
+          changes: [],
+        };
+        node.children.push(next);
+      }
+      node = next;
+    }
+    node.changes.push(c);
+  }
+  const sort = (nodes: ChangeNode[]) => {
+    nodes.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1));
+    for (const n of nodes) if (n.dir) sort(n.children);
+  };
+  sort(root.children);
+  return root.children;
+}
+
+// 目录的勾选状态只由可操作文件派生：冲突文件（!）没有勾选框、也不参与批量暂存/丢弃；
+// 目录 key 本身不进 checked 集合。目录显示的文件数仍算上冲突文件，与「全选」口径一致。
+const fileKeysOf = (node: ChangeNode): string[] =>
+  node.dir
+    ? node.children.flatMap(fileKeysOf)
+    : node.changes.filter((c) => c.status !== "!").map(keyOf);
+
+const changeCountOf = (node: ChangeNode): number =>
+  node.dir ? node.children.reduce((n, ch) => n + changeCountOf(ch), 0) : node.changes.length;
+
+function TriCheck({
+  checked,
+  indeterminate,
+  disabled,
+  label,
+  onChange,
+}: {
+  checked: boolean;
+  indeterminate: boolean;
+  disabled: boolean;
+  label: string;
+  onChange: () => void;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = indeterminate;
+  }, [indeterminate]);
+  return (
+    <input
+      ref={ref}
+      type="checkbox"
+      className="gv-check"
+      checked={checked}
+      disabled={disabled}
+      aria-label={label}
+      onChange={onChange}
+      onClick={(e) => e.stopPropagation()}
+    />
+  );
+}
 
 function SectionHeader({
   staged,
@@ -96,6 +176,7 @@ export default function ChangesPage({
   const [pendingDiscard, setPendingDiscard] = useState<readonly string[] | null>(null);
   const [stagedCollapsed, setStagedCollapsed] = useState(false);
   const [workingCollapsed, setWorkingCollapsed] = useState(false);
+  const [collapsedDirs, setCollapsedDirs] = useState<ReadonlySet<string>>(() => new Set<string>());
   const [diff, setDiff] = useState<{ key: string; value?: GitFileDiff; error?: string } | null>(null);
 
   const { busy, opError, run } = useGitOp(threadId, onChanged);
@@ -208,9 +289,9 @@ export default function ChangesPage({
   const stagedCount = stagedAll.length;
   const blocker =
     stagedCount === 0
-      ? "请先暂存至少一个文件再提交"
+      ? "请先暂存文件再提交"
       : message.trim() === ""
-        ? "请先输入提交信息再提交"
+        ? "请先输入提交信息"
         : "";
   const commit = () => {
     if (blocker !== "" || busy) return;
@@ -221,28 +302,38 @@ export default function ChangesPage({
     }, "git_view.commit_failed");
   };
 
-  const toggleChecked = (key: string) => {
+  const toggleKeys = (keys: string[]) => {
+    if (keys.length === 0) return;
     setChecked((prev) => {
+      const next = new Set(prev);
+      const allIn = keys.every((k) => next.has(k));
+      for (const k of keys) {
+        if (allIn) next.delete(k);
+        else next.add(k);
+      }
+      return next;
+    });
+  };
+  const toggleChecked = (key: string) => toggleKeys([key]);
+  const toggleAllChecked = (list: GitChange[]) => toggleKeys(list.map(keyOf));
+  const toggleDir = (key: string) => {
+    setCollapsedDirs((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
       return next;
     });
   };
-  const toggleAllChecked = (list: GitChange[]) => {
-    setChecked((prev) => {
-      const next = new Set(prev);
-      const allIn = list.length > 0 && list.every((c) => prev.has(keyOf(c)));
-      for (const c of list) {
-        if (allIn) next.delete(keyOf(c));
-        else next.add(keyOf(c));
-      }
-      return next;
-    });
-  };
 
-  const conflictRow = (c: GitChange) => (
-    <div className="gv-conflict" role="group" aria-label="解决此冲突">
+  // 冲突条左对齐到文件名列：行左 12 + lead14 + gap8 + check13 + gap8 + glyph14 + gap8 = 77；
+  // 有缩进时每层再加 14px 缩进占位及其后 8px 的 flex gap。
+  const conflictRow = (c: GitChange, depth: number) => (
+    <div
+      className="gv-conflict"
+      role="group"
+      aria-label="解决此冲突"
+      style={{ paddingLeft: 77 + (depth > 0 ? depth * 14 + 8 : 0) }}
+    >
       <span className="gv-conflict-title">解决此冲突</span>
       <button type="button" className="gv-btn" disabled={busy} onClick={() => resolveConflict(c.path, "ours")}>
         使用当前版本
@@ -256,10 +347,10 @@ export default function ChangesPage({
     </div>
   );
 
-  const renderRow = (c: GitChange) => {
+  const renderRow = (c: GitChange, depth: number) => {
     const key = keyOf(c);
     const selected = key === activeKey;
-    const { base, dir } = splitPath(c.path);
+    const { base } = splitPath(c.path);
     return (
       <Fragment key={key}>
         <div
@@ -275,6 +366,8 @@ export default function ChangesPage({
             setSelectedKey(key);
           }}
         >
+          {depth > 0 ? <span className="gv-tree-indent" style={{ width: depth * 14 }} aria-hidden="true" /> : null}
+          <span className="gv-tree-lead" aria-hidden="true" />
           {c.status !== "!" ? (
             <input
               type="checkbox"
@@ -284,11 +377,12 @@ export default function ChangesPage({
               onChange={() => toggleChecked(key)}
               onClick={(e) => e.stopPropagation()}
             />
-          ) : null}
+          ) : (
+            <span className="gv-check-slot" aria-hidden="true" />
+          )}
           <StatusGlyph status={c.status} />
           <span className="gv-change-name" title={c.oldPath ? `${c.oldPath} → ${c.path}` : c.path}>
             <span className="gv-change-base">{base}</span>
-            {dir !== "" ? <span className="gv-change-dir">{dir}</span> : null}
           </span>
           <StatPair insertions={c.insertions} deletions={c.deletions} />
             {c.status !== "!" ? (
@@ -306,7 +400,58 @@ export default function ChangesPage({
               </button>
             ) : null}
         </div>
-        {selected && c.status === "!" ? conflictRow(c) : null}
+        {selected && c.status === "!" ? conflictRow(c, depth) : null}
+      </Fragment>
+    );
+  };
+
+  // 目录节点：折叠状态按「侧:路径」记；筛选时强制展开且不可折叠，避免匹配文件藏在折叠目录里。
+  const renderNode = (node: ChangeNode, side: "1" | "0", depth: number, filtering: boolean): ReactNode => {
+    if (!node.dir) return node.changes.map((c) => renderRow(c, depth));
+    const dirKey = `${side}:${node.path}`;
+    const collapsed = !filtering && collapsedDirs.has(dirKey);
+    const keys = fileKeysOf(node);
+    const picked = keys.reduce((n, k) => n + (checkedKeys.includes(k) ? 1 : 0), 0);
+    const allChecked = keys.length > 0 && picked === keys.length;
+    return (
+      <Fragment key={dirKey}>
+        <div
+          className={collapsed ? "gv-row gv-tree-dir is-collapsed" : "gv-row gv-tree-dir"}
+          role={filtering ? undefined : "button"}
+          tabIndex={filtering ? -1 : 0}
+          aria-expanded={filtering ? undefined : !collapsed}
+          onClick={filtering ? undefined : () => toggleDir(dirKey)}
+          onKeyDown={
+            filtering
+              ? undefined
+              : (e) => {
+                  if (e.target !== e.currentTarget) return;
+                  if (e.key !== "Enter" && e.key !== " ") return;
+                  e.preventDefault();
+                  toggleDir(dirKey);
+                }
+          }
+        >
+          {depth > 0 ? <span className="gv-tree-indent" style={{ width: depth * 14 }} aria-hidden="true" /> : null}
+          <span className="gv-tree-lead" aria-hidden="true">
+            <Icon name={collapsed ? "chevron-right" : "chevron-down"} size={12} />
+          </span>
+          <TriCheck
+            checked={allChecked}
+            indeterminate={picked > 0 && !allChecked}
+            disabled={keys.length === 0}
+            label={`勾选目录 ${node.path}`}
+            onChange={() => toggleKeys(keys)}
+          />
+          <span className="gv-tree-icon" aria-hidden="true">
+            <Icon name={collapsed ? "folder" : "folder-open"} size={13} />
+          </span>
+          <span className="gv-tree-dir-name" title={node.path}>
+            {node.name}
+          </span>
+          <span className="gv-tree-dir-count">{changeCountOf(node)}</span>
+        </div>
+        {collapsed ? null : node.children.map((ch) => renderNode(ch, side, depth + 1, filtering))}
       </Fragment>
     );
   };
@@ -333,7 +478,7 @@ export default function ChangesPage({
           onSelectAll={() => toggleAllChecked(stagedAll)}
           onToggleStage={() => unstageChanges(stagedAll)}
         />
-        {stagedCollapsed ? null : stagedShown.map(renderRow)}
+        {stagedCollapsed ? null : buildChangeTree(stagedShown).map((n) => renderNode(n, "1", 0, q !== ""))}
         <SectionHeader
           staged={false}
           count={workingAll.length}
@@ -343,7 +488,7 @@ export default function ChangesPage({
           onSelectAll={() => toggleAllChecked(stageableWorking)}
           onToggleStage={() => stagePaths(stageableWorking.map((c) => c.path))}
         />
-        {workingCollapsed ? null : workingShown.map(renderRow)}
+        {workingCollapsed ? null : buildChangeTree(workingShown).map((n) => renderNode(n, "0", 0, q !== ""))}
       </div>
     );
   };
@@ -365,16 +510,18 @@ export default function ChangesPage({
             }
           }}
         />
-        <div className="gv-commit-side">
+        <div className="gv-commit-actions">
+          <span className="gv-commit-blocker" title={blocker}>
+            {blocker}
+          </span>
           <button
             type="button"
             className="btn-primary gv-commit-btn"
             disabled={blocker !== "" || busy}
             onClick={commit}
           >
-            提交 {stagedCount} 个文件
+            {stagedCount === 0 ? "提交" : `提交 ${stagedCount} 个文件`}
           </button>
-          {blocker !== "" ? <div className="gv-commit-blocker">{blocker}</div> : null}
         </div>
       </div>
       <OpError text={opError !== "" ? opError : loadError} />

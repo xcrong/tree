@@ -27,6 +27,8 @@ export type IconName =
   | "minimize"
   | "chevron-right"
   | "chevron-down"
+  | "folder"
+  | "folder-open"
   | "close"
   | "arrow-left"
   | "refresh"
@@ -213,6 +215,20 @@ const DEFS: Record<IconName, IconDef> = {
   "chevron-down": {
     viewBox: "0 0 16 16",
     children: <path d="M3 6l5 5 5-5" />,
+  },
+  // Git 变更目录树：文件夹折叠态 / 展开态（16 方格新画，与 chevron 同口径）
+  folder: {
+    viewBox: "0 0 16 16",
+    children: <path d="M2 4h4l1.3 1.6H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />,
+  },
+  "folder-open": {
+    viewBox: "0 0 16 16",
+    children: (
+      <>
+        <path d="M2 7V4h4l1.3 1.6H13V7" />
+        <path d="M2 7h12l-1.8 5H3.8z" />
+      </>
+    ),
   },
   // 字形 × 关闭钮的图标形（16 方格新画）
   close: {
