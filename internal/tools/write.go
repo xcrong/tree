@@ -1,0 +1,110 @@
+package tools
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/xcrong/tree/internal/domain"
+)
+
+// withFileMutationQueues 按绝对路径串行化同一文件的写操作；不同文件并行。
+// 每项操作先原子登记自己涉及的全部路径，再等这些路径上此前登记的操作完成，
+// 与 pi 的 withFileMutationQueues 同口径（含 readCandidates 多拼写交叉时不会出现死锁/乱序）。
+var (
+	mutationMu        sync.Mutex
+	fileMutationQueue = map[string]chan struct{}{}
+)
+
+func mutationQueueKey(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		abs = filepath.Clean(p)
+	}
+	// 软链指向同一文件时共用队列；目标不存在时退到词法路径（与 pi realpath 口径一致）。
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = resolved
+	}
+	if readPathIsWindows {
+		abs = strings.ToLower(abs)
+	}
+	return abs
+}
+
+func withFileMutationQueues(paths []string, fn func() error) error {
+	keys := make([]string, 0, len(paths))
+	seen := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		k := mutationQueueKey(p)
+		if !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	mutationMu.Lock()
+	var waits []chan struct{}
+	done := make(chan struct{})
+	for _, k := range keys {
+		if prev, ok := fileMutationQueue[k]; ok {
+			waits = append(waits, prev)
+		}
+		fileMutationQueue[k] = done
+	}
+	mutationMu.Unlock()
+	for _, w := range waits {
+		<-w
+	}
+	defer func() {
+		mutationMu.Lock()
+		for _, k := range keys {
+			if fileMutationQueue[k] == done {
+				delete(fileMutationQueue, k)
+			}
+		}
+		mutationMu.Unlock()
+		close(done)
+	}()
+	return fn()
+}
+
+func aborted(ctx context.Context) error {
+	if ctx != nil && ctx.Err() != nil {
+		return fmt.Errorf("Operation aborted")
+	}
+	return nil
+}
+
+// runWrite 对齐 pi write.ts：resolveToCwd 口径、mkdir -p、输出入参 path 原文、取消即 Operation aborted。
+func runWrite(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, error), p, content string) (Result, error) {
+	if err := aborted(ctx); err != nil {
+		return Result{IsErr: true}, err
+	}
+	abs, err := resolveFor(ws, cwdFn, p)
+	if err != nil {
+		return Result{IsErr: true}, err
+	}
+	err = withFileMutationQueues([]string{abs}, func() error {
+		// 不在 ctx 取消事件里直接报错：那会先放开队列，而磁盘写可能仍在收尾。
+		// 每个 await 之后检查，语义一致且队列锁持有到操作结束。
+		if err := aborted(ctx); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			return err
+		}
+		if err := aborted(ctx); err != nil {
+			return err
+		}
+		if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
+			return err
+		}
+		return aborted(ctx)
+	})
+	if err != nil {
+		return Result{IsErr: true}, err
+	}
+	return Result{Output: fmt.Sprintf("Successfully wrote to %s", p)}, nil
+}

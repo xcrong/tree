@@ -10,19 +10,20 @@ import (
 	"github.com/xcrong/tree/internal/domain"
 )
 
-// TestRegistryParameters 断言七工具补齐 JSON schema：
-// read{path}/list{path}/write{path,content}/exec{cmd,cwd,timeout}/edit{path,oldString,newString,replaceAll}/spawn{title,task,kind}/grep{pattern,path,limit}（子单来源，spawn 不传模型）。
+// TestRegistryParameters 断言九工具补齐 JSON schema：
+// read{path}/ls{path,limit}/write{path,content}/exec{cmd,cwd,timeout}/edit{path,oldString,newString,replaceAll}/spawn{title,task,kind}/grep{pattern,path,glob,ignoreCase,literal,context,limit}/find{pattern,path,limit}（子单来源，spawn 不传模型）。
 // 回归：exec 缺 schema 时 LLM 发 exec+{} 导致 17 败 0 胜全 cmd 为空。
 func TestRegistryParameters(t *testing.T) {
 	r := NewRegistry()
 	wantFields := map[string][]string{
 		"read":  {"path"},
-		"list":  {"path"},
+		"ls":    {"path", "limit"},
 		"write": {"path", "content"},
 		"exec":  {"cmd", "cwd"},
-		"edit":  {"path", "oldString", "newString", "replaceAll"},
+		"edit":  {"path", "edits"},
 		"spawn": {"title", "task", "kind"},
-		"grep":  {"pattern", "path", "limit"},
+		"grep":  {"pattern", "path", "glob", "ignoreCase", "literal", "context", "limit"},
+		"find":  {"pattern", "path", "limit"},
 	}
 	for name, fields := range wantFields {
 		def, ok := r.Get(name)
@@ -52,7 +53,7 @@ func TestRegistryParameters(t *testing.T) {
 	if !spawnDef.ReadOnly {
 		t.Fatal("spawn 应按读处理（ReadOnly=true）")
 	}
-	// edit 是写操作（走写互斥、写 Diff），path/oldString 必填，newString 缺席视为空删除。
+	// edit 是写操作（走写互斥、写 Diff），path/edits 必填，edits 为 {oldText,newText} 数组。
 	editDef, ok := r.Get("edit")
 	if !ok {
 		t.Fatal("注册表缺工具 edit")
@@ -60,8 +61,8 @@ func TestRegistryParameters(t *testing.T) {
 	if editDef.ReadOnly {
 		t.Fatal("edit 是写操作（ReadOnly=false）")
 	}
-	if req, _ := editDef.Parameters["required"].([]string); len(req) != 2 || req[0] != "path" || req[1] != "oldString" {
-		t.Fatalf("edit required = %v, want [path oldString]", editDef.Parameters["required"])
+	if req, _ := editDef.Parameters["required"].([]string); len(req) != 2 || req[0] != "path" || req[1] != "edits" {
+		t.Fatalf("edit required = %v, want [path edits]", editDef.Parameters["required"])
 	}
 	if req, _ := spawnDef.Parameters["required"].([]string); len(req) != 1 || req[0] != "task" {
 		t.Fatalf("spawn required = %v, want [task]", spawnDef.Parameters["required"])
@@ -79,13 +80,20 @@ func TestRegistryParameters(t *testing.T) {
 	}
 }
 
-// TestRegistryReadPagination 断言 read 分页向后兼容：required 保持 [path] 不变，
-// offset/limit 可选缺席；list 描述补目录带/后缀。
+// TestRegistryReadPagination 断言 read 的 schema 与 pi 对齐：required 保持 [path]，
+// offset/limit 用 number 且无自创 default，描述逐字一致，ReadOnly=true。
 func TestRegistryReadPagination(t *testing.T) {
 	r := NewRegistry()
 	readDef, ok := r.Get("read")
 	if !ok {
 		t.Fatal("注册表缺工具 read")
+	}
+	if !readDef.ReadOnly {
+		t.Fatal("read 应为只读")
+	}
+	const piDescription = "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete."
+	if readDef.Description != piDescription {
+		t.Fatalf("read description 与 pi 不一致:\n got %q\nwant %q", readDef.Description, piDescription)
 	}
 	if req, _ := readDef.Parameters["required"].([]string); len(req) != 1 || req[0] != "path" {
 		t.Fatalf("read required = %v, want [path]（已有必填禁改）", readDef.Parameters["required"])
@@ -94,9 +102,23 @@ func TestRegistryReadPagination(t *testing.T) {
 	if props == nil {
 		t.Fatal("read 缺 properties")
 	}
-	for _, f := range []string{"offset", "limit"} {
-		if _, ok := props[f]; !ok {
-			t.Fatalf("read Parameters 缺可选字段 %s", f)
+	wantProps := map[string]map[string]any{
+		"path":   {"type": "string", "description": "Path to the file to read (relative or absolute)"},
+		"offset": {"type": "number", "description": "Line number to start reading from (1-indexed)"},
+		"limit":  {"type": "number", "description": "Maximum number of lines to read"},
+	}
+	for field, want := range wantProps {
+		got, ok := props[field].(map[string]any)
+		if !ok {
+			t.Fatalf("read Parameters 缺字段 %s", field)
+		}
+		for k, v := range want {
+			if got[k] != v {
+				t.Fatalf("read.%s.%s = %v, want %v", field, k, got[k], v)
+			}
+		}
+		if _, hasDefault := got["default"]; hasDefault {
+			t.Fatalf("read.%s 不应有自创 default", field)
 		}
 	}
 }

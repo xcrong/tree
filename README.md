@@ -7,7 +7,7 @@ TreeAgent (`tree`) is a self-hosted, browser-based agent harness for coding agen
 - **Browser UI with a full coding workbench** — streaming chat with markdown, reasoning, and tool blocks; attachments and image input; built-in terminal (xterm.js); git status/diff/pull/push; light and dark themes.
 - **Rich composer** — inline formatting, code-block paste handling, input history (`↑`/`↓`), per-thread draft persistence, selection quoting, `@` file-path completion, and slash commands.
 - **Multi-provider support** — `chat`, `responses`, and `anthropic` protocol adapters; structured model profiles with context window, max output, thinking options, and parallel tool-call settings; model fetching from gateways; per-thread thinking effort and provider/model switching.
-- **Built-in agent tools** — `read`, `list`, `write`, `edit`, `grep`, `exec` (foreground and background jobs), `spawn` (sub-threads), and `codemode` (compose many tool calls in one JS round trip).
+- **Built-in agent tools** — `read`, `ls`, `find`, `write`, `edit`, `grep`, `exec` (foreground and background jobs), `spawn` (sub-threads), and `codemode` (compose many tool calls in one JS round trip).
 - **Remote MCP tools** — Streamable HTTP MCP servers configured in `~/.config/tree/mcp.toml` are exposed to the model as `mcp_<server>_<tool>`.
 - **Project-aware prompting** — injects `AGENTS.md`, discovers skills under `.agents/skills`, and expands slash commands from `.agents/commands/*.md`.
 - **Hierarchical delegation** — `Branch → Thread → SubThread` with bounded concurrency, durable wake-up queues, and explicit merge/acceptance.

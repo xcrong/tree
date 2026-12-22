@@ -113,10 +113,83 @@ func (m *Manager) ListServerStatuses() []ServerStatus {
 	return out
 }
 
+// namespaceOf 返回服务器命名空间及别名：注册名 mcp_<server>_<tool> 对应
+// namespace=mcp_<server>，别名 <server> 与 pi 风格 mcp__<server>。
+// 描述与 instructions 尽量取 server initialize  handshake 提供的信息。
+func namespaceOf(cfg ServerConfig, session *sdkmcp.ClientSession) tools.ToolNamespace {
+	ns := tools.ToolNamespace{
+		Name:        "mcp_" + sanitizeName(cfg.ID),
+		Aliases:     []string{cfg.ID, "mcp__" + sanitizeName(cfg.ID)},
+		Description: "MCP server " + cfg.ID,
+	}
+	if session != nil {
+		if init := session.InitializeResult(); init != nil {
+			if text := strings.TrimSpace(init.Instructions); text != "" {
+				ns.Instructions = text
+				ns.Description = serverSummary(text, init.ServerInfo)
+			} else if init.ServerInfo != nil && strings.TrimSpace(init.ServerInfo.Name) != "" {
+				ns.Description = strings.TrimSpace(init.ServerInfo.Name)
+			}
+		}
+	}
+	return ns
+}
+
+// serverSummary 取 instructions 首个有内容的非标题行作为 namespace 一行摘要（仿 pi mcpServerSummary）。
+func serverSummary(instructions string, info *sdkmcp.Implementation) string {
+	lines := strings.Split(instructions, "\n")
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && !strings.HasSuffix(trimmed, ":") {
+			return trimmed
+		}
+	}
+	if info != nil && strings.TrimSpace(info.Name) != "" {
+		return strings.TrimSpace(info.Name)
+	}
+	return ""
+}
+
+// RegisterPendingNamespaces 在连接开始前登记所有 enabled 服务器的 pending namespace，
+// 让脚本在服务器仍连接时即可按名调用其工具（等待最多 60s），不阻塞其它脚本逻辑。
+func (m *Manager) RegisterPendingNamespaces(cfgs []ServerConfig, reg *tools.Registry) {
+	if reg == nil {
+		return
+	}
+	for _, cfg := range cfgs {
+		if !cfg.Enabled {
+			continue
+		}
+		reg.RegisterPending(namespaceOf(cfg, nil))
+	}
+}
+
 // Start 逐个连接 enabled 服务器并把远程工具注册进 reg。
 // 单服务器失败只记 ServerStatus.Error 并继续下一个；已占用注册名跳过并 warn。
 // reg 为 nil 时只连不注册（单测裸用亦安全）。
 func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Registry) {
+	m.RegisterPendingNamespaces(cfgs, reg)
+	pendings := map[string]*tools.PendingNamespace{}
+	if reg != nil {
+		for _, p := range reg.PendingNamespaces() {
+			for _, alias := range p.Namespace.Aliases {
+				if alias != "" {
+					pendings[alias] = p
+				}
+			}
+		}
+	}
+	resolve := func(cfg ServerConfig, err error) {
+		if reg == nil {
+			return
+		}
+		for _, alias := range namespaceOf(cfg, nil).Aliases {
+			if p := pendings[alias]; p != nil {
+				reg.ResolvePending(p, err)
+				break
+			}
+		}
+	}
 	m.mu.Lock()
 	m.statuses = nil
 	if m.conns == nil {
@@ -143,6 +216,7 @@ func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Reg
 			slog.Warn("MCP 连接失败", "server", cfg.ID, "err", logging.ErrText(err, errTruncateLen))
 			st.Error = logging.HeadRunes(err.Error(), errTruncateLen)
 			cancel()
+			resolve(cfg, errors.New(st.Error))
 			m.appendStatus(st)
 			continue
 		}
@@ -152,6 +226,7 @@ func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Reg
 			slog.Warn("MCP 拉工具列表失败", "server", cfg.ID, "err", logging.ErrText(lerr, errTruncateLen))
 			st.Error = logging.HeadRunes(lerr.Error(), errTruncateLen)
 			_ = session.Close()
+			resolve(cfg, errors.New(st.Error))
 			m.appendStatus(st)
 			continue
 		}
@@ -160,9 +235,11 @@ func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Reg
 		m.conns[cfg.ID] = conn
 		m.mu.Unlock()
 		st.Connected = true
-		registered := m.registerTools(cfg, conn, remoteTools, reg)
+		ns := namespaceOf(cfg, session)
+		registered := m.registerTools(cfg, conn, remoteTools, reg, ns)
 		st.Tools = registered
 		m.appendStatus(st)
+		resolve(cfg, nil)
 		slog.Info("MCP 服务器已连接", "server", cfg.ID, "tools", len(registered))
 	}
 }
@@ -176,7 +253,7 @@ func (m *Manager) appendStatus(st ServerStatus) {
 
 // registerTools 把远程工具逐个注册进注册表，返回已注册的展示列表。
 // 名称冲突（注册表已有同名）跳过并 warn，不覆盖内置工具。
-func (m *Manager) registerTools(cfg ServerConfig, conn *serverConn, remote []*sdkmcp.Tool, reg *tools.Registry) []ToolStatus {
+func (m *Manager) registerTools(cfg ServerConfig, conn *serverConn, remote []*sdkmcp.Tool, reg *tools.Registry, ns tools.ToolNamespace) []ToolStatus {
 	out := []ToolStatus{}
 	for _, t := range remote {
 		regName := registeredName(cfg.ID, t.Name)
@@ -194,12 +271,15 @@ func (m *Manager) registerTools(cfg ServerConfig, conn *serverConn, remote []*sd
 			return conn.callTool(ctx, remoteName, argsJSON)
 		}
 		if reg != nil {
+			// MCP 工具默认 deferred：不进 provider 声明，脚本经 BM25 发现并按名调用。
 			reg.Register(tools.ToolDef{
 				Name:        regName,
 				Description: desc,
 				ReadOnly:    readOnly,
 				Parameters:  params,
 				Handler:     handler,
+				Exposure:    tools.ExposureDeferred,
+				Namespace:   &ns,
 			})
 		}
 		out = append(out, ToolStatus{

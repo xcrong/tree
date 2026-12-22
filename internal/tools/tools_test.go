@@ -50,19 +50,19 @@ func TestAllKindsAllTools(t *testing.T) {
 		if err != nil || r.Output != "hello" {
 			t.Fatalf("%s read 失败: %v %q", k, err, r.Output)
 		}
-		r, err = Execute(context.Background(), th, "list", `{"path":"."}`)
+		r, err = Execute(context.Background(), th, "ls", `{"path":"."}`)
 		if err != nil || !strings.Contains(r.Output, "a.txt") {
-			t.Fatalf("%s list 失败: %v %q", k, err, r.Output)
+			t.Fatalf("%s ls 失败: %v %q", k, err, r.Output)
 		}
 		r, err = Execute(context.Background(), th, "exec", `{"cmd":"echo hi"}`)
 		if err != nil || !strings.Contains(r.Output, "hi") {
 			t.Fatalf("%s exec 应直跑: %v %q", k, err, r.Output)
 		}
 		r, err = Execute(context.Background(), th, "write", `{"path":"sub/b.txt","content":"wrote"}`)
-		if err != nil {
-			t.Fatalf("%s write 应直跑: %v", k, err)
+		if err != nil || r.Output != "Successfully wrote to sub/b.txt" {
+			t.Fatalf("%s write 应直跑: %v %q", k, err, r.Output)
 		}
-		data, rerr := os.ReadFile(r.Output)
+		data, rerr := os.ReadFile(filepath.Join(th.Workspaces[0].Path, "sub", "b.txt"))
 		if rerr != nil || string(data) != "wrote" {
 			t.Fatalf("%s write 落盘错误: %v %q", k, rerr, data)
 		}
@@ -75,7 +75,7 @@ func TestAllKindsAllTools(t *testing.T) {
 }
 
 // Scope 新口径（用户拍板，对齐 pi）：工具跑在启动用户 OS 权限上，不做路径沙箱。
-// read/write/list/edit/grep/exec 内外皆允许，以 OS 权限为准，不设路径禁区。
+// read/write/ls/edit/grep/exec 内外皆允许，以 OS 权限为准，不设路径禁区。
 func TestPathNoRestriction(t *testing.T) {
 	th := testThread(t, domain.KindWorker)
 	ctx := context.Background()
@@ -88,8 +88,8 @@ func TestPathNoRestriction(t *testing.T) {
 	if r, err := Execute(ctx, th, "read", `{"path":`+quoteJSON(crossFile)+`}`); err != nil || r.Output != "cross" {
 		t.Fatalf("跨仓读应允许: %v %q", err, r.Output)
 	}
-	if r, err := Execute(ctx, th, "list", `{"path":`+quoteJSON(crossDir)+`}`); err != nil || !strings.Contains(r.Output, "cross.txt") {
-		t.Fatalf("跨仓 list 应允许: %v %q", err, r.Output)
+	if r, err := Execute(ctx, th, "ls", `{"path":`+quoteJSON(crossDir)+`}`); err != nil || !strings.Contains(r.Output, "cross.txt") {
+		t.Fatalf("跨仓 ls 应允许: %v %q", err, r.Output)
 	}
 	// 写 /tmp 允许（t.TempDir 即 os.TempDir 之下）。
 	tmpWrite := filepath.Join(t.TempDir(), "tree-tmp-allow.txt")
@@ -106,7 +106,7 @@ func TestPathNoRestriction(t *testing.T) {
 		t.Fatalf("仓外写应落盘: %v %q", err, data)
 	}
 	// 仓外 edit 允许。
-	if _, err := Execute(ctx, th, "edit", `{"path":`+quoteJSON(outsideWrite)+`,"oldString":"x","newString":"y"}`); err != nil {
+	if _, err := Execute(ctx, th, "edit", `{"path":`+quoteJSON(outsideWrite)+`,"edits":[{"oldText":"x","newText":"y"}]}`); err != nil {
 		t.Fatalf("仓外 edit 应允许: %v", err)
 	}
 	if data, err := os.ReadFile(outsideWrite); err != nil || string(data) != "y" {
@@ -127,9 +127,8 @@ func quoteJSON(s string) string {
 	return string(bs)
 }
 
-// TestEditTool 覆盖 edit 最小行为：单匹配成功改盘且回小 diff、0匹配报错、
-// 多匹配默认拒绝（须补上下文或开 replaceAll）、replaceAll 全换成功、
-// 空 oldString 报错、文件不存在报错（提示用 write 新建）。
+// TestEditTool 覆盖 pi 的 edit 契约：edits[] 多处对原文唯一/不重叠匹配、
+// 成功文案与 diff/patch 输出、0 匹配/重复/重叠/空 edits/不存在文件报错逐字对齐。
 func TestEditTool(t *testing.T) {
 	ctx := context.Background()
 	newThreadWith := func(content string) (*domain.Thread, string) {
@@ -144,10 +143,9 @@ func TestEditTool(t *testing.T) {
 			Workspaces: []domain.Workspace{{Path: dir}},
 		}, p
 	}
-	call := func(th *domain.Thread, oldString, newString, extra string) (Result, error) {
+	call := func(th *domain.Thread, editsJSON string) (Result, error) {
 		t.Helper()
-		args := `{"path":"f.txt","oldString":` + quoteJSON(oldString) + `,"newString":` + quoteJSON(newString) + extra + `}`
-		return Execute(ctx, th, "edit", args)
+		return Execute(ctx, th, "edit", `{"path":"f.txt","edits":`+editsJSON+`}`)
 	}
 	readBack := func(p string) string {
 		t.Helper()
@@ -158,136 +156,158 @@ func TestEditTool(t *testing.T) {
 		return string(data)
 	}
 
-	// 单匹配成功：落盘 + 首行计数 + 小 diff 前缀。
+	// 单匹配成功：落盘 + pi 文案 + 展示 diff 与 unified patch。
 	th, p := newThreadWith("a\nb\nc\nd\ne\nf\ng\n")
-	r, err := call(th, "b", "B", "")
+	r, err := call(th, `[{"oldText":"b","newText":"B"}]`)
 	if err != nil {
 		t.Fatalf("单匹配 edit 应成功: %v", err)
 	}
 	if readBack(p) != "a\nB\nc\nd\ne\nf\ng\n" {
 		t.Fatalf("落盘错误: %q", readBack(p))
 	}
-	if !strings.HasPrefix(r.Output, "edit "+p+" (1 spot(s))\n") {
-		t.Fatalf("首行应为 edit abs (1处)：%q", r.Output)
+	wantOut := "Successfully replaced 1 block(s) in f.txt.\nDiff:\n 1 a\n-2 b\n+2 B\n 3 c\n 4 d\n 5 e\n 6 f\n   ...\n" +
+		"Patch:\n--- f.txt\n+++ f.txt\n@@ -1,6 +1,6 @@\n a\n-b\n+B\n c\n d\n e\n f\n" +
+		"First changed line: 2\n"
+	if r.Output != wantOut {
+		t.Fatalf("输出与 pi 不符:\n got %q\nwant %q", r.Output, wantOut)
 	}
-	for _, want := range []string{"- b\n", "+ B\n", "  a\n", "  c\n"} {
-		if !strings.Contains(r.Output, want) {
-			t.Fatalf("diff 缺 %q：%q", want, r.Output)
+
+	// 多处不重叠替换：均对原文匹配。
+	th, p = newThreadWith("line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n")
+	r, err = call(th, `[{"oldText":"line7","newText":"L7"},{"oldText":"line2","newText":"L2"}]`)
+	if err != nil {
+		t.Fatalf("多处不重叠替换应成功: %v", err)
+	}
+	if readBack(p) != "line1\nL2\nline3\nline4\nline5\nline6\nL7\nline8\n" {
+		t.Fatalf("多处落盘错误: %q", readBack(p))
+	}
+	if !strings.HasPrefix(r.Output, "Successfully replaced 2 block(s) in f.txt.\nDiff:\n 1 line1\n-2 line2\n+2 L2\n") ||
+		!strings.Contains(r.Output, "-7 line7\n+7 L7\n") {
+		t.Fatalf("多处 diff 不符: %q", r.Output)
+	}
+
+	// 重叠/嵌套拒绝。
+	th, p = newThreadWith("abcdefghij\n")
+	for _, editsJSON := range []string{`[{"oldText":"abcdef","newText":"X"},{"oldText":"defgh","newText":"Y"}]`,
+		`[{"oldText":"abcdef","newText":"X"},{"oldText":"bcd","newText":"Y"}]`,
+		`[{"oldText":"abc","newText":"X"},{"oldText":"abc","newText":"Y"}]`} {
+		_, err := call(th, editsJSON)
+		if err == nil || err.Error() != "edits[0] and edits[1] overlap in f.txt. Merge them into one edit or target disjoint regions." {
+			t.Fatalf("重叠应报错: %v (%s)", err, editsJSON)
 		}
 	}
-
-	// 0匹配报错。
-	th, _ = newThreadWith("hello\n")
-	if r, err := call(th, "zzz", "y", ""); err == nil || !strings.Contains(err.Error(), "oldString not found") {
-		t.Fatalf("0匹配应报未找到 oldString: %v %q", err, r.Output)
+	if readBack(p) != "abcdefghij\n" {
+		t.Fatalf("报错不应改盘: %q", readBack(p))
 	}
 
-	// 多匹配无 replaceAll 报错。
+	// oldText 重复 / 不存在。
 	th, _ = newThreadWith("x\nx\n")
-	if r, err := call(th, "x", "y", ""); err == nil || !strings.Contains(err.Error(), "Matched 2 spots") || !strings.Contains(err.Error(), "replaceAll") {
-		t.Fatalf("多匹配应报匹配数+replaceAll: %v %q", err, r.Output)
+	_, err = call(th, `[{"oldText":"x","newText":"y"}]`)
+	if err == nil || err.Error() != "Found 2 occurrences of the text in f.txt. The text must be unique. Please provide more context to make it unique." {
+		t.Fatalf("重复报错不符: %v", err)
+	}
+	_, err = call(th, `[{"oldText":"zzz","newText":"y"}]`)
+	if err == nil || err.Error() != "Could not find the exact text in f.txt. The old text must match exactly including all whitespace and newlines." {
+		t.Fatalf("未找到报错不符: %v", err)
+	}
+	_, err = call(th, `[{"oldText":"zzz","newText":"y"},{"oldText":"x\nx\n","newText":"y"}]`)
+	if err == nil || err.Error() != "Could not find edits[0] in f.txt. The oldText must match exactly including all whitespace and newlines." {
+		t.Fatalf("多处未找到报错不符: %v", err)
 	}
 
-	// 有 replaceAll 全换成功。
-	th, p = newThreadWith("x\nx\n")
-	r, err = call(th, "x", "y", `,"replaceAll":true`)
-	if err != nil {
-		t.Fatalf("replaceAll 应成功: %v", err)
+	// 空 edits / 空 oldText / 无变化。
+	_, err = call(th, `[]`)
+	if err == nil || err.Error() != editInvalidInput {
+		t.Fatalf("空 edits 报错不符: %v", err)
 	}
-	if readBack(p) != "y\ny\n" {
-		t.Fatalf("全换落盘错误: %q", readBack(p))
+	_, err = call(th, `[{"oldText":"","newText":"y"}]`)
+	if err == nil || err.Error() != "oldText must not be empty in f.txt." {
+		t.Fatalf("空 oldText 报错不符: %v", err)
 	}
-	if !strings.Contains(r.Output, "(2 spot(s))") {
-		t.Fatalf("全换首行应记 2处：%q", r.Output)
-	}
-
-	// 空 oldString 报错。
-	th, _ = newThreadWith("hello\n")
-	if r, err := call(th, "", "y", ""); err == nil || !strings.Contains(err.Error(), "oldString") {
-		t.Fatalf("空 oldString 应报错: %v %q", err, r.Output)
+	_, err = call(th, `[{"oldText":"x\nx\n","newText":"x\nx\n"}]`)
+	if err == nil || err.Error() != "No changes made to f.txt. The replacement produced identical content. This might indicate an issue with special characters or the text not existing as expected." {
+		t.Fatalf("无变化报错不符: %v", err)
 	}
 
-	// 文件不存在报错，提示用 write 新建。
-	th, _ = newThreadWith("hello\n")
-	if r, err := Execute(ctx, th, "edit", `{"path":"nope.txt","oldString":"a","newString":"b"}`); err == nil || !strings.Contains(err.Error(), "write") {
-		t.Fatalf("不存在文件应提示用 write 新建: %v %q", err, r.Output)
+	// 文件不存在。
+	thNoFile, _ := newThreadWith("hello\n")
+	_, err = Execute(ctx, thNoFile, "edit", `{"path":"nope.txt","edits":[{"oldText":"a","newText":"b"}]}`)
+	if err == nil || err.Error() != "Could not edit file: nope.txt. Error code: ENOENT." {
+		t.Fatalf("不存在文件报错不符: %v", err)
 	}
 }
 
-// TestReadPagination 覆盖 read 分页：小文件行为不变、大文件 limit 截断、
-// offset 为 1-based；越界回空+提示不报错、负数钳 1、非 number 报错、上限 2000 钳制、64KB 兜底。
+// TestReadPagination 对齐 pi 的 read 口径：2000 行/50KB 截断、limit 区间语义（含非整数/负 limit
+// 的整文件切片路径）、offset 越界报错、续读文案逐字一致、路径变体探测。
 func TestReadPagination(t *testing.T) {
 	ctx := context.Background()
-	newBigThread := func(n int) *domain.Thread {
+	newThreadWithFiles := func(files map[string]string) *domain.Thread {
 		t.Helper()
 		dir := t.TempDir()
-		var sb strings.Builder
-		for i := 0; i < n; i++ {
-			fmt.Fprintf(&sb, "line%02d\n", i)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "big.txt"), []byte(sb.String()), 0o644); err != nil {
-			t.Fatal(err)
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return &domain.Thread{
 			ID: "th_1", Kind: domain.KindWorker, Status: domain.StatusRunning,
 			Workspaces: []domain.Workspace{{Path: dir}},
 		}
 	}
-
-	// 小文件不传 offset/limit：原样返回，无截断标记。
-	th := newBigThread(20)
-	raw, _ := os.ReadFile(filepath.Join(th.Workspaces[0].Path, "big.txt"))
-	r, err := Execute(ctx, th, "read", `{"path":"big.txt"}`)
-	if err != nil || r.Output != string(raw) {
-		t.Fatalf("小文件应原样返回: %v %q", err, r.Output)
+	assertRead := func(th *domain.Thread, args, want string) {
+		t.Helper()
+		r, err := Execute(ctx, th, "read", args)
+		if err != nil || r.IsErr || r.Output != want {
+			t.Fatalf("read %s: err=%v IsErr=%v\n got %q\nwant %q", args, err, r.IsErr, r.Output, want)
+		}
 	}
-	if strings.Contains(r.Output, "[Truncated") {
-		t.Fatalf("小文件不应带截断标记: %q", r.Output)
-	}
-
-	// 大文件 limit=10：只回 10 行 + 截断提示。
-	r, err = Execute(ctx, th, "read", `{"path":"big.txt","offset":1,"limit":10}`)
-	if err != nil {
-		t.Fatalf("分页 read 应成功: %v", err)
-	}
-	if !strings.Contains(r.Output, "Truncated") {
-		t.Fatalf("缺截断提示: %q", r.Output)
-	}
-	if !strings.Contains(r.Output, "line09") || strings.Contains(r.Output, "line10") {
-		t.Fatalf("应只示 1-10 行: %q", r.Output)
+	assertErr := func(th *domain.Thread, args, wantErr string) {
+		t.Helper()
+		r, err := Execute(ctx, th, "read", args)
+		if err == nil || !r.IsErr || err.Error() != wantErr {
+			t.Fatalf("read %s: err=%v IsErr=%v Output=%q, want err %q", args, err, r.IsErr, r.Output, wantErr)
+		}
 	}
 
-	// 中段分页。
-	r, err = Execute(ctx, th, "read", `{"path":"big.txt","offset":6,"limit":5}`)
-	if err != nil {
-		t.Fatalf("中段分页应成功: %v", err)
+	var lines20 []string
+	for i := 0; i < 20; i++ {
+		lines20 = append(lines20, fmt.Sprintf("line%02d", i))
 	}
-	if !strings.Contains(r.Output, "Truncated") {
-		t.Fatalf("中段缺截断提示: %q", r.Output)
-	}
-	if !strings.Contains(r.Output, "line05") || !strings.Contains(r.Output, "line09") {
-		t.Fatalf("中段应含 line05-line09 行: %q", r.Output)
-	}
-	if strings.Contains(r.Output, "line04") || strings.Contains(r.Output, "line10") {
-		t.Fatalf("中段不应含界外行: %q", r.Output)
-	}
+	normal := strings.Join(lines20, "\n") + "\n"
+	th := newThreadWithFiles(map[string]string{"big.txt": normal})
 
-	// offset 越界：回空 + 提示，不报错。
-	r, err = Execute(ctx, th, "read", `{"path":"big.txt","offset":100,"limit":10}`)
-	if err != nil || r.IsErr {
-		t.Fatalf("越界 offset 不应报错: %v %q", err, r.Output)
-	}
-	if !strings.Contains(r.Output, "Truncated") {
-		t.Fatalf("越界应回空+提示: %q", r.Output)
-	}
+	// 小文件原样返回（含尾换行）；无尾换行文件不补 \n。
+	assertRead(th, `{"path":"big.txt"}`, normal)
+	thNoEOL := newThreadWithFiles(map[string]string{"noeol.txt": "a\nb\nc"})
+	assertRead(thNoEOL, `{"path":"noeol.txt"}`, "a\nb\nc")
+	// 空文件与纯 \n 文件按 split("\n").length 计总行数。
+	thEmpty := newThreadWithFiles(map[string]string{"empty.txt": "", "nl.txt": "\n"})
+	assertRead(thEmpty, `{"path":"empty.txt"}`, "")
+	assertRead(thEmpty, `{"path":"nl.txt"}`, "\n")
+	assertErr(thEmpty, `{"path":"empty.txt","offset":2}`, "Offset 2 is beyond end of file (1 lines total)")
 
-	// 负数钳 1：offset=-5 视同 1。
-	r, err = Execute(ctx, th, "read", `{"path":"big.txt","offset":-5,"limit":5}`)
-	if err != nil || !strings.Contains(r.Output, "line00") {
-		t.Fatalf("负 offset 应钳 1: %v %q", err, r.Output)
-	}
+	// 用户 limit 提前结束：提示按 pi 口径逐字对齐。
+	assertRead(th, `{"path":"big.txt","offset":1,"limit":10}`,
+		strings.Join(lines20[:10], "\n")+"\n\n[11 more lines in file. Use offset=11 to continue.]")
+	assertRead(th, `{"path":"big.txt","offset":6,"limit":5}`,
+		strings.Join(lines20[5:10], "\n")+"\n\n[11 more lines in file. Use offset=11 to continue.]")
+	assertRead(th, `{"path":"big.txt","offset":-5,"limit":5}`,
+		strings.Join(lines20[:5], "\n")+"\n\n[16 more lines in file. Use offset=6 to continue.]")
+	assertRead(th, `{"path":"big.txt","limit":0}`, "\n\n[21 more lines in file. Use offset=1 to continue.]")
 
-	// 到场非 number 报错。
+	// 非整数/负 limit 走整文件切片路径（Array.slice 的负 end 从末尾回数）。
+	assertRead(th, `{"path":"big.txt","limit":-1}`,
+		strings.Join(lines20, "\n")+"\n\n[22 more lines in file. Use offset=0 to continue.]")
+	assertRead(th, `{"path":"big.txt","limit":2.5}`,
+		strings.Join(lines20[:2], "\n")+"\n\n[18.5 more lines in file. Use offset=3.5 to continue.]")
+	assertRead(th, `{"path":"big.txt","offset":2.5,"limit":3}`,
+		strings.Join(lines20[1:4], "\n")+"\n\n[16.5 more lines in file. Use offset=5.5 to continue.]")
+
+	// offset 越界改为报错；总行数含尾部空行。
+	assertErr(th, `{"path":"big.txt","offset":100,"limit":10}`, "Offset 100 is beyond end of file (21 lines total)")
+	assertRead(th, `{"path":"big.txt","offset":21}`, "")
+
+	// 参数类型严格校验。
 	if r, err := Execute(ctx, th, "read", `{"path":"big.txt","offset":"bad"}`); err == nil || !strings.Contains(err.Error(), "needs a number") {
 		t.Fatalf("offset 非 number 应报错: %v %q", err, r.Output)
 	}
@@ -295,61 +315,77 @@ func TestReadPagination(t *testing.T) {
 		t.Fatalf("limit 非 number 应报错: %v %q", err, r.Output)
 	}
 
-	// 上限 2000 钳制（与回主上下文的 ToolOutputMaxLines 一致）：6000 行取 limit=10000 只示 2000。
-	thBig := newBigThread(6000)
-	r, err = Execute(ctx, thBig, "read", `{"path":"big.txt","offset":1,"limit":10000}`)
-	if err != nil {
-		t.Fatalf("大 limit 应钳制不断言错: %v", err)
+	// 2000 行上限由截断层兜底（limit 本身不钳制）。
+	var big6000 strings.Builder
+	for i := 0; i < 6000; i++ {
+		fmt.Fprintf(&big6000, "line%02d\n", i)
 	}
-	if !strings.Contains(r.Output, "[Truncated: 6000 lines total, showing 1-2000]") {
-		t.Fatalf("上限应钳 2000: %q", r.Output[len(r.Output)-200:])
+	thBig := newThreadWithFiles(map[string]string{"big.txt": big6000.String()})
+	r, err := Execute(ctx, thBig, "read", `{"path":"big.txt","offset":1,"limit":10000}`)
+	if err != nil || r.IsErr {
+		t.Fatalf("大 limit 不应报错: %v", err)
+	}
+	var wantLines []string
+	for i := 0; i < 2000; i++ {
+		wantLines = append(wantLines, fmt.Sprintf("line%02d", i))
+	}
+	if want := strings.Join(wantLines, "\n") + "\n\n[Showing lines 1-2000 of 6001. Use offset=2001 to continue.]"; r.Output != want {
+		t.Fatalf("2000 行上限文案不符:\n got %q\nwant %q", r.Output[len(r.Output)-140:], want[len(want)-140:])
 	}
 
-	// 64KB 兜底：超大单行截一次。
-	dir := t.TempDir()
-	huge := strings.Repeat("x", 70000)
-	if err := os.WriteFile(filepath.Join(dir, "huge.txt"), []byte(huge), 0o644); err != nil {
-		t.Fatal(err)
+	// 50KB 字节上限：正文先截到 50KB，提示另加。
+	wide := make([]string, 150)
+	for i := range wide {
+		wide[i] = fmt.Sprintf("line%02d %s", i, strings.Repeat("z", 400))
 	}
-	thHuge := &domain.Thread{
-		ID: "th_1", Kind: domain.KindWorker, Status: domain.StatusRunning,
-		Workspaces: []domain.Workspace{{Path: dir}},
+	thWide := newThreadWithFiles(map[string]string{"wide.txt": strings.Join(wide, "\n") + "\n"})
+	r, err = Execute(ctx, thWide, "read", `{"path":"wide.txt"}`)
+	if err != nil || r.IsErr {
+		t.Fatalf("宽行读取不应报错: %v", err)
 	}
-	r, err = Execute(ctx, thHuge, "read", `{"path":"huge.txt"}`)
-	if err != nil {
-		t.Fatalf("超大单行应成功: %v", err)
+	var wantWide []string
+	for i := 0; i < 125; i++ {
+		wantWide = append(wantWide, wide[i])
 	}
-	if !strings.Contains(r.Output, "over 64KB") {
-		t.Fatalf("超大单行应 64KB 兜底: 长度 %d", len(r.Output))
+	if want := strings.Join(wantWide, "\n") + "\n\n[Showing lines 1-125 of 151 (50.0KB limit). Use offset=126 to continue.]"; r.Output != want {
+		t.Fatalf("字节截断文案不符 (got len %d, want len %d)", len(r.Output), len(want))
 	}
-	if len(r.Output) > 64<<10+100 {
-		t.Fatalf("兜底后仍超限: %d", len(r.Output))
+
+	// 单行超 50KB：提示用 sed/exec 兜底，size 按 formatSize 口径。
+	thHuge := newThreadWithFiles(map[string]string{"huge.txt": strings.Repeat("x", 60000)})
+	assertRead(thHuge, `{"path":"huge.txt"}`,
+		"[Line 1 is 58.6KB, exceeds 50.0KB limit. Use exec: sed -n '1p' huge.txt | head -c 51200]")
+
+	// 路径变体：Unicode 空格输入归一到普通空格查找、NFD 查找、file:// URL 解码；ENOTDIR 立即返回不再变体。
+	thPath := newThreadWithFiles(map[string]string{
+		"a b.txt":      "plain content",
+		"a\u202Fb.txt": "narrow",
+		"café.txt":     "nfc",
+	})
+	assertRead(thPath, `{"path":"a\u202Fb.txt"}`, "narrow")
+	assertRead(thPath, `{"path":"a\u3000b.txt"}`, "plain content")
+	assertRead(thPath, `{"path":"a\u00A0b.txt"}`, "plain content")
+	assertRead(thPath, `{"path":"cafe\u0301.txt"}`, "nfc")
+	assertRead(thPath, `{"path":`+quoteJSON("file://"+filepath.Join(thPath.Workspaces[0].Path, "a b.txt"))+`}`, "plain content")
+	if r, err := Execute(ctx, thPath, "read", `{"path":"a b.txt/sub"}`); err == nil || !r.IsErr || !strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("ENOTDIR 应立即报错: %v %q", err, r.Output)
 	}
 }
 
-// TestListDirSuffix 覆盖 list 目录标记：目录带 /，文件不带，保持一行一个。
-func TestListDirSuffix(t *testing.T) {
+// TestLsDirSuffix 覆盖 ls 目录标记：目录带 /、文件不带，一行一个且大小写不敏感排序。
+func TestLsDirSuffix(t *testing.T) {
 	th := testThread(t, domain.KindWorker)
-	r, err := Execute(context.Background(), th, "list", `{"path":"."}`)
+	r, err := Execute(context.Background(), th, "ls", `{"path":"."}`)
 	if err != nil {
-		t.Fatalf("list 应成功: %v", err)
+		t.Fatalf("ls 应成功: %v", err)
 	}
-	if !strings.Contains(r.Output, "sub/\n") {
-		t.Fatalf("目录应带/后缀: %q", r.Output)
-	}
-	if strings.Contains(r.Output, "sub\n") && !strings.Contains(r.Output, "sub/\n") {
-		t.Fatalf("目录缺/后缀: %q", r.Output)
-	}
-	if !strings.Contains(r.Output, "a.txt\n") {
-		t.Fatalf("文件应原样一行一个: %q", r.Output)
-	}
-	if strings.Contains(r.Output, "a.txt/\n") {
-		t.Fatalf("文件不应带/: %q", r.Output)
+	if r.Output != "a.txt\nsub/" {
+		t.Fatalf("ls 输出应为 a.txt\nsub/，实际 %q", r.Output)
 	}
 }
 
-// TestGrepTool 覆盖 grep 最小行为：纯读只读可用、跨仓跟读、非法正则 IsErr、
-// limit 截断提示、跳过 .git/node_modules/二进制、越界文件跳过不炸批。
+// TestGrepTool 覆盖 grep（ripgrep 语义）最小行为：纯读可用、跨仓跟读、非法正则 IsErr、
+// limit 截断通知、respects .gitignore、二进制跳过、符号链接不跟随（rg 默认不加 --follow）。
 func TestGrepTool(t *testing.T) {
 	ctx := context.Background()
 	newGrepThread := func() (*domain.Thread, string) {
@@ -364,13 +400,13 @@ func TestGrepTool(t *testing.T) {
 		}, dir
 	}
 
-	// 基本匹配：path:行:文本，命中两条。
+	// 基本匹配：path:行: 文本（冒号后一个空格，pi 口径），命中两条。
 	th, dir := newGrepThread()
 	r, err := Execute(ctx, th, "grep", `{"pattern":"foo"}`)
 	if err != nil || r.IsErr {
 		t.Fatalf("grep 应成功: %v %q", err, r.Output)
 	}
-	if !strings.Contains(r.Output, "a.txt:1:hello foo") || !strings.Contains(r.Output, "a.txt:2:second foo line") {
+	if !strings.Contains(r.Output, "a.txt:1: hello foo") || !strings.Contains(r.Output, "a.txt:2: second foo line") {
 		t.Fatalf("缺命中行: %q", r.Output)
 	}
 	if strings.Contains(r.Output, "nope") {
@@ -393,21 +429,21 @@ func TestGrepTool(t *testing.T) {
 		t.Fatalf("只读 SubThread grep 应成功: %v %q", err, r.Output)
 	}
 
-	// 跨仓 path 允许（纯读全放开）：仓外文件命中应回。
+	// 跨仓 path 允许（纯读全放开）：单文件搜索给 basename。
 	outside := filepath.Join(t.TempDir(), "outside.txt")
 	if err := os.WriteFile(outside, []byte("foo outside\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := Execute(ctx, th, "grep", `{"pattern":"foo","path":`+quoteJSON(outside)+`}`); err != nil || r.IsErr || !strings.Contains(r.Output, "outside.txt:1:foo outside") {
+	if r, err := Execute(ctx, th, "grep", `{"pattern":"foo","path":`+quoteJSON(outside)+`}`); err != nil || r.IsErr || !strings.Contains(r.Output, "outside.txt:1: foo outside") {
 		t.Fatalf("跨仓 grep 应允许: %v %q", err, r.Output)
 	}
 
-	// 非法正则直接 IsErr。
+	// 非法正则：rg 非 0/1 退出，错误原文回传。
 	if r, err := Execute(ctx, th, "grep", `{"pattern":"[bad"}`); err == nil || !r.IsErr {
 		t.Fatalf("非法正则应 IsErr: %v %q", err, r.Output)
 	}
 
-	// limit 截断提示：60 条取 10 条。
+	// limit 截断通知：60 条取 10 条。
 	manyDir := t.TempDir()
 	var sb strings.Builder
 	for i := 0; i < 60; i++ {
@@ -427,16 +463,19 @@ func TestGrepTool(t *testing.T) {
 	if got := strings.Count(r.Output, "m.txt:"); got != 10 {
 		t.Fatalf("应示 10 条，实 %d: %q", got, r.Output)
 	}
-	if !strings.Contains(r.Output, "Truncated") || !strings.Contains(r.Output, "first 10") {
-		t.Fatalf("缺截断提示: %q", r.Output)
+	if !strings.Contains(r.Output, "10 matches limit reached. Use limit=20 for more, or refine pattern") {
+		t.Fatalf("缺截断通知: %q", r.Output)
 	}
 
-	// 跳过 .git/node_modules/二进制：命中只来自普通文件。
+	// respects .gitignore：被 .gitignore 排除的目录不搜；二进制文件跳过。
 	skipDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(skipDir, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(skipDir, "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skipDir, ".gitignore"), []byte("node_modules/\n.git/\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(skipDir, ".git", "x.txt"), []byte("skipme\n"), 0o644); err != nil {
@@ -459,14 +498,14 @@ func TestGrepTool(t *testing.T) {
 	if err != nil || r.IsErr {
 		t.Fatalf("跳过 grep 应成功: %v %q", err, r.Output)
 	}
-	if !strings.Contains(r.Output, "ok.txt:1:skipme") {
+	if !strings.Contains(r.Output, "ok.txt:1: skipme") {
 		t.Fatalf("普通文件应命中: %q", r.Output)
 	}
 	if strings.Contains(r.Output, ".git") || strings.Contains(r.Output, "node_modules") || strings.Contains(r.Output, "bin.dat") {
 		t.Fatalf("应跳过 .git/node_modules/二进制: %q", r.Output)
 	}
 
-	// 纯读全放开：软链指到仓外也跟读，仓内外命中都回。
+	// 符号链接 rg 默认不跟随（pi 不传 --follow）：仓内命中回，链到仓外的文件不搜。
 	linkDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(linkDir, "in.txt"), []byte("inner hit\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -482,12 +521,12 @@ func TestGrepTool(t *testing.T) {
 	}
 	r, err = Execute(ctx, linkTh, "grep", `{"pattern":"hit"}`)
 	if err != nil || r.IsErr {
-		t.Fatalf("软链跨仓应跟读不炸批: %v %q", err, r.Output)
+		t.Fatalf("软链不跟随不应报错: %v %q", err, r.Output)
 	}
-	if !strings.Contains(r.Output, "in.txt:1:inner hit") {
+	if !strings.Contains(r.Output, "in.txt:1: inner hit") {
 		t.Fatalf("仓内命中应回: %q", r.Output)
 	}
-	if !strings.Contains(r.Output, "link.txt:1:outer hit") {
-		t.Fatalf("仓外软链命中应跟读: %q", r.Output)
+	if strings.Contains(r.Output, "link.txt") {
+		t.Fatalf("rg 默认不跟随符号链接，不应命中: %q", r.Output)
 	}
 }

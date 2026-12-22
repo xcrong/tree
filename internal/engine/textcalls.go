@@ -407,16 +407,26 @@ func resolvePipeToolMap(m map[string]any, reg *tools.Registry) (string, map[stri
 		}
 	}
 	if _, ok := reg.Get("edit"); ok {
-		pk, okk := lowerKey(m, "path"), lowerKey(m, "oldstring")
+		pk := lowerKey(m, "path")
+		// edit 的 schema 是 {path, edits:[{oldText,newText}]}（pi 口径），
+		// 文本回捞仍可能给扁平 oldString/newString，这里包成单元素 edits。
+		okk := lowerKey(m, "oldtext")
+		if okk == "" {
+			okk = lowerKey(m, "oldstring")
+		}
 		if pk != "" && okk != "" {
-			args := map[string]any{"path": m[pk], "oldString": m[okk]}
-			if nk := lowerKey(m, "newstring"); nk != "" {
-				args["newString"] = m[nk]
+			nk := lowerKey(m, "newtext")
+			if nk == "" {
+				nk = lowerKey(m, "newstring")
 			}
-			if rk := lowerKey(m, "replaceall"); rk != "" {
-				args["replaceAll"] = m[rk]
+			newText := any("")
+			if nk != "" {
+				newText = m[nk]
 			}
-			return "edit", args, true
+			return "edit", map[string]any{
+				"path":  m[pk],
+				"edits": []any{map[string]any{"oldText": m[okk], "newText": newText}},
+			}, true
 		}
 	}
 	return "", nil, false
@@ -657,7 +667,10 @@ func inferToolFromParamKeys(rawParams map[string]string, reg *tools.Registry) (s
 	}
 	if _, ok := reg.Get("edit"); ok {
 		_, pok := has("path")
-		_, ook := has("oldstring")
+		_, ook := has("oldtext")
+		if !ook {
+			_, ook = has("oldstring")
+		}
 		if pok && ook {
 			return "edit", true
 		}

@@ -41,7 +41,8 @@ export function ToolRunView({ summary, items }: { summary: string; items: ToolIt
 }
 
 // 组内单条：目录式二级折叠，默认收起（单条组直接展开看输出）。
-// edit 工具输出走内联 diff 分行渲染（@@ hunk / +/-/ctx），解析不出则回退纯文本。
+// edit 成功输出形如 `Successfully replaced N block(s) in <path>.\nDiff:\n<display diff>\nPatch:\n<unified patch>`，
+// 内联只渲染 Diff 段（+行号/-行号/上下文/省略标记），解析不出则回退纯文本。
 export type EditDiffRow = {
   kind: "head" | "hunk" | "add" | "del" | "ctx" | "plain";
   text: string;
@@ -52,27 +53,43 @@ export function parseEditDiff(output: string): EditDiffRow[] | null {
   if (!src.trim()) return null;
   const lines = src.split("\n");
   if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  const diffStart = lines.indexOf("Diff:");
+  if (diffStart === -1) return null;
+  let diffEnd = lines.length;
+  for (let i = diffStart + 1; i < lines.length; i++) {
+    if (lines[i] === "Patch:" || lines[i].startsWith("First changed line: ")) {
+      diffEnd = i;
+      break;
+    }
+  }
+  const diffLines = lines.slice(diffStart + 1, diffEnd);
   let hasDiff = false;
-  const rows: EditDiffRow[] = lines.map((line, i) => {
-    if (line.startsWith("@@") && line.indexOf("@@", 2) !== -1) {
+  const rows: EditDiffRow[] = [];
+  for (const line of diffLines) {
+    const num = /^([+-]| )(\d+) (.*)$/.exec(line);
+    if (num) {
       hasDiff = true;
-      return { kind: "hunk", text: line } as EditDiffRow;
+      const kind = num[1] === "+" ? "add" : num[1] === "-" ? "del" : "ctx";
+      rows.push({ kind, text: num[3] });
+      continue;
     }
-    if (line.startsWith("+ ")) {
+    if (/^ +\.{3}$/.test(line) || /^ *\.\.\.$/.test(line)) {
       hasDiff = true;
-      return { kind: "add", text: line.slice(2) };
+      rows.push({ kind: "hunk", text: "..." });
+      continue;
     }
-    if (line.startsWith("- ")) {
+    if (line.startsWith("@@")) {
       hasDiff = true;
-      return { kind: "del", text: line.slice(2) };
+      rows.push({ kind: "hunk", text: line });
+      continue;
     }
-    if (line.startsWith("  ")) {
-      return { kind: "ctx", text: line.slice(2) };
-    }
-    if (i === 0) return { kind: "head", text: line };
-    return { kind: "plain", text: line };
-  });
+    rows.push({ kind: "plain", text: line });
+  }
   if (!hasDiff) return null;
+  const head = lines[0];
+  if (head && head.startsWith("Successfully replaced ")) {
+    rows.unshift({ kind: "head", text: head });
+  }
   return rows;
 }
 
@@ -132,12 +149,9 @@ export function toolHeaderPreview(it: ToolItem): string {
       return first || "js";
     }
     if (it.name === "edit") {
-      const first = (it.output || "").split("\n")[0]?.trim() ?? "";
-      if (first.startsWith("edit ")) {
-        const rest = first.slice(5).trim();
-        const cut = rest.lastIndexOf(" (");
-        return cut > 0 ? rest.slice(0, cut) : rest;
-      }
+      // 流式半截 args：从已到达的 pi 成功首行取命中拼写。
+      const m = /^Successfully replaced \d+ block\(s\) in (.+)\.$/.exec((it.output || "").split("\n")[0]?.trim() ?? "");
+      if (m) return m[1];
     }
     return rawPreviewOf(it.args);
   }
@@ -150,7 +164,7 @@ export function toolHeaderPreview(it: ToolItem): string {
       if (lim) parts.push(`limit=${lim}`);
       return parts.filter(Boolean).join(" ");
     }
-    case "list":
+    case "ls":
     case "write":
     case "edit":
       return strField(a, "path");
@@ -162,6 +176,16 @@ export function toolHeaderPreview(it: ToolItem): string {
       if (lim) parts.push(`limit=${lim}`);
       const ctx = numField(a, "context");
       if (ctx) parts.push(`context=${ctx}`);
+      const glob = strField(a, "glob");
+      if (glob) parts.push(`glob=${glob}`);
+      return parts.filter(Boolean).join(" ");
+    }
+    case "find": {
+      const parts = [strField(a, "pattern")];
+      const p = strField(a, "path");
+      if (p) parts.push(`in ${p}`);
+      const lim = numField(a, "limit");
+      if (lim) parts.push(`limit=${lim}`);
       return parts.filter(Boolean).join(" ");
     }
     case "exec": {
@@ -204,10 +228,11 @@ export function toolFullArgsText(it: ToolItem): string | null {
   }
   switch (it.name) {
     case "read":
-    case "list":
-    case "grep": {
+    case "ls":
+    case "grep":
+    case "find": {
       // 头部已含全部在场字段；仅主键超长被头部截断时补原文主键。
-      const primary = it.name === "grep" ? strField(a, "pattern") : strField(a, "path");
+      const primary = it.name === "grep" || it.name === "find" ? strField(a, "pattern") : strField(a, "path");
       return primary.length > 80 ? primary : null;
     }
     case "edit":
@@ -241,7 +266,7 @@ export function spawnTaskText(args: string): string | null {
   return t ? t : null;
 }
 
-// write 成功正文：output 只有绝对路径（头部路径已够），正文改渲染 args.content 原文，
+// write 成功正文：output 只有 `Successfully wrote to <path>`（头部路径已够），正文改渲染 args.content 原文，
 // 不把多行内容塞进转义 JSON；失败仍走 output 报错 + 全 args（toolFullArgsText）。
 export function writeContent(it: ToolItem): string | null {
   if (it.name !== "write" || it.isErr) return null;

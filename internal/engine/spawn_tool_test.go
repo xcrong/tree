@@ -76,7 +76,7 @@ func TestBuildReqPassesParameters(t *testing.T) {
 	for _, td := range req.Tools {
 		byName[td.Name] = td
 	}
-	for _, name := range []string{"read", "list", "write", "exec", "spawn"} {
+	for _, name := range []string{"read", "ls", "write", "exec", "spawn"} {
 		td, ok := byName[name]
 		if !ok {
 			t.Fatalf("buildReq 缺工具 %s", name)

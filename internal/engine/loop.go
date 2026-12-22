@@ -12,6 +12,7 @@ import (
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/logging"
+	"github.com/xcrong/tree/internal/prompt"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
 )
@@ -74,6 +75,10 @@ type Engine struct {
 	// storeDir Thread落盘目录（见 persist.go）；空=未启用，变异点保存为 no-op。
 	storeDir string
 
+	// codemodeOpts 是 [codemode] 配置的运行时快照（atomic.Value 存 codemodeOptions 值）：
+	// buildReq 读取时不持 e.mu，热更新只影响后续请求。
+	codemodeOpts atomic.Value
+
 	// codestores 是 codemode store()/load() 的跨调用内存层（threadID → key → JSON 值）：
 	// storeDir 非空时经 <threadDir>/codemode/store.json 落盘并懒加载，重启后免丢；
 	// codestoreLoaded 记录已尝试过磁盘加载的Thread，防每次调用重读盘。
@@ -94,7 +99,7 @@ func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engin
 	if reg == nil {
 		reg = tools.NewRegistry()
 	}
-	return &Engine{
+	e := &Engine{
 		threads:         map[string]*domain.Thread{},
 		subThreads:      map[string]*domain.SubThread{},
 		branches:        map[string]*domain.Branch{},
@@ -114,6 +119,8 @@ func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engin
 		codestores:      map[string]map[string]any{},
 		codestoreLoaded: map[string]bool{},
 	}
+	e.codemodeOpts.Store(codemodeOptions{Mode: prompt.CodemodeModeOn, InlineBudget: 0})
+	return e
 }
 
 // getProvider 取当前 provider：runLoop 每 turn 取一次快照，

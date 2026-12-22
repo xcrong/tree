@@ -97,12 +97,12 @@ func TestCodemodeParallelAggregate(t *testing.T) {
 	}
 
 	// 裸 await 聚合（无 text/return）回退为嵌套结果拼接。
-	res := e.runCodemode(context.Background(), th.ID, codemodeArgs(t, `await Promise.all([tools.read({path:"a.txt"}), tools.list({path:"."})])`))
+	res := e.runCodemode(context.Background(), th.ID, codemodeArgs(t, `await Promise.all([tools.read({path:"a.txt"}), tools.ls({path:"."})])`))
 	if res.IsErr {
 		t.Fatalf("裸聚合不应报错: %q", res.Output)
 	}
 	if !strings.Contains(res.Output, "hello alpha") || !strings.Contains(res.Output, "a.txt") || !strings.Contains(res.Output, "big.txt") {
-		t.Fatalf("裸聚合应含 read 与 list 结果: %q", res.Output)
+		t.Fatalf("裸聚合应含 read 与 ls 结果: %q", res.Output)
 	}
 }
 
@@ -230,7 +230,7 @@ func TestCodemodeStoreAcrossCalls(t *testing.T) {
 // 应报 SyntaxError 并带转义/direct-write 指引，而不是裸错让模型反复重试。
 func TestCodemodeBacktickHint(t *testing.T) {
 	e, th, _ := codemodeSetup(t)
-	code := "await tools.edit({path:\"a.txt\", oldString:\"x\", newString:`a `json:\"x\"` b`});"
+	code := "await tools.edit({path:\"a.txt\", edits:[{oldText:\"x\", newText:`a `json:\"x\"` b`}]});"
 	res := e.runCodemode(context.Background(), th.ID, codemodeArgs(t, code))
 	if !res.IsErr {
 		t.Fatalf("裸反引号模板应报语法错，实际成功: %q", res.Output)

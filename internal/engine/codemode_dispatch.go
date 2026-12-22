@@ -1,0 +1,182 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/grafana/sobek"
+
+	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/tools"
+)
+
+func (e *Engine) normalizeCodemodeToolName(s string) string {
+	s = strings.TrimSpace(s)
+	if e.registry == nil {
+		return s
+	}
+	lookup := func(candidate string) (string, bool) {
+		if _, ok := e.registry.Get(candidate); ok {
+			return candidate, true
+		}
+		return "", false
+	}
+	if name, ok := lookup(s); ok {
+		return name
+	}
+	if strings.HasPrefix(s, "tools.") {
+		s = strings.TrimPrefix(s, "tools.")
+		if name, ok := lookup(s); ok {
+			return name
+		}
+	}
+	// 点号/双下划线形式：docs.search、mcp__docs__search → mcp_docs_search。
+	sep := strings.IndexAny(s, ".")
+	if sep < 0 {
+		sep = strings.Index(s, "__")
+	}
+	if sep >= 0 {
+		nsPart, toolPart := s[:sep], s[sep+1:]
+		toolPart = strings.TrimLeft(toolPart, "._")
+		candidate := "mcp_" + looseCodemodeName(nsPart) + "_" + strings.ReplaceAll(looseCodemodeName(toolPart), "__", "_")
+		if name, ok := lookup(candidate); ok {
+			return name
+		}
+	}
+	if name, ok := lookup(s); ok {
+		return name
+	}
+	if i := strings.LastIndexAny(s, "._"); i >= 0 && i+1 < len(s) {
+		tail := s[i+1:]
+		if name, ok := lookup(tail); ok {
+			return name
+		}
+		return tail
+	}
+	return s
+}
+
+// auditWriteCall 是外层 runTools 与片段内嵌套写共用的写审计口径：
+// 执行前把 {call_id,name,args,at} 编码进 Diff 并落盘（Thread/SubThread 同口径），
+// Diff 只是调用描述而非文件快照，不回滚文件——审计的价值在事后可追谁在何时写了什么。
+func (e *Engine) auditWriteCall(threadID, callID, name, args string) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false) // 解 \u0026（& 可读）；args 双重编码保留但可读
+	if err := enc.Encode(map[string]any{"call_id": callID, "name": name, "args": args, "at": time.Now().UTC().Format(time.RFC3339)}); err == nil {
+		desc := bytes.TrimRight(buf.Bytes(), "\n") // Encoder 尾换行去掉，保持与 Marshal 同口径
+		e.mu.Lock()
+		if tt, ok := e.threads[threadID]; ok {
+			tt.Diff = desc
+			e.saveThreadLocked(tt)
+		} else if ss, ok := e.subThreads[threadID]; ok {
+			ss.Diff = desc
+			e.saveSubThreadLocked(ss)
+		}
+		e.mu.Unlock()
+	}
+}
+
+// isScoutSubThread 查Thread快照：只有SubThread池中的 scout 才算只读侦察Thread，
+// Thread即便 Kind 被标成 scout 也不适用（与 buildReq 的 isScoutSub 同口径）。
+func (e *Engine) isScoutSubThread(threadID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s, ok := e.subThreads[threadID]
+	return ok && s != nil && s.Kind == domain.KindScout
+}
+
+// codCallFunc bridges one nested call: JS args are JSON-round-tripped into
+// the normal tool dispatch, and the tool result settles the returned promise.
+func (e *Engine) codCallFunc(vm *sobek.Runtime, runCtx context.Context, threadID, name string, col *codemodeCollector) func(sobek.FunctionCall) sobek.Value {
+	return func(call sobek.FunctionCall) sobek.Value {
+		argsJSON := "{}"
+		if len(call.Arguments) > 0 && !sobek.IsUndefined(call.Arguments[0]) && !sobek.IsNull(call.Arguments[0]) {
+			b, err := json.Marshal(codemodeExport(call.Arguments[0]))
+			if err != nil {
+				p, _, reject := vm.NewPromise()
+				_ = reject(codemodeJSError(vm, fmt.Sprintf("codemode: tools.%s args are not JSON-serializable: %v", name, err)))
+				return vm.ToValue(p)
+			}
+			argsJSON = string(b)
+		}
+		return e.codDispatch(vm, runCtx, threadID, name, argsJSON, col)
+	}
+}
+
+// codDispatch 是 tools.* 与 api() 共用的嵌套分发：ban 拦截 → scout 只读拦截 →
+// 写审计 → execWithRepoLock。scout 拦截必须在这里做（而非只靠 buildReq 不下发）：
+// 片段是程序化入口，模型可绕过下发清单直接拼调用，执行点拦截才是真边界；
+// 且必须覆盖内置写工具——execWithRepoLock 现有的 scout 检查只拦带 Handler 的
+// MCP 工具，内置 write/edit/exec 走 Execute 分发时不在其列。
+func (e *Engine) codDispatch(vm *sobek.Runtime, runCtx context.Context, threadID, name, argsJSON string, col *codemodeCollector) sobek.Value {
+	p, resolve, reject := vm.NewPromise()
+	if codemodeIsBanned(name) {
+		_ = reject(codemodeBannedError(vm, name))
+		return vm.ToValue(p)
+	}
+	if e.isScoutSubThread(threadID) && !e.isReadOnly(name) {
+		_ = reject(codemodeJSError(vm, fmt.Sprintf("codemode: scout SubThreads may only call read-only tools; tools.%s denied", name)))
+		return vm.ToValue(p)
+	}
+	callID := fmt.Sprintf("codemode-%s-%d", name, time.Now().UnixNano())
+	if !e.isReadOnly(name) {
+		e.auditWriteCall(threadID, callID, name, argsJSON)
+	}
+	// codemode 嵌套 bg 与顶层 exec 共用 runBackgroundExec（SubThread 在其中拒）：参数面与 exec 同源，
+	// 语义面靠这里拦截才成立，否则 background 会落前台 dispatch 被片段 60s 超时误杀。
+	// 解析失败不拦截，交 dispatch 回既有错误口径（非 bool/数组>1 的拒绝文案不变）。
+	var res tools.Result
+	handled := false
+	if name == "exec" {
+		if spec, perr := tools.ParseBackgroundExec(argsJSON); perr == nil && spec.Background {
+			res = e.runBackgroundExec(runCtx, threadID, callID, spec)
+			handled = true
+		}
+	}
+	if !handled {
+		res = e.execWithRepoLock(runCtx, threadID, name, argsJSON)
+	}
+	if res.IsErr {
+		// 点名失败工具：一段片段里常见多次嵌套调用，只回输出（如 [exit 1]）
+		// 模型定位不到是哪一次调用炸的。
+		_ = reject(codemodeJSError(vm, fmt.Sprintf("tools.%s failed: %s", name, res.Output)))
+	} else {
+		col.addToolResult(res.Output)
+		// A resolve error here means the VM was interrupted mid-call;
+		// the outer RunString error path reports that stop.
+		_ = resolve(res.Output)
+	}
+	return vm.ToValue(p)
+}
+
+func codemodeIsBanned(name string) bool {
+	for _, b := range codemodeBanned {
+		if b == name {
+			return true
+		}
+	}
+	return false
+}
+
+func codemodeBannedError(vm *sobek.Runtime, name string) sobek.Value {
+	if name == "spawn" {
+		// spawn 禁入的理由与 tools 声明处注释同源：片段内开子会绕过三层锁死，单独点名防模型反复重试。
+		return codemodeJSError(vm, "codemode: tools.spawn is unavailable inside codemode (would bypass Branch->Thread->SubThread layers)")
+	}
+	return codemodeJSError(vm, fmt.Sprintf("codemode: tools.%s is unavailable inside codemode", name))
+}
+
+func codemodeBannedFunc(vm *sobek.Runtime, name string) func(sobek.FunctionCall) sobek.Value {
+	return func(call sobek.FunctionCall) sobek.Value {
+		p, _, reject := vm.NewPromise()
+		_ = reject(codemodeBannedError(vm, name))
+		return vm.ToValue(p)
+	}
+}
+
+// codemodeJSError builds a real JS Error so catch (e) { e.message } works

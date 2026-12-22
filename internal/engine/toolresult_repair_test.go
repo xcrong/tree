@@ -111,7 +111,7 @@ func TestInterruptToolBatchFillsRemainingResults(t *testing.T) {
 	stub := &scriptedCallsStub{
 		first: []providers.Block{
 			{Kind: "toolcall", ToolID: "call_block", Name: "blocktool", Args: "{}"},
-			{Kind: "toolcall", ToolID: "call_after", Name: "list", Args: "{}"},
+			{Kind: "toolcall", ToolID: "call_after", Name: "ls", Args: "{}"},
 		},
 		text: "收尾",
 	}
@@ -160,7 +160,7 @@ func TestArchiveToolBatchRepairsBeforeNextRequest(t *testing.T) {
 	stub := &scriptedCallsStub{
 		first: []providers.Block{
 			{Kind: "toolcall", ToolID: "call_block", Name: "blocktool", Args: "{}"},
-			{Kind: "toolcall", ToolID: "call_after", Name: "list", Args: "{}"},
+			{Kind: "toolcall", ToolID: "call_after", Name: "ls", Args: "{}"},
 		},
 		text: "收尾",
 	}

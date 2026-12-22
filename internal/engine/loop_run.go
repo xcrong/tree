@@ -488,11 +488,23 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	canSpawn := isThread && kind == domain.KindWorker
 	// scout SubThread只读侦察：非只读 MCP 工具不下发（执行点亦拦截，双保险）。
 	isScoutSub := !isThread && kind == domain.KindScout
-	for _, t := range e.registry.List() {
+	opts := e.getCodemodeOptions()
+	allDefs := e.registry.List()
+	var listedDirect []tools.ToolDef
+	for _, t := range allDefs {
+		// 暴露档位是工具声明的唯一决策点：deferred/codemode 不进 provider Tools 与 <tools>，
+		// 但 registry.ExecuteHandler 执行路径不变，脚本仍可调用。
+		if !t.Declared() {
+			continue
+		}
 		if t.Name == "spawn" && !canSpawn {
 			continue
 		}
 		if isScoutSub && t.Handler != nil && !t.ReadOnly {
+			continue
+		}
+		if opts.Mode == prompt.CodemodeModeOnly && t.Exposure != tools.ExposureModelOnly {
+			listedDirect = append(listedDirect, t)
 			continue
 		}
 		tdefs = append(tdefs, providers.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
@@ -514,14 +526,22 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 			callable = append(callable, def)
 		}
 	}
-	var allToolDefs []tools.ToolDef
-	if e.registry != nil {
-		allToolDefs = e.registry.List()
-	}
 	codemodeSection := ""
 	for _, n := range names {
 		if n == "codemode" {
-			codemodeSection = prompt.CodemodeSection(callable, allToolDefs)
+			var pending []*tools.PendingNamespace
+			if e.registry != nil {
+				pending = e.registry.PendingNamespaces()
+			}
+			codemodeSection = prompt.CodemodeSection(prompt.CodemodeSectionOpts{
+				Callable:     callable,
+				Namespaces:   e.registry.Namespaces(),
+				Pending:      pending,
+				Mode:         opts.Mode,
+				InlineBudget: opts.InlineBudget,
+				ListedDirect: listedDirect,
+				ReadOnlyOnly: isScoutSub,
+			})
 			break
 		}
 	}

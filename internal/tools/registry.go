@@ -8,6 +8,48 @@ import (
 	"github.com/xcrong/tree/internal/domain"
 )
 
+// 暴露档位沿用 pi 的 ToolExposure 口径；零值 "" 等同 direct，避免破坏既有 ToolDef 构造。
+// direct/model-only 声明进 provider Tools 与 <tools>，codemode/deferred 只经 codemode 脚本调用；
+// model-only 标识编排型工具（tree 的 codemode 始终 active，不像 pi 需 MCP 激活）。
+const (
+	ExposureDirect    = "direct"
+	ExposureModelOnly = "model-only"
+	ExposureCodemode  = "codemode"
+	ExposureDeferred  = "deferred"
+)
+
+// Declared 表示工具是否声明给模型（buildReq 的唯一判定口径）。
+func (t ToolDef) Declared() bool {
+	switch t.Exposure {
+	case "", ExposureDirect, ExposureModelOnly:
+		return true
+	default:
+		return false
+	}
+}
+
+// ToolNamespace groups related tools, e.g. the tools of one MCP server.
+type ToolNamespace struct {
+	Name         string
+	Aliases      []string
+	Description  string
+	Instructions string
+}
+
+// PendingNamespace 是连接中的命名空间：脚本按名调用其工具时可等它 settled（最多 60s），
+// 不阻塞其它脚本逻辑；Err 只在 Ready 关闭后读取（close 建立 happens-before）。
+type PendingNamespace struct {
+	Namespace ToolNamespace
+	done      chan struct{}
+	err       error
+}
+
+// Ready 在命名空间停止 pending（工具到齐或连接失败）时关闭。
+func (p *PendingNamespace) Ready() <-chan struct{} { return p.done }
+
+// Err 返回停止 pending 的原因；nil 表示工具已注册成功。
+func (p *PendingNamespace) Err() error { return p.err }
+
 // ToolDef 是最小工具定义。
 // Handler 非 nil 时该工具是外部派生工具（如 MCP 远程工具）：引擎执行时
 // 先经 Registry.ExecuteHandler 调它，handled=false 时才走内置 Execute 分发。
@@ -17,75 +59,86 @@ type ToolDef struct {
 	ReadOnly    bool
 	Parameters  map[string]any
 	Handler     func(ctx context.Context, argsJSON string) (Result, error)
+	Exposure    string
+	Namespace   *ToolNamespace
 }
 
 // Registry 是工具注册表。
 // MCP 启动时并发注册远程工具，故以 RWMutex 保护 Register/Get/List。
 type Registry struct {
-	mu    sync.RWMutex
-	tools map[string]ToolDef
+	mu      sync.RWMutex
+	tools   map[string]ToolDef
+	pending map[string]*PendingNamespace
 }
 
-// NewRegistry 返回 read/list/write/exec/edit/spawn/grep/codemode 八工具，均默认放行（无审批）。
-// Parameters 字段名必须与 exec.go Execute 取法一致：
-// read{path,offset,limit}/list{path}/write{path,content}/exec{cmd,cwd,timeout,background}/edit{path,oldString,newString,replaceAll}/spawn{title,task,kind}/grep{pattern,path,limit}/codemode{code}。
+// NewRegistry 返回 read/ls/write/exec/edit/spawn/grep/find/codemode 九工具，均默认放行（无审批）。
+// Parameters 字段名必须与 exec.go execute 取法一致：
+// read{path,offset,limit}/ls{path,limit}/write{path,content}/exec{cmd,cwd,timeout,background}/edit{path,edits:[{oldText,newText}]}/spawn{title,task,kind}/grep{pattern,path,glob,ignoreCase,literal,context,limit}/find{pattern,path,limit}/codemode{code}。
 func NewRegistry() *Registry {
 	r := &Registry{tools: map[string]ToolDef{}}
 	r.Register(ToolDef{
 		Name:        "read",
-		Description: "Read a file (read-only): paged by lines (default 2000, max 2000, 64KB cap), offset is 1-based like an editor. Relative paths anchor to the Workspace root; cross-repo must use explicit paths; read before editing. When output is truncated, the result includes the next offset to use.",
+		Description: "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
 		ReadOnly:    true,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"path":   map[string]any{"type": "string", "description": "File path; relative paths anchor to the writable Workspace"},
-				"offset": map[string]any{"type": "integer", "description": "Start line (1-based), default 1", "default": 1},
-				"limit":  map[string]any{"type": "integer", "description": "Lines to read, default 2000, max 2000", "default": 2000},
+				"path":   map[string]any{"type": "string", "description": "Path to the file to read (relative or absolute)"},
+				"offset": map[string]any{"type": "number", "description": "Line number to start reading from (1-indexed)"},
+				"limit":  map[string]any{"type": "number", "description": "Maximum number of lines to read"},
 			},
 			"required": []string{"path"},
 		},
 	})
 	r.Register(ToolDef{
-		Name:        "list",
-		Description: "List a directory (read-only): directory names carry a trailing /, one per line. Defaults to the Workspace root; relative paths anchor to the Workspace root. Capped at 500 entries with a truncation notice.",
+		Name:        "ls",
+		Description: "List directory contents. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to 500 entries or 50KB (whichever is hit first).",
 		ReadOnly:    true,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"path": map[string]any{"type": "string", "description": "Directory path, defaults to the Workspace root"},
+				"path":  map[string]any{"type": "string", "description": "Directory to list (default: current directory)"},
+				"limit": map[string]any{"type": "number", "description": "Maximum number of entries to return (default: 500)"},
 			},
 		},
 	})
 	r.Register(ToolDef{
 		Name:        "write",
-		Description: "Write a file: create or overwrite the whole file; relative paths anchor to the Workspace root. For small edits to existing files use edit (incremental unique match); use write only for new files",
+		Description: "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
 		ReadOnly:    false,
 		Parameters: map[string]any{
-			"type":                 "object",
-			"additionalProperties": false,
-			"properties": map[string]any{
-				"path":    map[string]any{"type": "string", "description": "File path"},
-				"content": map[string]any{"type": "string", "description": "File content"},
-			},
+			"type":     "object",
 			"required": []string{"path", "content"},
+			"properties": map[string]any{
+				"path":    map[string]any{"type": "string", "description": "Path to the file to write (relative or absolute)"},
+				"content": map[string]any{"type": "string", "description": "Content to write to the file"},
+			},
 		},
 	})
 	r.Register(ToolDef{
 		Name:        "edit",
-		Description: "Incrementally edit an existing file: exactly match oldString and replace with newString (unique match by default; replaceAll=true allows replacing all occurrences; empty newString means deletion). Relative paths anchor to the Workspace root; only for small edits to existing files, use write for new files",
+		Description: "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
 		ReadOnly:    false,
 		Parameters: map[string]any{
-			"type":                 "object",
-			"additionalProperties": false,
+			"type":     "object",
+			"required": []string{"path", "edits"},
 			"properties": map[string]any{
-				"path":       map[string]any{"type": "string", "description": "File path, must already exist"},
-				"oldString":  map[string]any{"type": "string", "description": "Source snippet to match, must match exactly"},
-				"newString":  map[string]any{"type": "string", "description": "Replacement snippet, empty means deletion"},
-				"replaceAll": map[string]any{"type": "boolean", "description": "Allow replacing all occurrences, default false", "default": false},
+				"path": map[string]any{"type": "string", "description": "Path to the file to edit (relative or absolute)"},
+				"edits": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type":     "object",
+						"required": []string{"oldText", "newText"},
+						"properties": map[string]any{
+							"oldText": map[string]any{"type": "string", "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."},
+							"newText": map[string]any{"type": "string", "description": "Replacement text for this targeted edit."},
+						},
+					},
+					"description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead.",
+				},
 			},
-			"required": []string{"path", "oldString"},
 		},
 	})
 	r.Register(ToolDef{
@@ -132,16 +185,34 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "grep",
-		Description: "Search file contents by regex (read-only), returning path:line:text, skipping .git/node_modules/binaries. Default 50 matching lines (max 200); context=N also shows N lines before and after each match (max 50) and those lines count toward the limit; lines longer than 500 chars are clipped with a notice. Locate with grep first, then inspect with read; defaults to the Workspace root, relative paths anchor to the Workspace root",
+		Description: "Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to 100 matches or 50KB (whichever is hit first). Long lines are truncated to 500 chars.",
 		ReadOnly:    true,
 		Parameters: map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"pattern": map[string]any{"type": "string", "description": "Regular expression"},
-				"path":    map[string]any{"type": "string", "description": "File or directory to search from, defaults to the Workspace root"},
-				"limit":   map[string]any{"type": "integer", "description": "Max matching lines to return, default 50, max 200", "default": 50},
-				"context": map[string]any{"type": "integer", "description": "Lines of context to show before and after each match (like rg -C), default 0, max 50; context lines count toward limit", "default": 0},
+				"pattern":    map[string]any{"type": "string", "description": "Search pattern (regex or literal string)"},
+				"path":       map[string]any{"type": "string", "description": "Directory or file to search (default: current directory)"},
+				"glob":       map[string]any{"type": "string", "description": "Filter files by glob pattern relative to path, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"},
+				"ignoreCase": map[string]any{"type": "boolean", "description": "Case-insensitive search (default: false)"},
+				"literal":    map[string]any{"type": "boolean", "description": "Treat pattern as literal string instead of regex (default: false)"},
+				"context":    map[string]any{"type": "number", "description": "Number of lines to show before and after each match (default: 0)"},
+				"limit":      map[string]any{"type": "number", "description": "Maximum number of matches to return (default: 100)"},
+			},
+			"required": []string{"pattern"},
+		},
+	})
+	r.Register(ToolDef{
+		Name:        "find",
+		Description: "Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to 1000 results or 50KB (whichever is hit first).",
+		ReadOnly:    true,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"pattern": map[string]any{"type": "string", "description": "Glob pattern relative to the search directory, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"},
+				"path":    map[string]any{"type": "string", "description": "Directory to search in (default: current directory)"},
+				"limit":   map[string]any{"type": "number", "description": "Maximum number of results (default: 1000)"},
 			},
 			"required": []string{"pattern"},
 		},
@@ -150,7 +221,8 @@ func NewRegistry() *Registry {
 	// 本处再抄一份 TS 副本必然与 section 漂移，故禁止手写副本（section 是唯一真相源）。
 	r.Register(ToolDef{
 		Name:        "codemode",
-		Description: "Run a JS snippet combining many tool calls in one round trip: code MUST be JS (an async function body, top-level await and return allowed), NEVER raw shell. To run shell inside, wrap it like await tools.exec({cmd:\"git status --short\"}); to run one shell command prefer exec directly instead of codemode. Nested results stay inside the snippet and only text()/console/return output comes back (throw Error to fail, exit(value) to stop early; if the script emits nothing, nested results are joined and returned). No fs/network/timers/event loop; codemode/spawn inside the snippet are rejected. The full JS surface (tools.* declarations, store/load, and discovery globals ALL_TOOLS/api/searchTools/describeTool/describeNamespace) is rendered in the <codemode> section of the system prompt from the registry schemas — see that section for callable tools and globals.",
+		Exposure:    ExposureModelOnly,
+		Description: "Run a JS snippet combining many tool calls in one round trip: code MUST be JS (an async function body, top-level await and return allowed), NEVER raw shell. To run shell inside, wrap it like await tools.exec({cmd:\"git status --short\"}); to run one shell command prefer exec directly instead of codemode. Nested results stay inside the snippet and only text()/console/return output comes back (throw Error to fail, exit(value) to stop early; if the script emits nothing, nested results are joined and returned). No fs/network/timers/event loop; codemode/spawn inside the snippet are rejected. The full JS surface (tools.* declarations, store/load, and discovery globals api/searchTools/describeTool/describeNamespace) is rendered in the <codemode> section of the system prompt from the registry schemas — see that section for callable tools and globals.",
 		ReadOnly:    false,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -172,6 +244,66 @@ func (r *Registry) Register(t ToolDef) {
 		r.tools = map[string]ToolDef{}
 	}
 	r.tools[t.Name] = t
+}
+
+// RegisterPending 登记一个连接中的命名空间，返回其 settled 句柄。
+// 重复注册同名命名空间复用既有句柄，不重置等待者。
+func (r *Registry) RegisterPending(ns ToolNamespace) *PendingNamespace {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pending == nil {
+		r.pending = map[string]*PendingNamespace{}
+	}
+	if p, ok := r.pending[ns.Name]; ok {
+		return p
+	}
+	p := &PendingNamespace{Namespace: ns, done: make(chan struct{})}
+	r.pending[ns.Name] = p
+	return p
+}
+
+// ResolvePending 结束等待（err 非空表示连接失败，工具不会到齐）。
+func (r *Registry) ResolvePending(p *PendingNamespace, err error) {
+	if p == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.pending[p.Namespace.Name] == p {
+		delete(r.pending, p.Namespace.Name)
+	}
+	p.err = err
+	close(p.done)
+	r.mu.Unlock()
+}
+
+// PendingNamespaces 返回仍在连接中的命名空间快照（按 Name 排序）。
+func (r *Registry) PendingNamespaces() []*PendingNamespace {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]*PendingNamespace, 0, len(r.pending))
+	for _, p := range r.pending {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Namespace.Name < out[j].Namespace.Name })
+	return out
+}
+
+// Namespaces 返回已注册工具的命名空间快照（按 Name 排序）。
+func (r *Registry) Namespaces() []ToolNamespace {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	seen := map[string]ToolNamespace{}
+	for _, t := range r.tools {
+		if t.Namespace != nil && t.Namespace.Name != "" {
+			seen[t.Namespace.Name] = *t.Namespace
+		}
+	}
+	out := make([]ToolNamespace, 0, len(seen))
+	for _, ns := range seen {
+		out = append(out, ns)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // Get 取工具定义。

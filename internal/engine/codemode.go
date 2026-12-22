@@ -1,308 +1,20 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/grafana/sobek"
 
-	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/tools"
 )
-
-// codemodeTimeout bounds one snippet: sobek has no timers/event loop to wake
-// a stuck script, so the watchdog must be able to interrupt it from outside.
-var codemodeTimeout = 60 * time.Second
-
-const (
-	codemodeMaxOutputBytes = tools.ToolOutputMaxBytes
-	codemodeMaxOutputItems = tools.ToolOutputMaxLines
-	// store 上限防单脚本把跨调用仓库写成无界内存/磁盘：单条目与全量同时设顶，
-	// 超限以 RangeError 抛回 JS 让脚本自己降级，而不是静默截断坏数据。
-	// 计量口径与 store.json 落盘形状一致（见 codemodeStoreEntryBytes）：key 与 value 都计入，
-	// 单条目上限含 key+value，全量上限为全部条目之和。
-	codemodeStoreMaxValueBytes = 256 << 10
-	codemodeStoreMaxTotalBytes = 1 << 20
-)
-
-// codemodeCallable 是片段内可调的内置工具：写类工具与外层走同一条
-// execWithRepoLock 通道，只是审计与锁粒度下沉到每次嵌套调用（见 codDispatch）。
-var codemodeCallable = []string{"read", "list", "grep", "write", "edit", "exec"}
-
-// codemodeBanned tools exist only as rejecting stubs, so calling one fails
-// with a clear error instead of "not a function" or, worse, a silent no-op.
-// spawn 禁入是因为在片段内开子会绕过 Branch→Thread→SubThread 三层锁死：
-// SubThread的父子关系与唤醒链都由引擎外层管控，片段内程序化 spawn 无法追踪。
-var codemodeBanned = []string{"codemode", "spawn"}
-
-// codemodeExit is the vm.Interrupt payload for exit(): an uncatchable stop
-// keeps JS try/catch from accidentally swallowing an explicit exit.
-type codemodeExit struct{ value any }
-
-// codemodeTimedOut is the vm.Interrupt payload from the watchdog goroutine.
-type codemodeTimedOut struct{}
-
-// codemodeCollector bounds what reaches the model's context: nested tool
-// output never lands here unless the script puts it there (or stays silent).
-// 超限后不再往内存里攒全文，而是流式落 spill 文件（见 spillNow），
-// 结果只回截断前缀 + full output 路径，与 exec 的截断口径一致。
-type codemodeCollector struct {
-	parts     []string
-	bytes     int
-	lines     int
-	truncated bool
-	// toolResults backs the silent-script fallback (bare await aggregate),
-	// capped separately so discarded reads cannot grow memory without bound.
-	toolResults []string
-	toolBytes   int
-	toolLines   int
-	toolCapped  bool
-	// spillDir/spillName/spill/spillPath/spillOff/spillDone 组成截断落盘状态：
-	// spillDir 为 Thread 的 tool-outputs 目录（ctx 注入），为空时落系统临时目录；
-	// spillOff 表示建文件失败后停试（结果仍回截断文本，不因落盘失败炸片段）。
-	spillDir    string
-	spillName   string
-	spill       *os.File
-	spillPath   string
-	spillBytes  int64
-	spillOff    bool
-	spillCapped bool
-	spillDone   bool
-}
-
-func newCodemodeCollector(dir, callID string) *codemodeCollector {
-	return &codemodeCollector{spillDir: dir, spillName: callID + "-codemode"}
-}
-
-func (c *codemodeCollector) add(part string) {
-	partLines := tools.CountOutputLines(part)
-	if !c.truncated && len(c.parts)+1 <= codemodeMaxOutputItems && c.lines+partLines <= codemodeMaxOutputItems && c.bytes+len(part)+1 <= codemodeMaxOutputBytes {
-		c.parts = append(c.parts, part)
-		c.bytes += len(part) + 1
-		c.lines += partLines
-		return
-	}
-	c.truncated = true
-	c.spillWrite(part)
-}
-
-// openSpill 懒建 spill 文件：溢出续写时把已保留前缀一并补进文件，
-// 之后所有溢出文本只进文件不再进内存，避免“为截断而全量驻留”把上限形同虚设。
-func (c *codemodeCollector) openSpill() { c.openSpillMode(true) }
-
-// openSpillMode 的 writePrefix=false 供 spillText 整段落盘用：全文已含前缀，
-// 再写前缀只会让落盘文件重复头段。
-func (c *codemodeCollector) openSpillMode(writePrefix bool) {
-	if c.spill != nil || c.spillOff || c.spillDone {
-		return
-	}
-	f, path, err := tools.OpenSpillFile(c.spillDir, c.spillName)
-	if err != nil {
-		slog.Warn("codemode 截断落盘失败", "dir", c.spillDir, "err", logging.ErrText(err, 200))
-		c.spillOff = true
-		return
-	}
-	c.spill = f
-	c.spillPath = path
-	if writePrefix {
-		for _, p := range c.parts {
-			c.writeSpill(p)
-		}
-	}
-}
-
-func (c *codemodeCollector) spillWrite(part string) {
-	if c.spillOff || c.spillDone {
-		return
-	}
-	c.openSpill()
-	c.writeSpill(part)
-}
-
-func (c *codemodeCollector) writeSpill(part string) {
-	if c.spill == nil || c.spillOff {
-		return
-	}
-	data := part + "\n"
-	remain := int64(tools.ToolOutputMaxSpillBytes) - c.spillBytes
-	if remain <= 0 {
-		c.spillCapped = true
-		return
-	}
-	if int64(len(data)) > remain {
-		data = data[:remain]
-		c.spillCapped = true
-	}
-	n, err := c.spill.WriteString(data)
-	c.spillBytes += int64(n)
-	if err == nil && n == len(data) {
-		return
-	}
-	slog.Warn("codemode 截断落盘写入失败", "path", c.spillPath, "err", logging.ErrText(err, 200))
-	c.spillOff = true
-	path := c.spillPath
-	if c.spill != nil {
-		_ = c.spill.Close()
-		c.spill = nil
-	}
-	c.spillPath = ""
-	c.spillBytes = 0
-	if path != "" {
-		_ = os.Remove(path)
-	}
-}
-
-// spillText 把整段已组装文本（返回值/静默回退溢出）一次落盘，供尚未走过 add 溢出路径的截断收尾用。
-func (c *codemodeCollector) spillText(full string) {
-	if c.spillOff || c.spillDone || c.spillPath != "" {
-		return
-	}
-	c.openSpillMode(false)
-	if c.spill == nil {
-		return
-	}
-	c.writeSpill(full)
-}
-
-// closeSpill 关 spill 文件并返回路径（幂等）：收尾时调用，之后溢出写入直接丢弃。
-func (c *codemodeCollector) closeSpill() string {
-	if c.spill != nil {
-		_ = c.spill.Sync()
-		_ = c.spill.Close()
-		c.spill = nil
-	}
-	if c.spillPath != "" {
-		c.spillDone = true
-	}
-	return c.spillPath
-}
-
-// spilled 表示本次 codemode 结果已带落盘路径（结构化标记，供引擎跳过二次截断）。
-func (c *codemodeCollector) spilled() bool {
-	return c.spillPath != "" && !c.spillOff
-}
-
-// spillNote 返回截断落盘的尾注，收尾统一拼在截断文本之后（与工具统一落盘口径同语义）：
-// 路径单独一行，下一步读取指引另起一行，模型可直接用 read 的 offset/limit 续读。
-func (c *codemodeCollector) spillNote() string {
-	if c.spillOff {
-		return ""
-	}
-	p := c.closeSpill()
-	if p == "" || !c.truncated {
-		return ""
-	}
-	note := "full output: " + p + "\nUse read with offset/limit to continue."
-	if c.spillCapped {
-		note = fmt.Sprintf("...[spill file capped at %d bytes; later output omitted]\n", tools.ToolOutputMaxSpillBytes) + note
-	}
-	return note
-}
-
-func (c *codemodeCollector) addToolResult(out string) {
-	if c.toolCapped {
-		return
-	}
-	if c.toolBytes+len(out)+1 > codemodeMaxOutputBytes || c.toolLines+tools.CountOutputLines(out) > codemodeMaxOutputItems {
-		c.toolCapped = true
-		return
-	}
-	c.toolResults = append(c.toolResults, out)
-	c.toolBytes += len(out) + 1
-	c.toolLines += tools.CountOutputLines(out)
-}
-
-func (c *codemodeCollector) String() string {
-	out := strings.Join(c.parts, "\n")
-	if c.truncated {
-		note := fmt.Sprintf("...[codemode output truncated: over %d bytes or %d items]", codemodeMaxOutputBytes, codemodeMaxOutputItems)
-		if budget := codemodeMaxOutputBytes - len(note) - 1; budget >= 0 && len(out) > budget {
-			out = out[:budget]
-			if i := strings.LastIndexByte(out, '\n'); i > 0 {
-				out = out[:i]
-			}
-		}
-		if out != "" {
-			out += "\n"
-		}
-		out += note
-	}
-	return out
-}
-
-// appendCodemodeNote 追加 spill 尾注并保证最终文本不超过字节上限（尾注优先保留）。
-func appendCodemodeNote(out, note string) string {
-	if note == "" {
-		return out
-	}
-	if budget := codemodeMaxOutputBytes - len(note) - 1; budget >= 0 && len(out) > budget {
-		out = out[:budget]
-		if i := strings.LastIndexByte(out, '\n'); i > 0 {
-			out = out[:i]
-		}
-	}
-	if out != "" {
-		out += "\n"
-	}
-	return out + note
-}
-
-// output 是收尾口径：截断文本后拼 spill 尾注并关文件，错误路径与成功路径共用同一拼法。
-func (c *codemodeCollector) output() string {
-	return appendCodemodeNote(c.String(), c.spillNote())
-}
-
-// assemble merges emitted output, an optional return/exit value, and the
-// silent-script fallback, then applies the hard byte cap last.
-func (c *codemodeCollector) assemble(extra string, hasExtra bool) string {
-	out := c.String()
-	if hasExtra && extra != "" {
-		if out != "" {
-			out += "\n"
-		}
-		out += extra
-	}
-	if out == "" && !hasExtra && !c.truncated && len(c.parts) == 0 && len(c.toolResults) > 0 {
-		out = strings.Join(c.toolResults, "\n")
-	}
-	if tools.CountOutputLines(out) > codemodeMaxOutputItems {
-		if !c.truncated {
-			c.truncated = true
-			c.spillText(out)
-		}
-		lines := strings.Split(out, "\n")
-		if len(lines) > codemodeMaxOutputItems {
-			out = strings.Join(lines[:codemodeMaxOutputItems], "\n")
-		}
-		out += fmt.Sprintf("\n...[codemode output truncated: over %d lines]", codemodeMaxOutputItems)
-	}
-	if len(out) > codemodeMaxOutputBytes {
-		// 返回值/静默回退也可能单独溢出：尚未走 add 溢出路径时整段落盘，
-		// 已走过时 spill 文件已含 emit 全文，这里只截断显示文本。
-		if !c.truncated {
-			c.truncated = true
-			c.spillText(out)
-		}
-		marker := fmt.Sprintf("\n...[codemode output truncated: over %d bytes]", codemodeMaxOutputBytes)
-		if budget := codemodeMaxOutputBytes - len(marker); budget >= 0 && len(out) > budget {
-			out = out[:budget]
-			if i := strings.LastIndexByte(out, '\n'); i > 0 {
-				out = out[:i]
-			}
-		}
-		out += marker
-	}
-	return appendCodemodeNote(out, c.spillNote())
-}
 
 // runCodemode executes one JS snippet in a fresh VM per call, because a
 // script can pollute its own realm and sobek runtimes are single-goroutine.
@@ -372,7 +84,7 @@ func (e *Engine) runCodemodeInner(ctx context.Context, threadID, argsJSON string
 		}
 	}()
 
-	tx := e.injectCodemode(vm, runCtx, threadID, col)
+	tx, disc := e.injectCodemode(vm, runCtx, threadID, col)
 
 	// Same-line opener keeps sobek line numbers aligned with the model's code.
 	src := "(async () => {" + in.Code + "\n})()"
@@ -414,6 +126,11 @@ func (e *Engine) runCodemodeInner(ctx context.Context, threadID, argsJSON string
 		// The wrapper always returns a promise; anything else is internal breakage.
 		return finish(tools.Result{Output: fmt.Sprintf("codemode: unexpected result %v", v), IsErr: true})
 	}
+	// pending namespace 的等待在 VM 交回 Go 后驱动，不阻塞脚本里其它逻辑。
+	disc.pump(p)
+	if runCtx.Err() != nil {
+		return finish(tools.Result{Output: codemodeInterruptOutput(col.output(), ctx), IsErr: true})
+	}
 	switch p.State() {
 	case sobek.PromiseStateFulfilled:
 		extra, hasExtra := "", false
@@ -443,10 +160,23 @@ func (e *Engine) runCodemodeInner(ctx context.Context, threadID, argsJSON string
 // held across the whole snippet (a held outer RWMutex would deadlock the
 // inner read lock from the same goroutine).
 // 返回本次片段的 store 事务，成功路径由 runCodemodeInner 提交、失败路径丢弃。
-func (e *Engine) injectCodemode(vm *sobek.Runtime, runCtx context.Context, threadID string, col *codemodeCollector) *codemodeStoreTx {
+func (e *Engine) injectCodemode(vm *sobek.Runtime, runCtx context.Context, threadID string, col *codemodeCollector) (*codemodeStoreTx, *codemodeDiscovery) {
 	toolsObj := vm.NewObject()
+	builtin := make(map[string]bool, len(codemodeCallable))
 	for _, name := range codemodeCallable {
+		builtin[name] = true
 		_ = toolsObj.Set(name, e.codCallFunc(vm, runCtx, threadID, name, col))
+	}
+	// deferred/MCP 工具也挂到 tools 上（对齐 pi 的 ctx.tools 覆盖 direct + deferred）：
+	// 脚本搜到后可直接 tools.<name>({...}) 调，不必再写 api("name", ...) 的字符串分发。
+	// 只挂注册表里非 banned 的其余工具；banned 的 stub 在下面覆盖成拒绝函数。
+	if e.registry != nil {
+		for _, d := range e.registry.List() {
+			if builtin[d.Name] || codemodeIsBanned(d.Name) {
+				continue
+			}
+			_ = toolsObj.Set(d.Name, e.codCallFunc(vm, runCtx, threadID, d.Name, col))
+		}
 	}
 	for _, name := range codemodeBanned {
 		_ = toolsObj.Set(name, codemodeBannedFunc(vm, name))
@@ -469,7 +199,7 @@ func (e *Engine) injectCodemode(vm *sobek.Runtime, runCtx context.Context, threa
 	}
 	_ = vm.Set("console", consoleObj)
 
-	e.injectCodemodeDiscovery(vm, runCtx, threadID, col)
+	disc := e.injectCodemodeDiscovery(vm, runCtx, threadID, col)
 
 	tx := e.injectCodemodeStore(vm, threadID)
 	_ = vm.Set("load", func(call sobek.FunctionCall) sobek.Value {
@@ -492,304 +222,9 @@ func (e *Engine) injectCodemode(vm *sobek.Runtime, runCtx context.Context, threa
 		vm.Interrupt(codemodeExit{value: val})
 		return sobek.Undefined()
 	})
-	return tx
+	return tx, disc
 }
 
-// injectCodemodeDiscovery 注入工具发现面：ALL_TOOLS 名单 + api/searchTools/
-// describeTool/describeNamespace，让片段能自助发现注册表里的工具（含运行时
-// 注册的 MCP 工具）再决定调法，而不是把全部声明硬塞进每次 prompt。
-// 匹配只用名字前缀：工具名本身就是最稳定的检索键，BM25 类全文排序对
-// “按名找工具”没有增益，还会引入不可预测的排序，故简化为前缀匹配。
-func (e *Engine) injectCodemodeDiscovery(vm *sobek.Runtime, runCtx context.Context, threadID string, col *codemodeCollector) {
-	defs := []tools.ToolDef{}
-	if e.registry != nil {
-		defs = e.registry.List()
-	}
-	names := make([]string, 0, len(defs))
-	for _, d := range defs {
-		names = append(names, d.Name)
-	}
-	_ = vm.Set("ALL_TOOLS", names)
-
-	search := func(query string) []any {
-		q := strings.ToLower(query)
-		out := []any{}
-		for _, d := range defs {
-			if q == "" || strings.HasPrefix(strings.ToLower(d.Name), q) {
-				out = append(out, codemodeToolInfo(d))
-			}
-		}
-		return out
-	}
-	byNamespace := func(ns string) []any {
-		out := []any{}
-		for _, d := range defs {
-			if d.Name == ns || strings.HasPrefix(d.Name, ns+"_") || strings.HasPrefix(d.Name, ns+".") {
-				out = append(out, codemodeToolInfo(d))
-			}
-		}
-		return out
-	}
-	_ = vm.Set("searchTools", func(call sobek.FunctionCall) sobek.Value {
-		q := ""
-		if len(call.Arguments) > 0 && !sobek.IsUndefined(call.Arguments[0]) && !sobek.IsNull(call.Arguments[0]) {
-			q = call.Argument(0).String()
-		}
-		return vm.ToValue(search(q))
-	})
-	_ = vm.Set("describeTool", func(call sobek.FunctionCall) sobek.Value {
-		if len(call.Arguments) == 0 {
-			return sobek.Undefined()
-		}
-		name := e.normalizeCodemodeToolName(call.Argument(0).String())
-		for _, d := range defs {
-			if d.Name == name {
-				return vm.ToValue(codemodeToolInfo(d))
-			}
-		}
-		return sobek.Undefined()
-	})
-	_ = vm.Set("describeNamespace", func(call sobek.FunctionCall) sobek.Value {
-		ns := ""
-		if len(call.Arguments) > 0 && !sobek.IsUndefined(call.Arguments[0]) && !sobek.IsNull(call.Arguments[0]) {
-			ns = call.Argument(0).String()
-		}
-		return vm.ToValue(byNamespace(ns))
-	})
-	// api 是 tools.* 之外的按名分发口：api(tool,args)、api({tool,args}) 均可，
-	// api({query})/api({namespace}) 则回发现结果的 JSON 文本（与工具调用同为 Promise<string>）。
-	_ = vm.Set("api", func(call sobek.FunctionCall) sobek.Value {
-		p, resolve, reject := vm.NewPromise()
-		if len(call.Arguments) == 0 || sobek.IsUndefined(call.Arguments[0]) || sobek.IsNull(call.Arguments[0]) {
-			_ = reject(codemodeJSError(vm, "codemode: api requires a tool name or {query}/{namespace}"))
-			return vm.ToValue(p)
-		}
-		first := call.Arguments[0]
-		if obj := first.ToObject(vm); obj != nil && !sobek.IsUndefined(first) && typeofValue(vm, first) == "object" {
-			opts := codemodeExport(first)
-			m, _ := opts.(map[string]any)
-			if q, ok := m["query"].(string); ok {
-				_ = resolve(codemodeJSONString(search(q)))
-				return vm.ToValue(p)
-			}
-			if ns, ok := m["namespace"].(string); ok {
-				_ = resolve(codemodeJSONString(byNamespace(ns)))
-				return vm.ToValue(p)
-			}
-			if tn, ok := m["tool"].(string); ok {
-				argsJSON := "{}"
-				if m["args"] != nil {
-					if b, err := json.Marshal(m["args"]); err == nil {
-						argsJSON = string(b)
-					}
-				}
-				return e.codDispatch(vm, runCtx, threadID, e.normalizeCodemodeToolName(tn), argsJSON, col)
-			}
-			_ = reject(codemodeJSError(vm, "codemode: api object form requires {query}, {namespace} or {tool,args}"))
-			return vm.ToValue(p)
-		}
-		name := e.normalizeCodemodeToolName(first.String())
-		argsJSON := "{}"
-		if len(call.Arguments) > 1 && !sobek.IsUndefined(call.Arguments[1]) && !sobek.IsNull(call.Arguments[1]) {
-			b, err := json.Marshal(codemodeExport(call.Arguments[1]))
-			if err != nil {
-				_ = reject(codemodeJSError(vm, fmt.Sprintf("codemode: api(%s) args are not JSON-serializable: %v", name, err)))
-				return vm.ToValue(p)
-			}
-			argsJSON = string(b)
-		}
-		return e.codDispatch(vm, runCtx, threadID, name, argsJSON, col)
-	})
-}
-
-func typeofValue(vm *sobek.Runtime, v sobek.Value) string {
-	if v == nil {
-		return "undefined"
-	}
-	// sobek Value 没有现成的 typeof 导出：对象型 Export 为 map/slice 时才算 object 分发，
-	// 其余（string/number 等）走按名分发，避免把字符串参数误判成 opts 对象。
-	switch codemodeExport(v).(type) {
-	case map[string]any:
-		return "object"
-	default:
-		if o := v.ToObject(vm); o != nil {
-			if _, isArr := codemodeExport(v).([]any); isArr {
-				return "object"
-			}
-			// 函数/类实例的 Export 非 map 时不进 opts 分支，按名路径报错更可诊断。
-			return "other"
-		}
-		return "other"
-	}
-}
-
-func codemodeToolInfo(d tools.ToolDef) map[string]any {
-	return map[string]any{
-		"name":        d.Name,
-		"description": d.Description,
-		"readOnly":    d.ReadOnly,
-		"parameters":  d.Parameters,
-	}
-}
-
-func codemodeJSONString(v any) string {
-	if b, err := json.Marshal(v); err == nil {
-		return string(b)
-	}
-	return fmt.Sprint(v)
-}
-
-// normalizeCodemodeToolName 把 api 的 "tools.read" / "namespace.tool" 写法归一到注册名：
-// 先按原样查注册表，再剥 tools. 前缀与 namespace 前缀查，查不到时返回剥离后的段，
-// 让后续分发按未知工具报错，而不是在发现层静默猜错目标。
-func (e *Engine) normalizeCodemodeToolName(s string) string {
-	s = strings.TrimSpace(s)
-	if e.registry != nil {
-		if _, ok := e.registry.Get(s); ok {
-			return s
-		}
-	}
-	if strings.HasPrefix(s, "tools.") {
-		s = strings.TrimPrefix(s, "tools.")
-	}
-	if e.registry != nil {
-		if _, ok := e.registry.Get(s); ok {
-			return s
-		}
-	}
-	if i := strings.LastIndex(s, "."); i >= 0 && i+1 < len(s) {
-		tail := s[i+1:]
-		if e.registry == nil {
-			return tail
-		}
-		if _, ok := e.registry.Get(tail); ok {
-			return tail
-		}
-	}
-	return s
-}
-
-// auditWriteCall 是外层 runTools 与片段内嵌套写共用的写审计口径：
-// 执行前把 {call_id,name,args,at} 编码进 Diff 并落盘（Thread/SubThread 同口径），
-// Diff 只是调用描述而非文件快照，不回滚文件——审计的价值在事后可追谁在何时写了什么。
-func (e *Engine) auditWriteCall(threadID, callID, name, args string) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false) // 解 \u0026（& 可读）；args 双重编码保留但可读
-	if err := enc.Encode(map[string]string{"call_id": callID, "name": name, "args": args, "at": time.Now().UTC().Format(time.RFC3339)}); err == nil {
-		desc := bytes.TrimRight(buf.Bytes(), "\n") // Encoder 尾换行去掉，保持与 Marshal 同口径
-		e.mu.Lock()
-		if tt, ok := e.threads[threadID]; ok {
-			tt.Diff = desc
-			e.saveThreadLocked(tt)
-		} else if ss, ok := e.subThreads[threadID]; ok {
-			ss.Diff = desc
-			e.saveSubThreadLocked(ss)
-		}
-		e.mu.Unlock()
-	}
-}
-
-// isScoutSubThread 查Thread快照：只有SubThread池中的 scout 才算只读侦察Thread，
-// Thread即便 Kind 被标成 scout 也不适用（与 buildReq 的 isScoutSub 同口径）。
-func (e *Engine) isScoutSubThread(threadID string) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	s, ok := e.subThreads[threadID]
-	return ok && s != nil && s.Kind == domain.KindScout
-}
-
-// codCallFunc bridges one nested call: JS args are JSON-round-tripped into
-// the normal tool dispatch, and the tool result settles the returned promise.
-func (e *Engine) codCallFunc(vm *sobek.Runtime, runCtx context.Context, threadID, name string, col *codemodeCollector) func(sobek.FunctionCall) sobek.Value {
-	return func(call sobek.FunctionCall) sobek.Value {
-		argsJSON := "{}"
-		if len(call.Arguments) > 0 && !sobek.IsUndefined(call.Arguments[0]) && !sobek.IsNull(call.Arguments[0]) {
-			b, err := json.Marshal(codemodeExport(call.Arguments[0]))
-			if err != nil {
-				p, _, reject := vm.NewPromise()
-				_ = reject(codemodeJSError(vm, fmt.Sprintf("codemode: tools.%s args are not JSON-serializable: %v", name, err)))
-				return vm.ToValue(p)
-			}
-			argsJSON = string(b)
-		}
-		return e.codDispatch(vm, runCtx, threadID, name, argsJSON, col)
-	}
-}
-
-// codDispatch 是 tools.* 与 api() 共用的嵌套分发：ban 拦截 → scout 只读拦截 →
-// 写审计 → execWithRepoLock。scout 拦截必须在这里做（而非只靠 buildReq 不下发）：
-// 片段是程序化入口，模型可绕过下发清单直接拼调用，执行点拦截才是真边界；
-// 且必须覆盖内置写工具——execWithRepoLock 现有的 scout 检查只拦带 Handler 的
-// MCP 工具，内置 write/edit/exec 走 Execute 分发时不在其列。
-func (e *Engine) codDispatch(vm *sobek.Runtime, runCtx context.Context, threadID, name, argsJSON string, col *codemodeCollector) sobek.Value {
-	p, resolve, reject := vm.NewPromise()
-	if codemodeIsBanned(name) {
-		_ = reject(codemodeBannedError(vm, name))
-		return vm.ToValue(p)
-	}
-	if e.isScoutSubThread(threadID) && !e.isReadOnly(name) {
-		_ = reject(codemodeJSError(vm, fmt.Sprintf("codemode: scout SubThreads may only call read-only tools; tools.%s denied", name)))
-		return vm.ToValue(p)
-	}
-	callID := fmt.Sprintf("codemode-%s-%d", name, time.Now().UnixNano())
-	if !e.isReadOnly(name) {
-		e.auditWriteCall(threadID, callID, name, argsJSON)
-	}
-	// codemode 嵌套 bg 与顶层 exec 共用 runBackgroundExec（SubThread 在其中拒）：参数面与 exec 同源，
-	// 语义面靠这里拦截才成立，否则 background 会落前台 dispatch 被片段 60s 超时误杀。
-	// 解析失败不拦截，交 dispatch 回既有错误口径（非 bool/数组>1 的拒绝文案不变）。
-	var res tools.Result
-	handled := false
-	if name == "exec" {
-		if spec, perr := tools.ParseBackgroundExec(argsJSON); perr == nil && spec.Background {
-			res = e.runBackgroundExec(runCtx, threadID, callID, spec)
-			handled = true
-		}
-	}
-	if !handled {
-		res = e.execWithRepoLock(runCtx, threadID, name, argsJSON)
-	}
-	if res.IsErr {
-		// 点名失败工具：一段片段里常见多次嵌套调用，只回输出（如 [exit 1]）
-		// 模型定位不到是哪一次调用炸的。
-		_ = reject(codemodeJSError(vm, fmt.Sprintf("tools.%s failed: %s", name, res.Output)))
-	} else {
-		col.addToolResult(res.Output)
-		// A resolve error here means the VM was interrupted mid-call;
-		// the outer RunString error path reports that stop.
-		_ = resolve(res.Output)
-	}
-	return vm.ToValue(p)
-}
-
-func codemodeIsBanned(name string) bool {
-	for _, b := range codemodeBanned {
-		if b == name {
-			return true
-		}
-	}
-	return false
-}
-
-func codemodeBannedError(vm *sobek.Runtime, name string) sobek.Value {
-	if name == "spawn" {
-		// spawn 禁入的理由与 tools 声明处注释同源：片段内开子会绕过三层锁死，单独点名防模型反复重试。
-		return codemodeJSError(vm, "codemode: tools.spawn is unavailable inside codemode (would bypass Branch->Thread->SubThread layers)")
-	}
-	return codemodeJSError(vm, fmt.Sprintf("codemode: tools.%s is unavailable inside codemode", name))
-}
-
-func codemodeBannedFunc(vm *sobek.Runtime, name string) func(sobek.FunctionCall) sobek.Value {
-	return func(call sobek.FunctionCall) sobek.Value {
-		p, _, reject := vm.NewPromise()
-		_ = reject(codemodeBannedError(vm, name))
-		return vm.ToValue(p)
-	}
-}
-
-// codemodeJSError builds a real JS Error so catch (e) { e.message } works
-// the way model-written snippets expect.
 func codemodeJSError(vm *sobek.Runtime, msg string) sobek.Value {
 	return codemodeNamedErrorValue(vm, "Error", msg)
 }

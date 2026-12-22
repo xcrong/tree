@@ -95,6 +95,9 @@ func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string)
 	// 更换 resolver 清缓存）；kind 默认 + [defaults] 全局当前选择（底栏同源，重启还原）。
 	eng.SetProviderResolver(ctl.BuildProvider)
 	eng.SetKindProviderDefaults(providers.KindDefaultsByThreadKind(cfg.KindDefaults))
+	if err := eng.SetCodemodeOptions(cfg.Codemode.Mode, cfg.Codemode.InlineBudget); err != nil {
+		slog.Warn("[codemode] 配置非法已忽略", "err", err)
+	}
 	// MCP 远程工具：独立配置 ~/.config/tree/mcp.toml（不存在时幂等写入内置 Exa 预设，种子在 cmd 层）。
 	// 任何失败只 warn 后无 MCP 启动，绝不阻断服务。
 	mcpMgr := mcp.NewManager()
@@ -108,9 +111,14 @@ func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string)
 		mcpCfgs = cfgs
 	}
 	if len(mcpCfgs) > 0 {
-		mcpCtx, mcpCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		mcpMgr.Start(mcpCtx, mcpCfgs, reg)
-		mcpCancel()
+		// pending namespace 先登记再异步连接：服务就绪后即可响应脚本，
+		// 脚本按名调用连接中的 MCP 工具会最多等 60s（不阻塞其它脚本逻辑）。
+		mcpMgr.RegisterPendingNamespaces(mcpCfgs, reg)
+		go func() {
+			mcpCtx, mcpCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer mcpCancel()
+			mcpMgr.Start(mcpCtx, mcpCfgs, reg)
+		}()
 	}
 	srv := transport.NewServer(eng, bus, staticDir)
 	srv.SetProviders(ctl)

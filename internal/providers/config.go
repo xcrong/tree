@@ -387,9 +387,33 @@ type fileDefaults struct {
 	Kinds            map[string]fileKindDefault `toml:"kinds,omitempty"`
 }
 
+// CodemodeConfig 是 [codemode] 段：mode=on|only（only 隐藏 direct 声明，强制经脚本调用），
+// inlineBudget 是 <codemode> section 内联 TS 声明的估算 token 预算（默认 0）。
+type CodemodeConfig struct {
+	Mode         string
+	InlineBudget int
+}
+
+// ValidateCodemode 校验 [codemode] 取值：空=默认 on/inlineBudget=0。
+func ValidateCodemode(c CodemodeConfig) error {
+	if c.Mode != "" && c.Mode != "on" && c.Mode != "only" {
+		return fmt.Errorf("codemode.mode 非法 %q，应为 on|only", c.Mode)
+	}
+	if c.InlineBudget < 0 {
+		return fmt.Errorf("codemode.inline_budget 不能为负: %d", c.InlineBudget)
+	}
+	return nil
+}
+
+type fileCodemode struct {
+	Mode         string `toml:"mode,omitempty"`
+	InlineBudget int    `toml:"inline_budget,omitempty"`
+}
+
 type fileConfig struct {
 	Providers map[string]fileProvider `toml:"providers"`
 	Defaults  fileDefaults            `toml:"defaults"`
+	Codemode  fileCodemode            `toml:"codemode,omitempty"`
 }
 
 // ProviderRef 是 defaults.kinds.<kind> 的供应商+模型引用。
@@ -408,6 +432,7 @@ type Config struct {
 	DefaultModel     string
 	LLMJudgeContinue bool
 	KindDefaults     map[string]ProviderRef
+	Codemode         CodemodeConfig
 }
 
 // threadKindList 返回 "worker|scout|reviewer"（错误文案用，由 domain 白名单派生）。
@@ -550,10 +575,15 @@ func LoadConfigFileFull(path string) (Config, error) {
 			defModel = ""
 		}
 	}
+	cm := CodemodeConfig{Mode: fc.Codemode.Mode, InlineBudget: fc.Codemode.InlineBudget}
+	if err := ValidateCodemode(cm); err != nil {
+		return Config{}, err
+	}
 	return Config{
 		Providers: out, DefaultProvider: defProvider,
 		DefaultModel: defModel, KindDefaults: kd,
 		LLMJudgeContinue: fc.Defaults.LLMJudgeContinue,
+		Codemode:         cm,
 	}, nil
 }
 
@@ -583,12 +613,16 @@ func SaveConfigFile(path string, cfg Config) error {
 	if err := ValidateDefaultModel(cfg.DefaultProvider, cfg.DefaultModel, provs); err != nil {
 		return err
 	}
+	if err := ValidateCodemode(cfg.Codemode); err != nil {
+		return err
+	}
 	fc := fileConfig{
 		Providers: map[string]fileProvider{},
 		Defaults: fileDefaults{
 			Provider: cfg.DefaultProvider, Model: cfg.DefaultModel,
 			LLMJudgeContinue: cfg.LLMJudgeContinue,
 		},
+		Codemode: fileCodemode{Mode: cfg.Codemode.Mode, InlineBudget: cfg.Codemode.InlineBudget},
 	}
 	for _, c := range provs {
 		var fps []fileModelProfile
