@@ -64,12 +64,27 @@ type codemodeCollector struct {
 	// spillOff 表示建文件失败后停试（结果仍回截断文本，不因落盘失败炸片段）。
 	spillDir    string
 	spillName   string
-	spill       *os.File
+	spill       codemodeSpillWriter
 	spillPath   string
 	spillBytes  int64
 	spillOff    bool
 	spillCapped bool
 	spillDone   bool
+}
+
+type codemodeSpillWriter interface {
+	WriteString(string) (int, error)
+	Sync() error
+	Close() error
+}
+
+// openCodemodeSpillFn 由测试覆写以注入落盘故障；默认走 tools.OpenSpillFile。
+var openCodemodeSpillFn = func(dir, callID string) (codemodeSpillWriter, string, error) {
+	f, path, err := tools.OpenSpillFile(dir, callID)
+	if err != nil {
+		return nil, "", err
+	}
+	return f, path, nil
 }
 
 func newCodemodeCollector(dir, callID string) *codemodeCollector {
@@ -98,7 +113,7 @@ func (c *codemodeCollector) openSpillMode(writePrefix bool) {
 	if c.spill != nil || c.spillOff || c.spillDone {
 		return
 	}
-	f, path, err := tools.OpenSpillFile(c.spillDir, c.spillName)
+	f, path, err := openCodemodeSpillFn(c.spillDir, c.spillName)
 	if err != nil {
 		slog.Warn("codemode 截断落盘失败", "dir", c.spillDir, "err", logging.ErrText(err, 200))
 		c.spillOff = true
@@ -166,17 +181,28 @@ func (c *codemodeCollector) spillText(full string) {
 	c.writeSpill(full)
 }
 
-// closeSpill 关 spill 文件并返回路径（幂等）：收尾时调用，之后溢出写入直接丢弃。
-func (c *codemodeCollector) closeSpill() string {
+// closeSpill 关 spill 文件并返回路径与是否成功（幂等）：收尾时调用，之后溢出写入直接丢弃。
+func (c *codemodeCollector) closeSpill() (string, bool) {
 	if c.spill != nil {
-		_ = c.spill.Sync()
-		_ = c.spill.Close()
+		serr := c.spill.Sync()
+		cerr := c.spill.Close()
 		c.spill = nil
+		if serr != nil || cerr != nil {
+			// Sync/Close 报错说明文件可能不完整，清路径并回失败标记，
+			// 不让下游拿这个路径当完整输出。
+			slog.Warn("codemode 截断落盘收尾失败", "path", c.spillPath, "syncErr", serr, "closeErr", cerr)
+			path := c.spillPath
+			c.spillOff = true
+			c.spillCapped = false
+			c.spillPath = ""
+			_ = os.Remove(path)
+			return "", false
+		}
 	}
 	if c.spillPath != "" {
 		c.spillDone = true
 	}
-	return c.spillPath
+	return c.spillPath, true
 }
 
 // spilled 表示本次 codemode 结果已带落盘路径（结构化标记，供引擎跳过二次截断）。
@@ -187,10 +213,10 @@ func (c *codemodeCollector) spilled() bool {
 // spillNote 返回截断落盘的尾注，收尾统一拼在截断文本之后（与工具统一落盘口径同语义）：
 // 路径单独一行，下一步读取指引另起一行，模型可直接用 read 的 offset/limit 续读。
 func (c *codemodeCollector) spillNote() string {
-	if c.spillOff {
-		return ""
+	p, ok := c.closeSpill()
+	if !ok {
+		return "...[full output could not be saved]"
 	}
-	p := c.closeSpill()
 	if p == "" || !c.truncated {
 		return ""
 	}

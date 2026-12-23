@@ -94,10 +94,13 @@ func FetchModelsFull(cp CustomProvider) ([]ModelInfo, error) {
 		return nil, fmt.Errorf("拉模型列表失败（状态未知 %s）：%w", url, err)
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	bodyStr := strings.TrimSpace(string(raw))
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("provider %s 返回 %d：%s", url, resp.StatusCode, logging.Trunc(bodyStr, 500))
+	}
+	if readErr != nil {
+		return nil, fmt.Errorf("拉模型列表读取失败（状态 %d %s）：%w", resp.StatusCode, url, readErr)
 	}
 	models, perr := parseModelsListFull(raw)
 	if perr != nil {

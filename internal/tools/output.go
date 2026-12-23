@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -285,6 +286,22 @@ func TrimToolOutput(dir, callID, toolName, output string, alreadySpilled bool) s
 	return buildSpillResult(output, path, int64(len(output)), CountOutputLines(output), toolName == "exec", capped)
 }
 
+// spillWriter 是 spill 文件的最小接口，便于测试注入 Sync/Close 失败。
+type spillWriter interface {
+	Write([]byte) (int, error)
+	Sync() error
+	Close() error
+}
+
+// openSpillFn 由测试覆写以注入落盘故障；默认走 OpenSpillFile。
+var openSpillFn = func(dir, callID string) (spillWriter, string, error) {
+	f, path, err := OpenSpillFile(dir, callID)
+	if err != nil {
+		return nil, "", err
+	}
+	return f, path, nil
+}
+
 // execOutputWriter 流式收 exec 输出：内存只留最后 64KB，超过字节/行数上限即把
 // 前缀与后续写入 spill 文件，避免 CombinedOutput 把超大输出全量驻留内存。
 type execOutputWriter struct {
@@ -294,7 +311,7 @@ type execOutputWriter struct {
 	tail        []byte
 	total       int64
 	newlines    int64
-	spill       *os.File
+	spill       spillWriter
 	spillPath   string
 	spillBytes  int64
 	spillOff    bool
@@ -382,7 +399,7 @@ func (w *execOutputWriter) Write(p []byte) (int, error) {
 	w.newlines += int64(bytes.Count(p, []byte{'\n'}))
 	overflow := w.total > ToolOutputMaxBytes || w.lineCountAfterLocked(p) > ToolOutputMaxLines
 	if overflow && w.spill == nil && !w.spillOff && !w.spillCapped {
-		f, path, err := OpenSpillFile(w.dir, w.name)
+		f, path, err := openSpillFn(w.dir, w.name)
 		if err != nil {
 			w.spillOff = true
 		} else {
@@ -421,7 +438,7 @@ func (w *execOutputWriter) endsWithNewline() bool {
 func (w *execOutputWriter) spilled() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.spillPath != ""
+	return w.spillPath != "" && !w.spillOff
 }
 
 // finish 关 spill 并生成回主上下文的预览；只调用一次。
@@ -434,9 +451,19 @@ func (w *execOutputWriter) finish() string {
 	w.finished = true
 	path := w.spillPath
 	if w.spill != nil {
-		_ = w.spill.Sync()
-		_ = w.spill.Close()
+		serr := w.spill.Sync()
+		cerr := w.spill.Close()
 		w.spill = nil
+		if serr != nil || cerr != nil {
+			// Sync/Close 报错说明落盘结果可能不完整，清掉路径并回预览 + 失败标记，
+			// 避免下游仍把 spill 文件当完整输出读取。
+			slog.Warn("exec 截断落盘收尾失败", "path", path, "syncErr", serr, "closeErr", cerr)
+			w.spillOff = true
+			w.spillCapped = false
+			w.spillPath = ""
+			_ = os.Remove(path)
+			path = ""
+		}
 	}
 	lines := w.lineCountLocked()
 	if path == "" && w.total <= int64(len(w.tail)) && lines <= ToolOutputMaxLines {
