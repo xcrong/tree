@@ -427,9 +427,21 @@ func SaveSnapshot(dir, id string, msgs []Message) (string, error) {
 	return filepath.Join(sd, name), nil
 }
 
+// maxMessageLineBytes 是单条消息 JSON 行的读侧上限（写侧无长度上限）。
+// 超过上限的行整行 warn 跳过、继续读后续行：保住同 Thread 其余消息，也防损坏的超长行无限吃内存。
+const maxMessageLineBytes = 64 * 1024 * 1024
+
 // readThreadMessages 读 Thread 目录下 thread.jsonl：每行一个 Message。
-// 文件缺失视为 0 条（nil,nil）；坏行只 warn 跳过该行；读失败返回 error。
+// 文件缺失视为 0 条（nil,nil）；坏行/超限行只 warn 跳过该行；读失败返回 error。
 func readThreadMessages(td, id string) ([]Message, error) {
+	return readThreadMessagesLimit(td, id, maxMessageLineBytes)
+}
+
+// readThreadMessagesLimit 按 maxLine 逐行读消息流。
+// 用 bufio.Reader 而非 Scanner：Scanner 遇超长行会以 ErrTooLong 停止扫描，
+// 使 loadOne 跳过整目录（整个 Thread 消失）；这里超限时丢弃该行剩余字节直到 '\n'，
+// 只跳过完整的一行，后续消息按原序保留，不产生半条消息。
+func readThreadMessagesLimit(td, id string, maxLine int) ([]Message, error) {
 	f, err := os.Open(filepath.Join(td, "thread.jsonl"))
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -439,22 +451,43 @@ func readThreadMessages(td, id string) ([]Message, error) {
 	}
 	defer f.Close()
 	var msgs []Message
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+	br := bufio.NewReaderSize(f, 64*1024)
+	var line []byte
+	tooLong := false
+	lineNo := 0
+	for {
+		chunk, rerr := br.ReadSlice('\n')
+		lineNo++
+		if !tooLong {
+			if len(line)+len(chunk) > maxLine {
+				tooLong = true
+				line = nil
+				slog.Warn("Thread 消息行超限已跳过", "thread", id, "line", lineNo, "limit", maxLine)
+			} else {
+				line = append(line, chunk...)
+			}
+		}
+		if rerr != nil && rerr != bufio.ErrBufferFull && rerr != io.EOF {
+			return nil, fmt.Errorf("Thread %s 消息流读失败: %w", id, rerr)
+		}
+		if rerr == bufio.ErrBufferFull {
 			continue
 		}
-		var m Message
-		if uerr := json.Unmarshal([]byte(line), &m); uerr != nil {
-			slog.Warn("Thread 消息行损坏已跳过", "thread", id, "msgs", len(msgs), "err", uerr.Error())
-			continue
+		if !tooLong {
+			if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+				var m Message
+				if uerr := json.Unmarshal(trimmed, &m); uerr != nil {
+					slog.Warn("Thread 消息行损坏已跳过", "thread", id, "line", lineNo, "msgs", len(msgs), "err", uerr.Error())
+				} else {
+					msgs = append(msgs, m)
+				}
+			}
 		}
-		msgs = append(msgs, m)
-	}
-	if serr := sc.Err(); serr != nil {
-		return nil, fmt.Errorf("Thread %s 消息流读失败: %w", id, serr)
+		line = line[:0]
+		tooLong = false
+		if rerr == io.EOF {
+			break
+		}
 	}
 	return msgs, nil
 }
