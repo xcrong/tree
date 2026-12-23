@@ -91,11 +91,16 @@ func CodemodeSection(opts CodemodeSectionOpts) string {
 		}
 		b.WriteString("};\n")
 	} else if len(opts.Callable) > 0 {
-		b.WriteString("declare const tools: {\n")
-		for _, entry := range selectDeclarations(opts.Callable, opts.InlineBudget) {
-			fmt.Fprintf(&b, "  %s\n", entry)
+		// 无声明时不输出空 declare 块：上文已列出 tools.* 可达名，
+		// 具体签名由 describeTool 按需查询。
+		decls := selectDeclarations(opts.Callable, opts.InlineBudget)
+		if len(decls) > 0 {
+			b.WriteString("declare const tools: {\n")
+			for _, entry := range decls {
+				fmt.Fprintf(&b, "  %s\n", entry)
+			}
+			b.WriteString("};\n")
 		}
-		b.WriteString("};\n")
 	}
 	b.WriteString("declare function text(...parts: unknown[]): void;\n")
 	b.WriteString("declare const console: { log(...parts: unknown[]): void; info(...parts: unknown[]): void; warn(...parts: unknown[]): void; error(...parts: unknown[]): void; debug(...parts: unknown[]): void };\n")

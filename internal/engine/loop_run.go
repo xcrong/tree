@@ -610,7 +610,7 @@ func (e *Engine) buildReqErr(threadID string) (*providers.ChatReq, error) {
 		}
 		tdefs = append(tdefs, providers.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
 	}
-	// 首条 system：底座 preamble(Thread/SubThread 有别) → 本 turn 实发工具(spawn 置顶) → dispatch(仅父 Thread worker) → rules → docs(TODO 空) → branch_context → skills → commands → cwd，
+	// 首条 system：底座 preamble(Thread/SubThread 有别) → 本 turn 实发工具(按注册表顺序，不置顶) → dispatch(仅父 Thread worker) → rules → docs(TODO 空) → branch_context → skills → commands → cwd，
 	// 合一条（anthropic 单抽 system 字段，多条合并口径不一）。
 	names := make([]string, 0, len(tdefs))
 	for _, t := range tdefs {

@@ -216,12 +216,21 @@ func LoadCommands(ws []domain.Workspace) string {
 	}
 	b.WriteString("/new and /compact are executed directly by the input built-in actions (new thread / manual compact), never expanded as prompts.")
 	builtinBlock := strings.TrimSpace(b.String())
+	// 内置块在末尾且必须始终可见：按内置块长度预留预算，超限时只截工作区清单。
+	// marker 由 truncateManifest 追加在截断处（与 skills 同口径），不吞掉内置块。
+	const sep = "\n\n"
+	const marker = "[Commands manifest exceeded injection limit, latter half truncated]"
 	if out == "" {
-		out = builtinBlock
-	} else {
-		out += "\n\n" + builtinBlock
+		return builtinBlock
 	}
-	return truncateManifest(out, MaxCommandManifestBytes, "[Commands manifest exceeded injection limit, latter half truncated]")
+	if len(out)+len(sep)+len(builtinBlock) <= MaxCommandManifestBytes {
+		return out + sep + builtinBlock
+	}
+	headBudget := MaxCommandManifestBytes - len(builtinBlock) - len(sep)
+	if headBudget <= 0 {
+		return builtinBlock
+	}
+	return truncateManifest(out, headBudget, marker) + sep + builtinBlock
 }
 
 func commandBlockForWorkspace(wsPath string, seenFile map[string]bool) string {

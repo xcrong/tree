@@ -29,7 +29,8 @@ func Preamble(isThread bool, kind domain.ThreadKind) string {
 // trimmed names: SubThreads hide spawn, explorer is read-only, etc.).
 // Names are listed in the given order without pinning spawn first, to avoid implying a dispatch
 // preference; empty returns empty and is skipped by Assemble. Tool details come from the
-// structured definitions; only names are listed here to avoid duplication.
+// structured definitions; only names are listed here to avoid duplication. The spawn hint is
+// emitted only when spawn is actually issued this turn.
 func ToolsSection(names []string) string {
 	seen := map[string]bool{}
 	var uniq []string
@@ -42,7 +43,11 @@ func ToolsSection(names []string) string {
 	if len(uniq) == 0 {
 		return ""
 	}
-	return "<tools>\nAvailable tools: " + strings.Join(uniq, ", ") + " (use as needed: do short work yourself, spawn only for large work, tool definitions are authoritative)\n</tools>"
+	hint := "(use as needed: tool definitions are authoritative)"
+	if seen["spawn"] {
+		hint = "(use as needed: do short work yourself, spawn only for large work, tool definitions are authoritative)"
+	}
+	return "<tools>\nAvailable tools: " + strings.Join(uniq, ", ") + " " + hint + "\n</tools>"
 }
 
 // DispatchRules is the parent dispatch preference: only spliced for the parent Thread worker
