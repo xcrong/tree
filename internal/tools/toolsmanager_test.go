@@ -117,6 +117,7 @@ func setupIsolatedToolEnv(t *testing.T, srvURL, toolsDir string, assets fakeAsse
 	t.Setenv("TREE_TOOLS_BASE_URL", srvURL)
 	t.Setenv("TREE_TOOLS_SHA256", assets.fdName+"="+assets.fdSum+","+assets.rgName+"="+assets.rgSum)
 	t.Setenv("TREE_OFFLINE", "")
+	t.Setenv(managedAutoDownloadEnv, "1")
 }
 
 func makeToolWorkspace(t *testing.T) *domain.Thread {
@@ -143,7 +144,7 @@ func assertNoTempLeftovers(t *testing.T, toolsDir string) {
 	}
 }
 
-// 最小复现：系统 PATH 无 fd/rg 时，find/grep 应通过本地模拟下载源自动获取并缓存，
+// 最小复现：显式 opt-in 后，系统 PATH 无 fd/rg 时，find/grep 应通过本地模拟下载源获取并缓存，
 // 而不是直接报缺依赖。修复前本测试在第一次 Execute 即失败。
 func TestManagedToolsAutoFetchWhenMissingFromPath(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -241,6 +242,7 @@ func TestManagedToolsProxyFromEnvironment(t *testing.T) {
 		"TREE_TOOLS_DIR="+toolsDir,
 		"TREE_TOOLS_SHA256="+a.fdName+"="+a.fdSum,
 		"TREE_OFFLINE=",
+		managedAutoDownloadEnv+"=1",
 		"PATH="+t.TempDir(),
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {

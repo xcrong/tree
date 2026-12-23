@@ -27,12 +27,14 @@ import (
 )
 
 // 受管 fd/rg 工具的下载与缓存管理（对齐 Pi 的 tools-manager.ts，差异见 README）。
-// 网络行为只在 find/grep 实际执行且「工具目录」与「系统 PATH」都找不到工具时触发；
+// 只读工具默认不隐式联网：仅显式设置 TREE_TOOLS_AUTO_DOWNLOAD=1 且未开启 TREE_OFFLINE 时，
+// 才在 find/grep 实际执行且「工具目录」与「系统 PATH」都找不到工具时下载官方 release；
 // 包加载、服务启动、其它工具均不触发任何下载。
 const (
-	managedBaseURLDefault = "https://github.com"
-	managedDownloadBudget = 120 * time.Second // 单次下载预算
-	managedInstallGrace   = 30 * time.Second  // 校验/解压/安装预留
+	managedAutoDownloadEnv = "TREE_TOOLS_AUTO_DOWNLOAD"
+	managedBaseURLDefault  = "https://github.com"
+	managedDownloadBudget  = 120 * time.Second // 单次下载预算
+	managedInstallGrace    = 30 * time.Second  // 校验/解压/安装预留
 	// 等锁预算覆盖持锁者的完整下载+安装，避免慢下载让其他调用者提前超时。
 	managedLockTimeout    = managedDownloadBudget + managedInstallGrace
 	managedLockPoll       = 25 * time.Millisecond
@@ -86,7 +88,8 @@ var pinnedSHAs = map[string]string{
 type toolManager struct {
 	dir            string
 	baseURL        string
-	offline        bool
+	offline        bool   // 禁止自动下载；默认 true，仅显式 opt-in 且非 TREE_OFFLINE 时为 false
+	offlineNote    string // 禁用下载的原因说明，用于错误消息
 	shaOverride    map[string]string
 	shaErr         error
 	client         *http.Client
@@ -124,11 +127,18 @@ func defaultManagedToolsDir() string {
 }
 
 func newToolManager() *toolManager {
+	treeOffline := isTruthyEnvFlag(os.Getenv("TREE_OFFLINE"))
+	autoDownload := isTruthyEnvFlag(os.Getenv(managedAutoDownloadEnv))
+	offlineNote := "automatic download is disabled by default"
+	if treeOffline {
+		offlineNote = "TREE_OFFLINE is enabled, skipping download"
+	}
 	m := &toolManager{
-		dir:     defaultManagedToolsDir(),
-		baseURL: strings.TrimRight(strings.TrimSpace(os.Getenv("TREE_TOOLS_BASE_URL")), "/"),
-		offline: isTruthyEnvFlag(os.Getenv("TREE_OFFLINE")),
-		client:  managedHTTPClient(),
+		dir:         defaultManagedToolsDir(),
+		baseURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("TREE_TOOLS_BASE_URL")), "/"),
+		offline:     treeOffline || !autoDownload,
+		offlineNote: offlineNote,
+		client:      managedHTTPClient(),
 	}
 	if m.baseURL == "" {
 		m.baseURL = managedBaseURLDefault
@@ -279,6 +289,11 @@ func (m *toolManager) needsVersionGate(spec managedToolSpec) bool {
 	return m.targetOS() == "windows" && spec.cmd == "fd"
 }
 
+const (
+	cacheReasonNotRegular    = "cached path is not a regular file"
+	cacheReasonNotExecutable = "cached binary is not executable"
+)
+
 // checkOwnCandidate 检查自有目录中的单个候选；返回 (可用路径, 不兼容原因, 致命错误)。
 // 不兼容原因不直接终止解析，以便继续尝试 PATH 或新路径安装，但绝不默默使用旧版。
 func (m *toolManager) checkOwnCandidate(ctx context.Context, spec managedToolSpec, p string) (string, string, error) {
@@ -290,7 +305,7 @@ func (m *toolManager) checkOwnCandidate(ctx context.Context, spec managedToolSpe
 		return "", "", fmt.Errorf("cannot stat cached binary %s: %w", p, err)
 	}
 	if !fi.Mode().IsRegular() {
-		return "", "", fmt.Errorf("cached path %s is not a regular file", p)
+		return "", fmt.Sprintf("%s: %s", cacheReasonNotRegular, p), nil
 	}
 	if fi.Size() == 0 {
 		if rmErr := os.Remove(p); rmErr != nil {
@@ -299,7 +314,7 @@ func (m *toolManager) checkOwnCandidate(ctx context.Context, spec managedToolSpe
 		return "", "", nil
 	}
 	if m.targetOS() != "windows" && fi.Mode().Perm()&0o111 == 0 {
-		return "", "", fmt.Errorf("cached binary %s is not executable", p)
+		return "", fmt.Sprintf("%s: %s", cacheReasonNotExecutable, p), nil
 	}
 	if m.needsVersionGate(spec) {
 		if err := checkFDWindowsVersion(ctx, m, p); err != nil {
@@ -309,12 +324,18 @@ func (m *toolManager) checkOwnCandidate(ctx context.Context, spec managedToolSpe
 	return p, "", nil
 }
 
-func toolUnavailable(spec managedToolSpec, reason string) error {
-	return fmt.Errorf("%s is not available: %s; install %s (%s) in PATH or place it in %s",
-		spec.display, reason, spec.cmd, spec.repo, defaultManagedToolsDir())
+// isReplaceableCacheReason 标记缓存文件本身不可用（非普通文件/不可执行）；
+// 显式下载时可用已校验的官方二进制替换，无需用户手工清理。
+func isReplaceableCacheReason(reason string) bool {
+	return strings.HasPrefix(reason, cacheReasonNotRegular) || strings.HasPrefix(reason, cacheReasonNotExecutable)
 }
 
-// ensureToolBinary 是 find/grep 共用的工具解析入口：自有目录优先 → PATH → 自动下载缓存。
+func toolUnavailable(spec managedToolSpec, reason string) error {
+	return fmt.Errorf("%s is not available: %s; install %s (%s) in PATH or place it in %s; automatic download requires %s=1 with TREE_OFFLINE unset",
+		spec.display, reason, spec.cmd, spec.repo, defaultManagedToolsDir(), managedAutoDownloadEnv)
+}
+
+// ensureToolBinary 是 find/grep 共用的工具解析入口：自有目录优先 → PATH → 显式 opt-in 后下载缓存。
 func ensureToolBinary(ctx context.Context, tool string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("Operation aborted: %w", err)
@@ -375,7 +396,10 @@ func (m *toolManager) ensure(ctx context.Context, spec managedToolSpec) (string,
 		return "", fmt.Errorf("Operation aborted: %w", err)
 	}
 	if m.offline {
-		reason := "TREE_OFFLINE is enabled, skipping download"
+		reason := m.offlineNote
+		if reason == "" {
+			reason = "automatic download is disabled by default"
+		}
 		if len(incompatible) > 0 {
 			reason += "; " + strings.Join(incompatible, "; ")
 		}
@@ -426,7 +450,7 @@ func (m *toolManager) ensure(ctx context.Context, spec managedToolSpec) (string,
 	if p != "" {
 		return p, nil
 	}
-	if reason != "" {
+	if reason != "" && !isReplaceableCacheReason(reason) {
 		// 托管路径已有不兼容/非本版本文件：明确报错提示升级，不覆盖用户文件。
 		return "", toolUnavailable(spec, reason)
 	}
