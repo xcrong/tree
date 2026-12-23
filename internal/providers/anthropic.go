@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/xcrong/tree/internal/logging"
 )
 
 // AnthropicProvider 是 Anthropic Messages 真实现。
@@ -260,16 +265,21 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		}
 	}
 	usageEmitted := false
-	usage, err := p.postAndScan(ctx, streamCtx, "anthropic", p.endpoint(), model, start, headers, body, sink, func(se sseEvent, emit func(StreamEvent)) {
+	usage, err := p.postAndScanErr(ctx, streamCtx, "anthropic", p.endpoint(), model, start, headers, body, sink, func(se sseEvent, emit func(StreamEvent)) error {
 		data := strings.TrimSpace(se.Data)
-		if data == "" {
-			return
+		if data == "" || data == "[DONE]" {
+			return nil
 		}
 		var raw map[string]any
 		dec := json.NewDecoder(bytes.NewBufferString(data))
 		dec.UseNumber()
 		if err := dec.Decode(&raw); err != nil {
-			return
+			// 空帧、[DONE] 与 EOF 已在上面过滤，这里只可能是真解码错误。
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			slog.WarnContext(ctx, "anthropic SSE 帧解码失败", "endpoint", p.endpoint(), "model", model, "err", logging.ErrText(err, 200))
+			return fmt.Errorf("单帧 JSON 解码失败: %w", err)
 		}
 		evType := se.Name
 		if t, ok := raw["type"].(string); ok && evType == "" {
@@ -305,7 +315,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			}
 			delta, _ := raw["delta"].(map[string]any)
 			if delta == nil {
-				return
+				return nil
 			}
 			dType, _ := delta["type"].(string)
 			switch dType {
@@ -349,6 +359,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 				emit(StreamEvent{Type: "usage", Usage: mergedUsage(u)})
 			}
 		}
+		return nil
 	})
 	if err != nil {
 		return Message{}, err
