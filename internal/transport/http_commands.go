@@ -20,13 +20,13 @@ func (s *Server) listCommands(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// compactRequest 是 POST /api/threads/{id}/compact 的可选请求体：{"mode":"snapshot|soft"}。
-// 空 body / {} 等价默认 snapshot（由 Engine 规范化）。
+// compactRequest 是 POST /api/threads/{id}/compact 的可选请求体：{"mode":"local|snapshot|soft"}。
+// 空 body / {} 等价默认 local（由 Engine 规范化）。
 type compactRequest struct {
 	Mode string `json:"mode,omitempty"`
 }
 
-// compactThread 手动压缩：默认无 LLM 快照硬切，soft 才走摘要压缩。
+// compactThread 手动压缩：默认无 LLM 本地归档，soft 才走 LLM 摘要。
 // 成功回 {mode, before, after}；失败统一走 statusFor 映射中文错。
 func (s *Server) compactThread(w http.ResponseWriter, r *http.Request) {
 	var req compactRequest

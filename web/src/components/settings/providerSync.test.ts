@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ModelDetailDTO, ModelProfileDTO } from "../../types";
-import { planUpstreamSync } from "./providerUtils";
+import { detailToDTO, planUpstreamSync, refreshExistingVision } from "./providerUtils";
 
 const detail = (over: Partial<ModelDetailDTO> & { model: string }): ModelDetailDTO => ({
   reasoning: false,
@@ -72,5 +72,65 @@ describe("planUpstreamSync 用上游覆盖本地档案", () => {
   test("勾选里有上游已无的残留 ID 时不写入；重复上游 ID 只留一份", () => {
     const plan = planUpstreamSync([], ["a", "a"], ["a", "ghost"], [], "chat");
     expect(plan.profiles.map((p) => p.id)).toEqual(["a"]);
+  });
+});
+
+describe("发现详情自动带 vision", () => {
+  test("modalities.input 含 image（大小写/空白归一）→ 新增档案自动 vision=true", () => {
+    const dto = detailToDTO(
+      detail({ model: "v1", inputModalities: [" text ", " IMAGE "] }),
+      "chat",
+    );
+    expect(dto.vision).toBe(true);
+  });
+
+  test("video/纯文本/无 modalities → 不标 vision", () => {
+    for (const mods of [["text", "video"], ["text"], undefined]) {
+      const dto = detailToDTO(detail({ model: "t1", inputModalities: mods }), "chat");
+      expect(dto.vision).not.toBe(true);
+    }
+  });
+
+  test("已有档案旧 vision=false 按最新发现结果刷新为 true，未选模型不写入", () => {
+    const existing: ModelProfileDTO[] = [
+      { id: "a", kind: "chat", vision: false },
+      { id: "b", kind: "chat", vision: false },
+    ];
+    const ds = [
+      detail({ model: "a", inputModalities: ["image"] }),
+      detail({ model: "b", inputModalities: ["image"] }),
+      detail({ model: "c", inputModalities: ["image"] }),
+    ];
+    const plan = planUpstreamSync(existing, ["a", "b", "c"], ["a", "c"], ds, "chat");
+    expect(plan.profiles.map((p) => p.id)).toEqual(["a", "c"]);
+    expect(plan.profiles[0].vision).toBe(true);
+    expect(plan.profiles[1].vision).toBe(true);
+    expect(plan.dropped).toEqual(["b"]);
+  });
+
+  test("单独拉取时只刷新已有档案 vision，不新增模型且未知详情保留原值", () => {
+    const profiles: ModelProfileDTO[] = [
+      { id: "known", vision: false, contextTokens: 123 },
+      { id: "unknown", vision: true, thinkingOptions: ["high"] },
+    ];
+    const refreshed = refreshExistingVision(profiles, [
+      detail({ model: "known", inputModalities: ["image"] }),
+      detail({ model: "new-upstream", inputModalities: ["image"] }),
+    ]);
+    expect(refreshed).toEqual([
+      { id: "known", vision: true, contextTokens: 123 },
+      { id: "unknown", vision: true, thinkingOptions: ["high"] },
+    ]);
+  });
+
+  test("已有档案在最新发现无 image 时清除旧 vision", () => {
+    const plan = planUpstreamSync(
+      [{ id: "a", kind: "chat", vision: true }],
+      ["a"],
+      ["a"],
+      [detail({ model: "a", inputModalities: ["text", "video"] })],
+      "chat",
+    );
+    expect(plan.profiles[0].vision).not.toBe(true);
   });
 });

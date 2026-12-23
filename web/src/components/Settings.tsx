@@ -32,8 +32,10 @@ import McpSection from "./settings/McpSection";
 import {
   EMPTY_FORM,
   boolPtrToTri,
+  detailVision,
   parseThinkingText,
   planUpstreamSync,
+  refreshExistingVision,
   splitKeySource,
   thinkingToText,
   triToBoolPtr,
@@ -77,6 +79,7 @@ function formFromProvider(p: ProviderInfo): FormState {
       thinkingOptions: thinkingToText(pr.thinkingOptions),
       parallelToolCalls: boolPtrToTri(pr.parallelToolCalls),
       systemPromptUpdates: boolPtrToTri(pr.systemPromptUpdates),
+      vision: pr.vision === true,
     })),
   };
 }
@@ -446,9 +449,16 @@ export default function Settings({
       setFormError("至少 1 个模型档案（点「添加模型」新增）");
       return;
     }
-    // 逐卡校验：ID 非空去重；数字非法报错不提交。
+    // 逐卡校验：ID 非空去重；数字非法报错不提交。vision 由发现详情自动判定，
+    // 表单不提供手写入口；无发现详情时保留配置往返带来的现值。
     const seen = new Set<string>();
     const dtos: ModelProfileDTO[] = [];
+    const discovered = formPreview?.source === "upstream"
+      ? formPreview.details ?? []
+      : editingId !== null && modelsMap[editingId]?.source === "upstream"
+        ? modelsMap[editingId]?.details ?? []
+        : [];
+    const detailOf = new Map(discovered.map((d) => [d.model, d]));
     for (let i = 0; i < form.profiles.length; i++) {
       const pf = form.profiles[i];
       const pid = pf.id.trim();
@@ -489,6 +499,8 @@ export default function Settings({
       if (ptc !== undefined) dto.parallelToolCalls = ptc;
       const spu = triToBoolPtr(pf.systemPromptUpdates);
       if (spu !== undefined) dto.systemPromptUpdates = spu;
+      const d = detailOf.get(pid);
+      if (d ? detailVision(d) : pf.vision) dto.vision = true;
       dtos.push(dto);
     }
     setSaving(true);
@@ -557,6 +569,23 @@ export default function Settings({
     setModelsError((m) => ({ ...m, [p.id]: "" }));
     try {
       const r = await fetchProviderModels(p.id);
+      // 拉取成功后立即刷新已有档案的 vision：只更新已配置模型的视觉能力，
+      // 不把未选上游模型静默写入，也不改其他手调档案字段。
+      if (r.source === "upstream" && (p.modelProfiles ?? []).length > 0) {
+        const refreshedProfiles = refreshExistingVision(p.modelProfiles ?? [], r.details ?? []);
+        const visionChanged = refreshedProfiles.some(
+          (next, i) => next.vision !== (p.modelProfiles ?? [])[i]?.vision,
+        );
+        if (visionChanged) {
+          try {
+            await updateProvider(p.id, { baseUrl: "", modelProfiles: refreshedProfiles });
+            await refreshProviders();
+          } catch (e) {
+            log.warn("settings.models_vision_write_failed", "自动记录模型视觉能力失败 id=" + p.id, e);
+            setModelsError((m) => ({ ...m, [p.id]: `模型列表已拉取，但视觉能力自动记录失败：${toErrorMessage(e)}` }));
+          }
+        }
+      }
       // 整包（含 details）按 providerId 索引存；默认勾选=上游全量（覆盖语义：
       // 勾选即保留，上游已无的本地档案不在列表里→写入时被删）。每次拉取重算勾选。
       setModelsMap((m) => ({ ...m, [p.id]: r }));

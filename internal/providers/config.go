@@ -84,6 +84,9 @@ func (c CustomProvider) PickModel(candidates ...string) string {
 // ThinkingOptions 第一项=该模型默认思考档位（可含 "on" 二进制档或网关自定义档位）；
 // ParallelToolCalls/SystemPromptUpdates 为 *bool：nil=未知。本轮 SystemPromptUpdates
 // 只存/透传，不改变系统提示注入行为。
+// Vision 由拉取模型时发现详情 modalities.input 是否含 image 自动写入档案：
+// 默认 false（未知/文本/video 模型），只有 vision = true 才允许把本地压缩归档的
+// 图像帧附加到模型请求；不按模型名猜测，也不再要求设置页手动勾选。
 type ModelProfile struct {
 	ID                  string
 	Kind                ProviderKind
@@ -92,6 +95,7 @@ type ModelProfile struct {
 	ThinkingOptions     []string
 	ParallelToolCalls   *bool
 	SystemPromptUpdates *bool
+	Vision              bool `toml:"vision,omitempty"`
 }
 
 // CloneBoolPtr 深拷 *bool（nil 原样）。
@@ -114,6 +118,7 @@ func (p ModelProfile) Normalized() ModelProfile {
 		MaxOutputTokens:     p.MaxOutputTokens,
 		ParallelToolCalls:   CloneBoolPtr(p.ParallelToolCalls),
 		SystemPromptUpdates: CloneBoolPtr(p.SystemPromptUpdates),
+		Vision:              p.Vision,
 	}
 	out.ThinkingOptions = dedupLevels(p.ThinkingOptions)
 	return out
@@ -322,6 +327,7 @@ func (c CustomProvider) BuildFor(model string, client *http.Client) (Provider, e
 //	max_output_tokens = 32000
 //	thinking_options = ["low", "medium", "high"]
 //	parallel_tool_calls = false
+//	vision = false             # 默认 false；拉取模型时 modalities.input 含 image 自动写 true
 //
 //	[defaults]
 //	provider = "magpie"   # 底栏当前选择，重启恢复
@@ -342,6 +348,7 @@ type fileModelProfile struct {
 	ThinkingOptions     []string `toml:"thinking_options,omitempty"`
 	ParallelToolCalls   *bool    `toml:"parallel_tool_calls,omitempty"`
 	SystemPromptUpdates *bool    `toml:"system_prompt_updates,omitempty"`
+	Vision              bool     `toml:"vision,omitempty"`
 }
 
 // toFile 转落盘形态（Load/Save 共用唯一映射，加字段只改这里）。
@@ -350,6 +357,7 @@ func (p ModelProfile) toFile() fileModelProfile {
 		ID: p.ID, Kind: string(NormalizeKind(p.Kind)), ContextTokens: p.ContextTokens, MaxOutputTokens: p.MaxOutputTokens,
 		ThinkingOptions:   p.ThinkingOptions,
 		ParallelToolCalls: CloneBoolPtr(p.ParallelToolCalls), SystemPromptUpdates: CloneBoolPtr(p.SystemPromptUpdates),
+		Vision: p.Vision,
 	}
 }
 
@@ -359,6 +367,7 @@ func profileFromFile(f fileModelProfile) ModelProfile {
 		ID: f.ID, Kind: ProviderKind(f.Kind), ContextTokens: f.ContextTokens, MaxOutputTokens: f.MaxOutputTokens,
 		ThinkingOptions:   f.ThinkingOptions,
 		ParallelToolCalls: CloneBoolPtr(f.ParallelToolCalls), SystemPromptUpdates: CloneBoolPtr(f.SystemPromptUpdates),
+		Vision: f.Vision,
 	}
 }
 

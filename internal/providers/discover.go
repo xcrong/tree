@@ -119,9 +119,25 @@ func dedupLevels(in []string) []string {
 	return dedupBy(in, NormalizeEffort)
 }
 
-// dedupStrings TrimSpace 过滤空串后去重保序（模态/端点等非档位字段）。
+// dedupStrings TrimSpace 过滤空串后去重保序（端点等非档位字段）。
 func dedupStrings(in []string) []string {
 	return dedupBy(in, strings.TrimSpace)
+}
+
+// dedupModalities 模态归一（TrimSpace+小写）后去重保序，便于大小写/空白混用网关的识别与展示。
+func dedupModalities(in []string) []string {
+	return dedupBy(in, func(s string) string { return strings.ToLower(strings.TrimSpace(s)) })
+}
+
+// HasImageInput 判断模态列表是否明确含 image（归一后精确匹配）：
+// 未知/无模态/纯文本/video 等非 image 模态一律回 false。
+func HasImageInput(modalities []string) bool {
+	for _, m := range modalities {
+		if strings.ToLower(strings.TrimSpace(m)) == "image" {
+			return true
+		}
+	}
+	return false
 }
 
 // parseLevelsRaw 解析档位数组：优先 []string，其次 [{"effort":...}]。
@@ -230,8 +246,8 @@ func parseModelElem(el json.RawMessage) (ModelInfo, bool) {
 		ToolCall: obj.ToolCall, Free: obj.Free, Endpoints: dedupStrings(obj.Endpoints),
 	}
 	if obj.Modalities != nil {
-		info.InputModalities = dedupStrings(obj.Modalities.Input)
-		info.OutputModalities = dedupStrings(obj.Modalities.Output)
+		info.InputModalities = dedupModalities(obj.Modalities.Input)
+		info.OutputModalities = dedupModalities(obj.Modalities.Output)
 	}
 	return info, true
 }

@@ -298,6 +298,9 @@ export function SegView({
             after={b.Compact?.after}
             at={b.Compact?.at}
             snapshotPath={b.Compact?.snapshotPath}
+            archivePath={b.Compact?.archivePath}
+            frames={b.Compact?.frames}
+            omittedChars={b.Compact?.omittedChars}
             text={b.Text ?? ""}
           />,
         );
@@ -390,6 +393,9 @@ export function SegView({
               after={item.after}
               at={item.at}
               snapshotPath={item.snapshotPath}
+              archivePath={item.archivePath}
+              frames={item.frames}
+              omittedChars={item.omittedChars}
               text={item.text}
             />
           );

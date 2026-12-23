@@ -19,8 +19,9 @@ export type ThreadKind = "worker" | "explorer" | "reviewer";
 //（image=图片附件引用，Name=attID，Args=mime，Text=alt，jsonl 只存引用不存 base64）。
 // compact=压缩落盘块（Role 恒为 user，单块独占一条消息，流里可有多个）：压缩发生时追加在流尾，
 // 之后的新消息接在它后面——块留在它发生的位置（展示流是线性时间流，不插进历史）。
-// summary 系（auto/soft）的 Text 为压缩摘要正文；snapshot 系 Text 为空、原文只在快照文件里；
-// 元数据走 compact 对象（mode/before/after/at/snapshotPath），历史渲染走压缩卡片，不再伪装成用户引用。
+// summary 系（旧 auto/soft）的 Text 为压缩摘要正文；snapshot 系 Text 为空、原文只在快照文件里；
+// local 系（默认）的 Text 为本地归档说明，规范文本源与本地渲染帧在 archivePath 指向的版本化归档里；
+// 元数据走 compact 对象（mode/before/after/at/snapshotPath/archivePath/version/frames/omittedChars），历史渲染走压缩卡片，不再伪装成用户引用。
 // compact_progress=压缩中的特殊进度块（只走 SSE，不落盘/不进正式历史），Text 为压缩摘要增量；
 // 压缩结束时后端发 compact_progress_done，前端据此清除该块。
 // reasoning=原文思考；reasoning_summary=摘要展示块（Text 为摘要文本）。
@@ -39,11 +40,15 @@ export type BlockKind =
 
 // 压缩块元数据（Kind==compact 时有效，后端 blockDTO.compact 下发）。
 export interface CompactMeta {
-  mode: "auto" | "soft" | "snapshot";
+  mode: "local" | "auto" | "soft" | "snapshot";
   before?: number;
   after?: number;
   at?: string;
   snapshotPath?: string;
+  archivePath?: string;
+  version?: number;
+  frames?: number;
+  omittedChars?: number;
 }
 
 // 引用块高亮定位锚（纯展示元数据，不进模型上下文）：seg=源段 segKey（DOM #seg-<key>）、
@@ -411,6 +416,7 @@ export interface ModelProfileDTO {
   thinkingOptions?: string[];
   parallelToolCalls?: boolean;
   systemPromptUpdates?: boolean;
+  vision?: boolean;
 }
 
 // provider：GET /api/providers -> [{id,current,kind,baseUrl,keySource,model,modelProfiles}]。
@@ -460,6 +466,7 @@ export interface DefaultsInfo {
 
 // 模型发现详情：是否支持思考及档位，外加上下文与输出上限（未知时省略）。
 // displayName/模态/工具/免费/原生端点为网关扩展展示字段（有则透传，缺失省略），不落盘模型档案。
+// vision 由 modalities.input 是否含 image 推导（供档案自动生成/刷新）。
 export interface ModelDetailDTO {
   model: string;
   displayName?: string;
@@ -472,6 +479,7 @@ export interface ModelDetailDTO {
   toolCall?: boolean;
   free?: boolean;
   nativeEndpoints?: string[];
+  vision?: boolean;
 }
 
 // GET /api/providers/{id}/models -> {models,source,error?,details?}。

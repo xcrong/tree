@@ -75,6 +75,10 @@ type Engine struct {
 	// storeDir Thread落盘目录（见 persist.go）；空=未启用，变异点保存为 no-op。
 	storeDir string
 
+	// memArchives 是无落盘（headless 单测）时的版本化归档内存态；storeDir 非空一律走磁盘，
+	// 缺失磁盘产物绝不回落内存（丢失产物不可静默成功）。由 e.mu 保护。
+	memArchives map[string]domain.CompactArchive
+
 	// codemodeOpts 是 [codemode] 配置的运行时快照（atomic.Value 存 codemodeOptions 值）：
 	// buildReq 读取时不持 e.mu，热更新只影响后续请求。
 	codemodeOpts atomic.Value
@@ -116,6 +120,7 @@ func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engin
 		providerCache:   map[providerModelKey]providers.Provider{},
 		kindDefaults:    map[domain.ThreadKind]ProviderRef{},
 		persisted:       map[string]int{},
+		memArchives:     map[string]domain.CompactArchive{},
 		codestores:      map[string]map[string]any{},
 		codestoreLoaded: map[string]bool{},
 	}

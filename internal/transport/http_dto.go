@@ -24,7 +24,8 @@ type ProviderInfo struct {
 
 // ModelProfileDTO 是单模型结构化档案的传输形态。
 // contextTokens/maxOutputTokens 为 0 表示未知（省略）；
-// parallelToolCalls/systemPromptUpdates 为 nil 表示未知（省略）。
+// parallelToolCalls/systemPromptUpdates 为 nil 表示未知（省略）；
+// vision=true 才允许压缩归档向该模型附加本地图像帧。
 type ModelProfileDTO struct {
 	ID string `json:"id"`
 	// Kind 是该模型端点格式（chat|responses|anthropic）；空=跟随供应商默认 kind。
@@ -34,6 +35,7 @@ type ModelProfileDTO struct {
 	ThinkingOptions     []string `json:"thinkingOptions,omitempty"`
 	ParallelToolCalls   *bool    `json:"parallelToolCalls,omitempty"`
 	SystemPromptUpdates *bool    `json:"systemPromptUpdates,omitempty"`
+	Vision              bool     `json:"vision,omitempty"`
 }
 
 // ProviderWrite 是 POST/PUT /api/providers 的写入体（transport DTO，不含 providers 依赖）。
@@ -69,6 +71,7 @@ type DefaultsInfo struct {
 
 // ModelDetailDTO 是模型发现详情：是否支持思考及档位，外加上下文与输出上限
 // （未知时为 0，省略）。DisplayName/模态/工具/免费/原生端点为网关扩展展示字段，不落盘。
+// Vision 由发现详情 modalities.input 是否含 image 推导（供档案生成与刷新，不单独落盘）。
 type ModelDetailDTO struct {
 	Model            string   `json:"model"`
 	DisplayName      string   `json:"displayName,omitempty"`
@@ -81,6 +84,7 @@ type ModelDetailDTO struct {
 	ToolCall         *bool    `json:"toolCall,omitempty"`
 	Free             bool     `json:"free,omitempty"`
 	NativeEndpoints  []string `json:"nativeEndpoints,omitempty"`
+	Vision           bool     `json:"vision,omitempty"`
 }
 
 // ProviderModelsResult 是 GET /api/providers/{id}/models 的回包。
@@ -188,14 +192,19 @@ type anchorDTO struct {
 }
 
 // compactDTO 是压缩落盘块的结构化元数据（Kind==compact 时有效）：
-// mode=auto|soft|snapshot；before/after 为压缩前后消息条数；
-// at 为压缩时间 RFC3339；snapshotPath 只在 snapshot 模式有值。
+// mode=local|auto|soft|snapshot（local 为默认本地归档，其余为旧数据兼容）；
+// before/after 为压缩前后消息条数；at 为压缩时间 RFC3339；
+// snapshotPath 只在旧 snapshot 模式有值；archivePath/version/frames/omittedChars 描述版本化本地归档。
 type compactDTO struct {
 	Mode         string `json:"mode"`
 	Before       int    `json:"before,omitempty"`
 	After        int    `json:"after,omitempty"`
 	At           string `json:"at,omitempty"`
 	SnapshotPath string `json:"snapshotPath,omitempty"`
+	ArchivePath  string `json:"archivePath,omitempty"`
+	Version      int    `json:"version,omitempty"`
+	Frames       int    `json:"frames,omitempty"`
+	OmittedChars int    `json:"omittedChars,omitempty"`
 }
 
 type messageDTO struct {
@@ -462,6 +471,8 @@ func toBlockDTO(blk domain.Block) (blockDTO, bool) {
 		dto.Compact = &compactDTO{
 			Mode: blk.Compact.Mode, Before: blk.Compact.Before, After: blk.Compact.After,
 			At: blk.Compact.At, SnapshotPath: blk.Compact.SnapshotPath,
+			ArchivePath: blk.Compact.ArchivePath, Version: blk.Compact.Version,
+			Frames: blk.Compact.Frames, OmittedChars: blk.Compact.OmittedChars,
 		}
 	}
 	if blk.Quote != nil {

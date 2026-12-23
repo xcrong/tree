@@ -764,7 +764,7 @@ export default function App() {
       if (RE_BUILTIN_NEW.test(first)) {
         return await handleCreate(activeBranch?.id);
       }
-      // /compact[ soft]：soft 才传 mode，其余默认快照硬切；成功后拉全量刷新，失败展示后端文案。
+      // /compact[ soft]：默认（空/snapshot/local）走无 LLM 本地归档，soft 才传 mode 走 LLM 摘要；成功后拉全量刷新，失败展示后端文案。
       if (RE_BUILTIN_COMPACT.test(first) && selected) {
         const arg = first.slice("/compact".length).trim().toLowerCase();
         const mode = arg === "soft" ? "soft" : undefined;

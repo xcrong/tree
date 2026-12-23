@@ -86,6 +86,7 @@ func toProfileDTO(p providers.ModelProfile) transport.ModelProfileDTO {
 		ID: p.ID, Kind: string(p.Kind), ContextTokens: p.ContextTokens, MaxOutputTokens: p.MaxOutputTokens,
 		ThinkingOptions:   append([]string(nil), p.ThinkingOptions...),
 		ParallelToolCalls: providers.CloneBoolPtr(p.ParallelToolCalls), SystemPromptUpdates: providers.CloneBoolPtr(p.SystemPromptUpdates),
+		Vision: p.Vision,
 	}
 }
 
@@ -94,6 +95,7 @@ func fromProfileDTO(d transport.ModelProfileDTO) providers.ModelProfile {
 		ID: strings.TrimSpace(d.ID), Kind: providers.NormalizeKind(providers.ProviderKind(d.Kind)), ContextTokens: d.ContextTokens, MaxOutputTokens: d.MaxOutputTokens,
 		ThinkingOptions:   append([]string(nil), d.ThinkingOptions...),
 		ParallelToolCalls: providers.CloneBoolPtr(d.ParallelToolCalls), SystemPromptUpdates: providers.CloneBoolPtr(d.SystemPromptUpdates),
+		Vision: d.Vision,
 	}
 }
 
@@ -496,6 +498,7 @@ func fetchModelsFor(cp providers.CustomProvider) transport.ProviderModelsResult 
 			ContextTokens: info.ContextTokens, MaxOutputTokens: info.MaxOutputTokens,
 			InputModalities: info.InputModalities, OutputModalities: info.OutputModalities,
 			ToolCall: providers.CloneBoolPtr(info.ToolCall), Free: info.Free, NativeEndpoints: info.Endpoints,
+			Vision: providers.HasImageInput(info.InputModalities),
 		})
 	}
 	return transport.ProviderModelsResult{Models: models, Source: "upstream", Details: details}

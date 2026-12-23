@@ -56,6 +56,8 @@ export interface ModelProfileForm {
   thinkingOptions: string;
   parallelToolCalls: TriState;
   systemPromptUpdates: TriState;
+  // 只有显式开启才向该模型附加本地压缩归档图像帧。
+  vision: boolean;
 }
 
 export interface FormState {
@@ -76,6 +78,7 @@ export const EMPTY_PROFILE: ModelProfileForm = {
   thinkingOptions: "",
   parallelToolCalls: "",
   systemPromptUpdates: "",
+  vision: false,
 };
 
 export const EMPTY_FORM: FormState = {
@@ -141,6 +144,17 @@ export function parseThinkingText(s: string): string[] {
   return out;
 }
 
+// hasImageInput 判发现详情 modalities.input 是否明确含 image（TrimSpace+小写精确匹配）：
+// 未知/无模态/纯文本/video 等非 image 模态一律 false。
+export function hasImageInput(modalities?: string[]): boolean {
+  return (modalities ?? []).some((m) => m.trim().toLowerCase() === "image");
+}
+
+// detailVision 由发现详情推导视觉能力：后端 vision 标记或 inputModalities 含 image。
+export function detailVision(d?: ModelDetailDTO): boolean {
+  return !!d && (d.vision === true || hasImageInput(d.inputModalities));
+}
+
 // 发现详情 -> 档案 DTO（覆盖写入新增行用）。fallbackKind=供应商默认 kind：
 // 多端点/无端点模型回跟随默认，避免逐模型必填被拦；默认空时须由提交校验指明。
 export function detailToDTO(d: ModelDetailDTO, fallbackKind = ""): ModelProfileDTO {
@@ -150,11 +164,29 @@ export function detailToDTO(d: ModelDetailDTO, fallbackKind = ""): ModelProfileD
   if (d.contextTokens) out.contextTokens = d.contextTokens;
   if (d.maxOutputTokens) out.maxOutputTokens = d.maxOutputTokens;
   if (d.reasoningLevels && d.reasoningLevels.length > 0) out.thinkingOptions = [...d.reasoningLevels];
+  if (detailVision(d)) out.vision = true;
   return out;
 }
 
+// withVision 按最新发现结果刷新已有档案的 vision（不动手调上限/档位）；
+// 无发现详情时原样保留，无 image 时省略 vision 键。
+function withVision(p: ModelProfileDTO, d?: ModelDetailDTO): ModelProfileDTO {
+  if (!d) return p;
+  const next: ModelProfileDTO = { ...p };
+  if (detailVision(d)) next.vision = true;
+  else delete next.vision;
+  return next;
+}
+
+// refreshExistingVision 只按发现详情刷新已有档案的 vision，不新增、不删除、不改其他手调字段。
+// 没有对应详情时保持原值，避免上游详情不完整时把未知误判成不支持。
+export function refreshExistingVision(profiles: ModelProfileDTO[], details: ModelDetailDTO[]): ModelProfileDTO[] {
+  const detailOf = new Map(details.map((d) => [d.model, d]));
+  return profiles.map((p) => withVision(p, detailOf.get(p.id)));
+}
+
 export interface UpstreamSyncPlan {
-  // 覆盖后应写入的档案（按上游顺序）：留下的行原样保留，新增行按发现值建。
+  // 覆盖后应写入的档案（按上游顺序）：留下的行保留手调项、vision 按发现详情刷新，新增行按发现值建。
   profiles: ModelProfileDTO[];
   added: string[];
   // 本地有、上游已无（供应商侧删了模型）：不删就会在选择器里留着，一调用就报错。
@@ -166,7 +198,8 @@ export interface UpstreamSyncPlan {
 }
 
 // planUpstreamSync 以上游列表为权威重算本地档案（设置页「拉取模型」的覆盖语义）：
-// 上游有的按勾选留、上游没有的全删；已配置行原样保留（手调上限/档位不被发现值覆盖）。
+// 上游有的按勾选留、上游没有的全删；已配置行手调上限/档位保留，但 vision 按最新发现详情刷新；
+// 新增行按发现详情建（含 vision）。
 export function planUpstreamSync(
   existing: ModelProfileDTO[],
   upstreamModels: string[],
@@ -187,7 +220,7 @@ export function planUpstreamSync(
     seen.add(m);
     const kept = byId.get(m);
     if (kept) {
-      profiles.push(kept);
+      profiles.push(withVision(kept, detailOf.get(m)));
       continue;
     }
     const d = detailOf.get(m);

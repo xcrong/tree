@@ -30,7 +30,7 @@ type Command struct {
 // 与模板命令区分：ExpandSlash 见这两个名字直接报错，不展开成提示词。
 var builtinCommands = []Command{
 	{Name: "new", Description: "Create a new Thread in the same Branch"},
-	{Name: "compact", Description: "Compact current thread: default snapshot hard-cut, soft via LLM summary"},
+	{Name: "compact", Description: "Compact current thread: default local archive (no LLM), soft via LLM summary"},
 }
 
 // ParseSlash 解析用户首段文本是否为斜杠调用：

@@ -202,18 +202,26 @@ func firstWorkspacePath(ws []Workspace) (string, bool) {
 // 续链字段（anthropic 签名 / responses encrypted_content / anthropic redacted data），
 // 落盘保留但永不下发前端（transport.toBranch 剥离）。
 // compact=压缩落盘块（Role 恒为 user，单块独占一条消息，流里可有多个）：
-// - summary 系（auto/soft）：Text 为压缩摘要正文，模型侧以前缀 [History summary] 透传；
-// - snapshot 系：Text 为空，模型侧由快照说明文代替，原文只在 SnapshotPath 文件里。
+//   - 默认 local 系（自动阈值/溢出/手动 /compact）：Text 为本地归档说明，规范文本源与
+//     本地渲染 PNG 帧持久化在 ArchivePath 指向的版本化归档文件里（Version 为归档格式版本）；
+//     Frames/OmittedChars 记帧数与显式省略字符数，模型请求构造时按视觉能力展开成文本视图或图像+文本；
+//   - summary 系（旧 auto/soft）：Text 为 LLM 压缩摘要正文，模型侧以前缀 [History summary] 透传；
+//   - snapshot 系（旧 snapshot）：Text 为空，模型侧由快照说明文代替，原文只在 SnapshotPath 文件里。
+//
 // 块是流里的普通一员：压缩发生时追加到当时流尾，之后的新消息接在它后面（留在发生的位置，不插进历史）。
 // 模型窗口由 KeptFrom 起算（保留尾部 + 块 + 其后消息），窗口内的压缩块在拼请求时提到最前
 // （摘要先于它所总结的历史），展示流顺序不受影响。
-// Compact 为 nil 即非压缩块；非压缩块的四个配套字段恒空。
+// Compact 为 nil 即非压缩块；非压缩块的配套字段恒空。
 type CompactInfo struct {
-	Mode         string // auto|soft|snapshot
+	Mode         string // local|auto|soft|snapshot（local 为默认无 LLM 本地归档；其余为旧数据兼容）
 	Before       int    // 压缩前模型窗口消息条数
 	After        int    // 压缩后模型窗口消息条数
 	At           string // 压缩时间 RFC3339
-	SnapshotPath string // snapshot 模式的归档路径，summary 系为空
+	SnapshotPath string // 旧 snapshot 模式的归档路径，其余为空
+	ArchivePath  string // local/新 soft 的版本化归档文件名（相对 snapshots 目录）
+	Version      int    // 归档格式版本（domain.CompactArchiveVersion），0=旧数据无归档
+	Frames       int    // 归档中本地渲染的图像帧数
+	OmittedChars int    // 归档中显式省略（丢弃）的字符数
 	// KeptFrom 是本次压缩保留尾部首条的全局下标（模型窗口起点）。流 append-only、下标恒稳；
 	// 只有持久化成功的压缩块才有值（见 engine.applyCompactLocked），无效值不参与切窗口。
 	KeptFrom int

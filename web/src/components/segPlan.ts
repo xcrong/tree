@@ -78,11 +78,14 @@ export type SegPlanItem =
   | {
       t: "compact";
       key: string;
-      mode: "auto" | "soft" | "snapshot";
+      mode: "local" | "auto" | "soft" | "snapshot";
       before?: number;
       after?: number;
       at?: string;
       snapshotPath?: string;
+      archivePath?: string;
+      frames?: number;
+      omittedChars?: number;
       text: string;
     };
 
@@ -148,6 +151,9 @@ export function planSeg(msgs: Message[], start: number, end: number): SegPlanIte
           ...(b.Compact?.after !== undefined ? { after: b.Compact.after } : {}),
           ...(b.Compact?.at ? { at: b.Compact.at } : {}),
           ...(b.Compact?.snapshotPath ? { snapshotPath: b.Compact.snapshotPath } : {}),
+          ...(b.Compact?.archivePath ? { archivePath: b.Compact.archivePath } : {}),
+          ...(b.Compact?.frames ? { frames: b.Compact.frames } : {}),
+          ...(b.Compact?.omittedChars ? { omittedChars: b.Compact.omittedChars } : {}),
           text: b.Text ?? "",
         });
       }

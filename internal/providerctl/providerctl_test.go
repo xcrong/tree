@@ -41,13 +41,13 @@ func TestCtlCreate(t *testing.T) {
 	got, err := c.CreateProvider(transport.ProviderWrite{
 		ID: "b", Kind: strPtr("chat"), BaseURL: "http://y", APIKey: "k",
 		ModelProfiles: profilesPtr(
-			transport.ModelProfileDTO{ID: "m2", ContextTokens: 1000},
+			transport.ModelProfileDTO{ID: "m2", ContextTokens: 1000, Vision: true},
 		),
 	})
 	if err != nil {
 		t.Fatalf("创建失败: %v", err)
 	}
-	if got.Model != "m2" || len(got.ModelProfiles) != 1 || got.ModelProfiles[0].ContextTokens != 1000 {
+	if got.Model != "m2" || len(got.ModelProfiles) != 1 || got.ModelProfiles[0].ContextTokens != 1000 || !got.ModelProfiles[0].Vision {
 		t.Fatalf("创建回包不对: %+v", got)
 	}
 	// 无档案拒绝。
@@ -63,7 +63,7 @@ func TestCtlCreate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.Model != "m2" || len(b.ModelProfiles) != 1 || b.ModelProfiles[0].ContextTokens != 1000 {
+	if b.Model != "m2" || len(b.ModelProfiles) != 1 || b.ModelProfiles[0].ContextTokens != 1000 || !b.ModelProfiles[0].Vision {
 		t.Fatalf("落盘往返不对: %+v", b)
 	}
 }
@@ -298,6 +298,82 @@ func TestCtlFetchModels(t *testing.T) {
 	}
 	if res.Source != "configured" || res.Error == "" || len(res.Models) != 2 {
 		t.Fatalf("失败应回 configured: %+v", res)
+	}
+}
+
+// TestCtlFetchModelsVisionFromModalities 锁 bug：/v1/models 的 modalities.input 含
+// image（大小写/空白归一）时，发现详情必须带 vision=true；video/纯文本/无模态一律不标 vision。
+func TestCtlFetchModelsVisionFromModalities(t *testing.T) {
+	body := `{"data":[
+		{"id":"vision","modalities":{"input":["text"," IMAGE "]}},
+		{"id":"video-only","modalities":{"input":["text","video"]}},
+		{"id":"text-only","modalities":{"input":["text"]}},
+		{"id":"no-mods"}
+	]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	c := testCtl(t)
+	c.all[0].BaseURL = srv.URL
+	res, err := c.FetchProviderModels("a")
+	if err != nil {
+		t.Fatalf("拉模型失败: %v", err)
+	}
+	if res.Source != "upstream" || len(res.Details) != 4 {
+		t.Fatalf("上游详情不对: %+v", res)
+	}
+	raw, err := json.Marshal(res.Details)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []bool{true, false, false, false} {
+		if have := got[i]["vision"] == true; have != want {
+			t.Errorf("模型 %s vision=%v，期望 %v（details=%s）", res.Details[i].Model, have, want, raw)
+		}
+	}
+}
+
+// TestCtlVisionRoundTrip 守 config.toml -> provider -> DTO -> 更新 -> config.toml 往返：
+// vision=true 不因列表/写回丢失。
+func TestCtlVisionRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	cfg := providers.Config{
+		Providers: []providers.CustomProvider{{
+			ID: "a", Kind: providers.KindChat, BaseURL: "http://x", APIKey: "k",
+			Model: "m1", ModelProfiles: []providers.ModelProfile{{ID: "m1", Vision: true}, {ID: "m2"}},
+		}},
+		DefaultProvider: "a", DefaultModel: "m1",
+	}
+	if err := providers.SaveConfigFile(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := providers.LoadConfigFileFull(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(Options{Providers: loaded.Providers, Current: "a", Model: "m1", CfgPath: cfgPath})
+	list := c.ListProviders()
+	if len(list) != 1 || len(list[0].ModelProfiles) != 2 || !list[0].ModelProfiles[0].Vision || list[0].ModelProfiles[1].Vision {
+		t.Fatalf("DTO 视觉能力不对: %+v", list)
+	}
+	if _, err := c.UpdateProvider("a", transport.ProviderWrite{ModelProfiles: &list[0].ModelProfiles}); err != nil {
+		t.Fatalf("更新失败: %v", err)
+	}
+	after, err := providers.LoadConfigFileFull(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Providers) != 1 || len(after.Providers[0].ModelProfiles) != 2 ||
+		!after.Providers[0].ModelProfiles[0].Vision || after.Providers[0].ModelProfiles[1].Vision {
+		t.Fatalf("落盘往返丢失 vision: %+v", after.Providers)
 	}
 }
 

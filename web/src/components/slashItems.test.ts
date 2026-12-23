@@ -44,9 +44,10 @@ describe("resolveSlashItems 顶层", () => {
 describe("resolveSlashItems compact 二级", () => {
   test('"/compact " 空参进二级，label/insert 为子命令口径', () => {
     const items = resolveSlashItems(CMDS, "compact ");
-    expect(items.map((i) => i.name)).toEqual(["snapshot", "soft"]);
+    expect(items.map((i) => i.name)).toEqual(["snapshot", "local", "soft"]);
     expect(items[0]).toMatchObject({ mode: "compact", arg: "", label: "/compact snapshot", insert: "snapshot" });
-    expect(items[1]).toMatchObject({ label: "/compact soft", insert: "soft" });
+    expect(items[1]).toMatchObject({ label: "/compact local", insert: "local" });
+    expect(items[2]).toMatchObject({ label: "/compact soft", insert: "soft" });
   });
 
   test('"/compact so" 过滤到 soft，arg 记录参数段', () => {

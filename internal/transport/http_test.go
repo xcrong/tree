@@ -557,7 +557,7 @@ func (f *fakeStore) ListCommands(threadID string) ([]prompt.Command, error) {
 // CompactManual 是 fakeStore 满足 ThreadStore 的空桩：不跑压缩，只回规范化 mode 与零计数。
 func (f *fakeStore) CompactManual(_, mode string) (string, int, int, error) {
 	if mode == "" {
-		mode = "snapshot"
+		mode = "local"
 	}
 	return mode, 0, 0, nil
 }

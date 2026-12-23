@@ -5,23 +5,23 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/xcrong/tree/internal/domain"
-	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/providers"
 )
 
-// CompactManual 手动压缩入口：mode 空/snapshot 走无 LLM 的快照硬切，soft 走 compactNow 摘要替换。
-// 两种模式共用 auto-compact 的切分点与 keep 预算（按Thread绑定模型的 context 上限算），
-// 保证手动与自动触发后的尾部水位一致。调用方持有Thread 锁期间不得并发跑 runLoop。
+// CompactManual 手动压缩入口：默认（空/snapshot/local）走无 LLM 的本地版本化归档，
+// 只有显式 soft 调用 LLM 摘要（同样写版本化归档以便后续继承）。
+// 切分点与 keep 预算共享 auto-compact 口径（按 Thread 绑定模型的 context 上限算），
+// 保证手动与自动触发后的尾部水位一致。调用方持有 Thread 锁期间不得并发跑 runLoop。
 func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) {
 	mode = strings.ToLower(strings.TrimSpace(mode))
-	if mode == "" {
-		mode = "snapshot"
-	}
-	if mode != "snapshot" && mode != "soft" {
-		return "", 0, 0, fmt.Errorf("compact mode 非法 %q，只允许 snapshot|soft", mode)
+	switch mode {
+	case "", "snapshot", "local":
+		mode = "local"
+	case "soft":
+	default:
+		return "", 0, 0, fmt.Errorf("compact mode 非法 %q，只允许 local|snapshot|soft", mode)
 	}
 	l := e.threadLock(threadID)
 	if !l.TryLock() {
@@ -94,30 +94,17 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 		return mode, len(snap) - win, after, nil
 	}
 
-	// 快照先落盘再改内存/主消息流：落盘失败时Thread保持原样，不产生“截了却没归档”。
-	snapshotPath := "（未启用Thread落盘，本次未生成快照文件）"
-	if e.storeDir != "" {
-		p, err := domain.SaveSnapshot(e.storeDir, threadID, snap)
-		if err != nil {
-			return mode, len(snap), 0, fmt.Errorf("历史快照落盘失败: %w", err)
-		}
-		snapshotPath = p
+	// 默认本地归档：先持久化版本化归档，再追加压缩块（归档落盘失败即中止，不留悬空元数据）。
+	if err := e.compactLocalNow(context.Background(), threadID, prov, model, keepBudget); err != nil {
+		return mode, len(snap) - win, 0, err
 	}
-	snapshotBlock := stampMsg(domain.Message{
-		Role: "user",
-		Blocks: []domain.Block{{Kind: "compact", Text: "",
-			Compact: &domain.CompactInfo{Mode: "snapshot", At: time.Now().UTC().Format(time.RFC3339), SnapshotPath: snapshotPath}}},
-	})
-
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	before, after, err := e.applyCompactLocked(threadID, snap, win+split, snapshotBlock)
-	if err != nil {
-		return mode, before, after, err
+	after := 0
+	if t, ok := e.threads[threadID]; ok {
+		after = len(t.Messages) - windowStart(t.Messages)
+	} else if s, ok := e.subThreads[threadID]; ok {
+		after = len(s.Messages) - windowStart(s.Messages)
 	}
-	slog.Info("手动 compact 已快照硬切", "thread", threadID, "mode", mode, "before", before, "keptFrom", win+split, "after", after)
-	// 压缩是持久变更：bump 版本 → 落盘 meta（rev 随盘）→ 再发事件。
-	baseRev, rev := e.bumpRevSaveLocked(threadID)
-	e.bus.Publish(events.Event{Type: events.EventThreadCompacted, ThreadID: threadID, Payload: after, Rev: rev, BaseRev: baseRev})
-	return mode, before, after, nil
+	e.mu.Unlock()
+	return mode, len(snap) - win, after, nil
 }

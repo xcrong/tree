@@ -201,11 +201,13 @@ func (s *stubCompactRecorder) Stream(_ context.Context, req providers.ChatReq, s
 	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: "DONE"}}}, nil
 }
 
-// T2 turn 首轮播种：持久化 LastInputTokens 已超阈时，首条主请求之前就应先压缩（总结请求在主请求之前）。
+// T2 turn 首轮播种：持久化 LastInputTokens 已超阈时，首条主请求之前就应先本地归档（不调用 LLM）。
 func TestT2FirstTurnSeededLastInputCompactsBeforeFirstRequest(t *testing.T) {
 	rec := &stubCompactRecorder{}
 	e := New(rec, events.NewEventBus(), tools.NewRegistry())
-	th := e.CreateThread(context.Background(), "T2播种", []domain.Workspace{{Path: t.TempDir()}})
+	storeDir := t.TempDir()
+	e.SetStoreDir(storeDir)
+	th := e.CreateThread(context.Background(), "T2播种", []domain.Workspace{{Path: storeDir}})
 	e.mu.Lock()
 	thr := e.threads[th.ID]
 	thr.Messages = giantSingleTurnMsgs(40, 8000)
@@ -220,30 +222,45 @@ func TestT2FirstTurnSeededLastInputCompactsBeforeFirstRequest(t *testing.T) {
 	rec.mu.Lock()
 	reqs := append([]providers.ChatReq(nil), rec.reqs...)
 	rec.mu.Unlock()
-	if len(reqs) == 0 || reqs[0].MaxTokens != compactSummaryBudget {
-		t.Fatalf("首个 provider 请求应为压缩总结请求（MaxTokens=%d），实际 %+v", compactSummaryBudget, reqs)
-	}
-	// 第一条主请求 = 第一个非总结请求：其 messages 里必须已出现 compact 头块。
-	firstMain := -1
-	for i, r := range reqs {
-		if r.MaxTokens != compactSummaryBudget {
-			firstMain = i
-			break
-		}
-	}
-	if firstMain < 0 {
+	// 默认本地归档绝不额外调用 LLM：所有 provider 请求都是主请求（MaxTokens != compactSummaryBudget）。
+	if len(reqs) == 0 {
 		t.Fatal("未记录到主请求")
 	}
-	hasCompact := false
-	for _, m := range reqs[firstMain].Messages {
+	for i, r := range reqs {
+		if r.MaxTokens == compactSummaryBudget {
+			t.Fatalf("自动压缩不应调用 LLM 摘要（请求下标 %d）", i)
+		}
+	}
+	hasArchiveView := false
+	for _, m := range reqs[0].Messages {
 		for _, b := range m.Blocks {
-			if b.Kind == "compact" {
-				hasCompact = true
+			if b.Kind == "text" && strings.Contains(b.Text, "[Local history archive v1:") {
+				hasArchiveView = true
 			}
 		}
 	}
-	if !hasCompact {
-		t.Fatalf("第一条主请求（下标 %d）未含 compact 头块，压缩未发生在首请求之前", firstMain)
+	if !hasArchiveView {
+		t.Fatal("第一条主请求未含本地归档展开视图")
+	}
+	e.mu.Lock()
+	msgs := append([]domain.Message(nil), e.threads[th.ID].Messages...)
+	e.mu.Unlock()
+	var ci *domain.CompactInfo
+	for i := len(msgs) - 1; i >= 0; i-- {
+		for _, b := range msgs[i].Blocks {
+			if b.Kind == "compact" {
+				ci = b.Compact
+			}
+		}
+		if ci != nil {
+			break
+		}
+	}
+	if ci == nil || ci.Mode != "local" || ci.Version != domain.CompactArchiveVersion || ci.ArchivePath == "" {
+		t.Fatalf("自动压缩应写 local 版本化归档元数据，实际 %+v", ci)
+	}
+	if _, err := domain.LoadCompactArchive(storeDir, th.ID, ci.ArchivePath); err != nil {
+		t.Fatalf("自动压缩归档应可读: %v", err)
 	}
 }
 

@@ -148,14 +148,27 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		e.repairDanglingToolResults(threadID, syntheticUserInterruptToolResultText)
 		// 上一迭代的工具批次已收口：补落批次内延后的 steer，buildReq 才能带上。
 		e.flushPendingSteer(threadID)
-		req := e.buildReq(threadID)
+		req, reqErr := e.buildReqErr(threadID)
+		if reqErr != nil {
+			baseRev, rev := e.setStatus(threadID, domain.StatusFailed)
+			slog.Error("runLoop 请求构造失败", "thread", threadID, "task", taskID, "iter", iter+1, "err", logging.ErrText(reqErr, 500))
+			e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: reqErr.Error(), Rev: rev, BaseRev: baseRev})
+			e.wakeParent(threadID, false, reqErr.Error())
+			return
+		}
 		if req == nil {
 			slog.Error("runLoop Thread消失", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart))
 			return
 		}
-		// turn 内自触发：只认上一轮 usage 真值（首轮由持久化 LastInputTokens 播种，无真值靠溢出 force 兜底）。压缩全程同步阻塞本迭代，
-		// 期间不再并发跑 provider/tool；压完重建请求后才继续本轮任务迭代（续跑）。
-		if compactedReq, ok := e.ensureCompacted(ctx, threadID, taskID, prov, req.Model, req, lastInput, false); ok {
+		// turn 内自触发：只认上一轮 usage 真值（首轮由持久化 LastInputTokens 播种，无真值靠溢出 force 兜底）。
+		// 默认走本地归档（不调 LLM），压缩全程同步阻塞本迭代；压完重建请求后才继续本轮任务迭代（续跑）。
+		if compactedReq, ok, cerr := e.ensureCompacted(ctx, threadID, taskID, prov, req.Model, req, lastInput, false); cerr != nil {
+			baseRev, rev := e.setStatus(threadID, domain.StatusFailed)
+			slog.Error("runLoop 压缩产物缺失", "thread", threadID, "task", taskID, "err", logging.ErrText(cerr, 500))
+			e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: cerr.Error(), Rev: rev, BaseRev: baseRev})
+			e.wakeParent(threadID, false, cerr.Error())
+			return
+		} else if ok {
 			req = compactedReq
 			lastInput = 0
 			// 压缩用 WithoutCancel 不中断：若期间被 cancel，压缩完成后直接收尾，
@@ -212,17 +225,26 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			}
 		}
 		if err != nil {
-			// 穿透兜底：provider 报 context 超限时强制压一次再续跑（最多 2 次，防单条巨消息死循环）。
+			// 穿透兜底：provider 报 context 超限时强制本地归档再续跑（最多 2 次且每次必须有进展，
+			// 无进展即直接失败，禁止无限重试；自动路径绝不调用 soft）。
 			if isContextOverflow(err) && overflowCompacts < 2 {
 				overflowCompacts++
 				slog.Warn("runLoop context 穿透强制压缩", "thread", threadID, "task", taskID, "iter", iter+1, "err", logging.ErrText(err, 300))
-				// 溢出路径与阈值路径共用 ensureCompacted(force)：keep 预算由 compactKeepBudget(threshold) 统一派生
-				//（原固定 10000 改为 ≥20000，见汇报）。
-				if _, ok := e.ensureCompacted(ctx, threadID, taskID, prov, req.Model, req, lastInput, true); ok {
+				// 溢出路径与阈值路径共用 ensureCompacted(force)：keep 预算由 compactKeepBudget(threshold) 统一派生。
+				compactedReq, ok, cerr := e.ensureCompacted(ctx, threadID, taskID, prov, req.Model, req, lastInput, true)
+				if cerr != nil {
+					baseRev, rev := e.setStatus(threadID, domain.StatusFailed)
+					slog.Error("runLoop 强制压缩产物缺失", "thread", threadID, "task", taskID, "err", logging.ErrText(cerr, 500))
+					e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: cerr.Error(), Rev: rev, BaseRev: baseRev})
+					e.wakeParent(threadID, false, cerr.Error())
+					return
+				}
+				if ok {
+					req = compactedReq
 					lastInput = 0
 					continue
 				}
-				slog.Warn("runLoop 强制压缩失败", "thread", threadID, "task", taskID)
+				slog.Warn("runLoop 强制压缩无进展", "thread", threadID, "task", taskID)
 			}
 			baseRev, rev := e.setStatus(threadID, domain.StatusFailed)
 			slog.Error("runLoop Thread失败", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens, "err", logging.ErrText(err, 500))
@@ -397,11 +419,19 @@ func (e *Engine) finishCancel(threadID string) {
 	e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Payload: string(domain.StatusCancelled), Rev: rev, BaseRev: baseRev})
 }
 
-// buildReq 把Thread历史转统一请求。
-// 首条消息为注入的系统提示（底座 preamble(Thread/SubThread 有别)/dispatch(仅父 Thread worker)/rules + 本 turn 实发工具 + 各 Workspace 根的 AGENTS.md 包成 branch_context + .agents/skills 清单 + commands 清单 + cwd，见 internal/prompt）：
-// 无 Workspace 说明时底座照带，模型不裸奔；
-// 三协议转换层均支持 system role（anthropic 单独抽 system 字段）。
+// buildReq 把Thread历史转统一请求；丢失归档产物时 warn 并返回 nil（兼容只读/测试调用）。
 func (e *Engine) buildReq(threadID string) *providers.ChatReq {
+	req, err := e.buildReqErr(threadID)
+	if err != nil {
+		slog.Warn("buildReq 失败", "thread", threadID, "err", logging.ErrText(err, 300))
+		return nil
+	}
+	return req
+}
+
+// buildReqErr 把Thread历史转统一请求；带版本化归档的压缩块在此按视觉能力展开，
+// 展示流不改、近期尾部原样保留；归档产物缺失/损坏/版本不符显式回 error。
+func (e *Engine) buildReqErr(threadID string) (*providers.ChatReq, error) {
 	// 先锁内快照Thread（含绑定），锁外解析模型并转换（避免 resolver/文件读在 e.mu 内阻塞）。
 	e.mu.Lock()
 	var kind domain.ThreadKind
@@ -439,7 +469,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	}
 	e.mu.Unlock()
 	if !exists {
-		return nil
+		return nil, nil
 	}
 	// 展示历史不进模型：窗口取上一个压缩块记下的保留起点到流尾，
 	// 窗口内的压缩块在拼请求时提到最前（摘要先于它所总结的历史）；展示流顺序不动。
@@ -447,16 +477,43 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	// SubThread模型与 runLoop 的 prov 同源（工种默认/父兜底），不取快照 ProviderID/Model，
 	// 否则工种默认被改后会出现新 provider 配旧模型名；resolveSubBinding 回落父Thread需 e.mu，
 	// 只能在上面释放锁后调用，与 compact/context_usage 同范式。
+	var prov providers.Provider
 	var reqModel string
 	if isThread {
 		view := domain.Thread{ID: threadID, Kind: kind, ProviderID: providerID, Model: model, ThinkingEffort: thinkingEffort}
-		_, reqModel = e.resolveBinding(view)
+		prov, reqModel = e.resolveBinding(view)
 	} else {
-		_, reqModel = e.resolveSubBinding(domain.SubThread{ID: threadID, Kind: kind, ParentThreadID: parentThreadID})
+		prov, reqModel = e.resolveSubBinding(domain.SubThread{ID: threadID, Kind: kind, ParentThreadID: parentThreadID})
 	}
+	// 视觉能力只认档案显式 vision = true；未知/文本模型一律走有界文本视图。
+	vision := providers.SupportsVision(prov, reqModel)
+	// 连续压缩时窗口内可能有多个归档头块；最新归档的 Source 已累计此前全部归档，
+	// 只展开时间序最后一个，避免前次归档重复出现并耗尽单次请求预算。
+	lastArchiveHead := -1
+	for i, m := range msgs {
+		if isCompactOnly(m) && m.Blocks[0].Compact != nil && m.Blocks[0].Compact.ArchivePath != "" {
+			lastArchiveHead = i
+		}
+	}
+	archiveBudget := newArchiveReqBudget()
 	var out []providers.Message
-	for _, m := range msgs {
+	for i, m := range msgs {
 		pm := providers.Message{Role: m.Role}
+		// 有版本化归档的压缩块：在请求构造时展开为文本视图（或显式 vision 模型的图像帧），
+		// 不修改展示流，之后的新消息仍原样接在尾部。
+		if isCompactOnly(m) && m.Blocks[0].Compact != nil && m.Blocks[0].Compact.ArchivePath != "" {
+			if i != lastArchiveHead {
+				// 最新累计归档已经包含更早归档；旧 marker 不能再以提示文本重复进入请求。
+				continue
+			}
+			expanded, err := e.expandArchiveBlocks(threadID, m.Blocks[0], vision, archiveBudget)
+			if err != nil {
+				return nil, err
+			}
+			pm.Blocks = expanded
+			out = append(out, pm)
+			continue
+		}
 		for _, blk := range m.Blocks {
 			if blk.Kind == "image" {
 				// image 块只存引用（Name=attID）：此处预读拼成 provider 可消费的 data URL，
@@ -562,7 +619,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 			Blocks: []providers.Block{{Kind: "text", Text: sys}},
 		}}, out...)
 	}
-	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: providers.NormalizeEffort(thinkingEffort), ThreadID: threadID}
+	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: providers.NormalizeEffort(thinkingEffort), ThreadID: threadID}, nil
 }
 
 // providerBlocksToThread 把 provider 消息块拷成落盘块（appendAssistant 共用口径）。

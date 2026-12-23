@@ -42,6 +42,13 @@ func CompactPromptText(b Block) string {
 			path = "(snapshot)"
 		}
 		return fmt.Sprintf("[History snapshot] First %d messages saved to snapshot: %s; current context keeps only tail messages, you may continue.", b.Compact.Before, path)
+	case "local":
+		// local 块的正文在 buildReq 里按视觉能力展开为归档视图；独立取文本时只给定位说明，
+		// 不把规范源整份塞进这里（避免重复与绕过预算）。
+		if strings.TrimSpace(b.Text) != "" {
+			return "[Local history archive] " + b.Text
+		}
+		return "[Local history archive]"
 	default:
 		prefix := "[History summary]"
 		if b.Compact.Before > 0 || b.Compact.After > 0 {

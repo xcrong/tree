@@ -7,6 +7,7 @@ import {
   KIND_LABELS,
   PROVIDER_KINDS,
   detailMeta,
+  detailVision,
   kindFromEndpoints,
   parseThinkingText,
   type FormState,
@@ -101,10 +102,11 @@ export default function ProviderForm({
     const d = discoverDetails.find((x) => x.model === model);
     if (!d) return;
     patchProfile(idx, {
-      // 「采用发现值」与添加路径/detailToDTO 同口径回填端点 kind，避免供应商默认空时提交被拦。
+      // 「采用发现值」与添加路径/detailToDTO 同口径回填端点 kind 与视觉能力，避免供应商默认空时提交被拦。
       kind: kindFromEndpoints(d.nativeEndpoints, form.kind),
       maxOutputTokens: d.maxOutputTokens ? String(d.maxOutputTokens) : "",
       thinkingOptions: (d.reasoningLevels ?? []).join(", "),
+      vision: detailVision(d),
     });
   };
 
@@ -282,6 +284,9 @@ export default function ProviderForm({
             <div className="set-form">
               {form.profiles.map((pf, idx) => {
                 const detail = discoverDetails.find((d) => d.model === pf.id.trim());
+                const visionStatus = (detail ? detailVision(detail) : pf.vision)
+                  ? "检测到图像输入"
+                  : "未检测到";
                 const selected = parseThinkingText(pf.thinkingOptions);
                 // 上游已给档位时只列发现档位（+已选保留），避免选到网关不支持的档位；
                 // 支持思考但无档位（如网关 reasoning=true、levels=[]）只给 on/off 二进制；
@@ -475,6 +480,9 @@ export default function ProviderForm({
                           </select>
                         </label>
                       </div>
+                      <div className="set-row">
+                        <span className="set-note">视觉输入（自动检测）：{visionStatus}</span>
+                      </div>
                       {detail && (
                         <div className="set-row">
                           <span className="set-note">上游发现：{detailHint(detail) || "—"}</span>
@@ -537,6 +545,7 @@ export default function ProviderForm({
                             contextTokens: d.contextTokens ? String(d.contextTokens) : "",
                             maxOutputTokens: d.maxOutputTokens ? String(d.maxOutputTokens) : "",
                             thinkingOptions: (d.reasoningLevels ?? []).join(", "),
+                            vision: detailVision(d),
                           })
                         }
                       >

@@ -195,24 +195,30 @@ export function RunGroupView({ seq }: { seq: GroupSeqItem[] }) {
 }
 
 // 压缩落档案：插在压缩切分点的特殊块。header 常显（模式+条数+时间），
-// 摘要正文默认收起、点开展示 markdown；snapshot 无摘要，只展示归档路径。
+// 摘要/本地归档说明默认收起、点开展示；snapshot 无摘要，只展示归档路径。
 export function CompactHistoryCard({
   mode,
   before,
   after,
   at,
   snapshotPath,
+  archivePath,
+  frames,
+  omittedChars,
   text,
 }: {
-  mode: "auto" | "soft" | "snapshot";
+  mode: "local" | "auto" | "soft" | "snapshot";
   before?: number;
   after?: number;
   at?: string;
   snapshotPath?: string;
+  archivePath?: string;
+  frames?: number;
+  omittedChars?: number;
   text: string;
 }) {
   const [open, setOpen] = useState(false);
-  const modeLabel = mode === "snapshot" ? "手动快照" : mode === "soft" ? "手动摘要" : "自动";
+  const modeLabel = mode === "snapshot" ? "手动快照" : mode === "soft" ? "手动摘要" : mode === "local" ? "本地归档" : "自动";
   const count = before !== undefined && after !== undefined ? ` · ${before}→${after} 条` : "";
   const time = formatTimeLong(at);
   const hasSummary = text.trim() !== "";
@@ -222,7 +228,7 @@ export function CompactHistoryCard({
         className="compact-history-head"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        title={snapshotPath ?? (hasSummary ? text.slice(0, 200) : "上下文压缩")}
+        title={snapshotPath ?? archivePath ?? (hasSummary ? text.slice(0, 200) : "上下文压缩")}
       >
         <span className="compact-history-dot" />
         <span className="compact-history-summary">
@@ -249,6 +255,17 @@ export function CompactHistoryCard({
               ) : (
                 "。"
               )}
+            </div>
+          ) : mode === "local" || archivePath ? (
+            <div className="compact-history-snapshot">
+              {hasSummary ? <>{text}。</> : "历史已本地归档（无 LLM），近期尾部原样保留。"}
+              {frames !== undefined ? ` 本地图像帧 ${frames} 个。` : ""}
+              {omittedChars !== undefined && omittedChars > 0 ? ` 显式省略 ${omittedChars} 字符。` : ""}
+              {archivePath ? (
+                <>
+                  {" "}归档：<span className="compact-history-path">{archivePath}</span>
+                </>
+              ) : null}
             </div>
           ) : hasSummary ? (
             <div className="md-body">

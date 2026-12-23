@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -399,6 +400,15 @@ func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, kept
 	if len(head.Blocks) == 0 || head.Blocks[0].Kind != "compact" || head.Blocks[0].Compact == nil {
 		return len(snap), 0, fmt.Errorf("压缩块缺少 Compact 元数据")
 	}
+	// local/新 soft 必须指向已落盘的有效版本化归档，绝不落“指向丢失产物”的头块。
+	if ci := head.Blocks[0].Compact; ci.ArchivePath != "" || ci.Mode == "local" {
+		if ci.ArchivePath == "" || ci.Version != domain.CompactArchiveVersion {
+			return len(snap), 0, fmt.Errorf("%w: 压缩块归档元数据缺失或版本不符", errArchiveArtifact)
+		}
+		if _, err := e.loadArchiveLocked(threadID, ci.ArchivePath); err != nil {
+			return len(snap), 0, err
+		}
+	}
 	// 保留尾部必须起于工具批次边界（legalCut，与 findCompactSplit 同一谓词）：模型窗口从它起，
 	// 首条不得为 tool/compact 头块、配对不得跨侧、锚点可见。切分算法已保证，这里做最后一道硬校验，坏了宁可报错也不落盘。
 	if keptFrom <= 0 || keptFrom >= len(snap) || !legalCut(snap, keptFrom) {
@@ -453,14 +463,14 @@ func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, kept
 	return before, after, nil
 }
 
-// compactNow 执行一次压缩：快照→总结→流尾追加压缩块→追加落盘（只追加，不重写整份 thread.jsonl）。
+// compactNow 执行显式 /compact soft 的 LLM 摘要压缩（自动阈值/溢出默认走 compactLocalNow，不调用 LLM）。
+// 总结输入先继承已有有效归档的 canonical source（重复压缩/soft 不丢之前上下文），
+// 摘要完成后同样写版本化归档（Mode=soft）再追加压缩块：后续本地压缩可继续继承此源。
 // 切分点只决定保留尾部（模型窗口起点），总结输入与保留尾部都只看模型窗口（windowStart 之后）；
 // 窗口外的旧消息留作展示历史不动，压缩块追加在流尾（压缩发生的那一刻）。
-// mode 为 auto（自动触发/溢出兜底）或 soft（手动摘要），写入压缩块元数据。
 // 调用方须持有 threadLock（runLoop 全程持有），e.mu 只短持快照/落盘，LLM 总结在锁外。
 // steer 在总结窗口追加的消息按 append-only 合并，不丢；wakeParent 的 done 只入 WakeQueue 不进消息流，无须合并。
-// taskID 只用于压缩进度事件的归属；压缩期间主 loop 全程阻塞在此（不再推进 provider/tool），
-// 摘要增量以 compact_progress 直发前端做可视化，结束时以 compact_progress_done 清除。
+// taskID 只用于压缩进度事件的归属；摘要增量以 compact_progress 直发前端做可视化，结束时以 compact_progress_done 清除。
 func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov providers.Provider, model string, keepBudget int, mode string) error {
 	ctx = logging.WithThread(ctx, threadID, taskID)
 	if mode != "soft" {
@@ -480,7 +490,13 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	if split <= 0 {
 		return fmt.Errorf("消息过少或尾部过大，无需压缩")
 	}
-	transcript := renderCompactTranscript(snap[win : win+split])
+	e.mu.Lock()
+	source, truncated, err := e.buildArchiveSourceLocked(threadID, snap, win, win+split)
+	e.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	transcript := boundArchiveTranscript(source, compactTranscriptBudget)
 	if strings.TrimSpace(transcript) == "" {
 		return fmt.Errorf("待压缩内容为空")
 	}
@@ -522,15 +538,27 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	if summary == "" {
 		return fmt.Errorf("压缩总结为空")
 	}
+	fullSource, dropped := domain.AppendArchiveSource(source, "[LLM compact summary]\n"+summary, domain.CompactMaxSourceRunes)
+	truncated += dropped
+	archive := domain.BuildCompactArchive(fullSource, truncated, mode)
+	e.mu.Lock()
+	name, err := e.saveArchiveLocked(threadID, archive)
+	e.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("soft 归档落盘失败: %w", err)
+	}
 	compactMsg := stampMsg(domain.Message{
 		Role: "user",
 		Blocks: []domain.Block{{Kind: "compact", Text: summary,
-			Compact: &domain.CompactInfo{Mode: mode, At: time.Now().UTC().Format(time.RFC3339)}}},
+			Compact: &domain.CompactInfo{Mode: mode, At: time.Now().UTC().Format(time.RFC3339),
+				ArchivePath: name, Version: domain.CompactArchiveVersion,
+				Frames: len(archive.Frames), OmittedChars: archive.TruncatedChars + archive.OmittedMiddleChars}}},
 	})
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	before, after, err := e.applyCompactLocked(threadID, snap, win+split, compactMsg)
 	if err != nil {
+		e.removeArchiveLocked(threadID, name)
 		return err
 	}
 	slog.Info("compact 已压缩", "thread", threadID, "mode", mode, "before", before, "keptFrom", win+split, "after", after)
@@ -545,22 +573,30 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	return nil
 }
 
-// ensureCompacted turn 内自触发：只认上一轮 usage 真值（无真值不压，靠溢出 force 兜底；首轮真值由持久化 LastInputTokens 播种），压完重建请求。
+// ensureCompacted turn 内自触发：只认上一轮 usage 真值（无真值不压，靠溢出 force 兜底；首轮真值由持久化 LastInputTokens 播种），
+// 压完重建请求。默认一律走本地归档（compactLocalNow），自动失败绝不调用 soft；
 // force=true 跳过阈值门槛（provider 已报 context 溢出时用），与阈值路径共用同一 keep 预算来源。
-// 返回新请求（未压则回原 req）与是否压缩。压缩全程同步阻塞本迭代（暂停任务推进），
-// 压完才重建请求交回 loop 续跑；失败只 warn 并返回原请求。
-func (e *Engine) ensureCompacted(ctx context.Context, threadID, taskID string, prov providers.Provider, model string, req *providers.ChatReq, lastInput int, force bool) (*providers.ChatReq, bool) {
+// 返回 (新请求, 是否压缩, 错误)：普通无进展只 warn 返回原请求；归档产物缺失/损坏或重建失败
+// 必须回 error 让 turn 显式失败，不静默带着缺失上下文继续。
+func (e *Engine) ensureCompacted(ctx context.Context, threadID, taskID string, prov providers.Provider, model string, req *providers.ChatReq, lastInput int, force bool) (*providers.ChatReq, bool, error) {
 	threshold := compactThreshold(e.contextTokensFor(prov, model))
 	if !force && lastInput < threshold {
-		return req, false
+		return req, false, nil
 	}
-	slog.Info("auto-compact 触发", "thread", threadID, "threshold", threshold, "lastInput", lastInput)
-	if err := e.compactNow(ctx, threadID, taskID, prov, model, compactKeepBudget(threshold), "auto"); err != nil {
+	slog.Info("auto-compact 触发", "thread", threadID, "threshold", threshold, "lastInput", lastInput, "force", force)
+	if err := e.compactLocalNow(ctx, threadID, prov, model, compactKeepBudget(threshold)); err != nil {
 		slog.Warn("auto-compact 跳过", "thread", threadID, "err", logging.ErrText(err, 200))
-		return req, false
+		if errors.Is(err, errArchiveArtifact) {
+			return nil, false, err
+		}
+		return req, false, nil
 	}
-	if rebuilt := e.buildReq(threadID); rebuilt != nil {
-		return rebuilt, true
+	rebuilt, err := e.buildReqErr(threadID)
+	if err != nil {
+		return nil, false, err
 	}
-	return req, true
+	if rebuilt != nil {
+		return rebuilt, true, nil
+	}
+	return req, true, nil
 }
