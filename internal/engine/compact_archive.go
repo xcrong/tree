@@ -8,12 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
-	"unicode/utf8"
 
-	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
-	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/textutil"
@@ -109,28 +105,28 @@ func serializeArchiveMessage(m domain.Message, capRunes int) string {
 			// 有归档的压缩块由调用方先继承其 Source；此处只兜底旧摘要/快照。
 			if b.Compact != nil && b.Compact.ArchivePath == "" {
 				sb.WriteString("[Prior compaction] ")
-				sb.WriteString(truncArchiveRunes(providers.CompactPromptText(b), capRunes))
+				sb.WriteString(textutil.TruncRunesWithSuffix(providers.CompactPromptText(b), capRunes, compactTruncSuffix))
 				sb.WriteByte('\n')
 			}
 		case "toolcall":
 			sb.WriteString("¶call:")
 			sb.WriteString(b.Name)
 			sb.WriteByte('(')
-			sb.WriteString(truncArchiveRunes(b.Args, capRunes/2))
+			sb.WriteString(textutil.TruncRunesWithSuffix(b.Args, capRunes/2, compactTruncSuffix))
 			sb.WriteString(")\n")
 		case "toolresult":
 			sb.WriteString("<out>")
 			if b.IsErr {
 				sb.WriteString("[error] ")
 			}
-			sb.WriteString(truncArchiveRunes(b.Text, capRunes))
+			sb.WriteString(textutil.TruncRunesWithSuffix(b.Text, capRunes, compactTruncSuffix))
 			sb.WriteString("</out>\n")
 		case "reasoning", "reasoning_encrypted":
 			// 不回传原文思考。
 		case "image":
 			sb.WriteString("[Image attachment omitted]\n")
 		default:
-			t := truncArchiveRunes(b.Text, capRunes)
+			t := textutil.TruncRunesWithSuffix(b.Text, capRunes, compactTruncSuffix)
 			if strings.TrimSpace(t) == "" {
 				continue
 			}
@@ -146,13 +142,6 @@ func serializeArchiveMessage(m domain.Message, capRunes int) string {
 		}
 	}
 	return sb.String()
-}
-
-func truncArchiveRunes(s string, capRunes int) string {
-	if capRunes <= 0 || utf8.RuneCountInString(s) <= capRunes {
-		return s
-	}
-	return textutil.HeadRunes(s, capRunes) + "\n[...truncated...]"
 }
 
 // buildArchiveSourceLocked 按时间序构造本轮规范源：从窗口内最后一个版本化归档继承累计
@@ -266,7 +255,7 @@ func (e *Engine) expandArchiveBlocks(threadID string, b domain.Block, vision boo
 // boundArchiveTranscript 把规范源按 token 预算封顶（保首条目标 + 最新段 + 明确省略标记），
 // 供 /compact soft 的 LLM 摘要输入使用。
 func boundArchiveTranscript(source string, budgetTokens int) string {
-	if estimateTextTokens(source) <= budgetTokens {
+	if textutil.EstimateTokens(source) <= budgetTokens {
 		return source
 	}
 	runes := []rune(source)
@@ -276,17 +265,8 @@ func boundArchiveTranscript(source string, budgetTokens int) string {
 	marker := fmt.Sprintf("[...omitted %d chars of earlier archived history...]\n", len(runes)-len([]rune(head))-len([]rune(tail)))
 	out := head + marker + tail
 	// 仍超预算时按 rune 二分硬截断，保总量闸。
-	if estimateTextTokens(out) > budgetTokens {
-		lo, hi := 0, utf8.RuneCountInString(out)
-		for lo < hi {
-			mid := (lo + hi + 1) / 2
-			if estimateTextTokens(textutil.HeadRunes(out, mid)) <= budgetTokens {
-				lo = mid
-			} else {
-				hi = mid - 1
-			}
-		}
-		out = textutil.HeadRunes(out, lo)
+	if textutil.EstimateTokens(out) > budgetTokens {
+		out = textutil.TruncHeadByTokens(out, budgetTokens)
 	}
 	return out
 }
@@ -298,63 +278,26 @@ func (e *Engine) compactLocalNow(ctx context.Context, threadID string, prov prov
 	_ = prov
 	_ = model
 	ctx = logging.WithThread(ctx, threadID, "")
-	e.mu.Lock()
-	snap, archived, exists := e.snapshotMsgsLocked(threadID)
-	storeDir := e.storeDir
-	e.mu.Unlock()
-	if !exists {
-		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
-	}
-	if archived {
-		return fmt.Errorf("Thread %s 已归档，跳过压缩%w", threadID, apicontract.ErrConflict)
-	}
-	win := windowStart(snap)
-	split := findCompactSplit(snap, win, keepBudget)
-	if split <= 0 {
-		return fmt.Errorf("消息过少或尾部过大，无需压缩")
-	}
-	e.mu.Lock()
-	source, truncated, err := e.buildArchiveSourceLocked(threadID, snap, win, win+split)
+	snap, keptFrom, source, truncated, err := e.compactPreflight(threadID, keepBudget)
 	if err != nil {
-		e.mu.Unlock()
 		return err
 	}
 	if strings.TrimSpace(source) == "" {
-		e.mu.Unlock()
 		return fmt.Errorf("待压缩内容为空")
 	}
 	archive := domain.BuildCompactArchive(source, truncated, "local")
+	e.mu.Lock()
 	name, err := e.saveArchiveLocked(threadID, archive)
 	e.mu.Unlock()
 	if err != nil {
 		return fmt.Errorf("本地归档落盘失败: %w", err)
 	}
-	compactMsg := stampMsg(domain.Message{
-		Role: "user",
-		Blocks: []domain.Block{{Kind: "compact",
-			Text: fmt.Sprintf("本地归档：%d 字符历史，%d 个图像帧，%d 字符显式省略", archive.TotalChars, len(archive.Frames), archive.TruncatedChars+archive.OmittedMiddleChars),
-			Compact: &domain.CompactInfo{
-				Mode:         "local",
-				At:           time.Now().UTC().Format(time.RFC3339),
-				ArchivePath:  name,
-				Version:      domain.CompactArchiveVersion,
-				Frames:       len(archive.Frames),
-				OmittedChars: archive.TruncatedChars + archive.OmittedMiddleChars,
-			}}},
-	})
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	before, after, err := e.applyCompactLocked(threadID, snap, win+split, compactMsg)
-	if err != nil {
-		// 流尾追加失败（归档/消失/落盘回滚）：清理刚落盘的孤儿归档，不留悬空产物。
-		e.removeArchiveLocked(threadID, name)
-		return err
+	text := fmt.Sprintf("本地归档：%d 字符历史，%d 个图像帧，%d 字符显式省略",
+		archive.TotalChars, len(archive.Frames), archive.TruncatedChars+archive.OmittedMiddleChars)
+	notice := func(before, after int) string {
+		return fmt.Sprintf("本地归档完成（%d→%d 条，无 LLM），近期尾部原样保留", before, after)
 	}
-	slog.Info("本地 compact 已归档", "thread", threadID, "mode", "local", "before", before, "keptFrom", win+split,
-		"after", after, "frames", len(archive.Frames), "storeDir", storeDir != "")
-	baseRev, rev := e.bumpRevSaveLocked(threadID)
-	e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID,
-		Payload: fmt.Sprintf("本地归档完成（%d→%d 条，无 LLM），近期尾部原样保留", before, after)})
-	e.bus.Publish(events.Event{Type: events.EventThreadCompacted, ThreadID: threadID, Payload: after, Rev: rev, BaseRev: baseRev})
-	return nil
+	return e.finishCompactLocked(threadID, snap, keptFrom, archive, name, "local", text, notice)
 }

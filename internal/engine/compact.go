@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
@@ -31,10 +30,12 @@ const (
 	compactRatio         = 0.8
 	compactDefaultCtx    = 200000
 	compactSummaryBudget = 4000
-	// compactTranscriptBudget 总结输入转录总量上限（token，口径同 estimateTextTokens）：
+	// compactTranscriptBudget 总结输入转录总量上限（token，口径同 textutil.EstimateTokens）：
 	// 逐块封顶之外再设总量闸，防多条消息累加顶穿总结请求的 2 分钟超时。
 	// 按 token 而非 rune 计数：中文 1 rune≈2 token，rune 口径在中文历史上会低估一倍。
 	compactTranscriptBudget = 60_000
+	// compactTruncSuffix 转录与归档序列化共同的块级截断标记。
+	compactTruncSuffix = "\n[...truncated...]"
 )
 
 // compactThreshold 算触发阈值（token 数）。
@@ -59,23 +60,6 @@ func compactKeepBudget(threshold int) int {
 	return 20000
 }
 
-// estimateTextTokens 保守估算：ascii 按 4 字 1 token，CJK/emoji 等非 ascii 按 1 字 2 token。
-// 中文场景宁可高估早压，也不高估晚压穿 context。
-func estimateTextTokens(s string) int {
-	if s == "" {
-		return 0
-	}
-	ascii, nonASCII := 0, 0
-	for _, r := range s {
-		if r < 128 {
-			ascii++
-		} else {
-			nonASCII++
-		}
-	}
-	return (ascii+3)/4 + nonASCII*2
-}
-
 // estimateThreadMsgs 压缩切分用：直接对落盘消息估算（image 引用按 1500 封顶，
 // 未展开的 base64 不计入，避免切分时高估尾部）。
 func estimateThreadMsgs(msgs []domain.Message) int {
@@ -88,14 +72,14 @@ func estimateThreadMsgs(msgs []domain.Message) int {
 				continue
 			}
 			if b.Kind == "toolcall" {
-				total += 20 + estimateTextTokens(b.Name) + estimateTextTokens(b.Args)
+				total += 20 + textutil.EstimateTokens(b.Name) + textutil.EstimateTokens(b.Args)
 				continue
 			}
 			if b.Kind == "toolresult" {
-				total += 20 + estimateTextTokens(b.Text)
+				total += 20 + textutil.EstimateTokens(b.Text)
 				continue
 			}
-			total += estimateTextTokens(b.Text) + estimateTextTokens(b.Args)
+			total += textutil.EstimateTokens(b.Text) + textutil.EstimateTokens(b.Args)
 		}
 	}
 	return total
@@ -231,7 +215,7 @@ func callResultSplit(msgs []domain.Message, s int) bool {
 // 保留第一条消息（用户目标）+ omitted 标记 + 从最新端取能装下的后缀（按消息边界切，不切断块）。
 func renderCompactTranscript(msgs []domain.Message) string {
 	for _, capRunes := range []int{4000, 2000, 1000, 500, 200} {
-		if out := renderCompactTranscriptWithCap(msgs, capRunes); estimateTextTokens(out) <= compactTranscriptBudget {
+		if out := renderCompactTranscriptWithCap(msgs, capRunes); textutil.EstimateTokens(out) <= compactTranscriptBudget {
 			return out
 		}
 	}
@@ -239,15 +223,15 @@ func renderCompactTranscript(msgs []domain.Message) string {
 		return ""
 	}
 	first := renderCompactTranscriptWithCap(msgs[:1], 200)
-	firstLen := estimateTextTokens(first)
+	firstLen := textutil.EstimateTokens(first)
 	suffixStart := len(msgs)
 	suffixLen := 0
 	var suffixRev []string
 	for i := len(msgs) - 1; i >= 1; i-- {
 		part := renderCompactTranscriptWithCap(msgs[i:i+1], 200)
-		partLen := estimateTextTokens(part)
+		partLen := textutil.EstimateTokens(part)
 		omitted := i - 1
-		markerLen := estimateTextTokens(fmt.Sprintf("[...omitted %d earlier messages...]\n", omitted))
+		markerLen := textutil.EstimateTokens(fmt.Sprintf("[...omitted %d earlier messages...]\n", omitted))
 		if firstLen+markerLen+suffixLen+partLen > compactTranscriptBudget {
 			break
 		}
@@ -264,18 +248,9 @@ func renderCompactTranscript(msgs []domain.Message) string {
 		sb.WriteString(suffixRev[i])
 	}
 	out := sb.String()
-	if estimateTextTokens(out) > compactTranscriptBudget {
+	if textutil.EstimateTokens(out) > compactTranscriptBudget {
 		// 仅第一条消息渲染本身就超预算时走到这里：按 rune 二分截断，保总量闸硬上限。
-		lo, hi := 0, utf8.RuneCountInString(out)
-		for lo < hi {
-			mid := (lo + hi + 1) / 2
-			if estimateTextTokens(textutil.HeadRunes(out, mid)) <= compactTranscriptBudget {
-				lo = mid
-			} else {
-				hi = mid - 1
-			}
-		}
-		return textutil.HeadRunes(out, lo)
+		return textutil.TruncHeadByTokens(out, compactTranscriptBudget)
 	}
 	return out
 }
@@ -293,18 +268,18 @@ func renderCompactTranscriptWithCap(msgs []domain.Message, capRunes int) string 
 					sb.WriteString(fmt.Sprintf("[Prior snapshot: first %d messages archived]\n", b.Compact.Before))
 					continue
 				}
-				t := truncCompactText(b.Text, capRunes)
+				t := textutil.TruncRunesWithSuffix(b.Text, capRunes, compactTruncSuffix)
 				sb.WriteString("[Prior summary]\n")
 				sb.WriteString(t)
 				sb.WriteString("\n")
 			case "text", "dispatch", "done":
-				t := truncCompactText(b.Text, capRunes)
+				t := textutil.TruncRunesWithSuffix(b.Text, capRunes, compactTruncSuffix)
 				sb.WriteString(t)
 				sb.WriteString("\n")
 			case "toolcall":
-				sb.WriteString(fmt.Sprintf("Called %s %s\n", b.Name, truncRunes(b.Args, capRunes/2)))
+				sb.WriteString(fmt.Sprintf("Called %s %s\n", b.Name, textutil.TruncRunes(b.Args, capRunes/2)))
 			case "toolresult":
-				t := truncCompactText(b.Text, capRunes)
+				t := textutil.TruncRunesWithSuffix(b.Text, capRunes, compactTruncSuffix)
 				if b.IsErr {
 					sb.WriteString("[Tool error] ")
 				} else {
@@ -316,21 +291,13 @@ func renderCompactTranscriptWithCap(msgs []domain.Message, capRunes int) string 
 				sb.WriteString("[Image attachment omitted]\n")
 			default:
 				if strings.TrimSpace(b.Text) != "" {
-					sb.WriteString(truncCompactText(b.Text, capRunes))
+					sb.WriteString(textutil.TruncRunesWithSuffix(b.Text, capRunes, compactTruncSuffix))
 					sb.WriteString("\n")
 				}
 			}
 		}
 	}
 	return sb.String()
-}
-
-// truncCompactText 按 capRunes 截断并加截断后缀（renderCompactTranscriptWithCap 共用）。
-func truncCompactText(s string, capRunes int) string {
-	if utf8.RuneCountInString(s) > capRunes {
-		return textutil.HeadRunes(s, capRunes) + "\n[...truncated...]"
-	}
-	return s
 }
 
 // snapshotMsgsLocked 取Thread消息快照与归档态（调用方须持有 e.mu）；不存在回 exists=false。
@@ -464,6 +431,66 @@ func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, kept
 	return before, after, nil
 }
 
+// compactPreflight 是两条压缩路径共用的前置：快照校验 → 切点计算 → 规范源继承/序列化。
+// 调用方须持有 threadLock，e.mu 只短持快照与源构造；返回 (快照, 保留起点, 规范源, 累计省略字符数)。
+func (e *Engine) compactPreflight(threadID string, keepBudget int) ([]domain.Message, int, string, int, error) {
+	e.mu.Lock()
+	snap, archived, exists := e.snapshotMsgsLocked(threadID)
+	e.mu.Unlock()
+	if !exists {
+		return nil, 0, "", 0, fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
+	}
+	if archived {
+		return nil, 0, "", 0, fmt.Errorf("Thread %s 已归档，跳过压缩%w", threadID, apicontract.ErrConflict)
+	}
+	win := windowStart(snap)
+	split := findCompactSplit(snap, win, keepBudget)
+	if split <= 0 {
+		return nil, 0, "", 0, fmt.Errorf("消息过少或尾部过大，无需压缩")
+	}
+	keptFrom := win + split
+	e.mu.Lock()
+	source, truncated, err := e.buildArchiveSourceLocked(threadID, snap, win, keptFrom)
+	e.mu.Unlock()
+	if err != nil {
+		return nil, 0, "", 0, err
+	}
+	return snap, keptFrom, source, truncated, nil
+}
+
+// finishCompactLocked 是两条压缩路径共用的收口：压缩头块构造（摘要来源差异由调用方给 text/mode）
+// → 追加落盘（失败清孤儿归档）→ bump/落盘 meta → 发事件。
+// 调用方须持有 threadLock 与 e.mu；archiveName 为本轮已落盘的归档名。
+func (e *Engine) finishCompactLocked(threadID string, snap []domain.Message, keptFrom int,
+	archive domain.CompactArchive, archiveName, mode, text string, notice func(before, after int) string) error {
+	compactMsg := stampMsg(domain.Message{
+		Role: "user",
+		Blocks: []domain.Block{{Kind: "compact", Text: text,
+			Compact: &domain.CompactInfo{
+				Mode:         mode,
+				At:           time.Now().UTC().Format(time.RFC3339),
+				ArchivePath:  archiveName,
+				Version:      domain.CompactArchiveVersion,
+				Frames:       len(archive.Frames),
+				OmittedChars: archive.TruncatedChars + archive.OmittedMiddleChars,
+			}}},
+	})
+	before, after, err := e.applyCompactLocked(threadID, snap, keptFrom, compactMsg)
+	if err != nil {
+		// 流尾追加失败（归档/消失/落盘回滚）：清理刚落盘的孤儿归档，不留悬空产物。
+		e.removeArchiveLocked(threadID, archiveName)
+		return err
+	}
+	slog.Info("compact 已压缩", "thread", threadID, "mode", mode, "before", before,
+		"keptFrom", keptFrom, "after", after, "frames", len(archive.Frames), "storeDir", e.storeDir != "")
+	// 压缩是持久变更：先 bump 版本 → 落盘 meta（rev 随盘）→ 再发事件，
+	// 确保客户端收到本轮任何事件时盘上 rev 已推进（EventTaskUpdated 与 EventThreadCompacted 同侧）。
+	baseRev, rev := e.bumpRevSaveLocked(threadID)
+	e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, Payload: notice(before, after)})
+	e.bus.Publish(events.Event{Type: events.EventThreadCompacted, ThreadID: threadID, Payload: after, Rev: rev, BaseRev: baseRev})
+	return nil
+}
+
 // compactNow 执行显式 /compact soft 的 LLM 摘要压缩（自动阈值/溢出默认走 compactLocalNow，不调用 LLM）。
 // 总结输入先继承已有有效归档的 canonical source（重复压缩/soft 不丢之前上下文），
 // 摘要完成后同样写版本化归档（Mode=soft）再追加压缩块：后续本地压缩可继续继承此源。
@@ -477,23 +504,7 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	if mode != "soft" {
 		mode = "auto"
 	}
-	e.mu.Lock()
-	snap, archived, exists := e.snapshotMsgsLocked(threadID)
-	e.mu.Unlock()
-	if !exists {
-		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
-	}
-	if archived {
-		return fmt.Errorf("Thread %s 已归档，跳过压缩%w", threadID, apicontract.ErrConflict)
-	}
-	win := windowStart(snap)
-	split := findCompactSplit(snap, win, keepBudget)
-	if split <= 0 {
-		return fmt.Errorf("消息过少或尾部过大，无需压缩")
-	}
-	e.mu.Lock()
-	source, truncated, err := e.buildArchiveSourceLocked(threadID, snap, win, win+split)
-	e.mu.Unlock()
+	snap, keptFrom, source, truncated, err := e.compactPreflight(threadID, keepBudget)
 	if err != nil {
 		return err
 	}
@@ -548,30 +559,15 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	if err != nil {
 		return fmt.Errorf("soft 归档落盘失败: %w", err)
 	}
-	compactMsg := stampMsg(domain.Message{
-		Role: "user",
-		Blocks: []domain.Block{{Kind: "compact", Text: summary,
-			Compact: &domain.CompactInfo{Mode: mode, At: time.Now().UTC().Format(time.RFC3339),
-				ArchivePath: name, Version: domain.CompactArchiveVersion,
-				Frames: len(archive.Frames), OmittedChars: archive.TruncatedChars + archive.OmittedMiddleChars}}},
-	})
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	before, after, err := e.applyCompactLocked(threadID, snap, win+split, compactMsg)
-	if err != nil {
-		e.removeArchiveLocked(threadID, name)
-		return err
+	notice := func(before, after int) string {
+		if mode == "soft" {
+			return fmt.Sprintf("已手动压缩（%d→%d 条），摘要已保留，可继续对话", before, after)
+		}
+		return fmt.Sprintf("历史过长已自动压缩（%d→%d 条），摘要已保留，可继续对话", before, after)
 	}
-	slog.Info("compact 已压缩", "thread", threadID, "mode", mode, "before", before, "keptFrom", win+split, "after", after)
-	if mode == "soft" {
-		e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("已手动压缩（%d→%d 条），摘要已保留，可继续对话", before, after)})
-	} else {
-		e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, Payload: fmt.Sprintf("历史过长已自动压缩（%d→%d 条），摘要已保留，可继续对话", before, after)})
-	}
-	// 压缩是持久变更：bump 版本 → 落盘 meta（rev 随盘）→ 再发事件。
-	baseRev, rev := e.bumpRevSaveLocked(threadID)
-	e.bus.Publish(events.Event{Type: events.EventThreadCompacted, ThreadID: threadID, Payload: after, Rev: rev, BaseRev: baseRev})
-	return nil
+	return e.finishCompactLocked(threadID, snap, keptFrom, archive, name, mode, summary, notice)
 }
 
 // ensureCompacted turn 内自触发：只认上一轮 usage 真值（无真值不压，靠溢出 force 兜底；首轮真值由持久化 LastInputTokens 播种），

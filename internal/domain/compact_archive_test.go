@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/xcrong/tree/internal/textutil"
 )
 
 // makeLargeASCIISource 构造纯 ASCII 大段文本，并在中部放入可检出的 sentinel。
@@ -86,7 +88,7 @@ func TestTextViewBudgetOmissionIsExact(t *testing.T) {
 	if !strings.Contains(view, "text-only/unknown vision view") {
 		t.Fatalf("文本视图应保留可读原因说明供调用方替换，RenderNote=%q frames=%d", a.RenderNote, len(a.Frames))
 	}
-	if estimateArchiveTokens(string([]rune(source)[:head])+string([]rune(source)[len([]rune(source))-tail:])) > 600 {
+	if textutil.EstimateTokens(string([]rune(source)[:head])+string([]rune(source)[len([]rune(source))-tail:])) > 600 {
 		t.Fatalf("引用原文超出 token 预算：head=%d tail=%d", head, tail)
 	}
 }

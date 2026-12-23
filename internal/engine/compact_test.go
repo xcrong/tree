@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/providers"
+	"github.com/xcrong/tree/internal/textutil"
 	"github.com/xcrong/tree/internal/tools"
 )
 
@@ -271,7 +273,7 @@ func TestT3RenderCompactTranscriptBudget(t *testing.T) {
 		msgs = append(msgs, domain.Message{Role: "tool", Blocks: []domain.Block{{Kind: "toolresult", ToolID: fmt.Sprintf("c%d", i), Text: strings.Repeat("y", 10000)}}})
 	}
 	out := renderCompactTranscript(msgs)
-	if n := estimateTextTokens(out); n > compactTranscriptBudget {
+	if n := textutil.EstimateTokens(out); n > compactTranscriptBudget {
 		t.Fatalf("T3 转录估算 token 数 %d 超过预算 %d", n, compactTranscriptBudget)
 	}
 	if !strings.Contains(out, "[...omitted") && !strings.Contains(out, "first-goal-marker") {
@@ -530,5 +532,81 @@ func TestCompactAppendsAfterInFlightMessages(t *testing.T) {
 	want := []string{"compact:summary", "text:q2", "text:a2", "text:steer"}
 	if strings.Join(order, "|") != strings.Join(want, "|") {
 		t.Fatalf("模型窗口应为 %v，实际 %v", want, order)
+	}
+}
+
+// 两条压缩路径的收口事件都必须在 bumpRevSaveLocked 之后发出：
+// 旧 compactNow 把完成通知 EventTaskUpdated 发在 bump 之前，客户端收到通知时盘上 Rev 尚未推进。
+// 此处在订阅者收到通知的瞬间读 meta.json 对账，锁死「bump → 落盘 → 发事件」顺序。
+func TestCompactNotifiesAfterRevSaved(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		soft bool
+	}{
+		{name: "local", soft: false},
+		{name: "soft", soft: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, id, storeDir := chainSetup(t)
+			sub := subscribeEvents(t, e.bus)
+			initial := chainInitialStream()
+			chainSetStream(t, e, id, initial)
+			budget := budgetForRelSplit(t, initial, 0, 20)
+
+			diskRev := func() uint64 {
+				raw, err := os.ReadFile(filepath.Join(storeDir, id, "meta.json"))
+				if err != nil {
+					t.Errorf("读 meta.json 失败: %v", err)
+					return 0
+				}
+				var th domain.Thread
+				if err := json.Unmarshal(raw, &th); err != nil {
+					t.Errorf("解析 meta.json 失败: %v", err)
+					return 0
+				}
+				return th.Rev
+			}
+			beforeRev := diskRev()
+			var compErr error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if tc.soft {
+					compErr = e.compactNow(context.Background(), id, "", e.provider, "", budget, "soft")
+				} else {
+					compErr = e.compactLocalNow(context.Background(), id, nil, "", budget)
+				}
+			}()
+
+			checkedNotice := false
+			var compacted events.Event
+			timeout := time.After(10 * time.Second)
+			for !checkedNotice || compacted.Type == "" {
+				select {
+				case ev := <-sub:
+					if ev.ThreadID != id {
+						continue
+					}
+					if _, isNotice := ev.Payload.(string); isNotice && ev.Type == events.EventTaskUpdated {
+						if rev := diskRev(); rev <= beforeRev {
+							t.Fatalf("压缩完成通知发出时盘上 Rev 未推进：%d（之前 %d）", rev, beforeRev)
+						}
+						checkedNotice = true
+					}
+					if ev.Type == events.EventThreadCompacted {
+						compacted = ev
+					}
+				case <-timeout:
+					t.Fatal("等压缩收口事件超时")
+				}
+			}
+			<-done
+			if compErr != nil {
+				t.Fatalf("压缩失败: %v", compErr)
+			}
+			if got := diskRev(); got != compacted.Rev {
+				t.Fatalf("盘上 Rev 应等于 thread.compacted 事件 Rev：盘 %d，事件 %d", got, compacted.Rev)
+			}
+		})
 	}
 }

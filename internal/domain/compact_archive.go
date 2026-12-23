@@ -21,6 +21,8 @@ import (
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/xcrong/tree/internal/textutil"
 )
 
 // CompactArchiveVersion 是本地归档格式版本：不兼容版本一律拒绝读取，不静默降级。
@@ -187,56 +189,6 @@ func (a CompactArchive) RenderedFrameView(maxFrames, maxBytes, maxTokens int) ([
 	return newestFirst, omittedFrames, omittedBytes
 }
 
-// estimateArchiveTokens 与 engine.estimateTextTokens 同口径的保守估算：
-// ASCII 4 字 1 token，CJK/emoji 等非 ASCII 1 字 2 token。
-func estimateArchiveTokens(s string) int {
-	if s == "" {
-		return 0
-	}
-	ascii, nonASCII := 0, 0
-	for _, r := range s {
-		if r < 128 {
-			ascii++
-		} else {
-			nonASCII++
-		}
-	}
-	return (ascii+3)/4 + nonASCII*2
-}
-
-// trimHeadTokens / trimTailTokens 取不超过 budget token 的最长前/后缀。
-func trimHeadTokens(rs []rune, budget int) []rune {
-	if estimateArchiveTokens(string(rs)) <= budget {
-		return rs
-	}
-	lo, hi := 0, len(rs)
-	for lo < hi {
-		mid := (lo + hi + 1) / 2
-		if estimateArchiveTokens(string(rs[:mid])) <= budget {
-			lo = mid
-		} else {
-			hi = mid - 1
-		}
-	}
-	return rs[:lo]
-}
-
-func trimTailTokens(rs []rune, budget int) []rune {
-	if estimateArchiveTokens(string(rs)) <= budget {
-		return rs
-	}
-	lo, hi := 0, len(rs)
-	for lo < hi {
-		mid := (lo + hi + 1) / 2
-		if estimateArchiveTokens(string(rs[len(rs)-mid:])) <= budget {
-			lo = mid
-		} else {
-			hi = mid - 1
-		}
-	}
-	return rs[len(rs)-lo:]
-}
-
 // ArchiveTextEdges 按 token 预算取归档首尾原文（最新尾优先），返回省略字符数。
 func ArchiveTextEdges(a CompactArchive, maxTokens int) (string, string, int) {
 	runes := []rune(a.Source)
@@ -250,12 +202,12 @@ func ArchiveTextEdges(a CompactArchive, maxTokens int) (string, string, int) {
 	}
 	head := runes[:headEnd]
 	tailSlice := runes[tailStart:]
-	if estimateArchiveTokens(string(head))+estimateArchiveTokens(string(tailSlice)) <= maxTokens {
+	if textutil.EstimateTokens(string(head))+textutil.EstimateTokens(string(tailSlice)) <= maxTokens {
 		return string(head), string(tailSlice), 0
 	}
-	head = trimHeadTokens(head, maxTokens/3)
+	head = textutil.HeadRunesByTokens(head, maxTokens/3)
 	// 先把尾按最宽字符数粗裁（ASCII 4 字 1 token），再按 token 精确从尾部收缩。
-	tail := trimTailTokens(tailSlice[len(tailSlice)-min(len(tailSlice), maxTokens*4):], maxTokens-maxTokens/3)
+	tail := textutil.TailRunesByTokens(tailSlice[len(tailSlice)-min(len(tailSlice), maxTokens*4):], maxTokens-maxTokens/3)
 	omitted := headEnd - len(head) + len(tailSlice) - len(tail)
 	return string(head), string(tail), omitted
 }
@@ -264,12 +216,12 @@ func ArchiveTextEdges(a CompactArchive, maxTokens int) (string, string, int) {
 // 全源可容纳时不截断；否则先给尾约 2/3 额度，再把尾未用完的额度回补给头，
 // 使首尾合计尽可能多，且两者不重叠。
 func sourceTextViewEdges(rs []rune, maxTokens int) ([]rune, []rune) {
-	if maxTokens <= 0 || estimateArchiveTokens(string(rs)) <= maxTokens {
+	if maxTokens <= 0 || textutil.EstimateTokens(string(rs)) <= maxTokens {
 		return rs, nil
 	}
-	head := trimHeadTokens(rs, maxTokens/3)
-	tail := trimTailTokens(rs, maxTokens-estimateArchiveTokens(string(head)))
-	head = trimHeadTokens(rs[:len(rs)-len(tail)], maxTokens-estimateArchiveTokens(string(tail)))
+	head := textutil.HeadRunesByTokens(rs, maxTokens/3)
+	tail := textutil.TailRunesByTokens(rs, maxTokens-textutil.EstimateTokens(string(head)))
+	head = textutil.HeadRunesByTokens(rs[:len(rs)-len(tail)], maxTokens-textutil.EstimateTokens(string(tail)))
 	return head, tail
 }
 
