@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { QuoteInfo } from "../types";
 import { formatTimeLong } from "../utils/time";
 import { ReasoningDetails } from "./ReasoningDetails";
@@ -120,9 +120,53 @@ export function UserQuoteCard({ quote, actions }: { quote: QuoteInfo; actions?: 
 
 export function RunGroupView({ seq }: { seq: GroupSeqItem[] }) {
   const [open, setOpen] = useState(false);
+  const [stuck, setStuck] = useState(false);
+  const headRef = useRef<HTMLButtonElement>(null);
+  const keepHeadVisibleRef = useRef(false);
   const summary = groupTitle(seq);
   // 组内有失败工具时整行标红（与 ToolRunView failed 口径一致），不展开也能看出本组有错。
   const failed = seq.some((s) => s.t === "tool" && s.item.isErr);
+
+  // 吸顶态只用于外观（贴顶时去圆角 + 下缘分隔线）；sticky 本身由 CSS 负责，约束在本组盒内。
+  useEffect(() => {
+    if (!open) return;
+    const head = headRef.current;
+    const scroller = head?.closest(".scroll") as HTMLElement | null;
+    if (!head || !scroller) return;
+    const check = () => setStuck(head.getBoundingClientRect().top <= scroller.getBoundingClientRect().top + 1);
+    check();
+    scroller.addEventListener("scroll", check, { passive: true });
+    window.addEventListener("resize", check);
+    return () => {
+      scroller.removeEventListener("scroll", check);
+      window.removeEventListener("resize", check);
+    };
+  }, [open]);
+
+  // 从吸顶态收起时组高骤减，标题会退回已滚出视口上沿的原位；布局阶段补回等额滚动量，
+  // 让收起后的组标题停在原来的视觉位置，不发生视角跳走。
+  useLayoutEffect(() => {
+    if (open || !keepHeadVisibleRef.current) return;
+    keepHeadVisibleRef.current = false;
+    const head = headRef.current;
+    const scroller = head?.closest(".scroll") as HTMLElement | null;
+    if (!head || !scroller) return;
+    const delta = head.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    if (delta < 0) scroller.scrollTop += delta;
+  }, [open]);
+
+  const toggle = () => {
+    if (open) {
+      const head = headRef.current;
+      const scroller = head?.closest(".scroll") as HTMLElement | null;
+      // 只有确实吸在滚动区顶部才补滚；普通位置收起维持原滚动位置。
+      if (head && scroller && head.getBoundingClientRect().top <= scroller.getBoundingClientRect().top + 1) {
+        keepHeadVisibleRef.current = true;
+      }
+    }
+    setOpen((o) => !o);
+  };
+
   // 组内按原顺序渲染：思考即原单卡，工具逐条平铺（组展开即见各行，点行看输出）。
   const body: ReactNode[] = groupBody(seq).map((s) =>
     s.t === "thought" ? (
@@ -133,11 +177,12 @@ export function RunGroupView({ seq }: { seq: GroupSeqItem[] }) {
   );
   // 头部与 ToolRunView 同形：箭头 + 摘要 + 条数徽章（右侧对齐），标题措辞同口径。
   return (
-    <div className={`toolrun${failed ? " failed" : ""}`}>
+    <div className={`toolrun toolrun-group${open ? " is-open" : ""}${failed ? " failed" : ""}`}>
       <button
-        className="toolrun-head"
+        ref={headRef}
+        className={`toolrun-head${open && stuck ? " is-stuck" : ""}`}
         aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
+        onClick={toggle}
         title={open ? "折叠工具输出" : "展开工具输出"}
       >
         <span className="toolrun-chev">{open ? "⌄" : "›"}</span>

@@ -51,7 +51,7 @@
   .status-icon-btn { width: 40px; height: 40px; }
   .ctx-tree-btn { min-height: 40px; }
   .parent-thread-back { min-height: 40px; }
-  .card-expand-head, .card-open-btn { min-height: 40px; }
+  .card-expand-head, .card-open-btn, .toolrun-head { min-height: 40px; }
   .archived-panel-head { min-height: 44px; }
   .card-expand-toggle, .user-turn-toggle, .user-quote-toggle, .tail-quote-toggle { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
 }
