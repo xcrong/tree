@@ -1,6 +1,8 @@
 package providers
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,6 +11,74 @@ import (
 
 	"github.com/xcrong/tree/internal/domain"
 )
+
+// 锁定缺陷 1：defaults.kinds.*.model 非空时必须命中该供应商的模型档案，
+// 错配应直接报错，不允许靠 PickModel 静默回落首张档案。
+func TestValidateKindDefaultsModelMustHitProfile(t *testing.T) {
+	provs := []CustomProvider{{ID: "a", Kind: KindChat, BaseURL: "http://x", APIKeyEnv: "TREE_TEST_KEY",
+		Model: "m1", ModelProfiles: []ModelProfile{{ID: "m1"}, {ID: "m2"}}}}
+	if err := ValidateKindDefaults(map[string]ProviderRef{"worker": {Provider: "a", Model: "m2"}}, provs); err != nil {
+		t.Fatalf("命中档案的 kind 模型应合法: %v", err)
+	}
+	if err := ValidateKindDefaults(map[string]ProviderRef{"worker": {Provider: "a", Model: "wm"}}, provs); err == nil {
+		t.Fatal("defaults.kinds.worker 模型不在档案中应报错，不允许静默回落首档案")
+	}
+}
+
+// 锁定缺陷 2：废弃键 default_model 告警只应在 TOML 键位触发，
+// base_url / 模型 ID / 注释中的字面量不得误报。
+func TestLoadConfigFileFullDeprecatedKeyWarning(t *testing.T) {
+	t.Setenv("TREE_TEST_KEY", "k")
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	dir := t.TempDir()
+	// 非键位出现 default_model：注释、base_url、模型 ID、[defaults].model 的值。
+	clean := filepath.Join(dir, "clean.toml")
+	cleanBody := `# default_model = "legacy"
+[providers.a]
+kind = "chat"
+base_url = "http://x/default_model"
+api_key_env = "TREE_TEST_KEY"
+[[providers.a.model_profiles]]
+id = "default_model"
+
+[defaults]
+provider = "a"
+model = "default_model"
+`
+	if err := os.WriteFile(clean, []byte(cleanBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfigFileFull(clean); err != nil {
+		t.Fatalf("合法配置应加载: %v", err)
+	}
+	if strings.Contains(buf.String(), "default_model 已废弃忽略") {
+		t.Fatalf("非键位字面量误触发废弃键告警: %s", buf.String())
+	}
+
+	// 真废弃键：providers.*.default_model 应告警。
+	legacy := filepath.Join(dir, "legacy.toml")
+	legacyBody := `[providers.a]
+kind = "chat"
+base_url = "http://x"
+api_key_env = "TREE_TEST_KEY"
+default_model = "default_model"
+[[providers.a.model_profiles]]
+id = "default_model"
+`
+	if err := os.WriteFile(legacy, []byte(legacyBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfigFileFull(legacy); err != nil {
+		t.Fatalf("含废弃键的配置应加载: %v", err)
+	}
+	if !strings.Contains(buf.String(), "default_model 已废弃忽略") {
+		t.Fatalf("真废弃键未触发告警: %s", buf.String())
+	}
+}
 
 // TOML 解析：providers 表（含模型档案）与用户真实 config 同形。
 func TestLoadConfigFileTOML(t *testing.T) {
@@ -111,7 +181,7 @@ model = "m2"
 
 [defaults.kinds.worker]
 provider = "a"
-model = "wm"
+model = "m1"
 
 [defaults.kinds.explorer]
 provider = "b"
@@ -146,7 +216,7 @@ provider = "b"
 	if b.Model != "bm1" || len(b.ModelProfiles) != 1 {
 		t.Fatalf("b 解析错误: %+v", b)
 	}
-	if cfg.KindDefaults["worker"] != (ProviderRef{Provider: "a", Model: "wm"}) {
+	if cfg.KindDefaults["worker"] != (ProviderRef{Provider: "a", Model: "m1"}) {
 		t.Fatalf("worker 默认不对: %+v", cfg.KindDefaults)
 	}
 	if cfg.KindDefaults["explorer"] != (ProviderRef{Provider: "b"}) {
@@ -234,7 +304,7 @@ func TestSaveConfigFileRoundTrip(t *testing.T) {
 				ModelProfiles: []ModelProfile{{ID: "am", ThinkingOptions: []string{"low"}}, {ID: "am2"}}},
 		},
 		DefaultProvider: "a", DefaultModel: "am",
-		KindDefaults: map[string]ProviderRef{"worker": {Provider: "a", Model: "wm"}},
+		KindDefaults: map[string]ProviderRef{"worker": {Provider: "a", Model: "am2"}},
 	}
 	nested := filepath.Join(t.TempDir(), "sub", "dir", "config.toml")
 	if err := SaveConfigFile(nested, cfg); err != nil {
@@ -257,7 +327,7 @@ func TestSaveConfigFileRoundTrip(t *testing.T) {
 	if back.DefaultProvider != "a" || back.DefaultModel != "am" {
 		t.Fatalf("默认往返不对: %+v", back)
 	}
-	if back.KindDefaults["worker"] != (ProviderRef{Provider: "a", Model: "wm"}) {
+	if back.KindDefaults["worker"] != (ProviderRef{Provider: "a", Model: "am2"}) {
 		t.Fatalf("kinds 往返不对: %+v", back.KindDefaults)
 	}
 	// 保存前校验：非法种类应拒绝。

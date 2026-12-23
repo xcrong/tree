@@ -1,5 +1,18 @@
 package providers
 
+// profileLookup 由嵌 baseProvider 的协议实现满足，供档案查询复用。
+type profileLookup interface {
+	profileFor(string) *ModelProfile
+}
+
+func providerProfile(p Provider, model string) *ModelProfile {
+	lookup, ok := p.(profileLookup)
+	if !ok {
+		return nil
+	}
+	return lookup.profileFor(model)
+}
+
 // ContextLimit 取该模型档案的上下文上限（context_tokens），找不到/未配置回 0。
 // engine 侧据此算压缩阈值：0 走默认兜底，不炸 loop。
 func ContextLimit(p Provider, model string) int {
@@ -10,19 +23,8 @@ func ContextLimit(p Provider, model string) int {
 	if m == "" {
 		m = p.ModelName()
 	}
-	switch v := p.(type) {
-	case *ChatProvider:
-		if pr := v.profileFor(m); pr != nil {
-			return pr.ContextTokens
-		}
-	case *ResponsesProvider:
-		if pr := v.profileFor(m); pr != nil {
-			return pr.ContextTokens
-		}
-	case *AnthropicProvider:
-		if pr := v.profileFor(m); pr != nil {
-			return pr.ContextTokens
-		}
+	if pr := providerProfile(p, m); pr != nil {
+		return pr.ContextTokens
 	}
 	return 0
 }
@@ -37,19 +39,8 @@ func SupportsVision(p Provider, model string) bool {
 	if m == "" {
 		m = p.ModelName()
 	}
-	switch v := p.(type) {
-	case *ChatProvider:
-		if pr := v.profileFor(m); pr != nil {
-			return pr.Vision
-		}
-	case *ResponsesProvider:
-		if pr := v.profileFor(m); pr != nil {
-			return pr.Vision
-		}
-	case *AnthropicProvider:
-		if pr := v.profileFor(m); pr != nil {
-			return pr.Vision
-		}
+	if pr := providerProfile(p, m); pr != nil {
+		return pr.Vision
 	}
 	return false
 }

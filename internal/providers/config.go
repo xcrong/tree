@@ -228,7 +228,7 @@ func (c CustomProvider) Validate() error {
 			if len([]rune(n)) > 32 {
 				return fmt.Errorf("供应商 %s model_profiles[%s] thinking_options 档位过长 %q", c.ID, pid, opt)
 			}
-			if strings.ContainsAny(n, " \t\n\r,") || strings.Contains(n, ",") {
+			if strings.ContainsAny(n, " \t\n\r,") {
 				return fmt.Errorf("供应商 %s model_profiles[%s] thinking_options 档位非法 %q", c.ID, pid, opt)
 			}
 		}
@@ -496,7 +496,8 @@ func KindDefaultsByThreadKind(kd map[string]ProviderRef) map[domain.ThreadKind]P
 }
 
 // ValidateKindDefaults 校验 kind 默认绑定：kind 必须合法，provider 非空时
-// 必须存在于已加载供应商中（供应商列表为空时跳过存在性校验，只查 kind 白名单）。
+// 必须存在于已加载供应商中（供应商列表为空时跳过存在性校验，只查 kind 白名单）；
+// ref.Model 非空时必须命中该供应商的模型档案，错配直接报错，不静默回落。
 func ValidateKindDefaults(kd map[string]ProviderRef, provs []CustomProvider) error {
 	for kind, ref := range kd {
 		if !domain.ValidThreadKind(domain.ThreadKind(kind)) {
@@ -511,8 +512,12 @@ func ValidateKindDefaults(kd map[string]ProviderRef, provs []CustomProvider) err
 		if len(provs) == 0 {
 			continue
 		}
-		if _, err := Find(provs, ref.Provider); err != nil {
+		cp, err := Find(provs, ref.Provider)
+		if err != nil {
 			return fmt.Errorf("defaults.kinds.%s 供应商 %s 不存在", kind, ref.Provider)
+		}
+		if model := strings.TrimSpace(ref.Model); model != "" && cp.ProfileFor(model) == nil {
+			return fmt.Errorf("defaults.kinds.%s 模型 %q 不在供应商 %s 的模型档案中", kind, model, ref.Provider)
 		}
 	}
 	return nil
@@ -527,6 +532,43 @@ func DefaultConfigPath() (string, error) {
 	return filepath.Join(home, ".config", "tree", "config.toml"), nil
 }
 
+// hasDeprecatedDefaultModelKey 只在 TOML 键位识别废弃的 providers.*.default_model，
+// 避免注释、base_url、模型 ID 或值中的同名串误报告警。
+func hasDeprecatedDefaultModelKey(raw []byte) bool {
+	var parsed map[string]any
+	if err := toml.Unmarshal(raw, &parsed); err != nil {
+		return false
+	}
+	return anyKeyInTree(parsed["providers"], "default_model")
+}
+
+func anyKeyInTree(v any, key string) bool {
+	switch node := v.(type) {
+	case map[string]any:
+		if _, ok := node[key]; ok {
+			return true
+		}
+		for _, child := range node {
+			if anyKeyInTree(child, key) {
+				return true
+			}
+		}
+	case []map[string]any:
+		for _, child := range node {
+			if anyKeyInTree(child, key) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range node {
+			if anyKeyInTree(child, key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // LoadConfigFileFull 解析 TOML 全量（含模型档案与 kind defaults）。
 // providers 段的旧键 default_model/model/models/thinking_effort/model_efforts 无对应字段，
 // 直接忽略（模型只由 [defaults].model 或档案首项派生），下次保存即从盘上消失。
@@ -536,7 +578,7 @@ func LoadConfigFileFull(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("读配置失败: %w", err)
 	}
-	if strings.Contains(string(raw), "default_model") {
+	if hasDeprecatedDefaultModelKey(raw) {
 		slog.Warn("旧键 providers.*.default_model 已废弃忽略，模型以 [defaults].model 或档案首项为准", "path", path)
 	}
 	var fc fileConfig
