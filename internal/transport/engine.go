@@ -24,7 +24,6 @@ const (
 	EventTurnStarted        = events.EventTurnStarted
 	EventToolStarted        = events.EventToolStarted
 	EventToolFinished       = events.EventToolFinished
-	EventApprovalRequired   = events.EventApprovalRequired
 	EventTaskUpdated        = events.EventTaskUpdated
 	EventThreadCompleted    = events.EventThreadCompleted
 	EventThreadFailed       = events.EventThreadFailed

@@ -37,7 +37,7 @@
 //   GET    /api/config/defaults
 //   PUT    /api/config/defaults
 //   GET    /api/events  (SSE，事件形如 {type, threadId, parentThreadId?, branchId?, taskId?, callId?, payload, at}；
-//     信封额外带 v/seq/epoch/rev/baseRev/commandId，每条带 `id: <epoch>-<seq>` 行，首连可带 ?since=<epoch>-<seq>，
+//     信封额外带 v/seq/epoch/rev/baseRev，每条带 `id: <epoch>-<seq>` 行，首连可带 ?since=<epoch>-<seq>，
 //     游标不可续传时发具名帧 `event: resync`)
 //
 // 已删除：POST /api/threads/{id}/subthreads（前端不再手建子，唯一开子入口是 agent 的 spawn 工具），
@@ -826,7 +826,6 @@ function toStreamEvent(raw: unknown): StreamEvent {
     typeof v === "string" && v !== "" ? v : undefined;
   const rev = num(r.rev);
   const baseRev = num(r.baseRev);
-  const commandId = opt(r.commandId);
   const threadId = opt(r.threadId);
   const parentThreadId = opt(r.parentThreadId);
   const branchId = opt(r.branchId);
@@ -838,7 +837,6 @@ function toStreamEvent(raw: unknown): StreamEvent {
     epoch: asString(r.epoch),
     ...(rev !== undefined ? { rev } : {}),
     ...(baseRev !== undefined ? { baseRev } : {}),
-    ...(commandId !== undefined ? { commandId } : {}),
     type: asString(r.type),
     ...(threadId !== undefined ? { threadId } : {}),
     ...(parentThreadId !== undefined ? { parentThreadId } : {}),

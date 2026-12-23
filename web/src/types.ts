@@ -355,25 +355,24 @@ export interface SubThread extends Thread {
   parentThreadId: string;
 }
 
-// SSE 事件：GET /api/events -> {v, seq, epoch, rev?, baseRev?, commandId?, type, threadId?, parentThreadId?, branchId?, taskId?, callId?, payload, at}。
+// SSE 事件：GET /api/events -> {v, seq, epoch, rev?, baseRev?, type, threadId?, parentThreadId?, branchId?, taskId?, callId?, payload, at}。
 // 事件统一 thread.* 一套（Thread/SubThread 共用；SubThread 事件带 parentThreadId），另有 branch.deleted
 // （ThreadID 为空、branchId 为被删 Branch，各被删 Thread 的 thread.deleted 先行）；branchId-as-Thread 已作废。
 // 实际枚举（internal/events/events.go EventType）：
 //   thread.created / thread.turn_started / thread.tool_started / thread.tool_finished /
 //   thread.task_updated / thread.completed / thread.failed / thread.interrupted /
 //   thread.title_updated / thread.deleted / thread.archived / thread.compacted /
-//   thread.inflight_changed / thread.approval_required（保留枚举，去权限门后 loop 不再发送）/ branch.deleted。
+//   thread.inflight_changed / branch.deleted。
 // 载荷口径：thread.interrupted payload 为终态字符串 "cancelled"|"interrupted"（缺失/非法回退 cancelled）；
 // thread.archived payload 为 bool（true=归档，false=取消归档）；thread.tool_finished 为 {messages,total}；
 // thread.compacted payload 为压缩后模型窗口条数；thread.task_updated 见下方增量清单。
 //
-// 信封（后端 EventBus 统一分配；v/seq/epoch 恒有值，rev/baseRev 只有持久事件才带，commandId 只有写命令才带）：
+// 信封（后端 EventBus 统一分配；v/seq/epoch 恒有值，rev/baseRev 只有持久事件才带）：
 //   v          schema 版本（当前 1）；
 //   seq        全局单调事件序号，只当续传游标用（去重靠 seq <= lastSeq），不参与业务排序；
 //   epoch      后端进程启动 ID，变了=重启过，本地游标作废；
 //   rev        本次变更后该 Thread 的 rev（持久事件才有）；
-//   baseRev    变更前的 rev（持久事件才有）；
-//   commandId  产生该事件的写命令 ID（与 Idempotency-Key 对齐，后端可选）。
+//   baseRev    变更前的 rev（持久事件才有）。
 // SSE 每条另带 `id: <epoch>-<seq>`，浏览器自动重连自动回带 Last-Event-ID；首连用 ?since=<epoch>-<seq>。
 // 游标不可续传时后端发具名帧 `event: resync`（data: {cursor, reason:epoch|evicted|unknown}）：
 // 调用方收到后重拉当前可见快照即可自愈。
@@ -392,7 +391,6 @@ export interface StreamEvent {
   epoch: string;
   rev?: number;
   baseRev?: number;
-  commandId?: string;
   type: string;
   // branch.deleted 无 threadId（后端 json:"threadId,omitempty"）：消费方先判空再按 Thread 处理。
   threadId?: string;

@@ -23,7 +23,6 @@ const (
 	EventTurnStarted        EventType = "thread.turn_started"
 	EventToolStarted        EventType = "thread.tool_started"
 	EventToolFinished       EventType = "thread.tool_finished"
-	EventApprovalRequired   EventType = "thread.approval_required" // 仅作 engine/loop_test.go 负向断言哨兵（去权限门后无生产发送方）；TODO: 与 transport/engine.go 别名、loop_test.go 断言一并删除
 	EventTaskUpdated        EventType = "thread.task_updated"
 	EventThreadCompleted    EventType = "thread.completed"
 	EventThreadFailed       EventType = "thread.failed"

@@ -147,7 +147,7 @@ func TestMainSubAllKinds(t *testing.T) {
 			dir := t.TempDir()
 
 			main := e.CreateThread(context.Background(), "整理目录", []domain.Workspace{{Path: dir}})
-			sub := subscribeEvents(t, bus)
+			subscribeEvents(t, bus)
 			if _, err := e.Prompt(context.Background(), main.ID, "开始"); err != nil {
 				t.Fatalf("prompt 失败: %v", err)
 			}
@@ -155,7 +155,6 @@ func TestMainSubAllKinds(t *testing.T) {
 			if done.Summary == "" {
 				t.Fatal("Thread Summary 为空")
 			}
-			assertNoApproval(t, sub)
 
 			child, _, err := e.SpawnSubThread(context.Background(), main.ID, "子任务", "子开始", domain.KindWorker)
 			if err != nil {
@@ -189,7 +188,7 @@ func TestExecRunsDirectly(t *testing.T) {
 	e := New(providers.NewChatProvider(srv.URL, "m", "k", srv.Client()), bus, tools.NewRegistry())
 	dir := t.TempDir()
 	th := e.CreateThread(context.Background(), "跑命令", []domain.Workspace{{Path: dir}})
-	sub := subscribeEvents(t, bus)
+	subscribeEvents(t, bus)
 	if _, err := e.Prompt(context.Background(), th.ID, "跑一下"); err != nil {
 		t.Fatalf("prompt 失败: %v", err)
 	}
@@ -207,23 +206,6 @@ func TestExecRunsDirectly(t *testing.T) {
 	}
 	if audit["call_id"] == "" || audit["name"] == "" {
 		t.Fatalf("审计字段缺损（需 call_id/name 非空），实际 %v", audit)
-	}
-	assertNoApproval(t, sub)
-}
-
-// assertNoApproval 排空订阅通道，断言全程无 approval_required。
-// events.EventApprovalRequired 无生产发送方，专作本负向断言哨兵保留（唯一引用面）。
-func assertNoApproval(t *testing.T, sub <-chan events.Event) {
-	t.Helper()
-	for {
-		select {
-		case ev := <-sub:
-			if ev.Type == events.EventApprovalRequired {
-				t.Fatalf("不应再发送 approval_required: %+v", ev)
-			}
-		default:
-			return
-		}
 	}
 }
 
