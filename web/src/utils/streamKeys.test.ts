@@ -47,6 +47,27 @@ describe("content sig keys", () => {
     expect(blockSig(blk({ Kind: "text", Text: "same" }))).toBe(blockSig(blk({ Kind: "text", Text: "same" })));
   });
 
+  test("blockSig compact 分支纳入本地归档元数据：文本相同但归档路径/版本/帧数/省略字符数不同须异签", () => {
+    const base: NonNullable<Block["Compact"]> = {
+      mode: "local",
+      before: 10,
+      after: 2,
+      at: "2026-12-23T10:00:00Z",
+      archivePath: "archive/th_1/v1.json",
+      version: 1,
+      frames: 3,
+      omittedChars: 100,
+    };
+    const mk = (patch: Partial<NonNullable<Block["Compact"]>>): Block =>
+      blk({ Kind: "compact", Text: "归档说明", Compact: { ...base, ...patch } });
+    const sig = blockSig(mk({}));
+    expect(sig).toBe(blockSig(mk({})));
+    expect(sig).not.toBe(blockSig(mk({ archivePath: "archive/th_1/v2.json" })));
+    expect(sig).not.toBe(blockSig(mk({ version: 2 })));
+    expect(sig).not.toBe(blockSig(mk({ frames: 4 })));
+    expect(sig).not.toBe(blockSig(mk({ omittedChars: 200 })));
+  });
+
   test("msgSig：内容相同签名相同，角色不同签名不同", () => {
     expect(msgSig(user("hi"))).toBe(msgSig(user("hi")));
     expect(msgSig(user("hi"))).not.toBe(msgSig(assistant([blk({ Kind: "text", Text: "hi" })])));

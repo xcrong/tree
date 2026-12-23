@@ -37,7 +37,17 @@ export function blockSig(b: Block): string {
     return `tool-${safeId(toolId)}`;
   }
   const compact = b.Compact
-    ? [b.Compact.mode ?? "", b.Compact.before ?? "", b.Compact.after ?? "", b.Compact.at ?? "", b.Compact.snapshotPath ?? ""].join("\0")
+    ? [
+        b.Compact.mode ?? "",
+        b.Compact.before ?? "",
+        b.Compact.after ?? "",
+        b.Compact.at ?? "",
+        b.Compact.snapshotPath ?? "",
+        b.Compact.archivePath ?? "",
+        b.Compact.version ?? "",
+        b.Compact.frames ?? "",
+        b.Compact.omittedChars ?? "",
+      ].join("\0")
     : "";
   const payload = [b.Kind ?? "", b.ToolID ?? "", b.Name ?? "", b.Text ?? "", b.Args ?? "", compact].join("\0");
   return `b-${hashStr(payload)}`;

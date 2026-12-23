@@ -113,12 +113,20 @@ export function toBlock(raw: unknown): Block {
   const compact =
     kind === "compact"
       ? {
-          mode: pickEnum("block.compact.mode", rc.mode, ["auto", "soft", "snapshot"] as const, "auto"),
+          mode: pickEnum("block.compact.mode", rc.mode, ["local", "auto", "soft", "snapshot"] as const, "auto"),
           ...(numOrUndef(rc.before) !== undefined ? { before: numOrUndef(rc.before) as number } : {}),
           ...(numOrUndef(rc.after) !== undefined ? { after: numOrUndef(rc.after) as number } : {}),
           ...(strOrUndef(rc.at) !== undefined ? { at: strOrUndef(rc.at) as string } : {}),
           ...(strOrUndef(rc.snapshotPath) !== undefined
             ? { snapshotPath: strOrUndef(rc.snapshotPath) as string }
+            : {}),
+          ...(strOrUndef(rc.archivePath) !== undefined
+            ? { archivePath: strOrUndef(rc.archivePath) as string }
+            : {}),
+          ...(numOrUndef(rc.version) !== undefined ? { version: numOrUndef(rc.version) as number } : {}),
+          ...(numOrUndef(rc.frames) !== undefined ? { frames: numOrUndef(rc.frames) as number } : {}),
+          ...(numOrUndef(rc.omittedChars) !== undefined
+            ? { omittedChars: numOrUndef(rc.omittedChars) as number }
             : {}),
         }
       : undefined;
