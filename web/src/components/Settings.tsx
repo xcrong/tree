@@ -84,6 +84,13 @@ function formFromProvider(p: ProviderInfo): FormState {
   };
 }
 
+// 预览与保存共用：只展开当前 keyTab 对应的非空凭证，其余两种键不带进请求体。
+function keyPayloadOf(form: FormState, keyTab: KeyTab): { apiKey?: string; apiKeyEnv?: string; apiKeyFile?: string } {
+  if (keyTab === "secret") return form.apiKey !== "" ? { apiKey: form.apiKey } : {};
+  if (keyTab === "env") return form.apiKeyEnv.trim() !== "" ? { apiKeyEnv: form.apiKeyEnv.trim() } : {};
+  return form.apiKeyFile.trim() !== "" ? { apiKeyFile: form.apiKeyFile.trim() } : {};
+}
+
 const THEME_OPTIONS: { value: ThemeMode; label: string; icon: IconName }[] = [
   { value: "light", label: "浅色", icon: "sun" },
   { value: "dark", label: "深色", icon: "moon" },
@@ -373,18 +380,7 @@ export default function Settings({
     setFormPreviewLoading(true);
     setFormPreviewError("");
     try {
-      const keyPayload =
-        keyTab === "secret"
-          ? form.apiKey !== ""
-            ? { apiKey: form.apiKey }
-            : {}
-          : keyTab === "env"
-            ? form.apiKeyEnv.trim() !== ""
-              ? { apiKeyEnv: form.apiKeyEnv.trim() }
-              : {}
-            : form.apiKeyFile.trim() !== ""
-              ? { apiKeyFile: form.apiKeyFile.trim() }
-              : {};
+      const keyPayload = keyPayloadOf(form, keyTab);
       const r = await previewProviderModels({
         id: form.id.trim(),
         kind: form.kind,
@@ -506,18 +502,7 @@ export default function Settings({
     setSaving(true);
     setFormError("");
     try {
-      const keyPayload =
-        keyTab === "secret"
-          ? form.apiKey !== ""
-            ? { apiKey: form.apiKey }
-            : {}
-          : keyTab === "env"
-            ? form.apiKeyEnv.trim() !== ""
-              ? { apiKeyEnv: form.apiKeyEnv.trim() }
-              : {}
-            : form.apiKeyFile.trim() !== ""
-              ? { apiKeyFile: form.apiKeyFile.trim() }
-              : {};
+      const keyPayload = keyPayloadOf(form, keyTab);
       if (editingId === null) {
         await createProvider({
           id: form.id.trim(),

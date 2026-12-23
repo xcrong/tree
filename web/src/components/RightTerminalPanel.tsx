@@ -1,6 +1,7 @@
 import { Fragment, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import TerminalView from "./TerminalView";
 import { Icon } from "./icons";
+import { useResizeHandle } from "../hooks/useResizeHandle";
 
 // 右侧终端面板（宽屏 opt-in，默认关）：每格是独立常驻 shell（实例键 right:<slot>，含首格main），
 // 与主区 tab 互不共用；Diff 在面板宽度下不可读，留主区 Tab；面板出现/开关的布局 CSS 在 styles.css（<1500px 不出现）。
@@ -111,31 +112,12 @@ export default function RightTerminalPanel({
     });
   };
 
-  // 左缘拖拽改宽：往左拖变宽（pointer capture 锁在把手上），与 Sidebar 右缘把手同构。
-  const dragRef = useRef<{ startX: number; startW: number; pointerId: number } | null>(null);
-  const handleResizeDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    e.currentTarget.classList.add("dragging");
-    dragRef.current = { startX: e.clientX, startW: width, pointerId: e.pointerId };
-    e.preventDefault();
-  };
-  const handleResizeMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const s = dragRef.current;
-    if (!s || s.pointerId !== e.pointerId) return;
-    onResize(s.startW + (s.startX - e.clientX));
-  };
-  const endResize = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (dragRef.current?.pointerId === e.pointerId) dragRef.current = null;
-    e.currentTarget.classList.remove("dragging");
-  };
-  // 宽度把手键盘调整：← 往左扩宽、→ 收窄，与拖拽方向同向；Shift 加速到 50px。
-  const handleResizeKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-    e.preventDefault();
-    const step = e.shiftKey ? 50 : 10;
-    onResize(width + (e.key === "ArrowLeft" ? step : -step));
-  };
+  // 左缘拖拽改宽：往左拖变宽，与 Sidebar 右缘把手共用同一方向语义。
+  const { handleResizeDown, handleResizeMove, endResize, handleResizeKeyDown } = useResizeHandle({
+    edge: "left",
+    getWidth: () => width,
+    onResize,
+  });
 
   // 上下窗格分隔条拖拽：第 i 条只在相邻两格间转移权重（总和不变、每格保底），pointer capture 与左右把手同构。
   const splitDragRef = useRef<{

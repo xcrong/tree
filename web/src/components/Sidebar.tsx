@@ -1,10 +1,11 @@
-import { memo, useEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type JSX, type MouseEvent as ReactMouseEvent } from "react";
 import type { Branch, Thread, ThreadKind } from "../types";
 import { GrassBlock } from "./PixelBlock";
 import PixelTree from "./PixelTree";
 import { ThreadIcon } from "./ThreadIcon";
 import { Icon } from "./icons";
 import { useEscapeKey } from "../hooks/useEscapeKey";
+import { useResizeHandle } from "../hooks/useResizeHandle";
 import { readJson, writeJson } from "../utils/appStorage";
 
 interface Props {
@@ -237,30 +238,12 @@ export default memo(function Sidebar({
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   // 右缘拖拽改宽：pointer capture 锁在把手上，move 按起始偏移算宽，up/cancel 收尾。
-  const dragRef = useRef<{ startX: number; startW: number; pointerId: number } | null>(null);
-  const handleResizeDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!sidebarOpen || e.button !== 0) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    e.currentTarget.classList.add("dragging");
-    dragRef.current = { startX: e.clientX, startW: sidebarWidth, pointerId: e.pointerId };
-    e.preventDefault();
-  };
-  const handleResizeMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const s = dragRef.current;
-    if (!s || s.pointerId !== e.pointerId) return;
-    onResizeSidebar(s.startW + (e.clientX - s.startX));
-  };
-  const endResize = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (dragRef.current?.pointerId === e.pointerId) dragRef.current = null;
-    e.currentTarget.classList.remove("dragging");
-  };
-  // 宽度把手键盘调整：侧栏在左，→ 往右扩宽、← 收窄，与拖拽方向同向（右面板在右侧故反向）；步长同右面板，Shift 加速。
-  const handleResizeKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-    e.preventDefault();
-    const step = e.shiftKey ? 50 : 10;
-    onResizeSidebar(sidebarWidth + (e.key === "ArrowRight" ? step : -step));
-  };
+  const { handleResizeDown, handleResizeMove, endResize, handleResizeKeyDown } = useResizeHandle({
+    edge: "right",
+    getWidth: () => sidebarWidth,
+    onResize: onResizeSidebar,
+    enabled: sidebarOpen,
+  });
 
   // 级联语义：按 parentThreadId 链数该 Thread 的全部子孙（含各级 SubThread）。
   const descendantCounts = useMemo(() => {
