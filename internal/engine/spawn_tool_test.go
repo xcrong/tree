@@ -178,7 +178,7 @@ func TestSpawnTitleFallback(t *testing.T) {
 	}
 }
 
-// TestSpawnToolDeniedAsToolResult SubThread禁开子/scout/缺 task/非法工种的拒绝都回成
+// TestSpawnToolDeniedAsToolResult SubThread禁开子/explorer/缺 task/非法工种的拒绝都回成
 // toolresult（IsErr），不炸 loop（runTools 仍返回 true）。
 func TestSpawnToolDeniedAsToolResult(t *testing.T) {
 	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
@@ -189,10 +189,10 @@ func TestSpawnToolDeniedAsToolResult(t *testing.T) {
 		t.Fatalf("建SubThread失败: %v", err)
 	}
 	waitSub(t, e, deep.ID, domain.StatusSucceeded, 10*time.Second)
-	scoutParent := e.CreateThread(context.Background(), "侦察父", []domain.Workspace{{Path: dir}})
-	// Thread scout：同包直接置 Kind，测工种禁令。
+	explorerParent := e.CreateThread(context.Background(), "侦察父", []domain.Workspace{{Path: dir}})
+	// Thread explorer：同包直接置 Kind，测工种禁令。
 	e.mu.Lock()
-	e.threads[scoutParent.ID].Kind = domain.KindScout
+	e.threads[explorerParent.ID].Kind = domain.KindExplorer
 	e.mu.Unlock()
 	cases := []struct {
 		name     string
@@ -200,7 +200,7 @@ func TestSpawnToolDeniedAsToolResult(t *testing.T) {
 		args     string
 	}{
 		{"SubThread禁开子", deep.ID, `{"title":"再深","task":"再做"}`},
-		{"scout禁开子", scoutParent.ID, `{"title":"再分","task":"再做"}`},
+		{"explorer禁开子", explorerParent.ID, `{"title":"再分","task":"再做"}`},
 		{"缺task", parent.ID, `{"title":"x","kind":"worker"}`},
 		{"空task", parent.ID, `{"title":"x","task":"  "}`},
 		{"非法kind", parent.ID, `{"title":"x","task":"y","kind":"boss"}`},
@@ -241,7 +241,7 @@ func TestSpawnIsReadOnly(t *testing.T) {
 	}
 }
 
-// TestBuildReqHidesSpawnFromSubThread：SubThread/scout/reviewer 收到的工具定义里没有 spawn
+// TestBuildReqHidesSpawnFromSubThread：SubThread/explorer/reviewer 收到的工具定义里没有 spawn
 // （调了也注定被拒，不如不下发）；父 Thread worker 保留。
 func TestBuildReqHidesSpawnFromSubThread(t *testing.T) {
 	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
@@ -269,13 +269,13 @@ func TestBuildReqHidesSpawnFromSubThread(t *testing.T) {
 	if hasSpawn(child.ID) {
 		t.Fatal("SubThread不应看到 spawn 工具")
 	}
-	// 主 scout 同样隐藏（CanSpawnSubThread 禁止 scout 再开子）。
-	scout := e.CreateThread(context.Background(), "侦察", []domain.Workspace{{Path: dir}})
+	// 主 explorer 同样隐藏（CanSpawnSubThread 禁止 explorer 再开子）。
+	explorer := e.CreateThread(context.Background(), "侦察", []domain.Workspace{{Path: dir}})
 	e.mu.Lock()
-	e.threads[scout.ID].Kind = domain.KindScout
+	e.threads[explorer.ID].Kind = domain.KindExplorer
 	e.mu.Unlock()
-	if hasSpawn(scout.ID) {
-		t.Fatal("scout 不应看到 spawn 工具")
+	if hasSpawn(explorer.ID) {
+		t.Fatal("explorer 不应看到 spawn 工具")
 	}
 	// Thread标识：父/子各自填自身 th_ ID（同Thread固定、SubThread独立），供请求头 x-thread-id。
 	if req := e.buildReq(parent.ID); req == nil || req.ThreadID != parent.ID {
@@ -525,7 +525,7 @@ func TestResolveBindingPriority(t *testing.T) {
 		t.Fatalf("显式非法Thread应无 provider，实际 %v", p)
 	}
 	// SubThread忽略自身显式：工种空、无父（不回落全局快照）→ nil。
-	p, m = e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: "x", Kind: domain.KindScout, ProviderID: "nope"})
+	p, m = e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: "x", Kind: domain.KindExplorer, ProviderID: "nope"})
 	if p != nil || m != "" {
 		t.Fatalf("SubThread空工种无父应无 provider（不回落快照）：prov=%v model=%q", p, m)
 	}

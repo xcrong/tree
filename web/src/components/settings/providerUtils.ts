@@ -1,6 +1,6 @@
 import type { ModelDetailDTO, ModelProfileDTO, ThreadKind } from "../../types";
 
-export const KINDS: ThreadKind[] = ["worker", "scout", "reviewer"];
+export const KINDS: ThreadKind[] = ["worker", "explorer", "reviewer"];
 export const PROVIDER_KINDS = ["chat", "responses", "anthropic"] as const;
 
 export type KeyTab = "secret" | "env" | "file";

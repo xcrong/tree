@@ -217,8 +217,8 @@ func (f *fakeProviders) SetDefaults(d DefaultsInfo) (DefaultsInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for kind := range d.Kinds {
-		if kind != "worker" && kind != "scout" && kind != "reviewer" {
-			return DefaultsInfo{}, fmt.Errorf("defaults.kinds kind 非法 %q，应为 worker|scout|reviewer", kind)
+		if kind != "worker" && kind != "explorer" && kind != "reviewer" {
+			return DefaultsInfo{}, fmt.Errorf("defaults.kinds kind 非法 %q，应为 worker|explorer|reviewer", kind)
 		}
 	}
 	for kind, ref := range d.Kinds {
@@ -566,7 +566,7 @@ func TestHTTPDefaults(t *testing.T) {
 	}
 
 	// PUT 路由需显式构造（postJSON 发 POST，不适用）。
-	req := httptest.NewRequest(http.MethodPut, "/api/config/defaults", strings.NewReader(`{"provider":"a","kinds":{"scout":{"provider":"a"}}}`))
+	req := httptest.NewRequest(http.MethodPut, "/api/config/defaults", strings.NewReader(`{"provider":"a","kinds":{"explorer":{"provider":"a"}}}`))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != 200 {

@@ -304,7 +304,7 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 	return snap, taskID, nil
 }
 
-// kindList 返回 "worker|scout|reviewer"（错误文案用，由 domain 白名单派生）。
+// kindList 返回 "worker|explorer|reviewer"（错误文案用，由 domain 白名单派生）。
 func kindList() string {
 	ks := domain.AllThreadKinds()
 	out := make([]string, 0, len(ks))
@@ -314,10 +314,10 @@ func kindList() string {
 	return strings.Join(out, "|")
 }
 
-// runSpawnTool 解析 {title?, task required, kind worker|scout|reviewer default worker}，
+// runSpawnTool 解析 {title?, task required, kind worker|explorer|reviewer default worker}，
 // 调 SpawnSubThread 建SubThread并自动启动（不透传 model/provider，与 tools registry 口径一致），
 // 回 {subthreadId, title, taskId}。
-// 所有拒绝（参数缺失/SubThread禁开子/scout 禁开子/满员/非法工种）都回成 toolresult，不炸 loop。
+// 所有拒绝（参数缺失/SubThread禁开子/explorer 禁开子/满员/非法工种）都回成 toolresult，不炸 loop。
 func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) tools.Result {
 	args, perr := tools.ParseArgsMap(argsJSON)
 	if perr != nil {

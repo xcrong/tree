@@ -44,7 +44,7 @@ func testSubThread(t *testing.T, kind domain.ThreadKind) *domain.SubThread {
 
 // 全工种四工具直跑（无审批门控），Thread与SubThread双口径。
 func TestAllKindsAllTools(t *testing.T) {
-	for _, k := range []domain.ThreadKind{domain.KindWorker, domain.KindScout, domain.KindReviewer} {
+	for _, k := range []domain.ThreadKind{domain.KindWorker, domain.KindExplorer, domain.KindReviewer} {
 		th := testThread(t, k)
 		r, err := Execute(context.Background(), th, "read", `{"path":"a.txt"}`)
 		if err != nil || r.Output != "hello" {
@@ -419,14 +419,14 @@ func TestGrepTool(t *testing.T) {
 
 	// 只读 Workspace 纯读可用，Thread/SubThread 双口径。
 	ro := &domain.Thread{
-		ID: "th_1", Kind: domain.KindScout, Status: domain.StatusRunning,
+		ID: "th_1", Kind: domain.KindExplorer, Status: domain.StatusRunning,
 		Workspaces: []domain.Workspace{{Path: dir, ReadOnly: true}},
 	}
 	if r, err := Execute(ctx, ro, "grep", `{"pattern":"foo"}`); err != nil || !strings.Contains(r.Output, "a.txt:1:") {
 		t.Fatalf("只读 grep 应成功: %v %q", err, r.Output)
 	}
 	roSub := &domain.SubThread{
-		ID: "th_2", ParentThreadID: "th_1", Kind: domain.KindScout, Status: domain.StatusRunning,
+		ID: "th_2", ParentThreadID: "th_1", Kind: domain.KindExplorer, Status: domain.StatusRunning,
 		Workspaces: []domain.Workspace{{Path: dir, ReadOnly: true}},
 	}
 	if r, err := ExecuteSubThread(ctx, roSub, "grep", `{"pattern":"foo"}`); err != nil || !strings.Contains(r.Output, "a.txt:1:") {

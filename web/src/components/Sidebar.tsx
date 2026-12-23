@@ -96,7 +96,7 @@ function label(t: Thread): string {
 /** 工种徽标降档：1 字符 + 现有 badge 变体分色，完整工种走 title/aria-label（颜色不作唯一信号）。 */
 const KIND_BADGE: Record<ThreadKind, { short: string; variant: string }> = {
   worker: { short: "W", variant: "is-warn" },
-  scout: { short: "S", variant: "is-accent" },
+  explorer: { short: "E", variant: "is-accent" },
   reviewer: { short: "R", variant: "is-danger" },
 };
 

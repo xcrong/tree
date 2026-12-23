@@ -245,10 +245,10 @@ var eventByMsg = map[string]string{
 	"LLM二判结果":      "judge_result",
 	"LLM二判失败按完工放行": "judge_failed_fallback_done",
 	// 工具
-	"tool 执行":                           "tool_executed",
-	"tool 执行失败":                         "tool_failed",
-	"tool thread not found":             "tool_thread_not_found",
-	"scout tried non-readonly MCP tool": "scout_mcp_blocked",
+	"tool 执行":                              "tool_executed",
+	"tool 执行失败":                            "tool_failed",
+	"tool thread not found":                "tool_thread_not_found",
+	"explorer tried non-readonly MCP tool": "explorer_mcp_blocked",
 	// provider 三协议
 	"responses 请求":           "provider_request",
 	"chat 请求":                "provider_request",

@@ -24,7 +24,7 @@ type CodemodeSectionOpts struct {
 	Mode         string                    // on | only
 	InlineBudget int                       // 估算 token 预算，0 表示只列名字不内联声明
 	ListedDirect []tools.ToolDef           // mode=only 时被隐藏的 direct 工具声明，须在 section 内联
-	ReadOnlyOnly bool                      // scout 等只读场景：文案不承诺写能力
+	ReadOnlyOnly bool                      // explorer 等只读场景：文案不承诺写能力
 }
 
 const charsPerToken = 4

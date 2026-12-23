@@ -5,7 +5,7 @@ package domain
 
 import "fmt"
 
-// ValidateThread checks the Thread: Kind must be worker/scout/reviewer.
+// ValidateThread checks the Thread: Kind must be worker/explorer/reviewer.
 // Only Kind is checked, not Status: archived is a seal state and does not change validation semantics.
 func (t *Thread) ValidateThread() error {
 	if t.Kind == "" {

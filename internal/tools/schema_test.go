@@ -123,12 +123,12 @@ func TestRegistryReadPagination(t *testing.T) {
 	}
 }
 
-// TestExecReadOnlyCWD 全只读 Workspace（如开出的 scout SubThread）上命令全放行（对齐 pi）：
+// TestExecReadOnlyCWD 全只读 Workspace（如开出的 explorer SubThread）上命令全放行（对齐 pi）：
 // 空 cwd 与显式 cwd 都应成功；写/ exec 写同样允许，以 OS 权限为准，不设路径禁区。Thread与SubThread双口径。
 func TestExecReadOnlyCWD(t *testing.T) {
 	dir := t.TempDir()
 	th := &domain.Thread{
-		ID: "th_1", Kind: domain.KindScout, Status: domain.StatusRunning,
+		ID: "th_1", Kind: domain.KindExplorer, Status: domain.StatusRunning,
 		Workspaces: []domain.Workspace{{Path: dir, ReadOnly: true}},
 	}
 	ctx := context.Background()
@@ -151,7 +151,7 @@ func TestExecReadOnlyCWD(t *testing.T) {
 		t.Fatalf("只读Thread write 应允许: %v", err)
 	}
 	st := &domain.SubThread{
-		ID: "th_2", ParentThreadID: "th_1", Kind: domain.KindScout, Status: domain.StatusRunning,
+		ID: "th_2", ParentThreadID: "th_1", Kind: domain.KindExplorer, Status: domain.StatusRunning,
 		Workspaces: []domain.Workspace{{Path: dir, ReadOnly: true}},
 	}
 	if r, err := ExecuteSubThread(ctx, st, "exec", `{"cmd":"echo hi"}`); err != nil || !strings.Contains(r.Output, "hi") {
@@ -174,7 +174,7 @@ func TestExecReadOnlyAllowsWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	ro := &domain.Thread{
-		ID: "th_1", Kind: domain.KindScout, Status: domain.StatusRunning,
+		ID: "th_1", Kind: domain.KindExplorer, Status: domain.StatusRunning,
 		Workspaces: []domain.Workspace{{Path: dir, ReadOnly: true}},
 	}
 	for _, cmd := range []string{`{"cmd":"touch pwned.txt"}`, `{"cmd":"echo x > f"}`, `{"cmd":"rm victim.txt"}`} {
@@ -210,7 +210,7 @@ func TestExecReadOnlyAllowsWrite(t *testing.T) {
 	}
 	// 只读 SubThread同样放行。
 	roSub := &domain.SubThread{
-		ID: "th_2", ParentThreadID: "th_1", Kind: domain.KindScout, Status: domain.StatusRunning,
+		ID: "th_2", ParentThreadID: "th_1", Kind: domain.KindExplorer, Status: domain.StatusRunning,
 		Workspaces: []domain.Workspace{{Path: dir, ReadOnly: true}},
 	}
 	if r, err := ExecuteSubThread(ctx, roSub, "exec", `{"cmd":"touch sub.txt"}`); err != nil || r.IsErr {

@@ -12,7 +12,7 @@ export type Status =
   | "interrupted"
   | "archived";
 
-export type ThreadKind = "worker" | "scout" | "reviewer";
+export type ThreadKind = "worker" | "explorer" | "reviewer";
 
 // 后端 Block.Kind：text | reasoning | reasoning_summary | toolcall | toolresult | dispatch | done | image
 //（dispatch=父 Thread 派发给 SubThread的首条指令，按 user 文本透传；done=子终态回父的一行完成提示，Name=SubThread ID供跳转，Text=完整结果供 provider 消费，展示层默认只显首行、展开卡显回报正文）。
@@ -445,7 +445,7 @@ export interface KindDefault {
   thinkingEffort?: string;
 }
 
-// GET/PUT /api/config/defaults。kinds 只认 worker|scout|reviewer。
+// GET/PUT /api/config/defaults。kinds 只认 worker|explorer|reviewer。
 // llmJudgeContinue 是实验性 LLM 二判续跑开关（缺省 false=关，通用页可开）。
 export interface DefaultsInfo {
   provider: string;
@@ -497,7 +497,7 @@ export interface VersionInfo {
 
 // MCP 远程工具（GET /api/mcp/servers -> {servers:[...]}，后端 mcp.ServerStatus 只读展示）。
 // tools 为已注册到引擎的远程工具：registeredName=注册名（mcp_<server>_<tool>），
-// remoteName=服务端原名，readOnly=true 表示只读（scout SubThread可见）。
+// remoteName=服务端原名，readOnly=true 表示只读（explorer SubThread可见）。
 export interface MCPToolInfo {
   registeredName: string;
   remoteName: string;

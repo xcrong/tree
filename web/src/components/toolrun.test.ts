@@ -85,8 +85,8 @@ describe("toolHeaderPreview / toolFullArgsText", () => {
   });
 
   test("spawn 回退卡：头显 title（含 kind），task 未在头显全时展开补原文", () => {
-    const withTitle = item({ name: "spawn", args: j({ title: "调查", kind: "scout", task: "做 X" }) });
-    expect(toolHeaderPreview(withTitle)).toBe("调查 (scout)");
+    const withTitle = item({ name: "spawn", args: j({ title: "调查", kind: "explorer", task: "做 X" }) });
+    expect(toolHeaderPreview(withTitle)).toBe("调查 (explorer)");
     expect(toolFullArgsText(withTitle)).toBe("做 X");
     const noTitle = item({ name: "spawn", args: j({ task: "做 X" }) });
     expect(toolHeaderPreview(noTitle)).toBe("做 X");

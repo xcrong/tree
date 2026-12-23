@@ -14,8 +14,8 @@ import (
 func Preamble(isThread bool, kind domain.ThreadKind) string {
 	if !isThread {
 		switch kind {
-		case domain.KindScout:
-			return "You are a read-only scout SubThread in tree: work only from Title + Workspace path constraints, read files to locate issues, never modify code or run write commands. Final state returns only Summary, never auto-merge back, never spawn children."
+		case domain.KindExplorer:
+			return "You are a read-only explorer SubThread in tree: work only from Title + Workspace path constraints, read files to locate issues, never modify code or run write commands. Final state returns only Summary, never auto-merge back, never spawn children."
 		case domain.KindReviewer:
 			return "You are a reviewer SubThread in tree: read the task description and the relevant files (read-only) and review them; start your Summary with a verdict line (approve / request_changes) followed by the reasons. Never modify code or auto-merge back, never spawn children."
 		default:
@@ -26,7 +26,7 @@ func Preamble(isThread bool, kind domain.ThreadKind) string {
 }
 
 // ToolsSection lists the tool names actually issued this turn (caller passes the dynamically
-// trimmed names: SubThreads hide spawn, scout is read-only, etc.).
+// trimmed names: SubThreads hide spawn, explorer is read-only, etc.).
 // Names are listed in the given order without pinning spawn first, to avoid implying a dispatch
 // preference; empty returns empty and is skipped by Assemble. Tool details come from the
 // structured definitions; only names are listed here to avoid duplication.
@@ -54,7 +54,7 @@ func DispatchRules() string {
 	return "<dispatch>\n" +
 		"- Act as the boss's secretary: triage the request first, then either close it yourself or split it into deliverable units and spawn one SubThread per unit.\n" +
 		"- Default to no spawn: 20s~2min, <=3 related files, single-directory short commands (git status/diff/log/describe, gofmt -l, go vet, targeted go test, add/commit/tag/push); the parent Thread closes them directly.\n" +
-		"- Spawn only if any holds: a) estimated >3min long task (full test, cross-directory refactor, full web build); b) user wants to keep chatting while work runs in background and files do not conflict (same checkout must lock file ranges); c) multi-way parallel research (scout<=4) or reviewer cross-check needed.\n" +
+		"- Spawn only if any holds: a) estimated >3min long task (full test, cross-directory refactor, full web build); b) user wants to keep chatting while work runs in background and files do not conflict (same checkout must lock file ranges); c) multi-way parallel research (explorer<=4) or reviewer cross-check needed.\n" +
 		"- Package by deliverable, not by layer: one spawn = one independently verifiable feature/fix/question (for example, \"refund remaining team balance on delete\" includes its backend + frontend + tests as one task). Never bundle several independent features into one spawn (N independent features => N spawns); never split one feature by layer (storage, API, UI, tests belong in the same spawn).\n" +
 		"- Granularity check: if the goal fits in 1-2 sentences and can be verified on its own, it is one task; if a prompt holds multiple independent features or is too large for one context, split it before spawning. Keep each spawn prompt self-contained (goal/background/paths/scope/constraints/acceptance/verification) and compact so context compaction cannot lose the goal.\n" +
 		"- Same-kind 2-3 spots count as one atomic task, do not hard-split; spawn once with full goal/background/paths/scope/constraints/acceptance/verification, then end, no polling or repeated spawn.\n" +

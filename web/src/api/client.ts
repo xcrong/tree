@@ -245,7 +245,7 @@ function toThread(raw: unknown): Thread {
     ...(typeof r.parentThreadId === "string" && r.parentThreadId !== ""
       ? { parentThreadId: r.parentThreadId }
       : {}),
-    kind: pickEnum("thread.kind", r.kind, ["worker", "scout", "reviewer"] as const, "worker"),
+    kind: pickEnum("thread.kind", r.kind, ["worker", "explorer", "reviewer"] as const, "worker"),
     title: asString(r.title),
     status: pickEnum("thread.status", r.status, ["pending", "running", "succeeded", "failed", "cancelled", "interrupted", "archived"] as const, "pending"),
     children: kids.filter((x: unknown): x is string => typeof x === "string"),
@@ -683,9 +683,9 @@ export function getMCPServers(): Promise<MCPServerInfo[]> {
   );
 }
 
-// DefaultsInfo 边界归一（与 toThread 同风格）：kinds 只认 worker|scout|reviewer，
+// DefaultsInfo 边界归一（与 toThread 同风格）：kinds 只认 worker|explorer|reviewer，
 // provider/model/thinkingEffort 缺失或空串省略（空=跟随父级），展示层不必到处 \"\" 兜底。
-const THREAD_KINDS: readonly ThreadKind[] = ["worker", "scout", "reviewer"];
+const THREAD_KINDS: readonly ThreadKind[] = ["worker", "explorer", "reviewer"];
 
 function toDefaultsInfo(raw: unknown): DefaultsInfo {
   const r = asRecord(raw);

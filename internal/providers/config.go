@@ -435,7 +435,7 @@ type Config struct {
 	Codemode         CodemodeConfig
 }
 
-// threadKindList 返回 "worker|scout|reviewer"（错误文案用，由 domain 白名单派生）。
+// threadKindList 返回 "worker|explorer|reviewer"（错误文案用，由 domain 白名单派生）。
 func threadKindList() string {
 	ks := domain.AllThreadKinds()
 	out := make([]string, 0, len(ks))

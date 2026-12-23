@@ -7,7 +7,7 @@ import { KINDS } from "./providerUtils";
 
 const KIND_META: Record<ThreadKind, { title: string; desc: string }> = {
   worker: { title: "Worker（执行）", desc: "改代码" },
-  scout: { title: "Scout（调研）", desc: "检索与探索" },
+  explorer: { title: "Explorer（调研）", desc: "检索与探索" },
   reviewer: { title: "Reviewer（评审）", desc: "审查代码" },
 };
 

@@ -21,7 +21,7 @@ TreeAgent organizes work in three levels:
 | Level | Role |
 |---|---|
 | **Branch** | A scheduling domain bound to a single workspace directory. It groups threads and never runs the model itself. |
-| **Thread** | The main agent unit: owns a conversation, runs tools, and can spawn SubThreads. Thread kinds are `worker` (full toolset), `scout` (read-only research), and `reviewer` (reviews the task read-only and puts an approve/request_changes recommendation in its Summary). |
+| **Thread** | The main agent unit: owns a conversation, runs tools, and can spawn SubThreads. Thread kinds are `worker` (full toolset), `explorer` (read-only research), and `reviewer` (reviews the task read-only and puts an approve/request_changes recommendation in its Summary). |
 | **SubThread** | Delegated child task created via the `spawn` tool. It receives only a title and workspace path constraints — not the parent's full history — and returns only a `Summary`. It never merges back automatically. |
 
 Key constraints:
@@ -167,7 +167,7 @@ Notes:
 
 - API keys can be supplied via `api_key` (plaintext, allowed but discouraged), `api_key_env` (environment variable name), or `api_key_file` (path to a file containing the key).
 - Provider-level `kind` is the default; a model profile's own `kind` takes precedence. If the provider-level `kind` is omitted, every model profile must specify one.
-- `[defaults.kinds.worker]`, `[defaults.kinds.scout]`, and `[defaults.kinds.reviewer]` optionally set per-kind provider/model defaults.
+- `[defaults.kinds.worker]`, `[defaults.kinds.explorer]`, and `[defaults.kinds.reviewer]` optionally set per-kind provider/model defaults.
 - `[defaults].llm_judge_continue` (default `false`; toggle in Settings → General) enables the experimental LLM termination judge: when a turn ends with no tool calls, the same model is asked once more whether the work is actually unfinished, and the turn auto-continues if so. Deterministic continuations (colon ending, truncated output, empty body, unknown-tool notice) stay on either way.
 - Legacy keys such as `default_model` or `models` are ignored.
 

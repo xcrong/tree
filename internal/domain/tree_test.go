@@ -38,7 +38,7 @@ func TestValidateThread(t *testing.T) {
 	if err := illegal.ValidateThread(); err == nil {
 		t.Fatal("非法 Kind 应拒绝")
 	}
-	for _, k := range []ThreadKind{KindWorker, KindScout, KindReviewer} {
+	for _, k := range []ThreadKind{KindWorker, KindExplorer, KindReviewer} {
 		ok := &Thread{ID: "th_1", Kind: k}
 		if err := ok.ValidateThread(); err != nil {
 			t.Fatalf("%s 应合法: %v", k, err)
@@ -66,9 +66,9 @@ func TestValidateSubThread(t *testing.T) {
 }
 
 func TestKindSpawnPolicy(t *testing.T) {
-	s := &Thread{ID: "th_1", Kind: KindScout}
+	s := &Thread{ID: "th_1", Kind: KindExplorer}
 	if err := s.CanSpawnSubThread(); err == nil {
-		t.Fatal("scout 应禁开子")
+		t.Fatal("explorer 应禁开子")
 	}
 	r := &Thread{ID: "th_1", Kind: KindReviewer}
 	if err := r.CanSpawnSubThread(); err == nil {

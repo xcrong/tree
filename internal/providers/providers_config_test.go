@@ -113,7 +113,7 @@ model = "m2"
 provider = "a"
 model = "wm"
 
-[defaults.kinds.scout]
+[defaults.kinds.explorer]
 provider = "b"
 `
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
@@ -149,8 +149,8 @@ provider = "b"
 	if cfg.KindDefaults["worker"] != (ProviderRef{Provider: "a", Model: "wm"}) {
 		t.Fatalf("worker 默认不对: %+v", cfg.KindDefaults)
 	}
-	if cfg.KindDefaults["scout"] != (ProviderRef{Provider: "b"}) {
-		t.Fatalf("scout 默认不对: %+v", cfg.KindDefaults)
+	if cfg.KindDefaults["explorer"] != (ProviderRef{Provider: "b"}) {
+		t.Fatalf("explorer 默认不对: %+v", cfg.KindDefaults)
 	}
 	// 旧格式（只有 model/models、无档案）不再兼容：直接报错提示重配。
 	old := filepath.Join(dir, "old.toml")
@@ -531,7 +531,7 @@ provider = "a"
 model = "m1"
 thinking_effort = " High "
 
-[defaults.kinds.scout]
+[defaults.kinds.explorer]
 provider = "a"
 `
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
@@ -544,7 +544,7 @@ provider = "a"
 	if got := cfg.KindDefaults["worker"].ThinkingEffort; got != "high" {
 		t.Fatalf("工种强度应规范化读入，实际 %q", got)
 	}
-	if got := cfg.KindDefaults["scout"].ThinkingEffort; got != "" {
+	if got := cfg.KindDefaults["explorer"].ThinkingEffort; got != "" {
 		t.Fatalf("旧工种默认应零值兼容，实际 %q", got)
 	}
 	p2 := filepath.Join(dir, "roundtrip.toml")
@@ -562,7 +562,7 @@ provider = "a"
 	if err := ValidateKindDefaults(map[string]ProviderRef{"worker": {Provider: "a", ThinkingEffort: "banana"}}, cfg.Providers); err == nil {
 		t.Fatal("非法工种 thinking_effort 应被拒")
 	}
-	if err := ValidateKindDefaults(map[string]ProviderRef{"scout": {ThinkingEffort: "banana"}}, cfg.Providers); err == nil {
+	if err := ValidateKindDefaults(map[string]ProviderRef{"explorer": {ThinkingEffort: "banana"}}, cfg.Providers); err == nil {
 		t.Fatal("provider 为空的非法工种强度也应被拒")
 	}
 }

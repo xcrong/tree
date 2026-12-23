@@ -486,8 +486,8 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	// SubThread不给 spawn 工具：SubThread调了也注定被拒（禁开子），
 	// 不如直接不下发，省 token 与无效 tool 往返。动态条件（归档/满员）仍走 toolresult。
 	canSpawn := isThread && kind == domain.KindWorker
-	// scout SubThread只读侦察：非只读 MCP 工具不下发（执行点亦拦截，双保险）。
-	isScoutSub := !isThread && kind == domain.KindScout
+	// explorer SubThread只读侦察：非只读 MCP 工具不下发（执行点亦拦截，双保险）。
+	isExplorerSub := !isThread && kind == domain.KindExplorer
 	opts := e.getCodemodeOptions()
 	allDefs := e.registry.List()
 	var listedDirect []tools.ToolDef
@@ -500,7 +500,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 		if t.Name == "spawn" && !canSpawn {
 			continue
 		}
-		if isScoutSub && t.Handler != nil && !t.ReadOnly {
+		if isExplorerSub && t.Handler != nil && !t.ReadOnly {
 			continue
 		}
 		if opts.Mode == prompt.CodemodeModeOnly && t.Exposure != tools.ExposureModelOnly {
@@ -515,12 +515,12 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 	for _, t := range tdefs {
 		names = append(names, t.Name)
 	}
-	// codemode 对 Thread/SubThread/scout 一律下发，声明按注册表 schema 动态渲染防漂移；
-	// scout SubThread只声明只读可调工具（执行点 codDispatch 还会再拦一层，声明只是省无效往返）。
+	// codemode 对 Thread/SubThread/explorer 一律下发，声明按注册表 schema 动态渲染防漂移；
+	// explorer SubThread只声明只读可调工具（执行点 codDispatch 还会再拦一层，声明只是省无效往返）。
 	var callable []tools.ToolDef
 	for _, n := range codemodeCallable {
 		if def, ok := e.registry.Get(n); ok {
-			if isScoutSub && !def.ReadOnly {
+			if isExplorerSub && !def.ReadOnly {
 				continue
 			}
 			callable = append(callable, def)
@@ -547,7 +547,7 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 				Mode:         opts.Mode,
 				InlineBudget: opts.InlineBudget,
 				ListedDirect: listedDirect,
-				ReadOnlyOnly: isScoutSub,
+				ReadOnlyOnly: isExplorerSub,
 			})
 			break
 		}
@@ -788,11 +788,11 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 		slog.Error("tool thread not found", "thread", threadID, "tool", name, "elapsed", time.Since(toolStart))
 		return tools.Result{Output: "Thread not found", IsErr: true}
 	}
-	// scout SubThread禁调非只读 MCP 工具（buildReq 已不下发，此处拦截绕过下发的调用）。
-	if okS && sCur != nil && sCur.Kind == domain.KindScout {
+	// explorer SubThread禁调非只读 MCP 工具（buildReq 已不下发，此处拦截绕过下发的调用）。
+	if okS && sCur != nil && sCur.Kind == domain.KindExplorer {
 		if def, ok := e.registry.Get(name); ok && def.Handler != nil && !def.ReadOnly {
-			slog.Warn("scout tried non-readonly MCP tool", "thread", threadID, "tool", name)
-			return tools.Result{Output: "scout SubThreads may only call read-only MCP tools", IsErr: true}
+			slog.Warn("explorer tried non-readonly MCP tool", "thread", threadID, "tool", name)
+			return tools.Result{Output: "explorer SubThreads may only call read-only MCP tools", IsErr: true}
 		}
 	}
 	// 外部工具（MCP）优先走注册 Handler；无 Handler 才走内置分发。

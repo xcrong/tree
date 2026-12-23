@@ -199,27 +199,27 @@ func TestCodemodeNestedWriteAudited(t *testing.T) {
 	}
 }
 
-// TestCodemodeScoutWriteRejected: scout SubThread嵌套写被执行点拦截且盘未动。
-func TestCodemodeScoutWriteRejected(t *testing.T) {
+// TestCodemodeExplorerWriteRejected: explorer SubThread嵌套写被执行点拦截且盘未动。
+func TestCodemodeExplorerWriteRejected(t *testing.T) {
 	e, th, dir := codemodeSetup(t)
 	e.mu.Lock()
-	e.subThreads["th_scoutcm"] = &domain.SubThread{
-		ID:             "th_scoutcm",
+	e.subThreads["th_explorercm"] = &domain.SubThread{
+		ID:             "th_explorercm",
 		ParentThreadID: th.ID,
-		Kind:           domain.KindScout,
+		Kind:           domain.KindExplorer,
 		Status:         domain.StatusRunning,
 		Workspaces:     []domain.Workspace{{Path: dir}},
 	}
 	e.mu.Unlock()
-	res := e.runCodemode(context.Background(), "th_scoutcm", codemodeArgs(t, `await tools.write({path:"scout.txt", content:"nope"});`))
+	res := e.runCodemode(context.Background(), "th_explorercm", codemodeArgs(t, `await tools.write({path:"explorer.txt", content:"nope"});`))
 	if !res.IsErr {
-		t.Fatalf("scout 嵌套 write 应被拒，实际成功: %q", res.Output)
+		t.Fatalf("explorer 嵌套 write 应被拒，实际成功: %q", res.Output)
 	}
-	if !strings.Contains(res.Output, "scout") || !strings.Contains(res.Output, "tools.write") {
-		t.Fatalf("拒绝信息应点名 scout 与 tools.write，实际 %q", res.Output)
+	if !strings.Contains(res.Output, "explorer") || !strings.Contains(res.Output, "tools.write") {
+		t.Fatalf("拒绝信息应点名 explorer 与 tools.write，实际 %q", res.Output)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "scout.txt")); !os.IsNotExist(err) {
-		t.Fatalf("scout 被拒的 write 不应落地，stat err=%v", err)
+	if _, err := os.Stat(filepath.Join(dir, "explorer.txt")); !os.IsNotExist(err) {
+		t.Fatalf("explorer 被拒的 write 不应落地，stat err=%v", err)
 	}
 }
 

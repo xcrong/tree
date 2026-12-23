@@ -52,12 +52,12 @@ func TestInitialProviderDegradesWithoutUsableProvider(t *testing.T) {
 func TestKindDefaultsByThreadKindPreservesThinkingEffort(t *testing.T) {
 	in := map[string]providers.ProviderRef{
 		"worker":   {Provider: "a", Model: "wm", ThinkingEffort: "xhigh"},
-		"scout":    {Provider: "b", Model: "sm", ThinkingEffort: ""},
+		"explorer": {Provider: "b", Model: "sm", ThinkingEffort: ""},
 		"reviewer": {Provider: "a", Model: "rm", ThinkingEffort: "low"},
 	}
 	want := map[domain.ThreadKind]providers.ProviderRef{
 		domain.KindWorker:   {Provider: "a", Model: "wm", ThinkingEffort: "xhigh"},
-		domain.KindScout:    {Provider: "b", Model: "sm", ThinkingEffort: ""},
+		domain.KindExplorer: {Provider: "b", Model: "sm", ThinkingEffort: ""},
 		domain.KindReviewer: {Provider: "a", Model: "rm", ThinkingEffort: "low"},
 	}
 	got := providers.KindDefaultsByThreadKind(in)

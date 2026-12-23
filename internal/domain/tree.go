@@ -161,7 +161,7 @@ type ThreadKind string
 
 const (
 	KindWorker   ThreadKind = "worker"   // 实现，全工具（仅 Thread 可派发 SubThread）
-	KindScout    ThreadKind = "scout"    // 搜集，ReadOnly，禁止派发 SubThread
+	KindExplorer ThreadKind = "explorer" // 搜集，ReadOnly，禁止派发 SubThread
 	KindReviewer ThreadKind = "reviewer" // 审 Diff，出 verdict，不自动合回
 )
 
@@ -287,12 +287,12 @@ type Message struct {
 
 // AllThreadKinds 列出全部合法工种（顺序即 UI/schema 顺序）。
 func AllThreadKinds() []ThreadKind {
-	return []ThreadKind{KindWorker, KindScout, KindReviewer}
+	return []ThreadKind{KindWorker, KindExplorer, KindReviewer}
 }
 
-// ValidThreadKind 判工种是否为 worker|scout|reviewer（白名单真源，providers/tools/engine 均由此派生）。
+// ValidThreadKind 判工种是否为 worker|explorer|reviewer（白名单真源，providers/tools/engine 均由此派生）。
 func ValidThreadKind(k ThreadKind) bool {
-	return k == KindWorker || k == KindScout || k == KindReviewer
+	return k == KindWorker || k == KindExplorer || k == KindReviewer
 }
 
 // ValidateSubThread checks the SubThread: ParentThreadID + Kind must be non-empty with a valid Kind.
@@ -309,13 +309,13 @@ func (s *SubThread) ValidateSubThread() error {
 	return nil
 }
 
-// CanSpawnSubThread: only worker can spawn children; scout/reviewer are denied.
+// CanSpawnSubThread: only worker can spawn children; explorer/reviewer are denied.
 // Archived Threads cannot spawn (must unarchive first).
 func (t *Thread) CanSpawnSubThread() error {
 	if t.Status == StatusArchived {
 		return fmt.Errorf("Archived threads cannot spawn children, unarchive first")
 	}
-	if t.Kind == KindScout || t.Kind == KindReviewer {
+	if t.Kind == KindExplorer || t.Kind == KindReviewer {
 		return fmt.Errorf("%s cannot spawn children", t.Kind)
 	}
 	return nil

@@ -81,13 +81,13 @@ func (e *Engine) auditWriteCall(threadID, callID, name, args string) {
 	}
 }
 
-// isScoutSubThread 查Thread快照：只有SubThread池中的 scout 才算只读侦察Thread，
-// Thread即便 Kind 被标成 scout 也不适用（与 buildReq 的 isScoutSub 同口径）。
-func (e *Engine) isScoutSubThread(threadID string) bool {
+// isExplorerSubThread 查Thread快照：只有SubThread池中的 explorer 才算只读侦察Thread，
+// Thread即便 Kind 被标成 explorer 也不适用（与 buildReq 的 isExplorerSub 同口径）。
+func (e *Engine) isExplorerSubThread(threadID string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s, ok := e.subThreads[threadID]
-	return ok && s != nil && s.Kind == domain.KindScout
+	return ok && s != nil && s.Kind == domain.KindExplorer
 }
 
 // codCallFunc bridges one nested call: JS args are JSON-round-tripped into
@@ -108,10 +108,10 @@ func (e *Engine) codCallFunc(vm *sobek.Runtime, runCtx context.Context, threadID
 	}
 }
 
-// codDispatch 是 tools.* 与 api() 共用的嵌套分发：ban 拦截 → scout 只读拦截 →
-// 写审计 → spawn/后台 exec 特判 → execWithRepoLock。scout 拦截必须在这里做（而非只靠 buildReq 不下发）：
+// codDispatch 是 tools.* 与 api() 共用的嵌套分发：ban 拦截 → explorer 只读拦截 →
+// 写审计 → spawn/后台 exec 特判 → execWithRepoLock。explorer 拦截必须在这里做（而非只靠 buildReq 不下发）：
 // 片段是程序化入口，模型可绕过下发清单直接拼调用，执行点拦截才是真边界；
-// 且必须覆盖内置写工具——execWithRepoLock 现有的 scout 检查只拦带 Handler 的
+// 且必须覆盖内置写工具——execWithRepoLock 现有的 explorer 检查只拦带 Handler 的
 // MCP 工具，内置 write/edit/exec 走 Execute 分发时不在其列。
 func (e *Engine) codDispatch(vm *sobek.Runtime, runCtx context.Context, threadID, name, argsJSON string, col *codemodeCollector) sobek.Value {
 	p, resolve, reject := vm.NewPromise()
@@ -119,8 +119,8 @@ func (e *Engine) codDispatch(vm *sobek.Runtime, runCtx context.Context, threadID
 		_ = reject(codemodeBannedError(vm, name))
 		return vm.ToValue(p)
 	}
-	if e.isScoutSubThread(threadID) && !e.isReadOnly(name) {
-		_ = reject(codemodeJSError(vm, fmt.Sprintf("codemode: scout SubThreads may only call read-only tools; tools.%s denied", name)))
+	if e.isExplorerSubThread(threadID) && !e.isReadOnly(name) {
+		_ = reject(codemodeJSError(vm, fmt.Sprintf("codemode: explorer SubThreads may only call read-only tools; tools.%s denied", name)))
 		return vm.ToValue(p)
 	}
 	callID := fmt.Sprintf("codemode-%s-%d", name, time.Now().UnixNano())

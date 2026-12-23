@@ -110,16 +110,16 @@ func TestResolveBindingSources(t *testing.T) {
 	e.SetKindProviderDefaults(map[domain.ThreadKind]ProviderRef{domain.KindWorker: {Provider: "b"}})
 
 	// Thread 空绑定回 nil：不静默改用快照，也不看工种默认。
-	if p, _ := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindScout}); p != nil {
+	if p, _ := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindExplorer}); p != nil {
 		t.Fatalf("Thread 空绑定应无 provider，实际 %v", p)
 	}
 	// Thread显式仍赢。
-	p, _ := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindScout, ProviderID: "a"})
+	p, _ := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindExplorer, ProviderID: "a"})
 	if p != provA {
 		t.Fatalf("Thread显式应赢，实际 %v", p)
 	}
 	// Thread 解析不了也回 nil（不回落快照）。
-	if p, _ := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindScout, ProviderID: "nope"}); p != nil {
+	if p, _ := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindExplorer, ProviderID: "nope"}); p != nil {
 		t.Fatalf("Thread 未知绑定应无 provider，实际 %v", p)
 	}
 	// Thread忽略工种默认（Worker 也不看 b）。
@@ -127,13 +127,13 @@ func TestResolveBindingSources(t *testing.T) {
 		t.Fatalf("Thread应忽略工种默认，实际 %v", p)
 	}
 	// SubThread两源都空：工种空 + 无父 → nil（不回落全局快照）。
-	ps, _ := e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: "x", Kind: domain.KindScout})
+	ps, _ := e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: "x", Kind: domain.KindExplorer})
 	if ps != nil {
 		t.Fatalf("SubThread空工种无父应无 provider（不回落快照），实际 %v", ps)
 	}
 	// 父 Thread 存在但显式绑定为空：同样 nil。
 	emptyParent := e.CreateThreadWithProvider(context.Background(), "空父", nil, "", "")
-	ps, _ = e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: emptyParent.ID, Kind: domain.KindScout})
+	ps, _ = e.resolveSubBinding(domain.SubThread{ID: "s", ParentThreadID: emptyParent.ID, Kind: domain.KindExplorer})
 	if ps != nil {
 		t.Fatalf("父 Thread 显式绑定为空应无 provider，实际 %v", ps)
 	}
@@ -198,7 +198,7 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	if builds["a"] != 2 || builds["b"] != 1 {
 		t.Fatalf("应只重建 a：%v", builds)
 	}
-	pb, _ := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindScout, ProviderID: "a"})
+	pb, _ := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindExplorer, ProviderID: "a"})
 	if pb.ModelName() != "v2" {
 		t.Fatalf("绑定Thread应立即用新实现：%v", pb.ModelName())
 	}
@@ -209,7 +209,7 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	if _, err := e.providerFor("a", ""); err == nil {
 		t.Fatalf("删掉的 ID 应不可再解析")
 	}
-	pDel, _ := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindScout, ProviderID: "a"})
+	pDel, _ := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindExplorer, ProviderID: "a"})
 	if pDel != nil {
 		t.Fatalf("删掉的 ID 不该回退到任何 provider，实际 %v", pDel)
 	}
@@ -218,7 +218,7 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 	runtime := &countingStub{name: "b-runtime", model: "run-m"}
 	e.SetProvider(runtime)
 	e.InvalidateProviderCache("b")
-	bound, boundModel := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindScout, ProviderID: "b"})
+	bound, boundModel := e.resolveBinding(domain.Thread{ID: "x", Kind: domain.KindExplorer, ProviderID: "b"})
 	if bound.ModelName() != "cfg-m" {
 		t.Fatalf("绑定Thread应回落配置钉死模型 cfg-m，实际 %v", bound.ModelName())
 	}
@@ -226,7 +226,7 @@ func TestInvalidateProviderCacheUpdateDeleteSwitch(t *testing.T) {
 		t.Fatalf("绑定Thread Model 空时不应保留运行时覆盖，实际 %q", boundModel)
 	}
 	// 无绑定 Thread 换快照也不跟着走：它没有 provider（由 runLoop 判失败）。
-	unbound, _ := e.resolveBinding(domain.Thread{ID: "y", Kind: domain.KindScout})
+	unbound, _ := e.resolveBinding(domain.Thread{ID: "y", Kind: domain.KindExplorer})
 	if unbound != nil {
 		t.Fatalf("无绑定Thread应无 provider，实际 %v", unbound)
 	}
