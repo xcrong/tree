@@ -282,7 +282,21 @@ func browserOpenCommand(goos, url string) (string, []string) {
 // openBrowser 尽力而为：失败只记 warn，不崩服务。
 func openBrowser(url string) {
 	name, args := browserOpenCommand(runtime.GOOS, url)
-	if err := exec.Command(name, args...).Start(); err != nil {
+	if err := openBrowserCmd(exec.Command(name, args...), func(err error) {
+		if err != nil {
+			slog.Warn("打开浏览器子进程退出异常", "url", url, "err", logging.ErrText(err, 200))
+		}
+	}); err != nil {
 		slog.Warn("自动开浏览器失败，请手动打开", "url", url, "err", logging.ErrText(err, 200))
 	}
+}
+
+// openBrowserCmd 启动打开浏览器的子进程并异步 Wait 回收：托盘长驻，
+// 菜单「打开 UI」每点一次都会拉起短命子进程，不 Wait 会持续堆积 zombie。
+func openBrowserCmd(cmd *exec.Cmd, onDone func(error)) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { onDone(cmd.Wait()) }()
+	return nil
 }

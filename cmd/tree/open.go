@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -143,11 +145,37 @@ func canonicalPath(p string) string {
 	return p
 }
 
-// isTransportErr 判是否为连不上服务（dial 拒绝/超时等传输层错误）。
-// http.Client.Do 的这类错误是 *url.Error；服务已应答的 HTTP 错误不是。
+// isTransportErr 只把「连不上服务」判为离线（dial 拒绝、DNS 找不到主机、连接超时等）。
+// TLS 证书、重定向、协议错误虽也是 *url.Error，但服务实际可达，须走在线错误路径：
+// 绕开它写盘会与运行中服务的内存状态和 Branch 序号分叉。
 func isTransportErr(err error) bool {
 	var ue *url.Error
-	return errors.As(err, &ue)
+	if !errors.As(err, &ue) {
+		return false
+	}
+	inner := ue.Err
+	if ue.Timeout() || errors.Is(inner, context.DeadlineExceeded) {
+		return true
+	}
+	var dnsErr *net.DNSError
+	if errors.As(inner, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	if !errors.As(inner, &opErr) {
+		return false
+	}
+	var errno syscall.Errno
+	if !errors.As(opErr, &errno) {
+		return false
+	}
+	switch errno {
+	case syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.ECONNABORTED,
+		syscall.EHOSTUNREACH, syscall.ENETUNREACH, syscall.ENETDOWN,
+		syscall.ETIMEDOUT, syscall.EPIPE:
+		return true
+	}
+	return false
 }
 
 func findBranchByPathDTO(branches []openBranchDTO, abs string) (openBranchDTO, bool) {

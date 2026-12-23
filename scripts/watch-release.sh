@@ -1,11 +1,18 @@
 #!/bin/bash
 # 看住一次 release run：轮询到 completed 为止，打印各 job 结论与 Release 资产。
-# 用法: scripts/watch-release.sh <run-id> [timeout_secs] [interval_secs]
+# 用法: scripts/watch-release.sh <run-id> [timeout_secs] [interval_secs] [tag]
+# tag 默认按仓库根 VERSION 取（v<VERSION>）；也可由 RELEASE_TAG 或第 4 个参数手动覆盖。
 # 退出码: 0=全部成功且 Release 四二进制齐，1=失败/超时/资产不齐。
 set -u
-RUN_ID="${1:?用法: $0 <run-id> [timeout_secs] [interval_secs]}"
+RUN_ID="${1:?用法: $0 <run-id> [timeout_secs] [interval_secs] [tag]}"
 TIMEOUT="${2:-1500}"
 INTERVAL="${3:-25}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+RELEASE_TAG="${4:-${RELEASE_TAG:-v$(cat "$ROOT/VERSION")}}"
+case "$RELEASE_TAG" in
+  v*) TAG="$RELEASE_TAG" ;;
+  *)  TAG="v$RELEASE_TAG" ;;
+esac
 REPO="xcrong/tree"
 WANT=("tree-darwin-arm64" "tree-darwin-amd64" "tree-linux-amd64" "tree-windows-amd64.exe")
 elapsed=0
@@ -20,8 +27,8 @@ while true; do
 done
 echo "===== jobs ====="
 gh run view "$RUN_ID" --repo "$REPO" --json jobs --jq '.jobs[] | "\(.name) :: \(.conclusion // .status)"'
-echo "===== release 资产 ====="
-names=$(gh release view v0.4.1 --repo "$REPO" --json assets --jq '.assets[].name')
+echo "===== release 资产 ($TAG) ====="
+names=$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name')
 echo "$names"
 miss=0
 for b in "${WANT[@]}"; do

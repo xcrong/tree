@@ -1,11 +1,35 @@
 package main
 
 import (
+	"os/exec"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/providers"
 )
+
+// TestOpenBrowserCmdReapsChild 锁托盘 zombie 缺陷：菜单「打开 UI」反复拉起短命子进程，
+// 只 Start 不 Wait 会让子进程退出后一直留在进程表。
+func TestOpenBrowserCmdReapsChild(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("用 sh 构造短命子进程，仅测 Unix")
+	}
+	done := make(chan error, 1)
+	cmd := exec.Command("sh", "-c", "exit 0")
+	if err := openBrowserCmd(cmd, func(err error) { done <- err }); err != nil {
+		t.Fatalf("start 失败: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("子进程正常退出却报 Wait 错误: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("子进程退出后未被 Wait 回收（会残留 zombie）")
+	}
+}
 
 // TestBrowserOpenCommand 守 issue #8：Windows 不得再走 rundll32 url.dll,FileOpenProtocol
 // （新版 Windows 该入口不存在，弹 RunDLL 错误框且浏览器打不开），改 cmd /c start。
