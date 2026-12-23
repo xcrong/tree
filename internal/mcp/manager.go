@@ -190,12 +190,50 @@ func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Reg
 			}
 		}
 	}
+	active := make(map[string]bool, len(cfgs))
+	for _, cfg := range cfgs {
+		if cfg.Enabled {
+			active[cfg.ID] = true
+		}
+	}
 	m.mu.Lock()
+	prevStatuses := m.statuses
 	m.statuses = nil
 	if m.conns == nil {
 		m.conns = map[string]*serverConn{}
 	}
+	stale := map[string]*serverConn{}
+	for id, c := range m.conns {
+		if !active[id] {
+			stale[id] = c
+			delete(m.conns, id)
+		}
+	}
 	m.mu.Unlock()
+
+	// 差量清理：配置移除或禁用的服务器先关连接、清工具与 pending，
+	// 防止注册表残留指向已关闭 session 的旧 Handler。
+	removed := map[string]bool{}
+	for id := range stale {
+		removed[id] = true
+	}
+	for _, st := range prevStatuses {
+		if !active[st.ID] && len(st.Tools) > 0 {
+			removed[st.ID] = true
+		}
+	}
+	for id := range removed {
+		closeConn(id, stale[id])
+		unregisterServerTools(reg, id, prevStatuses)
+		if reg != nil {
+			ns := "mcp_" + sanitizeName(id)
+			for _, p := range reg.PendingNamespaces() {
+				if p.Namespace.Name == ns {
+					reg.ResolvePending(p, errors.New("MCP 服务器已从配置移除或禁用"))
+				}
+			}
+		}
+	}
 
 	for _, cfg := range cfgs {
 		st := ServerStatus{ID: cfg.ID, URL: cfg.URL, Enabled: cfg.Enabled, Tools: []ToolStatus{}}
@@ -255,18 +293,28 @@ func (m *Manager) appendStatus(st ServerStatus) {
 	m.statuses = append(m.statuses, st)
 }
 
+// unregisterServerTools 注销指定服务器此前注册的外部工具。
+func unregisterServerTools(reg *tools.Registry, id string, prev []ServerStatus) {
+	if reg == nil {
+		return
+	}
+	ns := "mcp_" + sanitizeName(id)
+	for _, st := range prev {
+		if st.ID != id {
+			continue
+		}
+		for _, t := range st.Tools {
+			reg.UnregisterHandler(t.RegisteredName, ns)
+		}
+	}
+}
+
 // registerTools 把远程工具逐个注册进注册表，返回已注册的展示列表。
-// 名称冲突（注册表已有同名）跳过并 warn，不覆盖内置工具。
+// 同名内置工具（无 Handler）不覆盖；同名 MCP 工具原子替换为新连接 Handler。
 func (m *Manager) registerTools(cfg ServerConfig, conn *serverConn, remote []*sdkmcp.Tool, reg *tools.Registry, ns tools.ToolNamespace) []ToolStatus {
 	out := []ToolStatus{}
 	for _, t := range remote {
 		regName := registeredName(cfg.ID, t.Name)
-		if reg != nil {
-			if _, exists := reg.Get(regName); exists {
-				slog.Warn("MCP 工具名冲突跳过", "server", cfg.ID, "remote", t.Name, "registered", regName)
-				continue
-			}
-		}
 		readOnly := m.isReadOnlyTool(cfg.ID, t)
 		params := toolParameters(cfg, t)
 		desc := fmt.Sprintf("[MCP %s/%s] %s", cfg.ID, t.Name, t.Description)
@@ -276,7 +324,7 @@ func (m *Manager) registerTools(cfg ServerConfig, conn *serverConn, remote []*sd
 		}
 		if reg != nil {
 			// MCP 工具默认 deferred：不进 provider 声明，脚本经 BM25 发现并按名调用。
-			reg.Register(tools.ToolDef{
+			def := tools.ToolDef{
 				Name:        regName,
 				Description: desc,
 				ReadOnly:    readOnly,
@@ -284,7 +332,11 @@ func (m *Manager) registerTools(cfg ServerConfig, conn *serverConn, remote []*sd
 				Handler:     handler,
 				Exposure:    tools.ExposureDeferred,
 				Namespace:   &ns,
-			})
+			}
+			if !reg.RegisterOrReplaceHandler(def) {
+				slog.Warn("MCP 工具名冲突跳过", "server", cfg.ID, "remote", t.Name, "registered", regName)
+				continue
+			}
 		}
 		out = append(out, ToolStatus{
 			RegisteredName: regName,

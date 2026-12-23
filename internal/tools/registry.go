@@ -252,6 +252,35 @@ func (r *Registry) Register(t ToolDef) {
 	r.tools[t.Name] = t
 }
 
+// RegisterOrReplaceHandler 注册或原子替换带 Handler 的外部工具（MCP 重连等场景）。
+// 同名内置工具（Handler 为 nil）不被覆盖，返回 false；其余情况写入并返回 true。
+func (r *Registry) RegisterOrReplaceHandler(t ToolDef) bool {
+	if t.Handler == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.tools == nil {
+		r.tools = map[string]ToolDef{}
+	}
+	if old, ok := r.tools[t.Name]; ok && old.Handler == nil {
+		return false
+	}
+	r.tools[t.Name] = t
+	return true
+}
+
+// UnregisterHandler 仅注销属于 namespace 的外部 Handler 工具（MCP 服务器移除/禁用）。
+// 内置工具与其它命名空间的同名工具不受影响。
+func (r *Registry) UnregisterHandler(name, namespace string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if def, ok := r.tools[name]; ok && def.Handler != nil &&
+		def.Namespace != nil && def.Namespace.Name == namespace {
+		delete(r.tools, name)
+	}
+}
+
 // RegisterPending 登记一个连接中的命名空间，返回其 settled 句柄。
 // 重复注册同名命名空间复用既有句柄，不重置等待者。
 func (r *Registry) RegisterPending(ns ToolNamespace) *PendingNamespace {
