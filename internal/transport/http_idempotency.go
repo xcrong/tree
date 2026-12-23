@@ -10,9 +10,16 @@ import (
 
 // 命令幂等（客户端重试不能把同一条消息发两次）：
 //
-// 客户端在命令请求（prompt/steer/compact/archive）带 Idempotency-Key 时，
+// 客户端在命令请求（prompt/steer/compact/fork）带 Idempotency-Key 时，
 // 服务端按 (method, path, key) 缓存 (status, body) 十分钟（上限 1024 条，满了汰最旧）；
 // 重复请求直接回放缓存、不再执行 handler。没带这个头的请求行为完全不变。
+//
+// 为何不缓存响应头：快照类响应带 X-Event-Cursor（首次请求时刻的事件游标），
+// 若连同头一起回放十分钟，重试会拿到过期游标而漏事件；回放只重发状态码与体，
+// 游标由客户端下次快照/SSE resync 重新对齐。
+//
+// 为何 archive 不挂幂等包装：它是目标态切换（archived true/false），
+// 同 key 的归档→取消归档若回放首次「无操作成功」会吞掉反向切换（见 routes）。
 //
 // 为何键里要带 method+path：同一个 key 被客户端复用到别的路由上是另一回事（不同命令），
 // 不能拿另一条命令的响应去回放。
@@ -27,12 +34,11 @@ const (
 	idempotencyMaxKeys = 1024
 )
 
-// idemEntry 是一条已执行命令的响应快照。
+// idemEntry 是一条已执行命令的响应快照（只存状态码与体，不存会过期的响应头）。
 type idemEntry struct {
-	status  int
-	body    []byte
-	headers http.Header
-	at      time.Time // 写入时间（TTL 与“汰最旧”都看它）
+	status int
+	body   []byte
+	at     time.Time // 写入时间（TTL 与“汰最旧”都看它）
 }
 
 // idemCache 是幂等键缓存（零值不可用，用 newIdemCache）。
@@ -94,15 +100,8 @@ func (s *Server) idempotent(h http.HandlerFunc) http.HandlerFunc {
 		ck := r.Method + " " + r.URL.Path + " " + key
 		now := time.Now()
 		if e, ok := s.idem.get(ck, now); ok {
-			// 回放：原样重发上次的响应（状态码 + 头 + 体），handler 不再跑。
-			for k, vs := range e.headers {
-				for _, v := range vs {
-					w.Header().Add(k, v)
-				}
-			}
-			if w.Header().Get("Content-Type") == "" {
-				w.Header().Set("Content-Type", "application/json")
-			}
+			// 回放：只重发状态码与体（不回放 X-Event-Cursor 等过期头），handler 不再跑。
+			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(e.status)
 			_, _ = w.Write(e.body)
 			return
@@ -117,7 +116,7 @@ func (s *Server) idempotent(h http.HandlerFunc) http.HandlerFunc {
 			// at 用「写进缓存」的时刻（不是请求进来的时刻）：compact 这种长命令跑 2 分钟，
 			// 用开始时间会让实际缓存期短一大截。
 			nowPut := time.Now()
-			s.idem.put(ck, idemEntry{status: cw.status, body: append([]byte(nil), cw.body.Bytes()...), headers: cw.hdr.Clone(), at: nowPut}, nowPut)
+			s.idem.put(ck, idemEntry{status: cw.status, body: append([]byte(nil), cw.body.Bytes()...), at: nowPut}, nowPut)
 		}
 		for k, vs := range cw.hdr {
 			for _, v := range vs {

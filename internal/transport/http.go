@@ -67,6 +67,8 @@ var (
 	// 语义归 409，四条单一哨兵，免得靠中文子串一半命中一半落 400。
 	ErrProviderInUse = errors.New("供应商正在被引用")
 	ErrNoBackup      = errors.New("没有可回滚的备份（未找到 .backup 文件，可能尚未更新过）")
+	// ErrConflict 供显式标记状态冲突（409）：优先包装此哨兵，避免靠中文子串定码。
+	ErrConflict = errors.New("状态冲突")
 )
 
 // SetProviders 接上 provider 列表/切换（main 组装时调一次）。
@@ -148,6 +150,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/threads/{id}/git/worktrees", s.gitWorktrees)
 	mux.HandleFunc("POST /api/threads/{id}/git/worktree", s.gitWorktree)
 	// 客户端重试不能把同一条消息发两次：这些命令挂上 Idempotency-Key 缓存（见 http_idempotency.go）。
+	// archive 是目标态切换（archived true/false），同 key 重试可能紧接反向切换，
+	// 若回放上次「无操作成功」会吞掉取消归档，故不进幂等回放缓存。
 	mux.HandleFunc("POST /api/threads/{id}/prompt", s.idempotent(s.prompt))
 	mux.HandleFunc("POST /api/threads/{id}/steer", s.idempotent(s.steer))
 	mux.HandleFunc("POST /api/threads/{id}/fork", s.idempotent(s.forkThread))
@@ -158,7 +162,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/threads/{id}/attachments/{attId}", s.downloadAttachment)
 	mux.HandleFunc("POST /api/threads/{id}/interrupt", s.interrupt)
 	mux.HandleFunc("DELETE /api/threads/{id}", s.removeThread)
-	mux.HandleFunc("POST /api/threads/{id}/archive", s.idempotent(s.archive))
+	mux.HandleFunc("POST /api/threads/{id}/archive", s.archive)
 	mux.HandleFunc("PUT /api/threads/{id}/provider", s.setThreadProvider)
 	mux.HandleFunc("PUT /api/threads/{id}/draft", s.setDraft)
 	mux.HandleFunc("POST /api/fs/pick", s.fsPick)
@@ -198,11 +202,15 @@ func writeErr(w http.ResponseWriter, r *http.Request, status int, err error) {
 }
 
 // statusFor 把 Engine/供应商中文错映射成 HTTP 码：不存在/未知供应商→404，
-// 正在跑/已归档/满员/深度上限/权限禁开子/供应商重复/当前供应商/至少保留→409，
+// 正在跑/已归档/满员/深度上限/权限禁开子/供应商重复或删空→409，
 // 其余（含校验问题）→400。构建失败由调用方显式判 500（ErrProviderBuild）。
 // 只作最后兜底：有哨兵的拒绝分支（ErrProviderInUse→409 等）由调用方先按 errors.Is 判掉，
-// 文案一改不会翻状态码。
+// 文案一改不会翻状态码；409 子串只认完整冲突语境，宽泛的「已存在」「至少」不再命中，
+// 否则「工作区 Path 须指向已存在的目录」「消息为空：至少一段…」这类校验错会被误判 409。
 func statusFor(err error) int {
+	if errors.Is(err, ErrConflict) {
+		return http.StatusConflict
+	}
 	msg := err.Error()
 	switch {
 	// 种类校验是 400，必须先于“未知供应商”判（其子串会误命中种类错）。
@@ -218,9 +226,9 @@ func statusFor(err error) int {
 		strings.Contains(msg, "最大深度"),
 		strings.Contains(msg, "禁止"),
 		strings.Contains(msg, "重复"),
-		strings.Contains(msg, "已存在"),
 		strings.Contains(msg, "当前供应商"),
-		strings.Contains(msg, "至少"):
+		(strings.Contains(msg, "供应商") && strings.Contains(msg, "已存在")),
+		strings.Contains(msg, "至少保留一个供应商"):
 		return http.StatusConflict
 	default:
 		return http.StatusBadRequest

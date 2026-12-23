@@ -265,6 +265,19 @@ func (e *Engine) AttachThread(branchID, threadID string) error {
 	if !ok {
 		return fmt.Errorf("Thread %s 不存在", threadID)
 	}
+	// 跨 Branch 改挂：先从旧 Branch 摘除并落盘，避免旧 Branch 永久残留已迁走的 ID。
+	if oldID := t.BranchID; oldID != "" && oldID != branchID {
+		if old, ok := e.branches[oldID]; ok {
+			kept := make([]string, 0, len(old.ThreadIDs))
+			for _, id := range old.ThreadIDs {
+				if id != threadID {
+					kept = append(kept, id)
+				}
+			}
+			old.ThreadIDs = kept
+			e.saveBranchLocked(old)
+		}
+	}
 	t.BranchID = branchID
 	found := false
 	for _, id := range b.ThreadIDs {
@@ -294,12 +307,25 @@ func (e *Engine) saveBranchLocked(b *domain.Branch) {
 
 // loadBranchesLocked 从 storeDir 恢复 Branch，并把 branchSeq 置为 max(br_N)。
 // 调用方须持有 e.mu；present 是全量盘上 Thread 存在集（由 LoadThreads 传入，含未载入的归档），
-// 只剪真正缺盘的 dangling 边，归档 Thread 的 Branch 关联保留不写丢。
+// owners 是盘上 Thread.BranchID 归属表：既剪缺盘 dangling 边，也剪跨 Branch 改挂后的旧 Branch 残留，
+// 归档 Thread 的真实 Branch 关联保留不写丢。
 func (e *Engine) loadBranchesLocked(present map[string]bool) {
 	if e.storeDir == "" {
 		return
 	}
-	branches, err := domain.LoadBranches(e.storeDir, present)
+	var owners map[string]string
+	if threads, subs, err := domain.LoadAll(e.storeDir); err != nil {
+		slog.Warn("Branch归属恢复失败", "dir", e.storeDir, "err", logging.ErrText(err, 200))
+	} else {
+		owners = make(map[string]string, len(threads)+len(subs))
+		for i := range threads {
+			owners[threads[i].ID] = threads[i].BranchID
+		}
+		for i := range subs {
+			owners[subs[i].ID] = subs[i].BranchID
+		}
+	}
+	branches, err := domain.LoadBranches(e.storeDir, present, owners)
 	if err != nil {
 		slog.Warn("Branch恢复失败", "dir", e.storeDir, "err", logging.ErrText(err, 200))
 		return

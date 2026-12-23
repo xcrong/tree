@@ -154,8 +154,14 @@ func (s *Server) validateBinding(providerID, model string) error {
 	return fmt.Errorf("供应商 %s 不存在", providerID)
 }
 
+// branchThreadCreator 是「先挂 Branch 再发 thread.created」的一步建 Thread 能力：
+// Engine 实现它；内存桩未实现时回落旧两步路径。
+type branchThreadCreator interface {
+	CreateBranchThread(branchID, title string, ws []domain.Workspace, providerID, model, thinkingEffort string) (domain.Thread, error)
+}
+
 // createThread Branch 下建 Thread：POST /api/branches/{branchId}/threads
-// {title?, providerId?, model?, thinkingEffort?}（201 全量，workspaces 已作废：只随 Branch，不再单传）。
+// {title?, providerId?, model?, thinkingEffort?}（201 全量 + X-Event-Cursor，workspaces 已作废：只随 Branch，不再单传）。
 // Thread 工作区从 Branch.Workspaces 快照拷贝派生；Branch 未绑定则兜底 /tmp/tree。
 // 空标题回退 DefaultThreadTitle（runLoop起手并行LLM精修）；provider 别名已作废，只认 providerId。
 func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
@@ -199,17 +205,29 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, verr)
 		return
 	}
-	t := s.eng.CreateThreadWithProviderEffort(r.Context(), strings.TrimSpace(req.Title), ws, providerID, strings.TrimSpace(req.Model), effort)
-	if err := s.eng.AttachThread(branchID, t.ID); err != nil {
-		writeErr(w, r, http.StatusInternalServerError, err)
-		return
+	cur := s.snapshotCursor() // 先取游标再改状态（与 forkThread 同坐标系）
+	var fresh domain.Thread
+	if creator, ok := s.eng.(branchThreadCreator); ok {
+		var err error
+		fresh, err = creator.CreateBranchThread(branchID, strings.TrimSpace(req.Title), ws, providerID, strings.TrimSpace(req.Model), effort)
+		if err != nil {
+			writeErr(w, r, statusFor(err), err)
+			return
+		}
+	} else {
+		t := s.eng.CreateThreadWithProviderEffort(r.Context(), strings.TrimSpace(req.Title), ws, providerID, strings.TrimSpace(req.Model), effort)
+		if err := s.eng.AttachThread(branchID, t.ID); err != nil {
+			writeErr(w, r, http.StatusInternalServerError, err)
+			return
+		}
+		var found bool
+		fresh, found = s.eng.GetThread(t.ID)
+		if !found {
+			writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", t.ID))
+			return
+		}
 	}
-	fresh, ok := s.eng.GetThread(t.ID)
-	if !ok {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", t.ID))
-		return
-	}
-	writeJSON(w, http.StatusCreated, toThread(fresh))
+	writeSnapshot(w, http.StatusCreated, cur, toThread(fresh))
 }
 
 // forkThread 从源主 Thread 的第 messageIndex 条 user 消息分叉出新主 Thread：

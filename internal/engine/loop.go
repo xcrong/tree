@@ -338,6 +338,55 @@ func (e *Engine) CreateThreadWithProviderEffort(_ context.Context, title string,
 	return *t
 }
 
+// CreateBranchThread 在 Branch 下建 Thread（HTTP 建 Thread 的一步到位路径）：
+// 同一把锁内建 Thread、挂 Branch、落盘并推进 Rev，发 thread.created 时已带 BranchID
+// （与 ForkThread 同口径），避免事件流首快照「无 Branch」与随后全量不一致。
+func (e *Engine) CreateBranchThread(branchID, title string, ws []domain.Workspace, providerID, model, thinkingEffort string) (domain.Thread, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	b, ok := e.branches[branchID]
+	if !ok {
+		return domain.Thread{}, fmt.Errorf("Branch %s 不存在", branchID)
+	}
+	if strings.TrimSpace(title) == "" {
+		title = domain.DefaultThreadTitle
+	}
+	t := &domain.Thread{
+		ID:             e.nextThreadID(),
+		BranchID:       branchID,
+		Kind:           domain.KindWorker,
+		Title:          title,
+		Status:         domain.StatusPending,
+		Workspaces:     domain.CloneWorkspaces(ws),
+		ProviderID:     providerID,
+		Model:          model,
+		ThinkingEffort: providers.NormalizeEffort(thinkingEffort),
+	}
+	found := false
+	for _, id := range b.ThreadIDs {
+		if id == t.ID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		b.ThreadIDs = append(b.ThreadIDs, t.ID)
+	}
+	e.threads[t.ID] = t
+	e.saveBranchLocked(b)
+	base, rev := e.bumpRevLocked(t.ID)
+	e.saveThreadLocked(t)
+	e.bus.Publish(events.Event{
+		Type:     events.EventThreadCreated,
+		ThreadID: t.ID,
+		BranchID: branchID,
+		Payload:  title,
+		Rev:      rev,
+		BaseRev:  base,
+	})
+	return *t, nil
+}
+
 // DeleteThread 级联删Thread与其SubThread：每Thread map 摘除 + 落盘文件删；只对根做父摘除（本层即根）。
 // 归档Thread可删（删即清盘）。
 // 通过检查后 cancelDFS 中断整棵运行；Thread内任一 running（含调用时 running 标记）则整单拒绝。

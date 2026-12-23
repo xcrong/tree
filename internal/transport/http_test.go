@@ -211,6 +211,29 @@ func (f *fakeStore) CreateThreadWithProviderEffort(_ context.Context, title stri
 	return *t
 }
 
+// CreateBranchThread 仿 Engine 的一步建 Thread：先挂 Branch 再发 thread.created（带 BranchID）。
+func (f *fakeStore) CreateBranchThread(branchID, title string, ws []domain.Workspace, providerID, model, thinkingEffort string) (domain.Thread, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.branches[branchID]
+	if !ok {
+		return domain.Thread{}, fmt.Errorf("Branch %s 不存在", branchID)
+	}
+	if strings.TrimSpace(title) == "" {
+		title = domain.DefaultThreadTitle
+	}
+	t := &domain.Thread{
+		ID: f.nextThreadID(), BranchID: branchID, Kind: domain.KindWorker,
+		Title: title, Status: domain.StatusPending, Workspaces: ws,
+		ProviderID: providerID, Model: model,
+		ThinkingEffort: strings.ToLower(strings.TrimSpace(thinkingEffort)),
+	}
+	f.threads[t.ID] = t
+	b.ThreadIDs = append(b.ThreadIDs, t.ID)
+	f.bus.Publish(Event{Type: EventThreadCreated, ThreadID: t.ID, BranchID: branchID, Payload: title})
+	return *t, nil
+}
+
 // ForkThread 仿 Engine 的分叉口径：校验主 Thread / 下标 / user 消息，继承前缀与绑定，
 // 挂到源 Branch 并发 thread.created（带 BranchID），供 HTTP 层契约测试。
 func (f *fakeStore) ForkThread(_ context.Context, threadID string, messageIndex int) (domain.Thread, error) {

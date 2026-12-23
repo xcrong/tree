@@ -649,15 +649,20 @@ func SaveBranch(dir string, b Branch) error {
 
 // LoadBranches 读 dir 下全部 br_*.json，按 br_N 数字序排。
 // 非 br_ 前缀/坏文件/空文件一律跳过（warn）；目录不存在=首次启动，返回空。
-// 收录后做 ThreadIDs 清洗：去重 + 剪掉 dangling（指向不存在 Thread 的边），
+// 收录后做 ThreadIDs 清洗：去重 + 剪掉 dangling（指向不存在 Thread 的边）；
+// 可选 owners（ThreadID→BranchID）再按真实归属剪掉跨 Branch 改挂后的旧 Branch 残留，
 // 防侧栏挂空。
-func LoadBranches(dir string, present map[string]bool) ([]Branch, error) {
+func LoadBranches(dir string, present map[string]bool, owners ...map[string]string) ([]Branch, error) {
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("读 Branch 目录失败: %w", err)
+	}
+	var owner map[string]string
+	if len(owners) > 0 {
+		owner = owners[0]
 	}
 	var out []Branch
 	for _, e := range entries {
@@ -695,6 +700,10 @@ func LoadBranches(dir string, present map[string]bool) ([]Branch, error) {
 			seen[tid] = true
 			if present != nil && !present[tid] {
 				slog.Warn("Branch ThreadIDs 指向缺失 Thread 已剪枝", "branch", bf.ID, "thread", tid)
+				continue
+			}
+			if owner != nil && owner[tid] != bf.ID {
+				slog.Warn("Branch ThreadIDs 归属不符已剪枝", "branch", bf.ID, "thread", tid, "owner", owner[tid])
 				continue
 			}
 			kept = append(kept, tid)
