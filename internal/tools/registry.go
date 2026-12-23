@@ -42,6 +42,7 @@ type PendingNamespace struct {
 	Namespace ToolNamespace
 	done      chan struct{}
 	mu        sync.Mutex
+	settled   bool
 	err       error
 }
 
@@ -297,20 +298,26 @@ func (r *Registry) RegisterPending(ns ToolNamespace) *PendingNamespace {
 	return p
 }
 
-// ResolvePending 结束等待（err 非空表示连接失败，工具不会到齐）。
+// ResolvePending 结束等待（err 非空表示连接失败，工具不会到齐）；重复调用只保留首次结果，不重复关闭。
 func (r *Registry) ResolvePending(p *PendingNamespace, err error) {
 	if p == nil {
 		return
 	}
+	p.mu.Lock()
+	if p.settled {
+		p.mu.Unlock()
+		return
+	}
+	p.settled = true
+	p.err = err
+	p.mu.Unlock()
+
 	r.mu.Lock()
 	if r.pending[p.Namespace.Name] == p {
 		delete(r.pending, p.Namespace.Name)
 	}
-	p.mu.Lock()
-	p.err = err
-	p.mu.Unlock()
-	close(p.done)
 	r.mu.Unlock()
+	close(p.done)
 }
 
 // PendingNamespaces 返回仍在连接中的命名空间快照（按 Name 排序）。

@@ -72,11 +72,14 @@ func (c *serverConn) acquire(ctx context.Context) bool {
 func (c *serverConn) release() { <-c.sem }
 
 // Manager 持有全部远程 MCP 连接与状态快照；工具经 Handler 闭包回调本管理器。
+// gen 为启动代次：Close 与每次 Start 均递增，旧代次的连接窗口不得再装入连接或状态。
 type Manager struct {
 	mu            sync.RWMutex
 	statuses      []ServerStatus
 	conns         map[string]*serverConn
 	readOnlyTools map[string]map[string]bool // serverID -> 无 Annotations 时按只读兜底的工具名（启动层注入）
+	closed        bool
+	gen           uint64
 }
 
 // SetServerReadOnlyTools 注入某服务器无 Annotations 时的只读兜底名单（启动层按厂商预置调用）。
@@ -164,10 +167,44 @@ func (m *Manager) RegisterPendingNamespaces(cfgs []ServerConfig, reg *tools.Regi
 	}
 }
 
+// beginStart 开启一次启动代次：Close 后可再次 Start，但先前代次的安装一律失效。
+func (m *Manager) beginStart() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.closed = false
+	m.gen++
+	return m.gen
+}
+
+// active 判定启动代次是否仍是当前有效代次（未关闭且未被后续 Start/Close 取代）。
+func (m *Manager) active(gen uint64) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return !m.closed && m.gen == gen
+}
+
+// installConn 在 m.mu 内复核代次后装入连接与状态；已关闭或代次过期时返回 false，
+// 调用方须立即关闭 conn 并丢弃其工具与状态。
+func (m *Manager) installConn(gen uint64, cfg ServerConfig, conn *serverConn, st ServerStatus) (*serverConn, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.gen != gen {
+		return nil, false
+	}
+	old := m.conns[cfg.ID]
+	if m.conns == nil {
+		m.conns = map[string]*serverConn{}
+	}
+	m.conns[cfg.ID] = conn
+	m.statuses = append(m.statuses, st)
+	return old, true
+}
+
 // Start 逐个连接 enabled 服务器并把远程工具注册进 reg。
 // 单服务器失败只记 ServerStatus.Error 并继续下一个；已占用注册名跳过并 warn。
 // reg 为 nil 时只连不注册（单测裸用亦安全）。
 func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Registry) {
+	gen := m.beginStart()
 	m.RegisterPendingNamespaces(cfgs, reg)
 	pendings := map[string]*tools.PendingNamespace{}
 	if reg != nil {
@@ -180,7 +217,7 @@ func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Reg
 		}
 	}
 	resolve := func(cfg ServerConfig, err error) {
-		if reg == nil {
+		if reg == nil || !m.active(gen) {
 			return
 		}
 		for _, alias := range namespaceOf(cfg, nil).Aliases {
@@ -197,6 +234,10 @@ func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Reg
 		}
 	}
 	m.mu.Lock()
+	if m.closed || m.gen != gen {
+		m.mu.Unlock()
+		return
+	}
 	prevStatuses := m.statuses
 	m.statuses = nil
 	if m.conns == nil {
@@ -225,7 +266,7 @@ func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Reg
 	for id := range removed {
 		closeConn(id, stale[id])
 		unregisterServerTools(reg, id, prevStatuses)
-		if reg != nil {
+		if reg != nil && m.active(gen) {
 			ns := "mcp_" + sanitizeName(id)
 			for _, p := range reg.PendingNamespaces() {
 				if p.Namespace.Name == ns {
@@ -236,9 +277,12 @@ func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Reg
 	}
 
 	for _, cfg := range cfgs {
+		if !m.active(gen) {
+			return
+		}
 		st := ServerStatus{ID: cfg.ID, URL: cfg.URL, Enabled: cfg.Enabled, Tools: []ToolStatus{}}
 		if !cfg.Enabled {
-			m.appendStatus(st)
+			m.appendStatusIfActive(gen, st)
 			continue
 		}
 		cctx, cancel := context.WithTimeout(ctx, connectTimeout)
@@ -255,7 +299,7 @@ func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Reg
 			st.Error = logging.HeadRunes(err.Error(), errTruncateLen)
 			cancel()
 			resolve(cfg, errors.New(st.Error))
-			m.appendStatus(st)
+			m.appendStatusIfActive(gen, st)
 			continue
 		}
 		remoteTools, lerr := listAllTools(cctx, session)
@@ -265,22 +309,29 @@ func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Reg
 			st.Error = logging.HeadRunes(lerr.Error(), errTruncateLen)
 			_ = session.Close()
 			resolve(cfg, errors.New(st.Error))
-			m.appendStatus(st)
+			m.appendStatusIfActive(gen, st)
 			continue
 		}
 		conn := newServerConn(cfg, session)
-		m.mu.Lock()
-		old := m.conns[cfg.ID]
-		m.conns[cfg.ID] = conn
-		m.mu.Unlock()
+		st.Connected = true
+		ns := namespaceOf(cfg, session)
+		// 注册工具前先预检代次，避免已关闭时仍把指向待关闭 session 的 Handler 写进注册表。
+		if !m.active(gen) {
+			closeConn(cfg.ID, conn)
+			return
+		}
+		registered := m.registerTools(cfg, conn, remoteTools, reg, ns)
+		st.Tools = registered
+		old, ok := m.installConn(gen, cfg, conn, st)
+		if !ok {
+			// 安装前复核发现已关闭或代次过期：注销刚注册的工具并立即关闭连接。
+			unregisterServerTools(reg, cfg.ID, []ServerStatus{st})
+			closeConn(cfg.ID, conn)
+			return
+		}
 		if old != nil {
 			closeConn(cfg.ID, old)
 		}
-		st.Connected = true
-		ns := namespaceOf(cfg, session)
-		registered := m.registerTools(cfg, conn, remoteTools, reg, ns)
-		st.Tools = registered
-		m.appendStatus(st)
 		resolve(cfg, nil)
 		slog.Info("MCP 服务器已连接", "server", cfg.ID, "tools", len(registered))
 	}
@@ -290,6 +341,20 @@ func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Reg
 func (m *Manager) appendStatus(st ServerStatus) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.appendStatusLocked(st)
+}
+
+// appendStatusIfActive 仅在启动代次仍有效时追加状态，避免 Close 后复活。
+func (m *Manager) appendStatusIfActive(gen uint64, st ServerStatus) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.gen != gen {
+		return
+	}
+	m.appendStatusLocked(st)
+}
+
+func (m *Manager) appendStatusLocked(st ServerStatus) {
 	m.statuses = append(m.statuses, st)
 }
 
@@ -453,9 +518,11 @@ func sanitizeName(s string) string {
 	}, s)
 }
 
-// Close 关闭全部已连接连接并清表与状态快照。重复调用安全。
+// Close 关闭全部已连接连接并清表与状态快照；递增代次使进行中的 Start 安装失效。重复调用安全。
 func (m *Manager) Close() {
 	m.mu.Lock()
+	m.closed = true
+	m.gen++
 	conns := m.conns
 	m.conns = map[string]*serverConn{}
 	m.statuses = nil
