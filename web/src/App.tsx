@@ -585,12 +585,14 @@ export default function App() {
       refreshBranches();
       // 焦点落到展示序里紧挨着上面的存活项（删首个则取下面），不再跳首个。
       // 归档区删除选中归档项：该项不在活跃序内 neighbor 为空，回落活跃序首项。
+      // 焦点只从侧栏可见（已展开）Branch 的展示序里回落，防落到未展开 Branch 的不可见 Thread。
       // 展示序同样按最新快照算，避免并发新建/删除让邻位错位。
-      const order = displayOrder(branchesRef.current, threadsRef.current);
+      const visibleBranches = branchesRef.current.filter((b) => openBranchIds.includes(b.id));
+      const order = displayOrder(visibleBranches, threadsRef.current);
       const focus = neighborAfterDelete(order, drop, id) || order[0]?.id || "";
       setSelectedThreadId((prev) => (drop.has(prev) ? focus : prev));
     },
-    [removeThreadTabs, refreshBranches],
+    [openBranchIds, removeThreadTabs, refreshBranches],
   );
 
   // 删 Branch 已过 Sidebar 就地弹窗两步确认，此处直接执行；

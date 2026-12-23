@@ -11,7 +11,11 @@ const TERMINAL_STATUSES: ReadonlySet<Status> = new Set<Status>([
 const lastTerminal = new Map<string, Status>();
 
 export function rememberTerminalStatus(id: string, status: Status): void {
+  // 非终态（running/pending）说明新一轮已取代上次终态：旧记忆必须失效。
+  // 否则跑中归档时 setStatus 因 archived 封存返回 (0,0)，cancelled 尾态不发事件，
+  // 解归档就会把上一轮的 succeeded/failed 当归档前终态恢复，本地钉死在过期状态。
   if (TERMINAL_STATUSES.has(status)) lastTerminal.set(id, status);
+  else if (status !== "archived") lastTerminal.delete(id);
 }
 
 export function forgetTerminalStatus(id: string): void {

@@ -41,6 +41,34 @@ export function replaceThread(list: Thread[], t: Thread): Thread[] {
   return list.map((x) => (x.id === t.id ? t : x));
 }
 
+// 驻留全量吸收摘要：摘要字段取真值，全量专有字段（messages/draft/wakeQueue/bgJobs）一律保留，
+// 防 resync 用 {...summary, messages, draft} 展开时把在途明细数组抹掉。
+// rev 描述本地这份 messages 的版本：默认保留 local.rev，服务端回滚时才由调用方传入降回的 rev。
+export function mergeResidentSummary(local: Thread, summary: Thread, rev = local.rev): Thread {
+  return {
+    ...summary,
+    messages: local.messages,
+    ...(local.draft !== undefined ? { draft: local.draft } : {}),
+    ...(local.wakeQueue !== undefined ? { wakeQueue: local.wakeQueue } : {}),
+    ...(local.bgJobs !== undefined ? { bgJobs: local.bgJobs } : {}),
+    rev,
+  };
+}
+
+// 驻留全量的在途明细是否与摘要计数一致：计数>0 却缺明细数组（旧快照/非驻留态），
+// 或明细有在途项而计数为 0（过期明细），都需补一次全量，避免 InflightBadge 恒走「明细待快照」。
+export function inflightDetailsMissing(t: Thread): boolean {
+  const wakePending = (t.wakeQueueCount ?? 0) > 0;
+  const jobsRunning = (t.runningBgJobs ?? 0) > 0;
+  const runningJobs = (t.bgJobs ?? []).filter((j) => j.status === "running").length;
+  return (
+    (wakePending && t.wakeQueue === undefined) ||
+    (jobsRunning && t.bgJobs === undefined) ||
+    (!wakePending && (t.wakeQueue?.length ?? 0) > 0) ||
+    (!jobsRunning && runningJobs > 0)
+  );
+}
+
 // 剥离全量为摘要态：删 messages（变 undefined 以区分空 Thread []）与 draft（防过期草稿复活）。
 // 已是摘要态原样返回，保引用供 React memo / applyResidentLimit 判无变化。
 export function stripThread(t: Thread): Thread {

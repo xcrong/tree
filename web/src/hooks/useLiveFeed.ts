@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Branch, Message, Status, StreamEvent, Thread } from "../types";
 import { getThread, listBranches, subscribeEvents, toBlock } from "../api/client";
 import { isThreadGoneError } from "../components/tailDrafts";
-import { acceptSnapshot, canApplyToolPatch, collectSubtreeIds, landThreadFull, loadBranchThreads, neighborAfterArchive } from "../api/threads";
+import { acceptSnapshot, canApplyToolPatch, collectSubtreeIds, inflightDetailsMissing, landThreadFull, loadBranchThreads, mergeResidentSummary, neighborAfterArchive } from "../api/threads";
 import { log } from "../log";
 import { asRecord, asString } from "../utils/asRecord";
 import { parseCursor } from "../utils/eventCursor";
@@ -264,10 +264,11 @@ export function useLiveFeed({
     };
     // 全量快照落地：走 api/threads.landThreadFull（rev 守卫 + 驻留剥离 + LRU 唯一入口），
     // 驻留判定只认 App 的 residentKeepIds（LRU 最近 N ∪ 选中），不另立本地口径。
-    // upsert=true：SSE 首见（thread.created / resync 补拉）允许把列表里没有的 Thread 追加进来。
-    const landFull = (full: Thread) => {
+    // 默认不 upsert（补拉只更新已在列条目，防已删/未展开 Branch 的 Thread 复活成幽灵）；
+    // 仅 SSE 首见（thread.created）显式传 { upsert: true }。
+    const landFull = (full: Thread, opts?: { upsert?: boolean }) => {
       const keep = residentKeep();
-      setThreads((prev) => landThreadFull(prev, full, { keep, upsert: true }));
+      setThreads((prev) => landThreadFull(prev, full, { keep, upsert: opts?.upsert === true }));
     };
     // 拉该 Thread 全量并按 rev 守卫落地。clearLive=true 时在落地/失败后都清 live 增量：
     // 终态交接用——同帧清 live + 并历史（高度不塌、scrollTop 不动），失败也清防永久幽灵。
@@ -301,9 +302,9 @@ export function useLiveFeed({
     };
     // 只需刷新就能收敛的事件（archived/compacted/title_updated/未知类型）：
     // 本地 rev 已 ≥ 事件 rev 就不必再拉一发（重放重叠窗口里常见）。
-    const refreshIfBehind = (ev: StreamEvent, id: string) => {
+    const refreshIfBehind = (ev: StreamEvent, id: string, opts?: { clearLive?: boolean }) => {
       if (revVerdict(ev, id) === "applied") return;
-      refreshOne(id);
+      refreshOne(id, opts);
     };
     const removeSubtree = (id: string) => {
       // 先从当前 threadsRef 算整棵子树的 drop 集：选中态要连后代一起清，
@@ -408,12 +409,7 @@ export function useLiveFeed({
           }
           out = out.map((t) =>
             t.id === f.id
-              ? {
-                  ...f,
-                  messages: local.messages,
-                  ...(local.draft !== undefined ? { draft: local.draft } : {}),
-                  rev: regressed ? f.rev : local.rev,
-                }
+              ? mergeResidentSummary(local, f, regressed ? f.rev : local.rev)
               : t,
           );
         }
@@ -433,11 +429,13 @@ export function useLiveFeed({
         }
         return changed ? next : cur;
       });
-      // 驻留 Thread 的历史可能缺空窗期的后半段：真值 rev 与本地不同、或该 Branch 摘要本轮没核到，
-      // 就补一次全量；本地已到同一 rev 的不动，不重置滚动、不碰正在看的正文。
+      // 驻留 Thread 的历史与在途明细可能缺空窗期的后半段：真值 rev 与本地不同、
+      // 或在途明细缺失/与摘要计数不符，就补一次全量；明细完整且同 rev 的不动，
+      // 不重置滚动、不碰正在看的正文，也不会每次 resync 重复拉取。
       for (const t of residents) {
         const f = freshById.get(t.id);
-        const needFull = !f ? true : f.rev !== t.rev;
+        const merged = f ? mergeResidentSummary(t, f, f.rev < t.rev ? f.rev : t.rev) : t;
+        const needFull = !f || f.rev !== t.rev || inflightDetailsMissing(merged);
         if (needFull) refreshOne(t.id);
       }
       // 底栏瞬时文案也可能停在 running…/tool: x：真值里（含未参与对账的本地条目）无人 running 就复位。
@@ -538,7 +536,7 @@ export function useLiveFeed({
         if (t === "thread.created") {
           getThread(tid)
             .then((th) => {
-              landFull(th);
+              landFull(th, { upsert: true });
               // 新建 Thread 在 AttachThread 前就发事件；先按真值乐观挂到 Branch，
               // 再以服务端列表收敛（applyKnownCreated 兜住 AttachThread 前的旧快照）。
               if (!th.parentThreadId && th.branchId) {
@@ -562,6 +560,12 @@ export function useLiveFeed({
           const p = ev.payload;
           if (typeof p === "boolean") {
             const archived = p;
+            // 归档即中断在途流：与终态分支同口径清 live 缓冲与 pending，
+            // 否则非 running 下 shouldShowLive 仍因残留可见字符常驻 LiveMarkdown/TreeGrove。
+            if (archived) {
+              dropPending(tid);
+              deleteLive(tid);
+            }
             // 归档父 Thread 会级联归档其 SubThread；当前若正看其中任意一项，
             // 先按归档前的展示序找邻位，再更新状态，避免主视图落到已归档面板。
             setThreads((prev) =>
@@ -578,12 +582,15 @@ export function useLiveFeed({
               });
             }
           }
-          refreshIfBehind(ev, tid);
+          refreshIfBehind(ev, tid, { clearLive: typeof p === "boolean" && p });
           // 归档/取消归档（含级联与多端事件）后以服务端真值收敛 Branch 活跃计数。
           scheduleBranchRefresh();
           return;
         }
         if (t === "thread.turn_started") {
+          // 新一轮开始，归档前终态记忆立即失效：跑中归档若没发尾态事件，
+          // 解归档应回 pending，而不是恢复上一轮的 succeeded/failed。
+          forgetTerminalStatus(tid);
           dropPending(tid);
           setLiveMap((prev) => ({ ...prev, [tid]: { ...EMPTY_LIVE_BUF } }));
           setBackendText("running…");
@@ -693,9 +700,10 @@ export function useLiveFeed({
           const parsed = parseToolFinishedPayload(ev.payload);
           const verdict = revVerdict(ev, tid);
           if (verdict === "applied") {
-            // 重放/重复：本地已 ≥ 该版本，只需清 live 残留（tool_finished 是落盘边界，
-            // 正文/思考已在历史里）。
-            clearLiveAfterToolFinished(tid);
+            // 仅当本地版本正好等于事件版本才清 live（该事件即当前落盘边界）。
+            // 本地 rev 更高说明异步全量已先把版本推前，这是回放的旧 tool_finished，
+            // 此刻仍在流的正文/思考属于更新的一轮，不能抹掉。
+            if (localRev(tid) === ev.rev) clearLiveAfterToolFinished(tid);
             return;
           }
           // rev 对得上只说明「事件没漏」，不等于「本地消息正好是服务端的前缀」：
