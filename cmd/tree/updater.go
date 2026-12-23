@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -111,7 +112,8 @@ func newUpdater(current string) *updater {
 // 再失败回 hasUpdate=false 带 Warning。prerelease/draft 视为无可用更新。
 func (u *updater) CheckUpdate(ctx context.Context, force bool) (transport.UpdateInfo, error) {
 	u.mu.Lock()
-	cached, fresh := u.cached, time.Since(u.cachedAt) < updateCacheTTL && !u.cachedAt.IsZero()
+	cached, cachedAt := u.cached, u.cachedAt
+	fresh := !cachedAt.IsZero() && time.Since(cachedAt) < updateCacheTTL
 	u.mu.Unlock()
 	if !force && fresh {
 		out := cached
@@ -120,7 +122,7 @@ func (u *updater) CheckUpdate(ctx context.Context, force bool) (transport.Update
 	}
 	info, err := u.fetchLatest(ctx)
 	if err != nil {
-		if !u.cachedAt.IsZero() {
+		if !cachedAt.IsZero() {
 			out := cached
 			out.Cached = true
 			out.Warning = "更新检查失败，已回退缓存：" + err.Error()
@@ -252,15 +254,20 @@ func (u *updater) PerformUpdate(ctx context.Context) (transport.UpdateResult, er
 		_ = os.Rename(backup, exe) // 第二步失败恢复 backup
 		return transport.UpdateResult{}, fmt.Errorf("替换新二进制失败，已恢复备份: %w", err)
 	}
-	// 成功保留 .backup 供回滚；刷新缓存版本号口径
+	// 成功保留 .backup 供回滚；缓存版本号口径与实际安装一致（重拉时远端可能已换版）
+	installed := strings.TrimSpace(rel.TagName)
 	u.mu.Lock()
-	u.cached.LatestVersion = info.LatestVersion
+	u.cached.LatestVersion = installed
+	u.cached.ReleaseName = rel.Name
+	u.cached.ReleaseBody = rel.Body
+	u.cached.ReleaseURL = rel.HTMLURL
+	u.cached.PublishedAt = rel.PublishedAt
 	u.cached.HasUpdate = false
 	u.cached.CanRollback = true
 	u.cachedAt = time.Now()
 	u.mu.Unlock()
 	return transport.UpdateResult{
-		Updated: true, Version: strings.TrimSpace(rel.TagName),
+		Updated: true, Version: installed,
 		Message: "更新成功，正在重启",
 	}, nil
 }
@@ -359,36 +366,103 @@ func (u *updater) fetchChecksums(ctx context.Context, rel releaseInfo) (map[stri
 
 // ---------- 纯函数（单测覆盖） ----------
 
-// compareVersion 三段数字比大小：去 `v` 前缀，等长补零，非法段回 0。
+// compareVersion 按语义化版本比较：核心数值段（含第四段）等长补零，非法段回 0；
+// 核心相等时正式版 > 预发布版，预发布按点分标识符比较（数字数值比、数字 < 字母）。
 // 返回 1(a>b)/0(相等)/-1(a<b)。
 func compareVersion(a, b string) int {
-	pa := splitVersion(a)
-	pb := splitVersion(b)
-	for i := 0; i < 3; i++ {
-		if pa[i] != pb[i] {
-			if pa[i] > pb[i] {
+	ca, pa := parseVersion(a)
+	cb, pb := parseVersion(b)
+	n := len(ca)
+	if len(cb) > n {
+		n = len(cb)
+	}
+	if n < 3 {
+		n = 3
+	}
+	for i := 0; i < n; i++ {
+		x, y := 0, 0
+		if i < len(ca) {
+			x = ca[i]
+		}
+		if i < len(cb) {
+			y = cb[i]
+		}
+		if x != y {
+			if x > y {
 				return 1
 			}
 			return -1
 		}
 	}
-	return 0
+	return comparePrerelease(pa, pb)
 }
 
-func splitVersion(v string) [3]int {
-	var out [3]int
+// parseVersion 拆出核心数值段与预发布标识符；构建元数据（+...）忽略。
+func parseVersion(v string) ([]int, []string) {
 	v = strings.TrimSpace(v)
 	v = strings.TrimPrefix(v, "v")
 	v = strings.TrimPrefix(v, "V")
+	if i := strings.IndexByte(v, '+'); i >= 0 {
+		v = v[:i]
+	}
+	var pre []string
+	if i := strings.IndexByte(v, '-'); i >= 0 {
+		pre = strings.Split(v[i+1:], ".")
+		v = v[:i]
+	}
 	parts := strings.Split(v, ".")
-	for i := 0; i < 3 && i < len(parts); i++ {
-		n, err := strconv.Atoi(strings.TrimSpace(parts[i]))
+	core := make([]int, 0, len(parts))
+	for _, p := range parts {
+		n, err := strconv.Atoi(strings.TrimSpace(p))
 		if err != nil || n < 0 {
 			n = 0
 		}
-		out[i] = n
+		core = append(core, n)
 	}
-	return out
+	return core, pre
+}
+
+func comparePrerelease(a, b []string) int {
+	if len(a) == 0 && len(b) == 0 {
+		return 0
+	}
+	if len(a) == 0 {
+		return 1 // 正式版高于预发布
+	}
+	if len(b) == 0 {
+		return -1
+	}
+	for i := 0; i < len(a) && i < len(b); i++ {
+		na, erra := strconv.Atoi(a[i])
+		nb, errb := strconv.Atoi(b[i])
+		switch {
+		case erra == nil && errb == nil:
+			if na != nb {
+				if na > nb {
+					return 1
+				}
+				return -1
+			}
+		case erra == nil:
+			return -1 // 数字标识符低于字母数字标识符
+		case errb == nil:
+			return 1
+		default:
+			if a[i] != b[i] {
+				if a[i] > b[i] {
+					return 1
+				}
+				return -1
+			}
+		}
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	return 0
 }
 
 // normalizeAssetName 归一化资产名：小写、`_` 统一为 `-`。
@@ -396,13 +470,46 @@ func normalizeAssetName(s string) string {
 	return strings.ReplaceAll(strings.ToLower(s), "_", "-")
 }
 
-// matchAsset 在 release 资产中找同时含 goos 与 goarch 的裸二进制项：
-// 大小写/`-`/`_` 不敏感；取 size>0 的第一个；无命中回中文错（含当前平台）。
+// updateNonBinaryExts 明确排除的非目标资产扩展（按后缀匹配，含多段压缩扩展）。
+var updateNonBinaryExts = []string{
+	".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz",
+	".zip", ".7z", ".rar", ".gz", ".bz2", ".xz",
+	".txt", ".md", ".json", ".yaml", ".yml", ".toml",
+	".sha256", ".sha512", ".sha1", ".md5", ".sum", ".sig", ".asc", ".sbom",
+	".deb", ".rpm", ".dmg", ".pkg", ".msi", ".apk",
+}
+
+func isNonBinaryAsset(name string) bool {
+	norm := normalizeAssetName(name)
+	if strings.Contains(norm, "checksum") {
+		return true
+	}
+	for _, ext := range updateNonBinaryExts {
+		if strings.HasSuffix(norm, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchAsset 在 release 资产中找当前平台的裸二进制：先精确匹配 `tree-<goos>-<goarch>[.exe]`，
+// 再在含 goos+goarch 的资产中排除归档/校验/文本等非二进制扩展后取第一个 size>0 项；
+// 无命中回中文错（含当前平台）。
 func matchAsset(assets []releaseAsset, goos, goarch string) (releaseAsset, error) {
 	wantOS := normalizeAssetName(goos)
 	wantArch := normalizeAssetName(goarch)
+	exact := "tree-" + wantOS + "-" + wantArch
+	if wantOS == "windows" {
+		exact += ".exe"
+	}
 	for _, a := range assets {
-		if a.Size <= 0 {
+		if a.Size <= 0 || normalizeAssetName(a.Name) != exact {
+			continue
+		}
+		return a, nil
+	}
+	for _, a := range assets {
+		if a.Size <= 0 || isNonBinaryAsset(a.Name) {
 			continue
 		}
 		norm := normalizeAssetName(a.Name)
@@ -481,14 +588,16 @@ func isDevBinary(exe string) bool {
 }
 
 // allowedDownloadHost 下载白名单：仅 github.com 与 objects.githubusercontent.com
-// 及其子域（防 SSRF，其余 host 拒绝）。
+// 及其子域（防 SSRF，其余 host 拒绝）。先按 host:port 拆分，兼容 IPv6 字面量。
 func allowedDownloadHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
 	if h == "" {
 		return false
 	}
-	if i := strings.LastIndex(h, ":"); i >= 0 {
-		h = h[:i]
+	if hostOnly, _, err := net.SplitHostPort(h); err == nil {
+		h = hostOnly
+	} else if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		h = h[1 : len(h)-1] // 带中括号但未带端口的 IPv6 字面量
 	}
 	if h == "github.com" || strings.HasSuffix(h, ".github.com") {
 		return true
@@ -592,7 +701,8 @@ func downloadBytes(ctx context.Context, rawURL string) ([]byte, error) {
 	return data, nil
 }
 
-// verifyChecksum 校验下载物：sums 中按资产名找期望 hash，无行则跳过（nil 错）。
+// verifyChecksum 校验下载物：sums 中按资产名找期望 hash（含大小写/路径归一化兜底）；
+// checksums.txt 存在但缺本资产行时必须报错，不得 fail-open。
 func verifyChecksum(path string, sums map[string]string, assetName string) error {
 	want, ok := sums[assetName]
 	if !ok {
@@ -605,7 +715,7 @@ func verifyChecksum(path string, sums map[string]string, assetName string) error
 		}
 	}
 	if !ok {
-		return nil // checksums.txt 有但无本资产行：跳过
+		return fmt.Errorf("checksums.txt 缺少资产 %s 的校验和，拒绝安装未校验的更新", assetName)
 	}
 	f, err := os.Open(path)
 	if err != nil {

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,6 +12,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -68,6 +72,42 @@ func TestMatchAsset(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "loong64") {
 		t.Fatalf("错误应含平台信息，实际 %q", err.Error())
+	}
+
+	// 防御加固：checksums 文本/压缩包不得被当成更新二进制，精确裸二进制名优先。
+	clean := []releaseAsset{
+		{Name: "checksums-darwin-arm64.txt", BrowserDownloadURL: "https://github.com/c", Size: 10},
+		{Name: "tree-darwin-arm64.tar.gz", BrowserDownloadURL: "https://github.com/a", Size: 20},
+		{Name: "tool-darwin-arm64", BrowserDownloadURL: "https://github.com/b", Size: 30},
+		{Name: "TREE_DARWIN_ARM64", BrowserDownloadURL: "https://github.com/exact", Size: 40},
+	}
+	got, err = matchAsset(clean, "darwin", "arm64")
+	if err != nil || got.Name != "TREE_DARWIN_ARM64" {
+		t.Fatalf("应精确匹配裸二进制名，实际 %q err=%v", got.Name, err)
+	}
+	if _, err := matchAsset(clean[:2], "darwin", "arm64"); err == nil {
+		t.Fatal("仅非二进制资产时应报错")
+	}
+}
+
+// 下载白名单：按 host:port 剥端口，IPv6 字面量不得误放行。
+func TestAllowedDownloadHost(t *testing.T) {
+	for _, c := range []struct {
+		host string
+		want bool
+	}{
+		{"github.com", true},
+		{"github.com:443", true},
+		{"objects.githubusercontent.com:443", true},
+		{"[2606:4700:90:0:f22e:fbec:5bed:a9b9]:443", false},
+		{"[::1]:443", false},
+		{"[::1]", false},
+		{"github.com.evil.com", false},
+		{"evil.com:443", false},
+	} {
+		if got := allowedDownloadHost(c.host); got != c.want {
+			t.Errorf("allowedDownloadHost(%q)=%v want %v", c.host, got, c.want)
+		}
 	}
 }
 
@@ -168,5 +208,140 @@ func TestPerformUpdateFailsWhenChecksumsUnavailable(t *testing.T) {
 				t.Fatalf("中止更新不应留下 .backup: %v", serr)
 			}
 		})
+	}
+}
+
+// 缺陷 1 复现：checksums.txt 存在但缺本资产行时，旧实现 return nil 静默跳过校验，
+// 与「有则必验」契约矛盾；必须报错中止。
+func TestVerifyChecksumMissingAssetLineFails(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tree-darwin-arm64")
+	if err := os.WriteFile(path, []byte("unverified-binary"), 0o644); err != nil {
+		t.Fatalf("写下载物失败: %v", err)
+	}
+	sums := map[string]string{
+		"tree-linux-amd64": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+	}
+	if err := verifyChecksum(path, sums, "tree-darwin-arm64"); err == nil {
+		t.Fatal("checksums.txt 缺本资产行应报错，不能跳过校验")
+	}
+}
+
+func TestPerformUpdateFailsWhenChecksumsMissingAssetLine(t *testing.T) {
+	assetName := "tree-" + runtime.GOOS + "-" + runtime.GOARCH
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "tree")
+	if err := os.WriteFile(exe, []byte("old-binary"), 0o755); err != nil {
+		t.Fatalf("写假 exe 失败: %v", err)
+	}
+	srv := fakeReleaseServer(t, []releaseAsset{
+		{Name: assetName, BrowserDownloadURL: "https://github.com/xcrong/tree/releases/download/v9.9.9/" + assetName, Size: 10},
+		{Name: updateChecksumName, BrowserDownloadURL: "https://github.com/xcrong/tree/releases/download/v9.9.9/" + updateChecksumName, Size: 10},
+	})
+	u := newTestUpdater(t, exe, srv.URL)
+	u.downloadFile = func(_ context.Context, _, dir string) (string, error) {
+		return writeTemp(t, dir, []byte("new-binary"))
+	}
+	sum := sha256.Sum256([]byte("new-binary"))
+	// checksums.txt 合法但不包含当前平台资产行
+	u.downloadBytes = func(context.Context, string) ([]byte, error) {
+		return []byte(hex.EncodeToString(sum[:]) + "  tree-other-platform\n"), nil
+	}
+
+	if _, err := u.PerformUpdate(context.Background()); err == nil {
+		t.Fatal("checksums.txt 缺本资产行应中止更新，实际更新成功")
+	}
+	if got, rerr := os.ReadFile(exe); rerr != nil || string(got) != "old-binary" {
+		t.Fatalf("exe 已被替换（读回 err=%v 内容=%q）", rerr, got)
+	}
+}
+
+// 缺陷 3 复现：按语义化版本，四段数值可比、预发布低于正式版。
+func TestCompareVersionSemver(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"v0.11.0-rc1", "v0.11.0", -1},
+		{"v0.11.0", "v0.11.0-rc1", 1},
+		{"v0.11.0.1", "v0.11.0", 1},
+		{"v0.11.0", "v0.11.0.1", -1},
+		{"v0.11.0-rc1", "v0.11.0-rc2", -1},
+		{"v0.11.0-beta.2", "v0.11.0-beta.11", -1},
+		{"v0.11.0", "v0.11.0", 0},
+	}
+	for _, c := range cases {
+		if got := compareVersion(c.a, c.b); got != c.want {
+			t.Errorf("compareVersion(%q,%q)=%d want %d", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+// 缺陷 5a 复现：CheckUpdate 解锁后读 u.cachedAt，与并发缓存写入构成数据竞争。
+func TestCheckUpdateConcurrentNoRace(t *testing.T) {
+	var seq atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// 交替成功/失败，令读 cachedAt 的失败分支与写 cachedAt 的成功分支并发。
+		if seq.Add(1)%2 == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(releaseInfo{TagName: "v9.9.9", Assets: []releaseAsset{
+			{Name: "tree-" + runtime.GOOS + "-" + runtime.GOARCH, Size: 10},
+		}})
+	}))
+	t.Cleanup(srv.Close)
+	u := newTestUpdater(t, filepath.Join(t.TempDir(), "tree"), srv.URL)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_, _ = u.CheckUpdate(context.Background(), true)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// 缺陷 5b 复现：CheckUpdate 拿到 v9.9.9，PerformUpdate 实际装了 v9.9.8，
+// 缓存 LatestVersion 应与实际安装版本一致，不得分叉。
+func TestPerformUpdateCachesInstalledTag(t *testing.T) {
+	assetName := "tree-" + runtime.GOOS + "-" + runtime.GOARCH
+	var seq atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		tag := "v9.9.9"
+		if seq.Add(1) > 1 {
+			tag = "v9.9.8" // PerformUpdate 重拉时远端已换版，实际安装 v9.9.8
+		}
+		_ = json.NewEncoder(w).Encode(releaseInfo{TagName: tag, Assets: []releaseAsset{
+			{Name: assetName, BrowserDownloadURL: "https://github.com/xcrong/tree/releases/download/" + tag + "/" + assetName, Size: 10},
+		}})
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "tree")
+	if err := os.WriteFile(exe, []byte("old-binary"), 0o755); err != nil {
+		t.Fatalf("写假 exe 失败: %v", err)
+	}
+	u := newTestUpdater(t, exe, srv.URL)
+	u.downloadFile = func(_ context.Context, _, dir string) (string, error) {
+		return writeTemp(t, dir, []byte("new-binary"))
+	}
+	res, err := u.PerformUpdate(context.Background())
+	if err != nil {
+		t.Fatalf("PerformUpdate 失败: %v", err)
+	}
+	if res.Version != "v9.9.8" {
+		t.Fatalf("实际安装版本应为 v9.9.8，实际 %q", res.Version)
+	}
+	u.mu.Lock()
+	cached := u.cached
+	u.mu.Unlock()
+	if cached.LatestVersion != "v9.9.8" {
+		t.Fatalf("缓存版本应与实际安装版本一致，实际 %q", cached.LatestVersion)
 	}
 }
