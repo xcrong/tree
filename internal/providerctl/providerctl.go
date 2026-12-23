@@ -5,6 +5,8 @@
 // （不断事件泵，在跑 turn 保持旧实现）并写回 [defaults] 落盘；CRUD/SetDefaults
 // 落盘 SaveConfigFile 到启动 cfgPath；更新 current 时重 Build+swap，删 current
 // 拒绝。日志/展示永不吐明文（经 Redacted/KeySource）。
+// 状态冲突（重复 ID/删空或仍被引用）一律 wrap transport.ErrConflict，HTTP 409 不靠文案子串；
+// BuildProvider 模型回落只服务 engine 历史/绑定解析，配置入口已严格校验。
 package providerctl
 
 import (
@@ -228,7 +230,11 @@ func (c *Ctl) pickCurrentModel(id string) string {
 }
 
 // BuildProvider 按供应商+模型构建真 provider（供 engine resolver 按需调用，结果由 engine 按供应商+模型缓存）。
-// 模型空时回落该供应商当前模型；端点格式按模型档案解析（档案 kind 优先于供应商默认）。
+// 仅历史解析回落：唯一生产调用点是 cmd/tree/main.go 的 eng.SetProviderResolver(ctl.BuildProvider)，
+// 经 engine.providerFor 解析 Thread 绑定/工种默认/历史模型名——这些模型可能已从档案删除，
+// 故 PickModel 空模型先回落该供应商当前运行时模型、不命中档案再回落首张档案，保旧线程可跑；
+// 用户可见配置入口（SwitchProvider/SetDefaults 的 ValidateDefaultModel+ValidateKindDefaults）
+// 已严格拦截档案外模型并报错，不在此处静默猜选。端点格式按模型档案解析（档案 kind 优先于供应商默认）。
 func (c *Ctl) BuildProvider(providerID, model string) (providers.Provider, error) {
 	c.mu.Lock()
 	cp, err := providers.Find(c.all, providerID)
@@ -310,7 +316,7 @@ func (c *Ctl) CreateProvider(w transport.ProviderWrite) (transport.ProviderInfo,
 	}
 	if c.findIdx(cp.ID) >= 0 {
 		c.mu.Unlock()
-		return transport.ProviderInfo{}, fmt.Errorf("供应商 %s 已存在", cp.ID)
+		return transport.ProviderInfo{}, fmt.Errorf("供应商 %s 已存在: %w", cp.ID, transport.ErrConflict)
 	}
 	// 模型不是可写配置：新建取档案首项兜底。
 	cp.Model = cp.PickModel()
@@ -450,25 +456,25 @@ func (c *Ctl) DeleteProvider(id string) error {
 		c.mu.Unlock()
 		return fmt.Errorf("供应商 %s 不存在", id)
 	}
-	// 四条拒绝一律 wrap transport.ErrProviderInUse：http 层按 errors.Is 判 409，
-	// 不靠文案子串（同是 DELETE 拒绝不能一半 409 一半 400）。
+	// 四条拒绝同时 wrap ErrProviderInUse 与 ErrConflict：http 层按 errors.Is 判 409，
+	// 状态码不依赖中文文案子串（同是 DELETE 拒绝不能一半 409 一半 400）。
 	if id == c.current {
 		c.mu.Unlock()
-		return fmt.Errorf("当前供应商 %s 不可删，请先切换: %w", id, transport.ErrProviderInUse)
+		return fmt.Errorf("当前供应商 %s 不可删，请先切换: %w: %w", id, transport.ErrProviderInUse, transport.ErrConflict)
 	}
 	if len(c.all) <= 1 {
 		c.mu.Unlock()
-		return fmt.Errorf("至少保留一个供应商，删空拒绝: %w", transport.ErrProviderInUse)
+		return fmt.Errorf("至少保留一个供应商，删空拒绝: %w: %w", transport.ErrProviderInUse, transport.ErrConflict)
 	}
 	// 删前查引用：全局默认/kind 默认仍指它则拒绝，先改默认再删。
 	if strings.TrimSpace(c.defaultProvider) == id {
 		c.mu.Unlock()
-		return fmt.Errorf("供应商 %s 被全局默认引用，先改默认再删: %w", id, transport.ErrProviderInUse)
+		return fmt.Errorf("供应商 %s 被全局默认引用，先改默认再删: %w: %w", id, transport.ErrProviderInUse, transport.ErrConflict)
 	}
 	for kind, ref := range c.kindDefaults {
 		if strings.TrimSpace(ref.Provider) == id {
 			c.mu.Unlock()
-			return fmt.Errorf("供应商 %s 被 defaults.kinds.%s 引用，先改默认再删: %w", id, kind, transport.ErrProviderInUse)
+			return fmt.Errorf("供应商 %s 被 defaults.kinds.%s 引用，先改默认再删: %w: %w", id, kind, transport.ErrProviderInUse, transport.ErrConflict)
 		}
 	}
 	removed := c.all[idx]
