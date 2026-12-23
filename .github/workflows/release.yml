@@ -1,6 +1,10 @@
 # Release：tag v* 一推即构建单二进制（内嵌前端 dist）并挂到 GitHub Release。
-# 托盘是纯 Go（gogpu/systray，三端各调原生 API，无 CGO），故全平台 CGO_ENABLED=0，
-# 无需 gtk/appindicator 头文件与运行库；windows-amd64 也在矩阵内（产物为 .exe）。
+# 托盘是纯 Go（gogpu/systray，三端各调原生 API，无 CGO），全平台 CGO_ENABLED=0，
+# 因此四端产物全部在一台 ubuntu runner 上交叉编译产出（Go 自带交叉编译器，产物与
+# 在目标平台本地构建等价），不依赖稀缺的 macos runner；顺带单 job 顺序出全量产物，
+# 不再有「首个成功者建 release、其余只传」的竞态。
+# 产物不能在本机运行，自检改为静态校验：go version -m 核目标平台与 CGO_ENABLED=0、
+# 二进制内嵌版本串核 VERSION，只有 linux 产物真跑一次 --version。
 # 无显示环境用 tree web 走纯 headless。
 # 手动 dispatch 只验证构建（不触 release）；发版只走 tag。
 # 注意：artifact 类 action 仍是 Node20 基线，故构建与上传同 job，直调 gh，不经 artifact 中转。
@@ -16,30 +20,7 @@ permissions:
 
 jobs:
   build:
-    strategy:
-      matrix:
-        include:
-          - goos: darwin
-            goarch: arm64
-            suffix: darwin-arm64
-            binary: tree-darwin-arm64
-            os: macos-15
-          - goos: darwin
-            goarch: amd64
-            suffix: darwin-amd64
-            binary: tree-darwin-amd64
-            os: macos-15
-          - goos: linux
-            goarch: amd64
-            suffix: linux-amd64
-            binary: tree-linux-amd64
-            os: ubuntu-24.04
-          - goos: windows
-            goarch: amd64
-            suffix: windows-amd64
-            binary: tree-windows-amd64.exe
-            os: windows-latest
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
@@ -54,17 +35,38 @@ jobs:
           go test ./internal/... ./cmd/...
       - name: 构建前端
         run: cd web && bun install && bun run lint && bun run build
-      - name: 构建单二进制（含内嵌 dist，纯 Go 无 CGO）
+      - name: 构建单二进制（含内嵌 dist，纯 Go 无 CGO，交叉编译四端）
         shell: bash
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: 0
-        run: go build -tags release -o ${{ matrix.binary }} ./cmd/tree
-      - name: 自检版本号
+        run: |
+          set -euo pipefail
+          export CGO_ENABLED=0
+          for target in darwin/arm64 darwin/amd64 linux/amd64 windows/amd64; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            out="tree-${goos}-${goarch}"
+            [ "$goos" = windows ] && out="${out}.exe"
+            echo "构建 $out"
+            GOOS="$goos" GOARCH="$goarch" go build -tags release -o "$out" ./cmd/tree
+          done
+      - name: 自检产物（目标平台与内嵌版本）
         shell: bash
-        run: ./${{ matrix.binary }} --version
-      - name: 建 release 并挂二进制（首个成功者建，其余只传）
+        run: |
+          set -euo pipefail
+          want="$(cat VERSION)"
+          for bin in tree-darwin-arm64 tree-darwin-amd64 tree-linux-amd64 tree-windows-amd64.exe; do
+            goos="${bin#tree-}"
+            goos="${goos%-*}"
+            goarch="${bin##*-}"
+            goarch="${goarch%.exe}"
+            info="$(go version -m "$bin")"
+            for kv in "GOOS=$goos" "GOARCH=$goarch" "CGO_ENABLED=0"; do
+              echo "$info" | grep -qF "$kv" || { echo "$bin 缺 $kv"; exit 1; }
+            done
+            grep -aqF "$want" "$bin" || { echo "$bin 未内嵌版本 $want"; exit 1; }
+            echo "ok ${bin}（GOOS=${goos} GOARCH=${goarch}，版本 ${want}）"
+          done
+          ./tree-linux-amd64 --version
+      - name: 建 release 并挂二进制
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
@@ -72,10 +74,11 @@ jobs:
         run: |
           VER="${GITHUB_REF_NAME#v}"
           NOTES_FILE="changelogs/${VER}.md"
+          BINS=(tree-darwin-arm64 tree-darwin-amd64 tree-linux-amd64 tree-windows-amd64.exe)
           if [ -f "$NOTES_FILE" ]; then
             NOTES_ARGS=(--notes-file "$NOTES_FILE")
           else
-            echo "缺 $NOTES_FILE（请按 release skill 补写），回退静态模板" >&2
+            echo "缺 ${NOTES_FILE}（请按 release skill 补写），回退静态模板" >&2
             NOTES="## ${GITHUB_REF_NAME#v}
 
           单二进制，开箱即用（前端已内嵌，无需另起 \`bun dev\`，托盘纯 Go 无需 CGO/gtk 运行库）：
@@ -115,5 +118,5 @@ jobs:
           fi
           gh release create "${GITHUB_REF_NAME}" \
             --title "${GITHUB_REF_NAME#v}" "${NOTES_ARGS[@]}" \
-            ./${{ matrix.binary }} || \
-          gh release upload "${GITHUB_REF_NAME}" ./${{ matrix.binary }} --clobber
+            "${BINS[@]}" || \
+          gh release upload "${GITHUB_REF_NAME}" "${BINS[@]}" --clobber
