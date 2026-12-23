@@ -11,7 +11,7 @@
 // provider/model 组合在 utils/providerCombos，与子线程默认共用同一口径（含回显兜底）.
 
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from "react";
-import { useEscapeKey } from "../hooks/useEscapeKey";
+import { useHoverPeek } from "../hooks/useHoverPeek";
 import { GitPushPullActions } from "./GitPushPull";
 import type { ContextInfo, GitStatusInfo, ProviderInfo, Status, StatusInfo, ThreadUsage } from "../types";
 import { profileThinkingOptions, thinkingOptionsForModel } from "../thinking";
@@ -195,12 +195,7 @@ export function ContextTree({
   const idBase = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const clipId = `${idBase}-clip`;
   const panelId = `${idBase}-panel`;
-  const wrapRef = useRef<HTMLSpanElement | null>(null);
-  const enterTimer = useRef<number | undefined>(undefined);
-  const leaveTimer = useRef<number | undefined>(undefined);
-  const [pinned, setPinned] = useState(false);
-  const [preview, setPreview] = useState(false);
-  const open = pinned || preview;
+  const { wrapRef, open, pinned, onEnter, onLeave, onTogglePin, onFocus } = useHoverPeek();
 
   const used = ctx?.used ?? 0;
   const limit = ctx?.limit ?? 0;
@@ -235,59 +230,6 @@ export function ContextTree({
           ` · ${sourceNote}` +
           (pinned ? " · 已钉住，点击收起" : " · 悬停看详情");
 
-  // 计时器清理只碰 ref、收起只用稳定 setter，故可恒稳；稳定后 hover/开关回调才不会每帧换引用。
-  const clearEnter = useCallback(() => {
-    if (enterTimer.current !== undefined) window.clearTimeout(enterTimer.current);
-    enterTimer.current = undefined;
-  }, []);
-  const clearLeave = useCallback(() => {
-    if (leaveTimer.current !== undefined) window.clearTimeout(leaveTimer.current);
-    leaveTimer.current = undefined;
-  }, []);
-  const close = useCallback(() => {
-    clearEnter();
-    clearLeave();
-    setPinned(false);
-    setPreview(false);
-  }, [clearEnter, clearLeave]);
-
-  // 面板打开时 Esc 收起（IME 组字豁免走 useEscapeKey）；树+面板是同一个 ref 容器，点面板内部不算“外面”。
-  useEscapeKey(open, close);
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (wrapRef.current && e.target instanceof Node && !wrapRef.current.contains(e.target)) close();
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [open, close]);
-
-  useEffect(() => () => { clearEnter(); clearLeave(); }, [clearEnter, clearLeave]);
-
-  // hover 300ms 预展；移出 200ms 延时收（钉住态由 pinned 保住），给树→面板之间留移动余量。
-  const onEnter = useCallback(() => {
-    clearLeave();
-    if (!pinned && enterTimer.current === undefined) {
-      enterTimer.current = window.setTimeout(() => { enterTimer.current = undefined; setPreview(true); }, 300);
-    }
-  }, [clearLeave, pinned]);
-  const onLeave = useCallback(() => {
-    clearEnter();
-    if (leaveTimer.current === undefined) {
-      leaveTimer.current = window.setTimeout(() => { leaveTimer.current = undefined; setPreview(false); }, 200);
-    }
-  }, [clearEnter]);
-  const onTogglePin = useCallback(() => {
-    clearEnter();
-    clearLeave();
-    setPinned((v) => !v);
-    setPreview(false);
-  }, [clearEnter, clearLeave]);
-  const onFocusTree = useCallback(() => {
-    clearLeave();
-    setPreview(true);
-  }, [clearLeave]);
-
   const fillPct = percent ?? 0;
   // clip 按 16 格算（viewBox 16×16），地平线 y15 不进 clip，常驻托底；
   // clip 形 = 矩形 ∪ 填充面中心椭圆上半（arc 上沿替代直切，填充面有冠弧感而非一刀平）。
@@ -299,7 +241,7 @@ export function ContextTree({
         type="button"
         className="icon-btn status-icon-btn ctx-tree-btn"
         onClick={onTogglePin}
-        onFocus={onFocusTree}
+        onFocus={onFocus}
         onBlur={onLeave}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}

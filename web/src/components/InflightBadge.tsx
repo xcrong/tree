@@ -1,8 +1,8 @@
 // 底栏「在途」徽标：选中 Thread 的 WakeQueue（SubThread 终态回调 FIFO）与后台 exec。
-// 开合模型完整复用 StatusBar 的 ContextTree：hover 300ms 预展 + click 钉住 +
+// 开合模型与 ContextTree 共用 useHoverPeek：hover 300ms 预展 + click 钉住 +
 // Esc / outside mousedown 关闭；徽标与面板同一 ref 安全岛，计数全缺省时不渲染。
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { useEscapeKey } from "../hooks/useEscapeKey";
+import { useId } from "react";
+import { useHoverPeek } from "../hooks/useHoverPeek";
 import { formatTimeShort } from "../utils/time";
 import type { InflightData } from "../hooks/useInflight";
 import { Icon } from "./icons";
@@ -97,12 +97,7 @@ function InflightBadgeInner({
   bgRunning: number;
 }) {
   const panelId = `${useId().replace(/[^a-zA-Z0-9_-]/g, "")}-panel`;
-  const wrapRef = useRef<HTMLSpanElement | null>(null);
-  const enterTimer = useRef<number | undefined>(undefined);
-  const leaveTimer = useRef<number | undefined>(undefined);
-  const [pinned, setPinned] = useState(false);
-  const [preview, setPreview] = useState(false);
-  const open = pinned || preview;
+  const { wrapRef, open, onEnter, onLeave, onTogglePin, onFocus } = useHoverPeek();
 
   const text = [
     waking > 0 ? `队列 ${waking}` : "",
@@ -112,62 +107,13 @@ function InflightBadgeInner({
     .join(" · ");
   const title = `在途 ${text} · SubThread 回调排队与后台 exec 命令，悬停或点击看明细`;
 
-  const clearEnter = useCallback(() => {
-    if (enterTimer.current !== undefined) window.clearTimeout(enterTimer.current);
-    enterTimer.current = undefined;
-  }, []);
-  const clearLeave = useCallback(() => {
-    if (leaveTimer.current !== undefined) window.clearTimeout(leaveTimer.current);
-    leaveTimer.current = undefined;
-  }, []);
-  const close = useCallback(() => {
-    clearEnter();
-    clearLeave();
-    setPinned(false);
-    setPreview(false);
-  }, [clearEnter, clearLeave]);
-
-  useEscapeKey(open, close);
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (wrapRef.current && e.target instanceof Node && !wrapRef.current.contains(e.target)) close();
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [open, close]);
-  useEffect(() => () => { clearEnter(); clearLeave(); }, [clearEnter, clearLeave]);
-
-  const onEnter = useCallback(() => {
-    clearLeave();
-    if (!pinned && enterTimer.current === undefined) {
-      enterTimer.current = window.setTimeout(() => { enterTimer.current = undefined; setPreview(true); }, 300);
-    }
-  }, [clearLeave, pinned]);
-  const onLeave = useCallback(() => {
-    clearEnter();
-    if (leaveTimer.current === undefined) {
-      leaveTimer.current = window.setTimeout(() => { leaveTimer.current = undefined; setPreview(false); }, 200);
-    }
-  }, [clearEnter]);
-  const onTogglePin = useCallback(() => {
-    clearEnter();
-    clearLeave();
-    setPinned((v) => !v);
-    setPreview(false);
-  }, [clearEnter, clearLeave]);
-  const onFocusBadge = useCallback(() => {
-    clearLeave();
-    setPreview(true);
-  }, [clearLeave]);
-
   return (
     <span ref={wrapRef} className="inflight-wrap" onMouseEnter={onEnter} onMouseLeave={onLeave}>
       <button
         type="button"
         className="inflight-badge"
         onClick={onTogglePin}
-        onFocus={onFocusBadge}
+        onFocus={onFocus}
         onBlur={onLeave}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
