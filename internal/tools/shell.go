@@ -146,6 +146,8 @@ func runExecCmds(ctx context.Context, ws []domain.Workspace, cwdFn func() (strin
 
 // resolveExecCwd 定 exec 的工作目录：cwd 为空用Thread CWD（失败退首个 Workspace），
 // 非空仅锚定 CWD + Clean，不做 Scope/禁区校验，以 OS 权限为准。
+// cwdFn/Workspace 返回值同样过 normalizeReadPath：与 read 同口径展开 ~、file://，
+// 否则 cwdFn 给出 "~/x" 时会在字面 ~/ 目录下执行。
 func resolveExecCwd(ws []domain.Workspace, cwdFn func() (string, error), cwd string) (string, error) {
 	if cwd == "" {
 		var err error
@@ -157,6 +159,9 @@ func resolveExecCwd(ws []domain.Workspace, cwdFn func() (string, error), cwd str
 			} else {
 				return "", err
 			}
+		}
+		if norm, nerr := normalizeReadPath(cwd); nerr == nil {
+			cwd = norm
 		}
 		return cwd, nil
 	}
