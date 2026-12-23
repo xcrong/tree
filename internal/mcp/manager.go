@@ -232,8 +232,12 @@ func (m *Manager) Start(ctx context.Context, cfgs []ServerConfig, reg *tools.Reg
 		}
 		conn := newServerConn(cfg, session)
 		m.mu.Lock()
+		old := m.conns[cfg.ID]
 		m.conns[cfg.ID] = conn
 		m.mu.Unlock()
+		if old != nil {
+			closeConn(cfg.ID, old)
+		}
 		st.Connected = true
 		ns := namespaceOf(cfg, session)
 		registered := m.registerTools(cfg, conn, remoteTools, reg, ns)
@@ -361,11 +365,14 @@ func (m *Manager) isReadOnlyTool(serverID string, t *sdkmcp.Tool) bool {
 	if t.Annotations != nil {
 		return t.Annotations.ReadOnlyHint
 	}
-	if m == nil || m.readOnlyTools == nil {
+	if m == nil {
 		return false
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if m.readOnlyTools == nil {
+		return false
+	}
 	return m.readOnlyTools[serverID][t.Name]
 }
 
@@ -394,24 +401,33 @@ func sanitizeName(s string) string {
 	}, s)
 }
 
-// Close 关闭全部已连接连接并清表。重复调用安全。
+// Close 关闭全部已连接连接并清表与状态快照。重复调用安全。
 func (m *Manager) Close() {
 	m.mu.Lock()
 	conns := m.conns
 	m.conns = map[string]*serverConn{}
+	m.statuses = nil
 	m.mu.Unlock()
 	for id, c := range conns {
-		if err := c.session.Close(); err != nil {
-			// SDK 对 Streamable HTTP 在 Close 时发 DELETE 终止会话，只等 5s；
-			// 服务端不回应该 DELETE 即 deadline exceeded。该请求本就是
-			// best-effort：本地连接随后仍被取消，远端会话自行空闲过期，
-			// 故超时降为 Info，其余真实关闭失败仍 Warn。session.Close
-			// 幂等且底层 closeOnce 缓存结果，重试 Close 不会重发 DELETE。
-			if errors.Is(err, context.DeadlineExceeded) {
-				slog.Info("MCP 连接关闭失败", "server", id, "err", logging.ErrText(err, 200))
-			} else {
-				slog.Warn("MCP 连接关闭失败", "server", id, "err", logging.ErrText(err, 200))
-			}
+		closeConn(id, c)
+	}
+}
+
+// closeConn 关闭单条连接；在锁外调用，避免 session.Close 的 DELETE 阻塞其它读写。
+func closeConn(id string, c *serverConn) {
+	if c == nil || c.session == nil {
+		return
+	}
+	if err := c.session.Close(); err != nil {
+		// SDK 对 Streamable HTTP 在 Close 时发 DELETE 终止会话，只等 5s；
+		// 服务端不回应该 DELETE 即 deadline exceeded。该请求本就是
+		// best-effort：本地连接随后仍被取消，远端会话自行空闲过期，
+		// 故超时降为 Info，其余真实关闭失败仍 Warn。session.Close
+		// 幂等且底层 closeOnce 缓存结果，重试 Close 不会重发 DELETE。
+		if errors.Is(err, context.DeadlineExceeded) {
+			slog.Info("MCP 连接关闭失败", "server", id, "err", logging.ErrText(err, 200))
+		} else {
+			slog.Warn("MCP 连接关闭失败", "server", id, "err", logging.ErrText(err, 200))
 		}
 	}
 }
