@@ -196,6 +196,7 @@ func TestHTTPEventsResyncOnUnresumableCursor(t *testing.T) {
 		srv, _, bus := newTestServer()
 		ts := httptest.NewServer(srv.Handler())
 		t.Cleanup(ts.Close)
+		bus.Publish(Event{Type: EventTaskUpdated, ThreadID: "th_seed"}) // 先造一条真实非零游标（epoch-0 是零值，按 unknown 分类）
 		old := bus.Head()
 		for i := 0; i < 4097; i++ { // 超过回放窗口容量，old 后面的开头几条被汰掉
 			bus.Publish(Event{Type: EventTaskUpdated, ThreadID: "th_fill"})

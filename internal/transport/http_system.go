@@ -108,7 +108,8 @@ func sseCursor(r *http.Request) Cursor {
 // 判定与 EventBus.SubscribeSince 同源：零值游标 / epoch 变了（服务端重启）/ 其余视为被窗口淘汰。
 func resyncReason(c, head Cursor) string {
 	switch {
-	case c.Epoch == "" && c.Seq == 0:
+	case c.Seq == 0:
+		// 零值游标（含 <epoch>-0）= 未知游标，按不可续传处理，与 SubscribeSince 同语义。
 		return "unknown"
 	case c.Epoch != head.Epoch:
 		return "epoch"
