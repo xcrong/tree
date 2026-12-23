@@ -24,7 +24,7 @@ import {
   toErrorMessage,
   type PromptBlock,
 } from "./api/client";
-import { collectSubtreeIds, displayOrder, landBranchSummaries, landThreadFull, loadBranchThreads, neighborAfterDelete, partitionArchived } from "./api/threads";
+import { collectSubtreeIds, displayOrder, landBranchSummaries, landThreadFull, loadBranchThreads, neighborAfterArchive, neighborAfterDelete, partitionArchived } from "./api/threads";
 import { forgetTerminalStatus, unarchivedStatus } from "./utils/threadStatus";
 import { removeThreadSubtree } from "./utils/threadDelete";
 import { log } from "./log";
@@ -200,6 +200,7 @@ export default function App() {
   const { liveMap, setLiveMap } = useLiveFeed({
     online,
     sinceCursor: eventCursor,
+    branches,
     threads,
     setThreads,
     setSelectedThreadId,
@@ -613,13 +614,14 @@ export default function App() {
           setThreads((prev) => landThreadFull(prev, full, { keep }));
         })
         .catch((e) => log.warn("app.archive_refetch_failed", `归档后补拉失败 id=${id}`, e));
-      if (archived && selectedThreadId === id) {
-        // 归档后该 Thread 从展示序消失：与 handleDelete 同口径，焦点落到展示序里紧挨着上面的存活项（无上面则取下面）。
-        const order = displayOrder(branches, threads);
-        setSelectedThreadId(neighborAfterDelete(order, new Set([id]), id));
+      if (archived) {
+        // 归档可能级联到子树：当前正在看的可以是目标本身，也可以是它的 SubThread。
+        // 只在焦点受影响时回落，避免把无关的当前 Thread 切走；归档区不承载主视图焦点。
+        const focus = neighborAfterArchive(branchesRef.current, threadsRef.current, id, selectedRef.current);
+        if (focus !== null) setSelectedThreadId(focus);
       }
     },
-    [branches, threads, selectedThreadId, residentKeepIds],
+    [residentKeepIds],
   );
 
   // 状态栏=主模型（只改 Thread 显式）：子选中禁用。

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Branch, Message, Status, StreamEvent, Thread } from "../types";
 import { getThread, listBranches, subscribeEvents, toBlock } from "../api/client";
 import { isThreadGoneError } from "../components/tailDrafts";
-import { acceptSnapshot, canApplyToolPatch, collectSubtreeIds, landThreadFull, loadBranchThreads } from "../api/threads";
+import { acceptSnapshot, canApplyToolPatch, collectSubtreeIds, landThreadFull, loadBranchThreads, neighborAfterArchive } from "../api/threads";
 import { log } from "../log";
 import { asRecord, asString } from "../utils/asRecord";
 import { parseCursor } from "../utils/eventCursor";
@@ -69,6 +69,7 @@ function parseToolFinishedPayload(payload: unknown): IncrementalPayload | null {
 export function useLiveFeed({
   online,
   sinceCursor,
+  branches,
   threads,
   setThreads,
   setSelectedThreadId,
@@ -80,6 +81,8 @@ export function useLiveFeed({
   residentKeep,
 }: {
   online: boolean;
+  // 当前 Branch 顺序只用于归档/删除后的主视图邻位回落；不参与订阅重建。
+  branches: Branch[];
   // 事件续传起点（启动快照的 X-Event-Cursor）：undefined=启动快照还没回来，先不订阅；
   // 空串=快照缺游标头（契约违背，client 已记 warn），按不可续传处理。
   sinceCursor: string | undefined;
@@ -110,6 +113,10 @@ export function useLiveFeed({
   useEffect(() => {
     threadsRef.current = threads;
   }, [threads]);
+  const branchesRef = useRef(branches);
+  useEffect(() => {
+    branchesRef.current = branches;
+  }, [branches]);
 
   useEffect(() => {
     if (!online || sinceCursor === undefined) return;
@@ -483,6 +490,8 @@ export function useLiveFeed({
           const p = ev.payload;
           if (typeof p === "boolean") {
             const archived = p;
+            // 归档父 Thread 会级联归档其 SubThread；当前若正看其中任意一项，
+            // 先按归档前的展示序找邻位，再更新状态，避免主视图落到已归档面板。
             setThreads((prev) =>
               prev.map((x) =>
                 x.id === tid
@@ -490,11 +499,11 @@ export function useLiveFeed({
                   : x,
               ),
             );
-            // 取消归档恢复归档前终态（终态记忆见 utils/threadStatus），不再一律打回 pending。
-            // 与本地归档邻位落点不一致是既有行为（本地走 neighbor，这里清空），
-            // 本次只去开关耦合，不统一，列规划项。
             if (archived) {
-              setSelectedThreadId((prev) => (prev === tid ? "" : prev));
+              setSelectedThreadId((current) => {
+                const focus = neighborAfterArchive(branchesRef.current, threadsRef.current, tid, current);
+                return focus === null ? current : focus;
+              });
             }
           }
           refreshIfBehind(ev, tid);

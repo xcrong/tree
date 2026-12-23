@@ -166,6 +166,24 @@ export function neighborAfterDelete(order: Thread[], drop: Set<string>, deletedI
   return "";
 }
 
+// 归档后的焦点：只有选中项落在本次归档影响的子树内才返回新焦点；未选中时返回 null。
+// 先按活跃展示序找紧挨着上面的 Thread（无上面再取下面），避免选中态落回已归档分区。
+export function neighborAfterArchive(
+  branches: Branch[],
+  threads: Thread[],
+  archivedId: string,
+  selectedId: string,
+): string | null {
+  const target = threads.find((t) => t.id === archivedId);
+  if (!target) return null;
+  const drop = target.parentThreadId ? new Set([archivedId]) : collectSubtreeIds(threads, archivedId);
+  if (!drop.has(selectedId)) return null;
+  // 以归档发生前的树形位置找邻位：受影响项即使已被另一端先标成 archived，
+  // 也要临时按活跃项参与排序，否则 displayOrder 会找不到当前焦点。
+  const orderBeforeArchive = threads.map((t) => (drop.has(t.id) ? { ...t, status: "pending" as const } : t));
+  return neighborAfterDelete(displayOrder(branches, orderBeforeArchive), drop, selectedId);
+}
+
 // 本地级联摘除：删 Thread 时其子孙 SubThread 一并摘除（后端同样级联删并逐条发 thread.deleted，SSE 只是兜底）。
 export function collectSubtreeIds(all: Thread[], rootId: string): Set<string> {
   const drop = new Set<string>([rootId]);

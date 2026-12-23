@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Branch, Thread } from "../types";
-import { acceptSnapshot, applyResidentLimit, canApplyToolPatch, displayOrder, neighborAfterDelete, partitionArchived, replaceThread, stripThread, upsertThread } from "./threads";
+import { acceptSnapshot, applyResidentLimit, canApplyToolPatch, displayOrder, neighborAfterArchive, neighborAfterDelete, partitionArchived, replaceThread, stripThread, upsertThread } from "./threads";
 
 function thread(id: string, opts?: Partial<Thread>): Thread {
   return {
@@ -76,6 +76,27 @@ describe("neighborAfterDelete", () => {
   test("删光返回空", () => {
     const order = [thread("th_1")];
     expect(neighborAfterDelete(order, new Set(["th_1"]), "th_1")).toBe("");
+  });
+
+});
+
+describe("neighborAfterArchive", () => {
+  test("归档当前 SubThread 的父 Thread 时，焦点落到活跃邻位而不是归档项", () => {
+    const branches = [branch("br_1")];
+    const parent = thread("th_parent");
+    const child = thread("th_child", { parentThreadId: "th_parent" });
+    const next = thread("th_next");
+    expect(neighborAfterArchive(branches, [parent, child, next], "th_parent", "th_child")).toBe("th_next");
+  });
+
+  test("归档未选中的 Thread 不改变焦点", () => {
+    const branches = [branch("br_1")];
+    expect(neighborAfterArchive(branches, [thread("th_1"), thread("th_2")], "th_2", "th_1")).toBeNull();
+  });
+
+  test("归档唯一选中 Thread 时清空焦点", () => {
+    const branches = [branch("br_1")];
+    expect(neighborAfterArchive(branches, [thread("th_1")], "th_1", "th_1")).toBe("");
   });
 });
 
