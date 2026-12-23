@@ -9,6 +9,7 @@ package logging
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
@@ -43,6 +44,7 @@ func Setup() string {
 		}
 		dir := filepath.Join(home, ".local", "share", "tree", "log")
 		if mkerr := os.MkdirAll(dir, 0o700); mkerr != nil {
+			fmt.Fprintf(os.Stderr, "tree logging: 创建日志目录 %s 失败: %v\n", dir, mkerr)
 			return
 		}
 		// 旧日志清理：每次启动删 7 天前的 tree-*.log，防无限堆积；大小轮转让单文件也有界。
@@ -51,6 +53,7 @@ func Setup() string {
 		p := filepath.Join(dir, name)
 		rw, rerr := newRotateWriter(p, rotateMaxBytes, rotateKeep)
 		if rerr != nil {
+			fmt.Fprintf(os.Stderr, "tree logging: 创建日志文件 %s 失败: %v\n", p, rerr)
 			return
 		}
 		rotFile = rw
@@ -114,11 +117,21 @@ func pruneOldLogs(dir string, maxAge time.Duration) {
 	}
 }
 
+// isLogName 只放行 .log 与 .log.N（N 为正整数）轮转文件，避免 pruneOldLogs 误删普通文件/软链。
 func isLogName(name string) bool {
-	if filepath.Ext(name) != ".log" {
-		return true // 轮转代形如 tree-….log.1
+	if strings.HasSuffix(name, ".log") {
+		return len(name) > len(".log")
 	}
-	return strings.HasSuffix(name, ".log")
+	base, gen, ok := strings.Cut(name, ".log.")
+	if !ok || base == "" || gen == "" {
+		return false
+	}
+	for i := 0; i < len(gen); i++ {
+		if gen[i] < '0' || gen[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // ---- ctx 关联字段（thread/task） ----
@@ -345,32 +358,55 @@ var eventByMsg = map[string]string{
 	"后台 git fetch 失败":   "git_fetch_background_failed",
 }
 
-// EventFor 返回 msg 的稳定事件名：精确映射优先，其次按拒绝/失败等后缀规则派生，
+// EventFor 返回 msg 的稳定事件名：精确映射优先，其次按"op 拒绝：原因"规则派生，
 // 最后清洗 msg 成 snake_case 兜底（保证 event 字段永不为空）。
 func EventFor(msg string) string {
 	if ev, ok := eventByMsg[msg]; ok {
 		return ev
 	}
-	// 显式拒绝拼接：op+" 拒绝："+label+"已归档" 等固定后缀，规则派生不依赖 op/label 具体值。
-	if strings.Contains(msg, "拒绝：") {
-		rest := msg[strings.Index(msg, "拒绝：")+len("拒绝："):]
-		switch {
-		case strings.HasSuffix(rest, "已归档"):
-			return "prompt_rejected_archived"
-		case strings.HasSuffix(rest, "未绑定工作区"):
-			return "prompt_rejected_no_workspace"
-		case strings.HasSuffix(rest, "未知斜杠命令"):
-			return "prompt_rejected_unknown_slash"
-		case strings.HasSuffix(rest, "块非法"), strings.HasSuffix(rest, "附件非法"):
-			return "prompt_rejected_bad_block"
-		case strings.HasSuffix(rest, "Thread串行中"), strings.HasSuffix(rest, "SubThread串行中"):
-			return "prompt_rejected_busy"
+	// 显式拒绝拼接：op+" 拒绝："+label+reason（prepareTurnLocked 的 op 可为 prompt/steer），
+	// 从消息前缀识别 op，避免 steer 拒绝被误标成 prompt 事件。
+	if i := strings.Index(msg, " 拒绝："); i > 0 {
+		if prefix, ok := rejectionOpPrefix(msg[:i]); ok {
+			if reason, ok := rejectionReason(msg[i+len(" 拒绝："):]); ok {
+				return prefix + "_rejected_" + reason
+			}
 		}
 	}
 	if strings.HasSuffix(msg, " SSE 解析失败") {
 		return "provider_sse_parse_failed"
 	}
 	return fallbackEvent(msg)
+}
+
+// rejectionOpPrefix 只放行已知 op，其余文案保持原 fallback 行为，避免误造事件名。
+func rejectionOpPrefix(op string) (string, bool) {
+	switch op {
+	case "prompt", "steer", "compact", "delete":
+		return op, true
+	}
+	return "", false
+}
+
+// rejectionReason 从"拒绝："后的标签派生原因名；SubThread 前缀须先于 Thread/已归档判定。
+func rejectionReason(rest string) (string, bool) {
+	switch {
+	case strings.HasSuffix(rest, "SubThread已归档"):
+		return "sub_archived", true
+	case strings.HasSuffix(rest, "已归档"):
+		return "archived", true
+	case strings.HasSuffix(rest, "未绑定工作区"):
+		return "no_workspace", true
+	case strings.HasSuffix(rest, "未知斜杠命令"):
+		return "unknown_slash", true
+	case strings.HasSuffix(rest, "块非法"), strings.HasSuffix(rest, "附件非法"):
+		return "bad_block", true
+	case strings.HasSuffix(rest, "SubThread串行中"):
+		return "sub_busy", true
+	case strings.HasSuffix(rest, "Thread串行中"):
+		return "busy", true
+	}
+	return "", false
 }
 
 // fallbackEvent 清洗任意 msg 成 snake_case 兜底名（非字母数字转 _，连续合并，首尾去 _，上限 48 字）。
@@ -530,19 +566,65 @@ func (w *rotateWriter) Write(p []byte) (int, error) {
 }
 
 // rotateLocked 轮转：tree-….log → .log.1 → … → .log.(keep-1)，最老的删掉；新代上限即当前文件。
+// 任何一步失败都不把 w.file 置 nil，并把错误直写 stderr（持 w.mu 时不能经 slog 写回）。
 func (w *rotateWriter) rotateLocked() {
-	_ = w.file.Close()
-	for i := w.keep - 2; i >= 1; i-- {
-		_ = os.Rename(fmt.Sprintf("%s.%d", w.path, i), fmt.Sprintf("%s.%d", w.path, i+1))
+	old := w.file
+	if old == nil {
+		return
 	}
-	_ = os.Remove(fmt.Sprintf("%s.%d", w.path, w.keep-1))
-	_ = os.Rename(w.path, w.path+".1")
-	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	var err error
+	if closeErr := old.Close(); closeErr != nil {
+		err = fmt.Errorf("关闭当前日志: %w", closeErr)
+	} else if w.keep < 2 {
+		err = fmt.Errorf("keep=%d 无法轮转", w.keep)
+	} else {
+		for i := w.keep - 2; i >= 1; i-- {
+			if e := os.Rename(fmt.Sprintf("%s.%d", w.path, i), fmt.Sprintf("%s.%d", w.path, i+1)); e != nil && !os.IsNotExist(e) {
+				err = errors.Join(err, fmt.Errorf("轮转第 %d 代: %w", i, e))
+			}
+		}
+		if e := os.Remove(fmt.Sprintf("%s.%d", w.path, w.keep-1)); e != nil && !os.IsNotExist(e) {
+			err = errors.Join(err, fmt.Errorf("删除最老一代: %w", e))
+		}
+		if e := os.Rename(w.path, w.path+".1"); e != nil {
+			err = errors.Join(err, fmt.Errorf("归档当前日志: %w", e))
+			// 归档失败：不截断原文件，追加模式重开继续写，避免已写内容丢失。
+			if f, oe := os.OpenFile(w.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); oe == nil {
+				// size 归零，避免文件已超阈值时每次 Write 都重试轮转、刷屏 stderr。
+				w.file, w.size = f, 0
+				w.reportRotateError(err)
+				return
+			} else {
+				err = errors.Join(err, fmt.Errorf("追加重开当前日志: %w", oe))
+			}
+		} else if f, oe := os.OpenFile(w.path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600); oe == nil {
+			w.file, w.size = f, 0
+			if err != nil {
+				w.reportRotateError(err)
+			}
+			return
+		} else {
+			err = errors.Join(err, fmt.Errorf("新建当前日志: %w", oe))
+			// 截断重开失败：回退追加模式再开一次，保证后续日志不丢口。
+			if f, ae := os.OpenFile(w.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); ae == nil {
+				w.file, w.size = f, 0
+				w.reportRotateError(err)
+				return
+			} else {
+				err = errors.Join(err, fmt.Errorf("追加重开当前日志: %w", ae))
+			}
+		}
+	}
+	// 重开全部失败：保留非 nil 的旧句柄（已关闭时 Write 返回明确错误，不会 nil panic）。
+	w.file = old
+	w.reportRotateError(err)
+}
+
+// reportRotateError 直写 stderr：rotateLocked 持有 w.mu，不能再经 slog/log 写回 rotateWriter。
+func (w *rotateWriter) reportRotateError(err error) {
 	if err != nil {
-		// 重开失败：回退追加模式再开一次，保证后续日志不丢口（再失败只能丢，启动日志会记）。
-		f, _ = os.OpenFile(w.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		fmt.Fprintf(os.Stderr, "tree logging: 轮转 %s 失败: %v\n", w.path, err)
 	}
-	w.file, w.size = f, 0
 }
 
 // Trunc 按 rune 截断到 n 字：头+尾各保留一半，中间标省略数（错误尾部常含根因，只留头会丢）。
