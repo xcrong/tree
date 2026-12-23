@@ -355,7 +355,7 @@ func formatRgGrepPath(searchPath, filePath string, isDirectory bool) string {
 // sliceHead 遇到代理对边界时宁可少截一个单元，不切坏字符。
 func truncateLineGrep(line string) (string, bool) {
 	units := 0
-	cutByte := -1
+	cutByte := 0
 	for i := 0; i < len(line); {
 		r, size := utf8.DecodeRuneInString(line[i:])
 		w := 1
