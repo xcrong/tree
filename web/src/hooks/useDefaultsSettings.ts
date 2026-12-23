@@ -1,0 +1,139 @@
+// 设置页子线程默认与通用区：默认配置加载/保存、LLM 判定续跑开关、主题三态。
+// 从 Settings.tsx 机械搬出，保持请求链与脏基线行为不变。
+import { useCallback, useEffect, useState } from "react";
+import { getDefaults, setDefaults, toErrorMessage } from "../api/client";
+import { log } from "../log";
+import type { DefaultsInfo, ThreadKind } from "../types";
+import { applyTheme, loadTheme, saveTheme, type ThemeMode } from "../utils/theme";
+
+function cloneDefaults(d: DefaultsInfo | null): DefaultsInfo | null {
+  return d === null ? null : (JSON.parse(JSON.stringify(d)) as DefaultsInfo);
+}
+
+export function useDefaultsSettings({ online }: { online: boolean }) {
+  const [defaults, setDefaultsState] = useState<DefaultsInfo | null>(null);
+  // 子线程默认脏基线：最近加载/保存成功的服务端值；DefaultsSection 据此 onDirtyChange 上报。
+  const [defaultsBaseline, setDefaultsBaseline] = useState<DefaultsInfo | null>(null);
+  const [defaultsDirty, setDefaultsDirty] = useState(false);
+  const [defaultsError, setDefaultsError] = useState("");
+  const [defaultsSaving, setDefaultsSaving] = useState(false);
+  const [savedTick, setSavedTick] = useState(false);
+  // 主题三态：打开弹窗读当前值，切换即 applyTheme 写 dataset + 落盘（与旧底栏同口径）。
+  const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
+
+  // 写盘走 utils/theme.saveTheme（appStorage 底座统一记日志），组件不直连 localStorage。
+  const handleThemeChange = (mode: ThemeMode) => {
+    setTheme(mode);
+    applyTheme(mode);
+    saveTheme(mode);
+  };
+
+  const loadDefaults = useCallback(async () => {
+    if (!online) {
+      setDefaultsError("后端不可达");
+      return;
+    }
+    try {
+      const d = await getDefaults();
+      setDefaultsState(d);
+      setDefaultsBaseline(cloneDefaults(d));
+      setDefaultsDirty(false);
+      setDefaultsError("");
+    } catch (e) {
+      log.warn("settings.defaults_load_failed", "默认配置加载失败", e);
+      setDefaultsError(toErrorMessage(e));
+    }
+  }, [online]);
+
+  useEffect(() => {
+    if (!online) {
+      setDefaultsError("后端不可达");
+      return;
+    }
+    void loadDefaults();
+  }, [online, loadDefaults]);
+
+  useEffect(() => {
+    if (!savedTick) return;
+    const t = window.setTimeout(() => setSavedTick(false), 1800);
+    return () => window.clearTimeout(t);
+  }, [savedTick]);
+
+  const handleSaveDefaults = async () => {
+    if (!defaults) return;
+    if (!online) {
+      setDefaultsError("后端不可达");
+      return;
+    }
+    setDefaultsSaving(true);
+    setDefaultsError("");
+    try {
+      const saved = await setDefaults(defaults);
+      setDefaultsState(saved);
+      setDefaultsBaseline(cloneDefaults(saved));
+      setDefaultsDirty(false);
+      setSavedTick(true);
+    } catch (e) {
+      log.warn("settings.defaults_save_failed", "默认配置保存失败", e);
+      setDefaultsError(toErrorMessage(e));
+    } finally {
+      setDefaultsSaving(false);
+    }
+  };
+
+  // 通用页的 LLM 判定续跑开关：单开关即点即存（走同一 PUT defaults 落盘，无需保存钮）；
+  // 失败回滚勾选态并显错误，避免界面与盘上不一致。
+  const handleLLMJudgeToggle = async (next: boolean) => {
+    if (!defaults) return;
+    if (!online) {
+      setDefaultsError("后端不可达");
+      return;
+    }
+    const prev = defaults;
+    setDefaultsSaving(true);
+    setDefaultsError("");
+    setDefaultsState({ ...defaults, llmJudgeContinue: next });
+    try {
+      const saved = await setDefaults({ ...defaults, llmJudgeContinue: next });
+      setDefaultsState(saved);
+      setDefaultsBaseline(cloneDefaults(saved));
+      setDefaultsDirty(false);
+    } catch (e) {
+      log.warn("settings.llm_judge_toggle_failed", "切换 LLM 判定续跑失败", e);
+      setDefaultsState(prev);
+      setDefaultsError(toErrorMessage(e));
+    } finally {
+      setDefaultsSaving(false);
+    }
+  };
+
+  const setKindDefault = (kind: ThreadKind, patch: Partial<{ provider: string; model: string; thinkingEffort: string }>) =>
+    setDefaultsState((d) => {
+      const base: DefaultsInfo = d ?? { provider: "", kinds: {} };
+      const prev = base.kinds?.[kind] ?? { provider: "", model: "" };
+      return { ...base, kinds: { ...base.kinds, [kind]: { ...prev, ...patch } } };
+    });
+
+  // 供 Settings 组合层在确认放弃默认修改时回滚到基线。
+  const discardDefaults = () => {
+    setDefaultsState(cloneDefaults(defaultsBaseline));
+    setDefaultsDirty(false);
+  };
+
+  return {
+    defaults,
+    defaultsBaseline,
+    defaultsDirty,
+    setDefaultsDirty,
+    defaultsError,
+    defaultsSaving,
+    savedTick,
+    theme,
+    handleThemeChange,
+    loadDefaults,
+    handleSaveDefaults,
+    handleLLMJudgeToggle,
+    setKindDefault,
+    discardDefaults,
+  };
+}

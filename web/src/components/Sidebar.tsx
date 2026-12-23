@@ -1,12 +1,14 @@
-import { memo, useEffect, useMemo, useRef, useState, type JSX, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useRef, type JSX } from "react";
+import { useDeleteConfirmPopover } from "../hooks/useDeleteConfirmPopover";
+import { useResizeHandle } from "../hooks/useResizeHandle";
+import { branchPath, useSidebarTree } from "../hooks/useSidebarTree";
 import type { Branch, Thread, ThreadKind } from "../types";
 import { GrassBlock } from "./PixelBlock";
 import PixelTree from "./PixelTree";
 import { ThreadIcon } from "./ThreadIcon";
 import { Icon } from "./icons";
-import { useEscapeKey } from "../hooks/useEscapeKey";
-import { useResizeHandle } from "../hooks/useResizeHandle";
-import { readJson, writeJson } from "../utils/appStorage";
+
+export { archivedForcedKey, archivedOpenAfterForcedChange, branchPath } from "../hooks/useSidebarTree";
 
 interface Props {
   /** Branch 列表：森林文件树根节点，点切Branch；选中 Branch展开挂 Thread。 */
@@ -45,8 +47,6 @@ interface Props {
   archivedThreads: Thread[];
 }
 
-const COLLAPSED_KEY = "tree.threads.collapsed";
-
 /** 在途标识的入参：WakeQueue 条数 + running 后台 exec 条数（后端 0 省略，缺省按 0）。 */
 export interface InflightCounts {
   wakeQueueCount?: number;
@@ -71,16 +71,6 @@ export function inflightChip(t: InflightCounts): string | null {
 export const DEFAULT_SIDEBAR_WIDTH = 260;
 export const MIN_SIDEBAR_WIDTH = 180;
 export const MAX_SIDEBAR_WIDTH = 480;
-/** 已归档分区强制展开键：搜索命中归档优先，其次选中归档项；都没有回 null。键不变=同一强制态，键变化=新信号。 */
-export function archivedForcedKey(searching: boolean, hasArchivedHit: boolean, selectedArchivedId: string | null): string | null {
-  if (searching && hasArchivedHit) return "search";
-  return selectedArchivedId ? `sel:${selectedArchivedId}` : null;
-}
-
-/** 强制键变化时的开合：新键到达（非 null）自动展开，键解除保持用户手动态——同一强制态下手动折叠不再被顶开。 */
-export function archivedOpenAfterForcedChange(prevForcedKey: string | null, forcedKey: string | null, open: boolean): boolean {
-  return prevForcedKey !== forcedKey && forcedKey !== null ? true : open;
-}
 
 export function clampSidebarWidth(w: number): number {
   // w<=0 只来自未存过（""→Number=0），回默认宽度而不是下限：从未拖过不该一上来就最窄。
@@ -100,22 +90,6 @@ const KIND_BADGE: Record<ThreadKind, { short: string; variant: string }> = {
   explorer: { short: "E", variant: "is-accent" },
   reviewer: { short: "R", variant: "is-danger" },
 };
-
-function loadCollapsed(): Set<string> {
-  // 走 appStorage 唯一存储底座：缺失/脏形状/无痕统一回空集（全展开）。
-  const arr = readJson(
-    COLLAPSED_KEY,
-    (v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []),
-    [],
-  );
-  return new Set(arr);
-}
-
-/** Branch 行绑定路径：只用于 tooltip 全路径展示，行内不再铺路径。 */
-function branchPath(b: Branch): string {
-  const p = (b.workspaces ?? [])[0]?.Path ?? "";
-  return p !== "" ? p : "临时 Branch";
-}
 
 export default memo(function Sidebar({
   branches,
@@ -140,103 +114,26 @@ export default memo(function Sidebar({
   sidebarWidth,
   onResizeSidebar,
 }: Props) {
-  const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
-  // 就地弹窗删除：点垃圾桶在行边浮一确认卡（不撑行高），再点删除才执行。
-  // 复用 Settings 的 btn is-danger armed + btn is-ghost 取消，不新起按钮样式。
-  // arm 态带快照（选中 + threads/branches/allThreads 引用）：切选中/列表刷新即渲染期派生失效，
-  // 不再用 effect 同步清零（set-state-in-effect）；过期快照读出来就是 null。
-  // kind 必存：Thread id 与 Branch id 同为随机串，单 id 会串行。
-  type ArmedDelete = {
-    kind: "thread" | "branch";
-    id: string;
-    sel: string;
-    threads: Thread[];
-    branches: Branch[];
-    allThreads?: Thread[];
-    archived: Thread[];
-    confirmTitle: string;
-    confirmDesc: string;
-    anchorTop: number;
-    anchorBottom: number;
-    above: boolean;
-    open: boolean;
-  };
-  const [armed, setArmed] = useState<ArmedDelete | null>(null);
   const sidebarRef = useRef<HTMLElement>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLElement | null>(null);
-  const armedValid =
-    armed &&
-    armed.sel === selectedThreadId &&
-    armed.open === sidebarOpen &&
-    armed.threads === threads &&
-    armed.branches === branches &&
-    armed.allThreads === allThreads &&
-    armed.archived === archivedThreads
-      ? armed
-      : null;
-  const isConfirming = (kind: "thread" | "branch", id: string): boolean =>
-    armedValid !== null && armedValid.kind === kind && armedValid.id === id;
-  // 锚点：行相对侧栏的上下边，弹窗贴行下沿（下方不够贴上沿，用 translateY(-100%) 免量弹窗高）。
-  const anchorOf = (e: ReactMouseEvent<HTMLElement>): { anchorTop: number; anchorBottom: number; above: boolean } | null => {
-    const sidebar = sidebarRef.current;
-    const row = (e.currentTarget as HTMLElement).closest(".tree-row");
-    if (!sidebar || !row) return null;
-    const s = sidebar.getBoundingClientRect();
-    const r = row.getBoundingClientRect();
-    const spaceBelow = s.bottom - r.bottom;
-    const spaceAbove = r.top - s.top;
-    const above = spaceBelow < 150 && spaceAbove > spaceBelow;
-    return { anchorTop: r.top - s.top, anchorBottom: r.bottom - s.top, above };
-  };
-  const armThread = (t: Thread, e: ReactMouseEvent<HTMLElement>) => {
-    if (isConfirming("thread", t.id)) return;
-    const anchor = anchorOf(e);
-    if (!anchor) return;
-    const c = threadConfirm(t);
-    triggerRef.current = e.currentTarget as HTMLElement;
-    setArmed({ kind: "thread", id: t.id, sel: selectedThreadId, open: sidebarOpen, threads, branches, allThreads, archived: archivedThreads, confirmTitle: c.title, confirmDesc: c.desc, ...anchor });
-  };
-  const armBranch = (b: Branch, e: ReactMouseEvent<HTMLElement>) => {
-    if (isConfirming("branch", b.id)) return;
-    const anchor = anchorOf(e);
-    if (!anchor) return;
-    const c = branchConfirm(b);
-    triggerRef.current = e.currentTarget as HTMLElement;
-    setArmed({ kind: "branch", id: b.id, sel: selectedThreadId, open: sidebarOpen, threads, branches, allThreads, archived: archivedThreads, confirmTitle: c.title, confirmDesc: c.desc, ...anchor });
-  };
-  const disarm = (retarget = false) => {
-    setArmed(null);
-    if (retarget) triggerRef.current?.focus();
-  };
-  // 弹窗期：Esc 关（焦点归还垃圾桶；IME 组字豁免走 useEscapeKey 捕获阶段），
-  // 弹窗/垃圾桶外点按关，滚轮/resize 关（锚点会漂移）。
-  useEscapeKey(armedValid != null, () => disarm(true), { capture: true, preventDefault: true });
-  useEffect(() => {
-    if (!armedValid) return;
-    const onPointer = (e: PointerEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (t?.closest?.(".delete-popover") || t?.closest?.("[data-delete-btn]")) return;
-      disarm();
-    };
-    const onScrollOrResize = () => disarm();
-    document.addEventListener("pointerdown", onPointer, true);
-    document.addEventListener("scroll", onScrollOrResize, true);
-    window.addEventListener("resize", onScrollOrResize);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer, true);
-      document.removeEventListener("scroll", onScrollOrResize, true);
-      window.removeEventListener("resize", onScrollOrResize);
-    };
-  }, [armedValid]);
-  // 归档分区开合仅会话内存；分支组收起同理，空集=全展开。
-  const [archivedOpen, setArchivedOpen] = useState(false);
-  // 上一渲染的强制展开键：键变化时在渲染期按 archivedOpenAfterForcedChange 顶开（不走 effect 同步）。
-  const [prevArchivedForcedKey, setPrevArchivedForcedKey] = useState<string | null>(null);
-  const [archivedCollapsedBranches, setArchivedCollapsedBranches] = useState<Set<string>>(new Set());
-  // 顶栏搜索：按标题过滤 Branch/Thread，只作用于已加载数据，不触发 fan-out。
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [query, setQuery] = useState("");
+  const tree = useSidebarTree({
+    branches,
+    threads,
+    allThreads,
+    archivedThreads,
+    selectedThreadId,
+    openBranchIds,
+    onToggleBranch,
+    onArchive,
+  });
+  const del = useDeleteConfirmPopover({
+    sidebarRef,
+    selectedThreadId,
+    sidebarOpen,
+    threads,
+    allThreads,
+    branches,
+    archivedThreads,
+  });
   // 右缘拖拽改宽：pointer capture 锁在把手上，move 按起始偏移算宽，up/cancel 收尾。
   const { handleResizeDown, handleResizeMove, endResize, handleResizeKeyDown } = useResizeHandle({
     edge: "right",
@@ -245,188 +142,27 @@ export default memo(function Sidebar({
     enabled: sidebarOpen,
   });
 
-  // 级联语义：按 parentThreadId 链数该 Thread 的全部子孙（含各级 SubThread）。
-  const descendantCounts = useMemo(() => {
-    const source = allThreads ?? threads;
-    const byParent = new Map<string, string[]>();
-    for (const t of source) {
-      if (!t.parentThreadId) continue;
-      const arr = byParent.get(t.parentThreadId) ?? [];
-      arr.push(t.id);
-      byParent.set(t.parentThreadId, arr);
-    }
-    const memo = new Map<string, number>();
-    const count = (id: string, visiting: Set<string>): number => {
-      const hit = memo.get(id);
-      if (hit !== undefined) return hit;
-      if (visiting.has(id)) return 0; // parent 链成环时切断递归，防爆栈
-      visiting.add(id);
-      let n = 0;
-      for (const kid of byParent.get(id) ?? []) n += 1 + count(kid, visiting);
-      visiting.delete(id);
-      memo.set(id, n);
-      return n;
-    };
-    for (const t of source) count(t.id, new Set<string>());
-    return memo;
-  }, [allThreads, threads]);
-
-  // 级联文案：有子孙点名 N 个 SubThread 一并删除，无子孙只提示删磁盘文件（T6：动词中文，名词英文）。
-  const deleteTitle = (t: Thread): string => {
-    const n = descendantCounts.get(t.id) ?? 0;
-    const name = t.title || t.id;
-    return n > 0
-      ? `删除 Thread“${name}”？其下 ${n} 个 SubThread 将一并删除，相关文件会从磁盘删除。`
-      : `删除 Thread“${name}”？该 Thread 的相关文件会从磁盘删除。`;
-  };
-
-  // Branch 级联文案：点名Branch 下 N 个 Thread 一并删除（T6 口径：动词中文，名词英文）。
-  const deleteBranchTitle = (b: Branch): string => {
-    const n = b.threadIds.length;
-    const name = b.title || b.id;
-    return n > 0
-      ? `删除 Branch“${name}”？其下 ${n} 个 Thread 将一并删除，相关文件会从磁盘删除。`
-      : `删除 Branch“${name}”？该 Branch 的相关文件会从磁盘删除。`;
-  };
-
-  // 弹窗拆分版：标题加粗、后果 warn 色，tooltip 仍用上两 full 串。
-  const threadConfirm = (t: Thread): { title: string; desc: string } => {
-    const n = descendantCounts.get(t.id) ?? 0;
-    const name = t.title || t.id;
-    return n > 0
-      ? { title: `删除 Thread“${name}”？`, desc: `其下 ${n} 个 SubThread 将一并删除，相关文件会从磁盘删除。` }
-      : { title: `删除 Thread“${name}”？`, desc: `该 Thread 的相关文件会从磁盘删除。` };
-  };
-  const branchConfirm = (b: Branch): { title: string; desc: string } => {
-    const n = b.threadIds.length;
-    const name = b.title || b.id;
-    return n > 0
-      ? { title: `删除 Branch“${name}”？`, desc: `其下 ${n} 个 Thread 将一并删除，相关文件会从磁盘删除。` }
-      : { title: `删除 Branch“${name}”？`, desc: `该 Branch 的相关文件会从磁盘删除。` };
-  };
-
-  const toggle = (id: string) => {
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      // 有则删、无则加
-      if (prev.has(id)) next.delete(id);
-      else next.add(id);
-      writeJson(COLLAPSED_KEY, [...next]);
-      return next;
-    });
-  };
-
-  // Branch 行计数口径：直接用服务端 activeThreadCount（按真实 Thread 状态统计，不依赖该 Branch 是否已展开）。
-  // 删除文案仍用 threadIds.length 的全量口径（级联删的是整棵子树，含归档）。
-
-  // 同Branch 内按 parentThreadId 组 SubThread（跨 Branch无父子，后端保证同 Branch继承）。
-  const byBranch = useMemo(() => {
-    const m = new Map<string, Thread[]>();
-    for (const t of threads) {
-      const arr = m.get(t.branchId) ?? [];
-      arr.push(t);
-      m.set(t.branchId, arr);
-    }
-    return m;
-  }, [threads]);
-
-  const archivedByBranch = useMemo(() => {
-    const m = new Map<string, Thread[]>();
-    for (const t of archivedThreads) {
-      const arr = m.get(t.branchId) ?? [];
-      arr.push(t);
-      m.set(t.branchId, arr);
-    }
-    return m;
-  }, [archivedThreads]);
-
-  // 搜索只看已加载数据：Branch 名/路径/Thread 标题命中即留，不触发 fan-out；
-  // 有 query 时命中Branch强制展开。
-  const q = query.trim().toLowerCase();
-  const searching = searchOpen && q !== "";
-  const filteredByBranch = useMemo(() => {
-    if (!searching) return null;
-    const m = new Map<string, Thread[]>();
-    for (const t of threads) {
-      if (!(t.title || t.id).toLowerCase().includes(q)) continue;
-      const arr = m.get(t.branchId) ?? [];
-      arr.push(t);
-      m.set(t.branchId, arr);
-    }
-    return m;
-  }, [threads, searching, q]);
-  const filteredArchivedByBranch = useMemo(() => {
-    if (!searching) return null;
-    const m = new Map<string, Thread[]>();
-    for (const t of archivedThreads) {
-      if (!(t.title || t.id).toLowerCase().includes(q)) continue;
-      const arr = m.get(t.branchId) ?? [];
-      arr.push(t);
-      m.set(t.branchId, arr);
-    }
-    return m;
-  }, [archivedThreads, searching, q]);
-  const visibleBranches = searching
-    ? branches.filter(
-        (b) =>
-          (b.title || b.id).toLowerCase().includes(q) ||
-          branchPath(b).toLowerCase().includes(q) ||
-          (filteredByBranch?.has(b.id) ?? false) ||
-          (filteredArchivedByBranch?.has(b.id) ?? false),
-      )
-    : branches;
-  // 强制展开信号：搜索命中归档或选中归档项时成键——新键自动展开，同一键内点标题折叠生效，
-  // 不再像旧口径恒顶开（选中归档项时点「已归档」折不掉）。键变化的顶开在渲染期做状态调整。
-  const archivedForced = archivedForcedKey(
+  const {
+    collapsed,
+    toggle,
+    groupKids,
+    handleArchivedRowArchive,
+    byBranch,
+    archivedByBranch,
+    searchOpen,
+    setSearchOpen,
+    query,
+    setQuery,
     searching,
-    (filteredArchivedByBranch?.size ?? 0) > 0,
-    archivedThreads.some((t) => t.id === selectedThreadId) ? selectedThreadId : null,
-  );
-  if (prevArchivedForcedKey !== archivedForced) {
-    setPrevArchivedForcedKey(archivedForced);
-    setArchivedOpen(archivedOpenAfterForcedChange(prevArchivedForcedKey, archivedForced, archivedOpen));
-  }
-  const effectiveArchivedOpen = archivedOpen;
-
-  // 单Branch 内分组：顶层 Thread 保持原顺序；父→子表新的在上（输入为旧→新，展示时反转）。
-  const groupKids = (list: Thread[]) => {
-    const byId = new Map(list.map((t) => [t.id, t]));
-    const byParent = new Map<string, Thread[]>();
-    for (const t of list) {
-      if (!t.parentThreadId || !byId.has(t.parentThreadId)) continue;
-      const arr = byParent.get(t.parentThreadId) ?? [];
-      arr.push(t);
-      byParent.set(t.parentThreadId, arr);
-    }
-    for (const [pid, arr] of byParent) byParent.set(pid, arr.slice().reverse());
-    const topLevel = list.filter((t) => !t.parentThreadId || !byId.has(t.parentThreadId));
-    return { byParent, topLevel };
-  };
-
-  // 分区内取消归档先保证活跃树可见：展开所属 Branch 并摘除自身/祖先折叠，否则行落到收起子树里看不见。
-  const handleArchivedRowArchive = (t: Thread, archived: boolean) => {
-    if (!archived) {
-      if (!openBranchIds.includes(t.branchId)) onToggleBranch(t.branchId);
-      const source = allThreads ?? threads;
-      const byId = new Map(source.map((x) => [x.id, x]));
-      const seen = new Set<string>();
-      let cur: Thread | undefined = t;
-      const toRemove = new Set<string>();
-      while (cur && !seen.has(cur.id)) {
-        seen.add(cur.id);
-        toRemove.add(cur.id);
-        cur = cur.parentThreadId ? byId.get(cur.parentThreadId) : undefined;
-      }
-      setCollapsed((prev) => {
-        if (![...toRemove].some((id) => prev.has(id))) return prev;
-        const next = new Set(prev);
-        for (const id of toRemove) next.delete(id);
-        writeJson(COLLAPSED_KEY, [...next]);
-        return next;
-      });
-    }
-    onArchive(t.id, archived);
-  };
+    filteredByBranch,
+    filteredArchivedByBranch,
+    visibleBranches,
+    effectiveArchivedOpen,
+    setArchivedOpen,
+    archivedCollapsedBranches,
+    setArchivedCollapsedBranches,
+  } = tree;
+  const { popoverRef, armedValid, isConfirming, armThread, armBranch, disarm, deleteTitle, deleteBranchTitle } = del;
 
   const renderNode = (t: Thread, byParent: Map<string, Thread[]>, parentHint?: string, inArchivedPanel?: boolean): JSX.Element => {
     const kids = byParent.get(t.id) ?? [];
