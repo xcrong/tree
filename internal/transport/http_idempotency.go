@@ -29,9 +29,10 @@ const (
 
 // idemEntry 是一条已执行命令的响应快照。
 type idemEntry struct {
-	status int
-	body   []byte
-	at     time.Time // 写入时间（TTL 与“汰最旧”都看它）
+	status  int
+	body    []byte
+	headers http.Header
+	at      time.Time // 写入时间（TTL 与“汰最旧”都看它）
 }
 
 // idemCache 是幂等键缓存（零值不可用，用 newIdemCache）。
@@ -93,8 +94,15 @@ func (s *Server) idempotent(h http.HandlerFunc) http.HandlerFunc {
 		ck := r.Method + " " + r.URL.Path + " " + key
 		now := time.Now()
 		if e, ok := s.idem.get(ck, now); ok {
-			// 回放：原样重发上次的响应（状态码 + 体），handler 不再跑。
-			w.Header().Set("Content-Type", "application/json")
+			// 回放：原样重发上次的响应（状态码 + 头 + 体），handler 不再跑。
+			for k, vs := range e.headers {
+				for _, v := range vs {
+					w.Header().Add(k, v)
+				}
+			}
+			if w.Header().Get("Content-Type") == "" {
+				w.Header().Set("Content-Type", "application/json")
+			}
 			w.WriteHeader(e.status)
 			_, _ = w.Write(e.body)
 			return
@@ -109,7 +117,7 @@ func (s *Server) idempotent(h http.HandlerFunc) http.HandlerFunc {
 			// at 用「写进缓存」的时刻（不是请求进来的时刻）：compact 这种长命令跑 2 分钟，
 			// 用开始时间会让实际缓存期短一大截。
 			nowPut := time.Now()
-			s.idem.put(ck, idemEntry{status: cw.status, body: append([]byte(nil), cw.body.Bytes()...), at: nowPut}, nowPut)
+			s.idem.put(ck, idemEntry{status: cw.status, body: append([]byte(nil), cw.body.Bytes()...), headers: cw.hdr.Clone(), at: nowPut}, nowPut)
 		}
 		for k, vs := range cw.hdr {
 			for _, v := range vs {

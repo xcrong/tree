@@ -240,6 +240,7 @@ export function SegView({
   threadId,
   childrenById,
   onOpenThread,
+  onFork,
 }: {
   msgs: Message[];
   seg: SegRange;
@@ -248,6 +249,8 @@ export function SegView({
   threadId: string;
   childrenById: Map<string, Thread>;
   onOpenThread: (id: string) => void;
+  /** 用户消息操作条「从此处分叉」回调：传源 Thread ID 与该用户消息在 messages 中的下标。 */
+  onFork?: (threadId: string, messageIndex: number) => void;
 }) {
   const restStart = seg.start + (seg.userIdx !== null ? 1 : 0);
   const plan = planSeg(msgs, restStart, seg.end);
@@ -264,6 +267,14 @@ export function SegView({
   // dispatch/done/compact 是系统卡不是发言——遇到即闭合色带、卡各自独立，否则派发指令卡会被染成用户发言。
   const userNodes: ReactNode[] = [];
   if (seg.userIdx !== null) {
+    const idx = seg.userIdx;
+    // 该段只有这一条用户发言：分叉入口只挂首个发言块，避免多块用户消息出多个重复按钮。
+    let forkAttached = false;
+    const takeFork = (): (() => void) | undefined => {
+      if (!onFork || forkAttached) return undefined;
+      forkAttached = true;
+      return () => onFork(threadId, idx);
+    };
     let band: ReactNode[] = [];
     let bandKey = "";
     const flushBand = () => {
@@ -320,7 +331,7 @@ export function SegView({
       // 引用块（Kind=text 带 Quote）：整块渲染成引用卡片（引文 + 评论），不进纯文本口径。
       if (b.Quote) {
         if (band.length === 0) bandKey = k;
-        band.push(<UserQuoteCard key={k} quote={b.Quote} actions={<MsgActions threadId={threadId} text={b.Text} />} />);
+        band.push(<UserQuoteCard key={k} quote={b.Quote} actions={<MsgActions threadId={threadId} text={b.Text} onFork={takeFork()} />} />);
         return;
       }
       if (b.Kind !== "text" || !b.Text.trim()) {
@@ -331,9 +342,13 @@ export function SegView({
           const src = attachmentUrl(threadId, attId);
           const alt = (b.Text || attId).trim() || attId;
           if (band.length === 0) bandKey = k;
+          const fork = takeFork();
           band.push(
-            <div className="user-images" key={k}>
-              <ZoomableImage className="user-thumb" src={src} alt={alt} loading="lazy" />
+            <div className="user-text-wrap" key={k}>
+              {fork && <MsgActions threadId={threadId} text="" onFork={fork} />}
+              <div className="user-images">
+                <ZoomableImage className="user-thumb" src={src} alt={alt} loading="lazy" />
+              </div>
             </div>,
           );
           return;
@@ -349,7 +364,7 @@ export function SegView({
       if (band.length === 0) bandKey = k;
       // 操作条走 actions 插槽而不是塞进 UserTextBlock 内部：组件不绑死用户块，助手正文共用同一份 MsgActions。
       // blockKey 落到 .user-text 的 data-block：引用块的高亮锚要按块精确定位源文（见 quoteAnchor.ts）。
-      band.push(<UserTextBlock key={k} blockKey={k} text={b.Text} actions={<MsgActions threadId={threadId} text={b.Text} />} />);
+      band.push(<UserTextBlock key={k} blockKey={k} text={b.Text} actions={<MsgActions threadId={threadId} text={b.Text} onFork={takeFork()} />} />);
     });
     flushBand();
   }

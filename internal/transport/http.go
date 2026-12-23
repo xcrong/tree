@@ -147,9 +147,10 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/threads/{id}/git/remote", s.gitRemote)
 	mux.HandleFunc("GET /api/threads/{id}/git/worktrees", s.gitWorktrees)
 	mux.HandleFunc("POST /api/threads/{id}/git/worktree", s.gitWorktree)
-	// 客户端重试不能把同一条消息发两次：这四条命令挂上 Idempotency-Key 缓存（见 http_idempotency.go）。
+	// 客户端重试不能把同一条消息发两次：这些命令挂上 Idempotency-Key 缓存（见 http_idempotency.go）。
 	mux.HandleFunc("POST /api/threads/{id}/prompt", s.idempotent(s.prompt))
 	mux.HandleFunc("POST /api/threads/{id}/steer", s.idempotent(s.steer))
+	mux.HandleFunc("POST /api/threads/{id}/fork", s.idempotent(s.forkThread))
 	mux.HandleFunc("GET /api/threads/{id}/commands", s.listCommands)
 	mux.HandleFunc("GET /api/threads/{id}/files", s.listWorkspaceFiles)
 	mux.HandleFunc("POST /api/threads/{id}/compact", s.idempotent(s.compactThread))

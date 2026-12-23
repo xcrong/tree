@@ -349,7 +349,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .md-body a { color: var(--tree-accent); }
 /* 行间公式可横向滚动：KaTeX .katex-display 默认 nowrap，长公式会撑破正文列宽（字体/排版仍归 katex.min.css）。 */
 .md-body .katex-display { overflow-x: auto; overflow-y: hidden; }
-/* 消息级操作条（复制 / 填入输入框）：浮在消息容器（.user-text-wrap / .md-body-wrap）右上角，
+/* 消息级操作条（复制 / 填入输入框 / 用户消息另有「从此处分叉」）：浮在消息容器（.user-text-wrap / .md-body-wrap）右上角，
    hover 或键盘聚焦时显形。.md-body-wrap 是纯定位壳（同 .code-block-wrap 口径），.md-body 排版规则不动。
    top 取负值浮出上沿：按钮行高 11×1.2 + 上下 padding 2 + 边框 2 ≈ 17px，-14px 时下沿只落回容器内
    ~3px——在首行字形（半行距约 4.9px）之上，也让开首个子块是代码块时的 .code-copy-btn（top: 6px），

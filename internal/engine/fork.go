@@ -1,0 +1,109 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
+)
+
+// ForkThreadTitle 是从用户消息分叉出的新 Thread 默认标题。
+const ForkThreadTitle = "从此处分叉"
+
+// cloneMessagePrefix 深拷消息前缀（含各 Block 与 Compact/Quote 指针），
+// 新 Thread 与源 Thread 不共享任何消息/块指针，后续改动互不影响。
+func cloneMessagePrefix(msgs []domain.Message) []domain.Message {
+	if len(msgs) == 0 {
+		return nil
+	}
+	out := make([]domain.Message, len(msgs))
+	for i, m := range msgs {
+		out[i] = domain.Message{Role: m.Role, At: m.At}
+		if m.Blocks == nil {
+			continue
+		}
+		out[i].Blocks = make([]domain.Block, len(m.Blocks))
+		for j, b := range m.Blocks {
+			cb := b
+			if b.Compact != nil {
+				cc := *b.Compact
+				cb.Compact = &cc
+			}
+			if b.Quote != nil {
+				cq := *b.Quote
+				cb.Quote = &cq
+			}
+			out[i].Blocks[j] = cb
+		}
+	}
+	return out
+}
+
+// ForkThread 从源主 Thread 的第 messageIndex 条消息分叉出新的主 Thread：
+// 新 Thread 继承 [0, messageIndex] 的消息前缀（含该条 user 消息，不继承其后的助手回答/消息），
+// 以及源 Thread 的 Branch、工作区、provider/model/thinkingEffort 绑定。
+// 当前不支持从 SubThread 分叉（返回清晰 400）；源 Thread 不存在 404；下标越界或非 user 消息 400。
+// 新 Thread 与 Branch 关联同锁落盘，发 thread.created（带 BranchID 与 Rev/BaseRev），
+// 与常规新建 Thread 共用事件/快照契约；不自动发送，等待用户继续输入。
+func (e *Engine) ForkThread(_ context.Context, threadID string, messageIndex int) (domain.Thread, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, ok := e.threads[threadID]; !ok {
+		if _, isSub := e.subThreads[threadID]; isSub {
+			return domain.Thread{}, fmt.Errorf("不支持从 SubThread 分叉，请从主 Thread 分叉")
+		}
+		return domain.Thread{}, fmt.Errorf("Thread %s 不存在", threadID)
+	}
+	src := e.threads[threadID]
+	if messageIndex < 0 || messageIndex >= len(src.Messages) {
+		return domain.Thread{}, fmt.Errorf("分叉点非法：消息下标 %d 越界（共 %d 条）", messageIndex, len(src.Messages))
+	}
+	if src.Messages[messageIndex].Role != "user" {
+		return domain.Thread{}, fmt.Errorf("分叉点非法：第 %d 条消息不是 user 消息", messageIndex)
+	}
+	title := strings.TrimSpace(ForkThreadTitle)
+	if title == "" {
+		title = domain.DefaultThreadTitle
+	}
+	t := &domain.Thread{
+		ID:             e.nextThreadID(),
+		BranchID:       src.BranchID,
+		Kind:           domain.KindWorker,
+		Title:          title,
+		Status:         domain.StatusPending,
+		Messages:       cloneMessagePrefix(src.Messages[:messageIndex+1]),
+		Workspaces:     domain.CloneWorkspaces(src.Workspaces),
+		ProviderID:     src.ProviderID,
+		Model:          src.Model,
+		ThinkingEffort: src.ThinkingEffort,
+	}
+	e.threads[t.ID] = t
+	// Branch 关联与 Thread 同锁落盘：事件发出时前端补拉已能取到 branchId。
+	if b, ok := e.branches[src.BranchID]; ok {
+		found := false
+		for _, id := range b.ThreadIDs {
+			if id == t.ID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			b.ThreadIDs = append(b.ThreadIDs, t.ID)
+		}
+		e.saveBranchLocked(b)
+	}
+	base, rev := e.bumpRevLocked(t.ID)
+	e.saveThreadLocked(t)
+	e.bus.Publish(events.Event{
+		Type:     events.EventThreadCreated,
+		ThreadID: t.ID,
+		BranchID: t.BranchID,
+		Payload:  title,
+		Rev:      rev,
+		BaseRev:  base,
+	})
+	snap := *t
+	return snap, nil
+}

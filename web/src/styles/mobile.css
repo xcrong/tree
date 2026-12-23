@@ -62,7 +62,7 @@
   .code-copy-btn { opacity: 0.85; min-height: 32px; }
   /* 消息操作条触屏常显：绝对定位浮在右上会压住首行（且没有 hover 能把它叫出来），
      改回文档流在消息上方常驻一行，40px 触控热区才不遮挡正文。 */
-  .msg-actions { position: static; opacity: 1; pointer-events: auto; justify-content: flex-end; }
+  .msg-actions { position: static; opacity: 1; pointer-events: auto; justify-content: flex-end; flex-wrap: wrap; }
   .msg-action-btn { min-height: 40px; }
 }
 /* WP9 移动端：toast 让开移动底栏（min-height 44px）且左右各留一档 */

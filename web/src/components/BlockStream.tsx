@@ -33,10 +33,12 @@ const ThreadHistory = memo(function ThreadHistory({
   thread,
   childrenById,
   onOpenThread,
+  onFork,
 }: {
   thread: Thread;
   childrenById: Map<string, Thread>;
   onOpenThread: (id: string) => void;
+  onFork?: (threadId: string, messageIndex: number) => void;
 }) {
   const msgs = thread.messages ?? [];
   // dispatch 来源只取父 Thread（parentThreadId）；Branch Branch 只装 ID，不下发指令。
@@ -59,6 +61,7 @@ const ThreadHistory = memo(function ThreadHistory({
             threadId={thread.id}
             childrenById={childrenById}
             onOpenThread={onOpenThread}
+            onFork={thread.parentThreadId ? undefined : onFork}
           />
         );
       })}
@@ -74,7 +77,8 @@ const ThreadHistory = memo(function ThreadHistory({
   a.thread.parentThreadId === b.thread.parentThreadId &&
   a.thread.status === b.thread.status &&
   a.childrenById === b.childrenById &&
-  a.onOpenThread === b.onOpenThread,
+  a.onOpenThread === b.onOpenThread &&
+  a.onFork === b.onFork,
 );
 
 // 历史去重（终态幽灵最后一道防线，不动 visible.ts 口径）：
@@ -182,6 +186,7 @@ export default function BlockStream({
   live = EMPTY_LIVE_BUF,
   autoFocusThread = false,
   onAutoFocused,
+  onFork,
 }: {
   thread: Thread | undefined;
   /** SubThread 的父 Thread：有值时流尾出「回到父 Thread」快捷入口（阅读落点在底部）；顶层 Thread 恒 undefined。 */
@@ -198,6 +203,8 @@ export default function BlockStream({
   /** 移动端侧栏新建后聚焦输入：true 时 TailInput 挂载即 focus，聚焦完回调消费。 */
   autoFocusThread?: boolean;
   onAutoFocused?: () => void;
+  /** 用户消息「从此处分叉」：由 App 落后端 fork 并切到新 Thread。 */
+  onFork?: (threadId: string, messageIndex: number) => void;
 }) {
   // SubThread Map 按签名 memo：childSubThreads 数组每次 filter 都是新引用，按签名冻住，
   // 否则 ThreadHistory 的 memo 会被新 Map 击穿，delta 期历史照样全量重解析。
@@ -382,7 +389,7 @@ export default function BlockStream({
             子任务 运行中 {subSummary.running} · 失败 {subSummary.failed}
           </div>
         )}
-        <ThreadHistory thread={thread} childrenById={childrenById} onOpenThread={onOpenThread} />
+        <ThreadHistory thread={thread} childrenById={childrenById} onOpenThread={onOpenThread} onFork={onFork} />
         {/* 引用源文高亮：只吃 messages 引用，历史有新消息才重算。 */}
         <QuoteSourceHighlight messages={thread.messages ?? EMPTY_MESSAGES} />
         {showLive && (

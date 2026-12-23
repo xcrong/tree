@@ -13,6 +13,7 @@ import {
   createThread,
   deleteBranch,
   deleteThread,
+  forkThread,
   setThreadProvider,
   getThread,
   getDefaults,
@@ -22,6 +23,7 @@ import {
   steerThread,
   switchProvider,
   toErrorMessage,
+  newIdempotencyKey,
   type PromptBlock,
 } from "./api/client";
 import { collectSubtreeIds, displayOrder, landBranchSummaries, landThreadFull, loadBranchThreads, neighborAfterArchive, neighborAfterDelete, partitionArchived } from "./api/threads";
@@ -517,6 +519,33 @@ export default function App() {
     }
   }, [online, selected, activeBranch, branches, threads, status, handlePickAndCreateBranch, touchRecent, residentKeepIds]);
 
+  // Fork 是写操作：同一按钮快速连点只允许一个请求在途，避免创建多个重复 Thread。
+  const forkInFlightRef = useRef(false);
+
+  // 从某条用户消息分叉：后端新建主 Thread 并继承前缀；复用新建的落点逻辑
+  //（Branch 关联展开、landThreadFull、切选中），另切回 thread Tab 并聚焦输入框，不自动发送。
+  const handleFork = useCallback(async (sourceId: string, messageIndex: number) => {
+    if (forkInFlightRef.current) return;
+    forkInFlightRef.current = true;
+    try {
+      const nt = await forkThread(sourceId, messageIndex, newIdempotencyKey());
+      setBranches((prev) => prev.map((b) => (b.id === nt.branchId ? { ...b, threadIds: [...b.threadIds, nt.id] } : b)));
+      setOpenBranchIds((prev) => (prev.includes(nt.branchId) ? prev : [...prev, nt.branchId]));
+      loadedRef.current.add(nt.branchId);
+      touchRecent(nt.id);
+      setThreads((prev) => landThreadFull(prev, nt, { keep: residentKeepIds(), upsert: true }));
+      setSelectedThreadId(nt.id);
+      setTabsByThread((prev) => activateTab(prev, nt.id, "thread"));
+      setPendingFocusThreadId(nt.id);
+      setBackendText("connected（/api）");
+    } catch (e) {
+      log.warn("app.fork_thread_failed", `从消息分叉失败 thread=${sourceId} index=${messageIndex}`, e);
+      showToast(`分叉失败：${toErrorMessage(e)}`, "error");
+    } finally {
+      forkInFlightRef.current = false;
+    }
+  }, [touchRecent, residentKeepIds]);
+
   // 删除已过 Sidebar 就地弹窗两步确认，此处直接执行；
   // 级联语义：DELETE Thread 删整棵子树（SubThread 一并删），本地同步摘除整棵子树，SSE thread.deleted 兜底。
   // DELETE 要做磁盘级联删除，await 期间 SSE 可能已写入新 Thread/增量消息；回写一律走函数式更新，
@@ -963,6 +992,7 @@ export default function App() {
                 live={live}
                 autoFocusThread={pendingFocusThreadId !== null && pendingFocusThreadId === selectedThreadId}
                 onAutoFocused={handleFocusConsumed}
+                onFork={handleFork}
               />
             )}
           </div>

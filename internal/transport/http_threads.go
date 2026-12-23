@@ -201,6 +201,31 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, toThread(fresh))
 }
 
+// forkThread 从源主 Thread 的第 messageIndex 条 user 消息分叉出新主 Thread：
+// POST /api/threads/{id}/fork {messageIndex}（201 全量）。
+// 新 Thread 继承前缀消息（含该条 user）、Branch/工作区/模型绑定，标题「从此处分叉」；
+// 源不存在 404，源为 SubThread / 下标越界 / 非 user 消息 400。
+func (s *Server) forkThread(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		MessageIndex *int `json:"messageIndex"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if req.MessageIndex == nil {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("缺少 messageIndex"))
+		return
+	}
+	cur := s.snapshotCursor() // 先取游标再改状态（与 thread.created 事件同坐标系）
+	forked, err := s.eng.ForkThread(r.Context(), id, *req.MessageIndex)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeSnapshot(w, http.StatusCreated, cur, toThread(forked))
+}
+
 // getThread 取 Thread 或 SubThread 全量（共用 th_ 序列，先主后子）。
 func (s *Server) getThread(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

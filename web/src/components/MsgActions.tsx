@@ -7,17 +7,20 @@ const FEEDBACK_MS = 1800;
 
 type Feedback = "" | "copied" | "copy-failed" | "inserted";
 
-// 消息级操作条：复制全文 / 把全文追加进尾输入。
+// 消息级操作条：复制全文 / 把全文追加进尾输入 /（用户消息）从此处分叉。
 // 组件不写死挂点容器：调用方把本组件放进带 position:relative 的消息容器即可，
 // 显隐由容器 hover / focus-within 规则（见 styles.css .msg-actions）控制。
 export default function MsgActions({
   threadId,
   text,
   label,
+  onFork,
 }: {
   threadId: string;
   text: string;
   label?: string;
+  /** 仅用户消息传：显示「从此处分叉」，由调用方按该用户消息下标落后端 fork。 */
+  onFork?: () => void;
 }) {
   const [feedback, setFeedback] = useState<Feedback>("");
   const timerRef = useRef<number | null>(null);
@@ -46,8 +49,10 @@ export default function MsgActions({
     }, FEEDBACK_MS);
   };
 
-  // 纯空白没有可复制/可填入的内容：整条不渲染，免得留两个点了没反应的死键。
-  if (text.trim() === "") return null;
+  // 纯空白没有可复制/可填入的内容：仅在没有分叉入口时整条不渲染，
+  // 免得留点了没反应的死键；纯图片用户消息仍能分叉。
+  const hasText = text.trim() !== "";
+  if (!hasText && !onFork) return null;
 
   const scope = label ?? "这条消息";
   const copied = feedback === "copied";
@@ -56,29 +61,44 @@ export default function MsgActions({
 
   return (
     <div className="msg-actions" role="group" aria-label={`${scope}的操作`}>
-      <button
-        type="button"
-        className={`msg-action-btn${copied ? " is-ok" : failed ? " is-danger" : ""}`}
-        aria-label={copied ? "已复制" : failed ? "复制失败" : `复制${scope}`}
-        title={copied ? "已复制" : failed ? "复制失败，请再试一次" : `复制${scope}全文`}
-        onClick={() => {
-          void copyText(text).then((ok) => flash(ok ? "copied" : "copy-failed"));
-        }}
-      >
-        {copied ? "已复制" : failed ? "复制失败" : "复制"}
-      </button>
-      <button
-        type="button"
-        className={`msg-action-btn${inserted ? " is-ok" : ""}`}
-        aria-label={inserted ? "已填入输入框" : `把${scope}填入输入框`}
-        title="追加进输入框"
-        onClick={() => {
-          insertIntoThread(threadId, text);
-          flash("inserted");
-        }}
-      >
-        {inserted ? "已填入" : "填入输入框"}
-      </button>
+      {hasText && (
+        <button
+          type="button"
+          className={`msg-action-btn${copied ? " is-ok" : failed ? " is-danger" : ""}`}
+          aria-label={copied ? "已复制" : failed ? "复制失败" : `复制${scope}`}
+          title={copied ? "已复制" : failed ? "复制失败，请再试一次" : `复制${scope}全文`}
+          onClick={() => {
+            void copyText(text).then((ok) => flash(ok ? "copied" : "copy-failed"));
+          }}
+        >
+          {copied ? "已复制" : failed ? "复制失败" : "复制"}
+        </button>
+      )}
+      {hasText && (
+        <button
+          type="button"
+          className={`msg-action-btn${inserted ? " is-ok" : ""}`}
+          aria-label={inserted ? "已填入输入框" : `把${scope}填入输入框`}
+          title="追加进输入框"
+          onClick={() => {
+            insertIntoThread(threadId, text);
+            flash("inserted");
+          }}
+        >
+          {inserted ? "已填入" : "填入输入框"}
+        </button>
+      )}
+      {onFork && (
+        <button
+          type="button"
+          className="msg-action-btn"
+          aria-label="从此处分叉"
+          title="以这条用户消息为结尾创建新 Thread"
+          onClick={onFork}
+        >
+          从此处分叉
+        </button>
+      )}
     </div>
   );
 }

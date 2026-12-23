@@ -9,9 +9,10 @@
 //   POST   /api/branches/{branchId}/threads {title?,providerId?,model?,thinkingEffort?} -> 201 Thread 全量
 //     （无 workspaces 入参，工作区后端从 Branch 快照派生，空 Branch兜底 /tmp/tree）
 //   GET    /api/threads/{id} -> Thread/SubThread 全量（共用 th_ 序列，先主后子）
+//   POST   /api/threads/{id}/fork {messageIndex} -> 201 Thread 全量（从该条 user 消息分叉出新主 Thread）
 //   POST   /api/threads/{id}/prompt {blocks:[{kind,text?/imageId?}]} -> {taskId}（唯一图文入口，按序落盘）
 //   POST   /api/threads/{id}/steer {blocks}（跑中转向，与 prompt 同口径）
-//   POST   /api/threads/{id}/compact /archive /prompt /steer 均带 Idempotency-Key（同一 key 重发只回放不重做）
+//   POST   /api/threads/{id}/compact /archive /prompt /steer /fork 均带 Idempotency-Key（同一 key 重发只回放不重做）
 //   GET    /api/threads/{id}/commands -> [{name,description}]（斜杠命令，只读）
 //   GET    /api/threads/{id}/files?q=&limit= -> [{path}]（工作区文件相对路径，@ 补全，只读）
 //   POST   /api/threads/{id}/compact {mode?} -> {mode,before,after}（手动压缩，空 mode=snapshot）
@@ -358,6 +359,17 @@ export function createThread(
   return req<unknown>(`/api/branches/${encodeURIComponent(branchId)}/threads`, {
     method: "POST",
     body: JSON.stringify(body),
+  }).then(toThread);
+}
+
+// 从源主 Thread 的第 messageIndex 条 user 消息分叉出新主 Thread：
+// 继承消息前缀（含该条）、Branch/工作区/模型绑定，不自动发送；返回新 Thread 全量。
+// 调用方可传幂等键，客户端重试不会重复创建。
+export function forkThread(id: string, messageIndex: number, idempotencyKey?: string): Promise<Thread> {
+  return req<unknown>(`/api/threads/${encodeURIComponent(id)}/fork`, {
+    method: "POST",
+    headers: writeHeaders(idempotencyKey),
+    body: JSON.stringify({ messageIndex }),
   }).then(toThread);
 }
 

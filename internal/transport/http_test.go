@@ -211,6 +211,45 @@ func (f *fakeStore) CreateThreadWithProviderEffort(_ context.Context, title stri
 	return *t
 }
 
+// ForkThread 仿 Engine 的分叉口径：校验主 Thread / 下标 / user 消息，继承前缀与绑定，
+// 挂到源 Branch 并发 thread.created（带 BranchID），供 HTTP 层契约测试。
+func (f *fakeStore) ForkThread(_ context.Context, threadID string, messageIndex int) (domain.Thread, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	src, ok := f.threads[threadID]
+	if !ok {
+		if _, isSub := f.subs[threadID]; isSub {
+			return domain.Thread{}, fmt.Errorf("不支持从 SubThread 分叉，请从主 Thread 分叉")
+		}
+		return domain.Thread{}, fmt.Errorf("Thread %s 不存在", threadID)
+	}
+	if messageIndex < 0 || messageIndex >= len(src.Messages) {
+		return domain.Thread{}, fmt.Errorf("分叉点非法：消息下标 %d 越界（共 %d 条）", messageIndex, len(src.Messages))
+	}
+	if src.Messages[messageIndex].Role != "user" {
+		return domain.Thread{}, fmt.Errorf("分叉点非法：第 %d 条消息不是 user 消息", messageIndex)
+	}
+	msgs := make([]domain.Message, messageIndex+1)
+	for i := 0; i <= messageIndex; i++ {
+		msgs[i] = domain.Message{Role: src.Messages[i].Role, At: src.Messages[i].At}
+		if src.Messages[i].Blocks != nil {
+			msgs[i].Blocks = append([]domain.Block(nil), src.Messages[i].Blocks...)
+		}
+	}
+	t := &domain.Thread{
+		ID: f.nextThreadID(), Kind: domain.KindWorker, Title: "从此处分叉", Status: domain.StatusPending,
+		BranchID: src.BranchID, Messages: msgs,
+		Workspaces: append([]domain.Workspace(nil), src.Workspaces...),
+		ProviderID: src.ProviderID, Model: src.Model, ThinkingEffort: src.ThinkingEffort,
+	}
+	f.threads[t.ID] = t
+	if b, ok := f.branches[src.BranchID]; ok {
+		b.ThreadIDs = append(b.ThreadIDs, t.ID)
+	}
+	f.bus.Publish(Event{Type: EventThreadCreated, ThreadID: t.ID, BranchID: t.BranchID, Payload: t.Title})
+	return *t, nil
+}
+
 func (f *fakeStore) GetThread(id string) (domain.Thread, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
