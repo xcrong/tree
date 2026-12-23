@@ -82,18 +82,21 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .archived-panel-body { max-height: min(38vh, 320px); overflow-y: auto; padding: var(--tree-space-2); display: flex; flex-direction: column; gap: var(--tree-space-1); }
 .archived-branch-head { display: flex; align-items: center; gap: var(--tree-space-1); font: inherit; font-size: var(--tree-font-2xs); color: var(--tree-text-dim); padding: 3px 6px; cursor: pointer; background: none; border: none; text-align: left; width: 100%; }
 .archived-branch-head:hover { background: var(--tree-bg-hover); }
-.tree-children { margin-left: 19px; margin-top: var(--tree-space-1); border-left: 1px solid var(--tree-border); padding-left: var(--tree-space-1); display: flex; flex-direction: column; gap: 2px; }
+/* 缩进统一 12px/层（margin 7 + 1px 引导线 + padding 4）：Branch→Thread 与 Thread→SubThread 同档。 */
+.tree-children { margin-left: 7px; margin-top: var(--tree-space-1); border-left: 1px solid var(--tree-border); padding-left: var(--tree-space-1); display: flex; flex-direction: column; gap: 2px; }
 /* 分界线：侧栏/底栏的操作件走方角像素语言，中央文档与弹窗容器保持柔角（勿一刀切全站砍圆角）。 */
-.tree-row { display: flex; align-items: center; gap: var(--tree-space-1); border-left: 2px solid transparent; border-radius: 0; padding-right: var(--tree-space-1); }
+/* background 显式给面板色：操作钮覆盖层用 background-color: inherit 跟行态同色，不露底下标题。 */
+.tree-row { position: relative; display: flex; align-items: center; gap: var(--tree-space-1); border-left: 2px solid transparent; border-radius: 0; padding-right: var(--tree-space-1); background: var(--tree-bg-panel); }
 .tree-row:hover { background: var(--tree-bg-hover); }
 .tree-row.active { border-left-color: var(--tree-accent); background: var(--tree-bg-active); }
 .tree-row.is-archived { opacity: 0.65; }
 .tree-node { display: flex; gap: 6px; align-items: center; flex: 1; min-width: 0; text-align: left; background: none; border: none; border-radius: 0; padding: 3px 6px; cursor: pointer; color: inherit; }
 /* 折叠三角：有子节点才显示，展开时转 90° 朝下；无子节点占位保对齐 */
-.chev { width: 24px; height: 24px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; background: none; border: none; cursor: pointer; color: var(--tree-text-dim); font-size: var(--tree-font-md); line-height: 1; padding: 0; transition: transform var(--tree-duration) var(--tree-ease); }
+.chev { width: 16px; height: 24px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; background: none; border: none; cursor: pointer; color: var(--tree-text-dim); font-size: var(--tree-font-md); line-height: 1; padding: 0; transition: transform var(--tree-duration) var(--tree-ease); }
 .chev.open { transform: rotate(90deg); }
 .chev.hidden { visibility: hidden; }
-.node-actions { display: flex; gap: var(--tree-space-1); align-items: center; flex-shrink: 0; opacity: 0; pointer-events: none; transition: opacity var(--tree-duration) var(--tree-ease); }
+/* 操作钮悬浮覆盖：绝对定位不占流，hover/选中时盖在标题尾部，而不是挤压标题重排。 */
+.node-actions { position: absolute; right: var(--tree-space-1); top: 50%; transform: translateY(-50%); display: flex; gap: var(--tree-space-1); align-items: center; padding-left: var(--tree-space-2); background-color: inherit; opacity: 0; pointer-events: none; transition: opacity var(--tree-duration) var(--tree-ease); }
 .tree-row:hover .node-actions, .tree-row:focus-within .node-actions, .tree-row.active .node-actions, .tree-row.is-confirming .node-actions { opacity: 1; pointer-events: auto; }
 /* 确认中的行保持 hover 底，垃圾桶不因鼠标移开而消失。 */
 .tree-row.is-confirming { background: var(--tree-bg-hover); }
@@ -110,6 +113,8 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .icon-btn.danger:hover:not(:disabled) { background: var(--tree-status-danger-bg); color: var(--tree-status-danger); }
 .node-title { flex: 1; min-width: 0; font-size: var(--tree-font-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .child-count { flex-shrink: 0; font-size: var(--tree-font-2xs); color: var(--tree-text-dim); white-space: nowrap; }
+/* 运行中子线程数：只留「·K」并染主行动色，完整文案在 title 与 sr-only 里。 */
+.child-running { color: var(--tree-accent); }
 .empty { color: var(--tree-text-dim); font-size: var(--tree-font-sm); padding: var(--tree-space-3) var(--tree-space-4); }
 
 /* 行状态位：16px 居中容器，形态由 ThreadIcon 出的像素树决定（树 = Thread、苗 = SubThread）。

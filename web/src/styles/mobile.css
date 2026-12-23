@@ -57,7 +57,8 @@
 }
 /* 无 hover 设备：行操作与代码复制钮常显（不绑视口宽度——大平板/触屏横屏同样没有 hover） */
 @media (hover: none) {
-  .node-actions { opacity: 1; pointer-events: auto; }
+  /* 覆盖层在无 hover 设备失去意义：常显按钮会永久压住标题，回落文档流（同 .msg-actions 口径）。 */
+  .node-actions { position: static; transform: none; padding-left: 0; background-color: transparent; opacity: 1; pointer-events: auto; }
   .code-copy-btn { opacity: 0.85; min-height: 32px; }
   /* 消息操作条触屏常显：绝对定位浮在右上会压住首行（且没有 hover 能把它叫出来），
      改回文档流在消息上方常驻一行，40px 触控热区才不遮挡正文。 */

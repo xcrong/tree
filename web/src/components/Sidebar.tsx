@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import type { Branch, Thread } from "../types";
+import type { Branch, Thread, ThreadKind } from "../types";
 import { GrassBlock } from "./PixelBlock";
 import PixelTree from "./PixelTree";
 import { ThreadIcon } from "./ThreadIcon";
@@ -72,6 +72,13 @@ function label(t: Thread): string {
   const kind = t.kind ? ` · ${t.kind}` : "";
   return `${tag}${kind}`;
 }
+
+/** 工种徽标降档：1 字符 + 现有 badge 变体分色，完整工种走 title/aria-label（颜色不作唯一信号）。 */
+const KIND_BADGE: Record<ThreadKind, { short: string; variant: string }> = {
+  worker: { short: "W", variant: "is-neutral" },
+  scout: { short: "S", variant: "is-accent" },
+  reviewer: { short: "R", variant: "is-warn" },
+};
 
 function loadCollapsed(): Set<string> {
   // 走 appStorage 唯一存储底座：缺失/脏形状/无痕统一回空集（全展开）。
@@ -434,6 +441,8 @@ export default memo(function Sidebar({
     const isSub = !!t.parentThreadId;
     // 直接SubThread 中处于 running 的数量，供行元信息展示。
     const runningKids = kids.filter((k) => k.status === "running").length;
+    // 行元信息的完整文案：可见部分压成「N子·K」，这里给 title 与读屏 sr-only 共用。
+    const kidsHint = kids.length > 0 ? `${kids.length} 个 SubThread${runningKids > 0 ? `，${runningKids} 个运行中` : ""}` : "";
     const canDelete = !running;
     const canArchive = !running;
     const confirming = isConfirming("thread", t.id);
@@ -462,14 +471,26 @@ export default memo(function Sidebar({
             </span>
             <span className="node-title">{t.title || t.id}</span>
             {parentHint && <span className="child-count">父：{parentHint}</span>}
-            {/* 行元信息：SubThread聚合（折叠/展开都显示，保证折叠时也看得到子树规模） */}
+            {/* 行元信息：SubThread 规模压成「N子·K」（折叠/展开都显示，保证折叠时也看得到子树规模） */}
             {kids.length > 0 && (
-              <span className="child-count">
-                {kids.length} 子{runningKids > 0 ? ` · ${runningKids} 运行中` : ""}
+              <span className="child-count" title={kidsHint}>
+                <span aria-hidden="true">
+                  {kids.length}子{runningKids > 0 && <span className="child-running">·{runningKids}</span>}
+                </span>
+                <span className="sr-only">{kidsHint}</span>
               </span>
             )}
-            {/* SubThread 工种徽标：worker / scout / reviewer；顶层 Thread 不显示 */}
-            {isSub && <span className="badge is-neutral is-square">{t.kind}</span>}
+            {/* SubThread 工种徽标：1 字符 + 分色，完整工种在 title/aria-label；顶层 Thread 不显示 */}
+            {isSub && (
+              <span
+                className={`badge is-square ${KIND_BADGE[t.kind].variant}`}
+                role="img"
+                aria-label={`工种 ${t.kind}`}
+                title={`工种：${t.kind}`}
+              >
+                {KIND_BADGE[t.kind].short}
+              </span>
+            )}
           </button>
           <span className="node-actions">
             {canDelete ? (
