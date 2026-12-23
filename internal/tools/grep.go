@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"os"
 	"os/exec"
@@ -27,6 +28,13 @@ const (
 	grepRgMaxBytes     = 50 * 1024
 	grepRgMaxLineUnits = 500
 )
+
+func clampedDoubleLimit(n int) int {
+	if n > math.MaxInt/2 {
+		return math.MaxInt
+	}
+	return n * 2
+}
 
 // runGrep 以 ripgrep 的 --json 流实现 pi 语义的 grep。
 // p 经现有 resolveFor 锚定后判目录/单文件；ctx 取消立即杀子进程并返回 abort 错误。
@@ -66,6 +74,11 @@ func runGrep(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, e
 	// --no-config 隔离 ambient RIPGREP_CONFIG_PATH；rg 的 --glob 以自身 cwd 为根，
 	// 故目录搜索时 cwd=searchPath 且目标为 "."，单文件搜索时直接传绝对路径。
 	args := []string{"--no-config", "--json", "--line-number", "--color=never", "--hidden"}
+	// 与 find 同口径：非 git 工作区补 --no-require-git，否则 rg 16 默认只在检测到 .git 时
+	// 才尊重 .gitignore；git 仓内保持默认，让父级 .gitignore 止步于嵌套仓边界。
+	if !insideGitRepoFind(searchPath) {
+		args = append(args, "--no-require-git")
+	}
 	if ignoreCase {
 		args = append(args, "--ignore-case")
 	}
@@ -85,6 +98,7 @@ func runGrep(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, e
 	args = append(args, "--", pattern, target)
 
 	cmd := exec.CommandContext(ctx, rgPath, args...)
+	configureCmd(cmd)
 	if isDirectory {
 		cmd.Dir = searchPath
 	}
@@ -116,7 +130,11 @@ func runGrep(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, e
 			if dueToLimit {
 				killedDueToLimit = true
 			}
-			_ = cmd.Process.Kill()
+			if cmd.Cancel != nil {
+				_ = cmd.Cancel()
+			} else {
+				_ = cmd.Process.Kill()
+			}
 		}
 	}
 	finish := func() {
@@ -151,7 +169,9 @@ func runGrep(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, e
 			line := strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
 			if strings.TrimSpace(line) != "" {
 				var ev rgGrepEvent
-				if json.Unmarshal([]byte(line), &ev) == nil {
+				if err := json.Unmarshal([]byte(line), &ev); err != nil {
+					slog.Warn("rg --json 行解析失败，跳过", "err", err, "line", fmt.Sprintf("%.200q", line))
+				} else {
 					isMatch := ev.Type == "match"
 					if isMatch || ev.Type == "context" {
 						filePath := decodeRgGrepText(ev.Data.Path)
@@ -230,11 +250,7 @@ func runGrep(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, e
 	output := truncation.content
 	var notices []string
 	if matchLimitReached {
-		nextLimit := effectiveLimit * 2
-		if effectiveLimit > math.MaxInt/2 {
-			nextLimit = math.MaxInt
-		}
-		notices = append(notices, fmt.Sprintf("%d matches limit reached. Use limit=%d for more, or refine pattern", effectiveLimit, nextLimit))
+		notices = append(notices, fmt.Sprintf("%d matches limit reached. Use limit=%d for more, or refine pattern", effectiveLimit, clampedDoubleLimit(effectiveLimit)))
 	}
 	if truncation.truncated {
 		notices = append(notices, formatSize(grepRgMaxBytes)+" limit reached")
@@ -270,10 +286,13 @@ func decodeRgGrepText(t rgGrepText) string {
 	}
 	if t.Bytes != nil {
 		b, err := base64.StdEncoding.DecodeString(*t.Bytes)
-		if err == nil {
-			return decodeRgGrepUTF8(b)
+		if err != nil {
+			slog.Warn("rg --json base64 字段解码失败", "err", err, "textLen", len(*t.Bytes))
+			return ""
 		}
+		return decodeRgGrepUTF8(b)
 	}
+	slog.Warn("rg --json 文本字段缺失")
 	return ""
 }
 

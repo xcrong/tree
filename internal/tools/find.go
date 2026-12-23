@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"os"
 	"os/exec"
@@ -50,6 +51,10 @@ func runFind(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, e
 	if effectiveLimit < 1 {
 		effectiveLimit = 1
 	}
+	maxResults := effectiveLimit + 1
+	if effectiveLimit == math.MaxInt {
+		maxResults = math.MaxInt
+	}
 
 	args := []string{"--color=never", "--hidden"}
 	// fd normally ignores .gitignore outside git repos, so keep --no-require-git
@@ -61,7 +66,7 @@ func runFind(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, e
 
 	spec := buildFindGlob(pattern, searchPath, runtime.GOOS == "windows")
 
-	args = append(args, "--glob", "--max-results", strconv.Itoa(effectiveLimit+1))
+	args = append(args, "--glob", "--max-results", strconv.Itoa(maxResults))
 	if spec.fullPath {
 		args = append(args, "--full-path")
 	}
@@ -105,7 +110,7 @@ func runFind(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, e
 	br := bufio.NewReader(stdout)
 	for {
 		rawLine, readErr := br.ReadString('\n')
-		if line := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r")); line != "" {
+		if line := strings.TrimSuffix(strings.TrimSuffix(rawLine, "\n"), "\r"); line != "" {
 			result := relativizeFindResultPathFind(line, searchPath)
 			if resultCount == effectiveLimit {
 				resultLimitReached = true
@@ -143,6 +148,9 @@ func runFind(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, e
 		}
 		return Result{IsErr: true}, errors.New(errMsg)
 	}
+	if exitCode != 0 {
+		slog.Warn("fd 非零退出但已有结果，按已有结果返回", "code", exitCode, "results", resultCount, "stderr", strings.TrimSpace(stderrBuf.String()))
+	}
 	if resultCount == 0 {
 		return Result{Output: "No files found matching pattern"}, nil
 	}
@@ -151,7 +159,7 @@ func runFind(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, e
 	output := tr.content
 	var notices []string
 	if resultLimitReached {
-		notices = append(notices, fmt.Sprintf("%d results limit reached. Use limit=%d for more, or refine pattern", effectiveLimit, effectiveLimit*2))
+		notices = append(notices, fmt.Sprintf("%d results limit reached. Use limit=%d for more, or refine pattern", effectiveLimit, clampedDoubleLimit(effectiveLimit)))
 	}
 	if tr.truncated {
 		notices = append(notices, fmt.Sprintf("%s limit reached", formatSize(findMaxBytes)))
