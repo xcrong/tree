@@ -276,18 +276,6 @@ export function RightPanelMount({
   );
 }
 
-/** 子线程选中时底栏上方的直达行：禁用原因 + 一键打开设置「子线程默认」页。 */
-export function SubDisabledHint({ onOpenSettings }: { onOpenSettings: () => void }) {
-  return (
-    <div className="sub-disabled-hint">
-      <span>SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread</span>
-      <button type="button" className="sub-disabled-hint-btn" onClick={onOpenSettings}>
-        打开设置
-      </button>
-    </div>
-  );
-}
-
 /** 设置弹窗：Dialog 外壳（含 WP14 的 closeGuardRef 请求关闭回调）+ 懒加载 Settings 本体。 */
 export function SettingsDialog({
   online,

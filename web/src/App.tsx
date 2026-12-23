@@ -30,7 +30,7 @@ import { removeThreadSubtree } from "./utils/threadDelete";
 import { log } from "./log";
 import ToastHost from "./components/Toast";
 import { Icon } from "./components/icons";
-import { LazyFallback, ManualBranchForm, MobileModelSelect, RightPanelMount, SettingsDialog, SubDisabledHint, TerminalAreas, ThreadMainEmpty, clampRightPanelWidth, computeSubSummary, useManualBranch } from "./components/AppChrome";
+import { LazyFallback, ManualBranchForm, MobileModelSelect, RightPanelMount, SettingsDialog, TerminalAreas, ThreadMainEmpty, clampRightPanelWidth, computeSubSummary, useManualBranch } from "./components/AppChrome";
 import { showToast } from "./utils/toast";
 import type { SettingsCloseGuard, SettingsTab } from "./components/Settings";
 import { useLiveFeed } from "./hooks/useLiveFeed";
@@ -832,15 +832,11 @@ export default function App() {
   const handleFocusConsumed = useCallback(() => setPendingFocusThreadId(null), []);
   // StatusBar 当前非 memo，也一并稳定引用：避免日后包 memo 时再被 inline 击穿。
   const handleStatusBarChange = useCallback((next: StatusInfo) => { void handleStatusChange(next); }, [handleStatusChange]);
+  // 侧栏齿轮入口：选中 SubThread 时底栏两下拉全灰，直落「子线程默认」页才够得着唯一能改它的地方。
   const handleStatusBarOpenSettings = useCallback(() => {
-    setSettingsInitialTab(undefined);
+    setSettingsInitialTab(isSubSelected ? "subthreads" : undefined);
     setSettingsOpen(true);
-  }, []);
-  // 子线程底栏两下拉禁用时的直达入口：打开设置并定位「子线程默认」页（initialTab 契约）。
-  const handleOpenSubthreadSettings = useCallback(() => {
-    setSettingsInitialTab("subthreads");
-    setSettingsOpen(true);
-  }, []);
+  }, [isSubSelected]);
   const handleStatusBarStop = useCallback(() => { void handleStop(); }, [handleStop]);
 
   const live = selectedThreadId ? (liveMap[selectedThreadId] ?? EMPTY_LIVE_BUF) : EMPTY_LIVE_BUF;
@@ -976,7 +972,6 @@ export default function App() {
       {panelMount && (
         <RightPanelMount tid={panelMount.tid} width={rightPanelWidth} panelOpen={showRightPanel} onResize={handleRightPanelResize} onClose={handleCloseRightPanel} onInsert={handleInsertTerminalText} onSend={handleSendTerminalText} />
       )}
-      {isSubSelected && <SubDisabledHint onOpenSettings={handleOpenSubthreadSettings} />}
       <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint="SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitAction={gitAction} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} />
       {settingsOpen && (
         <SettingsDialog

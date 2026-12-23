@@ -65,9 +65,8 @@
   .msg-actions { position: static; opacity: 1; pointer-events: auto; justify-content: flex-end; }
   .msg-action-btn { min-height: 40px; }
 }
-/* WP9 移动端：toast 让开移动底栏（min-height 44px）且左右各留一档；提示行插入后底栏行高改 auto（移动底栏非固定 36px） */
+/* WP9 移动端：toast 让开移动底栏（min-height 44px）且左右各留一档 */
 @media (max-width: 768px) {
   .toast { right: var(--tree-space-3); bottom: calc(44px + var(--tree-space-3)); }
-  .app:has(> .sub-disabled-hint) { grid-template-rows: 1fr auto auto; }
   .manual-branch-input { font-size: 16px; }
 }
