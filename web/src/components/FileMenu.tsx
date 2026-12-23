@@ -1,107 +1,36 @@
-import { forwardRef, useId, useImperativeHandle, useState } from "react";
+import { forwardRef } from "react";
 import { Extension } from "@tiptap/core";
-import { ReactRenderer } from "@tiptap/react";
 import { PluginKey } from "@tiptap/pm/state";
-import Suggestion, { exitSuggestion, type SuggestionKeyDownProps, type SuggestionProps } from "@tiptap/suggestion";
+import Suggestion, { exitSuggestion, type SuggestionProps } from "@tiptap/suggestion";
 import { searchWorkspaceFiles } from "../api/client";
 import { log } from "../log";
 import { filterFileItems, toFileItems, type FileItem } from "./fileMention";
-import { menuOptionId, useMenuA11y } from "./tailEditorA11y";
+import { createSuggestionMenuRender, SuggestionMenu, type SuggestionMenuConfig, type SuggestionMenuHandle } from "./suggestionMenu";
 
 // @ 文件建议的具名 pluginKey：TailInput 构造 Suggestion、历史召回避让与 Esc/选中后
 // exitSuggestion 都用同一把钥匙（不用默认 'suggestion' 键，防与 / 建议插件撞键）。
 export const fileSuggestionKey = new PluginKey("fileSuggestion");
 
-export interface FileMenuHandle {
-  onKeyDown: (props: SuggestionKeyDownProps) => boolean;
-}
+export type FileMenuHandle = SuggestionMenuHandle;
 
 type FileMenuProps = SuggestionProps<FileItem, FileItem>;
 
-// 面板本体：与 SlashMenu 同构（同一套 .slash-popover/.slash-menu/.slash-item 样式，
-// 不新造第二套），每项出「文件名 + 目录」两段，长目录由 .slash-desc 的省略号收掉。
-// wrapper 的 .slash-popover 由 TailInput 侧给（floating-ui 量测的就是那个 wrapper）。
+// 面板本体：与 SlashMenu 共用 .slash-popover/.slash-menu/.slash-item 样式，
+// 每项出「文件名 + 目录」两段，长目录由 .slash-desc 的省略号收掉。
+// wrapper 的 .slash-popover 由 render 工厂给（floating-ui 量测的就是那个 wrapper）。
+const fileMenuConfig: SuggestionMenuConfig<FileItem> = {
+  pluginKey: fileSuggestionKey,
+  listboxIdSuffix: "file-listbox",
+  ariaLabel: "工作区文件",
+  keyOf: (item) => item.path,
+  titleOf: (item) => item.path,
+  labelOf: (item) => item.base,
+  descOf: (item) => item.dir,
+  hoverTipOf: (item) => item.path,
+};
+
 const FileMenu = forwardRef<FileMenuHandle, FileMenuProps>(function FileMenu(props, ref) {
-  const { items } = props;
-  const [selected, setSelected] = useState(0);
-  const [hover, setHover] = useState<number | null>(null);
-  const [prevQuery, setPrevQuery] = useState(props.query);
-  // query 变化时渲染期归零：打字过滤后回首项（与 SlashMenu 同口径，不用 effect 同步清零）。
-  if (prevQuery !== props.query) {
-    setPrevQuery(props.query);
-    setSelected(0);
-    setHover(null);
-  }
-  // 越界钳回首项：异步结果变短时旧索引不合法。
-  const clampedSelected = selected >= items.length ? 0 : selected;
-  const hoverItem = hover !== null && hover < items.length ? items[hover] : undefined;
-  // listbox 与 option 的 id 前缀取 React useId()：斜杠 / @ 两套菜单同时挂载也不撞 id。
-  const uid = useId();
-  const listboxId = `${uid}-file-listbox`;
-  // 开合与高亮项同步到编辑器 DOM 的 combobox 语义（与 SlashMenu 同口径）：空候选不渲染 listbox，按收起算。
-  useMenuA11y(props.editor, listboxId, items.length > 0 ? menuOptionId(listboxId, clampedSelected) : null);
-
-  // 无 deps 数组：每次渲染都重建 handle，保证 onKeyDown 读到最新 items/command/选中项。
-  useImperativeHandle(ref, () => ({
-    onKeyDown: ({ view, event }: SuggestionKeyDownProps): boolean => {
-      // 组词期按键属输入法：插件的 handleKeyDown 不查 composing，菜单若在此选中会顶掉候选确认。
-      if (event.isComposing || event.keyCode === 229) return false;
-      // 带修饰键的 Enter 是发送（Cmd/Ctrl+Enter）不是选中，交还编辑器的发送守卫。
-      if (event.metaKey || event.ctrlKey || event.altKey) return false;
-      if (event.key === "Escape" || event.key === "Esc") {
-        event.preventDefault();
-        exitSuggestion(view, fileSuggestionKey);
-        return true;
-      }
-      if (items.length === 0) return false;
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        const delta = event.key === "ArrowDown" ? 1 : -1;
-        setSelected((clampedSelected + delta + items.length) % items.length);
-        return true;
-      }
-      if (event.key === "Enter" || event.key === "Tab" || event.key === "ArrowRight") {
-        const pick = items[clampedSelected] ?? items[0];
-        if (!pick) return false;
-        event.preventDefault();
-        props.command(pick);
-        return true;
-      }
-      return false;
-    },
-  }));
-
-  if (items.length === 0) return null;
-
-  return (
-    <>
-      {hoverItem && <div className="slash-hover-tip">{hoverItem.path}</div>}
-      <div id={listboxId} className="slash-menu" role="listbox" aria-label="工作区文件" onMouseLeave={() => setHover(null)}>
-        {items.map((item, i) => (
-          <button
-            id={menuOptionId(listboxId, i)}
-            key={item.path}
-            type="button"
-            role="option"
-            // 选项不进 Tab 序：菜单内导航只走 ↑↓，Tab 不该逐项穿行（Tab 键本身语义不动，仍由 onKeyDown 选中当前项）。
-            tabIndex={-1}
-            aria-selected={i === clampedSelected}
-            className={`slash-item${i === clampedSelected ? " is-active" : ""}`}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => props.command(item)}
-            onMouseEnter={() => {
-              setSelected(i);
-              setHover(i);
-            }}
-            title={item.path}
-          >
-            <code>{item.base}</code>
-            {item.dir && <span className="slash-desc">{item.dir}</span>}
-          </button>
-        ))}
-      </div>
-    </>
-  );
+  return <SuggestionMenu menuRef={ref} props={props} config={fileMenuConfig} />;
 });
 
 // @ 文件补全扩展工厂：本模块自持 pluginKey + 菜单组件 + 插件装配（与斜杠那套并列的第二份
@@ -148,42 +77,7 @@ export function createFileSuggestionExtension(deps: { getThreadId: () => string 
             // 插入的是纯文本，不主动 exit 菜单会常驻并让二次 Enter 空转选中（同斜杠口径）。
             exitSuggestion(editor.view, fileSuggestionKey);
           },
-          render: () => {
-            let component: ReactRenderer<FileMenuHandle, SuggestionProps<FileItem, FileItem>> | null = null;
-            let unmount: (() => void) | undefined;
-            return {
-              onStart: (props) => {
-                component = new ReactRenderer(FileMenu, {
-                  props,
-                  editor: props.editor,
-                  className: "slash-popover",
-                });
-                // 与斜杠同一条定位口径：传 onPosition 后插件不再自己写 style，
-                // visibility 先藏到定位完成防首帧闪，width 在 mount 前设好供 flip 判空间。
-                const el = component.element;
-                el.style.visibility = "hidden";
-                el.style.width = "max-content";
-                unmount = props.mount(el, {
-                  onPosition: ({ x, y, placement, strategy }) => {
-                    el.style.position = strategy;
-                    el.style.left = `${x}px`;
-                    el.style.top = `${y}px`;
-                    el.dataset.placement = placement;
-                    el.style.visibility = "";
-                  },
-                });
-              },
-              onUpdate: (props) => {
-                component?.updateProps(props);
-              },
-              onExit: () => {
-                unmount?.();
-                component?.destroy();
-                component = null;
-              },
-              onKeyDown: (props) => component?.ref?.onKeyDown(props) ?? false,
-            };
-          },
+          render: createSuggestionMenuRender(FileMenu),
         }),
       ];
     },

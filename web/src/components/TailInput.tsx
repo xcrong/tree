@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Extension } from "@tiptap/core";
-import { EditorContent, ReactRenderer, useEditor } from "@tiptap/react";
+import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Placeholder } from "@tiptap/extensions";
-import Suggestion, { exitSuggestion, type SuggestionProps } from "@tiptap/suggestion";
+import Suggestion, { exitSuggestion } from "@tiptap/suggestion";
 import { NodeSelection, TextSelection } from "@tiptap/pm/state";
 import { attachmentUrl, listCommands, uploadAttachment, type PromptBlock } from "../api/client";
 import type { CommandInfo } from "../types";
@@ -12,8 +12,9 @@ import { appendQuoteNodes, appendTextNodes, blockToPromptText, hasBlocks, persis
 import { registerTailInsert, registerTailQuoteInsert } from "./tailInsert";
 import { QUOTE_NODE, quoteAttrsToPrompt } from "./quoteBlock";
 import { inputHistory } from "./inputHistory";
-import SlashMenu, { slashSuggestionKey, type SlashMenuHandle } from "./SlashMenu";
+import SlashMenu, { slashSuggestionKey } from "./SlashMenu";
 import { createFileSuggestionExtension } from "./FileMenu";
+import { createSuggestionMenuRender } from "./suggestionMenu";
 import { Icon } from "./icons";
 import { resolveSlashItems, sliceSlashRange, type SlashItem } from "./slashItems";
 import { countChars, estimateTokens, formatStats, isOverWarn } from "./textStats";
@@ -104,52 +105,22 @@ function createSlashSuggestionExtension(deps: {
             // 插入的是纯文本仍匹配 / 触发符，不主动 exit 菜单会常驻并让二次 Enter 空转选中。
             exitSuggestion(editor.view, slashSuggestionKey);
           },
-          render: () => {
-            let component: ReactRenderer<SlashMenuHandle, SuggestionProps<SlashItem, SlashItem>> | null = null;
-            let unmount: (() => void) | undefined;
-            return {
-              onStart: (props) => {
-                component = new ReactRenderer(SlashMenu, {
-                  props,
-                  editor: props.editor,
-                  className: "slash-popover",
-                });
-                // 传 onPosition 后插件不再自己写 style（内部直接 return），故这三件要自己补：
-                // visibility 隐藏到定位完成防首帧闪在左上角；width 必须在 mount 前设好——首次
-                // computePosition 是异步量测，写在回调里对首帧来说太晚，flip 会按错误的宽度判空间。
-                // placement 写入 dataset 供 CSS 在 flip 到下方时把悬停条改挂菜单下沿。
-                const el = component.element;
-                el.style.visibility = "hidden";
-                el.style.width = "max-content";
-                unmount = props.mount(el, {
-                  onPosition: ({ x, y, placement, strategy }) => {
-                    el.style.position = strategy;
-                    el.style.left = `${x}px`;
-                    el.style.top = `${y}px`;
-                    el.dataset.placement = placement;
-                    el.style.visibility = "";
-                  },
-                });
-                deps.onSnapshot({ tid: deps.getThreadId(), active: true, query: props.query, items: props.items });
-                if (deps.isExited()) {
-                  deps.setExited(false);
-                  deps.onOpenRefresh();
-                }
-              },
-              onUpdate: (props) => {
-                component?.updateProps(props);
-                deps.onSnapshot({ tid: deps.getThreadId(), active: true, query: props.query, items: props.items });
-              },
-              onExit: () => {
-                unmount?.();
-                component?.destroy();
-                component = null;
-                deps.setExited(true);
-                deps.onSnapshot({ tid: deps.getThreadId(), active: false, query: "", items: [] });
-              },
-              onKeyDown: (props) => component?.ref?.onKeyDown(props) ?? false,
-            };
-          },
+          render: createSuggestionMenuRender(SlashMenu, {
+            onStart: (props) => {
+              deps.onSnapshot({ tid: deps.getThreadId(), active: true, query: props.query, items: props.items });
+              if (deps.isExited()) {
+                deps.setExited(false);
+                deps.onOpenRefresh();
+              }
+            },
+            onUpdate: (props) => {
+              deps.onSnapshot({ tid: deps.getThreadId(), active: true, query: props.query, items: props.items });
+            },
+            onExit: () => {
+              deps.setExited(true);
+              deps.onSnapshot({ tid: deps.getThreadId(), active: false, query: "", items: [] });
+            },
+          }),
         }),
       ];
     },
