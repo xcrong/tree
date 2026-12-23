@@ -367,7 +367,24 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* reasoning：原生 details 折叠 */
 .reasoning-block { border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); background: var(--tree-bg-panel); padding: var(--tree-space-2) var(--tree-space-3); }
 .reasoning-head { cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-dim); }
-.reasoning-body { font-size: var(--tree-font-xs); color: var(--tree-text-secondary); white-space: pre-wrap; word-break: break-word; margin: var(--tree-space-2) 0 0; max-height: 320px; overflow-y: auto; }
+.reasoning-body { font-size: var(--tree-font-xs); line-height: 1.65; color: var(--tree-text-secondary); word-break: break-word; margin: var(--tree-space-2) 0 0; max-height: 320px; overflow-y: auto; }
+/* 思考正文走 Markdown 渲染，块级边距单独收紧；不挂 .md-body，免得牵动助手正文排版。 */
+.reasoning-body > :first-child { margin-top: 0; }
+.reasoning-body > :last-child { margin-bottom: 0; }
+.reasoning-body p { margin: 4px 0; }
+.reasoning-body h1, .reasoning-body h2, .reasoning-body h3, .reasoning-body h4 { margin: var(--tree-space-2) 0 4px; font-size: inherit; line-height: 1.4; }
+.reasoning-body ul, .reasoning-body ol { margin: 4px 0; padding-left: 20px; }
+.reasoning-body li { margin: 2px 0; }
+.reasoning-body blockquote { margin: 4px 0; padding: 2px 0 2px var(--tree-space-2); border-left: 3px solid var(--tree-border); }
+.reasoning-body pre { background: var(--tree-code-block-bg); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-2) var(--tree-space-3); overflow-x: auto; font-size: var(--tree-font-xs); }
+.reasoning-body > .code-block-wrap:first-child > pre { margin-top: 0; }
+.reasoning-body > .code-block-wrap:last-child > pre { margin-bottom: 0; }
+.reasoning-body code { font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); background: var(--tree-code-inline-bg); border-radius: var(--tree-radius-sm); padding: 1px 5px; }
+.reasoning-body pre code { background: none; padding: 0; }
+.reasoning-body table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: var(--tree-space-1) 0; font-size: var(--tree-font-xs); }
+.reasoning-body th, .reasoning-body td { border: 1px solid var(--tree-border); padding: 2px var(--tree-space-2); }
+.reasoning-body a { color: var(--tree-accent); }
+.reasoning-body .katex-display { overflow-x: auto; overflow-y: hidden; }
 /* 尾输入块：消息流最后一个可编辑段落，与历史无缝拼成一页（无边框无底色，不是 composer 卡片） */
 /* flex:1 把 .stream 剩余纵向空间吃掉（历史短时撑满可视区，内容超一屏时 .stream 按内容长高、照常滚动）； */
 /* min-height 兜底空态高度；cursor:text 提示整块可点输入；纯 CSS flex，无 JS 量高，无回流抖动。 */
