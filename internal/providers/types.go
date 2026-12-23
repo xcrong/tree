@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -331,13 +332,22 @@ func marshalStreamBody(ctx context.Context, label, endpoint, model string, start
 // postAndScan 三协议发流共用尾段：postSSE 首字节 → scanCollectUsage → streamErr 口径。
 // label 为协议名（日志前缀与 "SSE 解析失败" 文案与旧各文件逐字一致）。
 func (b *baseProvider) postAndScan(ctx context.Context, streamCtx context.Context, label, endpoint, model string, start time.Time, headers map[string]string, body []byte, sink func(StreamEvent), parse func(se sseEvent, emit func(StreamEvent))) (Usage, error) {
+	return b.postAndScanErr(ctx, streamCtx, label, endpoint, model, start, headers, body, sink, func(se sseEvent, emit func(StreamEvent)) error {
+		parse(se, emit)
+		return nil
+	})
+}
+
+// postAndScanErr 与 postAndScan 同口径，但 parse 可上报单帧解码错误，
+// 与 scanErr 一并交给 streamErr 统一判失败，避免坏帧被当成功结束。
+func (b *baseProvider) postAndScanErr(ctx context.Context, streamCtx context.Context, label, endpoint, model string, start time.Time, headers map[string]string, body []byte, sink func(StreamEvent), parse func(se sseEvent, emit func(StreamEvent)) error) (Usage, error) {
 	resp, err := postSSE(streamCtx, httpClientOrDefault(b.HTTP), endpoint, headers, body)
 	if err != nil {
 		slog.ErrorContext(ctx, label+" 首字节失败", "endpoint", endpoint, "model", model, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
 		return Usage{}, err
 	}
 	defer resp.Body.Close()
-	usage, scanErr := scanCollectUsage(streamCtx, resp.Body, sink, parse)
+	usage, scanErr := scanCollectUsageErr(streamCtx, resp.Body, sink, parse)
 	if err := streamErr(ctx, label, endpoint, model, start, scanErr); err != nil {
 		return Usage{}, err
 	}
@@ -361,6 +371,8 @@ const (
 	streamTotalTimeout  = 10 * time.Minute
 	streamIdleTimeout   = 3 * time.Minute
 	streamHeaderTimeout = 60 * time.Second
+	// maxRetryAfterWait 限制 Retry-After 单次退避上限，防超大值把单次 Stream 拖到总超时。
+	maxRetryAfterWait = 60 * time.Second
 )
 
 var (
@@ -445,8 +457,8 @@ func postSSE(ctx context.Context, client *http.Client, url string, headers map[s
 		}
 		wait := backoff
 		if ra := resp.Header.Get("Retry-After"); ra != "" {
-			if secs, err := strconv.Atoi(strings.TrimSpace(ra)); err == nil {
-				wait = time.Duration(secs) * time.Second
+			if w, ok := parseRetryAfter(ra, time.Now()); ok {
+				wait = w
 			}
 		}
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
@@ -472,6 +484,37 @@ func postSSE(ctx context.Context, client *http.Client, url string, headers map[s
 	}
 	slog.ErrorContext(ctx, "provider 重试耗尽", "url", url, "elapsed", time.Since(start), "err", logging.ErrText(lastErr, 500))
 	return nil, lastErr
+}
+
+// parseRetryAfter 按 RFC 9110 解析整数秒或 HTTP-date：负数/过去时间钳 0，
+// 超大值钳 maxRetryAfterWait，无法解析返回 false 让调用方回退 backoff。
+func parseRetryAfter(ra string, now time.Time) (time.Duration, bool) {
+	ra = strings.TrimSpace(ra)
+	if ra == "" {
+		return 0, false
+	}
+	if secs, err := strconv.ParseInt(ra, 10, 64); err == nil {
+		if secs <= 0 {
+			return 0, true
+		}
+		if secs > int64(maxRetryAfterWait/time.Second) {
+			return maxRetryAfterWait, true
+		}
+		return time.Duration(secs) * time.Second, true
+	} else if errors.Is(err, strconv.ErrRange) {
+		return maxRetryAfterWait, true
+	}
+	if t, err := http.ParseTime(ra); err == nil {
+		wait := t.Sub(now)
+		if wait <= 0 {
+			return 0, true
+		}
+		if wait > maxRetryAfterWait {
+			return maxRetryAfterWait, true
+		}
+		return wait, true
+	}
+	return 0, false
 }
 
 // sseEvent 是解析出的单帧。
@@ -590,7 +633,19 @@ func scanSSECtx(ctx context.Context, r io.Reader, idleTimeout time.Duration, emi
 // parse 只做协议解析，经 emit 上报；空闲超时/取消/EOF 语义与 scanSSECtx 一致，
 // 调用方原有 `scanErr != nil && scanErr != io.EOF` 判断保持不变。
 func scanCollectUsage(ctx context.Context, r io.Reader, sink func(StreamEvent), parse func(se sseEvent, emit func(StreamEvent))) (Usage, error) {
+	return scanCollectUsageErr(ctx, r, sink, func(se sseEvent, emit func(StreamEvent)) error {
+		parse(se, emit)
+		return nil
+	})
+}
+
+// scanCollectUsageErr 与 scanCollectUsage 同骨架，parse 返回的首个错误即刻停读并作为
+// SSE 解析失败上抛；空闲超时/取消/EOF 语义不变。
+func scanCollectUsageErr(ctx context.Context, r io.Reader, sink func(StreamEvent), parse func(se sseEvent, emit func(StreamEvent)) error) (Usage, error) {
 	var usage Usage
+	var parseErr error
+	scanCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	emit := func(e StreamEvent) {
 		if e.Type == "usage" {
 			usage = e.Usage
@@ -599,7 +654,18 @@ func scanCollectUsage(ctx context.Context, r io.Reader, sink func(StreamEvent), 
 			sink(e)
 		}
 	}
-	err := scanSSECtx(ctx, r, streamIdleTimeout, func(se sseEvent) { parse(se, emit) })
+	err := scanSSECtx(scanCtx, r, streamIdleTimeout, func(se sseEvent) {
+		if parseErr != nil {
+			return
+		}
+		if pe := parse(se, emit); pe != nil {
+			parseErr = pe
+			cancel() // 坏帧即停读，不等后续心跳耗尽 idle 超时
+		}
+	})
+	if parseErr != nil {
+		return usage, parseErr
+	}
 	if err != nil && err != io.EOF {
 		return usage, err
 	}

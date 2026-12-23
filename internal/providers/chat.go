@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/xcrong/tree/internal/logging"
 )
 
 // ChatProvider 是 OpenAI Chat Completion 真实现。
@@ -245,16 +248,18 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 			sink(StreamEvent{Type: "reasoning_done", Text: reasoning.String()})
 		}
 	}
-	usage, err := p.postAndScan(ctx, streamCtx, "chat", p.endpoint(), model, start, headers, body, sink, func(se sseEvent, emit func(StreamEvent)) {
+	usage, err := p.postAndScanErr(ctx, streamCtx, "chat", p.endpoint(), model, start, headers, body, sink, func(se sseEvent, emit func(StreamEvent)) error {
 		data := strings.TrimSpace(se.Data)
 		if data == "" || data == "[DONE]" {
-			return
+			return nil
 		}
 		var ch chatChunk
 		dec := json.NewDecoder(bytes.NewBufferString(data))
 		dec.UseNumber()
 		if err := dec.Decode(&ch); err != nil {
-			return
+			snip := logging.Trunc(data, 200)
+			slog.WarnContext(ctx, "chat SSE 帧解码失败", "endpoint", p.endpoint(), "model", model, "err", logging.ErrText(err, 200), "data", snip)
+			return fmt.Errorf("chat SSE 帧 JSON 解码失败: %w (data=%s)", err, snip)
 		}
 		if ch.Usage != nil {
 			cached := 0
@@ -310,6 +315,7 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 				}
 			}
 		}
+		return nil
 	})
 	if err != nil {
 		return Message{}, err

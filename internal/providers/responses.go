@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/xcrong/tree/internal/logging"
 )
 
 // ResponsesProvider 是 OpenAI Responses 真实现。
@@ -225,6 +228,8 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	// （max_output_tokens/content_filter 等），只记日志不改行为。
 	// 日志里这对字段统一叫 stopReason/stopDetail（stopDetail 可空），与另两协议同键。
 	var stopReason, incompleteReason string
+	var responseFailed bool
+	var responseErr any
 	reasonAcc := func(itemID string) *responsesReasonAcc {
 		a := reasonByItem[itemID]
 		if a == nil {
@@ -269,17 +274,19 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			finishReasoning(a)
 		}
 	}
-	usage, err := p.postAndScan(ctx, streamCtx, "responses", p.endpoint(), model, start, headers, body, sink, func(se sseEvent, emit func(StreamEvent)) {
+	usage, err := p.postAndScanErr(ctx, streamCtx, "responses", p.endpoint(), model, start, headers, body, sink, func(se sseEvent, emit func(StreamEvent)) error {
 		evType := se.Name
 		data := strings.TrimSpace(se.Data)
 		if data == "" || data == "[DONE]" {
-			return
+			return nil
 		}
 		var raw map[string]any
 		dec := json.NewDecoder(bytes.NewBufferString(data))
 		dec.UseNumber()
 		if err := dec.Decode(&raw); err != nil {
-			return
+			snip := logging.Trunc(data, 200)
+			slog.WarnContext(ctx, "responses SSE 帧解码失败", "endpoint", p.endpoint(), "model", model, "err", logging.ErrText(err, 200), "data", snip)
+			return fmt.Errorf("responses SSE 帧 JSON 解码失败: %w (data=%s)", err, snip)
 		}
 		if t, ok := raw["type"].(string); ok && evType == "" {
 			evType = t
@@ -365,6 +372,12 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 				}
 			}
 		case "response.completed", "response.incomplete", "response.failed":
+			if evType == "response.failed" {
+				responseFailed = true
+				if e, ok := respObjError(raw); ok {
+					responseErr = e
+				}
+			}
 			if respObj, ok := raw["response"].(map[string]any); ok {
 				if st, ok := respObj["status"].(string); ok && st != "" {
 					stopReason = st
@@ -383,6 +396,7 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 				}
 			}
 		}
+		return nil
 	})
 	if err != nil {
 		return Message{}, err
@@ -411,6 +425,19 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		}
 		msg.Blocks = append(msg.Blocks, Block{Kind: "toolcall", ToolID: a.callID, Name: a.name, Args: a.args.String()})
 	}
+	// 失败事件单独判错：保留 stopReason=failed 语义，把网关 error 对象记入 Warn 日志并上抛，
+	// 不再走「responses 成功」口径（前端与日志都能看到失败原因）。
+	if responseFailed {
+		if stopReason == "" {
+			stopReason = "failed"
+		}
+		errText := responseErrText(responseErr)
+		slog.WarnContext(ctx, "responses 失败", "endpoint", p.endpoint(), "protocol", "responses", "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "stopReason", stopReason, "stopDetail", incompleteReason, "error", errText)
+		if errText == "" {
+			return Message{}, fmt.Errorf("responses 失败 (stopReason=%s)", stopReason)
+		}
+		return Message{}, fmt.Errorf("responses 失败 (stopReason=%s): %s", stopReason, errText)
+	}
 	// 长度截断直通 runLoop：status=incomplete 即输出被砍半（content_filter 除外，
 	// 被审查看续跑也无用，不直通），续跑才有完整回复。
 	msg.Truncated = stopReason == "incomplete" && incompleteReason != "content_filter"
@@ -424,6 +451,44 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		slog.InfoContext(ctx, "responses 成功", "endpoint", p.endpoint(), "protocol", "responses", "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "stopReason", stopReason, "stopDetail", incompleteReason, "textLen", textLen, "reasoningLen", reasoningLen, "toolcalls", toolcalls, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
 	}
 	return msg, nil
+}
+
+// respObjError 取 response.failed 的 error 对象：优先 response.error，兼容顶层 error。
+func respObjError(raw map[string]any) (any, bool) {
+	if resp, ok := raw["response"].(map[string]any); ok {
+		if e, ok := resp["error"]; ok && e != nil {
+			return e, true
+		}
+	}
+	if e, ok := raw["error"]; ok && e != nil {
+		return e, true
+	}
+	return nil, false
+}
+
+// responseErrText 把 error 对象压成有界文本，日志与返回错误共用同一口径。
+func responseErrText(errObj any) string {
+	if errObj == nil {
+		return ""
+	}
+	switch v := errObj.(type) {
+	case string:
+		return logging.Trunc(v, 500)
+	case map[string]any:
+		parts := make([]string, 0, 4)
+		for _, k := range []string{"type", "code", "message", "param"} {
+			if s, ok := v[k].(string); ok && s != "" {
+				parts = append(parts, k+"="+s)
+			}
+		}
+		if len(parts) > 0 {
+			return logging.Trunc(strings.Join(parts, " "), 500)
+		}
+	}
+	if b, err := json.Marshal(errObj); err == nil {
+		return logging.Trunc(string(b), 500)
+	}
+	return ""
 }
 
 func toFloat(v any) float64 {
