@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // UpdateProvider 落盘失败时，c.model/c.defaultModel/c.defaultProvider 的回滚必须与
@@ -42,8 +42,8 @@ func TestUpdateProviderRollbackUnderLock(t *testing.T) {
 		}
 	}()
 	for i := 0; i < 20; i++ {
-		w := transport.ProviderWrite{
-			ModelProfiles: profilesPtr(transport.ModelProfileDTO{ID: "m2"}),
+		w := apicontract.ProviderWrite{
+			ModelProfiles: profilesPtr(apicontract.ModelProfileDTO{ID: "m2"}),
 		}
 		if _, err := c.UpdateProvider("a", w); err == nil {
 			close(stop)

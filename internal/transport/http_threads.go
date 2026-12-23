@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 )
 
@@ -42,7 +43,7 @@ func (s *Server) dispatchByKind(id string, onThread, onSub func(string) error) e
 	if _, ok := s.eng.GetSubThread(id); ok {
 		return onSub(id)
 	}
-	return fmt.Errorf("Thread %s 不存在", id)
+	return fmt.Errorf("Thread %s 不存在%w", id, apicontract.ErrNotFound)
 }
 
 // activeThreadIDs 取未归档主 Thread 真值集：Branch.ThreadIDs 恒只挂顶层 Thread，
@@ -121,7 +122,7 @@ func (s *Server) listBranchThreads(w http.ResponseWriter, r *http.Request) {
 	branchID := r.PathValue("branchId")
 	cur := s.snapshotCursor()
 	if _, ok := s.eng.GetBranch(branchID); !ok {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Branch %s 不存在", branchID))
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Branch %s 不存在%w", branchID, apicontract.ErrNotFound))
 		return
 	}
 	out := []threadSummaryDTO{}
@@ -168,7 +169,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	branchID := r.PathValue("branchId")
 	br, ok := s.eng.GetBranch(branchID)
 	if !ok {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Branch %s 不存在", branchID))
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Branch %s 不存在%w", branchID, apicontract.ErrNotFound))
 		return
 	}
 	var req struct {
@@ -261,7 +262,7 @@ func (s *Server) getThread(w http.ResponseWriter, r *http.Request) {
 	cur := s.snapshotCursor()
 	dto, ok := s.resolveThread(id)
 	if !ok {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在%w", id, apicontract.ErrNotFound))
 		return
 	}
 	writeSnapshot(w, http.StatusOK, cur, dto)
@@ -309,7 +310,7 @@ func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !s.threadExists(id) {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在%w", id, apicontract.ErrNotFound))
 		return
 	}
 	// multipart 开销上浮：6MB 截断，超限由尺寸口径转 400。
@@ -374,7 +375,7 @@ func (s *Server) downloadAttachment(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	attID := r.PathValue("attId")
 	if !s.threadExists(id) {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在%w", id, apicontract.ErrNotFound))
 		return
 	}
 	data, mime, err := domain.OpenAttachment(s.eng.StoreDir(), id, attID)
@@ -483,7 +484,7 @@ func (s *Server) setThreadProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	dto, ok := s.resolveThread(id)
 	if !ok {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在%w", id, apicontract.ErrNotFound))
 		return
 	}
 	writeJSON(w, http.StatusOK, dto)
@@ -517,7 +518,7 @@ func (s *Server) setDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	dto, ok := s.resolveThread(id)
 	if !ok {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", id))
+		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在%w", id, apicontract.ErrNotFound))
 		return
 	}
 	writeJSON(w, http.StatusOK, dto)

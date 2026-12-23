@@ -112,7 +112,7 @@ func (f *fakeStore) DeleteBranch(branchID string) error {
 	defer f.mu.Unlock()
 	b, ok := f.branches[branchID]
 	if !ok {
-		return fmt.Errorf("Branch %s 不存在", branchID)
+		return fmt.Errorf("Branch %s 不存在%w", branchID, ErrNotFound)
 	}
 	var roots []string
 	seen := map[string]bool{}
@@ -176,11 +176,11 @@ func (f *fakeStore) AttachThread(branchID, threadID string) error {
 	defer f.mu.Unlock()
 	b, ok := f.branches[branchID]
 	if !ok {
-		return fmt.Errorf("Branch %s 不存在", branchID)
+		return fmt.Errorf("Branch %s 不存在%w", branchID, ErrNotFound)
 	}
 	t, ok := f.threads[threadID]
 	if !ok {
-		return fmt.Errorf("Thread %s 不存在", threadID)
+		return fmt.Errorf("Thread %s 不存在%w", threadID, ErrNotFound)
 	}
 	t.BranchID = branchID
 	for _, id := range b.ThreadIDs {
@@ -217,7 +217,7 @@ func (f *fakeStore) CreateBranchThread(branchID, title string, ws []domain.Works
 	defer f.mu.Unlock()
 	b, ok := f.branches[branchID]
 	if !ok {
-		return domain.Thread{}, fmt.Errorf("Branch %s 不存在", branchID)
+		return domain.Thread{}, fmt.Errorf("Branch %s 不存在%w", branchID, ErrNotFound)
 	}
 	if strings.TrimSpace(title) == "" {
 		title = domain.DefaultThreadTitle
@@ -244,7 +244,7 @@ func (f *fakeStore) ForkThread(_ context.Context, threadID string, messageIndex 
 		if _, isSub := f.subs[threadID]; isSub {
 			return domain.Thread{}, fmt.Errorf("不支持从 SubThread 分叉，请从主 Thread 分叉")
 		}
-		return domain.Thread{}, fmt.Errorf("Thread %s 不存在", threadID)
+		return domain.Thread{}, fmt.Errorf("Thread %s 不存在%w", threadID, ErrNotFound)
 	}
 	if messageIndex < 0 || messageIndex >= len(src.Messages) {
 		return domain.Thread{}, fmt.Errorf("分叉点非法：消息下标 %d 越界（共 %d 条）", messageIndex, len(src.Messages))
@@ -299,7 +299,7 @@ func (f *fakeStore) ContextUsage(threadID string) (domain.ContextUsage, error) {
 	defer f.mu.Unlock()
 	if _, ok := f.threads[threadID]; !ok {
 		if _, ok := f.subs[threadID]; !ok {
-			return domain.ContextUsage{}, fmt.Errorf("Thread %s 不存在", threadID)
+			return domain.ContextUsage{}, fmt.Errorf("Thread %s 不存在%w", threadID, ErrNotFound)
 		}
 	}
 	return domain.ContextUsage{}, nil
@@ -351,7 +351,7 @@ func (f *fakeStore) PromptBlocks(_ context.Context, threadID string, inputs []Bl
 	}
 	if t, ok := f.threads[threadID]; ok {
 		if t.Status == domain.StatusArchived {
-			return "", fmt.Errorf("Thread %s 已归档，取消归档后可发", threadID)
+			return "", fmt.Errorf("Thread %s 已归档，取消归档后可发%w", threadID, ErrConflict)
 		}
 		blocks, err := build()
 		if err != nil {
@@ -362,7 +362,7 @@ func (f *fakeStore) PromptBlocks(_ context.Context, threadID string, inputs []Bl
 	}
 	if s, ok := f.subs[threadID]; ok {
 		if s.Status == domain.StatusArchived {
-			return "", fmt.Errorf("SubThread %s 已归档，取消归档后可发", threadID)
+			return "", fmt.Errorf("SubThread %s 已归档，取消归档后可发%w", threadID, ErrConflict)
 		}
 		blocks, err := build()
 		if err != nil {
@@ -371,7 +371,7 @@ func (f *fakeStore) PromptBlocks(_ context.Context, threadID string, inputs []Bl
 		s.Messages = append(s.Messages, domain.Message{Role: "user", Blocks: blocks})
 		return "task_1", nil
 	}
-	return "", fmt.Errorf("Thread %s 不存在", threadID)
+	return "", fmt.Errorf("Thread %s 不存在%w", threadID, ErrNotFound)
 }
 
 // StoreDir 暴露附件落盘根（transport 复用 engine.storeDir 口径，Server 不持 dir）。
@@ -395,7 +395,7 @@ func (f *fakeStore) Interrupt(threadID string) error {
 	if _, ok := f.subs[threadID]; ok {
 		return nil
 	}
-	return fmt.Errorf("Thread %s 不存在", threadID)
+	return fmt.Errorf("Thread %s 不存在%w", threadID, ErrNotFound)
 }
 
 func (f *fakeStore) DeleteThread(threadID string) error {
@@ -403,7 +403,7 @@ func (f *fakeStore) DeleteThread(threadID string) error {
 	defer f.mu.Unlock()
 	t, ok := f.threads[threadID]
 	if !ok {
-		return fmt.Errorf("Thread %s 不存在", threadID)
+		return fmt.Errorf("Thread %s 不存在%w", threadID, ErrNotFound)
 	}
 	branchID := t.BranchID
 	order := []string{}
@@ -443,7 +443,7 @@ func (f *fakeStore) DeleteSubThread(subID string) error {
 	defer f.mu.Unlock()
 	s, ok := f.subs[subID]
 	if !ok {
-		return fmt.Errorf("SubThread %s 不存在", subID)
+		return fmt.Errorf("SubThread %s 不存在%w", subID, ErrNotFound)
 	}
 	parentID := s.ParentThreadID
 	branchID := s.BranchID
@@ -466,7 +466,7 @@ func (f *fakeStore) ArchiveThread(threadID string, archived bool) error {
 	defer f.mu.Unlock()
 	t, ok := f.threads[threadID]
 	if !ok {
-		return fmt.Errorf("Thread %s 不存在", threadID)
+		return fmt.Errorf("Thread %s 不存在%w", threadID, ErrNotFound)
 	}
 	if archived {
 		t.Status = domain.StatusArchived
@@ -482,7 +482,7 @@ func (f *fakeStore) ArchiveSubThread(subID string, archived bool) error {
 	defer f.mu.Unlock()
 	s, ok := f.subs[subID]
 	if !ok {
-		return fmt.Errorf("SubThread %s 不存在", subID)
+		return fmt.Errorf("SubThread %s 不存在%w", subID, ErrNotFound)
 	}
 	if archived {
 		s.Status = domain.StatusArchived
@@ -548,7 +548,7 @@ func (f *fakeStore) SetThreadProviderWithEffort(threadID, providerID, model stri
 	if _, ok := f.subs[threadID]; ok {
 		return fmt.Errorf("SubThread 模型请在设置 SubThreads 配，底栏不改 SubThread")
 	}
-	return fmt.Errorf("Thread %s 不存在", threadID)
+	return fmt.Errorf("Thread %s 不存在%w", threadID, ErrNotFound)
 }
 
 func (f *fakeStore) SetDraft(threadID, draft string) error {
@@ -562,7 +562,7 @@ func (f *fakeStore) SetDraft(threadID, draft string) error {
 		s.Draft = draft
 		return nil
 	}
-	return fmt.Errorf("Thread %s 不存在", threadID)
+	return fmt.Errorf("Thread %s 不存在%w", threadID, ErrNotFound)
 }
 
 func (f *fakeStore) ListCommands(threadID string) ([]prompt.Command, error) {
@@ -574,7 +574,7 @@ func (f *fakeStore) ListCommands(threadID string) ([]prompt.Command, error) {
 	if s, ok := f.subs[threadID]; ok {
 		return prompt.ListCommands(s.Workspaces), nil
 	}
-	return nil, fmt.Errorf("Thread %s 不存在", threadID)
+	return nil, fmt.Errorf("Thread %s 不存在%w", threadID, ErrNotFound)
 }
 
 // CompactManual 是 fakeStore 满足 ThreadStore 的空桩：不跑压缩，只回规范化 mode 与零计数。
@@ -923,13 +923,13 @@ func TestHTTPEventsSSE(t *testing.T) {
 	}
 }
 
-// TestStatusForCurrentPhrase 锁定 statusFor 收窄：裸「当前」不再判 409（旧误判），
-// 仅「当前供应商」不可删一类冲突仍判 409。
+// TestStatusForCurrentPhrase 锁定 statusFor 只认哨兵：裸中文不再定码，
+// 显式包裹 ErrConflict 的冲突仍判 409。
 func TestStatusForCurrentPhrase(t *testing.T) {
 	if got := statusFor(fmt.Errorf("当前路径不是目录")); got != http.StatusBadRequest {
 		t.Fatalf("含「当前」但非冲突应 400，实际 %d", got)
 	}
-	if got := statusFor(fmt.Errorf("当前供应商 a 不可删")); got != http.StatusConflict {
+	if got := statusFor(fmt.Errorf("当前供应商 a 不可删: %w", ErrConflict)); got != http.StatusConflict {
 		t.Fatalf("当前供应商不可删应 409，实际 %d", got)
 	}
 }

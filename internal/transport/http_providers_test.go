@@ -61,7 +61,7 @@ func (f *fakeProviders) CreateProvider(w ProviderWrite) (ProviderInfo, error) {
 	}
 	for _, p := range f.all {
 		if p.ID == id {
-			return ProviderInfo{}, fmt.Errorf("供应商 %s 已存在", id)
+			return ProviderInfo{}, fmt.Errorf("供应商 %s 已存在: %w", id, ErrConflict)
 		}
 	}
 	kind := ""
@@ -145,7 +145,7 @@ func (f *fakeProviders) UpdateProvider(id string, w ProviderWrite) (ProviderInfo
 		p.Current = p.ID == f.current
 		return p, nil
 	}
-	return ProviderInfo{}, fmt.Errorf("供应商 %s 不存在", id)
+	return ProviderInfo{}, fmt.Errorf("供应商 %s 不存在%w", id, ErrNotFound)
 }
 
 func (f *fakeProviders) DeleteProvider(id string) error {
@@ -159,13 +159,13 @@ func (f *fakeProviders) DeleteProvider(id string) error {
 		}
 	}
 	if idx < 0 {
-		return fmt.Errorf("供应商 %s 不存在", id)
+		return fmt.Errorf("供应商 %s 不存在%w", id, ErrNotFound)
 	}
 	if id == f.current {
-		return fmt.Errorf("当前供应商 %s 不可删", id)
+		return fmt.Errorf("当前供应商 %s 不可删: %w: %w", id, ErrProviderInUse, ErrConflict)
 	}
 	if len(f.all) <= 1 {
-		return fmt.Errorf("至少保留一个供应商，删空拒绝")
+		return fmt.Errorf("至少保留一个供应商，删空拒绝: %w: %w", ErrProviderInUse, ErrConflict)
 	}
 	f.all = append(f.all[:idx], f.all[idx+1:]...)
 	return nil
@@ -190,7 +190,7 @@ func (f *fakeProviders) FetchProviderModels(id string) (ProviderModelsResult, er
 		}
 		return ProviderModelsResult{Models: configured, Source: "upstream"}, nil
 	}
-	return ProviderModelsResult{}, fmt.Errorf("供应商 %s 不存在", id)
+	return ProviderModelsResult{}, fmt.Errorf("供应商 %s 不存在%w", id, ErrNotFound)
 }
 
 func (f *fakeProviders) PreviewProviderModels(w ProviderWrite) (ProviderModelsResult, error) {
@@ -233,7 +233,7 @@ func (f *fakeProviders) SetDefaults(d DefaultsInfo) (DefaultsInfo, error) {
 			}
 		}
 		if !found {
-			return DefaultsInfo{}, fmt.Errorf("defaults.kinds.%s 供应商 %s 不存在", kind, ref.Provider)
+			return DefaultsInfo{}, fmt.Errorf("defaults.kinds.%s 供应商 %s 不存在%w", kind, ref.Provider, ErrNotFound)
 		}
 	}
 	f.defaults = d

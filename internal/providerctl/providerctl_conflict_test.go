@@ -5,20 +5,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/transport"
 )
 
-// 供应商重复/删空等状态冲突必须按哨兵 errors.Is(err, transport.ErrConflict) 判定，
+// 供应商重复/删空等状态冲突必须按哨兵 errors.Is(err, apicontract.ErrConflict) 判定，
 // 使 HTTP 409 不依赖中文文案子串；原中文文案与 ErrProviderInUse 语义同时保留。
 func TestCtlConflictErrorsWrapErrConflict(t *testing.T) {
 	// 重复 ID 创建。
 	c := testCtl(t)
-	_, dupErr := c.CreateProvider(transport.ProviderWrite{
+	_, dupErr := c.CreateProvider(apicontract.ProviderWrite{
 		ID: "a", Kind: strPtr("chat"), BaseURL: "http://y", APIKey: "k",
-		ModelProfiles: profilesPtr(transport.ModelProfileDTO{ID: "m1"}),
+		ModelProfiles: profilesPtr(apicontract.ModelProfileDTO{ID: "m1"}),
 	})
-	if !errors.Is(dupErr, transport.ErrConflict) || !strings.Contains(dupErr.Error(), "已存在") {
+	if !errors.Is(dupErr, apicontract.ErrConflict) || !strings.Contains(dupErr.Error(), "已存在") {
 		t.Fatalf("重复创建应包装 ErrConflict 且保留中文文案，实际 %v", dupErr)
 	}
 
@@ -75,10 +75,10 @@ func TestCtlConflictErrorsWrapErrConflict(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c, id := tc.setup()
 			err := c.DeleteProvider(id)
-			if !errors.Is(err, transport.ErrConflict) {
+			if !errors.Is(err, apicontract.ErrConflict) {
 				t.Fatalf("删除拒绝应包装 ErrConflict，实际 %v", err)
 			}
-			if !errors.Is(err, transport.ErrProviderInUse) {
+			if !errors.Is(err, apicontract.ErrProviderInUse) {
 				t.Fatalf("删除拒绝应继续兼容 ErrProviderInUse，实际 %v", err)
 			}
 			if !strings.Contains(err.Error(), tc.phrase) {
@@ -109,10 +109,10 @@ func TestBuildProviderHistoricalFallbackOnly(t *testing.T) {
 		t.Fatalf("空模型应守当前运行时模型 m2，实际 %q %v", modelNameOrEmpty(p), err)
 	}
 	// 配置入口严格拦截同一错配模型，不静默回落。
-	if _, err := c.SwitchProvider("a", "m-old"); !errors.Is(err, transport.ErrModelNotInProfiles) {
+	if _, err := c.SwitchProvider("a", "m-old"); !errors.Is(err, apicontract.ErrModelNotInProfiles) {
 		t.Fatalf("SwitchProvider 应拒绝档案外模型，实际 %v", err)
 	}
-	if _, err := c.SetDefaults(transport.DefaultsInfo{Provider: "a", Model: "m-old"}); err == nil {
+	if _, err := c.SetDefaults(apicontract.DefaultsInfo{Provider: "a", Model: "m-old"}); err == nil {
 		t.Fatal("SetDefaults 全局默认应拒绝档案外模型")
 	}
 	if err := providers.ValidateKindDefaults(map[string]providers.ProviderRef{

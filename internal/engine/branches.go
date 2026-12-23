@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/logging"
@@ -148,7 +149,7 @@ func (e *Engine) DeleteBranch(branchID string) error {
 	_, order, _, ok := e.branchSubtreeLocked(branchID)
 	e.mu.Unlock()
 	if !ok {
-		return fmt.Errorf("Branch %s 不存在", branchID)
+		return fmt.Errorf("Branch %s 不存在%w", branchID, apicontract.ErrNotFound)
 	}
 	var held []*sync.Mutex
 	unlockAll := func() {
@@ -161,7 +162,7 @@ func (e *Engine) DeleteBranch(branchID string) error {
 		if !l.TryLock() {
 			unlockAll()
 			slog.Warn("删 Branch拒绝：Thread串行中", "branch", branchID, "thread", id)
-			return fmt.Errorf("Branch %s 下有正在跑的Thread，稍后重试", branchID)
+			return fmt.Errorf("Branch %s 下有正在跑的Thread，稍后重试%w", branchID, apicontract.ErrConflict)
 		}
 		held = append(held, l)
 	}
@@ -170,7 +171,7 @@ func (e *Engine) DeleteBranch(branchID string) error {
 	defer e.mu.Unlock()
 	roots, order2, parentOf, ok := e.branchSubtreeLocked(branchID)
 	if !ok {
-		return fmt.Errorf("Branch %s 不存在", branchID)
+		return fmt.Errorf("Branch %s 不存在%w", branchID, apicontract.ErrNotFound)
 	}
 	changed := len(order2) != len(order)
 	if !changed {
@@ -183,12 +184,12 @@ func (e *Engine) DeleteBranch(branchID string) error {
 	}
 	if changed {
 		slog.Warn("删 Branch拒绝：子树已变更", "branch", branchID)
-		return fmt.Errorf("Branch %s 下有正在跑的Thread，稍后重试", branchID)
+		return fmt.Errorf("Branch %s 下有正在跑的Thread，稍后重试%w", branchID, apicontract.ErrConflict)
 	}
 	for _, id := range order2 {
 		if e.running[id] {
 			slog.Warn("删 Branch拒绝：子树串行中", "branch", branchID, "running", id)
-			return fmt.Errorf("Branch %s 下有正在跑的Thread，稍后重试", branchID)
+			return fmt.Errorf("Branch %s 下有正在跑的Thread，稍后重试%w", branchID, apicontract.ErrConflict)
 		}
 	}
 	// 有 running 后台 exec 时拒删：bg 不是 turn，e.running 查不到它；删目录会让 watcher 收尾时
@@ -196,7 +197,7 @@ func (e *Engine) DeleteBranch(branchID string) error {
 	for _, id := range order2 {
 		if job, blocked := runningBgJobLocked(e.threads[id]); blocked {
 			slog.Warn("删 Branch拒绝：有运行中后台 exec", "branch", branchID, "thread", id, "job", job.ID)
-			return fmt.Errorf("Branch %s 下有正在跑的后台 exec（Thread %s job %s），稍后重试", branchID, id, job.ID)
+			return fmt.Errorf("Branch %s 下有正在跑的后台 exec（Thread %s job %s），稍后重试%w", branchID, id, job.ID, apicontract.ErrConflict)
 		}
 	}
 	for _, rid := range roots {
@@ -259,11 +260,11 @@ func (e *Engine) AttachThread(branchID, threadID string) error {
 	defer e.mu.Unlock()
 	b, ok := e.branches[branchID]
 	if !ok {
-		return fmt.Errorf("Branch %s 不存在", branchID)
+		return fmt.Errorf("Branch %s 不存在%w", branchID, apicontract.ErrNotFound)
 	}
 	t, ok := e.threads[threadID]
 	if !ok {
-		return fmt.Errorf("Thread %s 不存在", threadID)
+		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
 	// 跨 Branch 改挂：先从旧 Branch 摘除并落盘，避免旧 Branch 永久残留已迁走的 ID。
 	if oldID := t.BranchID; oldID != "" && oldID != branchID {

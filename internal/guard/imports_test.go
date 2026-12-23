@@ -22,7 +22,7 @@ func forbiddenFor(pkg string) (prefixes []string, exact []string) {
 	exact = append(exact, modulePath, "github.com/gogpu/systray")
 	prefixes = append(prefixes, modulePath+"/cmd/")
 	switch pkg {
-	case "engine", "domain", "tools", "providers":
+	case "engine", "domain", "tools", "providers", "providerctl":
 		prefixes = append(prefixes, modulePath+"/internal/transport")
 	}
 	switch pkg {

@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/logging"
@@ -416,13 +417,13 @@ func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, kept
 	}
 	h, ok := e.convLocked(threadID)
 	if !ok {
-		return len(snap), 0, fmt.Errorf("Thread %s 不存在", threadID)
+		return len(snap), 0, fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
 	if *h.status == domain.StatusArchived {
 		if h.isSub {
-			return len(snap), len(snap), fmt.Errorf("SubThread %s 已归档，跳过压缩", threadID)
+			return len(snap), len(snap), fmt.Errorf("SubThread %s 已归档，跳过压缩%w", threadID, apicontract.ErrConflict)
 		}
-		return len(snap), len(snap), fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
+		return len(snap), len(snap), fmt.Errorf("Thread %s 已归档，跳过压缩%w", threadID, apicontract.ErrConflict)
 	}
 	cur := *h.msgs
 	// 总结/快照窗口内新增的消息（steer/done）留在压缩块之前：块落在它真正发生的那一刻（当时流尾）。
@@ -480,10 +481,10 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 	snap, archived, exists := e.snapshotMsgsLocked(threadID)
 	e.mu.Unlock()
 	if !exists {
-		return fmt.Errorf("Thread %s 不存在", threadID)
+		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
 	if archived {
-		return fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
+		return fmt.Errorf("Thread %s 已归档，跳过压缩%w", threadID, apicontract.ErrConflict)
 	}
 	win := windowStart(snap)
 	split := findCompactSplit(snap, win, keepBudget)

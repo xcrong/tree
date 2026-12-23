@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/xcrong/tree/internal/apicontract"
 )
 
 // @ 文件补全索引的硬上限：遍历条目数、返回条数与缓存寿命都封顶——
@@ -90,7 +92,7 @@ func (e *Engine) threadCWD(threadID string) (string, error) {
 		}
 		return "", nil
 	}
-	return "", fmt.Errorf("Thread %s 不存在", threadID)
+	return "", fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 }
 
 func clampFileLimit(limit int) int {

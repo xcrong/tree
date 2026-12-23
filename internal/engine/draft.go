@@ -3,6 +3,8 @@ package engine
 import (
 	"encoding/json"
 	"fmt"
+
+	"github.com/xcrong/tree/internal/apicontract"
 )
 
 // MaxDraftBytes 是输入草稿上限：TipTap Doc JSON 字符串按字节计，超限 400 拒绝。
@@ -48,5 +50,5 @@ func (e *Engine) SetDraft(threadID, draft string) error {
 		e.saveSubThreadLocked(s)
 		return nil
 	}
-	return fmt.Errorf("Thread %s 不存在", threadID)
+	return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 }

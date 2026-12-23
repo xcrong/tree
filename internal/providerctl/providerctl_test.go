@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 func testCtl(t *testing.T) *Ctl {
@@ -30,18 +30,18 @@ func testCtl(t *testing.T) *Ctl {
 
 func strPtr(s string) *string { return &s }
 
-func profilesPtr(dtos ...transport.ModelProfileDTO) *[]transport.ModelProfileDTO {
-	out := append([]transport.ModelProfileDTO(nil), dtos...)
+func profilesPtr(dtos ...apicontract.ModelProfileDTO) *[]apicontract.ModelProfileDTO {
+	out := append([]apicontract.ModelProfileDTO(nil), dtos...)
 	return &out
 }
 
 // TestCtlCreate 新建要求至少 1 个档案，成功落盘且可回读。
 func TestCtlCreate(t *testing.T) {
 	c := testCtl(t)
-	got, err := c.CreateProvider(transport.ProviderWrite{
+	got, err := c.CreateProvider(apicontract.ProviderWrite{
 		ID: "b", Kind: strPtr("chat"), BaseURL: "http://y", APIKey: "k",
 		ModelProfiles: profilesPtr(
-			transport.ModelProfileDTO{ID: "m2", ContextTokens: 1000, Vision: true},
+			apicontract.ModelProfileDTO{ID: "m2", ContextTokens: 1000, Vision: true},
 		),
 	})
 	if err != nil {
@@ -51,7 +51,7 @@ func TestCtlCreate(t *testing.T) {
 		t.Fatalf("创建回包不对: %+v", got)
 	}
 	// 无档案拒绝。
-	if _, err := c.CreateProvider(transport.ProviderWrite{ID: "c", Kind: strPtr("chat"), BaseURL: "http://y", APIKey: "k"}); err == nil {
+	if _, err := c.CreateProvider(apicontract.ProviderWrite{ID: "c", Kind: strPtr("chat"), BaseURL: "http://y", APIKey: "k"}); err == nil {
 		t.Fatal("无档案新建应被拒")
 	}
 	// 落盘可被 LoadConfigFileFull 回读。
@@ -79,9 +79,9 @@ func TestCtlCreateFirstActivates(t *testing.T) {
 		swap:         func(p providers.Provider) { swaps++ },
 		kindDefaults: map[string]providers.ProviderRef{},
 	}
-	got, err := c.CreateProvider(transport.ProviderWrite{
+	got, err := c.CreateProvider(apicontract.ProviderWrite{
 		ID: "first", Kind: strPtr("chat"), BaseURL: "http://y", APIKey: "k",
-		ModelProfiles: profilesPtr(transport.ModelProfileDTO{ID: "m1"}),
+		ModelProfiles: profilesPtr(apicontract.ModelProfileDTO{ID: "m1"}),
 	})
 	if err != nil {
 		t.Fatalf("首个创建失败: %v", err)
@@ -100,9 +100,9 @@ func TestCtlCreateFirstActivates(t *testing.T) {
 		t.Fatalf("[defaults] 应落盘首个供应商: %+v", cfg)
 	}
 	// 已有 current 时再新建不得抢占。
-	got2, err := c.CreateProvider(transport.ProviderWrite{
+	got2, err := c.CreateProvider(apicontract.ProviderWrite{
 		ID: "second", Kind: strPtr("chat"), BaseURL: "http://z", APIKey: "k",
-		ModelProfiles: profilesPtr(transport.ModelProfileDTO{ID: "m2"}),
+		ModelProfiles: profilesPtr(apicontract.ModelProfileDTO{ID: "m2"}),
 	})
 	if err != nil {
 		t.Fatalf("第二个创建失败: %v", err)
@@ -118,7 +118,7 @@ func TestCtlUpdatePointer(t *testing.T) {
 	c := testCtl(t)
 
 	// 未传保持。
-	got, err := c.UpdateProvider("a", transport.ProviderWrite{BaseURL: "http://z"})
+	got, err := c.UpdateProvider("a", apicontract.ProviderWrite{BaseURL: "http://z"})
 	if err != nil {
 		t.Fatalf("未传更新失败: %v", err)
 	}
@@ -130,15 +130,15 @@ func TestCtlUpdatePointer(t *testing.T) {
 	}
 
 	// 空数组清空档案 → Validate 无档案 400 口径（此处为 error）。
-	if _, err := c.UpdateProvider("a", transport.ProviderWrite{ModelProfiles: profilesPtr()}); err == nil ||
+	if _, err := c.UpdateProvider("a", apicontract.ProviderWrite{ModelProfiles: profilesPtr()}); err == nil ||
 		!strings.Contains(err.Error(), "模型档案") {
 		t.Fatalf("空数组清空应因无档案被拒，实际 %v", err)
 	}
 
 	// 档案整体替换且当前模型已不在档案 → 回落新档案首项。
-	got, err = c.UpdateProvider("a", transport.ProviderWrite{
+	got, err = c.UpdateProvider("a", apicontract.ProviderWrite{
 		ModelProfiles: profilesPtr(
-			transport.ModelProfileDTO{ID: "m9", MaxOutputTokens: 500},
+			apicontract.ModelProfileDTO{ID: "m9", MaxOutputTokens: 500},
 		),
 	})
 	if err != nil {
@@ -168,8 +168,8 @@ func TestCtlUpdateKeepsOtherDefault(t *testing.T) {
 	c.defaultProvider, c.defaultModel = "b", "bm1"
 
 	// 替换 a 的档案为只剩 m2：当前模型 m1 不再命中，PickModel 回落 m2。
-	if _, err := c.UpdateProvider("a", transport.ProviderWrite{
-		ModelProfiles: profilesPtr(transport.ModelProfileDTO{ID: "m2"}),
+	if _, err := c.UpdateProvider("a", apicontract.ProviderWrite{
+		ModelProfiles: profilesPtr(apicontract.ModelProfileDTO{ID: "m2"}),
 	}); err != nil {
 		t.Fatalf("更新失败: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestCtlPreviewFallsBackToStoredKey(t *testing.T) {
 	c := testCtl(t)
 	c.all[0].BaseURL = "http://127.0.0.1:9/nope"
 	// 编辑口径：ID 指向已存供应商、三 key 全空 → 应回退存档 "k" 再拉取（上游必失败回 configured）。
-	got, err := c.PreviewProviderModels(transport.ProviderWrite{ID: "a", BaseURL: "http://127.0.0.1:9/nope"})
+	got, err := c.PreviewProviderModels(apicontract.ProviderWrite{ID: "a", BaseURL: "http://127.0.0.1:9/nope"})
 	if err != nil {
 		t.Fatalf("预览不应直接报错: %v", err)
 	}
@@ -203,7 +203,7 @@ func TestCtlPreviewFallsBackToStoredKey(t *testing.T) {
 	}
 	// 新建口径：ID 无存档、三 key 全空 → 不回退（仍缺 key），与编辑口径区分。
 	c2 := testCtl(t)
-	if _, err := c2.PreviewProviderModels(transport.ProviderWrite{ID: "newbie", BaseURL: "http://127.0.0.1:9/nope"}); err == nil {
+	if _, err := c2.PreviewProviderModels(apicontract.ProviderWrite{ID: "newbie", BaseURL: "http://127.0.0.1:9/nope"}); err == nil {
 		// fetchModelsFor 在缺 key 时回 configured+error 且不报错，此处不断言 error，只确保不 panic。
 		t.Log("新建无 key 预览走兜底口径")
 	}
@@ -364,7 +364,7 @@ func TestCtlVisionRoundTrip(t *testing.T) {
 	if len(list) != 1 || len(list[0].ModelProfiles) != 2 || !list[0].ModelProfiles[0].Vision || list[0].ModelProfiles[1].Vision {
 		t.Fatalf("DTO 视觉能力不对: %+v", list)
 	}
-	if _, err := c.UpdateProvider("a", transport.ProviderWrite{ModelProfiles: &list[0].ModelProfiles}); err != nil {
+	if _, err := c.UpdateProvider("a", apicontract.ProviderWrite{ModelProfiles: &list[0].ModelProfiles}); err != nil {
 		t.Fatalf("更新失败: %v", err)
 	}
 	after, err := providers.LoadConfigFileFull(cfgPath)

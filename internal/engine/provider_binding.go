@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/providers"
 )
@@ -216,7 +217,7 @@ func (e *Engine) SetThreadProviderWithEffort(threadID, providerID, model string,
 	if _, ok := e.subThreads[threadID]; ok {
 		return fmt.Errorf("SubThread 模型请在设置 SubThreads 配，底栏不改 SubThread")
 	}
-	return fmt.Errorf("Thread %s 不存在", threadID)
+	return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 }
 
 func errText(err error) string {

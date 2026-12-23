@@ -11,6 +11,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/filewrite"
 )
@@ -208,7 +209,7 @@ func (c CustomProvider) Validate() error {
 			return fmt.Errorf("供应商 %s model_profiles 档案 ID 为空", c.ID)
 		}
 		if seenProfiles[pid] {
-			return fmt.Errorf("供应商 %s model_profiles 档案重复 %s", c.ID, pid)
+			return fmt.Errorf("供应商 %s model_profiles 档案重复 %s%w", c.ID, pid, apicontract.ErrConflict)
 		}
 		seenProfiles[pid] = true
 		if !validKind(p.Kind) {
@@ -461,7 +462,7 @@ func ValidateDefaultProvider(provider string, provs []CustomProvider) error {
 		return nil
 	}
 	if _, err := Find(provs, provider); err != nil {
-		return fmt.Errorf("defaults.provider 供应商 %s 不存在", provider)
+		return fmt.Errorf("defaults.provider 供应商 %s 不存在%w", provider, apicontract.ErrNotFound)
 	}
 	return nil
 }
@@ -478,7 +479,7 @@ func ValidateDefaultModel(provider, model string, provs []CustomProvider) error 
 	}
 	cp, err := Find(provs, provider)
 	if err != nil {
-		return fmt.Errorf("defaults.provider 供应商 %s 不存在", provider)
+		return fmt.Errorf("defaults.provider 供应商 %s 不存在%w", provider, apicontract.ErrNotFound)
 	}
 	if cp.ProfileFor(model) == nil {
 		return fmt.Errorf("defaults.model %q 不在供应商 %s 的模型档案中", model, provider)
@@ -514,7 +515,7 @@ func ValidateKindDefaults(kd map[string]ProviderRef, provs []CustomProvider) err
 		}
 		cp, err := Find(provs, ref.Provider)
 		if err != nil {
-			return fmt.Errorf("defaults.kinds.%s 供应商 %s 不存在", kind, ref.Provider)
+			return fmt.Errorf("defaults.kinds.%s 供应商 %s 不存在%w", kind, ref.Provider, apicontract.ErrNotFound)
 		}
 		if model := strings.TrimSpace(ref.Model); model != "" && cp.ProfileFor(model) == nil {
 			return fmt.Errorf("defaults.kinds.%s 模型 %q 不在供应商 %s 的模型档案中", kind, model, ref.Provider)
@@ -652,7 +653,7 @@ func SaveConfigFile(path string, cfg Config) error {
 	sort.Slice(provs, func(i, j int) bool { return provs[i].ID < provs[j].ID })
 	for i := 1; i < len(provs); i++ {
 		if provs[i].ID == provs[i-1].ID {
-			return fmt.Errorf("供应商 %s 重复", provs[i].ID)
+			return fmt.Errorf("供应商 %s 重复%w", provs[i].ID, apicontract.ErrConflict)
 		}
 	}
 	if err := ValidateKindDefaults(cfg.KindDefaults, provs); err != nil {
@@ -709,5 +710,5 @@ func Find(all []CustomProvider, id string) (CustomProvider, error) {
 			return c, nil
 		}
 	}
-	return CustomProvider{}, fmt.Errorf("供应商 %s 不存在", id)
+	return CustomProvider{}, fmt.Errorf("供应商 %s 不存在%w", id, apicontract.ErrNotFound)
 }

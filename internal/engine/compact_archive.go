@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/logging"
@@ -302,10 +303,10 @@ func (e *Engine) compactLocalNow(ctx context.Context, threadID string, prov prov
 	storeDir := e.storeDir
 	e.mu.Unlock()
 	if !exists {
-		return fmt.Errorf("Thread %s 不存在", threadID)
+		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
 	if archived {
-		return fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
+		return fmt.Errorf("Thread %s 已归档，跳过压缩%w", threadID, apicontract.ErrConflict)
 	}
 	win := windowStart(snap)
 	split := findCompactSplit(snap, win, keepBudget)

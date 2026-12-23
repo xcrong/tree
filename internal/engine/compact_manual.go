@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/providers"
 )
@@ -26,7 +27,7 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 	l := e.threadLock(threadID)
 	if !l.TryLock() {
 		slog.Warn("compact 拒绝：Thread串行中", "thread", threadID, "mode", mode)
-		return mode, 0, 0, fmt.Errorf("Thread %s 正在跑，稍后重试", threadID)
+		return mode, 0, 0, fmt.Errorf("Thread %s 正在跑，稍后重试%w", threadID, apicontract.ErrConflict)
 	}
 	defer l.Unlock()
 
@@ -34,7 +35,7 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 	e.mu.Lock()
 	if e.running[threadID] {
 		e.mu.Unlock()
-		return mode, 0, 0, fmt.Errorf("Thread %s 正在跑，稍后重试", threadID)
+		return mode, 0, 0, fmt.Errorf("Thread %s 正在跑，稍后重试%w", threadID, apicontract.ErrConflict)
 	}
 	var (
 		snap     []domain.Message
@@ -54,14 +55,14 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 		archived = cp.Status == domain.StatusArchived
 	} else {
 		e.mu.Unlock()
-		return mode, 0, 0, fmt.Errorf("Thread %s 不存在", threadID)
+		return mode, 0, 0, fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
 	e.mu.Unlock()
 	if archived {
 		if sub != nil {
-			return mode, len(snap), len(snap), fmt.Errorf("SubThread %s 已归档，跳过压缩", threadID)
+			return mode, len(snap), len(snap), fmt.Errorf("SubThread %s 已归档，跳过压缩%w", threadID, apicontract.ErrConflict)
 		}
-		return mode, len(snap), len(snap), fmt.Errorf("Thread %s 已归档，跳过压缩", threadID)
+		return mode, len(snap), len(snap), fmt.Errorf("Thread %s 已归档，跳过压缩%w", threadID, apicontract.ErrConflict)
 	}
 
 	var prov providers.Provider

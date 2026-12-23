@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/providers"
 )
@@ -14,7 +15,7 @@ func (e *Engine) ContextUsage(threadID string) (domain.ContextUsage, error) {
 	var u domain.ContextUsage
 	req := e.buildReq(threadID)
 	if req == nil {
-		return u, fmt.Errorf("Thread %s 不存在", threadID)
+		return u, fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
 
 	// buildReq 已在锁外完成；绑定快照也只在锁内取标量，provider 解析放锁外，
@@ -37,7 +38,7 @@ func (e *Engine) ContextUsage(threadID string) (domain.ContextUsage, error) {
 		}
 	} else {
 		e.mu.Unlock()
-		return u, fmt.Errorf("Thread %s 不存在", threadID)
+		return u, fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
 	e.mu.Unlock()
 

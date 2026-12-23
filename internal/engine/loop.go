@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/logging"
@@ -346,7 +347,7 @@ func (e *Engine) CreateBranchThread(branchID, title string, ws []domain.Workspac
 	defer e.mu.Unlock()
 	b, ok := e.branches[branchID]
 	if !ok {
-		return domain.Thread{}, fmt.Errorf("Branch %s 不存在", branchID)
+		return domain.Thread{}, fmt.Errorf("Branch %s 不存在%w", branchID, apicontract.ErrNotFound)
 	}
 	if strings.TrimSpace(title) == "" {
 		title = domain.DefaultThreadTitle
@@ -398,14 +399,14 @@ func (e *Engine) DeleteThread(threadID string) error {
 	l := e.threadLock(threadID)
 	if !l.TryLock() {
 		slog.Warn("delete 拒绝：Thread串行中", "thread", threadID)
-		return fmt.Errorf("Thread %s 正在跑，稍后重试", threadID)
+		return fmt.Errorf("Thread %s 正在跑，稍后重试%w", threadID, apicontract.ErrConflict)
 	}
 	defer l.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	t, ok := e.threads[threadID]
 	if !ok {
-		return fmt.Errorf("Thread %s 不存在", threadID)
+		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
 	// 收集删除序（先子后父）：合并 Children 与反向挂载子单（见 childSubThreadsLocked）。
 	order := append(e.childSubThreadsLocked(threadID), threadID)
@@ -413,7 +414,7 @@ func (e *Engine) DeleteThread(threadID string) error {
 	for _, id := range order {
 		if e.running[id] {
 			slog.Warn("delete 拒绝：子树串行中", "thread", threadID, "running", id)
-			return fmt.Errorf("子树中有正在跑的Thread，稍后重试")
+			return fmt.Errorf("子树中有正在跑的Thread，稍后重试%w", apicontract.ErrConflict)
 		}
 	}
 	// 有 running 后台 exec 时拒删：bg 不是 turn，running 标记查不到它，须单查 descriptor。
@@ -447,18 +448,18 @@ func (e *Engine) DeleteSubThread(subID string) error {
 	l := e.threadLock(subID)
 	if !l.TryLock() {
 		slog.Warn("delete 拒绝：SubThread串行中", "thread", subID)
-		return fmt.Errorf("SubThread %s 正在跑，稍后重试", subID)
+		return fmt.Errorf("SubThread %s 正在跑，稍后重试%w", subID, apicontract.ErrConflict)
 	}
 	defer l.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s, ok := e.subThreads[subID]
 	if !ok {
-		return fmt.Errorf("SubThread %s 不存在", subID)
+		return fmt.Errorf("SubThread %s 不存在%w", subID, apicontract.ErrNotFound)
 	}
 	if e.running[subID] {
 		slog.Warn("delete 拒绝：SubThread串行中", "thread", subID)
-		return fmt.Errorf("SubThread %s 正在跑，稍后重试", subID)
+		return fmt.Errorf("SubThread %s 正在跑，稍后重试%w", subID, apicontract.ErrConflict)
 	}
 	if cancel, ok := e.cancels[subID]; ok {
 		cancel()
@@ -493,7 +494,7 @@ func (e *Engine) ArchiveThread(threadID string, archived bool) error {
 	defer e.mu.Unlock()
 	t, ok := e.threads[threadID]
 	if !ok {
-		return fmt.Errorf("Thread %s 不存在", threadID)
+		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
 	want := domain.StatusArchived
 	if !archived {
@@ -554,7 +555,7 @@ func (e *Engine) ArchiveSubThread(subID string, archived bool) error {
 	defer e.mu.Unlock()
 	s, ok := e.subThreads[subID]
 	if !ok {
-		return fmt.Errorf("SubThread %s 不存在", subID)
+		return fmt.Errorf("SubThread %s 不存在%w", subID, apicontract.ErrNotFound)
 	}
 	want := domain.StatusArchived
 	if !archived {
@@ -718,9 +719,9 @@ func (e *Engine) prepareTurnLocked(op, threadID string, isSub bool, ws []domain.
 	if archived {
 		slog.Warn(op+" 拒绝："+label+"已归档", "thread", threadID)
 		if isSub {
-			return fmt.Errorf("SubThread %s 已归档，取消归档后可发", threadID)
+			return fmt.Errorf("SubThread %s 已归档，取消归档后可发%w", threadID, apicontract.ErrConflict)
 		}
-		return fmt.Errorf("Thread %s 已归档，取消归档后可发", threadID)
+		return fmt.Errorf("Thread %s 已归档，取消归档后可发%w", threadID, apicontract.ErrConflict)
 	}
 	if len(ws) == 0 {
 		slog.Warn(op+" 拒绝："+label+"未绑定工作区", "thread", threadID)
@@ -764,7 +765,7 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 	l := e.threadLock(threadID)
 	if !l.TryLock() {
 		slog.Warn("prompt 拒绝：Thread串行中", "thread", threadID, "textLen", textLen)
-		return "", fmt.Errorf("Thread %s 正在跑，单 Thread 串行", threadID)
+		return "", fmt.Errorf("Thread %s 正在跑，单 Thread 串行%w", threadID, apicontract.ErrConflict)
 	}
 	defer l.Unlock()
 	e.mu.Lock()
@@ -773,12 +774,12 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 		if t.Status == domain.StatusArchived {
 			e.mu.Unlock()
 			slog.Warn("prompt 拒绝：已归档", "thread", threadID)
-			return "", fmt.Errorf("Thread %s 已归档，取消归档后可发", threadID)
+			return "", fmt.Errorf("Thread %s 已归档，取消归档后可发%w", threadID, apicontract.ErrConflict)
 		}
 		if e.running[threadID] {
 			e.mu.Unlock()
 			slog.Warn("prompt 拒绝：Thread串行中", "thread", threadID, "textLen", textLen)
-			return "", fmt.Errorf("Thread %s 正在跑，单 Thread 串行", threadID)
+			return "", fmt.Errorf("Thread %s 正在跑，单 Thread 串行%w", threadID, apicontract.ErrConflict)
 		}
 		if err := e.prepareTurnLocked("prompt", threadID, false, t.Workspaces, inputs, t.Status == domain.StatusArchived, false, &t.Messages, &t.Draft); err != nil {
 			e.mu.Unlock()
@@ -797,12 +798,12 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 		if s.Status == domain.StatusArchived {
 			e.mu.Unlock()
 			slog.Warn("prompt 拒绝：SubThread已归档", "thread", threadID)
-			return "", fmt.Errorf("SubThread %s 已归档，取消归档后可发", threadID)
+			return "", fmt.Errorf("SubThread %s 已归档，取消归档后可发%w", threadID, apicontract.ErrConflict)
 		}
 		if e.running[threadID] {
 			e.mu.Unlock()
 			slog.Warn("prompt 拒绝：SubThread串行中", "thread", threadID, "textLen", textLen)
-			return "", fmt.Errorf("SubThread %s 正在跑，单 Thread 串行", threadID)
+			return "", fmt.Errorf("SubThread %s 正在跑，单 Thread 串行%w", threadID, apicontract.ErrConflict)
 		}
 		if err := e.prepareTurnLocked("prompt", threadID, true, s.Workspaces, inputs, s.Status == domain.StatusArchived, false, &s.Messages, &s.Draft); err != nil {
 			e.mu.Unlock()
@@ -819,7 +820,7 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 	}
 	e.mu.Unlock()
 	slog.Warn("prompt 拒绝：Thread不存在", "thread", threadID, "known", len(e.threads)+len(e.subThreads))
-	return "", fmt.Errorf("Thread %s 不存在", threadID)
+	return "", fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 }
 
 // Interrupt 取消运行：Thread ID 则中断自身及全部SubThread；SubThread ID 则只中断自身。
@@ -829,7 +830,7 @@ func (e *Engine) Interrupt(threadID string) error {
 	defer e.mu.Unlock()
 	if _, ok := e.threads[threadID]; !ok {
 		if _, ok := e.subThreads[threadID]; !ok {
-			return fmt.Errorf("Thread %s 不存在", threadID)
+			return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 		}
 	}
 	e.cancelDFS(threadID)

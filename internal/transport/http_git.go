@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/xcrong/tree/internal/apicontract"
 )
 
 // gitStatusDTO 是 GET /api/threads/{id}/git 的回包：选中 Thread 工作区的 git 一眼状态。
@@ -490,7 +492,7 @@ func (s *Server) resolveThreadWorkdir(id string) (string, error) {
 		}
 		return "", nil
 	}
-	return "", fmt.Errorf("Thread %s 不存在", id)
+	return "", fmt.Errorf("Thread %s 不存在%w", id, apicontract.ErrNotFound)
 }
 
 // gitFetchEvery 是后台 fetch 节拍：ahead/behind 只跟本地 remote-tracking ref 比，

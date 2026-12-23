@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // TestSetDefaultsPersistsMaterializedModel 守 C2：SetDefaults 物化出的模型必须
@@ -16,7 +16,7 @@ func TestSetDefaultsPersistsMaterializedModel(t *testing.T) {
 	c := testCtl(t)
 	c.defaultProvider, c.defaultModel = "a", "m1"
 
-	out, err := c.SetDefaults(transport.DefaultsInfo{Provider: "a", Model: "m2"})
+	out, err := c.SetDefaults(apicontract.DefaultsInfo{Provider: "a", Model: "m2"})
 	if err != nil {
 		t.Fatalf("SetDefaults 失败: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestDefaultsSwitchActivationSerialized(t *testing.T) {
 	<-firstEntered
 	go func() {
 		defer close(secondDone)
-		_, _ = c.SetDefaults(transport.DefaultsInfo{Provider: "a", Model: "m2"})
+		_, _ = c.SetDefaults(apicontract.DefaultsInfo{Provider: "a", Model: "m2"})
 	}()
 	select {
 	case <-secondDone:

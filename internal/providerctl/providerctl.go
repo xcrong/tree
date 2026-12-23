@@ -1,11 +1,12 @@
 // Package providerctl 是 transport.ProviderStore 的实现：供应商 CRUD/切换/默认绑定与落盘，
-// 以及 providers ↔ transport DTO 的边界映射。cmd/tree 只做 wiring（组装只在 cmd 发生）。
+// 以及 providers ↔ apicontract DTO 的边界映射。cmd/tree 只做 wiring（组装只在 cmd 发生）。
 //
 // GET /api/providers 的数据源；POST /api/providers/current 在此 Build+热切换
 // （不断事件泵，在跑 turn 保持旧实现）并写回 [defaults] 落盘；CRUD/SetDefaults
 // 落盘 SaveConfigFile 到启动 cfgPath；更新 current 时重 Build+swap，删 current
 // 拒绝。日志/展示永不吐明文（经 Redacted/KeySource）。
-// 状态冲突（重复 ID/删空或仍被引用）一律 wrap transport.ErrConflict，HTTP 409 不靠文案子串；
+// 状态冲突（重复 ID/删空或仍被引用）一律 wrap apicontract.ErrConflict，不存在 wrap apicontract.ErrNotFound，
+// HTTP 409/404 由 statusFor 按哨兵分流，不靠文案子串；
 // BuildProvider 模型回落只服务 engine 历史/绑定解析，配置入口已严格校验。
 package providerctl
 
@@ -15,10 +16,10 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/providers"
-	"github.com/xcrong/tree/internal/transport"
 )
 
 // EngineHooks 是 Ctl 需要的引擎能力（缓存失效 + 工种默认注入 + LLM 二判续跑开关）。
@@ -77,19 +78,19 @@ func New(o Options) *Ctl {
 }
 
 // kindDefaultsDTO 把 kind 默认映射为传输 DTO（GetDefaults/SetDefaults 共用唯一映射）。
-func kindDefaultsDTO(kd map[string]providers.ProviderRef) map[string]transport.KindDefaultDTO {
+func kindDefaultsDTO(kd map[string]providers.ProviderRef) map[string]apicontract.KindDefaultDTO {
 	if len(kd) == 0 {
 		return nil
 	}
-	out := make(map[string]transport.KindDefaultDTO, len(kd))
+	out := make(map[string]apicontract.KindDefaultDTO, len(kd))
 	for k, v := range kd {
-		out[k] = transport.KindDefaultDTO{Provider: v.Provider, Model: v.Model, ThinkingEffort: v.ThinkingEffort}
+		out[k] = apicontract.KindDefaultDTO{Provider: v.Provider, Model: v.Model, ThinkingEffort: v.ThinkingEffort}
 	}
 	return out
 }
 
-func toProfileDTO(p providers.ModelProfile) transport.ModelProfileDTO {
-	return transport.ModelProfileDTO{
+func toProfileDTO(p providers.ModelProfile) apicontract.ModelProfileDTO {
+	return apicontract.ModelProfileDTO{
 		ID: p.ID, Kind: string(p.Kind), ContextTokens: p.ContextTokens, MaxOutputTokens: p.MaxOutputTokens,
 		ThinkingOptions:   append([]string(nil), p.ThinkingOptions...),
 		ParallelToolCalls: providers.CloneBoolPtr(p.ParallelToolCalls), SystemPromptUpdates: providers.CloneBoolPtr(p.SystemPromptUpdates),
@@ -97,7 +98,7 @@ func toProfileDTO(p providers.ModelProfile) transport.ModelProfileDTO {
 	}
 }
 
-func fromProfileDTO(d transport.ModelProfileDTO) providers.ModelProfile {
+func fromProfileDTO(d apicontract.ModelProfileDTO) providers.ModelProfile {
 	return providers.ModelProfile{
 		ID: strings.TrimSpace(d.ID), Kind: providers.NormalizeKind(providers.ProviderKind(d.Kind)), ContextTokens: d.ContextTokens, MaxOutputTokens: d.MaxOutputTokens,
 		ThinkingOptions:   append([]string(nil), d.ThinkingOptions...),
@@ -106,29 +107,29 @@ func fromProfileDTO(d transport.ModelProfileDTO) providers.ModelProfile {
 	}
 }
 
-func toProviderInfo(cp providers.CustomProvider, current, curModel string) transport.ProviderInfo {
+func toProviderInfo(cp providers.CustomProvider, current, curModel string) apicontract.ProviderInfo {
 	model := cp.Model
 	if cp.ID == current && curModel != "" {
 		model = curModel
 	}
-	var profiles []transport.ModelProfileDTO
+	var profiles []apicontract.ModelProfileDTO
 	for _, p := range cp.ModelProfiles {
 		profiles = append(profiles, toProfileDTO(p))
 	}
 	if profiles == nil {
-		profiles = []transport.ModelProfileDTO{}
+		profiles = []apicontract.ModelProfileDTO{}
 	}
-	return transport.ProviderInfo{
+	return apicontract.ProviderInfo{
 		ID: cp.ID, Kind: string(cp.Kind), BaseURL: cp.BaseURL,
 		KeySource: cp.KeySource(),
 		Model:     model, ModelProfiles: profiles, Current: cp.ID == current,
 	}
 }
 
-func (c *Ctl) ListProviders() []transport.ProviderInfo {
+func (c *Ctl) ListProviders() []apicontract.ProviderInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := make([]transport.ProviderInfo, 0, len(c.all))
+	out := make([]apicontract.ProviderInfo, 0, len(c.all))
 	for _, cp := range c.all {
 		out = append(out, toProviderInfo(cp, c.current, c.model))
 	}
@@ -153,7 +154,7 @@ func pickAndBuild(cp providers.CustomProvider, model, fallback string) (provider
 	cp.Model = cp.PickModel(model, fallback)
 	built, berr := cp.BuildFor(cp.Model, nil)
 	if berr != nil {
-		return cp, nil, fmt.Errorf("%w：供应商 %s 构建失败: %w", transport.ErrProviderBuild, cp.ID, berr)
+		return cp, nil, fmt.Errorf("%w：供应商 %s 构建失败: %w", apicontract.ErrProviderBuild, cp.ID, berr)
 	}
 	return cp, built, nil
 }
@@ -175,25 +176,25 @@ func (c *Ctl) activateLocked(built providers.Provider, id string) {
 // SwitchProvider 切底栏当前供应商+模型：换运行时快照（不断事件泵，在跑 turn 保持旧实现），
 // 并把选择写回 [defaults].provider/model 落盘——重启由 LoadConfigFileFull 还原，
 // 这也是全局模型唯一的持久化位置（providers 段没有 default_model）。
-func (c *Ctl) SwitchProvider(id, model string) (transport.ProviderInfo, error) {
+func (c *Ctl) SwitchProvider(id, model string) (apicontract.ProviderInfo, error) {
 	c.commitMu.Lock()
 	defer c.commitMu.Unlock()
 	c.mu.Lock()
 	idx := c.findIdx(id)
 	if idx < 0 {
 		c.mu.Unlock()
-		return transport.ProviderInfo{}, fmt.Errorf("%w %s", transport.ErrUnknownProvider, id)
+		return apicontract.ProviderInfo{}, fmt.Errorf("%w %s", apicontract.ErrUnknownProvider, id)
 	}
 	cp := c.all[idx]
 	if model = strings.TrimSpace(model); model != "" && cp.ProfileFor(model) == nil {
 		c.mu.Unlock()
-		return transport.ProviderInfo{}, fmt.Errorf("%w：模型 %s 不在供应商 %s 的模型档案中", transport.ErrModelNotInProfiles, model, id)
+		return apicontract.ProviderInfo{}, fmt.Errorf("%w：模型 %s 不在供应商 %s 的模型档案中", apicontract.ErrModelNotInProfiles, model, id)
 	}
 	// 模型未指定（或空）回落到该供应商当前模型，再回落首张档案。
 	picked, built, berr := pickAndBuild(cp, model, c.pickCurrentModel(cp.ID))
 	if berr != nil {
 		c.mu.Unlock()
-		return transport.ProviderInfo{}, berr
+		return apicontract.ProviderInfo{}, berr
 	}
 	cp = picked
 	prevProvider, prevModel := c.defaultProvider, c.defaultModel
@@ -204,7 +205,7 @@ func (c *Ctl) SwitchProvider(id, model string) (transport.ProviderInfo, error) {
 		c.all[idx] = prevAll
 		c.defaultProvider, c.defaultModel = prevProvider, prevModel
 		c.mu.Unlock()
-		return transport.ProviderInfo{}, serr
+		return apicontract.ProviderInfo{}, serr
 	}
 	// Thread 绑定（ProviderID 非空）清缓存后重建走配置钉死模型；无绑定 Thread 直接走快照。
 	// 锁序（与 engine.bindingMu 反序死锁规避）：activate 与快照写回移出 c.mu 临界区，
@@ -248,7 +249,7 @@ func (c *Ctl) BuildProvider(providerID, model string) (providers.Provider, error
 	}
 	p, berr := cp.BuildFor(picked, nil)
 	if berr != nil {
-		return nil, fmt.Errorf("%w：供应商 %s 构建失败: %w", transport.ErrProviderBuild, providerID, berr)
+		return nil, fmt.Errorf("%w：供应商 %s 构建失败: %w", apicontract.ErrProviderBuild, providerID, berr)
 	}
 	return p, nil
 }
@@ -262,7 +263,7 @@ func kindPtrVal(k *string) string {
 }
 
 // writeToCustom 把写请求 DTO 转成 CustomProvider：纯字段搬运，恒不失败。
-func writeToCustom(w transport.ProviderWrite) providers.CustomProvider {
+func writeToCustom(w apicontract.ProviderWrite) providers.CustomProvider {
 	id := strings.TrimSpace(w.ID)
 	kindStr := kindPtrVal(w.Kind)
 	base := strings.TrimSpace(w.BaseURL)
@@ -305,30 +306,30 @@ func (c *Ctl) saveLocked() error {
 	return nil
 }
 
-func (c *Ctl) CreateProvider(w transport.ProviderWrite) (transport.ProviderInfo, error) {
+func (c *Ctl) CreateProvider(w apicontract.ProviderWrite) (apicontract.ProviderInfo, error) {
 	c.commitMu.Lock()
 	defer c.commitMu.Unlock()
 	c.mu.Lock()
 	cp := writeToCustom(w)
 	if cp.ID == "" {
 		c.mu.Unlock()
-		return transport.ProviderInfo{}, fmt.Errorf("id 为空")
+		return apicontract.ProviderInfo{}, fmt.Errorf("id 为空")
 	}
 	if c.findIdx(cp.ID) >= 0 {
 		c.mu.Unlock()
-		return transport.ProviderInfo{}, fmt.Errorf("供应商 %s 已存在: %w", cp.ID, transport.ErrConflict)
+		return apicontract.ProviderInfo{}, fmt.Errorf("供应商 %s 已存在: %w", cp.ID, apicontract.ErrConflict)
 	}
 	// 模型不是可写配置：新建取档案首项兜底。
 	cp.Model = cp.PickModel()
 	if err := cp.Validate(); err != nil {
 		c.mu.Unlock()
-		return transport.ProviderInfo{}, err
+		return apicontract.ProviderInfo{}, err
 	}
 	// 先 Build 探活再落盘：key 文件缺失/env 未设/baseURL 非法直接失败，不写坏盘。
 	built, berr := cp.Build(nil)
 	if berr != nil {
 		c.mu.Unlock()
-		return transport.ProviderInfo{}, fmt.Errorf("%w：供应商 %s 构建失败: %w", transport.ErrProviderBuild, cp.ID, berr)
+		return apicontract.ProviderInfo{}, fmt.Errorf("%w：供应商 %s 构建失败: %w", apicontract.ErrProviderBuild, cp.ID, berr)
 	}
 	// 空 current（首启降级态）自动激活首个新建供应商，建完即可用；
 	// 已有 current 时新建不抢占（切换仍走 SwitchProvider）。
@@ -352,7 +353,7 @@ func (c *Ctl) CreateProvider(w transport.ProviderWrite) (transport.ProviderInfo,
 		c.current, c.model = prevCurrent, prevModel
 		c.defaultProvider, c.defaultModel = prevDefProv, prevDefModel
 		c.mu.Unlock()
-		return transport.ProviderInfo{}, err
+		return apicontract.ProviderInfo{}, err
 	}
 	out := toProviderInfo(cp, c.current, c.model)
 	c.mu.Unlock()
@@ -364,14 +365,14 @@ func (c *Ctl) CreateProvider(w transport.ProviderWrite) (transport.ProviderInfo,
 	return out, nil
 }
 
-func (c *Ctl) UpdateProvider(id string, w transport.ProviderWrite) (transport.ProviderInfo, error) {
+func (c *Ctl) UpdateProvider(id string, w apicontract.ProviderWrite) (apicontract.ProviderInfo, error) {
 	c.commitMu.Lock()
 	defer c.commitMu.Unlock()
 	c.mu.Lock()
 	idx := c.findIdx(id)
 	if idx < 0 {
 		c.mu.Unlock()
-		return transport.ProviderInfo{}, fmt.Errorf("供应商 %s 不存在", id)
+		return apicontract.ProviderInfo{}, fmt.Errorf("供应商 %s 不存在%w", id, apicontract.ErrNotFound)
 	}
 	cur := c.all[idx]
 	// Kind 指针语义：nil=保持原默认；非 nil 按值覆盖（显式空=清除默认，逐模型指定）。
@@ -400,13 +401,13 @@ func (c *Ctl) UpdateProvider(id string, w transport.ProviderWrite) (transport.Pr
 	}
 	if err := cur.Validate(); err != nil {
 		c.mu.Unlock()
-		return transport.ProviderInfo{}, err
+		return apicontract.ProviderInfo{}, err
 	}
 	// 先 Build 探活再落盘：失败则内存与磁盘都不动，避免坏配置落盘后重启选中即炸。
 	built, berr := cur.Build(nil)
 	if berr != nil {
 		c.mu.Unlock()
-		return transport.ProviderInfo{}, fmt.Errorf("%w：供应商 %s 构建失败: %w", transport.ErrProviderBuild, cur.ID, berr)
+		return apicontract.ProviderInfo{}, fmt.Errorf("%w：供应商 %s 构建失败: %w", apicontract.ErrProviderBuild, cur.ID, berr)
 	}
 	prev := c.all[idx]
 	prevModel, prevDefault, prevDefProv := c.model, c.defaultModel, c.defaultProvider
@@ -425,7 +426,7 @@ func (c *Ctl) UpdateProvider(id string, w transport.ProviderWrite) (transport.Pr
 		c.all[idx] = prev
 		c.model, c.defaultModel, c.defaultProvider = prevModel, prevDefault, prevDefProv
 		c.mu.Unlock()
-		return transport.ProviderInfo{}, err
+		return apicontract.ProviderInfo{}, err
 	}
 	// 更新 current 时 swap 已探活对象；无论是否 current 都按供应商失效其下全部模型缓存，
 	// 否则绑定 Thread 仍走 Update 前的旧对象（resolver 永不更换）。
@@ -454,27 +455,27 @@ func (c *Ctl) DeleteProvider(id string) error {
 	idx := c.findIdx(id)
 	if idx < 0 {
 		c.mu.Unlock()
-		return fmt.Errorf("供应商 %s 不存在", id)
+		return fmt.Errorf("供应商 %s 不存在%w", id, apicontract.ErrNotFound)
 	}
 	// 四条拒绝同时 wrap ErrProviderInUse 与 ErrConflict：http 层按 errors.Is 判 409，
 	// 状态码不依赖中文文案子串（同是 DELETE 拒绝不能一半 409 一半 400）。
 	if id == c.current {
 		c.mu.Unlock()
-		return fmt.Errorf("当前供应商 %s 不可删，请先切换: %w: %w", id, transport.ErrProviderInUse, transport.ErrConflict)
+		return fmt.Errorf("当前供应商 %s 不可删，请先切换: %w: %w", id, apicontract.ErrProviderInUse, apicontract.ErrConflict)
 	}
 	if len(c.all) <= 1 {
 		c.mu.Unlock()
-		return fmt.Errorf("至少保留一个供应商，删空拒绝: %w: %w", transport.ErrProviderInUse, transport.ErrConflict)
+		return fmt.Errorf("至少保留一个供应商，删空拒绝: %w: %w", apicontract.ErrProviderInUse, apicontract.ErrConflict)
 	}
 	// 删前查引用：全局默认/kind 默认仍指它则拒绝，先改默认再删。
 	if strings.TrimSpace(c.defaultProvider) == id {
 		c.mu.Unlock()
-		return fmt.Errorf("供应商 %s 被全局默认引用，先改默认再删: %w: %w", id, transport.ErrProviderInUse, transport.ErrConflict)
+		return fmt.Errorf("供应商 %s 被全局默认引用，先改默认再删: %w: %w", id, apicontract.ErrProviderInUse, apicontract.ErrConflict)
 	}
 	for kind, ref := range c.kindDefaults {
 		if strings.TrimSpace(ref.Provider) == id {
 			c.mu.Unlock()
-			return fmt.Errorf("供应商 %s 被 defaults.kinds.%s 引用，先改默认再删: %w: %w", id, kind, transport.ErrProviderInUse, transport.ErrConflict)
+			return fmt.Errorf("供应商 %s 被 defaults.kinds.%s 引用，先改默认再删: %w: %w", id, kind, apicontract.ErrProviderInUse, apicontract.ErrConflict)
 		}
 	}
 	removed := c.all[idx]
@@ -499,7 +500,7 @@ func (c *Ctl) DeleteProvider(id string) error {
 	return nil
 }
 
-func fetchModelsFor(cp providers.CustomProvider) transport.ProviderModelsResult {
+func fetchModelsFor(cp providers.CustomProvider) apicontract.ProviderModelsResult {
 	configured := make([]string, 0, len(cp.ModelProfiles))
 	for _, p := range cp.ModelProfiles {
 		configured = append(configured, p.ID)
@@ -507,13 +508,13 @@ func fetchModelsFor(cp providers.CustomProvider) transport.ProviderModelsResult 
 	infos, ferr := providers.FetchModelsFull(cp)
 	if ferr != nil {
 		slog.Warn("拉模型列表失败回配置", "id", cp.ID, "err", logging.ErrText(ferr, 200))
-		return transport.ProviderModelsResult{Models: configured, Source: "configured", Error: logging.ErrText(ferr, 200)}
+		return apicontract.ProviderModelsResult{Models: configured, Source: "configured", Error: logging.ErrText(ferr, 200)}
 	}
 	models := make([]string, 0, len(infos))
-	details := make([]transport.ModelDetailDTO, 0, len(infos))
+	details := make([]apicontract.ModelDetailDTO, 0, len(infos))
 	for _, info := range infos {
 		models = append(models, info.ID)
-		details = append(details, transport.ModelDetailDTO{
+		details = append(details, apicontract.ModelDetailDTO{
 			Model: info.ID, DisplayName: info.DisplayName, Reasoning: info.Reasoning, ReasoningLevels: info.ReasoningLevels,
 			ContextTokens: info.ContextTokens, MaxOutputTokens: info.MaxOutputTokens,
 			InputModalities: info.InputModalities, OutputModalities: info.OutputModalities,
@@ -521,15 +522,15 @@ func fetchModelsFor(cp providers.CustomProvider) transport.ProviderModelsResult 
 			Vision: providers.HasImageInput(info.InputModalities),
 		})
 	}
-	return transport.ProviderModelsResult{Models: models, Source: "upstream", Details: details}
+	return apicontract.ProviderModelsResult{Models: models, Source: "upstream", Details: details}
 }
 
-func (c *Ctl) FetchProviderModels(id string) (transport.ProviderModelsResult, error) {
+func (c *Ctl) FetchProviderModels(id string) (apicontract.ProviderModelsResult, error) {
 	c.mu.Lock()
 	cp, err := providers.Find(c.all, id)
 	c.mu.Unlock()
 	if err != nil {
-		return transport.ProviderModelsResult{}, fmt.Errorf("供应商 %s 不存在", id)
+		return apicontract.ProviderModelsResult{}, fmt.Errorf("供应商 %s 不存在%w", id, apicontract.ErrNotFound)
 	}
 	return fetchModelsFor(cp), nil
 }
@@ -538,10 +539,10 @@ func (c *Ctl) FetchProviderModels(id string) (transport.ProviderModelsResult, er
 // configured+error 且不报错，与 FetchProviderModels 的兜底同口径。
 // 编辑已存供应商且密钥框留空（=保持原样）时，回退存档 key，与写路径同语义；
 // 否则 ResolveKey 失败回 configured+error预览不可用（新建无存档可退则保持原行为）。
-func (c *Ctl) PreviewProviderModels(w transport.ProviderWrite) (transport.ProviderModelsResult, error) {
+func (c *Ctl) PreviewProviderModels(w apicontract.ProviderWrite) (apicontract.ProviderModelsResult, error) {
 	cp := writeToCustom(w)
 	if strings.TrimSpace(cp.BaseURL) == "" {
-		return transport.ProviderModelsResult{}, fmt.Errorf("baseUrl 为空")
+		return apicontract.ProviderModelsResult{}, fmt.Errorf("baseUrl 为空")
 	}
 	if strings.TrimSpace(cp.APIKey) == "" && strings.TrimSpace(cp.APIKeyEnv) == "" && strings.TrimSpace(cp.APIKeyFile) == "" && strings.TrimSpace(cp.ID) != "" {
 		c.mu.Lock()
@@ -553,15 +554,15 @@ func (c *Ctl) PreviewProviderModels(w transport.ProviderWrite) (transport.Provid
 	return fetchModelsFor(cp), nil
 }
 
-func (c *Ctl) GetDefaults() transport.DefaultsInfo {
+func (c *Ctl) GetDefaults() apicontract.DefaultsInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defProvider, defModel := c.globalSelectionLocked()
-	out := transport.DefaultsInfo{Provider: defProvider, Model: defModel, LLMJudgeContinue: c.llmJudgeContinue, Kinds: kindDefaultsDTO(c.kindDefaults)}
+	out := apicontract.DefaultsInfo{Provider: defProvider, Model: defModel, LLMJudgeContinue: c.llmJudgeContinue, Kinds: kindDefaultsDTO(c.kindDefaults)}
 	return out
 }
 
-func (c *Ctl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsInfo, error) {
+func (c *Ctl) SetDefaults(d apicontract.DefaultsInfo) (apicontract.DefaultsInfo, error) {
 	c.commitMu.Lock()
 	defer c.commitMu.Unlock()
 	c.mu.Lock()
@@ -572,17 +573,17 @@ func (c *Ctl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsInfo, err
 	}
 	if err := providers.ValidateKindDefaults(kd, c.all); err != nil {
 		c.mu.Unlock()
-		return transport.DefaultsInfo{}, err
+		return apicontract.DefaultsInfo{}, err
 	}
 	provider := strings.TrimSpace(d.Provider)
 	model := strings.TrimSpace(d.Model)
 	if err := providers.ValidateDefaultProvider(provider, c.all); err != nil {
 		c.mu.Unlock()
-		return transport.DefaultsInfo{}, err
+		return apicontract.DefaultsInfo{}, err
 	}
 	if err := providers.ValidateDefaultModel(provider, model, c.all); err != nil {
 		c.mu.Unlock()
-		return transport.DefaultsInfo{}, err
+		return apicontract.DefaultsInfo{}, err
 	}
 	// 全局选择变了就换运行时快照：底栏/设置两条路同源，重启后由 [defaults] 还原。
 	needSwap := provider != "" && (provider != c.defaultProvider || model != c.defaultModel)
@@ -594,14 +595,14 @@ func (c *Ctl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsInfo, err
 		swapIdx = c.findIdx(provider)
 		if swapIdx < 0 {
 			c.mu.Unlock()
-			return transport.DefaultsInfo{}, fmt.Errorf("供应商 %s 不存在", provider)
+			return apicontract.DefaultsInfo{}, fmt.Errorf("供应商 %s 不存在%w", provider, apicontract.ErrNotFound)
 		}
 		cp := c.all[swapIdx]
 		// 模型空=物化成档案首项，落盘即自描述；有值已校验必命中档案。
 		picked, b, berr := pickAndBuild(cp, model, "")
 		if berr != nil {
 			c.mu.Unlock()
-			return transport.DefaultsInfo{}, berr
+			return apicontract.DefaultsInfo{}, berr
 		}
 		cur, built = picked, b
 		prevAll = c.all[swapIdx]
@@ -623,7 +624,7 @@ func (c *Ctl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsInfo, err
 			c.model = prevModel
 		}
 		c.mu.Unlock()
-		return transport.DefaultsInfo{}, err
+		return apicontract.DefaultsInfo{}, err
 	}
 	needSwapBuilt, needSwapID := built, ""
 	needSwapCurID, needSwapCurModel := "", ""
@@ -652,7 +653,7 @@ func (c *Ctl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsInfo, err
 	}
 	c.mu.Lock()
 	slog.Info("默认绑定已更新", "provider", c.defaultProvider, "model", c.defaultModel, "llmJudge", c.llmJudgeContinue, "kinds", len(c.kindDefaults))
-	out := transport.DefaultsInfo{Provider: c.defaultProvider, Model: c.defaultModel, LLMJudgeContinue: c.llmJudgeContinue, Kinds: kindDefaultsDTO(c.kindDefaults)}
+	out := apicontract.DefaultsInfo{Provider: c.defaultProvider, Model: c.defaultModel, LLMJudgeContinue: c.llmJudgeContinue, Kinds: kindDefaultsDTO(c.kindDefaults)}
 	c.mu.Unlock()
 	return out, nil
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 )
 
@@ -77,7 +78,7 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 	}
 	e.mu.Unlock()
 	slog.Warn("steer 拒绝：Thread不存在", "thread", threadID, "known", len(e.threads)+len(e.subThreads))
-	return "", fmt.Errorf("Thread %s 不存在", threadID)
+	return "", fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 }
 
 // flushPendingSteerLocked 把延后的 user 块（仅 steer；done 走 WakeQueue 不经此）补成一条 user 消息（调用方须持 e.mu）。

@@ -1,7 +1,7 @@
 // Package transport 追加的 Web 后端：REST + SSE + 静态托管。
 //
-// 依赖：标准库 + internal/domain、internal/events、internal/logging、internal/mcp、
-// internal/prompt；providers 与 engine 经接口反转（ProviderStore/ThreadStore），本包不 import
+// 依赖：标准库 + internal/apicontract、internal/domain、internal/events、internal/logging、
+// internal/mcp、internal/prompt；providers 与 engine 经接口反转（ProviderStore/ThreadStore），本包不 import
 // 它们（import 铁律：internal/* 永不 import 任何 UI）。
 // Engine 接口整体换新：Thread/SubThread 新类型，Branch 只剩Branch。
 // 旧三级以前的形态（/api/branches/{id}/prompt|spawn|interrupt|archive/workspaces、
@@ -19,8 +19,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
-	"strings"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/logging"
 )
 
@@ -57,18 +57,16 @@ type ProviderStore interface {
 	SetDefaults(d DefaultsInfo) (DefaultsInfo, error)
 }
 
-// 哨兵错误供 ProviderStore/Updater 实现按 %w 包装，http 按 errors.Is 分流状态码，
-// 避免靠文案子串定码（改文案即翻状态码）。
+// 哨兵错误真源下沉 internal/apicontract；保留同名别名，transport 与 providerctl
+// 同向依赖低层包，不再让内层反向 import transport。
 var (
-	ErrUnknownProvider    = errors.New("未知供应商")
-	ErrModelNotInProfiles = errors.New("模型不在供应商的模型档案中")
-	ErrProviderBuild      = errors.New("构建供应商失败")
-	// ErrProviderInUse 是 DELETE 拒绝（当前供应商/删空/被全局默认或 defaults.kinds 引用）：
-	// 语义归 409，四条单一哨兵，免得靠中文子串一半命中一半落 400。
-	ErrProviderInUse = errors.New("供应商正在被引用")
-	ErrNoBackup      = errors.New("没有可回滚的备份（未找到 .backup 文件，可能尚未更新过）")
-	// ErrConflict 供显式标记状态冲突（409）：优先包装此哨兵，避免靠中文子串定码。
-	ErrConflict = errors.New("状态冲突")
+	ErrNotFound           = apicontract.ErrNotFound
+	ErrConflict           = apicontract.ErrConflict
+	ErrUnknownProvider    = apicontract.ErrUnknownProvider
+	ErrModelNotInProfiles = apicontract.ErrModelNotInProfiles
+	ErrProviderBuild      = apicontract.ErrProviderBuild
+	ErrProviderInUse      = apicontract.ErrProviderInUse
+	ErrNoBackup           = apicontract.ErrNoBackup
 )
 
 // SetProviders 接上 provider 列表/切换（main 组装时调一次）。
@@ -201,35 +199,15 @@ func writeErr(w http.ResponseWriter, r *http.Request, status int, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 
-// statusFor 把 Engine/供应商中文错映射成 HTTP 码：不存在/未知供应商→404，
-// 正在跑/已归档/满员/深度上限/权限禁开子/供应商重复或删空→409，
-// 其余（含校验问题）→400。构建失败由调用方显式判 500（ErrProviderBuild）。
-// 只作最后兜底：有哨兵的拒绝分支（ErrProviderInUse→409 等）由调用方先按 errors.Is 判掉，
-// 文案一改不会翻状态码；409 子串只认完整冲突语境，宽泛的「已存在」「至少」不再命中，
-// 否则「工作区 Path 须指向已存在的目录」「消息为空：至少一段…」这类校验错会被误判 409。
+// statusFor 只按哨兵分流 HTTP 码（409/404/400），不再看中文文案子串：
+// 冲突/不存在由 Engine/providers/providerctl 对应错误点包裹 ErrConflict/ErrNotFound，
+// 校验错默认 400；构建失败与 ProviderInUse/NoBackup 由调用方显式判 500/409。
 func statusFor(err error) int {
-	if errors.Is(err, ErrConflict) {
-		return http.StatusConflict
-	}
-	msg := err.Error()
 	switch {
-	// 种类校验是 400，必须先于“未知供应商”判（其子串会误命中种类错）。
-	case strings.Contains(msg, "未知供应商种类"):
-		return http.StatusBadRequest
-	case strings.Contains(msg, "不存在"),
-		strings.Contains(msg, "未知供应商"),
-		strings.Contains(msg, "找不到"):
-		return http.StatusNotFound
-	case strings.Contains(msg, "正在跑"),
-		strings.Contains(msg, "已归档"),
-		strings.Contains(msg, "已满"),
-		strings.Contains(msg, "最大深度"),
-		strings.Contains(msg, "禁止"),
-		strings.Contains(msg, "重复"),
-		strings.Contains(msg, "当前供应商"),
-		(strings.Contains(msg, "供应商") && strings.Contains(msg, "已存在")),
-		strings.Contains(msg, "至少保留一个供应商"):
+	case errors.Is(err, ErrConflict), errors.Is(err, ErrProviderInUse):
 		return http.StatusConflict
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrUnknownProvider):
+		return http.StatusNotFound
 	default:
 		return http.StatusBadRequest
 	}

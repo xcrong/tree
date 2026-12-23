@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/prompt"
 )
@@ -20,7 +21,7 @@ func (e *Engine) ListCommands(threadID string) ([]prompt.Command, error) {
 	if s, ok := e.subThreads[threadID]; ok {
 		return prompt.ListCommands(s.Workspaces), nil
 	}
-	return nil, fmt.Errorf("Thread %s 不存在", threadID)
+	return nil, fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 }
 
 // expandSlashInputs 若首个非空 text 块是 /name 则展开成命令全文（args 拼入）。

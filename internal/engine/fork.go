@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/events"
 )
@@ -54,7 +55,7 @@ func (e *Engine) ForkThread(_ context.Context, threadID string, messageIndex int
 		if _, isSub := e.subThreads[threadID]; isSub {
 			return domain.Thread{}, fmt.Errorf("不支持从 SubThread 分叉，请从主 Thread 分叉")
 		}
-		return domain.Thread{}, fmt.Errorf("Thread %s 不存在", threadID)
+		return domain.Thread{}, fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
 	src := e.threads[threadID]
 	if messageIndex < 0 || messageIndex >= len(src.Messages) {
