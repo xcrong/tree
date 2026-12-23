@@ -24,6 +24,9 @@ const (
 
 type spillTargetKey struct{}
 
+// spillMu 串行化目录体积检查与 spill 文件创建，避免并发调用同时通过配额检查后各自落盘。
+var spillMu sync.Mutex
+
 type spillTarget struct {
 	dir  string
 	name string
@@ -67,6 +70,8 @@ func OpenSpillFile(dir, callID string) (*os.File, string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, "", err
 	}
+	spillMu.Lock()
+	defer spillMu.Unlock()
 	if toolOutputDirSize(dir) >= ToolOutputThreadQuotaBytes {
 		return nil, "", fmt.Errorf("tool-outputs quota exceeded in %s", dir)
 	}

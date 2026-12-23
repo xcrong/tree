@@ -37,10 +37,11 @@ type ToolNamespace struct {
 }
 
 // PendingNamespace 是连接中的命名空间：脚本按名调用其工具时可等它 settled（最多 60s），
-// 不阻塞其它脚本逻辑；Err 只在 Ready 关闭后读取（close 建立 happens-before）。
+// 不阻塞其它脚本逻辑；按约定 Err 只在 Ready 关闭后读取，同时以 mu 保护避免误用竞争。
 type PendingNamespace struct {
 	Namespace ToolNamespace
 	done      chan struct{}
+	mu        sync.Mutex
 	err       error
 }
 
@@ -48,7 +49,12 @@ type PendingNamespace struct {
 func (p *PendingNamespace) Ready() <-chan struct{} { return p.done }
 
 // Err 返回停止 pending 的原因；nil 表示工具已注册成功。
-func (p *PendingNamespace) Err() error { return p.err }
+// 应在 Ready 关闭后读取；提前读取不产生数据竞争，但可能尚未得到最终结果。
+func (p *PendingNamespace) Err() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.err
+}
 
 // ToolDef 是最小工具定义。
 // Handler 非 nil 时该工具是外部派生工具（如 MCP 远程工具）：引擎执行时
@@ -271,7 +277,9 @@ func (r *Registry) ResolvePending(p *PendingNamespace, err error) {
 	if r.pending[p.Namespace.Name] == p {
 		delete(r.pending, p.Namespace.Name)
 	}
+	p.mu.Lock()
 	p.err = err
+	p.mu.Unlock()
 	close(p.done)
 	r.mu.Unlock()
 }

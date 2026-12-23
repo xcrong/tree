@@ -39,6 +39,7 @@ func (e *Engine) runCodemode(ctx context.Context, threadID, argsJSON string) (re
 
 func (e *Engine) runCodemodeInner(ctx context.Context, threadID, argsJSON string) tools.Result {
 	start := time.Now()
+	// codemode 直接解自身 {code} 结构，不走 tools.ParseArgsMap 的 map 形态入口。
 	var in struct {
 		Code string `json:"code"`
 	}

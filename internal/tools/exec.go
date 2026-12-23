@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/xcrong/tree/internal/domain"
@@ -46,8 +45,8 @@ func subThreadCWD(s *domain.SubThread) func() (string, error) {
 	return func() (string, error) { return s.DefaultCWD() }
 }
 
-// ParseArgsMap 把工具参数 JSON 解成 map（空串=无参数回 nil）：所有工具入口（dispatch/spawn/MCP）
-// 共用的唯一解析骨架，各自只包装错误通道。
+// ParseArgsMap 把工具参数 JSON 解成 map（空串=无参数回 nil）：dispatch/后台 exec/spawn/MCP
+// 等 map 形态入口共用此解析，各自只包装错误通道；codemode 直接解自身 code 结构，不走本函数。
 func ParseArgsMap(argsJSON string) (map[string]any, error) {
 	if argsJSON == "" {
 		return nil, nil
@@ -67,7 +66,7 @@ func dispatch(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, 
 	}
 	switch toolName {
 	case "read":
-		p, err := stringArg(args, "path", false)
+		p, err := stringArg(args, "path", true)
 		if err != nil {
 			return Result{IsErr: true}, err
 		}
@@ -205,7 +204,7 @@ func stringArg(args map[string]any, key string, required bool) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("%s needs a string, got %T", key, v)
 	}
-	if required && strings.TrimSpace(s) == "" && (key == "path" || key == "cmd") {
+	if required && strings.TrimSpace(s) == "" && (key == "path" || key == "cmd" || key == "pattern") {
 		return "", fmt.Errorf("%s is empty", key)
 	}
 	return s, nil
@@ -296,20 +295,17 @@ func intArg(args map[string]any, key string, def int) (int, error) {
 	return n, nil
 }
 
-// resolveFor 为 Thread/SubThread共用的路径锚定核：口径一致，相对路径锚 CWD + Clean。
+// resolveFor 为 Thread/SubThread共用的路径锚定核：与 read/ls/grep/find 共用 normalizeReadPath
+// 的 ~ 与 file:// 归一化语义，相对路径锚 CWD + Clean（不做候选拼写变体探测）。
 // 对齐 pi：工具跑在启动用户 OS 权限上，不做 Scope/containment/软链二次校验，不设路径禁区，
-// 读写同口径，内外皆允许，越界与否以 OS 权限为准。forWrite 历史参数已删，统一即放行。
+// 内外皆允许，越界与否以 OS 权限为准。forWrite 历史参数已删，统一即放行。
 func resolveFor(ws []domain.Workspace, cwdFn func() (string, error), p string) (string, error) {
-	cwd, err := baseCWDFor(ws, cwdFn)
+	baseDir, err := baseCWDFor(ws, cwdFn)
 	if err != nil {
 		return "", err
 	}
 	if p == "" {
 		p = "."
 	}
-	abs := p
-	if !filepath.IsAbs(p) {
-		abs = filepath.Join(cwd, p)
-	}
-	return filepath.Clean(abs), nil
+	return resolveReadPath(p, baseDir)
 }
