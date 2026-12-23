@@ -32,9 +32,10 @@ var codemodeCallable = []string{"read", "ls", "grep", "find", "write", "edit", "
 
 // codemodeBanned tools exist only as rejecting stubs, so calling one fails
 // with a clear error instead of "not a function" or, worse, a silent no-op.
-// spawn 禁入是因为在片段内开子会绕过 Branch→Thread→SubThread 三层锁死：
-// SubThread的父子关系与唤醒链都由引擎外层管控，片段内程序化 spawn 无法追踪。
-var codemodeBanned = []string{"codemode", "spawn"}
+// codemode 自身仍禁：嵌套片段会绕过片段边界/看门狗/输出收敛/store 事务；
+// spawn 解禁是因为 codDispatch 走与 runTools 同源的 runSpawnTool 特判（镜像后台 exec 的受理点），
+// 三层锁死/并发上限由 SpawnSubThread 权威保证，不再靠禁通道。
+var codemodeBanned = []string{"codemode"}
 
 // codemodeExit is the vm.Interrupt payload for exit(): an uncatchable stop
 // keeps JS try/catch from accidentally swallowing an explicit exit.

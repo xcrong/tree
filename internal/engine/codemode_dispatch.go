@@ -109,7 +109,7 @@ func (e *Engine) codCallFunc(vm *sobek.Runtime, runCtx context.Context, threadID
 }
 
 // codDispatch 是 tools.* 与 api() 共用的嵌套分发：ban 拦截 → scout 只读拦截 →
-// 写审计 → execWithRepoLock。scout 拦截必须在这里做（而非只靠 buildReq 不下发）：
+// 写审计 → spawn/后台 exec 特判 → execWithRepoLock。scout 拦截必须在这里做（而非只靠 buildReq 不下发）：
 // 片段是程序化入口，模型可绕过下发清单直接拼调用，执行点拦截才是真边界；
 // 且必须覆盖内置写工具——execWithRepoLock 现有的 scout 检查只拦带 Handler 的
 // MCP 工具，内置 write/edit/exec 走 Execute 分发时不在其列。
@@ -138,6 +138,12 @@ func (e *Engine) codDispatch(vm *sobek.Runtime, runCtx context.Context, threadID
 			handled = true
 		}
 	}
+	// spawn 与 runTools 同源 runSpawnTool（与 runBackgroundExec 一样靠这里受理）：
+	// 不拿 repo 锁、不写 Diff；三层锁死/并发上限/归档拒绝全由 SpawnSubThread 权威检查。
+	if name == "spawn" {
+		res = e.runSpawnTool(runCtx, threadID, argsJSON)
+		handled = true
+	}
 	if !handled {
 		res = e.execWithRepoLock(runCtx, threadID, name, argsJSON)
 	}
@@ -164,10 +170,6 @@ func codemodeIsBanned(name string) bool {
 }
 
 func codemodeBannedError(vm *sobek.Runtime, name string) sobek.Value {
-	if name == "spawn" {
-		// spawn 禁入的理由与 tools 声明处注释同源：片段内开子会绕过三层锁死，单独点名防模型反复重试。
-		return codemodeJSError(vm, "codemode: tools.spawn is unavailable inside codemode (would bypass Branch->Thread->SubThread layers)")
-	}
 	return codemodeJSError(vm, fmt.Sprintf("codemode: tools.%s is unavailable inside codemode", name))
 }
 

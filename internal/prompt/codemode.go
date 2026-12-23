@@ -43,10 +43,13 @@ func CodemodeSection(opts CodemodeSectionOpts) string {
 	for _, t := range opts.Callable {
 		names = append(names, "tools."+t.Name)
 	}
-	hasWrite := false
+	hasWrite, hasSpawn := false, false
 	for _, t := range opts.Callable {
 		if !t.ReadOnly {
 			hasWrite = true
+		}
+		if t.Name == "spawn" {
+			hasSpawn = true
 		}
 	}
 	if len(names) > 0 {
@@ -54,8 +57,15 @@ func CodemodeSection(opts CodemodeSectionOpts) string {
 	} else {
 		b.WriteString("Tools reachable in JS are listed by namespace below; call them via api(...) or after describeTool(...).\n")
 	}
+	unavailable := "and codemode/spawn are unavailable inside"
+	if hasSpawn {
+		unavailable = "and codemode is unavailable inside"
+	}
 	if hasWrite && !opts.ReadOnlyOnly {
-		b.WriteString("code runs as a JS async function body: top-level await and return are allowed; there is no fs/network/timers/event loop, and codemode/spawn are unavailable inside. write/edit/exec are callable: every nested write is audited (Diff) and repo-locked individually. Throw an Error to fail the snippet, call exit(value) to stop early with value as output. If the script emits no text()/console/return output, the nested tool results are joined and returned instead.\n")
+		fmt.Fprintf(&b, "code runs as a JS async function body: top-level await and return are allowed; there is no fs/network/timers/event loop, %s. write/edit/exec are callable: every nested write is audited (Diff) and repo-locked individually. Throw an Error to fail the snippet, call exit(value) to stop early with value as output. If the script emits no text()/console/return output, the nested tool results are joined and returned instead.\n", unavailable)
+		if hasSpawn {
+			b.WriteString("tools.spawn is fire-and-forget: it returns immediately with {subthreadId, title, taskId}; child results arrive after this turn finishes as done blocks, one done per turn; a parent Thread can have at most 4 running SubThreads, extra calls are rejected (try/catch each call in the script).\n")
+		}
 	} else {
 		b.WriteString("code runs as a JS async function body: top-level await and return are allowed; there is no fs/network/timers/event loop, and codemode/spawn plus any write tool are unavailable inside (read-only SubThread). Throw an Error to fail the snippet, call exit(value) to stop early with value as output. If the script emits no text()/console/return output, the nested tool results are joined and returned instead.\n")
 	}

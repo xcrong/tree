@@ -526,6 +526,13 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 			callable = append(callable, def)
 		}
 	}
+	// spawn 声明口径与 direct 工具下发一致：只给顶层 worker Thread，
+	// 片段内受理走 codDispatch 的同源特判，SubThread 侧仍由 SpawnSubThread 拒绝。
+	if canSpawn {
+		if def, ok := e.registry.Get("spawn"); ok {
+			callable = append(callable, def)
+		}
+	}
 	codemodeSection := ""
 	for _, n := range names {
 		if n == "codemode" {

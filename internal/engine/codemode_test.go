@@ -143,16 +143,34 @@ func TestCodemodeTimeoutInterrupt(t *testing.T) {
 	}
 }
 
-// TestCodemodeRejectsSpawnAndCodemode: banned nested tools reject clearly
-// (write/exec/edit 自穿透版起放行，见 TestCodemodeNestedWriteAudited)。
-func TestCodemodeRejectsSpawnAndCodemode(t *testing.T) {
-	e, th, dir := codemodeSetup(t)
-	res := e.runCodemode(context.Background(), th.ID, codemodeArgs(t, `await tools.spawn({task:"x"});`))
-	if !res.IsErr || !strings.Contains(res.Output, "tools.spawn") {
-		t.Fatalf("tools.spawn 应被拒并点名，实际 IsErr=%v Output=%q", res.IsErr, res.Output)
+// TestCodemodeSpawnAndNestedCodemode: 顶层 Thread 片段内 spawn 建出 SubThread，
+// SubThread 侧仍被 SpawnSubThread 拒开子；codemode 自身仍禁嵌套。
+func TestCodemodeSpawnAndNestedCodemode(t *testing.T) {
+	e, th, _ := codemodeSetup(t)
+	res := e.runCodemode(context.Background(), th.ID, codemodeArgs(t, `const r = await tools.spawn({title:"t", task:"做点事"}); text(r);`))
+	if res.IsErr || !strings.Contains(res.Output, "subthreadId") {
+		t.Fatalf("顶层 Thread 片段内 spawn 应成功并回 subthreadId，实际 IsErr=%v Output=%q", res.IsErr, res.Output)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "x.txt")); !os.IsNotExist(err) {
-		t.Fatalf("被拒的 spawn 不应落地文件，stat err=%v", err)
+	var spawned map[string]any
+	if err := json.Unmarshal([]byte(res.Output), &spawned); err != nil {
+		t.Fatalf("spawn 输出应是 JSON: %q (%v)", res.Output, err)
+	}
+	childID, _ := spawned["subthreadId"].(string)
+	if childID == "" {
+		t.Fatalf("spawn 输出缺 subthreadId: %q", res.Output)
+	}
+	got, _ := e.GetThread(th.ID)
+	if len(got.Children) != 1 || got.Children[0] != childID {
+		t.Fatalf("父 Thread Children 应含新子 %s，实际 %v", childID, got.Children)
+	}
+	if _, ok := e.GetSubThread(childID); !ok {
+		t.Fatalf("SubThread %s 应存在于 e", childID)
+	}
+	waitSub(t, e, childID, domain.StatusSucceeded, 10*time.Second)
+
+	childRes := e.runCodemode(context.Background(), childID, codemodeArgs(t, `await tools.spawn({task:"x"});`))
+	if !childRes.IsErr || !strings.Contains(childRes.Output, "cannot spawn children") {
+		t.Fatalf("SubThread 片段内 spawn 应被拒并说明禁开子，实际 IsErr=%v Output=%q", childRes.IsErr, childRes.Output)
 	}
 
 	res = e.runCodemode(context.Background(), th.ID, codemodeArgs(t, `await tools.codemode({code:"1"});`))
