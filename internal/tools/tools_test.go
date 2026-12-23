@@ -365,7 +365,11 @@ func TestReadPagination(t *testing.T) {
 	assertRead(thPath, `{"path":"a\u202Fb.txt"}`, "narrow")
 	assertRead(thPath, `{"path":"a\u3000b.txt"}`, "plain content")
 	assertRead(thPath, `{"path":"a\u00A0b.txt"}`, "plain content")
-	assertRead(thPath, `{"path":"cafe\u0301.txt"}`, "nfc")
+	// NFD 拼写只有归一化不敏感的 FS（macOS APFS/HFS+）才能命中 NFC 实体文件；
+	// Linux 是字节精确匹配，NFD 变体本身不存在就按缺失返回，故先探一次再断言。
+	if _, err := os.Lstat(filepath.Join(thPath.Workspaces[0].Path, "cafe\u0301.txt")); err == nil {
+		assertRead(thPath, `{"path":"cafe\u0301.txt"}`, "nfc")
+	}
 	assertRead(thPath, `{"path":`+quoteJSON("file://"+filepath.Join(thPath.Workspaces[0].Path, "a b.txt"))+`}`, "plain content")
 	if r, err := Execute(ctx, thPath, "read", `{"path":"a b.txt/sub"}`); err == nil || !r.IsErr || !strings.Contains(err.Error(), "not a directory") {
 		t.Fatalf("ENOTDIR 应立即报错: %v %q", err, r.Output)

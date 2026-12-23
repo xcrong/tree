@@ -27,6 +27,8 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      - name: 安装测试依赖（grep/find 测试需 rg/fd，ubuntu runner 默认不带）
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep fd-find
       - name: 红线校验（1000 行/gofmt/vet/单测）
         shell: bash
         run: |
