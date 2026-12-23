@@ -125,14 +125,17 @@ func applyReplacementsToOriginal(original string, replacements []textReplacement
 	return strings.Join(parts, "")
 }
 
-// getLineEndingAt 取 offset 所在行的行尾；无 LF 时按是否含 CR 判断经典 Mac 行尾。
+// getLineEndingAt 取 offset 所在行的行尾；末行无 LF 时沿用上一个 LF 的行尾风格，全文无 LF 时按是否含 CR 判断经典 Mac 行尾。
 func getLineEndingAt(content string, offset int) string {
 	if offset > len(content) {
 		offset = len(content)
 	}
 	lineFeed := strings.IndexByte(content[offset:], '\n')
+	absolute := false
 	if lineFeed == -1 {
+		// LastIndexByte 返回 content 中的绝对下标，不能再叠加 offset。
 		lineFeed = strings.LastIndexByte(content[:offset], '\n')
+		absolute = true
 	}
 	if lineFeed == -1 {
 		if strings.ContainsRune(content, '\r') {
@@ -141,6 +144,9 @@ func getLineEndingAt(content string, offset int) string {
 		return "\n"
 	}
 	idx := offset + lineFeed
+	if absolute {
+		idx = lineFeed
+	}
 	if idx > 0 && content[idx-1] == '\r' {
 		return "\r\n"
 	}
@@ -193,9 +199,13 @@ func fuzzyFindText(content, oldText string) fuzzyMatchResult {
 	return fuzzyMatchResult{found: false, index: -1, contentForReplacement: content}
 }
 
-func countOccurrences(content, oldText string) int {
+// usedFuzzyMatch=false 时按原文精确计数，避免归一化伪命中误杀精确唯一匹配。
+func countOccurrences(content, oldText string, usedFuzzyMatch bool) int {
 	if oldText == "" {
 		return 0
+	}
+	if !usedFuzzyMatch {
+		return strings.Count(content, oldText)
 	}
 	fuzzyContent := normalizeForFuzzyMatch(content)
 	fuzzyOld := normalizeForFuzzyMatch(oldText)
@@ -278,7 +288,7 @@ func applyEditsToNormalizedContent(normalizedContent string, edits []textEdit, p
 		if !m.found {
 			return appliedEditsResult{}, getNotFoundError(path, i, len(normalizedEdits))
 		}
-		if occ := countOccurrences(replacementBase, e.oldText); occ > 1 {
+		if occ := countOccurrences(replacementBase, e.oldText, m.usedFuzzyMatch); occ > 1 {
 			return appliedEditsResult{}, getDuplicateError(path, i, len(normalizedEdits), occ)
 		}
 		matched = append(matched, textReplacement{

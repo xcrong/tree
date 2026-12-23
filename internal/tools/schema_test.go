@@ -11,7 +11,7 @@ import (
 )
 
 // TestRegistryParameters 断言九工具补齐 JSON schema：
-// read{path}/ls{path,limit}/write{path,content}/exec{cmd,cwd,timeout}/edit{path,oldString,newString,replaceAll}/spawn{title,task,kind}/grep{pattern,path,glob,ignoreCase,literal,context,limit}/find{pattern,path,limit}（子单来源，spawn 不传模型）。
+// read{path}/ls{path,limit}/write{path,content}/exec{cmd,cwd,timeout}/edit{path,edits:[{oldText,newText}]}/spawn{title,task,kind}/grep{pattern,path,glob,ignoreCase,literal,context,limit}/find{pattern,path,limit}（子单来源，spawn 不传模型）。
 // 回归：exec 缺 schema 时 LLM 发 exec+{} 导致 17 败 0 胜全 cmd 为空。
 func TestRegistryParameters(t *testing.T) {
 	r := NewRegistry()
