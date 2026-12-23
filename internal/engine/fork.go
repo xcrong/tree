@@ -79,6 +79,11 @@ func (e *Engine) ForkThread(_ context.Context, threadID string, messageIndex int
 		Model:          src.Model,
 		ThinkingEffort: src.ThinkingEffort,
 	}
+	msgs, err := e.forkArtifactsLocked(threadID, t.ID, t.Messages)
+	if err != nil {
+		return domain.Thread{}, err
+	}
+	t.Messages = msgs
 	e.threads[t.ID] = t
 	// Branch 关联与 Thread 同锁落盘：事件发出时前端补拉已能取到 branchId。
 	if b, ok := e.branches[src.BranchID]; ok {
