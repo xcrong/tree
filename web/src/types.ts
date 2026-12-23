@@ -362,7 +362,7 @@ export interface SubThread extends Thread {
 //   thread.created / thread.turn_started / thread.tool_started / thread.tool_finished /
 //   thread.task_updated / thread.completed / thread.failed / thread.interrupted /
 //   thread.title_updated / thread.deleted / thread.archived / thread.compacted /
-//   thread.approval_required（保留枚举，去权限门后 loop 不再发送）/ branch.deleted。
+//   thread.inflight_changed / thread.approval_required（保留枚举，去权限门后 loop 不再发送）/ branch.deleted。
 // 载荷口径：thread.interrupted payload 为终态字符串 "cancelled"|"interrupted"（缺失/非法回退 cancelled）；
 // thread.archived payload 为 bool（true=归档，false=取消归档）；thread.tool_finished 为 {messages,total}；
 // thread.compacted payload 为压缩后模型窗口条数；thread.task_updated 见下方增量清单。

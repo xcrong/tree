@@ -50,6 +50,29 @@ export async function reqTimeout<T>(path: string, init: RequestInit | undefined,
   }
 }
 
+// 非 2xx 错误体解析：后端 {error} 中文优先，非 JSON 回退响应文本（截断 300），读取失败用 fallback
+// （状态码原文）。reqInner 与 uploadAttachment 共用，错误口径同源。
+export async function errorMessageOf(res: Response, fallback: string, label: string): Promise<string> {
+  let msg = fallback;
+  try {
+    const body: unknown = await res.clone().json();
+    if (typeof body === "object" && body !== null) {
+      const errText = (body as Record<string, unknown>)["error"];
+      if (typeof errText === "string" && errText.trim() !== "") msg = errText;
+    }
+  } catch (e) {
+    log.debug("api.error_body_parse_failed", "错误体非 JSON，回退状态码原文 " + label, e);
+    try {
+      const text = await res.text();
+      if (text.trim() !== "") msg = text.trim().slice(0, 300);
+    } catch (e2) {
+      log.debug("api.error_body_read_failed", "错误体读取失败 " + label, e2);
+      // 忽略
+    }
+  }
+  return msg;
+}
+
 async function reqInner<T>(path: string, init: RequestInit | undefined, signal: AbortSignal | undefined): Promise<RequestResult<T>> {
   let res: Response;
   // 调用方自带的头（如 Idempotency-Key）与默认 Content-Type 合并：
@@ -71,25 +94,9 @@ async function reqInner<T>(path: string, init: RequestInit | undefined, signal: 
     throw new Error(`后端不可达：${toErrorMessage(e)}`);
   }
   if (!res.ok) {
-    let msg = `${init?.method ?? "GET"} ${path} -> ${res.status}`;
-    try {
-      const body: unknown = await res.clone().json();
-      if (typeof body === "object" && body !== null) {
-        const errText = (body as Record<string, unknown>)["error"];
-        if (typeof errText === "string" && errText.trim() !== "") msg = errText;
-      }
-    } catch (e) {
-      log.debug("api.error_body_parse_failed", "错误体非 JSON，回退状态码原文 path=" + path, e);
-      // 非 JSON 错误体：回退状态码原文
-      try {
-        const text = await res.text();
-        if (text.trim() !== "") msg = text.trim().slice(0, 300);
-      } catch (e) {
-        log.debug("api.error_body_read_failed", "错误体读取失败 path=" + path, e);
-        // 忽略
-      }
-    }
-    log.warn("api.http_error", `${init?.method ?? "GET"} ${path} -> ${res.status}: ${msg}`);
+    const label = `${init?.method ?? "GET"} ${path} -> ${res.status}`;
+    const msg = await errorMessageOf(res, label, `path=${path}`);
+    log.warn("api.http_error", `${label}: ${msg}`);
     throw new ApiError(msg, res.status);
   }
   if (res.status === 204) return { data: undefined as T, headers: res.headers };

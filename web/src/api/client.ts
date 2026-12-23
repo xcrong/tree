@@ -76,7 +76,7 @@ import type {
 import { log } from "../log";
 import { asRecord, asString, pickEnum } from "../utils/asRecord";
 import { usageFromRaw } from "../utils/usage";
-import { ApiError, BASE, req, reqTimeout, reqWithHeaders, toErrorMessage } from "./http";
+import { ApiError, BASE, errorMessageOf, req, reqTimeout, reqWithHeaders, toErrorMessage } from "./http";
 
 // 后端 DTO 是小写键（role/blocks/kind/text/toolId/...），前端类型是大写键
 // （Role/Blocks/Kind/Text/...）：fetch 边界统一归一化，展示层只认大写。
@@ -96,10 +96,6 @@ export const BLOCK_KINDS = [
   "compact",
   "compact_progress",
 ] as const satisfies readonly BlockKind[];
-
-export function isBlockKind(v: unknown): v is BlockKind {
-  return typeof v === "string" && (BLOCK_KINDS as readonly string[]).includes(v);
-}
 
 export function toBlock(raw: unknown): Block {
   const r = asRecord(raw);
@@ -398,10 +394,6 @@ export async function listBranchThreadsSnapshot(branchId: string): Promise<Snaps
   return { data: r.data.map(toThread), cursor: cursorOf(r.headers) };
 }
 
-export async function listBranchThreads(branchId: string): Promise<Thread[]> {
-  return (await listBranchThreadsSnapshot(branchId)).data;
-}
-
 // 底栏 git 一眼状态：GET /api/threads/{id}/git（workdir 服务端从 Thread 取，不信任前端 path）。
 // 非 git 仓回 {isGit:false}（200，前端隐藏该段）；thread 不存在抛 404 原文。
 function toGitStatus(raw: unknown): GitStatusInfo {
@@ -585,24 +577,9 @@ export async function uploadAttachment(threadId: string, file: File | Blob): Pro
     throw new Error(`后端不可达：${toErrorMessage(e)}`);
   }
   if (!res.ok) {
-    let msg = `POST /api/threads/${threadId}/attachments -> ${res.status}`;
-    try {
-      const body: unknown = await res.clone().json();
-      if (typeof body === "object" && body !== null) {
-        const errText = (body as Record<string, unknown>)["error"];
-        if (typeof errText === "string" && errText.trim() !== "") msg = errText;
-      }
-    } catch (e) {
-      log.debug("api.error_body_parse_failed", "附件上传错误体非 JSON，回退状态码原文 thread=" + threadId, e);
-      try {
-        const text = await res.text();
-        if (text.trim() !== "") msg = text.trim().slice(0, 300);
-      } catch (e2) {
-        log.debug("api.error_body_read_failed", "附件上传错误体读取失败 thread=" + threadId, e2);
-        // 忽略
-      }
-    }
-    log.warn("api.http_error", `POST /api/threads/${threadId}/attachments -> ${res.status}: ${msg}`);
+    const label = `POST /api/threads/${threadId}/attachments -> ${res.status}`;
+    const msg = await errorMessageOf(res, label, `thread=${threadId}`);
+    log.warn("api.http_error", `${label}: ${msg}`);
     throw new ApiError(msg, res.status);
   }
   return (await res.json()) as UploadAttachmentResult;

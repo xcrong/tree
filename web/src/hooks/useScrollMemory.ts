@@ -196,6 +196,7 @@ export function useScrollMemory(
     let mo: MutationObserver | null = null;
     let ro: ResizeObserver | null = null;
     let timer = 0;
+    let expireStopTimer = 0;
 
     const stop = (user: boolean) => {
       if (stopped) return;
@@ -214,6 +215,7 @@ export function useScrollMemory(
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("resize", onResize);
       window.clearTimeout(timer);
+      window.clearTimeout(expireStopTimer);
     };
     const armTimer = () => {
       window.clearTimeout(timer);
@@ -240,7 +242,7 @@ export function useScrollMemory(
       if (center && !centered) {
         const max = Math.max(0, el.scrollHeight - el.clientHeight);
         el.scrollTop = restoreScrollTop(memo, max);
-        window.setTimeout(() => stop(false), 120);
+        expireStopTimer = window.setTimeout(() => stop(false), 120);
         return;
       }
       stop(false);

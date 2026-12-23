@@ -27,6 +27,15 @@ export function usePanelFocus({
   // 只看提交后的 activeElement 会漏掉「刚还在面板 xterm 里」这一路。
   const panelPointerRef = useRef<{ inPanel: boolean; at: number }>({ inPanel: false, at: 0 });
   const prevSelectedRef = useRef(selectedThreadId);
+  // 下一帧回焦的 raf 句柄：卸载时取消，避免对已卸载组件置位/聚焦。
+  const rafRef = useRef(0);
+  const scheduleFrame = useCallback((fn: () => void) => {
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = 0;
+      fn();
+    });
+  }, []);
   // 面板焦点镜像：focusin 持续记「焦点是否在面板内」，指针按下 capture 另记按下那刻的归属（见 panelPointerRef）。
   useEffect(() => {
     const onFocusIn = (e: FocusEvent) => {
@@ -44,6 +53,7 @@ export function usePanelFocus({
     return () => {
       document.removeEventListener("focusin", onFocusIn);
       document.removeEventListener("pointerdown", onPointerDown, true);
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
     };
   }, []);
   // 切 Thread 时人还在面板 xterm 里：新 Thread 视图提交后把焦点送进编辑器（借 pendingFocus 入口，
@@ -62,14 +72,12 @@ export function usePanelFocus({
     if (window.matchMedia("(max-width: 768px)").matches) return;
     if (resolveThreadTabs(tabsByThread, selectedThreadId).active === "thread") {
       // 下一帧再置位：等新 Thread 视图先提交挂载，TailInput 消费时编辑器必在场，聚焦不落空。
-      requestAnimationFrame(() => setPendingFocusThreadId(selectedThreadId));
+      scheduleFrame(() => setPendingFocusThreadId(selectedThreadId));
     } else if (focusLost) {
       // 非 Thread Tab 无编辑器可去：焦点已落 body 时回面板开关钮，焦点在别处（侧栏按钮）则不抢。
-      requestAnimationFrame(() => {
-        focusPanelToggle();
-      });
+      scheduleFrame(focusPanelToggle);
     }
-  }, [selectedThreadId, tabsByThread, setPendingFocusThreadId]);
+  }, [selectedThreadId, tabsByThread, setPendingFocusThreadId, scheduleFrame]);
 
   // 关面板焦点归位（× / 最后窗格 exit / 开关钮关闭共用）：焦点在面板内、开关钮上或已落 body 时才接管，
   // 免得程序化关闭抢走别处正在用的焦点；Thread Tab 在场时借 pendingFocus 由 TailInput 聚焦末尾自清，
@@ -83,10 +91,8 @@ export function usePanelFocus({
       setPendingFocusThreadId(selectedThreadId);
       return;
     }
-    requestAnimationFrame(() => {
-      focusPanelToggle();
-    });
-  }, [selectedThreadId, setPendingFocusThreadId]);
+    scheduleFrame(focusPanelToggle);
+  }, [selectedThreadId, setPendingFocusThreadId, scheduleFrame]);
 
   return { restoreFocusAfterPanelClose };
 }

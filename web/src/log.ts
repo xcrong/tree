@@ -8,6 +8,9 @@ export type LogLevel = "debug" | "info" | "warn" | "error";
 const ORDER: Record<LogLevel, number> = { debug: 0, info: 1, warn: 2, error: 3 };
 const LEVEL_KEY = "tree.logLevel";
 const DEDUPE_MS = 30_000;
+// 去重键含 message（thread id/路径/错误摘要），长运行或不稳定 SSE 下会不断产生新键：
+// 超过上限时按插入序淘汰最老的一半，避免 seen 单调增长。
+const DEDUPE_MAX_KEYS = 500;
 const seen = new Map<string, number>();
 let storageUnavailableLogged = false;
 let forwardFailedLogged = false;
@@ -36,6 +39,18 @@ function report(level: LogLevel, event: string, message: string, err?: unknown):
   const now = Date.now();
   const last = seen.get(key);
   if (last != null && now - last < DEDUPE_MS) return;
+  if (seen.size >= DEDUPE_MAX_KEYS) {
+    for (const [k, at] of seen) {
+      if (now - at >= DEDUPE_MS) seen.delete(k);
+    }
+    if (seen.size >= DEDUPE_MAX_KEYS) {
+      let drop = Math.floor(seen.size / 2);
+      for (const k of seen.keys()) {
+        if (drop-- <= 0) break;
+        seen.delete(k);
+      }
+    }
+  }
   seen.set(key, now);
   try {
     void fetch("/api/client-log", {
