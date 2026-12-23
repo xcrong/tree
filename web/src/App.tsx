@@ -623,9 +623,11 @@ export default function App() {
       // 选中落到被删 Branch 时切到展示序首个存活项，无存活即清空。
       // 并发新增到该 Branch 的 Thread 不在 drop 里，故按当前快照的 branchId 判定；
       // 已被 SSE 摘掉的选中项（快照里找不到）也一并回落，不留悬空 id。
+      // 焦点只从侧栏可见（已展开）Branch 的展示序里回落，防落到未展开 Branch 的不可见 Thread。
       const nextBranches = branchesRef.current.filter((b) => b.id !== branchId);
       const nextThreads = threadsRef.current.filter((t) => t.branchId !== branchId);
-      const focus = displayOrder(nextBranches, nextThreads)[0]?.id ?? "";
+      const visibleBranches = nextBranches.filter((b) => openBranchIds.includes(b.id));
+      const focus = displayOrder(visibleBranches, nextThreads)[0]?.id ?? "";
       setSelectedThreadId((prev) => {
         if (prev === "") return prev;
         const cur = threadsRef.current.find((t) => t.id === prev);
@@ -633,7 +635,7 @@ export default function App() {
       });
       setBackendText("connected（/api）");
     },
-    [removeThreadTabs],
+    [openBranchIds, removeThreadTabs],
   );
 
   const handleArchive = useCallback(

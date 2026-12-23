@@ -122,7 +122,8 @@ export function useLiveFeed({
     if (!online || sinceCursor === undefined) return;
     // Branch 元数据（threadIds + activeThreadCount）真值刷新：
     // 归档/取消归档、跨端新建删除都以服务端列表为准，不靠本地增量推计数（级联/重放易漂）。
-    // 在途时只置位、收尾补跑一轮；knownCreated 兜住 thread.created 撞上 AttachThread 前快照的竞态。
+    // 在途时只置位、收尾补跑一轮；knownCreated 兜住 thread.created 与 Branch 快照的到达时序
+    // （后端已改为先挂 Branch 再发事件，此处保留防御，见 applyKnownCreated）。
     const knownCreated = new Map<string, string>(); // tid -> branchId（已确认活跃的顶层新 Thread）
     let refreshingBranches = false;
     let branchRefreshQueued = false;
@@ -537,8 +538,8 @@ export function useLiveFeed({
           getThread(tid)
             .then((th) => {
               landFull(th, { upsert: true });
-              // 新建 Thread 在 AttachThread 前就发事件；先按真值乐观挂到 Branch，
-              // 再以服务端列表收敛（applyKnownCreated 兜住 AttachThread 前的旧快照）。
+              // thread.created 已携 branchId（后端先挂 Branch 再发事件）；先按真值乐观挂到 Branch，
+              // 再以服务端列表收敛（applyKnownCreated 兜住旧序快照与跨端时序）。
               if (!th.parentThreadId && th.branchId) {
                 knownCreated.set(tid, th.branchId);
                 setBranches?.((prev) => prev.map((b) =>
