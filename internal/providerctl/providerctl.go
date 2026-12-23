@@ -42,6 +42,11 @@ type Options struct {
 
 // Ctl 管 provider 列表与当前值（transport.ProviderStore 实现）。
 type Ctl struct {
+	// commitMu 串行化「落盘 + 锁外 activate + current/model 写回」整段提交：
+	// c.mu 只护内存字段，激活必须在锁外调引擎（避与 engine.bindingMu 反序死锁），
+	// 故用这把外层锁保证并发写操作的落盘顺序、快照顺序与内存写回顺序一致。
+	// 锁序恒为 commitMu → c.mu / 引擎回调；引擎回调（resolver）只拿 c.mu，不拿 commitMu。
+	commitMu         sync.Mutex
 	mu               sync.Mutex
 	all              []providers.CustomProvider
 	current          string
@@ -169,6 +174,8 @@ func (c *Ctl) activateLocked(built providers.Provider, id string) {
 // 并把选择写回 [defaults].provider/model 落盘——重启由 LoadConfigFileFull 还原，
 // 这也是全局模型唯一的持久化位置（providers 段没有 default_model）。
 func (c *Ctl) SwitchProvider(id, model string) (transport.ProviderInfo, error) {
+	c.commitMu.Lock()
+	defer c.commitMu.Unlock()
 	c.mu.Lock()
 	idx := c.findIdx(id)
 	if idx < 0 {
@@ -198,7 +205,8 @@ func (c *Ctl) SwitchProvider(id, model string) (transport.ProviderInfo, error) {
 		return transport.ProviderInfo{}, serr
 	}
 	// Thread 绑定（ProviderID 非空）清缓存后重建走配置钉死模型；无绑定 Thread 直接走快照。
-	// 锁序（与 engine.bindingMu 反序死锁规避）：activate 与快照写回移出 c.mu 临界区。
+	// 锁序（与 engine.bindingMu 反序死锁规避）：activate 与快照写回移出 c.mu 临界区，
+	// 整段由 commitMu 串行化，并发切换不会交错写回旧值。
 	// 回读的 out 才是返回值（current/model 此时才更新），故临界区内不再预先物化一份。
 	actBuilt, actID := built, cp.ID
 	c.mu.Unlock()
@@ -292,6 +300,8 @@ func (c *Ctl) saveLocked() error {
 }
 
 func (c *Ctl) CreateProvider(w transport.ProviderWrite) (transport.ProviderInfo, error) {
+	c.commitMu.Lock()
+	defer c.commitMu.Unlock()
 	c.mu.Lock()
 	cp := writeToCustom(w)
 	if cp.ID == "" {
@@ -349,6 +359,8 @@ func (c *Ctl) CreateProvider(w transport.ProviderWrite) (transport.ProviderInfo,
 }
 
 func (c *Ctl) UpdateProvider(id string, w transport.ProviderWrite) (transport.ProviderInfo, error) {
+	c.commitMu.Lock()
+	defer c.commitMu.Unlock()
 	c.mu.Lock()
 	idx := c.findIdx(id)
 	if idx < 0 {
@@ -430,6 +442,8 @@ func (c *Ctl) UpdateProvider(id string, w transport.ProviderWrite) (transport.Pr
 }
 
 func (c *Ctl) DeleteProvider(id string) error {
+	c.commitMu.Lock()
+	defer c.commitMu.Unlock()
 	c.mu.Lock()
 	idx := c.findIdx(id)
 	if idx < 0 {
@@ -542,6 +556,8 @@ func (c *Ctl) GetDefaults() transport.DefaultsInfo {
 }
 
 func (c *Ctl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsInfo, error) {
+	c.commitMu.Lock()
+	defer c.commitMu.Unlock()
 	c.mu.Lock()
 	// SetDefaults 多处提前返回与尾部失效均手动管锁无 defer。
 	kd := map[string]providers.ProviderRef{}
@@ -583,7 +599,7 @@ func (c *Ctl) SetDefaults(d transport.DefaultsInfo) (transport.DefaultsInfo, err
 		}
 		cur, built = picked, b
 		prevAll = c.all[swapIdx]
-		model = cp.Model
+		model = cur.Model
 	}
 	prevProvider, prevDefaultModel, prevKD := c.defaultProvider, c.defaultModel, c.kindDefaults
 	prevJudge := c.llmJudgeContinue
