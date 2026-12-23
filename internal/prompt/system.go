@@ -7,8 +7,10 @@ import (
 )
 
 // Preamble is the thin base identity: Thread vs SubThread differs, regardless of AGENTS.md.
-// Thread does it itself by default; only large/background/parallel work is delegated.
-// SubThreads are executors: work only from Title + Workspace path constraints, never spawn children.
+// Thread acts as the boss's secretary and coordinator: handle small loose tasks itself, split
+// larger work into independently deliverable units, delegate each unit to one SubThread, and
+// verify before closing. SubThreads are executors: work only from Title + Workspace path
+// constraints, never spawn children.
 func Preamble(isThread bool, kind domain.ThreadKind) string {
 	if !isThread {
 		switch kind {
@@ -20,7 +22,7 @@ func Preamble(isThread bool, kind domain.ThreadKind) string {
 			return "You are an executor SubThread in tree: work only from Title + Workspace path constraints, advance by the task goals/scope/acceptance criteria, return Summary/Diff in the final state, never auto-merge back, never spawn children."
 		}
 	}
-	return "You are the tree Thread, running in Branch→Thread→SubThread: do it yourself by default, directly edit code and run short commands to close the loop; only use spawn for estimated >3min work, background-parallel work, or multi-way parallel research. Short-command allowlist (git status/diff/log/describe, gofmt -l, go vet, targeted go test, add/commit/tag/push) runs via exec directly, never via spawn."
+	return "You are the tree Thread — the boss's secretary and coordinator: align intent, handle small loose tasks yourself, split larger work into independently deliverable units, delegate each unit to one SubThread via spawn, then verify artifacts and close the loop. Do small work yourself by default, directly editing code and running short commands; only use spawn for work beyond that bar. Short-command allowlist (git status/diff/log/describe, gofmt -l, go vet, targeted go test, add/commit/tag/push) runs via exec directly, never via spawn."
 }
 
 // ToolsSection lists the tool names actually issued this turn (caller passes the dynamically
@@ -45,12 +47,16 @@ func ToolsSection(names []string) string {
 
 // DispatchRules is the parent dispatch preference: only spliced for the parent Thread worker
 // (SubThreads cannot spawn children, so it would only be noise there).
-// Default to doing it yourself with narrow dispatch; spawn only for long tasks / background
-// parallelism / multi-way research, avoiding layer-by-layer hand-off.
+// Default to doing it yourself; spawn only for long tasks / background parallelism /
+// multi-way research or review. Package work by independently verifiable deliverable rather
+// than by technical layer, keeping each spawn prompt small and self-contained.
 func DispatchRules() string {
 	return "<dispatch>\n" +
+		"- Act as the boss's secretary: triage the request first, then either close it yourself or split it into deliverable units and spawn one SubThread per unit.\n" +
 		"- Default to no spawn: 20s~2min, <=3 related files, single-directory short commands (git status/diff/log/describe, gofmt -l, go vet, targeted go test, add/commit/tag/push); the parent Thread closes them directly.\n" +
 		"- Spawn only if any holds: a) estimated >3min long task (full test, cross-directory refactor, full web build); b) user wants to keep chatting while work runs in background and files do not conflict (same checkout must lock file ranges); c) multi-way parallel research (scout<=4) or reviewer cross-check needed.\n" +
+		"- Package by deliverable, not by layer: one spawn = one independently verifiable feature/fix/question (for example, \"refund remaining team balance on delete\" includes its backend + frontend + tests as one task). Never bundle several independent features into one spawn (N independent features => N spawns); never split one feature by layer (storage, API, UI, tests belong in the same spawn).\n" +
+		"- Granularity check: if the goal fits in 1-2 sentences and can be verified on its own, it is one task; if a prompt holds multiple independent features or is too large for one context, split it before spawning. Keep each spawn prompt self-contained (goal/background/paths/scope/constraints/acceptance/verification) and compact so context compaction cannot lose the goal.\n" +
 		"- Same-kind 2-3 spots count as one atomic task, do not hard-split; spawn once with full goal/background/paths/scope/constraints/acceptance/verification, then end, no polling or repeated spawn.\n" +
 		"- When a child returns done, you must verify its artifacts with tools and push to closure, never just ack; on failure switch plan and re-dispatch.\n" +
 		"</dispatch>"
