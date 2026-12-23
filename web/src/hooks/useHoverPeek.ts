@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import { useEscapeKey } from "./useEscapeKey";
 
 // 底栏就地预展面板（ContextTree / InflightBadge）共用的开合状态机：
 // hover 300ms 预展 + 移出 200ms 延时收 + click 钉住 + 聚焦即展 +
@@ -7,6 +6,46 @@ import { useEscapeKey } from "./useEscapeKey";
 // 计时器清理只碰 ref、收起只用稳定 setter，回调恒稳，避免消费组件每帧换引用。
 const ENTER_DELAY_MS = 300;
 const LEAVE_DELAY_MS = 200;
+
+type PeekEscEvent = Pick<KeyboardEvent, "key" | "isComposing" | "keyCode" | "stopImmediatePropagation">;
+type PeekEscTarget<E> = {
+  addEventListener(type: "keydown", fn: (e: E) => void): void;
+  removeEventListener(type: "keydown", fn: (e: E) => void): void;
+};
+
+// 多枚浮层共享一份「最近打开」栈：Esc 只由栈顶实例处理，并用 stopImmediatePropagation
+// 掐断同 target 兄弟监听（stopPropagation 拦不住同 document 上的兄弟监听）。
+// IME 组字豁免沿用 useEscapeKey 口径：isComposing / keyCode 229 时 Esc 归输入法取消候选。
+function createPeekEscStack<E extends PeekEscEvent>(target: PeekEscTarget<E>) {
+  const stack: (() => void)[] = [];
+  return function attach(close: () => void): () => void {
+    stack.push(close);
+    const onKey = (e: E) => {
+      if (e.key !== "Escape") return;
+      if (e.isComposing || e.keyCode === 229) return;
+      if (stack[stack.length - 1] !== close) return;
+      e.stopImmediatePropagation();
+      close();
+    };
+    target.addEventListener("keydown", onKey);
+    return () => {
+      target.removeEventListener("keydown", onKey);
+      const idx = stack.indexOf(close);
+      if (idx >= 0) stack.splice(idx, 1);
+    };
+  };
+}
+
+let attachPeekEsc: ReturnType<typeof createPeekEscStack<KeyboardEvent>> | undefined;
+let peekEscDoc: Document | undefined;
+function getPeekEscAttach() {
+  // document 换实例（测试隔离 / 文档替换）时重建独立栈，避免沿用旧 target 的监听。
+  if (!attachPeekEsc || peekEscDoc !== document) {
+    peekEscDoc = document;
+    attachPeekEsc = createPeekEscStack<KeyboardEvent>(document);
+  }
+  return attachPeekEsc;
+}
 
 export function useHoverPeek(): {
   wrapRef: RefObject<HTMLSpanElement | null>;
@@ -39,8 +78,11 @@ export function useHoverPeek(): {
     setPreview(false);
   }, [clearEnter, clearLeave]);
 
-  // 面板打开时 Esc 收起（IME 组字豁免走 useEscapeKey）；树/徽标+面板是同一 ref 容器，点面板内不算“外面”。
-  useEscapeKey(open, close);
+  // 面板打开时入栈并挂 Esc 监听，关闭/卸载即出栈；树/徽标+面板是同一 ref 容器，点面板内不算“外面”。
+  useEffect(() => {
+    if (!open) return;
+    return getPeekEscAttach()(close);
+  }, [open, close]);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
