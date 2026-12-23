@@ -90,12 +90,15 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 	e.mu.Lock()
 	var snapT *domain.Thread
 	var snapS *domain.SubThread
+	turnBaseMsgs := 0
 	if tt, ok := e.threads[threadID]; ok {
 		cp := *tt
 		snapT = &cp
+		turnBaseMsgs = len(tt.Messages)
 	} else if ss, ok := e.subThreads[threadID]; ok {
 		cp := *ss
 		snapS = &cp
+		turnBaseMsgs = len(ss.Messages)
 	}
 	e.mu.Unlock()
 	seededLastInput := 0
@@ -132,15 +135,13 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		}
 		// 裸 Engine（单测直调开子）无 provider：记失败不 panic，旧存在性断言不受影响。
 		slog.Error("runLoop 无 provider", "thread", threadID, "task", taskID)
-		baseRev, rev := e.setStatus(threadID, domain.StatusFailed)
-		e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: msg, Rev: rev, BaseRev: baseRev})
-		e.wakeParent(threadID, false, "未配置可用供应商")
+		e.finishFailWithSteer(threadID, taskID, turnBaseMsgs, msg, "未配置可用供应商")
 		return
 	}
 	for iter, lastInput, overflowCompacts, contStrikes := 0, seededLastInput, 0, 0; ; iter++ {
 		if ctx.Err() != nil {
 			slog.Warn("runLoop 迭代前已取消", "thread", threadID, "task", taskID, "iter", iter+1, "elapsed", time.Since(loopStart))
-			e.finishCancel(threadID)
+			e.finishCancelWithSteer(threadID, taskID, turnBaseMsgs)
 			return
 		}
 		// 发请求前统一收口：历史尾部若还停在缺配对 toolresult 的 toolcall（用户中断、归档解封等），
@@ -150,10 +151,8 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		e.flushPendingSteer(threadID)
 		req, reqErr := e.buildReqErr(threadID)
 		if reqErr != nil {
-			baseRev, rev := e.setStatus(threadID, domain.StatusFailed)
 			slog.Error("runLoop 请求构造失败", "thread", threadID, "task", taskID, "iter", iter+1, "err", logging.ErrText(reqErr, 500))
-			e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: reqErr.Error(), Rev: rev, BaseRev: baseRev})
-			e.wakeParent(threadID, false, reqErr.Error())
+			e.finishFailWithSteer(threadID, taskID, turnBaseMsgs, reqErr.Error(), reqErr.Error())
 			return
 		}
 		if req == nil {
@@ -163,10 +162,8 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		// turn 内自触发：只认上一轮 usage 真值（首轮由持久化 LastInputTokens 播种，无真值靠溢出 force 兜底）。
 		// 默认走本地归档（不调 LLM），压缩全程同步阻塞本迭代；压完重建请求后才继续本轮任务迭代（续跑）。
 		if compactedReq, ok, cerr := e.ensureCompacted(ctx, threadID, taskID, prov, req.Model, req, lastInput, false); cerr != nil {
-			baseRev, rev := e.setStatus(threadID, domain.StatusFailed)
 			slog.Error("runLoop 压缩产物缺失", "thread", threadID, "task", taskID, "err", logging.ErrText(cerr, 500))
-			e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: cerr.Error(), Rev: rev, BaseRev: baseRev})
-			e.wakeParent(threadID, false, cerr.Error())
+			e.finishFailWithSteer(threadID, taskID, turnBaseMsgs, cerr.Error(), cerr.Error())
 			return
 		} else if ok {
 			req = compactedReq
@@ -175,7 +172,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			// 不再用已取消的 ctx 发 provider/tool（真正的暂停→续跑/停）。
 			if ctx.Err() != nil {
 				slog.Warn("runLoop 压缩后已取消", "thread", threadID, "task", taskID, "iter", iter+1)
-				e.finishCancel(threadID)
+				e.finishCancelWithSteer(threadID, taskID, turnBaseMsgs)
 				return
 			}
 		}
@@ -207,7 +204,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			}
 			if ctx.Err() != nil {
 				slog.Warn("runLoop provider 取消", "thread", threadID, "task", taskID, "iter", iter+1, "attempt", attempt+1, "elapsed", time.Since(loopStart), "err", logging.ErrText(ctx.Err(), 200))
-				e.finishCancel(threadID)
+				e.finishCancelWithSteer(threadID, taskID, turnBaseMsgs)
 				return
 			}
 			slog.Warn("runLoop provider 失败", "thread", threadID, "task", taskID, "iter", iter+1, "attempt", attempt+1, "provElapsed", time.Since(provStart), "elapsed", time.Since(loopStart), "err", logging.ErrText(err, 500))
@@ -219,7 +216,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			select {
 			case <-ctx.Done():
 				slog.Warn("runLoop 退避中取消", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart))
-				e.finishCancel(threadID)
+				e.finishCancelWithSteer(threadID, taskID, turnBaseMsgs)
 				return
 			case <-time.After(time.Duration(attempt+1) * 200 * time.Millisecond):
 			}
@@ -233,10 +230,8 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				// 溢出路径与阈值路径共用 ensureCompacted(force)：keep 预算由 compactKeepBudget(threshold) 统一派生。
 				compactedReq, ok, cerr := e.ensureCompacted(ctx, threadID, taskID, prov, req.Model, req, lastInput, true)
 				if cerr != nil {
-					baseRev, rev := e.setStatus(threadID, domain.StatusFailed)
 					slog.Error("runLoop 强制压缩产物缺失", "thread", threadID, "task", taskID, "err", logging.ErrText(cerr, 500))
-					e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: cerr.Error(), Rev: rev, BaseRev: baseRev})
-					e.wakeParent(threadID, false, cerr.Error())
+					e.finishFailWithSteer(threadID, taskID, turnBaseMsgs, cerr.Error(), cerr.Error())
 					return
 				}
 				if ok {
@@ -246,11 +241,10 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				}
 				slog.Warn("runLoop 强制压缩无进展", "thread", threadID, "task", taskID)
 			}
-			baseRev, rev := e.setStatus(threadID, domain.StatusFailed)
 			slog.Error("runLoop Thread失败", "thread", threadID, "task", taskID, "elapsed", time.Since(loopStart), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens, "err", logging.ErrText(err, 500))
-			e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: err.Error(), Rev: rev, BaseRev: baseRev})
-			// 失败终态消息留给下个 turn：此处不做新消息检查，直接唤醒父。
-			e.wakeParent(threadID, false, err.Error())
+			// 失败出口同样检查落盘后的 steer：有未消费 steer 则按 continue-new 起新 turn，
+			// 否则落 Failed 并唤醒父（不再等下一个 turn）。
+			e.finishFailWithSteer(threadID, taskID, turnBaseMsgs, err.Error(), err.Error())
 			return
 		}
 		// usage 真值记一轮：下一迭代的压缩阈值以此为准（触发只认上一轮 usage 真值，无真值不压）。
@@ -302,7 +296,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 				judgeCont = e.judgeUnfinished(ctx, prov, req.Model, threadID, msg.Text())
 				if ctx.Err() != nil {
 					slog.Warn("runLoop 二判后已取消", "thread", threadID, "task", taskID)
-					e.finishCancel(threadID)
+					e.finishCancelWithSteer(threadID, taskID, turnBaseMsgs)
 					return
 				}
 			}
@@ -349,10 +343,10 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		contStrikes = 0
 		cont := func() bool {
 			if !assistantOK {
-				return e.runTools(ctx, threadID, taskID, calls, nil)
+				return e.runTools(ctx, threadID, taskID, calls, nil, turnBaseMsgs)
 			}
 			cp := assistantMsg
-			return e.runTools(ctx, threadID, taskID, calls, &cp)
+			return e.runTools(ctx, threadID, taskID, calls, &cp, turnBaseMsgs)
 		}()
 		if !cont {
 			return
@@ -417,6 +411,56 @@ func (e *Engine) finishCancel(threadID string) {
 	slog.Warn("runLoop Thread取消", "thread", threadID)
 	baseRev, rev := e.setStatus(threadID, domain.StatusCancelled)
 	e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Payload: string(domain.StatusCancelled), Rev: rev, BaseRev: baseRev})
+}
+
+// finishFailWithSteer 与 finishCancelWithSteer 是取消/失败出口的统一终态收口：
+// 判定「未消费 steer」与落终态在同一 e.mu 临界区内原子完成，杜绝 steer 抢在两者之间落盘成孤儿；
+// 若发现未消费 steer，则按 continue-new 起新 turn 消费并返回 true，调用方须直接 return，
+// 不再发终态事件或 wakeParent（避免假终态与父收到重复 done）。
+func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, payload, wakeText string) bool {
+	e.mu.Lock()
+	if runCtx, nextTask, ok := e.continueSteerOnTerminalLocked(threadID, taskID, turnBaseMsgs); ok {
+		e.mu.Unlock()
+		slog.Info("runLoop 失败后发现未消费 steer，起新 turn 续跑", "thread", threadID, "task", taskID, "next", nextTask)
+		go e.runLoop(runCtx, threadID, nextTask)
+		return true
+	}
+	// 与 setStatus 同口径：归档封存不动状态也不动版本。
+	var base, rev uint64
+	if h, ok := e.convLocked(threadID); ok && *h.status != domain.StatusArchived {
+		*h.status = domain.StatusFailed
+		base, rev = e.bumpRevLocked(threadID)
+		h.save()
+	}
+	e.mu.Unlock()
+	e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: payload, Rev: rev, BaseRev: base})
+	e.wakeParent(threadID, false, wakeText)
+	return false
+}
+
+func (e *Engine) finishCancelWithSteer(threadID, taskID string, turnBaseMsgs int) bool {
+	if e.restarting.Load() {
+		// 重启收尾：留 interrupted 与新盘面消息给新进程恢复，不在退出前起新 turn。
+		e.flushPendingSteerOnExit(threadID)
+		e.finishCancel(threadID)
+		return false
+	}
+	e.mu.Lock()
+	if runCtx, nextTask, ok := e.continueSteerOnTerminalLocked(threadID, taskID, turnBaseMsgs); ok {
+		e.mu.Unlock()
+		slog.Info("runLoop 取消后发现未消费 steer，起新 turn 续跑", "thread", threadID, "task", taskID, "next", nextTask)
+		go e.runLoop(runCtx, threadID, nextTask)
+		return true
+	}
+	var base, rev uint64
+	if h, ok := e.convLocked(threadID); ok && *h.status != domain.StatusArchived {
+		*h.status = domain.StatusCancelled
+		base, rev = e.bumpRevLocked(threadID)
+		h.save()
+	}
+	e.mu.Unlock()
+	e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Payload: string(domain.StatusCancelled), Rev: rev, BaseRev: base})
+	return false
 }
 
 // buildReq 把Thread历史转统一请求；丢失归档产物时 warn 并返回 nil（兼容只读/测试调用）。
@@ -649,7 +693,12 @@ func (e *Engine) appendAssistant(threadID string, msg providers.Message) (domain
 // 归档封存：入口及每轮检查 archived，跑中被归档即停（与 setStatus 同口径）。
 // 增量交接：pendingAssistant 为本轮刚落盘的 assistant（首个 tool_finished 附带下发，
 // 后续仅带各自 toolresult），total 为落盘后总条数，前端对齐即 append、不齐回退全量。
-func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []providers.Block, pendingAssistant *domain.Message) bool {
+// turnBaseMsgs 可选：runLoop 传入本 turn 消息基线，供批次被取消时检查未消费 steer（测试直调可省略）。
+func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []providers.Block, pendingAssistant *domain.Message, turnBaseMsgs ...int) bool {
+	base := 0
+	if len(turnBaseMsgs) > 0 {
+		base = turnBaseMsgs[0]
+	}
 	e.mu.Lock()
 	if t, ok := e.threads[threadID]; !ok || t.Status == domain.StatusArchived {
 		if _, ok2 := e.subThreads[threadID]; !ok2 {
@@ -666,7 +715,7 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 			// 批次被中断：尚未执行的剩余调用当场各落一条合成 toolresult 闭合批次，
 			// 不让历史尾部停在悬空 toolcall（否则下次请求被网关 400，失败还被固化成 Failed）。
 			e.fillInterruptedToolCalls(threadID, calls[i:])
-			e.finishCancel(threadID)
+			e.finishCancelWithSteer(threadID, taskID, base)
 			return false
 		}
 		e.mu.Lock()

@@ -28,11 +28,16 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 
 	e.mu.Lock()
 	if t, ok := e.threads[threadID]; ok {
-		if err := e.prepareTurnLocked("steer", threadID, false, t.Workspaces, inputs, t.Status == domain.StatusArchived, e.running[threadID], &t.Messages, &t.Draft); err != nil {
+		// running 仍为真但状态已终态时（失败/取消落盘到 defer 清 running 的窗口），
+		// 当前 loop 已过新消息检查，空挡插入会成孤儿，须走起新 turn 分支；
+		// 入队守卫仍按 running 判定，避免批次未闭合时把 user 插进 call/result 之间。
+		deferInBatch := e.running[threadID]
+		inTurn := deferInBatch && !isTurnTerminal(t.Status)
+		if err := e.prepareTurnLocked("steer", threadID, false, t.Workspaces, inputs, t.Status == domain.StatusArchived, deferInBatch, &t.Messages, &t.Draft); err != nil {
 			e.mu.Unlock()
 			return "", err
 		}
-		if e.running[threadID] {
+		if inTurn {
 			// 跑中：追加或入队都不惊动当前 loop，下一迭代边界的 buildReq 会带上（入队的在那个边界前补落盘）。
 			e.saveThreadLocked(t)
 			e.mu.Unlock()
@@ -49,11 +54,13 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 		return taskID, nil
 	}
 	if s, ok := e.subThreads[threadID]; ok {
-		if err := e.prepareTurnLocked("steer", threadID, true, s.Workspaces, inputs, s.Status == domain.StatusArchived, e.running[threadID], &s.Messages, &s.Draft); err != nil {
+		deferInBatch := e.running[threadID]
+		inTurn := deferInBatch && !isTurnTerminal(s.Status)
+		if err := e.prepareTurnLocked("steer", threadID, true, s.Workspaces, inputs, s.Status == domain.StatusArchived, deferInBatch, &s.Messages, &s.Draft); err != nil {
 			e.mu.Unlock()
 			return "", err
 		}
-		if e.running[threadID] {
+		if inTurn {
 			e.saveSubThreadLocked(s)
 			e.mu.Unlock()
 			slog.Info("steer 已插入（空挡消费）", "thread", threadID, "textLen", textLen)
@@ -117,4 +124,74 @@ func (e *Engine) flushPendingSteerOnExit(threadID string) {
 		return
 	}
 	e.flushPendingSteerLocked(threadID)
+}
+
+// isTurnTerminal 判终态；running 仍为真但状态已终态时（终态落盘到 defer 清 running 的窗口），
+// 当前 loop 已过新消息检查，空挡插入会成孤儿，须走起新 turn 分支。
+func isTurnTerminal(s domain.Status) bool {
+	switch s {
+	case domain.StatusSucceeded, domain.StatusFailed, domain.StatusCancelled, domain.StatusInterrupted:
+		return true
+	}
+	return false
+}
+
+// hasUnconsumedSteer 判 base 之后是否存在尚未被 assistant 回复的 steer user 消息：
+// 只认带 text/image 块的 user 消息（quote 落成 text），压缩头块（user+compact）不算。
+// steer 之后还没有 assistant 即说明本 turn 未消费它，须另起新 turn 续跑。
+func hasUnconsumedSteer(msgs []domain.Message, base int) bool {
+	if base < 0 {
+		base = 0
+	}
+	if base > len(msgs) {
+		base = len(msgs)
+	}
+	lastAssistant := -1
+	for i := base; i < len(msgs); i++ {
+		if msgs[i].Role == "assistant" {
+			lastAssistant = i
+		}
+	}
+	for i := base; i < len(msgs); i++ {
+		m := msgs[i]
+		if m.Role != "user" || i <= lastAssistant || isCompactOnly(m) {
+			continue
+		}
+		for _, b := range m.Blocks {
+			if b.Kind == "text" || b.Kind == "image" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// continueSteerOnTerminalLocked 是取消/失败出口与成功收尾 finishDecisionLocked 同口径的
+// 「新消息再消费」判定（调用方须持 e.mu）：先按退出守卫补落 pendingSteer，再以 turnBaseMsgs
+// 为基线找尚未被 assistant 回复的 steer user 消息；有则清本 turn 登记并起新 turn 消费，
+// 回 (ctx, taskID, true)。调用方返回 true 时须直接收尾，不得再落终态/发终态事件/唤醒父，
+// 避免假终态与重复 wakeParent；新 turn 的基线包含这批消息，故后续再失败不会无限续跑。
+func (e *Engine) continueSteerOnTerminalLocked(threadID, taskID string, turnBaseMsgs int) (context.Context, string, bool) {
+	if taskID == "" || e.turnTask[threadID] != taskID || e.restarting.Load() || e.bgClosed.Load() {
+		return nil, "", false
+	}
+	h, ok := e.convLocked(threadID)
+	if !ok || *h.status == domain.StatusArchived {
+		return nil, "", false
+	}
+	if !hasOpenToolBatch(*h.msgs) {
+		e.flushPendingSteerLocked(threadID)
+	}
+	if !hasUnconsumedSteer(*h.msgs, turnBaseMsgs) {
+		return nil, "", false
+	}
+	if cancel, ok := e.cancels[threadID]; ok {
+		cancel()
+	}
+	delete(e.running, threadID)
+	delete(e.cancels, threadID)
+	delete(e.turnTask, threadID)
+	runCtx, nextTask := e.startTurnLocked(context.Background(), threadID)
+	h.save()
+	return runCtx, nextTask, true
 }
