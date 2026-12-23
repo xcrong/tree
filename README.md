@@ -1,6 +1,6 @@
 # TreeAgent
 
-TreeAgent (`tree`) is a self-hosted, browser-based agent harness for coding agents. A Go backend runs the agent loop, tool execution, and model-provider integrations, while a React web UI is served locally (optionally behind a desktop tray icon). In release builds the production frontend is embedded into a single binary with no runtime dependencies and no CGO.
+TreeAgent (`tree`) is a self-hosted, browser-based agent harness for coding agents. A Go backend runs the agent loop, tool execution, and model-provider integrations, while a React web UI is served locally (optionally behind a desktop tray icon). In release builds the production frontend is embedded into a single binary built without CGO. The `find` and `grep` tools use separately managed `fd` and `rg` binaries; see [Managed `fd` / `rg` binaries](#managed-fd--rg-binaries).
 
 ## Features
 
@@ -37,6 +37,7 @@ Key constraints:
 - [Go](https://go.dev/) 1.27 or newer (for building from source)
 - [Bun](https://bun.sh/) (for building the web frontend)
 - A model provider endpoint compatible with the OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages protocol
+- `fd` and `ripgrep` (optional): used by `find` / `grep`; automatically downloaded on first use if missing (see [Managed `fd` / `rg` binaries](#managed-fd--rg-binaries))
 
 ## Quick Start
 
@@ -191,6 +192,25 @@ On first start, a built-in Exa preset may be seeded automatically when this file
 | `~/.config/tree/mcp.toml` | Remote MCP servers |
 | `~/.local/share/tree/threads/` | Branches, threads, messages, drafts, background-job metadata |
 | `~/.local/share/tree/log/` | Structured logs (`tree-*.log`, rotated, older than 7 days pruned) |
+| `~/.local/share/tree/bin/` | Cached `fd` / `rg` binaries managed by TreeAgent (overrides `PATH`; Windows uses versioned filenames like `fd-v10.5.2.exe`) |
+
+### Managed `fd` / `rg` binaries
+
+`find` and `grep` need [`fd`](https://github.com/sharkdp/fd) and [`ripgrep`](https://github.com/BurntSushi/ripgrep). TreeAgent resolves them in order:
+
+1. `~/.local/share/tree/bin/` (`fd` / `rg`, or versioned `fd-v10.5.2.exe` / `rg-16.0.0.exe` on Windows) — TreeAgent's own cache, **takes priority over `PATH`**.
+2. System `PATH` (`fd` or `fdfind` for find; `rg` for grep).
+3. If neither exists, a one-time download of the official GitHub release asset for the current platform (`GOOS/GOARCH`: macOS, Linux, Windows × `amd64`/`arm64`) into the tools directory, verified against an embedded SHA256 checksum before installation. Later calls reuse the cache without network traffic.
+
+Network use is **lazy**: startup and unrelated tools never fetch anything; only the first `find` / `grep` that finds neither a cached nor a system binary downloads (a few MB). Downloads have bounded connect (10s), response-header (15s), and per-download (120s) budgets; transient HTTP errors (408/425/429/5xx) and transport errors are retried up to 3 attempts with short backoff (100ms, 200ms). Acquiring the per-tool lock plus downloading/installing shares a 150s budget (120s download + 30s install grace); a per-tool lock prevents simultaneous downloads for the same asset. Caller cancellation can impose a shorter deadline, including the 60s codemode timeout.
+
+- **Offline / air-gapped**: set `TREE_OFFLINE=1` (`true` / `yes` also work) to disable downloads; put `fd`/`fdfind` and `rg` in `PATH` or copy them into the tools directory manually. Offline mode, HTTP failures, checksum mismatches, and unsupported platforms produce an actionable error instead of silently switching search implementation.
+- **Windows `fd` compatibility**: Windows `fd` older than `10.5.1` silently fails on path-separator globs ([sharkdp/fd#2067](https://github.com/sharkdp/fd/issues/2067)), so the tools directory, `PATH`, and every freshly downloaded `fd` (before installation) are checked with `fd --version` (3s probe timeout, honoring cancellation) and must be `>= 10.5.1`. An old, unparseable, hung, or failed-probe binary is rejected rather than silently used, and a failed first install publishes no executable; a compatible `PATH` binary or a newer manually placed executable still works offline. Overriding `TREE_TOOLS_BASE_URL` / `TREE_TOOLS_SHA256` with a local mirror or custom archive does not bypass this gate. Managed installs on Windows use versioned filenames (`fd-v10.5.2.exe`, `rg-16.0.0.exe`) so an old in-use `fd.exe` is never overwritten.
+- **Custom directory**: `TREE_TOOLS_DIR` overrides `~/.local/share/tree/bin`. TreeAgent never touches `~/.pi`, never installs into system directories, and never modifies `PATH`.
+- **Mirrors / tests**: `TREE_TOOLS_BASE_URL` overrides `https://github.com` (the `/<repo>/releases/download/...` layout must be preserved), and `TREE_TOOLS_SHA256=<asset>=<sha256>[,<asset>=<sha256>]` overrides the pinned checksum for custom assets. Versions are pinned (`fd v10.5.2`, `ripgrep 16.0.0`) with official SHA256 checksums embedded, so a mirror serving modified archives is rejected unless checksums are explicitly overridden.
+- **Unsupported platforms**: Android/Termux (Bionic libc is incompatible with Linux binaries) and other OS/arch combinations need `fd` and `ripgrep` installed via the system package manager (e.g. `pkg install fd ripgrep`).
+
+Intentional differences from Pi: Pi resolves `releases/latest` dynamically and extracts with external `tar`/`unzip`/PowerShell at TUI startup; TreeAgent pins exact versions and checksums, extracts in pure Go (only the expected binary entry; symlinks, absolute paths and `..` entries are rejected), and downloads lazily when a tool actually needs the binary.
 
 ## Project Layout
 

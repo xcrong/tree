@@ -27,8 +27,10 @@ const (
 // runFind 复刻 pi 的 find：spawn `fd` 并流式解析 stdout。
 // limit 为调用方解析后的值（缺席应传 findDefaultLimit=1000；<=0 按 pi 钳成 1，因
 // fd 把 --max-results 0 当无限制）。pattern 是相对搜索根的 glob，p 为空按 "."。
-// 平台差异：Windows 下 pi 用 minimatch 兜底 fd <10.5.1 的 --full-path bug，
-// 本实现统一走 --full-path 分支；pi 的自动下载 fd 以 PATH 查找 + 安装提示替代。
+// 平台差异：假定 fd >=10.5.1（Windows --full-path 已修 #2067），
+// 本实现统一走 --full-path 分支，Windows 下按 globset 语义归一化分隔符与元字符；
+// fd 二进制与 grep 共用 ensureToolBinary
+// （自有目录 → PATH → 官方 release 自动下载缓存，见 toolsmanager.go）。
 func runFind(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, error), pattern, p string, limit int) (Result, error) {
 	if ctx.Err() != nil {
 		return Result{IsErr: true}, fmt.Errorf("Operation aborted")
@@ -39,7 +41,7 @@ func runFind(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, e
 	}
 	searchPath := cand.absolutePath
 
-	fdPath, err := findBinaryFind()
+	fdPath, err := ensureToolBinary(ctx, "fd")
 	if err != nil {
 		return Result{IsErr: true}, err
 	}
@@ -57,32 +59,16 @@ func runFind(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, e
 		args = append(args, "--no-require-git")
 	}
 
-	// On Windows `\` is a path separator, on POSIX it stays a glob escape character.
-	effectivePattern := pattern
-	if runtime.GOOS == "windows" {
-		effectivePattern = strings.ReplaceAll(effectivePattern, "\\", "/")
-	}
-	// fd's full paths never contain "/./", so "./src/*.ts" would find nothing.
-	for strings.HasPrefix(effectivePattern, "./") {
-		effectivePattern = effectivePattern[2:]
-	}
-	isPathPattern := strings.Contains(effectivePattern, "/")
-	// fd's smart case: an all-lowercase pattern matches case-insensitively.
-	ignoreCase := effectivePattern == strings.ToLower(effectivePattern)
-	isRelativePathPattern := isPathPattern && !path.IsAbs(effectivePattern)
+	spec := buildFindGlob(pattern, searchPath, runtime.GOOS == "windows")
 
 	args = append(args, "--glob", "--max-results", strconv.Itoa(effectiveLimit+1))
-	if isPathPattern {
+	if spec.fullPath {
 		args = append(args, "--full-path")
 	}
-	if isRelativePathPattern {
-		escapedRoot := escapeFindGlob(strings.TrimRight(searchPath, "/"))
-		effectivePattern = escapedRoot + "/" + effectivePattern
-		if ignoreCase {
-			args = append(args, "--ignore-case")
-		}
+	if spec.ignoreCase {
+		args = append(args, "--ignore-case")
 	}
-	args = append(args, "--", effectivePattern, searchPath)
+	args = append(args, "--", spec.pattern, searchPath)
 
 	if ctx.Err() != nil {
 		return Result{IsErr: true}, fmt.Errorf("Operation aborted")
@@ -176,16 +162,6 @@ func runFind(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, e
 	return Result{Output: output}, nil
 }
 
-// findBinaryFind 按 pi 的 systemBinaryNames 在 PATH 上找 fd；不自动下载。
-func findBinaryFind() (string, error) {
-	for _, name := range []string{"fd", "fdfind"} {
-		if p, err := exec.LookPath(name); err == nil {
-			return p, nil
-		}
-	}
-	return "", errors.New("fd is not available: install fd (sharkdp/fd) or fdfind and add it to PATH")
-}
-
 func insideGitRepoFind(start string) bool {
 	cur := start
 	for {
@@ -200,9 +176,81 @@ func insideGitRepoFind(start string) bool {
 	}
 }
 
-// escapeFindGlob 转义 fd --glob 元字符，与 pi 的 /[\\*?[\]{}]/g → "\\$&" 一致。
-func escapeFindGlob(s string) string {
+type findGlobSpec struct {
+	pattern    string
+	fullPath   bool
+	ignoreCase bool
+}
+
+// buildFindGlob 构造传给 fd 的 --glob 参数及配套开关；isWindows 显式传入以便跨平台单测。
+// fd >=10.5.1（#2067）在 Windows 下由 globset::Candidate 将候选路径的 \ 归一为 / 后匹配，
+// 且 globset 在 Windows 默认关闭 backslash_escape：\ 一律是路径分隔符而非转义符。
+func buildFindGlob(pattern, searchPath string, isWindows bool) findGlobSpec {
+	effectivePattern := pattern
+	root := searchPath
+	if isWindows {
+		effectivePattern = strings.ReplaceAll(effectivePattern, `\`, "/")
+		root = strings.ReplaceAll(root, `\`, "/")
+	}
+	// fd's full paths never contain "/./", so "./src/*.ts" would find nothing.
+	for strings.HasPrefix(effectivePattern, "./") {
+		effectivePattern = effectivePattern[2:]
+	}
+	isPathPattern := strings.Contains(effectivePattern, "/")
+	// fd's smart case: an all-lowercase pattern matches case-insensitively.
+	ignoreCase := effectivePattern == strings.ToLower(effectivePattern)
+	isRelativePathPattern := isPathPattern && !isAbsFindGlob(effectivePattern, isWindows)
+
+	spec := findGlobSpec{pattern: effectivePattern, fullPath: isPathPattern}
+	if isRelativePathPattern {
+		if isWindows {
+			// 单个前导 \（归一为 /）不是盘符绝对，按搜索根相对处理，避免拼出 "//"。
+			effectivePattern = strings.TrimLeft(effectivePattern, "/")
+		}
+		// 相对路径锚定在搜索根：将转义后的绝对路径作为前缀，
+		// 大小写不敏感只由用户 pattern 决定，不受搜索根大小写影响。
+		escapedRoot := escapeFindGlob(strings.TrimRight(root, "/"), isWindows)
+		spec.pattern = escapedRoot + "/" + effectivePattern
+		spec.ignoreCase = ignoreCase
+	}
+	return spec
+}
+
+// isAbsFindGlob 判定 glob 是否为绝对路径；假定 Windows 输入已把 \ 归一为 /。
+// path.IsAbs 仅认 POSIX 的 /，会把 C:/... 与 //server/share/... 误判为相对路径。
+func isAbsFindGlob(pattern string, isWindows bool) bool {
+	if !isWindows {
+		return path.IsAbs(pattern)
+	}
+	if len(pattern) >= 3 && isASCIIAlpha(pattern[0]) && pattern[1] == ':' && pattern[2] == '/' {
+		return true
+	}
+	return strings.HasPrefix(pattern, "//")
+}
+
+func isASCIIAlpha(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+}
+
+// escapeFindGlob 转义字面搜索根中的 globset 元字符。
+// POSIX 沿用 \ 转义；Windows 下 \ 是路径分隔符且 globset 关闭 backslash_escape，
+// 只能用字符类 [...] 表达字面元字符，并把原生 \ 分隔符归一为 /。
+func escapeFindGlob(s string, isWindows bool) string {
 	var b strings.Builder
+	if isWindows {
+		s = strings.ReplaceAll(s, `\`, "/")
+		for i := 0; i < len(s); i++ {
+			switch c := s[i]; c {
+			case '*', '?', '[', ']', '{', '}':
+				b.WriteByte('[')
+				b.WriteByte(c)
+				b.WriteByte(']')
+			default:
+				b.WriteByte(c)
+			}
+		}
+		return b.String()
+	}
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
 		case '\\', '*', '?', '[', ']', '{', '}':

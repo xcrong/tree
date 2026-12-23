@@ -34,11 +34,6 @@ func runGrep(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, e
 	if ctx.Err() != nil {
 		return Result{IsErr: true}, fmt.Errorf("Operation aborted: %w", ctx.Err())
 	}
-	rgPath, err := exec.LookPath("rg")
-	if err != nil {
-		// tree 不自动下载 ripgrep（与 pi 的 ensureTool 自动下载是既定差异）。
-		return Result{IsErr: true}, fmt.Errorf("ripgrep (rg) is not available: %w; install ripgrep (e.g. `brew install ripgrep`, `apt install ripgrep`, or `cargo install ripgrep`)", err)
-	}
 	cand, err := resolveExisting(ws, cwdFn, p)
 	if err != nil {
 		return Result{IsErr: true}, err
@@ -52,6 +47,12 @@ func runGrep(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, e
 		return Result{IsErr: true}, fmt.Errorf("Could not check %s: %v", searchPath, err)
 	}
 	isDirectory := fi.IsDir()
+
+	// 先确认目标路径存在再解析/下载 rg，避免无效路径触发不必要的下载。
+	rgPath, err := ensureToolBinary(ctx, "rg")
+	if err != nil {
+		return Result{IsErr: true}, err
+	}
 
 	contextValue := 0
 	if context > 0 {
