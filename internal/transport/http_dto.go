@@ -242,11 +242,14 @@ type bgJobDTO struct {
 }
 
 // branchDTO 是 Branch：绑定单个目录（不可改）+ Thread ID。
+// threadIds 恒为全量顶层 Thread ID（含归档）；activeThreadCount 是后端按真实状态
+// 统计的未归档顶层 Thread 数，侧栏 Branch 行只读它，不依赖前端是否展开。
 type branchDTO struct {
-	ID         string         `json:"id"`
-	Title      string         `json:"title"`
-	ThreadIDs  []string       `json:"threadIds"`
-	Workspaces []workspaceDTO `json:"workspaces"`
+	ID                string         `json:"id"`
+	Title             string         `json:"title"`
+	ThreadIDs         []string       `json:"threadIds"`
+	ActiveThreadCount int            `json:"activeThreadCount"`
+	Workspaces        []workspaceDTO `json:"workspaces"`
 }
 
 // eventDTO 是 SSE 事件帧的 data 载荷：既有业务字段，也有信封字段。
@@ -414,12 +417,20 @@ func toBgJobs(jobs []domain.BackgroundJob) []bgJobDTO {
 	return out
 }
 
-func toBranch(b domain.Branch) branchDTO {
+// toBranch 按 activeIDs（未归档主 Thread 真值集）统计活跃顶层 Thread 数；
+// threadIds 仍带全量，删除级联文案等继续用全量口径。
+func toBranch(b domain.Branch, activeIDs map[string]bool) branchDTO {
 	ids := b.ThreadIDs
 	if ids == nil {
 		ids = []string{}
 	}
-	return branchDTO{ID: b.ID, Title: b.Title, ThreadIDs: ids, Workspaces: toWorkspaces(b.Workspaces)}
+	n := 0
+	for _, id := range ids {
+		if activeIDs[id] {
+			n++
+		}
+	}
+	return branchDTO{ID: b.ID, Title: b.Title, ThreadIDs: ids, ActiveThreadCount: n, Workspaces: toWorkspaces(b.Workspaces)}
 }
 
 // isReasoningKind 思考三类：落盘保留续链透传值，下发前端一律剥离。

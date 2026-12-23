@@ -1,7 +1,7 @@
 // API client：严格按新后端契约（R3，无任何历史兼容）。
 //
 //   GET    /api/health
-//   GET    /api/branches -> [{id,title,threadIds,workspaces}]（空库可为空，后端不再自动建 Branch）
+//   GET    /api/branches -> [{id,title,threadIds,activeThreadCount,workspaces}]（空库可为空，后端不再自动建 Branch）
 //   POST   /api/branches {title?,path?} -> 201 Branch（只建 Branch+落盘，不跑 loop；
 //     path 为空=临时 Branch；非空须绝对路径已存在目录否则 400；空标题取 path Base 或“临时 Branch”）
 //   GET    /api/branches/{branchId} -> Branch
@@ -171,14 +171,20 @@ function toWorkspace(raw: unknown): Workspace {
   };
 }
 
-// Branch DTO：{id,title,threadIds,workspaces}（workspaces 只 0 或 1 个，空=临时 Branch）。
+// Branch DTO：{id,title,threadIds,activeThreadCount,workspaces}（workspaces 只 0 或 1 个，空=临时 Branch）。
+// activeThreadCount 是后端按真实状态统计的未归档顶层 Thread 数；旧后端缺该字段时回退 threadIds.length。
 function toBranch(raw: unknown): Branch {
   const r = asRecord(raw);
   const ids = Array.isArray(r.threadIds) ? r.threadIds : [];
+  const threadIds = ids.filter((x: unknown): x is string => typeof x === "string");
+  const activeCount = r.activeThreadCount;
   return {
     id: asString(r.id),
     title: asString(r.title),
-    threadIds: ids.filter((x: unknown): x is string => typeof x === "string"),
+    threadIds,
+    activeThreadCount: typeof activeCount === "number" && Number.isInteger(activeCount) && activeCount >= 0
+      ? activeCount
+      : threadIds.length,
     workspaces: Array.isArray(r.workspaces) ? r.workspaces.map(toWorkspace) : [],
   };
 }

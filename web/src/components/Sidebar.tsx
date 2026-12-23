@@ -333,15 +333,8 @@ export default memo(function Sidebar({
     });
   };
 
-  // Branch 行计数口径：已归档的顶层 Thread 不再计入（归档只是封存，不该让Branch 的"个"虚高）。
-  // 已知归档态只来自已加载数据（allThreads 含归档），未加载 Branch 的 id 无从判断，按存活计。
+  // Branch 行计数口径：直接用服务端 activeThreadCount（按真实 Thread 状态统计，不依赖该 Branch 是否已展开）。
   // 删除文案仍用 threadIds.length 的全量口径（级联删的是整棵子树，含归档）。
-  const archivedIds = useMemo(() => {
-    const source = allThreads ?? threads;
-    return new Set(source.filter((t) => t.status === "archived").map((t) => t.id));
-  }, [allThreads, threads]);
-  const activeThreadCount = (b: Branch): number =>
-    b.threadIds.reduce((n, id) => n + (archivedIds.has(id) ? 0 : 1), 0);
 
   // 同Branch 内按 parentThreadId 组 SubThread（跨 Branch无父子，后端保证同 Branch继承）。
   const byBranch = useMemo(() => {
@@ -576,7 +569,7 @@ export default memo(function Sidebar({
     const isOpen = searching || openBranchIds.includes(b.id);
     const list = (searching ? filteredByBranch?.get(b.id) : byBranch.get(b.id)) ?? [];
     const { byParent: branchParents, topLevel: branchTop } = groupKids(list);
-    const activeCount = activeThreadCount(b);
+    const activeCount = b.activeThreadCount;
     // 已加载 Thread 中有 running 即禁用删除（与 Thread 行同口径）；未加载 Branch以后端 409 为准。
     const runningInBranch = list.some((t) => t.status === "running");
     const canDeleteBranch = !runningInBranch;

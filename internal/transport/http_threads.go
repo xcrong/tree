@@ -45,13 +45,24 @@ func (s *Server) dispatchByKind(id string, onThread, onSub func(string) error) e
 	return fmt.Errorf("Thread %s 不存在", id)
 }
 
-// listBranches 列 Branch（无归档态，全量）。
+// activeThreadIDs 取未归档主 Thread 真值集：Branch.ThreadIDs 恒只挂顶层 Thread，
+// includeArchived=false 由 Engine 按真实状态过滤（与侧栏活跃口径一致，不依赖前端展开）。
+func (s *Server) activeThreadIDs() map[string]bool {
+	active := make(map[string]bool)
+	for _, t := range s.eng.ListThreads(false) {
+		active[t.ID] = true
+	}
+	return active
+}
+
+// listBranches 列 Branch（无归档态，全量；activeThreadCount 按真实状态统计）。
 func (s *Server) listBranches(w http.ResponseWriter, _ *http.Request) {
 	cur := s.snapshotCursor() // 先取游标再读状态（见 snapshotCursor）
 	all := s.eng.ListBranches()
+	active := s.activeThreadIDs()
 	out := make([]branchDTO, 0, len(all))
 	for _, b := range all {
-		out = append(out, toBranch(b))
+		out = append(out, toBranch(b, active))
 	}
 	writeSnapshot(w, http.StatusOK, cur, out)
 }
@@ -76,7 +87,7 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, statusFor(err), err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, toBranch(b))
+	writeJSON(w, http.StatusCreated, toBranch(b, nil))
 }
 
 func (s *Server) getBranch(w http.ResponseWriter, r *http.Request) {
@@ -87,7 +98,7 @@ func (s *Server) getBranch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Branch %s 不存在", id))
 		return
 	}
-	writeSnapshot(w, http.StatusOK, cur, toBranch(b))
+	writeSnapshot(w, http.StatusOK, cur, toBranch(b, s.activeThreadIDs()))
 }
 
 // removeBranch 删 Branch：DELETE /api/branches/{branchId}，级联删 Branch 下整棵子树

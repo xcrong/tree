@@ -97,11 +97,15 @@ export interface Workspace {
 }
 
 // Branch：只装 Thread ID，不跑 loop。Thread列表走 Branch.threadIds + GET /api/threads/{id}。
+// threadIds 恒为全量顶层 Thread ID（含归档，供级联删除等口径）；
+// activeThreadCount 由后端按真实状态统计未归档顶层 Thread 数，侧栏 Branch 行只读它，
+// 不依赖该 Branch 是否已展开/摘要是否已加载。
 // workspaces 快照只 0 或 1 个：有则为绑定目录，无则为空（临时 Branch）；展示层据此显示路径或“临时 Branch”。
 export interface Branch {
   id: string;
   title: string;
   threadIds: string[];
+  activeThreadCount: number;
   workspaces: Workspace[];
 }
 

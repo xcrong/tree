@@ -18,6 +18,7 @@ import {
   getThread,
   getDefaults,
   interruptThread,
+  listBranches,
   pickNativeDir,
   promptThread,
   steerThread,
@@ -430,6 +431,14 @@ export default function App() {
     setThreads((prev) => landBranchSummaries(prev, id, summaries));
   }, [branches, openBranchIds]);
 
+  // 刷 Branch 元数据真值（threadIds + activeThreadCount）：归档/取消归档与删除后后端已落盘，
+  // 重拉一次即收敛，避免本地按事件增量推计数在多端/级联下漂移。
+  const refreshBranches = useCallback(() => {
+    listBranches()
+      .then((brs) => setBranches(brs))
+      .catch((e) => log.warn("app.branches_refresh_failed", "刷新 Branch 列表失败，保留本地状态", e));
+  }, []);
+
   // 新建 Branch 成功落点（原生框与手动回落共用）：追加进列表、展开、标记已加载。
   const adoptCreatedBranch = useCallback((nb: Branch) => {
     setBranches((prev) => [...prev, nb]);
@@ -498,7 +507,10 @@ export default function App() {
         ...(effModel ? { model: effModel } : {}),
         thinkingEffort: effEffort,
       });
-      setBranches((prev) => prev.map((b) => (b.id === bid ? { ...b, threadIds: [...b.threadIds, nt.id] } : b)));
+      setBranches((prev) => prev.map((b) =>
+        b.id === bid && !b.threadIds.includes(nt.id)
+          ? { ...b, threadIds: [...b.threadIds, nt.id], activeThreadCount: b.activeThreadCount + 1 }
+          : b));
       // 多个 Branch 并集：建 Branch展开（防收起看不见），新 Thread 直接并入，主视图切过去。
       setOpenBranchIds((prev) => (prev.includes(bid) ? prev : [...prev, bid]));
       loadedRef.current.add(bid);
@@ -529,7 +541,10 @@ export default function App() {
     forkInFlightRef.current = true;
     try {
       const nt = await forkThread(sourceId, messageIndex, newIdempotencyKey());
-      setBranches((prev) => prev.map((b) => (b.id === nt.branchId ? { ...b, threadIds: [...b.threadIds, nt.id] } : b)));
+      setBranches((prev) => prev.map((b) =>
+        b.id === nt.branchId && !b.threadIds.includes(nt.id)
+          ? { ...b, threadIds: [...b.threadIds, nt.id], activeThreadCount: b.activeThreadCount + 1 }
+          : b));
       setOpenBranchIds((prev) => (prev.includes(nt.branchId) ? prev : [...prev, nt.branchId]));
       loadedRef.current.add(nt.branchId);
       touchRecent(nt.id);
@@ -567,6 +582,7 @@ export default function App() {
       for (const did of drop) forgetTerminalStatus(did);
       removeThreadTabs(drop);
       setThreads((prev) => removeThreadSubtree(prev, id).next);
+      refreshBranches();
       // 焦点落到展示序里紧挨着上面的存活项（删首个则取下面），不再跳首个。
       // 归档区删除选中归档项：该项不在活跃序内 neighbor 为空，回落活跃序首项。
       // 展示序同样按最新快照算，避免并发新建/删除让邻位错位。
@@ -574,7 +590,7 @@ export default function App() {
       const focus = neighborAfterDelete(order, drop, id) || order[0]?.id || "";
       setSelectedThreadId((prev) => (drop.has(prev) ? focus : prev));
     },
-    [removeThreadTabs],
+    [removeThreadTabs, refreshBranches],
   );
 
   // 删 Branch 已过 Sidebar 就地弹窗两步确认，此处直接执行；
@@ -643,6 +659,7 @@ export default function App() {
           setThreads((prev) => landThreadFull(prev, full, { keep }));
         })
         .catch((e) => log.warn("app.archive_refetch_failed", `归档后补拉失败 id=${id}`, e));
+      refreshBranches();
       if (archived) {
         // 归档可能级联到子树：当前正在看的可以是目标本身，也可以是它的 SubThread。
         // 只在焦点受影响时回落，避免把无关的当前 Thread 切走；归档区不承载主视图焦点。
@@ -650,7 +667,7 @@ export default function App() {
         if (focus !== null) setSelectedThreadId(focus);
       }
     },
-    [residentKeepIds],
+    [residentKeepIds, refreshBranches],
   );
 
   // 状态栏=主模型（只改 Thread 显式）：子选中禁用。

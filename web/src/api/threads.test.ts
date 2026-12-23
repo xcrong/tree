@@ -20,7 +20,7 @@ function thread(id: string, opts?: Partial<Thread>): Thread {
 }
 
 function branch(id: string): Branch {
-  return { id, title: id, threadIds: [], workspaces: [] };
+  return { id, title: id, threadIds: [], activeThreadCount: 0, workspaces: [] };
 }
 
 // 最小复现：点“新建 Thread”后 POST 回包前 SSE thread.created 先到并已追加，

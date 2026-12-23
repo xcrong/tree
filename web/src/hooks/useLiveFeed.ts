@@ -120,6 +120,58 @@ export function useLiveFeed({
 
   useEffect(() => {
     if (!online || sinceCursor === undefined) return;
+    // Branch 元数据（threadIds + activeThreadCount）真值刷新：
+    // 归档/取消归档、跨端新建删除都以服务端列表为准，不靠本地增量推计数（级联/重放易漂）。
+    // 在途时只置位、收尾补跑一轮；knownCreated 兜住 thread.created 撞上 AttachThread 前快照的竞态。
+    const knownCreated = new Map<string, string>(); // tid -> branchId（已确认活跃的顶层新 Thread）
+    let refreshingBranches = false;
+    let branchRefreshQueued = false;
+    let branchGen = 0; // resync 起点递增：在途的旧刷新不得盖掉更新的权威快照。
+    const applyKnownCreated = (brs: Branch[]): Branch[] => {
+      if (knownCreated.size === 0) return brs;
+      let out = brs;
+      for (const [tid, bid] of knownCreated) {
+        const b = out.find((x) => x.id === bid);
+        if (!b || b.threadIds.includes(tid)) {
+          knownCreated.delete(tid);
+          continue;
+        }
+        out = out.map((x) =>
+          x.id === bid
+            ? { ...x, threadIds: [...x.threadIds, tid], activeThreadCount: x.activeThreadCount + 1 }
+            : x,
+        );
+      }
+      return out;
+    };
+    const runBranchRefresh = async () => {
+      refreshingBranches = true;
+      const gen = branchGen;
+      try {
+        const brs = await listBranches();
+        if (cancelled || gen !== branchGen) return;
+        setBranches?.(applyKnownCreated(brs));
+      } catch (e) {
+        log.warn("feed.branches_refresh_failed", "重拉 Branch 列表失败，保留本地计数等下次收敛", e);
+      } finally {
+        refreshingBranches = false;
+        if (branchRefreshQueued && !cancelled) {
+          branchRefreshQueued = false;
+          void runBranchRefresh();
+        }
+      }
+    };
+    const scheduleBranchRefresh = () => {
+      if (cancelled) return;
+      if (refreshingBranches) {
+        branchRefreshQueued = true;
+        return;
+      }
+      void runBranchRefresh();
+    };
+    const refreshBranchesIfTopLevel = (tid: string) => {
+      if (branchesRef.current.some((b) => b.threadIds.includes(tid))) scheduleBranchRefresh();
+    };
     type Pending = Record<string, LiveBuf>;
     const pending: Pending = {};
     let raf = 0;
@@ -243,6 +295,8 @@ export function useLiveFeed({
           // 删后竞态：全量拉取 404 已无此Thread，本地摘除。走 removeGoneThread 统一口径
           //（pending/live/tabs/列表/选中一起摘），不留半摘除的幽灵。
           removeGoneThread(id);
+          knownCreated.delete(id);
+          refreshBranchesIfTopLevel(id);
         });
     };
     // 只需刷新就能收敛的事件（archived/compacted/title_updated/未知类型）：
@@ -278,6 +332,7 @@ export function useLiveFeed({
     const resyncOnce = async () => {
       // 旧连接残留的 rAF 增量先落地，后续按真值统一清理（否则清理后迟到又被加回来）。
       flushPending();
+      branchGen++;
       let brs: Branch[];
       try {
         brs = await listBranches();
@@ -286,8 +341,12 @@ export function useLiveFeed({
         return;
       }
       if (cancelled) return;
+      // 空窗期被删的已知新 Thread：从乐观兜底集摘掉，免得 resync 后再把它挂回 Branch。
+      for (const tid of knownCreated.keys()) {
+        if (!threadsRef.current.some((t) => t.id === tid)) knownCreated.delete(tid);
+      }
       const liveBranchIds = new Set(brs.map((b) => b.id));
-      setBranches?.(brs);
+      setBranches?.(applyKnownCreated(brs));
       setOpenBranchIds?.((prev) => prev.filter((id) => liveBranchIds.has(id)));
       // 已删的 Branch：展开记忆一并清，与 branch.deleted 同口径，也防它日后被展开时被 loadedRef 短路。
       for (const id of loadedRef.current) if (!liveBranchIds.has(id)) loadedRef.current.delete(id);
@@ -471,13 +530,26 @@ export function useLiveFeed({
         if (!ev.threadId) return;
         const tid = ev.threadId;
         if (t === "thread.deleted") {
+          knownCreated.delete(tid);
           removeSubtree(tid);
+          refreshBranchesIfTopLevel(tid);
           return;
         }
         if (t === "thread.created") {
           getThread(tid)
             .then((th) => {
               landFull(th);
+              // 新建 Thread 在 AttachThread 前就发事件；先按真值乐观挂到 Branch，
+              // 再以服务端列表收敛（applyKnownCreated 兜住 AttachThread 前的旧快照）。
+              if (!th.parentThreadId && th.branchId) {
+                knownCreated.set(tid, th.branchId);
+                setBranches?.((prev) => prev.map((b) =>
+                  b.id === th.branchId && !b.threadIds.includes(tid)
+                    ? { ...b, threadIds: [...b.threadIds, tid], activeThreadCount: b.activeThreadCount + 1 }
+                    : b,
+                ));
+                scheduleBranchRefresh();
+              }
             })
             .catch((err) => {
               if (!isThreadGoneError(err)) {
@@ -507,6 +579,8 @@ export function useLiveFeed({
             }
           }
           refreshIfBehind(ev, tid);
+          // 归档/取消归档（含级联与多端事件）后以服务端真值收敛 Branch 活跃计数。
+          scheduleBranchRefresh();
           return;
         }
         if (t === "thread.turn_started") {
