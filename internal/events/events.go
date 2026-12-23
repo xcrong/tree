@@ -23,7 +23,7 @@ const (
 	EventTurnStarted        EventType = "thread.turn_started"
 	EventToolStarted        EventType = "thread.tool_started"
 	EventToolFinished       EventType = "thread.tool_finished"
-	EventApprovalRequired   EventType = "thread.approval_required" // 保留枚举（负向测试哨兵）；去权限门后 loop 永不发送
+	EventApprovalRequired   EventType = "thread.approval_required" // 仅作 engine/loop_test.go 负向断言哨兵（去权限门后无生产发送方）；TODO: 与 transport/engine.go 别名、loop_test.go 断言一并删除
 	EventTaskUpdated        EventType = "thread.task_updated"
 	EventThreadCompleted    EventType = "thread.completed"
 	EventThreadFailed       EventType = "thread.failed"
@@ -40,7 +40,7 @@ const (
 const EventSchemaV = 1
 
 // Cursor 是事件流游标（SSE 断线续传入口）：Epoch 定位一次进程运行，Seq 定位其中的事件。
-// 零值表示「未知游标」，服务端按不可续传处理（发 resync）。
+// Seq 从 1 起，零值（Seq==0，含 <epoch>-0 形态）表示「未知游标」，服务端按不可续传处理（发 resync）。
 type Cursor struct {
 	Epoch string
 	Seq   uint64
@@ -64,7 +64,6 @@ type Event struct {
 	Epoch          string
 	Rev            uint64
 	BaseRev        uint64
-	CommandID      string
 	Type           EventType
 	ThreadID       string
 	ParentThreadID string
@@ -73,6 +72,26 @@ type Event struct {
 	CallID         string
 	Payload        any
 	At             time.Time
+}
+
+// BgJobStatusRunning 是 domain.BackgroundJob.Status 的「在途」字面量（唯一真源）。
+// engine 与 transport 共用它及 CountRunningBgJobs，避免各自拷贝状态字符串与计数口径。
+const BgJobStatusRunning = "running"
+
+// IsBgJobRunning 判定单条后台命令是否仍在途。
+func IsBgJobRunning(j domain.BackgroundJob) bool {
+	return j.Status == BgJobStatusRunning
+}
+
+// CountRunningBgJobs 数在途后台命令条数（engine 限流/inflight 事件与 transport 快照同口径）。
+func CountRunningBgJobs(jobs []domain.BackgroundJob) int {
+	n := 0
+	for _, j := range jobs {
+		if IsBgJobRunning(j) {
+			n++
+		}
+	}
+	return n
 }
 
 // ToolFinishedPayload 是 thread.tool_finished 的增量交接：本轮新落盘消息 + 落盘后总条数。
@@ -218,9 +237,9 @@ type Subscription struct {
 func (b *EventBus) SubscribeSince(c Cursor) (sub *Subscription, resync bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	// 可续传 ⇔ 同一次运行（同 epoch）、c 不超前（<= head）、且 c 之后的事件都还在窗口里
-	// （窗口最旧 Seq 为 first 时，c 至少要到 first-1 才能把 first..head 一路取全）。
-	if c.Epoch == b.epoch && c.Seq <= b.head && c.Seq >= b.firstSeqLocked()-1 {
+	// 可续传 ⇔ 同一次运行（同 epoch）、Seq>0（首条为 1，<epoch>-0 属零值游标）、c 不超前（<= head）、
+	// 且 c 之后的事件都还在窗口里（窗口最旧 Seq 为 first 时，c 至少要到 first-1 才能把 first..head 一路取全）。
+	if c.Seq > 0 && c.Epoch == b.epoch && c.Seq <= b.head && c.Seq >= b.firstSeqLocked()-1 {
 		return &Subscription{bus: b, next: c.Seq + 1, done: make(chan struct{})}, false
 	}
 	return &Subscription{bus: b, next: b.head + 1, done: make(chan struct{})}, true

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/prompt"
 	"github.com/xcrong/tree/internal/tools"
 )
@@ -28,7 +29,7 @@ import (
 // 引擎拥有生命周期：tools 层只负责启动进程与等退出码（见 tools.StartBackgroundCmd）。
 
 const (
-	bgJobStatusRunning   = "running"
+	bgJobStatusRunning   = events.BgJobStatusRunning
 	bgJobStatusCompleted = "completed"
 	bgJobStatusFailed    = "failed"
 	bgJobStatusTimeout   = "timeout"
@@ -75,14 +76,12 @@ func bgJobIndexLocked(t *domain.Thread, jobID string) int {
 	return -1
 }
 
+// countRunningBgJobs 数与事件/快照共用的在途口径（events.CountRunningBgJobs）。
 func countRunningBgJobs(t *domain.Thread) int {
-	n := 0
-	for _, j := range t.BgJobs {
-		if j.Status == bgJobStatusRunning {
-			n++
-		}
+	if t == nil {
+		return 0
 	}
-	return n
+	return events.CountRunningBgJobs(t.BgJobs)
 }
 
 // pruneBgJobsLocked 保留全部 running 与最近 8 条终态（调用方须持 e.mu，与终态标记同一次落盘）。

@@ -18,12 +18,7 @@ func inflightCounts(t *domain.Thread) (wakeQueue, runningBg int) {
 	if t == nil {
 		return 0, 0
 	}
-	for _, j := range t.BgJobs {
-		if j.Status == bgJobStatusRunning {
-			runningBg++
-		}
-	}
-	return len(t.WakeQueue), runningBg
+	return len(t.WakeQueue), countRunningBgJobs(t)
 }
 
 // inflightChangedLocked 是在途状态每次持久变更的统一收口（调用方须持 e.mu）：

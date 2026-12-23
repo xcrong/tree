@@ -56,6 +56,7 @@ func TestBusConcurrentPublishSubscribeClose(t *testing.T) {
 // 并发下事件流仍按 Seq 严格递增（游标订阅的回放语义不能乱）。
 func TestBusConcurrentPublishKeepsSeqOrder(t *testing.T) {
 	b := NewEventBus()
+	b.Publish(Event{Type: EventTaskUpdated, ThreadID: "priming"}) // Seq=0 游标不可续传，先从 Seq=1 起
 	start := b.Head()
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {

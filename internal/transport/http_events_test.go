@@ -239,12 +239,12 @@ func TestHTTPEventsResyncOnUnresumableCursor(t *testing.T) {
 	})
 }
 
-// 事件 JSON 的信封字段：v 恒有值、seq/epoch 恒有值、rev/baseRev/commandId 有值才落键。
+// 事件 JSON 的信封字段：v 恒有值、seq/epoch 恒有值、rev/baseRev 有值才落键（commandId 已删）。
 func TestEventDTOEnvelope(t *testing.T) {
 	bus := NewEventBus()
 	sub, _ := bus.SubscribeSince(Cursor{})
 	defer sub.Close()
-	bus.Publish(Event{Type: EventTaskUpdated, ThreadID: "th_1", Rev: 5, BaseRev: 4, CommandID: "cmd_1"})
+	bus.Publish(Event{Type: EventTaskUpdated, ThreadID: "th_1", Rev: 5, BaseRev: 4})
 	bus.Publish(Event{Type: EventBranchDeleted, BranchID: "br_1"}) // 非持久事件：rev/baseRev 缺省
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -269,11 +269,11 @@ func TestEventDTOEnvelope(t *testing.T) {
 	if m["v"] != float64(1) || m["seq"] != float64(1) || m["epoch"] != bus.Epoch() {
 		t.Fatalf("信封字段不对: %v", m)
 	}
-	if m["rev"] != float64(5) || m["baseRev"] != float64(4) || m["commandId"] != "cmd_1" {
-		t.Fatalf("rev/baseRev/commandId 未透传: %v", m)
+	if m["rev"] != float64(5) || m["baseRev"] != float64(4) {
+		t.Fatalf("rev/baseRev 未透传: %v", m)
 	}
 	m2 := toMap()
-	for _, k := range []string{"rev", "baseRev", "commandId"} {
+	for _, k := range []string{"rev", "baseRev"} {
 		if _, ok := m2[k]; ok {
 			t.Fatalf("缺省字段 %s 不应落键: %v", k, m2)
 		}

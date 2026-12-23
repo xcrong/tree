@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/textutil"
 )
 
@@ -268,14 +269,13 @@ type branchDTO struct {
 //   - seq/epoch 全局序号 + 本次运行随机 ID，拼成 SSE 帧的 id: <epoch>-<seq>；
 //   - rev/baseRev 持久事件对应的 Thread 版本（引擎填），前端仅当 baseRev == 本地 rev
 //     才应用补丁，否则拉单 Thread 快照；非持久事件（如 branch.deleted）为 0，不占键；
-//   - commandId  触发该事件的命令幂等键（客户端带过来的那个），呼应请求用。
+//   - commandId 契约已删（生产路径从未赋值，见 events.Event）。
 type eventDTO struct {
 	V              int    `json:"v"`
 	Seq            uint64 `json:"seq"`
 	Epoch          string `json:"epoch"`
 	Rev            uint64 `json:"rev,omitempty"`
 	BaseRev        uint64 `json:"baseRev,omitempty"`
-	CommandID      string `json:"commandId,omitempty"`
 	Type           string `json:"type"`
 	ThreadID       string `json:"threadId,omitempty"`
 	ParentThreadID string `json:"parentThreadId,omitempty"`
@@ -312,7 +312,7 @@ func toThreadSummary(t domain.Thread) threadSummaryDTO {
 		Kind: t.Kind, Title: t.Title, Status: t.Status, Rev: t.Rev,
 		ProviderID: t.ProviderID, Model: t.Model, ThinkingEffort: t.ThinkingEffort, Workspaces: toWorkspaces(t.Workspaces),
 		Usage: toUsage(t.Usage), MessageCount: len(t.Messages),
-		WakeQueueCount: len(t.WakeQueue), RunningBgJobs: countRunningBgJobs(t.BgJobs),
+		WakeQueueCount: len(t.WakeQueue), RunningBgJobs: events.CountRunningBgJobs(t.BgJobs),
 	}
 }
 
@@ -366,18 +366,6 @@ func toSubThread(st domain.SubThread) threadDTO {
 		Children:         []string{}, Messages: toMessages(st.Messages),
 		Summary: st.Summary, Verdict: st.Verdict, Draft: draftJSON(st.Draft),
 	}
-}
-
-// countRunningBgJobs 与 engine.inflightCounts 同口径：只数 status=="running" 的登记
-// （状态字面量与 engine/bgjobs.go 的 bgJobStatusRunning 一致，transport 不 import engine）。
-func countRunningBgJobs(jobs []domain.BackgroundJob) int {
-	n := 0
-	for _, j := range jobs {
-		if j.Status == "running" {
-			n++
-		}
-	}
-	return n
 }
 
 // toWakeQueue 把排队中的唤醒块转成展示项：只取身份与正文首行，正文其余部分（子任务全文、
@@ -584,7 +572,7 @@ func fromEvent(e Event) eventDTO {
 	}
 	return eventDTO{
 		V: e.V, Seq: e.Seq, Epoch: e.Epoch,
-		Rev: e.Rev, BaseRev: e.BaseRev, CommandID: e.CommandID,
+		Rev: e.Rev, BaseRev: e.BaseRev,
 		Type: string(e.Type), ThreadID: e.ThreadID,
 		ParentThreadID: e.ParentThreadID, BranchID: e.BranchID,
 		TaskID: e.TaskID, CallID: e.CallID,

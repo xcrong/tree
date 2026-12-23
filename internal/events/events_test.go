@@ -30,17 +30,24 @@ func TestSubscribeSinceResumesFromCursor(t *testing.T) {
 		t.Fatalf("空总线游标不对: %+v", c0)
 	}
 
+	// 空总线的 <epoch>-0 属零值游标，不可续传（与 Cursor 零值语义一致）。
+	if _, resync := bus.SubscribeSince(c0); !resync {
+		t.Fatal("空总线 <epoch>-0 游标不该可续传")
+	}
+	bus.Publish(Event{Type: EventTurnStarted, ThreadID: "th_1"})
+	c0 = bus.Head()
+
 	// 实时订阅：订阅时还没有事件，随后发布的两条按 Seq 递增送达。
 	live, resync := bus.SubscribeSince(c0)
 	defer live.Close()
 	if resync {
-		t.Fatal("空总线的当前游标不该判不可续传")
+		t.Fatal("首条之后的当前游标不该判不可续传")
 	}
 	bus.Publish(Event{Type: EventTurnStarted, ThreadID: "th_1"})
 	bus.Publish(Event{Type: EventTaskUpdated, ThreadID: "th_1", Payload: 1})
 	c1 := bus.Head()
-	if c1.Seq != 2 {
-		t.Fatalf("发布两条后 head 应为 2，实际 %d", c1.Seq)
+	if c1.Seq != 3 {
+		t.Fatalf("发布三条后 head 应为 3，实际 %d", c1.Seq)
 	}
 	// 断线：订阅抛弃，之后又发生一条事件。
 	live.Close()
@@ -56,7 +63,7 @@ func TestSubscribeSinceResumesFromCursor(t *testing.T) {
 	if ev.Type != EventThreadCompleted || ev.ThreadID != "th_1" {
 		t.Fatalf("续传事件不对: %+v", ev)
 	}
-	if ev.Seq != 3 || ev.Epoch != bus.Epoch() || ev.V != EventSchemaV {
+	if ev.Seq != 4 || ev.Epoch != bus.Epoch() || ev.V != EventSchemaV {
 		t.Fatalf("信封未填全: V=%d Seq=%d Epoch=%q", ev.V, ev.Seq, ev.Epoch)
 	}
 
@@ -73,6 +80,20 @@ func TestSubscribeSinceResumesFromCursor(t *testing.T) {
 	}
 }
 
+// <epoch>-0 是零序号游标（首条事件 Seq 从 1 起），不可作为续传起点：
+// 即便 Epoch 与当前运行相同、且总线尚无事件，也必须判 resync。
+func TestSubscribeSinceZeroSeqNeedsResync(t *testing.T) {
+	bus := NewEventBus()
+	sub, resync := bus.SubscribeSince(Cursor{Epoch: bus.Epoch(), Seq: 0})
+	defer sub.Close()
+	if !resync {
+		t.Fatal("<epoch>-0 游标应判不可续传（resync=true）")
+	}
+	if start := sub.Start(); start != bus.Head() {
+		t.Fatalf("resync 订阅起点应为当前 head=%+v，实际 %+v", bus.Head(), start)
+	}
+}
+
 // 窗口淘汰：订阅者落后超过窗口容量后 Next 报 gap（ok=false），且被淘汰的游标判不可续传。
 // 这是 SSE 只发增量、不发全量的代价定义：丢了增量就必须让前端 resync 全量刷新。
 func TestSlowSubscriberGetsGapAfterWindowEviction(t *testing.T) {
@@ -80,8 +101,8 @@ func TestSlowSubscriberGetsGapAfterWindowEviction(t *testing.T) {
 	start := bus.Head()
 	sub, resync := bus.SubscribeSince(start)
 	defer sub.Close()
-	if resync {
-		t.Fatal("当前游标不该判不可续传")
+	if !resync {
+		t.Fatal("空总线 <epoch>-0 游标不该可续传")
 	}
 
 	for i := 0; i < windowCap+1; i++ {
