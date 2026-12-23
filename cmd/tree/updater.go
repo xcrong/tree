@@ -194,26 +194,25 @@ func (u *updater) fetchLatest(ctx context.Context) (transport.UpdateInfo, error)
 	return base, nil
 }
 
-// PerformUpdate 下载对版资产并原子替换（保留 .backup）。无更新时回
-// {AlreadyUpToDate:true} 由 transport 回 200（不 500）。
+// PerformUpdate 下载对版资产并原子替换（保留 .backup）。更新决策只看本次 fetchRelease
+// 拿到的 release 与当前版本直接比较，不读 CheckUpdate 缓存的 HasUpdate（最多滞后 20 分钟）：
+// 仅新于当前才装，否则回 {AlreadyUpToDate:true} 由 transport 回 200（不 500）。
 func (u *updater) PerformUpdate(ctx context.Context) (transport.UpdateResult, error) {
-	info, err := u.CheckUpdate(ctx, false)
-	if err != nil {
-		return transport.UpdateResult{}, err
-	}
-	if info.Warning != "" && info.LatestVersion == "" {
-		return transport.UpdateResult{}, fmt.Errorf("%s", info.Warning)
-	}
-	if !info.HasUpdate {
-		msg := updateAlreadyMsg
-		if info.Warning != "" {
-			msg = info.Warning
-		}
-		return transport.UpdateResult{Updated: false, AlreadyUpToDate: true, Version: u.current, Message: msg}, nil
-	}
 	rel, err := u.fetchRelease(ctx)
 	if err != nil {
-		return transport.UpdateResult{}, err
+		return transport.UpdateResult{}, fmt.Errorf("更新检查失败：%w", err)
+	}
+	latest := strings.TrimSpace(rel.TagName)
+	var rejectMsg string
+	switch {
+	case rel.Prerelease || rel.Draft:
+		rejectMsg = "远端为预发布/草稿版本，暂无可用更新"
+	case compareVersion(latest, u.current) <= 0:
+		rejectMsg = fmt.Sprintf("%s（远端 %s 不新于当前 %s）", updateAlreadyMsg, latest, u.current)
+	}
+	if rejectMsg != "" {
+		u.setCache(rel, false, exeBackupExists())
+		return transport.UpdateResult{Updated: false, AlreadyUpToDate: true, Version: u.current, Message: rejectMsg}, nil
 	}
 	asset, err := matchAsset(rel.Assets, runtime.GOOS, runtime.GOARCH)
 	if err != nil {
@@ -254,22 +253,29 @@ func (u *updater) PerformUpdate(ctx context.Context) (transport.UpdateResult, er
 		_ = os.Rename(backup, exe) // 第二步失败恢复 backup
 		return transport.UpdateResult{}, fmt.Errorf("替换新二进制失败，已恢复备份: %w", err)
 	}
-	// 成功保留 .backup 供回滚；缓存版本号口径与实际安装一致（重拉时远端可能已换版）
-	installed := strings.TrimSpace(rel.TagName)
-	u.mu.Lock()
-	u.cached.LatestVersion = installed
-	u.cached.ReleaseName = rel.Name
-	u.cached.ReleaseBody = rel.Body
-	u.cached.ReleaseURL = rel.HTMLURL
-	u.cached.PublishedAt = rel.PublishedAt
-	u.cached.HasUpdate = false
-	u.cached.CanRollback = true
-	u.cachedAt = time.Now()
-	u.mu.Unlock()
+	// 成功保留 .backup 供回滚；缓存版本号口径与实际安装一致（本次 rel.TagName）
+	u.setCache(rel, false, true)
 	return transport.UpdateResult{
-		Updated: true, Version: installed,
+		Updated: true, Version: latest,
 		Message: "更新成功，正在重启",
 	}, nil
+}
+
+// setCache 以本次拉取的 release 刷新缓存，LatestVersion 统一取 rel.TagName。
+func (u *updater) setCache(rel releaseInfo, hasUpdate, canRollback bool) {
+	info := transport.UpdateInfo{
+		CurrentVersion: u.current,
+		LatestVersion:  strings.TrimSpace(rel.TagName),
+		HasUpdate:      hasUpdate,
+		CanRollback:    canRollback,
+		ReleaseName:    rel.Name,
+		ReleaseBody:    rel.Body,
+		ReleaseURL:     rel.HTMLURL,
+		PublishedAt:    rel.PublishedAt,
+	}
+	u.mu.Lock()
+	u.cached, u.cachedAt = info, time.Now()
+	u.mu.Unlock()
 }
 
 // Rollback 把 .backup 原子换回（当前 exe 可丢弃不保留，避免链式混乱）。
@@ -337,7 +343,7 @@ func (u *updater) ScheduleRestart() {
 	}()
 }
 
-// fetchRelease 重拉 releases/latest 全量（PerformUpdate 换包用），与 fetchLatest 共用 fetchReleaseMeta。
+// fetchRelease 拉 releases/latest 全量（PerformUpdate 决策与换包共用），与 fetchLatest 共用 fetchReleaseMeta。
 func (u *updater) fetchRelease(ctx context.Context) (releaseInfo, error) {
 	return u.fetchReleaseMeta(ctx)
 }
