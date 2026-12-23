@@ -39,22 +39,29 @@ func (e *Engine) enqueueWakeMode(threadID string, blk domain.Block, startTurn bo
 		return false
 	}
 	p.WakeQueue = append(p.WakeQueue, blk)
+	// 先把入队落盘再出队：崩溃窗口里至少保住这条回调（启动尾扫会续跑），不因随后的 pop 一起丢。
 	e.saveThreadLocked(p)
-	if !startTurn || e.bgClosed.Load() {
-		queued := len(p.WakeQueue)
-		e.mu.Unlock()
-		slog.Info("enqueueWake 已入队（不启 turn）", "thread", threadID, "name", blk.Name, "queued", queued)
-		return true
+	startNow := startTurn && !e.bgClosed.Load()
+	var runCtx context.Context
+	var taskID string
+	started := false
+	if startNow {
+		// 入队后当场出队（起 turn）是同一临界区里的两次改动：合并成一次 bump 一条事件落盘，
+		// 免得一次入队连发两条事件、rev 多跳一格（随后 thread.turn_started 自会再 bump 一次）。
+		runCtx, taskID, started = e.startQueuedLocked(threadID)
 	}
-	runCtx, taskID, started := e.startQueuedLocked(threadID)
+	e.inflightChangedLocked(threadID, p)
 	queued := len(p.WakeQueue)
 	e.mu.Unlock()
-	if started {
+	switch {
+	case started:
 		slog.Info("enqueueWake 已唤醒 Thread", "thread", threadID, "name", blk.Name, "task", taskID)
 		go e.runLoop(runCtx, threadID, taskID)
-		return true
+	case !startNow:
+		slog.Info("enqueueWake 已入队（不启 turn）", "thread", threadID, "name", blk.Name, "queued", queued)
+	default:
+		slog.Info("enqueueWake 已入队", "thread", threadID, "name", blk.Name, "queued", queued)
 	}
-	slog.Info("enqueueWake 已入队", "thread", threadID, "name", blk.Name, "queued", queued)
 	return true
 }
 

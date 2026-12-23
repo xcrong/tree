@@ -46,6 +46,26 @@ interface Props {
 
 const COLLAPSED_KEY = "tree.threads.collapsed";
 
+/** 在途标识的入参：WakeQueue 条数 + running 后台 exec 条数（后端 0 省略，缺省按 0）。 */
+export interface InflightCounts {
+  wakeQueueCount?: number;
+  runningBgJobs?: number;
+}
+
+/**
+ * 在途呼吸灯的无障碍标题（Thread 行状态图标右上角黄灯；Branch 行不聚合）。
+ * 两者皆为 0/缺省回 null（不亮灯）；行内不占文字宽度，完整语义走 title / aria-label。
+ */
+export function inflightChip(t: InflightCounts): string | null {
+  const waking = t.wakeQueueCount ?? 0;
+  const bg = t.runningBgJobs ?? 0;
+  if (waking <= 0 && bg <= 0) return null;
+  const hints: string[] = [];
+  if (waking > 0) hints.push(`${waking} 条唤醒回调排队等父空闲`);
+  if (bg > 0) hints.push(`${bg} 个后台命令运行中`);
+  return `在途：${hints.join("，")}`;
+}
+
 /** 侧栏拖拽宽度：默认 260px，上下限 180–480px，App 落盘记忆。 */
 export const DEFAULT_SIDEBAR_WIDTH = 260;
 export const MIN_SIDEBAR_WIDTH = 180;
@@ -443,6 +463,7 @@ export default memo(function Sidebar({
     const runningKids = kids.filter((k) => k.status === "running").length;
     // 行元信息的完整文案：可见部分压成「N子·K」，这里给 title 与读屏 sr-only 共用。
     const kidsHint = kids.length > 0 ? `${kids.length} 个 SubThread${runningKids > 0 ? `，${runningKids} 个运行中` : ""}` : "";
+    const inflightTitle = inflightChip(t);
     const canDelete = !running;
     const canArchive = !running;
     const confirming = isConfirming("thread", t.id);
@@ -466,8 +487,14 @@ export default memo(function Sidebar({
             onClick={() => onSelectThread(t.id)}
             title={`${t.title || t.id}\n${label(t)} · ${t.status}${t.providerId ? `\nprovider: ${t.providerId}` : ""}${t.model ? `\nmodel: ${t.model}` : ""}`}
           >
-            <span className={`dot status-${t.status}`} role="img" aria-label={t.status}>
-              <ThreadIcon status={t.status} />
+            {/* 在途黄灯叠在状态图标右上角（不占横向行宽，也不被右侧 .node-actions 盖住） */}
+            <span className="status-dot-wrap">
+              <span className={`dot status-${t.status}`} role="img" aria-label={t.status}>
+                <ThreadIcon status={t.status} />
+              </span>
+              {inflightTitle ? (
+                <span className="inflight-dot" role="img" title={inflightTitle} aria-label={inflightTitle} />
+              ) : null}
             </span>
             <span className="node-title">{t.title || t.id}</span>
             {parentHint && <span className="child-count">父：{parentHint}</span>}
@@ -625,8 +652,9 @@ export default memo(function Sidebar({
     );
   };
 
-  // 收起轨红点只看已加载的活跃 threads（与搜索同口径）：任一 running 即亮，无数据则不显。
+  // 收起轨红点只看已加载的活跃 threads（与搜索同口径）：任一 running 或在途即亮，无数据则不显。
   const hasRunning = threads.some((t) => t.status === "running");
+  const hasInflight = threads.some((t) => (t.wakeQueueCount ?? 0) > 0 || (t.runningBgJobs ?? 0) > 0);
 
   return (
     <aside className="sidebar" ref={sidebarRef}>
@@ -664,8 +692,13 @@ export default memo(function Sidebar({
           </button>
           {hasUpdate ? <span className="status-update-dot" aria-hidden="true" /> : null}
         </span>
-        {hasRunning ? (
-          <span className="rail-running-dot" role="img" title="有子任务运行中" aria-label="有子任务运行中" />
+        {hasRunning || hasInflight ? (
+          <span
+            className="rail-running-dot"
+            role="img"
+            title={hasInflight ? "有运行中或在途（排队/后台命令）任务" : "有子任务运行中"}
+            aria-label={hasInflight ? "有运行中或在途任务" : "有子任务运行中"}
+          />
         ) : null}
       </div>
       <div className="brand-row">

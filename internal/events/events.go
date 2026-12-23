@@ -30,9 +30,10 @@ const (
 	EventThreadInterrupted  EventType = "thread.interrupted"   // Payload 为终态字符串：cancelled|interrupted（与 domain.Status 值一致；前端缺失回退 cancelled）
 	EventThreadTitleUpdated EventType = "thread.title_updated" // 标题并行生成完成（runLoop起手LLM精修，不再堵completed，前端refreshOne即可）
 	EventThreadDeleted      EventType = "thread.deleted"
-	EventThreadArchived     EventType = "thread.archived"  // Payload bool：true=归档，false=取消归档
-	EventThreadCompacted    EventType = "thread.compacted" // compact 完成（auto/手动），Payload 为压缩后模型窗口条数（与 CompactInfo.After 同口径）
-	EventBranchDeleted      EventType = "branch.deleted"   // ThreadID 为空、BranchID 为被删 Branch（各被删 Thread 的 thread.deleted 先行）
+	EventThreadArchived     EventType = "thread.archived"         // Payload bool：true=归档，false=取消归档
+	EventThreadCompacted    EventType = "thread.compacted"        // compact 完成（auto/手动），Payload 为压缩后模型窗口条数（与 CompactInfo.After 同口径）
+	EventThreadInflight     EventType = "thread.inflight_changed" // 在途状态变更（WakeQueue 入队/出队、BgJobs 登记/终态），Payload 为 {wakeQueueCount,runningBgJobs} 计数；前端只据此拉一次快照
+	EventBranchDeleted      EventType = "branch.deleted"          // ThreadID 为空、BranchID 为被删 Branch（各被删 Thread 的 thread.deleted 先行）
 )
 
 // EventSchemaV 是事件信封的 schema 版本（Event.V 恒等于它）。

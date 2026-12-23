@@ -20,6 +20,8 @@ import { copyText } from "../utils/clipboard";
 import { buildCombos, findCombo, parseCombo, type Combo } from "../utils/providerCombos";
 import { StatusBlock } from "./PixelBlock";
 import { Icon } from "./icons";
+import { InflightBadge } from "./InflightBadge";
+import type { InflightData } from "../hooks/useInflight";
 
 // 状态栏用量即选中项（Thread/SubThread）元数据 usage（累计值）：空=未产生用量，展示占位“—”。
 export type UsageProp = ThreadUsage | null | undefined;
@@ -473,6 +475,7 @@ function StatusBar({
   canStop,
   stopping,
   onStop,
+  inflight,
 }: {
   status: StatusInfo;
   /** 选中 Thread累计用量（输入/输出/Hit/缓存率）：不再常驻底栏，只由容量树面板透传给 UsageStats。 */
@@ -503,6 +506,8 @@ function StatusBar({
   stopping?: boolean;
   /** 调后端 POST /api/threads/{id}/interrupt 中断选中项。 */
   onStop?: () => void;
+  /** 选中 Thread 的在途计数与明细（App 透传；两者皆空/0 时徽标不渲染）。 */
+  inflight?: InflightData;
 }) {
   const live = (providers ?? []).length > 0;
 
@@ -612,6 +617,7 @@ function StatusBar({
             <Icon name="stop" size={12} />
           </button>
         ) : null}
+        <InflightBadge inflight={inflight} />
         {workdir ? (
           <span className="status-path-wrap">
             <button

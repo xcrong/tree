@@ -2,9 +2,11 @@ package transport
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/textutil"
 )
 
 // ProviderInfo 是 GET /api/providers 的一项：当前值标 Current。
@@ -149,6 +151,10 @@ type threadSummaryDTO struct {
 	Workspaces     []workspaceDTO    `json:"workspaces"`
 	Usage          usageDTO          `json:"usage"`
 	MessageCount   int               `json:"messageCount"`
+	// 在途计数（0 省略，列表项与全量都带）：排队等父空闲消费的回调条数 / 运行中的后台 exec 个数。
+	// 侧栏与底栏徽标只读这两个数，明细只在全量快照里（见 threadDTO）。
+	WakeQueueCount int `json:"wakeQueueCount,omitempty"`
+	RunningBgJobs  int `json:"runningBgJobs,omitempty"`
 }
 
 type blockDTO struct {
@@ -207,6 +213,32 @@ type threadDTO struct {
 	Summary  string          `json:"summary"`
 	Verdict  string          `json:"verdict"`
 	Draft    json.RawMessage `json:"draft,omitempty"`
+	// 在途明细（空省略，只在全量里带）：排队等父空闲消费的回调 + 后台 exec 登记。
+	WakeQueue []wakeQueueItemDTO `json:"wakeQueue,omitempty"`
+	BgJobs    []bgJobDTO         `json:"bgJobs,omitempty"`
+}
+
+// wakeQueueItemDTO 是排队中的一条唤醒回调：只下发展示所需的身份与首行标签。
+// done 块正文（domain.Block.Text）后面还带着子任务全文/日志预览与日志绝对路径，
+// 绝不整段透出——正文等它出队落成消息后再走 messages。
+type wakeQueueItemDTO struct {
+	Name   string `json:"name"`            // done 块 Name：SubThread ID 或后台 job ID
+	Source string `json:"source"`          // subthread | exec（由 done 块 Args 判定）
+	Label  string `json:"label,omitempty"` // done 块正文首行（≤120 字符）
+}
+
+// bgJobDTO 是后台 exec 的展示形态：不下发 OutputPath/PidPath/ExitPath/Cwd/PID/PGID，
+// 绝对路径与进程号只留服务端与当次 toolresult（要日志正文另走按需读接口）。
+type bgJobDTO struct {
+	ID         string `json:"id"`
+	ToolCallID string `json:"toolCallId,omitempty"`
+	Cmd        string `json:"cmd"`
+	Status     string `json:"status"` // running|completed|failed|timeout|killed|lost
+	StartedAt  string `json:"startedAt,omitempty"`
+	TimeoutSec int    `json:"timeoutSec,omitempty"`
+	HasExit    bool   `json:"hasExit,omitempty"`
+	ExitCode   int    `json:"exitCode,omitempty"`
+	ErrText    string `json:"errText,omitempty"`
 }
 
 // branchDTO 是 Branch：绑定单个目录（不可改）+ Thread ID。
@@ -268,6 +300,7 @@ func toThreadSummary(t domain.Thread) threadSummaryDTO {
 		Kind: t.Kind, Title: t.Title, Status: t.Status, Rev: t.Rev,
 		ProviderID: t.ProviderID, Model: t.Model, ThinkingEffort: t.ThinkingEffort, Workspaces: toWorkspaces(t.Workspaces),
 		Usage: toUsage(t.Usage), MessageCount: len(t.Messages),
+		WakeQueueCount: len(t.WakeQueue), RunningBgJobs: countRunningBgJobs(t.BgJobs),
 	}
 }
 
@@ -311,6 +344,7 @@ func toThread(t domain.Thread) threadDTO {
 		threadSummaryDTO: toThreadSummary(t),
 		Children:         children, Messages: toMessages(t.Messages),
 		Summary: t.Summary, Verdict: t.Verdict, Draft: draftJSON(t.Draft),
+		WakeQueue: toWakeQueue(t.WakeQueue), BgJobs: toBgJobs(t.BgJobs),
 	}
 }
 
@@ -320,6 +354,64 @@ func toSubThread(st domain.SubThread) threadDTO {
 		Children:         []string{}, Messages: toMessages(st.Messages),
 		Summary: st.Summary, Verdict: st.Verdict, Draft: draftJSON(st.Draft),
 	}
+}
+
+// countRunningBgJobs 与 engine.inflightCounts 同口径：只数 status=="running" 的登记
+// （状态字面量与 engine/bgjobs.go 的 bgJobStatusRunning 一致，transport 不 import engine）。
+func countRunningBgJobs(jobs []domain.BackgroundJob) int {
+	n := 0
+	for _, j := range jobs {
+		if j.Status == "running" {
+			n++
+		}
+	}
+	return n
+}
+
+// toWakeQueue 把排队中的唤醒块转成展示项：只取身份与正文首行，正文其余部分（子任务全文、
+// 日志预览、日志绝对路径）不下发——它出队落成消息后自会走 messages。
+func toWakeQueue(blocks []domain.Block) []wakeQueueItemDTO {
+	if len(blocks) == 0 {
+		return nil
+	}
+	out := make([]wakeQueueItemDTO, 0, len(blocks))
+	for _, blk := range blocks {
+		source := "subthread"
+		if blk.Args == "exec" {
+			source = "exec"
+		}
+		out = append(out, wakeQueueItemDTO{Name: blk.Name, Source: source, Label: wakeLabel(blk.Text)})
+	}
+	return out
+}
+
+// wakeLabel 取正文首行并截断（唤醒块首行是身份串：SubThread th_x (title) completed /
+// Background exec bg_x (cmd) completed）。
+func wakeLabel(text string) string {
+	line, _, _ := strings.Cut(text, "\n")
+	return textutil.TruncRunes(strings.TrimSpace(line), 120)
+}
+
+// toBgJobs 把后台 exec 登记转成展示形态；终态条目的 exitCode 只在 hasExit 时才有意义。
+func toBgJobs(jobs []domain.BackgroundJob) []bgJobDTO {
+	if len(jobs) == 0 {
+		return nil
+	}
+	out := make([]bgJobDTO, 0, len(jobs))
+	for _, j := range jobs {
+		dto := bgJobDTO{
+			ID: j.ID, ToolCallID: j.ToolCallID, Cmd: j.Cmd, Status: j.Status,
+			TimeoutSec: j.TimeoutSec, HasExit: j.HasExit, ErrText: j.ErrText,
+		}
+		if j.HasExit {
+			dto.ExitCode = j.ExitCode
+		}
+		if !j.StartedAt.IsZero() {
+			dto.StartedAt = j.StartedAt.UTC().Format(time.RFC3339)
+		}
+		out = append(out, dto)
+	}
+	return out
 }
 
 func toBranch(b domain.Branch) branchDTO {

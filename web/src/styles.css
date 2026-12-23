@@ -120,6 +120,11 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* 行状态位：16px 居中容器，形态由 ThreadIcon 出的像素树决定（树 = Thread、苗 = SubThread）。
  * 宽度保持 16px：三种树按 kind 挑 scale 后最宽即 oak 16×1.0 = 16px（sapling 14 / sprout 14.4），不撑破。 */
 .dot { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex-shrink: 0; }
+/* 在途黄灯：侧栏行宽紧张，文字 chip 会被 hover/选中时浮出的 .node-actions 盖住，
+ * 故改为绝对定位叠在状态图标右上角、不占横向布局的呼吸灯；z-index 保证窄侧栏时也不被操作钮盖住。
+ * 动画复用 block-pulse，reduced-motion 由 tokens.css 全局 * 规则兜底。 */
+.status-dot-wrap { position: relative; display: inline-flex; flex-shrink: 0; z-index: 1; }
+.inflight-dot { position: absolute; top: -1px; right: -2px; width: 7px; height: 7px; border-radius: 50%; background: var(--tree-status-warn); animation: block-pulse 1.2s ease-in-out infinite; }
 /* 行状态树外壳：只负责 inline-flex 排版与整体压暗（cancelled .5 / archived .4 走 style 的 opacity） */
 .thread-icon { display: inline-flex; }
 
@@ -713,6 +718,28 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .ctx-bar-tick { position: absolute; top: -2px; bottom: -2px; width: 3px; margin-left: -1.5px; border-radius: 999px; background: var(--tree-text-primary); }
 .ctx-window-labels { display: flex; justify-content: space-between; gap: var(--tree-space-3); color: var(--tree-text-dim); line-height: 1.5; font-variant-numeric: tabular-nums; }
 .ctx-window-used { color: var(--tree-text-primary); font-weight: 600; }
+/* 底栏在途徽标：计数省略/为 0 时不挂 DOM；徽标与就地面板同一安全岛（hover 预展 / click 钉住）。
+ * 面板 bottom:36px 贴底栏上沿；色值全走 --tree-* token。 */
+.inflight-wrap { position: relative; display: inline-flex; align-items: center; height: 100%; flex-shrink: 0; }
+.inflight-badge { display: inline-flex; align-items: center; background: var(--tree-accent-soft-bg); border: 1px solid var(--tree-accent-soft-border); border-radius: var(--tree-radius-sm); color: var(--tree-accent); font-family: var(--tree-font-mono); font-size: var(--tree-font-2xs); line-height: 1.4; padding: 2px var(--tree-space-2); white-space: nowrap; cursor: pointer; font-variant-numeric: tabular-nums; }
+.inflight-badge:hover { background: var(--tree-accent-press-bg); }
+.inflight-badge:focus-visible { outline: 1px solid var(--tree-accent); outline-offset: -1px; }
+.inflight-panel { position: absolute; bottom: 36px; left: 0; z-index: 20; width: 360px; max-width: calc(100vw - var(--tree-space-5)); max-height: 60dvh; overflow: auto; padding: var(--tree-space-3); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); box-shadow: var(--tree-shadow-md); font-size: var(--tree-font-xs); }
+.inflight-section + .inflight-section { margin-top: var(--tree-space-2); padding-top: var(--tree-space-2); border-top: 1px solid var(--tree-border); }
+.inflight-title { color: var(--tree-text-primary); font-weight: 600; line-height: 1.5; }
+.inflight-note { color: var(--tree-text-dim); font-size: var(--tree-font-2xs); line-height: 1.5; }
+.inflight-empty { color: var(--tree-text-faint); font-size: var(--tree-font-2xs); line-height: 1.5; }
+.inflight-list { list-style: none; margin: var(--tree-space-1) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--tree-space-1); }
+.inflight-row { display: flex; align-items: baseline; gap: var(--tree-space-2); min-width: 0; line-height: 1.5; }
+.inflight-src { flex-shrink: 0; color: var(--tree-accent); font-family: var(--tree-font-mono); font-size: var(--tree-font-2xs); }
+.inflight-src.is-exec { color: var(--tree-status-warn-text); }
+.inflight-label { color: var(--tree-text-primary); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inflight-row.is-job { flex-direction: column; align-items: stretch; gap: 2px; padding: var(--tree-space-1) var(--tree-space-2); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); }
+.inflight-row.is-job.is-running { border-color: var(--tree-accent-soft-border); background: var(--tree-accent-soft-bg); }
+.inflight-job-top { display: flex; align-items: center; gap: var(--tree-space-1); min-width: 0; }
+.inflight-job-top svg { flex-shrink: 0; color: var(--tree-text-dim); }
+.inflight-cmd { font-family: var(--tree-font-mono); color: var(--tree-text-primary); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inflight-job-meta { color: var(--tree-text-dim); font-size: var(--tree-font-2xs); line-height: 1.5; padding-left: calc(12px + var(--tree-space-1)); overflow-wrap: anywhere; }
 
 /* ---- 设置页与弹窗（追加，不改现有布局） ---- */
 .dialog-mask { position: fixed; inset: 0; background: var(--tree-mask); display: flex; align-items: center; justify-content: center; z-index: 50; padding: var(--tree-space-5); }

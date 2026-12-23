@@ -216,7 +216,7 @@ func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID
 		return tools.Result{Output: err.Error(), IsErr: true}
 	}
 	t.BgJobs = append(t.BgJobs, desc)
-	e.saveThreadLocked(t)
+	e.inflightChangedLocked(threadID, t)
 	e.mu.Unlock()
 
 	bgCtx, cancelCtx := context.WithTimeout(context.WithoutCancel(callCtx), ttl)
@@ -230,7 +230,7 @@ func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID
 				tt.BgJobs[idx].Status = bgJobStatusFailed
 				tt.BgJobs[idx].ErrText = err.Error()
 				pruneBgJobsLocked(tt)
-				e.saveThreadLocked(tt)
+				e.inflightChangedLocked(threadID, tt)
 			}
 		}
 		e.mu.Unlock()
@@ -261,7 +261,7 @@ func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID
 				tt2.BgJobs[idx2].Status = bgJobStatusFailed
 				tt2.BgJobs[idx2].ErrText = "background exec aborted before start completed: program stopping or thread archived"
 				pruneBgJobsLocked(tt2)
-				e.saveThreadLocked(tt2)
+				e.inflightChangedLocked(threadID, tt2)
 			}
 		}
 		e.mu.Unlock()
@@ -276,6 +276,7 @@ func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID
 	e.bgJobs[jobID] = rt
 	tt.BgJobs[idx].PID = handle.PID
 	tt.BgJobs[idx].PGID = handle.PGID
+	// pid/pgid 只供服务端收尸，不进 DTO：这次回填不 bump 版本也不发事件。
 	e.saveThreadLocked(tt)
 	e.mu.Unlock()
 
@@ -416,7 +417,7 @@ func (e *Engine) finishBgJobOnce(rt *bgRuntime, threadID, jobID, status string, 
 	t.BgJobs[idx].HasExit = hasExit
 	t.BgJobs[idx].ErrText = errText
 	pruneBgJobsLocked(t)
-	e.saveThreadLocked(t)
+	e.inflightChangedLocked(threadID, t)
 }
 
 // markBgJobTerminalOnly 只标终态不入队（重挂发现 done 块已存在时的去重路径）。
@@ -439,7 +440,7 @@ func (e *Engine) markBgJobTerminalOnly(rt *bgRuntime, threadID, jobID, status st
 	t.BgJobs[idx].HasExit = hasExit
 	t.BgJobs[idx].ErrText = errText
 	pruneBgJobsLocked(t)
-	e.saveThreadLocked(t)
+	e.inflightChangedLocked(threadID, t)
 }
 
 // readBgPreview 读日志尾部窗口（≤64KB）再截 ≤8KB 预览，绝不整文件读入内存。

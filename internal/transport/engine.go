@@ -33,6 +33,7 @@ const (
 	EventThreadDeleted      = events.EventThreadDeleted
 	EventThreadArchived     = events.EventThreadArchived
 	EventThreadCompacted    = events.EventThreadCompacted
+	EventThreadInflight     = events.EventThreadInflight
 	EventBranchDeleted      = events.EventBranchDeleted
 )
 

@@ -310,6 +310,35 @@ export interface Thread {
   usage?: ThreadUsage | null;
   // 未发送输入草稿（全量才有，TipTap Doc JSON；null/缺失=无；刷新/重启后靠它恢复输入）。
   draft?: Record<string, unknown> | null;
+  // 在途状态：省略=未知/0（不编 0）；明细数组仅全量快照有，摘要态/旧快照可能缺失。
+  wakeQueueCount?: number;
+  runningBgJobs?: number;
+  wakeQueue?: WakeQueueItem[];
+  bgJobs?: BgJob[];
+}
+
+// 在途状态（后端 threadSummaryDTO / threadDTO 新增字段，省略=未知/0，前端不编 0）：
+// wakeQueueCount/runningBgJobs 来自摘要与全量 DTO（为 0 时后端省略）；
+// wakeQueue/bgJobs 只在 GET /api/threads/{id} 全量快照下发（空时省略）。
+// WakeQueue：SubThread 终态回调 FIFO，父 turn 跑完后逐条起新 turn 消费。
+export interface WakeQueueItem {
+  name: string;
+  source?: "subthread" | "exec";
+  /** 唤醒块首行，可能缺失/很长，展示层按缺失处理并自行截断。 */
+  label?: string;
+}
+
+// BgJob：后台 exec 登记；除 id/cmd/status 外都可缺失，running 全在、终态最多 8 条。
+export interface BgJob {
+  id: string;
+  cmd: string;
+  status: "running" | "completed" | "failed" | "timeout" | "killed" | "lost";
+  startedAt?: string;
+  timeoutSec?: number;
+  hasExit?: boolean;
+  exitCode?: number;
+  errText?: string;
+  toolCallId?: string;
 }
 
 // SubThread：parentThreadId 必填；children 后端保证恒空（SubThread禁开子）。

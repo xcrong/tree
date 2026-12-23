@@ -48,6 +48,7 @@
 // 非 2xx 统一抛出后端 {error} 原文（中文），调用方直接展示 err.message。
 
 import type {
+  BgJob,
   Block,
   BlockKind,
   Branch,
@@ -68,6 +69,7 @@ import type {
   ThreadKind,
   UpdateResult,
   VersionInfo,
+  WakeQueueItem,
   Workspace,
 } from "../types";
 import { log } from "../log";
@@ -180,6 +182,53 @@ function toBranch(raw: unknown): Branch {
   };
 }
 
+// 在途明细归一：逐项容错，脏项丢弃；字符串/枚举/可选数字缺省一律省略，不补默认值。
+const BG_JOB_STATUSES = ["running", "completed", "failed", "timeout", "killed", "lost"] as const;
+const WAKE_SOURCES = ["subthread", "exec"] as const;
+
+function toWakeQueueItem(raw: unknown): WakeQueueItem | null {
+  const r = asRecord(raw);
+  const name = asString(r.name);
+  if (!name) return null;
+  const source =
+    typeof r.source === "string" && (WAKE_SOURCES as readonly string[]).includes(r.source)
+      ? (r.source as WakeQueueItem["source"])
+      : undefined;
+  // label 为唤醒块首行，可能缺失/很长；边界只收非空串，截断留给展示层。
+  const label = typeof r.label === "string" && r.label.trim() !== "" ? r.label.trim() : undefined;
+  return {
+    name,
+    ...(source !== undefined ? { source } : {}),
+    ...(label !== undefined ? { label } : {}),
+  };
+}
+
+function toBgJob(raw: unknown): BgJob | null {
+  const r = asRecord(raw);
+  const id = asString(r.id);
+  const cmd = asString(r.cmd);
+  // id/cmd/status 是必需三元组，缺一即为脏项；枚举不猜默认（running/终态混猜会误导展示）。
+  if (!id || !cmd) return null;
+  if (typeof r.status !== "string" || !(BG_JOB_STATUSES as readonly string[]).includes(r.status)) return null;
+  const status = r.status as BgJob["status"];
+  const startedAt = typeof r.startedAt === "string" && r.startedAt !== "" ? r.startedAt : undefined;
+  const timeoutSec = typeof r.timeoutSec === "number" && Number.isFinite(r.timeoutSec) ? r.timeoutSec : undefined;
+  const exitCode = typeof r.exitCode === "number" && Number.isFinite(r.exitCode) ? r.exitCode : undefined;
+  const errText = typeof r.errText === "string" && r.errText !== "" ? r.errText : undefined;
+  const toolCallId = typeof r.toolCallId === "string" && r.toolCallId !== "" ? r.toolCallId : undefined;
+  return {
+    id,
+    cmd,
+    status,
+    ...(startedAt !== undefined ? { startedAt } : {}),
+    ...(timeoutSec !== undefined ? { timeoutSec } : {}),
+    ...(typeof r.hasExit === "boolean" ? { hasExit: r.hasExit } : {}),
+    ...(exitCode !== undefined ? { exitCode } : {}),
+    ...(errText !== undefined ? { errText } : {}),
+    ...(toolCallId !== undefined ? { toolCallId } : {}),
+  };
+}
+
 // Thread 全量 DTO：Thread 与 SubThread 同形（后者多 parentThreadId、children 恒空）。
 function toThread(raw: unknown): Thread {
   const r = asRecord(raw);
@@ -215,6 +264,19 @@ function toThread(raw: unknown): Thread {
     thinkingEffort: typeof r.thinkingEffort === "string" ? r.thinkingEffort : "",
     ...(usage !== undefined ? { usage } : {}),
     ...(draft !== undefined ? { draft } : {}),
+    // 在途计数：为 0 时后端省略；这里只在存在且为有限非负数时写入，绝不编 0。
+    ...(typeof r.wakeQueueCount === "number" && Number.isFinite(r.wakeQueueCount) && r.wakeQueueCount >= 0
+      ? { wakeQueueCount: r.wakeQueueCount }
+      : {}),
+    ...(typeof r.runningBgJobs === "number" && Number.isFinite(r.runningBgJobs) && r.runningBgJobs >= 0
+      ? { runningBgJobs: r.runningBgJobs }
+      : {}),
+    ...(Array.isArray(r.wakeQueue)
+      ? { wakeQueue: r.wakeQueue.map(toWakeQueueItem).filter((x): x is WakeQueueItem => x !== null) }
+      : {}),
+    ...(Array.isArray(r.bgJobs)
+      ? { bgJobs: r.bgJobs.map(toBgJob).filter((x): x is BgJob => x !== null) }
+      : {}),
   };
 }
 

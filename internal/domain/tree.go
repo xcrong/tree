@@ -75,13 +75,15 @@ type Thread struct {
 	Draft           string   // 未发送输入草稿（TipTap Doc JSON 字符串，空=无；前端 1s 节流+切 Thread 时 PUT，后端随 meta 落盘；发送成功清掉）
 	// WakeQueue 是 SubThread 终态回调的持久化 FIFO：每项一个 done 块，父当前 turn 跑完才逐条起新 turn 消费，
 	// 避免 done 插进父跑流 mid-task；取消/中断保留待后续，归档清空；随 meta.json 落盘。
+	// 入队/出队发 thread.inflight_changed 并 bump Rev（界面据此显示「排队中」）。
 	WakeQueue []Block
 	// BgJobs 是本 Thread 后台 exec 的持久化登记：running 条供上限/删除校验与启动清理孤儿，
-	// 终态保留最近 8 条供去重与审计；不进 SubThread。
+	// 终态保留最近 8 条供去重与审计；不进 SubThread。登记/终态同走 thread.inflight_changed。
 	BgJobs []BackgroundJob
 	// Rev 是事件粒度版本（随 meta.json 落盘）：每个「发事件且改持久状态」的变更自增一次
 	// （turn_started、每批工具结果 toolresult、compact(auto/手动)、重启修复、spawn 终态等）；
-	// assistant 正文、跑中 steer 入流、WakeQueue done 落盘是「无事件追加」不 bump
+	// WakeQueue 入队/出队、BgJobs 登记/终态也各算一次（走 thread.inflight_changed）；
+	// assistant 正文、跑中 steer 入流是「无事件追加」不 bump
 	// （前端靠 tool_finished 的 Total 与全量快照对齐）。事件的 Rev/BaseRev 与前端快照守卫都读它；草稿不改 Rev。
 	Rev uint64
 }

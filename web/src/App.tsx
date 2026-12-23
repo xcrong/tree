@@ -34,6 +34,7 @@ import { LazyFallback, ManualBranchForm, MobileModelSelect, RightPanelMount, Set
 import { showToast } from "./utils/toast";
 import type { SettingsCloseGuard, SettingsTab } from "./components/Settings";
 import { useLiveFeed } from "./hooks/useLiveFeed";
+import { useInflight } from "./hooks/useInflight";
 import { useThreadTabActions } from "./hooks/useThreadTabActions";
 import { threadIdFromHash, useAppPersistence } from "./hooks/useAppPersistence";
 import { useAppStartup } from "./hooks/useAppStartup";
@@ -372,6 +373,7 @@ export default function App() {
   );
   // 选中 Thread 的直属子任务汇总（计算在 AppChrome.computeSubSummary，BlockStream 只在合计>0 时渲染）。
   const subSummary = useMemo(() => computeSubSummary(threads, selectedThreadId), [threads, selectedThreadId]);
+  const inflight = useInflight(selected);
 
   const isSubSelected = !!selected?.parentThreadId;
   // 底栏选择直派生（规则见 deriveModelSelection，无派生 effect、无乐观双写）。
@@ -972,7 +974,7 @@ export default function App() {
       {panelMount && (
         <RightPanelMount tid={panelMount.tid} width={rightPanelWidth} panelOpen={showRightPanel} onResize={handleRightPanelResize} onClose={handleCloseRightPanel} onInsert={handleInsertTerminalText} onSend={handleSendTerminalText} />
       )}
-      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint="SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitAction={gitAction} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} />
+      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint="SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={handleStatusBarStop} gitBusy={gitBusy} gitAction={gitAction} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} inflight={inflight} />
       {settingsOpen && (
         <SettingsDialog
           online={online}
