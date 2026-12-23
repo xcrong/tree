@@ -45,7 +45,7 @@ func TestResponsesParallelToolCalls(t *testing.T) {
 }
 
 // TestAnthropicProfileMaxTokens 档案 MaxOutputTokens 做 max_tokens：
-// req 优先，其次档案，最后 4096；抬升超档案上限时封顶。
+// req 优先，其次档案，最后 4096；思考抬升受档案封顶，但须保证 max_tokens > budget_tokens。
 func TestAnthropicProfileMaxTokens(t *testing.T) {
 	mk := func(base string, client *http.Client) Provider {
 		p := NewAnthropicProvider(base, "m", "k", client)
@@ -62,11 +62,12 @@ func TestAnthropicProfileMaxTokens(t *testing.T) {
 	if got := captureStreamBody(t, mk, req); got["max_tokens"] != float64(1234) {
 		t.Fatalf("req.MaxTokens 应优先，实际 body=%v", got)
 	}
-	// 抬升超档案上限时封顶到档案值（high 需 17408 > 8000）。
+	// 档案上限 8000 ≤ high 预算 16384，封顶会违反 max_tokens > budget_tokens，
+	// 故宁可超档案上限也要抬升到预算加 1024，保证请求合法。
 	req = baseReq()
 	req.ThinkingEffort = "high"
-	if got := captureStreamBody(t, mk, req); got["max_tokens"] != float64(8000) {
-		t.Fatalf("抬升超档案上限应封顶 8000，实际 body=%v", got)
+	if got := captureStreamBody(t, mk, req); got["max_tokens"] != float64(16384+1024) {
+		t.Fatalf("封顶 ≤ budget 时应抬升到 17408，实际 body=%v", got)
 	}
 	// 无档案时回落 4096。
 	plain := func(base string, client *http.Client) Provider {

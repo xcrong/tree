@@ -182,8 +182,10 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
 		if maxTokens < budget+1024 {
 			raised := budget + 1024
-			// 抬升封顶：档案 MaxOutputTokens > 0 时不超过它。
-			if prof := p.profileFor(model); prof != nil && prof.MaxOutputTokens > 0 && raised > prof.MaxOutputTokens {
+			// 档案 MaxOutputTokens 作封顶，但 enabled 时 Anthropic 强制 max_tokens > budget_tokens；
+			// 封顶仍 ≤ budget 则宁可超档案上限，保证请求合法而非被 API 拒。
+			prof := p.profileFor(model)
+			if prof != nil && prof.MaxOutputTokens > budget && prof.MaxOutputTokens < raised {
 				raised = prof.MaxOutputTokens
 			}
 			payload["max_tokens"] = raised

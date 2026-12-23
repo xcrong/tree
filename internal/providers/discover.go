@@ -49,7 +49,8 @@ type ModelInfo struct {
 	Endpoints        []string `json:"native_endpoints,omitempty"`
 }
 
-// FetchModelsFull 按 Kind 向供应商拉模型列表（含思考能力解析，10s 超时，带该供应商真 Key）。
+// FetchModelsFull 按模型档案生效 Kind（供应商默认 Kind 兜底）向供应商拉模型列表
+// （含思考能力解析，10s 超时，带该供应商真 Key）。
 // 解析兼容 {"data":[{"id":...}]} 与 {"models":[...]}（元素可为对象或纯字符串），去重保序。
 // 非 200/解析失败返回带状态码与截断 body 的 error（不记 Key/完整头）。
 func FetchModelsFull(cp CustomProvider) ([]ModelInfo, error) {
@@ -70,7 +71,13 @@ func FetchModelsFull(cp CustomProvider) ([]ModelInfo, error) {
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", version.UserAgent())
-	switch cp.Kind {
+	// 与请求路径同口径：按模型档案生效 kind 选鉴权头（当前模型或首个档案），
+	// 供应商级 kind 由 EffectiveKindFor 兜底。
+	model := cp.Model
+	if model == "" {
+		model = firstProfileID(cp.ModelProfiles)
+	}
+	switch cp.EffectiveKindFor(model) {
 	case KindAnthropic:
 		if key != "" {
 			req.Header.Set("x-api-key", key)
