@@ -27,23 +27,25 @@ const callTimeout = 90 * time.Second
 // errTruncateLen 截断写入 ServerStatus.Error 的错误文本上限。
 const errTruncateLen = 500
 
-// ToolStatus 是服务器一个已注册远程工具的只读展示信息。
+// ToolStatus 是服务器一个已注册远程工具的只读展示信息（无 HTTP tag，
+// 由 transport 逐字段拷入自己的 DTO 后下发）。
 type ToolStatus struct {
-	RegisteredName string `json:"registeredName"`
-	RemoteName     string `json:"remoteName"`
-	Description    string `json:"description,omitempty"`
-	ReadOnly       bool   `json:"readOnly"`
+	RegisteredName string
+	RemoteName     string
+	Description    string
+	ReadOnly       bool
 }
 
-// ServerStatus 是单服务器在启动后呈现的状态，供 transport DTO 直出与设置页展示。
+// ServerStatus 是单服务器在启动后呈现的只读状态快照；
 // Connected 为 false 时 Error 非空（截断至 500 字，永不含 header 值）。
+// HTTP 契约由 transport 侧 MCPServerDTO 持有，本结构不携带 json tag。
 type ServerStatus struct {
-	ID        string       `json:"id"`
-	URL       string       `json:"url"`
-	Enabled   bool         `json:"enabled"`
-	Connected bool         `json:"connected"`
-	Error     string       `json:"error,omitempty"`
-	Tools     []ToolStatus `json:"tools"`
+	ID        string
+	URL       string
+	Enabled   bool
+	Connected bool
+	Error     string
+	Tools     []ToolStatus
 }
 
 // serverConn 持有单服务器连接与其串行槽（同一连接调用串行化）。
@@ -104,7 +106,7 @@ func NewManager() *Manager {
 	return &Manager{conns: map[string]*serverConn{}}
 }
 
-// ListServerStatuses 返回状态快照副本（transport GET /api/mcp/servers 直用）。
+// ListServerStatuses 返回状态快照副本（供 transport GET /api/mcp/servers 转换）。
 func (m *Manager) ListServerStatuses() []ServerStatus {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

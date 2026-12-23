@@ -123,7 +123,7 @@ func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string)
 	srv := transport.NewServer(eng, bus, staticDir)
 	srv.SetProviders(ctl)
 	srv.SetTrustedHosts(trustedHosts)
-	srv.SetMCP(mcpMgr)
+	srv.SetMCP(mcpMgr.ListServerStatuses)
 	upd := newUpdater(version.Version)
 	// 线上 bin 更新重启交接：Exec 前引擎收尾标 interrupted 落盘（见 engine.PrepareRestart），
 	// 新进程 serve 前由 ResumeInterrupted 续跑被打断的 turn（见下方 Listen 成功后）。
