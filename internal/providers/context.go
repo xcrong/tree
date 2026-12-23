@@ -1,16 +1,18 @@
 package providers
 
-// profileLookup 由嵌 baseProvider 的协议实现满足，供档案查询复用。
-type profileLookup interface {
-	profileFor(string) *ModelProfile
-}
-
-func providerProfile(p Provider, model string) *ModelProfile {
-	lookup, ok := p.(profileLookup)
-	if !ok {
+// profileOf 显式枚举三协议外壳共用的 baseProvider.profileFor。
+// 其余实现（如 engine 测试 stub）无模型档案，回 nil 让调用方走默认兜底。
+func profileOf(p Provider, model string) *ModelProfile {
+	switch v := p.(type) {
+	case *ChatProvider:
+		return v.profileFor(model)
+	case *ResponsesProvider:
+		return v.profileFor(model)
+	case *AnthropicProvider:
+		return v.profileFor(model)
+	default:
 		return nil
 	}
-	return lookup.profileFor(model)
 }
 
 // ContextLimit 取该模型档案的上下文上限（context_tokens），找不到/未配置回 0。
@@ -23,7 +25,7 @@ func ContextLimit(p Provider, model string) int {
 	if m == "" {
 		m = p.ModelName()
 	}
-	if pr := providerProfile(p, m); pr != nil {
+	if pr := profileOf(p, m); pr != nil {
 		return pr.ContextTokens
 	}
 	return 0
@@ -39,7 +41,7 @@ func SupportsVision(p Provider, model string) bool {
 	if m == "" {
 		m = p.ModelName()
 	}
-	if pr := providerProfile(p, m); pr != nil {
+	if pr := profileOf(p, m); pr != nil {
 		return pr.Vision
 	}
 	return false
