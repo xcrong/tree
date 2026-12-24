@@ -2,14 +2,27 @@ package transport
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+)
+
+const (
+	cacheNoCache   = "no-cache"
+	cacheImmutable = "public, max-age=31536000, immutable"
+)
+
+var (
+	headsOpenRe  = regexp.MustCompile(`(?i)<head\b[^>]*>`)
+	headsCloseRe = regexp.MustCompile(`(?i)</head\s*>`)
 )
 
 // 静态托管三级回退：磁盘 web/dist → 内嵌 dist → 可读提示页。
@@ -59,6 +72,97 @@ func resolveStaticDir(cli string) string {
 	return ""
 }
 
+// webBuildID 从实际要返回的 index.html 字节派生构建身份（sha256 前 12 位 hex）。
+// 不用 internal/version 的应用版本：磁盘 web/dist 可独立重编而不重启后端。
+func webBuildID(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+// injectWebBuild 把同一 buildId 注入 index.html 的 <head>，不改磁盘文件。
+func injectWebBuild(data []byte, id string) []byte {
+	meta := []byte(`<meta name="web-build" content="` + id + `">`)
+	insertAt := func(idx int) []byte {
+		out := make([]byte, 0, len(data)+len(meta)+1)
+		out = append(out, data[:idx]...)
+		out = append(out, '\n')
+		out = append(out, meta...)
+		out = append(out, data[idx:]...)
+		return out
+	}
+	if loc := headsOpenRe.FindIndex(data); loc != nil {
+		return insertAt(loc[1])
+	}
+	if loc := headsCloseRe.FindIndex(data); loc != nil {
+		return insertAt(loc[0])
+	}
+	return append(append([]byte{}, meta...), data...)
+}
+
+// indexFile 描述实际要服务的 index.html：磁盘带原 mtime，保 Last-Modified/条件请求语义。
+type indexFile struct {
+	data    []byte
+	modTime time.Time
+}
+
+// indexFile 按需读取当前 index.html（磁盘优先，其次内嵌）。文件很小，不缓存以免重编后滞后。
+func (s *Server) indexFile() (indexFile, bool) {
+	if s.staticDir != "" {
+		full := filepath.Join(s.staticDir, "index.html")
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return indexFile{}, false
+		}
+		var modTime time.Time
+		if st, err := os.Stat(full); err == nil {
+			modTime = st.ModTime()
+		}
+		return indexFile{data: data, modTime: modTime}, true
+	}
+	if s.hasEmbedIndex() {
+		if data, err := fs.ReadFile(s.embedFS, "index.html"); err == nil {
+			return indexFile{data: data}, true
+		}
+	}
+	return indexFile{}, false
+}
+
+// webBuild 返回与 index.html meta 一致的 buildId；无 dist/embed 时为空串。
+func (s *Server) webBuild() string {
+	f, ok := s.indexFile()
+	if !ok {
+		return ""
+	}
+	return webBuildID(f.data)
+}
+
+// serveIndex 注入 buildId 后以 ServeContent 输出 index.html，保留 mtime 与条件请求。
+func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request, f indexFile) {
+	id := webBuildID(f.data)
+	w.Header().Set("Cache-Control", cacheNoCache)
+	w.Header().Set("ETag", `"`+id+`"`)
+	http.ServeContent(w, r, "index.html", f.modTime, bytes.NewReader(injectWebBuild(f.data, id)))
+}
+
+func (s *Server) serveIndexFile(w http.ResponseWriter, r *http.Request) {
+	f, ok := s.indexFile()
+	if !ok {
+		hintPage(w, r)
+		return
+	}
+	s.serveIndex(w, r, f)
+}
+
+// isAssetPath 判断清洗后的相对路径是否属于 /assets/*（带 hash 的构建产物）。
+func isAssetPath(p string) bool {
+	return p == "assets" || strings.HasPrefix(p, "assets/")
+}
+
+// isHashedAsset 判断是否为带构建 hash 的静态产物，可长缓存不可变。
+func isHashedAsset(p string) bool {
+	return strings.HasPrefix(p, "assets/")
+}
+
 func (s *Server) staticOrHint(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		writeErr(w, r, http.StatusNotFound, fmt.Errorf("未知接口 %s", r.URL.Path))
@@ -72,12 +176,27 @@ func (s *Server) staticOrHint(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, r, http.StatusBadRequest, fmt.Errorf("非法路径"))
 			return
 		}
+		if p == "index.html" {
+			s.serveIndexFile(w, r)
+			return
+		}
 		if st, err := os.Stat(full); err == nil && !st.IsDir() {
+			if isHashedAsset(p) {
+				w.Header().Set("Cache-Control", cacheImmutable)
+			} else {
+				w.Header().Set("Cache-Control", cacheNoCache)
+			}
 			http.ServeFile(w, r, full)
 			return
 		}
+		// 缺失的 /assets/* 一律 404：回退 index 会让浏览器把 HTML 当模块执行，
+		// 只报 import 失败而掩盖真正原因（构建版本已过期）。
+		if isAssetPath(p) {
+			http.NotFound(w, r)
+			return
+		}
 		// SPA 回退：前端路由深链直接刷新的兜底。
-		http.ServeFile(w, r, filepath.Join(s.staticDir, "index.html"))
+		s.serveIndexFile(w, r)
 		return
 	}
 	if s.hasEmbedIndex() {
@@ -91,21 +210,30 @@ func (s *Server) staticOrHint(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveEmbed 从内嵌 FS 取文件：精确命中直回，目录/缺失回退 index.html
-// （SPA 深链刷新兜底），内嵌根无 index.html 时退提示页。
+// （SPA 深链刷新兜底，唯 /assets/* 缺失 404），内嵌根无 index.html 时退提示页。
 // p 为已 Clean 的相对路径（""=根，Clean 后不可能逃出根）。
 func (s *Server) serveEmbed(w http.ResponseWriter, r *http.Request, p string) {
 	if p != "" {
 		if data, err := fs.ReadFile(s.embedFS, p); err == nil {
+			if isHashedAsset(p) {
+				w.Header().Set("Cache-Control", cacheImmutable)
+			} else {
+				w.Header().Set("Cache-Control", cacheNoCache)
+			}
 			http.ServeContent(w, r, p, time.Time{}, bytes.NewReader(data))
 			return
 		}
+		if isAssetPath(p) {
+			http.NotFound(w, r)
+			return
+		}
 	}
-	data, err := fs.ReadFile(s.embedFS, "index.html")
-	if err != nil {
+	f, ok := s.indexFile()
+	if !ok {
 		hintPage(w, r)
 		return
 	}
-	http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(data))
+	s.serveIndex(w, r, f)
 }
 
 // hintPage 是 dist 缺失时的可读提示（200 text/html，不 500）：
@@ -122,6 +250,6 @@ func hintPage(w http.ResponseWriter, r *http.Request) {
 <li>开发联调：进 <code>web/</code> 跑 <code>bun run dev</code>，把 proxy 指到本服务。</li>
 <li>构建：<code>bun run build</code> 产出 <code>web/dist</code> 后重启本服务。</li>
 </ol>
-<p>自查：<a href="/api/health">/api/health</a> 应返回 <code>{"ok":true}</code>；Branch 列表 <code><a href="/api/branches">/api/branches</a></code>，单个 Branch <code>/api/branches/{branchId}</code>，Branch 下建 Thread <code>POST /api/branches/{branchId}/threads</code>，Thread/SubThread 走 <code>/api/threads/{id}</code>（共用 <code>th_</code> 序列），事件流 <code>/api/events</code>（SSE，统一 <code>thread.*</code>）。名词：Branch / Thread / SubThread，标题键为 <code>title</code>（统一 <code>th_</code>）。</p>
+<p>自查：<a href="/api/health">/api/health</a> 应返回 <code>{"ok":true,"webBuild":""}</code>；Branch 列表 <code><a href="/api/branches">/api/branches</a></code>，单个 Branch <code>/api/branches/{branchId}</code>，Branch 下建 Thread <code>POST /api/branches/{branchId}/threads</code>，Thread/SubThread 走 <code>/api/threads/{id}</code>（共用 <code>th_</code> 序列），事件流 <code>/api/events</code>（SSE，统一 <code>thread.*</code>）。名词：Branch / Thread / SubThread，标题键为 <code>title</code>（统一 <code>th_</code>）。</p>
 </body></html>`, r.Host)
 }

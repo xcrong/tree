@@ -416,6 +416,7 @@ export function toWorkspaceFilePaths(raw: unknown): string[] {
 export interface Health {
   ok: boolean;
   version?: string;
+  webBuild?: string;
 }
 
 // 快照回包：数据 + 该快照的事件游标（X-Event-Cursor 头，形如 <epoch>-<seq>）。

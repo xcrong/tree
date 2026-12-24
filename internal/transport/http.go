@@ -262,7 +262,8 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 // ---------- handlers ----------
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	// webBuild 派生自当前实际 index.html，供前端检测常驻标签页是否落后于新构建。
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "webBuild": s.webBuild()})
 }
 
 // 静态托管见 static.go（磁盘 web/dist → 内嵌 dist → 提示页三级回退）。

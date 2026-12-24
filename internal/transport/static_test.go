@@ -1,8 +1,12 @@
 package transport
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -50,5 +54,106 @@ func TestStaticEmbedFallback(t *testing.T) {
 	bare.Handler().ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec2.Code != 200 {
 		t.Fatalf("内嵌缺 index 应回提示页：码=%d 体=%s", rec2.Code, rec2.Body.String())
+	}
+}
+
+// TestStaticBuildIdentityAndCache 锁死静态语义与构建身份契约：
+// 缺失 asset 404（不再回退 index）、index/SPA 回退注入 buildId 且 no-cache、
+// asset immutable、health.webBuild 与 meta 一致；磁盘与内嵌两条分支都验。
+func TestStaticBuildIdentityAndCache(t *testing.T) {
+	indexHTML := []byte("<!doctype html><html><head><title>tree</title></head><body></body></html>")
+	asset := []byte("console.log('ok')")
+	metaRe := regexp.MustCompile(`<meta name="web-build" content="([0-9a-f]{12})">`)
+
+	cases := []struct {
+		name  string
+		setup func(*Server, string)
+	}{
+		{"disk", func(s *Server, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "index.html"), indexHTML, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(dir, "assets"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "assets/app.js"), asset, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			s.staticDir = dir
+		}},
+		{"embed", func(s *Server, _ string) {
+			s.SetEmbeddedFS(fstest.MapFS{
+				"index.html":    {Data: indexHTML},
+				"assets/app.js": {Data: asset},
+			})
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, _ := newTestServer()
+			srv.staticDir = "" // 隔离本地 web/dist，只验指定来源
+			tc.setup(srv, t.TempDir())
+			get := func(target string, hdr http.Header) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodGet, target, nil)
+				if hdr != nil {
+					req.Header = hdr
+				}
+				rec := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(rec, req)
+				return rec
+			}
+
+			// 1. 缺失 /assets/* → 404，且 body 不是 index.html
+			if rec := get("/assets/nope.js", nil); rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "<html") {
+				t.Fatalf("缺失 asset 应 404 且非 index：码=%d 体=%s", rec.Code, rec.Body.String())
+			}
+
+			// 2. 根路径 index → no-cache + 注入 buildId meta
+			root := get("/", nil)
+			if root.Code != http.StatusOK || root.Header().Get("Cache-Control") != "no-cache" {
+				t.Fatalf("index 应 200 + no-cache：码=%d 头=%v", root.Code, root.Header())
+			}
+			m := metaRe.FindStringSubmatch(root.Body.String())
+			if m == nil {
+				t.Fatalf("index 应含 web-build meta：%s", root.Body.String())
+			}
+			build := m[1]
+
+			// 3. 命中 /assets/* → immutable
+			if rec := get("/assets/app.js", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {
+				t.Fatalf("asset 应 200 + immutable：码=%d 头=%v", rec.Code, rec.Header())
+			}
+
+			// 4. /api/health 的 webBuild 与 index meta 一致且非空
+			var health struct {
+				OK       bool   `json:"ok"`
+				WebBuild string `json:"webBuild"`
+			}
+			h := get("/api/health", nil)
+			if err := json.Unmarshal(h.Body.Bytes(), &health); err != nil {
+				t.Fatalf("health 非 JSON：%v", err)
+			}
+			if !health.OK || health.WebBuild != build {
+				t.Fatalf("health 应与 index meta 一致：%+v vs %s", health, build)
+			}
+
+			// 5. SPA 深链仍回退 index（同 buildId）
+			deep := get("/threads/th_1", nil)
+			if deep.Code != http.StatusOK || deep.Header().Get("Cache-Control") != "no-cache" || !strings.Contains(deep.Body.String(), build) {
+				t.Fatalf("SPA 深链应回退注入 meta 的 index：码=%d 体=%s", deep.Code, deep.Body.String())
+			}
+
+			// 6. 磁盘 index 保留原 mtime 的条件请求语义
+			if tc.name == "disk" {
+				lm := root.Header().Get("Last-Modified")
+				if lm == "" {
+					t.Fatalf("磁盘 index 应保留 Last-Modified")
+				}
+				if cond := get("/", http.Header{"If-Modified-Since": []string{lm}}); cond.Code != http.StatusNotModified {
+					t.Fatalf("条件请求应 304：码=%d", cond.Code)
+				}
+			}
+		})
 	}
 }

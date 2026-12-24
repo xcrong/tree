@@ -30,6 +30,7 @@ import { useThreadResidency } from "./hooks/useThreadResidency";
 import { useThreadSelection } from "./hooks/useThreadSelection";
 import { useBranchMutations } from "./hooks/useBranchMutations";
 import { useThreadMutations } from "./hooks/useThreadMutations";
+import { useBuildFreshness } from "./hooks/useBuildFreshness";
 
 // Git 视图懒加载拆出首屏包（设置/终端/右面板的懒加载与展示块在 AppChrome）；
 // 挂载语义不变——Suspense 只在首次挂载 suspend 时出 fallback。
@@ -318,6 +319,8 @@ export default function App() {
     />
   ) : null;
 
+  const buildStale = useBuildFreshness();
+
   return (
     <div
       className={`${layout.sidebarOpen ? "app" : "app collapsed"}${layout.showRightPanel ? " panel-open" : ""}`}
@@ -328,6 +331,12 @@ export default function App() {
         } as CSSProperties
       }
     >
+      {buildStale && (
+        <div className="build-stale-banner" role="status">
+          <span>界面已更新，当前页面为旧版本</span>
+          <button type="button" className="btn-ghost" onClick={() => window.location.reload()}>重新加载</button>
+        </div>
+      )}
       <Sidebar
         branches={branches}
         threads={activeThreads}
