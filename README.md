@@ -1,4 +1,17 @@
-# TreeAgent
+<p align="center">
+  <img src="web/public/brand/logo-horizontal.svg" alt="TreeAgent (tree)" width="260" />
+</p>
+
+<p align="center">
+  <strong>World is a Tree.</strong><br />
+  Self-hosted, browser-based coding agent harness
+</p>
+
+<p align="center">
+  <img src="web/public/brand/badges/go.svg" alt="Go 1.27+" />
+  <img src="web/public/brand/badges/bun.svg" alt="Bun web UI" />
+  <img src="web/public/brand/badges/single-binary.svg" alt="single binary" />
+</p>
 
 TreeAgent (`tree`) is a self-hosted, browser-based coding agent harness: Branch → Thread → SubThread delegation, with pixel trees whose shape is the state. A Go backend runs the agent loop, tool execution, and model-provider integrations, while a React web UI is served locally (optionally behind a desktop tray icon). In release builds the production frontend is embedded into a single binary built without CGO. The `find`, `grep`, and `ast_grep` / `ast_outline` tools use separately managed `fd`, `rg`, and `ast-grep` binaries; see [Managed `fd` / `rg` / `ast-grep` binaries](#managed-fd--rg--ast-grep-binaries).
 
@@ -13,6 +26,14 @@ TreeAgent (`tree`) is a self-hosted, browser-based coding agent harness: Branch 
 - **Hierarchical delegation** — `Branch → Thread → SubThread` with bounded concurrency, durable wake-up queues, and explicit merge/acceptance.
 - **Persistence and recovery** — branches, threads, messages, drafts, token usage, and background jobs are stored as JSON; interrupted turns resume after a restart.
 - **Desktop and headless modes** — tray mode for local desktops, headless `tree web` for remote/SSH servers, plus built-in update and rollback in Settings.
+
+## Screenshots
+
+Light and dark themes (fresh workspace):
+
+![TreeAgent UI — light theme](docs/screenshots/ui-light.png)
+
+![TreeAgent UI — dark theme](docs/screenshots/ui-dark.png)
 
 ## Core Concepts
 
@@ -241,6 +262,7 @@ The backend exposes a small HTTP API under `/api/` (branches, threads, providers
 
 ## Further Documentation
 
+- [`BRAND.md`](BRAND.md) — brand naming, voice, brand line, and visual source pointers
 - [`AGENTS.md`](AGENTS.md) — engineering conventions and architectural invariants
 - [`web/DESIGN_SYSTEM.md`](web/DESIGN_SYSTEM.md) — UI design tokens and styling rules
 - [`changelogs/`](changelogs/) — per-version release notes

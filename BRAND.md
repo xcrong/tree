@@ -17,14 +17,14 @@
 
 - 中文：TreeAgent（`tree`）是一个自托管、跑在浏览器里的编码 Agent 调度台：用 Branch → Thread → SubThread 三层结构派活，像素树的形态即状态，单二进制自带工具与模型接入。
 - English: TreeAgent (`tree`) is a self-hosted, browser-based coding agent harness: Branch → Thread → SubThread delegation, pixel trees whose shape is the state, and a single binary with fully automatic local tools.
-- 短版（GitHub description）：`TreeAgent (tree): self-hosted browser coding agent harness; Branch→Thread→SubThread, shape is state`
+- 短版（GitHub description）：`TreeAgent (tree): self-hosted browser coding agent harness. World is a Tree.`
 
 ## 3. 品牌句
 
-主句：**分支派活，形态即状态** / **Branch the work. Shape is the state.**
+主句：**World is a Tree.**（中文释义：世界是一棵树）
 
-- 「分支派活」= Branch → Thread → SubThread 三层委派（见 `README.md` Core Concepts）。
-- 「形态即状态」= 像素树形态即 Thread 状态（`web/src/components/ThreadIcon.tsx`：running 生长小树 / succeeded 挂果橡树 / failed 光秃橡树 / pending 幼苗）。
+- 品牌句是氛围句，不承载功能承诺；对外与 descriptor 成对出现（`World is a Tree.` + `self-hosted, browser-based coding agent harness`），不单独当产品说明。
+- 产品机制仍要用事实说清：`Branch → Thread → SubThread` 三层委派、形态即状态（`web/src/components/ThreadIcon.tsx`：running 生长小树 / succeeded 挂果橡树 / failed 光秃橡树 / pending 幼苗）。
 - 轮换副句（场景化，不替代主句）：一棵树，一层层派活 / One tree, delegated layer by layer.
 - 「形态即状态」对外出现时至少配一次状态对照表，不要孤立使用。
 
@@ -34,7 +34,7 @@
 - 写机制 + 边界，不写形容词；每条特性交代限制与代价（范本：`README.md` 的 `--allow-remote` 警告）。
 - 安全口径三件连写，不省略：默认只监听本机 loopback、无鉴权、`--allow-remote` 显式开启；工具全自动放行、无审批、无路径沙箱，以 OS 权限为准。
 - 幽默只在装饰位（`web/src/components/GroveMotto.tsx`、空态树林），不进错误提示、安全警告、两步确认、配置说明。
-- 禁用词：`Viva`、`world is a tree`、`agent harness for coding agents`（同义反复）、`treeagent` / `Tree Agent` 混写；不加限定的「全自动 / 自主完成 / 安全沙箱 / 无限并行 / 开箱即用」；仓库尚无 LICENSE 文件前的「开源 / open source」营销表述。
+- 禁用词：`Viva`、`agent harness for coding agents`（同义反复）、`treeagent` / `Tree Agent` 混写；不加限定的「全自动 / 自主完成 / 安全沙箱 / 无限并行 / 开箱即用」；仓库尚无 LICENSE 文件前的「开源 / open source」营销表述。
 
 ## 5. 视觉真源
 
@@ -44,7 +44,9 @@
 - 图标：`web/public/brand/{oak-brand,oak-brand-dark,oak-brand-mono,oak-brand-mono-dark}.svg`、`{wordmark,wordmark-dark}.svg`、`logo-horizontal{,-dark,-mono,-mono-dark}.svg`、`logo-stacked{,-dark,-mono,-mono-dark}.svg`；`web/public/{favicon-16,favicon-32}.png`、`apple-touch-icon.png`（180，不透明底，整数倍 11 + 2px 边）、`icon-192.png`、`icon-512.png`、`favicon.ico`（16+32）、`site.webmanifest`；`web/public/favicon.svg` 是保持原几何的 SVG favicon，`web/index.html` 同时保留 SVG link 并追加 32 PNG / apple-touch-icon / manifest。托盘 `cmd/tree/trayicon.png` 为 oak-brand 冠部 rows 0..11 × cols 2..13（5× 最近邻 → 60×60 居中 64×64 透明底，保 22pt 可读）；Windows 资源 `cmd/tree/icon_windows_amd64.syso`（RT_ICON 16/32/48/256 DIB + RT_GROUP_ICON，Windows 构建自动链入）。
 - 方形 App Icon：`#0e1310` 底 + 亮色 oak，16×16 网格按 `size/16` 整数倍最近邻导出（16/32/48/64/128/192/256/512）；180 非 16 整数倍，取 11×（176）+ 2px 同色墨边，绝不小数缩放。
 - Logo 规范：横排 lockup 为主（`viewBox 0 0 102 48`，u=2），竖排 `0 0 62 70`；四周安全边距 4u；最小尺寸 u=2（字标最小 u=2，禁止 u=1）；不改网格比例、不加渐变/阴影/圆角容器；必须垫纯纸 `#fafafa` 或墨 `#0e1310` 底面。
-- 社交预览：1280×640，`web/public/brand/social-preview.png`（SVG 源同目录），只能在 GitHub 仓库网页手动上传。
+- 社交预览：1280×640，`web/public/brand/social-preview.png`（SVG 源同目录，标签句 = §3 品牌句 + descriptor），只能在 GitHub 仓库网页手动上传。
+- README badge：`web/public/brand/badges/` 本地 SVG（go 1.27+ / bun web ui / single binary），不引 shields.io 外链；仓库无 LICENSE 前不放 License badge。
+- README 截图：`docs/screenshots/`（`ui-light.png` / `ui-dark.png`，1280×800；截图用临时 HOME 起 `tree web` 后无头浏览器截取空工作区，换图需同样脱敏，不含真实工作区路径与私密内容）。
 
 ## 6. 版本与准确披露
 
