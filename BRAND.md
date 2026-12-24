@@ -34,7 +34,8 @@
 - 写机制 + 边界，不写形容词；每条特性交代限制与代价（范本：`README.md` 的 `--allow-remote` 警告）。
 - 安全口径三件连写，不省略：默认只监听本机 loopback、无鉴权、`--allow-remote` 显式开启；工具全自动放行、无审批、无路径沙箱，以 OS 权限为准。
 - 幽默只在装饰位（`web/src/components/GroveMotto.tsx`、空态树林），不进错误提示、安全警告、两步确认、配置说明。
-- 禁用词：`Viva`、`agent harness for coding agents`（同义反复）、`treeagent` / `Tree Agent` 混写；不加限定的「全自动 / 自主完成 / 安全沙箱 / 无限并行 / 开箱即用」；仓库尚无 LICENSE 文件前的「开源 / open source」营销表述。
+- 禁用词：`Viva`、`agent harness for coding agents`（同义反复）、`treeagent` / `Tree Agent` 混写；不加限定的「全自动 / 自主完成 / 安全沙箱 / 无限并行 / 开箱即用」。
+- 许可：MIT（根 `LICENSE`）；对外可用「开源 / open source（MIT）」表述。
 
 ## 5. 视觉真源
 
@@ -45,7 +46,7 @@
 - 方形 App Icon：`#0e1310` 底 + 亮色 oak，16×16 网格按 `size/16` 整数倍最近邻导出（16/32/48/64/128/192/256/512）；180 非 16 整数倍，取 11×（176）+ 2px 同色墨边，绝不小数缩放。
 - Logo 规范：横排 lockup 为主（`viewBox 0 0 102 48`，u=2），竖排 `0 0 62 70`；四周安全边距 4u；最小尺寸 u=2（字标最小 u=2，禁止 u=1）；不改网格比例、不加渐变/阴影/圆角容器；必须垫纯纸 `#fafafa` 或墨 `#0e1310` 底面。
 - 社交预览：1280×640，`web/public/brand/social-preview.png`（SVG 源同目录，标签句 = §3 品牌句 + descriptor），只能在 GitHub 仓库网页手动上传。
-- README badge：`web/public/brand/badges/` 本地 SVG（go 1.27+ / bun web ui / single binary），不引 shields.io 外链；仓库无 LICENSE 前不放 License badge。
+- README badge：`web/public/brand/badges/` 本地 SVG（go 1.27+ / bun web ui / single binary / license MIT），不引 shields.io 外链。
 - README 截图：`docs/screenshots/`（`ui-light.png` / `ui-dark.png`，1280×800；截图用临时 HOME 起 `tree web` 后无头浏览器截取空工作区，换图需同样脱敏，不含真实工作区路径与私密内容）。
 
 ## 6. 版本与准确披露

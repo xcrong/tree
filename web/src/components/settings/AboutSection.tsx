@@ -8,6 +8,7 @@ const LINKS = [
   { label: "仓库", href: "https://github.com/xcrong/tree" },
   { label: "Releases", href: "https://github.com/xcrong/tree/releases" },
   { label: "文档", href: "https://github.com/xcrong/tree#readme" },
+  { label: "License", href: "https://github.com/xcrong/tree/blob/main/LICENSE" },
 ];
 
 export default function AboutSection() {

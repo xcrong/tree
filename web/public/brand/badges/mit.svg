@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="82" height="20" role="img" aria-label="license: MIT">
+  <rect width="82" height="20" rx="3" fill="#35563d"/>
+  <path d="M48 0h31a3 3 0 0 1 3 3v14a3 3 0 0 1-3 3H48z" fill="#4c7a57"/>
+  <g fill="#fafafa" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11" font-weight="600" text-anchor="middle">
+    <text x="25" y="14">license</text>
+    <text x="65" y="14">MIT</text>
+  </g>
+</svg>
