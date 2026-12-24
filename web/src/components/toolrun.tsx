@@ -373,10 +373,13 @@ export function ToolItemView({ it, defaultOpen, threadId }: { it: ToolItem; defa
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
   }, [it.pending, startedAt]);
-  // 失败到达即展开一次：结果回填把 isErr 翻成 true 时命中，用户手动收起后不再反复弹开。
-  useEffect(() => {
+  // 失败首次到达即展开一次：结果回填把 isErr 翻成 true 时命中，用户手动收起后不再反复弹开。
+  // 渲染期调整（React「props 变化时调整 state」式）：不在 effect 里同步 setState，省一次级联渲染。
+  const [errSeen, setErrSeen] = useState(false);
+  if (it.isErr !== errSeen) {
+    setErrSeen(it.isErr);
     if (it.isErr) setOpen(true);
-  }, [it.isErr]);
+  }
   const argPreview = toolHeaderPreview(it);
   const fullArgsText = toolFullArgsText(it);
   const content = writeContent(it);

@@ -101,7 +101,7 @@ export function useThreadSelection({
           }, 2000);
         }
       });
-  }, [selectedThreadId, threads.length, switchRetrySeq, touchRecent, residentKeepIds, clearLiveFor]);
+  }, [selectedThreadId, threads.length, switchRetrySeq, touchRecent, residentKeepIds, clearLiveFor, threadsRef, setThreads, selectedRef]);
 
   // 选 Thread：回父居中武装（内注）+ 切选中 + touch LRU，补拉/清幽灵/开关切换指示由驻留保障 effect 统一接管。
   const handleSelectThread = useCallback(
@@ -119,7 +119,7 @@ export function useThreadSelection({
       // 手机抽屉里选完即回主区（桌面侧栏常驻，不关）。
       if (window.matchMedia("(max-width: 768px)").matches) setSidebarOpen(false);
     },
-    [touchRecent],
+    [touchRecent, setSelectedThreadId, setSidebarOpen, selectedRef, threadsRef],
   );
 
   return { switchingThreadId, handleSelectThread };

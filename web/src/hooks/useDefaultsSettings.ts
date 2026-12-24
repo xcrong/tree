@@ -1,6 +1,6 @@
 // 设置页默认模型与通用区：默认配置加载/保存、LLM 判定续跑开关、主题三态。
 // 从 Settings.tsx 机械搬出，保持请求链与脏基线行为不变。
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { getDefaults, setDefaults, toErrorMessage } from "../api/client";
 import { log } from "../log";
 import { setValidEfforts } from "../thinking";
@@ -29,31 +29,29 @@ export function useDefaultsSettings({ online }: { online: boolean }) {
     saveTheme(mode);
   };
 
-  const loadDefaults = useCallback(async () => {
-    if (!online) {
-      setDefaultsError("后端不可达");
-      return;
-    }
-    try {
-      const d = await getDefaults();
-      setValidEfforts(d.validEfforts);
-      setDefaultsState(d);
-      setDefaultsBaseline(cloneDefaults(d));
-      setDefaultsDirty(false);
-      setDefaultsError("");
-    } catch (e) {
-      log.warn("settings.defaults_load_failed", "默认配置加载失败", e);
-      setDefaultsError(toErrorMessage(e));
-    }
-  }, [online]);
-
+  // 进设置页拉一次默认配置；只在 promise 回调里落状态，
+  // 不在 effect 里同步 setState（set-state-in-effect），离线文案走返回值派生。
   useEffect(() => {
-    if (!online) {
-      setDefaultsError("后端不可达");
-      return;
-    }
-    void loadDefaults();
-  }, [online, loadDefaults]);
+    if (!online) return;
+    let alive = true;
+    getDefaults()
+      .then((d) => {
+        if (!alive) return;
+        setValidEfforts(d.validEfforts);
+        setDefaultsState(d);
+        setDefaultsBaseline(cloneDefaults(d));
+        setDefaultsDirty(false);
+        setDefaultsError("");
+      })
+      .catch((e) => {
+        if (!alive) return;
+        log.warn("settings.defaults_load_failed", "默认配置加载失败", e);
+        setDefaultsError(toErrorMessage(e));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [online]);
 
   useEffect(() => {
     if (!savedTick) return;
@@ -135,12 +133,12 @@ export function useDefaultsSettings({ online }: { online: boolean }) {
     defaultsBaseline,
     defaultsDirty,
     setDefaultsDirty,
-    defaultsError,
+    // 离线文案渲染期派生（不靠 effect 同步 setState），在线时才看接口错误。
+    defaultsError: online ? defaultsError : "后端不可达",
     defaultsSaving,
     savedTick,
     theme,
     handleThemeChange,
-    loadDefaults,
     handleSaveDefaults,
     handleLLMJudgeToggle,
     setMasterDefault,

@@ -30,7 +30,7 @@ export function useAppHashSync({
   // 变化继续走启动中口径（保落地 hash / replace 对齐），绝不在此帧 pushState 添历史条目。
   useEffect(() => {
     startupReadyRef.current = startupState === "ready";
-  }, [startupState]);
+  }, [startupState, startupReadyRef]);
   // 落地 hash 纠正（只一次）：useAppStartup 的恢复只认 localStorage，已可能把选中覆写成
   // 存档 Thread 或首个 Thread；ready 当帧读当前 hash——命中已加载摘要才切过去（与初值同
   // 口径的 hash 优先），未命中（不存在/摘要未加载）降级空态并 replace 掉坏 hash，等后续
@@ -54,7 +54,7 @@ export function useAppHashSync({
       // 选中已空（含启动回落空库）：状态不变不会触发写侧 effect，直接 replace 坏 hash。
       window.history.replaceState(null, "", "#/");
     }
-  }, [startupState]);
+  }, [startupState, hashRestoredRef, hashApplyRef, threadsRef, selectedRef, setSelectedThreadId]);
   // hash 失效兜底：ready 且摘要已到齐后，选中项不在已加载并集（hash 指向不存在 Thread、
   // 或其 Branch 未展开摘要未加载）即降级空态选择，不白屏；清选走 apply 标记让写侧 replace，
   // 不 push 历史。正常点选/新建/删除回落的选中恒在并集内，不误清。
@@ -63,5 +63,5 @@ export function useAppHashSync({
     if (threads.some((t) => t.id === selectedThreadId)) return;
     hashApplyRef.current = true;
     setSelectedThreadId("");
-  }, [startupState, threads, selectedThreadId]);
+  }, [startupState, threads, selectedThreadId, hashApplyRef, setSelectedThreadId]);
 }

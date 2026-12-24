@@ -111,7 +111,7 @@ export function useThreadMutations({
       const focus = focusAfterDeleteThread(branchesRef.current, openBranchIds, threadsRef.current, drop, id);
       setSelectedThreadId((prev) => (drop.has(prev) ? focus : prev));
     },
-    [openBranchIds, removeThreadTabs, refreshBranches],
+    [openBranchIds, removeThreadTabs, refreshBranches, setThreads, setSelectedThreadId, branchesRef, recentRef, threadsRef],
   );
 
   const handleArchive = useCallback(
@@ -147,7 +147,7 @@ export function useThreadMutations({
         if (focus !== null) setSelectedThreadId(focus);
       }
     },
-    [residentKeepIds, refreshBranches],
+    [residentKeepIds, refreshBranches, setThreads, branchesRef, selectedRef, threadsRef, setSelectedThreadId],
   );
 
   // 状态栏=主模型（只改 Thread 显式）：子选中禁用。
@@ -213,7 +213,7 @@ export function useThreadMutations({
         return `切换失败：${toErrorMessage(e)}`;
       }
     },
-    [online, status, selected, selectedThreadId, residentKeepIds],
+    [online, status, selected, selectedThreadId, residentKeepIds, setThreads, setProviders],
   );
   const handleStatusChange = useCallback(
     (next: StatusInfo) => {
@@ -222,7 +222,7 @@ export function useThreadMutations({
         if (typeof r === "string" && r !== "") setBackendText(r);
       });
     },
-    [switchMainModel],
+    [switchMainModel, setBackendText],
   );
   // 设置页模型点击与底栏右下角同口径：同一三步链（切快照+改当前 Thread 显式），
   // 思考强度沿用当前选择；当前选中组合由 Settings 的 currentSelection 禁点同项。
@@ -295,7 +295,7 @@ export function useThreadMutations({
         setSending(false);
       }
     },
-    [selected, sending, stopping, setLiveMap, activeBranch, handleCreate, residentKeepIds],
+    [selected, sending, stopping, setLiveMap, activeBranch, handleCreate, residentKeepIds, setThreads, setSending, setBackendText],
   );
 
   // 终端选中 -> Thread：插入 = 进该 Thread 的编辑器草稿并切过去，留空给用户加指令；
@@ -310,7 +310,7 @@ export function useThreadMutations({
       insertIntoThread(selectedThreadId, message);
       setTabsByThread((prev) => activateTab(prev, selectedThreadId, "thread"));
     },
-    [selectedThreadId],
+    [selectedThreadId, setTabsByThread],
   );
   const handleSendTerminalText = useCallback(
     async (raw: string) => {
@@ -335,7 +335,7 @@ export function useThreadMutations({
     } finally {
       setStopping(false);
     }
-  }, [selected, stopping]);
+  }, [selected, stopping, setBackendText, setStopping]);
 
   const handleSidebarDelete = useCallback((id: string) => { void handleDelete(id); }, [handleDelete]);
   const handleSidebarArchive = useCallback((id: string, archived: boolean) => { void handleArchive(id, archived); }, [handleArchive]);

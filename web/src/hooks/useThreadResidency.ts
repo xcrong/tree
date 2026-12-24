@@ -12,6 +12,6 @@ export function useThreadResidency(selectedRef: RefObject<string>) {
     const keep = new Set(recentRef.current);
     if (selectedRef.current) keep.add(selectedRef.current);
     return keep;
-  }, []);
+  }, [selectedRef]);
   return { recentRef, touchRecent, residentKeepIds };
 }

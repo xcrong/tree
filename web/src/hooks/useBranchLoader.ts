@@ -61,7 +61,7 @@ export function useBranchLoader({
     ) return;
     loadedRef.current.add(id);
     setThreads((prev) => landBranchSummaries(prev, id, summaries));
-  }, [branches, openBranchIds, bumpBranchLoadGen]);
+  }, [branches, openBranchIds, bumpBranchLoadGen, openBranchIdsRef, setOpenBranchIds, setThreads, branchesRef]);
 
   // 刷 Branch 元数据真值（threadIds + activeThreadCount）：归档/取消归档与删除后后端已落盘，
   // 重拉一次即收敛，避免本地按事件增量推计数在多端/级联下漂移。
@@ -69,14 +69,14 @@ export function useBranchLoader({
     listBranches()
       .then((brs) => setBranches(brs))
       .catch((e) => log.warn("app.branches_refresh_failed", "刷新 Branch 列表失败，保留本地状态", e));
-  }, []);
+  }, [setBranches]);
 
   // 新建 Branch 成功落点（原生框与手动回落共用）：追加进列表、展开、标记已加载。
   const adoptCreatedBranch = useCallback((nb: Branch) => {
     setBranches((prev) => [...prev, nb]);
     setOpenBranchIds((prev) => (prev.includes(nb.id) ? prev : [...prev, nb.id]));
     loadedRef.current.add(nb.id);
-  }, []);
+  }, [setOpenBranchIds, setBranches]);
 
   const handleSidebarToggleBranch = useCallback((id: string) => { void handleToggleBranch(id); }, [handleToggleBranch]);
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useState, type MouseEvent as ReactMouseEvent } from "react";
 import type { GitStatusInfo } from "../types";
 import { Icon } from "./icons";
 
@@ -59,11 +59,9 @@ export function GitPushPullActions({
     pendingConfirm.workdir === currentWorkdir
       ? pendingConfirm
       : null;
-  // 失效清理 effect（早退前无条件 hook）：派生已遮蔽，effect 只把陈旧快照落盘清空防切回原三元组复活；
-  // 清一次即止（null 后守卫不成立不再 setState），不构成渲染循环。
-  useEffect(() => {
-    if (pendingConfirm != null && activePending == null) setPendingConfirm(null);
-  }, [pendingConfirm, activePending]);
+  // 渲染期调整（React「props 变化时调整 state」式）：三元组变化后丢弃陈旧确认快照，
+  // 不再靠 effect 二次渲染清理，也不给切回原三元组复活旧确认的机会。
+  if (pendingConfirm != null && activePending == null) setPendingConfirm(null);
   const handlePushClick = useCallback(
     (e: ReactMouseEvent) => {
       e.stopPropagation();

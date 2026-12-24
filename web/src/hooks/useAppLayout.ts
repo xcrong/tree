@@ -61,12 +61,12 @@ export function useAppLayout({
     const willOpen = !rightPanelOpen;
     setTabsByThread((prev) => setThreadPanelOpen(prev, selectedThreadId, willOpen));
     if (!willOpen) restoreFocusAfterPanelClose();
-  }, [selectedThreadId, rightPanelOpen, restoreFocusAfterPanelClose]);
+  }, [selectedThreadId, rightPanelOpen, restoreFocusAfterPanelClose, setTabsByThread]);
   const handleCloseRightPanel = useCallback(() => {
     if (!selectedThreadId) return;
     setTabsByThread((prev) => setThreadPanelOpen(prev, selectedThreadId, false));
     restoreFocusAfterPanelClose();
-  }, [selectedThreadId, restoreFocusAfterPanelClose]);
+  }, [selectedThreadId, restoreFocusAfterPanelClose, setTabsByThread]);
   const handleRightPanelResize = useCallback((w: number) => { setRightPanelWidth(clampRightPanelWidth(w)); }, []);
   // 新建聚焦消费：TailInput 聚焦一次即清，免得切走再回来又抢焦点。
   const handleFocusConsumed = useCallback(() => setPendingFocusThreadId(null), []);

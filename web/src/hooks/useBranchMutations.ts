@@ -105,7 +105,7 @@ export function useBranchMutations({
     } finally {
       setBranchPicking(false);
     }
-  }, [online, branchPicking, adoptCreatedBranch]);
+  }, [online, branchPicking, adoptCreatedBranch, setManualBranchError, setManualBranchOpen, setBackendText]);
 
   // 新建 Thread：绑定由后端按设置层默认模型解析（[defaults.master]，空回落全局当前选择）；
   // 底栏改模型只影响当时所在 Thread，不随新 Thread 继承。
@@ -143,7 +143,22 @@ export function useBranchMutations({
       setBackendText(`新建失败：${toErrorMessage(e)}`);
       return false;
     }
-  }, [online, activeBranch, branches, handlePickAndCreateBranch, touchRecent, residentKeepIds]);
+  }, [
+    online,
+    activeBranch,
+    branches,
+    handlePickAndCreateBranch,
+    touchRecent,
+    residentKeepIds,
+    setPendingFocusThreadId,
+    setBackendText,
+    setOpenBranchIds,
+    loadedRef,
+    setSelectedThreadId,
+    setBranches,
+    setThreads,
+    setSidebarOpen,
+  ]);
 
   // Fork 是写操作：同一按钮快速连点只允许一个请求在途，避免创建多个重复 Thread。
   const forkInFlightRef = useRef(false);
@@ -173,7 +188,7 @@ export function useBranchMutations({
     } finally {
       forkInFlightRef.current = false;
     }
-  }, [touchRecent, residentKeepIds]);
+  }, [touchRecent, residentKeepIds, setPendingFocusThreadId, setBackendText, loadedRef, setOpenBranchIds, setSelectedThreadId, setBranches, setTabsByThread, setThreads]);
 
   // 删 Branch 已过 Sidebar 就地弹窗两步确认，此处直接执行；
   // 级联语义：DELETE Branch 删 Branch 下整棵子树，本地同步摘 Branch + 摘其下 Thread，SSE branch.deleted 兜底跨端。
@@ -209,7 +224,7 @@ export function useBranchMutations({
       );
       setBackendText("connected（/api）");
     },
-    [openBranchIds, removeThreadTabs, bumpBranchLoadGen],
+    [openBranchIds, removeThreadTabs, bumpBranchLoadGen, recentRef, setBackendText, branchesRef, setOpenBranchIds, loadedRef, setSelectedThreadId, setBranches, threadsRef, setThreads],
   );
 
   const handleSidebarCreateThread = useCallback((bid: string) => { void handleCreate(bid); }, [handleCreate]);
