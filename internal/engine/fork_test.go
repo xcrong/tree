@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -12,8 +13,9 @@ import (
 )
 
 // TestForkThread 锁定分叉契约：
-// 前缀深拷（含该条 user，不继承其后消息）、继承 Branch/工作区/模型绑定、Branch 关联落盘、
-// thread.created 事件信封（BranchID + Rev/BaseRev）、不改源 Thread，以及非法分叉点拒绝。
+// 前缀深拷只到该条之前（分叉点 user 消息不进历史、进输入草稿）、继承 Branch/工作区/模型绑定、
+// Branch 关联落盘、thread.created 事件信封（BranchID + Rev/BaseRev）、不改源 Thread，
+// 以及非法分叉点拒绝。
 func TestForkThread(t *testing.T) {
 	dir := t.TempDir()
 	bus := events.NewEventBus()
@@ -55,15 +57,32 @@ func TestForkThread(t *testing.T) {
 	if len(forked.Workspaces) != 1 || forked.Workspaces[0].Path != dir || len(forked.Workspaces[0].Scope) != 1 || forked.Workspaces[0].Scope[0] != "a" {
 		t.Fatalf("分叉未继承工作区: %+v", forked.Workspaces)
 	}
-	if len(forked.Messages) != 3 || forked.Messages[0].Role != "user" || forked.Messages[1].Role != "assistant" || forked.Messages[2].Role != "user" {
-		t.Fatalf("消息前缀不对: %+v", forked.Messages)
+	if len(forked.Messages) != 2 || forked.Messages[0].Role != "user" || forked.Messages[1].Role != "assistant" {
+		t.Fatalf("消息前缀不对（分叉点 user 消息不应进历史）: %+v", forked.Messages)
 	}
-	if forked.Messages[2].Blocks[0].Text != "q2" || forked.Messages[2].Blocks[0].Quote == nil || forked.Messages[2].Blocks[0].Quote.Comment != "评论" {
-		t.Fatalf("分叉点消息块不对: %+v", forked.Messages[2])
+	// 分叉点 user 消息进输入草稿：引用块（attrs 八字段，对齐前端 sanitizeLoadedDraft 口径）。
+	var draft struct {
+		Type    string `json:"type"`
+		Content []struct {
+			Type    string         `json:"type"`
+			Attrs   map[string]any `json:"attrs"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"content"`
 	}
-	// 深拷：改新消息与指针字段不得影响源 Thread。
+	if err := json.Unmarshal([]byte(forked.Draft), &draft); err != nil {
+		t.Fatalf("草稿应为合法 Doc JSON: %v draft=%q", err, forked.Draft)
+	}
+	if draft.Type != "doc" || len(draft.Content) != 1 {
+		t.Fatalf("草稿内容数不对: %q", forked.Draft)
+	}
+	if q := draft.Content[0]; q.Type != "quote" || q.Attrs["text"] != "引文" || q.Attrs["comment"] != "评论" || len(q.Attrs) != 8 {
+		t.Fatalf("草稿引用块不对: %+v（draft=%q）", q, forked.Draft)
+	}
+	// 深拷：改新消息不得影响源 Thread。
 	forked.Messages[0].Blocks[0].Text = "改新"
-	forked.Messages[2].Blocks[0].Quote.Comment = "改新评论"
 	cur, ok := e.GetThread(src.ID)
 	if !ok || len(cur.Messages) != 4 || cur.Messages[0].Blocks[0].Text != "q1" || cur.Messages[2].Blocks[0].Quote.Comment != "评论" {
 		t.Fatalf("分叉改动了源 Thread: %+v", cur.Messages)
@@ -74,7 +93,7 @@ func TestForkThread(t *testing.T) {
 	e.saveThreadLocked(orig)
 	e.mu.Unlock()
 	gotFork, ok := e.GetThread(forked.ID)
-	if !ok || len(gotFork.Messages) != 3 {
+	if !ok || len(gotFork.Messages) != 2 {
 		t.Fatalf("源 Thread 后续改动影响了分叉: %+v", gotFork)
 	}
 
@@ -101,8 +120,11 @@ func TestForkThread(t *testing.T) {
 		t.Fatalf("LoadThreads 失败: %v", err)
 	}
 	restored, ok := e2.GetThread(forked.ID)
-	if !ok || restored.BranchID != br.ID || len(restored.Messages) != 3 || restored.ProviderID != "p1" || restored.Model != "m1" || restored.ThinkingEffort != "high" {
+	if !ok || restored.BranchID != br.ID || len(restored.Messages) != 2 || restored.ProviderID != "p1" || restored.Model != "m1" || restored.ThinkingEffort != "high" {
 		t.Fatalf("分叉落盘恢复不对: %+v ok=%v", restored, ok)
+	}
+	if !strings.Contains(restored.Draft, "引文") {
+		t.Fatalf("分叉草稿未随元数据落盘恢复: %q", restored.Draft)
 	}
 
 	// 非法输入：不存在 404 文案、SubThread 400、越界/非 user 400。

@@ -290,7 +290,8 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 
 // forkThread 从源主 Thread 的第 messageIndex 条 user 消息分叉出新主 Thread：
 // POST /api/threads/{id}/fork {messageIndex}（201 全量）。
-// 新 Thread 继承前缀消息（含该条 user）、Branch/工作区/模型绑定，标题「从此处分叉」；
+// 新 Thread 继承该条之前的前缀消息、Branch/工作区/模型绑定，标题「从此处分叉」，
+// 该条 user 消息内容进输入草稿（Draft）预填编辑器，不在历史里；
 // 源不存在 404，源为 SubThread / 下标越界 / 非 user 消息 400。
 func (s *Server) forkThread(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

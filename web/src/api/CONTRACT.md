@@ -9,7 +9,8 @@
 //   POST   /api/branches/{branchId}/threads {title?,providerId?,model?,thinkingEffort?} -> 201 Thread 全量
 //     （无 workspaces 入参，工作区后端从 Branch 快照派生，空 Branch兜底 /tmp/tree）
 //   GET    /api/threads/{id} -> Thread/SubThread 全量（共用 th_ 序列，先主后子）
-//   POST   /api/threads/{id}/fork {messageIndex} -> 201 Thread 全量（从该条 user 消息分叉出新主 Thread）
+//   POST   /api/threads/{id}/fork {messageIndex} -> 201 Thread 全量（从该条 user 消息分叉出新主 Thread：
+//     历史只到该条之前，该条内容进新 Thread 的 draft 草稿待编辑，不自动发送）
 //   POST   /api/threads/{id}/prompt {blocks:[{kind,text?/imageId?}]} -> {taskId}（唯一图文入口，按序落盘）
 //   POST   /api/threads/{id}/steer {blocks}（跑中转向，与 prompt 同口径）
 //   POST   /api/threads/{id}/compact /archive /prompt /steer /fork 均带 Idempotency-Key（同一 key 重发只回放不重做）

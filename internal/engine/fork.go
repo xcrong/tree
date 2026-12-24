@@ -43,7 +43,8 @@ func cloneMessagePrefix(msgs []domain.Message) []domain.Message {
 }
 
 // ForkThread 从源主 Thread 的第 messageIndex 条消息分叉出新的主 Thread：
-// 新 Thread 继承 [0, messageIndex] 的消息前缀（含该条 user 消息，不继承其后的助手回答/消息），
+// 新 Thread 继承 [0, messageIndex) 的消息前缀（不含该条 user 消息，也不继承其后的助手回答/消息），
+// 该条 user 消息内容转成输入草稿（Draft）预填进编辑器，供用户改完再发，
 // 以及源 Thread 的 Branch、工作区、provider/model/thinkingEffort 绑定。
 // 当前不支持从 SubThread 分叉（返回清晰 400）；源 Thread 不存在 404；下标越界或非 user 消息 400。
 // 新 Thread 与 Branch 关联同锁落盘，发 thread.created（带 BranchID 与 Rev/BaseRev），
@@ -74,17 +75,21 @@ func (e *Engine) ForkThread(_ context.Context, threadID string, messageIndex int
 		Kind:           domain.KindWorker,
 		Title:          title,
 		Status:         domain.StatusPending,
-		Messages:       cloneMessagePrefix(src.Messages[:messageIndex+1]),
+		Messages:       cloneMessagePrefix(src.Messages[:messageIndex]),
 		Workspaces:     domain.CloneWorkspaces(src.Workspaces),
 		ProviderID:     src.ProviderID,
 		Model:          src.Model,
 		ThinkingEffort: src.ThinkingEffort,
 	}
-	msgs, err := e.forkArtifactsLocked(threadID, t.ID, t.Messages)
+	// 分叉点那条 user 消息既不在历史里，它引用的附件也仍要复制进新 Thread（草稿 image 节点按新 ID 引用）。
+	// 只浅拷块值：草稿侧只改写 image.Name（值字段），不碰 Compact/Quote 指针，无需深拷。
+	draftBlocks := append([]domain.Block(nil), src.Messages[messageIndex].Blocks...)
+	msgs, draftBlocks, err := e.forkArtifactsLocked(threadID, t.ID, t.Messages, draftBlocks)
 	if err != nil {
 		return domain.Thread{}, err
 	}
 	t.Messages = msgs
+	t.Draft = forkDraftDoc(draftBlocks)
 	e.threads[t.ID] = t
 	// Branch 关联与 Thread 同锁落盘：事件发出时前端补拉已能取到 branchId。
 	if b, ok := e.branches[src.BranchID]; ok {

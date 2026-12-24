@@ -223,8 +223,8 @@ func (f *fakeStore) CreateBranchThread(branchID, title string, ws []domain.Works
 	return *t, nil
 }
 
-// ForkThread 仿 Engine 的分叉口径：校验主 Thread / 下标 / user 消息，继承前缀与绑定，
-// 挂到源 Branch 并发 thread.created（带 BranchID），供 HTTP 层契约测试。
+// ForkThread 仿 Engine 的分叉口径：校验主 Thread / 下标 / user 消息，继承该条之前的前缀与绑定、
+// 该条文本进 draft 草稿，挂到源 Branch 并发 thread.created（带 BranchID），供 HTTP 层契约测试。
 func (f *fakeStore) ForkThread(_ context.Context, threadID string, messageIndex int) (domain.Thread, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -241,16 +241,29 @@ func (f *fakeStore) ForkThread(_ context.Context, threadID string, messageIndex 
 	if src.Messages[messageIndex].Role != "user" {
 		return domain.Thread{}, fmt.Errorf("分叉点非法：第 %d 条消息不是 user 消息", messageIndex)
 	}
-	msgs := make([]domain.Message, messageIndex+1)
-	for i := 0; i <= messageIndex; i++ {
+	msgs := make([]domain.Message, messageIndex)
+	for i := 0; i < messageIndex; i++ {
 		msgs[i] = domain.Message{Role: src.Messages[i].Role, At: src.Messages[i].At}
 		if src.Messages[i].Blocks != nil {
 			msgs[i].Blocks = append([]domain.Block(nil), src.Messages[i].Blocks...)
 		}
 	}
+	// 草稿只镜像最小口径（文本段落），真正的 Doc 构造在 engine.forkDraftDoc。
+	var nodes []map[string]any
+	for _, b := range src.Messages[messageIndex].Blocks {
+		if b.Kind == "text" && b.Text != "" {
+			nodes = append(nodes, map[string]any{"type": "paragraph", "content": []map[string]any{{"type": "text", "text": b.Text}}})
+		}
+	}
+	var draft string
+	if len(nodes) > 0 {
+		if raw, err := json.Marshal(map[string]any{"type": "doc", "content": nodes}); err == nil {
+			draft = string(raw)
+		}
+	}
 	t := &domain.Thread{
 		ID: f.nextThreadID(), Kind: domain.KindWorker, Title: "从此处分叉", Status: domain.StatusPending,
-		BranchID: src.BranchID, Messages: msgs,
+		BranchID: src.BranchID, Messages: msgs, Draft: draft,
 		Workspaces: append([]domain.Workspace(nil), src.Workspaces...),
 		ProviderID: src.ProviderID, Model: src.Model, ThinkingEffort: src.ThinkingEffort,
 	}

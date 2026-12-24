@@ -9,7 +9,8 @@ import (
 )
 
 // TestHTTPForkThread 锁定 POST /api/threads/{id}/fork 契约：
-// messageIndex 必填、前缀消息与绑定继承、Branch 关联、错误码（不存在 404 / SubThread、越界、非 user 400）。
+// messageIndex 必填、前缀消息只到该条之前（该条进 draft 草稿）、绑定继承、Branch 关联、
+// 错误码（不存在 404 / SubThread、越界、非 user 400）。
 func TestHTTPForkThread(t *testing.T) {
 	srv, fake, _ := newTestServer()
 	rec := postJSON(t, srv, "/api/branches", `{"title":"p"}`)
@@ -60,10 +61,14 @@ func TestHTTPForkThread(t *testing.T) {
 		t.Fatalf("分叉回包头不对: %s", rec.Body.String())
 	}
 	msgs, _ := forked["messages"].([]any)
-	if len(msgs) != 3 {
-		t.Fatalf("分叉应只继承前 3 条消息: %s", rec.Body.String())
+	if len(msgs) != 2 {
+		t.Fatalf("分叉历史只应含分叉点之前的 2 条消息: %s", rec.Body.String())
 	}
-	bodies := []string{"q1", "a1", "q2"}
+	draftRaw, _ := json.Marshal(forked["draft"])
+	if !strings.Contains(string(draftRaw), "q2") {
+		t.Fatalf("分叉点 user 消息应进 draft 草稿: %s", rec.Body.String())
+	}
+	bodies := []string{"q1", "a1"}
 	for i, m := range msgs {
 		item, _ := m.(map[string]any)
 		blocks, _ := item["blocks"].([]any)

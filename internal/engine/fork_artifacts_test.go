@@ -3,7 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -20,6 +20,29 @@ import (
 	"github.com/xcrong/tree/internal/tools"
 )
 
+// draftImageIDs 从分叉草稿（Doc JSON）里按序取 image 节点引用的附件 ID。
+func draftImageIDs(t *testing.T, draft string) []string {
+	t.Helper()
+	var doc struct {
+		Content []struct {
+			Type  string `json:"type"`
+			Attrs struct {
+				AttID string `json:"attId"`
+			} `json:"attrs"`
+		} `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(draft), &doc); err != nil {
+		t.Fatalf("草稿非合法 JSON: %v draft=%q", err, draft)
+	}
+	var ids []string
+	for _, n := range doc.Content {
+		if n.Type == "image" {
+			ids = append(ids, n.Attrs.AttID)
+		}
+	}
+	return ids
+}
+
 func forkTinyPNG(t *testing.T) []byte {
 	t.Helper()
 	img := image.NewPaletted(image.Rect(0, 0, 1, 1), color.Palette{color.White, color.Black})
@@ -32,8 +55,8 @@ func forkTinyPNG(t *testing.T) []byte {
 }
 
 // TestForkThreadCopiesReferencedArchiveAndAttachments 锁定分叉产物契约：
-// 源 Thread 前缀引用的版本化归档与 image 附件在分叉后必须完整可读，
-// 使新 Thread 能无错构造模型请求（归档视图 + 图片 data URL）。
+// 源 Thread 前缀引用的版本化归档与分叉点 user 消息（进草稿）引用的 image 附件在分叉后必须完整可读，
+// 使新 Thread 能无错构造模型请求（归档视图）与装回带图草稿。
 func TestForkThreadCopiesReferencedArchiveAndAttachments(t *testing.T) {
 	dir := t.TempDir()
 	bus := events.NewEventBus()
@@ -83,7 +106,15 @@ func TestForkThreadCopiesReferencedArchiveAndAttachments(t *testing.T) {
 	if gotArchive.SourceSHA256 != archive.SourceSHA256 {
 		t.Fatalf("分叉后归档内容不一致: %q != %q", gotArchive.SourceSHA256, archive.SourceSHA256)
 	}
-	gotAtt, gotMime, err := domain.OpenAttachment(dir, forked.ID, gotMsgs[2].Blocks[0].Name)
+	// 分叉点 user 消息（带图）不进历史，图附件引用进草稿的 image 节点（attId 重写为新 Thread 侧 ID）。
+	if len(gotMsgs) != 2 {
+		t.Fatalf("分叉历史应只含分叉点之前 2 条消息: %+v", gotMsgs)
+	}
+	imgIDs := draftImageIDs(t, forked.Draft)
+	if len(imgIDs) != 1 || imgIDs[0] == "" || imgIDs[0] == attID {
+		t.Fatalf("草稿应引用重写后的新附件 ID: %v（源 %q）", imgIDs, attID)
+	}
+	gotAtt, gotMime, err := domain.OpenAttachment(dir, forked.ID, imgIDs[0])
 	if err != nil {
 		t.Fatalf("分叉后附件不可读: %v", err)
 	}
@@ -91,25 +122,21 @@ func TestForkThreadCopiesReferencedArchiveAndAttachments(t *testing.T) {
 		t.Fatalf("分叉后附件内容不一致: mime=%q len=%d", gotMime, len(gotAtt))
 	}
 
-	// 端到端：新 Thread 构造模型请求须同时含归档展开视图与图片 data URL。
+	// 端到端：新 Thread 构造模型请求须含归档展开视图（带图那条还没发，在草稿里）。
 	req, err := e.buildReqErr(forked.ID)
 	if err != nil {
 		t.Fatalf("分叉后构造模型请求失败: %v", err)
 	}
-	hasArchiveView, hasImage := false, false
-	wantURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(attData)
+	hasArchiveView := false
 	for _, m := range req.Messages {
 		for _, b := range m.Blocks {
 			if b.Kind == "text" && strings.Contains(b.Text, "[Local history archive v1:") {
 				hasArchiveView = true
 			}
-			if b.Kind == "image" && b.Args == wantURL {
-				hasImage = true
-			}
 		}
 	}
-	if !hasArchiveView || !hasImage {
-		t.Fatalf("分叉请求缺归档视图或图片: archive=%v image=%v", hasArchiveView, hasImage)
+	if !hasArchiveView {
+		t.Fatalf("分叉请求缺归档视图: %+v", req.Messages)
 	}
 
 	// 源 Thread 的引用保持原样，不被分叉改写。
@@ -178,7 +205,12 @@ func TestForkThreadArtifactDedupeAndContinuation(t *testing.T) {
 	if m1 == name1 || m2 == name2 || m1 == m2 {
 		t.Fatalf("归档引用应重写为各不相同的分叉副本: %q %q (源 %q %q)", m1, m2, name1, name2)
 	}
-	att1, att2 := forkMsgs[1].Blocks[0].Name, forkMsgs[3].Blocks[0].Name
+	// 第二处引用在分叉点 user 消息里（进草稿）：与历史侧同源附件共用同一份复制。
+	draftIDs := draftImageIDs(t, forked.Draft)
+	if len(draftIDs) != 1 {
+		t.Fatalf("草稿应含 1 个 image 节点: %v", draftIDs)
+	}
+	att1, att2 := forkMsgs[1].Blocks[0].Name, draftIDs[0]
 	if att1 == "" || att1 != att2 || att1 == attID {
 		t.Fatalf("重复附件应共享同一新 ID: %q %q (源 %q)", att1, att2, attID)
 	}

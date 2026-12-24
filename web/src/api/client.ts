@@ -120,7 +120,8 @@ export function createThread(
 }
 
 // 从源主 Thread 的第 messageIndex 条 user 消息分叉出新主 Thread：
-// 继承消息前缀（含该条）、Branch/工作区/模型绑定，不自动发送；返回新 Thread 全量。
+// 继承该条之前的消息前缀与 Branch/工作区/模型绑定，该条内容进输入草稿（draft）预填编辑器、
+// 不在历史里；不自动发送；返回新 Thread 全量。
 // 调用方可传幂等键，客户端重试不会重复创建。
 export function forkThread(id: string, messageIndex: number, idempotencyKey?: string): Promise<Thread> {
   return req<unknown>(`/api/threads/${encodeURIComponent(id)}/fork`, {

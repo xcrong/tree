@@ -43,7 +43,8 @@ type ThreadStore interface {
 	ListBranches() []domain.Branch
 	AttachThread(branchID, threadID string) error
 	CreateThreadWithProviderEffort(ctx context.Context, title string, ws []domain.Workspace, providerID, model, thinkingEffort string) domain.Thread
-	// ForkThread 从源主 Thread 指定 user 消息分叉出新主 Thread（继承前缀与绑定，不改源消息）。
+	// ForkThread 从源主 Thread 指定 user 消息分叉出新主 Thread（继承该条之前的前缀与绑定，
+	// 该条内容进输入草稿，不改源消息）。
 	ForkThread(ctx context.Context, threadID string, messageIndex int) (domain.Thread, error)
 	GetThread(id string) (domain.Thread, bool)
 	GetSubThread(id string) (domain.SubThread, bool)
