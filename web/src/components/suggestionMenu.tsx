@@ -22,7 +22,7 @@ export interface SuggestionMenuConfig<TItem> {
   hoverTipOf: (item: TItem) => ReactNode;
 }
 
-export function useSuggestionMenu<TItem>(
+function useSuggestionMenu<TItem>(
   props: SuggestionProps<TItem, TItem>,
   config: SuggestionMenuConfig<TItem>,
   menuRef: Ref<SuggestionMenuHandle>,
@@ -138,13 +138,13 @@ export function SuggestionMenu<TItem>({
   );
 }
 
-export type SuggestionMenuComponent<TItem> = ForwardRefExoticComponent<
+type SuggestionMenuComponent<TItem> = ForwardRefExoticComponent<
   PropsWithoutRef<SuggestionProps<TItem, TItem>> & RefAttributes<SuggestionMenuHandle>
 >;
 
 // 宿主扩展在菜单开合时还有额外副作用（如 Slash 的快照/重拉命令表），
 // 按原时序挂在 ReactRenderer 的 mount/destroy 之后。
-export interface SuggestionRenderHooks<TItem> {
+interface SuggestionRenderHooks<TItem> {
   onStart?: (props: SuggestionProps<TItem, TItem>) => void;
   onUpdate?: (props: SuggestionProps<TItem, TItem>) => void;
   onExit?: (props: SuggestionProps<TItem, TItem>) => void;

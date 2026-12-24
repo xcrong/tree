@@ -4,7 +4,7 @@ import { Icon } from "./icons";
 
 // 推拉可用性谓词（底栏与 Git 视图唯一口径）：有 upstream 且领先才露推送、落后才露拉取；
 // 飞行中仍渲染该钮（点击瞬间按钮不能消失，禁用/“推送中…”原地挂着，靠 inflight 保住正在跑的那个）。
-export function gitActionAvailability(
+function gitActionAvailability(
   git: GitStatusInfo | null | undefined,
   inflight: "push" | "pull" | null,
 ): { push: boolean; pull: boolean } {

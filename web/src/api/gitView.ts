@@ -329,7 +329,7 @@ export function getGitWorktrees(id: string): Promise<GitWorktree[]> {
   );
 }
 
-export type GitWorktreeAction = "add" | "remove" | "prune" | "lock" | "unlock";
+type GitWorktreeAction = "add" | "remove" | "prune" | "lock" | "unlock";
 
 export function gitWorktree(
   id: string,

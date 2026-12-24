@@ -58,7 +58,7 @@ function transformCjkEmphasis(node: MdNode, source: string): void {
   }
 }
 
-export function remarkCjkEmphasis(): (tree: unknown, file: unknown) => void {
+function remarkCjkEmphasis(): (tree: unknown, file: unknown) => void {
   return (tree: unknown, file: unknown): void => {
     const source = (file as { value?: unknown })?.value;
     transformCjkEmphasis(tree as MdNode, typeof source === "string" ? source : "");
@@ -120,7 +120,7 @@ function MdImage({ node: _node, src, alt, title, ...rest }: ImgProps) {
 }
 
 // ReactMarkdown components 覆写：链接新标签；pre 走带复制按钮的代码块；img 点击放大查看原图。
-export const markdownComponents: Components = {
+const markdownComponents: Components = {
   a(props) {
     const { node: _node, ...rest } = props;
     return <a {...rest} target="_blank" rel="noreferrer" />;

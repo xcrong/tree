@@ -1,7 +1,7 @@
 import { useRef, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 
 // 左右宽度把手共用的方向语义：把手在元素右缘则右拖加宽，在左缘则左拖加宽。
-export type ResizeEdge = "left" | "right";
+type ResizeEdge = "left" | "right";
 
 const STEP_PX = 10;
 const FAST_STEP_PX = 50;
@@ -21,7 +21,7 @@ export function resizeKeyWidth(edge: ResizeEdge, width: number, key: string, shi
   return width + signOf(edge) * (key === "ArrowRight" ? step : -step);
 }
 
-export interface UseResizeHandleOptions {
+interface UseResizeHandleOptions {
   edge: ResizeEdge;
   /** 当前宽度 getter：键盘步进时用最新宽度，不依赖组件重渲染闭包。 */
   getWidth: () => number;

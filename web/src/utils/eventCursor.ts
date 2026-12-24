@@ -1,7 +1,7 @@
 // 事件游标 `<epoch>-<seq>` 的解析与挑选（SSE `id:` 行、`?since=` 查询参数、
 // 快照响应头 X-Event-Cursor 三者同形，纯函数不依赖 React）。
 // epoch 是后端进程启动随机 ID（可能自带 `-`），故只能按最后一个 `-` 切分。
-export interface EventCursor {
+interface EventCursor {
   epoch: string;
   seq: number;
 }

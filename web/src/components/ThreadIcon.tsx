@@ -41,7 +41,7 @@ function shapeFor(status: Status | string): Shape {
   return (SHAPES as Record<string, Shape | undefined>)[status] ?? SHAPES.pending;
 }
 
-export interface ThreadIconProps {
+interface ThreadIconProps {
   /** Thread 状态（未知值兜底 pending） */
   status: Status | string;
 }

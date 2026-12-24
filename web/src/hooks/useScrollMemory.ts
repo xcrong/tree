@@ -2,9 +2,7 @@ import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { BOTTOM_GAP, setScrollRestoring } from "./useFollowBottom";
 import { readJson, writeJson } from "../utils/appStorage";
 
-export { BOTTOM_GAP };
-
-export interface ScrollMemo {
+interface ScrollMemo {
   top: number;
   gap: number;
   at: number;
@@ -64,7 +62,7 @@ function prune(all: Record<string, ScrollMemo>): Record<string, ScrollMemo> {
   return out;
 }
 
-export function rememberScroll(threadId: string, top: number, gap: number) {
+function rememberScroll(threadId: string, top: number, gap: number) {
   if (!threadId) return;
   const all = { ...readAll() };
   all[threadId] = { top: Math.max(0, top), gap: Math.max(0, gap), at: Date.now() };
@@ -83,7 +81,7 @@ export function forgetScroll(ids: Iterable<string>) {
   if (changed) writeAll(all);
 }
 
-export type CenterCardKind = "spawn" | "done";
+type CenterCardKind = "spawn" | "done";
 
 interface PendingCenter {
   threadId: string;

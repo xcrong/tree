@@ -3,7 +3,7 @@
 // 缺省 dev=debug、prod=info；转发只发 warn/error（info/debug 仅当阈值=debug 时发，便于本地深挖）。
 // 同键（event+message）30s 内去重，防 SSE 断线/5s 轮询失败刷屏。禁止把密钥、prompt 全量塞进
 // message/detail：只传路径、状态码、id、长度与截断错误摘要。
-export type LogLevel = "debug" | "info" | "warn" | "error";
+type LogLevel = "debug" | "info" | "warn" | "error";
 
 const ORDER: Record<LogLevel, number> = { debug: 0, info: 1, warn: 2, error: 3 };
 const LEVEL_KEY = "tree.logLevel";

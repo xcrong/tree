@@ -32,13 +32,13 @@ export const PANE_DEFAULT_WIDTH = 420;
 const PANE_MIN_WIDTH = 260;
 const PANE_MAX_WIDTH = 720;
 
-export function clampPaneWidth(w: number): number {
+function clampPaneWidth(w: number): number {
   return Math.max(PANE_MIN_WIDTH, Math.min(PANE_MAX_WIDTH, Math.round(w)));
 }
 
 // 拖拽按位移直接改宽：move/up/cancel 都挂 window，指针拖出栏外也不丢事件；
 // pointercancel 也要摘（触屏被系统手势接管时只发 cancel，不摘会留下拖拽监听跟着指针跑）。
-export function startPaneResize(
+function startPaneResize(
   e: ReactPointerEvent<HTMLDivElement>,
   width: number,
   onWidth: (w: number) => void,

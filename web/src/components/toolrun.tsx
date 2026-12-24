@@ -43,7 +43,7 @@ export function ToolRunView({ summary, items }: { summary: string; items: ToolIt
 // 组内单条：目录式二级折叠，默认收起（单条组直接展开看输出）。
 // edit 成功输出形如 `Successfully replaced N block(s) in <path>.\nDiff:\n<display diff>\nPatch:\n<unified patch>`，
 // 内联只渲染 Diff 段（+行号/-行号/上下文/省略标记），解析不出则回退纯文本。
-export type EditDiffRow = {
+type EditDiffRow = {
   kind: "head" | "hunk" | "add" | "del" | "ctx" | "plain";
   text: string;
 };
@@ -113,7 +113,7 @@ function EditDiffView({ output }: { output: string }) {
 // 工具 args 展示口径（头部摘要 + 展开全量）：原始 args 一律是 JSON，截断贴出来难读，
 // 展开再整贴又与 output 重复（edit 的 diff、read 的路径）。故按工具取主键做人话摘要，
 // 展开全量只在「头部未显全、且 output 里没有」时补原文（如 exec 长命令、edit/write 失败）。
-export function parseToolArgs(args: string): Record<string, unknown> | null {
+function parseToolArgs(args: string): Record<string, unknown> | null {
   try {
     const v: unknown = JSON.parse(args || "");
     if (v && typeof v === "object" && !Array.isArray(v)) return v as Record<string, unknown>;
@@ -277,7 +277,7 @@ export function writeContent(it: ToolItem): string | null {
 
 // codemode 正文：args 只是 {code} 包裹，展开必须看 code 原文而非转义 JSON，
 // 与 writeContent 同理抽 helper 供头部与正文共用；流式半截 JSON 解析不出时做正则兜底。
-export function codemodeCode(it: ToolItem): string | null {
+function codemodeCode(it: ToolItem): string | null {
   if (it.name !== "codemode") return null;
   const a = parseToolArgs(it.args);
   if (a) {

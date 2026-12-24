@@ -27,7 +27,7 @@ export async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 // 快照回包：数据 + 响应头。快照接口的 X-Event-Cursor 是事件续传起点，必须与快照同一次请求取回
 // （后端保证「读状态前先取游标」，分两次请求就会错位）。
-export interface RequestResult<T> {
+interface RequestResult<T> {
   data: T;
   headers: Headers;
 }

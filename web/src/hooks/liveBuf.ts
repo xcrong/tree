@@ -1,9 +1,9 @@
 // liveBuf：流式增量缓冲纯逻辑（无 React/import 副作用），供 useLiveFeed 与单测共用。
-export type LiveReasoningKind = "reasoning" | "summary";
+type LiveReasoningKind = "reasoning" | "summary";
 
 // 已结束的思考块：后端在思考块结束（reasoning_done / reasoning_summary_done）时带全量文本下发。
 // 与 thinking/summary 的“当前走马灯”分离：落块后立即清走马灯字段，后续新思考重新攒。
-export interface LiveReasoningBlock {
+interface LiveReasoningBlock {
   kind: LiveReasoningKind;
   text: string;
 }

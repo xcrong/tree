@@ -3,7 +3,7 @@
 import type { ProviderInfo } from "../types";
 
 // 组合项 value 编码分隔符（U+001F，providerId 与 model 均不可能包含该字符）。
-export const SEP = "\u001f";
+const SEP = "\u001f";
 
 export interface Combo {
   providerId: string;
@@ -15,7 +15,7 @@ export interface Combo {
 }
 
 // 有效模型列表：当前模型 model 与 modelProfiles[].id 去重合并，model 置首位，空串过滤。
-export function effectiveModels(p: ProviderInfo): string[] {
+function effectiveModels(p: ProviderInfo): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   const push = (m?: string) => {
@@ -29,19 +29,13 @@ export function effectiveModels(p: ProviderInfo): string[] {
   return out;
 }
 
-export function buildComboValue(providerId: string, model?: string | null): string {
+function buildComboValue(providerId: string, model?: string | null): string {
   return `${providerId}${SEP}${model ?? ""}`;
 }
 
-// DefaultsSection 原 comboLabel 逐字：无 provider 无 model 时为空串（跟随父级占位另行渲染）。
-export function comboLabel(providerId: string, model?: string | null): string {
-  const m = model ?? "";
-  return m ? `${providerId} / ${m}` : providerId ? `${providerId} / （默认）` : "";
-}
-
 // 构造一项组合：label 走 buildCombos 原口径（provider 为空也照拼，与两处旧 push 逐字一致），
-// model 空归一为 null（StatusBar 原标记）；provider 非空时 label 与 comboLabel 一致。
-export function buildCombo(providerId: string, model?: string | null): Combo {
+// model 空归一为 null（StatusBar 原标记）；provider 非空时 label 与旧 DefaultsSection 口径一致。
+function buildCombo(providerId: string, model?: string | null): Combo {
   return {
     providerId,
     model: model || null,

@@ -4,7 +4,7 @@ import type { ThreadUsage } from "../types";
 // 后端只写两种键名：
 // - Thread DTO 的 usageDTO 显式小驼峰：inputTokens/outputTokens/cachedTokens/lastTps；
 // - SSE task_updated 的 Usage（Go struct 无 json tag）：InputTokens/OutputTokens/CachedTokens。
-export interface NormalizedUsage {
+interface NormalizedUsage {
   input?: number;
   output?: number;
   cached?: number;
@@ -28,7 +28,7 @@ export function normalizeUsage(raw: unknown): NormalizedUsage {
 }
 
 // 归一值 → Thread.usage 存储形态（小驼峰）；全未知返回 undefined（不编 0）。
-export function toThreadUsage(u: NormalizedUsage): ThreadUsage | undefined {
+function toThreadUsage(u: NormalizedUsage): ThreadUsage | undefined {
   const out: ThreadUsage = {};
   if (u.input != null) out.inputTokens = u.input;
   if (u.output != null) out.outputTokens = u.output;

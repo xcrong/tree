@@ -193,7 +193,7 @@ function build(kind: TreeKind, state: TreeState, seed: number): Built {
   return built;
 }
 
-export interface PixelTreeProps {
+interface PixelTreeProps {
   kind?: TreeKind;
   state?: TreeState;
   /** 每格放大倍数（0.5 步进在 DPR2 下最干净） */

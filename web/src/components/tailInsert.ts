@@ -7,9 +7,9 @@ import type { PromptQuote } from "../api/client";
 import { log } from "../log";
 import { persistThreadDraft, tailDrafts } from "./tailDrafts";
 
-export type TailInsertFn = (text: string) => boolean;
+type TailInsertFn = (text: string) => boolean;
 /** 引用块插入口：payload 带引文/评论/定位锚（结构见 api/client.ts PromptQuote）。 */
-export type TailInsertQuoteFn = (quote: PromptQuote) => boolean;
+type TailInsertQuoteFn = (quote: PromptQuote) => boolean;
 
 const registry = new Map<string, TailInsertFn>();
 const quoteRegistry = new Map<string, TailInsertQuoteFn>();

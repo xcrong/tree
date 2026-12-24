@@ -3,7 +3,7 @@ import { readJson } from "./appStorage";
 // 主视图 Tab 按 Thread 隔离：Thread 固定首位不可关，改动单例，终端多开。
 // 落盘为 { [threadId]: ThreadTabs }；终端 id 只在 Thread 内唯一且自增不复用，
 // 免得关掉再新建时 React 复用旧实例、误接上同一 Thread的旧 attach。
-export type TerminalTabId = `terminal:${number}`;
+type TerminalTabId = `terminal:${number}`;
 export type TabId = "thread" | "diff" | TerminalTabId;
 
 export interface ThreadTabs {
@@ -19,7 +19,7 @@ export interface ThreadTabs {
 
 export const TABS_BY_THREAD_KEY = "tree.tabsByThread";
 // 上限：防跨端删除残留 + 常年累积撑大 localStorage；超限丢最旧（对象插入序首个）。
-export const TABS_MAX_ENTRIES = 200;
+const TABS_MAX_ENTRIES = 200;
 
 const EMPTY_TABS: ThreadTabs = { diff: false, terminals: [], nextTerminal: 1, active: "thread", panelOpen: false };
 const TERMINAL_ID = /^terminal:\d+$/;
@@ -33,7 +33,7 @@ function isTabId(v: unknown): v is TabId {
 }
 
 /** 展示顺序即关闭后的回落顺序：优先左侧邻居，最左则取右侧，全关完回到 Thread。 */
-export function tabOrder(t: ThreadTabs): TabId[] {
+function tabOrder(t: ThreadTabs): TabId[] {
   const out: TabId[] = ["thread"];
   if (t.diff) out.push("diff");
   out.push(...t.terminals);

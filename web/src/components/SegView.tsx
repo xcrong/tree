@@ -206,7 +206,7 @@ function SpawnCardView({
 // 整条色带再高也不折。连续文本先以 \n\n 拼成一块再进 UserTextBlock，
 // 与 splitUserParts 的段落切分（\n{2,}）互逆，段内 hardBreak 的单 \n 不受影响；
 // 图片/系统卡天然断开，图文混排顺序不变。纯空白 text 块按既有口径丢弃且不断开。
-export interface MergedUserBlock {
+interface MergedUserBlock {
   block: Block;
   key: string;
 }

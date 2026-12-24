@@ -1,6 +1,6 @@
 // 错误 toast 的模块级小总线：App 等调用方直接 showToast，不必把回调层层透传到深处组件。
 // 宿主（components/Toast）订阅这里渲染；自动消失计时在宿主按条持有，本模块只存队列与订阅。
-export type ToastKind = "error" | "info" | "success";
+type ToastKind = "error" | "info" | "success";
 
 export interface ToastItem {
   id: number;

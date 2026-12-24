@@ -66,7 +66,7 @@ export function msgSig(m: Message): string {
   return sig;
 }
 
-export type SegLike = { userIdx?: number | null; start?: number; end?: number };
+type SegLike = { userIdx?: number | null; start?: number; end?: number };
 
 // 同签名在同一父级列表里第二次出现起加 -2/-3 消歧：seen 由调用方按列表持有。
 export function dedupeKey(base: string, seen: Map<string, number>): string {

@@ -9,7 +9,7 @@ export function shouldShowBackToBottom(gap: number): boolean {
   return gap > FOLLOW_GAP;
 }
 
-export type FollowEvent =
+type FollowEvent =
   | { type: "scrollUp" }
   | { type: "wheelUp" }
   | { type: "gap"; gap: number };

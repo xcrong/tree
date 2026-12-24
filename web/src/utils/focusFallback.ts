@@ -2,7 +2,7 @@ import type { Branch, Thread } from "../types";
 import { displayOrder, neighborAfterArchive, neighborAfterDelete } from "../api/threads";
 
 // 焦点只从侧栏可见（已展开）Branch 的展示序里回落，防落到未展开 Branch 的不可见 Thread。
-export function visibleDisplayOrder(branches: Branch[], openBranchIds: string[], threads: Thread[]): Thread[] {
+function visibleDisplayOrder(branches: Branch[], openBranchIds: string[], threads: Thread[]): Thread[] {
   return displayOrder(branches.filter((b) => openBranchIds.includes(b.id)), threads);
 }
 

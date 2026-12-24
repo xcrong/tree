@@ -11,7 +11,7 @@ import { createSuggestionMenuRender, SuggestionMenu, type SuggestionMenuConfig, 
 // exitSuggestion 都用同一把钥匙（不用默认 'suggestion' 键，防与 / 建议插件撞键）。
 export const fileSuggestionKey = new PluginKey("fileSuggestion");
 
-export type FileMenuHandle = SuggestionMenuHandle;
+type FileMenuHandle = SuggestionMenuHandle;
 
 type FileMenuProps = SuggestionProps<FileItem, FileItem>;
 

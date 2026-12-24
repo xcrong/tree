@@ -126,7 +126,7 @@ export function landBranchSummaries(prev: Thread[], branchId: string, summaries:
 // Branch 下加载：走摘要列表接口（主+子摘要，无 messages），长期只存摘要。
 // 空 Branch短路省一发请求；失败向上抛由调用方处理（启动走离线空态、展开走静默）。
 // cursor 是该快照的事件游标（启动链用它定 SSE 起点；空串=缺游标头，不可续传）。
-export interface BranchThreadsSnapshot {
+interface BranchThreadsSnapshot {
   threads: Thread[];
   cursor: string;
 }

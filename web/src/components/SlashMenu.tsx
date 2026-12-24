@@ -8,7 +8,7 @@ import { SuggestionMenu, type SuggestionMenuConfig, type SuggestionMenuHandle } 
 // Esc 时 exitSuggestion 才能精确退掉本插件（不用默认 'suggestion' 键防与其它建议插件撞键）。
 export const slashSuggestionKey = new PluginKey("slashSuggestion");
 
-export type SlashMenuHandle = SuggestionMenuHandle;
+type SlashMenuHandle = SuggestionMenuHandle;
 
 type SlashMenuProps = SuggestionProps<SlashItem, SlashItem>;
 

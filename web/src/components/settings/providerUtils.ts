@@ -46,7 +46,7 @@ export function detailMeta(d: ModelDetailDTO): string {
 // 三态开关：""=自动（未知，后端省略）/ "on"=开 / "off"=关。
 export type TriState = "" | "on" | "off";
 
-export interface ModelProfileForm {
+interface ModelProfileForm {
   id: string;
   // 端点格式：空=跟随供应商默认 kind；否则该模型专用（chat|responses|anthropic）。
   kind: string;
@@ -180,7 +180,7 @@ export function refreshExistingVision(profiles: ModelProfileDTO[], details: Mode
   return profiles.map((p) => withVision(p, detailOf.get(p.id)));
 }
 
-export interface UpstreamSyncPlan {
+interface UpstreamSyncPlan {
   // 覆盖后应写入的档案（按上游顺序）：留下的行保留手调项、vision 按发现详情刷新，新增行按发现值建。
   profiles: ModelProfileDTO[];
   added: string[];

@@ -58,7 +58,7 @@ const plural = (word: string, n: number) => `${word}${n > 1 ? (/(?:s|x|z|ch|sh)$
 
 // 折叠组展开体（唯一口径）：按 seq 原序逐条平铺，工具行无内层分组；
 // 单条组（仅一个工具）或失败条默认打开该条输出。
-export type GroupBodyItem =
+type GroupBodyItem =
   | { t: "thought"; text: string; key: string }
   | { t: "tool"; item: ToolItem; key: string; defaultOpen: boolean };
 

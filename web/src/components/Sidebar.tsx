@@ -48,7 +48,7 @@ interface Props {
 }
 
 /** 在途标识的入参：WakeQueue 条数 + running 后台 exec 条数（后端 0 省略，缺省按 0）。 */
-export interface InflightCounts {
+interface InflightCounts {
   wakeQueueCount?: number;
   runningBgJobs?: number;
 }
@@ -57,7 +57,7 @@ export interface InflightCounts {
  * 在途呼吸灯的无障碍标题（Thread 行状态图标右上角黄灯；Branch 行不聚合）。
  * 两者皆为 0/缺省回 null（不亮灯）；行内不占文字宽度，完整语义走 title / aria-label。
  */
-export function inflightChip(t: InflightCounts): string | null {
+function inflightChip(t: InflightCounts): string | null {
   const waking = t.wakeQueueCount ?? 0;
   const bg = t.runningBgJobs ?? 0;
   if (waking <= 0 && bg <= 0) return null;
@@ -68,9 +68,9 @@ export function inflightChip(t: InflightCounts): string | null {
 }
 
 /** 侧栏拖拽宽度：默认 260px，上下限 180–480px，App 落盘记忆。 */
-export const DEFAULT_SIDEBAR_WIDTH = 260;
-export const MIN_SIDEBAR_WIDTH = 180;
-export const MAX_SIDEBAR_WIDTH = 480;
+const DEFAULT_SIDEBAR_WIDTH = 260;
+const MIN_SIDEBAR_WIDTH = 180;
+const MAX_SIDEBAR_WIDTH = 480;
 
 export function clampSidebarWidth(w: number): number {
   // w<=0 只来自未存过（""→Number=0），回默认宽度而不是下限：从未拖过不该一上来就最窄。

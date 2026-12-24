@@ -195,7 +195,7 @@ export interface GitChangesResult {
 
 // 差异行：hunk 行的 text 是 `@@ -a,b +c,d @@` 原文，hunkIndex 从 0 起；
 // 未跟踪文件的 add 行没有 hunkIndex/oldLn。
-export type GitDiffLineKind = "hunk" | "ctx" | "add" | "del";
+type GitDiffLineKind = "hunk" | "ctx" | "add" | "del";
 
 export interface GitDiffLine {
   kind: GitDiffLineKind;
@@ -221,9 +221,9 @@ export interface GitCommitSummary {
   parents: string[];
 }
 
-export type GitHistoryEntry = GitCommitSummary;
+type GitHistoryEntry = GitCommitSummary;
 
-export type GitRefKind = "branch" | "remote" | "tag" | "head";
+type GitRefKind = "branch" | "remote" | "tag" | "head";
 
 export interface GitRef {
   name: string;
@@ -510,7 +510,7 @@ export interface VersionInfo {
 // MCP 远程工具（GET /api/mcp/servers -> {servers:[...]}，后端 mcp.ServerStatus 只读展示）。
 // tools 为已注册到引擎的远程工具：registeredName=注册名（mcp_<server>_<tool>），
 // remoteName=服务端原名，readOnly=true 表示只读（explorer SubThread可见）。
-export interface MCPToolInfo {
+interface MCPToolInfo {
   registeredName: string;
   remoteName: string;
   description?: string;

@@ -5,9 +5,9 @@
 import type { Node } from "@tiptap/pm/model";
 import { NodeSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 
-export type ImageMoveDirection = "up" | "down";
+type ImageMoveDirection = "up" | "down";
 
-export type ImageBlockMovePlan = {
+type ImageBlockMovePlan = {
   /** 被交换的两顶层块区间 [from, to)，覆盖「图片 + 相邻块」 */
   from: number;
   to: number;

@@ -9,13 +9,13 @@ import { toStreamEvent } from "./dto";
 // onResync：收到具名帧 `event: resync`（data: {cursor, reason}），表示游标不可续传
 //  （后端重启/落后于回放窗口），调用方重拉当前可见快照即可。具名帧不进 onmessage，
 //   必须在同一个 EventSource 上另挂 listener。
-export interface ResyncFrame {
+interface ResyncFrame {
   // 服务端当前游标（<epoch>-<seq>）：本地基线据此对齐。
   cursor: string;
   reason: string;
 }
 
-export interface EventStreamOptions {
+interface EventStreamOptions {
   since?: string;
   onEvent: (ev: StreamEvent) => void;
   onResync?: (frame: ResyncFrame) => void;

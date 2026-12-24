@@ -7,7 +7,7 @@ import { readString, writeString } from "./appStorage";
 
 export type ThemeMode = "light" | "dark" | "system";
 
-export const THEME_KEY = "tree.theme";
+const THEME_KEY = "tree.theme";
 
 export function loadTheme(): ThemeMode {
   const raw = readString(THEME_KEY);

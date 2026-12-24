@@ -137,7 +137,7 @@ function render(built: Block, scale: number) {
   );
 }
 
-export interface GrassBlockProps {
+interface GrassBlockProps {
   /** 每格放大倍数（12×9 → 默认 14.4×10.8） */
   scale?: number;
 }
@@ -147,7 +147,7 @@ export function GrassBlock({ scale = 1.2 }: GrassBlockProps) {
   return render(GRASS, scale);
 }
 
-export interface StatusBlockProps {
+interface StatusBlockProps {
   /** Thread 状态（七态；未知值兜底 pending） */
   status: Status | string;
   /** 每格放大倍数（8×8 → 默认 12×12） */

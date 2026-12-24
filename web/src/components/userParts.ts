@@ -1,7 +1,7 @@
 // user 文本围栏切分（纯逻辑）：历史侧渲染直出代码块、尾输入框召回时还原成
 // 段落+代码块节点共用同一份口径，免得两边对围栏闭合的理解漂移。
 
-export function splitParas(text: string): string[] {
+function splitParas(text: string): string[] {
   return text
     .split(/\n{2,}/)
     .map((s) => s.trim())

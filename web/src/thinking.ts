@@ -7,7 +7,7 @@ import { useSyncExternalStore } from "react";
 
 const FALLBACK_LEVELS: readonly string[] = ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-export interface ThinkingOption {
+interface ThinkingOption {
   value: string;
   label: string;
 }

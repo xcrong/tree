@@ -6,7 +6,7 @@ import type { PromptQuote } from "../api/client";
 
 export const QUOTE_NODE = "quote";
 
-export interface QuoteNodeAttrs extends Record<string, unknown> {
+interface QuoteNodeAttrs extends Record<string, unknown> {
   text: string;
   comment: string;
   seg: string;

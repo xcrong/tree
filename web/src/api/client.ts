@@ -53,7 +53,7 @@ export {
   type Snapshot,
   type UploadAttachmentResult,
 } from "./dto";
-export { subscribeEvents, type ResyncFrame, type EventStreamOptions } from "./events";
+export { subscribeEvents } from "./events";
 
 export function getHealth(): Promise<Health> {
   return req<Health>("/api/health");

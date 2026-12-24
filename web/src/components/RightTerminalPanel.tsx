@@ -5,9 +5,9 @@ import { useResizeHandle } from "../hooks/useResizeHandle";
 
 // 右侧终端面板（宽屏 opt-in，默认关）：每格是独立常驻 shell（实例键 right:<slot>，含首格main），
 // 与主区 tab 互不共用；Diff 在面板宽度下不可读，留主区 Tab；面板出现/开关的布局 CSS 在 styles.css（<1500px 不出现）。
-export const DEFAULT_RIGHT_PANEL_WIDTH = 440;
-export const MIN_RIGHT_PANEL_WIDTH = 320;
-export const MAX_RIGHT_PANEL_WIDTH = 640;
+const DEFAULT_RIGHT_PANEL_WIDTH = 440;
+const MIN_RIGHT_PANEL_WIDTH = 320;
+const MAX_RIGHT_PANEL_WIDTH = 640;
 
 const PANE_SLOTS = ["main", "2", "3"] as const;
 const MIN_PANE_WEIGHT = 0.15;

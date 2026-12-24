@@ -4,7 +4,7 @@ import { Hint } from "./shared";
 // 差异行渲染（「更改」与「历史」两页共用）：行号双列 + 文本，hunk 头右侧可挂操作钮。
 // 加/删行文字沿用 .git-add/.git-del 语义色，底色由 gitview.css 的行类给。
 
-export interface HunkAction {
+interface HunkAction {
   label: string;
   onAct: (index: number) => void;
   disabled?: boolean;

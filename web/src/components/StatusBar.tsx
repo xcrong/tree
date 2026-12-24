@@ -24,12 +24,12 @@ import { InflightBadge } from "./InflightBadge";
 import type { InflightData } from "../hooks/useInflight";
 
 // 状态栏用量即选中项（Thread/SubThread）元数据 usage（累计值）：空=未产生用量，展示占位“—”。
-export type UsageProp = ThreadUsage | null | undefined;
+type UsageProp = ThreadUsage | null | undefined;
 
 
 
 // 紧凑格式：<1000 原样，k/M 保留 1 位去尾 0（1200→1.2k，2000→2k，23400→23.4k）。
-export function formatCompact(n?: number): string {
+function formatCompact(n?: number): string {
   if (n == null) return "—";
   if (n < 1000) return `${n}`;
   if (n < 1_000_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
@@ -38,13 +38,13 @@ export function formatCompact(n?: number): string {
 
 // 缓存命中率：命中 / 输入总数（后端 InputTokens 已含 Hit，见 providers.Usage 口径），
 // 保留 1 位小数去尾 0；分母缺失/为 0 或命中未知返回 null（未知不冒充 0%）。
-export function formatCacheRate(cached?: number, input?: number): string | null {
+function formatCacheRate(cached?: number, input?: number): string | null {
   if (cached == null || input == null || input <= 0) return null;
   const pct = Math.min(100, Math.max(0, (cached / input) * 100));
   return `${pct.toFixed(1).replace(/\.0$/, "")}%`;
 }
 
-export function UsageStats({
+function UsageStats({
   usage,
   isSubThread,
 }: {
@@ -115,7 +115,7 @@ export function UsageStats({
 // 后端只给真值总量（Used 上轮 InputTokens），不再做本地估算拆解，
 // 故不画构成条；面板上段一条横条同示已用/阈值/上限（抄 Context Window 范式）：
 // 已用段 + 已用到阈值的淡色区 + 阈值刻度，条下左“已用/上限”、右“阈值”，不放百分比。
-export function ContextPanel({
+function ContextPanel({
   ctx,
   usage,
   id,

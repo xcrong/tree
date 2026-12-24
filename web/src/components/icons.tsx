@@ -264,7 +264,7 @@ const DEFS: Record<IconName, IconDef> = {
   },
 };
 
-export interface IconProps extends Omit<SVGProps<SVGSVGElement>, "name"> {
+interface IconProps extends Omit<SVGProps<SVGSVGElement>, "name"> {
   name: IconName;
   /** 边长 px（width=height）；缺省 16，调用点按原视觉尺寸透传（11/12/20 等）。 */
   size?: number | string;
