@@ -5,7 +5,31 @@ import { ReasoningDetails } from "./ReasoningDetails";
 import { ToolItemView } from "./toolrun";
 import { groupBody, groupTitle, type GroupSeqItem } from "./segPlan";
 import { MemoMarkdown } from "./markdownParts";
-import { splitUserParts, type UserPart } from "./userParts";
+import { splitUserParts, parseUserInline, type InlineNode, type UserPart } from "./userParts";
+
+// 行内渲染：只把 inlineText 产出的行内标记还原成语义标签，块级 markdown 仍是字面文本。
+function renderInline(nodes: InlineNode[]): ReactNode {
+  return nodes.map((n, i) => {
+    switch (n.t) {
+      case "text":
+        return n.text;
+      case "strong":
+        return <strong key={i}>{renderInline(n.children)}</strong>;
+      case "em":
+        return <em key={i}>{renderInline(n.children)}</em>;
+      case "strike":
+        return <del key={i}>{renderInline(n.children)}</del>;
+      case "code":
+        return <code key={i}>{n.text}</code>;
+      case "link":
+        return (
+          <a key={i} href={n.href} target="_blank" rel="noreferrer">
+            {renderInline(n.children)}
+          </a>
+        );
+    }
+  });
+}
 
 // 长发言折叠高度：4 行 × --tree-font-md(14px) × 1.7 行高 = 95.2px，与 --tree-user-clamp 同一个数。
 const USER_CLAMP_PX = 96;
@@ -62,7 +86,7 @@ export function UserTextBlock({ text, blockKey, actions }: { text: string; block
             </pre>
           ) : (
             <div className="user-para" key={i}>
-              {p.text}
+              {renderInline(parseUserInline(p.text))}
             </div>
           ),
         )}

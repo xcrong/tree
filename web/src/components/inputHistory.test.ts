@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { InputHistory, textToDoc } from "./inputHistory";
 
+const MAIN_CASE = "[webxtract.taekim.dev](http://webxtract.taekim.dev) 看看这个是否适合作为一个文本提取程序？";
+
 describe("InputHistory", () => {
   test("cap 截断：超上限从最旧丢，默认上限 30", () => {
     const h = new InputHistory(3);
@@ -114,5 +116,29 @@ describe("textToDoc", () => {
       type: "doc",
       content: [{ type: "codeBlock", content: [{ type: "text", text: "line1\n```\nline3" }] }],
     });
+  });
+
+  test("行内标记还原成 paragraph 的 marks（含 link attrs.href）", () => {
+    expect(textToDoc(MAIN_CASE)).toEqual({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "webxtract.taekim.dev", marks: [{ type: "link", attrs: { href: "http://webxtract.taekim.dev" } }] },
+            { type: "text", text: " 看看这个是否适合作为一个文本提取程序？" },
+          ],
+        },
+      ],
+    });
+    expect(textToDoc("**粗** *斜* ~~删~~ `x`").content?.[0].content).toEqual([
+      { type: "text", text: "粗", marks: [{ type: "bold" }] },
+      { type: "text", text: " " },
+      { type: "text", text: "斜", marks: [{ type: "italic" }] },
+      { type: "text", text: " " },
+      { type: "text", text: "删", marks: [{ type: "strike" }] },
+      { type: "text", text: " " },
+      { type: "text", text: "x", marks: [{ type: "code" }] },
+    ]);
   });
 });

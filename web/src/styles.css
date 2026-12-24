@@ -261,6 +261,9 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .pending-steer-badge { position: absolute; top: var(--tree-space-2); right: var(--tree-space-3); }
 /* 色带内正文：与 assistant 正文（.md-body = md）同字号 + 中黑，扫读时先落到"我说的"。 */
 .user-para { margin: 0; color: var(--tree-text-primary); font-size: var(--tree-font-md); font-weight: 500; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
+/* 色带内行内标记与 .md-body 同款 token，避免发出去后只剩裸原文或裸标签 */
+.user-para a { color: var(--tree-accent); }
+.user-para code { font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); background: var(--tree-code-inline-bg); border-radius: var(--tree-radius-sm); padding: 1px 5px; }
 /* 段首时间章：弱化小字，旧盘无时间时整段不渲染（见 BlockStream formatMsgTime）。 */
 .seg-time { color: var(--tree-text-faint); font-size: var(--tree-font-2xs); font-family: var(--tree-font-mono); line-height: 1.4; }
 /* user 文本里的围栏代码直出（同 .md-body pre 口径），与正文段落同列排在色带里。 */
