@@ -14,13 +14,20 @@ import (
 
 // setArchivedLocked 置Thread archived/pending 并落盘（ArchiveThread/SubThread 共用），
 // 回 (是否真变了, 变更前 rev, 变更后 rev)；rev 先 bump 再落盘，调用方随后发 thread.archived。
-// 归档 Thread 时顺手清空 WakeQueue：防取消归档后旧回调复活出其不意起 turn（归档语义为封存）。
+// 归档顺手清空在途队列（WakeQueue/BgJobs/PendingSteer）：归档语义为封存，防取消归档后旧输入复活
+// 在无主空隙里自然落盘（对 PendingSteer 还会绕过「封存不动版本」）。PendingSteer 两者都要清。
 func (e *Engine) setArchivedLocked(id string, want domain.Status) (bool, uint64, uint64) {
 	h, ok := e.convLocked(id)
 	if !ok || *h.status == want {
 		return false, 0, 0
 	}
 	*h.status = want
+	if want == domain.StatusArchived {
+		if len(*h.pending) > 0 {
+			slog.Warn("待注入 steer 已清空：已归档", "thread", id, "items", len(*h.pending))
+			*h.pending = nil
+		}
+	}
 	if want == domain.StatusArchived && !h.isSub {
 		if t, ok := e.threads[id]; ok {
 			if len(t.WakeQueue) > 0 {
@@ -46,7 +53,6 @@ func (e *Engine) deleteConvsLocked(ids ...string) {
 		delete(e.cancels, id)
 		delete(e.running, id)
 		delete(e.turnTask, id)
-		delete(e.pendingSteer, id)
 		delete(e.locks, id)
 		delete(e.threads, id)
 		delete(e.subThreads, id)

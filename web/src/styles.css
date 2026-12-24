@@ -249,6 +249,9 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* 用户发言色带：一轮"你说的话"整块着色，把轮次边界从几乎看不见的灰竖线升级成看得见的色带。
    只包 text/image 发言块；dispatch/done/compact 是系统卡、不染色（口径见 SegView userNodes）。 */
 .user-turn { display: flex; flex-direction: column; gap: var(--tree-space-2); background: var(--tree-user-bg); border: 1px solid var(--tree-user-border); border-radius: var(--tree-radius-lg); padding: var(--tree-space-2) var(--tree-space-3); }
+/* 排队中的转向气泡：角标绝对定位不占高度，drain 落盘成正式 user 消息时原位换装不跳版 */
+.user-turn.is-pending { position: relative; }
+.pending-steer-badge { position: absolute; top: var(--tree-space-2); right: var(--tree-space-3); }
 /* 色带内正文：与 assistant 正文（.md-body = md）同字号 + 中黑，扫读时先落到"我说的"。 */
 .user-para { margin: 0; color: var(--tree-text-primary); font-size: var(--tree-font-md); font-weight: 500; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
 /* 段首时间章：弱化小字，旧盘无时间时整段不渲染（见 BlockStream formatMsgTime）。 */

@@ -106,30 +106,43 @@ drain:
 	if len(interrupted) != 0 || len(started) != 1 || started[0] != oldTask {
 		t.Fatalf("阻塞期间不应打断/另起轮次：interrupted=%v started=%v", interrupted, started)
 	}
+	// 流式未收尾时 steer 绝不直写消息流，两条各自独立入 PendingSteer（否则展示错位且顺序倒置）。
+	blocked, _ := e.GetThread(th.ID)
+	if len(blocked.Messages) != 1 || blocked.Messages[0].Blocks[0].Text != "开始" {
+		t.Fatalf("Stream 期间消息流不得含 steer，实际 %+v", blocked.Messages)
+	}
+	if len(blocked.PendingSteer) != 2 {
+		t.Fatalf("Stream 期间应排队两条独立 steer，实际 %d 条", len(blocked.PendingSteer))
+	}
 
 	close(gate.gate) // 放行首轮 Stream；空挡检查应发现两条 steer 并续跑第二轮
 	done := waitThread(t, e, th.ID, domain.StatusSucceeded, 10*time.Second)
 	if done.Status != domain.StatusSucceeded {
 		t.Fatalf("末轮应成功收尾，实际 %s", done.Status)
 	}
-	var users, assistants []string
+	// 落盘顺序必须是线性时间流：本轮 assistant 先落，随后两条独立 steer 各自成 user 消息，最后回显。
+	type turnMsg struct{ role, text string }
+	var seq []turnMsg
 	for _, m := range done.Messages {
 		if len(m.Blocks) == 0 || m.Blocks[0].Kind != "text" {
 			continue
 		}
-		switch m.Role {
-		case "user":
-			users = append(users, m.Blocks[0].Text)
-		case "assistant":
-			assistants = append(assistants, m.Blocks[0].Text)
+		seq = append(seq, turnMsg{m.Role, m.Blocks[0].Text})
+	}
+	want := []turnMsg{
+		{"user", "开始"},
+		{"assistant", "第一答"},
+		{"user", "转向一"},
+		{"user", "转向二"},
+		{"assistant", "收到转向：转向二"},
+	}
+	if len(seq) != len(want) {
+		t.Fatalf("消息交错顺序不符：want %+v, got %+v", want, seq)
+	}
+	for i := range want {
+		if seq[i] != want[i] {
+			t.Fatalf("消息交错顺序不符：want %+v, got %+v", want, seq)
 		}
-	}
-	if len(users) != 3 || users[0] != "开始" || users[1] != "转向一" || users[2] != "转向二" {
-		t.Fatalf("user 消息应为 开始/转向一/转向二，实际 %q", users)
-	}
-	// 第二轮回复回显最后一条 user：证明 steer 已被下一请求消费（而非只落盘没人读）。
-	if len(assistants) != 2 || assistants[0] != "第一答" || assistants[1] != "收到转向：转向二" {
-		t.Fatalf("应续跑第二轮并带上 steer，实际 assistants=%q", assistants)
 	}
 	// 全程无 interrupted、只一条 turn_started。
 drainAll:
@@ -195,15 +208,15 @@ func TestSteerDefersUntilToolBatchCloses(t *testing.T) {
 		t.Fatalf("批次内 steer 应受理: %v", err)
 	}
 	e.mu.Lock()
-	if len(thr.Messages) != 2 {
-		n := len(thr.Messages)
+	if len(thr.Messages) != 2 || len(thr.PendingSteer) != 1 {
+		n, q := len(thr.Messages), len(thr.PendingSteer)
 		e.mu.Unlock()
-		t.Fatalf("批次未闭合不得追加 user 消息，实际 %d 条", n)
+		t.Fatalf("批次未闭合应只入队不追加 user 消息，实际 msgs=%d pending=%d", n, q)
 	}
 	thr.Messages = append(thr.Messages, domain.Message{Role: "tool", Blocks: []domain.Block{{Kind: "toolresult", ToolID: "c1", Text: "out"}}})
 	e.mu.Unlock()
 
-	e.flushPendingSteer(th.ID)
+	e.drainPendingSteer(th.ID)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if len(thr.Messages) != 4 || thr.Messages[3].Role != "user" {
@@ -212,8 +225,8 @@ func TestSteerDefersUntilToolBatchCloses(t *testing.T) {
 	if got := thr.Messages[3].Blocks[0].Text; got != "转向" {
 		t.Fatalf("补落内容应为 steer 文本，实际 %q", got)
 	}
-	if len(e.pendingSteer[th.ID]) != 0 {
-		t.Fatalf("补落后队列应清空，实际 %d 块", len(e.pendingSteer[th.ID]))
+	if len(thr.PendingSteer) != 0 {
+		t.Fatalf("补落后队列应清空，实际 %d 条", len(thr.PendingSteer))
 	}
 }
 
@@ -233,8 +246,8 @@ func TestPendingSteerFlushedOnExit(t *testing.T) {
 	if _, err := e.SteerBlocks(context.Background(), th.ID, []BlockInput{{Kind: "text", Text: "转向"}}); err != nil {
 		t.Fatalf("批次内 steer 应受理: %v", err)
 	}
-	// 工具被硬停、批次始终未闭合：迭代边界的 flush 应让位。
-	e.flushPendingSteer(th.ID)
+	// 工具被硬停、批次始终未闭合：迭代边界的 drain 应让位。
+	e.drainPendingSteer(th.ID)
 	e.mu.Lock()
 	if len(thr.Messages) != 2 {
 		n := len(thr.Messages)
@@ -242,23 +255,23 @@ func TestPendingSteerFlushedOnExit(t *testing.T) {
 		t.Fatalf("批次未闭合时迭代边界不应插 user，实际 %d 条", n)
 	}
 	e.mu.Unlock()
-	// 退出收尾同守卫：批次仍未闭合则不插 user，块留在 pendingSteer。
-	e.flushPendingSteerOnExit(th.ID)
+	// 退出收尾同守卫：批次仍未闭合则不插 user，队列留在 PendingSteer。
+	e.drainPendingSteer(th.ID)
 	e.mu.Lock()
 	if len(thr.Messages) != 2 {
 		n := len(thr.Messages)
 		e.mu.Unlock()
 		t.Fatalf("批次未闭合时退出收尾不应插 user，实际 %d 条", n)
 	}
-	if len(e.pendingSteer[th.ID]) != 1 {
-		n := len(e.pendingSteer[th.ID])
+	if len(thr.PendingSteer) != 1 {
+		n := len(thr.PendingSteer)
 		e.mu.Unlock()
-		t.Fatalf("未 flush 的块应留在 pendingSteer 待下一边界，实际 %d 块", n)
+		t.Fatalf("未 drain 的 steer 应留在 PendingSteer 待下一边界，实际 %d 条", n)
 	}
 	// 批次闭合后（下一 turn 迭代边界/再退出）补落盘，内容不丢。
 	thr.Messages = append(thr.Messages, domain.Message{Role: "tool", Blocks: []domain.Block{{Kind: "toolresult", ToolID: "c1", Text: "out"}}})
 	e.mu.Unlock()
-	e.flushPendingSteerOnExit(th.ID)
+	e.drainPendingSteer(th.ID)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if len(thr.Messages) != 4 || thr.Messages[3].Role != "user" {
@@ -267,12 +280,12 @@ func TestPendingSteerFlushedOnExit(t *testing.T) {
 	if got := thr.Messages[3].Blocks[0].Text; got != "转向" {
 		t.Fatalf("补落内容应为 steer 文本，实际 %q", got)
 	}
-	if len(e.pendingSteer[th.ID]) != 0 {
+	if len(thr.PendingSteer) != 0 {
 		t.Fatalf("补落后队列应清空")
 	}
 }
 
-// wakeParent 在父工具批次执行中回报 done：只进持久化 WakeQueue，不插消息流、也不进 pendingSteer。
+// wakeParent 在父工具批次执行中回报 done：只进持久化 WakeQueue，不插消息流、也不进 PendingSteer。
 // 父当前 turn 跑完才由收尾 defer 逐条出队（FIFO 一条一个 turn，见 queue_test 新不变量测试）。
 func TestWakeParentDefersDuringToolBatch(t *testing.T) {
 	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
@@ -295,8 +308,8 @@ func TestWakeParentDefersDuringToolBatch(t *testing.T) {
 	if len(p.Messages) != 2 {
 		t.Fatalf("父跑中 done 不得插进消息流，实际 %d 条", len(p.Messages))
 	}
-	if len(e.pendingSteer[p.ID]) != 0 {
-		t.Fatalf("done 不得进 pendingSteer（那是 steer 专用），实际 %d 块", len(e.pendingSteer[p.ID]))
+	if len(p.PendingSteer) != 0 {
+		t.Fatalf("done 不得进 PendingSteer（那是 steer 专用），实际 %d 条", len(p.PendingSteer))
 	}
 	if len(p.WakeQueue) != 1 {
 		t.Fatalf("done 应入 WakeQueue，实际 %d 项", len(p.WakeQueue))
@@ -334,5 +347,26 @@ func TestHasOpenToolBatchEdgeIDs(t *testing.T) {
 		if got := hasOpenToolBatch(c.msgs); got != c.want {
 			t.Errorf("%s: 期望 %v，实际 %v", c.name, c.want, got)
 		}
+	}
+}
+
+// 归档封存必须清空 PendingSteer（Thread/SubThread 同口径）：否则解归档后旧 steer 在无主空隙里
+// 自然落盘，归档线程上的 drain 还会 bump rev（违反封存不动版本）。
+func TestArchiveClearsPendingSteer(t *testing.T) {
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
+	th := e.CreateThread(context.Background(), "归档清队", []domain.Workspace{{Path: t.TempDir()}})
+	subID := e.nextThreadID()
+	queued := []domain.Message{{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "排队"}}}}
+	e.mu.Lock()
+	e.threads[th.ID].PendingSteer = queued
+	e.subThreads[subID] = &domain.SubThread{ID: subID, ParentThreadID: th.ID, Kind: domain.KindWorker, Title: "子", Status: domain.StatusPending, PendingSteer: queued}
+	e.mu.Unlock()
+	if err := e.ArchiveThread(th.ID, true); err != nil {
+		t.Fatalf("归档失败: %v", err)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if n, m := len(e.threads[th.ID].PendingSteer), len(e.subThreads[subID].PendingSteer); n != 0 || m != 0 {
+		t.Fatalf("归档后应清空 PendingSteer（父与子同口径），实际 thread=%d sub=%d", n, m)
 	}
 }

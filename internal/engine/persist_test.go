@@ -35,7 +35,7 @@ func TestPersistRoundTripAndIDSeq(t *testing.T) {
 			th := e1.threads[m.ID]
 			th.Messages = nil
 			th.Diff = nil
-			delete(e1.pendingSteer, m.ID)
+			th.PendingSteer = nil
 			e1.saveThreadLocked(th)
 			e1.mu.Unlock()
 			break

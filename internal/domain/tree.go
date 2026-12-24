@@ -111,11 +111,15 @@ type Thread struct {
 	// BgJobs 是本 Thread 后台 exec 的持久化登记：running 条供上限/删除校验与启动清理孤儿，
 	// 终态保留最近 8 条供去重与审计；不进 SubThread。登记/终态同走 thread.inflight_changed。
 	BgJobs []BackgroundJob
+	// PendingSteer 是跑中转向的持久化待注入队列：每项=一条入队时已盖章 At 的 user 消息，
+	// 按入队顺序在消息流尾部稳定的空隙逐项落盘（保留各自 At，绝不合并、绝不插进正在流式的思考上方
+	// 或 assistant toolcall/toolresult 之间）。入队/出队走 thread.inflight_changed 并 bump Rev。
+	PendingSteer []Message
 	// Rev 是事件粒度版本（随 meta.json 落盘）：每个「发事件且改持久状态」的变更自增一次
 	// （turn_started、每批工具结果 toolresult、compact(auto/手动)、重启修复、spawn 终态等）；
-	// WakeQueue 入队/出队、BgJobs 登记/终态也各算一次（走 thread.inflight_changed）；
-	// assistant 正文、跑中 steer 入流是「无事件追加」不 bump
-	// （前端靠 tool_finished 的 Total 与全量快照对齐）。事件的 Rev/BaseRev 与前端快照守卫都读它；草稿不改 Rev。
+	// WakeQueue 入队/出队、BgJobs 登记/终态、PendingSteer 入队/出队也各算一次（走 thread.inflight_changed）；
+	// assistant 正文是「无事件追加」不 bump（前端靠 tool_finished 的 Total 与全量快照对齐）。
+	// 事件的 Rev/BaseRev 与前端快照守卫都读它；草稿不改 Rev。
 	Rev uint64
 }
 
@@ -156,13 +160,14 @@ type SubThread struct {
 	Diff            []byte
 	Verdict         string // reviewer 专用：approve / request_changes
 	Workspaces      []Workspace
-	ProviderID      string // 展示快照（spawn 时取工种默认/父 Thread 显式）
-	Model           string // 展示快照（口径同 ProviderID）
-	ThinkingEffort  string // spawn 时快照的思考强度（工种默认或父 Thread；空=历史未设，同上解析）
-	Usage           Usage  // 累计用量（口径同 Thread.Usage）
-	LastInputTokens int    // 上轮 provider 返回的输入总数（口径同 Thread.LastInputTokens）
-	Draft           string // 未发送输入草稿（口径同 Thread.Draft）
-	Rev             uint64 // per-thread 状态版本（口径同 Thread.Rev）
+	ProviderID      string    // 展示快照（spawn 时取工种默认/父 Thread 显式）
+	Model           string    // 展示快照（口径同 ProviderID）
+	ThinkingEffort  string    // spawn 时快照的思考强度（工种默认或父 Thread；空=历史未设，同上解析）
+	Usage           Usage     // 累计用量（口径同 Thread.Usage）
+	LastInputTokens int       // 上轮 provider 返回的输入总数（口径同 Thread.LastInputTokens）
+	Draft           string    // 未发送输入草稿（口径同 Thread.Draft）
+	PendingSteer    []Message // 跑中转向待注入队列（口径同 Thread.PendingSteer）
+	Rev             uint64    // per-thread 状态版本（口径同 Thread.Rev）
 }
 
 // MaxRunningSubThreads 同一 Thread 下同时 running SubThread 上限，第 5 个拒绝。

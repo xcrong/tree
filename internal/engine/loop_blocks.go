@@ -120,50 +120,52 @@ func (e *Engine) startTurnLocked(ctx context.Context, threadID string) (context.
 }
 
 // prepareTurnLocked 是 Prompt/Steer 共用的受理前半段（调用方须持 e.mu）：
-// 归档/工作区校验 → 斜杠展开 → 校验附件块 → 追加 user 消息并清草稿。
-// deferInBatch 只在跑中 steer 置 true：工具批次未闭合时改为入队，由 runLoop 在批次收口后补落盘，
-// 避免 user 消息把 assistant toolcall 与 toolresult 切开。
-// isSub 只影响错误文案的“SubThread”前缀；msgs/draft 经指针回写Thread字段。
+// 归档/工作区校验 → 斜杠展开 → 校验附件块 → 按是否跑中分流。
+// inTurn（running 且 turn 未终态）一律入队 PendingSteer：不直写 Messages，
+// 免得 steer 落在正在流式的思考上方、或排在本轮 assistant 之前；落盘时机交给 drainPendingSteerLocked。
+// 空闲/终态窗先 drain 残余队列，再直接追加本条 user 消息起新 turn。
 // 校验失败返回中文错（调用方负责 slog 与 Unlock，语义与旧四分支逐字一致）。
-func (e *Engine) prepareTurnLocked(op, threadID string, isSub bool, ws []domain.Workspace, inputs []BlockInput, archived, deferInBatch bool, msgs *[]domain.Message, draft *string) error {
+func (e *Engine) prepareTurnLocked(op string, h convHandle, inputs []BlockInput, inTurn bool) error {
 	label := ""
-	if isSub {
+	if h.isSub {
 		label = "SubThread"
 	}
-	if archived {
-		slog.Warn(op+" 拒绝："+label+"已归档", "thread", threadID)
-		if isSub {
-			return fmt.Errorf("SubThread %s 已归档，取消归档后可发%w", threadID, apicontract.ErrConflict)
+	if *h.status == domain.StatusArchived {
+		slog.Warn(op+" 拒绝："+label+"已归档", "thread", h.id)
+		if h.isSub {
+			return fmt.Errorf("SubThread %s 已归档，取消归档后可发%w", h.id, apicontract.ErrConflict)
 		}
-		return fmt.Errorf("Thread %s 已归档，取消归档后可发%w", threadID, apicontract.ErrConflict)
+		return fmt.Errorf("Thread %s 已归档，取消归档后可发%w", h.id, apicontract.ErrConflict)
 	}
-	if len(ws) == 0 {
-		slog.Warn(op+" 拒绝："+label+"未绑定工作区", "thread", threadID)
+	if len(h.ws) == 0 {
+		slog.Warn(op+" 拒绝："+label+"未绑定工作区", "thread", h.id)
 		return fmt.Errorf("Thread未绑定工作区，请先绑定后再发")
 	}
-	expanded, err := e.expandSlashInputs(ws, inputs)
+	expanded, err := e.expandSlashInputs(h.ws, inputs)
 	if err != nil {
-		slog.Warn(op+" 拒绝：未知斜杠命令", "thread", threadID, "err", err.Error())
+		slog.Warn(op+" 拒绝：未知斜杠命令", "thread", h.id, "err", err.Error())
 		return err
 	}
-	blocks, err := e.buildOrderedBlocksLocked(threadID, expanded)
+	blocks, err := e.buildOrderedBlocksLocked(h.id, expanded)
 	if err != nil {
 		// 「块非法」统称：buildOrderedBlocksLocked 除附件外还校验引用块（空评论/缺引文），
 		// 只提附件会误导排障；具体原因在 err 里。
-		slog.Warn(op+" 拒绝：块非法", "thread", threadID, "err", err.Error())
+		slog.Warn(op+" 拒绝：块非法", "thread", h.id, "err", err.Error())
 		return err
 	}
-	if deferInBatch && hasOpenToolBatch(*msgs) {
-		e.pendingSteer[threadID] = append(e.pendingSteer[threadID], blocks...)
-		*draft = ""
-		slog.Info("steer 延后到工具批次收口", "thread", threadID)
+	if inTurn {
+		*h.pending = append(*h.pending, stampMsg(domain.Message{Role: "user", Blocks: blocks}))
+		*h.draft = ""
+		// 入队是可观察的持久变更：save + bump Rev + 发 thread.inflight_changed（前端据此展示排队气泡）。
+		e.inflightChangedLocked(h.id)
+		slog.Info("steer 入队待空隙落盘", "thread", h.id, "blocks", len(blocks))
 		return nil
 	}
-	// 先补落此前批次内延后的 steer，保 user 消息顺序（turn 终态已落盘，此处只兜残余；done 走 WakeQueue 不经此路）。
-	e.flushPendingSteerLocked(threadID)
-	*msgs = append(*msgs, stampMsg(domain.Message{Role: "user", Blocks: blocks}))
+	// 空闲/终态窗：先补落此前残余 steer 保顺序，再追加本条 user 消息。
+	e.drainPendingSteerLocked(h)
+	*h.msgs = append(*h.msgs, stampMsg(domain.Message{Role: "user", Blocks: blocks}))
 	// 发送即清草稿：与消息同一次 save，前端清编辑器后不被补拉复活。
-	*draft = ""
+	*h.draft = ""
 	return nil
 }
 
@@ -183,56 +185,33 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 	}
 	defer l.Unlock()
 	e.mu.Lock()
-	if t, ok := e.threads[threadID]; ok {
-		// 归档判定须先于 running（跑中归档合法，旧口径先回已归档）。
-		if t.Status == domain.StatusArchived {
-			e.mu.Unlock()
-			slog.Warn("prompt 拒绝：已归档", "thread", threadID)
-			return "", fmt.Errorf("Thread %s 已归档，取消归档后可发%w", threadID, apicontract.ErrConflict)
-		}
-		if e.running[threadID] {
-			e.mu.Unlock()
-			slog.Warn("prompt 拒绝：Thread串行中", "thread", threadID, "textLen", textLen)
-			return "", fmt.Errorf("Thread %s 正在跑，单 Thread 串行%w", threadID, apicontract.ErrConflict)
-		}
-		if err := e.prepareTurnLocked("prompt", threadID, false, t.Workspaces, inputs, t.Status == domain.StatusArchived, false, &t.Messages, &t.Draft); err != nil {
-			e.mu.Unlock()
-			return "", err
-		}
-		t.Status = domain.StatusRunning
-		runCtx, taskID := e.startTurnLocked(ctx, threadID)
-		e.saveThreadLocked(t)
+	h, ok := e.convLocked(threadID)
+	if !ok {
 		e.mu.Unlock()
-
-		slog.Info("prompt 已受理", "thread", threadID, "task", taskID, "textLen", textLen)
-		go e.runLoop(runCtx, threadID, taskID)
-		return taskID, nil
+		slog.Warn("prompt 拒绝：Thread不存在", "thread", threadID, "known", len(e.threads)+len(e.subThreads))
+		return "", fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
-	if s, ok := e.subThreads[threadID]; ok {
-		if s.Status == domain.StatusArchived {
-			e.mu.Unlock()
-			slog.Warn("prompt 拒绝：SubThread已归档", "thread", threadID)
-			return "", fmt.Errorf("SubThread %s 已归档，取消归档后可发%w", threadID, apicontract.ErrConflict)
-		}
-		if e.running[threadID] {
-			e.mu.Unlock()
-			slog.Warn("prompt 拒绝：SubThread串行中", "thread", threadID, "textLen", textLen)
-			return "", fmt.Errorf("SubThread %s 正在跑，单 Thread 串行%w", threadID, apicontract.ErrConflict)
-		}
-		if err := e.prepareTurnLocked("prompt", threadID, true, s.Workspaces, inputs, s.Status == domain.StatusArchived, false, &s.Messages, &s.Draft); err != nil {
-			e.mu.Unlock()
-			return "", err
-		}
-		s.Status = domain.StatusRunning
-		runCtx, taskID := e.startTurnLocked(ctx, threadID)
-		e.saveSubThreadLocked(s)
+	// 归档判定须先于 running（跑中归档合法，旧口径先回已归档）。
+	if *h.status == domain.StatusArchived {
 		e.mu.Unlock()
-
-		slog.Info("prompt 已受理", "thread", threadID, "task", taskID, "textLen", textLen)
-		go e.runLoop(runCtx, threadID, taskID)
-		return taskID, nil
+		slog.Warn("prompt 拒绝：已归档", "thread", threadID)
+		return "", fmt.Errorf("%s%s 已归档，取消归档后可发%w", h.label(), threadID, apicontract.ErrConflict)
 	}
+	if e.running[threadID] {
+		e.mu.Unlock()
+		slog.Warn("prompt 拒绝：Thread串行中", "thread", threadID, "textLen", textLen)
+		return "", fmt.Errorf("Thread %s 正在跑，单 Thread 串行%w", threadID, apicontract.ErrConflict)
+	}
+	if err := e.prepareTurnLocked("prompt", h, inputs, false); err != nil {
+		e.mu.Unlock()
+		return "", err
+	}
+	*h.status = domain.StatusRunning
+	runCtx, taskID := e.startTurnLocked(ctx, threadID)
+	h.save()
 	e.mu.Unlock()
-	slog.Warn("prompt 拒绝：Thread不存在", "thread", threadID, "known", len(e.threads)+len(e.subThreads))
-	return "", fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
+
+	slog.Info("prompt 已受理", "thread", threadID, "task", taskID, "textLen", textLen)
+	go e.runLoop(runCtx, threadID, taskID)
+	return taskID, nil
 }

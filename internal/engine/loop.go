@@ -42,10 +42,6 @@ type Engine struct {
 	// bgJobs 是在途后台 exec 的内存 runtime（jobID → runtime），由 e.mu 保护；落盘登记在 Thread.BgJobs。
 	bgJobs map[string]*bgRuntime
 
-	// pendingSteer 暂存工具批次未闭合时收到的 steer 块（见 steer.go hasOpenToolBatch）：
-	// user 消息若插在 assistant toolcall 与 toolresult 之间，下一请求与压缩切点都会出现无主结果。
-	pendingSteer map[string][]domain.Block
-
 	provider providers.Provider
 	provMu   sync.RWMutex // provider 热切换锁：切换只影响新 turn，在跑 turn 保持旧实现
 	registry *tools.Registry
@@ -109,7 +105,6 @@ func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engin
 		cancels:         map[string]context.CancelFunc{},
 		turnTask:        map[string]string{},
 		repoLocks:       map[string]*sync.RWMutex{},
-		pendingSteer:    map[string][]domain.Block{},
 		bgJobs:          map[string]*bgRuntime{},
 		provider:        p,
 		registry:        reg,
@@ -159,19 +154,28 @@ type convHandle struct {
 	status   *domain.Status
 	summary  *string
 	draft    *string
+	pending  *[]domain.Message
 	ws       []domain.Workspace
 	parentID string
 	branchID string
 	save     func()
 }
 
+// label 返回归档/校验文案的对象前缀（含尾空格）。
+func (h convHandle) label() string {
+	if h.isSub {
+		return "SubThread "
+	}
+	return "Thread "
+}
+
 // convLocked 按 ID 取统一句柄（调用方须持有 e.mu）；不存在回 ok=false。
 func (e *Engine) convLocked(id string) (convHandle, bool) {
 	if t, ok := e.threads[id]; ok {
-		return convHandle{id: id, kind: t.Kind, msgs: &t.Messages, status: &t.Status, summary: &t.Summary, draft: &t.Draft, ws: t.Workspaces, branchID: t.BranchID, save: func() { e.saveThreadLocked(t) }}, true
+		return convHandle{id: id, kind: t.Kind, msgs: &t.Messages, status: &t.Status, summary: &t.Summary, draft: &t.Draft, pending: &t.PendingSteer, ws: t.Workspaces, branchID: t.BranchID, save: func() { e.saveThreadLocked(t) }}, true
 	}
 	if s, ok := e.subThreads[id]; ok {
-		return convHandle{id: id, isSub: true, kind: s.Kind, msgs: &s.Messages, status: &s.Status, summary: &s.Summary, draft: &s.Draft, ws: s.Workspaces, parentID: s.ParentThreadID, branchID: s.BranchID, save: func() { e.saveSubThreadLocked(s) }}, true
+		return convHandle{id: id, isSub: true, kind: s.Kind, msgs: &s.Messages, status: &s.Status, summary: &s.Summary, draft: &s.Draft, pending: &s.PendingSteer, ws: s.Workspaces, parentID: s.ParentThreadID, branchID: s.BranchID, save: func() { e.saveSubThreadLocked(s) }}, true
 	}
 	return convHandle{}, false
 }

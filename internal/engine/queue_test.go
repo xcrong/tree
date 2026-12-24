@@ -112,10 +112,10 @@ func TestWakeQueueFIFOOneTurnEach(t *testing.T) {
 		}
 	}
 	e.mu.Lock()
-	pending := len(e.pendingSteer[parent.ID])
+	pending := len(e.threads[parent.ID].PendingSteer)
 	e.mu.Unlock()
 	if pending != 0 {
-		t.Fatalf("done 不得进 pendingSteer，实际 %d 块", pending)
+		t.Fatalf("done 不得进 PendingSteer，实际 %d 条", pending)
 	}
 
 	close(prov.gate)

@@ -96,6 +96,8 @@ func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, trunc
 	if !ok {
 		return "gone", 0, 0, 0
 	}
+	// 零工具收尾是稳定空隙：先 drain 排队 steer（否则 continue-new 探测看不到队列里的转向）。
+	e.drainPendingSteerLocked(h)
 	*h.summary = text
 	curLen := len(*h.msgs)
 	switch {
@@ -171,7 +173,7 @@ func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, 
 func (e *Engine) finishCancelWithSteer(threadID, taskID string, turnBaseMsgs int) bool {
 	if e.restarting.Load() {
 		// 重启收尾：留 interrupted 与新盘面消息给新进程恢复，不在退出前起新 turn。
-		e.flushPendingSteerOnExit(threadID)
+		e.drainPendingSteer(threadID)
 		e.finishCancel(threadID)
 		return false
 	}

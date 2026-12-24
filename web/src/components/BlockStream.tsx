@@ -13,6 +13,7 @@ import TailInput from "./TailInput";
 import SelectionQuote from "./SelectionQuote";
 import QuoteSourceHighlight from "./QuoteSourceHighlight";
 import LiveMarkdown from "./LiveMarkdown";
+import PendingSteerBubbles from "./PendingSteerBubbles";
 import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
 import { Icon } from "./icons";
 
@@ -395,6 +396,8 @@ export default function BlockStream({
         {showLive && (
           <LiveMarkdown key={liveKey(thread.id)} live={live} />
         )}
+        {/* 排队中的转向气泡排在流式尾块之后、输入之前：drain 落盘后原位变正式 user 消息。 */}
+        <PendingSteerBubbles threadId={thread.id} pending={thread.pendingSteer} />
         {showSwitching && (
           <div className="switch-loading" role="status" aria-label="加载中">
             <TreeGrove />

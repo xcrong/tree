@@ -231,11 +231,17 @@ export function toThread(raw: unknown): Thread {
     ...(typeof r.runningBgJobs === "number" && Number.isFinite(r.runningBgJobs) && r.runningBgJobs >= 0
       ? { runningBgJobs: r.runningBgJobs }
       : {}),
+    ...(typeof r.pendingSteerCount === "number" && Number.isFinite(r.pendingSteerCount) && r.pendingSteerCount >= 0
+      ? { pendingSteerCount: r.pendingSteerCount }
+      : {}),
     ...(Array.isArray(r.wakeQueue)
       ? { wakeQueue: r.wakeQueue.map(toWakeQueueItem).filter((x): x is WakeQueueItem => x !== null) }
       : {}),
     ...(Array.isArray(r.bgJobs)
       ? { bgJobs: r.bgJobs.map(toBgJob).filter((x): x is BgJob => x !== null) }
+      : {}),
+    ...(Array.isArray(r.pendingSteer)
+      ? { pendingSteer: r.pendingSteer.map(toMessage) }
       : {}),
   };
 }

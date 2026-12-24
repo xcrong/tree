@@ -266,13 +266,16 @@ export function useThreadMutations({
       const isSteer = selected.status === "running";
       setSending(true);
       setBackendText("running…");
-      // 先清掉上轮残留增量，turn_started 会再建空增量。
-      setLiveMap((prev) => {
-        if (!(selected.id in prev)) return prev;
-        const next = { ...prev };
-        delete next[selected.id];
-        return next;
-      });
+      // 只在起新 turn（prompt）时清掉上轮残留增量，turn_started 会再建空增量。
+      // steer 不发 turn_started，清 live 会把已流出的思考抹掉直到 reasoning_done 全量回填。
+      if (!isSteer) {
+        setLiveMap((prev) => {
+          if (!(selected.id in prev)) return prev;
+          const next = { ...prev };
+          delete next[selected.id];
+          return next;
+        });
+      }
       try {
         if (isSteer) {
           await steerThread(selected.id, blocks);

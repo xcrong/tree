@@ -322,13 +322,17 @@ export interface Thread {
   // 在途状态：省略=未知/0（不编 0）；明细数组仅全量快照有，摘要态/旧快照可能缺失。
   wakeQueueCount?: number;
   runningBgJobs?: number;
+  pendingSteerCount?: number;
   wakeQueue?: WakeQueueItem[];
   bgJobs?: BgJob[];
+  // 跑中转向待注入队列（每项=一条已盖章 At 的 user 消息，仅全量快照有）；
+  // 在消息流尾部稳定空隙逐条 drain 成正式消息，drain 前排在 LiveMarkdown 之后展示为「排队中」。
+  pendingSteer?: Message[];
 }
 
 // 在途状态（后端 threadSummaryDTO / threadDTO 新增字段，省略=未知/0，前端不编 0）：
-// wakeQueueCount/runningBgJobs 来自摘要与全量 DTO（为 0 时后端省略）；
-// wakeQueue/bgJobs 只在 GET /api/threads/{id} 全量快照下发（空时省略）。
+// wakeQueueCount/runningBgJobs/pendingSteerCount 来自摘要与全量 DTO（为 0 时后端省略）；
+// wakeQueue/bgJobs/pendingSteer 只在 GET /api/threads/{id} 全量快照下发（空时省略）。
 // WakeQueue：SubThread 终态回调 FIFO，父 turn 跑完后逐条起新 turn 消费。
 export interface WakeQueueItem {
   name: string;

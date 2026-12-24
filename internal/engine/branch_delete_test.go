@@ -70,7 +70,7 @@ func TestDeleteBranchRejectsRunningBgJob(t *testing.T) {
 }
 
 // DeleteBranch 摘除内存表必须与 DeleteThread 同口径（复用 deleteConvsLocked）：
-// pendingSteer 与 codemode store 内存层（codestores/codemodeLoaded）都不能残留。
+// codemode store 内存层（codestores/codemodeLoaded）不能残留，PendingSteer 随 Thread 本体一并删除。
 func TestDeleteBranchCleansConvsStateMaps(t *testing.T) {
 	dir := t.TempDir()
 	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
@@ -86,7 +86,7 @@ func TestDeleteBranchCleansConvsStateMaps(t *testing.T) {
 		t.Fatalf("AttachThread 失败: %v", err)
 	}
 	e.mu.Lock()
-	e.pendingSteer[th.ID] = []domain.Block{{Kind: "text", Text: "排队中的 steer"}}
+	e.threads[th.ID].PendingSteer = []domain.Message{{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "排队中的 steer"}}}}
 	e.mu.Unlock()
 	e.codestoreMu.Lock()
 	e.codestores[th.ID] = map[string]any{"k": "v"}
@@ -96,12 +96,11 @@ func TestDeleteBranchCleansConvsStateMaps(t *testing.T) {
 		t.Fatalf("DeleteBranch 失败: %v", err)
 	}
 	e.mu.Lock()
-	_, pendingLeft := e.pendingSteer[th.ID]
 	_, threadLeft := e.threads[th.ID]
 	_, lockLeft := e.locks[th.ID]
 	e.mu.Unlock()
-	if pendingLeft || threadLeft || lockLeft {
-		t.Fatalf("删 Branch 后应清空 pendingSteer/threads/locks，实际 pending=%v thread=%v lock=%v", pendingLeft, threadLeft, lockLeft)
+	if threadLeft || lockLeft {
+		t.Fatalf("删 Branch 后应清空 threads/locks，实际 thread=%v lock=%v", threadLeft, lockLeft)
 	}
 	e.codestoreMu.Lock()
 	_, storeLeft := e.codestores[th.ID]

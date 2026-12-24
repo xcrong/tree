@@ -43,8 +43,8 @@ func newTurnState(e *Engine, ctx context.Context, threadID, taskID string) *turn
 // 必须在 threadLock 持有期间执行，与 runLoop 的 defer l.Unlock 构成 LIFO。
 func (s *turnState) finalize() {
 	e, threadID, taskID := s.e, s.threadID, s.taskID
-	// 终态收尾：批次内入队的 steer 直接落盘防丢（取消/重启/失败都走这里；done 走 WakeQueue 不经此路）。
-	e.flushPendingSteerOnExit(threadID)
+	// 终态收尾：排队中的 steer 按守卫落盘防丢（取消/重启/失败都走这里；done 走 WakeQueue 不经此路）。
+	e.drainPendingSteer(threadID)
 	e.mu.Lock()
 	// 归属守卫：抢跑的新 turn 已把 turnTask 改成自己的 taskID 时，本 defer 无权清其
 	// running/cancels（旧行为会把新 turn 的登记抹掉、留下无主 loop），直接退出。
@@ -148,8 +148,8 @@ func (s *turnState) prepareIteration() (*providers.ChatReq, int, prepOutcome) {
 	// 发请求前统一收口：历史尾部若还停在缺配对 toolresult 的 toolcall（用户中断、归档解封等），
 	// 先在流尾按出现序补合成错误结果，buildReq 拼出的请求才不含悬空 toolcall。
 	e.repairDanglingToolResults(threadID, syntheticUserInterruptToolResultText)
-	// 上一迭代的工具批次已收口：补落批次内延后的 steer，buildReq 才能带上。
-	e.flushPendingSteer(threadID)
+	// 上一迭代的工具批次已收口：drain 排队的 steer，buildReq 才能带上。
+	e.drainPendingSteer(threadID)
 	req, reqErr := e.buildReqErr(threadID)
 	if reqErr != nil {
 		slog.Error("runLoop 请求构造失败", "thread", threadID, "task", taskID, "iter", s.iter+1, "err", logging.ErrText(reqErr, 500))
@@ -322,8 +322,8 @@ var continueOutcomeSpecs = map[string]continueOutcomeSpec{
 // handleNoToolsOutcome 做零工具调用的收尾判定、事件与唤醒；返回是否同 turn 续跑。
 func (s *turnState) handleNoToolsOutcome(req *providers.ChatReq, baseMsgs int, msg providers.Message, lastUsage providers.Usage) noToolsAction {
 	e, threadID, taskID := s.e, s.threadID, s.taskID
-	// 成功收尾判定与清 running 同一临界区（与 SteerBlocks 跑中追加互斥）：
-	// 本次 buildReq 后有新消息（只有跑中 steer 直接追加能触发，子 done 走 WakeQueue 不进消息流，
+	// 成功收尾判定与清 running 同一临界区（与 SteerBlocks 跑中入队互斥）：
+	// 本次 buildReq 后 drain 落盘的新消息（只有跑中 steer 经 drain 能触发，子 done 走 WakeQueue 不进消息流，
 	// curLen>base+1，+1 为刚追加的 assistant）则继续同 task 再迭代消费；无则在同一锁内清 running 并置 succeeded，
 	// 此后 steer 追加必走启新 loop 分支，不会插进已收尾的空隙无人消费。
 	// 此处清 running 后到 defer 之间可被 steer/入队抢跑起新 turn，turnTask 归属守卫防旧 defer 误清。

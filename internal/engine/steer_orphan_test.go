@@ -172,8 +172,8 @@ drain:
 	}
 }
 
-// 最小复现：工具批次未闭合时 steer 只入 pendingSteer，随后批次被打断取消 →
-// 退出收尾补落盘的 steer 仍须被新 turn 消费。
+// 最小复现：工具批次未闭合时 steer 只入 PendingSteer，随后批次被打断取消 →
+// 退出收尾 drain 的 steer 仍须被新 turn 消费。
 func TestSteerPendingOnToolCancelStillConsumed(t *testing.T) {
 	fastDone := make(chan struct{}, 1)
 	reg := tools.NewRegistry()
@@ -210,13 +210,14 @@ func TestSteerPendingOnToolCancelStillConsumed(t *testing.T) {
 		t.Fatalf("prompt 失败: %v", err)
 	}
 	<-fastDone
-	// 等 c1 结果落盘、c2 仍在执行：此时批次未闭合，steer 应入 pendingSteer。
+	// 等 c1 结果落盘、c2 仍在执行：此时批次未闭合，steer 应入 PendingSteer。
 	dead := time.Now().Add(2 * time.Second)
 	for time.Now().Before(dead) {
 		e.mu.Lock()
-		queued := len(e.pendingSteer[th.ID]) > 0
+		h, _ := e.convLocked(th.ID)
+		gotResult := len(*h.msgs) >= 3
 		e.mu.Unlock()
-		if queued {
+		if gotResult {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -225,10 +226,11 @@ func TestSteerPendingOnToolCancelStillConsumed(t *testing.T) {
 		t.Fatalf("批次内 steer 应入队：taskID=%q err=%v", taskID, err)
 	}
 	e.mu.Lock()
-	queued := len(e.pendingSteer[th.ID])
+	h, _ := e.convLocked(th.ID)
+	queued := len(*h.pending)
 	e.mu.Unlock()
 	if queued != 1 {
-		t.Fatalf("steer 应留在 pendingSteer 等待批次收口，实际 %d 块", queued)
+		t.Fatalf("steer 应留在 PendingSteer 等待批次收口，实际 %d 条", queued)
 	}
 	if err := e.Interrupt(th.ID); err != nil {
 		t.Fatalf("interrupt 失败: %v", err)

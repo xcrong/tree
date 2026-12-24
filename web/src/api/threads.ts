@@ -11,8 +11,8 @@ export function acceptSnapshot(local: Thread | undefined, fresh: Thread): boolea
 }
 
 // tool_finished 增量载荷能否直接贴到本地消息尾部（patch 判定的第二道条件，第一道是事件 rev）。
-// 仅 rev 对得上不够：消息流里有进得了盘、但不进事件流的追加（跑中 steer 的批次外补落
-// flushPendingSteer、续跑迭代里的上一轮 assistant），它们不推进任何事件的 baseRev；
+// 仅 rev 对得上不够：消息流里有经独立 inflight_changed 落盘、但不进 tool_finished 的追加
+// （排队 steer 的 drain 落盘、续跑迭代里的上一轮 assistant），它们不推进 tool_finished 的 baseRev；
 // 反向地，工具执行期间落过全量快照会把同一条 assistant 先带进本地。
 // 两种都会把补丁贴错位置，所以要求「载荷恰好是本地之后的尾部」：
 //   本地条数 + 载荷条数 == total（服务端落盘后总条数）。
@@ -41,7 +41,7 @@ export function replaceThread(list: Thread[], t: Thread): Thread[] {
   return list.map((x) => (x.id === t.id ? t : x));
 }
 
-// 驻留全量吸收摘要：摘要字段取真值，全量专有字段（messages/draft/wakeQueue/bgJobs）一律保留，
+// 驻留全量吸收摘要：摘要字段取真值，全量专有字段（messages/draft/wakeQueue/bgJobs/pendingSteer）一律保留，
 // 防 resync 用 {...summary, messages, draft} 展开时把在途明细数组抹掉。
 // rev 描述本地这份 messages 的版本：默认保留 local.rev，服务端回滚时才由调用方传入降回的 rev。
 export function mergeResidentSummary(local: Thread, summary: Thread, rev = local.rev): Thread {
@@ -51,29 +51,34 @@ export function mergeResidentSummary(local: Thread, summary: Thread, rev = local
     ...(local.draft !== undefined ? { draft: local.draft } : {}),
     ...(local.wakeQueue !== undefined ? { wakeQueue: local.wakeQueue } : {}),
     ...(local.bgJobs !== undefined ? { bgJobs: local.bgJobs } : {}),
+    ...(local.pendingSteer !== undefined ? { pendingSteer: local.pendingSteer } : {}),
     rev,
   };
 }
 
 // 驻留全量的在途明细是否与摘要计数一致：计数>0 却缺明细数组（旧快照/非驻留态），
-// 或明细有在途项而计数为 0（过期明细），都需补一次全量，避免 InflightBadge 恒走「明细待快照」。
+// 或明细有在途项而计数为 0（过期明细），都需补一次全量，避免 InflightBadge 恒走「明细待快照」
+// 或排队 steer 气泡缺明细。
 export function inflightDetailsMissing(t: Thread): boolean {
   const wakePending = (t.wakeQueueCount ?? 0) > 0;
   const jobsRunning = (t.runningBgJobs ?? 0) > 0;
+  const steerPending = (t.pendingSteerCount ?? 0) > 0;
   const runningJobs = (t.bgJobs ?? []).filter((j) => j.status === "running").length;
   return (
     (wakePending && t.wakeQueue === undefined) ||
     (jobsRunning && t.bgJobs === undefined) ||
+    (steerPending && t.pendingSteer === undefined) ||
     (!wakePending && (t.wakeQueue?.length ?? 0) > 0) ||
-    (!jobsRunning && runningJobs > 0)
+    (!jobsRunning && runningJobs > 0) ||
+    (!steerPending && (t.pendingSteer?.length ?? 0) > 0)
   );
 }
 
-// 剥离全量为摘要态：删 messages（变 undefined 以区分空 Thread []）与 draft（防过期草稿复活）。
+// 剥离全量为摘要态：删 messages（变 undefined 以区分空 Thread []）、draft 与 pendingSteer 明细（防过期内容复活）。
 // 已是摘要态原样返回，保引用供 React memo / applyResidentLimit 判无变化。
 export function stripThread(t: Thread): Thread {
   if (t.messages === undefined) return t;
-  return { ...t, messages: undefined, draft: undefined };
+  return { ...t, messages: undefined, draft: undefined, pendingSteer: undefined };
 }
 
 // 驻留上限：keep 集外的条目剥离为摘要态；集内原样。

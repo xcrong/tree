@@ -223,7 +223,7 @@ func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID
 		return tools.Result{Output: err.Error(), IsErr: true}
 	}
 	t.BgJobs = append(t.BgJobs, desc)
-	e.inflightChangedLocked(threadID, t)
+	e.inflightChangedLocked(threadID)
 	e.mu.Unlock()
 
 	bgCtx, cancelCtx := context.WithTimeout(context.WithoutCancel(callCtx), ttl)
@@ -237,7 +237,7 @@ func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID
 				tt.BgJobs[idx].Status = bgJobStatusFailed
 				tt.BgJobs[idx].ErrText = err.Error()
 				pruneBgJobsLocked(tt)
-				e.inflightChangedLocked(threadID, tt)
+				e.inflightChangedLocked(threadID)
 			}
 		}
 		e.mu.Unlock()
@@ -268,7 +268,7 @@ func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID
 				tt2.BgJobs[idx2].Status = bgJobStatusFailed
 				tt2.BgJobs[idx2].ErrText = "background exec aborted before start completed: program stopping or thread archived"
 				pruneBgJobsLocked(tt2)
-				e.inflightChangedLocked(threadID, tt2)
+				e.inflightChangedLocked(threadID)
 			}
 		}
 		e.mu.Unlock()
@@ -429,7 +429,7 @@ func (e *Engine) markBgJobTerminalLocked(rt *bgRuntime, threadID, jobID string, 
 	t.BgJobs[idx].HasExit = res.hasExit
 	t.BgJobs[idx].ErrText = res.errText
 	pruneBgJobsLocked(t)
-	e.inflightChangedLocked(threadID, t)
+	e.inflightChangedLocked(threadID)
 }
 
 // readBgPreview 读日志尾部窗口（≤64KB）再截 ≤8KB 预览，绝不整文件读入内存。

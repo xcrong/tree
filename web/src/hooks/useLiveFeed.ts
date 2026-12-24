@@ -715,8 +715,8 @@ export function useLiveFeed({
             return;
           }
           // rev 对得上只说明「事件没漏」，不等于「本地消息正好是服务端的前缀」：
-          // 落盘但不进事件流的追加会让本地比服务端少几条（跑中 steer 的批次外补落
-          // flushPendingSteer、续跑迭代的上一轮 assistant），工具执行期间落过全量快照
+          // 经独立 inflight_changed 落盘的追加会让本地比服务端少几条（排队 steer 的 drain 落盘、
+          // 续跑迭代的上一轮 assistant），工具执行期间落过全量快照
           // 又会让本地多几条（同一 assistant 已被快照带过）——两种都会把补丁贴错位置。
           // 所以还要求「载荷恰好是本地之后的尾部」（见 canApplyToolPatch）。
           const localMsgs = threadsRef.current.find((x) => x.id === tid)?.messages;

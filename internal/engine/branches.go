@@ -128,7 +128,7 @@ func runningBgJobLocked(t *domain.Thread) (domain.BackgroundJob, bool) {
 // DeleteBranch 级联删 Branch与其下整棵子树（Thread map/落盘 + Branch 文件一并删）。
 // 跑中禁删：先逐Thread TryLock 快拒，再 e.mu 内复查整棵 running / running 后台 exec
 // 并复核收集集未变（快照后新挂Thread整单拒绝重试），与 DeleteThread 同口径。
-// 内存表摘除复用 deleteConvsLocked（含 pendingSteer 与 codemode store 内存层）。
+// 内存表摘除复用 deleteConvsLocked（含 codemode store 内存层；PendingSteer 随 Thread 本体删除）。
 // 文件删失败只 warn 记首错返回、map 照删。事件：每Thread一条 thread.deleted（先子后父），最后 branch.deleted。
 // 本函数整 Branch摘除，不走 detachThreadFromBranchLocked（其回写落盘会复活Branch 文件）。
 func (e *Engine) DeleteBranch(branchID string) error {
@@ -207,7 +207,7 @@ func (e *Engine) DeleteBranch(branchID string) error {
 			}
 		}
 	}
-	// 与 DeleteThread 共用同一份内存表摘除（含 pendingSteer 与 codemode store 内存层）。
+	// 与 DeleteThread 共用同一份内存表摘除（含 codemode store 内存层）。
 	e.deleteConvsLocked(order2...)
 	delete(e.branches, branchID)
 	for _, id := range order2 {

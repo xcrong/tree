@@ -38,11 +38,12 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		return Thread{
 			ID: id, BranchID: "b1", Children: []string{"th_9"},
 			Kind: KindWorker, Title: "t-" + id, Status: StatusSucceeded,
-			Messages:   []Message{{Role: "user", Blocks: []Block{{Kind: "text", Text: "hi"}}}},
-			Summary:    "sum-" + id,
-			Diff:       []byte(`{"call_id":"c"}`),
-			Verdict:    "approve",
-			Workspaces: []Workspace{{Path: wdir, Repo: "r", Scope: []string{"a"}}},
+			Messages:     []Message{{Role: "user", Blocks: []Block{{Kind: "text", Text: "hi"}}}},
+			PendingSteer: []Message{{Role: "user", Blocks: []Block{{Kind: "text", Text: "queued-" + id}}, At: "2026-01-01T00:00:00Z"}},
+			Summary:      "sum-" + id,
+			Diff:         []byte(`{"call_id":"c"}`),
+			Verdict:      "approve",
+			Workspaces:   []Workspace{{Path: wdir, Repo: "r", Scope: []string{"a"}}},
 		}
 	}
 	for _, id := range []string{"th_10", "th_2", "th_9"} {
@@ -61,7 +62,8 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	sub := SubThread{
 		ID: "th_11", ParentThreadID: "th_2", BranchID: "b1",
 		Kind: KindWorker, Title: "sub-11", Status: StatusSucceeded,
-		Messages: []Message{{Role: "user", Blocks: []Block{{Kind: "text", Text: "hi"}}}},
+		Messages:     []Message{{Role: "user", Blocks: []Block{{Kind: "text", Text: "hi"}}}},
+		PendingSteer: []Message{{Role: "user", Blocks: []Block{{Kind: "text", Text: "queued-sub"}}, At: "2026-01-01T00:00:00Z"}},
 	}
 	saveSubFull(t, dir, sub)
 	th2 := mkThread("th_2")
@@ -88,6 +90,12 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	}
 	if len(b.Children) != 1 || b.Children[0] != "th_11" {
 		t.Fatalf("Children 应去重+剪自环+dangling 只剩 th_11: %+v", b.Children)
+	}
+	if len(b.PendingSteer) != 1 || b.PendingSteer[0].Blocks[0].Text != "queued-th_2" || b.PendingSteer[0].At != "2026-01-01T00:00:00Z" {
+		t.Fatalf("PendingSteer meta 往返缺损: %+v", b.PendingSteer)
+	}
+	if len(subs[0].PendingSteer) != 1 || subs[0].PendingSteer[0].Blocks[0].Text != "queued-sub" || subs[0].PendingSteer[0].At != "2026-01-01T00:00:00Z" {
+		t.Fatalf("SubThread PendingSteer meta 往返缺损: %+v", subs[0].PendingSteer)
 	}
 	if MaxThreadNum(threads, subs) != 11 {
 		t.Fatalf("MaxThreadNum 应为 11")

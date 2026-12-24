@@ -83,10 +83,11 @@ type threadSummaryDTO struct {
 	Workspaces     []workspaceDTO    `json:"workspaces"`
 	Usage          usageDTO          `json:"usage"`
 	MessageCount   int               `json:"messageCount"`
-	// 在途计数（0 省略，列表项与全量都带）：排队等父空闲消费的回调条数 / 运行中的后台 exec 个数。
-	// 侧栏与底栏徽标只读这两个数，明细只在全量快照里（见 threadDTO）。
-	WakeQueueCount int `json:"wakeQueueCount,omitempty"`
-	RunningBgJobs  int `json:"runningBgJobs,omitempty"`
+	// 在途计数（0 省略，列表项与全量都带）：排队等父空闲消费的回调条数 / 运行中的后台 exec 个数 / 排队 steer 条数。
+	// 计数供列表徽标与增量对账，明细只在全量快照里（见 threadDTO）。
+	WakeQueueCount    int `json:"wakeQueueCount,omitempty"`
+	RunningBgJobs     int `json:"runningBgJobs,omitempty"`
+	PendingSteerCount int `json:"pendingSteerCount,omitempty"`
 }
 
 type blockDTO struct {
@@ -150,9 +151,10 @@ type threadDTO struct {
 	Summary  string          `json:"summary"`
 	Verdict  string          `json:"verdict"`
 	Draft    json.RawMessage `json:"draft,omitempty"`
-	// 在途明细（空省略，只在全量里带）：排队等父空闲消费的回调 + 后台 exec 登记。
-	WakeQueue []wakeQueueItemDTO `json:"wakeQueue,omitempty"`
-	BgJobs    []bgJobDTO         `json:"bgJobs,omitempty"`
+	// 在途明细（空省略，只在全量里带）：排队等父空闲消费的回调 + 后台 exec 登记 + 跑中转向待注入队列。
+	WakeQueue    []wakeQueueItemDTO `json:"wakeQueue,omitempty"`
+	BgJobs       []bgJobDTO         `json:"bgJobs,omitempty"`
+	PendingSteer []messageDTO       `json:"pendingSteer,omitempty"`
 }
 
 // wakeQueueItemDTO 是排队中的一条唤醒回调：只下发展示所需的身份与首行标签。
@@ -240,6 +242,7 @@ func toThreadSummary(t domain.Thread) threadSummaryDTO {
 		ProviderID: t.ProviderID, Model: t.Model, ThinkingEffort: t.ThinkingEffort, Workspaces: toWorkspaces(t.Workspaces),
 		Usage: toUsage(t.Usage), MessageCount: len(t.Messages),
 		WakeQueueCount: len(t.WakeQueue), RunningBgJobs: events.CountRunningBgJobs(t.BgJobs),
+		PendingSteerCount: len(t.PendingSteer),
 	}
 }
 
@@ -249,6 +252,7 @@ func toSubThreadSummary(st domain.SubThread) threadSummaryDTO {
 		Kind: st.Kind, Title: st.Title, Status: st.Status, Rev: st.Rev,
 		ProviderID: st.ProviderID, Model: st.Model, ThinkingEffort: st.ThinkingEffort, Workspaces: toWorkspaces(st.Workspaces),
 		Usage: toUsage(st.Usage), MessageCount: len(st.Messages),
+		PendingSteerCount: len(st.PendingSteer),
 	}
 }
 
@@ -284,6 +288,7 @@ func toThread(t domain.Thread) threadDTO {
 		Children:         children, Messages: toMessages(t.Messages),
 		Summary: t.Summary, Verdict: t.Verdict, Draft: draftJSON(t.Draft),
 		WakeQueue: toWakeQueue(t.WakeQueue), BgJobs: toBgJobs(t.BgJobs),
+		PendingSteer: toMessages(t.PendingSteer),
 	}
 }
 
@@ -292,6 +297,7 @@ func toSubThread(st domain.SubThread) threadDTO {
 		threadSummaryDTO: toSubThreadSummary(st),
 		Children:         []string{}, Messages: toMessages(st.Messages),
 		Summary: st.Summary, Verdict: st.Verdict, Draft: draftJSON(st.Draft),
+		PendingSteer: toMessages(st.PendingSteer),
 	}
 }
 

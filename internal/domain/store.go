@@ -65,6 +65,7 @@ type threadHeader struct {
 	Draft           string
 	WakeQueue       []Block
 	BgJobs          []BackgroundJob
+	PendingSteer    []Message
 	Rev             uint64
 }
 
@@ -75,7 +76,7 @@ func headerOfThread(t Thread) threadHeader {
 		Kind:     t.Kind, Title: t.Title, Status: t.Status,
 		Summary: t.Summary, Diff: t.Diff, Verdict: t.Verdict,
 		Workspaces: t.Workspaces, ProviderID: t.ProviderID, Model: t.Model,
-		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue, BgJobs: t.BgJobs, Rev: t.Rev,
+		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue, BgJobs: t.BgJobs, PendingSteer: t.PendingSteer, Rev: t.Rev,
 	}
 }
 
@@ -85,7 +86,7 @@ func headerOfSubThread(s SubThread) threadHeader {
 		Kind: s.Kind, Title: s.Title, Status: s.Status,
 		Summary: s.Summary, Diff: s.Diff, Verdict: s.Verdict,
 		Workspaces: s.Workspaces, ProviderID: s.ProviderID, Model: s.Model,
-		ThinkingEffort: s.ThinkingEffort, Usage: s.Usage, LastInputTokens: s.LastInputTokens, Draft: s.Draft, Rev: s.Rev,
+		ThinkingEffort: s.ThinkingEffort, Usage: s.Usage, LastInputTokens: s.LastInputTokens, Draft: s.Draft, PendingSteer: s.PendingSteer, Rev: s.Rev,
 	}
 }
 
@@ -101,6 +102,7 @@ func (h threadHeader) thread(msgs []Message) Thread {
 		Draft:           h.Draft,
 		WakeQueue:       h.WakeQueue,
 		BgJobs:          h.BgJobs,
+		PendingSteer:    h.PendingSteer,
 		Rev:             h.Rev,
 	}
 }
@@ -115,6 +117,7 @@ func (h threadHeader) subThread(msgs []Message) SubThread {
 		ProviderID: h.ProviderID, Model: h.Model, ThinkingEffort: h.ThinkingEffort, Usage: h.Usage,
 		LastInputTokens: h.LastInputTokens,
 		Draft:           h.Draft,
+		PendingSteer:    h.PendingSteer,
 		Rev:             h.Rev,
 	}
 }
