@@ -41,6 +41,28 @@ bun run cf-typegen   # 由 cloudflare.config.ts 生成 .cloudflare/types（推�
 
 需要 `cf` CLI（`cf auth login` 一次性授权）与 `bun`。`cf build` 输出 `Delegating to Wrangler` 属正常。
 
+## 自动部署（Workers Builds）
+
+仓库已通过 `cf builds` 绑到 GitHub `xcrong/tree` 的 `main`，推送改动自动构建部署：
+
+- **只监听** `workers/tree-update/**`（path includes），动别的目录不触发。
+- **Root directory** `workers/tree-update`；build `bun install && bun run build`；
+  deploy `bunx cf deploy --prebuilt`，previews 关闭。
+- **Script tag 是 Worker 的 tag**（不变量 ID，`a2b48cc8b8d541e49d5d300dc04bcbf8`），不是名字
+  `tree-update`——`cf builds` 所有 `<worker>` 参数都要传 tag，传名字会建出一个查不到
+  Worker 的幽灵配置，构建直接 cancelled。
+- 构建 token：`tree-update build token`（用户 API token，含 Workers Scripts/KV/R2 写、
+  Workers Routes 写、Account Settings 读、User Details 读）。
+
+查看与手动触发（`TAG=a2b48cc8b8d541e49d5d300dc04bcbf8`）：
+
+```sh
+cf builds workers get $TAG          # 构建配置
+cf builds list --worker $TAG        # 构建记录
+cf builds logs <build-uuid>         # 构建日志
+cf builds create $TAG --branch main # 手动触发一次生产构建
+```
+
 ## 改动注意
 
 - 资产白名单 `ASSET_RE` 与脚本映射 `SCRIPTS` 在 `src/index.js` 顶部，加资产/脚本要同步改。
