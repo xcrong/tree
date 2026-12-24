@@ -1,0 +1,378 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
+	"github.com/xcrong/tree/internal/logging"
+	"github.com/xcrong/tree/internal/providers"
+)
+
+// turnState 承载单次 turn 的可变状态，供各阶段方法显式穿线，替代 runLoop 闭包变量。
+type turnState struct {
+	e         *Engine
+	ctx       context.Context
+	threadID  string
+	taskID    string
+	loopStart time.Time
+
+	turnBaseMsgs     int
+	prov             providers.Provider
+	lastInput        int
+	overflowCompacts int
+	contStrikes      int
+	iter             int
+}
+
+func newTurnState(e *Engine, ctx context.Context, threadID, taskID string) *turnState {
+	return &turnState{
+		e:         e,
+		ctx:       logging.WithThread(ctx, threadID, taskID),
+		threadID:  threadID,
+		taskID:    taskID,
+		loopStart: time.Now(),
+	}
+}
+
+// finalize 是 runLoop defer 的收尾体：flush steer、清理 turn 登记并按终态续跑队首。
+// 必须在 threadLock 持有期间执行，与 runLoop 的 defer l.Unlock 构成 LIFO。
+func (s *turnState) finalize() {
+	e, threadID, taskID := s.e, s.threadID, s.taskID
+	// 终态收尾：批次内入队的 steer 直接落盘防丢（取消/重启/失败都走这里；done 走 WakeQueue 不经此路）。
+	e.flushPendingSteerOnExit(threadID)
+	e.mu.Lock()
+	// 归属守卫：抢跑的新 turn 已把 turnTask 改成自己的 taskID 时，本 defer 无权清其
+	// running/cancels（旧行为会把新 turn 的登记抹掉、留下无主 loop），直接退出。
+	if e.turnTask[threadID] != taskID {
+		e.mu.Unlock()
+		return
+	}
+	delete(e.running, threadID)
+	delete(e.cancels, threadID)
+	delete(e.turnTask, threadID)
+	// 成功/失败终态才自动续跑队首回调；取消/中断/归档保留队列不续跑（归档已由归档入口清队）。
+	var runCtx context.Context
+	var queuedTask string
+	queued := false
+	if h, ok := e.convLocked(threadID); ok && (*h.status == domain.StatusSucceeded || *h.status == domain.StatusFailed) {
+		runCtx, queuedTask, queued = e.startQueuedLocked(threadID)
+	}
+	e.mu.Unlock()
+	if queued {
+		// 新 goroutine 会卡在 threadLock 上，等本 loop 的 defer l.Unlock 后才真正开跑，顺序安全。
+		go e.runLoop(runCtx, threadID, queuedTask)
+	}
+}
+
+// setup 做起手记账、快照、绑定解析与异步标题精修；返回 false 表示无 provider 已落失败终态。
+func (s *turnState) setup() bool {
+	e, threadID, taskID := s.e, s.threadID, s.taskID
+	// turn_started 标一个持久变化（running）：bump 版本 → 落盘 meta（rev 随盘）→ 再发事件。
+	e.mu.Lock()
+	baseRev, rev := e.bumpRevSaveLocked(threadID)
+	e.mu.Unlock()
+	e.bus.Publish(events.Event{Type: events.EventTurnStarted, ThreadID: threadID, TaskID: taskID, Rev: rev, BaseRev: baseRev})
+	// turn 级快照：Thread 只按显式绑定解析（空绑定/解析不了 = 该 turn 失败，不猜快照），
+	// SubThread 按工种默认或父 Thread 绑定（见 resolveSubBinding）；切换只影响新 turn。
+	e.mu.Lock()
+	var snapT *domain.Thread
+	var snapS *domain.SubThread
+	if tt, ok := e.threads[threadID]; ok {
+		cp := *tt
+		snapT = &cp
+		s.turnBaseMsgs = len(tt.Messages)
+	} else if ss, ok := e.subThreads[threadID]; ok {
+		cp := *ss
+		snapS = &cp
+		s.turnBaseMsgs = len(ss.Messages)
+	}
+	e.mu.Unlock()
+	if snapT != nil {
+		s.lastInput = snapT.LastInputTokens
+	} else if snapS != nil {
+		s.lastInput = snapS.LastInputTokens
+	}
+	if snapT != nil {
+		s.prov, _ = e.resolveBinding(*snapT)
+	} else if snapS != nil {
+		s.prov, _ = e.resolveSubBinding(*snapS)
+	}
+	// 标题并行精修：起手就异步跑 LLM，不堵主回复流；占位才跑，定制标题直接跳过。
+	// 保持 NewThread 等 LLM 回来再更新（无秒写截断）；SubThread仅占位时补截断（无 LLM）。
+	if snapT != nil {
+		if isPlaceholderTitle(snapT.Title) {
+			snapCopy := append([]domain.Message(nil), snapT.Messages...)
+			go e.rewriteTitle(context.Background(), threadID, snapCopy)
+		}
+	} else if snapS != nil {
+		if isPlaceholderTitle(snapS.Title) {
+			snapCopy := append([]domain.Message(nil), snapS.Messages...)
+			go e.rewriteTitle(context.Background(), threadID, snapCopy)
+		}
+	}
+	if s.prov == nil {
+		// threadUnbound 区分两种「没 provider」：Thread 从未绑定供应商（可在设置页选模型自愈），
+		// 与「没有可用供应商/绑定的 ID 解析不了」，后者只能先建/修供应商。
+		msg := "未配置可用供应商，请先在设置页新建供应商后重试"
+		if snapT != nil && snapT.ProviderID == "" {
+			msg = "该 Thread 未绑定供应商，请在设置页选择模型后重试"
+		}
+		// 裸 Engine（单测直调开子）无 provider：记失败不 panic，旧存在性断言不受影响。
+		slog.Error("runLoop 无 provider", "thread", threadID, "task", taskID)
+		e.finishFailWithSteer(threadID, taskID, s.turnBaseMsgs, msg, "未配置可用供应商")
+		return false
+	}
+	return true
+}
+
+type prepOutcome int
+
+const (
+	prepReady prepOutcome = iota
+	prepExit
+)
+
+// prepareIteration 收口上一迭代的悬空 toolcall/steer，构建并按需压缩请求，返回本轮 baseMsgs 口径。
+func (s *turnState) prepareIteration() (*providers.ChatReq, int, prepOutcome) {
+	e, threadID, taskID, ctx := s.e, s.threadID, s.taskID, s.ctx
+	if ctx.Err() != nil {
+		slog.Warn("runLoop 迭代前已取消", "thread", threadID, "task", taskID, "iter", s.iter+1, "elapsed", time.Since(s.loopStart))
+		e.finishCancelWithSteer(threadID, taskID, s.turnBaseMsgs)
+		return nil, 0, prepExit
+	}
+	// 发请求前统一收口：历史尾部若还停在缺配对 toolresult 的 toolcall（用户中断、归档解封等），
+	// 先在流尾按出现序补合成错误结果，buildReq 拼出的请求才不含悬空 toolcall。
+	e.repairDanglingToolResults(threadID, syntheticUserInterruptToolResultText)
+	// 上一迭代的工具批次已收口：补落批次内延后的 steer，buildReq 才能带上。
+	e.flushPendingSteer(threadID)
+	req, reqErr := e.buildReqErr(threadID)
+	if reqErr != nil {
+		slog.Error("runLoop 请求构造失败", "thread", threadID, "task", taskID, "iter", s.iter+1, "err", logging.ErrText(reqErr, 500))
+		e.finishFailWithSteer(threadID, taskID, s.turnBaseMsgs, reqErr.Error(), reqErr.Error())
+		return nil, 0, prepExit
+	}
+	if req == nil {
+		slog.Error("runLoop Thread消失", "thread", threadID, "task", taskID, "elapsed", time.Since(s.loopStart))
+		return nil, 0, prepExit
+	}
+	// turn 内自触发：只认上一轮 usage 真值（首轮由持久化 LastInputTokens 播种，无真值靠溢出 force 兜底）。
+	// 默认走本地归档（不调 LLM），压缩全程同步阻塞本迭代；压完重建请求后才继续本轮任务迭代（续跑）。
+	if compactedReq, ok, cerr := e.ensureCompacted(ctx, threadID, taskID, s.prov, req.Model, req, s.lastInput, false); cerr != nil {
+		slog.Error("runLoop 压缩产物缺失", "thread", threadID, "task", taskID, "err", logging.ErrText(cerr, 500))
+		e.finishFailWithSteer(threadID, taskID, s.turnBaseMsgs, cerr.Error(), cerr.Error())
+		return nil, 0, prepExit
+	} else if ok {
+		req = compactedReq
+		s.lastInput = 0
+		// 压缩用 WithoutCancel 不中断：若期间被 cancel，压缩完成后直接收尾，
+		// 不再用已取消的 ctx 发 provider/tool（真正的暂停→续跑/停）。
+		if ctx.Err() != nil {
+			slog.Warn("runLoop 压缩后已取消", "thread", threadID, "task", taskID, "iter", s.iter+1)
+			e.finishCancelWithSteer(threadID, taskID, s.turnBaseMsgs)
+			return nil, 0, prepExit
+		}
+	}
+	// baseMsgs 取压缩后的消息数（不含注入的 system 消息），与收尾时 curLen 同口径对比；
+	// 消息只追加不删（压缩只插块不删消息，此处已对齐压缩后的基准），计数单调。
+	e.mu.Lock()
+	baseMsgs := 0
+	if tt, ok := e.threads[threadID]; ok {
+		baseMsgs = len(tt.Messages)
+	} else if ss, ok := e.subThreads[threadID]; ok {
+		baseMsgs = len(ss.Messages)
+	}
+	e.mu.Unlock()
+	slog.Debug("runLoop 迭代", "thread", threadID, "task", taskID, "iter", s.iter+1, "msgs", len(req.Messages), "tools", len(req.Tools))
+	return req, baseMsgs, prepReady
+}
+
+type providerResult struct {
+	msg       providers.Message
+	lastUsage providers.Usage
+	err       error
+}
+
+// streamWithRetry 跑 attempt 重试循环，记录 usage 并发布流事件；取消时当场落终态。
+func (s *turnState) streamWithRetry(req *providers.ChatReq) (providerResult, bool) {
+	e, threadID, taskID, ctx := s.e, s.threadID, s.taskID, s.ctx
+	var res providerResult
+	for attempt := 0; ; attempt++ {
+		provStart := time.Now()
+		res.msg, res.err = s.prov.Stream(ctx, *req, func(ev providers.StreamEvent) {
+			if ev.Type == "usage" {
+				res.lastUsage = ev.Usage
+				e.addUsage(threadID, ev.Usage, time.Since(provStart))
+			}
+			e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: ev})
+		})
+		if res.err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			slog.Warn("runLoop provider 取消", "thread", threadID, "task", taskID, "iter", s.iter+1, "attempt", attempt+1, "elapsed", time.Since(s.loopStart), "err", logging.ErrText(ctx.Err(), 200))
+			e.finishCancelWithSteer(threadID, taskID, s.turnBaseMsgs)
+			return res, true
+		}
+		slog.Warn("runLoop provider 失败", "thread", threadID, "task", taskID, "iter", s.iter+1, "attempt", attempt+1, "provElapsed", time.Since(provStart), "elapsed", time.Since(s.loopStart), "err", logging.ErrText(res.err, 500))
+		if attempt >= maxRetries {
+			break
+		}
+		// 失败只重试该Thread：新 Attempt
+		e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("attempt %d 重试", attempt+2)})
+		select {
+		case <-ctx.Done():
+			slog.Warn("runLoop 退避中取消", "thread", threadID, "task", taskID, "elapsed", time.Since(s.loopStart))
+			e.finishCancelWithSteer(threadID, taskID, s.turnBaseMsgs)
+			return res, true
+		case <-time.After(time.Duration(attempt+1) * 200 * time.Millisecond):
+		}
+	}
+	return res, false
+}
+
+// handleProviderFailure 处理 context 溢出强制压缩兜底及 provider 失败终态；
+// 返回 retry=true 表示强制压缩有进展，调用方直接续跑下一迭代。
+func (s *turnState) handleProviderFailure(req *providers.ChatReq, res providerResult) (*providers.ChatReq, bool) {
+	e, threadID, taskID := s.e, s.threadID, s.taskID
+	// 穿透兜底：provider 报 context 超限时强制本地归档再续跑（最多 2 次且每次必须有进展，
+	// 无进展即直接失败，禁止无限重试；自动路径绝不调用 soft）。
+	if isContextOverflow(res.err) && s.overflowCompacts < 2 {
+		s.overflowCompacts++
+		slog.Warn("runLoop context 穿透强制压缩", "thread", threadID, "task", taskID, "iter", s.iter+1, "err", logging.ErrText(res.err, 300))
+		// 溢出路径与阈值路径共用 ensureCompacted(force)：keep 预算由 compactKeepBudget(threshold) 统一派生。
+		compactedReq, ok, cerr := e.ensureCompacted(s.ctx, threadID, taskID, s.prov, req.Model, req, s.lastInput, true)
+		if cerr != nil {
+			slog.Error("runLoop 强制压缩产物缺失", "thread", threadID, "task", taskID, "err", logging.ErrText(cerr, 500))
+			e.finishFailWithSteer(threadID, taskID, s.turnBaseMsgs, cerr.Error(), cerr.Error())
+			return req, false
+		}
+		if ok {
+			s.lastInput = 0
+			return compactedReq, true
+		}
+		slog.Warn("runLoop 强制压缩无进展", "thread", threadID, "task", taskID)
+	}
+	slog.Error("runLoop Thread失败", "thread", threadID, "task", taskID, "elapsed", time.Since(s.loopStart), "usageIn", res.lastUsage.InputTokens, "usageOut", res.lastUsage.OutputTokens, "usageHit", res.lastUsage.CachedTokens, "err", logging.ErrText(res.err, 500))
+	// 失败出口同样检查落盘后的 steer：有未消费 steer 则按 continue-new 起新 turn，
+	// 否则落 Failed 并唤醒父（不再等下一个 turn）。
+	e.finishFailWithSteer(threadID, taskID, s.turnBaseMsgs, res.err.Error(), res.err.Error())
+	return req, false
+}
+
+// acceptAssistant 做文本回捞与标记清洗后落盘 assistant，返回最终 toolcall 与落盘结果。
+func (s *turnState) acceptAssistant(msg providers.Message) ([]providers.Block, domain.Message, bool) {
+	calls := msg.ToolCalls()
+	if len(calls) == 0 {
+		// 文本回捞（删不得，见 textcalls.go 头注）：模型把调用写成正文时解析成 toolcall 再执行，
+		// 避免零调用静默成功。块在落盘前补齐，历史保持调用/结果配对。
+		if parsed := ParseTextToolCalls(msg.Text(), s.e.registry); len(parsed) > 0 {
+			msg.Blocks = append(msg.Blocks, parsed...)
+			calls = parsed
+			slog.Info("runLoop 文本回捞工具调用", "thread", s.threadID, "task", s.taskID, "calls", len(parsed))
+		}
+	}
+	if len(calls) > 0 {
+		// 去重：调用标记已落成 toolcall 块，原文标记清掉只留自然语言，
+		// 否则 UI 重复展示、历史反复回带浪费 token。无调用时不洗，
+		// 保留失败尝试现场供诊断。
+		msg.Blocks = ScrubAssistantBlocks(msg.Blocks)
+	}
+	assistantMsg, _, assistantOK := s.e.appendAssistant(s.threadID, msg)
+	return calls, assistantMsg, assistantOK
+}
+
+// handoffTools 清零未完工连续计数并把本轮 assistant 连同工具批次交给执行器。
+func (s *turnState) handoffTools(calls []providers.Block, assistantMsg domain.Message, assistantOK bool) bool {
+	// 任一轮真正调工具即清零未完工连续计数（正常工作一次清空，防误伤正常间隔冒号）。
+	s.contStrikes = 0
+	if !assistantOK {
+		return s.e.runTools(s.ctx, s.threadID, s.taskID, calls, nil, s.turnBaseMsgs)
+	}
+	cp := assistantMsg
+	return s.e.runTools(s.ctx, s.threadID, s.taskID, calls, &cp, s.turnBaseMsgs)
+}
+
+type noToolsAction int
+
+const (
+	noToolsDone noToolsAction = iota
+	noToolsContinue
+	noToolsReturn
+)
+
+// 表驱动收敛五种未完工续跑分支，保持日志键与事件文案口径一致。
+type continueOutcomeSpec struct {
+	logText  string
+	eventFmt string
+}
+
+var continueOutcomeSpecs = map[string]continueOutcomeSpec{
+	"continue-lazy":         {logText: "runLoop 冒号偷懒续跑"},
+	"continue-truncated":    {logText: "runLoop 截断续跑", eventFmt: "输出被截断，续跑第%d次"},
+	"continue-empty":        {logText: "runLoop 空正文续跑", eventFmt: "只返回思考无正文，续跑第%d次"},
+	"continue-unknown-tool": {logText: "runLoop 未知工具续跑", eventFmt: "模型请求了不存在的工具，续跑第%d次"},
+	"continue-judge":        {logText: "runLoop LLM判定续跑", eventFmt: "LLM判定未完工，续跑第%d次"},
+}
+
+// handleNoToolsOutcome 做零工具调用的收尾判定、事件与唤醒；返回是否同 turn 续跑。
+func (s *turnState) handleNoToolsOutcome(req *providers.ChatReq, baseMsgs int, msg providers.Message, lastUsage providers.Usage) noToolsAction {
+	e, threadID, taskID := s.e, s.threadID, s.taskID
+	// 成功收尾判定与清 running 同一临界区（与 SteerBlocks 跑中追加互斥）：
+	// 本次 buildReq 后有新消息（只有跑中 steer 直接追加能触发，子 done 走 WakeQueue 不进消息流，
+	// curLen>base+1，+1 为刚追加的 assistant）则继续同 task 再迭代消费；无则在同一锁内清 running 并置 succeeded，
+	// 此后 steer 追加必走启新 loop 分支，不会插进已收尾的空隙无人消费。
+	// 此处清 running 后到 defer 之间可被 steer/入队抢跑起新 turn，turnTask 归属守卫防旧 defer 误清。
+	// 冒号偷懒续跑：无工具调用且正文以 :/：结尾视为未完工，同 turn 直接再迭代（不注入
+	// 用户消息，上一轮 assistant 已落盘，下一轮 buildReq 自然带上）；连续封顶后按正常成功收尾。
+	// 标题由 runLoop 起手异步精修，此处只存 Summary，不再同步堵 completed。
+	lazy := isLazyColonEnding(msg.Text())
+	// 截断直通：本轮输出被长度砍半是事实性未完工，不经二判直接续跑（省一次判官调用）。
+	truncated := msg.Truncated
+	// 空正文直通：零工具调用且无正文（纯思考/空回复）视为未完工，同 turn 直接再迭代；
+	// 与工具尾同理，不断 turn、不注入用户消息，下一轮 buildReq 自然带上已落盘的思考块。
+	// 判官无正文可判（空直接放行），此处不经二判；仍受同 turn 连续上限约束。
+	empty := strings.TrimSpace(msg.Text()) == ""
+	// 未知工具直通：网关吞掉本Thread未下发工具的调用后只剩代偿正文，
+	// 须同 turn 续跑让模型用实有工具重试；不经二判，仍受连续上限约束。
+	unknownTool := isUnknownToolText(msg.Text())
+	// 实验性 LLM 二判：非冒号、非截断、非空、非未知工具、零工具调用时用本 turn 同款模型判是否烂尾（fail-open）。
+	// 默认关闭（e.llmJudge，[defaults].llm_judge_continue 手动打开）：关时省掉这次额外模型调用。
+	// 放锁前调用不占 e.mu；若判定期间有新消息（steer）落盘，下面新消息分支优先，
+	// 本次二判结果作废，只多花一次调用，防空转计数不受影响。
+	judgeCont := false
+	if e.llmJudge.Load() && !lazy && !truncated && !empty && !unknownTool {
+		judgeCont = e.judgeUnfinished(s.ctx, s.prov, req.Model, threadID, msg.Text())
+		if s.ctx.Err() != nil {
+			slog.Warn("runLoop 二判后已取消", "thread", threadID, "task", taskID)
+			e.finishCancelWithSteer(threadID, taskID, s.turnBaseMsgs)
+			return noToolsReturn
+		}
+	}
+	e.mu.Lock()
+	action, curLen, baseRev, rev := e.finishDecisionLocked(threadID, baseMsgs, lazy, truncated, empty, unknownTool, judgeCont, s.contStrikes, msg.Text())
+	e.mu.Unlock()
+	switch action {
+	case "gone":
+		return noToolsReturn
+	case "continue-new":
+		slog.Info("runLoop 发现新消息继续消费", "thread", threadID, "task", taskID, "base", baseMsgs, "cur", curLen)
+		return noToolsContinue
+	}
+	if spec, ok := continueOutcomeSpecs[action]; ok {
+		s.contStrikes++
+		slog.Info(spec.logText, "thread", threadID, "task", taskID, "strikes", s.contStrikes)
+		if spec.eventFmt != "" {
+			e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf(spec.eventFmt, s.contStrikes)})
+		}
+		return noToolsContinue
+	}
+	slog.Info("runLoop Thread成功", "thread", threadID, "task", taskID, "elapsed", time.Since(s.loopStart), "iters", s.iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens)
+	e.bus.Publish(events.Event{Type: events.EventThreadCompleted, ThreadID: threadID, TaskID: taskID, Payload: msg.Text(), Rev: rev, BaseRev: baseRev})
+	e.wakeParent(threadID, true, msg.Text())
+	return noToolsDone
+}
