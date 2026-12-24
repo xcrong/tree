@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { useT } from "../../i18n";
 import Dialog from "../Dialog";
 import type { ModelDetailDTO, ProviderModelsResult } from "../../types";
 import { thinkingLabel, useValidEfforts } from "../../thinking";
@@ -42,7 +43,7 @@ export default function ProviderForm({
   form: FormState;
   setForm: React.Dispatch<React.SetStateAction<FormState>>;
   keyTab: KeyTab;
-  setKeyTab: (t: KeyTab) => void;
+  setKeyTab: (tab: KeyTab) => void;
   isEditing: boolean;
   editingId: string | null;
   saving: boolean;
@@ -60,6 +61,12 @@ export default function ProviderForm({
   onConfirmClose?: () => void;
   onCancelCloseConfirm?: () => void;
 }) {
+  const t = useT();
+  const keyTabLabel: Record<KeyTab, string> = {
+    secret: t("密文输入"),
+    env: t("环境变量"),
+    file: t("文件路径"),
+  };
   // 新建时初始焦点目标（编辑时该输入 disabled，Dialog 回落首个可聚焦项=关闭钮）。
   const idInputRef = useRef<HTMLInputElement>(null);
   // 订阅后端下发档位表，无发现数据时优先用它填充手选 chips。
@@ -142,15 +149,15 @@ export default function ProviderForm({
   return (
     <Dialog
       open
-      label={isEditing ? `编辑供应商 ${editingId ?? ""}` : "新建供应商"}
+      label={isEditing ? t("编辑供应商 {id}", { id: editingId ?? "" }) : t("新建供应商")}
       maskClassName="prov-modal-mask"
       className="prov-modal"
       onRequestClose={onClose}
       initialFocusRef={idInputRef}
     >
         <div className="prov-modal-head">
-          <h3 className="set-h">{isEditing ? `编辑供应商 ${editingId}` : "新建供应商"}</h3>
-          <button className="btn-ghost" onClick={onClose} aria-label="关闭">
+          <h3 className="set-h">{isEditing ? t("编辑供应商 {id}", { id: editingId ?? "" }) : t("新建供应商")}</h3>
+          <button className="btn-ghost" onClick={onClose} aria-label={t("关闭")}>
             ✕
           </button>
         </div>
@@ -162,59 +169,53 @@ export default function ProviderForm({
             </div>
           )}
 
-          <section className="prov-sec" aria-label="连接">
-            <h4 className="prov-sec-title">连接</h4>
+          <section className="prov-sec" aria-label={t("连接")}>
+            <h4 className="prov-sec-title">{t("连接")}</h4>
             <div className="set-form">
               <label className="set-field">
-                名称 id{isEditing ? "（不可改）" : ""}
+                {isEditing ? t("名称 id（不可改）") : t("名称 id")}
                 <input
                   ref={idInputRef}
                   className="set-input"
                   value={form.id}
                   disabled={isEditing}
-                  placeholder="如 my-openai"
+                  placeholder={t("如 my-openai")}
                   onChange={(e) => setForm((f) => ({ ...f, id: e.target.value }))}
                 />
               </label>
               <div className="set-grid2">
                 <label className="set-field">
-                  默认端点格式 kind
+                  {t("默认端点格式 kind")}
                   <select
                     className="set-input"
                     value={form.kind}
                     onChange={(e) => setForm((f) => ({ ...f, kind: e.target.value }))}
                   >
-                    <option value="">自动（逐模型指定）</option>
+                    <option value="">{t("自动（逐模型指定）")}</option>
                     {PROVIDER_KINDS.map((k) => (
                       <option key={k} value={k}>
                         {KIND_LABELS[k]}
                       </option>
                     ))}
                   </select>
-                  <span className="set-hint">模型未单独指定时用此格式；同一供应商不同模型可用不同格式。</span>
+                  <span className="set-hint">{t("模型未单独指定时用此格式；同一供应商不同模型可用不同格式。")}</span>
                 </label>
                 <label className="set-field">
-                  接口地址 baseUrl
+                  {t("接口地址 baseUrl")}
                   <input
                     className="set-input set-mono"
                     value={form.baseUrl}
-                    placeholder="https://api.example.com/v1"
+                    placeholder={t("https://api.example.com/v1")}
                     onChange={(e) => setForm((f) => ({ ...f, baseUrl: e.target.value }))}
                   />
                 </label>
               </div>
               <div className="set-field">
                 <span className="set-label" id="keytab-label">
-                  密钥（三选一）
+                  {t("密钥（三选一）")}
                 </span>
                 <div className="set-tabs" role="tablist" aria-labelledby="keytab-label">
-                  {(
-                    [
-                      ["secret", "密文输入"],
-                      ["env", "环境变量"],
-                      ["file", "文件路径"],
-                    ] as [KeyTab, string][]
-                  ).map(([tab, label]) => (
+                  {(["secret", "env", "file"] as KeyTab[]).map((tab) => (
                     <button
                       key={tab}
                       type="button"
@@ -223,45 +224,45 @@ export default function ProviderForm({
                       className={"set-tab" + (keyTab === tab ? " is-active" : "")}
                       onClick={() => setKeyTab(tab)}
                     >
-                      {label}
+                      {keyTabLabel[tab]}
                     </button>
                   ))}
                 </div>
                 {keyTab === "secret" && (
                   <input
                     className="set-input"
-                    aria-label="密钥密文"
+                    aria-label={t("密钥密文")}
                     type={"pass" + "word"}
                     value={form.apiKey}
                     autoComplete={"new-" + "pass" + "word"}
-                    placeholder={isEditing ? "留空=保持原样" : "输入明文 key，只存后端"}
+                    placeholder={isEditing ? t("留空=保持原样") : t("输入明文 key，只存后端")}
                     onChange={(e) => setForm((f) => ({ ...f, apiKey: e.target.value }))}
                   />
                 )}
                 {keyTab === "env" && (
                   <input
                     className="set-input set-mono"
-                    aria-label="环境变量名"
+                    aria-label={t("环境变量名")}
                     value={form.apiKeyEnv}
-                    placeholder="ENV_NAME"
+                    placeholder={t("ENV_NAME")}
                     onChange={(e) => setForm((f) => ({ ...f, apiKeyEnv: e.target.value }))}
                   />
                 )}
                 {keyTab === "file" && (
                   <input
                     className="set-input set-mono"
-                    aria-label="密钥文件路径"
+                    aria-label={t("密钥文件路径")}
                     value={form.apiKeyFile}
-                    placeholder="/path/to/key"
+                    placeholder={t("/path/to/key")}
                     onChange={(e) => setForm((f) => ({ ...f, apiKeyFile: e.target.value }))}
                   />
                 )}
                 <span className="set-hint">
                   {isEditing
-                    ? `编辑时密文框留空=保持原样，三项全空=保持原 key 不变${
-                        editingSecretNote !== "" ? `（${editingSecretNote}）` : ""
-                      }`
-                    : "三项填一项即可；密文只存后端，列表不回显明文"}
+                    ? t("编辑时密文框留空=保持原样，三项全空=保持原 key 不变{note}", {
+                        note: editingSecretNote !== "" ? t("（{note}）", { note: editingSecretNote }) : "",
+                      })
+                    : t("三项填一项即可；密文只存后端，列表不回显明文")}
                 </span>
               </div>
               <div className="set-row">
@@ -270,13 +271,13 @@ export default function ProviderForm({
                   className="btn-ghost"
                   disabled={previewLoading || form.baseUrl.trim() === ""}
                   onClick={onFetchPreview}
-                  title="用当前连接信息拉取上游模型列表（不用先保存）"
+                  title={t("用当前连接信息拉取上游模型列表（不用先保存）")}
                 >
-                  {previewLoading ? "拉取中…" : "拉取模型列表"}
+                  {previewLoading ? t("模型拉取中…") : t("拉取模型列表")}
                 </button>
-                {form.baseUrl.trim() === "" && <span className="set-hint">先填接口地址</span>}
+                {form.baseUrl.trim() === "" && <span className="set-hint">{t("先填接口地址")}</span>}
                 {previewError !== "" && <span className="set-error">{previewError}</span>}
-                {previewError !== "" && <span className="set-hint">本次拉取失败，未展示发现详情</span>}
+                {previewError !== "" && <span className="set-hint">{t("本次拉取失败，未展示发现详情")}</span>}
                 {outcome && (
                   <span className={outcome.ok ? "set-note" : "set-error"}>{outcome.note}</span>
                 )}
@@ -284,17 +285,17 @@ export default function ProviderForm({
             </div>
           </section>
 
-          <section className="prov-sec" aria-label="模型档案">
+          <section className="prov-sec" aria-label={t("模型档案")}>
             <div className="prov-sec-head">
               <h4 className="prov-sec-title">
-                模型档案（{form.profiles.length}）{form.profiles.length === 0 ? " · 至少 1 个" : ""}
+                {t("模型档案（{n}）{extra}", { n: form.profiles.length, extra: form.profiles.length === 0 ? t(" · 至少 1 个") : "" })}
               </h4>
-              <button type="button" className="btn-ghost" onClick={() => addProfile()} title="手动新增一个模型">
-                + 添加模型
+              <button type="button" className="btn-ghost" onClick={() => addProfile()} title={t("手动新增一个模型")}>
+                {t("+ 添加模型")}
               </button>
             </div>
             {form.profiles.length === 0 && (
-              <p className="set-hint">暂无模型：从上方拉取结果添加，或点「+ 添加模型」手填。</p>
+              <p className="set-hint">{t("暂无模型：从上方拉取结果添加，或点「+ 添加模型」手填。")}</p>
             )}
             <datalist id="prov-edit-models">
               {[...new Set([...profileIds, ...discoverDetails.map((d) => d.model)])].map((m) => (
@@ -307,11 +308,11 @@ export default function ProviderForm({
                 // 无发现详情时不能自称「未检测到」（拉取失败或尚未拉取都是未知）。
                 const visionStatus = detail
                   ? detailVision(detail)
-                    ? "检测到图像输入"
-                    : "未检测到"
+                    ? t("检测到图像输入")
+                    : t("未检测到")
                   : pf.vision
-                    ? "已开启（暂无发现详情）"
-                    : "未知（拉取模型列表可检测）";
+                    ? t("已开启（暂无发现详情）")
+                    : t("未知（拉取模型列表可检测）");
                 const selected = parseThinkingText(pf.thinkingOptions);
                 // 上游已给档位时只列发现档位（+已选保留），避免选到网关不支持的档位；
                 // 支持思考但无档位（如网关 reasoning=true、levels=[]）只给 on/off 二进制；
@@ -325,8 +326,8 @@ export default function ProviderForm({
                       ? [...selected]
                       : [...new Set([...validLevels.filter((l) => l !== ""), ...selected])];
                 const summaryBits = [
-                  pf.id.trim() || "未命名",
-                  pf.kind ? `端点 ${pf.kind}` : "",
+                  pf.id.trim() || t("未命名"),
+                  pf.kind ? t("端点 {kind}", { kind: pf.kind }) : "",
                   pf.contextTokens.trim() ? `ctx ${pf.contextTokens.trim()}` : "",
                   pf.maxOutputTokens.trim() ? `out ${pf.maxOutputTokens.trim()}` : "",
                   selected.length > 0 ? selected.join("/") : "",
@@ -347,7 +348,7 @@ export default function ProviderForm({
                       {armedRemoveIdx === idx ? (
                         <>
                           <span className="set-hint prov-profile-remove-confirm">
-                            删除「{pf.id.trim() || `档案 ${idx + 1}`}」？
+                            {t("删除「{name}」？", { name: pf.id.trim() || t("档案 {n}", { n: idx + 1 }) })}
                           </span>
                           <button
                             type="button"
@@ -356,9 +357,9 @@ export default function ProviderForm({
                               e.preventDefault();
                               removeProfile(idx);
                             }}
-                            title={`确认删除模型 ${pf.id || idx + 1}`}
+                            title={t("确认删除模型 {name}", { name: pf.id || idx + 1 })}
                           >
-                            确认删除
+                            {t("确认删除")}
                           </button>
                           <button
                             type="button"
@@ -369,7 +370,7 @@ export default function ProviderForm({
                               setArmedRemoveIdx(null);
                             }}
                           >
-                            取消
+                            {t("取消")}
                           </button>
                         </>
                       ) : (
@@ -380,33 +381,33 @@ export default function ProviderForm({
                             e.preventDefault();
                             setArmedRemoveIdx(idx);
                           }}
-                          title={`删除模型 ${pf.id || idx + 1}`}
+                          title={t("删除模型 {name}", { name: pf.id || idx + 1 })}
                         >
-                          删除
+                          {t("删除")}
                         </button>
                       )}
                     </summary>
                     <div className="set-form">
                       <div className="set-grid2">
                         <label className="set-field">
-                          模型 ID
+                          {t("模型 ID")}
                           <input
                             className="set-input set-mono"
                             list="prov-edit-models"
                             value={pf.id}
-                            placeholder="如 gpt-4o（可从拉取结果选）"
+                            placeholder={t("如 gpt-4o（可从拉取结果选）")}
                             onChange={(e) => patchProfile(idx, { id: e.target.value })}
                           />
                         </label>
                         <label className="set-field">
-                          端点格式
+                          {t("端点格式")}
                           <select
                             className="set-input"
                             value={pf.kind}
                             onChange={(e) => patchProfile(idx, { kind: e.target.value })}
                           >
                             <option value="">
-                              跟随供应商默认{form.kind ? `（${KIND_LABELS[form.kind] ?? form.kind}）` : ""}
+                              {t("跟随供应商默认{kind}", { kind: form.kind ? t("（{kind}）", { kind: KIND_LABELS[form.kind] ?? form.kind }) : "" })}
                             </option>
                             {PROVIDER_KINDS.map((k) => (
                               <option key={k} value={k}>
@@ -416,40 +417,40 @@ export default function ProviderForm({
                           </select>
                           <span className="set-hint">
                             {pf.kind
-                              ? `此模型用 ${KIND_LABELS[pf.kind] ?? pf.kind}`
+                              ? t("此模型用 {kind}", { kind: KIND_LABELS[pf.kind] ?? pf.kind })
                               : detail?.nativeEndpoints?.length
-                                ? `上游端点：${detail.nativeEndpoints.join(", ")}`
-                                : "空=用供应商默认"}
+                                ? t("上游端点：{endpoints}", { endpoints: detail.nativeEndpoints.join(", ") })
+                                : t("空=用供应商默认")}
                           </span>
                         </label>
                       </div>
                       <div className="set-grid2">
                         <label className="set-field">
-                          上下文上限（空=未知）
+                          {t("上下文上限（空=未知）")}
                           <input
                             className="set-input"
                             value={pf.contextTokens}
                             inputMode="numeric"
-                            placeholder="如 200000"
+                            placeholder={t("如 200000")}
                             onChange={(e) => patchProfile(idx, { contextTokens: e.target.value })}
                           />
                         </label>
                         <label className="set-field">
-                          单次输出上限（空=未知）
+                          {t("单次输出上限（空=未知）")}
                           <input
                             className="set-input"
                             value={pf.maxOutputTokens}
                             inputMode="numeric"
-                            placeholder="如 32000"
+                            placeholder={t("如 32000")}
                             onChange={(e) => patchProfile(idx, { maxOutputTokens: e.target.value })}
                           />
                         </label>
                       </div>
                       <div className="set-field">
                         <span className="set-label">
-                          思考强度（第一项为默认，点选切换；含 off 才可关、二进制填 on）
+                          {t("思考强度（第一项为默认，点选切换；含 off 才可关、二进制填 on）")}
                         </span>
-                        <div className="prov-chips" role="group" aria-label="思考档位">
+                        <div className="prov-chips" role="group" aria-label={t("思考档位")}>
                           {chipLevels.map((lv) => {
                             const on = selected.includes(lv);
                             return (
@@ -459,64 +460,66 @@ export default function ProviderForm({
                                 aria-pressed={on}
                                 className={`prov-chip${on ? " is-on" : ""}`}
                                 onClick={() => toggleThinking(idx, pf.thinkingOptions, lv)}
-                                title={on ? `取消 ${lv}` : `加入 ${lv}`}
+                                title={on ? t("取消 {level}", { level: lv }) : t("加入 {level}", { level: lv })}
                               >
-                                {lv === "on" ? "on（二进制）" : thinkingLabel(lv)}
-                                {on && selected[0] === lv ? " · 默认" : ""}
+                                {lv === "on" ? t("on（二进制）") : thinkingLabel(lv)}
+                                {on && selected[0] === lv ? t(" · 默认") : ""}
                               </button>
                             );
                           })}
                         </div>
                         <span className="set-hint">
-                          当前：{selected.length > 0 ? selected.join(", ") : detail ? "（未设）" : "（未设，用后端档位表）"}
-                          {detail?.reasoningLevels && detail.reasoningLevels.length > 0
-                            ? `；发现档位：${detail.reasoningLevels.join(", ")}`
-                            : detail?.reasoning
-                              ? "；上游支持思考但未给档位"
-                              : detail
-                                ? "；上游不支持思考"
-                                : ""}
+                          {t("当前：{current}{extra}", {
+                            current: selected.length > 0 ? selected.join(", ") : detail ? t("（未设）") : t("（未设，用后端档位表）"),
+                            extra: detail?.reasoningLevels && detail.reasoningLevels.length > 0
+                              ? t("；发现档位：{levels}", { levels: detail.reasoningLevels.join(", ") })
+                              : detail?.reasoning
+                                ? t("；上游支持思考但未给档位")
+                                : detail
+                                  ? t("；上游不支持思考")
+                                  : "",
+                          })}
                         </span>
                       </div>
                       <div className="set-grid2">
                         <label className="set-field">
-                          并行工具调用
+                          {t("并行工具调用")}
                           <select
                             className="set-input"
                             value={pf.parallelToolCalls}
                             onChange={(e) => patchProfile(idx, { parallelToolCalls: e.target.value as TriState })}
                           >
-                            <option value="">自动</option>
-                            <option value="on">开</option>
-                            <option value="off">关</option>
+                            <option value="">{t("自动")}</option>
+                            <option value="on">{t("开")}</option>
+                            <option value="off">{t("关")}</option>
                           </select>
                         </label>
                         <label className="set-field">
-                          系统提示更新
+                          {t("系统提示更新")}
                           <select
                             className="set-input"
                             value={pf.systemPromptUpdates}
                             onChange={(e) => patchProfile(idx, { systemPromptUpdates: e.target.value as TriState })}
                           >
-                            <option value="">自动</option>
-                            <option value="on">开</option>
-                            <option value="off">关</option>
+                            <option value="">{t("自动")}</option>
+                            <option value="on">{t("开")}</option>
+                            <option value="off">{t("关")}</option>
                           </select>
                         </label>
                       </div>
                       <div className="set-row">
-                        <span className="set-note">视觉输入（自动检测）：{visionStatus}</span>
+                        <span className="set-note">{t("视觉输入（自动检测）：{status}", { status: visionStatus })}</span>
                       </div>
                       {detail && (
                         <div className="set-row">
-                          <span className="set-note">上游发现：{detailHint(detail) || "—"}</span>
+                          <span className="set-note">{t("上游发现：{meta}", { meta: detailHint(detail) || "—" })}</span>
                           <button
                             type="button"
                             className="btn-ghost"
                             onClick={() => applyDetailToProfile(idx, pf.id.trim())}
-                            title="用拉取发现值回填本模型端点、上限、档位与视觉能力"
+                            title={t("用拉取发现值回填本模型端点、上限、档位与视觉能力")}
                           >
-                            采用发现值
+                            {t("采用发现值")}
                           </button>
                         </div>
                       )}
@@ -528,39 +531,39 @@ export default function ProviderForm({
           </section>
 
           {preview && missingDetails.length > 0 && (
-            <section className="prov-sec" aria-label="拉取发现">
+            <section className="prov-sec" aria-label={t("拉取发现")}>
               <div className="prov-sec-head">
-                <h4 className="prov-sec-title">未添加的上游模型（{missingDetails.length}）</h4>
+                <h4 className="prov-sec-title">{t("未添加的上游模型（{n}）", { n: missingDetails.length })}</h4>
                 <button
                   type="button"
                   className="btn-ghost"
                   disabled={shownMissing.length === 0}
                   onClick={() => addManyProfiles(shownMissing.map(detailSeed))}
-                  title="按当前筛选结果批量添加档案"
+                  title={t("按当前筛选结果批量添加档案")}
                 >
-                  全部添加（{shownMissing.length}）
+                  {t("全部添加（{n}）", { n: shownMissing.length })}
                 </button>
                 <input
                   className="set-input prov-discover-search"
                   value={discoverQuery}
                   onChange={(e) => setDiscoverQuery(e.target.value)}
-                  placeholder="筛选模型名…"
-                  aria-label="筛选上游模型"
+                  placeholder={t("筛选模型名…")}
+                  aria-label={t("筛选上游模型")}
                 />
               </div>
               {shownMissing.length === 0 ? (
-                <p className="set-hint">没有匹配「{discoverQuery}」的模型</p>
+                <p className="set-hint">{t("没有匹配「{query}」的模型", { query: discoverQuery })}</p>
               ) : (
                 <ul className="set-picklist prov-discover-list">
                   {shownMissing.map((d) => (
                     <li key={d.model} className="set-pickrow">
-                      <span className="set-pickname" title={d.displayName ? `${d.displayName}（${d.model}）` : d.model}>
+                      <span className="set-pickname" title={d.displayName ? t("{name}（{model}）", { name: d.displayName, model: d.model }) : d.model}>
                         {d.displayName?.trim() ? d.displayName : d.model}
                       </span>
                       {detailHint(d) !== "" && (
                         <span
                           className="set-meta set-mono"
-                          title={d.nativeEndpoints?.length ? `${d.model} · 原生端点：${d.nativeEndpoints.join(", ")}` : d.model}
+                          title={d.nativeEndpoints?.length ? t("{model} · 原生端点：{endpoints}", { model: d.model, endpoints: d.nativeEndpoints.join(", ") }) : d.model}
                         >
                           {[d.displayName?.trim() && d.displayName !== d.model ? d.model : "", detailHint(d)]
                             .filter((x) => x !== "")
@@ -570,10 +573,10 @@ export default function ProviderForm({
                       <button
                         type="button"
                         className="btn-ghost"
-                        title={`添加 ${d.model} 为档案`}
+                        title={t("添加 {model} 为档案", { model: d.model })}
                         onClick={() => addProfile(detailSeed(d))}
                       >
-                        + 添加
+                        {t("+ 添加")}
                       </button>
                     </li>
                   ))}
@@ -584,13 +587,13 @@ export default function ProviderForm({
         </div>
 
         {closeConfirm && (
-          <div className="set-row set-dirty-confirm prov-modal-discard-confirm" role="alertdialog" aria-label="放弃修改确认">
-            <span>放弃修改？</span>
+          <div className="set-row set-dirty-confirm prov-modal-discard-confirm" role="alertdialog" aria-label={t("放弃修改确认")}>
+            <span>{t("放弃修改？")}</span>
             <button type="button" className="btn-danger" onClick={onConfirmClose}>
-              放弃
+              {t("放弃")}
             </button>
             <button type="button" className="btn-ghost" autoFocus onClick={onCancelCloseConfirm}>
-              继续
+              {t("继续")}
             </button>
           </div>
         )}
@@ -599,10 +602,10 @@ export default function ProviderForm({
           {formError !== "" && <span className="set-error prov-foot-error">{formError}</span>}
           <span className="prov-foot-actions">
             <button type="button" className="btn-ghost" onClick={onClose}>
-              取消
+              {t("取消")}
             </button>
             <button type="button" className="btn-primary" disabled={saving} onClick={onSubmit}>
-              {saving ? "保存中…" : isEditing ? "保存修改" : "创建供应商"}
+              {saving ? t("保存中…") : isEditing ? t("保存修改") : t("创建供应商")}
             </button>
           </span>
         </div>

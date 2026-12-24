@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { getGitStatus, getThreadContext, gitPull, gitPush, toErrorMessage } from "../api/client";
+import { t } from "../i18n";
 import { log } from "../log";
 import type { ContextInfo, GitStatusInfo } from "../types";
 import { showToast } from "../utils/toast";
@@ -64,7 +65,7 @@ export function useGitContextPolling({
       try {
         const r = kind === "push" ? await gitPush(selectedThreadId) : await gitPull(selectedThreadId);
         if (r.git) setGitSnap({ tid: selectedThreadId, v: r.git.isGit ? r.git : null });
-        showToast(r.message !== "" ? r.message : kind === "push" ? "推送成功" : "拉取成功", "success");
+        showToast(r.message !== "" ? r.message : kind === "push" ? t("推送成功") : t("拉取成功"), "success");
         return true;
       } catch (e) {
         log.warn("app.git_action_failed", "Git 推拉失败 kind=" + kind + " thread=" + selectedThreadId, e);

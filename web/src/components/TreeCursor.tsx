@@ -4,6 +4,7 @@
 // 真生长（非整棵缩放）：地面常留，树干先冒头，树冠自下而上逐层叠出，
 // 长满稍作停留后清空重长；动效关掉时即静态整树。
 import type { CSSProperties } from "react";
+import { useT } from "../i18n";
 import type { TreeKind } from "./PixelTree";
 import PixelTree from "./PixelTree";
 
@@ -35,12 +36,13 @@ const GROVE_ROUND: readonly GroveTree[] = [
 ];
 
 export function TreeGrove() {
+  const t = useT();
   // 33 = 一整行上限：混排后单棵均宽约 18px，33 棵 + 32 个 6px 间隙 ≈ 786px，
   // 仍装得下 860 流宽，窄屏靠 overflow 截断、永不换行。
   const GROVE_TREES = 33;
   const GROVE_STAGGER = 0.2; // 逐棵冒头间隔（秒），长满后转为行内波浪重长
   return (
-    <span className="tree-grove" role="img" aria-label="生成中">
+    <span className="tree-grove" role="img" aria-label={t("生成中")}>
       {Array.from({ length: GROVE_TREES }, (_, i) => {
         const tree = GROVE_ROUND[i % GROVE_ROUND.length];
         return (

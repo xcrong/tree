@@ -16,6 +16,7 @@ import LiveMarkdown from "./LiveMarkdown";
 import PendingSteerBubbles from "./PendingSteerBubbles";
 import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
 import { Icon } from "./icons";
+import { useT } from "../i18n";
 
 // 中央单文档（Notion 形）：纯 React 只读渲染 + 尾部 TipTap 输入。
 // 历史是 React（react-markdown + 纯组件），流式尾块是 LiveMarkdown（同样 markdown，rAF 节流后只重渲染尾块），输入是单 TipTap 实例。
@@ -207,6 +208,7 @@ export default function BlockStream({
   /** 用户消息「从此处分叉」：由 App 落后端 fork 并切到新 Thread。 */
   onFork?: (threadId: string, messageIndex: number) => void;
 }) {
+  const t = useT();
   // SubThread Map 按签名 memo：childSubThreads 数组每次 filter 都是新引用，按签名冻住，
   // 否则 ThreadHistory 的 memo 会被新 Map 击穿，delta 期历史照样全量重解析。
   // 签名每渲染算一遍（SubThread 数小，成本低于 JSON.stringify 旧写法），Map 只依赖签名。
@@ -356,7 +358,7 @@ export default function BlockStream({
     scroller.scrollTo({ top: scroller.scrollHeight, behavior });
   }, [followingRef]);
 
-  if (!thread) return <div className="stream-empty">左侧选择一个 Thread 查看块流</div>;
+  if (!thread) return <div className="stream-empty">{t("左侧选择一个 Thread 查看块流")}</div>;
 
   // 流式尾块挂载门控收敛到 utils/visible.shouldShowLive（唯一口径）：
   // running 恒挂；非 running 只有可见增量才挂（状态滞后兜底），纯空白不挂，
@@ -379,15 +381,17 @@ export default function BlockStream({
             type="button"
             className="parent-thread-back parent-thread-back-top"
             onClick={() => onOpenThread(parentThread.id)}
-            title={`回到父 Thread${parentThread.title ? `：${parentThread.title}` : `（${parentThread.id}）`}`}
+            title={parentThread.title
+              ? t("回到父 Thread：{title}", { title: parentThread.title })
+              : t("回到父 Thread（{id}）", { id: parentThread.id })}
           >
-            <Icon name="arrow-left" /> 父 Thread
+            <Icon name="arrow-left" /> {t("父 Thread")}
           </button>
         )}
         <h1 className="stream-title">{thread.title || thread.id}</h1>
         {subSummary && subSummary.running + subSummary.failed > 0 && (
           <div className="sub-summary">
-            子任务 运行中 {subSummary.running} · 失败 {subSummary.failed}
+            {t("子任务 运行中 {running} · 失败 {failed}", { running: subSummary.running, failed: subSummary.failed })}
           </div>
         )}
         <ThreadHistory thread={thread} childrenById={childrenById} onOpenThread={onOpenThread} onFork={onFork} />
@@ -399,9 +403,9 @@ export default function BlockStream({
         {/* 排队中的转向气泡排在流式尾块之后、输入之前：drain 落盘后原位变正式 user 消息。 */}
         <PendingSteerBubbles threadId={thread.id} pending={thread.pendingSteer} />
         {showSwitching && (
-          <div className="switch-loading" role="status" aria-label="加载中">
+          <div className="switch-loading" role="status" aria-label={t("加载中")}>
             <TreeGrove />
-            <span className="switch-loading-text">加载中… · 要想富，先撸树</span>
+            <span className="switch-loading-text">{t("加载中… · 要想富，先撸树")}</span>
           </div>
         )}
         {/* 回父快捷置底：SubThread 视图指回父 Thread 的入口（不必回侧栏找父行，折叠/移动端抽屉尤甚）；
@@ -411,12 +415,16 @@ export default function BlockStream({
             type="button"
             className="parent-thread-back parent-thread-back-bottom"
             onClick={() => onOpenThread(parentThread.id)}
-            title={`回到父 Thread${parentThread.title ? `：${parentThread.title}` : `（${parentThread.id}）`}`}
-            aria-label="回到父 Thread"
+            title={parentThread.title
+              ? t("回到父 Thread：{title}", { title: parentThread.title })
+              : t("回到父 Thread（{id}）", { id: parentThread.id })}
+            aria-label={t("回到父 Thread")}
           >
             <Icon name="arrow-left" />
             <span className="parent-thread-back-text">
-              回到父 Thread{parentThread.title ? `：${parentThread.title}` : ""}
+              {parentThread.title
+                ? t("回到父 Thread：{title}", { title: parentThread.title })
+                : t("回到父 Thread")}
             </span>
           </button>
         )}
@@ -431,12 +439,12 @@ export default function BlockStream({
           <button
             type="button"
             className="back-to-bottom"
-            aria-label="回到最新消息"
-            title="回到底部并恢复自动跟随新消息"
+            aria-label={t("回到最新消息")}
+            title={t("回到底部并恢复自动跟随新消息")}
             onClick={handleBackToBottom}
           >
             <Icon name="arrow-down" size={16} />
-            回到底部
+            {t("回到底部")}
           </button>
         </div>
       )}

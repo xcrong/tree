@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { getGitCommit, getGitCommitDiff, getGitHistory, toErrorMessage } from "../../api/client";
+import { useT } from "../../i18n";
 import { usePolling } from "../../hooks/usePolling";
 import { log } from "../../log";
 import type { GitCommitDetail, GitFileDiff, GitHistory, GitRef } from "../../types";
@@ -35,6 +36,7 @@ export default function HistoryPage({
   onPaneWidth: (w: number) => void;
   onRefresh: () => void;
 }) {
+  const t = useT();
   const compact = useIsCompact();
   const [history, setHistory] = useState<GitHistory | null>(null);
   const [error, setError] = useState("");
@@ -122,9 +124,9 @@ export default function HistoryPage({
 
   const renderList = () => {
     if (error !== "" && !history) return <Hint text={error} />;
-    if (!history) return <Hint text="加载中…" />;
-    if (entries.length === 0) return <Hint text="暂无提交" />;
-    if (shown.length === 0) return <Hint text="没有匹配的提交" />;
+    if (!history) return <Hint text={t("加载中…")} />;
+    if (entries.length === 0) return <Hint text={t("暂无提交")} />;
+    if (shown.length === 0) return <Hint text={t("没有匹配的提交")} />;
     return (
       <div className="gv-list">
         {shown.map((entry) => {
@@ -168,8 +170,8 @@ export default function HistoryPage({
       <div className="gv-toolbar">
         <input
           className="gv-input"
-          placeholder="筛选提交"
-          aria-label="筛选提交"
+          placeholder={t("筛选提交")}
+          aria-label={t("筛选提交")}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
@@ -194,7 +196,7 @@ export default function HistoryPage({
   const detailPane = (
     <div className="gv-pane gv-pane-diff">
       {selectedId === "" ? (
-        <Hint text="选择一个提交查看详情" />
+        <Hint text={t("选择一个提交查看详情")} />
       ) : (
         <>
           <div className="gv-toolbar">
@@ -202,14 +204,14 @@ export default function HistoryPage({
               <button
                 type="button"
                 className="gv-icon-btn"
-                title="返回历史"
-                aria-label="返回历史"
+                title={t("返回历史")}
+                aria-label={t("返回历史")}
                 onClick={() => setSelectedId("")}
               >
                 <Icon name="arrow-left" size={14} />
               </button>
             ) : null}
-            <span className="gv-toolbar-title">{detailValue?.summary.subject || "提交详情"}</span>
+            <span className="gv-toolbar-title">{detailValue?.summary.subject || t("提交详情")}</span>
             {refsFor(selectedId).slice(0, 3).map((r) => (
               <RefBadge key={`${r.kind}:${r.name}`} r={r} />
             ))}
@@ -217,12 +219,12 @@ export default function HistoryPage({
           {detailError ? (
             <Hint text={detailError} />
           ) : !detailValue ? (
-            <Hint text="加载中…" />
+            <Hint text={t("加载中…")} />
           ) : (
             <>
               <div className="gv-commit-meta">
                 <span className="gv-commit-hash">{detailValue.summary.shortId}</span>
-                <span className="gv-commit-fullhash" title="完整 hash">
+                <span className="gv-commit-fullhash" title={t("完整 hash")}>
                   {detailValue.summary.id}
                 </span>
                 <span className="gv-toolbar-spacer" />
@@ -236,9 +238,9 @@ export default function HistoryPage({
               </div>
               <div className="gv-commit-split">
                 <div className="gv-commit-filecol">
-                  <div className="gv-commit-filesbar">{detailValue.files.length} 个文件变更</div>
+                  <div className="gv-commit-filesbar">{t("{n} 个文件变更", { n: detailValue.files.length })}</div>
                   {detailValue.files.length === 0 ? (
-                    <Hint text="没有变更文件" />
+                    <Hint text={t("没有变更文件")} />
                   ) : (
                     <div className="gv-list">
                       {detailValue.files.map((f) => (
@@ -254,11 +256,11 @@ export default function HistoryPage({
                             setSelectedFile(f.path);
                           }}
                         >
-                          <span className="gv-file-path" title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}>
-                            {f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
+                          <span className="gv-file-path" title={f.oldPath ? t("{old} → {path}", { old: f.oldPath, path: f.path }) : f.path}>
+                            {f.oldPath ? t("{old} → {path}", { old: f.oldPath, path: f.path }) : f.path}
                           </span>
                           {f.binary ? (
-                            <span className="gv-stat">二进制</span>
+                            <span className="gv-stat">{t("二进制")}</span>
                           ) : (
                             <StatPair insertions={f.insertions} deletions={f.deletions} />
                           )}
@@ -272,7 +274,7 @@ export default function HistoryPage({
                     <>
                       <div className="gv-toolbar">
                         <span className="gv-toolbar-path" title={selectedFile}>
-                          {selFileOld === "" ? selFilePath : `${selFileOld} → ${selFilePath}`}
+                          {selFileOld === "" ? selFilePath : t("{old} → {path}", { old: selFileOld, path: selFilePath })}
                         </span>
                         {selectedFileEntry.binary ? null : (
                           <StatPair
@@ -288,7 +290,7 @@ export default function HistoryPage({
                       />
                     </>
                   ) : (
-                    <Hint text="选择一个文件以查看差异" />
+                    <Hint text={t("选择一个文件以查看差异")} />
                   )}
                 </div>
               </div>

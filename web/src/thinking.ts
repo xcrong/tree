@@ -6,6 +6,7 @@
 // 存量空值/档案外值按首项（档案默认档）解析展示，与后端 resolveEffort 同口径。
 // off 与 none 皆表「关闭」同义词：白名单只保留首个关语义；on 为二进制档，仅由档案/发现档位引入。
 import { useSyncExternalStore } from "react";
+import { getLocale } from "./i18n";
 import type { ProviderInfo } from "./types";
 
 const FALLBACK_LEVELS: readonly string[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -59,7 +60,7 @@ export function useValidEfforts(): readonly string[] {
 }
 
 export function thinkingLabel(value: string): string {
-  if (value === "off" || value === "none") return "关闭";
+  if (value === "off" || value === "none") return getLocale() === "en" ? "Off" : "关闭";
   return value;
 }
 

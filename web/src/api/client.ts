@@ -15,6 +15,7 @@ import type {
   UpdateResult,
   VersionInfo,
 } from "../types";
+import { t } from "../i18n";
 import { log } from "../log";
 import { ApiError, BASE, errorMessageOf, req, reqTimeout, reqWithHeaders, toErrorMessage, writeHeaders } from "./http";
 import {
@@ -91,9 +92,9 @@ export function deleteBranch(id: string): Promise<void> {
 
 // 单条 Thread 回包：kind 非法已在 toThread 边界丢弃为 null，这里按失败抛出，不静默降级。
 function mustThread(raw: unknown): Thread {
-  const t = toThread(raw);
-  if (t === null) throw new Error("后端返回非法 thread.kind，已拒绝该线程");
-  return t;
+  const th = toThread(raw);
+  if (th === null) throw new Error(t("后端返回非法 thread.kind，已拒绝该线程"));
+  return th;
 }
 
 // Branch 下建 Thread：POST /api/branches/{branchId}/threads {title?,providerId?,model?}。
@@ -221,7 +222,7 @@ export async function uploadAttachment(threadId: string, file: File | Blob): Pro
     });
   } catch (e) {
     log.error("api.unreachable", `POST /api/threads/${threadId}/attachments 后端不可达`, e);
-    throw new Error(`后端不可达：${toErrorMessage(e)}`);
+    throw new Error(t("后端不可达：{detail}", { detail: toErrorMessage(e) }));
   }
   if (!res.ok) {
     const label = `POST /api/threads/${threadId}/attachments -> ${res.status}`;

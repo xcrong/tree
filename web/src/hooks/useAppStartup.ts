@@ -9,8 +9,9 @@ import {
 import { loadBranchThreads } from "../api/threads";
 import { log } from "../log";
 import { setValidEfforts } from "../thinking";
+import { t } from "../i18n";
 import type { Branch, DefaultsInfo, ProviderInfo, Thread } from "../types";
-import { OFFLINE_BACKEND, OPEN_BRANCHES_KEY, SEL_THREAD_KEY, readString, readStringList } from "../utils/appStorage";
+import { OPEN_BRANCHES_KEY, SEL_THREAD_KEY, readString, readStringList } from "../utils/appStorage";
 import { pickEarliestCursor } from "../utils/eventCursor";
 
 // 启动三态（App 主区空态/加载/离线三分的唯一判定源）：loading=尚未完成（含首帧），
@@ -81,7 +82,7 @@ export function useAppStartup({
         if (cancelled) return;
         setOnline(true);
         setProviders(ps);
-        setBackendText("connected（/api）");
+        setBackendText(t("connected（/api）"));
         setBranches(brs);
         // 多个 Branch并存：恢复上次展开的Branch（过滤掉已不存在的），无记录则回退首个 Branch；
         // 各Branch独立拉摘要，互不干扰。
@@ -130,7 +131,7 @@ export function useAppStartup({
         log.error("app.startup_failed", "启动初始化失败，进入离线空态", e);
         if (!cancelled) {
           setOnline(false);
-          setBackendText(OFFLINE_BACKEND);
+          setBackendText(t("后端不可达"));
           setStartupState("failed");
         }
       }
@@ -143,7 +144,7 @@ export function useAppStartup({
   const retryStartup = useCallback(() => {
     setStartupState("loading");
     setOnline(false);
-    setBackendText("连接中…");
+    setBackendText(t("连接中…"));
     setEventCursor(undefined);
     setAttempt((n) => n + 1);
   }, [setBackendText, setOnline, setEventCursor]);

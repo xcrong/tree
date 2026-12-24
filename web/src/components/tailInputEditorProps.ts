@@ -31,7 +31,8 @@ export function createTailEditorProps(deps: {
   return {
     // combobox 静态语义（role/aria-autocomplete/aria-haspopup/aria-describedby + expanded 默认值）；
     // 动态三属性由菜单写 DOM，见 tailEditorA11y。
-    attributes: editorComboboxAttrs(deps.helpId),
+    // 函数形式：每次 props 刷新按当前 locale 重算（aria-label 会随编辑器更新重写）。
+    attributes: () => editorComboboxAttrs(deps.helpId),
     handleKeyDown: (view, event) => {
       // 组词期一律交还输入法：keyCode 229 是 IME 占用键盘的通用标记（Safari/Android 必备），
       // 只判 isComposing 会漏掉部分浏览器的乱序事件（如 Safari 先 compositionend 后 keydown）。

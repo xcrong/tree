@@ -7,7 +7,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "lint": "oxlint --deny-warnings && node scripts/check-css.mjs",
+    "lint": "oxlint --deny-warnings && node scripts/check-css.mjs && bun scripts/check-i18n.mjs",
+    "i18n:check": "bun scripts/check-i18n.mjs",
     "lint:fix": "oxlint --fix",
     "preview": "vite preview",
     "prepare": "cd .. && node web/node_modules/husky/bin.js web/.husky"

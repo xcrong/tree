@@ -12,6 +12,7 @@
 
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { useHoverPeek } from "../hooks/useHoverPeek";
+import { useLocale, useT } from "../i18n";
 import { GitPushPullActions } from "./GitPushPull";
 import type { ContextInfo, GitStatusInfo, ProviderInfo, Status, StatusInfo, ThreadUsage } from "../types";
 import { modelThinkingOptions, resolveThinkingEffort, useValidEfforts } from "../thinking";
@@ -51,14 +52,16 @@ function UsageStats({
   usage: UsageProp;
   /** 选中项是否为 SubThread（tooltip 尾缀“存取”分档用）；缺省按 Thread 语境。 */
   isSubThread?: boolean;
-}) {  const { input, output, cached, tps } = normalizeUsage(usage);
-  const storeText = isSubThread ? "存 SubThread 元数据" : "存 Thread 元数据";
+}) {
+  const t = useT();
+  const { input, output, cached, tps } = normalizeUsage(usage);
+  const storeText = isSubThread ? t("存 SubThread 元数据") : t("存 Thread 元数据");
   const noData =
     (input == null && output == null && cached == null) ||
     (input === 0 && output === 0 && (cached == null || cached === 0));
   if (noData) {
     return (
-      <span className="status-item dim" title="暂无用量">
+      <span className="status-item dim" title={t("暂无用量")}>
         —
       </span>
     );
@@ -70,39 +73,40 @@ function UsageStats({
   const showHit = hit != null;
   // 缓存率 = 命中 / 输入总数；命中为 0 时也显示 0%（Hit 量为 0 时隐藏，但比率仍是 0）。
   const cacheRate = formatCacheRate(cached, input);
-  const rateText = cacheRate ? ` / 缓存命中率 ${cacheRate}` : "";
+  const rateText = cacheRate ? t(" / 缓存命中率 {rate}", { rate: cacheRate }) : "";
   // TPS=上轮流输出速度：>=100 取整、<100 保留 1 位小数去尾 0；<=0/缺失整项隐藏（未知不冒充 0）。
   const showTps = tps != null && tps > 0;
   const tpsText = showTps ? (tps >= 100 ? `${Math.round(tps)}` : `${Math.round(tps * 10) / 10}`) : null;
-  const tpsTextFull = showTps ? ` / 生成速度 ${tpsText} TPS（上轮输出 ÷ 流时长）` : "";
+  const tpsTextFull = showTps ? t(" / 生成速度 {tps} TPS（上轮输出 ÷ 流时长）", { tps: tpsText ?? "—" }) : "";
+  const hitText = showHit ? t(" / 缓存命中 {hit}", { hit }) : "";
   const full =
     showHit && input != null
-      ? `输入 ${fresh ?? "—"}（共 ${input}，命中 ${hit} 已排除） / 输出 ${output ?? "—"}${rateText}${tpsTextFull}（累计，${storeText}）`
-      : `输入 ${fresh ?? input ?? "—"} / 输出 ${output ?? "—"}${showHit ? ` / 缓存命中 ${hit}` : ""}${rateText}${tpsTextFull}（累计，${storeText}）`;
+      ? t("输入 {fresh}（共 {input}，命中 {hit} 已排除） / 输出 {output}{rateText}{tpsTextFull}（累计，{storeText}）", { fresh: fresh ?? "—", input, hit, output: output ?? "—", rateText, tpsTextFull, storeText })
+      : t("输入 {fresh} / 输出 {output}{hitText}{rateText}{tpsTextFull}（累计，{storeText}）", { fresh: fresh ?? input ?? "—", output: output ?? "—", hitText, rateText, tpsTextFull, storeText });
   return (
     <span className="status-item dim usage-stats" title={full} aria-label={full}>
-      <span className="usage-item" title={showHit && input != null ? `输入 ${fresh}（共 ${input}，命中 ${hit} 已排除）` : `输入 ${fresh ?? "—"}`}>
+      <span className="usage-item" title={showHit && input != null ? t("输入 {fresh}（共 {input}，命中 {hit} 已排除）", { fresh: fresh ?? "—", input, hit }) : t("输入 {n}", { n: fresh ?? "—" })}>
         <Icon name="arrow-up" size={12} strokeWidth={2} />
         <span>{formatCompact(fresh)}</span>
       </span>
-      <span className="usage-item" title={`输出 ${output ?? "—"}`}>
+      <span className="usage-item" title={t("输出 {n}", { n: output ?? "—" })}>
         <Icon name="arrow-down" size={12} strokeWidth={2} />
         <span>{formatCompact(output)}</span>
       </span>
       {showHit && (
-        <span className="usage-item" title={`缓存命中 ${hit}`}>
+        <span className="usage-item" title={t("缓存命中 {n}", { n: hit })}>
           <span className="usage-hit">Hit</span>
           <span>{formatCompact(hit)}</span>
         </span>
       )}
       {cacheRate && (
-        <span className="usage-item" title={`缓存命中率 ${cacheRate}（命中 ${cached ?? "—"} / 输入共 ${input ?? "—"}）`}>
-          <span className="usage-hit">缓存率</span>
+        <span className="usage-item" title={t("缓存命中率 {rate}（命中 {cached} / 输入共 {input}）", { rate: cacheRate, cached: cached ?? "—", input: input ?? "—" })}>
+          <span className="usage-hit">{t("缓存率")}</span>
           <span>{cacheRate}</span>
         </span>
       )}
       {showTps && (
-        <span className="usage-item" title={`生成速度 ${tpsText} TPS（上轮输出 ÷ 流时长，含首 token 等待）`}>
+        <span className="usage-item" title={t("生成速度 {tps} TPS（上轮输出 ÷ 流时长，含首 token 等待）", { tps: tpsText ?? "—" })}>
           <span className="usage-hit">TPS</span>
           <span>{tpsText}</span>
         </span>
@@ -127,6 +131,7 @@ function ContextPanel({
   /** 选中项是否为 SubThread（累计段范围标注用）；缺省按 Thread 语境。 */
   isSubThread?: boolean;
 }) {
+  const t = useT();
   const used = ctx?.used ?? 0;
   const limit = ctx?.limit ?? 0;
   const threshold = ctx?.threshold ?? 0;
@@ -140,12 +145,12 @@ function ContextPanel({
   // 已越阈值（下一轮迭代才触发压缩的窗口内）已用段转 warn，与树变色同信号。
   const overThreshold = !noTruth && threshold > 0 && used >= threshold;
   const barLabel = noTruth
-    ? `尚无上轮真值，上限 ${limit > 0 ? limit : "未知"}，阈值 ${threshold > 0 ? threshold : "未知"}`
-    : `已用 ${used}，上限 ${limit > 0 ? limit : "未知"}，阈值 ${threshold > 0 ? threshold : "未知"}`;
+    ? t("尚无上轮真值，上限 {limit}，阈值 {threshold}", { limit: limit > 0 ? limit : t("未知"), threshold: threshold > 0 ? threshold : t("未知") })
+    : t("已用 {used}，上限 {limit}，阈值 {threshold}", { used, limit: limit > 0 ? limit : t("未知"), threshold: threshold > 0 ? threshold : t("未知") });
   return (
-    <div id={id} className="ctx-panel" role="group" aria-label="上下文容量详情">
+    <div id={id} className="ctx-panel" role="group" aria-label={t("上下文容量详情")}>
       <div className="ctx-panel-top">
-        <div className="ctx-window-label">上下文窗口</div>
+        <div className="ctx-window-label">{t("上下文窗口")}</div>
         <div className="ctx-bar" role="img" aria-label={barLabel}>
           <span className="ctx-bar-zone" style={{ width: `${thresholdPctOfLimit}%` }} />
           <span className={`ctx-bar-used${overThreshold ? " over" : ""}`} style={{ width: `${usedPctOfLimit}%` }} />
@@ -154,22 +159,22 @@ function ContextPanel({
         <div className="ctx-window-labels">
           <span className="ctx-window-used">
             {noTruth
-              ? "尚无上轮真值"
-              : `${formatCompact(used)} / ${limit > 0 ? formatCompact(limit) : "未知"}`}
+              ? t("尚无上轮真值")
+              : `${formatCompact(used)} / ${limit > 0 ? formatCompact(limit) : t("未知")}`}
           </span>
-          <span title={threshold > 0 ? `auto-compact 阈值 ${threshold} tokens` : "auto-compact 阈值未知"}>
-            {threshold > 0 ? `阈值 ${formatCompact(threshold)}` : "阈值未知"}
+          <span title={threshold > 0 ? t("auto-compact 阈值 {n} tokens", { n: threshold }) : t("auto-compact 阈值未知")}>
+            {threshold > 0 ? t("阈值 {n}", { n: formatCompact(threshold) }) : t("阈值未知")}
           </span>
         </div>
         {limitSource === "default" && limit > 0 ? (
-          <div className="ctx-panel-line warn">上限为默认估算值，非模型档案真值</div>
+          <div className="ctx-panel-line warn">{t("上限为默认估算值，非模型档案真值")}</div>
         ) : null}
         {limit <= 0 || limitSource === "unknown" ? (
-          <div className="ctx-panel-line warn">上限未知，按默认估算，不触发压缩保证</div>
+          <div className="ctx-panel-line warn">{t("上限未知，按默认估算，不触发压缩保证")}</div>
         ) : null}
       </div>
       <div className="ctx-panel-bottom">
-        <div className="ctx-panel-line">累计用量</div>
+        <div className="ctx-panel-line">{t("累计用量")}</div>
         <UsageStats usage={usage} isSubThread={isSubThread} />
       </div>
     </div>
@@ -192,6 +197,7 @@ export function ContextTree({
   /** 选中项是否为 SubThread（透传面板累计段范围标注）；缺省按 Thread 语境。 */
   isSubThread?: boolean;
 }) {
+  const t = useT();
   const idBase = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const clipId = `${idBase}-clip`;
   const panelId = `${idBase}-panel`;
@@ -214,21 +220,21 @@ export function ContextTree({
   const level = noTruth || ratioPct == null ? "unknown" : ratioPct > 90 ? "danger" : ratioPct >= 70 ? "warn" : "ok";
   const sourceNote =
     limitKnown
-      ? "上限来自模型档案"
+      ? t("上限来自模型档案")
       : limitSource === "default" && limit > 0
-        ? "上限为默认估算值，非模型档案真值"
-        : "上限未知";
+        ? t("上限为默认估算值，非模型档案真值")
+        : t("上限未知");
   const title =
     ctx == null
-      ? "暂无上下文数据"
+      ? t("暂无上下文数据")
       : noTruth
-        ? `尚无上轮真值 · ${sourceNote}`
-        : `上下文 ${used} / ${limit > 0 ? limit : "未知"}（${percent != null ? `${percent}%` : "—"}）` +
+        ? t("尚无上轮真值 · {note}", { note: sourceNote })
+        : t("上下文 {used} / {limit}（{pct}）", { used, limit: limit > 0 ? limit : t("未知"), pct: percent != null ? `${percent}%` : "—" }) +
           (threshold > 0 && thresholdPct != null
-            ? ` · 已达阈值 ${thresholdPct}%（阈值 ${threshold}，距 auto-compact ${Math.max(0, threshold - used)}）`
+            ? t(" · 已达阈值 {pct}%（阈值 {threshold}，距 auto-compact {gap}）", { pct: thresholdPct, threshold, gap: Math.max(0, threshold - used) })
             : "") +
-          ` · ${sourceNote}` +
-          (pinned ? " · 已钉住，点击收起" : " · 悬停看详情");
+          t(" · {note}", { note: sourceNote }) +
+          (pinned ? t(" · 已钉住，点击收起") : t(" · 悬停看详情"));
 
   const fillPct = percent ?? 0;
   // clip 按 16 格算（viewBox 16×16），地平线 y15 不进 clip，常驻托底；
@@ -305,6 +311,7 @@ export function GitStatus({
   /** 选中 Thread 工作区路径（StatusBar 同源 workdir 透传）：进确认快照作身份三元组之一，变即失效。 */
   workdir?: string;
 }) {
+  const t = useT();
   // 回调须在早退前稳定：引用跟随 App 侧入参（handleGitAction/handleOpenDiff 本就 useCallback），勿在 JSX 内新建箭头。
   const handleOpenDiffClick = useCallback(() => onOpenDiff?.(), [onOpenDiff]);
   const handleAction = useCallback((kind: "push" | "pull") => onGitAction?.(kind), [onGitAction]);
@@ -323,19 +330,20 @@ export function GitStatus({
   const dirty = !!git.dirty;
   const full =
     `git ${branch}${hash ? ` ${hash}` : ""}` +
-    `${ahead > 0 ? `（领先 ${ahead}）` : ""}${behind > 0 ? `（落后 ${behind}）` : ""}` +
-    ` · 暂存 ${staged} 未暂存 ${unstaged} 未跟踪 ${untracked} · +${ins} -${del}` +
-    `${dirty ? " · 有未提交改动" : " · 干净"}`;
+    (ahead > 0 ? t("（领先 {n}）", { n: ahead }) : "") +
+    (behind > 0 ? t("（落后 {n}）", { n: behind }) : "") +
+    t(" · 暂存 {staged} 未暂存 {unstaged} 未跟踪 {untracked} · +{ins} -{del}", { staged, unstaged, untracked, ins, del }) +
+    (dirty ? t(" · 有未提交改动") : t(" · 干净"));
   return (
     <>
       <button
         type="button"
         className="status-item dim git-status"
-        title={`查看工作区改动（${full}）`}
-        aria-label={`查看工作区改动（${full}）`}
+        title={t("查看工作区改动（{full}）", { full })}
+        aria-label={t("查看工作区改动（{full}）", { full })}
         onClick={handleOpenDiffClick}
       >
-        <span className={dirty ? "git-branch is-dirty" : "git-branch"} title={dirty ? `${branch}（有未提交改动）` : branch}>
+        <span className={dirty ? "git-branch is-dirty" : "git-branch"} title={dirty ? t("{branch}（有未提交改动）", { branch }) : branch}>
           {branch}
           {dirty ? "*" : ""}
         </span>
@@ -345,34 +353,34 @@ export function GitStatus({
           </span>
         ) : null}
         {ahead > 0 ? (
-          <span className="git-item" title={`领先上游 ${ahead} 个提交`}>
+          <span className="git-item" title={t("领先上游 {n} 个提交", { n: ahead })}>
             <Icon name="arrow-up" size={12} strokeWidth={2} />
             <span>{ahead}</span>
           </span>
         ) : null}
         {behind > 0 ? (
-          <span className="git-item" title={`落后上游 ${behind} 个提交`}>
+          <span className="git-item" title={t("落后上游 {n} 个提交", { n: behind })}>
             <Icon name="arrow-down" size={12} strokeWidth={2} />
             <span>{behind}</span>
           </span>
         ) : null}
         {modified > 0 ? (
-          <span className="git-item" title={`已跟踪改动 ${modified}（暂存 ${staged} + 未暂存 ${unstaged}）`}>
+          <span className="git-item" title={t("已跟踪改动 {modified}（暂存 {staged} + 未暂存 {unstaged}）", { modified, staged, unstaged })}>
             <span className="git-mod">~{modified}</span>
           </span>
         ) : null}
         {untracked > 0 ? (
-          <span className="git-item" title={`未跟踪文件 ${untracked} 个`}>
+          <span className="git-item" title={t("未跟踪文件 {n} 个", { n: untracked })}>
             <span className="git-untracked">?{untracked}</span>
           </span>
         ) : null}
         {ins > 0 ? (
-          <span className="git-item" title={`新增 ${ins} 行`}>
+          <span className="git-item" title={t("新增 {n} 行", { n: ins })}>
             <span className="git-add">+{ins}</span>
           </span>
         ) : null}
         {del > 0 ? (
-          <span className="git-item" title={`删除 ${del} 行`}>
+          <span className="git-item" title={t("删除 {n} 行", { n: del })}>
             <span className="git-del">-{del}</span>
           </span>
         ) : null}
@@ -451,6 +459,8 @@ function StatusBar({
   /** 选中 Thread 的在途计数与明细（App 透传；两者皆空/0 时徽标不渲染）。 */
   inflight?: InflightData;
 }) {
+  const t = useT();
+  const locale = useLocale();
   const live = (providers ?? []).length > 0;
 
   // memo 比对的是 status 整体引用；派生计算只取 provider/model 两个原始量作键，
@@ -464,9 +474,11 @@ function StatusBar({
   // 组合项：每个供应商 × 其有效模型列表；无模型数据仅一项默认。
   // 依赖=真实输入 providers（后端模型列表）+ 回显键 provider/model（原始量），禁空依赖。
   // 回显兜底在 buildCombos 内：status 指向的组合不在列表里时补一项保证下拉不丢回显。
+  // t 进依赖：默认档 label 是译文，切语言时 t 换引用即重算（否则已加载 providers 不变会留旧语言）。
   const combos = useMemo<Combo[]>(
     () => buildCombos(providers, { providerId: statusProviderId, model: statusModel }),
-    [providers, statusProviderId, statusModel],
+    // oxlint-disable-next-line react/exhaustive-deps -- t 经 buildCombos 间接读（默认档 label 是译文），切语言需重算
+    [providers, statusProviderId, statusModel, t],
   );
 
   const selectedValue = useMemo(() => {
@@ -514,12 +526,12 @@ function StatusBar({
   );
   // connected 空闲=绿，running/tool/重试=蓝，后端不可达/失败=红，离线=灰。
   const backendText = status.backend || "—";
-  const isIdle = backendText === "connected（/api）";
+  const isIdle = /^connected/i.test(backendText);
   const dotCls = !live
     ? "off"
-    : /不可达|失败|failed|cancelled/i.test(backendText)
+    : /不可达|失败|failed|cancelled|unreachable|error/i.test(backendText)
       ? "err"
-      : /running|tool:|重试|attempt/i.test(backendText)
+      : /running|tool:|重试|attempt|retry/i.test(backendText)
         ? "busy"
         : "ok";
   // 工作区路径点击复制：路径常驻不消失，成功/失败在路径旁短显提示，1800ms 后收起。
@@ -546,7 +558,7 @@ function StatusBar({
   return (
     <footer className="statusbar">
       <div className="status-left">
-        <span className="status-item" title={isIdle ? "后端空闲" : `后端：${backendText}`}>
+        <span className="status-item" title={isIdle ? t("后端空闲") : t("后端：{text}", { text: backendText })}>
           <span className={`status-dot ${dotCls}`}>
             <StatusBlock status={statusForDot(dotCls)} />
           </span>
@@ -557,8 +569,8 @@ function StatusBar({
             className="icon-btn status-icon-btn"
             onClick={onStop}
             disabled={!!stopping}
-            title={stopping ? "停止中…" : "停止当前 Thread"}
-            aria-label={stopping ? "停止中" : "停止当前 Thread"}
+            title={stopping ? t("停止中…") : t("停止当前 Thread")}
+            aria-label={stopping ? t("停止中") : t("停止当前 Thread")}
           >
             <Icon name="stop" size={12} />
           </button>
@@ -569,15 +581,15 @@ function StatusBar({
             <button
               type="button"
               className="status-item dim status-path"
-              title={copyState === "err" ? "复制失败，点击重试" : `点击复制路径：${workdir}`}
-              aria-label={copyState === "err" ? `复制路径失败，点击重试：${workdir}` : `复制路径：${workdir}`}
+              title={copyState === "err" ? t("复制失败，点击重试") : t("点击复制路径：{path}", { path: workdir })}
+              aria-label={copyState === "err" ? t("复制路径失败，点击重试：{path}", { path: workdir }) : t("复制路径：{path}", { path: workdir })}
               onClick={handleCopyPathClick}
             >
               {workdir}
             </button>
             {copyState ? (
               <span className={copyState === "ok" ? "status-path-copied ok" : "status-path-copied err"} role="status">
-                {copyState === "ok" ? "已复制" : "复制失败，点击重试"}
+                {copyState === "ok" ? t("已复制") : t("复制失败，点击重试")}
               </span>
             ) : null}
           </span>
@@ -586,8 +598,8 @@ function StatusBar({
         <ContextTree ctx={context ?? null} usage={usage} isSubThread={isSubThread} />
       </div>
       <div className="status-right">
-        <label className="status-item" title={disabled ? (disabledHint || "SubThread 模型请在设置的「默认模型」配") : "供应商 / 模型（只改当前 Thread 的模型；默认模型在设置页配）"}>
-          <select value={selectedValue} onChange={handleSelect} disabled={!live || !!disabled} aria-label="供应商 / 模型">
+        <label className="status-item" title={disabled ? (disabledHint || t("SubThread 模型请在设置的「默认模型」配")) : t("供应商 / 模型（只改当前 Thread 的模型；默认模型在设置页配）")}>
+          <select value={selectedValue} onChange={handleSelect} disabled={!live || !!disabled} aria-label={t("供应商 / 模型")}>
             {(!live || selectedValue === "") && (
               <option key="" value="">
                 —
@@ -602,18 +614,18 @@ function StatusBar({
         </label>
         <label
           className="status-item"
-          title={disabled ? (disabledHint || "SubThread 思考强度请在设置的「默认模型」配") : "思考强度（只改当前 Thread；默认模型在设置页配）"}
+          title={disabled ? (disabledHint || t("SubThread 思考强度请在设置的「默认模型」配")) : t("思考强度（只改当前 Thread；默认模型在设置页配）")}
         >
           <select
             className="status-thinking-select"
             value={shownThinkingEffort}
             onChange={handleThinkingChange}
             disabled={!live || !!disabled}
-            aria-label="思考强度"
+            aria-label={t("思考强度")}
           >
             {thinkingOpts.map((o) => (
               <option key={o.value} value={o.value}>
-                {o.label}
+                {o.value === "off" || o.value === "none" ? (locale === "en" ? t("Off") : o.label) : t(o.label)}
               </option>
             ))}
           </select>

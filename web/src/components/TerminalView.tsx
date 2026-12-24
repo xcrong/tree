@@ -6,6 +6,16 @@ import "@xterm/xterm/css/xterm.css";
 import { log } from "../log";
 import { useEscapeKey } from "../hooks/useEscapeKey";
 import { initialFitSize, sameTermSize, shouldDeferLocalFit } from "../utils/terminalFit";
+import { t, useT } from "../i18n";
+
+// 终端屏幕提示走全局 t（effect 回调内读当前 locale，不依赖组件重渲触发重连）。
+function exitedNotice(code: number): string {
+  return `\r\n[${t("已退出，code {code}", { code })}]`;
+}
+
+function disconnectNotice(): string {
+  return "\r\n[" + t("连接中断，点「重连」重试") + "]";
+}
 
 // Cmd（mac）/ Ctrl（win/linux）+ 点击才跳转：裸点击保留给选中文本，防误触（对齐 VSCode/iTerm）。
 // 只放行 http(s)，防 javascript: 等伪协议 XSS。
@@ -119,6 +129,7 @@ export default function TerminalView({
   onInsertToThread?: (text: string) => void;
   onSendToThread?: (text: string) => void;
 }) {
+  const t = useT();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -460,7 +471,7 @@ export default function TerminalView({
               broken = true;
               setExited({ code: msg.code ?? 0, error: msg.error ?? "" });
               if (!msg.error) {
-                term.write(`\r\n[已退出，code ${msg.code ?? 0}]`);
+                term.write(exitedNotice(msg.code ?? 0));
                 // 正常退出通知宿主（右侧面板自动关闭）；带 error 是启动失败，留面板展示错误与「重开」。
                 onExitedRef.current?.();
               }
@@ -500,7 +511,7 @@ export default function TerminalView({
         log.warn("terminal.ws_closed", "终端 WS 关闭 thread=" + threadId + " code=" + ev.code + " reason=" + (ev.reason || "") + " attempt=" + attempt);
         if (attempt >= RECONNECT_DELAYS.length) {
           setConnState("offline");
-          term.write("\r\n[连接中断，点「重连」重试]");
+          term.write(disconnectNotice());
           return;
         }
         const delay = RECONNECT_DELAYS[attempt++];
@@ -578,7 +589,7 @@ export default function TerminalView({
 
   const showStatus = !exited && (connState === "reconnecting" || connState === "offline");
   const statusText =
-    connState === "reconnecting" ? "连接断开，重连中…" : "连接中断（服务端可能已重启，重连将恢复为新连接）";
+    connState === "reconnecting" ? t("连接断开，重连中…") : t("连接中断（服务端可能已重启，重连将恢复为新连接）");
 
   const hasSelection = (menu?.text.trim() ?? "") !== "";
   const menuAction = (fn?: (text: string) => void) => () => {
@@ -614,7 +625,7 @@ export default function TerminalView({
                 closeMenu();
               }}
             >
-              复制选中文本
+              {t("复制选中文本")}
             </button>
             <button
               type="button"
@@ -622,7 +633,7 @@ export default function TerminalView({
               disabled={!hasSelection || !onInsertToThread}
               onClick={menuAction(onInsertToThread)}
             >
-              插入到 Thread 编辑器
+              {t("插入到 Thread 编辑器")}
             </button>
             <button
               type="button"
@@ -630,9 +641,9 @@ export default function TerminalView({
               disabled={!hasSelection || !onSendToThread}
               onClick={menuAction(onSendToThread)}
             >
-              发送到 Thread
+              {t("发送到 Thread")}
             </button>
-            {!hasSelection && <div className="term-context-menu-hint">先在终端里选中文本，再右键发送</div>}
+            {!hasSelection && <div className="term-context-menu-hint">{t("先在终端里选中文本，再右键发送")}</div>}
           </div>
         </>
       )}
@@ -641,16 +652,16 @@ export default function TerminalView({
           <span>{statusText}</span>
           {connState === "offline" && (
             <button className="link" onClick={() => retryRef.current()}>
-              重连
+              {t("重连")}
             </button>
           )}
         </div>
       )}
       {exited && (
         <div className="terminal-foot">
-          <span>{exited.error !== "" ? exited.error : `进程已退出（code ${exited.code}）`}</span>
+          <span>{exited.error !== "" ? exited.error : t("进程已退出（code {code}）", { code: exited.code })}</span>
           <button className="link" onClick={() => setReopenSeq((s) => s + 1)}>
-            重开
+            {t("重开")}
           </button>
         </div>
       )}

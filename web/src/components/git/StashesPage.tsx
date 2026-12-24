@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { getGitStashes, gitStash, toErrorMessage, type GitStashAction } from "../../api/client";
+import { useT } from "../../i18n";
 import { usePolling } from "../../hooks/usePolling";
 import { log } from "../../log";
 import type { GitStash } from "../../types";
@@ -16,6 +17,7 @@ export default function StashesPage({
   tick: number;
   onRefresh: () => void;
 }) {
+  const t = useT();
   const [stashes, setStashes] = useState<GitStash[] | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -43,8 +45,8 @@ export default function StashesPage({
 
   const renderList = () => {
     if (error !== "" && stashes === null) return <Hint text={error} />;
-    if (stashes === null) return <Hint text="加载中…" />;
-    if (stashes.length === 0) return <Hint text="暂无 Stash" />;
+    if (stashes === null) return <Hint text={t("加载中…")} />;
+    if (stashes.length === 0) return <Hint text={t("暂无 Stash")} />;
     return (
       <div className="gv-list">
         {stashes.map((s) => (
@@ -64,10 +66,10 @@ export default function StashesPage({
               </span>
               <span className="gv-toolbar-spacer" />
               <button type="button" className="gv-btn" disabled={busy} onClick={() => act("apply", s.selector)}>
-                应用
+                {t("应用")}
               </button>
               <button type="button" className="gv-btn" disabled={busy} onClick={() => act("pop", s.selector)}>
-                应用并删除
+                {t("应用并删除")}
               </button>
               <button
                 type="button"
@@ -75,7 +77,7 @@ export default function StashesPage({
                 disabled={busy}
                 onClick={() => setPendingDrop(s.selector)}
               >
-                删除
+                {t("删除")}
               </button>
             </div>
           </div>
@@ -87,9 +89,9 @@ export default function StashesPage({
   return (
     <div className="gv-pane gv-pane-full">
       <div className="gv-toolbar">
-        <span className="gv-toolbar-title">暂存</span>
+        <span className="gv-toolbar-title">{t("暂存")}</span>
         <button type="button" className="gv-btn" disabled={busy} onClick={() => act("push")}>
-          暂存当前修改
+          {t("暂存当前修改")}
         </button>
         <span className="gv-toolbar-spacer" />
         <RefreshButton
@@ -101,9 +103,9 @@ export default function StashesPage({
         />
       </div>
       {pendingDrop !== "" ? (
-        <ConfirmBar title="确定删除这个 Stash？" detail={pendingDrop}>
+        <ConfirmBar title={t("确定删除这个 Stash？")} detail={pendingDrop}>
           <button type="button" className="gv-btn" onClick={() => setPendingDrop("")}>
-            取消
+            {t("取消")}
           </button>
           <button
             type="button"
@@ -115,7 +117,7 @@ export default function StashesPage({
               act("drop", selector);
             }}
           >
-            删除
+            {t("删除")}
           </button>
         </ConfirmBar>
       ) : null}

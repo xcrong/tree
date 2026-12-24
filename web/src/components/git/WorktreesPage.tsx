@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { getGitWorktrees, gitWorktree, toErrorMessage } from "../../api/client";
+import { useT } from "../../i18n";
 import { usePolling } from "../../hooks/usePolling";
 import { log } from "../../log";
 import type { GitWorktree } from "../../types";
@@ -20,6 +21,7 @@ export default function WorktreesPage({
   tick: number;
   onRefresh: () => void;
 }) {
+  const t = useT();
   const [worktrees, setWorktrees] = useState<GitWorktree[] | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -82,31 +84,31 @@ export default function WorktreesPage({
 
   const renderList = () => {
     if (error !== "" && worktrees === null) return <Hint text={error} />;
-    if (worktrees === null) return <Hint text="加载中…" />;
-    if (worktrees.length === 0) return <Hint text="暂无工作树" />;
+    if (worktrees === null) return <Hint text={t("加载中…")} />;
+    if (worktrees.length === 0) return <Hint text={t("暂无工作树")} />;
     return (
       <div className="gv-list">
         {worktrees.map((w) => {
           const head = w.head.slice(0, 7);
-          const subtitle = w.branch ?? (w.detached ? `detached ${head}` : head);
+          const subtitle = w.branch ?? (w.detached ? t("detached {head}", { head }) : head);
           return (
             <div className="gv-row gv-card-row" key={w.path}>
               <div className="gv-card-top">
                 <span className="gv-card-title gv-card-ellipsis" title={w.path}>
                   {w.path}
                 </span>
-                {w.isMain ? <span className="gv-badge gv-badge-ok">主</span> : null}
+                {w.isMain ? <span className="gv-badge gv-badge-ok">{t("主")}</span> : null}
                 {w.locked ? (
                   <span className="gv-badge gv-badge-info" title={w.lockReason}>
-                    已锁定
+                    {t("已锁定")}
                   </span>
                 ) : null}
                 {w.prunable ? (
                   <span className="gv-badge gv-badge-warn" title={w.prunableReason}>
-                    可清理
+                    {t("可清理")}
                   </span>
                 ) : null}
-                {w.bare ? <span className="gv-badge gv-badge-info">裸</span> : null}
+                {w.bare ? <span className="gv-badge gv-badge-info">{t("裸")}</span> : null}
               </div>
               <div className="gv-card-detail">
                 <span className="gv-card-sub">{head}</span>
@@ -117,10 +119,10 @@ export default function WorktreesPage({
                 <button
                   type="button"
                   className="gv-btn"
-                  title="复制工作树路径"
+                  title={t("复制工作树路径")}
                   onClick={() => copyPath(w.path)}
                 >
-                  {copied === w.path ? "已复制" : "复制路径"}
+                  {copied === w.path ? t("已复制") : t("复制路径")}
                 </button>
                 {w.locked ? (
                   <button
@@ -129,7 +131,7 @@ export default function WorktreesPage({
                     disabled={busy}
                     onClick={() => void run(() => gitWorktree(threadId, "unlock", { path: w.path }), "git_view.worktree_unlock_failed")}
                   >
-                    解锁
+                    {t("解锁")}
                   </button>
                 ) : w.isMain ? null : (
                   <button
@@ -138,7 +140,7 @@ export default function WorktreesPage({
                     disabled={busy}
                     onClick={() => void run(() => gitWorktree(threadId, "lock", { path: w.path }), "git_view.worktree_lock_failed")}
                   >
-                    加锁
+                    {t("加锁")}
                   </button>
                 )}
                 {w.isMain ? null : (
@@ -148,7 +150,7 @@ export default function WorktreesPage({
                     disabled={busy}
                     onClick={() => setPendingRemove(w.path)}
                   >
-                    删除
+                    {t("删除")}
                   </button>
                 )}
               </div>
@@ -162,9 +164,9 @@ export default function WorktreesPage({
   return (
     <div className="gv-pane gv-pane-full">
       <div className="gv-toolbar">
-        <span className="gv-toolbar-title">工作树</span>
+        <span className="gv-toolbar-title">{t("工作树")}</span>
         <button type="button" className="gv-btn" disabled={busy} onClick={() => setFormOpen(true)}>
-          新建工作树
+          {t("新建工作树")}
         </button>
         <button
           type="button"
@@ -172,7 +174,7 @@ export default function WorktreesPage({
           disabled={busy}
           onClick={() => void run(() => gitWorktree(threadId, "prune"), "git_view.worktree_prune_failed")}
         >
-          清理
+          {t("清理")}
         </button>
         <span className="gv-toolbar-spacer" />
         <RefreshButton
@@ -186,7 +188,7 @@ export default function WorktreesPage({
       {formOpen ? (
         <div className="gv-form">
           <label className="gv-form-row">
-            <span className="gv-form-label">路径</span>
+            <span className="gv-form-label">{t("路径")}</span>
             <input
               className="gv-input"
               placeholder="/path/to/linked"
@@ -195,10 +197,10 @@ export default function WorktreesPage({
             />
           </label>
           <label className="gv-form-row">
-            <span className="gv-form-label">分支</span>
+            <span className="gv-form-label">{t("分支名")}</span>
             <input
               className="gv-input"
-              placeholder="留空用当前 HEAD，已存在则检出，不存在则新建"
+              placeholder={t("留空用当前 HEAD，已存在则检出，不存在则新建")}
               value={branch}
               onChange={(e) => setBranch(e.target.value)}
             />
@@ -213,18 +215,18 @@ export default function WorktreesPage({
                 setBranch("");
               }}
             >
-              取消
+              {t("取消")}
             </button>
             <button type="button" className="gv-btn" disabled={busy || path.trim() === ""} onClick={submit}>
-              添加
+              {t("添加")}
             </button>
           </div>
         </div>
       ) : null}
       {pendingRemove !== "" ? (
-        <ConfirmBar title="确定删除这个工作树？" detail={pendingRemove}>
+        <ConfirmBar title={t("确定删除这个工作树？")} detail={pendingRemove}>
           <button type="button" className="gv-btn" onClick={() => setPendingRemove("")}>
-            取消
+            {t("取消")}
           </button>
           <button
             type="button"
@@ -236,14 +238,14 @@ export default function WorktreesPage({
               removeWorktree(target, false);
             }}
           >
-            删除
+            {t("删除")}
           </button>
         </ConfirmBar>
       ) : null}
       {pendingForce !== "" ? (
-        <ConfirmBar title="有未提交改动，确定强制删除？" detail={pendingForce}>
+        <ConfirmBar title={t("有未提交改动，确定强制删除？")} detail={pendingForce}>
           <button type="button" className="gv-btn" onClick={() => setPendingForce("")}>
-            取消
+            {t("取消")}
           </button>
           <button
             type="button"
@@ -255,7 +257,7 @@ export default function WorktreesPage({
               removeWorktree(target, true);
             }}
           >
-            强制删除
+            {t("强制删除")}
           </button>
         </ConfirmBar>
       ) : null}

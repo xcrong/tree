@@ -11,6 +11,7 @@ import { hasBlocks, sanitizeCodeBlockMarks, sanitizeParagraphMarks, type Doc, ty
 import { ImageLightbox } from "./ImageLightbox";
 import { Icon } from "./icons";
 import { QUOTE_NODE, sanitizeQuoteAttrs } from "./quoteBlock";
+import { useT } from "../i18n";
 
 // TailInput 的编辑器扩展件：行内 ghost、图片块节点视图与草稿装回纯函数。
 // 与宿主组件同属尾部输入块，只是宿主还背着草稿节流/发送/斜杠面板状态，故单独成文件。
@@ -99,6 +100,7 @@ export function collectImageFiles(dt: DataTransfer | null | undefined): File[] {
 export const TailImageCtx = createContext<{ retry: (pid: number) => void } | null>(null);
 
 function TailImageView(props: NodeViewProps) {
+  const t = useT();
   const ctx = useContext(TailImageCtx);
   const { node, deleteNode } = props;
   const src = (node.attrs.src as string | null) ?? "";
@@ -109,10 +111,10 @@ function TailImageView(props: NodeViewProps) {
   const [previewOpen, setPreviewOpen] = useState(false);
   return (
     <NodeViewWrapper className={error ? "tail-image-block tail-image-block-error" : "tail-image-block"}>
-      <img src={src} alt={alt || "粘贴图片"} draggable={false} />
+      <img src={src} alt={alt || t("粘贴图片")} draggable={false} />
       {/* 单击图片是编辑器选中语义，放大只走显式按钮，不抢选中/删除流。 */}
-      {previewOpen && src && <ImageLightbox src={src} alt={alt || "粘贴图片"} onClose={() => setPreviewOpen(false)} />}
-      {uploading && <span className="tail-image-mask">上传中…</span>}
+      {previewOpen && src && <ImageLightbox src={src} alt={alt || t("粘贴图片")} onClose={() => setPreviewOpen(false)} />}
+      {uploading && <span className="tail-image-mask">{t("上传中…")}</span>}
       {error && <span className="tail-image-error-note" title={error}>{error}</span>}
       {error && (
         <span className="tail-image-actions">
@@ -125,10 +127,10 @@ function TailImageView(props: NodeViewProps) {
             }}
             title={error}
           >
-            重试
+            {t("重试")}
           </button>
           <button type="button" className="btn-ghost" onMouseDown={(e) => e.preventDefault()} onClick={() => deleteNode()}>
-            删除
+            {t("删除")}
           </button>
         </span>
       )}
@@ -138,8 +140,8 @@ function TailImageView(props: NodeViewProps) {
             className="tail-image-remove tail-image-zoom"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setPreviewOpen(true)}
-            title="放大查看"
-            aria-label="放大查看图片"
+            title={t("放大查看")}
+            aria-label={t("放大查看图片")}
           >
             <Icon name="expand" size={11} strokeWidth={1.8} />
           </button>
@@ -147,8 +149,8 @@ function TailImageView(props: NodeViewProps) {
             className="tail-image-remove"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => deleteNode()}
-            title="移除图片"
-            aria-label="移除图片"
+            title={t("移除图片")}
+            aria-label={t("移除图片")}
           >
             <Icon name="close" size={11} />
           </button>
@@ -180,6 +182,7 @@ export const TailImage = Image.extend({
 // 引用块节点视图：引文摘录（默认折 3 行，可展开）+ 评论，内容只读。
 // 它是 atom 块：光标进不去、Backspace 一次删整块；要改评论就删块重来（评论编辑在历史浮层里做）。
 function TailQuoteView(props: NodeViewProps) {
+  const t = useT();
   const { node, deleteNode } = props;
   const text = (node.attrs.text as string | null) ?? "";
   const comment = (node.attrs.comment as string | null) ?? "";
@@ -188,14 +191,14 @@ function TailQuoteView(props: NodeViewProps) {
   return (
     <NodeViewWrapper className="tail-quote-block" contentEditable={false}>
       <div className="tail-quote-head">
-        <span>引用前文</span>
+        <span>{t("引用前文")}</span>
         <button
           type="button"
           className="tail-quote-remove"
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => deleteNode()}
-          title="移除引用块"
-          aria-label="移除引用块"
+          title={t("移除引用块")}
+          aria-label={t("移除引用块")}
         >
           <Icon name="close" size={11} />
         </button>
@@ -209,7 +212,7 @@ function TailQuoteView(props: NodeViewProps) {
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => setOpen((v) => !v)}
         >
-          {open ? "收起引文" : "展开引文"}
+          {open ? t("收起引文") : t("展开引文")}
         </button>
       )}
       <div className="tail-quote-comment">{comment}</div>

@@ -2,6 +2,7 @@
 // 从 Settings.tsx 机械搬出，保持请求链与脏基线行为不变。
 import { useEffect, useState } from "react";
 import { getDefaults, setDefaults, toErrorMessage } from "../api/client";
+import { t } from "../i18n";
 import { log } from "../log";
 import { setValidEfforts } from "../thinking";
 import type { DefaultsInfo, ThreadKind } from "../types";
@@ -62,7 +63,7 @@ export function useDefaultsSettings({ online }: { online: boolean }) {
   const handleSaveDefaults = async () => {
     if (!defaults) return;
     if (!online) {
-      setDefaultsError("后端不可达");
+      setDefaultsError(t("后端不可达"));
       return;
     }
     setDefaultsSaving(true);
@@ -92,7 +93,7 @@ export function useDefaultsSettings({ online }: { online: boolean }) {
   ) => {
     if (!defaults) return;
     if (!online) {
-      setDefaultsError("后端不可达");
+      setDefaultsError(t("后端不可达"));
       return;
     }
     const prev = defaults;
@@ -144,7 +145,7 @@ export function useDefaultsSettings({ online }: { online: boolean }) {
     defaultsDirty,
     setDefaultsDirty,
     // 离线文案渲染期派生（不靠 effect 同步 setState），在线时才看接口错误。
-    defaultsError: online ? defaultsError : "后端不可达",
+    defaultsError: online ? defaultsError : t("后端不可达"),
     defaultsSaving,
     savedTick,
     theme,

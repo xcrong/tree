@@ -2,6 +2,7 @@
 // 开合模型与 ContextTree 共用 useHoverPeek：hover 300ms 预展 + click 钉住 +
 // Esc / outside mousedown 关闭；徽标与面板同一 ref 安全岛，计数全缺省时不渲染。
 import { useId } from "react";
+import { t, useT } from "../i18n";
 import { useHoverPeek } from "../hooks/useHoverPeek";
 import { formatTimeShort } from "../utils/time";
 import type { InflightData } from "../hooks/useInflight";
@@ -17,10 +18,11 @@ function clip(s: string, max: number): string {
 export function formatJobStart(startedAt: string | undefined): string | null {
   if (!startedAt) return null;
   const local = formatTimeShort(startedAt);
-  return local ? `开始 ${local}` : clip(startedAt, 32);
+  return local ? t("开始 {local}", { local }) : clip(startedAt, 32);
 }
 
 function InflightPanel({ id, data }: { id: string; data: InflightData }) {
+  const t = useT();
   const waking = data.waking ?? 0;
   const bgRunning = data.bgRunning ?? 0;
   const wake = data.wakeQueue;
@@ -30,13 +32,13 @@ function InflightPanel({ id, data }: { id: string; data: InflightData }) {
   const showWake = (wake !== undefined && wake.length > 0) || (wake === undefined && waking > 0);
   const showJobs = runningJobs.length > 0 || (data.bgJobs === undefined && bgRunning > 0);
   return (
-    <div id={id} className="inflight-panel" role="group" aria-label="在途状态详情">
+    <div id={id} className="inflight-panel" role="group" aria-label={t("在途状态详情")}>
       {showWake ? (
         <div className="inflight-section">
-          <div className="inflight-title">唤醒队列</div>
-          <div className="inflight-note">父 turn 结束后逐条起新 turn 消费</div>
+          <div className="inflight-title">{t("唤醒队列")}</div>
+          <div className="inflight-note">{t("父 turn 结束后逐条起新 turn 消费")}</div>
           {wake === undefined ? (
-            <div className="inflight-empty">明细待快照</div>
+            <div className="inflight-empty">{t("明细待快照")}</div>
           ) : (
             <ul className="inflight-list">
               {wake.map((item, idx) => (
@@ -46,7 +48,7 @@ function InflightPanel({ id, data }: { id: string; data: InflightData }) {
                   title={item.label ?? item.name}
                 >
                   <span className={item.source === "exec" ? "inflight-src is-exec" : "inflight-src"}>
-                    {item.source === "exec" ? "后台命令" : "SubThread"}
+                    {item.source === "exec" ? t("后台命令") : t("SubThread")}
                   </span>
                   <span className="inflight-label">{clip(item.label ?? item.name, 80)}</span>
                 </li>
@@ -57,15 +59,15 @@ function InflightPanel({ id, data }: { id: string; data: InflightData }) {
       ) : null}
       {showJobs ? (
         <div className="inflight-section">
-          <div className="inflight-title">后台命令</div>
+          <div className="inflight-title">{t("后台命令")}</div>
           {runningJobs.length === 0 ? (
-            <div className="inflight-empty">明细待快照</div>
+            <div className="inflight-empty">{t("明细待快照")}</div>
           ) : (
             <ul className="inflight-list">
               {runningJobs.map((job) => {
                 const meta = [
                   formatJobStart(job.startedAt),
-                  job.timeoutSec != null ? `超时 ${job.timeoutSec}s` : null,
+                  job.timeoutSec != null ? t("超时 {n}s", { n: job.timeoutSec }) : null,
                 ]
                   .filter(Boolean)
                   .join(" · ");
@@ -97,15 +99,16 @@ function InflightBadgeInner({
   bgRunning: number;
 }) {
   const panelId = `${useId().replace(/[^a-zA-Z0-9_-]/g, "")}-panel`;
+  const t = useT();
   const { wrapRef, open, onEnter, onLeave, onTogglePin, onFocus } = useHoverPeek();
 
   const text = [
-    waking > 0 ? `队列 ${waking}` : "",
-    bgRunning > 0 ? `后台 ${bgRunning}` : "",
+    waking > 0 ? t("队列 {n}", { n: waking }) : "",
+    bgRunning > 0 ? t("后台 {n}", { n: bgRunning }) : "",
   ]
     .filter(Boolean)
     .join(" · ");
-  const title = `在途 ${text} · SubThread 回调排队与后台 exec 命令，悬停或点击看明细`;
+  const title = t("在途 {text} · SubThread 回调排队与后台 exec 命令，悬停或点击看明细", { text });
 
   return (
     <span ref={wrapRef} className="inflight-wrap" onMouseEnter={onEnter} onMouseLeave={onLeave}>

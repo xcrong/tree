@@ -1,5 +1,6 @@
 // 尾输入字数 / token 估算（纯逻辑：不碰 DOM/React/编辑器）：口径、阈值与文案都收在这里，
 // 组件只负责把文档文本喂进来、把格式化结果画出去，边界靠 textStats.test.ts 锁住。
+import { t } from "../i18n";
 
 // 提示线（软提醒，不是硬限制）：后端 prompt 本就没有长度上限，这里只标"到这个量级该留意了"。
 // 取 4000：按本模块口径约等于 4000 个汉字或 16000 个英文字符，即一篇长文 / 一大段日志的量级——
@@ -51,5 +52,5 @@ export function isOverWarn(tokens: number): boolean {
 // 展示文案「N 字 · 约 M tokens」：文案里的"约"就是估算声明——
 // 数字出自上面的启发式，不承诺与真实计费 / 上下文口径一致。
 export function formatStats(chars: number, tokens: number): string {
-  return `${chars} 字 · 约 ${tokens} tokens`;
+  return t("{chars} 字 · 约 {tokens} tokens", { chars, tokens });
 }

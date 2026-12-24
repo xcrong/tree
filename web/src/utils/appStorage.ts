@@ -2,7 +2,6 @@ import { log } from "../log";
 
 // App 持久化键与本地存储小工具：从 App.tsx 抽出，保证单文件 <1000 行红线。
 // 选中/展开/侧栏均经 localStorage 落盘，读失败只记日志不抛。
-export const OFFLINE_BACKEND = "后端不可达";
 // 选中持久化：刷新后回到上次浏览的 Thread，不再强制回首个。
 export const SEL_THREAD_KEY = "tree.selectedThreadId";
 // 展开态持久化：多个 Branch并存，刷新后恢复森林开合。

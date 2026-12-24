@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useT } from "../i18n";
 import { copyText } from "../utils/clipboard";
 import { insertIntoThread } from "./tailInsert";
 
@@ -22,6 +23,7 @@ export default function MsgActions({
   /** 仅用户消息传：显示「从此处分叉」，由调用方按该用户消息下标落后端 fork。 */
   onFork?: () => void;
 }) {
+  const t = useT();
   const [feedback, setFeedback] = useState<Feedback>("");
   const timerRef = useRef<number | null>(null);
   // 复制走异步 Promise：await 期间组件可能已卸载（切 Thread / 全量刷新换 key），
@@ -54,49 +56,49 @@ export default function MsgActions({
   const hasText = text.trim() !== "";
   if (!hasText && !onFork) return null;
 
-  const scope = label ?? "这条消息";
+  const scope = label ?? t("这条消息");
   const copied = feedback === "copied";
   const failed = feedback === "copy-failed";
   const inserted = feedback === "inserted";
 
   return (
-    <div className="msg-actions" role="group" aria-label={`${scope}的操作`}>
+    <div className="msg-actions" role="group" aria-label={t("{scope}的操作", { scope })}>
       {hasText && (
         <button
           type="button"
           className={`msg-action-btn${copied ? " is-ok" : failed ? " is-danger" : ""}`}
-          aria-label={copied ? "已复制" : failed ? "复制失败" : `复制${scope}`}
-          title={copied ? "已复制" : failed ? "复制失败，请再试一次" : `复制${scope}全文`}
+          aria-label={copied ? t("已复制") : failed ? t("复制失败") : t("复制{scope}", { scope })}
+          title={copied ? t("已复制") : failed ? t("复制失败，请再试一次") : t("复制{scope}全文", { scope })}
           onClick={() => {
             void copyText(text).then((ok) => flash(ok ? "copied" : "copy-failed"));
           }}
         >
-          {copied ? "已复制" : failed ? "复制失败" : "复制"}
+          {copied ? t("已复制") : failed ? t("复制失败") : t("复制")}
         </button>
       )}
       {hasText && (
         <button
           type="button"
           className={`msg-action-btn${inserted ? " is-ok" : ""}`}
-          aria-label={inserted ? "已填入输入框" : `把${scope}填入输入框`}
-          title="追加进输入框"
+          aria-label={inserted ? t("已填入输入框") : t("把{scope}填入输入框", { scope })}
+          title={t("追加进输入框")}
           onClick={() => {
             insertIntoThread(threadId, text);
             flash("inserted");
           }}
         >
-          {inserted ? "已填入" : "填入输入框"}
+          {inserted ? t("已填入") : t("填入输入框")}
         </button>
       )}
       {onFork && (
         <button
           type="button"
           className="msg-action-btn"
-          aria-label="从此处分叉"
-          title="以这条用户消息为结尾创建新 Thread"
+          aria-label={t("从此处分叉")}
+          title={t("以这条用户消息为结尾创建新 Thread")}
           onClick={onFork}
         >
-          从此处分叉
+          {t("从此处分叉")}
         </button>
       )}
     </div>

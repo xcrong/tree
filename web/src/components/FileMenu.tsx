@@ -6,6 +6,7 @@ import { searchWorkspaceFiles } from "../api/client";
 import { log } from "../log";
 import { filterFileItems, toFileItems, type FileItem } from "./fileMention";
 import { createSuggestionMenuRender, SuggestionMenu, type SuggestionMenuConfig, type SuggestionMenuHandle } from "./suggestionMenu";
+import { t, type TFn } from "../i18n";
 
 // @ 文件建议的具名 pluginKey：TailInput 构造 Suggestion、历史召回避让与 Esc/选中后
 // exitSuggestion 都用同一把钥匙（不用默认 'suggestion' 键，防与 / 建议插件撞键）。
@@ -18,19 +19,21 @@ type FileMenuProps = SuggestionProps<FileItem, FileItem>;
 // 面板本体：与 SlashMenu 共用 .slash-popover/.slash-menu/.slash-item 样式，
 // 每项出「文件名 + 目录」两段，长目录由 .slash-desc 的省略号收掉。
 // wrapper 的 .slash-popover 由 render 工厂给（floating-ui 量测的就是那个 wrapper）。
-const fileMenuConfig: SuggestionMenuConfig<FileItem> = {
-  pluginKey: fileSuggestionKey,
-  listboxIdSuffix: "file-listbox",
-  ariaLabel: "工作区文件",
-  keyOf: (item) => item.path,
-  titleOf: (item) => item.path,
-  labelOf: (item) => item.base,
-  descOf: (item) => item.dir,
-  hoverTipOf: (item) => item.path,
-};
+function fileMenuConfig(t: TFn): SuggestionMenuConfig<FileItem> {
+  return {
+    pluginKey: fileSuggestionKey,
+    listboxIdSuffix: "file-listbox",
+    ariaLabel: t("工作区文件"),
+    keyOf: (item) => item.path,
+    titleOf: (item) => item.path,
+    labelOf: (item) => item.base,
+    descOf: (item) => item.dir,
+    hoverTipOf: (item) => item.path,
+  };
+}
 
 const FileMenu = forwardRef<FileMenuHandle, FileMenuProps>(function FileMenu(props, ref) {
-  return <SuggestionMenu menuRef={ref} props={props} config={fileMenuConfig} />;
+  return <SuggestionMenu menuRef={ref} props={props} config={fileMenuConfig(t)} />;
 });
 
 // @ 文件补全扩展工厂：本模块自持 pluginKey + 菜单组件 + 插件装配（与斜杠那套并列的第二份

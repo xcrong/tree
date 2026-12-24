@@ -25,6 +25,7 @@ import {
   type FormState,
   type KeyTab,
 } from "../components/settings/providerUtils";
+import { getLocale, t } from "../i18n";
 import { log } from "../log";
 import type { ModelProfileDTO, ProviderInfo, ProviderModelsResult } from "../types";
 import { stableStringify } from "../utils/stableStringify";
@@ -147,7 +148,7 @@ export function useProvidersSettings({
 
   useEffect(() => {
     if (!online) {
-      setListError("后端不可达");
+      setListError(t("后端不可达"));
       return;
     }
     void refreshProviders();
@@ -211,7 +212,7 @@ export function useProvidersSettings({
   const handlePreviewFetch = async () => {
     if (form.baseUrl.trim() === "") {
       setFormPreview(undefined);
-      setFormPreviewError("先填接口地址");
+      setFormPreviewError(t("先填接口地址"));
       return;
     }
     const seq = ++previewSeqRef.current;
@@ -252,7 +253,7 @@ export function useProvidersSettings({
       return;
     }
     if (!online) {
-      setSwitchError("后端不可达");
+      setSwitchError(t("后端不可达"));
       return;
     }
     const key = `${p.id}\u001f${model}`;
@@ -266,7 +267,7 @@ export function useProvidersSettings({
         // 回调透传的后端原文在弹窗内直显（不再指向被遮住的主界面底栏）。
         setSwitchError(result);
       } else {
-        setSwitchError(`切换模型失败：${p.id} / ${model}`);
+        setSwitchError(t("切换模型失败：{id} / {model}", { id: p.id, model }));
       }
     } catch (e) {
       log.warn("settings.switch_model_failed", "切换模型失败 id=" + p.id + " model=" + model, e);
@@ -278,15 +279,15 @@ export function useProvidersSettings({
 
   const handleSubmit = async () => {
     if (!online) {
-      setFormError("后端不可达");
+      setFormError(t("后端不可达"));
       return;
     }
     if (editingId === null && form.id.trim() === "") {
-      setFormError("id 为空");
+      setFormError(t("id 为空"));
       return;
     }
     if (form.profiles.length === 0) {
-      setFormError("至少 1 个模型档案（点「添加模型」新增）");
+      setFormError(t("至少 1 个模型档案（点「添加模型」新增）"));
       return;
     }
     // 逐卡校验：ID 非空去重；数字非法报错不提交。vision 由发现详情自动判定，
@@ -300,24 +301,24 @@ export function useProvidersSettings({
       const pf = form.profiles[i];
       const pid = pf.id.trim();
       if (pid === "") {
-        setFormError(`档案 ${i + 1} ID 为空`);
+        setFormError(t("档案 {n} ID 为空", { n: i + 1 }));
         return;
       }
       if (seen.has(pid)) {
-        setFormError(`档案 ID 重复：${pid}`);
+        setFormError(t("档案 ID 重复：{id}", { id: pid }));
         return;
       }
       seen.add(pid);
       const dto: ModelProfileDTO = { id: pid };
       if (pf.kind) dto.kind = pf.kind;
       if (!form.kind && !pf.kind) {
-        setFormError(`模型 ${pid} 未选端点格式：供应商默认端点格式为空时每个模型必须选（或给供应商选默认）`);
+        setFormError(t("模型 {model} 未选端点格式：供应商默认端点格式为空时每个模型必须选（或给供应商选默认）", { model: pid }));
         return;
       }
       if (pf.contextTokens.trim() !== "") {
         const n = Number(pf.contextTokens.trim());
         if (!Number.isInteger(n) || n < 0) {
-          setFormError(`模型 ${pid} 的上下文上限非法：${pf.contextTokens}`);
+          setFormError(t("模型 {model} 的上下文上限非法：{value}", { model: pid, value: pf.contextTokens }));
           return;
         }
         if (n > 0) dto.contextTokens = n;
@@ -325,7 +326,7 @@ export function useProvidersSettings({
       if (pf.maxOutputTokens.trim() !== "") {
         const n = Number(pf.maxOutputTokens.trim());
         if (!Number.isInteger(n) || n < 0) {
-          setFormError(`模型 ${pid} 的单次输出上限非法：${pf.maxOutputTokens}`);
+          setFormError(t("模型 {model} 的单次输出上限非法：{value}", { model: pid, value: pf.maxOutputTokens }));
           return;
         }
         if (n > 0) dto.maxOutputTokens = n;
@@ -454,15 +455,15 @@ export function useProvidersSettings({
   const handleSyncModels = async (p: ProviderInfo, removed: string[] = []) => {
     const fetched = modelsMap[p.id];
     if (modelsStale[p.id]) {
-      setModelsError((m0) => ({ ...m0, [p.id]: "本次拉取失败，下面是上次结果，不能应用变更" }));
+      setModelsError((m0) => ({ ...m0, [p.id]: t("本次拉取失败，下面是上次结果，不能应用变更") }));
       return;
     }
     if (!fetched || fetched.source !== "upstream") {
-      setModelsError((m0) => ({ ...m0, [p.id]: "上游没拉到模型列表，不能应用变更" }));
+      setModelsError((m0) => ({ ...m0, [p.id]: t("上游没拉到模型列表，不能应用变更") }));
       return;
     }
     if (fetched.models.length === 0) {
-      setModelsError((m0) => ({ ...m0, [p.id]: "上游返回空列表，无法判断可用模型，不能应用变更" }));
+      setModelsError((m0) => ({ ...m0, [p.id]: t("上游返回空列表，无法判断可用模型，不能应用变更") }));
       return;
     }
     const plan = planUpstreamSync(
@@ -474,13 +475,17 @@ export function useProvidersSettings({
       removed,
     );
     if (plan.profiles.length === 0) {
-      setModelsError((m0) => ({ ...m0, [p.id]: "至少勾选 1 个模型（供应商至少要留 1 个档案）" }));
+      setModelsError((m0) => ({ ...m0, [p.id]: t("至少勾选 1 个模型（供应商至少要留 1 个档案）") }));
       return;
     }
     if (plan.needKind.length > 0) {
       setModelsError((m0) => ({
         ...m0,
-        [p.id]: `这些模型端点不明须先设供应商默认或编辑手选端点：${plan.needKind.slice(0, 5).join("、")}${plan.needKind.length > 5 ? "…" : ""}`,
+        [p.id]: t("这些模型端点不明须先设供应商默认或编辑手选端点：{models}{more}", {
+          // 分隔符跟 locale 走：英文里拼中文顿号会成中英混排。
+          models: plan.needKind.slice(0, 5).join(getLocale() === "zh" ? "、" : ", "),
+          more: plan.needKind.length > 5 ? "…" : "",
+        }),
       }));
       return;
     }

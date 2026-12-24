@@ -11,6 +11,7 @@ import {
   type GitConflictResolution,
 } from "../../api/client";
 import { usePolling } from "../../hooks/usePolling";
+import { useT } from "../../i18n";
 import { log } from "../../log";
 import type { GitChange, GitChangesResult, GitFileDiff } from "../../types";
 import { Icon } from "../icons";
@@ -129,19 +130,20 @@ function SectionHeader({
   onSelectAll: () => void;
   onToggleStage: () => void;
 }) {
+  const t = useT();
   return (
     <div className="gv-section">
       <button type="button" className="gv-section-toggle" aria-expanded={!collapsed} onClick={onToggle}>
         <Icon name={collapsed ? "chevron-right" : "chevron-down"} size={13} />
         <span className={staged ? "gv-section-label is-staged" : "gv-section-label"}>
-          {staged ? "已暂存更改" : "更改"} · {count}
+          {staged ? t("已暂存更改 · {count}", { count }) : t("更改 · {count}", { count })}
         </span>
       </button>
       <button type="button" className="gv-linkbtn" disabled={count === 0} onClick={onSelectAll}>
-        全选
+        {t("全选")}
       </button>
       <button type="button" className="gv-linkbtn" disabled={count === 0 || busy} onClick={onToggleStage}>
-        {staged ? "取消暂存全部" : "暂存全部"}
+        {staged ? t("取消暂存全部") : t("暂存全部")}
       </button>
     </div>
   );
@@ -168,6 +170,7 @@ export default function ChangesPage({
   onPaneWidth: (w: number) => void;
   onChanged: () => void;
 }) {
+  const t = useT();
   const compact = useIsCompact();
   const [message, setMessage] = useState("");
   const [filter, setFilter] = useState("");
@@ -289,9 +292,9 @@ export default function ChangesPage({
   const stagedCount = stagedAll.length;
   const blocker =
     stagedCount === 0
-      ? "请先暂存文件再提交"
+      ? t("请先暂存文件再提交")
       : message.trim() === ""
-        ? "请先输入提交信息"
+        ? t("请先输入提交信息")
         : "";
   const commit = () => {
     if (blocker !== "" || busy) return;
@@ -331,18 +334,18 @@ export default function ChangesPage({
     <div
       className="gv-conflict"
       role="group"
-      aria-label="解决此冲突"
+      aria-label={t("解决此冲突")}
       style={{ paddingLeft: 77 + (depth > 0 ? depth * 14 + 8 : 0) }}
     >
-      <span className="gv-conflict-title">解决此冲突</span>
+      <span className="gv-conflict-title">{t("解决此冲突")}</span>
       <button type="button" className="gv-btn" disabled={busy} onClick={() => resolveConflict(c.path, "ours")}>
-        使用当前版本
+        {t("使用当前版本")}
       </button>
       <button type="button" className="gv-btn" disabled={busy} onClick={() => resolveConflict(c.path, "theirs")}>
-        使用目标版本
+        {t("使用目标版本")}
       </button>
       <button type="button" className="gv-btn" disabled={busy} onClick={() => resolveConflict(c.path, "mark")}>
-        标记已解决
+        {t("标记已解决")}
       </button>
     </div>
   );
@@ -373,7 +376,7 @@ export default function ChangesPage({
               type="checkbox"
               className="gv-check"
               checked={checkedKeys.includes(key)}
-              aria-label={`勾选 ${c.path}`}
+              aria-label={t("勾选 {path}", { path: c.path })}
               onChange={() => toggleChecked(key)}
               onClick={(e) => e.stopPropagation()}
             />
@@ -396,7 +399,7 @@ export default function ChangesPage({
                   else stagePaths([c.path]);
                 }}
               >
-                {c.staged ? "取消暂存" : "暂存"}
+                {c.staged ? t("取消暂存") : t("暂存更改")}
               </button>
             ) : null}
         </div>
@@ -440,7 +443,7 @@ export default function ChangesPage({
             checked={allChecked}
             indeterminate={picked > 0 && !allChecked}
             disabled={keys.length === 0}
-            label={`勾选目录 ${node.path}`}
+            label={t("勾选目录 {path}", { path: node.path })}
             onChange={() => toggleKeys(keys)}
           />
           <span className="gv-tree-icon" aria-hidden="true">
@@ -457,14 +460,14 @@ export default function ChangesPage({
   };
 
   const renderList = () => {
-    if (!changes) return <Hint text="加载中…" />;
-      if (all.length === 0) return <Hint text={truncated ? "变更文件过多，列表已截断" : "没有更改"} />;
-    if (stagedShown.length === 0 && workingShown.length === 0) return <Hint text="没有匹配筛选的变更文件" />;
+    if (!changes) return <Hint text={t("加载中…")} />;
+      if (all.length === 0) return <Hint text={truncated ? t("变更文件过多，列表已截断") : t("没有更改")} />;
+    if (stagedShown.length === 0 && workingShown.length === 0) return <Hint text={t("没有匹配筛选的变更文件")} />;
     return (
       <div className="gv-list">
         {truncated ? (
           <div className="gv-truncated" role="status">
-            变更文件过多，列表已截断，仅显示前部分文件
+            {t("变更文件过多，列表已截断，仅显示前部分文件")}
           </div>
         ) : null}
         {/* 段头的计数与「全选/暂存全部」都按整段算（stagedAll/workingAll）：筛选只改可见行，
@@ -498,8 +501,8 @@ export default function ChangesPage({
       <div className="gv-commit">
         <textarea
           className="gv-commit-input"
-          placeholder="输入提交信息"
-          aria-label="提交信息"
+          placeholder={t("输入提交信息")}
+          aria-label={t("提交信息")}
           spellCheck={false}
           value={message}
           onChange={(e) => setMessage(e.target.value)}
@@ -520,22 +523,22 @@ export default function ChangesPage({
             disabled={blocker !== "" || busy}
             onClick={commit}
           >
-            {stagedCount === 0 ? "提交" : `提交 ${stagedCount} 个文件`}
+            {stagedCount === 0 ? t("提交") : t("提交 {count} 个文件", { count: stagedCount })}
           </button>
         </div>
       </div>
       <OpError text={opError !== "" ? opError : loadError} />
       {checkedKeys.length > 0 ? (
         <div className="gv-selbar">
-          <span className="gv-selbar-count">已选 {checkedKeys.length} 项</span>
+          <span className="gv-selbar-count">{t("已选 {count} 项", { count: checkedKeys.length })}</span>
           {checkedWorking.length > 0 ? (
             <button type="button" className="gv-btn" disabled={busy} onClick={() => stagePaths(checkedWorking)}>
-              暂存选中 {checkedWorking.length} 个文件
+              {t("暂存选中 {count} 个文件", { count: checkedWorking.length })}
             </button>
           ) : null}
           {checkedStagedEntries.length > 0 ? (
             <button type="button" className="gv-btn" disabled={busy} onClick={() => unstageChanges(checkedStagedEntries)}>
-              取消暂存选中 {checkedStagedEntries.length} 个文件
+              {t("取消暂存选中 {count} 个文件", { count: checkedStagedEntries.length })}
             </button>
           ) : null}
           {checkedWorking.length > 0 ? (
@@ -545,18 +548,21 @@ export default function ChangesPage({
               disabled={busy}
               onClick={() => setPendingDiscard(checkedWorking)}
             >
-              丢弃选中的工作区修改
+              {t("丢弃选中的工作区修改")}
             </button>
           ) : null}
           <button type="button" className="gv-btn" onClick={() => setChecked(new Set())}>
-            清除选择
+            {t("清除选择")}
           </button>
         </div>
       ) : null}
       {pendingDiscard ? (
-        <ConfirmBar title={`丢弃 ${pendingDiscard.length} 个工作区修改？`} detail="此操作不可撤销，索引中的内容不会受到影响。">
+        <ConfirmBar
+          title={t("丢弃 {count} 个工作区修改？", { count: pendingDiscard.length })}
+          detail={t("此操作不可撤销，索引中的内容不会受到影响。")}
+        >
           <button type="button" className="gv-btn" onClick={() => setPendingDiscard(null)}>
-            取消
+            {t("取消")}
           </button>
           <button
             type="button"
@@ -571,15 +577,15 @@ export default function ChangesPage({
               }, "git_view.discard_failed");
             }}
           >
-            丢弃修改
+            {t("丢弃修改")}
           </button>
         </ConfirmBar>
       ) : null}
       <div className="gv-filter">
         <input
           className="gv-input"
-          placeholder="筛选变更文件"
-          aria-label="筛选变更文件"
+          placeholder={t("筛选变更文件")}
+          aria-label={t("筛选变更文件")}
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           onKeyDown={(e) => {
@@ -596,7 +602,7 @@ export default function ChangesPage({
   const diffError = diff?.key === activeKey ? diff.error : undefined;
   const hunkAction = canHunk && !renameStaged
     ? {
-        label: selStaged ? "取消暂存此 Hunk" : "暂存此 Hunk",
+        label: selStaged ? t("取消暂存此 Hunk") : t("暂存此 Hunk"),
         disabled: busy,
         onAct: (index: number) => {
           void run(
@@ -622,8 +628,8 @@ export default function ChangesPage({
               <button
                 type="button"
                 className="gv-icon-btn"
-                title="返回更改列表"
-                aria-label="返回更改列表"
+                title={t("返回更改列表")}
+                aria-label={t("返回更改列表")}
                 onClick={() => setSelectedKey("")}
               >
                 <Icon name="arrow-left" size={14} />
@@ -633,14 +639,14 @@ export default function ChangesPage({
               {selectedEntry.path}
             </span>
             <StatusGlyph status={selStatus} />
-            <span className="gv-toolbar-tag">{selStaged ? "已暂存" : "工作区"}</span>
+            <span className="gv-toolbar-tag">{selStaged ? t("已暂存") : t("工作区")}</span>
             <StatPair insertions={selectedEntry.insertions} deletions={selectedEntry.deletions} />
             <span className="gv-toolbar-spacer" />
             <button
               type="button"
               className={wrap ? "gv-icon-btn is-active" : "gv-icon-btn"}
-              title="折行"
-              aria-label="折行"
+              title={t("折行")}
+              aria-label={t("折行")}
               aria-pressed={wrap}
               onClick={onToggleWrap}
             >
@@ -654,15 +660,15 @@ export default function ChangesPage({
             hunkAction={hunkAction}
             hunkTitle={
               !canHunk
-                ? "未跟踪或冲突文件无法按 Hunk 暂存"
+                ? t("未跟踪或冲突文件无法按 Hunk 暂存")
                 : renameStaged
-                  ? "重命名文件不支持按 Hunk 取消暂存"
+                  ? t("重命名文件不支持按 Hunk 取消暂存")
                   : undefined
             }
           />
         </>
       ) : (
-        <Hint text="选择一个文件以查看差异" />
+        <Hint text={t("选择一个文件以查看差异")} />
       )}
     </div>
   );

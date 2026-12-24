@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { getGitChanges, toErrorMessage } from "../api/client";
+import { useT } from "../i18n";
 import { usePolling } from "../hooks/usePolling";
 import { log } from "../log";
 import type { GitChangesResult, GitStatusInfo } from "../types";
@@ -18,15 +19,6 @@ import { Icon } from "./icons";
 // 子页各自按同一个 tick 轮询自身数据，故任一时刻只轮询当前页。
 
 type GitPage = "changes" | "history" | "branches" | "stashes" | "remotes" | "worktrees";
-
-const PAGES: readonly { id: GitPage; label: string }[] = [
-  { id: "changes", label: "更改" },
-  { id: "history", label: "历史" },
-  { id: "branches", label: "分支" },
-  { id: "stashes", label: "暂存" },
-  { id: "remotes", label: "远端" },
-  { id: "worktrees", label: "工作树" },
-];
 
 export default function GitView({
   threadId,
@@ -48,6 +40,7 @@ export default function GitView({
   /** 走 App 侧同一推拉执行入口（闸门/确认/反馈同底栏），成功返回 true。 */
   onGitAction: (kind: "push" | "pull") => Promise<boolean>;
 }) {
+  const t = useT();
   const [page, setPage] = useState<GitPage>("changes");
   const [tick, setTick] = useState(0);
   const [changes, setChanges] = useState<GitChangesResult | null>(null);
@@ -55,7 +48,16 @@ export default function GitView({
   const [loading, setLoading] = useState(true);
   const [wrap, setWrap] = useState(false);
   const [paneWidth, setPaneWidth] = useState(PANE_DEFAULT_WIDTH);
-  const refresh = useCallback(() => setTick((t) => t + 1), []);
+  const refresh = useCallback(() => setTick((n) => n + 1), []);
+
+  const pages: readonly { id: GitPage; label: string }[] = [
+    { id: "changes", label: t("更改") },
+    { id: "history", label: t("历史") },
+    { id: "branches", label: t("分支") },
+    { id: "stashes", label: t("暂存") },
+    { id: "remotes", label: t("远端") },
+    { id: "worktrees", label: t("工作树") },
+  ];
 
   usePolling(true, 8000, `${threadId}|${tick}`, (current) => {
     getGitChanges(threadId)
@@ -114,14 +116,14 @@ export default function GitView({
           <div className="gv-hint" role="alert">
             <span>{error}</span>
             <button type="button" className="gv-btn" onClick={manualRefresh} disabled={loading}>
-              重试
+              {t("重试")}
             </button>
           </div>
         );
       }
-      return <div className="gv-hint" role="status">加载中…</div>;
+      return <div className="gv-hint" role="status">{t("加载中…")}</div>;
     }
-    if (!changes.isGit) return <Hint text="当前工作区不是 git 仓库" />;
+    if (!changes.isGit) return <Hint text={t("当前工作区不是 git 仓库")} />;
     switch (page) {
       case "changes":
         return (
@@ -161,8 +163,8 @@ export default function GitView({
 
   return (
     <div className="gv">
-        <nav className="gv-tabs" aria-label="Git 页面">
-          {PAGES.map((p) => (
+        <nav className="gv-tabs" aria-label={t("Git 页面")}>
+          {pages.map((p) => (
             <button
               key={p.id}
               type="button"
@@ -183,7 +185,7 @@ export default function GitView({
               <button
                 type="button"
                 className="gv-status-branch"
-                title="打开分支页"
+                title={t("打开分支页")}
                 onClick={() => setPage("branches")}
               >
                 {changes.branch || "detached"}
@@ -192,7 +194,7 @@ export default function GitView({
                 {ahead > 0 ? <span className="gv-status-count">↑{ahead}</span> : null}
                 {behind > 0 ? <span className="gv-status-count">↓{behind}</span> : null}
                 {clean ? (
-                  <span className="gv-status-clean">干净</span>
+                  <span className="gv-status-clean">{t("干净")}</span>
                 ) : (
                   <>
                     {staged > 0 ? <span className="gv-status-count gv-count-staged">+{staged}</span> : null}
@@ -222,8 +224,8 @@ export default function GitView({
             <button
               type="button"
               className="gv-icon-btn"
-              title="刷新"
-              aria-label="刷新"
+              title={t("刷新")}
+              aria-label={t("刷新")}
               disabled={loading || gitBusy}
               onClick={manualRefresh}
             >
@@ -232,8 +234,8 @@ export default function GitView({
             <button
               type="button"
               className={wrap ? "gv-icon-btn is-active" : "gv-icon-btn"}
-              title="折行"
-              aria-label="折行"
+              title={t("折行")}
+              aria-label={t("折行")}
               aria-pressed={wrap}
               onClick={() => setWrap((v) => !v)}
             >

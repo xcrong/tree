@@ -1,3 +1,4 @@
+import { t, type TFn } from "../i18n";
 import { useLayoutEffect } from "react";
 import type { Editor } from "@tiptap/core";
 
@@ -9,12 +10,14 @@ export type A11yElement = Pick<Element, "setAttribute" | "removeAttribute" | "ge
 
 // 占位符是 Placeholder 扩展的 ::before 伪元素——伪元素不进无障碍树，读屏用户完全听不到输入提示，
 // 故改用 aria-describedby 指向视觉隐藏节点，把真实支持的几路键位念出来（不挂 aria-live，免得逐键播报）。
-export const TAIL_EDITOR_HELP = "输入 / 唤出命令，@ 引用工作区文件，↑ 召回历史输入，⌘/Ctrl+Enter 发送。";
+export function tailEditorHelp(t: TFn): string {
+  return t("输入 / 唤出命令，@ 引用工作区文件，↑ 召回历史输入，⌘/Ctrl+Enter 发送。");
+}
 
 export function editorComboboxAttrs(helpId: string): Record<string, string> {
   return {
     class: "tail-editor",
-    "aria-label": "Thread 编辑器",
+    "aria-label": t("Thread 编辑器"),
     // role=combobox 覆盖 TipTap 默认的 textbox：候选落在编辑器之外的 listbox 里，按 combobox 口径报。
     // 代价是多行语义不再是 textbox（ARIA 1.2 的 combobox 只认单行，aria-multiline 不许用；
     // w3c/aria#2456 未决），但 textbox 上 aria-expanded/haspopup 不合法，改回去等于丢掉菜单可感知性。

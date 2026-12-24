@@ -3,13 +3,8 @@ import type { DefaultsInfo, ProviderInfo, ThreadKind } from "../../types";
 import { modelThinkingOptions, resolveThinkingEffort, useValidEfforts } from "../../thinking";
 import { buildCombos, comboValue, parseCombo, withComboFallback } from "../../utils/providerCombos";
 import { stableStringify } from "../../utils/stableStringify";
+import { useT } from "../../i18n";
 import { KINDS } from "./providerUtils";
-
-const KIND_META: Record<ThreadKind, { title: string; desc: string }> = {
-  worker: { title: "Worker（执行）", desc: "改代码" },
-  explorer: { title: "Explorer（调研）", desc: "检索与探索" },
-  reviewer: { title: "Reviewer（评审）", desc: "审查代码" },
-};
 
 // 默认模型页：配主线程默认（仅影响新建 Thread）与 SubThread 工种默认。
 // 工种默认留空=跟随父级（继承父 Thread 显式绑定，父空则跟创建时的主线程默认）。
@@ -37,6 +32,12 @@ export default function DefaultsSection({
   savedDefaults?: DefaultsInfo | null;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
+  const t = useT();
+  const kindMeta: Record<ThreadKind, { title: string; desc: string }> = {
+    worker: { title: t("Worker（执行）"), desc: t("改代码") },
+    explorer: { title: t("Explorer（调研）"), desc: t("检索与探索") },
+    reviewer: { title: t("Reviewer（评审）"), desc: t("审查代码") },
+  };
   const isDirty =
     savedDefaults !== undefined && stableStringify(defaults) !== stableStringify(savedDefaults);
   useEffect(() => {
@@ -47,11 +48,11 @@ export default function DefaultsSection({
   const allOptions = (provider: string, model: string) => withComboFallback(combos, provider, model);
   return (
     <div>
-      <h2 className="set-title">默认模型</h2>
-      <p className="set-note">主线程默认只影响新建 Thread；底栏改的是当时所在 Thread 的模型；工种默认留空=跟随父级。</p>
+      <h2 className="set-title">{t("默认模型")}</h2>
+      <p className="set-note">{t("主线程默认只影响新建 Thread；底栏改的是当时所在 Thread 的模型；工种默认留空=跟随父级。")}</p>
       {defaultsError !== "" && <div className="set-error">{defaultsError}</div>}
       {!defaults ? (
-        <div className="set-empty">暂无默认配置</div>
+        <div className="set-empty">{t("暂无默认配置")}</div>
       ) : (
         <div>
           {(() => {
@@ -71,8 +72,8 @@ export default function DefaultsSection({
             return (
               <div className="set-profile-row">
                 <div className="set-profile-meta">
-                  <div className="set-profile-title">主线程（Master）</div>
-                  <div className="set-note">仅新建 Thread 使用，底栏切换不改此默认</div>
+                  <div className="set-profile-title">{t("主线程（Master）")}</div>
+                  <div className="set-note">{t("仅新建 Thread 使用，底栏切换不改此默认")}</div>
                 </div>
                 <div className="set-profile-selects">
                   <select
@@ -84,10 +85,10 @@ export default function DefaultsSection({
                       const { provider, model } = parseCombo(raw);
                       onSetMasterDefault({ provider, model });
                     }}
-                    title="master provider/model"
-                    aria-label="master provider/model"
+                    title={t("Master 供应商 / 模型")}
+                    aria-label={t("Master 供应商 / 模型")}
                   >
-                    {opts.length === 0 && <option value="" disabled>暂无可选模型</option>}
+                    {opts.length === 0 && <option value="" disabled>{t("暂无可选模型")}</option>}
                     {opts.map((c) => (
                       <option key={c.value} value={c.value}>
                         {c.label}
@@ -98,8 +99,8 @@ export default function DefaultsSection({
                     className="set-input set-profile-select set-profile-thinking"
                     value={effort}
                     onChange={(e) => onSetMasterDefault({ thinkingEffort: e.target.value })}
-                    title="master 思考强度"
-                    aria-label="master 思考强度"
+                    title={t("Master 思考强度")}
+                    aria-label={t("Master 思考强度")}
                   >
                     {effortOptions.map((o) => (
                       <option key={o.value} value={o.value}>
@@ -111,16 +112,16 @@ export default function DefaultsSection({
               </div>
             );
           })()}
-          <h3 className="set-h">工种默认</h3>
+          <h3 className="set-h">{t("工种默认")}</h3>
           {KINDS.map((k) => {
             const kd = defaults.kinds?.[k] ?? { provider: "", model: "" };
             const opts = allOptions(kd.provider || "", kd.model || "");
             const val = (kd.provider || kd.model) ? comboValue(combos, kd.provider || "", kd.model || "") : "";
-            const meta = KIND_META[k];
+            const meta = kindMeta[k];
             const effort = kd.thinkingEffort ?? "";
             // 档位跟所选工种模型的档案走（未选 provider/model 回落后端下发档位表），首项「跟随父级」=继承父 Thread 显式强度。
             const effortOptions = [
-              { value: "", label: "跟随父级" },
+              { value: "", label: t("跟随父级") },
               ...modelThinkingOptions(providers, kd.provider || "", kd.model || "", validLevels),
             ];
             const shownEffortOptions = effortOptions.some((o) => o.value === effort)
@@ -145,10 +146,10 @@ export default function DefaultsSection({
                       const { provider, model } = parseCombo(raw);
                       onSetKindDefault(k, { provider, model });
                     }}
-                    title={`${k} provider/model`}
-                    aria-label={`${k} provider/model`}
+                    title={t("{kind} 供应商 / 模型", { kind: k })}
+                    aria-label={t("{kind} 供应商 / 模型", { kind: k })}
                   >
-                    <option value="">跟随父级</option>
+                    <option value="">{t("跟随父级")}</option>
                     {opts.map((c) => (
                       <option key={c.value} value={c.value}>
                         {c.label}
@@ -159,8 +160,8 @@ export default function DefaultsSection({
                     className="set-input set-profile-select set-profile-thinking"
                     value={effort}
                     onChange={(e) => onSetKindDefault(k, { thinkingEffort: e.target.value })}
-                    title={`${k} 思考强度（空=跟随父级）`}
-                    aria-label={`${k} 思考强度`}
+                    title={t("{kind} 思考强度（空=跟随父级）", { kind: k })}
+                    aria-label={t("{kind} 思考强度", { kind: k })}
                   >
                     {shownEffortOptions.map((o) => (
                       <option key={o.value} value={o.value}>
@@ -176,11 +177,11 @@ export default function DefaultsSection({
       )}
       <div className="set-row set-foot">
         <button className="btn-primary" disabled={defaultsSaving || !defaults} onClick={onSave}>
-          {defaultsSaving ? "保存中…" : "保存"}
+          {defaultsSaving ? t("保存中…") : t("保存")}
         </button>
         {savedTick && (
           <span className="set-saved" role="status">
-            已保存
+            {t("已保存")}
           </span>
         )}
       </div>

@@ -6,6 +6,7 @@ import type { PromptQuote } from "../api/client";
 import { ApiError, saveThreadDraft } from "../api/client";
 import { codeBlockToMarkdown } from "./pasteFence";
 import { QUOTE_NODE, quoteAttrsToPrompt, quoteNodeAttrs, quotePromptText, sanitizeQuoteAttrs } from "./quoteBlock";
+import { t } from "../i18n";
 // 上传回调在切走后回来时改不到编辑器节点，走 patch() 补写该 thread 的草稿 JSON。
 
 export interface DocNode {
@@ -124,13 +125,13 @@ function prepareTerminalText(raw: string): string {
     const half = TERMINAL_TEXT_MAX_LINES / 2;
     kept = [
       ...lines.slice(0, half),
-      `…（中间 ${lines.length - TERMINAL_TEXT_MAX_LINES} 行已省略）`,
+      t("…（中间 {omitted} 行已省略）", { omitted: lines.length - TERMINAL_TEXT_MAX_LINES }),
       ...lines.slice(-half),
     ];
   }
   let text = kept.join("\n");
   if (text.length > TERMINAL_TEXT_MAX_CHARS) {
-    text = text.slice(0, TERMINAL_TEXT_MAX_CHARS) + "\n…（选中内容过长，已截断）";
+    text = text.slice(0, TERMINAL_TEXT_MAX_CHARS) + "\n" + t("…（选中内容过长，已截断）");
   }
   return text;
 }
@@ -138,7 +139,7 @@ function prepareTerminalText(raw: string): string {
 // 终端文本 -> 发进 Thread 的一条消息：围栏包住输出，免得日志里的 markdown 被当正文结构误读。
 export function terminalMessageText(raw: string): string {
   const text = prepareTerminalText(raw);
-  return text === "" ? "" : "终端输出：\n```text\n" + text + "\n```";
+  return text === "" ? "" : t("终端输出：") + "\n```text\n" + text + "\n```";
 }
 
 // 整段文本收成一个段落：行间用 hardBreak，paragraphText 提交时还原 \n，

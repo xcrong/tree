@@ -6,6 +6,7 @@ import { ToolItemView } from "./toolrun";
 import { groupBody, groupTitle, type GroupSeqItem } from "./segPlan";
 import { MemoMarkdown } from "./markdownParts";
 import { splitUserParts, parseUserInline, type InlineNode, type UserPart } from "./userParts";
+import { useT } from "../i18n";
 
 // 行内渲染：只把 inlineText 产出的行内标记还原成语义标签，块级 markdown 仍是字面文本。
 function renderInline(nodes: InlineNode[]): ReactNode {
@@ -42,6 +43,7 @@ const PRIME_MARGIN = "1200px 0px";
 // actions 由调用方给（SegView 传 MsgActions）：消息级操作条与"用户块"解耦，助手正文能复用同一组件；
 // 挂在 .user-text-wrap 内（该壳已是 position:relative），由它定位到右上角。
 export function UserTextBlock({ text, blockKey, actions }: { text: string; blockKey?: string; actions?: ReactNode }) {
+  const t = useT();
   const parts: UserPart[] = splitUserParts(text);
   const ref = useRef<HTMLDivElement>(null);
   const [tall, setTall] = useState(false);
@@ -81,7 +83,7 @@ export function UserTextBlock({ text, blockKey, actions }: { text: string; block
       <div className={`user-text${open ? " is-open" : ""}`} data-block={blockKey} ref={ref}>
         {parts.map((p, i) =>
           p.t === "code" ? (
-            <pre className="user-code" key={i} tabIndex={open || !tall ? 0 : -1} role="region" aria-label="代码块">
+            <pre className="user-code" key={i} tabIndex={open || !tall ? 0 : -1} role="region" aria-label={t("代码块")}>
               {p.text}
             </pre>
           ) : (
@@ -99,10 +101,10 @@ export function UserTextBlock({ text, blockKey, actions }: { text: string; block
           type="button"
           className={`user-turn-toggle${open ? "" : " is-float"}`}
           aria-expanded={open}
-          title={open ? "收起这条发言" : "展开这条发言的全文"}
+          title={open ? t("收起这条发言") : t("展开这条发言的全文")}
           onClick={() => setOpen((o) => !o)}
         >
-          {open ? "收起" : "展开全文"}
+          {open ? t("收起") : t("展开全文")}
         </button>
       )}
     </div>
@@ -114,23 +116,24 @@ export function UserTextBlock({ text, blockKey, actions }: { text: string; block
 // 引用卡片自己管折叠，压进 4 行会把评论整条吃掉。
 // 源文高亮由 ThreadHistory 侧统一按锚算（见 quoteAnchor.ts），这里只渲染卡片本体。
 export function UserQuoteCard({ quote, actions }: { quote: QuoteInfo; actions?: ReactNode }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const long = quote.text.split("\n").length > 3 || quote.text.length > 160;
   return (
     <div className="user-text-wrap">
       {actions}
       <div className="user-quote-card">
-        <div className="user-quote-head">引用前文</div>
+        <div className="user-quote-head">{t("引用前文")}</div>
         <div className={`user-quote-src${open ? " is-open" : ""}`}>{quote.text}</div>
         {long && (
           <button
             type="button"
             className="user-quote-toggle"
             aria-expanded={open}
-            title={open ? "收起引文" : "展开这条引文"}
+            title={open ? t("收起引文") : t("展开这条引文")}
             onClick={() => setOpen((o) => !o)}
           >
-            {open ? "收起引文" : "展开引文"}
+            {open ? t("收起引文") : t("展开引文")}
           </button>
         )}
         <div className="user-quote-comment">{quote.comment}</div>
@@ -143,6 +146,7 @@ export function UserQuoteCard({ quote, actions }: { quote: QuoteInfo; actions?: 
 // 组内严格保序：按到达顺序穿插渲染，工具逐条平铺（无内层折叠），单工具组展开即看输出。
 
 export function RunGroupView({ seq, threadId }: { seq: GroupSeqItem[]; threadId?: string }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [stuck, setStuck] = useState(false);
   const headRef = useRef<HTMLButtonElement>(null);
@@ -207,7 +211,7 @@ export function RunGroupView({ seq, threadId }: { seq: GroupSeqItem[]; threadId?
         className={`toolrun-head${open && stuck ? " is-stuck" : ""}`}
         aria-expanded={open}
         onClick={toggle}
-        title={open ? "折叠工具输出" : "展开工具输出"}
+        title={open ? t("折叠工具输出") : t("展开工具输出")}
       >
         <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
         <span className="toolrun-summary">{summary}</span>
@@ -241,9 +245,10 @@ export function CompactHistoryCard({
   omittedChars?: number;
   text: string;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
-  const modeLabel = mode === "snapshot" ? "手动快照" : mode === "soft" ? "手动摘要" : mode === "local" ? "本地归档" : "自动";
-  const count = before !== undefined && after !== undefined ? ` · ${before}→${after} 条` : "";
+  const modeLabel = mode === "snapshot" ? t("手动快照") : mode === "soft" ? t("手动摘要") : mode === "local" ? t("本地归档") : t("自动");
+  const count = before !== undefined && after !== undefined ? t(" · {before}→{after} 条", { before, after }) : "";
   const time = formatTimeLong(at);
   const hasSummary = text.trim() !== "";
   return (
@@ -252,12 +257,11 @@ export function CompactHistoryCard({
         className="compact-history-head"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        title={snapshotPath ?? archivePath ?? (hasSummary ? text.slice(0, 200) : "上下文压缩")}
+        title={snapshotPath ?? archivePath ?? (hasSummary ? text.slice(0, 200) : t("上下文压缩"))}
       >
         <span className="compact-history-dot" />
         <span className="compact-history-summary">
-          上下文压缩 · {modeLabel}
-          {count}
+          {t("上下文压缩 · {modeLabel}{count}", { modeLabel, count })}
           {time !== "" ? (
             <>
               {" · "}
@@ -271,23 +275,23 @@ export function CompactHistoryCard({
         <div className="compact-history-body">
           {mode === "snapshot" ? (
             <div className="compact-history-snapshot">
-              原始 {before ?? "前序"} 条消息已归档，快照无摘要、模型只保留尾部继续对话
               {snapshotPath ? (
                 <>
-                  ：<span className="compact-history-path">{snapshotPath}</span>
+                  {t("原始 {before} 条消息已归档，快照无摘要、模型只保留尾部继续对话：", { before: before ?? t("前序") })}
+                  <span className="compact-history-path">{snapshotPath}</span>
                 </>
               ) : (
-                "。"
+                t("原始 {before} 条消息已归档，快照无摘要、模型只保留尾部继续对话。", { before: before ?? t("前序") })
               )}
             </div>
           ) : mode === "local" || archivePath ? (
             <div className="compact-history-snapshot">
-              {hasSummary ? <>{text}。</> : "历史已本地归档（无 LLM），近期尾部原样保留。"}
-              {frames !== undefined ? ` 本地图像帧 ${frames} 个。` : ""}
-              {omittedChars !== undefined && omittedChars > 0 ? ` 显式省略 ${omittedChars} 字符。` : ""}
+              {hasSummary ? <>{t("{text}。", { text })}</> : t("历史已本地归档（无 LLM），近期尾部原样保留。")}
+              {frames !== undefined ? " " + t("本地图像帧 {frames} 个。", { frames }) : ""}
+              {omittedChars !== undefined && omittedChars > 0 ? " " + t("显式省略 {omittedChars} 字符。", { omittedChars }) : ""}
               {archivePath ? (
                 <>
-                  {" "}归档：<span className="compact-history-path">{archivePath}</span>
+                  {" "}{t("归档：")}<span className="compact-history-path">{archivePath}</span>
                 </>
               ) : null}
             </div>
@@ -296,7 +300,7 @@ export function CompactHistoryCard({
               <MemoMarkdown source={text} />
             </div>
           ) : (
-            <div className="compact-history-snapshot">(空摘要)</div>
+            <div className="compact-history-snapshot">{t("(空摘要)")}</div>
           )}
         </div>
       )}

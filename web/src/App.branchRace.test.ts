@@ -78,6 +78,11 @@ mock.module("react", () => ({
     if (!(i in s.values)) s.values[i] = { current: init };
     return s.values[i] as { current: T };
   },
+  useSyncExternalStore<T>(subscribe: (cb: () => void) => () => void, getSnapshot: () => T, getServerSnapshot?: () => T): T {
+    if (!active()) return realReact.useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+    // 桩只驱动单次挂载/重渲，不接订阅：直接读快照（App 的 useT 订阅 locale）。
+    return getSnapshot();
+  },
   useEffect(fn: () => void | (() => void), deps?: unknown[]) {
     if (!active()) return realReact.useEffect(fn, deps as never);
     const s = current!;

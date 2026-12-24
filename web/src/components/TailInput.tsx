@@ -19,7 +19,7 @@ import TailSendButton, { isNoHoverDevice } from "./TailSendButton";
 import { resolveSlashItems, sliceSlashRange, type SlashItem } from "./slashItems";
 import { countChars, estimateTokens, formatStats, isOverWarn } from "./textStats";
 import { createTailEditorProps } from "./tailInputEditorProps";
-import { TAIL_EDITOR_HELP } from "./tailEditorA11y";
+import { tailEditorHelp } from "./tailEditorA11y";
 import { showToast } from "../utils/toast";
 import {
   SlashInlineGhost,
@@ -32,6 +32,7 @@ import {
   swapDoc,
   type TailEditor,
 } from "./tailInputParts";
+import { useLocale, useT, type Locale } from "../i18n";
 
 // 尾部输入块：真多块文档（Notion 式），消息流的最后一个可编辑块。
 // 段落与图片节点混排：图片是块节点（inline:false），粘贴/拖拽只拦图片文件
@@ -159,6 +160,7 @@ export default function TailInput({
   autoFocus?: boolean;
   onAutoFocused?: () => void;
 }) {
+  const t = useT();
   const sendingRef = useRef(sending);
   const onSendRef = useRef(onSend);
   const threadRef = useRef(threadId);
@@ -365,12 +367,12 @@ export default function TailInput({
         tailDrafts.dropRes(pid);
       } catch (e) {
         log.warn("input.attachment_upload_failed", "附件上传失败 tid=" + tid, e);
-        const msg = e instanceof Error ? e.message : String(e ?? "上传失败");
+        const msg = e instanceof Error ? e.message : String(e ?? t("上传失败"));
         applyAttrs(tid, pid, { uploading: false, error: msg });
         // 失败保留资源，重试入口还在。
       }
     },
-    [applyAttrs],
+    [applyAttrs, t],
   );
 
   const retryValue = useMemo(() => ({ retry: (pid: number) => void uploadOne(pid) }), [uploadOne]);
@@ -442,7 +444,7 @@ export default function TailInput({
     }
     if (blocks.length === 0) return;
     if (failedImages > 0) {
-      showToast("有图片上传失败，请重试或删除后再发送", "error");
+      showToast(t("有图片上传失败，请重试或删除后再发送"), "error");
       return;
     }
     // 乐观清空：按键即清编辑器，一闪窗口直接消掉；后端以 onSend 结果为准。
@@ -512,7 +514,7 @@ export default function TailInput({
     tailDrafts.drop(tid);
     persistNow(tid, undefined);
     if (sendFlightRef.current === tid) sendFlightRef.current = null;
-  }, [clearDraftTimer, flushDraft, persistNow, scheduleBackendDraft, syncDocState]);
+  }, [clearDraftTimer, flushDraft, persistNow, scheduleBackendDraft, syncDocState, t]);
 
   // 编辑器键盘回调只在 commit 后触发，ref 在 layout effect 里同步最新 submit 即可（不在 render 期写 ref）。
   const submitRef = useRef(submit);
@@ -542,7 +544,11 @@ export default function TailInput({
         listKeymap: false,
       }),
       Placeholder.configure({
-        placeholder: NO_HOVER_DEVICE ? "描述任务，点下方「发送」，输入 / 看命令" : `描述任务，${SEND_KEY_HINT} 发送，输入 / 看命令`,
+        // 函数形式：每次装饰重算按当前 locale 取文案（切语言后空事务即可刷新，见下方 locale effect）。
+        placeholder: () =>
+          NO_HOVER_DEVICE
+            ? t("描述任务，点下方「发送」，输入 / 看命令")
+            : t("描述任务，{key} 发送，输入 / 看命令", { key: SEND_KEY_HINT }),
         // 保持默认 showOnlyCurrent/includeChildren=false：只在光标所在空段落提示，多段空行不铺满。
       }),
       TailImage,
@@ -586,6 +592,20 @@ export default function TailInput({
   useEffect(() => {
     editorRef.current = editor;
   }, [editor]);
+
+  // 切语言：编辑器占位符与 combobox aria-label 都是创建期配置，首帧后不自动跟随。
+  // 空事务让 Placeholder 装饰按新 locale 重算，aria-label 直接写 DOM——不重建编辑器，草稿与 undo 不丢。
+  const locale = useLocale();
+  const editorLocaleRef = useRef<Locale | null>(null);
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!ed || ed.isDestroyed) return;
+    const prev = editorLocaleRef.current;
+    editorLocaleRef.current = locale;
+    if (prev === null || prev === locale) return;
+    ed.view.dom.setAttribute("aria-label", t("Thread 编辑器"));
+    ed.view.dispatch(ed.state.tr);
+  }, [editor, locale, t]);
 
   // 直发（选区评论浮层的「发送」/ 终端发送）成功后补刷一次草稿：后端 prompt 受理会清 Draft，
   // 而编辑器里的暂存草稿原样保留（发送与草稿两码事）；不补刷的话刷新/重启后这份草稿就没了。
@@ -817,8 +837,8 @@ export default function TailInput({
   // 只有点到块内空白（尾块撑满后的剩余区域）才把光标放到末尾。
   const handleWrapClick = (e: MouseEvent<HTMLDivElement>) => {
     if (!editor) return;
-    const t = e.target as HTMLElement | null;
-    if (t && typeof t.closest === "function" && t.closest(".ProseMirror")) return;
+    const target = e.target as HTMLElement | null;
+    if (target && typeof target.closest === "function" && target.closest(".ProseMirror")) return;
     editor.commands.focus("end");
   };
 
@@ -829,7 +849,7 @@ export default function TailInput({
           <EditorContent editor={editor} />
         </div>
         {/* 视觉隐藏但可读的快捷键说明：占位符是 aria-hidden 伪元素，读屏用户只能靠它知道这几路键位。 */}
-        <p id={helpId} className="sr-only">{TAIL_EDITOR_HELP}</p>
+        <p id={helpId} className="sr-only">{tailEditorHelp(t)}</p>
         {/* 发送钮自带设备门禁：桌面端不挂 DOM，只剩纯编辑器（见 TailSendButton）。 */}
         <TailSendButton running={running} disabled={!hasContent} onSend={() => submitRef.current()} />
         {/* 字数/token 统计行：没有可见字符时整行不渲染（不留空占位）。

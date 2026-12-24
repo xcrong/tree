@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef } from "react";
+import { t } from "../i18n";
 import { resolveThreadTabs, type ThreadTabs } from "../utils/mainView";
 
 // 右侧面板开关钮回焦：焦点落 body/面板关闭后把焦点送回开关钮（两处共用）。
 function focusPanelToggle(): void {
-  document.querySelector<HTMLElement>('[aria-label="右侧终端面板开关"]')?.focus();
+  document.querySelector<HTMLElement>(`[aria-label="${t("右侧终端面板开关")}"]`)?.focus();
 }
 
 // 面板焦点接管：切 Thread 时「人还在面板 xterm 里」的识别 + 关面板后的焦点归位。
@@ -85,7 +86,7 @@ export function usePanelFocus({
   const restoreFocusAfterPanelClose = useCallback(() => {
     const ae = document.activeElement;
     const inPanel = ae instanceof HTMLElement && ae.closest(".right-panel") !== null;
-    const onToggle = ae instanceof HTMLElement && ae.closest('[aria-label="右侧终端面板开关"]') !== null;
+    const onToggle = ae instanceof HTMLElement && ae.closest(`[aria-label="${t("右侧终端面板开关")}"]`) !== null;
     if (!inPanel && !onToggle && ae && ae !== document.body) return;
     if (selectedThreadId && document.querySelector(".main .tail-editor")) {
       setPendingFocusThreadId(selectedThreadId);

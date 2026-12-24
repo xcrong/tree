@@ -6,6 +6,7 @@ import { useEscapeKey } from "../hooks/useEscapeKey";
 import { quoteExcerpt } from "./quoteText";
 import { insertQuoteIntoThread } from "./tailInsert";
 import { QUOTE_HOST_SELECTOR, captureQuoteAnchor, setPendingQuoteHighlight } from "./quoteAnchor";
+import { useT } from "../i18n";
 
 // 消息流选区浮层：在历史正文（助手回答 / 用户发言）里选中原文 → 弹出评论编辑框
 // （引用预览 + 评论文本框 + 插入/发送两钮）。
@@ -47,6 +48,7 @@ export default function SelectionQuote({
   containerRef: { current: HTMLElement | null };
   onSend: (blocks: PromptBlock[]) => Promise<boolean>;
 }) {
+  const t = useT();
   const [panel, setPanel] = useState<Panel | null>(null);
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
@@ -303,15 +305,15 @@ export default function SelectionQuote({
       ref={panelRef}
       style={{ left: visible.x, top: visible.y }}
       role="dialog"
-      aria-label="评论选中的前文"
+      aria-label={t("评论选中的前文")}
     >
       <div className="sel-quote-preview" title={visible.quote}>
         {visible.quote}
       </div>
       <textarea
         className="sel-quote-input"
-        placeholder="写下你的评论…（必填）"
-        aria-label="评论内容"
+        placeholder={t("写下你的评论…（必填）")}
+        aria-label={t("评论内容")}
         rows={2}
         value={comment}
         onChange={(e) => setComment(e.target.value)}
@@ -325,12 +327,12 @@ export default function SelectionQuote({
         }}
       />
       <div className="sel-quote-actions">
-        <span className="sel-quote-hint">Esc 取消 · {MAC_LIKE ? "⌘↵" : "Ctrl+Enter"} 发送</span>
+        <span className="sel-quote-hint">{t("Esc 取消 · {shortcut} 发送", { shortcut: MAC_LIKE ? "⌘↵" : "Ctrl+Enter" })}</span>
         <button type="button" className="sel-quote-btn" disabled={!canSubmit} onClick={doInsert}>
-          插入
+          {t("插入")}
         </button>
         <button type="button" className="sel-quote-btn sel-quote-btn-primary" disabled={!canSubmit} onClick={() => void doSend()}>
-          {busy ? "发送中…" : "发送"}
+          {busy ? t("发送中…") : t("发送")}
         </button>
       </div>
     </div>

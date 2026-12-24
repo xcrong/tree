@@ -24,6 +24,7 @@
 
 - 用内置编辑，禁 `python`；禁 Worktree；单文件 <1000 行，超限按职责拆文件/拆包。
 - 前端只用 MIT 核心依赖，禁 GPL/Proprietary、禁 TipTap Pro / BlockNote / Mantine。
+- 前端用户可见文案一律走 i18n：`web/src/i18n`（组件用 `useT()`、回调/纯函数用 `t("中文原文")`，插值写 `{name}`，英文译文进 `web/src/i18n/en/<域>.ts`）；注释与 `log.*` 日志不翻译；`bun run lint` 里的 check-i18n 会拦截缺译文。
 - 无明确允许禁 `commit/push/tag`（含 SubThread），改完保持未提交等确认。
 - 测试只在出 bug 时补：先写最小复现捕获再修；禁装饰性/覆盖率式单测。
 - commit 标题中文一句话 + body 说清改了什么/为什么，用户可见加 `Release-Note: 一句话`，禁 `Co-authored-by`。

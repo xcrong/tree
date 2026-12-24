@@ -6,6 +6,7 @@ import type { Message } from "../types";
 import { UserQuoteCard, UserTextBlock } from "./BlockPieces";
 import { mergeConsecutiveTextBlocks } from "./SegView";
 import { ZoomableImage } from "./ImageLightbox";
+import { useT } from "../i18n";
 
 export default function PendingSteerBubbles({
   threadId,
@@ -14,14 +15,15 @@ export default function PendingSteerBubbles({
   threadId: string;
   pending?: Message[];
 }) {
+  const t = useT();
   if (!pending || pending.length === 0) return null;
   return (
     <>
       {pending.map((m, i) => {
         const blocks = m.Blocks ?? [];
         return (
-          <div className="user-turn is-pending" key={`${m.At ?? "at"}-${i}`} aria-label="排队中的转向消息">
-            <span className="badge is-neutral pending-steer-badge">排队中</span>
+          <div className="user-turn is-pending" key={`${m.At ?? "at"}-${i}`} aria-label={t("排队中的转向消息")}>
+            <span className="badge is-neutral pending-steer-badge">{t("排队中")}</span>
             {mergeConsecutiveTextBlocks(
               blocks,
               blocks.map((_, j) => `p${i}-${j}`),

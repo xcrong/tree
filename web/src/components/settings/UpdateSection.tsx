@@ -4,11 +4,13 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { fetchVersion, performUpdate, rollback, toErrorMessage } from "../../api/client";
+import { useT } from "../../i18n";
 import { log } from "../../log";
 import { waitRestartThenReload } from "../../utils/restartReload";
 import type { VersionInfo } from "../../types";
 
 export default function UpdateSection({ online }: { online: boolean }) {
+  const t = useT();
   const [info, setInfo] = useState<VersionInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -20,7 +22,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
   const load = useCallback(
     async (force: boolean) => {
       if (!online) {
-        setError("后端不可达");
+        setError(t("后端不可达"));
         return;
       }
       // loading/error 的同步置位只由事件处理（点按钮）触发；进页首拉走下面 effect 的静默路径，
@@ -36,7 +38,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
         setLoading(false);
       }
     },
-    [online],
+    [online, t],
   );
 
   // 进设置页拉一次（非 force，读后端缓存即可；强制刷新走「检查更新」）。
@@ -60,7 +62,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
     };
   }, [online]);
 
-  const shownError = online ? error : "后端不可达";
+  const shownError = online ? error : t("后端不可达");
 
   const busy = loading || updating || rolling || restarting;
 
@@ -73,23 +75,23 @@ export default function UpdateSection({ online }: { online: boolean }) {
   // （重启窗口里不调 load，否则必然误报「后端不可达」）。
   const handleUpdate = async () => {
     if (!info?.hasUpdate || updating) return;
-    if (!window.confirm(`确定从 ${info.currentVersion} 更新到 ${info.latestVersion} 吗？更新后服务会自动重启。`)) return;
+    if (!window.confirm(t("确定从 {current} 更新到 {latest} 吗？更新后服务会自动重启。", { current: info.currentVersion, latest: info.latestVersion }))) return;
     setUpdating(true);
     setError("");
     setNotice("");
     try {
       const r = await performUpdate();
       if (r.alreadyUpToDate) {
-        setNotice(r.message || "已是最新版");
+        setNotice(r.message || t("已是最新版"));
         await load(true);
         return;
       }
       setUpdating(false);
       setRestarting(true);
-      setNotice("更新成功，正在重启，重启完成后页面会自动刷新。");
+      setNotice(t("更新成功，正在重启，重启完成后页面会自动刷新。"));
       const reloaded = await waitRestartThenReload();
       setRestarting(false);
-      if (!reloaded) setNotice("更新成功，但等待重启超时，请稍后手动刷新页面。");
+      if (!reloaded) setNotice(t("更新成功，但等待重启超时，请稍后手动刷新页面。"));
     } catch (e) {
       log.warn("settings.update_apply_failed", "在线更新失败", e);
       setError(toErrorMessage(e));
@@ -100,7 +102,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
 
   const handleRollback = async () => {
     if (rolling) return;
-    if (!window.confirm("确定回滚到上版吗？回滚后服务会自动重启。")) return;
+    if (!window.confirm(t("确定回滚到上版吗？回滚后服务会自动重启。"))) return;
     setRolling(true);
     setError("");
     setNotice("");
@@ -108,10 +110,10 @@ export default function UpdateSection({ online }: { online: boolean }) {
       const r = await rollback();
       setRolling(false);
       setRestarting(true);
-      setNotice((r.message || "已回滚到上版") + "，正在重启，重启完成后页面会自动刷新。");
+      setNotice(t("{message}，正在重启，重启完成后页面会自动刷新。", { message: r.message || t("已回滚到上版") }));
       const reloaded = await waitRestartThenReload();
       setRestarting(false);
-      if (!reloaded) setNotice((r.message || "已回滚到上版") + "，但等待重启超时，请稍后手动刷新页面。");
+      if (!reloaded) setNotice(t("{message}，但等待重启超时，请稍后手动刷新页面。", { message: r.message || t("已回滚到上版") }));
     } catch (e) {
       log.warn("settings.update_rollback_failed", "回滚失败", e);
       setError(toErrorMessage(e));
@@ -124,18 +126,18 @@ export default function UpdateSection({ online }: { online: boolean }) {
   const badge = (() => {
     if (!info) return null;
     if (info.warning && !info.latestVersion) {
-      return <span className="set-badge-warn">检查失败</span>;
+      return <span className="set-badge-warn">{t("检查失败")}</span>;
     }
     if (info.hasUpdate) {
-      return <span className="set-badge-up">有新版</span>;
+      return <span className="set-badge-up">{t("有新版")}</span>;
     }
-    return <span className="set-kind">最新版</span>;
+    return <span className="set-kind">{t("最新版")}</span>;
   })();
 
   return (
-    <section className="set-section" aria-label="软件更新">
+    <section className="set-section" aria-label={t("软件更新")}>
       <div className="set-section-head">
-        <h3 className="set-h">软件更新</h3>
+        <h3 className="set-h">{t("软件更新")}</h3>
         {badge}
       </div>
       {shownError !== "" && <div className="set-error">{shownError}</div>}
@@ -143,29 +145,29 @@ export default function UpdateSection({ online }: { online: boolean }) {
       <div className="set-list">
         <div className="set-card">
           <div className="set-card-head">
-            <span className="set-note">当前版本</span>
+            <span className="set-note">{t("当前版本")}</span>
             <span className="set-mono">{info?.currentVersion || "—"}</span>
           </div>
           <div className="set-card-head">
-            <span className="set-note">最新版本</span>
+            <span className="set-note">{t("最新版本")}</span>
             <span className="set-mono">
               {info?.latestVersion || "—"}
-              {info?.cached ? <span className="set-note">（缓存）</span> : null}
+              {info?.cached ? <span className="set-note">{t("（缓存）")}</span> : null}
             </span>
           </div>
           {info?.warning ? <div className="set-note">{info.warning}</div> : null}
           <div className="set-row">
             <button className="btn-ghost" onClick={handleCheck} disabled={busy}>
-              {loading ? "检查中…" : "检查更新"}
+              {loading ? t("检查中…") : t("检查更新")}
             </button>
             {info?.hasUpdate ? (
               <button className="btn-primary" onClick={() => void handleUpdate()} disabled={busy}>
-                {updating ? "更新中…" : restarting ? "重启中…" : "立即更新"}
+                {updating ? t("更新中…") : restarting ? t("重启中…") : t("立即更新")}
               </button>
             ) : null}
             {info?.canRollback ? (
               <button className="btn-ghost" onClick={() => void handleRollback()} disabled={busy}>
-                {rolling ? "回滚中…" : "回滚到上版"}
+                {rolling ? t("回滚中…") : t("回滚到上版")}
               </button>
             ) : null}
           </div>
@@ -176,7 +178,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
               <span>{info.releaseName || info.latestVersion}</span>
               {info.releaseURL ? (
                 <a href={info.releaseURL} target="_blank" rel="noreferrer">
-                  查看发布页
+                  {t("查看发布页")}
                 </a>
               ) : null}
             </div>

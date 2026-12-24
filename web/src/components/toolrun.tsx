@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { attachmentUrl } from "../api/client";
 import { log } from "../log";
 import { ZoomableImage } from "./ImageLightbox";
+import { useT } from "../i18n";
 
 // toolrun：一次工具调用回合（Delta 式 `Ran N commands ›`）。
 // 纯 React 组件，不再依赖 BlockNote 的 createReactBlockSpec。
@@ -32,6 +33,7 @@ const formatElapsed = (seconds: number): string => {
 };
 
 export function ToolRunView({ summary, items, threadId }: { summary: string; items: ToolItem[]; threadId?: string }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const failed = items.some((it) => it.isErr);
   return (
@@ -40,7 +42,7 @@ export function ToolRunView({ summary, items, threadId }: { summary: string; ite
         className="toolrun-head"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        title={open ? "折叠工具输出" : "展开工具输出"}
+        title={open ? t("折叠工具输出") : t("展开工具输出")}
       >
         <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
         <span className="toolrun-summary">{summary || "tools"}</span>
@@ -111,10 +113,11 @@ export function parseEditDiff(output: string): EditDiffRow[] | null {
 }
 
 function EditDiffView({ output }: { output: string }) {
+  const t = useT();
   const rows = parseEditDiff(output);
-  if (!rows) return <pre className="terminal-out" tabIndex={0} role="region" aria-label="终端输出">{output || "(empty)"}</pre>;
+  if (!rows) return <pre className="terminal-out" tabIndex={0} role="region" aria-label={t("终端输出")}>{output || "(empty)"}</pre>;
   return (
-    <div className="diff" tabIndex={0} role="region" aria-label="代码差异">
+    <div className="diff" tabIndex={0} role="region" aria-label={t("代码差异")}>
       {rows.map((r, i) => {
         if (r.kind === "hunk") return <div key={i} className="diff-hunk">{r.text || " "}</div>;
         if (r.kind === "add") return <div key={i} className="diff-add">{r.text || " "}</div>;
@@ -345,20 +348,22 @@ const codemodeFirstLineOf = (code: string): string => {
 };
 
 function CodemodeView({ code, output }: { code: string | null; output: string }) {
+  const t = useT();
   return (
     <>
       {code !== null && code !== "" && (
         <div className="codemode-code-wrap">
           <div className="codemode-label">js</div>
-          <pre className="codemode-code" tabIndex={0} role="region" aria-label="代码">{code}</pre>
+          <pre className="codemode-code" tabIndex={0} role="region" aria-label={t("代码")}>{code}</pre>
         </div>
       )}
-      <pre className="terminal-out" tabIndex={0} role="region" aria-label="终端输出">{output || "(empty)"}</pre>
+      <pre className="terminal-out" tabIndex={0} role="region" aria-label={t("终端输出")}>{output || "(empty)"}</pre>
     </>
   );
 };
 
 export function ToolItemView({ it, defaultOpen, threadId }: { it: ToolItem; defaultOpen: boolean; threadId?: string }) {
+  const t = useT();
   const [open, setOpen] = useState(defaultOpen);
   // 用落盘时间而非首帧时间，刷新页面后计时仍接近工具真实等待时长；旧数据无时间章时才从挂载计。
   const [startedAt] = useState(() => {
@@ -390,18 +395,18 @@ export function ToolItemView({ it, defaultOpen, threadId }: { it: ToolItem; defa
         className="terminal-cmd terminal-toggle"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        title={open ? "折叠该条输出" : "展开该条输出"}
+        title={open ? t("折叠该条输出") : t("展开该条输出")}
       >
         <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
         <span className="prompt">$</span>
         <span className="cmd-name">{it.name}</span>
-        {it.isErr && <span className="badge is-danger tool-failed-label">失败</span>}
+        {it.isErr && <span className="badge is-danger tool-failed-label">{t("失败")}</span>}
         {!it.isErr && it.pending && (
           <span
             className="badge is-neutral tool-pending-label"
-            title={`等待工具结果，已运行 ${formatElapsed(pendingSeconds)}`}
+            title={t("等待工具结果，已运行 {elapsed}", { elapsed: formatElapsed(pendingSeconds) })}
           >
-            待结果 · {formatElapsed(pendingSeconds)}
+            {t("待结果 · {elapsed}", { elapsed: formatElapsed(pendingSeconds) })}
           </span>
         )}
         {argPreview && <code className="cmd-args">{argPreview}</code>}
@@ -418,10 +423,10 @@ export function ToolItemView({ it, defaultOpen, threadId }: { it: ToolItem; defa
           ) : it.name === "edit" ? (
             <EditDiffView output={it.output} />
           ) : content !== null ? (
-            <pre className="terminal-out" tabIndex={0} role="region" aria-label="终端输出">{content || "(empty)"}</pre>
+            <pre className="terminal-out" tabIndex={0} role="region" aria-label={t("终端输出")}>{content || "(empty)"}</pre>
           ) : (
             <>
-              <pre className="terminal-out" tabIndex={0} role="region" aria-label="终端输出">{it.output || "(empty)"}</pre>
+              <pre className="terminal-out" tabIndex={0} role="region" aria-label={t("终端输出")}>{it.output || "(empty)"}</pre>
               {it.attId && threadId && (
                 <div className="user-images tool-image">
                   <ZoomableImage className="user-thumb" src={attachmentUrl(threadId, it.attId)} alt={it.mime || it.attId} loading="lazy" />

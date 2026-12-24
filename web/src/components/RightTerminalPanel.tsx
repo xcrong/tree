@@ -2,6 +2,7 @@ import { Fragment, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, t
 import TerminalView from "./TerminalView";
 import { Icon } from "./icons";
 import { useResizeHandle } from "../hooks/useResizeHandle";
+import { useT } from "../i18n";
 
 // 右侧终端面板（宽屏 opt-in，默认关）：每格是独立常驻 shell（实例键 right:<slot>，含首格main），
 // 与主区 tab 互不共用；Diff 在面板宽度下不可读，留主区 Tab；面板出现/开关的布局 CSS 在 styles.css（<1500px 不出现）。
@@ -64,6 +65,7 @@ export default function RightTerminalPanel({
   onInsertToThread?: (text: string) => void;
   onSendToThread?: (text: string) => void;
 }) {
+  const t = useT();
   // 窗格按 slot 保活（key=slot）：关中间窗格时其余 TerminalView 不重连；切 Thread 由 App 的 key 重置整面板。
   // slots 与 weights 同属一个 state 并全走函数式更新：快速连点 add/remove 时各更新按最新前态串行计算，不会错位。
   const [paneState, setPaneState] = useState<{ slots: string[]; weights: number[] }>({
@@ -172,17 +174,17 @@ export default function RightTerminalPanel({
   };
 
   return (
-    <aside className="right-panel" aria-label="右侧终端面板" inert={!panelOpen}>
+    <aside className="right-panel" aria-label={t("右侧终端面板")} inert={!panelOpen}>
       <div
         className="right-panel-resizer"
         role="separator"
         aria-orientation="vertical"
-        aria-label="调整面板宽度"
+        aria-label={t("调整面板宽度")}
         aria-valuemin={MIN_RIGHT_PANEL_WIDTH}
         aria-valuemax={MAX_RIGHT_PANEL_WIDTH}
         aria-valuenow={width}
         tabIndex={0}
-        title="拖拽调整面板宽度（←/→ 每按 10px，Shift 加速），双击恢复默认宽度 440"
+        title={t("拖拽调整面板宽度（←/→ 每按 10px，Shift 加速），双击恢复默认宽度 440")}
         onPointerDown={handleResizeDown}
         onPointerMove={handleResizeMove}
         onPointerUp={endResize}
@@ -191,14 +193,14 @@ export default function RightTerminalPanel({
         onDoubleClick={() => onResize(DEFAULT_RIGHT_PANEL_WIDTH)}
       />
       <div className="right-panel-head">
-        <span className="right-panel-title">终端</span>
+        <span className="right-panel-title">{t("终端")}</span>
         <button
           type="button"
           className="right-panel-split"
           onClick={addPane}
           disabled={panes.length >= PANE_SLOTS.length}
-          title="在下方新增一个终端窗格（最多 3 个）"
-          aria-label="在下方新增一个终端窗格（最多 3 个）"
+          title={t("在下方新增一个终端窗格（最多 3 个）")}
+          aria-label={t("在下方新增一个终端窗格（最多 3 个）")}
         >
           <Icon name="terminal-split" />
         </button>
@@ -206,8 +208,8 @@ export default function RightTerminalPanel({
           type="button"
           className="right-panel-close"
           onClick={onClose}
-          title="关闭右侧终端面板"
-          aria-label="关闭右侧终端面板"
+          title={t("关闭右侧终端面板")}
+          aria-label={t("关闭右侧终端面板")}
         >
           <Icon name="close" />
         </button>
@@ -221,9 +223,9 @@ export default function RightTerminalPanel({
                   className="right-panel-pane-separator"
                   role="separator"
                   aria-orientation="horizontal"
-                  aria-label="调整窗格高度"
+                  aria-label={t("调整窗格高度")}
                   tabIndex={0}
-                  title="拖拽调整窗格高度（↑/↓ 每按转移 0.05 权重，Shift 加速）"
+                  title={t("拖拽调整窗格高度（↑/↓ 每按转移 0.05 权重，Shift 加速）")}
                   onPointerDown={handleSplitDown(i - 1)}
                   onPointerMove={handleSplitMove}
                   onPointerUp={endSplit}

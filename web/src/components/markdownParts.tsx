@@ -7,6 +7,7 @@ import "katex/dist/katex.min.css";
 import { copyText } from "../utils/clipboard";
 import { ZoomableImage } from "./ImageLightbox";
 import remarkDisplayMath from "./remarkDisplayMath";
+import { useT } from "../i18n";
 
 // CommonMark 要求闭合 `**` 右侧非标点时才算 right-flanking；`**验证：**前端 lint` 里
 // 闭合 `**` 左邻全角冒号、右邻汉字，于是整段落落成纯文本。只在 mdast text 节点上
@@ -86,16 +87,17 @@ function collectText(node: ReactNode): string {
 }
 
 function CodeBlock({ children, node: _node, ...rest }: PreProps) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
   const text = collectText(children).replace(/\n$/, "");
   return (
     <div className="code-block-wrap">
-      <pre {...rest} tabIndex={0} role="region" aria-label="代码块">{children}</pre>
+      <pre {...rest} tabIndex={0} role="region" aria-label={t("代码块")}>{children}</pre>
       <button
         type="button"
         className="code-copy-btn"
-        aria-label={copied ? "已复制" : "复制代码"}
-        title={copied ? "已复制" : "复制代码"}
+        aria-label={copied ? t("已复制") : t("复制代码")}
+        title={copied ? t("已复制") : t("复制代码")}
         disabled={!text}
         onClick={() => {
           void copyText(text).then((ok) => {
@@ -106,7 +108,7 @@ function CodeBlock({ children, node: _node, ...rest }: PreProps) {
           });
         }}
       >
-        {copied ? "已复制" : "复制"}
+        {copied ? t("已复制") : t("复制")}
       </button>
     </div>
   );

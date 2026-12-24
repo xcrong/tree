@@ -1,6 +1,7 @@
 // 侧栏折叠树与搜索：折叠持久化、归档分区强制展开、搜索过滤与分组。
 // 从 Sidebar.tsx 机械搬出；强制键变化的开合仍按原时机在渲染期调整。
 import { useMemo, useState } from "react";
+import { t } from "../i18n";
 import type { Branch, Thread } from "../types";
 import { readJson, writeJson } from "../utils/appStorage";
 
@@ -19,7 +20,7 @@ function loadCollapsed(): Set<string> {
 /** Branch 行绑定路径：只用于 tooltip 全路径展示，行内不再铺路径。 */
 export function branchPath(b: Branch): string {
   const p = (b.workspaces ?? [])[0]?.Path ?? "";
-  return p !== "" ? p : "临时 Branch";
+  return p !== "" ? p : t("临时 Branch");
 }
 
 /** 已归档分区强制展开键：搜索命中归档优先，其次选中归档项；都没有回 null。键不变=同一强制态，键变化=新信号。 */

@@ -1,5 +1,6 @@
 // provider/model 组合选项的唯一实现：底栏（StatusBar）与默认模型（DefaultsSection）共用同一口径，
 // 避免两处 SEP/有效模型/回显兜底逐字双写后悄悄漂移。
+import { t } from "../i18n";
 import type { ProviderInfo } from "../types";
 
 // 组合项 value 编码分隔符（U+001F，providerId 与 model 均不可能包含该字符）。
@@ -39,7 +40,7 @@ function buildCombo(providerId: string, model?: string | null): Combo {
   return {
     providerId,
     model: model || null,
-    label: model ? `${providerId} / ${model}` : `${providerId} / （默认）`,
+    label: model ? `${providerId} / ${model}` : t("{providerId} / （默认）", { providerId }),
     value: buildComboValue(providerId, model),
   };
 }

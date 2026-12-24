@@ -2,19 +2,41 @@
 // 从 Sidebar.tsx 机械搬出，快照失效仍在渲染期派生，不用 effect 清零。
 import { useEffect, useRef, useState, type RefObject, type MouseEvent as ReactMouseEvent } from "react";
 import { useEscapeKey } from "./useEscapeKey";
+import { t } from "../i18n";
 import type { Branch, Thread } from "../types";
 
 type ArmedDelete = {
   kind: "thread" | "branch";
   id: string;
   sel: string;
-  confirmTitle: string;
-  confirmDesc: string;
+  // 确认标题/后果的原始参数（不是译文串）：渲染期按当前 locale 派生，切语言即时更新。
+  name: string;
+  n: number;
   anchorTop: number;
   anchorBottom: number;
   above: boolean;
   open: boolean;
 };
+
+// 确认卡标题 + 后果（按当前 locale 派生；armed 态只存参数不存译文）。
+function confirmOf(kind: "thread" | "branch", name: string, n: number): { confirmTitle: string; confirmDesc: string } {
+  if (kind === "thread") {
+    return {
+      confirmTitle: t("删除 Thread“{name}”？", { name }),
+      confirmDesc:
+        n > 0
+          ? t("其下 {n} 个 SubThread 将一并删除，相关文件会从磁盘删除。", { n })
+          : t("该 Thread 的相关文件会从磁盘删除。"),
+    };
+  }
+  return {
+    confirmTitle: t("删除 Branch“{name}”？", { name }),
+    confirmDesc:
+      n > 0
+        ? t("其下 {n} 个 Thread 将一并删除，相关文件会从磁盘删除。", { n })
+        : t("该 Branch 的相关文件会从磁盘删除。"),
+  };
+}
 
 // 确认态只看目标本身是否仍可删：SSE 用量/摘要刷新会替换整表数组引用，
 // 旧口径要求数组引用全等会让确认卡在用户阅读期间随机消失（2026-02-24 UI 审计 P0）。
@@ -57,15 +79,17 @@ export function useDeleteConfirmPopover({
   const [armed, setArmed] = useState<ArmedDelete | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
-  const armedValid =
+  const armedLive =
     armed &&
     armed.sel === selectedThreadId &&
     armed.open === sidebarOpen &&
     armedTargetAlive(armed.kind, armed.id, { threads, allThreads, branches, archived: archivedThreads })
       ? armed
       : null;
+  // 展示对象每次渲染按当前 locale 现拼（armedLive 保引用稳定，供下方 effect 依赖）。
+  const armedValid = armedLive ? { ...armedLive, ...confirmOf(armedLive.kind, armedLive.name, armedLive.n) } : null;
   const isConfirming = (kind: "thread" | "branch", id: string): boolean =>
-    armedValid !== null && armedValid.kind === kind && armedValid.id === id;
+    armedLive !== null && armedLive.kind === kind && armedLive.id === id;
   // 锚点：行相对侧栏的上下边，弹窗贴行下沿（下方不够贴上沿，用 translateY(-100%) 免量弹窗高）。
   const anchorOf = (e: ReactMouseEvent<HTMLElement>): { anchorTop: number; anchorBottom: number; above: boolean } | null => {
     const sidebar = sidebarRef.current;
@@ -106,12 +130,12 @@ export function useDeleteConfirmPopover({
   })();
 
   // 级联文案：有子孙点名 N 个 SubThread 一并删除，无子孙只提示删磁盘文件（T6：动词中文，名词英文）。
-  const deleteTitle = (t: Thread): string => {
-    const n = descendantCounts.get(t.id) ?? 0;
-    const name = t.title || t.id;
+  const deleteTitle = (thread: Thread): string => {
+    const n = descendantCounts.get(thread.id) ?? 0;
+    const name = thread.title || thread.id;
     return n > 0
-      ? `删除 Thread“${name}”？其下 ${n} 个 SubThread 将一并删除，相关文件会从磁盘删除。`
-      : `删除 Thread“${name}”？该 Thread 的相关文件会从磁盘删除。`;
+      ? t("删除 Thread“{name}”？其下 {n} 个 SubThread 将一并删除，相关文件会从磁盘删除。", { name, n })
+      : t("删除 Thread“{name}”？该 Thread 的相关文件会从磁盘删除。", { name });
   };
 
   // Branch 级联文案：点名Branch 下 N 个 Thread 一并删除（T6 口径：动词中文，名词英文）。
@@ -119,41 +143,39 @@ export function useDeleteConfirmPopover({
     const n = b.threadIds.length;
     const name = b.title || b.id;
     return n > 0
-      ? `删除 Branch“${name}”？其下 ${n} 个 Thread 将一并删除，相关文件会从磁盘删除。`
-      : `删除 Branch“${name}”？该 Branch 的相关文件会从磁盘删除。`;
+      ? t("删除 Branch“{name}”？其下 {n} 个 Thread 将一并删除，相关文件会从磁盘删除。", { name, n })
+      : t("删除 Branch“{name}”？该 Branch 的相关文件会从磁盘删除。", { name });
   };
 
-  // 弹窗拆分版：标题加粗、后果 warn 色，tooltip 仍用上两 full 串。
-  const threadConfirm = (t: Thread): { title: string; desc: string } => {
-    const n = descendantCounts.get(t.id) ?? 0;
-    const name = t.title || t.id;
-    return n > 0
-      ? { title: `删除 Thread“${name}”？`, desc: `其下 ${n} 个 SubThread 将一并删除，相关文件会从磁盘删除。` }
-      : { title: `删除 Thread“${name}”？`, desc: `该 Thread 的相关文件会从磁盘删除。` };
-  };
-  const branchConfirm = (b: Branch): { title: string; desc: string } => {
-    const n = b.threadIds.length;
-    const name = b.title || b.id;
-    return n > 0
-      ? { title: `删除 Branch“${name}”？`, desc: `其下 ${n} 个 Thread 将一并删除，相关文件会从磁盘删除。` }
-      : { title: `删除 Branch“${name}”？`, desc: `该 Branch 的相关文件会从磁盘删除。` };
-  };
-
-  const armThread = (t: Thread, e: ReactMouseEvent<HTMLElement>) => {
-    if (isConfirming("thread", t.id)) return;
+  const armThread = (thread: Thread, e: ReactMouseEvent<HTMLElement>) => {
+    if (isConfirming("thread", thread.id)) return;
     const anchor = anchorOf(e);
     if (!anchor) return;
-    const c = threadConfirm(t);
     triggerRef.current = e.currentTarget as HTMLElement;
-    setArmed({ kind: "thread", id: t.id, sel: selectedThreadId, open: sidebarOpen, confirmTitle: c.title, confirmDesc: c.desc, ...anchor });
+    setArmed({
+      kind: "thread",
+      id: thread.id,
+      sel: selectedThreadId,
+      open: sidebarOpen,
+      name: thread.title || thread.id,
+      n: descendantCounts.get(thread.id) ?? 0,
+      ...anchor,
+    });
   };
   const armBranch = (b: Branch, e: ReactMouseEvent<HTMLElement>) => {
     if (isConfirming("branch", b.id)) return;
     const anchor = anchorOf(e);
     if (!anchor) return;
-    const c = branchConfirm(b);
     triggerRef.current = e.currentTarget as HTMLElement;
-    setArmed({ kind: "branch", id: b.id, sel: selectedThreadId, open: sidebarOpen, confirmTitle: c.title, confirmDesc: c.desc, ...anchor });
+    setArmed({
+      kind: "branch",
+      id: b.id,
+      sel: selectedThreadId,
+      open: sidebarOpen,
+      name: b.title || b.id,
+      n: b.threadIds.length,
+      ...anchor,
+    });
   };
   const disarm = (retarget = false) => {
     setArmed(null);
@@ -161,9 +183,9 @@ export function useDeleteConfirmPopover({
   };
   // 弹窗期：Esc 关（焦点归还垃圾桶；IME 组字豁免走 useEscapeKey 捕获阶段），
   // 弹窗/垃圾桶外点按关，滚轮/resize 关（锚点会漂移）。
-  useEscapeKey(armedValid != null, () => disarm(true), { capture: true, preventDefault: true });
+  useEscapeKey(armedLive != null, () => disarm(true), { capture: true, preventDefault: true });
   useEffect(() => {
-    if (!armedValid) return;
+    if (!armedLive) return;
     const onPointer = (e: PointerEvent) => {
       const t = e.target as HTMLElement | null;
       if (t?.closest?.(".delete-popover") || t?.closest?.("[data-delete-btn]")) return;
@@ -178,7 +200,7 @@ export function useDeleteConfirmPopover({
       document.removeEventListener("scroll", onScrollOrResize, true);
       window.removeEventListener("resize", onScrollOrResize);
     };
-  }, [armedValid]);
+  }, [armedLive]);
 
   return { popoverRef, armedValid, isConfirming, armThread, armBranch, disarm, deleteTitle, deleteBranchTitle };
 }

@@ -14,6 +14,7 @@ import ProviderCard from "./settings/ProviderCard";
 import ProviderForm from "./settings/ProviderForm";
 import { splitKeySource } from "./settings/providerUtils";
 import UpdateSection from "./settings/UpdateSection";
+import { setLocalePref, useLocalePref, useT, type LocalePref } from "../i18n";
 import type { ThemeMode } from "../utils/theme";
 
 export type SettingsTab = "general" | "providers" | "subthreads" | "mcp" | "update" | "about";
@@ -24,19 +25,19 @@ export interface SettingsCloseGuard {
   requestClose: () => boolean;
 }
 
-const NAV: { id: SettingsTab; label: string }[] = [
-  { id: "general", label: "通用" },
-  { id: "providers", label: "供应商" },
-  { id: "subthreads", label: "默认模型" },
-  { id: "mcp", label: "MCP" },
-  { id: "update", label: "软件更新" },
-  { id: "about", label: "关于" },
+const NAV: SettingsTab[] = ["general", "providers", "subthreads", "mcp", "update", "about"];
+
+const THEME_OPTIONS: { value: ThemeMode; icon: IconName }[] = [
+  { value: "light", icon: "sun" },
+  { value: "dark", icon: "moon" },
+  { value: "system", icon: "monitor" },
 ];
 
-const THEME_OPTIONS: { value: ThemeMode; label: string; icon: IconName }[] = [
-  { value: "light", label: "浅色", icon: "sun" },
-  { value: "dark", label: "深色", icon: "moon" },
-  { value: "system", label: "跟随系统", icon: "monitor" },
+// 语言偏好三项：zh/en 用各自母语名（不进译文表，任何 locale 下都显示原样），system 走 t() 静态 key。
+const LANG_OPTIONS: { value: LocalePref; label: string }[] = [
+  { value: "system", label: "跟随系统" },
+  { value: "zh", label: "简体中文" },
+  { value: "en", label: "English" },
 ];
 
 export default function Settings({
@@ -68,6 +69,26 @@ export default function Settings({
   initialTab?: SettingsTab;
 }) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab ?? "providers");
+  const t = useT();
+  const langPref = useLocalePref();
+  const navLabel: Record<SettingsTab, string> = {
+    general: t("通用"),
+    providers: t("供应商"),
+    subthreads: t("默认模型"),
+    mcp: t("MCP"),
+    update: t("软件更新"),
+    about: t("关于"),
+  };
+  const themeLabel: Record<ThemeMode, string> = {
+    light: t("浅色"),
+    dark: t("深色"),
+    system: t("跟随系统"),
+  };
+  const themeTitle: Record<ThemeMode, string> = {
+    light: t("浅色（锁浅色）"),
+    dark: t("深色（锁深色）"),
+    system: t("跟随系统（跟随系统外观）"),
+  };
   // 放弃确认汇合点：form=表单关闭/切tab（弹窗内行）、settings=默认模型脏时切tab/关设置（主区行）。
   const [discardFor, setDiscardFor] = useState<"form" | "settings" | null>(null);
   const [pendingTab, setPendingTab] = useState<SettingsTab | null>(null);
@@ -120,8 +141,8 @@ export default function Settings({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       // 原生下拉展开/输入法组合中不劫持 Esc（window keydown 直达会误关弹窗）。
-      const t = e.target as HTMLElement | null;
-      if (e.isComposing || e.keyCode === 229 || (t && (t.tagName === "SELECT" || t.tagName === "TEXTAREA"))) return;
+      const el = e.target as HTMLElement | null;
+      if (e.isComposing || e.keyCode === 229 || (el && (el.tagName === "SELECT" || el.tagName === "TEXTAREA"))) return;
       // Dialog 捕获阶段已先处理本拍 Esc（defaultPrevented 为其标记）：它调的
       // onRequestClose 已走守卫/表单脏确认——确认行本拍刚上膛则到此为止不重复关；
       // 确认行在按 Esc 之前已在时，Esc 语义是落「继续」侧取消确认，故在此补取消。
@@ -182,43 +203,43 @@ export default function Settings({
   return (
     <div className="set-wrap">
       <div className="set-delta-layout">
-        <aside className="set-delta-side" aria-label="设置导航">
+        <aside className="set-delta-side" aria-label={t("设置导航")}>
           <nav className="set-delta-nav">
-            {NAV.map((x) => (
+            {NAV.map((id) => (
               <button
-                key={x.id}
-                aria-current={activeTab === x.id ? "true" : undefined}
-                className={`set-delta-item${activeTab === x.id ? " is-active" : ""}`}
-                onClick={() => requestTabChange(x.id)}
+                key={id}
+                aria-current={activeTab === id ? "true" : undefined}
+                className={`set-delta-item${activeTab === id ? " is-active" : ""}`}
+                onClick={() => requestTabChange(id)}
               >
-                {x.label}
+                {navLabel[id]}
               </button>
             ))}
           </nav>
           <div className="set-delta-foot">
-            <button className="btn is-ghost set-delta-footbtn" onClick={requestCloseSettings}>关闭</button>
+            <button className="btn is-ghost set-delta-footbtn" onClick={requestCloseSettings}>{t("关闭")}</button>
           </div>
         </aside>
         <div className="set-delta-main">
-          {!online && <div className="set-error">后端不可达</div>}
+          {!online && <div className="set-error">{t("后端不可达")}</div>}
           {discardFor === "settings" && (
-            <div className="set-row set-dirty-confirm" role="alertdialog" aria-label="放弃修改确认">
-              <span>放弃修改？</span>
+            <div className="set-row set-dirty-confirm" role="alertdialog" aria-label={t("放弃修改确认")}>
+              <span>{t("放弃修改？")}</span>
               <button type="button" className="btn is-danger" onClick={confirmDiscard}>
-                放弃
+                {t("放弃")}
               </button>
               <button type="button" className="btn is-ghost" autoFocus onClick={cancelDiscard}>
-                继续
+                {t("继续")}
               </button>
             </div>
           )}
           {activeTab === "providers" && (
-            <section className="set-section" aria-label="供应商列表">
+            <section className="set-section" aria-label={t("供应商列表")}>
               <div className="set-section-head">
-                <h3 className="set-h">供应商</h3>
+                <h3 className="set-h">{t("供应商")}</h3>
                 {!ps.formOpen && (
                   <button className="btn is-primary" onClick={ps.openCreate}>
-                    新建供应商
+                    {t("新建供应商")}
                   </button>
                 )}
               </div>
@@ -230,10 +251,10 @@ export default function Settings({
               )}
               {providers.length === 0 ? (
                 <div className="set-empty">
-                  还没有供应商，新建一个开始
+                  {t("还没有供应商，新建一个开始")}
                   {!ps.formOpen && (
                     <button className="btn is-primary" onClick={ps.openCreate}>
-                      新建供应商
+                      {t("新建供应商")}
                     </button>
                   )}
                 </div>
@@ -311,11 +332,31 @@ export default function Settings({
           {activeTab === "mcp" && <McpSection online={online} />}
           {activeTab === "general" && (
             <>
-              <section className="set-section" aria-label="通用">
+              <section className="set-section" aria-label={t("通用")}>
                 <div className="set-theme-block">
-                  <h3 className="set-h">主题</h3>
-                  <div className="set-theme-cards" role="radiogroup" aria-label="主题">
-                    {THEME_OPTIONS.map(({ value, label, icon }) => (
+                  <h3 className="set-h">{t("语言")}</h3>
+                  <div className="set-theme-cards" role="radiogroup" aria-label={t("语言")}>
+                    {LANG_OPTIONS.map((o) => (
+                      <button
+                        key={o.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={langPref === o.value}
+                        className={`set-theme-card${langPref === o.value ? " is-active" : ""}`}
+                        onClick={() => setLocalePref(o.value)}
+                      >
+                        <span>{o.value === "system" ? t("跟随系统") : o.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <p className="set-note">
+                    {t("默认跟随浏览器语言，可在这里固定为某一种。切换后界面立即生效。")}
+                  </p>
+                </div>
+                <div className="set-theme-block">
+                  <h3 className="set-h">{t("主题")}</h3>
+                  <div className="set-theme-cards" role="radiogroup" aria-label={t("主题")}>
+                    {THEME_OPTIONS.map(({ value, icon }) => (
                       <button
                         key={value}
                         type="button"
@@ -323,50 +364,48 @@ export default function Settings({
                         aria-checked={ds.theme === value}
                         className={`set-theme-card${ds.theme === value ? " is-active" : ""}`}
                         onClick={() => ds.handleThemeChange(value)}
-                        title={`${label}（${value === "system" ? "跟随系统外观" : value === "light" ? "锁浅色" : "锁深色"}）`}
+                        title={themeTitle[value]}
                       >
                         <Icon name={icon} size={20} strokeWidth={1.8} />
-                        <span>{label}</span>
+                        <span>{themeLabel[value]}</span>
                       </button>
                     ))}
                   </div>
-                  <p className="set-note">跟随系统时随系统外观切换，无需 JS 监听。</p>
+                  <p className="set-note">{t("跟随系统时随系统外观切换，无需 JS 监听。")}</p>
                 </div>
                 <div className="set-general-block">
-                  <h3 className="set-h">续跑</h3>
+                  <h3 className="set-h">{t("续跑")}</h3>
                   <label className={`set-toggle-row${!online || !ds.defaults || ds.defaultsSaving ? " is-disabled" : ""}`}>
                     <input
                       type="checkbox"
                       checked={!!ds.defaults?.llmJudgeContinue}
                       disabled={!online || !ds.defaults || ds.defaultsSaving}
                       onChange={(e) => void ds.handleLLMJudgeToggle(e.target.checked)}
-                      aria-label="LLM 判定未完工续跑"
+                      aria-label={t("LLM 判定未完工续跑")}
                     />
                     <span className="set-toggle-text">
-                      <span className="set-toggle-title">LLM 判定未完工续跑（实验性）</span>
+                      <span className="set-toggle-title">{t("LLM 判定未完工续跑（实验性）")}</span>
                       <span className="set-note">
-                        默认关闭。关闭时只按确定性信号续跑（冒号结尾、输出截断、空正文、未知工具提示）；打开后模型零工具调用收尾时还会额外用本 turn
-                        同款模型判断是否烂尾并自动续跑，每轮多一次模型调用，仅在需要时手动打开。
+                        {t("默认关闭。关闭时只按确定性信号续跑（冒号结尾、输出截断、空正文、未知工具提示）；打开后模型零工具调用收尾时还会额外用本 turn 同款模型判断是否烂尾并自动续跑，每轮多一次模型调用，仅在需要时手动打开。")}
                       </span>
                     </span>
                   </label>
                   {ds.defaultsError !== "" && <div className="set-error">{ds.defaultsError}</div>}
                 </div>
                 <div className="set-general-block">
-                  <h3 className="set-h">思考强度</h3>
+                  <h3 className="set-h">{t("思考强度")}</h3>
                   <label className={`set-toggle-row${!online || !ds.defaults || ds.defaultsSaving ? " is-disabled" : ""}`}>
                     <input
                       type="checkbox"
                       checked={!!ds.defaults?.autoThinkingEffort}
                       disabled={!online || !ds.defaults || ds.defaultsSaving}
                       onChange={(e) => void ds.handleAutoThinkingEffortToggle(e.target.checked)}
-                      aria-label="每 turn 自动判定思考强度"
+                      aria-label={t("每 turn 自动判定思考强度")}
                     />
                     <span className="set-toggle-text">
-                      <span className="set-toggle-title">每 turn 自动判定思考强度</span>
+                      <span className="set-toggle-title">{t("每 turn 自动判定思考强度")}</span>
                       <span className="set-note">
-                        默认关闭。开启后每 turn 开始时用 worker 模型按最后一条用户消息自动判定本轮思考强度，并覆盖底栏所选档位（不改底栏设置）；
-                        每 turn 多一次判官模型调用，仅本 turn 生效。
+                        {t("默认关闭。开启后每 turn 开始时用 worker 模型按最后一条用户消息自动判定本轮思考强度，并覆盖底栏所选档位（不改底栏设置）；每 turn 多一次判官模型调用，仅本 turn 生效。")}
                       </span>
                     </span>
                   </label>

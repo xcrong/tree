@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { useT } from "../i18n";
 import type { GitStatusInfo } from "../types";
 import { Icon } from "./icons";
 import type { TabId, ThreadTabs } from "../utils/mainView";
@@ -27,6 +28,7 @@ export default function MainTabs({
   onToggleRightPanel?: () => void;
   canToggleRightPanel?: boolean;
 }) {
+  const t = useT();
   // 全屏钮：整页进浏览器全屏（文档根元素）；状态只听 fullscreenchange 同步，Esc/系统手势退出也跟随，不乐观置态。
   const [isFullscreen, setIsFullscreen] = useState(() => document.fullscreenElement != null);
   useEffect(() => {
@@ -73,8 +75,8 @@ export default function MainTabs({
           type="button"
           className="main-tab-close"
           onClick={() => onClose(id)}
-          title={`关闭${label}`}
-          aria-label={`关闭${label}`}
+          title={t("关闭{label}", { label })}
+          aria-label={t("关闭{label}", { label })}
         >
           <Icon name="close" />
         </button>
@@ -85,18 +87,18 @@ export default function MainTabs({
   // 只作普通按钮组：无 tabpanel/aria-controls/方向键漫游，tablist/tab 是假 ARIA，
   // 补全需触及中央面板（各视图 id 与键盘焦点管理），成本远超本包；激活态改用 aria-current。
   return (
-    <nav className="main-tabs" aria-label="主视图">
-      {renderTab("thread", "Thread", false)}
-      {tabs.diff ? renderTab("diff", "Git", true, diffStat) : null}
+    <nav className="main-tabs" aria-label={t("主视图")}>
+      {renderTab("thread", t("Thread"), false)}
+      {tabs.diff ? renderTab("diff", t("Git"), true, diffStat) : null}
       {/* 多终端 Tab 各是独立 shell（实例键 tab:terminal:N，后端按 slot 分实例）；标题按当前位置编号。 */}
-      {tabs.terminals.map((id, i) => renderTab(id, i === 0 ? "终端" : `终端 ${i + 1}`, true))}
+      {tabs.terminals.map((id, i) => renderTab(id, i === 0 ? t("终端") : t("终端 {n}", { n: i + 1 }), true))}
       <button
         type="button"
         className="main-tab-add"
         onClick={onAddTerminal}
         disabled={!canAddTerminal}
-        title="新建终端"
-        aria-label="新建终端"
+        title={t("新建终端")}
+        aria-label={t("新建终端")}
       >
         <Icon name="plus" />
       </button>
@@ -108,8 +110,8 @@ export default function MainTabs({
             className={`main-tab-fullscreen-toggle${isFullscreen ? " is-active" : ""}`}
             onClick={toggleFullscreen}
             aria-pressed={isFullscreen}
-            title={isFullscreen ? "退出全屏" : "全屏"}
-            aria-label={isFullscreen ? "退出全屏" : "全屏"}
+            title={isFullscreen ? t("退出全屏") : t("全屏")}
+            aria-label={isFullscreen ? t("退出全屏") : t("全屏")}
           >
             <Icon name={isFullscreen ? "minimize" : "maximize"} strokeWidth={2} />
           </button>
@@ -121,8 +123,8 @@ export default function MainTabs({
             onClick={onToggleRightPanel}
             disabled={!canToggleRightPanel}
             aria-pressed={rightPanelOpen}
-            title="右侧终端面板（宽屏 ≥1500px 可见）：与编辑器同屏看终端"
-            aria-label="右侧终端面板开关"
+            title={t("右侧终端面板（宽屏 ≥1500px 可见）：与编辑器同屏看终端")}
+            aria-label={t("右侧终端面板开关")}
           >
             <Icon name="terminal" />
           </button>

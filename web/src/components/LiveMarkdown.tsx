@@ -6,6 +6,7 @@ import { ReasoningDetails } from "./ReasoningDetails";
 import { hasVisibleContent } from "../utils/visible";
 import { FOLLOW_GAP, isScrollRestoring, useFollowBottom } from "../hooks/useFollowBottom";
 import type { LiveBuf } from "../hooks/liveBuf";
+import { useT } from "../i18n";
 
 // 流式 markdown 预览补齐：只补渲染用串，不动原始累积串。
 // remark 本来就容错半截 * / link，唯一会吞布局的是未闭合围栏，奇数个 ``` 就临时闭合一个。
@@ -104,6 +105,7 @@ function pickTicker(tool: string, thinking: string, summary: string): string {
 // 流式尾块：已结束思考块 + 正文 markdown + 单行走马灯 + 整行树林。
 // memo 按 live 对象引用浅比（liveMap 条目稳定引用、空增量走 EMPTY_LIVE_BUF 常量），父重渲染时引用不变即跳过。
 function LiveMarkdownInner({ live }: { live: LiveBuf }) {
+  const t = useT();
   const { text, summary, thinking, tool, toolName, compact, reasoning } = live;
   const ref = useRef<HTMLDivElement>(null);
   // 用户上翻即松手：之前只看 gap<=160 就跟随，用户在底下想翻到第一章，
@@ -146,12 +148,12 @@ function LiveMarkdownInner({ live }: { live: LiveBuf }) {
     <div className="live-plain" ref={ref}>
       {/* 压缩进度块：turn 内压缩暂停期的独立特殊块，摘要增量直出；压完由 done 事件清除。 */}
       {hasVisibleContent(compact) && (
-        <div className="compact-progress" title="压缩完成后任务会自动续跑">
+        <div className="compact-progress" title={t("压缩完成后任务会自动续跑")}>
           <div className="compact-head">
             <span className="compact-dot" />
-            <span>上下文压缩 · 任务已暂停，压完自动续跑</span>
+            <span>{t("上下文压缩 · 任务已暂停，压完自动续跑")}</span>
           </div>
-          <div className="compact-body" tabIndex={0} role="region" aria-label="上下文压缩内容">
+          <div className="compact-body" tabIndex={0} role="region" aria-label={t("上下文压缩内容")}>
             <MemoMarkdown source={normalizePartialMarkdown(compact)} />
           </div>
         </div>

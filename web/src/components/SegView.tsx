@@ -16,12 +16,14 @@ import { MemoMarkdown } from "./markdownParts";
 import { ZoomableImage } from "./ImageLightbox";
 import MsgActions from "./MsgActions";
 import { rememberEntryCard } from "../hooks/useScrollMemory";
+import { useT } from "../i18n";
 
 // 可展开卡共用正文：全文 pre-wrap + 限高滚动（样式 .card-expand-body），
 // 长指令/长回报不把文档流撑爆，也不截断丢字。
 function ExpandableCardBody({ text, id }: { text: string; id?: string }) {
+  const t = useT();
   return (
-    <div className="card-expand-body" id={id} tabIndex={0} role="region" aria-label="展开内容">
+    <div className="card-expand-body" id={id} tabIndex={0} role="region" aria-label={t("展开内容")}>
       {text}
     </div>
   );
@@ -31,6 +33,7 @@ function ExpandableCardBody({ text, id }: { text: string; id?: string }) {
 // 恒给展开钮、不按字数分静态分支：折叠态是否被 ellipsis 截断取决于视口宽与字宽（窄屏几十字即截断），
 // 字符阈值判断不了，各端统一留一个可靠展开出口，短指令展开只是原样多行呈现、无害。
 function DispatchCardView({ src, text }: { src: string; text: string }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const bodyId = useId().replace(/:/g, "");
   const full = text.trim();
@@ -41,11 +44,11 @@ function DispatchCardView({ src, text }: { src: string; text: string }) {
         className="card-expand-head"
         aria-expanded={open}
         aria-controls={bodyId}
-        aria-label={open ? "收起父 Thread 指令" : "展开父 Thread 指令全文"}
-        title={open ? "收起父 Thread 指令" : "展开父 Thread 指令全文"}
+        aria-label={open ? t("收起父 Thread 指令") : t("展开父 Thread 指令全文")}
+        title={open ? t("收起父 Thread 指令") : t("展开父 Thread 指令全文")}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className="card-title">来自父 Thread 指令（{src}）</span>
+        <span className="card-title">{t("来自父 Thread 指令（{src}）", { src })}</span>
         <span className="subthread-chev" aria-hidden="true">
           {open ? "⌄" : "›"}
         </span>
@@ -72,6 +75,7 @@ function DoneCardView({
   hostThreadId: string;
   onOpenThread: (id: string) => void;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const bodyId = useId().replace(/:/g, "");
   const expandable = body.trim() !== "";
@@ -81,7 +85,7 @@ function DoneCardView({
         <button
           type="button"
           className="btn card-open-btn"
-          title={targetId ? `打开 ${label}` : label}
+          title={targetId ? t("打开 {label}", { label }) : label}
           disabled={!targetId}
           onClick={() => {
             if (targetId) {
@@ -101,11 +105,11 @@ function DoneCardView({
           ) : null}
         </button>
         {ok === false ? (
-          <span className="badge is-danger">已失败</span>
+          <span className="badge is-danger">{t("已失败")}</span>
         ) : ok === true ? (
-          <span className="badge is-ok">已完成</span>
+          <span className="badge is-ok">{t("已完成")}</span>
         ) : (
-          <span className="badge is-neutral">状态未知</span>
+          <span className="badge is-neutral">{t("状态未知")}</span>
         )}
         {expandable && (
           <button
@@ -113,10 +117,10 @@ function DoneCardView({
             className="card-expand-toggle"
             aria-expanded={open}
             aria-controls={bodyId}
-            title={open ? "收起回报全文" : "展开 SubThread 回报全文"}
+            title={open ? t("收起回报全文") : t("展开 SubThread 回报全文")}
             onClick={() => setOpen((v) => !v)}
           >
-            {open ? "收起" : "查看回报"}
+            {open ? t("收起") : t("查看回报")}
           </button>
         )}
       </div>
@@ -144,6 +148,7 @@ function SpawnCardView({
   task: string | null;
   onOpenThread: () => void;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const bodyId = useId().replace(/:/g, "");
   const expandable = !!task?.trim();
@@ -157,7 +162,7 @@ function SpawnCardView({
             rememberEntryCard(hostThreadId, subthreadId, "spawn");
             onOpenThread();
           }}
-          title="打开该 SubThread"
+          title={t("打开该 SubThread")}
         >
           <span className={`dot status-${status}`} role="img" aria-label={status}>
             <ThreadIcon status={status} />
@@ -167,17 +172,17 @@ function SpawnCardView({
             {kind && <span className="subthread-kind"> ({kind})</span>}
           </span>
           {status === "failed" || status === "cancelled" ? (
-            <span className="badge is-danger">已失败</span>
+            <span className="badge is-danger">{t("已失败")}</span>
           ) : status === "succeeded" ? (
-            <span className="badge is-ok">已完成</span>
+            <span className="badge is-ok">{t("已完成")}</span>
           ) : status === "running" ? (
-            <span className="badge is-neutral">运行中</span>
+            <span className="badge is-neutral">{t("运行中")}</span>
           ) : status === "pending" ? (
-            <span className="badge is-neutral">待启动</span>
+            <span className="badge is-neutral">{t("待启动")}</span>
           ) : status === "interrupted" ? (
-            <span className="badge is-neutral">已中断</span>
+            <span className="badge is-neutral">{t("已中断")}</span>
           ) : status === "archived" ? (
-            <span className="badge is-neutral">已归档</span>
+            <span className="badge is-neutral">{t("已归档")}</span>
           ) : null}
           <span className="subthread-chev" aria-hidden="true">
             ›
@@ -189,10 +194,10 @@ function SpawnCardView({
             className="card-expand-toggle"
             aria-expanded={open}
             aria-controls={bodyId}
-            title={open ? "收起派发指令" : "展开 Master 派发给该 SubThread 的指令全文"}
+            title={open ? t("收起派发指令") : t("展开 Master 派发给该 SubThread 的指令全文")}
             onClick={() => setOpen((v) => !v)}
           >
-            {open ? "收起" : "查看指令"}
+            {open ? t("收起") : t("查看指令")}
           </button>
         )}
       </div>
@@ -252,6 +257,7 @@ export function SegView({
   /** 用户消息操作条「从此处分叉」回调：传源 Thread ID 与该用户消息在 messages 中的下标。 */
   onFork?: (threadId: string, messageIndex: number) => void;
 }) {
+  const t = useT();
   const restStart = seg.start + (seg.userIdx !== null ? 1 : 0);
   const plan = planSeg(msgs, restStart, seg.end);
   // 段首时间章：取该段 user 消息的落盘时间（缺时间则整段不显，不编时间）。
@@ -404,7 +410,7 @@ export function SegView({
           // .md-body-wrap 是纯定位壳（同 .code-block-wrap 口径）：操作条浮在它右上角，.md-body 排版规则不动。
           return (
             <div className="md-body-wrap" key={item.key}>
-              <MsgActions threadId={threadId} text={item.text} label="助手回答" />
+              <MsgActions threadId={threadId} text={item.text} label={t("助手回答")} />
               {/* data-block=plan item key：引用块高亮锚按块精确定位源文（见 quoteAnchor.ts）。 */}
               <div className="md-body" data-block={item.key}>
                 <MemoMarkdown source={item.text} />

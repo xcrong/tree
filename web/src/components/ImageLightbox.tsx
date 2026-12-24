@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ImgHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import Dialog from "./Dialog";
 import { Icon } from "./icons";
+import { useT } from "../i18n";
 
 // 图片放大预览：缩略图与原图是同一 URL，只是展示尺寸不同，故不另拉资源、不依赖后端。
 // 弹窗行为（焦点陷阱 / Esc / 背景 inert / 焦点归还）复用 Dialog；仍 portal 到 body，
@@ -18,6 +19,7 @@ export function ImageLightbox({
   alt: string;
   onClose: () => void;
 }) {
+  const t = useT();
   // Dialog 不管滚动锁：灯箱全屏时锁住页面滚动防穿透。
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
@@ -31,7 +33,7 @@ export function ImageLightbox({
     <Dialog
       open
       onRequestClose={onClose}
-      label={alt ? `图片预览：${alt}` : "图片预览"}
+      label={alt ? t("图片预览：{alt}", { alt }) : t("图片预览")}
       maskClassName="img-lightbox-mask"
       className="img-lightbox-panel"
     >
@@ -39,8 +41,8 @@ export function ImageLightbox({
         type="button"
         className="img-lightbox-close"
         onClick={onClose}
-        aria-label="关闭图片预览"
-        title="关闭 (Esc)"
+        aria-label={t("关闭图片预览")}
+        title={t("关闭 (Esc)")}
       >
         <Icon name="close" size={18} />
       </button>
@@ -65,6 +67,7 @@ export function ZoomableImage({
   title,
   ...rest
 }: ImgHTMLAttributes<HTMLImageElement> & { src: string }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   if (!src) return null;
@@ -79,8 +82,8 @@ export function ZoomableImage({
           e.preventDefault();
           setOpen(true);
         }}
-        title={title ?? "点击放大查看"}
-        aria-label={alt ? `放大查看图片：${alt}` : "放大查看图片"}
+        title={title ?? t("点击放大查看")}
+        aria-label={alt ? t("放大查看图片：{alt}", { alt }) : t("放大查看图片")}
       >
         <img src={src} alt="" {...rest} />
       </button>

@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type { Message } from "../types";
 import type { NavItem } from "../components/MessageNav";
 import { splitSegs } from "./segSplit";
@@ -27,8 +28,8 @@ export function buildMsgNavItems(msgs: Message[]): NavItem[] {
     const full = label.split("\n")[0]?.trim() ?? "";
     out.push({
       id: `seg-${segKey(msgs, s)}`,
-      label: full ? truncateRunes(full, 20) : "图片消息",
-      title: full || "图片消息",
+      label: full ? truncateRunes(full, 20) : t("图片消息"),
+      title: full || t("图片消息"),
     });
   }
   return out;

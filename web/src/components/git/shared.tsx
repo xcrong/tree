@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { toErrorMessage } from "../../api/client";
+import { useT } from "../../i18n";
 import { useGitGate } from "../../hooks/useGitBusyGate";
 import { log } from "../../log";
 import type { GitChangeStatus } from "../../types";
@@ -61,12 +62,13 @@ const PANE_RESIZE_STEP = 20;
 
 // 分隔条：拖拽之外键盘也能调栏宽（role=separator + aria-value* 才读得出这是可调分栏）。
 export function PaneResizer({ width, onWidth }: { width: number; onWidth: (w: number) => void }) {
+  const t = useT();
   return (
     <div
       className="gv-resizer"
       role="separator"
       aria-orientation="vertical"
-      aria-label="调整列表栏宽"
+      aria-label={t("调整列表栏宽")}
       aria-valuemin={PANE_MIN_WIDTH}
       aria-valuemax={PANE_MAX_WIDTH}
       aria-valuenow={Math.round(width)}
@@ -128,22 +130,22 @@ const GLYPH_TONE: Record<GitChangeStatus, string> = {
 };
 
 // 字形本身对读屏是哑的：配一段 sr-only 文字，状态才不只靠形状/颜色表达。
-const GLYPH_LABEL: Record<GitChangeStatus, string> = {
-  M: "已修改",
-  A: "新增",
-  D: "删除",
-  R: "重命名",
-  "!": "冲突",
-  "?": "未跟踪",
-};
-
 export function StatusGlyph({ status }: { status: GitChangeStatus }) {
+  const t = useT();
+  const glyphLabel: Record<GitChangeStatus, string> = {
+    M: t("已修改"),
+    A: t("新增"),
+    D: t("删除"),
+    R: t("重命名"),
+    "!": t("冲突"),
+    "?": t("未跟踪"),
+  };
   return (
     <>
       <span className={`gv-glyph ${GLYPH_TONE[status]}`} aria-hidden="true">
         {status}
       </span>
-      <span className="sr-only">{GLYPH_LABEL[status]}</span>
+      <span className="sr-only">{glyphLabel[status]}</span>
     </>
   );
 }
@@ -166,12 +168,13 @@ export function StatPair({ insertions, deletions }: { insertions: number; deleti
 }
 
 export function RefreshButton({ loading, onRefresh }: { loading: boolean; onRefresh: () => void }) {
+  const t = useT();
   return (
     <button
       type="button"
       className="gv-icon-btn"
-      title="刷新"
-      aria-label="刷新"
+      title={t("刷新")}
+      aria-label={t("刷新")}
       disabled={loading}
       onClick={onRefresh}
     >

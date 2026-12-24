@@ -1,5 +1,6 @@
 import { useCallback, useState, type MouseEvent as ReactMouseEvent } from "react";
 import type { GitStatusInfo } from "../types";
+import { useT } from "../i18n";
 import { Icon } from "./icons";
 
 // 推拉可用性谓词（底栏与 Git 视图唯一口径）：有 upstream 且领先才露推送、落后才露拉取；
@@ -41,6 +42,7 @@ export function GitPushPullActions({
   buttonClassName: string;
   onAction: (kind: "push" | "pull") => void;
 }) {
+  const t = useT();
   const branch = git?.branch ?? "";
   const upstream = git?.upstream ?? "";
   const currentWorkdir = workdir ?? "";
@@ -117,22 +119,23 @@ export function GitPushPullActions({
   const behind = git.behind ?? 0;
   const pushTitle =
     inflight === "push"
-      ? "推送中…"
+      ? t("推送中…")
       : activePending?.kind === "push"
-        ? `确认推送 ${branch} 到 ${upstream}（领先 ${ahead}）`
-        : `推送 ${branch} 到 ${upstream}（需确认）`;
+        ? t("确认推送 {branch} 到 {upstream}（领先 {ahead}）", { branch, upstream, ahead })
+        : t("推送 {branch} 到 {upstream}（需确认）", { branch, upstream });
   const pullTitle =
     inflight === "pull"
-      ? "拉取中…"
+      ? t("拉取中…")
       : activePending?.kind === "pull"
-        ? `确认拉取 ${branch} → ${upstream}（落后 ${behind}）`
-        : `拉取 ${upstream} 并快进合并（不产生 merge commit，需确认）`;
+        ? t("确认拉取 {branch} → {upstream}（落后 {behind}）", { branch, upstream, behind })
+        : t("拉取 {upstream} 并快进合并（不产生 merge commit，需确认）", { upstream });
   // 确认行文案：分支与 upstream 同显，计数取现有 git.ahead/git.behind 真值字段；busy 时不露确认行（飞行态与反馈不变）。
   const confirmVisible =
     !busy && ((activePending?.kind === "push" && avail.push) || (activePending?.kind === "pull" && avail.pull));
   const confirmText = activePending
-    ? `${activePending.kind === "push" ? "推送" : "拉取"} ${branch} → ${upstream}` +
-      (activePending.kind === "push" ? `（领先 ${ahead}）` : `（落后 ${behind}，快进合并）`)
+    ? activePending.kind === "push"
+      ? t("推送 {branch} → {upstream}（领先 {ahead}）", { branch, upstream, ahead })
+      : t("拉取 {branch} → {upstream}（落后 {behind}，快进合并）", { branch, upstream, behind })
     : "";
   return (
     <>
@@ -174,16 +177,16 @@ export function GitPushPullActions({
             title={confirmText}
             aria-label={confirmText}
           >
-            {activePending?.kind === "push" ? "确认推送" : "确认拉取"}
+            {activePending?.kind === "push" ? t("确认推送") : t("确认拉取")}
           </button>
           <button
             type="button"
             className="btn-ghost git-confirm-cancel"
             onClick={handleCancelConfirmClick}
-            title="取消"
-            aria-label="取消"
+            title={t("取消")}
+            aria-label={t("取消")}
           >
-            取消
+            {t("取消")}
           </button>
         </span>
       ) : null}

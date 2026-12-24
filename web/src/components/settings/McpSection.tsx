@@ -4,10 +4,12 @@
 
 import { useEffect, useState } from "react";
 import { getMCPServers, toErrorMessage } from "../../api/client";
+import { useT } from "../../i18n";
 import { log } from "../../log";
 import type { MCPServerInfo } from "../../types";
 
 export default function McpSection({ online }: { online: boolean }) {
+  const t = useT();
   const [servers, setServers] = useState<MCPServerInfo[] | null>(null);
   const [error, setError] = useState("");
 
@@ -33,22 +35,22 @@ export default function McpSection({ online }: { online: boolean }) {
     };
   }, [online]);
 
-  const shownError = online ? error : "后端不可达";
+  const shownError = online ? error : t("后端不可达");
   const shownServers = online ? servers : null;
 
   return (
-    <section className="set-section" aria-label="MCP 服务器">
+    <section className="set-section" aria-label={t("MCP 服务器")}>
       <div className="set-section-head">
-        <h3 className="set-h">MCP 服务器</h3>
-        <span className="set-note">只读展示 · 配置文件 ~/.config/tree/mcp.toml，改后重启生效</span>
+        <h3 className="set-h">{t("MCP 服务器")}</h3>
+        <span className="set-note">{t("只读展示 · 配置文件 ~/.config/tree/mcp.toml，改后重启生效")}</span>
       </div>
       {shownError !== "" && <div className="set-error">{shownError}</div>}
       {shownServers === null ? (
         shownError === "" ? (
-          <div className="set-empty">加载中…</div>
+          <div className="set-empty">{t("加载中…")}</div>
         ) : null
       ) : shownServers.length === 0 ? (
-        <div className="set-empty">暂无服务器</div>
+        <div className="set-empty">{t("暂无服务器")}</div>
       ) : (
         <div className="set-list">
           {shownServers.map((s) => (
@@ -56,33 +58,33 @@ export default function McpSection({ online }: { online: boolean }) {
               <div className="set-card-head">
                 <span className="set-id">{s.id}</span>
                 {s.connected ? (
-                  <span className="set-badge-ok">已连接</span>
+                  <span className="set-badge-ok">{t("已连接")}</span>
                 ) : s.enabled ? (
-                  <span className="set-kind">未连接</span>
+                  <span className="set-kind">{t("未连接")}</span>
                 ) : (
-                  <span className="set-kind">已禁用</span>
+                  <span className="set-kind">{t("已禁用")}</span>
                 )}
               </div>
               <div className="set-meta set-mono">{s.url}</div>
               {s.error ? <div className="set-error">{s.error}</div> : null}
               {s.tools && s.tools.length > 0 ? (
                 <div className="set-models">
-                  {s.tools.map((t) => (
-                    <div className="set-card-head" key={t.registeredName}>
-                      <span className="set-id set-mono">{t.registeredName}</span>
-                      {t.readOnly ? (
-                        <span className="set-badge-ok">只读</span>
+                  {s.tools.map((tool) => (
+                    <div className="set-card-head" key={tool.registeredName}>
+                      <span className="set-id set-mono">{tool.registeredName}</span>
+                      {tool.readOnly ? (
+                        <span className="set-badge-ok">{t("只读")}</span>
                       ) : (
-                        <span className="set-kind">读写</span>
+                        <span className="set-kind">{t("读写")}</span>
                       )}
-                      {t.description ? (
-                        <span className="set-meta">{t.description}</span>
+                      {tool.description ? (
+                        <span className="set-meta">{tool.description}</span>
                       ) : null}
                     </div>
                   ))}
                 </div>
               ) : (
-                <div className="set-note">暂无工具</div>
+                <div className="set-note">{t("暂无工具")}</div>
               )}
             </div>
           ))}

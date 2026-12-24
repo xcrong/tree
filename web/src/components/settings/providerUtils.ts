@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import type { ModelDetailDTO, ModelProfileDTO, ProviderModelsResult, ThreadKind } from "../../types";
 
 export const KINDS: ThreadKind[] = ["worker", "explorer", "reviewer"];
@@ -28,18 +29,18 @@ export const KIND_LABELS: Record<string, string> = {
 export function detailMeta(d: ModelDetailDTO): string {
   const bits: string[] = [];
   if (d.reasoningLevels && d.reasoningLevels.length > 0) bits.push(d.reasoningLevels.join("/"));
-  else if (d.reasoning) bits.push("可思考·档位未知");
+  else if (d.reasoning) bits.push(t("可思考·档位未知"));
   if (d.contextTokens) bits.push(`ctx ${d.contextTokens}`);
   if (d.maxOutputTokens) bits.push(`out ${d.maxOutputTokens}`);
   const mods = (d.inputModalities ?? []).filter((m) => m !== "text");
   if (mods.length > 0) {
     const label = mods
-      .map((m) => (m === "image" ? "图" : m === "video" ? "视频" : m === "audio" ? "音频" : m.toUpperCase()))
+      .map((m) => (m === "image" ? t("图") : m === "video" ? t("视频") : m === "audio" ? t("音频") : m.toUpperCase()))
       .join("/");
-    bits.push(`输入 ${label}`);
+    bits.push(t("输入 {label}", { label }));
   }
-  if (d.toolCall === false) bits.push("无工具");
-  if (d.free) bits.push("免费");
+  if (d.toolCall === false) bits.push(t("无工具"));
+  if (d.free) bits.push(t("免费"));
   return bits.join(" · ");
 }
 
@@ -95,7 +96,7 @@ export const EMPTY_FORM: FormState = {
 // 明文永不回显；env/file 只回显“名字/路径”，不回密钥。
 export function splitKeySource(ks?: string): { tab: KeyTab; env: string; file: string; secretNote: string } {
   const fallback = { tab: "secret" as KeyTab, env: "", file: "", secretNote: "" };
-  if (!ks || ks === "none") return { ...fallback, secretNote: "当前未配置 key" };
+  if (!ks || ks === "none") return { ...fallback, secretNote: t("当前未配置 key") };
   if (ks.startsWith("api_key_env:")) {
     return { ...fallback, tab: "env", env: ks.slice("api_key_env:".length) };
   }
@@ -103,7 +104,7 @@ export function splitKeySource(ks?: string): { tab: KeyTab; env: string; file: s
     return { ...fallback, tab: "file", file: ks.slice("api_key_file:".length) };
   }
   if (ks === "api_key") {
-    return { ...fallback, secretNote: "当前已配置密文 key，不回显；留空即保持" };
+    return { ...fallback, secretNote: t("当前已配置密文 key，不回显；留空即保持") };
   }
   return fallback;
 }
@@ -242,25 +243,25 @@ export function mergePickSelection(prev: string[] | undefined, upstream: string[
 // 表单预览结论：把 source/error/空列表统一成 UI 文案，避免上游失败或空列表被当成「都已添加」。
 export function previewOutcome(r: ProviderModelsResult): { ok: boolean; error: string; note: string } {
   if (r.source === "upstream") {
-    if (r.models.length > 0) return { ok: true, error: "", note: `上游 ${r.models.length} 个模型` };
+    if (r.models.length > 0) return { ok: true, error: "", note: t("上游 {n} 个模型", { n: r.models.length }) };
     return {
       ok: false,
       error: "",
-      note: "上游返回了空列表，无法判断可用模型（检查地址/权限或上游不支持 /models）",
+      note: t("上游返回了空列表，无法判断可用模型（检查地址/权限或上游不支持 /models）"),
     };
   }
   return {
     ok: false,
-    error: r.error || "拉取失败，请检查地址与密钥",
-    note: "上游拉取失败，未获取到可用模型列表",
+    error: r.error || t("拉取失败，请检查地址与密钥"),
+    note: t("上游拉取失败，未获取到可用模型列表"),
   };
 }
 
 // keySource 脱敏展示：只回显来源，不暴露后端原始串。
 export function humanKeySource(ks?: string): string {
-  if (!ks || ks === "none") return "未配置 key";
-  if (ks === "api_key") return "已配置密文 key";
-  if (ks.startsWith("api_key_env:")) return `环境变量 ${ks.slice("api_key_env:".length)}`;
-  if (ks.startsWith("api_key_file:")) return `密钥文件 ${ks.slice("api_key_file:".length)}`;
+  if (!ks || ks === "none") return t("未配置 key");
+  if (ks === "api_key") return t("已配置密文 key");
+  if (ks.startsWith("api_key_env:")) return t("环境变量 {name}", { name: ks.slice("api_key_env:".length) });
+  if (ks.startsWith("api_key_file:")) return t("密钥文件 {path}", { path: ks.slice("api_key_file:".length) });
   return ks;
 }

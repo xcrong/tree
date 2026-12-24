@@ -12,6 +12,7 @@ import { Icon } from "./components/icons";
 import { LazyFallback, ManualBranchForm, MobileModelSelect, RightPanelMount, SettingsDialog, TerminalAreas, ThreadMainEmpty, computeSubSummary } from "./components/AppChrome";
 import type { SettingsCloseGuard, SettingsTab } from "./components/Settings";
 import { useLiveFeed } from "./hooks/useLiveFeed";
+import { useT } from "./i18n";
 import { useInflight } from "./hooks/useInflight";
 import { useThreadTabActions } from "./hooks/useThreadTabActions";
 import { threadIdFromHash, useAppPersistence } from "./hooks/useAppPersistence";
@@ -38,6 +39,7 @@ import { useIsMobileViewport } from "./hooks/useIsMobileViewport";
 const GitView = lazy(() => import("./components/GitView"));
 
 export default function App() {
+  const t = useT();
   // branches=Branch 列表；threads=已展开多个 Branch的 Thread并集（含 SubThread，用 parentThreadId 区分）。
   const [branches, setBranches] = useState<Branch[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
@@ -102,7 +104,7 @@ export default function App() {
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [defaults, setDefaults] = useState<DefaultsInfo | null>(null);
   // backend 瞬时文案独立状态；provider/model/effort 由下方直派生，不再混写同一对象。
-  const [backendText, setBackendText] = useState("连接中…");
+  const [backendText, setBackendText] = useState(() => t("连接中…"));
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 打开设置时定位的初始 Tab（契约：Settings 的 initialTab）；undefined 走 Settings 默认页。
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(undefined);
@@ -340,8 +342,8 @@ export default function App() {
     >
       {buildStale && (
         <div className="build-stale-banner" role="status">
-          <span>界面已更新，当前页面为旧版本</span>
-          <button type="button" className="btn-ghost" onClick={() => window.location.reload()}>重新加载</button>
+          <span>{t("界面已更新，当前页面为旧版本")}</span>
+          <button type="button" className="btn-ghost" onClick={() => window.location.reload()}>{t("重新加载")}</button>
         </div>
       )}
       <Sidebar
@@ -383,7 +385,7 @@ export default function App() {
             className="mobile-nav-btn"
             aria-expanded={layout.sidebarOpen}
             aria-controls="app-sidebar"
-            aria-label={layout.sidebarOpen ? "关闭 Thread 列表" : "打开 Thread 列表"}
+            aria-label={layout.sidebarOpen ? t("关闭 Thread 列表") : t("打开 Thread 列表")}
             onClick={layout.handleSidebarToggle}
           >
             <Icon name="panel-left" /> Thread
@@ -419,7 +421,7 @@ export default function App() {
             </Suspense>
           ) : (
             <div className="scroll">
-              <div className="stream-empty">先选一个 Thread，再看它的 Git 改动</div>
+              <div className="stream-empty">{t("先选一个 Thread，再看它的 Git 改动")}</div>
             </div>
           ))}
         {showThread && (
@@ -459,7 +461,7 @@ export default function App() {
       {layout.panelMount && (
         <RightPanelMount tid={layout.panelMount.tid} width={layout.rightPanelWidth} panelOpen={layout.showRightPanel} onResize={layout.handleRightPanelResize} onClose={layout.handleCloseRightPanel} onInsert={threadMutations.handleInsertTerminalText} onSend={threadMutations.handleSendTerminalText} />
       )}
-      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={showDiff ? null : gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={threadMutations.handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint="SubThread 模型请在设置的「默认模型」配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={threadMutations.handleStatusBarStop} gitBusy={gitBusy} gitAction={gitAction} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} inflight={inflight} />
+      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={showDiff ? null : gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={threadMutations.handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint={t("SubThread 模型请在设置的「默认模型」配，底栏只改 Thread")} canStop={selected?.status === "running"} stopping={stopping} onStop={threadMutations.handleStatusBarStop} gitBusy={gitBusy} gitAction={gitAction} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} inflight={inflight} />
       {settingsOpen && (
         <SettingsDialog
           online={online}
@@ -467,7 +469,7 @@ export default function App() {
           onProvidersChange={setProviders}
           initialTab={settingsInitialTab}
           currentSelection={{ provider: status.provider, model: status.model }}
-          switchDisabledReason={isSubSelected ? "当前选中的是子线程，请在「默认模型」配" : undefined}
+          switchDisabledReason={isSubSelected ? t("当前选中的是子线程，请在「默认模型」配") : undefined}
           onSwitchModel={threadMutations.handleSettingsSwitchModel}
           closeGuardRef={settingsCloseGuardRef}
           onClose={handleSettingsClose}

@@ -11,6 +11,7 @@ import {
 import { landThreadFull } from "../api/threads";
 import { useManualBranch } from "../components/AppChrome";
 import { log } from "../log";
+import { t } from "../i18n";
 import type { Branch, Thread } from "../types";
 import { activateTab, type ThreadTabs } from "../utils/mainView";
 import { forgetScroll } from "./useScrollMemory";
@@ -68,7 +69,7 @@ export function useBranchMutations({
   // 新建 Branch 等待态：点“新建 Branch”即弹系统框，true 时禁用入口防重入；取消静默收场。
   const [branchPicking, setBranchPicking] = useState(false);
   // 手动回落建 Branch（状态与提交在 AppChrome.useManualBranch）：原生框失败时由此展开表单，pick 处理沿用同组 setter。
-  const manualBranch = useManualBranch(adoptCreatedBranch, () => setBackendText("connected（/api）"));
+  const manualBranch = useManualBranch(adoptCreatedBranch, () => setBackendText(t("connected（/api）")));
   const { open: manualBranchOpen, setOpen: setManualBranchOpen, path: manualBranchPath, setPath: setManualBranchPath, error: manualBranchError, setError: setManualBranchError, submitting: manualBranchSubmitting, submitPath: handleCreateBranchManual, submitTemp: handleCreateTempBranch, cancel: handleCancelManualBranch } = manualBranch;
 
   // 新建 Branch：直接拉系统框，选定即建 Branch（标题后端取目录名），成功追加并展开；
@@ -77,30 +78,30 @@ export function useBranchMutations({
   const handlePickAndCreateBranch = useCallback(async (): Promise<Branch | null> => {
     if (!online || branchPicking) return null;
     setBranchPicking(true);
-    setBackendText("等待系统选择…");
+    setBackendText(t("等待系统选择…"));
     // pick 阶段标记：原生框抛错（含后端 501）时仍为 true，走手动回落；选定路径后建 Branch 的失败不走回落。
     let pickFailed = true;
     try {
       const picked = await pickNativeDir();
       pickFailed = false;
       if (picked.cancelled || typeof picked.path !== "string" || picked.path === "") {
-        setBackendText("connected（/api）");
+        setBackendText(t("connected（/api）"));
         return null;
       }
       const nb = await createBranch({ path: picked.path });
       adoptCreatedBranch(nb);
-      setBackendText("connected（/api）");
+      setBackendText(t("connected（/api）"));
       return nb;
     } catch (e) {
       if (pickFailed) {
         log.warn("app.pick_native_dir_failed", "原生目录选择失败，展开手动路径输入", e);
         setManualBranchError("");
         setManualBranchOpen(true);
-        setBackendText("connected（/api）");
+        setBackendText(t("connected（/api）"));
         return null;
       }
       log.warn("app.create_branch_failed", "新建 Branch 失败", e);
-      const msg = `新建 Branch 失败：${toErrorMessage(e)}`;
+      const msg = t("新建 Branch 失败：{msg}", { msg: toErrorMessage(e) });
       setBackendText(msg);
       showToast(msg, "error");
       return null;
@@ -138,11 +139,11 @@ export function useBranchMutations({
         setSidebarOpen(false);
         setPendingFocusThreadId(nt.id);
       }
-      setBackendText("connected（/api）");
+      setBackendText(t("connected（/api）"));
       return true;
     } catch (e) {
       log.warn("app.create_thread_failed", "新建 Thread 失败 branch=" + bid, e);
-      const msg = `新建 Thread 失败：${toErrorMessage(e)}`;
+      const msg = t("新建 Thread 失败：{msg}", { msg: toErrorMessage(e) });
       setBackendText(msg);
       showToast(msg, "error");
       return false;
@@ -185,10 +186,10 @@ export function useBranchMutations({
       setSelectedThreadId(nt.id);
       setTabsByThread((prev) => activateTab(prev, nt.id, "thread"));
       setPendingFocusThreadId(nt.id);
-      setBackendText("connected（/api）");
+      setBackendText(t("connected（/api）"));
     } catch (e) {
       log.warn("app.fork_thread_failed", `从消息分叉失败 thread=${sourceId} index=${messageIndex}`, e);
-      showToast(`分叉失败：${toErrorMessage(e)}`, "error");
+      showToast(t("分叉失败：{msg}", { msg: toErrorMessage(e) }), "error");
     } finally {
       forkInFlightRef.current = false;
     }
@@ -205,7 +206,7 @@ export function useBranchMutations({
         await deleteBranch(branchId);
       } catch (e) {
         log.warn("app.delete_branch_failed", "删除 Branch 失败 branch=" + branchId, e);
-        const msg = `删除 Branch 失败：${toErrorMessage(e)}`;
+        const msg = t("删除 Branch 失败：{msg}", { msg: toErrorMessage(e) });
         setBackendText(msg);
         showToast(msg, "error");
         return;
@@ -228,7 +229,7 @@ export function useBranchMutations({
       setSelectedThreadId((prev) =>
         focusAfterDeleteBranch(nextBranches, openBranchIds, nextThreads, branchId, prev, threadsRef.current),
       );
-      setBackendText("connected（/api）");
+      setBackendText(t("connected（/api）"));
     },
     [openBranchIds, removeThreadTabs, bumpBranchLoadGen, recentRef, setBackendText, branchesRef, setOpenBranchIds, loadedRef, setSelectedThreadId, setBranches, threadsRef, setThreads],
   );

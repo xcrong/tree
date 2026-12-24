@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useT } from "../../i18n";
 import type { ProviderInfo, ProviderModelsResult } from "../../types";
 import { KIND_LABELS, detailMeta, humanKeySource } from "./providerUtils";
 
@@ -50,6 +51,7 @@ export default function ProviderCard({
   switchDisabledReason?: string;
   switchingKey?: string | null;
 }) {
+  const t = useT();
   const [queryState, setQueryState] = useState({ id: p.id, text: "" });
   const [syncArmedKey, setSyncArmedKey] = useState<string | null>(null);
   const query = queryState.id === p.id ? queryState.text : "";
@@ -72,10 +74,10 @@ export default function ProviderCard({
   // 应用钮禁用时给出原因，否则用户只看到一个灰掉的「新增 0 · 移除 0」。
   const changeHint =
     pickedCount === 0
-      ? "至少勾选 1 个模型（供应商至少留 1 个档案）"
+      ? t("至少勾选 1 个模型（供应商至少留 1 个档案）")
       : noChange
-        ? "已与上游一致，无改动"
-        : "按上游列表增删模型，既有档案手调项保留";
+        ? t("已与上游一致，无改动")
+        : t("按上游列表增删模型，既有档案手调项保留");
   const q = query.trim().toLowerCase();
   const shownUpstream = upstream.filter((m) => {
     if (q === "") return true;
@@ -91,21 +93,21 @@ export default function ProviderCard({
     <div className="set-card">
       <div className="set-card-head">
         <span className="set-id">{p.id}</span>
-        {p.current && <span className="badge is-ok">当前供应商</span>}
+        {p.current && <span className="badge is-ok">{t("当前供应商")}</span>}
         <span className="badge is-neutral">
-          {p.kind ? `默认端点 ${KIND_LABELS[p.kind] ?? p.kind}` : "端点逐模型"}
+          {p.kind ? t("默认端点 {kind}", { kind: KIND_LABELS[p.kind] ?? p.kind }) : t("端点逐模型")}
         </span>
         <span className="set-card-actions">
-          <button className="btn is-ghost" onClick={() => onEdit(p)} title={`编辑 ${p.id}`}>
-            编辑
+          <button className="btn is-ghost" onClick={() => onEdit(p)} title={t("编辑 {id}", { id: p.id })}>
+            {t("编辑")}
           </button>
           <button
             className="btn is-ghost"
             onClick={() => onFetchModels(p)}
             disabled={loading}
-            title={`只读拉取 ${p.id} 的上游模型列表，不写入配置`}
+            title={t("只读拉取 {id} 的上游模型列表，不写入配置", { id: p.id })}
           >
-            {loading ? "拉取中…" : "拉取模型"}
+            {loading ? t("模型拉取中…") : t("拉取模型")}
           </button>
           {armed ? (
             <>
@@ -113,32 +115,32 @@ export default function ProviderCard({
                 className="btn is-danger armed"
                 disabled={deletingId === p.id}
                 onClick={() => onDelete(p)}
-                title={`确认删除 ${p.id}`}
+                title={t("确认删除 {id}", { id: p.id })}
               >
-                {deletingId === p.id ? "删除中…" : "确认删除？"}
+                {deletingId === p.id ? t("删除中…") : t("确认删除？")}
               </button>
               <button className="btn is-ghost" disabled={deletingId === p.id} onClick={onArmCancel}>
-                取消
+                {t("取消")}
               </button>
             </>
           ) : (
             <button
               className="btn is-danger"
               onClick={() => onDelete(p)}
-              title={p.current ? `当前供应商 ${p.id} 不可删，请先切换` : `删除 ${p.id}`}
+              title={p.current ? t("当前供应商 {id} 不可删，请先切换", { id: p.id }) : t("删除 {id}", { id: p.id })}
               disabled={p.current}
             >
-              删除
+              {t("删除")}
             </button>
           )}
         </span>
       </div>
       <div className="set-meta set-mono">{p.baseUrl || "—"}</div>
-      <div className="set-meta">密钥：{humanKeySource(p.keySource)}</div>
+      <div className="set-meta">{t("密钥：{source}", { source: humanKeySource(p.keySource) })}</div>
 
       {profiles.length > 0 ? (
         <div className="set-models-sec">
-          <div className="set-meta">已配置模型（{profiles.length}）</div>
+          <div className="set-meta">{t("已配置模型（{n}）", { n: profiles.length })}</div>
           <div className="set-model-tags">
             {profiles.map((pr) => {
               const isCur = currentSelection
@@ -154,22 +156,22 @@ export default function ProviderCard({
                   onClick={() => onSwitchModel(p, pr.id)}
                   title={
                     switching
-                      ? "切换中…"
+                      ? t("切换中…")
                       : isCur
-                        ? `正在使用 ${pr.id}`
+                        ? t("正在使用 {model}", { model: pr.id })
                         : switchDisabledReason
                           ? switchDisabledReason
-                          : `切到 ${p.id} / ${pr.id}（与底栏右下角相同）`
+                          : t("切到 {id} / {model}（与底栏右下角相同）", { id: p.id, model: pr.id })
                   }
                 >
-                  {switching ? "切换中…" : pr.id}
+                  {switching ? t("切换中…") : pr.id}
                 </button>
               );
             })}
           </div>
         </div>
       ) : (
-        <div className="set-meta">暂无已配置模型，点「拉取模型」添加或点编辑手填</div>
+        <div className="set-meta">{t("暂无已配置模型，点「拉取模型」添加或点编辑手填")}</div>
       )}
 
       {merr !== "" && <div className="set-error" role="alert">{merr}</div>}
@@ -177,23 +179,26 @@ export default function ProviderCard({
         <div className={`set-fetch${stale ? " is-stale" : ""}`}>
           <div className="set-fetch-head">
             <span className={stale ? "badge is-neutral" : "badge is-accent"}>
-              {stale ? "上次结果" : "上游拉取"}
+              {stale ? t("上次结果") : t("上游拉取")}
             </span>
             <span className="set-meta">
-              上游 {upstream.length} · 本地 {profiles.length}
-              {stale ? " · 本次拉取失败" : ` · 新增 ${addCount} / 移除 ${removeCount}`}
+              {t("上游 {upstream} · 本地 {local} · {detail}", {
+                upstream: upstream.length,
+                local: profiles.length,
+                detail: stale ? t("本次拉取失败") : t("新增 {add} / 移除 {remove}", { add: addCount, remove: removeCount }),
+              })}
             </span>
           </div>
 
           {stale && (
             <div className="set-error set-fetch-stale" role="alert">
-              本次拉取失败，下面是上次结果（勾选与应用已禁用）
+              {t("本次拉取失败，下面是上次结果（勾选与应用已禁用）")}
             </div>
           )}
 
           {fetched.source === "upstream" && upstream.length === 0 && (
             <div className="set-error">
-              上游返回了空列表，无法判断可用模型（检查地址/权限或上游不支持 /models）
+              {t("上游返回了空列表，无法判断可用模型（检查地址/权限或上游不支持 /models）")}
             </div>
           )}
 
@@ -204,29 +209,29 @@ export default function ProviderCard({
                   className="set-input set-fetch-search"
                   value={query}
                   onChange={(e) => setQueryState({ id: p.id, text: e.target.value })}
-                  placeholder="搜索上游模型…"
-                  aria-label="搜索上游模型"
+                  placeholder={t("搜索上游模型…")}
+                  aria-label={t("搜索上游模型")}
                 />
                 <button
                   type="button"
                   className="btn is-ghost"
                   disabled={busy || stale || shownUpstream.length === 0 || allShownSelected}
                   onClick={() => onSetPickSelection(p.id, shownUpstream, true)}
-                  title="全选当前筛选出的上游模型"
+                  title={t("全选当前筛选出的上游模型")}
                 >
-                  全选
+                  {t("全选")}
                 </button>
                 <button
                   type="button"
                   className="btn is-ghost"
                   disabled={busy || stale || shownUpstream.length === 0 || !shownUpstream.some((m) => selSet.has(m))}
                   onClick={() => onSetPickSelection(p.id, shownUpstream, false)}
-                  title="全不选当前筛选出的上游模型"
+                  title={t("全不选当前筛选出的上游模型")}
                 >
-                  全不选
+                  {t("全不选")}
                 </button>
                 <span className="set-meta">
-                  已选 {pickedCount}/{upstream.length}
+                  {t("已选 {picked}/{total}", { picked: pickedCount, total: upstream.length })}
                 </span>
               </div>
 
@@ -250,21 +255,21 @@ export default function ProviderCard({
                             checked={checked}
                             disabled={busy || stale}
                             onChange={() => onTogglePick(p.id, m)}
-                            aria-label={`勾选保留 ${m}`}
+                            aria-label={t("勾选保留 {model}", { model: m })}
                           />
                         </span>
-                        <span className="set-pickname" title={d?.displayName ? `${d.displayName}（${m}）` : m}>
+                        <span className="set-pickname" title={d?.displayName ? t("{name}（{model}）", { name: d.displayName, model: m }) : m}>
                           {name}
                         </span>
                         {configured.has(m) && (
-                          <span className="badge is-neutral" title={`本地已配置 ${m}`}>
-                            已配置
+                          <span className="badge is-neutral" title={t("本地已配置 {model}", { model: m })}>
+                            {t("已配置")}
                           </span>
                         )}
                         {meta !== "" && (
                           <span
                             className="set-meta set-mono"
-                            title={d?.nativeEndpoints?.length ? `${m} · 原生端点：${d.nativeEndpoints.join(", ")}` : m}
+                            title={d?.nativeEndpoints?.length ? t("{model} · 原生端点：{endpoints}", { model: m, endpoints: d.nativeEndpoints.join(", ") }) : m}
                           >
                             {meta}
                           </span>
@@ -274,13 +279,13 @@ export default function ProviderCard({
                   );
                 })}
                 {shownUpstream.length === 0 && (
-                  <li className="set-pickrow set-meta">没有匹配「{query}」的模型</li>
+                  <li className="set-pickrow set-meta">{t("没有匹配「{query}」的模型", { query })}</li>
                 )}
               </ul>
 
               {gone.length > 0 && (
                 <div className="set-gone">
-                  <div className="set-meta">上游未返回（勾选 = 移除，默认保留）</div>
+                  <div className="set-meta">{t("上游未返回（勾选 = 移除，默认保留）")}</div>
                   <ul className="set-picklist set-gone-list">
                     {gone.map((pr) => {
                       const checked = removedSet.has(pr.id);
@@ -293,13 +298,13 @@ export default function ProviderCard({
                                 checked={checked}
                                 disabled={busy || stale}
                                 onChange={() => onToggleRemoved(p.id, pr.id)}
-                                aria-label={`移除上游未返回的 ${pr.id}`}
+                                aria-label={t("移除上游未返回的 {model}", { model: pr.id })}
                               />
                             </span>
                             <span className="set-pickname" title={pr.id}>
                               {pr.id}
                             </span>
-                            <span className="badge is-neutral">本地档案</span>
+                            <span className="badge is-neutral">{t("本地档案")}</span>
                           </label>
                         </li>
                       );
@@ -313,17 +318,17 @@ export default function ProviderCard({
                   className="btn is-ghost"
                   disabled={!canApply}
                   onClick={() => setSyncArmedKey(syncKey)}
-                  title="按上游列表增删模型，既有档案手调项保留；点击后先确认"
+                  title={t("按上游列表增删模型，既有档案手调项保留；点击后先确认")}
                 >
-                  {busy ? "写入中…" : `应用变更（新增 ${addCount} · 移除 ${removeCount}）`}
+                  {busy ? t("写入中…") : t("应用变更（新增 {add} · 移除 {remove}）", { add: addCount, remove: removeCount })}
                 </button>
                 <span className="set-meta">{changeHint}</span>
               </div>
 
               {syncArmed && (
-                <div className="set-row set-dirty-confirm" role="alertdialog" aria-label="应用模型变更确认">
+                <div className="set-row set-dirty-confirm" role="alertdialog" aria-label={t("应用模型变更确认")}>
                   <span>
-                    将新增 {addCount}、移除 {removeCount}（其中上游未返回 {removedGone.length}）
+                    {t("将新增 {add}、移除 {remove}（其中上游未返回 {gone}）", { add: addCount, remove: removeCount, gone: removedGone.length })}
                   </span>
                   <button
                     className={`btn is-danger${removeCount > 0 ? " armed" : ""}`}
@@ -333,10 +338,10 @@ export default function ProviderCard({
                       onSyncModels(p, removedGone.map((pr) => pr.id));
                     }}
                   >
-                    确认应用
+                    {t("确认应用")}
                   </button>
                   <button className="btn is-ghost" onClick={() => setSyncArmedKey(null)}>
-                    取消
+                    {t("取消")}
                   </button>
                 </div>
               )}

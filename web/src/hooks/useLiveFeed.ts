@@ -5,6 +5,7 @@ import { isThreadGoneError } from "../components/tailDrafts";
 import { acceptSnapshot, canApplyToolPatch, collectSubtreeIds, inflightDetailsMissing, landThreadFull, loadBranchThreads, mergeResidentSummary, neighborAfterArchive } from "../api/threads";
 import { log } from "../log";
 import { asRecord, asString } from "../utils/asRecord";
+import { t } from "../i18n";
 import { parseCursor } from "../utils/eventCursor";
 import { forgetTerminalStatus, preferTerminalStatus, rememberTerminalStatus, unarchivedStatus } from "../utils/threadStatus";
 import { addUsage, normalizeUsage } from "../utils/usage";
@@ -15,6 +16,9 @@ import {
   mergeLiveDelta,
   type LiveBuf,
 } from "./liveBuf";
+
+const connectedBackendText = (): string => t("connected（/api）");
+const failedBackendText = (): string => t("failed，见日志");
 
 // tool_finished 增量载荷解析（后端 transport.ToolFinishedPayload，经 SSE 下发为小写键）。
 // 合法即 {messages(1-2 条), total?}：messages 是本次落盘的 1-2 条，
@@ -450,7 +454,7 @@ export function useLiveFeed({
       const anyRunning =
         fresh.some((t) => t.status === "running") ||
         prev.some((t) => t.status === "running" && !gone.has(t.id) && !freshById.has(t.id));
-      if (!anyRunning) setBackendText("connected（/api）");
+      if (!anyRunning) setBackendText(connectedBackendText());
     };
     // 一次 resync 只跑一轮；在途时又触发只置位，收尾后补跑一轮，防连续抖动拉爆。
     let resyncing = false;
@@ -774,8 +778,8 @@ export function useLiveFeed({
                   ? "interrupted"
                   : "cancelled";
           setThreads((prev) => prev.map((x) => (x.id === tid ? { ...x, status: optimistic } : x)));
-          if (t === "thread.completed") setBackendText("connected（/api）");
-          else if (t === "thread.failed") setBackendText("failed，见日志");
+          if (t === "thread.completed") setBackendText(connectedBackendText());
+          else if (t === "thread.failed") setBackendText(failedBackendText());
           else setBackendText(optimistic);
           // 乐观 status 先行：本地 status 不再卡 running，shouldShowLive 与 scroll streaming 类即时退场。
           // 本地收敛到最终状态需要一次全量（持久消息只在快照里）；丢了还有 resync 兜底

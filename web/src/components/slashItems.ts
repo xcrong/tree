@@ -1,4 +1,5 @@
 import type { CommandInfo } from "../types";
+import { t } from "../i18n";
 
 // 斜杠补全的纯逻辑层：不碰 React/ProseMirror，只把「已输入的 query + 命令表」
 // 算成菜单项与替换范围，供 @tiptap/suggestion 的 items/command 回调调用，
@@ -15,9 +16,9 @@ export interface SlashItem {
 
 // /compact 二级：空参等价 local（默认本地归档，无 LLM），soft 走 LLM 摘要；
 // snapshot 是旧别名，后端仍接受，但不再列出以免与 local 重复误导。
-const COMPACT_SUBCOMMANDS: { name: string; description: string }[] = [
-  { name: "local", description: "默认本地归档（无 LLM），空参同义" },
-  { name: "soft", description: "走 LLM 摘要" },
+const COMPACT_SUBCOMMANDS: { name: string }[] = [
+  { name: "local" },
+  { name: "soft" },
 ];
 
 const COMPACT_QUERY_RE = /^compact\s+(\S*)$/i;
@@ -31,7 +32,7 @@ export function resolveSlashItems(cmds: CommandInfo[], query: string): SlashItem
     return COMPACT_SUBCOMMANDS.filter((c) => c.name.toLowerCase().startsWith(prefix))
       .map((c) => ({
         name: c.name,
-        description: c.description,
+        description: c.name === "local" ? t("默认本地归档（无 LLM），空参同义") : t("走 LLM 摘要"),
         mode: "compact" as const,
         arg,
         label: `/compact ${c.name}`,

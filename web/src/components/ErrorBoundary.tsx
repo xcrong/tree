@@ -1,4 +1,5 @@
 import { Component, type ReactNode } from "react";
+import { t } from "../i18n";
 import { log } from "../log";
 import { isChunkLoadError, tryBuildReload } from "../utils/webBuild";
 import PixelTree from "./PixelTree";
@@ -31,10 +32,10 @@ export default class ErrorBoundary extends Component<{ children: ReactNode }, Bo
             <span className="brand-mark" aria-hidden="true"><PixelTree kind="oak" scale={1.5} /></span>
             <span className="set-h">TreeAgent</span>
           </div>
-          <p>{this.state.chunkFailed ? "界面已更新，请点重新加载" : "界面出了点问题，已记录到日志。"}</p>
+          <p>{this.state.chunkFailed ? t("界面已更新，请点重新加载") : t("界面出了点问题，已记录到日志。")}</p>
           <p className="brand-empty-detail">{this.state.error.message}</p>
           <button type="button" className="btn-ghost" onClick={() => window.location.reload()}>
-            重新加载
+            {t("重新加载")}
           </button>
         </div>
       );

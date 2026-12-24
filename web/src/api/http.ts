@@ -1,5 +1,6 @@
 // HTTP 传输层：BASE 拼接、JSON 收发、错误体归一（后端非 2xx 一律 {error} 中文）。
 // 单独成文件是为了让 api/client（业务接口）与 api/gitView 共用同一实现且互不循环依赖。
+import { t } from "../i18n";
 import { log } from "../log";
 
 // 同源为空串（后端与前端同站）；上传/附件直链复用同一前缀。
@@ -8,7 +9,7 @@ export const BASE = "";
 // 后端错误体一律 {error} 中文；网络层异常走 fetch 原错。
 function toErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
-  return String(err ?? "请求失败");
+  return String(err ?? t("请求失败"));
 }
 
 // HTTP 错误：message 保持后端 {error} 原文（UI 直展），另挂 status 供调用方判型（如 404 删本地）。
@@ -43,7 +44,7 @@ export async function reqTimeout<T>(path: string, init: RequestInit | undefined,
   try {
     return (await reqInner<T>(path, init, ctl.signal)).data;
   } catch (e) {
-    if (ctl.signal.aborted) { log.warn("api.timeout", (init?.method ?? "GET") + " " + path + " 请求超时", e); throw new Error(`${init?.method ?? "GET"} ${path} 请求超时`); }
+    if (ctl.signal.aborted) { log.warn("api.timeout", (init?.method ?? "GET") + " " + path + " 请求超时", e); throw new Error(t("{method} {path} 请求超时", { method: init?.method ?? "GET", path })); }
     throw e;
   } finally {
     window.clearTimeout(timer);
@@ -88,10 +89,10 @@ async function reqInner<T>(path: string, init: RequestInit | undefined, signal: 
     // 取消是调用方的正常流程（@ 补全连打取消上一个请求 / reqTimeout 超时自取消）：
     // 不是后端不可达，不记 error 日志，但仍抛错让调用方按 signal.aborted 判型丢弃。
     if (signal?.aborted === true || init?.signal?.aborted === true) {
-      throw new Error(`请求已取消：${path}`);
+      throw new Error(t("请求已取消：{path}", { path }));
     }
     log.error("api.unreachable", `${init?.method ?? "GET"} ${path} 后端不可达`, e);
-    throw new Error(`后端不可达：${toErrorMessage(e)}`);
+    throw new Error(t("后端不可达：{detail}", { detail: toErrorMessage(e) }));
   }
   if (!res.ok) {
     const label = `${init?.method ?? "GET"} ${path} -> ${res.status}`;

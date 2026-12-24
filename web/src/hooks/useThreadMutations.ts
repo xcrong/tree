@@ -16,6 +16,7 @@ import { collectSubtreeIds, landThreadFull } from "../api/threads";
 import { terminalMessageText } from "../components/tailDrafts";
 import { insertIntoThread } from "../components/tailInsert";
 import { log } from "../log";
+import { t } from "../i18n";
 import type { Branch, ProviderInfo, StatusInfo, Thread } from "../types";
 import { forgetTerminalStatus, unarchivedStatus } from "../utils/threadStatus";
 import { removeThreadSubtree } from "../utils/threadDelete";
@@ -92,7 +93,7 @@ export function useThreadMutations({
         await deleteThread(id);
       } catch (e) {
         log.warn("app.delete_thread_failed", `删除 Thread 失败 id=${id}`, e);
-        showToast(`删除失败：${toErrorMessage(e)}`, "error");
+        showToast(t("删除失败：{msg}", { msg: toErrorMessage(e) }), "error");
         return;
       }
       // 副作用（tabs/滚动/最近）用最新快照算一次 drop；列表过滤在 updater 里按 prev 再算，
@@ -120,7 +121,7 @@ export function useThreadMutations({
         await archiveThread(id, archived);
       } catch (e) {
         log.warn("app.archive_thread_failed", `${archived ? "归档" : "取消归档"} Thread 失败 id=${id}`, e);
-        showToast(`${archived ? "归档" : "取消归档"}失败：${toErrorMessage(e)}`, "error");
+        showToast(archived ? t("归档失败：{msg}", { msg: toErrorMessage(e) }) : t("取消归档失败：{msg}", { msg: toErrorMessage(e) }), "error");
         return;
       }
       // 与后端同口径：顶层目标整棵子树翻转，SubThread 目标单条翻转。
@@ -162,7 +163,7 @@ export function useThreadMutations({
         return false;
       }
       if (selected?.parentThreadId) {
-        return "SubThread 模型请在设置的「默认模型」配";
+        return t("SubThread 模型请在设置的「默认模型」配");
       }
       if (
         next.provider === status.provider &&
@@ -185,7 +186,7 @@ export function useThreadMutations({
           return true;
         } catch (e) {
           log.warn("app.thinking_effort_failed", "思考强度修改失败 thread=" + selectedThreadId, e);
-          return `思考强度未改：${toErrorMessage(e)}`;
+          return t("思考强度未改：{msg}", { msg: toErrorMessage(e) });
         }
       }
       try {
@@ -204,13 +205,13 @@ export function useThreadMutations({
             setThreads((prev) => landThreadFull(prev, updated, { keep: residentKeepIds() }));
           } catch (e) {
             log.warn("app.thread_model_failed", "Thread 模型修改失败 thread=" + selectedThreadId + " provider=" + info.id + " model=" + infoModel, e);
-            return `Thread 模型未改：${toErrorMessage(e)}`;
+            return t("Thread 模型未改：{msg}", { msg: toErrorMessage(e) });
           }
         }
         return true;
       } catch (e) {
         log.warn("app.provider_switch_failed", `切换 provider 失败 provider=${next.provider} model=${next.model ?? ""}`, e);
-        return `切换失败：${toErrorMessage(e)}`;
+        return t("切换失败：{msg}", { msg: toErrorMessage(e) });
       }
     },
     [online, status, selected, selectedThreadId, residentKeepIds, setThreads, setProviders],
@@ -251,17 +252,17 @@ export function useThreadMutations({
       if (RE_BUILTIN_COMPACT.test(first) && selected) {
         const arg = first.slice("/compact".length).trim().toLowerCase();
         const mode = arg === "soft" ? "soft" : undefined;
-        setBackendText("compact 中…");
+        setBackendText(t("compact 中…"));
         try {
           const r = await compactThread(selected.id, mode);
           const fresh = await getThread(selected.id);
           const keep = residentKeepIds();
           setThreads((prev) => landThreadFull(prev, fresh, { keep }));
-          setBackendText(`已压缩：${r.mode} ${r.before} → ${r.after} 条`);
+          setBackendText(t("已压缩：{mode} {before} → {after} 条", { mode: r.mode, before: r.before, after: r.after }));
           return true;
         } catch (e) {
           log.warn("app.compact_failed", "compact 失败 thread=" + selected.id + " mode=" + (mode ?? "snapshot"), e);
-          const msg = `compact 失败：${toErrorMessage(e)}`;
+          const msg = t("compact 失败：{msg}", { msg: toErrorMessage(e) });
           setBackendText(msg);
           showToast(msg, "error");
           return false;
@@ -293,7 +294,7 @@ export function useThreadMutations({
         return true;
       } catch (e) {
         log.warn("app.prompt_failed", (isSteer ? "steer" : "prompt") + " 失败 thread=" + selected.id, e);
-        const msg = `${isSteer ? "转向" : "发送"}失败：${toErrorMessage(e)}`;
+        const msg = isSteer ? t("转向失败：{msg}", { msg: toErrorMessage(e) }) : t("发送失败：{msg}", { msg: toErrorMessage(e) });
         setBackendText(msg);
         showToast(msg, "error");
         return false;
@@ -337,7 +338,7 @@ export function useThreadMutations({
       await interruptThread(selected.id);
     } catch (e) {
       log.warn("app.stop_failed", "停止失败 thread=" + selected.id, e);
-      const msg = `停止失败：${toErrorMessage(e)}`;
+      const msg = t("停止失败：{msg}", { msg: toErrorMessage(e) });
       setBackendText(msg);
       showToast(msg, "error");
     } finally {

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { getGitRemotes, gitRemote, toErrorMessage, type GitRemoteAction } from "../../api/client";
+import { useT } from "../../i18n";
 import { usePolling } from "../../hooks/usePolling";
 import { log } from "../../log";
 import type { GitRemote } from "../../types";
@@ -16,6 +17,7 @@ export default function RemotesPage({
   tick: number;
   onRefresh: () => void;
 }) {
+  const t = useT();
   const [remotes, setRemotes] = useState<GitRemote[] | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -67,8 +69,8 @@ export default function RemotesPage({
 
   const renderList = () => {
     if (error !== "" && remotes === null) return <Hint text={error} />;
-    if (remotes === null) return <Hint text="加载中…" />;
-    if (remotes.length === 0) return <Hint text="暂无远端" />;
+    if (remotes === null) return <Hint text={t("加载中…")} />;
+    if (remotes.length === 0) return <Hint text={t("暂无远端")} />;
     return (
       <div className="gv-list">
         {remotes.map((r) => {
@@ -81,7 +83,7 @@ export default function RemotesPage({
                 <span className="gv-card-title">{r.name}</span>
                 <span className="gv-toolbar-spacer" />
                 <button type="button" className="gv-btn" disabled={busy} onClick={() => act("fetch", { name: r.name })}>
-                  抓取
+                  {t("抓取")}
                 </button>
                 <button
                   type="button"
@@ -89,7 +91,7 @@ export default function RemotesPage({
                   disabled={busy}
                   onClick={() => setPendingRemove(r.name)}
                 >
-                  删除
+                  {t("删除")}
                 </button>
               </div>
               <div className="gv-card-detail">
@@ -99,7 +101,7 @@ export default function RemotesPage({
                       ↓ {fetchUrl}
                     </span>
                     <button type="button" className="gv-btn" onClick={() => copyUrl(fetchUrl)}>
-                      {copied === fetchUrl ? "已复制" : "复制远端地址"}
+                      {copied === fetchUrl ? t("已复制") : t("复制远端地址")}
                     </button>
                   </>
                 ) : null}
@@ -110,7 +112,7 @@ export default function RemotesPage({
                     ↑ {pushUrl}
                   </span>
                   <button type="button" className="gv-btn" onClick={() => copyUrl(pushUrl)}>
-                    {copied === pushUrl ? "已复制" : "复制远端地址"}
+                    {copied === pushUrl ? t("已复制") : t("复制远端地址")}
                   </button>
                 </div>
               ) : null}
@@ -124,9 +126,9 @@ export default function RemotesPage({
   return (
     <div className="gv-pane gv-pane-full">
       <div className="gv-toolbar">
-        <span className="gv-toolbar-title">远端</span>
+        <span className="gv-toolbar-title">{t("远端")}</span>
         <button type="button" className="gv-btn" disabled={busy} onClick={() => setFormOpen(true)}>
-          添加远端
+          {t("添加远端")}
         </button>
         <button
           type="button"
@@ -134,7 +136,7 @@ export default function RemotesPage({
           disabled={busy || remotes === null || remotes.length === 0}
           onClick={() => act("fetchAll")}
         >
-          全部抓取
+          {t("全部抓取")}
         </button>
         <span className="gv-toolbar-spacer" />
         <RefreshButton
@@ -148,7 +150,7 @@ export default function RemotesPage({
       {formOpen ? (
         <div className="gv-form">
           <label className="gv-form-row">
-            <span className="gv-form-label">名称</span>
+            <span className="gv-form-label">{t("名称")}</span>
             <input
               className="gv-input"
               placeholder="origin"
@@ -157,7 +159,7 @@ export default function RemotesPage({
             />
           </label>
           <label className="gv-form-row">
-            <span className="gv-form-label">地址</span>
+            <span className="gv-form-label">{t("地址")}</span>
             <input
               className="gv-input"
               placeholder="git@github.com:org/repo.git"
@@ -175,18 +177,18 @@ export default function RemotesPage({
                 setUrl("");
               }}
             >
-              取消
+              {t("取消")}
             </button>
             <button type="button" className="gv-btn" disabled={busy || name.trim() === "" || url.trim() === ""} onClick={submit}>
-              添加
+              {t("添加")}
             </button>
           </div>
         </div>
       ) : null}
       {pendingRemove !== "" ? (
-        <ConfirmBar title="确定删除这个远端？" detail={pendingRemove}>
+        <ConfirmBar title={t("确定删除这个远端？")} detail={pendingRemove}>
           <button type="button" className="gv-btn" onClick={() => setPendingRemove("")}>
-            取消
+            {t("取消")}
           </button>
           <button
             type="button"
@@ -198,7 +200,7 @@ export default function RemotesPage({
               act("remove", { name: target });
             }}
           >
-            删除
+            {t("删除")}
           </button>
         </ConfirmBar>
       ) : null}

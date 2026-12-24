@@ -6,6 +6,7 @@ import PixelTree from "./PixelTree";
 import type { SettingsCloseGuard, SettingsTab } from "./Settings";
 import type { Branch, ProviderInfo, StatusInfo, Thread } from "../types";
 import { createBranch, toErrorMessage } from "../api/client";
+import { t, useT } from "../i18n";
 import { log } from "../log";
 import { buildCombos, comboValue, parseCombo } from "../utils/providerCombos";
 import { showToast } from "../utils/toast";
@@ -22,10 +23,11 @@ export function clampRightPanelWidth(w: number): number {
   return Math.min(640, Math.max(320, Math.round(w)));
 }
 export function LazyFallback() {
+  const t = useT();
   return (
     <div className="brand-empty" role="status">
       <span className="brand-empty-tree"><PixelTree kind="sapling" scale={1.6} growth /></span>
-      <span>加载中…</span>
+      <span>{t("加载中…")}</span>
     </div>
   );
 }
@@ -66,7 +68,7 @@ export function useManualBranch(adopt: (nb: Branch) => void, onConnected: () => 
         log.warn("app.create_branch_manual_failed", "手动路径新建 Branch 失败", e);
         const msg = toErrorMessage(e);
         setError(msg);
-        showToast(`新建 Branch 失败：${msg}`, "error");
+        showToast(t("新建 Branch 失败：{msg}", { msg }), "error");
         return null;
       } finally {
         setSubmitting(null);
@@ -105,6 +107,7 @@ export function ManualBranchForm({
   onSubmitTemp: () => void;
   onCancel: () => void;
 }) {
+  const t = useT();
   return (
     <form
       className="manual-branch-fallback"
@@ -114,7 +117,7 @@ export function ManualBranchForm({
       }}
     >
       <label className="manual-branch-label">
-        Branch 目录（绝对路径）
+        {t("Branch 目录（绝对路径）")}
         <input
           type="text"
           className="manual-branch-input"
@@ -126,13 +129,13 @@ export function ManualBranchForm({
       </label>
       <div className="set-row">
         <button type="submit" className="btn-primary" disabled={submitting !== null || path.trim() === ""}>
-          {submitting === "path" ? "建 Branch 中…" : "确认建 Branch"}
+          {submitting === "path" ? t("建 Branch 中…") : t("确认建 Branch")}
         </button>
         <button type="button" onClick={onSubmitTemp} disabled={submitting !== null}>
-          {submitting === "temp" ? "建 Branch 中…" : "建临时 Branch（无目录）"}
+          {submitting === "temp" ? t("建 Branch 中…") : t("建临时 Branch（无目录）")}
         </button>
         <button type="button" onClick={onCancel} disabled={submitting !== null}>
-          取消
+          {t("取消")}
         </button>
       </div>
       {error && (
@@ -157,9 +160,12 @@ export function MobileModelSelect({
   isSubSelected: boolean;
   onStatusChange: (next: StatusInfo) => void;
 }) {
+  const t = useT();
+  // t 进依赖：默认档 label 是译文，切语言时要重算。
   const combos = useMemo(
     () => buildCombos(providers, { providerId: status.provider, model: status.model }),
-    [providers, status.provider, status.model],
+    // oxlint-disable-next-line react/exhaustive-deps -- t 经 buildCombos 间接读（默认档 label 是译文），切语言需重算
+    [providers, status.provider, status.model, t],
   );
   const value = useMemo(
     () => comboValue(combos, status.provider, status.model ?? ""),
@@ -177,8 +183,8 @@ export function MobileModelSelect({
       value={value}
       onChange={handleChange}
       disabled={providers.length === 0 || isSubSelected}
-      aria-label="供应商 / 模型"
-      title={isSubSelected ? "SubThread 模型请在设置的「默认模型」配，底栏只改 Thread" : "供应商 / 模型（只改当前 Thread 的模型；默认模型在设置页配）"}
+      aria-label={t("供应商 / 模型")}
+      title={isSubSelected ? t("SubThread 模型请在设置的「默认模型」配，底栏只改 Thread") : t("供应商 / 模型（只改当前 Thread 的模型；默认模型在设置页配）")}
     >
       {(providers.length === 0 || value === "") && (
         <option key="" value="">
@@ -208,16 +214,17 @@ export function ThreadMainEmpty({
   onRetry?: () => void;
   manualForm: ReactNode;
 }) {
+  const t = useT();
   if (kind === "loading") return <LazyFallback />;
   if (kind === "failed") {
     return (
       <div className="brand-empty" role="alert">
         <span className="brand-empty-tree"><PixelTree kind="oak" state="bare" scale={1.4} /></span>
-        <span>后端不可达，检查服务是否启动</span>
+        <span>{t("后端不可达，检查服务是否启动")}</span>
         {onRetry && (
           <div className="set-row" style={{ marginTop: 8 }}>
             <button type="button" className="btn-primary" onClick={onRetry}>
-              重试连接
+              {t("重试连接")}
             </button>
           </div>
         )}
@@ -227,10 +234,10 @@ export function ThreadMainEmpty({
   return (
     <div className="brand-empty">
       <span className="brand-empty-tree"><PixelTree kind="sprout" scale={1.8} /></span>
-      <span>暂无 Branch，先新建 Branch 再建 Thread</span>
+      <span>{t("暂无 Branch，先新建 Branch 再建 Thread")}</span>
       <div className="set-row" style={{ marginTop: 8 }}>
         <button className="btn-primary" onClick={onCreateBranch} disabled={branchPicking}>
-          {branchPicking ? "等待系统选择…" : "+ 新建 Branch"}
+          {branchPicking ? t("等待系统选择…") : t("+ 新建 Branch")}
         </button>
       </div>
       {manualForm}
@@ -326,8 +333,9 @@ export function SettingsDialog({
   onClose: () => void;
   onRequestClose: () => void;
 }) {
+  const t = useT();
   return (
-    <Dialog open={true} label="设置" maskClassName="dialog-mask" className="dialog settings-dialog" onRequestClose={onRequestClose}>
+    <Dialog open={true} label={t("设置")} maskClassName="dialog-mask" className="dialog settings-dialog" onRequestClose={onRequestClose}>
       <Suspense fallback={<LazyFallback />}>
         <SettingsLazy
           online={online}

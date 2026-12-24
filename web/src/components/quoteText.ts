@@ -5,6 +5,8 @@
 // 终端文本走 200 行/12000 字围栏是因为日志本身就是要保真的证据，两者用途不同故不共用上限。
 // 行数上限数原文本行（头尾各半、中间省略一行，与 prepareTerminalText 的 100+1+100 同口径，
 // 省略行额外占一行）；字符上限卡最终摘录串，截断后连省略行一起不超限。
+import { t } from "../i18n";
+
 export const QUOTE_MAX_LINES = 40;
 export const QUOTE_MAX_CHARS = 2000;
 
@@ -15,11 +17,11 @@ export function quoteExcerpt(raw: string): string {
   if (lines.length > QUOTE_MAX_LINES) {
     const half = Math.floor(QUOTE_MAX_LINES / 2);
     const omitted = lines.length - half * 2;
-    lines = [...lines.slice(0, half), `…（中间 ${omitted} 行已省略）`, ...lines.slice(-half)];
+    lines = [...lines.slice(0, half), t("…（中间 {omitted} 行已省略）", { omitted }), ...lines.slice(-half)];
   }
   let excerpt = lines.join("\n");
   if (excerpt.length > QUOTE_MAX_CHARS) {
-    const suffix = "\n…（引用过长，已截断）";
+    const suffix = "\n" + t("…（引用过长，已截断）");
     let cut = excerpt.slice(0, Math.max(0, QUOTE_MAX_CHARS - suffix.length));
     // 截断点不能劈开代理对（emoji 等四字节字符），孤悬高代理直接丢掉那一码元。
     while (cut.length > 0) {
