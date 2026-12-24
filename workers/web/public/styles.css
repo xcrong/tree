@@ -1,0 +1,402 @@
+/* TreeAgent 官网样式。颜色取 web/src/styles/tokens.css 的双主题档位，
+   品牌场景用苔绿 #4c7a57 / #82b28d，不用树蓝。 */
+:root {
+	--bg: #fafafa;
+	--panel: #ffffff;
+	--text: #1a1a1a;
+	--dim: #5f5f5f;
+	--faint: #6b6b6b;
+	--line: #e3e5e3;
+	--moss: #4c7a57;
+	--moss-hi: #82b28d;
+	--moss-soft: #ecf3ee;
+	--code-bg: #0d1117;
+	--code-text: #e6ebe6;
+	--warn-bg: #fff8e6;
+	--warn-line: #e6a700;
+	--shadow: 0 1px 2px rgba(14, 19, 16, 0.06), 0 8px 24px rgba(14, 19, 16, 0.05);
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--bg: #0e1310;
+		--panel: #151b17;
+		--text: #e6ebe6;
+		--dim: #a8b3a8;
+		--faint: #9aa59a;
+		--line: #24302a;
+		--moss: #82b28d;
+		--moss-hi: #a3cca9;
+		--moss-soft: #18241c;
+		--code-bg: #0a0e0c;
+		--code-text: #e6ebe6;
+		--warn-bg: #2a2109;
+		--warn-line: #e6a700;
+		--shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.3);
+	}
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html {
+	scroll-behavior: smooth;
+}
+
+body {
+	margin: 0;
+	background: var(--bg);
+	color: var(--text);
+	font: 16px/1.65 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC",
+		sans-serif;
+	-webkit-font-smoothing: antialiased;
+}
+
+code {
+	font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+	font-size: 0.9em;
+	background: var(--moss-soft);
+	color: var(--text);
+	padding: 0.1em 0.35em;
+	border-radius: 4px;
+}
+
+a {
+	color: var(--moss);
+	text-decoration: none;
+}
+
+a:hover {
+	text-decoration: underline;
+}
+
+.wrap {
+	max-width: 960px;
+	margin: 0 auto;
+	padding: 0 20px;
+}
+
+.skip {
+	position: absolute;
+	left: -9999px;
+}
+
+header.wrap {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	padding-top: 20px;
+	padding-bottom: 20px;
+}
+
+.brand .logo {
+	display: block;
+	width: auto;
+}
+
+.logo-dark {
+	display: none;
+}
+
+@media (prefers-color-scheme: dark) {
+	.logo-light {
+		display: none;
+	}
+	.logo-dark {
+		display: block;
+	}
+}
+
+header nav {
+	display: flex;
+	align-items: center;
+	gap: 18px;
+	font-size: 14px;
+}
+
+header nav a {
+	color: var(--dim);
+}
+
+.lang {
+	font: inherit;
+	font-size: 13px;
+	color: var(--dim);
+	background: transparent;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	padding: 4px 10px;
+	cursor: pointer;
+}
+
+.lang:hover {
+	color: var(--text);
+	border-color: var(--moss);
+}
+
+main {
+	padding-bottom: 40px;
+}
+
+section {
+	margin: 64px 0;
+}
+
+.hero {
+	margin-top: 32px;
+}
+
+.kicker {
+	margin: 0 0 8px;
+	color: var(--moss);
+	font-weight: 700;
+	letter-spacing: 0.02em;
+}
+
+.hero h1 {
+	margin: 0 0 16px;
+	font-size: clamp(28px, 4.4vw, 42px);
+	line-height: 1.2;
+	letter-spacing: -0.01em;
+}
+
+.lede {
+	max-width: 680px;
+	color: var(--dim);
+	font-size: 17px;
+}
+
+.cta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px;
+	margin: 24px 0 16px;
+}
+
+.btn {
+	display: inline-block;
+	padding: 10px 18px;
+	border-radius: 8px;
+	border: 1px solid var(--line);
+	background: var(--panel);
+	color: var(--text);
+	font-size: 15px;
+	font-weight: 600;
+}
+
+.btn:hover {
+	text-decoration: none;
+	border-color: var(--moss);
+}
+
+.btn.primary {
+	background: var(--moss);
+	border-color: var(--moss);
+	color: #10160f;
+}
+
+@media (prefers-color-scheme: light) {
+	.btn.primary {
+		color: #f7fbf7;
+	}
+}
+
+.meta {
+	color: var(--faint);
+	font-size: 13px;
+	margin: 0;
+}
+
+h2 {
+	font-size: 24px;
+	margin: 0 0 8px;
+	letter-spacing: -0.01em;
+}
+
+.section-lede {
+	color: var(--dim);
+	margin-top: 0;
+	max-width: 680px;
+}
+
+.grid {
+	display: grid;
+	gap: 16px;
+	margin-top: 20px;
+}
+
+.grid.three {
+	grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+.grid.two {
+	grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+}
+
+.card {
+	background: var(--panel);
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	padding: 18px 20px;
+	box-shadow: var(--shadow);
+}
+
+.card h3 {
+	margin: 0 0 8px;
+	font-size: 16px;
+}
+
+.card p {
+	margin: 0;
+	color: var(--dim);
+	font-size: 14px;
+}
+
+.step {
+	display: inline-grid;
+	place-items: center;
+	width: 22px;
+	height: 22px;
+	margin-right: 6px;
+	border-radius: 6px;
+	background: var(--moss-soft);
+	color: var(--moss);
+	font-size: 12px;
+	font-weight: 700;
+}
+
+.states {
+	width: 100%;
+	max-width: 680px;
+	margin-top: 20px;
+	border-collapse: collapse;
+	background: var(--panel);
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	overflow: hidden;
+}
+
+.states th,
+.states td {
+	padding: 12px 14px;
+	text-align: left;
+	border-bottom: 1px solid var(--line);
+	font-size: 14px;
+}
+
+.states th {
+	color: var(--faint);
+	font-weight: 600;
+	font-size: 13px;
+	background: var(--moss-soft);
+}
+
+.states tr:last-child td {
+	border-bottom: none;
+}
+
+.states td:first-child {
+	width: 84px;
+}
+
+.states img {
+	display: block;
+	image-rendering: pixelated;
+}
+
+.shots {
+	display: grid;
+	gap: 16px;
+	grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+	margin-top: 20px;
+}
+
+.shots figure {
+	margin: 0;
+	background: var(--panel);
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	overflow: hidden;
+	box-shadow: var(--shadow);
+}
+
+.shots img {
+	display: block;
+	width: 100%;
+	height: auto;
+}
+
+.shots figcaption {
+	padding: 8px 12px;
+	font-size: 13px;
+	color: var(--faint);
+	border-top: 1px solid var(--line);
+}
+
+.cmd {
+	margin: 12px 0;
+	padding: 14px 16px;
+	background: var(--code-bg);
+	color: var(--code-text);
+	border-radius: 10px;
+	overflow-x: auto;
+	font-size: 14px;
+}
+
+.cmd code {
+	background: transparent;
+	color: inherit;
+	padding: 0;
+}
+
+.warn {
+	background: var(--warn-bg);
+	border: 1px solid var(--warn-line);
+	border-left-width: 4px;
+	border-radius: 10px;
+	padding: 16px 18px;
+	max-width: 720px;
+}
+
+.warn p {
+	margin: 0 0 8px;
+	font-size: 14px;
+}
+
+.warn p:last-child {
+	margin-bottom: 0;
+}
+
+footer.wrap {
+	border-top: 1px solid var(--line);
+	padding-top: 20px;
+	padding-bottom: 40px;
+	color: var(--dim);
+	font-size: 13px;
+}
+
+footer.wrap p {
+	margin: 0 0 6px;
+}
+
+footer .dim {
+	color: var(--faint);
+}
+
+[hidden] {
+	display: none !important;
+}
+
+@media (max-width: 640px) {
+	header.wrap {
+		flex-wrap: wrap;
+	}
+	header nav {
+		gap: 12px;
+	}
+	section {
+		margin: 48px 0;
+	}
+}

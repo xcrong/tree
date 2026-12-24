@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>TreeAgent (ta) — 自托管、浏览器里的编码 Agent 调度台</title>
+		<meta name="description" content="TreeAgent (ta) 是一个自托管、跑在浏览器里的编码 Agent 调度台：Branch → Thread → SubThread 三层委派，像素树的形态即状态，单二进制自带工具与模型接入。" />
+		<meta property="og:title" content="TreeAgent (ta) — World is a Tree." />
+		<meta property="og:description" content="Self-hosted, browser-based coding agent harness. Branch → Thread → SubThread, pixel trees whose shape is the state, single binary." />
+		<meta property="og:image" content="/brand/social-preview.png" />
+		<meta property="og:type" content="website" />
+		<meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)" />
+		<meta name="theme-color" content="#0e1310" media="(prefers-color-scheme: dark)" />
+		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+		<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
+		<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+		<link rel="manifest" href="/site.webmanifest" />
+		<link rel="stylesheet" href="/styles.css" />
+	</head>
+	<body>
+		<a class="skip" href="#main">/ 跳到正文</a>
+
+		<!-- 中文 -->
+		<div data-lang="zh">
+			<header class="wrap">
+				<a class="brand" href="/" aria-label="TreeAgent">
+					<img class="logo logo-light" src="/brand/logo-horizontal.svg" alt="TreeAgent" height="40" />
+					<img class="logo logo-dark" src="/brand/logo-horizontal-dark.svg" alt="TreeAgent" height="40" />
+				</a>
+				<nav>
+					<a href="https://github.com/xcrong/tree">GitHub</a>
+					<a href="#install">安装</a>
+					<a href="#states">状态</a>
+					<a href="#security">安全</a>
+					<button type="button" class="lang" data-set-lang="en" title="English">EN</button>
+				</nav>
+			</header>
+
+			<main id="main" class="wrap">
+				<section class="hero">
+					<p class="kicker">World is a Tree.</p>
+					<h1>自托管、浏览器里的编码 Agent 调度台</h1>
+					<p class="lede">
+						TreeAgent（<code>ta</code>）用 <strong>Branch → Thread → SubThread</strong> 三层结构派活，
+						像素树的形态即状态，单二进制自带工具与模型接入。
+					</p>
+					<div class="cta">
+						<a class="btn primary" href="#install">一行安装</a>
+						<a class="btn" href="https://github.com/xcrong/tree">源码（MIT）</a>
+					</div>
+					<p class="meta">Go 后端 · 内嵌 React UI · 单二进制 · 开源 MIT</p>
+				</section>
+
+				<section id="model">
+					<h2>一棵树，一层层派活</h2>
+					<div class="grid three">
+						<article class="card">
+							<h3><span class="step">1</span> Branch</h3>
+							<p>一个工作区里的长期分支，绑定一个路径；任务在这里持续生长，不换上下文。</p>
+						</article>
+						<article class="card">
+							<h3><span class="step">2</span> Thread</h3>
+							<p>对话主线：提需求、看进展、追加指令（<code>steer</code>）或打断，所有信息落在同一条时间流上。</p>
+						</article>
+						<article class="card">
+							<h3><span class="step">3</span> SubThread</h3>
+							<p>由 <code>spawn</code> 起的子线程，各自独立干活并只回一份 Summary；不自动合回，父线程决定怎么用。</p>
+						</article>
+					</div>
+				</section>
+
+				<section id="states">
+					<h2>形态即状态</h2>
+					<p class="section-lede">不用读状态标签，看树长什么样就知道跑到哪了。</p>
+					<table class="states">
+						<thead>
+							<tr><th>形态</th><th>状态</th><th>含义</th></tr>
+						</thead>
+						<tbody>
+							<tr>
+								<td><img src="/brand/states/pending.svg" alt="幼苗" width="40" height="40" /></td>
+								<td><code>pending</code></td>
+								<td>幼苗：已排队，还没发芽</td>
+							</tr>
+							<tr>
+								<td><img src="/brand/states/running.svg" alt="生长小树" width="45" height="50" /></td>
+								<td><code>running</code></td>
+								<td>生长小树：正在干活</td>
+							</tr>
+							<tr>
+								<td><img src="/brand/states/succeeded.svg" alt="挂果橡树" width="64" height="64" /></td>
+								<td><code>succeeded</code></td>
+								<td>挂果橡树：交付完成</td>
+							</tr>
+							<tr>
+								<td><img src="/brand/states/failed.svg" alt="光秃橡树" width="64" height="64" /></td>
+								<td><code>failed</code></td>
+								<td>光秃橡树：失败或中断</td>
+							</tr>
+						</tbody>
+					</table>
+				</section>
+
+				<section id="shots">
+					<h2>界面</h2>
+					<p class="section-lede">浅色与深色两套主题，同一份界面。</p>
+					<div class="shots">
+						<figure>
+							<img src="/screenshots/ui-light.png" alt="TreeAgent 工作台（浅色）" loading="lazy" />
+							<figcaption>浅色</figcaption>
+						</figure>
+						<figure>
+							<img src="/screenshots/ui-dark.png" alt="TreeAgent 工作台（深色）" loading="lazy" />
+							<figcaption>深色</figcaption>
+						</figure>
+					</div>
+				</section>
+
+				<section id="binary">
+					<h2>单二进制，自带工具与模型接入</h2>
+					<div class="grid two">
+						<article class="card">
+							<h3>一个文件跑起来</h3>
+							<p>Go 后端 + 内嵌 React UI，本地或 headless 服务器都能跑；浏览器打开 <code>http://127.0.0.1:3417</code> 即可。</p>
+						</article>
+						<article class="card">
+							<h3>模型自己接</h3>
+							<p><code>~/.config/tree/config.toml</code> 里配一个 provider（<code>chat</code> / <code>responses</code> / <code>anthropic</code>）与 model profile，支持 thinking 档位。</p>
+						</article>
+						<article class="card">
+							<h3>工具全自动放行</h3>
+							<p><code>spawn</code> / <code>codemode</code> / <code>steer</code> / <code>exec</code> 直接跑，无审批弹窗；共享磁盘 checkout，不拷副本。</p>
+						</article>
+						<article class="card">
+							<h3>三层锁死，不套娃</h3>
+							<p>Branch → Thread → SubThread，SubThread 不再开子线程，同父并发有上限；每层边界清晰，不越层 import。</p>
+						</article>
+					</div>
+				</section>
+
+				<section id="install">
+					<h2>安装</h2>
+					<p class="section-lede">macOS / Linux 一行装（Windows 用 PowerShell），命令是 <code>ta</code>，避开系统自带的 <code>tree</code>。</p>
+					<pre class="cmd"><code>curl -fsSL https://update.tree.xcrong.me/install.sh | sh</code></pre>
+					<pre class="cmd"><code>irm https://update.tree.xcrong.me/install.ps1 | iex</code></pre>
+					<p>装完跑 <code>ta tray</code>（桌面托盘）或 <code>ta web --open</code>（headless）。也可以直接从
+						<a href="https://github.com/xcrong/tree/releases">GitHub Releases</a> 取对应平台的二进制。</p>
+				</section>
+
+				<section id="security">
+					<h2>安全口径</h2>
+					<div class="warn">
+						<p><strong>默认只监听本机 loopback、无鉴权、<code>--allow-remote</code> 显式开启</strong>——开了 <code>--allow-remote</code> 就等于把下面这些交给任何能连上地址的人。</p>
+						<p><strong>工具全自动放行、无审批、无路径沙箱</strong>，以你的 OS 权限为准。</p>
+					</div>
+				</section>
+			</main>
+
+			<footer class="wrap">
+				<p>TreeAgent（字标 <code>tree</code>，命令 <code>ta</code>）· MIT License · <a href="https://github.com/xcrong/tree">github.com/xcrong/tree</a></p>
+				<p class="dim">更新与安装走自建镜像 <code>update.tree.xcrong.me</code>，不可达时回退 GitHub 直连。</p>
+			</footer>
+		</div>
+
+		<!-- English -->
+		<div data-lang="en" hidden>
+			<header class="wrap">
+				<a class="brand" href="/" aria-label="TreeAgent">
+					<img class="logo logo-light" src="/brand/logo-horizontal.svg" alt="TreeAgent" height="40" />
+					<img class="logo logo-dark" src="/brand/logo-horizontal-dark.svg" alt="TreeAgent" height="40" />
+				</a>
+				<nav>
+					<a href="https://github.com/xcrong/tree">GitHub</a>
+					<a href="#install-en">Install</a>
+					<a href="#states-en">States</a>
+					<a href="#security-en">Security</a>
+					<button type="button" class="lang" data-set-lang="zh" title="中文">中文</button>
+				</nav>
+			</header>
+
+			<main id="main-en" class="wrap">
+				<section class="hero">
+					<p class="kicker">World is a Tree.</p>
+					<h1>Self-hosted, browser-based coding agent harness</h1>
+					<p class="lede">
+						TreeAgent (<code>ta</code>) delegates with <strong>Branch → Thread → SubThread</strong>,
+						pixel trees whose shape is the state, and a single binary with fully automatic local tools.
+					</p>
+					<div class="cta">
+						<a class="btn primary" href="#install-en">Install</a>
+						<a class="btn" href="https://github.com/xcrong/tree">Source (MIT)</a>
+					</div>
+					<p class="meta">Go backend · embedded React UI · single binary · open source MIT</p>
+				</section>
+
+				<section>
+					<h2>One tree, delegated layer by layer</h2>
+					<div class="grid three">
+						<article class="card">
+							<h3><span class="step">1</span> Branch</h3>
+							<p>A long-lived branch bound to a workspace path; work keeps growing there without losing context.</p>
+						</article>
+						<article class="card">
+							<h3><span class="step">2</span> Thread</h3>
+							<p>The conversation spine: request, watch progress, add instructions with <code>steer</code> or interrupt — everything lands on one linear timeline.</p>
+						</article>
+						<article class="card">
+							<h3><span class="step">3</span> SubThread</h3>
+							<p>Spawned with <code>spawn</code>, works on its own and returns a single Summary; never merged back automatically — the parent decides.</p>
+						</article>
+					</div>
+				</section>
+
+				<section id="states-en">
+					<h2>Shape is state</h2>
+					<p class="section-lede">No status badge needed — the tree tells you where it is.</p>
+					<table class="states">
+						<thead>
+							<tr><th>Shape</th><th>State</th><th>Meaning</th></tr>
+						</thead>
+						<tbody>
+							<tr>
+								<td><img src="/brand/states/pending.svg" alt="sprout" width="40" height="40" /></td>
+								<td><code>pending</code></td>
+								<td>sprout: queued, not started</td>
+							</tr>
+							<tr>
+								<td><img src="/brand/states/running.svg" alt="growing sapling" width="45" height="50" /></td>
+								<td><code>running</code></td>
+								<td>growing sapling: working</td>
+							</tr>
+							<tr>
+								<td><img src="/brand/states/succeeded.svg" alt="oak with fruit" width="64" height="64" /></td>
+								<td><code>succeeded</code></td>
+								<td>oak with fruit: delivered</td>
+							</tr>
+							<tr>
+								<td><img src="/brand/states/failed.svg" alt="bare oak" width="64" height="64" /></td>
+								<td><code>failed</code></td>
+								<td>bare oak: failed or interrupted</td>
+							</tr>
+						</tbody>
+					</table>
+				</section>
+
+				<section>
+					<h2>Interface</h2>
+					<p class="section-lede">Two themes, one workbench.</p>
+					<div class="shots">
+						<figure>
+							<img src="/screenshots/ui-light.png" alt="TreeAgent workbench (light)" loading="lazy" />
+							<figcaption>Light</figcaption>
+						</figure>
+						<figure>
+							<img src="/screenshots/ui-dark.png" alt="TreeAgent workbench (dark)" loading="lazy" />
+							<figcaption>Dark</figcaption>
+						</figure>
+					</div>
+				</section>
+
+				<section>
+					<h2>Single binary, tools and models included</h2>
+					<div class="grid two">
+						<article class="card">
+							<h3>One file to run</h3>
+							<p>Go backend with an embedded React UI — works locally or on a headless server; open <code>http://127.0.0.1:3417</code>.</p>
+						</article>
+						<article class="card">
+							<h3>Your own models</h3>
+							<p>One provider (<code>chat</code> / <code>responses</code> / <code>anthropic</code>) and a model profile in <code>~/.config/tree/config.toml</code>, with thinking levels.</p>
+						</article>
+						<article class="card">
+							<h3>Fully automatic tools</h3>
+							<p><code>spawn</code> / <code>codemode</code> / <code>steer</code> / <code>exec</code> run without approval prompts, on the shared checkout — no copies.</p>
+						</article>
+						<article class="card">
+							<h3>Fixed three layers</h3>
+							<p>Branch → Thread → SubThread; SubThreads never spawn children, concurrency per parent is capped, and layers never import upward.</p>
+						</article>
+					</div>
+				</section>
+
+				<section id="install-en">
+					<h2>Install</h2>
+					<p class="section-lede">One line on macOS / Linux (PowerShell on Windows). The command is <code>ta</code>, so it does not collide with the standard <code>tree</code> tool.</p>
+					<pre class="cmd"><code>curl -fsSL https://update.tree.xcrong.me/install.sh | sh</code></pre>
+					<pre class="cmd"><code>irm https://update.tree.xcrong.me/install.ps1 | iex</code></pre>
+					<p>Then run <code>ta tray</code> (desktop tray) or <code>ta web --open</code> (headless). Prefer raw binaries?
+						Grab them from <a href="https://github.com/xcrong/tree/releases">Releases</a>.</p>
+				</section>
+
+				<section id="security-en">
+					<h2>Security</h2>
+					<div class="warn">
+						<p><strong>By default it only listens on local loopback, with no authentication; <code>--allow-remote</code> opts in explicitly</strong> — enabling it exposes everything below to anyone who can reach the address.</p>
+						<p><strong>Tools run fully automatically: no approval, no path sandbox</strong>, under your OS permissions.</p>
+					</div>
+				</section>
+			</main>
+
+			<footer class="wrap">
+				<p>TreeAgent (wordmark <code>tree</code>, command <code>ta</code>) · MIT License · <a href="https://github.com/xcrong/tree">github.com/xcrong/tree</a></p>
+				<p class="dim">Install scripts and downloads are served by the self-hosted mirror <code>update.tree.xcrong.me</code>, falling back to GitHub directly.</p>
+			</footer>
+		</div>
+
+		<script src="/app.js" defer></script>
+	</body>
+</html>
