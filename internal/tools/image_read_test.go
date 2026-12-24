@@ -14,11 +14,13 @@ import (
 
 // 锁定回归：read 读真实 PNG 不再吐乱码/按行截断，而是上抛图片字节供引擎落附件。
 func TestReadRealImageAttachment(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "web", "dist", "favicon-16.png"))
+	// 用入库的 web/public 资源，不能指向构建产物 web/dist（gitignore，CI 检出即缺）。
+	src := filepath.Join("..", "..", "web", "public", "favicon-16.png")
+	raw, err := os.ReadFile(src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	abs, err := filepath.Abs(filepath.Join("..", "..", "web", "dist", "favicon-16.png"))
+	abs, err := filepath.Abs(src)
 	if err != nil {
 		t.Fatal(err)
 	}
