@@ -1,0 +1,242 @@
+package engine
+
+import (
+	"encoding/base64"
+	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/logging"
+	"github.com/xcrong/tree/internal/prompt"
+	"github.com/xcrong/tree/internal/providers"
+	"github.com/xcrong/tree/internal/tools"
+	"log/slog"
+)
+
+func (e *Engine) buildReq(threadID string) *providers.ChatReq {
+	req, err := e.buildReqErr(threadID)
+	if err != nil {
+		slog.Warn("buildReq 失败", "thread", threadID, "err", logging.ErrText(err, 300))
+		return nil
+	}
+	return req
+}
+
+// buildReqErr 把Thread历史转统一请求；带版本化归档的压缩块在此按视觉能力展开，
+// 展示流不改、近期尾部原样保留；归档产物缺失/损坏/版本不符显式回 error。
+func (e *Engine) buildReqErr(threadID string) (*providers.ChatReq, error) {
+	// 先锁内快照Thread（含绑定），锁外解析模型并转换（避免 resolver/文件读在 e.mu 内阻塞）。
+	e.mu.Lock()
+	var kind domain.ThreadKind
+	var workspaces []domain.Workspace
+	var msgs []domain.Message
+	var providerID, model, thinkingEffort, parentThreadID string
+	var storeDir string
+	isThread := false
+	exists := false
+	if t, ok := e.threads[threadID]; ok {
+		exists = true
+		isThread = true
+		kind = t.Kind
+		providerID, model = t.ProviderID, t.Model
+		thinkingEffort = t.ThinkingEffort
+		storeDir = e.storeDir
+		workspaces = domain.CloneWorkspaces(t.Workspaces)
+		msgs = append([]domain.Message(nil), t.Messages...)
+		for i := range msgs {
+			msgs[i].Blocks = append([]domain.Block(nil), t.Messages[i].Blocks...)
+		}
+	} else if s, ok := e.subThreads[threadID]; ok {
+		exists = true
+		isThread = false
+		kind = s.Kind
+		providerID, model = s.ProviderID, s.Model
+		parentThreadID = s.ParentThreadID
+		thinkingEffort = s.ThinkingEffort
+		storeDir = e.storeDir
+		workspaces = domain.CloneWorkspaces(s.Workspaces)
+		msgs = append([]domain.Message(nil), s.Messages...)
+		for i := range msgs {
+			msgs[i].Blocks = append([]domain.Block(nil), s.Messages[i].Blocks...)
+		}
+	}
+	e.mu.Unlock()
+	if !exists {
+		return nil, nil
+	}
+	// 展示历史不进模型：窗口取上一个压缩块记下的保留起点到流尾，
+	// 窗口内的压缩块在拼请求时提到最前（摘要先于它所总结的历史）；展示流顺序不动。
+	msgs = modelMsgs(msgs)
+	// SubThread模型与 runLoop 的 prov 同源（工种默认/父兜底），不取快照 ProviderID/Model，
+	// 否则工种默认被改后会出现新 provider 配旧模型名；resolveSubBinding 回落父Thread需 e.mu，
+	// 只能在上面释放锁后调用，与 compact/context_usage 同范式。
+	var prov providers.Provider
+	var reqModel string
+	if isThread {
+		view := domain.Thread{ID: threadID, Kind: kind, ProviderID: providerID, Model: model, ThinkingEffort: thinkingEffort}
+		prov, reqModel = e.resolveBinding(view)
+	} else {
+		prov, reqModel = e.resolveSubBinding(domain.SubThread{ID: threadID, Kind: kind, ParentThreadID: parentThreadID})
+	}
+	// 视觉能力只认档案显式 vision = true；未知/文本模型一律走有界文本视图。
+	vision := providers.SupportsVision(prov, reqModel)
+	// 连续压缩时窗口内可能有多个归档头块；最新归档的 Source 已累计此前全部归档，
+	// 只展开时间序最后一个，避免前次归档重复出现并耗尽单次请求预算。
+	lastArchiveHead := -1
+	for i, m := range msgs {
+		if isCompactOnly(m) && m.Blocks[0].Compact != nil && m.Blocks[0].Compact.ArchivePath != "" {
+			lastArchiveHead = i
+		}
+	}
+	archiveBudget := newArchiveReqBudget()
+	var out []providers.Message
+	for i, m := range msgs {
+		pm := providers.Message{Role: m.Role}
+		// 有版本化归档的压缩块：在请求构造时展开为文本视图（或显式 vision 模型的图像帧），
+		// 不修改展示流，之后的新消息仍原样接在尾部。
+		if isCompactOnly(m) && m.Blocks[0].Compact != nil && m.Blocks[0].Compact.ArchivePath != "" {
+			if i != lastArchiveHead {
+				// 最新累计归档已经包含更早归档；旧 marker 不能再以提示文本重复进入请求。
+				continue
+			}
+			expanded, err := e.expandArchiveBlocks(threadID, m.Blocks[0], vision, archiveBudget)
+			if err != nil {
+				return nil, err
+			}
+			pm.Blocks = expanded
+			out = append(out, pm)
+			continue
+		}
+		for _, blk := range m.Blocks {
+			if blk.Kind == "image" {
+				// image 块只存引用（Name=attID）：此处预读拼成 provider 可消费的 data URL，
+				// 塞 Args（data:<mime>;base64,<b64>），Text 留空，Kind 保持 image，
+				// 供下一轮三转换器直接用，不把盘路径漏进 provider。读不到则跳过该块。
+				raw, mime, err := domain.OpenAttachment(storeDir, threadID, blk.Name)
+				if err != nil {
+					slog.Warn("buildReq 跳过缺失附件", "thread", threadID, "att", blk.Name)
+					continue
+				}
+				pm.Blocks = append(pm.Blocks, providers.Block{
+					Kind: "image",
+					Name: blk.Name,
+					Args: "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(raw),
+				})
+				continue
+			}
+			// providers.Block 是 domain.Block 的别名，直接值拷（签名/加密字段随块原样透传）。
+			pm.Blocks = append(pm.Blocks, blk)
+		}
+		if len(pm.Blocks) == 0 && len(m.Blocks) != 0 {
+			continue
+		}
+		out = append(out, pm)
+	}
+	var tdefs []providers.ToolDef
+	// SubThread不给 spawn 工具：SubThread调了也注定被拒（禁开子），
+	// 不如直接不下发，省 token 与无效 tool 往返。动态条件（归档/满员）仍走 toolresult。
+	canSpawn := isThread && kind == domain.KindWorker
+	// explorer SubThread只读侦察：非只读 MCP 工具不下发（执行点亦拦截，双保险）。
+	isExplorerSub := !isThread && kind == domain.KindExplorer
+	opts := e.getCodemodeOptions()
+	allDefs := e.registry.List()
+	var listedDirect []tools.ToolDef
+	for _, t := range allDefs {
+		// 暴露档位是工具声明的唯一决策点：deferred/codemode 不进 provider Tools 与 <tools>，
+		// 但 registry.ExecuteHandler 执行路径不变，脚本仍可调用。
+		if !t.Declared() {
+			continue
+		}
+		if t.Name == "spawn" && !canSpawn {
+			continue
+		}
+		if isExplorerSub && t.Handler != nil && !t.ReadOnly {
+			continue
+		}
+		if opts.Mode == prompt.CodemodeModeOnly && t.Exposure != tools.ExposureModelOnly {
+			listedDirect = append(listedDirect, t)
+			continue
+		}
+		tdefs = append(tdefs, providers.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
+	}
+	// 首条 system：底座 preamble(Thread/SubThread 有别) → 本 turn 实发工具(按注册表顺序，不置顶) → dispatch(仅父 Thread worker) → rules → docs(TODO 空) → branch_context → skills → commands → cwd，
+	// 合一条（anthropic 单抽 system 字段，多条合并口径不一）。
+	names := make([]string, 0, len(tdefs))
+	for _, t := range tdefs {
+		names = append(names, t.Name)
+	}
+	// codemode 对 Thread/SubThread/explorer 一律下发，声明按注册表 schema 动态渲染防漂移；
+	// explorer SubThread只声明只读可调工具（执行点 codDispatch 还会再拦一层，声明只是省无效往返）。
+	var callable []tools.ToolDef
+	for _, n := range codemodeCallable {
+		if def, ok := e.registry.Get(n); ok {
+			if isExplorerSub && !def.ReadOnly {
+				continue
+			}
+			callable = append(callable, def)
+		}
+	}
+	// spawn 声明口径与 direct 工具下发一致：只给顶层 worker Thread，
+	// 片段内受理走 codDispatch 的同源特判，SubThread 侧仍由 SpawnSubThread 拒绝。
+	if canSpawn {
+		if def, ok := e.registry.Get("spawn"); ok {
+			callable = append(callable, def)
+		}
+	}
+	codemodeSection := ""
+	for _, n := range names {
+		if n == "codemode" {
+			var pending []*tools.PendingNamespace
+			if e.registry != nil {
+				pending = e.registry.PendingNamespaces()
+			}
+			codemodeSection = prompt.CodemodeSection(prompt.CodemodeSectionOpts{
+				Callable:     callable,
+				Namespaces:   e.registry.Namespaces(),
+				Pending:      pending,
+				Mode:         opts.Mode,
+				InlineBudget: opts.InlineBudget,
+				ListedDirect: listedDirect,
+				ReadOnlyOnly: isExplorerSub,
+			})
+			break
+		}
+	}
+	dispatch := ""
+	if canSpawn {
+		dispatch = prompt.DispatchRules()
+	}
+	if sys := prompt.Assemble(prompt.Preamble(isThread, kind), prompt.ToolsSection(names), codemodeSection, dispatch, prompt.Rules(), prompt.LoadInstructions(workspaces), prompt.LoadSkills(workspaces), prompt.LoadCommands(workspaces), prompt.Cwd(workspaces)); sys != "" {
+		out = append([]providers.Message{{
+			Role:   "system",
+			Blocks: []providers.Block{{Kind: "text", Text: sys}},
+		}}, out...)
+	}
+	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: providers.NormalizeEffort(thinkingEffort), ThreadID: threadID}, nil
+}
+
+// providerBlocksToThread 把 provider 消息块拷成落盘块（appendAssistant 共用口径）。
+// providers.Block 是 domain.Block 的别名（同一份真源），只需拷切片不共享底层数组。
+func providerBlocksToThread(blocks []providers.Block) []domain.Block {
+	return append([]domain.Block(nil), blocks...)
+}
+
+func (e *Engine) appendAssistant(threadID string, msg providers.Message) (domain.Message, int, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	// 归档封存守卫在 appendMessageLocked 内（与 setStatus 同口径，只有归档方法能解封）。
+	h, ok := e.convLocked(threadID)
+	if !ok {
+		return domain.Message{}, 0, false
+	}
+	sm := stampMsg(domain.Message{Role: msg.Role, Blocks: providerBlocksToThread(msg.Blocks)})
+	if !e.appendMessageLocked(h, sm) {
+		return domain.Message{}, 0, false
+	}
+	return sm, len(*h.msgs), true
+}
+
+// runTools 执行一批 toolcall，返回是否继续 loop。
+// 全自动放行直接跑；写操作（非 ReadOnly 工具）前写审计（非文件快照，
+// Diff 只是调用描述 JSON，供 UI/单测断言，不做文件回滚）；同 Repo 写互斥。
+// 归档封存：入口及每轮检查 archived，跑中被归档即停（与 setStatus 同口径）。
+// 增量交接：pendingAssistant 为本轮刚落盘的 assistant（首个 tool_finished 附带下发，
+// 后续仅带各自 toolresult），total 为落盘后总条数，前端对齐即 append、不齐回退全量。
+// turnBaseMsgs 可选：runLoop 传入本 turn 消息基线，供批次被取消时检查未消费 steer（测试直调可省略）。

@@ -1,0 +1,378 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"github.com/xcrong/tree/internal/apicontract"
+	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
+	"github.com/xcrong/tree/internal/logging"
+	"github.com/xcrong/tree/internal/providers"
+	"log/slog"
+	"strings"
+)
+
+// setArchivedLocked 置Thread archived/pending 并落盘（ArchiveThread/SubThread 共用），
+// 回 (是否真变了, 变更前 rev, 变更后 rev)；rev 先 bump 再落盘，调用方随后发 thread.archived。
+// 归档 Thread 时顺手清空 WakeQueue：防取消归档后旧回调复活出其不意起 turn（归档语义为封存）。
+func (e *Engine) setArchivedLocked(id string, want domain.Status) (bool, uint64, uint64) {
+	h, ok := e.convLocked(id)
+	if !ok || *h.status == want {
+		return false, 0, 0
+	}
+	*h.status = want
+	if want == domain.StatusArchived && !h.isSub {
+		if t, ok := e.threads[id]; ok {
+			if len(t.WakeQueue) > 0 {
+				slog.Warn("唤醒队列已清空：父已归档", "thread", id, "blocks", len(t.WakeQueue))
+				t.WakeQueue = nil
+			}
+			// 归档同步清 BgJobs：在途 runtime 由 ArchiveThread 路径收集 cancel，watcher 收尾因 descriptor 不存在而丢弃不复活。
+			if len(t.BgJobs) > 0 {
+				slog.Warn("后台 exec 登记已清空：Thread 已归档", "thread", id, "jobs", len(t.BgJobs))
+				t.BgJobs = nil
+			}
+		}
+	}
+	base, rev := e.bumpRevLocked(id)
+	h.save()
+	return true, base, rev
+}
+
+// deleteConvsLocked 从各内存表摘除Thread（调用方须持有 e.mu）；落盘目录由 deleteDirsLocked 另删。
+func (e *Engine) deleteConvsLocked(ids ...string) {
+	for _, id := range ids {
+		delete(e.persisted, id)
+		delete(e.cancels, id)
+		delete(e.running, id)
+		delete(e.turnTask, id)
+		delete(e.pendingSteer, id)
+		delete(e.locks, id)
+		delete(e.threads, id)
+		delete(e.subThreads, id)
+	}
+	// codemode 跨调用内存 store 也按 threadID 索引：删除/级联删后必须同步摘除，
+	// 否则进程内仍残留已删 Thread 的数据，且磁盘新路径已随目录删除。
+	e.codestoreMu.Lock()
+	for _, id := range ids {
+		delete(e.codestores, id)
+		delete(e.codestoreLoaded, id)
+	}
+	e.codestoreMu.Unlock()
+}
+
+// deleteDirsLocked 逐个删Thread落盘目录并汇总首错（调用方须持有 e.mu；storeDir 空时跳过）。
+func (e *Engine) deleteDirsLocked(ids []string) error {
+	if e.storeDir == "" {
+		return nil
+	}
+	var firstErr error
+	for _, id := range ids {
+		if err := domain.DeleteThreadDir(e.storeDir, id); err != nil {
+			slog.Warn("Thread删盘失败", "thread", id, "err", logging.ErrText(err, 200))
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
+// detachSubLocked 把SubThread从父 Thread.Children 摘除并落盘父Thread（删除收尾共用，调用方须持有 e.mu）。
+func (e *Engine) detachSubLocked(subID, parentID string) {
+	p, ok := e.threads[parentID]
+	if !ok {
+		return
+	}
+	kept := make([]string, 0, len(p.Children))
+	for _, cid := range p.Children {
+		if cid != subID {
+			kept = append(kept, cid)
+		}
+	}
+	p.Children = kept
+	e.saveThreadLocked(p)
+}
+
+// CreateThreadWithProviderEffort 建 Thread（跑主 agent 的单位）：title 空/空白回退 DefaultThreadTitle
+// （runLoop 起手并行 LLM 精修）；Thread 只存显式供应商/模型（不物化工种默认：父 Thread 模型走底栏，
+// 工种默认只给 SubThread，避免父 Thread 误用 Worker 模型）；思考强度存规范化值（空=自动）。
+func (e *Engine) CreateThreadWithProviderEffort(_ context.Context, title string, ws []domain.Workspace, providerID, model, thinkingEffort string) domain.Thread {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if strings.TrimSpace(title) == "" {
+		title = domain.DefaultThreadTitle
+	}
+	t := &domain.Thread{
+		ID:             e.nextThreadID(),
+		Kind:           domain.KindWorker,
+		Title:          title,
+		Status:         domain.StatusPending,
+		Workspaces:     domain.CloneWorkspaces(ws),
+		ProviderID:     providerID,
+		Model:          model,
+		ThinkingEffort: providers.NormalizeEffort(thinkingEffort),
+	}
+	e.threads[t.ID] = t
+	base, rev := e.bumpRevLocked(t.ID)
+	e.saveThreadLocked(t)
+	e.bus.Publish(events.Event{Type: events.EventThreadCreated, ThreadID: t.ID, Payload: title, Rev: rev, BaseRev: base})
+	return *t
+}
+
+// CreateBranchThread 在 Branch 下建 Thread（HTTP 建 Thread 的一步到位路径）：
+// 同一把锁内建 Thread、挂 Branch、落盘并推进 Rev，发 thread.created 时已带 BranchID
+// （与 ForkThread 同口径），避免事件流首快照「无 Branch」与随后全量不一致。
+func (e *Engine) CreateBranchThread(branchID, title string, ws []domain.Workspace, providerID, model, thinkingEffort string) (domain.Thread, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	b, ok := e.branches[branchID]
+	if !ok {
+		return domain.Thread{}, fmt.Errorf("Branch %s 不存在%w", branchID, apicontract.ErrNotFound)
+	}
+	if strings.TrimSpace(title) == "" {
+		title = domain.DefaultThreadTitle
+	}
+	t := &domain.Thread{
+		ID:             e.nextThreadID(),
+		BranchID:       branchID,
+		Kind:           domain.KindWorker,
+		Title:          title,
+		Status:         domain.StatusPending,
+		Workspaces:     domain.CloneWorkspaces(ws),
+		ProviderID:     providerID,
+		Model:          model,
+		ThinkingEffort: providers.NormalizeEffort(thinkingEffort),
+	}
+	found := false
+	for _, id := range b.ThreadIDs {
+		if id == t.ID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		b.ThreadIDs = append(b.ThreadIDs, t.ID)
+	}
+	e.threads[t.ID] = t
+	e.saveBranchLocked(b)
+	base, rev := e.bumpRevLocked(t.ID)
+	e.saveThreadLocked(t)
+	e.bus.Publish(events.Event{
+		Type:     events.EventThreadCreated,
+		ThreadID: t.ID,
+		BranchID: branchID,
+		Payload:  title,
+		Rev:      rev,
+		BaseRev:  base,
+	})
+	return *t, nil
+}
+
+// DeleteThread 级联删Thread与其SubThread：每Thread map 摘除 + 落盘文件删；只对根做父摘除（本层即根）。
+// 归档Thread可删（删即清盘）。
+// 通过检查后 cancelDFS 中断整棵运行；Thread内任一 running（含调用时 running 标记）则整单拒绝。
+// 文件不存在视为已删；文件删失败只 warn 记首错返回（map 照删，供 UI 提示后重试不管）。
+// 跑中禁删：只取根锁 TryLock 快拒（不逐个加锁防死锁），失败报“正在跑”（与 Prompt 同口径），
+// e.mu 内再查整棵 running 标记（与 Prompt 同口径），防删 map/文件与 runLoop 并发竞态。
+// 事件：每被删Thread各发一条 deleted（先子后父，供前端逐个摘除），Payload 沿用无 Payload 口径。
+func (e *Engine) DeleteThread(threadID string) error {
+	l := e.threadLock(threadID)
+	if !l.TryLock() {
+		slog.Warn("delete 拒绝：Thread串行中", "thread", threadID)
+		return fmt.Errorf("Thread %s 正在跑，稍后重试%w", threadID, apicontract.ErrConflict)
+	}
+	defer l.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, ok := e.threads[threadID]
+	if !ok {
+		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
+	}
+	// 收集删除序（先子后父）：合并 Children 与反向挂载子单（见 childSubThreadsLocked）。
+	order := append(e.childSubThreadsLocked(threadID), threadID)
+	// 同 Prompt：runLoop 异步抢锁窗口内 TryLock 可能成功，须再查整棵 running 快拒。
+	for _, id := range order {
+		if e.running[id] {
+			slog.Warn("delete 拒绝：子树串行中", "thread", threadID, "running", id)
+			return fmt.Errorf("子树中有正在跑的Thread，稍后重试%w", apicontract.ErrConflict)
+		}
+	}
+	// 有 running 后台 exec 时拒删：bg 不是 turn，running 标记查不到它，须单查 descriptor。
+	// 与 DeleteBranch 共用同一份守卫（branches.go 的 runningBgJobLocked）。
+	if job, blocked := runningBgJobLocked(t); blocked {
+		slog.Warn("delete 拒绝：有运行中后台 exec", "thread", threadID, "job", job.ID)
+		return fmt.Errorf("Thread %s 有运行中的后台 exec %s，稍后重试", threadID, job.ID)
+	}
+	e.cancelDFS(threadID)
+	firstErr := e.deleteDirsLocked(order)
+	branchID := t.BranchID
+	e.detachThreadFromBranchLocked(threadID)
+	e.deleteConvsLocked(order...)
+	parentOf := make(map[string]string, len(order))
+	parentOf[threadID] = ""
+	for _, cid := range order {
+		if cid != threadID {
+			parentOf[cid] = threadID
+		}
+	}
+	for _, id := range order {
+		e.bus.Publish(events.Event{Type: events.EventThreadDeleted, ThreadID: id, ParentThreadID: parentOf[id], BranchID: branchID})
+	}
+	return firstErr
+}
+
+// DeleteSubThread 删单个SubThread：map 摘除 + 落盘文件删 + 父 Thread Children 摘除。
+// 跑中禁删（TryLock 快拒 + running 双重检查，与 Prompt 同口径）；不存在报错；文件幂等。
+// 事件：单条 thread.deleted，带父 Thread 与Branch。
+func (e *Engine) DeleteSubThread(subID string) error {
+	l := e.threadLock(subID)
+	if !l.TryLock() {
+		slog.Warn("delete 拒绝：SubThread串行中", "thread", subID)
+		return fmt.Errorf("SubThread %s 正在跑，稍后重试%w", subID, apicontract.ErrConflict)
+	}
+	defer l.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s, ok := e.subThreads[subID]
+	if !ok {
+		return fmt.Errorf("SubThread %s 不存在%w", subID, apicontract.ErrNotFound)
+	}
+	if e.running[subID] {
+		slog.Warn("delete 拒绝：SubThread串行中", "thread", subID)
+		return fmt.Errorf("SubThread %s 正在跑，稍后重试%w", subID, apicontract.ErrConflict)
+	}
+	if cancel, ok := e.cancels[subID]; ok {
+		cancel()
+	}
+	parentID := s.ParentThreadID
+	branchID := s.BranchID
+	var delErr error
+	if e.storeDir != "" {
+		if err := domain.DeleteThreadDir(e.storeDir, subID); err != nil {
+			slog.Warn("SubThread删盘失败", "thread", subID, "err", logging.ErrText(err, 200))
+			delErr = err
+		}
+	}
+	e.deleteConvsLocked(subID)
+	e.detachSubLocked(subID, parentID)
+	e.bus.Publish(events.Event{Type: events.EventThreadDeleted, ThreadID: subID, ParentThreadID: parentID, BranchID: branchID})
+	return delErr
+}
+
+// ArchiveThread 标 archived/取消归档：归档中断本Thread及SubThread运行（子由各自 runLoop 落
+// cancelled，尾态被 setStatus 的 archived 守卫吃掉），并级联归档整棵子树；文件留盘。
+// 级联必须做：父在侧栏隐藏后，SubThread的 parentThreadId 找不到父，会被当顶层行漏出来
+// （孤儿），必须与 Delete 同口径整棵子树一起翻状态。取消归档把子树里 archived 的
+// Thread一并解封回 pending（状态只有单值，归档前的终态无从恢复，与单Thread归档同口径）。
+// 归档后 Prompt 禁发、禁开子（灰掉）；只有本方法能解封，
+// runLoop 尾态经 setStatus 守卫不得覆盖 archived。
+// 与 Delete 区分：Delete 只取消本Thread且跑中禁删（TryLock 快拒）；Archive 允许跑中
+// 归档（中断语义），故故意不取Thread 锁，快拒会卡死“归档跑中任务”主流程。
+// 跑中归档后消息不再追加由 appendAssistant/appendToolResult/runTools 入口守卫保证。
+func (e *Engine) ArchiveThread(threadID string, archived bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, ok := e.threads[threadID]
+	if !ok {
+		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
+	}
+	want := domain.StatusArchived
+	if !archived {
+		want = domain.StatusPending
+	}
+	// 先按父→子前序收集子树（含反向挂载子单，见 collectSubtreeLocked）：与 Delete 同口径、防重访。
+	ids := e.collectSubtreeLocked(threadID)
+	// 归档先收集在途 bg runtime（setArchivedLocked 随即清 descriptor），解锁后 cancel 整组；
+	// watcher 收尾时 descriptor 已不存在而丢弃，不会复活唤醒。
+	var bgToCancel []*bgRuntime
+	if archived {
+		for _, id := range ids {
+			bgToCancel = append(bgToCancel, e.collectBgRuntimesLocked(id)...)
+		}
+	}
+	if archived {
+		e.cancelDFS(threadID)
+	}
+	branchID := t.BranchID
+	// 归档是每个被翻状态的 Thread 的持久变更：逐条 bump 版本（setArchivedLocked 已先 bump 后落盘）。
+	type archivedChange struct {
+		id   string
+		base uint64
+		rev  uint64
+	}
+	changed := make([]archivedChange, 0, len(ids))
+	for _, id := range ids {
+		if ok, base, rev := e.setArchivedLocked(id, want); ok {
+			changed = append(changed, archivedChange{id: id, base: base, rev: rev})
+		}
+	}
+	// cancel 异步放行：杀组含 taskkill 等子进程等待，不同步持 e.mu 阻塞（watcher 收尾也要抢此锁丢弃）。
+	// 须在下方 changed==0 早返回之前执行：重复归档时窗口内新登记的 runtime 也不能漏杀。
+	for _, rt := range bgToCancel {
+		if rt != nil && rt.cancel != nil {
+			cancel := rt.cancel
+			go cancel()
+		}
+	}
+	// 幂等：全部同态则不发事件（重复归档/取消归档按 no-op）。
+	if len(changed) == 0 {
+		return nil
+	}
+	for _, c := range changed {
+		parentID := ""
+		if c.id != threadID {
+			parentID = threadID
+		}
+		e.bus.Publish(events.Event{Type: events.EventThreadArchived, ThreadID: c.id, ParentThreadID: parentID, BranchID: branchID, Payload: archived, Rev: c.rev, BaseRev: c.base})
+	}
+	return nil
+}
+
+// ArchiveSubThread 标SubThread archived/取消归档：语义与 ArchiveThread 一致（中断自身运行，文件留盘）。
+// 归档后 Prompt 禁发；只有本方法能解封。
+func (e *Engine) ArchiveSubThread(subID string, archived bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s, ok := e.subThreads[subID]
+	if !ok {
+		return fmt.Errorf("SubThread %s 不存在%w", subID, apicontract.ErrNotFound)
+	}
+	want := domain.StatusArchived
+	if !archived {
+		want = domain.StatusPending
+	}
+	if s.Status == want {
+		return nil
+	}
+	if archived {
+		e.cancelDFS(subID)
+	}
+	_, base, rev := e.setArchivedLocked(subID, want)
+	e.bus.Publish(events.Event{Type: events.EventThreadArchived, ThreadID: subID, BranchID: s.BranchID, Payload: archived, Rev: rev, BaseRev: base})
+	return nil
+}
+
+// GetThread 取Thread快照。BgJobs 元素会被 watcher 持锁原地改终态，故快照须深拷该切片防读端竞态。
+func (e *Engine) GetThread(id string) (domain.Thread, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, ok := e.threads[id]
+	if !ok {
+		return domain.Thread{}, false
+	}
+	cp := *t
+	cp.BgJobs = append([]domain.BackgroundJob(nil), t.BgJobs...)
+	return cp, true
+}
+
+// GetSubThread 取SubThread快照。
+func (e *Engine) GetSubThread(id string) (domain.SubThread, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s, ok := e.subThreads[id]
+	if !ok {
+		return domain.SubThread{}, false
+	}
+	return *s, true
+}
