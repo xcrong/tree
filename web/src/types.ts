@@ -313,7 +313,7 @@ export interface Thread {
   // 有值才展示，无值（空串/缺失）按未绑定处理。
   providerId?: string;
   model?: string;
-  // 思考强度（DTO 恒输出，""=自动）；缺失/非字符串在 client 边界归为 ""。
+  // 思考强度（DTO 恒输出，""=历史未设，展示/请求按模型档案默认首档显式解析）；缺失/非字符串在 client 边界归为 ""。
   thinkingEffort: string;
   // 累计用量元数据（摘要+全量都有）：状态栏 ↑ ↓ Hit 即读此，非瞬时 status。
   usage?: ThreadUsage | null;

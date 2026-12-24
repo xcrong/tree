@@ -11,7 +11,8 @@ import {
 import { landThreadFull } from "../api/threads";
 import { useManualBranch } from "../components/AppChrome";
 import { log } from "../log";
-import type { Branch, StatusInfo, Thread } from "../types";
+import type { Branch, ProviderInfo, StatusInfo, Thread } from "../types";
+import { modelThinkingOptions, resolveThinkingEffort } from "../thinking";
 import { activateTab, type ThreadTabs } from "../utils/mainView";
 import { forgetScroll } from "./useScrollMemory";
 import { forgetTerminalStatus } from "../utils/threadStatus";
@@ -24,6 +25,7 @@ export function useBranchMutations({
   online,
   branches,
   threads,
+  providers,
   status,
   selected,
   activeBranch,
@@ -49,6 +51,7 @@ export function useBranchMutations({
   online: boolean;
   branches: Branch[];
   threads: Thread[];
+  providers: ProviderInfo[];
   status: StatusInfo;
   selected?: Thread;
   activeBranch?: Branch;
@@ -129,7 +132,9 @@ export function useBranchMutations({
       const parent = selected?.parentThreadId ? threads.find((x) => x.id === selected.parentThreadId) : undefined;
       const effProvider = parent?.providerId || (!selected?.parentThreadId ? selected?.providerId : undefined) || status.provider;
       const effModel = parent?.model || (!selected?.parentThreadId ? selected?.model : undefined) || status.model;
-      const effEffort = parent?.thinkingEffort ?? (!selected?.parentThreadId ? selected?.thinkingEffort : undefined) ?? status.thinkingEffort ?? "";
+      // 继承的思考强度显式落到目标模型档位：命中则保留，否则取档案默认首档，不传空=自动。
+      const inheritedEffort = parent?.thinkingEffort ?? (!selected?.parentThreadId ? selected?.thinkingEffort : undefined) ?? status.thinkingEffort ?? "";
+      const effEffort = resolveThinkingEffort(modelThinkingOptions(providers, effProvider, effModel), inheritedEffort);
       const nt = await createThread(bid, {
         ...(effProvider ? { providerId: effProvider } : {}),
         ...(effModel ? { model: effModel } : {}),
@@ -157,7 +162,7 @@ export function useBranchMutations({
       setBackendText(`新建失败：${toErrorMessage(e)}`);
       return false;
     }
-  }, [online, selected, activeBranch, branches, threads, status, handlePickAndCreateBranch, touchRecent, residentKeepIds]);
+  }, [online, selected, activeBranch, branches, threads, providers, status, handlePickAndCreateBranch, touchRecent, residentKeepIds]);
 
   // Fork 是写操作：同一按钮快速连点只允许一个请求在途，避免创建多个重复 Thread。
   const forkInFlightRef = useRef(false);

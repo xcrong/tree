@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import type { DefaultsInfo, ProviderInfo, ThreadKind } from "../../types";
-import { THINKING_OPTIONS } from "../../thinking";
+import { modelThinkingOptions, useValidEfforts } from "../../thinking";
 import { buildCombos, comboValue, parseCombo, withComboFallback } from "../../utils/providerCombos";
 import { stableStringify } from "../../utils/stableStringify";
 import { KINDS } from "./providerUtils";
@@ -40,6 +40,7 @@ export default function DefaultsSection({
   useEffect(() => {
     onDirtyChange?.(isDirty);
   }, [isDirty, onDirtyChange]);
+  const validLevels = useValidEfforts();
   const combos = buildCombos(providers);
   const allOptions = (provider: string, model: string) => withComboFallback(combos, provider, model);
   return (
@@ -58,7 +59,11 @@ export default function DefaultsSection({
             const val = (kd.provider || kd.model) ? comboValue(combos, kd.provider || "", kd.model || "") : "";
             const meta = KIND_META[k];
             const effort = kd.thinkingEffort ?? "";
-            const effortOptions = THINKING_OPTIONS.map((o) => (o.value === "" ? { ...o, label: "跟随父级" } : o));
+            // 档位跟所选工种模型的档案走（未选 provider/model 回落后端下发档位表），首项「跟随父级」=继承父 Thread 显式强度。
+            const effortOptions = [
+              { value: "", label: "跟随父级" },
+              ...modelThinkingOptions(providers, kd.provider || "", kd.model || "", validLevels),
+            ];
             const shownEffortOptions = effortOptions.some((o) => o.value === effort)
               ? effortOptions
               : [{ value: effort, label: effort }, ...effortOptions];

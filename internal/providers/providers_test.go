@@ -313,16 +313,23 @@ func TestChatThinkingEffort(t *testing.T) {
 	withProfiles := func(base string, client *http.Client) Provider {
 		p := NewChatProvider(base, "m", "k", client)
 		p.ModelProfiles = []ModelProfile{
-			{ID: "test-model", ThinkingOptions: []string{"low"}},
+			{ID: "test-model", ThinkingOptions: []string{"low", "high", "off"}},
 			{ID: "other-model", ThinkingOptions: []string{"medium"}},
+			{ID: "on-model", ThinkingOptions: []string{"on"}},
 		}
 		return p
 	}
-	// req 优先且规范化（大小写/空格）。
+	// req 命中档案档位：优先且规范化（大小写/空格）。
 	req := baseReq()
 	req.ThinkingEffort = " High "
 	if got := captureStreamBody(t, withProfiles, req); got["reasoning_effort"] != "high" {
 		t.Fatalf("req effort 应规范化发送，实际 body=%v", got)
+	}
+	// 档案外档位：不静默透传，回档案首项（默认档）。
+	req = baseReq()
+	req.ThinkingEffort = "xhigh"
+	if got := captureStreamBody(t, withProfiles, req); got["reasoning_effort"] != "low" {
+		t.Fatalf("档案外 effort 应回档案首项 low，实际 body=%v", got)
 	}
 	// req 空：回落该模型档案第一项。
 	req = baseReq()
@@ -335,13 +342,14 @@ func TestChatThinkingEffort(t *testing.T) {
 	if got := captureStreamBody(t, withProfiles, req); got["reasoning_effort"] != "medium" {
 		t.Fatalf("应回落对应档案 medium，实际 body=%v", got)
 	}
-	// "on" 照常发送。
+	// "on"：档案含二进制档时照常发送。
 	req = baseReq()
+	req.Model = "on-model"
 	req.ThinkingEffort = "on"
 	if got := captureStreamBody(t, withProfiles, req); got["reasoning_effort"] != "on" {
 		t.Fatalf("on 应照常发送，实际 body=%v", got)
 	}
-	// off：省略字段（不发 reasoning_effort）。
+	// off：命中档案档位，省略字段（不发 reasoning_effort）。
 	req = baseReq()
 	req.ThinkingEffort = "off"
 	if got := captureStreamBody(t, withProfiles, req); got["reasoning_effort"] != nil {
@@ -359,7 +367,7 @@ func TestChatThinkingEffort(t *testing.T) {
 func TestResponsesThinkingEffort(t *testing.T) {
 	mk := func(base string, client *http.Client) Provider {
 		p := NewResponsesProvider(base, "m", "k", client)
-		p.ModelProfiles = []ModelProfile{{ID: "test-model", ThinkingOptions: []string{"low"}}}
+		p.ModelProfiles = []ModelProfile{{ID: "test-model", ThinkingOptions: []string{"low", "high", "off", "on"}}}
 		return p
 	}
 	effortOf := func(got map[string]any) any {
@@ -373,6 +381,12 @@ func TestResponsesThinkingEffort(t *testing.T) {
 	req.ThinkingEffort = "high"
 	if got := captureStreamBody(t, mk, req); effortOf(got) != "high" {
 		t.Fatalf("responses 应发送 reasoning.effort=high，实际 body=%v", got)
+	}
+	// 档案外档位：回档案首项。
+	req = baseReq()
+	req.ThinkingEffort = "xhigh"
+	if got := captureStreamBody(t, mk, req); effortOf(got) != "low" {
+		t.Fatalf("responses 档案外 effort 应回 low，实际 body=%v", got)
 	}
 	// req 空回落档案。
 	req = baseReq()
@@ -396,7 +410,7 @@ func TestResponsesThinkingEffort(t *testing.T) {
 func TestAnthropicThinkingEffort(t *testing.T) {
 	mk := func(base string, client *http.Client) Provider {
 		p := NewAnthropicProvider(base, "m", "k", client)
-		p.ModelProfiles = []ModelProfile{{ID: "test-model", ThinkingOptions: []string{"medium"}}}
+		p.ModelProfiles = []ModelProfile{{ID: "test-model", ThinkingOptions: []string{"medium", "high", "off", "on"}}}
 		return p
 	}
 	thinkingOf := func(got map[string]any) map[string]any {
@@ -419,6 +433,13 @@ func TestAnthropicThinkingEffort(t *testing.T) {
 	got = captureStreamBody(t, mk, baseReq())
 	if th := thinkingOf(got); th == nil || th["budget_tokens"] != float64(8192) {
 		t.Fatalf("应回落档案 medium/budget=8192，实际 body=%v", got)
+	}
+	// 档案外档位：回档案首项 medium。
+	req = baseReq()
+	req.ThinkingEffort = "max"
+	got = captureStreamBody(t, mk, req)
+	if th := thinkingOf(got); th == nil || th["budget_tokens"] != float64(8192) {
+		t.Fatalf("档案外 effort 应回 medium/budget=8192，实际 body=%v", got)
 	}
 	// "on" 走 enabled+8192。
 	req = baseReq()

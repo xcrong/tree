@@ -155,6 +155,57 @@ func (s *Server) validateBinding(providerID, model string) error {
 	return fmt.Errorf("供应商 %s 不存在", providerID)
 }
 
+// modelEffortOptions 取 provider/model 档案声明的思考档位（归一去重保序）；
+// provs 未启用/无该供应商/无该模型档案/未声明档位回 nil。
+func (s *Server) modelEffortOptions(providerID, model string) []string {
+	if s.provs == nil || providerID == "" || model == "" {
+		return nil
+	}
+	for _, p := range s.provs.ListProviders() {
+		if p.ID != providerID {
+			continue
+		}
+		for _, mp := range p.ModelProfiles {
+			if mp.ID != model {
+				continue
+			}
+			seen := map[string]bool{}
+			var out []string
+			for _, lv := range mp.ThinkingOptions {
+				v := domain.NormalizeEffort(lv)
+				if v == "" || seen[v] {
+					continue
+				}
+				seen[v] = true
+				out = append(out, v)
+			}
+			return out
+		}
+		return nil
+	}
+	return nil
+}
+
+// resolveThreadEffort 显式强度口径（与前端下拉、供应商 resolveEffort 同源）：
+// 模型档案声明档位时，非空强度必须命中档位（否则报错拒绝），空值=未指定，落到档案默认首项显式入库；
+// 档案未声明档位时不限制（回规范化请求值，空保持空=不指定）。
+func (s *Server) resolveThreadEffort(providerID, model, effort string) (string, error) {
+	effort = domain.NormalizeEffort(effort)
+	opts := s.modelEffortOptions(providerID, model)
+	if len(opts) == 0 {
+		return effort, nil
+	}
+	for _, o := range opts {
+		if o == effort {
+			return effort, nil
+		}
+	}
+	if effort == "" {
+		return opts[0], nil
+	}
+	return "", fmt.Errorf("思考强度 %q 不在模型 %s 的档位表 %v 内", effort, model, opts)
+}
+
 // branchThreadCreator 是「先挂 Branch 再发 thread.created」的一步建 Thread 能力：
 // Engine 实现它；内存桩未实现时回落旧两步路径。
 type branchThreadCreator interface {
@@ -197,7 +248,8 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		ws = []domain.Workspace{tmp}
 	}
 	providerID := strings.TrimSpace(req.ProviderID)
-	if err := s.validateBinding(providerID, strings.TrimSpace(req.Model)); err != nil {
+	model := strings.TrimSpace(req.Model)
+	if err := s.validateBinding(providerID, model); err != nil {
 		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
@@ -206,17 +258,22 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusBadRequest, verr)
 		return
 	}
+	// 显式强度：档案内档位才收，空值显式落到档案默认首项（不留隐式空值）。
+	if effort, verr = s.resolveThreadEffort(providerID, model, effort); verr != nil {
+		writeErr(w, r, http.StatusBadRequest, verr)
+		return
+	}
 	cur := s.snapshotCursor() // 先取游标再改状态（与 forkThread 同坐标系）
 	var fresh domain.Thread
 	if creator, ok := s.eng.(branchThreadCreator); ok {
 		var err error
-		fresh, err = creator.CreateBranchThread(branchID, strings.TrimSpace(req.Title), ws, providerID, strings.TrimSpace(req.Model), effort)
+		fresh, err = creator.CreateBranchThread(branchID, strings.TrimSpace(req.Title), ws, providerID, model, effort)
 		if err != nil {
 			writeErr(w, r, statusFor(err), err)
 			return
 		}
 	} else {
-		t := s.eng.CreateThreadWithProviderEffort(r.Context(), strings.TrimSpace(req.Title), ws, providerID, strings.TrimSpace(req.Model), effort)
+		t := s.eng.CreateThreadWithProviderEffort(r.Context(), strings.TrimSpace(req.Title), ws, providerID, model, effort)
 		if err := s.eng.AttachThread(branchID, t.ID); err != nil {
 			writeErr(w, r, http.StatusInternalServerError, err)
 			return
@@ -476,6 +533,20 @@ func (s *Server) setThreadProvider(w http.ResponseWriter, r *http.Request) {
 	if err := s.validateBinding(providerID, model); err != nil {
 		writeErr(w, r, http.StatusBadRequest, err)
 		return
+	}
+	// 强度显式口径：未传=nil 不动存量；传了则先规范化校验、再按目标模型档案档位定音
+	// （档案外/非法 400 且三字段原子不落盘，空值落到档案默认首项），与创建/底栏同源。
+	if req.ThinkingEffort != nil {
+		norm, verr := domain.ValidateEffort(*req.ThinkingEffort)
+		if verr != nil {
+			writeErr(w, r, http.StatusBadRequest, verr)
+			return
+		}
+		if norm, verr = s.resolveThreadEffort(providerID, model, norm); verr != nil {
+			writeErr(w, r, http.StatusBadRequest, verr)
+			return
+		}
+		req.ThinkingEffort = &norm
 	}
 	// 三字段一次原子写：强度非法时 provider/model 不落盘（effort 未传=nil 不动存量）。
 	if err := s.eng.SetThreadProviderWithEffort(id, providerID, model, req.ThinkingEffort); err != nil {

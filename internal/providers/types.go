@@ -184,24 +184,33 @@ func profileForModel(profiles []ModelProfile, model string) *ModelProfile {
 	return nil
 }
 
-// profileFirstEffort 取档案 ThinkingOptions 第一项（规范化后非空才回，否则空）。
-// 与 resolveEffort 共用此口径：档案第一项为空/无档案时不看第二项，直接回落。
-func profileFirstEffort(profiles []ModelProfile, model string) string {
+// effortOptionsForModel 取档案声明的思考档位（规范化去重保序）；无档案/无档位回 nil。
+func effortOptionsForModel(profiles []ModelProfile, model string) []string {
 	p := profileForModel(profiles, model)
 	if p == nil || len(p.ThinkingOptions) == 0 {
-		return ""
+		return nil
 	}
-	return NormalizeEffort(p.ThinkingOptions[0])
+	return dedupLevels(p.ThinkingOptions)
 }
 
-// resolveEffort 解析生效思考强度：req 非空优先，否则取该模型档案
-// ThinkingOptions 第一项；两者皆空回空（走网关默认）。
-// 返回值已规范化；档案第一项为 "on" 时原样透传（各协议自行翻译）。
+// resolveEffort 解析生效思考强度（与前端下拉同一显式口径）：档案声明档位时只认档案内档位——
+// 请求值缺省或不命中一律回档案第一项（默认档；存档值不会被静默透传成档案外档位）；
+// 档案未声明档位时回规范化请求值（空=不指定，走网关默认）。
+// 返回值已规范化；档位含 "on" 时原样透传（各协议自行翻译）。
 func resolveEffort(reqEffort string, profiles []ModelProfile, model string) string {
-	if e := NormalizeEffort(reqEffort); e != "" {
+	e := NormalizeEffort(reqEffort)
+	opts := effortOptionsForModel(profiles, model)
+	if len(opts) == 0 {
 		return e
 	}
-	return profileFirstEffort(profiles, model)
+	if e != "" {
+		for _, o := range opts {
+			if o == e {
+				return e
+			}
+		}
+	}
+	return opts[0]
 }
 
 // resolveMaxTokens 是三协议共用的输出上限口径：req.MaxTokens > 0 优先，

@@ -266,7 +266,7 @@ export function switchProvider(id: string, model?: string): Promise<ProviderInfo
 }
 
 // 更新 Thread 显式模型绑定：PUT /api/threads/{id}/provider {providerId,model,thinkingEffort?}。
-// thinkingEffort 未传=不动、""=清除回自动；调用方须三字段一起传。失败抛后端 {error} 原文。
+// thinkingEffort 未传=不动、（历史语义）""=清空未设；调用方须三字段一起传。失败抛后端 {error} 原文。
 export function setThreadProvider(id: string, providerId: string, model: string, thinkingEffort?: string): Promise<Thread> {
   const body: Record<string, unknown> = { providerId, model };
   if (thinkingEffort !== undefined) body.thinkingEffort = thinkingEffort;

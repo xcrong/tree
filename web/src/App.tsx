@@ -243,6 +243,7 @@ export default function App() {
     online,
     branches,
     threads,
+    providers,
     status,
     selected,
     activeBranch,

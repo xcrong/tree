@@ -14,7 +14,7 @@ import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type Ch
 import { useHoverPeek } from "../hooks/useHoverPeek";
 import { GitPushPullActions } from "./GitPushPull";
 import type { ContextInfo, GitStatusInfo, ProviderInfo, Status, StatusInfo, ThreadUsage } from "../types";
-import { profileThinkingOptions, thinkingOptionsForModel, useValidEfforts } from "../thinking";
+import { modelThinkingOptions, resolveThinkingEffort, useValidEfforts } from "../thinking";
 import { normalizeUsage } from "../utils/usage";
 import { copyText } from "../utils/clipboard";
 import { buildCombos, findCombo, parseCombo, type Combo } from "../utils/providerCombos";
@@ -480,10 +480,16 @@ function StatusBar({
       const raw = e.target.value;
       if (!raw) return;
       const { provider: providerId, model } = parseCombo(raw);
+      // 切模型：思考强度显式归一到新模型档位（旧值命中新模型档位则保留，否则取档案默认首档），
+      // 不再原样携带旧模型档位，避免把新模型不支持的档位写进 Thread。
+      const nextEffort = resolveThinkingEffort(
+        modelThinkingOptions(providers, providerId, model, validLevels),
+        statusThinkingEffort,
+      );
       // 默认项 model 为空串：App 侧视为空守后端值，不传 model。
-      onChange({ ...status, provider: providerId, model });
+      onChange({ ...status, provider: providerId, model, thinkingEffort: nextEffort });
     },
-    [onChange, status],
+    [onChange, status, providers, validLevels, statusThinkingEffort],
   );
 
   const handleThinkingChange = useCallback(
@@ -493,21 +499,17 @@ function StatusBar({
     [onChange, status],
   );
 
-  // 思考强度选项：当前模型的档案 ThinkingOptions 优先（第一项即默认，原样透传，仅前置自动），
-  // 档案缺失/空档位时回落发现档位（本栏无 details 源，直接回落后端下发档位表；表单内有 details 时走 details）。
-  // 依赖=providers（找当前供应商档案）+ provider/model 原始量（定位模型档案），与 combos 同口径。
-  const thinkingOpts = useMemo(() => {
-    const statusProvider = (providers ?? []).find((x) => x.id === statusProviderId);
-    const profOpts = profileThinkingOptions(statusProvider?.modelProfiles, statusModel);
-    return thinkingOptionsForModel(undefined, statusModel, profOpts, validLevels);
-  }, [providers, statusProviderId, statusModel, validLevels]);
+  // 思考强度选项：当前模型档案 ThinkingOptions 为唯一口径（缺失/空档位回落后端下发档位表），
+  // 全显式档位、不前置「自动」；依赖=providers（找当前供应商档案）+ provider/model 原始量，与 combos 同口径。
+  const thinkingOpts = useMemo(
+    () => modelThinkingOptions(providers, statusProviderId, statusModel, validLevels),
+    [providers, statusProviderId, statusModel, validLevels],
+  );
 
-  // 下拉实际选项：当前思考强度不在档位表时前置一项兜底（原 JSX 内三元每次新建数组/对象，现随档位+当前值缓存）。
-  const thinkingSelectOpts = useMemo(
-    () =>
-      thinkingOpts.some((o) => o.value === statusThinkingEffort)
-        ? thinkingOpts
-        : [{ value: statusThinkingEffort, label: statusThinkingEffort }, ...thinkingOpts],
+  // 下拉当前值：存量值命中档位表则原样，否则按首项（档案默认档）显式展示——与后端 resolveEffort 同口径，
+  // 不合成隐式兜底项（旧实现会把档案外脏值原样拼成选项，显示与模型档位对不上）。
+  const shownThinkingEffort = useMemo(
+    () => resolveThinkingEffort(thinkingOpts, statusThinkingEffort),
     [thinkingOpts, statusThinkingEffort],
   );
   // connected 空闲=绿，running/tool/重试=蓝，后端不可达/失败=红，离线=灰。
@@ -604,12 +606,12 @@ function StatusBar({
         >
           <select
             className="status-thinking-select"
-            value={status.thinkingEffort ?? ""}
+            value={shownThinkingEffort}
             onChange={handleThinkingChange}
             disabled={!live || !!disabled}
             aria-label="思考强度"
           >
-            {thinkingSelectOpts.map((o) => (
+            {thinkingOpts.map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
               </option>

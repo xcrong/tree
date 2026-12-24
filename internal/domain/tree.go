@@ -100,7 +100,7 @@ type Thread struct {
 	Children        []string // 子 SubThreadIDs
 	ProviderID      string   // 显式绑定供应商 ID（空=未配置，runLoop 直接判该 turn 失败）
 	Model           string   // 显式绑定模型（空=用供应商档案首项）
-	ThinkingEffort  string   // Thread 显式思考强度（空=自动，走供应商默认；底栏可改）
+	ThinkingEffort  string   // Thread 显式思考强度（空=历史未设，解析按模型档案默认首档；底栏可改）
 	Usage           Usage    // 累计用量（状态栏 ↑ ↓ Hit 即读此，非瞬时 status）
 	LastInputTokens int      // 上轮 provider 返回的输入总数（当前窗口真值；容量树 Used 即读此，估算只做占比；压缩后清零等下轮真值）
 	Draft           string   // 未发送输入草稿（TipTap Doc JSON 字符串，空=无；前端 1s 节流+切 Thread 时 PUT，后端随 meta 落盘；发送成功清掉）
@@ -158,7 +158,7 @@ type SubThread struct {
 	Workspaces      []Workspace
 	ProviderID      string // 展示快照（spawn 时取工种默认/父 Thread 显式）
 	Model           string // 展示快照（口径同 ProviderID）
-	ThinkingEffort  string // spawn 时快照的思考强度（工种默认或父 Thread；空=自动）
+	ThinkingEffort  string // spawn 时快照的思考强度（工种默认或父 Thread；空=历史未设，同上解析）
 	Usage           Usage  // 累计用量（口径同 Thread.Usage）
 	LastInputTokens int    // 上轮 provider 返回的输入总数（口径同 Thread.LastInputTokens）
 	Draft           string // 未发送输入草稿（口径同 Thread.Draft）
