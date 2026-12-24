@@ -46,13 +46,14 @@ const (
 )
 
 type managedToolSpec struct {
-	display     string // 错误文案中的名称，沿用原有口径
-	assetPrefix string // release 资产名前缀
-	cmd         string // 归档内与工具目录中的可执行文件名（不含 .exe）
-	repo        string
-	version     string
-	tagPrefix   string
-	systemNames []string // Pi 的 systemBinaryNames
+	display       string // 错误文案中的名称，沿用原有口径
+	assetPrefix   string // release 资产名前缀
+	assetTemplate string // 非空时覆盖默认资产命名，{target} 替换为不带扩展名的目标三元组
+	cmd           string // 归档内与工具目录中的可执行文件名（不含 .exe）
+	repo          string
+	version       string
+	tagPrefix     string
+	systemNames   []string // Pi 的 systemBinaryNames
 }
 
 var managedToolSpecs = map[string]managedToolSpec{
@@ -64,23 +65,34 @@ var managedToolSpecs = map[string]managedToolSpec{
 		display: "ripgrep (rg)", assetPrefix: "ripgrep", cmd: "rg", repo: "BurntSushi/ripgrep",
 		version: "16.0.0", tagPrefix: "", systemNames: []string{"rg"},
 	},
+	"ast-grep": {
+		display: "ast-grep", assetTemplate: "app-{target}.zip", cmd: "ast-grep",
+		repo: "ast-grep/ast-grep", version: "0.51.4", tagPrefix: "", systemNames: []string{"ast-grep"},
+	},
 }
 
 // pinnedSHAs 固定官方 release 归档的 SHA256（来自 GitHub release 的 digest 与官方 .sha256）。
+// key 为 <version>/<asset>：ast-grep 的资产名跨版本不变，必须按版本分桶。
 // 与 Pi 从 releases/latest 动态解析版本不同：固定版本 + 校验和避免上游变更/镜像投毒。
 var pinnedSHAs = map[string]string{
-	"fd-v10.5.2-x86_64-apple-darwin.tar.gz":            "0f02e6000a8c896cd254cf4dccc7da1e604e77a32c6783609eed5e4cb07785e3",
-	"fd-v10.5.2-aarch64-apple-darwin.tar.gz":           "81bf98a16d3d7230e4a9123fcede243d71ea31a577113476ed43f1cdf4773162",
-	"fd-v10.5.2-x86_64-unknown-linux-musl.tar.gz":      "7e2d07fa2b8807642aaec67b7e2972a9fbe4db26fcb340a7372392db42b26694",
-	"fd-v10.5.2-aarch64-unknown-linux-musl.tar.gz":     "63ea52cb31586e6d98efa2f06d73d542f16c7d0c4af0f07b579aaf9714cf907a",
-	"fd-v10.5.2-x86_64-pc-windows-msvc.zip":            "7edac75ef96b7e9a01ebb251a21ee86ea365a09adcfb865f1ec3346a906153b6",
-	"fd-v10.5.2-aarch64-pc-windows-msvc.zip":           "0ee570ad513e6e1909642dbd79bf7177cf3457652e912c27726582c0f49df86e",
-	"ripgrep-16.0.0-x86_64-apple-darwin.tar.gz":        "aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa",
-	"ripgrep-16.0.0-aarch64-apple-darwin.tar.gz":       "5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1",
-	"ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz":  "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0",
-	"ripgrep-16.0.0-aarch64-unknown-linux-musl.tar.gz": "374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110",
-	"ripgrep-16.0.0-x86_64-pc-windows-msvc.zip":        "f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931",
-	"ripgrep-16.0.0-aarch64-pc-windows-msvc.zip":       "3302ede09745d33ca2b287bf3c6434c54cb35c3b408a7d3a265939961add5a1a",
+	"10.5.2/fd-v10.5.2-x86_64-apple-darwin.tar.gz":            "0f02e6000a8c896cd254cf4dccc7da1e604e77a32c6783609eed5e4cb07785e3",
+	"10.5.2/fd-v10.5.2-aarch64-apple-darwin.tar.gz":           "81bf98a16d3d7230e4a9123fcede243d71ea31a577113476ed43f1cdf4773162",
+	"10.5.2/fd-v10.5.2-x86_64-unknown-linux-musl.tar.gz":      "7e2d07fa2b8807642aaec67b7e2972a9fbe4db26fcb340a7372392db42b26694",
+	"10.5.2/fd-v10.5.2-aarch64-unknown-linux-musl.tar.gz":     "63ea52cb31586e6d98efa2f06d73d542f16c7d0c4af0f07b579aaf9714cf907a",
+	"10.5.2/fd-v10.5.2-x86_64-pc-windows-msvc.zip":            "7edac75ef96b7e9a01ebb251a21ee86ea365a09adcfb865f1ec3346a906153b6",
+	"10.5.2/fd-v10.5.2-aarch64-pc-windows-msvc.zip":           "0ee570ad513e6e1909642dbd79bf7177cf3457652e912c27726582c0f49df86e",
+	"16.0.0/ripgrep-16.0.0-x86_64-apple-darwin.tar.gz":        "aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa",
+	"16.0.0/ripgrep-16.0.0-aarch64-apple-darwin.tar.gz":       "5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1",
+	"16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz":  "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0",
+	"16.0.0/ripgrep-16.0.0-aarch64-unknown-linux-musl.tar.gz": "374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110",
+	"16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip":        "f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931",
+	"16.0.0/ripgrep-16.0.0-aarch64-pc-windows-msvc.zip":       "3302ede09745d33ca2b287bf3c6434c54cb35c3b408a7d3a265939961add5a1a",
+	"0.51.4/app-x86_64-apple-darwin.zip":                      "ac58607739258f84bcfa3ca1dac5cfff91f264135a9ade70893f4d2bae826ff3",
+	"0.51.4/app-aarch64-apple-darwin.zip":                     "84f40ecf1732d4c3adf62a1a5e4b4d02f825f05cf82acdfcd71a85e7100fea2c",
+	"0.51.4/app-x86_64-unknown-linux-musl.zip":                "10a99323a6318be293dcbc3e4b796a51594153251e0731befe07d6242044b88a",
+	"0.51.4/app-aarch64-unknown-linux-musl.zip":               "dd80e9d76ba86a3e4fe038eeaeec1d97392d29db158a69cd1dc2d5e0768d9c48",
+	"0.51.4/app-x86_64-pc-windows-msvc.zip":                   "815abb95d923b4468dc5cae419b8e5af337de2622711cff51545539294114295",
+	"0.51.4/app-aarch64-pc-windows-msvc.zip":                  "6b7802e86c7a954222471320ddcceea1937d8f1932667bec2e0a0dbd815d9de5",
 }
 
 type toolManager struct {
@@ -206,9 +218,9 @@ func managedCheckRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-// releaseTarget 按 Pi 的 getReleaseTarget 映射 Go 的 GOOS/GOARCH 到官方 release 目标后缀。
+// releaseTargetTriple 按 Pi 的 getReleaseTarget 映射 Go 的 GOOS/GOARCH 到不带扩展名的官方目标三元组。
 // 只映射 amd64/arm64；Android/Termux 的 Bionic 与 Linux musl 不兼容，明确拒绝。
-func releaseTarget(goos, goarch string) (string, error) {
+func releaseTargetTriple(goos, goarch string) (string, error) {
 	if goos == "android" {
 		return "", errors.New("Android/Termux is unsupported (Bionic libc); install with pkg install")
 	}
@@ -223,17 +235,44 @@ func releaseTarget(goos, goarch string) (string, error) {
 	}
 	switch goos {
 	case "darwin":
-		return arch + "-apple-darwin.tar.gz", nil
+		return arch + "-apple-darwin", nil
 	case "linux":
-		return arch + "-unknown-linux-musl.tar.gz", nil
+		return arch + "-unknown-linux-musl", nil
 	case "windows":
-		return arch + "-pc-windows-msvc.zip", nil
+		return arch + "-pc-windows-msvc", nil
 	}
 	return "", nil
 }
 
+func releaseTarget(goos, goarch string) (string, error) {
+	triple, err := releaseTargetTriple(goos, goarch)
+	if err != nil || triple == "" {
+		return triple, err
+	}
+	if goos == "windows" {
+		return triple + ".zip", nil
+	}
+	return triple + ".tar.gz", nil
+}
+
+// managedTarget 返回与 spec 资产模板匹配的目标后缀：fd/rg 沿用带扩展名口径，
+// 模板化资产（ast-grep 全平台 zip）只需要目标三元组。
+func managedTarget(spec managedToolSpec, goos, goarch string) (string, error) {
+	if spec.assetTemplate != "" {
+		return releaseTargetTriple(goos, goarch)
+	}
+	return releaseTarget(goos, goarch)
+}
+
 func managedAssetName(spec managedToolSpec, target string) string {
+	if spec.assetTemplate != "" {
+		return strings.ReplaceAll(spec.assetTemplate, "{target}", target)
+	}
 	return fmt.Sprintf("%s-%s%s-%s", spec.assetPrefix, spec.tagPrefix, spec.version, target)
+}
+
+func pinnedSHAKey(spec managedToolSpec, asset string) string {
+	return spec.version + "/" + asset
 }
 
 func managedBinaryNameForOS(spec managedToolSpec, goos string) string {
@@ -280,7 +319,7 @@ func (m *toolManager) probe(ctx context.Context, path string) (string, error) {
 }
 
 func (m *toolManager) needsVersionGate(spec managedToolSpec) bool {
-	return m.targetOS() == "windows" && spec.cmd == "fd"
+	return spec.cmd == "ast-grep" || (m.targetOS() == "windows" && spec.cmd == "fd")
 }
 
 const (
@@ -310,10 +349,8 @@ func (m *toolManager) checkOwnCandidate(ctx context.Context, spec managedToolSpe
 	if m.targetOS() != "windows" && fi.Mode().Perm()&0o111 == 0 {
 		return "", fmt.Sprintf("%s: %s", cacheReasonNotExecutable, p), nil
 	}
-	if m.needsVersionGate(spec) {
-		if err := checkFDWindowsVersion(ctx, m, p); err != nil {
-			return "", err.Error(), nil
-		}
+	if err := checkManagedToolVersion(ctx, m, spec, p); err != nil {
+		return "", err.Error(), nil
 	}
 	return p, "", nil
 }
@@ -378,11 +415,9 @@ func (m *toolManager) ensure(ctx context.Context, spec managedToolSpec) (string,
 		if err != nil {
 			continue
 		}
-		if m.needsVersionGate(spec) {
-			if err := checkFDWindowsVersion(ctx, m, p); err != nil {
-				incompatible = append(incompatible, err.Error())
-				continue
-			}
+		if err := checkManagedToolVersion(ctx, m, spec, p); err != nil {
+			incompatible = append(incompatible, err.Error())
+			continue
 		}
 		return p, nil
 	}
@@ -399,7 +434,7 @@ func (m *toolManager) ensure(ctx context.Context, spec managedToolSpec) (string,
 		}
 		return "", toolUnavailable(spec, reason)
 	}
-	target, terr := releaseTarget(goos, runtime.GOARCH)
+	target, terr := managedTarget(spec, goos, runtime.GOARCH)
 	if terr != nil {
 		return "", toolUnavailable(spec, terr.Error())
 	}
@@ -410,7 +445,7 @@ func (m *toolManager) ensure(ctx context.Context, spec managedToolSpec) (string,
 	if m.shaErr != nil {
 		return "", toolUnavailable(spec, m.shaErr.Error())
 	}
-	expectedSHA := m.expectedSHA(asset)
+	expectedSHA := m.expectedSHA(spec, asset)
 	if expectedSHA == "" {
 		return "", toolUnavailable(spec, fmt.Sprintf("no checksum pinned for %s", asset))
 	}
@@ -465,11 +500,11 @@ func (m *toolManager) ensure(ctx context.Context, spec managedToolSpec) (string,
 	return finalPath, nil
 }
 
-func (m *toolManager) expectedSHA(asset string) string {
+func (m *toolManager) expectedSHA(spec managedToolSpec, asset string) string {
 	if sum, ok := m.shaOverride[asset]; ok {
 		return sum
 	}
-	return pinnedSHAs[asset]
+	return pinnedSHAs[pinnedSHAKey(spec, asset)]
 }
 
 func (m *toolManager) downloadURL(spec managedToolSpec, asset string) (string, error) {
@@ -544,12 +579,10 @@ func (m *toolManager) downloadAndInstall(ctx context.Context, downloadBudget tim
 	if err := tmpBin.Close(); err != nil {
 		return fmt.Errorf("close temp binary: %w", err)
 	}
-	// Windows fd 必须在发布到 finalPath 之前完成版本门禁：首次安装与缓存/PATH 一致，
+	// 首次安装必须在发布到 finalPath 之前完成版本门禁：缓存/PATH/新下载一视同仁，
 	// 且并发调用者看不到未校验文件；失败时临时文件由 defer 清理。
-	if m.needsVersionGate(spec) {
-		if err := checkFDWindowsVersion(ctx, m, tmpBinPath); err != nil {
-			return err
-		}
+	if err := checkManagedToolVersion(ctx, m, spec, tmpBinPath); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("Operation aborted: %w", err)

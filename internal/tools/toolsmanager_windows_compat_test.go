@@ -633,7 +633,7 @@ func TestManagedToolsPinnedFDRelease(t *testing.T) {
 		"fd-v10.5.2-aarch64-pc-windows-msvc.zip":       "0ee570ad513e6e1909642dbd79bf7177cf3457652e912c27726582c0f49df86e",
 	}
 	for name, sum := range want {
-		if got := pinnedSHAs[name]; got != sum {
+		if got := pinnedSHAs[pinnedSHAKey(managedToolSpecs["fd"], name)]; got != sum {
 			t.Errorf("pinnedSHAs[%q] = %q; want %q", name, got, sum)
 		}
 	}

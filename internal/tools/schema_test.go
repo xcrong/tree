@@ -16,14 +16,18 @@ import (
 func TestRegistryParameters(t *testing.T) {
 	r := NewRegistry()
 	wantFields := map[string][]string{
-		"read":  {"path"},
-		"ls":    {"path", "limit"},
-		"write": {"path", "content"},
-		"exec":  {"cmd", "cwd"},
-		"edit":  {"path", "edits"},
-		"spawn": {"title", "task", "kind"},
-		"grep":  {"pattern", "path", "glob", "ignoreCase", "literal", "context", "limit"},
-		"find":  {"pattern", "path", "limit"},
+		"read":           {"path"},
+		"ls":             {"path", "limit"},
+		"write":          {"path", "content"},
+		"exec":           {"cmd", "cwd"},
+		"edit":           {"path", "edits"},
+		"spawn":          {"title", "task", "kind"},
+		"grep":           {"pattern", "path", "glob", "ignoreCase", "literal", "context", "limit"},
+		"find":           {"pattern", "path", "limit"},
+		"ast_grep":       {"pattern", "rule", "lang", "path", "glob", "limit"},
+		"ast_grep_test":  {"rule", "code"},
+		"ast_grep_debug": {"code", "lang", "format"},
+		"ast_outline":    {"path", "items", "view", "type", "match"},
 	}
 	for name, fields := range wantFields {
 		def, ok := r.Get(name)
@@ -41,6 +45,13 @@ func TestRegistryParameters(t *testing.T) {
 			if _, ok := props[f]; !ok {
 				t.Fatalf("%s Parameters 缺字段 %s（exec.go 取法要求），现有 %v", name, f, props)
 			}
+		}
+	}
+	// ast-grep 家族全只读且禁额外参数，绝不透传写旗标。
+	for _, name := range []string{"ast_grep", "ast_grep_test", "ast_grep_debug", "ast_outline"} {
+		def, ok := r.Get(name)
+		if !ok || !def.ReadOnly || def.Parameters["additionalProperties"] != false {
+			t.Fatalf("%s 应为只读且 additionalProperties=false", name)
 		}
 	}
 	// exec 必须要求 cmd，否则 LLM 发 {} 必 cmd 为空；cwd 保持可选。

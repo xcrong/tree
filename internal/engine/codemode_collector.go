@@ -28,7 +28,7 @@ const (
 
 // codemodeCallable 是片段内可调的内置工具：写类工具与外层走同一条
 // execWithRepoLock 通道，只是审计与锁粒度下沉到每次嵌套调用（见 codDispatch）。
-var codemodeCallable = []string{"read", "ls", "grep", "find", "write", "edit", "exec"}
+var codemodeCallable = []string{"read", "ls", "grep", "find", "write", "edit", "exec", "ast_grep", "ast_grep_test", "ast_grep_debug", "ast_outline"}
 
 // codemodeBanned tools exist only as rejecting stubs, so calling one fails
 // with a clear error instead of "not a function" or, worse, a silent no-op.

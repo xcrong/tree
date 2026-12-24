@@ -149,7 +149,7 @@ func NewRegistry() *Registry {
 	})
 	r.Register(ToolDef{
 		Name:        "exec",
-		Description: "Run shell command(s): single string, or array of commands run serially in the same cwd (each in its own shell; cd does not persist between array items, use cwd instead). Foreground: per-command timeout via timeout seconds (default 60, max 300); pass a larger timeout explicitly (up to 300) for slow commands. Background (background=true, single command only, top-level Thread direct or codemode-nested only, SubThreads rejected): timeout is the max lifetime (default 900, max 900); returns immediately with a jobId and logPath, and when the job finishes it automatically wakes this Thread with a new turn, so do not poll — use it for finite long tasks (builds/tests/downloads/CI waits). Interactive or resident services belong in the terminal; parallel work needing mid-course judgement should go to spawn SubThreads. Foreground child-process leftovers are still killed after each command. No background daemons (&/nohup/serve) in foreground mode. Foreground output is capped at 2000 lines / 64KB (last lines kept); when truncated, the full output is saved to a file and its path is included in the result for read with offset/limit. Background logs are capped at about 64MB (the job is killed and reported failed beyond that), and background jobs are killed when this Thread is archived or the program stops. Prefer read/list/grep for reading files; use exec only when a command or test must run",
+		Description: "Run shell command(s): single string, or array of commands run serially in the same cwd (each in its own shell; cd does not persist between array items, use cwd instead). Foreground: per-command timeout via timeout seconds (default 60, max 300); pass a larger timeout explicitly (up to 300) for slow commands. Background (background=true, single command only, top-level Thread direct or codemode-nested only, SubThreads rejected): timeout is the max lifetime (default 900, max 900); returns immediately with a jobId and logPath, and when the job finishes it automatically wakes this Thread with a new turn, so do not poll — use it for finite long tasks (builds/tests/downloads/CI waits). Interactive or resident services belong in the terminal; parallel work needing mid-course judgement should go to spawn SubThreads. Foreground child-process leftovers are still killed after each command. No background daemons (&/nohup/serve) in foreground mode. Foreground output is capped at 2000 lines / 64KB (last lines kept); when truncated, the full output is saved to a file and its path is included in the result for read with offset/limit. Background logs are capped at about 64MB (the job is killed and reported failed beyond that), and background jobs are killed when this Thread is archived or the program stops. Prefer read/list/grep/ast_grep/ast_outline for reading files; use exec only when a command or test must run",
 		ReadOnly:    false,
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -221,6 +221,68 @@ func NewRegistry() *Registry {
 				"limit":   map[string]any{"type": "number", "description": "Maximum number of results (default: 1000)"},
 			},
 			"required": []string{"pattern"},
+		},
+	})
+	r.Register(ToolDef{
+		Name:        "ast_grep",
+		Description: "Search code structurally with ast-grep (tree-sitter AST matching). Give exactly one of pattern (an AST pattern that matches whole AST nodes, not substrings) or rule (inline YAML rule with id, language and rule fields). Optional lang sets the pattern language, glob filters paths (gitignore-style, ! excludes), path sets the search directory or file (default: current directory), limit defaults to 100. Zero matches is ambiguous: ast-grep still exits 0 when the pattern/rule AST shape is wrong, so validate with ast_grep_test (test a rule on a snippet) or ast_grep_debug (inspect the parsed pattern) before searching the whole repo; for inside/has relational rules add stopBy: end. Respects ignore files. Read-only (no rewrite); output capped at 100 matches / 50KB.",
+		ReadOnly:    true,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"pattern": map[string]any{"type": "string", "description": "AST pattern to match whole nodes (provide exactly one of pattern or rule)"},
+				"rule":    map[string]any{"type": "string", "description": "Inline YAML rule containing id, language and rule fields (provide exactly one of pattern or rule)"},
+				"lang":    map[string]any{"type": "string", "description": "Language of the pattern (e.g. Go, JavaScript, Python); only used with pattern"},
+				"path":    map[string]any{"type": "string", "description": "Directory or file to search (default: current directory)"},
+				"glob":    map[string]any{"type": "string", "description": "Include/exclude file paths in gitignore style; prefix with ! to exclude"},
+				"limit":   map[string]any{"type": "number", "description": "Maximum number of matches to return (default: 100)"},
+			},
+		},
+	})
+	r.Register(ToolDef{
+		Name:        "ast_grep_test",
+		Description: "Test an inline YAML ast-grep rule (id, language, rule fields) against a code snippet via stdin and return formatted matches. Zero matches returns an error because the rule likely never matched: try adding stopBy: end to inside/has relational rules. Validate a rule here before scanning the whole repository.",
+		ReadOnly:    true,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"rule": map[string]any{"type": "string", "description": "Inline YAML rule containing id, language and rule fields"},
+				"code": map[string]any{"type": "string", "description": "Code snippet to test the rule against (passed via stdin)"},
+			},
+			"required": []string{"rule", "code"},
+		},
+	})
+	r.Register(ToolDef{
+		Name:        "ast_grep_debug",
+		Description: "Print the tree-sitter parse tree of an ast-grep pattern for an explicitly specified lang; format is one of cst, ast, pattern, sexp (default cst). Use this to check the pattern's AST shape before searching, since zero matches with exit code 0 can also mean the pattern is wrong. Read-only.",
+		ReadOnly:    true,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"code":   map[string]any{"type": "string", "description": "AST pattern to inspect"},
+				"lang":   map[string]any{"type": "string", "description": "Language of the pattern (required explicitly)"},
+				"format": map[string]any{"type": "string", "description": "Debug tree format", "enum": []string{"cst", "ast", "pattern", "sexp"}, "default": "cst"},
+			},
+			"required": []string{"code", "lang"},
+		},
+	})
+	r.Register(ToolDef{
+		Name:        "ast_outline",
+		Description: "Get a cheap structural map of source code before reading files, using ast-grep outline (text with 1-based line numbers): directory input shows the exported surface, file input shows local structure. Optional items (auto|structure|exports|imports|all), view (auto|names|signatures|digest|expanded), type and match regex narrow the outline. It lists structure only and does not resolve references or a call graph; use ast_grep for structural search. Output capped at 50KB.",
+		ReadOnly:    true,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"path":  map[string]any{"type": "string", "description": "Directory or file to outline (default: current directory)"},
+				"items": map[string]any{"type": "string", "description": "Top-level items to include", "enum": []string{"auto", "structure", "exports", "imports", "all"}},
+				"view":  map[string]any{"type": "string", "description": "Text presentation", "enum": []string{"auto", "names", "signatures", "digest", "expanded"}},
+				"type":  map[string]any{"type": "string", "description": "Keep only top-level items of these comma-separated symbol types"},
+				"match": map[string]any{"type": "string", "description": "Keep only top-level items matching this regex"},
+			},
 		},
 	})
 	// 描述只留固定文案并指向 <codemode> section：声明由 prompt 从注册表 schema 渲染，

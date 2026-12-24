@@ -646,8 +646,13 @@ func TestManagedToolsReleaseTargetMapping(t *testing.T) {
 			continue
 		}
 		for name, spec := range managedToolSpecs {
-			asset := managedAssetName(spec, got)
-			sum, ok := pinnedSHAs[asset]
+			specTarget, terr := managedTarget(spec, c.goos, c.goarch)
+			if terr != nil || specTarget == "" {
+				t.Errorf("managedTarget(%s, %s, %s) = %q,%v", name, c.goos, c.goarch, specTarget, terr)
+				continue
+			}
+			asset := managedAssetName(spec, specTarget)
+			sum, ok := pinnedSHAs[pinnedSHAKey(spec, asset)]
 			if !ok || len(sum) != 64 {
 				t.Errorf("缺少 %s 的固定 SHA256: %s", name, asset)
 			}

@@ -178,10 +178,98 @@ func dispatch(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, 
 			return Result{IsErr: true}, err
 		}
 		return runFind(ctx, ws, cwdFn, pattern, p, limit)
+	case "ast_grep":
+		pattern, err := stringArg(args, "pattern", false)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		rule, err := stringArg(args, "rule", false)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		lang, err := stringArg(args, "lang", false)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		p, err := stringArg(args, "path", false)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		glob, err := stringArg(args, "glob", false)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		limit, err := intArg(args, "limit", astGrepDefaultLimit)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		return runAstGrep(ctx, ws, cwdFn, pattern, rule, lang, p, glob, limit)
+	case "ast_grep_test":
+		rule, err := stringArg(args, "rule", true)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		code, err := stringArg(args, "code", true)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		return runAstGrepTest(ctx, rule, code)
+	case "ast_grep_debug":
+		code, err := stringArg(args, "code", true)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		lang, err := stringArg(args, "lang", true)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		format, err := enumArg(args, "format", "cst", "cst", "ast", "pattern", "sexp")
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		return runAstGrepDebug(ctx, code, lang, format)
+	case "ast_outline":
+		p, err := stringArg(args, "path", false)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		items, err := enumArg(args, "items", "auto", "auto", "structure", "exports", "imports", "all")
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		view, err := enumArg(args, "view", "auto", "auto", "names", "signatures", "digest", "expanded")
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		typ, err := stringArg(args, "type", false)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		match, err := stringArg(args, "match", false)
+		if err != nil {
+			return Result{IsErr: true}, err
+		}
+		return runAstOutline(ctx, ws, cwdFn, p, items, view, typ, match)
 	}
 	// Unknown tools are treated as writes (conservative deny): unregistered means a potential
 	// write op, not allowlisted; must be explicitly registered before use.
 	return Result{}, fmt.Errorf("Unknown tool %s", toolName)
+}
+
+func enumArg(args map[string]any, key, def string, allowed ...string) (string, error) {
+	v, err := stringArg(args, key, false)
+	if err != nil {
+		return "", err
+	}
+	if v == "" {
+		return def, nil
+	}
+	for _, a := range allowed {
+		if v == a {
+			return v, nil
+		}
+	}
+	return "", fmt.Errorf("%s must be one of %s, got %q", key, strings.Join(allowed, "|"), v)
 }
 
 // stringArg 取 string 参数：键缺席按缺省返回，值为 nil 视同缺席；
