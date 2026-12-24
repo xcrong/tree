@@ -1,0 +1,355 @@
+import { useCallback, type RefObject } from "react";
+import {
+  archiveThread,
+  compactThread,
+  deleteThread,
+  getThread,
+  interruptThread,
+  promptThread,
+  setThreadProvider,
+  steerThread,
+  switchProvider,
+  toErrorMessage,
+  type PromptBlock,
+} from "../api/client";
+import { collectSubtreeIds, landThreadFull } from "../api/threads";
+import { terminalMessageText } from "../components/tailDrafts";
+import { insertIntoThread } from "../components/tailInsert";
+import { log } from "../log";
+import type { Branch, ProviderInfo, StatusInfo, Thread } from "../types";
+import { forgetTerminalStatus, unarchivedStatus } from "../utils/threadStatus";
+import { removeThreadSubtree } from "../utils/threadDelete";
+import { showToast } from "../utils/toast";
+import { RE_BUILTIN_COMPACT, RE_BUILTIN_NEW } from "../utils/appStorage";
+import { activateTab, type ThreadTabs } from "../utils/mainView";
+import type { LiveBuf } from "./liveBuf";
+import { forgetScroll } from "./useScrollMemory";
+import { focusAfterArchive, focusAfterDeleteThread } from "../utils/focusFallback";
+
+// Thread 删除/归档、模型切换、发送/停止与终端文本通道：删除归档的副作用与焦点回落按最新快照算。
+export function useThreadMutations({
+  online,
+  selected,
+  selectedThreadId,
+  selectedRef,
+  status,
+  derivedSelection,
+  backendText,
+  activeBranch,
+  sending,
+  stopping,
+  openBranchIds,
+  recentRef,
+  branchesRef,
+  threadsRef,
+  setBackendText,
+  setSending,
+  setStopping,
+  setProviders,
+  setThreads,
+  setTabsByThread,
+  setSelectedThreadId,
+  setLiveMap,
+  removeThreadTabs,
+  refreshBranches,
+  residentKeepIds,
+  handleCreate,
+}: {
+  online: boolean;
+  selected?: Thread;
+  selectedThreadId: string;
+  selectedRef: RefObject<string>;
+  status: StatusInfo;
+  derivedSelection: Omit<StatusInfo, "backend">;
+  backendText: string;
+  activeBranch?: Branch;
+  sending: boolean;
+  stopping: boolean;
+  openBranchIds: string[];
+  recentRef: RefObject<string[]>;
+  branchesRef: RefObject<Branch[]>;
+  threadsRef: RefObject<Thread[]>;
+  setBackendText: React.Dispatch<React.SetStateAction<string>>;
+  setSending: React.Dispatch<React.SetStateAction<boolean>>;
+  setStopping: React.Dispatch<React.SetStateAction<boolean>>;
+  setProviders: React.Dispatch<React.SetStateAction<ProviderInfo[]>>;
+  setThreads: React.Dispatch<React.SetStateAction<Thread[]>>;
+  setTabsByThread: React.Dispatch<React.SetStateAction<Record<string, ThreadTabs>>>;
+  setSelectedThreadId: React.Dispatch<React.SetStateAction<string>>;
+  setLiveMap: React.Dispatch<React.SetStateAction<Record<string, LiveBuf>>>;
+  removeThreadTabs: (drop: Set<string>) => void;
+  refreshBranches: () => void;
+  residentKeepIds: () => Set<string>;
+  handleCreate: (branchId?: string) => Promise<boolean>;
+}) {
+  // 删除已过 Sidebar 就地弹窗两步确认，此处直接执行；
+  // 级联语义：DELETE Thread 删整棵子树（SubThread 一并删），本地同步摘除整棵子树，SSE thread.deleted 兜底。
+  // DELETE 要做磁盘级联删除，await 期间 SSE 可能已写入新 Thread/增量消息；回写一律走函数式更新，
+  // 子树集与展示序以最新快照重算，不用点击那一刻的 threads/branches 闭包整表回写（否则并发新增被回滚）。
+  const handleDelete = useCallback(
+    async (id: string) => {
+      try {
+        await deleteThread(id);
+      } catch (e) {
+        log.warn("app.delete_thread_failed", `删除 Thread 失败 id=${id}`, e);
+        showToast(`删除失败：${toErrorMessage(e)}`, "error");
+        return;
+      }
+      // 副作用（tabs/滚动/最近）用最新快照算一次 drop；列表过滤在 updater 里按 prev 再算，
+      // 晚到的子线程也不会漏摘。DELETE 已成功，此刻 state 里剩下的该子树条目就是本地要补摘的部分。
+      const { drop } = removeThreadSubtree(threadsRef.current, id);
+      recentRef.current = recentRef.current.filter((x) => !drop.has(x));
+      forgetScroll(drop);
+      for (const did of drop) forgetTerminalStatus(did);
+      removeThreadTabs(drop);
+      setThreads((prev) => removeThreadSubtree(prev, id).next);
+      refreshBranches();
+      // 焦点落到展示序里紧挨着上面的存活项（删首个则取下面），不再跳首个。
+      // 归档区删除选中归档项：该项不在活跃序内 neighbor 为空，回落活跃序首项。
+      // 焦点只从侧栏可见（已展开）Branch 的展示序里回落，防落到未展开 Branch 的不可见 Thread。
+      // 展示序同样按最新快照算，避免并发新建/删除让邻位错位。
+      const focus = focusAfterDeleteThread(branchesRef.current, openBranchIds, threadsRef.current, drop, id);
+      setSelectedThreadId((prev) => (drop.has(prev) ? focus : prev));
+    },
+    [openBranchIds, removeThreadTabs, refreshBranches],
+  );
+
+  const handleArchive = useCallback(
+    async (id: string, archived: boolean) => {
+      try {
+        await archiveThread(id, archived);
+      } catch (e) {
+        log.warn("app.archive_thread_failed", `${archived ? "归档" : "取消归档"} Thread 失败 id=${id}`, e);
+        showToast(`${archived ? "归档" : "取消归档"}失败：${toErrorMessage(e)}`, "error");
+        return;
+      }
+      // 与后端同口径：顶层目标整棵子树翻转，SubThread 目标单条翻转。
+      setThreads((prev) => {
+        const target = prev.find((t) => t.id === id);
+        const subtree = target && !target.parentThreadId ? collectSubtreeIds(prev, id) : new Set([id]);
+        return prev.map((t) =>
+          subtree.has(t.id)
+            ? { ...t, status: archived ? ("archived" as const) : unarchivedStatus(t.id, t.status) }
+            : t,
+        );
+      });
+      getThread(id)
+        .then((full) => {
+          const keep = residentKeepIds();
+          setThreads((prev) => landThreadFull(prev, full, { keep }));
+        })
+        .catch((e) => log.warn("app.archive_refetch_failed", `归档后补拉失败 id=${id}`, e));
+      refreshBranches();
+      if (archived) {
+        // 归档可能级联到子树：当前正在看的可以是目标本身，也可以是它的 SubThread。
+        // 只在焦点受影响时回落，避免把无关的当前 Thread 切走；归档区不承载主视图焦点。
+        const focus = focusAfterArchive(branchesRef.current, threadsRef.current, id, selectedRef.current);
+        if (focus !== null) setSelectedThreadId(focus);
+      }
+    },
+    [residentKeepIds, refreshBranches],
+  );
+
+  // 状态栏=主模型（只改 Thread 显式）：子选中禁用。
+  // 主：PUT /provider 改显式为唯一来源；POST /current 仅同步运行时快照做展示，不参与 Thread 主解析。
+  // 返回契约：true=成功、string=失败原文（由调用方落面：底栏写 backendText、设置页直显弹窗内联错误，
+  // 本函数不再自写底栏/Toast 免双报）、false=无原文失败（离线/同项/空 provider 等无-op 守卫）。
+  const switchMainModel = useCallback(
+    async (next: StatusInfo): Promise<boolean | string> => {
+      // 选择三字段已改为直派生：本函数只做后端写入（PUT/切快照），成功回写 threads/providers
+      // 后派生自更新，下拉不再乐观双写；失败原文经返回值透传，三字段保持后端真值。
+      if (!online) {
+        return false;
+      }
+      if (selected?.parentThreadId) {
+        return "SubThread 模型请在设置的「子线程默认」配";
+      }
+      if (
+        next.provider === status.provider &&
+        next.model === status.model &&
+        (next.thinkingEffort ?? "") === (status.thinkingEffort ?? "")
+      ) {
+        return false;
+      }
+      if (!next.provider) {
+        return false;
+      }
+      // 只改思考强度：不重切运行时快照，直接 PUT 三字段（provider/model 带现值以免误清/误改）。
+      if (next.provider === status.provider && next.model === status.model) {
+        if (!selectedThreadId) {
+          return false;
+        }
+        try {
+          const updated = await setThreadProvider(selectedThreadId, next.provider, next.model, next.thinkingEffort ?? "");
+          setThreads((prev) => landThreadFull(prev, updated, { keep: residentKeepIds() }));
+          return true;
+        } catch (e) {
+          log.warn("app.thinking_effort_failed", "思考强度修改失败 thread=" + selectedThreadId, e);
+          return `思考强度未改：${toErrorMessage(e)}`;
+        }
+      }
+      try {
+        const info = await switchProvider(next.provider, next.model ? next.model : undefined);
+        const infoModel = info.model ?? "";
+        setProviders((prev) => {
+          const updated = prev.map((p) => ({ ...p, current: p.id === info.id }));
+          if (!updated.some((p) => p.id === info.id)) {
+            updated.push({ ...info, current: true });
+          }
+          return updated.map((p) => (p.id === info.id ? { ...p, ...info, current: true } : p));
+        });
+        if (selectedThreadId) {
+          try {
+            const updated = await setThreadProvider(selectedThreadId, info.id, infoModel, next.thinkingEffort ?? "");
+            setThreads((prev) => landThreadFull(prev, updated, { keep: residentKeepIds() }));
+          } catch (e) {
+            log.warn("app.thread_model_failed", "Thread 模型修改失败 thread=" + selectedThreadId + " provider=" + info.id + " model=" + infoModel, e);
+            return `Thread 模型未改：${toErrorMessage(e)}`;
+          }
+        }
+        return true;
+      } catch (e) {
+        log.warn("app.provider_switch_failed", `切换 provider 失败 provider=${next.provider} model=${next.model ?? ""}`, e);
+        return `切换失败：${toErrorMessage(e)}`;
+      }
+    },
+    [online, status, selected, selectedThreadId, residentKeepIds],
+  );
+  const handleStatusChange = useCallback(
+    (next: StatusInfo) => {
+      // 底栏面：switchMainModel 只透传原文，本入口落 backendText（设置页入口则由 Settings 内联直显，不写底栏免双报）。
+      void switchMainModel(next).then((r) => {
+        if (typeof r === "string" && r !== "") setBackendText(r);
+      });
+    },
+    [switchMainModel],
+  );
+  // 设置页模型点击与底栏右下角同口径：同一三步链（切快照+改当前 Thread 显式），
+  // 思考强度沿用当前选择；当前选中组合由 Settings 的 currentSelection 禁点同项。
+  const handleSettingsSwitchModel = useCallback(
+    (providerId: string, model: string) =>
+      switchMainModel({ provider: providerId, model, thinkingEffort: derivedSelection.thinkingEffort, backend: backendText }),
+    [switchMainModel, derivedSelection, backendText],
+  );
+
+  // 发送：内置 /new 与 /compact 先拦截（不进 prompt/steer），其余空闲走 prompt、跑中走 steer。
+  // 返回成功与否供 TailInput 决定清稿与否：成功 true（TailInput 才清），失败 false 留稿。
+  // stopping 飞行中禁发（底栏停止与发送互斥）；sending 仍是全局短闸。
+  const handleSend = useCallback(
+    async (blocks: PromptBlock[]): Promise<boolean> => {
+      if (sending || stopping || blocks.length === 0) return false;
+      // 内置命令只看首个 text 块（trim 后），避免正文里提到 /new、/compact 时误触发。
+      const first = blocks.find((b) => b.kind === "text")?.text?.trim() ?? "";
+      // /new：后跟空格/参数一律忽略，同 Branch 新建 Thread（复用 handleCreate 的模型继承与切选中逻辑）。
+      if (RE_BUILTIN_NEW.test(first)) {
+        return await handleCreate(activeBranch?.id);
+      }
+      // /compact[ soft]：默认（空/snapshot/local）走无 LLM 本地归档，soft 才传 mode 走 LLM 摘要；成功后拉全量刷新，失败展示后端文案。
+      if (RE_BUILTIN_COMPACT.test(first) && selected) {
+        const arg = first.slice("/compact".length).trim().toLowerCase();
+        const mode = arg === "soft" ? "soft" : undefined;
+        setBackendText("compact 中…");
+        try {
+          const r = await compactThread(selected.id, mode);
+          const fresh = await getThread(selected.id);
+          const keep = residentKeepIds();
+          setThreads((prev) => landThreadFull(prev, fresh, { keep }));
+          setBackendText(`已压缩：${r.mode} ${r.before} → ${r.after} 条`);
+          return true;
+        } catch (e) {
+          log.warn("app.compact_failed", "compact 失败 thread=" + selected.id + " mode=" + (mode ?? "snapshot"), e);
+          setBackendText(`compact 失败：${toErrorMessage(e)}`);
+          return false;
+        }
+      }
+      if (!selected) return false;
+      const isSteer = selected.status === "running";
+      setSending(true);
+      setBackendText("running…");
+      // 先清掉上轮残留增量，turn_started 会再建空增量。
+      setLiveMap((prev) => {
+        if (!(selected.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[selected.id];
+        return next;
+      });
+      try {
+        if (isSteer) {
+          await steerThread(selected.id, blocks);
+        } else {
+          await promptThread(selected.id, blocks);
+        }
+        const fresh = await getThread(selected.id);
+        const keep = residentKeepIds();
+        setThreads((prev) => landThreadFull(prev, fresh, { keep }));
+        return true;
+      } catch (e) {
+        log.warn("app.prompt_failed", (isSteer ? "steer" : "prompt") + " 失败 thread=" + selected.id, e);
+        const msg = toErrorMessage(e);
+        setBackendText(`${isSteer ? "steer" : "prompt"} 失败：${msg}`);
+        return false;
+      } finally {
+        setSending(false);
+      }
+    },
+    [selected, sending, stopping, setLiveMap, activeBranch, handleCreate, residentKeepIds],
+  );
+
+  // 终端选中 -> Thread：插入 = 进该 Thread 的编辑器草稿并切过去，留空给用户加指令；
+  // 走 insertIntoThread 统一通道：TailInput 已挂载（右侧面板插入时）只 dispatch 进编辑器、由其 onUpdate 落盘，
+  // 未挂载（终端 Tab 下流区已卸载）回落 store + 落盘、切过去重挂载时从 store 装回——两路互斥才不会重复追加。
+  // 直接发送走同一 handleSend（空闲 prompt、跑中 steer），正忙发不出去时回落到插入，选中文本绝不丢。
+  const handleInsertTerminalText = useCallback(
+    (raw: string) => {
+      if (!selectedThreadId) return;
+      const message = terminalMessageText(raw);
+      if (message === "") return;
+      insertIntoThread(selectedThreadId, message);
+      setTabsByThread((prev) => activateTab(prev, selectedThreadId, "thread"));
+    },
+    [selectedThreadId],
+  );
+  const handleSendTerminalText = useCallback(
+    async (raw: string) => {
+      const message = terminalMessageText(raw);
+      if (message === "") return;
+      const ok = await handleSend([{ kind: "text", text: message }]);
+      if (!ok) handleInsertTerminalText(raw);
+    },
+    [handleSend, handleInsertTerminalText],
+  );
+
+  // 底栏停止：只停选中 Thread/SubThread（后端主 ID 连带子 cancelDFS，子只自身）。
+  // 跑中删保护不受影响（DELETE 仍 409）。
+  const handleStop = useCallback(async () => {
+    if (!selected || selected.status !== "running" || stopping) return;
+    setStopping(true);
+    try {
+      await interruptThread(selected.id);
+    } catch (e) {
+      log.warn("app.stop_failed", "停止失败 thread=" + selected.id, e);
+      setBackendText(`停止失败：${toErrorMessage(e)}`);
+    } finally {
+      setStopping(false);
+    }
+  }, [selected, stopping]);
+
+  const handleSidebarDelete = useCallback((id: string) => { void handleDelete(id); }, [handleDelete]);
+  const handleSidebarArchive = useCallback((id: string, archived: boolean) => { void handleArchive(id, archived); }, [handleArchive]);
+  // StatusBar 当前非 memo，也一并稳定引用：避免日后包 memo 时再被 inline 击穿。
+  const handleStatusBarChange = useCallback((next: StatusInfo) => { void handleStatusChange(next); }, [handleStatusChange]);
+  const handleStatusBarStop = useCallback(() => { void handleStop(); }, [handleStop]);
+
+  return {
+    handleDelete,
+    handleArchive,
+    handleSend,
+    handleInsertTerminalText,
+    handleSendTerminalText,
+    handleSettingsSwitchModel,
+    handleSidebarDelete,
+    handleSidebarArchive,
+    handleStatusBarChange,
+    handleStatusBarStop,
+  };
+}
