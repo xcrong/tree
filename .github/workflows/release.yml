@@ -115,7 +115,7 @@ jobs:
           # 无桌面/ssh 场景用 tree web 跑纯 headless
           \`\`\`
 
-          需先写好 \`~/.config/tree/config.toml\`（供应商 + 模型档案），格式见仓库 README.md 的 Configuration 一节。
+          需先写好 \`~/.config/tree/config.toml\`（供应商 + 模型档案），格式见仓库 README.md 的 Get Started 一节。
 
           - 结构化模型档案：上下文窗口 / 最大输出 / 思考档位 / 并行工具开关
           - 思考强度：底栏按 Thread 切，工种默认 SubThreads 配

@@ -26,7 +26,7 @@ import (
 	"github.com/xcrong/tree/internal/version"
 )
 
-// 受管 fd/rg 工具的下载与缓存管理（对齐 Pi 的 tools-manager.ts，差异见 README）。
+// 受管 fd/rg 工具的下载与缓存管理（对齐 Pi 的 tools-manager.ts；差异：pin 版本 + 内嵌 SHA256、纯 Go 解压、按需懒下载）。
 // 只读工具默认不隐式联网：仅显式设置 TREE_TOOLS_AUTO_DOWNLOAD=1 且未开启 TREE_OFFLINE 时，
 // 才在 find/grep 实际执行且「工具目录」与「系统 PATH」都找不到工具时下载官方 release；
 // 包加载、服务启动、其它工具均不触发任何下载。
