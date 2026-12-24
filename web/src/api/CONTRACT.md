@@ -1,0 +1,50 @@
+// API client：严格按新后端契约（R3，无任何历史兼容）。
+//
+//   GET    /api/health
+//   GET    /api/branches -> [{id,title,threadIds,activeThreadCount,workspaces}]（空库可为空，后端不再自动建 Branch）
+//   POST   /api/branches {title?,path?} -> 201 Branch（只建 Branch+落盘，不跑 loop；
+//     path 为空=临时 Branch；非空须绝对路径已存在目录否则 400；空标题取 path Base 或“临时 Branch”）
+//   GET    /api/branches/{branchId} -> Branch
+//   DELETE /api/branches/{branchId} -> 级联删 Branch 下整棵子树（跑中整单 409，不存在 404）
+//   POST   /api/branches/{branchId}/threads {title?,providerId?,model?,thinkingEffort?} -> 201 Thread 全量
+//     （无 workspaces 入参，工作区后端从 Branch 快照派生，空 Branch兜底 /tmp/tree）
+//   GET    /api/threads/{id} -> Thread/SubThread 全量（共用 th_ 序列，先主后子）
+//   POST   /api/threads/{id}/fork {messageIndex} -> 201 Thread 全量（从该条 user 消息分叉出新主 Thread）
+//   POST   /api/threads/{id}/prompt {blocks:[{kind,text?/imageId?}]} -> {taskId}（唯一图文入口，按序落盘）
+//   POST   /api/threads/{id}/steer {blocks}（跑中转向，与 prompt 同口径）
+//   POST   /api/threads/{id}/compact /archive /prompt /steer /fork 均带 Idempotency-Key（同一 key 重发只回放不重做）
+//   GET    /api/threads/{id}/commands -> [{name,description}]（斜杠命令，只读）
+//   GET    /api/threads/{id}/files?q=&limit= -> [{path}]（工作区文件相对路径，@ 补全，只读）
+//   POST   /api/threads/{id}/compact {mode?} -> {mode,before,after}（手动压缩，空 mode=snapshot）
+//   POST   /api/threads/{id}/interrupt
+//   DELETE /api/threads/{id}（Thread 级联删整棵子树，先子后父逐条发 thread.deleted）
+//   POST   /api/threads/{id}/archive {archived}
+//   GET    /api/threads/{id}/git/changes -> {isGit,branch,hash,ahead,behind,insertions,deletions,changes[]}（Git 视图状态栏 + 变更列表）
+//   GET    /api/threads/{id}/git/file-diff?path=&staged=&oldPath= -> {binary,tooLarge,lines[]}
+//   POST   /api/threads/{id}/git/{stage,unstage,discard,hunk,conflict,commit} -> {ok}
+//   GET    /api/threads/{id}/git/{history,commit/{rev},branches,stashes,remotes,worktrees} + 对应写操作
+//   GET    /api/threads/{id}/context -> {used,limit,limitSource,threshold,messages,model,providerId}（底栏容量树）
+//   GET    /api/threads/{id}/terminal (WebSocket，Thread 工作区 PTY shell：上行文本 JSON write/resize/claim，下行文本控制帧+二进制输出；必带 ?slot=tab:terminal:N|right:main|2|3 命名空间实例键；围栏：仅 loopback + 同源，跨站/异 Origin/非本机 403)
+//   POST   /api/threads/{id}/git/pull -> {ok,message,git}（快进拉取，失败抛 {error} 原文）
+//   POST   /api/threads/{id}/git/push -> {ok,message,git}（推送当前分支，失败抛 {error} 原文）
+//   GET    /api/providers -> [{id,current,kind,baseUrl,keySource,model,modelProfiles}]
+//   POST   /api/providers {id,kind,baseUrl,modelProfiles?,apiKey?,apiKeyEnv?,apiKeyFile?} -> 201
+//   PUT    /api/providers/:id 同体更新（ModelProfiles/kind 指针语义：未传=保持，非nil=整体替换/覆盖，kind 显式空=清除默认逐模型指定；baseUrl 空=保持；三 Key 全空=保持原 Key；模型不可写，只经 POST /current 落盘；每模型档案可带 kind 端点格式）
+//   DELETE /api/providers/:id
+//   GET    /api/providers/{id}/models -> {models,source,error?,details?}（details 仅上游成功时有，含 reasoning/reasoningLevels/contextTokens/maxOutputTokens）
+//   POST   /api/providers/models/preview {kind,baseUrl,apiKey?...} -> 同上（未落盘表单值直拉）
+//   POST   /api/providers/current {id, model?}
+//   GET    /api/config/defaults
+//   PUT    /api/config/defaults
+//   GET    /api/events  (SSE，事件形如 {type, threadId, parentThreadId?, branchId?, taskId?, callId?, payload, at}；
+//     信封额外带 v/seq/epoch/rev/baseRev，每条带 `id: <epoch>-<seq>` 行，首连可带 ?since=<epoch>-<seq>，
+//     游标不可续传时发具名帧 `event: resync`)
+//
+// 已删除：POST /api/threads/{id}/subthreads（前端不再手建子，唯一开子入口是 agent 的 spawn 工具），
+//   PUT /api/threads/{id}/workspaces（前端不再绑定工作区）。
+//
+// JSON 键：id/branchId/parentThreadId/kind/title/status/children/messages/summary/verdict/workspaces/providerId/model。
+// 无 depth/parentId/goal，无 provider 别名（只认 providerId）。
+// 后端未就绪（fetch 失败/非 2xx）时调用方显示离线空态，不编假数据。
+// 非 2xx 统一抛出后端 {error} 原文（中文），调用方直接展示 err.message。
+

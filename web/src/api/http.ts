@@ -104,3 +104,15 @@ async function reqInner<T>(path: string, init: RequestInit | undefined, signal: 
 }
 
 export { toErrorMessage };
+
+// 幂等键：同一 key 重复 POST 后端只回放上次响应、不重复执行。
+// 默认每次调用新发一个（一次点击 = 一次提交）；调用方自己重试时把同一次的 key 传回来。
+// 非安全上下文（http://<LAN-IP>）无 crypto.randomUUID，退回时间+随机数（幂等只需够用的唯一性）。
+export function newIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return `k-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function writeHeaders(idempotencyKey?: string): Record<string, string> {
+  return { "Idempotency-Key": idempotencyKey ?? newIdempotencyKey() };
+}
