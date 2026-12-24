@@ -76,6 +76,10 @@ type updater struct {
 	mu       sync.Mutex
 	cached   transport.UpdateInfo
 	cachedAt time.Time
+	// lastRel/lastETag 是最近一次 releases/latest 的原始回包与 ETag：再请求带
+	// If-None-Match，304（GitHub 对 304 不记限流配额）直接复用 lastRel，省匿名配额。
+	lastRel  releaseInfo
+	lastETag string
 	// prepareRestart 是重启前进行中工作的收尾回调（main 注入 engine.PrepareRestart）：
 	// 取消在跑 loop、标 interrupted、Sync 落盘后才 Exec，交接给新进程 ResumeInterrupted 续跑。
 	// nil 时退化为直接重启（单测裸建路径）。
@@ -140,14 +144,21 @@ func (u *updater) CheckUpdate(ctx context.Context, force bool) (transport.Update
 }
 
 // fetchReleaseMeta 拉 releases/latest 全量（网络错误原文返回，判定层自行包装）。
+// 带 If-None-Match 走条件请求：304 不计入 GitHub 限流配额，直接复用上次回包。
 func (u *updater) fetchReleaseMeta(ctx context.Context) (releaseInfo, error) {
 	var rel releaseInfo
+	u.mu.Lock()
+	etag := u.lastETag
+	u.mu.Unlock()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.releaseAPI, nil)
 	if err != nil {
 		return rel, err
 	}
 	req.Header.Set("Accept", updateAccept)
 	req.Header.Set("User-Agent", updateUA+"/"+u.current)
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
 	if tok := strings.TrimSpace(os.Getenv(updateTokenEnv)); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
@@ -157,14 +168,61 @@ func (u *updater) fetchReleaseMeta(ctx context.Context) (releaseInfo, error) {
 		return rel, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return rel, fmt.Errorf("GitHub API 返回 %d", resp.StatusCode)
+	if resp.StatusCode == http.StatusNotModified {
+		u.mu.Lock()
+		last, ok := u.lastRel, u.lastETag != ""
+		u.mu.Unlock()
+		if !ok {
+			return rel, fmt.Errorf("GitHub API 返回 304，但无本地 release 缓存可复用")
+		}
+		return last, nil
 	}
-	dec := json.NewDecoder(io.LimitReader(resp.Body, 2<<20))
-	if err := dec.Decode(&rel); err != nil {
+	if resp.StatusCode != http.StatusOK {
+		return rel, releaseStatusError(resp)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&rel); err != nil {
 		return rel, fmt.Errorf("解析 release 失败：%w", err)
 	}
+	u.mu.Lock()
+	u.lastRel, u.lastETag = rel, strings.TrimSpace(resp.Header.Get("ETag"))
+	u.mu.Unlock()
 	return rel, nil
+}
+
+// releaseStatusError 把非 200 回包翻成可读错误。GitHub 对「匿名调用超额（60 次/小时/IP）」
+// 回 403 而不是 429，原因只写在回包 JSON 里；只看状态码会把限流误报成鉴权/权限问题。
+func releaseStatusError(resp *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	msg := truncateOneLine(string(body), 160)
+	rateLimited := resp.StatusCode == http.StatusTooManyRequests ||
+		strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining")) == "0"
+	if !rateLimited {
+		if msg != "" {
+			return fmt.Errorf("GitHub API 返回 %d：%s", resp.StatusCode, msg)
+		}
+		return fmt.Errorf("GitHub API 返回 %d", resp.StatusCode)
+	}
+	limit := strings.TrimSpace(resp.Header.Get("X-RateLimit-Limit"))
+	if limit == "" {
+		limit = "60"
+	}
+	wait := ""
+	if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+		if d := time.Until(time.Unix(reset, 0)); d > 0 {
+			wait = fmt.Sprintf("，约 %d 分钟后恢复", int(d.Minutes())+1)
+		}
+	}
+	return fmt.Errorf("GitHub API 限流：出口 IP 匿名配额已用尽（%s 次/小时）%s；可设置 %s 提高配额，或稍后重试（原始回包：%s）",
+		limit, wait, updateTokenEnv, msg)
+}
+
+// truncateOneLine 压掉回包里的换行并按字符截断（防超长回包把错误文案冲掉）。
+func truncateOneLine(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > max {
+		s = string(r[:max]) + "…"
+	}
+	return s
 }
 
 // fetchLatest 拉 releases/latest 并组装 UpdateInfo（纯网络+判定，无缓存读写）。

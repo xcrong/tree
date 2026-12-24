@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -478,5 +479,83 @@ func TestPerformUpdateCachesInstalledTag(t *testing.T) {
 	u.mu.Unlock()
 	if cached.LatestVersion != "v9.9.8" {
 		t.Fatalf("缓存版本应与实际安装版本一致，实际 %q", cached.LatestVersion)
+	}
+}
+
+// 缺陷复现：GitHub 匿名配额（60 次/小时/IP）用尽时回 403（不是 429），旧实现只报
+// 「GitHub API 返回 403」，看不出是限流、何时恢复、能怎么绕，用户只能反复重试。
+func TestCheckUpdateReportsRateLimitActionably(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-RateLimit-Limit", "60")
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(20*time.Minute).Unix(), 10))
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"API rate limit exceeded for 1.2.3.4."}`))
+	}))
+	t.Cleanup(srv.Close)
+	u := newTestUpdater(t, filepath.Join(t.TempDir(), "tree"), srv.URL)
+
+	info, err := u.CheckUpdate(context.Background(), true)
+	if err != nil {
+		t.Fatalf("检查失败只走 Warning，不该回 error: %v", err)
+	}
+	for _, want := range []string{"限流", "60 次/小时", "分钟后恢复", updateTokenEnv, "rate limit exceeded"} {
+		if !strings.Contains(info.Warning, want) {
+			t.Fatalf("限流警告应含 %q，实际 %q", want, info.Warning)
+		}
+	}
+}
+
+// 403 但不是限流（如鉴权/权限）时仍要带上回包原因，不能退化成裸状态码。
+func TestCheckUpdateReportsForbiddenBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "55")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"Forbidden"}`))
+	}))
+	t.Cleanup(srv.Close)
+	u := newTestUpdater(t, filepath.Join(t.TempDir(), "tree"), srv.URL)
+	info, _ := u.CheckUpdate(context.Background(), true)
+	if !strings.Contains(info.Warning, "GitHub API 返回 403") || !strings.Contains(info.Warning, "Forbidden") {
+		t.Fatalf("非限流失败应带状态码与回包原因，实际 %q", info.Warning)
+	}
+	if strings.Contains(info.Warning, "限流") {
+		t.Fatalf("配额未用尽不能误报限流，实际 %q", info.Warning)
+	}
+}
+
+// 条件请求：第二次拉取带 If-None-Match，304 不计配额且直接复用上次回包。
+func TestFetchReleaseMetaReusesETagOnNotModified(t *testing.T) {
+	const etag = `W/"rel-etag"`
+	var requests, notModified int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Header.Get("If-None-Match") == etag {
+			notModified++
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", etag)
+		_ = json.NewEncoder(w).Encode(releaseInfo{
+			TagName: "v9.9.9",
+			Assets:  []releaseAsset{{Name: "tree-" + runtime.GOOS + "-" + runtime.GOARCH, BrowserDownloadURL: "https://github.com/xcrong/tree/releases/download/v9.9.9/x", Size: 10}},
+		})
+	}))
+	t.Cleanup(srv.Close)
+	u := newTestUpdater(t, filepath.Join(t.TempDir(), "tree"), srv.URL)
+
+	for i := 0; i < 2; i++ {
+		info, err := u.CheckUpdate(context.Background(), true)
+		if err != nil {
+			t.Fatalf("第 %d 次 CheckUpdate 出错: %v", i+1, err)
+		}
+		if info.Warning != "" || !info.HasUpdate || info.LatestVersion != "v9.9.9" {
+			t.Fatalf("第 %d 次结果不对: %+v", i+1, info)
+		}
+	}
+	if requests != 2 || notModified != 1 {
+		t.Fatalf("第二次应带 If-None-Match 命中 304，实际 requests=%d notModified=%d", requests, notModified)
 	}
 }
