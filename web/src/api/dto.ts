@@ -189,9 +189,21 @@ function toBgJob(raw: unknown): BgJob | null {
   };
 }
 
+// 工种白名单唯一真源（toThread 严格校验与 toDefaultsInfo 键过滤共用）。
+const THREAD_KINDS: readonly ThreadKind[] = ["worker", "explorer", "reviewer"];
+
 // Thread 全量 DTO：Thread 与 SubThread 同形（后者多 parentThreadId、children 恒空）。
-export function toThread(raw: unknown): Thread {
+// kind 不兜底：白名单外（如旧盘 scout）丢弃该线程并打 error，脏数据不静默伪装成 worker。
+export function toThread(raw: unknown): Thread | null {
   const r = asRecord(raw);
+  const kindRaw = r.kind;
+  if (typeof kindRaw !== "string" || !(THREAD_KINDS as readonly string[]).includes(kindRaw)) {
+    log.error(
+      "api.thread_dropped",
+      `非法 thread.kind，丢弃该线程 id=${asString(r.id)} kind=${String(kindRaw)}`,
+    );
+    return null;
+  }
   const kids = Array.isArray(r.children) ? r.children : [];
   // usage 归一/构造走 utils/usage 唯一入口（空/全未知省略，不编 0）。
   const usage = usageFromRaw(r.usage);
@@ -205,7 +217,7 @@ export function toThread(raw: unknown): Thread {
     ...(typeof r.parentThreadId === "string" && r.parentThreadId !== ""
       ? { parentThreadId: r.parentThreadId }
       : {}),
-    kind: pickEnum("thread.kind", r.kind, ["worker", "explorer", "reviewer"] as const, "worker"),
+    kind: kindRaw as ThreadKind,
     title: asString(r.title),
     status: pickEnum("thread.status", r.status, ["pending", "running", "succeeded", "failed", "cancelled", "interrupted", "archived"] as const, "pending"),
     children: kids.filter((x: unknown): x is string => typeof x === "string"),
@@ -320,9 +332,8 @@ export function toGitActionResult(raw: unknown): GitActionResult {
   };
 }
 
-// DefaultsInfo 边界归一（与 toThread 同风格）：kinds 只认 worker|explorer|reviewer，
+// DefaultsInfo 边界归一（与 toThread 同风格）：kinds 只认 THREAD_KINDS，
 // provider/model/thinkingEffort 缺失或空串省略（空=跟随父级），展示层不必到处 \"\" 兜底。
-const THREAD_KINDS: readonly ThreadKind[] = ["worker", "explorer", "reviewer"];
 
 export function toDefaultsInfo(raw: unknown): DefaultsInfo {
   const r = asRecord(raw);

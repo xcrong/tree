@@ -89,6 +89,13 @@ export function deleteBranch(id: string): Promise<void> {
   });
 }
 
+// 单条 Thread 回包：kind 非法已在 toThread 边界丢弃为 null，这里按失败抛出，不静默降级。
+function mustThread(raw: unknown): Thread {
+  const t = toThread(raw);
+  if (t === null) throw new Error("后端返回非法 thread.kind，已拒绝该线程");
+  return t;
+}
+
 // Branch 下建 Thread：POST /api/branches/{branchId}/threads {title?,providerId?,model?}。
 // 空标题后端回退占位（首轮成功后自动改写）；provider 别名已作废，只认 providerId。
 // 无 workspaces 入参：工作区后端从 Branch 快照派生（空 Branch兜底 /tmp/tree）。
@@ -109,7 +116,7 @@ export function createThread(
   return req<unknown>(`/api/branches/${encodeURIComponent(branchId)}/threads`, {
     method: "POST",
     body: JSON.stringify(body),
-  }).then(toThread);
+  }).then(mustThread);
 }
 
 // 从源主 Thread 的第 messageIndex 条 user 消息分叉出新主 Thread：
@@ -120,18 +127,18 @@ export function forkThread(id: string, messageIndex: number, idempotencyKey?: st
     method: "POST",
     headers: writeHeaders(idempotencyKey),
     body: JSON.stringify({ messageIndex }),
-  }).then(toThread);
+  }).then(mustThread);
 }
 
 // 取 Thread 或 SubThread 全量（共用 th_ 序列，先主后子）。
 export function getThread(id: string): Promise<Thread> {
-  return req<unknown>(`/api/threads/${encodeURIComponent(id)}`).then(toThread);
+  return req<unknown>(`/api/threads/${encodeURIComponent(id)}`).then(mustThread);
 }
 
 // Branch 下摘要列表：主+子摘要（含 messageCount，无 messages/children/summary/draft），前端长期持有形态。
 export async function listBranchThreadsSnapshot(branchId: string): Promise<Snapshot<Thread[]>> {
   const r = await reqWithHeaders<unknown[]>(`/api/branches/${encodeURIComponent(branchId)}/threads`);
-  return { data: r.data.map(toThread), cursor: eventCursorOf(r.headers) };
+  return { data: r.data.map(toThread).filter((x): x is Thread => x !== null), cursor: eventCursorOf(r.headers) };
 }
 
 export function getGitStatus(id: string): Promise<GitStatusInfo> {
@@ -273,7 +280,7 @@ export function setThreadProvider(id: string, providerId: string, model: string,
   return req<unknown>(`/api/threads/${encodeURIComponent(id)}/provider`, {
     method: "PUT",
     body: JSON.stringify(body),
-  }).then(toThread);
+  }).then(mustThread);
 }
 
 // 存输入草稿：PUT /api/threads/{id}/draft {draft: Doc|null}（空=清掉）。
@@ -282,7 +289,7 @@ export function saveThreadDraft(id: string, draft: Record<string, unknown> | nul
   return req<unknown>(`/api/threads/${encodeURIComponent(id)}/draft`, {
     method: "PUT",
     body: JSON.stringify({ draft }),
-  }).then(toThread);
+  }).then(mustThread);
 }
 
 export function createProvider(input: ProviderWrite & { id: string }): Promise<ProviderInfo> {
