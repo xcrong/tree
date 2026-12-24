@@ -56,7 +56,7 @@ func TestHTTPForkThread(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &forked); err != nil {
 		t.Fatal(err)
 	}
-	if forked["id"] == srcID || forked["title"] != "从此处分叉" || forked["branchId"] != brID ||
+	if forked["id"] == srcID || forked["title"] != "🌿源" || forked["branchId"] != brID ||
 		forked["providerId"] != "a" || forked["model"] != "m" || forked["thinkingEffort"] != "high" {
 		t.Fatalf("分叉回包头不对: %s", rec.Body.String())
 	}

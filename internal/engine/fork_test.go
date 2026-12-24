@@ -48,7 +48,7 @@ func TestForkThread(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForkThread 失败: %v", err)
 	}
-	if forked.ID == src.ID || forked.Title != ForkThreadTitle || forked.Status != domain.StatusPending {
+	if forked.ID == src.ID || forked.Title != ForkTitlePrefix+"源" || forked.Status != domain.StatusPending {
 		t.Fatalf("新 Thread 头不对: %+v", forked)
 	}
 	if forked.BranchID != br.ID || forked.ProviderID != "p1" || forked.Model != "m1" || forked.ThinkingEffort != "high" {

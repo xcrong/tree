@@ -10,8 +10,9 @@ import (
 	"github.com/xcrong/tree/internal/events"
 )
 
-// ForkThreadTitle 是从用户消息分叉出的新 Thread 默认标题。
-const ForkThreadTitle = "从此处分叉"
+// ForkTitlePrefix 是分叉出的新 Thread 标题前缀：🌿 紧贴源 Thread 原标题，
+// 侧栏一眼能看出它是从哪条分叉出来的；非占位标题，首轮不再自动改名。
+const ForkTitlePrefix = "🌿"
 
 // cloneMessagePrefix 深拷消息前缀（含各 Block 与 Compact/Quote 指针），
 // 新 Thread 与源 Thread 不共享任何消息/块指针，后续改动互不影响。
@@ -65,10 +66,11 @@ func (e *Engine) ForkThread(_ context.Context, threadID string, messageIndex int
 	if src.Messages[messageIndex].Role != "user" {
 		return domain.Thread{}, fmt.Errorf("分叉点非法：第 %d 条消息不是 user 消息", messageIndex)
 	}
-	title := strings.TrimSpace(ForkThreadTitle)
-	if title == "" {
-		title = domain.DefaultThreadTitle
+	srcTitle := strings.TrimSpace(src.Title)
+	if srcTitle == "" {
+		srcTitle = domain.DefaultThreadTitle
 	}
+	title := ForkTitlePrefix + srcTitle
 	t := &domain.Thread{
 		ID:             e.nextThreadID(),
 		BranchID:       src.BranchID,

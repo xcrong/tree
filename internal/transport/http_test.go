@@ -262,7 +262,7 @@ func (f *fakeStore) ForkThread(_ context.Context, threadID string, messageIndex 
 		}
 	}
 	t := &domain.Thread{
-		ID: f.nextThreadID(), Kind: domain.KindWorker, Title: "从此处分叉", Status: domain.StatusPending,
+		ID: f.nextThreadID(), Kind: domain.KindWorker, Title: "🌿" + src.Title, Status: domain.StatusPending,
 		BranchID: src.BranchID, Messages: msgs, Draft: draft,
 		Workspaces: append([]domain.Workspace(nil), src.Workspaces...),
 		ProviderID: src.ProviderID, Model: src.Model, ThinkingEffort: src.ThinkingEffort,
