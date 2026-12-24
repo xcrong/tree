@@ -14,4 +14,4 @@
 
 - 
 
-x.y.z（YYYY-MM-DD）
+YYYY.MM.DD.N（YYYY-MM-DD）

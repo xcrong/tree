@@ -19,22 +19,23 @@ description: 发版：从上个 tag 汇总 commit 定版本，写 changelogs/<�
 - 用户可见的（功能、修复、行为变化）逐条列出：优先取各 commit 的 `Release-Note:` 页脚，只有无 `Release-Note:` 时才从标题+body 提炼一句话。
 - 纯内部的（重构、单测、CI、chore）不进正文，量大可合一句“内部整理”。
 
-## 3. 定涨幅并改版本
+## 3. 定版本并改版本
 
-- `major`：不兼容变化、架构/协议大改；`minor`：新功能；`patch`：修复、小改进。区间内取最高者。
+- 版本形态 `YYYY.MM.DD.N`（构建时间版本，如 `2026.12.24.1`）：`YYYY.MM.DD` 取发版当天本地日期，`N` 是当天第几版，从 1 起，同日再发递增。不回补旧日期：较早日期的 tag 比当前版本旧，`releases/latest` 却按创建时间选中它，新装机的人会拿到旧构建。
+- 比较口径：`cmd/tree/updater.go` 的 `compareVersion` 按点分整数逐段比（第四段已支持），四段日期版本天然可排序；tag 带 `v` 前缀（`v2026.12.24.1`），比较时自动剔 `v`。
 - 当前版本读仓库根 `VERSION`。新版本同时改两处：根 `VERSION` + `internal/version.Version`（`internal/version/version_test.go` 会校验两处一致，只改一处测试变红）。
 - `VERSION` + `internal/version/version.go` + `changelogs/<版本>.md` 为一次原子任务，允许一个执行者一次做完，不硬拆三人。
 
 ## 4. 写 `changelogs/<版本>.md`
 
-- 文件名无 `v` 前缀，如 `changelogs/0.2.0.md`，由本步骤新建——禁止提前手写占位，内容以区间 commit 为准。
+- 文件名无 `v` 前缀，如 `changelogs/2026.12.24.1.md`，由本步骤新建——禁止提前手写占位，内容以区间 commit 为准。
 - 中文，结构按需取 `## 新增` / `## 修复`（无则省略），每条一句话；末尾一行版本与日期（骨架见 `changelogs/TEMPLATE.md`）。
 - 写正文前逐条与上一版 `changelogs/<前版>.md` 比对：上一版已有的条目不得复制到本版（补丁包同样），只写本区间新增的差异。
 - 写完跑收工标准：`gofmt` 全净、`go vet ./...`、`go test ./internal/...`（含 1000 行红线守卫，红了先拆文件再发版——为过守卫做的修复各自独立 commit，不混入发版 commit）；前端改动过则在 `web/` 下跑 `bun run lint && bun run build`（0 error 才过，warn 渐进清零）。
 
 ## 5. 预览并等确认（硬门）
 
-- 向用户展示：新版本号、涨幅理由、`changelogs/<版本>.md` 全文。
+- 向用户展示：新版本号（日期 + 当日序号）、`changelogs/<版本>.md` 全文。
 - 无明确允许禁 `commit/push/tag`（AGENTS.md §3 改代码红线）：拿到明确点头后才往下走。动手前先用 `git status` / `git diff` 核对改动范围，无关改动先还原、不裹挟。
 - commit 分两次：前置修复（如第 4 步的拆文件）各自独立 commit；发版 commit 只含三件套（`VERSION`、`version.go`、`changelogs/<版本>.md`）。
 - 无无关改动时，commit/tag/push 可在同一执行者连续执行（前置 commit 与发版 commit 串行），不必拆多人；先推 tag 再推分支。
