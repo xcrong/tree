@@ -267,12 +267,17 @@ export function useLiveFeed({
     // 驻留判定只认 App 的 residentKeepIds（LRU 最近 N ∪ 选中），不另立本地口径。
     // 默认不 upsert（补拉只更新已在列条目，防已删/未展开 Branch 的 Thread 复活成幽灵）；
     // 仅 SSE 首见（thread.created）显式传 { upsert: true }。
-    const landFull = (full: Thread, opts?: { upsert?: boolean }) => {
+    // 返回快照是否被接受（按当前 threadsRef 的 rev 守卫同步判定），供 clearLive 判定用。
+    const landFull = (full: Thread, opts?: { upsert?: boolean }): boolean => {
       const keep = residentKeep();
+      const cur = threadsRef.current.find((x) => x.id === full.id);
+      const accepted = (cur !== undefined || opts?.upsert === true) && acceptSnapshot(cur, full);
       setThreads((prev) => landThreadFull(prev, full, { keep, upsert: opts?.upsert === true }));
+      return accepted;
     };
-    // 拉该 Thread 全量并按 rev 守卫落地。clearLive=true 时在落地/失败后都清 live 增量：
-    // 终态交接用——同帧清 live + 并历史（高度不塌、scrollTop 不动），失败也清防永久幽灵。
+    // 拉该 Thread 全量并按 rev 守卫落地。clearLive=true 时仅在快照被接受后清 live 增量：
+    // 旧快照被 rev 守卫拒绝说明本地已推进到更新的版本（同 Thread 已开新 turn），
+    // 此刻无条件清 live 会把新 turn 的增量抹掉；取消订阅后的在途响应同样不碰 live。
     // retries 只给终态补拉用（默认 0）：终态之后不会有新事件再来，一次瞬时失败就会把
     // UI 永久停在旧快照上；限次重试与事件风暴无关，不会变成轮询。
     const refreshOne = (id: string, opts?: { clearLive?: boolean; retries?: number }) => {
@@ -280,10 +285,12 @@ export function useLiveFeed({
       const retries = opts?.retries ?? 0;
       getThread(id)
         .then((t) => {
-          landFull(t);
-          if (clearLive) deleteLive(id);
+          if (cancelled) return;
+          const accepted = landFull(t);
+          if (clearLive && accepted && !cancelled) deleteLive(id);
         })
         .catch((err) => {
+          if (cancelled) return;
           if (!isThreadGoneError(err)) {
             log.warn("feed.refresh_failed", `getThread(${id}) 瞬时失败，保留本地Thread`, err);
             if (clearLive) deleteLive(id);

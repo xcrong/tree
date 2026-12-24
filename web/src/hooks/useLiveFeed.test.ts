@@ -125,6 +125,7 @@ let renderFn: (() => void) | null = null;
 function rerender() {
   if (!renderFn) return;
   current!.idx = 0;
+  current!.effIdx = 0;
   renderFn();
 }
 
@@ -151,7 +152,7 @@ mock.module("react", () => ({
   },
   useEffect(fn: () => void | (() => void), deps?: unknown[]) {
     const s = current!;
-    const i = s.effects.length;
+    const i = s.effIdx++;
     const prev = s.effects[i];
     const same = prev && deps && prev.deps && deps.length === prev.deps.length && deps.every((d, k) => Object.is(d, prev.deps![k]));
     if (same) return;
@@ -199,6 +200,12 @@ function mount(initialThreads: Thread[]) {
   let backendText = "";
   let branches = [branch];
   const loaded = new Set<string>();
+  const loadedRef = { current: loaded };
+  const residentKeep = () => new Set(threads.map((t) => t.id));
+  const setThreads: realReact.Dispatch<realReact.SetStateAction<Thread[]>> = (v) => { threads = typeof v === "function" ? (v as (p: Thread[]) => Thread[])(threads) : v; rerender(); };
+  const setSelectedThreadId: realReact.Dispatch<realReact.SetStateAction<string>> = (v) => { selectedThreadId = typeof v === "function" ? (v as (p: string) => string)(selectedThreadId) : v; rerender(); };
+  const setBackendText: realReact.Dispatch<realReact.SetStateAction<string>> = (v) => { backendText = typeof v === "function" ? (v as (p: string) => string)(backendText) : v; rerender(); };
+  const setBranches: NonNullable<Parameters<typeof useLiveFeed>[0]["setBranches"]> = (v) => { branches = typeof v === "function" ? (v as (p: Branch[]) => Branch[])(branches) : v; rerender(); };
   // 命名为 hook 形式以经得起 react/rules-of-hooks 静态检查。
   function useRenderFeed() {
     const feed: Feed = useLiveFeed({
@@ -206,12 +213,12 @@ function mount(initialThreads: Thread[]) {
       sinceCursor: "e-1",
       branches,
       threads,
-      setThreads: (v) => { threads = typeof v === "function" ? (v as (p: Thread[]) => Thread[])(threads) : v; rerender(); },
-      setSelectedThreadId: (v) => { selectedThreadId = typeof v === "function" ? (v as (p: string) => string)(selectedThreadId) : v; rerender(); },
-      setBackendText: (v) => { backendText = typeof v === "function" ? (v as (p: string) => string)(backendText) : v; rerender(); },
-      setBranches: (v) => { branches = typeof v === "function" ? (v as (p: Branch[]) => Branch[])(branches) : v; rerender(); },
-      loadedRef: { current: loaded },
-      residentKeep: () => new Set(threads.map((t) => t.id)),
+      setThreads,
+      setSelectedThreadId,
+      setBackendText,
+      setBranches,
+      loadedRef,
+      residentKeep,
     });
     current!.values[current!.idx++] = feed.liveMap; // liveMap state slot index 0
     current!.liveMap = feed.liveMap;
@@ -225,6 +232,7 @@ function mount(initialThreads: Thread[]) {
     get liveMap() { return current!.liveMap!; },
     setLiveMap: (v: Record<string, unknown>) => { current!.values[0] = v; rerender(); },
     loaded,
+    cleanup: () => { for (const e of current!.effects) e.cleanup?.(); },
   };
 }
 
@@ -316,22 +324,21 @@ describe("useLiveFeed 缺陷3 终态记忆不覆盖 pending", () => {
     getThreadImpl = async () => full("th_3", { status: "running", rev: 4 });
     await flush();
     eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_3", payload: true, rev: 5, baseRev: 4, seq: 3 } as StreamEvent);
-    await flush();
     getThreadImpl = async () => full("th_3", { status: "archived", rev: 5 });
     await flush();
-    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_3", payload: false, rev: 6, baseRev: 5, seq: 4 } as StreamEvent);
     getThreadImpl = async () => full("th_3", { status: "pending", rev: 6 });
+    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_3", payload: false, rev: 6, baseRev: 5, seq: 4 } as StreamEvent);
     await flush(); await flush();
     expect(app.threads[0].status).toBe("pending");
 
     // 正常终态后归档仍恢复终态
     rememberTerminalStatus("th_4", "failed");
     const app2 = mount([full("th_4", { status: "failed", rev: 3 })]);
-    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_4", payload: true, rev: 4, baseRev: 3, seq: 5 } as StreamEvent);
     getThreadImpl = async () => full("th_4", { status: "archived", rev: 4 });
+    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_4", payload: true, rev: 4, baseRev: 3, seq: 5 } as StreamEvent);
     await flush(); await flush();
-    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_4", payload: false, rev: 5, baseRev: 4, seq: 6 } as StreamEvent);
     getThreadImpl = async () => full("th_4", { status: "pending", rev: 5 });
+    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_4", payload: false, rev: 5, baseRev: 4, seq: 6 } as StreamEvent);
     await flush(); await flush();
     expect(app2.threads[0].status).toBe("failed");
   });
@@ -357,5 +364,56 @@ describe("useLiveFeed 缺陷5 重放旧 tool_finished 不清在流正文", () =>
     expect(app.liveMap.th_1).toEqual(streaming);
     eventHandlers.onEvent?.({ type: "thread.tool_finished", threadId: "th_1", rev: 10, baseRev: 9, seq: 3, payload: { messages: [{ role: "assistant", blocks: [{ kind: "text", text: "已落盘" }] }], total: 2 } } as StreamEvent);
     expect((app.liveMap.th_1 as { text?: string } | undefined)?.text ?? "").toBe("");
+  });
+});
+
+// 最小复现：终态 refreshOne 的在途旧快照返回前，同 Thread 已开新 turn 并产生 live delta；
+// 旧快照被 rev 守卫拒绝，但 refreshOne 仍无条件 deleteLive，把新 turn 增量清空。
+describe("useLiveFeed 竞态 过期全量快照不得清掉新 turn 的 live 增量", () => {
+  test("landFull 被 rev 守卫拒绝后 live 增量仍在", async () => {
+    const app = mount([full("th_1", { status: "running", rev: 5 })]);
+    const resolvers: Array<(t: Thread) => void> = [];
+    getThreadImpl = () => new Promise<Thread>((resolve) => resolvers.push(resolve));
+
+    // 终态事件：发一次 clearLive=true 的补拉（请求 #1）
+    eventHandlers.onEvent?.({ type: "thread.completed", threadId: "th_1", rev: 6, baseRev: 5, seq: 2 } as StreamEvent);
+    await flush();
+    expect(resolvers).toHaveLength(1);
+    expect(getThreadCalls).toEqual(["th_1"]);
+
+    // 旧快照回来前同 Thread 开了新 turn（请求 #2），并产生 live delta
+    eventHandlers.onEvent?.({ type: "thread.turn_started", threadId: "th_1", rev: 7, baseRev: 6, seq: 3 } as StreamEvent);
+    await flush();
+    expect(getThreadCalls).toEqual(["th_1", "th_1"]);
+    expect(resolvers).toHaveLength(2);
+    eventHandlers.onEvent?.({ type: "thread.task_updated", threadId: "th_1", seq: 4, payload: { Type: "text_delta", Text: "新 turn 增量" } } as StreamEvent);
+    expect(getThreadCalls).toEqual(["th_1", "th_1"]);
+    expect((app.liveMap.th_1 as { text?: string } | undefined)?.text ?? "").toBe("新 turn 增量");
+
+    // 新 turn 快照（rev 7）先落地，本地 rev 推进到 7
+    resolvers[1](full("th_1", { status: "running", rev: 7 }));
+    await flush();
+    expect(app.threads[0].rev).toBe(7);
+
+    // 终态那条旧快照（rev 6）后落地，被 rev 守卫拒绝
+    resolvers[0](full("th_1", { status: "succeeded", rev: 6 }));
+    await flush();
+    expect(app.threads[0].rev).toBe(7);
+    expect((app.liveMap.th_1 as { text?: string } | undefined)?.text ?? "").toBe("新 turn 增量");
+  });
+
+  test("取消订阅后终态补拉失败不得清 live", async () => {
+    const app = mount([full("th_1", { status: "running", rev: 5 })]);
+    const streaming = { text: "在流增量", thinking: "", summary: "", tool: "", toolName: "", compact: "", reasoning: [] };
+    app.setLiveMap({ th_1: streaming });
+    const rejecters: Array<(err: unknown) => void> = [];
+    getThreadImpl = () => new Promise<Thread>((_, reject) => rejecters.push(reject));
+    eventHandlers.onEvent?.({ type: "thread.completed", threadId: "th_1", rev: 6, baseRev: 5, seq: 2 } as StreamEvent);
+    await flush();
+    expect(rejecters).toHaveLength(1);
+    app.cleanup();
+    rejecters[0](new Error("boom"));
+    await flush();
+    expect(app.liveMap.th_1).toEqual(streaming);
   });
 });
