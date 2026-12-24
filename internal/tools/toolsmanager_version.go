@@ -30,6 +30,9 @@ func probeToolVersion(ctx context.Context, path string, timeout time.Duration) (
 	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(pctx, path, "--version")
+	// 复用进程组口径：超时/取消时杀掉 --version 脚本派生的整组子孙，
+	// 避免持住 stdout 管道的后台进程拖到 WaitDelay 才返回。
+	configureCmd(cmd)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = io.Discard

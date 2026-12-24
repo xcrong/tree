@@ -57,7 +57,9 @@ func TestProbeToolVersionTimeoutAndCancel(t *testing.T) {
 	if err := os.WriteFile(good, []byte("#!/bin/sh\necho fd 10.5.2\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(hung, []byte("#!/bin/sh\nsleep 5\n"), 0o755); err != nil {
+	// `sleep 5 & wait` 让 sh 不 exec 末条命令：超时后孙进程仍持有 stdout 管道，
+	// 暴露 Cancel 只杀直接子进程、cmd.Wait 等管道关闭的缺陷。
+	if err := os.WriteFile(hung, []byte("#!/bin/sh\nsleep 5 &\nwait\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	ver, err := probeToolVersion(context.Background(), good, time.Second)
@@ -66,7 +68,7 @@ func TestProbeToolVersionTimeoutAndCancel(t *testing.T) {
 	}
 
 	start := time.Now()
-	_, err = probeToolVersion(context.Background(), hung, 60*time.Millisecond)
+	_, err = probeToolVersion(context.Background(), hung, 500*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "timed out") || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("挂死探测应超时并给出明确错误: %v", err)
 	}
