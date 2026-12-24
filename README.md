@@ -1,6 +1,6 @@
 # TreeAgent
 
-TreeAgent (`tree`) is a self-hosted, browser-based agent harness for coding agents. A Go backend runs the agent loop, tool execution, and model-provider integrations, while a React web UI is served locally (optionally behind a desktop tray icon). In release builds the production frontend is embedded into a single binary built without CGO. The `find`, `grep`, and `ast_grep` / `ast_outline` tools use separately managed `fd`, `rg`, and `ast-grep` binaries; see [Managed `fd` / `rg` / `ast-grep` binaries](#managed-fd--rg--ast-grep-binaries).
+TreeAgent (`tree`) is a self-hosted, browser-based coding agent harness: Branch → Thread → SubThread delegation, with pixel trees whose shape is the state. A Go backend runs the agent loop, tool execution, and model-provider integrations, while a React web UI is served locally (optionally behind a desktop tray icon). In release builds the production frontend is embedded into a single binary built without CGO. The `find`, `grep`, and `ast_grep` / `ast_outline` tools use separately managed `fd`, `rg`, and `ast-grep` binaries; see [Managed `fd` / `rg` / `ast-grep` binaries](#managed-fd--rg--ast-grep-binaries).
 
 ## Features
 
@@ -37,7 +37,7 @@ Key constraints:
 - [Go](https://go.dev/) 1.27 or newer (for building from source)
 - [Bun](https://bun.sh/) (for building the web frontend)
 - A model provider endpoint compatible with the OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages protocol
-- `fd`, `ripgrep`, and `ast-grep` (optional): used by `find` / `grep` / `ast_grep` family; automatically downloaded on first use if missing (see [Managed `fd` / `rg` / `ast-grep` binaries](#managed-fd--rg--ast-grep-binaries))
+- `fd`, `ripgrep`, and `ast-grep` (optional): used by `find` / `grep` / `ast_grep` family; install manually, or opt in to download with `TREE_TOOLS_AUTO_DOWNLOAD=1` (see [Managed `fd` / `rg` / `ast-grep` binaries](#managed-fd--rg--ast-grep-binaries))
 
 ## Quick Start
 

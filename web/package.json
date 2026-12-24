@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "tree agent harness web UI — React plus TipTap",
+  "description": "TreeAgent web UI — self-hosted, browser-based coding agent harness",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

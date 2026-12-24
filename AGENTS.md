@@ -1,4 +1,4 @@
-# treeagent — Agent 工作规范
+# TreeAgent — Agent 工作规范
 
 ## 1. 怎么工作
 

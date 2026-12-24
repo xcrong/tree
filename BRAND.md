@@ -1,0 +1,57 @@
+# TreeAgent 品牌规范（BRAND）
+
+> 范围：对外品牌文案、命名、语气与视觉资产指针。UI token 与组件规范在 `web/DESIGN_SYSTEM.md`。
+> 本文件是品牌文案的唯一真源：README 首屏、GitHub description、页面 title、CLI 文案、changelog 都按这里派生——改对外文案先改本文件。
+
+## 1. 命名
+
+| 场景 | 写法 |
+|---|---|
+| 正式产品名 | **TreeAgent**（不写 treeagent / Tree Agent） |
+| 字标 / 命令 / 二进制 / 配置与数据路径 | **tree**（`tree web`、`tree tray`、`tree open`、`~/.config/tree/`、`~/.local/share/tree/`） |
+| 英文 descriptor | `self-hosted, browser-based coding agent harness` |
+| 中文 descriptor | 自托管、浏览器里的编码 Agent 调度台 |
+| 三层术语 | `Branch → Thread → SubThread` 专名不译；工具名 `spawn` / `codemode` / `steer` / `exec` 原样 |
+
+## 2. 定位一句话
+
+- 中文：TreeAgent（`tree`）是一个自托管、跑在浏览器里的编码 Agent 调度台：用 Branch → Thread → SubThread 三层结构派活，像素树的形态即状态，单二进制自带工具与模型接入。
+- English: TreeAgent (`tree`) is a self-hosted, browser-based coding agent harness: Branch → Thread → SubThread delegation, pixel trees whose shape is the state, and a single binary with fully automatic local tools.
+- 短版（GitHub description）：`TreeAgent (tree): self-hosted browser coding agent harness; Branch→Thread→SubThread, shape is state`
+
+## 3. 品牌句
+
+主句：**分支派活，形态即状态** / **Branch the work. Shape is the state.**
+
+- 「分支派活」= Branch → Thread → SubThread 三层委派（见 `README.md` Core Concepts）。
+- 「形态即状态」= 像素树形态即 Thread 状态（`web/src/components/ThreadIcon.tsx`：running 生长小树 / succeeded 挂果橡树 / failed 光秃橡树 / pending 幼苗）。
+- 轮换副句（场景化，不替代主句）：一棵树，一层层派活 / One tree, delegated layer by layer.
+- 「形态即状态」对外出现时至少配一次状态对照表，不要孤立使用。
+
+## 4. 语气与禁用词
+
+- 中文优先：界面、CLI 帮助与错误、changelog、AGENTS.md 全中文；根 `README.md` 英文。
+- 写机制 + 边界，不写形容词；每条特性交代限制与代价（范本：`README.md` 的 `--allow-remote` 警告）。
+- 安全口径三件连写，不省略：默认只监听本机 loopback、无鉴权、`--allow-remote` 显式开启；工具全自动放行、无审批、无路径沙箱，以 OS 权限为准。
+- 幽默只在装饰位（`web/src/components/GroveMotto.tsx`、空态树林），不进错误提示、安全警告、两步确认、配置说明。
+- 禁用词：`Viva`、`world is a tree`、`agent harness for coding agents`（同义反复）、`treeagent` / `Tree Agent` 混写；不加限定的「全自动 / 自主完成 / 安全沙箱 / 无限并行 / 开箱即用」；仓库尚无 LICENSE 文件前的「开源 / open source」营销表述。
+
+## 5. 视觉真源
+
+- 图形：像素树资产族 `web/src/components/PixelTree.tsx`（sprout/sapling/oak）。品牌标由同一网格派生：`oak-brand`（16×16、去抖动、粗干）+ 5×7 像素小写 `tree` 字标。
+- 生成链：`scripts/brand-grid.mjs`（唯一网格与色表数据源）→ `scripts/gen-brand.mjs` / `gen-icons.mjs` / `gen-social.mjs`；产物提交在 `web/public/brand/` 与 `web/public/`，改网格只能改生成器后重生成。
+- 色：品牌主色 = 苔绿 `#4c7a57` / `#82b28d`（logo、README、social preview 等品牌场景，不用树蓝）；树蓝 `--tree-accent` 只作 UI 行动色。UI 色值一律 `var(--tree-*)`，真源 `web/src/styles/tokens.css`，用法见 `web/DESIGN_SYSTEM.md`。
+- 图标：`web/public/brand/*.svg`（oak-brand / wordmark / 横竖 lockup × 浅/深/单色），`web/public/{favicon-16,favicon-32}.png`、`apple-touch-icon.png`（180，不透明底）、`icon-192.png`、`icon-512.png`、`favicon.ico`、`site.webmanifest`；托盘 `cmd/tree/trayicon.png` 为 oak-brand 冠部变体（去掉树干，保 22pt 可读）；Windows 资源 `cmd/tree/icon_windows_amd64.syso`。
+- 方形 App Icon：`#0e1310` 底 + 亮色 oak，整数倍最近邻导出（16/32/48/64/128/180/192/256/512）。
+- Logo 规范：横排 lockup 为主（`viewBox 0 0 102 48`，u=2），竖排 `0 0 62 70`；四周安全边距 4u；最小尺寸 u=2（字标最小 u=2，禁止 u=1）；不改网格比例、不加渐变/阴影/圆角容器；必须垫纯纸 `#fafafa` 或墨 `#0e1310` 底面。
+- 社交预览：1280×640，`web/public/brand/social-preview.png`（SVG 源同目录），只能在 GitHub 仓库网页手动上传。
+
+## 6. 版本与准确披露
+
+- 版本号唯一真源：根 `VERSION` + `internal/version/version.go`；界面/托盘展示读 `version.Product` / `version.Version`，禁止硬编码。
+
+## 7. 变更流程
+
+- 改对外文案/命名/descriptor → 先改本文件，再同步派生物：`README.md` 首屏、GitHub description、`web/index.html` title、`cmd/tree/cli.go` Short。
+- 新增图形复用像素树网格或 `web/src/components/icons.tsx`；新增颜色只用 `var(--tree-*)`。
+- 用户可见改动 commit body 带 `Release-Note: 一句话`；发版按 `.agents/skills/release/SKILL.md`。

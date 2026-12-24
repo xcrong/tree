@@ -154,7 +154,7 @@ func runWithOptions(o serveOptions, useTray bool) error {
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "tree",
-		Short: "TreeAgent — 浏览器里的 agent harness",
+		Short: "TreeAgent (tree) — 自托管、浏览器里的编码 Agent 调度台",
 		Long: `tree web   启动 Web 服务（无托盘），加 --open 自动开浏览器。
 tree tray  启动桌面托盘 + Web 服务，不主动打开浏览器，点托盘图标进入。
 tree open <path>  新建 Branch 并绑定目录（无头服务器用）。`,
