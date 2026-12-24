@@ -266,13 +266,18 @@ func TestT2FirstTurnSeededLastInputCompactsBeforeFirstRequest(t *testing.T) {
 	}
 }
 
-// T3 转录总量闸：200 条 10k toolresult 渲染后总长须有界，且保留轮廓（首条或 omitted 标记）。
+// T3 转录总量闸：200 条 10k toolresult 经生产序列化（serializeArchiveMessage）后由
+// boundArchiveTranscript 封顶，总长须有界，且保留轮廓（首条或 omitted 标记）。
 func TestT3RenderCompactTranscriptBudget(t *testing.T) {
 	msgs := []domain.Message{{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "first-goal-marker"}}}}
 	for i := 0; i < 200; i++ {
 		msgs = append(msgs, domain.Message{Role: "tool", Blocks: []domain.Block{{Kind: "toolresult", ToolID: fmt.Sprintf("c%d", i), Text: strings.Repeat("y", 10000)}}})
 	}
-	out := renderCompactTranscript(msgs)
+	var sb strings.Builder
+	for _, m := range msgs {
+		sb.WriteString(serializeArchiveMessage(m, 4000))
+	}
+	out := boundArchiveTranscript(sb.String(), compactTranscriptBudget)
 	if n := textutil.EstimateTokens(out); n > compactTranscriptBudget {
 		t.Fatalf("T3 转录估算 token 数 %d 超过预算 %d", n, compactTranscriptBudget)
 	}
