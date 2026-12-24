@@ -18,9 +18,11 @@ TreeAgent (`ta`) is a self-hosted, browser-based coding agent harness: Branch �
 
 ## Screenshots
 
-![TreeAgent UI — light theme](docs/screenshots/ui-light.png)
+![TreeAgent workbench — light theme](docs/screenshots/ui-light.png)
 
-![TreeAgent UI — dark theme](docs/screenshots/ui-dark.png)
+![TreeAgent workbench — dark theme](docs/screenshots/ui-dark.png)
+
+Both images are drawn from the design tokens by `scripts/gen-readme-shots.mjs`.
 
 ## Get Started
 
