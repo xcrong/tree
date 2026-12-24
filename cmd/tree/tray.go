@@ -16,9 +16,9 @@ import (
 // （Windows Shell_NotifyIconW / macOS NSStatusItem / Linux D-Bus SNI），
 // CGO_ENABLED=0 可从任意平台交叉编译（见 .github/workflows/release.yml）。
 
-// 托盘图标即产品 logo 的树冠：web/public/favicon.svg（16x16 像素树）去掉树干
-// （y=12..15 两棕），树冠 10x12 按 5x 点采样放大到 50x60 居于 64x64 透明底。
-// 托盘缩得小，整树（含细树干）显得更小；只要树冠，显示更大，深浅外观都可读。
+// 托盘图标由 scripts/gen-icons.mjs 从 scripts/brand-grid.mjs 的 oak-brand 生成：
+// 取树冠 rows 0..11 / cols 2..13（去掉 y=12..15 树干），12x12 按 5x 最近邻
+// 放大到 60x60，居中于 64x64 透明底；托盘缩得小，只要树冠，深浅外观都可读。
 //
 //go:embed trayicon.png
 var trayIconPNG []byte

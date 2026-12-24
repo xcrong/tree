@@ -39,10 +39,10 @@
 ## 5. 视觉真源
 
 - 图形：像素树资产族 `web/src/components/PixelTree.tsx`（sprout/sapling/oak）。品牌标由同一网格派生：`oak-brand`（16×16、去抖动、粗干）+ 5×7 像素小写 `tree` 字标。
-- 生成链：`scripts/brand-grid.mjs`（唯一网格与色表数据源）→ `scripts/gen-brand.mjs` / `gen-icons.mjs` / `gen-social.mjs`；产物提交在 `web/public/brand/` 与 `web/public/`，改网格只能改生成器后重生成。
+- 生成链：`scripts/brand-grid.mjs`（唯一 16×16 oak-brand 网格、23×7 字标、浅/深/单色表与 App Icon 裁剪参数；纯 Node stdlib）→ `scripts/gen-brand.mjs`（SVG）、`scripts/gen-icons.mjs`（PNG/ICO/webmanifest/托盘 PNG）、`scripts/gen-social.mjs`（1280×640 预览 SVG+PNG）、`scripts/gen-winsyso.go`（`//go:build ignore`，纯 Go stdlib，从 `brand-grid.mjs` 读网格生成 Windows `.rsrc`）；产物提交在 `web/public/brand/`、`web/public/`、`cmd/tree/`，改网格只能改生成器后重生成。
 - 色：品牌主色 = 苔绿 `#4c7a57` / `#82b28d`（logo、README、social preview 等品牌场景，不用树蓝）；树蓝 `--tree-accent` 只作 UI 行动色。UI 色值一律 `var(--tree-*)`，真源 `web/src/styles/tokens.css`，用法见 `web/DESIGN_SYSTEM.md`。
-- 图标：`web/public/brand/*.svg`（oak-brand / wordmark / 横竖 lockup × 浅/深/单色），`web/public/{favicon-16,favicon-32}.png`、`apple-touch-icon.png`（180，不透明底）、`icon-192.png`、`icon-512.png`、`favicon.ico`、`site.webmanifest`；托盘 `cmd/tree/trayicon.png` 为 oak-brand 冠部变体（去掉树干，保 22pt 可读）；Windows 资源 `cmd/tree/icon_windows_amd64.syso`。
-- 方形 App Icon：`#0e1310` 底 + 亮色 oak，整数倍最近邻导出（16/32/48/64/128/180/192/256/512）。
+- 图标：`web/public/brand/{oak-brand,oak-brand-dark,oak-brand-mono,oak-brand-mono-dark}.svg`、`{wordmark,wordmark-dark}.svg`、`logo-horizontal{,-dark,-mono,-mono-dark}.svg`、`logo-stacked{,-dark,-mono,-mono-dark}.svg`；`web/public/{favicon-16,favicon-32}.png`、`apple-touch-icon.png`（180，不透明底，整数倍 11 + 2px 边）、`icon-192.png`、`icon-512.png`、`favicon.ico`（16+32）、`site.webmanifest`；`web/public/favicon.svg` 是保持原几何的 SVG favicon，`web/index.html` 同时保留 SVG link 并追加 32 PNG / apple-touch-icon / manifest。托盘 `cmd/tree/trayicon.png` 为 oak-brand 冠部 rows 0..11 × cols 2..13（5× 最近邻 → 60×60 居中 64×64 透明底，保 22pt 可读）；Windows 资源 `cmd/tree/icon_windows_amd64.syso`（RT_ICON 16/32/48/256 DIB + RT_GROUP_ICON，Windows 构建自动链入）。
+- 方形 App Icon：`#0e1310` 底 + 亮色 oak，16×16 网格按 `size/16` 整数倍最近邻导出（16/32/48/64/128/192/256/512）；180 非 16 整数倍，取 11×（176）+ 2px 同色墨边，绝不小数缩放。
 - Logo 规范：横排 lockup 为主（`viewBox 0 0 102 48`，u=2），竖排 `0 0 62 70`；四周安全边距 4u；最小尺寸 u=2（字标最小 u=2，禁止 u=1）；不改网格比例、不加渐变/阴影/圆角容器；必须垫纯纸 `#fafafa` 或墨 `#0e1310` 底面。
 - 社交预览：1280×640，`web/public/brand/social-preview.png`（SVG 源同目录），只能在 GitHub 仓库网页手动上传。
 
