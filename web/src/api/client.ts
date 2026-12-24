@@ -357,7 +357,7 @@ export function fetchVersion(force?: boolean): Promise<VersionInfo> {
 
 // 执行更新：POST /api/update（下载替换耗时，fetch 超时 5 分钟）。
 // 无更新回 {updated:false,alreadyUpToDate:true}（200，不抛错）；
-// 真更新成功后后端 500ms 原地重启，调用方提示用户稍后手动刷新。
+// 真更新成功后后端 500ms 原地重启，调用方用 waitRestartThenReload 等重启回来自动刷新。
 export function performUpdate(): Promise<UpdateResult> {
   return reqTimeout<UpdateResult>("/api/update", { method: "POST" }, 5 * 60 * 1000);
 }

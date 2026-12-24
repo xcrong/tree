@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchVersion, performUpdate, rollback, toErrorMessage } from "../../api/client";
 import { log } from "../../log";
+import { waitRestartThenReload } from "../../utils/restartReload";
 import type { VersionInfo } from "../../types";
 
 export default function UpdateSection({ online }: { online: boolean }) {
@@ -12,6 +13,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
   const [loading, setLoading] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [rolling, setRolling] = useState(false);
+  const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -60,14 +62,15 @@ export default function UpdateSection({ online }: { online: boolean }) {
 
   const shownError = online ? error : "后端不可达";
 
-  const busy = loading || updating || rolling;
+  const busy = loading || updating || rolling || restarting;
 
   const handleCheck = () => {
     setNotice("");
     void load(true);
   };
 
-  // 立即更新：二次确认，更新中禁用防连点；成功提示正在重启稍后手动刷新。
+  // 立即更新：二次确认，更新中禁用防连点；成功后等后端重启回来再自动刷新页面
+  // （重启窗口里不调 load，否则必然误报「后端不可达」）。
   const handleUpdate = async () => {
     if (!info?.hasUpdate || updating) return;
     if (!window.confirm(`确定从 ${info.currentVersion} 更新到 ${info.latestVersion} 吗？更新后服务会自动重启。`)) return;
@@ -81,8 +84,12 @@ export default function UpdateSection({ online }: { online: boolean }) {
         await load(true);
         return;
       }
-      setNotice("更新成功，正在重启，稍后手动刷新页面。");
-      await load(true);
+      setUpdating(false);
+      setRestarting(true);
+      setNotice("更新成功，正在重启，重启完成后页面会自动刷新。");
+      const reloaded = await waitRestartThenReload();
+      setRestarting(false);
+      if (!reloaded) setNotice("更新成功，但等待重启超时，请稍后手动刷新页面。");
     } catch (e) {
       log.warn("settings.update_apply_failed", "在线更新失败", e);
       setError(toErrorMessage(e));
@@ -99,8 +106,12 @@ export default function UpdateSection({ online }: { online: boolean }) {
     setNotice("");
     try {
       const r = await rollback();
-      setNotice((r.message || "已回滚到上版") + "，正在重启，稍后手动刷新页面。");
-      await load(true);
+      setRolling(false);
+      setRestarting(true);
+      setNotice((r.message || "已回滚到上版") + "，正在重启，重启完成后页面会自动刷新。");
+      const reloaded = await waitRestartThenReload();
+      setRestarting(false);
+      if (!reloaded) setNotice((r.message || "已回滚到上版") + "，但等待重启超时，请稍后手动刷新页面。");
     } catch (e) {
       log.warn("settings.update_rollback_failed", "回滚失败", e);
       setError(toErrorMessage(e));
@@ -149,7 +160,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
             </button>
             {info?.hasUpdate ? (
               <button className="btn-primary" onClick={() => void handleUpdate()} disabled={busy}>
-                {updating ? "更新中…" : "立即更新"}
+                {updating ? "更新中…" : restarting ? "重启中…" : "立即更新"}
               </button>
             ) : null}
             {info?.canRollback ? (
