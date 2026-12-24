@@ -1,5 +1,5 @@
 // 设置页：左导航 + 右内容，只有已实现的页面才出现在这里。
-// 通用（主题三态，入口自底栏搬来）/ 供应商（增删改/拉模型）/ 子线程默认（只配 SubThread 工种默认，主模型走底栏）/ MCP（只读）/ 软件更新。
+// 通用（主题三态，入口自底栏搬来）/ 供应商（增删改/拉模型）/ 默认模型（主线程默认 + SubThread 工种默认）/ MCP（只读）/ 软件更新。
 // 供应商与默认配置的状态机分别落在 useProvidersSettings / useDefaultsSettings，这里只做导航、脏确认与组合。
 
 import { useCallback, useEffect, useState, type RefObject } from "react";
@@ -28,7 +28,7 @@ const NAV_TOP: { id: SettingsTab; label: string }[] = [{ id: "general", label: "
 
 const NAV_AGENTS: { id: SettingsTab; label: string }[] = [
   { id: "providers", label: "供应商" },
-  { id: "subthreads", label: "子线程默认" },
+  { id: "subthreads", label: "默认模型" },
   { id: "mcp", label: "MCP" },
 ];
 
@@ -70,7 +70,7 @@ export default function Settings({
   initialTab?: SettingsTab;
 }) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab ?? "providers");
-  // 放弃确认汇合点：form=表单关闭/切tab（弹窗内行）、settings=子线程默认脏时切tab/关设置（主区行）。
+  // 放弃确认汇合点：form=表单关闭/切tab（弹窗内行）、settings=默认模型脏时切tab/关设置（主区行）。
   const [discardFor, setDiscardFor] = useState<"form" | "settings" | null>(null);
   const [pendingTab, setPendingTab] = useState<SettingsTab | null>(null);
   const cancelDiscard = useCallback(() => {
@@ -324,6 +324,7 @@ export default function Settings({
               defaultsSaving={ds.defaultsSaving}
               savedTick={ds.savedTick}
               providers={providers}
+              onSetMasterDefault={ds.setMasterDefault}
               onSetKindDefault={ds.setKindDefault}
               onSave={() => void ds.handleSaveDefaults()}
               savedDefaults={ds.defaultsBaseline}

@@ -243,10 +243,6 @@ export default function App() {
   const branchMutations = useBranchMutations({
     online,
     branches,
-    threads,
-    providers,
-    status,
-    selected,
     activeBranch,
     loadedRef,
     adoptCreatedBranch,
@@ -295,7 +291,7 @@ export default function App() {
     residentKeepIds: residency.residentKeepIds,
     handleCreate: branchMutations.handleCreate,
   });
-  // 侧栏齿轮入口：选中 SubThread 时底栏两下拉全灰，直落「子线程默认」页才够得着唯一能改它的地方。
+  // 侧栏齿轮入口：选中 SubThread 时底栏两下拉全灰，直落「默认模型」页才够得着唯一能改它的地方。
   const handleStatusBarOpenSettings = useCallback(() => {
     setSettingsInitialTab(isSubSelected ? "subthreads" : undefined);
     setSettingsOpen(true);
@@ -443,7 +439,7 @@ export default function App() {
       {layout.panelMount && (
         <RightPanelMount tid={layout.panelMount.tid} width={layout.rightPanelWidth} panelOpen={layout.showRightPanel} onResize={layout.handleRightPanelResize} onClose={layout.handleCloseRightPanel} onInsert={threadMutations.handleInsertTerminalText} onSend={threadMutations.handleSendTerminalText} />
       )}
-      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={threadMutations.handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint="SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={threadMutations.handleStatusBarStop} gitBusy={gitBusy} gitAction={gitAction} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} inflight={inflight} />
+      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={threadMutations.handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint="SubThread 模型请在设置的「默认模型」配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={threadMutations.handleStatusBarStop} gitBusy={gitBusy} gitAction={gitAction} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} inflight={inflight} />
       {settingsOpen && (
         <SettingsDialog
           online={online}
@@ -451,7 +447,7 @@ export default function App() {
           onProvidersChange={setProviders}
           initialTab={settingsInitialTab}
           currentSelection={{ provider: status.provider, model: status.model }}
-          switchDisabledReason={isSubSelected ? "当前选中的是子线程，请在「子线程默认」配" : undefined}
+          switchDisabledReason={isSubSelected ? "当前选中的是子线程，请在「默认模型」配" : undefined}
           onSwitchModel={threadMutations.handleSettingsSwitchModel}
           closeGuardRef={settingsCloseGuardRef}
           onClose={handleSettingsClose}

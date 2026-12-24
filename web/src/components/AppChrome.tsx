@@ -175,7 +175,7 @@ export function MobileModelSelect({
       onChange={handleChange}
       disabled={providers.length === 0 || isSubSelected}
       aria-label="供应商 / 模型"
-      title={isSubSelected ? "SubThread 模型请在设置的「子线程默认」配，底栏只改 Thread" : "供应商 / 模型（主模型，SubThread 在设置的「子线程默认」配）"}
+      title={isSubSelected ? "SubThread 模型请在设置的「默认模型」配，底栏只改 Thread" : "供应商 / 模型（只改当前 Thread 的模型；默认模型在设置页配）"}
     >
       {(providers.length === 0 || value === "") && (
         <option key="" value="">

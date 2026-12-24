@@ -8,7 +8,7 @@
 // 当前生效项沿用后端 current 口径（provider 对且 model 对），由 App 传入的 status 回显；
 // 离线时下拉仅占位（“—”），不提供可选手感。
 // 主题三态工具在 utils/theme（main.tsx 首屏 initTheme 防闪，Settings 通用区切换），本文件不再寄居导出；
-// provider/model 组合在 utils/providerCombos，与子线程默认共用同一口径（含回显兜底）.
+// provider/model 组合在 utils/providerCombos，与默认模型页共用同一口径（含回显兜底）.
 
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { useHoverPeek } from "../hooks/useHoverPeek";
@@ -586,7 +586,7 @@ function StatusBar({
         <ContextTree ctx={context ?? null} usage={usage} isSubThread={isSubThread} />
       </div>
       <div className="status-right">
-        <label className="status-item" title={disabled ? (disabledHint || "SubThread 模型请在设置的「子线程默认」配") : "供应商 / 模型（主模型，SubThread 在设置的「子线程默认」配）"}>
+        <label className="status-item" title={disabled ? (disabledHint || "SubThread 模型请在设置的「默认模型」配") : "供应商 / 模型（只改当前 Thread 的模型；默认模型在设置页配）"}>
           <select value={selectedValue} onChange={handleSelect} disabled={!live || !!disabled} aria-label="供应商 / 模型">
             {(!live || selectedValue === "") && (
               <option key="" value="">
@@ -602,7 +602,7 @@ function StatusBar({
         </label>
         <label
           className="status-item"
-          title={disabled ? (disabledHint || "SubThread 思考强度请在设置的「子线程默认」配") : "思考强度（Thread；SubThread 在设置的「子线程默认」配）"}
+          title={disabled ? (disabledHint || "SubThread 思考强度请在设置的「默认模型」配") : "思考强度（只改当前 Thread；默认模型在设置页配）"}
         >
           <select
             className="status-thinking-select"

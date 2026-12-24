@@ -426,3 +426,26 @@ func TestGetDefaultsValidEfforts(t *testing.T) {
 		t.Fatalf("回包缺 validEfforts 键: %s", raw)
 	}
 }
+
+// TestSetDefaultsPersistsMaster 锁主线程默认经 SetDefaults 落盘与 GetDefaults 回读。
+func TestSetDefaultsPersistsMaster(t *testing.T) {
+	c := testCtl(t)
+	want := &apicontract.KindDefaultDTO{Provider: "a", Model: "m2", ThinkingEffort: "high"}
+	out, err := c.SetDefaults(apicontract.DefaultsInfo{Provider: "a", Master: want})
+	if err != nil {
+		t.Fatalf("SetDefaults 失败: %v", err)
+	}
+	if !reflect.DeepEqual(out.Master, want) {
+		t.Fatalf("SetDefaults 回包 master 不对: %+v", out.Master)
+	}
+	if got := c.GetDefaults().Master; !reflect.DeepEqual(got, want) {
+		t.Fatalf("GetDefaults master 不对: %+v", got)
+	}
+	cfg, err := providers.LoadConfigFileFull(c.cfgPath)
+	if err != nil {
+		t.Fatalf("落盘回读失败: %v", err)
+	}
+	if cfg.MasterDefault != (providers.ProviderRef{Provider: "a", Model: "m2", ThinkingEffort: "high"}) {
+		t.Fatalf("[defaults.master] 落盘不对: %+v", cfg.MasterDefault)
+	}
+}

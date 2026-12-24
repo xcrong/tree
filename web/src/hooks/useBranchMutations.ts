@@ -11,8 +11,7 @@ import {
 import { landThreadFull } from "../api/threads";
 import { useManualBranch } from "../components/AppChrome";
 import { log } from "../log";
-import type { Branch, ProviderInfo, StatusInfo, Thread } from "../types";
-import { modelThinkingOptions, resolveThinkingEffort } from "../thinking";
+import type { Branch, Thread } from "../types";
 import { activateTab, type ThreadTabs } from "../utils/mainView";
 import { forgetScroll } from "./useScrollMemory";
 import { forgetTerminalStatus } from "../utils/threadStatus";
@@ -24,10 +23,6 @@ import { focusAfterDeleteBranch } from "../utils/focusFallback";
 export function useBranchMutations({
   online,
   branches,
-  threads,
-  providers,
-  status,
-  selected,
   activeBranch,
   loadedRef,
   adoptCreatedBranch,
@@ -50,10 +45,6 @@ export function useBranchMutations({
 }: {
   online: boolean;
   branches: Branch[];
-  threads: Thread[];
-  providers: ProviderInfo[];
-  status: StatusInfo;
-  selected?: Thread;
   activeBranch?: Branch;
   loadedRef: RefObject<Set<string>>;
   adoptCreatedBranch: (nb: Branch) => void;
@@ -116,7 +107,8 @@ export function useBranchMutations({
     }
   }, [online, branchPicking, adoptCreatedBranch]);
 
-  // 新建 Thread：主只用显式。继承选中 Thread 显式；无选中则用底栏现值兜底，保证新 Thread 必有显式。
+  // 新建 Thread：绑定由后端按设置层默认模型解析（[defaults.master]，空回落全局当前选择）；
+  // 底栏改模型只影响当时所在 Thread，不随新 Thread 继承。
   // 空标题后端回退占位，首轮成功后自动改写。工作区不再前端绑定，后端从 Branch 快照派生。
   // 无 Branch（空库）时先引导新建 Branch，不自动建 Branch。
   const handleCreate = useCallback(async (branchId?: string): Promise<boolean> => {
@@ -128,18 +120,7 @@ export function useBranchMutations({
       bid = nb.id;
     }
     try {
-      // 子选中时新建主：用父主显式（子无模型权），无父则用底栏现值，保证必有显式。
-      const parent = selected?.parentThreadId ? threads.find((x) => x.id === selected.parentThreadId) : undefined;
-      const effProvider = parent?.providerId || (!selected?.parentThreadId ? selected?.providerId : undefined) || status.provider;
-      const effModel = parent?.model || (!selected?.parentThreadId ? selected?.model : undefined) || status.model;
-      // 继承的思考强度显式落到目标模型档位：命中则保留，否则取档案默认首档，不传空=自动。
-      const inheritedEffort = parent?.thinkingEffort ?? (!selected?.parentThreadId ? selected?.thinkingEffort : undefined) ?? status.thinkingEffort ?? "";
-      const effEffort = resolveThinkingEffort(modelThinkingOptions(providers, effProvider, effModel), inheritedEffort);
-      const nt = await createThread(bid, {
-        ...(effProvider ? { providerId: effProvider } : {}),
-        ...(effModel ? { model: effModel } : {}),
-        thinkingEffort: effEffort,
-      });
+      const nt = await createThread(bid, {});
       setBranches((prev) => prev.map((b) =>
         b.id === bid && !b.threadIds.includes(nt.id)
           ? { ...b, threadIds: [...b.threadIds, nt.id], activeThreadCount: b.activeThreadCount + 1 }
@@ -162,7 +143,7 @@ export function useBranchMutations({
       setBackendText(`新建失败：${toErrorMessage(e)}`);
       return false;
     }
-  }, [online, selected, activeBranch, branches, threads, providers, status, handlePickAndCreateBranch, touchRecent, residentKeepIds]);
+  }, [online, activeBranch, branches, handlePickAndCreateBranch, touchRecent, residentKeepIds]);
 
   // Fork 是写操作：同一按钮快速连点只允许一个请求在途，避免创建多个重复 Thread。
   const forkInFlightRef = useRef(false);

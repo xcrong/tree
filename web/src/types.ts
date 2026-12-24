@@ -450,19 +450,20 @@ export interface ProviderWrite {
   apiKeyFile?: string;
 }
 
-// 工种默认：三字段后端均 omitempty（缺失=未设，由 client 边界归一为省略）。
+// 默认模型：三字段后端均 omitempty（缺失=未设，由 client 边界归一为省略）。
 export interface KindDefault {
   provider?: string;
   model?: string;
   thinkingEffort?: string;
 }
 
-// GET/PUT /api/config/defaults。kinds 只认 worker|explorer|reviewer。
+// GET/PUT /api/config/defaults。master 是主线程默认（仅影响新建 Thread），kinds 只认 worker|explorer|reviewer。
 // llmJudgeContinue 是实验性 LLM 二判续跑开关（缺省 false=关，通用页可开）。
 // validEfforts 是后端 domain.ValidEfforts 下发的有效档位真源（只读展示字段，由 thinking.ts 消费）。
 export interface DefaultsInfo {
   provider: string;
   model?: string;
+  master?: KindDefault;
   llmJudgeContinue?: boolean;
   kinds?: Partial<Record<ThreadKind, KindDefault>>;
   validEfforts?: string[];

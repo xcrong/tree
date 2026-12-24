@@ -1,4 +1,4 @@
-// 设置页子线程默认与通用区：默认配置加载/保存、LLM 判定续跑开关、主题三态。
+// 设置页默认模型与通用区：默认配置加载/保存、LLM 判定续跑开关、主题三态。
 // 从 Settings.tsx 机械搬出，保持请求链与脏基线行为不变。
 import { useCallback, useEffect, useState } from "react";
 import { getDefaults, setDefaults, toErrorMessage } from "../api/client";
@@ -13,7 +13,7 @@ function cloneDefaults(d: DefaultsInfo | null): DefaultsInfo | null {
 
 export function useDefaultsSettings({ online }: { online: boolean }) {
   const [defaults, setDefaultsState] = useState<DefaultsInfo | null>(null);
-  // 子线程默认脏基线：最近加载/保存成功的服务端值；DefaultsSection 据此 onDirtyChange 上报。
+  // 默认模型脏基线：最近加载/保存成功的服务端值；DefaultsSection 据此 onDirtyChange 上报。
   const [defaultsBaseline, setDefaultsBaseline] = useState<DefaultsInfo | null>(null);
   const [defaultsDirty, setDefaultsDirty] = useState(false);
   const [defaultsError, setDefaultsError] = useState("");
@@ -111,6 +111,12 @@ export function useDefaultsSettings({ online }: { online: boolean }) {
     }
   };
 
+  const setMasterDefault = (patch: Partial<{ provider: string; model: string; thinkingEffort: string }>) =>
+    setDefaultsState((d) => {
+      const base: DefaultsInfo = d ?? { provider: "", kinds: {} };
+      return { ...base, master: { ...base.master, ...patch } };
+    });
+
   const setKindDefault = (kind: ThreadKind, patch: Partial<{ provider: string; model: string; thinkingEffort: string }>) =>
     setDefaultsState((d) => {
       const base: DefaultsInfo = d ?? { provider: "", kinds: {} };
@@ -137,6 +143,7 @@ export function useDefaultsSettings({ online }: { online: boolean }) {
     loadDefaults,
     handleSaveDefaults,
     handleLLMJudgeToggle,
+    setMasterDefault,
     setKindDefault,
     discardDefaults,
   };

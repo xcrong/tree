@@ -162,7 +162,7 @@ export function useThreadMutations({
         return false;
       }
       if (selected?.parentThreadId) {
-        return "SubThread 模型请在设置的「子线程默认」配";
+        return "SubThread 模型请在设置的「默认模型」配";
       }
       if (
         next.provider === status.provider &&

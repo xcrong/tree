@@ -636,3 +636,55 @@ provider = "a"
 		t.Fatal("provider 为空的非法工种强度也应被拒")
 	}
 }
+
+// TestMasterDefaultLoadSaveAndValidation 锁 [defaults.master] 的读/写往返、档案外模型报错与老配置播种。
+func TestMasterDefaultLoadSaveAndValidation(t *testing.T) {
+	t.Setenv("TREE_TEST_KEY", "k")
+	dir := t.TempDir()
+	provs := []CustomProvider{{
+		ID: "a", Kind: KindChat, BaseURL: "http://x", APIKeyEnv: "TREE_TEST_KEY",
+		Model: "m1", ModelProfiles: []ModelProfile{{ID: "m1", ThinkingOptions: []string{"low", "high"}}, {ID: "m2"}},
+	}}
+	master := ProviderRef{Provider: "a", Model: "m2", ThinkingEffort: "high"}
+	p := filepath.Join(dir, "master.toml")
+	if err := SaveConfigFile(p, Config{Providers: provs, DefaultProvider: "a", DefaultModel: "m1", MasterDefault: master}); err != nil {
+		t.Fatalf("保存失败: %v", err)
+	}
+	back, err := LoadConfigFileFull(p)
+	if err != nil {
+		t.Fatalf("回读失败: %v", err)
+	}
+	if back.MasterDefault != master {
+		t.Fatalf("master 往返不对: %+v", back.MasterDefault)
+	}
+	if err := ValidateMasterDefault(ProviderRef{Provider: "a", Model: "ghost"}, provs); err == nil || !strings.Contains(err.Error(), "defaults.master") {
+		t.Fatalf("档案外模型应报 defaults.master 错，实际 %v", err)
+	}
+	if err := ValidateMasterDefault(ProviderRef{Provider: "a", ThinkingEffort: "banana"}, provs); err == nil || !strings.Contains(err.Error(), "defaults.master") {
+		t.Fatalf("非法强度应报 defaults.master 错，实际 %v", err)
+	}
+	// 迁移播种：老配置未设 [defaults.master] 时归一到 [defaults].provider/model。
+	legacy := filepath.Join(dir, "legacy.toml")
+	if err := os.WriteFile(legacy, []byte("[providers.a]\nkind=\"chat\"\nbase_url=\"http://x\"\napi_key_env=\"TREE_TEST_KEY\"\n[[providers.a.model_profiles]]\nid=\"m1\"\n[[providers.a.model_profiles]]\nid=\"m2\"\n\n[defaults]\nprovider=\"a\"\nmodel=\"m2\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lcfg, err := LoadConfigFileFull(legacy)
+	if err != nil {
+		t.Fatalf("老配置应加载: %v", err)
+	}
+	if lcfg.MasterDefault != (ProviderRef{Provider: "a", Model: "m2"}) {
+		t.Fatalf("老配置 master 应播种为全局当前选择，实际 %+v", lcfg.MasterDefault)
+	}
+	// 全局 model 为空时取该供应商派生 Model（首档案）。
+	legacy2 := filepath.Join(dir, "legacy2.toml")
+	if err := os.WriteFile(legacy2, []byte("[providers.a]\nkind=\"chat\"\nbase_url=\"http://x\"\napi_key_env=\"TREE_TEST_KEY\"\n[[providers.a.model_profiles]]\nid=\"m1\"\n\n[defaults]\nprovider=\"a\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lcfg2, err := LoadConfigFileFull(legacy2)
+	if err != nil {
+		t.Fatalf("老配置应加载: %v", err)
+	}
+	if lcfg2.MasterDefault != (ProviderRef{Provider: "a", Model: "m1"}) {
+		t.Fatalf("老配置 master 应播种为档案首项，实际 %+v", lcfg2.MasterDefault)
+	}
+}

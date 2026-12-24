@@ -88,6 +88,7 @@ func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string)
 		Providers: provs, Current: current, Model: curModel, CfgPath: cfgPath,
 		Swap: eng.SetProvider, Hooks: eng,
 		DefaultProvider: cfg.DefaultProvider, DefaultModel: cfg.DefaultModel,
+		MasterDefault:    cfg.MasterDefault,
 		LLMJudgeContinue: cfg.LLMJudgeContinue,
 		KindDefaults:     cfg.KindDefaults,
 	})

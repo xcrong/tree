@@ -579,3 +579,58 @@ func TestHTTPDefaults(t *testing.T) {
 		t.Fatalf("非法 kind 应 400，实际 %d", rec.Code)
 	}
 }
+
+// TestCreateThreadDefaultBinding 锁新建 Thread 缺省绑定：优先 master（含 effort），
+// master 空回落全局当前选择；master effort 不在目标模型档位表内时丢弃不拒建。
+func TestCreateThreadDefaultBinding(t *testing.T) {
+	srv, _, _ := newTestServer()
+	fake := &fakeProviders{
+		all: []ProviderInfo{
+			{ID: "a", Model: "am1", ModelProfiles: []ModelProfileDTO{{ID: "am1"}, {ID: "am2", ThinkingOptions: []string{"medium"}}}},
+			{ID: "b", Model: "bm1", ModelProfiles: []ModelProfileDTO{{ID: "bm1", ThinkingOptions: []string{"low", "high"}}}},
+		},
+		current:  "a",
+		defaults: DefaultsInfo{Provider: "a", Model: "am1", Master: &KindDefaultDTO{Provider: "b", Model: "bm1", ThinkingEffort: "high"}},
+	}
+	srv.SetProviders(fake)
+	br := postJSON(t, srv, "/api/branches", `{"title":"demo"}`)
+	if br.Code != http.StatusCreated {
+		t.Fatalf("建 Branch 应 201，实际 %d %s", br.Code, br.Body.String())
+	}
+	var branch branchDTO
+	if err := json.Unmarshal(br.Body.Bytes(), &branch); err != nil {
+		t.Fatal(err)
+	}
+	create := func(body string) threadDTO {
+		t.Helper()
+		rec := postJSON(t, srv, "/api/branches/"+branch.ID+"/threads", body)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("建 Thread 应 201，实际 %d %s", rec.Code, rec.Body.String())
+		}
+		var got threadDTO
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	got := create(`{}`)
+	if got.ProviderID != "b" || got.Model != "bm1" || got.ThinkingEffort != "high" {
+		t.Fatalf("缺省绑定应取 master，实际 %s/%s/%s", got.ProviderID, got.Model, got.ThinkingEffort)
+	}
+	explicit := create(`{"providerId":"a","model":"am2"}`)
+	if explicit.ProviderID != "a" || explicit.Model != "am2" || explicit.ThinkingEffort != "medium" {
+		t.Fatalf("显式绑定不应被 master 覆盖，实际 %s/%s/%s", explicit.ProviderID, explicit.Model, explicit.ThinkingEffort)
+	}
+	// master 强度不在模型档位表内：丢弃并落档案默认首档，不因此拒建。
+	fake.defaults.Master.ThinkingEffort = "xhigh"
+	dropped := create(`{}`)
+	if dropped.ThinkingEffort != "low" {
+		t.Fatalf("档位表外 master 强度应丢弃回落默认档，实际 %q", dropped.ThinkingEffort)
+	}
+	// master 未设：回落全局当前选择。
+	fake.defaults.Master = nil
+	fallback := create(`{}`)
+	if fallback.ProviderID != "a" || fallback.Model != "am1" {
+		t.Fatalf("master 未设应回落全局当前选择，实际 %s/%s", fallback.ProviderID, fallback.Model)
+	}
+}

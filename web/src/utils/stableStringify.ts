@@ -1,5 +1,5 @@
 // 稳定序列化（键序无关）用于深比较脏检测：对象键排序后 JSON 化，数组保持原序。
-// Settings 表单与子线程默认两处脏检测共用（唯一实现）。
+// Settings 表单与默认模型两处脏检测共用（唯一实现）。
 export function stableStringify(value: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "";
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;

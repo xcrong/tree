@@ -117,7 +117,7 @@ export function resolveThinkingEffort(options: readonly ThinkingOption[], stored
   return options[0]?.value ?? "";
 }
 
-// provider/model → 显式档位选项（底栏 / 子线程默认 / 模型派生共用唯一口径）：
+// provider/model → 显式档位选项（底栏 / 默认模型 / 模型派生共用唯一口径）：
 // 取该供应商该模型档案 ThinkingOptions，缺失/空档位回落后端下发档位表。
 export function modelThinkingOptions(
   providers: readonly ProviderInfo[] | undefined,

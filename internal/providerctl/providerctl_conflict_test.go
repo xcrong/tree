@@ -57,6 +57,20 @@ func TestCtlConflictErrorsWrapErrConflict(t *testing.T) {
 			phrase: "被全局默认引用",
 		},
 		{
+			name: "被 master 默认引用",
+			setup: func() (*Ctl, string) {
+				c := testCtl(t)
+				c.all = append(c.all, providers.CustomProvider{
+					ID: "b", Kind: providers.KindChat, BaseURL: "http://y", APIKey: "k",
+					Model: "bm1", ModelProfiles: []providers.ModelProfile{{ID: "bm1"}},
+				})
+				c.current = "b"
+				c.masterDefault = providers.ProviderRef{Provider: "a", Model: "m1"}
+				return c, "a"
+			},
+			phrase: "被 defaults.master 引用",
+		},
+		{
 			name: "被 kind 默认引用",
 			setup: func() (*Ctl, string) {
 				c := testCtl(t)

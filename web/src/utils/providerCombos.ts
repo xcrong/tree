@@ -1,4 +1,4 @@
-// provider/model 组合选项的唯一实现：底栏（StatusBar）与子线程默认（DefaultsSection）共用同一口径，
+// provider/model 组合选项的唯一实现：底栏（StatusBar）与默认模型（DefaultsSection）共用同一口径，
 // 避免两处 SEP/有效模型/回显兜底逐字双写后悄悄漂移。
 import type { ProviderInfo } from "../types";
 

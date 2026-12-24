@@ -332,8 +332,8 @@ export function toGitActionResult(raw: unknown): GitActionResult {
   };
 }
 
-// DefaultsInfo 边界归一（与 toThread 同风格）：kinds 只认 THREAD_KINDS，
-// provider/model/thinkingEffort 缺失或空串省略（空=跟随父级），展示层不必到处 \"\" 兜底。
+// DefaultsInfo 边界归一（与 toThread 同风格）：master/kinds 的 provider/model/thinkingEffort
+// 缺失或空串省略（空=未设/跟随父级），展示层不必到处空串兜底。
 
 export function toDefaultsInfo(raw: unknown): DefaultsInfo {
   const r = asRecord(raw);
@@ -351,6 +351,18 @@ export function toDefaultsInfo(raw: unknown): DefaultsInfo {
       ...(thinkingEffort !== "" ? { thinkingEffort } : {}),
     };
   }
+  const mr = asRecord(r.master);
+  const mProvider = asString(mr.provider);
+  const mModel = asString(mr.model);
+  const mEffort = asString(mr.thinkingEffort);
+  const master: KindDefault | undefined =
+    mProvider === "" && mModel === "" && mEffort === ""
+      ? undefined
+      : {
+          ...(mProvider !== "" ? { provider: mProvider } : {}),
+          ...(mModel !== "" ? { model: mModel } : {}),
+          ...(mEffort !== "" ? { thinkingEffort: mEffort } : {}),
+        };
   const model = asString(r.model);
   const validEfforts = Array.isArray(r.validEfforts)
     ? r.validEfforts.filter((v): v is string => typeof v === "string")
@@ -358,6 +370,7 @@ export function toDefaultsInfo(raw: unknown): DefaultsInfo {
   return {
     provider: asString(r.provider),
     ...(model !== "" ? { model } : {}),
+    ...(master ? { master } : {}),
     llmJudgeContinue: r.llmJudgeContinue === true,
     ...(Object.keys(kinds).length > 0 ? { kinds } : {}),
     ...(validEfforts && validEfforts.length > 0 ? { validEfforts } : {}),

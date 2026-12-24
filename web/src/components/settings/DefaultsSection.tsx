@@ -11,14 +11,15 @@ const KIND_META: Record<ThreadKind, { title: string; desc: string }> = {
   reviewer: { title: "Reviewer（评审）", desc: "审查代码" },
 };
 
-// 子线程默认页：只配 SubThread 工种默认，主模型走底栏。
-// 空=跟随父级（继承父 Thread 显式绑定，父空则跟底栏快照）。
+// 默认模型页：配主线程默认（仅影响新建 Thread）与 SubThread 工种默认。
+// 工种默认留空=跟随父级（继承父 Thread 显式绑定，父空则跟创建时的主线程默认）。
 export default function DefaultsSection({
   defaults,
   defaultsError,
   defaultsSaving,
   savedTick,
   providers,
+  onSetMasterDefault,
   onSetKindDefault,
   onSave,
   savedDefaults,
@@ -29,6 +30,7 @@ export default function DefaultsSection({
   defaultsSaving: boolean;
   savedTick: boolean;
   providers: ProviderInfo[];
+  onSetMasterDefault: (patch: Partial<{ provider: string; model: string; thinkingEffort: string }>) => void;
   onSetKindDefault: (kind: ThreadKind, patch: Partial<{ provider: string; model: string; thinkingEffort: string }>) => void;
   onSave: () => void;
   /** 最近加载/保存成功的基线（缺省则不报脏）；与 defaults 不一致即未保存修改。 */
@@ -45,13 +47,71 @@ export default function DefaultsSection({
   const allOptions = (provider: string, model: string) => withComboFallback(combos, provider, model);
   return (
     <div>
-      <h2 className="set-title">子线程默认</h2>
-      <p className="set-note">主模型走底栏切换；这里只配 SubThread 工种默认。留空=跟随父级。</p>
+      <h2 className="set-title">默认模型</h2>
+      <p className="set-note">主线程默认只影响新建 Thread；底栏改的是当时所在 Thread 的模型；工种默认留空=跟随父级。</p>
       {defaultsError !== "" && <div className="set-error">{defaultsError}</div>}
       {!defaults ? (
         <div className="set-empty">暂无默认配置</div>
       ) : (
         <div>
+          {(() => {
+            const master = defaults.master ?? {};
+            const opts = allOptions(master.provider || "", master.model || "");
+            const val = (master.provider || master.model)
+              ? comboValue(combos, master.provider || "", master.model || "")
+              : "";
+            const effort = master.thinkingEffort ?? "";
+            // 档位跟所选主线程模型的档案走，首项「默认档位」=不指定（落档案默认档）。
+            const effortOptions = [
+              { value: "", label: "默认档位" },
+              ...modelThinkingOptions(providers, master.provider || "", master.model || "", validLevels),
+            ];
+            const shownEffortOptions = effortOptions.some((o) => o.value === effort)
+              ? effortOptions
+              : [{ value: effort, label: effort }, ...effortOptions];
+            return (
+              <div className="set-profile-row">
+                <div className="set-profile-meta">
+                  <div className="set-profile-title">主线程（Master）</div>
+                  <div className="set-note">仅新建 Thread 使用，底栏切换不改此默认</div>
+                </div>
+                <div className="set-profile-selects">
+                  <select
+                    className="set-input set-profile-select"
+                    value={val}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (!raw) return;
+                      const { provider, model } = parseCombo(raw);
+                      onSetMasterDefault({ provider, model });
+                    }}
+                    title="master provider/model"
+                    aria-label="master provider/model"
+                  >
+                    {opts.length === 0 && <option value="" disabled>暂无可选模型</option>}
+                    {opts.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="set-input set-profile-select set-profile-thinking"
+                    value={effort}
+                    onChange={(e) => onSetMasterDefault({ thinkingEffort: e.target.value })}
+                    title="master 思考强度（空=默认档位）"
+                    aria-label="master 思考强度"
+                  >
+                    {shownEffortOptions.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            );
+          })()}
           <h3 className="set-h">工种默认</h3>
           {KINDS.map((k) => {
             const kd = defaults.kinds?.[k] ?? { provider: "", model: "" };

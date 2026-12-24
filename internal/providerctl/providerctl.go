@@ -39,6 +39,7 @@ type Options struct {
 	Hooks            EngineHooks
 	DefaultProvider  string
 	DefaultModel     string
+	MasterDefault    providers.ProviderRef
 	LLMJudgeContinue bool
 	KindDefaults     map[string]providers.ProviderRef
 }
@@ -59,6 +60,7 @@ type Ctl struct {
 	hooks            EngineHooks
 	defaultProvider  string
 	defaultModel     string
+	masterDefault    providers.ProviderRef
 	llmJudgeContinue bool
 	kindDefaults     map[string]providers.ProviderRef
 }
@@ -73,8 +75,16 @@ func New(o Options) *Ctl {
 		all: o.Providers, current: o.Current, model: o.Model, cfgPath: o.CfgPath,
 		swap: o.Swap, hooks: o.Hooks,
 		defaultProvider: o.DefaultProvider, defaultModel: o.DefaultModel,
-		llmJudgeContinue: o.LLMJudgeContinue, kindDefaults: kd,
+		masterDefault: o.MasterDefault, llmJudgeContinue: o.LLMJudgeContinue, kindDefaults: kd,
 	}
+}
+
+// defaultRefDTO 把 defaults.master / defaults.kinds.<kind> 引用映射为传输 DTO（未设回 nil）。
+func defaultRefDTO(ref providers.ProviderRef) *apicontract.KindDefaultDTO {
+	if ref.Provider == "" {
+		return nil
+	}
+	return &apicontract.KindDefaultDTO{Provider: ref.Provider, Model: ref.Model, ThinkingEffort: ref.ThinkingEffort}
 }
 
 // kindDefaultsDTO 把 kind 默认映射为传输 DTO（GetDefaults/SetDefaults 共用唯一映射）。
@@ -294,8 +304,9 @@ func (c *Ctl) saveLocked() error {
 	provs := append([]providers.CustomProvider(nil), c.all...)
 	cfg := providers.Config{
 		Providers: provs, DefaultProvider: defProvider,
-		DefaultModel: defModel, LLMJudgeContinue: c.llmJudgeContinue,
-		KindDefaults: map[string]providers.ProviderRef{},
+		DefaultModel: defModel, MasterDefault: c.masterDefault,
+		LLMJudgeContinue: c.llmJudgeContinue,
+		KindDefaults:     map[string]providers.ProviderRef{},
 	}
 	for k, v := range c.kindDefaults {
 		cfg.KindDefaults[k] = v
@@ -336,10 +347,15 @@ func (c *Ctl) CreateProvider(w apicontract.ProviderWrite) (apicontract.ProviderI
 	activate := c.current == ""
 	prevCurrent, prevModel := c.current, c.model
 	prevDefProv, prevDefModel := c.defaultProvider, c.defaultModel
+	prevMaster := c.masterDefault
 	c.all = append(c.all, cp)
 	if activate {
 		c.current, c.model = cp.ID, cp.Model
 		c.defaultProvider, c.defaultModel = cp.ID, cp.Model
+		// 新装开箱即用：首启自动激活时若主线程默认未设，一并播种，随 saveLocked 落盘。
+		if c.masterDefault.Provider == "" {
+			c.masterDefault = providers.ProviderRef{Provider: cp.ID, Model: cp.Model}
+		}
 	}
 	if err := c.saveLocked(); err != nil {
 		// 回滚内存追加与激活，防内存与落盘不一致。
@@ -352,6 +368,7 @@ func (c *Ctl) CreateProvider(w apicontract.ProviderWrite) (apicontract.ProviderI
 		c.all = kept
 		c.current, c.model = prevCurrent, prevModel
 		c.defaultProvider, c.defaultModel = prevDefProv, prevDefModel
+		c.masterDefault = prevMaster
 		c.mu.Unlock()
 		return apicontract.ProviderInfo{}, err
 	}
@@ -457,7 +474,7 @@ func (c *Ctl) DeleteProvider(id string) error {
 		c.mu.Unlock()
 		return fmt.Errorf("供应商 %s 不存在%w", id, apicontract.ErrNotFound)
 	}
-	// 四条拒绝同时 wrap ErrProviderInUse 与 ErrConflict：http 层按 errors.Is 判 409，
+	// 五条拒绝同时 wrap ErrProviderInUse 与 ErrConflict：http 层按 errors.Is 判 409，
 	// 状态码不依赖中文文案子串（同是 DELETE 拒绝不能一半 409 一半 400）。
 	if id == c.current {
 		c.mu.Unlock()
@@ -467,10 +484,14 @@ func (c *Ctl) DeleteProvider(id string) error {
 		c.mu.Unlock()
 		return fmt.Errorf("至少保留一个供应商，删空拒绝: %w: %w", apicontract.ErrProviderInUse, apicontract.ErrConflict)
 	}
-	// 删前查引用：全局默认/kind 默认仍指它则拒绝，先改默认再删。
+	// 删前查引用：全局默认/master 默认/kind 默认仍指它则拒绝，先改默认再删。
 	if strings.TrimSpace(c.defaultProvider) == id {
 		c.mu.Unlock()
 		return fmt.Errorf("供应商 %s 被全局默认引用，先改默认再删: %w: %w", id, apicontract.ErrProviderInUse, apicontract.ErrConflict)
+	}
+	if strings.TrimSpace(c.masterDefault.Provider) == id {
+		c.mu.Unlock()
+		return fmt.Errorf("供应商 %s 被 defaults.master 引用，先改默认再删: %w: %w", id, apicontract.ErrProviderInUse, apicontract.ErrConflict)
 	}
 	for kind, ref := range c.kindDefaults {
 		if strings.TrimSpace(ref.Provider) == id {
@@ -560,6 +581,7 @@ func (c *Ctl) GetDefaults() apicontract.DefaultsInfo {
 	defProvider, defModel := c.globalSelectionLocked()
 	return apicontract.DefaultsInfo{
 		Provider: defProvider, Model: defModel,
+		Master:           defaultRefDTO(c.masterDefault),
 		LLMJudgeContinue: c.llmJudgeContinue,
 		Kinds:            kindDefaultsDTO(c.kindDefaults),
 		ValidEfforts:     domain.ValidEfforts(),
@@ -576,6 +598,17 @@ func (c *Ctl) SetDefaults(d apicontract.DefaultsInfo) (apicontract.DefaultsInfo,
 		kd[k] = providers.ProviderRef{Provider: strings.TrimSpace(v.Provider), Model: strings.TrimSpace(v.Model), ThinkingEffort: providers.NormalizeEffort(v.ThinkingEffort)}
 	}
 	if err := providers.ValidateKindDefaults(kd, c.all); err != nil {
+		c.mu.Unlock()
+		return apicontract.DefaultsInfo{}, err
+	}
+	master := providers.ProviderRef{}
+	if d.Master != nil {
+		master = providers.ProviderRef{
+			Provider: strings.TrimSpace(d.Master.Provider), Model: strings.TrimSpace(d.Master.Model),
+			ThinkingEffort: providers.NormalizeEffort(d.Master.ThinkingEffort),
+		}
+	}
+	if err := providers.ValidateMasterDefault(master, c.all); err != nil {
 		c.mu.Unlock()
 		return apicontract.DefaultsInfo{}, err
 	}
@@ -613,8 +646,10 @@ func (c *Ctl) SetDefaults(d apicontract.DefaultsInfo) (apicontract.DefaultsInfo,
 		model = cur.Model
 	}
 	prevProvider, prevDefaultModel, prevKD := c.defaultProvider, c.defaultModel, c.kindDefaults
+	prevMaster := c.masterDefault
 	prevJudge := c.llmJudgeContinue
 	c.defaultProvider, c.defaultModel = provider, model
+	c.masterDefault = master
 	c.llmJudgeContinue = d.LLMJudgeContinue
 	c.kindDefaults = kd
 	if needSwap {
@@ -622,6 +657,7 @@ func (c *Ctl) SetDefaults(d apicontract.DefaultsInfo) (apicontract.DefaultsInfo,
 	}
 	if err := c.saveLocked(); err != nil {
 		c.defaultProvider, c.defaultModel, c.kindDefaults = prevProvider, prevDefaultModel, prevKD
+		c.masterDefault = prevMaster
 		c.llmJudgeContinue = prevJudge
 		if needSwap {
 			c.all[swapIdx] = prevAll
@@ -656,9 +692,10 @@ func (c *Ctl) SetDefaults(d apicontract.DefaultsInfo) (apicontract.DefaultsInfo,
 		}
 	}
 	c.mu.Lock()
-	slog.Info("默认绑定已更新", "provider", c.defaultProvider, "model", c.defaultModel, "llmJudge", c.llmJudgeContinue, "kinds", len(c.kindDefaults))
+	slog.Info("默认绑定已更新", "provider", c.defaultProvider, "model", c.defaultModel, "master", c.masterDefault.Provider, "llmJudge", c.llmJudgeContinue, "kinds", len(c.kindDefaults))
 	out := apicontract.DefaultsInfo{
 		Provider: c.defaultProvider, Model: c.defaultModel,
+		Master:           defaultRefDTO(c.masterDefault),
 		LLMJudgeContinue: c.llmJudgeContinue,
 		Kinds:            kindDefaultsDTO(c.kindDefaults),
 		ValidEfforts:     domain.ValidEfforts(),

@@ -249,19 +249,43 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	}
 	providerID := strings.TrimSpace(req.ProviderID)
 	model := strings.TrimSpace(req.Model)
+	// 新建 Thread 缺省绑定只由设置层 [defaults.master] 决定（master 空回落全局当前选择）；
+	// 底栏调整只影响当时所在 Thread，不改新 Thread 默认。
+	fromMaster := false
+	if s.provs != nil && providerID == "" && model == "" {
+		d := s.provs.GetDefaults()
+		if d.Master != nil && d.Master.Provider != "" {
+			providerID = strings.TrimSpace(d.Master.Provider)
+			model = strings.TrimSpace(d.Master.Model)
+			if strings.TrimSpace(req.ThinkingEffort) == "" {
+				req.ThinkingEffort = d.Master.ThinkingEffort
+				fromMaster = true
+			}
+		} else if d.Provider != "" {
+			providerID = strings.TrimSpace(d.Provider)
+			model = strings.TrimSpace(d.Model)
+		}
+	}
 	if err := s.validateBinding(providerID, model); err != nil {
 		writeErr(w, r, http.StatusBadRequest, err)
 		return
 	}
 	effort, verr := domain.ValidateEffort(req.ThinkingEffort)
+	if verr != nil && fromMaster {
+		effort, verr = "", nil
+	}
 	if verr != nil {
 		writeErr(w, r, http.StatusBadRequest, verr)
 		return
 	}
 	// 显式强度：档案内档位才收，空值显式落到档案默认首项（不留隐式空值）。
+	// master 强度不在目标模型档位表内时丢弃回落空输入，不因此拒绝建 Thread。
 	if effort, verr = s.resolveThreadEffort(providerID, model, effort); verr != nil {
-		writeErr(w, r, http.StatusBadRequest, verr)
-		return
+		if !fromMaster {
+			writeErr(w, r, http.StatusBadRequest, verr)
+			return
+		}
+		effort, _ = s.resolveThreadEffort(providerID, model, "")
 	}
 	cur := s.snapshotCursor() // 先取游标再改状态（与 forkThread 同坐标系）
 	var fresh domain.Thread

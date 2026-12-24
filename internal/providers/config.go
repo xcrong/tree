@@ -335,6 +335,11 @@ func (c CustomProvider) BuildFor(model string, client *http.Client) (Provider, e
 //	model = "group/great" # 须命中该供应商 model_profiles 的 id
 //	llm_judge_continue = false # 实验性 LLM 二判续跑（默认关，设置页通用可开）
 //
+//	[defaults.master] # 主线程默认（仅影响新建 Thread；可选，空=回落 [defaults] 当前选择）
+//	provider = "magpie"
+//	model = "group/great"
+//	thinking_effort = "high"
+//
 //	[defaults.kinds.worker] # SubThread工种默认（可选）
 //	provider = "magpie"
 //	model = "group/great"
@@ -388,12 +393,14 @@ type fileKindDefault struct {
 }
 
 // fileDefaults 是全局配置：provider/model 记住底栏最后一次选择（重启恢复），
-// kinds 是SubThread工种默认，llm_judge_continue 是实验性 LLM 二判续跑开关（缺省 false=关）。
+// master 是主线程默认（仅影响新建 Thread），kinds 是SubThread工种默认，
+// llm_judge_continue 是实验性 LLM 二判续跑开关（缺省 false=关）。
 // providers 段不再有 default_model，模型只此一处落盘。
 type fileDefaults struct {
 	Provider         string                     `toml:"provider,omitempty"`
 	Model            string                     `toml:"model,omitempty"`
 	LLMJudgeContinue bool                       `toml:"llm_judge_continue,omitempty"`
+	Master           *fileKindDefault           `toml:"master,omitempty"`
 	Kinds            map[string]fileKindDefault `toml:"kinds,omitempty"`
 }
 
@@ -434,12 +441,13 @@ type ProviderRef struct {
 }
 
 // Config 是完整配置文件（LoadConfigFileFull / SaveConfigFile 共用）。
-// DefaultProvider/DefaultModel 是底栏全局当前选择（重启恢复用）；KindDefaults 为SubThread工种默认；
-// LLMJudgeContinue 是实验性 LLM 二判续跑开关（默认 false）。
+// DefaultProvider/DefaultModel 是底栏全局当前选择（重启恢复用）；MasterDefault 为主线程默认（仅影响新建 Thread）；
+// KindDefaults 为SubThread工种默认；LLMJudgeContinue 是实验性 LLM 二判续跑开关（默认 false）。
 type Config struct {
 	Providers        []CustomProvider
 	DefaultProvider  string
 	DefaultModel     string
+	MasterDefault    ProviderRef
 	LLMJudgeContinue bool
 	KindDefaults     map[string]ProviderRef
 	Codemode         CodemodeConfig
@@ -483,6 +491,25 @@ func ValidateDefaultModel(provider, model string, provs []CustomProvider) error 
 	}
 	if cp.ProfileFor(model) == nil {
 		return fmt.Errorf("defaults.model %q 不在供应商 %s 的模型档案中", model, provider)
+	}
+	return nil
+}
+
+// ValidateMasterDefault 校验 defaults.master 绑定：provider 空=未设跳过；
+// 非空须存在于已加载供应商，model 非空须命中该供应商模型档案，effort 走 domain 白名单。
+func ValidateMasterDefault(ref ProviderRef, provs []CustomProvider) error {
+	if strings.TrimSpace(ref.Provider) == "" {
+		return nil
+	}
+	if _, verr := domain.ValidateEffort(ref.ThinkingEffort); verr != nil {
+		return fmt.Errorf("defaults.master thinking_effort：%w", verr)
+	}
+	cp, err := Find(provs, ref.Provider)
+	if err != nil {
+		return fmt.Errorf("defaults.master 供应商 %s 不存在%w", ref.Provider, apicontract.ErrNotFound)
+	}
+	if model := strings.TrimSpace(ref.Model); model != "" && cp.ProfileFor(model) == nil {
+		return fmt.Errorf("defaults.master 模型 %q 不在供应商 %s 的模型档案中", model, ref.Provider)
 	}
 	return nil
 }
@@ -627,13 +654,28 @@ func LoadConfigFileFull(path string) (Config, error) {
 			defModel = ""
 		}
 	}
+	var master ProviderRef
+	if fc.Defaults.Master != nil {
+		m := fc.Defaults.Master
+		master = ProviderRef{Provider: strings.TrimSpace(m.Provider), Model: strings.TrimSpace(m.Model), ThinkingEffort: NormalizeEffort(m.ThinkingEffort)}
+	}
+	if err := ValidateMasterDefault(master, out); err != nil {
+		return Config{}, err
+	}
+	// 迁移播种：老配置未设 [defaults.master] 时归一到 [defaults].provider/model，
+	// model 空取该供应商派生 Model（[defaults].model 或档案首项），不改文件也能新建可跑 Thread。
+	if master.Provider == "" && defProvider != "" {
+		if cp, err := Find(out, defProvider); err == nil {
+			master = ProviderRef{Provider: defProvider, Model: cp.Model}
+		}
+	}
 	cm := CodemodeConfig{Mode: fc.Codemode.Mode, InlineBudget: fc.Codemode.InlineBudget}
 	if err := ValidateCodemode(cm); err != nil {
 		return Config{}, err
 	}
 	return Config{
 		Providers: out, DefaultProvider: defProvider,
-		DefaultModel: defModel, KindDefaults: kd,
+		DefaultModel: defModel, MasterDefault: master, KindDefaults: kd,
 		LLMJudgeContinue: fc.Defaults.LLMJudgeContinue,
 		Codemode:         cm,
 	}, nil
@@ -665,6 +707,9 @@ func SaveConfigFile(path string, cfg Config) error {
 	if err := ValidateDefaultModel(cfg.DefaultProvider, cfg.DefaultModel, provs); err != nil {
 		return err
 	}
+	if err := ValidateMasterDefault(cfg.MasterDefault, provs); err != nil {
+		return err
+	}
 	if err := ValidateCodemode(cfg.Codemode); err != nil {
 		return err
 	}
@@ -675,6 +720,12 @@ func SaveConfigFile(path string, cfg Config) error {
 			LLMJudgeContinue: cfg.LLMJudgeContinue,
 		},
 		Codemode: fileCodemode{Mode: cfg.Codemode.Mode, InlineBudget: cfg.Codemode.InlineBudget},
+	}
+	if cfg.MasterDefault.Provider != "" {
+		fc.Defaults.Master = &fileKindDefault{
+			Provider: cfg.MasterDefault.Provider, Model: cfg.MasterDefault.Model,
+			ThinkingEffort: NormalizeEffort(cfg.MasterDefault.ThinkingEffort),
+		}
 	}
 	for _, c := range provs {
 		var fps []fileModelProfile

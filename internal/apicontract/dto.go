@@ -44,7 +44,7 @@ type ProviderWrite struct {
 	APIKeyFile    string             `json:"apiKeyFile,omitempty"`
 }
 
-// KindDefaultDTO 是 defaults.kinds.<kind> 的供应商+模型引用。
+// KindDefaultDTO 是 defaults.master / defaults.kinds.<kind> 的供应商+模型引用。
 type KindDefaultDTO struct {
 	Provider       string `json:"provider,omitempty"`
 	Model          string `json:"model,omitempty"`
@@ -52,11 +52,13 @@ type KindDefaultDTO struct {
 }
 
 // DefaultsInfo 是 GET/PUT /api/config/defaults 的 DTO。
-// LLMJudgeContinue 是实验性 LLM 二判续跑开关（[defaults].llm_judge_continue，缺省 false=关）。
+// Provider/Model 是底栏当前选择（重启恢复）；Master 是主线程默认（仅影响新建 Thread，未设省略）；
+// Kinds 是 SubThread 工种默认；LLMJudgeContinue 是实验性 LLM 二判续跑开关（[defaults].llm_judge_continue，缺省 false=关）。
 // ValidEfforts 是 domain.ValidEfforts 下发的有效思考档位真源（只读展示字段，PUT 忽略）。
 type DefaultsInfo struct {
 	Provider         string                    `json:"provider"`
 	Model            string                    `json:"model,omitempty"`
+	Master           *KindDefaultDTO           `json:"master,omitempty"`
 	LLMJudgeContinue bool                      `json:"llmJudgeContinue"`
 	Kinds            map[string]KindDefaultDTO `json:"kinds,omitempty"`
 	ValidEfforts     []string                  `json:"validEfforts,omitempty"`
