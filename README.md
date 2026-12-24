@@ -29,16 +29,16 @@ Both images are drawn from the design tokens by `scripts/gen-readme-shots.mjs`.
 1. Install the binary — one line on macOS / Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/xcrong/tree/main/scripts/install.sh | sh
+curl -fsSL https://update.tree.xcrong.me/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/xcrong/tree/main/scripts/install.ps1 | iex
+irm https://update.tree.xcrong.me/install.ps1 | iex
 ```
 
-Both fetch the latest release binary matching your platform (`tree-darwin-arm64`, `tree-darwin-amd64`, `tree-linux-amd64`, `tree-windows-amd64.exe`), verify it against `checksums.txt` when the release provides one, and install it as `ta` on PATH (`~/.local/bin`, or `/usr/local/bin` when writable; `%LOCALAPPDATA%\Programs\tree` on Windows). The command is `ta` (not `tree`) so it does not collide with the standard `tree` directory-listing tool; release assets keep their `tree-*` names. Set `TREE_INSTALL_DIR` to install elsewhere. Prefer raw binaries? Grab them from [Releases](https://github.com/xcrong/tree/releases).
+Both fetch the latest release binary matching your platform (`tree-darwin-arm64`, `tree-darwin-amd64`, `tree-linux-amd64`, `tree-windows-amd64.exe`), verify it against `checksums.txt` when the release provides one, and install it as `ta` on PATH (`~/.local/bin`, or `/usr/local/bin` when writable; `%LOCALAPPDATA%\Programs\tree` on Windows). The command is `ta` (not `tree`) so it does not collide with the standard `tree` directory-listing tool; release assets keep their `tree-*` names. Set `TREE_INSTALL_DIR` to install elsewhere. Scripts and downloads are served by a self-hosted Cloudflare Worker (`workers/tree-update`) and fall back to GitHub directly when it is unreachable; the GitHub-raw URLs (`https://raw.githubusercontent.com/xcrong/tree/main/scripts/install.sh`) work as a mirror. Prefer raw binaries? Grab them from [Releases](https://github.com/xcrong/tree/releases).
 
 2. Create `~/.config/tree/config.toml` with one provider and one model profile:
 

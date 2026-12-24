@@ -1,16 +1,25 @@
-// tree 在线更新清单与资产代理（Cloudflare Worker）。
+// tree 在线更新清单、资产代理与安装入口（Cloudflare Worker）。
 //
 // /latest：把 GitHub releases/latest 裁成 updater 解码需要的子集（cmd/tree/updater.go
 // releaseInfo），并把 assets[].browser_download_url 改写成同域 /download/<tag>/<asset>。
-// /download/<tag>/<asset>：白名单资产名后从 github.com release 下载地址流式透传（不缓冲）。
+// /download/<tag>/<asset>：白名单资产名后从 github.com release 下载地址流式透传（不缓冲）；
+// <tag> 可用 latest 别名（安装脚本不知道 tag，直接对 releases/latest/download）。
+// /install.sh、/install.ps1（/install 别名 = install.sh）：透传仓库 main 分支上的安装脚本
+// 原文，脚本本身也走这层边缘缓存，不必直连 raw.githubusercontent.com。
 // wrangler.jsonc 里 cache.enabled=true 时，带 Cache-Control 的响应被 Workers Cache 边缘
 // 缓存：命中时 Cloudflare 直接回响应、不运行本 Worker，也就不再打 GitHub（匿名 API 配额
 // 60 次/小时/IP 会被共享出口打爆；Worker 出口同样在打，所以清单请求带 GITHUB_TOKEN）。
 const RELEASE_API = "https://api.github.com/repos/xcrong/tree/releases/latest";
 const DOWNLOAD_BASE = "https://github.com/xcrong/tree/releases/download";
+const LATEST_DOWNLOAD_BASE = "https://github.com/xcrong/tree/releases/latest/download";
+const RAW_SCRIPTS_BASE = "https://raw.githubusercontent.com/xcrong/tree/main/scripts";
+// 安装脚本路径 → 文件名固定映射（防被当成任意 URL 的开放代理）。
+const SCRIPTS = { "/install": "install.sh", "/install.sh": "install.sh", "/install.ps1": "install.ps1" };
 const UA = "TreeAgent-Updater-Proxy";
 const CACHE_CONTROL = "public, max-age=600, stale-while-revalidate=300";
 const DOWNLOAD_CACHE_CONTROL = "public, max-age=86400"; // 资产 URL 带 tag，内容不可变
+const LATEST_DOWNLOAD_CACHE_CONTROL = "public, max-age=300"; // latest 是移动目标，只能短缓存
+const SCRIPT_CACHE_CONTROL = "public, max-age=300"; // 脚本改动 5 分钟内生效
 
 // 只放行 release 里真实存在的资产命名（防被当成任意 URL 的开放代理）。
 const TAG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -88,11 +97,13 @@ async function handleDownload(request, pathname) {
   if (parts.length !== 4) return text("not found\n", 404);
   const tag = decodeURIComponent(parts[2]);
   const asset = decodeURIComponent(parts[3]);
-  if (!TAG_RE.test(tag) || !ASSET_RE.test(asset)) return text("not found\n", 404);
+  const latest = tag === "latest";
+  if ((!latest && !TAG_RE.test(tag)) || !ASSET_RE.test(asset)) return text("not found\n", 404);
 
+  const source = latest ? `${LATEST_DOWNLOAD_BASE}/${asset}` : `${DOWNLOAD_BASE}/${tag}/${asset}`;
   let upstream;
   try {
-    upstream = await fetch(`${DOWNLOAD_BASE}/${tag}/${asset}`, {
+    upstream = await fetch(source, {
       redirect: "follow",
       headers: { "User-Agent": UA },
     });
@@ -106,7 +117,7 @@ async function handleDownload(request, pathname) {
 
   const headers = new Headers({
     "Content-Type": upstream.headers.get("Content-Type") ?? "application/octet-stream",
-    "Cache-Control": DOWNLOAD_CACHE_CONTROL,
+    "Cache-Control": latest ? LATEST_DOWNLOAD_CACHE_CONTROL : DOWNLOAD_CACHE_CONTROL,
   });
   const len = upstream.headers.get("Content-Length");
   if (len) headers.set("Content-Length", len);
@@ -114,16 +125,41 @@ async function handleDownload(request, pathname) {
   return new Response(request.method === "HEAD" ? null : upstream.body, { status: 200, headers });
 }
 
+// handleScript 透传安装脚本原文（上游取仓库 main 分支，边缘缓存命中时不打 GitHub）。
+async function handleScript(request, name) {
+  let upstream;
+  try {
+    upstream = await fetch(`${RAW_SCRIPTS_BASE}/${name}`, { headers: { "User-Agent": UA } });
+  } catch (e) {
+    return text(`脚本上游不可达：${e}\n`, 502);
+  }
+  if (!upstream.ok) return text(`脚本上游返回 ${upstream.status}\n`, upstream.status === 404 ? 404 : 502);
+
+  const body = await upstream.text();
+  return new Response(request.method === "HEAD" ? null : body, {
+    headers: {
+      "Content-Type": name.endsWith(".ps1")
+        ? "text/plain; charset=utf-8"
+        : "text/x-shellscript; charset=utf-8",
+      "Cache-Control": SCRIPT_CACHE_CONTROL,
+    },
+  });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const { pathname } = url;
     if (pathname === "/healthz") return text("ok\n", 200);
-    if (pathname !== "/latest" && !pathname.startsWith("/download/")) return text("not found\n", 404);
+    const script = Object.hasOwn(SCRIPTS, pathname) ? SCRIPTS[pathname] : "";
+    if (pathname !== "/latest" && !pathname.startsWith("/download/") && !script) {
+      return text("not found\n", 404);
+    }
     if (request.method !== "GET" && request.method !== "HEAD") {
       return text("method not allowed\n", 405, { Allow: "GET, HEAD" });
     }
     if (pathname === "/latest") return handleLatest(request, env, url.origin);
+    if (script) return handleScript(request, script);
     return handleDownload(request, pathname);
   },
 };

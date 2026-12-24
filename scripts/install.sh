@@ -1,16 +1,27 @@
 #!/bin/sh
 # TreeAgent 一行安装（macOS / Linux）：
-#   curl -fsSL https://raw.githubusercontent.com/xcrong/tree/main/scripts/install.sh | sh
+#   curl -fsSL https://update.tree.xcrong.me/install.sh | sh
+# 脚本与产物都走自建镜像 update.tree.xcrong.me（Cloudflare Worker 边缘缓存，workers/tree-update），
+# 镜像不可用时自动回退 GitHub 直连。
 # 装出来的命令名是 ta（release 资产仍叫 tree-<os>-<arch>），避开系统自带的 tree 命令。
 # 可选环境变量：TREE_INSTALL_DIR 指定安装目录（默认 /usr/local/bin 可写则用它，否则 ~/.local/bin）。
 set -eu
 
 REPO="xcrong/tree"
+MIRROR="https://update.tree.xcrong.me/download/latest"
 BASE="https://github.com/${REPO}/releases/latest/download"
 
 fail() {
 	echo "install: $*" >&2
 	exit 1
+}
+
+# fetch <asset> <dest>：先打自建镜像（同域代理 + 边缘缓存），失败回退 GitHub 直连。
+fetch() {
+	if curl -fL --proto '=https' --tlsv1.2 -sS -o "$2" "$MIRROR/$1" 2>/dev/null; then
+		return 0
+	fi
+	curl -fL --proto '=https' --tlsv1.2 -sS -o "$2" "$BASE/$1"
 }
 
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
@@ -41,11 +52,11 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
 echo "→ 下载 ${asset}（latest release）"
-curl -fL --proto '=https' --tlsv1.2 -sS -o "$tmp/$asset" "$BASE/$asset" ||
-	fail "下载失败：$BASE/$asset"
+fetch "$asset" "$tmp/$asset" ||
+	fail "下载失败：$MIRROR/$asset（回退 $BASE/$asset 也失败）"
 
 # checksums.txt 有则必验（与内置 updater 同口径），旧 release 无此资产则跳过。
-if curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp/checksums.txt" "$BASE/checksums.txt" 2>/dev/null; then
+if fetch checksums.txt "$tmp/checksums.txt" 2>/dev/null; then
 	want=$(awk -v f="$asset" '$2 == f || $2 == "*" f { print tolower($1); exit }' "$tmp/checksums.txt")
 	if [ -n "$want" ]; then
 		got=""
