@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { attachmentUrl } from "../api/client";
 import { log } from "../log";
+import { ZoomableImage } from "./ImageLightbox";
 
 // toolrun：一次工具调用回合（Delta 式 `Ran N commands ›`）。
 // 纯 React 组件，不再依赖 BlockNote 的 createReactBlockSpec。
@@ -12,9 +14,12 @@ export interface ToolItem {
   isErr: boolean;
   // 无结果待回填（流式中/跨段未达）：虚线边框 + 「待结果」徽章，与失败态互斥。
   pending?: boolean;
+  // toolresult 图片附件引用（Name=attID, Args=mime）；仅图片工具结果携带。
+  attId?: string;
+  mime?: string;
 }
 
-export function ToolRunView({ summary, items }: { summary: string; items: ToolItem[] }) {
+export function ToolRunView({ summary, items, threadId }: { summary: string; items: ToolItem[]; threadId?: string }) {
   const [open, setOpen] = useState(false);
   const failed = items.some((it) => it.isErr);
   return (
@@ -32,7 +37,7 @@ export function ToolRunView({ summary, items }: { summary: string; items: ToolIt
       {open && (
         <div className="toolrun-body">
           {items.map((it, i) => (
-            <ToolItemView key={i} it={it} defaultOpen={items.length === 1 || it.isErr} />
+            <ToolItemView key={i} it={it} threadId={threadId} defaultOpen={items.length === 1 || it.isErr} />
           ))}
         </div>
       )}
@@ -341,7 +346,7 @@ function CodemodeView({ code, output }: { code: string | null; output: string })
   );
 };
 
-export function ToolItemView({ it, defaultOpen }: { it: ToolItem; defaultOpen: boolean }) {
+export function ToolItemView({ it, defaultOpen, threadId }: { it: ToolItem; defaultOpen: boolean; threadId?: string }) {
   const [open, setOpen] = useState(defaultOpen);
   // 失败到达即展开一次：结果回填把 isErr 翻成 true 时命中，用户手动收起后不再反复弹开。
   useEffect(() => {
@@ -380,7 +385,14 @@ export function ToolItemView({ it, defaultOpen }: { it: ToolItem; defaultOpen: b
           ) : content !== null ? (
             <pre className="terminal-out" tabIndex={0} role="region" aria-label="终端输出">{content || "(empty)"}</pre>
           ) : (
-            <pre className="terminal-out" tabIndex={0} role="region" aria-label="终端输出">{it.output || "(empty)"}</pre>
+            <>
+              <pre className="terminal-out" tabIndex={0} role="region" aria-label="终端输出">{it.output || "(empty)"}</pre>
+              {it.attId && threadId && (
+                <div className="user-images tool-image">
+                  <ZoomableImage className="user-thumb" src={attachmentUrl(threadId, it.attId)} alt={it.mime || it.attId} loading="lazy" />
+                </div>
+              )}
+            </>
           )}
         </>
       )}

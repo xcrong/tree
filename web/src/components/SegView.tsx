@@ -423,7 +423,7 @@ export function SegView({
               </div>
             );
           }
-          return <RunGroupView key={gkey} seq={[...item.seq]} />;
+          return <RunGroupView key={gkey} seq={[...item.seq]} threadId={threadId} />;
         }
         if (item.t === "spawn") {
           if (item.subthreadId) {
@@ -447,6 +447,7 @@ export function SegView({
             <ToolRunView
               key={item.key}
               summary={`$ ${item.name}`}
+              threadId={threadId}
               items={[{ name: item.name, args: item.args, output: item.resultText ?? "(no result)", isErr: item.resultIsErr, pending: item.resultText === null }]}
             />
           );

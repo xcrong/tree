@@ -559,6 +559,8 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .toolrun { border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); background: var(--tree-bg-panel); overflow: hidden; }
 .toolrun-head { display: flex; gap: var(--tree-space-2); align-items: center; width: 100%; text-align: left; background: none; border: none; padding: var(--tree-space-2) var(--tree-space-3); cursor: pointer; font-size: var(--tree-font-sm); color: inherit; }
 .toolrun-head:hover { background: var(--tree-bg-hover); }
+/* toolresult 图片附件：与 user 图片同一缩略图口径，在终端输出下方留一行间距。 */
+.tool-image { margin: var(--tree-space-2) 0; }
 /* 展开组标题吸顶（仅 RunGroupView）：.toolrun 的 overflow:hidden 会把 sticky 钉在自身无滚动容器上，
    故展开态放开裁剪，圆角/不透明底/层级由头部自己承担；sticky 的约束块仍是本组，越过组末自然离开。
    .seg 的 content-visibility:auto 只做绘制裁剪，组在视口内时头部始终落在 .seg 盒内，不受影响。 */

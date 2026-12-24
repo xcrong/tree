@@ -131,6 +131,33 @@ type ChatReq struct {
 	// x-thread-id，同Thread各轮固定不变，SubThread 用自身 ID 与父隔离；空则不发
 	// （如 LLM 起名等一次性调用）。只进请求头、不进请求体。
 	ThreadID string
+	// ToolImages 是 toolresult 附带图片的 data URL（data:<mime>;base64,<b64>），按 ToolID 索引；
+	// 由 engine.buildReq 凭落盘 toolresult 块的 attID 回读附件拼出，仅 vision 模型填充，
+	// 附件缺失/非 vision 模型留空，模型侧只见 toolresult 文本。
+	ToolImages map[string][]string
+}
+
+// toolResultImageURLs 取某 toolcall 随 toolresult 附带的图片 data URL（滤空）。
+func toolResultImageURLs(req ChatReq, toolID string) []string {
+	var out []string
+	for _, u := range req.ToolImages[toolID] {
+		if u != "" {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// toolResultText 给出 toolresult 的展示文本：纯图（无正文）时按 pi 用占位文本，
+// 无图无正文时用 "(no tool output)" 兜底，避免空消息被网关拒。
+func toolResultText(text string, hasImages bool) string {
+	if strings.TrimSpace(text) != "" {
+		return text
+	}
+	if hasImages {
+		return "(see attached image)"
+	}
+	return "(no tool output)"
 }
 
 // Usage 计费：输入/输出/缓存命中（Hit）。

@@ -16,6 +16,10 @@ type Result struct {
 	// Spilled 表示 Output 已是落盘全文的预览（含 full output 路径）；
 	// 引擎据此跳过二次截断，不再靠正文 Contains 判断。
 	Spilled bool
+	// Image/ImageMIME 是工具结果携带的图片本体：字节由工具层上抛，
+	// 引擎负责经 domain.SaveAttachment 落盘并只在 jsonl 写附件引用（永不存 base64）。
+	Image     []byte
+	ImageMIME string
 }
 
 // Execute 分发执行 read/ls/write/exec/edit/grep/find（Thread口径）。全放行无审批，无路径禁区

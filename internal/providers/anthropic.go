@@ -112,6 +112,23 @@ func toAnthropicMessages(req ChatReq) (system string, messages []any) {
 					item["is_error"] = true
 				}
 				item["content"] = b.Text
+				// vision 模型：tool_result.content 改数组（text + image base64 source，对齐 pi）。
+				var images []any
+				for _, u := range toolResultImageURLs(req, b.ToolID) {
+					if mime, b64, ok := splitDataURL(u); ok {
+						images = append(images, map[string]any{
+							"type":   "image",
+							"source": map[string]any{"type": "base64", "media_type": mime, "data": b64},
+						})
+					}
+				}
+				if len(images) > 0 {
+					text := b.Text
+					if strings.TrimSpace(text) == "" {
+						text = "(see attached image)"
+					}
+					item["content"] = append([]any{map[string]any{"type": "text", "text": text}}, images...)
+				}
 				content = append(content, item)
 			}
 			if len(content) > 0 {

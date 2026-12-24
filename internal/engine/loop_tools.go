@@ -270,8 +270,22 @@ func (e *Engine) appendToolResult(threadID, callID, toolName string, res tools.R
 		e.mu.Unlock()
 		return domain.Message{}, 0, false
 	}
+	storeDir := e.storeDir
 	e.mu.Unlock()
 	output := e.trimToolOutput(threadID, callID, toolName, res.Output, res.Spilled)
+	blk := domain.Block{Kind: "toolresult", ToolID: callID, Text: output, IsErr: res.IsErr}
+	// 图片字节落 attachments/，jsonl 只写引用（Name=attID, Args=mime），绝不存 base64。
+	if len(res.Image) > 0 && res.ImageMIME != "" {
+		if storeDir == "" {
+			blk.Text += "\n[image attachment unavailable: storage disabled]"
+		} else if attID, err := domain.SaveAttachment(storeDir, threadID, res.ImageMIME, res.Image); err != nil {
+			slog.Warn("toolresult 图片附件落盘失败", "thread", threadID, "tool", toolName, "mime", res.ImageMIME, "err", err)
+			blk.Text += "\n[image attachment could not be saved]"
+		} else {
+			blk.Name = attID
+			blk.Args = res.ImageMIME
+		}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	// 归档封存守卫在 appendMessageLocked 内（与 setStatus 同口径，只有归档方法能解封）。
@@ -281,7 +295,7 @@ func (e *Engine) appendToolResult(threadID, callID, toolName string, res tools.R
 	}
 	tm := stampMsg(domain.Message{
 		Role:   "tool",
-		Blocks: []domain.Block{{Kind: "toolresult", ToolID: callID, Text: output, IsErr: res.IsErr}},
+		Blocks: []domain.Block{blk},
 	})
 	if !e.appendMessageLocked(h, tm) {
 		return domain.Message{}, 0, false

@@ -78,10 +78,24 @@ func toResponsesInput(req ChatReq) []any {
 				if b.Kind != "toolresult" {
 					continue
 				}
+				urls := toolResultImageURLs(req, b.ToolID)
+				var output any = toolResultText(b.Text, false)
+				// vision 模型：function_call_output.output 改数组（input_text + input_image，对齐 pi）。
+				if len(urls) > 0 {
+					text := b.Text
+					if strings.TrimSpace(text) == "" {
+						text = "(see attached image)"
+					}
+					parts := []any{map[string]any{"type": "input_text", "text": text}}
+					for _, u := range urls {
+						parts = append(parts, map[string]any{"type": "input_image", "detail": "auto", "image_url": u})
+					}
+					output = parts
+				}
 				input = append(input, map[string]any{
 					"type":    "function_call_output",
 					"call_id": b.ToolID,
-					"output":  b.Text,
+					"output":  output,
 				})
 			}
 		default:

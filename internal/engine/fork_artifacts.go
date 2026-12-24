@@ -2,12 +2,13 @@ package engine
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/xcrong/tree/internal/domain"
 )
 
 // forkArtifactsLocked 把新 Thread 消息前缀与被分叉 user 消息（进输入草稿，不入历史）引用的
-// 版本化压缩归档与 image 附件复制到新 Thread 的落盘目录，并就地改写克隆块里的引用
+// 版本化压缩归档与 image 附件（含 toolresult 图片附件引用）复制到新 Thread 的落盘目录，并就地改写克隆块里的引用
 // （CompactInfo.ArchivePath / image.Name）。
 // 归档按原名去重、附件按同源 ID 去重；多次引用同一产物只复制一份（前缀与草稿共用同一份去重表）。
 // 草稿里只有 image 附件的引用有下游消费（forkDraftDoc 只认 text/quote/image），其余块不复制不校验，
@@ -69,7 +70,8 @@ func (e *Engine) forkArtifactsLocked(srcID, dstID string, msgs []domain.Message,
 				}
 				b.Compact.ArchivePath = newPath
 			}
-			if b.Kind == "image" && b.Name != "" {
+			isAttachmentRef := b.Kind == "image" || (b.Kind == "toolresult" && strings.HasPrefix(b.Name, "att_"))
+			if isAttachmentRef && b.Name != "" {
 				newID, err := copyAttachment(b.Name)
 				if err != nil {
 					return err

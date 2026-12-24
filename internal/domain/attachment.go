@@ -36,8 +36,10 @@ func attachmentExt(mime string) (string, error) {
 		return ".jpg", nil
 	case "image/webp":
 		return ".webp", nil
+	case "image/gif":
+		return ".gif", nil
 	default:
-		return "", fmt.Errorf("附件 mime 非法 %q，仅支持 image/png,image/jpeg,image/webp", mime)
+		return "", fmt.Errorf("附件 mime 非法 %q，仅支持 image/png,image/jpeg,image/webp,image/gif", mime)
 	}
 }
 
@@ -50,6 +52,8 @@ func mimeFromExt(ext string) (string, error) {
 		return "image/jpeg", nil
 	case ".webp":
 		return "image/webp", nil
+	case ".gif":
+		return "image/gif", nil
 	default:
 		return "", fmt.Errorf("附件扩展名非法 %q", ext)
 	}

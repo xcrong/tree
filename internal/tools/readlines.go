@@ -291,6 +291,25 @@ func runReadFor(ws []domain.Workspace, cwdFn func() (string, error), p string,
 	}
 	defer f.Close()
 
+	// 图片按文件内容嗅探（不看扩展名），命中则走附件通道而非按行读文本（乱码 + 截断）。
+	st, err := f.Stat()
+	if err != nil {
+		return Result{IsErr: true}, err
+	}
+	mime, needsConvert, err := detectImageMIMEOf(f, st.Size())
+	if err != nil {
+		return Result{IsErr: true}, err
+	}
+	if mime != "" {
+		if needsConvert {
+			return imageResultError(fmt.Sprintf("%s is an image (%s) that needs converting, and no image processor is configured", candidate.spelling, mime))
+		}
+		return runReadImage(f, st.Size(), candidate.spelling, mime)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return Result{IsErr: true}, err
+	}
+
 	startLine := 0.0
 	if offsetPresent {
 		startLine = math.Max(0, offset-1)

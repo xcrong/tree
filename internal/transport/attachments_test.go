@@ -236,8 +236,14 @@ func TestUploadGetAttachment(t *testing.T) {
 		t.Fatalf("file 字段应兼容 201，实际 %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 坏 mime →400。
+	// gif 白名单内 →201。
 	rec = upload(th1, "image", "c.gif", "image/gif", []byte("GIF89a"))
+	if rec.Code != 201 {
+		t.Fatalf("gif 应 201，实际 %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 坏 mime →400。
+	rec = upload(th1, "image", "d.bmp", "image/bmp", []byte("BM"))
 	if rec.Code != 400 {
 		t.Fatalf("坏 mime 应 400，实际 %d %s", rec.Code, rec.Body.String())
 	}

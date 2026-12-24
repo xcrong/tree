@@ -363,7 +363,7 @@ func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 
 // uploadAttachment 上传单张图片：POST /api/threads/{id}/attachments
 // （multipart form，字段名 image/file 二选一兼容，filename 仅提示）。
-// mime 白名单 image/png|image/jpeg|image/webp（part 头或嗅探），单文件 5MB 拦
+// mime 白名单 image/png|image/jpeg|image/webp|image/gif（part 头或嗅探），单文件 5MB 拦
 // （经 domain.SaveAttachment 配额口径）；成功 201 {attId,mime,size,url}。
 func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -412,7 +412,7 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	mime := normalizeImageMIME(partCT, data)
 	if mime == "" {
-		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("附件 mime 非法 %q，仅支持 image/png,image/jpeg,image/webp", partCT))
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("附件 mime 非法 %q，仅支持 image/png,image/jpeg,image/webp,image/gif", partCT))
 		return
 	}
 	attID, err := domain.SaveAttachment(s.eng.StoreDir(), id, mime, data)
@@ -470,7 +470,7 @@ func normalizeImageMIME(partCT string, data []byte) string {
 		}
 	}
 	switch ct {
-	case "image/png", "image/jpeg", "image/webp":
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
 		return ct
 	default:
 		return ""

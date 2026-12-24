@@ -90,7 +90,7 @@ export type SegPlanItem =
     };
 
 type ToolIndex = {
-  results: Map<string, { text: string; isErr: boolean }>;
+  results: Map<string, { text: string; isErr: boolean; attId: string; mime: string }>;
 };
 
 // 全量索引按 msgs 数组引用缓存（仿 streamKeys 的 msgSigCache）：约定 msgs 不可变、append 换新数组，
@@ -102,7 +102,7 @@ function toolIndex(msgs: Message[]): ToolIndex {
   if (hit) return hit;
   // 扫全量而非段内：steer 等 user 消息可把 call 与 result 切到不同段，配对必须跨段（只读展示层分组，不动数据）。
   // ToolID.trim() 为空的块不进索引，防空 ID 在全量范围被全局串配；结果 first-wins 不变。
-  const results = new Map<string, { text: string; isErr: boolean }>();
+  const results = new Map<string, { text: string; isErr: boolean; attId: string; mime: string }>();
   for (let k = 0; k < msgs.length; k++) {
     const m = msgs[k];
     if (!m) continue;
@@ -111,7 +111,7 @@ function toolIndex(msgs: Message[]): ToolIndex {
         if (b.Kind !== "toolresult") continue;
         const id = (b.ToolID ?? "").trim();
         if (id && !results.has(id)) {
-          results.set(id, { text: b.Text, isErr: b.IsErr });
+          results.set(id, { text: b.Text, isErr: b.IsErr, attId: (b.Name ?? "").trim(), mime: (b.Args ?? "").trim() });
         }
       }
     }
@@ -199,10 +199,20 @@ export function planSeg(msgs: Message[], start: number, end: number): SegPlanIte
           }
           const tid = (b.ToolID ?? "").trim();
           const r = tid ? results.get(tid) : undefined;
+          const imgRef = r?.attId.startsWith("att_") && r.mime.startsWith("image/");
           pendingSeq.push({
             t: "tool",
             key: uniq(blockSig(b)),
-            item: { name, args: b.Args, output: r ? r.text : "(no result)", isErr: r ? r.isErr : false, pending: !r },
+            item: {
+              name,
+              args: b.Args,
+              output: r ? r.text : "(no result)",
+              isErr: r ? r.isErr : false,
+              pending: !r,
+              // toolresult 图片附件引用（Name=attID, Args=mime）；非图块不带，口径同 user image 块。
+              attId: imgRef ? r?.attId : undefined,
+              mime: imgRef ? r?.mime : undefined,
+            },
           });
           continue;
         }

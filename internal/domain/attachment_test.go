@@ -45,7 +45,7 @@ func TestSaveOpenAttachment(t *testing.T) {
 		t.Fatalf("webp 口径错误 id=%q err=%v", webpID, err)
 	}
 	// 非法 mime 拒绝。
-	if _, err := SaveAttachment(dir, threadID, "image/gif", []byte{1}); err == nil {
+	if _, err := SaveAttachment(dir, threadID, "image/bmp", []byte{1}); err == nil {
 		t.Fatalf("非法 mime 应拒绝")
 	}
 	// 权限口径：目录 0700、文件 0600（Windows 无 Unix mode 位，功能不断言）。
@@ -66,7 +66,7 @@ func TestSaveOpenAttachment(t *testing.T) {
 			t.Fatalf("非法 threadID %q 应拒绝（Open）", badThread)
 		}
 	}
-	for _, badAtt := range []string{"", "../../etc/passwd", "att_../x.png", "att_a/b.png", "att_a\\b.png", "evil.png", "att_ABC.png", "att_x.gif", "att_.png"} {
+	for _, badAtt := range []string{"", "../../etc/passwd", "att_../x.png", "att_a/b.png", "att_a\\b.png", "evil.png", "att_ABC.png", "att_x.bmp", "att_.png"} {
 		if _, _, err := OpenAttachment(dir, threadID, badAtt); err == nil {
 			t.Fatalf("非法 attID %q 应拒绝", badAtt)
 		}

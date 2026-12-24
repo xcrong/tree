@@ -60,18 +60,38 @@ type chatRequest struct {
 // toProvider 内部统一转 Chat 协议。
 func toChatRequest(model string, req ChatReq) chatRequest {
 	out := chatRequest{Model: model, Stream: true}
+	// 连续 tool 消息的图汇总到其后一条 user 消息（pi openai-completions.ts 口径），
+	// tool 消息本体只带文本（纯图时用 "(see attached image)" 占位）。
+	var pendingToolImages []any
+	flushToolImages := func() {
+		if len(pendingToolImages) == 0 {
+			return
+		}
+		content := append([]any{map[string]any{"type": "text", "text": "Attached image(s) from tool result:"}}, pendingToolImages...)
+		out.Messages = append(out.Messages, chatMessage{Role: "user", Content: content})
+		pendingToolImages = nil
+	}
 	for _, m := range req.Messages {
+		if m.Role != "tool" {
+			flushToolImages()
+		}
 		switch m.Role {
 		case "tool":
 			for _, b := range m.Blocks {
 				if b.Kind != "toolresult" {
 					continue
 				}
+				urls := toolResultImageURLs(req, b.ToolID)
 				out.Messages = append(out.Messages, chatMessage{
 					Role:       "tool",
-					Content:    b.Text,
+					Content:    toolResultText(b.Text, len(urls) > 0),
 					ToolCallID: b.ToolID,
 				})
+				for _, u := range urls {
+					pendingToolImages = append(pendingToolImages, map[string]any{
+						"type": "image_url", "image_url": map[string]any{"url": u},
+					})
+				}
 			}
 		case "assistant":
 			var texts []string
@@ -143,6 +163,7 @@ func toChatRequest(model string, req ChatReq) chatRequest {
 			out.Messages = append(out.Messages, chatMessage{Role: role, Content: ordered})
 		}
 	}
+	flushToolImages()
 	for _, t := range req.Tools {
 		params := t.Parameters
 		if params == nil {

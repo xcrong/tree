@@ -118,7 +118,7 @@ export function UserQuoteCard({ quote, actions }: { quote: QuoteInfo; actions?: 
 // opencode 式折叠组：连续的思考+工具（无正文隔断）收成一行按工具名分桶的计数（“3 execs, 2 reads, 5 thoughts”），默认收起。
 // 组内严格保序：按到达顺序穿插渲染，工具逐条平铺（无内层折叠），单工具组展开即看输出。
 
-export function RunGroupView({ seq }: { seq: GroupSeqItem[] }) {
+export function RunGroupView({ seq, threadId }: { seq: GroupSeqItem[]; threadId?: string }) {
   const [open, setOpen] = useState(false);
   const [stuck, setStuck] = useState(false);
   const headRef = useRef<HTMLButtonElement>(null);
@@ -172,7 +172,7 @@ export function RunGroupView({ seq }: { seq: GroupSeqItem[] }) {
     s.t === "thought" ? (
       <ReasoningDetails key={s.key} text={s.text} />
     ) : (
-      <ToolItemView key={s.key} it={s.item} defaultOpen={s.defaultOpen} />
+      <ToolItemView key={s.key} it={s.item} threadId={threadId} defaultOpen={s.defaultOpen} />
     ),
   );
   // 头部与 ToolRunView 同形：箭头 + 摘要 + 条数徽章（右侧对齐），标题措辞同口径。

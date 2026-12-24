@@ -8,6 +8,7 @@ import (
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
 	"log/slog"
+	"strings"
 )
 
 func (e *Engine) buildReq(threadID string) *providers.ChatReq {
@@ -87,6 +88,7 @@ func (e *Engine) buildReqErr(threadID string) (*providers.ChatReq, error) {
 	}
 	archiveBudget := newArchiveReqBudget()
 	var out []providers.Message
+	toolImages := map[string][]string{}
 	for i, m := range msgs {
 		pm := providers.Message{Role: m.Role}
 		// 有版本化归档的压缩块：在请求构造时展开为文本视图（或显式 vision 模型的图像帧），
@@ -105,6 +107,22 @@ func (e *Engine) buildReqErr(threadID string) (*providers.ChatReq, error) {
 			continue
 		}
 		for _, blk := range m.Blocks {
+			// toolresult 图片附件引用（Name=attID, Args=mime）：vision 模型回读附件拼 data URL，
+			// 放进 ChatReq.ToolImages 供三协议按各自形态下发；非 vision/附件缺失只留文本占位。
+			if blk.Kind == "toolresult" && blk.Name != "" && !blk.IsErr && blk.ToolID != "" {
+				attached := false
+				if vision && storeDir != "" {
+					if raw, mime, err := domain.OpenAttachment(storeDir, threadID, blk.Name); err == nil {
+						toolImages[blk.ToolID] = append(toolImages[blk.ToolID], "data:"+mime+";base64,"+base64.StdEncoding.EncodeToString(raw))
+						attached = true
+					} else {
+						slog.Warn("buildReq toolresult 附件缺失，降级文本占位", "thread", threadID, "att", blk.Name, "err", err)
+					}
+				}
+				if !attached && strings.TrimSpace(blk.Text) == "" {
+					blk.Text = "(see attached image)"
+				}
+			}
 			if blk.Kind == "image" {
 				// image 块只存引用（Name=attID）：此处预读拼成 provider 可消费的 data URL，
 				// 塞 Args（data:<mime>;base64,<b64>），Text 留空，Kind 保持 image，
@@ -209,7 +227,7 @@ func (e *Engine) buildReqErr(threadID string) (*providers.ChatReq, error) {
 			Blocks: []providers.Block{{Kind: "text", Text: sys}},
 		}}, out...)
 	}
-	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: providers.NormalizeEffort(thinkingEffort), ThreadID: threadID}, nil
+	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: providers.NormalizeEffort(thinkingEffort), ThreadID: threadID, ToolImages: toolImages}, nil
 }
 
 // providerBlocksToThread 把 provider 消息块拷成落盘块（appendAssistant 共用口径）。
