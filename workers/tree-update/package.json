@@ -1,0 +1,16 @@
+{
+	"name": "tree-update",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "cf dev",
+		"build": "cf build",
+		"deploy": "cf deploy",
+		"cf-typegen": "cf workers types"
+	},
+	"devDependencies": {
+		"cf": "^1.4.0",
+		"typescript": "^7.1.2",
+		"wrangler": "^4.177.0"
+	}
+}

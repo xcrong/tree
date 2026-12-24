@@ -8,3 +8,6 @@ dist/
 node_modules/
 .vite/
 *.local
+# Cloudflare Workers（workers/）
+.cloudflare/
+.wrangler/

@@ -30,6 +30,8 @@ var skipDirs = map[string]bool{
 	"node_modules": true,
 	"dist":         true,
 	".vite":        true,
+	// cf CLI 生成的类型（cf workers types）与构建输出（cf build），非手写源码。
+	".cloudflare": true,
 }
 
 func TestFileLineLimit(t *testing.T) {
