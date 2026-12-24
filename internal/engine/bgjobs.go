@@ -580,6 +580,9 @@ func (e *Engine) findBgDoneBlock(threadID, jobID string) (string, int, bool, boo
 			return s, c, h, true
 		}
 	}
+	if !e.ensureMsgsLocked(threadID) {
+		return "", 0, false, false
+	}
 	for _, m := range t.Messages {
 		for _, b := range m.Blocks {
 			if b.Kind == "done" && b.Name == jobID {

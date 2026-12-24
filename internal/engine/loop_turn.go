@@ -82,6 +82,7 @@ func (s *turnState) setup() bool {
 	// turn 级快照：Thread 只按显式绑定解析（空绑定/解析不了 = 该 turn 失败，不猜快照），
 	// SubThread 按工种默认或父 Thread 绑定（见 resolveSubBinding）；切换只影响新 turn。
 	e.mu.Lock()
+	e.ensureMsgsLocked(threadID)
 	var snapT *domain.Thread
 	var snapS *domain.SubThread
 	if tt, ok := e.threads[threadID]; ok {
@@ -195,6 +196,7 @@ func (s *turnState) prepareIteration() (*providers.ChatReq, int, prepOutcome) {
 	// baseMsgs 取压缩后的消息数（不含注入的 system 消息），与收尾时 curLen 同口径对比；
 	// 消息只追加不删（压缩只插块不删消息，此处已对齐压缩后的基准），计数单调。
 	e.mu.Lock()
+	e.ensureMsgsLocked(threadID)
 	baseMsgs := 0
 	if tt, ok := e.threads[threadID]; ok {
 		baseMsgs = len(tt.Messages)

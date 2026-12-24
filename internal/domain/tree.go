@@ -121,6 +121,8 @@ type Thread struct {
 	// assistant 正文是「无事件追加」不 bump（前端靠 tool_finished 的 Total 与全量快照对齐）。
 	// 事件的 Rev/BaseRev 与前端快照守卫都读它；草稿不改 Rev。
 	Rev uint64
+	// MessageCount 是消息总条数快照：Messages 未载入时唯一可信口径，载入后等于 len(Messages)。
+	MessageCount int
 }
 
 // BackgroundJob 是一条后台 exec 的落盘登记（meta.json 内，见 threadHeader）。
@@ -168,6 +170,8 @@ type SubThread struct {
 	Draft           string    // 未发送输入草稿（口径同 Thread.Draft）
 	PendingSteer    []Message // 跑中转向待注入队列（口径同 Thread.PendingSteer）
 	Rev             uint64    // per-thread 状态版本（口径同 Thread.Rev）
+	// MessageCount 是消息总条数快照：Messages 未载入时唯一可信口径，载入后等于 len(Messages)。
+	MessageCount int
 }
 
 // MaxRunningSubThreads 同一 Thread 下同时 running SubThread 上限，第 5 个拒绝。

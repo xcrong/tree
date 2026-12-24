@@ -59,6 +59,9 @@ func (e *Engine) ForkThread(_ context.Context, threadID string, messageIndex int
 		}
 		return domain.Thread{}, fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
+	if !e.ensureMsgsLocked(threadID) {
+		return domain.Thread{}, fmt.Errorf("Thread %s 消息载入失败", threadID)
+	}
 	src := e.threads[threadID]
 	if messageIndex < 0 || messageIndex >= len(src.Messages) {
 		return domain.Thread{}, fmt.Errorf("分叉点非法：消息下标 %d 越界（共 %d 条）", messageIndex, len(src.Messages))
@@ -93,6 +96,7 @@ func (e *Engine) ForkThread(_ context.Context, threadID string, messageIndex int
 	t.Messages = msgs
 	t.Draft = forkDraftDoc(draftBlocks)
 	e.threads[t.ID] = t
+	e.registerNewConvLocked(t.ID)
 	// Branch 关联与 Thread 同锁落盘：事件发出时前端补拉已能取到 branchId。
 	if b, ok := e.branches[src.BranchID]; ok {
 		found := false

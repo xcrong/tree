@@ -55,6 +55,7 @@ func (e *Engine) ListThreads(includeArchived bool) []domain.Thread {
 		}
 		cp := *t
 		cp.BgJobs = append([]domain.BackgroundJob(nil), t.BgJobs...)
+		cp.MessageCount = e.messageCountLocked(cp.ID)
 		out = append(out, cp)
 	}
 	sort.Slice(out, func(i, j int) bool { return domain.CompareThreadID(out[i].ID, out[j].ID) < 0 })
@@ -76,9 +77,68 @@ func (e *Engine) ListSubThreads(includeArchived bool) []domain.SubThread {
 	return out
 }
 
+// messageCountLocked 取消息总条数（调用方须持 e.mu）：已载入用 len(Messages)，否则用盘上计数。
+func (e *Engine) messageCountLocked(id string) int {
+	if e.msgsLoaded[id] {
+		if t, ok := e.threads[id]; ok {
+			return len(t.Messages)
+		}
+		if s, ok := e.subThreads[id]; ok {
+			return len(s.Messages)
+		}
+	}
+	return e.persisted[id]
+}
+
+// registerNewConvLocked 登记新建的 Thread/SubThread 到懒载入账本：
+// 新会话的消息本就在内存（空或分叉前缀）且盘上尚无消息流，故标已载入、已落盘计数为 0。
+// 调用方须持 e.mu。
+func (e *Engine) registerNewConvLocked(id string) {
+	e.msgsLoaded[id] = true
+	e.persisted[id] = 0
+}
+
+// ThreadExists 只判存在性，不载入消息（供存在性校验/动作分发）。
+func (e *Engine) ThreadExists(id string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, okT := e.threads[id]
+	_, okS := e.subThreads[id]
+	return okT || okS
+}
+
+// GetThreadMeta 取轻量 Thread 元数据快照（不载入消息；MessageCount 盖为真实条数）。
+func (e *Engine) GetThreadMeta(id string) (domain.Thread, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, ok := e.threads[id]
+	if !ok {
+		return domain.Thread{}, false
+	}
+	cp := *t
+	cp.Messages = nil
+	cp.BgJobs = append([]domain.BackgroundJob(nil), t.BgJobs...)
+	cp.MessageCount = e.messageCountLocked(id)
+	return cp, true
+}
+
+// GetSubThreadMeta 取轻量 SubThread 元数据快照（不载入消息；MessageCount 盖为真实条数）。
+func (e *Engine) GetSubThreadMeta(id string) (domain.SubThread, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s, ok := e.subThreads[id]
+	if !ok {
+		return domain.SubThread{}, false
+	}
+	cp := *s
+	cp.Messages = nil
+	cp.MessageCount = e.messageCountLocked(id)
+	return cp, true
+}
+
 // LoadThreads 从 storeDir 恢复Thread与SubThread，并把 idSeq 置为 max(th_N)。
 // includeArchived=false 默认跳过已归档（侧栏默认隐藏同口径）；true 查全量。
-// 坏目录整目录跳过（store 层已定）；已删=目录没了，LoadAll 见不到即跳过。
+// 坏目录整目录跳过（store 层已定）；已删=目录没了，LoadAllMeta 见不到即跳过。
 // nextThreadID 是 Add(1) 后用值，故存 max 即可让新Thread=th_{max+1}；
 // 上次 running 的Thread已随进程死亡，统一标 interrupted 待 ResumeInterrupted 按尾部形状修复后续跑
 // （不按 pending：pending 分不清“从未启动”与“被重启打断”，续跑标记会丢）。
@@ -89,7 +149,7 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 	if dir == "" {
 		return nil
 	}
-	threads, subs, err := domain.LoadAll(dir)
+	threads, subs, err := domain.LoadAllMeta(dir)
 	if err != nil {
 		return err
 	}
@@ -111,8 +171,10 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 		}
 		cp := t
 		e.threads[cp.ID] = &cp
-		// 新布局消息流只追加：已落盘计数=当前条数，后续 save 只追加尾部。
-		e.persisted[cp.ID] = len(cp.Messages)
+		// 新布局消息流只追加：未载入时已落盘计数=盘上条数（meta 快照，旧盘数行回退）；
+		// 零消息线程无需再读盘，直接标已载入。
+		e.persisted[cp.ID] = cp.MessageCount
+		e.msgsLoaded[cp.ID] = cp.MessageCount == 0
 		loaded++
 	}
 	for i := range subs {
@@ -126,7 +188,8 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 		}
 		cp := s
 		e.subThreads[cp.ID] = &cp
-		e.persisted[cp.ID] = len(cp.Messages)
+		e.persisted[cp.ID] = cp.MessageCount
+		e.msgsLoaded[cp.ID] = cp.MessageCount == 0
 		loaded++
 	}
 	if max := domain.MaxThreadNum(threads, subs); max >= 0 {
@@ -187,6 +250,12 @@ func (e *Engine) persistConvLocked(id string, msgs []domain.Message, saveMeta fu
 	if e.storeDir == "" {
 		return nil
 	}
+	// 有路径绕过 ensure 直接把消息放进内存（例如直写内存态的单测）：按新会话补登记，
+	// 否则 persistTailLocked 守卫会把这批消息静默漏盘。
+	if !e.msgsLoaded[id] && len(msgs) > 0 {
+		slog.Warn("未登记的消息已入内存，按新会话补登记", "thread", id, "msgs", len(msgs))
+		e.registerNewConvLocked(id)
+	}
 	if err := saveMeta(); err != nil {
 		return err
 	}
@@ -199,7 +268,10 @@ func (e *Engine) persistThreadLocked(t *domain.Thread) error {
 	if t == nil {
 		return nil
 	}
-	return e.persistConvLocked(t.ID, t.Messages, func() error { return domain.SaveThreadMeta(e.storeDir, *t) })
+	return e.persistConvLocked(t.ID, t.Messages, func() error {
+		t.MessageCount = e.messageCountLocked(t.ID)
+		return domain.SaveThreadMeta(e.storeDir, *t)
+	})
 }
 
 // persistSubThreadLocked 落盘单个SubThread，口径与 persistThreadLocked 一致。
@@ -207,7 +279,10 @@ func (e *Engine) persistSubThreadLocked(s *domain.SubThread) error {
 	if s == nil {
 		return nil
 	}
-	return e.persistConvLocked(s.ID, s.Messages, func() error { return domain.SaveSubThreadMeta(e.storeDir, *s) })
+	return e.persistConvLocked(s.ID, s.Messages, func() error {
+		s.MessageCount = e.messageCountLocked(s.ID)
+		return domain.SaveSubThreadMeta(e.storeDir, *s)
+	})
 }
 
 // persistTailLocked 追加内存中尚未落盘的消息尾部（调用方须持有 e.mu）。
@@ -215,6 +290,13 @@ func (e *Engine) persistSubThreadLocked(s *domain.SubThread) error {
 // 内存恒不短于计数，故这里只有追加一种形态；追加失败不推进计数，下次 save 重发同一批。
 func (e *Engine) persistTailLocked(id string, msgs []domain.Message) error {
 	if e.storeDir == "" {
+		return nil
+	}
+	if !e.msgsLoaded[id] {
+		// 未载入的消息不能按局部内存尾部追加（会丢盘上已有消息）；有内存消息说明有路径绕过 ensure。
+		if len(msgs) > 0 {
+			slog.Warn("未载入消息的 Thread 跳过尾部追加", "thread", id, "msgs", len(msgs))
+		}
 		return nil
 	}
 	n := e.persisted[id]

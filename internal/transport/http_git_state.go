@@ -328,13 +328,13 @@ func collectGitStatus(ctx context.Context, dir string) gitStatusDTO {
 // resolveThreadWorkdir 按 id 找 Thread/SubThread，取 workspaces[0].Path。
 // 找不到回 404 文案错；存在但 workspaces 为空时 dir 为空串，由调用方各自处理。
 func (s *Server) resolveThreadWorkdir(id string) (string, error) {
-	if t, ok := s.eng.GetThread(id); ok {
+	if t, ok := s.eng.GetThreadMeta(id); ok {
 		if len(t.Workspaces) > 0 {
 			return t.Workspaces[0].Path, nil
 		}
 		return "", nil
 	}
-	if st, ok := s.eng.GetSubThread(id); ok {
+	if st, ok := s.eng.GetSubThreadMeta(id); ok {
 		if len(st.Workspaces) > 0 {
 			return st.Workspaces[0].Path, nil
 		}

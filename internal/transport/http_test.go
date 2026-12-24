@@ -295,6 +295,34 @@ func (f *fakeStore) GetSubThread(id string) (domain.SubThread, bool) {
 	return *s, true
 }
 
+func (f *fakeStore) ThreadExists(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, okT := f.threads[id]
+	_, okS := f.subs[id]
+	return okT || okS
+}
+
+func (f *fakeStore) GetThreadMeta(id string) (domain.Thread, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.threads[id]
+	if !ok {
+		return domain.Thread{}, false
+	}
+	return *t, true
+}
+
+func (f *fakeStore) GetSubThreadMeta(id string) (domain.SubThread, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.subs[id]
+	if !ok {
+		return domain.SubThread{}, false
+	}
+	return *s, true
+}
+
 // ContextUsage 是 fakeStore 满足 ThreadStore 的最小桩：本文件测试不跑容量树。
 func (f *fakeStore) ContextUsage(threadID string) (domain.ContextUsage, error) {
 	f.mu.Lock()

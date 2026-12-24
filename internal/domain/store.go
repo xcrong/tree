@@ -67,6 +67,8 @@ type threadHeader struct {
 	BgJobs          []BackgroundJob
 	PendingSteer    []Message
 	Rev             uint64
+	// MessageCount 是消息条数快照：缺键=0 表示旧盘，需回退数 thread.jsonl 非空行。
+	MessageCount int
 }
 
 func headerOfThread(t Thread) threadHeader {
@@ -77,6 +79,7 @@ func headerOfThread(t Thread) threadHeader {
 		Summary: t.Summary, Diff: t.Diff, Verdict: t.Verdict,
 		Workspaces: t.Workspaces, ProviderID: t.ProviderID, Model: t.Model,
 		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue, BgJobs: t.BgJobs, PendingSteer: t.PendingSteer, Rev: t.Rev,
+		MessageCount: t.MessageCount,
 	}
 }
 
@@ -87,6 +90,7 @@ func headerOfSubThread(s SubThread) threadHeader {
 		Summary: s.Summary, Diff: s.Diff, Verdict: s.Verdict,
 		Workspaces: s.Workspaces, ProviderID: s.ProviderID, Model: s.Model,
 		ThinkingEffort: s.ThinkingEffort, Usage: s.Usage, LastInputTokens: s.LastInputTokens, Draft: s.Draft, PendingSteer: s.PendingSteer, Rev: s.Rev,
+		MessageCount: s.MessageCount,
 	}
 }
 
@@ -104,6 +108,7 @@ func (h threadHeader) thread(msgs []Message) Thread {
 		BgJobs:          h.BgJobs,
 		PendingSteer:    h.PendingSteer,
 		Rev:             h.Rev,
+		MessageCount:    h.MessageCount,
 	}
 }
 
@@ -119,6 +124,7 @@ func (h threadHeader) subThread(msgs []Message) SubThread {
 		Draft:           h.Draft,
 		PendingSteer:    h.PendingSteer,
 		Rev:             h.Rev,
+		MessageCount:    h.MessageCount,
 	}
 }
 
@@ -403,26 +409,38 @@ func ThreadSnapshotDir(dir, id string) (string, error) {
 // 超过上限的行整行 warn 跳过、继续读后续行：保住同 Thread 其余消息，也防损坏的超长行无限吃内存。
 const maxMessageLineBytes = 64 * 1024 * 1024
 
+// LoadThreadMessages 按需读单个 Thread/SubThread 的消息流（dir 为 storeDir，id 为 th_N）。
+func LoadThreadMessages(dir, id string) ([]Message, error) {
+	if dir == "" {
+		return nil, fmt.Errorf("存储目录为空")
+	}
+	if err := validThreadID(id); err != nil {
+		return nil, err
+	}
+	return readThreadMessages(threadDir(dir, id), id)
+}
+
 // readThreadMessages 读 Thread 目录下 thread.jsonl：每行一个 Message。
 // 文件缺失视为 0 条（nil,nil）；坏行/超限行只 warn 跳过该行；读失败返回 error。
 func readThreadMessages(td, id string) ([]Message, error) {
 	return readThreadMessagesLimit(td, id, maxMessageLineBytes)
 }
 
-// readThreadMessagesLimit 按 maxLine 逐行读消息流。
+// scanThreadMessageLines 按 readThreadMessages 同口径逐行扫消息流（解析与计数共用）：
 // 用 bufio.Reader 而非 Scanner：Scanner 遇超长行会以 ErrTooLong 停止扫描，
-// 使 loadOne 跳过整目录（整个 Thread 消失）；这里超限时丢弃该行剩余字节直到 '\n'，
+// 使 loadAll 跳过整目录（整个 Thread 消失）；这里超限时丢弃该行剩余字节直到 '\n'，
 // 只跳过完整的一行，后续消息按原序保留，不产生半条消息。
-func readThreadMessagesLimit(td, id string, maxLine int) ([]Message, error) {
+// onLine 收到去空白后的非空行；endWithNL=false 表示该行无结尾 '\n'（残尾）。
+// trimmed 指向复用缓冲，回调须立即消费。
+func scanThreadMessageLines(td, id string, maxLine int, onLine func(lineNo int, trimmed []byte, endWithNL bool)) error {
 	f, err := os.Open(filepath.Join(td, "thread.jsonl"))
 	if os.IsNotExist(err) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("Thread %s 消息流读失败: %w", id, err)
+		return fmt.Errorf("Thread %s 消息流读失败: %w", id, err)
 	}
 	defer f.Close()
-	var msgs []Message
 	br := bufio.NewReaderSize(f, 64*1024)
 	var line []byte
 	tooLong := false
@@ -430,6 +448,7 @@ func readThreadMessagesLimit(td, id string, maxLine int) ([]Message, error) {
 	for {
 		chunk, rerr := br.ReadSlice('\n')
 		lineNo++
+		endWithNL := rerr == nil
 		if !tooLong {
 			if len(line)+len(chunk) > maxLine {
 				tooLong = true
@@ -440,19 +459,14 @@ func readThreadMessagesLimit(td, id string, maxLine int) ([]Message, error) {
 			}
 		}
 		if rerr != nil && rerr != bufio.ErrBufferFull && rerr != io.EOF {
-			return nil, fmt.Errorf("Thread %s 消息流读失败: %w", id, rerr)
+			return fmt.Errorf("Thread %s 消息流读失败: %w", id, rerr)
 		}
 		if rerr == bufio.ErrBufferFull {
 			continue
 		}
 		if !tooLong {
 			if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
-				var m Message
-				if uerr := json.Unmarshal(trimmed, &m); uerr != nil {
-					slog.Warn("Thread 消息行损坏已跳过", "thread", id, "line", lineNo, "msgs", len(msgs), "err", uerr.Error())
-				} else {
-					msgs = append(msgs, m)
-				}
+				onLine(lineNo, trimmed, endWithNL)
 			}
 		}
 		line = line[:0]
@@ -461,15 +475,44 @@ func readThreadMessagesLimit(td, id string, maxLine int) ([]Message, error) {
 			break
 		}
 	}
-	return msgs, nil
+	return nil
 }
 
-// loadOne 读单个 Thread 目录：meta.json + thread.jsonl。
-// 无 meta 即无此 Thread；meta 坏/ID 与目录名不符则整目录跳过。
-func loadOne(dir, id string) (threadHeader, []Message, bool) {
+// readThreadMessagesLimit 按 maxLine 逐行解析消息流；坏行只 warn 跳过该行。
+func readThreadMessagesLimit(td, id string, maxLine int) ([]Message, error) {
+	var msgs []Message
+	err := scanThreadMessageLines(td, id, maxLine, func(lineNo int, trimmed []byte, _ bool) {
+		var m Message
+		if uerr := json.Unmarshal(trimmed, &m); uerr != nil {
+			slog.Warn("Thread 消息行损坏已跳过", "thread", id, "line", lineNo, "msgs", len(msgs), "err", uerr.Error())
+		} else {
+			msgs = append(msgs, m)
+		}
+	})
+	return msgs, err
+}
+
+// countThreadMessages 按同口径数消息流条数，不反序列化：非空行各计一条；
+// 末段无 '\n' 的残尾仅当能 json.Unmarshal 成 Message 才计（与 prepareAppendTail 同口径）。
+func countThreadMessages(td, id string) (int, error) {
+	count := 0
+	err := scanThreadMessageLines(td, id, maxMessageLineBytes, func(_ int, trimmed []byte, endWithNL bool) {
+		if !endWithNL {
+			var m Message
+			if json.Unmarshal(trimmed, &m) != nil {
+				return
+			}
+		}
+		count++
+	})
+	return count, err
+}
+
+// loadHeader 读单个 Thread 目录的 meta.json；无 meta/坏 meta/ID 与目录名不符则整目录跳过。
+func loadHeader(dir, id string) (threadHeader, bool) {
 	if err := validThreadID(id); err != nil {
 		slog.Warn("Thread ID 非法，整目录跳过", "thread", id)
-		return threadHeader{}, nil, false
+		return threadHeader{}, false
 	}
 	td := threadDir(dir, id)
 	mraw, err := os.ReadFile(filepath.Join(td, "meta.json"))
@@ -477,7 +520,7 @@ func loadOne(dir, id string) (threadHeader, []Message, bool) {
 		if !os.IsNotExist(err) {
 			slog.Warn("Thread 元数据读失败，整目录跳过", "thread", id, "err", err.Error())
 		}
-		return threadHeader{}, nil, false
+		return threadHeader{}, false
 	}
 	var h threadHeader
 	if uerr := json.Unmarshal(mraw, &h); uerr != nil || h.ID == "" {
@@ -486,27 +529,21 @@ func loadOne(dir, id string) (threadHeader, []Message, bool) {
 			msg = uerr.Error()
 		}
 		slog.Warn("Thread 元数据损坏，整目录跳过", "thread", id, "err", msg)
-		return threadHeader{}, nil, false
+		return threadHeader{}, false
 	}
 	if h.ID != id {
 		slog.Warn("Thread 目录名与元数据 ID 不符，整目录跳过", "dir", id, "id", h.ID)
-		return threadHeader{}, nil, false
+		return threadHeader{}, false
 	}
 	h.Kind = NormalizeThreadKind(h.Kind)
-	msgs, err := readThreadMessages(td, id)
-	if err != nil {
-		slog.Warn("Thread 消息流读失败，整目录跳过", "thread", id, "err", err.Error())
-		return threadHeader{}, nil, false
-	}
-	return h, msgs, true
+	return h, true
 }
 
-// LoadAll 读 dir 下全部 th_*/ Thread 目录，按 th_N 数字序排。
-// 非目录条目一律忽略；非 th_ 前缀目录跳过。
-// 目录不存在=首次启动，返回空不报错。
+// loadAll 读 dir 下全部 th_*/ Thread 目录，按 th_N 数字序排；withMessages 决定消息是否解析进内存。
+// 非目录条目一律忽略；非 th_ 前缀目录跳过；坏目录整目录跳过；目录不存在=首次启动，返回空不报错。
 // 收录后做 Children 清洗：去重+剔除自环+剪掉 dangling（指向不存在 SubThread 的边），
 // 防环/脏边导致 cancelDFS 栈溢出或侧栏挂空。
-func LoadAll(dir string) ([]Thread, []SubThread, error) {
+func loadAll(dir string, withMessages bool) ([]Thread, []SubThread, error) {
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
 		return nil, nil, nil
@@ -520,14 +557,37 @@ func LoadAll(dir string) ([]Thread, []SubThread, error) {
 		if !e.IsDir() || !strings.HasPrefix(e.Name(), "th_") {
 			continue
 		}
-		h, msgs, ok := loadOne(dir, e.Name())
+		id := e.Name()
+		h, ok := loadHeader(dir, id)
 		if !ok {
 			continue
 		}
+		td := threadDir(dir, id)
+		var msgs []Message
+		count := h.MessageCount
+		if withMessages {
+			msgs, err = readThreadMessages(td, id)
+			if err != nil {
+				slog.Warn("Thread 消息流读失败，整目录跳过", "thread", id, "err", err.Error())
+				continue
+			}
+			count = len(msgs)
+		} else if count == 0 {
+			// 旧盘 meta 缺 MessageCount：回退数行求条数，不承担反序列化开销。
+			count, err = countThreadMessages(td, id)
+			if err != nil {
+				slog.Warn("Thread 消息流计数失败，整目录跳过", "thread", id, "err", err.Error())
+				continue
+			}
+		}
 		if h.ParentThreadID == "" {
-			threads = append(threads, h.thread(msgs))
+			t := h.thread(msgs)
+			t.MessageCount = count
+			threads = append(threads, t)
 		} else {
-			subs = append(subs, h.subThread(msgs))
+			s := h.subThread(msgs)
+			s.MessageCount = count
+			subs = append(subs, s)
 		}
 	}
 	// Children 清洗：建 SubThread 存在集，先去重+剔自环，再剪 dangling。
@@ -558,6 +618,13 @@ func LoadAll(dir string) ([]Thread, []SubThread, error) {
 	sort.Slice(subs, func(i, j int) bool { return CompareThreadID(subs[i].ID, subs[j].ID) < 0 })
 	return threads, subs, nil
 }
+
+// LoadAll 读 dir 下全部 th_*/ Thread 目录并解析全量消息（行为不变）。
+func LoadAll(dir string) ([]Thread, []SubThread, error) { return loadAll(dir, true) }
+
+// LoadAllMeta 只读 meta.json 不解析消息流：Messages 为空，MessageCount 为消息总条数。
+// MessageCount==0 的旧盘回退数 thread.jsonl 非空行；Children 清洗与排序同 LoadAll。
+func LoadAllMeta(dir string) ([]Thread, []SubThread, error) { return loadAll(dir, false) }
 
 // DeleteThreadDir 删 threads/<id>/ 整目录：删除 Thread 的落盘（meta.json + thread.jsonl）及其子产物
 // （tool-outputs/codemode/snapshots 随 RemoveAll 级联）。

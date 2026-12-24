@@ -174,3 +174,69 @@ func TestLoadThreadsFalseKeepsArchivedBranchLink(t *testing.T) {
 		t.Fatalf("Sync 回写后盘上 Branch 关联不得丢失，实际 %+v ok=%v", b3, ok)
 	}
 }
+
+// 懒载入契约：启动只读 meta（Messages 空、MessageCount 正确），详情按需载入，
+// 追加消息只写尾部；重新加载后无重复无丢失。
+func TestLazyMessageLoadAndAppend(t *testing.T) {
+	dir := t.TempDir()
+	const id = "th_1"
+	if err := domain.SaveThreadMeta(dir, domain.Thread{
+		ID: id, BranchID: "br_1", Kind: domain.KindWorker, Title: "懒载入", Status: domain.StatusSucceeded,
+	}); err != nil {
+		t.Fatalf("造 meta 失败: %v", err)
+	}
+	msgs := []domain.Message{
+		{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "q1"}}},
+		{Role: "assistant", Blocks: []domain.Block{{Kind: "text", Text: "a1"}}},
+	}
+	if err := domain.AppendThreadMessages(dir, id, msgs); err != nil {
+		t.Fatalf("造消息流失败: %v", err)
+	}
+
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(dir)
+	if err := e.LoadThreads(true); err != nil {
+		t.Fatalf("LoadThreads 失败: %v", err)
+	}
+	listed := e.ListThreads(true)
+	if len(listed) != 1 || len(listed[0].Messages) != 0 || listed[0].MessageCount != len(msgs) {
+		t.Fatalf("ListThreads 应 meta-only 且 MessageCount=%d，实际 %+v", len(msgs), listed)
+	}
+	if !e.ThreadExists(id) {
+		t.Fatal("ThreadExists 应为 true")
+	}
+	meta, ok := e.GetThreadMeta(id)
+	if !ok || len(meta.Messages) != 0 || meta.MessageCount != len(msgs) {
+		t.Fatalf("GetThreadMeta 应 meta-only 且 MessageCount=%d，实际 %+v ok=%v", len(msgs), meta, ok)
+	}
+	got, ok := e.GetThread(id)
+	if !ok || len(got.Messages) != len(msgs) || got.MessageCount != len(msgs) {
+		t.Fatalf("GetThread 应载入 %d 条消息，实际 %+v ok=%v", len(msgs), got, ok)
+	}
+
+	e.mu.Lock()
+	th := e.threads[id]
+	th.Messages = append(th.Messages, domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "q2"}}})
+	e.saveThreadLocked(th)
+	e.mu.Unlock()
+	if n := e.ListThreads(true)[0].MessageCount; n != len(msgs)+1 {
+		t.Fatalf("追加后 ListThreads.MessageCount 应为 %d，实际 %d", len(msgs)+1, n)
+	}
+
+	e2 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e2.SetStoreDir(dir)
+	if err := e2.LoadThreads(true); err != nil {
+		t.Fatalf("重新 LoadThreads 失败: %v", err)
+	}
+	disk, err := domain.LoadThreadMessages(dir, id)
+	if err != nil {
+		t.Fatalf("读回消息流失败: %v", err)
+	}
+	if len(disk) != len(msgs)+1 || disk[len(msgs)].Blocks[0].Text != "q2" {
+		t.Fatalf("盘上应恰好 %d 条且末条为 q2，实际 %+v", len(msgs)+1, disk)
+	}
+	reloaded, ok := e2.GetThread(id)
+	if !ok || len(reloaded.Messages) != len(msgs)+1 || reloaded.MessageCount != len(msgs)+1 {
+		t.Fatalf("重新载入后消息数应 %d，实际 %+v ok=%v", len(msgs)+1, reloaded, ok)
+	}
+}

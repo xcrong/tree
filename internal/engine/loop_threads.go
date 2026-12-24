@@ -50,6 +50,7 @@ func (e *Engine) setArchivedLocked(id string, want domain.Status) (bool, uint64,
 func (e *Engine) deleteConvsLocked(ids ...string) {
 	for _, id := range ids {
 		delete(e.persisted, id)
+		delete(e.msgsLoaded, id)
 		delete(e.cancels, id)
 		delete(e.running, id)
 		delete(e.turnTask, id)
@@ -120,6 +121,7 @@ func (e *Engine) CreateThreadWithProviderEffort(_ context.Context, title string,
 		ThinkingEffort: providers.NormalizeEffort(thinkingEffort),
 	}
 	e.threads[t.ID] = t
+	e.registerNewConvLocked(t.ID)
 	base, rev := e.bumpRevLocked(t.ID)
 	e.saveThreadLocked(t)
 	e.bus.Publish(events.Event{Type: events.EventThreadCreated, ThreadID: t.ID, Payload: title, Rev: rev, BaseRev: base})
@@ -161,6 +163,7 @@ func (e *Engine) CreateBranchThread(branchID, title string, ws []domain.Workspac
 		b.ThreadIDs = append(b.ThreadIDs, t.ID)
 	}
 	e.threads[t.ID] = t
+	e.registerNewConvLocked(t.ID)
 	e.saveBranchLocked(b)
 	base, rev := e.bumpRevLocked(t.ID)
 	e.saveThreadLocked(t)
@@ -360,6 +363,7 @@ func (e *Engine) ArchiveSubThread(subID string, archived bool) error {
 }
 
 // GetThread 取Thread快照。BgJobs 元素会被 watcher 持锁原地改终态，故快照须深拷该切片防读端竞态。
+// 返回前按需载入消息（读失败只 warn，仍返回 meta-only 快照并盖章 MessageCount）。
 func (e *Engine) GetThread(id string) (domain.Thread, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -367,12 +371,14 @@ func (e *Engine) GetThread(id string) (domain.Thread, bool) {
 	if !ok {
 		return domain.Thread{}, false
 	}
+	e.ensureMsgsLocked(id)
 	cp := *t
 	cp.BgJobs = append([]domain.BackgroundJob(nil), t.BgJobs...)
+	cp.MessageCount = e.messageCountLocked(id)
 	return cp, true
 }
 
-// GetSubThread 取SubThread快照。
+// GetSubThread 取SubThread快照（口径同 GetThread）。
 func (e *Engine) GetSubThread(id string) (domain.SubThread, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -380,5 +386,8 @@ func (e *Engine) GetSubThread(id string) (domain.SubThread, bool) {
 	if !ok {
 		return domain.SubThread{}, false
 	}
-	return *s, true
+	e.ensureMsgsLocked(id)
+	cp := *s
+	cp.MessageCount = e.messageCountLocked(id)
+	return cp, true
 }

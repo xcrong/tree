@@ -240,7 +240,7 @@ func toThreadSummary(t domain.Thread) threadSummaryDTO {
 		ID: t.ID, BranchID: t.BranchID, ParentThreadID: "",
 		Kind: t.Kind, Title: t.Title, Status: t.Status, Rev: t.Rev,
 		ProviderID: t.ProviderID, Model: t.Model, ThinkingEffort: t.ThinkingEffort, Workspaces: toWorkspaces(t.Workspaces),
-		Usage: toUsage(t.Usage), MessageCount: len(t.Messages),
+		Usage: toUsage(t.Usage), MessageCount: max(len(t.Messages), t.MessageCount),
 		WakeQueueCount: len(t.WakeQueue), RunningBgJobs: events.CountRunningBgJobs(t.BgJobs),
 		PendingSteerCount: len(t.PendingSteer),
 	}
@@ -251,7 +251,7 @@ func toSubThreadSummary(st domain.SubThread) threadSummaryDTO {
 		ID: st.ID, BranchID: st.BranchID, ParentThreadID: st.ParentThreadID,
 		Kind: st.Kind, Title: st.Title, Status: st.Status, Rev: st.Rev,
 		ProviderID: st.ProviderID, Model: st.Model, ThinkingEffort: st.ThinkingEffort, Workspaces: toWorkspaces(st.Workspaces),
-		Usage: toUsage(st.Usage), MessageCount: len(st.Messages),
+		Usage: toUsage(st.Usage), MessageCount: max(len(st.Messages), st.MessageCount),
 		PendingSteerCount: len(st.PendingSteer),
 	}
 }

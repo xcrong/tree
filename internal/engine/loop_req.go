@@ -29,8 +29,9 @@ func (e *Engine) buildReqErr(threadID string) (*providers.ChatReq, error) {
 // buildReqErrWithEffort 在 buildReqErr 之上按 per-turn 覆盖思考强度（空=不覆盖）：
 // 覆盖只作用于返回的 ChatReq，不改 Thread/SubThread 落盘字段（底栏用户选择不动）。
 func (e *Engine) buildReqErrWithEffort(threadID, effortOverride string) (*providers.ChatReq, error) {
-	// 先锁内快照Thread（含绑定），锁外解析模型并转换（避免 resolver/文件读在 e.mu 内阻塞）。
+	// 先锁内快照Thread（含绑定，并按需载入消息），锁外解析模型并转换（避免 resolver 在 e.mu 内阻塞）。
 	e.mu.Lock()
+	e.ensureMsgsLocked(threadID)
 	var kind domain.ThreadKind
 	var workspaces []domain.Workspace
 	var msgs []domain.Message

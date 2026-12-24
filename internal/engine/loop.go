@@ -3,15 +3,17 @@ package engine
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
 	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/prompt"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
-	"sync"
-	"sync/atomic"
-	"time"
 )
 
 // Engine 是最小可用后端链：prompt→runLoop。
@@ -65,8 +67,12 @@ type Engine struct {
 	// persisted 是各Thread已落盘到 thread.jsonl 的消息条数（新布局消息流只追加）：
 	// save 时只追加内存中超出该计数的尾部，计数随成功追加推进；消息流不重写（压缩也只追加压缩块），
 	// 所以计数只增不减、内存恒不短于计数。
+	// 未载入消息的 Thread 该值即盘上条数（LoadThreads 由 MessageCount 填）。
 	// 由 e.mu 保护；LoadThreads 按载入条数初始化。
 	persisted map[string]int
+	// msgsLoaded 标记各 Thread/SubThread 的 Messages 是否已在内存（由 e.mu 保护）：
+	// false 时 Messages 为空，任何变异或读消息路径须先经 ensureMsgsLocked 载入。
+	msgsLoaded map[string]bool
 
 	// storeDir Thread落盘目录（见 persist.go）；空=未启用，变异点保存为 no-op。
 	storeDir string
@@ -115,6 +121,7 @@ func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engin
 		providerCache:   map[providerModelKey]providers.Provider{},
 		kindDefaults:    map[domain.ThreadKind]ProviderRef{},
 		persisted:       map[string]int{},
+		msgsLoaded:      map[string]bool{},
 		memArchives:     map[string]domain.CompactArchive{},
 		codestores:      map[string]map[string]any{},
 		codestoreLoaded: map[string]bool{},
@@ -172,8 +179,41 @@ func (h convHandle) label() string {
 	return "Thread "
 }
 
-// convLocked 按 ID 取统一句柄（调用方须持有 e.mu）；不存在回 ok=false。
+// ensureMsgsLocked 保证 id 的消息流已在内存（调用方须持有 e.mu）。
+// 未载入时按需读盘填回 Messages，并把已落盘计数校正为实际条数；读失败只 warn 回 false。
+func (e *Engine) ensureMsgsLocked(id string) bool {
+	t, isT := e.threads[id]
+	s, isS := e.subThreads[id]
+	if !isT && !isS {
+		return false
+	}
+	if e.msgsLoaded[id] {
+		return true
+	}
+	if e.storeDir == "" {
+		e.msgsLoaded[id] = true
+		return true
+	}
+	msgs, err := domain.LoadThreadMessages(e.storeDir, id)
+	if err != nil {
+		slog.Warn("Thread 消息懒载入失败", "thread", id, "err", err.Error())
+		return false
+	}
+	if isT {
+		t.Messages = msgs
+	} else {
+		s.Messages = msgs
+	}
+	e.persisted[id] = len(msgs)
+	e.msgsLoaded[id] = true
+	return true
+}
+
+// convLocked 按 ID 取统一句柄（调用方须持有 e.mu）；不存在或消息载入失败回 ok=false。
 func (e *Engine) convLocked(id string) (convHandle, bool) {
+	if !e.ensureMsgsLocked(id) {
+		return convHandle{}, false
+	}
 	if t, ok := e.threads[id]; ok {
 		return convHandle{id: id, kind: t.Kind, msgs: &t.Messages, status: &t.Status, summary: &t.Summary, draft: &t.Draft, pending: &t.PendingSteer, ws: t.Workspaces, branchID: t.BranchID, save: func() { e.saveThreadLocked(t) }}, true
 	}

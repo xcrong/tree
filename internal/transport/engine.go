@@ -48,6 +48,10 @@ type ThreadStore interface {
 	ForkThread(ctx context.Context, threadID string, messageIndex int) (domain.Thread, error)
 	GetThread(id string) (domain.Thread, bool)
 	GetSubThread(id string) (domain.SubThread, bool)
+	// ThreadExists/GetThreadMeta/GetSubThreadMeta 只读元数据不载入消息（供存在性校验与 workdir 解析）。
+	ThreadExists(id string) bool
+	GetThreadMeta(id string) (domain.Thread, bool)
+	GetSubThreadMeta(id string) (domain.SubThread, bool)
 	// ContextUsage 取上下文用量（used/limit/threshold/messages）；不存在回中文错（404 口径）。
 	ContextUsage(threadID string) (domain.ContextUsage, error)
 	PromptBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error)

@@ -288,6 +288,7 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 		}
 	}
 	e.subThreads[child.ID] = child
+	e.registerNewConvLocked(child.ID)
 	p.Children = append(p.Children, child.ID)
 	// 复用 Prompt 启动序列：running/taskSeq/WithoutCancel ctx/cancels。
 	child.Status = domain.StatusRunning

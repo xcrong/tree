@@ -27,21 +27,17 @@ func (s *Server) resolveThread(id string) (threadDTO, bool) {
 
 // threadExists 判Thread存在（主/子共用 th_ 序列；upload/download 只需存在性，不走 DTO 全量转换）。
 func (s *Server) threadExists(id string) bool {
-	if _, ok := s.eng.GetThread(id); ok {
-		return true
-	}
-	_, ok := s.eng.GetSubThread(id)
-	return ok
+	return s.eng.ThreadExists(id)
 }
 
 // dispatchByKind 按主/子分发删除/归档类动作（先主后子，与 resolveThread 同序）；
 // 不存在回中文错（statusFor 映射 404，文案口径不变）。
 func (s *Server) dispatchByKind(id string, onThread, onSub func(string) error) error {
-	if _, ok := s.eng.GetThread(id); ok {
-		return onThread(id)
+	if t, ok := s.eng.GetThreadMeta(id); ok {
+		return onThread(t.ID)
 	}
-	if _, ok := s.eng.GetSubThread(id); ok {
-		return onSub(id)
+	if sub, ok := s.eng.GetSubThreadMeta(id); ok {
+		return onSub(sub.ID)
 	}
 	return fmt.Errorf("Thread %s 不存在%w", id, apicontract.ErrNotFound)
 }

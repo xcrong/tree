@@ -87,6 +87,9 @@ func (e *Engine) startQueuedLocked(threadID string) (context.Context, string, bo
 	if e.running[threadID] || e.restarting.Load() || len(t.WakeQueue) == 0 {
 		return nil, "", false
 	}
+	if !e.ensureMsgsLocked(threadID) {
+		return nil, "", false
+	}
 	blk := t.WakeQueue[0]
 	// 拷尾防 pop 后底层数组继续被已落盘队列与新 append 共享。
 	t.WakeQueue = append([]domain.Block(nil), t.WakeQueue[1:]...)
