@@ -24,16 +24,13 @@ export interface SettingsCloseGuard {
   requestClose: () => boolean;
 }
 
-const NAV_TOP: { id: SettingsTab; label: string }[] = [{ id: "general", label: "通用" }];
-
-const NAV_AGENTS: { id: SettingsTab; label: string }[] = [
+const NAV: { id: SettingsTab; label: string }[] = [
+  { id: "general", label: "通用" },
   { id: "providers", label: "供应商" },
   { id: "subthreads", label: "默认模型" },
   { id: "mcp", label: "MCP" },
+  { id: "update", label: "软件更新" },
 ];
-
-// 系统区：软件更新（在线更新 / 回滚，不走 Agents 组）。
-const NAV_SYS: { id: SettingsTab; label: string }[] = [{ id: "update", label: "软件更新" }];
 
 const THEME_OPTIONS: { value: ThemeMode; label: string; icon: IconName }[] = [
   { value: "light", label: "浅色", icon: "sun" },
@@ -181,38 +178,12 @@ export default function Settings({
   })();
   const isEditing = ps.editingId !== null;
 
-  const topNav = NAV_TOP;
-  const agentNav = NAV_AGENTS;
-  const sysNav = NAV_SYS;
-
   return (
     <div className="set-wrap">
       <div className="set-delta-layout">
         <aside className="set-delta-side" aria-label="设置导航">
           <nav className="set-delta-nav">
-            {topNav.map((x) => (
-              <button
-                key={x.id}
-                aria-current={activeTab === x.id ? "true" : undefined}
-                className={`set-delta-item${activeTab === x.id ? " is-active" : ""}`}
-                onClick={() => requestTabChange(x.id)}
-              >
-                {x.label}
-              </button>
-            ))}
-            {agentNav.length > 0 && <div className="set-delta-group">智能体</div>}
-            {agentNav.map((x) => (
-              <button
-                key={x.id}
-                aria-current={activeTab === x.id ? "true" : undefined}
-                className={`set-delta-item${activeTab === x.id ? " is-active" : ""}`}
-                onClick={() => requestTabChange(x.id)}
-              >
-                {x.label}
-              </button>
-            ))}
-            {sysNav.length > 0 && <div className="set-delta-group">系统</div>}
-            {sysNav.map((x) => (
+            {NAV.map((x) => (
               <button
                 key={x.id}
                 aria-current={activeTab === x.id ? "true" : undefined}

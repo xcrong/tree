@@ -943,7 +943,6 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .set-delta-layout { display: flex; flex: 1; min-height: 0; min-width: 0; height: 100%; }
 .set-delta-side { width: 210px; flex-shrink: 0; border-right: 1px solid var(--tree-border); padding-right: var(--tree-space-3); margin-right: var(--tree-space-4); display: flex; flex-direction: column; gap: var(--tree-space-2); min-width: 0; }
 .set-delta-nav { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; flex: 1; min-height: 0; }
-.set-delta-group { font-size: var(--tree-font-2xs); color: var(--tree-text-dim); margin: var(--tree-space-2) 0 2px; padding: 0 var(--tree-space-2); }
 .set-delta-item { text-align: left; background: none; border: none; border-radius: var(--tree-radius-md); padding: 6px var(--tree-space-2); font-size: var(--tree-font-sm); color: var(--tree-text-dim); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .set-delta-item:hover { background: var(--tree-accent-soft-bg); color: var(--tree-text-primary); }
 .set-delta-item.is-active { background: var(--tree-badge-bg); color: var(--tree-text-primary); font-weight: 600; }
