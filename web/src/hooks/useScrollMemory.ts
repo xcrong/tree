@@ -160,14 +160,16 @@ export function useScrollMemory(
   }, [slot, scrollerRef]);
 
   useLayoutEffect(() => {
-    const el = scrollerRef.current;
-    if (!el || !slot) return;
+    // 槽位一变（含离场到空槽）就作废接管态：离开 Tab 时 .scroll 已卸载，切回是全新节点
+    //（scrollTop=0），旧节点的「用户已接管」不得挡住回来的恢复，否则切回同一 Thread
+    // 直接短路停在最顶部。故槽位登记先于空槽早退。
     if (prevSlotRef.current !== slot) {
       tookOverRef.current = false;
       prevSlotRef.current = slot;
-    } else if (tookOverRef.current) {
-      return;
     }
+    const el = scrollerRef.current;
+    if (!el || !slot) return;
+    if (tookOverRef.current) return;
 
     const memo = readAll()[slot];
     const center = consumePendingCenter(slot);
