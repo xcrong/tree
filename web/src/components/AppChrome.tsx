@@ -2,6 +2,7 @@
 // 只做展示与转发，状态与回调仍归 App 单点管理；从 App.tsx 拆出以守单文件 1000 行红线。
 import { Suspense, lazy, useCallback, useMemo, useState, type ChangeEvent, type ReactNode, type RefObject } from "react";
 import Dialog from "./Dialog";
+import PixelTree from "./PixelTree";
 import type { SettingsCloseGuard, SettingsTab } from "./Settings";
 import type { Branch, ProviderInfo, StatusInfo, Thread } from "../types";
 import { createBranch, toErrorMessage } from "../api/client";
@@ -20,7 +21,12 @@ export function clampRightPanelWidth(w: number): number {
   return Math.min(640, Math.max(320, Math.round(w)));
 }
 export function LazyFallback() {
-  return <div className="stream-empty">加载中…</div>;
+  return (
+    <div className="brand-empty">
+      <span className="brand-empty-tree"><PixelTree kind="sapling" scale={1.6} growth /></span>
+      <span>加载中…</span>
+    </div>
+  );
 }
 
 /** 选中 Thread 的直属子任务汇总（running/failed 计数）：纯计算下沉，App 侧 useMemo 包一层即可。 */
@@ -197,11 +203,19 @@ export function ThreadMainEmpty({
   onCreateBranch: () => void;
   manualForm: ReactNode;
 }) {
-  if (kind === "loading") return <div className="stream-empty">加载中…</div>;
-  if (kind === "failed") return <div className="stream-empty">后端不可达，检查服务是否启动</div>;
+  if (kind === "loading") return <LazyFallback />;
+  if (kind === "failed") {
+    return (
+      <div className="brand-empty">
+        <span className="brand-empty-tree"><PixelTree kind="oak" state="bare" scale={1.4} /></span>
+        <span>后端不可达，检查服务是否启动</span>
+      </div>
+    );
+  }
   return (
-    <div className="stream-empty">
-      暂无 Branch，先新建 Branch 再建 Thread
+    <div className="brand-empty">
+      <span className="brand-empty-tree"><PixelTree kind="sprout" scale={1.8} /></span>
+      <span>暂无 Branch，先新建 Branch 再建 Thread</span>
       <div className="set-row" style={{ marginTop: 8 }}>
         <button className="btn-primary" onClick={onCreateBranch} disabled={branchPicking}>
           {branchPicking ? "等待系统选择…" : "+ 新建 Branch"}

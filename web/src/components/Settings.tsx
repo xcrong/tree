@@ -7,6 +7,7 @@ import { useDefaultsSettings } from "../hooks/useDefaultsSettings";
 import { useProvidersSettings } from "../hooks/useProvidersSettings";
 import type { ProviderInfo } from "../types";
 import { Icon, type IconName } from "./icons";
+import AboutSection from "./settings/AboutSection";
 import DefaultsSection from "./settings/DefaultsSection";
 import McpSection from "./settings/McpSection";
 import ProviderCard from "./settings/ProviderCard";
@@ -332,48 +333,51 @@ export default function Settings({
           {activeTab === "update" && <UpdateSection online={online} />}
           {activeTab === "mcp" && <McpSection online={online} />}
           {activeTab === "general" && (
-            <section className="set-section" aria-label="通用">
-              <div className="set-theme-block">
-                <h3 className="set-h">主题</h3>
-                <div className="set-theme-cards" role="radiogroup" aria-label="主题">
-                  {THEME_OPTIONS.map(({ value, label, icon }) => (
-                    <button
-                      key={value}
-                      type="button"
-                      role="radio"
-                      aria-checked={ds.theme === value}
-                      className={`set-theme-card${ds.theme === value ? " is-active" : ""}`}
-                      onClick={() => ds.handleThemeChange(value)}
-                      title={`${label}（${value === "system" ? "跟随系统外观" : value === "light" ? "锁浅色" : "锁深色"}）`}
-                    >
-                      <Icon name={icon} size={20} strokeWidth={1.8} />
-                      <span>{label}</span>
-                    </button>
-                  ))}
+            <>
+              <section className="set-section" aria-label="通用">
+                <div className="set-theme-block">
+                  <h3 className="set-h">主题</h3>
+                  <div className="set-theme-cards" role="radiogroup" aria-label="主题">
+                    {THEME_OPTIONS.map(({ value, label, icon }) => (
+                      <button
+                        key={value}
+                        type="button"
+                        role="radio"
+                        aria-checked={ds.theme === value}
+                        className={`set-theme-card${ds.theme === value ? " is-active" : ""}`}
+                        onClick={() => ds.handleThemeChange(value)}
+                        title={`${label}（${value === "system" ? "跟随系统外观" : value === "light" ? "锁浅色" : "锁深色"}）`}
+                      >
+                        <Icon name={icon} size={20} strokeWidth={1.8} />
+                        <span>{label}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <p className="set-note">跟随系统时随系统外观切换，无需 JS 监听。</p>
                 </div>
-                <p className="set-note">跟随系统时随系统外观切换，无需 JS 监听。</p>
-              </div>
-              <div className="set-general-block">
-                <h3 className="set-h">续跑</h3>
-                <label className={`set-toggle-row${!online || !ds.defaults || ds.defaultsSaving ? " is-disabled" : ""}`}>
-                  <input
-                    type="checkbox"
-                    checked={!!ds.defaults?.llmJudgeContinue}
-                    disabled={!online || !ds.defaults || ds.defaultsSaving}
-                    onChange={(e) => void ds.handleLLMJudgeToggle(e.target.checked)}
-                    aria-label="LLM 判定未完工续跑"
-                  />
-                  <span className="set-toggle-text">
-                    <span className="set-toggle-title">LLM 判定未完工续跑（实验性）</span>
-                    <span className="set-note">
-                      默认关闭。关闭时只按确定性信号续跑（冒号结尾、输出截断、空正文、未知工具提示）；打开后模型零工具调用收尾时还会额外用本 turn
-                      同款模型判断是否烂尾并自动续跑，每轮多一次模型调用，仅在需要时手动打开。
+                <div className="set-general-block">
+                  <h3 className="set-h">续跑</h3>
+                  <label className={`set-toggle-row${!online || !ds.defaults || ds.defaultsSaving ? " is-disabled" : ""}`}>
+                    <input
+                      type="checkbox"
+                      checked={!!ds.defaults?.llmJudgeContinue}
+                      disabled={!online || !ds.defaults || ds.defaultsSaving}
+                      onChange={(e) => void ds.handleLLMJudgeToggle(e.target.checked)}
+                      aria-label="LLM 判定未完工续跑"
+                    />
+                    <span className="set-toggle-text">
+                      <span className="set-toggle-title">LLM 判定未完工续跑（实验性）</span>
+                      <span className="set-note">
+                        默认关闭。关闭时只按确定性信号续跑（冒号结尾、输出截断、空正文、未知工具提示）；打开后模型零工具调用收尾时还会额外用本 turn
+                        同款模型判断是否烂尾并自动续跑，每轮多一次模型调用，仅在需要时手动打开。
+                      </span>
                     </span>
-                  </span>
-                </label>
-                {ds.defaultsError !== "" && <div className="set-error">{ds.defaultsError}</div>}
-              </div>
-            </section>
+                  </label>
+                  {ds.defaultsError !== "" && <div className="set-error">{ds.defaultsError}</div>}
+                </div>
+              </section>
+              <AboutSection />
+            </>
           )}
         </div>
       </div>

@@ -418,7 +418,7 @@ export default memo(function Sidebar({
           {/* 品牌位是静态橡树（growth 默认关）；TreeCursor 只属于流式光标 */}
           <PixelTree kind="oak" scale={1.5} />
         </span>
-        <span className="brand-name">tree</span>
+        <span className="brand-name" title="TreeAgent — tree" aria-label="TreeAgent 品牌位">tree</span>
         <span className="brand-actions">
           <span className="status-gear-wrap">
             <button

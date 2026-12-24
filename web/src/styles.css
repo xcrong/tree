@@ -226,6 +226,11 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 /* 流：单列全宽左对齐，无气泡；顶部留白属于内容，不占 sticky 的滚动容器顶部。 */
 .stream { display: flex; flex-direction: column; gap: var(--tree-space-4); max-width: 860px; padding-top: 20px; }
 .stream-empty { color: var(--tree-text-dim); font-size: var(--tree-font-sm); padding: var(--tree-space-4) 0; }
+/* 品牌化空态/加载/兜底：像素树 + 关键文案走主文色（--tree-text-dim 仅辅助文案，见 DESIGN_SYSTEM §2.2） */
+.brand-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--tree-space-2); padding: var(--tree-space-4) var(--tree-space-3); text-align: center; color: var(--tree-text-primary); font-size: var(--tree-font-sm); }
+.brand-empty-tree { display: inline-flex; align-items: flex-end; }
+.brand-empty-detail { margin: 0; color: var(--tree-text-secondary); font-size: var(--tree-font-xs); }
+.brand-empty p { margin: 0; }
 .stream-title { font-size: var(--tree-font-xl); line-height: 1.4; margin: 0; }
  /* SubThread 回父快捷：置于流尾终态正文之后（阅读落点在底部，出口随读点走），窄屏标题截断不撑宽 */
 .parent-thread-back { align-self: flex-start; display: inline-flex; align-items: center; gap: var(--tree-space-1); max-width: 100%; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); color: var(--tree-accent); font-size: var(--tree-font-sm); line-height: 1.5; padding: var(--tree-space-1) var(--tree-space-3); cursor: pointer; }
