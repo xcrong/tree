@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useCallback, useEffect, useState, type RefObject } from "react";
 import {
   fetchVersion,
   getDefaults,
@@ -45,10 +45,12 @@ export function useAppStartup({
   setSelectedThreadId: React.Dispatch<React.SetStateAction<string>>;
   setHasUpdate: React.Dispatch<React.SetStateAction<boolean>>;
   loadedRef: RefObject<Set<string>>;
-  // 事件订阅起点（最早快照的 X-Event-Cursor；缺游标头时为空串）。
-  setEventCursor: (cursor: string) => void;
+  // 事件订阅起点（最早快照的 X-Event-Cursor；缺游标头时为空串）；重试时置 undefined 断开旧订阅。
+  setEventCursor: (cursor: string | undefined) => void;
 }) {
   const [startupState, setStartupState] = useState<StartupState>("loading");
+  // 启动失败后供主区「重试连接」重跑整条初始化链（递增代次触发 effect，旧请求由 cancelled 作废）。
+  const [attempt, setAttempt] = useState(0);
   // 启动探活：health 通即 live（空列表也是 live，走空态）；
   // 不通只显示离线空态，不编任何假数据。
   // branches 只装 ID：Branch 内Thread 走摘要列表接口拉摘要（含 SubThread），选中项全量由驻留 effect 补拉。
@@ -136,7 +138,14 @@ export function useAppStartup({
     return () => {
       cancelled = true;
     };
-    // 启动只跑一次：deps 里的 setter 均为 useState 稳定引用、loadedRef 为 ref，身份恒定不会重跑。
-  }, [loadedRef, setOnline, setProviders, setDefaults, setBackendText, setBranches, setOpenBranchIds, setThreads, setSelectedThreadId, setHasUpdate, setStartupState, setEventCursor]);
-  return { startupState };
+    // 启动只跑一次（或重试代次递增时重跑）：deps 里的 setter 均为 useState 稳定引用、loadedRef 为 ref。
+  }, [attempt, loadedRef, setOnline, setProviders, setDefaults, setBackendText, setBranches, setOpenBranchIds, setThreads, setSelectedThreadId, setHasUpdate, setStartupState, setEventCursor]);
+  const retryStartup = useCallback(() => {
+    setStartupState("loading");
+    setOnline(false);
+    setBackendText("连接中…");
+    setEventCursor(undefined);
+    setAttempt((n) => n + 1);
+  }, [setBackendText, setOnline, setEventCursor]);
+  return { startupState, retryStartup };
 }

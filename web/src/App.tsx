@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Sidebar from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
 import MainTabs from "./components/MainTabs";
@@ -31,6 +31,7 @@ import { useThreadSelection } from "./hooks/useThreadSelection";
 import { useBranchMutations } from "./hooks/useBranchMutations";
 import { useThreadMutations } from "./hooks/useThreadMutations";
 import { useBuildFreshness } from "./hooks/useBuildFreshness";
+import { useIsMobileViewport } from "./hooks/useIsMobileViewport";
 
 // Git 视图懒加载拆出首屏包（设置/终端/右面板的懒加载与展示块在 AppChrome）；
 // 挂载语义不变——Suspense 只在首次挂载 suspend 时出 fallback。
@@ -73,6 +74,16 @@ export default function App() {
     threads,
     setTabsByThread,
   });
+  const isMobileViewport = useIsMobileViewport();
+  // 移动抽屉打开时主区/底栏 inert，焦点只能在抽屉内；关闭时 effect cleanup 自动还原。
+  useEffect(() => {
+    if (!isMobileViewport || !layout.sidebarOpen) return;
+    const els = [document.querySelector(".main"), document.querySelector(".statusbar")].filter(Boolean) as Element[];
+    for (const el of els) el.setAttribute("inert", "");
+    return () => {
+      for (const el of els) el.removeAttribute("inert");
+    };
+  }, [isMobileViewport, layout.sidebarOpen]);
   const { loadedRef, bumpBranchLoadGen, refreshBranches, adoptCreatedBranch, handleSidebarToggleBranch } = useBranchLoader({
     branches,
     openBranchIds,
@@ -167,7 +178,7 @@ export default function App() {
   const gitGate = useGitBusyGate();
   const { gitStatus, ctxInfo, gitBusy, gitAction, handleGitAction } = useGitContextPolling({ online, selectedThreadId, gate: gitGate });
 
-  const { startupState } = useAppStartup({
+  const { startupState, retryStartup } = useAppStartup({
     setOnline,
     setProviders,
     setDefaults,
@@ -360,13 +371,21 @@ export default function App() {
         <button
           type="button"
           className="sidebar-scrim"
-          aria-label="关闭 Thread 列表"
+          aria-hidden="true"
+          tabIndex={-1}
           onClick={layout.handleSidebarToggle}
         />
       )}
       <main className="main">
         <div className="mobile-topbar">
-          <button type="button" className="mobile-nav-btn" onClick={layout.handleSidebarToggle}>
+          <button
+            type="button"
+            className="mobile-nav-btn"
+            aria-expanded={layout.sidebarOpen}
+            aria-controls="app-sidebar"
+            aria-label={layout.sidebarOpen ? "关闭 Thread 列表" : "打开 Thread 列表"}
+            onClick={layout.handleSidebarToggle}
+          >
             <Icon name="panel-left" /> Thread
           </button>
           <span className="mobile-topbar-title">{selected?.title || "tree"}</span>
@@ -410,6 +429,7 @@ export default function App() {
                 kind={startupState === "loading" ? "loading" : startupState === "failed" ? "failed" : "empty"}
                 branchPicking={branchMutations.branchPicking}
                 onCreateBranch={() => void branchMutations.handlePickAndCreateBranch()}
+                onRetry={retryStartup}
                 manualForm={manualBranchForm}
               />
             ) : (
@@ -439,7 +459,7 @@ export default function App() {
       {layout.panelMount && (
         <RightPanelMount tid={layout.panelMount.tid} width={layout.rightPanelWidth} panelOpen={layout.showRightPanel} onResize={layout.handleRightPanelResize} onClose={layout.handleCloseRightPanel} onInsert={threadMutations.handleInsertTerminalText} onSend={threadMutations.handleSendTerminalText} />
       )}
-      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={threadMutations.handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint="SubThread 模型请在设置的「默认模型」配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={threadMutations.handleStatusBarStop} gitBusy={gitBusy} gitAction={gitAction} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} inflight={inflight} />
+      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={showDiff ? null : gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={threadMutations.handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint="SubThread 模型请在设置的「默认模型」配，底栏只改 Thread" canStop={selected?.status === "running"} stopping={stopping} onStop={threadMutations.handleStatusBarStop} gitBusy={gitBusy} gitAction={gitAction} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} inflight={inflight} />
       {settingsOpen && (
         <SettingsDialog
           online={online}

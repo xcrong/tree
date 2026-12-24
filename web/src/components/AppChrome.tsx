@@ -8,6 +8,7 @@ import type { Branch, ProviderInfo, StatusInfo, Thread } from "../types";
 import { createBranch, toErrorMessage } from "../api/client";
 import { log } from "../log";
 import { buildCombos, comboValue, parseCombo } from "../utils/providerCombos";
+import { showToast } from "../utils/toast";
 
 // 重组件懒加载：设置/终端（xterm）/右侧面板拆出首屏包，首次打开才拉 chunk；
 // 挂载语义不变——已挂载实例的显隐/卸载仍由各处原渲染条件管，Suspense 只在首次挂载 suspend 时出 fallback。
@@ -22,7 +23,7 @@ export function clampRightPanelWidth(w: number): number {
 }
 export function LazyFallback() {
   return (
-    <div className="brand-empty">
+    <div className="brand-empty" role="status">
       <span className="brand-empty-tree"><PixelTree kind="sapling" scale={1.6} growth /></span>
       <span>加载中…</span>
     </div>
@@ -63,7 +64,9 @@ export function useManualBranch(adopt: (nb: Branch) => void, onConnected: () => 
         return nb;
       } catch (e) {
         log.warn("app.create_branch_manual_failed", "手动路径新建 Branch 失败", e);
-        setError(toErrorMessage(e));
+        const msg = toErrorMessage(e);
+        setError(msg);
+        showToast(`新建 Branch 失败：${msg}`, "error");
         return null;
       } finally {
         setSubmitting(null);
@@ -196,19 +199,28 @@ export function ThreadMainEmpty({
   kind,
   branchPicking,
   onCreateBranch,
+  onRetry,
   manualForm,
 }: {
   kind: "loading" | "failed" | "empty";
   branchPicking: boolean;
   onCreateBranch: () => void;
+  onRetry?: () => void;
   manualForm: ReactNode;
 }) {
   if (kind === "loading") return <LazyFallback />;
   if (kind === "failed") {
     return (
-      <div className="brand-empty">
+      <div className="brand-empty" role="alert">
         <span className="brand-empty-tree"><PixelTree kind="oak" state="bare" scale={1.4} /></span>
         <span>后端不可达，检查服务是否启动</span>
+        {onRetry && (
+          <div className="set-row" style={{ marginTop: 8 }}>
+            <button type="button" className="btn-primary" onClick={onRetry}>
+              重试连接
+            </button>
+          </div>
+        )}
       </div>
     );
   }

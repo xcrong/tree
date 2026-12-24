@@ -5,7 +5,7 @@
 
 ## 1. 设计语言（一句话）
 
-**纸 + 墨 + 苔，树蓝点睛**——浅色是纸面（`#fafafa` 底），深色是墨绿黑（`#0e1310` 底，非纯黑），主行动色沿用树蓝（浅 `#2f6feb`／深提亮 `#6b9bff`），苔绿（`#4c7a57`／`#82b28d`）只作状态点缀；像素树资产（叶三点绿 + 木两阶 + 抖动噪点）是「树」的唯一图形语言，只落在树图元与状态块上，不外溢到排版。
+**纸 + 墨 + 苔，树蓝点睛**——浅色是纸面（`#fafafa` 底），深色是墨绿黑（`#0e1310` 底，非纯黑），主行动色沿用树蓝（浅 `#2563d9`／深提亮 `#6b9bff`），苔绿（`#4c7a57`／`#82b28d`）只作状态点缀；像素树资产（叶三点绿 + 木两阶 + 抖动噪点）是「树」的唯一图形语言，只落在树图元与状态块上，不外溢到排版。
 
 为什么不用三件套默认：BlockNote/Mantine 已退场（`package.json`／`bun.lock` 均无 `@blocknote/*`、`@mantine/*`，禁止重新引入）；当前栈是 `React + TipTap（仅尾输入一处实例）+ react-markdown/remark-gfm/remark-math+rehype-katex（历史只读渲染，含 KaTeX 数学公式）`，样式全部手写 `var(--tree-*)`，无组件库主题可套，也不装任何 GPL/Proprietary 扩展。
 
@@ -29,18 +29,20 @@
 |---|---|---|
 | `--tree-text-primary` | `#1a1a1a` | `#e6ebe6` |
 | `--tree-text-secondary` | `#444` | `#b7c1b7` |
-| `--tree-text-dim` | `#888`（仅辅助文案，不承载关键信息） | `#8d968d` |
-| `--tree-text-faint` | `#999`（流式 thinking 最弱一档） | `#6b746b` |
+| `--tree-text-dim` | `#5f5f5f`（AA：白底 6.39:1） | `#a8b3a8` |
+| `--tree-text-faint` | `#6b6b6b`（AA：白底 5.33:1） | `#9aa59a` |
 
 ### 2.3 颜色：行动／点缀
 
 | Token | 浅 | 深 |
 |---|---|---|
-| `--tree-accent` | `#2f6feb` 树蓝 | `#6b9bff`（提亮保对比） |
+| `--tree-accent` | `#2563d9` 树蓝 | `#6b9bff`（提亮保对比） |
 | `--tree-accent-soft-bg` | `#eef3ff` | `#16233d` |
 | `--tree-accent-soft-border` | `#c7d8ff` | `#2f4d84` |
 | `--tree-accent-press-bg` | `#e2e8ff` | `#24365c` |
 | `--tree-moss` | `#4c7a57` | `#82b28d` |
+| `--tree-user-bg` | `#e6efff` | `#1b2c52` |
+| `--tree-user-border` | `#b9d1ff` | `#35558f` |
 
 ### 2.3.1 颜色：像素树资产（叶咬合 `--tree-moss`，两模式不共用）
 
@@ -65,10 +67,10 @@
 
 | Token | 浅 | 深 |
 |---|---|---|
-| `--tree-status-ok` ／ `-bg` | `#1a7f37` ／ `#e6f4ea` | `#3fb950` ／ `#122b1c` |
+| `--tree-status-ok` ／ `-bg` | `#157030` ／ `#e6f4ea` | `#3fb950` ／ `#122b1c` |
 | `--tree-status-danger` ／ `-bg` | `#d1242f` ／ `#fdecea` | `#e5534b` ／ `#3d2222` |
 | `--tree-status-warn` | `#e6a700` | `#d9a400` |
-| `--tree-status-pending` | `#bbb` | `#6b746b` |
+| `--tree-status-pending` | `#8a8a8a` | `#6b746b` |
 | `--tree-mask` | `rgba(0,0,0,0.35)` | `rgba(0,0,0,0.6)` |
 
 ### 2.5 颜色：代码／终端（终端恒暗面，两模式不切换）
@@ -92,7 +94,7 @@
 | 圆角 | `--tree-radius-sm／md／lg／xl` → `4／6／8／10px` |
 | 阴影 | `--tree-shadow-md`／`--tree-shadow-lg`（深色切大透明度黑；小号 shadow token 已删） |
 | 动效 | `--tree-duration 120ms` ／ `--tree-ease ease` ／ `--tree-grow`（像素小树分层生长节拍，`@keyframes px-*` 在 `styles.css`） |
-| 焦点／选中 | `--tree-focus-ring`（2px accent 光环） ／ `--tree-selection-bg` |
+| 焦点／选中 | `--tree-focus-ring`（2px accent 实色环，不透明） ／ `--tree-selection-bg` |
 
 旧兼容别名（`--bg／--panel／--border／--text／--dim／--accent／--s1..s5／--set-*`）已全部删除，`styles.css`／tsx 零引用，新代码只用 `--tree-*` 语义 token。
 
@@ -112,7 +114,7 @@
 ### 3.2 TreeRow（侧栏行）
 
 `.tree-row`（hover 上 `--tree-bg-hover`）／ `.active`（accent 边 + `--tree-bg-active` 底）／ `.is-archived`（`opacity .65`，归档态）。
-行内：`.chev`（无子节点加 `.hidden` 占位保对齐，展开加 `.open` 转 90°）＋ `.tree-node`（按钮本体）＋ `.node-title`（13px 单行省略）＋ `.node-actions`（默认隐藏，hover／focus-within／active 才 `display:flex`，内放 `.icon-btn`，危险项加 `.danger`）。
+行内：`.chev`（无子节点加 `.hidden` 占位保对齐，展开加 `.open` 转 90°）＋ `.tree-node`（按钮本体，hover／focus-within／确认态右内边距留给操作层）＋ `.node-title`（13px 单行省略）＋ `.node-actions`（默认 `opacity:0; visibility:hidden`，hover／focus-within／确认态才显形；隐藏态退出 Tab 序，内放 `.icon-btn`，危险项加 `.danger`）。
 状态位 `.dot`：16×16 居中容器，只负责对齐（**不设背景色、不画形状**），内部嵌 `ThreadIcon`（`Status → PixelTree` 死映射，**树的形态即状态**）：`running` sapling + 生长动画（活着正在长）／`succeeded` oak `fruit`（挂果）／`failed` oak `bare`（光秃）／`pending` sprout 苗／`cancelled` sprout + `opacity .5`／`interrupted` sprout + `opacity .5`（被重启打断待续跑）／`archived` oak bare + `opacity .4`；未知值兜底 pending。`scale` 按 kind 挑（oak 1.0／sapling 1.4／sprout 1.8），三种树显示高度都落在 14~16px。`.dot` 有两种契约：侧栏／SubThread 卡为容器型（`role="img"`＋`aria-label={status}`，内嵌 `ThreadIcon` 出图，`.status-*` 后缀只作语义钩子、不供色）；唯一例外是 `.done-line` 的 6px 供色点（`.done-line .dot.status-succeeded／failed／pending` 以状态色填底），该处不嵌图标。语义仍由外层 span 的 `role="img"` + `aria-label` 承担，SVG 一律 `aria-hidden`。**状态方块 `StatusBlock` 退到底栏专用**（backend 心跳），侧栏不再用色块。
 
 - Branch图标 `.branch-icon`：同为容器，内嵌 `PixelBlock.GrassBlock` 草方块地块（12×9、`scale 1.2`，顶面 2 行草 + 侧面土三档噪点，色走 `--tree-px-grass*`／`--tree-px-dirt*`），CSS 不再手画文件夹。
@@ -122,7 +124,7 @@
 | 类 | 用法 |
 |---|---|
 | `.card` ＋ `.card-title` | 通用卡；标题 12px 加粗 dim 色 |
-| `.dispatch-card` | SubThread 首条父指令卡：`card`＋左侧 3px accent 边＋淡蓝底 |
+| `.dispatch-card` | SubThread 首条父指令卡：`card`＋左侧 3px accent 边＋中性 `--tree-bg-base` 底（不再用淡蓝底，避免与用户发言色带撞色） |
 | `.subthread`（button） | SubThread 卡可点整行：hover 上 hover 底＋accent 边；内 `.subthread-text` 单行省略、`.subthread-kind` dim 色、`.subthread-chev` 右箭头 `›` |
 | `.done-line`（button） | 终态行：同 subthread hover 规则，内 `.done-text` 占满省略 |
 
@@ -142,7 +144,7 @@
 
 设置布局 `set-delta-*`：`.set-delta-layout` 为左右两栏——左导航 `.set-delta-side` 宽 210px（顶部搜索 `.set-delta-search`、分组导航 `.set-delta-nav`／`.set-delta-group`／`.set-delta-item`（激活 `.is-active`）、底部 `.set-delta-foot` 放全宽关闭钮 `.set-delta-footbtn`），右主区 `.set-delta-main` 独立滚动。≤720px 时布局折叠为单列：侧栏全宽、底边框分隔，主区在下。
 
-焦点环例外（不止统一 2px outline）：`.set-input:focus` 走 `--tree-focus-ring` 影环（`box-shadow`）；底栏 `.ctx-tree-btn:focus-visible` 为 1px inset outline（`outline-offset: -1px`，见 §3.7）。
+焦点环：统一 2px accent 实色环；输入类走 `--tree-focus-ring`（`box-shadow: 0 0 0 2px var(--tree-accent)`），按钮类走 2px outline；底栏 `.ctx-tree-btn:focus-visible`、`.inflight-badge:focus-visible` 为 2px inset outline（`outline-offset: -2px`，见 §3.7）。
 
 ### 3.7 StatusBar（统一底栏，全宽沉底）
 
@@ -188,7 +190,7 @@
 3. 无值回落：无 `data-theme` 时 `tokens.css` 底部 `prefers-color-scheme: dark` 块接管，无需 JS 监听系统变化。
 4. 首屏防闪：`main.tsx` 在首帧渲染前同步调 `initTheme()`（读缓存即设 `dataset`），import 顺序固定 `tokens.css` → `styles.css` → `gitview.css` → `mobile.css`。
 5. 终端恒暗面：`.terminal` 只用 `--tree-term-*`，深浅两模式色值相同，截图断言时不做双份快照。
-6. AA 对照：正文 primary 两模式对比均 ＞10:1；`.btn-primary` 反白字取面板色（`.new-dialog-btn` 不在此列：badge 底＋primary 字，非反白），深色下面板为暗色、树蓝已提亮，对比约 6.5:1（见 `styles.css` 注释）；`--tree-text-dim`（浅 `#888`）对比仅约 3.5:1，只许用于辅助说明／占位，关键操作文案必须用 primary／secondary；`prefers-reduced-motion` 下全局关动效。
+6. AA 对照：正文 primary 两模式对比均 ＞10:1；`.btn-primary` 反白字取面板色；浅色 `--tree-text-dim` `#5f5f5f`（白底 6.39:1）与 `--tree-text-faint` `#6b6b6b`（5.33:1）已达 AA，`--tree-accent` `#2563d9` 在淡蓝软底上 ≥4.5:1，`--tree-status-ok` `#157030` 在 `#e6f4ea` 上 ≥4.5:1；`prefers-reduced-motion` 下全局关动效。
 
 ## 6. 用量示例与校验
 

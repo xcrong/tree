@@ -31,14 +31,14 @@
   --tree-text-faint: #6b6b6b;         /* 流式 thinking 等最弱一档（达 AA：白底 5.33:1、badge 底 4.68:1） */
 
   /* —— 颜色：行动 / 点缀 —— */
-  --tree-accent: #2f6feb;             /* 树蓝主行动色 */
+  --tree-accent: #2563d9;             /* 树蓝主行动色（加深一档保 11-12px 文字 AA） */
   --tree-accent-soft-bg: #eef3ff;     /* 淡蓝底（active / badge-up） */
   --tree-accent-soft-border: #c7d8ff; /* 淡蓝边 */
   --tree-accent-press-bg: #e2e8ff;    /* 按钮 hover 深一档 */
   --tree-moss: #4c7a57;               /* 苔绿：次级点缀（年轮 / 枝干意象） */
-  /* 用户发言色带：树蓝同族但比 accent-soft-bg 实一档，读流时"我说的那段"要一眼能捞出来 */
-  --tree-user-bg: #e9f0ff;
-  --tree-user-border: #cbdcff;
+  /* 用户发言色带：比 accent-soft-bg 更实一档，读流时"我说的那段"要一眼能捞出来；dispatch 卡改中性底避免撞色 */
+  --tree-user-bg: #e6efff;
+  --tree-user-border: #b9d1ff;
 
   /* —— 颜色：像素树资产（叶三点绿咬合 --tree-moss，木两阶，地块四色） ——
    * 2D 里伪造体素体积靠这组明暗阶 + 抖动噪点；色值只在 tokens 定义，组件禁裸 hex。 */
@@ -56,13 +56,13 @@
   --tree-px-dirt-lo: #553f2a;         /* 土暗 */
 
   /* —— 颜色：状态 —— */
-  --tree-status-ok: #1a7f37;
+  --tree-status-ok: #157030;
   --tree-status-ok-bg: #e6f4ea;
   --tree-status-danger: #d1242f;
   --tree-status-danger-bg: #fdecea;
   --tree-status-warn: #e6a700;
   --tree-status-warn-text: #8a5f00;   /* warn 文字色（填充色仍用 --tree-status-warn；达 AA：白底 5.65:1、badge 底 4.96:1） */
-  --tree-status-pending: #bbb;
+  --tree-status-pending: #8a8a8a;
   --tree-mask: rgba(0, 0, 0, 0.35);   /* 弹窗遮罩 */
 
   /* —— 颜色：代码 / 终端（两模式共用，终端恒为暗面） —— */
@@ -122,8 +122,8 @@
   --tree-duration: 120ms;
   --tree-ease: ease;
   --tree-grow: 4.8s steps(1) infinite backwards; /* 像素小树分层生长节拍：干→冠自下而上逐层叠出，backwards 让正 delay 等待期保持藏树 */
-  --tree-focus-ring: 0 0 0 2px rgba(47, 111, 235, 0.25);
-  --tree-selection-bg: rgba(47, 111, 235, 0.18);
+  --tree-focus-ring: 0 0 0 2px var(--tree-accent);
+  --tree-selection-bg: rgba(37, 99, 217, 0.18);
 
 }
 
@@ -150,8 +150,8 @@ html[data-theme="dark"] {
   --tree-moss: #82b28d;
 
   /* 用户发言色带：墨底上压蓝，底与边都要和 #0e1310 拉开可见差 */
-  --tree-user-bg: #16213a;
-  --tree-user-border: #2c4066;
+  --tree-user-bg: #1b2c52;
+  --tree-user-border: #35558f;
 
   /* 像素树资产：深色整体提亮保对比，--tree-px-leaf 仍等于 --tree-moss */
   --tree-px-leaf-hi: #a3cca9;
@@ -184,7 +184,7 @@ html[data-theme="dark"] {
   --tree-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
   --tree-shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.55);
 
-  --tree-focus-ring: 0 0 0 2px rgba(107, 155, 255, 0.4);
+  --tree-focus-ring: 0 0 0 2px var(--tree-accent);
   --tree-selection-bg: rgba(107, 155, 255, 0.32);
 
 }
@@ -213,8 +213,8 @@ html[data-theme="dark"] {
     --tree-moss: #82b28d;
 
     /* 用户发言色带：同 html[data-theme="dark"]，系统深色回落块逐字补齐 */
-    --tree-user-bg: #16213a;
-    --tree-user-border: #2c4066;
+    --tree-user-bg: #1b2c52;
+    --tree-user-border: #35558f;
 
     --tree-px-leaf-hi: #a3cca9;
     --tree-px-leaf: var(--tree-moss);
@@ -246,7 +246,7 @@ html[data-theme="dark"] {
     --tree-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
     --tree-shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.55);
 
-    --tree-focus-ring: 0 0 0 2px rgba(107, 155, 255, 0.4);
+    --tree-focus-ring: 0 0 0 2px var(--tree-accent);
     --tree-selection-bg: rgba(107, 155, 255, 0.32);
 
   }

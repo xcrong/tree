@@ -219,7 +219,10 @@ export function useThreadMutations({
     (next: StatusInfo) => {
       // 底栏面：switchMainModel 只透传原文，本入口落 backendText（设置页入口则由 Settings 内联直显，不写底栏免双报）。
       void switchMainModel(next).then((r) => {
-        if (typeof r === "string" && r !== "") setBackendText(r);
+        if (typeof r === "string" && r !== "") {
+          setBackendText(r);
+          showToast(r, "error");
+        }
       });
     },
     [switchMainModel, setBackendText],
@@ -258,7 +261,9 @@ export function useThreadMutations({
           return true;
         } catch (e) {
           log.warn("app.compact_failed", "compact 失败 thread=" + selected.id + " mode=" + (mode ?? "snapshot"), e);
-          setBackendText(`compact 失败：${toErrorMessage(e)}`);
+          const msg = `compact 失败：${toErrorMessage(e)}`;
+          setBackendText(msg);
+          showToast(msg, "error");
           return false;
         }
       }
@@ -288,8 +293,9 @@ export function useThreadMutations({
         return true;
       } catch (e) {
         log.warn("app.prompt_failed", (isSteer ? "steer" : "prompt") + " 失败 thread=" + selected.id, e);
-        const msg = toErrorMessage(e);
-        setBackendText(`${isSteer ? "steer" : "prompt"} 失败：${msg}`);
+        const msg = `${isSteer ? "转向" : "发送"}失败：${toErrorMessage(e)}`;
+        setBackendText(msg);
+        showToast(msg, "error");
         return false;
       } finally {
         setSending(false);
@@ -331,7 +337,9 @@ export function useThreadMutations({
       await interruptThread(selected.id);
     } catch (e) {
       log.warn("app.stop_failed", "停止失败 thread=" + selected.id, e);
-      setBackendText(`停止失败：${toErrorMessage(e)}`);
+      const msg = `停止失败：${toErrorMessage(e)}`;
+      setBackendText(msg);
+      showToast(msg, "error");
     } finally {
       setStopping(false);
     }

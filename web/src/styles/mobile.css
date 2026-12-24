@@ -29,7 +29,7 @@
   .main-tab-close { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
   .tail-input { padding-bottom: calc(40vh + env(safe-area-inset-bottom, 0px)); scroll-margin-bottom: calc(40vh + env(safe-area-inset-bottom, 0px)); }
   /* 16px 防 iOS 聚焦自动缩放（输入字号 <16px 时 Safari 会放大页面）。 */
-  .tail-input .tiptap, .tail-input .tail-editor, .set-input, .sel-quote-input, .statusbar select, .statusbar input { font-size: 16px; }
+  .tail-input .tiptap, .tail-input .tail-editor, .set-input, .sel-quote-input, .statusbar select, .statusbar input, .gv-input, .gv-commit-input { font-size: 16px; }
   .md-body table { display: block; max-width: 100%; overflow-x: auto; }
   /* 状态栏只留关键项：底栏只剩 git 状态与容量树（移动端模型切换本次不动，其入口随右侧段一并藏起）；路径/后端文字/模型与思考下拉在窄屏隐藏。用量段收窄为底栏左侧直属：UsageStats 现只在容量树面板 .ctx-panel-bottom 内渲染，全局 .usage-stats 会把面板「累计用量」一并藏掉，故不全局命中。 */
   .statusbar { height: auto; min-height: 44px; padding-top: var(--tree-space-1); padding-bottom: var(--tree-space-1); }
@@ -38,7 +38,8 @@
   /* 后端连接文字在小屏收起：状态圆点保留，一眼状态不被长文案挤掉。 */
   .statusbar .status-item .status-item.dim { display: none; }
   .git-status { max-width: 34vw; }
-  .ctx-panel { width: min(320px, calc(100vw - 24px)); max-width: calc(100vw - 24px); }
+  /* 移动底栏约 44-49px：浮层右对齐并抬到底栏上方，避免向右溢出/压住底栏 */
+  .ctx-tree-wrap .ctx-panel, .inflight-wrap .inflight-panel { left: auto; right: 0; bottom: calc(44px + var(--tree-space-2)); width: min(320px, calc(100vw - 24px)); max-width: calc(100vw - 24px); }
   .dialog { max-height: calc(100dvh - var(--tree-space-4)); }
   .archived-panel-body { max-height: min(38dvh, 320px); }
 }
@@ -55,11 +56,19 @@
   .archived-panel-head { min-height: 44px; }
   .sel-quote-btn { min-height: 40px; }
   .card-expand-toggle, .user-turn-toggle, .user-quote-toggle, .tail-quote-toggle { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
+  /* Git 视图独立于主操作件，补齐同口径 40-44px 热区，避免暂存/丢弃/切分支误触 */
+  .gv-tab { min-height: 44px; }
+  .gv-icon-btn, .gv-btn { min-width: 40px; min-height: 40px; }
+  .gv-row { min-height: 44px; }
+  .gv-check { width: 20px; height: 20px; }
+  .gv-status { min-height: 44px; height: auto; }
 }
 /* 无 hover 设备：行操作与代码复制钮常显（不绑视口宽度——大平板/触屏横屏同样没有 hover） */
 @media (hover: none) {
   /* 覆盖层在无 hover 设备失去意义：常显按钮会永久压住标题，回落文档流（同 .msg-actions 口径）。 */
-  .node-actions { position: static; transform: none; padding-left: 0; background-color: transparent; opacity: 1; pointer-events: auto; }
+  .node-actions { position: static; transform: none; padding-left: 0; background-color: transparent; opacity: 1; visibility: visible; pointer-events: auto; }
+  /* 触屏下输入区与发送钮同屏：回底钮上移一个发送行高度，避免同位重叠 */
+  .back-to-bottom { margin-bottom: calc(var(--tree-space-3) + 56px); }
   .code-copy-btn { opacity: 0.85; min-height: 32px; }
   /* 消息操作条触屏常显：绝对定位浮在右上会压住首行（且没有 hover 能把它叫出来），
      改回文档流在消息上方常驻一行，40px 触控热区才不遮挡正文。 */

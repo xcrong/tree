@@ -108,7 +108,19 @@ export default function GitView({
   const hash = changes?.hash ?? "";
 
   const body = () => {
-    if (!changes) return <Hint text={error !== "" ? error : "加载中…"} />;
+    if (!changes) {
+      if (error !== "") {
+        return (
+          <div className="gv-hint" role="alert">
+            <span>{error}</span>
+            <button type="button" className="gv-btn" onClick={manualRefresh} disabled={loading}>
+              重试
+            </button>
+          </div>
+        );
+      }
+      return <div className="gv-hint" role="status">加载中…</div>;
+    }
     if (!changes.isGit) return <Hint text="当前工作区不是 git 仓库" />;
     switch (page) {
       case "changes":

@@ -100,7 +100,9 @@ export function useBranchMutations({
         return null;
       }
       log.warn("app.create_branch_failed", "新建 Branch 失败", e);
-      setBackendText(`新建 Branch 失败：${toErrorMessage(e)}`);
+      const msg = `新建 Branch 失败：${toErrorMessage(e)}`;
+      setBackendText(msg);
+      showToast(msg, "error");
       return null;
     } finally {
       setBranchPicking(false);
@@ -140,7 +142,9 @@ export function useBranchMutations({
       return true;
     } catch (e) {
       log.warn("app.create_thread_failed", "新建 Thread 失败 branch=" + bid, e);
-      setBackendText(`新建失败：${toErrorMessage(e)}`);
+      const msg = `新建 Thread 失败：${toErrorMessage(e)}`;
+      setBackendText(msg);
+      showToast(msg, "error");
       return false;
     }
   }, [
@@ -201,7 +205,9 @@ export function useBranchMutations({
         await deleteBranch(branchId);
       } catch (e) {
         log.warn("app.delete_branch_failed", "删除 Branch 失败 branch=" + branchId, e);
-        setBackendText(`删除 Branch 失败：${toErrorMessage(e)}`);
+        const msg = `删除 Branch 失败：${toErrorMessage(e)}`;
+        setBackendText(msg);
+        showToast(msg, "error");
         return;
       }
       // 递增该 Branch 的加载代次：在途展开响应回到时一看代次就不落地。

@@ -1,5 +1,6 @@
-import { memo, useRef, type JSX } from "react";
+import { memo, useEffect, useRef, type JSX } from "react";
 import { useDeleteConfirmPopover } from "../hooks/useDeleteConfirmPopover";
+import { useIsMobileViewport } from "../hooks/useIsMobileViewport";
 import { useResizeHandle } from "../hooks/useResizeHandle";
 import { branchPath, useSidebarTree } from "../hooks/useSidebarTree";
 import type { Branch, Thread, ThreadKind } from "../types";
@@ -115,6 +116,52 @@ export default memo(function Sidebar({
   onResizeSidebar,
 }: Props) {
   const sidebarRef = useRef<HTMLElement>(null);
+  const isMobile = useIsMobileViewport();
+  const mobileDrawerOpen = isMobile && sidebarOpen;
+  // 移动抽屉模态化：打开时聚焦侧栏、Tab 锁在抽屉内、Esc 关闭，关闭后焦点还给顶栏入口。
+  useEffect(() => {
+    if (!mobileDrawerOpen) return;
+    const el = sidebarRef.current;
+    if (!el) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        onToggleSidebar();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const list = Array.from(
+        el.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((x) => x.getClientRects().length > 0);
+      if (list.length === 0) {
+        e.preventDefault();
+        el.focus();
+        return;
+      }
+      const first = list[0];
+      const last = list[list.length - 1];
+      const ae = document.activeElement;
+      const inside = ae instanceof Node && el.contains(ae) && ae !== el;
+      if (e.shiftKey) {
+        if (!inside || ae === first) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!inside || ae === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    el.focus({ preventScroll: true });
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      const opener = document.querySelector<HTMLElement>(".mobile-nav-btn");
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [mobileDrawerOpen, onToggleSidebar]);
   const tree = useSidebarTree({
     branches,
     threads,
@@ -369,7 +416,15 @@ export default memo(function Sidebar({
   const hasInflight = threads.some((t) => (t.wakeQueueCount ?? 0) > 0 || (t.runningBgJobs ?? 0) > 0);
 
   return (
-    <aside className="sidebar" ref={sidebarRef}>
+    <aside
+      className="sidebar"
+      id="app-sidebar"
+      ref={sidebarRef}
+      role={mobileDrawerOpen ? "dialog" : undefined}
+      aria-modal={mobileDrawerOpen ? true : undefined}
+      aria-label={mobileDrawerOpen ? "Thread 列表" : undefined}
+      tabIndex={mobileDrawerOpen ? -1 : undefined}
+    >
       <div className="sidebar-rail">
         <button
           type="button"
@@ -442,8 +497,8 @@ export default memo(function Sidebar({
           <button
             className="btn is-icon status-icon-btn"
             onClick={onToggleSidebar}
-            title="收起侧栏"
-            aria-label="收起侧栏"
+            title={isMobile ? "关闭 Thread 列表" : "收起侧栏"}
+            aria-label={isMobile ? "关闭 Thread 列表" : "收起侧栏"}
           >
             <Icon name="panel-left" />
           </button>
@@ -565,6 +620,21 @@ export default memo(function Sidebar({
           className="delete-popover"
           role="alertdialog"
           aria-label={armedValid.confirmTitle}
+          onKeyDown={(e) => {
+            if (e.key !== "Tab") return;
+            const btns = Array.from(popoverRef.current?.querySelectorAll<HTMLElement>("button") ?? []);
+            if (btns.length === 0) return;
+            const first = btns[0];
+            const last = btns[btns.length - 1];
+            const ae = document.activeElement;
+            if (e.shiftKey && ae === first) {
+              e.preventDefault();
+              last.focus();
+            } else if (!e.shiftKey && ae === last) {
+              e.preventDefault();
+              first.focus();
+            }
+          }}
           style={
             armedValid.above
               ? { top: armedValid.anchorTop - 4, transform: "translateY(-100%)" }

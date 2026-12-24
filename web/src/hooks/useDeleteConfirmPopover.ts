@@ -8,10 +8,6 @@ type ArmedDelete = {
   kind: "thread" | "branch";
   id: string;
   sel: string;
-  threads: Thread[];
-  branches: Branch[];
-  allThreads?: Thread[];
-  archived: Thread[];
   confirmTitle: string;
   confirmDesc: string;
   anchorTop: number;
@@ -19,6 +15,22 @@ type ArmedDelete = {
   above: boolean;
   open: boolean;
 };
+
+// 确认态只看目标本身是否仍可删：SSE 用量/摘要刷新会替换整表数组引用，
+// 旧口径要求数组引用全等会让确认卡在用户阅读期间随机消失（2026-02-24 UI 审计 P0）。
+export function armedTargetAlive(
+  kind: "thread" | "branch",
+  id: string,
+  lists: { threads?: Thread[]; allThreads?: Thread[]; branches?: Branch[]; archived?: Thread[] },
+): boolean {
+  if (kind === "branch") {
+    if (!(lists.branches ?? []).some((b) => b.id === id)) return false;
+    return !(lists.allThreads ?? lists.threads ?? []).some((t) => t.branchId === id && t.status === "running");
+  }
+  const all = [...(lists.threads ?? []), ...(lists.allThreads ?? []), ...(lists.archived ?? [])];
+  const target = all.find((t) => t.id === id);
+  return !!target && target.status !== "running";
+}
 
 export function useDeleteConfirmPopover({
   sidebarRef,
@@ -49,10 +61,7 @@ export function useDeleteConfirmPopover({
     armed &&
     armed.sel === selectedThreadId &&
     armed.open === sidebarOpen &&
-    armed.threads === threads &&
-    armed.branches === branches &&
-    armed.allThreads === allThreads &&
-    armed.archived === archivedThreads
+    armedTargetAlive(armed.kind, armed.id, { threads, allThreads, branches, archived: archivedThreads })
       ? armed
       : null;
   const isConfirming = (kind: "thread" | "branch", id: string): boolean =>
@@ -136,7 +145,7 @@ export function useDeleteConfirmPopover({
     if (!anchor) return;
     const c = threadConfirm(t);
     triggerRef.current = e.currentTarget as HTMLElement;
-    setArmed({ kind: "thread", id: t.id, sel: selectedThreadId, open: sidebarOpen, threads, branches, allThreads, archived: archivedThreads, confirmTitle: c.title, confirmDesc: c.desc, ...anchor });
+    setArmed({ kind: "thread", id: t.id, sel: selectedThreadId, open: sidebarOpen, confirmTitle: c.title, confirmDesc: c.desc, ...anchor });
   };
   const armBranch = (b: Branch, e: ReactMouseEvent<HTMLElement>) => {
     if (isConfirming("branch", b.id)) return;
@@ -144,7 +153,7 @@ export function useDeleteConfirmPopover({
     if (!anchor) return;
     const c = branchConfirm(b);
     triggerRef.current = e.currentTarget as HTMLElement;
-    setArmed({ kind: "branch", id: b.id, sel: selectedThreadId, open: sidebarOpen, threads, branches, allThreads, archived: archivedThreads, confirmTitle: c.title, confirmDesc: c.desc, ...anchor });
+    setArmed({ kind: "branch", id: b.id, sel: selectedThreadId, open: sidebarOpen, confirmTitle: c.title, confirmDesc: c.desc, ...anchor });
   };
   const disarm = (retarget = false) => {
     setArmed(null);

@@ -95,9 +95,11 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .chev { width: 16px; height: 24px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; background: none; border: none; cursor: pointer; color: var(--tree-text-dim); font-size: var(--tree-font-md); line-height: 1; padding: 0; transition: transform var(--tree-duration) var(--tree-ease); }
 .chev.open { transform: rotate(90deg); }
 .chev.hidden { visibility: hidden; }
-/* 操作钮悬浮覆盖：绝对定位不占流，hover/选中时盖在标题尾部，而不是挤压标题重排。 */
-.node-actions { position: absolute; right: var(--tree-space-1); top: 50%; transform: translateY(-50%); display: flex; gap: var(--tree-space-1); align-items: center; padding-left: var(--tree-space-2); background-color: inherit; opacity: 0; pointer-events: none; transition: opacity var(--tree-duration) var(--tree-ease); }
-.tree-row:hover .node-actions, .tree-row:focus-within .node-actions, .tree-row.active .node-actions, .tree-row.is-confirming .node-actions { opacity: 1; pointer-events: auto; }
+/* 操作钮悬浮覆盖：绝对定位不占流，hover/聚焦时显形；隐藏态 visibility:hidden 退出 Tab 序，避免键盘逐行扫过不可见按钮。 */
+.node-actions { position: absolute; right: var(--tree-space-1); top: 50%; transform: translateY(-50%); display: flex; gap: var(--tree-space-1); align-items: center; padding-left: var(--tree-space-2); background-color: inherit; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity var(--tree-duration) var(--tree-ease); }
+.tree-row:hover .node-actions, .tree-row:focus-within .node-actions, .tree-row.is-confirming .node-actions { opacity: 1; visibility: visible; pointer-events: auto; }
+/* 操作层浮出时给标题预留右内边距：遮罩不再盖住标题正文，窄侧栏也能读出选中项。 */
+.tree-row:hover .tree-node, .tree-row:focus-within .tree-node, .tree-row.is-confirming .tree-node { padding-right: 68px; }
 /* 确认中的行保持 hover 底，垃圾桶不因鼠标移开而消失。 */
 .tree-row.is-confirming { background: var(--tree-bg-hover); }
 /* 就地删除弹窗：挂侧栏根、锚行边浮现，不占行内布局（旧行内 .delete-consequence 已删）。
@@ -308,6 +310,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .tail-image-block img { display: block; width: 100%; height: auto; }
 .tail-image-block.ProseMirror-selectednode { outline: 2px solid var(--tree-accent); outline-offset: 1px; }
 .tail-image-block-error { border-color: var(--tree-status-danger); }
+.tail-image-error-note { position: absolute; top: 0; left: 0; right: 0; padding: 2px 6px; background: var(--tree-status-danger-bg); color: var(--tree-status-danger); font-size: var(--tree-font-2xs); line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 尾输入里的引用块（引用前文 + 评论）：与历史侧引用卡片同形，选中态描边（atom 节点可整块选中/删除） */
 .tail-quote-block { display: flex; flex-direction: column; gap: var(--tree-space-1); margin: 6px 0; padding: var(--tree-space-2) var(--tree-space-3); background: var(--tree-bg-base); border: 1px solid var(--tree-border); border-left: 3px solid var(--tree-accent); border-radius: var(--tree-radius-md); }
 .tail-quote-block.ProseMirror-selectednode { outline: 2px solid var(--tree-accent); outline-offset: 1px; }
@@ -602,7 +605,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 
 .subthread-text { font-size: var(--tree-font-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* dispatch：SubThread 首条父指令卡，复用 card 风格；默认单行省略，点标题展开全文 */
-.dispatch-card { border-left: 3px solid var(--tree-accent); background: var(--tree-accent-soft-bg); }
+.dispatch-card { border-left: 3px solid var(--tree-accent); background: var(--tree-bg-base); }
 .dispatch-card .subthread-text { font-size: var(--tree-font-sm); }
 .dispatch-card .card-title { margin-bottom: var(--tree-space-1); }
 /* 可展开卡共用件（dispatch/done/spawn）：展开头钮、展开正文（限高滚动，长文本不撑爆文档流）、行内打开钮与展开切换钮 */
@@ -721,7 +724,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
  * .ctx-tree-wrap 撑满底栏高度，面板 bottom:36px 即贴在底栏上沿，left:0 与树按钮左对齐。 */
 .ctx-tree-wrap { position: relative; display: inline-flex; align-items: center; height: 100%; }
 .ctx-tree-btn { width: auto; min-width: 28px; gap: 6px; padding: 0 6px; border-radius: var(--tree-radius-sm); }
-.ctx-tree-btn:focus-visible { outline: 1px solid var(--tree-accent); outline-offset: -1px; }
+.ctx-tree-btn:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: -2px; }
 .ctx-tree { display: inline-flex; }
 .ctx-tree-btn .ctx-tree-svg { display: block; width: 18px; height: 18px; flex-shrink: 0; }
 .ctx-tree-base { fill: var(--tree-px-leaf); opacity: 0.08; }
@@ -765,7 +768,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .inflight-wrap { position: relative; display: inline-flex; align-items: center; height: 100%; flex-shrink: 0; }
 .inflight-badge { display: inline-flex; align-items: center; background: var(--tree-accent-soft-bg); border: 1px solid var(--tree-accent-soft-border); border-radius: var(--tree-radius-sm); color: var(--tree-accent); font-family: var(--tree-font-mono); font-size: var(--tree-font-2xs); line-height: 1.4; padding: 2px var(--tree-space-2); white-space: nowrap; cursor: pointer; font-variant-numeric: tabular-nums; }
 .inflight-badge:hover { background: var(--tree-accent-press-bg); }
-.inflight-badge:focus-visible { outline: 1px solid var(--tree-accent); outline-offset: -1px; }
+.inflight-badge:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: -2px; }
 .inflight-panel { position: absolute; bottom: 36px; left: 0; z-index: 20; width: 360px; max-width: calc(100vw - var(--tree-space-5)); max-height: 60dvh; overflow: auto; padding: var(--tree-space-3); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); box-shadow: var(--tree-shadow-md); font-size: var(--tree-font-xs); }
 .inflight-section + .inflight-section { margin-top: var(--tree-space-2); padding-top: var(--tree-space-2); border-top: 1px solid var(--tree-border); }
 .inflight-title { color: var(--tree-text-primary); font-weight: 600; line-height: 1.5; }
@@ -816,8 +819,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 
 /* 回到底部：零高 sticky dock 钉在 .scroll 视口底右（随主区列宽/底栏让位，不占滚动高度故不改 gap 口径）。
    垂直避开居中的 .msg-nav，底部余量盖住底栏与安全区。
-   已知窄带：触屏下 gap 落在 ~260–320px 时本钮与 .tail-send-row 的发送钮同位重叠（点它先回底、再点才发；
-   药丸随 gap 收敛立刻消失，数据无损），暂不做避让——两钮都只在各自阈值内出现，叠带很窄。 */
+   触屏下发送钮常显：mobile.css 的 @media (hover: none) 已把本钮上移一个发送行高度，避免同位重叠。 */
 .back-to-bottom-dock { position: sticky; bottom: 0; z-index: 20; display: flex; justify-content: flex-end; align-items: flex-end; height: 0; pointer-events: none; }
 .back-to-bottom { pointer-events: auto; display: inline-flex; align-items: center; gap: var(--tree-space-1); margin-bottom: var(--tree-space-3); min-width: 40px; min-height: 40px; padding: 0 var(--tree-space-3); font: inherit; font-size: var(--tree-font-xs); line-height: 1.4; color: var(--tree-text-primary); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: 999px; box-shadow: var(--tree-shadow-md); cursor: pointer; }
 .back-to-bottom:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); color: var(--tree-accent); }

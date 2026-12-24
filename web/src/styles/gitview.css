@@ -69,7 +69,7 @@
 .gv-toolbar-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tree-text-primary); font-family: var(--tree-font-mono); }
 .gv-toolbar-tag { flex-shrink: 0; padding: 0 var(--tree-space-1); border: 1px solid var(--tree-accent-soft-border); border-radius: var(--tree-radius-sm); background: var(--tree-accent-soft-bg); color: var(--tree-accent); font-size: var(--tree-font-2xs); }
 .gv-toolbar-spacer { flex: 1; min-width: 0; }
-.gv-hint { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: var(--tree-space-4); color: var(--tree-text-dim); font-size: var(--tree-font-sm); text-align: center; }
+.gv-hint { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; gap: var(--tree-space-2); padding: var(--tree-space-4); color: var(--tree-text-dim); font-size: var(--tree-font-sm); text-align: center; }
 .gv-op-error { flex-shrink: 0; padding: var(--tree-space-2) var(--tree-space-3); border-bottom: 1px solid var(--tree-status-danger); background: var(--tree-status-danger-bg); color: var(--tree-status-danger); font-size: var(--tree-font-xs); white-space: pre-wrap; word-break: break-word; }
 .gv-truncated { flex-shrink: 0; padding: var(--tree-space-1) var(--tree-space-3); border-bottom: 1px solid var(--tree-border); background: var(--tree-bg-panel); color: var(--tree-status-warn-text); font-size: var(--tree-font-2xs); }
 .gv-confirm { display: flex; align-items: center; gap: var(--tree-space-2); flex-shrink: 0; padding: var(--tree-space-2) var(--tree-space-3); border-bottom: 1px solid var(--tree-status-danger); background: var(--tree-status-danger-bg); }
@@ -81,7 +81,7 @@
 /* ---- 输入控件（提交信息框 / 筛选框 / 表单行） ---- */
 .gv-input { flex: 1; min-width: 0; padding: 3px var(--tree-space-2); background: var(--tree-bg-base); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-text-primary); font-family: var(--tree-font-sans); font-size: var(--tree-font-xs); }
 .gv-input::placeholder { color: var(--tree-text-faint); }
-.gv-input:focus { border-color: var(--tree-accent); }
+.gv-input:focus { outline: none; border-color: var(--tree-accent); box-shadow: var(--tree-focus-ring); }
 .gv-filter { display: flex; gap: var(--tree-space-2); flex-shrink: 0; padding: var(--tree-space-2) var(--tree-space-3); border-bottom: 1px solid var(--tree-border); }
 .gv-form { display: flex; flex-direction: column; gap: var(--tree-space-1); flex-shrink: 0; padding: var(--tree-space-2) var(--tree-space-3); border-bottom: 1px solid var(--tree-border); background: var(--tree-bg-panel); }
 .gv-form-row { display: flex; align-items: center; gap: var(--tree-space-2); }

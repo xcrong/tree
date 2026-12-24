@@ -113,9 +113,11 @@ function TailImageView(props: NodeViewProps) {
       {/* 单击图片是编辑器选中语义，放大只走显式按钮，不抢选中/删除流。 */}
       {previewOpen && src && <ImageLightbox src={src} alt={alt || "粘贴图片"} onClose={() => setPreviewOpen(false)} />}
       {uploading && <span className="tail-image-mask">上传中…</span>}
+      {error && <span className="tail-image-error-note" title={error}>{error}</span>}
       {error && (
         <span className="tail-image-actions">
           <button
+            type="button"
             className="btn-ghost"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
@@ -125,7 +127,7 @@ function TailImageView(props: NodeViewProps) {
           >
             重试
           </button>
-          <button className="btn-ghost" onMouseDown={(e) => e.preventDefault()} onClick={() => deleteNode()}>
+          <button type="button" className="btn-ghost" onMouseDown={(e) => e.preventDefault()} onClick={() => deleteNode()}>
             删除
           </button>
         </span>
