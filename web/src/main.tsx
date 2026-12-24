@@ -7,6 +7,7 @@ import { tryBuildReload } from "./utils/webBuild";
 import { initTheme } from "./utils/theme";
 import "./styles/tokens.css";
 import "./styles.css";
+import "./styles/settings.css";
 import "./styles/gitview.css";
 import "./styles/mobile.css";
 

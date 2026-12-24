@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// check-css — DESIGN_SYSTEM.md §6 校验口径固化进 lint（零依赖，只读：styles.css / tokens.css / gitview.css / mobile.css / src 下 ts(x)）。
+// check-css — DESIGN_SYSTEM.md §6 校验口径固化进 lint（零依赖，只读：styles.css / styles/ 下 tokens.css、settings.css、gitview.css、mobile.css / src 下 ts(x)）。
 //
 // 分级取舍（写明在此，改分级先改这里）：
 // - 未定义 --tree-* 变量引用 = ERROR（exit 1）。引用可静态穷举：CSS 的 var(--tree-*)、
 //   tsx 里的 var(--tree-*) 字符串与 cssVar("--tree-*") 名引用；定义 = tokens.css/styles.css
-//   的 --tree-* 声明 + tsx 运行时内联写入（对象键 / setProperty）。fallback 不豁免未定义——
+//   /styles/*.css 的 --tree-* 声明 + tsx 运行时内联写入（对象键 / setProperty）。fallback 不豁免未定义——
 //   --tree-accent-soft 事故（真名 -bg）正是靠 fallback 静默兜底才长期没被发现。
 // - 类名两个方向 = WARN（exit 0，不阻断）。方向 A「CSS 定义但全仓无引用」与方向 B「tsx 引用
 //   但 CSS 无定义」。类名有模板拼接（px-b${}、status-${}）与外部库自加类（TipTap/xterm），
@@ -29,7 +29,13 @@ import { fileURLToPath } from "node:url";
 
 const WEB_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SRC = join(WEB_ROOT, "src");
-const CSS_PATHS = [join(SRC, "styles.css"), join(SRC, "styles", "tokens.css"), join(SRC, "styles", "gitview.css"), join(SRC, "styles", "mobile.css")];
+const CSS_PATHS = [
+  join(SRC, "styles.css"),
+  join(SRC, "styles", "tokens.css"),
+  join(SRC, "styles", "settings.css"),
+  join(SRC, "styles", "gitview.css"),
+  join(SRC, "styles", "mobile.css"),
+];
 
 // 外部库自加 / 运行时拼接、静态扫描注定看不见的类。每条理由必须能指到真实代码。
 const CLASS_ALLOWLIST = [
