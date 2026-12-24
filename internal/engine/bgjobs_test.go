@@ -517,7 +517,7 @@ func TestBgJobFinishConcurrentOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			e.finishBgJob(th.ID, jobID, bgJobStatusCompleted, 0, true, "")
+			e.finishBgJob(th.ID, jobID, bgTerminalResult{status: bgJobStatusCompleted, exitCode: 0, hasExit: true})
 		}()
 	}
 	wg.Wait()
