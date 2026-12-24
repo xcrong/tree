@@ -96,15 +96,15 @@ header.wrap {
 	width: auto;
 }
 
-.logo-dark {
+.brand .logo-dark {
 	display: none;
 }
 
 @media (prefers-color-scheme: dark) {
-	.logo-light {
+	.brand .logo-light {
 		display: none;
 	}
-	.logo-dark {
+	.brand .logo-dark {
 		display: block;
 	}
 }
