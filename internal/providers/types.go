@@ -195,6 +195,26 @@ type Provider interface {
 	Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error)
 }
 
+// EffortOptionsProvider 是可选能力：真 provider 从模型档案暴露合法思考档位；
+// stub/外部实现不实现时由调用方回落全局白名单。
+type EffortOptionsProvider interface {
+	EffortOptions(model string) []string
+}
+
+// EffortOptionsFor 取 provider 档案中 model 的思考档位；无档案回 nil。
+func EffortOptionsFor(p Provider, model string) []string {
+	if ep, ok := p.(EffortOptionsProvider); ok {
+		return ep.EffortOptions(model)
+	}
+	return nil
+}
+
+// ResolveEffortFor 按 provider 档案解析无覆盖时的自然思考强度（与三协议 resolveEffort 同口径），
+// 供自动判定日志 orig 字段用；无档案回规范化请求值。
+func ResolveEffortFor(p Provider, model, reqEffort string) string {
+	return resolveEffortOpts(NormalizeEffort(reqEffort), EffortOptionsFor(p, model))
+}
+
 // NormalizeEffort 规范化思考强度：TrimSpace + 小写（真源 domain.NormalizeEffort）。
 func NormalizeEffort(s string) string {
 	return domain.NormalizeEffort(s)
@@ -225,8 +245,11 @@ func effortOptionsForModel(profiles []ModelProfile, model string) []string {
 // 档案未声明档位时回规范化请求值（空=不指定，走网关默认）。
 // 返回值已规范化；档位含 "on" 时原样透传（各协议自行翻译）。
 func resolveEffort(reqEffort string, profiles []ModelProfile, model string) string {
-	e := NormalizeEffort(reqEffort)
-	opts := effortOptionsForModel(profiles, model)
+	return resolveEffortOpts(NormalizeEffort(reqEffort), effortOptionsForModel(profiles, model))
+}
+
+// resolveEffortOpts 是 resolveEffort 与对外 ResolveEffortFor 共用的档位选择口径。
+func resolveEffortOpts(e string, opts []string) string {
 	if len(opts) == 0 {
 		return e
 	}
@@ -325,6 +348,11 @@ func (b *baseProvider) ModelName() string { return b.Model }
 // profileFor 取该模型档案（精确匹配），找不到回 nil。
 func (b *baseProvider) profileFor(model string) *ModelProfile {
 	return profileForModel(b.ModelProfiles, model)
+}
+
+// EffortOptions 暴露档案声明的思考档位（规范化去重保序），无档案回 nil。
+func (b *baseProvider) EffortOptions(model string) []string {
+	return effortOptionsForModel(b.ModelProfiles, model)
 }
 
 // endpointFor 拼协议端点：BaseURL 已带该后缀时原样用，否则追加。

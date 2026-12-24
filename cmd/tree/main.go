@@ -68,6 +68,8 @@ func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string)
 	eng := engine.New(p, bus, reg)
 	// 实验性 LLM 二判续跑开关（默认关）：启动按配置注入，设置页改动经 providerctl hooks 热更新。
 	eng.SetLLMJudgeContinue(cfg.LLMJudgeContinue)
+	// 每 turn 自动判定思考强度开关（默认关）：同上经 hooks 热更新。
+	eng.SetAutoThinkingEffort(cfg.AutoThinkingEffort)
 	// Thread 持久化：先 Load 全量（含归档，前端按 status 自行隐藏/取消归档）。
 	threadDir := domain.ThreadsDir()
 	eng.SetStoreDir(threadDir)
@@ -88,9 +90,10 @@ func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string)
 		Providers: provs, Current: current, Model: curModel, CfgPath: cfgPath,
 		Swap: eng.SetProvider, Hooks: eng,
 		DefaultProvider: cfg.DefaultProvider, DefaultModel: cfg.DefaultModel,
-		MasterDefault:    cfg.MasterDefault,
-		LLMJudgeContinue: cfg.LLMJudgeContinue,
-		KindDefaults:     cfg.KindDefaults,
+		MasterDefault:      cfg.MasterDefault,
+		LLMJudgeContinue:   cfg.LLMJudgeContinue,
+		AutoThinkingEffort: cfg.AutoThinkingEffort,
+		KindDefaults:       cfg.KindDefaults,
 	})
 	// 分模型注入：resolver 按 ID 从已加载供应商 Build（结果由 engine 按 ID 缓存，
 	// 更换 resolver 清缓存）；kind 默认 + [defaults] 全局当前选择（底栏同源，重启还原）。

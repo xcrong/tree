@@ -53,15 +53,17 @@ type KindDefaultDTO struct {
 
 // DefaultsInfo 是 GET/PUT /api/config/defaults 的 DTO。
 // Provider/Model 是底栏当前选择（重启恢复）；Master 是主线程默认（仅影响新建 Thread，未设省略）；
-// Kinds 是 SubThread 工种默认；LLMJudgeContinue 是实验性 LLM 二判续跑开关（[defaults].llm_judge_continue，缺省 false=关）。
+// Kinds 是 SubThread 工种默认；LLMJudgeContinue 是实验性 LLM 二判续跑开关（[defaults].llm_judge_continue，缺省 false=关）；
+// AutoThinkingEffort 是每 turn 自动判定思考强度开关（[defaults].auto_thinking_effort，缺省 false=关）。
 // ValidEfforts 是 domain.ValidEfforts 下发的有效思考档位真源（只读展示字段，PUT 忽略）。
 type DefaultsInfo struct {
-	Provider         string                    `json:"provider"`
-	Model            string                    `json:"model,omitempty"`
-	Master           *KindDefaultDTO           `json:"master,omitempty"`
-	LLMJudgeContinue bool                      `json:"llmJudgeContinue"`
-	Kinds            map[string]KindDefaultDTO `json:"kinds,omitempty"`
-	ValidEfforts     []string                  `json:"validEfforts,omitempty"`
+	Provider           string                    `json:"provider"`
+	Model              string                    `json:"model,omitempty"`
+	Master             *KindDefaultDTO           `json:"master,omitempty"`
+	LLMJudgeContinue   bool                      `json:"llmJudgeContinue"`
+	AutoThinkingEffort bool                      `json:"autoThinkingEffort"`
+	Kinds              map[string]KindDefaultDTO `json:"kinds,omitempty"`
+	ValidEfforts       []string                  `json:"validEfforts,omitempty"`
 }
 
 // ModelDetailDTO 是模型发现详情：是否支持思考及档位，外加上下文与输出上限

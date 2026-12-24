@@ -352,6 +352,25 @@ export default function Settings({
                   </label>
                   {ds.defaultsError !== "" && <div className="set-error">{ds.defaultsError}</div>}
                 </div>
+                <div className="set-general-block">
+                  <h3 className="set-h">思考强度</h3>
+                  <label className={`set-toggle-row${!online || !ds.defaults || ds.defaultsSaving ? " is-disabled" : ""}`}>
+                    <input
+                      type="checkbox"
+                      checked={!!ds.defaults?.autoThinkingEffort}
+                      disabled={!online || !ds.defaults || ds.defaultsSaving}
+                      onChange={(e) => void ds.handleAutoThinkingEffortToggle(e.target.checked)}
+                      aria-label="每 turn 自动判定思考强度"
+                    />
+                    <span className="set-toggle-text">
+                      <span className="set-toggle-title">每 turn 自动判定思考强度</span>
+                      <span className="set-note">
+                        默认关闭。开启后每 turn 开始时用 worker 模型按最后一条用户消息自动判定本轮思考强度，并覆盖底栏所选档位（不改底栏设置）；
+                        每 turn 多一次判官模型调用，仅本 turn 生效。
+                      </span>
+                    </span>
+                  </label>
+                </div>
               </section>
             </>
           )}

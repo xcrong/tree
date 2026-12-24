@@ -257,6 +257,9 @@ var eventByMsg = map[string]string{
 	// LLM 二判
 	"LLM二判结果":      "judge_result",
 	"LLM二判失败按完工放行": "judge_failed_fallback_done",
+	// 自动思考强度
+	"思考强度自动判定": "auto_thinking_effort_decided",
+	"思考强度判官工种绑定解析失败回退本 turn 模型": "auto_thinking_effort_judge_fallback",
 	// 工具
 	"tool 执行":                              "tool_executed",
 	"tool 执行失败":                            "tool_failed",

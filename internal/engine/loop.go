@@ -36,8 +36,11 @@ type Engine struct {
 	bgClosed atomic.Bool
 	// llmJudge 是实验性 LLM 二判续跑开关（[defaults].llm_judge_continue，默认关）：
 	// 关时零工具调用收尾直接成功，不再额外调一次判官模型。
-	llmJudge  atomic.Bool
-	repoLocks map[string]*sync.RWMutex // key 恒为 thread:ID，每 thread 独立一把，不跨 thread 共享
+	llmJudge atomic.Bool
+	// autoThinkingEffort 是每 turn 自动判定思考强度开关（[defaults].auto_thinking_effort，默认关）：
+	// 关时零额外调用；开时每 turn 起手判一次并只覆盖本 turn 请求，不写回落盘元信息。
+	autoThinkingEffort atomic.Bool
+	repoLocks          map[string]*sync.RWMutex // key 恒为 thread:ID，每 thread 独立一把，不跨 thread 共享
 
 	// bgJobs 是在途后台 exec 的内存 runtime（jobID → runtime），由 e.mu 保护；落盘登记在 Thread.BgJobs。
 	bgJobs map[string]*bgRuntime

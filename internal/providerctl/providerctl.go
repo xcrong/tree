@@ -22,26 +22,28 @@ import (
 	"github.com/xcrong/tree/internal/providers"
 )
 
-// EngineHooks 是 Ctl 需要的引擎能力（缓存失效 + 工种默认注入 + LLM 二判续跑开关）。
+// EngineHooks 是 Ctl 需要的引擎能力（缓存失效 + 工种默认注入 + 两个 LLM 开关热更新）。
 // 用窄接口而非 *engine.Engine：providerctl 不反向 import engine。
 type EngineHooks interface {
 	InvalidateProviderCache(providerID string)
 	SetKindProviderDefaults(map[domain.ThreadKind]providers.ProviderRef)
 	SetLLMJudgeContinue(on bool)
+	SetAutoThinkingEffort(on bool)
 }
 
 // Options 是组装层 wiring 用的构造参数。
 type Options struct {
-	Providers        []providers.CustomProvider
-	Current, Model   string
-	CfgPath          string
-	Swap             func(providers.Provider)
-	Hooks            EngineHooks
-	DefaultProvider  string
-	DefaultModel     string
-	MasterDefault    providers.ProviderRef
-	LLMJudgeContinue bool
-	KindDefaults     map[string]providers.ProviderRef
+	Providers          []providers.CustomProvider
+	Current, Model     string
+	CfgPath            string
+	Swap               func(providers.Provider)
+	Hooks              EngineHooks
+	DefaultProvider    string
+	DefaultModel       string
+	MasterDefault      providers.ProviderRef
+	LLMJudgeContinue   bool
+	AutoThinkingEffort bool
+	KindDefaults       map[string]providers.ProviderRef
 }
 
 // Ctl 管 provider 列表与当前值（transport.ProviderStore 实现）。
@@ -50,19 +52,20 @@ type Ctl struct {
 	// c.mu 只护内存字段，激活必须在锁外调引擎（避与 engine.bindingMu 反序死锁），
 	// 故用这把外层锁保证并发写操作的落盘顺序、快照顺序与内存写回顺序一致。
 	// 锁序恒为 commitMu → c.mu / 引擎回调；引擎回调（resolver）只拿 c.mu，不拿 commitMu。
-	commitMu         sync.Mutex
-	mu               sync.Mutex
-	all              []providers.CustomProvider
-	current          string
-	model            string
-	cfgPath          string
-	swap             func(providers.Provider)
-	hooks            EngineHooks
-	defaultProvider  string
-	defaultModel     string
-	masterDefault    providers.ProviderRef
-	llmJudgeContinue bool
-	kindDefaults     map[string]providers.ProviderRef
+	commitMu           sync.Mutex
+	mu                 sync.Mutex
+	all                []providers.CustomProvider
+	current            string
+	model              string
+	cfgPath            string
+	swap               func(providers.Provider)
+	hooks              EngineHooks
+	defaultProvider    string
+	defaultModel       string
+	masterDefault      providers.ProviderRef
+	llmJudgeContinue   bool
+	autoThinkingEffort bool
+	kindDefaults       map[string]providers.ProviderRef
 }
 
 // New 组装 Ctl：kindDefaults nil 归一成空 map，避免各调用点重复判空。
@@ -75,7 +78,8 @@ func New(o Options) *Ctl {
 		all: o.Providers, current: o.Current, model: o.Model, cfgPath: o.CfgPath,
 		swap: o.Swap, hooks: o.Hooks,
 		defaultProvider: o.DefaultProvider, defaultModel: o.DefaultModel,
-		masterDefault: o.MasterDefault, llmJudgeContinue: o.LLMJudgeContinue, kindDefaults: kd,
+		masterDefault: o.MasterDefault, llmJudgeContinue: o.LLMJudgeContinue,
+		autoThinkingEffort: o.AutoThinkingEffort, kindDefaults: kd,
 	}
 }
 
@@ -305,8 +309,9 @@ func (c *Ctl) saveLocked() error {
 	cfg := providers.Config{
 		Providers: provs, DefaultProvider: defProvider,
 		DefaultModel: defModel, MasterDefault: c.masterDefault,
-		LLMJudgeContinue: c.llmJudgeContinue,
-		KindDefaults:     map[string]providers.ProviderRef{},
+		LLMJudgeContinue:   c.llmJudgeContinue,
+		AutoThinkingEffort: c.autoThinkingEffort,
+		KindDefaults:       map[string]providers.ProviderRef{},
 	}
 	for k, v := range c.kindDefaults {
 		cfg.KindDefaults[k] = v
@@ -581,10 +586,11 @@ func (c *Ctl) GetDefaults() apicontract.DefaultsInfo {
 	defProvider, defModel := c.globalSelectionLocked()
 	return apicontract.DefaultsInfo{
 		Provider: defProvider, Model: defModel,
-		Master:           defaultRefDTO(c.masterDefault),
-		LLMJudgeContinue: c.llmJudgeContinue,
-		Kinds:            kindDefaultsDTO(c.kindDefaults),
-		ValidEfforts:     domain.ValidEfforts(),
+		Master:             defaultRefDTO(c.masterDefault),
+		LLMJudgeContinue:   c.llmJudgeContinue,
+		AutoThinkingEffort: c.autoThinkingEffort,
+		Kinds:              kindDefaultsDTO(c.kindDefaults),
+		ValidEfforts:       domain.ValidEfforts(),
 	}
 }
 
@@ -648,9 +654,11 @@ func (c *Ctl) SetDefaults(d apicontract.DefaultsInfo) (apicontract.DefaultsInfo,
 	prevProvider, prevDefaultModel, prevKD := c.defaultProvider, c.defaultModel, c.kindDefaults
 	prevMaster := c.masterDefault
 	prevJudge := c.llmJudgeContinue
+	prevAuto := c.autoThinkingEffort
 	c.defaultProvider, c.defaultModel = provider, model
 	c.masterDefault = master
 	c.llmJudgeContinue = d.LLMJudgeContinue
+	c.autoThinkingEffort = d.AutoThinkingEffort
 	c.kindDefaults = kd
 	if needSwap {
 		c.all[swapIdx] = cur
@@ -659,6 +667,7 @@ func (c *Ctl) SetDefaults(d apicontract.DefaultsInfo) (apicontract.DefaultsInfo,
 		c.defaultProvider, c.defaultModel, c.kindDefaults = prevProvider, prevDefaultModel, prevKD
 		c.masterDefault = prevMaster
 		c.llmJudgeContinue = prevJudge
+		c.autoThinkingEffort = prevAuto
 		if needSwap {
 			c.all[swapIdx] = prevAll
 			c.model = prevModel
@@ -677,6 +686,7 @@ func (c *Ctl) SetDefaults(d apicontract.DefaultsInfo) (apicontract.DefaultsInfo,
 		kdCopy[k] = v
 	}
 	judgeVal := c.llmJudgeContinue
+	autoVal := c.autoThinkingEffort
 	hooksRef := c.hooks
 	c.mu.Unlock()
 	if needSwap {
@@ -690,15 +700,19 @@ func (c *Ctl) SetDefaults(d apicontract.DefaultsInfo) (apicontract.DefaultsInfo,
 		if judgeVal != prevJudge {
 			hooksRef.SetLLMJudgeContinue(judgeVal)
 		}
+		if autoVal != prevAuto {
+			hooksRef.SetAutoThinkingEffort(autoVal)
+		}
 	}
 	c.mu.Lock()
-	slog.Info("默认绑定已更新", "provider", c.defaultProvider, "model", c.defaultModel, "master", c.masterDefault.Provider, "llmJudge", c.llmJudgeContinue, "kinds", len(c.kindDefaults))
+	slog.Info("默认绑定已更新", "provider", c.defaultProvider, "model", c.defaultModel, "master", c.masterDefault.Provider, "llmJudge", c.llmJudgeContinue, "autoThinkingEffort", c.autoThinkingEffort, "kinds", len(c.kindDefaults))
 	out := apicontract.DefaultsInfo{
 		Provider: c.defaultProvider, Model: c.defaultModel,
-		Master:           defaultRefDTO(c.masterDefault),
-		LLMJudgeContinue: c.llmJudgeContinue,
-		Kinds:            kindDefaultsDTO(c.kindDefaults),
-		ValidEfforts:     domain.ValidEfforts(),
+		Master:             defaultRefDTO(c.masterDefault),
+		LLMJudgeContinue:   c.llmJudgeContinue,
+		AutoThinkingEffort: c.autoThinkingEffort,
+		Kinds:              kindDefaultsDTO(c.kindDefaults),
+		ValidEfforts:       domain.ValidEfforts(),
 	}
 	c.mu.Unlock()
 	return out, nil

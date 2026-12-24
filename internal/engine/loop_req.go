@@ -23,6 +23,12 @@ func (e *Engine) buildReq(threadID string) *providers.ChatReq {
 // buildReqErr 把Thread历史转统一请求；带版本化归档的压缩块在此按视觉能力展开，
 // 展示流不改、近期尾部原样保留；归档产物缺失/损坏/版本不符显式回 error。
 func (e *Engine) buildReqErr(threadID string) (*providers.ChatReq, error) {
+	return e.buildReqErrWithEffort(threadID, "")
+}
+
+// buildReqErrWithEffort 在 buildReqErr 之上按 per-turn 覆盖思考强度（空=不覆盖）：
+// 覆盖只作用于返回的 ChatReq，不改 Thread/SubThread 落盘字段（底栏用户选择不动）。
+func (e *Engine) buildReqErrWithEffort(threadID, effortOverride string) (*providers.ChatReq, error) {
 	// 先锁内快照Thread（含绑定），锁外解析模型并转换（避免 resolver/文件读在 e.mu 内阻塞）。
 	e.mu.Lock()
 	var kind domain.ThreadKind
@@ -227,7 +233,7 @@ func (e *Engine) buildReqErr(threadID string) (*providers.ChatReq, error) {
 			Blocks: []providers.Block{{Kind: "text", Text: sys}},
 		}}, out...)
 	}
-	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: providers.NormalizeEffort(thinkingEffort), ThreadID: threadID, ToolImages: toolImages}, nil
+	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: firstNonEmpty(providers.NormalizeEffort(effortOverride), providers.NormalizeEffort(thinkingEffort)), ThreadID: threadID, ToolImages: toolImages}, nil
 }
 
 // providerBlocksToThread 把 provider 消息块拷成落盘块（appendAssistant 共用口径）。

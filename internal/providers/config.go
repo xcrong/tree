@@ -334,6 +334,7 @@ func (c CustomProvider) BuildFor(model string, client *http.Client) (Provider, e
 //	provider = "magpie"   # 底栏当前选择，重启恢复
 //	model = "group/great" # 须命中该供应商 model_profiles 的 id
 //	llm_judge_continue = false # 实验性 LLM 二判续跑（默认关，设置页通用可开）
+//	auto_thinking_effort = false # 每 turn 自动判定思考强度（默认关，设置页通用可开）
 //
 //	[defaults.master] # 主线程默认（仅影响新建 Thread；可选，空=回落 [defaults] 当前选择）
 //	provider = "magpie"
@@ -395,13 +396,15 @@ type fileKindDefault struct {
 // fileDefaults 是全局配置：provider/model 记住底栏最后一次选择（重启恢复），
 // master 是主线程默认（仅影响新建 Thread），kinds 是SubThread工种默认，
 // llm_judge_continue 是实验性 LLM 二判续跑开关（缺省 false=关）。
+// auto_thinking_effort 是每 turn 自动判定思考强度开关（缺省 false=关）。
 // providers 段不再有 default_model，模型只此一处落盘。
 type fileDefaults struct {
-	Provider         string                     `toml:"provider,omitempty"`
-	Model            string                     `toml:"model,omitempty"`
-	LLMJudgeContinue bool                       `toml:"llm_judge_continue,omitempty"`
-	Master           *fileKindDefault           `toml:"master,omitempty"`
-	Kinds            map[string]fileKindDefault `toml:"kinds,omitempty"`
+	Provider           string                     `toml:"provider,omitempty"`
+	Model              string                     `toml:"model,omitempty"`
+	LLMJudgeContinue   bool                       `toml:"llm_judge_continue,omitempty"`
+	AutoThinkingEffort bool                       `toml:"auto_thinking_effort,omitempty"`
+	Master             *fileKindDefault           `toml:"master,omitempty"`
+	Kinds              map[string]fileKindDefault `toml:"kinds,omitempty"`
 }
 
 // CodemodeConfig 是 [codemode] 段：mode=on|only（only 隐藏 direct 声明，强制经脚本调用），
@@ -442,15 +445,17 @@ type ProviderRef struct {
 
 // Config 是完整配置文件（LoadConfigFileFull / SaveConfigFile 共用）。
 // DefaultProvider/DefaultModel 是底栏全局当前选择（重启恢复用）；MasterDefault 为主线程默认（仅影响新建 Thread）；
-// KindDefaults 为SubThread工种默认；LLMJudgeContinue 是实验性 LLM 二判续跑开关（默认 false）。
+// KindDefaults 为SubThread工种默认；LLMJudgeContinue 是实验性 LLM 二判续跑开关（默认 false）；
+// AutoThinkingEffort 是每 turn 自动判定思考强度开关（默认 false）。
 type Config struct {
-	Providers        []CustomProvider
-	DefaultProvider  string
-	DefaultModel     string
-	MasterDefault    ProviderRef
-	LLMJudgeContinue bool
-	KindDefaults     map[string]ProviderRef
-	Codemode         CodemodeConfig
+	Providers          []CustomProvider
+	DefaultProvider    string
+	DefaultModel       string
+	MasterDefault      ProviderRef
+	LLMJudgeContinue   bool
+	AutoThinkingEffort bool
+	KindDefaults       map[string]ProviderRef
+	Codemode           CodemodeConfig
 }
 
 // threadKindList 返回 "worker|explorer|reviewer"（错误文案用，由 domain 白名单派生）。
@@ -676,8 +681,9 @@ func LoadConfigFileFull(path string) (Config, error) {
 	return Config{
 		Providers: out, DefaultProvider: defProvider,
 		DefaultModel: defModel, MasterDefault: master, KindDefaults: kd,
-		LLMJudgeContinue: fc.Defaults.LLMJudgeContinue,
-		Codemode:         cm,
+		LLMJudgeContinue:   fc.Defaults.LLMJudgeContinue,
+		AutoThinkingEffort: fc.Defaults.AutoThinkingEffort,
+		Codemode:           cm,
 	}, nil
 }
 
@@ -717,7 +723,8 @@ func SaveConfigFile(path string, cfg Config) error {
 		Providers: map[string]fileProvider{},
 		Defaults: fileDefaults{
 			Provider: cfg.DefaultProvider, Model: cfg.DefaultModel,
-			LLMJudgeContinue: cfg.LLMJudgeContinue,
+			LLMJudgeContinue:   cfg.LLMJudgeContinue,
+			AutoThinkingEffort: cfg.AutoThinkingEffort,
 		},
 		Codemode: fileCodemode{Mode: cfg.Codemode.Mode, InlineBudget: cfg.Codemode.InlineBudget},
 	}

@@ -372,6 +372,7 @@ export function toDefaultsInfo(raw: unknown): DefaultsInfo {
     ...(model !== "" ? { model } : {}),
     ...(master ? { master } : {}),
     llmJudgeContinue: r.llmJudgeContinue === true,
+    autoThinkingEffort: r.autoThinkingEffort === true,
     ...(Object.keys(kinds).length > 0 ? { kinds } : {}),
     ...(validEfforts && validEfforts.length > 0 ? { validEfforts } : {}),
   };

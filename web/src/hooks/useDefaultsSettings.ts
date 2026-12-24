@@ -82,9 +82,14 @@ export function useDefaultsSettings({ online }: { online: boolean }) {
     }
   };
 
-  // 通用页的 LLM 判定续跑开关：单开关即点即存（走同一 PUT defaults 落盘，无需保存钮）；
+  // 通用页单开关即点即存（走同一 PUT defaults 落盘，无需保存钮）；
   // 失败回滚勾选态并显错误，避免界面与盘上不一致。
-  const handleLLMJudgeToggle = async (next: boolean) => {
+  const toggleDefaultsField = async (
+    field: "llmJudgeContinue" | "autoThinkingEffort",
+    next: boolean,
+    logKey: string,
+    logText: string,
+  ) => {
     if (!defaults) return;
     if (!online) {
       setDefaultsError("后端不可达");
@@ -93,21 +98,26 @@ export function useDefaultsSettings({ online }: { online: boolean }) {
     const prev = defaults;
     setDefaultsSaving(true);
     setDefaultsError("");
-    setDefaultsState({ ...defaults, llmJudgeContinue: next });
+    setDefaultsState({ ...defaults, [field]: next });
     try {
-      const saved = await setDefaults({ ...defaults, llmJudgeContinue: next });
+      const saved = await setDefaults({ ...defaults, [field]: next });
       setValidEfforts(saved.validEfforts);
       setDefaultsState(saved);
       setDefaultsBaseline(cloneDefaults(saved));
       setDefaultsDirty(false);
     } catch (e) {
-      log.warn("settings.llm_judge_toggle_failed", "切换 LLM 判定续跑失败", e);
+      log.warn(logKey, logText, e);
       setDefaultsState(prev);
       setDefaultsError(toErrorMessage(e));
     } finally {
       setDefaultsSaving(false);
     }
   };
+
+  const handleLLMJudgeToggle = (next: boolean) =>
+    toggleDefaultsField("llmJudgeContinue", next, "settings.llm_judge_toggle_failed", "切换 LLM 判定续跑失败");
+  const handleAutoThinkingEffortToggle = (next: boolean) =>
+    toggleDefaultsField("autoThinkingEffort", next, "settings.auto_thinking_effort_toggle_failed", "切换自动思考强度失败");
 
   const setMasterDefault = (patch: Partial<{ provider: string; model: string; thinkingEffort: string }>) =>
     setDefaultsState((d) => {
@@ -141,6 +151,7 @@ export function useDefaultsSettings({ online }: { online: boolean }) {
     handleThemeChange,
     handleSaveDefaults,
     handleLLMJudgeToggle,
+    handleAutoThinkingEffortToggle,
     setMasterDefault,
     setKindDefault,
     discardDefaults,

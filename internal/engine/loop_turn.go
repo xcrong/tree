@@ -23,6 +23,8 @@ type turnState struct {
 
 	turnBaseMsgs     int
 	prov             providers.Provider
+	model            string
+	effortOverride   string
 	lastInput        int
 	overflowCompacts int
 	contStrikes      int
@@ -98,9 +100,9 @@ func (s *turnState) setup() bool {
 		s.lastInput = snapS.LastInputTokens
 	}
 	if snapT != nil {
-		s.prov, _ = e.resolveBinding(*snapT)
+		s.prov, s.model = e.resolveBinding(*snapT)
 	} else if snapS != nil {
-		s.prov, _ = e.resolveSubBinding(*snapS)
+		s.prov, s.model = e.resolveSubBinding(*snapS)
 	}
 	// 标题并行精修：起手就异步跑 LLM，不堵主回复流；占位才跑，定制标题直接跳过。
 	// 保持 NewThread 等 LLM 回来再更新（无秒写截断）；SubThread仅占位时补截断（无 LLM）。
@@ -127,6 +129,15 @@ func (s *turnState) setup() bool {
 		e.finishFailWithSteer(threadID, taskID, s.turnBaseMsgs, msg, "未配置可用供应商")
 		return false
 	}
+	// 自动思考强度：turn 起手判一次（判官调用期间不持 e.mu），结果只存 turnState，
+	// 本 turn 后续迭代/续跑/steer 沿用，绝不写回 Thread/SubThread 落盘元信息。
+	var origEffort string
+	if snapT != nil {
+		origEffort = snapT.ThinkingEffort
+	} else if snapS != nil {
+		origEffort = snapS.ThinkingEffort
+	}
+	s.decideEffort(providers.ResolveEffortFor(s.prov, s.model, origEffort))
 	return true
 }
 
@@ -150,7 +161,7 @@ func (s *turnState) prepareIteration() (*providers.ChatReq, int, prepOutcome) {
 	e.repairDanglingToolResults(threadID, syntheticUserInterruptToolResultText)
 	// 上一迭代的工具批次已收口：drain 排队的 steer，buildReq 才能带上。
 	e.drainPendingSteer(threadID)
-	req, reqErr := e.buildReqErr(threadID)
+	req, reqErr := e.buildReqErrWithEffort(threadID, s.effortOverride)
 	if reqErr != nil {
 		slog.Error("runLoop 请求构造失败", "thread", threadID, "task", taskID, "iter", s.iter+1, "err", logging.ErrText(reqErr, 500))
 		e.finishFailWithSteer(threadID, taskID, s.turnBaseMsgs, reqErr.Error(), reqErr.Error())
@@ -168,6 +179,10 @@ func (s *turnState) prepareIteration() (*providers.ChatReq, int, prepOutcome) {
 		return nil, 0, prepExit
 	} else if ok {
 		req = compactedReq
+		// 压缩重建走的是无覆盖口径的 buildReqErr，这里补回本 turn 的自动思考强度覆盖。
+		if s.effortOverride != "" {
+			req.ThinkingEffort = providers.NormalizeEffort(s.effortOverride)
+		}
 		s.lastInput = 0
 		// 压缩用 WithoutCancel 不中断：若期间被 cancel，压缩完成后直接收尾，
 		// 不再用已取消的 ctx 发 provider/tool（真正的暂停→续跑/停）。

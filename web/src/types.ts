@@ -459,12 +459,14 @@ export interface KindDefault {
 
 // GET/PUT /api/config/defaults。master 是主线程默认（仅影响新建 Thread），kinds 只认 worker|explorer|reviewer。
 // llmJudgeContinue 是实验性 LLM 二判续跑开关（缺省 false=关，通用页可开）。
+// autoThinkingEffort 是每 turn 自动判定思考强度开关（缺省 false=关，通用页可开）。
 // validEfforts 是后端 domain.ValidEfforts 下发的有效档位真源（只读展示字段，由 thinking.ts 消费）。
 export interface DefaultsInfo {
   provider: string;
   model?: string;
   master?: KindDefault;
   llmJudgeContinue?: boolean;
+  autoThinkingEffort?: boolean;
   kinds?: Partial<Record<ThreadKind, KindDefault>>;
   validEfforts?: string[];
 }
