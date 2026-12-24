@@ -1,4 +1,5 @@
 import type { Content, EditorOptions } from "@tiptap/core";
+import type { Node as PMNode } from "@tiptap/pm/model";
 import { NodeSelection, Selection, TextSelection } from "@tiptap/pm/state";
 import { normalizePasteText, shouldFencePaste } from "./pasteFence";
 import { inputHistory, textToDoc } from "./inputHistory";
@@ -8,6 +9,9 @@ import { fileSuggestionKey } from "./FileMenu";
 import { collectImageFiles, type TailEditor } from "./tailInputParts";
 import { editorComboboxAttrs } from "./tailEditorA11y";
 import type { Doc } from "./tailDrafts";
+
+// 反缩进按 tab-size: 4 同宽剥空格前缀（行首是 \t 时整颗剥掉，见 handleKeyDown）。
+const OUTDENT_SPACES = /^ {1,4}/;
 
 // 尾部输入块的编辑器回调组（DOM attributes / 键盘 / 粘贴 / 拖拽）：与宿主组件同属尾输入块，
 // 独立成文件只为让 TailInput.tsx 守住单文件行数红线（宿主还背着草稿节流/发送/斜杠面板状态）。
@@ -42,6 +46,50 @@ export function createTailEditorProps(deps: {
       // 这里只处理无修饰键、非发送中的 ↑↓/Esc，组词期已由首行守卫交还输入法。
       if (slashSuggestionKey.getState(view.state)?.active) return false;
       if (fileSuggestionKey.getState(view.state)?.active) return false;
+      // Tab / Shift+Tab 缩进：菜单开着时上面已放行（Tab 归菜单选中项）。只认裸 Tab 与裸
+      // Shift+Tab（带 ⌥/⌘/Ctrl 的组合不劫持，仍交浏览器）。缩进：选区跨逻辑行时给每行行首插
+      // \t 整体缩进，否则在光标处插 \t（有选区则连选中内容一并替换，与打字一致）；
+      // 反缩进：每行行首剥掉一个 \t 或至多 4 个空格（与 tab-size: 4 同宽），没得剥也吃键（不跳焦点）。
+      if (event.key === "Tab" && !event.altKey && !event.metaKey && !event.ctrlKey) {
+        const { state } = view;
+        const sel = state.selection;
+        // 图片块 NodeSelection / 块间 GapCursor 没有可缩进的逻辑行，交还浏览器默认。
+        if (!(sel instanceof TextSelection)) return false;
+        const { from, to } = sel;
+        if (!event.shiftKey) {
+          // 跨行判据取选区文本里的换行：blockSeparator/leafText 都填 "\n"，跨段落、hardBreak、
+          // 代码块内 \n 都算；末位恰停在下一行行首时 textBetween 不含它，与「该行未触达」同口径。
+          const multiLine = from !== to && state.doc.textBetween(from, to, "\n", "\n").includes("\n");
+          if (multiLine) {
+            const lines = touchedLines(state.doc, from, to);
+            if (lines.length === 0) return false;
+            const tab = state.schema.text("\t");
+            const tr = state.tr;
+            // 倒序插：先插后面的行首，前面几行的位置才不被已插的 \t 推移。
+            for (let i = lines.length - 1; i >= 0; i--) tr.insert(lines[i]!.start, tab);
+            event.preventDefault();
+            view.dispatch(tr);
+            return true;
+          }
+          event.preventDefault();
+          view.dispatch(state.tr.insertText("\t"));
+          return true;
+        }
+        const tr = state.tr;
+        const lines = touchedLines(state.doc, from, to);
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const line = lines[i]!;
+          const head = state.doc.textBetween(line.start, line.end, "", "");
+          if (head.startsWith("\t")) tr.delete(line.start, line.start + 1);
+          else {
+            const spaces = OUTDENT_SPACES.exec(head)?.[0].length ?? 0;
+            if (spaces > 0) tr.delete(line.start, line.start + spaces);
+          }
+        }
+        event.preventDefault();
+        if (tr.docChanged) view.dispatch(tr);
+        return true;
+      }
       // 图片块键盘换位（Mac ⌘⌥↑↓ / 其它 Ctrl+Alt+↑↓）：只认显式选中的图片 NodeSelection，
       // 与相邻顶层块整块交换（attrs 原样，一按一步 undo）。排在 IME 守卫与两套建议菜单避让
       // 之后（菜单开着时不抢），排在历史召回之前——召回准入只认无修饰键的裸 ↑↓，带
@@ -189,4 +237,39 @@ export function createTailEditorProps(deps: {
       return true;
     },
   };
+}
+
+// 逻辑行与历史召回同口径：段落内 hardBreak、代码块内 \n 都算换行。
+// 返回选区触达的逻辑行（升序）；行范围 [start, end) 只含行内正文位置（换行符 / hardBreak 不算，
+// 即 end = 下一行行首 - 1）。折叠光标取光标所在的那一行；非折叠选区取触达的行（
+// 末位恰停在下一行行首时不算触达该行，换行位置归上一行）。
+function touchedLines(doc: PMNode, from: number, to: number): { start: number; end: number }[] {
+  const lines: { start: number; end: number }[] = [];
+  const collapsed = from === to;
+  doc.forEach((node, pos) => {
+    if (!node.isTextblock) return;
+    const c = pos + 1;
+    const contentEnd = c + node.content.size;
+    // 整块在选区之外（后块起点即选区末位也算之外）：跳过，免得白算子节点。
+    if (collapsed ? from < c || from > contentEnd : contentEnd < from || c >= to) return;
+    const lineStarts = [c];
+    let offset = 0;
+    for (let i = 0; i < node.childCount; i++) {
+      const child = node.child(i);
+      if (child.isText) {
+        const text = child.text ?? "";
+        for (let k = text.indexOf("\n"); k !== -1; k = text.indexOf("\n", k + 1)) lineStarts.push(c + offset + k + 1);
+      } else if (child.type.name === "hardBreak") {
+        lineStarts.push(c + offset + child.nodeSize);
+      }
+      offset += child.nodeSize;
+    }
+    for (let i = 0; i < lineStarts.length; i++) {
+      const start = lineStarts[i]!;
+      const end = i + 1 < lineStarts.length ? lineStarts[i + 1]! - 1 : contentEnd;
+      const hit = collapsed ? start <= from && from <= end : start < to && end >= from;
+      if (hit) lines.push({ start, end });
+    }
+  });
+  return lines;
 }
