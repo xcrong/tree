@@ -28,6 +28,7 @@ export const OAK_BRAND = [
 ];
 
 // 23×7 小写 tree 字标：4 个 5 列字形 + 3 列间隔（每对相邻字形间 1 列空白）。
+export const GLYPH_PITCH = 6;
 export const GLYPHS = {
   t: ["..#..", "..#..", "#####", "..#..", "..#..", "..#..", "..###"],
   r: [".....", ".###.", "#...#", "#....", "#....", "#....", "#...."],
@@ -42,9 +43,10 @@ export const PALETTE = {
   light: {
     crown: { H: "#7aa87f", M: "#4c7a57", L: "#35563d" },
     trunk: { H: "#8a6d4a", W: "#6b5238", L: "#4a3a28" },
-    // 字标取木亮棕而非 --tree-text-primary（#1a1a1a 在深底叠 1.1:1 融入背景）：
-    // #8a6d4a 对纸 #fafafa 4.6:1、对墨 #0e1310 3.9:1（GitHub 暗底 3.9:1），任意底可读。
-    wordmark: "#8a6d4a",
+    // 字标用木三档（字形内左亮右暗，与树干 H/W/L 同光影，不是单一平色）：
+    // 取比树干更亮一挡的木棕——三档对纸 #fafafa / 墨 #0e1310 都 ≥ 3:1，任意底可读：
+    // H #ab875d 纸 3.2 墨 5.6、W #97754b 纸 4.1 墨 4.4、L #7d5f3f 纸 5.6 墨 3.2。
+    wordmark: { H: "#ab875d", W: "#97754b", L: "#7d5f3f" },
   },
   dark: {
     crown: { H: "#a3cca9", M: "#82b28d", L: "#5f8a6a" },
@@ -108,13 +110,16 @@ export function oakCells(palette, mono = null) {
   return out;
 }
 
-/** 23×7 字标的实色单元。 */
+/** 23×7 字标的实色单元。fill 传色串 → 整字标单色（dark/mono）；
+ *  传 {H,W,L} → 字形内列光影：col0=H（受光）、col1-3=W（木身）、col4=L（背光），与树干同向。 */
 export function wordmarkCells(fill, ox = 0, oy = 0, scale = 1) {
   const out = [];
   for (let y = 0; y < WORDMARK.length; y++) {
     for (let x = 0; x < WORDMARK[y].length; x++) {
       if (WORDMARK[y][x] !== "#") continue;
-      out.push({ x: ox + x * scale, y: oy + y * scale, w: scale, h: scale, fill });
+      const col = x % GLYPH_PITCH;
+      const c = typeof fill === "string" ? fill : col === 0 ? fill.H : col === 4 ? fill.L : fill.W;
+      out.push({ x: ox + x * scale, y: oy + y * scale, w: scale, h: scale, fill: c });
     }
   }
   return out;
@@ -224,7 +229,13 @@ export function validateGrid() {
       for (const band of ["crown", "trunk"]) {
         for (const [k, v] of Object.entries(p[band])) if (!/^#[0-9a-f]{6}$/.test(v)) err(`PALETTE.${name}.${band}.${k} 非法色值 ${v}`);
       }
-      if (!/^#[0-9a-f]{6}$/.test(p.wordmark)) err(`PALETTE.${name}.wordmark 非法色值`);
+      const hex = /^#[0-9a-f]{6}$/;
+      const wm = p.wordmark;
+      if (typeof wm === "string") {
+        if (!hex.test(wm)) err(`PALETTE.${name}.wordmark 非法色值`);
+      } else {
+        for (const k of ["H", "W", "L"]) if (!hex.test(wm?.[k] ?? "")) err(`PALETTE.${name}.wordmark.${k} 非法色值`);
+      }
     }
   }
   const { radius, cropX, cropY, cropW, cropH, size } = APP_ICON;
