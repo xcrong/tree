@@ -849,14 +849,26 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .set-model-tag:disabled { cursor: default; color: var(--tree-text-dim); }
 .set-model-tag.is-current { border-color: var(--tree-accent); background: var(--tree-accent-soft-bg); color: var(--tree-accent); font-weight: 600; }
 
-/* 拉取结果：可点选列表 */
+/* 拉取结果：整行可点 + 32px 复选框触控区 */
 .set-fetch { border-top: 1px dashed var(--tree-border); padding-top: var(--tree-space-2); display: flex; flex-direction: column; gap: var(--tree-space-2); min-width: 0; }
+.set-fetch.is-stale { border-top-color: var(--tree-status-warn); }
 .set-fetch-head { display: flex; gap: var(--tree-space-2); align-items: center; flex-wrap: wrap; }
+.set-fetch-stale { padding: var(--tree-space-2); border: 1px solid var(--tree-status-warn); border-radius: var(--tree-radius-md); background: var(--tree-bg-panel); }
+.set-fetch-tools { justify-content: flex-start; }
+.set-fetch-search { max-width: 220px; width: auto; flex: 1 1 160px; }
+.set-gone { display: flex; flex-direction: column; gap: var(--tree-space-1); min-width: 0; }
+.set-gone-list { max-height: 160px; }
 .set-picklist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; max-height: 220px; overflow-y: auto; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); }
-.set-pickrow { display: flex; gap: var(--tree-space-2); align-items: center; padding: 5px var(--tree-space-2); border-top: 1px solid var(--tree-border); min-width: 0; }
-.set-pickrow:first-child { border-top: none; }
+.set-pickrow { display: flex; gap: var(--tree-space-2); align-items: center; padding: 2px var(--tree-space-2); min-height: 36px; border-top: none; min-width: 0; }
+.set-picklist li + li > .set-pickrow { border-top: 1px solid var(--tree-border); }
+.set-picklabel { cursor: pointer; }
+.set-picklabel:hover { background: var(--tree-bg-hover); }
+.set-picklabel.is-selected { background: var(--tree-accent-soft-bg); }
+.set-picklabel.is-selected.is-remove { background: var(--tree-status-danger-bg); }
+.set-fetch.is-stale .set-picklabel { cursor: default; opacity: 0.7; }
 .set-pickname { flex: 1; min-width: 0; font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); color: var(--tree-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.set-pickrow input[type="checkbox"] { flex-shrink: 0; width: 14px; height: 14px; accent-color: var(--tree-accent); }
+.set-checkbox { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; }
+.set-pickrow input[type="checkbox"] { flex-shrink: 0; width: 16px; height: 16px; margin: 0; accent-color: var(--tree-accent); cursor: inherit; }
 
 /* 供应商编辑弹窗（独立遮罩，不再贴在列表底部） */
 .prov-modal-mask { position: fixed; inset: 0; background: var(--tree-mask); display: flex; align-items: center; justify-content: center; z-index: 60; padding: var(--tree-space-4); }

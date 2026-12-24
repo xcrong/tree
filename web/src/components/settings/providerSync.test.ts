@@ -1,24 +1,40 @@
 import { describe, expect, test } from "bun:test";
 import type { ModelDetailDTO, ModelProfileDTO } from "../../types";
-import { detailToDTO, planUpstreamSync, refreshExistingVision } from "./providerUtils";
+import {
+  detailToDTO,
+  humanKeySource,
+  mergePickSelection,
+  planUpstreamSync,
+  previewOutcome,
+} from "./providerUtils";
 
 const detail = (over: Partial<ModelDetailDTO> & { model: string }): ModelDetailDTO => ({
   reasoning: false,
   ...over,
 });
 
-describe("planUpstreamSync 用上游覆盖本地档案", () => {
-  // 锁 bug：供应商侧删了模型，本地档案还留着 → 选择器里能选，一调用就报错。
-  test("上游已无的本地档案被移除，且计入 gone", () => {
-    const existing: ModelProfileDTO[] = [{ id: "gone-1" }, { id: "alive", kind: "chat" }];
+describe("planUpstreamSync 按勾选增删，上游未返回默认保留", () => {
+  test("上游已无的本地档案默认保留，按原顺序追加在勾选行后；显式 removed 才删", () => {
+    const gone1: ModelProfileDTO = { id: "gone-1", contextTokens: 1234 };
+    const gone2: ModelProfileDTO = { id: "gone-2" };
+    const alive: ModelProfileDTO = { id: "alive", kind: "chat" };
+    const existing = [gone1, alive, gone2];
     const plan = planUpstreamSync(existing, ["alive", "brand-new"], ["alive", "brand-new"], [], "chat");
-    expect(plan.profiles.map((p) => p.id)).toEqual(["alive", "brand-new"]);
-    expect(plan.gone).toEqual(["gone-1"]);
-    expect(plan.dropped).toEqual([]);
+    expect(plan.profiles).toEqual([alive, { id: "brand-new" }, gone1, gone2]);
+    expect(plan.gone).toEqual(["gone-1", "gone-2"]);
+    expect(plan.goneKept).toEqual(["gone-1", "gone-2"]);
+    expect(plan.removedGone).toEqual([]);
+    expect(plan.kept).toEqual(["alive"]);
     expect(plan.added).toEqual(["brand-new"]);
+    expect(plan.dropped).toEqual([]);
+
+    const explicit = planUpstreamSync(existing, ["alive", "brand-new"], ["alive", "brand-new"], [], "chat", ["gone-1"]);
+    expect(explicit.profiles.map((p) => p.id)).toEqual(["alive", "brand-new", "gone-2"]);
+    expect(explicit.removedGone).toEqual(["gone-1"]);
+    expect(explicit.goneKept).toEqual(["gone-2"]);
   });
 
-  test("取消勾选的上游模型不写入（计入 dropped，不算 gone）", () => {
+  test("取消勾选的上游模型仍移除（计入 dropped，不算 gone）", () => {
     const existing: ModelProfileDTO[] = [{ id: "a", kind: "chat" }, { id: "b", kind: "chat" }];
     const plan = planUpstreamSync(existing, ["a", "b"], ["a"], [], "chat");
     expect(plan.profiles.map((p) => p.id)).toEqual(["a"]);
@@ -37,6 +53,7 @@ describe("planUpstreamSync 用上游覆盖本地档案", () => {
     );
     expect(plan.profiles).toEqual([mine]);
     expect(plan.added).toEqual([]);
+    expect(plan.kept).toEqual(["a"]);
   });
 
   test("新增行按发现值建档案：端点/上限/档位", () => {
@@ -65,7 +82,6 @@ describe("planUpstreamSync 用上游覆盖本地档案", () => {
     const plan = planUpstreamSync([], ["m1"], ["m1"], [], "");
     expect(plan.profiles).toEqual([{ id: "m1" }]);
     expect(plan.needKind).toEqual(["m1"]);
-    // 供应商默认 kind 非空 → 跟随默认，不拦。
     expect(planUpstreamSync([], ["m1"], ["m1"], [], "chat").needKind).toEqual([]);
   });
 
@@ -113,21 +129,6 @@ describe("发现详情 vision 由后端下发", () => {
     expect(plan.dropped).toEqual(["b"]);
   });
 
-  test("单独拉取时只刷新已有档案 vision，不新增模型且未知详情保留原值", () => {
-    const profiles: ModelProfileDTO[] = [
-      { id: "known", vision: false, contextTokens: 123 },
-      { id: "unknown", vision: true, thinkingOptions: ["high"] },
-    ];
-    const refreshed = refreshExistingVision(profiles, [
-      detail({ model: "known", vision: true }),
-      detail({ model: "new-upstream", vision: true }),
-    ]);
-    expect(refreshed).toEqual([
-      { id: "known", vision: true, contextTokens: 123 },
-      { id: "unknown", vision: true, thinkingOptions: ["high"] },
-    ]);
-  });
-
   test("已有档案在最新发现无 vision 时清除旧 vision", () => {
     const plan = planUpstreamSync(
       [{ id: "a", kind: "chat", vision: true }],
@@ -137,5 +138,41 @@ describe("发现详情 vision 由后端下发", () => {
       "chat",
     );
     expect(plan.profiles[0].vision).not.toBe(true);
+  });
+});
+
+describe("拉取勾选与预览文案", () => {
+  test("mergePickSelection 首次全选；再次拉取只与本次上游求交，空勾选不重置", () => {
+    expect(mergePickSelection(undefined, ["a", "b"])).toEqual(["a", "b"]);
+    expect(mergePickSelection(["b", "old"], ["a", "b", "c"])).toEqual(["b"]);
+    expect(mergePickSelection([], ["a", "b"])).toEqual([]);
+  });
+
+  test("上游 0 模型文案不出现「都已添加」", () => {
+    const out = previewOutcome({ source: "upstream", models: [] });
+    expect(out.ok).toBe(false);
+    expect(out.error).toBe("");
+    expect(out.note).toContain("空列表");
+    expect(out.note).not.toContain("都已添加");
+  });
+
+  test("预览失败（source=configured 带已配置列表）必带 error 原文", () => {
+    const out = previewOutcome({ source: "configured", models: ["a", "b"], error: "401 密钥失效" });
+    expect(out.ok).toBe(false);
+    expect(out.error).toContain("401 密钥失效");
+    expect(previewOutcome({ source: "configured", models: [] }).error).not.toBe("");
+    expect(previewOutcome({ source: "upstream", models: ["a"] })).toEqual({
+      ok: true,
+      error: "",
+      note: "上游 1 个模型",
+    });
+  });
+
+  test("humanKeySource 不暴露后端原始串", () => {
+    expect(humanKeySource("api_key")).toBe("已配置密文 key");
+    expect(humanKeySource("api_key_env:OPENAI_API_KEY")).toBe("环境变量 OPENAI_API_KEY");
+    expect(humanKeySource("api_key_file:/etc/secrets/key")).toBe("密钥文件 /etc/secrets/key");
+    expect(humanKeySource("none")).toBe("未配置 key");
+    expect(humanKeySource(undefined)).toBe("未配置 key");
   });
 });

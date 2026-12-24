@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import Dialog from "../Dialog";
-import type { ProviderModelsResult } from "../../types";
+import type { ModelDetailDTO, ProviderModelsResult } from "../../types";
 import { thinkingLabel, useValidEfforts } from "../../thinking";
 import {
   EMPTY_PROFILE,
@@ -10,6 +10,7 @@ import {
   detailVision,
   kindFromEndpoints,
   parseThinkingText,
+  previewOutcome,
   type FormState,
   type KeyTab,
   type TriState,
@@ -87,9 +88,26 @@ export default function ProviderForm({
     setForm((f) => ({ ...f, profiles: [...f.profiles, { ...EMPTY_PROFILE, ...seed }] }));
   };
 
+  const addManyProfiles = (seeds: Partial<FormState["profiles"][number]>[]) => {
+    if (seeds.length === 0) return;
+    setOpenIdx(form.profiles.length);
+    setForm((f) => ({ ...f, profiles: [...f.profiles, ...seeds.map((s) => ({ ...EMPTY_PROFILE, ...s }))] }));
+  };
+
+  const detailSeed = (d: ModelDetailDTO): Partial<FormState["profiles"][number]> => ({
+    id: d.model,
+    kind: kindFromEndpoints(d.nativeEndpoints, form.kind),
+    contextTokens: d.contextTokens ? String(d.contextTokens) : "",
+    maxOutputTokens: d.maxOutputTokens ? String(d.maxOutputTokens) : "",
+    thinkingOptions: (d.reasoningLevels ?? []).join(", "),
+    vision: detailVision(d),
+  });
+
   const profileIds = form.profiles.map((p) => p.id.trim()).filter((x) => x !== "");
-  // 弹窗内改地址/key 后点拉取的 preview 优先于卡片旧的 fetchedDetails，避免旧数据遮蔽新拉取。
-  const discoverDetails = preview?.details ?? fetchedDetails ?? [];
+  // 拉取失败不展示上次发现详情；本次有 preview 后不再回落卡片的 fetchedDetails。
+  const discoverDetails =
+    previewError !== "" ? [] : preview ? (preview.details ?? []) : (fetchedDetails ?? []);
+  const outcome = preview ? previewOutcome(preview) : undefined;
   const missingDetails = discoverDetails.filter(
     (d) => d.model.trim() !== "" && !profileIds.includes(d.model.trim()),
   );
@@ -106,6 +124,7 @@ export default function ProviderForm({
     patchProfile(idx, {
       // 「采用发现值」与添加路径/detailToDTO 同口径回填端点 kind 与视觉能力，避免供应商默认空时提交被拦。
       kind: kindFromEndpoints(d.nativeEndpoints, form.kind),
+      contextTokens: d.contextTokens ? String(d.contextTokens) : "",
       maxOutputTokens: d.maxOutputTokens ? String(d.maxOutputTokens) : "",
       thinkingOptions: (d.reasoningLevels ?? []).join(", "),
       vision: detailVision(d),
@@ -257,10 +276,9 @@ export default function ProviderForm({
                 </button>
                 {form.baseUrl.trim() === "" && <span className="set-hint">先填接口地址</span>}
                 {previewError !== "" && <span className="set-error">{previewError}</span>}
-                {preview && preview.source === "upstream" && (
-                  <span className="set-note">
-                    上游 {preview.models.length} 个模型{missingDetails.length === 0 ? "，都已添加" : `，未添加 ${missingDetails.length} 个（见下方）`}
-                  </span>
+                {previewError !== "" && <span className="set-hint">本次拉取失败，未展示发现详情</span>}
+                {outcome && (
+                  <span className={outcome.ok ? "set-note" : "set-error"}>{outcome.note}</span>
                 )}
               </div>
             </div>
@@ -286,9 +304,14 @@ export default function ProviderForm({
             <div className="set-form">
               {form.profiles.map((pf, idx) => {
                 const detail = discoverDetails.find((d) => d.model === pf.id.trim());
-                const visionStatus = (detail ? detailVision(detail) : pf.vision)
-                  ? "检测到图像输入"
-                  : "未检测到";
+                // 无发现详情时不能自称「未检测到」（拉取失败或尚未拉取都是未知）。
+                const visionStatus = detail
+                  ? detailVision(detail)
+                    ? "检测到图像输入"
+                    : "未检测到"
+                  : pf.vision
+                    ? "已开启（暂无发现详情）"
+                    : "未知（拉取模型列表可检测）";
                 const selected = parseThinkingText(pf.thinkingOptions);
                 // 上游已给档位时只列发现档位（+已选保留），避免选到网关不支持的档位；
                 // 支持思考但无档位（如网关 reasoning=true、levels=[]）只给 on/off 二进制；
@@ -491,7 +514,7 @@ export default function ProviderForm({
                             type="button"
                             className="btn-ghost"
                             onClick={() => applyDetailToProfile(idx, pf.id.trim())}
-                            title="用拉取发现值覆盖本模型上限与档位"
+                            title="用拉取发现值回填本模型端点、上限、档位与视觉能力"
                           >
                             采用发现值
                           </button>
@@ -508,6 +531,15 @@ export default function ProviderForm({
             <section className="prov-sec" aria-label="拉取发现">
               <div className="prov-sec-head">
                 <h4 className="prov-sec-title">未添加的上游模型（{missingDetails.length}）</h4>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  disabled={shownMissing.length === 0}
+                  onClick={() => addManyProfiles(shownMissing.map(detailSeed))}
+                  title="按当前筛选结果批量添加档案"
+                >
+                  全部添加（{shownMissing.length}）
+                </button>
                 <input
                   className="set-input prov-discover-search"
                   value={discoverQuery}
@@ -539,16 +571,7 @@ export default function ProviderForm({
                         type="button"
                         className="btn-ghost"
                         title={`添加 ${d.model} 为档案`}
-                        onClick={() =>
-                          addProfile({
-                            id: d.model,
-                            kind: kindFromEndpoints(d.nativeEndpoints, form.kind),
-                            contextTokens: d.contextTokens ? String(d.contextTokens) : "",
-                            maxOutputTokens: d.maxOutputTokens ? String(d.maxOutputTokens) : "",
-                            thinkingOptions: (d.reasoningLevels ?? []).join(", "),
-                            vision: detailVision(d),
-                          })
-                        }
+                        onClick={() => addProfile(detailSeed(d))}
                       >
                         + 添加
                       </button>

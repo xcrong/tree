@@ -15,9 +15,10 @@ import {
   EMPTY_FORM,
   boolPtrToTri,
   detailVision,
+  mergePickSelection,
   parseThinkingText,
   planUpstreamSync,
-  refreshExistingVision,
+  previewOutcome,
   splitKeySource,
   thinkingToText,
   triToBoolPtr,
@@ -86,8 +87,14 @@ export function useProvidersSettings({
   const [modelsMap, setModelsMap] = useState<Record<string, ProviderModelsResult>>({});
   const [modelsLoading, setModelsLoading] = useState<Record<string, boolean>>({});
   const [modelsError, setModelsError] = useState<Record<string, string>>({});
+  const [modelsStale, setModelsStale] = useState<Record<string, boolean>>({});
   const [pickSel, setPickSel] = useState<Record<string, string[]>>({});
+  const [removedSel, setRemovedSel] = useState<Record<string, string[]>>({});
   const [modelBusy, setModelBusy] = useState<Record<string, boolean>>({});
+  // 每次拉取递增序号，只接受最新一次响应；连接快照用于失效旧结果。
+  const fetchSeqRef = useRef<Record<string, number>>({});
+  const fetchSnapRef = useRef<Record<string, string>>({});
+  const previewSeqRef = useRef(0);
   // 切换中键：任一模型切换飞行时整组标签禁点防连点（finally 按键匹配清零防互相覆盖）。
   const [switchingKey, setSwitchingKey] = useState<string | null>(null);
   // 编辑弹窗内的预览拉取（用表单未保存值直拉上游）。
@@ -104,16 +111,39 @@ export function useProvidersSettings({
     (stableStringify(form) !== stableStringify(formBaselineRef.current.form) ||
       keyTab !== formBaselineRef.current.keyTab);
 
+  const clearFetchResult = useCallback((id: string) => {
+    fetchSeqRef.current[id] = (fetchSeqRef.current[id] ?? 0) + 1;
+    delete fetchSnapRef.current[id];
+    const drop = <T,>(m: Record<string, T>) => {
+      if (!(id in m)) return m;
+      const next = { ...m };
+      delete next[id];
+      return next;
+    };
+    setModelsMap(drop);
+    setPickSel(drop);
+    setModelsError(drop);
+    setModelsStale(drop);
+    setRemovedSel(drop);
+    setModelsLoading(drop);
+    setModelBusy(drop);
+  }, []);
+
   const refreshProviders = useCallback(async () => {
     try {
       const ps = await listProviders();
       onProvidersChange(ps);
+      // 连接变更或供应商已删：旧拉取结果不能用来写入。
+      for (const id of Object.keys(fetchSnapRef.current)) {
+        const p = ps.find((x) => x.id === id);
+        if (!p || `${p.baseUrl ?? ""}|${p.kind ?? ""}` !== fetchSnapRef.current[id]) clearFetchResult(id);
+      }
       setListError("");
     } catch (e) {
       log.warn("settings.providers_load_failed", "供应商列表加载失败", e);
       setListError(toErrorMessage(e));
     }
-  }, [onProvidersChange]);
+  }, [onProvidersChange, clearFetchResult]);
 
   useEffect(() => {
     if (!online) {
@@ -180,9 +210,11 @@ export function useProvidersSettings({
 
   const handlePreviewFetch = async () => {
     if (form.baseUrl.trim() === "") {
+      setFormPreview(undefined);
       setFormPreviewError("先填接口地址");
       return;
     }
+    const seq = ++previewSeqRef.current;
     setFormPreviewLoading(true);
     setFormPreviewError("");
     try {
@@ -193,15 +225,21 @@ export function useProvidersSettings({
         baseUrl: form.baseUrl.trim(),
         ...keyPayload,
       });
-      setFormPreview(r);
-      if (r.source === "configured" && r.models.length === 0) {
-        setFormPreviewError(r.error || "拉取失败，请检查地址与密钥");
+      if (seq !== previewSeqRef.current) return;
+      if (r.source === "upstream") {
+        setFormPreview(r);
+        setFormPreviewError("");
+      } else {
+        setFormPreview(undefined);
+        setFormPreviewError(previewOutcome(r).error);
       }
     } catch (e) {
+      if (seq !== previewSeqRef.current) return;
       log.warn("settings.preview_models_failed", "预览拉取模型失败", e);
+      setFormPreview(undefined);
       setFormPreviewError(toErrorMessage(e));
     } finally {
-      setFormPreviewLoading(false);
+      if (seq === previewSeqRef.current) setFormPreviewLoading(false);
     }
   };
 
@@ -255,11 +293,8 @@ export function useProvidersSettings({
     // 表单不提供手写入口；无发现详情时保留配置往返带来的现值。
     const seen = new Set<string>();
     const dtos: ModelProfileDTO[] = [];
-    const discovered = formPreview?.source === "upstream"
-      ? formPreview.details ?? []
-      : editingId !== null && modelsMap[editingId]?.source === "upstream"
-        ? modelsMap[editingId]?.details ?? []
-        : [];
+    // 只认本次弹窗内成功的预览，不拿卡片上次的发现详情补 vision。
+    const discovered = formPreview?.source === "upstream" ? formPreview.details ?? [] : [];
     const detailOf = new Map(discovered.map((d) => [d.model, d]));
     for (let i = 0; i < form.profiles.length; i++) {
       const pf = form.profiles[i];
@@ -325,7 +360,9 @@ export function useProvidersSettings({
           ...keyPayload,
         });
       }
+      const savedId = editingId ?? form.id.trim();
       await refreshProviders();
+      clearFetchResult(savedId);
       closeForm();
     } catch (e) {
       log.warn("settings.provider_save_failed", "供应商保存失败 id=" + (editingId ?? form.id.trim()), e);
@@ -355,37 +392,33 @@ export function useProvidersSettings({
     }
   };
 
+  // 拉取只读发现，不写配置；失败保留旧列表但标 stale，禁止据此写入。
   const handleFetchModels = async (p: ProviderInfo) => {
+    const seq = (fetchSeqRef.current[p.id] ?? 0) + 1;
+    fetchSeqRef.current[p.id] = seq;
+    fetchSnapRef.current[p.id] = `${p.baseUrl ?? ""}|${p.kind ?? ""}`;
     setModelsLoading((m) => ({ ...m, [p.id]: true }));
     setModelsError((m) => ({ ...m, [p.id]: "" }));
     try {
       const r = await fetchProviderModels(p.id);
-      // 拉取成功后立即刷新已有档案的 vision：只更新已配置模型的视觉能力，
-      // 不把未选上游模型静默写入，也不改其他手调档案字段。
-      if (r.source === "upstream" && (p.modelProfiles ?? []).length > 0) {
-        const refreshedProfiles = refreshExistingVision(p.modelProfiles ?? [], r.details ?? []);
-        const visionChanged = refreshedProfiles.some(
-          (next, i) => next.vision !== (p.modelProfiles ?? [])[i]?.vision,
-        );
-        if (visionChanged) {
-          try {
-            await updateProvider(p.id, { baseUrl: "", modelProfiles: refreshedProfiles });
-            await refreshProviders();
-          } catch (e) {
-            log.warn("settings.models_vision_write_failed", "自动记录模型视觉能力失败 id=" + p.id, e);
-            setModelsError((m) => ({ ...m, [p.id]: `模型列表已拉取，但视觉能力自动记录失败：${toErrorMessage(e)}` }));
-          }
-        }
+      if (seq !== fetchSeqRef.current[p.id]) return;
+      if (r.source !== "upstream") {
+        setModelsError((m) => ({ ...m, [p.id]: previewOutcome(r).error }));
+        setModelsStale((m) => ({ ...m, [p.id]: true }));
+        return;
       }
-      // 整包（含 details）按 providerId 索引存；默认勾选=上游全量（覆盖语义：
-      // 勾选即保留，上游已无的本地档案不在列表里→写入时被删）。每次拉取重算勾选。
       setModelsMap((m) => ({ ...m, [p.id]: r }));
-      setPickSel((prev) => ({ ...prev, [p.id]: r.source === "upstream" ? [...r.models] : [] }));
+      setPickSel((prev) => ({ ...prev, [p.id]: mergePickSelection(prev[p.id], r.models) }));
+      setRemovedSel((prev) => ({ ...prev, [p.id]: [] }));
+      setModelsStale((m) => ({ ...m, [p.id]: false }));
+      setModelsError((m) => ({ ...m, [p.id]: "" }));
     } catch (e) {
+      if (seq !== fetchSeqRef.current[p.id]) return;
       log.warn("settings.models_fetch_failed", "拉取模型列表失败 id=" + p.id, e);
       setModelsError((m) => ({ ...m, [p.id]: toErrorMessage(e) }));
+      setModelsStale((m) => ({ ...m, [p.id]: true }));
     } finally {
-      setModelsLoading((m) => ({ ...m, [p.id]: false }));
+      if (seq === fetchSeqRef.current[p.id]) setModelsLoading((m) => ({ ...m, [p.id]: false }));
     }
   };
 
@@ -396,16 +429,40 @@ export function useProvidersSettings({
     });
   };
 
-  // 用上游覆盖本地档案：上游为权威，勾选外的（含上游已删的）一律删掉；
-  // 留下的行原样保留（手调上限/档位不被发现值覆盖），新增行按发现详情建。
-  const handleSyncModels = async (p: ProviderInfo) => {
+  // 全选/全不选只影响传入的上游子集（搜索筛选结果），保持完整上游顺序。
+  const setPickSelection = (id: string, models: string[], select: boolean) => {
+    setPickSel((prev) => {
+      const keep = new Set(prev[id] ?? []);
+      for (const m of models) {
+        if (select) keep.add(m);
+        else keep.delete(m);
+      }
+      const order = modelsMap[id]?.models ?? models;
+      return { ...prev, [id]: order.filter((m) => keep.has(m)) };
+    });
+  };
+
+  // 上游未返回的本地档案：勾选=确认移除，默认不勾即保留。
+  const toggleRemoved = (id: string, m: string) => {
+    setRemovedSel((prev) => {
+      const cur = prev[id] ?? [];
+      return { ...prev, [id]: cur.includes(m) ? cur.filter((x) => x !== m) : [...cur, m] };
+    });
+  };
+
+  // 仅在用户显式确认后写入：上游勾选行增删，上游未返回行默认保留、removed 中的才删。
+  const handleSyncModels = async (p: ProviderInfo, removed: string[] = []) => {
     const fetched = modelsMap[p.id];
+    if (modelsStale[p.id]) {
+      setModelsError((m0) => ({ ...m0, [p.id]: "本次拉取失败，下面是上次结果，不能应用变更" }));
+      return;
+    }
     if (!fetched || fetched.source !== "upstream") {
-      setModelsError((m0) => ({ ...m0, [p.id]: "上游没拉到模型列表，不能覆盖本地档案" }));
+      setModelsError((m0) => ({ ...m0, [p.id]: "上游没拉到模型列表，不能应用变更" }));
       return;
     }
     if (fetched.models.length === 0) {
-      setModelsError((m0) => ({ ...m0, [p.id]: "上游返回空模型列表，不能覆盖本地档案（否则档案会被清空）" }));
+      setModelsError((m0) => ({ ...m0, [p.id]: "上游返回空列表，无法判断可用模型，不能应用变更" }));
       return;
     }
     const plan = planUpstreamSync(
@@ -414,6 +471,7 @@ export function useProvidersSettings({
       pickSel[p.id] ?? [],
       fetched.details ?? [],
       p.kind ?? "",
+      removed,
     );
     if (plan.profiles.length === 0) {
       setModelsError((m0) => ({ ...m0, [p.id]: "至少勾选 1 个模型（供应商至少要留 1 个档案）" }));
@@ -434,7 +492,7 @@ export function useProvidersSettings({
         modelProfiles: plan.profiles,
       });
       await refreshProviders();
-      setModelsError((m0) => ({ ...m0, [p.id]: "" }));
+      clearFetchResult(p.id);
     } catch (e) {
       log.warn("settings.models_write_failed", "写入模型档案失败 id=" + p.id, e);
       setModelsError((m0) => ({ ...m0, [p.id]: toErrorMessage(e) }));
@@ -461,8 +519,10 @@ export function useProvidersSettings({
     modelsMap,
     modelsLoading,
     modelsError,
+    modelsStale,
     modelBusy,
     pickSel,
+    removedSel,
     switchingKey,
     formPreview,
     formPreviewLoading,
@@ -478,6 +538,8 @@ export function useProvidersSettings({
     handleDelete,
     handleFetchModels,
     togglePick,
+    setPickSelection,
+    toggleRemoved,
     handleSyncModels,
   };
 }

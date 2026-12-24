@@ -1,4 +1,4 @@
-import type { ModelDetailDTO, ModelProfileDTO, ThreadKind } from "../../types";
+import type { ModelDetailDTO, ModelProfileDTO, ProviderModelsResult, ThreadKind } from "../../types";
 
 export const KINDS: ThreadKind[] = ["worker", "explorer", "reviewer"];
 export const PROVIDER_KINDS = ["chat", "responses", "anthropic"] as const;
@@ -173,49 +173,48 @@ function withVision(p: ModelProfileDTO, d?: ModelDetailDTO): ModelProfileDTO {
   return next;
 }
 
-// refreshExistingVision 只按发现详情刷新已有档案的 vision，不新增、不删除、不改其他手调字段。
-// 没有对应详情时保持原值，避免上游详情不完整时把未知误判成不支持。
-export function refreshExistingVision(profiles: ModelProfileDTO[], details: ModelDetailDTO[]): ModelProfileDTO[] {
-  const detailOf = new Map(details.map((d) => [d.model, d]));
-  return profiles.map((p) => withVision(p, detailOf.get(p.id)));
-}
-
 interface UpstreamSyncPlan {
-  // 覆盖后应写入的档案（按上游顺序）：留下的行保留手调项、vision 按发现详情刷新，新增行按发现值建。
+  // 写入的档案：上游勾选行按上游顺序，随后追加默认保留的上游未返回行。
   profiles: ModelProfileDTO[];
   added: string[];
-  // 本地有、上游已无（供应商侧删了模型）：不删就会在选择器里留着，一调用就报错。
+  kept: string[];
+  // 本地有、上游已无的全部 ID（含保留与显式移除）。
   gone: string[];
-  // 上游仍有但没勾选：一起删。
+  // 上游仍未勾选的既有档案：按 dropped 语义移除。
   dropped: string[];
+  removedGone: string[];
+  goneKept: string[];
   // 新增行缺端点格式且供应商默认 kind 为空：写不进去，须先设默认或手选。
   needKind: string[];
 }
 
-// planUpstreamSync 以上游列表为权威重算本地档案（设置页「拉取模型」的覆盖语义）：
-// 上游有的按勾选留、上游没有的全删；已配置行手调上限/档位保留，但 vision 按最新发现详情刷新；
-// 新增行按发现详情建（含 vision）。
+// planUpstreamSync 按勾选生成写入档案：已配置行手调上限/档位保留、vision 按发现详情刷新；
+// 新增行按发现详情建；上游未返回的本地档案默认保留，只在 removed 中显式勾选才移除。
 export function planUpstreamSync(
   existing: ModelProfileDTO[],
   upstreamModels: string[],
   picked: string[],
   details: ModelDetailDTO[],
   fallbackKind = "",
+  removed: string[] = [],
 ): UpstreamSyncPlan {
   const byId = new Map(existing.map((p) => [p.id, p]));
   const upstream = new Set(upstreamModels);
   const pick = new Set(picked);
+  const remove = new Set(removed);
   const detailOf = new Map(details.map((d) => [d.model, d]));
   const profiles: ModelProfileDTO[] = [];
   const added: string[] = [];
+  const kept: string[] = [];
   const needKind: string[] = [];
   const seen = new Set<string>();
   for (const m of upstreamModels) {
     if (!pick.has(m) || seen.has(m)) continue;
     seen.add(m);
-    const kept = byId.get(m);
-    if (kept) {
-      profiles.push(withVision(kept, detailOf.get(m)));
+    const existingRow = byId.get(m);
+    if (existingRow) {
+      profiles.push(withVision(existingRow, detailOf.get(m)));
+      kept.push(m);
       continue;
     }
     const d = detailOf.get(m);
@@ -225,7 +224,43 @@ export function planUpstreamSync(
     profiles.push(dto);
     added.push(m);
   }
-  const gone = existing.filter((p) => !upstream.has(p.id)).map((p) => p.id);
   const dropped = existing.filter((p) => upstream.has(p.id) && !pick.has(p.id)).map((p) => p.id);
-  return { profiles, added, gone, dropped, needKind };
+  const gone = existing.filter((p) => !upstream.has(p.id)).map((p) => p.id);
+  const removedGone = gone.filter((id) => remove.has(id));
+  const goneKept = gone.filter((id) => !remove.has(id));
+  for (const id of goneKept) profiles.push(byId.get(id)!);
+  return { profiles, added, kept, gone, dropped, removedGone, goneKept, needKind };
+}
+
+// 合并勾选：首次拉取全选，后续只保留仍在本次上游列表中的项（含用户清空的全不选）。
+export function mergePickSelection(prev: string[] | undefined, upstream: string[]): string[] {
+  if (prev === undefined) return [...new Set(upstream)];
+  const keep = new Set(prev);
+  return [...new Set(upstream)].filter((m) => keep.has(m));
+}
+
+// 表单预览结论：把 source/error/空列表统一成 UI 文案，避免上游失败或空列表被当成「都已添加」。
+export function previewOutcome(r: ProviderModelsResult): { ok: boolean; error: string; note: string } {
+  if (r.source === "upstream") {
+    if (r.models.length > 0) return { ok: true, error: "", note: `上游 ${r.models.length} 个模型` };
+    return {
+      ok: false,
+      error: "",
+      note: "上游返回了空列表，无法判断可用模型（检查地址/权限或上游不支持 /models）",
+    };
+  }
+  return {
+    ok: false,
+    error: r.error || "拉取失败，请检查地址与密钥",
+    note: "上游拉取失败，未获取到可用模型列表",
+  };
+}
+
+// keySource 脱敏展示：只回显来源，不暴露后端原始串。
+export function humanKeySource(ks?: string): string {
+  if (!ks || ks === "none") return "未配置 key";
+  if (ks === "api_key") return "已配置密文 key";
+  if (ks.startsWith("api_key_env:")) return `环境变量 ${ks.slice("api_key_env:".length)}`;
+  if (ks.startsWith("api_key_file:")) return `密钥文件 ${ks.slice("api_key_file:".length)}`;
+  return ks;
 }

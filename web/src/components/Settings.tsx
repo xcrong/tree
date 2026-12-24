@@ -274,8 +274,10 @@ export default function Settings({
                       fetched={ps.modelsMap[p.id]}
                       loading={!!ps.modelsLoading[p.id]}
                       merr={ps.modelsError[p.id] || ""}
+                      stale={!!ps.modelsStale[p.id]}
                       busy={!!ps.modelBusy[p.id]}
                       sel={ps.pickSel[p.id] ?? []}
+                      removed={ps.removedSel[p.id] ?? []}
                       armed={ps.deleteArmed === p.id}
                       deletingId={ps.deletingId}
                       onEdit={ps.openEdit}
@@ -283,7 +285,9 @@ export default function Settings({
                       onDelete={(pp) => void ps.handleDelete(pp)}
                       onArmCancel={() => ps.setDeleteArmed(null)}
                       onTogglePick={ps.togglePick}
-                      onSyncModels={(pp) => void ps.handleSyncModels(pp)}
+                      onSetPickSelection={ps.setPickSelection}
+                      onToggleRemoved={ps.toggleRemoved}
+                      onSyncModels={(pp, removed) => void ps.handleSyncModels(pp, removed)}
                       onSwitchModel={(pp, m) => void ps.handleSwitchModel(pp, m)}
                       currentSelection={currentSelection}
                       switchDisabledReason={switchDisabledReason}
