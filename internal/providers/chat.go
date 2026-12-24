@@ -310,7 +310,7 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 					}
 					if tc.Function.Arguments != nil && *tc.Function.Arguments != "" {
 						a.args.WriteString(*tc.Function.Arguments)
-						emit(StreamEvent{Type: "tool_args_delta", ToolIndex: tc.Index, ToolID: a.id, ToolName: a.name, ToolArgsDelta: *tc.Function.Arguments})
+						emit(StreamEvent{Type: "tool_args_delta", ToolID: a.id, ToolName: a.name, ToolArgsDelta: *tc.Function.Arguments})
 					}
 				}
 			}

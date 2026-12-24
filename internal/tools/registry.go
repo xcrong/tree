@@ -14,7 +14,6 @@ import (
 const (
 	ExposureDirect    = "direct"
 	ExposureModelOnly = "model-only"
-	ExposureCodemode  = "codemode"
 	ExposureDeferred  = "deferred"
 )
 

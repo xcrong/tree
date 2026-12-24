@@ -19,7 +19,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/xcrong/tree/internal/filewrite"
 )
@@ -395,36 +394,6 @@ func ThreadCodemodeDir(dir, id string) (string, error) {
 // ThreadSnapshotDir 是手动压缩快照目录：storeDir/<th_ID>/snapshots。
 func ThreadSnapshotDir(dir, id string) (string, error) {
 	return ThreadArtifactDir(dir, id, "snapshots")
-}
-
-// SaveSnapshot 把当前消息流原样另存为 <th_ID>/snapshots/<timestamp>.jsonl，返回落盘路径。
-// 与 thread.jsonl 完全分离：只新增归档文件，不碰Thread主消息流，调用方自行决定是否截断。
-// dir 空/ID 非法直接报错；时间戳带纳秒，避免同一Thread连续快照撞名。
-func SaveSnapshot(dir, id string, msgs []Message) (string, error) {
-	if dir == "" {
-		return "", fmt.Errorf("存储目录为空")
-	}
-	if err := validThreadID(id); err != nil {
-		return "", err
-	}
-	var sb strings.Builder
-	for i := range msgs {
-		mraw, merr := json.Marshal(msgs[i])
-		if merr != nil {
-			return "", fmt.Errorf("Thread %s 快照消息 %d 编码失败: %w", id, i, merr)
-		}
-		sb.Write(mraw)
-		sb.WriteByte('\n')
-	}
-	name := time.Now().UTC().Format("20060102T150405.000000000Z") + ".jsonl"
-	sd, err := ThreadSnapshotDir(dir, id)
-	if err != nil {
-		return "", err
-	}
-	if err := atomicWriteFile(sd, name, []byte(sb.String()), id); err != nil {
-		return "", err
-	}
-	return filepath.Join(sd, name), nil
 }
 
 // maxMessageLineBytes 是单条消息 JSON 行的读侧上限（写侧无长度上限）。

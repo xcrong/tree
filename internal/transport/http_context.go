@@ -8,9 +8,6 @@ type contextDTO struct {
 	Limit       int    `json:"limit"`
 	LimitSource string `json:"limitSource"`
 	Threshold   int    `json:"threshold"`
-	Messages    int    `json:"messages"`
-	Model       string `json:"model"`
-	ProviderID  string `json:"providerId"`
 }
 
 // threadContext 返回该 Thread 的上下文用量：used 为服务端 usage 真值（上轮 InputTokens），
@@ -26,8 +23,5 @@ func (s *Server) threadContext(w http.ResponseWriter, r *http.Request) {
 		Limit:       u.Limit,
 		LimitSource: u.LimitSource,
 		Threshold:   u.Threshold,
-		Messages:    u.Messages,
-		Model:       u.Model,
-		ProviderID:  u.ProviderID,
 	})
 }

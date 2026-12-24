@@ -35,16 +35,14 @@ const (
 	managedBaseURLDefault  = "https://github.com"
 	managedDownloadBudget  = 120 * time.Second // 单次下载预算
 	managedInstallGrace    = 30 * time.Second  // 校验/解压/安装预留
-	// 等锁预算覆盖持锁者的完整下载+安装，避免慢下载让其他调用者提前超时。
-	managedLockTimeout    = managedDownloadBudget + managedInstallGrace
-	managedLockPoll       = 25 * time.Millisecond
-	managedHTTPAttempts   = 3
-	managedConnectTimeout = 10 * time.Second
-	managedHeaderTimeout  = 15 * time.Second
-	managedMaxArchive     = 64 << 20 // 单归档上限 64 MiB
-	managedMaxBinary      = 64 << 20 // 解压出的单个二进制上限 64 MiB
-	managedMaxEntries     = 4096
-	managedMaxRedirects   = 5
+	managedLockPoll        = 25 * time.Millisecond
+	managedHTTPAttempts    = 3
+	managedConnectTimeout  = 10 * time.Second
+	managedHeaderTimeout   = 15 * time.Second
+	managedMaxArchive      = 64 << 20 // 单归档上限 64 MiB
+	managedMaxBinary       = 64 << 20 // 解压出的单个二进制上限 64 MiB
+	managedMaxEntries      = 4096
+	managedMaxRedirects    = 5
 )
 
 type managedToolSpec struct {
@@ -236,10 +234,6 @@ func releaseTarget(goos, goarch string) (string, error) {
 
 func managedAssetName(spec managedToolSpec, target string) string {
 	return fmt.Sprintf("%s-%s%s-%s", spec.assetPrefix, spec.tagPrefix, spec.version, target)
-}
-
-func managedBinaryName(spec managedToolSpec) string {
-	return managedBinaryNameForOS(spec, runtime.GOOS)
 }
 
 func managedBinaryNameForOS(spec managedToolSpec, goos string) string {

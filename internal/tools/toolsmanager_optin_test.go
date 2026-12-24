@@ -34,7 +34,7 @@ func TestManagedToolsNoAutoDownloadByDefault(t *testing.T) {
 	if got := hits.Load(); got != 0 {
 		t.Fatalf("默认路径不得发起下载请求，实际 %d", got)
 	}
-	if _, err := os.Stat(filepath.Join(toolsDir, managedBinaryName(managedToolSpecs["fd"]))); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(toolsDir, managedBinaryNameForOS(managedToolSpecs["fd"], runtime.GOOS))); !os.IsNotExist(err) {
 		t.Fatalf("默认路径不得在工具目录落盘二进制: %v", err)
 	}
 

@@ -3,7 +3,7 @@
 //
 // 本包权限策略（用户拍板，类似 pi）：全自动放行，无审批。
 //
-//   - read/ls/write/exec 默认全过，不弹 approval_required。
+//   - read/ls/write/exec 默认全过；旧审批门已移除，不再等待用户确认。
 //   - spawn 按读处理（ReadOnly=true）：只建 SubThread 不碰盘、不拿写锁、不写 Diff，终态回摘要由父验收。
 //   - 无路径禁区（对齐 pi）：工具跑在启动用户 OS 权限上，内外皆允许，以 OS 权限为准；
 //     路径口径见 exec.go resolveFor（与 read 共用 ~ / file:// 归一化，相对路径锚 CWD + Clean，读写一致；

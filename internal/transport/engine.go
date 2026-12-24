@@ -9,9 +9,8 @@ import (
 )
 
 // 事件类型与总线真源在 internal/events（engine 发布、transport 订阅，两边只依赖 events，
-// engine 不反向 import transport）。这里保留别名，transport 内外调用面不变。
+// engine 不反向 import transport）。这里仅保留 transport 内实际使用的别名，其余对外一律用 events.Event*。
 type (
-	EventType           = events.EventType
 	Event               = events.Event
 	Cursor              = events.Cursor
 	ToolFinishedPayload = events.ToolFinishedPayload
@@ -20,20 +19,14 @@ type (
 )
 
 const (
-	EventThreadCreated      = events.EventThreadCreated
-	EventTurnStarted        = events.EventTurnStarted
-	EventToolStarted        = events.EventToolStarted
-	EventToolFinished       = events.EventToolFinished
-	EventTaskUpdated        = events.EventTaskUpdated
-	EventThreadCompleted    = events.EventThreadCompleted
-	EventThreadFailed       = events.EventThreadFailed
-	EventThreadInterrupted  = events.EventThreadInterrupted
-	EventThreadTitleUpdated = events.EventThreadTitleUpdated
-	EventThreadDeleted      = events.EventThreadDeleted
-	EventThreadArchived     = events.EventThreadArchived
-	EventThreadCompacted    = events.EventThreadCompacted
-	EventThreadInflight     = events.EventThreadInflight
-	EventBranchDeleted      = events.EventBranchDeleted
+	EventThreadCreated   = events.EventThreadCreated
+	EventTurnStarted     = events.EventTurnStarted
+	EventToolStarted     = events.EventToolStarted
+	EventTaskUpdated     = events.EventTaskUpdated
+	EventThreadCompleted = events.EventThreadCompleted
+	EventThreadDeleted   = events.EventThreadDeleted
+	EventThreadArchived  = events.EventThreadArchived
+	EventBranchDeleted   = events.EventBranchDeleted
 )
 
 // NewEventBus 新建总线（真源 events.NewEventBus）。

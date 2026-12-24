@@ -337,7 +337,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			case "input_json_delta":
 				if s, ok := delta["partial_json"].(string); ok {
 					a.jsonInput.WriteString(s)
-					emit(StreamEvent{Type: "tool_args_delta", ToolIndex: idx, ToolID: a.id, ToolName: a.name, ToolArgsDelta: s})
+					emit(StreamEvent{Type: "tool_args_delta", ToolID: a.id, ToolName: a.name, ToolArgsDelta: s})
 				}
 			}
 		case "content_block_stop":

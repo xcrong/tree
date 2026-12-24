@@ -154,7 +154,6 @@ type Usage struct {
 type StreamEvent struct {
 	Type          string // text_delta|reasoning_delta|reasoning_done|reasoning_summary_delta|reasoning_summary_done|tool_args_delta|done|usage|compact_progress|compact_progress_done
 	Text          string
-	ToolIndex     int
 	ToolID        string
 	ToolName      string
 	ToolArgsDelta string

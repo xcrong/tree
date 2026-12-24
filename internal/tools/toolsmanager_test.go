@@ -77,8 +77,8 @@ func makeFakeAssets(t *testing.T) fakeAssets {
 	target := managedTargetForTest(t)
 	fdName := "fd-v10.5.2-" + target
 	rgName := "ripgrep-16.0.0-" + target
-	fdBytes, fdSum := fakeToolArchive(t, fdName, managedBinaryName(managedToolSpecs["fd"]), fakeFDScript)
-	rgBytes, rgSum := fakeToolArchive(t, rgName, managedBinaryName(managedToolSpecs["rg"]), fakeRGScript)
+	fdBytes, fdSum := fakeToolArchive(t, fdName, managedBinaryNameForOS(managedToolSpecs["fd"], runtime.GOOS), fakeFDScript)
+	rgBytes, rgSum := fakeToolArchive(t, rgName, managedBinaryNameForOS(managedToolSpecs["rg"], runtime.GOOS), fakeRGScript)
 	return fakeAssets{fdName, rgName, fdBytes, rgBytes, fdSum, rgSum}
 }
 
@@ -164,7 +164,7 @@ func TestManagedToolsAutoFetchWhenMissingFromPath(t *testing.T) {
 	if !strings.Contains(r.Output, "hello.txt") {
 		t.Fatalf("find 输出应含 hello.txt: %q", r.Output)
 	}
-	if _, err := os.Stat(filepath.Join(toolsDir, managedBinaryName(managedToolSpecs["fd"]))); err != nil {
+	if _, err := os.Stat(filepath.Join(toolsDir, managedBinaryNameForOS(managedToolSpecs["fd"], runtime.GOOS))); err != nil {
 		t.Fatalf("fd 应缓存到工具目录: %v", err)
 	}
 
@@ -175,7 +175,7 @@ func TestManagedToolsAutoFetchWhenMissingFromPath(t *testing.T) {
 	if !strings.Contains(r.Output, "hello.txt:1: hello foo") {
 		t.Fatalf("grep 输出应含命中行: %q", r.Output)
 	}
-	if _, err := os.Stat(filepath.Join(toolsDir, managedBinaryName(managedToolSpecs["rg"]))); err != nil {
+	if _, err := os.Stat(filepath.Join(toolsDir, managedBinaryNameForOS(managedToolSpecs["rg"], runtime.GOOS))); err != nil {
 		t.Fatalf("rg 应缓存到工具目录: %v", err)
 	}
 
@@ -251,7 +251,7 @@ func TestManagedToolsProxyFromEnvironment(t *testing.T) {
 	if got := hits.Load(); got != 1 {
 		t.Fatalf("应通过代理仅请求一次，实际 %d", got)
 	}
-	if _, err := os.Stat(filepath.Join(toolsDir, managedBinaryName(managedToolSpecs["fd"]))); err != nil {
+	if _, err := os.Stat(filepath.Join(toolsDir, managedBinaryNameForOS(managedToolSpecs["fd"], runtime.GOOS))); err != nil {
 		t.Fatalf("fd 应缓存到工具目录: %v", err)
 	}
 	assertNoTempLeftovers(t, toolsDir)
@@ -611,7 +611,7 @@ func TestManagedToolsSubprocessWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(os.Getenv("TREE_TOOLS_DIR"), managedBinaryName(managedToolSpecs["fd"]))
+	want := filepath.Join(os.Getenv("TREE_TOOLS_DIR"), managedBinaryNameForOS(managedToolSpecs["fd"], runtime.GOOS))
 	if p != want {
 		t.Fatalf("子进程应使用独立工具目录 %q，实际 %q", want, p)
 	}
@@ -796,8 +796,9 @@ func mustParseURL(t *testing.T, s string) *url.URL {
 // 最小复现 + 设计约束：等锁预算必须覆盖持锁者完整下载与安装，
 // 注入任意短预算时该关系仍由 budgets() 保证，不会再次漂移。
 func TestManagedToolsLockBudgetCoversDownload(t *testing.T) {
-	if managedLockTimeout < managedDownloadBudget+managedInstallGrace {
-		t.Fatalf("等锁超时 %s 未覆盖下载预算 %s + 安装预留 %s", managedLockTimeout, managedDownloadBudget, managedInstallGrace)
+	defaultDownload, defaultLock := newToolManager().budgets()
+	if defaultDownload != managedDownloadBudget || defaultLock != managedDownloadBudget+managedInstallGrace {
+		t.Fatalf("默认等锁预算应覆盖下载预算 %s + 安装预留 %s，实际 download=%s lock=%s", managedDownloadBudget, managedInstallGrace, defaultDownload, defaultLock)
 	}
 	m := &toolManager{downloadBudget: 200 * time.Millisecond, installGrace: 50 * time.Millisecond}
 	download, lock := m.budgets()
@@ -850,7 +851,7 @@ func TestManagedToolsSlowDownloadWaiterSucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("等待者应等到慢下载完成并复用缓存: %v", err)
 	}
-	if want := filepath.Join(toolsDir, managedBinaryName(managedToolSpecs["fd"])); p != want {
+	if want := filepath.Join(toolsDir, managedBinaryNameForOS(managedToolSpecs["fd"], runtime.GOOS)); p != want {
 		t.Fatalf("返回路径 %q，期望 %q", p, want)
 	}
 	if err := <-holderErr; err != nil {
