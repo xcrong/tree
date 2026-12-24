@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -378,5 +379,21 @@ func TestArchiveKeepsArchivedAfterRun(t *testing.T) {
 			t.Fatal("runLoop 未退出")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestCreateBranchRootPathTitle 锁定根路径标题分歧：filepath.Base("/")=="/"，
+// 在线 CreateBranch 与离线 tree open 必须同口径回退 TempBranchTitle。
+func TestCreateBranchRootPathTitle(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX 根路径口径")
+	}
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
+	b, err := e.CreateBranch(context.Background(), "", []domain.Workspace{{Path: "/"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Title != domain.TempBranchTitle {
+		t.Fatalf("根路径标题=%q，应为 %q", b.Title, domain.TempBranchTitle)
 	}
 }

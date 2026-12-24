@@ -270,22 +270,8 @@ func openOffline(cmd *cobra.Command, absPath, title, base string) error {
 			}
 		}
 	}
-	if title == "" {
-		title = filepath.Base(absPath)
-		if title == "" || title == "." || title == "/" {
-			title = domain.TempBranchTitle
-		}
-	}
-	next := domain.MaxBranchNum(branches) + 1
-	if next < 1 {
-		next = 1
-	}
-	b := domain.Branch{
-		ID:         fmt.Sprintf("br_%d", next),
-		Title:      title,
-		ThreadIDs:  []string{},
-		Workspaces: []domain.Workspace{{Path: absPath}},
-	}
+	// 标题兜底与 br_<n> 编号交 domain 原语（与在线 CreateBranch 同口径）。
+	b := domain.NewBranch(domain.NextBranchID(branches), title, []domain.Workspace{{Path: absPath}})
 	if err := domain.SaveBranch(dir, b); err != nil {
 		return fmt.Errorf("写本地 Branch 存储失败：%w", err)
 	}

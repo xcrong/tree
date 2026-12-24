@@ -44,7 +44,7 @@ func newFakeStore(bus *EventBus) *fakeStore {
 
 func (f *fakeStore) nextBranchID() string {
 	f.bseq++
-	return fmt.Sprintf("br_%d", f.bseq)
+	return domain.BranchID(int64(f.bseq))
 }
 
 func (f *fakeStore) nextThreadID() string {
@@ -71,19 +71,6 @@ func (f *fakeStore) CreateBranch(_ context.Context, title string, ws []domain.Wo
 			return domain.Branch{}, fmt.Errorf("工作区 Path 须为目录：%q", ws[0].Path)
 		}
 	}
-	title = strings.TrimSpace(title)
-	if title == "" {
-		if len(ws) == 1 {
-			title = filepath.Base(ws[0].Path)
-			if title == "" || title == "." {
-				title = domain.TempBranchTitle
-			}
-		} else {
-			title = domain.TempBranchTitle
-		}
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	cp := make([]domain.Workspace, 0, len(ws))
 	for _, w := range ws {
 		cp = append(cp, domain.Workspace{
@@ -92,9 +79,11 @@ func (f *fakeStore) CreateBranch(_ context.Context, title string, ws []domain.Wo
 			ReadOnly: w.ReadOnly,
 		})
 	}
-	b := &domain.Branch{ID: f.nextBranchID(), Title: title, ThreadIDs: []string{}, Workspaces: cp}
-	f.branches[b.ID] = b
-	return *b, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b := domain.NewBranch(f.nextBranchID(), title, cp)
+	f.branches[b.ID] = &b
+	return b, nil
 }
 
 func (f *fakeStore) GetBranch(id string) (domain.Branch, bool) {

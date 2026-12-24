@@ -760,6 +760,22 @@ func MaxBranchNum(branches []Branch) int {
 	return max
 }
 
+// BranchID 生成 br_N ID：落盘文件名与内存 ID 的唯一格式出处。
+func BranchID(n int64) string {
+	return fmt.Sprintf("br_%d", n)
+}
+
+// NextBranchID 推算下一个 br_N：无有效 ID 或仅有 br_0 时都从 br_1 起，
+// 与在线 branchSeq 以 MaxBranchNum 播种后 Add(1) 的序号口径一致。
+// 仅用于离线直写；在线由 Engine 原子分配序号，再经 BranchID 格式化。
+func NextBranchID(branches []Branch) string {
+	next := MaxBranchNum(branches) + 1
+	if next < 1 {
+		next = 1
+	}
+	return BranchID(int64(next))
+}
+
 // ThreadNum 解析 th_N 的 N；非 th_ 前缀/数字非法返回 false。
 // 恢复时用它求 max(th_N) 置 idSeq；解析失败的 ID 不计入（idSeq 从 0 起，不崩）。
 // Thread 与 SubThread 共用单 th_ 序列。

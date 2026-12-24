@@ -20,6 +20,37 @@ func TempWorkspaceDir() string {
 // TempBranchTitle 是未绑定文件夹的 Branch 空标题回退：临时 Branch。
 const TempBranchTitle = "临时 Branch"
 
+// DefaultBranchTitle 返回空标题 Branch 的兜底标题：取路径末段。
+// filepath.Base("/")=="/"，故把 "/" 与 ""、"." 一并回退临时名，
+// 让在线 CreateBranch 与离线 tree open 的标题口径一致。
+func DefaultBranchTitle(path string) string {
+	title := filepath.Base(path)
+	if title == "" || title == "." || title == "/" {
+		return TempBranchTitle
+	}
+	return title
+}
+
+// NewBranch 构造落盘格式的 Branch：空标题走 DefaultBranchTitle（未绑定取临时名），
+// ThreadIDs 为空数组，Workspaces 沿用传入切片（0 或 1 项）；ID 由调用方按序号规则给出，
+// 使在线原子序号与离线 MaxBranchNum 推算共用同一构造与标题口径。
+func NewBranch(id, title string, ws []Workspace) Branch {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		if len(ws) == 1 {
+			title = DefaultBranchTitle(ws[0].Path)
+		} else {
+			title = TempBranchTitle
+		}
+	}
+	return Branch{
+		ID:         id,
+		Title:      title,
+		ThreadIDs:  []string{},
+		Workspaces: ws,
+	}
+}
+
 // EnsureTempWorkspace 幂等建临时工作区（0755），返回单项 Workspace。
 // 失败返回 error，调用方回 500。
 func EnsureTempWorkspace() (Workspace, error) {

@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 
 	"github.com/xcrong/tree/internal/apicontract"
@@ -20,15 +19,14 @@ import (
 // Branch 绑定单个Branch文件夹（不可改），Thread 经 AttachThread 挂到 Branch 下，
 // 落盘与Thread同目录（br_*.json），LoadThreads/Sync 一并处理。
 
-// nextBranchID 生成 br_N（调用方须持有 e.mu）。
+// nextBranchID 原子分配 br_N（调用方须持有 e.mu）。
 func (e *Engine) nextBranchID() string {
-	return fmt.Sprintf("br_%d", e.branchSeq.Add(1))
+	return domain.BranchID(e.branchSeq.Add(1))
 }
 
 // CreateBranch 建 Branch：绑定单个Branch文件夹（不可改），只建 Branch+落盘，不跑 loop。
 // ws 为空表示临时Thread；非空须恰为 1 个，且 Path 非空、为绝对路径、
-// os.Stat 存在且是目录，否则整单报错。title 空时已绑定取 filepath.Base(path)、
-// 未绑定取"临时Thread"。
+// os.Stat 存在且是目录，否则整单报错。标题兜底与落盘结构交 domain.NewBranch（含 "/" 回退）。
 func (e *Engine) CreateBranch(_ context.Context, title string, ws []domain.Workspace) (domain.Branch, error) {
 	if len(ws) > 1 {
 		return domain.Branch{}, fmt.Errorf("Branch 只绑定单个文件夹，实际 %d 个", len(ws))
@@ -48,24 +46,13 @@ func (e *Engine) CreateBranch(_ context.Context, title string, ws []domain.Works
 			return domain.Branch{}, fmt.Errorf("工作区 Path 须为目录：%q", ws[0].Path)
 		}
 	}
-	title = strings.TrimSpace(title)
-	if title == "" {
-		if len(ws) == 1 {
-			title = filepath.Base(ws[0].Path)
-			if title == "" || title == "." {
-				title = domain.TempBranchTitle
-			}
-		} else {
-			title = domain.TempBranchTitle
-		}
-	}
 	cp := domain.CloneWorkspaces(ws)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	b := &domain.Branch{ID: e.nextBranchID(), Title: title, ThreadIDs: []string{}, Workspaces: cp}
-	e.branches[b.ID] = b
-	e.saveBranchLocked(b)
-	return *b, nil
+	b := domain.NewBranch(e.nextBranchID(), title, cp)
+	e.branches[b.ID] = &b
+	e.saveBranchLocked(&b)
+	return b, nil
 }
 
 // branchSubtreeLocked 收集Branch 下整棵子树：根 Thread（Branch ThreadIDs 序优先，
