@@ -42,7 +42,9 @@ export const PALETTE = {
   light: {
     crown: { H: "#7aa87f", M: "#4c7a57", L: "#35563d" },
     trunk: { H: "#8a6d4a", W: "#6b5238", L: "#4a3a28" },
-    wordmark: "#1a1a1a",
+    // 字标取木亮棕而非 --tree-text-primary（#1a1a1a 在深底叠 1.1:1 融入背景）：
+    // #8a6d4a 对纸 #fafafa 4.6:1、对墨 #0e1310 3.9:1（GitHub 暗底 3.9:1），任意底可读。
+    wordmark: "#8a6d4a",
   },
   dark: {
     crown: { H: "#a3cca9", M: "#82b28d", L: "#5f8a6a" },
