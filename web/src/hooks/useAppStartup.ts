@@ -8,6 +8,7 @@ import {
 } from "../api/client";
 import { loadBranchThreads } from "../api/threads";
 import { log } from "../log";
+import { setValidEfforts } from "../thinking";
 import type { Branch, DefaultsInfo, ProviderInfo, Thread } from "../types";
 import { OFFLINE_BACKEND, OPEN_BRANCHES_KEY, SEL_THREAD_KEY, readString, readStringList } from "../utils/appStorage";
 import { pickEarliestCursor } from "../utils/eventCursor";
@@ -66,7 +67,11 @@ export function useAppStartup({
         const cursors: string[] = [brSnap.cursor];
         try {
           const d = await getDefaults();
-          if (!cancelled) setDefaults(d);
+          if (!cancelled) {
+            // 后端 domain.ValidEfforts 真源注入前端档位表（缺省时 thinking.ts 保留首屏占位）。
+            setValidEfforts(d.validEfforts);
+            setDefaults(d);
+          }
         } catch (e) {
           log.warn("app.defaults_load_failed", "启动默认配置加载失败，SubThread 回落父主模型", e);
           // 默认配置拉不到不阻塞启动，SubThread回落走父主模型

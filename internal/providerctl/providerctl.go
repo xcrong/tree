@@ -558,8 +558,12 @@ func (c *Ctl) GetDefaults() apicontract.DefaultsInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defProvider, defModel := c.globalSelectionLocked()
-	out := apicontract.DefaultsInfo{Provider: defProvider, Model: defModel, LLMJudgeContinue: c.llmJudgeContinue, Kinds: kindDefaultsDTO(c.kindDefaults)}
-	return out
+	return apicontract.DefaultsInfo{
+		Provider: defProvider, Model: defModel,
+		LLMJudgeContinue: c.llmJudgeContinue,
+		Kinds:            kindDefaultsDTO(c.kindDefaults),
+		ValidEfforts:     domain.ValidEfforts(),
+	}
 }
 
 func (c *Ctl) SetDefaults(d apicontract.DefaultsInfo) (apicontract.DefaultsInfo, error) {
@@ -653,7 +657,12 @@ func (c *Ctl) SetDefaults(d apicontract.DefaultsInfo) (apicontract.DefaultsInfo,
 	}
 	c.mu.Lock()
 	slog.Info("默认绑定已更新", "provider", c.defaultProvider, "model", c.defaultModel, "llmJudge", c.llmJudgeContinue, "kinds", len(c.kindDefaults))
-	out := apicontract.DefaultsInfo{Provider: c.defaultProvider, Model: c.defaultModel, LLMJudgeContinue: c.llmJudgeContinue, Kinds: kindDefaultsDTO(c.kindDefaults)}
+	out := apicontract.DefaultsInfo{
+		Provider: c.defaultProvider, Model: c.defaultModel,
+		LLMJudgeContinue: c.llmJudgeContinue,
+		Kinds:            kindDefaultsDTO(c.kindDefaults),
+		ValidEfforts:     domain.ValidEfforts(),
+	}
 	c.mu.Unlock()
 	return out, nil
 }

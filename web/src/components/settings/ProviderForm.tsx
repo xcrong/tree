@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import Dialog from "../Dialog";
 import type { ProviderModelsResult } from "../../types";
-import { THINKING_LEVELS, thinkingLabel } from "../../thinking";
+import { thinkingLabel, useValidEfforts } from "../../thinking";
 import {
   EMPTY_PROFILE,
   KIND_LABELS,
@@ -61,6 +61,8 @@ export default function ProviderForm({
 }) {
   // 新建时初始焦点目标（编辑时该输入 disabled，Dialog 回落首个可聚焦项=关闭钮）。
   const idInputRef = useRef<HTMLInputElement>(null);
+  // 订阅后端下发档位表，无发现数据时优先用它填充手选 chips。
+  const validLevels = useValidEfforts();
   const [discoverQuery, setDiscoverQuery] = useState("");
   // 档案手风琴：只展开一张（默认第一张），避免受控 open 在输入重渲染时弹回。
   // null/undefined=全部收起（删除展开项本身时用）；number=展开该下标。
@@ -298,7 +300,7 @@ export default function ProviderForm({
                     ? [...new Set(["on", "off", ...selected])]
                     : detail
                       ? [...selected]
-                      : [...new Set([...THINKING_LEVELS.filter((l) => l !== ""), ...selected])];
+                      : [...new Set([...validLevels.filter((l) => l !== ""), ...selected])];
                 const summaryBits = [
                   pf.id.trim() || "未命名",
                   pf.kind ? `端点 ${pf.kind}` : "",
@@ -426,7 +428,6 @@ export default function ProviderForm({
                         </span>
                         <div className="prov-chips" role="group" aria-label="思考档位">
                           {chipLevels.map((lv) => {
-                            const vn = lv as (typeof THINKING_LEVELS)[number];
                             const on = selected.includes(lv);
                             return (
                               <button
@@ -437,14 +438,14 @@ export default function ProviderForm({
                                 onClick={() => toggleThinking(idx, pf.thinkingOptions, lv)}
                                 title={on ? `取消 ${lv}` : `加入 ${lv}`}
                               >
-                                {lv === "on" ? "on（二进制）" : thinkingLabel(vn)}
+                                {lv === "on" ? "on（二进制）" : thinkingLabel(lv)}
                                 {on && selected[0] === lv ? " · 默认" : ""}
                               </button>
                             );
                           })}
                         </div>
                         <span className="set-hint">
-                          当前：{selected.length > 0 ? selected.join(", ") : detail ? "（未设）" : "（未设，用内置档位）"}
+                          当前：{selected.length > 0 ? selected.join(", ") : detail ? "（未设）" : "（未设，用后端档位表）"}
                           {detail?.reasoningLevels && detail.reasoningLevels.length > 0
                             ? `；发现档位：${detail.reasoningLevels.join(", ")}`
                             : detail?.reasoning

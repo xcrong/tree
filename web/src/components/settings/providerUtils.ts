@@ -144,15 +144,10 @@ export function parseThinkingText(s: string): string[] {
   return out;
 }
 
-// hasImageInput 判发现详情 modalities.input 是否明确含 image（TrimSpace+小写精确匹配）：
-// 未知/无模态/纯文本/video 等非 image 模态一律 false。
-export function hasImageInput(modalities?: string[]): boolean {
-  return (modalities ?? []).some((m) => m.trim().toLowerCase() === "image");
-}
-
-// detailVision 由发现详情推导视觉能力：后端 vision 标记或 inputModalities 含 image。
+// detailVision 只读后端发现详情下发 vision（同源 providers.HasImageInput）；
+// 旧后端缺字段时回落表单已有值的逻辑由各调用点保留，前端不再按 inputModalities 复算。
 export function detailVision(d?: ModelDetailDTO): boolean {
-  return !!d && (d.vision === true || hasImageInput(d.inputModalities));
+  return d?.vision === true;
 }
 
 // 发现详情 -> 档案 DTO（覆盖写入新增行用）。fallbackKind=供应商默认 kind：

@@ -1,5 +1,33 @@
 import { describe, expect, test } from "bun:test";
-import { THINKING_OPTIONS, profileThinkingOptions, thinkingOptionsForModel } from "./thinking";
+import { setValidEfforts, THINKING_LEVELS, THINKING_OPTIONS, profileThinkingOptions, thinkingOptionsForModel } from "./thinking";
+
+describe("setValidEfforts 由后端白名单构建档位表", () => {
+  test("后端下发列表重建 THINKING_LEVELS/OPTIONS（off/none 互斥、on 仅二进制、大小写归一）", () => {
+    try {
+      setValidEfforts(["", "OFF", "none", "on", "minimal", "HIGH", "custom"]);
+      expect([...THINKING_LEVELS]).toEqual(["", "off", "minimal", "high", "custom"]);
+      expect(THINKING_OPTIONS.map((o) => o.value)).toEqual([...THINKING_LEVELS]);
+      expect(THINKING_OPTIONS[1].label).toBe("关闭");
+      expect(thinkingOptionsForModel(undefined, "m1")).toEqual(THINKING_OPTIONS);
+    } finally {
+      setValidEfforts();
+    }
+  });
+
+  test("真源形状与后端 domain.ValidEfforts 一致时，与原内置表行为一致", () => {
+    try {
+      setValidEfforts(["", "off", "none", "on", "minimal", "low", "medium", "high", "xhigh", "max"]);
+      expect([...THINKING_LEVELS]).toEqual(["", "off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    } finally {
+      setValidEfforts();
+    }
+  });
+
+  test("下发缺省回落首屏占位，且 options 与 levels 同步", () => {
+    setValidEfforts(undefined);
+    expect(THINKING_OPTIONS.map((o) => o.value)).toEqual([...THINKING_LEVELS]);
+  });
+});
 
 describe("thinkingOptionsForModel", () => {
   test("档案优先：原样透传，仅前置自动（不强制 off）", () => {

@@ -335,11 +335,15 @@ export function toDefaultsInfo(raw: unknown): DefaultsInfo {
     };
   }
   const model = asString(r.model);
+  const validEfforts = Array.isArray(r.validEfforts)
+    ? r.validEfforts.filter((v): v is string => typeof v === "string")
+    : undefined;
   return {
     provider: asString(r.provider),
     ...(model !== "" ? { model } : {}),
     llmJudgeContinue: r.llmJudgeContinue === true,
     ...(Object.keys(kinds).length > 0 ? { kinds } : {}),
+    ...(validEfforts && validEfforts.length > 0 ? { validEfforts } : {}),
   };
 }
 

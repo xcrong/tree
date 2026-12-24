@@ -14,7 +14,7 @@ import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type Ch
 import { useHoverPeek } from "../hooks/useHoverPeek";
 import { GitPushPullActions } from "./GitPushPull";
 import type { ContextInfo, GitStatusInfo, ProviderInfo, Status, StatusInfo, ThreadUsage } from "../types";
-import { profileThinkingOptions, thinkingOptionsForModel } from "../thinking";
+import { profileThinkingOptions, thinkingOptionsForModel, useValidEfforts } from "../thinking";
 import { normalizeUsage } from "../utils/usage";
 import { copyText } from "../utils/clipboard";
 import { buildCombos, findCombo, parseCombo, type Combo } from "../utils/providerCombos";
@@ -457,6 +457,8 @@ function StatusBar({
   // backend 等瞬时文案变化时不必重算下拉（App 侧 status 以 backendText 为键重建，见 App useMemo）。
   const statusProviderId = status.provider;
   const statusModel = status.model ?? "";
+  // 订阅后端下发档位表刷新（/api/config/defaults.validEfforts），变化重渲底栏思考下拉。
+  const validLevels = useValidEfforts();
   const statusThinkingEffort = status.thinkingEffort ?? "";
 
   // 组合项：每个供应商 × 其有效模型列表；无模型数据仅一项默认。
@@ -492,13 +494,13 @@ function StatusBar({
   );
 
   // 思考强度选项：当前模型的档案 ThinkingOptions 优先（第一项即默认，原样透传，仅前置自动），
-  // 档案缺失/空档位时回落发现档位（本栏无 details 源，直接回落内置表；表单内有 details 时走 details）。
+  // 档案缺失/空档位时回落发现档位（本栏无 details 源，直接回落后端下发档位表；表单内有 details 时走 details）。
   // 依赖=providers（找当前供应商档案）+ provider/model 原始量（定位模型档案），与 combos 同口径。
   const thinkingOpts = useMemo(() => {
     const statusProvider = (providers ?? []).find((x) => x.id === statusProviderId);
     const profOpts = profileThinkingOptions(statusProvider?.modelProfiles, statusModel);
-    return thinkingOptionsForModel(undefined, statusModel, profOpts);
-  }, [providers, statusProviderId, statusModel]);
+    return thinkingOptionsForModel(undefined, statusModel, profOpts, validLevels);
+  }, [providers, statusProviderId, statusModel, validLevels]);
 
   // 下拉实际选项：当前思考强度不在档位表时前置一项兜底（原 JSX 内三元每次新建数组/对象，现随档位+当前值缓存）。
   const thinkingSelectOpts = useMemo(

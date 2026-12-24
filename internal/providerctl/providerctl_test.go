@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/xcrong/tree/internal/apicontract"
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/providers"
 )
 
@@ -393,5 +395,34 @@ func TestProviderInfoShape(t *testing.T) {
 	}
 	if !strings.Contains(s, `"id":"m1"`) {
 		t.Fatalf("档案 ID 应透出: %s", s)
+	}
+}
+
+// TestGetDefaultsValidEfforts 锁默认配置下发真源：validEfforts 必须与 domain.ValidEfforts 一致，
+// 前端档位表由此构建而不再自带白名单。
+func TestGetDefaultsValidEfforts(t *testing.T) {
+	c := testCtl(t)
+	want := domain.ValidEfforts()
+	for _, get := range []func() apicontract.DefaultsInfo{
+		c.GetDefaults,
+		func() apicontract.DefaultsInfo {
+			out, err := c.SetDefaults(apicontract.DefaultsInfo{Provider: "a", ValidEfforts: []string{"bogus"}})
+			if err != nil {
+				t.Fatalf("SetDefaults 失败: %v", err)
+			}
+			return out
+		},
+	} {
+		got := get()
+		if !reflect.DeepEqual(got.ValidEfforts, want) {
+			t.Fatalf("validEfforts=%v，期望 domain 真源 %v", got.ValidEfforts, want)
+		}
+	}
+	raw, err := json.Marshal(c.GetDefaults())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"validEfforts":`) {
+		t.Fatalf("回包缺 validEfforts 键: %s", raw)
 	}
 }

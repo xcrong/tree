@@ -455,16 +455,18 @@ export interface KindDefault {
 
 // GET/PUT /api/config/defaults。kinds 只认 worker|explorer|reviewer。
 // llmJudgeContinue 是实验性 LLM 二判续跑开关（缺省 false=关，通用页可开）。
+// validEfforts 是后端 domain.ValidEfforts 下发的有效档位真源（只读展示字段，由 thinking.ts 消费）。
 export interface DefaultsInfo {
   provider: string;
   model?: string;
   llmJudgeContinue?: boolean;
   kinds?: Partial<Record<ThreadKind, KindDefault>>;
+  validEfforts?: string[];
 }
 
 // 模型发现详情：是否支持思考及档位，外加上下文与输出上限（未知时省略）。
 // displayName/模态/工具/免费/原生端点为网关扩展展示字段（有则透传，缺失省略），不落盘模型档案。
-// vision 由 modalities.input 是否含 image 推导（供档案自动生成/刷新）。
+// vision 由后端 providers.HasImageInput 从发现详情推导并下发（供档案自动生成/刷新），前端不自行复算。
 export interface ModelDetailDTO {
   model: string;
   displayName?: string;

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { getDefaults, setDefaults, toErrorMessage } from "../api/client";
 import { log } from "../log";
+import { setValidEfforts } from "../thinking";
 import type { DefaultsInfo, ThreadKind } from "../types";
 import { applyTheme, loadTheme, saveTheme, type ThemeMode } from "../utils/theme";
 
@@ -35,6 +36,7 @@ export function useDefaultsSettings({ online }: { online: boolean }) {
     }
     try {
       const d = await getDefaults();
+      setValidEfforts(d.validEfforts);
       setDefaultsState(d);
       setDefaultsBaseline(cloneDefaults(d));
       setDefaultsDirty(false);
@@ -69,6 +71,7 @@ export function useDefaultsSettings({ online }: { online: boolean }) {
     setDefaultsError("");
     try {
       const saved = await setDefaults(defaults);
+      setValidEfforts(saved.validEfforts);
       setDefaultsState(saved);
       setDefaultsBaseline(cloneDefaults(saved));
       setDefaultsDirty(false);
@@ -95,6 +98,7 @@ export function useDefaultsSettings({ online }: { online: boolean }) {
     setDefaultsState({ ...defaults, llmJudgeContinue: next });
     try {
       const saved = await setDefaults({ ...defaults, llmJudgeContinue: next });
+      setValidEfforts(saved.validEfforts);
       setDefaultsState(saved);
       setDefaultsBaseline(cloneDefaults(saved));
       setDefaultsDirty(false);

@@ -75,18 +75,23 @@ describe("planUpstreamSync 用上游覆盖本地档案", () => {
   });
 });
 
-describe("发现详情自动带 vision", () => {
-  test("modalities.input 含 image（大小写/空白归一）→ 新增档案自动 vision=true", () => {
+describe("发现详情 vision 由后端下发", () => {
+  test("后端 vision=true → 新增档案自动 vision=true", () => {
     const dto = detailToDTO(
-      detail({ model: "v1", inputModalities: [" text ", " IMAGE "] }),
+      detail({ model: "v1", vision: true, inputModalities: [" text ", " IMAGE "] }),
       "chat",
     );
     expect(dto.vision).toBe(true);
   });
 
-  test("video/纯文本/无 modalities → 不标 vision", () => {
-    for (const mods of [["text", "video"], ["text"], undefined]) {
-      const dto = detailToDTO(detail({ model: "t1", inputModalities: mods }), "chat");
+  test("仅带 inputModalities 而无 vision 时不复算（旧后端缺字段不误判）", () => {
+    const dto = detailToDTO(detail({ model: "v1", inputModalities: ["image"] }), "chat");
+    expect(dto.vision).not.toBe(true);
+  });
+
+  test("vision 缺失/为 false → 不标 vision", () => {
+    for (const over of [{}, { vision: false, inputModalities: ["text", "video"] }, { inputModalities: ["text"] }]) {
+      const dto = detailToDTO(detail({ model: "t1", ...over }), "chat");
       expect(dto.vision).not.toBe(true);
     }
   });
@@ -97,9 +102,9 @@ describe("发现详情自动带 vision", () => {
       { id: "b", kind: "chat", vision: false },
     ];
     const ds = [
-      detail({ model: "a", inputModalities: ["image"] }),
-      detail({ model: "b", inputModalities: ["image"] }),
-      detail({ model: "c", inputModalities: ["image"] }),
+      detail({ model: "a", vision: true }),
+      detail({ model: "b", vision: true }),
+      detail({ model: "c", vision: true }),
     ];
     const plan = planUpstreamSync(existing, ["a", "b", "c"], ["a", "c"], ds, "chat");
     expect(plan.profiles.map((p) => p.id)).toEqual(["a", "c"]);
@@ -114,8 +119,8 @@ describe("发现详情自动带 vision", () => {
       { id: "unknown", vision: true, thinkingOptions: ["high"] },
     ];
     const refreshed = refreshExistingVision(profiles, [
-      detail({ model: "known", inputModalities: ["image"] }),
-      detail({ model: "new-upstream", inputModalities: ["image"] }),
+      detail({ model: "known", vision: true }),
+      detail({ model: "new-upstream", vision: true }),
     ]);
     expect(refreshed).toEqual([
       { id: "known", vision: true, contextTokens: 123 },
@@ -123,12 +128,12 @@ describe("发现详情自动带 vision", () => {
     ]);
   });
 
-  test("已有档案在最新发现无 image 时清除旧 vision", () => {
+  test("已有档案在最新发现无 vision 时清除旧 vision", () => {
     const plan = planUpstreamSync(
       [{ id: "a", kind: "chat", vision: true }],
       ["a"],
       ["a"],
-      [detail({ model: "a", inputModalities: ["text", "video"] })],
+      [detail({ model: "a", vision: false, inputModalities: ["text", "video"] })],
       "chat",
     );
     expect(plan.profiles[0].vision).not.toBe(true);

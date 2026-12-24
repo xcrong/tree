@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { log } from "../log";
 import type { CompactMeta } from "../types";
 import { toBlock } from "./client";
+import { toDefaultsInfo } from "./dto";
 
 describe("toBlock compact 元数据", () => {
   test("local 模式不触发 enum_fallback，且透传本地归档元数据", () => {
@@ -49,5 +50,12 @@ describe("toBlock compact 元数据", () => {
       compact: { mode: "snapshot", before: 10, after: 2, snapshotPath: "snap.json" },
     });
     expect(b.Compact).toEqual({ mode: "snapshot", before: 10, after: 2, snapshotPath: "snap.json" });
+  });
+});
+
+describe("toDefaultsInfo 下发档位真源", () => {
+  test("透传 validEfforts，缺字段时省略", () => {
+    expect(toDefaultsInfo({ provider: "a", validEfforts: ["", "off", "high"] }).validEfforts).toEqual(["", "off", "high"]);
+    expect(toDefaultsInfo({ provider: "a" }).validEfforts).toBeUndefined();
   });
 });
