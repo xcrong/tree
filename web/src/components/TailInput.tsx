@@ -15,7 +15,7 @@ import { inputHistory } from "./inputHistory";
 import SlashMenu, { slashSuggestionKey } from "./SlashMenu";
 import { createFileSuggestionExtension } from "./FileMenu";
 import { createSuggestionMenuRender } from "./suggestionMenu";
-import { Icon } from "./icons";
+import TailSendButton, { isNoHoverDevice } from "./TailSendButton";
 import { resolveSlashItems, sliceSlashRange, type SlashItem } from "./slashItems";
 import { countChars, estimateTokens, formatStats, isOverWarn } from "./textStats";
 import { createTailEditorProps } from "./tailInputEditorProps";
@@ -52,7 +52,8 @@ const EMPTY_CMDS: CommandInfo[] = [];
 // 无 hover 设备（手机/平板，软键盘没有 ⌘/Ctrl）用「点下方发送」占位符；桌面端按平台显示快捷键。
 // 取模块常量而非 hook：占位符文案烘进 Placeholder 扩展配置、改它要重建编辑器，而 hover 能力在
 // 设备会话内基本不翻转（接上硬键盘的平板本来也有 ⌘↵ 可用），不值得为它引入动态重建。
-const NO_HOVER_DEVICE = typeof window !== "undefined" && window.matchMedia("(hover: none)").matches;
+// 判据与发送钮共用 isNoHoverDevice（见 TailSendButton）：桌面端发送钮由它自己按同一判据不出 DOM。
+const NO_HOVER_DEVICE = isNoHoverDevice();
 const IS_MAC_DEVICE =
   typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const SEND_KEY_HINT = IS_MAC_DEVICE ? "⌘↵" : "Ctrl+↵";
@@ -236,9 +237,11 @@ export default function TailInput({
 
   // 发送钮可用态与 hasBlocks 同口径：编辑器 update 时同步（见下方 onUpdate），
   // swapDoc 整表重建不发 update，故草稿装回/失败恢复后须显式 syncDocState 补一次。
-  // 桌面端也显式渲染发送钮（可发现性优先），故不再区分设备。
+  // 发送钮只在 (hover: none) 设备挂 DOM（桌面端有 ⌘/Ctrl+↵，按用户要求不要这个钮）；
+  // 桌面端这路状态没人读，直接跳过，省掉每次装回的一次整档序列化。
   const [hasContent, setHasContent] = useState(false);
   const syncHasContent = useCallback((doc?: Doc) => {
+    if (!NO_HOVER_DEVICE) return;
     try {
       const cur = doc ?? (editorRef.current && !editorRef.current.isDestroyed ? (editorRef.current.getJSON() as unknown as Doc) : undefined);
       if (cur) setHasContent(hasBlocks(cur));
@@ -699,7 +702,8 @@ export default function TailInput({
         // 用户已开写（实质内容）：发送后的 suppress 解除，后端装回恢复正常。
         const has = hasBlocks(cur);
         if (has) sentSuppressRef.current = null;
-        setHasContent(has);
+        // 桌面端不渲染发送钮，别为没人读的状态引发一次多余重渲染。
+        if (NO_HOVER_DEVICE) setHasContent(has);
       } catch (e) {
         log.warn("input.suppress_check_failed", "发送抑制判断取档失败，已跳过本次判断", e);
         // 取档失败跳过 suppress 判断
@@ -826,24 +830,8 @@ export default function TailInput({
         </div>
         {/* 视觉隐藏但可读的快捷键说明：占位符是 aria-hidden 伪元素，读屏用户只能靠它知道这几路键位。 */}
         <p id={helpId} className="sr-only">{TAIL_EDITOR_HELP}</p>
-        <div className="tail-send-row">
-          {/* mousedown 先 preventDefault：点钮不让编辑器失焦丢选区；submit 本身会清稿并重新聚焦。 */}
-          <button
-            type="button"
-            className="tail-send-btn"
-            disabled={!hasContent}
-            title={running ? "取消当前运行并改发这条" : `发送（${SEND_KEY_HINT}）`}
-            aria-label={running ? "转向：取消当前运行并改发这条" : "发送"}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={(e) => {
-              e.stopPropagation();
-              submitRef.current();
-            }}
-          >
-            <Icon name="arrow-up" size={16} strokeWidth={2} />
-            {running ? "转向" : "发送"}
-          </button>
-        </div>
+        {/* 发送钮自带设备门禁：桌面端不挂 DOM，只剩纯编辑器（见 TailSendButton）。 */}
+        <TailSendButton running={running} disabled={!hasContent} onSend={() => submitRef.current()} />
         {/* 字数/token 统计行：没有可见字符时整行不渲染（不留空占位）。
             排在发送钮之后而不是编辑器与钮之间——首字才冒出来的这一行若排在钮前面，触屏下会把发送钮顶下去一截。
             aria-hidden：它只是视觉辅助，逐键变化的朗读会盖住输入本身；读屏用户本就在编辑自己的文本，不缺这条信息。 */}
