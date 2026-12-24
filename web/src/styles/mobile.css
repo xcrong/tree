@@ -29,7 +29,7 @@
   .main-tab-close { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
   .tail-input { padding-bottom: calc(40vh + env(safe-area-inset-bottom, 0px)); scroll-margin-bottom: calc(40vh + env(safe-area-inset-bottom, 0px)); }
   /* 16px 防 iOS 聚焦自动缩放（输入字号 <16px 时 Safari 会放大页面）。 */
-  .tail-input .tiptap, .tail-input .tail-editor, .set-input, .statusbar select, .statusbar input { font-size: 16px; }
+  .tail-input .tiptap, .tail-input .tail-editor, .set-input, .sel-quote-input, .statusbar select, .statusbar input { font-size: 16px; }
   .md-body table { display: block; max-width: 100%; overflow-x: auto; }
   /* 状态栏只留关键项：底栏只剩 git 状态与容量树（移动端模型切换本次不动，其入口随右侧段一并藏起）；路径/后端文字/模型与思考下拉在窄屏隐藏。用量段收窄为底栏左侧直属：UsageStats 现只在容量树面板 .ctx-panel-bottom 内渲染，全局 .usage-stats 会把面板「累计用量」一并藏掉，故不全局命中。 */
   .statusbar { height: auto; min-height: 44px; padding-top: var(--tree-space-1); padding-bottom: var(--tree-space-1); }
@@ -53,6 +53,7 @@
   .parent-thread-back { min-height: 40px; }
   .card-expand-head, .card-open-btn, .toolrun-head { min-height: 40px; }
   .archived-panel-head { min-height: 44px; }
+  .sel-quote-btn { min-height: 40px; }
   .card-expand-toggle, .user-turn-toggle, .user-quote-toggle, .tail-quote-toggle { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
 }
 /* 无 hover 设备：行操作与代码复制钮常显（不绑视口宽度——大平板/触屏横屏同样没有 hover） */

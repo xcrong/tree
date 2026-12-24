@@ -24,7 +24,7 @@ interface Panel {
 
 // 面板未挂载时的估算尺寸（挂载后按真实 offsetWidth/Height 再校一次）。
 const PANEL_EST_W = 340;
-const PANEL_EST_H = 196;
+const PANEL_EST_H = 150;
 const MARGIN = 8;
 const GAP = 8;
 // 提示文案按平台切：代码同时支持 ⌘↵ 与 Ctrl+Enter，文案只写本机那套。
@@ -312,7 +312,7 @@ export default function SelectionQuote({
         className="sel-quote-input"
         placeholder="写下你的评论…（必填）"
         aria-label="评论内容"
-        rows={3}
+        rows={2}
         value={comment}
         onChange={(e) => setComment(e.target.value)}
         onKeyDown={(e) => {
