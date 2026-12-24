@@ -14,7 +14,7 @@
   <img src="web/public/brand/badges/mit.svg" alt="MIT license" />
 </p>
 
-TreeAgent (`tree`) is a self-hosted, browser-based coding agent harness: Branch → Thread → SubThread delegation, with pixel trees whose shape is the state. The whole app ships as a single binary — Go backend, embedded React UI — so you can run it locally or on a headless server and work from the browser.
+TreeAgent (`ta`) is a self-hosted, browser-based coding agent harness: Branch → Thread → SubThread delegation, with pixel trees whose shape is the state. The whole app ships as a single binary — Go backend, embedded React UI — so you can run it locally or on a headless server and work from the browser.
 
 ## Screenshots
 

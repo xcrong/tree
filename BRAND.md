@@ -16,9 +16,9 @@
 
 ## 2. 定位一句话
 
-- 中文：TreeAgent（`tree`）是一个自托管、跑在浏览器里的编码 Agent 调度台：用 Branch → Thread → SubThread 三层结构派活，像素树的形态即状态，单二进制自带工具与模型接入。
-- English: TreeAgent (`tree`) is a self-hosted, browser-based coding agent harness: Branch → Thread → SubThread delegation, pixel trees whose shape is the state, and a single binary with fully automatic local tools.
-- 短版（GitHub description）：`TreeAgent (tree): self-hosted browser coding agent harness. World is a Tree.`
+- 中文：TreeAgent（`ta`）是一个自托管、跑在浏览器里的编码 Agent 调度台：用 Branch → Thread → SubThread 三层结构派活，像素树的形态即状态，单二进制自带工具与模型接入。
+- English: TreeAgent (`ta`) is a self-hosted, browser-based coding agent harness: Branch → Thread → SubThread delegation, pixel trees whose shape is the state, and a single binary with fully automatic local tools.
+- 短版（GitHub description）：`TreeAgent (ta): self-hosted browser coding agent harness. World is a Tree.`
 
 ## 3. 品牌句
 
@@ -48,7 +48,7 @@
 - Logo 规范：横排 lockup 为主（`viewBox 0 0 102 48`，u=2），竖排 `0 0 62 70`；四周安全边距 4u；最小尺寸 u=2（字标最小 u=2，禁止 u=1）；不改网格比例、不加渐变/阴影/圆角容器；浅色版字标用木三档、字形内左亮右暗（col0=H `#ab875d`、col1-3=W `#97754b`、col4=L `#7d5f3f`，与树干同光影、非单一平色）；三档对纸 `#fafafa` / 墨 `#0e1310` 均 ≥ 3:1（H 3.2/5.6、W 4.1/4.4、L 5.6/3.2），可叠任意底（README 无底色也清晰）；纯墨/纯纸场景用 mono 版。
 - 社交预览：1280×640，`web/public/brand/social-preview.png`（SVG 源同目录，标签句 = §3 品牌句 + descriptor），只能在 GitHub 仓库网页手动上传。
 - README badge：`web/public/brand/badges/` 本地 SVG（go 1.27+ / bun web ui / single binary / license MIT），不引 shields.io 外链。
-- README 截图：`docs/screenshots/`（`ui-light.png` / `ui-dark.png`，1280×800；截图用临时 HOME 起 `tree web` 后无头浏览器截取空工作区，换图需同样脱敏，不含真实工作区路径与私密内容）。
+- README 截图：`docs/screenshots/`（`ui-light.png` / `ui-dark.png`，1280×800；截图用临时 HOME 起 `ta web` 后无头浏览器截取空工作区，换图需同样脱敏，不含真实工作区路径与私密内容）。
 
 ## 6. 版本与准确披露
 

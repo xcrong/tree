@@ -21,9 +21,9 @@ import (
 	"github.com/xcrong/tree/internal/textutil"
 )
 
-// tree open 是无头服务器上新建 Branch 的命令：网页「新建 Branch」走系统文件夹选择框，
+// ta open 是无头服务器上新建 Branch 的命令：网页「新建 Branch」走系统文件夹选择框，
 // 无头环境点不出来；open 直接拿命令行路径建 Branch，与网页新建走同一服务接口。
-// 服务不在默认地址时用与 tree web 相同的 --addr/--port 指定。
+// 服务不在默认地址时用与 ta web 相同的 --addr/--port 指定。
 type openOptions struct {
 	addr string
 	port int

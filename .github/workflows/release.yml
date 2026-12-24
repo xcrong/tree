@@ -5,7 +5,7 @@
 # 不再有「首个成功者建 release、其余只传」的竞态。
 # 产物不能在本机运行，自检改为静态校验：go version -m 核目标平台与 CGO_ENABLED=0、
 # 二进制内嵌版本串核 VERSION，只有 linux 产物真跑一次 --version。
-# 无显示环境用 tree web 走纯 headless。
+# 无显示环境用 ta web 走纯 headless。
 # 手动 dispatch 只验证构建（不触 release）；发版只走 tag。
 # 注意：artifact 类 action 仍是 Node20 基线，故构建与上传同 job，直调 gh，不经 artifact 中转。
 name: release
@@ -104,7 +104,7 @@ jobs:
           chmod +x tree-linux-amd64
           ./tree-linux-amd64 tray
           # 有桌面直接进托盘（GNOME 需装 AppIndicator 扩展，否则图标不显示，SNI 协议限制）；
-          # 无显示环境（ssh/服务器）用 tree web 走纯 headless
+          # 无显示环境（ssh/服务器）用 ta web 走纯 headless
           \`\`\`
 
           Windows x64（PowerShell）：
@@ -112,7 +112,7 @@ jobs:
           \`\`\`powershell
           .\\tree-windows-amd64.exe tray
           # 任务栏通知区域出现小树图标 → 打开 UI 即可使用；
-          # 无桌面/ssh 场景用 tree web 跑纯 headless
+          # 无桌面/ssh 场景用 ta web 跑纯 headless
           \`\`\`
 
           需先写好 \`~/.config/tree/config.toml\`（供应商 + 模型档案），格式见仓库 README.md 的 Get Started 一节。

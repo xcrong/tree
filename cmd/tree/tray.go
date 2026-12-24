@@ -10,7 +10,7 @@ import (
 
 // 托盘（菜单栏常驻）：图标 + 打开 UI / 退出。
 // 只在 cmd/tree 组装（main 包），internal/* 永不 import UI（分层铁律）。
-// 无显示环境（ssh/CI）用 tree web 走纯 headless。
+// 无显示环境（ssh/CI）用 ta web 走纯 headless。
 //
 // 后端是 gogpu/systray：纯 Go、零 CGO，三端各自调原生 API
 // （Windows Shell_NotifyIconW / macOS NSStatusItem / Linux D-Bus SNI），
