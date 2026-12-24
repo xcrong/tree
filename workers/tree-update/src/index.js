@@ -1,0 +1,129 @@
+// tree 在线更新清单与资产代理（Cloudflare Worker）。
+//
+// /latest：把 GitHub releases/latest 裁成 updater 解码需要的子集（cmd/tree/updater.go
+// releaseInfo），并把 assets[].browser_download_url 改写成同域 /download/<tag>/<asset>。
+// /download/<tag>/<asset>：白名单资产名后从 github.com release 下载地址流式透传（不缓冲）。
+// wrangler.jsonc 里 cache.enabled=true 时，带 Cache-Control 的响应被 Workers Cache 边缘
+// 缓存：命中时 Cloudflare 直接回响应、不运行本 Worker，也就不再打 GitHub（匿名 API 配额
+// 60 次/小时/IP 会被共享出口打爆；Worker 出口同样在打，所以清单请求带 GITHUB_TOKEN）。
+const RELEASE_API = "https://api.github.com/repos/xcrong/tree/releases/latest";
+const DOWNLOAD_BASE = "https://github.com/xcrong/tree/releases/download";
+const UA = "TreeAgent-Updater-Proxy";
+const CACHE_CONTROL = "public, max-age=600, stale-while-revalidate=300";
+const DOWNLOAD_CACHE_CONTROL = "public, max-age=86400"; // 资产 URL 带 tag，内容不可变
+
+// 只放行 release 里真实存在的资产命名（防被当成任意 URL 的开放代理）。
+const TAG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const ASSET_RE = /^(checksums\.txt|tree-[a-z0-9]+-[a-z0-9]+(\.exe)?)$/;
+
+const text = (body, status, extra = {}) =>
+  new Response(body, {
+    status,
+    headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", ...extra },
+  });
+
+const errorJSON = (message, status) =>
+  new Response(JSON.stringify({ message }), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
+  });
+
+function pickRelease(rel, origin) {
+  const tag = encodeURIComponent(rel.tag_name ?? "");
+  return {
+    tag_name: rel.tag_name ?? "",
+    name: rel.name ?? "",
+    body: rel.body ?? "",
+    html_url: rel.html_url ?? "",
+    published_at: rel.published_at ?? "",
+    prerelease: Boolean(rel.prerelease),
+    draft: Boolean(rel.draft),
+    assets: (rel.assets ?? []).map((a) => ({
+      name: a.name ?? "",
+      browser_download_url: `${origin}/download/${tag}/${encodeURIComponent(a.name ?? "")}`,
+      size: a.size ?? 0,
+    })),
+  };
+}
+
+// ETag 由裁好的响应体算（与 GitHub 原 ETag 无关）：内容没变才 304，避免误命中。
+async function etagOf(body) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
+  const hex = [...new Uint8Array(digest)]
+    .slice(0, 16)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `W/"tree-release-${hex}"`;
+}
+
+async function handleLatest(request, env, origin) {
+  const headers = { Accept: "application/vnd.github+json", "User-Agent": UA };
+  if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
+
+  let upstream;
+  try {
+    upstream = await fetch(RELEASE_API, { headers });
+  } catch (e) {
+    // 不打 5xx 缓存，交给调用方回退直连 GitHub。
+    return errorJSON(`上游不可达：${e}`, 502);
+  }
+  if (!upstream.ok) {
+    // 带上游原因（GitHub 限流只在 body 里说），但不缓存，交给调用方回退直连。
+    const detail = (await upstream.text()).replace(/\s+/g, " ").slice(0, 160);
+    return errorJSON(`GitHub API 返回 ${upstream.status}${detail ? `：${detail}` : ""}`, 502);
+  }
+
+  const body = JSON.stringify(pickRelease(await upstream.json(), origin));
+  return new Response(request.method === "HEAD" ? null : body, {
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": CACHE_CONTROL,
+      ETag: await etagOf(body),
+    },
+  });
+}
+
+async function handleDownload(request, pathname) {
+  const parts = pathname.split("/"); // ["", "download", tag, asset]
+  if (parts.length !== 4) return text("not found\n", 404);
+  const tag = decodeURIComponent(parts[2]);
+  const asset = decodeURIComponent(parts[3]);
+  if (!TAG_RE.test(tag) || !ASSET_RE.test(asset)) return text("not found\n", 404);
+
+  let upstream;
+  try {
+    upstream = await fetch(`${DOWNLOAD_BASE}/${tag}/${asset}`, {
+      redirect: "follow",
+      headers: { "User-Agent": UA },
+    });
+  } catch (e) {
+    return text(`下载上游不可达：${e}\n`, 502);
+  }
+  if (!upstream.ok) {
+    // 资产不存在按 404 透传，其余按 502；都不缓存。
+    return text(`下载上游返回 ${upstream.status}\n`, upstream.status === 404 ? 404 : 502);
+  }
+
+  const headers = new Headers({
+    "Content-Type": upstream.headers.get("Content-Type") ?? "application/octet-stream",
+    "Cache-Control": DOWNLOAD_CACHE_CONTROL,
+  });
+  const len = upstream.headers.get("Content-Length");
+  if (len) headers.set("Content-Length", len);
+  // 透传上游 body 流，不整体缓冲（34MB 二进制不占 Worker 内存/CPU）。
+  return new Response(request.method === "HEAD" ? null : upstream.body, { status: 200, headers });
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const { pathname } = url;
+    if (pathname === "/healthz") return text("ok\n", 200);
+    if (pathname !== "/latest" && !pathname.startsWith("/download/")) return text("not found\n", 404);
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return text("method not allowed\n", 405, { Allow: "GET, HEAD" });
+    }
+    if (pathname === "/latest") return handleLatest(request, env, url.origin);
+    return handleDownload(request, pathname);
+  },
+};

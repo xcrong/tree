@@ -42,10 +42,15 @@ const (
 	updateDevErr       = "开发模式不支持在线更新（检测到 go-build 或临时目录，请手动构建替换）"
 	updateUA           = "TreeAgent-Updater"
 	updateReleaseAPI   = "https://api.github.com/repos/" + updateRepo + "/releases/latest"
-	updateAccept       = "application/vnd.github+json"
-	updateAlreadyMsg   = "已是最新版，无需更新"
-	updateChecksumName = "checksums.txt"
-	updateRestartDelay = 500 * time.Millisecond
+	// updateManifestDefault 是自建更新清单（workers/tree-update）：边缘缓存 GitHub API 的
+	// release JSON，命中缓存时不跑 Worker、不打 api.github.com，避开共享出口 IP 的 60 次/
+	// 小时匿名限流；不可用时回退 updateReleaseAPI 直连。
+	updateManifestDefault = "https://update.tree.xcrong.me/latest"
+	updateManifestEnv     = "UPDATE_MANIFEST_URL"
+	updateAccept          = "application/vnd.github+json"
+	updateAlreadyMsg      = "已是最新版，无需更新"
+	updateChecksumName    = "checksums.txt"
+	updateRestartDelay    = 500 * time.Millisecond
 )
 
 // updateMaxBytes 是单次下载上限（200MB）。
@@ -90,11 +95,12 @@ type updater struct {
 
 	// 测试注入点（替换外部依赖与环境判定，判定/替换逻辑本身不替换）：
 	// newUpdater 填生产默认实现，单测按需覆盖。
-	releaseAPI    string                                                        // releases/latest 地址
-	downloadFile  func(ctx context.Context, rawURL, dir string) (string, error) // 主资产下载
-	downloadBytes func(ctx context.Context, rawURL string) ([]byte, error)      // 小文件下载（checksums.txt）
-	locateExe     func() (string, error)                                        // 定位被替换二进制
-	isDevExe      func(exe string) bool                                         // 开发模式守卫
+	releaseAPI      string                                                        // 主清单地址（默认自建 Worker，UPDATE_MANIFEST_URL 可覆盖）
+	releaseFallback string                                                        // 主清单失败时的回退地址（GitHub API 直连；留空不回退）
+	downloadFile    func(ctx context.Context, rawURL, dir string) (string, error) // 主资产下载
+	downloadBytes   func(ctx context.Context, rawURL string) ([]byte, error)      // 小文件下载（checksums.txt）
+	locateExe       func() (string, error)                                        // 定位被替换二进制
+	isDevExe        func(exe string) bool                                         // 开发模式守卫
 }
 
 // newUpdater 组装更新器（currentVersion 传 version.Version）。
@@ -102,13 +108,22 @@ func newUpdater(current string) *updater {
 	if strings.TrimSpace(current) == "" {
 		current = version.Version
 	}
+	api := strings.TrimSpace(os.Getenv(updateManifestEnv))
+	if api == "" {
+		api = updateManifestDefault
+	}
+	fallback := updateReleaseAPI
+	if api == updateReleaseAPI {
+		fallback = "" // 主清单已经是直连，无需回退
+	}
 	return &updater{
-		current:       strings.TrimSpace(current),
-		releaseAPI:    updateReleaseAPI,
-		downloadFile:  downloadFile,
-		downloadBytes: downloadBytes,
-		locateExe:     locateExecutable,
-		isDevExe:      isDevBinary,
+		current:         strings.TrimSpace(current),
+		releaseAPI:      api,
+		releaseFallback: fallback,
+		downloadFile:    downloadFile,
+		downloadBytes:   downloadBytes,
+		locateExe:       locateExecutable,
+		isDevExe:        isDevBinary,
 	}
 }
 
@@ -143,14 +158,30 @@ func (u *updater) CheckUpdate(ctx context.Context, force bool) (transport.Update
 	return info, nil
 }
 
-// fetchReleaseMeta 拉 releases/latest 全量（网络错误原文返回，判定层自行包装）。
-// 带 If-None-Match 走条件请求：304 不计入 GitHub 限流配额，直接复用上次回包。
+// fetchReleaseMeta 拉 latest release 元数据：先打主清单（默认自建 Worker），失败再回退
+// GitHub 直连；带 If-None-Match 条件请求，304 直接复用上次回包（不计限流配额）。
 func (u *updater) fetchReleaseMeta(ctx context.Context) (releaseInfo, error) {
-	var rel releaseInfo
 	u.mu.Lock()
 	etag := u.lastETag
 	u.mu.Unlock()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.releaseAPI, nil)
+	rel, err := u.fetchReleaseFrom(ctx, u.releaseAPI, etag)
+	if err == nil {
+		return rel, nil
+	}
+	if u.releaseFallback == "" || u.releaseFallback == u.releaseAPI {
+		return releaseInfo{}, err
+	}
+	rel, ferr := u.fetchReleaseFrom(ctx, u.releaseFallback, etag)
+	if ferr != nil {
+		return releaseInfo{}, fmt.Errorf("%w；回退 GitHub 直连也失败：%v", err, ferr)
+	}
+	return rel, nil
+}
+
+// fetchReleaseFrom 打一个清单地址拉 release JSON，成功时刷新 lastRel/lastETag。
+func (u *updater) fetchReleaseFrom(ctx context.Context, api, etag string) (releaseInfo, error) {
+	var rel releaseInfo
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, api, nil)
 	if err != nil {
 		return rel, err
 	}
@@ -173,7 +204,7 @@ func (u *updater) fetchReleaseMeta(ctx context.Context) (releaseInfo, error) {
 		last, ok := u.lastRel, u.lastETag != ""
 		u.mu.Unlock()
 		if !ok {
-			return rel, fmt.Errorf("GitHub API 返回 304，但无本地 release 缓存可复用")
+			return rel, fmt.Errorf("清单返回 304，但无本地 release 缓存可复用")
 		}
 		return last, nil
 	}
@@ -651,17 +682,23 @@ func isDevBinary(exe string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// allowedDownloadHost 下载白名单：仅 github.com 与 objects.githubusercontent.com
-// 及其子域（防 SSRF，其余 host 拒绝）。先按 host:port 拆分，兼容 IPv6 字面量。
-func allowedDownloadHost(host string) bool {
+// hostOnly 小写并剥掉端口/中括号，统一比较口径。
+func hostOnly(host string) string {
 	h := strings.ToLower(strings.TrimSpace(host))
-	if h == "" {
-		return false
-	}
-	if hostOnly, _, err := net.SplitHostPort(h); err == nil {
-		h = hostOnly
+	if noPort, _, err := net.SplitHostPort(h); err == nil {
+		h = noPort
 	} else if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
 		h = h[1 : len(h)-1] // 带中括号但未带端口的 IPv6 字面量
+	}
+	return h
+}
+
+// allowedDownloadHost 静态白名单：仅 github.com 与 objects.githubusercontent.com
+// 及其子域（防 SSRF，其余 host 拒绝）。
+func allowedDownloadHost(host string) bool {
+	h := hostOnly(host)
+	if h == "" {
+		return false
 	}
 	if h == "github.com" || strings.HasSuffix(h, ".github.com") {
 		return true
@@ -672,12 +709,35 @@ func allowedDownloadHost(host string) bool {
 	return false
 }
 
+// manifestHost 主清单 host（默认自建 Worker；UPDATE_MANIFEST_URL 覆盖时取它自己的 host）：
+// 清单里的资产 URL 被 Worker 改写成同域 /download/...，下载白名单得放行这一域。
+func manifestHost() string {
+	base := strings.TrimSpace(os.Getenv(updateManifestEnv))
+	if base == "" {
+		base = updateManifestDefault
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+// downloadHostAllowed 下载白名单：GitHub 静态域 + 主清单同域（仅这两类，其余仍拒）。
+func downloadHostAllowed(host string) bool {
+	if allowedDownloadHost(host) {
+		return true
+	}
+	mh := manifestHost()
+	return mh != "" && hostOnly(host) == mh
+}
+
 // downloadClient 带跳转白名单校验的下载 client（每次跳转都验 host）。
 func downloadClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout: timeout,
 		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
-			if !allowedDownloadHost(req.URL.Host) {
+			if !downloadHostAllowed(req.URL.Host) {
 				return fmt.Errorf("下载跳转 host 不在白名单: %s", req.URL.Host)
 			}
 			return nil
@@ -695,7 +755,7 @@ func doDownload(ctx context.Context, rawURL string, timeout time.Duration) (*htt
 	if !strings.EqualFold(u.Scheme, "https") {
 		return nil, fmt.Errorf("下载地址须为 https: %s", u.Host)
 	}
-	if !allowedDownloadHost(u.Host) {
+	if !downloadHostAllowed(u.Host) {
 		return nil, fmt.Errorf("下载 host 不在白名单: %s", u.Host)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)

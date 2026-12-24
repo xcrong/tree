@@ -115,6 +115,34 @@ func TestAllowedDownloadHost(t *testing.T) {
 	}
 }
 
+// 自建清单（Worker）把资产地址改写成同域 /download/...：下载白名单得放行清单同域，
+// 其余仍拒；UPDATE_MANIFEST_URL 覆盖后按覆盖的 host 放行（默认 host 不再放行）。
+func TestDownloadHostAllowedFollowsManifestHost(t *testing.T) {
+	for _, c := range []struct {
+		host string
+		want bool
+	}{
+		{"update.tree.xcrong.me", true},
+		{"update.tree.xcrong.me:443", true},
+		{"github.com", true},
+		{"objects.githubusercontent.com:443", true},
+		{"update.tree.xcrong.me.evil.com", false},
+		{"evil.com", false},
+		{"", false},
+	} {
+		if got := downloadHostAllowed(c.host); got != c.want {
+			t.Errorf("downloadHostAllowed(%q)=%v want %v", c.host, got, c.want)
+		}
+	}
+	t.Setenv(updateManifestEnv, "https://mirror.example.com:8443/latest")
+	if !downloadHostAllowed("mirror.example.com") {
+		t.Fatal("覆盖清单的 host 应放行下载")
+	}
+	if downloadHostAllowed("update.tree.xcrong.me") {
+		t.Fatal("覆盖清单后默认 host 不应再放行")
+	}
+}
+
 // checksum 行解析：`sha256  文件名` 双空格、BSD 星号、非法行跳过。
 func TestParseChecksums(t *testing.T) {
 	data := []byte("# 注释行\n" +
@@ -152,6 +180,7 @@ func newTestUpdater(t *testing.T, exe, releaseURL string) *updater {
 	t.Helper()
 	u := newUpdater("1.0.0")
 	u.releaseAPI = releaseURL
+	u.releaseFallback = "" // 单测不回落真实 GitHub
 	u.locateExe = func() (string, error) { return exe, nil }
 	u.isDevExe = func(string) bool { return false }
 	return u
@@ -557,5 +586,51 @@ func TestFetchReleaseMetaReusesETagOnNotModified(t *testing.T) {
 	}
 	if requests != 2 || notModified != 1 {
 		t.Fatalf("第二次应带 If-None-Match 命中 304，实际 requests=%d notModified=%d", requests, notModified)
+	}
+}
+
+// 自建清单（update.tree.xcrong.me）挂了/5xx 时不能连带更新检查一起挂，要回退 GitHub 直连。
+func TestCheckUpdateFallsBackToGitHubWhenManifestFails(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"message":"上游不可达"}`))
+	}))
+	t.Cleanup(primary.Close)
+	fallback := fakeReleaseServer(t, []releaseAsset{
+		{Name: "tree-" + runtime.GOOS + "-" + runtime.GOARCH, BrowserDownloadURL: "https://github.com/xcrong/tree/releases/download/v9.9.9/x", Size: 10},
+	})
+	u := newTestUpdater(t, filepath.Join(t.TempDir(), "tree"), primary.URL)
+	u.releaseFallback = fallback.URL
+
+	info, err := u.CheckUpdate(context.Background(), true)
+	if err != nil {
+		t.Fatalf("CheckUpdate 出错: %v", err)
+	}
+	if info.Warning != "" || !info.HasUpdate || info.LatestVersion != "v9.9.9" {
+		t.Fatalf("主清单失败应回退直连并拿到结果，实际 %+v", info)
+	}
+}
+
+// 两边都失败时警告要同时给出两边原因，不能只报主清单那个难懂的回包。
+func TestCheckUpdateReportsBothManifestAndFallbackFailures(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"message":"上游不可达"}`))
+	}))
+	t.Cleanup(primary.Close)
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+	}))
+	t.Cleanup(fallback.Close)
+	u := newTestUpdater(t, filepath.Join(t.TempDir(), "tree"), primary.URL)
+	u.releaseFallback = fallback.URL
+
+	info, _ := u.CheckUpdate(context.Background(), true)
+	for _, want := range []string{"502", "回退 GitHub 直连也失败", "限流"} {
+		if !strings.Contains(info.Warning, want) {
+			t.Fatalf("两边都失败时警告应含 %q，实际 %q", want, info.Warning)
+		}
 	}
 }

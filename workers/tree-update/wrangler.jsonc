@@ -1,0 +1,9 @@
+{
+  // tree 在线更新清单：update.tree.xcrong.me/latest
+  // cache.enabled 开 Workers Cache：带 Cache-Control 的响应在边缘直接回，命中时不跑本 Worker。
+  "name": "tree-update",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-24",
+  "cache": { "enabled": true },
+  "routes": [{ "pattern": "update.tree.xcrong.me", "custom_domain": true }]
+}
