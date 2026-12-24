@@ -24,7 +24,20 @@ TreeAgent (`tree`) is a self-hosted, browser-based coding agent harness: Branch 
 
 ## Get Started
 
-1. Download the binary for your platform from [Releases](https://github.com/xcrong/tree/releases): `tree-darwin-arm64`, `tree-darwin-amd64`, `tree-linux-amd64`, or `tree-windows-amd64.exe`.
+1. Install the binary — one line on macOS / Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xcrong/tree/main/scripts/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/xcrong/tree/main/scripts/install.ps1 | iex
+```
+
+Both fetch the latest release binary matching your platform (`tree-darwin-arm64`, `tree-darwin-amd64`, `tree-linux-amd64`, `tree-windows-amd64.exe`), verify it against `checksums.txt` when the release provides one, and install it as `tree` on PATH (`~/.local/bin`, or `/usr/local/bin` when writable; `%LOCALAPPDATA%\Programs\tree` on Windows). Set `TREE_INSTALL_DIR` to install elsewhere. Prefer raw binaries? Grab them from [Releases](https://github.com/xcrong/tree/releases).
+
 2. Create `~/.config/tree/config.toml` with one provider and one model profile:
 
 ```toml
@@ -44,7 +57,7 @@ provider = "mygateway"
 model = "my-model"
 ```
 
-3. Run it:
+3. Run it (with the one-line install, just `tree tray` / `tree web --open`):
 
 ```bash
 chmod +x tree-linux-amd64

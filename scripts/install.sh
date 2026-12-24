@@ -1,0 +1,71 @@
+#!/bin/sh
+# TreeAgent 一行安装（macOS / Linux）：
+#   curl -fsSL https://raw.githubusercontent.com/xcrong/tree/main/scripts/install.sh | sh
+# 可选环境变量：TREE_INSTALL_DIR 指定安装目录（默认 /usr/local/bin 可写则用它，否则 ~/.local/bin）。
+set -eu
+
+REPO="xcrong/tree"
+BASE="https://github.com/${REPO}/releases/latest/download"
+
+fail() {
+	echo "install: $*" >&2
+	exit 1
+}
+
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+arch=$(uname -m)
+case "$arch" in
+arm64 | aarch64) arch=arm64 ;;
+x86_64 | amd64) arch=amd64 ;;
+esac
+
+case "$os/$arch" in
+darwin/arm64 | darwin/amd64 | linux/amd64) ;;
+*) fail "当前平台 $os/$arch 暂无预编译产物（支持 darwin/arm64、darwin/amd64、linux/amd64；Windows 用 install.ps1）" ;;
+esac
+
+asset="tree-${os}-${arch}"
+
+install_dir="${TREE_INSTALL_DIR:-}"
+if [ -z "$install_dir" ]; then
+	if [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
+		install_dir=/usr/local/bin
+	else
+		install_dir="${HOME}/.local/bin"
+	fi
+fi
+mkdir -p "$install_dir"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT INT TERM
+
+echo "→ 下载 ${asset}（latest release）"
+curl -fL --proto '=https' --tlsv1.2 -sS -o "$tmp/$asset" "$BASE/$asset" ||
+	fail "下载失败：$BASE/$asset"
+
+# checksums.txt 有则必验（与内置 updater 同口径），旧 release 无此资产则跳过。
+if curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp/checksums.txt" "$BASE/checksums.txt" 2>/dev/null; then
+	want=$(awk -v f="$asset" '$2 == f || $2 == "*" f { print tolower($1); exit }' "$tmp/checksums.txt")
+	if [ -n "$want" ]; then
+		got=""
+		if command -v sha256sum >/dev/null 2>&1; then
+			got=$(sha256sum "$tmp/$asset" | awk '{ print tolower($1) }')
+		elif command -v shasum >/dev/null 2>&1; then
+			got=$(shasum -a 256 "$tmp/$asset" | awk '{ print tolower($1) }')
+		fi
+		[ -n "$got" ] || fail "找不到 sha256sum/shasum，无法校验 $asset"
+		[ "$got" = "$want" ] || fail "$asset 校验和不匹配（期望 ${want}，实际 ${got}）"
+	fi
+fi
+
+chmod 755 "$tmp/$asset"
+cp "$tmp/$asset" "$install_dir/.tree.tmp.$$"
+chmod 755 "$install_dir/.tree.tmp.$$"
+mv -f "$install_dir/.tree.tmp.$$" "$install_dir/tree"
+
+echo "✓ 已安装：$install_dir/tree（$("$install_dir/tree" --version 2>/dev/null || echo '版本查询失败')）"
+case ":${PATH}:" in
+*":$install_dir:"*) ;;
+*) echo "注意：$install_dir 不在 PATH 中，请加入后重开终端：export PATH=\"$install_dir:\$PATH\"" ;;
+esac
+echo "下一步：tree tray（桌面托盘）或 tree web --open（headless），首次使用先写 ~/.config/tree/config.toml"
