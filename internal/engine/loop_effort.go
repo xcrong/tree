@@ -11,8 +11,6 @@ import (
 	"github.com/xcrong/tree/internal/providers"
 )
 
-const effortJudgeTimeout = 8 * time.Second
-
 // SetAutoThinkingEffort 热开关每 turn 自动判定思考强度（providerctl 落盘 [defaults].auto_thinking_effort 后经 hooks 调用）。
 // 新 turn 生效：turnState.setup 读该标志，在跑 turn 沿用本 turn 已判定的覆盖。
 func (e *Engine) SetAutoThinkingEffort(on bool) {
@@ -130,10 +128,10 @@ func effortCandidates(prov providers.Provider, model string) []string {
 
 // judgeEffort 用 Worker 工种模型判一次档位：显式 off 关思考，英文 prompt + 首行硬解析，
 // normalize 后必须命中候选集，否则回空串由调用方 fail-open。
+// 不设判官级超时：慢模型/网关常超过短上限，超时只会白白丢掉判定；
+// 防永挂交给 provider 自带口径（首字节 60s、空闲 3min、单次 10min），turn 取消直接透传。
 func judgeEffort(ctx context.Context, prov providers.Provider, model, lastText string, candidates []string) (string, string, error) {
-	jctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), effortJudgeTimeout)
-	defer cancel()
-	msg, err := prov.Stream(jctx, providers.ChatReq{
+	msg, err := prov.Stream(ctx, providers.ChatReq{
 		Model:          model,
 		Messages:       []providers.Message{{Role: "user", Blocks: []providers.Block{{Kind: "text", Text: buildEffortJudgePrompt(lastText, candidates)}}}},
 		ThinkingEffort: "off",
