@@ -645,7 +645,16 @@ func LoadConfigFileFull(path string) (Config, error) {
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	kd := map[string]ProviderRef{}
 	for kind, ref := range fc.Defaults.Kinds {
-		kd[kind] = ProviderRef{Provider: ref.Provider, Model: ref.Model, ThinkingEffort: NormalizeEffort(ref.ThinkingEffort)}
+		nk := string(domain.NormalizeThreadKind(domain.ThreadKind(kind)))
+		if nk != kind {
+			// 旧盘工种改名遗留键（scout→explorer）：归一后再过白名单，避免升级后整份配置加载失败。
+			if _, exists := fc.Defaults.Kinds[nk]; exists {
+				slog.Warn("defaults.kinds 旧工种键与当前键并存，忽略旧键", "legacy", kind, "kind", nk, "path", path)
+				continue
+			}
+			slog.Warn("defaults.kinds 旧工种键已迁移为当前工种", "legacy", kind, "kind", nk, "path", path)
+		}
+		kd[nk] = ProviderRef{Provider: ref.Provider, Model: ref.Model, ThinkingEffort: NormalizeEffort(ref.ThinkingEffort)}
 	}
 	if err := ValidateKindDefaults(kd, out); err != nil {
 		return Config{}, err

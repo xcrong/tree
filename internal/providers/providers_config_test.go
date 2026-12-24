@@ -581,6 +581,58 @@ provider = "gw"
 	}
 }
 
+// 旧配置 [defaults.kinds.scout] 读盘归一为 explorer：不得因旧工种键让整份配置加载失败。
+// 同时存在 explorer 时保留当前键，忽略旧键。
+func TestLoadConfigMigratesLegacyScoutKindDefault(t *testing.T) {
+	t.Setenv("TREE_TEST_KEY", "k")
+	dir := t.TempDir()
+	p := filepath.Join(dir, "legacy.toml")
+	body := `[providers.a]
+kind = "chat"
+base_url = "http://x"
+api_key_env = "TREE_TEST_KEY"
+[[providers.a.model_profiles]]
+id = "m1"
+
+[defaults]
+provider = "a"
+
+[defaults.kinds.scout]
+provider = "a"
+model = "m1"
+thinking_effort = " High "
+`
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfigFileFull(p)
+	if err != nil {
+		t.Fatalf("含旧工种键的配置应可加载: %v", err)
+	}
+	if _, old := cfg.KindDefaults["scout"]; old {
+		t.Fatalf("旧键 scout 不应出现在 KindDefaults: %+v", cfg.KindDefaults)
+	}
+	if got := cfg.KindDefaults["explorer"]; got != (ProviderRef{Provider: "a", Model: "m1", ThinkingEffort: "high"}) {
+		t.Fatalf("旧键 scout 应归一为 explorer，实际 %+v", cfg.KindDefaults)
+	}
+	both := filepath.Join(dir, "both.toml")
+	body2 := body + `
+[defaults.kinds.explorer]
+provider = "a"
+model = "m1"
+`
+	if err := os.WriteFile(both, []byte(body2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg2, err := LoadConfigFileFull(both)
+	if err != nil {
+		t.Fatalf("新旧工种键并存应可加载: %v", err)
+	}
+	if got := cfg2.KindDefaults["explorer"].ThinkingEffort; got != "" {
+		t.Fatalf("并存时应保留当前 explorer 键并忽略旧 scout，实际 %+v", cfg2.KindDefaults)
+	}
+}
+
 // TestKindDefaultThinkingEffortRoundTrip 工种默认 thinking_effort 的 Load→Save→Load 往返与非法拒绝。
 func TestKindDefaultThinkingEffortRoundTrip(t *testing.T) {
 	t.Setenv("TREE_TEST_KEY", "k")
