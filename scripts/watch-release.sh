@@ -2,7 +2,7 @@
 # 看住一次 release run：轮询到 completed 为止，打印各 job 结论与 Release 资产。
 # 用法: scripts/watch-release.sh <run-id> [timeout_secs] [interval_secs] [tag]
 # tag 默认按仓库根 VERSION 取（v<VERSION>）；也可由 RELEASE_TAG 或第 4 个参数手动覆盖。
-# 退出码: 0=全部成功且 Release 四二进制齐，1=失败/超时/资产不齐。
+# 退出码: 0=全部成功且 Release 四二进制 + checksums.txt 齐，1=失败/超时/资产不齐。
 set -u
 RUN_ID="${1:?用法: $0 <run-id> [timeout_secs] [interval_secs] [tag]}"
 TIMEOUT="${2:-1500}"
@@ -14,7 +14,7 @@ case "$RELEASE_TAG" in
   *)  TAG="v$RELEASE_TAG" ;;
 esac
 REPO="xcrong/tree"
-WANT=("tree-darwin-arm64" "tree-darwin-amd64" "tree-linux-amd64" "tree-windows-amd64.exe")
+WANT=("tree-darwin-arm64" "tree-darwin-amd64" "tree-linux-amd64" "tree-windows-amd64.exe" "checksums.txt")
 elapsed=0
 while true; do
   line=$(gh run view "$RUN_ID" --repo "$REPO" --json status,conclusion --jq '"\(.status) \(.conclusion // "-")"' )

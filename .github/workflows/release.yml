@@ -68,6 +68,11 @@ jobs:
             echo "ok ${bin}（GOOS=${goos} GOARCH=${goarch}，版本 ${want}）"
           done
           ./tree-linux-amd64 --version
+      - name: 生成 checksums.txt（updater 有则必验，见 cmd/tree/updater.go）
+        shell: bash
+        run: |
+          sha256sum tree-darwin-arm64 tree-darwin-amd64 tree-linux-amd64 tree-windows-amd64.exe > checksums.txt
+          cat checksums.txt
       - name: 建 release 并挂二进制
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
@@ -76,21 +81,21 @@ jobs:
         run: |
           VER="${GITHUB_REF_NAME#v}"
           NOTES_FILE="changelogs/${VER}.md"
-          BINS=(tree-darwin-arm64 tree-darwin-amd64 tree-linux-amd64 tree-windows-amd64.exe)
+          BINS=(tree-darwin-arm64 tree-darwin-amd64 tree-linux-amd64 tree-windows-amd64.exe checksums.txt)
           if [ -f "$NOTES_FILE" ]; then
             NOTES_ARGS=(--notes-file "$NOTES_FILE")
           else
             echo "缺 ${NOTES_FILE}（请按 release skill 补写），回退静态模板" >&2
             NOTES="## ${GITHUB_REF_NAME#v}
 
-          单二进制，开箱即用（前端已内嵌，无需另起 \`bun dev\`，托盘纯 Go 无需 CGO/gtk 运行库）：
+          单二进制直跑（前端已内嵌，无需另起 \`bun dev\`，托盘纯 Go 无需 CGO/gtk 运行库）：
 
           macOS：
 
           \`\`\`bash
           chmod +x tree-darwin-arm64
-          ./tree-darwin-arm64
-          # 菜单栏出现小树图标 → 打开 UI 即可使用
+          ./tree-darwin-arm64 tray
+          # 菜单栏出现小树图标 → 打开 UI 即可使用（无显示环境用 ./tree-darwin-arm64 web）
           \`\`\`
 
           Linux x64：
@@ -110,7 +115,7 @@ jobs:
           # 无桌面/ssh 场景用 tree web 跑纯 headless
           \`\`\`
 
-          需先写好 \`~/.config/tree/config.toml\`（供应商 + 模型档案），格式见仓库 \`AGENTS.md\` 第 3 节。
+          需先写好 \`~/.config/tree/config.toml\`（供应商 + 模型档案），格式见仓库 README.md 的 Configuration 一节。
 
           - 结构化模型档案：上下文窗口 / 最大输出 / 思考档位 / 并行工具开关
           - 思考强度：底栏按 Thread 切，工种默认 SubThreads 配
