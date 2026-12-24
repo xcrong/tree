@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import type { DefaultsInfo, ProviderInfo, ThreadKind } from "../../types";
-import { modelThinkingOptions, useValidEfforts } from "../../thinking";
+import { modelThinkingOptions, resolveThinkingEffort, useValidEfforts } from "../../thinking";
 import { buildCombos, comboValue, parseCombo, withComboFallback } from "../../utils/providerCombos";
 import { stableStringify } from "../../utils/stableStringify";
 import { KINDS } from "./providerUtils";
@@ -60,15 +60,14 @@ export default function DefaultsSection({
             const val = (master.provider || master.model)
               ? comboValue(combos, master.provider || "", master.model || "")
               : "";
-            const effort = master.thinkingEffort ?? "";
-            // 档位跟所选主线程模型的档案走，首项「默认档位」=不指定（落档案默认档）。
-            const effortOptions = [
-              { value: "", label: "默认档位" },
-              ...modelThinkingOptions(providers, master.provider || "", master.model || "", validLevels),
-            ];
-            const shownEffortOptions = effortOptions.some((o) => o.value === effort)
-              ? effortOptions
-              : [{ value: effort, label: effort }, ...effortOptions];
+            // 档位跟所选主线程模型的档案走，不设「默认档位」空项：空值/档案外值按档案默认档显式展示。
+            const effortOptions = modelThinkingOptions(
+              providers,
+              master.provider || "",
+              master.model || "",
+              validLevels,
+            );
+            const effort = resolveThinkingEffort(effortOptions, master.thinkingEffort ?? "");
             return (
               <div className="set-profile-row">
                 <div className="set-profile-meta">
@@ -99,10 +98,10 @@ export default function DefaultsSection({
                     className="set-input set-profile-select set-profile-thinking"
                     value={effort}
                     onChange={(e) => onSetMasterDefault({ thinkingEffort: e.target.value })}
-                    title="master 思考强度（空=默认档位）"
+                    title="master 思考强度"
                     aria-label="master 思考强度"
                   >
-                    {shownEffortOptions.map((o) => (
+                    {effortOptions.map((o) => (
                       <option key={o.value} value={o.value}>
                         {o.label}
                       </option>
