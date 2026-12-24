@@ -240,3 +240,42 @@ func TestLazyMessageLoadAndAppend(t *testing.T) {
 		t.Fatalf("重新载入后消息数应 %d，实际 %+v ok=%v", len(msgs)+1, reloaded, ok)
 	}
 }
+
+// Branch 归属只认 meta：消息流读不出（权限/IO 失败）也不得把该 Thread 从归属表里漏掉、
+// 从而误剪 Branch 边的关联。回归：Branch 恢复曾调 domain.LoadAll 全量反序列化所有消息流
+// 只为取 BranchID，既让启动峰值随消息总量线性涨，读不出的 Thread 还会被整目录跳过。
+func TestLoadThreadsBranchOwnersSurviveUnreadableMessageStream(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 下 chmod 000 仍可读，造不出 IO 失败")
+	}
+	dir := t.TempDir()
+	const id = "th_1"
+	if err := domain.SaveThreadMeta(dir, domain.Thread{
+		ID: id, BranchID: "br_1", Kind: domain.KindWorker, Title: "meta 归属",
+		Status: domain.StatusSucceeded, MessageCount: 1,
+	}); err != nil {
+		t.Fatalf("造 meta 失败: %v", err)
+	}
+	msgPath := filepath.Join(dir, id, "thread.jsonl")
+	if err := os.WriteFile(msgPath, []byte("{}\n"), 0o600); err != nil {
+		t.Fatalf("造消息流失败: %v", err)
+	}
+	if err := os.Chmod(msgPath, 0); err != nil {
+		t.Fatalf("改消息流权限失败: %v", err)
+	}
+	if err := domain.SaveBranch(dir, domain.Branch{ID: "br_1", Title: "br", ThreadIDs: []string{id}}); err != nil {
+		t.Fatalf("造 Branch 失败: %v", err)
+	}
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(dir)
+	if err := e.LoadThreads(true); err != nil {
+		t.Fatalf("LoadThreads 失败: %v", err)
+	}
+	b, ok := e.GetBranch("br_1")
+	if !ok || len(b.ThreadIDs) != 1 || b.ThreadIDs[0] != id {
+		t.Fatalf("消息流读不出时 Branch 关联不得被误剪，实际 %+v ok=%v", b, ok)
+	}
+	if _, ok := e.GetThread(id); !ok {
+		t.Fatal("Thread 元数据应照常载入")
+	}
+}

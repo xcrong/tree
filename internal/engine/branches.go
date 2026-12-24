@@ -296,22 +296,11 @@ func (e *Engine) saveBranchLocked(b *domain.Branch) {
 // loadBranchesLocked 从 storeDir 恢复 Branch，并把 branchSeq 置为 max(br_N)。
 // 调用方须持有 e.mu；present 是全量盘上 Thread 存在集（由 LoadThreads 传入，含未载入的归档），
 // owners 是盘上 Thread.BranchID 归属表：既剪缺盘 dangling 边，也剪跨 Branch 改挂后的旧 Branch 残留，
-// 归档 Thread 的真实 Branch 关联保留不写丢。
-func (e *Engine) loadBranchesLocked(present map[string]bool) {
+// 归档 Thread 的真实 Branch 关联保留不写丢。两者都由 LoadThreads 的 meta 扫描一并给出，
+// 本函数不扫盘（扫盘只会取到 BranchID，却要付出全量消息反序列化的内存代价）。
+func (e *Engine) loadBranchesLocked(present map[string]bool, owners map[string]string) {
 	if e.storeDir == "" {
 		return
-	}
-	var owners map[string]string
-	if threads, subs, err := domain.LoadAll(e.storeDir); err != nil {
-		slog.Warn("Branch归属恢复失败", "dir", e.storeDir, "err", logging.ErrText(err, 200))
-	} else {
-		owners = make(map[string]string, len(threads)+len(subs))
-		for i := range threads {
-			owners[threads[i].ID] = threads[i].BranchID
-		}
-		for i := range subs {
-			owners[subs[i].ID] = subs[i].BranchID
-		}
 	}
 	branches, err := domain.LoadBranches(e.storeDir, present, owners)
 	if err != nil {

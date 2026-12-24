@@ -160,9 +160,14 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 	// Branch 剪枝只剔除真正缺盘（已删）的 dangling 边，归档 Thread 的 Branch 关联必须保留，
 	// 否则 Sync 回写会把归档 Thread 从 Branch.ThreadIDs 永久抹掉。
 	present := make(map[string]bool, len(threads)+len(subs))
+	// owners 是盘上 Thread/SubThread 的 Branch 归属表（同样全量含归档，Branch 剪枝要它剪改挂残留）。
+	// 与 present 同源从本次 meta 扫描一并建，不再二次扫盘：曾在此处调 domain.LoadAll
+	// 只为取 BranchID 却全量反序列化所有消息流，启动峰值随消息总量线性涨（276MB 盘 → 484MB 峰值）。
+	owners := make(map[string]string, len(threads)+len(subs))
 	for i := range threads {
 		t := threads[i]
 		present[t.ID] = true
+		owners[t.ID] = t.BranchID
 		if !includeArchived && t.Status == domain.StatusArchived {
 			continue
 		}
@@ -180,6 +185,7 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 	for i := range subs {
 		s := subs[i]
 		present[s.ID] = true
+		owners[s.ID] = s.BranchID
 		if !includeArchived && s.Status == domain.StatusArchived {
 			continue
 		}
@@ -200,7 +206,7 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 			}
 		}
 	}
-	e.loadBranchesLocked(present)
+	e.loadBranchesLocked(present, owners)
 	slog.Info("Thread已恢复", "dir", dir, "count", loaded, "threads", len(threads), "subs", len(subs), "includeArchived", includeArchived)
 	return nil
 }
