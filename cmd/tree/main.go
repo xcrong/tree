@@ -2,11 +2,11 @@
 //
 // 子命令在 cli.go 组装（Cobra）：
 //
-//	tree web  [--addr 127.0.0.1:3417] [--port 3417] [--open] [--static web/dist]
-//	tree tray [--addr 127.0.0.1:3417] [--port 3417] [--static web/dist]
-//	tree open <path> [--addr ...] [--port ...] [--name 标题]
+//	ta web  [--addr 127.0.0.1:3417] [--port 3417] [--open] [--static web/dist]
+//	ta tray [--addr 127.0.0.1:3417] [--port 3417] [--static web/dist]
+//	ta open <path> [--addr ...] [--port ...] [--name 标题]
 //
-// 裸 `tree`（无子命令）只打印用法提示；启动模式由 web/tray 子命令显式指定。
+// 裸 `ta`（无子命令）只打印用法提示；启动模式由 web/tray 子命令显式指定。
 // internal/* 的组装只在这里发生。
 package main
 

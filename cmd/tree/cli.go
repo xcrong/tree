@@ -150,14 +150,14 @@ func runWithOptions(o serveOptions, useTray bool) error {
 }
 
 // newRootCmd 组装命令树：web（无托盘）/ tray（桌面托盘）/ open（新建 Branch，见 open.go）。
-// 根命令本身不执行：`tree` 不带子命令时只打印用法提示，启动模式一律由子命令显式指定。
+// 根命令本身不执行：`ta` 不带子命令时只打印用法提示，启动模式一律由子命令显式指定。
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "tree",
-		Short: "TreeAgent (tree) — 自托管、浏览器里的编码 Agent 调度台",
-		Long: `tree web   启动 Web 服务（无托盘），加 --open 自动开浏览器。
-tree tray  启动桌面托盘 + Web 服务，不主动打开浏览器，点托盘图标进入。
-tree open <path>  新建 Branch 并绑定目录（无头服务器用）。`,
+		Use:   "ta",
+		Short: "TreeAgent (ta) — 自托管、浏览器里的编码 Agent 调度台",
+		Long: `ta web   启动 Web 服务（无托盘），加 --open 自动开浏览器。
+ta tray  启动桌面托盘 + Web 服务，不主动打开浏览器，点托盘图标进入。
+ta open <path>  新建 Branch 并绑定目录（无头服务器用）。`,
 		Version:       version.String(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -190,7 +190,7 @@ tree open <path>  新建 Branch 并绑定目录（无头服务器用）。`,
 		Short: "启动桌面托盘 + Web 服务（不自动打开浏览器）",
 		Long: `在桌面环境启动菜单栏托盘图标和 Web 服务。
 不会主动打开浏览器：点托盘图标「打开 UI」进入（或看启动输出的地址）。
-无显示环境（ssh/CI）请改用 tree web。`,
+无显示环境（ssh/CI）请改用 ta web。`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runWithOptions(trayOpts, true)

@@ -8,7 +8,8 @@
 | 场景 | 写法 |
 |---|---|
 | 正式产品名 | **TreeAgent**（不写 treeagent / Tree Agent） |
-| 字标 / 命令 / 二进制 / 配置与数据路径 | **tree**（`tree web`、`tree tray`、`tree open`、`~/.config/tree/`、`~/.local/share/tree/`） |
+| 字标 / 配置与数据路径 | **tree**（`~/.config/tree/`、`~/.local/share/tree/`） |
+| 命令 / 二进制 | **ta**（`ta web`、`ta tray`、`ta open`；避开系统自带的 `tree` 命令。release 资产名与源码目录仍叫 `tree-<os>-<arch>` / `cmd/tree`） |
 | 英文 descriptor | `self-hosted, browser-based coding agent harness` |
 | 中文 descriptor | 自托管、浏览器里的编码 Agent 调度台 |
 | 三层术语 | `Branch → Thread → SubThread` 专名不译；工具名 `spawn` / `codemode` / `steer` / `exec` 原样 |

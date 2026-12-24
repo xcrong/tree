@@ -47,19 +47,19 @@ func newOpenCmd() *cobra.Command {
 
 headless 服务器上没有按钮可点，就用本命令，例：
 
-  tree open /path/to/workspace
-  tree open ~/code/my-workspace --name MyBranch
+  ta open /path/to/workspace
+  ta open ~/code/my-workspace --name MyBranch
 
-默认连本机运行中的 tree web/tray 服务（127.0.0.1:3417，用 --addr/--port 改），
+默认连本机运行中的 ta web/tray 服务（127.0.0.1:3417，用 --addr/--port 改），
 与网页新建 Branch 走同一接口；服务未启动时回退写本地存储（~/.local/share/tree/threads），
-下次启动 tree web/tray 将直接出现。同一路径已打开则只报已有 Branch，不重复建。`,
+下次启动 ta web/tray 将直接出现。同一路径已打开则只报已有 Branch，不重复建。`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runOpen(cmd, args[0], opts)
 		},
 	}
-	cmd.Flags().StringVar(&opts.addr, "addr", defaultAddr, "运行中的 tree 服务地址（host:port，如 127.0.0.1:3417）")
-	cmd.Flags().IntVar(&opts.port, "port", defaultPortFlag, "运行中的 tree 服务端口（覆盖 --addr 的端口部分；0=用 --addr 的端口）")
+	cmd.Flags().StringVar(&opts.addr, "addr", defaultAddr, "运行中的 ta 服务地址（host:port，如 127.0.0.1:3417）")
+	cmd.Flags().IntVar(&opts.port, "port", defaultPortFlag, "运行中的 ta 服务端口（覆盖 --addr 的端口部分；0=用 --addr 的端口）")
 	cmd.Flags().StringVar(&opts.name, "name", "", "Branch 标题（默认取目录名）")
 	return cmd
 }
@@ -85,7 +85,7 @@ func runOpen(cmd *cobra.Command, rawPath string, opts openOptions) error {
 		if isTransportErr(ferr) {
 			return openOffline(cmd, abs, strings.TrimSpace(opts.name), base)
 		}
-		return fmt.Errorf("查询 tree 服务 %s 失败：%w（服务不在默认地址时用 --addr/--port 指定，与启动命令一致）", base, ferr)
+		return fmt.Errorf("查询 ta 服务 %s 失败：%w（服务不在默认地址时用 --addr/--port 指定，与启动命令一致）", base, ferr)
 	}
 	if hit, ok := findBranchByPathDTO(branches, abs); ok {
 		fmt.Fprintf(cmd.OutOrStdout(), "已打开：%s (%s) %s\n", hit.Title, hit.ID, abs)
@@ -275,6 +275,6 @@ func openOffline(cmd *cobra.Command, absPath, title, base string) error {
 	if err := domain.SaveBranch(dir, b); err != nil {
 		return fmt.Errorf("写本地 Branch 存储失败：%w", err)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "已新建 Branch（本地存储，%s 连不上）：%s (%s) %s\n下次启动 tree web/tray 时将出现；若服务已在其它地址运行，请用 --addr/--port 指定其地址后重试，即时生效。\n", base, b.Title, b.ID, absPath)
+	fmt.Fprintf(cmd.OutOrStdout(), "已新建 Branch（本地存储，%s 连不上）：%s (%s) %s\n下次启动 ta web/tray 时将出现；若服务已在其它地址运行，请用 --addr/--port 指定其地址后重试，即时生效。\n", base, b.Title, b.ID, absPath)
 	return nil
 }

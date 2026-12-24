@@ -1,5 +1,6 @@
 # TreeAgent 一行安装（Windows x64）：
 #   irm https://raw.githubusercontent.com/xcrong/tree/main/scripts/install.ps1 | iex
+# 装出来的命令名是 ta（release 资产仍叫 tree-windows-amd64.exe），避开系统自带的 tree 命令。
 # 可选环境变量：TREE_INSTALL_DIR 指定安装目录（默认 %LOCALAPPDATA%\Programs\tree）。
 # 整体包在 &{} 里：iex 下不污染会话变量，且出错用 throw（exit 会在 iex 场景关掉用户终端）。
 & {
@@ -40,11 +41,11 @@
       }
     }
 
-    $dest = Join-Path $dir 'tree.exe'
+    $dest = Join-Path $dir 'ta.exe'
     try {
       Copy-Item -Path $exe -Destination $dest -Force
     } catch {
-      throw "无法覆盖 $dest（可能 tree.exe 正在运行，请先从托盘退出后重试）：$($_.Exception.Message)"
+      throw "无法覆盖 $dest（可能 ta.exe 正在运行，请先从托盘退出后重试）：$($_.Exception.Message)"
     }
 
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -58,7 +59,7 @@
 
     $ver = (& $dest --version 2>$null | Out-String).Trim()
     if ($ver) { Write-Host "✓ 已安装：$dest（$ver）" } else { Write-Host "✓ 已安装：$dest" }
-    Write-Host "下一步：tree tray（桌面托盘）或 tree web --open（headless），首次使用先写 %USERPROFILE%\.config\tree\config.toml"
+    Write-Host "下一步：ta tray（桌面托盘）或 ta web --open（headless），首次使用先写 %USERPROFILE%\.config\tree\config.toml"
   } finally {
     Remove-Item -Recurse -Force -Path $tmp -ErrorAction SilentlyContinue
   }

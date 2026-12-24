@@ -1,6 +1,7 @@
 #!/bin/sh
 # TreeAgent 一行安装（macOS / Linux）：
 #   curl -fsSL https://raw.githubusercontent.com/xcrong/tree/main/scripts/install.sh | sh
+# 装出来的命令名是 ta（release 资产仍叫 tree-<os>-<arch>），避开系统自带的 tree 命令。
 # 可选环境变量：TREE_INSTALL_DIR 指定安装目录（默认 /usr/local/bin 可写则用它，否则 ~/.local/bin）。
 set -eu
 
@@ -59,13 +60,13 @@ if curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp/checksums.txt" "$BASE/checksum
 fi
 
 chmod 755 "$tmp/$asset"
-cp "$tmp/$asset" "$install_dir/.tree.tmp.$$"
-chmod 755 "$install_dir/.tree.tmp.$$"
-mv -f "$install_dir/.tree.tmp.$$" "$install_dir/tree"
+cp "$tmp/$asset" "$install_dir/.ta.tmp.$$"
+chmod 755 "$install_dir/.ta.tmp.$$"
+mv -f "$install_dir/.ta.tmp.$$" "$install_dir/ta"
 
-echo "✓ 已安装：$install_dir/tree（$("$install_dir/tree" --version 2>/dev/null || echo '版本查询失败')）"
+echo "✓ 已安装：$install_dir/ta（$("$install_dir/ta" --version 2>/dev/null || echo '版本查询失败')）"
 case ":${PATH}:" in
 *":$install_dir:"*) ;;
 *) echo "注意：$install_dir 不在 PATH 中，请加入后重开终端：export PATH=\"$install_dir:\$PATH\"" ;;
 esac
-echo "下一步：tree tray（桌面托盘）或 tree web --open（headless），首次使用先写 ~/.config/tree/config.toml"
+echo "下一步：ta tray（桌面托盘）或 ta web --open（headless），首次使用先写 ~/.config/tree/config.toml"

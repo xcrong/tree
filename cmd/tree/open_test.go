@@ -81,7 +81,7 @@ func TestRunOpenTLSFailureDoesNotWriteOffline(t *testing.T) {
 	if err == nil {
 		t.Fatal("TLS 证书错误不应成功（不能回退本地直写）")
 	}
-	if !strings.Contains(err.Error(), "查询 tree 服务") {
+	if !strings.Contains(err.Error(), "查询 ta 服务") {
 		t.Fatalf("应返回在线路径错误，实际: %v", err)
 	}
 	if _, statErr := os.Stat(filepath.Join(domain.ThreadsDir(), "br_1.json")); !os.IsNotExist(statErr) {

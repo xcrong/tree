@@ -36,7 +36,7 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/xcrong/tree/main/scripts/install.ps1 | iex
 ```
 
-Both fetch the latest release binary matching your platform (`tree-darwin-arm64`, `tree-darwin-amd64`, `tree-linux-amd64`, `tree-windows-amd64.exe`), verify it against `checksums.txt` when the release provides one, and install it as `tree` on PATH (`~/.local/bin`, or `/usr/local/bin` when writable; `%LOCALAPPDATA%\Programs\tree` on Windows). Set `TREE_INSTALL_DIR` to install elsewhere. Prefer raw binaries? Grab them from [Releases](https://github.com/xcrong/tree/releases).
+Both fetch the latest release binary matching your platform (`tree-darwin-arm64`, `tree-darwin-amd64`, `tree-linux-amd64`, `tree-windows-amd64.exe`), verify it against `checksums.txt` when the release provides one, and install it as `ta` on PATH (`~/.local/bin`, or `/usr/local/bin` when writable; `%LOCALAPPDATA%\Programs\tree` on Windows). The command is `ta` (not `tree`) so it does not collide with the standard `tree` directory-listing tool; release assets keep their `tree-*` names. Set `TREE_INSTALL_DIR` to install elsewhere. Prefer raw binaries? Grab them from [Releases](https://github.com/xcrong/tree/releases).
 
 2. Create `~/.config/tree/config.toml` with one provider and one model profile:
 
@@ -57,7 +57,7 @@ provider = "mygateway"
 model = "my-model"
 ```
 
-3. Run it (with the one-line install, just `tree tray` / `tree web --open`):
+3. Run it (with the one-line install, just `ta tray` / `ta web --open`):
 
 ```bash
 chmod +x tree-linux-amd64
@@ -67,17 +67,17 @@ chmod +x tree-linux-amd64
 Then open `http://127.0.0.1:3417`. No provider configured yet? The service still starts in degraded mode — finish setup in Settings.
 
 ```text
-tree web [--open]       # headless service (no tray icon)
-tree tray               # desktop tray + service
-tree open <path>        # create a Branch bound to <path> on a running server
-tree --version          # print the version
+ta web [--open]       # headless service (no tray icon)
+ta tray               # desktop tray + service
+ta open <path>        # create a Branch bound to <path> on a running server
+ta --version          # print the version
 ```
 
-`web` / `tray` accept `--addr`, `--port`, `--allow-remote`, `--trusted-host`, and `--static`; run `tree web --help` for details.
+`web` / `tray` accept `--addr`, `--port`, `--allow-remote`, `--trusted-host`, and `--static`; run `ta web --help` for details.
 
 **Security note**: by default the service only listens on `127.0.0.1` and has no authentication. Tools run fully automatically under your OS permissions — no approval prompts, no path sandbox. `--allow-remote` exposes all of that to anyone who can reach the address.
 
-**Build from source** (Go 1.27+ and Bun): `cd web && bun install && bun run build && cd .. && go build -tags release -o tree ./cmd/tree`.
+**Build from source** (Go 1.27+ and Bun): `cd web && bun install && bun run build && cd .. && go build -tags release -o ta ./cmd/tree`.
 
 **Optional tools**: `find`, `grep`, and the `ast_grep` family use `fd`, `ripgrep`, and `ast-grep` — install them via your package manager, or set `TREE_TOOLS_AUTO_DOWNLOAD=1` to let TreeAgent fetch them on first use. Config lives in `~/.config/tree/`, state and logs in `~/.local/share/tree/`.
 
@@ -101,7 +101,7 @@ tree --version          # print the version
 - **Remote MCP tools** — Streamable HTTP MCP servers configured in `~/.config/tree/mcp.toml`.
 - **Project-aware prompting** — injects `AGENTS.md`, discovers skills under `.agents/skills`, expands slash commands from `.agents/commands/*.md`.
 - **Persistence and recovery** — JSON-backed branches, threads, messages, drafts; interrupted turns resume after a restart.
-- **Desktop and headless** — tray mode for desktops, `tree web` for remote/SSH servers, built-in update and rollback in Settings.
+- **Desktop and headless** — tray mode for desktops, `ta web` for remote/SSH servers, built-in update and rollback in Settings.
 
 ## Further Documentation
 
