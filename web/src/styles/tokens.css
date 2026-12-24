@@ -79,7 +79,14 @@
 
   /* —— 字体（只用系统栈） —— */
   --tree-font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  --tree-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* 等宽栈末尾的通用族名 monospace 不可依赖：flatpak 沙箱里 fontconfig 会把 monospace 别名解成
+   * 比例字体（Linux 实测：Edge flatpak 下 monospace → 比例字体，i≠W；终端 xterm 的等宽网格当场崩，
+   * ls 列不对齐、字形漂移）。浏览器在族名列表里会跳过本机不存在的字族，所以把 Linux 常见等宽体
+   * 显式列在通用族名前面：macOS 仍命中 ui-monospace/Menlo，Windows 仍命中 Consolas，
+   * Linux 命中 Noto Sans Mono CJK SC / Liberation Mono / DejaVu Sans Mono，三平台都不依赖 generic 别名。
+   * CJK 等宽体排前面：中文占两格，同一字体里 ASCII 半格与 CJK 全格对齐；Liberation/DejaVu 无 CJK 字形，
+   * 留给没装 Noto CJK 的机器。 */
+  --tree-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans Mono CJK SC", "Noto Sans Mono", "Liberation Mono", "DejaVu Sans Mono", monospace;
   --tree-font-2xs: 11px;
   --tree-font-xs: 12px;
   --tree-font-sm: 13px;

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { sameTermSize, shouldDeferLocalFit, type TermSize } from "./terminalFit";
+import { initialFitSize, sameTermSize, shouldDeferLocalFit, type TermSize } from "./terminalFit";
 
 // 回归锁定：切回 Thread 时面板动画期本地缩容截断光标行，prompt 只剩箭头。
 // 决策必须满足：任一维缩容一律推迟（defer），变宽/等尺寸立即 fit。
@@ -38,5 +38,22 @@ describe("终端本地 fit 决策", () => {
     expect(sameTermSize(null, { cols: 80, rows: 24 })).toBe(false);
     expect(sameTermSize({ cols: 80, rows: 24 }, { cols: 80, rows: 24 })).toBe(true);
     expect(sameTermSize({ cols: 80, rows: 24 }, { cols: 81, rows: 24 })).toBe(false);
+  });
+});
+
+// 回归锁定：新建/重建终端时 xterm 出生 80×24（1080p 下约半屏高），首帧不按容器定量就会
+// 先画半屏、回放闸放行才跳全高。首帧定量必须：正常尺寸直接采用（包括比出生尺寸窄的），
+// 退化尺寸（隐藏未布局 / 列宽过渡起步）返回 null 交给放闸后的正常 fit。
+describe("终端首帧定量（connect 前）", () => {
+  test("正常容器尺寸直接定，缩容也走（缓冲是空的，不存在截断光标行）", () => {
+    expect(initialFitSize({ cols: 130, rows: 50 })).toEqual({ cols: 130, rows: 50 });
+    expect(initialFitSize({ cols: 55, rows: 50 })).toEqual({ cols: 55, rows: 50 });
+  });
+
+  test("倒退/取不到尺寸返回 null，留放闸后的正常 fit", () => {
+    expect(initialFitSize(undefined)).toBeNull();
+    expect(initialFitSize({ cols: NaN, rows: NaN })).toBeNull();
+    expect(initialFitSize({ cols: 2, rows: 50 })).toBeNull();
+    expect(initialFitSize({ cols: 120, rows: 1 })).toBeNull();
   });
 });

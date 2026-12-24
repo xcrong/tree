@@ -5,7 +5,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { log } from "../log";
 import { useEscapeKey } from "../hooks/useEscapeKey";
-import { sameTermSize, shouldDeferLocalFit } from "../utils/terminalFit";
+import { initialFitSize, sameTermSize, shouldDeferLocalFit } from "../utils/terminalFit";
 
 // Cmd（mac）/ Ctrl（win/linux）+ 点击才跳转：裸点击保留给选中文本，防误触（对齐 VSCode/iTerm）。
 // 只放行 http(s)，防 javascript: 等伪协议 XSS。
@@ -353,6 +353,29 @@ export default function TerminalView({
     };
     requestFitRef.current = fitAndResize;
 
+    // 首帧定量：xterm 出生默认 80×24（1080p 下约半屏高），而回放闸放行前的 fit 全被冻结，
+    // 于是新建/重建终端先画半屏、放闸那刻才跳全高。这里在首个 connect 前先按容器本地定量
+    // （不占上行序号、不上报），随后 fittedSize 进握手 URL：后端 GetOrCreate/Attach 直接按
+    // 这个尺寸出生，shell 的初始排版也不会先按 80 列折行再被 SIGWINCH 重画。
+    // 缓冲还是空的，所以不得 defer 分支（见 initialFitSize 的退化尺寸条件）。
+    const initialFit = () => {
+      let dims: { cols: number; rows: number } | undefined;
+      try {
+        dims = fit.proposeDimensions();
+      } catch (e) {
+        log.debug("terminal.fit_failed", "终端首帧定量失败 thread=" + threadId, e);
+        return;
+      }
+      if (!initialFitSize(dims)) return;
+      try {
+        fit.fit();
+      } catch (e) {
+        log.debug("terminal.fit_failed", "终端首帧定量失败 thread=" + threadId, e);
+        return;
+      }
+      fittedSize = { cols: term.cols, rows: term.rows };
+    };
+
     const connect = () => {
       if (disposed || exitedReceived) return;
       resetInputState();
@@ -511,6 +534,7 @@ export default function TerminalView({
       });
     });
     observer.observe(host);
+    initialFit();
     fitAndResize();
     connect();
 
@@ -543,6 +567,8 @@ export default function TerminalView({
     if (!active) return;
     const term = termRef.current;
     if (!term) return;
+    // 先同步量一次：Tab 从隐藏切回时容器已经可见、尺寸立即可量，别把 80×24 的旧排版多画一帧（挂载时隐藏起来的 Tab 必踩）。
+    requestFitRef.current();
     const raf = requestAnimationFrame(() => {
       requestFitRef.current();
       if (autoFocus) term.focus();

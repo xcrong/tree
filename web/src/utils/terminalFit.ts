@@ -13,3 +13,15 @@ export function shouldDeferLocalFit(current: TermSize, dims: TermSize): boolean 
 export function sameTermSize(a: TermSize | null, b: TermSize): boolean {
   return a !== null && a.cols === b.cols && a.rows === b.rows;
 }
+
+// 首帧（connect 前）能否按容器直接定量。此时缓冲是空的，缩容不截断任何 cell
+// （见上，光标行还没内容），所以不走 shouldDeferLocalFit；只挡「容器还没布局好」的
+// 退化尺寸——终端 Tab 隐藏（display:none）时 propose 出 NaN，右栏列宽过渡起步时只有 2 列。
+const INITIAL_MIN_COLS = 20;
+const INITIAL_MIN_ROWS = 5;
+
+export function initialFitSize(dims: TermSize | null | undefined): TermSize | null {
+  if (!dims || !Number.isFinite(dims.cols) || !Number.isFinite(dims.rows)) return null;
+  if (dims.cols < INITIAL_MIN_COLS || dims.rows < INITIAL_MIN_ROWS) return null;
+  return dims;
+}
