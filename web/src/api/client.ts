@@ -187,7 +187,7 @@ export function steerThread(id: string, blocks: PromptBlock[], idempotencyKey?: 
   });
 }
 
-// 手动压缩：POST /api/threads/{id}/compact {mode?}，空 mode=后端默认 snapshot。
+// 手动压缩：POST /api/threads/{id}/compact {mode?}，空 mode=后端默认 local（本地归档，无 LLM）。
 // 成功回 {mode,before,after}；失败抛后端 {error} 原文。
 export function compactThread(id: string, mode?: string, idempotencyKey?: string): Promise<CompactResult> {
   const body: Record<string, unknown> = {};

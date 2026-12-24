@@ -13,10 +13,10 @@ export interface SlashItem {
   insert: string;
 }
 
-// /compact 二级：空参等价 local（默认本地归档，无 LLM），snapshot 为兼容别名，soft 走 LLM 摘要。
+// /compact 二级：空参等价 local（默认本地归档，无 LLM），soft 走 LLM 摘要；
+// snapshot 是旧别名，后端仍接受，但不再列出以免与 local 重复误导。
 const COMPACT_SUBCOMMANDS: { name: string; description: string }[] = [
-  { name: "snapshot", description: "默认本地归档（无 LLM），空参同义" },
-  { name: "local", description: "本地归档（无 LLM，同 snapshot）" },
+  { name: "local", description: "默认本地归档（无 LLM），空参同义" },
   { name: "soft", description: "走 LLM 摘要" },
 ];
 

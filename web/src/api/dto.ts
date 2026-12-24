@@ -410,8 +410,8 @@ export interface Snapshot<T> {
   cursor: string;
 }
 
-// 手动压缩：POST /api/threads/{id}/compact {mode?}，空 mode=后端默认 snapshot。
-// 成功回 {mode,before,after}（mode 为后端规范化后的 snapshot|soft，before/after 为消息条数）；
+// 手动压缩：POST /api/threads/{id}/compact {mode?}，空 mode=后端默认 local。
+// 成功回 {mode,before,after}（mode 为后端规范化后的 local|soft，before/after 为消息条数）；
 // 失败抛后端 {error} 原文（跑中/归档/无需压缩等），调用方展示 err.message。
 export interface CompactResult {
   mode: string;
