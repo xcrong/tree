@@ -492,6 +492,7 @@ func loadOne(dir, id string) (threadHeader, []Message, bool) {
 		slog.Warn("Thread 目录名与元数据 ID 不符，整目录跳过", "dir", id, "id", h.ID)
 		return threadHeader{}, nil, false
 	}
+	h.Kind = NormalizeThreadKind(h.Kind)
 	msgs, err := readThreadMessages(td, id)
 	if err != nil {
 		slog.Warn("Thread 消息流读失败，整目录跳过", "thread", id, "err", err.Error())

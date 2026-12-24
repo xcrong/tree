@@ -201,6 +201,19 @@ const (
 	KindReviewer ThreadKind = "reviewer" // 审 Diff，出 verdict，不自动合回
 )
 
+// LegacyKindScout 是只读工种改名前的历史落盘值（scout→explorer），
+// 只在读盘时迁移，不属合法工种白名单（前端/接口仍拒收 scout）。
+const LegacyKindScout ThreadKind = "scout"
+
+// NormalizeThreadKind 把旧盘遗留工种名归一到当前白名单：scout→explorer，其余原样返回。
+// 读盘归一后内存与后续 Sync 都是 explorer，防旧值被原样写回覆盖数据修正。
+func NormalizeThreadKind(k ThreadKind) ThreadKind {
+	if k == LegacyKindScout {
+		return KindExplorer
+	}
+	return k
+}
+
 // Workspace 是范围不是拷贝。全 Thread 共享同一份磁盘 checkout。
 type Workspace struct {
 	Path     string

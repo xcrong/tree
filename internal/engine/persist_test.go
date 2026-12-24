@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,37 @@ import (
 	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/tools"
 )
+
+// 旧盘 scout 读盘归一为 explorer：LoadThreads 后 Sync 不得把 scout 写回磁盘
+// （否则每次退出都会抹掉历史数据修正，前端继续按非法 thread.kind 丢弃该线程）。
+func TestLoadThreadsMigratesLegacyScoutKind(t *testing.T) {
+	dir := t.TempDir()
+	if err := domain.SaveSubThreadMeta(dir, domain.SubThread{
+		ID: "th_1", ParentThreadID: "th_parent", BranchID: "b1",
+		Kind: domain.LegacyKindScout, Title: "旧只读", Status: domain.StatusArchived,
+	}); err != nil {
+		t.Fatalf("造旧盘 scout meta 失败: %v", err)
+	}
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(dir)
+	if err := e.LoadThreads(true); err != nil {
+		t.Fatalf("LoadThreads 失败: %v", err)
+	}
+	sub, ok := e.GetSubThread("th_1")
+	if !ok || sub.Kind != domain.KindExplorer {
+		t.Fatalf("旧盘 scout 应按 explorer 载入，实际 ok=%v kind=%q", ok, sub.Kind)
+	}
+	if err := e.Sync(); err != nil {
+		t.Fatalf("Sync 失败: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "th_1", "meta.json"))
+	if err != nil {
+		t.Fatalf("读回 meta 失败: %v", err)
+	}
+	if strings.Contains(string(raw), `"Kind":"scout"`) || !strings.Contains(string(raw), `"Kind":"explorer"`) {
+		t.Fatalf("Sync 后 meta 应写 explorer 而非 scout: %s", raw)
+	}
+}
 
 // 新 Engine 裸建：storeDir 为空时落盘 no-op，照常跑。
 // Create→Sync→新 Engine→Load：Thread全在，idSeq 不回绕，running 按 interrupted 恢复待续跑。
