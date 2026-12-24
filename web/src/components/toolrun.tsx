@@ -12,12 +12,24 @@ export interface ToolItem {
   args: string;
   output: string;
   isErr: boolean;
+  // toolcall 所在 assistant 消息的落盘时间；没有时间章时由卡片挂载时刻兜底。
+  startedAt?: string;
   // 无结果待回填（流式中/跨段未达）：虚线边框 + 「待结果」徽章，与失败态互斥。
   pending?: boolean;
   // toolresult 图片附件引用（Name=attID, Args=mime）；仅图片工具结果携带。
   attId?: string;
   mime?: string;
 }
+
+const formatElapsed = (seconds: number): string => {
+  const total = Math.max(0, Math.floor(seconds));
+  const s = total % 60;
+  const minutes = Math.floor(total / 60);
+  const m = minutes % 60;
+  const h = Math.floor(minutes / 60);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+};
 
 export function ToolRunView({ summary, items, threadId }: { summary: string; items: ToolItem[]; threadId?: string }) {
   const [open, setOpen] = useState(false);
@@ -348,6 +360,19 @@ function CodemodeView({ code, output }: { code: string | null; output: string })
 
 export function ToolItemView({ it, defaultOpen, threadId }: { it: ToolItem; defaultOpen: boolean; threadId?: string }) {
   const [open, setOpen] = useState(defaultOpen);
+  // 用落盘时间而非首帧时间，刷新页面后计时仍接近工具真实等待时长；旧数据无时间章时才从挂载计。
+  const [startedAt] = useState(() => {
+    const parsed = it.startedAt ? Date.parse(it.startedAt) : NaN;
+    return Number.isFinite(parsed) ? parsed : Date.now();
+  });
+  const [pendingSeconds, setPendingSeconds] = useState(0);
+  useEffect(() => {
+    if (!it.pending) return;
+    const tick = () => setPendingSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [it.pending, startedAt]);
   // 失败到达即展开一次：结果回填把 isErr 翻成 true 时命中，用户手动收起后不再反复弹开。
   useEffect(() => {
     if (it.isErr) setOpen(true);
@@ -368,7 +393,14 @@ export function ToolItemView({ it, defaultOpen, threadId }: { it: ToolItem; defa
         <span className="prompt">$</span>
         <span className="cmd-name">{it.name}</span>
         {it.isErr && <span className="badge is-danger tool-failed-label">失败</span>}
-        {!it.isErr && it.pending && <span className="badge is-neutral tool-pending-label">待结果</span>}
+        {!it.isErr && it.pending && (
+          <span
+            className="badge is-neutral tool-pending-label"
+            title={`等待工具结果，已运行 ${formatElapsed(pendingSeconds)}`}
+          >
+            待结果 · {formatElapsed(pendingSeconds)}
+          </span>
+        )}
         {argPreview && <code className="cmd-args">{argPreview}</code>}
       </button>
       {open && (

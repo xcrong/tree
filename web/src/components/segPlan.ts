@@ -208,6 +208,7 @@ export function planSeg(msgs: Message[], start: number, end: number): SegPlanIte
               args: b.Args,
               output: r ? r.text : "(no result)",
               isErr: r ? r.isErr : false,
+              startedAt: m.At,
               pending: !r,
               // toolresult 图片附件引用（Name=attID, Args=mime）；非图块不带，口径同 user image 块。
               attId: imgRef ? r?.attId : undefined,
