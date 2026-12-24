@@ -1,5 +1,5 @@
 // 设置页：左导航 + 右内容，只有已实现的页面才出现在这里。
-// 通用（主题三态，入口自底栏搬来）/ 供应商（增删改/拉模型）/ 默认模型（主线程默认 + SubThread 工种默认）/ MCP（只读）/ 软件更新。
+// 通用（主题三态，入口自底栏搬来）/ 供应商（增删改/拉模型）/ 默认模型（主线程默认 + SubThread 工种默认）/ MCP（只读）/ 软件更新 / 关于。
 // 供应商与默认配置的状态机分别落在 useProvidersSettings / useDefaultsSettings，这里只做导航、脏确认与组合。
 
 import { useCallback, useEffect, useState, type RefObject } from "react";
@@ -16,7 +16,7 @@ import { splitKeySource } from "./settings/providerUtils";
 import UpdateSection from "./settings/UpdateSection";
 import type { ThemeMode } from "../utils/theme";
 
-export type SettingsTab = "general" | "providers" | "subthreads" | "mcp" | "update";
+export type SettingsTab = "general" | "providers" | "subthreads" | "mcp" | "update" | "about";
 
 /** App 遮罩点击守卫契约：无脏返回 true（App 照常卸载、Settings 不自关）；
  *  有脏弹行内放弃确认并返回 false（App 不卸载），确认放弃后走原关闭路径自关。 */
@@ -30,6 +30,7 @@ const NAV: { id: SettingsTab; label: string }[] = [
   { id: "subthreads", label: "默认模型" },
   { id: "mcp", label: "MCP" },
   { id: "update", label: "软件更新" },
+  { id: "about", label: "关于" },
 ];
 
 const THEME_OPTIONS: { value: ThemeMode; label: string; icon: IconName }[] = [
@@ -352,9 +353,9 @@ export default function Settings({
                   {ds.defaultsError !== "" && <div className="set-error">{ds.defaultsError}</div>}
                 </div>
               </section>
-              <AboutSection />
             </>
           )}
+          {activeTab === "about" && <AboutSection online={online} />}
         </div>
       </div>
     </div>
