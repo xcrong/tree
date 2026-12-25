@@ -357,3 +357,154 @@ func TestLoadThreadsBranchOwnersSurviveUnreadableMessageStream(t *testing.T) {
 		t.Fatal("Thread 元数据应照常载入")
 	}
 }
+
+// countZeroStreamMsgs 是「状态库计数为 0、盘上已有 N 行」现场用的 N 条消息。
+func countZeroStreamMsgs() []domain.Message {
+	return []domain.Message{
+		{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "q1"}}},
+		{Role: "assistant", Blocks: []domain.Block{{Kind: "text", Text: "a1"}}},
+		{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "q2"}}},
+	}
+}
+
+func msgFirstText(m domain.Message) string {
+	if len(m.Blocks) == 0 {
+		return ""
+	}
+	return m.Blocks[0].Text
+}
+
+// seedCountZeroStream 造出「状态库轻头计数停在 0、盘上 thread.jsonl 已有 N 行」的现场：
+// 写入顺序是先 append jsonl（含 fsync）再提交 bbolt，DB 提交失败或进程死在两次提交之间
+// 就是这个形状。CreateThread 已经留下一条 MessageCount=0 的轻头行，再直写消息流即可复现。
+func seedCountZeroStream(t *testing.T, dir string, msgs []domain.Message) string {
+	t.Helper()
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(dir)
+	th := e.CreateThread(context.Background(), "计数停在零", []domain.Workspace{{Path: dir}})
+	if err := domain.AppendThreadMessages(dir, th.ID, msgs); err != nil {
+		t.Fatalf("造盘上消息流失败: %v", err)
+	}
+	threads, _, err := e.StateStore().LoadAllMeta()
+	if err != nil {
+		t.Fatalf("读状态库失败: %v", err)
+	}
+	if len(threads) != 1 || threads[0].MessageCount != 0 {
+		t.Fatalf("现场前提不成立：轻头应只有 1 条且 MessageCount=0，实际 %+v", threads)
+	}
+	return th.ID
+}
+
+// MessageCount==0 不得当作「内存消息流就是完整真相」：jsonl 才是真相。
+// 重启后 GetThread 必须拿到盘上 N 条、已落盘计数校成 N、列表口径同步，且不改写任何已有行。
+func TestLoadThreadsRecoversCountZeroMessageStream(t *testing.T) {
+	dir := t.TempDir()
+	msgs := countZeroStreamMsgs()
+	id := seedCountZeroStream(t, dir, msgs)
+
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(dir)
+	if err := e.LoadThreads(true); err != nil {
+		t.Fatalf("LoadThreads 失败: %v", err)
+	}
+	// 列表只看计数不看消息：未载入时走盘上计数，卡在 0 会让前端永远显示 0 条。
+	if listed := e.ListThreads(true); len(listed) != 1 || listed[0].MessageCount != len(msgs) {
+		t.Fatalf("ListThreads.MessageCount 应为 %d，实际 %+v", len(msgs), listed)
+	}
+	got, ok := e.GetThread(id)
+	if !ok {
+		t.Fatalf("GetThread(%s) 未命中", id)
+	}
+	if len(got.Messages) != len(msgs) {
+		t.Fatalf("GetThread 应载入盘上 %d 条消息，实际 %d 条（历史静默消失）", len(msgs), len(got.Messages))
+	}
+	for i := range msgs {
+		if msgFirstText(got.Messages[i]) != msgFirstText(msgs[i]) {
+			t.Fatalf("第 %d 条消息错位：期望 %q 实际 %q", i, msgFirstText(msgs[i]), msgFirstText(got.Messages[i]))
+		}
+	}
+	e.mu.Lock()
+	persisted := e.persisted[id]
+	e.mu.Unlock()
+	if persisted != len(msgs) {
+		t.Fatalf("已落盘计数应校正为 %d，实际 %d", len(msgs), persisted)
+	}
+	// 载入是只读：不得重写/截断已有行。
+	disk, err := domain.LoadThreadMessages(dir, id)
+	if err != nil {
+		t.Fatalf("读回消息流失败: %v", err)
+	}
+	if len(disk) != len(msgs) {
+		t.Fatalf("载入后盘上应仍是 %d 行，实际 %d 行", len(msgs), len(disk))
+	}
+	for i := range msgs {
+		if msgFirstText(disk[i]) != msgFirstText(msgs[i]) {
+			t.Fatalf("盘上第 %d 行被改写：期望 %q 实际 %q", i, msgFirstText(msgs[i]), msgFirstText(disk[i]))
+		}
+	}
+}
+
+// 承接上面现场：重启后在这个「盘上 N 行、内存 0 条」的状态下再发一条消息，
+// 盘上应恰好 N+1 行且老消息原序在前、新消息在末，内存与已落盘计数同为 N+1。
+// （修复前内存只有 1 条、persisted 从 0 起算，后续追加与压缩窗口全部错位。）
+func TestAppendAfterCountZeroRecoveryKeepsStreamOrder(t *testing.T) {
+	dir := t.TempDir()
+	msgs := countZeroStreamMsgs()
+	id := seedCountZeroStream(t, dir, msgs)
+
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(dir)
+	if err := e.LoadThreads(true); err != nil {
+		t.Fatalf("LoadThreads 失败: %v", err)
+	}
+
+	const newText = "重启后的新消息"
+	e.mu.Lock()
+	h, ok := e.convLocked(id)
+	if !ok {
+		e.mu.Unlock()
+		t.Fatalf("convLocked(%s) 未命中", id)
+	}
+	if !e.appendMessageLocked(h, domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: newText}}}) {
+		e.mu.Unlock()
+		t.Fatalf("追加被拒（不应归档不适）")
+	}
+	memLen, persisted := len(*h.msgs), e.persisted[id]
+	e.mu.Unlock()
+	if memLen != len(msgs)+1 {
+		t.Fatalf("内存应有 %d 条，实际 %d 条", len(msgs)+1, memLen)
+	}
+	if persisted != len(msgs)+1 {
+		t.Fatalf("已落盘计数应为 %d，实际 %d", len(msgs)+1, persisted)
+	}
+
+	disk, err := domain.LoadThreadMessages(dir, id)
+	if err != nil {
+		t.Fatalf("读回消息流失败: %v", err)
+	}
+	if len(disk) != len(msgs)+1 {
+		t.Fatalf("盘上应恰好 %d 行，实际 %d 行", len(msgs)+1, len(disk))
+	}
+	for i := range msgs {
+		if msgFirstText(disk[i]) != msgFirstText(msgs[i]) {
+			t.Fatalf("新增后老消息错位：第 %d 行期望 %q 实际 %q", i, msgFirstText(msgs[i]), msgFirstText(disk[i]))
+		}
+	}
+	if got := msgFirstText(disk[len(msgs)]); got != newText {
+		t.Fatalf("末行应为新消息，实际 %q", got)
+	}
+
+	// 再重开一次：消息不减不多、顺序不变（锁住「此后每次加载都错位」）。
+	e2 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e2.SetStoreDir(dir)
+	if err := e2.LoadThreads(true); err != nil {
+		t.Fatalf("重新 LoadThreads 失败: %v", err)
+	}
+	reloaded, ok := e2.GetThread(id)
+	if !ok {
+		t.Fatalf("重开后 GetThread(%s) 未命中", id)
+	}
+	if len(reloaded.Messages) != len(msgs)+1 || msgFirstText(reloaded.Messages[len(msgs)]) != newText {
+		t.Fatalf("重开后应为 %d 条且末条为新消息，实际 %+v", len(msgs)+1, reloaded.Messages)
+	}
+}

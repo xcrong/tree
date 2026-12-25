@@ -516,6 +516,24 @@ func readThreadMessagesLimit(td, id string, maxLine int) ([]Message, error) {
 	return msgs, err
 }
 
+// CountThreadMessages 按 countThreadMessages 同口径数消息流条数（不反序列化），供 engine
+// 启动时核对「DB 计数为 0 但盘上已有行」的线程，也与存量迁移共用。
+// 空文件（零消息 Thread 的常态）直接回 0，省一次打开。
+// 注意：它不止被 legacy 迁移用（见 state_migrate.go 的过期删除清单）。
+func CountThreadMessages(dir, id string) (int, error) {
+	if dir == "" {
+		return 0, fmt.Errorf("存储目录为空")
+	}
+	if err := validThreadID(id); err != nil {
+		return 0, err
+	}
+	td := threadDir(dir, id)
+	if fi, err := os.Stat(filepath.Join(td, "thread.jsonl")); err == nil && fi.Size() == 0 {
+		return 0, nil
+	}
+	return countThreadMessages(td, id)
+}
+
 // countThreadMessages 按同口径数消息流条数，不反序列化：非空行各计一条；
 // 末段无 '\n' 的残尾仅当能 json.Unmarshal 成 Message 才计（与 prepareAppendTail 同口径）。
 func countThreadMessages(td, id string) (int, error) {

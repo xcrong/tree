@@ -137,6 +137,36 @@ func (e *Engine) registerNewConvLocked(id string) {
 	e.persisted[id] = 0
 }
 
+// seedMsgsLedgerLocked 在 LoadThreads 里登记一条从状态库恢复的会话的消息账本（调用方须持 e.mu）。
+// 「消息流是否已载入」不能由 MessageCount 推断：写入顺序是先 append jsonl（含 fsync）再提交
+// bbolt 轻头，DB 提交失败或进程死在两次提交之间，DB 计数会停在旧值（最坏 0），盘上 jsonl 才是
+// 消息真相。故 MessageCount==0 时做一次不反序列化的盘面核对：
+//   - 盘上也确无消息（零消息会话常态，空文件直接回 0）才标已载入（内存空流即真相）；
+//   - 盘上有 N 行则计数校成 N、保持未载入，由首次 ensureMsgsLocked 读盘校正，不改写已有行。
+//
+// 核对只跑在 MessageCount==0 的线程上（零消息新线程，空文件走 Stat 快路），
+// 启动热路径不做全量消息解码。
+func (e *Engine) seedMsgsLedgerLocked(id string, metaCount int) {
+	e.persisted[id] = metaCount
+	if metaCount > 0 {
+		// 计数非 0 说明曾有消息，必走按需载入（陈旧计数由 ensureMsgsLocked 校正）。
+		e.msgsLoaded[id] = false
+		return
+	}
+	n, err := domain.CountThreadMessages(e.storeDir, id)
+	if err != nil {
+		// 读不出盘面就不敢认定内存空流是真相，按未载入处理（首次访问再试）。
+		slog.Warn("Thread 消息流核对失败，按未载入处理", "thread", id, "err", logging.ErrText(err, 200))
+		e.msgsLoaded[id] = false
+		return
+	}
+	e.persisted[id] = n
+	e.msgsLoaded[id] = n == 0
+	if n > 0 {
+		slog.Warn("状态库计数为 0 但盘上有消息流，已按盘面校正", "thread", id, "diskMsgs", n)
+	}
+}
+
 // ThreadExists 只判存在性，不载入消息（供存在性校验/动作分发）。
 func (e *Engine) ThreadExists(id string) bool {
 	e.mu.Lock()
@@ -229,10 +259,9 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 		}
 		cp := t
 		e.threads[cp.ID] = &cp
-		// 新布局消息流只追加：未载入时已落盘计数=盘上条数（meta 快照，旧盘数行回退）；
-		// 零消息线程无需再读盘，直接标已载入。
-		e.persisted[cp.ID] = cp.MessageCount
-		e.msgsLoaded[cp.ID] = cp.MessageCount == 0
+		// 未载入时已落盘计数=盘上条数（meta 快照，旧盘数行回退）；
+		// MessageCount==0 不得直接认定内存空流是真相（jsonl 才是），见 seedMsgsLedgerLocked。
+		e.seedMsgsLedgerLocked(cp.ID, cp.MessageCount)
 		loaded++
 	}
 	for i := range subs {
@@ -247,8 +276,7 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 		}
 		cp := s
 		e.subThreads[cp.ID] = &cp
-		e.persisted[cp.ID] = cp.MessageCount
-		e.msgsLoaded[cp.ID] = cp.MessageCount == 0
+		e.seedMsgsLedgerLocked(cp.ID, cp.MessageCount)
 		loaded++
 	}
 	// 播种取 max(现存行最大号, 高水位)：高水位只增不减，删线程、迁移跳过的孤儿目录、
@@ -398,6 +426,21 @@ func (e *Engine) Sync() error {
 	return e.flushStateLocked()
 }
 
+// adoptUnregisteredConvLocked 兜底：有路径绕过 ensureMsgsLocked 就把消息放进了内存（如直写
+// 内存态的单测）。只有盘上确实没有消息流时才认作新会话补登记；盘上已有 N 行则绝不能
+// 把已落盘计数归零（那样尾部追加从 0 起写，内存这批会拼到老流末尾，盘上流与内存从此错位），
+// 宁可这一批不落盘并由 persistTailLocked 的未载入守卫告警。调用方须持 e.mu。
+func (e *Engine) adoptUnregisteredConvLocked(id string, msgCount int) {
+	n, err := domain.CountThreadMessages(e.storeDir, id)
+	if err != nil || n > 0 {
+		slog.Warn("未载入的消息不入盘：盘上已有消息流", "thread", id, "msgs", msgCount,
+			"diskMsgs", n, "err", logging.ErrText(err, 200))
+		return
+	}
+	slog.Warn("未登记的消息已入内存，按新会话补登记", "thread", id, "msgs", msgCount)
+	e.registerNewConvLocked(id)
+}
+
 // persistConvLocked 消息尾部追加 + 标脏（调用方须持有 e.mu）。
 func (e *Engine) persistConvLocked(id string, msgs []domain.Message, markDirty func()) error {
 	// state 为 nil（库打不开/已关）同样按未启用处理：只写 jsonl 不写状态库是半启用，
@@ -405,11 +448,12 @@ func (e *Engine) persistConvLocked(id string, msgs []domain.Message, markDirty f
 	if e.storeDir == "" || e.state == nil {
 		return nil
 	}
-	// 有路径绕过 ensure 直接把消息放进内存（例如直写内存态的单测）：按新会话补登记，
-	// 否则 persistTailLocked 守卫会把这批消息静默漏盘。
+	// 有路径绕过 ensure 直接把消息放进内存（例如直写内存态的单测）：盘上还没有消息流时按新会话
+	// 补登记，否则 persistTailLocked 守卫会把这批消息静默漏盘。但 msgsLoaded=false 现在也是
+	// 「DB 计数为 0/陈旧、盘上已有消息流」的常态，无条件补登记会把已落盘计数归零造成错位，
+	// 故补登记前要先核对盘面（见 adoptUnregisteredConvLocked）。
 	if !e.msgsLoaded[id] && len(msgs) > 0 {
-		slog.Warn("未登记的消息已入内存，按新会话补登记", "thread", id, "msgs", len(msgs))
-		e.registerNewConvLocked(id)
+		e.adoptUnregisteredConvLocked(id, len(msgs))
 	}
 	if err := e.persistTailLocked(id, msgs); err != nil {
 		return err
