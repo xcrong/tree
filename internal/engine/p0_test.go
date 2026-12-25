@@ -162,21 +162,11 @@ func TestSyncConcurrentAppendNoLoss(t *testing.T) {
 		t.Fatalf("内存消息应为 %d，实际 %d", n, len(mem.Messages))
 	}
 	// 不再补 Sync：并发期内最后一次持锁写即应为全量；陈旧快照覆盖会丢。
-	threads, _, err := domain.LoadAll(dir)
+	disk, err := domain.LoadThreadMessages(dir, th.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var disk *domain.Thread
-	for i := range threads {
-		if threads[i].ID == th.ID {
-			disk = &threads[i]
-			break
-		}
-	}
-	if disk == nil {
-		t.Fatal("落盘Thread丢失")
-	}
-	if len(disk.Messages) != n {
-		t.Fatalf("并发 Sync 丢更新：内存 %d，落盘 %d", len(mem.Messages), len(disk.Messages))
+	if len(disk) != n {
+		t.Fatalf("并发 Sync 丢更新：内存 %d，落盘 %d", len(mem.Messages), len(disk))
 	}
 }

@@ -15,11 +15,26 @@ import (
 // New 签名保持不变（headless 单测直调）：SetStoreDir+LoadThreads 由 main 组装时调。
 // storeDir 为空时所有落盘均为 no-op，老单测行为不变。
 
-// SetStoreDir 指定Thread目录（~/.local/share/tree/threads，见 domain.ThreadsDir）。
+// SetStoreDir 指定Thread目录（~/.local/share/tree/threads，见 domain.ThreadsDir）并打开状态库。
+// 状态库打开失败只 warn 且 state=nil（等同不落盘，业务不崩）；若目录切换先关旧库。
 func (e *Engine) SetStoreDir(dir string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	var st *domain.StateStore
+	if dir != "" {
+		var err error
+		st, err = domain.OpenStateStore(dir)
+		if err != nil {
+			slog.Warn("状态库打开失败，元数据不落盘", "dir", dir, "err", logging.ErrText(err, 200))
+			st = nil
+		}
+	}
+	old := e.state
 	e.storeDir = dir
+	e.state = st
+	if old != nil {
+		_ = old.Close()
+	}
 }
 
 // StoreDir 返回当前Thread目录（空=未启用持久化）。
@@ -27,6 +42,25 @@ func (e *Engine) StoreDir() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.storeDir
+}
+
+// StateStore 返回当前 bbolt 状态库句柄（nil=未启用）。
+func (e *Engine) StateStore() *domain.StateStore {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.state
+}
+
+// CloseStateStore 释放状态库句柄（幂等；同目录共享计数由 domain 维护）。
+func (e *Engine) CloseStateStore() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.state == nil {
+		return nil
+	}
+	st := e.state
+	e.state = nil
+	return st.Close()
 }
 
 // threadSpillDir 返回该 Thread 的 tool-outputs 目录；Thread 目录不存在（已删/尚未落盘）
@@ -95,6 +129,7 @@ func (e *Engine) messageCountLocked(id string) int {
 // 调用方须持 e.mu。
 func (e *Engine) registerNewConvLocked(id string) {
 	e.msgsLoaded[id] = true
+	e.bigLoaded[id] = true
 	e.persisted[id] = 0
 }
 
@@ -144,12 +179,15 @@ func (e *Engine) GetSubThreadMeta(id string) (domain.SubThread, bool) {
 // （不按 pending：pending 分不清“从未启动”与“被重启打断”，续跑标记会丢）。
 func (e *Engine) LoadThreads(includeArchived bool) error {
 	e.mu.Lock()
-	dir := e.storeDir
+	dir, st := e.storeDir, e.state
 	e.mu.Unlock()
-	if dir == "" {
+	if dir == "" || st == nil {
+		if dir != "" {
+			slog.Warn("状态库未启用，Thread 从空启动", "dir", dir)
+		}
 		return nil
 	}
-	threads, subs, err := domain.LoadAllMeta(dir)
+	threads, subs, err := st.LoadAllMeta()
 	if err != nil {
 		return err
 	}
@@ -242,48 +280,105 @@ func (e *Engine) ensureTempWorkspacesLocked() {
 	}
 }
 
-// Sync 全量同步落盘（退出时调一次；坏文件只 warn，首错返回）。
-// 持 mu 全程写：小 JSON 落盘可接受，避免快照后并发追加丢失（Sync-concurrent-append
-// 回归：快照外写会丢更新，全程持锁保证追加与落盘串行）。
-// 新布局下 Sync=全员 meta 重写 + 未落盘尾部追加（与单点 save 同口径）。
+// flushStateLocked 把脏集合合成单个 StateDelta 一次提交（单事务单 fsync），成功后清空；
+// state==nil 时直接清空返回 nil。调用方须持有 e.mu。
+func (e *Engine) flushStateLocked() error {
+	if e.state == nil {
+		e.clearDirtyLocked()
+		return nil
+	}
+	if len(e.dirtyThreads) == 0 && len(e.dirtyBig) == 0 && len(e.dirtyBranches) == 0 &&
+		len(e.dirtyComments) == 0 && len(e.deletedThreads) == 0 && len(e.deletedBranches) == 0 {
+		return nil
+	}
+	d := domain.StateDelta{
+		Big:            make(map[string]domain.ThreadBig),
+		Comments:       make(map[string][]domain.Comment, len(e.dirtyComments)),
+		DeleteThreads:  make([]string, 0, len(e.deletedThreads)),
+		DeleteBranches: make([]string, 0, len(e.deletedBranches)),
+	}
+	for id := range e.dirtyThreads {
+		if e.deletedThreads[id] {
+			continue
+		}
+		if t, ok := e.threads[id]; ok {
+			d.Threads = append(d.Threads, *t)
+		} else if s, ok := e.subThreads[id]; ok {
+			d.SubThreads = append(d.SubThreads, *s)
+		}
+	}
+	for id := range e.dirtyBig {
+		if e.deletedThreads[id] || !e.bigLoaded[id] {
+			continue
+		}
+		var big domain.ThreadBig
+		if t, ok := e.threads[id]; ok {
+			big = domain.ThreadBig{Summary: t.Summary, Diff: t.Diff, Draft: t.Draft}
+		} else if s, ok := e.subThreads[id]; ok {
+			big = domain.ThreadBig{Summary: s.Summary, Diff: s.Diff, Draft: s.Draft}
+		} else {
+			continue
+		}
+		d.Big[id] = big
+	}
+	for id := range e.dirtyBranches {
+		if e.deletedBranches[id] {
+			continue
+		}
+		if b, ok := e.branches[id]; ok {
+			d.Branches = append(d.Branches, *b)
+		}
+	}
+	for id, cs := range e.dirtyComments {
+		if !e.deletedThreads[id] {
+			d.Comments[id] = cs
+		}
+	}
+	for id := range e.deletedThreads {
+		d.DeleteThreads = append(d.DeleteThreads, id)
+	}
+	for id := range e.deletedBranches {
+		d.DeleteBranches = append(d.DeleteBranches, id)
+	}
+	if err := e.state.Apply(d); err != nil {
+		return err
+	}
+	e.clearDirtyLocked()
+	return nil
+}
+
+// clearDirtyLocked 清空所有脏集合（调用方须持有 e.mu）。
+func (e *Engine) clearDirtyLocked() {
+	e.dirtyThreads = map[string]bool{}
+	e.dirtyBig = map[string]bool{}
+	e.dirtyBranches = map[string]bool{}
+	e.dirtyComments = map[string][]domain.Comment{}
+	e.deletedThreads = map[string]bool{}
+	e.deletedBranches = map[string]bool{}
+}
+
+// markConvDirtyLocked 标 Thread/SubThread 轻头脏；大字段只在已载入内存时才随批提交。
+// 调用方须持有 e.mu。
+func (e *Engine) markConvDirtyLocked(id string) {
+	if e.state == nil {
+		return
+	}
+	e.dirtyThreads[id] = true
+	if e.bigLoaded[id] {
+		e.dirtyBig[id] = true
+	}
+}
+
+// Sync 提交尚存的脏集合（稳态为空=0 次写、0 次 fsync）；返回值语义不变。
+// 调用方须持有 e.mu 全程，保证快照外并发变异不丢。
 func (e *Engine) Sync() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	dir := e.storeDir
-	if dir == "" {
-		return nil
-	}
-	var firstErr error
-	fail := func(id string, err error) {
-		slog.Warn("Thread同步失败", "thread", id, "err", logging.ErrText(err, 200))
-		if firstErr == nil {
-			firstErr = err
-		}
-	}
-	for _, t := range e.threads {
-		if err := e.persistThreadLocked(t); err != nil {
-			fail(t.ID, err)
-		}
-	}
-	for _, s := range e.subThreads {
-		if err := e.persistSubThreadLocked(s); err != nil {
-			fail(s.ID, err)
-		}
-	}
-	for _, b := range e.branches {
-		if err := domain.SaveBranch(dir, *b); err != nil {
-			slog.Warn("Branch同步失败", "branch", b.ID, "err", logging.ErrText(err, 200))
-			if firstErr == nil {
-				firstErr = err
-			}
-		}
-	}
-	return firstErr
+	return e.flushStateLocked()
 }
 
-// persistConvLocked meta 重写 + 消息尾部追加共用段（调用方须持有 e.mu）。
-// storeDir 为空直接跳过（老单测 no-op 口径不变）。
-func (e *Engine) persistConvLocked(id string, msgs []domain.Message, saveMeta func() error) error {
+// persistConvLocked 消息尾部追加 + 标脏（调用方须持有 e.mu）。
+func (e *Engine) persistConvLocked(id string, msgs []domain.Message, markDirty func()) error {
 	if e.storeDir == "" {
 		return nil
 	}
@@ -293,21 +388,28 @@ func (e *Engine) persistConvLocked(id string, msgs []domain.Message, saveMeta fu
 		slog.Warn("未登记的消息已入内存，按新会话补登记", "thread", id, "msgs", len(msgs))
 		e.registerNewConvLocked(id)
 	}
-	if err := saveMeta(); err != nil {
+	if err := e.persistTailLocked(id, msgs); err != nil {
 		return err
 	}
-	return e.persistTailLocked(id, msgs)
+	if len(msgs) == 0 && e.persisted[id] == 0 {
+		if err := domain.EnsureThreadFile(e.storeDir, id); err != nil {
+			slog.Warn("Thread 消息流建空失败", "thread", id, "err", logging.ErrText(err, 200))
+			return err
+		}
+	}
+	markDirty()
+	return nil
 }
 
-// persistThreadLocked 落盘单个Thread：meta.json 重写 + 消息尾部追加。
+// persistThreadLocked 落盘单个Thread：消息尾部追加 + 标状态库脏（不再重写 meta.json）。
 // 调用方须持有 e.mu；返回落盘错误（Sync 汇总用，单点 save 只 warn）。
 func (e *Engine) persistThreadLocked(t *domain.Thread) error {
 	if t == nil {
 		return nil
 	}
-	return e.persistConvLocked(t.ID, t.Messages, func() error {
+	return e.persistConvLocked(t.ID, t.Messages, func() {
 		t.MessageCount = e.messageCountLocked(t.ID)
-		return domain.SaveThreadMeta(e.storeDir, *t)
+		e.markConvDirtyLocked(t.ID)
 	})
 }
 
@@ -316,9 +418,9 @@ func (e *Engine) persistSubThreadLocked(s *domain.SubThread) error {
 	if s == nil {
 		return nil
 	}
-	return e.persistConvLocked(s.ID, s.Messages, func() error {
+	return e.persistConvLocked(s.ID, s.Messages, func() {
 		s.MessageCount = e.messageCountLocked(s.ID)
-		return domain.SaveSubThreadMeta(e.storeDir, *s)
+		e.markConvDirtyLocked(s.ID)
 	})
 }
 
@@ -357,13 +459,17 @@ func (e *Engine) saveConvLocked(id string, persistErr error, label string) {
 	}
 }
 
-// saveThreadLocked Thread变异点后同步落盘。调用方须持有 e.mu；
+// saveThreadLocked Thread变异点后同步落盘并立即提交脏集合。调用方须持有 e.mu；
 // storeDir 为空时 no-op；失败只 warn，永不崩业务。
 func (e *Engine) saveThreadLocked(t *domain.Thread) {
 	if t == nil {
 		return
 	}
-	e.saveConvLocked(t.ID, e.persistThreadLocked(t), "Thread")
+	err := e.persistThreadLocked(t)
+	if ferr := e.flushStateLocked(); err == nil {
+		err = ferr
+	}
+	e.saveConvLocked(t.ID, err, "Thread")
 }
 
 // saveSubThreadLocked SubThread变异点后同步落盘，口径与 saveThreadLocked 一致。
@@ -371,11 +477,15 @@ func (e *Engine) saveSubThreadLocked(s *domain.SubThread) {
 	if s == nil {
 		return
 	}
-	e.saveConvLocked(s.ID, e.persistSubThreadLocked(s), "SubThread")
+	err := e.persistSubThreadLocked(s)
+	if ferr := e.flushStateLocked(); err == nil {
+		err = ferr
+	}
+	e.saveConvLocked(s.ID, err, "SubThread")
 }
 
 // bumpRevLocked 把该 Thread/SubThread 的状态版本 +1，返回 (变更前, 变更后)。
-// 版本随 meta.json 落盘；只给「进入事件流的持久变更」用，草稿改动不得调用。
+// 版本随状态库轻头落盘；只给「进入事件流的持久变更」用，草稿改动不得调用。
 // 找不到 id 时返回 (0,0) 且不 panic（事件照样发，只是不承诺 rev）；调用方须持有 e.mu。
 func (e *Engine) bumpRevLocked(id string) (base, rev uint64) {
 	if t, ok := e.threads[id]; ok {
@@ -392,7 +502,7 @@ func (e *Engine) bumpRevLocked(id string) (base, rev uint64) {
 }
 
 // bumpRevSaveLocked 是持久事件发布点前的统一前置（调用方须持有 e.mu）：
-// bump 内存版本 → 落盘 meta.json（rev 随 meta 落盘）→ 返回 (base, rev)，调用方随后 Publish。
+// bump 内存版本 → 落盘状态库（rev 随轻头落盘）→ 返回 (base, rev)，调用方随后 Publish。
 // 顺序不可颠倒：先 bump 再落盘再发事件，客户端拿到的 rev 不得大于盘上的 rev。
 // 发布点前已有 save 在同一锁内时改用 bumpRevLocked + 那次 save（不重复写 meta）。
 func (e *Engine) bumpRevSaveLocked(id string) (base, rev uint64) {

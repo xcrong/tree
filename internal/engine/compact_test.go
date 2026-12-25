@@ -3,7 +3,6 @@ package engine
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -545,7 +544,7 @@ func TestCompactAppendsAfterInFlightMessages(t *testing.T) {
 
 // 两条压缩路径的收口事件都必须在 bumpRevSaveLocked 之后发出：
 // 旧 compactNow 把完成通知 EventTaskUpdated 发在 bump 之前，客户端收到通知时盘上 Rev 尚未推进。
-// 此处在订阅者收到通知的瞬间读 meta.json 对账，锁死「bump → 落盘 → 发事件」顺序。
+// 此处在订阅者收到通知的瞬间读状态库对账，锁死「bump → 落盘 → 发事件」顺序。
 func TestCompactNotifiesAfterRevSaved(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -555,24 +554,25 @@ func TestCompactNotifiesAfterRevSaved(t *testing.T) {
 		{name: "soft", soft: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e, id, storeDir := chainSetup(t)
+			e, id, _ := chainSetup(t)
 			sub := subscribeEvents(t, e.bus)
 			initial := chainInitialStream()
 			chainSetStream(t, e, id, initial)
 			budget := budgetForRelSplit(t, initial, 0, 20)
 
 			diskRev := func() uint64 {
-				raw, err := os.ReadFile(filepath.Join(storeDir, id, "meta.json"))
+				threads, _, err := e.StateStore().LoadAllMeta()
 				if err != nil {
-					t.Errorf("读 meta.json 失败: %v", err)
+					t.Errorf("读状态库失败: %v", err)
 					return 0
 				}
-				var th domain.Thread
-				if err := json.Unmarshal(raw, &th); err != nil {
-					t.Errorf("解析 meta.json 失败: %v", err)
-					return 0
+				for _, th := range threads {
+					if th.ID == id {
+						return th.Rev
+					}
 				}
-				return th.Rev
+				t.Errorf("状态库找不到 %s", id)
+				return 0
 			}
 			beforeRev := diskRev()
 			var compErr error

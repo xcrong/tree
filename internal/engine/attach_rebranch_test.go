@@ -38,9 +38,9 @@ func TestAttachThreadMovesBetweenBranches(t *testing.T) {
 	if len(got2.ThreadIDs) != 1 || got2.ThreadIDs[0] != th.ID {
 		t.Fatalf("新 Branch 未挂上 Thread: %v", got2.ThreadIDs)
 	}
-	brs, err := domain.LoadBranches(dir, nil)
-	if err != nil {
-		t.Fatal(err)
+	brs, err := e.StateStore().LoadBranches(nil, nil)
+	if err != nil || len(brs) != 2 {
+		t.Fatalf("Branch 状态库记录不全: %+v err=%v", brs, err)
 	}
 	for _, b := range brs {
 		if b.ID == b1.ID && len(b.ThreadIDs) != 0 {
@@ -66,16 +66,16 @@ func TestLoadBranchesPrunesMovedThreadByOwner(t *testing.T) {
 	if err := e.AttachThread(b1.ID, th.ID); err != nil {
 		t.Fatal(err)
 	}
-	// 手工制造历史脏盘数据：旧 Branch 文件仍列着已迁走的 Thread（Thread 本体已归属 b2）。
+	// 手工制造历史脏盘数据：旧 Branch 行仍列着已迁走的 Thread（Thread 本体已归属 b2）。
 	stale := domain.Branch{ID: b1.ID, Title: b1.Title, ThreadIDs: []string{th.ID}, Workspaces: b1.Workspaces}
-	if err := domain.SaveBranch(dir, stale); err != nil {
+	if err := e.StateStore().Apply(domain.StateDelta{Branches: []domain.Branch{stale}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.AttachThread(b2.ID, th.ID); err != nil {
 		t.Fatal(err)
 	}
 	// 再写一次脏盘，模拟旧 Branch 残留边在重启前仍在盘上。
-	if err := domain.SaveBranch(dir, stale); err != nil {
+	if err := e.StateStore().Apply(domain.StateDelta{Branches: []domain.Branch{stale}}); err != nil {
 		t.Fatal(err)
 	}
 

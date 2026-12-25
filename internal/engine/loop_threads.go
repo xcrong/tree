@@ -48,17 +48,25 @@ func (e *Engine) setArchivedLocked(id string, want domain.Status) (bool, uint64,
 	return true, base, rev
 }
 
-// deleteConvsLocked 从各内存表摘除Thread（调用方须持有 e.mu）；落盘目录由 deleteDirsLocked 另删。
+// deleteConvsLocked 从各内存表摘除Thread（调用方须持有 e.mu）；落盘目录由 deleteDirsLocked 另删，
+// 状态库删除标记由本函数统一 flush（级联删也走这里）。
 func (e *Engine) deleteConvsLocked(ids ...string) {
 	for _, id := range ids {
 		delete(e.persisted, id)
 		delete(e.msgsLoaded, id)
+		delete(e.bigLoaded, id)
 		delete(e.cancels, id)
 		delete(e.running, id)
 		delete(e.turnTask, id)
 		delete(e.locks, id)
 		delete(e.threads, id)
 		delete(e.subThreads, id)
+		if e.state != nil {
+			e.deletedThreads[id] = true
+			delete(e.dirtyThreads, id)
+			delete(e.dirtyBig, id)
+			delete(e.dirtyComments, id)
+		}
 	}
 	// codemode 跨调用内存 store 也按 threadID 索引：删除/级联删后必须同步摘除，
 	// 否则进程内仍残留已删 Thread 的数据，且磁盘新路径已随目录删除。
@@ -68,6 +76,9 @@ func (e *Engine) deleteConvsLocked(ids ...string) {
 		delete(e.codestoreLoaded, id)
 	}
 	e.codestoreMu.Unlock()
+	if err := e.flushStateLocked(); err != nil {
+		slog.Warn("Thread删状态库失败", "err", logging.ErrText(err, 200))
+	}
 }
 
 // deleteDirsLocked 逐个删Thread落盘目录并汇总首错（调用方须持有 e.mu；storeDir 空时跳过）。

@@ -9,7 +9,7 @@ import (
 
 // MaxDraftBytes 是输入草稿上限：TipTap Doc JSON 字符串按字节计，超限 400 拒绝。
 // 草稿只是未发送的输入态（文本+已上传图片引用），正常几 KB；20 万字节足够容纳长文，
-// 防前端误发超大文档拖慢 meta.json 重写（每次 SetDraft 全量重写小 meta）。
+// 防前端误发超大文档拖慢状态库单事务写入。
 const MaxDraftBytes = 200 * 1024
 
 // validateDraft 校验草稿：空=清除；非空须为有效 JSON 对象且不超限。
@@ -40,6 +40,9 @@ func (e *Engine) SetDraft(threadID, draft string) error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if !e.ensureBigLocked(threadID) {
+		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
+	}
 	if t, ok := e.threads[threadID]; ok {
 		t.Draft = draft
 		e.saveThreadLocked(t)

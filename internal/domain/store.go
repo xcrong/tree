@@ -1,10 +1,10 @@
 // Package domain 追加的持久化：~/.local/share/tree/threads/<th_ID>/。
-// 一个 Thread 一个目录：meta.json 存 Thread 头（除 Messages 外全量），
-// thread.jsonl 存消息流（每行一个 Message，只追加不重写）。
-// 目录 0700、文件 0600；meta.json 原子写（tmp+rename），
+// 元数据（Thread 轻头/大字段/Branch/评论）落在 <dir>/tree.db（bbolt，见 state_store.go）；
+// 一个 Thread 一个目录：thread.jsonl 存消息流（每行一个 Message，只追加不重写），
+// 附件与产物也在该目录。目录 0700、文件 0600；
 // thread.jsonl 追加写（打开后先校正尾部记录边界，Sync+0600，写失败回滚到写前 offset）。
-// 消息流只追加不重写：写入路径只有 Save*Meta（重写小 meta）与 Append（追加消息，
-// 压缩也只追加压缩块），没有任何重写整份 thread.jsonl 的入口。
+// 消息流只追加不重写：没有任何重写整份 thread.jsonl 的入口。
+// meta.json/br_*.json/comments.json 是迁移前的旧布局，仅由 state_migrate.go 读出导入（上线版本 2026.12.25.3，最多保留 3 个 release）。
 package domain
 
 import (
@@ -228,6 +228,22 @@ func ensureThreadFile(td, id string) error {
 		return fmt.Errorf("Thread %s 消息流建空关闭失败: %w", id, err)
 	}
 	return nil
+}
+
+// EnsureThreadFile 保证 <dir>/<id>/thread.jsonl 存在（已有不碰）：
+// 零消息 Thread 也留落盘目录，供附件/产物与删盘守卫复用。
+func EnsureThreadFile(dir, id string) error {
+	if dir == "" {
+		return fmt.Errorf("存储目录为空")
+	}
+	if err := validThreadID(id); err != nil {
+		return err
+	}
+	td := threadDir(dir, id)
+	if err := ensureThreadsDir(td); err != nil {
+		return err
+	}
+	return ensureThreadFile(td, id)
 }
 
 // AppendThreadMessages 把一批 Message 追加到 thread.jsonl 尾部（只追加不重写）。
@@ -598,7 +614,14 @@ func loadAll(dir string, withMessages bool) ([]Thread, []SubThread, error) {
 			subs = append(subs, s)
 		}
 	}
-	// Children 清洗：建 SubThread 存在集，先去重+剔自环，再剪 dangling。
+	cleanThreadChildren(threads, subs)
+	sort.Slice(threads, func(i, j int) bool { return CompareThreadID(threads[i].ID, threads[j].ID) < 0 })
+	sort.Slice(subs, func(i, j int) bool { return CompareThreadID(subs[i].ID, subs[j].ID) < 0 })
+	return threads, subs, nil
+}
+
+// cleanThreadChildren 去重+剔自环+剪 dangling，防环/脏边导致 cancelDFS 栈溢出或侧栏挂空。
+func cleanThreadChildren(threads []Thread, subs []SubThread) {
 	present := make(map[string]bool, len(subs))
 	for _, s := range subs {
 		present[s.ID] = true
@@ -622,9 +645,6 @@ func loadAll(dir string, withMessages bool) ([]Thread, []SubThread, error) {
 		}
 		threads[i].Children = kept
 	}
-	sort.Slice(threads, func(i, j int) bool { return CompareThreadID(threads[i].ID, threads[j].ID) < 0 })
-	sort.Slice(subs, func(i, j int) bool { return CompareThreadID(subs[i].ID, subs[j].ID) < 0 })
-	return threads, subs, nil
 }
 
 // LoadAll 读 dir 下全部 th_*/ Thread 目录并解析全量消息（行为不变）。
@@ -679,12 +699,7 @@ func SaveBranch(dir string, b Branch) error {
 	if err := ensureThreadsDir(dir); err != nil {
 		return err
 	}
-	ids := append([]string(nil), b.ThreadIDs...)
-	if ids == nil {
-		ids = []string{}
-	}
-	ws := CloneWorkspaces(b.Workspaces)
-	raw, err := json.Marshal(branchFile{ID: b.ID, Title: b.Title, ThreadIDs: ids, Workspaces: ws})
+	raw, err := json.Marshal(branchFileOf(b))
 	if err != nil {
 		return fmt.Errorf("Branch %s 编码失败: %w", b.ID, err)
 	}
@@ -714,53 +729,75 @@ func LoadBranches(dir string, present map[string]bool, owners ...map[string]stri
 	}
 	var out []Branch
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || !strings.HasPrefix(e.Name(), "br_") {
+		bf, ok := readBranchFile(dir, e.Name())
+		if !ok {
 			continue
 		}
-		raw, rerr := os.ReadFile(filepath.Join(dir, e.Name()))
-		if rerr != nil {
-			slog.Warn("Branch快照读失败已跳过", "file", e.Name(), "err", rerr.Error())
-			continue
-		}
-		var bf branchFile
-		if uerr := json.Unmarshal(raw, &bf); uerr != nil || bf.ID == "" {
-			msg := ""
-			if uerr != nil {
-				msg = uerr.Error()
-			}
-			slog.Warn("Branch 文件损坏已跳过", "file", e.Name(), "err", msg)
-			continue
-		}
-		if want := bf.ID + ".json"; e.Name() != want {
-			slog.Warn("Branch 文件名与头 ID 不符已跳过", "file", e.Name(), "id", bf.ID)
-			continue
-		}
-		if verr := validBranchID(bf.ID); verr != nil {
-			slog.Warn("Branch ID 非法已跳过", "file", e.Name(), "id", bf.ID)
-			continue
-		}
-		seen := make(map[string]bool, len(bf.ThreadIDs))
-		kept := make([]string, 0, len(bf.ThreadIDs))
-		for _, tid := range bf.ThreadIDs {
-			if seen[tid] {
-				continue
-			}
-			seen[tid] = true
-			if present != nil && !present[tid] {
-				slog.Warn("Branch ThreadIDs 指向缺失 Thread 已剪枝", "branch", bf.ID, "thread", tid)
-				continue
-			}
-			if owner != nil && owner[tid] != bf.ID {
-				slog.Warn("Branch ThreadIDs 归属不符已剪枝", "branch", bf.ID, "thread", tid, "owner", owner[tid])
-				continue
-			}
-			kept = append(kept, tid)
-		}
-		wscopy := CloneWorkspaces(bf.Workspaces)
-		out = append(out, Branch{ID: bf.ID, Title: bf.Title, ThreadIDs: kept, Workspaces: wscopy})
+		out = append(out, cleanBranchFile(bf, present, owner))
 	}
 	sort.Slice(out, func(i, j int) bool { return CompareBranchID(out[i].ID, out[j].ID) < 0 })
 	return out, nil
+}
+
+// branchFileOf 统一 Branch 落盘形状（包括空 ThreadIDs 落 [] 而非 null）。
+func branchFileOf(b Branch) branchFile {
+	ids := append([]string(nil), b.ThreadIDs...)
+	if ids == nil {
+		ids = []string{}
+	}
+	return branchFile{ID: b.ID, Title: b.Title, ThreadIDs: ids, Workspaces: CloneWorkspaces(b.Workspaces)}
+}
+
+// readBranchFile 读并校验单个 br_*.json；文件名/ID/解析不合法则 warn 跳过。
+func readBranchFile(dir, name string) (branchFile, bool) {
+	if !strings.HasSuffix(name, ".json") || !strings.HasPrefix(name, "br_") {
+		return branchFile{}, false
+	}
+	raw, rerr := os.ReadFile(filepath.Join(dir, name))
+	if rerr != nil {
+		slog.Warn("Branch快照读失败已跳过", "file", name, "err", rerr.Error())
+		return branchFile{}, false
+	}
+	var bf branchFile
+	if uerr := json.Unmarshal(raw, &bf); uerr != nil || bf.ID == "" {
+		msg := ""
+		if uerr != nil {
+			msg = uerr.Error()
+		}
+		slog.Warn("Branch 文件损坏已跳过", "file", name, "err", msg)
+		return branchFile{}, false
+	}
+	if want := bf.ID + ".json"; name != want {
+		slog.Warn("Branch 文件名与头 ID 不符已跳过", "file", name, "id", bf.ID)
+		return branchFile{}, false
+	}
+	if verr := validBranchID(bf.ID); verr != nil {
+		slog.Warn("Branch ID 非法已跳过", "file", name, "id", bf.ID)
+		return branchFile{}, false
+	}
+	return bf, true
+}
+
+// cleanBranchFile 剪掉重复、缺盘与改挂残留的 ThreadIDs；present/owners 为 nil 时不做对应剪枝。
+func cleanBranchFile(bf branchFile, present map[string]bool, owner map[string]string) Branch {
+	seen := make(map[string]bool, len(bf.ThreadIDs))
+	kept := make([]string, 0, len(bf.ThreadIDs))
+	for _, tid := range bf.ThreadIDs {
+		if seen[tid] {
+			continue
+		}
+		seen[tid] = true
+		if present != nil && !present[tid] {
+			slog.Warn("Branch ThreadIDs 指向缺失 Thread 已剪枝", "branch", bf.ID, "thread", tid)
+			continue
+		}
+		if owner != nil && owner[tid] != bf.ID {
+			slog.Warn("Branch ThreadIDs 归属不符已剪枝", "branch", bf.ID, "thread", tid, "owner", owner[tid])
+			continue
+		}
+		kept = append(kept, tid)
+	}
+	return Branch{ID: bf.ID, Title: bf.Title, ThreadIDs: kept, Workspaces: CloneWorkspaces(bf.Workspaces)}
 }
 
 // DeleteBranchFile 删 <id>.json：删除 Branch 的落盘文件。

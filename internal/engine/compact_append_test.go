@@ -90,19 +90,9 @@ func TestCompactAppendFailureCommitsNothing(t *testing.T) {
 	e.saveThreadLocked(thr)
 	e.mu.Unlock()
 
-	threads, _, err := domain.LoadAll(storeDir)
+	disk, err := domain.LoadThreadMessages(storeDir, th.ID)
 	if err != nil {
 		t.Fatalf("读盘失败: %v", err)
-	}
-	var disk []domain.Message
-	found := false
-	for i := range threads {
-		if threads[i].ID == th.ID {
-			disk, found = threads[i].Messages, true
-		}
-	}
-	if !found {
-		t.Fatal("盘上找不到该 Thread")
 	}
 	if len(disk) != len(snap)+1 {
 		t.Fatalf("下次 save 应只追加 1 条新消息（共 %d 条），实际 %d 条：%+v", len(snap)+1, len(disk), disk)

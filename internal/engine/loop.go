@@ -79,6 +79,19 @@ type Engine struct {
 	// msgsLoaded 标记各 Thread/SubThread 的 Messages 是否已在内存（由 e.mu 保护）：
 	// false 时 Messages 为空，任何变异或读消息路径须先经 ensureMsgsLocked 载入。
 	msgsLoaded map[string]bool
+	// bigLoaded 标记各 Thread/SubThread 的 Summary/Diff/Draft 是否已从状态库载入（由 e.mu 保护）；
+	// 大字段只在已载入内存时才随 StateDelta.Big 回写，避免未载入的覆盖成空值。
+	bigLoaded map[string]bool
+
+	// 状态库脏集合（由 e.mu 保护）：单点变异只标脏，flushStateLocked 合成一个
+	// StateDelta 在单事务内落盘；deleted* 在 Apply 中优先于写入。
+	state           *domain.StateStore
+	dirtyThreads    map[string]bool
+	dirtyBig        map[string]bool
+	dirtyBranches   map[string]bool
+	dirtyComments   map[string][]domain.Comment // key=threadID，value=最终评论列表（空=删）
+	deletedThreads  map[string]bool
+	deletedBranches map[string]bool
 
 	// storeDir Thread落盘目录（见 persist.go）；空=未启用，变异点保存为 no-op。
 	storeDir string
@@ -128,6 +141,13 @@ func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engin
 		kindDefaults:    map[domain.ThreadKind]ProviderRef{},
 		persisted:       map[string]int{},
 		msgsLoaded:      map[string]bool{},
+		bigLoaded:       map[string]bool{},
+		dirtyThreads:    map[string]bool{},
+		dirtyBig:        map[string]bool{},
+		dirtyBranches:   map[string]bool{},
+		dirtyComments:   map[string][]domain.Comment{},
+		deletedThreads:  map[string]bool{},
+		deletedBranches: map[string]bool{},
 		memArchives:     map[string]domain.CompactArchive{},
 		codestores:      map[string]map[string]any{},
 		codestoreLoaded: map[string]bool{},
@@ -187,12 +207,40 @@ func (h convHandle) label() string {
 	return "Thread "
 }
 
+// ensureBigLocked 保证 id 的 Summary/Diff/Draft 已在内存（调用方须持有 e.mu）。
+// 不载入消息流：草稿保存走此路径，避免把未读消息拉进内存；载入失败只 warn 保持零值。
+func (e *Engine) ensureBigLocked(id string) bool {
+	t, isT := e.threads[id]
+	s, isS := e.subThreads[id]
+	if !isT && !isS {
+		return false
+	}
+	if e.bigLoaded[id] {
+		return true
+	}
+	if e.state != nil {
+		big, err := e.state.LoadBig(id)
+		if err != nil {
+			slog.Warn("Thread 大字段懒载入失败", "thread", id, "err", err.Error())
+		} else if isT {
+			t.Summary, t.Diff, t.Draft = big.Summary, big.Diff, big.Draft
+		} else {
+			s.Summary, s.Diff, s.Draft = big.Summary, big.Diff, big.Draft
+		}
+	}
+	e.bigLoaded[id] = true
+	return true
+}
+
 // ensureMsgsLocked 保证 id 的消息流已在内存（调用方须持有 e.mu）。
 // 未载入时按需读盘填回 Messages，并把已落盘计数校正为实际条数；读失败只 warn 回 false。
 func (e *Engine) ensureMsgsLocked(id string) bool {
 	t, isT := e.threads[id]
 	s, isS := e.subThreads[id]
 	if !isT && !isS {
+		return false
+	}
+	if !e.ensureBigLocked(id) {
 		return false
 	}
 	if e.msgsLoaded[id] {

@@ -9,8 +9,8 @@ import (
 	"github.com/xcrong/tree/internal/events"
 )
 
-// 边注评论：独立于消息流与 meta.json 的展示/批注对象，每 Thread 一个 comments.json。
-// 评论变更不 bump Thread.Rev、不写 meta.json；读-改-写全程在 e.mu 下串行，
+// 边注评论：独立于消息流与 meta.json 的展示/批注对象，集中落在 bbolt 状态库 comments 桶。
+// 评论变更不 bump Thread.Rev、不写轻头；读-改-写全程在 e.mu 下串行，
 // 落盘成功后发 thread.comment_* 事件经既有 SSE 同步其它标签页。
 
 func (e *Engine) commentBranchLocked(threadID string) string {
@@ -33,13 +33,13 @@ func (e *Engine) checkCommentThreadLocked(threadID string) error {
 	return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 }
 
-// loadCommentsLocked 读盘（展示路径用）；comments.json 损坏时记日志按空处理（不阻断 Thread 展示）。
+// loadCommentsLocked 读状态库（展示路径用）；读失败记日志按空处理（不阻断 Thread 展示）。
 // 调用方须持 e.mu。
 func (e *Engine) loadCommentsLocked(threadID string) []domain.Comment {
-	if e.storeDir == "" {
+	if e.state == nil {
 		return nil
 	}
-	comments, err := domain.LoadComments(e.storeDir, threadID)
+	comments, err := e.state.LoadComments(threadID)
 	if err != nil {
 		slog.Warn("Thread 评论读失败，按空处理", "thread", threadID, "err", err.Error())
 		return nil
@@ -47,14 +47,25 @@ func (e *Engine) loadCommentsLocked(threadID string) []domain.Comment {
 	return comments
 }
 
-// loadCommentsStrictLocked 读盘（变更路径用）：读失败/文件损坏一律返回 error，
+// loadCommentsStrictLocked 读状态库（变更路径用）：读失败/数据损坏一律返回 error，
 // 绝不按空继续写——否则一次 Create/Update/Delete 会把既有评论静默覆盖掉。
 // 调用方须持 e.mu。
 func (e *Engine) loadCommentsStrictLocked(threadID string) ([]domain.Comment, error) {
-	if e.storeDir == "" {
+	if e.state == nil {
 		return nil, fmt.Errorf("Thread %s 评论存储未启用", threadID)
 	}
-	return domain.LoadComments(e.storeDir, threadID)
+	return e.state.LoadComments(threadID)
+}
+
+// saveCommentsLocked 标脏评论并同步 flush；保存失败必须回 error 给调用方（不静默）。
+// 调用方须持 e.mu。
+func (e *Engine) saveCommentsLocked(threadID string, list []domain.Comment) error {
+	if e.state == nil {
+		return fmt.Errorf("Thread %s 评论存储未启用", threadID)
+	}
+	delete(e.deletedThreads, threadID)
+	e.dirtyComments[threadID] = list
+	return e.flushStateLocked()
 }
 
 // ListComments 返回该 Thread（Thread/SubThread 共用 th_ 目录）的全部评论；不存在回 ErrNotFound。
@@ -87,7 +98,7 @@ func (e *Engine) CreateComment(threadID string, in domain.CommentInput) (domain.
 		return domain.Comment{}, err
 	}
 	list := append(prev, c)
-	if err := domain.SaveComments(e.storeDir, threadID, list); err != nil {
+	if err := e.saveCommentsLocked(threadID, list); err != nil {
 		return domain.Comment{}, err
 	}
 	e.bus.Publish(events.Event{
@@ -125,7 +136,7 @@ func (e *Engine) UpdateComment(threadID, commentID string, patch domain.CommentP
 		return domain.Comment{}, err
 	}
 	list[idx] = updated
-	if err := domain.SaveComments(e.storeDir, threadID, list); err != nil {
+	if err := e.saveCommentsLocked(threadID, list); err != nil {
 		return domain.Comment{}, err
 	}
 	e.bus.Publish(events.Event{
@@ -160,7 +171,7 @@ func (e *Engine) DeleteComment(threadID, commentID string) error {
 	if !found {
 		return fmt.Errorf("评论 %s 不存在%w", commentID, apicontract.ErrNotFound)
 	}
-	if err := domain.SaveComments(e.storeDir, threadID, kept); err != nil {
+	if err := e.saveCommentsLocked(threadID, kept); err != nil {
 		return err
 	}
 	e.bus.Publish(events.Event{

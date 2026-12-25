@@ -52,7 +52,7 @@ headless 服务器上没有按钮可点，就用本命令，例：
   ta open ~/code/my-workspace --name MyBranch
 
 默认连本机运行中的 ta web/tray 服务（127.0.0.1:3417，用 --addr/--port 改），
-与网页新建 Branch 走同一接口；服务未启动时回退写本地存储（~/.local/share/tree/threads），
+与网页新建 Branch 走同一接口；服务未启动时回退写本地状态库（tree.db），
 下次启动 ta web/tray 将直接出现。同一路径已打开则只报已有 Branch，不重复建。`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -254,11 +254,17 @@ func bodySnippet(raw []byte) string {
 	return textutil.TruncRunes(strings.TrimSpace(string(raw)), 200)
 }
 
-// openOffline 服务连不上时直写本地 Branch 存储（与引擎落盘同一格式 br_<n>.json）。
-// 仅适用于服务未运行的情形：运行中服务有内存副本且序号自持，绕开它写盘会分叉。
+// openOffline 服务连不上时直写本地状态库（tree.db）新增 Branch。
+// 仅适用于服务未运行的情形：运行中服务有内存副本且序号自持，绕开它写盘会分叉；
+// bbolt 独占锁在这里同时充当守卫——库被别的进程占着（服务在别的地址跑）时打开会失败并报错。
 func openOffline(cmd *cobra.Command, absPath, title, base string) error {
 	dir := domain.ThreadsDir()
-	branches, err := domain.LoadBranches(dir, nil)
+	st, err := domain.OpenStateStore(dir)
+	if err != nil {
+		return fmt.Errorf("打开本地状态库失败：%w（若有服务正占用该库，请用 --addr/--port 指定其地址）", err)
+	}
+	defer func() { _ = st.Close() }()
+	branches, err := st.LoadBranches(nil, nil)
 	if err != nil {
 		return fmt.Errorf("读本地 Branch 存储失败：%w", err)
 	}
@@ -273,7 +279,7 @@ func openOffline(cmd *cobra.Command, absPath, title, base string) error {
 	}
 	// 标题兜底与 br_<n> 编号交 domain 原语（与在线 CreateBranch 同口径）。
 	b := domain.NewBranch(domain.NextBranchID(branches), title, []domain.Workspace{{Path: absPath}})
-	if err := domain.SaveBranch(dir, b); err != nil {
+	if err := st.Apply(domain.StateDelta{Branches: []domain.Branch{b}}); err != nil {
 		return fmt.Errorf("写本地 Branch 存储失败：%w", err)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "已新建 Branch（本地存储，%s 连不上）：%s (%s) %s\n下次启动 ta web/tray 时将出现；若服务已在其它地址运行，请用 --addr/--port 指定其地址后重试，即时生效。\n", base, b.Title, b.ID, absPath)

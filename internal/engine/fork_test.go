@@ -102,7 +102,7 @@ func TestForkThread(t *testing.T) {
 	if !ok || len(gotBr.ThreadIDs) != 2 || gotBr.ThreadIDs[0] != src.ID || gotBr.ThreadIDs[1] != forked.ID {
 		t.Fatalf("Branch 关联不对: %+v", gotBr)
 	}
-	branches, err := domain.LoadBranches(dir, nil)
+	branches, err := e.StateStore().LoadBranches(nil, nil)
 	if err != nil || len(branches) != 1 || len(branches[0].ThreadIDs) != 2 {
 		t.Fatalf("Branch 落盘不对: %+v err=%v", branches, err)
 	}

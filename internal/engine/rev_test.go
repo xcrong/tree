@@ -12,7 +12,7 @@ import (
 
 // 版本号契约：草稿保存不推进 Rev；一次 prompt 走完 Rev 单调递增、
 // 每个持久事件的 BaseRev 接上一次的 Rev（前端凭此判断打补丁还是拉快照），
-// 且事件发出时 rev 已随 meta.json 落盘（盘上 rev 不落后于事件）。
+// 且事件发出时 rev 已随状态库落盘（盘上 rev 不落后于事件）。
 func TestRevBumpsOnPersistentEventsOnly(t *testing.T) {
 	dir := t.TempDir()
 	bus := events.NewEventBus()

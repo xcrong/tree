@@ -208,6 +208,9 @@ func (s *Service) Shutdown() {
 		if err := s.eng.Sync(); err != nil {
 			slog.Warn("退出同步 Thread 失败", "dir", s.threadDir, "err", logging.ErrText(err, 200))
 		}
+		if err := s.eng.CloseStateStore(); err != nil {
+			slog.Warn("关闭状态库失败", "dir", s.threadDir, "err", logging.ErrText(err, 200))
+		}
 		s.mcpMgr.Close()
 		s.srv.CloseServer()
 	})

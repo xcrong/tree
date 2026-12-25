@@ -17,7 +17,7 @@ import (
 
 // branches.go：Branch（Branch）的建/查/挂载。
 // Branch 绑定单个Branch文件夹（不可改），Thread 经 AttachThread 挂到 Branch 下，
-// 落盘与Thread同目录（br_*.json），LoadThreads/Sync 一并处理。
+// 落盘与 Thread 元数据同在状态库（branches 桶），LoadThreads 一并载入。
 
 // nextBranchID 原子分配 br_N（调用方须持有 e.mu）。
 func (e *Engine) nextBranchID() string {
@@ -207,9 +207,11 @@ func (e *Engine) DeleteBranch(branchID string) error {
 			}
 		}
 	}
-	// 与 DeleteThread 共用同一份内存表摘除（含 codemode store 内存层）。
-	e.deleteConvsLocked(order2...)
+	// 与 DeleteThread 共用同一份内存表摘除（含 codemode store 内存层）；
+	// 同时标删 Branch 与子树 Thread，一次 flush 提交两个删除集。
+	e.deletedBranches[branchID] = true
 	delete(e.branches, branchID)
+	e.deleteConvsLocked(order2...)
 	for _, id := range order2 {
 		e.bus.Publish(events.Event{Type: events.EventThreadDeleted, ThreadID: id, ParentThreadID: parentOf[id], BranchID: branchID})
 	}
@@ -282,13 +284,15 @@ func (e *Engine) AttachThread(branchID, threadID string) error {
 	return nil
 }
 
-// saveBranchLocked Branch变异点后同步 Save。调用方须持有 e.mu；
+// saveBranchLocked Branch变异点后同步落盘。调用方须持有 e.mu；
 // storeDir 为空时 no-op；失败只 warn，永不崩业务。
 func (e *Engine) saveBranchLocked(b *domain.Branch) {
-	if e.storeDir == "" || b == nil {
+	if e.storeDir == "" || e.state == nil || b == nil {
 		return
 	}
-	if err := domain.SaveBranch(e.storeDir, *b); err != nil {
+	delete(e.deletedBranches, b.ID)
+	e.dirtyBranches[b.ID] = true
+	if err := e.flushStateLocked(); err != nil {
 		slog.Warn("Branch落盘失败", "branch", b.ID, "err", logging.ErrText(err, 200))
 	}
 }
@@ -299,10 +303,10 @@ func (e *Engine) saveBranchLocked(b *domain.Branch) {
 // 归档 Thread 的真实 Branch 关联保留不写丢。两者都由 LoadThreads 的 meta 扫描一并给出，
 // 本函数不扫盘（扫盘只会取到 BranchID，却要付出全量消息反序列化的内存代价）。
 func (e *Engine) loadBranchesLocked(present map[string]bool, owners map[string]string) {
-	if e.storeDir == "" {
+	if e.storeDir == "" || e.state == nil {
 		return
 	}
-	branches, err := domain.LoadBranches(e.storeDir, present, owners)
+	branches, err := e.state.LoadBranches(present, owners)
 	if err != nil {
 		slog.Warn("Branch恢复失败", "dir", e.storeDir, "err", logging.ErrText(err, 200))
 		return

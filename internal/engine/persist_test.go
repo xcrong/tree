@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -35,12 +34,12 @@ func TestLoadThreadsMigratesLegacyScoutKind(t *testing.T) {
 	if err := e.Sync(); err != nil {
 		t.Fatalf("Sync 失败: %v", err)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "th_1", "meta.json"))
+	_, subs, err := e.StateStore().LoadAllMeta()
 	if err != nil {
-		t.Fatalf("读回 meta 失败: %v", err)
+		t.Fatalf("读状态库失败: %v", err)
 	}
-	if strings.Contains(string(raw), `"Kind":"scout"`) || !strings.Contains(string(raw), `"Kind":"explorer"`) {
-		t.Fatalf("Sync 后 meta 应写 explorer 而非 scout: %s", raw)
+	if len(subs) != 1 || subs[0].ID != "th_1" || subs[0].Kind != domain.KindExplorer {
+		t.Fatalf("状态库应记 explorer 而非 scout: %+v", subs)
 	}
 }
 
@@ -82,9 +81,20 @@ func TestPersistRoundTripAndIDSeq(t *testing.T) {
 	if err := e1.Sync(); err != nil {
 		t.Fatalf("Sync 失败: %v", err)
 	}
+	storedThreads, storedSubs, err := e1.StateStore().LoadAllMeta()
+	if err != nil {
+		t.Fatalf("读状态库失败: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, th := range storedThreads {
+		seen[th.ID] = true
+	}
+	for _, s := range storedSubs {
+		seen[s.ID] = true
+	}
 	for _, id := range []string{"th_1", "th_2"} {
-		if _, err := os.Stat(filepath.Join(dir, id, "meta.json")); err != nil {
-			t.Fatalf("%s/meta.json 应已落盘: %v", id, err)
+		if !seen[id] {
+			t.Fatalf("%s 应已落盘状态库，实际 %+v", id, seen)
 		}
 		if _, err := os.Stat(filepath.Join(dir, id, "thread.jsonl")); err != nil {
 			t.Fatalf("%s/thread.jsonl 应已落盘: %v", id, err)

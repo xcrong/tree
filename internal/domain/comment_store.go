@@ -34,14 +34,18 @@ func LoadComments(dir, id string) ([]Comment, error) {
 	if err := json.Unmarshal(raw, &comments); err != nil {
 		return nil, fmt.Errorf("Thread %s 评论文件损坏: %w", id, err)
 	}
-	// 创建时间升序、同刻按 ID 稳序：边注栏与 SSE 列表口径一致。
+	sortComments(comments)
+	return comments, nil
+}
+
+// sortComments 创建时间升序、同刻按 ID 稳序：边注栏与 SSE 列表口径一致。
+func sortComments(comments []Comment) {
 	sort.SliceStable(comments, func(i, j int) bool {
 		if !comments[i].CreatedAt.Equal(comments[j].CreatedAt) {
 			return comments[i].CreatedAt.Before(comments[j].CreatedAt)
 		}
 		return comments[i].ID < comments[j].ID
 	})
-	return comments, nil
 }
 
 // SaveComments 原子重写 threads/<th_ID>/comments.json（tmp+rename 0600）。

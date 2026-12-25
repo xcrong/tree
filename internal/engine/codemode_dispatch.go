@@ -70,6 +70,10 @@ func (e *Engine) auditWriteCall(threadID, callID, name, args string) {
 	if err := enc.Encode(map[string]any{"call_id": callID, "name": name, "args": args, "at": time.Now().UTC().Format(time.RFC3339)}); err == nil {
 		desc := bytes.TrimRight(buf.Bytes(), "\n") // Encoder 尾换行去掉，保持与 Marshal 同口径
 		e.mu.Lock()
+		if !e.ensureMsgsLocked(threadID) {
+			e.mu.Unlock()
+			return
+		}
 		if tt, ok := e.threads[threadID]; ok {
 			tt.Diff = desc
 			e.saveThreadLocked(tt)

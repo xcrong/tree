@@ -22,7 +22,7 @@ func (e *Engine) CreateThread(ctx context.Context, title string, ws []domain.Wor
 	return e.CreateThreadWithProviderEffort(ctx, title, ws, testProviderID, "", "")
 }
 
-// testProviderID 是测试专用显式绑定 ID（见 ensureTestSnapshotBinding）；它会随 meta.json 落盘，
+// testProviderID 是测试专用显式绑定 ID（见 ensureTestSnapshotBinding）；它会随状态库落盘，
 // 所以重载后的 Engine（如续跑用例）也要先调一次 ensureTestSnapshotBinding。
 const testProviderID = "test-snapshot"
 

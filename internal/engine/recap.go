@@ -199,7 +199,7 @@ func (e *Engine) generateRecap(ctx context.Context, threadID string, prov provid
 }
 
 // storeRecap 落库并发布 thread.recap_updated：与现有 bumpRevLocked+save 范式一致，
-// 先改内存/落盘 meta.json 再发带 Rev/BaseRev 的持久事件；同键同值跳过，归档/已删静默返回。
+// 先改内存/落盘状态库再发带 Rev/BaseRev 的持久事件；同键同值跳过，归档/已删静默返回。
 func (e *Engine) storeRecap(threadID string, index int, text string) {
 	if text == "" {
 		return

@@ -1,0 +1,189 @@
+// TODO(legacy-migration): 存量迁移过渡代码，自版本 2026.12.25.3 上线、最多保留 3 个 release（第 3 个后续
+// release 发布后删除）；到期后按下面删除清单整体删干净。
+// 删除清单：① 本文件 state_migrate.go；② state_store.go OpenStateStore 中的
+// `if !migrated { s.migrateLegacy(dir) }` 调用点及 metaLegacyMigratedAt /
+// metaLegacyMigratedFrom / legacyMigrationRelease 常量、legacyMigrated 方法；
+// ③ 届时确认无其他调用方后，删掉只被迁移用到的 legacy 读函数（store.go 的
+// loadHeader、countThreadMessages，comment_store.go 的 LoadComments；
+// readBranchFile/cleanBranchFile/cleanThreadChildren/sortComments 若仍被
+// legacy LoadBranches/LoadComments/loadAll 使用则一并随 legacy 层退化时再删）。
+// 迁移不删不改 legacy 文件（回滚=删 tree.db 即可），之后的写入只进 DB。
+package domain
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+	"time"
+
+	"go.etcd.io/bbolt"
+)
+
+const (
+	migrateBatchSize       = 200
+	legacyMigrationRelease = "2026.12.25.3"
+)
+
+type migrateRow struct {
+	header   threadHeader
+	big      ThreadBig
+	comments []Comment
+}
+
+// migrateLegacy 分批导入 legacy 布局；完成标记在最后单独事务写入，
+// 中途崩溃不会留下「半迁移却被当作已完成」的库（下次 Open 清桶重来）。
+func (s *StateStore) migrateLegacy(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("扫 legacy 目录失败: %w", err)
+	}
+	var rows []migrateRow
+	var branchFiles []branchFile
+	for _, e := range entries {
+		name := e.Name()
+		switch {
+		case e.IsDir() && strings.HasPrefix(name, "th_"):
+			h, ok := loadHeader(dir, name)
+			if !ok {
+				continue
+			}
+			count := h.MessageCount
+			if count == 0 {
+				count, err = countThreadMessages(threadDir(dir, name), name)
+				if err != nil {
+					slog.Warn("Thread 消息流计数失败，整目录跳过", "thread", name, "err", err.Error())
+					continue
+				}
+			}
+			h.MessageCount = count
+			row := migrateRow{
+				header: lightHeader(h),
+				big:    ThreadBig{Summary: h.Summary, Diff: h.Diff, Draft: h.Draft},
+			}
+			cs, cerr := LoadComments(dir, name)
+			if cerr != nil {
+				slog.Warn("Thread 评论损坏按空迁移", "thread", name, "err", cerr.Error())
+			} else if len(cs) > 0 {
+				row.comments = cs
+			}
+			rows = append(rows, row)
+		case !e.IsDir() && strings.HasPrefix(name, "br_"):
+			if bf, ok := readBranchFile(dir, name); ok {
+				branchFiles = append(branchFiles, bf)
+			}
+		}
+	}
+
+	// present/owners 与 engine.LoadThreads 同口径：全量导入 id（含归档与 SubThread），
+	// 既剪缺盘 dangling 边，也剪跨 Branch 改挂后的残留。
+	present := make(map[string]bool, len(rows))
+	owners := make(map[string]string, len(rows))
+	for i := range rows {
+		h := rows[i].header
+		present[h.ID] = true
+		owners[h.ID] = h.BranchID
+	}
+
+	if err := s.clearStateBuckets(); err != nil {
+		return err
+	}
+	for start := 0; start < len(rows); start += migrateBatchSize {
+		end := min(start+migrateBatchSize, len(rows))
+		if err := s.writeMigrateRows(rows[start:end]); err != nil {
+			return err
+		}
+	}
+	for start := 0; start < len(branchFiles); start += migrateBatchSize {
+		end := min(start+migrateBatchSize, len(branchFiles))
+		if err := s.writeMigrateBranches(branchFiles[start:end], present, owners); err != nil {
+			return err
+		}
+	}
+	return s.markLegacyMigrated()
+}
+
+func (s *StateStore) clearStateBuckets() error {
+	return s.db.Update(func(tx *bbolt.Tx) error {
+		for _, name := range [][]byte{bucketThreads, bucketThreadBig, bucketBranches, bucketComments} {
+			if tx.Bucket(name) != nil {
+				if err := tx.DeleteBucket(name); err != nil {
+					return fmt.Errorf("清空状态桶 %s 失败: %w", name, err)
+				}
+			}
+			if _, err := tx.CreateBucket(name); err != nil {
+				return fmt.Errorf("重建状态桶 %s 失败: %w", name, err)
+			}
+		}
+		return nil
+	})
+}
+
+func (s *StateStore) writeMigrateRows(rows []migrateRow) error {
+	return s.db.Update(func(tx *bbolt.Tx) error {
+		bThreads := tx.Bucket(bucketThreads)
+		bBig := tx.Bucket(bucketThreadBig)
+		bComments := tx.Bucket(bucketComments)
+		for i := range rows {
+			key := []byte(rows[i].header.ID)
+			hraw, err := json.Marshal(rows[i].header)
+			if err != nil {
+				return fmt.Errorf("Thread %s 轻头编码失败: %w", key, err)
+			}
+			bigraw, err := json.Marshal(rows[i].big)
+			if err != nil {
+				return fmt.Errorf("Thread %s 大字段编码失败: %w", key, err)
+			}
+			if err := bThreads.Put(key, hraw); err != nil {
+				return err
+			}
+			if err := bBig.Put(key, bigraw); err != nil {
+				return err
+			}
+			if len(rows[i].comments) > 0 {
+				craw, err := json.Marshal(rows[i].comments)
+				if err != nil {
+					return fmt.Errorf("Thread %s 评论编码失败: %w", key, err)
+				}
+				if err := bComments.Put(key, craw); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+func (s *StateStore) writeMigrateBranches(bfs []branchFile, present map[string]bool, owners map[string]string) error {
+	return s.db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket(bucketBranches)
+		for i := range bfs {
+			br := cleanBranchFile(bfs[i], present, owners)
+			raw, err := json.Marshal(branchFileOf(br))
+			if err != nil {
+				return fmt.Errorf("Branch %s 编码失败: %w", br.ID, err)
+			}
+			if err := b.Put([]byte(br.ID), raw); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *StateStore) markLegacyMigrated() error {
+	return s.db.Update(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMeta)
+		for k, v := range map[string]string{
+			metaSchemaVersion:      stateSchemaVersion,
+			metaLegacyMigratedAt:   time.Now().UTC().Format(time.RFC3339Nano),
+			metaLegacyMigratedFrom: legacyMigrationRelease,
+		} {
+			if err := meta.Put([]byte(k), []byte(v)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
