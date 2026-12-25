@@ -69,9 +69,10 @@ function DispatchCardView({ src, text }: { src: string; text: string }) {
   );
 }
 
-// done 卡（Master 侧子终态回报）：默认首行 + 「查看回报」就地展开全文（body 已剥 wake 模板）；
+// done 卡（Master 侧子终态回报/后台命令终态）：默认首行 + 「查看回报」就地展开全文（body 已剥 wake 模板）；
 // 行整体不再是跳转钮（展开钮与跳转同行会嵌套），点左侧标签仍进该 SubThread 看 Diff/过程。
-function DoneCardView({
+// 导出给 PendingSteerBubbles 复用：排队中的后台命令 done 与落盘后同一张卡，视觉不跳。
+export function DoneCardView({
   label,
   ok,
   body,

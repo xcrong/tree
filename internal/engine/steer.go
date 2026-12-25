@@ -19,6 +19,8 @@ import (
 // 校验同 PromptBlocks：空/块非法（附件、引用块）→400 中文错；归档→409；不存在→404；无 Workspace→400。
 // 校验在入队/追加前做，输入非法不落盘、不影响跑中 turn。
 // turn 取消/重启等终态退出时也会 drain（不丢），退回/删除则丢弃。
+// 后台 exec 的 done 块也走本队列（见 bgjobs.go finishBgJobOnce）：它是本 turn 已发起工作的
+// 迟到结果，与手动转向同样在最近空隙进同一 turn 的下一迭代，不另起 turn。
 func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error) {
 	if e.restarting.Load() {
 		return "", fmt.Errorf("服务正在更新重启，请稍后重试")
@@ -91,6 +93,40 @@ func (e *Engine) drainPendingSteer(threadID string) bool {
 	return e.drainPendingSteerLocked(h)
 }
 
+// startSteerTurnLocked 在空闲/终态窗把 PendingSteer 当场 drain 成正式 user 消息并起新 turn
+// （bg 完成唤醒与重启尾扫共用；调用方须持 e.mu，回 true 时须解锁后 go runLoop）。
+// 守卫同 startQueuedLocked 口径：存在、未归档、队列非空、非 restarting/程序停止、非暂停/系统暂停；
+// 跑中（running 且 turn 未终态）留给当前 loop 在稳定空隙 drain，此处不抢跑、不动队列。
+func (e *Engine) startSteerTurnLocked(threadID string) (context.Context, string, bool) {
+	t, ok := e.threads[threadID]
+	if !ok || t == nil || t.Status == domain.StatusArchived || len(t.PendingSteer) == 0 {
+		return nil, "", false
+	}
+	if e.running[threadID] && !isTurnTerminal(t.Status) {
+		return nil, "", false
+	}
+	if e.restarting.Load() || e.bgClosed.Load() || t.Status == domain.StatusPaused || t.Status == domain.StatusSuspended {
+		return nil, "", false
+	}
+	h, ok := e.convLocked(threadID)
+	if !ok {
+		return nil, "", false
+	}
+	// drain 的 hasOpenToolBatch 守卫会拒绝未闭合批次：空闲位上残留的悬空 toolcall 按发请求前的
+	// 同口径先补合成错误结果闭合，否则入队的 done 会滞留队列无人消费。
+	if missing := danglingToolCalls(*h.msgs); len(missing) > 0 {
+		slog.Warn("待注入 steer 前补悬空工具结果", "thread", threadID, "missing", missing)
+		e.appendSyntheticToolResultsLocked(h, missing, syntheticUserInterruptToolResultText)
+	}
+	if !e.drainPendingSteerLocked(h) {
+		return nil, "", false
+	}
+	*h.status = domain.StatusRunning
+	runCtx, taskID := e.startTurnLocked(context.Background(), threadID)
+	h.save()
+	return runCtx, taskID, true
+}
+
 // isTurnTerminal 判终态；running 仍为真但状态已终态时（终态落盘到 defer 清 running 的窗口），
 // 当前 loop 已过新消息检查，空挡插入会成孤儿，须走起新 turn 分支。
 func isTurnTerminal(s domain.Status) bool {
@@ -103,7 +139,8 @@ func isTurnTerminal(s domain.Status) bool {
 }
 
 // hasUnconsumedSteer 判 base 之后是否存在尚未被 assistant 回复的 steer user 消息：
-// 只认带 text/image 块的 user 消息（quote 落成 text），压缩头块（user+compact）不算。
+// 只认带 text/image/done 块的 user 消息（quote 落成 text；done 是后台命令终态块，同属待模型回应的输入），
+// 压缩头块（user+compact）不算。
 // steer 之后还没有 assistant 即说明本 turn 未消费它，须另起新 turn 续跑。
 func hasUnconsumedSteer(msgs []domain.Message, base int) bool {
 	if base < 0 {
@@ -124,7 +161,7 @@ func hasUnconsumedSteer(msgs []domain.Message, base int) bool {
 			continue
 		}
 		for _, b := range m.Blocks {
-			if b.Kind == "text" || b.Kind == "image" {
+			if b.Kind == "text" || b.Kind == "image" || b.Kind == "done" {
 				return true
 			}
 		}

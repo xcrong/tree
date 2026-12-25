@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -24,7 +25,8 @@ import (
 )
 
 // bgjobs.go 是后台 exec 的引擎侧生命周期：登记（descriptor 落盘）→ 启动 → watcher 收终态 →
-// 先 enqueueWake 落盘再标终态（防崩溃窗口丢唤醒，重挂靠 done 块去重兜底）。
+// done 块按 steer 口径投递（入 PendingSteer）并与 descriptor 标终态并入同一次落盘：
+// 两者写在同一份轻头记录里、单事务提交即原子，不再有「先入队再标终态」的崩溃窗口。
 // 程序停止（退出/重启收尾）强制杀全部在途后台命令，绝不孤立存活在程序之外（见 ShutdownBgJobs）。
 // 引擎拥有生命周期：tools 层只负责启动进程与等退出码（见 tools.StartBackgroundCmd）。
 
@@ -158,7 +160,7 @@ func (e *Engine) bgJobDir(threadID string) string {
 }
 
 // runBackgroundExec 是 exec-background 的引擎受理点（runTools 顶层特判与 codDispatch 嵌套拦截共用，镜像 runSpawnTool）：
-// 只受理顶层 Thread（SubThread 在此拒），登记先于启动落盘，启动失败只回 IsErr 不入 WakeQueue。
+// 只受理顶层 Thread（SubThread 在此拒），登记先于启动落盘，启动失败只回 IsErr 不投递 done 块。
 func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID string, spec tools.BackgroundExecSpec) tools.Result {
 	jobID, err := newBgJobID()
 	if err != nil {
@@ -230,7 +232,7 @@ func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID
 	handle, err := tools.StartBackgroundCmd(bgCtx, spec.Cmd, dir, outputPath, pidPath, exitPath)
 	if err != nil {
 		cancelCtx()
-		// 启动失败：不入 WakeQueue，descriptor 直接标 failed 落盘（保留现场供排查，不占终态名额外的特殊路径）。
+		// 启动失败：不投递 done 块，descriptor 直接标 failed 落盘（保留现场供排查，不占终态名额外的特殊路径）。
 		e.mu.Lock()
 		if tt, ok := e.threads[threadID]; ok && tt != nil {
 			if idx := bgJobIndexLocked(tt, jobID); idx >= 0 && tt.BgJobs[idx].Status == bgJobStatusRunning {
@@ -372,24 +374,21 @@ func (e *Engine) finishBgJobOnce(rt *bgRuntime, threadID, jobID string, res bgTe
 	e.mu.Lock()
 	t, ok := e.threads[threadID]
 	if !ok || t == nil {
-		if e.bgJobs != nil {
-			delete(e.bgJobs, jobID)
-		}
+		delete(e.bgJobs, jobID)
 		e.mu.Unlock()
 		return
 	}
 	idx := bgJobIndexLocked(t, jobID)
 	if idx < 0 || t.BgJobs[idx].Status != bgJobStatusRunning {
 		// 归档已清 descriptor（或已终态）：丢弃不复活。
-		if e.bgJobs != nil {
-			delete(e.bgJobs, jobID)
-		}
+		delete(e.bgJobs, jobID)
 		e.mu.Unlock()
 		return
 	}
 	desc := t.BgJobs[idx]
 	e.mu.Unlock()
 
+	// 日志尾部读取是文件 IO，放在锁外；随后同一临界区里改完内存态再收口一次落盘。
 	duration := time.Since(desc.StartedAt)
 	if duration < 0 {
 		duration = 0
@@ -397,39 +396,80 @@ func (e *Engine) finishBgJobOnce(rt *bgRuntime, threadID, jobID string, res bgTe
 	preview := readBgPreview(desc.OutputPath)
 	timeout := time.Duration(desc.TimeoutSec) * time.Second
 	text := prompt.BuildWakeExec(jobID, desc.Cmd, res.status, res.exitCode, res.hasExit, duration, timeout, desc.OutputPath, preview, res.errText)
-	// 提交顺序防崩溃窗口：先 enqueueWake 落盘（必要时已 pop 成消息），再持锁标终态+修剪+save；
-	// 两步之间崩溃时 descriptor 仍是 running，重挂靠扫 done 块 Name==jobID 去重只标终态不重入队。
 	blk := domain.Block{Kind: "done", Name: jobID, Args: "exec", Text: text}
-	if rt.killed.Load() {
-		e.enqueueWakeMode(threadID, blk, false)
-	} else {
-		e.enqueueWake(threadID, blk)
-	}
 
+	// done 入 PendingSteer 与 descriptor 标终态在同一份轻头记录里，一次落盘单事务提交即原子：
+	// 无中间态，重挂也无须靠扫消息流去重（见 reattachBgJobs）。
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.markBgJobTerminalLocked(rt, threadID, jobID, res)
+	t, ok = e.threads[threadID]
+	if !ok || t == nil {
+		delete(e.bgJobs, jobID)
+		e.mu.Unlock()
+		return
+	}
+	if !e.markBgJobTerminalFieldsLocked(threadID, jobID, res) {
+		// 二次持锁间已被归档/删除清掉（或已终态）：丢弃不复活。
+		delete(e.bgJobs, jobID)
+		e.mu.Unlock()
+		return
+	}
+	delete(e.bgJobs, jobID)
+
+	// 与 enqueueWake 同护卫：已归档/工种空不投递（descriptor 已标终态，不再复活）。
+	if t.Status == domain.StatusArchived || t.Kind == "" {
+		e.inflightChangedLocked(threadID)
+		e.mu.Unlock()
+		return
+	}
+	t.PendingSteer = append(t.PendingSteer, stampMsg(domain.Message{Role: "user", Blocks: []domain.Block{blk}}))
+	// 程序停止收尾（killed）：只入队不启 turn，留盘待下次启动尾扫消费（ResumeInterrupted）。
+	if rt.killed.Load() {
+		e.inflightChangedLocked(threadID)
+		e.mu.Unlock()
+		return
+	}
+	// 空闲/终态窗当场 drain 起新 turn；跑中留给当前 loop 在最近稳定空隙 drain 进下一迭代；
+	// paused/suspended 由守卫拒绝（只入队，等用户恢复/系统续跑）。
+	// started 时 drain 已 bumpRev+落盘+发事件（含本次入队与标终态），无须再 save。
+	runCtx, taskID, started := e.startSteerTurnLocked(threadID)
+	if started {
+		e.mu.Unlock()
+		slog.Info("bg 完成已唤醒 Thread", "thread", threadID, "job", jobID, "task", taskID)
+		go e.runLoop(runCtx, threadID, taskID)
+		return
+	}
+	e.inflightChangedLocked(threadID)
+	e.mu.Unlock()
 }
 
-// markBgJobTerminalLocked 标终态、修剪并同步在途通知（调用方须持 e.mu）；不入队唤醒块。
-func (e *Engine) markBgJobTerminalLocked(rt *bgRuntime, threadID, jobID string, res bgTerminalResult) {
-	if e.bgJobs != nil && e.bgJobs[jobID] == rt {
-		delete(e.bgJobs, jobID)
-	}
+// markBgJobTerminalFieldsLocked 只改内存态：descriptor 标终态并修剪（调用方须持 e.mu，落盘由调用方同事务收口）。
+// 回 false 表示 descriptor 已不在或已终态（归档/删除抢先清掉）。
+func (e *Engine) markBgJobTerminalFieldsLocked(threadID, jobID string, res bgTerminalResult) bool {
 	t, ok := e.threads[threadID]
 	if !ok || t == nil {
-		return
+		return false
 	}
 	idx := bgJobIndexLocked(t, jobID)
 	if idx < 0 || t.BgJobs[idx].Status != bgJobStatusRunning {
-		return
+		return false
 	}
 	t.BgJobs[idx].Status = res.status
 	t.BgJobs[idx].ExitCode = res.exitCode
 	t.BgJobs[idx].HasExit = res.hasExit
 	t.BgJobs[idx].ErrText = res.errText
 	pruneBgJobsLocked(t)
-	e.inflightChangedLocked(threadID)
+	return true
+}
+
+// markBgJobTerminalLocked 标终态、修剪并同步在途通知（调用方须持 e.mu）；不入队唤醒块。
+// 供重挂去重分支用（done 块已在队列里，只补标终态）。
+func (e *Engine) markBgJobTerminalLocked(rt *bgRuntime, threadID, jobID string, res bgTerminalResult) {
+	if e.bgJobs != nil && e.bgJobs[jobID] == rt {
+		delete(e.bgJobs, jobID)
+	}
+	if e.markBgJobTerminalFieldsLocked(threadID, jobID, res) {
+		e.inflightChangedLocked(threadID)
+	}
 }
 
 // readBgPreview 读日志尾部窗口（≤64KB）再截 ≤8KB 预览，绝不整文件读入内存。
@@ -532,7 +572,8 @@ func (e *Engine) reattachBgJobs() {
 		e.bgJobs[jobID] = rt
 		e.mu.Unlock()
 
-		// 先扫 WakeQueue+Messages 的 done 块 Name==jobID：命中只标终态不重入队。
+		// 先扫轻头里的 done 块（PendingSteer/WakeQueue，不读消息流）：命中只标终态不重投递。
+		// 新写入路径 done 与终态同一次落盘，此处只兜旧盘/异常刷新的残余。
 		if status, exitCode, hasExit, found := e.findBgDoneBlock(td.threadID, jobID); found {
 			e.mu.Lock()
 			e.markBgJobTerminalLocked(rt, td.threadID, jobID, bgTerminalResult{status: status, exitCode: exitCode, hasExit: hasExit})
@@ -567,6 +608,8 @@ func (e *Engine) reattachBgJobs() {
 	}
 }
 
+// findBgDoneBlock 在盘上找同 Name 的 done 块（重挂去重用）：先扫轻头（WakeQueue/PendingSteer，不读消息流），
+// 再回退扫消息流（旧盘/异常崩溃的残余落此，才需懒载入）。
 func (e *Engine) findBgDoneBlock(threadID, jobID string) (string, int, bool, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -578,6 +621,14 @@ func (e *Engine) findBgDoneBlock(threadID, jobID string) (string, int, bool, boo
 		if b.Kind == "done" && b.Name == jobID {
 			s, c, h := parseBgDoneStatus(b.Text)
 			return s, c, h, true
+		}
+	}
+	for _, m := range t.PendingSteer {
+		for _, b := range m.Blocks {
+			if b.Kind == "done" && b.Name == jobID {
+				s, c, h := parseBgDoneStatus(b.Text)
+				return s, c, h, true
+			}
 		}
 	}
 	if !e.ensureMsgsLocked(threadID) {
@@ -595,8 +646,8 @@ func (e *Engine) findBgDoneBlock(threadID, jobID string) (string, int, bool, boo
 }
 
 // ShutdownBgJobs 程序停止（优雅退出/重启收尾）强制终止全部在途后台命令：
-// 后台进程绝不孤立存活在程序之外（防泄露）——先置 killed 标记再整组杀，同步落 killed 终态与唤醒块。
-// 唤醒块只入队不启 turn，留盘待下次启动尾扫消费；与 watcher 的 finish 经 Once 恰好一次。
+// 后台进程绝不孤立存活在程序之外（防泄露）——先置 killed 标记再整组杀，同步落 killed 终态与 done 块。
+// done 块只入 PendingSteer 不启 turn，留盘待下次启动尾扫消费；与 watcher 的 finish 经 Once 恰好一次。
 func (e *Engine) ShutdownBgJobs() {
 	e.bgClosed.Store(true)
 	e.mu.Lock()

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,15 +89,13 @@ func bgDoneBlocks(th domain.Thread) []domain.Block {
 			}
 		}
 	}
-	out = append(out, func() []domain.Block {
-		var q []domain.Block
-		for _, b := range th.WakeQueue {
+	for _, m := range th.PendingSteer {
+		for _, b := range m.Blocks {
 			if b.Kind == "done" && b.Args == "exec" {
-				q = append(q, b)
+				out = append(out, b)
 			}
 		}
-		return q
-	}()...)
+	}
 	return out
 }
 
@@ -119,7 +118,7 @@ func waitBgJobStatus(t *testing.T, e *Engine, threadID, jobID, want string) doma
 	return domain.BackgroundJob{}
 }
 
-// waitBgIdle 等唤醒 turn 链完全落定（非 running 且队列空），防测试结束时在飞 loop 还在写盘撞 TempDir 清理。
+// waitBgIdle 等唤醒 turn 链完全落定（非 running 且两队列皆空），防测试结束时在飞 loop 还在写盘撞 TempDir 清理。
 func waitBgIdle(t *testing.T, e *Engine, threadID string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -129,7 +128,7 @@ func waitBgIdle(t *testing.T, e *Engine, threadID string) {
 		th, ok := e.threads[threadID]
 		queued := 0
 		if ok && th != nil {
-			queued = len(th.WakeQueue)
+			queued = len(th.WakeQueue) + len(th.PendingSteer)
 		}
 		e.mu.Unlock()
 		if !running && queued == 0 {
@@ -375,8 +374,8 @@ func TestBgJobPrepareRestartKillsBg(t *testing.T) {
 	if !foundKilled {
 		t.Fatalf("PrepareRestart 后 job 应 killed，实际 %+v", got1.BgJobs)
 	}
-	if len(got1.WakeQueue) != 1 {
-		t.Fatalf("killed 唤醒应只入队未启 turn，WakeQueue=%+v Status=%s", got1.WakeQueue, got1.Status)
+	if len(got1.PendingSteer) != 1 {
+		t.Fatalf("killed done 应只入 PendingSteer 未启 turn，PendingSteer=%+v Status=%s", got1.PendingSteer, got1.Status)
 	}
 
 	e2 := New(&stubText{text: "e2回调"}, events.NewEventBus(), tools.NewRegistry())
@@ -616,8 +615,8 @@ func TestBgJobShutdownKillsAll(t *testing.T) {
 	if got.Status == domain.StatusRunning {
 		t.Fatalf("ShutdownBgJobs 不得启 turn，Status=%s", got.Status)
 	}
-	if len(got.WakeQueue) != 2 {
-		t.Fatalf("两条 killed 唤醒应只入队，WakeQueue=%d Status=%s", len(got.WakeQueue), got.Status)
+	if len(got.PendingSteer) != 2 {
+		t.Fatalf("两条 killed done 应只入 PendingSteer，PendingSteer=%d Status=%s", len(got.PendingSteer), got.Status)
 	}
 	for _, job := range []domain.BackgroundJob{job1, job2} {
 		deadline := time.Now().Add(5 * time.Second)
@@ -719,6 +718,94 @@ func TestBgJobReattachWakeQueueDedup(t *testing.T) {
 	done := waitThread(t, e, th.ID, domain.StatusSucceeded, 10*time.Second)
 	if blocks := bgDoneBlocks(done); len(blocks) != 1 {
 		t.Fatalf("不应重复入队，done 块数=%d %+v", len(blocks), blocks)
+	}
+	waitBgIdle(t, e, th.ID)
+}
+
+// ⑪ steer 口径：跑中完成的后台命令 → done 只进 PendingSteer（不占 WakeQueue）、不新起 turn，
+// 而是在同一 turn 的下一迭代（continue-new）被下一次请求带上。
+func TestBgJobDoneSteeredIntoRunningTurn(t *testing.T) {
+	skipNoShBg(t)
+	gate := make(chan struct{})
+	entered := make(chan struct{})
+	var calls atomic.Int64
+	sawDone := false
+	prov := &funcProvider{fn: func(ctx context.Context, req providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
+		switch calls.Add(1) {
+		case 1:
+			return providers.Message{Role: "assistant", Blocks: []providers.Block{
+				{Kind: "text", Text: "起后台命令"},
+				{Kind: "toolcall", ToolID: "c1", Name: "exec", Args: `{"cmd":"sleep 0.2; echo mid-turn","background":true,"timeout":10}`},
+			}}, nil
+		case 2:
+			close(entered)
+			select {
+			case <-ctx.Done():
+				return providers.Message{}, ctx.Err()
+			case <-gate:
+			}
+			return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: "先回一句"}}}, nil
+		}
+		for _, m := range req.Messages {
+			for _, b := range m.Blocks {
+				if b.Kind == "done" && b.Args == "exec" {
+					sawDone = true
+				}
+			}
+		}
+		return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: "收到后台结果"}}}, nil
+	}}
+	bus := events.NewEventBus()
+	e := New(prov, bus, tools.NewRegistry())
+	th := e.CreateThread(context.Background(), "跑中消费", []domain.Workspace{{Path: t.TempDir()}})
+	sub := subscribeEvents(t, bus)
+	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
+		t.Fatalf("prompt 失败: %v", err)
+	}
+	<-entered
+	// 等后台命令完成：done 此时只能进 PendingSteer，绝不抢起新 turn。
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		cur, _ := e.GetThread(th.ID)
+		completed := false
+		for _, j := range cur.BgJobs {
+			if j.Status == bgJobStatusCompleted {
+				completed = true
+			}
+		}
+		if completed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("等后台命令完成超时，BgJobs=%+v", cur.BgJobs)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if cur, _ := e.GetThread(th.ID); len(cur.WakeQueue) != 0 || len(cur.PendingSteer) == 0 {
+		t.Fatalf("跑中 done 应进 PendingSteer 不占 WakeQueue：wakeQueue=%d pendingSteer=%d", len(cur.WakeQueue), len(cur.PendingSteer))
+	}
+	close(gate)
+	done := waitThread(t, e, th.ID, domain.StatusSucceeded, 10*time.Second)
+	if !sawDone {
+		t.Fatalf("下一迭代请求应带上 done 块，实际 calls=%d msgs=%+v", calls.Load(), done.Messages)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("应同 turn 3 次请求（工具轮→半答→续答），实际 %d", calls.Load())
+	}
+	started := 0
+drain:
+	for {
+		select {
+		case ev := <-sub:
+			if ev.Type == events.EventTurnStarted {
+				started++
+			}
+		default:
+			break drain
+		}
+	}
+	if started != 1 {
+		t.Fatalf("应恰 1 个 turn_started（同 turn 续跑而非另起），实际 %d", started)
 	}
 	waitBgIdle(t, e, th.ID)
 }

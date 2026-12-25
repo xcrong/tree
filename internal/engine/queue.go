@@ -9,7 +9,7 @@ import (
 
 // queue.go：SubThread 终态回调的持久化 FIFO 出队（唯一入口）。
 // 一条队列项 = 一个独立 turn：父当前 turn 跑完（或空闲时入队）才逐条 pop 起新 turn，
-// done 永不插进父跑流（steer 的 PendingSteer 只服务手动转向，与本队列无关）。
+// 子 done 永不插进父跑流（后台命令终态与手动转向同走 steer 的 PendingSteer，与本队列无关）。
 
 // enqueueWake 把一条 done 块持久化入 WakeQueue 并视空闲程度当场起新 turn：
 // 持 e.mu 校验父存在且未归档（工种为空同样丢弃，与 wakeParent 原口径一致）、append、save、startQueuedLocked，
@@ -19,7 +19,7 @@ func (e *Engine) enqueueWake(threadID string, blk domain.Block) bool {
 }
 
 // enqueueWakeMode 是 enqueueWake 的核心；startTurn=false 时只入队落盘不启 turn，
-// 供程序停止路径用（退出/重启收尾在即，唤醒块留盘待下次启动尾扫消费）。
+// 供程序停止路径用（退出/重启收尾在即，done 块留盘待下次启动尾扫消费）。
 func (e *Engine) enqueueWakeMode(threadID string, blk domain.Block, startTurn bool) bool {
 	e.mu.Lock()
 	p, ok := e.threads[threadID]

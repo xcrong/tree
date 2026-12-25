@@ -86,7 +86,7 @@ func buildRecapTranscript(msgs []domain.Message) string {
 			for _, b := range m.Blocks {
 				switch b.Kind {
 				case "text", "dispatch", "done":
-					// done 是 WakeQueue 回调触发的 turn 的用户消息（子回报/后台命令），
+					// done 是子回报（WakeQueue 回调 turn）/后台命令终态（steer 落盘）的用户消息，
 					// 原文含完整回报与日志路径，截断后再喂。
 					text := b.Text
 					if b.Quote != nil {

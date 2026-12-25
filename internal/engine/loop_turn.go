@@ -45,7 +45,7 @@ func newTurnState(e *Engine, ctx context.Context, threadID, taskID string) *turn
 // 必须在 threadLock 持有期间执行，与 runLoop 的 defer l.Unlock 构成 LIFO。
 func (s *turnState) finalize() {
 	e, threadID, taskID := s.e, s.threadID, s.taskID
-	// 终态收尾：排队中的 steer 按守卫落盘防丢（取消/重启/失败都走这里；done 走 WakeQueue 不经此路）。
+	// 终态收尾：排队中的 steer 按守卫落盘防丢（取消/重启/失败都走这里；子 done 走 WakeQueue 不经此路）。
 	e.drainPendingSteer(threadID)
 	e.mu.Lock()
 	// 归属守卫：抢跑的新 turn 已把 turnTask 改成自己的 taskID 时，本 defer 无权清其

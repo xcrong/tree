@@ -151,12 +151,13 @@ func (e *Engine) ResumeInterrupted() {
 	for _, id := range ids {
 		e.resumeOne(id)
 	}
-	// 尾部扫描：WakeQueue 非空的 Thread（重启收尾期子 done 入队落盘）逐个出队起独立 turn。
-	// resumeOne 已起 loop 的 Thread 此刻 running=true，startQueuedLocked 自然跳过不重复起。
+	// 尾部扫描：WakeQueue / PendingSteer 非空的 Thread（重启收尾期子 done 入队、后台命令 killed done 入队）
+	// 逐个消费起新 turn：前者出队成消息（startQueuedLocked），后者 drain 落盘（startSteerTurnLocked）。
+	// resumeOne 已起 loop 的 Thread 此刻 running=true，两个入口都自然跳过不重复起。
 	e.mu.Lock()
 	var queuedIDs []string
 	for _, t := range e.threads {
-		if len(t.WakeQueue) > 0 {
+		if len(t.WakeQueue) > 0 || len(t.PendingSteer) > 0 {
 			queuedIDs = append(queuedIDs, t.ID)
 		}
 	}
@@ -165,10 +166,20 @@ func (e *Engine) ResumeInterrupted() {
 	for _, id := range queuedIDs {
 		e.mu.Lock()
 		runCtx, taskID, started := e.startQueuedLocked(id)
+		var steerCtx context.Context
+		var steerTask string
+		steerStarted := false
+		if !started {
+			steerCtx, steerTask, steerStarted = e.startSteerTurnLocked(id)
+		}
 		e.mu.Unlock()
-		if started {
+		switch {
+		case started:
 			slog.Info("恢复续跑：已启动排队唤醒Thread", "thread", id, "task", taskID)
 			go e.runLoop(runCtx, id, taskID)
+		case steerStarted:
+			slog.Info("恢复续跑：已启动待注入 steer 的Thread", "thread", id, "task", steerTask)
+			go e.runLoop(steerCtx, id, steerTask)
 		}
 	}
 	e.reattachBgJobs()
