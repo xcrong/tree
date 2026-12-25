@@ -66,9 +66,9 @@ Worker（名字 `tree-edge`）承载：静态文件在 `public/`，动态路由�
 - `domains` 里过渡期保留了旧域名 `update.tree.xcrong.me`：已发布二进制的清单/工具镜像默认常量还指它
   （`internal/updater/release.go`、`internal/tools/toolsmanager.go`），等用户自动更新过一轮后把
   `update.tree.xcrong.me` 从 `domains` 里删掉并 `cf deploy` 即彻底收成一个域名。
-- 资产白名单 `ASSET_RE`、工具白名单 `TOOLS` 与脚本映射 `SCRIPTS` 在 `src/index.js` 顶部，加资产/
-  工具/脚本要同步改（`TOOLS` 的仓库、tag、资产名须与 `internal/tools/toolsmanager.go` 的
-  `managedToolSpecs` 一致）。
+- 资产白名单 `isAllowedDownloadAsset`（`CLI_ASSET_RE` / `DESKTOP_ASSET_RE`）、工具白名单 `TOOLS` 与脚本
+  映射 `SCRIPTS` 在 `src/index.js` 顶部，加资产/工具/脚本要同步改（`TOOLS` 的仓库、tag、资产名须与
+  `internal/tools/toolsmanager.go` 的 `managedToolSpecs` 一致）。
 
 ## 常用命令
 
@@ -80,6 +80,7 @@ cf build             # 构建输出写到 .cloudflare/（Wrangler 委托，输�
 cf deploy --dry-run  # 只构建+校验，不上传
 cf deploy            # 真实部署（换版本；推送前先确认）
 bun run cf-typegen   # 由 cloudflare.config.ts 生成 .cloudflare/types（推导 env 类型）
+bun test             # 白名单等纯函数的回归测试（src/*.test.js）
 ```
 
 需要 `cf` CLI（`cf auth login` 一次性授权）与 `bun`。`cf build` 输出 `Delegating to Wrangler` 属

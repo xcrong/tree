@@ -28,7 +28,16 @@ const SCRIPT_CACHE_CONTROL = "public, max-age=300"; // 脚本改动 5 分钟内�
 
 // 只放行 release 里真实存在的资产命名（防被当成任意 URL 的开放代理）。
 const TAG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const ASSET_RE = /^(checksums\.txt|tree-[a-z0-9]+-[a-z0-9]+(\.exe)?)$/;
+const CLI_ASSET_RE = /^tree-[a-z0-9]+-[a-z0-9]+(\.exe)?$/;
+// 桌面归档名由 release.yml 的发版步骤固定产出，枚举 goos/goarch 而非泛化 `<x>-<y>.zip`，
+// 否则 TreeAgent-evil.zip 之类也会被放行。
+const DESKTOP_ASSET_RE = /^TreeAgent-(?:darwin|linux|windows)-(?:arm64|amd64)\.(?:zip|tar\.gz)$/;
+
+// isAllowedDownloadAsset 是 /download 路径的唯一准入判定：只认 CLI 裸二进制、桌面归档、校验和。
+export function isAllowedDownloadAsset(name) {
+  if (typeof name !== "string" || name.length === 0) return false;
+  return name === "checksums.txt" || CLI_ASSET_RE.test(name) || DESKTOP_ASSET_RE.test(name);
+}
 
 // 受管搜索工具（fd / ripgrep / ast-grep）的 release 资产镜像（国内直连 GitHub 慢/不稳）：
 // 仓库固定 + tag 与资产名双白名单，白名单外一律 404，不做任意 URL 代理。
@@ -124,7 +133,7 @@ async function handleDownload(request, pathname) {
   const tag = decodeURIComponent(parts[2]);
   const asset = decodeURIComponent(parts[3]);
   const latest = tag === "latest";
-  if ((!latest && !TAG_RE.test(tag)) || !ASSET_RE.test(asset)) return text("not found\n", 404);
+  if ((!latest && !TAG_RE.test(tag)) || !isAllowedDownloadAsset(asset)) return text("not found\n", 404);
 
   const source = latest ? `${LATEST_DOWNLOAD_BASE}/${asset}` : `${DOWNLOAD_BASE}/${tag}/${asset}`;
   return proxyAsset(request, source, latest ? LATEST_DOWNLOAD_CACHE_CONTROL : DOWNLOAD_CACHE_CONTROL);

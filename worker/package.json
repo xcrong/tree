@@ -6,7 +6,8 @@
 		"dev": "cf dev",
 		"build": "cf build",
 		"deploy": "cf deploy",
-		"cf-typegen": "cf workers types"
+		"cf-typegen": "cf workers types",
+		"test": "bun test"
 	},
 	"devDependencies": {
 		"cf": "^1.4.0",
