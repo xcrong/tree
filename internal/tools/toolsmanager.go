@@ -26,23 +26,25 @@ import (
 	"github.com/xcrong/tree/internal/version"
 )
 
-// 受管 fd/rg 工具的下载与缓存管理（对齐 Pi 的 tools-manager.ts；差异：pin 版本 + 内嵌 SHA256、纯 Go 解压、按需懒下载）。
-// 只读工具默认不隐式联网：仅显式设置 TREE_TOOLS_AUTO_DOWNLOAD=1 且未开启 TREE_OFFLINE 时，
-// 才在 find/grep 实际执行且「工具目录」与「系统 PATH」都找不到工具时下载官方 release；
+// 受管 fd/rg/ast-grep 工具的下载与缓存管理（对齐 Pi 的 tools-manager.ts；差异：pin 版本 + 内嵌 SHA256、纯 Go 解压、按需懒下载）。
+// 默认按需下载：仅当 find/grep/ast-grep 实际执行且「工具目录」与「系统 PATH」都找不到工具时，
+// 先取自建 Worker 镜像（update.tree.xcrong.me，避开国内直连 GitHub 的网络问题），失败再回退 GitHub 直连；
+// 归档校验 SHA256 后才安装。显式设置 TREE_OFFLINE=1 或 TREE_TOOLS_AUTO_DOWNLOAD=0 可彻底禁止联网；
 // 包加载、服务启动、其它工具均不触发任何下载。
 const (
-	managedAutoDownloadEnv = "TREE_TOOLS_AUTO_DOWNLOAD"
-	managedBaseURLDefault  = "https://github.com"
-	managedDownloadBudget  = 120 * time.Second // 单次下载预算
-	managedInstallGrace    = 30 * time.Second  // 校验/解压/安装预留
-	managedLockPoll        = 25 * time.Millisecond
-	managedHTTPAttempts    = 3
-	managedConnectTimeout  = 10 * time.Second
-	managedHeaderTimeout   = 15 * time.Second
-	managedMaxArchive      = 64 << 20 // 单归档上限 64 MiB
-	managedMaxBinary       = 64 << 20 // 解压出的单个二进制上限 64 MiB
-	managedMaxEntries      = 4096
-	managedMaxRedirects    = 5
+	managedAutoDownloadEnv  = "TREE_TOOLS_AUTO_DOWNLOAD"
+	managedBaseURLDefault   = "https://github.com"
+	managedProxyBaseDefault = "https://update.tree.xcrong.me" // 自建 Worker 工具资产镜像（/tools/<tool>/<tag>/<asset>）
+	managedDownloadBudget   = 120 * time.Second               // 单次下载预算
+	managedInstallGrace     = 30 * time.Second                // 校验/解压/安装预留
+	managedLockPoll         = 25 * time.Millisecond
+	managedHTTPAttempts     = 3
+	managedConnectTimeout   = 10 * time.Second
+	managedHeaderTimeout    = 15 * time.Second
+	managedMaxArchive       = 64 << 20 // 单归档上限 64 MiB
+	managedMaxBinary        = 64 << 20 // 解压出的单个二进制上限 64 MiB
+	managedMaxEntries       = 4096
+	managedMaxRedirects     = 5
 )
 
 type managedToolSpec struct {
@@ -97,8 +99,9 @@ var pinnedSHAs = map[string]string{
 
 type toolManager struct {
 	dir            string
-	baseURL        string
-	offline        bool   // 禁止自动下载；默认 true，仅显式 opt-in 且非 TREE_OFFLINE 时为 false
+	baseURL        string // GitHub 口径基址（TREE_TOOLS_BASE_URL 覆盖或官方域名）
+	proxyBase      string // 自建 Worker 镜像基址；空=不试镜像（显式 TREE_TOOLS_BASE_URL 覆盖时）
+	offline        bool   // 禁止自动下载；默认 false，仅 TREE_OFFLINE 为真或 TREE_TOOLS_AUTO_DOWNLOAD 显式关闭时为 true
 	offlineNote    string // 禁用下载的原因说明，用于错误消息
 	shaOverride    map[string]string
 	shaErr         error
@@ -138,20 +141,31 @@ func defaultManagedToolsDir() string {
 
 func newToolManager() *toolManager {
 	treeOffline := isTruthyEnvFlag(os.Getenv("TREE_OFFLINE"))
-	autoDownload := isTruthyEnvFlag(os.Getenv(managedAutoDownloadEnv))
-	offlineNote := "automatic download is disabled by default"
+	// 默认开启：仅显式关闭（TREE_OFFLINE 为真，或 TREE_TOOLS_AUTO_DOWNLOAD 设成非真值）才不联网。
+	autoDownload := true
+	offlineNote := "automatic download is disabled"
+	if raw := strings.TrimSpace(os.Getenv(managedAutoDownloadEnv)); raw != "" {
+		autoDownload = isTruthyEnvFlag(raw)
+		if !autoDownload {
+			offlineNote = managedAutoDownloadEnv + " is disabled, skipping download"
+		}
+	}
 	if treeOffline {
 		offlineNote = "TREE_OFFLINE is enabled, skipping download"
 	}
 	m := &toolManager{
 		dir:         defaultManagedToolsDir(),
 		baseURL:     strings.TrimRight(strings.TrimSpace(os.Getenv("TREE_TOOLS_BASE_URL")), "/"),
+		proxyBase:   managedProxyBaseDefault,
 		offline:     treeOffline || !autoDownload,
 		offlineNote: offlineNote,
 		client:      managedHTTPClient(),
 	}
 	if m.baseURL == "" {
 		m.baseURL = managedBaseURLDefault
+	} else {
+		// 显式基址（测试或自建镜像）只用它本身，不叠加默认镜像，免得测试仍打真实 Worker。
+		m.proxyBase = ""
 	}
 	if raw := strings.TrimSpace(os.Getenv("TREE_TOOLS_SHA256")); raw != "" {
 		m.shaOverride, m.shaErr = parseManagedSHAOverrides(raw)
@@ -362,11 +376,11 @@ func isReplaceableCacheReason(reason string) bool {
 }
 
 func toolUnavailable(spec managedToolSpec, reason string) error {
-	return fmt.Errorf("%s is not available: %s; install %s (%s) in PATH or place it in %s; automatic download requires %s=1 with TREE_OFFLINE unset",
+	return fmt.Errorf("%s is not available: %s; install %s (%s) in PATH or place it in %s; automatic download can be disabled with TREE_OFFLINE=1 or %s=0",
 		spec.display, reason, spec.cmd, spec.repo, defaultManagedToolsDir(), managedAutoDownloadEnv)
 }
 
-// ensureToolBinary 是 find/grep 共用的工具解析入口：自有目录优先 → PATH → 显式 opt-in 后下载缓存。
+// ensureToolBinary 是 find/grep/ast-grep 共用的工具解析入口：自有目录优先 → PATH → 下载缓存（默认开启，镜像优先、GitHub 回退）。
 func ensureToolBinary(ctx context.Context, tool string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("Operation aborted: %w", err)
@@ -427,7 +441,7 @@ func (m *toolManager) ensure(ctx context.Context, spec managedToolSpec) (string,
 	if m.offline {
 		reason := m.offlineNote
 		if reason == "" {
-			reason = "automatic download is disabled by default"
+			reason = "automatic download is disabled"
 		}
 		if len(incompatible) > 0 {
 			reason += "; " + strings.Join(incompatible, "; ")
@@ -484,20 +498,28 @@ func (m *toolManager) ensure(ctx context.Context, spec managedToolSpec) (string,
 		return "", toolUnavailable(spec, reason)
 	}
 
-	url, err := m.downloadURL(spec, asset)
+	urls, err := m.downloadURLs(spec, asset)
 	if err != nil {
 		return "", toolUnavailable(spec, err.Error())
 	}
-	if err := m.downloadAndInstall(ensureCtx, downloadBudget, spec, url, asset, expectedSHA, managedBinaryNameForOS(spec, goos), finalPath); err != nil {
+	var lastErr error
+	for _, dlURL := range urls {
+		err := m.downloadAndInstall(ensureCtx, downloadBudget, spec, dlURL, asset, expectedSHA, managedBinaryNameForOS(spec, goos), finalPath)
+		if err == nil {
+			return finalPath, nil
+		}
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			if strings.Contains(err.Error(), "Operation aborted") {
 				return "", err
 			}
 			return "", fmt.Errorf("Operation aborted: %w", err)
 		}
-		return "", toolUnavailable(spec, err.Error())
+		lastErr = err
+		if ctxErr := ensureCtx.Err(); ctxErr != nil {
+			return "", fmt.Errorf("Operation aborted: %w", ctxErr)
+		}
 	}
-	return finalPath, nil
+	return "", toolUnavailable(spec, lastErr.Error())
 }
 
 func (m *toolManager) expectedSHA(spec managedToolSpec, asset string) string {
@@ -507,13 +529,24 @@ func (m *toolManager) expectedSHA(spec managedToolSpec, asset string) string {
 	return pinnedSHAs[pinnedSHAKey(spec, asset)]
 }
 
-func (m *toolManager) downloadURL(spec managedToolSpec, asset string) (string, error) {
+// downloadURLs 按来源优先级返回候选地址：自建 Worker 镜像优先（国内直连快），失败再回退 GitHub 直连；
+// 显式 TREE_TOOLS_BASE_URL 覆盖时 proxyBase 为空，只用该基址（GitHub 路径口径）。
+func (m *toolManager) downloadURLs(spec managedToolSpec, asset string) ([]string, error) {
 	u, err := url.Parse(m.baseURL)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
-		return "", fmt.Errorf("invalid TREE_TOOLS_BASE_URL %q: want http(s) URL without credentials", m.baseURL)
+		return nil, fmt.Errorf("invalid TREE_TOOLS_BASE_URL %q: want http(s) URL without credentials", m.baseURL)
 	}
-	return strings.TrimRight(m.baseURL, "/") + "/" + spec.repo + "/releases/download/" +
-		spec.tagPrefix + spec.version + "/" + asset, nil
+	tag := spec.tagPrefix + spec.version
+	github := strings.TrimRight(m.baseURL, "/") + "/" + spec.repo + "/releases/download/" + tag + "/" + asset
+	if m.proxyBase == "" {
+		return []string{github}, nil
+	}
+	pu, err := url.Parse(m.proxyBase)
+	if err != nil || (pu.Scheme != "https" && pu.Scheme != "http") || pu.Host == "" || pu.User != nil {
+		return nil, fmt.Errorf("invalid tool mirror base %q: want http(s) URL without credentials", m.proxyBase)
+	}
+	proxy := strings.TrimRight(m.proxyBase, "/") + "/tools/" + spec.cmd + "/" + tag + "/" + asset
+	return []string{proxy, github}, nil
 }
 
 func (m *toolManager) downloadAndInstall(ctx context.Context, downloadBudget time.Duration, spec managedToolSpec, downloadURL, asset, expectedSHA, binaryName, finalPath string) error {

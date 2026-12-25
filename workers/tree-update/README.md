@@ -10,6 +10,7 @@ tree 的更新清单、安装脚本与产物下载镜像，跑在 Cloudflare Wor
 | --- | --- |
 | `/latest` | 把 GitHub `releases/latest` 裁成 updater 需要的子集，资产 URL 改写成同域 `/download/<tag>/<asset>` |
 | `/download/<tag>/<asset>` | 白名单资产名后流式透传 GitHub release 下载（不缓冲）；`<tag>` 支持 `latest` 别名 |
+| `/tools/<tool>/<tag>/<asset>` | 受管搜索工具 `fd` / `rg` / `ast-grep` 的 release 资产镜像：仓库固定 + tag 与资产名白名单（`TOOLS`），白名单外 404；Go 侧默认先打它再回退 GitHub |
 | `/install.sh`（别名 `/install`） | 透传仓库 main 分支的 `scripts/install.sh` 原文 |
 | `/install.ps1` | 透传仓库 main 分支的 `scripts/install.ps1` 原文 |
 | `/healthz` | 存活探针，回 `ok` |
@@ -65,6 +66,6 @@ cf builds create $TAG --branch main # 手动触发一次生产构建
 
 ## 改动注意
 
-- 资产白名单 `ASSET_RE` 与脚本映射 `SCRIPTS` 在 `src/index.js` 顶部，加资产/脚本要同步改。
+- 资产白名单 `ASSET_RE`、工具白名单 `TOOLS` 与脚本映射 `SCRIPTS` 在 `src/index.js` 顶部，加资产/工具/脚本要同步改（`TOOLS` 的仓库、tag、资产名须与 `internal/tools/toolsmanager.go` 的 `managedToolSpecs` 一致）。
 - 缓存命中时不跑 Worker，所以 `cache.enabled` 下改响应头逻辑需要换 URL 或等 TTL 过期。
 - 清单/下载/脚本上游失败一律不回 `Cache-Control`，避免把错误缓存住。

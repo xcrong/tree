@@ -9,9 +9,8 @@ import (
 	"testing"
 )
 
-// 最小复现（Medium）：默认路径下只读工具不得隐式联网下载官方 release，
-// 错误消息须给出手动安装与显式开启下载的途径。
-func TestManagedToolsNoAutoDownloadByDefault(t *testing.T) {
+// 默认即允许按需下载：未设 TREE_TOOLS_AUTO_DOWNLOAD 时，缺工具应自动下载官方 release 并缓存。
+func TestManagedToolsAutoDownloadByDefault(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake unix shell script not applicable on windows")
 	}
@@ -19,26 +18,53 @@ func TestManagedToolsNoAutoDownloadByDefault(t *testing.T) {
 	srv, hits := startFakeReleaseServer(t, map[string][]byte{a.fdName: a.fdBytes, a.rgName: a.rgBytes}, 0)
 	toolsDir := t.TempDir()
 	setupIsolatedToolEnv(t, srv.URL, toolsDir, a)
-	t.Setenv(managedAutoDownloadEnv, "")
+	t.Setenv(managedAutoDownloadEnv, "") // 默认（未设置开关）
 	th := makeToolWorkspace(t)
 
 	for _, tool := range []string{"find", "grep"} {
+		if _, err := Execute(context.Background(), th, tool, `{"pattern":"foo"}`); err != nil {
+			t.Fatalf("%s 默认应按需下载并成功: %v", tool, err)
+		}
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("fd/rg 各下载一次，实际 %d", got)
+	}
+	for _, spec := range []managedToolSpec{managedToolSpecs["fd"], managedToolSpecs["rg"]} {
+		if _, err := os.Stat(filepath.Join(toolsDir, managedBinaryNameForOS(spec, runtime.GOOS))); err != nil {
+			t.Fatalf("%s 应缓存到工具目录: %v", spec.cmd, err)
+		}
+	}
+}
+
+// 显式关闭：TREE_TOOLS_AUTO_DOWNLOAD=0 与 TREE_OFFLINE=1 都不得发起下载，错误消息给出手动安装途径；
+// TREE_OFFLINE 优先于显式开关。
+func TestManagedToolsAutoDownloadCanBeDisabled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake unix shell script not applicable on windows")
+	}
+	a := makeFakeAssets(t)
+	srv, hits := startFakeReleaseServer(t, map[string][]byte{a.fdName: a.fdBytes, a.rgName: a.rgBytes}, 0)
+	toolsDir := t.TempDir()
+	setupIsolatedToolEnv(t, srv.URL, toolsDir, a)
+	th := makeToolWorkspace(t)
+
+	t.Setenv(managedAutoDownloadEnv, "0")
+	for _, tool := range []string{"find", "grep"} {
 		_, err := Execute(context.Background(), th, tool, `{"pattern":"foo"}`)
 		if err == nil {
-			t.Fatalf("%s 默认不应自动下载并成功", tool)
+			t.Fatalf("%s 显式关闭时不应自动下载并成功", tool)
 		}
 		if !strings.Contains(err.Error(), managedAutoDownloadEnv) || !strings.Contains(err.Error(), "install") {
-			t.Fatalf("%s 错误消息应说明手动安装与显式下载开关: %v", tool, err)
+			t.Fatalf("%s 错误消息应说明手动安装与开关: %v", tool, err)
 		}
 	}
 	if got := hits.Load(); got != 0 {
-		t.Fatalf("默认路径不得发起下载请求，实际 %d", got)
+		t.Fatalf("关闭时不得发起下载请求，实际 %d", got)
 	}
 	if _, err := os.Stat(filepath.Join(toolsDir, managedBinaryNameForOS(managedToolSpecs["fd"], runtime.GOOS))); !os.IsNotExist(err) {
-		t.Fatalf("默认路径不得在工具目录落盘二进制: %v", err)
+		t.Fatalf("关闭时不得在工具目录落盘二进制: %v", err)
 	}
 
-	// TREE_OFFLINE 优先于显式 opt-in，仍不得发起下载。
 	t.Setenv(managedAutoDownloadEnv, "1")
 	t.Setenv("TREE_OFFLINE", "1")
 	_, err := Execute(context.Background(), th, "find", `{"pattern":"foo"}`)
@@ -50,7 +76,7 @@ func TestManagedToolsNoAutoDownloadByDefault(t *testing.T) {
 	}
 }
 
-// 最小复现（Low）：非可执行缓存应记录为可恢复原因，继续回退系统 PATH / 显式下载，
+// 非可执行缓存应记录为可恢复原因，继续回退系统 PATH / 默认下载，
 // 而不是立即 toolUnavailable。
 func TestManagedToolsNonExecutableCacheFallsBack(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -61,7 +87,7 @@ func TestManagedToolsNonExecutableCacheFallsBack(t *testing.T) {
 	toolsDir := t.TempDir()
 	pathDir := t.TempDir()
 	setupIsolatedToolEnv(t, srv.URL, toolsDir, a)
-	t.Setenv(managedAutoDownloadEnv, "")
+	t.Setenv(managedAutoDownloadEnv, "0") // 先禁下载，验证缓存坏了也照样回退 PATH
 	t.Setenv("PATH", pathDir)
 	if err := os.WriteFile(filepath.Join(pathDir, "fdfind"), []byte(fakeFDScript), 0o755); err != nil {
 		t.Fatal(err)
@@ -97,14 +123,14 @@ func TestManagedToolsNonExecutableCacheFallsBack(t *testing.T) {
 		t.Fatalf("命中 PATH 不应下载: %d", got)
 	}
 
-	// 显式开启下载后，非可执行缓存也不得阻断后续下载回退。
+	// 默认（未设开关）允许多下载后，非可执行缓存也不得阻断后续下载回退。
 	if err := os.Remove(filepath.Join(pathDir, "fdfind")); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(managedAutoDownloadEnv, "1")
+	t.Setenv(managedAutoDownloadEnv, "")
 	r, err = Execute(context.Background(), th, "find", `{"pattern":"*.txt"}`)
 	if err != nil || r.IsErr || !strings.Contains(r.Output, "hello.txt") {
-		t.Fatalf("显式下载应覆盖不可用的非可执行缓存: err=%v IsErr=%v Output=%q", err, r.IsErr, r.Output)
+		t.Fatalf("默认下载应覆盖不可用的非可执行缓存: err=%v IsErr=%v Output=%q", err, r.IsErr, r.Output)
 	}
 	if got := hits.Load(); got != 1 {
 		t.Fatalf("应下载一次，实际 %d", got)

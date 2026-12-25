@@ -144,8 +144,8 @@ func assertNoTempLeftovers(t *testing.T, toolsDir string) {
 	}
 }
 
-// 最小复现：显式 opt-in 后，系统 PATH 无 fd/rg 时，find/grep 应通过本地模拟下载源获取并缓存，
-// 而不是直接报缺依赖。修复前本测试在第一次 Execute 即失败。
+// 最小复现：系统 PATH 无 fd/rg 时，find/grep 应通过本地模拟下载源获取并缓存，
+// 而不是直接报缺依赖。
 func TestManagedToolsAutoFetchWhenMissingFromPath(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake unix shell script not applicable on windows")
@@ -931,4 +931,65 @@ func TestManagedToolsDownloadToCancellationDuringBackoff(t *testing.T) {
 	if got := hits.Load(); got != 1 {
 		t.Fatalf("取消后不应再发起请求，实际 %d", got)
 	}
+}
+
+// 来源顺序：自建 Worker 镜像（/tools/<tool>/<tag>/<asset>）优先，失败回退 GitHub 直连。
+func TestManagedToolsMirrorFirstThenGitHubFallback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake unix shell script not applicable on windows")
+	}
+	a := makeFakeAssets(t)
+	isolateEnv := func(t *testing.T, toolsDir string) {
+		t.Helper()
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("TREE_TOOLS_DIR", toolsDir)
+		t.Setenv("TREE_TOOLS_BASE_URL", "")
+		t.Setenv("TREE_TOOLS_SHA256", a.fdName+"="+a.fdSum)
+		t.Setenv("TREE_OFFLINE", "")
+		t.Setenv(managedAutoDownloadEnv, "")
+	}
+	wanter := managedBinaryNameForOS(managedToolSpecs["fd"], runtime.GOOS)
+
+	t.Run("mirrorWins", func(t *testing.T) {
+		var gotPath string
+		mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			_, _ = w.Write(a.fdBytes)
+		}))
+		defer mirror.Close()
+		gh, ghHits := startFakeReleaseServer(t, map[string][]byte{a.fdName: a.fdBytes}, 0)
+		toolsDir := t.TempDir()
+		isolateEnv(t, toolsDir)
+		m := newToolManager()
+		m.proxyBase = mirror.URL
+		m.baseURL = gh.URL
+		if _, err := m.ensure(context.Background(), managedToolSpecs["fd"]); err != nil {
+			t.Fatalf("镜像可用时应下载成功: %v", err)
+		}
+		if want := "/tools/fd/v10.5.2/" + a.fdName; gotPath != want {
+			t.Fatalf("镜像路径应为 %q，实际 %q", want, gotPath)
+		}
+		if ghHits.Load() != 0 {
+			t.Fatalf("镜像成功不得再打 GitHub: %d", ghHits.Load())
+		}
+		if _, err := os.Stat(filepath.Join(toolsDir, wanter)); err != nil {
+			t.Fatalf("fd 应缓存到工具目录: %v", err)
+		}
+	})
+
+	t.Run("mirrorFailureFallsBackToGitHub", func(t *testing.T) {
+		mirror, mirrorHits := startFakeReleaseServer(t, map[string][]byte{}, 0) // 404 模拟镜像未部署/不可用
+		gh, ghHits := startFakeReleaseServer(t, map[string][]byte{a.fdName: a.fdBytes}, 0)
+		toolsDir := t.TempDir()
+		isolateEnv(t, toolsDir)
+		m := newToolManager()
+		m.proxyBase = mirror.URL
+		m.baseURL = gh.URL
+		if _, err := m.ensure(context.Background(), managedToolSpecs["fd"]); err != nil {
+			t.Fatalf("镜像失败应回退 GitHub 并成功: %v", err)
+		}
+		if mirrorHits.Load() != 1 || ghHits.Load() != 1 {
+			t.Fatalf("应先试镜像一次再回退 GitHub 一次，实际 mirror=%d github=%d", mirrorHits.Load(), ghHits.Load())
+		}
+	})
 }

@@ -13,6 +13,7 @@ const RELEASE_API = "https://api.github.com/repos/xcrong/tree/releases/latest";
 const DOWNLOAD_BASE = "https://github.com/xcrong/tree/releases/download";
 const LATEST_DOWNLOAD_BASE = "https://github.com/xcrong/tree/releases/latest/download";
 const RAW_SCRIPTS_BASE = "https://raw.githubusercontent.com/xcrong/tree/main/scripts";
+const GITHUB_BASE = "https://github.com";
 // 安装脚本路径 → 文件名固定映射（防被当成任意 URL 的开放代理）。
 const SCRIPTS = { "/install": "install.sh", "/install.sh": "install.sh", "/install.ps1": "install.ps1" };
 const UA = "TreeAgent-Updater-Proxy";
@@ -24,6 +25,27 @@ const SCRIPT_CACHE_CONTROL = "public, max-age=300"; // 脚本改动 5 分钟内�
 // 只放行 release 里真实存在的资产命名（防被当成任意 URL 的开放代理）。
 const TAG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const ASSET_RE = /^(checksums\.txt|tree-[a-z0-9]+-[a-z0-9]+(\.exe)?)$/;
+
+// 受管搜索工具（fd / ripgrep / ast-grep）的 release 资产镜像（国内直连 GitHub 慢/不稳）：
+// 仓库固定 + tag 与资产名双白名单，白名单外一律 404，不做任意 URL 代理。
+const TARGET = "(?:x86_64|aarch64)-(?:apple-darwin|unknown-linux-musl|pc-windows-msvc)";
+const TOOLS = {
+  fd: {
+    repo: "sharkdp/fd",
+    tag: /^v\d+\.\d+\.\d+$/,
+    asset: new RegExp(`^fd-v\\d+\\.\\d+\\.\\d+-${TARGET}\\.(?:tar\\.gz|zip)$`),
+  },
+  rg: {
+    repo: "BurntSushi/ripgrep",
+    tag: /^\d+\.\d+\.\d+$/,
+    asset: new RegExp(`^ripgrep-\\d+\\.\\d+\\.\\d+-${TARGET}\\.(?:tar\\.gz|zip)$`),
+  },
+  "ast-grep": {
+    repo: "ast-grep/ast-grep",
+    tag: /^\d+\.\d+\.\d+$/,
+    asset: new RegExp(`^app-${TARGET}\\.zip$`),
+  },
+};
 
 const text = (body, status, extra = {}) =>
   new Response(body, {
@@ -101,6 +123,25 @@ async function handleDownload(request, pathname) {
   if ((!latest && !TAG_RE.test(tag)) || !ASSET_RE.test(asset)) return text("not found\n", 404);
 
   const source = latest ? `${LATEST_DOWNLOAD_BASE}/${asset}` : `${DOWNLOAD_BASE}/${tag}/${asset}`;
+  return proxyAsset(request, source, latest ? LATEST_DOWNLOAD_CACHE_CONTROL : DOWNLOAD_CACHE_CONTROL);
+}
+
+// handleTool 透传受管工具（fd/rg/ast-grep）的 release 资产：/tools/<tool>/<tag>/<asset>。
+async function handleTool(request, pathname) {
+  const parts = pathname.split("/"); // ["", "tools", tool, tag, asset]
+  if (parts.length !== 5) return text("not found\n", 404);
+  const tool = decodeURIComponent(parts[2]);
+  const tag = decodeURIComponent(parts[3]);
+  const asset = decodeURIComponent(parts[4]);
+  const spec = Object.hasOwn(TOOLS, tool) ? TOOLS[tool] : null;
+  if (!spec || !spec.tag.test(tag) || !spec.asset.test(asset)) return text("not found\n", 404);
+
+  const source = `${GITHUB_BASE}/${spec.repo}/releases/download/${tag}/${asset}`;
+  return proxyAsset(request, source, DOWNLOAD_CACHE_CONTROL);
+}
+
+// proxyAsset 流式透传 GitHub release 资产（不整体缓冲：34MB 二进制不占 Worker 内存/CPU）。
+async function proxyAsset(request, source, cacheControl) {
   let upstream;
   try {
     upstream = await fetch(source, {
@@ -117,11 +158,10 @@ async function handleDownload(request, pathname) {
 
   const headers = new Headers({
     "Content-Type": upstream.headers.get("Content-Type") ?? "application/octet-stream",
-    "Cache-Control": latest ? LATEST_DOWNLOAD_CACHE_CONTROL : DOWNLOAD_CACHE_CONTROL,
+    "Cache-Control": cacheControl,
   });
   const len = upstream.headers.get("Content-Length");
   if (len) headers.set("Content-Length", len);
-  // 透传上游 body 流，不整体缓冲（34MB 二进制不占 Worker 内存/CPU）。
   return new Response(request.method === "HEAD" ? null : upstream.body, { status: 200, headers });
 }
 
@@ -152,7 +192,12 @@ export default {
     const { pathname } = url;
     if (pathname === "/healthz") return text("ok\n", 200);
     const script = Object.hasOwn(SCRIPTS, pathname) ? SCRIPTS[pathname] : "";
-    if (pathname !== "/latest" && !pathname.startsWith("/download/") && !script) {
+    if (
+      pathname !== "/latest" &&
+      !pathname.startsWith("/download/") &&
+      !pathname.startsWith("/tools/") &&
+      !script
+    ) {
       return text("not found\n", 404);
     }
     if (request.method !== "GET" && request.method !== "HEAD") {
@@ -160,6 +205,7 @@ export default {
     }
     if (pathname === "/latest") return handleLatest(request, env, url.origin);
     if (script) return handleScript(request, script);
+    if (pathname.startsWith("/tools/")) return handleTool(request, pathname);
     return handleDownload(request, pathname);
   },
 };
