@@ -4,7 +4,9 @@
 # 在目标平台本地构建等价），不依赖稀缺的 macos runner；顺带单 job 顺序出全量产物，
 # 不再有「首个成功者建 release、其余只传」的竞态。
 # 桌面版（desktop/，Wails 3 壳）同样靠 -tags purego 纯 Go 交叉编译四端，产物为
-# TreeAgent-* 归档（.app 打包成 zip，linux tar.gz，windows zip）。
+# TreeAgent-* 归档（.app 打包成 zip，linux tar.gz，windows zip）。但 .app 的收尾
+# （去 Wails 默认 Assets.car 图标、ad-hoc 封包）依赖 macOS 自带 codesign/PlistBuddy，
+# 所以桌面四端单独放 macos runner 的 desktop job（跨编译 linux/windows 同样纯 Go）。
 # 产物不能在本机运行，自检改为静态校验：go version -m 核目标平台与 CGO_ENABLED=0、
 # 二进制内嵌版本串核 VERSION，只有 linux 产物真跑一次 --version。
 # 无显示环境用 ta web 走纯 headless。
@@ -70,49 +72,10 @@ jobs:
             echo "ok ${bin}（GOOS=${goos} GOARCH=${goarch}，版本 ${want}）"
           done
           ./tree-linux-amd64 --version
-      - name: 安装 wails3 CLI（桌面壳构建用）
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.2.0
-      - name: 构建桌面版（Wails 3 壳，纯 Go 交叉编译四端 → desktop/dist 归档）
-        shell: bash
-        run: |
-          export PATH="$(go env GOPATH)/bin:$PATH"
-          scripts/build-desktop.sh
-      - name: 自检桌面产物（归档内二进制目标与内嵌版本）
-        shell: bash
-        run: |
-          set -euo pipefail
-          want="$(cat VERSION)"
-          for arch in arm64 amd64; do
-            z="desktop/dist/TreeAgent-darwin-${arch}.zip"
-            unzip -l "$z" | grep -q "TreeAgent.app/Contents/MacOS/TreeAgent" || { echo "$z 缺可执行"; exit 1; }
-            unzip -l "$z" | grep -q "TreeAgent.app/Contents/Info.plist" || { echo "$z 缺 Info.plist"; exit 1; }
-            unzip -p "$z" TreeAgent.app/Contents/MacOS/TreeAgent > /tmp/da
-            info="$(go version -m /tmp/da)"
-            for kv in "GOOS=darwin" "GOARCH=$arch" "CGO_ENABLED=0"; do
-              echo "$info" | grep -qF "$kv" || { echo "$z 缺 $kv"; exit 1; }
-            done
-            grep -aqF "$want" /tmp/da || { echo "$z 未内嵌版本 $want"; exit 1; }
-            echo "ok $z（darwin/$arch，版本 $want）"
-          done
-          rm -rf /tmp/dx && mkdir -p /tmp/dx
-          tar -xzf desktop/dist/TreeAgent-linux-amd64.tar.gz -C /tmp/dx
-          unzip -p desktop/dist/TreeAgent-windows-amd64.zip TreeAgent.exe > /tmp/dx/TreeAgent.exe
-          for bin in /tmp/dx/TreeAgent /tmp/dx/TreeAgent.exe; do
-            case "$bin" in *.exe) goos=windows ;; *) goos=linux ;; esac
-            info="$(go version -m "$bin")"
-            for kv in "GOOS=$goos" "GOARCH=amd64" "CGO_ENABLED=0"; do
-              echo "$info" | grep -qF "$kv" || { echo "$bin 缺 $kv"; exit 1; }
-            done
-            grep -aqF "$want" "$bin" || { echo "$bin 未内嵌版本 $want"; exit 1; }
-            echo "ok $bin（${goos}/amd64，版本 ${want}）"
-          done
       - name: 生成 checksums.txt（updater 有则必验，见 cmd/tree/updater.go）
         shell: bash
         run: |
-          {
-            sha256sum tree-darwin-arm64 tree-darwin-amd64 tree-linux-amd64 tree-windows-amd64.exe
-            (cd desktop/dist && sha256sum TreeAgent-*)
-          } > checksums.txt
+          sha256sum tree-darwin-arm64 tree-darwin-amd64 tree-linux-amd64 tree-windows-amd64.exe > checksums.txt
           cat checksums.txt
       - name: 建 release 并挂二进制
         if: startsWith(github.ref, 'refs/tags/v')
@@ -123,7 +86,6 @@ jobs:
           VER="${GITHUB_REF_NAME#v}"
           NOTES_FILE="changelogs/${VER}.md"
           BINS=(tree-darwin-arm64 tree-darwin-amd64 tree-linux-amd64 tree-windows-amd64.exe checksums.txt)
-          BINS+=(desktop/dist/TreeAgent-darwin-arm64.zip desktop/dist/TreeAgent-darwin-amd64.zip desktop/dist/TreeAgent-linux-amd64.tar.gz desktop/dist/TreeAgent-windows-amd64.zip)
           if [ -f "$NOTES_FILE" ]; then
             NOTES_ARGS=(--notes-file "$NOTES_FILE")
           else
@@ -169,3 +131,78 @@ jobs:
             --title "${GITHUB_REF_NAME#v}" "${NOTES_ARGS[@]}" \
             "${BINS[@]}" || \
           gh release upload "${GITHUB_REF_NAME}" "${BINS[@]}" --clobber
+
+  desktop:
+    # Wails 3 桌面壳四端都在 macOS 上构建（纯 Go 交叉编译）：.app 要 codesign 封包，
+    # 没有它浏览器下载会被 Gatekeeper 判「已损坏」；同时去掉 Wails 模板的 Assets.car。
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: 构建前端（桌面壳 release 内嵌 web/dist）
+        run: cd web && bun install && bun run build
+      - name: 安装 wails3 CLI
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.2.0
+      - name: 构建桌面版（去 Wails 图标 + ad-hoc 封包 → desktop/dist 归档）
+        shell: bash
+        run: |
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          scripts/build-desktop.sh
+      - name: 自检桌面产物（归档内二进制目标、内嵌版本、图标与签名）
+        shell: bash
+        run: |
+          set -euo pipefail
+          want="$(cat VERSION)"
+          for arch in arm64 amd64; do
+            z="desktop/dist/TreeAgent-darwin-${arch}.zip"
+            unzip -l "$z" | grep -q "TreeAgent.app/Contents/MacOS/TreeAgent" || { echo "$z 缺可执行"; exit 1; }
+            unzip -l "$z" | grep -q "TreeAgent.app/Contents/Info.plist" || { echo "$z 缺 Info.plist"; exit 1; }
+            if unzip -l "$z" | grep -q "TreeAgent.app/Contents/Resources/Assets.car"; then
+              echo "$z 仍带 Wails 模板 Assets.car（图标会是 W）"; exit 1
+            fi
+            if unzip -p "$z" TreeAgent.app/Contents/Info.plist | grep -q CFBundleIconName; then
+              echo "$z Info.plist 仍带 CFBundleIconName"; exit 1
+            fi
+            rm -rf /tmp/dz && mkdir -p /tmp/dz
+            unzip -q "$z" -d /tmp/dz
+            codesign --verify --deep --strict /tmp/dz/TreeAgent.app || { echo "$z 签名未封包"; exit 1; }
+            unzip -p "$z" TreeAgent.app/Contents/MacOS/TreeAgent > /tmp/da
+            info="$(go version -m /tmp/da)"
+            for kv in "GOOS=darwin" "GOARCH=$arch" "CGO_ENABLED=0"; do
+              echo "$info" | grep -qF "$kv" || { echo "$z 缺 $kv"; exit 1; }
+            done
+            grep -aqF "$want" /tmp/da || { echo "$z 未内嵌版本 $want"; exit 1; }
+            echo "ok $z（darwin/$arch，版本 $want）"
+          done
+          rm -rf /tmp/dx && mkdir -p /tmp/dx
+          tar -xzf desktop/dist/TreeAgent-linux-amd64.tar.gz -C /tmp/dx
+          unzip -p desktop/dist/TreeAgent-windows-amd64.zip TreeAgent.exe > /tmp/dx/TreeAgent.exe
+          for bin in /tmp/dx/TreeAgent /tmp/dx/TreeAgent.exe; do
+            case "$bin" in *.exe) goos=windows ;; *) goos=linux ;; esac
+            info="$(go version -m "$bin")"
+            for kv in "GOOS=$goos" "GOARCH=amd64" "CGO_ENABLED=0"; do
+              echo "$info" | grep -qF "$kv" || { echo "$bin 缺 $kv"; exit 1; }
+            done
+            grep -aqF "$want" "$bin" || { echo "$bin 未内嵌版本 $want"; exit 1; }
+            echo "ok $bin（${goos}/amd64，版本 ${want}）"
+          done
+      - name: 追加桌面归档校验和并上传 release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download "${GITHUB_REF_NAME}" --pattern checksums.txt --clobber
+          (cd desktop/dist && sha256sum TreeAgent-*) >> checksums.txt
+          cat checksums.txt
+          gh release upload "${GITHUB_REF_NAME}" \
+            desktop/dist/TreeAgent-darwin-arm64.zip \
+            desktop/dist/TreeAgent-darwin-amd64.zip \
+            desktop/dist/TreeAgent-linux-amd64.tar.gz \
+            desktop/dist/TreeAgent-windows-amd64.zip \
+            checksums.txt --clobber

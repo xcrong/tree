@@ -67,7 +67,10 @@ scripts/build-desktop.sh darwin/arm64 # 或只打某个 target
 | `TreeAgent-windows-amd64.zip` | `TreeAgent.exe`（WebView2） |
 
 - 构建是纯 Go：`desktop/wails.yaml` 里 `build.tags: [release, purego]` → `CGO_ENABLED=0`，
-  可从任意宿主交叉编译四端（沿用仓库单二进制的 CGO_ENABLED=0 口径）。
+  可从任意宿主交叉编译四端（沿用仓库单二进制的 CGO_ENABLED=0 口径）；但 darwin `.app`
+  的收尾（去 Wails 模板图标、ad-hoc 封包）依赖 macOS 自带的 codesign/PlistBuddy，
+  所以带 darwin 目标时必须在 macOS 上跑 `scripts/build-desktop.sh`（CI 的 desktop job 用
+  macos runner，Linux/Windows 目标在 macOS 上照样交叉编译）。
 - `release` tag 让根模块的 `webdist_release.go` 内嵌 `web/dist`：所以构建前需先在 `web/` 跑
   `bun run build`（脚本在缺 `web/dist/index.html` 或 `REBUILD_WEB=1` 时会自动补）。
 - 开发时 `cd desktop && WAILS_EXP_USE_WAKE=1 wails3 dev`（或 `wails3 run`）：非 release 构建
@@ -91,7 +94,13 @@ scripts/build-desktop.sh darwin/arm64 # 或只打某个 target
 
 ## 已知限制
 
-- 未做代码签名 / 公证：macOS 首次打开（浏览器下载带 quarantine 时）需
-  `xattr -dr com.apple.quarantine TreeAgent.app` 或右键打开。
+- 只做 ad-hoc 封包签名、未做 Developer ID 签名 / 公证：`.app` 已整包封签（Go 链接器
+  只签可执行文件不加包封时，浏览器下载会被 Gatekeeper 直接判「已损坏」，无法放行），
+  但首次从浏览器下载仍会被 Gatekeeper 拦：在提示框点 Done 后到 系统设置 → 隐私与安全性 →
+  「仍要打开」放行，或 `xattr -dr com.apple.quarantine /Applications/TreeAgent.app`。
+- Wails 3.2.0 管线会把模板自带的 `darwin/Assets.car`（Wails 默认 W 图标）原样塞进
+  `.app` 并写 `CFBundleIconName`，而 macOS 优先读 `Assets.car`；构建脚本会删掉
+  `Assets.car` 与 `CFBundleIconName`，让它回落到 `CFBundleIconFile=icons`（由
+  `assets/appicon.png` 生成的真实橡树 `icons.icns`）。
 - Wails 依赖 alpha 期特性（`WAILS_EXP_USE_WAKE=1` 的 Wake 构建管线），升级 Wails 时请重跑
   `scripts/build-desktop.sh` 核对产物。
