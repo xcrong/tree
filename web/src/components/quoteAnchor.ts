@@ -192,7 +192,7 @@ function resolveQuoteRange(host: Element, anchor: QuoteAnchor): Range | null {
 }
 
 // 在整篇历史里定位锚：先按 block 精确定位源块，未命中回退段内全部正文容器（块 key 未命中或容器切分不同时兜底）。
-function resolveAnchorRange(root: ParentNode, anchor: QuoteAnchor): Range | null {
+export function resolveAnchorRange(root: ParentNode, anchor: QuoteAnchor): Range | null {
   const seg = anchor.seg ?? "";
   let scope: ParentNode = root;
   if (seg !== "") {
@@ -222,6 +222,10 @@ function resolveAnchorRange(root: ParentNode, anchor: QuoteAnchor): Range | null
 // 不支持的浏览器降级为不高亮，卡片展示不受影响。
 const SRC_HIGHLIGHT = "tree-quote-src";
 const PENDING_HIGHLIGHT = "tree-quote-pending";
+const COMMENT_SRC_HIGHLIGHT = "tree-comment-src";
+const COMMENT_ACTIVE_HIGHLIGHT = "tree-comment-active";
+
+export type RevealResult = "ok" | "pending" | "missing";
 
 function supportsCssHighlights(): boolean {
   return typeof CSS !== "undefined" && "highlights" in CSS && typeof Highlight !== "undefined";
@@ -235,11 +239,40 @@ export function revealQuoteSource(anchor: QuoteAnchor | undefined): boolean {
   if (!anchor?.lead) return false;
   const range = resolveAnchorRange(document, anchor);
   if (!range) return false;
+  scrollRangeIntoView(range);
+  return true;
+}
+
+function scrollRangeIntoView(range: Range): void {
   const node = range.startContainer;
   const el = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
-  if (!el) return false;
-  el.scrollIntoView({ block: "center", behavior: "smooth" });
-  return true;
+  el?.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+
+/**
+ * 边注卡片点回源：锚已挂载即精确定位并滚入视口返回 "ok"；
+ * 源段被窗口化卸载时先滚 #seg-<seg> 壳进视口触发挂载，返回 "pending"（调用方在 win.revision 变化后重试）；
+ * 段不存在或已挂载但对不上原文返回 "missing"。
+ */
+export function revealCommentSource(anchor: QuoteAnchor | undefined): RevealResult {
+  if (!anchor?.lead) return "missing";
+  const range = resolveAnchorRange(document, anchor);
+  if (range) {
+    scrollRangeIntoView(range);
+    return "ok";
+  }
+  const seg = anchor.seg ?? "";
+  if (seg && SAFE_KEY.test(seg)) {
+    const segEl = document.getElementById(`seg-${seg}`);
+    if (segEl) {
+      if (segEl.getAttribute("data-seg-mounted") !== "1") {
+        segEl.scrollIntoView({ block: "center", behavior: "smooth" });
+        return "pending";
+      }
+      return "missing";
+    }
+  }
+  return "missing";
 }
 
 /** 重算历史侧全部引用源文高亮（每次 messages 变化/切 Thread 调一次，全量重建避免残留）。 */
@@ -272,4 +305,27 @@ export function setPendingQuoteHighlight(range: Range | null): void {
     return;
   }
   CSS.highlights.set(PENDING_HIGHLIGHT, new Highlight(range));
+}
+
+/** 边注评论源文高亮：active 单独一档强调色，其余 open 评论用普通色；resolved 不传入即不高亮。 */
+export function setCommentHighlights(entries: readonly { anchor: QuoteAnchor; active: boolean }[]): void {
+  if (!supportsCssHighlights()) return;
+  const normal: Range[] = [];
+  const active: Range[] = [];
+  for (const e of entries) {
+    if (!e.anchor.lead) continue;
+    const r = resolveAnchorRange(document, e.anchor);
+    if (!r) continue;
+    (e.active ? active : normal).push(r);
+  }
+  if (normal.length > 0) CSS.highlights.set(COMMENT_SRC_HIGHLIGHT, new Highlight(...normal));
+  else CSS.highlights.delete(COMMENT_SRC_HIGHLIGHT);
+  if (active.length > 0) CSS.highlights.set(COMMENT_ACTIVE_HIGHLIGHT, new Highlight(...active));
+  else CSS.highlights.delete(COMMENT_ACTIVE_HIGHLIGHT);
+}
+
+export function clearCommentHighlights(): void {
+  if (!supportsCssHighlights()) return;
+  CSS.highlights.delete(COMMENT_SRC_HIGHLIGHT);
+  CSS.highlights.delete(COMMENT_ACTIVE_HIGHLIGHT);
 }

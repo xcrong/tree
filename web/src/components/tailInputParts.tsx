@@ -12,6 +12,7 @@ import { ImageLightbox } from "./ImageLightbox";
 import { Icon } from "./icons";
 import { QUOTE_NODE, sanitizeQuoteAttrs } from "./quoteBlock";
 import { quoteSnippet } from "./quoteText";
+import { useCommentsContext } from "./CommentsContext";
 import { useT } from "../i18n";
 
 // TailInput 的编辑器扩展件：行内 ghost、图片块节点视图与草稿装回纯函数。
@@ -184,9 +185,12 @@ export const TailImage = Image.extend({
 // 它是 atom 块：光标进不去、Backspace 一次删整块；要改评论就删块重来（评论编辑在历史浮层里做）。
 function TailQuoteView(props: NodeViewProps) {
   const t = useT();
+  const ctx = useCommentsContext();
   const { node, deleteNode } = props;
   const text = (node.attrs.text as string | null) ?? "";
   const comment = (node.attrs.comment as string | null) ?? "";
+  const commentId = (node.attrs.commentId as string | null) ?? "";
+  const linked = commentId !== "" && ctx !== null;
   const [open, setOpen] = useState(false);
   return (
     <NodeViewWrapper className="tail-quote-block" contentEditable={false}>
@@ -194,10 +198,16 @@ function TailQuoteView(props: NodeViewProps) {
         <button
           type="button"
           className="tail-quote-label"
-          aria-expanded={open}
-          title={open ? t("收起引文") : t("展开引文")}
+          aria-expanded={linked ? undefined : open}
+          title={linked ? t("跳到评论") : (open ? t("收起引文") : t("展开引文"))}
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => {
+            if (linked) {
+              ctx?.jumpToComment(commentId);
+              return;
+            }
+            setOpen((v) => !v);
+          }}
         >
           <span className="tail-quote-tag">{t("引用前文")}</span>
           <span className="tail-quote-snippet">{quoteSnippet(text)}</span>
@@ -213,7 +223,7 @@ function TailQuoteView(props: NodeViewProps) {
           <Icon name="close" size={11} />
         </button>
       </div>
-      {open && (
+      {!linked && open && (
         <>
           <div className="tail-quote-src">{text}</div>
           <div className="tail-quote-comment">{comment}</div>
@@ -224,7 +234,7 @@ function TailQuoteView(props: NodeViewProps) {
 }
 
 // 引用块节点（尾输入里的「引用前文 + 评论」特殊块）：atom + block 级，
-// attrs 平铺 8 个字符串（见 quoteBlock.ts），提交时转 PromptBlock{kind:"quote"}。
+// attrs 平铺 9 个字符串（见 quoteBlock.ts），提交时转 PromptBlock{kind:"quote"}。
 // 不认粘贴 HTML（parseHTML 空表）：半截 quote 节点没有意义，粘贴内容仍按段落/代码块口径落。
 export const TailQuote = Node.create({
   name: QUOTE_NODE,
@@ -242,6 +252,7 @@ export const TailQuote = Node.create({
       tail: { default: "" },
       prefix: { default: "" },
       suffix: { default: "" },
+      commentId: { default: "" },
     };
   },
   parseHTML() {

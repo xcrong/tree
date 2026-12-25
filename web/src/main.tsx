@@ -8,6 +8,7 @@ import { initTheme } from "./utils/theme";
 import { initLocale } from "./i18n";
 import "./styles/tokens.css";
 import "./styles.css";
+import "./styles/comments.css";
 import "./styles/settings.css";
 import "./styles/gitview.css";
 import "./styles/mobile.css";

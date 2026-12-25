@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { CommentInfo, QuoteAnchor } from "../types";
 import type { PromptBlock, PromptQuote } from "../api/client";
-import type { QuoteAnchor } from "../types";
 import { log } from "../log";
 import { useEscapeKey } from "../hooks/useEscapeKey";
 import { quoteExcerpt } from "./quoteText";
 import { insertQuoteIntoThread } from "./tailInsert";
 import { QUOTE_HOST_SELECTOR, captureQuoteAnchor, setPendingQuoteHighlight } from "./quoteAnchor";
+import { useCommentsContext } from "./CommentsContext";
 import { useT } from "../i18n";
 
 // 消息流选区浮层：在历史正文（助手回答 / 用户发言）里选中原文 → 弹出评论编辑框
-// （引用预览 + 评论文本框 + 插入/发送两钮）。
+// （引用预览 + 评论文本框 + 插入/存为评论/发送三钮）。
+//  - 存为评论：以 captureQuoteAnchor 的锚 + visible.quote 做摘录 + 输入文本做正文，
+//    落后端 comments.json 并经 SSE 同步边注栏（新评论设为 active）；
 //  - 插入：把「引用前文 + 评论」特殊块追加进尾输入草稿（已有草稿原样保留，光标落到块后）；
 //  - 发送：立即作为一条独立 user 消息发出（编辑器里的草稿不动，是暂存草稿，与发送两码事）。
 // 高亮：面板打开期间用 CSS Custom Highlight 即时标出选区；发送后由落盘锚在历史里持久高亮。
@@ -73,10 +76,15 @@ export default function SelectionQuote({
   const rafRef = useRef<number | null>(null);
   const placeRef = useRef<(() => void) | null>(null);
   const onSendRef = useRef(onSend);
+  const commentsCtx = useCommentsContext();
+  const createCommentRef = useRef(commentsCtx?.create);
+  const setActiveCommentRef = useRef(commentsCtx?.setActiveId);
 
   useLayoutEffect(() => {
     onSendRef.current = onSend;
-  }, [onSend]);
+    createCommentRef.current = commentsCtx?.create;
+    setActiveCommentRef.current = commentsCtx?.setActiveId;
+  }, [onSend, commentsCtx]);
 
   const visible = panel !== null && panel.tid === threadId ? panel : null;
   // 布尔化的「面板开着」：事件监听/重排的 effect 依赖它而不是 panel 对象，否则每次坐标微调
@@ -262,15 +270,41 @@ export default function SelectionQuote({
   // 空评论不允许：插入/发送都要求评论非空（后端也兜 400）。
   const canSubmit = visible !== null && comment.trim() !== "" && !busy;
 
-  const payload = (): PromptQuote | null => {
+  const payload = (commentId?: string): PromptQuote | null => {
     if (!visible || comment.trim() === "") return null;
-    return { text: visible.quote, comment: comment.trim(), anchor: visible.anchor };
+    return {
+      text: visible.quote,
+      comment: comment.trim(),
+      ...(commentId ? { commentId } : {}),
+      anchor: visible.anchor,
+    };
   };
 
-  const doInsert = () => {
+  // 插入/发送都先落边注评论拿 id，再让引用块关联该评论（错误 toast 已由 useComments 弹）。
+  // create 失败：插入保持面板打开可重试（不往草稿塞失联块）；发送退回无 commentId 的旧引用块（不阻断发送）。
+  const createForQuote = async (p: PromptQuote): Promise<string | undefined> => {
+    const create = createCommentRef.current;
+    if (!create || !p.anchor) return undefined;
+    try {
+      const created = await create({ anchor: p.anchor, excerpt: p.text, body: p.comment });
+      return created?.id;
+    } catch (e) {
+      log.warn("quote.comment_threw", "引用评论创建回调异常 thread=" + threadId, e);
+      return undefined;
+    }
+  };
+
+  const doInsert = async () => {
     const p = payload();
-    if (!p) return;
-    insertQuoteIntoThread(threadId, p);
+    if (!p || busy) return;
+    const gen = genRef.current;
+    setBusy(true);
+    const commentId = await createForQuote(p);
+    if (genRef.current !== gen) return;
+    setBusy(false);
+    // create 失败（无 commentsCtx 或后端拒绝）保持面板打开，不往草稿塞失联引用块。
+    if (commentsCtx && !commentId) return;
+    insertQuoteIntoThread(threadId, commentId ? { ...p, commentId } : p);
     close();
   };
 
@@ -279,9 +313,12 @@ export default function SelectionQuote({
     if (!p || busy) return;
     const gen = genRef.current;
     setBusy(true);
+    const commentId = await createForQuote(p);
+    if (genRef.current !== gen) return;
+    const finalQuote: PromptQuote = commentId ? { ...p, commentId } : p;
     let ok = false;
     try {
-      ok = await onSendRef.current([{ kind: "quote", quote: p }]);
+      ok = await onSendRef.current([{ kind: "quote", quote: finalQuote }]);
     } catch (e) {
       log.warn("quote.send_threw", "引用评论发送回调异常 thread=" + threadId, e);
       ok = false;
@@ -293,8 +330,28 @@ export default function SelectionQuote({
       return;
     }
     // 发送失败回落草稿：评论不丢（与终端选中文本发送失败回落同口径）。
-    if (!ok) insertQuoteIntoThread(threadId, p);
+    if (!ok) insertQuoteIntoThread(threadId, finalQuote);
     close();
+  };
+
+  const doSaveComment = async () => {
+    const p = payload();
+    const create = createCommentRef.current;
+    if (!p || !p.anchor || busy || !create) return;
+    const gen = genRef.current;
+    setBusy(true);
+    let created: CommentInfo | null = null;
+    try {
+      created = await create({ anchor: p.anchor, excerpt: p.text, body: p.comment });
+    } catch (e) {
+      log.warn("quote.comment_threw", "保存边注评论回调异常 thread=" + threadId, e);
+    }
+    if (genRef.current !== gen) return;
+    setBusy(false);
+    if (created) {
+      setActiveCommentRef.current?.(created.id);
+      close();
+    }
   };
 
   if (!visible) return null;
@@ -328,8 +385,11 @@ export default function SelectionQuote({
       />
       <div className="sel-quote-actions">
         <span className="sel-quote-hint">{t("Esc 取消 · {shortcut} 发送", { shortcut: MAC_LIKE ? "⌘↵" : "Ctrl+Enter" })}</span>
-        <button type="button" className="sel-quote-btn" disabled={!canSubmit} onClick={doInsert}>
+        <button type="button" className="sel-quote-btn" disabled={!canSubmit} onClick={() => void doInsert()}>
           {t("插入")}
+        </button>
+        <button type="button" className="sel-quote-btn" disabled={!canSubmit || !commentsCtx} onClick={() => void doSaveComment()}>
+          {busy ? t("保存中…") : t("存为评论")}
         </button>
         <button type="button" className="sel-quote-btn sel-quote-btn-primary" disabled={!canSubmit} onClick={() => void doSend()}>
           {busy ? t("发送中…") : t("发送")}

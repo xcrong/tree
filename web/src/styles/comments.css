@@ -1,0 +1,154 @@
+/* 边注评论第一阶段：主区右侧评论栏 + leader line + 源文高亮。
+ * 栏位固定在 .stream-with-nav 的内容坐标系（left=860+16=876，width=280），
+ * 随正文滚动；wrap 宽 < 1194 时组件整栏卸载，绝不压住正文或 .msg-nav。 */
+
+.comments-rail {
+  position: absolute;
+  top: 0;
+  left: 876px;
+  width: 280px;
+  height: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.comments-leader-lines {
+  position: absolute;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.comment-leader {
+  fill: none;
+  stroke: var(--tree-text-faint);
+  stroke-width: 1.25;
+  opacity: 0.55;
+}
+
+.comment-leader.is-active {
+  stroke: var(--tree-accent);
+  stroke-width: 2.25;
+  opacity: 1;
+}
+
+.comment-card {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--tree-space-2);
+  padding: var(--tree-space-3);
+  background: var(--tree-bg-panel);
+  border: 1px solid var(--tree-border);
+  border-radius: var(--tree-radius-lg);
+  box-shadow: var(--tree-shadow-md);
+  cursor: default;
+  pointer-events: auto;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+}
+
+.comment-card:hover {
+  border-color: var(--tree-accent-soft-border);
+}
+
+.comment-card.is-active {
+  border-color: var(--tree-accent);
+  box-shadow: 0 0 0 2px var(--tree-accent-soft-bg);
+}
+
+.comment-card.is-resolved {
+  opacity: 0.55;
+}
+
+/* 卡片主区按钮（跳转评论）：reset 原生按钮样式，内部排版沿用 .comment-excerpt/.comment-body。 */
+.comment-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tree-space-2);
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.comment-card-main:focus-visible {
+  outline: 2px solid var(--tree-accent);
+  outline-offset: 2px;
+  border-radius: var(--tree-radius-sm);
+}
+
+.comment-excerpt {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  padding-left: var(--tree-space-2);
+  border-left: 3px solid var(--tree-accent-soft-border);
+  font-size: var(--tree-font-xs);
+  line-height: 1.5;
+  color: var(--tree-text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.comment-body {
+  font-size: var(--tree-font-sm);
+  line-height: 1.6;
+  color: var(--tree-text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.comment-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tree-space-2);
+}
+
+.comment-time {
+  font-size: var(--tree-font-2xs);
+  color: var(--tree-text-faint);
+}
+
+.comment-actions,
+.comment-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tree-space-1);
+}
+
+.comment-confirm {
+  font-size: var(--tree-font-2xs);
+  color: var(--tree-text-secondary);
+}
+
+.comment-action {
+  background: none;
+  border: none;
+  border-radius: var(--tree-radius-sm);
+  padding: 2px 4px;
+  font-size: var(--tree-font-xs);
+  color: var(--tree-accent);
+  cursor: pointer;
+}
+
+.comment-action:hover {
+  background: var(--tree-bg-hover);
+}
+
+.comment-action.is-danger {
+  color: var(--tree-status-danger);
+}
+
+/* CSS Custom Highlight API（不动 React 管理的 DOM）：颜色写字面 rgba，不依赖 ::highlight() 对自定义属性的支持。 */
+::highlight(tree-comment-src) { background-color: rgba(37, 99, 217, 0.16); }
+::highlight(tree-comment-active) { background-color: rgba(37, 99, 217, 0.34); }

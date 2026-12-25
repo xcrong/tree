@@ -108,9 +108,10 @@ type blockDTO struct {
 // quoteDTO 是引用块元数据的下发形态（逐字段值拷贝，与 compactDTO 同范式：
 // 线上小写键与磁盘 PascalCase 解耦，DTO 也不把 domain 指针递给下游）。
 type quoteDTO struct {
-	Text    string     `json:"text"`
-	Comment string     `json:"comment"`
-	Anchor  *anchorDTO `json:"anchor,omitempty"`
+	Text      string     `json:"text"`
+	Comment   string     `json:"comment"`
+	Anchor    *anchorDTO `json:"anchor,omitempty"`
+	CommentID string     `json:"commentId,omitempty"`
 }
 
 // anchorDTO 是引用块高亮定位锚的下发形态。
@@ -121,6 +122,39 @@ type anchorDTO struct {
 	Tail   string `json:"tail,omitempty"`
 	Prefix string `json:"prefix,omitempty"`
 	Suffix string `json:"suffix,omitempty"`
+}
+
+// commentDTO 是边注评论的下发形态（小驼峰键，时间 RFC3339）。
+type commentDTO struct {
+	ID        string               `json:"id"`
+	ThreadID  string               `json:"threadId"`
+	Anchor    anchorDTO            `json:"anchor"`
+	Excerpt   string               `json:"excerpt"`
+	Body      string               `json:"body"`
+	Status    domain.CommentStatus `json:"status"`
+	CreatedAt string               `json:"createdAt"`
+	UpdatedAt string               `json:"updatedAt"`
+}
+
+func toComment(c domain.Comment) commentDTO {
+	return commentDTO{
+		ID: c.ID, ThreadID: c.ThreadID,
+		Anchor: anchorDTO{
+			Seg: c.Anchor.Seg, Block: c.Anchor.Block, Lead: c.Anchor.Lead,
+			Tail: c.Anchor.Tail, Prefix: c.Anchor.Prefix, Suffix: c.Anchor.Suffix,
+		},
+		Excerpt: c.Excerpt, Body: c.Body, Status: c.Status,
+		CreatedAt: c.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt: c.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+func toComments(cs []domain.Comment) []commentDTO {
+	out := make([]commentDTO, 0, len(cs))
+	for _, c := range cs {
+		out = append(out, toComment(c))
+	}
+	return out
 }
 
 // compactDTO 是压缩落盘块的结构化元数据（Kind==compact 时有效）：
@@ -412,7 +446,7 @@ func toBlockDTO(blk domain.Block) (blockDTO, bool) {
 	if blk.Quote != nil {
 		a := blk.Quote.Anchor
 		dto.Quote = &quoteDTO{
-			Text: blk.Quote.Text, Comment: blk.Quote.Comment,
+			Text: blk.Quote.Text, Comment: blk.Quote.Comment, CommentID: blk.Quote.CommentID,
 			Anchor: &anchorDTO{
 				Seg: a.Seg, Block: a.Block, Lead: a.Lead,
 				Tail: a.Tail, Prefix: a.Prefix, Suffix: a.Suffix,
@@ -462,6 +496,10 @@ func sanitizePayload(p any) any {
 		return toMessages([]domain.Message{v})[0]
 	case []domain.Message:
 		return toMessages(v)
+	case domain.Comment:
+		return toComment(v)
+	case []domain.Comment:
+		return toComments(v)
 	case map[string]any:
 		scrubReasoningMap(v)
 		return v

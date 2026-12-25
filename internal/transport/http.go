@@ -175,6 +175,11 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("DELETE /api/threads/{id}", s.removeThread)
 	mux.HandleFunc("POST /api/threads/{id}/archive", s.archive)
 	mux.HandleFunc("POST /api/threads/{id}/seen", s.markSeen)
+	// 边注评论：列表 / 建 / 改（正文或状态）/ 删。
+	mux.HandleFunc("GET /api/threads/{id}/comments", s.listComments)
+	mux.HandleFunc("POST /api/threads/{id}/comments", s.createComment)
+	mux.HandleFunc("PATCH /api/threads/{id}/comments/{commentId}", s.updateComment)
+	mux.HandleFunc("DELETE /api/threads/{id}/comments/{commentId}", s.deleteComment)
 	// 收件箱：未读终态结果列表与一键已读。
 	mux.HandleFunc("GET /api/inbox", s.listInbox)
 	mux.HandleFunc("POST /api/inbox/seen", s.markAllSeen)

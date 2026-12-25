@@ -66,10 +66,26 @@ export interface QuoteAnchor {
 
 // 引用块元数据（Kind==text 的用户「引用前文 + 评论」块）：引文摘录 + 评论 + 定位锚。
 // 后端随 block.quote 下发，历史侧据此渲染引用卡片并高亮被引用的前文。
+// commentId 为关联的边注评论 ID（空=旧引用块无关联）。
 export interface QuoteInfo {
   text: string;
   comment: string;
   anchor?: QuoteAnchor;
+  commentId?: string;
+}
+
+export type CommentStatus = "open" | "resolved";
+
+// 历史正文选区上的边注评论：独立于消息流/meta.json，由后端 comments.json 持久化、经 SSE 同步。
+export interface CommentInfo {
+  id: string;
+  threadId: string;
+  anchor: QuoteAnchor;
+  excerpt: string;
+  body: string;
+  status: CommentStatus;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface Block {
@@ -377,8 +393,10 @@ export interface SubThread extends Thread {
 //   thread.created / thread.turn_started / thread.assistant_appended / thread.tool_started / thread.tool_finished /
 //   thread.retrying / thread.task_updated / thread.completed / thread.failed / thread.interrupted /
 //   thread.title_updated / thread.deleted / thread.archived / thread.seen / thread.compacted /
-//   thread.inflight_changed / branch.deleted。
-// 载荷口径：thread.interrupted payload 为终态字符串 "cancelled"|"interrupted"（缺失/非法回退 cancelled）；
+//   thread.inflight_changed / thread.comment_created / thread.comment_updated / thread.comment_deleted /
+//   branch.deleted。
+// 载荷口径：thread.comment_created/updated payload 为 CommentInfo（小驼峰），thread.comment_deleted 为 string(comment id)；
+// thread.interrupted payload 为终态字符串 "cancelled"|"interrupted"（缺失/非法回退 cancelled）；
 // thread.archived payload 为 bool（true=归档，false=取消归档）；thread.assistant_appended 与 thread.tool_finished 均为 {messages,total}；
 // thread.retrying payload 为 {attempt,maxAttempts,delayMs,error?}（可恢复错误重试中，瞬时事件不落盘）；
 // thread.compacted payload 为压缩后模型窗口条数；thread.task_updated 见下方增量清单。

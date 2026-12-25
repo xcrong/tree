@@ -1,8 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import type { Message, Thread } from "../types";
+import type { Message, QuoteAnchor, Thread } from "../types";
 import { type PromptBlock } from "../api/client";
 import MessageNav from "./MessageNav";
+import CommentsRail from "./CommentsRail";
+import { CommentsContext, type CommentsContextValue, type CommentsController } from "./CommentsContext";
+import { revealCommentSource, type RevealResult } from "./quoteAnchor";
 import { FOLLOW_GAP, isScrollRestoring, shouldShowBackToBottom, useFollowBottom } from "../hooks/useFollowBottom";
 import { shouldShowLive } from "../utils/visible";
 import { liveKey, segKey, tailKey } from "../utils/streamKeys";
@@ -19,6 +22,7 @@ import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
 import { useSegWindow, type SegWindow } from "../hooks/useSegWindow";
 import { Icon } from "./icons";
 import { useT } from "../i18n";
+import { showToast } from "../utils/toast";
 
 // 中央单文档（Notion 形）：纯 React 只读渲染 + 尾部 TipTap 输入。
 // 历史是 React（react-markdown + 纯组件），流式尾块是 LiveMarkdown（同样 markdown，rAF 节流后只重渲染尾块），输入是单 TipTap 实例。
@@ -291,6 +295,7 @@ export default function BlockStream({
   autoFocusThread = false,
   onAutoFocused,
   onFork,
+  comments,
 }: {
   thread: Thread | undefined;
   /** SubThread 的父 Thread：有值时流尾出「回到父 Thread」快捷入口（阅读落点在底部）；顶层 Thread 恒 undefined。 */
@@ -309,6 +314,8 @@ export default function BlockStream({
   onAutoFocused?: () => void;
   /** 用户消息「从此处分叉」：由 App 落后端 fork 并切到新 Thread。 */
   onFork?: (threadId: string, messageIndex: number) => void;
+  /** 边注评论控制器（App 的 useComments）；SelectionQuote 与 CommentsRail 共用。 */
+  comments?: CommentsController;
 }) {
   const t = useT();
   // SubThread Map 按签名 memo：childSubThreads 数组每次 filter 都是新引用，按签名冻住，
@@ -473,6 +480,51 @@ export default function BlockStream({
     scroller.scrollTo({ top: scroller.scrollHeight, behavior });
   }, [followingRef]);
 
+  const reveal = useCallback((anchor: QuoteAnchor): RevealResult => {
+    const seg = anchor.seg;
+    if (seg && /^[A-Za-z0-9_-]+$/.test(seg)) {
+      const key = `seg-${seg}`;
+      const el = document.getElementById(key);
+      // 未挂载段先同步挂上再滚，避免滚到占位高度后挂载把落点顶偏（与 handleJump 同口径）。
+      if (el && el.getAttribute("data-seg-mounted") !== "1") flushSync(() => pinByAnchor(key));
+    }
+    return revealCommentSource(anchor);
+  }, [pinByAnchor]);
+
+  // 未挂载段的回源重试统一留在 BlockStream：窄屏时 CommentsRail 整栏隐藏，
+  // 从 label 跳评论仍要能 pin 段并精确定位。
+  const pendingRevealRef = useRef<QuoteAnchor | null>(null);
+  useEffect(() => {
+    const pending = pendingRevealRef.current;
+    if (!pending) return;
+    pendingRevealRef.current = null;
+    const res = reveal(pending);
+    if (res === "pending") pendingRevealRef.current = pending;
+    else if (res === "missing") showToast(t("未找到被引原文"), "error");
+  }, [win.revision, reveal, t]);
+
+  const jumpToComment = useCallback((id: string) => {
+    const list = comments?.comments;
+    const c = list?.find((x) => x.id === id);
+    if (!c) {
+      showToast(t("评论已不存在或已删除"), "error");
+      return;
+    }
+    comments?.setActiveId(id);
+    // 先记 pending 再 reveal：reveal 内 flushSync 可能同步触发上面 effect，避免漏掉这次重试。
+    pendingRevealRef.current = c.anchor;
+    const res = reveal(c.anchor);
+    if (res !== "pending") {
+      pendingRevealRef.current = null;
+      if (res === "missing") showToast(t("未找到被引原文"), "error");
+    }
+  }, [comments, reveal, t]);
+
+  const commentsCtx = useMemo<CommentsContextValue | null>(
+    () => (comments ? { ...comments, reveal, jumpToComment } : null),
+    [comments, reveal, jumpToComment],
+  );
+
   if (!thread) return <div className="stream-empty">{t("左侧选择一个 Thread 查看块流")}</div>;
 
   // 流式尾块挂载门控收敛到 utils/visible.shouldShowLive（唯一口径）：
@@ -488,6 +540,7 @@ export default function BlockStream({
   const showSwitching = switching && !showLive;
 
   return (
+    <CommentsContext.Provider value={commentsCtx}>
     <div className="stream-with-nav" ref={wrapRef}>
       <div className="stream">
         {/* 回父常驻小入口置标题区：流尾同款入口保留（出口须在读完处），这里补阅读起点一步可达。 */}
@@ -564,9 +617,11 @@ export default function BlockStream({
         </div>
       )}
       <MessageNav items={navItems} activeId={activeId} onJump={handleJump} />
+      <CommentsRail threadId={thread.id} winRevision={win.revision} wrapRef={wrapRef} />
       {/* 选区评论浮层：只认本流区（wrapRef）内历史正文的选区；「发送」直接走 onSend（与终端同口径）。 */}
       {/* key 跟 thread 走：切 Thread 重挂把面板/选区快照整份丢掉（不靠 effect 里 setState 清零）。 */}
       <SelectionQuote key={thread.id} threadId={thread.id} containerRef={wrapRef} onSend={onSend} />
     </div>
+    </CommentsContext.Provider>
   );
 }

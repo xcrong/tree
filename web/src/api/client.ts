@@ -3,6 +3,8 @@
 import type {
   Branch,
   CommandInfo,
+  CommentInfo,
+  CommentStatus,
   ContextInfo,
   DefaultsInfo,
   GitStatusInfo,
@@ -22,6 +24,7 @@ import {
   eventCursorOf,
   toBranch,
   toCommandInfo,
+  toComment,
   toContextInfo,
   toDefaultsInfo,
   toGitActionResult,
@@ -41,6 +44,7 @@ export * from "./gitView";
 export {
   BLOCK_KINDS,
   toBlock,
+  toComment,
   toGitStatus,
   toContextInfo,
   toGitActionResult,
@@ -55,6 +59,61 @@ export {
   type UploadAttachmentResult,
 } from "./dto";
 export { subscribeEvents } from "./events";
+
+// 边注评论：GET/POST /api/threads/{id}/comments、PATCH/DELETE /api/threads/{id}/comments/{commentId}。
+// 列表与写入回包走 toComment 归一（小驼峰、status 白名单）；失败抛后端 {error} 原文。
+export interface CommentCreateInput {
+  anchor: QuoteAnchor;
+  excerpt: string;
+  body: string;
+}
+
+export interface CommentPatchInput {
+  body?: string;
+  status?: CommentStatus;
+}
+
+function mustComment(raw: unknown): CommentInfo {
+  const c = toComment(raw);
+  if (!c) throw new Error(t("后端返回非法评论 ID，已拒绝该评论"));
+  return c;
+}
+
+export async function listComments(threadId: string, signal?: AbortSignal): Promise<CommentInfo[]> {
+  const r = await req<unknown[]>(
+    `/api/threads/${encodeURIComponent(threadId)}/comments`,
+    signal ? { signal } : undefined,
+  );
+  return (Array.isArray(r) ? r : []).map(toComment).filter((x): x is CommentInfo => x !== null);
+}
+
+export function createComment(threadId: string, input: CommentCreateInput): Promise<CommentInfo> {
+  return req<unknown>(`/api/threads/${encodeURIComponent(threadId)}/comments`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  }).then(mustComment);
+}
+
+export function updateComment(
+  threadId: string,
+  commentId: string,
+  patch: CommentPatchInput,
+): Promise<CommentInfo> {
+  const body: Record<string, unknown> = {};
+  if (patch.body !== undefined) body.body = patch.body;
+  if (patch.status !== undefined) body.status = patch.status;
+  return req<unknown>(
+    `/api/threads/${encodeURIComponent(threadId)}/comments/${encodeURIComponent(commentId)}`,
+    { method: "PATCH", body: JSON.stringify(body) },
+  ).then(mustComment);
+}
+
+export function deleteComment(threadId: string, commentId: string): Promise<void> {
+  return req<void>(
+    `/api/threads/${encodeURIComponent(threadId)}/comments/${encodeURIComponent(commentId)}`,
+    { method: "DELETE" },
+  );
+}
 
 export function getHealth(): Promise<Health> {
   return req<Health>("/api/health");
@@ -185,6 +244,7 @@ export interface PromptQuote {
   text: string;
   comment: string;
   anchor?: QuoteAnchor;
+  commentId?: string;
 }
 
 export type PromptBlock =

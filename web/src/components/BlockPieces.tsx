@@ -8,6 +8,7 @@ import { MemoMarkdown } from "./markdownParts";
 import { splitUserParts, parseUserInline, type InlineNode, type UserPart } from "./userParts";
 import { quoteSnippet } from "./quoteText";
 import { revealQuoteSource } from "./quoteAnchor";
+import { useCommentsContext } from "./CommentsContext";
 import { useT } from "../i18n";
 
 // 行内渲染：只把 inlineText 产出的行内标记还原成语义标签，块级 markdown 仍是字面文本。
@@ -119,8 +120,16 @@ export function UserTextBlock({ text, blockKey, actions }: { text: string; block
 // 源文高亮由 ThreadHistory 侧统一按锚算（见 quoteAnchor.ts），这里只渲染卡片本体。
 export function UserQuoteCard({ quote, actions }: { quote: QuoteInfo; actions?: ReactNode }) {
   const t = useT();
+  const ctx = useCommentsContext();
   const [open, setOpen] = useState(false);
+  // 关联了边注评论：只出小 label，点它跳侧栏评论卡（评论已删时由 jumpToComment 弹 toast）。
+  // 无 Provider（单测等）退回旧引用块行为。
+  const linked = Boolean(quote.commentId) && ctx !== null;
   const onLabel = () => {
+    if (linked) {
+      ctx?.jumpToComment(quote.commentId as string);
+      return;
+    }
     // 能定位到源文就跳过去；定位不到（压缩/改写/未挂载）才原地展开引文兜底。
     if (!open && revealQuoteSource(quote.anchor)) return;
     setOpen((o) => !o);
@@ -132,15 +141,17 @@ export function UserQuoteCard({ quote, actions }: { quote: QuoteInfo; actions?: 
         <button
           type="button"
           className="user-quote-label"
-          aria-expanded={open}
-          title={open ? t("收起引文") : t("查看被引用的前文")}
+          aria-expanded={linked ? undefined : open}
+          title={linked
+            ? (quote.comment ? `${t("跳到评论")} · ${quote.comment}` : t("跳到评论"))
+            : (open ? t("收起引文") : t("查看被引用的前文"))}
           onClick={onLabel}
         >
           <span className="user-quote-tag">{t("引用前文")}</span>
           <span className="user-quote-snippet">{quoteSnippet(quote.text)}</span>
         </button>
-        {open && <div className="user-quote-src">{quote.text}</div>}
-        <div className="user-quote-comment">{quote.comment}</div>
+        {!linked && open && <div className="user-quote-src">{quote.text}</div>}
+        {!linked && <div className="user-quote-comment">{quote.comment}</div>}
       </div>
     </div>
   );

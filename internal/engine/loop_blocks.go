@@ -37,7 +37,7 @@ func inputsTextLen(inputs []BlockInput) int {
 
 // quoteInfoFromInput 把线上载荷（events.QuoteInput，小写键）转成领域形态（domain.QuoteInfo，磁盘 PascalCase）。
 func quoteInfoFromInput(in *QuoteInput) domain.QuoteInfo {
-	q := domain.QuoteInfo{Text: in.Text, Comment: in.Comment}
+	q := domain.QuoteInfo{Text: in.Text, Comment: in.Comment, CommentID: domain.SanitizeCommentID(in.CommentID)}
 	if in.Anchor != nil {
 		q.Anchor = domain.QuoteAnchor{
 			Seg: in.Anchor.Seg, Block: in.Anchor.Block,

@@ -68,6 +68,11 @@ type ThreadStore interface {
 	MarkThreadSeen(threadID string) (bool, error)
 	MarkAllThreadsSeen() (int, error)
 	ListInbox() []domain.Thread
+	// 边注评论（独立于消息流/meta.json，不 bump Rev）：列表/建/改/删，不存在或评论不存在带 ErrNotFound。
+	ListComments(threadID string) ([]domain.Comment, error)
+	CreateComment(threadID string, in domain.CommentInput) (domain.Comment, error)
+	UpdateComment(threadID, commentID string, patch domain.CommentPatch) (domain.Comment, error)
+	DeleteComment(threadID, commentID string) error
 	SetThreadProviderWithEffort(threadID, providerID, model string, effort *string) error
 	SetDraft(threadID, draft string) error
 	ListThreads(includeArchived bool) []domain.Thread

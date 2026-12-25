@@ -345,9 +345,10 @@ type QuoteAnchor struct {
 // Quote 存引文摘录/评论/定位锚，供历史侧渲染引用卡片与高亮被引用的前文。
 // 前端 PromptBlock{kind:"quote"} 经 buildOrderedBlocksLocked 转成这个形态落盘；Quote 为 nil 即普通文本块。
 type QuoteInfo struct {
-	Text    string      // 引文摘录（展示+模型；截断上限由前端 quoteExcerpt 卡）
-	Comment string      // 用户评论（非空，校验在 buildOrderedBlocksLocked）
-	Anchor  QuoteAnchor // 高亮定位锚（纯展示元数据）
+	Text      string      // 引文摘录（展示+模型；截断上限由前端 quoteExcerpt 卡）
+	Comment   string      // 用户评论（非空，校验在 buildOrderedBlocksLocked）
+	Anchor    QuoteAnchor // 高亮定位锚（纯展示元数据）
+	CommentID string      // 来源评论 ID，空=旧引用块无关联
 }
 
 // QuotePromptText 把引用块转成模型侧文本：引文逐行 `> ` 前缀（空行留 `>`，合法 GFM blockquote），

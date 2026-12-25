@@ -11,6 +11,8 @@ import type {
   BlockKind,
   Branch,
   CommandInfo,
+  CommentInfo,
+  CommentStatus,
   ContextInfo,
   DefaultsInfo,
   GitStatusInfo,
@@ -46,6 +48,37 @@ export const BLOCK_KINDS = [
   "compact_progress",
 ] as const satisfies readonly BlockKind[];
 
+export function toQuoteAnchor(raw: unknown): QuoteAnchor {
+  const rqa = asRecord(raw);
+  const strOrUndef = (v: unknown): string | undefined =>
+    typeof v === "string" && v !== "" ? v : undefined;
+  return {
+    ...(strOrUndef(rqa.seg) !== undefined ? { seg: strOrUndef(rqa.seg) as string } : {}),
+    ...(strOrUndef(rqa.block) !== undefined ? { block: strOrUndef(rqa.block) as string } : {}),
+    ...(strOrUndef(rqa.lead) !== undefined ? { lead: strOrUndef(rqa.lead) as string } : {}),
+    ...(strOrUndef(rqa.tail) !== undefined ? { tail: strOrUndef(rqa.tail) as string } : {}),
+    ...(strOrUndef(rqa.prefix) !== undefined ? { prefix: strOrUndef(rqa.prefix) as string } : {}),
+    ...(strOrUndef(rqa.suffix) !== undefined ? { suffix: strOrUndef(rqa.suffix) as string } : {}),
+  };
+}
+
+// 评论 DTO 归一：小驼峰键，status 白名单回退 open；id 缺失按脏项丢弃。
+export function toComment(raw: unknown): CommentInfo | null {
+  const r = asRecord(raw);
+  const id = asString(r.id);
+  if (!id) return null;
+  return {
+    id,
+    threadId: asString(r.threadId),
+    anchor: toQuoteAnchor(r.anchor),
+    excerpt: asString(r.excerpt),
+    body: asString(r.body),
+    status: pickEnum("comment.status", r.status, ["open", "resolved"] as const, "open") as CommentStatus,
+    createdAt: asString(r.createdAt),
+    updatedAt: asString(r.updatedAt),
+  };
+}
+
 export function toBlock(raw: unknown): Block {
   const r = asRecord(raw);
   const kind = pickEnum("block.kind", r.kind, BLOCK_KINDS, "text");
@@ -78,18 +111,16 @@ export function toBlock(raw: unknown): Block {
   // 引用块元数据归一：后端 blockDTO.quote 下发（小写键）；引文/评论缺一即按普通文本块处理
   // （宁可不渲染引用卡片，也不把不完整元数据当引用块展示）。
   const rq = asRecord(r.quote);
-  const rqa = asRecord(rq.anchor);
-  const anchor: QuoteAnchor = {
-    ...(strOrUndef(rqa.seg) !== undefined ? { seg: strOrUndef(rqa.seg) as string } : {}),
-    ...(strOrUndef(rqa.block) !== undefined ? { block: strOrUndef(rqa.block) as string } : {}),
-    ...(strOrUndef(rqa.lead) !== undefined ? { lead: strOrUndef(rqa.lead) as string } : {}),
-    ...(strOrUndef(rqa.tail) !== undefined ? { tail: strOrUndef(rqa.tail) as string } : {}),
-    ...(strOrUndef(rqa.prefix) !== undefined ? { prefix: strOrUndef(rqa.prefix) as string } : {}),
-    ...(strOrUndef(rqa.suffix) !== undefined ? { suffix: strOrUndef(rqa.suffix) as string } : {}),
-  };
+  const anchor: QuoteAnchor = toQuoteAnchor(rq.anchor);
+  const commentId = strOrUndef(rq.commentId);
   const quote: QuoteInfo | undefined =
     kind === "text" && strOrUndef(rq.text) !== undefined && strOrUndef(rq.comment) !== undefined
-      ? { text: strOrUndef(rq.text) as string, comment: strOrUndef(rq.comment) as string, anchor }
+      ? {
+          text: strOrUndef(rq.text) as string,
+          comment: strOrUndef(rq.comment) as string,
+          ...(commentId !== undefined ? { commentId } : {}),
+          anchor,
+        }
       : undefined;
   return {
     Kind: kind,

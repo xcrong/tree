@@ -36,6 +36,10 @@ const (
 	EventThreadCompacted    EventType = "thread.compacted"        // compact 完成（auto/手动），Payload 为压缩后模型窗口条数（与 CompactInfo.After 同口径）
 	EventThreadInflight     EventType = "thread.inflight_changed" // 在途状态变更（WakeQueue 入队/出队、BgJobs 登记/终态），Payload 为 {wakeQueueCount,runningBgJobs} 计数；前端只据此拉一次快照
 	EventBranchDeleted      EventType = "branch.deleted"          // ThreadID 为空、BranchID 为被删 Branch（各被删 Thread 的 thread.deleted 先行）
+	// 边注评论三事件：不 bump Thread.Rev、不写 meta.json；created/updated Payload 为 domain.Comment，deleted 为 string(comment id)。
+	EventThreadCommentCreated EventType = "thread.comment_created"
+	EventThreadCommentUpdated EventType = "thread.comment_updated"
+	EventThreadCommentDeleted EventType = "thread.comment_deleted"
 )
 
 // EventSchemaV 是事件信封的 schema 版本（Event.V 恒等于它）。
@@ -128,9 +132,10 @@ type BlockInput struct {
 
 // QuoteInput 是 BlockInput.Kind=="quote" 的载荷（线上小写键；领域层 domain.QuoteInfo 不带 tag）。
 type QuoteInput struct {
-	Text    string            `json:"text,omitempty"`
-	Comment string            `json:"comment,omitempty"`
-	Anchor  *QuoteAnchorInput `json:"anchor,omitempty"`
+	Text      string            `json:"text,omitempty"`
+	Comment   string            `json:"comment,omitempty"`
+	Anchor    *QuoteAnchorInput `json:"anchor,omitempty"`
+	CommentID string            `json:"commentId,omitempty"`
 }
 
 // QuoteAnchorInput 是引用块的定位锚载荷（字段含义见 domain.QuoteAnchor）。

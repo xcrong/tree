@@ -1,7 +1,7 @@
 import type { PromptQuote } from "../api/client";
 
 // 引用块（尾输入里的「引用前文 + 评论」特殊块）的形态转换（纯函数，不碰 React/TipTap）：
-// TipTap 节点 attrs 平铺成 8 个字符串（草稿 JSON 直接存、装回校验简单），
+// TipTap 节点 attrs 平铺成 9 个字符串（草稿 JSON 直接存、装回校验简单），
 // 提交时转成 PromptBlock{kind:"quote"}，模型侧文本由后端 QuotePromptText 生成（此处只给判空/召回用）。
 
 export const QUOTE_NODE = "quote";
@@ -15,6 +15,7 @@ interface QuoteNodeAttrs extends Record<string, unknown> {
   tail: string;
   prefix: string;
   suffix: string;
+  commentId: string;
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -31,6 +32,7 @@ export function quoteNodeAttrs(q: PromptQuote): QuoteNodeAttrs {
     tail: str(a.tail),
     prefix: str(a.prefix),
     suffix: str(a.suffix),
+    commentId: str(q.commentId),
   };
 }
 
@@ -47,7 +49,12 @@ export function quoteAttrsToPrompt(attrs: Record<string, unknown> | undefined): 
     ...(str(attrs?.prefix) ? { prefix: str(attrs?.prefix) } : {}),
     ...(str(attrs?.suffix) ? { suffix: str(attrs?.suffix) } : {}),
   };
-  return { text, comment, ...(Object.keys(anchor).length > 0 ? { anchor } : {}) };
+  return {
+    text,
+    comment,
+    ...(str(attrs?.commentId) ? { commentId: str(attrs?.commentId) } : {}),
+    ...(Object.keys(anchor).length > 0 ? { anchor } : {}),
+  };
 }
 
 /**

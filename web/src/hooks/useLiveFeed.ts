@@ -91,6 +91,8 @@ export function useLiveFeed({
   onThreadGone,
   residentKeep,
   onInboxDirty,
+  onCommentEvent,
+  onResync,
 }: {
   online: boolean;
   // 当前 Branch 顺序只用于归档/删除后的主视图邻位回落；不参与订阅重建。
@@ -112,6 +114,11 @@ export function useLiveFeed({
   residentKeep: () => ReadonlySet<string>;
   // 收件箱失效信号（App 传 debounce 刷新）：终态/已读/归档/删除等影响未读集的事件后调一次。
   onInboxDirty?: () => void;
+  // 边注评论事件回调（App 经 ref 桥接到 useComments.applyEvent）：
+  // 走本条既有 SSE 连接，不新增 EventSource；只收 thread.comment_*，不进 threads/liveMap 逻辑。
+  onCommentEvent?: (ev: StreamEvent) => void;
+  // SSE 不可续传（重启/断线/窗口淘汰）时补拉评论快照。
+  onResync?: () => void;
 }) {
   const [liveMap, setLiveMap] = useState<Record<string, LiveBuf>>({});
   // 记录每个 Thread 最近一次终态（succeeded/failed/cancelled/interrupted）：归档只是封存，
@@ -133,6 +140,15 @@ export function useLiveFeed({
   useEffect(() => {
     branchesRef.current = branches;
   }, [branches]);
+  // 评论事件回调镜像：App 传入的闭包随 selectedThreadId 变化，不能进订阅 effect 依赖（会重建 SSE）。
+  const onCommentEventRef = useRef(onCommentEvent);
+  useEffect(() => {
+    onCommentEventRef.current = onCommentEvent;
+  }, [onCommentEvent]);
+  const onResyncRef = useRef(onResync);
+  useEffect(() => {
+    onResyncRef.current = onResync;
+  }, [onResync]);
 
   useEffect(() => {
     if (!online || sinceCursor === undefined) return;
@@ -538,6 +554,7 @@ export function useLiveFeed({
         resyncing = false;
         // resync 兜住断线/重启/回放窗口淘汰：跨端空窗期的新未读与已读不会经事件到达，收件箱必须一起对账。
         onInboxDirty?.();
+        onResyncRef.current?.();
         if (cancelled || !resyncQueued) return;
         resyncQueued = false;
         scheduleResync();
@@ -610,6 +627,11 @@ export function useLiveFeed({
           return;
         }
         if (!ev.threadId) return;
+        // 边注评论不 bump Rev、不写 meta.json：先交评论回调再 return，绝不进 threads/liveMap 逻辑。
+        if (t === "thread.comment_created" || t === "thread.comment_updated" || t === "thread.comment_deleted") {
+          onCommentEventRef.current?.(ev);
+          return;
+        }
         const tid = ev.threadId;
         if (t === "thread.deleted") {
           knownCreated.delete(tid);

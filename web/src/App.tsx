@@ -3,7 +3,7 @@ import Sidebar from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
 import MainTabs from "./components/MainTabs";
 import StatusBar from "./components/StatusBar";
-import type { Branch, DefaultsInfo, ProviderInfo, StatusInfo, Thread } from "./types";
+import type { Branch, DefaultsInfo, ProviderInfo, StatusInfo, StreamEvent, Thread } from "./types";
 import { getDefaults } from "./api/client";
 import { partitionArchived } from "./api/threads";
 import { log } from "./log";
@@ -38,6 +38,7 @@ import { useThreadMutations } from "./hooks/useThreadMutations";
 import { useBuildFreshness } from "./hooks/useBuildFreshness";
 import { useIsMobileViewport } from "./hooks/useIsMobileViewport";
 import { useInbox } from "./hooks/useInbox";
+import { useComments } from "./hooks/useComments";
 
 // Git 视图懒加载拆出首屏包（设置/终端/右面板的懒加载与展示块在 AppChrome）；
 // 挂载语义不变——Suspense 只在首次挂载 suspend 时出 fallback。
@@ -173,6 +174,10 @@ export default function App() {
     toggleSidebar();
   }, [sidebarOpen, toggleSidebar]);
 
+  // 边注评论 SSE 桥：useLiveFeed 先用 ref 占位，useComments 声明后把 applyEvent 接进来，
+  // 避免构造期循环依赖，也不让内联回调变化重建 SSE 连接。
+  const commentEventSinkRef = useRef<(ev: StreamEvent) => void>(() => {});
+  const commentRefreshRef = useRef<() => void>(() => {});
   // 流式增量 + SSE 订阅收敛到 useLiveFeed（rAF 节流聚合 delta，rev 守卫落地快照，seq 游标续传）。
   // branch.deleted 跨端同步由 useLiveFeed 摘 Branch + 摘其下 Thread（各 Thread thread.deleted 先行）。
   // loadedRef 交给它：收到 resync 帧/检测到 seq 缺号后按「已展开 Branch」重拉可见快照（resyncOnce）。
@@ -191,7 +196,14 @@ export default function App() {
     onThreadGone: removeThreadTabs,
     residentKeep: residency.residentKeepIds,
     onInboxDirty: inbox.scheduleRefresh,
+    onCommentEvent: (ev) => commentEventSinkRef.current(ev),
+    onResync: () => commentRefreshRef.current(),
   });
+  const comments = useComments(selectedThreadId);
+  useEffect(() => {
+    commentEventSinkRef.current = comments.applyEvent;
+    commentRefreshRef.current = comments.refresh;
+  }, [comments.applyEvent, comments.refresh]);
 
   const selection = useThreadSelection({
     selectedThreadId,
@@ -539,6 +551,7 @@ export default function App() {
                 autoFocusThread={layout.pendingFocusThreadId !== null && layout.pendingFocusThreadId === selectedThreadId}
                 onAutoFocused={layout.handleFocusConsumed}
                 onFork={branchMutations.handleFork}
+                comments={comments}
               />
             )}
           </div>

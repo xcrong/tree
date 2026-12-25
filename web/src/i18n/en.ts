@@ -5,7 +5,8 @@ import shell from "./en/shell";
 import feed from "./en/feed";
 import settings from "./en/settings";
 import git from "./en/git";
+import comments from "./en/comments";
 
-const en: Record<string, string> = { ...common, ...shell, ...feed, ...settings, ...git };
+const en: Record<string, string> = { ...common, ...shell, ...feed, ...settings, ...git, ...comments };
 
 export default en;

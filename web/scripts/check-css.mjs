@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// check-css — DESIGN_SYSTEM.md §6 校验口径固化进 lint（零依赖，只读：styles.css / styles/ 下 tokens.css、settings.css、gitview.css、mobile.css / src 下 ts(x)）。
+// check-css — DESIGN_SYSTEM.md §6 校验口径固化进 lint（零依赖，只读：styles.css / styles/ 下 tokens.css、comments.css、settings.css、gitview.css、mobile.css / src 下 ts(x)）。
 //
 // 分级取舍（写明在此，改分级先改这里）：
 // - 未定义 --tree-* 变量引用 = ERROR（exit 1）。引用可静态穷举：CSS 的 var(--tree-*)、
@@ -32,6 +32,7 @@ const SRC = join(WEB_ROOT, "src");
 const CSS_PATHS = [
   join(SRC, "styles.css"),
   join(SRC, "styles", "tokens.css"),
+  join(SRC, "styles", "comments.css"),
   join(SRC, "styles", "settings.css"),
   join(SRC, "styles", "gitview.css"),
   join(SRC, "styles", "mobile.css"),
