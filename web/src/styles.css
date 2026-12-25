@@ -87,6 +87,8 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .rail-action { flex-shrink: 0; }
 .rail-logo { align-items: center; justify-content: center; }
 .rail-running-dot { display: block; width: 8px; height: 8px; border-radius: 50%; background: var(--tree-status-danger); flex-shrink: 0; margin-top: var(--tree-space-1); }
+/* 收起轨收件箱角标：白/面板底 + 红字（不用纯红底白字，窄轨上也保证 AA 对比）；数字压成 99+。 */
+.rail-inbox-count { position: absolute; top: -5px; right: -7px; min-width: 14px; padding: 0 3px; border: 1px solid var(--tree-status-danger); border-radius: 8px; background: var(--tree-bg-panel); color: var(--tree-status-danger); font-size: 9px; line-height: 12px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; pointer-events: none; }
 .search-scope-hint { font-size: var(--tree-font-2xs); color: var(--tree-text-dim); line-height: 1.5; padding-top: var(--tree-space-1); }
 .sidebar-new { display: flex; flex-direction: column; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-3) var(--tree-space-1); }
 .new-dialog-btn { width: 100%; border: none; border-radius: 0; background: var(--tree-badge-bg); color: var(--tree-text-primary); font-size: var(--tree-font-sm); line-height: 1.5; padding: 10px 0; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; }

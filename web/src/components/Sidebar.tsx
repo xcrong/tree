@@ -5,6 +5,7 @@ import { useResizeHandle } from "../hooks/useResizeHandle";
 import { branchPath, useSidebarTree } from "../hooks/useSidebarTree";
 import { getLocale, t, useT } from "../i18n";
 import type { Branch, Thread, ThreadKind } from "../types";
+import { unreadCountText } from "../utils/unreadCount";
 import { GrassBlock } from "./PixelBlock";
 import InboxMenu from "./InboxMenu";
 import PixelTree from "./PixelTree";
@@ -50,6 +51,9 @@ interface Props {
   archivedThreads: Thread[];
   /** 后端未读终态结果（GET /api/inbox），仅顶层 Thread；空则不渲染收件箱 chip。 */
   inbox: Thread[];
+  /** 收件箱 popover 开合（App 持有：收起轨与移动端顶栏的收件箱入口也能展开并打开它）。 */
+  inboxOpen: boolean;
+  onInboxOpenChange: (open: boolean) => void;
   onMarkSeen: (id: string) => void;
   onMarkAll: () => void;
 }
@@ -116,6 +120,8 @@ export default memo(function Sidebar({
   onArchive,
   archivedThreads,
   inbox,
+  inboxOpen,
+  onInboxOpenChange,
   onMarkSeen,
   onMarkAll,
   onToggleSidebar,
@@ -477,6 +483,24 @@ export default memo(function Sidebar({
         >
           <Icon name="plus" />
         </button>
+        {/* 收起轨收件箱入口：有未读才有，点开=展开侧栏并直接打开收件箱 popover */}
+        {inbox.length > 0 && (
+          <span className="status-gear-wrap">
+            <button
+              type="button"
+              className="btn is-icon status-icon-btn rail-action"
+              onClick={() => {
+                onInboxOpenChange(true);
+                onToggleSidebar();
+              }}
+              title={t("收件箱（{n} 条未读）", { n: inbox.length })}
+              aria-label={t("收件箱（{n} 条未读）", { n: inbox.length })}
+            >
+              <Icon name="inbox" />
+            </button>
+            <span className="rail-inbox-count" aria-hidden="true">{unreadCountText(inbox.length)}</span>
+          </span>
+        )}
         <span className="status-gear-wrap">
           <button
             type="button"
@@ -538,6 +562,8 @@ export default memo(function Sidebar({
         <InboxMenu
           branches={branches}
           inbox={inbox}
+          open={inboxOpen}
+          onOpenChange={onInboxOpenChange}
           onSelectThread={onSelectThread}
           onMarkSeen={onMarkSeen}
           onMarkAll={onMarkAll}

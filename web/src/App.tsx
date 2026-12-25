@@ -23,6 +23,7 @@ import { useMirrorRef } from "./hooks/useMirrorRef";
 import { deriveModelSelection } from "./utils/modelSelection";
 import { modelThinkingOptions, thinkingLabel, useValidEfforts } from "./thinking";
 import { showToast } from "./utils/toast";
+import { unreadCountText } from "./utils/unreadCount";
 import { useThinkingCycleShortcut } from "./hooks/useThinkingCycleShortcut";
 import { EMPTY_LIVE_BUF } from "./hooks/liveBuf";
 import { OPEN_BRANCHES_KEY, SEL_THREAD_KEY, readString, readStringList } from "./utils/appStorage";
@@ -161,6 +162,16 @@ export default function App() {
     onLocalSeenAll: handleLocalSeenAll,
   });
   const inboxRef = useMirrorRef(inbox.inbox);
+  // 收件箱 popover 开合（单一来源）：侧栏 chip、收起轨入口、移动端顶栏入口都能打开同一份。
+  const [inboxOpen, setInboxOpen] = useState(false);
+  // 侧栏收起即收起 popover（收起轨 / 移动端抽屉重开不残留上次开合态）：在开关入口收口，
+  // 不靠 effect 补 setState（react(set-state-in-effect) 拦，且对「同批渲染里先开再展开」不敏感）。
+  const sidebarOpen = layout.sidebarOpen;
+  const toggleSidebar = layout.handleSidebarToggle;
+  const handleSidebarToggle = useCallback(() => {
+    if (sidebarOpen) setInboxOpen(false);
+    toggleSidebar();
+  }, [sidebarOpen, toggleSidebar]);
 
   // 流式增量 + SSE 订阅收敛到 useLiveFeed（rAF 节流聚合 delta，rev 守卫落地快照，seq 游标续传）。
   // branch.deleted 跨端同步由 useLiveFeed 摘 Branch + 摘其下 Thread（各 Thread thread.deleted 先行）。
@@ -413,8 +424,8 @@ export default function App() {
         selectedThreadId={selectedThreadId}
         openBranchIds={openBranchIds}
         onToggleBranch={handleSidebarToggleBranch}
-        sidebarOpen={layout.sidebarOpen}
-        onToggleSidebar={layout.handleSidebarToggle}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={handleSidebarToggle}
         onOpenSettings={handleStatusBarOpenSettings}
         hasUpdate={hasUpdate}
         sidebarWidth={layout.sidebarWidth}
@@ -427,6 +438,8 @@ export default function App() {
         onArchive={threadMutations.handleSidebarArchive}
         archivedThreads={archivedThreads}
         inbox={inbox.inbox}
+        inboxOpen={inboxOpen}
+        onInboxOpenChange={setInboxOpen}
         onSelectThread={handleInboxSelect}
         onMarkSeen={(id) => void inbox.markSeen(id)}
         onMarkAll={() => void inbox.markAll()}
@@ -437,7 +450,7 @@ export default function App() {
           className="sidebar-scrim"
           aria-hidden="true"
           tabIndex={-1}
-          onClick={layout.handleSidebarToggle}
+          onClick={handleSidebarToggle}
         />
       )}
       <main className="main">
@@ -445,14 +458,30 @@ export default function App() {
           <button
             type="button"
             className="mobile-nav-btn"
-            aria-expanded={layout.sidebarOpen}
+            aria-expanded={sidebarOpen}
             aria-controls="app-sidebar"
-            aria-label={layout.sidebarOpen ? t("关闭 Thread 列表") : t("打开 Thread 列表")}
-            onClick={layout.handleSidebarToggle}
+            aria-label={sidebarOpen ? t("关闭 Thread 列表") : t("打开 Thread 列表")}
+            onClick={handleSidebarToggle}
           >
             <Icon name="panel-left" /> Thread
           </button>
           <span className="mobile-topbar-title">{selected?.title || "tree"}</span>
+          {/* 移动端抽屉关闭时唯一的未读可见面：点开=展开抽屉并打开收件箱 popover */}
+          {inbox.inbox.length > 0 && (
+            <button
+              type="button"
+              className="mobile-inbox-btn"
+              onClick={() => {
+                if (!sidebarOpen) handleSidebarToggle();
+                setInboxOpen(true);
+              }}
+              title={t("收件箱（{n} 条未读）", { n: inbox.inbox.length })}
+              aria-label={t("收件箱（{n} 条未读）", { n: inbox.inbox.length })}
+            >
+              <Icon name="inbox" />
+              <span>{unreadCountText(inbox.inbox.length)}</span>
+            </button>
+          )}
           {/* ≤768px 底栏 .status-right 整段隐藏，顶栏补紧凑模型下拉（组件在 AppChrome） */}
           <MobileModelSelect providers={providers} status={status} isSubSelected={isSubSelected} onStatusChange={threadMutations.handleStatusBarChange} />
         </div>

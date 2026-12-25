@@ -6,6 +6,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { log } from "../log";
 import { readString, writeString } from "../utils/appStorage";
+import { setDocTitleBase } from "../utils/docTitle";
 import en from "./en";
 
 export type Locale = "zh" | "en";
@@ -104,7 +105,8 @@ function subscribe(cb: () => void): () => void {
 function applyLocaleToDocument(): void {
   if (typeof document === "undefined") return;
   document.documentElement.lang = current === "zh" ? "zh-CN" : "en";
-  document.title = t("TreeAgent — 自托管、浏览器里的编码 Agent 调度台");
+  // 标题只经 docTitle 合成（未读前缀不因切语言被冲掉）。
+  setDocTitleBase(t("TreeAgent — 自托管、浏览器里的编码 Agent 调度台"));
 }
 
 /** 首屏调用（main.tsx）：读偏好 → 定 locale → 同步 html lang 与标题，抢在首帧渲染前。 */

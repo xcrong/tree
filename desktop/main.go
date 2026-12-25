@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -151,6 +152,9 @@ func main() {
 	tray.SetIcon(trayIconPNG)
 	tray.SetTooltip(version.String())
 	menu := app.NewMenu()
+	// 收件箱入口：有未读才显形（文案带条数），点开把窗口拉回来；无未读隐藏不占菜单。
+	inboxItem := menu.Add("收件箱").OnClick(func(*application.Context) { showWindow() })
+	inboxItem.SetHidden(true)
 	menu.Add("打开主窗口").OnClick(func(*application.Context) { showWindow() })
 	menu.AddSeparator()
 	menu.Add("退出").OnClick(func(*application.Context) { app.Quit() })
@@ -164,10 +168,46 @@ func main() {
 		}
 	}()
 
+	// 收件箱提醒：窗口标题 / 托盘提示 / 托盘菜单三处原生可见面都反映未读数——关窗隐藏到托盘、
+	// 或 app 不在前台时也能看到 Thread 跑完的结果（Wails 3.2 无坞标与系统通知 API，故用这三种原生面）。
+	// 未读集取引擎内存真相（ListInbox 只扫内存：1 次互斥锁 + map 扫描，不写盘不发 HTTP）。
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		last := -1
+		for range ticker.C {
+			n := len(svc.Engine().ListInbox())
+			if n == last {
+				continue
+			}
+			last = n
+			title, tooltip, label := inboxReminderTexts(n)
+			window.SetTitle(title)
+			tray.SetTooltip(tooltip)
+			// MenuItem.SetLabel 不走主线程派发，必须显式回主线程（macOS AppKit 只许主线程改菜单）。
+			application.InvokeSync(func() {
+				inboxItem.SetLabel(label)
+				inboxItem.SetHidden(n == 0)
+			})
+		}
+	}()
+
 	if err := app.Run(); err != nil {
 		slog.Error("桌面应用退出异常", "err", logging.ErrText(err, 200))
 	}
 	svc.Shutdown()
+}
+
+// inboxReminderTexts 未读数 → 桌面壳三处原生可见面的文案（窗口标题前缀 / 托盘提示 / 托盘菜单项）。
+// 0 条时标题与提示回版本原文，菜单项标签保持「收件箱」（显隐由调用方按 n 决定）。
+func inboxReminderTexts(unread int) (title, tooltip, label string) {
+	title, tooltip, label = version.String(), version.String(), "收件箱"
+	if unread > 0 {
+		title = fmt.Sprintf("(%d) %s", unread, version.String())
+		tooltip = fmt.Sprintf("%s · %d 条未读", version.String(), unread)
+		label = fmt.Sprintf("收件箱（%d 条未读）", unread)
+	}
+	return title, tooltip, label
 }
 
 // parseOptions 解析桌面壳的启动参数（与 ta web 同名同义，默认值指向本机默认地址）。

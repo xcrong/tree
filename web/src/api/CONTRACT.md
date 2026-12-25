@@ -22,6 +22,9 @@
 //   POST   /api/threads/{id}/interrupt
 //   DELETE /api/threads/{id}（Thread 级联删整棵子树，先子后父逐条发 thread.deleted）
 //   POST   /api/threads/{id}/archive {archived}
+//   POST   /api/threads/{id}/seen -> 清该顶层 Thread 的未读终态标记（落盘 meta + 发 thread.seen；已读 no-op 仍 200，不存在 404）
+//   GET    /api/inbox -> 未读顶层 Thread 摘要数组（按 DoneAt 倒序 + X-Event-Cursor；摘要 DTO 增 unread/doneAt）
+//   POST   /api/inbox/seen -> 清全部未读顶层 Thread（逐条落盘并发 thread.seen）
 //   GET    /api/threads/{id}/git/changes -> {isGit,branch,hash,ahead,behind,insertions,deletions,changes[]}（Git 视图状态栏 + 变更列表）
 //   GET    /api/threads/{id}/git/file-diff?path=&staged=&oldPath= -> {binary,tooLarge,lines[]}
 //   POST   /api/threads/{id}/git/{stage,unstage,discard,hunk,conflict,commit} -> {ok}

@@ -12,6 +12,7 @@ export type IconName =
   | "gear"
   | "search"
   | "panel-left"
+  | "inbox"
   | "arrow-up"
   | "arrow-down"
   | "git-push"
@@ -104,6 +105,16 @@ const DEFS: Record<IconName, IconDef> = {
       <>
         <rect x="1.5" y="1.5" width="13" height="13" rx="2" />
         <line x1="6" y1="1.5" x2="6" y2="14.5" />
+      </>
+    ),
+  },
+  // 收件箱入口（16 方格 / 1.5）：托盘开口 + 入槽折线（收起轨与移动端顶栏共用）
+  inbox: {
+    viewBox: "0 0 16 16",
+    children: (
+      <>
+        <path d="M2.5 8 4 3.5h8L13.5 8" />
+        <path d="M2.5 8h3l1 1.5h3l1-1.5h3v3.6a.9.9 0 0 1-.9.9H3.4a.9.9 0 0 1-.9-.9z" />
       </>
     ),
   },

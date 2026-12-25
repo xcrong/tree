@@ -19,6 +19,9 @@
   .mobile-nav-btn { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; min-height: 44px; padding: 0 var(--tree-space-3); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); background: var(--tree-bg-panel); color: var(--tree-text-primary); font-size: var(--tree-font-sm); cursor: pointer; }
   .mobile-nav-btn:active { background: var(--tree-bg-hover); }
   .mobile-topbar-title { flex: 1; min-width: 0; font-size: var(--tree-font-sm); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 未读收件箱入口（仅未读非空时渲染）：同 .mobile-nav-btn 的 44px 触控高，红字软底区分待处理。 */
+  .mobile-inbox-btn { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; min-height: 44px; padding: 0 var(--tree-space-2); border: 1px solid var(--tree-status-danger); border-radius: var(--tree-radius-md); background: var(--tree-status-danger-bg); color: var(--tree-status-danger); font-size: var(--tree-font-sm); font-weight: 600; cursor: pointer; font-variant-numeric: tabular-nums; }
+  .mobile-inbox-btn:active { filter: brightness(0.97); }
   .mobile-model-select { flex-shrink: 0; min-height: 44px; max-width: 38vw; font-size: 16px; color: var(--tree-text-primary); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: 0 var(--tree-space-2); }
   .scroll { padding: 16px var(--tree-space-3) calc(16px + env(safe-area-inset-bottom, 0px)); }
   .main-tabs { padding: 0 var(--tree-space-2); overflow-x: auto; }
