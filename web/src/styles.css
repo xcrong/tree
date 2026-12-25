@@ -242,9 +242,9 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .sub-summary { font-size: var(--tree-font-xs); color: var(--tree-text-dim); line-height: 1.5; }
 .parent-thread-back:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
 .parent-thread-back-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* 离屏跳过渲染：长Thread 数百段历史离屏时浏览器跳过其布局/绘制，DOM 仍在场，IO/scrollIntoView/find 语义不变。
- * contain-intrinsic-size 带 auto：曾渲染过的段按最后实际高度占位、只在首访用 240px 估值，避免虚拟化库
- * 与 IO 观察、scrollIntoView 跳转、useScrollMemory 的 scrollHeight 恢复互相打架的接线成本。 */
+/* 段级真窗口化（见 hooks/useSegWindow）：离屏段内容整棵卸载，只留 .seg 轻壳按实测高度占位。
+ * content-visibility:auto + contain-intrinsic-size 留作已挂载段在视口外时的二次跳过；
+ * IO/scrollIntoView/useScrollMemory 的锚点始终落在常驻 .seg 壳上。 */
 /* 顶部留 14px padding 再用负 margin 抵掉布局位移：.seg 的 content-visibility:auto 隐含 paint containment，
    后代一律被裁到 padding box——消息操作条（.msg-actions）浮出上沿 14px 会整颗被裁掉（实测只画得出约 3px）。
    padding 把裁剪边抬到浮出量之上，负 margin 让视觉布局与原先逐像素一致。 */
