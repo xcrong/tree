@@ -95,6 +95,9 @@ type Engine struct {
 
 	// storeDir Thread落盘目录（见 persist.go）；空=未启用，变异点保存为 no-op。
 	storeDir string
+	// storeOpenErr 记 SetStoreDir 打开状态库的失败原因：storeDir 非空但打开失败时
+	// 不许当「空库」继续跑，LoadThreads 据此报错由启动方拒绝启动。
+	storeOpenErr error
 
 	// memArchives 是无落盘（headless 单测）时的版本化归档内存态；storeDir 非空一律走磁盘，
 	// 缺失磁盘产物绝不回落内存（丢失产物不可静默成功）。由 e.mu 保护。

@@ -41,10 +41,16 @@ func (s *StateStore) migrateLegacy(dir string) error {
 	}
 	var rows []migrateRow
 	var branchFiles []branchFile
+	// highWater 按 legacy 目录名计（含被跳过的坏目录）：跳过的 th_* 目录仍留盘，
+	// 新 ID 复用该号会把消息追加进孤儿目录的历史，与复用已删线程同源，故一并记进高水位。
+	highWater := -1
 	for _, e := range entries {
 		name := e.Name()
 		switch {
 		case e.IsDir() && strings.HasPrefix(name, "th_"):
+			if n, ok := ThreadNum(name); ok && n > highWater {
+				highWater = n
+			}
 			h, ok := loadHeader(dir, name)
 			if !ok {
 				continue
@@ -101,7 +107,12 @@ func (s *StateStore) migrateLegacy(dir string) error {
 			return err
 		}
 	}
-	return s.markLegacyMigrated()
+	for i := range rows {
+		if n, ok := ThreadNum(rows[i].header.ID); ok && n > highWater {
+			highWater = n
+		}
+	}
+	return s.markLegacyMigrated(highWater)
 }
 
 func (s *StateStore) clearStateBuckets() error {
@@ -172,9 +183,13 @@ func (s *StateStore) writeMigrateBranches(bfs []branchFile, present map[string]b
 	})
 }
 
-func (s *StateStore) markLegacyMigrated() error {
+func (s *StateStore) markLegacyMigrated(highWater int) error {
 	return s.db.Update(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(bucketMeta)
+		// 迁移导入的行不经 Apply，高水位在完成标记同一事务里补上（同事务 ⇒ 不会只完成一半）。
+		if err := bumpIDHighWater(meta, highWater); err != nil {
+			return fmt.Errorf("写线程 ID 高水位失败: %w", err)
+		}
 		for k, v := range map[string]string{
 			metaSchemaVersion:      stateSchemaVersion,
 			metaLegacyMigratedAt:   time.Now().UTC().Format(time.RFC3339Nano),

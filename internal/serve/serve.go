@@ -99,7 +99,9 @@ func Start(o Options) (*Service, error) {
 	threadDir := domain.ThreadsDir()
 	eng.SetStoreDir(threadDir)
 	if err := eng.LoadThreads(true); err != nil {
-		slog.Warn("Thread 恢复失败，从空启动", "dir", threadDir, "err", logging.ErrText(err, 200))
+		// 恢复失败不得降到空库开局：空集会让新线程从 th_1 重号并追加进盘上别人的消息流，
+		// 宁可启动失败把原因暴露出来（错误往上冒到 CLI/托盘/桌面壳）。
+		return nil, fmt.Errorf("Thread 恢复失败 (dir=%s): %w", threadDir, err)
 	}
 	// 冷启动默认临时 Branch：空库建 tmp Branch 绑临时工作区，开箱就有地方说话（幂等：只在零 Branch 时建一次）。
 	if len(eng.ListBranches()) == 0 {

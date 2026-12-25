@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -28,7 +29,10 @@ const (
 	metaSchemaVersion      = "schema_version"
 	metaLegacyMigratedAt   = "legacy_migrated_at"
 	metaLegacyMigratedFrom = "legacy_migrated_from"
-	stateSchemaVersion     = "1"
+	// metaIDHighWater 是 th_N 序列的单调高水位（整数字符串）：与线程行同事务推进，只增不减。
+	// 没有它时 ID 只能从现存行推算，删掉最大号/库读成空集后新线程会重号，追加进别人的消息流。
+	metaIDHighWater    = "id_high_water"
+	stateSchemaVersion = "1"
 )
 
 // StateStore 是单文件 bbolt 状态库；bbolt.DB 自身保证并发事务串行化。
@@ -152,6 +156,42 @@ func (s *StateStore) legacyMigrated() (bool, error) {
 	return ok, err
 }
 
+// bumpIDHighWater 在给定写事务内把线程 ID 高水位推到 max(现值, n)，n<0 表示本批无有效 ID。
+// 必须与线程行写入同一事务：行落盘则高水位必已涨，进程崩溃也不会留下「行在而水位漏涨」。
+func bumpIDHighWater(meta *bbolt.Bucket, n int) error {
+	if n < 0 {
+		return nil
+	}
+	if raw := meta.Get([]byte(metaIDHighWater)); raw != nil {
+		if old, err := strconv.Atoi(string(raw)); err == nil && old >= n {
+			return nil
+		}
+	}
+	return meta.Put([]byte(metaIDHighWater), []byte(strconv.Itoa(n)))
+}
+
+// IDHighWater 返回线程 ID 高水位；无记录返回 -1（老库还没写过线程行）。
+// 值不可解析按错误返回：读不出水位就无法保证 ID 不复用，宁可启动失败也不重号。
+func (s *StateStore) IDHighWater() (int, error) {
+	n := -1
+	err := s.db.View(func(tx *bbolt.Tx) error {
+		raw := tx.Bucket(bucketMeta).Get([]byte(metaIDHighWater))
+		if raw == nil {
+			return nil
+		}
+		v, perr := strconv.Atoi(string(raw))
+		if perr != nil {
+			return fmt.Errorf("线程 ID 高水位损坏 %q: %w", raw, perr)
+		}
+		n = v
+		return nil
+	})
+	if err != nil {
+		return -1, err
+	}
+	return n, nil
+}
+
 func errText(err error) string {
 	if err == nil {
 		return ""
@@ -238,6 +278,11 @@ func (s *StateStore) Apply(d StateDelta) error {
 			if err := putJSON(bThreads, sub.ID, lightHeader(headerOfSubThread(sub))); err != nil {
 				return err
 			}
+		}
+		// 高水位与本批行同事务推进（不另起事务、不异步），只增不减：删行不回落，
+		// LoadThreads 播种 idSeq 时据它挡住 ID 复用。
+		if err := bumpIDHighWater(tx.Bucket(bucketMeta), MaxThreadNum(d.Threads, d.SubThreads)); err != nil {
+			return err
 		}
 		for id, big := range d.Big {
 			if err := putJSON(bBig, id, big); err != nil {

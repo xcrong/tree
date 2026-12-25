@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -16,22 +17,25 @@ import (
 // storeDir 为空时所有落盘均为 no-op，老单测行为不变。
 
 // SetStoreDir 指定Thread目录（~/.local/share/tree/threads，见 domain.ThreadsDir）并打开状态库。
-// 状态库打开失败只 warn 且 state=nil（等同不落盘，业务不崩）；若目录切换先关旧库。
+// 打开失败只记在 storeOpenErr、state=nil（不落盘，业务不崩），但错误不丢：
+// LoadThreads 必须据此报错——「库打不开」曾被当成「库为空」，新线程从 th_1 重号覆写盘上历史。
+// 若目录切换先关旧库。
 func (e *Engine) SetStoreDir(dir string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var st *domain.StateStore
+	var openErr error
 	if dir != "" {
-		var err error
-		st, err = domain.OpenStateStore(dir)
-		if err != nil {
-			slog.Warn("状态库打开失败，元数据不落盘", "dir", dir, "err", logging.ErrText(err, 200))
+		st, openErr = domain.OpenStateStore(dir)
+		if openErr != nil {
+			slog.Warn("状态库打开失败，不启用持久化", "dir", dir, "err", logging.ErrText(openErr, 200))
 			st = nil
 		}
 	}
 	old := e.state
 	e.storeDir = dir
 	e.state = st
+	e.storeOpenErr = openErr
 	if old != nil {
 		_ = old.Close()
 	}
@@ -171,25 +175,36 @@ func (e *Engine) GetSubThreadMeta(id string) (domain.SubThread, bool) {
 	return cp, true
 }
 
-// LoadThreads 从 storeDir 恢复Thread与SubThread，并把 idSeq 置为 max(th_N)。
+// LoadThreads 从 storeDir 恢复Thread与SubThread，并把 idSeq 置为 max(现存行最大号, ID 高水位)。
 // includeArchived=false 默认跳过已归档（侧栏默认隐藏同口径）；true 查全量。
 // 坏目录整目录跳过（store 层已定）；已删=目录没了，LoadAllMeta 见不到即跳过。
 // nextThreadID 是 Add(1) 后用值，故存 max 即可让新Thread=th_{max+1}；
 // 上次 running 的Thread已随进程死亡，统一标 interrupted 待 ResumeInterrupted 按尾部形状修复后续跑
 // （不按 pending：pending 分不清“从未启动”与“被重启打断”，续跑标记会丢）。
+//
+// storeDir 非空时的可读性是硬要求：状态库打不开/读不出必须返回 error，
+// 不得返回 nil 让上层以空集启动（空集 ⇒ idSeq 从 0 起 ⇒ 新线程从 th_1 重号）。
+// 只有 storeDir == "" 的无持久化路径才走静默空集。
 func (e *Engine) LoadThreads(includeArchived bool) error {
 	e.mu.Lock()
-	dir, st := e.storeDir, e.state
+	dir, st, openErr := e.storeDir, e.state, e.storeOpenErr
 	e.mu.Unlock()
-	if dir == "" || st == nil {
-		if dir != "" {
-			slog.Warn("状态库未启用，Thread 从空启动", "dir", dir)
-		}
+	if dir == "" {
 		return nil
+	}
+	if st == nil {
+		if openErr == nil {
+			return fmt.Errorf("状态库未打开 dir=%s", dir)
+		}
+		return fmt.Errorf("状态库打开失败 dir=%s: %w", dir, openErr)
 	}
 	threads, subs, err := st.LoadAllMeta()
 	if err != nil {
-		return err
+		return fmt.Errorf("读状态库失败 dir=%s: %w", dir, err)
+	}
+	highWater, err := st.IDHighWater()
+	if err != nil {
+		return fmt.Errorf("读线程 ID 高水位失败 dir=%s: %w", dir, err)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -236,10 +251,16 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 		e.msgsLoaded[cp.ID] = cp.MessageCount == 0
 		loaded++
 	}
-	if max := domain.MaxThreadNum(threads, subs); max >= 0 {
+	// 播种取 max(现存行最大号, 高水位)：高水位只增不减，删线程、迁移跳过的孤儿目录、
+	// 行被清空后重开都不回落，新 ID 永不复用旧号。
+	seed := domain.MaxThreadNum(threads, subs)
+	if highWater > seed {
+		seed = highWater
+	}
+	if seed >= 0 {
 		for {
 			cur := e.idSeq.Load()
-			if int64(max) <= cur || e.idSeq.CompareAndSwap(cur, int64(max)) {
+			if int64(seed) <= cur || e.idSeq.CompareAndSwap(cur, int64(seed)) {
 				break
 			}
 		}
@@ -379,7 +400,9 @@ func (e *Engine) Sync() error {
 
 // persistConvLocked 消息尾部追加 + 标脏（调用方须持有 e.mu）。
 func (e *Engine) persistConvLocked(id string, msgs []domain.Message, markDirty func()) error {
-	if e.storeDir == "" {
+	// state 为 nil（库打不开/已关）同样按未启用处理：只写 jsonl 不写状态库是半启用，
+	// 重开必然「消息在、元数据无」再次对不上号。
+	if e.storeDir == "" || e.state == nil {
 		return nil
 	}
 	// 有路径绕过 ensure 直接把消息放进内存（例如直写内存态的单测）：按新会话补登记，
@@ -428,7 +451,7 @@ func (e *Engine) persistSubThreadLocked(s *domain.SubThread) error {
 // 消息流只追加不重写（压缩也只追加压缩块），已落盘计数 e.persisted[id] 只增不减，
 // 内存恒不短于计数，故这里只有追加一种形态；追加失败不推进计数，下次 save 重发同一批。
 func (e *Engine) persistTailLocked(id string, msgs []domain.Message) error {
-	if e.storeDir == "" {
+	if e.storeDir == "" || e.state == nil {
 		return nil
 	}
 	if !e.msgsLoaded[id] {

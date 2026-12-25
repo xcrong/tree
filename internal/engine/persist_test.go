@@ -12,6 +12,74 @@ import (
 	"github.com/xcrong/tree/internal/tools"
 )
 
+// 状态库打不开必须报错，不得当「空库」静默开跑：空集会让 nextThreadID 从 th_1 重号，
+// 新消息直接追加进盘上别的 Thread 的 thread.jsonl。
+func TestLoadThreadsErrorsWhenStateDBUnreadable(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tree.db"), []byte("not a bbolt database"), 0o600); err != nil {
+		t.Fatalf("造坏状态库失败: %v", err)
+	}
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(dir)
+	if err := e.LoadThreads(true); err == nil {
+		t.Fatal("坏状态库时 LoadThreads 必须返回 error，实际 nil（会把库当空集启动）")
+	}
+}
+
+// 线程 ID 高水位单调：删掉最大号再重开，新 ID 不得复用旧号
+// （复用会把新消息追加进那个号已经留盘的 thread.jsonl）。
+func TestThreadIDHighWaterAfterDeletingMax(t *testing.T) {
+	dir := t.TempDir()
+	ws := []domain.Workspace{{Path: dir}}
+	e1 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e1.SetStoreDir(dir)
+	th1 := e1.CreateThread(context.Background(), "一", ws)
+	th2 := e1.CreateThread(context.Background(), "二", ws)
+	if th1.ID != "th_1" || th2.ID != "th_2" {
+		t.Fatalf("前两个 Thread 应为 th_1/th_2，实际 %s/%s", th1.ID, th2.ID)
+	}
+	if err := e1.DeleteThread(th2.ID); err != nil {
+		t.Fatalf("删 th_2 失败: %v", err)
+	}
+	e2 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e2.SetStoreDir(dir)
+	if err := e2.LoadThreads(true); err != nil {
+		t.Fatalf("LoadThreads 失败: %v", err)
+	}
+	if got := len(e2.ListThreads(true)); got != 1 {
+		t.Fatalf("只剩 th_1，实际 %d 个 Thread", got)
+	}
+	if next := e2.CreateThread(context.Background(), "新", ws); next.ID != "th_3" {
+		t.Fatalf("删掉最大号后重开，新 ID 应为 th_3（不复用 th_2），实际 %s", next.ID)
+	}
+}
+
+// 删光状态库里的线程行后再重开：高水位仍在，新 ID 不得回落到 th_1/th_2。
+func TestThreadIDHighWaterSurvivesEmptyRows(t *testing.T) {
+	dir := t.TempDir()
+	ws := []domain.Workspace{{Path: dir}}
+	e1 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e1.SetStoreDir(dir)
+	th1 := e1.CreateThread(context.Background(), "一", ws)
+	th2 := e1.CreateThread(context.Background(), "二", ws)
+	for _, id := range []string{th2.ID, th1.ID} {
+		if err := e1.DeleteThread(id); err != nil {
+			t.Fatalf("删 %s 失败: %v", id, err)
+		}
+	}
+	e2 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e2.SetStoreDir(dir)
+	if err := e2.LoadThreads(true); err != nil {
+		t.Fatalf("空库重开 LoadThreads 失败: %v", err)
+	}
+	if got := len(e2.ListThreads(true)); got != 0 {
+		t.Fatalf("行全删后应无 Thread，实际 %d 个", got)
+	}
+	if next := e2.CreateThread(context.Background(), "新", ws); next.ID != "th_3" {
+		t.Fatalf("行清空后重开，新 ID 应仍为 th_3（高水位不回落），实际 %s", next.ID)
+	}
+}
+
 // 旧盘 scout 读盘归一为 explorer：LoadThreads 后 Sync 不得把 scout 写回磁盘
 // （否则每次退出都会抹掉历史数据修正，前端继续按非法 thread.kind 丢弃该线程）。
 func TestLoadThreadsMigratesLegacyScoutKind(t *testing.T) {
