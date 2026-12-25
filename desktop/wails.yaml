@@ -7,9 +7,9 @@ project:
   product_name: TreeAgent
   binary_name: TreeAgent
   identifier: me.xcrong.tree
-  # 与仓库根 VERSION 同步：2026.12.25+2
+  # 与仓库根 VERSION 同步：2026.12.25+3
   # （Wails 只认三段 semver，第四段当日序号放 build metadata；internal/version 单测校验两处一致）
-  version: 2026.12.25+2
+  version: 2026.12.25+3
   company: xcrong
   copyright: © 2026 xcrong
   description: 自托管、桌面里的编码 Agent 调度台
