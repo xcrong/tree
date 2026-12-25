@@ -176,7 +176,7 @@ jobs:
               echo "$info" | grep -qF "$kv" || { echo "$z 缺 $kv"; exit 1; }
             done
             grep -aqF "$want" /tmp/da || { echo "$z 未内嵌版本 $want"; exit 1; }
-            echo "ok $z（darwin/$arch，版本 $want）"
+            echo "ok ${z}（darwin/${arch}，版本 ${want}）"
           done
           rm -rf /tmp/dx && mkdir -p /tmp/dx
           tar -xzf desktop/dist/TreeAgent-linux-amd64.tar.gz -C /tmp/dx
@@ -188,7 +188,7 @@ jobs:
               echo "$info" | grep -qF "$kv" || { echo "$bin 缺 $kv"; exit 1; }
             done
             grep -aqF "$want" "$bin" || { echo "$bin 未内嵌版本 $want"; exit 1; }
-            echo "ok $bin（${goos}/amd64，版本 ${want}）"
+            echo "ok ${bin}（${goos}/amd64，版本 ${want}）"
           done
       - name: 追加桌面归档校验和并上传 release
         if: startsWith(github.ref, 'refs/tags/v')
