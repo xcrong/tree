@@ -3,6 +3,7 @@
 // 不引新依赖，只调 api/client 的 fetchVersion/performUpdate/rollback。
 
 import { useCallback, useEffect, useState } from "react";
+import Dialog from "../Dialog";
 import { fetchVersion, performUpdate, rollback, toErrorMessage } from "../../api/client";
 import { useT } from "../../i18n";
 import { log } from "../../log";
@@ -18,6 +19,9 @@ export default function UpdateSection({ online }: { online: boolean }) {
   const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  // 二次确认走自绘弹窗，不用 window.confirm：桌面端（Wails/WKWebView）宿主
+  // 没实现 runJavaScriptConfirmPanel，原生 confirm 直接返回 false（点了没反应）。
+  const [confirm, setConfirm] = useState<"update" | "rollback" | null>(null);
 
   const load = useCallback(
     async (force: boolean) => {
@@ -71,11 +75,10 @@ export default function UpdateSection({ online }: { online: boolean }) {
     void load(true);
   };
 
-  // 立即更新：二次确认，更新中禁用防连点；成功后等后端重启回来再自动刷新页面
+  // 立即更新：二次确认走自绘弹窗，更新中禁用防连点；成功后等后端重启回来再自动刷新页面
   // （重启窗口里不调 load，否则必然误报「后端不可达」）。
   const handleUpdate = async () => {
     if (!info?.hasUpdate || updating) return;
-    if (!window.confirm(t("确定从 {current} 更新到 {latest} 吗？更新后服务会自动重启。", { current: info.currentVersion, latest: info.latestVersion }))) return;
     setUpdating(true);
     setError("");
     setNotice("");
@@ -102,7 +105,6 @@ export default function UpdateSection({ online }: { online: boolean }) {
 
   const handleRollback = async () => {
     if (rolling) return;
-    if (!window.confirm(t("确定回滚到上版吗？回滚后服务会自动重启。"))) return;
     setRolling(true);
     setError("");
     setNotice("");
@@ -161,12 +163,12 @@ export default function UpdateSection({ online }: { online: boolean }) {
               {loading ? t("检查中…") : t("检查更新")}
             </button>
             {info?.hasUpdate ? (
-              <button className="btn-primary" onClick={() => void handleUpdate()} disabled={busy}>
+              <button className="btn-primary" onClick={() => setConfirm("update")} disabled={busy}>
                 {updating ? t("更新中…") : restarting ? t("重启中…") : t("立即更新")}
               </button>
             ) : null}
             {info?.canRollback ? (
-              <button className="btn-ghost" onClick={() => void handleRollback()} disabled={busy}>
+              <button className="btn-ghost" onClick={() => setConfirm("rollback")} disabled={busy}>
                 {rolling ? t("回滚中…") : t("回滚到上版")}
               </button>
             ) : null}
@@ -188,6 +190,36 @@ export default function UpdateSection({ online }: { online: boolean }) {
           </div>
         ) : null}
       </div>
+      <Dialog
+        open={confirm !== null}
+        label={confirm === "rollback" ? t("确认回滚") : t("确认更新")}
+        onRequestClose={() => setConfirm(null)}
+      >
+        <p className="set-confirm-body">
+          {confirm === "rollback"
+            ? t("确定回滚到上版吗？回滚后服务会自动重启。")
+            : t("确定从 {current} 更新到 {latest} 吗？更新后服务会自动重启。", {
+                current: info?.currentVersion ?? "",
+                latest: info?.latestVersion ?? "",
+              })}
+        </p>
+        <div className="set-row set-confirm-actions">
+          <button className="btn-ghost" onClick={() => setConfirm(null)}>
+            {t("取消")}
+          </button>
+          <button
+            className="btn-primary"
+            onClick={() => {
+              const kind = confirm;
+              setConfirm(null);
+              if (kind === "rollback") void handleRollback();
+              else void handleUpdate();
+            }}
+          >
+            {confirm === "rollback" ? t("回滚到上版") : t("立即更新")}
+          </button>
+        </div>
+      </Dialog>
     </section>
   );
 }

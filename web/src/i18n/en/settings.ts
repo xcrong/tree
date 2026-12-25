@@ -198,6 +198,8 @@ const dict: Record<string, string> = {
 
   // 软件更新与关于
   "确定从 {current} 更新到 {latest} 吗？更新后服务会自动重启。": "Update from {current} to {latest}? The service will restart automatically afterwards.",
+  "确认更新": "Confirm update",
+  "确认回滚": "Confirm rollback",
   "已是最新版": "Already up to date",
   "更新成功，正在重启，重启完成后页面会自动刷新。": "Update succeeded; restarting now. The page will refresh automatically once the restart completes.",
   "更新成功，但等待重启超时，请稍后手动刷新页面。": "Update succeeded, but waiting for restart timed out; please refresh the page manually later.",

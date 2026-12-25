@@ -51,6 +51,9 @@
 .set-saved { font-size: var(--tree-font-xs); color: var(--tree-status-ok); }
 /* 行内放弃/删除确认条：与 .set-row 同排版，warn 边框 + 面板底，字号对齐 .set-error 一档 */
 .set-dirty-confirm, .prov-modal-discard-confirm { border: 1px solid var(--tree-status-warn); border-radius: var(--tree-radius-md); background: var(--tree-bg-panel); padding: var(--tree-space-2) var(--tree-space-3); font-size: var(--tree-font-xs); line-height: 1.5; color: var(--tree-text-primary); }
+/* 自绘二次确认弹窗（Dialog 壳）：正文一句提问 + 底部右对齐按钮行 */
+.set-confirm-body { margin: 0; font-size: var(--tree-font-sm); line-height: 1.6; color: var(--tree-text-primary); word-break: break-word; }
+.set-confirm-actions { margin-top: var(--tree-space-3); justify-content: flex-end; }
 .prov-profile-remove-confirm { color: var(--tree-status-warn-text); font-size: var(--tree-font-xs); line-height: 1.5; white-space: nowrap; flex-shrink: 0; }
 
 /* 供应商卡片 */
