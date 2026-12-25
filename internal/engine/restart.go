@@ -22,7 +22,10 @@ import (
 // toolcall 已落盘、toolresult 未回，副作用是否已生效未知，禁止重放，
 // 改补合成错误 toolresult 让模型先核实工作区（见 danglingToolCalls）。
 
-const restartDrainTimeout = 8 * time.Second
+// suspendDrainTimeout 是系统暂停等各在跑 loop 在边界落盘的上限：暂停必须等到边界（在途 LLM 调用掐断即丢弃、
+// 工具批次收口），8s 太短会把正常跑着的长工具强标成 suspended（盘面与内存不一致）；
+// 300s 覆盖前台 exec 单次时长上限，超过仍未退的只能是无视 ctx 的工具，才退回强标。
+const suspendDrainTimeout = 300 * time.Second
 
 // syntheticRestartToolResultText 补给悬空 toolcall 的合成结果（IsErr）：
 // 模型据此先核实再重试，不默认已成功、也不默认未执行（write/exec 无幂等保证）。
@@ -32,54 +35,86 @@ const syntheticRestartToolResultText = "[进程重启中断：该工具调用在
 // 与重启文案分开，模型才不会把用户叫停误读成进程重启。
 const syntheticUserInterruptToolResultText = "[用户中断：该工具调用被中断，未返回结果，是否已执行未知（可能已生效）。不要默认成功或失败，请先核实工作区现状再决定是否重试。]"
 
-// PrepareRestart 是换新实例前收尾：关门拒新活（restarting 置位后 Prompt/Steer/Spawn 全拒、
-// 子唤醒父只入队不起 loop）、取消全部在跑 loop 并等其在落盘边界退出
-// （取消路径经 finishCancel 落 interrupted 而非 cancelled）、
-// 超时仍跑的残留Thread直接标 interrupted、最后 Sync 全量落盘。
-// 调用方须在 HTTP 200 写完后调（ScheduleRestart 已睡 500ms 让响应出去）；
-// 返回 Sync 的首错仅供记日志——收尾已扰动在跑 loop，失败也必须继续重启，
-// 停在半路会让Thread卡在 interrupted 无人续跑。
-func (e *Engine) PrepareRestart() error {
-	e.restarting.Store(true)
-	// 后台命令不孤立存活：换镜像前先强制杀全部在途 bg 并落 killed 唤醒块，
-	// 新进程只消费已入队的 killed 通知、不收养任何在途进程（防无主进程泄漏）。
-	e.ShutdownBgJobs()
-	deadline := time.Now().Add(restartDrainTimeout)
+// syntheticPauseToolResultText 补给被用户手动暂停（PauseThread）的批次的合成结果（IsErr）：
+// 与中断/系统暂停分开，模型才不会把暂停误读成放弃或进程重启。
+const syntheticPauseToolResultText = "[用户暂停：该工具调用在暂停时被中断，未返回结果，是否已执行未知（可能已生效）。不要默认成功或失败，请先核实工作区现状再决定是否重试。]"
+
+// syntheticSuspendToolResultText 补给系统暂停（PrepareRestart/Shutdown）的批次的合成结果（IsErr）：
+// 与用户暂停/中断分开，恢复后模型据此核实工作区再续跑。
+const syntheticSuspendToolResultText = "[系统暂停：该工具调用在系统暂停（更新/重启/退出）时被中断，未返回结果，是否已执行未知（可能已生效）。不要默认成功或失败，请先核实工作区现状再决定是否重试。]"
+
+// SuspendAll 对所有 running Thread/SubThread 请求 suspended 暂停并等其在边界落盘，
+// 供重启收尾与优雅退出共用；超时残留直接标 suspended，新进程 ResumeInterrupted 自动续跑。
+func (e *Engine) SuspendAll() {
+	deadline := time.Now().Add(suspendDrainTimeout)
 	for {
 		e.mu.Lock()
-		cancels := make([]context.CancelFunc, 0, len(e.cancels))
-		for _, c := range e.cancels {
-			cancels = append(cancels, c)
+		ids := make([]string, 0, len(e.running))
+		seen := make(map[string]bool, len(e.running))
+		collect := func(id string) {
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+		for id := range e.running {
+			collect(id)
+		}
+		for id, t := range e.threads {
+			if t.Status == domain.StatusRunning {
+				collect(id)
+			}
+		}
+		for id, s := range e.subThreads {
+			if s.Status == domain.StatusRunning {
+				collect(id)
+			}
+		}
+		for _, id := range ids {
+			e.requestPauseLocked(id, domain.StatusSuspended)
 		}
 		runningCount := len(e.running)
 		e.mu.Unlock()
-		for _, c := range cancels {
-			c()
-		}
 		if runningCount == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			slog.Warn("重启收尾超时，仍有Thread未退出直接重启", "running", runningCount)
+			slog.Warn("系统暂停等待超时，仍有Thread未退出", "running", runningCount)
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	// 超时残留：loop 还没来得及经 finishCancel 落 interrupted，直接按盘面状态标好待续跑标记。
+	// 超时残留（300s 仍未在边界落盘，一般是无视 ctx 的工具）：按盘面标好待续跑标记，
+	// 新进程 ResumeInterrupted 仍做悬空 toolcall 修复兜底。
 	e.mu.Lock()
 	for _, t := range e.threads {
 		if t.Status == domain.StatusRunning {
-			t.Status = domain.StatusInterrupted
+			t.Status = domain.StatusSuspended
 			e.saveThreadLocked(t)
 		}
 	}
 	for _, s := range e.subThreads {
 		if s.Status == domain.StatusRunning {
-			s.Status = domain.StatusInterrupted
+			s.Status = domain.StatusSuspended
 			e.saveSubThreadLocked(s)
 		}
 	}
 	e.mu.Unlock()
+}
+
+// PrepareRestart 是换新实例前收尾：关门拒新活（restarting 置位后 Prompt/Steer/Spawn 全拒、
+// 子唤醒父只入队不起 loop）、对全部在跑 loop 请求 suspended 并等其在边界落盘
+// （落 suspended 而非 cancelled/interrupted，新进程自动续跑）、
+// 超时仍跑的残留Thread直接标 suspended、最后 Sync 全量落盘。
+// 调用方须在 HTTP 200 写完后调（ScheduleRestart 已睡 500ms 让响应出去）；
+// 返回 Sync 的首错仅供记日志——收尾已扰动在跑 loop，失败也必须继续重启，
+// 停在半路会让Thread卡在 suspended 无人续跑。
+func (e *Engine) PrepareRestart() error {
+	e.restarting.Store(true)
+	// 后台命令不孤立存活：换镜像前先强制杀全部在途 bg 并落 killed 唤醒块，
+	// 新进程只消费已入队的 killed 通知、不收养任何在途进程（防无主进程泄漏）。
+	e.ShutdownBgJobs()
+	e.SuspendAll()
 	if err := e.Sync(); err != nil {
 		slog.Warn("重启收尾同步Thread失败", "err", err)
 		return err
@@ -88,22 +123,26 @@ func (e *Engine) PrepareRestart() error {
 	return nil
 }
 
-// ResumeInterrupted 续跑全部 interrupted Thread（新进程启动时、serve 前调一次）。
+// ResumeInterrupted 续跑全部 interrupted（崩溃/强杀兜底）与 suspended（系统暂停）Thread/SubThread，
+// 不扫 paused（用户手动暂停须由 ResumeThread 恢复）。
 // 逐Thread按尾部形状分三档（见 resumeOne）：纯文本 assistant 尾＝推定已答完直接收尾，
 // 其余（user/tool/空正文尾）＝新起 loop 续跑，悬空 toolcall 先补合成结果。
 // 尾部再扫一遍 WakeQueue 非空的 Thread 出队续跑：重启收尾期入队的 done 已落盘在此，
-// 父当时空闲未标 interrupted 也靠这遍捡回（见 wakeParent）。
+// 父当时空闲未标 suspended 也靠这遍捡回（见 wakeParent）；paused 线程由 startQueuedLocked 拒绝唤醒。
 // 顺序无关正确性：父子可并行跑（既有形态），子终态经 wakeParent 入父队列，父空闲才起新 turn。
 func (e *Engine) ResumeInterrupted() {
 	e.mu.Lock()
 	var ids []string
+	isResumable := func(s domain.Status) bool {
+		return s == domain.StatusInterrupted || s == domain.StatusSuspended
+	}
 	for _, t := range e.threads {
-		if t.Status == domain.StatusInterrupted {
+		if isResumable(t.Status) {
 			ids = append(ids, t.ID)
 		}
 	}
 	for _, s := range e.subThreads {
-		if s.Status == domain.StatusInterrupted {
+		if isResumable(s.Status) {
 			ids = append(ids, s.ID)
 		}
 	}
@@ -145,12 +184,17 @@ func (e *Engine) AbortRestart() {
 	e.ResumeInterrupted()
 }
 
-// resumeOne 修复并续跑单个 interrupted Thread。非 interrupted（已被 wakeParent 等先行启动）、
+// resumeOne 修复并续跑单个 interrupted/suspended Thread。非这两态（含 paused；已被 wakeParent 等先行启动）、
 // 或仍在 running 表中的（AbortRestart 时超时残留 loop 未退）直接跳过。
 func (e *Engine) resumeOne(id string) {
 	e.mu.Lock()
 	h, ok := e.convLocked(id)
-	if !ok || *h.status != domain.StatusInterrupted || e.running[id] {
+	if !ok {
+		e.mu.Unlock()
+		return
+	}
+	resumeStatus := *h.status
+	if (resumeStatus != domain.StatusInterrupted && resumeStatus != domain.StatusSuspended) || e.running[id] {
 		e.mu.Unlock()
 		return
 	}
@@ -158,7 +202,11 @@ func (e *Engine) resumeOne(id string) {
 	// 补完尾部变为 tool 消息，与正常 loop「工具批次完成、未进下一迭代」的盘面同形，可安全续跑。
 	if missing := danglingToolCalls(*h.msgs); len(missing) > 0 {
 		slog.Info("恢复续跑：补悬空工具结果", "thread", id, "missing", missing)
-		e.appendSyntheticToolResultsLocked(h, missing, syntheticRestartToolResultText)
+		text := syntheticRestartToolResultText
+		if resumeStatus == domain.StatusSuspended {
+			text = syntheticSuspendToolResultText
+		}
+		e.appendSyntheticToolResultsLocked(h, missing, text)
 	}
 	msgs := *h.msgs
 	if len(msgs) == 0 {

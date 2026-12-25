@@ -425,6 +425,9 @@ function StatusBar({
   canStop,
   stopping,
   onStop,
+  canPause,
+  pausing,
+  onPause,
   inflight,
 }: {
   status: StatusInfo;
@@ -456,6 +459,12 @@ function StatusBar({
   stopping?: boolean;
   /** 调后端 POST /api/threads/{id}/interrupt 中断选中项。 */
   onStop?: () => void;
+  /** 选中 Thread/SubThread 为 running 时提供暂停钮；协作式暂停到真正 paused 前仍保持可见。 */
+  canPause?: boolean;
+  /** 暂停请求中或已请求、状态尚未落到 paused 的窗口：按钮显「暂停中…」并禁重入。 */
+  pausing?: boolean;
+  /** 调后端 POST /api/threads/{id}/pause。 */
+  onPause?: () => void;
   /** 选中 Thread 的在途计数与明细（App 透传；两者皆空/0 时徽标不渲染）。 */
   inflight?: InflightData;
 }) {
@@ -527,7 +536,7 @@ function StatusBar({
   // connected 空闲=绿，running/tool/重试=蓝，后端不可达/失败=红，离线=灰。
   const backendText = status.backend || "—";
   const isIdle = /^connected/i.test(backendText);
-  const dotCls = !live
+  const dotCls = !live || /paused|suspended|已暂停|已挂起/i.test(backendText)
     ? "off"
     : /不可达|失败|failed|cancelled|unreachable|error/i.test(backendText)
       ? "err"
@@ -568,11 +577,22 @@ function StatusBar({
           <button
             className="icon-btn status-icon-btn"
             onClick={onStop}
-            disabled={!!stopping}
+            disabled={!!stopping || !!pausing}
             title={stopping ? t("停止中…") : t("停止当前 Thread")}
             aria-label={stopping ? t("停止中") : t("停止当前 Thread")}
           >
             <Icon name="stop" size={12} />
+          </button>
+        ) : null}
+        {(canPause || pausing) ? (
+          <button
+            className="icon-btn status-icon-btn"
+            onClick={onPause}
+            disabled={!!pausing || !!stopping}
+            title={pausing ? t("暂停中…") : t("暂停当前 Thread")}
+            aria-label={pausing ? t("暂停中") : t("暂停当前 Thread")}
+          >
+            <Icon name="pause" size={12} />
           </button>
         ) : null}
         <InflightBadge inflight={inflight} />

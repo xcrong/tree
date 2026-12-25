@@ -41,7 +41,7 @@ func (e *Engine) enqueueWakeMode(threadID string, blk domain.Block, startTurn bo
 	p.WakeQueue = append(p.WakeQueue, blk)
 	// 先把入队落盘再出队：崩溃窗口里至少保住这条回调（启动尾扫会续跑），不因随后的 pop 一起丢。
 	e.saveThreadLocked(p)
-	startNow := startTurn && !e.bgClosed.Load()
+	startNow := startTurn && !e.bgClosed.Load() && p.Status != domain.StatusPaused && p.Status != domain.StatusSuspended
 	var runCtx context.Context
 	var taskID string
 	started := false
@@ -66,8 +66,8 @@ func (e *Engine) enqueueWakeMode(threadID string, blk domain.Block, startTurn bo
 }
 
 // startQueuedLocked 尝试从父 Thread 的 WakeQueue 消费队首并起一个新 turn（调用方须持 e.mu）：
-// Thread 存在、未归档、非 running、非 restarting 且队列非空才 pop；满足时队首落成
-// 一条单 done 块 user 消息、Status=running 并登记 turn，落盘由本函数收口。
+// Thread 存在、未归档、非 running、非暂停/系统暂停、非 restarting 且队列非空才 pop；
+// 满足时队首落成一条单 done 块 user 消息、Status=running 并登记 turn，落盘由本函数收口。
 // 回 (ctx, taskID, true) 时调用方须在解锁后 go runLoop；队列保留/不满足回 false 不动队列。
 // 归档时清空队列防取消归档后旧回调复活，并记 Warn。
 func (e *Engine) startQueuedLocked(threadID string) (context.Context, string, bool) {
@@ -84,7 +84,10 @@ func (e *Engine) startQueuedLocked(threadID string) (context.Context, string, bo
 		}
 		return nil, "", false
 	}
-	if e.running[threadID] || e.restarting.Load() || len(t.WakeQueue) == 0 {
+	// paused 只能由用户恢复，suspended 在重启收尾期也不得被 done 顶起来
+	// （重启后先由 ResumeInterrupted 被 resume，再在正常 turn 收尾消费队列）。
+	if e.running[threadID] || e.restarting.Load() || len(t.WakeQueue) == 0 ||
+		t.Status == domain.StatusPaused || t.Status == domain.StatusSuspended {
 		return nil, "", false
 	}
 	if !e.ensureMsgsLocked(threadID) {

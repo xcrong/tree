@@ -99,6 +99,14 @@ const STATUS: Record<Status, Block> = {
   cancelled: { w: 8, h: 8, rects: HOLLOW_4 },
   // interrupted：被重启打断待续跑，同 cancelled 空心框，恢复完成即变 running→终态
   interrupted: { w: 8, h: 8, rects: HOLLOW_4 },
+  // paused：双竖条（用户手动暂停，非终态可续跑）
+  paused: {
+    w: 8,
+    h: 8,
+    rects: [box(2, 2, 1, 4, "var(--tree-status-paused)"), box(5, 2, 1, 4, "var(--tree-status-paused)")],
+  },
+  // suspended：单横条（系统性暂停，更新/重启/优雅退出后自动续跑）
+  suspended: { w: 8, h: 8, rects: [box(2, 3, 4, 2, "var(--tree-status-suspended)")] },
   // archived：空心框整块压暗
   archived: {
     w: 8,

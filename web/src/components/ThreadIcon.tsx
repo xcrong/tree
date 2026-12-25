@@ -28,6 +28,10 @@ const SHAPES: Record<Status, Shape> = {
   cancelled: { kind: "sprout", state: "normal", opacity: 0.5 },
   // 被重启打断待续跑：与 cancelled 同形半透，启动恢复后转 running
   interrupted: { kind: "sprout", state: "normal", opacity: 0.5 },
+  // 用户手动暂停：小树停住生长、压暗但仍立着，继续后回到 running
+  paused: { kind: "sapling", state: "normal", opacity: 0.75 },
+  // 系统性暂停（更新/重启/优雅退出）：与 interrupted 同形半透，自动或手动续跑
+  suspended: { kind: "sprout", state: "normal", opacity: 0.5 },
   // 光秃橡树 + 更暗 = 归档
   archived: { kind: "oak", state: "bare", opacity: 0.4 },
 };

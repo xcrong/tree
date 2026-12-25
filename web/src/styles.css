@@ -459,6 +459,12 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .tail-send-btn:hover:not(:disabled) { filter: brightness(0.93); }
 .tail-send-btn:active:not(:disabled) { filter: brightness(0.88); }
 .tail-send-btn:disabled { opacity: 0.45; cursor: default; }
+/* 暂停态「继续」钮（在 .tail-input 顶端，点后状态回 running 即消失）：仅重启 loop、不发送任何消息。 */
+.tail-resume-row { display: flex; justify-content: flex-start; margin-bottom: var(--tree-space-1); }
+.tail-resume-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--tree-space-1); padding: 4px var(--tree-space-2); background: var(--tree-accent); color: var(--tree-bg-panel); border: 1px solid transparent; border-radius: var(--tree-radius-md); font-size: var(--tree-font-xs); line-height: 1.5; cursor: pointer; }
+.tail-resume-btn:hover:not(:disabled) { filter: brightness(0.93); }
+.tail-resume-btn:active:not(:disabled) { filter: brightness(0.88); }
+.tail-resume-btn:disabled { opacity: 0.45; cursor: default; }
 /* 尾输入字数/token 统计：dim 小字右对齐贴文尾，pointer-events:none 让它只作视觉辅助（点击穿透给 .tail-input 聚焦——光标形态仍由 .tail-input 的 cursor:text 决定），超提示线转 warn 文字色。 */
 .tail-stats { margin-top: var(--tree-space-1); text-align: right; font-size: var(--tree-font-xs); line-height: 1.5; color: var(--tree-text-dim); pointer-events: none; }
 .tail-stats.is-over { color: var(--tree-status-warn-text); }
@@ -670,6 +676,8 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .done-line .dot.status-succeeded { background: var(--tree-status-ok); }
 .done-line .dot.status-failed { background: var(--tree-status-danger); }
 .done-line .dot.status-pending { background: var(--tree-status-pending); }
+.done-line .dot.status-paused { background: var(--tree-status-paused); }
+.done-line .dot.status-suspended { background: var(--tree-status-suspended); }
 /* 终态文字标签（done 行与 SubThread 卡）：WP21 起走基座 .badge.is-ok/is-danger/is-neutral，无独立 .done-state。 */
 /* 单条工具失败标签：与 .terminal.err 红框并存，一眼看出哪条挂了；颜色走 badge 变体，此处仅留定位边距。 */
 .tool-failed-label { margin-left: var(--tree-space-2); }

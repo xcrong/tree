@@ -319,6 +319,20 @@ export function interruptThread(id: string): Promise<void> {
   });
 }
 
+// 协作式暂停：running 线程在下一个安全边界才真正变 paused（状态暂时仍可能是 running）；
+// 系统性暂停 suspended 同样用 resumeThread 续跑。两者对 Thread 与 SubThread 均可用。
+export function pauseThread(id: string): Promise<void> {
+  return req<void>(`/api/threads/${encodeURIComponent(id)}/pause`, {
+    method: "POST",
+  });
+}
+
+export function resumeThread(id: string): Promise<void> {
+  return req<void>(`/api/threads/${encodeURIComponent(id)}/resume`, {
+    method: "POST",
+  });
+}
+
 // Thread 级联删整棵子树（先子后父逐条 thread.deleted）；SubThread 删单个。
 // 跑中禁删（后端 409），调用方展示 {error} 原文。
 export function deleteThread(id: string): Promise<void> {

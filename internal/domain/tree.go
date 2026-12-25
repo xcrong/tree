@@ -225,7 +225,9 @@ const (
 	StatusSucceeded   Status = "succeeded"
 	StatusFailed      Status = "failed"
 	StatusCancelled   Status = "cancelled"
-	StatusInterrupted Status = "interrupted" // 进程重启打断：turn 未收尾，恢复时按尾部形状修复后续跑（见 engine.ResumeInterrupted）
+	StatusPaused      Status = "paused"      // 用户手动暂停：在边界停下，须用户恢复
+	StatusSuspended   Status = "suspended"   // 系统性暂停（更新/重启/优雅退出）：在边界停下，新进程自动续跑
+	StatusInterrupted Status = "interrupted" // 进程崩溃/强杀兜底：断点不在边界，恢复时按尾部形状修复后续跑（见 engine.ResumeInterrupted）
 	StatusArchived    Status = "archived"
 )
 

@@ -196,7 +196,7 @@ func (s *Service) Serve() error {
 	return nil
 }
 
-// Shutdown 关闭服务并同步 Thread（幂等）：杀在途后台命令、落盘、关 MCP 与监听。
+// Shutdown 关闭服务并同步 Thread（幂等）：系统暂停在跑 turn、杀在途后台命令、落盘、关 MCP 与监听。
 func (s *Service) Shutdown() {
 	s.once.Do(func() {
 		// 先关监听放端口：交接重启时新实例正在等这个端口（BindRetry 有上限），
@@ -204,6 +204,7 @@ func (s *Service) Shutdown() {
 		_ = s.hs.Close()
 		slog.Info("关闭服务，同步 Thread")
 		s.eng.ShutdownBgJobs() // 后台命令不孤立存活：退出前强制杀全部在途 bg 并落 killed 唤醒块
+		s.eng.SuspendAll()     // 在跑 turn 在边界落 suspended，下次启动 ResumeInterrupted 自动续跑
 		if err := s.eng.Sync(); err != nil {
 			slog.Warn("退出同步 Thread 失败", "dir", s.threadDir, "err", logging.ErrText(err, 200))
 		}

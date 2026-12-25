@@ -172,6 +172,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/threads/{id}/attachments", s.uploadAttachment)
 	mux.HandleFunc("GET /api/threads/{id}/attachments/{attId}", s.downloadAttachment)
 	mux.HandleFunc("POST /api/threads/{id}/interrupt", s.interrupt)
+	mux.HandleFunc("POST /api/threads/{id}/pause", s.pause)
+	mux.HandleFunc("POST /api/threads/{id}/resume", s.resume)
 	mux.HandleFunc("DELETE /api/threads/{id}", s.removeThread)
 	mux.HandleFunc("POST /api/threads/{id}/archive", s.archive)
 	mux.HandleFunc("POST /api/threads/{id}/seen", s.markSeen)

@@ -298,6 +298,9 @@ export default function BlockStream({
   onAutoFocused,
   onFork,
   comments,
+  paused = false,
+  resuming = false,
+  onResume,
 }: {
   thread: Thread | undefined;
   /** SubThread 的父 Thread：有值时流尾出「回到父 Thread」快捷入口（阅读落点在底部）；顶层 Thread 恒 undefined。 */
@@ -318,6 +321,12 @@ export default function BlockStream({
   onFork?: (threadId: string, messageIndex: number) => void;
   /** 边注评论控制器（App 的 useComments）；SelectionQuote 与 CommentsRail 共用。 */
   comments?: CommentsController;
+  /** 选中 Thread 处于暂停态（paused/suspended）：尾部编辑器内出「继续」钮（不发送新消息，仅重启 loop）。 */
+  paused?: boolean;
+  /** 继续请求飞行中：钮显「继续中…」并禁重入。 */
+  resuming?: boolean;
+  /** 调后端 POST /api/threads/{id}/resume。 */
+  onResume?: () => void;
 }) {
   const t = useT();
   // SubThread Map 按签名 memo：childSubThreads 数组每次 filter 都是新引用，按签名冻住，
@@ -600,7 +609,7 @@ export default function BlockStream({
         )}
         {/* Branch Branch 无 loop 不显示输入；此处 thread 恒为非 Branch（Thread/SubThread），故恒显示。 */}
         {/* 后端草稿兜底刷新/重启：key 跟 thread 走，切 Thread 重挂装内存或后端草稿。 */}
-        <TailInput key={tailKey(thread.id)} threadId={thread.id} sending={sending} running={thread.status === "running"} onSend={onSend} initialDraft={thread.draft} autoFocus={autoFocusThread} onAutoFocused={onAutoFocused} />
+        <TailInput key={tailKey(thread.id)} threadId={thread.id} sending={sending} running={thread.status === "running"} onSend={onSend} initialDraft={thread.draft} autoFocus={autoFocusThread} onAutoFocused={onAutoFocused} paused={paused} resuming={resuming} onResume={onResume} />
       </div>
       {/* 回到底部钮：零高 sticky dock 贴 .scroll 视口底右（随主区列宽/底栏自动让位，
           不占滚动高度故不改 gap 口径）；贴底时按 gap 卸载，不留在 Tab 序里。 */}

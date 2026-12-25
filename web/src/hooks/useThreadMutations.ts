@@ -5,7 +5,9 @@ import {
   deleteThread,
   getThread,
   interruptThread,
+  pauseThread,
   promptThread,
+  resumeThread,
   setThreadProvider,
   steerThread,
   switchProvider,
@@ -39,6 +41,10 @@ export function useThreadMutations({
   activeBranch,
   sending,
   stopping,
+  pauseRequestedId,
+  resumePendingId,
+  setPauseRequestedId,
+  setResumePendingId,
   openBranchIds,
   recentRef,
   branchesRef,
@@ -66,6 +72,12 @@ export function useThreadMutations({
   activeBranch?: Branch;
   sending: boolean;
   stopping: boolean;
+  /** 已请求暂停但状态尚未落到 paused 的窗口按 threadId 记，切 Thread 不串味。 */
+  pauseRequestedId: string | null;
+  /** 继续请求飞行中的 threadId。 */
+  resumePendingId: string | null;
+  setPauseRequestedId: React.Dispatch<React.SetStateAction<string | null>>;
+  setResumePendingId: React.Dispatch<React.SetStateAction<string | null>>;
   openBranchIds: string[];
   recentRef: RefObject<string[]>;
   branchesRef: RefObject<Branch[]>;
@@ -275,6 +287,9 @@ export function useThreadMutations({
       // 只在起新 turn（prompt）时清掉上轮残留增量，turn_started 会再建空增量。
       // steer 不发 turn_started，清 live 会把已流出的思考抹掉直到 reasoning_done 全量回填。
       if (!isSteer) {
+        // 发消息会起新 turn（含从 paused/suspended 直接续跑）：清掉上一轮残留的暂停飞行态，
+        // 否则同一 Thread 再变 running 时会被误显成「暂停中…」并禁重入暂停钮。
+        setPauseRequestedId((cur) => (cur === selected.id ? null : cur));
         setLiveMap((prev) => {
           if (!(selected.id in prev)) return prev;
           const next = { ...prev };
@@ -302,7 +317,7 @@ export function useThreadMutations({
         setSending(false);
       }
     },
-    [selected, sending, stopping, setLiveMap, activeBranch, handleCreate, residentKeepIds, setThreads, setSending, setBackendText],
+    [selected, sending, stopping, setLiveMap, setPauseRequestedId, activeBranch, handleCreate, residentKeepIds, setThreads, setSending, setBackendText],
   );
 
   // 终端选中 -> Thread：插入 = 进该 Thread 的编辑器草稿并切过去，留空给用户加指令；
@@ -346,11 +361,50 @@ export function useThreadMutations({
     }
   }, [selected, stopping, setBackendText, setStopping]);
 
+  // 底栏暂停：协作式请求，后端在下一个安全边界才把 running 置成 paused；
+  // 请求成功后仍用 pauseRequestedId 撑住「已请求、状态暂时仍是 running」窗口的「暂停中…」与禁重入，
+  // 直到 SSE thread.interrupted(paused/suspended) 或其它终态把状态带离 running。409/404 直接展示后端中文 {error}。
+  const handlePause = useCallback(async () => {
+    if (!selected || selected.status !== "running" || stopping || pauseRequestedId === selected.id) return;
+    setPauseRequestedId(selected.id);
+    try {
+      await pauseThread(selected.id);
+    } catch (e) {
+      setPauseRequestedId((cur) => (cur === selected.id ? null : cur));
+      log.warn("app.pause_failed", "暂停失败 thread=" + selected.id, e);
+      const msg = t("暂停失败：{msg}", { msg: toErrorMessage(e) });
+      setBackendText(msg);
+      showToast(msg, "error");
+    }
+  }, [selected, stopping, pauseRequestedId, setPauseRequestedId, setBackendText]);
+
+  // 底栏继续：paused/suspended 置回 running 并续跑；乐观切回 running 再补拉全量对齐后端真值。
+  const handleResume = useCallback(async () => {
+    if (!selected || (selected.status !== "paused" && selected.status !== "suspended") || resumePendingId === selected.id) return;
+    setResumePendingId(selected.id);
+    try {
+      await resumeThread(selected.id);
+      setPauseRequestedId((cur) => (cur === selected.id ? null : cur));
+      setThreads((prev) => prev.map((x) => (x.id === selected.id ? { ...x, status: "running" as const } : x)));
+      getThread(selected.id)
+        .then((full) => setThreads((prev) => landThreadFull(prev, full, { keep: residentKeepIds() })))
+        .catch((e) => log.warn("app.resume_refetch_failed", "继续后补拉失败 thread=" + selected.id, e));
+    } catch (e) {
+      log.warn("app.resume_failed", "继续失败 thread=" + selected.id, e);
+      const msg = t("继续失败：{msg}", { msg: toErrorMessage(e) });
+      setBackendText(msg);
+      showToast(msg, "error");
+    } finally {
+      setResumePendingId((cur) => (cur === selected.id ? null : cur));
+    }
+  }, [selected, resumePendingId, setPauseRequestedId, setResumePendingId, setThreads, residentKeepIds, setBackendText]);
+
   const handleSidebarDelete = useCallback((id: string) => { void handleDelete(id); }, [handleDelete]);
   const handleSidebarArchive = useCallback((id: string, archived: boolean) => { void handleArchive(id, archived); }, [handleArchive]);
   // StatusBar 当前非 memo，也一并稳定引用：避免日后包 memo 时再被 inline 击穿。
   const handleStatusBarChange = useCallback((next: StatusInfo) => { void handleStatusChange(next); }, [handleStatusChange]);
   const handleStatusBarStop = useCallback(() => { void handleStop(); }, [handleStop]);
+  const handleStatusBarPause = useCallback(() => { void handlePause(); }, [handlePause]);
 
   return {
     handleDelete,
@@ -363,5 +417,7 @@ export function useThreadMutations({
     handleSidebarArchive,
     handleStatusBarChange,
     handleStatusBarStop,
+    handleStatusBarPause,
+    handleResume,
   };
 }

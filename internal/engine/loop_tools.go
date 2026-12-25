@@ -31,7 +31,10 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		if ctx.Err() != nil {
 			// 批次被中断：尚未执行的剩余调用当场各落一条合成 toolresult 闭合批次，
 			// 不让历史尾部停在悬空 toolcall（否则下次请求被网关 400，失败还被固化成 Failed）。
-			e.fillInterruptedToolCalls(threadID, calls[i:])
+			e.mu.Lock()
+			pause := e.pauseStatusLocked(threadID)
+			e.mu.Unlock()
+			e.fillInterruptedToolCalls(threadID, calls[i:], pause)
 			e.finishCancelWithSteer(threadID, taskID, base)
 			return false
 		}
@@ -121,14 +124,19 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 }
 
 // fillInterruptedToolCalls 批次中途被打断时，给尚未执行的剩余 toolcall 按出现序各落一条合成错误结果，
-// 当场闭合批次。重启收尾用“进程重启”文案、用户 Interrupt 用“用户中断”文案，语义不同不混写。
+// 当场闭合批次。文案按暂停态区分（paused/suspended/用户中断/重启），语义不同不混写。
 // 已归档时 appendMessageLocked 的封存守卫会拒绝写入（不绕过），留给解封后发请求前的收口。
-func (e *Engine) fillInterruptedToolCalls(threadID string, remaining []providers.Block) {
+func (e *Engine) fillInterruptedToolCalls(threadID string, remaining []providers.Block, pause domain.Status) {
 	if len(remaining) == 0 {
 		return
 	}
 	text := syntheticUserInterruptToolResultText
-	if e.restarting.Load() {
+	switch {
+	case pause == domain.StatusPaused:
+		text = syntheticPauseToolResultText
+	case pause == domain.StatusSuspended:
+		text = syntheticSuspendToolResultText
+	case e.restarting.Load():
 		text = syntheticRestartToolResultText
 	}
 	ids := make([]string, 0, len(remaining))

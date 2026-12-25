@@ -854,16 +854,17 @@ export function useLiveFeed({
         }
         if (t === "thread.completed" || t === "thread.failed" || t === "thread.interrupted") {
           dropPending(tid);
-          // thread.interrupted 载荷带终态字符串（"cancelled"|"interrupted"）：乐观态与后端一致，
-          // 不再把 interrupted 一律先显示成 cancelled；缺失/非法回退 cancelled。
-          const optimistic: Status =
-            t === "thread.completed"
-              ? "succeeded"
-              : t === "thread.failed"
-                ? "failed"
-                : ev.payload === "interrupted"
-                  ? "interrupted"
-                  : "cancelled";
+          // thread.interrupted 载荷带停态字符串（"cancelled"|"interrupted"|"paused"|"suspended"）：
+          // 乐观态与后端一致，不再一律先显示成 cancelled；缺失/非法回退 cancelled。
+          const interruptedPayload = typeof ev.payload === "string" &&
+            (ev.payload === "cancelled" || ev.payload === "interrupted" || ev.payload === "paused" || ev.payload === "suspended")
+            ? (ev.payload as Status)
+            : "cancelled";
+          const optimistic: Status = t === "thread.completed"
+            ? "succeeded"
+            : t === "thread.failed"
+              ? "failed"
+              : interruptedPayload;
           setThreads((prev) => prev.map((x) => (x.id === tid ? { ...x, status: optimistic } : x)));
           if (t === "thread.completed") setBackendText(connectedBackendText());
           else if (t === "thread.failed") setBackendText(failedBackendText());

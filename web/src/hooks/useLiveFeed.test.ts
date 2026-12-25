@@ -92,6 +92,17 @@ describe("liveFeed 缺陷3 终态记忆覆盖 pending", () => {
     expect(unarchivedStatus(id, "archived")).toBe("failed");
     expect(preferTerminalStatus(id, "pending")).toBe("failed");
   });
+
+  test("paused/suspended 不是终态：清掉旧终态记忆，归档解归档不恢复成旧终态", () => {
+    for (const stopStatus of ["paused", "suspended"] as const) {
+      const id = `th_stop_${stopStatus}`;
+      rememberTerminalStatus(id, "succeeded");
+      rememberTerminalStatus(id, stopStatus);
+      rememberTerminalStatus(id, "archived");
+      expect(unarchivedStatus(id, "archived")).toBe("pending");
+      expect(preferTerminalStatus(id, "pending")).toBe("pending");
+    }
+  });
 });
 
 describe("liveFeed 缺陷4 thread.archived 不清 live", () => {
@@ -448,6 +459,28 @@ describe("useLiveFeed assistant_appended 一落盘即真值", () => {
     await flush(); await flush();
     expect(getThreadCalls).toEqual(["th_1"]);
     expect(app.threads[0].messages).toEqual(snapshot.messages);
+  });
+});
+
+// thread.interrupted 载荷扩到四值：paused/suspended 是可续跑停态，不得回退成 cancelled。
+describe("useLiveFeed thread.interrupted 载荷四值透传", () => {
+  test("cancelled/interrupted/paused/suspended 原样落地，非法值回退 cancelled", () => {
+    const app = mount([full("th_1", { status: "running", rev: 5 })]);
+    let seq = 2;
+    for (const [payload, expected] of [
+      ["paused", "paused"],
+      ["suspended", "suspended"],
+      ["interrupted", "interrupted"],
+      ["cancelled", "cancelled"],
+      ["bogus", "cancelled"],
+    ] as const) {
+      const rev = seq;
+      getThreadImpl = async () => full("th_1", { status: expected, rev });
+      eventHandlers.onEvent?.({ type: "thread.interrupted", threadId: "th_1", rev, baseRev: rev - 1, seq, payload } as StreamEvent);
+      expect(app.threads[0].status).toBe(expected);
+      expect(app.backendText).toBe(expected);
+      seq += 1;
+    }
   });
 });
 

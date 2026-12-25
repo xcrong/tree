@@ -120,8 +120,12 @@ export default function App() {
     setSettingsOpen(false);
     getDefaults().then((d) => setDefaults(d)).catch((e) => log.warn("app.defaults_refetch_failed", "关闭设置后补拉默认配置失败", e));
   }, []);
-  // 底栏停止按钮飞行态：防重入，SSE thread.interrupted 回来后 useLiveFeed 置 cancelled。
+  // 底栏停止按钮飞行态：防重入，SSE thread.interrupted 回来后 useLiveFeed 置终态/停态。
   const [stopping, setStopping] = useState(false);
+  // 暂停是协作式请求：成功后按 threadId 保住「已请求、状态暂时仍是 running」窗口的「暂停中…」与禁重入；
+  // 状态一旦离开 running（paused/suspended/终态）或切到别的 Thread，pausing 自动失效。
+  const [pauseRequestedId, setPauseRequestedId] = useState<string | null>(null);
+  const [resumePendingId, setResumePendingId] = useState<string | null>(null);
   // 软件更新小红点：启动空闲调一次 fetchVersion（失败静默不打扰），
   // 有更新时在设置齿轮上打点；进设置页再按需 force 刷新（见 UpdateSection）。
   const [hasUpdate, setHasUpdate] = useState(false);
@@ -335,6 +339,8 @@ export default function App() {
     touchRecent: residency.touchRecent,
     residentKeepIds: residency.residentKeepIds,
   });
+  const pausing = pauseRequestedId !== null && pauseRequestedId === selectedThreadId && selected?.status === "running";
+  const resuming = resumePendingId !== null && resumePendingId === selectedThreadId;
   const threadMutations = useThreadMutations({
     online,
     selected,
@@ -346,6 +352,10 @@ export default function App() {
     activeBranch,
     sending,
     stopping,
+    pauseRequestedId,
+    resumePendingId,
+    setPauseRequestedId,
+    setResumePendingId,
     openBranchIds,
     recentRef: residency.recentRef,
     branchesRef,
@@ -552,6 +562,9 @@ export default function App() {
                 onAutoFocused={layout.handleFocusConsumed}
                 onFork={branchMutations.handleFork}
                 comments={comments}
+                paused={selected?.status === "paused" || selected?.status === "suspended"}
+                resuming={resuming}
+                onResume={threadMutations.handleResume}
               />
             )}
           </div>
@@ -565,7 +578,7 @@ export default function App() {
       {layout.panelMount && (
         <RightPanelMount tid={layout.panelMount.tid} width={layout.rightPanelWidth} panelOpen={layout.showRightPanel} onResize={layout.handleRightPanelResize} onClose={layout.handleCloseRightPanel} onInsert={threadMutations.handleInsertTerminalText} onSend={threadMutations.handleSendTerminalText} />
       )}
-      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={showDiff ? null : gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={threadMutations.handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint={t("SubThread 模型请在设置的「默认模型」配，底栏只改 Thread")} canStop={selected?.status === "running"} stopping={stopping} onStop={threadMutations.handleStatusBarStop} gitBusy={gitBusy} gitAction={gitAction} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} inflight={inflight} />
+      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={showDiff ? null : gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={threadMutations.handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint={t("SubThread 模型请在设置的「默认模型」配，底栏只改 Thread")} canStop={selected?.status === "running"} stopping={stopping} onStop={threadMutations.handleStatusBarStop} canPause={selected?.status === "running"} pausing={pausing} onPause={threadMutations.handleStatusBarPause} gitBusy={gitBusy} gitAction={gitAction} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} inflight={inflight} />
       {settingsOpen && (
         <SettingsDialog
           online={online}

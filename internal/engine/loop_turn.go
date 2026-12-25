@@ -57,7 +57,9 @@ func (s *turnState) finalize() {
 	delete(e.running, threadID)
 	delete(e.cancels, threadID)
 	delete(e.turnTask, threadID)
-	// 成功/失败终态才自动续跑队首回调；取消/中断/归档保留队列不续跑（归档已由归档入口清队）。
+	// 正常终态（含收尾优先的 succeeded）清掉残留暂停请求，不遗留到下一次新 turn。
+	delete(e.pauseReq, threadID)
+	// 成功/失败终态才自动续跑队首回调；取消/中断/暂停/归档保留队列不续跑（归档已由归档入口清队）。
 	var runCtx context.Context
 	var queuedTask string
 	queued := false
@@ -153,8 +155,12 @@ const (
 // prepareIteration 收口上一迭代的悬空 toolcall/steer，构建并按需压缩请求，返回本轮 baseMsgs 口径。
 func (s *turnState) prepareIteration() (*providers.ChatReq, int, prepOutcome) {
 	e, threadID, taskID, ctx := s.e, s.threadID, s.taskID, s.ctx
-	if ctx.Err() != nil {
-		slog.Warn("runLoop 迭代前已取消", "thread", threadID, "task", taskID, "iter", s.iter+1, "elapsed", time.Since(s.loopStart))
+	// 边界优先认暂停请求（ctx 取消是暂停的打断手段；先判 pauseReq 才能落成暂停态而非 cancelled）。
+	e.mu.Lock()
+	_, paused := e.pauseReq[threadID]
+	e.mu.Unlock()
+	if paused || ctx.Err() != nil {
+		slog.Warn("runLoop 迭代前已暂停或取消", "thread", threadID, "task", taskID, "iter", s.iter+1, "elapsed", time.Since(s.loopStart))
 		e.finishCancelWithSteer(threadID, taskID, s.turnBaseMsgs)
 		return nil, 0, prepExit
 	}

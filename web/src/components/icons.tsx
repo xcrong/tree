@@ -18,6 +18,8 @@ export type IconName =
   | "git-push"
   | "git-pull"
   | "stop"
+  | "pause"
+  | "play"
   | "sun"
   | "moon"
   | "monitor"
@@ -154,6 +156,24 @@ const DEFS: Record<IconName, IconDef> = {
     fill: "currentColor",
     stroke: "none",
     children: <rect x="6" y="6" width="12" height="12" />,
+  },
+  // StatusBar 暂停/继续钮（16 方格，尺寸 12）
+  pause: {
+    viewBox: "0 0 16 16",
+    fill: "currentColor",
+    stroke: "none",
+    children: (
+      <>
+        <rect x="4" y="3" width="2.5" height="10" />
+        <rect x="9.5" y="3" width="2.5" height="10" />
+      </>
+    ),
+  },
+  play: {
+    viewBox: "0 0 16 16",
+    fill: "currentColor",
+    stroke: "none",
+    children: <path d="M4.5 3l8 5-8 5z" />,
   },
   // Settings ThemeSunIcon（24 / 原 1.8，尺寸 20；设置页接线留待后续包，本包只收目录）
   sun: {

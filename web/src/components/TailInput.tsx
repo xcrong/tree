@@ -20,6 +20,7 @@ import { resolveSlashItems, sliceSlashRange, type SlashItem } from "./slashItems
 import { countChars, estimateTokens, formatStats, isOverWarn } from "./textStats";
 import { createTailEditorProps } from "./tailInputEditorProps";
 import { tailEditorHelp } from "./tailEditorA11y";
+import { Icon } from "./icons";
 import { showToast } from "../utils/toast";
 import {
   SlashInlineGhost,
@@ -149,6 +150,9 @@ export default function TailInput({
   initialDraft,
   autoFocus = false,
   onAutoFocused,
+  paused = false,
+  resuming = false,
+  onResume,
 }: {
   threadId: string;
   sending: boolean;
@@ -159,6 +163,12 @@ export default function TailInput({
   /** 移动端新建后聚焦：true 时编辑器就绪即 focus 到末尾，聚焦完回调消费。 */
   autoFocus?: boolean;
   onAutoFocused?: () => void;
+  /** Thread 处于暂停态（paused/suspended）：编辑器内出「继续」钮，点后仅重启 loop、不发送新消息（状态变 running 即消失）。 */
+  paused?: boolean;
+  /** 继续请求飞行中：钮显「继续中…」并禁重入。 */
+  resuming?: boolean;
+  /** 调后端 POST /api/threads/{id}/resume。 */
+  onResume?: () => void;
 }) {
   const t = useT();
   const sendingRef = useRef(sending);
@@ -845,6 +855,26 @@ export default function TailInput({
   return (
     <TailImageCtx.Provider value={retryValue}>
       <div className="tail-input" onClick={handleWrapClick}>
+        {paused && (
+          <div className="tail-resume-row">
+            {/* mousedown 先 preventDefault：点钮不让编辑器失焦丢选区；继续本身不往 message 流落任何内容。 */}
+            <button
+              type="button"
+              className="tail-resume-btn"
+              disabled={resuming}
+              title={resuming ? t("继续中…") : t("继续运行该 Thread：从已落盘历史重启 loop，不发送新消息")}
+              aria-label={resuming ? t("继续中") : t("继续运行该 Thread")}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onResume?.();
+              }}
+            >
+              <Icon name="play" size={12} />
+              {resuming ? t("继续中…") : t("继续运行")}
+            </button>
+          </div>
+        )}
         <div className="tail-editor-slot">
           <EditorContent editor={editor} />
         </div>

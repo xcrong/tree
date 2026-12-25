@@ -79,6 +79,16 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 			}
 			return
 		}
+		// assistant 已落盘 toolcall 但工具还没开跑就收到暂停：整批补合成结果闭合后落暂停态，
+		// 绝不执行这批工具（副作用未知），恢复时从已闭合的批次后重放。
+		e.mu.Lock()
+		pause := e.pauseStatusLocked(threadID)
+		e.mu.Unlock()
+		if pause != "" {
+			e.fillInterruptedToolCalls(threadID, calls, pause)
+			e.finishCancelWithSteer(threadID, taskID, s.turnBaseMsgs)
+			return
+		}
 		if !s.handoffTools(calls) {
 			return
 		}
@@ -132,6 +142,8 @@ func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, trunc
 			}
 		}
 	}
+	// 零工具正常收尾优先：在途暂停请求作废，不遗留到 finalize。
+	delete(e.pauseReq, threadID)
 	delete(e.running, threadID)
 	delete(e.cancels, threadID)
 	base, rev := e.bumpRevLocked(threadID)
@@ -139,14 +151,34 @@ func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, trunc
 	return "done", curLen, base, rev
 }
 
-// finishCancel 落终态并发 thread.interrupted：Payload 带真实终态字符串（cancelled|interrupted，
-// 与 domain.Status 值一致），前端据此区分用户取消与重启中断，不再一律乐观成 cancelled。
-func (e *Engine) finishCancel(threadID string) {
-	// 重启收尾取消不是用户取消：落 interrupted 待新进程续跑，不落 cancelled（语义：没做完，非放弃）。
+// finishPaused 落协作式暂停态（paused/suspended）：不置 Unread/DoneAt、不唤醒父、不发完成/失败事件，
+// 只发 thread.interrupted 并带暂停态字符串；rev bump + save 与终态同口径。
+func (e *Engine) finishPaused(threadID string, status domain.Status) {
+	baseRev, rev := e.setStatus(threadID, status)
+	e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Payload: string(status), Rev: rev, BaseRev: baseRev})
+}
+
+// takePauseDecisionLocked 在 e.mu 内原子判定暂停出口（调用方须持 e.mu）：
+// 有 pauseReq 则消费并返回其目标状态；重启收尾而无 pauseReq 则落 suspended。
+func (e *Engine) takePauseDecisionLocked(threadID string) (domain.Status, bool) {
+	if status, ok := e.takePauseLocked(threadID); ok {
+		return status, true
+	}
 	if e.restarting.Load() {
-		slog.Info("runLoop 重启收尾中断", "thread", threadID)
-		baseRev, rev := e.setStatus(threadID, domain.StatusInterrupted)
-		e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Payload: string(domain.StatusInterrupted), Rev: rev, BaseRev: baseRev})
+		return domain.StatusSuspended, true
+	}
+	return "", false
+}
+
+// finishCancel 落终态并发 thread.interrupted：Payload 带真实终态字符串（cancelled|paused|suspended，
+// 与 domain.Status 值一致），前端据此区分用户取消、手动暂停与系统暂停，不再一律乐观成 cancelled。
+func (e *Engine) finishCancel(threadID string) {
+	e.mu.Lock()
+	status, pause := e.takePauseDecisionLocked(threadID)
+	e.mu.Unlock()
+	if pause {
+		slog.Info("runLoop Thread暂停", "thread", threadID, "status", status)
+		e.finishPaused(threadID, status)
 		return
 	}
 	slog.Warn("runLoop Thread取消", "thread", threadID)
@@ -158,8 +190,14 @@ func (e *Engine) finishCancel(threadID string) {
 // 判定「未消费 steer」与落终态在同一 e.mu 临界区内原子完成，杜绝 steer 抢在两者之间落盘成孤儿；
 // 若发现未消费 steer，则按 continue-new 起新 turn 消费并返回 true，调用方须直接 return，
 // 不再发终态事件或 wakeParent（避免假终态与父收到重复 done）。
+// 暂停/系统收尾期间一律不走新 turn：落暂停态，留已落盘消息给恢复后消费。
 func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, payload, wakeText string) bool {
 	e.mu.Lock()
+	if status, pause := e.takePauseDecisionLocked(threadID); pause {
+		e.mu.Unlock()
+		e.finishPaused(threadID, status)
+		return false
+	}
 	if runCtx, nextTask, ok := e.continueSteerOnTerminalLocked(threadID, taskID, turnBaseMsgs); ok {
 		e.mu.Unlock()
 		slog.Info("runLoop 失败后发现未消费 steer，起新 turn 续跑", "thread", threadID, "task", taskID, "next", nextTask)
@@ -185,14 +223,15 @@ func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, 
 	return false
 }
 
+// finishCancelWithSteer 先看 pauseReq/重启收尾：命中则落 paused/suspended 且绝不起新 turn；
+// 已入队的 PendingSteer 由 runLoop defer 的 finalize 落盘为普通 user 消息，恢复时 buildReq 自然带上。
 func (e *Engine) finishCancelWithSteer(threadID, taskID string, turnBaseMsgs int) bool {
-	if e.restarting.Load() {
-		// 重启收尾：留 interrupted 与新盘面消息给新进程恢复，不在退出前起新 turn。
-		e.drainPendingSteer(threadID)
-		e.finishCancel(threadID)
+	e.mu.Lock()
+	if status, pause := e.takePauseDecisionLocked(threadID); pause {
+		e.mu.Unlock()
+		e.finishPaused(threadID, status)
 		return false
 	}
-	e.mu.Lock()
 	if runCtx, nextTask, ok := e.continueSteerOnTerminalLocked(threadID, taskID, turnBaseMsgs); ok {
 		e.mu.Unlock()
 		slog.Info("runLoop 取消后发现未消费 steer，起新 turn 续跑", "thread", threadID, "task", taskID, "next", nextTask)

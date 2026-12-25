@@ -95,7 +95,8 @@ func (e *Engine) drainPendingSteer(threadID string) bool {
 // 当前 loop 已过新消息检查，空挡插入会成孤儿，须走起新 turn 分支。
 func isTurnTerminal(s domain.Status) bool {
 	switch s {
-	case domain.StatusSucceeded, domain.StatusFailed, domain.StatusCancelled, domain.StatusInterrupted:
+	case domain.StatusSucceeded, domain.StatusFailed, domain.StatusCancelled, domain.StatusInterrupted,
+		domain.StatusPaused, domain.StatusSuspended:
 		return true
 	}
 	return false
@@ -137,7 +138,9 @@ func hasUnconsumedSteer(msgs []domain.Message, base int) bool {
 // 回 (ctx, taskID, true)。调用方返回 true 时须直接收尾，不得再落终态/发终态事件/唤醒父，
 // 避免假终态与重复 wakeParent；新 turn 的基线包含这批消息，故后续再失败不会无限续跑。
 func (e *Engine) continueSteerOnTerminalLocked(threadID, taskID string, turnBaseMsgs int) (context.Context, string, bool) {
-	if taskID == "" || e.turnTask[threadID] != taskID || e.restarting.Load() || e.bgClosed.Load() {
+	// 暂停态线程绝不被未消费 steer/杀出口重新顶起来：只能经 ResumeThread 或系统重启续跑。
+	_, paused := e.pauseReq[threadID]
+	if taskID == "" || e.turnTask[threadID] != taskID || e.restarting.Load() || e.bgClosed.Load() || paused {
 		return nil, "", false
 	}
 	h, ok := e.convLocked(threadID)

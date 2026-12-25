@@ -385,8 +385,8 @@ func TestUnknownToolTextContinuesSameTurn(t *testing.T) {
 	}
 }
 
-// thread.interrupted 的 Payload 必须是真实终态字符串（cancelled|interrupted，与 domain.Status 同值）：
-// 前端据 payload 区分用户取消与重启中断，缺失会被一律乐观成 cancelled。
+// thread.interrupted 的 Payload 必须是真实终态字符串（cancelled|paused|suspended，与 domain.Status 同值）：
+// 前端据 payload 区分用户取消、手动暂停与系统暂停，缺失会被一律乐观成 cancelled。
 func TestInterruptedEventCarriesTerminalPayload(t *testing.T) {
 	bus := events.NewEventBus()
 	e := New(&stubText{text: "ok"}, bus, tools.NewRegistry())
@@ -405,8 +405,8 @@ func TestInterruptedEventCarriesTerminalPayload(t *testing.T) {
 	e.finishCancel(th.ID)
 	select {
 	case ev := <-sub:
-		if ev.Type != events.EventThreadInterrupted || ev.Payload != string(domain.StatusInterrupted) {
-			t.Fatalf("重启收尾应发 thread.interrupted/interrupted，实际 %s payload=%v", ev.Type, ev.Payload)
+		if ev.Type != events.EventThreadInterrupted || ev.Payload != string(domain.StatusSuspended) {
+			t.Fatalf("重启收尾应发 thread.interrupted/suspended，实际 %s payload=%v", ev.Type, ev.Payload)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("未收到 thread.interrupted（重启）")

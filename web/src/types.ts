@@ -10,6 +10,8 @@ export type Status =
   | "failed"
   | "cancelled"
   | "interrupted"
+  | "paused"
+  | "suspended"
   | "archived";
 
 export type ThreadKind = "worker" | "explorer" | "reviewer";
@@ -399,7 +401,7 @@ export interface SubThread extends Thread {
 //   thread.inflight_changed / thread.comment_created / thread.comment_updated / thread.comment_deleted /
 //   branch.deleted。
 // 载荷口径：thread.comment_created/updated payload 为 CommentInfo（小驼峰），thread.comment_deleted 为 string(comment id)；
-// thread.interrupted payload 为终态字符串 "cancelled"|"interrupted"（缺失/非法回退 cancelled）；
+// thread.interrupted payload 为停态字符串 "cancelled"|"interrupted"|"paused"|"suspended"（缺失/非法回退 cancelled）；
 // thread.archived payload 为 bool（true=归档，false=取消归档）；thread.assistant_appended 与 thread.tool_finished 均为 {messages,total}；
 // thread.retrying payload 为 {attempt,maxAttempts,delayMs,error?}（可恢复错误重试中，瞬时事件不落盘）；
 // thread.compacted payload 为压缩后模型窗口条数；thread.task_updated 见下方增量清单。

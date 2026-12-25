@@ -63,6 +63,8 @@
   --tree-status-warn: #e6a700;
   --tree-status-warn-text: #8a5f00;   /* warn 文字色（填充色仍用 --tree-status-warn；达 AA：白底 5.65:1、badge 底 4.96:1） */
   --tree-status-pending: #8a8a8a;
+  --tree-status-paused: #8a5f00;      /* 用户手动暂停（非终态，可继续） */
+  --tree-status-suspended: #41669e;   /* 系统性暂停（更新/重启/优雅退出后可续跑） */
   --tree-mask: rgba(0, 0, 0, 0.35);   /* 弹窗遮罩 */
 
   /* —— 颜色：代码 / 终端（两模式共用，终端恒为暗面） —— */
@@ -174,6 +176,8 @@ html[data-theme="dark"] {
   --tree-status-warn: #d9a400;
   --tree-status-warn-text: #d9a400;   /* 深色 warn 填充色本身达 AA（panel 7.71:1、badge 6.33:1），文字复用同值 */
   --tree-status-pending: #6b746b;
+  --tree-status-paused: #d9a400;
+  --tree-status-suspended: #79c0ff;
   --tree-mask: rgba(0, 0, 0, 0.6);
 
   --tree-code-block-bg: #1b211d;
@@ -236,6 +240,8 @@ html[data-theme="dark"] {
     --tree-status-warn: #d9a400;
     --tree-status-warn-text: #d9a400;   /* 深色 warn 填充色本身达 AA（panel 7.71:1、badge 6.33:1），文字复用同值 */
     --tree-status-pending: #6b746b;
+    --tree-status-paused: #d9a400;
+    --tree-status-suspended: #79c0ff;
     --tree-mask: rgba(0, 0, 0, 0.6);
 
     --tree-code-block-bg: #1b211d;

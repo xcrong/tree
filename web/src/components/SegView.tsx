@@ -192,6 +192,10 @@ function SpawnCardView({
             <span className="badge is-neutral">{t("待启动")}</span>
           ) : status === "interrupted" ? (
             <span className="badge is-neutral">{t("已中断")}</span>
+          ) : status === "paused" ? (
+            <span className="badge is-neutral">{t("已暂停")}</span>
+          ) : status === "suspended" ? (
+            <span className="badge is-neutral">{t("已挂起")}</span>
           ) : status === "archived" ? (
             <span className="badge is-neutral">{t("已归档")}</span>
           ) : null}

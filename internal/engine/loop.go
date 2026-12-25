@@ -30,8 +30,11 @@ type Engine struct {
 	// turnTask 记每个 Thread 当前 turn 的归属 taskID：成功收尾先清 running 与 defer 清理之间有窗口，
 	// 窗口内新 turn 可抢跑登记；旧 loop 的 defer 凭归属不匹配不抹新 turn 的 running/cancels。
 	turnTask map[string]string
+	// pauseReq 记已请求但尚未在边界落盘的协作式暂停（paused=用户手动，suspended=系统性），
+	// 持 e.mu，懒初始化同 turnTask；消费点先读它决定落暂停态还是走原取消路径。
+	pauseReq map[string]domain.Status
 	// restarting 为 true 时（线上 bin 更新重启收尾，见 restart.go PrepareRestart）：
-	// 新 prompt/steer/spawn 一律拒，取消落 interrupted 而非 cancelled，
+	// 新 prompt/steer/spawn 一律拒，取消落 suspended 而非 cancelled，
 	// 子唤醒父只入 WakeQueue 不起新 loop（队列已落盘，新进程恢复时消费），保证 syscall.Exec 前盘面干净。
 	restarting atomic.Bool
 	// bgClosed 为程序停止受理门：ShutdownBgJobs 置位后不再受理新后台命令，AbortRestart 回滚时清除。
@@ -115,6 +118,7 @@ func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engin
 		locks:           map[string]*sync.Mutex{},
 		cancels:         map[string]context.CancelFunc{},
 		turnTask:        map[string]string{},
+		pauseReq:        map[string]domain.Status{},
 		repoLocks:       map[string]*sync.RWMutex{},
 		bgJobs:          map[string]*bgRuntime{},
 		provider:        p,
@@ -294,10 +298,79 @@ func (e *Engine) Interrupt(threadID string) error {
 
 func (e *Engine) cancelDFS(id string) {
 	for _, cid := range e.collectSubtreeLocked(id) {
+		// Interrupt/归档/删除都清残留暂停请求，避免下次新 turn 一开就撞上旧暂停。
+		delete(e.pauseReq, cid)
 		if cancel, ok := e.cancels[cid]; ok {
 			cancel()
 		}
 	}
+}
+
+// requestPauseLocked 登记暂停请求并打断在途 provider 流/前台工具 ctx（调用方须持 e.mu）。
+// 暂停请求不直接改状态：由 runLoop 在边界或工具批次闭合后落盘暂停态。
+func (e *Engine) requestPauseLocked(id string, status domain.Status) {
+	if e.pauseReq == nil {
+		e.pauseReq = map[string]domain.Status{}
+	}
+	e.pauseReq[id] = status
+	if cancel, ok := e.cancels[id]; ok {
+		cancel()
+	}
+}
+
+// pauseStatusLocked 读暂停请求的目标状态（空=无暂停请求，调用方须持 e.mu）。
+func (e *Engine) pauseStatusLocked(id string) domain.Status {
+	return e.pauseReq[id]
+}
+
+// takePauseLocked 取出并清掉暂停请求（调用方须持 e.mu）。
+func (e *Engine) takePauseLocked(id string) (domain.Status, bool) {
+	status, ok := e.pauseReq[id]
+	if ok {
+		delete(e.pauseReq, id)
+	}
+	return status, ok
+}
+
+// PauseThread 请求在边界暂停单个 Thread/SubThread：只登记 paused 并打断在途 ctx，
+// 不级联子树（子继续跑，done 落父 WakeQueue 待恢复后消费）；实际落盘由 loop 消费点完成。
+func (e *Engine) PauseThread(threadID string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	h, ok := e.convLocked(threadID)
+	if !ok {
+		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
+	}
+	if *h.status == domain.StatusArchived {
+		return fmt.Errorf("%s%s 已归档，不能暂停%w", h.label(), threadID, apicontract.ErrConflict)
+	}
+	if !e.running[threadID] || *h.status != domain.StatusRunning {
+		return fmt.Errorf("%s%s 未在运行，不能暂停%w", h.label(), threadID, apicontract.ErrConflict)
+	}
+	e.requestPauseLocked(threadID, domain.StatusPaused)
+	return nil
+}
+
+// ResumeThread 恢复 paused/suspended 的 Thread/SubThread，起新 turn 续跑（从已落盘历史重建请求）。
+func (e *Engine) ResumeThread(threadID string) error {
+	e.mu.Lock()
+	h, ok := e.convLocked(threadID)
+	if !ok {
+		e.mu.Unlock()
+		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
+	}
+	if *h.status != domain.StatusPaused && *h.status != domain.StatusSuspended {
+		e.mu.Unlock()
+		return fmt.Errorf("%s%s 状态为 %s，不能恢复%w", h.label(), threadID, *h.status, apicontract.ErrConflict)
+	}
+	delete(e.pauseReq, threadID)
+	*h.status = domain.StatusRunning
+	runCtx, taskID := e.startTurnLocked(context.Background(), threadID)
+	h.save()
+	e.mu.Unlock()
+	slog.Info("恢复暂停 Thread", "thread", threadID, "task", taskID)
+	go e.runLoop(runCtx, threadID, taskID)
+	return nil
 }
 
 // setStatus 置状态并推进该 Thread 的版本（版本随同一次 meta 落盘），返回 (变更前, 变更后) 供事件带出。

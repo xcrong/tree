@@ -506,6 +506,24 @@ func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
+func (s *Server) pause(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.dispatchByKind(id, s.eng.PauseThread, s.eng.PauseThread); err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.dispatchByKind(id, s.eng.ResumeThread, s.eng.ResumeThread); err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
 func (s *Server) removeThread(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := s.dispatchByKind(id, s.eng.DeleteThread, s.eng.DeleteSubThread); err != nil {

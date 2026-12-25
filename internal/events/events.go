@@ -28,7 +28,7 @@ const (
 	EventThreadRetrying     EventType = "thread.retrying" // Payload 为 RetryPayload：可恢复错误重试中（瞬时事件不落盘）
 	EventThreadCompleted    EventType = "thread.completed"
 	EventThreadFailed       EventType = "thread.failed"
-	EventThreadInterrupted  EventType = "thread.interrupted"   // Payload 为终态字符串：cancelled|interrupted（与 domain.Status 值一致；前端缺失回退 cancelled）
+	EventThreadInterrupted  EventType = "thread.interrupted"   // Payload 为终态字符串：cancelled|interrupted|paused|suspended（与 domain.Status 值一致；前端缺失回退 cancelled）
 	EventThreadTitleUpdated EventType = "thread.title_updated" // 标题并行生成完成（runLoop起手LLM精修，不再堵completed，前端refreshOne即可）
 	EventThreadRecapUpdated EventType = "thread.recap_updated" // 轮末小结落库（持久事件，带 Rev/BaseRev；Payload 为 RecapPayload）
 	EventThreadDeleted      EventType = "thread.deleted"

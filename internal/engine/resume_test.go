@@ -44,7 +44,7 @@ func (s *recordingStub) sawToolResult(callID string) (bool, bool) {
 	return false, false
 }
 
-// 线上 bin 重启交接：进行中的 turn 经 PrepareRestart 标 interrupted 落盘，
+// 线上 bin 重启交接：进行中的 turn 经 PrepareRestart 标 suspended 落盘，
 // 新进程 LoadThreads 后 ResumeInterrupted 应续跑至 succeeded，而不是停在 pending 等人重发。
 func TestRestartHandoverResumesInterruptedTurn(t *testing.T) {
 	dir := t.TempDir()
@@ -61,8 +61,8 @@ func TestRestartHandoverResumesInterruptedTurn(t *testing.T) {
 		t.Fatalf("PrepareRestart 失败: %v", err)
 	}
 	got, ok := e1.GetThread(th.ID)
-	if !ok || got.Status != domain.StatusInterrupted {
-		t.Fatalf("重启前应标 interrupted，实际 ok=%v status=%s", ok, got.Status)
+	if !ok || got.Status != domain.StatusSuspended {
+		t.Fatalf("重启前应标 suspended，实际 ok=%v status=%s", ok, got.Status)
 	}
 	if err := e1.Sync(); err != nil {
 		t.Fatalf("Sync 失败: %v", err)
@@ -74,8 +74,8 @@ func TestRestartHandoverResumesInterruptedTurn(t *testing.T) {
 		t.Fatalf("LoadThreads 失败: %v", err)
 	}
 	e2.ensureTestSnapshotBinding() // 落盘的显式绑定 ID 需 resolver 才能解析（见 export_test.go）
-	if got, _ := e2.GetThread(th.ID); got.Status != domain.StatusInterrupted {
-		t.Fatalf("恢复后应保留 interrupted 标记待续跑，实际 %s", got.Status)
+	if got, _ := e2.GetThread(th.ID); got.Status != domain.StatusSuspended {
+		t.Fatalf("恢复后应保留 suspended 标记待续跑，实际 %s", got.Status)
 	}
 	e2.ResumeInterrupted()
 	done := waitThread(t, e2, th.ID, domain.StatusSucceeded, 10*time.Second)
