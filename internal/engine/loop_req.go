@@ -243,25 +243,27 @@ func providerBlocksToThread(blocks []providers.Block) []domain.Block {
 	return append([]domain.Block(nil), blocks...)
 }
 
-func (e *Engine) appendAssistant(threadID string, msg providers.Message) (domain.Message, int, bool) {
+// appendAssistant 落盘 assistant 即 bump 版本并保存（同一 e.mu 临界区，盘上 rev 不落后事件），
+// 供 acceptAssistant 发 thread.assistant_appended；归档/Thread 不存在时 ok=false 且不改任何状态。
+func (e *Engine) appendAssistant(threadID string, msg providers.Message) (domain.Message, int, uint64, uint64, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	// 归档封存守卫在 appendMessageLocked 内（与 setStatus 同口径，只有归档方法能解封）。
+	// 归档封存守卫与 appendMessageLocked 同口径（与 setStatus 同口径，只有归档方法能解封）。
 	h, ok := e.convLocked(threadID)
-	if !ok {
-		return domain.Message{}, 0, false
+	if !ok || *h.status == domain.StatusArchived {
+		return domain.Message{}, 0, 0, 0, false
 	}
 	sm := stampMsg(domain.Message{Role: msg.Role, Blocks: providerBlocksToThread(msg.Blocks)})
-	if !e.appendMessageLocked(h, sm) {
-		return domain.Message{}, 0, false
-	}
-	return sm, len(*h.msgs), true
+	*h.msgs = append(*h.msgs, sm)
+	baseRev, rev := e.bumpRevLocked(threadID)
+	h.save()
+	return sm, len(*h.msgs), baseRev, rev, true
 }
 
 // runTools 执行一批 toolcall，返回是否继续 loop。
 // 全自动放行直接跑；写操作（非 ReadOnly 工具）前写审计（非文件快照，
 // Diff 只是调用描述 JSON，供 UI/单测断言，不做文件回滚）；同 Repo 写互斥。
 // 归档封存：入口及每轮检查 archived，跑中被归档即停（与 setStatus 同口径）。
-// 增量交接：pendingAssistant 为本轮刚落盘的 assistant（首个 tool_finished 附带下发，
-// 后续仅带各自 toolresult），total 为落盘后总条数，前端对齐即 append、不齐回退全量。
+// 增量交接：assistant 已由 acceptAssistant 落盘并单独发 thread.assistant_appended；
+// 每个 tool_finished 只带该条 toolresult 与落盘后总条数，前端对齐即 append、不齐回退全量。
 // turnBaseMsgs 可选：runLoop 传入本 turn 消息基线，供批次被取消时检查未消费 steer（测试直调可省略）。

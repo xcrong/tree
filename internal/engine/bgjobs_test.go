@@ -46,7 +46,7 @@ func runBgExecTool(t *testing.T, e *Engine, threadID, callID, argsJSON string) (
 	t.Helper()
 	calls := []providers.Block{{Kind: "toolcall", ToolID: callID, Name: "exec", Args: argsJSON}}
 	start := time.Now()
-	if ok := e.runTools(context.Background(), threadID, "task_bg", calls, nil); !ok {
+	if ok := e.runTools(context.Background(), threadID, "task_bg", calls); !ok {
 		t.Fatal("runTools 应返回 true（拒绝也回 toolresult 不炸 loop）")
 	}
 	elapsed := time.Since(start)

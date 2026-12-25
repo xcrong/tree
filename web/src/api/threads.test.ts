@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Branch, Thread } from "../types";
-import { acceptSnapshot, applyResidentLimit, canApplyToolPatch, displayOrder, neighborAfterArchive, neighborAfterDelete, partitionArchived, replaceThread, stripThread, upsertThread } from "./threads";
+import { acceptSnapshot, applyResidentLimit, canApplyAppendPatch, displayOrder, neighborAfterArchive, neighborAfterDelete, partitionArchived, replaceThread, stripThread, upsertThread } from "./threads";
 
 function thread(id: string, opts?: Partial<Thread>): Thread {
   return {
@@ -230,30 +230,30 @@ describe("stripThread", () => {
   });
 });
 
-describe("canApplyToolPatch", () => {
+describe("canApplyAppendPatch", () => {
   test("载荷正好是本地之后的尾部：可贴", () => {
     // 本地 4 条，载荷带 [assistant, toolresult] 2 条，服务端落盘后 6 条。
-    expect(canApplyToolPatch(4, 2, 6)).toBe(true);
-    expect(canApplyToolPatch(4, 1, 5)).toBe(true);
+    expect(canApplyAppendPatch(4, 2, 6)).toBe(true);
+    expect(canApplyAppendPatch(4, 1, 5)).toBe(true);
   });
 
   test("本地比服务端少（跑中 steer 补落、续跑上一轮 assistant 不进事件流）：不可贴", () => {
     // 服务端 6 条里有一条本地没有的 steer，只贴 2 条会让本地 6 条但位置错。
-    expect(canApplyToolPatch(3, 2, 6)).toBe(false);
+    expect(canApplyAppendPatch(3, 2, 6)).toBe(false);
   });
 
   test("本地多一条（工具执行期间落过全量快照，assistant 已被带过）：不可贴", () => {
     // 快照已带 assistant（本地 5 条），载荷又带了 [assistant, toolresult] → 会重复。
-    expect(canApplyToolPatch(5, 2, 6)).toBe(false);
+    expect(canApplyAppendPatch(5, 2, 6)).toBe(false);
   });
 
   test("缺 total 时不贴（宁可拉全量）", () => {
-    expect(canApplyToolPatch(4, 2, undefined)).toBe(false);
+    expect(canApplyAppendPatch(4, 2, undefined)).toBe(false);
   });
 
   test("非驻留（无 messages）不受约束", () => {
-    expect(canApplyToolPatch(undefined, 2, 6)).toBe(true);
-    expect(canApplyToolPatch(undefined, 2, undefined)).toBe(true);
+    expect(canApplyAppendPatch(undefined, 2, 6)).toBe(true);
+    expect(canApplyAppendPatch(undefined, 2, undefined)).toBe(true);
   });
 });
 

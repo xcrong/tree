@@ -10,14 +10,14 @@ export function acceptSnapshot(local: Thread | undefined, fresh: Thread): boolea
   return fresh.rev >= cur;
 }
 
-// tool_finished 增量载荷能否直接贴到本地消息尾部（patch 判定的第二道条件，第一道是事件 rev）。
-// 仅 rev 对得上不够：消息流里有经独立 inflight_changed 落盘、但不进 tool_finished 的追加
-// （排队 steer 的 drain 落盘、续跑迭代里的上一轮 assistant），它们不推进 tool_finished 的 baseRev；
-// 反向地，工具执行期间落过全量快照会把同一条 assistant 先带进本地。
+// assistant_appended / tool_finished 增量载荷能否直接贴到本地消息尾部（patch 判定的第二道条件，第一道是事件 rev）。
+// 仅 rev 对得上不够：消息流里有经独立 inflight_changed 落盘、但不进这两类事件的追加
+// （排队 steer 的 drain 落盘、续跑迭代里的上一轮 assistant），它们不推进事件的 baseRev；
+// 反向地，工具执行期间落过全量快照会把同一条 assistant/toolresult 先带进本地。
 // 两种都会把补丁贴错位置，所以要求「载荷恰好是本地之后的尾部」：
 //   本地条数 + 载荷条数 == total（服务端落盘后总条数）。
 // 非驻留（localCount 为 undefined，只有摘要、无 messages）不贴消息，不受这条约束。
-export function canApplyToolPatch(localCount: number | undefined, incoming: number, total: number | undefined): boolean {
+export function canApplyAppendPatch(localCount: number | undefined, incoming: number, total: number | undefined): boolean {
   if (localCount === undefined) return true;
   if (typeof total !== "number") return false;
   return localCount + incoming === total;

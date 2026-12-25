@@ -140,7 +140,8 @@ type Thread struct {
 	// Rev 是事件粒度版本（随 meta.json 落盘）：每个「发事件且改持久状态」的变更自增一次
 	// （turn_started、每批工具结果 toolresult、compact(auto/手动)、重启修复、spawn 终态等）；
 	// WakeQueue 入队/出队、BgJobs 登记/终态、PendingSteer 入队/出队也各算一次（走 thread.inflight_changed）；
-	// assistant 正文是「无事件追加」不 bump（前端靠 tool_finished 的 Total 与全量快照对齐）。
+	// assistant 正文落盘即 bump Rev 并发 thread.assistant_appended（持久事件），
+	// 前端据此立即并进历史显示 pending 工具卡，不必等 tool_finished 或强刷快照。
 	// 事件的 Rev/BaseRev 与前端快照守卫都读它；草稿不改 Rev。
 	Rev uint64
 	// MessageCount 是消息总条数快照：Messages 未载入时唯一可信口径，载入后等于 len(Messages)。

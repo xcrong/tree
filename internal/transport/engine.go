@@ -11,11 +11,11 @@ import (
 // 事件类型与总线真源在 internal/events（engine 发布、transport 订阅，两边只依赖 events，
 // engine 不反向 import transport）。这里仅保留 transport 内实际使用的别名，其余对外一律用 events.Event*。
 type (
-	Event               = events.Event
-	Cursor              = events.Cursor
-	ToolFinishedPayload = events.ToolFinishedPayload
-	BlockInput          = events.BlockInput
-	EventBus            = events.EventBus
+	Event         = events.Event
+	Cursor        = events.Cursor
+	AppendPayload = events.AppendPayload
+	BlockInput    = events.BlockInput
+	EventBus      = events.EventBus
 )
 
 const (

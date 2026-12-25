@@ -227,7 +227,7 @@ func (e *Engine) convLocked(id string) (convHandle, bool) {
 }
 
 // stampMsg 给消息盖落盘时间章（RFC3339 UTC）：At 已有时不覆盖
-// （appendAssistant 先盖章再经 appendMessageLocked 追加，防止返回值副本丢时间）。
+// （appendAssistant 先盖章再追加，防止返回值副本丢时间）。
 func stampMsg(m domain.Message) domain.Message {
 	if m.At == "" {
 		m.At = time.Now().UTC().Format(time.RFC3339)
@@ -235,7 +235,7 @@ func stampMsg(m domain.Message) domain.Message {
 	return m
 }
 
-// appendMessageLocked 归档封存守卫 + 追加一条消息 + 落盘（appendAssistant/appendToolResult 共用）。
+// appendMessageLocked 归档封存守卫 + 追加一条消息 + 落盘（appendToolResult/steer/restart 共用）。
 func (e *Engine) appendMessageLocked(h convHandle, m domain.Message) bool {
 	if *h.status == domain.StatusArchived {
 		return false

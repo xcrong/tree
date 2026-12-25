@@ -74,7 +74,7 @@ func TestCodemodeParallelAggregate(t *testing.T) {
 
 	code := `const parts = await Promise.all([tools.read({path:"a.txt"}), tools.read({path:"b.txt"})]); text(parts.join("|"));`
 	calls := []providers.Block{{Kind: "toolcall", ToolID: "call_cm1", Name: "codemode", Args: codemodeArgs(t, code)}}
-	if ok := e.runTools(context.Background(), th.ID, "task_cm", calls, nil); !ok {
+	if ok := e.runTools(context.Background(), th.ID, "task_cm", calls); !ok {
 		t.Fatal("codemode 应继续 loop")
 	}
 	got, _ := e.GetThread(th.ID)

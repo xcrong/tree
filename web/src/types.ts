@@ -363,12 +363,12 @@ export interface SubThread extends Thread {
 // 事件统一 thread.* 一套（Thread/SubThread 共用；SubThread 事件带 parentThreadId），另有 branch.deleted
 // （ThreadID 为空、branchId 为被删 Branch，各被删 Thread 的 thread.deleted 先行）；branchId-as-Thread 已作废。
 // 实际枚举（internal/events/events.go EventType）：
-//   thread.created / thread.turn_started / thread.tool_started / thread.tool_finished /
+//   thread.created / thread.turn_started / thread.assistant_appended / thread.tool_started / thread.tool_finished /
 //   thread.retrying / thread.task_updated / thread.completed / thread.failed / thread.interrupted /
 //   thread.title_updated / thread.deleted / thread.archived / thread.compacted /
 //   thread.inflight_changed / branch.deleted。
 // 载荷口径：thread.interrupted payload 为终态字符串 "cancelled"|"interrupted"（缺失/非法回退 cancelled）；
-// thread.archived payload 为 bool（true=归档，false=取消归档）；thread.tool_finished 为 {messages,total}；
+// thread.archived payload 为 bool（true=归档，false=取消归档）；thread.assistant_appended 与 thread.tool_finished 均为 {messages,total}；
 // thread.retrying payload 为 {attempt,maxAttempts,delayMs,error?}（可恢复错误重试中，瞬时事件不落盘）；
 // thread.compacted payload 为压缩后模型窗口条数；thread.task_updated 见下方增量清单。
 //

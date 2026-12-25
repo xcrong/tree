@@ -13,13 +13,15 @@ export interface LiveBuf {
   thinking: string;
   summary: string;
   tool: string;
-  // 当前在流工具名（tool_started 事件带，SSE 的 tool_args_delta 也带 ToolName）：
-  // 走马灯前缀显示，避免参数尾行看不出在跑谁；tool_finished/turn 终态随全清退场。
+  // 当前在流工具名（tool_args_delta 事件带 ToolName）：走马灯前缀显示，
+  // 避免参数尾行看不出在跑谁；assistant_appended/turn 终态随全清退场。
+  // tool_started 只清不设：工具参数真值在 assistant_appended 的 toolcall 块中，
+  // 若在那里再写 toolName 会让已清过的光头 `$ exec` 走马灯复活。
   toolName: string;
   // 压缩暂停期的独立进度块：只由 compact_progress 增量累积，
   // compact_progress_done/压缩完成/终态时清除，不并入正文/思考。
   compact: string;
-  // 已结束的思考块，按到达顺序渲染为 details.reasoning-block；turn 终态/tool_finished 随全清。
+  // 已结束的思考块，按到达顺序渲染为 details.reasoning-block；assistant_appended/turn 终态随全清。
   reasoning: LiveReasoningBlock[];
 }
 
@@ -80,6 +82,7 @@ export function liveBufAfterReasoningDone(
 }
 
 const CLEAR_TYPES = new Set([
+  "thread.assistant_appended",
   "thread.tool_finished",
   "thread.turn_started",
   "thread.completed",
@@ -88,6 +91,8 @@ const CLEAR_TYPES = new Set([
 ]);
 
 export function liveBufAfterEvent(cur: LiveBuf, type: string): LiveBuf {
+  // tool_started 只清本轮 tool 参数与残留工具名，不清正文/思考：
+  // assistant 已落盘即清过 live，名字由历史 toolcall 承载，不再由此复活走马灯。
   if (type === "thread.tool_started") return { ...cur, tool: "", toolName: "" };
   // 压缩进度是独立块：结束/压缩完成时只清它，不动正在流的正文/思考/工具。
   if (type === "compact.done" || type === "thread.compacted") return { ...cur, compact: "" };

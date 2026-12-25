@@ -71,14 +71,14 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		if streak.lastUsage.InputTokens > 0 {
 			s.lastInput = streak.lastUsage.InputTokens
 		}
-		calls, assistantMsg, assistantOK := s.acceptAssistant(msg)
+		calls := s.acceptAssistant(msg)
 		if len(calls) == 0 {
 			if s.handleNoToolsOutcome(req, baseMsgs, msg, streak.lastUsage) == noToolsContinue {
 				continue
 			}
 			return
 		}
-		if !s.handoffTools(calls, assistantMsg, assistantOK) {
+		if !s.handoffTools(calls) {
 			return
 		}
 	}

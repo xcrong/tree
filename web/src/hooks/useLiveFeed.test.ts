@@ -3,6 +3,7 @@ import * as realReact from "react";
 import * as realClient from "../api/client";
 import * as realLog from "../log";
 import type { Branch, StreamEvent, Thread } from "../types";
+import { planSeg } from "../components/segPlan";
 import { inflightDetailsMissing, landThreadFull, mergeResidentSummary } from "../api/threads";
 import { preferTerminalStatus, rememberTerminalStatus, unarchivedStatus } from "../utils/threadStatus";
 import { shouldShowLive } from "../utils/visible";
@@ -362,8 +363,91 @@ describe("useLiveFeed 缺陷5 重放旧 tool_finished 不清在流正文", () =>
     app.setLiveMap({ th_1: streaming });
     eventHandlers.onEvent?.({ type: "thread.tool_finished", threadId: "th_1", rev: 8, baseRev: 7, seq: 2 } as StreamEvent);
     expect(app.liveMap.th_1).toEqual(streaming);
-    eventHandlers.onEvent?.({ type: "thread.tool_finished", threadId: "th_1", rev: 10, baseRev: 9, seq: 3, payload: { messages: [{ role: "assistant", blocks: [{ kind: "text", text: "已落盘" }] }], total: 2 } } as StreamEvent);
+    eventHandlers.onEvent?.({ type: "thread.tool_finished", threadId: "th_1", rev: 10, baseRev: 9, seq: 3, payload: { messages: [{ role: "tool", blocks: [{ kind: "toolresult", toolId: "call_1", text: "已落盘" }] }], total: 2 } } as StreamEvent);
     expect((app.liveMap.th_1 as { text?: string } | undefined)?.text ?? "").toBe("");
+  });
+});
+
+// 缺陷锁定：assistant 落盘即真值，执行期间应先出 pending 工具卡而非光头 `$ exec` 走马灯。
+describe("useLiveFeed assistant_appended 一落盘即真值", () => {
+  test("patch 尾部追加 assistant(含 toolcall+args)+清 live；tool_started 不复活走马灯；tool_finished 只带 toolresult", async () => {
+    const app = mount([full("th_1", {
+      status: "running",
+      rev: 5,
+      messages: [{ Role: "user", Blocks: [{ Kind: "text", Text: "跑一下", ToolID: "", Name: "", Args: "", IsErr: false }] }],
+    })]);
+    app.setLiveMap({
+      th_1: { text: "正文", thinking: "想", summary: "", tool: "{\"cmd\":\"ls\"}", toolName: "exec", compact: "", reasoning: [] },
+    });
+
+    const assistant = {
+      role: "assistant",
+      at: "2026-12-25T00:00:00Z",
+      blocks: [{ kind: "toolcall", toolId: "call_1", name: "exec", args: "{\"cmd\":\"sleep 3\"}" }],
+    };
+    eventHandlers.onEvent?.({ type: "thread.assistant_appended", threadId: "th_1", rev: 6, baseRev: 5, seq: 2, payload: { messages: [assistant], total: 2 } } as StreamEvent);
+    await flush();
+
+    expect(getThreadCalls).toEqual([]);
+    expect(app.threads[0].rev).toBe(6);
+    expect(app.threads[0].messageCount).toBe(2);
+    expect(app.threads[0].messages).toHaveLength(2);
+    expect(app.threads[0].messages![1].Blocks[0]).toMatchObject({
+      Kind: "toolcall", ToolID: "call_1", Name: "exec", Args: "{\"cmd\":\"sleep 3\"}",
+    });
+    expect(app.liveMap.th_1).toEqual(EMPTY_LIVE_BUF); // 保留空条目让 running 期 grove 常驻
+
+    // toolcall 已进历史但无配对 toolresult → pending 卡当场出现（args 预览 + 计时起点）。
+    const plan = planSeg(app.threads[0].messages!, 0, 2);
+    expect(plan).toHaveLength(1);
+    expect(plan[0].t).toBe("group");
+    if (plan[0].t === "group") {
+      expect(plan[0].seq[0]).toMatchObject({
+        t: "tool",
+        item: { name: "exec", args: "{\"cmd\":\"sleep 3\"}", pending: true, startedAt: "2026-12-25T00:00:00Z" },
+      });
+    }
+
+    // 紧随的 tool_started 只改底栏文案，不再往 live 塞 toolName。
+    eventHandlers.onEvent?.({ type: "thread.tool_started", threadId: "th_1", callId: "call_1", seq: 3, payload: "exec" } as StreamEvent);
+    await flush();
+    expect(app.backendText).toBe("tool: exec");
+    expect(app.liveMap.th_1).toEqual(EMPTY_LIVE_BUF);
+
+    // tool_finished 只带该条 toolresult，直接贴到尾部；assistant 不重复。
+    eventHandlers.onEvent?.({ type: "thread.tool_finished", threadId: "th_1", callId: "call_1", rev: 7, baseRev: 6, seq: 4, payload: { messages: [{ role: "tool", blocks: [{ kind: "toolresult", toolId: "call_1", text: "ok" }] }], total: 3 } } as StreamEvent);
+    await flush();
+    expect(getThreadCalls).toEqual([]);
+    expect(app.threads[0].messages).toHaveLength(3);
+    expect(app.threads[0].messages![2].Blocks[0]).toMatchObject({ Kind: "toolresult", ToolID: "call_1", Text: "ok" });
+    const donePlan = planSeg(app.threads[0].messages!, 0, 3);
+    expect(donePlan).toHaveLength(1);
+    if (donePlan[0].t === "group" && donePlan[0].seq[0].t === "tool") {
+      expect(donePlan[0].seq[0].item.pending).toBe(false);
+      expect(donePlan[0].seq[0].item.output).toBe("ok");
+    }
+  });
+
+  test("尾贴不成立时回退全量快照，不插进历史", async () => {
+    const app = mount([full("th_1", {
+      status: "running",
+      rev: 5,
+      messages: [{ Role: "user", Blocks: [] }],
+    })]);
+    const snapshot = full("th_1", {
+      status: "running",
+      rev: 6,
+      messages: [
+        { Role: "user", Blocks: [] },
+        { Role: "assistant", Blocks: [{ Kind: "text", Text: "全量真值", ToolID: "", Name: "", Args: "", IsErr: false }] },
+      ],
+    });
+    getThreadImpl = async () => snapshot;
+    // 本地 1 + 载荷 1 != total 3（中间有一条经 inflight_changed 落盘的 steer）→ 不贴补丁。
+    eventHandlers.onEvent?.({ type: "thread.assistant_appended", threadId: "th_1", rev: 6, baseRev: 5, seq: 2, payload: { messages: [{ role: "assistant", blocks: [{ kind: "text", text: "补丁" }] }], total: 3 } } as StreamEvent);
+    await flush(); await flush();
+    expect(getThreadCalls).toEqual(["th_1"]);
+    expect(app.threads[0].messages).toEqual(snapshot.messages);
   });
 });
 

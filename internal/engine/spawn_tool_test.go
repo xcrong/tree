@@ -103,7 +103,7 @@ func TestSpawnToolCreatesSubThread(t *testing.T) {
 	e := New(gate, events.NewEventBus(), tools.NewRegistry())
 	parent := e.CreateThread(context.Background(), "父目标", []domain.Workspace{{Path: t.TempDir()}})
 	calls := []providers.Block{{Kind: "toolcall", ToolID: "call_spawn1", Name: "spawn", Args: `{"title":"子任务","task":"做点事","kind":"worker"}`}}
-	if ok := e.runTools(context.Background(), parent.ID, "task_1", calls, nil); !ok {
+	if ok := e.runTools(context.Background(), parent.ID, "task_1", calls); !ok {
 		t.Fatal("spawn 工具应继续 loop（返回 true）")
 	}
 	p, _ := e.GetThread(parent.ID)
@@ -167,7 +167,7 @@ func TestSpawnTitleFallback(t *testing.T) {
 	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	parent := e.CreateThread(context.Background(), "父", []domain.Workspace{{Path: t.TempDir()}})
 	calls := []providers.Block{{Kind: "toolcall", ToolID: "c1", Name: "spawn", Args: `{"task":"帮我整理目录结构"}`}}
-	e.runTools(context.Background(), parent.ID, "task_1", calls, nil)
+	e.runTools(context.Background(), parent.ID, "task_1", calls)
 	p, _ := e.GetThread(parent.ID)
 	if len(p.Children) != 1 {
 		t.Fatalf("Children = %v", p.Children)
@@ -208,7 +208,7 @@ func TestSpawnToolDeniedAsToolResult(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := []providers.Block{{Kind: "toolcall", ToolID: "call_" + tc.name, Name: "spawn", Args: tc.args}}
-			if ok := e.runTools(context.Background(), tc.threadID, "task_x", calls, nil); !ok {
+			if ok := e.runTools(context.Background(), tc.threadID, "task_x", calls); !ok {
 				t.Fatal("拒绝也应继续 loop（返回 true），不炸")
 			}
 			var last domain.Message
@@ -234,7 +234,7 @@ func TestSpawnIsReadOnly(t *testing.T) {
 	}
 	th := e.CreateThread(context.Background(), "父", []domain.Workspace{{Path: t.TempDir()}})
 	calls := []providers.Block{{Kind: "toolcall", ToolID: "c1", Name: "spawn", Args: `{"title":"子","task":"做点事"}`}}
-	e.runTools(context.Background(), th.ID, "task_1", calls, nil)
+	e.runTools(context.Background(), th.ID, "task_1", calls)
 	got, _ := e.GetThread(th.ID)
 	if len(got.Diff) != 0 {
 		t.Fatalf("spawn 不应写先存 Diff，实际 %q", got.Diff)

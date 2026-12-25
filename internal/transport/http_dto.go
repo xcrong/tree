@@ -414,9 +414,9 @@ func toBlockDTO(blk domain.Block) (blockDTO, bool) {
 // 纯字符串/布尔/providers.StreamEvent 无透传字段（仅增量），原样透传。
 func sanitizePayload(p any) any {
 	switch v := p.(type) {
-	case ToolFinishedPayload:
+	case AppendPayload:
 		return map[string]any{"messages": toMessages(v.Messages), "total": v.Total}
-	case *ToolFinishedPayload:
+	case *AppendPayload:
 		if v == nil {
 			return nil
 		}

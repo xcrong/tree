@@ -41,6 +41,7 @@ func TestRevBumpsOnPersistentEventsOnly(t *testing.T) {
 	// 流式增量（task_updated）与 tool_started 不进事件流的持久清单，不参与版本号。
 	prevRev := uint64(0)
 	seen := 0
+	sawAssistantAppended := false
 	timeout := time.After(5 * time.Second)
 	for done := false; !done; {
 		select {
@@ -51,6 +52,13 @@ func TestRevBumpsOnPersistentEventsOnly(t *testing.T) {
 			if ev.BaseRev != prevRev || ev.Rev != prevRev+1 {
 				t.Fatalf("事件 %s 的 rev 链断了：base=%d rev=%d，上一次 rev=%d", ev.Type, ev.BaseRev, ev.Rev, prevRev)
 			}
+			if ev.Type == events.EventAssistantAppended {
+				sawAssistantAppended = true
+				p, ok := ev.Payload.(events.AppendPayload)
+				if !ok || len(p.Messages) != 1 || p.Messages[0].Role != "assistant" || p.Total < 1 {
+					t.Fatalf("assistant_appended 载荷不对：%+v", ev.Payload)
+				}
+			}
 			prevRev = ev.Rev
 			seen++
 			done = ev.Type == events.EventThreadCompleted
@@ -58,8 +66,11 @@ func TestRevBumpsOnPersistentEventsOnly(t *testing.T) {
 			t.Fatalf("等 thread.completed 超时，已收 %d 条持久事件（rev=%d）", seen, prevRev)
 		}
 	}
-	if seen < 3 {
-		t.Fatalf("应至少收到 thread.created/turn_started/completed 三条持久事件，实际 %d", seen)
+	if !sawAssistantAppended {
+		t.Fatal("assistant 落盘边界缺少 thread.assistant_appended 持久事件")
+	}
+	if seen < 4 {
+		t.Fatalf("应至少收到 thread.created/turn_started/assistant_appended/completed 四条持久事件，实际 %d", seen)
 	}
 
 	// 盘上 rev 与最后一个事件一致：先 bump → 落盘 → 发事件，客户端拿到的 rev 不得大于盘上的。

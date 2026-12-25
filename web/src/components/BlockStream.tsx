@@ -118,7 +118,7 @@ function SegShell({
 
 // 历史流：memo 冻住，已完成的消息 delta 期不再重解析。
 // 父（BlockStream）每次 live 更新都会重渲染，但此处 props（thread 引用）不变即整棵跳过，
-// 只有 tool_finished/completed 带来的全量刷新才会真正重跑 ReactMarkdown。
+// 只有 assistant_appended/tool_finished/completed 带来的消息更新才会真正重跑 ReactMarkdown。
 const ThreadHistory = memo(function ThreadHistory({
   thread,
   segs,

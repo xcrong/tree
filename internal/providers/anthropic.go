@@ -242,7 +242,8 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	accs := map[int]*anthBlockAcc{}
 	order := []int{}
 	// thinking 块结束时把全量思考单独下发一次：前端据此立刻把走马灯换成折叠块，
-	// 不必等 assistant 消息在 runLoop 落盘（有工具时还要等首个 tool_finished）。
+	// 不必等 assistant 消息在 runLoop 落盘（落盘即发 thread.assistant_appended，
+	// 而有工具时 tool_started 之后还要等工具跑完）。
 	emitReasoningDone := func(a *anthBlockAcc) {
 		if a == nil || a.doneEmitted || a.kind != "thinking" || a.thinking.Len() == 0 {
 			return

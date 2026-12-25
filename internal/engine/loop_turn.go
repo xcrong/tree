@@ -306,8 +306,9 @@ func (s *turnState) handleProviderFailure(req *providers.ChatReq, res providerRe
 	return req, false
 }
 
-// acceptAssistant 做文本回捞与标记清洗后落盘 assistant，返回最终 toolcall 与落盘结果。
-func (s *turnState) acceptAssistant(msg providers.Message) ([]providers.Block, domain.Message, bool) {
+// acceptAssistant 做文本回捞与标记清洗后落盘 assistant，并在落盘边界发
+// thread.assistant_appended（有工具与无工具两种 assistant 都发），返回最终 toolcall。
+func (s *turnState) acceptAssistant(msg providers.Message) []providers.Block {
 	calls := msg.ToolCalls()
 	if len(calls) == 0 {
 		// 文本回捞（删不得，见 textcalls.go 头注）：模型把调用写成正文时解析成 toolcall 再执行，
@@ -324,19 +325,22 @@ func (s *turnState) acceptAssistant(msg providers.Message) ([]providers.Block, d
 		// 保留失败尝试现场供诊断。
 		msg.Blocks = ScrubAssistantBlocks(msg.Blocks)
 	}
-	assistantMsg, _, assistantOK := s.e.appendAssistant(s.threadID, msg)
-	return calls, assistantMsg, assistantOK
+	assistantMsg, total, baseRev, rev, ok := s.e.appendAssistant(s.threadID, msg)
+	if ok {
+		s.e.bus.Publish(events.Event{
+			Type: events.EventAssistantAppended, ThreadID: s.threadID, TaskID: s.taskID,
+			Payload: events.AppendPayload{Messages: []domain.Message{assistantMsg}, Total: total},
+			Rev:     rev, BaseRev: baseRev,
+		})
+	}
+	return calls
 }
 
-// handoffTools 清零未完工连续计数并把本轮 assistant 连同工具批次交给执行器。
-func (s *turnState) handoffTools(calls []providers.Block, assistantMsg domain.Message, assistantOK bool) bool {
+// handoffTools 清零未完工连续计数并把本轮工具批次交给执行器。
+func (s *turnState) handoffTools(calls []providers.Block) bool {
 	// 任一轮真正调工具即清零未完工连续计数（正常工作一次清空，防误伤正常间隔冒号）。
 	s.contStrikes = 0
-	if !assistantOK {
-		return s.e.runTools(s.ctx, s.threadID, s.taskID, calls, nil, s.turnBaseMsgs)
-	}
-	cp := assistantMsg
-	return s.e.runTools(s.ctx, s.threadID, s.taskID, calls, &cp, s.turnBaseMsgs)
+	return s.e.runTools(s.ctx, s.threadID, s.taskID, calls, s.turnBaseMsgs)
 }
 
 type noToolsAction int

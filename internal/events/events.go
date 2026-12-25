@@ -21,6 +21,7 @@ type EventType string
 const (
 	EventThreadCreated      EventType = "thread.created"
 	EventTurnStarted        EventType = "thread.turn_started"
+	EventAssistantAppended  EventType = "thread.assistant_appended" // assistant 落盘即发（持久事件，带 Rev/BaseRev）
 	EventToolStarted        EventType = "thread.tool_started"
 	EventToolFinished       EventType = "thread.tool_finished"
 	EventTaskUpdated        EventType = "thread.task_updated"
@@ -94,11 +95,12 @@ func CountRunningBgJobs(jobs []domain.BackgroundJob) int {
 	return n
 }
 
-// ToolFinishedPayload 是 thread.tool_finished 的增量交接：本轮新落盘消息 + 落盘后总条数。
-// 前端贴补丁需同时满足两个条件：事件信封的 BaseRev 等于本地 rev（事件序列没漏），
-// 且本地条数 + len(Messages) == Total（载荷恰好是本地之后的尾部——消息流里有不进事件流的
-// 追加，rev 对得上不等于本地就是服务端的前缀）。任一不满足就 GET 单 Thread 全量。
-type ToolFinishedPayload struct {
+// AppendPayload 是 thread.assistant_appended 与 thread.tool_finished 共用的增量交接：
+// 本次新落盘消息 + 落盘后总条数。前端贴补丁需同时满足两个条件：事件信封的
+// BaseRev 等于本地 rev（事件序列没漏），且本地条数 + len(Messages) == Total
+// （载荷恰好是本地之后的尾部——消息流里有不进事件流的追加，rev 对得上不等于
+// 本地就是服务端的前缀）。任一不满足就 GET 单 Thread 全量。
+type AppendPayload struct {
 	Messages []domain.Message `json:"messages"`
 	Total    int              `json:"total"`
 }

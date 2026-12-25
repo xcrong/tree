@@ -73,8 +73,8 @@ describe("liveBufAfterReasoningDone", () => {
 });
 
 describe("liveBufAfterEvent", () => {
-  test("tool_started 只清 tool，不清 text/thinking/summary/reasoning", () => {
-    const cur = delta({ text: "A", thinking: "t", summary: "s", tool: "$cmd", reasoning: [{ kind: "reasoning", text: "想" }] });
+  test("tool_started 只清 tool 与 toolName，不清 text/thinking/summary/reasoning", () => {
+    const cur = delta({ text: "A", thinking: "t", summary: "s", tool: "$cmd", toolName: "exec", reasoning: [{ kind: "reasoning", text: "想" }] });
     expect(liveBufAfterEvent(cur, "thread.tool_started")).toEqual({
       text: "A",
       thinking: "t",
@@ -84,6 +84,14 @@ describe("liveBufAfterEvent", () => {
       compact: "",
       reasoning: [{ kind: "reasoning", text: "想" }],
     });
+  });
+
+  test("assistant_appended 落盘即全清（新对象，保留空值真值供 grove 常驻）", () => {
+    const cur = delta({ text: "A", thinking: "t", summary: "s", tool: "$cmd", toolName: "exec" });
+    const next = liveBufAfterEvent(cur, "thread.assistant_appended");
+    expect(next).toEqual(EMPTY_LIVE_BUF);
+    expect(next).not.toBe(cur);
+    expect(next).not.toBe(EMPTY_LIVE_BUF);
   });
 
   test("tool_finished 全清（新对象）", () => {
@@ -96,22 +104,26 @@ describe("liveBufAfterEvent", () => {
 
   test("turn_started/completed/failed/interrupted 全清，其余原样返回", () => {
     const cur = delta({ text: "A", reasoning: [{ kind: "reasoning", text: "想" }] });
-    for (const t of ["thread.turn_started", "thread.completed", "thread.failed", "thread.interrupted"]) {
+    for (const t of ["thread.assistant_appended", "thread.turn_started", "thread.completed", "thread.failed", "thread.interrupted"]) {
       expect(liveBufAfterEvent(cur, t)).toEqual(EMPTY_LIVE_BUF);
     }
     expect(liveBufAfterEvent(cur, "thread.task_updated")).toBe(cur);
   });
 });
 
-// 截图序列复现：旧逻辑攒满整个 turn 不清，tool_finished 拉回历史后 live 正文重复显示（A+B）。
-describe("截图序列：tool_finished 交接后不应残留已落盘正文", () => {
-  test("merge A+thinking → tool_started → tool_finished → merge B，text 只剩 B", () => {
+// 截图序列复现：旧逻辑攒满整个 turn 不清，交接后 live 正文重复显示（A+B）。
+describe("截图序列：落盘交接后不应残留已落盘正文", () => {
+  test("merge A+thinking → tool_started → assistant_appended → tool_started → tool_finished → merge B，text 只剩 B", () => {
     let buf: LiveBuf = { ...EMPTY_LIVE_BUF };
-    buf = mergeLiveDelta(buf, delta({ text: "A", thinking: "think-A" }));
+    buf = mergeLiveDelta(buf, delta({ text: "A", thinking: "think-A", tool: "{\"cmd\":\"ls\"}", toolName: "exec" }));
+    buf = liveBufAfterEvent(buf, "thread.tool_started");
+    buf = liveBufAfterEvent(buf, "thread.assistant_appended");
     buf = liveBufAfterEvent(buf, "thread.tool_started");
     buf = liveBufAfterEvent(buf, "thread.tool_finished");
     buf = mergeLiveDelta(buf, delta({ text: "B" }));
     expect(buf.text).toBe("B");
     expect(buf.thinking).toBe("");
+    expect(buf.tool).toBe("");
+    expect(buf.toolName).toBe("");
   });
 });

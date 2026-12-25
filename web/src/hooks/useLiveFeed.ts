@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Branch, Message, Status, StreamEvent, Thread } from "../types";
 import { getThread, listBranches, subscribeEvents, toBlock } from "../api/client";
 import { isThreadGoneError } from "../components/tailDrafts";
-import { acceptSnapshot, canApplyToolPatch, collectSubtreeIds, inflightDetailsMissing, landThreadFull, loadBranchThreads, mergeResidentSummary, neighborAfterArchive } from "../api/threads";
+import { acceptSnapshot, canApplyAppendPatch, collectSubtreeIds, inflightDetailsMissing, landThreadFull, loadBranchThreads, mergeResidentSummary, neighborAfterArchive } from "../api/threads";
 import { log } from "../log";
 import { asRecord, asString } from "../utils/asRecord";
 import { t } from "../i18n";
@@ -27,14 +27,14 @@ const retryingBackendText = (attempt: number, max: number, delayMs: number): str
     seconds: (Math.max(0, delayMs) / 1000).toFixed(1),
   });
 
-// tool_finished 增量载荷解析（后端 transport.ToolFinishedPayload，经 SSE 下发为小写键）。
-// 合法即 {messages(1-2 条), total?}：messages 是本次落盘的 1-2 条，
-// total 是落盘后的总条数——现在只当摘要计数（messageCount）用，不再拿它和本地长度做对齐判定
-// （对齐改由 per-thread rev 守卫，见 revVerdict）。非法/缺失回 null → 调用方拉全量。
-type IncrementalPayload = { messages: Message[]; total?: number };
-// tool_finished 的 blocks 走 client 边界同一个 toBlock（BlockKind 白名单唯一真源，含 compact/compact_progress）：
+// assistant_appended / tool_finished 增量载荷解析（后端 transport.AppendPayload，经 SSE 下发为小写键）。
+// 合法即 {messages(1-2 条), total?}：messages 是本次落盘的 assistant 或 toolresult，
+// total 是落盘后的总条数，仅当摘要计数（messageCount）用；对齐由 tail 条件 + per-thread rev 守卫把关。
+// 非法/缺失回 null → 调用方拉全量。
+type AppendPayload = { messages: Message[]; total?: number };
+// 增量消息的 blocks 走 client 边界同一个 toBlock（BlockKind 白名单唯一真源，含 compact/compact_progress）：
 // 未知 kind 归 text，块形状与全量路径完全一致。
-function parseToolFinishedPayload(payload: unknown): IncrementalPayload | null {
+function parseAppendPayload(payload: unknown): AppendPayload | null {
   const r = asRecord(payload);
   const rawMsgs = r.messages;
   const rawTotal = r.total;
@@ -65,7 +65,7 @@ function parseToolFinishedPayload(payload: unknown): IncrementalPayload | null {
 // - seq 游标：只用于续传。全局单调，去重靠 `seq <= lastSeq` 直接丢；`seq > lastSeq+1` 缺号、
 //   或 epoch 变了（后端重启）→ 触发一次 resyncOnce。seq 不参与任何业务排序。
 // - rev 守卫：持久事件（带 rev/baseRev）的落地依据。本地 rev 已 ≥ 事件 rev = 重放/重复，整条跳过；
-//   baseRev == 本地 rev 才能直接把载荷补丁并进本地（只有 tool_finished 有补丁）；
+//   baseRev == 本地 rev 才能直接把载荷补丁并进本地（assistant_appended/tool_finished 有补丁）；
 //   否则对该 Thread 拉一次全量快照，快照落地同样过 rev 守卫（旧快照不覆盖新状态）。
 // - resync：收到具名帧 `event: resync` 时重拉当前可见快照（Branch + 已展开 Branch 摘要 + 驻留全量），
 //   自愈断线/重启/多端期间丢的状态（如卡 running）。
@@ -238,11 +238,16 @@ export function useLiveFeed({
       });
     };
     // 仅真不存在（ApiError.status===404）才允许删本地Thread，判定收敛在 tailDrafts.isThreadGoneError。
-    const clearLiveAfterToolFinished = (tid: string) => {
+    const clearLiveAfterAppend = (
+      tid: string,
+      type: "thread.assistant_appended" | "thread.tool_finished",
+    ) => {
       setLiveMap((prev) => {
         if (!(tid in prev)) return prev;
         const next = { ...prev };
-        next[tid] = liveBufAfterEvent(prev[tid], "thread.tool_finished");
+        // 保留 EMPTY_LIVE_BUF 条目（不 deleteLive）：running 期 grove 常驻，
+        // 且清过一轮后 tool_started 不会再把 toolName 塞回 live。
+        next[tid] = liveBufAfterEvent(prev[tid], type);
         return next;
       });
     };
@@ -326,6 +331,58 @@ export function useLiveFeed({
     const refreshIfBehind = (ev: StreamEvent, id: string, opts?: { clearLive?: boolean }) => {
       if (revVerdict(ev, id) === "applied") return;
       refreshOne(id, opts);
+    };
+    // assistant_appended / tool_finished 共用的落地：rev 守卫 + 尾部追加 + 同帧清 live。
+    // 消息流是线性时间流，只许尾部追加；尾贴条件（本地条数 + 载荷条数 == total）不成立一律回退全量。
+    const applyAppendEvent = (
+      ev: StreamEvent,
+      tid: string,
+      clearType: "thread.assistant_appended" | "thread.tool_finished",
+    ) => {
+      // dropPending 先行，防 rAF 残留增量在清 live 后又冒出来（A+B 重叠）。
+      dropPending(tid);
+      const parsed = parseAppendPayload(ev.payload);
+      const verdict = revVerdict(ev, tid);
+      if (verdict === "applied") {
+        // 仅当本地版本正好等于事件版本才清 live（该事件即当前落盘边界）。
+        // 本地 rev 更高说明异步全量已先把版本推前，这是回放的旧事件，
+        // 此刻仍在流的正文/思考属于更新的一轮，不能抹掉。
+        if (localRev(tid) === ev.rev) clearLiveAfterAppend(tid, clearType);
+        return;
+      }
+      // rev 对得上只说明「事件没漏」，不等于「本地消息正好是服务端的前缀」：
+      // 经独立 inflight_changed 落盘的追加会让本地比服务端少几条，工具执行期间落过全量快照
+      // 又会让本地多几条——两种都会把补丁贴错位置，所以还要求「载荷恰好是本地之后的尾部」。
+      const localMsgs = threadsRef.current.find((x) => x.id === tid)?.messages;
+      const patchTailOK = canApplyAppendPatch(
+        localMsgs?.length,
+        parsed?.messages.length ?? 0,
+        parsed?.total,
+      );
+      const evRev = ev.rev;
+      if (verdict === "patch" && parsed && patchTailOK && typeof evRev === "number") {
+        // 与落盘消息同帧清 live（保留 EMPTY_LIVE_BUF 条目让 running 期 grove 常驻）。
+        clearLiveAfterAppend(tid, clearType);
+        setThreads((prev) =>
+          prev.map((x) => {
+            if (x.id !== tid) return x;
+            // 版本二次确认（以状态为准）：镜像可能滞后一帧，而状态已被另一路快照推到更新版本。
+            if (x.rev !== ev.baseRev) return x;
+            const next: Thread = {
+              ...x,
+              rev: evRev,
+              ...(parsed.total !== undefined ? { messageCount: parsed.total } : {}),
+            };
+            // 非驻留（摘要态）不把增量消息常驻内存：只推进版本与条数，历史待选中补拉时一并取回。
+            return x.messages === undefined
+              ? next
+              : { ...next, messages: [...x.messages, ...parsed.messages] };
+          }),
+        );
+        return;
+      }
+      // 版本对不上（本地落后/超前/无 rev）或载荷非法/尾贴不成立：拉一次全量，走 rev 守卫落地。
+      refreshOne(tid, { clearLive: true });
     };
     const removeSubtree = (id: string) => {
       // 先从当前 threadsRef 算整棵子树的 drop 集：选中态要连后代一起清，
@@ -717,69 +774,28 @@ export function useLiveFeed({
         if (t === "thread.tool_started") {
           const name = (ev.payload as unknown)?.toString?.() ?? "";
           if (name) setBackendText(`tool: ${name}`);
-          // 工具切换只清本轮 tool 参数残留，不清已流出的正文/思考：
-          // 之前直接整块 EMPTY 会把看着的正文抽掉（高塌一下），完成态再长回来就是一跳。
-          // toolName 同步记下（走马灯前缀），与参数残留一并清掉旧的。
+          // 工具切换只清本轮 tool 参数与 toolName 残留，不清已流出的正文/思考；
+          // assistant_appended 已清过 live 且工具参数真值进了历史，此处不再写 toolName，
+          // 否则已退场的光头 `$ exec` 走马灯又会复活。
           if (pending[tid]) {
             pending[tid].tool = "";
-            pending[tid].toolName = name;
+            pending[tid].toolName = "";
           }
           setLiveMap((prev) => {
             const cur = prev[tid];
-            if (cur && cur.tool === "" && cur.toolName === name) return prev;
-            const base = cur ? liveBufAfterEvent(cur, "thread.tool_started") : { ...EMPTY_LIVE_BUF };
-            return { ...prev, [tid]: { ...base, toolName: name } };
+            if (!cur || (cur.tool === "" && cur.toolName === "")) return prev;
+            return { ...prev, [tid]: liveBufAfterEvent(cur, "thread.tool_started") };
           });
           return;
         }
+        if (t === "thread.assistant_appended") {
+          // assistant 一落盘即真值：立即并进历史，pending 工具卡与 args 预览当场出现，无需强刷。
+          applyAppendEvent(ev, tid, "thread.assistant_appended");
+          return;
+        }
         if (t === "thread.tool_finished") {
-          // 后端 appendAssistant 在 runTools 前、tool_finished 在 appendToolResult 后发布：
-          // 载荷带本次落盘的 1-2 条消息，版本对得上就能免一次 GET 全量。
-          // dropPending 先行，防 rAF 残留增量在清 live 后又冒出来（A+B 重叠）。
-          dropPending(tid);
-          const parsed = parseToolFinishedPayload(ev.payload);
-          const verdict = revVerdict(ev, tid);
-          if (verdict === "applied") {
-            // 仅当本地版本正好等于事件版本才清 live（该事件即当前落盘边界）。
-            // 本地 rev 更高说明异步全量已先把版本推前，这是回放的旧 tool_finished，
-            // 此刻仍在流的正文/思考属于更新的一轮，不能抹掉。
-            if (localRev(tid) === ev.rev) clearLiveAfterToolFinished(tid);
-            return;
-          }
-          // rev 对得上只说明「事件没漏」，不等于「本地消息正好是服务端的前缀」：
-          // 经独立 inflight_changed 落盘的追加会让本地比服务端少几条（排队 steer 的 drain 落盘、
-          // 续跑迭代的上一轮 assistant），工具执行期间落过全量快照
-          // 又会让本地多几条（同一 assistant 已被快照带过）——两种都会把补丁贴错位置。
-          // 所以还要求「载荷恰好是本地之后的尾部」（见 canApplyToolPatch）。
-          const localMsgs = threadsRef.current.find((x) => x.id === tid)?.messages;
-          const patchTailOK = canApplyToolPatch(
-            localMsgs?.length,
-            parsed?.messages.length ?? 0,
-            parsed?.total,
-          );
-          const evRev = ev.rev;
-          if (verdict === "patch" && parsed && patchTailOK && typeof evRev === "number") {
-            clearLiveAfterToolFinished(tid);
-            setThreads((prev) =>
-              prev.map((x) => {
-                if (x.id !== tid) return x;
-                // 版本二次确认（以状态为准）：镜像可能滞后一帧，而状态已被另一路快照推到更新版本。
-                if (x.rev !== ev.baseRev) return x;
-                const next: Thread = {
-                  ...x,
-                  rev: evRev,
-                  ...(parsed.total !== undefined ? { messageCount: parsed.total } : {}),
-                };
-                // 非驻留（摘要态）不把增量消息常驻内存：只推进版本与条数，历史待选中补拉时一并取回。
-                return x.messages === undefined
-                  ? next
-                  : { ...next, messages: [...x.messages, ...parsed.messages] };
-              }),
-            );
-            return;
-          }
-          // 版本对不上（本地落后/超前/无 rev）或载荷非法：拉一次全量，走 rev 守卫落地。
-          refreshOne(tid, { clearLive: true });
+          // 载荷恒只带该条 toolresult；清 live 在 assistant_appended 丢失时兜底生效。
+          applyAppendEvent(ev, tid, "thread.tool_finished");
           return;
         }
         if (t === "thread.compacted") {

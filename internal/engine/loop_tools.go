@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []providers.Block, pendingAssistant *domain.Message, turnBaseMsgs ...int) bool {
+func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []providers.Block, turnBaseMsgs ...int) bool {
 	base := 0
 	if len(turnBaseMsgs) > 0 {
 		base = turnBaseMsgs[0]
@@ -57,27 +57,20 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		if !okT && !okS {
 			return false
 		}
-		// 增量交接：首个工具附带本轮 assistant，后续仅带各自 toolresult；
+		// 增量交接：assistant 已单独发 thread.assistant_appended，这里恒只带本条 toolresult；
 		// 落盘失败（归档/消失）则无 payload，前端回退全量。
-		publishFinished := func(toolMsg domain.Message, total int, ok bool, first bool) {
+		publishFinished := func(toolMsg domain.Message, total int, ok bool) {
 			if !ok {
 				e.bus.Publish(events.Event{Type: events.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID})
 				return
-			}
-			var msgs []domain.Message
-			if first && pendingAssistant != nil {
-				msgs = []domain.Message{*pendingAssistant, toolMsg}
-			} else {
-				msgs = []domain.Message{toolMsg}
 			}
 			// 工具结果已落盘（appendToolResult 成功）→ 本次 tool_finished 是持久变更：bump → 落盘 meta → 发事件。
 			e.mu.Lock()
 			baseRev, rev := e.bumpRevSaveLocked(threadID)
 			e.mu.Unlock()
 			e.bus.Publish(events.Event{Type: events.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID,
-				Payload: events.ToolFinishedPayload{Messages: msgs, Total: total}, Rev: rev, BaseRev: baseRev})
+				Payload: events.AppendPayload{Messages: []domain.Message{toolMsg}, Total: total}, Rev: rev, BaseRev: baseRev})
 		}
-		first := pendingAssistant != nil && c.ToolID == calls[0].ToolID
 		// 工具输出落盘目标：<threadDir>/tool-outputs/<callID>.txt，同 Thread 产物归堆，
 		// 删除 Thread 时随目录级联清理；ctx 供 exec/codemode 在截断前拿到目标路径。
 		callCtx := e.withSpillTarget(ctx, threadID, c.ToolID)
@@ -86,8 +79,7 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		if c.Name == "spawn" {
 			res := e.runSpawnTool(callCtx, threadID, c.Args)
 			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
-			publishFinished(toolMsg, total, ok, first)
-			pendingAssistant = nil
+			publishFinished(toolMsg, total, ok)
 			continue
 		}
 		// exec-background 特判（镜像 spawn）：仅顶层 Thread 受理，不拿 repo 锁（受理仍走 auditWriteCall 与嵌套口径一致）；
@@ -97,16 +89,14 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 			if perr != nil {
 				res := tools.Result{Output: perr.Error(), IsErr: true}
 				toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
-				publishFinished(toolMsg, total, ok, first)
-				pendingAssistant = nil
+				publishFinished(toolMsg, total, ok)
 				continue
 			}
 			if spec.Background {
 				e.auditWriteCall(threadID, c.ToolID, c.Name, c.Args)
 				res := e.runBackgroundExec(callCtx, threadID, c.ToolID, spec)
 				toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
-				publishFinished(toolMsg, total, ok, first)
-				pendingAssistant = nil
+				publishFinished(toolMsg, total, ok)
 				continue
 			}
 		}
@@ -115,8 +105,7 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		if c.Name == "codemode" {
 			res := e.runCodemode(callCtx, threadID, c.Args)
 			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
-			publishFinished(toolMsg, total, ok, first)
-			pendingAssistant = nil
+			publishFinished(toolMsg, total, ok)
 			continue
 		}
 		// 写审计（非文件快照）：非 ReadOnly 工具（write/exec/edit）执行前记录调用描述，
@@ -126,8 +115,7 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		}
 		res := e.execWithRepoLock(callCtx, threadID, c.Name, c.Args)
 		toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
-		publishFinished(toolMsg, total, ok, first)
-		pendingAssistant = nil
+		publishFinished(toolMsg, total, ok)
 	}
 	return true
 }
