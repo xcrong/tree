@@ -109,6 +109,13 @@ export function consumePendingCenter(
   return { childId: pending.childId, kind: pending.kind };
 }
 
+// 只读窥视已武装的入口卡 DOM id，供段窗口化提前把目标段挂载起来；消费仍归 useScrollMemory。
+export function pendingCenterCardId(threadId: string): string | null {
+  if (!pendingCenter || pendingCenter.threadId !== threadId) return null;
+  if (Date.now() - pendingCenter.at > CENTER_ARM_TTL_MS) return null;
+  return `${pendingCenter.kind}-${pendingCenter.childId}`;
+}
+
 const entryCards = new Map<string, { childId: string; kind: CenterCardKind }>();
 
 export function rememberEntryCard(threadId: string, childId: string, kind: CenterCardKind): void {

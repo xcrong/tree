@@ -1,5 +1,5 @@
-// 不加 per-seg memo：全量刷新时后端解析的消息对象全是新引用，逐段引用比较必然未命中，与整树 memo 等价，逐块解析成本已由 MemoMarkdown 按值冻结承担，逐段 memo 无增益、徒增比较器复杂度。
-import { useId, useState, type ReactNode } from "react";
+// 逐段 memo 只做默认浅比较，不写自定义比较器：全量刷新时后端解析的消息对象全是新引用，逐字段深比既贵又必然未命中，逐块解析成本已由 MemoMarkdown 按值冻结承担。
+import { memo, useId, useState, type ReactNode } from "react";
 import type { Block, Message, Status, Thread } from "../types";
 import { attachmentUrl } from "../api/client";
 import { ToolRunView, spawnTaskText } from "./toolrun";
@@ -237,10 +237,13 @@ export function mergeConsecutiveTextBlocks(blocks: Block[], keys: string[]): Mer
   return out;
 }
 
-export function SegView({
+// 窗口化后 IO 引起的挂载集合变化会让 ThreadHistory 重渲染；逐段浅比较可让在场段的 React 树整棵跳过，
+// 只有真的全量刷新（messages 换新引用）才重跑段内解析。
+// 段根 <section className="seg" id="seg-..."> 由外层 SegShell 常驻持有（窗口化后壳必须一直在场），
+// 本组件只渲染段内内容，返回 Fragment，避免挂载时出现嵌套双 .seg 与重复 id。
+export const SegView = memo(function SegView({
   msgs,
   seg,
-  segKeyStr,
   dispatchSrc,
   threadId,
   childrenById,
@@ -249,7 +252,6 @@ export function SegView({
 }: {
   msgs: Message[];
   seg: SegRange;
-  segKeyStr: string;
   dispatchSrc: string;
   threadId: string;
   childrenById: Map<string, Thread>;
@@ -379,7 +381,7 @@ export function SegView({
   }
 
   return (
-    <section className="seg" id={seg.userIdx !== null ? `seg-${segKeyStr}` : undefined}>
+    <>
       {segTime && (
         <div className="seg-time">
           <time dateTime={segAt}>{segTime}</time>
@@ -461,6 +463,6 @@ export function SegView({
         // 新变体必须在此显式处理，禁止回退裸文本。
         return null;
       })}
-    </section>
+    </>
   );
-}
+});

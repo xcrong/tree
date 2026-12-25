@@ -1,11 +1,12 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import type { Message, Thread } from "../types";
 import { type PromptBlock } from "../api/client";
 import MessageNav from "./MessageNav";
 import { FOLLOW_GAP, isScrollRestoring, shouldShowBackToBottom, useFollowBottom } from "../hooks/useFollowBottom";
 import { shouldShowLive } from "../utils/visible";
 import { liveKey, segKey, tailKey } from "../utils/streamKeys";
-import { splitSegs } from "../utils/segSplit";
+import { splitSegs, type SegRange } from "../utils/segSplit";
 import { buildMsgNavItems } from "../utils/msgNav";
 import { SegView } from "./SegView";
 import { TreeGrove } from "./TreeCursor";
@@ -15,6 +16,7 @@ import QuoteSourceHighlight from "./QuoteSourceHighlight";
 import LiveMarkdown from "./LiveMarkdown";
 import PendingSteerBubbles from "./PendingSteerBubbles";
 import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
+import { useSegWindow, type SegWindow } from "../hooks/useSegWindow";
 import { Icon } from "./icons";
 import { useT } from "../i18n";
 
@@ -28,59 +30,159 @@ import { useT } from "../i18n";
 // 空消息列表单例：thread.messages 缺失时给稳定引用，免得 QuoteSourceHighlight 每次渲染都重算高亮。
 const EMPTY_MESSAGES: Message[] = [];
 
+// 段窗口化后未访段用估值占位，scrollIntoView 算出的落点会随途经段挂载/实测漂移
+//（th_408 首跳实测偏 238px）。滚停后再按目标真实 rect 做落点校正（最多 4 次），
+// 用户一接管（滚轮/指针/按键）立即弃权；限 150 帧自停，不留常驻监听/循环。
+function settleJumpTarget(scroller: HTMLElement, el: HTMLElement): void {
+  let frames = 0;
+  let lastTop = scroller.scrollTop;
+  let still = 0;
+  let fixes = 0;
+  let cancelled = false;
+  const cancel = () => {
+    cancelled = true;
+  };
+  const opts: AddEventListenerOptions = { capture: true, passive: true };
+  window.addEventListener("wheel", cancel, opts);
+  window.addEventListener("touchstart", cancel, opts);
+  window.addEventListener("keydown", cancel, opts);
+  scroller.addEventListener("pointerdown", cancel, opts);
+  const finish = () => {
+    window.removeEventListener("wheel", cancel, opts);
+    window.removeEventListener("touchstart", cancel, opts);
+    window.removeEventListener("keydown", cancel, opts);
+    scroller.removeEventListener("pointerdown", cancel, opts);
+  };
+  const step = () => {
+    frames++;
+    if (cancelled || frames > 150) {
+      finish();
+      return;
+    }
+    const top = scroller.scrollTop;
+    if (Math.abs(top - lastTop) > 1) {
+      // smooth 动画期间只观察，等滚停两帧后才校正。
+      lastTop = top;
+      still = 0;
+      requestAnimationFrame(step);
+      return;
+    }
+    still++;
+    const margin = parseFloat(getComputedStyle(el).scrollMarginTop) || 0;
+    const delta = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - margin;
+    if (still >= 2 && Math.abs(delta) > 1 && fixes < 4) {
+      fixes++;
+      scroller.scrollTop = top + delta;
+      lastTop = scroller.scrollTop;
+      still = 0;
+    } else if (still >= 4) {
+      finish();
+      return;
+    }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+// 段壳常驻 DOM（锚点 #seg-*、IntersectionObserver、scrollIntoView 都依赖它），
+// 离屏时壳内为空、只按实测/估值高度占位；挂上时才渲染整棵 SegView。
+// 占位高度用 .seg 的 border-box 全高（含 padding-top:14px），卸载前后总高一致，不跳滚动位置。
+function SegShell({
+  segKeyStr,
+  hasAnchor,
+  mounted,
+  height,
+  shellRef,
+  children,
+}: {
+  segKeyStr: string;
+  hasAnchor: boolean;
+  mounted: boolean;
+  height: number;
+  shellRef: (key: string) => (el: HTMLElement | null) => void;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      className="seg"
+      id={hasAnchor ? `seg-${segKeyStr}` : undefined}
+      data-seg-key={segKeyStr}
+      data-seg-mounted={mounted ? "1" : undefined}
+      ref={shellRef(segKeyStr)}
+      style={mounted ? undefined : { height }}
+    >
+      {mounted ? children : null}
+    </section>
+  );
+}
+
 // 历史流：memo 冻住，已完成的消息 delta 期不再重解析。
 // 父（BlockStream）每次 live 更新都会重渲染，但此处 props（thread 引用）不变即整棵跳过，
 // 只有 tool_finished/completed 带来的全量刷新才会真正重跑 ReactMarkdown。
 const ThreadHistory = memo(function ThreadHistory({
   thread,
+  segs,
   childrenById,
   onOpenThread,
   onFork,
+  win,
 }: {
   thread: Thread;
+  segs: SegRange[];
   childrenById: Map<string, Thread>;
   onOpenThread: (id: string) => void;
   onFork?: (threadId: string, messageIndex: number) => void;
+  win: SegWindow;
 }) {
   const msgs = thread.messages ?? [];
   // dispatch 来源只取父 Thread（parentThreadId）；Branch Branch 只装 ID，不下发指令。
   const dispatchSrc = thread.parentThreadId || "—";
 
-  // 按 user 切段：每段 = 一条 user + 其后非 user，直到下一条 user。
-  const segs = splitSegs(msgs);
-
   return (
     <>
-      {segs.map((seg) => {
+      {segs.map((seg, i) => {
         const sk = segKey(msgs, seg);
+        const mounted = win.isMounted(sk, i === segs.length - 1);
         return (
-          <SegView
+          <SegShell
             key={sk}
-            msgs={msgs}
-            seg={seg}
             segKeyStr={sk}
-            dispatchSrc={dispatchSrc}
-            threadId={thread.id}
-            childrenById={childrenById}
-            onOpenThread={onOpenThread}
-            onFork={thread.parentThreadId ? undefined : onFork}
-          />
+            hasAnchor={seg.userIdx !== null}
+            mounted={mounted}
+            height={win.placeholderHeight(sk)}
+            shellRef={win.shellRef}
+          >
+            {mounted ? (
+              <SegView
+                msgs={msgs}
+                seg={seg}
+                dispatchSrc={dispatchSrc}
+                threadId={thread.id}
+                childrenById={childrenById}
+                onOpenThread={onOpenThread}
+                onFork={thread.parentThreadId ? undefined : onFork}
+              />
+            ) : null}
+          </SegShell>
         );
       })}
     </>
   );
 },
-// delta 期历史零重解析：只认 messages 引用 / 父 ID / 状态 / 子卡 Map / 回调，
+// delta 期历史零重解析：只认 messages 引用 / 父 ID / 状态 / 子卡 Map / 回调 / 窗口版本，
 // 其余字段变了也跳过（ThreadHistory 只吃这几样）。
 // 实时摘要已改为 LiveMarkdown 直出，不再拼进 messages，故 thread 引用只在全量刷新时变。
 (a, b) =>
   a.thread.messages === b.thread.messages &&
+  a.segs === b.segs &&
   a.thread.id === b.thread.id &&
   a.thread.parentThreadId === b.thread.parentThreadId &&
   a.thread.status === b.thread.status &&
   a.childrenById === b.childrenById &&
   a.onOpenThread === b.onOpenThread &&
-  a.onFork === b.onFork,
+  a.onFork === b.onFork &&
+  a.win.threadId === b.win.threadId &&
+  a.win.revision === b.win.revision,
 );
 
 // 历史去重（终态幽灵最后一道防线，不动 visible.ts 口径）：
@@ -220,11 +322,15 @@ export default function BlockStream({
   );
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const getScroller = useCallback(() => (wrapRef.current?.closest(".scroll") as HTMLElement | null) ?? null, []);
   // 新段跟随与 LiveMarkdown 共用 useFollowBottom 状态机（各挂一份监听、同源同步，见 hook 文件头）。
-  const followingRef = useFollowBottom(
-    () => (wrapRef.current?.closest(".scroll") as HTMLElement | null) ?? null,
-  );
+  const followingRef = useFollowBottom(getScroller);
   const prevCountRef = useRef(0);
+
+  // 段真窗口化：离屏段卸载，尾段/窗口内/pin 段挂载。
+  const msgs = thread?.messages ?? EMPTY_MESSAGES;
+  const segs = useMemo(() => splitSegs(msgs), [msgs]);
+  const win = useSegWindow(thread?.id ?? "", msgs, segs, getScroller);
 
   // 回到底部钮显隐：followingRef 是 ref 变化不促渲染，故自持一份带 thread 快照的态
   //（切 Thread 渲染期派生为 false，不残留上一 Thread 的显示）。
@@ -293,7 +399,10 @@ export default function BlockStream({
         const gap = scroller ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight : 0;
         if (followingRef.current && gap <= FOLLOW_GAP) {
           const last = navItems[navItems.length - 1];
-          document.getElementById(last.id)?.scrollIntoView({ block: "start" });
+          const el = document.getElementById(last.id);
+          el?.scrollIntoView({ block: "start" });
+          const sc = scroller as HTMLElement | null;
+          if (el && sc) settleJumpTarget(sc, el);
         }
       }
     }
@@ -334,16 +443,22 @@ export default function BlockStream({
     return () => ob.disconnect();
   }, [thread?.id, navItems]);
 
+  const pinByAnchor = win.pinByAnchor;
   const handleJump = useCallback(
     (id: string) => {
       setActiveSnap({ tid: thread?.id ?? "", id });
+      // 先同步挂上目标段再滚：否则滚到占位高度上，内容挂载后真实高度会把落位顶偏。
+      if (id.startsWith("seg-")) flushSync(() => pinByAnchor(id));
       // reduced-motion 时不做平滑滚动，跳目标即瞬时定位。
       const behavior: ScrollBehavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
         ? "auto"
         : "smooth";
-      document.getElementById(id)?.scrollIntoView({ behavior, block: "start" });
+      const el = document.getElementById(id);
+      el?.scrollIntoView({ behavior, block: "start" });
+      const scroller = wrapRef.current?.closest(".scroll") as HTMLElement | null;
+      if (el && scroller && id.startsWith("seg-")) settleJumpTarget(scroller, el);
     },
-    [thread?.id],
+    [thread?.id, pinByAnchor],
   );
 
   const handleBackToBottom = useCallback(() => {
@@ -394,9 +509,9 @@ export default function BlockStream({
             {t("子任务 运行中 {running} · 失败 {failed}", { running: subSummary.running, failed: subSummary.failed })}
           </div>
         )}
-        <ThreadHistory thread={thread} childrenById={childrenById} onOpenThread={onOpenThread} onFork={onFork} />
-        {/* 引用源文高亮：只吃 messages 引用，历史有新消息才重算。 */}
-        <QuoteSourceHighlight messages={thread.messages ?? EMPTY_MESSAGES} />
+        <ThreadHistory thread={thread} segs={segs} childrenById={childrenById} onOpenThread={onOpenThread} onFork={onFork} win={win} />
+        {/* 引用源文高亮：messages 引用或窗口挂载集合变化都重算，段重挂后源文高亮不丢。 */}
+        <QuoteSourceHighlight messages={msgs} revision={win.revision} />
         {showLive && (
           <LiveMarkdown key={liveKey(thread.id)} live={live} />
         )}

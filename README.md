@@ -81,6 +81,17 @@ ta --version          # print the version
 
 **Build from source** (Go 1.27+ and Bun): `cd web && bun install && bun run build && cd .. && go build -tags release -o ta ./cmd/tree`.
 
+### Desktop app (Wails 3)
+
+`desktop/` wraps the exact same local service in a native [Wails 3](https://v3.wails.io) window: the webview loads `http://127.0.0.1:<port>` (falling back to an ephemeral port when 3417 is taken), so REST/SSE/WebSocket/terminal stay same-origin and the React UI is unchanged. Closing the window hides it to the tray while background threads keep running; quitting from the tray menu or Cmd+Q flushes threads and stops the service. It is a separate Go module, so Wails dependencies never enter the single-binary build.
+
+```bash
+go install github.com/wailsapp/wails/v3/cmd/wails3@v3.2.0   # Wails 3 CLI (once)
+scripts/build-desktop.sh                                    # four targets → desktop/dist/
+```
+
+Archives land in `desktop/dist/`: `TreeAgent-darwin-arm64.zip` / `TreeAgent-darwin-amd64.zip` (each holds `TreeAgent.app`), `TreeAgent-linux-amd64.tar.gz`, and `TreeAgent-windows-amd64.zip`. The desktop build is pure Go (`-tags purego`, `CGO_ENABLED=0`) and cross-compiles from any host. It is not code-signed — if a macOS archive was downloaded through a browser, clear quarantine with `xattr -dr com.apple.quarantine TreeAgent.app`. In-app self-update stays off in the desktop shell (`/api/version` returns 501); update the single binary or download a new archive instead. Remote access works the same way as `ta web`: launch with `--addr 0.0.0.0:3417 --allow-remote` (e.g. `open -na /Applications/TreeAgent.app --args ...` on macOS; a Finder double-click keeps the default loopback-only bind), and `--trusted-host` for reverse-proxy domains. See [`desktop/README.md`](desktop/README.md).
+
 **Optional tools**: `find`, `grep`, and the `ast_grep` family use `fd`, `ripgrep`, and `ast-grep` — install them via your package manager, or set `TREE_TOOLS_AUTO_DOWNLOAD=1` to let TreeAgent fetch them on first use. Config lives in `~/.config/tree/`, state and logs in `~/.local/share/tree/`.
 
 ## Core Concepts
