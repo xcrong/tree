@@ -25,6 +25,7 @@ import (
 	"github.com/xcrong/tree"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/serve"
+	"github.com/xcrong/tree/internal/updater"
 	"github.com/xcrong/tree/internal/version"
 )
 
@@ -37,7 +38,7 @@ func main() {
 }
 
 func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string) error {
-	upd := newUpdater(version.Version)
+	upd := updater.New(version.Version)
 	svc, err := serve.Start(serve.Options{
 		Addr:         addr,
 		StaticDir:    staticDir,

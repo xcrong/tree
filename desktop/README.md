@@ -11,8 +11,11 @@
 - 关窗 = 隐藏到托盘，后台 Thread 继续跑；托盘菜单「退出」或 macOS Cmd+Q 才同步落盘（`svc.Shutdown`）。
 - 全局单实例（`application.SingleInstance`）：再开一次会把已有实例的窗口调到前台后退出，
   不会跑到 `serve.Start` 去抢 Thread 目录。
-- 桌面壳里在线更新关闭（`/api/version` 回 501，设置页「启动更新检查失败，不打扰用户」仅 warn）；
-  要更新请用单二进制 `ta` 的在线更新，或重新下载桌面归档。
+- 桌面壳支持在线自更新（`/api/version`、`/api/update`、`/api/rollback`）：下载对应平台的
+  `TreeAgent-*` 归档 → `checksums.txt` 校验 → 换包 → 自动重启，保留 `.backup` 可回滚；
+  重启前落盘收尾并让旧进程退干净（避开单实例锁）。开发模式（go-build/临时目录）与本地构建
+  （路径向上可见 `wails.yaml` 或 `.git`）拒绝在线更新，需手动替换发布归档；`--version`
+  可打印版本供排查。
 
 ## 远程访问
 
@@ -68,13 +71,13 @@ scripts/build-desktop.sh darwin/arm64 # 或只打某个 target
 - `release` tag 让根模块的 `webdist_release.go` 内嵌 `web/dist`：所以构建前需先在 `web/` 跑
   `bun run build`（脚本在缺 `web/dist/index.html` 或 `REBUILD_WEB=1` 时会自动补）。
 - 开发时 `cd desktop && WAILS_EXP_USE_WAKE=1 wails3 dev`（或 `wails3 run`）：非 release 构建
-  没有内嵌 dist，`main.go` 的 `devStaticDir()` 会把 `../web/dist` 指给服务。
+  没有内嵌 dist，`main.go` 的 `resolveStaticDir()` 会把 `../web/dist` 指给服务。
 
 ## 文件
 
 | 文件 | 说明 |
 |---|---|
-| `main.go` | Wails 应用：单实例、窗口（加载服务 URL）、`WindowClosing` 钩子隐藏到托盘、托盘菜单、`OnShutdown` 关服务 |
+| `main.go` | Wails 应用：单实例、窗口（加载服务 URL）、`WindowClosing` 钩子隐藏到托盘、托盘菜单、`OnShutdown` 关服务、在线更新接线与 `--version` |
 | `wails.yaml` | Wails 3 项目清单（名字/图标/版本/构建 tags；`frontend.disabled: true`，壳不自带前端） |
 | `assets/appicon.png` | App 图标（源自 `web/public/icon-512.png`，品牌生成链见 `BRAND.md` §5） |
 | `assets/trayicon.png` | 托盘图标（与 `cmd/tree/trayicon.png` 同一资产） |

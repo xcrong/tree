@@ -13,7 +13,7 @@ import (
 
 // restart.go 是线上 bin 自更新重启的进行中工作交接（本地开发仓无稳锚点，不走这条）：
 //
-//	旧进程: PrepareRestart 收尾 → syscall.Exec 换新 bin（cmd/tree/updater.go ScheduleRestart 调）
+//	旧进程: PrepareRestart 收尾 → 换新进程（internal/updater ScheduleRestart 调）
 //	新进程: LoadThreads（running→interrupted）→ ResumeInterrupted 按尾部形状修复后续跑（main.go 调）
 //
 // 为什么需要：Exec 是整进程换镜像，内存里的 runLoop goroutine、provider 流、

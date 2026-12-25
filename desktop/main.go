@@ -27,6 +27,7 @@ import (
 	"github.com/xcrong/tree"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/serve"
+	"github.com/xcrong/tree/internal/updater"
 	"github.com/xcrong/tree/internal/version"
 )
 
@@ -42,6 +43,7 @@ type options struct {
 	addr         string
 	port         int
 	staticDir    string
+	showVersion  bool
 	allowRemote  bool
 	trustedHosts []string
 	// explicitNet 记录用户是否显式给了 --addr/--port：显式指定端口被占时直接报错，
@@ -62,6 +64,10 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
+	}
+	if opts.showVersion {
+		fmt.Println(version.String())
+		return
 	}
 	listenAddr, err := serve.ResolveAddr(opts.addr, opts.port)
 	if err != nil {
@@ -104,16 +110,23 @@ func main() {
 		},
 	})
 
+	// 桌面在线更新与窗口标题同源版本；PrepareRestart/AbortRestart 与 Wails 退出回调一并注入。
+	upd := updater.NewDesktop(version.Version)
+	upd.SetQuit(app.Quit)
+
 	svc, err = serve.Start(serve.Options{
 		Addr:         pickAddr(listenAddr, !opts.explicitNet),
 		StaticDir:    resolveStaticDir(opts.staticDir),
 		TrustedHosts: opts.trustedHosts,
 		EmbeddedFS:   webdist.EmbeddedDist(),
+		Updater:      upd,
 	})
 	if err != nil {
 		slog.Error("桌面服务启动失败", "err", logging.ErrText(err, 200))
 		log.Fatal(err)
 	}
+	upd.SetPrepareRestart(svc.Engine().PrepareRestart)
+	upd.SetAbortRestart(svc.Engine().AbortRestart)
 	if !serve.IsLoopbackListen(listenAddr) {
 		slog.Warn("监听非本机地址且无鉴权", "addr", listenAddr, "url", svc.URL)
 	}
@@ -165,6 +178,7 @@ func parseOptions(args []string) (options, error) {
 	fs.StringVar(&opts.addr, "addr", serve.DefaultAddr, "监听地址（host:port，默认仅本机；非本机地址需配 --allow-remote）")
 	fs.IntVar(&opts.port, "port", 0, "监听端口（覆盖 --addr 的端口部分；0=用 --addr 的端口）")
 	fs.StringVar(&opts.staticDir, "static", "", "静态目录（默认自动找 web/dist，找不到走内嵌 dist/提示页）")
+	fs.BoolVar(&opts.showVersion, "version", false, "打印版本号并退出")
 	fs.BoolVar(&opts.allowRemote, "allow-remote", false, "允许监听非本机地址（服务无鉴权，开启等于向网络开放文件读写与命令执行）")
 	fs.Func("trusted-host", "额外信任的 Host 域名（反代/自定义域名；可多次给或逗号分隔）", func(v string) error {
 		for _, name := range strings.Split(v, ",") {
