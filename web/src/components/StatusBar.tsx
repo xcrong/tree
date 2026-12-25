@@ -614,7 +614,7 @@ function StatusBar({
         </label>
         <label
           className="status-item"
-          title={disabled ? (disabledHint || t("SubThread 思考强度请在设置的「默认模型」配")) : t("思考强度（只改当前 Thread；默认模型在设置页配）")}
+          title={disabled ? (disabledHint || t("SubThread 思考强度请在设置的「默认模型」配")) : `${t("思考强度（只改当前 Thread；默认模型在设置页配）")} · Shift+Tab`}
         >
           <select
             className="status-thinking-select"

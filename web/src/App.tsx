@@ -21,6 +21,9 @@ import { useGitContextPolling } from "./hooks/useGitContextPolling";
 import { GitBusyContext, useGitBusyGate } from "./hooks/useGitBusyGate";
 import { useMirrorRef } from "./hooks/useMirrorRef";
 import { deriveModelSelection } from "./utils/modelSelection";
+import { modelThinkingOptions, thinkingLabel, useValidEfforts } from "./thinking";
+import { showToast } from "./utils/toast";
+import { useThinkingCycleShortcut } from "./hooks/useThinkingCycleShortcut";
 import { EMPTY_LIVE_BUF } from "./hooks/liveBuf";
 import { OPEN_BRANCHES_KEY, SEL_THREAD_KEY, readString, readStringList } from "./utils/appStorage";
 import { loadTabsByThread, resolveThreadTabs, withoutThreadTabs, type ThreadTabs } from "./utils/mainView";
@@ -309,6 +312,29 @@ export default function App() {
     setSettingsInitialTab(isSubSelected ? "subthreads" : undefined);
     setSettingsOpen(true);
   }, [isSubSelected]);
+
+  // Shift+Tab 切思考强度（与 pi 同键位）：档位表与底栏下拉同口径（模型档案优先，缺失回落后端下发表）。
+  // 只在可改时接管（子线程/离线/无供应商放行给浏览器），切完落底栏提示并走底栏同一条写入路径。
+  const validLevels = useValidEfforts();
+  const thinkingOptions = useMemo(
+    () => modelThinkingOptions(providers, status.provider, status.model ?? "", validLevels),
+    [providers, status.provider, status.model, validLevels],
+  );
+  const handleCycleThinkingStatusChange = threadMutations.handleStatusBarChange;
+  const handleCycleThinking = useCallback(
+    (nextEffort: string) => {
+      const label = nextEffort === "off" || nextEffort === "none" ? thinkingLabel(nextEffort) : nextEffort;
+      showToast(t("思考强度：{level}", { level: label }), "info");
+      handleCycleThinkingStatusChange({ ...status, thinkingEffort: nextEffort });
+    },
+    [status, t, handleCycleThinkingStatusChange],
+  );
+  useThinkingCycleShortcut({
+    options: thinkingOptions,
+    effort: status.thinkingEffort ?? "",
+    disabled: isSubSelected || !online || providers.length === 0,
+    onCycle: handleCycleThinking,
+  });
 
   const live = selectedThreadId ? (liveMap[selectedThreadId] ?? EMPTY_LIVE_BUF) : EMPTY_LIVE_BUF;
   // 主视图分支：默认只 Thread；没有动态 Tab 时不渲染改动/终端任何内容区。

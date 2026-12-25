@@ -118,6 +118,15 @@ export function resolveThinkingEffort(options: readonly ThinkingOption[], stored
   return options[0]?.value ?? "";
 }
 
+// 循环切下一档（Shift+Tab 快捷键）：以显式展示档位为起点顺移一格，末端回到首项；
+// 选项 <=1 时无可切，回 null 让调用方放行该按键。
+export function cycleThinkingEffort(options: readonly ThinkingOption[], stored: string): string | null {
+  if (options.length <= 1) return null;
+  const cur = resolveThinkingEffort(options, stored);
+  const idx = options.findIndex((o) => o.value === cur);
+  return options[(idx + 1) % options.length]!.value;
+}
+
 // provider/model → 显式档位选项（底栏 / 默认模型 / 模型派生共用唯一口径）：
 // 取该供应商该模型档案 ThinkingOptions，缺失/空档位回落后端下发档位表。
 export function modelThinkingOptions(

@@ -25,6 +25,12 @@ const FOCUSABLE_SELECTOR = [
 
 const dialogStack: object[] = [];
 
+// 供全局快捷键避让（如 Shift+Tab 切思考强度）：只要弹窗栈非空，
+// 键盘语义就归弹窗（焦点陷阱 / Esc）自己，外面不再接管。
+export function isDialogOpen(): boolean {
+  return dialogStack.length > 0;
+}
+
 function focusableIn(panel: HTMLElement): HTMLElement[] {
   // 每次按键现查：折叠/明细展开、条件按钮、确认行出现都会改变可聚焦集合。
   // getClientRects 为空即不可见（含已收起 <details> 内的项），一并排除。

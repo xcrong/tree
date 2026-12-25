@@ -28,6 +28,7 @@ const dict: Record<string, string> = {
   "供应商 / 模型（只改当前 Thread 的模型；默认模型在设置页配）": "Provider / model (changes only the current Thread; default models are set in Settings)",
   "思考强度": "Thinking effort",
   "思考强度（只改当前 Thread；默认模型在设置页配）": "Thinking effort (changes only the current Thread; default models are set in Settings)",
+  "思考强度：{level}": "Thinking effort: {level}",
 
   // 手动新建 Branch 与空态
   "新建 Branch 失败：{msg}": "Failed to create Branch: {msg}",
