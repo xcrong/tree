@@ -586,11 +586,15 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .px-b3 { animation: px-b3 var(--tree-grow); animation-delay: var(--tree-delay, 0s); }
 .px-b4 { animation: px-b4 var(--tree-grow); animation-delay: var(--tree-delay, 0s); }
 /* 工作期间恒在场：林 + 格言上下叠放，格言 dim 小字、换条淡入上浮；
- * margin-top 与上文（正文/thinking）拉开间距，空等位时顶部略有间距。 */
-.grove-waiting { display: grid; grid-template-rows: 1fr 1fr; gap: var(--tree-space-2); margin-top: var(--tree-space-2); }
-.grove-waiting > * { min-height: 0; overflow: hidden; }
-.grove-motto { margin: 0; font-size: var(--tree-font-xs); color: var(--tree-text-dim); }
-.grove-motto-text { display: inline-block; animation: motto-in 0.6s var(--tree-ease); }
+ * margin-top 与上文（正文/thinking）拉开间距，空等位时顶部略有间距。
+ * 用 flex 列而非等分网格：grid 1fr 1fr 在自动高容器里会把两行都撑成较高那行的等高，
+ * 格言换到会折行的条目时整段流尾凭空多出一行（~34px），贴底跟随就会每 5s 跳一下。 */
+.grove-waiting { display: flex; flex-direction: column; gap: var(--tree-space-2); margin-top: var(--tree-space-2); }
+.grove-waiting > * { min-width: 0; }
+/* 格言锁死单行：行高常量 17px + 溢出省略，换条不折行，高度恒定（同 .live-ticker-text 口径）。
+ * 不在 p 上裁：.grove-motto-text 的上浮动画要溢出本行 4px，裁了会把字形下沿切掉。 */
+.grove-motto { margin: 0; display: flex; min-width: 0; font-size: var(--tree-font-xs); line-height: 17px; color: var(--tree-text-dim); white-space: nowrap; }
+.grove-motto-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; animation: motto-in 0.6s var(--tree-ease); }
 @keyframes motto-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 /* 切 Thread 补拉指示：底部整行小树林 + 加载字，与流式期 .grove-waiting 同位同高，
  * TreeGrove 自带 role="img" aria-label="生成中"，这里改标由外层 role="status" 承接，不重复播报；

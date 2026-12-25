@@ -21,9 +21,11 @@ const INVALIDATE_DEBOUNCE_MS = 150;
 
 // 高度缓存按 Thread 隔离（存 .seg border-box 全高，含 padding-top:14px）：
 // 切回同一 Thread 复用实测值，窗口/侧栏/面板宽度变化时全清重学，杜绝跨 Thread 串高。
-// 除数外估：未访段的占位默认取本 Thread 已测段的均值（还没测过才用 240px 常量），
-// 比单一常量更贴该 Thread 的实际密度，跳远/恢复滚动时总高误差小很多。
-type ThreadHeights = { map: Map<string, number>; sum: number; count: number };
+// 除数外估：未访段的占位取本 Thread 已测段的中位数（还没测过才用 240px 常量）。
+// 不用均值：一个巨型段（跑中的长 turn 动辄几千 px）能把均值整体拉爆，占位比真高多出一截，
+// 挂上时高度骤减把它顶出 1200px 退出带 → 卸载 → 占位又弹回巨型 → 落回 600px 进入带 → 再挂上……
+// 挂载/卸载无限翻，整页上下疯抖（迟滞带 600px 只兜得住小误差）。中位数抗单点异常。
+type ThreadHeights = { map: Map<string, number>; sorted: number[] | null };
 const heightCaches = new Map<string, ThreadHeights>();
 const MAX_CACHED_THREADS = 24;
 
@@ -34,26 +36,32 @@ function heightsOf(tid: string): ThreadHeights {
       const oldest = heightCaches.keys().next().value;
       if (oldest !== undefined) heightCaches.delete(oldest);
     }
-    th = { map: new Map(), sum: 0, count: 0 };
+    th = { map: new Map(), sorted: null };
     heightCaches.set(tid, th);
   }
   return th;
 }
 
-function recordSegHeight(tid: string, key: string, h: number): void {
+export function recordSegHeight(tid: string, key: string, h: number): void {
   const th = heightsOf(tid);
-  const prev = th.map.get(key);
-  if (prev !== undefined) th.sum -= prev;
-  else th.count++;
+  if (th.map.get(key) === h) return;
   th.map.set(key, h);
-  th.sum += h;
+  th.sorted = null;
 }
 
 // 估算值只在布置之初和缓存未命中时用：已有实测的段永远走实测。
-function estimateHeight(tid: string): number {
+export function estimateHeight(tid: string): number {
   const th = heightCaches.get(tid);
-  if (!th || th.count === 0) return SEG_ESTIMATE_PX;
-  return Math.round(th.sum / th.count);
+  if (!th || th.map.size === 0) return SEG_ESTIMATE_PX;
+  if (th.sorted === null) th.sorted = [...th.map.values()].sort((a, b) => a - b);
+  const s = th.sorted;
+  return s[(s.length - 1) >> 1] ?? SEG_ESTIMATE_PX;
+}
+
+// 卸载态占位：本段挂过就照它挂上时的高（录的那次），没挂过才用本 Thread 估值。
+// 跟着挂载高走是防「挂载/卸载翻面」的关键：占位与挂载高一致，卸载就不改变布局。
+export function segPlaceholderHeight(tid: string, key: string): number {
+  return heightsOf(tid).map.get(key) ?? estimateHeight(tid);
 }
 
 export function clearSegHeightCaches(): void {
@@ -170,6 +178,14 @@ export function useSegWindow(
   const [revision, setRevision] = useState(0);
   const emit = useCallback(() => setRevision((n) => n + 1), []);
 
+  // 尾段（恒挂载、跟着本轮 turn 一路长）不入高度样本：它不代表未访段的体量，
+  // 记进去就把占位估值顶偏（见 ThreadHeights 注释）。
+  const tailKeyStr = segs.length > 0 ? segKey(msgs, segs[segs.length - 1]) : "";
+  const tailKeyRef = useRef("");
+  useLayoutEffect(() => {
+    tailKeyRef.current = tailKeyStr;
+  }, [tailKeyStr]);
+
   const shellsRef = useRef(new Map<string, HTMLElement>());
   const refCacheRef = useRef(new Map<string, (el: HTMLElement | null) => void>());
   const pinTimersRef = useRef(new Map<string, number>());
@@ -242,16 +258,16 @@ export function useSegWindow(
       (entries) => store.remove(entries.filter((e) => !e.isIntersecting).map((e) => keyOf(e.target)), emit),
       { root: scroller, rootMargin: EXIT_MARGIN, threshold: 0 },
     );
-    // 只学「真在视口内」的挂载段高度：content-visibility:auto 对远处的段仍跳过布局，
-    // 那时 offsetHeight 是 240px 估值，不能当实测值覆盖缓存。
+    // 挂载段的高度一律入账（不只认视口内），尾段除外：占位是给卸载态用的，必须跟
+    // 「它挂上时实际占多少」一致，否则卸载→变高→再进 600px 带→挂上→变矮→越出 1200px 带
+    // 会无限翻面（整页上下抖）。只学视口内时，从没进过视口的段永远学不到自己的挂载高。
+    // content-visibility:auto + contain-intrinsic-size:auto 下离屏段的 offsetHeight 就是
+    // 「上次渲染高」（没渲染过才落 240px 底），正是它此刻占的高度，照记不误。
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver((entries) => {
-      const rootBox = scroller.getBoundingClientRect();
       for (const e of entries) {
         const el = e.target as HTMLElement;
         const k = el.dataset.segKey;
-        if (!k || el.dataset.segMounted !== "1") continue;
-        const box = el.getBoundingClientRect();
-        if (box.bottom <= rootBox.top || box.top >= rootBox.bottom) continue;
+        if (!k || el.dataset.segMounted !== "1" || k === tailKeyRef.current) continue;
         const h = el.offsetHeight;
         if (h > 0) recordSegHeight(threadId, k, h);
       }
@@ -316,7 +332,7 @@ export function useSegWindow(
     return store.isMounted(key);
   }, [store, threadId]);
 
-  const placeholderHeight = useCallback((key: string) => heightsOf(threadId).map.get(key) ?? estimateHeight(threadId), [threadId]);
+  const placeholderHeight = useCallback((key: string) => segPlaceholderHeight(threadId, key), [threadId]);
 
   return useMemo<SegWindow>(() => ({
     threadId,

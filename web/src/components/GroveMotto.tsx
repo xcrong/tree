@@ -41,7 +41,7 @@ export default function GroveMotto() {
   }, [reduceMotion, mottos.length]);
   const item = mottos[index];
   return (
-    <p className="grove-motto" aria-hidden="true">
+    <p className="grove-motto" aria-hidden="true" title={item.text}>
       {item.kind === "tip" ? t("小贴士 · ") : ""}
       <span key={index} className="grove-motto-text">
         {item.text}
