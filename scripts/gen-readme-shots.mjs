@@ -607,10 +607,11 @@ function drawTheme(themeName) {
     if (x > codeX + codeW - 8) throw new Error("code 行溢出");
   });
 
-  // composer placeholder + send
-  drawText(bmp, "/ commands   @ files   Enter to send", streamX, 830, 2, c("--tree-text-faint"));
-  bmp.round(streamR - 96, 844, 96, 36, 8, { fill: c("--tree-accent") });
-  drawTextCenter(bmp, "Send", streamR - 96 + 48, 855, 2, c("--tree-bg-panel"));
+  // 尾输入：桌面端只有纯编辑器（TailSendButton 仅在 hover:none 设备挂 DOM），无发送钮。
+  // 占位文案对齐 i18n en 的 "描述任务，{key} 发送，输入 / 看命令"（像素字库缺 ⌘/↵，用 Ctrl+Enter）。
+  const placeholder = "Describe the task, Ctrl+Enter to send, type / for commands";
+  assertFits(placeholder, streamX, streamR, 2);
+  drawText(bmp, placeholder, streamX, 830, 2, c("--tree-text-dim"));
 
   // msg-nav rail ticks (right of stream)
   const tickX = streamX + streamW + 44;
