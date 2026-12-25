@@ -223,6 +223,18 @@ function toBgJob(raw: unknown): BgJob | null {
 // 工种白名单唯一真源（toThread 严格校验与 toDefaultsInfo 键过滤共用）。
 const THREAD_KINDS: readonly ThreadKind[] = ["worker", "explorer", "reviewer"];
 
+// 轮末小结归一：只收非负整数下标键 + 非空字符串值；全空则省略（空卡片不渲染）。
+function toRecaps(raw: unknown): Record<string, string> | undefined {
+  const r = asRecord(raw);
+  const out: Record<string, string> = {};
+  for (const [key, val] of Object.entries(r)) {
+    if (!/^(0|[1-9]\d*)$/.test(key)) continue;
+    if (typeof val !== "string" || val.trim() === "") continue;
+    out[key] = val;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 // Thread 全量 DTO：Thread 与 SubThread 同形（后者多 parentThreadId、children 恒空）。
 // kind 不兜底：白名单外（如旧盘 scout）丢弃该线程并打 error，脏数据不静默伪装成 worker。
 export function toThread(raw: unknown): Thread | null {
@@ -242,6 +254,7 @@ export function toThread(raw: unknown): Thread | null {
   const rawDraft: unknown = r.draft;
   const draft =
     typeof rawDraft === "object" && rawDraft !== null ? (rawDraft as Record<string, unknown>) : undefined;
+  const recaps = toRecaps(r.recaps);
   return {
     id: asString(r.id),
     branchId: asString(r.branchId),
@@ -290,6 +303,7 @@ export function toThread(raw: unknown): Thread | null {
     // doneAt 仅收非空字符串。
     ...(r.unread === true ? { unread: true } : {}),
     ...(typeof r.doneAt === "string" && r.doneAt !== "" ? { doneAt: r.doneAt } : {}),
+    ...(recaps !== undefined ? { recaps } : {}),
   };
 }
 

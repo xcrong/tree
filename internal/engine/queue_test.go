@@ -25,6 +25,9 @@ type wakeQueueProvider struct {
 func (w *wakeQueueProvider) Kind() string      { return "stub" }
 func (w *wakeQueueProvider) ModelName() string { return "stub" }
 func (w *wakeQueueProvider) Stream(ctx context.Context, req providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
+	if isRecapReq(req) {
+		return providers.Message{Role: "assistant"}, nil
+	}
 	for _, m := range req.Messages {
 		for _, b := range m.Blocks {
 			if strings.Contains(b.Text, "loop-termination judge") {

@@ -30,6 +30,7 @@ const (
 	EventThreadFailed       EventType = "thread.failed"
 	EventThreadInterrupted  EventType = "thread.interrupted"   // Payload 为终态字符串：cancelled|interrupted（与 domain.Status 值一致；前端缺失回退 cancelled）
 	EventThreadTitleUpdated EventType = "thread.title_updated" // 标题并行生成完成（runLoop起手LLM精修，不再堵completed，前端refreshOne即可）
+	EventThreadRecapUpdated EventType = "thread.recap_updated" // 轮末小结落库（持久事件，带 Rev/BaseRev；Payload 为 RecapPayload）
 	EventThreadDeleted      EventType = "thread.deleted"
 	EventThreadArchived     EventType = "thread.archived"         // Payload bool：true=归档，false=取消归档
 	EventThreadSeen         EventType = "thread.seen"             // 用户已看到结果，未读清除；持久事件带 Rev/BaseRev；无 payload
@@ -117,6 +118,13 @@ type RetryPayload struct {
 	MaxAttempts int    `json:"maxAttempts"`
 	DelayMs     int    `json:"delayMs"`
 	Error       string `json:"error,omitempty"`
+}
+
+// RecapPayload 是 thread.recap_updated 的载荷：Index 为该轮最后一条 assistant 消息下标，
+// Text 为小结正文；小写 json tag 走 sanitizePayload 原样透传。
+type RecapPayload struct {
+	Index int    `json:"index"`
+	Text  string `json:"text"`
 }
 
 // BlockInput 是 POST /prompt 的有序块（Notion 式，按文档顺序落盘）：

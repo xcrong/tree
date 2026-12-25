@@ -310,6 +310,9 @@ type thinkOnceStub struct {
 func (s *thinkOnceStub) Kind() string      { return "stub" }
 func (s *thinkOnceStub) ModelName() string { return "stub" }
 func (s *thinkOnceStub) Stream(_ context.Context, req providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
+	if isRecapReq(req) {
+		return providers.Message{Role: "assistant"}, nil
+	}
 	for _, m := range req.Messages {
 		for _, b := range m.Blocks {
 			if strings.Contains(b.Text, "loop-termination judge") {
@@ -348,6 +351,9 @@ type unknownToolOnceStub struct {
 func (s *unknownToolOnceStub) Kind() string      { return "stub" }
 func (s *unknownToolOnceStub) ModelName() string { return "stub" }
 func (s *unknownToolOnceStub) Stream(_ context.Context, req providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
+	if isRecapReq(req) {
+		return providers.Message{Role: "assistant"}, nil
+	}
 	for _, m := range req.Messages {
 		for _, b := range m.Blocks {
 			if strings.Contains(b.Text, "loop-termination judge") {

@@ -21,6 +21,9 @@ type funcProvider struct {
 func (p *funcProvider) Kind() string      { return "stub" }
 func (p *funcProvider) ModelName() string { return "stub" }
 func (p *funcProvider) Stream(ctx context.Context, req providers.ChatReq, cb func(providers.StreamEvent)) (providers.Message, error) {
+	if isRecapReq(req) {
+		return providers.Message{Role: "assistant"}, nil
+	}
 	return p.fn(ctx, req, cb)
 }
 

@@ -165,6 +165,7 @@ const ThreadHistory = memo(function ThreadHistory({
                 childrenById={childrenById}
                 onOpenThread={onOpenThread}
                 onFork={thread.parentThreadId ? undefined : onFork}
+                recaps={thread.recaps}
               />
             ) : null}
           </SegShell>
@@ -182,6 +183,7 @@ const ThreadHistory = memo(function ThreadHistory({
   a.thread.id === b.thread.id &&
   a.thread.parentThreadId === b.thread.parentThreadId &&
   a.thread.status === b.thread.status &&
+  a.thread.recaps === b.thread.recaps &&
   a.childrenById === b.childrenById &&
   a.onOpenThread === b.onOpenThread &&
   a.onFork === b.onFork &&

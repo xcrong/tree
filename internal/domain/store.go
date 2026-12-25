@@ -67,6 +67,7 @@ type threadHeader struct {
 	WakeQueue       []Block
 	BgJobs          []BackgroundJob
 	PendingSteer    []Message
+	Recaps          map[int]string // 轮末小结（键=最后一条 assistant 下标；旧盘缺键=零值）
 	Unread          bool
 	DoneAt          time.Time
 	Rev             uint64
@@ -81,7 +82,7 @@ func headerOfThread(t Thread) threadHeader {
 		Kind:     t.Kind, Title: t.Title, Status: t.Status,
 		Summary: t.Summary, Diff: t.Diff, Verdict: t.Verdict,
 		Workspaces: t.Workspaces, ProviderID: t.ProviderID, Model: t.Model,
-		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue, BgJobs: t.BgJobs, PendingSteer: t.PendingSteer, Unread: t.Unread, DoneAt: t.DoneAt, Rev: t.Rev,
+		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue, BgJobs: t.BgJobs, PendingSteer: t.PendingSteer, Recaps: t.Recaps, Unread: t.Unread, DoneAt: t.DoneAt, Rev: t.Rev,
 		MessageCount: t.MessageCount,
 	}
 }
@@ -92,7 +93,7 @@ func headerOfSubThread(s SubThread) threadHeader {
 		Kind: s.Kind, Title: s.Title, Status: s.Status,
 		Summary: s.Summary, Diff: s.Diff, Verdict: s.Verdict,
 		Workspaces: s.Workspaces, ProviderID: s.ProviderID, Model: s.Model,
-		ThinkingEffort: s.ThinkingEffort, Usage: s.Usage, LastInputTokens: s.LastInputTokens, Draft: s.Draft, PendingSteer: s.PendingSteer, Rev: s.Rev,
+		ThinkingEffort: s.ThinkingEffort, Usage: s.Usage, LastInputTokens: s.LastInputTokens, Draft: s.Draft, PendingSteer: s.PendingSteer, Recaps: s.Recaps, Rev: s.Rev,
 		MessageCount: s.MessageCount,
 	}
 }
@@ -110,6 +111,7 @@ func (h threadHeader) thread(msgs []Message) Thread {
 		WakeQueue:       h.WakeQueue,
 		BgJobs:          h.BgJobs,
 		PendingSteer:    h.PendingSteer,
+		Recaps:          h.Recaps,
 		Unread:          h.Unread,
 		DoneAt:          h.DoneAt,
 		Rev:             h.Rev,
@@ -128,6 +130,7 @@ func (h threadHeader) subThread(msgs []Message) SubThread {
 		LastInputTokens: h.LastInputTokens,
 		Draft:           h.Draft,
 		PendingSteer:    h.PendingSteer,
+		Recaps:          h.Recaps,
 		Rev:             h.Rev,
 		MessageCount:    h.MessageCount,
 	}

@@ -355,6 +355,9 @@ export interface Thread {
   // 跑中转向待注入队列（每项=一条已盖章 At 的 user 消息，仅全量快照有）；
   // 在消息流尾部稳定空隙逐条 drain 成正式消息，drain 前排在 LiveMarkdown 之后展示为「排队中」。
   pendingSteer?: Message[];
+  // 轮末小结（仅非空时存在）：键=该轮最后一条 assistant 消息下标十进制串，值=1–2 句小结；
+  // 后端 meta.json 为唯一真相，仅展示用、不进模型上下文。
+  recaps?: Record<string, string>;
 }
 
 // 在途状态（后端 threadSummaryDTO / threadDTO 新增字段，省略=未知/0，前端不编 0）：
@@ -392,7 +395,7 @@ export interface SubThread extends Thread {
 // 实际枚举（internal/events/events.go EventType）：
 //   thread.created / thread.turn_started / thread.assistant_appended / thread.tool_started / thread.tool_finished /
 //   thread.retrying / thread.task_updated / thread.completed / thread.failed / thread.interrupted /
-//   thread.title_updated / thread.deleted / thread.archived / thread.seen / thread.compacted /
+//   thread.title_updated / thread.recap_updated / thread.deleted / thread.archived / thread.seen / thread.compacted /
 //   thread.inflight_changed / thread.comment_created / thread.comment_updated / thread.comment_deleted /
 //   branch.deleted。
 // 载荷口径：thread.comment_created/updated payload 为 CommentInfo（小驼峰），thread.comment_deleted 为 string(comment id)；
@@ -400,6 +403,7 @@ export interface SubThread extends Thread {
 // thread.archived payload 为 bool（true=归档，false=取消归档）；thread.assistant_appended 与 thread.tool_finished 均为 {messages,total}；
 // thread.retrying payload 为 {attempt,maxAttempts,delayMs,error?}（可恢复错误重试中，瞬时事件不落盘）；
 // thread.compacted payload 为压缩后模型窗口条数；thread.task_updated 见下方增量清单。
+// thread.recap_updated 是持久事件（带 Rev/BaseRev），payload 为 {index,text}；前端据 rev 守卫拉全量快照取 recaps。
 //
 // 信封（后端 EventBus 统一分配；v/seq/epoch 恒有值，rev/baseRev 只有持久事件才带）：
 //   v          schema 版本（当前 1）；

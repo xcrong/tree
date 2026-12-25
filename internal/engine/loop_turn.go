@@ -421,5 +421,7 @@ func (s *turnState) handleNoToolsOutcome(req *providers.ChatReq, baseMsgs int, m
 	slog.Info("runLoop Thread成功", "thread", threadID, "task", taskID, "elapsed", time.Since(s.loopStart), "iters", s.iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens)
 	e.bus.Publish(events.Event{Type: events.EventThreadCompleted, ThreadID: threadID, TaskID: taskID, Payload: msg.Text(), Rev: rev, BaseRev: baseRev})
 	e.wakeParent(threadID, true, msg.Text())
+	// 轮末小结：completed/wakeParent 之后异步起手，不阻塞终态与父唤醒。
+	s.e.startRecap(s.ctx, threadID, s.prov, s.model, s.turnBaseMsgs, curLen)
 	return noToolsDone
 }

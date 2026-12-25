@@ -2,6 +2,7 @@ package transport
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -192,6 +193,8 @@ type threadDTO struct {
 	WakeQueue    []wakeQueueItemDTO `json:"wakeQueue,omitempty"`
 	BgJobs       []bgJobDTO         `json:"bgJobs,omitempty"`
 	PendingSteer []messageDTO       `json:"pendingSteer,omitempty"`
+	// 轮末小结快照：键=该轮最后一条 assistant 消息下标十进制串，值=小结正文；空省略。
+	Recaps map[string]string `json:"recaps,omitempty"`
 }
 
 // wakeQueueItemDTO 是排队中的一条唤醒回调：只下发展示所需的身份与首行标签。
@@ -325,6 +328,18 @@ func draftJSON(draft string) json.RawMessage {
 	return nil
 }
 
+// toRecaps 把领域层下标键转成字符串键的展示快照；空 map 归 nil 供 omitempty 省略。
+func toRecaps(recaps map[int]string) map[string]string {
+	if len(recaps) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(recaps))
+	for idx, text := range recaps {
+		out[strconv.Itoa(idx)] = text
+	}
+	return out
+}
+
 func toThread(t domain.Thread) threadDTO {
 	children := t.Children
 	if children == nil {
@@ -336,6 +351,7 @@ func toThread(t domain.Thread) threadDTO {
 		Summary: t.Summary, Verdict: t.Verdict, Draft: draftJSON(t.Draft),
 		WakeQueue: toWakeQueue(t.WakeQueue), BgJobs: toBgJobs(t.BgJobs),
 		PendingSteer: toMessages(t.PendingSteer),
+		Recaps:       toRecaps(t.Recaps),
 	}
 }
 
@@ -345,6 +361,7 @@ func toSubThread(st domain.SubThread) threadDTO {
 		Children:         []string{}, Messages: toMessages(st.Messages),
 		Summary: st.Summary, Verdict: st.Verdict, Draft: draftJSON(st.Draft),
 		PendingSteer: toMessages(st.PendingSteer),
+		Recaps:       toRecaps(st.Recaps),
 	}
 }
 

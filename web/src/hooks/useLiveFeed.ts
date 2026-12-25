@@ -847,6 +847,11 @@ export function useLiveFeed({
           refreshIfBehind(ev, tid);
           return;
         }
+        if (t === "thread.recap_updated") {
+          // 轮末小结落库：持久事件带 Rev/BaseRev，与 title_updated 同走 rev 守卫拉全量快照（recaps 唯一真值）。
+          refreshIfBehind(ev, tid);
+          return;
+        }
         if (t === "thread.completed" || t === "thread.failed" || t === "thread.interrupted") {
           dropPending(tid);
           // thread.interrupted 载荷带终态字符串（"cancelled"|"interrupted"）：乐观态与后端一致，

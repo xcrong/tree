@@ -137,6 +137,9 @@ type Thread struct {
 	// 按入队顺序在消息流尾部稳定的空隙逐项落盘（保留各自 At，绝不合并、绝不插进正在流式的思考上方
 	// 或 assistant toolcall/toolresult 之间）。入队/出队走 thread.inflight_changed 并 bump Rev。
 	PendingSteer []Message
+	// Recaps 是本轮小结：键=该 turn 最后一条 assistant 消息在 Messages 中的下标
+	//（消息流只追加所以下标稳定）；值是 LLM 生成的 1–2 句平白小结。仅展示用，绝不进模型上下文。
+	Recaps map[int]string
 	// Unread 是顶层 Thread 的「用户尚未看过的终态结果」标记（仅顶层 Thread，SubThread 恒零值）：
 	// 终态 succeeded/failed 时置 true；用户看到（MarkThreadSeen）/归档/新 turn 开始时清 false。
 	// 落盘 meta.json 是唯一真相（旧盘缺键=零值 false），前端据此亮红点并列进收件箱。
@@ -191,14 +194,15 @@ type SubThread struct {
 	Diff            []byte
 	Verdict         string // reviewer 专用：approve / request_changes
 	Workspaces      []Workspace
-	ProviderID      string    // 展示快照（spawn 时取工种默认/父 Thread 显式）
-	Model           string    // 展示快照（口径同 ProviderID）
-	ThinkingEffort  string    // spawn 时快照的思考强度（工种默认或父 Thread；空=历史未设，同上解析）
-	Usage           Usage     // 累计用量（口径同 Thread.Usage）
-	LastInputTokens int       // 上轮 provider 返回的输入总数（口径同 Thread.LastInputTokens）
-	Draft           string    // 未发送输入草稿（口径同 Thread.Draft）
-	PendingSteer    []Message // 跑中转向待注入队列（口径同 Thread.PendingSteer）
-	Rev             uint64    // per-thread 状态版本（口径同 Thread.Rev）
+	ProviderID      string         // 展示快照（spawn 时取工种默认/父 Thread 显式）
+	Model           string         // 展示快照（口径同 ProviderID）
+	ThinkingEffort  string         // spawn 时快照的思考强度（工种默认或父 Thread；空=历史未设，同上解析）
+	Usage           Usage          // 累计用量（口径同 Thread.Usage）
+	LastInputTokens int            // 上轮 provider 返回的输入总数（口径同 Thread.LastInputTokens）
+	Draft           string         // 未发送输入草稿（口径同 Thread.Draft）
+	PendingSteer    []Message      // 跑中转向待注入队列（口径同 Thread.PendingSteer）
+	Recaps          map[int]string // 本轮小结（键=该 turn 最后一条 assistant 消息下标；仅展示用，不进上下文）
+	Rev             uint64         // per-thread 状态版本（口径同 Thread.Rev）
 	// MessageCount 是消息总条数快照：Messages 未载入时唯一可信口径，载入后等于 len(Messages)。
 	MessageCount int
 }

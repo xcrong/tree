@@ -510,6 +510,10 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 
 .card { background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); padding: var(--tree-space-3) 14px; }
 .card-title { font-size: var(--tree-font-xs); font-weight: 600; color: var(--tree-text-dim); margin-bottom: var(--tree-space-2); }
+/* 轮末小结小注：低调的一行/两行纯文本，跟卡片风格一致但不抢正文 */
+.recap-note { display: flex; align-items: baseline; gap: var(--tree-space-2); margin-top: var(--tree-space-2); padding: var(--tree-space-2) var(--tree-space-3); background: var(--tree-bg-base); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); font-size: var(--tree-font-xs); line-height: 1.6; color: var(--tree-text-faint); }
+.recap-note-label { flex-shrink: 0; font-weight: 600; color: var(--tree-text-dim); }
+.recap-note-text { white-space: pre-wrap; word-break: break-word; }
 
 /* 流式增量：去卡片化，直接以正文排版缀在历史末尾，completed 后由全量替换 */
 .live-plain { scroll-margin-bottom: 40vh; text-align: left; }

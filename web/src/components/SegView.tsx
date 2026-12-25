@@ -18,6 +18,17 @@ import MsgActions from "./MsgActions";
 import { rememberEntryCard } from "../hooks/useScrollMemory";
 import { useT } from "../i18n";
 
+// 轮末小结小注：跟现有 card 风格一致但更低调，纯文本无 markdown 解析（后端保证无 markdown）。
+function RecapNote({ text }: { text: string }) {
+  const t = useT();
+  return (
+    <div className="recap-note">
+      <span className="recap-note-label">{t("本轮小结")}</span>
+      <span className="recap-note-text">{text}</span>
+    </div>
+  );
+}
+
 // 可展开卡共用正文：全文 pre-wrap + 限高滚动（样式 .card-expand-body），
 // 长指令/长回报不把文档流撑爆，也不截断丢字。
 function ExpandableCardBody({ text, id }: { text: string; id?: string }) {
@@ -249,6 +260,7 @@ export const SegView = memo(function SegView({
   childrenById,
   onOpenThread,
   onFork,
+  recaps,
 }: {
   msgs: Message[];
   seg: SegRange;
@@ -258,6 +270,8 @@ export const SegView = memo(function SegView({
   onOpenThread: (id: string) => void;
   /** 用户消息操作条「从此处分叉」回调：传源 Thread ID 与该用户消息在 messages 中的下标。 */
   onFork?: (threadId: string, messageIndex: number) => void;
+  /** 轮末小结快照（键=消息下标十进制串），仅渲染落在本段范围内的小结。 */
+  recaps?: Record<string, string>;
 }) {
   const t = useT();
   const restStart = seg.start + (seg.userIdx !== null ? 1 : 0);
@@ -265,6 +279,15 @@ export const SegView = memo(function SegView({
   // 段首时间章：取该段 user 消息的落盘时间（缺时间则整段不显，不编时间）。
   const segAt = seg.userIdx !== null ? msgs[seg.userIdx]?.At : undefined;
   const segTime = formatTimeShort(segAt);
+  // 落在本段 [seg.start, seg.end) 的小结按下标升序贴在段尾（对应 assistant 回答下方）。
+  const recapNotes = recaps
+    ? Object.entries(recaps)
+        .filter(([key, text]) => {
+          const idx = Number(key);
+          return Number.isInteger(idx) && idx >= seg.start && idx < seg.end && typeof text === "string" && text.trim() !== "";
+        })
+        .sort((a, b) => Number(a[0]) - Number(b[0]))
+    : [];
 
   // 段首块位置 key 同样怕下标平移串位：先按内容签名算表，同签名块以块内次序消歧再进 map 取用。
   const userBlocks = seg.userIdx !== null ? (msgs[seg.userIdx].Blocks ?? []) : [];
@@ -463,6 +486,9 @@ export const SegView = memo(function SegView({
         // 新变体必须在此显式处理，禁止回退裸文本。
         return null;
       })}
+      {recapNotes.map(([key, text]) => (
+        <RecapNote key={`recap-${key}`} text={text} />
+      ))}
     </>
   );
 });

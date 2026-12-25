@@ -10,9 +10,23 @@ import (
 
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/events"
+	"github.com/xcrong/tree/internal/prompt"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
 )
+
+// isRecapReq 按 TitlePrefix 同样口径识别轮末小结请求：测试桩对它回空文本，
+// 不落状态、不计主请求次数（与生产里「小结不进上下文、失败静默」对齐）。
+func isRecapReq(req providers.ChatReq) bool {
+	for _, m := range req.Messages {
+		for _, b := range m.Blocks {
+			if strings.Contains(b.Text, prompt.RecapPrefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // stubText 是开子新行为配套的最小 provider：New(nil) 会在子自动启动时撞 nil panic，
 // 故单测一律用 stub（参考 loop_test httptest 思路的轻量版），直接回固定文本成功。
@@ -20,7 +34,10 @@ type stubText struct{ text string }
 
 func (s *stubText) Kind() string      { return "stub" }
 func (s *stubText) ModelName() string { return "stub" }
-func (s *stubText) Stream(_ context.Context, _ providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
+func (s *stubText) Stream(_ context.Context, req providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
+	if isRecapReq(req) {
+		return providers.Message{Role: "assistant"}, nil
+	}
 	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: s.text}}}, nil
 }
 

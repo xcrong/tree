@@ -62,6 +62,7 @@ const dict: Record<string, string> = {
   "展开 Master 派发给该 SubThread 的指令全文": "Expand full instructions dispatched by Master to this SubThread",
   "查看指令": "View instructions",
   "助手回答": "Assistant response",
+  "本轮小结": "Turn recap",
 
   // 工具卡与 markdown
   "终端输出": "Terminal output",

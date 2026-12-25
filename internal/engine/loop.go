@@ -168,6 +168,7 @@ type convHandle struct {
 	summary  *string
 	draft    *string
 	pending  *[]domain.Message
+	recaps   *map[int]string
 	ws       []domain.Workspace
 	parentID string
 	branchID string
@@ -218,10 +219,10 @@ func (e *Engine) convLocked(id string) (convHandle, bool) {
 		return convHandle{}, false
 	}
 	if t, ok := e.threads[id]; ok {
-		return convHandle{id: id, kind: t.Kind, msgs: &t.Messages, status: &t.Status, summary: &t.Summary, draft: &t.Draft, pending: &t.PendingSteer, ws: t.Workspaces, branchID: t.BranchID, save: func() { e.saveThreadLocked(t) }}, true
+		return convHandle{id: id, kind: t.Kind, msgs: &t.Messages, status: &t.Status, summary: &t.Summary, draft: &t.Draft, pending: &t.PendingSteer, recaps: &t.Recaps, ws: t.Workspaces, branchID: t.BranchID, save: func() { e.saveThreadLocked(t) }}, true
 	}
 	if s, ok := e.subThreads[id]; ok {
-		return convHandle{id: id, isSub: true, kind: s.Kind, msgs: &s.Messages, status: &s.Status, summary: &s.Summary, draft: &s.Draft, pending: &s.PendingSteer, ws: s.Workspaces, parentID: s.ParentThreadID, branchID: s.BranchID, save: func() { e.saveSubThreadLocked(s) }}, true
+		return convHandle{id: id, isSub: true, kind: s.Kind, msgs: &s.Messages, status: &s.Status, summary: &s.Summary, draft: &s.Draft, pending: &s.PendingSteer, recaps: &s.Recaps, ws: s.Workspaces, parentID: s.ParentThreadID, branchID: s.BranchID, save: func() { e.saveSubThreadLocked(s) }}, true
 	}
 	return convHandle{}, false
 }

@@ -192,6 +192,9 @@ type stubCompactRecorder struct {
 func (s *stubCompactRecorder) Kind() string      { return "stub" }
 func (s *stubCompactRecorder) ModelName() string { return "stub" }
 func (s *stubCompactRecorder) Stream(_ context.Context, req providers.ChatReq, sink func(providers.StreamEvent)) (providers.Message, error) {
+	if isRecapReq(req) {
+		return providers.Message{Role: "assistant"}, nil
+	}
 	cp := req
 	cp.Messages = append([]providers.Message(nil), req.Messages...)
 	s.mu.Lock()
