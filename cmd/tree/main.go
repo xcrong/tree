@@ -12,13 +12,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 
@@ -33,26 +37,86 @@ func main() {
 	// 命令树在 cli.go；错误由这里统一 Fatal，故根命令开了
 	// SilenceErrors/SilenceUsage，避免服务期错误再刷一屏 usage。
 	if err := newRootCmd().Execute(); err != nil {
+		if errors.Is(err, errStatusNotRunning) {
+			os.Exit(3)
+		}
 		log.Fatal(err)
 	}
 }
 
-func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string) error {
+func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string, ds *daemonSession, bindRetry time.Duration) error {
+	var shutdownToken string
+	var onShutdown func()
+	if ds != nil {
+		shutdownToken, onShutdown = ds.token, ds.requestStop
+	}
 	upd := updater.New(version.Version)
+	var finish func()
+	// 交接重启成功后由 updater 调 finish：svc.Shutdown 先释放端口，再按 pid+token 归属删 pidfile。
+	// 这里先包一层闭包，等 serve.Start 成功后给 finish 赋真实实现。
+	upd.SetQuit(func() { finish() })
+	var handoverStdio io.Writer
+	if ds != nil {
+		logFile, err := os.OpenFile(daemonLogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return fmt.Errorf("打开交接日志 %s 失败: %w", daemonLogPath(), err)
+		}
+		defer logFile.Close()
+		handoverStdio = logFile
+	}
+	upd.SetRestartHandover(func() updater.RestartHandover {
+		h := updater.RestartHandover{Env: []string{handoverEnv + "=1"}}
+		if ds != nil {
+			// daemon 子进程启动时自行 Unsetenv(TA_DAEMON)，交接 spawn 必须显式加回，
+			// 新进程才会直接跑服务本体而不是再 daemonize 一遍。
+			h.Env = append(h.Env, daemonEnv+"=1")
+			h.Stdio, h.Detach = handoverStdio, true
+		}
+		return h
+	})
 	svc, err := serve.Start(serve.Options{
-		Addr:         addr,
-		StaticDir:    staticDir,
-		TrustedHosts: trustedHosts,
-		EmbeddedFS:   webdist.EmbeddedDist(),
-		Updater:      upd,
+		Addr:          addr,
+		StaticDir:     staticDir,
+		TrustedHosts:  trustedHosts,
+		EmbeddedFS:    webdist.EmbeddedDist(),
+		Updater:       upd,
+		ShutdownToken: shutdownToken,
+		OnShutdown:    onShutdown,
+		BindRetry:     bindRetry,
 	})
 	if err != nil {
 		return err
 	}
-	// 线上 bin 更新重启交接：Exec 前引擎收尾标 interrupted 落盘（见 engine.PrepareRestart），
+	// 线上 bin 更新重启交接：交接前引擎收尾标 interrupted 落盘（见 engine.PrepareRestart），
 	// 新进程 serve 前由 ResumeInterrupted 续跑被打断的 turn（serve.Start 内已调）。
 	upd.SetPrepareRestart(svc.Engine().PrepareRestart)
 	upd.SetAbortRestart(svc.Engine().AbortRestart)
+
+	// 信号、/api/shutdown、托盘退出、更新交接四条路径都收敛到同一收尾：Shutdown 同步 Thread 后退出，
+	// 再按 pid/token 归属条件删 pidfile（前台模式 ds==nil 时只 Shutdown）。
+	finish = sync.OnceFunc(func() {
+		svc.Shutdown()
+		if ds != nil {
+			ds.removePidfileIfOwned()
+		}
+	})
+	// 后台模式下直接复用 daemonSession.stopCh，让 /api/shutdown、信号、托盘退出
+	// 三条路径关的是同一个 channel。
+	stopCh := make(chan struct{})
+	requestStop := sync.OnceFunc(func() { close(stopCh) })
+	if ds != nil {
+		stopCh = ds.stopCh
+		requestStop = ds.requestStop
+	}
+
+	if ds != nil {
+		if u, perr := url.Parse(svc.URL); perr == nil {
+			if err := ds.writePidfile(u.Host, svc.URL); err != nil {
+				finish()
+				return err
+			}
+		}
+	}
 
 	url := svc.URL
 	fmt.Printf("tree serve: %s  (自查 /api/health)\n", url)
@@ -62,45 +126,53 @@ func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string)
 			openBrowser(url)
 		}()
 	}
-	if !useTray {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		go func() {
-			<-ctx.Done()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		select {
+		case <-ctx.Done():
 			slog.Info("收到退出信号，同步 Thread 后关闭")
-			svc.Shutdown()
+			requestStop()
+		case <-stopCh:
+		}
+	}()
+	if !useTray {
+		go func() {
+			<-stopCh
+			finish()
 		}()
 		if err := svc.Serve(); err != nil {
-			svc.Shutdown()
+			finish()
 			return err
 		}
+		finish()
 		return nil
 	}
 	// 托盘模式：托盘事件循环接管主线程（macOS 要求），server 跑 goroutine；
 	// 预占端口成功后才进托盘：端口被占直接返回 error，不进 Run（否则 Remove 跑在 Run/Show 之前丢失，主线程卡死，Ctrl-C 也退不出）。
 	// Remove 只在 Run 就绪后调（经 trayReady 门控），SIGTERM 也接（kill 默认信号）。
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	serverErr := make(chan error, 1)
 	go func() {
 		if err := svc.Serve(); err != nil {
 			slog.Error("服务异常退出", "err", logging.ErrText(err, 200))
 			serverErr <- err
 		}
+		requestStop()
 	}()
 	trayReady := make(chan struct{})
 	go func() {
 		select {
-		case <-ctx.Done():
+		case <-stopCh:
 		case err := <-serverErr:
 			// 回填，给 runTray 返回后透出（cap=1，刚取走不会阻塞）。
 			serverErr <- err
 		}
 		<-trayReady
 		quitTray()
+		finish()
 	}()
-	runTray(url, svc.Shutdown, func() { close(trayReady) })
-	svc.Shutdown()
+	runTray(url, requestStop, func() { close(trayReady) })
+	finish()
 	select {
 	case err := <-serverErr:
 		return err

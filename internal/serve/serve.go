@@ -40,6 +40,11 @@ type Options struct {
 	EmbeddedFS fs.FS
 	// Updater 在线更新实现（nil=未启用，HTTP 层回 501）。
 	Updater transport.Updater
+	// ShutdownToken 非空时开启 POST /api/shutdown；OnShutdown 是鉴权通过后的关闭回调。
+	ShutdownToken string
+	OnShutdown    func()
+	// BindRetry >0 时仅对「地址被占用」短重试这么久（交接重启专用，0=不重试）。
+	BindRetry time.Duration
 }
 
 // Service 是端口已占下、就绪待服务的实例。
@@ -146,6 +151,9 @@ func Start(o Options) (*Service, error) {
 		}()
 	}
 	srv := transport.NewServer(eng, bus, o.StaticDir)
+	if o.ShutdownToken != "" {
+		srv.SetShutdown(o.ShutdownToken, o.OnShutdown)
+	}
 	srv.SetProviders(ctl)
 	srv.SetTrustedHosts(o.TrustedHosts)
 	srv.SetMCP(mcpMgr.ListServerStatuses)
@@ -155,9 +163,9 @@ func Start(o Options) (*Service, error) {
 	if o.EmbeddedFS != nil {
 		srv.SetEmbeddedFS(o.EmbeddedFS)
 	}
-	ln, err := net.Listen("tcp", o.Addr)
+	ln, err := listenWithRetry(o.Addr, o.BindRetry)
 	if err != nil {
-		return nil, fmt.Errorf("监听 %s 失败（端口已被占用？先关掉旧进程：lsof -iTCP:%s -sTCP:LISTEN）：%w", o.Addr, listenPort(o.Addr), err)
+		return nil, err
 	}
 	hs := &http.Server{Handler: srv.Handler()}
 	// 端口已占下再续跑被打断的 turn：Listen 失败（端口被占）直接退出时不白跑一轮；
@@ -191,6 +199,9 @@ func (s *Service) Serve() error {
 // Shutdown 关闭服务并同步 Thread（幂等）：杀在途后台命令、落盘、关 MCP 与监听。
 func (s *Service) Shutdown() {
 	s.once.Do(func() {
+		// 先关监听放端口：交接重启时新实例正在等这个端口（BindRetry 有上限），
+		// 若等 Sync 落盘完再关，落盘慢会让新实例重试超时退出、两边都没了。
+		_ = s.hs.Close()
 		slog.Info("关闭服务，同步 Thread")
 		s.eng.ShutdownBgJobs() // 后台命令不孤立存活：退出前强制杀全部在途 bg 并落 killed 唤醒块
 		if err := s.eng.Sync(); err != nil {
@@ -198,7 +209,6 @@ func (s *Service) Shutdown() {
 		}
 		s.mcpMgr.Close()
 		s.srv.CloseServer()
-		_ = s.hs.Close()
 	})
 }
 

@@ -2,16 +2,13 @@
 
 package updater
 
-import (
-	"log/slog"
-	"os"
-	"syscall"
-)
+import "syscall"
 
-// doRestart 原地重启（unix）：syscall.Exec 换掉当前进程，监听端口不闪断感知最小。
-func doRestart(exe string) {
-	slog.Info("在线更新完成，原地重启", "exe", exe)
-	if err := syscall.Exec(exe, os.Args, os.Environ()); err != nil {
-		slog.Error("原地重启失败，请手动拉起", "exe", exe, "err", err)
+// restartSysProcAttr 只让后台交接自成 session（父进程退出不送 SIGHUP）；
+// 前台交接不脱离当前会话/终端，否则更新后新进程变孤儿、终端 Ctrl-C 收不到。
+func restartSysProcAttr(detach bool) *syscall.SysProcAttr {
+	if !detach {
+		return nil
 	}
+	return &syscall.SysProcAttr{Setsid: true}
 }

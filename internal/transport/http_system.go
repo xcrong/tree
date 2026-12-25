@@ -32,7 +32,7 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 }
 
 // postUpdate 执行更新：POST /api/update。无更新回 200 {alreadyUpToDate:true}
-// （不 500）；真正更新成功后先写 200 再异步 ScheduleRestart（500ms 后原地重启，
+// （不 500）；真正更新成功后先写 200 再异步 ScheduleRestart（500ms 后交接重启，
 // 不让重启掐掉响应）。
 func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request) {
 	if !s.requireUpdater(w, r) {

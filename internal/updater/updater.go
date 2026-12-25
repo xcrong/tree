@@ -37,7 +37,7 @@ type Strategy struct {
 	MatchAsset func(assets []ReleaseAsset, goos, goarch string) (ReleaseAsset, error)
 	// Install 在下载与校验通过后把 dl 安装到 exe 处；nil 用 CLI 裸二进制原地替换。
 	Install func(ctx context.Context, dl, exe string, rel ReleaseInfo, asset ReleaseAsset) error
-	// Restart 在安装完成后触发重启；nil 用平台默认 doRestart。
+	// Restart 在安装完成后触发重启；nil 用统一交接重启 doRestart。
 	// 返回 true=进程已交给新实例/正在退出（不要再回滚重启收尾）；
 	// false=重启失败、进程仍存活（调用方要 abortPrepare 续跑被中断 Thread）。
 	Restart func(exe string) bool
@@ -63,16 +63,19 @@ type Updater struct {
 	lastRel  ReleaseInfo
 	lastETag string
 	// prepareRestart 是重启前进行中工作的收尾回调（main 注入 engine.PrepareRestart）：
-	// 取消在跑 loop、标 interrupted、Sync 落盘后才 Exec，交接给新进程 ResumeInterrupted 续跑。
+	// 取消在跑 loop、标 interrupted、Sync 落盘后才交接重启，交接给新进程 ResumeInterrupted 续跑。
 	// nil 时退化为直接重启（单测裸建路径）。
 	prepareRestart func() error
-	// abortRestart 在 doRestart 返回（unix Exec 失败、进程继续存活）时回滚收尾：
+	// abortRestart 在交接重启拉起子进程失败（进程继续存活）时回滚收尾：
 	// 清引擎拒收标志并续跑已中断 Thread（main 注入 engine.AbortRestart）。nil=无回滚。
 	abortRestart func()
 	// strategy 预留第二形态的替换点；零值保持 CLI 行为不变。
 	strategy Strategy
-	// quit 是桌面形态的退出回调（desktop main 注入 app.Quit，让 OnShutdown → svc.Shutdown
-	// 正常释放锁并落盘）；仅桌面 Strategy.Restart 使用，nil 时 os.Exit(0)。
+	// handover 由 CLI 注入交接子进程上下文（后台 TA_DAEMON=1 + ta.log，前台继承终端）；
+	// nil 时按前台默认交接。桌面壳走 Strategy.Restart，不读这里。
+	handover func() RestartHandover
+	// quit 是进程退出回调：桌面壳注入 app.Quit，CLI 交接重启注入 finish
+	// （svc.Shutdown 释放端口 + 按归属删 pidfile）；nil 时 os.Exit(0)。
 	quit func()
 
 	// 测试注入点（替换外部依赖与环境判定，判定/替换逻辑本身不替换）：
@@ -115,13 +118,16 @@ func (u *Updater) SetStrategy(s Strategy) { u.strategy = s }
 // SetPrepareRestart 注入重启前收尾回调（main 组装时调一次，engine.PrepareRestart）。
 func (u *Updater) SetPrepareRestart(fn func() error) { u.prepareRestart = fn }
 
-// SetAbortRestart 注入 Exec 失败回滚回调（main 组装时调一次，engine.AbortRestart）。
+// SetAbortRestart 注入交接重启失败回滚回调（main 组装时调一次，engine.AbortRestart）。
 func (u *Updater) SetAbortRestart(fn func()) { u.abortRestart = fn }
 
-// SetQuit 注入桌面形态退出回调（如 app.Quit）；未注入时 os.Exit(0)。
+// SetRestartHandover 注入 CLI 交接子进程的宿主上下文（main 组装时调一次）。
+func (u *Updater) SetRestartHandover(fn func() RestartHandover) { u.handover = fn }
+
+// SetQuit 注入退出回调（桌面 app.Quit / CLI finish）；未注入时 os.Exit(0)。
 func (u *Updater) SetQuit(fn func()) { u.quit = fn }
 
-// quitApp 按注入回调退出桌面进程；未注入时直接结束进程。
+// quitApp 按注入回调收尾退出；未注入时直接结束进程。
 func (u *Updater) quitApp() {
 	if u.quit != nil {
 		u.quit()
@@ -302,8 +308,7 @@ func (u *Updater) readVersion(exe string) string {
 	return readBinaryVersion(exe)
 }
 
-// ScheduleRestart 起 goroutine 睡 500ms 后原地重启（unix 原地 exec /
-// windows 直接退出靠手动拉起），调用方先写完 200 响应再调。
+// ScheduleRestart 起 goroutine 睡 500ms 后交接重启，调用方先写完 200 响应再调。
 // 重启前先 prepareRestart 收尾进行中 Thread（标 interrupted＋落盘），
 // 新进程启动恢复时 ResumeInterrupted 续跑；收尾失败只记日志仍重启
 // （停在已取消状态更糟；收尾失败仅 Sync 首错，逐 Thread 标记已单独落盘）。
@@ -325,11 +330,10 @@ func (u *Updater) ScheduleRestart() {
 			if u.strategy.Restart(exe) {
 				return // 桌面 quit 回调是异步的：重启方案已交出去，绝不能在这再跑一次 abortPrepare
 			}
-		} else {
-			doRestart(exe)
+		} else if u.doRestart(exe) {
+			return // 新实例已拉起，旧进程正在退出，绝不回滚重启收尾
 		}
-		// unix 下能返回到这里只有 syscall.Exec 失败（已记日志）：进程继续存活，回滚重启收尾。
-		// windows doRestart 直接 os.Exit，永远到不了这里。
+		// 能返回到这里只有拉起新实例失败（已记日志）：进程继续存活，回滚重启收尾。
 		u.abortPrepare()
 	}()
 }

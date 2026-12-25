@@ -22,6 +22,7 @@ import (
 
 	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/logging"
+	"github.com/xcrong/tree/internal/version"
 )
 
 // ThreadStore 见 engine.go：HTTP 层实际需要的 Engine 子集（engine.Engine 直接满足）。
@@ -29,17 +30,19 @@ import (
 
 // Server 是 Web 后端：REST + SSE + 静态。零值不可用，请用 NewServer。
 type Server struct {
-	eng          ThreadStore
-	bus          *EventBus
-	staticDir    string // ""=磁盘无 dist，非 API 走内嵌/提示页
-	embedFS      fs.FS  // nil=无内嵌（dev 默认）；release 经 SetEmbeddedFS 注入
-	handler      http.Handler
-	provs        ProviderStore       // nil=providers 接口未启用（main 必须 SetProviders）
-	upd          Updater             // nil=在线更新未启用（main 组装时 SetUpdater）
-	mcpStore     MCPStore            // nil=MCP 未启用（main 组装时 SetMCP；未启用时列表返回空不 404）
-	term         *terminalInstances  // 常驻终端管理器（unix 实现；非 unix 为 nil）
-	idem         *idemCache          // 命令幂等缓存（Idempotency-Key；见 http_idempotency.go）
-	trustedHosts map[string]struct{} // 显式信任的 Host 名（小写，--trusted-host；见 http_origin_guard.go）
+	eng           ThreadStore
+	bus           *EventBus
+	staticDir     string // ""=磁盘无 dist，非 API 走内嵌/提示页
+	embedFS       fs.FS  // nil=无内嵌（dev 默认）；release 经 SetEmbeddedFS 注入
+	handler       http.Handler
+	provs         ProviderStore       // nil=providers 接口未启用（main 必须 SetProviders）
+	upd           Updater             // nil=在线更新未启用（main 组装时 SetUpdater）
+	mcpStore      MCPStore            // nil=MCP 未启用（main 组装时 SetMCP；未启用时列表返回空不 404）
+	term          *terminalInstances  // 常驻终端管理器（unix 实现；非 unix 为 nil）
+	idem          *idemCache          // 命令幂等缓存（Idempotency-Key；见 http_idempotency.go）
+	trustedHosts  map[string]struct{} // 显式信任的 Host 名（小写，--trusted-host；见 http_origin_guard.go）
+	shutdownToken string              // 后台模式随机 token；空=不注册 /api/shutdown（404）
+	onShutdown    func()              // 鉴权通过后异步触发优雅关闭（由 cmd/tree 注入）
 }
 
 // ProviderStore 是 provider 列表/切换/CRUD/模型/默认绑定能力：main 侧实现
@@ -84,6 +87,13 @@ type Updater interface {
 // SetUpdater 接上在线更新（main 组装时调一次，nil=未启用，路由回 501）。
 func (s *Server) SetUpdater(u Updater) { s.upd = u }
 
+// SetShutdown 开启 POST /api/shutdown：仅 loopback + token 匹配时可触发优雅关闭。
+// token 为空时路由等价不存在（404）；trigger 由宿主提供，必须与 SIGTERM 走同一收尾。
+func (s *Server) SetShutdown(token string, trigger func()) {
+	s.shutdownToken = token
+	s.onShutdown = trigger
+}
+
 // NewServer 组装。bus 传 engine 共用的同一条 EventBus（SSE 才能收到 turn/tool 事件）；
 // bus 为 nil 时新建一条（只防 panic，事件会是空的，main 必须传同一条）。
 // staticDir 为空则自动找 web/dist（cwd 优先，其次二进制所在目录），找不到走内嵌/提示页。
@@ -111,6 +121,7 @@ func (s *Server) CloseServer() { s.closeTerminal() }
 func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
+	mux.HandleFunc("POST /api/shutdown", s.postShutdown)
 	// Branch：建/列/单。
 	mux.HandleFunc("GET /api/branches", s.listBranches)
 	mux.HandleFunc("POST /api/branches", s.createBranch)
@@ -262,8 +273,9 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 // ---------- handlers ----------
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
-	// webBuild 派生自当前实际 index.html，供前端检测常驻标签页是否落后于新构建。
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "webBuild": s.webBuild()})
+	// webBuild 派生自当前实际 index.html，供前端检测常驻标签页是否落后于新构建；
+	// version 让更新交接窗口被轮询漏掉时（纯后端更新 webBuild 不变）也能认出已换新进程。
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": version.Version, "webBuild": s.webBuild()})
 }
 
 // 静态托管见 static.go（磁盘 web/dist → 内嵌 dist → 提示页三级回退）。

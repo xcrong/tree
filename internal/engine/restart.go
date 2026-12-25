@@ -16,7 +16,7 @@ import (
 //	旧进程: PrepareRestart 收尾 → 换新进程（internal/updater ScheduleRestart 调）
 //	新进程: LoadThreads（running→interrupted）→ ResumeInterrupted 按尾部形状修复后续跑（main.go 调）
 //
-// 为什么需要：Exec 是整进程换镜像，内存里的 runLoop goroutine、provider 流、
+// 为什么需要：交接重启是整进程换新实例，内存里的 runLoop goroutine、provider 流、
 // 工具子进程全死。每步变异已即时落盘（AppendThreadMessages 带 Sync），
 // 故盘面尾部形状即检查点，足够无损或近无损续跑——除工具执行中那一格：
 // toolcall 已落盘、toolresult 未回，副作用是否已生效未知，禁止重放，
@@ -32,7 +32,7 @@ const syntheticRestartToolResultText = "[进程重启中断：该工具调用在
 // 与重启文案分开，模型才不会把用户叫停误读成进程重启。
 const syntheticUserInterruptToolResultText = "[用户中断：该工具调用被中断，未返回结果，是否已执行未知（可能已生效）。不要默认成功或失败，请先核实工作区现状再决定是否重试。]"
 
-// PrepareRestart 是 Exec 前收尾：关门拒新活（restarting 置位后 Prompt/Steer/Spawn 全拒、
+// PrepareRestart 是换新实例前收尾：关门拒新活（restarting 置位后 Prompt/Steer/Spawn 全拒、
 // 子唤醒父只入队不起 loop）、取消全部在跑 loop 并等其在落盘边界退出
 // （取消路径经 finishCancel 落 interrupted 而非 cancelled）、
 // 超时仍跑的残留Thread直接标 interrupted、最后 Sync 全量落盘。
@@ -135,9 +135,9 @@ func (e *Engine) ResumeInterrupted() {
 	e.reattachBgJobs()
 }
 
-// AbortRestart 是 Exec 失败回滚（进程没换成新 bin、继续以旧代码存活）：
+// AbortRestart 是重启拉起失败回滚（新实例没起来、继续以旧代码存活）：
 // 清 restarting 拒收标志并立即续跑 PrepareRestart 已中断的Thread，免得服务卡在拒收状态。
-// 仅 cmd/tree 在 doRestart 返回后调（unix Exec 失败才返回；windows 直接退出不走）。
+// 仅 cmd/tree 在 doRestart 返回 false 后调（新实例拉起失败，三端同路径）。
 func (e *Engine) AbortRestart() {
 	e.restarting.Store(false)
 	e.bgClosed.Store(false)

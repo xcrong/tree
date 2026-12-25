@@ -3,12 +3,17 @@
 package updater
 
 import (
-	"log/slog"
-	"os"
+	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
-// doRestart 重启桩（windows）：exec 替换不可移植，直接退出靠手动拉起。
-func doRestart(exe string) {
-	slog.Info("在线更新完成，退出靠手动拉起（windows 无原地 exec）", "exe", exe)
-	os.Exit(0)
+// restartSysProcAttr 仅后台交接脱离控制台并另建进程组；前台交接继承控制台。
+func restartSysProcAttr(detach bool) *syscall.SysProcAttr {
+	if !detach {
+		return nil
+	}
+	return &syscall.SysProcAttr{
+		CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP,
+	}
 }

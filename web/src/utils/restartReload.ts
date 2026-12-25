@@ -1,8 +1,9 @@
 // 更新/回滚成功后等后端重启回来再刷新页面。
-// 只轮询 GET /api/health：更新回包后后端还睡 500ms 才 exec 重启，旧进程在这段窗口里
+// 只轮询 GET /api/health：更新回包后后端还睡 500ms 才交接重启，旧进程在这段窗口里
 // 仍会正常应答，所以「health 通」不能直接当作重启完成；判据是看到一次不可达（重启窗口）
-// 后恢复，或 webBuild 换成新的（新进程已就绪）。超时（重启失败 / Windows 无原地重启
-// 需手动拉起）返 false，由调用方退回手动刷新提示，不无限等。
+// 后恢复，或 webBuild / version 换成新的（新进程已就绪；纯后端更新时 webBuild 不变，
+// 且交接空窗可能短于轮询间隔，故以 version 变化兜住）。超时（重启失败 / 新实例起不来）
+// 返 false，由调用方退回手动刷新提示，不无限等。
 
 import { getHealth } from "../api/client";
 import { log } from "../log";
@@ -21,12 +22,15 @@ export async function waitRestartThenReload(): Promise<boolean> {
   const localBuild = pageWebBuild();
   const deadline = Date.now() + RESTART_TIMEOUT_MS;
   let sawDown = false;
+  let baseVersion = "";
   while (Date.now() < deadline) {
     await sleep(POLL_INTERVAL_MS);
     try {
       const h = await getHealth();
-      const swapped = localBuild !== "" && h.webBuild !== "" && h.webBuild !== localBuild;
-      if (h.ok && (sawDown || swapped)) {
+      if (baseVersion === "" && h.version) baseVersion = h.version;
+      const swappedBuild = localBuild !== "" && !!h.webBuild && h.webBuild !== localBuild;
+      const swappedVersion = baseVersion !== "" && !!h.version && h.version !== baseVersion;
+      if (h.ok && (sawDown || swappedBuild || swappedVersion)) {
         log.info("update_restart_reload", "后端重启完成，自动刷新页面");
         window.location.reload();
         return true;

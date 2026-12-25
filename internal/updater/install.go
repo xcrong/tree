@@ -33,7 +33,9 @@ func installBinary(dl, exe string) error {
 	return nil
 }
 
-// locateExecutable 定位正在跑的二进制（os.Executable + EvalSymlinks）。
+// locateExecutable 定位正在跑的二进制并还原到规范路径（os.Executable + EvalSymlinks）。
+// Linux 上 /proc/self/exe 跟着 inode 走：installBinary 把运行中的 exe rename 成 .backup 后
+// 它指向 .backup；不剥后缀，交接重启会拉起旧版、回滚会去找 .backup.backup。
 func locateExecutable() (string, error) {
 	p, err := os.Executable()
 	if err != nil {
@@ -42,7 +44,7 @@ func locateExecutable() (string, error) {
 	if rp, err := filepath.EvalSymlinks(p); err == nil {
 		p = rp
 	}
-	return p, nil
+	return strings.TrimSuffix(p, updateBackupSuffix), nil
 }
 
 // exeBackupExists 供 CheckUpdate 填 CanRollback：.backup 文件存在即 true。
