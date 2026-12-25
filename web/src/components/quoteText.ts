@@ -34,3 +34,14 @@ export function quoteExcerpt(raw: string): string {
   }
   return excerpt;
 }
+
+// label chip 的单行摘要上限（按码点计，避免劈开代理对；渲染宽度另有 CSS ellipsis 兜底）。
+export const QUOTE_SNIPPET_MAX_CHARS = 120;
+
+/** 引文单行摘要（引用 label chip 用）：取首个非空行，超长按码点截断加省略号。 */
+export function quoteSnippet(text: string): string {
+  const line = text.split(/\r?\n/).find((l) => l.trim() !== "") ?? "";
+  const chars = Array.from(line.trim());
+  if (chars.length <= QUOTE_SNIPPET_MAX_CHARS) return chars.join("");
+  return chars.slice(0, QUOTE_SNIPPET_MAX_CHARS).join("") + "…";
+}

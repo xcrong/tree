@@ -22,7 +22,7 @@ const dict: Record<string, string> = {
   "展开全文": "Expand full text",
   "引用前文": "Quoted context",
   "收起引文": "Collapse quote",
-  "展开这条引文": "Expand this quote",
+  "查看被引用的前文": "View quoted context",
   "展开引文": "Expand quote",
   "折叠工具输出": "Collapse tool output",
   "展开工具输出": "Expand tool output",

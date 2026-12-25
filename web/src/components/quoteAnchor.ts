@@ -227,6 +227,21 @@ function supportsCssHighlights(): boolean {
   return typeof CSS !== "undefined" && "highlights" in CSS && typeof Highlight !== "undefined";
 }
 
+/**
+ * 历史侧引用 label 点击回源：把锚当场定位成 Range 并把源文滚到视口中央（Word 式「点标记回源」）。
+ * 定位不到（段被压缩/文本被改写/块未挂载）回 false，调用方退化为原地展开引文兜底。
+ */
+export function revealQuoteSource(anchor: QuoteAnchor | undefined): boolean {
+  if (!anchor?.lead) return false;
+  const range = resolveAnchorRange(document, anchor);
+  if (!range) return false;
+  const node = range.startContainer;
+  const el = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
+  if (!el) return false;
+  el.scrollIntoView({ block: "center", behavior: "smooth" });
+  return true;
+}
+
 /** 重算历史侧全部引用源文高亮（每次 messages 变化/切 Thread 调一次，全量重建避免残留）。 */
 export function applyQuoteHighlights(root: ParentNode, anchors: QuoteAnchor[]): void {
   if (!supportsCssHighlights()) return;

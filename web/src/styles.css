@@ -286,13 +286,15 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .user-code { margin: 0; background: var(--tree-code-block-bg); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-2) var(--tree-space-3); font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); line-height: 1.6; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
 /* 色带里的围栏代码改用面板底色：代码块自身的灰底比色带更淡，会像被挖了个洞 */
 .user-turn .user-code { background: var(--tree-bg-panel); }
-/* 引用块卡片（历史侧 user 消息里的「引用前文 + 评论」特殊块）：引文可折可展，评论永远可见。
-   不套 .user-text 的 4 行折叠与渐隐遮罩——压进 4 行会把评论整条吃掉，卡片自己管引文的折叠。 */
+/* 引用块卡片（历史侧 user 消息里的「引用前文 + 评论」特殊块）：Word 评论式——label 行 + 评论正文。
+   引文不常驻（源文由锚在历史里持续高亮）；点 label 跳源文，定位不到才原地展开摘录兜底。 */
 .user-quote-card { display: flex; flex-direction: column; gap: var(--tree-space-1); padding: var(--tree-space-2) var(--tree-space-3); background: var(--tree-bg-panel); border: 1px solid var(--tree-user-border); border-left: 3px solid var(--tree-accent); border-radius: var(--tree-radius-md); }
-.user-quote-head { font-size: var(--tree-font-2xs); color: var(--tree-text-dim); }
-.user-quote-src { max-height: 4.8em; overflow: hidden; font-size: var(--tree-font-sm); line-height: 1.6; color: var(--tree-text-secondary); white-space: pre-wrap; word-break: break-word; -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent); mask-image: linear-gradient(to bottom, #000 55%, transparent); }
-.user-quote-src.is-open { max-height: none; -webkit-mask-image: none; mask-image: none; }
-.user-quote-toggle { align-self: flex-start; }
+.user-quote-label { display: flex; align-items: baseline; gap: 6px; min-width: 0; width: 100%; padding: 0; border: none; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.user-quote-tag { flex-shrink: 0; font-size: var(--tree-font-2xs); color: var(--tree-text-dim); }
+.user-quote-label:hover .user-quote-tag { color: var(--tree-accent); }
+.user-quote-snippet { flex: 1; min-width: 0; font-size: var(--tree-font-sm); color: var(--tree-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.user-quote-label:hover .user-quote-snippet { color: var(--tree-text-primary); }
+.user-quote-src { font-size: var(--tree-font-sm); line-height: 1.6; color: var(--tree-text-secondary); white-space: pre-wrap; word-break: break-word; }
 .user-quote-comment { font-size: var(--tree-font-md); font-weight: 500; line-height: 1.7; color: var(--tree-text-primary); white-space: pre-wrap; word-break: break-word; }
 
 /* user 图片附件：缩略图一行（~120px，lazy），与发言正文同处一条色带 */
@@ -317,15 +319,18 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .tail-image-block.ProseMirror-selectednode { outline: 2px solid var(--tree-accent); outline-offset: 1px; }
 .tail-image-block-error { border-color: var(--tree-status-danger); }
 .tail-image-error-note { position: absolute; top: 0; left: 0; right: 0; padding: 2px 6px; background: var(--tree-status-danger-bg); color: var(--tree-status-danger); font-size: var(--tree-font-2xs); line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* 尾输入里的引用块（引用前文 + 评论）：与历史侧引用卡片同形，选中态描边（atom 节点可整块选中/删除） */
+/* 尾输入里的引用块（Word 评论式小 label）：收起态一行「引用前文 + 摘要」，点它展开引文+评论；选中态描边（atom 可整块选中/删除） */
 .tail-quote-block { display: flex; flex-direction: column; gap: var(--tree-space-1); margin: 6px 0; padding: var(--tree-space-2) var(--tree-space-3); background: var(--tree-bg-base); border: 1px solid var(--tree-border); border-left: 3px solid var(--tree-accent); border-radius: var(--tree-radius-md); }
 .tail-quote-block.ProseMirror-selectednode { outline: 2px solid var(--tree-accent); outline-offset: 1px; }
-.tail-quote-head { display: flex; align-items: center; justify-content: space-between; gap: var(--tree-space-2); font-size: var(--tree-font-2xs); color: var(--tree-text-dim); }
+.tail-quote-row { display: flex; align-items: center; gap: var(--tree-space-2); min-width: 0; }
+.tail-quote-label { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; padding: 0; border: none; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.tail-quote-tag { flex-shrink: 0; font-size: var(--tree-font-2xs); color: var(--tree-text-dim); }
+.tail-quote-label:hover .tail-quote-tag { color: var(--tree-accent); }
+.tail-quote-snippet { flex: 1; min-width: 0; font-size: var(--tree-font-sm); color: var(--tree-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tail-quote-label:hover .tail-quote-snippet { color: var(--tree-text-primary); }
 .tail-quote-remove { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-text-secondary); cursor: pointer; }
 .tail-quote-remove:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); color: var(--tree-accent); }
-.tail-quote-src { max-height: 4.8em; overflow: hidden; font-size: var(--tree-font-sm); line-height: 1.6; color: var(--tree-text-secondary); white-space: pre-wrap; word-break: break-word; -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent); mask-image: linear-gradient(to bottom, #000 55%, transparent); }
-.tail-quote-src.is-open { max-height: none; -webkit-mask-image: none; mask-image: none; }
-.tail-quote-toggle { align-self: flex-start; }
+.tail-quote-src { font-size: var(--tree-font-sm); line-height: 1.6; color: var(--tree-text-secondary); white-space: pre-wrap; word-break: break-word; }
 .tail-quote-comment { font-size: var(--tree-font-md); line-height: 1.7; color: var(--tree-text-primary); white-space: pre-wrap; word-break: break-word; }
 .tail-image-mask { position: absolute; inset: auto 0 0 0; font-size: var(--tree-font-2xs); text-align: center; padding: 2px 0; background: var(--tree-mask); color: var(--tree-bg-panel); }
 .tail-image-actions { position: absolute; inset: auto 0 0 0; display: flex; gap: var(--tree-space-1); justify-content: center; padding: var(--tree-space-1); background: var(--tree-mask); }
@@ -620,8 +625,8 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .card-expand-body { margin-top: var(--tree-space-2); font-size: var(--tree-font-sm); line-height: 1.6; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow-y: auto; }
 .card-open-btn { display: flex; align-items: center; gap: var(--tree-space-2); flex: 1; min-width: 0; min-height: 0; text-align: left; }
 .card-open-btn:disabled { cursor: default; }
-.card-expand-toggle, .user-turn-toggle, .user-quote-toggle, .tail-quote-toggle { flex-shrink: 0; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-accent); font-size: var(--tree-font-xs); line-height: 1.4; padding: 2px 8px; cursor: pointer; }
-.card-expand-toggle:hover, .user-turn-toggle:hover, .user-quote-toggle:hover, .tail-quote-toggle:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
+.card-expand-toggle, .user-turn-toggle { flex-shrink: 0; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-accent); font-size: var(--tree-font-xs); line-height: 1.4; padding: 2px 8px; cursor: pointer; }
+.card-expand-toggle:hover, .user-turn-toggle:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
 .subthread-kind { color: var(--tree-text-dim); }
 .subthread-chev { margin-left: auto; color: var(--tree-text-dim); flex-shrink: 0; }
 /* spawn 卡（Master 侧）：外壳复用 card，行内「打开 SubThread」钮 + 「查看指令」展开钮，展开正文走共用 .card-expand-body */

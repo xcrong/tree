@@ -6,6 +6,8 @@ import { ToolItemView } from "./toolrun";
 import { groupBody, groupTitle, type GroupSeqItem } from "./segPlan";
 import { MemoMarkdown } from "./markdownParts";
 import { splitUserParts, parseUserInline, type InlineNode, type UserPart } from "./userParts";
+import { quoteSnippet } from "./quoteText";
+import { revealQuoteSource } from "./quoteAnchor";
 import { useT } from "../i18n";
 
 // 行内渲染：只把 inlineText 产出的行内标记还原成语义标签，块级 markdown 仍是字面文本。
@@ -111,31 +113,33 @@ export function UserTextBlock({ text, blockKey, actions }: { text: string; block
   );
 }
 
-// user 引用块（引用前文 + 评论）：整块是历史里的「特殊块」，引文默认折 3 行可展开，评论跟在下面。
-// 外层复用 .user-text-wrap 定位壳（MsgActions 浮条挂点同口径），不套 .user-text 的 4 行折叠与渐隐遮罩：
-// 引用卡片自己管折叠，压进 4 行会把评论整条吃掉。
+// user 引用块（引用前文 + 评论）：Word 评论式呈现——源文已在历史里持久高亮，这里只留「引用前文」label
+// 与评论正文；点 label 回源（定位不到时退化为原地展开存储的引文摘录兜底，防源段被压缩后丢上下文）。
+// 外层复用 .user-text-wrap 定位壳（MsgActions 浮条挂点同口径），不套 .user-text 的 4 行折叠与渐隐遮罩。
 // 源文高亮由 ThreadHistory 侧统一按锚算（见 quoteAnchor.ts），这里只渲染卡片本体。
 export function UserQuoteCard({ quote, actions }: { quote: QuoteInfo; actions?: ReactNode }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const long = quote.text.split("\n").length > 3 || quote.text.length > 160;
+  const onLabel = () => {
+    // 能定位到源文就跳过去；定位不到（压缩/改写/未挂载）才原地展开引文兜底。
+    if (!open && revealQuoteSource(quote.anchor)) return;
+    setOpen((o) => !o);
+  };
   return (
     <div className="user-text-wrap">
       {actions}
       <div className="user-quote-card">
-        <div className="user-quote-head">{t("引用前文")}</div>
-        <div className={`user-quote-src${open ? " is-open" : ""}`}>{quote.text}</div>
-        {long && (
-          <button
-            type="button"
-            className="user-quote-toggle"
-            aria-expanded={open}
-            title={open ? t("收起引文") : t("展开这条引文")}
-            onClick={() => setOpen((o) => !o)}
-          >
-            {open ? t("收起引文") : t("展开引文")}
-          </button>
-        )}
+        <button
+          type="button"
+          className="user-quote-label"
+          aria-expanded={open}
+          title={open ? t("收起引文") : t("查看被引用的前文")}
+          onClick={onLabel}
+        >
+          <span className="user-quote-tag">{t("引用前文")}</span>
+          <span className="user-quote-snippet">{quoteSnippet(quote.text)}</span>
+        </button>
+        {open && <div className="user-quote-src">{quote.text}</div>}
         <div className="user-quote-comment">{quote.comment}</div>
       </div>
     </div>

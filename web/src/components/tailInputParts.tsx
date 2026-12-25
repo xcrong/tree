@@ -11,6 +11,7 @@ import { hasBlocks, sanitizeCodeBlockMarks, sanitizeParagraphMarks, type Doc, ty
 import { ImageLightbox } from "./ImageLightbox";
 import { Icon } from "./icons";
 import { QUOTE_NODE, sanitizeQuoteAttrs } from "./quoteBlock";
+import { quoteSnippet } from "./quoteText";
 import { useT } from "../i18n";
 
 // TailInput 的编辑器扩展件：行内 ghost、图片块节点视图与草稿装回纯函数。
@@ -179,7 +180,7 @@ export const TailImage = Image.extend({
   },
 }).configure({ inline: false });
 
-// 引用块节点视图：引文摘录（默认折 3 行，可展开）+ 评论，内容只读。
+// 引用块节点视图（Word 评论式小 label）：收起态只一行「引用前文 + 引文首行摘要」，点它展开看完整引文与评论。
 // 它是 atom 块：光标进不去、Backspace 一次删整块；要改评论就删块重来（评论编辑在历史浮层里做）。
 function TailQuoteView(props: NodeViewProps) {
   const t = useT();
@@ -187,11 +188,20 @@ function TailQuoteView(props: NodeViewProps) {
   const text = (node.attrs.text as string | null) ?? "";
   const comment = (node.attrs.comment as string | null) ?? "";
   const [open, setOpen] = useState(false);
-  const long = text.split("\n").length > 3 || text.length > 160;
   return (
     <NodeViewWrapper className="tail-quote-block" contentEditable={false}>
-      <div className="tail-quote-head">
-        <span>{t("引用前文")}</span>
+      <div className="tail-quote-row">
+        <button
+          type="button"
+          className="tail-quote-label"
+          aria-expanded={open}
+          title={open ? t("收起引文") : t("展开引文")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <span className="tail-quote-tag">{t("引用前文")}</span>
+          <span className="tail-quote-snippet">{quoteSnippet(text)}</span>
+        </button>
         <button
           type="button"
           className="tail-quote-remove"
@@ -203,19 +213,12 @@ function TailQuoteView(props: NodeViewProps) {
           <Icon name="close" size={11} />
         </button>
       </div>
-      <div className={`tail-quote-src${open ? " is-open" : ""}`}>{text}</div>
-      {long && (
-        <button
-          type="button"
-          className="tail-quote-toggle"
-          aria-expanded={open}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => setOpen((v) => !v)}
-        >
-          {open ? t("收起引文") : t("展开引文")}
-        </button>
+      {open && (
+        <>
+          <div className="tail-quote-src">{text}</div>
+          <div className="tail-quote-comment">{comment}</div>
+        </>
       )}
-      <div className="tail-quote-comment">{comment}</div>
     </NodeViewWrapper>
   );
 }

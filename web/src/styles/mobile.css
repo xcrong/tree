@@ -55,7 +55,7 @@
   .card-expand-head, .card-open-btn, .toolrun-head { min-height: 40px; }
   .archived-panel-head { min-height: 44px; }
   .sel-quote-btn { min-height: 40px; }
-  .card-expand-toggle, .user-turn-toggle, .user-quote-toggle, .tail-quote-toggle { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
+  .card-expand-toggle, .user-turn-toggle, .user-quote-label, .tail-quote-label { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
   /* Git 视图独立于主操作件，补齐同口径 40-44px 热区，避免暂存/丢弃/切分支误触 */
   .gv-tab { min-height: 44px; }
   .gv-icon-btn, .gv-btn { min-width: 40px; min-height: 40px; }
