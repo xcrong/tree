@@ -18,6 +18,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/serve"
 	"github.com/xcrong/tree/internal/textutil"
 )
 
@@ -39,7 +40,7 @@ type openBranchDTO struct {
 }
 
 func newOpenCmd() *cobra.Command {
-	opts := openOptions{addr: defaultAddr}
+	opts := openOptions{addr: serve.DefaultAddr}
 	cmd := &cobra.Command{
 		Use:   "open <path>",
 		Short: "新建 Branch 并绑定目录",
@@ -58,7 +59,7 @@ headless 服务器上没有按钮可点，就用本命令，例：
 			return runOpen(cmd, args[0], opts)
 		},
 	}
-	cmd.Flags().StringVar(&opts.addr, "addr", defaultAddr, "运行中的 ta 服务地址（host:port，如 127.0.0.1:3417）")
+	cmd.Flags().StringVar(&opts.addr, "addr", serve.DefaultAddr, "运行中的 ta 服务地址（host:port，如 127.0.0.1:3417）")
 	cmd.Flags().IntVar(&opts.port, "port", defaultPortFlag, "运行中的 ta 服务端口（覆盖 --addr 的端口部分；0=用 --addr 的端口）")
 	cmd.Flags().StringVar(&opts.name, "name", "", "Branch 标题（默认取目录名）")
 	return cmd
@@ -69,11 +70,11 @@ func runOpen(cmd *cobra.Command, rawPath string, opts openOptions) error {
 	if err != nil {
 		return err
 	}
-	listenAddr, err := resolveAddr(opts.addr, opts.port)
+	listenAddr, err := serve.ResolveAddr(opts.addr, opts.port)
 	if err != nil {
 		return err
 	}
-	base := browserURL(listenAddr)
+	base := serve.BrowserURL(listenAddr)
 	client := &http.Client{Timeout: 10 * time.Second}
 	ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
 	defer cancel()

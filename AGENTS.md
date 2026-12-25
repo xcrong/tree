@@ -32,4 +32,5 @@
 ## 4. 收工
 
 - `gofmt` 全净、`go vet` + 定向 `go test` 全绿；前端在 `web/` 下 `bun run lint && bun run build`（`build`=`tsc --noEmit && vite build`，`lint`=oxlint 0 error）。
+- 桌面壳 `desktop/` 是独立模块（Wails 3）：改它后 `cd desktop && gofmt -l *.go && go vet ./...`，构建/四端产物走 `scripts/build-desktop.sh`（`WAILS_EXP_USE_WAKE=1` 已内置；纯 Go 后端须 `CGO_ENABLED=0` + `-tags purego,release`）。
 - 平时定向测试，禁默认全量；发版唯一入口是 release skill。

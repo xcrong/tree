@@ -11,3 +11,7 @@ node_modules/
 # Cloudflare Workers（workers/）
 .cloudflare/
 .wrangler/
+# Wails 桌面壳（desktop/）：构建产物与 Wake 缓存
+/desktop/bin/
+/desktop/dist/
+.wails/

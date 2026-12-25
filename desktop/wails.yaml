@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://v3.wails.io/schemas/wails.v3.json
+# TreeAgent 桌面壳（Wails 3）项目清单。desktop/ 是独立 Go 模块，只经
+# replace 依赖仓库根模块的 internal/serve；Wails 依赖不进主 go.mod（单二进制发布保持纯 Go）。
+version: 3
+project:
+  name: tree-desktop
+  product_name: TreeAgent
+  binary_name: TreeAgent
+  identifier: me.xcrong.tree
+  # 与仓库根 VERSION 同步：2026.12.24+8
+  # （Wails 只认三段 semver，第四段当日序号放 build metadata；internal/version 单测校验两处一致）
+  version: 2026.12.24+8
+  company: xcrong
+  copyright: © 2026 xcrong
+  description: 自托管、桌面里的编码 Agent 调度台
+  icon: assets/appicon.png
+frontend:
+  # 桌面壳不自带前端：窗口加载 tree 服务托管的前端（web/dist，release 下内嵌进二进制）。
+  disabled: true
+build:
+  # release：根模块 webdist_release.go 内嵌 web/dist（构建前须先在 web/ 跑 bun run build）；
+  # purego：Wails 后端免 CGO，纯 Go 交叉编译四端（沿用仓库 CGO_ENABLED=0 口径）。
+  tags: [release, purego]

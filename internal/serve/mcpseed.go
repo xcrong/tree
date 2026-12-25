@@ -1,4 +1,4 @@
-package main
+package serve
 
 import "github.com/xcrong/tree/internal/mcp"
 

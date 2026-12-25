@@ -1,4 +1,4 @@
-package main
+package serve
 
 import "testing"
 
@@ -21,9 +21,9 @@ func TestExposedBindRequiresAllowRemote(t *testing.T) {
 		{addr: "0.0.0.0:3417", allowRemote: true},
 	}
 	for _, c := range cases {
-		err := checkLoopbackOnly(c.addr, c.allowRemote)
+		err := CheckLoopbackOnly(c.addr, c.allowRemote)
 		if (err != nil) != c.wantErr {
-			t.Fatalf("checkLoopbackOnly(%q, allowRemote=%v) err=%v，wantErr=%v", c.addr, c.allowRemote, err, c.wantErr)
+			t.Fatalf("CheckLoopbackOnly(%q, allowRemote=%v) err=%v，wantErr=%v", c.addr, c.allowRemote, err, c.wantErr)
 		}
 	}
 }
