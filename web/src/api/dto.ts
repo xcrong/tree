@@ -255,6 +255,10 @@ export function toThread(raw: unknown): Thread | null {
     ...(Array.isArray(r.pendingSteer)
       ? { pendingSteer: r.pendingSteer.map(toMessage) }
       : {}),
+    // 未读终态结果只在后端显式 true 时写入（绝不编 false，避免覆盖本地已有真值）；
+    // doneAt 仅收非空字符串。
+    ...(r.unread === true ? { unread: true } : {}),
+    ...(typeof r.doneAt === "string" && r.doneAt !== "" ? { doneAt: r.doneAt } : {}),
   };
 }
 

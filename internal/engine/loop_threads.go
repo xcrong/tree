@@ -30,6 +30,8 @@ func (e *Engine) setArchivedLocked(id string, want domain.Status) (bool, uint64,
 	}
 	if want == domain.StatusArchived && !h.isSub {
 		if t, ok := e.threads[id]; ok {
+			// 归档即封存并视作已处理：清未读，取消归档不恢复（与归档语义一致）。
+			t.Unread = false
 			if len(t.WakeQueue) > 0 {
 				slog.Warn("唤醒队列已清空：父已归档", "thread", id, "blocks", len(t.WakeQueue))
 				t.WakeQueue = nil

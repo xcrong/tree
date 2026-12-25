@@ -1,0 +1,89 @@
+package engine
+
+import (
+	"fmt"
+	"sort"
+
+	"github.com/xcrong/tree/internal/apicontract"
+	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
+)
+
+// clearUnreadLocked 清顶层 Thread 未读标记（调用方须持 e.mu）：
+// 新 turn 起点调用，随调用方已有的 save 落盘，不额外 bump rev、不发事件。
+func (e *Engine) clearUnreadLocked(threadID string) {
+	if t, ok := e.threads[threadID]; ok {
+		t.Unread = false
+	}
+}
+
+// markThreadSeenLocked 把未读顶层 Thread 置已读：bump rev → 落盘 meta → 发 thread.seen（调用方须持 e.mu）。
+// 返回变更前的 rev 与新 rev；未读本就为 false 时不调用，确保 no-op 不动 rev 也不发事件。
+func (e *Engine) markThreadSeenLocked(t *domain.Thread) (base, rev uint64) {
+	t.Unread = false
+	base, rev = e.bumpRevLocked(t.ID)
+	e.saveThreadLocked(t)
+	e.bus.Publish(events.Event{
+		Type:     events.EventThreadSeen,
+		ThreadID: t.ID,
+		BranchID: t.BranchID,
+		Rev:      rev,
+		BaseRev:  base,
+	})
+	return base, rev
+}
+
+// MarkThreadSeen 把顶层 Thread 标为已读（用户看到终态结果）。
+// 不存在回 ErrNotFound（与 ArchiveThread 同口径）；未读本就 false 回 (false,nil) 不发事件；
+// 否则清 Unread → bump rev → 落盘 meta → 发 thread.seen → (true,nil)。SubThread 按不存在处理。
+func (e *Engine) MarkThreadSeen(threadID string) (bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t, ok := e.threads[threadID]
+	if !ok {
+		return false, fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
+	}
+	if !t.Unread {
+		return false, nil
+	}
+	e.markThreadSeenLocked(t)
+	return true, nil
+}
+
+// MarkAllThreadsSeen 清掉全部未读顶层 Thread，每条各自 bump/落盘/发 thread.seen，回清掉的条数。
+func (e *Engine) MarkAllThreadsSeen() (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ids := make([]string, 0)
+	for id, t := range e.threads {
+		if t.Unread && t.Status != domain.StatusArchived {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return domain.CompareThreadID(ids[i], ids[j]) < 0 })
+	for _, id := range ids {
+		e.markThreadSeenLocked(e.threads[id])
+	}
+	return len(ids), nil
+}
+
+// ListInbox 返回全部未读顶层 Thread（引擎启动已 LoadThreads(true) 载入 e.threads，直接读内存）：
+// 按最近终态完成时刻 DoneAt 倒序，同一时刻用 CompareThreadID 兜底保证顺序稳定。
+func (e *Engine) ListInbox() []domain.Thread {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]domain.Thread, 0)
+	for _, t := range e.threads {
+		if t.Unread && t.Status != domain.StatusArchived {
+			out = append(out, *t)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].DoneAt.Equal(out[j].DoneAt) {
+			return out[i].DoneAt.After(out[j].DoneAt)
+		}
+		// DoneAt 同刻（含零值）：ID 大的（较新的 Thread）在前。
+		return domain.CompareThreadID(out[j].ID, out[i].ID) < 0
+	})
+	return out
+}

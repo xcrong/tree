@@ -26,6 +26,7 @@ const (
 	EventThreadCompleted = events.EventThreadCompleted
 	EventThreadDeleted   = events.EventThreadDeleted
 	EventThreadArchived  = events.EventThreadArchived
+	EventThreadSeen      = events.EventThreadSeen
 	EventBranchDeleted   = events.EventBranchDeleted
 )
 
@@ -63,6 +64,10 @@ type ThreadStore interface {
 	DeleteSubThread(subID string) error
 	ArchiveThread(threadID string, archived bool) error
 	ArchiveSubThread(subID string, archived bool) error
+	// MarkThreadSeen 清顶层 Thread 未读并落盘发 thread.seen；MarkAllThreadsSeen 清全部未读，回清掉条数。
+	MarkThreadSeen(threadID string) (bool, error)
+	MarkAllThreadsSeen() (int, error)
+	ListInbox() []domain.Thread
 	SetThreadProviderWithEffort(threadID, providerID, model string, effort *string) error
 	SetDraft(threadID, draft string) error
 	ListThreads(includeArchived bool) []domain.Thread

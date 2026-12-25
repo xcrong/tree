@@ -174,6 +174,14 @@ func (e *Engine) resumeOne(id string) {
 	if text, complete := completedTextTail(last); complete {
 		*h.status = domain.StatusSucceeded
 		*h.summary = text
+		// 与 finishDecisionLocked 同口径：顶层 Thread 完成即标未读（与 rev bump 同一次 h.save 落盘）；
+		// 重启修复收尾也是「用户没看到的终态成功」，不能漏进收件箱。
+		if !h.isSub {
+			if t, ok := e.threads[id]; ok {
+				t.Unread = true
+				t.DoneAt = time.Now().UTC()
+			}
+		}
 		baseRev, rev := e.bumpRevLocked(id)
 		h.save()
 		isSub := h.isSub

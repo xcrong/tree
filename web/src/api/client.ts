@@ -143,6 +143,21 @@ export async function listBranchThreadsSnapshot(branchId: string): Promise<Snaps
   return { data: r.data.map(toThread).filter((x): x is Thread => x !== null), cursor: eventCursorOf(r.headers) };
 }
 
+// 收件箱：GET /api/inbox 列未读终态结果（逐项 toThread，丢弃非法项）。
+export async function listInbox(signal?: AbortSignal): Promise<Thread[]> {
+  const r = await req<unknown[]>("/api/inbox", signal ? { signal } : undefined);
+  return (Array.isArray(r) ? r : []).map(toThread).filter((x): x is Thread => x !== null);
+}
+
+// 单条/全部标已读：POST /api/threads/{id}/seen 与 POST /api/inbox/seen（200 空体）。
+export function markThreadSeen(id: string): Promise<void> {
+  return req<void>(`/api/threads/${encodeURIComponent(id)}/seen`, { method: "POST" });
+}
+
+export function markAllSeen(): Promise<void> {
+  return req<void>("/api/inbox/seen", { method: "POST" });
+}
+
 export function getGitStatus(id: string): Promise<GitStatusInfo> {
   return req<unknown>(`/api/threads/${encodeURIComponent(id)}/git`).then(toGitStatus);
 }

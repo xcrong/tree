@@ -325,6 +325,10 @@ export interface Thread {
   pendingSteerCount?: number;
   wakeQueue?: WakeQueueItem[];
   bgJobs?: BgJob[];
+  // 未读终态结果与最近终态完成时刻（后端 meta.json 唯一真相，经 SSE/DTO 同步；前端不得存 localStorage）：
+  // unread 仅 true 时出现（省略/假=已读）；doneAt 为 RFC3339，收件箱倒序与时间展示用。
+  unread?: boolean;
+  doneAt?: string;
   // 跑中转向待注入队列（每项=一条已盖章 At 的 user 消息，仅全量快照有）；
   // 在消息流尾部稳定空隙逐条 drain 成正式消息，drain 前排在 LiveMarkdown 之后展示为「排队中」。
   pendingSteer?: Message[];
@@ -365,7 +369,7 @@ export interface SubThread extends Thread {
 // 实际枚举（internal/events/events.go EventType）：
 //   thread.created / thread.turn_started / thread.assistant_appended / thread.tool_started / thread.tool_finished /
 //   thread.retrying / thread.task_updated / thread.completed / thread.failed / thread.interrupted /
-//   thread.title_updated / thread.deleted / thread.archived / thread.compacted /
+//   thread.title_updated / thread.deleted / thread.archived / thread.seen / thread.compacted /
 //   thread.inflight_changed / branch.deleted。
 // 载荷口径：thread.interrupted payload 为终态字符串 "cancelled"|"interrupted"（缺失/非法回退 cancelled）；
 // thread.archived payload 为 bool（true=归档，false=取消归档）；thread.assistant_appended 与 thread.tool_finished 均为 {messages,total}；

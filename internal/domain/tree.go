@@ -137,6 +137,12 @@ type Thread struct {
 	// 按入队顺序在消息流尾部稳定的空隙逐项落盘（保留各自 At，绝不合并、绝不插进正在流式的思考上方
 	// 或 assistant toolcall/toolresult 之间）。入队/出队走 thread.inflight_changed 并 bump Rev。
 	PendingSteer []Message
+	// Unread 是顶层 Thread 的「用户尚未看过的终态结果」标记（仅顶层 Thread，SubThread 恒零值）：
+	// 终态 succeeded/failed 时置 true；用户看到（MarkThreadSeen）/归档/新 turn 开始时清 false。
+	// 落盘 meta.json 是唯一真相（旧盘缺键=零值 false），前端据此亮红点并列进收件箱。
+	Unread bool
+	// DoneAt 是最近一次终态完成时刻（UTC，零值=尚无终态）：收件箱倒序与完成时间展示用。
+	DoneAt time.Time
 	// Rev 是事件粒度版本（随 meta.json 落盘）：每个「发事件且改持久状态」的变更自增一次
 	// （turn_started、每批工具结果 toolresult、compact(auto/手动)、重启修复、spawn 终态等）；
 	// WakeQueue 入队/出队、BgJobs 登记/终态、PendingSteer 入队/出队也各算一次（走 thread.inflight_changed）；

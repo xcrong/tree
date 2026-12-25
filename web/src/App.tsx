@@ -36,6 +36,7 @@ import { useBranchMutations } from "./hooks/useBranchMutations";
 import { useThreadMutations } from "./hooks/useThreadMutations";
 import { useBuildFreshness } from "./hooks/useBuildFreshness";
 import { useIsMobileViewport } from "./hooks/useIsMobileViewport";
+import { useInbox } from "./hooks/useInbox";
 
 // Git 视图懒加载拆出首屏包（设置/终端/右面板的懒加载与展示块在 AppChrome）；
 // 挂载语义不变——Suspense 只在首次挂载 suspend 时出 fallback。
@@ -89,8 +90,7 @@ export default function App() {
       for (const el of els) el.removeAttribute("inert");
     };
   }, [isMobileViewport, layout.sidebarOpen]);
-  const { loadedRef, bumpBranchLoadGen, refreshBranches, adoptCreatedBranch, handleSidebarToggleBranch } = useBranchLoader({
-    branches,
+  const { loadedRef, bumpBranchLoadGen, refreshBranches, adoptCreatedBranch, ensureBranchLoaded, handleSidebarToggleBranch } = useBranchLoader({
     openBranchIds,
     setBranches,
     setOpenBranchIds,
@@ -147,6 +147,21 @@ export default function App() {
     setTabsByThread((prev) => withoutThreadTabs(prev, drop));
   }, []);
 
+  // 收件箱（后端 meta.json 唯一真相）：本地已读回调只即时熄红点，不持久化判定。
+  const handleLocalSeen = useCallback((id: string) => {
+    setThreads((prev) => prev.map((x) => (x.id === id ? { ...x, unread: false } : x)));
+  }, []);
+  const handleLocalSeenAll = useCallback((ids: ReadonlySet<string>) => {
+    setThreads((prev) => prev.map((x) => (ids.has(x.id) ? { ...x, unread: false } : x)));
+  }, []);
+  const inbox = useInbox({
+    online,
+    selectedThreadId,
+    onLocalSeen: handleLocalSeen,
+    onLocalSeenAll: handleLocalSeenAll,
+  });
+  const inboxRef = useMirrorRef(inbox.inbox);
+
   // 流式增量 + SSE 订阅收敛到 useLiveFeed（rAF 节流聚合 delta，rev 守卫落地快照，seq 游标续传）。
   // branch.deleted 跨端同步由 useLiveFeed 摘 Branch + 摘其下 Thread（各 Thread thread.deleted 先行）。
   // loadedRef 交给它：收到 resync 帧/检测到 seq 缺号后按「已展开 Branch」重拉可见快照（resyncOnce）。
@@ -164,6 +179,7 @@ export default function App() {
     loadedRef,
     onThreadGone: removeThreadTabs,
     residentKeep: residency.residentKeepIds,
+    onInboxDirty: inbox.scheduleRefresh,
   });
 
   const selection = useThreadSelection({
@@ -178,6 +194,23 @@ export default function App() {
     touchRecent: residency.touchRecent,
     residentKeepIds: residency.residentKeepIds,
   });
+
+  // 收件箱条目跳转：若目标 Thread 所在 Branch 未展开/未载入，先补拉摘要再切选中，
+  // 避免选中态在并集到达前被 hash 失效兜底清掉。
+  const selectThread = selection.handleSelectThread;
+  const handleInboxSelect = useCallback((id: string) => {
+    const bid = inboxRef.current.find((x) => x.id === id)?.branchId
+      ?? threadsRef.current.find((x) => x.id === id)?.branchId;
+    if (bid && !loadedRef.current.has(bid)) {
+      // 拉/落地失败就不选中：否则目标不在并集，会被 hash 失效兜底清成空态且无提示。
+      void ensureBranchLoaded(bid).then((ok) => {
+        if (ok) selectThread(id);
+        else showToast(t("打开失败，请重试"), "error");
+      });
+      return;
+    }
+    selectThread(id);
+  }, [inboxRef, threadsRef, loadedRef, ensureBranchLoaded, selectThread, t]);
 
   // 写操作闸门提到 App 层：底栏推拉与 GitView 各页写操作共用同一把（Provider 下发），防并发撞 409。
   const gitGate = useGitBusyGate();
@@ -386,7 +419,6 @@ export default function App() {
         hasUpdate={hasUpdate}
         sidebarWidth={layout.sidebarWidth}
         onResizeSidebar={layout.handleSidebarResize}
-        onSelectThread={selection.handleSelectThread}
         onCreateThread={branchMutations.handleSidebarCreateThread}
         onCreateBranch={branchMutations.handleSidebarCreateBranch}
         creatingBranch={branchMutations.branchPicking}
@@ -394,6 +426,10 @@ export default function App() {
         onDeleteBranch={branchMutations.handleSidebarDeleteBranch}
         onArchive={threadMutations.handleSidebarArchive}
         archivedThreads={archivedThreads}
+        inbox={inbox.inbox}
+        onSelectThread={handleInboxSelect}
+        onMarkSeen={(id) => void inbox.markSeen(id)}
+        onMarkAll={() => void inbox.markAll()}
       />
       {layout.sidebarOpen && (
         <button

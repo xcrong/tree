@@ -6,6 +6,7 @@ import { branchPath, useSidebarTree } from "../hooks/useSidebarTree";
 import { getLocale, t, useT } from "../i18n";
 import type { Branch, Thread, ThreadKind } from "../types";
 import { GrassBlock } from "./PixelBlock";
+import InboxMenu from "./InboxMenu";
 import PixelTree from "./PixelTree";
 import { ThreadIcon } from "./ThreadIcon";
 import { Icon } from "./icons";
@@ -47,6 +48,10 @@ interface Props {
   onArchive: (id: string, archived: boolean) => void;
   /** 已归档份（App 经 partitionArchived 派生）；活跃 threads 恒不含归档。 */
   archivedThreads: Thread[];
+  /** 后端未读终态结果（GET /api/inbox），仅顶层 Thread；空则不渲染收件箱 chip。 */
+  inbox: Thread[];
+  onMarkSeen: (id: string) => void;
+  onMarkAll: () => void;
 }
 
 /** 在途标识的入参：WakeQueue 条数 + running 后台 exec 条数（后端 0 省略，缺省按 0）。 */
@@ -110,6 +115,9 @@ export default memo(function Sidebar({
   onDeleteBranch,
   onArchive,
   archivedThreads,
+  inbox,
+  onMarkSeen,
+  onMarkAll,
   onToggleSidebar,
   onOpenSettings,
   hasUpdate = false,
@@ -260,6 +268,15 @@ export default memo(function Sidebar({
               </span>
               {inflightTitle ? (
                 <span className="inflight-dot" role="img" title={inflightTitle} aria-label={inflightTitle} />
+              ) : null}
+              {/* 顶层 Thread 未读终态红点：形状/颜色不作唯一信号，title/aria 按成功/失败区分；SubThread 不亮 */}
+              {!isSub && thread.unread ? (
+                <span
+                  className="unread-dot"
+                  role="img"
+                  title={thread.status === "failed" ? t("未读：失败") : t("未读：已完成")}
+                  aria-label={thread.status === "failed" ? t("未读：失败") : t("未读：已完成")}
+                />
               ) : null}
             </span>
             <span className="node-title">{thread.title || thread.id}</span>
@@ -517,6 +534,15 @@ export default memo(function Sidebar({
           </button>
         </span>
       </div>
+      {inbox.length > 0 && (
+        <InboxMenu
+          branches={branches}
+          inbox={inbox}
+          onSelectThread={onSelectThread}
+          onMarkSeen={onMarkSeen}
+          onMarkAll={onMarkAll}
+        />
+      )}
       {searchOpen && (
         <div className="brand-search">
           <input

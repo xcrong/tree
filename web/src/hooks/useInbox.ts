@@ -1,0 +1,133 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { listInbox, markAllSeen, markThreadSeen } from "../api/client";
+import { log } from "../log";
+import type { Thread } from "../types";
+
+// 收件箱（未读终态结果）：后端 meta.json 是唯一真相，本 hook 只缓存 GET /api/inbox 的响应，
+// 绝不把已读判定落 localStorage；已读写操作落后端后经 thread.seen SSE 同步所有客户端。
+export function useInbox({
+  online,
+  selectedThreadId,
+  onLocalSeen,
+  onLocalSeenAll,
+}: {
+  online: boolean;
+  selectedThreadId: string;
+  // 本端标已读成功后立即熄掉主列表红点（不等 SSE 往返；rev 不变，后续快照照常按 rev 守卫覆盖）。
+  onLocalSeen?: (id: string) => void;
+  onLocalSeenAll?: (ids: ReadonlySet<string>) => void;
+}) {
+  const [inbox, setInbox] = useState<Thread[]>([]);
+  const genRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const timerRef = useRef<number | null>(null);
+  // 单飞：同一 Thread 的标已读 POST 在途时不重复发（自动已读 effect 与手动点击可能同帧触发）。
+  const seenFlightsRef = useRef(new Map<string, Promise<void>>());
+  const allFlightRef = useRef<Promise<void> | null>(null);
+  const inboxRef = useRef(inbox);
+  useEffect(() => {
+    inboxRef.current = inbox;
+  }, [inbox]);
+
+  // generation + abort 双层兜住慢响应：旧请求（含已 abort 的）绝不能盖掉新快照。
+  const refresh = useCallback(() => {
+    const gen = ++genRef.current;
+    abortRef.current?.abort();
+    const ctl = new AbortController();
+    abortRef.current = ctl;
+    listInbox(ctl.signal)
+      .then((list) => {
+        if (gen === genRef.current) setInbox(list);
+      })
+      .catch((err) => {
+        if (gen !== genRef.current || ctl.signal.aborted) return;
+        log.warn("inbox.refresh_failed", "拉取收件箱失败，保留当前列表", err);
+      });
+  }, []);
+
+  // SSE 终态/已读/归档/删除风暴合并成一次拉取（useLiveFeed 的 onInboxDirty 调它）。
+  const scheduleRefresh = useCallback(() => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      refresh();
+    }, 150);
+  }, [refresh]);
+
+  useEffect(() => {
+    if (online) refresh();
+    return () => {
+      genRef.current += 1;
+      abortRef.current?.abort();
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, [online, refresh]);
+
+  const markSeen = useCallback(
+    (id: string): Promise<void> => {
+      const inflight = seenFlightsRef.current.get(id);
+      if (inflight) return inflight;
+      const p = markThreadSeen(id)
+        .then(() => {
+          // 成功后本地置 unread=false（从仅含未读的列表摘除）并补拉真值收敛。
+          setInbox((prev) => prev.map((x) => (x.id === id ? { ...x, unread: false } : x)).filter((x) => x.id !== id));
+          onLocalSeen?.(id);
+          refresh();
+        })
+        .catch((err) => {
+          log.warn("inbox.mark_seen_failed", `标已读失败 thread=${id}`, err);
+          // 失败（含 404 已删）不本地熄点，拉一次真值收敛，别让红点滞留到下一事件。
+          refresh();
+        })
+        .finally(() => {
+          seenFlightsRef.current.delete(id);
+        });
+      seenFlightsRef.current.set(id, p);
+      return p;
+    },
+    [onLocalSeen, refresh],
+  );
+
+  const markAll = useCallback((): Promise<void> => {
+    if (allFlightRef.current) return allFlightRef.current;
+    const p = markAllSeen()
+      .then(() => {
+        const ids = new Set(inboxRef.current.map((x) => x.id));
+        setInbox([]);
+        onLocalSeenAll?.(ids);
+        refresh();
+      })
+      .catch((err) => {
+        log.warn("inbox.mark_all_failed", "全部标已读失败", err);
+        refresh();
+      })
+      .finally(() => {
+        allFlightRef.current = null;
+      });
+    allFlightRef.current = p;
+    return p;
+  }, [onLocalSeenAll, refresh]);
+
+  // 自动已读：当前选中的顶层 Thread 在收件箱里、且窗口有焦点且可见时标已读。
+  // 依赖 inbox + selectedThreadId：切选中、收件箱刷新、focus、visibilitychange 都会重查。
+  useEffect(() => {
+    if (!online || !selectedThreadId) return;
+    const check = () => {
+      if (!document.hasFocus() || document.visibilityState === "hidden") return;
+      const hit = inboxRef.current.find((x) => x.id === selectedThreadId && !x.parentThreadId);
+      if (hit) void markSeen(selectedThreadId);
+    };
+    check();
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [online, selectedThreadId, inbox, markSeen]);
+
+  return { inbox, refresh, scheduleRefresh, markSeen, markAll };
+}

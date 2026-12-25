@@ -46,6 +46,13 @@ const dict: Record<string, string> = {
   "设置": "Settings",
 
   // 侧栏：树、行、操作
+  "收件箱": "Inbox",
+  "收件箱（{n} 条未读）": "Inbox ({n} unread)",
+  "未读：失败": "Unread: failed",
+  "未读：已完成": "Unread: completed",
+  "标记已读": "Mark as read",
+  "全部已读": "Mark all as read",
+  "打开失败，请重试": "Failed to open, please try again",
   "{n} 条唤醒回调排队等父空闲": "{n} wake callback queued, waiting for parent to go idle | {n} wake callbacks queued, waiting for parent to go idle",
   "{n} 个后台命令运行中": "{n} background command running | {n} background commands running",
   "在途：{hints}": "In flight: {hints}",

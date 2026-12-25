@@ -172,6 +172,10 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/threads/{id}/interrupt", s.interrupt)
 	mux.HandleFunc("DELETE /api/threads/{id}", s.removeThread)
 	mux.HandleFunc("POST /api/threads/{id}/archive", s.archive)
+	mux.HandleFunc("POST /api/threads/{id}/seen", s.markSeen)
+	// 收件箱：未读终态结果列表与一键已读。
+	mux.HandleFunc("GET /api/inbox", s.listInbox)
+	mux.HandleFunc("POST /api/inbox/seen", s.markAllSeen)
 	mux.HandleFunc("PUT /api/threads/{id}/provider", s.setThreadProvider)
 	mux.HandleFunc("PUT /api/threads/{id}/draft", s.setDraft)
 	mux.HandleFunc("POST /api/fs/pick", s.fsPick)

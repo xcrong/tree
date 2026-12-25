@@ -90,6 +90,7 @@ export function useLiveFeed({
   loadedRef,
   onThreadGone,
   residentKeep,
+  onInboxDirty,
 }: {
   online: boolean;
   // 当前 Branch 顺序只用于归档/删除后的主视图邻位回落；不参与订阅重建。
@@ -109,6 +110,8 @@ export function useLiveFeed({
   onThreadGone?: (drop: Set<string>) => void;
   // 驻留保活集（App 的 residentKeepIds：LRU 最近 N ∪ 选中，唯一真源）：全量快照落地按它判驻留。
   residentKeep: () => ReadonlySet<string>;
+  // 收件箱失效信号（App 传 debounce 刷新）：终态/已读/归档/删除等影响未读集的事件后调一次。
+  onInboxDirty?: () => void;
 }) {
   const [liveMap, setLiveMap] = useState<Record<string, LiveBuf>>({});
   // 记录每个 Thread 最近一次终态（succeeded/failed/cancelled/interrupted）：归档只是封存，
@@ -533,6 +536,8 @@ export function useLiveFeed({
       resyncing = true;
       void resyncOnce().finally(() => {
         resyncing = false;
+        // resync 兜住断线/重启/回放窗口淘汰：跨端空窗期的新未读与已读不会经事件到达，收件箱必须一起对账。
+        onInboxDirty?.();
         if (cancelled || !resyncQueued) return;
         resyncQueued = false;
         scheduleResync();
@@ -601,6 +606,7 @@ export function useLiveFeed({
             onThreadGone?.(branchDrop);
           }
           setThreads((prev) => prev.filter((x) => x.branchId !== bid));
+          onInboxDirty?.();
           return;
         }
         if (!ev.threadId) return;
@@ -609,6 +615,7 @@ export function useLiveFeed({
           knownCreated.delete(tid);
           removeSubtree(tid);
           refreshBranchesIfTopLevel(tid);
+          onInboxDirty?.();
           return;
         }
         if (t === "thread.created") {
@@ -663,6 +670,14 @@ export function useLiveFeed({
           refreshIfBehind(ev, tid, { clearLive: typeof p === "boolean" && p });
           // 归档/取消归档（含级联与多端事件）后以服务端真值收敛 Branch 活跃计数。
           scheduleBranchRefresh();
+          onInboxDirty?.();
+          return;
+        }
+        if (t === "thread.seen") {
+          // 别端（或本端）标已读：立即熄掉本地未读红点，再按 rev 守卫收敛全量快照。
+          setThreads((prev) => prev.map((x) => (x.id === tid ? { ...x, unread: false } : x)));
+          refreshIfBehind(ev, tid);
+          onInboxDirty?.();
           return;
         }
         if (t === "thread.turn_started") {
@@ -674,6 +689,7 @@ export function useLiveFeed({
           setLiveMap((prev) => ({ ...prev, [tid]: { ...EMPTY_LIVE_BUF } }));
           setBackendText("running…");
           refreshIfBehind(ev, tid);
+          onInboxDirty?.();
           return;
         }
         if (t === "thread.retrying") {
@@ -832,6 +848,7 @@ export function useLiveFeed({
           // 本地 rev 已 ≥ 事件 rev = 幂等重放，快照内容本地已有，不用再拉。
           if (revVerdict(ev, tid) === "applied") {
             deleteLive(tid);
+            if (t === "thread.completed" || t === "thread.failed") onInboxDirty?.();
             return;
           }
           // 原子交接：完成瞬间先留着 live（高度不塌），等全量回来再同帧清 live + 并历史。
@@ -839,6 +856,7 @@ export function useLiveFeed({
           //（max=0，scrollTop 被 clamp 到开头），全量长回来时还停在开头。
           // 现在同帧交接，scrollTop 数字不动=视觉不动，完成是什么状态就 stay。
           refreshOne(tid, { clearLive: true, retries: 1 });
+          if (t === "thread.completed" || t === "thread.failed") onInboxDirty?.();
           return;
         }
         refreshIfBehind(ev, tid);
@@ -849,7 +867,7 @@ export function useLiveFeed({
       if (raf) cancelAnimationFrame(raf);
       off();
     };
-  }, [online, sinceCursor, setThreads, setSelectedThreadId, setBackendText, setBranches, setOpenBranchIds, loadedRef, onThreadGone, residentKeep]);
+  }, [online, sinceCursor, setThreads, setSelectedThreadId, setBackendText, setBranches, setOpenBranchIds, loadedRef, onThreadGone, residentKeep, onInboxDirty]);
 
   return { liveMap, setLiveMap };
 }

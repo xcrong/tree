@@ -52,13 +52,34 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .brand-mark { display: inline-flex; flex-shrink: 0; }
 .brand-name { font-weight: 700; font-size: var(--tree-font-lg); letter-spacing: 0.02em; flex: 1; min-width: 0; }
 .brand-actions { display: flex; gap: 2px; margin-left: auto; flex-shrink: 0; }
+/* 收件箱 chip（仅未读非空时渲染）+ popover：沿用面板/边框/圆角/阴影 tokens，不占树行宽。 */
+.inbox-wrap { position: relative; padding: 0 var(--tree-space-3) var(--tree-space-1); }
+.inbox-chip { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; padding: 6px var(--tree-space-2); background: var(--tree-status-danger-bg); color: var(--tree-status-danger); border: 1px solid var(--tree-status-danger); border-radius: var(--tree-radius-md); font-size: var(--tree-font-xs); font-weight: 600; line-height: 1.4; cursor: pointer; }
+.inbox-chip:hover { filter: brightness(0.97); }
+.inbox-chip-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tree-status-danger); flex-shrink: 0; }
+.inbox-chip-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+.inbox-popover { position: absolute; top: calc(100% + var(--tree-space-1)); left: var(--tree-space-3); right: var(--tree-space-3); z-index: 40; display: flex; flex-direction: column; min-width: 220px; max-height: min(420px, 60vh); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); box-shadow: var(--tree-shadow-lg); overflow: hidden; }
+.inbox-popover-head { display: flex; align-items: center; justify-content: space-between; padding: var(--tree-space-2) var(--tree-space-3); border-bottom: 1px solid var(--tree-border); font-size: var(--tree-font-sm); font-weight: 600; color: var(--tree-text-primary); }
+.inbox-popover-count { font-size: var(--tree-font-2xs); color: var(--tree-text-dim); font-variant-numeric: tabular-nums; }
+.inbox-list { overflow-y: auto; }
+.inbox-item { display: flex; align-items: stretch; border-bottom: 1px solid var(--tree-border); }
+.inbox-item:last-child { border-bottom: none; }
+.inbox-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: var(--tree-space-2) var(--tree-space-3); background: none; border: none; text-align: left; cursor: pointer; color: var(--tree-text-primary); }
+.inbox-item-main:hover, .inbox-item-main:focus-visible { background: var(--tree-bg-hover); }
+.inbox-item-title { font-size: var(--tree-font-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inbox-item-meta { display: flex; align-items: center; gap: var(--tree-space-1); min-width: 0; font-size: var(--tree-font-2xs); color: var(--tree-text-dim); }
+.inbox-item-path { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inbox-item-time { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.inbox-item-seen { flex-shrink: 0; width: 30px; background: none; border: none; color: var(--tree-text-dim); cursor: pointer; }
+.inbox-item-seen:hover, .inbox-item-seen:focus-visible { background: var(--tree-bg-hover); color: var(--tree-accent); }
+.inbox-popover-foot { display: flex; justify-content: flex-end; padding: var(--tree-space-1) var(--tree-space-2); border-top: 1px solid var(--tree-border); }
 .brand-search { padding: 0 var(--tree-space-3) var(--tree-space-1); }
 .brand-search .set-input { width: 100%; }
 /* 收起态：侧栏只留 48px 图标轨，树/按钮/底栏全藏，点轨上 Logo 展开 */
 .app.collapsed { grid-template-columns: 48px 1fr var(--panel-track); }
 /* 右侧终端面板占第三列（宽屏限定见下方 terminal 段的 media）：只把第三列从 0 伸到面板宽，底栏 1/-1 自动全宽 */
 .app.panel-open { --panel-track: var(--tree-panel-width, 440px); }
-.app.collapsed .brand-row, .app.collapsed .brand-search, .app.collapsed .sidebar-new, .app.collapsed .tree, .app.collapsed .archived-panel { display: none; }
+.app.collapsed .brand-row, .app.collapsed .brand-search, .app.collapsed .inbox-wrap, .app.collapsed .sidebar-new, .app.collapsed .tree, .app.collapsed .archived-panel { display: none; }
 .app.collapsed .sidebar { align-items: center; padding-top: var(--tree-space-3); }
 /* 收起轨容器（div，非旧 button）：展开态隐藏，收起态竖排图标钮 + 运行红点靠右缘居中列 */
 .sidebar-rail { display: none; }
@@ -130,6 +151,9 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
  * 动画复用 block-pulse，reduced-motion 由 tokens.css 全局 * 规则兜底。 */
 .status-dot-wrap { position: relative; display: inline-flex; flex-shrink: 0; z-index: 1; }
 .inflight-dot { position: absolute; top: -1px; right: -2px; width: 7px; height: 7px; border-radius: 50%; background: var(--tree-status-warn); animation: block-pulse 1.2s ease-in-out infinite; }
+/* 未读终态红点：与在途黄灯同套右上角定位，两者同现时黄灯挪到右下角防互相遮挡；语义走 title/aria-label。 */
+.unread-dot { position: absolute; top: -1px; right: -2px; width: 7px; height: 7px; border-radius: 50%; background: var(--tree-status-danger); box-shadow: 0 0 0 1px var(--tree-bg-panel); }
+.status-dot-wrap:has(.unread-dot) .inflight-dot { top: auto; bottom: -1px; }
 /* 行状态树外壳：只负责 inline-flex 排版与整体压暗（cancelled .5 / archived .4 走 style 的 opacity） */
 .thread-icon { display: inline-flex; }
 

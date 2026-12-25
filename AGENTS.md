@@ -18,6 +18,7 @@
 - `internal/engine|domain|tools|providers|transport` 永不 import UI，前后端只经 `internal/transport`（HTTP 层 `http_*.go`）通信。
 - 配置/模型/思考强度不猜：只认代码与 `[defaults]`，旧键忽略，不经 `spawn` 透传模型。
 - 消息流是线性时间流：落盘的块必须留在它发生的位置（追加在当时流尾，不插进历史、不前移后移、不被后来的块挤走）。只有不落盘的临时块（如压缩进度 `compact_progress`）允许消失。位置错了就是误导，就是缺陷。
+- 业务状态以后端 Go 为唯一数据真相：会影响「什么需要我处理」的判定或需跨端一致的状态（未读/已读、Thread/Branch 状态、队列等）一律落盘后端并经 SSE 同步；localStorage 只许存本机视图偏好（宽度、主题、语言、展开态等），不得存判定所需的业务状态。拿不准就放后端。
 - 没有遇到 bug 就不要写测试； 遇到 bug ， 先写测试锁定 bug。
 
 ## 3. 改代码红线

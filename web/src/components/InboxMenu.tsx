@@ -1,0 +1,130 @@
+import { useEffect, useRef, useState } from "react";
+import { useEscapeKey } from "../hooks/useEscapeKey";
+import { branchPath } from "../hooks/useSidebarTree";
+import { getLocale, useT } from "../i18n";
+import type { Branch, Thread } from "../types";
+
+interface Props {
+  branches: Branch[];
+  inbox: Thread[];
+  onSelectThread: (id: string) => void;
+  onMarkSeen: (id: string) => void;
+  onMarkAll: () => void;
+}
+
+// 线程 ID 的数值段（th_10 → 10）：与后端 domain.CompareThreadID 同口径的排序兜底。
+function threadNum(id: string): number {
+  const n = Number(id.replace(/^th_/, ""));
+  return Number.isFinite(n) ? n : 0;
+}
+
+function doneTimeLabel(doneAt?: string): string {
+  if (!doneAt) return "";
+  const ms = Date.parse(doneAt);
+  if (!Number.isFinite(ms)) return "";
+  return new Date(ms).toLocaleTimeString(getLocale() === "zh" ? "zh-CN" : "en-US", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+// 侧栏顶部收件箱 chip + popover：只展示后端未读终态结果（unread=true 的顶层 Thread）。
+// 空列表不渲染 chip；Esc / 点外面关闭；条目跳转由 App 的 onSelectThread 负责展开/补拉未载入 Branch。
+export default function InboxMenu({ branches, inbox, onSelectThread, onMarkSeen, onMarkAll }: Props) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  // 列表清空后 chip 自然消失，popover 同步不再渲染（不靠 effect 补 setState）。
+  const effectiveOpen = open && inbox.length > 0;
+  useEscapeKey(effectiveOpen, () => setOpen(false));
+
+  useEffect(() => {
+    if (!effectiveOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (e.target instanceof Node && !rootRef.current?.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    return () => document.removeEventListener("pointerdown", onDown, true);
+  }, [effectiveOpen]);
+
+  if (inbox.length === 0) return null;
+  // 后端已按 DoneAt 倒序；前端按同一口径再排一次，防多端到达的列表乱序。
+  const sorted = [...inbox].sort((a, b) => {
+    const ta = Date.parse(a.doneAt ?? "");
+    const tb = Date.parse(b.doneAt ?? "");
+    const aValid = Number.isFinite(ta);
+    const bValid = Number.isFinite(tb);
+    if (aValid && bValid && ta !== tb) return tb - ta;
+    // 同刻兜底按 ID 数字倒序（与后端 CompareThreadID 同口径；字典序会把 th_10 排到 th_9 前）。
+    return threadNum(b.id) - threadNum(a.id);
+  });
+
+  return (
+    <div className="inbox-wrap" ref={rootRef}>
+      <button
+        type="button"
+        className="inbox-chip"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={t("收件箱（{n} 条未读）", { n: inbox.length })}
+        title={t("收件箱（{n} 条未读）", { n: inbox.length })}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="inbox-chip-dot" aria-hidden="true" />
+        <span>{t("收件箱")}</span>
+        <span className="inbox-chip-count">{inbox.length}</span>
+      </button>
+      {effectiveOpen && (
+        <div className="inbox-popover" role="dialog" aria-label={t("收件箱")}>
+          <div className="inbox-popover-head">
+            <span>{t("收件箱")}</span>
+            <span className="inbox-popover-count">{inbox.length}</span>
+          </div>
+          <div className="inbox-list">
+            {sorted.map((item) => {
+              const branch = branches.find((b) => b.id === item.branchId);
+              const path = branch ? branchPath(branch) : "";
+              const failed = item.status === "failed";
+              const badge = failed ? t("失败") : t("已完成");
+              const time = doneTimeLabel(item.doneAt);
+              return (
+                <div className="inbox-item" key={item.id}>
+                  <button
+                    type="button"
+                    className="inbox-item-main"
+                    title={`${item.title || item.id}\n${path}\n${badge}${time ? ` · ${time}` : ""}`}
+                    onClick={() => {
+                      setOpen(false);
+                      onSelectThread(item.id);
+                    }}
+                  >
+                    <span className="inbox-item-title">{item.title || item.id}</span>
+                    <span className="inbox-item-meta">
+                      {path && <span className="inbox-item-path">{path}</span>}
+                      <span className={`badge ${failed ? "is-danger" : "is-ok"}`}>{badge}</span>
+                      {time && <span className="inbox-item-time">{time}</span>}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="inbox-item-seen"
+                    title={t("标记已读")}
+                    aria-label={t("标记已读")}
+                    onClick={() => onMarkSeen(item.id)}
+                  >
+                    <span aria-hidden="true">✓</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          <div className="inbox-popover-foot">
+            <button type="button" className="btn is-ghost" onClick={() => onMarkAll()}>
+              {t("全部已读")}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -88,6 +88,9 @@ type threadSummaryDTO struct {
 	WakeQueueCount    int `json:"wakeQueueCount,omitempty"`
 	RunningBgJobs     int `json:"runningBgJobs,omitempty"`
 	PendingSteerCount int `json:"pendingSteerCount,omitempty"`
+	// 未读终态结果与最近终态完成时刻（仅顶层 Thread 有值；零值省略，SubThread 恒零）。
+	Unread bool   `json:"unread,omitempty"`
+	DoneAt string `json:"doneAt,omitempty"`
 }
 
 type blockDTO struct {
@@ -243,7 +246,17 @@ func toThreadSummary(t domain.Thread) threadSummaryDTO {
 		Usage: toUsage(t.Usage), MessageCount: max(len(t.Messages), t.MessageCount),
 		WakeQueueCount: len(t.WakeQueue), RunningBgJobs: events.CountRunningBgJobs(t.BgJobs),
 		PendingSteerCount: len(t.PendingSteer),
+		Unread:            t.Unread,
+		DoneAt:            doneAtOf(t.DoneAt),
 	}
+}
+
+// doneAtOf 把终态完成时刻按 RFC3339 输出，零值返回空串供 omitempty 省略。
+func doneAtOf(at time.Time) string {
+	if at.IsZero() {
+		return ""
+	}
+	return at.UTC().Format(time.RFC3339)
 }
 
 func toSubThreadSummary(st domain.SubThread) threadSummaryDTO {

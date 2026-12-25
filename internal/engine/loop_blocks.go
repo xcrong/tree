@@ -206,6 +206,8 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 		e.mu.Unlock()
 		return "", err
 	}
+	// 新 turn 开始：清未读（随下面 h.save 落盘，不额外 bump rev）。
+	e.clearUnreadLocked(threadID)
 	*h.status = domain.StatusRunning
 	runCtx, taskID := e.startTurnLocked(ctx, threadID)
 	h.save()

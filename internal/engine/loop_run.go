@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/events"
@@ -122,6 +123,14 @@ func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, trunc
 	}
 	if *h.status != domain.StatusArchived {
 		*h.status = domain.StatusSucceeded
+		// 顶层 Thread 终态成功即标未读（与 rev bump 同一次 h.save 落盘）；
+		// SubThread 的完成由父的 WakeQueue 消费，不单独进收件箱。
+		if !h.isSub {
+			if t, ok := e.threads[threadID]; ok {
+				t.Unread = true
+				t.DoneAt = time.Now().UTC()
+			}
+		}
 	}
 	delete(e.running, threadID)
 	delete(e.cancels, threadID)
@@ -161,6 +170,12 @@ func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, 
 	var base, rev uint64
 	if h, ok := e.convLocked(threadID); ok && *h.status != domain.StatusArchived {
 		*h.status = domain.StatusFailed
+		if !h.isSub {
+			if t, ok := e.threads[threadID]; ok {
+				t.Unread = true
+				t.DoneAt = time.Now().UTC()
+			}
+		}
 		base, rev = e.bumpRevLocked(threadID)
 		h.save()
 	}

@@ -74,8 +74,9 @@ func (s *turnState) finalize() {
 // setup 做起手记账、快照、绑定解析与异步标题精修；返回 false 表示无 provider 已落失败终态。
 func (s *turnState) setup() bool {
 	e, threadID, taskID := s.e, s.threadID, s.taskID
-	// turn_started 标一个持久变化（running）：bump 版本 → 落盘 meta（rev 随盘）→ 再发事件。
+	// turn_started 标一个持久变化（running）：先清上一轮未读，再 bump 版本 → 落盘 meta（rev 随盘）→ 再发事件。
 	e.mu.Lock()
+	e.clearUnreadLocked(threadID)
 	baseRev, rev := e.bumpRevSaveLocked(threadID)
 	e.mu.Unlock()
 	e.bus.Publish(events.Event{Type: events.EventTurnStarted, ThreadID: threadID, TaskID: taskID, Rev: rev, BaseRev: baseRev})

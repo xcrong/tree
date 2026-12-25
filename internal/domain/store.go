@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/xcrong/tree/internal/filewrite"
 )
@@ -66,6 +67,8 @@ type threadHeader struct {
 	WakeQueue       []Block
 	BgJobs          []BackgroundJob
 	PendingSteer    []Message
+	Unread          bool
+	DoneAt          time.Time
 	Rev             uint64
 	// MessageCount 是消息条数快照：缺键=0 表示旧盘，需回退数 thread.jsonl 非空行。
 	MessageCount int
@@ -78,7 +81,7 @@ func headerOfThread(t Thread) threadHeader {
 		Kind:     t.Kind, Title: t.Title, Status: t.Status,
 		Summary: t.Summary, Diff: t.Diff, Verdict: t.Verdict,
 		Workspaces: t.Workspaces, ProviderID: t.ProviderID, Model: t.Model,
-		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue, BgJobs: t.BgJobs, PendingSteer: t.PendingSteer, Rev: t.Rev,
+		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue, BgJobs: t.BgJobs, PendingSteer: t.PendingSteer, Unread: t.Unread, DoneAt: t.DoneAt, Rev: t.Rev,
 		MessageCount: t.MessageCount,
 	}
 }
@@ -107,6 +110,8 @@ func (h threadHeader) thread(msgs []Message) Thread {
 		WakeQueue:       h.WakeQueue,
 		BgJobs:          h.BgJobs,
 		PendingSteer:    h.PendingSteer,
+		Unread:          h.Unread,
+		DoneAt:          h.DoneAt,
 		Rev:             h.Rev,
 		MessageCount:    h.MessageCount,
 	}
