@@ -10,6 +10,7 @@ import type {
   GitDiffLine,
   GitFileDiff,
   GitHistory,
+  GitImageSide,
   GitRef,
   GitRemote,
   GitStash,
@@ -121,12 +122,39 @@ function toGitDiffLine(raw: unknown): GitDiffLine {
   };
 }
 
-// 文件差异：binary/tooLarge 为真时 lines 可为空，展示层据此换提示文案。
+// 图片差异侧元数据：只有可展示的图片侧才出现，mime 必须是 image/*。
+function toGitImageSide(raw: unknown): GitImageSide | undefined {
+  const r = asRecord(raw);
+  const mime = optStr(r.mime);
+  if (mime === undefined || !mime.startsWith("image/")) return undefined;
+  const version = optStr(r.version);
+  return {
+    mime,
+    size: Math.max(0, numOr0(r.size)),
+    ...(version !== undefined ? { version } : {}),
+  };
+}
+
+function toGitImageDiff(raw: unknown): GitFileDiff["image"] {
+  const r = asRecord(raw);
+  const old = toGitImageSide(r.old);
+  const newSide = toGitImageSide(r.new);
+  if (!old && !newSide) return undefined;
+  return {
+    ...(old !== undefined ? { old } : {}),
+    ...(newSide !== undefined ? { new: newSide } : {}),
+  };
+}
+
+// 文件差异：binary/tooLarge 为真时 lines 可为空，展示层据此换提示文案；
+// image 存在时展示两侧图片预览。
 function toGitFileDiff(raw: unknown): GitFileDiff {
   const r = asRecord(raw);
+  const image = toGitImageDiff(r.image);
   return {
     ...(r.binary === true ? { binary: true } : {}),
     ...(r.tooLarge === true ? { tooLarge: true } : {}),
+    ...(image !== undefined ? { image } : {}),
     lines: Array.isArray(r.lines) ? r.lines.map(toGitDiffLine) : [],
   };
 }
@@ -134,6 +162,32 @@ function toGitFileDiff(raw: unknown): GitFileDiff {
 export function getGitFileDiff(id: string, path: string, staged: boolean, oldPath?: string): Promise<GitFileDiff> {
   const q = `path=${encodeURIComponent(path)}&staged=${staged ? 1 : 0}${oldPath ? `&oldPath=${encodeURIComponent(oldPath)}` : ""}`;
   return req<unknown>(`${gitBase(id)}/file-diff?${q}`).then(toGitFileDiff);
+}
+
+// 只给已存在的差异侧拼 URL；其余情况由 DiffBody 决定展示哪几块。
+// version 进 v 参数：内容变化换 URL，浏览器才会重拉图（同 src 不会重发请求）。
+export function gitFileImageUrl(
+  id: string,
+  side: "old" | "new",
+  path: string,
+  staged: boolean,
+  oldPath?: string,
+  version?: string,
+): string {
+  const q = `path=${encodeURIComponent(path)}&staged=${staged ? 1 : 0}&side=${side}${oldPath ? `&oldPath=${encodeURIComponent(oldPath)}` : ""}${version ? `&v=${encodeURIComponent(version)}` : ""}`;
+  return `${gitBase(id)}/file-image?${q}`;
+}
+
+export function gitCommitImageUrl(
+  id: string,
+  rev: string,
+  side: "old" | "new",
+  path: string,
+  oldPath?: string,
+  version?: string,
+): string {
+  const q = `path=${encodeURIComponent(path)}&side=${side}${oldPath ? `&oldPath=${encodeURIComponent(oldPath)}` : ""}${version ? `&v=${encodeURIComponent(version)}` : ""}`;
+  return `${gitBase(id)}/commit/${encodeURIComponent(rev)}/image?${q}`;
 }
 
 export function gitStage(id: string, paths: string[]): Promise<void> {

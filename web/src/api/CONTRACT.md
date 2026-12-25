@@ -26,7 +26,9 @@
 //   GET    /api/inbox -> 未读顶层 Thread 摘要数组（按 DoneAt 倒序 + X-Event-Cursor；摘要 DTO 增 unread/doneAt）
 //   POST   /api/inbox/seen -> 清全部未读顶层 Thread（逐条落盘并发 thread.seen）
 //   GET    /api/threads/{id}/git/changes -> {isGit,branch,hash,ahead,behind,insertions,deletions,changes[]}（Git 视图状态栏 + 变更列表）
-//   GET    /api/threads/{id}/git/file-diff?path=&staged=&oldPath= -> {binary,tooLarge,lines[]}
+//   GET    /api/threads/{id}/git/file-diff?path=&staged=&oldPath= -> {binary,tooLarge,image?,lines[]}（binary 图片带 image 侧元数据）
+//   GET    /api/threads/{id}/git/file-image?path=&staged=&oldPath=&side=old|new -> 单侧图片字节（只读，不存在/非图片 404）
+//   GET    /api/threads/{id}/git/commit/{rev}/image?path=&oldPath=&side=old|new -> 提交单侧图片字节（相对第一父提交，只读）
 //   POST   /api/threads/{id}/git/{stage,unstage,discard,hunk,conflict,commit} -> {ok}
 //   GET    /api/threads/{id}/git/{history,commit/{rev},branches,stashes,remotes,worktrees} + 对应写操作
 //   GET    /api/threads/{id}/context -> {used,limit,limitSource,threshold,messages,model,providerId}（底栏容量树）

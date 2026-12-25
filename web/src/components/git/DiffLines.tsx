@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { GitFileDiff } from "../../types";
 import { useT } from "../../i18n";
 import { Hint } from "./shared";
@@ -11,24 +12,61 @@ interface HunkAction {
   disabled?: boolean;
 }
 
+function ImageSide({ label, url }: { label: string; url: string }) {
+  const t = useT();
+  const [failed, setFailed] = useState(false);
+  return (
+    <div className="gv-image-panel">
+      <div className="gv-image-label">{label}</div>
+      <div className="gv-image-canvas">
+        {failed ? (
+          <span className="gv-image-error">{t("图片加载失败")}</span>
+        ) : (
+          <img
+            className="gv-image-preview"
+            src={url}
+            alt={label}
+            loading="lazy"
+            onError={() => setFailed(true)}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function DiffBody({
   file,
   error,
   wrap,
+  imageUrls,
   hunkAction,
   hunkTitle,
 }: {
   file?: GitFileDiff;
   error?: string;
   wrap: boolean;
+  imageUrls?: { old?: string; new?: string };
   hunkAction?: HunkAction;
   hunkTitle?: string;
 }) {
   const t = useT();
   if (error) return <Hint text={error} />;
   if (!file) return <Hint text={t("加载中…")} />;
-  if (file.binary) return <Hint text={t("二进制文件")} />;
   if (file.tooLarge) return <Hint text={t("差异内容过大，未加载以保持界面可用")} />;
+  const oldUrl = file.image?.old ? imageUrls?.old : undefined;
+  const newUrl = file.image?.new ? imageUrls?.new : undefined;
+  if (oldUrl || newUrl) {
+    const oldLabel = oldUrl && newUrl ? t("旧") : t("已删除图片");
+    const newLabel = oldUrl && newUrl ? t("新") : t("新增图片");
+    return (
+      <div className="gv-image-diff">
+        {oldUrl ? <ImageSide key={oldUrl} label={oldLabel} url={oldUrl} /> : null}
+        {newUrl ? <ImageSide key={newUrl} label={newLabel} url={newUrl} /> : null}
+      </div>
+    );
+  }
+  if (file.binary) return <Hint text={t("二进制文件")} />;
   if (file.lines.length === 0) return <Hint text={t("无文本更改")} />;
   return (
     <div className={wrap ? "gv-diff is-wrap" : "gv-diff"}>

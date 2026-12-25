@@ -407,7 +407,12 @@ func (s *Server) gitFileDiff(w http.ResponseWriter, r *http.Request) {
 	// <<<<<<< 标记的当前内容，整文件当行展示，冲突行另有解决按钮。
 	untracked, conflict := gitFilePathState(r.Context(), dir, path)
 	if conflict || (untracked && !staged) {
-		writeJSON(w, http.StatusOK, untrackedFileDiff(dir, path))
+		dto := untrackedFileDiff(dir, path)
+		if dto.Binary && dto.Image == nil {
+			old, newSrc := gitWorkImageSources(dir, path, "", staged, untracked, conflict)
+			dto.Image = probeGitImageDiff(r.Context(), dir, old, newSrc)
+		}
+		writeJSON(w, http.StatusOK, dto)
 		return
 	}
 	out, truncated, err := runGitViewRaw(r.Context(), dir, gitViewDiffMaxBytes, gitDiffArgs(path, oldPath, staged)...)
@@ -419,5 +424,10 @@ func (s *Server) gitFileDiff(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, gitFileDiffDTO{TooLarge: true, Lines: []gitDiffLineDTO{}})
 		return
 	}
-	writeJSON(w, http.StatusOK, parseGitDiff(out))
+	dto := parseGitDiff(out)
+	if dto.Binary {
+		old, newSrc := gitWorkImageSources(dir, path, oldPath, staged, untracked, conflict)
+		dto.Image = probeGitImageDiff(r.Context(), dir, old, newSrc)
+	}
+	writeJSON(w, http.StatusOK, dto)
 }

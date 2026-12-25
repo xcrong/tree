@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getGitCommit, getGitCommitDiff, getGitHistory, toErrorMessage } from "../../api/client";
+import { getGitCommit, getGitCommitDiff, getGitHistory, gitCommitImageUrl, toErrorMessage } from "../../api/client";
 import { useT } from "../../i18n";
 import { usePolling } from "../../hooks/usePolling";
 import { log } from "../../log";
@@ -193,6 +193,21 @@ export default function HistoryPage({
   );
 
   const fileDiffKey = `${selectedId}:${selFilePath}`;
+  const shownDiff = fileDiff?.key === fileDiffKey ? fileDiff.value : undefined;
+  const imageUrls = shownDiff?.image
+    ? {
+        ...(shownDiff.image.old
+          ? {
+              old: gitCommitImageUrl(threadId, selectedId, "old", selFilePath, selFileOld || undefined, shownDiff.image.old.version),
+            }
+          : {}),
+        ...(shownDiff.image.new
+          ? {
+              new: gitCommitImageUrl(threadId, selectedId, "new", selFilePath, selFileOld || undefined, shownDiff.image.new.version),
+            }
+          : {}),
+      }
+    : undefined;
   const detailPane = (
     <div className="gv-pane gv-pane-diff">
       {selectedId === "" ? (
@@ -284,9 +299,10 @@ export default function HistoryPage({
                         )}
                       </div>
                       <DiffBody
-                        file={fileDiff?.key === fileDiffKey ? fileDiff.value : undefined}
+                        file={shownDiff}
                         error={fileDiff?.key === fileDiffKey ? fileDiff.error : undefined}
                         wrap={wrap}
+                        imageUrls={imageUrls}
                       />
                     </>
                   ) : (

@@ -27,6 +27,7 @@ type gitDiffLineDTO struct {
 type gitFileDiffDTO struct {
 	Binary   bool             `json:"binary,omitempty"`
 	TooLarge bool             `json:"tooLarge,omitempty"`
+	Image    *gitImageDiffDTO `json:"image,omitempty"`
 	Lines    []gitDiffLineDTO `json:"lines"`
 }
 
@@ -213,12 +214,27 @@ func untrackedFileDiff(dir, rel string) gitFileDiffDTO {
 	if err != nil || !fi.Mode().IsRegular() {
 		return gitFileDiffDTO{Lines: []gitDiffLineDTO{}}
 	}
-	if fi.Size() > gitViewDiffMaxBytes {
+	// 先按图片上限分流：较大的图片不应被 2MiB 文本门挡成 tooLarge 而丢掉预览。
+	if fi.Size() > gitViewImageMaxBytes {
 		return gitFileDiffDTO{TooLarge: true, Lines: []gitDiffLineDTO{}}
 	}
 	data, err := os.ReadFile(full)
 	if err != nil {
 		return gitFileDiffDTO{Lines: []gitDiffLineDTO{}}
+	}
+	if mime := sniffGitImageMIME(data); mime != "" {
+		return gitFileDiffDTO{
+			Binary: true,
+			Image: &gitImageDiffDTO{New: &gitImageSideDTO{
+				Mime:    mime,
+				Size:    int64(len(data)),
+				Version: diskImageVersion(fi),
+			}},
+			Lines: []gitDiffLineDTO{},
+		}
+	}
+	if fi.Size() > gitViewDiffMaxBytes {
+		return gitFileDiffDTO{TooLarge: true, Lines: []gitDiffLineDTO{}}
 	}
 	if !utf8.Valid(data) || bytes.IndexByte(sniffWindow(data), 0) >= 0 {
 		return gitFileDiffDTO{Binary: true, Lines: []gitDiffLineDTO{}}

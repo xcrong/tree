@@ -4,6 +4,7 @@ import {
   gitCommit,
   gitConflict,
   gitDiscard,
+  gitFileImageUrl,
   gitHunk,
   gitStage,
   gitUnstage,
@@ -600,6 +601,20 @@ export default function ChangesPage({
 
   const diffValue = diff?.key === activeKey ? diff.value : undefined;
   const diffError = diff?.key === activeKey ? diff.error : undefined;
+  const imageUrls = diffValue?.image
+    ? {
+        ...(diffValue.image.old
+          ? {
+              old: gitFileImageUrl(threadId, "old", selPath, selStaged, selOrig || undefined, diffValue.image.old.version),
+            }
+          : {}),
+        ...(diffValue.image.new
+          ? {
+              new: gitFileImageUrl(threadId, "new", selPath, selStaged, selOrig || undefined, diffValue.image.new.version),
+            }
+          : {}),
+      }
+    : undefined;
   const hunkAction = canHunk && !renameStaged
     ? {
         label: selStaged ? t("取消暂存此 Hunk") : t("暂存此 Hunk"),
@@ -657,6 +672,7 @@ export default function ChangesPage({
             file={diffValue}
             error={diffError}
             wrap={wrap}
+            imageUrls={imageUrls}
             hunkAction={hunkAction}
             hunkTitle={
               !canHunk

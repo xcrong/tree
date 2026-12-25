@@ -141,6 +141,7 @@ func (s *Server) routes() *http.ServeMux {
 	// Git Viewer（六页）：改动/差异/Hunk/冲突/提交、历史/分支、暂存/远端/工作树。
 	mux.HandleFunc("GET /api/threads/{id}/git/changes", s.gitChanges)
 	mux.HandleFunc("GET /api/threads/{id}/git/file-diff", s.gitFileDiff)
+	mux.HandleFunc("GET /api/threads/{id}/git/file-image", s.gitFileImage)
 	mux.HandleFunc("POST /api/threads/{id}/git/stage", s.gitStage)
 	mux.HandleFunc("POST /api/threads/{id}/git/unstage", s.gitUnstage)
 	mux.HandleFunc("POST /api/threads/{id}/git/discard", s.gitDiscard)
@@ -150,6 +151,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/threads/{id}/git/history", s.gitHistory)
 	mux.HandleFunc("GET /api/threads/{id}/git/commit/{rev}", s.gitCommitDetail)
 	mux.HandleFunc("GET /api/threads/{id}/git/commit/{rev}/diff", s.gitCommitDiff)
+	mux.HandleFunc("GET /api/threads/{id}/git/commit/{rev}/image", s.gitCommitImage)
 	mux.HandleFunc("GET /api/threads/{id}/git/branches", s.gitBranches)
 	mux.HandleFunc("POST /api/threads/{id}/git/switch", s.gitSwitch)
 	mux.HandleFunc("GET /api/threads/{id}/git/stashes", s.gitStashes)

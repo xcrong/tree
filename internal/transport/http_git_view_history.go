@@ -314,7 +314,12 @@ func (s *Server) gitCommitDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 取不到内容（如纯模式变更）：回空行列表，不算错。
-	writeJSON(w, http.StatusOK, parseGitDiff(out))
+	dto := parseGitDiff(out)
+	if dto.Binary {
+		old, newSrc := gitCommitImageSources(rev, path, oldPath)
+		dto.Image = probeGitImageDiff(r.Context(), dir, old, newSrc)
+	}
+	writeJSON(w, http.StatusOK, dto)
 }
 
 // ---------- 分支 ----------

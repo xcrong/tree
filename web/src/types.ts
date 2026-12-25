@@ -205,9 +205,16 @@ export interface GitDiffLine {
   text: string;
 }
 
+export interface GitImageSide {
+  mime: string;
+  size: number;
+  version?: string;
+}
+
 export interface GitFileDiff {
   binary?: boolean;
   tooLarge?: boolean;
+  image?: { old?: GitImageSide; new?: GitImageSide };
   lines: GitDiffLine[];
 }
 
