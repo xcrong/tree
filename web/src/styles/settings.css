@@ -13,7 +13,10 @@
 
 /* 按钮三态：主 / 次 / 危险 / 图标 — WP21 变体（.btn.is-*）与旧名（.btn-primary 等）共用同一规则，
  * 视觉值逐字沿用旧 .btn-* / .icon-btn，锁外文件继续用旧名零回归。基座 .btn 与 :focus-visible 见文件头基座段。 */
-.btn.is-primary, .btn-primary { background: var(--tree-accent); color: var(--tree-bg-panel); border: 1px solid transparent; border-radius: var(--tree-radius-md); padding: 6px var(--tree-space-3); cursor: pointer; font-size: var(--tree-font-xs); line-height: 1.5; min-height: 28px; }
+/* 文字居中与高度口径统一：内容走 flex 居中（不依赖 UA 按钮内部居中），主/次/危险同一纵向内边距，
+ * 同排按钮（如「检查更新 + 立即更新」）等高、字心平齐，不因 6px/5px 差 2px 一高一矮。 */
+.btn.is-primary, .btn-primary, .btn.is-ghost, .btn-ghost, .btn.is-danger, .btn-danger { display: inline-flex; align-items: center; justify-content: center; gap: var(--tree-space-1); font-family: inherit; }
+.btn.is-primary, .btn-primary { background: var(--tree-accent); color: var(--tree-bg-panel); border: 1px solid transparent; border-radius: var(--tree-radius-md); padding: 5px var(--tree-space-3); cursor: pointer; font-size: var(--tree-font-xs); line-height: 1.5; min-height: 28px; }
 .btn.is-primary:hover:not(:disabled), .btn-primary:hover:not(:disabled) { filter: brightness(0.93); }
 .btn.is-primary:active:not(:disabled), .btn-primary:active:not(:disabled) { filter: brightness(0.88); }
 .btn.is-ghost, .btn-ghost { background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-primary); padding: 5px var(--tree-space-3); line-height: 1.5; min-height: 28px; }
