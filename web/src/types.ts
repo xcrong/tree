@@ -364,11 +364,12 @@ export interface SubThread extends Thread {
 // （ThreadID 为空、branchId 为被删 Branch，各被删 Thread 的 thread.deleted 先行）；branchId-as-Thread 已作废。
 // 实际枚举（internal/events/events.go EventType）：
 //   thread.created / thread.turn_started / thread.tool_started / thread.tool_finished /
-//   thread.task_updated / thread.completed / thread.failed / thread.interrupted /
+//   thread.retrying / thread.task_updated / thread.completed / thread.failed / thread.interrupted /
 //   thread.title_updated / thread.deleted / thread.archived / thread.compacted /
 //   thread.inflight_changed / branch.deleted。
 // 载荷口径：thread.interrupted payload 为终态字符串 "cancelled"|"interrupted"（缺失/非法回退 cancelled）；
 // thread.archived payload 为 bool（true=归档，false=取消归档）；thread.tool_finished 为 {messages,total}；
+// thread.retrying payload 为 {attempt,maxAttempts,delayMs,error?}（可恢复错误重试中，瞬时事件不落盘）；
 // thread.compacted payload 为压缩后模型窗口条数；thread.task_updated 见下方增量清单。
 //
 // 信封（后端 EventBus 统一分配；v/seq/epoch 恒有值，rev/baseRev 只有持久事件才带）：
@@ -460,6 +461,7 @@ export interface KindDefault {
 // GET/PUT /api/config/defaults。master 是主线程默认（仅影响新建 Thread），kinds 只认 worker|explorer|reviewer。
 // llmJudgeContinue 是实验性 LLM 二判续跑开关（缺省 false=关，通用页可开）。
 // autoThinkingEffort 是每 turn 自动判定思考强度开关（缺省 false=关，通用页可开）。
+// retryEnabled 是可恢复错误自动重试开关（缺省 true=开，通用页可关）。
 // validEfforts 是后端 domain.ValidEfforts 下发的有效档位真源（只读展示字段，由 thinking.ts 消费）。
 export interface DefaultsInfo {
   provider: string;
@@ -467,6 +469,7 @@ export interface DefaultsInfo {
   master?: KindDefault;
   llmJudgeContinue?: boolean;
   autoThinkingEffort?: boolean;
+  retryEnabled?: boolean;
   kinds?: Partial<Record<ThreadKind, KindDefault>>;
   validEfforts?: string[];
 }

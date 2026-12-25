@@ -191,27 +191,25 @@ func TestAnthropicToolResultAsUser(t *testing.T) {
 	}
 }
 
-// 429 退避：首字节前可重试。
-func TestChatRetryOn429(t *testing.T) {
+// 429 退避：provider 层不再自己重试，而是把可重试错误（带状态码）上抛给 engine 统一退避。
+func TestChat429SurfacesRetryable(t *testing.T) {
 	n := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n++
-		if n == 1 {
-			w.Header().Set("Retry-After", "0")
-			w.WriteHeader(429)
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(200)
-		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(429)
 	}))
 	defer srv.Close()
 	p := NewChatProvider(srv.URL, "m", "k", srv.Client())
-	if _, err := p.Stream(context.Background(), baseReq(), nil); err != nil {
-		t.Fatalf("429 后应重试成功: %v", err)
+	_, err := p.Stream(context.Background(), baseReq(), nil)
+	if err == nil {
+		t.Fatal("429 应返回错误")
 	}
-	if n != 2 {
-		t.Fatalf("应请求 2 次，实际 %d", n)
+	if !IsRetryable(err) {
+		t.Fatalf("429 应判可重试: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("provider 层应只发一次，实际请求 %d 次", n)
 	}
 }
 

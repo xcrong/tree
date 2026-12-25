@@ -44,6 +44,7 @@ func (h barrierHooks) InvalidateProviderCache(id string) {
 func (h barrierHooks) SetKindProviderDefaults(map[domain.ThreadKind]providers.ProviderRef) {}
 func (h barrierHooks) SetLLMJudgeContinue(bool)                                            {}
 func (h barrierHooks) SetAutoThinkingEffort(bool)                                          {}
+func (h barrierHooks) SetRetryEnabled(bool)                                                {}
 
 // TestDefaultsSwitchActivationSerialized 守锁外 activate 交错：并发 SwitchProvider 与
 // SetDefaults 的“落盘 + swap + current/model 写回”必须串行，否则快照与内存/磁盘分叉。

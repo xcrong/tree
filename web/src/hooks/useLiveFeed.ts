@@ -19,6 +19,13 @@ import {
 
 const connectedBackendText = (): string => t("connected（/api）");
 const failedBackendText = (): string => t("failed，见日志");
+// 重试中的底栏文案：onEvent 内局部 `t` 是事件类型，故此处独立成函数。
+const retryingBackendText = (attempt: number, max: number, delayMs: number): string =>
+  t("重试中 {attempt}/{max}（{seconds} 秒后）", {
+    attempt,
+    max,
+    seconds: (Math.max(0, delayMs) / 1000).toFixed(1),
+  });
 
 // tool_finished 增量载荷解析（后端 transport.ToolFinishedPayload，经 SSE 下发为小写键）。
 // 合法即 {messages(1-2 条), total?}：messages 是本次落盘的 1-2 条，
@@ -114,6 +121,8 @@ export function useLiveFeed({
   // 且本同步必须跑在订阅 effect 之前，声明顺序即保证。
   // 同一批事件连发时本镜像可能滞后一条（commit 未到）→ 守卫退化为多拉一次全量，安全侧。
   const threadsRef = useRef(threads);
+  // 正在退避重试的 Thread（重试成功后首个正式增量到达即撤掉底栏「重试中」文案）。
+  const retryingRef = useRef<string | null>(null);
   useEffect(() => {
     threadsRef.current = threads;
   }, [threads]);
@@ -604,9 +613,23 @@ export function useLiveFeed({
           // 解归档应回 pending，而不是恢复上一轮的 succeeded/failed。
           forgetTerminalStatus(tid);
           dropPending(tid);
+          retryingRef.current = null;
           setLiveMap((prev) => ({ ...prev, [tid]: { ...EMPTY_LIVE_BUF } }));
           setBackendText("running…");
           refreshIfBehind(ev, tid);
+          return;
+        }
+        if (t === "thread.retrying") {
+          // 可恢复错误重试中：上一次失败 attempt 已流出的增量只活在 live overlay（未落盘），
+          // 必须先丢掉 pending 并清空缓冲，否则新尝试的 delta 会叠在旧文本后面。
+          dropPending(tid);
+          setLiveMap((prev) => ({ ...prev, [tid]: { ...EMPTY_LIVE_BUF } }));
+          const rp = asRecord(ev.payload);
+          const attempt = typeof rp.attempt === "number" ? rp.attempt : 0;
+          const max = typeof rp.maxAttempts === "number" ? rp.maxAttempts : 0;
+          const delayMs = typeof rp.delayMs === "number" ? rp.delayMs : 0;
+          setBackendText(retryingBackendText(attempt, max, delayMs));
+          retryingRef.current = tid;
           return;
         }
         if (t === "thread.task_updated") {
@@ -619,6 +642,11 @@ export function useLiveFeed({
           if (p && typeof p === "object") {
             const o = p as Record<string, unknown>;
             const kind = String(o.Type ?? "");
+            // 重试后流恢复：首个非压缩进度增量到达即撤掉底栏「重试中」文案，恢复 running…。
+            if (retryingRef.current === tid && kind !== "compact_progress" && kind !== "compact_progress_done") {
+              retryingRef.current = null;
+              setBackendText("running…");
+            }
             if (kind === "compact_progress") {
               const d = String(o.Text ?? "");
               if (d) queueDelta(tid, "compact", d);
@@ -781,6 +809,7 @@ export function useLiveFeed({
           if (t === "thread.completed") setBackendText(connectedBackendText());
           else if (t === "thread.failed") setBackendText(failedBackendText());
           else setBackendText(optimistic);
+          retryingRef.current = null;
           // 乐观 status 先行：本地 status 不再卡 running，shouldShowLive 与 scroll streaming 类即时退场。
           // 本地收敛到最终状态需要一次全量（持久消息只在快照里）；丢了还有 resync 兜底
           //（seq 缺号 / 服务端 resync 帧），只在失败时补一次限次重试（终态之后没有新事件再来）。

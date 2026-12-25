@@ -41,8 +41,8 @@ func (g *gateProvider) Stream(ctx context.Context, _ providers.ChatReq, _ func(p
 	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: g.text}}}, nil
 }
 
-// stubFailOnce 前 3 次失败（耗尽 runLoop 内 maxRetries=2 的重试）、后续成功：
-// 子失败→父被唤醒后成功。直接失败 1 次会被 runLoop 重试吞掉，子最终成功，测不到失败唤醒。
+// stubFailOnce 前 3 次失败（耗尽测试注入的重试预算：1+2 次尝试）、后续成功：
+// 子失败→父被唤醒后成功。失败须标为可重试（providers.Transient），否则第一次失败即终态，测不到失败唤醒。
 type stubFailOnce struct {
 	n      atomic.Int64
 	errMsg string
@@ -53,7 +53,7 @@ func (s *stubFailOnce) Kind() string      { return "stub" }
 func (s *stubFailOnce) ModelName() string { return "stub" }
 func (s *stubFailOnce) Stream(_ context.Context, _ providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
 	if s.n.Add(1) <= 3 {
-		return providers.Message{}, errTest(s.errMsg)
+		return providers.Message{}, providers.Transient(errTest(s.errMsg))
 	}
 	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: s.okText}}}, nil
 }
@@ -318,6 +318,7 @@ func TestWakeParentOnChildDone(t *testing.T) {
 	})
 	t.Run("失败唤醒", func(t *testing.T) {
 		e := New(&stubFailOnce{errMsg: "boom", okText: "父收尾"}, events.NewEventBus(), tools.NewRegistry())
+		e.SetRetryPolicy(RetryPolicy{Enabled: true, MaxRetries: 2, BaseDelay: time.Millisecond, MaxDelay: time.Second})
 		parent := e.CreateThread(context.Background(), "父目标", []domain.Workspace{{Path: t.TempDir()}})
 		child, _, err := e.SpawnSubThread(context.Background(), parent.ID, "子任务", "做点事", domain.KindWorker)
 		if err != nil {

@@ -448,9 +448,15 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		errText := responseErrText(responseErr)
 		slog.WarnContext(ctx, "responses 失败", "endpoint", p.endpoint(), "protocol", "responses", "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "stopReason", stopReason, "stopDetail", incompleteReason, "error", errText)
 		if errText == "" {
-			return Message{}, fmt.Errorf("responses 失败 (stopReason=%s)", stopReason)
+			return Message{}, Transient(fmt.Errorf("responses 失败 (stopReason=%s)", stopReason))
 		}
-		return Message{}, fmt.Errorf("responses 失败 (stopReason=%s): %s", stopReason, errText)
+		err := fmt.Errorf("responses 失败 (stopReason=%s): %s", stopReason, errText)
+		// 网关错误分类：只有服务端瞬时类（server_error/overloaded/rate_limit 等）可重放重试；
+		// 内容拦截/参数错误/配额等确定性失败直接终态，不白烧 20 次退避。
+		if responseErrRetryable(responseErr) {
+			return Message{}, Transient(err)
+		}
+		return Message{}, err
 	}
 	// 长度截断直通 runLoop：status=incomplete 即输出被砍半（content_filter 除外，
 	// 被审查看续跑也无用，不直通），续跑才有完整回复。
@@ -478,6 +484,40 @@ func respObjError(raw map[string]any) (any, bool) {
 		return e, true
 	}
 	return nil, false
+}
+
+// responseErrRetryable 判 response.failed 的 error 对象是否属于可重试的服务端瞬时类：
+// allowlist 优先：type/code 任一包含 server_error/overloaded/rate_limit/timeout/service_unavailable/internal
+// 即判可重试；两者均非空但都未命中瞬时词则终态（如 content_policy/insufficient_quota 等）；
+// 没有 type/code 可分类（如纯 message 或非对象）时按 true 兜底（可重放，不丢可能瞬时故障）。
+func responseErrRetryable(errObj any) bool {
+	m, ok := errObj.(map[string]any)
+	if !ok {
+		return true
+	}
+	classified := false
+	for _, k := range []string{"type", "code"} {
+		s, _ := m[k].(string)
+		if s == "" {
+			continue
+		}
+		classified = true
+		if retryableFailureKind(s) {
+			return true
+		}
+	}
+	return !classified
+}
+
+// retryableFailureKind 判错误 type/code 是否服务端瞬时类（小写包含匹配，不绑定某家网关枚举）。
+func retryableFailureKind(s string) bool {
+	s = strings.ToLower(s)
+	for _, k := range []string{"server_error", "overloaded", "rate_limit", "timeout", "service_unavailable", "internal"} {
+		if strings.Contains(s, k) {
+			return true
+		}
+	}
+	return false
 }
 
 // responseErrText 把 error 对象压成有界文本，日志与返回错误共用同一口径。

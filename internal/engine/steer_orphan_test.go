@@ -62,7 +62,7 @@ func (p *failGateProvider) Stream(ctx context.Context, req providers.ChatReq, _ 
 		}
 	}
 	if n <= p.failCalls {
-		return providers.Message{}, errors.New("provider boom")
+		return providers.Message{}, providers.Transient(errors.New("provider boom"))
 	}
 	return echoLastUserReq(req), nil
 }
@@ -114,6 +114,7 @@ func TestSteerWhileRunningFailureStillConsumed(t *testing.T) {
 	p := &failGateProvider{gate: make(chan struct{}), entered: make(chan struct{}), failCalls: 3}
 	bus := events.NewEventBus()
 	e := New(p, bus, tools.NewRegistry())
+	e.SetRetryPolicy(RetryPolicy{Enabled: true, MaxRetries: 2, BaseDelay: time.Millisecond, MaxDelay: time.Second})
 	th := e.CreateThread(context.Background(), "失败续消费", []domain.Workspace{{Path: t.TempDir()}})
 	sub := subscribeEvents(t, bus)
 	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
@@ -254,10 +255,11 @@ func TestSteerContinuationDoesNotLoopForever(t *testing.T) {
 			case <-gate:
 			}
 		}
-		return providers.Message{}, errors.New("always boom")
+		return providers.Message{}, providers.Transient(errors.New("always boom"))
 	}}
 	bus := events.NewEventBus()
 	e := New(prov, bus, tools.NewRegistry())
+	e.SetRetryPolicy(RetryPolicy{Enabled: true, MaxRetries: 2, BaseDelay: time.Millisecond, MaxDelay: time.Second})
 	th := e.CreateThread(context.Background(), "续跑封顶", []domain.Workspace{{Path: t.TempDir()}})
 	sub := subscribeEvents(t, bus)
 	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
@@ -269,9 +271,9 @@ func TestSteerContinuationDoesNotLoopForever(t *testing.T) {
 	}
 	close(gate)
 	waitThread(t, e, th.ID, domain.StatusFailed, 10*time.Second)
-	// 旧 turn 与续跑 turn 各耗尽 maxRetries+1 次尝试即停。
-	if got := calls.Load(); got != 2*(maxRetries+1) {
-		t.Fatalf("续跑不应无限循环：Stream 调用 %d 次，期望 %d", got, 2*(maxRetries+1))
+	// 旧 turn 与续跑 turn 各耗尽 重试预算（1+2 次尝试）即停。
+	if got := calls.Load(); got != 2*(2+1) {
+		t.Fatalf("续跑不应无限循环：Stream 调用 %d 次，期望 %d", got, 2*(2+1))
 	}
 	failed := 0
 	started := 0

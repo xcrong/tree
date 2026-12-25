@@ -86,7 +86,7 @@ export function useDefaultsSettings({ online }: { online: boolean }) {
   // 通用页单开关即点即存（走同一 PUT defaults 落盘，无需保存钮）；
   // 失败回滚勾选态并显错误，避免界面与盘上不一致。
   const toggleDefaultsField = async (
-    field: "llmJudgeContinue" | "autoThinkingEffort",
+    field: "llmJudgeContinue" | "autoThinkingEffort" | "retryEnabled",
     next: boolean,
     logKey: string,
     logText: string,
@@ -119,6 +119,8 @@ export function useDefaultsSettings({ online }: { online: boolean }) {
     toggleDefaultsField("llmJudgeContinue", next, "settings.llm_judge_toggle_failed", "切换 LLM 判定续跑失败");
   const handleAutoThinkingEffortToggle = (next: boolean) =>
     toggleDefaultsField("autoThinkingEffort", next, "settings.auto_thinking_effort_toggle_failed", "切换自动思考强度失败");
+  const handleRetryToggle = (next: boolean) =>
+    toggleDefaultsField("retryEnabled", next, "settings.retry_toggle_failed", "切换自动重试失败");
 
   const setMasterDefault = (patch: Partial<{ provider: string; model: string; thinkingEffort: string }>) =>
     setDefaultsState((d) => {
@@ -153,6 +155,7 @@ export function useDefaultsSettings({ online }: { online: boolean }) {
     handleSaveDefaults,
     handleLLMJudgeToggle,
     handleAutoThinkingEffortToggle,
+    handleRetryToggle,
     setMasterDefault,
     setKindDefault,
     discardDefaults,

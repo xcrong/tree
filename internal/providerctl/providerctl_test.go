@@ -22,6 +22,7 @@ func testCtl(t *testing.T) *Ctl {
 		model:        "m1",
 		cfgPath:      filepath.Join(dir, "config.toml"),
 		swap:         func(providers.Provider) {},
+		retry:        providers.DefaultRetryConfig(),
 		kindDefaults: map[string]providers.ProviderRef{},
 		all: []providers.CustomProvider{{
 			ID: "a", Kind: providers.KindChat, BaseURL: "http://x", APIKey: "k",

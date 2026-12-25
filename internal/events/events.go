@@ -24,6 +24,7 @@ const (
 	EventToolStarted        EventType = "thread.tool_started"
 	EventToolFinished       EventType = "thread.tool_finished"
 	EventTaskUpdated        EventType = "thread.task_updated"
+	EventThreadRetrying     EventType = "thread.retrying" // Payload 为 RetryPayload：可恢复错误重试中（瞬时事件不落盘）
 	EventThreadCompleted    EventType = "thread.completed"
 	EventThreadFailed       EventType = "thread.failed"
 	EventThreadInterrupted  EventType = "thread.interrupted"   // Payload 为终态字符串：cancelled|interrupted（与 domain.Status 值一致；前端缺失回退 cancelled）
@@ -100,6 +101,15 @@ func CountRunningBgJobs(jobs []domain.BackgroundJob) int {
 type ToolFinishedPayload struct {
 	Messages []domain.Message `json:"messages"`
 	Total    int              `json:"total"`
+}
+
+// RetryPayload 是 thread.retrying 的载荷：第 Attempt 次重试（1-based，上限 MaxAttempts）、
+// 等待 DelayMs 毫秒后重发请求，Error 为本次失败原因（已截断）。瞬时事件不落盘。
+type RetryPayload struct {
+	Attempt     int    `json:"attempt"`
+	MaxAttempts int    `json:"maxAttempts"`
+	DelayMs     int    `json:"delayMs"`
+	Error       string `json:"error,omitempty"`
 }
 
 // BlockInput 是 POST /prompt 的有序块（Notion 式，按文档顺序落盘）：

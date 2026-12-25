@@ -214,20 +214,35 @@ type providerResult struct {
 	err       error
 }
 
-// streamWithRetry 跑 attempt 重试循环，记录 usage 并发布流事件；取消时当场落终态。
+// streamWithRetry 跑 provider 调用与可恢复错误重试：分类（providers.IsRetryable）→
+// 指数退避/Retry-After → 发 thread.retrying → 等待；取消时当场落终态。
+// 不可重试类别（其余 4xx、内容拦截、未知错误）直接退出交给 handleProviderFailure，不白烧重试。
 func (s *turnState) streamWithRetry(req *providers.ChatReq) (providerResult, bool) {
 	e, threadID, taskID, ctx := s.e, s.threadID, s.taskID, s.ctx
+	policy := e.retryPolicy()
 	var res providerResult
 	for attempt := 0; ; attempt++ {
 		provStart := time.Now()
+		// 每轮独立记账：失败 attempt 已流出的 usage 是废弃的，不能累加到 Thread
+		// （否则失败轮+成功轮重复计数；或成功轮无 usage 时沿用失败轮值污染压缩预算）；
+		// usage 事件也按轮暂存，仅成功时补发，否则前端按轮累加同样虚高。
+		var usageEvents []providers.Usage
+		res = providerResult{}
 		res.msg, res.err = s.prov.Stream(ctx, *req, func(ev providers.StreamEvent) {
 			if ev.Type == "usage" {
-				res.lastUsage = ev.Usage
-				e.addUsage(threadID, ev.Usage, time.Since(provStart))
+				usageEvents = append(usageEvents, ev.Usage)
+				return
 			}
 			e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: ev})
 		})
+		if len(usageEvents) > 0 {
+			res.lastUsage = usageEvents[len(usageEvents)-1]
+		}
 		if res.err == nil {
+			for _, u := range usageEvents {
+				e.addUsage(threadID, u, time.Since(provStart))
+				e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: providers.StreamEvent{Type: "usage", Usage: u}})
+			}
 			break
 		}
 		if ctx.Err() != nil {
@@ -236,17 +251,27 @@ func (s *turnState) streamWithRetry(req *providers.ChatReq) (providerResult, boo
 			return res, true
 		}
 		slog.Warn("runLoop provider 失败", "thread", threadID, "task", taskID, "iter", s.iter+1, "attempt", attempt+1, "provElapsed", time.Since(provStart), "elapsed", time.Since(s.loopStart), "err", logging.ErrText(res.err, 500))
-		if attempt >= maxRetries {
+		if !policy.Enabled || !providers.IsRetryable(res.err) || retryBlockedByOverflow(res.err) {
+			slog.Warn("runLoop provider 不可重试", "thread", threadID, "task", taskID, "iter", s.iter+1, "attempt", attempt+1, "err", logging.ErrText(res.err, 300))
 			break
 		}
-		// 失败只重试该Thread：新 Attempt
-		e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: fmt.Sprintf("attempt %d 重试", attempt+2)})
-		select {
-		case <-ctx.Done():
+		if attempt >= policy.MaxRetries {
+			slog.Warn("runLoop provider 重试耗尽", "thread", threadID, "task", taskID, "iter", s.iter+1, "attempt", attempt+1, "maxRetries", policy.MaxRetries, "err", logging.ErrText(res.err, 300))
+			break
+		}
+		wait, ok := retryWait(policy, attempt, res.err)
+		if !ok {
+			slog.Warn("runLoop 重试等待超上限", "thread", threadID, "task", taskID, "waitMs", wait.Milliseconds(), "maxDelayMs", policy.MaxDelay.Milliseconds(), "err", logging.ErrText(res.err, 300))
+			break
+		}
+		slog.Warn("runLoop provider 重试", "thread", threadID, "task", taskID, "iter", s.iter+1, "attempt", attempt+1, "maxAttempts", policy.MaxRetries, "waitMs", wait.Milliseconds(), "err", logging.ErrText(res.err, 300))
+		e.bus.Publish(events.Event{Type: events.EventThreadRetrying, ThreadID: threadID, TaskID: taskID, Payload: events.RetryPayload{
+			Attempt: attempt + 1, MaxAttempts: policy.MaxRetries, DelayMs: int(wait.Milliseconds()), Error: logging.Trunc(res.err.Error(), 300),
+		}})
+		if !sleepCtx(ctx, wait) {
 			slog.Warn("runLoop 退避中取消", "thread", threadID, "task", taskID, "elapsed", time.Since(s.loopStart))
 			e.finishCancelWithSteer(threadID, taskID, s.turnBaseMsgs)
 			return res, true
-		case <-time.After(time.Duration(attempt+1) * 200 * time.Millisecond):
 		}
 	}
 	return res, false

@@ -54,7 +54,9 @@ type KindDefaultDTO struct {
 // DefaultsInfo 是 GET/PUT /api/config/defaults 的 DTO。
 // Provider/Model 是底栏当前选择（重启恢复）；Master 是主线程默认（仅影响新建 Thread，未设省略）；
 // Kinds 是 SubThread 工种默认；LLMJudgeContinue 是实验性 LLM 二判续跑开关（[defaults].llm_judge_continue，缺省 false=关）；
-// AutoThinkingEffort 是每 turn 自动判定思考强度开关（[defaults].auto_thinking_effort，缺省 false=关）。
+// AutoThinkingEffort 是每 turn 自动判定思考强度开关（[defaults].auto_thinking_effort，缺省 false=关）；
+// RetryEnabled 是可恢复错误自动重试开关（[defaults].retry_enabled，缺省 true=开）；
+// 指针语义：GET 恒返当前值，PUT 缺省（nil）=保持原值，免得旧前端一次保存默默关掉重试。
 // ValidEfforts 是 domain.ValidEfforts 下发的有效思考档位真源（只读展示字段，PUT 忽略）。
 type DefaultsInfo struct {
 	Provider           string                    `json:"provider"`
@@ -62,6 +64,7 @@ type DefaultsInfo struct {
 	Master             *KindDefaultDTO           `json:"master,omitempty"`
 	LLMJudgeContinue   bool                      `json:"llmJudgeContinue"`
 	AutoThinkingEffort bool                      `json:"autoThinkingEffort"`
+	RetryEnabled       *bool                     `json:"retryEnabled,omitempty"`
 	Kinds              map[string]KindDefaultDTO `json:"kinds,omitempty"`
 	ValidEfforts       []string                  `json:"validEfforts,omitempty"`
 }

@@ -84,6 +84,12 @@ func Start(o Options) (*Service, error) {
 	eng.SetLLMJudgeContinue(cfg.LLMJudgeContinue)
 	// 每 turn 自动判定思考强度开关（默认关）：同上经 hooks 热更新。
 	eng.SetAutoThinkingEffort(cfg.AutoThinkingEffort)
+	// 可恢复错误重试策略（[defaults].retry_*，默认开 20 次指数退避）：设置页开关经 hooks 热更新。
+	eng.SetRetryPolicy(engine.RetryPolicy{
+		Enabled: cfg.Retry.Enabled, MaxRetries: cfg.Retry.MaxRetries,
+		BaseDelay: time.Duration(cfg.Retry.BaseDelayMs) * time.Millisecond,
+		MaxDelay:  time.Duration(cfg.Retry.MaxDelayMs) * time.Millisecond,
+	})
 	// Thread 持久化：先 Load 全量（含归档，前端按 status 自行隐藏/取消归档）。
 	threadDir := domain.ThreadsDir()
 	eng.SetStoreDir(threadDir)
@@ -107,6 +113,7 @@ func Start(o Options) (*Service, error) {
 		MasterDefault:      cfg.MasterDefault,
 		LLMJudgeContinue:   cfg.LLMJudgeContinue,
 		AutoThinkingEffort: cfg.AutoThinkingEffort,
+		Retry:              cfg.Retry,
 		KindDefaults:       cfg.KindDefaults,
 	})
 	// 分模型注入：resolver 按 ID 从已加载供应商 Build（结果由 engine 按 ID 缓存，

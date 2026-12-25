@@ -410,6 +410,24 @@ export default function Settings({
                     </span>
                   </label>
                 </div>
+                <div className="set-general-block">
+                  <h3 className="set-h">{t("自动重试")}</h3>
+                  <label className={`set-toggle-row${!online || !ds.defaults || ds.defaultsSaving ? " is-disabled" : ""}`}>
+                    <input
+                      type="checkbox"
+                      checked={ds.defaults?.retryEnabled !== false}
+                      disabled={!online || !ds.defaults || ds.defaultsSaving}
+                      onChange={(e) => void ds.handleRetryToggle(e.target.checked)}
+                      aria-label={t("自动重试可恢复错误")}
+                    />
+                    <span className="set-toggle-text">
+                      <span className="set-toggle-title">{t("自动重试可恢复错误")}</span>
+                      <span className="set-note">
+                        {t("默认开启。API 调用遇到可恢复错误（断网、超时、限流、5xx）时按指数退避自动重试，最多 20 次、单次等待封顶 8 秒，遵循服务端 Retry-After 且超上限直接失败；重试期间底栏显示进度，可随时停止。次数与等待可在 config.toml 的 [defaults] 调整。")}
+                      </span>
+                    </span>
+                  </label>
+                </div>
               </section>
             </>
           )}

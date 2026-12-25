@@ -335,6 +335,10 @@ func (c CustomProvider) BuildFor(model string, client *http.Client) (Provider, e
 //	model = "group/great" # 须命中该供应商 model_profiles 的 id
 //	llm_judge_continue = false # 实验性 LLM 二判续跑（默认关，设置页通用可开）
 //	auto_thinking_effort = false # 每 turn 自动判定思考强度（默认关，设置页通用可开）
+//	retry_enabled = true # 可恢复错误自动重试（默认开，设置页通用可关）
+//	retry_max_retries = 20 # 最大重试次数（0=只发一次）
+//	retry_base_delay_ms = 500 # 指数退避基数
+//	retry_max_delay_ms = 300000 # 单次等待上限（0=无上限）：超限 fail-fast
 //
 //	[defaults.master] # 主线程默认（仅影响新建 Thread；可选，空=回落 [defaults] 当前选择）
 //	provider = "magpie"
@@ -397,12 +401,17 @@ type fileKindDefault struct {
 // master 是主线程默认（仅影响新建 Thread），kinds 是SubThread工种默认，
 // llm_judge_continue 是实验性 LLM 二判续跑开关（缺省 false=关）。
 // auto_thinking_effort 是每 turn 自动判定思考强度开关（缺省 false=关）。
+// retry_* 是可恢复错误重试策略（指针字段：缺省用 DefaultRetryConfig，显式 0 与缺省可区分）。
 // providers 段不再有 default_model，模型只此一处落盘。
 type fileDefaults struct {
 	Provider           string                     `toml:"provider,omitempty"`
 	Model              string                     `toml:"model,omitempty"`
 	LLMJudgeContinue   bool                       `toml:"llm_judge_continue,omitempty"`
 	AutoThinkingEffort bool                       `toml:"auto_thinking_effort,omitempty"`
+	RetryEnabled       *bool                      `toml:"retry_enabled,omitempty"`
+	RetryMaxRetries    *int                       `toml:"retry_max_retries,omitempty"`
+	RetryBaseDelayMs   *int                       `toml:"retry_base_delay_ms,omitempty"`
+	RetryMaxDelayMs    *int                       `toml:"retry_max_delay_ms,omitempty"`
 	Master             *fileKindDefault           `toml:"master,omitempty"`
 	Kinds              map[string]fileKindDefault `toml:"kinds,omitempty"`
 }
@@ -443,10 +452,46 @@ type ProviderRef struct {
 	ThinkingEffort string
 }
 
+// RetryConfig 是 [defaults] 的 provider 可恢复错误重试策略（engine 持有并执行）。
+// 默认：开启、最多 20 次重试、500ms 起指数退避（单次封顶 8s）、单次等待上限 5min（超限 fail-fast）。
+type RetryConfig struct {
+	Enabled     bool
+	MaxRetries  int
+	BaseDelayMs int
+	MaxDelayMs  int // 0 = 无上限
+}
+
+// DefaultRetryConfig 是未配置时的重试策略真源（与 engine.DefaultRetryPolicy 同口径）。
+func DefaultRetryConfig() RetryConfig {
+	return RetryConfig{Enabled: true, MaxRetries: 20, BaseDelayMs: 500, MaxDelayMs: 300000}
+}
+
+// Validate 校验重试策略取值：次数/上限非负，退避基数必须为正（否则永不停歇）。
+func (c RetryConfig) Validate() error {
+	if c.MaxRetries < 0 {
+		return fmt.Errorf("defaults.retry_max_retries 不能为负: %d", c.MaxRetries)
+	}
+	if c.BaseDelayMs <= 0 {
+		return fmt.Errorf("defaults.retry_base_delay_ms 必须为正: %d", c.BaseDelayMs)
+	}
+	if c.MaxDelayMs < 0 {
+		return fmt.Errorf("defaults.retry_max_delay_ms 不能为负: %d", c.MaxDelayMs)
+	}
+	return nil
+}
+
+// normalized 把零值整体当缺省归一到 DefaultRetryConfig（未配置该段的 Config 构造点兼容）。
+func (c RetryConfig) normalized() RetryConfig {
+	if c == (RetryConfig{}) {
+		return DefaultRetryConfig()
+	}
+	return c
+}
+
 // Config 是完整配置文件（LoadConfigFileFull / SaveConfigFile 共用）。
 // DefaultProvider/DefaultModel 是底栏全局当前选择（重启恢复用）；MasterDefault 为主线程默认（仅影响新建 Thread）；
 // KindDefaults 为SubThread工种默认；LLMJudgeContinue 是实验性 LLM 二判续跑开关（默认 false）；
-// AutoThinkingEffort 是每 turn 自动判定思考强度开关（默认 false）。
+// AutoThinkingEffort 是每 turn 自动判定思考强度开关（默认 false）；Retry 是可恢复错误重试策略。
 type Config struct {
 	Providers          []CustomProvider
 	DefaultProvider    string
@@ -454,6 +499,7 @@ type Config struct {
 	MasterDefault      ProviderRef
 	LLMJudgeContinue   bool
 	AutoThinkingEffort bool
+	Retry              RetryConfig
 	KindDefaults       map[string]ProviderRef
 	Codemode           CodemodeConfig
 }
@@ -687,11 +733,29 @@ func LoadConfigFileFull(path string) (Config, error) {
 	if err := ValidateCodemode(cm); err != nil {
 		return Config{}, err
 	}
+	// retry_* 缺省用 DefaultRetryConfig；显式 0（如 retry_max_retries=0 关重试）原样保留。
+	retry := DefaultRetryConfig()
+	if fc.Defaults.RetryEnabled != nil {
+		retry.Enabled = *fc.Defaults.RetryEnabled
+	}
+	if fc.Defaults.RetryMaxRetries != nil {
+		retry.MaxRetries = *fc.Defaults.RetryMaxRetries
+	}
+	if fc.Defaults.RetryBaseDelayMs != nil {
+		retry.BaseDelayMs = *fc.Defaults.RetryBaseDelayMs
+	}
+	if fc.Defaults.RetryMaxDelayMs != nil {
+		retry.MaxDelayMs = *fc.Defaults.RetryMaxDelayMs
+	}
+	if err := retry.Validate(); err != nil {
+		return Config{}, err
+	}
 	return Config{
 		Providers: out, DefaultProvider: defProvider,
 		DefaultModel: defModel, MasterDefault: master, KindDefaults: kd,
 		LLMJudgeContinue:   fc.Defaults.LLMJudgeContinue,
 		AutoThinkingEffort: fc.Defaults.AutoThinkingEffort,
+		Retry:              retry,
 		Codemode:           cm,
 	}, nil
 }
@@ -728,12 +792,20 @@ func SaveConfigFile(path string, cfg Config) error {
 	if err := ValidateCodemode(cfg.Codemode); err != nil {
 		return err
 	}
+	retry := cfg.Retry.normalized()
+	if err := retry.Validate(); err != nil {
+		return err
+	}
 	fc := fileConfig{
 		Providers: map[string]fileProvider{},
 		Defaults: fileDefaults{
 			Provider: cfg.DefaultProvider, Model: cfg.DefaultModel,
 			LLMJudgeContinue:   cfg.LLMJudgeContinue,
 			AutoThinkingEffort: cfg.AutoThinkingEffort,
+			RetryEnabled:       &retry.Enabled,
+			RetryMaxRetries:    &retry.MaxRetries,
+			RetryBaseDelayMs:   &retry.BaseDelayMs,
+			RetryMaxDelayMs:    &retry.MaxDelayMs,
 		},
 		Codemode: fileCodemode{Mode: cfg.Codemode.Mode, InlineBudget: cfg.Codemode.InlineBudget},
 	}

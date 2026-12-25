@@ -417,3 +417,33 @@ describe("useLiveFeed 竞态 过期全量快照不得清掉新 turn 的 live 增
     expect(app.liveMap.th_1).toEqual(streaming);
   });
 });
+
+// 最小复现：重试同一 turn 时上一次失败 attempt 已流出的增量只在 live overlay（未落盘），
+// 若不清空下一次尝试的 delta 会叠在旧文本后面；thread.retrying 必须清空 live 并显示重试进度。
+describe("useLiveFeed 缺陷6 重试清掉失败 attempt 的 live 增量", () => {
+  test("thread.retrying 清 live 并写重试进度文案", async () => {
+    const app = mount([full("th_1", { status: "running", rev: 2 })]);
+    app.setLiveMap({ th_1: { text: "失败尝试的半截正文", thinking: "半截思考", summary: "", tool: "", toolName: "", compact: "", reasoning: [] } });
+    eventHandlers.onEvent?.({
+      type: "thread.retrying",
+      threadId: "th_1",
+      seq: 2,
+      payload: { attempt: 1, maxAttempts: 20, delayMs: 500, error: "dial tcp: no route to host" },
+    } as StreamEvent);
+    await flush();
+    const live = app.liveMap.th_1 as { text?: string; thinking?: string } | undefined;
+    expect(live?.text ?? "").toBe("");
+    expect(live?.thinking ?? "").toBe("");
+    expect(app.backendText).toContain("重试中 1/20");
+    // 重试后流恢复：首个正式增量到达即撤掉「重试中」文案，底栏回到 running…。
+    eventHandlers.onEvent?.({
+      type: "thread.task_updated",
+      threadId: "th_1",
+      seq: 3,
+      payload: { Type: "text_delta", Text: "重试成功正文" },
+    } as StreamEvent);
+    await flush();
+    expect(app.backendText).toBe("running…");
+    expect((app.liveMap.th_1 as { text?: string } | undefined)?.text ?? "").toBe("重试成功正文");
+  });
+});

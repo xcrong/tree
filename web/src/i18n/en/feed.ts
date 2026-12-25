@@ -144,6 +144,7 @@ const dict: Record<string, string> = {
   "点击放大查看": "Click to zoom in",
   "放大查看图片：{alt}": "Zoom in on image: {alt}",
   "failed，见日志": "Failed — see logs",
+  "重试中 {attempt}/{max}（{seconds} 秒后）": "Retrying {attempt}/{max} (in {seconds}s)",
 };
 
 export default dict;

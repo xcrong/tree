@@ -29,6 +29,7 @@ type EngineHooks interface {
 	SetKindProviderDefaults(map[domain.ThreadKind]providers.ProviderRef)
 	SetLLMJudgeContinue(on bool)
 	SetAutoThinkingEffort(on bool)
+	SetRetryEnabled(on bool)
 }
 
 // Options 是组装层 wiring 用的构造参数。
@@ -43,6 +44,7 @@ type Options struct {
 	MasterDefault      providers.ProviderRef
 	LLMJudgeContinue   bool
 	AutoThinkingEffort bool
+	Retry              providers.RetryConfig
 	KindDefaults       map[string]providers.ProviderRef
 }
 
@@ -65,6 +67,7 @@ type Ctl struct {
 	masterDefault      providers.ProviderRef
 	llmJudgeContinue   bool
 	autoThinkingEffort bool
+	retry              providers.RetryConfig
 	kindDefaults       map[string]providers.ProviderRef
 }
 
@@ -74,12 +77,17 @@ func New(o Options) *Ctl {
 	if kd == nil {
 		kd = map[string]providers.ProviderRef{}
 	}
+	// 零值 Retry（未配置）归一为默认策略，避免落盘校验（BaseDelayMs 0）失败。
+	retry := o.Retry
+	if retry == (providers.RetryConfig{}) {
+		retry = providers.DefaultRetryConfig()
+	}
 	return &Ctl{
 		all: o.Providers, current: o.Current, model: o.Model, cfgPath: o.CfgPath,
 		swap: o.Swap, hooks: o.Hooks,
 		defaultProvider: o.DefaultProvider, defaultModel: o.DefaultModel,
 		masterDefault: o.MasterDefault, llmJudgeContinue: o.LLMJudgeContinue,
-		autoThinkingEffort: o.AutoThinkingEffort, kindDefaults: kd,
+		autoThinkingEffort: o.AutoThinkingEffort, retry: retry, kindDefaults: kd,
 	}
 }
 
@@ -311,6 +319,7 @@ func (c *Ctl) saveLocked() error {
 		DefaultModel: defModel, MasterDefault: c.masterDefault,
 		LLMJudgeContinue:   c.llmJudgeContinue,
 		AutoThinkingEffort: c.autoThinkingEffort,
+		Retry:              c.retry,
 		KindDefaults:       map[string]providers.ProviderRef{},
 	}
 	for k, v := range c.kindDefaults {
@@ -584,11 +593,13 @@ func (c *Ctl) GetDefaults() apicontract.DefaultsInfo {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	defProvider, defModel := c.globalSelectionLocked()
+	retryEnabled := c.retry.Enabled
 	return apicontract.DefaultsInfo{
 		Provider: defProvider, Model: defModel,
 		Master:             defaultRefDTO(c.masterDefault),
 		LLMJudgeContinue:   c.llmJudgeContinue,
 		AutoThinkingEffort: c.autoThinkingEffort,
+		RetryEnabled:       &retryEnabled,
 		Kinds:              kindDefaultsDTO(c.kindDefaults),
 		ValidEfforts:       domain.ValidEfforts(),
 	}
@@ -655,10 +666,14 @@ func (c *Ctl) SetDefaults(d apicontract.DefaultsInfo) (apicontract.DefaultsInfo,
 	prevMaster := c.masterDefault
 	prevJudge := c.llmJudgeContinue
 	prevAuto := c.autoThinkingEffort
+	prevRetry := c.retry
 	c.defaultProvider, c.defaultModel = provider, model
 	c.masterDefault = master
 	c.llmJudgeContinue = d.LLMJudgeContinue
 	c.autoThinkingEffort = d.AutoThinkingEffort
+	if d.RetryEnabled != nil {
+		c.retry.Enabled = *d.RetryEnabled
+	}
 	c.kindDefaults = kd
 	if needSwap {
 		c.all[swapIdx] = cur
@@ -668,6 +683,7 @@ func (c *Ctl) SetDefaults(d apicontract.DefaultsInfo) (apicontract.DefaultsInfo,
 		c.masterDefault = prevMaster
 		c.llmJudgeContinue = prevJudge
 		c.autoThinkingEffort = prevAuto
+		c.retry = prevRetry
 		if needSwap {
 			c.all[swapIdx] = prevAll
 			c.model = prevModel
@@ -687,6 +703,7 @@ func (c *Ctl) SetDefaults(d apicontract.DefaultsInfo) (apicontract.DefaultsInfo,
 	}
 	judgeVal := c.llmJudgeContinue
 	autoVal := c.autoThinkingEffort
+	retryVal := c.retry.Enabled
 	hooksRef := c.hooks
 	c.mu.Unlock()
 	if needSwap {
@@ -703,14 +720,19 @@ func (c *Ctl) SetDefaults(d apicontract.DefaultsInfo) (apicontract.DefaultsInfo,
 		if autoVal != prevAuto {
 			hooksRef.SetAutoThinkingEffort(autoVal)
 		}
+		if retryVal != prevRetry.Enabled {
+			hooksRef.SetRetryEnabled(retryVal)
+		}
 	}
 	c.mu.Lock()
-	slog.Info("默认绑定已更新", "provider", c.defaultProvider, "model", c.defaultModel, "master", c.masterDefault.Provider, "llmJudge", c.llmJudgeContinue, "autoThinkingEffort", c.autoThinkingEffort, "kinds", len(c.kindDefaults))
+	slog.Info("默认绑定已更新", "provider", c.defaultProvider, "model", c.defaultModel, "master", c.masterDefault.Provider, "llmJudge", c.llmJudgeContinue, "autoThinkingEffort", c.autoThinkingEffort, "retryEnabled", c.retry.Enabled, "kinds", len(c.kindDefaults))
+	retryEnabled := c.retry.Enabled
 	out := apicontract.DefaultsInfo{
 		Provider: c.defaultProvider, Model: c.defaultModel,
 		Master:             defaultRefDTO(c.masterDefault),
 		LLMJudgeContinue:   c.llmJudgeContinue,
 		AutoThinkingEffort: c.autoThinkingEffort,
+		RetryEnabled:       &retryEnabled,
 		Kinds:              kindDefaultsDTO(c.kindDefaults),
 		ValidEfforts:       domain.ValidEfforts(),
 	}

@@ -27,6 +27,9 @@ const dict: Record<string, string> = {
   "思考强度": "Thinking effort",
   "每 turn 自动判定思考强度": "Auto-detect thinking effort each turn",
   "默认关闭。开启后每 turn 开始时用 worker 模型按最后一条用户消息自动判定本轮思考强度，并覆盖底栏所选档位（不改底栏设置）；每 turn 多一次判官模型调用，仅本 turn 生效。": "Off by default. When on, each turn starts with a worker model judging the thinking effort from the last user message, overriding the level selected in the bottom bar (without changing the bottom bar setting); one extra judge model call per turn, effective for that turn only.",
+  "自动重试": "Auto retry",
+  "自动重试可恢复错误": "Auto-retry recoverable errors",
+  "默认开启。API 调用遇到可恢复错误（断网、超时、限流、5xx）时按指数退避自动重试，最多 20 次、单次等待封顶 8 秒，遵循服务端 Retry-After 且超上限直接失败；重试期间底栏显示进度，可随时停止。次数与等待可在 config.toml 的 [defaults] 调整。": "On by default. On recoverable API errors (network outage, timeout, rate limit, 5xx), the request is retried with exponential backoff: up to 20 retries, 8s cap per wait, honoring Retry-After and failing fast past the max delay. Progress shows in the bottom bar while retrying, and can be stopped anytime. Tune count/delays via [defaults] in config.toml.",
 
   // 供应商列表与卡片
   "供应商列表": "Provider list",

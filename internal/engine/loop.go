@@ -39,6 +39,9 @@ type Engine struct {
 	// llmJudge 是实验性 LLM 二判续跑开关（[defaults].llm_judge_continue，默认关）：
 	// 关时零工具调用收尾直接成功，不再额外调一次判官模型。
 	llmJudge atomic.Bool
+	// retryCfg 是 provider 可恢复错误的重试策略（[defaults] 注入，默认见 DefaultRetryPolicy）：
+	// 每次 Stream 失败都在 streamWithRetry 里按策略分类+退避，provider 层不再自带重试。
+	retryCfg atomic.Value
 	// autoThinkingEffort 是每 turn 自动判定思考强度开关（[defaults].auto_thinking_effort，默认关）：
 	// 关时零额外调用；开时每 turn 起手判一次并只覆盖本 turn 请求，不写回落盘元信息。
 	autoThinkingEffort atomic.Bool
@@ -95,7 +98,6 @@ type Engine struct {
 }
 
 // runLoop 无迭代上限：直到无工具调用成功、provider 失败或取消才退出。
-const maxRetries = 2
 
 // New 组装 Engine。provider 必须为真 net/http+SSE 实现。
 func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engine {
@@ -127,6 +129,7 @@ func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engin
 		codestoreLoaded: map[string]bool{},
 	}
 	e.codemodeOpts.Store(codemodeOptions{Mode: prompt.CodemodeModeOn, InlineBudget: 0})
+	e.retryCfg.Store(DefaultRetryPolicy())
 	return e
 }
 

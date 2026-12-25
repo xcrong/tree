@@ -4,12 +4,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -434,8 +432,6 @@ const (
 	streamTotalTimeout  = 10 * time.Minute
 	streamIdleTimeout   = 3 * time.Minute
 	streamHeaderTimeout = 60 * time.Second
-	// maxRetryAfterWait 限制 Retry-After 单次退避上限，防超大值把单次 Stream 拖到总超时。
-	maxRetryAfterWait = 60 * time.Second
 )
 
 var (
@@ -476,108 +472,54 @@ func withStreamTimeout(parent context.Context) (context.Context, context.CancelF
 	return context.WithTimeout(parent, streamTotalTimeout)
 }
 
-// postSSE 只在首字节前可重试：429/5xx 按 Retry-After 退避，最多 3 次。
-// 一旦拿到 2xx 响应头即返回，后续流错误不再重试。
-// 非 200/异常/重试/取消全记日志；错误里带截断 body（500 字），便于 UI 直接展示根因。
+// postSSE 发流请求并返回 200 响应：单次尝试，不做内部重试/等待——重试策略统一收在 engine 层
+// （session 级，按错误分类做指数退避），避免两层叠加透支预算与两处口径分叉。
+// 非 200 返回 *HTTPStatusError（带状态码与 Retry-After），传输层失败返回 *TransientError；
+// 错误文案带截断 body（500 字），便于 UI 直接展示根因。
 // 注意：headers 含 Authorization，禁止记 headers/body 全量，只记状态码+截断 body+耗时。
 func postSSE(ctx context.Context, client *http.Client, url string, headers map[string]string, body []byte) (*http.Response, error) {
 	client = httpClientOrDefault(client)
 	start := time.Now()
-	var lastErr error
-	backoff := 500 * time.Millisecond
-	for attempt := 0; attempt < 3; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(string(body)))
-		if err != nil {
-			slog.ErrorContext(ctx, "provider 建请求失败", "url", url, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(string(body)))
+	if err != nil {
+		slog.ErrorContext(ctx, "provider 建请求失败", "url", url, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("User-Agent", version.UserAgent())
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			slog.WarnContext(ctx, "provider 请求取消", "url", url, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
 			return nil, err
 		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "text/event-stream")
-		req.Header.Set("User-Agent", version.UserAgent())
-		for k, v := range headers {
-			req.Header.Set(k, v)
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			lastErr = err
-			if ctx.Err() != nil {
-				slog.WarnContext(ctx, "provider 请求取消", "url", url, "attempt", attempt+1, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
-				return nil, err
-			}
-			slog.WarnContext(ctx, "provider 请求异常退避", "url", url, "attempt", attempt+1, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
-			select {
-			case <-ctx.Done():
-				slog.WarnContext(ctx, "provider 退避中取消", "url", url, "elapsed", time.Since(start), "err", logging.ErrText(ctx.Err(), 200))
-				return nil, ctx.Err()
-			case <-time.After(backoff):
-			}
-			backoff *= 2
-			continue
-		}
-		if resp.StatusCode == 200 {
-			slog.DebugContext(ctx, "provider 首字节 200", "url", url, "attempt", attempt+1, "elapsed", time.Since(start))
-			return resp, nil
-		}
-		wait := backoff
-		if ra := resp.Header.Get("Retry-After"); ra != "" {
-			if w, ok := parseRetryAfter(ra, time.Now()); ok {
-				wait = w
-			}
-		}
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		snip := logging.Trunc(strings.TrimSpace(string(raw)), 500)
-		resp.Body.Close()
-		if resp.StatusCode == 429 || (resp.StatusCode >= 500 && resp.StatusCode < 600) {
-			lastErr = fmt.Errorf("provider %s 返回 %d：%s", url, resp.StatusCode, snip)
-			slog.WarnContext(ctx, "provider 退避重试", "url", url, "status", resp.StatusCode, "attempt", attempt+1, "wait", wait.String(), "elapsed", time.Since(start), "body", snip)
-			select {
-			case <-ctx.Done():
-				slog.WarnContext(ctx, "provider 退避中取消", "url", url, "elapsed", time.Since(start), "err", logging.ErrText(ctx.Err(), 200))
-				return nil, ctx.Err()
-			case <-time.After(wait):
-			}
-			backoff *= 2
-			continue
-		}
-		slog.ErrorContext(ctx, "provider 非 200 不重试", "url", url, "status", resp.StatusCode, "attempt", attempt+1, "elapsed", time.Since(start), "body", snip)
-		return nil, fmt.Errorf("provider %s 返回 %d：%s", url, resp.StatusCode, snip)
+		// 连接失败/首字节超时等传输层错误一律可重试（断网恢复后同请求可成功）。
+		slog.WarnContext(ctx, "provider 请求异常", "url", url, "elapsed", time.Since(start), "err", logging.ErrText(err, 500))
+		return nil, Transient(err)
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("provider %s 重试耗尽", url)
+	if resp.StatusCode == http.StatusOK {
+		slog.DebugContext(ctx, "provider 首字节 200", "url", url, "elapsed", time.Since(start))
+		return resp, nil
 	}
-	slog.ErrorContext(ctx, "provider 重试耗尽", "url", url, "elapsed", time.Since(start), "err", logging.ErrText(lastErr, 500))
-	return nil, lastErr
-}
-
-// parseRetryAfter 按 RFC 9110 解析整数秒或 HTTP-date：负数/过去时间钳 0，
-// 超大值钳 maxRetryAfterWait，无法解析返回 false 让调用方回退 backoff。
-func parseRetryAfter(ra string, now time.Time) (time.Duration, bool) {
-	ra = strings.TrimSpace(ra)
-	if ra == "" {
-		return 0, false
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	snip := logging.Trunc(strings.TrimSpace(string(raw)), 500)
+	resp.Body.Close()
+	he := &HTTPStatusError{URL: url, Status: resp.StatusCode, Body: snip}
+	if ra := resp.Header.Get("Retry-After"); ra != "" {
+		if w, ok := parseRetryAfter(ra, time.Now()); ok {
+			he.RetryAfter = w
+		}
 	}
-	if secs, err := strconv.ParseInt(ra, 10, 64); err == nil {
-		if secs <= 0 {
-			return 0, true
-		}
-		if secs > int64(maxRetryAfterWait/time.Second) {
-			return maxRetryAfterWait, true
-		}
-		return time.Duration(secs) * time.Second, true
-	} else if errors.Is(err, strconv.ErrRange) {
-		return maxRetryAfterWait, true
+	if retryableStatus(he.Status) {
+		slog.WarnContext(ctx, "provider 非 200", "url", url, "status", he.Status, "retryAfter", he.RetryAfter.String(), "elapsed", time.Since(start), "body", snip)
+	} else {
+		slog.ErrorContext(ctx, "provider 非 200", "url", url, "status", he.Status, "elapsed", time.Since(start), "body", snip)
 	}
-	if t, err := http.ParseTime(ra); err == nil {
-		wait := t.Sub(now)
-		if wait <= 0 {
-			return 0, true
-		}
-		if wait > maxRetryAfterWait {
-			return maxRetryAfterWait, true
-		}
-		return wait, true
-	}
-	return 0, false
+	return nil, he
 }
 
 // sseEvent 是解析出的单帧。
@@ -748,5 +690,6 @@ func streamErr(ctx context.Context, kind, endpoint, model string, start time.Tim
 		return nil
 	}
 	slog.ErrorContext(ctx, kind+" SSE 解析失败", "endpoint", endpoint, "model", model, "elapsed", time.Since(start), "err", logging.ErrText(scanErr, 200))
-	return fmt.Errorf("%s SSE 解析失败: %w", kind, scanErr)
+	// 流中途断线/空闲超时/坏帧是可恢复的传输错误：交给 engine 层重试整条流。
+	return Transient(fmt.Errorf("%s SSE 解析失败: %w", kind, scanErr))
 }

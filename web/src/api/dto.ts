@@ -373,6 +373,7 @@ export function toDefaultsInfo(raw: unknown): DefaultsInfo {
     ...(master ? { master } : {}),
     llmJudgeContinue: r.llmJudgeContinue === true,
     autoThinkingEffort: r.autoThinkingEffort === true,
+    retryEnabled: r.retryEnabled !== false,
     ...(Object.keys(kinds).length > 0 ? { kinds } : {}),
     ...(validEfforts && validEfforts.length > 0 ? { validEfforts } : {}),
   };

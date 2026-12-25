@@ -37,8 +37,9 @@
 //   GET    /api/providers/{id}/models -> {models,source,error?,details?}（details 仅上游成功时有，含 reasoning/reasoningLevels/contextTokens/maxOutputTokens）
 //   POST   /api/providers/models/preview {kind,baseUrl,apiKey?...} -> 同上（未落盘表单值直拉）
 //   POST   /api/providers/current {id, model?}
-//   GET    /api/config/defaults -> {provider,model?,master?,kinds?,llmJudgeContinue,autoThinkingEffort,validEfforts}
-//     （[defaults].provider/model 为底栏当前选择，master 对应 [defaults.master] 主线程默认，仅影响新建 Thread）
+//   GET    /api/config/defaults -> {provider,model?,master?,kinds?,llmJudgeContinue,autoThinkingEffort,retryEnabled,validEfforts}
+//     （[defaults].provider/model 为底栏当前选择，master 对应 [defaults.master] 主线程默认，仅影响新建 Thread；
+//        retryEnabled 缺省 true；PUT 省略 retryEnabled 保持原值）
 //   PUT    /api/config/defaults（master/kinds 同形：provider/model/thinkingEffort；master 未设则省略字段）
 //   GET    /api/events  (SSE，事件形如 {type, threadId, parentThreadId?, branchId?, taskId?, callId?, payload, at}；
 //     信封额外带 v/seq/epoch/rev/baseRev，每条带 `id: <epoch>-<seq>` 行，首连可带 ?since=<epoch>-<seq>，
