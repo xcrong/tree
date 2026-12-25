@@ -17,6 +17,28 @@ func TempWorkspaceDir() string {
 	return filepath.Join(os.TempDir(), "tree")
 }
 
+// IsTempWorkspacePath 判路径是否为程序分配的临时工作区（Clean 后相等）。
+// 临时工作区是程序 Feature：OS 会清临时目录，落到它时必须幂等补建；
+// 用户绑定的目录不在此列（目录消失是用户侧事实，静默建空目录会掩盖它）。
+func IsTempWorkspacePath(path string) bool {
+	if path == "" {
+		return false
+	}
+	return filepath.Clean(path) == TempWorkspaceDir()
+}
+
+// EnsureWorkspacePath 保证工作区路径存在：仅临时工作区幂等 MkdirAll（0755），
+// 其它路径原样放过返回 nil。失败回 error 由调用方决定报错还是降级。
+func EnsureWorkspacePath(path string) error {
+	if !IsTempWorkspacePath(path) {
+		return nil
+	}
+	if err := os.MkdirAll(TempWorkspaceDir(), 0o755); err != nil {
+		return fmt.Errorf("临时工作区建目录失败: %w", err)
+	}
+	return nil
+}
+
 // TempBranchTitle 是未绑定文件夹的 Branch 空标题回退：临时 Branch。
 const TempBranchTitle = "临时 Branch"
 
@@ -55,8 +77,8 @@ func NewBranch(id, title string, ws []Workspace) Branch {
 // 失败返回 error，调用方回 500。
 func EnsureTempWorkspace() (Workspace, error) {
 	dir := TempWorkspaceDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return Workspace{}, fmt.Errorf("临时工作区建目录失败: %w", err)
+	if err := EnsureWorkspacePath(dir); err != nil {
+		return Workspace{}, err
 	}
 	return Workspace{Path: dir}, nil
 }
@@ -384,8 +406,12 @@ func (t *Thread) CanSpawnSubThread() error {
 
 // DefaultCWD returns the first Workspace when a tool omits its path. Read-only display only,
 // never blocks writes; OS permissions are authoritative.
+// 临时工作区是程序分配的（TempWorkspaceDir），OS 清临时目录后在此幂等补建，保证目录恒存在。
 func (t *Thread) DefaultCWD() (string, error) {
 	if p, ok := firstWorkspacePath(t.Workspaces); ok {
+		if err := EnsureWorkspacePath(p); err != nil {
+			return "", err
+		}
 		return p, nil
 	}
 	return "", fmt.Errorf("No Workspace, cross-repo calls must pass an explicit path")
@@ -393,8 +419,12 @@ func (t *Thread) DefaultCWD() (string, error) {
 
 // DefaultCWD returns the first Workspace when a tool omits its path. Read-only display only,
 // never blocks writes; OS permissions are authoritative.
+// 临时工作区口径同 Thread.DefaultCWD。
 func (s *SubThread) DefaultCWD() (string, error) {
 	if p, ok := firstWorkspacePath(s.Workspaces); ok {
+		if err := EnsureWorkspacePath(p); err != nil {
+			return "", err
+		}
 		return p, nil
 	}
 	return "", fmt.Errorf("No Workspace, cross-repo calls must pass an explicit path")

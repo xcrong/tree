@@ -207,8 +207,39 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 		}
 	}
 	e.loadBranchesLocked(present, owners)
+	e.ensureTempWorkspacesLocked()
 	slog.Info("Thread已恢复", "dir", dir, "count", loaded, "threads", len(threads), "subs", len(subs), "includeArchived", includeArchived)
 	return nil
+}
+
+// ensureTempWorkspacesLocked 恢复后把临时工作区幂等补建回来：
+// 临时目录归 OS 清（重启/定期清理），而进程退出前落的 Thread/Branch 仍指着它，
+// 不补建则下一个 turn 的工具或终端会直接 chdir 失败。用户绑定的目录不重建。
+// 调用方须持 e.mu；失败只 warn（使用点 DefaultCWD / 终端还会再兜一次）。
+func (e *Engine) ensureTempWorkspacesLocked() {
+	enc := func(paths ...string) {
+		for _, p := range paths {
+			if err := domain.EnsureWorkspacePath(p); err != nil {
+				slog.Warn("临时工作区补建失败", "path", p, "err", logging.ErrText(err, 200))
+			}
+		}
+	}
+	wsPaths := func(ws []domain.Workspace) []string {
+		out := make([]string, 0, len(ws))
+		for _, w := range ws {
+			out = append(out, w.Path)
+		}
+		return out
+	}
+	for _, b := range e.branches {
+		enc(wsPaths(b.Workspaces)...)
+	}
+	for _, t := range e.threads {
+		enc(wsPaths(t.Workspaces)...)
+	}
+	for _, s := range e.subThreads {
+		enc(wsPaths(s.Workspaces)...)
+	}
 }
 
 // Sync 全量同步落盘（退出时调一次；坏文件只 warn，首错返回）。

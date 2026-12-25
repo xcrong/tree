@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/coder/websocket"
+	"github.com/xcrong/tree/internal/domain"
 )
 
 // parseAttachSize 解析握手 query 的 cols/rows：成对且双正才采用，缺一/非数字/非正整对忽略（返回 0,0），
@@ -85,6 +86,11 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(dir) == "" {
 		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("该 Thread 没有工作区，无法打开终端"))
+		return
+	}
+	// 临时工作区（TempWorkspaceDir）被 OS 清掉时幂等补建，避免 shell 启动报 chdir 不存在。
+	if err := domain.EnsureWorkspacePath(dir); err != nil {
+		writeErr(w, r, http.StatusInternalServerError, err)
 		return
 	}
 	conn, err := websocket.Accept(w, r, nil)

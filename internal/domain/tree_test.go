@@ -126,3 +126,43 @@ func TestDefaultCWD(t *testing.T) {
 		t.Fatal("SubThread 无 Workspace 应报错")
 	}
 }
+
+// TestDefaultCWDRecreatesTempWorkspace 守「临时工作区恒存在」：临时会话工作区是程序分配的，
+// OS 会清临时目录，清掉后再解析到它就须幂等补建（用户绑定的目录不自动重建——
+// 那是用户侧事实，静默建空目录会掩盖目录被删）。
+func TestDefaultCWDRecreatesTempWorkspace(t *testing.T) {
+	// 隔离系统临时目录，避免删到真实 /tmp/tree 影响并行包。
+	iso := t.TempDir()
+	t.Setenv("TMPDIR", iso)
+	t.Setenv("TEMP", iso)
+	t.Setenv("TMP", iso)
+	dir := TempWorkspaceDir()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("隔离后的临时工作区应尚不存在: err=%v", err)
+	}
+	th := &Thread{Kind: KindWorker, Workspaces: []Workspace{{Path: dir}}}
+	if cwd, err := th.DefaultCWD(); err != nil || cwd != dir {
+		t.Fatalf("Thread 临时工作区应自愈: cwd=%q err=%v", cwd, err)
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		t.Fatalf("Thread DefaultCWD 后临时工作区目录应存在: fi=%v err=%v", fi, err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatalf("清临时工作区失败: %v", err)
+	}
+	sub := &SubThread{Kind: KindWorker, Workspaces: []Workspace{{Path: dir}}}
+	if cwd, err := sub.DefaultCWD(); err != nil || cwd != dir {
+		t.Fatalf("SubThread 临时工作区应自愈: cwd=%q err=%v", cwd, err)
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		t.Fatalf("SubThread DefaultCWD 后临时工作区目录应存在: fi=%v err=%v", fi, err)
+	}
+	gone := filepath.Join(iso, "user-dir-gone")
+	u := &Thread{Kind: KindWorker, Workspaces: []Workspace{{Path: gone}}}
+	if cwd, err := u.DefaultCWD(); err != nil || cwd != gone {
+		t.Fatalf("用户目录应原样返回: cwd=%q err=%v", cwd, err)
+	}
+	if _, err := os.Stat(gone); !os.IsNotExist(err) {
+		t.Fatalf("用户绑定的目录消失不应被自动重建: err=%v", err)
+	}
+}
