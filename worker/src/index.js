@@ -1,13 +1,17 @@
-// tree 在线更新清单、资产代理与安装入口（Cloudflare Worker）。
+// tree 的在线更新清单、资产代理、安装入口与官网静态站入口（单一 Worker，域名 tree.xcrong.me）。
 //
-// /latest：把 GitHub releases/latest 裁成 updater 解码需要的子集（cmd/tree/updater.go
-// releaseInfo），并把 assets[].browser_download_url 改写成同域 /download/<tag>/<asset>。
+// 静态站文件在 public/（assets）：命中的路径由 assets 直接回，不运行本脚本；只有未命中资产的
+// 请求才进这里。本脚本只处理更新路由，其余一律交回 assets（含 404.html）：
+//
+// /latest：把 GitHub releases/latest 裁成 updater 解码需要的子集（internal/updater
+// ReleaseInfo），并把 assets[].browser_download_url 改写成同域 /download/<tag>/<asset>。
 // /download/<tag>/<asset>：白名单资产名后从 github.com release 下载地址流式透传（不缓冲）；
 // <tag> 可用 latest 别名（安装脚本不知道 tag，直接对 releases/latest/download）。
+// /tools/<tool>/<tag>/<asset>：受管搜索工具 fd / rg / ast-grep 的 release 资产镜像。
 // /install.sh、/install.ps1（/install 别名 = install.sh）：透传仓库 main 分支上的安装脚本
 // 原文，脚本本身也走这层边缘缓存，不必直连 raw.githubusercontent.com。
-// wrangler.jsonc 里 cache.enabled=true 时，带 Cache-Control 的响应被 Workers Cache 边缘
-// 缓存：命中时 Cloudflare 直接回响应、不运行本 Worker，也就不再打 GitHub（匿名 API 配额
+// cloudflare.config.ts 里 cache.enabled=true 时，带 Cache-Control 的响应被 Workers Cache
+// 边缘缓存：命中时 Cloudflare 直接回响应、不运行本脚本，也就不再打 GitHub（匿名 API 配额
 // 60 次/小时/IP 会被共享出口打爆；Worker 出口同样在打，所以清单请求带 GITHUB_TOKEN）。
 const RELEASE_API = "https://api.github.com/repos/xcrong/tree/releases/latest";
 const DOWNLOAD_BASE = "https://github.com/xcrong/tree/releases/download";
@@ -192,14 +196,13 @@ export default {
     const { pathname } = url;
     if (pathname === "/healthz") return text("ok\n", 200);
     const script = Object.hasOwn(SCRIPTS, pathname) ? SCRIPTS[pathname] : "";
-    if (
-      pathname !== "/latest" &&
-      !pathname.startsWith("/download/") &&
-      !pathname.startsWith("/tools/") &&
-      !script
-    ) {
-      return text("not found\n", 404);
-    }
+    const updateRoute =
+      pathname === "/latest" ||
+      pathname.startsWith("/download/") ||
+      pathname.startsWith("/tools/") ||
+      script;
+    // 其余路径（含 assets 未命中的路径）交回静态站：notFoundHandling: 404-page 会给 404.html。
+    if (!updateRoute) return env.ASSETS.fetch(request);
     if (request.method !== "GET" && request.method !== "HEAD") {
       return text("method not allowed\n", 405, { Allow: "GET, HEAD" });
     }

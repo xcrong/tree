@@ -174,7 +174,7 @@ func TestFetchReleaseMetaReusesETagOnNotModified(t *testing.T) {
 	}
 }
 
-// 自建清单（update.tree.xcrong.me）挂了/5xx 时不能连带更新检查一起挂，要回退 GitHub 直连。
+// 自建清单（tree.xcrong.me）挂了/5xx 时不能连带更新检查一起挂，要回退 GitHub 直连。
 func TestCheckUpdateFallsBackToGitHubWhenManifestFails(t *testing.T) {
 	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)

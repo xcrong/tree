@@ -1,7 +1,7 @@
 #!/bin/sh
 # TreeAgent 一行安装（macOS / Linux）：
-#   curl -fsSL https://update.tree.xcrong.me/install.sh | sh
-# 脚本与产物都走自建镜像 update.tree.xcrong.me（Cloudflare Worker 边缘缓存，workers/tree-update），
+#   curl -fsSL https://tree.xcrong.me/install.sh | sh
+# 脚本与产物都走自建镜像 tree.xcrong.me（Cloudflare Worker 边缘缓存，worker/），
 # 镜像不可用时自动回退 GitHub 直连。
 # 装出来的命令名是 ta（release 资产仍叫 tree-<os>-<arch>），避开系统自带的 tree 命令。
 # 可选环境变量：TREE_INSTALL_DIR 指定安装目录（默认 /usr/local/bin 可写则用它，否则 ~/.local/bin）。
@@ -12,7 +12,7 @@
 set -eu
 
 REPO="xcrong/tree"
-MIRROR="https://update.tree.xcrong.me/download/latest"
+MIRROR="https://tree.xcrong.me/download/latest"
 BASE="https://github.com/${REPO}/releases/latest/download"
 
 ESC=$(printf '\033')

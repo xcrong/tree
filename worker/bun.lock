@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "tree-update",
+      "name": "tree-edge",
       "devDependencies": {
         "cf": "^1.4.0",
         "typescript": "^7.1.2",

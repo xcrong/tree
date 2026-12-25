@@ -28,15 +28,15 @@ import (
 
 // 受管 fd/rg/ast-grep 工具的下载与缓存管理（对齐 Pi 的 tools-manager.ts；差异：pin 版本 + 内嵌 SHA256、纯 Go 解压、按需懒下载）。
 // 默认按需下载：仅当 find/grep/ast-grep 实际执行且「工具目录」与「系统 PATH」都找不到工具时，
-// 先取自建 Worker 镜像（update.tree.xcrong.me，避开国内直连 GitHub 的网络问题），失败再回退 GitHub 直连；
+// 先取自建 Worker 镜像（tree.xcrong.me，避开国内直连 GitHub 的网络问题），失败再回退 GitHub 直连；
 // 归档校验 SHA256 后才安装。显式设置 TREE_OFFLINE=1 或 TREE_TOOLS_AUTO_DOWNLOAD=0 可彻底禁止联网；
 // 包加载、服务启动、其它工具均不触发任何下载。
 const (
 	managedAutoDownloadEnv  = "TREE_TOOLS_AUTO_DOWNLOAD"
 	managedBaseURLDefault   = "https://github.com"
-	managedProxyBaseDefault = "https://update.tree.xcrong.me" // 自建 Worker 工具资产镜像（/tools/<tool>/<tag>/<asset>）
-	managedDownloadBudget   = 120 * time.Second               // 单次下载预算
-	managedInstallGrace     = 30 * time.Second                // 校验/解压/安装预留
+	managedProxyBaseDefault = "https://tree.xcrong.me" // 自建 Worker 工具资产镜像（/tools/<tool>/<tag>/<asset>）
+	managedDownloadBudget   = 120 * time.Second        // 单次下载预算
+	managedInstallGrace     = 30 * time.Second         // 校验/解压/安装预留
 	managedLockPoll         = 25 * time.Millisecond
 	managedHTTPAttempts     = 3
 	managedConnectTimeout   = 10 * time.Second

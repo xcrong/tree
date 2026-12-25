@@ -29,16 +29,16 @@ Both images are drawn from the design tokens by `scripts/gen-readme-shots.mjs`.
 1. Install the binary — one line on macOS / Linux:
 
 ```bash
-curl -fsSL https://update.tree.xcrong.me/install.sh | sh
+curl -fsSL https://tree.xcrong.me/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://update.tree.xcrong.me/install.ps1 | iex
+irm https://tree.xcrong.me/install.ps1 | iex
 ```
 
-Both fetch the latest release binary matching your platform (`tree-darwin-arm64`, `tree-darwin-amd64`, `tree-linux-amd64`, `tree-windows-amd64.exe`), verify it against `checksums.txt` when the release provides one, and install it as `ta` on PATH (`~/.local/bin`, or `/usr/local/bin` when writable; `%LOCALAPPDATA%\Programs\tree` on Windows). The command is `ta` (not `tree`) so it does not collide with the standard `tree` directory-listing tool; release assets keep their `tree-*` names. Set `TREE_INSTALL_DIR` to install elsewhere. Scripts and downloads are served by a self-hosted Cloudflare Worker (`workers/tree-update`) and fall back to GitHub directly when it is unreachable; the GitHub-raw URLs (`https://raw.githubusercontent.com/xcrong/tree/main/scripts/install.sh`) work as a mirror. Prefer raw binaries? Grab them from [Releases](https://github.com/xcrong/tree/releases).
+Both fetch the latest release binary matching your platform (`tree-darwin-arm64`, `tree-darwin-amd64`, `tree-linux-amd64`, `tree-windows-amd64.exe`), verify it against `checksums.txt` when the release provides one, and install it as `ta` on PATH (`~/.local/bin`, or `/usr/local/bin` when writable; `%LOCALAPPDATA%\Programs\tree` on Windows). The command is `ta` (not `tree`) so it does not collide with the standard `tree` directory-listing tool; release assets keep their `tree-*` names. Set `TREE_INSTALL_DIR` to install elsewhere. Scripts and downloads are served by tree's own Cloudflare Worker (`worker/`, same domain as the website) and fall back to GitHub directly when it is unreachable; the GitHub-raw URLs (`https://raw.githubusercontent.com/xcrong/tree/main/scripts/install.sh`) work as a mirror. Prefer raw binaries? Grab them from [Releases](https://github.com/xcrong/tree/releases).
 
 2. Create `~/.config/tree/config.toml` with one provider and one model profile:
 
@@ -92,7 +92,7 @@ scripts/build-desktop.sh                                    # four targets → d
 
 Archives land in `desktop/dist/`: `TreeAgent-darwin-arm64.zip` / `TreeAgent-darwin-amd64.zip` (each holds `TreeAgent.app`), `TreeAgent-linux-amd64.tar.gz`, and `TreeAgent-windows-amd64.zip`. The desktop build is pure Go (`-tags purego`, `CGO_ENABLED=0`) and cross-compiles from any host. It is not code-signed — if a macOS archive was downloaded through a browser, clear quarantine with `xattr -dr com.apple.quarantine TreeAgent.app`. The desktop shell supports in-app self-update (download archive → `checksums.txt` verification → bundle/binary swap → automatic restart, keeping `.backup` for rollback); dev and local builds refuse self-update and need a fresh archive instead. Remote access works the same way as `ta web`: launch with `--addr 0.0.0.0:3417 --allow-remote` (e.g. `open -na /Applications/TreeAgent.app --args ...` on macOS; a Finder double-click keeps the default loopback-only bind), and `--trusted-host` for reverse-proxy domains. See [`desktop/README.md`](desktop/README.md).
 
-**Optional tools**: `find`, `grep`, and the `ast_grep` family use `fd`, `ripgrep`, and `ast-grep` — install them via your package manager, or let TreeAgent fetch them on first use (cached in `~/.local/share/tree/bin`, fetched through the `update.tree.xcrong.me` mirror with GitHub fallback; set `TREE_OFFLINE=1` or `TREE_TOOLS_AUTO_DOWNLOAD=0` to forbid downloads). Config lives in `~/.config/tree/`, state and logs in `~/.local/share/tree/`.
+**Optional tools**: `find`, `grep`, and the `ast_grep` family use `fd`, `ripgrep`, and `ast-grep` — install them via your package manager, or let TreeAgent fetch them on first use (cached in `~/.local/share/tree/bin`, fetched through the `tree.xcrong.me` mirror with GitHub fallback; set `TREE_OFFLINE=1` or `TREE_TOOLS_AUTO_DOWNLOAD=0` to forbid downloads). Config lives in `~/.config/tree/`, state and logs in `~/.local/share/tree/`.
 
 ## Core Concepts
 

@@ -18,10 +18,10 @@ const (
 	updateTokenEnv   = "UPDATE_GITHUB_TOKEN"
 	updateUA         = "TreeAgent-Updater"
 	updateReleaseAPI = "https://api.github.com/repos/" + updateRepo + "/releases/latest"
-	// updateManifestDefault 是自建更新清单（workers/tree-update）：边缘缓存 GitHub API 的
-	// release JSON，命中缓存时不跑 Worker、不打 api.github.com，避开共享出口 IP 的 60 次/
-	// 小时匿名限流；不可用时回退 updateReleaseAPI 直连。
-	updateManifestDefault = "https://update.tree.xcrong.me/latest"
+	// updateManifestDefault 是自建更新清单（worker/，域名 tree.xcrong.me）：边缘缓存 GitHub
+	// API 的 release JSON，命中缓存时不跑 Worker、不打 api.github.com，避开共享出口 IP 的
+	// 60 次/小时匿名限流；不可用时回退 updateReleaseAPI 直连。
+	updateManifestDefault = "https://tree.xcrong.me/latest"
 	updateManifestEnv     = "UPDATE_MANIFEST_URL"
 	updateAccept          = "application/vnd.github+json"
 )

@@ -1,6 +1,6 @@
 # TreeAgent 一行安装（Windows x64）：
-#   irm https://update.tree.xcrong.me/install.ps1 | iex
-# 脚本与产物都走自建镜像 update.tree.xcrong.me（Cloudflare Worker 边缘缓存，workers/tree-update），
+#   irm https://tree.xcrong.me/install.ps1 | iex
+# 脚本与产物都走自建镜像 tree.xcrong.me（Cloudflare Worker 边缘缓存，worker/），
 # 镜像不可用时自动回退 GitHub 直连。
 # 装出来的命令名是 ta（release 资产仍叫 tree-windows-amd64.exe），避开系统自带的 tree 命令。
 # 可选环境变量：TREE_INSTALL_DIR 指定安装目录（默认 %LOCALAPPDATA%\Programs\tree）。
@@ -14,7 +14,7 @@
     throw "当前架构 $env:PROCESSOR_ARCHITECTURE 暂无预编译产物（仅支持 windows-amd64）"
   }
 
-  $mirror = 'https://update.tree.xcrong.me/download/latest'
+  $mirror = 'https://tree.xcrong.me/download/latest'
   $base = 'https://github.com/xcrong/tree/releases/latest/download'
   $asset = 'tree-windows-amd64.exe'
   $dir = if ($env:TREE_INSTALL_DIR) { $env:TREE_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\tree' }

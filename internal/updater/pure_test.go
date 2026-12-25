@@ -109,11 +109,11 @@ func TestDownloadHostAllowedFollowsManifestHost(t *testing.T) {
 		host string
 		want bool
 	}{
-		{"update.tree.xcrong.me", true},
-		{"update.tree.xcrong.me:443", true},
+		{"tree.xcrong.me", true},
+		{"tree.xcrong.me:443", true},
 		{"github.com", true},
 		{"objects.githubusercontent.com:443", true},
-		{"update.tree.xcrong.me.evil.com", false},
+		{"tree.xcrong.me.evil.com", false},
 		{"evil.com", false},
 		{"", false},
 	} {
@@ -125,7 +125,7 @@ func TestDownloadHostAllowedFollowsManifestHost(t *testing.T) {
 	if !downloadHostAllowed("mirror.example.com") {
 		t.Fatal("覆盖清单的 host 应放行下载")
 	}
-	if downloadHostAllowed("update.tree.xcrong.me") {
+	if downloadHostAllowed("tree.xcrong.me") {
 		t.Fatal("覆盖清单后默认 host 不应再放行")
 	}
 }
