@@ -101,3 +101,49 @@ func TestSuspendAllTimeoutBumpsRevAndPublishes(t *testing.T) {
 		t.Fatalf("盘上应保留用户暂停请求字段，实际 %q", reTh.PauseRequested)
 	}
 }
+
+// 用户暂停意图的持久真相是落盘字段 PauseRequested=paused，内存 pauseReq 只是快路径。
+// 崩溃重启后半途恢复（或内存登记缺失）时 SuspendAll 不得只认内存表而用系统暂停覆盖用户的
+// paused 请求：超时兜底后字段仍是 paused，换新进程 ResumeInterrupted 落 paused、零 provider 调用。
+func TestSuspendAllRespectsPersistedUserPauseWithoutMemorizedRequest(t *testing.T) {
+	old := suspendDrainTimeout
+	suspendDrainTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { suspendDrainTimeout = old })
+
+	dir := t.TempDir()
+	e := New(&restartCountStub{text: "不该跑"}, events.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(dir)
+	th := e.CreateThread(context.Background(), "落盘暂停请求", []domain.Workspace{{Path: dir}})
+	// 模拟盘上已有用户暂停请求（PauseThread 受理后崩溃），但当前内存 pauseReq 无登记、盘上状态仍 running。
+	e.mu.Lock()
+	cur := e.threads[th.ID]
+	cur.Status = domain.StatusRunning
+	cur.PauseRequested = domain.StatusPaused
+	cur.Messages = []domain.Message{stampMsg(domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "做活"}}})}
+	e.running[th.ID] = true
+	e.saveThreadLocked(cur)
+	e.mu.Unlock()
+
+	e.SuspendAll()
+
+	got, _ := e.GetThread(th.ID)
+	if got.PauseRequested != domain.StatusPaused {
+		t.Fatalf("SuspendAll 不得用系统暂停覆盖用户落盘暂停请求：PauseRequested=%q", got.PauseRequested)
+	}
+
+	stub := &restartCountStub{text: "不该跑"}
+	e2 := New(stub, events.NewEventBus(), tools.NewRegistry())
+	e2.SetStoreDir(dir)
+	if err := e2.LoadThreads(true); err != nil {
+		t.Fatalf("LoadThreads 失败: %v", err)
+	}
+	e2.ensureTestSnapshotBinding()
+	e2.ResumeInterrupted()
+	after, _ := e2.GetThread(th.ID)
+	if after.Status != domain.StatusPaused {
+		t.Fatalf("重启恢复应尊重用户暂停落 paused，实际 %s（PauseRequested=%q）", after.Status, after.PauseRequested)
+	}
+	if stub.calls.Load() != 0 {
+		t.Fatalf("用户暂停不得自动续跑 provider，实际调用 %d 次", stub.calls.Load())
+	}
+}

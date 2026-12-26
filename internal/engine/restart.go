@@ -75,9 +75,20 @@ func (e *Engine) SuspendAll() {
 		// 且不改写已挂的用户暂停请求（paused 的线程照旧落 paused，重启后不自动续跑）。
 		var pending []string
 		for _, id := range ids {
-			if _, asked := e.pauseReq[id]; !asked {
-				pending = append(pending, id)
+			if _, asked := e.pauseReq[id]; asked {
+				continue
 			}
+			// 内存表缺登记但盘上已挂用户暂停请求（paused）：持久字段才是跨崩溃真相
+			// （内存快路径缺失的窗口：半途恢复/崩溃后内存未重建）。只把它在内存补回并取消
+			// 在途 ctx，让它按用户暂停落 paused；绝不登记系统 suspended 覆盖盘字段。
+			if e.pauseRequestFieldLocked(id) == domain.StatusPaused {
+				e.pauseReq[id] = domain.StatusPaused
+				if cancel, ok := e.cancels[id]; ok {
+					cancel()
+				}
+				continue
+			}
+			pending = append(pending, id)
 		}
 		if len(pending) > 0 {
 			// N 个暂停请求合成一个状态库事务（withTxLocked 内 save*Locked 只标脏）：
