@@ -315,6 +315,7 @@ func (e *Engine) resumeOne(id string) {
 	e.mu.Lock()
 	h, ok := e.convLocked(id)
 	if !ok {
+		e.warnConvLoadFailureLocked(id, "重启续跑")
 		e.mu.Unlock()
 		return
 	}
@@ -369,6 +370,9 @@ func (e *Engine) resumeOne(id string) {
 			e.mu.Lock()
 			reH, reOK := e.convLocked(id)
 			if !reOK || e.running[id] || (*reH.status != domain.StatusInterrupted && *reH.status != domain.StatusSuspended) {
+				if !reOK {
+					e.warnConvLoadFailureLocked(id, "重启续跑复核")
+				}
 				e.mu.Unlock()
 				return
 			}
@@ -449,6 +453,7 @@ func (e *Engine) repairDanglingToolResults(threadID, text string) int {
 	defer e.mu.Unlock()
 	h, ok := e.convLocked(threadID)
 	if !ok {
+		e.warnConvLoadFailureLocked(threadID, "补悬空工具结果")
 		return 0
 	}
 	missing := danglingToolCalls(*h.msgs)

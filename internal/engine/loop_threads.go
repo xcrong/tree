@@ -21,15 +21,15 @@ import (
 // 不可还原态回落 pending 并清空记录：状态真相只留后端一份，刷新/跨端一致，前端不再本地记忆。
 // 归档顺手清空在途队列（WakeQueue/BgJobs/PendingSteer）：归档语义为封存，防取消归档后旧输入复活
 // 在无主空隙里自然落盘（对 PendingSteer 还会绕过「封存不动版本」）。PendingSteer 两者都要清。
-func (e *Engine) setArchivedLocked(id string, want domain.Status) (bool, uint64, uint64) {
+func (e *Engine) setArchivedLocked(id string, want domain.Status) (bool, uint64, uint64, error) {
 	h, ok := e.convLocked(id)
 	if !ok {
-		return false, 0, 0
+		return false, 0, 0, e.convUnreachableErrLocked(id)
 	}
 	if want == domain.StatusArchived {
 		// 重复归档幂等：已归档直接早退，否则会把 archived 记成归档前状态。
 		if *h.status == want {
-			return false, 0, 0
+			return false, 0, 0, nil
 		}
 		*h.preArchive = *h.status
 	} else {
@@ -37,7 +37,7 @@ func (e *Engine) setArchivedLocked(id string, want domain.Status) (bool, uint64,
 		// 否则 preArchive 早已清空 → 回落 pending，把刚还原的终态压回「待启动」
 		// （双击归档按钮、级联扫过已单独解封的子项、路由重试都会走到这里）。
 		if *h.status != domain.StatusArchived {
-			return false, 0, 0
+			return false, 0, 0, nil
 		}
 		// 有可还原的归档前状态就还原（终态/pending），否则回落 pending——
 		// running（loop 已被 cancelDFS 中断）与 paused/suspended（无 loop 可 resume）成幽灵态故不还原。
@@ -80,7 +80,7 @@ func (e *Engine) setArchivedLocked(id string, want domain.Status) (bool, uint64,
 	}
 	base, rev := e.bumpRevLocked(id)
 	h.save()
-	return true, base, rev
+	return true, base, rev, nil
 }
 
 // deleteConvsLocked 从各内存表摘除Thread并标脏删除（调用方须持有 e.mu）：
@@ -92,6 +92,7 @@ func (e *Engine) deleteConvsLocked(ids ...string) {
 		delete(e.msgsLoaded, id)
 		delete(e.bigLoaded, id)
 		delete(e.bigLoadErr, id)
+		delete(e.msgsLoadErr, id)
 		delete(e.cancels, id)
 		delete(e.running, id)
 		delete(e.turnTask, id)
@@ -130,6 +131,7 @@ type deleteRollback struct {
 	msgsLoaded      map[string]bool
 	bigLoaded       map[string]bool
 	bigLoadErr      map[string]error
+	msgsLoadErr     map[string]error
 	codestores      map[string]map[string]any
 	codestoreLoaded map[string]bool
 	dirtyThreads    map[string]bool
@@ -156,6 +158,7 @@ func (e *Engine) snapshotDeleteStateLocked() deleteRollback {
 		msgsLoaded:      maps.Clone(e.msgsLoaded),
 		bigLoaded:       maps.Clone(e.bigLoaded),
 		bigLoadErr:      maps.Clone(e.bigLoadErr),
+		msgsLoadErr:     maps.Clone(e.msgsLoadErr),
 		dirtyThreads:    maps.Clone(e.dirtyThreads),
 		dirtyBig:        maps.Clone(e.dirtyBig),
 		dirtyBranches:   maps.Clone(e.dirtyBranches),
@@ -198,6 +201,7 @@ func (e *Engine) restoreDeleteStateLocked(snap deleteRollback) {
 	e.msgsLoaded = snap.msgsLoaded
 	e.bigLoaded = snap.bigLoaded
 	e.bigLoadErr = snap.bigLoadErr
+	e.msgsLoadErr = snap.msgsLoadErr
 	e.dirtyThreads = snap.dirtyThreads
 	e.dirtyBig = snap.dirtyBig
 	e.dirtyBranches = snap.dirtyBranches
@@ -484,6 +488,13 @@ func (e *Engine) ArchiveThread(threadID string, archived bool) error {
 			bgToCancel = append(bgToCancel, e.collectBgRuntimesLocked(id)...)
 		}
 	}
+	// 先做全子树可读预检：任一成员懒载入失败即整体拒绝（绝不做半截归档），
+	// 也不能静默跳过让调用方以为已归档成功。
+	for _, id := range ids {
+		if _, ok := e.convLocked(id); !ok {
+			return e.convUnreachableErrLocked(id)
+		}
+	}
 	if archived {
 		e.cancelDFS(threadID)
 	}
@@ -497,15 +508,21 @@ func (e *Engine) ArchiveThread(threadID string, archived bool) error {
 	changed := make([]archivedChange, 0, len(ids))
 	// 子树逐项归档合成一个状态库事务提交（N 项 N 次 → 1 次），避免中途崩在
 	// 「父已封存、子还没」的半归档态（子会以孤儿行露出侧栏）。
-	if err := e.withTxLocked(func() error {
+	txErr := e.withTxLocked(func() error {
 		for _, id := range ids {
-			if ok, base, rev := e.setArchivedLocked(id, want); ok {
+			ok, base, rev, aerr := e.setArchivedLocked(id, want)
+			if aerr != nil {
+				return aerr
+			}
+			if ok {
 				changed = append(changed, archivedChange{id: id, base: base, rev: rev})
 			}
 		}
 		return nil
-	}); err != nil {
-		e.saveConvLocked(threadID, err, "Thread")
+	})
+	if txErr != nil {
+		e.saveConvLocked(threadID, txErr, "Thread")
+		return txErr
 	}
 	// cancel 异步放行：杀组含 taskkill 等子进程等待，不同步持 e.mu 阻塞（watcher 收尾也要抢此锁丢弃）。
 	// 须在下方 changed==0 早返回之前执行：重复归档时窗口内新登记的 runtime 也不能漏杀。
@@ -548,7 +565,13 @@ func (e *Engine) ArchiveSubThread(subID string, archived bool) error {
 	if archived {
 		e.cancelDFS(subID)
 	}
-	changed, base, rev := e.setArchivedLocked(subID, want)
+	if _, ok := e.convLocked(subID); !ok {
+		return e.convUnreachableErrLocked(subID)
+	}
+	changed, base, rev, aerr := e.setArchivedLocked(subID, want)
+	if aerr != nil {
+		return aerr
+	}
 	if !changed {
 		// 未真变（如取消归档一个已不在归档态的子）：no-op，不发事件、不 bump 版本。
 		return nil
@@ -558,7 +581,8 @@ func (e *Engine) ArchiveSubThread(subID string, archived bool) error {
 }
 
 // GetThread 取Thread快照。BgJobs 元素会被 watcher 持锁原地改终态，故快照须深拷该切片防读端竞态。
-// 返回前按需载入消息（读失败只 warn，仍返回 meta-only 快照并盖章 MessageCount）。
+// 返回前按需载入消息：大字段读失败时内存 Summary/Diff/Draft 仍是零值，绝不返回成功快照（回 false）；
+// 仅消息流读失败时仍返回 meta-only 快照并盖章 MessageCount（调用方要区分读错走 ReadThread）。
 func (e *Engine) GetThread(id string) (domain.Thread, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -566,7 +590,9 @@ func (e *Engine) GetThread(id string) (domain.Thread, bool) {
 	if !ok {
 		return domain.Thread{}, false
 	}
-	e.ensureMsgsLocked(id)
+	if !e.ensureMsgsLocked(id) && e.bigLoadErr[id] != nil {
+		return domain.Thread{}, false
+	}
 	cp := *t
 	cp.BgJobs = append([]domain.BackgroundJob(nil), t.BgJobs...)
 	cp.MessageCount = e.messageCountLocked(id)
@@ -581,8 +607,44 @@ func (e *Engine) GetSubThread(id string) (domain.SubThread, bool) {
 	if !ok {
 		return domain.SubThread{}, false
 	}
-	e.ensureMsgsLocked(id)
+	if !e.ensureMsgsLocked(id) && e.bigLoadErr[id] != nil {
+		return domain.SubThread{}, false
+	}
 	cp := *s
 	cp.MessageCount = e.messageCountLocked(id)
 	return cp, true
+}
+
+// ReadThread 取Thread全量快照（读侧严格口径）：不存在回 ErrNotFound 口径，
+// 会话在但大字段或消息流懒载入失败回带 ErrStorage 哨兵的读错（绝不返回零值/残缺成功快照）。
+func (e *Engine) ReadThread(id string) (domain.Thread, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, ok := e.threads[id]; !ok {
+		return domain.Thread{}, e.convUnreachableErrLocked(id)
+	}
+	if !e.ensureMsgsLocked(id) {
+		return domain.Thread{}, e.convUnreachableErrLocked(id)
+	}
+	t := e.threads[id]
+	cp := *t
+	cp.BgJobs = append([]domain.BackgroundJob(nil), t.BgJobs...)
+	cp.MessageCount = e.messageCountLocked(id)
+	return cp, nil
+}
+
+// ReadSubThread 取SubThread全量快照（口径同 ReadThread）。
+func (e *Engine) ReadSubThread(id string) (domain.SubThread, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, ok := e.subThreads[id]; !ok {
+		return domain.SubThread{}, e.convUnreachableErrLocked(id)
+	}
+	if !e.ensureMsgsLocked(id) {
+		return domain.SubThread{}, e.convUnreachableErrLocked(id)
+	}
+	s := e.subThreads[id]
+	cp := *s
+	cp.MessageCount = e.messageCountLocked(id)
+	return cp, nil
 }

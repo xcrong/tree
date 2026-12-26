@@ -669,6 +669,7 @@ func (e *Engine) findBgDoneBlock(threadID, jobID string) (string, int, bool, boo
 		}
 	}
 	if !e.ensureMsgsLocked(threadID) {
+		e.warnConvLoadFailureLocked(threadID, "后台 exec 去重扫描消息流")
 		return "", 0, false, false
 	}
 	for _, m := range t.Messages {

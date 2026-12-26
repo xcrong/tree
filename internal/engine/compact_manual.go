@@ -45,8 +45,9 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 	)
 	if t, ok := e.threads[threadID]; ok {
 		if !e.ensureMsgsLocked(threadID) {
+			err := e.convUnreachableErrLocked(threadID)
 			e.mu.Unlock()
-			return mode, 0, 0, fmt.Errorf("Thread %s 消息载入失败", threadID)
+			return mode, 0, 0, err
 		}
 		cp := *t
 		thread = &cp
@@ -54,8 +55,9 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 		archived = cp.Status == domain.StatusArchived
 	} else if s, ok := e.subThreads[threadID]; ok {
 		if !e.ensureMsgsLocked(threadID) {
+			err := e.convUnreachableErrLocked(threadID)
 			e.mu.Unlock()
-			return mode, 0, 0, fmt.Errorf("SubThread %s 消息载入失败", threadID)
+			return mode, 0, 0, err
 		}
 		cp := *s
 		sub = &cp
@@ -93,7 +95,9 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 			return mode, len(snap) - win, 0, err
 		}
 		e.mu.Lock()
-		e.ensureMsgsLocked(threadID)
+		if !e.ensureMsgsLocked(threadID) {
+			e.warnConvLoadFailureLocked(threadID, "压缩后条数")
+		}
 		after := 0
 		if t, ok := e.threads[threadID]; ok {
 			after = len(t.Messages) - windowStart(t.Messages)
@@ -109,7 +113,9 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 		return mode, len(snap) - win, 0, err
 	}
 	e.mu.Lock()
-	e.ensureMsgsLocked(threadID)
+	if !e.ensureMsgsLocked(threadID) {
+		e.warnConvLoadFailureLocked(threadID, "压缩后条数")
+	}
 	after := 0
 	if t, ok := e.threads[threadID]; ok {
 		after = len(t.Messages) - windowStart(t.Messages)

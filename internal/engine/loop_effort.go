@@ -67,7 +67,9 @@ func (e *Engine) effortJudgeBinding(fallback providers.Provider, fallbackModel s
 // 不带工具结果与整段历史，避免长上下文拖慢判官并干扰档位判断。
 func (e *Engine) lastUserText(threadID string) string {
 	e.mu.Lock()
-	e.ensureMsgsLocked(threadID)
+	if !e.ensureMsgsLocked(threadID) {
+		e.warnConvLoadFailureLocked(threadID, "读最后用户消息")
+	}
 	var msgs []domain.Message
 	if t, ok := e.threads[threadID]; ok {
 		msgs = t.Messages

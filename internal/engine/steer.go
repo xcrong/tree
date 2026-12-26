@@ -29,9 +29,10 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 	e.mu.Lock()
 	h, ok := e.convLocked(threadID)
 	if !ok {
+		err := e.convUnreachableErrLocked(threadID)
 		e.mu.Unlock()
 		slog.Warn("steer 拒绝：Thread不可访问", "thread", threadID, "known", len(e.threads)+len(e.subThreads))
-		return "", e.convUnreachableErrLocked(threadID)
+		return "", err
 	}
 	// running 仍为真但状态已终态时（失败/取消落盘到 defer 清 running 的窗口），
 	// 当前 loop 已过新消息检查，入队会成孤儿，须走起新 turn 分支。
@@ -89,6 +90,7 @@ func (e *Engine) drainPendingSteer(threadID string) bool {
 	defer e.mu.Unlock()
 	h, ok := e.convLocked(threadID)
 	if !ok {
+		e.warnConvLoadFailureLocked(threadID, "落盘待注入 steer")
 		return false
 	}
 	return e.drainPendingSteerLocked(h)
@@ -115,6 +117,7 @@ func (e *Engine) startSteerTurnLocked(threadID string) (context.Context, string,
 	}
 	h, ok := e.convLocked(threadID)
 	if !ok {
+		e.warnConvLoadFailureLocked(threadID, "待注入 steer 起新 turn")
 		return nil, "", false
 	}
 	// drain 的 hasOpenToolBatch 守卫会拒绝未闭合批次：空闲位上残留的悬空 toolcall 按发请求前的
@@ -188,6 +191,9 @@ func (e *Engine) continueSteerOnTerminalLocked(threadID, taskID string, turnBase
 	}
 	h, ok := e.convLocked(threadID)
 	if !ok || *h.status == domain.StatusArchived {
+		if !ok {
+			e.warnConvLoadFailureLocked(threadID, "终态续跑未消费 steer")
+		}
 		return nil, "", false
 	}
 	e.drainPendingSteerLocked(h)

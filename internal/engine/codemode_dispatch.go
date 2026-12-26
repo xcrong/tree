@@ -71,6 +71,7 @@ func (e *Engine) auditWriteCall(threadID, callID, name, args string) {
 		desc := bytes.TrimRight(buf.Bytes(), "\n") // Encoder 尾换行去掉，保持与 Marshal 同口径
 		e.mu.Lock()
 		if !e.ensureMsgsLocked(threadID) {
+			e.warnConvLoadFailureLocked(threadID, "写审计")
 			e.mu.Unlock()
 			return
 		}

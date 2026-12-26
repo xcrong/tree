@@ -142,6 +142,7 @@ func (e *Engine) startQueuedLocked(threadID string) (context.Context, string, bo
 		return nil, "", false
 	}
 	if !e.ensureMsgsLocked(threadID) {
+		e.warnConvLoadFailureLocked(threadID, "唤醒队列出队")
 		return nil, "", false
 	}
 	blk := t.WakeQueue[0]

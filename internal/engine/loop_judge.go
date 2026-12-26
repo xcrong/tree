@@ -63,7 +63,9 @@ func (e *Engine) judgeUnfinished(ctx context.Context, prov providers.Provider, m
 // 超长按 rune 截尾保留最近；调用方无需持锁。
 func (e *Engine) recentTranscript(threadID string, maxMsgs, maxRunes int) string {
 	e.mu.Lock()
-	e.ensureMsgsLocked(threadID)
+	if !e.ensureMsgsLocked(threadID) {
+		e.warnConvLoadFailureLocked(threadID, "读二判证据")
+	}
 	var msgs []domain.Message
 	if t, ok := e.threads[threadID]; ok {
 		msgs = append([]domain.Message(nil), t.Messages...)

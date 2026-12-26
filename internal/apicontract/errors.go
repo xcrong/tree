@@ -11,6 +11,10 @@ import "errors"
 var (
 	ErrNotFound = errors.New("")
 	ErrConflict = errors.New("")
+	// ErrStorage 是内部存储读错（状态库大字段/消息流懒载入失败等，可重试）：
+	// 会话本身存在，绝不能伪装成 ErrNotFound（404 会让前端以为会话被删）。
+	// transport.statusFor 把它映射为 503，其余未包装哨兵的业务错仍按 400。
+	ErrStorage = errors.New("")
 )
 
 // 供应商/更新业务哨兵，供 ProviderStore/Updater 实现按 %w 包装，

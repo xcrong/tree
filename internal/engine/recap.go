@@ -29,6 +29,7 @@ func (e *Engine) startRecap(ctx context.Context, threadID string, prov providers
 	}
 	e.mu.Lock()
 	if !e.ensureMsgsLocked(threadID) {
+		e.warnConvLoadFailureLocked(threadID, "轮末小结")
 		e.mu.Unlock()
 		return
 	}
@@ -207,6 +208,9 @@ func (e *Engine) storeRecap(threadID string, index int, text string) {
 	e.mu.Lock()
 	h, ok := e.convLocked(threadID)
 	if !ok || *h.status == domain.StatusArchived {
+		if !ok {
+			e.warnConvLoadFailureLocked(threadID, "落盘轮末小结")
+		}
 		e.mu.Unlock()
 		return
 	}

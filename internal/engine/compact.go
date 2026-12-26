@@ -210,13 +210,14 @@ func callResultSplit(msgs []domain.Message, s int) bool {
 	return true
 }
 
-// snapshotMsgsLocked 取Thread消息快照与归档态（调用方须持有 e.mu）；不存在回 exists=false。
-func (e *Engine) snapshotMsgsLocked(threadID string) (snap []domain.Message, archived bool, exists bool) {
+// snapshotMsgsLocked 取Thread消息快照与归档态（调用方须持有 e.mu）；不存在或懒载入失败回 exists=false
+// 且 err 为统一不可达错误（真不存在是 ErrNotFound，读失败是 ErrStorage）。
+func (e *Engine) snapshotMsgsLocked(threadID string) (snap []domain.Message, archived bool, err error) {
 	h, ok := e.convLocked(threadID)
 	if !ok {
-		return nil, false, false
+		return nil, false, e.convUnreachableErrLocked(threadID)
 	}
-	return append([]domain.Message(nil), (*h.msgs)...), *h.status == domain.StatusArchived, true
+	return append([]domain.Message(nil), (*h.msgs)...), *h.status == domain.StatusArchived, nil
 }
 
 // isCompactOnly 判压缩块独占的 user 消息（与前端 segSplit.isCompactOnly 同口径）。
@@ -345,10 +346,10 @@ func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, kept
 // 调用方须持有 threadLock，e.mu 只短持快照与源构造；返回 (快照, 保留起点, 规范源, 累计省略字符数)。
 func (e *Engine) compactPreflight(threadID string, keepBudget int) ([]domain.Message, int, string, int, error) {
 	e.mu.Lock()
-	snap, archived, exists := e.snapshotMsgsLocked(threadID)
+	snap, archived, serr := e.snapshotMsgsLocked(threadID)
 	e.mu.Unlock()
-	if !exists {
-		return nil, 0, "", 0, fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
+	if serr != nil {
+		return nil, 0, "", 0, serr
 	}
 	if archived {
 		return nil, 0, "", 0, fmt.Errorf("Thread %s 已归档，跳过压缩%w", threadID, apicontract.ErrConflict)

@@ -208,9 +208,10 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 	e.mu.Lock()
 	h, ok := e.convLocked(threadID)
 	if !ok {
+		err := e.convUnreachableErrLocked(threadID)
 		e.mu.Unlock()
 		slog.Warn("prompt 拒绝：Thread不可访问", "thread", threadID, "known", len(e.threads)+len(e.subThreads))
-		return "", e.convUnreachableErrLocked(threadID)
+		return "", err
 	}
 	// 归档判定须先于 running（跑中归档合法，旧口径先回已归档）。
 	if *h.status == domain.StatusArchived {

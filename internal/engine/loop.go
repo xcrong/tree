@@ -90,6 +90,10 @@ type Engine struct {
 	// 还没读成功）。它让上游能把「读失败」与「会话不存在」区分开（不误报 404），
 	// 载入成功或会话被删即摘除。缺失即无失败记录，故与 bigLoaded 分离：失败不等于已载入。
 	bigLoadErr map[string]error
+	// msgsLoadErr 记最近一次消息流懒载入的失败原因（由 e.mu 保护，口径同 bigLoadErr）：
+	// 消息流读失败同样是「会话在但读不出来」，不得伪装成 404 或静默当空历史继续跑；
+	// 载入成功或会话被删即摘除，下次访问再重试读盘。
+	msgsLoadErr map[string]error
 
 	// 状态库脏集合（由 e.mu 保护）：单点变异只标脏，flushStateLocked 合成一个
 	// StateDelta 在单事务内落盘；deleted* 在 Apply 中优先于写入。
@@ -160,6 +164,7 @@ func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engin
 		msgsLoaded:      map[string]bool{},
 		bigLoaded:       map[string]bool{},
 		bigLoadErr:      map[string]error{},
+		msgsLoadErr:     map[string]error{},
 		dirtyThreads:    map[string]bool{},
 		dirtyBig:        map[string]bool{},
 		dirtyBranches:   map[string]bool{},
@@ -266,19 +271,41 @@ func (e *Engine) ensureBigLocked(id string) bool {
 	return true
 }
 
+// convReadErrLocked 返回该会话最近一次懒载入失败原因（大字段优先，其次消息流；调用方须持 e.mu）。
+// 无失败记录回 nil（表示会话不存在或可正常载入）。
+func (e *Engine) convReadErrLocked(id string) error {
+	if err := e.bigLoadErr[id]; err != nil {
+		return err
+	}
+	return e.msgsLoadErr[id]
+}
+
+// warnConvLoadFailureLocked 在会话存在但懒载入失败时 warn 留痕（调用方须持 e.mu）：
+// 原 convLocked 失败分支多静默返回，读失败被当成「会话已删/已归档」而没有任何日志。
+// 会话真不存在（无失败记录）时保持原有静默口径。
+func (e *Engine) warnConvLoadFailureLocked(id, site string) {
+	if err := e.convReadErrLocked(id); err != nil {
+		slog.Warn("会话懒载入失败，跳过"+site, "thread", id, "err", err.Error())
+	}
+}
+
 // convUnreachableErrLocked 是「取不到该会话」的统一错误构造（调用方须持有 e.mu）：
-// 真不存在仍回 404 口径（文案逐字不变）；会话在但大字段读失败是内部读错，
-// 不能伪装成不存在（用户会以为会话被删，且掩盖了 DB 故障需重试的事实），
-// 故显式失败并带上原始原因，让上层日志/客户端都能辨识。
+// 真不存在仍回 404 口径（文案逐字不变）；会话在但大字段/消息流读失败是内部读错，
+// 不能伪装成不存在（用户会以为会话被删，且掩盖了存储故障需重试的事实），
+// 故显式失败并带 ErrStorage 哨兵（transport 映射 503）与原始原因。
 func (e *Engine) convUnreachableErrLocked(id string) error {
 	if err := e.bigLoadErr[id]; err != nil {
-		return fmt.Errorf("Thread %s 读取失败：状态库大字段载入出错（%v），稍后重试", id, err)
+		return fmt.Errorf("Thread %s 读取失败：状态库大字段载入出错（%v），稍后重试%w", id, err, apicontract.ErrStorage)
+	}
+	if err := e.msgsLoadErr[id]; err != nil {
+		return fmt.Errorf("Thread %s 读取失败：消息流载入出错（%v），稍后重试%w", id, err, apicontract.ErrStorage)
 	}
 	return fmt.Errorf("Thread %s 不存在%w", id, apicontract.ErrNotFound)
 }
 
 // ensureMsgsLocked 保证 id 的消息流已在内存（调用方须持有 e.mu）。
-// 未载入时按需读盘填回 Messages，并把已落盘计数校正为实际条数；读失败只 warn 回 false。
+// 未载入时按需读盘填回 Messages，并把已落盘计数校正为实际条数；读失败记入 msgsLoadErr 回 false，
+// 下次访问重试读盘（成功即摘除失败记录并校正计数）。
 func (e *Engine) ensureMsgsLocked(id string) bool {
 	t, isT := e.threads[id]
 	s, isS := e.subThreads[id]
@@ -293,11 +320,16 @@ func (e *Engine) ensureMsgsLocked(id string) bool {
 	}
 	if e.storeDir == "" {
 		e.msgsLoaded[id] = true
+		delete(e.msgsLoadErr, id)
 		return true
 	}
 	msgs, err := domain.LoadThreadMessages(e.storeDir, id)
 	if err != nil {
-		slog.Warn("Thread 消息懒载入失败", "thread", id, "err", err.Error())
+		// 同一原因只 warn 一次：失败后每次访问都会重试，逐次刷屏会把日志淹掉。
+		if prev := e.msgsLoadErr[id]; prev == nil || prev.Error() != err.Error() {
+			slog.Warn("Thread 消息懒载入失败", "thread", id, "err", err.Error())
+		}
+		e.msgsLoadErr[id] = err
 		return false
 	}
 	if isT {
@@ -307,6 +339,7 @@ func (e *Engine) ensureMsgsLocked(id string) bool {
 	}
 	e.persisted[id] = len(msgs)
 	e.msgsLoaded[id] = true
+	delete(e.msgsLoadErr, id)
 	return true
 }
 
@@ -523,8 +556,9 @@ func (e *Engine) ResumeThread(threadID string) error {
 	e.mu.Lock()
 	h, ok := e.convLocked(threadID)
 	if !ok {
+		err := e.convUnreachableErrLocked(threadID)
 		e.mu.Unlock()
-		return e.convUnreachableErrLocked(threadID)
+		return err
 	}
 	if *h.status != domain.StatusPaused && *h.status != domain.StatusSuspended {
 		e.mu.Unlock()

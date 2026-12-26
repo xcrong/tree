@@ -146,6 +146,7 @@ func (e *Engine) fillInterruptedToolCalls(threadID string, remaining []providers
 	e.mu.Lock()
 	h, ok := e.convLocked(threadID)
 	if !ok {
+		e.warnConvLoadFailureLocked(threadID, "打断收尾补工具结果")
 		e.mu.Unlock()
 		return
 	}
@@ -263,6 +264,9 @@ func (e *Engine) appendToolResult(threadID, callID, toolName string, res tools.R
 	e.mu.Lock()
 	h, ok := e.convLocked(threadID)
 	if !ok || *h.status == domain.StatusArchived {
+		if !ok {
+			e.warnConvLoadFailureLocked(threadID, "落盘工具结果")
+		}
 		e.mu.Unlock()
 		return domain.Message{}, 0, false
 	}
@@ -287,6 +291,7 @@ func (e *Engine) appendToolResult(threadID, callID, toolName string, res tools.R
 	// 归档封存守卫在 appendMessageLocked 内（与 setStatus 同口径，只有归档方法能解封）。
 	h, ok = e.convLocked(threadID)
 	if !ok {
+		e.warnConvLoadFailureLocked(threadID, "落盘工具结果")
 		return domain.Message{}, 0, false
 	}
 	tm := stampMsg(domain.Message{

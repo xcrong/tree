@@ -662,6 +662,8 @@ func (e *Engine) bumpRevSaveLocked(id string) (base, rev uint64) {
 	base, rev = e.bumpRevLocked(id)
 	if h, ok := e.convLocked(id); ok {
 		h.save()
+	} else {
+		e.warnConvLoadFailureLocked(id, "版本落盘")
 	}
 	return base, rev
 }

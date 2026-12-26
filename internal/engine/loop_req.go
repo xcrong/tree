@@ -31,7 +31,7 @@ func (e *Engine) buildReqErr(threadID string) (*providers.ChatReq, error) {
 func (e *Engine) buildReqErrWithEffort(threadID, effortOverride string) (*providers.ChatReq, error) {
 	// 先锁内快照Thread（含绑定，并按需载入消息），锁外解析模型并转换（避免 resolver 在 e.mu 内阻塞）。
 	e.mu.Lock()
-	e.ensureMsgsLocked(threadID)
+	ensureOK := e.ensureMsgsLocked(threadID)
 	var kind domain.ThreadKind
 	var workspaces []domain.Workspace
 	var msgs []domain.Message
@@ -40,6 +40,11 @@ func (e *Engine) buildReqErrWithEffort(threadID, effortOverride string) (*provid
 	isThread := false
 	exists := false
 	if t, ok := e.threads[threadID]; ok {
+		if !ensureOK {
+			err := e.convUnreachableErrLocked(threadID)
+			e.mu.Unlock()
+			return nil, err
+		}
 		exists = true
 		isThread = true
 		kind = t.Kind
@@ -52,6 +57,11 @@ func (e *Engine) buildReqErrWithEffort(threadID, effortOverride string) (*provid
 			msgs[i].Blocks = append([]domain.Block(nil), t.Messages[i].Blocks...)
 		}
 	} else if s, ok := e.subThreads[threadID]; ok {
+		if !ensureOK {
+			err := e.convUnreachableErrLocked(threadID)
+			e.mu.Unlock()
+			return nil, err
+		}
 		exists = true
 		isThread = false
 		kind = s.Kind
@@ -251,6 +261,9 @@ func (e *Engine) appendAssistant(threadID string, msg providers.Message) (domain
 	// 归档封存守卫与 appendMessageLocked 同口径（与 setStatus 同口径，只有归档方法能解封）。
 	h, ok := e.convLocked(threadID)
 	if !ok || *h.status == domain.StatusArchived {
+		if !ok {
+			e.warnConvLoadFailureLocked(threadID, "落盘 assistant 消息")
+		}
 		return domain.Message{}, 0, 0, 0, false
 	}
 	sm := stampMsg(domain.Message{Role: msg.Role, Blocks: providerBlocksToThread(msg.Blocks)})

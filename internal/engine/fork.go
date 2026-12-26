@@ -60,7 +60,7 @@ func (e *Engine) ForkThread(_ context.Context, threadID string, messageIndex int
 		return domain.Thread{}, fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
 	if !e.ensureMsgsLocked(threadID) {
-		return domain.Thread{}, fmt.Errorf("Thread %s 消息载入失败", threadID)
+		return domain.Thread{}, e.convUnreachableErrLocked(threadID)
 	}
 	src := e.threads[threadID]
 	if messageIndex < 0 || messageIndex >= len(src.Messages) {

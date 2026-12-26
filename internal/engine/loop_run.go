@@ -140,6 +140,7 @@ func (e *Engine) commitTerminalLocked(childID string, persistChild bool) {
 func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, truncated, empty, unknownTool, judgeCont bool, contStrikes int, text, wakeSummary string) (string, int, uint64, uint64, wakeStart) {
 	h, ok := e.convLocked(threadID)
 	if !ok {
+		e.warnConvLoadFailureLocked(threadID, "零工具收尾")
 		return "gone", 0, 0, 0, wakeStart{}
 	}
 	// 零工具收尾是稳定空隙：先 drain 排队 steer（否则 continue-new 探测看不到队列里的转向）。
@@ -272,6 +273,8 @@ func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, 
 		}
 		base, rev = e.bumpRevLocked(threadID)
 		persistChild = true
+	} else if !ok {
+		e.warnConvLoadFailureLocked(threadID, "失败终态")
 	}
 	// 子失败尾态与父 done 入队同事务提交（单次 flushStateLocked）。
 	parentID, queued := e.wakeParentLocked(threadID, false, wakeSummary)
@@ -309,6 +312,8 @@ func (e *Engine) finishCancelWithSteer(threadID, taskID string, turnBaseMsgs int
 		*h.status = domain.StatusCancelled
 		base, rev = e.bumpRevLocked(threadID)
 		h.save()
+	} else if !ok {
+		e.warnConvLoadFailureLocked(threadID, "取消终态")
 	}
 	e.mu.Unlock()
 	e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Payload: string(domain.StatusCancelled), Rev: rev, BaseRev: base})
