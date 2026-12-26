@@ -22,29 +22,11 @@ type (
 	DefaultsInfo         = apicontract.DefaultsInfo
 	ModelDetailDTO       = apicontract.ModelDetailDTO
 	ProviderModelsResult = apicontract.ProviderModelsResult
+	// 更新回包同源下沉 apicontract：updater 产出它们，故不能再真身定义在本包（否则
+	// updater 只能反向 import transport）。别名保持 transport 内外引用面不变。
+	UpdateInfo   = apicontract.UpdateInfo
+	UpdateResult = apicontract.UpdateResult
 )
-
-// UpdateInfo 是 GET /api/version 的回包（小驼峰键）。
-type UpdateInfo struct {
-	CurrentVersion string `json:"currentVersion"`
-	LatestVersion  string `json:"latestVersion"`
-	HasUpdate      bool   `json:"hasUpdate"`
-	Cached         bool   `json:"cached"`
-	CanRollback    bool   `json:"canRollback"`
-	ReleaseName    string `json:"releaseName,omitempty"`
-	ReleaseBody    string `json:"releaseBody,omitempty"`
-	ReleaseURL     string `json:"releaseURL,omitempty"`
-	PublishedAt    string `json:"publishedAt,omitempty"`
-	Warning        string `json:"warning,omitempty"`
-}
-
-// UpdateResult 是 POST /api/update 与 POST /api/rollback 的回包。
-type UpdateResult struct {
-	Updated         bool   `json:"updated"`
-	Version         string `json:"version,omitempty"`
-	AlreadyUpToDate bool   `json:"alreadyUpToDate,omitempty"`
-	Message         string `json:"message,omitempty"`
-}
 
 // ---------- DTO ----------
 

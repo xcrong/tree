@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xcrong/tree/internal/transport"
+	"github.com/xcrong/tree/internal/apicontract"
 )
 
 // fakeReleaseServer 返回固定 release JSON 的测试服务。
@@ -60,7 +60,7 @@ func writeTemp(t *testing.T, dir string, data []byte) (string, error) {
 }
 
 // primeCache 注入一条新鲜缓存（绕过网络），模拟 CheckUpdate 已缓存的判定。
-func primeCache(u *Updater, info transport.UpdateInfo) {
+func primeCache(u *Updater, info apicontract.UpdateInfo) {
 	u.mu.Lock()
 	u.cached = info
 	u.cachedAt = time.Now()

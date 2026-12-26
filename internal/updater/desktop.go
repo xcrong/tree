@@ -11,7 +11,7 @@ import (
 	"runtime"
 	"sync"
 
-	"github.com/xcrong/tree/internal/transport"
+	"github.com/xcrong/tree/internal/apicontract"
 )
 
 const (
@@ -132,4 +132,4 @@ func (d *desktopStrategy) restart(exe string) bool {
 }
 
 // desktopErrNoBackup 统一无备份哨兵，transport 按 ErrNoBackup 回 409。
-func desktopErrNoBackup() error { return fmt.Errorf("%w", transport.ErrNoBackup) }
+func desktopErrNoBackup() error { return fmt.Errorf("%w", apicontract.ErrNoBackup) }

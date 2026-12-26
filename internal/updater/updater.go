@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xcrong/tree/internal/transport"
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/version"
 )
 
@@ -44,7 +44,7 @@ type Strategy struct {
 	// BackupExists 供 CheckUpdate 填 CanRollback；nil 时查裸二进制 .backup。
 	BackupExists func() bool
 	// Rollback 把上版备份换回；nil 时走 CLI 裸二进制回滚（exe+".backup"）。
-	// 返回 transport.ErrNoBackup 时 transport 按哨兵回 409。
+	// 返回 apicontract.ErrNoBackup 时 transport 按哨兵回 409。
 	Rollback func(exe string) error
 	// ReadVersion 探测回滚后产物的版本；nil 时走 CLI 的 `exe --version`。
 	ReadVersion func(exe string) string
@@ -52,11 +52,12 @@ type Strategy struct {
 	DevErr string
 }
 
-// Updater 实现 transport.Updater：内存缓存（mutex+时间戳）+ 原地替换。
+// Updater 满足 transport.Updater 接口（结构化类型，故本包不必 import transport）：
+// 内存缓存（mutex+时间戳）+ 原地替换。
 type Updater struct {
 	current  string
 	mu       sync.Mutex
-	cached   transport.UpdateInfo
+	cached   apicontract.UpdateInfo
 	cachedAt time.Time
 	// lastRel/lastETag 是最近一次 releases/latest 的原始回包与 ETag：再请求带
 	// If-None-Match，304（GitHub 对 304 不记限流配额）直接复用 lastRel，省匿名配额。
@@ -145,7 +146,7 @@ func (u *Updater) abortPrepare() {
 
 // CheckUpdate 查更新：非 force 读内存缓存（20 分钟）；失败先回缓存带 Warning，
 // 再失败回 hasUpdate=false 带 Warning。prerelease/draft 视为无可用更新。
-func (u *Updater) CheckUpdate(ctx context.Context, force bool) (transport.UpdateInfo, error) {
+func (u *Updater) CheckUpdate(ctx context.Context, force bool) (apicontract.UpdateInfo, error) {
 	u.mu.Lock()
 	cached, cachedAt := u.cached, u.cachedAt
 	fresh := !cachedAt.IsZero() && time.Since(cachedAt) < updateCacheTTL
@@ -163,7 +164,7 @@ func (u *Updater) CheckUpdate(ctx context.Context, force bool) (transport.Update
 			out.Warning = "更新检查失败，已回退缓存：" + err.Error()
 			return out, nil
 		}
-		return transport.UpdateInfo{
+		return apicontract.UpdateInfo{
 			CurrentVersion: u.current, HasUpdate: false,
 			CanRollback: u.canRollback(), Warning: "更新检查失败：" + err.Error(),
 		}, nil
@@ -175,8 +176,8 @@ func (u *Updater) CheckUpdate(ctx context.Context, force bool) (transport.Update
 }
 
 // fetchLatest 拉 releases/latest 并组装 UpdateInfo（纯网络+判定，无缓存读写）。
-func (u *Updater) fetchLatest(ctx context.Context) (transport.UpdateInfo, error) {
-	base := transport.UpdateInfo{CurrentVersion: u.current, CanRollback: u.canRollback()}
+func (u *Updater) fetchLatest(ctx context.Context) (apicontract.UpdateInfo, error) {
+	base := apicontract.UpdateInfo{CurrentVersion: u.current, CanRollback: u.canRollback()}
 	rel, err := u.fetchReleaseMeta(ctx)
 	if err != nil {
 		base.Warning = "更新检查失败：" + err.Error()
@@ -204,10 +205,10 @@ func (u *Updater) fetchLatest(ctx context.Context) (transport.UpdateInfo, error)
 // PerformUpdate 下载对版资产并原子替换（保留 .backup）。更新决策只看本次 fetchRelease
 // 拿到的 release 与当前版本直接比较，不读 CheckUpdate 缓存的 HasUpdate（最多滞后 20 分钟）：
 // 仅新于当前才装，否则回 {AlreadyUpToDate:true} 由 transport 回 200（不 500）。
-func (u *Updater) PerformUpdate(ctx context.Context) (transport.UpdateResult, error) {
+func (u *Updater) PerformUpdate(ctx context.Context) (apicontract.UpdateResult, error) {
 	rel, err := u.fetchRelease(ctx)
 	if err != nil {
-		return transport.UpdateResult{}, fmt.Errorf("更新检查失败：%w", err)
+		return apicontract.UpdateResult{}, fmt.Errorf("更新检查失败：%w", err)
 	}
 	latest := strings.TrimSpace(rel.TagName)
 	var rejectMsg string
@@ -219,83 +220,83 @@ func (u *Updater) PerformUpdate(ctx context.Context) (transport.UpdateResult, er
 	}
 	if rejectMsg != "" {
 		u.setCache(rel, false, u.canRollback())
-		return transport.UpdateResult{Updated: false, AlreadyUpToDate: true, Version: u.current, Message: rejectMsg}, nil
+		return apicontract.UpdateResult{Updated: false, AlreadyUpToDate: true, Version: u.current, Message: rejectMsg}, nil
 	}
 	asset, err := u.matchAssetFor(rel.Assets, runtime.GOOS, runtime.GOARCH)
 	if err != nil {
-		return transport.UpdateResult{}, err
+		return apicontract.UpdateResult{}, err
 	}
 	exe, err := u.locateExe()
 	if err != nil {
-		return transport.UpdateResult{}, err
+		return apicontract.UpdateResult{}, err
 	}
 	if u.isDevExe(exe) {
 		msg := updateDevErr
 		if u.strategy.DevErr != "" {
 			msg = u.strategy.DevErr
 		}
-		return transport.UpdateResult{}, fmt.Errorf("%s", msg)
+		return apicontract.UpdateResult{}, fmt.Errorf("%s", msg)
 	}
 	dir := filepath.Dir(exe)
 	dl, err := u.downloadFile(ctx, asset.BrowserDownloadURL, dir)
 	if err != nil {
-		return transport.UpdateResult{}, err
+		return apicontract.UpdateResult{}, err
 	}
 	defer os.Remove(dl) // 成功路径 rename 后文件已不在，失败路径清残留
 	// 三态：present=false 才允许跳过校验；下载/解析失败直接中止，不得 fail-open。
 	sums, present, err := u.fetchChecksums(ctx, rel)
 	if err != nil {
-		return transport.UpdateResult{}, err
+		return apicontract.UpdateResult{}, err
 	}
 	if present {
 		if err := verifyChecksum(dl, sums, asset.Name); err != nil {
-			return transport.UpdateResult{}, err
+			return apicontract.UpdateResult{}, err
 		}
 	}
 	if u.strategy.Install != nil {
 		if err := u.strategy.Install(ctx, dl, exe, rel, asset); err != nil {
-			return transport.UpdateResult{}, err
+			return apicontract.UpdateResult{}, err
 		}
 	} else if err := installBinary(dl, exe); err != nil {
-		return transport.UpdateResult{}, err
+		return apicontract.UpdateResult{}, err
 	}
 	// 成功保留 .backup 供回滚；缓存版本号口径与实际安装一致（本次 rel.TagName）
 	u.setCache(rel, false, true)
-	return transport.UpdateResult{
+	return apicontract.UpdateResult{
 		Updated: true, Version: latest,
 		Message: "更新成功，正在重启",
 	}, nil
 }
 
 // Rollback 把上版备份原子换回（当前 exe 可丢弃不保留，避免链式混乱）。
-// 桌面形态经 Strategy.Rollback / ReadVersion 注入；无 .backup 包 transport.ErrNoBackup，
+// 桌面形态经 Strategy.Rollback / ReadVersion 注入；无 .backup 包 apicontract.ErrNoBackup，
 // transport 按哨兵判 409。
-func (u *Updater) Rollback(_ context.Context) (transport.UpdateResult, error) {
+func (u *Updater) Rollback(_ context.Context) (apicontract.UpdateResult, error) {
 	exe, err := u.locateExe()
 	if err != nil {
-		return transport.UpdateResult{}, err
+		return apicontract.UpdateResult{}, err
 	}
 	if u.strategy.Rollback != nil {
 		if err := u.strategy.Rollback(exe); err != nil {
-			return transport.UpdateResult{}, err
+			return apicontract.UpdateResult{}, err
 		}
 	} else {
 		backup := exe + updateBackupSuffix
 		if _, err := os.Stat(backup); err != nil {
-			return transport.UpdateResult{}, fmt.Errorf("%w", transport.ErrNoBackup)
+			return apicontract.UpdateResult{}, fmt.Errorf("%w", apicontract.ErrNoBackup)
 		}
 		if runtime.GOOS == "windows" {
 			// Windows rename 不覆盖已存在目标，先删当前 exe。
 			if err := os.Remove(exe); err != nil && !os.IsNotExist(err) {
-				return transport.UpdateResult{}, fmt.Errorf("回滚清理当前二进制失败: %w", err)
+				return apicontract.UpdateResult{}, fmt.Errorf("回滚清理当前二进制失败: %w", err)
 			}
 		}
 		if err := os.Rename(backup, exe); err != nil {
-			return transport.UpdateResult{}, fmt.Errorf("回滚替换失败: %w", err)
+			return apicontract.UpdateResult{}, fmt.Errorf("回滚替换失败: %w", err)
 		}
 		_ = os.Chmod(exe, 0o755)
 	}
-	return transport.UpdateResult{
+	return apicontract.UpdateResult{
 		Updated: true, Version: u.readVersion(exe), Message: "已回滚到上版，正在重启",
 	}, nil
 }
@@ -340,7 +341,7 @@ func (u *Updater) ScheduleRestart() {
 
 // setCache 以本次拉取的 release 刷新缓存，LatestVersion 统一取 rel.TagName。
 func (u *Updater) setCache(rel ReleaseInfo, hasUpdate, canRollback bool) {
-	info := transport.UpdateInfo{
+	info := apicontract.UpdateInfo{
 		CurrentVersion: u.current,
 		LatestVersion:  strings.TrimSpace(rel.TagName),
 		HasUpdate:      hasUpdate,

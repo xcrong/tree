@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/xcrong/tree/internal/transport"
+	"github.com/xcrong/tree/internal/apicontract"
 )
 
 // 缺陷 3 复现：release 带 checksums.txt 但下载/解析失败时，旧实现把错误当成“无校验文件”
@@ -107,7 +107,7 @@ func TestPerformUpdateUsesFetchedReleaseDespiteStaleCache(t *testing.T) {
 		t.Fatalf("写假 exe 失败: %v", err)
 	}
 	u := newTestUpdater(t, exe, srv.URL)
-	primeCache(u, transport.UpdateInfo{CurrentVersion: "1.0.0", LatestVersion: "1.0.0", HasUpdate: false})
+	primeCache(u, apicontract.UpdateInfo{CurrentVersion: "1.0.0", LatestVersion: "1.0.0", HasUpdate: false})
 	u.downloadFile = func(_ context.Context, _, dir string) (string, error) {
 		return writeTemp(t, dir, []byte("new-binary"))
 	}
@@ -151,7 +151,7 @@ func TestPerformUpdateRejectsRemoteNotNewerThanCurrent(t *testing.T) {
 				t.Fatalf("写假 exe 失败: %v", err)
 			}
 			u := newTestUpdater(t, exe, srv.URL)
-			primeCache(u, transport.UpdateInfo{CurrentVersion: "1.0.0", LatestVersion: "v9.9.9", HasUpdate: true})
+			primeCache(u, apicontract.UpdateInfo{CurrentVersion: "1.0.0", LatestVersion: "v9.9.9", HasUpdate: true})
 			var downloads atomic.Int64
 			u.downloadFile = func(context.Context, string, string) (string, error) {
 				downloads.Add(1)
@@ -233,7 +233,7 @@ func TestPerformUpdateCachesInstalledTag(t *testing.T) {
 		t.Fatalf("写假 exe 失败: %v", err)
 	}
 	u := newTestUpdater(t, exe, srv.URL)
-	primeCache(u, transport.UpdateInfo{CurrentVersion: "1.0.0", LatestVersion: "v9.9.9", HasUpdate: true})
+	primeCache(u, apicontract.UpdateInfo{CurrentVersion: "1.0.0", LatestVersion: "v9.9.9", HasUpdate: true})
 	u.downloadFile = func(_ context.Context, _, dir string) (string, error) {
 		return writeTemp(t, dir, []byte("new-binary"))
 	}
