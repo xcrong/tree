@@ -52,6 +52,18 @@ type Strategy struct {
 	DevErr string
 }
 
+// updateOp 是 u.op 的状态：空闲 / 该操作在途 / 更新已完成、进程等待重启。
+// 重启待定没有复位路径：进程重启后内存状态自然重建，且更新已落地，任何再写 exe 的动作
+// 都会破坏刚装好的产物与 .backup。
+type updateOp uint8
+
+const (
+	opIdle updateOp = iota
+	opUpdating
+	opRollingBack
+	opRestartPending
+)
+
 // Updater 满足 transport.Updater 接口（结构化类型，故本包不必 import transport）：
 // 内存缓存（mutex+时间戳）+ 原地替换。
 type Updater struct {
@@ -78,6 +90,13 @@ type Updater struct {
 	// quit 是进程退出回调：桌面壳注入 app.Quit，CLI 交接重启注入 finish
 	// （svc.Shutdown 释放端口 + 按归属删 pidfile）；nil 时 os.Exit(0)。
 	quit func()
+
+	// opMu 串行化在线更新与回滚（含成功后的「重启待定」窗口），刻意不并进 u.mu：
+	// u.mu 护的是 CheckUpdate 缓存，临界区只几条赋值、且缓存查询必须随时可并发；
+	// 而「操作在途」要跨越整轮下载＋安装（秒级到分钟），共锁会把只读查询堵在网络/安装后面，
+	// 两类调用交叉持锁也易成环。这把锁只护 u.op 一个字段，临界区仅判读与赋值。
+	opMu sync.Mutex
+	op   updateOp
 
 	// 测试注入点（替换外部依赖与环境判定，判定/替换逻辑本身不替换）：
 	// New 填生产默认实现，单测按需覆盖。
@@ -206,6 +225,10 @@ func (u *Updater) fetchLatest(ctx context.Context) (apicontract.UpdateInfo, erro
 // 拿到的 release 与当前版本直接比较，不读 CheckUpdate 缓存的 HasUpdate（最多滞后 20 分钟）：
 // 仅新于当前才装，否则回 {AlreadyUpToDate:true} 由 transport 回 200（不 500）。
 func (u *Updater) PerformUpdate(ctx context.Context) (apicontract.UpdateResult, error) {
+	if err := u.claimOp(opUpdating); err != nil {
+		return apicontract.UpdateResult{}, err
+	}
+	defer u.releaseOp(opUpdating) // 失败/已是最新等提前返回都释放，成功路径由 markRestartPending 接管
 	rel, err := u.fetchRelease(ctx)
 	if err != nil {
 		return apicontract.UpdateResult{}, fmt.Errorf("更新检查失败：%w", err)
@@ -262,6 +285,7 @@ func (u *Updater) PerformUpdate(ctx context.Context) (apicontract.UpdateResult, 
 	}
 	// 成功保留 .backup 供回滚；缓存版本号口径与实际安装一致（本次 rel.TagName）
 	u.setCache(rel, false, true)
+	u.markRestartPending()
 	return apicontract.UpdateResult{
 		Updated: true, Version: latest,
 		Message: "更新成功，正在重启",
@@ -272,6 +296,10 @@ func (u *Updater) PerformUpdate(ctx context.Context) (apicontract.UpdateResult, 
 // 桌面形态经 Strategy.Rollback / ReadVersion 注入；无 .backup 包 apicontract.ErrNoBackup，
 // transport 按哨兵判 409。
 func (u *Updater) Rollback(_ context.Context) (apicontract.UpdateResult, error) {
+	if err := u.claimOp(opRollingBack); err != nil {
+		return apicontract.UpdateResult{}, err
+	}
+	defer u.releaseOp(opRollingBack)
 	exe, err := u.locateExe()
 	if err != nil {
 		return apicontract.UpdateResult{}, err
@@ -296,9 +324,49 @@ func (u *Updater) Rollback(_ context.Context) (apicontract.UpdateResult, error) 
 		}
 		_ = os.Chmod(exe, 0o755)
 	}
+	u.markRestartPending()
 	return apicontract.UpdateResult{
 		Updated: true, Version: u.readVersion(exe), Message: "已回滚到上版，正在重启",
 	}, nil
+}
+
+// claimOp 抢占串行槽：已有更新/回滚在途、或更新已完成待重启，一律立刻拒绝并不做任何
+// 下载/安装——并发两轮下载会互相覆盖 exe 与 .backup，甚至一边替换一边校验。
+// 错误包 apicontract.ErrConflict 交给 transport.statusFor 转 409；文案点明「哪种在途」，
+// 用户才知道该等更新还是等回滚（只说「忙」无从判断）。
+func (u *Updater) claimOp(next updateOp) error {
+	u.opMu.Lock()
+	defer u.opMu.Unlock()
+	switch u.op {
+	case opUpdating:
+		return fmt.Errorf("在线更新正在进行中，请稍候：%w", apicontract.ErrConflict)
+	case opRollingBack:
+		return fmt.Errorf("回滚正在进行中，请稍候：%w", apicontract.ErrConflict)
+	case opRestartPending:
+		// transport 写完 200 才 ScheduleRestart（延迟 500ms 交接）：这段窗口内放行第二发，
+		// 会让即将被替换的进程再跑一轮下载/安装，装好的产物与 .backup 都可能被改坏。
+		return fmt.Errorf("更新已完成，正在等待重启：%w", apicontract.ErrConflict)
+	}
+	u.op = next
+	return nil
+}
+
+// releaseOp 只清自己持有的那一种在途态，不抹掉「重启待定」：成功路径先 markRestartPending，
+// 随后 defer 无条件执行，若这里一律置空闲就会把刚置上的待重启状态吃掉。
+func (u *Updater) releaseOp(held updateOp) {
+	u.opMu.Lock()
+	if u.op == held {
+		u.op = opIdle
+	}
+	u.opMu.Unlock()
+}
+
+// markRestartPending 在安装/回滚成功后落「重启待定」，直到进程重启才失效（不复位）：
+// 重启失败（交接子进程拉不起来、进程继续存活）也只记日志，不放开写 exe 的路径。
+func (u *Updater) markRestartPending() {
+	u.opMu.Lock()
+	u.op = opRestartPending
+	u.opMu.Unlock()
 }
 
 // readVersion 按策略探测产物版本；CLI 零值策略下逐字复用 readBinaryVersion。
