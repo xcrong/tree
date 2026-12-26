@@ -1,0 +1,88 @@
+# 日常门禁：每次 push/PR 到 main 都跑，不再只在打 tag 发版时才跑。
+# 覆盖与发版前 pre-push 同口径的基础校验，并补上此前只在本地口头约定、进不了门禁的项目：
+#   - Go：gofmt / go vet / 单测 / -race（核心并发包，见 go-test job）；
+#   - 前端：bun run lint（oxlint + check-css + check-i18n + check-storage）与 build（tsc+vite）；
+#   - 前端单测（web/src 的 bun test）与 worker 单测/类型检查；
+#   - 桌面壳独立模块（desktop/）gofmt + go vet（根模块的 go vet 够不到它）。
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: 安装测试依赖（grep/find 测试需 rg/fd，ubuntu runner 默认不带）
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep fd-find
+      - name: gofmt / go vet / 定向单测
+        shell: bash
+        run: |
+          test -z "$(gofmt -l cmd internal)" || { echo "gofmt 未通过"; gofmt -l cmd internal; exit 1; }
+          go vet ./...
+          go test ./internal/... ./cmd/...
+
+  go-race:
+    # 并发/重启/中断是 tree 最贵的 bug 来源，但 -race 此前只在注释里提过、从没进门禁。
+    # 只挑状态与编排的核心包（跑全量 -race 耗时过长，不适合每次 push）。
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: 安装测试依赖（grep/find 测试需 rg/fd）
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep fd-find
+      - name: go test -race（domain/engine/transport/events）
+        run: go test -race ./internal/domain/... ./internal/engine/... ./internal/transport/... ./internal/events/...
+
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+      - name: 安装依赖
+        run: cd web && bun install --frozen-lockfile
+      - name: lint + 构建 + 前端单测
+        run: |
+          cd web
+          bun run lint
+          bun run build
+          bun test src/
+
+  worker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+      - name: 安装依赖
+        run: cd worker && bun install --frozen-lockfile
+      - name: 类型检查 + 单测
+        run: |
+          cd worker
+          bunx tsc --noEmit
+          bun test
+
+  desktop:
+    # desktop/ 是独立 Go 模块（Wails 3 壳），根模块的 gofmt/vet 覆盖不到；这里只做
+    # 静态检查（gofmt/vet），构建与打包仍由 release.yml 的四端产物链负责。
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: desktop/go.mod
+      - name: gofmt / go vet（desktop 独立模块）
+        shell: bash
+        run: |
+          test -z "$(gofmt -l desktop/*.go)" || { echo "gofmt 未通过"; gofmt -l desktop/*.go; exit 1; }
+          (cd desktop && go vet -tags purego ./...)

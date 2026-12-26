@@ -17,6 +17,13 @@ command -v wails3 >/dev/null || {
   exit 1
 }
 
+# 桌面壳是独立 Go 模块，根模块的 gofmt/vet 覆盖不到它；构建前补上（AGENTS §4）。
+if [ -n "$(gofmt -l desktop/*.go)" ]; then
+  echo "gofmt 未通过：$(gofmt -l desktop/*.go)" >&2
+  exit 1
+fi
+(cd desktop && go vet ./...)
+
 if [ ! -f web/dist/index.html ] || [ "${REBUILD_WEB:-0}" = "1" ]; then
   (cd web && bun install && bun run build)
 fi
