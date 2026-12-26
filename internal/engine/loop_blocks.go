@@ -116,8 +116,9 @@ func (e *Engine) startTurnLocked(ctx context.Context, threadID string) (context.
 	e.cancels[threadID] = cancel
 	e.running[threadID] = true
 	e.turnTask[threadID] = taskID
-	// 新 turn 起手不继承上一轮残留的暂停请求（正常收尾/恢复/steer 都从这里起跑）。
-	delete(e.pauseReq, threadID)
+	// 新 turn 起手不继承上一轮残留的暂停请求（正常收尾/恢复/steer 都从这里起跑）：
+	// 内存与落盘字段一起清，随调用方随后的那次 h.save() 落盘（所有调用方都在本函数后 save）。
+	e.clearPauseRequestLocked(threadID)
 	return runCtx, taskID
 }
 

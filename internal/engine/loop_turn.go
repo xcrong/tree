@@ -58,7 +58,13 @@ func (s *turnState) finalize() {
 	delete(e.cancels, threadID)
 	delete(e.turnTask, threadID)
 	// 正常终态（含收尾优先的 succeeded）清掉残留暂停请求，不遗留到下一次新 turn。
-	delete(e.pauseReq, threadID)
+	// 内存与落盘字段一起清；字段真被清时当场落盘（正常终态路径已由那次的 save 清过，
+	// 这里只兜住「请求已挂但 turn 以别的出口收掉」的缝隙，dirty 空时 flush 是 0 次提交）。
+	if e.clearPauseRequestLocked(threadID) {
+		if err := e.flushStateLocked(); err != nil {
+			slog.Warn("暂停请求清理落盘失败", "thread", threadID, "err", err.Error())
+		}
+	}
 	// 成功/失败终态才自动续跑队首回调；取消/中断/暂停/归档保留队列不续跑（归档已由归档入口清队）。
 	var runCtx context.Context
 	var queuedTask string
@@ -156,8 +162,9 @@ const (
 func (s *turnState) prepareIteration() (*providers.ChatReq, int, prepOutcome) {
 	e, threadID, taskID, ctx := s.e, s.threadID, s.taskID, s.ctx
 	// 边界优先认暂停请求（ctx 取消是暂停的打断手段；先判 pauseReq 才能落成暂停态而非 cancelled）。
+	// 读走 pauseStatusLocked：内存表缺登记时回落到落盘字段，暂停意图不被读漏。
 	e.mu.Lock()
-	_, paused := e.pauseReq[threadID]
+	paused := e.pauseStatusLocked(threadID) != ""
 	e.mu.Unlock()
 	if paused || ctx.Err() != nil {
 		slog.Warn("runLoop 迭代前已暂停或取消", "thread", threadID, "task", taskID, "iter", s.iter+1, "elapsed", time.Since(s.loopStart))

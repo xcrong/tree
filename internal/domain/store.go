@@ -56,16 +56,19 @@ type threadHeader struct {
 	Status         Status
 	// PreArchiveStatus 是归档前状态（取消归档按它还原；旧盘缺键=零值，回落 pending）。
 	PreArchiveStatus Status
-	Summary          string
-	Diff             []byte
-	Verdict          string
-	Workspaces       []Workspace
-	ProviderID       string
-	Model            string
-	ThinkingEffort   string
-	Usage            Usage
-	LastInputTokens  int
-	Draft            string
+	// PauseRequested 是已受理未落态的暂停请求（见 domain.Thread.PauseRequested）；
+	// 住轻头：它是跨崩溃的判定状态，重启 ResumeInterrupted 一读就要，不该再懒载 thread_big。
+	PauseRequested  Status
+	Summary         string
+	Diff            []byte
+	Verdict         string
+	Workspaces      []Workspace
+	ProviderID      string
+	Model           string
+	ThinkingEffort  string
+	Usage           Usage
+	LastInputTokens int
+	Draft           string
 	// WakeQueue/BgJobs/PendingSteer 是旧格式（明细数组放轻头行）的遗留键：新盘明细已搬进
 	// thread_big，轻头只留下面三个计数；omitempty 让新写的轻头行不含这三个数组键，
 	// 旧行仍能解出来供 state_upgrade.go 一次性搬迁。
@@ -90,7 +93,8 @@ func headerOfThread(t Thread) threadHeader {
 		ID: t.ID, BranchID: t.BranchID, ParentThreadID: "",
 		Children: t.Children,
 		Kind:     t.Kind, Title: t.Title, Status: t.Status, PreArchiveStatus: t.PreArchiveStatus,
-		Summary: t.Summary, Diff: t.Diff, Verdict: t.Verdict,
+		PauseRequested: t.PauseRequested,
+		Summary:        t.Summary, Diff: t.Diff, Verdict: t.Verdict,
 		Workspaces: t.Workspaces, ProviderID: t.ProviderID, Model: t.Model,
 		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue, BgJobs: t.BgJobs, PendingSteer: t.PendingSteer,
 		WakeQueueCount: t.WakeQueueCount, RunningBgJobs: t.RunningBgJobs, PendingSteerCount: t.PendingSteerCount,
@@ -103,7 +107,8 @@ func headerOfSubThread(s SubThread) threadHeader {
 	return threadHeader{
 		ID: s.ID, BranchID: s.BranchID, ParentThreadID: s.ParentThreadID,
 		Kind: s.Kind, Title: s.Title, Status: s.Status, PreArchiveStatus: s.PreArchiveStatus,
-		Summary: s.Summary, Diff: s.Diff, Verdict: s.Verdict,
+		PauseRequested: s.PauseRequested,
+		Summary:        s.Summary, Diff: s.Diff, Verdict: s.Verdict,
 		Workspaces: s.Workspaces, ProviderID: s.ProviderID, Model: s.Model,
 		ThinkingEffort: s.ThinkingEffort, Usage: s.Usage, LastInputTokens: s.LastInputTokens, Draft: s.Draft, PendingSteer: s.PendingSteer,
 		PendingSteerCount: s.PendingSteerCount,
@@ -126,8 +131,9 @@ func (h threadHeader) thread(msgs []Message) Thread {
 	return Thread{
 		ID: h.ID, BranchID: h.BranchID,
 		Kind: h.Kind, Title: h.Title, Status: h.Status, PreArchiveStatus: h.PreArchiveStatus,
-		Messages: msgs,
-		Summary:  h.Summary, Diff: h.Diff, Verdict: h.Verdict,
+		PauseRequested: h.PauseRequested,
+		Messages:       msgs,
+		Summary:        h.Summary, Diff: h.Diff, Verdict: h.Verdict,
 		Workspaces: h.Workspaces, Children: h.Children,
 		ProviderID: h.ProviderID, Model: h.Model, ThinkingEffort: h.ThinkingEffort, Usage: h.Usage,
 		LastInputTokens: h.LastInputTokens,
@@ -149,8 +155,9 @@ func (h threadHeader) subThread(msgs []Message) SubThread {
 	return SubThread{
 		ID: h.ID, BranchID: h.BranchID, ParentThreadID: h.ParentThreadID,
 		Kind: h.Kind, Title: h.Title, Status: h.Status, PreArchiveStatus: h.PreArchiveStatus,
-		Messages: msgs,
-		Summary:  h.Summary, Diff: h.Diff, Verdict: h.Verdict,
+		PauseRequested: h.PauseRequested,
+		Messages:       msgs,
+		Summary:        h.Summary, Diff: h.Diff, Verdict: h.Verdict,
 		Workspaces: h.Workspaces,
 		ProviderID: h.ProviderID, Model: h.Model, ThinkingEffort: h.ThinkingEffort, Usage: h.Usage,
 		LastInputTokens:   h.LastInputTokens,

@@ -30,8 +30,9 @@ type Engine struct {
 	// turnTask 记每个 Thread 当前 turn 的归属 taskID：成功收尾先清 running 与 defer 清理之间有窗口，
 	// 窗口内新 turn 可抢跑登记；旧 loop 的 defer 凭归属不匹配不抹新 turn 的 running/cancels。
 	turnTask map[string]string
-	// pauseReq 记已请求但尚未在边界落盘的协作式暂停（paused=用户手动，suspended=系统性），
-	// 持 e.mu，懒初始化同 turnTask；消费点先读它决定落暂停态还是走原取消路径。
+	// pauseReq 记已请求但尚未在边界落盘的协作式暂停（paused=用户手动，suspended=系统性）的
+	// 内存快路径，持 e.mu，懒初始化同 turnTask；消费点先读它决定落暂停态还是走原取消路径。
+	// 它不跨崩溃：唯一可跨重启的真相是 Thread/SubThread.PauseRequested（两者恒同步写/清）。
 	pauseReq map[string]domain.Status
 	// restarting 为 true 时（线上 bin 更新重启收尾，见 restart.go PrepareRestart）：
 	// 新 prompt/steer/spawn 一律拒，取消落 suspended 而非 cancelled，
@@ -206,6 +207,8 @@ type convHandle struct {
 	kind   domain.ThreadKind
 	msgs   *[]domain.Message
 	status *domain.Status
+	// pauseReqd 是该会话落盘的暂停请求字段（见 domain.Thread.PauseRequested）。
+	pauseReqd *domain.Status
 	// preArchive 是归档前状态（取消归档按它还原，见 setArchivedLocked）。
 	preArchive *domain.Status
 	summary    *string
@@ -313,10 +316,10 @@ func (e *Engine) convLocked(id string) (convHandle, bool) {
 		return convHandle{}, false
 	}
 	if t, ok := e.threads[id]; ok {
-		return convHandle{id: id, kind: t.Kind, msgs: &t.Messages, status: &t.Status, preArchive: &t.PreArchiveStatus, summary: &t.Summary, draft: &t.Draft, pending: &t.PendingSteer, recaps: &t.Recaps, ws: t.Workspaces, branchID: t.BranchID, save: func() { e.saveThreadLocked(t) }}, true
+		return convHandle{id: id, kind: t.Kind, msgs: &t.Messages, status: &t.Status, pauseReqd: &t.PauseRequested, preArchive: &t.PreArchiveStatus, summary: &t.Summary, draft: &t.Draft, pending: &t.PendingSteer, recaps: &t.Recaps, ws: t.Workspaces, branchID: t.BranchID, save: func() { e.saveThreadLocked(t) }}, true
 	}
 	if s, ok := e.subThreads[id]; ok {
-		return convHandle{id: id, isSub: true, kind: s.Kind, msgs: &s.Messages, status: &s.Status, preArchive: &s.PreArchiveStatus, summary: &s.Summary, draft: &s.Draft, pending: &s.PendingSteer, recaps: &s.Recaps, ws: s.Workspaces, parentID: s.ParentThreadID, branchID: s.BranchID, save: func() { e.saveSubThreadLocked(s) }}, true
+		return convHandle{id: id, isSub: true, kind: s.Kind, msgs: &s.Messages, status: &s.Status, pauseReqd: &s.PauseRequested, preArchive: &s.PreArchiveStatus, summary: &s.Summary, draft: &s.Draft, pending: &s.PendingSteer, recaps: &s.Recaps, ws: s.Workspaces, parentID: s.ParentThreadID, branchID: s.BranchID, save: func() { e.saveSubThreadLocked(s) }}, true
 	}
 	return convHandle{}, false
 }
@@ -383,41 +386,115 @@ func (e *Engine) Interrupt(threadID string) error {
 		}
 	}
 	e.cancelDFS(threadID)
+	// 清掉的暂停请求当场落盘：崩在「点了暂停又立刻中断」之间时，重启必须按中断语义
+	// 走（interrupted → 续跑），而不是拿盘上陈旧的暂停请求把线程落成 paused。
+	if err := e.flushStateLocked(); err != nil {
+		slog.Warn("中断清暂停请求落盘失败", "thread", threadID, "err", err.Error())
+	}
 	return nil
 }
 
 func (e *Engine) cancelDFS(id string) {
 	for _, cid := range e.collectSubtreeLocked(id) {
-		// Interrupt/归档/删除都清残留暂停请求，避免下次新 turn 一开就撞上旧暂停。
-		delete(e.pauseReq, cid)
+		// Interrupt/归档/删除都清残留暂停请求（内存快路径 + 落盘字段），避免下次新 turn 一开就撞上旧暂停。
+		// 这里只标脏不 flush：调用方（Interrupt 自己 / 归档与删除的 withTxLocked）在同一次提交里落盘。
+		e.clearPauseRequestLocked(cid)
 		if cancel, ok := e.cancels[cid]; ok {
 			cancel()
 		}
 	}
 }
 
+// pauseRequestFieldLocked 读目标会话落盘的暂停请求字段（空=无请求，调用方须持 e.mu）。
+// 落盘字段是唯一可跨崩溃存活的真相，内存 pauseReq 只是快路径，两者恒同步写/清。
+func (e *Engine) pauseRequestFieldLocked(id string) domain.Status {
+	if t, ok := e.threads[id]; ok {
+		return t.PauseRequested
+	}
+	if s, ok := e.subThreads[id]; ok {
+		return s.PauseRequested
+	}
+	return ""
+}
+
+// setPauseRequestFieldLocked 把落盘暂停请求字段写成 status（调用方须持 e.mu），回是否真改过。
+// 不落盘：写它的调用方要么自己 save（requestPauseLocked），要么在同一次状态变更的 save/事务里带出去。
+func (e *Engine) setPauseRequestFieldLocked(id string, status domain.Status) bool {
+	if t, ok := e.threads[id]; ok {
+		if t.PauseRequested == status {
+			return false
+		}
+		t.PauseRequested = status
+		return true
+	}
+	if s, ok := e.subThreads[id]; ok {
+		if s.PauseRequested == status {
+			return false
+		}
+		s.PauseRequested = status
+		return true
+	}
+	return false
+}
+
+// clearPauseRequestLocked 作废暂停请求：内存快路径与落盘字段一起清，并标脏（调用方须持 e.mu）。
+// 回落盘字段是否真被清过（决定要不要落盘）。自己 flush 会多一次提交，故只标脏——
+// 由调用方那次状态变更的同一次 save/事务落盘；没有后续 save 的（Interrupt、runLoop defer）自己补 flush。
+func (e *Engine) clearPauseRequestLocked(id string) bool {
+	delete(e.pauseReq, id)
+	if !e.setPauseRequestFieldLocked(id, "") {
+		return false
+	}
+	e.markConvDirtyLocked(id)
+	return true
+}
+
 // requestPauseLocked 登记暂停请求并打断在途 provider 流/前台工具 ctx（调用方须持 e.mu）。
 // 暂停请求不直接改状态：由 runLoop 在边界或工具批次闭合后落盘暂停态。
+// 这里同时写落盘字段（内存快路径只为读快）：用户点了暂停返回 200 时意图已经在盘上，
+// 崩溃/强杀后重启由 ResumeInterrupted 按它落态，不会被当成普通 interrupted 自动续跑。
 func (e *Engine) requestPauseLocked(id string, status domain.Status) {
 	if e.pauseReq == nil {
 		e.pauseReq = map[string]domain.Status{}
 	}
 	e.pauseReq[id] = status
+	if e.setPauseRequestFieldLocked(id, status) {
+		// withTxLocked 内只标脏（SuspendAll 批量请求合成一次提交），外面是一次单点 save。
+		if t, ok := e.threads[id]; ok {
+			e.saveThreadLocked(t)
+		} else if s, ok := e.subThreads[id]; ok {
+			e.saveSubThreadLocked(s)
+		}
+	}
 	if cancel, ok := e.cancels[id]; ok {
 		cancel()
 	}
 }
 
 // pauseStatusLocked 读暂停请求的目标状态（空=无暂停请求，调用方须持 e.mu）。
+// 内存表缺登记（半途崩溃后的新进程）时以落盘字段为准，别让暂停意图被读漏。
 func (e *Engine) pauseStatusLocked(id string) domain.Status {
-	return e.pauseReq[id]
+	if status, ok := e.pauseReq[id]; ok {
+		return status
+	}
+	return e.pauseRequestFieldLocked(id)
 }
 
 // takePauseLocked 取出并清掉暂停请求（调用方须持 e.mu）。
+// 内存与落盘字段一起清，但这里故意不标脏不 flush：紧接着的 finishPausedLocked 把「状态落成
+// paused/suspended」与「字段清空」放进同一把锁的同一次 save 落盘——中途被别的 flush 抢先写成
+// 「请求已清、状态还在 running」会把用户的暂停意图丢掉（正是本次要修的那类窗口）。
 func (e *Engine) takePauseLocked(id string) (domain.Status, bool) {
 	status, ok := e.pauseReq[id]
+	if !ok {
+		// 内存表缺登记而盘字段还在：以落盘字段为准。
+		if field := e.pauseRequestFieldLocked(id); field != "" {
+			status, ok = field, true
+		}
+	}
+	delete(e.pauseReq, id)
 	if ok {
-		delete(e.pauseReq, id)
+		e.setPauseRequestFieldLocked(id, "")
 	}
 	return status, ok
 }
@@ -453,7 +530,8 @@ func (e *Engine) ResumeThread(threadID string) error {
 		e.mu.Unlock()
 		return fmt.Errorf("%s%s 状态为 %s，不能恢复%w", h.label(), threadID, *h.status, apicontract.ErrConflict)
 	}
-	delete(e.pauseReq, threadID)
+	// 恢复即作废残留暂停请求（内存与落盘字段），随下面 h.save() 同一次落盘出去。
+	e.clearPauseRequestLocked(threadID)
 	*h.status = domain.StatusRunning
 	runCtx, taskID := e.startTurnLocked(context.Background(), threadID)
 	h.save()
@@ -470,6 +548,12 @@ func (e *Engine) ResumeThread(threadID string) error {
 func (e *Engine) setStatus(id string, s domain.Status) (base, rev uint64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.setStatusLocked(id, s)
+}
+
+// setStatusLocked 是 setStatus 的已持锁版本（调用方须持 e.mu），供需要把状态变更与另一处
+// 改动（如清暂停请求字段）放进同一次 save 的调用方使用（见 finishPausedLocked）。
+func (e *Engine) setStatusLocked(id string, s domain.Status) (base, rev uint64) {
 	if t, ok := e.threads[id]; ok {
 		// 归档封存：只有 Archive 方法能解封，runLoop 成功/失败/取消尾态不得覆盖。
 		if t.Status == domain.StatusArchived && s != domain.StatusArchived {

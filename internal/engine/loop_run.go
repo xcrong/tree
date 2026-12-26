@@ -179,8 +179,9 @@ func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, trunc
 			}
 		}
 	}
-	// 零工具正常收尾优先：在途暂停请求作废，不遗留到 finalize。
-	delete(e.pauseReq, threadID)
+	// 零工具正常收尾优先：在途暂停请求作废，不遗留到 finalize（内存与落盘字段一起清，
+	// 随下面 commitTerminalLocked 的同一次 flush 提交）。
+	e.clearPauseRequestLocked(threadID)
 	delete(e.running, threadID)
 	delete(e.cancels, threadID)
 	base, rev := e.bumpRevLocked(threadID)
@@ -194,11 +195,17 @@ func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, trunc
 	return "done", curLen, base, rev, ws
 }
 
-// finishPaused 落协作式暂停态（paused/suspended）：不置 Unread/DoneAt、不唤醒父、不发完成/失败事件，
-// 只发 thread.interrupted 并带暂停态字符串；rev bump + save 与终态同口径。
-func (e *Engine) finishPaused(threadID string, status domain.Status) {
-	baseRev, rev := e.setStatus(threadID, status)
-	e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Payload: string(status), Rev: rev, BaseRev: baseRev})
+// finishPausedLocked 在持 e.mu 时落协作式暂停态（paused/suspended），返回待发布的事件
+// （调用方 Unlock 后再 Publish）。判定（takePauseDecisionLocked）与落态同一临界区：
+// 旧实现先判定解锁、再重锁落态，中间缝隙别的 flush 可能写出「暂停请求已清、状态仍 running」，
+// 重启就丢用户暂停意图。不置 Unread/DoneAt、不唤醒父、不发完成/失败事件，只发 thread.interrupted
+// 并带暂停态字符串；rev bump + save 与终态同口径。
+func (e *Engine) finishPausedLocked(threadID string, status domain.Status) events.Event {
+	// 暂停请求与暂停态同一次 save 清/落：takePauseLocked 只清了内存，盘字段还挂着；
+	// 状态已是 paused/suspended 而请求还在，下次重启会把它误判成待暂停/待续跑。
+	e.clearPauseRequestLocked(threadID)
+	baseRev, rev := e.setStatusLocked(threadID, status)
+	return events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Payload: string(status), Rev: rev, BaseRev: baseRev}
 }
 
 // takePauseDecisionLocked 在 e.mu 内原子判定暂停出口（调用方须持 e.mu）：
@@ -218,12 +225,14 @@ func (e *Engine) takePauseDecisionLocked(threadID string) (domain.Status, bool) 
 func (e *Engine) finishCancel(threadID string) {
 	e.mu.Lock()
 	status, pause := e.takePauseDecisionLocked(threadID)
-	e.mu.Unlock()
 	if pause {
+		ev := e.finishPausedLocked(threadID, status)
+		e.mu.Unlock()
 		slog.Info("runLoop Thread暂停", "thread", threadID, "status", status)
-		e.finishPaused(threadID, status)
+		e.bus.Publish(ev)
 		return
 	}
+	e.mu.Unlock()
 	slog.Warn("runLoop Thread取消", "thread", threadID)
 	baseRev, rev := e.setStatus(threadID, domain.StatusCancelled)
 	e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Payload: string(domain.StatusCancelled), Rev: rev, BaseRev: baseRev})
@@ -239,8 +248,9 @@ func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, 
 	wakeSummary := e.trimWakeSummary(threadID, wakeText)
 	e.mu.Lock()
 	if status, pause := e.takePauseDecisionLocked(threadID); pause {
+		ev := e.finishPausedLocked(threadID, status)
 		e.mu.Unlock()
-		e.finishPaused(threadID, status)
+		e.bus.Publish(ev)
 		return false
 	}
 	if runCtx, nextTask, ok := e.continueSteerOnTerminalLocked(threadID, taskID, turnBaseMsgs); ok {
@@ -283,8 +293,9 @@ func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, 
 func (e *Engine) finishCancelWithSteer(threadID, taskID string, turnBaseMsgs int) bool {
 	e.mu.Lock()
 	if status, pause := e.takePauseDecisionLocked(threadID); pause {
+		ev := e.finishPausedLocked(threadID, status)
 		e.mu.Unlock()
-		e.finishPaused(threadID, status)
+		e.bus.Publish(ev)
 		return false
 	}
 	if runCtx, nextTask, ok := e.continueSteerOnTerminalLocked(threadID, taskID, turnBaseMsgs); ok {

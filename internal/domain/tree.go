@@ -118,18 +118,22 @@ type Thread struct {
 	// 归档后 Status 只剩单值 archived，取消归档要还原终态只能靠它落盘：后端是唯一真相，
 	// 前端不再本地记忆（刷新/跨端一致）。
 	PreArchiveStatus Status
-	Messages         []Message
-	Summary          string
-	Diff             []byte
-	Verdict          string // reviewer 专用：approve / request_changes（Thread 恒空）
-	Workspaces       []Workspace
-	Children         []string // 子 SubThreadIDs
-	ProviderID       string   // 显式绑定供应商 ID（空=未配置，runLoop 直接判该 turn 失败）
-	Model            string   // 显式绑定模型（空=用供应商档案首项）
-	ThinkingEffort   string   // Thread 显式思考强度（空=历史未设，解析按模型档案默认首档；底栏可改）
-	Usage            Usage    // 累计用量（状态栏 ↑ ↓ Hit 即读此，非瞬时 status）
-	LastInputTokens  int      // 上轮 provider 返回的输入总数（当前窗口真值；容量树 Used 即读此，估算只做占比；压缩后清零等下轮真值）
-	Draft            string   // 未发送输入草稿（TipTap Doc JSON 字符串，空=无；前端 1s 节流+切 Thread 时 PUT，后端随 meta 落盘；发送成功清掉）
+	// PauseRequested 是已受理但还没在边界落盘的暂停请求（空=无请求；paused=用户手动暂停，
+	// suspended=系统暂停）。落盘是唯一能跨崩溃存活的真相（旧盘缺键=零值=无请求）；
+	// 崩溃落在「点暂停→边界落盘」之间时，重启靠它保住用户暂停意图（见 ResumeInterrupted）。
+	PauseRequested  Status
+	Messages        []Message
+	Summary         string
+	Diff            []byte
+	Verdict         string // reviewer 专用：approve / request_changes（Thread 恒空）
+	Workspaces      []Workspace
+	Children        []string // 子 SubThreadIDs
+	ProviderID      string   // 显式绑定供应商 ID（空=未配置，runLoop 直接判该 turn 失败）
+	Model           string   // 显式绑定模型（空=用供应商档案首项）
+	ThinkingEffort  string   // Thread 显式思考强度（空=历史未设，解析按模型档案默认首档；底栏可改）
+	Usage           Usage    // 累计用量（状态栏 ↑ ↓ Hit 即读此，非瞬时 status）
+	LastInputTokens int      // 上轮 provider 返回的输入总数（当前窗口真值；容量树 Used 即读此，估算只做占比；压缩后清零等下轮真值）
+	Draft           string   // 未发送输入草稿（TipTap Doc JSON 字符串，空=无；前端 1s 节流+切 Thread 时 PUT，后端随 meta 落盘；发送成功清掉）
 	// WakeQueue 是 SubThread 终态回调的持久化 FIFO：每项一个 done 块，父当前 turn 跑完才逐条起新 turn 消费，
 	// 避免 done 插进父跑流 mid-task；取消/中断保留待后续，归档清空；随 meta.json 落盘。
 	// 入队/出队发 thread.inflight_changed 并 bump Rev（界面据此显示「排队中」）。
@@ -201,7 +205,9 @@ type SubThread struct {
 	Title          string
 	Status         Status
 	// PreArchiveStatus 口径同 Thread.PreArchiveStatus：取消归档按它还原归档前状态。
-	PreArchiveStatus  Status
+	PreArchiveStatus Status
+	// PauseRequested 口径同 Thread.PauseRequested（SubThread 也可被 PauseThread 手动暂停）。
+	PauseRequested    Status
 	Messages          []Message
 	Summary           string
 	Diff              []byte

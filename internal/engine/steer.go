@@ -181,7 +181,8 @@ func hasUnconsumedSteer(msgs []domain.Message, base int) bool {
 // 避免假终态与重复 wakeParent；新 turn 的基线包含这批消息，故后续再失败不会无限续跑。
 func (e *Engine) continueSteerOnTerminalLocked(threadID, taskID string, turnBaseMsgs int) (context.Context, string, bool) {
 	// 暂停态线程绝不被未消费 steer/杀出口重新顶起来：只能经 ResumeThread 或系统重启续跑。
-	_, paused := e.pauseReq[threadID]
+	// 读走 pauseStatusLocked（内存快路径 + 落盘字段），与 requestPauseLocked 的写入口径一致。
+	paused := e.pauseStatusLocked(threadID) != ""
 	if taskID == "" || e.turnTask[threadID] != taskID || e.restarting.Load() || e.bgClosed.Load() || paused {
 		return nil, "", false
 	}

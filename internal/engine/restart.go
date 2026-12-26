@@ -70,8 +70,25 @@ func (e *Engine) SuspendAll() {
 				collect(id)
 			}
 		}
+		// 只补登记还没请求过的 id（后续轮次多半无新 id，空脏集合 flush 即 0 次提交），
+		// 且不改写已挂的用户暂停请求（paused 的线程照旧落 paused，重启后不自动续跑）。
+		var pending []string
 		for _, id := range ids {
-			e.requestPauseLocked(id, domain.StatusSuspended)
+			if _, asked := e.pauseReq[id]; !asked {
+				pending = append(pending, id)
+			}
+		}
+		if len(pending) > 0 {
+			// N 个暂停请求合成一个状态库事务（withTxLocked 内 save*Locked 只标脏）：
+			// 请求字段必须落盘（崩溃重启靠它，见 ResumeInterrupted），但不该每 id 提交一次。
+			if err := e.withTxLocked(func() error {
+				for _, id := range pending {
+					e.requestPauseLocked(id, domain.StatusSuspended)
+				}
+				return nil
+			}); err != nil {
+				slog.Warn("系统暂停请求落盘失败", "err", err.Error())
+			}
 		}
 		runningCount := len(e.running)
 		e.mu.Unlock()
@@ -97,12 +114,23 @@ func (e *Engine) SuspendAll() {
 		for _, t := range e.threads {
 			if t.Status == domain.StatusRunning {
 				t.Status = domain.StatusSuspended
+				// 只清落盘请求字段、故意不动内存 pauseReq：那个 loop 还在（无视 ctx 的工具），
+				// 留着内存请求它才在边界落成 suspended 而非 cancelled；盘上状态已 suspended，
+				// 重启由 ResumeInterrupted 自动续跑，不再需要请求字段（别留陈旧字段）。
+				// 唯独用户手动暂停请求（paused）不能清：强标 suspended 又清掉它，换新进程会被
+				// 当系统暂停自动续跑（W12 同型丢失）；保留字段让新进程 resumeOne 照样落 paused。
+				if e.pauseRequestFieldLocked(t.ID) != domain.StatusPaused {
+					e.setPauseRequestFieldLocked(t.ID, "")
+				}
 				e.saveThreadLocked(t)
 			}
 		}
 		for _, s := range e.subThreads {
 			if s.Status == domain.StatusRunning {
 				s.Status = domain.StatusSuspended
+				if e.pauseRequestFieldLocked(s.ID) != domain.StatusPaused {
+					e.setPauseRequestFieldLocked(s.ID, "")
+				}
 				e.saveSubThreadLocked(s)
 			}
 		}
@@ -135,7 +163,8 @@ func (e *Engine) PrepareRestart() error {
 }
 
 // ResumeInterrupted 续跑全部 interrupted（崩溃/强杀兜底）与 suspended（系统暂停）Thread/SubThread，
-// 不扫 paused（用户手动暂停须由 ResumeThread 恢复）。
+// 不扫 paused（用户手动暂停须由 ResumeThread 恢复）；落盘字段 PauseRequested=paused 的
+// （用户点了暂停但边界还没落盘就崩了）在此落成 paused，绝不当作普通 interrupted 自动续跑。
 // 逐Thread按尾部形状分三档（见 resumeOne）：纯文本 assistant 尾＝推定已答完直接收尾，
 // 其余（user/tool/空正文尾）＝新起 loop 续跑，悬空 toolcall 先补合成结果。
 // 尾部再扫一遍 WakeQueue 非空的 Thread 出队续跑：重启收尾期入队的 done 已落盘在此，
@@ -162,6 +191,39 @@ func (e *Engine) ResumeInterrupted() {
 	for _, id := range ids {
 		e.resumeOne(id)
 	}
+	// 陈旧暂停请求收尾：落态与清请求本是同一次 save，残留只出现在半途崩溃或旧盘面。
+	// 用户暂停请求（paused）一律落到 paused 再清字段——它是跨重启的意图真相，状态还停在
+	// running/interrupted/suspended 的也要翻成 paused；系统暂停（suspended）本就可自动续跑，只清字段。
+	// 内存里还挂着同一请求或在跑 loop 的（AbortRestart 回滚：旧 loop 还活着）不动，留给它自己消费。
+	e.mu.Lock()
+	if err := e.withTxLocked(func() error {
+		settle := func(id string, status, field *domain.Status) {
+			if *field == "" || e.running[id] {
+				return
+			}
+			if _, pending := e.pauseReq[id]; pending {
+				return
+			}
+			switch *status {
+			case domain.StatusRunning, domain.StatusInterrupted, domain.StatusSuspended:
+				if *field == domain.StatusPaused {
+					*status = domain.StatusPaused
+				}
+			}
+			*field = ""
+			e.markConvDirtyLocked(id)
+		}
+		for _, t := range e.threads {
+			settle(t.ID, &t.Status, &t.PauseRequested)
+		}
+		for _, s := range e.subThreads {
+			settle(s.ID, &s.Status, &s.PauseRequested)
+		}
+		return nil
+	}); err != nil {
+		slog.Warn("陈旧暂停请求清理落盘失败", "err", err.Error())
+	}
+	e.mu.Unlock()
 	// 尾部扫描：WakeQueue / PendingSteer 非空的 Thread（重启收尾期子 done 入队、后台命令 killed done 入队）
 	// 逐个消费起新 turn：前者出队成消息（startQueuedLocked），后者 drain 落盘（startSteerTurnLocked）。
 	// resumeOne 已起 loop 的 Thread 此刻 running=true，两个入口都自然跳过不重复起。
@@ -223,6 +285,20 @@ func (e *Engine) resumeOne(id string) {
 		e.mu.Unlock()
 		return
 	}
+	// 用户手动暂停的意图必须跨重启活下来：崩溃/强杀落在「点了暂停 → 边界还没落盘」之间时，
+	// 盘上状态仍是 running（被 LoadThreads 标成 interrupted），但 PauseRequested=paused 是真的。
+	// 这里落 paused 并同一次 save 清掉字段，绝不起 loop、不发终态事件，等用户显式 ResumeThread。
+	// 口径对齐下面「零消息 → pending」分支：只 save，不 bumpRev 不发事件（重启后快照/列表即真相）。
+	if *h.pauseReqd == domain.StatusPaused {
+		*h.status = domain.StatusPaused
+		*h.pauseReqd = ""
+		h.save()
+		e.mu.Unlock()
+		slog.Info("恢复续跑：尊重用户暂停请求", "thread", id, "from", resumeStatus)
+		return
+	}
+	// 其余（suspended 请求或空）本就按可自动续跑处理：字段随各分支的那次 save 清掉。
+	*h.pauseReqd = ""
 	// 悬空修复：尾部 assistant 的 toolcall 缺配对 toolresult 者逐个补合成错误结果落盘。
 	// 补完尾部变为 tool 消息，与正常 loop「工具批次完成、未进下一迭代」的盘面同形，可安全续跑。
 	if missing := danglingToolCalls(*h.msgs); len(missing) > 0 {
