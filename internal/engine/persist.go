@@ -457,17 +457,34 @@ func (e *Engine) persistConvLocked(id string, msgs []domain.Message, markDirty f
 	if !e.msgsLoaded[id] && len(msgs) > 0 {
 		e.adoptUnregisteredConvLocked(id, len(msgs))
 	}
-	if err := e.persistTailLocked(id, msgs); err != nil {
-		return err
-	}
-	if len(msgs) == 0 && e.persisted[id] == 0 {
-		if err := domain.EnsureThreadFile(e.storeDir, id); err != nil {
-			slog.Warn("Thread 消息流建空失败", "thread", id, "err", logging.ErrText(err, 200))
-			return err
+	// markDirty 无条件执行：jsonl 消息流与状态库轻头是两份独立盘面，追加/建空失败只影响消息落盘，
+	// 不得连带跳过轻头标脏——否则本次 save 的 Status/Rev/Unread 只留内存，而调用方已把带新 rev 的
+	// 事件 Publish 出去（客户端 rev 大于盘上 rev，违反 bumpRevSaveLocked 的不变量），新建零消息
+	// Thread 更连状态库行都留不下（重启即消失）。错误仍照旧返回给调用方记日志；重试由未推进的
+	// e.persisted 与下一次 save 承担（len(msgs)==0 && persisted==0 时下次还会重建空文件）。
+	var err error
+	if aerr := e.persistTailLocked(id, msgs); aerr != nil {
+		err = aerr
+	} else if len(msgs) == 0 && e.persisted[id] == 0 {
+		if ferr := domain.EnsureThreadFile(e.storeDir, id); ferr != nil {
+			slog.Warn("Thread 消息流建空失败", "thread", id, "err", logging.ErrText(ferr, 200))
+			err = ferr
 		}
 	}
 	markDirty()
-	return nil
+	return err
+}
+
+// persistedCountLocked 取「盘上真实已落盘条数」口径（调用方须持 e.mu）：轻头 MessageCount 必须与
+// thread.jsonl 行数一致。messageCountLocked 在 msgsLoaded 时回内存 len(Messages)，而追加失败时
+// 那批消息并不在盘上，写进 DB 就成了「DB 计数超前盘面」（重启按计数取历史会缺行）；e.persisted
+// 只在 AppendThreadMessages 成功后推进，正是盘面口径——成功路径上它已被推进到 len(msgs)，
+// 与旧口径（messageCountLocked）相等，语义不变。
+func (e *Engine) persistedCountLocked(id string) int {
+	if n := e.persisted[id]; n > 0 {
+		return n
+	}
+	return 0
 }
 
 // persistThreadLocked 落盘单个Thread：消息尾部追加 + 标状态库脏（不再重写 meta.json）。
@@ -477,7 +494,7 @@ func (e *Engine) persistThreadLocked(t *domain.Thread) error {
 		return nil
 	}
 	return e.persistConvLocked(t.ID, t.Messages, func() {
-		t.MessageCount = e.messageCountLocked(t.ID)
+		t.MessageCount = e.persistedCountLocked(t.ID)
 		e.markConvDirtyLocked(t.ID)
 	})
 }
@@ -488,7 +505,7 @@ func (e *Engine) persistSubThreadLocked(s *domain.SubThread) error {
 		return nil
 	}
 	return e.persistConvLocked(s.ID, s.Messages, func() {
-		s.MessageCount = e.messageCountLocked(s.ID)
+		s.MessageCount = e.persistedCountLocked(s.ID)
 		e.markConvDirtyLocked(s.ID)
 	})
 }

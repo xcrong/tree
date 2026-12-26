@@ -683,3 +683,134 @@ func TestBigLoadRetriesAfterStoreBecomesReadable(t *testing.T) {
 		t.Fatalf("草稿应写入，实际 %q", got.Draft)
 	}
 }
+
+// 消息流追加失败（thread.jsonl 打不开）时状态库轻头仍必须标脏落盘：
+// 失败路径曾直接 return 跳过 markDirty，本次 save 的 Status/Rev 只留在内存，而调用方已把带
+// 新 rev 的事件 Publish 出去（客户端 rev 大于盘上 rev，违反 bumpRevSaveLocked 的不变量），
+// 重启即双回退。同时轻头 MessageCount 必须是盘上真实行数（0），不得写成内存超前的条数。
+func TestPersistTailFailureStillPersistsLightHeader(t *testing.T) {
+	dir := t.TempDir()
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(dir)
+	th := e.CreateThread(context.Background(), "追加失败", []domain.Workspace{{Path: dir}})
+
+	// 把消息流占成同名目录：AppendThreadMessages 的 open 必然 EISDIR。
+	// 不用 chmod（root 下无效），也不依赖权限位。
+	msgPath := filepath.Join(dir, th.ID, "thread.jsonl")
+	if err := os.Remove(msgPath); err != nil {
+		t.Fatalf("删空消息流失败: %v", err)
+	}
+	if err := os.Mkdir(msgPath, 0o700); err != nil {
+		t.Fatalf("造消息流占位目录失败: %v", err)
+	}
+
+	const newText = "追加失败时的消息"
+	e.mu.Lock()
+	h, ok := e.convLocked(th.ID)
+	if !ok {
+		e.mu.Unlock()
+		t.Fatalf("convLocked(%s) 未命中", th.ID)
+	}
+	appended := e.appendMessageLocked(h, domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: newText}}})
+	memLen, persisted := len(*h.msgs), e.persisted[th.ID]
+	e.mu.Unlock()
+	if !appended {
+		t.Fatal("追加被拒（非归档状态不应发生）")
+	}
+	if memLen != 1 {
+		t.Fatalf("内存应有 1 条消息，实际 %d 条", memLen)
+	}
+	if persisted != 0 {
+		t.Fatalf("追加失败不得推进已落盘计数（下次 save 要重发这批），实际 %d", persisted)
+	}
+
+	// 带 rev/status 变更的持久发布点：setStatus 就是「同一把锁内 bump rev → 落盘 → 发事件」路径。
+	base, rev := e.setStatus(th.ID, domain.StatusSucceeded)
+	if rev != base+1 || rev <= th.Rev {
+		t.Fatalf("setStatus 应推进 rev：base=%d rev=%d 建 Thread 时 rev=%d", base, rev, th.Rev)
+	}
+	threads, _, err := e.StateStore().LoadAllMeta()
+	if err != nil {
+		t.Fatalf("读状态库失败: %v", err)
+	}
+	if len(threads) != 1 {
+		t.Fatalf("状态库应有 1 行，实际 %+v", threads)
+	}
+	got := threads[0]
+	if got.Rev != rev {
+		t.Fatalf("消息流追加失败时轻头 rev 仍必须落盘为新值 %d（事件已带该 rev 发出），实际 %d", rev, got.Rev)
+	}
+	if got.Status != domain.StatusSucceeded {
+		t.Fatalf("消息流追加失败时轻头 Status 仍必须落盘为 %s，实际 %s", domain.StatusSucceeded, got.Status)
+	}
+	if got.MessageCount != 0 {
+		t.Fatalf("轻头计数必须是盘上真实行数 0，不得写成内存超前的 %d（重启按计数取历史会缺行）", got.MessageCount)
+	}
+
+	// 重试链路完好：路径修好后再 save 一次，待发的消息补齐、计数跟上、rev 不再跳。
+	if err := os.Remove(msgPath); err != nil {
+		t.Fatalf("移除占位目录失败: %v", err)
+	}
+	e.mu.Lock()
+	e.saveThreadLocked(e.threads[th.ID])
+	persisted = e.persisted[th.ID]
+	e.mu.Unlock()
+	if persisted != 1 {
+		t.Fatalf("重试成功后已落盘计数应为 1，实际 %d", persisted)
+	}
+	disk, derr := domain.LoadThreadMessages(dir, th.ID)
+	if derr != nil {
+		t.Fatalf("读回消息流失败: %v", derr)
+	}
+	if len(disk) != 1 || msgFirstText(disk[0]) != newText {
+		t.Fatalf("重试后盘上应恰好 1 条且为待发消息，实际 %+v", disk)
+	}
+	if threads, _, err = e.StateStore().LoadAllMeta(); err != nil {
+		t.Fatalf("读状态库失败: %v", err)
+	}
+	got = threads[0]
+	if got.MessageCount != 1 {
+		t.Fatalf("重试成功后轻头计数应为 1，实际 %d", got.MessageCount)
+	}
+	if got.Rev != rev {
+		t.Fatalf("补发消息这类 save 不得再动 rev：期望 %d，实际 %d", rev, got.Rev)
+	}
+}
+
+// 零消息新 Thread 建空消息流失败（EnsureThreadFile 出错）时，该 Thread 仍必须进状态库：
+// 失败路径曾跳过 markDirty，于是它连行都留不下，重启即整条静默消失。
+func TestEnsureThreadFileFailureStillPersistsThreadRow(t *testing.T) {
+	dir := t.TempDir()
+	// 占住 th_1 的落盘目录名：CreateThread 分到 th_1 后 EnsureThreadFile 的 MkdirAll 必然失败。
+	if err := os.WriteFile(filepath.Join(dir, "th_1"), []byte("占位"), 0o600); err != nil {
+		t.Fatalf("造目录占位文件失败: %v", err)
+	}
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(dir)
+	th := e.CreateThread(context.Background(), "建空失败", []domain.Workspace{{Path: dir}})
+	if th.ID != "th_1" {
+		t.Fatalf("新 Thread 应为 th_1，实际 %s", th.ID)
+	}
+	threads, _, err := e.StateStore().LoadAllMeta()
+	if err != nil {
+		t.Fatalf("读状态库失败: %v", err)
+	}
+	if len(threads) != 1 || threads[0].ID != th.ID {
+		t.Fatalf("建空消息流失败时该零消息 Thread 仍必须落状态库行，实际 %+v", threads)
+	}
+	if threads[0].Status != domain.StatusPending || threads[0].Rev != th.Rev {
+		t.Fatalf("轻头应已记状态/版本，实际 %+v", threads[0])
+	}
+	if threads[0].MessageCount != 0 {
+		t.Fatalf("零消息 Thread 计数应为 0，实际 %d", threads[0].MessageCount)
+	}
+	// 重开引擎：线程仍必须在（修复前该行不存在，整条消失）。
+	e2 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e2.SetStoreDir(dir)
+	if err := e2.LoadThreads(true); err != nil {
+		t.Fatalf("LoadThreads 失败: %v", err)
+	}
+	if _, ok := e2.GetThreadMeta(th.ID); !ok {
+		t.Fatalf("重开后零消息 Thread %s 必须仍在（修复前整条消失）", th.ID)
+	}
+}
