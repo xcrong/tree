@@ -76,9 +76,11 @@ func (e *Engine) auditWriteCall(threadID, callID, name, args string) {
 		}
 		if tt, ok := e.threads[threadID]; ok {
 			tt.Diff = desc
+			e.markBigDirtyLocked(threadID)
 			e.saveThreadLocked(tt)
 		} else if ss, ok := e.subThreads[threadID]; ok {
 			ss.Diff = desc
+			e.markBigDirtyLocked(threadID)
 			e.saveSubThreadLocked(ss)
 		}
 		e.mu.Unlock()

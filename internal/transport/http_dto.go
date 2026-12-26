@@ -281,8 +281,10 @@ func toThreadSummary(t domain.Thread) threadSummaryDTO {
 		Kind: t.Kind, Title: t.Title, Status: t.Status, Rev: t.Rev,
 		ProviderID: t.ProviderID, Model: t.Model, ThinkingEffort: t.ThinkingEffort, Workspaces: toWorkspaces(t.Workspaces),
 		Usage: toUsage(t.Usage), MessageCount: max(len(t.Messages), t.MessageCount),
-		WakeQueueCount: len(t.WakeQueue), RunningBgJobs: events.CountRunningBgJobs(t.BgJobs),
-		PendingSteerCount: len(t.PendingSteer),
+		// 队列计数取轻头镜像（big 未载入时数组是 nil）；已载入时数组是权威，取两者较大者兜住直改数组。
+		WakeQueueCount:    max(len(t.WakeQueue), t.WakeQueueCount),
+		RunningBgJobs:     max(events.CountRunningBgJobs(t.BgJobs), t.RunningBgJobs),
+		PendingSteerCount: max(len(t.PendingSteer), t.PendingSteerCount),
 		Unread:            t.Unread,
 		DoneAt:            doneAtOf(t.DoneAt),
 	}
@@ -302,7 +304,7 @@ func toSubThreadSummary(st domain.SubThread) threadSummaryDTO {
 		Kind: st.Kind, Title: st.Title, Status: st.Status, Rev: st.Rev,
 		ProviderID: st.ProviderID, Model: st.Model, ThinkingEffort: st.ThinkingEffort, Workspaces: toWorkspaces(st.Workspaces),
 		Usage: toUsage(st.Usage), MessageCount: max(len(st.Messages), st.MessageCount),
-		PendingSteerCount: len(st.PendingSteer),
+		PendingSteerCount: max(len(st.PendingSteer), st.PendingSteerCount),
 	}
 }
 

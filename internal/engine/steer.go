@@ -67,6 +67,8 @@ func (e *Engine) drainPendingSteerLocked(h convHandle) bool {
 	}
 	queued := *h.pending
 	*h.pending = nil
+	// 待注入队列住 thread_big：出队要标 big 脏才回写（计数也会随之归零）。
+	e.markBigDirtyLocked(h.id)
 	added := 0
 	for _, m := range queued {
 		if !e.appendMessageLocked(h, m) {
@@ -98,7 +100,11 @@ func (e *Engine) drainPendingSteer(threadID string) bool {
 // 跑中（running 且 turn 未终态）留给当前 loop 在稳定空隙 drain，此处不抢跑、不动队列。
 func (e *Engine) startSteerTurnLocked(threadID string) (context.Context, string, bool) {
 	t, ok := e.threads[threadID]
-	if !ok || t == nil || t.Status == domain.StatusArchived || len(t.PendingSteer) == 0 {
+	if !ok || t == nil || t.Status == domain.StatusArchived {
+		return nil, "", false
+	}
+	// 判空用计数口径：big 未载入时 PendingSteer 是 nil，数数组会把待注入队列误判成空。
+	if _, _, pendingSteer := e.inflightSnapshotLocked(threadID); pendingSteer == 0 {
 		return nil, "", false
 	}
 	if e.running[threadID] && !isTurnTerminal(t.Status) {

@@ -142,7 +142,8 @@ func TestSubTerminalAndParentWakeSameCommit(t *testing.T) {
 	if !ok || sub.Status != domain.StatusSucceeded {
 		t.Fatalf("重开后子应为 succeeded，实际 ok=%v status=%s", ok, sub.Status)
 	}
-	p, ok := e2.GetThreadMeta(parentID)
+	// 队列明细住 thread_big：读明细走 GetThread（按需载入 big），GetThreadMeta 只给计数。
+	p, ok := e2.GetThread(parentID)
 	if !ok {
 		t.Fatal("重开后父 Thread 丢失")
 	}
@@ -173,7 +174,7 @@ func TestSubFailTerminalAndParentWakeSameCommit(t *testing.T) {
 	if !ok || sub.Status != domain.StatusFailed {
 		t.Fatalf("重开后子应为 failed，实际 ok=%v status=%s", ok, sub.Status)
 	}
-	p, ok := e2.GetThreadMeta(parentID)
+	p, ok := e2.GetThread(parentID) // 队列明细住 thread_big：读明细走 GetThread，GetThreadMeta 只给计数
 	if !ok {
 		t.Fatal("重开后父 Thread 丢失")
 	}

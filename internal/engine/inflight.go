@@ -13,12 +13,23 @@ import (
 // （客户端拿到的 rev 不得大于盘上的 rev）。前端不需要为它加分支：未知事件类型本来就会
 // 触发一次单 Thread 全量快照（web/src/hooks/useLiveFeed.ts 的兜底 refreshIfBehind）。
 
-// inflightCounts 数 Thread 当前在途：WakeQueue 条数 + running 后台命令数（调用方须持 e.mu）。
-func inflightCounts(t *domain.Thread) (wakeQueue, runningBg int) {
-	if t == nil {
-		return 0, 0
+// inflightSnapshotLocked 取该会话的在途计数（调用方须持 e.mu）：
+//   - big 已载入时数组是权威，直接数数组（直改数组也立即生效）；
+//   - 未载入时数组是 nil，只有轻头计数可信——绝不为取计数去载 big（明细搬进 thread_big 的初衷）。
+func (e *Engine) inflightSnapshotLocked(id string) (wakeQueue, runningBg, pendingSteer int) {
+	if t, ok := e.threads[id]; ok {
+		if e.bigLoaded[id] {
+			return len(t.WakeQueue), domain.CountRunningBgJobs(t.BgJobs), len(t.PendingSteer)
+		}
+		return t.WakeQueueCount, t.RunningBgJobs, t.PendingSteerCount
 	}
-	return len(t.WakeQueue), countRunningBgJobs(t)
+	if s, ok := e.subThreads[id]; ok {
+		if e.bigLoaded[id] {
+			return 0, 0, len(s.PendingSteer)
+		}
+		return 0, 0, s.PendingSteerCount
+	}
+	return 0, 0, 0
 }
 
 // inflightChangedLocked 是在途状态每次持久变更的统一收口（Thread/SubThread 共用，调用方须持 e.mu）：
@@ -27,15 +38,12 @@ func inflightCounts(t *domain.Thread) (wakeQueue, runningBg int) {
 // 持锁发布安全：EventBus.Publish 只写自己的回放窗口、不阻塞订阅者，也不回头拿 e.mu。
 func (e *Engine) inflightChangedLocked(threadID string) {
 	base, rev := e.bumpRevLocked(threadID)
-	var wakeQ, bgRun, pendingSteer int
 	if t, ok := e.threads[threadID]; ok {
 		e.saveThreadLocked(t)
-		wakeQ, bgRun = inflightCounts(t)
-		pendingSteer = len(t.PendingSteer)
 	} else if s, ok := e.subThreads[threadID]; ok {
 		e.saveSubThreadLocked(s)
-		pendingSteer = len(s.PendingSteer)
 	}
+	wakeQ, bgRun, pendingSteer := e.inflightSnapshotLocked(threadID)
 	if rev == 0 {
 		// Thread 已不在（被删）：事件没有可对应的版本，不发。
 		return

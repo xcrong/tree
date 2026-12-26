@@ -113,9 +113,20 @@ func (e *Engine) branchSubtreeLocked(branchID string) (roots, order []string, pa
 // runningBgJobLocked 是删除路径的后台 exec 守卫（调用方须持 e.mu）：有 running descriptor 即拒删。
 // 删 Thread 目录会让 watcher 收尾时 finishBgJobOnce 找不到线程，完成唤醒块被丢弃、
 // e.bgJobs 里的 runtime 滞留。分支子树里的 SubThread 没有 BgJobs，传 nil 自然放行。
-func runningBgJobLocked(t *domain.Thread) (domain.BackgroundJob, bool) {
+// 登记明细住 thread_big：未载入时 BgJobs 是 nil，先看轻头计数挡住「其实有在途任务」的误放行。
+func (e *Engine) runningBgJobLocked(t *domain.Thread) (domain.BackgroundJob, bool) {
 	if t == nil {
 		return domain.BackgroundJob{}, false
+	}
+	if !e.bigLoaded[t.ID] {
+		if t.RunningBgJobs == 0 {
+			return domain.BackgroundJob{}, false
+		}
+		if !e.ensureBigLocked(t.ID) {
+			// 明细读不出＝判不出有没有在途后台命令，按「有在途」拒删（删了就丢 job 收尾）。
+			slog.Warn("后台 exec 登记读取失败，删除按有在途拒绝", "thread", t.ID)
+			return domain.BackgroundJob{ID: "unknown"}, true
+		}
 	}
 	for _, job := range t.BgJobs {
 		if job.Status == bgJobStatusRunning {
@@ -182,7 +193,7 @@ func (e *Engine) DeleteBranch(branchID string) error {
 	// 有 running 后台 exec 时拒删：bg 不是 turn，e.running 查不到它；删目录会让 watcher 收尾时
 	// finishBgJobOnce 找不到线程而丢弃唤醒块、runtime 滞留（与 DeleteThread 同一规则）。
 	for _, id := range order2 {
-		if job, blocked := runningBgJobLocked(e.threads[id]); blocked {
+		if job, blocked := e.runningBgJobLocked(e.threads[id]); blocked {
 			slog.Warn("删 Branch拒绝：有运行中后台 exec", "branch", branchID, "thread", id, "job", job.ID)
 			return fmt.Errorf("Branch %s 下有正在跑的后台 exec（Thread %s job %s），稍后重试%w", branchID, id, job.ID, apicontract.ErrConflict)
 		}

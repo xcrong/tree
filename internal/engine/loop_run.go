@@ -145,6 +145,8 @@ func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, trunc
 	// 零工具收尾是稳定空隙：先 drain 排队 steer（否则 continue-new 探测看不到队列里的转向）。
 	e.drainPendingSteerLocked(h)
 	*h.summary = text
+	// Summary 住 thread_big：标 big 脏，随下面 h.save()/commitTerminalLocked 的 flush 落盘。
+	e.markBigDirtyLocked(threadID)
 	curLen := len(*h.msgs)
 	switch {
 	case curLen > baseMsgs+1:

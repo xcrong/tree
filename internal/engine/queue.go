@@ -65,7 +65,15 @@ func (e *Engine) appendWakeLocked(parentID string, blk domain.Block) bool {
 		slog.Warn("enqueueWake 丢弃：Thread 工种为空", "thread", parentID, "name", blk.Name)
 		return false
 	}
+	// 队列明细在 thread_big：未载入时数组是 nil，直接 append 只会改到内存、且 flush 不回写
+	// （dirtyBig 只认 bigLoaded），回调就丢了。故先载入；读盘失败按丢弃处理（已记 warn），
+	// 宁可不入队也不把盘上队列写坏。
+	if !e.ensureBigLocked(parentID) {
+		slog.Warn("enqueueWake 丢弃：队列明细读取失败", "thread", parentID, "name", blk.Name)
+		return false
+	}
 	p.WakeQueue = append(p.WakeQueue, blk)
+	e.markBigDirtyLocked(parentID)
 	if err := e.persistThreadLocked(p); err != nil {
 		e.saveConvLocked(parentID, err, "Thread")
 	}
@@ -89,7 +97,7 @@ func (e *Engine) finishWakeLocked(parentID, name string, startTurn bool) wakeSta
 		ws.runCtx, ws.taskID, ws.started = e.startQueuedLocked(parentID)
 	}
 	e.inflightChangedLocked(parentID)
-	queued := len(p.WakeQueue)
+	queued, _, _ := e.inflightSnapshotLocked(parentID)
 	switch {
 	case ws.started:
 		slog.Info("enqueueWake 已唤醒 Thread", "thread", parentID, "name", name, "task", ws.taskID)
@@ -111,10 +119,17 @@ func (e *Engine) startQueuedLocked(threadID string) (context.Context, string, bo
 	if !ok {
 		return nil, "", false
 	}
+	// 判空、出队与归档清空都要动明细数组：先载入（读失败就不动队列，留待下次重试），
+	// 未载入时数组是 nil，len 会误判成「无队列」而把待消费的回调跳过。
+	if !e.ensureBigLocked(threadID) {
+		slog.Warn("唤醒队列读取失败，暂不出队", "thread", threadID)
+		return nil, "", false
+	}
 	if t.Status == domain.StatusArchived {
 		if len(t.WakeQueue) > 0 {
 			n := len(t.WakeQueue)
 			t.WakeQueue = nil
+			e.markBigDirtyLocked(threadID)
 			e.saveThreadLocked(t)
 			slog.Warn("唤醒队列已清空：父已归档", "thread", threadID, "blocks", n)
 		}
@@ -132,6 +147,7 @@ func (e *Engine) startQueuedLocked(threadID string) (context.Context, string, bo
 	blk := t.WakeQueue[0]
 	// 拷尾防 pop 后底层数组继续被已落盘队列与新 append 共享。
 	t.WakeQueue = append([]domain.Block(nil), t.WakeQueue[1:]...)
+	e.markBigDirtyLocked(threadID)
 	t.Messages = append(t.Messages, stampMsg(domain.Message{Role: "user", Blocks: []domain.Block{blk}}))
 	t.Status = domain.StatusRunning
 	runCtx, taskID := e.startTurnLocked(context.Background(), threadID)

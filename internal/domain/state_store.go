@@ -22,6 +22,10 @@ var (
 	bucketBranches  = []byte("branches")
 	bucketComments  = []byte("comments")
 	bucketMeta      = []byte("meta")
+	// bucketBigCorrupt 存放布局升级时读不出来的 thread_big 行原始字节（键=线程 ID）：
+	// 坏行必须被重建成自洽状态才能升级，但原字节要留痕供运维追溯，故单独一个桶，
+	// 不污染 thread_big 主数据（主数据必须是可解码的新行）。
+	bucketBigCorrupt = []byte("thread_big_corrupt")
 )
 
 const (
@@ -31,8 +35,10 @@ const (
 	metaLegacyMigratedFrom = "legacy_migrated_from"
 	// metaIDHighWater 是 th_N 序列的单调高水位（整数字符串）：与线程行同事务推进，只增不减。
 	// 没有它时 ID 只能从现存行推算，删掉最大号/库读成空集后新线程会重号，追加进别人的消息流。
-	metaIDHighWater    = "id_high_water"
-	stateSchemaVersion = "1"
+	metaIDHighWater = "id_high_water"
+	// stateSchemaVersion 是状态库布局版本（见 state_upgrade.go）："1" 明细数组在轻头行，
+	// "2" 明细数组搬进 thread_big、轻头只留计数。
+	stateSchemaVersion = "2"
 )
 
 // StateStore 是单文件 bbolt 状态库；bbolt.DB 自身保证并发事务串行化。
@@ -53,11 +59,16 @@ var (
 	stateStores  = map[string]*stateStoreRef{}
 )
 
-// ThreadBig 是单独存放的大字段，避免 LoadAllMeta 解码 36MB 级 JSON。
+// ThreadBig 是单独存放的大字段与队列明细，避免 LoadAllMeta 解码 36MB 级 JSON 与大数组：
+// Summary/Diff/Draft 是大字段，WakeQueue/BgJobs/PendingSteer 是可以很大的明细数组
+// （PendingSteer 每条是整条 user 消息）；轻头行只留计数，big 未载入时只有计数可信。
 type ThreadBig struct {
-	Summary string
-	Diff    []byte
-	Draft   string
+	Summary      string
+	Diff         []byte
+	Draft        string
+	WakeQueue    []Block
+	BgJobs       []BackgroundJob
+	PendingSteer []Message
 }
 
 // StateDelta 是一次事务内合并提交的变更集合。
@@ -112,6 +123,11 @@ func OpenStateStore(dir string) (*StateStore, error) {
 			return nil, fmt.Errorf("存量状态迁移失败: %w", err)
 		}
 	}
+	// 布局升级（幂等）：旧库把队列明细留在轻头行，打开时一次性搬进 thread_big，失败不破坏旧数据。
+	if err := s.upgradeStateLayout(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("状态库布局升级失败: %w", err)
+	}
 	stateStores[key] = &stateStoreRef{s: s, refs: 1}
 	return s, nil
 }
@@ -137,7 +153,7 @@ func (s *StateStore) Close() error {
 
 func (s *StateStore) ensureBuckets() error {
 	return s.db.Update(func(tx *bbolt.Tx) error {
-		for _, name := range [][]byte{bucketThreads, bucketThreadBig, bucketBranches, bucketComments, bucketMeta} {
+		for _, name := range [][]byte{bucketThreads, bucketThreadBig, bucketBranches, bucketComments, bucketMeta, bucketBigCorrupt} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 				return fmt.Errorf("建桶 %s 失败: %w", name, err)
 			}
@@ -199,12 +215,65 @@ func errText(err error) string {
 	return err.Error()
 }
 
-// lightHeader 抹掉大字段，只保留轻头；Summary/Diff/Draft 仅由 thread_big 承载。
+// lightHeader 抹掉大字段与队列明细，只保留轻头：Summary/Diff/Draft 与三个队列数组仅由
+// thread_big 承载，轻头只留计数。计数缺位（旧盘/存量迁移来源只有数组）时就地按数组派生，
+// 让任何来源写进状态库的轻头行计数都正确。
 func lightHeader(h threadHeader) threadHeader {
-	h.Summary = ""
-	h.Diff = nil
-	h.Draft = ""
+	h.Summary, h.Diff, h.Draft = "", nil, ""
+	h.WakeQueueCount, h.RunningBgJobs, h.PendingSteerCount = headerQueueCounts(h)
+	h.WakeQueue, h.BgJobs, h.PendingSteer = nil, nil, nil
 	return h
+}
+
+// BigOfThread 取 Thread 的 thread_big 行内容（大字段 + 队列明细）：落盘与迁移共用这一处映射，
+// 免得字段增删时漏搬。
+func BigOfThread(t Thread) ThreadBig {
+	return ThreadBig{
+		Summary: t.Summary, Diff: t.Diff, Draft: t.Draft,
+		WakeQueue: t.WakeQueue, BgJobs: t.BgJobs, PendingSteer: t.PendingSteer,
+	}
+}
+
+// BigOfSubThread 口径同 BigOfThread（SubThread 没有 WakeQueue/BgJobs）。
+func BigOfSubThread(s SubThread) ThreadBig {
+	return ThreadBig{
+		Summary: s.Summary, Diff: s.Diff, Draft: s.Draft,
+		PendingSteer: s.PendingSteer,
+	}
+}
+
+// bigOfHeader 从旧格式轻头行取大字段 + 队列明细，供存量迁移（legacy meta.json / v1 库升级）落 thread_big。
+func bigOfHeader(h threadHeader) ThreadBig {
+	return ThreadBig{
+		Summary: h.Summary, Diff: h.Diff, Draft: h.Draft,
+		WakeQueue: h.WakeQueue, BgJobs: h.BgJobs, PendingSteer: h.PendingSteer,
+	}
+}
+
+// ApplyBig 把 thread_big 行灌回内存本体，并由载入后的数组重算计数：载入后数组是权威，
+// 计数只是镜像（轻头行里的计数从此只作交叉校验）。
+// 轻头计数比载入的明细多＝thread_big 行缺失或损坏（明细真丢了）：留痕告警，仍以数组为准。
+func (t *Thread) ApplyBig(big ThreadBig) {
+	if t.WakeQueueCount > len(big.WakeQueue) || t.RunningBgJobs > CountRunningBgJobs(big.BgJobs) ||
+		t.PendingSteerCount > len(big.PendingSteer) {
+		slog.Warn("Thread 队列明细少于轻头计数，以明细为准",
+			"thread", t.ID, "wakeQueueCount", t.WakeQueueCount, "runningBgJobs", t.RunningBgJobs,
+			"pendingSteerCount", t.PendingSteerCount)
+	}
+	t.Summary, t.Diff, t.Draft = big.Summary, big.Diff, big.Draft
+	t.WakeQueue, t.BgJobs, t.PendingSteer = big.WakeQueue, big.BgJobs, big.PendingSteer
+	t.SyncQueueCounts()
+}
+
+// ApplyBig 口径同 Thread.ApplyBig。
+func (s *SubThread) ApplyBig(big ThreadBig) {
+	if s.PendingSteerCount > len(big.PendingSteer) {
+		slog.Warn("SubThread 队列明细少于轻头计数，以明细为准",
+			"thread", s.ID, "pendingSteerCount", s.PendingSteerCount)
+	}
+	s.Summary, s.Diff, s.Draft = big.Summary, big.Diff, big.Draft
+	s.PendingSteer = big.PendingSteer
+	s.SyncQueueCounts()
 }
 
 func isEmptyDelta(d StateDelta) bool {
@@ -325,7 +394,8 @@ func (s *StateStore) Apply(d StateDelta) error {
 	})
 }
 
-// LoadAllMeta 读轻头行，语义与 legacy LoadAllMeta 一致（Messages/大字段空，MessageCount 来自库）。
+// LoadAllMeta 读轻头行，语义与 legacy LoadAllMeta 一致（Messages/大字段/队列明细空，
+// MessageCount 与三个队列计数来自库）：启动热路径不解码大数组与队列明细。
 func (s *StateStore) LoadAllMeta() ([]Thread, []SubThread, error) {
 	var threads []Thread
 	var subs []SubThread

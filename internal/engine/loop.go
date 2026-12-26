@@ -79,8 +79,11 @@ type Engine struct {
 	// msgsLoaded 标记各 Thread/SubThread 的 Messages 是否已在内存（由 e.mu 保护）：
 	// false 时 Messages 为空，任何变异或读消息路径须先经 ensureMsgsLocked 载入。
 	msgsLoaded map[string]bool
-	// bigLoaded 标记各 Thread/SubThread 的 Summary/Diff/Draft 是否已从状态库载入（由 e.mu 保护）；
-	// 大字段只在已载入内存时才随 StateDelta.Big 回写，避免未载入的覆盖成空值。
+	// bigLoaded 标记各 Thread/SubThread 的 thread_big 行（Summary/Diff/Draft + 队列明细
+	// WakeQueue/BgJobs/PendingSteer）是否已从状态库载入（由 e.mu 保护）。不变量：
+	//   - 已载入：三个数组是权威，轻头计数由 domain.SyncQueueCounts 从数组镜像；
+	//   - 未载入：三个数组是 nil，只有轻头计数可信（启动/列表/计数路径一律不载 big）。
+	// big 只在已载入时才随 StateDelta.Big 回写，避免未载入的零值把盘上大字段与队列清零。
 	bigLoaded map[string]bool
 	// bigLoadErr 记最近一次大字段懒载入的失败原因（由 e.mu 保护，key 存在＝会话在但大字段
 	// 还没读成功）。它让上游能把「读失败」与「会话不存在」区分开（不误报 404），
@@ -217,11 +220,12 @@ func (h convHandle) label() string {
 	return "Thread "
 }
 
-// ensureBigLocked 保证 id 的 Summary/Diff/Draft 已在内存（调用方须持有 e.mu）。
-// 不载入消息流：草稿保存走此路径，避免把未读消息拉进内存。
-// 读盘失败回 false 且不置 bigLoaded：内存此时还是零值，一旦认定已载入，后续 save 的
-// dirtyBig 路径会把零值写回 thread_big，把盘上的 Summary/Diff/Draft 永久清零。
-// 保持未载入＝永不回写（markConvDirtyLocked/flushStateLocked 都只认 bigLoaded），
+// ensureBigLocked 保证 id 的 Summary/Diff/Draft 与队列明细（WakeQueue/BgJobs/PendingSteer）
+// 已在内存（调用方须持有 e.mu）。不载入消息流：草稿保存走此路径，避免把未读消息拉进内存。
+// 载入后数组是权威（计数只是镜像，ApplyBig 会重算）；未载入时数组是 nil、只有轻头计数可信。
+// 读盘失败回 false 且不置 bigLoaded：内存此时还是零值/nil，一旦认定已载入，后续 save 的
+// dirtyBig 路径会把零值写回 thread_big，把盘上的大字段与队列永久清零。
+// 保持未载入＝永不回写（markBigDirtyLocked/flushStateLocked 都只认 bigLoaded），
 // 下次访问再重试读盘：DB 恢复可读即可补上，不靠 save 路径反复打库。
 func (e *Engine) ensureBigLocked(id string) bool {
 	t, isT := e.threads[id]
@@ -243,9 +247,9 @@ func (e *Engine) ensureBigLocked(id string) bool {
 			return false
 		}
 		if isT {
-			t.Summary, t.Diff, t.Draft = big.Summary, big.Diff, big.Draft
+			t.ApplyBig(big)
 		} else {
-			s.Summary, s.Diff, s.Draft = big.Summary, big.Diff, big.Draft
+			s.ApplyBig(big)
 		}
 	}
 	delete(e.bigLoadErr, id)

@@ -133,6 +133,7 @@ type Thread struct {
 	// WakeQueue 是 SubThread 终态回调的持久化 FIFO：每项一个 done 块，父当前 turn 跑完才逐条起新 turn 消费，
 	// 避免 done 插进父跑流 mid-task；取消/中断保留待后续，归档清空；随 meta.json 落盘。
 	// 入队/出队发 thread.inflight_changed 并 bump Rev（界面据此显示「排队中」）。
+	// 明细数组住 thread_big（见 ThreadBig）：big 未载入时这里是 nil，只有计数可信。
 	WakeQueue []Block
 	// BgJobs 是本 Thread 后台 exec 的持久化登记：running 条供上限/删除校验与启动清理孤儿，
 	// 终态保留最近 8 条供去重与审计；不进 SubThread。登记/终态同走 thread.inflight_changed。
@@ -141,6 +142,12 @@ type Thread struct {
 	// 按入队顺序在消息流尾部稳定的空隙逐项落盘（保留各自 At，绝不合并、绝不插进正在流式的思考上方
 	// 或 assistant toolcall/toolresult 之间）。入队/出队走 thread.inflight_changed 并 bump Rev。
 	PendingSteer []Message
+	// WakeQueueCount / RunningBgJobs / PendingSteerCount 是上面三个明细数组的计数镜像：
+	// 数组已搬进 thread_big，未载入（bigLoaded=false）时数组是 nil，只有计数可信；
+	// 已载入时数组是权威，计数由 SyncQueueCounts 从数组派生。
+	WakeQueueCount    int
+	RunningBgJobs     int
+	PendingSteerCount int
 	// Recaps 是本轮小结：键=该 turn 最后一条 assistant 消息在 Messages 中的下标
 	//（消息流只追加所以下标稳定）；值是 LLM 生成的 1–2 句平白小结。仅展示用，绝不进模型上下文。
 	Recaps map[int]string
@@ -194,21 +201,22 @@ type SubThread struct {
 	Title          string
 	Status         Status
 	// PreArchiveStatus 口径同 Thread.PreArchiveStatus：取消归档按它还原归档前状态。
-	PreArchiveStatus Status
-	Messages         []Message
-	Summary          string
-	Diff             []byte
-	Verdict          string // reviewer 专用：approve / request_changes
-	Workspaces       []Workspace
-	ProviderID       string         // 展示快照（spawn 时取工种默认/父 Thread 显式）
-	Model            string         // 展示快照（口径同 ProviderID）
-	ThinkingEffort   string         // spawn 时快照的思考强度（工种默认或父 Thread；空=历史未设，同上解析）
-	Usage            Usage          // 累计用量（口径同 Thread.Usage）
-	LastInputTokens  int            // 上轮 provider 返回的输入总数（口径同 Thread.LastInputTokens）
-	Draft            string         // 未发送输入草稿（口径同 Thread.Draft）
-	PendingSteer     []Message      // 跑中转向待注入队列（口径同 Thread.PendingSteer）
-	Recaps           map[int]string // 本轮小结（键=该 turn 最后一条 assistant 消息下标；仅展示用，不进上下文）
-	Rev              uint64         // per-thread 状态版本（口径同 Thread.Rev）
+	PreArchiveStatus  Status
+	Messages          []Message
+	Summary           string
+	Diff              []byte
+	Verdict           string // reviewer 专用：approve / request_changes
+	Workspaces        []Workspace
+	ProviderID        string         // 展示快照（spawn 时取工种默认/父 Thread 显式）
+	Model             string         // 展示快照（口径同 ProviderID）
+	ThinkingEffort    string         // spawn 时快照的思考强度（工种默认或父 Thread；空=历史未设，同上解析）
+	Usage             Usage          // 累计用量（口径同 Thread.Usage）
+	LastInputTokens   int            // 上轮 provider 返回的输入总数（口径同 Thread.LastInputTokens）
+	Draft             string         // 未发送输入草稿（口径同 Thread.Draft）
+	PendingSteer      []Message      // 跑中转向待注入队列（住 thread_big，未载入时 nil；口径同 Thread.PendingSteer）
+	PendingSteerCount int            // PendingSteer 的计数镜像（口径同 Thread 的计数）
+	Recaps            map[int]string // 本轮小结（键=该 turn 最后一条 assistant 消息下标；仅展示用，不进上下文）
+	Rev               uint64         // per-thread 状态版本（口径同 Thread.Rev）
 	// MessageCount 是消息总条数快照：Messages 未载入时唯一可信口径，载入后等于 len(Messages)。
 	MessageCount int
 }
@@ -218,6 +226,42 @@ const MaxRunningSubThreads = 4
 
 // MaxRunningBgJobs 同一 Thread 同时 running 的后台 exec 上限，第 5 个拒绝。
 const MaxRunningBgJobs = 4
+
+// BgJobStatusRunning 是 BackgroundJob.Status 的「在途」字面量真源：计数镜像在 domain 内派生，
+// 而 events 依赖 domain（反向不可），故真源下移到 domain、events 同值引用。
+const BgJobStatusRunning = "running"
+
+// CountRunningBgJobs 数在途后台命令条数（engine 限流/inflight 事件、transport 快照与计数镜像同口径）。
+func CountRunningBgJobs(jobs []BackgroundJob) int {
+	n := 0
+	for _, j := range jobs {
+		if j.Status == BgJobStatusRunning {
+			n++
+		}
+	}
+	return n
+}
+
+// SyncQueueCounts 由内存明细数组重算 Thread 的三个计数，返回计数是否变化。
+// 只许在数组已载入（bigLoaded 或新建会话）时调用：未载入时数组是 nil，拿它算会把计数误归零。
+func (t *Thread) SyncQueueCounts() (changed bool) {
+	wakeQueue, runningBg, pendingSteer := len(t.WakeQueue), CountRunningBgJobs(t.BgJobs), len(t.PendingSteer)
+	if t.WakeQueueCount != wakeQueue || t.RunningBgJobs != runningBg || t.PendingSteerCount != pendingSteer {
+		changed = true
+	}
+	t.WakeQueueCount, t.RunningBgJobs, t.PendingSteerCount = wakeQueue, runningBg, pendingSteer
+	return changed
+}
+
+// SyncQueueCounts 口径同 Thread.SyncQueueCounts（SubThread 只有 PendingSteer 一种队列）。
+func (s *SubThread) SyncQueueCounts() (changed bool) {
+	n := len(s.PendingSteer)
+	if s.PendingSteerCount != n {
+		changed = true
+		s.PendingSteerCount = n
+	}
+	return changed
+}
 
 // DefaultThreadTitle 新建 Thread 不填标题时的默认名：首轮完成前占位，
 // 首轮成功后由 Engine 按首条 user 消息自动改写。

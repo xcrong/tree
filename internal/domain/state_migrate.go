@@ -64,9 +64,10 @@ func (s *StateStore) migrateLegacy(dir string) error {
 				}
 			}
 			h.MessageCount = count
+			// 新布局：大字段与队列明细都进 thread_big，轻头只留计数（lightHeader 按数组派生计数）。
 			row := migrateRow{
 				header: lightHeader(h),
-				big:    ThreadBig{Summary: h.Summary, Diff: h.Diff, Draft: h.Draft},
+				big:    bigOfHeader(h),
 			}
 			cs, cerr := LoadComments(dir, name)
 			if cerr != nil {

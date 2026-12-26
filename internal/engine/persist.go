@@ -351,8 +351,16 @@ func (e *Engine) flushStateLocked() error {
 			continue
 		}
 		if t, ok := e.threads[id]; ok {
+			// 已载入时计数由数组派生；计数变了＝明细真被改过，顺手补标 big 脏——
+			// 某个写入点漏标 markBigDirtyLocked 也不会在盘上留下「计数 N、明细 M」的漂移。
+			if e.bigLoaded[id] && t.SyncQueueCounts() {
+				e.dirtyBig[id] = true
+			}
 			d.Threads = append(d.Threads, *t)
 		} else if s, ok := e.subThreads[id]; ok {
+			if e.bigLoaded[id] && s.SyncQueueCounts() {
+				e.dirtyBig[id] = true
+			}
 			d.SubThreads = append(d.SubThreads, *s)
 		}
 	}
@@ -362,9 +370,9 @@ func (e *Engine) flushStateLocked() error {
 		}
 		var big domain.ThreadBig
 		if t, ok := e.threads[id]; ok {
-			big = domain.ThreadBig{Summary: t.Summary, Diff: t.Diff, Draft: t.Draft}
+			big = domain.BigOfThread(*t)
 		} else if s, ok := e.subThreads[id]; ok {
-			big = domain.ThreadBig{Summary: s.Summary, Diff: s.Diff, Draft: s.Draft}
+			big = domain.BigOfSubThread(*s)
 		} else {
 			continue
 		}
@@ -406,18 +414,37 @@ func (e *Engine) clearDirtyLocked() {
 	e.deletedBranches = map[string]bool{}
 }
 
-// markConvDirtyLocked 标 Thread/SubThread 轻头脏；大字段只在已载入内存时才随批提交。
-// bigLoaded 是唯一的写回门槛：未载入（含懒载入读盘失败）时内存里还是零值，
-// 一旦回写就把盘上的 Summary/Diff/Draft 清零，故宁可这次不写。
-// 调用方须持有 e.mu。
+// markConvDirtyLocked 只标 Thread/SubThread 轻头脏（调用方须持有 e.mu）。
+// thread_big（Summary/Diff/Draft + 队列明细）不再随每次轻头 save 顺带重写：
+// 只有真的改写了它才由 markBigDirtyLocked 标脏，免得 status/rev/unread 这类小改动
+// 每次都重 marshal 整块大字节（大 Summary、大 Diff、大 Draft TipTap JSON）。
 func (e *Engine) markConvDirtyLocked(id string) {
 	if e.state == nil {
 		return
 	}
 	e.dirtyThreads[id] = true
-	if e.bigLoaded[id] {
-		e.dirtyBig[id] = true
+}
+
+// markBigDirtyLocked 标 thread_big 脏（调用方须持有 e.mu）：只在 Summary/Diff/Draft 或队列明细
+// （WakeQueue/BgJobs/PendingSteer）真被改写的变异点调用，随后经既有 save*Locked 落盘。
+// bigLoaded 仍是唯一的写回门槛：未载入（含懒载入读盘失败）时内存里还是零值/nil，
+// 一旦回写就把盘上的大字段与队列清零，故宁可这次不写。
+// 已载入时顺手把轻头计数镜像成数组真值（改大字段时计数不变，重复同步是幂等的）；
+// SyncQueueCounts 可能真改了计数字段，故同时标轻头脏：否则「只 flush 不 save」这类
+// 调用点会把明细写进 thread_big 却让盘上轻头计数停在旧值，两侧计数漂移。
+func (e *Engine) markBigDirtyLocked(id string) {
+	if e.state == nil || !e.bigLoaded[id] {
+		return
 	}
+	if t, ok := e.threads[id]; ok {
+		t.SyncQueueCounts()
+	} else if s, ok := e.subThreads[id]; ok {
+		s.SyncQueueCounts()
+	} else {
+		return
+	}
+	e.dirtyBig[id] = true
+	e.dirtyThreads[id] = true
 }
 
 // Sync 提交尚存的脏集合（稳态为空=0 次写、0 次 fsync）；返回值语义不变。

@@ -47,11 +47,13 @@ func (e *Engine) SetDraft(threadID, draft string) error {
 	}
 	if t, ok := e.threads[threadID]; ok {
 		t.Draft = draft
+		e.markBigDirtyLocked(threadID)
 		e.saveThreadLocked(t)
 		return nil
 	}
 	if s, ok := e.subThreads[threadID]; ok {
 		s.Draft = draft
+		e.markBigDirtyLocked(threadID)
 		e.saveSubThreadLocked(s)
 		return nil
 	}

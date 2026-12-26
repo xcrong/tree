@@ -45,10 +45,14 @@ func (e *Engine) setArchivedLocked(id string, want domain.Status) (bool, uint64,
 		*h.preArchive = ""
 	}
 	*h.status = want
+	// 归档清队列：明细都在 thread_big，清空了必须标 big 脏才写回盘面，
+	// 否则取消归档后的首次载入会把已封存的旧输入复活。
+	bigCleared := false
 	if want == domain.StatusArchived {
 		if len(*h.pending) > 0 {
 			slog.Warn("待注入 steer 已清空：已归档", "thread", id, "items", len(*h.pending))
 			*h.pending = nil
+			bigCleared = true
 		}
 	}
 	if want == domain.StatusArchived && !h.isSub {
@@ -58,13 +62,18 @@ func (e *Engine) setArchivedLocked(id string, want domain.Status) (bool, uint64,
 			if len(t.WakeQueue) > 0 {
 				slog.Warn("唤醒队列已清空：父已归档", "thread", id, "blocks", len(t.WakeQueue))
 				t.WakeQueue = nil
+				bigCleared = true
 			}
 			// 归档同步清 BgJobs：在途 runtime 由 ArchiveThread 路径收集 cancel，watcher 收尾因 descriptor 不存在而丢弃不复活。
 			if len(t.BgJobs) > 0 {
 				slog.Warn("后台 exec 登记已清空：Thread 已归档", "thread", id, "jobs", len(t.BgJobs))
 				t.BgJobs = nil
+				bigCleared = true
 			}
 		}
+	}
+	if bigCleared {
+		e.markBigDirtyLocked(id)
 	}
 	base, rev := e.bumpRevLocked(id)
 	h.save()
@@ -246,7 +255,7 @@ func (e *Engine) DeleteThread(threadID string) error {
 	}
 	// 有 running 后台 exec 时拒删：bg 不是 turn，running 标记查不到它，须单查 descriptor。
 	// 与 DeleteBranch 共用同一份守卫（branches.go 的 runningBgJobLocked）。
-	if job, blocked := runningBgJobLocked(t); blocked {
+	if job, blocked := e.runningBgJobLocked(t); blocked {
 		slog.Warn("delete 拒绝：有运行中后台 exec", "thread", threadID, "job", job.ID)
 		return fmt.Errorf("Thread %s 有运行中的后台 exec %s，稍后重试", threadID, job.ID)
 	}

@@ -66,13 +66,21 @@ type threadHeader struct {
 	Usage            Usage
 	LastInputTokens  int
 	Draft            string
-	WakeQueue        []Block
-	BgJobs           []BackgroundJob
-	PendingSteer     []Message
-	Recaps           map[int]string // 轮末小结（键=最后一条 assistant 下标；旧盘缺键=零值）
-	Unread           bool
-	DoneAt           time.Time
-	Rev              uint64
+	// WakeQueue/BgJobs/PendingSteer 是旧格式（明细数组放轻头行）的遗留键：新盘明细已搬进
+	// thread_big，轻头只留下面三个计数；omitempty 让新写的轻头行不含这三个数组键，
+	// 旧行仍能解出来供 state_upgrade.go 一次性搬迁。
+	WakeQueue    []Block         `json:",omitempty"`
+	BgJobs       []BackgroundJob `json:",omitempty"`
+	PendingSteer []Message       `json:",omitempty"`
+	// WakeQueueCount/RunningBgJobs/PendingSteerCount 是明细队列的计数：明细在 thread_big，
+	// big 未载入时只有计数可信（旧盘缺计数键按数组就地派生，见 headerQueueCounts）。
+	WakeQueueCount    int
+	RunningBgJobs     int
+	PendingSteerCount int
+	Recaps            map[int]string // 轮末小结（键=最后一条 assistant 下标；旧盘缺键=零值）
+	Unread            bool
+	DoneAt            time.Time
+	Rev               uint64
 	// MessageCount 是消息条数快照：缺键=0 表示旧盘，需回退数 thread.jsonl 非空行。
 	MessageCount int
 }
@@ -84,7 +92,9 @@ func headerOfThread(t Thread) threadHeader {
 		Kind:     t.Kind, Title: t.Title, Status: t.Status, PreArchiveStatus: t.PreArchiveStatus,
 		Summary: t.Summary, Diff: t.Diff, Verdict: t.Verdict,
 		Workspaces: t.Workspaces, ProviderID: t.ProviderID, Model: t.Model,
-		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue, BgJobs: t.BgJobs, PendingSteer: t.PendingSteer, Recaps: t.Recaps, Unread: t.Unread, DoneAt: t.DoneAt, Rev: t.Rev,
+		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue, BgJobs: t.BgJobs, PendingSteer: t.PendingSteer,
+		WakeQueueCount: t.WakeQueueCount, RunningBgJobs: t.RunningBgJobs, PendingSteerCount: t.PendingSteerCount,
+		Recaps: t.Recaps, Unread: t.Unread, DoneAt: t.DoneAt, Rev: t.Rev,
 		MessageCount: t.MessageCount,
 	}
 }
@@ -95,12 +105,24 @@ func headerOfSubThread(s SubThread) threadHeader {
 		Kind: s.Kind, Title: s.Title, Status: s.Status, PreArchiveStatus: s.PreArchiveStatus,
 		Summary: s.Summary, Diff: s.Diff, Verdict: s.Verdict,
 		Workspaces: s.Workspaces, ProviderID: s.ProviderID, Model: s.Model,
-		ThinkingEffort: s.ThinkingEffort, Usage: s.Usage, LastInputTokens: s.LastInputTokens, Draft: s.Draft, PendingSteer: s.PendingSteer, Recaps: s.Recaps, Rev: s.Rev,
+		ThinkingEffort: s.ThinkingEffort, Usage: s.Usage, LastInputTokens: s.LastInputTokens, Draft: s.Draft, PendingSteer: s.PendingSteer,
+		PendingSteerCount: s.PendingSteerCount,
+		Recaps:            s.Recaps, Rev: s.Rev,
 		MessageCount: s.MessageCount,
 	}
 }
 
+// headerQueueCounts 取轻头行的三个队列计数：新盘（明细在 thread_big）只认计数字段；
+// 旧盘（明细数组还在轻头里）没有计数键，就地按数组派生，让两种格式解出来的计数都自洽。
+func headerQueueCounts(h threadHeader) (wakeQueue, runningBg, pendingSteer int) {
+	if h.WakeQueueCount != 0 || h.RunningBgJobs != 0 || h.PendingSteerCount != 0 {
+		return h.WakeQueueCount, h.RunningBgJobs, h.PendingSteerCount
+	}
+	return len(h.WakeQueue), CountRunningBgJobs(h.BgJobs), len(h.PendingSteer)
+}
+
 func (h threadHeader) thread(msgs []Message) Thread {
+	wakeQueueCount, runningBgJobs, pendingSteerCount := headerQueueCounts(h)
 	return Thread{
 		ID: h.ID, BranchID: h.BranchID,
 		Kind: h.Kind, Title: h.Title, Status: h.Status, PreArchiveStatus: h.PreArchiveStatus,
@@ -113,15 +135,17 @@ func (h threadHeader) thread(msgs []Message) Thread {
 		WakeQueue:       h.WakeQueue,
 		BgJobs:          h.BgJobs,
 		PendingSteer:    h.PendingSteer,
-		Recaps:          h.Recaps,
-		Unread:          h.Unread,
-		DoneAt:          h.DoneAt,
-		Rev:             h.Rev,
-		MessageCount:    h.MessageCount,
+		WakeQueueCount:  wakeQueueCount, RunningBgJobs: runningBgJobs, PendingSteerCount: pendingSteerCount,
+		Recaps:       h.Recaps,
+		Unread:       h.Unread,
+		DoneAt:       h.DoneAt,
+		Rev:          h.Rev,
+		MessageCount: h.MessageCount,
 	}
 }
 
 func (h threadHeader) subThread(msgs []Message) SubThread {
+	_, _, pendingSteerCount := headerQueueCounts(h)
 	return SubThread{
 		ID: h.ID, BranchID: h.BranchID, ParentThreadID: h.ParentThreadID,
 		Kind: h.Kind, Title: h.Title, Status: h.Status, PreArchiveStatus: h.PreArchiveStatus,
@@ -129,12 +153,13 @@ func (h threadHeader) subThread(msgs []Message) SubThread {
 		Summary:  h.Summary, Diff: h.Diff, Verdict: h.Verdict,
 		Workspaces: h.Workspaces,
 		ProviderID: h.ProviderID, Model: h.Model, ThinkingEffort: h.ThinkingEffort, Usage: h.Usage,
-		LastInputTokens: h.LastInputTokens,
-		Draft:           h.Draft,
-		PendingSteer:    h.PendingSteer,
-		Recaps:          h.Recaps,
-		Rev:             h.Rev,
-		MessageCount:    h.MessageCount,
+		LastInputTokens:   h.LastInputTokens,
+		Draft:             h.Draft,
+		PendingSteer:      h.PendingSteer,
+		PendingSteerCount: pendingSteerCount,
+		Recaps:            h.Recaps,
+		Rev:               h.Rev,
+		MessageCount:      h.MessageCount,
 	}
 }
 

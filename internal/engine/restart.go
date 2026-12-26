@@ -162,7 +162,10 @@ func (e *Engine) ResumeInterrupted() {
 	e.mu.Lock()
 	var queuedIDs []string
 	for _, t := range e.threads {
-		if len(t.WakeQueue) > 0 || len(t.PendingSteer) > 0 {
+		// 计数口径：未载入时队列数组是 nil，不能拿 len 当「有没有排队」的答案，
+		// 也不为了判空把 thread_big 载入内存（确切队列在下面 startQueued/startSteer 里按需载入）。
+		wakeQ, _, pendingSteer := e.inflightSnapshotLocked(t.ID)
+		if wakeQ > 0 || pendingSteer > 0 {
 			queuedIDs = append(queuedIDs, t.ID)
 		}
 	}
@@ -260,6 +263,8 @@ func (e *Engine) resumeOne(id string) {
 		}
 		*h.status = domain.StatusSucceeded
 		*h.summary = text
+		// Summary 住 thread_big：标 big 脏，随下面 commitTerminalLocked 的 flush 落盘。
+		e.markBigDirtyLocked(id)
 		// 与 finishDecisionLocked 同口径：顶层 Thread 完成即标未读（与 rev bump 同一次落盘）；
 		// 重启修复收尾也是「用户没看到的终态成功」，不能漏进收件箱。
 		if !h.isSub {

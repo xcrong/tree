@@ -195,7 +195,9 @@ func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID
 		e.mu.Unlock()
 		return tools.Result{Output: err.Error(), IsErr: true}
 	}
-	if err := domain.CheckRunningBgJobLimit(countRunningBgJobs(t)); err != nil {
+	// 上限判定用计数口径（big 未载入时 BgJobs 是 nil，数数组会把在途数误算成 0 放行）。
+	_, runningBg, _ := e.inflightSnapshotLocked(threadID)
+	if err := domain.CheckRunningBgJobLimit(runningBg); err != nil {
 		e.mu.Unlock()
 		return tools.Result{Output: err.Error(), IsErr: true}
 	}
@@ -220,11 +222,17 @@ func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID
 		e.mu.Unlock()
 		return tools.Result{Output: "Thread not found", IsErr: true}
 	}
+	// 登记要动明细数组（住 thread_big）：先载入，读失败就不受理（不能写坏盘上登记）。
+	if !e.ensureBigLocked(threadID) {
+		e.mu.Unlock()
+		return tools.Result{Output: "background exec unavailable: thread big fields unreadable", IsErr: true}
+	}
 	if err := domain.CheckRunningBgJobLimit(countRunningBgJobs(t)); err != nil {
 		e.mu.Unlock()
 		return tools.Result{Output: err.Error(), IsErr: true}
 	}
 	t.BgJobs = append(t.BgJobs, desc)
+	e.markBigDirtyLocked(threadID)
 	e.inflightChangedLocked(threadID)
 	e.mu.Unlock()
 
@@ -239,6 +247,7 @@ func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID
 				tt.BgJobs[idx].Status = bgJobStatusFailed
 				tt.BgJobs[idx].ErrText = err.Error()
 				pruneBgJobsLocked(tt)
+				e.markBigDirtyLocked(threadID)
 				e.inflightChangedLocked(threadID)
 			}
 		}
@@ -270,6 +279,7 @@ func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID
 				tt2.BgJobs[idx2].Status = bgJobStatusFailed
 				tt2.BgJobs[idx2].ErrText = "background exec aborted before start completed: program stopping or thread archived"
 				pruneBgJobsLocked(tt2)
+				e.markBigDirtyLocked(threadID)
 				e.inflightChangedLocked(threadID)
 			}
 		}
@@ -285,7 +295,9 @@ func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID
 	e.bgJobs[jobID] = rt
 	tt.BgJobs[idx].PID = handle.PID
 	tt.BgJobs[idx].PGID = handle.PGID
+	// 回填改的是 thread_big 里的登记（计数不变，故须显式标 big 脏）。
 	// pid/pgid 只供服务端收尸，不进 DTO：这次回填不 bump 版本也不发事件。
+	e.markBigDirtyLocked(threadID)
 	e.saveThreadLocked(tt)
 	e.mu.Unlock()
 
@@ -378,6 +390,13 @@ func (e *Engine) finishBgJobOnce(rt *bgRuntime, threadID, jobID string, res bgTe
 		e.mu.Unlock()
 		return
 	}
+	// 登记明细住 thread_big：未载入时 BgJobs 是 nil，查找必然落空、把这次收尾静默丢掉。
+	// 读盘失败也按丢弃处理（descriptor 原样留盘，下次启动 reattach 再收尾），绝不复活已清登记。
+	if !e.ensureBigLocked(threadID) {
+		delete(e.bgJobs, jobID)
+		e.mu.Unlock()
+		return
+	}
 	idx := bgJobIndexLocked(t, jobID)
 	if idx < 0 || t.BgJobs[idx].Status != bgJobStatusRunning {
 		// 归档已清 descriptor（或已终态）：丢弃不复活。
@@ -398,7 +417,7 @@ func (e *Engine) finishBgJobOnce(rt *bgRuntime, threadID, jobID string, res bgTe
 	text := prompt.BuildWakeExec(jobID, desc.Cmd, res.status, res.exitCode, res.hasExit, duration, timeout, desc.OutputPath, preview, res.errText)
 	blk := domain.Block{Kind: "done", Name: jobID, Args: "exec", Text: text}
 
-	// done 入 PendingSteer 与 descriptor 标终态在同一份轻头记录里，一次落盘单事务提交即原子：
+	// done 入 PendingSteer 与 descriptor 标终态同住 thread_big 的同一行，一次落盘单事务提交即原子：
 	// 无中间态，重挂也无须靠扫消息流去重（见 reattachBgJobs）。
 	e.mu.Lock()
 	t, ok = e.threads[threadID]
@@ -422,6 +441,7 @@ func (e *Engine) finishBgJobOnce(rt *bgRuntime, threadID, jobID string, res bgTe
 		return
 	}
 	t.PendingSteer = append(t.PendingSteer, stampMsg(domain.Message{Role: "user", Blocks: []domain.Block{blk}}))
+	e.markBigDirtyLocked(threadID)
 	// 程序停止收尾（killed）：只入队不启 turn，留盘待下次启动尾扫消费（ResumeInterrupted）。
 	if rt.killed.Load() {
 		e.inflightChangedLocked(threadID)
@@ -449,6 +469,10 @@ func (e *Engine) markBgJobTerminalFieldsLocked(threadID, jobID string, res bgTer
 	if !ok || t == nil {
 		return false
 	}
+	// 没载入明细就找不到 descriptor（会误判成「已清」）：先载入，读失败按「不可标」处理。
+	if !e.ensureBigLocked(threadID) {
+		return false
+	}
 	idx := bgJobIndexLocked(t, jobID)
 	if idx < 0 || t.BgJobs[idx].Status != bgJobStatusRunning {
 		return false
@@ -458,6 +482,7 @@ func (e *Engine) markBgJobTerminalFieldsLocked(threadID, jobID string, res bgTer
 	t.BgJobs[idx].HasExit = res.hasExit
 	t.BgJobs[idx].ErrText = res.errText
 	pruneBgJobsLocked(t)
+	e.markBigDirtyLocked(threadID)
 	return true
 }
 
@@ -543,6 +568,14 @@ func (e *Engine) reattachBgJobs() {
 		if t == nil {
 			continue
 		}
+		// 计数口径：没有 running 登记就不必为它把 thread_big 载入内存。
+		if !e.bigLoaded[t.ID] && t.RunningBgJobs == 0 {
+			continue
+		}
+		if !e.ensureBigLocked(t.ID) {
+			slog.Warn("后台 exec 登记读取失败，启动清理跳过该 Thread", "thread", t.ID)
+			continue
+		}
 		for _, j := range t.BgJobs {
 			if j.Status != bgJobStatusRunning {
 				continue
@@ -616,6 +649,10 @@ func (e *Engine) findBgDoneBlock(threadID, jobID string) (string, int, bool, boo
 	t, ok := e.threads[threadID]
 	if !ok || t == nil {
 		return "", 0, false, false
+	}
+	// 队列明细在 thread_big：先载入才能扫（读失败就退到消息流那条兜底路）。
+	if !e.ensureBigLocked(threadID) {
+		slog.Warn("后台 exec 去重扫描：队列明细读取失败，退回扫消息流", "thread", threadID)
 	}
 	for _, b := range t.WakeQueue {
 		if b.Kind == "done" && b.Name == jobID {

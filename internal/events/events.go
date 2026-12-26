@@ -81,9 +81,9 @@ type Event struct {
 	At             time.Time
 }
 
-// BgJobStatusRunning 是 domain.BackgroundJob.Status 的「在途」字面量（唯一真源）。
-// engine 与 transport 共用它及 CountRunningBgJobs，避免各自拷贝状态字符串与计数口径。
-const BgJobStatusRunning = "running"
+// BgJobStatusRunning 是 domain.BackgroundJob.Status 的「在途」字面量，真源在 domain
+// （计数镜像在 domain 内派生，events 依赖 domain 反向不可）：engine 与 transport 同值引用。
+const BgJobStatusRunning = domain.BgJobStatusRunning
 
 // IsBgJobRunning 判定单条后台命令是否仍在途。
 func IsBgJobRunning(j domain.BackgroundJob) bool {
@@ -92,13 +92,7 @@ func IsBgJobRunning(j domain.BackgroundJob) bool {
 
 // CountRunningBgJobs 数在途后台命令条数（engine 限流/inflight 事件与 transport 快照同口径）。
 func CountRunningBgJobs(jobs []domain.BackgroundJob) int {
-	n := 0
-	for _, j := range jobs {
-		if IsBgJobRunning(j) {
-			n++
-		}
-	}
-	return n
+	return domain.CountRunningBgJobs(jobs)
 }
 
 // AppendPayload 是 thread.assistant_appended 与 thread.tool_finished 共用的增量交接：

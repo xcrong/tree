@@ -97,6 +97,9 @@ func (e *Engine) ForkThread(_ context.Context, threadID string, messageIndex int
 	t.Draft = forkDraftDoc(draftBlocks)
 	e.threads[t.ID] = t
 	e.registerNewConvLocked(t.ID)
+	// 新 Thread 的草稿是 thread_big 内容（registerNewConvLocked 已置 bigLoaded）：
+	// 不标 big 脏，首次落盘就只有轻头、重启后草稿丢失。
+	e.markBigDirtyLocked(t.ID)
 	// Branch 关联与 Thread 同锁落盘：事件发出时前端补拉已能取到 branchId。
 	if b, ok := e.branches[src.BranchID]; ok {
 		found := false

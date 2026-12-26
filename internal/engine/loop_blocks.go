@@ -158,6 +158,8 @@ func (e *Engine) prepareTurnLocked(op string, h convHandle, inputs []BlockInput,
 	if inTurn {
 		*h.pending = append(*h.pending, stampMsg(domain.Message{Role: "user", Blocks: blocks}))
 		*h.draft = ""
+		// 待注入队列与草稿同住 thread_big：标 big 脏，随下面那次 save 一并落盘。
+		e.markBigDirtyLocked(h.id)
 		// 入队是可观察的持久变更：save + bump Rev + 发 thread.inflight_changed（前端据此展示排队气泡）。
 		e.inflightChangedLocked(h.id)
 		slog.Info("steer 入队待空隙落盘", "thread", h.id, "blocks", len(blocks))
@@ -181,8 +183,9 @@ func (e *Engine) prepareTurnLocked(op string, h convHandle, inputs []BlockInput,
 		return fmt.Errorf("%s%s 历史工具批次未闭合，无法落新消息，请稍后重试%w", h.label(), h.id, apicontract.ErrConflict)
 	}
 	*h.msgs = append(*h.msgs, stampMsg(domain.Message{Role: "user", Blocks: blocks}))
-	// 发送即清草稿：与消息同一次 save，前端清编辑器后不被补拉复活。
+	// 发送即清草稿：与消息同一次 save，前端清编辑器后不被补拉复活（草稿在 thread_big，须标 big 脏）。
 	*h.draft = ""
+	e.markBigDirtyLocked(h.id)
 	return nil
 }
 

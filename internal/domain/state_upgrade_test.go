@@ -1,0 +1,311 @@
+package domain
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"go.etcd.io/bbolt"
+)
+
+// seedV1StateDB 手写一份 v1 布局的状态库（队列明细数组在轻头行、无计数键、schema_version=1），
+// 模拟升级前的老库。meta 里必须带 legacy 迁移完成标记：否则 OpenStateStore 会先跑 legacy 迁移清桶。
+func seedV1StateDB(t *testing.T, dir string, heads map[string]threadHeader, bigs map[string]ThreadBig) {
+	t.Helper()
+	db, err := bbolt.Open(filepath.Join(dir, stateDBName), 0o600, &bbolt.Options{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("造 v1 状态库失败: %v", err)
+	}
+	defer db.Close()
+	if err := db.Update(func(tx *bbolt.Tx) error {
+		for _, name := range [][]byte{bucketThreads, bucketThreadBig, bucketBranches, bucketComments, bucketMeta} {
+			if _, cerr := tx.CreateBucketIfNotExists(name); cerr != nil {
+				return cerr
+			}
+		}
+		bt, bb, meta := tx.Bucket(bucketThreads), tx.Bucket(bucketThreadBig), tx.Bucket(bucketMeta)
+		for id, h := range heads {
+			raw, merr := json.Marshal(h)
+			if merr != nil {
+				return merr
+			}
+			if perr := bt.Put([]byte(id), raw); perr != nil {
+				return perr
+			}
+		}
+		for id, big := range bigs {
+			raw, merr := json.Marshal(big)
+			if merr != nil {
+				return merr
+			}
+			if perr := bb.Put([]byte(id), raw); perr != nil {
+				return perr
+			}
+		}
+		for k, v := range map[string]string{
+			metaSchemaVersion:      "1",
+			metaLegacyMigratedAt:   time.Now().UTC().Format(time.RFC3339Nano),
+			metaLegacyMigratedFrom: legacyMigrationRelease,
+		} {
+			if perr := meta.Put([]byte(k), []byte(v)); perr != nil {
+				return perr
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("写 v1 状态库失败: %v", err)
+	}
+}
+
+// seedRawBucketRow 往已造好的状态库里直接写原始字节：用来造「解不出 JSON」的坏行，
+// json.Marshal 造不出来。调用前必须先关掉造库时打开的句柄（bbolt 独占 flock）。
+func seedRawBucketRow(t *testing.T, dir string, bucket []byte, key string, raw []byte) {
+	t.Helper()
+	db, err := bbolt.Open(filepath.Join(dir, stateDBName), 0o600, &bbolt.Options{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("重开状态库写原始行失败: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := db.Update(func(tx *bbolt.Tx) error {
+		return tx.Bucket(bucket).Put([]byte(key), raw)
+	}); err != nil {
+		t.Fatalf("写 %s/%s 原始行失败: %v", bucket, key, err)
+	}
+}
+
+// rawBucketRow 读状态库某桶某键的原始字节（同包测试直接用已打开的句柄，不再另开 bbolt 句柄）。
+func rawBucketRow(t *testing.T, s *StateStore, bucket []byte, key string) []byte {
+	t.Helper()
+	var out []byte
+	if err := s.db.View(func(tx *bbolt.Tx) error {
+		if v := tx.Bucket(bucket).Get([]byte(key)); v != nil {
+			out = append([]byte(nil), v...)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("读 %s 桶 %s 原始行失败: %v", bucket, key, err)
+	}
+	return out
+}
+
+// 坏 thread_big 行（截断 JSON）不得跳过升级：本事务末尾无条件把 schema_version 推到 2，
+// 跳过＝该行永久停在 v1 形态且不再重试；此后任一不载 big 的轻头 save 会按计数把轻头
+// 数组置 nil 写回，而 big 仍坏、dirtyBig 不标 → 队列明细（此时盘上唯一可读副本）静默
+// 销毁、计数却留 1。修复前必失败依据：旧代码 continue 后轻头行仍带 WakeQueue/PendingSteer
+// 数组键（断言 1 红）、LoadBig 对新行 unmarshal 仍失败（断言 2 红）、备份桶里没有记录
+// （断言 3 红）。修复后该行先备份坏字节、再用可读的轻头队列重建干净 big 行并重写轻头，
+// 升级后自洽、明细可继续消费，且重跑幂等。
+func TestUpgradeStateLayoutRebuildsCorruptThreadBig(t *testing.T) {
+	dir := t.TempDir()
+	legacyHead := threadHeader{
+		ID: "th_1", BranchID: "b1", Kind: KindWorker, Title: "坏大字段", Status: StatusSucceeded,
+		WakeQueue: []Block{
+			{Kind: "done", Name: "th_8", Args: "spawn", Text: "第一条回报"},
+			{Kind: "done", Name: "th_9", Args: "spawn", Text: "第二条回报"},
+		},
+		PendingSteer: []Message{{Role: "user", Blocks: []Block{{Kind: "text", Text: "待注入"}}, At: "2026-01-01T00:00:00Z"}},
+		MessageCount: 3,
+	}
+	seedV1StateDB(t, dir, map[string]threadHeader{"th_1": legacyHead}, nil)
+	corruptBig := []byte(`{"Summary":"旧摘要","Diff":"`)
+	seedRawBucketRow(t, dir, bucketThreadBig, "th_1", corruptBig)
+
+	s, err := OpenStateStore(dir)
+	if err != nil {
+		t.Fatalf("打开状态库失败: %v", err)
+	}
+	// 1. 轻头行：旧数组键已抹掉，计数按数组派生（wake 2 / running bg 0 / steer 1）。
+	rawHead := rawBucketRow(t, s, bucketThreads, "th_1")
+	var gotHeader map[string]any
+	if err := json.Unmarshal(rawHead, &gotHeader); err != nil {
+		t.Fatalf("升级后轻头行应为合法 JSON: %v", err)
+	}
+	for _, legacyKey := range []string{"WakeQueue", "BgJobs", "PendingSteer"} {
+		if _, has := gotHeader[legacyKey]; has {
+			t.Fatalf("升级后轻头行不应再有数组键 %s: %s", legacyKey, rawHead)
+		}
+	}
+	if gotHeader["WakeQueueCount"] != float64(2) || gotHeader["RunningBgJobs"] != float64(0) ||
+		gotHeader["PendingSteerCount"] != float64(1) {
+		t.Fatalf("升级后轻头计数应为 2/0/1，实际 %v", gotHeader)
+	}
+
+	// 2. thread_big：现在是可解码的新行，队列明细原样可读；坏行里本就解不出的
+	//    Summary/Diff/Draft 写零值（不可读，不构成额外损失）。
+	big, err := s.LoadBig("th_1")
+	if err != nil {
+		t.Fatalf("升级后 thread_big 必须可解码，实际失败: %v", err)
+	}
+	if len(big.WakeQueue) != 2 || big.WakeQueue[1].Text != "第二条回报" ||
+		len(big.PendingSteer) != 1 || big.PendingSteer[0].Blocks[0].Text != "待注入" {
+		t.Fatalf("轻头队列明细应原样写进 thread_big，实际 %+v", big)
+	}
+	if big.Summary != "" || len(big.Diff) != 0 || big.Draft != "" {
+		t.Fatalf("坏 big 行的 Summary/Diff/Draft 不可读，应为零值，实际 %+v", big)
+	}
+
+	// 3. 坏字节留痕：备份桶里能读回原样字节。
+	if backup := rawBucketRow(t, s, bucketBigCorrupt, "th_1"); string(backup) != string(corruptBig) {
+		t.Fatalf("备份桶应能读回坏 big 原始字节：期望 %q 实际 %q", corruptBig, backup)
+	}
+
+	// 4. 模拟后续一次「不载 big 的轻头 save」（engine 的 setStatus/MarkThreadSeen 等路径）：
+	//    队列明细必须仍在 thread_big、计数自洽——修复前这里明细已被静默销毁。
+	threads, _, err := s.LoadAllMeta()
+	if err != nil || len(threads) != 1 {
+		t.Fatalf("LoadAllMeta 应为 1 个 Thread，实际 %d err=%v", len(threads), err)
+	}
+	saved := threads[0]
+	saved.Status = StatusRunning
+	if err := s.Apply(StateDelta{Threads: []Thread{saved}}); err != nil {
+		t.Fatalf("模拟轻头 save 失败: %v", err)
+	}
+	bigAfter, err := s.LoadBig("th_1")
+	if err != nil {
+		t.Fatalf("轻头 save 后 thread_big 仍须可读: %v", err)
+	}
+	if len(bigAfter.WakeQueue) != 2 || len(bigAfter.PendingSteer) != 1 {
+		t.Fatalf("轻头 save 不得丢队列明细，实际 %+v", bigAfter)
+	}
+	threads2, _, err := s.LoadAllMeta()
+	if err != nil || len(threads2) != 1 {
+		t.Fatalf("轻头 save 后 LoadAllMeta 失败: %v", err)
+	}
+	if threads2[0].Status != StatusRunning || threads2[0].WakeQueueCount != 2 || threads2[0].PendingSteerCount != 1 {
+		t.Fatalf("轻头 save 后计数应仍为 2/1 且状态已更新，实际 %+v", threads2[0])
+	}
+	rawHeadSaved := rawBucketRow(t, s, bucketThreads, "th_1")
+	rawBigSaved := rawBucketRow(t, s, bucketThreadBig, "th_1")
+	if err := s.Close(); err != nil {
+		t.Fatalf("关状态库失败: %v", err)
+	}
+
+	// 5. 幂等：二次打开（schema_version 已 2）不再改动任何行。
+	s2, err := OpenStateStore(dir)
+	if err != nil {
+		t.Fatalf("二次打开失败: %v", err)
+	}
+	defer func() { _ = s2.Close() }()
+	if again := rawBucketRow(t, s2, bucketThreads, "th_1"); string(again) != string(rawHeadSaved) {
+		t.Fatalf("幂等升级不应再改轻头行：前 %s 后 %s", rawHeadSaved, again)
+	}
+	if again := rawBucketRow(t, s2, bucketThreadBig, "th_1"); string(again) != string(rawBigSaved) {
+		t.Fatalf("幂等升级不应再改 thread_big 行：前 %s 后 %s", rawBigSaved, again)
+	}
+	if backup := rawBucketRow(t, s2, bucketBigCorrupt, "th_1"); string(backup) != string(corruptBig) {
+		t.Fatalf("幂等升级不应覆盖备份字节：期望 %q 实际 %q", corruptBig, backup)
+	}
+}
+
+// 旧库（明细数组在轻头行、big 里没有）打开时一次性升级：数组搬进 thread_big、
+// 轻头只留计数并删掉旧数组键，盘上原值读出后与升级前一致；升级幂等。
+func TestUpgradeStateLayoutMovesQueuesToThreadBig(t *testing.T) {
+	dir := t.TempDir()
+	legacyHead := threadHeader{
+		ID: "th_1", BranchID: "b1", Kind: KindWorker, Title: "旧库", Status: StatusSucceeded,
+		WakeQueue: []Block{{Kind: "done", Name: "th_9", Args: "spawn", Text: "子回报"}},
+		// 两条登记：1 running + 1 终态 —— 计数只数 running，明细全搬。
+		BgJobs: []BackgroundJob{
+			{ID: "bg_1", Status: "running", Cmd: "echo hi"},
+			{ID: "bg_2", Status: "completed", Cmd: "echo done"},
+		},
+		PendingSteer: []Message{{Role: "user", Blocks: []Block{{Kind: "text", Text: "待注入"}}, At: "2026-01-01T00:00:00Z"}},
+		MessageCount: 3,
+	}
+	legacySub := threadHeader{
+		ID: "th_2", ParentThreadID: "th_1", BranchID: "b1", Kind: KindWorker, Title: "旧子", Status: StatusSucceeded,
+		PendingSteer: []Message{{Role: "user", Blocks: []Block{{Kind: "text", Text: "子的待注入"}}}},
+	}
+	seedV1StateDB(t, dir,
+		map[string]threadHeader{"th_1": legacyHead, "th_2": legacySub},
+		map[string]ThreadBig{"th_1": {Summary: "旧摘要", Diff: []byte(`{"call_id":"c"}`), Draft: `{"type":"doc"}`}},
+	)
+
+	s, err := OpenStateStore(dir)
+	if err != nil {
+		t.Fatalf("打开状态库失败: %v", err)
+	}
+	rawHead := rawBucketRow(t, s, bucketThreads, "th_1")
+	// 轻头行：旧数组键已删，只留计数。
+	var got map[string]any
+	if err := json.Unmarshal(rawHead, &got); err != nil {
+		t.Fatalf("升级后轻头行应为合法 JSON: %v", err)
+	}
+	for _, legacyKey := range []string{"WakeQueue", "BgJobs", "PendingSteer"} {
+		if _, has := got[legacyKey]; has {
+			t.Fatalf("升级后轻头行不应再有数组键 %s: %s", legacyKey, rawHead)
+		}
+	}
+	if got["WakeQueueCount"] != float64(1) || got["RunningBgJobs"] != float64(1) || got["PendingSteerCount"] != float64(1) {
+		t.Fatalf("升级后轻头计数应为 1/1/1（bg 只数 running），实际 %v", got)
+	}
+
+	// thread_big 行：数组搬进来了，原有 Summary/Diff/Draft 一字未动。
+	big, err := s.LoadBig("th_1")
+	if err != nil {
+		t.Fatalf("读 thread_big 失败: %v", err)
+	}
+	if big.Summary != "旧摘要" || string(big.Diff) != `{"call_id":"c"}` || big.Draft != `{"type":"doc"}` {
+		t.Fatalf("升级不得改动原有大字段，实际 %+v", big)
+	}
+	if len(big.WakeQueue) != 1 || big.WakeQueue[0].Name != "th_9" || !strings.Contains(big.WakeQueue[0].Text, "子回报") {
+		t.Fatalf("WakeQueue 应原样搬进 thread_big，实际 %+v", big.WakeQueue)
+	}
+	if len(big.BgJobs) != 2 || big.BgJobs[0].ID != "bg_1" || big.BgJobs[1].Cmd != "echo done" {
+		t.Fatalf("BgJobs 应原样搬进 thread_big，实际 %+v", big.BgJobs)
+	}
+	if len(big.PendingSteer) != 1 || big.PendingSteer[0].Blocks[0].Text != "待注入" || big.PendingSteer[0].At != "2026-01-01T00:00:00Z" {
+		t.Fatalf("PendingSteer 应原样搬进 thread_big，实际 %+v", big.PendingSteer)
+	}
+
+	// 轻头行读出的元数据：计数对、数组空（明细按需从 thread_big 载入）。
+	threads, subs, err := s.LoadAllMeta()
+	if err != nil {
+		t.Fatalf("LoadAllMeta 失败: %v", err)
+	}
+	if len(threads) != 1 || len(subs) != 1 {
+		t.Fatalf("应为 1 Thread + 1 SubThread，实际 %d + %d", len(threads), len(subs))
+	}
+	th, sub := threads[0], subs[0]
+	if th.WakeQueueCount != 1 || th.RunningBgJobs != 1 || th.PendingSteerCount != 1 {
+		t.Fatalf("轻头线程计数应为 1/1/1，实际 %d/%d/%d", th.WakeQueueCount, th.RunningBgJobs, th.PendingSteerCount)
+	}
+	if th.WakeQueue != nil || th.BgJobs != nil || th.PendingSteer != nil {
+		t.Fatalf("启动热路径不应解码队列明细（应为 nil），实际 %+v / %+v / %+v", th.WakeQueue, th.BgJobs, th.PendingSteer)
+	}
+	if sub.PendingSteerCount != 1 || sub.PendingSteer != nil {
+		t.Fatalf("SubThread 计数应为 1 且明细为 nil，实际 count=%d %+v", sub.PendingSteerCount, sub.PendingSteer)
+	}
+	subBig, err := s.LoadBig("th_2")
+	if err != nil {
+		t.Fatalf("读 SubThread thread_big 失败: %v", err)
+	}
+	if len(subBig.PendingSteer) != 1 || subBig.PendingSteer[0].Blocks[0].Text != "子的待注入" {
+		t.Fatalf("SubThread 待注入队列应原样搬进 thread_big，实际 %+v", subBig.PendingSteer)
+	}
+
+	// 载入后回到内存本体（等价 engine 的 ensureBig 路径）：明细与升级前一致，计数仍自洽。
+	th.ApplyBig(big)
+	if len(th.WakeQueue) != 1 || th.WakeQueue[0].Name != "th_9" || th.WakeQueueCount != 1 ||
+		th.RunningBgJobs != 1 || len(th.BgJobs) != 2 || th.PendingSteerCount != 1 || len(th.PendingSteer) != 1 {
+		t.Fatalf("载入后明细/计数应与升级前一致，实际 %+v", th)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("关状态库失败: %v", err)
+	}
+
+	// 幂等：再打开一次，升级不再跑（轻头行一字未变，数据仍完整）。
+	s2, err := OpenStateStore(dir)
+	if err != nil {
+		t.Fatalf("二次打开失败: %v", err)
+	}
+	defer func() { _ = s2.Close() }()
+	if again := rawBucketRow(t, s2, bucketThreads, "th_1"); string(again) != string(rawHead) {
+		t.Fatalf("幂等升级不应再改轻头行：前 %s 后 %s", rawHead, again)
+	}
+	if big2, err := s2.LoadBig("th_1"); err != nil || len(big2.WakeQueue) != 1 || len(big2.BgJobs) != 2 {
+		t.Fatalf("幂等升级后 thread_big 应完好，实际 %+v err=%v", big2, err)
+	}
+}
