@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/filewrite"
 )
 
 // withFileMutationQueues 按绝对路径串行化同一文件的写操作；不同文件并行。
@@ -98,7 +99,9 @@ func runWrite(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, 
 		if err := aborted(ctx); err != nil {
 			return err
 		}
-		if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
+		// 原子写（tmp+fsync+rename）：写一半崩溃/取消不会留下截断文件。
+		// 上面的 MkdirAll 保留为取消检查点（先建目录再复核 ctx），filewrite 侧同权限重复建无害。
+		if err := filewrite.WriteAtomicMode(abs, []byte(content), 0o644, 0o755); err != nil {
 			return err
 		}
 		return aborted(ctx)

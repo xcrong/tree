@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/filewrite"
 )
 
 const editInvalidInput = "Edit tool input is invalid. edits must contain at least one replacement."
@@ -217,7 +218,8 @@ func runEdit(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, e
 		if content != normalized {
 			finalContent = bom + applyReplacementsToOriginal(content, applied.replacements)
 		}
-		if err := os.WriteFile(found.absolutePath, []byte(finalContent), 0o644); err != nil {
+		// 原子写（tmp+fsync+rename）写穿 symlink 并保留原权限位，对齐 os.WriteFile 的可见语义。
+		if err := filewrite.WriteAtomicMode(found.absolutePath, []byte(finalContent), 0o644, 0o755); err != nil {
 			return fmt.Errorf("Could not edit file: %s. %s.", shown, accessErrorText(err))
 		}
 		if err := aborted(ctx); err != nil {
