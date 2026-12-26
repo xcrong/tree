@@ -91,6 +91,79 @@ func TestWriteAtomicModeDanglingSymlink(t *testing.T) {
 	}
 }
 
+// 可写目录里的只读文件（0444）：os.WriteFile 打开目标会 EACCES，工具写不应借 rename 绕过只读位。
+// 修复前必挂：rename 无视目标文件权限位，静默替换并保留 0444。
+func TestWriteAtomicModeRejectsReadOnlyFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 无视文件权限，跳过只读文件用例")
+	}
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "ro.txt")
+	if err := os.WriteFile(dst, []byte("original"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(dst, 0o644) }()
+	err := WriteAtomicMode(dst, []byte("clobber"), 0o644, 0o755)
+	if err == nil {
+		t.Fatalf("只读文件应写失败（对齐 os.WriteFile 的 EACCES）")
+	}
+	if data, rerr := os.ReadFile(dst); rerr != nil || string(data) != "original" {
+		t.Fatalf("失败后原文件应保持不变: %q (%v)", data, rerr)
+	}
+}
+
+// 悬空链接指向「父目录都不存在」的目标：os.WriteFile 会 ENOENT，不得顺手 MkdirAll 出目标父目录。
+// 修复前必挂：followSymlink 返回目标词法路径后 writeAtomic 对其父目录 MkdirAll，凭空建出 missing/sub。
+func TestWriteAtomicModeDanglingSymlinkMissingParent(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "dangling.txt")
+	target := filepath.Join(dir, "missing", "sub", "target.txt")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("当前环境不支持 symlink: %v", err)
+	}
+	if err := WriteAtomicMode(link, []byte("new"), 0o644, 0o755); err == nil {
+		t.Fatalf("悬空链接目标父目录不存在时应失败（ENOENT），实际写成功")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "missing")); !os.IsNotExist(err) {
+		t.Fatalf("不得为悬空链接目标自动创建父目录 missing，实际 stat err=%v", err)
+	}
+	if li, err := os.Lstat(link); err != nil || li.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("失败后链接应保持原样: %v (%v)", li.Mode(), err)
+	}
+}
+
+// WriteAtomic（敏感数据）绝不写穿 symlink：0905f47 之前的语义是 rename 替换链接本身，
+// 链接指向的外部文件原样不动。若写穿，任何能在配置目录放链接的人都能把敏感写重定向到任意目标。
+func TestWriteAtomicDoesNotFollowSymlink(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real.txt")
+	link := filepath.Join(dir, "secret.json")
+	if err := os.WriteFile(real, []byte("old-real"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("当前环境不支持 symlink: %v", err)
+	}
+	if err := WriteAtomic(link, []byte("secret"), 0o700); err != nil {
+		t.Fatalf("WriteAtomic 失败: %v", err)
+	}
+	if li, err := os.Lstat(link); err != nil || li.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("链接本身应被替换为普通文件，实际 %v (%v)", li.Mode(), err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("替换后文件应为 0600，实际 %v (%v)", fi.Mode().Perm(), err)
+	}
+	if data, _ := os.ReadFile(link); string(data) != "secret" {
+		t.Fatalf("链接位置应写入新内容: %q", data)
+	}
+	if data, _ := os.ReadFile(real); string(data) != "old-real" {
+		t.Fatalf("链接目标不得被敏感写改动: %q", data)
+	}
+	if fi, err := os.Stat(real); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Fatalf("链接目标权限不得被改动: %v (%v)", fi.Mode().Perm(), err)
+	}
+}
+
 func assertNoTmpLeft(t *testing.T, dir string) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)

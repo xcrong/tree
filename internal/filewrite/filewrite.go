@@ -13,31 +13,53 @@ import (
 // dirMode 是 dst 父目录不存在时的 MkdirAll 权限（敏感数据用 0700）。
 // 失败时 dst 原文件不受影响；返回的 error 由调用方包装成业务文案。
 // 敏感数据口径：无论新建还是覆写都强制 0600，不沿用已有文件可能更宽松的权限位。
+// 不跟随符号链接：dst 若是链接，rename 直接替换链接本身，链接目标不被写穿
+// （避免配置目录里被放的链接把敏感写重定向到任意目标）。
 func WriteAtomic(dst string, data []byte, dirMode os.FileMode) error {
-	return writeAtomic(dst, data, 0o600, dirMode, false)
+	return writeAtomic(dst, data, 0o600, dirMode, false, false)
 }
 
 // WriteAtomicMode 同 WriteAtomic，但新文件用 perm 且已有文件保留原权限位
 // （os.WriteFile 覆写既有文件不改 mode，改名替换必须显式对齐，否则 0755 脚本变 0644）。
-// 供工具写用户工作区文件用。
+// 供工具写用户工作区文件用：跟随符号链接写穿到目标（与 os.WriteFile 一致），
+// 且保留 os.WriteFile 的两个可见拒绝语义——已有目标不可写（如 0444）拒绝、
+// 悬空链接的目标父目录不存在时不替它创建。
 func WriteAtomicMode(dst string, data []byte, perm, dirMode os.FileMode) error {
-	return writeAtomic(dst, data, perm, dirMode, true)
+	return writeAtomic(dst, data, perm, dirMode, true, true)
 }
 
-// writeAtomic 的实现骨架；keepExistingPerm 为真时沿用 dst 现有权限位。
-func writeAtomic(dst string, data []byte, perm, dirMode os.FileMode, keepExistingPerm bool) error {
-	// symlink 要写穿到目标文件：裸 rename 会把链接本身换成普通文件（os.WriteFile 会跟随链接）。
-	target := followSymlink(dst)
+// writeAtomic 的实现骨架；keepExistingPerm 为真时沿用 dst 现有权限位，
+// followLinks 为真时写穿符号链接到目标文件。
+func writeAtomic(dst string, data []byte, perm, dirMode os.FileMode, keepExistingPerm, followLinks bool) error {
+	target := dst
+	viaLink := false
+	if followLinks {
+		target = followSymlink(dst)
+		viaLink = target != dst
+	}
 	if keepExistingPerm {
 		if fi, err := os.Stat(target); err == nil {
 			perm = fi.Mode().Perm()
 		}
 	}
 	dir := filepath.Dir(target)
-	if dir != "" && dir != "." {
+	if viaLink {
+		// 写穿链接时必须对齐 os.WriteFile：目标父目录不存在就 ENOENT，不替链接目标 MkdirAll。
+		if _, err := os.Stat(dir); err != nil {
+			return fmt.Errorf("建临时文件失败: %w", err)
+		}
+	} else if dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, dirMode); err != nil {
 			return fmt.Errorf("建目录失败: %w", err)
 		}
+	}
+	// rename 无视目标文件自身的写权限位（可写目录里的 0444 文件会被静默替换）。
+	// 对齐 os.WriteFile：已有目标不可写就拒绝。O_WRONLY 不截断，既探测权限又不改内容；
+	// 写失败时原文件保持原样（下面所有失败路径只清 tmp）。
+	if f, err := os.OpenFile(target, os.O_WRONLY, 0); err == nil {
+		_ = f.Close()
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("目标文件不可写: %w", err)
 	}
 	tmp, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
