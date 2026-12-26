@@ -619,7 +619,7 @@ describe("useLiveFeed 缺陷6 重试清掉失败 attempt 的 live 增量", () =>
       payload: { Type: "text_delta", Text: "重试成功正文" },
     } as StreamEvent);
     await flush();
-    expect(app.backendText).toBe("running…");
+    expect(app.backendText).toBe("运行中…");
     expect(app.backendState).toBe("busy");
     expect((app.liveMap.th_1 as { text?: string } | undefined)?.text ?? "").toBe("重试成功正文");
   });

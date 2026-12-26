@@ -297,7 +297,7 @@ export function useThreadMutations({
       if (!selected) return false;
       const isSteer = selected.status === "running";
       setSending(true);
-      setBackend("busy", "running…");
+      setBackend("busy", t("运行中…"));
       // 只在起新 turn（prompt）时清掉上轮残留增量，turn_started 会再建空增量。
       // steer 不发 turn_started，清 live 会把已流出的思考抹掉直到 reasoning_done 全量回填。
       if (!isSteer) {

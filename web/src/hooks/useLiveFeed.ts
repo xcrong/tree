@@ -4,6 +4,7 @@ import { getThread, listBranches, subscribeEvents, toBlock } from "../api/client
 import { isThreadGoneError } from "../components/tailDrafts";
 import { acceptSnapshot, canApplyAppendPatch, collectSubtreeIds, inflightCountPatch, inflightDetailsMissing, landThreadFull, loadBranchThreads, mergeResidentSummary, neighborAfterArchive } from "../api/threads";
 import { log } from "../log";
+import { t } from "../i18n";
 import { asRecord, asString } from "../utils/asRecord";
 import {
   connectedBackendText,
@@ -601,11 +602,11 @@ export function useLiveFeed({
       },
       onError: (err) => log.warn("feed.sse_error", "SSE 连接出错或事件解析失败（浏览器将自动重连）", err),
       onEvent: (ev) => {
-        const t = ev.type;
+        const et = ev.type;
         if (!acceptSeq(ev)) return;
         // branch.deleted 的 ThreadID 为空、BranchID 为被删 Branch（各 Thread thread.deleted 先行）：
         // 跨端同步时摘 Branch + 摘其下 Thread + 收展开态；选中与增量由先行的 thread.deleted 逐条清，这里只兜底。
-        if (t === "branch.deleted") {
+        if (et === "branch.deleted") {
           const bid = ev.branchId ?? "";
           if (!bid) return;
           setBranches?.((prev) => prev.filter((b) => b.id !== bid));
@@ -621,19 +622,19 @@ export function useLiveFeed({
         }
         if (!ev.threadId) return;
         // 边注评论不 bump Rev、不写 meta.json：先交评论回调再 return，绝不进 threads/liveMap 逻辑。
-        if (t === "thread.comment_created" || t === "thread.comment_updated" || t === "thread.comment_deleted") {
+        if (et === "thread.comment_created" || et === "thread.comment_updated" || et === "thread.comment_deleted") {
           onCommentEventRef.current?.(ev);
           return;
         }
         const tid = ev.threadId;
-        if (t === "thread.deleted") {
+        if (et === "thread.deleted") {
           knownCreated.delete(tid);
           removeSubtree(tid);
           refreshBranchesIfTopLevel(tid);
           onInboxDirty?.();
           return;
         }
-        if (t === "thread.created") {
+        if (et === "thread.created") {
           getThread(tid)
             .then((th) => {
               landFull(th, { upsert: true });
@@ -656,7 +657,7 @@ export function useLiveFeed({
             });
           return;
         }
-        if (t === "thread.archived") {
+        if (et === "thread.archived") {
           const p = ev.payload;
           if (typeof p === "boolean") {
             const archived = p;
@@ -700,7 +701,7 @@ export function useLiveFeed({
           onInboxDirty?.();
           return;
         }
-        if (t === "thread.seen") {
+        if (et === "thread.seen") {
           // 别端（或本端）标已读：后端 MarkThreadSeen 只清未读 + bump rev，没有别的状态变化，
           // 所以本地已在列且版本对得上时只熄未读并推进 rev，不必为它拉一次全量快照。
           const verdict = revVerdict(ev, tid);
@@ -725,16 +726,16 @@ export function useLiveFeed({
           onInboxDirty?.();
           return;
         }
-        if (t === "thread.turn_started") {
+        if (et === "thread.turn_started") {
           dropPending(tid);
           retryingRef.current = null;
           setLiveMap((prev) => ({ ...prev, [tid]: { ...EMPTY_LIVE_BUF } }));
-          setBackend("busy", "running…");
+          setBackend("busy", t("运行中…"));
           refreshIfBehind(ev, tid);
           onInboxDirty?.();
           return;
         }
-        if (t === "thread.retrying") {
+        if (et === "thread.retrying") {
           // 可恢复错误重试中：上一次失败 attempt 已流出的增量只活在 live overlay（未落盘），
           // 必须先丢掉 pending 并清空缓冲，否则新尝试的 delta 会叠在旧文本后面。
           dropPending(tid);
@@ -747,7 +748,7 @@ export function useLiveFeed({
           retryingRef.current = tid;
           return;
         }
-        if (t === "thread.task_updated") {
+        if (et === "thread.task_updated") {
           // payload 是 providers.StreamEvent（Go struct 无 json tag，键名首字母大写）或重试提示字符串。
           const p = ev.payload as unknown;
           if (typeof p === "string") {
@@ -761,7 +762,7 @@ export function useLiveFeed({
             // 重试后流恢复：首个非压缩进度增量到达即撤掉底栏「重试中」文案，恢复 running…。
             if (retryingRef.current === tid && kind !== "compact_progress" && kind !== "compact_progress_done") {
               retryingRef.current = null;
-              setBackend("busy", "running…");
+              setBackend("busy", t("运行中…"));
             }
             if (kind === "compact_progress") {
               const d = String(o.Text ?? "");
@@ -830,7 +831,7 @@ export function useLiveFeed({
           }
           return;
         }
-        if (t === "thread.tool_started") {
+        if (et === "thread.tool_started") {
           const name = (ev.payload as unknown)?.toString?.() ?? "";
           if (name) setBackend("busy", `tool: ${name}`);
           // 工具切换只清本轮 tool 参数与 toolName 残留，不清已流出的正文/思考；
@@ -847,28 +848,28 @@ export function useLiveFeed({
           });
           return;
         }
-        if (t === "thread.assistant_appended") {
+        if (et === "thread.assistant_appended") {
           // assistant 一落盘即真值：立即并进历史，pending 工具卡与 args 预览当场出现，无需强刷。
           applyAppendEvent(ev, tid, "thread.assistant_appended");
           return;
         }
-        if (t === "thread.tool_finished") {
+        if (et === "thread.tool_finished") {
           // 载荷恒只带该条 toolresult；清 live 在 assistant_appended 丢失时兜底生效。
           applyAppendEvent(ev, tid, "thread.tool_finished");
           return;
         }
-        if (t === "thread.compacted") {
+        if (et === "thread.compacted") {
           // 压缩完成：清掉压缩进度块（done 增量可能丢），拉全量让摘要 user 块进入历史。
           clearCompact(tid);
           refreshIfBehind(ev, tid);
           return;
         }
-        if (t === "thread.title_updated") {
+        if (et === "thread.title_updated") {
           // 标题并行精修完成：只刷该 Thread 全量（侧栏+流顶标题），不碰 live 增量与后端状态。
           refreshIfBehind(ev, tid);
           return;
         }
-        if (t === "thread.inflight_changed") {
+        if (et === "thread.inflight_changed") {
           // 在途计数变更：载荷 {wakeQueueCount,runningBgJobs,pendingSteerCount}（键名小写）直接写本地，
           // 不为此拉全量；只有驻留态（带 messages 的全量形态）且计数与明细矛盾时才补一次快照，
           // 因为明细数组（wakeQueue/bgJobs/pendingSteer）只在全量快照里下发。
@@ -899,7 +900,7 @@ export function useLiveFeed({
           refreshIfBehind(ev, tid);
           return;
         }
-        if (t === "thread.recap_updated") {
+        if (et === "thread.recap_updated") {
           // 轮末小结落库：载荷就是 RecapPayload{index,text}（小写键），
           // 直接并进本地 recaps（键=下标十进制串），不必为一条小结拉 MB 级全量快照。
           const verdict = revVerdict(ev, tid);
@@ -934,7 +935,7 @@ export function useLiveFeed({
           refreshIfBehind(ev, tid);
           return;
         }
-        if (t === "thread.completed" || t === "thread.failed" || t === "thread.interrupted") {
+        if (et === "thread.completed" || et === "thread.failed" || et === "thread.interrupted") {
           dropPending(tid);
           // thread.interrupted 载荷带停态字符串（"cancelled"|"interrupted"|"paused"|"suspended"）：
           // 乐观态与后端一致，不再一律先显示成 cancelled；缺失/非法回退 cancelled。
@@ -942,14 +943,14 @@ export function useLiveFeed({
             (ev.payload === "cancelled" || ev.payload === "interrupted" || ev.payload === "paused" || ev.payload === "suspended")
             ? (ev.payload as StopStatus)
             : "cancelled";
-          const optimistic: Status = t === "thread.completed"
+          const optimistic: Status = et === "thread.completed"
             ? "succeeded"
-            : t === "thread.failed"
+            : et === "thread.failed"
               ? "failed"
               : interruptedPayload;
           setThreads((prev) => prev.map((x) => (x.id === tid ? { ...x, status: optimistic } : x)));
-          if (t === "thread.completed") setBackend("idle", connectedBackendText());
-          else if (t === "thread.failed") setBackend("failed", failedBackendText());
+          if (et === "thread.completed") setBackend("idle", connectedBackendText());
+          else if (et === "thread.failed") setBackend("failed", failedBackendText());
           else {
             const stop = interruptedBackend(interruptedPayload);
             setBackend(stop.state, stop.text);
@@ -961,7 +962,7 @@ export function useLiveFeed({
           // 本地 rev 已 ≥ 事件 rev = 幂等重放，快照内容本地已有，不用再拉。
           if (revVerdict(ev, tid) === "applied") {
             deleteLive(tid);
-            if (t === "thread.completed" || t === "thread.failed") onInboxDirty?.();
+            if (et === "thread.completed" || et === "thread.failed") onInboxDirty?.();
             return;
           }
           // 原子交接：完成瞬间先留着 live（高度不塌），等全量回来再同帧清 live + 并历史。
@@ -969,7 +970,7 @@ export function useLiveFeed({
           //（max=0，scrollTop 被 clamp 到开头），全量长回来时还停在开头。
           // 现在同帧交接，scrollTop 数字不动=视觉不动，完成是什么状态就 stay。
           refreshOne(tid, { clearLive: true, retries: 1 });
-          if (t === "thread.completed" || t === "thread.failed") onInboxDirty?.();
+          if (et === "thread.completed" || et === "thread.failed") onInboxDirty?.();
           return;
         }
         refreshIfBehind(ev, tid);

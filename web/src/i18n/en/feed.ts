@@ -56,6 +56,7 @@ const dict: Record<string, string> = {
   "查看回报": "View report",
   "打开该 SubThread": "Open this SubThread",
   "运行中": "Running",
+  "运行中…": "Running…",
   "待启动": "Pending",
   "已中断": "Interrupted",
   "已暂停": "Paused",
