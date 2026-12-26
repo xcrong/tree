@@ -46,6 +46,9 @@ type Options struct {
 	AutoThinkingEffort bool
 	Retry              providers.RetryConfig
 	KindDefaults       map[string]providers.ProviderRef
+	// Codemode 不归 providerctl 管，但它与供应商同处一份 config.toml；
+	// saveLocked 是整文件写回，不带它就会在任意保存后静默丢掉用户手写的 [codemode] 段。
+	Codemode providers.CodemodeConfig
 }
 
 // Ctl 管 provider 列表与当前值（transport.ProviderStore 实现）。
@@ -69,6 +72,7 @@ type Ctl struct {
 	autoThinkingEffort bool
 	retry              providers.RetryConfig
 	kindDefaults       map[string]providers.ProviderRef
+	codemode           providers.CodemodeConfig
 }
 
 // New 组装 Ctl：kindDefaults nil 归一成空 map，避免各调用点重复判空。
@@ -88,6 +92,7 @@ func New(o Options) *Ctl {
 		defaultProvider: o.DefaultProvider, defaultModel: o.DefaultModel,
 		masterDefault: o.MasterDefault, llmJudgeContinue: o.LLMJudgeContinue,
 		autoThinkingEffort: o.AutoThinkingEffort, retry: retry, kindDefaults: kd,
+		codemode: o.Codemode,
 	}
 }
 
@@ -321,6 +326,8 @@ func (c *Ctl) saveLocked() error {
 		AutoThinkingEffort: c.autoThinkingEffort,
 		Retry:              c.retry,
 		KindDefaults:       map[string]providers.ProviderRef{},
+		// 原样写回（不重校验/不改值）：取值合法性由 SaveConfigFile 的 ValidateCodemode 兜底。
+		Codemode: c.codemode,
 	}
 	for k, v := range c.kindDefaults {
 		cfg.KindDefaults[k] = v

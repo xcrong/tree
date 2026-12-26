@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -377,6 +378,105 @@ func TestCtlVisionRoundTrip(t *testing.T) {
 	if len(after.Providers) != 1 || len(after.Providers[0].ModelProfiles) != 2 ||
 		!after.Providers[0].ModelProfiles[0].Vision || after.Providers[0].ModelProfiles[1].Vision {
 		t.Fatalf("落盘往返丢失 vision: %+v", after.Providers)
+	}
+}
+
+// TestCtlSaveKeepsCodemode 守 [codemode] 段不被静默删除：providers 的 CRUD/默认绑定
+// 与 [codemode] 同处一份 config.toml，而 providerctl 是整文件写回；saveLocked 若不带
+// Codemode，用户手写的 mode/inline_budget 会在设置页任意一次保存后消失并静默回默认。
+func TestCtlSaveKeepsCodemode(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	// 手写形态的磁盘配置（含 providerctl 不管的 [codemode] 段）。
+	raw := `[defaults]
+provider = "a"
+model = "m1"
+
+[providers.a]
+kind = "chat"
+base_url = "http://x"
+api_key = "k"
+
+[[providers.a.model_profiles]]
+id = "m1"
+
+[[providers.a.model_profiles]]
+id = "m2"
+
+[codemode]
+mode = "only"
+inline_budget = 1234
+`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := providers.LoadConfigFileFull(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(Options{
+		Providers: loaded.Providers, Current: loaded.DefaultProvider, Model: loaded.DefaultModel,
+		CfgPath: cfgPath, Swap: func(providers.Provider) {},
+		DefaultProvider: loaded.DefaultProvider, DefaultModel: loaded.DefaultModel,
+		MasterDefault: loaded.MasterDefault, LLMJudgeContinue: loaded.LLMJudgeContinue,
+		AutoThinkingEffort: loaded.AutoThinkingEffort, Retry: loaded.Retry,
+		KindDefaults: loaded.KindDefaults, Codemode: loaded.Codemode,
+	})
+	// 任意一次会落盘的设置页操作（改一个供应商字段）。
+	if _, err := c.UpdateProvider("a", apicontract.ProviderWrite{BaseURL: "http://y"}); err != nil {
+		t.Fatalf("更新供应商失败: %v", err)
+	}
+	after, err := providers.LoadConfigFileFull(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (providers.CodemodeConfig{Mode: "only", InlineBudget: 1234}); after.Codemode != want {
+		t.Fatalf("[codemode] 被保存吞掉: got %+v want %+v", after.Codemode, want)
+	}
+}
+
+// TestCtlSaveZeroCodemodeStaysZero 守 [codemode] 未配置（零值）时保存不写出空段、
+// 回读仍是零值且不报错（fileConfig.Codemode 是 omitempty 结构体）。
+func TestCtlSaveZeroCodemodeStaysZero(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	cfg := providers.Config{
+		Providers: []providers.CustomProvider{{
+			ID: "a", Kind: providers.KindChat, BaseURL: "http://x", APIKey: "k",
+			Model: "m1", ModelProfiles: []providers.ModelProfile{{ID: "m1"}, {ID: "m2"}},
+		}},
+		DefaultProvider: "a", DefaultModel: "m1",
+	}
+	if err := providers.SaveConfigFile(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := providers.LoadConfigFileFull(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(Options{
+		Providers: loaded.Providers, Current: "a", Model: "m1", CfgPath: cfgPath,
+		Swap:            func(providers.Provider) {},
+		DefaultProvider: loaded.DefaultProvider, DefaultModel: loaded.DefaultModel,
+		MasterDefault: loaded.MasterDefault, Retry: loaded.Retry,
+		KindDefaults: loaded.KindDefaults, Codemode: loaded.Codemode,
+	})
+	if _, err := c.UpdateProvider("a", apicontract.ProviderWrite{BaseURL: "http://y"}); err != nil {
+		t.Fatalf("更新供应商失败: %v", err)
+	}
+	after, err := providers.LoadConfigFileFull(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Codemode != (providers.CodemodeConfig{}) {
+		t.Fatalf("零值 [codemode] 保存后回读不为零值: %+v", after.Codemode)
+	}
+	text, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(text), "[codemode]") {
+		t.Fatalf("零值不该写出 [codemode] 空段:\n%s", text)
 	}
 }
 
