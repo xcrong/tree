@@ -294,7 +294,7 @@ func (e *Engine) applyCompactLocked(threadID string, snap []domain.Message, kept
 	}
 	h, ok := e.convLocked(threadID)
 	if !ok {
-		return len(snap), 0, fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
+		return len(snap), 0, e.convUnreachableErrLocked(threadID)
 	}
 	if *h.status == domain.StatusArchived {
 		if h.isSub {

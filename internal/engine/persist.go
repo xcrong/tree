@@ -407,6 +407,8 @@ func (e *Engine) clearDirtyLocked() {
 }
 
 // markConvDirtyLocked 标 Thread/SubThread 轻头脏；大字段只在已载入内存时才随批提交。
+// bigLoaded 是唯一的写回门槛：未载入（含懒载入读盘失败）时内存里还是零值，
+// 一旦回写就把盘上的 Summary/Diff/Draft 清零，故宁可这次不写。
 // 调用方须持有 e.mu。
 func (e *Engine) markConvDirtyLocked(id string) {
 	if e.state == nil {

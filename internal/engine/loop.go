@@ -82,6 +82,10 @@ type Engine struct {
 	// bigLoaded 标记各 Thread/SubThread 的 Summary/Diff/Draft 是否已从状态库载入（由 e.mu 保护）；
 	// 大字段只在已载入内存时才随 StateDelta.Big 回写，避免未载入的覆盖成空值。
 	bigLoaded map[string]bool
+	// bigLoadErr 记最近一次大字段懒载入的失败原因（由 e.mu 保护，key 存在＝会话在但大字段
+	// 还没读成功）。它让上游能把「读失败」与「会话不存在」区分开（不误报 404），
+	// 载入成功或会话被删即摘除。缺失即无失败记录，故与 bigLoaded 分离：失败不等于已载入。
+	bigLoadErr map[string]error
 
 	// 状态库脏集合（由 e.mu 保护）：单点变异只标脏，flushStateLocked 合成一个
 	// StateDelta 在单事务内落盘；deleted* 在 Apply 中优先于写入。
@@ -145,6 +149,7 @@ func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engin
 		persisted:       map[string]int{},
 		msgsLoaded:      map[string]bool{},
 		bigLoaded:       map[string]bool{},
+		bigLoadErr:      map[string]error{},
 		dirtyThreads:    map[string]bool{},
 		dirtyBig:        map[string]bool{},
 		dirtyBranches:   map[string]bool{},
@@ -211,7 +216,11 @@ func (h convHandle) label() string {
 }
 
 // ensureBigLocked 保证 id 的 Summary/Diff/Draft 已在内存（调用方须持有 e.mu）。
-// 不载入消息流：草稿保存走此路径，避免把未读消息拉进内存；载入失败只 warn 保持零值。
+// 不载入消息流：草稿保存走此路径，避免把未读消息拉进内存。
+// 读盘失败回 false 且不置 bigLoaded：内存此时还是零值，一旦认定已载入，后续 save 的
+// dirtyBig 路径会把零值写回 thread_big，把盘上的 Summary/Diff/Draft 永久清零。
+// 保持未载入＝永不回写（markConvDirtyLocked/flushStateLocked 都只认 bigLoaded），
+// 下次访问再重试读盘：DB 恢复可读即可补上，不靠 save 路径反复打库。
 func (e *Engine) ensureBigLocked(id string) bool {
 	t, isT := e.threads[id]
 	s, isS := e.subThreads[id]
@@ -224,15 +233,33 @@ func (e *Engine) ensureBigLocked(id string) bool {
 	if e.state != nil {
 		big, err := e.state.LoadBig(id)
 		if err != nil {
-			slog.Warn("Thread 大字段懒载入失败", "thread", id, "err", err.Error())
-		} else if isT {
+			// 同一原因只 warn 一次：失败后每次访问都会重试，逐次刷屏会把日志淹掉。
+			if prev := e.bigLoadErr[id]; prev == nil || prev.Error() != err.Error() {
+				slog.Warn("Thread 大字段懒载入失败", "thread", id, "err", err.Error())
+			}
+			e.bigLoadErr[id] = err
+			return false
+		}
+		if isT {
 			t.Summary, t.Diff, t.Draft = big.Summary, big.Diff, big.Draft
 		} else {
 			s.Summary, s.Diff, s.Draft = big.Summary, big.Diff, big.Draft
 		}
 	}
+	delete(e.bigLoadErr, id)
 	e.bigLoaded[id] = true
 	return true
+}
+
+// convUnreachableErrLocked 是「取不到该会话」的统一错误构造（调用方须持有 e.mu）：
+// 真不存在仍回 404 口径（文案逐字不变）；会话在但大字段读失败是内部读错，
+// 不能伪装成不存在（用户会以为会话被删，且掩盖了 DB 故障需重试的事实），
+// 故显式失败并带上原始原因，让上层日志/客户端都能辨识。
+func (e *Engine) convUnreachableErrLocked(id string) error {
+	if err := e.bigLoadErr[id]; err != nil {
+		return fmt.Errorf("Thread %s 读取失败：状态库大字段载入出错（%v），稍后重试", id, err)
+	}
+	return fmt.Errorf("Thread %s 不存在%w", id, apicontract.ErrNotFound)
 }
 
 // ensureMsgsLocked 保证 id 的消息流已在内存（调用方须持有 e.mu）。
@@ -390,7 +417,7 @@ func (e *Engine) PauseThread(threadID string) error {
 	defer e.mu.Unlock()
 	h, ok := e.convLocked(threadID)
 	if !ok {
-		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
+		return e.convUnreachableErrLocked(threadID)
 	}
 	if *h.status == domain.StatusArchived {
 		return fmt.Errorf("%s%s 已归档，不能暂停%w", h.label(), threadID, apicontract.ErrConflict)
@@ -408,7 +435,7 @@ func (e *Engine) ResumeThread(threadID string) error {
 	h, ok := e.convLocked(threadID)
 	if !ok {
 		e.mu.Unlock()
-		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
+		return e.convUnreachableErrLocked(threadID)
 	}
 	if *h.status != domain.StatusPaused && *h.status != domain.StatusSuspended {
 		e.mu.Unlock()

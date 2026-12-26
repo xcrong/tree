@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 )
 
@@ -31,8 +30,8 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 	h, ok := e.convLocked(threadID)
 	if !ok {
 		e.mu.Unlock()
-		slog.Warn("steer 拒绝：Thread不存在", "thread", threadID, "known", len(e.threads)+len(e.subThreads))
-		return "", fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
+		slog.Warn("steer 拒绝：Thread不可访问", "thread", threadID, "known", len(e.threads)+len(e.subThreads))
+		return "", e.convUnreachableErrLocked(threadID)
 	}
 	// running 仍为真但状态已终态时（失败/取消落盘到 defer 清 running 的窗口），
 	// 当前 loop 已过新消息检查，入队会成孤儿，须走起新 turn 分支。

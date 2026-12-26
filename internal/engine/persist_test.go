@@ -1,15 +1,19 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/tools"
+	"go.etcd.io/bbolt"
 )
 
 // 状态库打不开必须报错，不得当「空库」静默开跑：空集会让 nextThreadID 从 th_1 重号，
@@ -506,5 +510,176 @@ func TestAppendAfterCountZeroRecoveryKeepsStreamOrder(t *testing.T) {
 	}
 	if len(reloaded.Messages) != len(msgs)+1 || msgFirstText(reloaded.Messages[len(msgs)]) != newText {
 		t.Fatalf("重开后应为 %d 条且末条为新消息，实际 %+v", len(msgs)+1, reloaded.Messages)
+	}
+}
+
+// rawThreadBigRow 读 tree.db 里 thread_big 桶该 id 的原始字节：唯一能证明大字段行没被覆盖的真相。
+// 调用前必须先关掉引擎的状态库句柄（bbolt 独占 flock，同一文件开不了第二个句柄）。
+func rawThreadBigRow(t *testing.T, dir, id string) []byte {
+	t.Helper()
+	db, err := bbolt.Open(filepath.Join(dir, "tree.db"), 0o600, &bbolt.Options{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("打开状态库失败: %v", err)
+	}
+	defer db.Close()
+	var raw []byte
+	if err := db.View(func(tx *bbolt.Tx) error {
+		b := tx.Bucket([]byte("thread_big"))
+		if b == nil {
+			return nil
+		}
+		if v := b.Get([]byte(id)); v != nil {
+			raw = append([]byte(nil), v...)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("读 thread_big 原始行失败: %v", err)
+	}
+	return raw
+}
+
+// putRawThreadBigRow 把 thread_big 该 id 的行写成给定原始字节（造损坏行用）。
+func putRawThreadBigRow(t *testing.T, dir, id string, raw []byte) {
+	t.Helper()
+	db, err := bbolt.Open(filepath.Join(dir, "tree.db"), 0o600, &bbolt.Options{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("打开状态库失败: %v", err)
+	}
+	defer db.Close()
+	if err := db.Update(func(tx *bbolt.Tx) error {
+		b, err := tx.CreateBucketIfNotExists([]byte("thread_big"))
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte(id), raw)
+	}); err != nil {
+		t.Fatalf("写 thread_big 原始行失败: %v", err)
+	}
+}
+
+// 大字段懒载入读盘失败时必须按失败处理（不置 bigLoaded）：此刻内存里 Summary/Diff/Draft 还是零值，
+// 一旦认定已载入，随后任何一次 save 都会经 dirtyBig/flushStateLocked 把零值写回 thread_big，
+// 把盘上的大字段永久清零。修复前本用例必挂：SetDraft 静默回 nil，并把该行覆盖成全零值 JSON。
+func TestBigLoadFailureDoesNotZeroThreadBigRow(t *testing.T) {
+	dir := t.TempDir()
+	e1 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e1.SetStoreDir(dir)
+	th := e1.CreateThread(context.Background(), "主", []domain.Workspace{{Path: dir}})
+	if err := e1.SetDraft(th.ID, `{"type":"doc"}`); err != nil {
+		t.Fatalf("建草稿失败: %v", err)
+	}
+	if err := e1.Sync(); err != nil {
+		t.Fatalf("Sync 失败: %v", err)
+	}
+	if err := e1.CloseStateStore(); err != nil {
+		t.Fatalf("关状态库失败: %v", err)
+	}
+	// 截断的 JSON：LoadBig 的 json.Unmarshal 必然报错，模拟行损坏/读事务瞬时失败。
+	corrupt := []byte(`{"Summary":"盘上摘要","Diff":[1,2`)
+	putRawThreadBigRow(t, dir, th.ID, corrupt)
+
+	e2 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e2.SetStoreDir(dir)
+	if err := e2.LoadThreads(true); err != nil {
+		t.Fatalf("LoadThreads 失败: %v", err)
+	}
+	err := e2.SetDraft(th.ID, `{"type":"doc","content":[{"type":"paragraph"}]}`)
+	if err == nil {
+		t.Fatal("大字段读失败时 SetDraft 必须显式报错，实际回 nil（零值会被当真相落盘）")
+	}
+	if errors.Is(err, apicontract.ErrNotFound) {
+		t.Fatalf("大字段读失败不得伪装成「Thread 不存在」(404): %v", err)
+	}
+	if serr := e2.Sync(); serr != nil {
+		t.Fatalf("Sync 失败: %v", serr)
+	}
+	if cerr := e2.CloseStateStore(); cerr != nil {
+		t.Fatalf("关状态库失败: %v", cerr)
+	}
+	if got := rawThreadBigRow(t, dir, th.ID); !bytes.Equal(got, corrupt) {
+		t.Fatalf("读失败后 thread_big 行被改写：期望原样 %q，实际 %q", corrupt, got)
+	}
+}
+
+// 正常可读时行为不变：大字段能懒载入，随后 save 仍把改动写进 thread_big，且不伤原有 Summary/Diff。
+func TestBigLoadHappyPathStillPersistsDraft(t *testing.T) {
+	dir := t.TempDir()
+	e1 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e1.SetStoreDir(dir)
+	th := e1.CreateThread(context.Background(), "主", []domain.Workspace{{Path: dir}})
+	// 直接播一行带 Summary/Diff 的大字段，模拟盘上已有历史摘要的会话。
+	if err := e1.StateStore().Apply(domain.StateDelta{Big: map[string]domain.ThreadBig{
+		th.ID: {Summary: "盘上摘要", Diff: []byte("盘上改档")},
+	}}); err != nil {
+		t.Fatalf("播大字段行失败: %v", err)
+	}
+	if err := e1.CloseStateStore(); err != nil {
+		t.Fatalf("关状态库失败: %v", err)
+	}
+
+	e2 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e2.SetStoreDir(dir)
+	if err := e2.LoadThreads(true); err != nil {
+		t.Fatalf("LoadThreads 失败: %v", err)
+	}
+	const draft = `{"type":"doc"}`
+	if err := e2.SetDraft(th.ID, draft); err != nil {
+		t.Fatalf("正常可读时 SetDraft 不应失败: %v", err)
+	}
+	got, err := e2.StateStore().LoadBig(th.ID)
+	if err != nil {
+		t.Fatalf("读回大字段失败: %v", err)
+	}
+	if got.Summary != "盘上摘要" || string(got.Diff) != "盘上改档" {
+		t.Fatalf("正常 save 不应清零已有大字段，实际 %+v", got)
+	}
+	if got.Draft != draft {
+		t.Fatalf("草稿应已写入，实际 %q", got.Draft)
+	}
+}
+
+// 读失败后保持「未载入」的重试语义：状态库恢复可读后，下一次访问必须重新载入成功，
+// 且此前的失败不得在盘上留下零值；同时不得因重试把日志刷成灾。
+func TestBigLoadRetriesAfterStoreBecomesReadable(t *testing.T) {
+	dir := t.TempDir()
+	e1 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e1.SetStoreDir(dir)
+	th := e1.CreateThread(context.Background(), "主", []domain.Workspace{{Path: dir}})
+	if err := e1.SetDraft(th.ID, `{"type":"doc"}`); err != nil {
+		t.Fatalf("建草稿失败: %v", err)
+	}
+	if err := e1.CloseStateStore(); err != nil {
+		t.Fatalf("关状态库失败: %v", err)
+	}
+	putRawThreadBigRow(t, dir, th.ID, []byte(`{"Summary":"半截
+`))
+
+	e2 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e2.SetStoreDir(dir)
+	if err := e2.LoadThreads(true); err != nil {
+		t.Fatalf("LoadThreads 失败: %v", err)
+	}
+	if err := e2.SetDraft(th.ID, `{"type":"doc","content":[{"type":"paragraph"}]}`); err == nil {
+		t.Fatal("坏行未修时 SetDraft 必须报错，实际 success")
+	}
+	// 把行修好，等价于 DB 恢复可读（同一处于打开状态的共享句柄写入）。
+	if err := e2.StateStore().Apply(domain.StateDelta{Big: map[string]domain.ThreadBig{
+		th.ID: {Summary: "恢复后的摘要", Diff: []byte("恢复后的改档")},
+	}}); err != nil {
+		t.Fatalf("修复大字段行失败: %v", err)
+	}
+	const draft = `{"type":"doc"}`
+	if err := e2.SetDraft(th.ID, draft); err != nil {
+		t.Fatalf("状态库恢复可读后 SetDraft 应重试载入并成功，实际 %v", err)
+	}
+	got, err := e2.StateStore().LoadBig(th.ID)
+	if err != nil {
+		t.Fatalf("读回大字段失败: %v", err)
+	}
+	if got.Summary != "恢复后的摘要" || string(got.Diff) != "恢复后的改档" {
+		t.Fatalf("重试载入应守住修复后的大字段，实际 %+v", got)
+	}
+	if got.Draft != draft {
+		t.Fatalf("草稿应写入，实际 %q", got.Draft)
 	}
 }

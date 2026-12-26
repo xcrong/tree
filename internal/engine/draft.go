@@ -41,7 +41,9 @@ func (e *Engine) SetDraft(threadID, draft string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !e.ensureBigLocked(threadID) {
-		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
+		// 大字段读失败也要显式报错（不能静默成功，否则草稿丢失且内存零值会被当成真相），
+		// 但不能回 404：会话是存在的，只是状态库没读成。
+		return e.convUnreachableErrLocked(threadID)
 	}
 	if t, ok := e.threads[threadID]; ok {
 		t.Draft = draft

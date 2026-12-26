@@ -55,6 +55,7 @@ func (e *Engine) deleteConvsLocked(ids ...string) {
 		delete(e.persisted, id)
 		delete(e.msgsLoaded, id)
 		delete(e.bigLoaded, id)
+		delete(e.bigLoadErr, id)
 		delete(e.cancels, id)
 		delete(e.running, id)
 		delete(e.turnTask, id)
