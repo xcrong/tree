@@ -41,16 +41,21 @@ const (
 	stateSchemaVersion = "2"
 )
 
-// StateStore 是单文件 bbolt 状态库；bbolt.DB 自身保证并发事务串行化。
+// StateStore 是一次 OpenStateStore 的句柄；bbolt.DB 自身保证并发事务串行化。
+// 同 key 的多次打开共享同一个 *bbolt.DB（见 stateStoreRef），但每个句柄各自记「是否已关」：
+// 否则两个调用方共用一个指针时，任一方 Close 两次就把别人的引用也扣掉了。
 type StateStore struct {
 	db  *bbolt.DB
 	key string
+	// closed 是本句柄的幂等标记（stateStoreMu 保护）：重复 Close 直接 no-op，不再扣共享项 refs。
+	closed bool
 }
 
 // 同进程按规范化目录共享一个 bbolt 句柄：bbolt 独占 flock，重复打开同一目录
 // 会卡 Timeout 后失败；引用计数归零才真关。
+// 记 db 而非某个代表句柄：Close 比「map 里是不是我打开的这同一个库」来防旧句柄误关新库。
 type stateStoreRef struct {
-	s    *StateStore
+	db   *bbolt.DB
 	refs int
 }
 
@@ -58,6 +63,25 @@ var (
 	stateStoreMu sync.Mutex
 	stateStores  = map[string]*stateStoreRef{}
 )
+
+// canonicalStateDirKey 把状态目录规范成共享表 key：绝对路径 + 解析符号链接后的真实路径。
+// macOS /var 实为 /private/var、软链目录、dir/../dir 等别名必须归到同一 key，否则同一物理目录
+// 被当成两个库：第二次 bbolt.Open 撞自己独占的 flock 卡 5s 超时失败。
+// 调用前目录已 MkdirAll，EvalSymlinks 一般能成功；失败（权限/异常路径）回退 Clean(abs) 并告警——
+// 宁可失去别名归一，也不能因此打不开状态库。
+func canonicalStateDirKey(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("规范化状态目录失败: %w", err)
+	}
+	abs = filepath.Clean(abs)
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		slog.Warn("状态目录真实路径解析失败，回退绝对路径作共享 key", "dir", dir, "err", errText(err))
+		return abs, nil
+	}
+	return filepath.Clean(real), nil
+}
 
 // ThreadBig 是单独存放的大字段与队列明细，避免 LoadAllMeta 解码 36MB 级 JSON 与大数组：
 // Summary/Diff/Draft 是大字段，WakeQueue/BgJobs/PendingSteer 是可以很大的明细数组
@@ -84,23 +108,26 @@ type StateDelta struct {
 }
 
 // OpenStateStore 打开 dir/tree.db；库中无完成标记时先做一次性存量迁移（见 state_migrate.go）。
+// 每次调用返回独立句柄（同 key 共享底层 *bbolt.DB，引用计数 +1），调用方各自负责 Close。
 func OpenStateStore(dir string) (*StateStore, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("存储目录为空")
 	}
-	key, err := filepath.Abs(dir)
-	if err != nil {
-		return nil, fmt.Errorf("规范化状态目录失败: %w", err)
+	// 建目录提前到共享表查询之前：EvalSymlinks 要路径各级真实存在才解析得出真实路径，
+	// 而 key 必须用真实路径（/var/x 与 /private/var/x 是同一物理目录）。
+	// 正常路径语义与原实现等价（原来也是查不到共享项就建目录），MkdirAll 对已存在目录是 no-op。
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("建状态目录失败: %w", err)
 	}
-	key = filepath.Clean(key)
+	key, err := canonicalStateDirKey(dir)
+	if err != nil {
+		return nil, err
+	}
 	stateStoreMu.Lock()
 	defer stateStoreMu.Unlock()
 	if r := stateStores[key]; r != nil {
 		r.refs++
-		return r.s, nil
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("建状态目录失败: %w", err)
+		return &StateStore{db: r.db, key: key}, nil
 	}
 	db, err := bbolt.Open(filepath.Join(dir, stateDBName), 0o600, &bbolt.Options{Timeout: 5 * time.Second})
 	if err != nil {
@@ -128,19 +155,25 @@ func OpenStateStore(dir string) (*StateStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("状态库布局升级失败: %w", err)
 	}
-	stateStores[key] = &stateStoreRef{s: s, refs: 1}
+	stateStores[key] = &stateStoreRef{db: db, refs: 1}
 	return s, nil
 }
 
-// Close 递减引用计数，归零才真关 bbolt；重复 Close 幂等。
+// Close 释放本句柄：同 key 还有别的打开句柄时递减引用计数，归零才真关 bbolt。
+// 同一句柄重复 Close 幂等（closed 标记在锁内判，不再扣计数）；共享表项已指向别的 db
+// （旧句柄在库被关掉、同 key 新库打开之后才 Close）时什么都不做，不碰新库的引用。
 func (s *StateStore) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
 	stateStoreMu.Lock()
 	defer stateStoreMu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
 	r := stateStores[s.key]
-	if r == nil || r.s != s {
+	if r == nil || r.db != s.db {
 		return nil
 	}
 	if r.refs > 1 {
