@@ -212,7 +212,13 @@ func bumpIDHighWater(meta *bbolt.Bucket, n int) error {
 		return nil
 	}
 	if raw := meta.Get([]byte(metaIDHighWater)); raw != nil {
-		if old, err := strconv.Atoi(string(raw)); err == nil && old >= n {
+		old, err := strconv.Atoi(string(raw))
+		if err != nil {
+			// 既有水位损坏不得拿本次 n 静默覆盖：IDHighWater 读它时 fail-fast（宁可启动失败也不重号），
+			// 这里若改写会把读不懂的旧水位悄悄降成行最大号，放出一个本应被挡住的复号口子。
+			return fmt.Errorf("线程 ID 高水位损坏 %q: %w", raw, err)
+		}
+		if old >= n {
 			return nil
 		}
 	}

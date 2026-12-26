@@ -425,3 +425,17 @@ func TestUpgradeStateLayoutKeepsHigherIDHighWater(t *testing.T) {
 		t.Fatalf("已有更高高水位 20 不得被升级降下去，实际 %d err=%v", hw, herr)
 	}
 }
+
+// 既有水位损坏（不可解析）时升级必须中止：bumpIDHighWater 若拿行最大号静默覆盖，
+// 读不懂的旧水位（可能远大于现有行）就被悄悄降成 3，放出一个本应被 IDHighWater fail-fast 挡住的复号口子。
+func TestUpgradeStateLayoutRejectsCorruptIDHighWater(t *testing.T) {
+	dir := t.TempDir()
+	seedV1StateDB(t, dir, map[string]threadHeader{
+		"th_3": {ID: "th_3", BranchID: "b1", Kind: KindWorker, Title: "三", Status: StatusSucceeded},
+	}, nil)
+	seedRawBucketRow(t, dir, bucketMeta, metaIDHighWater, []byte("abc"))
+	if s, err := OpenStateStore(dir); err == nil {
+		_ = s.Close()
+		t.Fatalf("既有水位损坏时升级必须失败，实际打开成功")
+	}
+}
