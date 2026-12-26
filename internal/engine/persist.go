@@ -238,7 +238,6 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	loaded := 0
 	// present 是全量盘上存在集（含 includeArchived=false 时未载入内存的归档 Thread）：
 	// Branch 剪枝只剔除真正缺盘（已删）的 dangling 边，归档 Thread 的 Branch 关联必须保留，
 	// 否则 Sync 回写会把归档 Thread 从 Branch.ThreadIDs 永久抹掉。
@@ -248,9 +247,22 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 	// 只为取 BranchID 却全量反序列化所有消息流，启动峰值随消息总量线性涨（276MB 盘 → 484MB 峰值）。
 	owners := make(map[string]string, len(threads)+len(subs))
 	for i := range threads {
+		present[threads[i].ID] = true
+		owners[threads[i].ID] = threads[i].BranchID
+	}
+	for i := range subs {
+		present[subs[i].ID] = true
+		owners[subs[i].ID] = subs[i].BranchID
+	}
+	// Branch 恢复放在灌内存之前：读库失败（坏 Branch 行）必须冒泡成启动失败，且不得改过引擎内存—
+	// 否则会以「空 Branch 表」继续跑，后续 Sync 回写把挂空的关联当真相落盘，与 LoadAllMeta
+	// 跳过坏行导致剪枝回写同源。
+	if err := e.loadBranchesLocked(present, owners); err != nil {
+		return fmt.Errorf("读状态库 Branch 失败 dir=%s: %w", dir, err)
+	}
+	loaded := 0
+	for i := range threads {
 		t := threads[i]
-		present[t.ID] = true
-		owners[t.ID] = t.BranchID
 		if !includeArchived && t.Status == domain.StatusArchived {
 			continue
 		}
@@ -266,8 +278,6 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 	}
 	for i := range subs {
 		s := subs[i]
-		present[s.ID] = true
-		owners[s.ID] = s.BranchID
 		if !includeArchived && s.Status == domain.StatusArchived {
 			continue
 		}
@@ -293,7 +303,6 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 			}
 		}
 	}
-	e.loadBranchesLocked(present, owners)
 	e.ensureTempWorkspacesLocked()
 	slog.Info("Thread已恢复", "dir", dir, "count", loaded, "threads", len(threads), "subs", len(subs), "includeArchived", includeArchived)
 	return nil

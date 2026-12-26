@@ -396,15 +396,26 @@ func (s *StateStore) Apply(d StateDelta) error {
 
 // LoadAllMeta 读轻头行，语义与 legacy LoadAllMeta 一致（Messages/大字段/队列明细空，
 // MessageCount 与三个队列计数来自库）：启动热路径不解码大数组与队列明细。
+// 桶 key 是行的权威 ID：key 必须过 validThreadID 且必须等于行内 ID（空 key/空 ID 同损坏）。
+// 任何一行损坏都返回带行 key 与原因的 error，绝不 warn 后跳过：跳过会让上层把该 Thread 当成
+// 「盘上不存在」→ cleanBranchFile/cleanThreadChildren 把它从 Branch.ThreadIDs/Thread.Children
+// 剪掉 → 此后任意一次 save 把剪过的列表回写，关联永久丢失（原本只是那行读不出，数据还在库）。
+// 返错则启动失败、内存不建立、零剪枝零回写，DB 原样保留，修好坏行重启即可恢复。
 func (s *StateStore) LoadAllMeta() ([]Thread, []SubThread, error) {
 	var threads []Thread
 	var subs []SubThread
 	err := s.db.View(func(tx *bbolt.Tx) error {
-		return tx.Bucket(bucketThreads).ForEach(func(_, v []byte) error {
+		return tx.Bucket(bucketThreads).ForEach(func(k, v []byte) error {
+			key := string(k)
+			if verr := validThreadID(key); verr != nil {
+				return fmt.Errorf("状态库轻头行 key 非法 %q: %w", key, verr)
+			}
 			var h threadHeader
-			if uerr := json.Unmarshal(v, &h); uerr != nil || h.ID == "" {
-				slog.Warn("状态库轻头行损坏已跳过", "err", errText(uerr))
-				return nil
+			if uerr := json.Unmarshal(v, &h); uerr != nil {
+				return fmt.Errorf("状态库轻头行 %s 解码失败: %w", key, uerr)
+			}
+			if h.ID != key {
+				return fmt.Errorf("状态库轻头行 %s 损坏: 行内 ID %q 与 key 不符", key, h.ID)
 			}
 			h.Kind = NormalizeThreadKind(h.Kind)
 			if h.ParentThreadID == "" {
@@ -441,14 +452,23 @@ func (s *StateStore) LoadBig(id string) (ThreadBig, error) {
 }
 
 // LoadBranches 语义与 legacy LoadBranches 一致：按 present/owners 剪枝并按 br_N 排序。
+// key 校验与坏行政策同 LoadAllMeta（key 是权威 ID、必须过 validBranchID 且等于行内 ID；
+// 坏行返回 error 不返回部分列表）——跳过一个 Branch 行等于把这个 Branch 从内存里抹掉，
+// 随后的回写会连带丢掉它挂的关联。present/owners 剪枝本身保留，只剪「真缺盘/真改挂」的残留。
 func (s *StateStore) LoadBranches(present map[string]bool, owners map[string]string) ([]Branch, error) {
 	var out []Branch
 	err := s.db.View(func(tx *bbolt.Tx) error {
-		return tx.Bucket(bucketBranches).ForEach(func(_, v []byte) error {
+		return tx.Bucket(bucketBranches).ForEach(func(k, v []byte) error {
+			key := string(k)
+			if verr := validBranchID(key); verr != nil {
+				return fmt.Errorf("状态库 Branch 行 key 非法 %q: %w", key, verr)
+			}
 			var bf branchFile
-			if uerr := json.Unmarshal(v, &bf); uerr != nil || bf.ID == "" {
-				slog.Warn("状态库 Branch 行损坏已跳过", "err", errText(uerr))
-				return nil
+			if uerr := json.Unmarshal(v, &bf); uerr != nil {
+				return fmt.Errorf("状态库 Branch 行 %s 解码失败: %w", key, uerr)
+			}
+			if bf.ID != key {
+				return fmt.Errorf("状态库 Branch 行 %s 损坏: 行内 ID %q 与 key 不符", key, bf.ID)
 			}
 			out = append(out, cleanBranchFile(bf, present, owners))
 			return nil

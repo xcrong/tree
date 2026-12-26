@@ -38,12 +38,27 @@ func (s *StateStore) upgradeStateLayout() error {
 		}
 		var rows []upgradeRow
 		if ferr := bThreads.ForEach(func(k, v []byte) error {
+			key := string(k)
 			var h threadHeader
-			if uerr := json.Unmarshal(v, &h); uerr != nil || h.ID == "" {
-				// 轻头行整行坏掉＝没有任何可读数据可搬（队列明细就在这行里，解不出来即取不到），
-				// 且原字节留在原桶原位不删，运维仍可取回，故跳过这一行不丢可读副本。
-				slog.Warn("状态库轻头行损坏，布局升级跳过该行", "err", errText(uerr))
-				return nil
+			if uerr := json.Unmarshal(v, &h); uerr != nil {
+				return fmt.Errorf("状态库轻头行 %s 解码失败，布局升级中止: %w", key, uerr)
+			}
+			// 坏行一律返错中止（不跳过）：本事务末尾无条件把 schema_version 推到 2，跳过一行＝
+			// 它永久停在 v1 形态且不再重试（即便运维后来修好该行，也仍带轻头数组、无 big 行，
+			// 后续 save 会静默抹掉队列明细）。返错让整个升级事务回滚、库保持自洽 v1，坏行原字节
+			// 原位保留可取证；运维修好或移除坏行后重启会自动重跑升级。
+			if h.ID == "" {
+				return fmt.Errorf("状态库轻头行 %s 损坏: 行内 ID 为空，布局升级中止", key)
+			}
+			// key 是行的权威 ID（与 LoadAllMeta 的新校验同口径）：key 本身非法同样中止。
+			if verr := validThreadID(key); verr != nil {
+				return fmt.Errorf("状态库轻头行 key 非法 %q，布局升级中止: %w", key, verr)
+			}
+			// 行内 ID 非空但与 key 不符：以 key 为准修正（big 行/目录名/引擎侧全按 key），
+			// 否则升级后每次启动 LoadAllMeta 都会因 key≠ID 报错。
+			if h.ID != key {
+				slog.Warn("状态库轻头行 ID 与 key 不符，布局升级以 key 为准", "key", key, "id", h.ID)
+				h.ID = key
 			}
 			rows = append(rows, upgradeRow{key: append([]byte(nil), k...), head: h})
 			return nil

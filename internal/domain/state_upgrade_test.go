@@ -309,3 +309,60 @@ func TestUpgradeStateLayoutMovesQueuesToThreadBig(t *testing.T) {
 		t.Fatalf("幂等升级后 thread_big 应完好，实际 %+v err=%v", big2, err)
 	}
 }
+
+// 坏轻头行一律中止升级并回滚：跳过坏行会把 schema_version 推到 2 而该行永久停在 v1 形态
+// （运维修好后也不再升级，后续轻头 save 静默抹掉队列明细）。修前必挂：旧代码跳过坏行、
+// 打开成功且 schema 已到 2。
+func TestUpgradeStateLayoutRejectsCorruptHeadRow(t *testing.T) {
+	dir := t.TempDir()
+	seedV1StateDB(t, dir, map[string]threadHeader{"th_1": {ID: "th_1", Kind: KindWorker, Title: "好行", Status: StatusPending}}, nil)
+	seedRawBucketRow(t, dir, bucketThreads, "th_2", []byte(`{"ID":"th_2"`)) // 截断 JSON
+	if s, err := OpenStateStore(dir); err == nil {
+		_ = s.Close()
+		t.Fatalf("坏轻头行必须让升级失败，实际打开成功")
+	}
+	// 事务已回滚（schema 仍是 1）：修好该行后重开自动重跑升级，轻头数组搬进 big。
+	good := []byte(`{"ID":"th_2","Kind":"worker","Status":"pending","WakeQueue":[{"Kind":"done","Text":"回报"}]}`)
+	seedRawBucketRow(t, dir, bucketThreads, "th_2", good)
+	s, err := OpenStateStore(dir)
+	if err != nil {
+		t.Fatalf("修好坏行后重开应成功: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	var gotHead map[string]any
+	if err := json.Unmarshal(rawBucketRow(t, s, bucketThreads, "th_2"), &gotHead); err != nil {
+		t.Fatalf("升级后轻头行应为合法 JSON: %v", err)
+	}
+	if _, has := gotHead["WakeQueue"]; has {
+		t.Fatalf("升级后轻头行不应再有数组键 WakeQueue（有计数键除外）: %v", gotHead)
+	}
+	if big, err := s.LoadBig("th_2"); err != nil || len(big.WakeQueue) != 1 {
+		t.Fatalf("升级应把 th_2 队列明细搬进 thread_big，实际 %+v err=%v", big, err)
+	}
+}
+
+// key 是权威 ID：行内 ID 与 key 不符时升级以 key 修正，升级后 LoadAllMeta 正常且队列明细不丢。
+func TestUpgradeStateLayoutFixesMismatchedIDToKey(t *testing.T) {
+	dir := t.TempDir()
+	head := threadHeader{
+		ID: "th_9", Kind: KindWorker, Title: "ID 不符", Status: StatusSucceeded,
+		WakeQueue:    []Block{{Kind: "done", Name: "th_8", Args: "spawn", Text: "回报"}},
+		MessageCount: 1,
+	}
+	seedV1StateDB(t, dir, map[string]threadHeader{"th_1": head}, nil)
+	s, err := OpenStateStore(dir)
+	if err != nil {
+		t.Fatalf("升级打开失败: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	threads, _, err := s.LoadAllMeta()
+	if err != nil {
+		t.Fatalf("升级后 LoadAllMeta 应成功（行内 ID 已按 key 修正）: %v", err)
+	}
+	if len(threads) != 1 || threads[0].ID != "th_1" {
+		t.Fatalf("行内 ID 应以 key 修正为 th_1，实际 %+v", threads)
+	}
+	if big, err := s.LoadBig("th_1"); err != nil || len(big.WakeQueue) != 1 {
+		t.Fatalf("升级应把队列明细搬进 thread_big，实际 %+v err=%v", big, err)
+	}
+}

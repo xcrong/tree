@@ -334,14 +334,15 @@ func (e *Engine) saveBranchLocked(b *domain.Branch) {
 // owners 是盘上 Thread.BranchID 归属表：既剪缺盘 dangling 边，也剪跨 Branch 改挂后的旧 Branch 残留，
 // 归档 Thread 的真实 Branch 关联保留不写丢。两者都由 LoadThreads 的 meta 扫描一并给出，
 // 本函数不扫盘（扫盘只会取到 BranchID，却要付出全量消息反序列化的内存代价）。
-func (e *Engine) loadBranchesLocked(present map[string]bool, owners map[string]string) {
+// 读库失败返回 error、不降级成空 Branch 集：空集会让上层以「没有 Branch」启动，
+// 随后的 Sync 回写把挂空的关联当真相落盘，同样永久丢关联（与 LoadAllMeta 的 fail-fast 同口径）。
+func (e *Engine) loadBranchesLocked(present map[string]bool, owners map[string]string) error {
 	if e.storeDir == "" || e.state == nil {
-		return
+		return nil
 	}
 	branches, err := e.state.LoadBranches(present, owners)
 	if err != nil {
-		slog.Warn("Branch恢复失败", "dir", e.storeDir, "err", logging.ErrText(err, 200))
-		return
+		return err
 	}
 	loaded := 0
 	for i := range branches {
@@ -358,6 +359,7 @@ func (e *Engine) loadBranchesLocked(present map[string]bool, owners map[string]s
 		}
 	}
 	slog.Info("Branch已恢复", "dir", e.storeDir, "count", loaded)
+	return nil
 }
 
 // detachThreadFromBranchLocked 把 Thread 从其Branch摘除（DeleteThread 级联时调）。
