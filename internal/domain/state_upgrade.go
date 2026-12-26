@@ -78,31 +78,39 @@ func (s *StateStore) upgradeStateLayout() error {
 			return fmt.Errorf("建大字段损坏备份桶失败: %w", cerr)
 		}
 		for _, r := range rows {
-			// 明细数组搬进 thread_big：只补队列三字段，绝不覆盖已有的 Summary/Diff/Draft。
-			if len(r.head.WakeQueue) > 0 || len(r.head.BgJobs) > 0 || len(r.head.PendingSteer) > 0 {
-				var big ThreadBig
-				if prev := bBig.Get(r.key); prev != nil {
-					if uerr := json.Unmarshal(prev, &big); uerr != nil {
-						// 坏大字段行绝不能跳过：本事务末尾无条件把 schema_version 推到 2，
-						// 跳过＝该行永久停在 v1 形态且不再重试；此后该线程任一不载 big 的轻头
-						// save 会按计数把轻头数组置 nil 写回，而 big 仍坏、dirtyBig 不标，
-						// 于是队列明细（此时盘上唯一可读副本）被静默销毁、计数却留 1 → 永久排队中。
-						// Summary/Diff/Draft 本就解不出来（不可读，写零值不构成额外损失），
-						// 故先备份坏字节留痕，再让下面用可读的轻头队列重建干净 big 行，
-						// 轻头同步重写（抹数组留计数）→ 该行升级后自洽、队列可继续消费。
-						backupKey := append([]byte(nil), r.key...)
-						if bCorrupt.Get(backupKey) == nil {
-							if perr := bCorrupt.Put(backupKey, append([]byte(nil), prev...)); perr != nil {
-								return perr
-							}
+			hasQueue := len(r.head.WakeQueue) > 0 || len(r.head.BgJobs) > 0 || len(r.head.PendingSteer) > 0
+			// thread_big 行无论轻头队列是否为空都要校验：损坏行绝不能跳过（本事务末尾无条件把
+			// schema_version 推到 2，跳过＝该行以损坏形态永久停在「已升级」库上且不再重试）。
+			// - 坏行：先备份原字节留痕再重建干净行。Summary/Diff/Draft 本就解不出来（不可读，
+			//   写零值不构成额外损失）；有轻头队列则用队列明细重建并让轻头重写抹数组留计数，
+			//   否则轻头任一不载 big 的 save 会按计数把数组置 nil 写回，而 big 仍坏、dirtyBig
+			//   不标 → 队列明细（此时盘上唯一可读副本）被静默销毁、计数却留 1 → 永久排队中。
+			// - 有效行且无轻头队列：原字节不动（幂等），不重编码。
+			// - 有效行且有轻头队列：只补队列三字段，绝不覆盖已有的 Summary/Diff/Draft。
+			// - 缺行且有轻头队列：新建带明细的 big 行（v1 库常见：旧库没有 thread_big 行）。
+			prev := bBig.Get(r.key)
+			bigCorrupt := false
+			var big ThreadBig
+			if prev != nil {
+				if uerr := json.Unmarshal(prev, &big); uerr != nil {
+					backupKey := append([]byte(nil), r.key...)
+					if bCorrupt.Get(backupKey) == nil {
+						if perr := bCorrupt.Put(backupKey, append([]byte(nil), prev...)); perr != nil {
+							return perr
 						}
-						slog.Warn("状态库大字段行损坏，已备份原字节并按轻头队列明细重建",
-							"thread", string(r.key), "err", errText(uerr),
-							"backup", string(bucketBigCorrupt)+"/"+string(backupKey))
-						big = ThreadBig{}
 					}
+					slog.Warn("状态库大字段行损坏，已备份原字节并按轻头队列明细重建",
+						"thread", string(r.key), "err", errText(uerr),
+						"backup", string(bucketBigCorrupt)+"/"+string(backupKey))
+					big = ThreadBig{}
+					bigCorrupt = true
 				}
-				big.WakeQueue, big.BgJobs, big.PendingSteer = r.head.WakeQueue, r.head.BgJobs, r.head.PendingSteer
+			}
+			needWriteBig := hasQueue || bigCorrupt
+			if needWriteBig {
+				if hasQueue {
+					big.WakeQueue, big.BgJobs, big.PendingSteer = r.head.WakeQueue, r.head.BgJobs, r.head.PendingSteer
+				}
 				bigRaw, merr := json.Marshal(big)
 				if merr != nil {
 					return fmt.Errorf("Thread %s 大字段编码失败: %w", r.key, merr)

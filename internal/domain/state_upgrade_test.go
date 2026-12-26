@@ -199,6 +199,62 @@ func TestUpgradeStateLayoutRebuildsCorruptThreadBig(t *testing.T) {
 	}
 }
 
+// 轻头队列全空但 thread_big 行损坏：坏行同样不能放过。升级末尾无条件把 schema_version
+// 推到 2，跳过＝该行以损坏形态永久停在「已升级」库上，此后 LoadBig 每次报错，
+// engine 读侧/写侧只能持续失败且再无备份留痕。修复前必挂：旧代码只在轻头队列非空时才
+// 读 thread_big，损坏行既没备份也没重建，升级返回 nil、schema 已到 2。
+func TestUpgradeStateLayoutRebuildsCorruptThreadBigWithoutQueue(t *testing.T) {
+	dir := t.TempDir()
+	seedV1StateDB(t, dir, map[string]threadHeader{
+		"th_1": {ID: "th_1", BranchID: "b1", Kind: KindWorker, Title: "空队列坏大字段", Status: StatusSucceeded, MessageCount: 3},
+	}, nil)
+	corruptBig := []byte(`{"Summary":"盘上摘要","Diff":[1,2`)
+	seedRawBucketRow(t, dir, bucketThreadBig, "th_1", corruptBig)
+
+	s, err := OpenStateStore(dir)
+	if err != nil {
+		t.Fatalf("打开状态库失败: %v", err)
+	}
+	big, err := s.LoadBig("th_1")
+	if err != nil {
+		t.Fatalf("升级后损坏的 thread_big 行必须被重建为可解码行，实际失败: %v", err)
+	}
+	if len(big.WakeQueue) != 0 || len(big.BgJobs) != 0 || len(big.PendingSteer) != 0 {
+		t.Fatalf("轻头无队列时重建行队列应为空，实际 %+v", big)
+	}
+	if backup := rawBucketRow(t, s, bucketBigCorrupt, "th_1"); string(backup) != string(corruptBig) {
+		t.Fatalf("坏 big 原始字节应备份留痕：期望 %q 实际 %q", corruptBig, backup)
+	}
+	rawHead := rawBucketRow(t, s, bucketThreads, "th_1")
+	rawBig := rawBucketRow(t, s, bucketThreadBig, "th_1")
+	// 轻头行只重写为干净形态（无旧数组键），且升级后自洽。
+	var gotHeader map[string]any
+	if err := json.Unmarshal(rawHead, &gotHeader); err != nil {
+		t.Fatalf("升级后轻头行应为合法 JSON: %v", err)
+	}
+	for _, legacyKey := range []string{"WakeQueue", "BgJobs", "PendingSteer"} {
+		if _, has := gotHeader[legacyKey]; has {
+			t.Fatalf("升级后轻头行不应再有数组键 %s: %s", legacyKey, rawHead)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("关状态库失败: %v", err)
+	}
+
+	// 幂等：二次打开不再改动任何行。
+	s2, err := OpenStateStore(dir)
+	if err != nil {
+		t.Fatalf("二次打开失败: %v", err)
+	}
+	defer func() { _ = s2.Close() }()
+	if again := rawBucketRow(t, s2, bucketThreadBig, "th_1"); string(again) != string(rawBig) {
+		t.Fatalf("幂等升级不应再改 thread_big 行：前 %s 后 %s", rawBig, again)
+	}
+	if backup := rawBucketRow(t, s2, bucketBigCorrupt, "th_1"); string(backup) != string(corruptBig) {
+		t.Fatalf("幂等升级不应覆盖备份字节：期望 %q 实际 %q", corruptBig, backup)
+	}
+}
+
 // 旧库（明细数组在轻头行、big 里没有）打开时一次性升级：数组搬进 thread_big、
 // 轻头只留计数并删掉旧数组键，盘上原值读出后与升级前一致；升级幂等。
 func TestUpgradeStateLayoutMovesQueuesToThreadBig(t *testing.T) {
