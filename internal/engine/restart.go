@@ -25,7 +25,8 @@ import (
 // suspendDrainTimeout 是系统暂停等各在跑 loop 在边界落盘的上限：暂停必须等到边界（在途 LLM 调用掐断即丢弃、
 // 工具批次收口），8s 太短会把正常跑着的长工具强标成 suspended（盘面与内存不一致）；
 // 300s 覆盖前台 exec 单次时长上限，超过仍未退的只能是无视 ctx 的工具，才退回强标。
-const suspendDrainTimeout = 300 * time.Second
+// var 而非 const：测试临时调小以触达超时兜底路径（用例内 t.Cleanup 还原，不得并行）。
+var suspendDrainTimeout = 300 * time.Second
 
 // syntheticRestartToolResultText 补给悬空 toolcall 的合成结果（IsErr）：
 // 模型据此先核实再重试，不默认已成功、也不默认未执行（write/exec 无幂等保证）。
@@ -108,37 +109,63 @@ func (e *Engine) SuspendAll() {
 	}
 	// 超时残留（300s 仍未在边界落盘，一般是无视 ctx 的工具）：按盘面标好待续跑标记，
 	// 新进程 ResumeInterrupted 仍做悬空 toolcall 修复兜底。
+	// 状态变更与事件同 finishPausedLocked 口径：bumpRev → 同一次事务落盘 → 解锁后发
+	// thread.interrupted；绕过它客户端 revVerdict 会以为本地 rev 已最新（盘上 rev 没动）
+	// 而收敛不上，SSE 订阅者也收不到状态变化。
+	var evs []events.Event
 	e.mu.Lock()
 	// 残留批量标 suspended 合成一个状态库事务（N 次 save → 1 次提交）。
-	if err := e.withTxLocked(func() error {
-		for _, t := range e.threads {
+	err := e.withTxLocked(func() error {
+		// 只取 Status==running 的条目：归档封存（archived）天然不会被本兜底覆盖，
+		// 与 setStatusLocked 的归档守卫同口径。按 ID 排序让事件发布顺序确定，
+		// 不受 map 遍历随机序影响（测试可断言）。
+		ids := make([]string, 0, len(e.threads)+len(e.subThreads))
+		for id, t := range e.threads {
 			if t.Status == domain.StatusRunning {
-				t.Status = domain.StatusSuspended
-				// 只清落盘请求字段、故意不动内存 pauseReq：那个 loop 还在（无视 ctx 的工具），
-				// 留着内存请求它才在边界落成 suspended 而非 cancelled；盘上状态已 suspended，
-				// 重启由 ResumeInterrupted 自动续跑，不再需要请求字段（别留陈旧字段）。
-				// 唯独用户手动暂停请求（paused）不能清：强标 suspended 又清掉它，换新进程会被
-				// 当系统暂停自动续跑（W12 同型丢失）；保留字段让新进程 resumeOne 照样落 paused。
-				if e.pauseRequestFieldLocked(t.ID) != domain.StatusPaused {
-					e.setPauseRequestFieldLocked(t.ID, "")
-				}
-				e.saveThreadLocked(t)
+				ids = append(ids, id)
 			}
 		}
-		for _, s := range e.subThreads {
+		for id, s := range e.subThreads {
 			if s.Status == domain.StatusRunning {
+				ids = append(ids, id)
+			}
+		}
+		sort.Slice(ids, func(i, j int) bool { return domain.CompareThreadID(ids[i], ids[j]) < 0 })
+		for _, id := range ids {
+			baseRev, rev := e.bumpRevLocked(id)
+			// 只清落盘请求字段、故意不动内存 pauseReq：那个 loop 还在（无视 ctx 的工具），
+			// 留着内存请求它才在边界落成 suspended 而非 cancelled；盘上状态已 suspended，
+			// 重启由 ResumeInterrupted 自动续跑，不再需要请求字段（别留陈旧字段）。
+			// 唯独用户手动暂停请求（paused）不能清：强标 suspended 又清掉它，换新进程会被
+			// 当系统暂停自动续跑（W12 同型丢失）；保留字段让新进程 resumeOne 照样落 paused。
+			if e.pauseRequestFieldLocked(id) != domain.StatusPaused {
+				e.setPauseRequestFieldLocked(id, "")
+			}
+			if t, ok := e.threads[id]; ok {
+				t.Status = domain.StatusSuspended
+				e.saveThreadLocked(t)
+			} else if s, ok := e.subThreads[id]; ok {
 				s.Status = domain.StatusSuspended
-				if e.pauseRequestFieldLocked(s.ID) != domain.StatusPaused {
-					e.setPauseRequestFieldLocked(s.ID, "")
-				}
 				e.saveSubThreadLocked(s)
 			}
+			evs = append(evs, events.Event{
+				Type: events.EventThreadInterrupted, ThreadID: id,
+				Payload: string(domain.StatusSuspended), Rev: rev, BaseRev: baseRev,
+			})
 		}
 		return nil
-	}); err != nil {
-		slog.Warn("残留Thread标 suspended 落盘失败", "err", err.Error())
-	}
+	})
 	e.mu.Unlock()
+	if err != nil {
+		// 落盘失败＝盘上 rev 仍停在变更前：此时发事件会让客户端拿到盘上没有的 rev
+		// （正是本段要修的不变量），故不发布，只告警；脏集合保留给后续 Sync 重试补盘。
+		slog.Warn("残留Thread标 suspended 落盘失败", "err", err.Error())
+		return
+	}
+	// 先落盘再发事件，且解锁后发（订阅者回调不得在持 e.mu 时被调用）。
+	for _, ev := range evs {
+		e.bus.Publish(ev)
+	}
 }
 
 // PrepareRestart 是换新实例前收尾：关门拒新活（restarting 置位后 Prompt/Steer/Spawn 全拒、
