@@ -5,7 +5,6 @@ import * as realLog from "../log";
 import type { Branch, StreamEvent, Thread } from "../types";
 import { planSeg } from "../components/segPlan";
 import { inflightDetailsMissing, landThreadFull, mergeResidentSummary } from "../api/threads";
-import { preferTerminalStatus, rememberTerminalStatus, unarchivedStatus } from "../utils/threadStatus";
 import { shouldShowLive } from "../utils/visible";
 import { EMPTY_LIVE_BUF, liveBufAfterEvent, mergeLiveDelta, type LiveBuf } from "./liveBuf";
 
@@ -75,33 +74,14 @@ describe("liveFeed 缺陷2 refreshOne 注入幽灵 Thread", () => {
   });
 });
 
-describe("liveFeed 缺陷3 终态记忆覆盖 pending", () => {
-  test("succeeded → running → 归档（无尾态事件）→ 解归档 pending，不得钉死旧 succeeded", () => {
-    const id = "th_1";
-    rememberTerminalStatus(id, "succeeded");
-    rememberTerminalStatus(id, "running");
-    rememberTerminalStatus(id, "archived");
-    expect(unarchivedStatus(id, "archived")).toBe("pending");
-    expect(preferTerminalStatus(id, "pending")).toBe("pending");
-  });
-
-  test("正常终态后归档再解归档仍恢复终态", () => {
-    const id = "th_2";
-    rememberTerminalStatus(id, "failed");
-    rememberTerminalStatus(id, "archived");
-    expect(unarchivedStatus(id, "archived")).toBe("failed");
-    expect(preferTerminalStatus(id, "pending")).toBe("failed");
-  });
-
-  test("paused/suspended 不是终态：清掉旧终态记忆，归档解归档不恢复成旧终态", () => {
-    for (const stopStatus of ["paused", "suspended"] as const) {
-      const id = `th_stop_${stopStatus}`;
-      rememberTerminalStatus(id, "succeeded");
-      rememberTerminalStatus(id, stopStatus);
-      rememberTerminalStatus(id, "archived");
-      expect(unarchivedStatus(id, "archived")).toBe("pending");
-      expect(preferTerminalStatus(id, "pending")).toBe("pending");
-    }
+// 归档前状态已由后端落盘并在取消归档时还原：前端快照/摘要 status 原样落地，
+// 不再用本地内存记忆把服务端的 pending 覆盖回归档前终态。
+describe("liveFeed 缺陷3 快照 status 不再被本地记忆覆盖", () => {
+  test("本地 succeeded 收到后端 pending 快照时按后端落地为 pending", () => {
+    const local = full("th_1", { status: "succeeded", rev: 3 });
+    const snap = full("th_1", { status: "pending", rev: 6 });
+    const out = landThreadFull([local], snap, { keep: new Set(["th_1"]) });
+    expect(out[0].status).toBe("pending");
   });
 });
 
@@ -327,32 +307,63 @@ describe("useLiveFeed 缺陷2 refreshOne 不注入幽灵 Thread", () => {
   });
 });
 
-describe("useLiveFeed 缺陷3 终态记忆不覆盖 pending", () => {
-  test("succeeded → turn_started → 归档 → 解归档 pending 不被旧终态钉死", async () => {
-    rememberTerminalStatus("th_3", "succeeded");
-    const app = mount([full("th_3", { status: "succeeded", rev: 3 })]);
-    eventHandlers.onEvent?.({ type: "thread.turn_started", threadId: "th_3", rev: 4, baseRev: 3, seq: 2 } as StreamEvent);
-    await flush();
-    getThreadImpl = async () => full("th_3", { status: "running", rev: 4 });
-    await flush();
-    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_3", payload: true, rev: 5, baseRev: 4, seq: 3 } as StreamEvent);
-    getThreadImpl = async () => full("th_3", { status: "archived", rev: 5 });
-    await flush();
-    getThreadImpl = async () => full("th_3", { status: "pending", rev: 6 });
-    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_3", payload: false, rev: 6, baseRev: 5, seq: 4 } as StreamEvent);
+describe("useLiveFeed 缺陷3 取消归档以服务端快照 status 为准", () => {
+  test("归档前 succeeded → 取消归档后服务端回 pending，前端不被本地记忆钉回 succeeded", async () => {
+    const app = mount([full("th_1", { status: "succeeded", rev: 3 })]);
+    getThreadImpl = async () => full("th_1", { status: "archived", rev: 4 });
+    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_1", payload: true, rev: 4, baseRev: 3, seq: 2 } as StreamEvent);
+    await flush(); await flush();
+    expect(app.threads[0].status).toBe("archived");
+    expect(getThreadCalls).toEqual(["th_1"]); // 本地落后：确实补拉了快照
+
+    // 后端真值是 pending（如运行中归档后取消归档回落 pending）：事件乐观置 pending，快照收敛仍为 pending。
+    getThreadImpl = async () => full("th_1", { status: "pending", rev: 5 });
+    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_1", payload: false, rev: 5, baseRev: 4, seq: 3 } as StreamEvent);
     await flush(); await flush();
     expect(app.threads[0].status).toBe("pending");
+    expect(getThreadCalls).toEqual(["th_1", "th_1"]); // 乐观 pending 由快照收敛，不靠本地猜
 
-    // 正常终态后归档仍恢复终态
-    rememberTerminalStatus("th_4", "failed");
-    const app2 = mount([full("th_4", { status: "failed", rev: 3 })]);
-    getThreadImpl = async () => full("th_4", { status: "archived", rev: 4 });
-    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_4", payload: true, rev: 4, baseRev: 3, seq: 5 } as StreamEvent);
+    // 后端按归档前状态还原终态时同样照单全收。
+    const app2 = mount([full("th_2", { status: "succeeded", rev: 3 })]);
+    getThreadImpl = async () => full("th_2", { status: "archived", rev: 4 });
+    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_2", payload: true, rev: 4, baseRev: 3, seq: 4 } as StreamEvent);
     await flush(); await flush();
-    getThreadImpl = async () => full("th_4", { status: "pending", rev: 5 });
-    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_4", payload: false, rev: 5, baseRev: 4, seq: 6 } as StreamEvent);
+    getThreadImpl = async () => full("th_2", { status: "succeeded", rev: 5 });
+    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_2", payload: false, rev: 5, baseRev: 4, seq: 5 } as StreamEvent);
     await flush(); await flush();
-    expect(app2.threads[0].status).toBe("failed");
+    expect(app2.threads[0].status).toBe("succeeded");
+  });
+});
+
+// 最小复现：本地 rev 已 ≥ 事件 rev（重放/重复/同端竞态）时 refreshIfBehind 直接 return 不补拉快照，
+// 乐观覆盖写下的 pending/archived 无人收敛 → 侧栏永久停在「待启动」，与后端真值不一致。
+describe("useLiveFeed 缺陷3b 本地已领先时 thread.archived 不做乐观覆盖", () => {
+  test("本地已收敛 succeeded 达到事件 rev：不抹成 pending，也不补拉", async () => {
+    const app = mount([full("th_1", { status: "succeeded", rev: 5 })]);
+    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_1", payload: false, rev: 5, baseRev: 4, seq: 2 } as StreamEvent);
+    await flush(); await flush();
+    expect(app.threads[0].status).toBe("succeeded");
+    expect(getThreadCalls).toEqual([]);
+  });
+
+  test("本地已推进到更新版本（payload=true）：重放的归档不抹成 archived，也不清在流 live", async () => {
+    const app = mount([full("th_1", { status: "running", rev: 6 })]);
+    const streaming = { text: "新 turn 正文", thinking: "", summary: "", tool: "", toolName: "", compact: "", reasoning: [] };
+    app.setLiveMap({ th_1: streaming });
+    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_1", payload: true, rev: 5, baseRev: 4, seq: 2 } as StreamEvent);
+    await flush(); await flush();
+    expect(app.threads[0].status).toBe("running");
+    expect(app.liveMap.th_1).toEqual(streaming);
+    expect(getThreadCalls).toEqual([]);
+  });
+
+  test("同端竞态（快照先落地已 archived，rev 相等）：归档事件仍清在流 live", async () => {
+    const app = mount([full("th_1", { status: "archived", rev: 5 })]);
+    app.setLiveMap({ th_1: { text: "残留增量", thinking: "", summary: "", tool: "", toolName: "", compact: "", reasoning: [] } });
+    eventHandlers.onEvent?.({ type: "thread.archived", threadId: "th_1", payload: true, rev: 5, baseRev: 4, seq: 2 } as StreamEvent);
+    await flush(); await flush();
+    expect(app.liveMap.th_1).toBeUndefined();
+    expect(getThreadCalls).toEqual([]);
   });
 });
 

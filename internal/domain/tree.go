@@ -109,23 +109,27 @@ type Usage struct {
 // 主 agent 全工具（worker 为主力），可派发 SubThread。
 // Thread 模型只走底栏显式绑定，不看工种默认/全局/运行时快照（空绑定 = 未配置，不跑）。
 type Thread struct {
-	ID              string
-	BranchID        string
-	Kind            ThreadKind
-	Title           string
-	Status          Status
-	Messages        []Message
-	Summary         string
-	Diff            []byte
-	Verdict         string // reviewer 专用：approve / request_changes（Thread 恒空）
-	Workspaces      []Workspace
-	Children        []string // 子 SubThreadIDs
-	ProviderID      string   // 显式绑定供应商 ID（空=未配置，runLoop 直接判该 turn 失败）
-	Model           string   // 显式绑定模型（空=用供应商档案首项）
-	ThinkingEffort  string   // Thread 显式思考强度（空=历史未设，解析按模型档案默认首档；底栏可改）
-	Usage           Usage    // 累计用量（状态栏 ↑ ↓ Hit 即读此，非瞬时 status）
-	LastInputTokens int      // 上轮 provider 返回的输入总数（当前窗口真值；容量树 Used 即读此，估算只做占比；压缩后清零等下轮真值）
-	Draft           string   // 未发送输入草稿（TipTap Doc JSON 字符串，空=无；前端 1s 节流+切 Thread 时 PUT，后端随 meta 落盘；发送成功清掉）
+	ID       string
+	BranchID string
+	Kind     ThreadKind
+	Title    string
+	Status   Status
+	// PreArchiveStatus 是归档前一刻的 Status（归档时记录，取消归档后清空；空=无记录，旧盘缺键=零值解码）。
+	// 归档后 Status 只剩单值 archived，取消归档要还原终态只能靠它落盘：后端是唯一真相，
+	// 前端不再本地记忆（刷新/跨端一致）。
+	PreArchiveStatus Status
+	Messages         []Message
+	Summary          string
+	Diff             []byte
+	Verdict          string // reviewer 专用：approve / request_changes（Thread 恒空）
+	Workspaces       []Workspace
+	Children         []string // 子 SubThreadIDs
+	ProviderID       string   // 显式绑定供应商 ID（空=未配置，runLoop 直接判该 turn 失败）
+	Model            string   // 显式绑定模型（空=用供应商档案首项）
+	ThinkingEffort   string   // Thread 显式思考强度（空=历史未设，解析按模型档案默认首档；底栏可改）
+	Usage            Usage    // 累计用量（状态栏 ↑ ↓ Hit 即读此，非瞬时 status）
+	LastInputTokens  int      // 上轮 provider 返回的输入总数（当前窗口真值；容量树 Used 即读此，估算只做占比；压缩后清零等下轮真值）
+	Draft            string   // 未发送输入草稿（TipTap Doc JSON 字符串，空=无；前端 1s 节流+切 Thread 时 PUT，后端随 meta 落盘；发送成功清掉）
 	// WakeQueue 是 SubThread 终态回调的持久化 FIFO：每项一个 done 块，父当前 turn 跑完才逐条起新 turn 消费，
 	// 避免 done 插进父跑流 mid-task；取消/中断保留待后续，归档清空；随 meta.json 落盘。
 	// 入队/出队发 thread.inflight_changed 并 bump Rev（界面据此显示「排队中」）。
@@ -183,26 +187,28 @@ type BackgroundJob struct {
 // 两源都解析不出即未配置（该 turn 失败），不回落全局运行时快照。
 // ProviderID/Model 只是侧栏展示快照（随工种默认/父绑定变化刷新），运行解析不看它。
 type SubThread struct {
-	ID              string
-	ParentThreadID  string
-	BranchID        string
-	Kind            ThreadKind
-	Title           string
-	Status          Status
-	Messages        []Message
-	Summary         string
-	Diff            []byte
-	Verdict         string // reviewer 专用：approve / request_changes
-	Workspaces      []Workspace
-	ProviderID      string         // 展示快照（spawn 时取工种默认/父 Thread 显式）
-	Model           string         // 展示快照（口径同 ProviderID）
-	ThinkingEffort  string         // spawn 时快照的思考强度（工种默认或父 Thread；空=历史未设，同上解析）
-	Usage           Usage          // 累计用量（口径同 Thread.Usage）
-	LastInputTokens int            // 上轮 provider 返回的输入总数（口径同 Thread.LastInputTokens）
-	Draft           string         // 未发送输入草稿（口径同 Thread.Draft）
-	PendingSteer    []Message      // 跑中转向待注入队列（口径同 Thread.PendingSteer）
-	Recaps          map[int]string // 本轮小结（键=该 turn 最后一条 assistant 消息下标；仅展示用，不进上下文）
-	Rev             uint64         // per-thread 状态版本（口径同 Thread.Rev）
+	ID             string
+	ParentThreadID string
+	BranchID       string
+	Kind           ThreadKind
+	Title          string
+	Status         Status
+	// PreArchiveStatus 口径同 Thread.PreArchiveStatus：取消归档按它还原归档前状态。
+	PreArchiveStatus Status
+	Messages         []Message
+	Summary          string
+	Diff             []byte
+	Verdict          string // reviewer 专用：approve / request_changes
+	Workspaces       []Workspace
+	ProviderID       string         // 展示快照（spawn 时取工种默认/父 Thread 显式）
+	Model            string         // 展示快照（口径同 ProviderID）
+	ThinkingEffort   string         // spawn 时快照的思考强度（工种默认或父 Thread；空=历史未设，同上解析）
+	Usage            Usage          // 累计用量（口径同 Thread.Usage）
+	LastInputTokens  int            // 上轮 provider 返回的输入总数（口径同 Thread.LastInputTokens）
+	Draft            string         // 未发送输入草稿（口径同 Thread.Draft）
+	PendingSteer     []Message      // 跑中转向待注入队列（口径同 Thread.PendingSteer）
+	Recaps           map[int]string // 本轮小结（键=该 turn 最后一条 assistant 消息下标；仅展示用，不进上下文）
+	Rev              uint64         // per-thread 状态版本（口径同 Thread.Rev）
 	// MessageCount 是消息总条数快照：Messages 未载入时唯一可信口径，载入后等于 len(Messages)。
 	MessageCount int
 }
@@ -230,6 +236,19 @@ const (
 	StatusInterrupted Status = "interrupted" // 进程崩溃/强杀兜底：断点不在边界，恢复时按尾部形状修复后续跑（见 engine.ResumeInterrupted）
 	StatusArchived    Status = "archived"
 )
+
+// RestorableAfterArchive 判归档前状态可否在取消归档时原样还原：
+// 终态与 pending 可以；running（归档时正在跑，cancelDFS 已中断 loop）不行——没有任何 loop 在跑，
+// 还原成 running 就是幽灵 running；paused/suspended 也不行——无 loop 可 resume，
+// 还原后会显示「已暂停」却点恢复无源。不可还原的一律回落 pending（domain.StatusPending）。
+func RestorableAfterArchive(s Status) bool {
+	switch s {
+	case StatusPending, StatusSucceeded, StatusFailed, StatusCancelled, StatusInterrupted:
+		return true
+	default:
+		return false
+	}
+}
 
 // ThreadKind 是 Thread/SubThread 的工种划分。
 type ThreadKind string

@@ -7,7 +7,6 @@ import { log } from "../log";
 import { asRecord, asString } from "../utils/asRecord";
 import { t } from "../i18n";
 import { parseCursor } from "../utils/eventCursor";
-import { forgetTerminalStatus, preferTerminalStatus, rememberTerminalStatus, unarchivedStatus } from "../utils/threadStatus";
 import { addUsage, normalizeUsage } from "../utils/usage";
 import {
   EMPTY_LIVE_BUF,
@@ -121,11 +120,6 @@ export function useLiveFeed({
   onResync?: () => void;
 }) {
   const [liveMap, setLiveMap] = useState<Record<string, LiveBuf>>({});
-  // 记录每个 Thread 最近一次终态（succeeded/failed/cancelled/interrupted）：归档只是封存，
-  // 取消归档要恢复归档前终态，不能一律打回 pending（与 App 本地归档共用 utils/threadStatus 记忆）。
-  useEffect(() => {
-    for (const t of threads) rememberTerminalStatus(t.id, t.status);
-  }, [threads]);
   // threads 快照：事件回调内同步读最新（rev 守卫的本地基准），不触发重订阅。
   // ref 只在 commit 后同步（render 期写 ref 会被 react/refs 拦）；SSE 回调都在 commit 后触发，
   // 且本同步必须跑在订阅 effect 之前，声明顺序即保证。
@@ -281,7 +275,6 @@ export function useLiveFeed({
     const removeGoneThread = (tid: string) => {
       // 增量与 live 一并清：只摘列表不清缓冲，残留的 rAF 增量会把已删 Thread 又画回来。
       dropPending(tid);
-      forgetTerminalStatus(tid);
       onThreadGone?.(new Set([tid]));
       setThreads((prev) => prev.filter((x) => x.id !== tid));
       setSelectedThreadId((prev) => (prev === tid ? "" : prev));
@@ -410,7 +403,6 @@ export function useLiveFeed({
       onThreadGone?.(drop);
       for (const did of drop) {
         dropPending(did);
-        forgetTerminalStatus(did);
       }
       setThreads((prev) => prev.filter((t) => !drop.has(t.id)));
       setSelectedThreadId((prev) => (prev === "" || !drop.has(prev) ? prev : ""));
@@ -462,10 +454,8 @@ export function useLiveFeed({
       );
       if (cancelled) return;
       const reconciled = new Set(fetched.filter((r) => r.list !== null).map((r) => r.id));
-      // 取消归档的 Thread 服务端摘要可能回到 pending：与全量落地同口径按终态记忆恢复。
-      const fresh = fetched.flatMap((r) =>
-        (r.list ?? []).map((t) => ({ ...t, status: preferTerminalStatus(t.id, t.status) })),
-      );
+      // 摘要 status 原样落地：归档前状态由后端落盘并在取消归档时还原，前端不再本地记忆覆盖。
+      const fresh = fetched.flatMap((r) => r.list ?? []);
       const freshById = new Map(fresh.map((t) => [t.id, t]));
       const prev = threadsRef.current;
       // 空窗期被删的 Thread（含整棵子树、含被删 Branch 下的）：与 thread.deleted 同口径摘除。
@@ -477,7 +467,6 @@ export function useLiveFeed({
       const gone = new Set<string>();
       for (const id of roots) for (const did of collectSubtreeIds(prev, id)) gone.add(did);
       if (gone.size > 0) {
-        for (const did of gone) forgetTerminalStatus(did);
         onThreadGone?.(gone);
         setSelectedThreadId((cur) => (cur !== "" && gone.has(cur) ? "" : cur));
       }
@@ -619,7 +608,6 @@ export function useLiveFeed({
           const branchDrop = new Set<string>();
           for (const x of threadsRef.current) if (x.branchId === bid) branchDrop.add(x.id);
           if (branchDrop.size > 0) {
-            for (const did of branchDrop) forgetTerminalStatus(did);
             onThreadGone?.(branchDrop);
           }
           setThreads((prev) => prev.filter((x) => x.branchId !== bid));
@@ -667,22 +655,34 @@ export function useLiveFeed({
           const p = ev.payload;
           if (typeof p === "boolean") {
             const archived = p;
+            // 乐观覆盖只在本地确实落后时做：本地 rev 已 ≥ 事件 rev（重放/重复/同端竞态）时
+            // refreshIfBehind 直接 return 不补拉快照，此刻写下的乐观值无人收敛，
+            // 会把已收敛的后端真值（succeeded/failed 或已取消归档的运行态）永久抹成 pending/archived。
+            const behind = revVerdict(ev, tid) !== "applied";
+            const local = threadsRef.current.find((x) => x.id === tid);
+            // 仍要清在途流的两条路：本地落后（正常收事件）、本地已是归档态（快照先落地的同端竞态）；
+            // 本地已推进到更新版本的重放一律不动，免得抹掉新 turn 的在流正文。
+            const touched = behind || local?.status === "archived";
             // 归档即中断在途流：与终态分支同口径清 live 缓冲与 pending，
             // 否则非 running 下 shouldShowLive 仍因残留可见字符常驻 LiveMarkdown/TreeGrove。
-            if (archived) {
+            if (archived && touched) {
               dropPending(tid);
               deleteLive(tid);
             }
-            // 归档父 Thread 会级联归档其 SubThread；当前若正看其中任意一项，
-            // 先按归档前的展示序找邻位，再更新状态，避免主视图落到已归档面板。
-            setThreads((prev) =>
-              prev.map((x) =>
-                x.id === tid
-                  ? { ...x, status: archived ? ("archived" as Status) : unarchivedStatus(tid, x.status) }
-                  : x,
-              ),
-            );
-            if (archived) {
+            if (behind) {
+              setThreads((prev) =>
+                prev.map((x) =>
+                  // 乐观翻转之后由 refreshIfBehind 拉快照收敛：取消归档的真实状态
+                  // （后端按归档前状态还原的终态或 pending）只认服务端，不在本地猜。
+                  x.id === tid
+                    ? { ...x, status: archived ? ("archived" as Status) : ("pending" as Status) }
+                    : x,
+                ),
+              );
+            }
+            if (archived && touched) {
+              // 归档父 Thread 会级联归档其 SubThread；当前若正看其中任意一项，
+              // 按归档前的展示序找邻位，避免主视图落到已归档面板。
               setSelectedThreadId((current) => {
                 const focus = neighborAfterArchive(branchesRef.current, threadsRef.current, tid, current);
                 return focus === null ? current : focus;
@@ -703,9 +703,6 @@ export function useLiveFeed({
           return;
         }
         if (t === "thread.turn_started") {
-          // 新一轮开始，归档前终态记忆立即失效：跑中归档若没发尾态事件，
-          // 解归档应回 pending，而不是恢复上一轮的 succeeded/failed。
-          forgetTerminalStatus(tid);
           dropPending(tid);
           retryingRef.current = null;
           setLiveMap((prev) => ({ ...prev, [tid]: { ...EMPTY_LIVE_BUF } }));

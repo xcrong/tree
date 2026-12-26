@@ -15,7 +15,6 @@ import { t } from "../i18n";
 import type { Branch, Thread } from "../types";
 import { activateTab, type ThreadTabs } from "../utils/mainView";
 import { forgetScroll } from "./useScrollMemory";
-import { forgetTerminalStatus } from "../utils/threadStatus";
 import { showToast } from "../utils/toast";
 import { focusAfterDeleteBranch } from "../utils/focusFallback";
 
@@ -218,7 +217,6 @@ export function useBranchMutations({
       );
       recentRef.current = recentRef.current.filter((x) => !drop.has(x));
       forgetScroll(drop);
-      for (const did of drop) forgetTerminalStatus(did);
       removeThreadTabs(drop);
       setBranches((prev) => prev.filter((b) => b.id !== branchId));
       setThreads((prev) => prev.filter((t) => t.branchId !== branchId));

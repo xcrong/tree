@@ -20,7 +20,6 @@ import { insertIntoThread } from "../components/tailInsert";
 import { log } from "../log";
 import { t } from "../i18n";
 import type { Branch, ProviderInfo, StatusInfo, Thread } from "../types";
-import { forgetTerminalStatus, unarchivedStatus } from "../utils/threadStatus";
 import { removeThreadSubtree } from "../utils/threadDelete";
 import { showToast } from "../utils/toast";
 import { RE_BUILTIN_COMPACT, RE_BUILTIN_NEW } from "../utils/appStorage";
@@ -113,7 +112,6 @@ export function useThreadMutations({
       const { drop } = removeThreadSubtree(threadsRef.current, id);
       recentRef.current = recentRef.current.filter((x) => !drop.has(x));
       forgetScroll(drop);
-      for (const did of drop) forgetTerminalStatus(did);
       removeThreadTabs(drop);
       setThreads((prev) => removeThreadSubtree(prev, id).next);
       refreshBranches();
@@ -140,9 +138,19 @@ export function useThreadMutations({
       setThreads((prev) => {
         const target = prev.find((t) => t.id === id);
         const subtree = target && !target.parentThreadId ? collectSubtreeIds(prev, id) : new Set([id]);
+        // 取消归档只把本地仍在归档态的条目乐观翻成 pending：未归档条目保持后端口径，
+        // 否则已靠 SSE 收敛成终态的子项会被这次乐观写压回 pending（随后只有父节点 getThread 兜底收敛）；
+        // 真实状态由 SSE thread.archived + 随后的 getThread 快照收敛，不在本地猜。
         return prev.map((t) =>
           subtree.has(t.id)
-            ? { ...t, status: archived ? ("archived" as const) : unarchivedStatus(t.id, t.status) }
+            ? {
+                ...t,
+                status: archived
+                  ? ("archived" as const)
+                  : t.status === "archived"
+                    ? ("pending" as const)
+                    : t.status,
+              }
             : t,
         );
       });

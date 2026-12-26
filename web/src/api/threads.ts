@@ -1,6 +1,5 @@
 import type { Branch, Thread } from "../types";
 import { listBranchThreadsSnapshot } from "../api/client";
-import { preferTerminalStatus } from "../utils/threadStatus";
 
 // 快照 rev 守卫（唯一口径）：新快照的 rev 不小于本地 rev 才允许覆盖。
 // 本地尚无该 Thread（首次加载）时无 rev 可比，直接放行。
@@ -105,8 +104,8 @@ export function landThreadFull(
   rawFull: Thread,
   opts: { keep: ReadonlySet<string>; upsert?: boolean },
 ): Thread[] {
-  // 取消归档后后端快照回到 pending：按终态记忆恢复，避免被本次快照又冲掉（见 utils/threadStatus）。
-  const full = { ...rawFull, status: preferTerminalStatus(rawFull.id, rawFull.status) };
+  // 快照 status 原样落地：归档前状态已由后端落盘并在取消归档时还原，前端不再本地记忆覆盖。
+  const full = rawFull;
   const next = opts.keep.has(full.id) ? full : stripThread(full);
   const cur = prev.find((x) => x.id === full.id);
   if (!cur) return opts.upsert ? applyResidentLimit([...prev, next], opts.keep) : prev;

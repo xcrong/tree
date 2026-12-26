@@ -47,30 +47,32 @@ func ensureThreadsDir(dir string) error {
 // Thread 与 SubThread 共用同一落盘形状：Thread 的 ParentThreadID 为空，
 // SubThread 的 Children 为空；缺键按零值解码。
 type threadHeader struct {
-	ID              string
-	BranchID        string
-	ParentThreadID  string
-	Children        []string
-	Kind            ThreadKind
-	Title           string
-	Status          Status
-	Summary         string
-	Diff            []byte
-	Verdict         string
-	Workspaces      []Workspace
-	ProviderID      string
-	Model           string
-	ThinkingEffort  string
-	Usage           Usage
-	LastInputTokens int
-	Draft           string
-	WakeQueue       []Block
-	BgJobs          []BackgroundJob
-	PendingSteer    []Message
-	Recaps          map[int]string // 轮末小结（键=最后一条 assistant 下标；旧盘缺键=零值）
-	Unread          bool
-	DoneAt          time.Time
-	Rev             uint64
+	ID             string
+	BranchID       string
+	ParentThreadID string
+	Children       []string
+	Kind           ThreadKind
+	Title          string
+	Status         Status
+	// PreArchiveStatus 是归档前状态（取消归档按它还原；旧盘缺键=零值，回落 pending）。
+	PreArchiveStatus Status
+	Summary          string
+	Diff             []byte
+	Verdict          string
+	Workspaces       []Workspace
+	ProviderID       string
+	Model            string
+	ThinkingEffort   string
+	Usage            Usage
+	LastInputTokens  int
+	Draft            string
+	WakeQueue        []Block
+	BgJobs           []BackgroundJob
+	PendingSteer     []Message
+	Recaps           map[int]string // 轮末小结（键=最后一条 assistant 下标；旧盘缺键=零值）
+	Unread           bool
+	DoneAt           time.Time
+	Rev              uint64
 	// MessageCount 是消息条数快照：缺键=0 表示旧盘，需回退数 thread.jsonl 非空行。
 	MessageCount int
 }
@@ -79,7 +81,7 @@ func headerOfThread(t Thread) threadHeader {
 	return threadHeader{
 		ID: t.ID, BranchID: t.BranchID, ParentThreadID: "",
 		Children: t.Children,
-		Kind:     t.Kind, Title: t.Title, Status: t.Status,
+		Kind:     t.Kind, Title: t.Title, Status: t.Status, PreArchiveStatus: t.PreArchiveStatus,
 		Summary: t.Summary, Diff: t.Diff, Verdict: t.Verdict,
 		Workspaces: t.Workspaces, ProviderID: t.ProviderID, Model: t.Model,
 		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue, BgJobs: t.BgJobs, PendingSteer: t.PendingSteer, Recaps: t.Recaps, Unread: t.Unread, DoneAt: t.DoneAt, Rev: t.Rev,
@@ -90,7 +92,7 @@ func headerOfThread(t Thread) threadHeader {
 func headerOfSubThread(s SubThread) threadHeader {
 	return threadHeader{
 		ID: s.ID, BranchID: s.BranchID, ParentThreadID: s.ParentThreadID,
-		Kind: s.Kind, Title: s.Title, Status: s.Status,
+		Kind: s.Kind, Title: s.Title, Status: s.Status, PreArchiveStatus: s.PreArchiveStatus,
 		Summary: s.Summary, Diff: s.Diff, Verdict: s.Verdict,
 		Workspaces: s.Workspaces, ProviderID: s.ProviderID, Model: s.Model,
 		ThinkingEffort: s.ThinkingEffort, Usage: s.Usage, LastInputTokens: s.LastInputTokens, Draft: s.Draft, PendingSteer: s.PendingSteer, Recaps: s.Recaps, Rev: s.Rev,
@@ -101,7 +103,7 @@ func headerOfSubThread(s SubThread) threadHeader {
 func (h threadHeader) thread(msgs []Message) Thread {
 	return Thread{
 		ID: h.ID, BranchID: h.BranchID,
-		Kind: h.Kind, Title: h.Title, Status: h.Status,
+		Kind: h.Kind, Title: h.Title, Status: h.Status, PreArchiveStatus: h.PreArchiveStatus,
 		Messages: msgs,
 		Summary:  h.Summary, Diff: h.Diff, Verdict: h.Verdict,
 		Workspaces: h.Workspaces, Children: h.Children,
@@ -122,7 +124,7 @@ func (h threadHeader) thread(msgs []Message) Thread {
 func (h threadHeader) subThread(msgs []Message) SubThread {
 	return SubThread{
 		ID: h.ID, BranchID: h.BranchID, ParentThreadID: h.ParentThreadID,
-		Kind: h.Kind, Title: h.Title, Status: h.Status,
+		Kind: h.Kind, Title: h.Title, Status: h.Status, PreArchiveStatus: h.PreArchiveStatus,
 		Messages: msgs,
 		Summary:  h.Summary, Diff: h.Diff, Verdict: h.Verdict,
 		Workspaces: h.Workspaces,

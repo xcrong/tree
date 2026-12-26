@@ -12,14 +12,37 @@ import (
 	"strings"
 )
 
-// setArchivedLocked 置Thread archived/pending 并落盘（ArchiveThread/SubThread 共用），
+// setArchivedLocked 置Thread archived/取消归档并落盘（ArchiveThread/SubThread 共用），
 // 回 (是否真变了, 变更前 rev, 变更后 rev)；rev 先 bump 再落盘，调用方随后发 thread.archived。
+// 归档把归档前状态记进 PreArchiveStatus（随轻头落盘），取消归档按它还原终态（与 pending），
+// 不可还原态回落 pending 并清空记录：状态真相只留后端一份，刷新/跨端一致，前端不再本地记忆。
 // 归档顺手清空在途队列（WakeQueue/BgJobs/PendingSteer）：归档语义为封存，防取消归档后旧输入复活
 // 在无主空隙里自然落盘（对 PendingSteer 还会绕过「封存不动版本」）。PendingSteer 两者都要清。
 func (e *Engine) setArchivedLocked(id string, want domain.Status) (bool, uint64, uint64) {
 	h, ok := e.convLocked(id)
-	if !ok || *h.status == want {
+	if !ok {
 		return false, 0, 0
+	}
+	if want == domain.StatusArchived {
+		// 重复归档幂等：已归档直接早退，否则会把 archived 记成归档前状态。
+		if *h.status == want {
+			return false, 0, 0
+		}
+		*h.preArchive = *h.status
+	} else {
+		// 取消归档只对仍在归档态的生效：已是终态/pending 时再取消必须 no-op，
+		// 否则 preArchive 早已清空 → 回落 pending，把刚还原的终态压回「待启动」
+		// （双击归档按钮、级联扫过已单独解封的子项、路由重试都会走到这里）。
+		if *h.status != domain.StatusArchived {
+			return false, 0, 0
+		}
+		// 有可还原的归档前状态就还原（终态/pending），否则回落 pending——
+		// running（loop 已被 cancelDFS 中断）与 paused/suspended（无 loop 可 resume）成幽灵态故不还原。
+		want = domain.StatusPending
+		if pre := *h.preArchive; domain.RestorableAfterArchive(pre) {
+			want = pre
+		}
+		*h.preArchive = ""
 	}
 	*h.status = want
 	if want == domain.StatusArchived {
@@ -287,7 +310,7 @@ func (e *Engine) DeleteSubThread(subID string) error {
 // cancelled，尾态被 setStatus 的 archived 守卫吃掉），并级联归档整棵子树；文件留盘。
 // 级联必须做：父在侧栏隐藏后，SubThread的 parentThreadId 找不到父，会被当顶层行漏出来
 // （孤儿），必须与 Delete 同口径整棵子树一起翻状态。取消归档把子树里 archived 的
-// Thread一并解封回 pending（状态只有单值，归档前的终态无从恢复，与单Thread归档同口径）。
+// Thread一并解封：各自按自己落盘的 PreArchiveStatus 还原归档前状态（不可还原态回落 pending）。
 // 归档后 Prompt 禁发、禁开子（灰掉）；只有本方法能解封，
 // runLoop 尾态经 setStatus 守卫不得覆盖 archived。
 // 与 Delete 区分：Delete 只取消本Thread且跑中禁删（TryLock 快拒）；Archive 允许跑中
@@ -371,7 +394,11 @@ func (e *Engine) ArchiveSubThread(subID string, archived bool) error {
 	if archived {
 		e.cancelDFS(subID)
 	}
-	_, base, rev := e.setArchivedLocked(subID, want)
+	changed, base, rev := e.setArchivedLocked(subID, want)
+	if !changed {
+		// 未真变（如取消归档一个已不在归档态的子）：no-op，不发事件、不 bump 版本。
+		return nil
+	}
 	e.bus.Publish(events.Event{Type: events.EventThreadArchived, ThreadID: subID, BranchID: s.BranchID, Payload: archived, Rev: rev, BaseRev: base})
 	return nil
 }

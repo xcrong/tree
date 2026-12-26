@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -328,6 +329,23 @@ func TestArchiveThreadCascadesSubThreads(t *testing.T) {
 		t.Fatalf("父应有 1 个SubThread，实际 %v", got.Children)
 	}
 	subID := got.Children[0]
+	// 子的 runLoop 是异步的（裸 Engine 无 provider 会落 failed）：等它退出后把状态钉成 pending，
+	// 让本用例只验「级联归档/解封」本身（归档前状态的还原见 TestArchiveRestoresPreArchiveStatus）。
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		e.mu.Lock()
+		running := e.running[subID]
+		if !running {
+			e.subThreads[subID].Status = domain.StatusPending
+			e.mu.Unlock()
+			break
+		}
+		e.mu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("子 runLoop 未退出")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if err := e.ArchiveThread(m.ID, true); err != nil {
 		t.Fatalf("归档失败: %v", err)
 	}
@@ -343,6 +361,263 @@ func TestArchiveThreadCascadesSubThreads(t *testing.T) {
 	}
 	if sub, _ := e.GetSubThread(subID); sub.Status != domain.StatusPending {
 		t.Fatalf("取消归档应级联解封SubThread，实际 %s", sub.Status)
+	}
+}
+
+// TestArchiveRestoresPreArchiveStatus 锁定「归档前状态落盘、取消归档按它还原」：
+// 修复前后端取消归档一律回 pending，前端只能靠内存 Map 记忆终态（刷新/跨端即丢），
+// 违反「业务状态以后端为唯一真相」。终态与 pending 可还原；running/paused/suspended 无 loop 可续，
+// 回落 pending（不制造幽灵 running/已暂停）。
+func TestArchiveRestoresPreArchiveStatus(t *testing.T) {
+	ctx := context.Background()
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
+	setStatus := func(id string, st domain.Status) {
+		t.Helper()
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if tt, ok := e.threads[id]; ok {
+			tt.Status = st
+			return
+		}
+		if ss, ok := e.subThreads[id]; ok {
+			ss.Status = st
+			return
+		}
+		t.Fatalf("找不到 %s", id)
+	}
+	cases := []struct{ before, want domain.Status }{
+		{domain.StatusSucceeded, domain.StatusSucceeded},
+		{domain.StatusFailed, domain.StatusFailed},
+		{domain.StatusCancelled, domain.StatusCancelled},
+		{domain.StatusInterrupted, domain.StatusInterrupted},
+		{domain.StatusPending, domain.StatusPending},
+		{domain.StatusRunning, domain.StatusPending},
+		{domain.StatusPaused, domain.StatusPending},
+		{domain.StatusSuspended, domain.StatusPending},
+	}
+	for i, c := range cases {
+		th := e.CreateThread(ctx, fmt.Sprintf("t%d", i), []domain.Workspace{{Path: t.TempDir()}})
+		setStatus(th.ID, c.before)
+		if err := e.ArchiveThread(th.ID, true); err != nil {
+			t.Fatalf("归档失败: %v", err)
+		}
+		if got, _ := e.GetThread(th.ID); got.Status != domain.StatusArchived {
+			t.Fatalf("归档后应为 archived，实际 %s", got.Status)
+		}
+		if err := e.ArchiveThread(th.ID, false); err != nil {
+			t.Fatalf("取消归档失败: %v", err)
+		}
+		got, _ := e.GetThread(th.ID)
+		if got.Status != c.want {
+			t.Fatalf("Thread 归档前 %s：取消归档应回 %s，实际 %s", c.before, c.want, got.Status)
+		}
+		if got.PreArchiveStatus != "" {
+			t.Fatalf("取消归档后应清空 PreArchiveStatus，实际 %q", got.PreArchiveStatus)
+		}
+	}
+
+	// SubThread 同口径。
+	for i, c := range cases {
+		id := fmt.Sprintf("th_sub_%d", i)
+		e.mu.Lock()
+		e.subThreads[id] = &domain.SubThread{ID: id, Kind: domain.KindWorker, Title: "子", Status: c.before}
+		e.mu.Unlock()
+		if err := e.ArchiveSubThread(id, true); err != nil {
+			t.Fatalf("归档SubThread失败: %v", err)
+		}
+		if err := e.ArchiveSubThread(id, false); err != nil {
+			t.Fatalf("取消归档SubThread失败: %v", err)
+		}
+		got, _ := e.GetSubThread(id)
+		if got.Status != c.want {
+			t.Fatalf("SubThread 归档前 %s：取消归档应回 %s，实际 %s", c.before, c.want, got.Status)
+		}
+		if got.PreArchiveStatus != "" {
+			t.Fatalf("SubThread 取消归档后应清空 PreArchiveStatus，实际 %q", got.PreArchiveStatus)
+		}
+	}
+}
+
+// TestArchiveRestoresPreArchiveStatusAcrossLoad 归档前状态必须随轻头落盘：
+// 重开引擎（threadHeader 四手写映射任漏一处即静默丢失）后取消归档仍能还原终态；
+// 修复前的旧库无该字段（零值）取消归档回落 pending。
+func TestArchiveRestoresPreArchiveStatusAcrossLoad(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	e1 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e1.SetStoreDir(dir)
+	th := e1.CreateThread(ctx, "落盘", []domain.Workspace{{Path: dir}})
+	e1.mu.Lock()
+	e1.threads[th.ID].Status = domain.StatusSucceeded
+	e1.mu.Unlock()
+	if err := e1.ArchiveThread(th.ID, true); err != nil {
+		t.Fatalf("归档失败: %v", err)
+	}
+	e2 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e2.SetStoreDir(dir)
+	if err := e2.LoadThreads(true); err != nil {
+		t.Fatalf("LoadThreads 失败: %v", err)
+	}
+	got, ok := e2.GetThread(th.ID)
+	if !ok || got.Status != domain.StatusArchived || got.PreArchiveStatus != domain.StatusSucceeded {
+		t.Fatalf("重开后应带归档前状态 succeeded，实际 ok=%v status=%s pre=%q", ok, got.Status, got.PreArchiveStatus)
+	}
+	if err := e2.ArchiveThread(th.ID, false); err != nil {
+		t.Fatalf("取消归档失败: %v", err)
+	}
+	if got, _ := e2.GetThread(th.ID); got.Status != domain.StatusSucceeded {
+		t.Fatalf("重开后取消归档应还原 succeeded，实际 %s", got.Status)
+	}
+
+	// SubThread 同口径：headerOfSubThread / subThread 两个手写映射任漏一处都会静默丢该字段，
+	// 用 archived + PreArchiveStatus=failed 的落盘重开反锁它们。
+	subDir := t.TempDir()
+	e5 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e5.SetStoreDir(subDir)
+	parent := e5.CreateThread(ctx, "父", []domain.Workspace{{Path: subDir}})
+	subID := "th_sub_load"
+	e5.mu.Lock()
+	e5.subThreads[subID] = &domain.SubThread{
+		ID: subID, ParentThreadID: parent.ID, BranchID: parent.BranchID,
+		Kind: domain.KindWorker, Title: "子",
+		Status: domain.StatusArchived, PreArchiveStatus: domain.StatusFailed,
+	}
+	e5.saveSubThreadLocked(e5.subThreads[subID])
+	e5.mu.Unlock()
+	e6 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e6.SetStoreDir(subDir)
+	if err := e6.LoadThreads(true); err != nil {
+		t.Fatalf("LoadThreads 失败: %v", err)
+	}
+	gotSub, okSub := e6.GetSubThread(subID)
+	if !okSub || gotSub.Status != domain.StatusArchived || gotSub.PreArchiveStatus != domain.StatusFailed {
+		t.Fatalf("重开后 SubThread 应带归档前状态 failed，实际 ok=%v status=%s pre=%q", okSub, gotSub.Status, gotSub.PreArchiveStatus)
+	}
+	if err := e6.ArchiveSubThread(subID, false); err != nil {
+		t.Fatalf("取消归档SubThread失败: %v", err)
+	}
+	if gotSub, _ := e6.GetSubThread(subID); gotSub.Status != domain.StatusFailed {
+		t.Fatalf("重开后 SubThread 取消归档应还原 failed，实际 %s", gotSub.Status)
+	}
+
+	// 旧库兼容：archived 但无 PreArchiveStatus 记录 → 回落 pending（不得停在 archived）。
+	oldDir := t.TempDir()
+	e3 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e3.SetStoreDir(oldDir)
+	th3 := e3.CreateThread(ctx, "旧盘", []domain.Workspace{{Path: oldDir}})
+	e3.mu.Lock()
+	e3.threads[th3.ID].Status = domain.StatusArchived
+	e3.threads[th3.ID].PreArchiveStatus = ""
+	e3.saveThreadLocked(e3.threads[th3.ID])
+	e3.mu.Unlock()
+	e4 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e4.SetStoreDir(oldDir)
+	if err := e4.LoadThreads(true); err != nil {
+		t.Fatalf("LoadThreads 失败: %v", err)
+	}
+	if _, ok := e4.GetThread(th3.ID); !ok {
+		t.Fatal("旧盘 archived Thread 应载入")
+	}
+	if err := e4.ArchiveThread(th3.ID, false); err != nil {
+		t.Fatalf("取消归档失败: %v", err)
+	}
+	if got, _ := e4.GetThread(th3.ID); got.Status != domain.StatusPending {
+		t.Fatalf("旧盘无归档前记录，取消归档应回落 pending，实际 %s", got.Status)
+	}
+}
+
+// TestArchiveThreadCascadeRestoresPerItemStatus 级联归档/解归档对整棵子树逐项按各自归档前状态还原。
+func TestArchiveThreadCascadeRestoresPerItemStatus(t *testing.T) {
+	ctx := context.Background()
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
+	parent := e.CreateThread(ctx, "父", []domain.Workspace{{Path: t.TempDir()}})
+	e.mu.Lock()
+	e.threads[parent.ID].Status = domain.StatusSucceeded
+	e.subThreads["th_child"] = &domain.SubThread{ID: "th_child", ParentThreadID: parent.ID, Kind: domain.KindWorker, Title: "子", Status: domain.StatusFailed}
+	e.threads[parent.ID].Children = []string{"th_child"}
+	e.mu.Unlock()
+	if err := e.ArchiveThread(parent.ID, true); err != nil {
+		t.Fatalf("归档失败: %v", err)
+	}
+	if got, _ := e.GetSubThread("th_child"); got.Status != domain.StatusArchived {
+		t.Fatalf("级联归档后子应为 archived，实际 %s", got.Status)
+	}
+	if err := e.ArchiveThread(parent.ID, false); err != nil {
+		t.Fatalf("取消归档失败: %v", err)
+	}
+	if got, _ := e.GetThread(parent.ID); got.Status != domain.StatusSucceeded {
+		t.Fatalf("父取消归档应还原 succeeded，实际 %s", got.Status)
+	}
+	if got, _ := e.GetSubThread("th_child"); got.Status != domain.StatusFailed {
+		t.Fatalf("子取消归档应还原 failed，实际 %s", got.Status)
+	}
+}
+
+// TestArchiveUnarchiveIsIdempotent 取消归档幂等：双击归档按钮、archive 路由重试都会重复发 archived=false，
+// 第二次必须 no-op——修复前 preArchive 已清空被判为不可还原 → 回落 pending，
+// 刚还原的终态被永久压回「待启动」（前端已无本地记忆，无法自愈）。
+func TestArchiveUnarchiveIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	bus := events.NewEventBus()
+	e := New(nil, bus, tools.NewRegistry())
+	th := e.CreateThread(ctx, "终态", []domain.Workspace{{Path: t.TempDir()}})
+	e.mu.Lock()
+	e.threads[th.ID].Status = domain.StatusSucceeded
+	e.mu.Unlock()
+	if err := e.ArchiveThread(th.ID, true); err != nil {
+		t.Fatalf("归档失败: %v", err)
+	}
+	if err := e.ArchiveThread(th.ID, false); err != nil {
+		t.Fatalf("取消归档失败: %v", err)
+	}
+	if got, _ := e.GetThread(th.ID); got.Status != domain.StatusSucceeded {
+		t.Fatalf("首次取消归档应还原 succeeded，实际 %s", got.Status)
+	}
+	seq := bus.Head().Seq
+	if err := e.ArchiveThread(th.ID, false); err != nil {
+		t.Fatalf("重复取消归档应幂等 nil: %v", err)
+	}
+	got, _ := e.GetThread(th.ID)
+	if got.Status != domain.StatusSucceeded {
+		t.Fatalf("重复取消归档后应仍为 succeeded（不得压回 pending），实际 %s", got.Status)
+	}
+	if got.PreArchiveStatus != "" {
+		t.Fatalf("重复取消归档后 PreArchiveStatus 应为空，实际 %q", got.PreArchiveStatus)
+	}
+	if bus.Head().Seq != seq {
+		t.Fatal("no-op 的取消归档不应发 thread.archived 事件/推进版本")
+	}
+}
+
+// TestArchiveUnarchiveCascadeSkipsRestoredChild 级联取消归档扫过已单独解封的子项不得把它再压回 pending：
+// 父 P 与子 C 一同归档后 C 已单独取消归档并还原成 failed，随后取消归档父时级联循环仍会扫到 C；
+// 此时 C 已不在归档态，必须 no-op（修复前 preArchive 已清空 → 回落 pending，把子项压回「待启动」）。
+func TestArchiveUnarchiveCascadeSkipsRestoredChild(t *testing.T) {
+	ctx := context.Background()
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
+	parent := e.CreateThread(ctx, "父", []domain.Workspace{{Path: t.TempDir()}})
+	e.mu.Lock()
+	e.threads[parent.ID].Status = domain.StatusSucceeded
+	e.subThreads["th_child"] = &domain.SubThread{ID: "th_child", ParentThreadID: parent.ID, Kind: domain.KindWorker, Title: "子", Status: domain.StatusFailed}
+	e.threads[parent.ID].Children = append(e.threads[parent.ID].Children, "th_child")
+	e.mu.Unlock()
+	if err := e.ArchiveThread(parent.ID, true); err != nil {
+		t.Fatalf("归档失败: %v", err)
+	}
+	if err := e.ArchiveSubThread("th_child", false); err != nil {
+		t.Fatalf("单独取消归档子失败: %v", err)
+	}
+	if got, _ := e.GetSubThread("th_child"); got.Status != domain.StatusFailed {
+		t.Fatalf("子单独取消归档应还原 failed，实际 %s", got.Status)
+	}
+	if err := e.ArchiveThread(parent.ID, false); err != nil {
+		t.Fatalf("取消归档父失败: %v", err)
+	}
+	if got, _ := e.GetThread(parent.ID); got.Status != domain.StatusSucceeded {
+		t.Fatalf("父取消归档应还原 succeeded，实际 %s", got.Status)
+	}
+	if got, _ := e.GetSubThread("th_child"); got.Status != domain.StatusFailed {
+		t.Fatalf("级联扫过已解封子项不得改回 pending，实际 %s", got.Status)
 	}
 }
 
