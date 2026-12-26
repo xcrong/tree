@@ -94,9 +94,12 @@ type Updater struct {
 	// opMu 串行化在线更新与回滚（含成功后的「重启待定」窗口），刻意不并进 u.mu：
 	// u.mu 护的是 CheckUpdate 缓存，临界区只几条赋值、且缓存查询必须随时可并发；
 	// 而「操作在途」要跨越整轮下载＋安装（秒级到分钟），共锁会把只读查询堵在网络/安装后面，
-	// 两类调用交叉持锁也易成环。这把锁只护 u.op 一个字段，临界区仅判读与赋值。
+	// 两类调用交叉持锁也易成环。这把锁只护 u.op/restartFailed，临界区仅判读与赋值。
 	opMu sync.Mutex
 	op   updateOp
+	// restartFailed 记「更新已安装但自动重启没成功，进程仍停在旧代码上」：op 仍保持
+	// opRestartPending（不放开写 exe）,只用来让 claimOp 给出需手动重启的提示。
+	restartFailed bool
 
 	// 测试注入点（替换外部依赖与环境判定，判定/替换逻辑本身不替换）：
 	// New 填生产默认实现，单测按需覆盖。
@@ -157,7 +160,15 @@ func (u *Updater) quitApp() {
 }
 
 // abortPrepare 回滚重启收尾（仅 prepare 已执行且进程未被换掉时调）：nil 安全。
+// 失败态记在 restartFailed：op 仍钉在 opRestartPending（不放开写 exe，避免破坏刚装好的产物与
+// .backup），但 claimOp 的冲突文案要据此点明自动重启未成功、需手动重启进程。
+// 标志在 opMu 内先落再调回调（abortRestart 可能耗时，绝不在持锁时调它）。
 func (u *Updater) abortPrepare() {
+	u.opMu.Lock()
+	if u.op == opRestartPending {
+		u.restartFailed = true
+	}
+	u.opMu.Unlock()
 	if u.abortRestart != nil {
 		u.abortRestart()
 	}
@@ -345,6 +356,9 @@ func (u *Updater) claimOp(next updateOp) error {
 	case opRestartPending:
 		// transport 写完 200 才 ScheduleRestart（延迟 500ms 交接）：这段窗口内放行第二发，
 		// 会让即将被替换的进程再跑一轮下载/安装，装好的产物与 .backup 都可能被改坏。
+		if u.restartFailed {
+			return fmt.Errorf("更新已完成，但自动重启未成功，请手动重启进程后使用新版本：%w", apicontract.ErrConflict)
+		}
 		return fmt.Errorf("更新已完成，正在等待重启：%w", apicontract.ErrConflict)
 	}
 	u.op = next
@@ -366,6 +380,7 @@ func (u *Updater) releaseOp(held updateOp) {
 func (u *Updater) markRestartPending() {
 	u.opMu.Lock()
 	u.op = opRestartPending
+	u.restartFailed = false
 	u.opMu.Unlock()
 }
 

@@ -224,3 +224,33 @@ func newConflictTestUpdater(t *testing.T) (*Updater, string) {
 	}
 	return u, exe
 }
+
+// 重启失败后（abortPrepare 已把进程留在旧代码上）「等待重启」是陈旧状态：claimOp 若照旧只说
+// 「更新已完成，正在等待重启」，用户会一直等一个不会发生的重启而不知需手动重启进程。
+// 失败态下冲突文案必须点明自动重启未成功并提示手动重启；成功前的等待窗口文案保持不变。
+func TestClaimOpAfterRestartFailureHintsManualRestart(t *testing.T) {
+	u, _ := newConflictTestUpdater(t)
+	var aborts atomic.Int64
+	u.SetAbortRestart(func() { aborts.Add(1) })
+	// 走完真实成功更新 → markRestartPending，再让 ScheduleRestart 的 Restart 返回 false（拉起失败）。
+	u.SetStrategy(Strategy{Restart: func(string) bool { return false }})
+	if res, err := u.PerformUpdate(context.Background()); err != nil || !res.Updated {
+		t.Fatalf("首次更新应成功，实际 res=%+v err=%v", res, err)
+	}
+	u.ScheduleRestart()
+	deadline := time.Now().Add(5 * time.Second)
+	for aborts.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if aborts.Load() == 0 {
+		t.Fatal("重启失败后应调用 abortRestart 回滚收尾")
+	}
+
+	_, err := u.PerformUpdate(context.Background())
+	if !errors.Is(err, apicontract.ErrConflict) {
+		t.Fatalf("重启失败后仍应拒绝写 exe（回 ErrConflict），实际 %v", err)
+	}
+	if !strings.Contains(err.Error(), "手动重启") {
+		t.Fatalf("重启失败后的冲突文案应提示手动重启，实际 %q", err.Error())
+	}
+}
