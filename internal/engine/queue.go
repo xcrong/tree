@@ -11,6 +11,14 @@ import (
 // 一条队列项 = 一个独立 turn：父当前 turn 跑完（或空闲时入队）才逐条 pop 起新 turn，
 // 子 done 永不插进父跑流（后台命令终态与手动转向同走 steer 的 PendingSteer，与本队列无关）。
 
+// wakeStart 是 done 块入队落盘后解锁要执行的父侧收口：started 时调用方须 go e.runLoop(runCtx, parentID, taskID)。
+type wakeStart struct {
+	parentID string
+	runCtx   context.Context
+	taskID   string
+	started  bool
+}
+
 // enqueueWake 把一条 done 块持久化入 WakeQueue 并视空闲程度当场起新 turn：
 // 持 e.mu 校验父存在且未归档（工种为空同样丢弃，与 wakeParent 原口径一致）、append、save、startQueuedLocked，
 // 解锁后按 started 起 go runLoop。回 false 表示已丢弃（不存在/归档/工种空），调用方不得再假定已唤醒。
@@ -22,47 +30,75 @@ func (e *Engine) enqueueWake(threadID string, blk domain.Block) bool {
 // 供程序停止路径用（退出/重启收尾在即，done 块留盘待下次启动尾扫消费）。
 func (e *Engine) enqueueWakeMode(threadID string, blk domain.Block, startTurn bool) bool {
 	e.mu.Lock()
-	p, ok := e.threads[threadID]
-	if !ok {
+	if !e.appendWakeLocked(threadID, blk) {
 		e.mu.Unlock()
-		slog.Warn("enqueueWake 丢弃：Thread 不存在", "thread", threadID, "name", blk.Name)
+		return false
+	}
+	// 独立入队路径没有「子终态」要合并，这里自己把队列条目落盘：先提交入队再出队起 turn，
+	// 崩溃窗口里至少保住这条回调（启动尾扫会续跑），不因随后的 pop 一起丢。
+	if err := e.flushStateLocked(); err != nil {
+		e.saveConvLocked(threadID, err, "Thread")
+	}
+	ws := e.finishWakeLocked(threadID, blk.Name, startTurn)
+	e.mu.Unlock()
+	if ws.started {
+		go e.runLoop(ws.runCtx, ws.parentID, ws.taskID)
+	}
+	return true
+}
+
+// appendWakeLocked 校验父可投递（存在/未归档/工种非空）后把 done 块追加进父 WakeQueue 并标脏，
+// 但不 flush（调用方须持 e.mu）：落盘由调用方合并进自己的那一次 flushStateLocked——终态路径借它
+// 让「子终态」与「父队列有 done」落进同一个 StateDelta/同一 bbolt 事务（见 commitTerminalLocked）。
+// 回 false 表示已丢弃并记 warn，调用方不得再假定已唤醒。
+func (e *Engine) appendWakeLocked(parentID string, blk domain.Block) bool {
+	p, ok := e.threads[parentID]
+	if !ok {
+		slog.Warn("enqueueWake 丢弃：Thread 不存在", "thread", parentID, "name", blk.Name)
 		return false
 	}
 	if p.Status == domain.StatusArchived {
-		e.mu.Unlock()
-		slog.Warn("enqueueWake 丢弃：Thread 已归档", "thread", threadID, "name", blk.Name)
+		slog.Warn("enqueueWake 丢弃：Thread 已归档", "thread", parentID, "name", blk.Name)
 		return false
 	}
 	if p.Kind == "" {
-		e.mu.Unlock()
-		slog.Warn("enqueueWake 丢弃：Thread 工种为空", "thread", threadID, "name", blk.Name)
+		slog.Warn("enqueueWake 丢弃：Thread 工种为空", "thread", parentID, "name", blk.Name)
 		return false
 	}
 	p.WakeQueue = append(p.WakeQueue, blk)
-	// 先把入队落盘再出队：崩溃窗口里至少保住这条回调（启动尾扫会续跑），不因随后的 pop 一起丢。
-	e.saveThreadLocked(p)
+	if err := e.persistThreadLocked(p); err != nil {
+		e.saveConvLocked(parentID, err, "Thread")
+	}
+	return true
+}
+
+// finishWakeLocked 是 done 块已入队并落盘后的统一收口（调用方须持 e.mu）：
+// 父空闲（未暂停/未系统收尾/未停机门）则当场出队起新 turn，返回解锁后要起的 loop；
+// 无论启没启 turn 都补一次 inflight_changed（bump 版本 + 落盘 + 事件），让前端看到队列/运行态变化。
+// 入队与标脏本身由调用方在上一次同事务落盘里完成，本函数只管落盘之后的收尾。
+func (e *Engine) finishWakeLocked(parentID, name string, startTurn bool) wakeStart {
+	ws := wakeStart{parentID: parentID}
+	p, ok := e.threads[parentID]
+	if !ok {
+		return ws
+	}
 	startNow := startTurn && !e.bgClosed.Load() && p.Status != domain.StatusPaused && p.Status != domain.StatusSuspended
-	var runCtx context.Context
-	var taskID string
-	started := false
 	if startNow {
 		// 入队后当场出队（起 turn）是同一临界区里的两次改动：合并成一次 bump 一条事件落盘，
 		// 免得一次入队连发两条事件、rev 多跳一格（随后 thread.turn_started 自会再 bump 一次）。
-		runCtx, taskID, started = e.startQueuedLocked(threadID)
+		ws.runCtx, ws.taskID, ws.started = e.startQueuedLocked(parentID)
 	}
-	e.inflightChangedLocked(threadID)
+	e.inflightChangedLocked(parentID)
 	queued := len(p.WakeQueue)
-	e.mu.Unlock()
 	switch {
-	case started:
-		slog.Info("enqueueWake 已唤醒 Thread", "thread", threadID, "name", blk.Name, "task", taskID)
-		go e.runLoop(runCtx, threadID, taskID)
+	case ws.started:
+		slog.Info("enqueueWake 已唤醒 Thread", "thread", parentID, "name", name, "task", ws.taskID)
 	case !startNow:
-		slog.Info("enqueueWake 已入队（不启 turn）", "thread", threadID, "name", blk.Name, "queued", queued)
+		slog.Info("enqueueWake 已入队（不启 turn）", "thread", parentID, "name", name, "queued", queued)
 	default:
-		slog.Info("enqueueWake 已入队", "thread", threadID, "name", blk.Name, "queued", queued)
+		slog.Info("enqueueWake 已入队", "thread", parentID, "name", name, "queued", queued)
 	}
-	return true
+	return ws
 }
 
 // startQueuedLocked 尝试从父 Thread 的 WakeQueue 消费队首并起一个新 turn（调用方须持 e.mu）：

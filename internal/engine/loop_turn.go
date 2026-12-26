@@ -406,8 +406,11 @@ func (s *turnState) handleNoToolsOutcome(req *providers.ChatReq, baseMsgs int, m
 			return noToolsReturn
 		}
 	}
+	// 锁外先 trim 父唤醒回报（超限会把全文写进父 tool-outputs，属磁盘 IO，不能带进终态临界区）；
+	// 真正入队与子终态在 finishDecisionLocked 的同一次 flush 里提交。
+	wakeSummary := e.trimWakeSummary(threadID, msg.Text())
 	e.mu.Lock()
-	action, curLen, baseRev, rev := e.finishDecisionLocked(threadID, baseMsgs, lazy, truncated, empty, unknownTool, judgeCont, s.contStrikes, msg.Text())
+	action, curLen, baseRev, rev, ws := e.finishDecisionLocked(threadID, baseMsgs, lazy, truncated, empty, unknownTool, judgeCont, s.contStrikes, msg.Text(), wakeSummary)
 	e.mu.Unlock()
 	switch action {
 	case "gone":
@@ -426,8 +429,11 @@ func (s *turnState) handleNoToolsOutcome(req *providers.ChatReq, baseMsgs int, m
 	}
 	slog.Info("runLoop Thread成功", "thread", threadID, "task", taskID, "elapsed", time.Since(s.loopStart), "iters", s.iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens)
 	e.bus.Publish(events.Event{Type: events.EventThreadCompleted, ThreadID: threadID, TaskID: taskID, Payload: msg.Text(), Rev: rev, BaseRev: baseRev})
-	e.wakeParent(threadID, true, msg.Text())
-	// 轮末小结：completed/wakeParent 之后异步起手，不阻塞终态与父唤醒。
+	// 子终态与父 done 已在上面同一次落盘里提交，这里只管解锁后起父新 turn（如父空闲）。
+	if ws.started {
+		go e.runLoop(ws.runCtx, ws.parentID, ws.taskID)
+	}
+	// 轮末小结：completed/父唤醒之后异步起手，不阻塞终态与父唤醒。
 	s.e.startRecap(s.ctx, threadID, s.prov, s.model, s.turnBaseMsgs, curLen)
 	return noToolsDone
 }

@@ -95,17 +95,52 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 	}
 }
 
+// persistConvByIDLocked 按 ID 落盘 Thread/SubThread（消息尾部追加 + 标脏），但不 flush（调用方须持 e.mu）。
+// 与 save*Locked / h.save() 只差最后那一次 flushStateLocked：终态路径要把子尾态与父 WakeQueue
+// 的脏集合合成同一个 StateDelta，flush 交给调用方统一做（见 commitTerminalLocked）。
+func (e *Engine) persistConvByIDLocked(id string) error {
+	if t, ok := e.threads[id]; ok {
+		return e.persistThreadLocked(t)
+	}
+	if s, ok := e.subThreads[id]; ok {
+		return e.persistSubThreadLocked(s)
+	}
+	return nil
+}
+
+// commitTerminalLocked 用一次 flushStateLocked 提交「子终态 + 父 WakeQueue 入队」这批脏集合（调用方须持 e.mu）：
+// persistChild 时先落子（消息尾追加 + 标脏），父入队已由 wakeParentLocked 标脏，两侧合进同一个 StateDelta /
+// 同一个 bbolt 事务——落盘前两者都不可见、落盘后同时可见（写盘失败则脏集合保留待下次 Sync 重试）。
+// 拆成两次提交就会留下「子已终态而父队列为空」的窗口：那一瞬硬崩或更新重启换掉进程，
+// 新进程只续跑 interrupted/suspended，已终态的子不会被重扫，done 永久丢失、父再不被唤醒。
+func (e *Engine) commitTerminalLocked(childID string, persistChild bool) {
+	var err error
+	if persistChild {
+		err = e.persistConvByIDLocked(childID)
+	}
+	if ferr := e.flushStateLocked(); ferr != nil && err == nil {
+		err = ferr
+	}
+	if err != nil {
+		label := "Thread"
+		if _, isSub := e.subThreads[childID]; isSub {
+			label = "SubThread"
+		}
+		e.saveConvLocked(childID, err, label)
+	}
+}
+
 // finishDecisionLocked 是零工具调用收尾的统一判定（调用方须持有 e.mu）：
 // 回写 Summary，按新消息>截断直通>空正文直通>未知工具直通>冒号续跑>LLM 二判续跑>成功收尾的优先序落盘并清 running，
-// 返回动作字串与判定时刻的消息条数（日志用）；Thread不存在回 "gone"。
+// 返回动作字串、判定时刻的消息条数（日志用）、版本前后与父侧收口（wakeStart，解锁后起父 loop）；Thread不存在回 "gone"。
 // 成功收尾只清 running/cancels 不清 turnTask：归属标记留给 runLoop defer 在同一临界区核对后清。
-// finishDecisionLocked 完成判定与成功收尾（调用方须持 e.mu）：返回 (动作, 当前消息数, 版本前, 版本后)。
-// 版本只在本轮真的收尾（done）时推进，且与成功尾态的 meta 同一次落盘——
-// 再单独补一次 save 就会在「状态已可观察」之后再写盘。
-func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, truncated, empty, unknownTool, judgeCont bool, contStrikes int, text string) (string, int, uint64, uint64) {
+// 版本只在本轮真的收尾（done）时推进，且与成功尾态 meta、父 WakeQueue 入队同一次落盘（单个 StateDelta）：
+// 子终态与父唤醒条目必须原子提交，否则两者之间的崩溃/更新重启会永久丢掉父的唤醒。
+// wakeSummary 须是调用方在锁外 trimWakeSummary 过的回报全文（大回报落盘 IO 不进这把锁）。
+func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, truncated, empty, unknownTool, judgeCont bool, contStrikes int, text, wakeSummary string) (string, int, uint64, uint64, wakeStart) {
 	h, ok := e.convLocked(threadID)
 	if !ok {
-		return "gone", 0, 0, 0
+		return "gone", 0, 0, 0, wakeStart{}
 	}
 	// 零工具收尾是稳定空隙：先 drain 排队 steer（否则 continue-new 探测看不到队列里的转向）。
 	e.drainPendingSteerLocked(h)
@@ -114,26 +149,26 @@ func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, trunc
 	switch {
 	case curLen > baseMsgs+1:
 		h.save()
-		return "continue-new", curLen, 0, 0
+		return "continue-new", curLen, 0, 0, wakeStart{}
 	case truncated && contStrikes < maxContStrikes:
 		h.save()
-		return "continue-truncated", curLen, 0, 0
+		return "continue-truncated", curLen, 0, 0, wakeStart{}
 	case empty && contStrikes < maxContStrikes:
 		h.save()
-		return "continue-empty", curLen, 0, 0
+		return "continue-empty", curLen, 0, 0, wakeStart{}
 	case unknownTool && contStrikes < maxContStrikes:
 		h.save()
-		return "continue-unknown-tool", curLen, 0, 0
+		return "continue-unknown-tool", curLen, 0, 0, wakeStart{}
 	case lazy && contStrikes < maxContStrikes:
 		h.save()
-		return "continue-lazy", curLen, 0, 0
+		return "continue-lazy", curLen, 0, 0, wakeStart{}
 	case judgeCont && contStrikes < maxContStrikes:
 		h.save()
-		return "continue-judge", curLen, 0, 0
+		return "continue-judge", curLen, 0, 0, wakeStart{}
 	}
 	if *h.status != domain.StatusArchived {
 		*h.status = domain.StatusSucceeded
-		// 顶层 Thread 终态成功即标未读（与 rev bump 同一次 h.save 落盘）；
+		// 顶层 Thread 终态成功即标未读（与 rev bump/父入队同一次 flush 落盘）；
 		// SubThread 的完成由父的 WakeQueue 消费，不单独进收件箱。
 		if !h.isSub {
 			if t, ok := e.threads[threadID]; ok {
@@ -147,8 +182,14 @@ func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, trunc
 	delete(e.running, threadID)
 	delete(e.cancels, threadID)
 	base, rev := e.bumpRevLocked(threadID)
-	h.save()
-	return "done", curLen, base, rev
+	// 子尾态与父 done 入队只各自标脏，下面一次 flushStateLocked 把它们合成单事务提交。
+	parentID, queued := e.wakeParentLocked(threadID, true, wakeSummary)
+	e.commitTerminalLocked(threadID, true)
+	var ws wakeStart
+	if queued {
+		ws = e.finishWakeLocked(parentID, threadID, true)
+	}
+	return "done", curLen, base, rev, ws
 }
 
 // finishPaused 落协作式暂停态（paused/suspended）：不置 Unread/DoneAt、不唤醒父、不发完成/失败事件，
@@ -191,7 +232,9 @@ func (e *Engine) finishCancel(threadID string) {
 // 若发现未消费 steer，则按 continue-new 起新 turn 消费并返回 true，调用方须直接 return，
 // 不再发终态事件或 wakeParent（避免假终态与父收到重复 done）。
 // 暂停/系统收尾期间一律不走新 turn：落暂停态，留已落盘消息给恢复后消费。
+// wakeText 是失败回报正文：锁外先 trim 过，入队与子失败尾态同一次 flush 提交（见 commitTerminalLocked）。
 func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, payload, wakeText string) bool {
+	wakeSummary := e.trimWakeSummary(threadID, wakeText)
 	e.mu.Lock()
 	if status, pause := e.takePauseDecisionLocked(threadID); pause {
 		e.mu.Unlock()
@@ -206,6 +249,7 @@ func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, 
 	}
 	// 与 setStatus 同口径：归档封存不动状态也不动版本。
 	var base, rev uint64
+	persistChild := false
 	if h, ok := e.convLocked(threadID); ok && *h.status != domain.StatusArchived {
 		*h.status = domain.StatusFailed
 		if !h.isSub {
@@ -215,11 +259,20 @@ func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, 
 			}
 		}
 		base, rev = e.bumpRevLocked(threadID)
-		h.save()
+		persistChild = true
+	}
+	// 子失败尾态与父 done 入队同事务提交（单次 flushStateLocked）。
+	parentID, queued := e.wakeParentLocked(threadID, false, wakeSummary)
+	e.commitTerminalLocked(threadID, persistChild)
+	var ws wakeStart
+	if queued {
+		ws = e.finishWakeLocked(parentID, threadID, true)
 	}
 	e.mu.Unlock()
 	e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: payload, Rev: rev, BaseRev: base})
-	e.wakeParent(threadID, false, wakeText)
+	if ws.started {
+		go e.runLoop(ws.runCtx, ws.parentID, ws.taskID)
+	}
 	return false
 }
 

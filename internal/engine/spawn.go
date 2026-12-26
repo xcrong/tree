@@ -346,49 +346,75 @@ func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) to
 	return tools.Result{Output: string(out)}
 }
 
-// wakeParent 子终态后事件驱动唤醒父：成功/ provider 失败终态才调，
-// 取消（Interrupt/归档封存）不调。父不存在/已归档/工种为空则丢弃记日志。
-// done 只进父的持久化 WakeQueue（不插跑中消息流）；父空闲/重启收尾外才当场出队起新 turn，
-// 父跑中或重启收尾则留队，等当前 turn 收尾（runLoop defer）或新进程恢复时逐条消费。
-func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
+// trimWakeSummary 锁外预 trim 子终态回报：超 64KB/2000 行先把全文写进父 Thread 的 tool-outputs，
+// 父上下文只收预览 + 路径（与工具结果同口径）。trim 会写盘，必须在进入「子终态 + 父入队」
+// 那一个临界区之前做完，不把磁盘 IO 带进整引擎的 e.mu；子不存在/无父/父不可投递（已归档、工种空）
+// 时原样返回（不建孤儿 spill 文件）。
+func (e *Engine) trimWakeSummary(childID, summaryOrErr string) string {
 	e.mu.Lock()
 	child, ok := e.subThreads[childID]
-	if !ok {
-		e.mu.Unlock()
-		return
+	parentID := ""
+	if ok {
+		if p, pok := e.threads[child.ParentThreadID]; pok && p.Status != domain.StatusArchived && p.Kind != "" {
+			parentID = child.ParentThreadID
+		}
 	}
-	parentID := child.ParentThreadID
-	childTitle := child.Title
 	e.mu.Unlock()
 	if parentID == "" {
-		return
+		return summaryOrErr
 	}
-	e.mu.Lock()
-	parent, ok := e.threads[parentID]
-	if !ok {
-		e.mu.Unlock()
-		slog.Warn("wakeParent 丢弃：父 Thread 不存在", "child", childID, "parent", parentID)
-		return
-	}
-	if parent.Status == domain.StatusArchived {
-		e.mu.Unlock()
-		slog.Warn("wakeParent 丢弃：父已归档", "child", childID, "parent", parentID)
-		return
-	}
-	if parent.Kind == "" {
-		e.mu.Unlock()
-		slog.Warn("wakeParent 丢弃：父工种为空", "child", childID, "parent", parentID)
-		return
-	}
-	e.mu.Unlock()
+	return e.trimToolOutput(parentID, "wake-"+childID, "spawn", summaryOrErr, false)
+}
 
-	// 子回报全文过长时同样落父 Thread 的 tool-outputs，父上下文只收预览 + 路径。
-	summaryOrErr = e.trimToolOutput(parentID, "wake-"+childID, "spawn", summaryOrErr, false)
+// wakeParentLocked 在 e.mu 内把子终态的 done 块追加进父 WakeQueue 并标脏，但不 flush。
+// 调用方须在同一临界区里连同子终态一起 flushStateLocked（单个 StateDelta / 单 bbolt 事务）：
+// 「子已终态」与「父队列有 done」必须同一次提交——拆两次提交时，中间那一瞬
+// （子已 succeeded/failed、e.running 已清、父队列还没写盘）被硬崩或更新重启换掉进程，
+// 新进程只续跑 interrupted/suspended，已终态的子不会被重扫，done 永久丢失、父再不被唤醒。
+// summaryOrErr 须已由 trimWakeSummary 在锁外 trim 过（大回报落盘 IO 不进这把锁）。
+// 父不存在/已归档/工种为空时丢弃记 warn（与 enqueueWake 同护卫）；回 (父 id, 是否已入队)。
+func (e *Engine) wakeParentLocked(childID string, success bool, summaryOrErr string) (string, bool) {
+	child, ok := e.subThreads[childID]
+	if !ok {
+		return "", false
+	}
+	parentID, childTitle := child.ParentThreadID, child.Title
+	if parentID == "" {
+		return "", false
+	}
 	var wake string
 	if success {
 		wake = prompt.BuildWakeCompleted(childID, childTitle, summaryOrErr)
 	} else {
 		wake = prompt.BuildWakeFailed(childID, childTitle, summaryOrErr)
 	}
-	e.enqueueWake(parentID, domain.Block{Kind: "done", Name: childID, Text: wake})
+	if !e.appendWakeLocked(parentID, domain.Block{Kind: "done", Name: childID, Text: wake}) {
+		return "", false
+	}
+	return parentID, true
+}
+
+// wakeParent 是子终态唤醒父的独立入口（终态同事务之外的场景与测试用）：
+// 锁外备好文本 → 锁内入队 → 自己落盘 → 解锁后按父空闲起新 turn。
+// 成功/失败终态路径不走这里：它们用 trimWakeSummary + wakeParentLocked，
+// 把子终态与父入队合成同一次落盘（见 commitTerminalLocked）。
+// 取消（Interrupt/归档封存）按设计不调。
+func (e *Engine) wakeParent(childID string, success bool, summaryOrErr string) {
+	summaryOrErr = e.trimWakeSummary(childID, summaryOrErr)
+	e.mu.Lock()
+	parentID, queued := e.wakeParentLocked(childID, success, summaryOrErr)
+	if queued {
+		// 本入口无子终态要合并，入队后自己把脏集合落盘（与 enqueueWake 同口径）。
+		if err := e.flushStateLocked(); err != nil {
+			e.saveConvLocked(parentID, err, "Thread")
+		}
+	}
+	ws := wakeStart{}
+	if queued {
+		ws = e.finishWakeLocked(parentID, childID, true)
+	}
+	e.mu.Unlock()
+	if ws.started {
+		go e.runLoop(ws.runCtx, ws.parentID, ws.taskID)
+	}
 }

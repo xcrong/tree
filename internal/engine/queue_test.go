@@ -75,6 +75,116 @@ func reqHasDone(msgs []providers.Message, childID string) bool {
 	return false
 }
 
+// newParentAndRunningSub 造一对「父在跑 + 子在跑」的最小持久化现场（子 running 已落盘，父 WakeQueue 空）：
+// 父在跑故子终态的 done 不会当场出队，留在 WakeQueue 供直接观察。
+func newParentAndRunningSub(t *testing.T, dir string, e *Engine) (parentID, childID string) {
+	t.Helper()
+	parent := e.CreateThread(context.Background(), "父", []domain.Workspace{{Path: dir}})
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.threads[parent.ID].Status = domain.StatusRunning
+	e.running[parent.ID] = true
+	childID = e.nextThreadID()
+	e.subThreads[childID] = &domain.SubThread{
+		ID:             childID,
+		ParentThreadID: parent.ID,
+		BranchID:       e.threads[parent.ID].BranchID,
+		Kind:           domain.KindWorker,
+		Title:          "子",
+		Status:         domain.StatusRunning,
+		Messages:       []domain.Message{stampMsg(domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "dispatch", Text: "做事"}}})},
+	}
+	e.registerNewConvLocked(childID)
+	e.threads[parent.ID].Children = append(e.threads[parent.ID].Children, childID)
+	e.saveSubThreadLocked(e.subThreads[childID])
+	e.saveThreadLocked(e.threads[parent.ID])
+	return parent.ID, childID
+}
+
+// reopenFromDisk 模拟进程被换掉后重开：新建 Engine 重新打开同一状态库并 LoadThreads。
+// 不关旧引擎的状态库：同目录共享句柄（bbolt 独占 flock，程序内引用计数共享），
+// 读到的仍是已提交落盘的数据。
+func reopenFromDisk(t *testing.T, dir string) *Engine {
+	t.Helper()
+	e2 := New(nil, events.NewEventBus(), tools.NewRegistry())
+	e2.SetStoreDir(dir)
+	if err := e2.LoadThreads(true); err != nil {
+		t.Fatalf("重开 LoadThreads 失败: %v", err)
+	}
+	t.Cleanup(func() { _ = e2.CloseStateStore() })
+	return e2
+}
+
+// 最小复现（P0）：子成功终态与父 done 入队必须同一次落盘。
+// 直调 finishDecisionLocked 到终态落盘点（不等后续发事件/起父 turn），立即重开引擎：
+// 修复前这里子已 succeeded 而父 WakeQueue 仍是空（旧代码的 done 是 finishDecisionLocked 返回后
+// 单独一次 wakeParent 写盘的），那道缝隙被更新重启/硬崩插进去就永久丢掉 done、父再不被唤醒。
+func TestSubTerminalAndParentWakeSameCommit(t *testing.T) {
+	dir := t.TempDir()
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(dir)
+	parentID, kid := newParentAndRunningSub(t, dir, e)
+
+	// 锁外 trim 是终态临界区的前置（跟真路径一样），入队与子尾态在同一次 flush 里提交。
+	wakeSummary := e.trimWakeSummary(kid, "子结果")
+	e.mu.Lock()
+	action, _, _, _, ws := e.finishDecisionLocked(kid, 1, false, false, false, false, false, 0, "子结果", wakeSummary)
+	e.mu.Unlock()
+	if action != "done" {
+		t.Fatalf("子应成功收尾，实际动作 %q", action)
+	}
+	if ws.started {
+		t.Fatal("父在跑，不应当场起父 turn")
+	}
+
+	e2 := reopenFromDisk(t, dir)
+	sub, ok := e2.GetSubThreadMeta(kid)
+	if !ok || sub.Status != domain.StatusSucceeded {
+		t.Fatalf("重开后子应为 succeeded，实际 ok=%v status=%s", ok, sub.Status)
+	}
+	p, ok := e2.GetThreadMeta(parentID)
+	if !ok {
+		t.Fatal("重开后父 Thread 丢失")
+	}
+	if len(p.WakeQueue) != 1 || p.WakeQueue[0].Kind != "done" || p.WakeQueue[0].Name != kid {
+		t.Fatalf("重开后父 WakeQueue 应含 1 条子 done 块（与子终态同一次落盘），实际 %+v", p.WakeQueue)
+	}
+	if !strings.Contains(p.WakeQueue[0].Text, "子结果") {
+		t.Fatalf("done 块应带子回报全文，实际 %q", p.WakeQueue[0].Text)
+	}
+}
+
+// 最小复现（P0）：失败终态同形——子 failed 尾态与父 done 入队必须同一次落盘。
+// 置空事件总线让落盘后的第一个 Publish 处 panic，就地截断流程模拟「终态已提交、还没发事件也没唤醒父」
+// 那一瞬进程被换掉（e 弃用，不再碰它的锁）；修复前旧代码只会提交子 failed，父队列在盘上是空的。
+func TestSubFailTerminalAndParentWakeSameCommit(t *testing.T) {
+	dir := t.TempDir()
+	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(dir)
+	parentID, kid := newParentAndRunningSub(t, dir, e)
+	e.bus = nil // 第一个 Publish 处 nil deref panic，截出「终态提交后、后续副作用前」的档
+	func() {
+		defer func() { _ = recover() }()
+		e.finishFailWithSteer(kid, "", 1, "boom", "boom")
+	}()
+
+	e2 := reopenFromDisk(t, dir)
+	sub, ok := e2.GetSubThreadMeta(kid)
+	if !ok || sub.Status != domain.StatusFailed {
+		t.Fatalf("重开后子应为 failed，实际 ok=%v status=%s", ok, sub.Status)
+	}
+	p, ok := e2.GetThreadMeta(parentID)
+	if !ok {
+		t.Fatal("重开后父 Thread 丢失")
+	}
+	if len(p.WakeQueue) != 1 || p.WakeQueue[0].Kind != "done" || p.WakeQueue[0].Name != kid {
+		t.Fatalf("重开后父 WakeQueue 应含 1 条子失败 done 块（与子终态同一次落盘），实际 %+v", p.WakeQueue)
+	}
+	if !strings.Contains(p.WakeQueue[0].Text, "failed") || !strings.Contains(p.WakeQueue[0].Text, "boom") {
+		t.Fatalf("done 块应标明 failed 且带错误正文，实际 %q", p.WakeQueue[0].Text)
+	}
+}
+
 // 新不变量：父跑中两个子回调先后到达 → 父当前 turn 消息流不含 done（只进 WakeQueue）；
 // 当前 turn 收尾后按入队顺序一条一个独立 turn 消费（第二个 turn 的请求里没有第三个 done）。
 func TestWakeQueueFIFOOneTurnEach(t *testing.T) {

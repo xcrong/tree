@@ -76,6 +76,11 @@ func (e *Engine) SuspendAll() {
 		runningCount := len(e.running)
 		e.mu.Unlock()
 		if runningCount == 0 {
+			// running 归零即安全退出：所有会置终态的路径都在同一个 e.mu 临界区里把「子终态 + 父 done 入队」
+			// 合成单次 flushStateLocked 落盘（成功 finishDecisionLocked / 失败 finishFailWithSteer 走
+			// commitTerminalLocked；重启修复的文本尾 resumeOne 同口径），且成功路径删 e.running 与其同锁。
+			// 取消/暂停按设计不唤醒父。故此刻盘上不可能残留「子已终态而父队列没 done」的缺口，
+			// 换新进程后 ResumeInterrupted 的尾部扫描能把未消费的 done 全捞回。
 			break
 		}
 		if time.Now().After(deadline) {
@@ -231,9 +236,31 @@ func (e *Engine) resumeOne(id string) {
 	// 不重跑 loop（重跑会让模型对着自己的完整答复再答一遍）；直接收尾。
 	// 冒号偷懒续跑窗口内重启时会把半句当完工——可接受，用户可再发一条。
 	if text, complete := completedTextTail(last); complete {
+		isSub := h.isSub
+		trimmed := text
+		if isSub {
+			// 子终态与父 done 必须同一次落盘：trim 回报会写父 Thread 的 tool-outputs（磁盘 IO），
+			// 不能带进 e.mu，故先解锁备好文本，再回锁复核「这段尾巴没被并发改走」后提交。
+			e.mu.Unlock()
+			trimmed = e.trimWakeSummary(id, text)
+			e.mu.Lock()
+			reH, reOK := e.convLocked(id)
+			if !reOK || e.running[id] || (*reH.status != domain.StatusInterrupted && *reH.status != domain.StatusSuspended) {
+				e.mu.Unlock()
+				return
+			}
+			if reMsgs := *reH.msgs; len(reMsgs) == 0 {
+				e.mu.Unlock()
+				return
+			} else if t, stillComplete := completedTextTail(reMsgs[len(reMsgs)-1]); !stillComplete || t != text {
+				e.mu.Unlock()
+				return
+			}
+			h = reH
+		}
 		*h.status = domain.StatusSucceeded
 		*h.summary = text
-		// 与 finishDecisionLocked 同口径：顶层 Thread 完成即标未读（与 rev bump 同一次 h.save 落盘）；
+		// 与 finishDecisionLocked 同口径：顶层 Thread 完成即标未读（与 rev bump 同一次落盘）；
 		// 重启修复收尾也是「用户没看到的终态成功」，不能漏进收件箱。
 		if !h.isSub {
 			if t, ok := e.threads[id]; ok {
@@ -242,13 +269,21 @@ func (e *Engine) resumeOne(id string) {
 			}
 		}
 		baseRev, rev := e.bumpRevLocked(id)
-		h.save()
-		isSub := h.isSub
+		parentID, queued := "", false
+		if isSub {
+			parentID, queued = e.wakeParentLocked(id, true, trimmed)
+		}
+		// 子尾态与父入队同一次落盘（单个 StateDelta），不再分两次提交。
+		e.commitTerminalLocked(id, true)
+		var ws wakeStart
+		if queued {
+			ws = e.finishWakeLocked(parentID, id, true)
+		}
 		e.mu.Unlock()
 		slog.Info("恢复续跑：文本尾推定完成", "thread", id, "isSub", isSub)
 		e.bus.Publish(events.Event{Type: events.EventThreadCompleted, ThreadID: id, Payload: text, Rev: rev, BaseRev: baseRev})
-		if isSub {
-			e.wakeParent(id, true, text)
+		if ws.started {
+			go e.runLoop(ws.runCtx, ws.parentID, ws.taskID)
 		}
 		return
 	}
