@@ -1,5 +1,6 @@
 import type { Branch, Thread } from "../types";
 import { listBranchThreadsSnapshot } from "../api/client";
+import { asRecord } from "../utils/asRecord";
 
 // 快照 rev 守卫（唯一口径）：新快照的 rev 不小于本地 rev 才允许覆盖。
 // 本地尚无该 Thread（首次加载）时无 rev 可比，直接放行。
@@ -55,22 +56,44 @@ export function mergeResidentSummary(local: Thread, summary: Thread, rev = local
   };
 }
 
-// 驻留全量的在途明细是否与摘要计数一致：计数>0 却缺明细数组（旧快照/非驻留态），
-// 或明细有在途项而计数为 0（过期明细），都需补一次全量，避免 InflightBadge 恒走「明细待快照」
-// 或排队 steer 气泡缺明细。
+// 驻留全量的在途明细是否与摘要计数一致：
+// - 明细数组 undefined（摘要态/旧快照）：只按「计数>0 缺明细」判（计数为 0 时本来就无明细可缺）；
+// - 明细数组已定义（驻留全量形态）：直接比长度，上下限两个方向都覆盖——计数大于明细条数同样缺
+//   （父 Thread 连收两个 SubThread 回调、已留终态 bgJobs 条目后再起一条后台命令、连续入队第二条
+//   steer），否则徽标计数与面板行数对不上（徽标 2 只列 1 行）；明细有在途项而计数为 0 也是过期明细。
+// 矛盾时都需补一次全量，避免 InflightBadge 恒走「明细待快照」或排队 steer 气泡缺明细。
 export function inflightDetailsMissing(t: Thread): boolean {
-  const wakePending = (t.wakeQueueCount ?? 0) > 0;
-  const jobsRunning = (t.runningBgJobs ?? 0) > 0;
-  const steerPending = (t.pendingSteerCount ?? 0) > 0;
+  // bgJobs 明细里含终态条目，只有 running 的才算在途，与 runningBgJobs 计数同口径。
   const runningJobs = (t.bgJobs ?? []).filter((j) => j.status === "running").length;
-  return (
-    (wakePending && t.wakeQueue === undefined) ||
-    (jobsRunning && t.bgJobs === undefined) ||
-    (steerPending && t.pendingSteer === undefined) ||
-    (!wakePending && (t.wakeQueue?.length ?? 0) > 0) ||
-    (!jobsRunning && runningJobs > 0) ||
-    (!steerPending && (t.pendingSteer?.length ?? 0) > 0)
-  );
+  const wakeBad =
+    t.wakeQueue === undefined ? (t.wakeQueueCount ?? 0) > 0 : t.wakeQueue.length !== (t.wakeQueueCount ?? 0);
+  const jobsBad =
+    t.bgJobs === undefined ? (t.runningBgJobs ?? 0) > 0 : runningJobs !== (t.runningBgJobs ?? 0);
+  const steerBad =
+    t.pendingSteer === undefined
+      ? (t.pendingSteerCount ?? 0) > 0
+      : t.pendingSteer.length !== (t.pendingSteerCount ?? 0);
+  return wakeBad || jobsBad || steerBad;
+}
+
+// thread.inflight_changed 载荷 → 本地计数补丁（三键小写，与 dto 同规：后端为 0 时省略键）。
+// 至少一个键是合法非负数字才认：三键全缺（空载荷/键名错）时若仍写只含 rev 的补丁，rev 会推进到
+// 新版本但计数永久丢失（后续同 rev 的补丁全被判 applied），必须回退全量快照。
+// 任一键非法（非数字/负数/NaN）整条不认，不猜。返回 null = 不认，由调用方回退全量。
+export function inflightCountPatch(
+  payload: unknown,
+): Pick<Thread, "wakeQueueCount" | "runningBgJobs" | "pendingSteerCount"> | null {
+  const raw = asRecord(payload);
+  const out: Pick<Thread, "wakeQueueCount" | "runningBgJobs" | "pendingSteerCount"> = {};
+  let any = false;
+  for (const key of ["wakeQueueCount", "runningBgJobs", "pendingSteerCount"] as const) {
+    const v = raw[key];
+    if (v === undefined) continue;
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return null;
+    out[key] = v;
+    any = true;
+  }
+  return any ? out : null;
 }
 
 // 剥离全量为摘要态：删 messages（变 undefined 以区分空 Thread []）、draft 与 pendingSteer 明细（防过期内容复活）。

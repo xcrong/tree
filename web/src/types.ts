@@ -405,7 +405,10 @@ export interface SubThread extends Thread {
 // thread.archived payload 为 bool（true=归档，false=取消归档）；thread.assistant_appended 与 thread.tool_finished 均为 {messages,total}；
 // thread.retrying payload 为 {attempt,maxAttempts,delayMs,error?}（可恢复错误重试中，瞬时事件不落盘）；
 // thread.compacted payload 为压缩后模型窗口条数；thread.task_updated 见下方增量清单。
-// thread.recap_updated 是持久事件（带 Rev/BaseRev），payload 为 {index,text}；前端据 rev 守卫拉全量快照取 recaps。
+// thread.recap_updated 是持久事件（带 Rev/BaseRev），payload 为 {index,text}：前端在 rev 守卫对得上时
+// 直接把 {index: text} 并进本地 recaps（键=下标十进制串），仅版本/载荷不合法时才回退全量快照；
+// thread.inflight_changed payload 为 {wakeQueueCount,runningBgJobs,pendingSteerCount}，直接写本地计数，
+// 仅驻留态且计数与明细矛盾时才补拉全量；thread.seen 无 payload，本地在列时只清 unread + 推进 rev。
 //
 // 信封（后端 EventBus 统一分配；v/seq/epoch 恒有值，rev/baseRev 只有持久事件才带）：
 //   v          schema 版本（当前 1）；

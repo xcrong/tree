@@ -61,6 +61,34 @@ describe("liveFeed 缺陷1 驻留摘要合并", () => {
     });
     expect(inflightDetailsMissing(local)).toBe(true);
   });
+
+  test("计数大于明细条数（数组已存在）同样判缺失", () => {
+    // 父 Thread 连续收两个 SubThread 回调：补拉过一次后 wakeQueue 已有 1 条，计数却涨到 2。
+    expect(inflightDetailsMissing(full("th_1", { wakeQueueCount: 2, wakeQueue: [{ name: "a" }] }))).toBe(true);
+    // bgJobs 留有终态条目后再起一条后台命令：明细数组已定义，但 running 条数 0 != 计数 1。
+    expect(
+      inflightDetailsMissing(
+        full("th_1", { runningBgJobs: 1, bgJobs: [{ id: "j1", cmd: "x", status: "completed" }] }),
+      ),
+    ).toBe(true);
+    // 连续入队第二条转向：本地气泡只 1 条，计数已 2。
+    expect(
+      inflightDetailsMissing(full("th_1", { pendingSteerCount: 2, pendingSteer: [{ Role: "user", Blocks: [] }] })),
+    ).toBe(true);
+    // 长度与计数一致时不算缺（否则会每次都给每条 Thread 补拉全量）。
+    expect(
+      inflightDetailsMissing(
+        full("th_1", {
+          wakeQueueCount: 2,
+          wakeQueue: [{ name: "a" }, { name: "b" }],
+          runningBgJobs: 1,
+          bgJobs: [{ id: "j1", cmd: "x", status: "running" }, { id: "j0", cmd: "y", status: "completed" }],
+          pendingSteerCount: 1,
+          pendingSteer: [{ Role: "user", Blocks: [] }],
+        }),
+      ),
+    ).toBe(false);
+  });
 });
 
 describe("liveFeed 缺陷2 refreshOne 注入幽灵 Thread", () => {
@@ -573,5 +601,165 @@ describe("useLiveFeed 缺陷6 重试清掉失败 attempt 的 live 增量", () =>
     await flush();
     expect(app.backendText).toBe("running…");
     expect((app.liveMap.th_1 as { text?: string } | undefined)?.text ?? "").toBe("重试成功正文");
+  });
+});
+
+// 请求风暴 P1-3：SSE 是全局流，每类事件都发一次 GET /api/threads/{id} 全量（长 Thread MB 级）。
+// 四类明确浪费：recap_updated / inflight_changed / thread.seen / 未展开 Branch 的 Thread。
+// 下面每条断言在修复前必失败（修复前都走 refreshIfBehind → refreshOne 拉全量）。
+describe("useLiveFeed P1-3 recap_updated 直接并进本地 recaps", () => {
+  test("rev/baseRev 对得上时合并 recaps 且不拉全量；baseRev 对不上回退快照", async () => {
+    const app = mount([full("th_1", { status: "succeeded", rev: 1 })]);
+    eventHandlers.onEvent?.({
+      type: "thread.recap_updated", threadId: "th_1", rev: 2, baseRev: 1, seq: 2,
+      payload: { index: 3, text: "小结" },
+    } as StreamEvent);
+    await flush();
+    expect(app.threads[0].recaps).toEqual({ "3": "小结" });
+    expect(app.threads[0].rev).toBe(2);
+    expect(getThreadCalls).toEqual([]);
+
+    // baseRev 对不上（本地 rev=2、事件 baseRev=5）：仍回退全量快照取 recaps 唯一真值。
+    getThreadImpl = async () => full("th_1", { status: "succeeded", rev: 7, recaps: { "3": "服务端真值" } });
+    eventHandlers.onEvent?.({
+      type: "thread.recap_updated", threadId: "th_1", rev: 7, baseRev: 5, seq: 3,
+      payload: { index: 4, text: "迟到小结" },
+    } as StreamEvent);
+    await flush(); await flush();
+    expect(getThreadCalls).toEqual(["th_1"]);
+    expect(app.threads[0].recaps).toEqual({ "3": "服务端真值" });
+  });
+});
+
+describe("useLiveFeed P1-3 inflight_changed 直接写计数", () => {
+  test("摘要态（无明细）只写计数不拉全量", async () => {
+    const app = mount([summaryOf(full("th_1", { status: "running", rev: 1 }), 1)]);
+    eventHandlers.onEvent?.({
+      type: "thread.inflight_changed", threadId: "th_1", rev: 2, baseRev: 1, seq: 2,
+      payload: { wakeQueueCount: 2, runningBgJobs: 1, pendingSteerCount: 1 },
+    } as StreamEvent);
+    await flush();
+    expect(app.threads[0].wakeQueueCount).toBe(2);
+    expect(app.threads[0].runningBgJobs).toBe(1);
+    expect(app.threads[0].pendingSteerCount).toBe(1);
+    expect(app.threads[0].rev).toBe(2);
+    expect(getThreadCalls).toEqual([]);
+  });
+
+  test("驻留态计数与明细矛盾（计数>0 但缺明细数组）才补拉全量", async () => {
+    // 驻留全量形态：有 messages 与 bgJobs 明细，wakeQueue 未下发（后端空时省略）。
+    const app = mount([full("th_1", { status: "running", rev: 1, wakeQueue: undefined, wakeQueueCount: undefined })]);
+    eventHandlers.onEvent?.({
+      type: "thread.inflight_changed", threadId: "th_1", rev: 2, baseRev: 1, seq: 2,
+      payload: { wakeQueueCount: 2, runningBgJobs: 0, pendingSteerCount: 0 },
+    } as StreamEvent);
+    await flush(); await flush();
+    expect(getThreadCalls).toEqual(["th_1"]);
+    expect(app.threads[0].rev).toBe(5); // 全量快照（getThreadImpl 默认 rev=5）已落地
+  });
+
+  // 漏判锁定：明细数组已存在时计数再涨（计数 > 明细条数）旧实现不补拉，
+  // 徽标 2、面板只列 1 行。
+  test("驻留态 wakeQueue 计数递增（计数 > 明细条数）必须再补拉", async () => {
+    const app = mount([full("th_1", { status: "running", rev: 1 })]);
+    let round = 0;
+    getThreadImpl = async () => {
+      round += 1;
+      return full("th_1", {
+        status: "running",
+        rev: round === 1 ? 3 : 5,
+        wakeQueueCount: round,
+        wakeQueue: round === 1 ? [{ name: "a" }] : [{ name: "a" }, { name: "b" }],
+      });
+    };
+    // 第一个 SubThread 完成：计数 1、明细缺失 → 补拉，快照落地 wakeQueue=[a]。
+    eventHandlers.onEvent?.({
+      type: "thread.inflight_changed", threadId: "th_1", rev: 2, baseRev: 1, seq: 2,
+      payload: { wakeQueueCount: 1, runningBgJobs: 0, pendingSteerCount: 0 },
+    } as StreamEvent);
+    await flush(); await flush();
+    expect(getThreadCalls).toEqual(["th_1"]);
+    expect(app.threads[0].wakeQueue).toEqual([{ name: "a" }]);
+    expect(app.threads[0].rev).toBe(3);
+
+    // 第二个完成：计数 2、明细只 1 条（数组已定义）→ 仍必须补拉，否则计数永久不符。
+    eventHandlers.onEvent?.({
+      type: "thread.inflight_changed", threadId: "th_1", rev: 4, baseRev: 3, seq: 3,
+      payload: { wakeQueueCount: 2, runningBgJobs: 0, pendingSteerCount: 0 },
+    } as StreamEvent);
+    await flush(); await flush();
+    expect(getThreadCalls).toEqual(["th_1", "th_1"]);
+    expect(app.threads[0].wakeQueue).toHaveLength(2);
+  });
+
+  test("驻留态 bgJobs 留有终态条目时，新后台命令（计数 0→1）必须补拉", async () => {
+    const done = { id: "j1", cmd: "echo hi", status: "completed" as const };
+    const app = mount([full("th_1", { status: "running", rev: 1, bgJobs: [done], runningBgJobs: 0 })]);
+    getThreadImpl = async () => full("th_1", {
+      status: "running", rev: 3, runningBgJobs: 1,
+      bgJobs: [done, { id: "j2", cmd: "sleep 10", status: "running" as const }],
+    });
+    eventHandlers.onEvent?.({
+      type: "thread.inflight_changed", threadId: "th_1", rev: 2, baseRev: 1, seq: 2,
+      payload: { wakeQueueCount: 0, runningBgJobs: 1, pendingSteerCount: 0 },
+    } as StreamEvent);
+    await flush(); await flush();
+    expect(getThreadCalls).toEqual(["th_1"]);
+    expect(app.threads[0].bgJobs?.filter((j) => j.status === "running")).toHaveLength(1);
+  });
+
+  test("载荷三计数键全缺时回退全量，不写只含 rev 的空补丁", async () => {
+    // 本地计数全为 0/未知且无明细数组：若写空补丁，rev 会推进到 2 而计数永久丢失（后续不会补拉）。
+    const app = mount([full("th_1", { status: "running", rev: 1 })]);
+    getThreadImpl = async () => full("th_1", {
+      status: "running", rev: 5, wakeQueueCount: 1, runningBgJobs: 1,
+      wakeQueue: [{ name: "a" }], bgJobs: [{ id: "j1", cmd: "x", status: "running" }],
+    });
+    eventHandlers.onEvent?.({
+      type: "thread.inflight_changed", threadId: "th_1", rev: 2, baseRev: 1, seq: 2, payload: {},
+    } as StreamEvent);
+    await flush(); await flush();
+    expect(getThreadCalls).toEqual(["th_1"]);
+    expect(app.threads[0].rev).toBe(5);
+    expect(app.threads[0].wakeQueueCount).toBe(1);
+  });
+});
+
+describe("useLiveFeed P1-3 thread.seen 只清未读推进 rev", () => {
+  test("本地在列且版本对得上不拉全量；snapshot 仍走补拉", async () => {
+    const app = mount([full("th_1", { status: "succeeded", rev: 1, unread: true })]);
+    eventHandlers.onEvent?.({ type: "thread.seen", threadId: "th_1", rev: 2, baseRev: 1, seq: 2 } as StreamEvent);
+    await flush();
+    expect(app.threads[0].unread).toBe(false);
+    expect(app.threads[0].rev).toBe(2);
+    expect(getThreadCalls).toEqual([]);
+
+    // snapshot（baseRev 对不上，本地 rev=2/事件 baseRev=3）：行为与旧一致仍按 rev 守卫补拉全量。
+    eventHandlers.onEvent?.({ type: "thread.seen", threadId: "th_1", rev: 4, baseRev: 3, seq: 3 } as StreamEvent);
+    await flush(); await flush();
+    expect(getThreadCalls).toEqual(["th_1"]);
+  });
+});
+
+describe("useLiveFeed P1-3 未展开 Branch 的 Thread 事件不补拉全量", () => {
+  test("目标 id 不在 threads 列表里时 title_updated/assistant_appended/seen/recap 均不发 getThread", async () => {
+    const app = mount([]);
+    eventHandlers.onEvent?.({ type: "thread.title_updated", threadId: "th_hidden", rev: 2, baseRev: 1, seq: 2 } as StreamEvent);
+    eventHandlers.onEvent?.({
+      type: "thread.assistant_appended", threadId: "th_hidden2", rev: 2, baseRev: 1, seq: 3,
+      payload: { messages: [{ role: "assistant", blocks: [{ kind: "text", text: "x" }] }], total: 2 },
+    } as StreamEvent);
+    eventHandlers.onEvent?.({ type: "thread.seen", threadId: "th_hidden3", rev: 2, baseRev: 1, seq: 4 } as StreamEvent);
+    eventHandlers.onEvent?.({
+      type: "thread.recap_updated", threadId: "th_hidden4", rev: 2, baseRev: 1, seq: 5,
+      payload: { index: 0, text: "x" },
+    } as StreamEvent);
+    eventHandlers.onEvent?.({
+      type: "thread.inflight_changed", threadId: "th_hidden5", rev: 2, baseRev: 1, seq: 6,
+      payload: { wakeQueueCount: 1, runningBgJobs: 0, pendingSteerCount: 0 },
+    } as StreamEvent);
+    await flush(); await flush();
+    expect(getThreadCalls).toEqual([]);
+    expect(app.threads).toEqual([]);
   });
 });

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Branch, Message, Status, StreamEvent, Thread } from "../types";
 import { getThread, listBranches, subscribeEvents, toBlock } from "../api/client";
 import { isThreadGoneError } from "../components/tailDrafts";
-import { acceptSnapshot, canApplyAppendPatch, collectSubtreeIds, inflightDetailsMissing, landThreadFull, loadBranchThreads, mergeResidentSummary, neighborAfterArchive } from "../api/threads";
+import { acceptSnapshot, canApplyAppendPatch, collectSubtreeIds, inflightCountPatch, inflightDetailsMissing, landThreadFull, loadBranchThreads, mergeResidentSummary, neighborAfterArchive } from "../api/threads";
 import { log } from "../log";
 import { asRecord, asString } from "../utils/asRecord";
 import { t } from "../i18n";
@@ -282,6 +282,9 @@ export function useLiveFeed({
     };
     // 本地 rev（rev 守卫的比对基准）：列表里还没有该 Thread（首次加载）= undefined。
     const localRev = (id: string): number | undefined => threadsRef.current.find((x) => x.id === id)?.rev;
+    // 该 Thread 是否在当前全局列表里：SSE 是全局流，未展开 Branch 下的 Thread 不在列表里，
+    // 对它拉全量回来 landFull 也会「不存在且不 upsert」原样丢弃（纯浪费，长 Thread 一次 MB 级）。
+    const hasLocalThread = (id: string): boolean => threadsRef.current.some((x) => x.id === id);
     // 持久事件的版本判定（唯一口径）：
     //   applied  = 本地 rev 已 ≥ 事件 rev（重放/重复），整条事件无需落地；
     //   patch    = baseRev 跟本地 rev 对得上，可直接把载荷补丁并进本地；
@@ -341,6 +344,9 @@ export function useLiveFeed({
     // 只需刷新就能收敛的事件（archived/compacted/title_updated/未知类型）：
     // 本地 rev 已 ≥ 事件 rev 就不必再拉一发（重放重叠窗口里常见）。
     const refreshIfBehind = (ev: StreamEvent, id: string, opts?: { clearLive?: boolean }) => {
+      // 未展开 Branch 下的 Thread（列表无此条）直接早退：补拉落地必被丢弃，
+      // 展开 Branch 时自有摘要接口对齐，不必为全局流里每条事件发一次全量。
+      if (!hasLocalThread(id)) return;
       if (revVerdict(ev, id) === "applied") return;
       refreshOne(id, opts);
     };
@@ -393,6 +399,9 @@ export function useLiveFeed({
         );
         return;
       }
+      // 未展开 Branch 的 Thread（列表无此条）同样不拉：与 refreshIfBehind 同口径，
+      // 快照落地会被 landFull 丢弃。
+      if (!hasLocalThread(tid)) return;
       // 版本对不上（本地落后/超前/无 rev）或载荷非法/尾贴不成立：拉一次全量，走 rev 守卫落地。
       refreshOne(tid, { clearLive: true });
     };
@@ -696,7 +705,25 @@ export function useLiveFeed({
           return;
         }
         if (t === "thread.seen") {
-          // 别端（或本端）标已读：立即熄掉本地未读红点，再按 rev 守卫收敛全量快照。
+          // 别端（或本端）标已读：后端 MarkThreadSeen 只清未读 + bump rev，没有别的状态变化，
+          // 所以本地已在列且版本对得上时只熄未读并推进 rev，不必为它拉一次全量快照。
+          const verdict = revVerdict(ev, tid);
+          const evRev = ev.rev;
+          if (verdict !== "snapshot" && typeof evRev === "number") {
+            setThreads((prev) =>
+              prev.map((x) => {
+                if (x.id !== tid) return x;
+                // applied：本地 rev 已 ≥ 事件 rev，不倒退版本，只熄未读。
+                if (verdict === "applied") return x.unread ? { ...x, unread: false } : x;
+                // 版本二次确认（同 applyAppendEvent）：镜像可能滞后一帧，对不上只熄未读不推 rev。
+                if (x.rev !== ev.baseRev) return x.unread ? { ...x, unread: false } : x;
+                return { ...x, unread: false, rev: evRev };
+              }),
+            );
+            onInboxDirty?.();
+            return;
+          }
+          // snapshot（本地无该条/缺 rev）：仍走原路，先乐观熄未读再按 rev 守卫补拉。
           setThreads((prev) => prev.map((x) => (x.id === tid ? { ...x, unread: false } : x)));
           refreshIfBehind(ev, tid);
           onInboxDirty?.();
@@ -844,8 +871,69 @@ export function useLiveFeed({
           refreshIfBehind(ev, tid);
           return;
         }
+        if (t === "thread.inflight_changed") {
+          // 在途计数变更：载荷 {wakeQueueCount,runningBgJobs,pendingSteerCount}（键名小写）直接写本地，
+          // 不为此拉全量；只有驻留态（带 messages 的全量形态）且计数与明细矛盾时才补一次快照，
+          // 因为明细数组（wakeQueue/bgJobs/pendingSteer）只在全量快照里下发。
+          // 载荷解析（含「三键全缺不认」口径）在 api/threads.inflightCountPatch。
+          const verdict = revVerdict(ev, tid);
+          if (verdict === "applied") return;
+          const counts = inflightCountPatch(ev.payload);
+          const evRev = ev.rev;
+          if (verdict === "patch" && counts !== null && typeof evRev === "number") {
+            const patch = { ...counts, rev: evRev };
+            setThreads((prev) =>
+              prev.map((x) => {
+                if (x.id !== tid) return x;
+                // 版本二次确认（同 applyAppendEvent）：镜像可能滞后一帧。
+                if (x.rev !== ev.baseRev) return x;
+                return { ...x, ...patch };
+              }),
+            );
+            // 摘要态（messages undefined）本来就没明细数组，不为它补拉；
+            // 只有驻留态才按 inflightDetailsMissing 判计数与明细是否矛盾（缺明细/过期明细）。
+            const local = threadsRef.current.find((x) => x.id === tid);
+            if (local && local.messages !== undefined && inflightDetailsMissing({ ...local, ...patch })) {
+              refreshOne(tid);
+            }
+            return;
+          }
+          // 版本对不上或载荷非法（含三计数键全缺）：回退一次全量（rev 守卫落地）。
+          refreshIfBehind(ev, tid);
+          return;
+        }
         if (t === "thread.recap_updated") {
-          // 轮末小结落库：持久事件带 Rev/BaseRev，与 title_updated 同走 rev 守卫拉全量快照（recaps 唯一真值）。
+          // 轮末小结落库：载荷就是 RecapPayload{index,text}（小写键），
+          // 直接并进本地 recaps（键=下标十进制串），不必为一条小结拉 MB 级全量快照。
+          const verdict = revVerdict(ev, tid);
+          if (verdict === "applied") return;
+          const rp = asRecord(ev.payload);
+          const index = rp.index;
+          const text = rp.text;
+          const evRev = ev.rev;
+          if (
+            verdict === "patch" &&
+            typeof evRev === "number" &&
+            typeof index === "number" &&
+            Number.isInteger(index) &&
+            index >= 0 &&
+            typeof text === "string"
+          ) {
+            setThreads((prev) =>
+              prev.map((x) => {
+                if (x.id !== tid) return x;
+                // 版本二次确认（同 applyAppendEvent）：镜像可能滞后一帧。
+                if (x.rev !== ev.baseRev) return x;
+                return {
+                  ...x,
+                  rev: evRev,
+                  recaps: { ...x.recaps, [String(index)]: text },
+                };
+              }),
+            );
+            return;
+          }
+          // 版本对不上或载荷非法：仍走全量快照（recaps 唯一真值）。
           refreshIfBehind(ev, tid);
           return;
         }
