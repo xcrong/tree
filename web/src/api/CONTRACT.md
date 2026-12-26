@@ -15,14 +15,27 @@
 //     历史只到该条之前，该条内容进新 Thread 的 draft 草稿待编辑，不自动发送）
 //   POST   /api/threads/{id}/prompt {blocks:[{kind,text?/imageId?}]} -> {taskId}（唯一图文入口，按序落盘）
 //   POST   /api/threads/{id}/steer {blocks}（跑中转向，与 prompt 同口径）
-//   POST   /api/threads/{id}/compact /archive /prompt /steer /fork 均带 Idempotency-Key（同一 key 重发只回放不重做）
+//   POST   /api/threads/{id}/prompt /steer /fork /compact 均带 Idempotency-Key（按 method+path+key 缓存，只回放 2xx 响应十分钟，不重做）；
+//     archive 不带：它是目标态切换（archived true/false），同 key 回放上次「无操作成功」会吞掉反向切换
 //   GET    /api/threads/{id}/commands -> [{name,description}]（斜杠命令，只读）
 //   GET    /api/threads/{id}/files?q=&limit= -> [{path}]（工作区文件相对路径，@ 补全，只读）
-//   POST   /api/threads/{id}/compact {mode?} -> {mode,before,after}（手动压缩，空 mode=snapshot）
+//   POST   /api/threads/{id}/compact {mode?} -> {mode,before,after}（手动压缩：空/snapshot/local 均归一成
+//     local 无 LLM 本地归档，只有显式 soft 走 LLM 摘要；before/after 为压缩前后消息条数，非法 mode 400，跑中 409，不存在 404）
 //   POST   /api/threads/{id}/interrupt
+//   POST   /api/threads/{id}/pause -> 200 {}（协作式暂停：仅 running 且未归档可暂停，否则 409，不存在 404；
+//     只登记 paused 并打断在途 ctx，由 loop 在边界落 paused，不级联子树）
+//   POST   /api/threads/{id}/resume -> 200 {}（恢复 paused/suspended：置 running 并起新 turn 从已落盘历史续跑，其它状态 409，不存在 404）
 //   DELETE /api/threads/{id}（Thread 级联删整棵子树，先子后父逐条发 thread.deleted）
 //   POST   /api/threads/{id}/archive {archived}
 //   POST   /api/threads/{id}/seen -> 清该顶层 Thread 的未读终态标记（落盘 meta + 发 thread.seen；已读 no-op 仍 200，不存在 404）
+//   GET    /api/threads/{id}/comments -> [commentDTO]（边注评论列表，数组 + X-Event-Cursor；Thread 不存在 404）
+//   POST   /api/threads/{id}/comments {anchor:{seg?,block?,lead,tail?,prefix?,suffix?},excerpt,body} -> 200 commentDTO
+//     （创建即 status=open；excerpt/body/lead 必填，摘录上限 4000 字、正文 20000 字，越限/缺失/非法锚 400，Thread 不存在 404）
+//   PATCH  /api/threads/{id}/comments/{commentId} {body?,status?} -> 200 commentDTO（指针语义：未传=保持；
+//     status 只认 open|resolved；两者都未传或值非法 400，Thread/评论不存在 404）
+//   DELETE /api/threads/{id}/comments/{commentId} -> 200 {}（Thread/评论不存在 404）
+//     commentDTO={id,threadId,anchor,excerpt,body,status,createdAt,updatedAt}（时间 RFC3339）；
+//     评论独立于消息流/meta.json：不进模型上下文、不 bump Thread.Rev，created/updated/deleted 经 SSE thread.comment_* 同步
 //   GET    /api/inbox -> 未读顶层 Thread 摘要数组（按 DoneAt 倒序 + X-Event-Cursor；摘要 DTO 增 unread/doneAt）
 //   POST   /api/inbox/seen -> 清全部未读顶层 Thread（逐条落盘并发 thread.seen）
 //   GET    /api/threads/{id}/git/changes -> {isGit,branch,hash,ahead,behind,insertions,deletions,changes[]}（Git 视图状态栏 + 变更列表）
@@ -31,7 +44,8 @@
 //   GET    /api/threads/{id}/git/commit/{rev}/image?path=&oldPath=&side=old|new -> 提交单侧图片字节（相对第一父提交，只读）
 //   POST   /api/threads/{id}/git/{stage,unstage,discard,hunk,conflict,commit} -> {ok}
 //   GET    /api/threads/{id}/git/{history,commit/{rev},branches,stashes,remotes,worktrees} + 对应写操作
-//   GET    /api/threads/{id}/context -> {used,limit,limitSource,threshold,messages,model,providerId}（底栏容量树）
+//   GET    /api/threads/{id}/context -> {used,limit,limitSource,threshold,messages,model?,providerId?}（底栏容量树；
+//     messages 为请求消息条数真值恒下发，model/providerId 解析不到时省略；不存在 404）
 //   GET    /api/threads/{id}/terminal (WebSocket，Thread 工作区 PTY shell：上行文本 JSON write/resize/claim，下行文本控制帧+二进制输出；必带 ?slot=tab:terminal:N|right:main|2|3 命名空间实例键；围栏：仅 loopback + 同源，跨站/异 Origin/非本机 403)
 //   POST   /api/threads/{id}/git/pull -> {ok,message,git}（快进拉取，失败抛 {error} 原文）
 //   POST   /api/threads/{id}/git/push -> {ok,message,git}（推送当前分支，失败抛 {error} 原文）

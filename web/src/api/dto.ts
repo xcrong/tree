@@ -340,14 +340,19 @@ export function toGitStatus(raw: unknown): GitStatusInfo {
 }
 
 // 底栏上下文容量：GET /api/threads/{id}/context。后端全小写键（used/limit/limitSource/...）；
-// 数字只收有限数，缺失/非法按省略（展示层据 undefined 判未知，不编数）。
+// 数字只收有限数、字符串只收非空串，缺失/非法按省略（展示层据 undefined 判未知，不编数）。
 export function toContextInfo(raw: unknown): ContextInfo {
   const r = asRecord(raw);
   const asNum = (v: unknown): number | undefined =>
     typeof v === "number" && Number.isFinite(v) ? v : undefined;
+  const asStr = (v: unknown): string | undefined =>
+    typeof v === "string" && v !== "" ? v : undefined;
   const used = asNum(r.used);
   const limit = asNum(r.limit);
   const threshold = asNum(r.threshold);
+  const messages = asNum(r.messages);
+  const model = asStr(r.model);
+  const providerId = asStr(r.providerId);
   const limitSource = pickEnum(
     "context.limitSource",
     r.limitSource,
@@ -359,6 +364,9 @@ export function toContextInfo(raw: unknown): ContextInfo {
     ...(limit !== undefined ? { limit } : {}),
     limitSource,
     ...(threshold !== undefined ? { threshold } : {}),
+    ...(messages !== undefined ? { messages } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(providerId !== undefined ? { providerId } : {}),
   };
 }
 
