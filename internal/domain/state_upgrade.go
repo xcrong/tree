@@ -37,6 +37,11 @@ func (s *StateStore) upgradeStateLayout() error {
 			head threadHeader
 		}
 		var rows []upgradeRow
+		// 高水位按行 key 算（Thread 与 SubThread 共用 th_ 序列、同在这一桶）：id_high_water 是
+		// c41a784 才引入的，此前建的 v1 库可能压根没这键或水位低于行最大号。升级后若用户删掉
+		// 最大号 Thread，Apply 的 delta 无 Thread → bumpIDHighWater(-1) 不动水位，重启 LoadThreads
+		// 只按剩余行播种 idSeq → 新线程复用已删线程的号、消息追加进别人的流。故在此补齐。
+		highWater := -1
 		if ferr := bThreads.ForEach(func(k, v []byte) error {
 			key := string(k)
 			var h threadHeader
@@ -59,6 +64,9 @@ func (s *StateStore) upgradeStateLayout() error {
 			if h.ID != key {
 				slog.Warn("状态库轻头行 ID 与 key 不符，布局升级以 key 为准", "key", key, "id", h.ID)
 				h.ID = key
+			}
+			if n, ok := ThreadNum(key); ok && n > highWater {
+				highWater = n
 			}
 			rows = append(rows, upgradeRow{key: append([]byte(nil), k...), head: h})
 			return nil
@@ -110,6 +118,11 @@ func (s *StateStore) upgradeStateLayout() error {
 			if err := bThreads.Put(r.key, headRaw); err != nil {
 				return err
 			}
+		}
+		// 高水位与行改写同事务写入（不会只升一半）；bumpIDHighWater 是 max(现值, n) 单调，
+		// 库里已有更高水位（如新版本已写过）时不会被这次升级降回去。
+		if err := bumpIDHighWater(meta, highWater); err != nil {
+			return fmt.Errorf("写线程 ID 高水位失败: %w", err)
 		}
 		return meta.Put([]byte(metaSchemaVersion), []byte(stateSchemaVersion))
 	})

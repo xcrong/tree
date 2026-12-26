@@ -366,3 +366,62 @@ func TestUpgradeStateLayoutFixesMismatchedIDToKey(t *testing.T) {
 		t.Fatalf("升级应把队列明细搬进 thread_big，实际 %+v err=%v", big, err)
 	}
 }
+
+// v1 库（c41a784 引入 id_high_water 之前建的）多半没有高水位键或水位低于行最大号，
+// 升级 v2 必须同事务按行补齐高水位：删最大号后若水位缺失，重启 LoadThreads 只按剩余行
+// 播种 idSeq，新线程会复用已删线程的号、消息追加进别人的流。
+// 修前必红依据：旧 upgradeStateLayout 只把 schema_version 推到 2、从不写 id_high_water，
+// 打开后 IDHighWater() 返回 -1（断言 1 红）；删 th_7 再重启后水位仍 -1（断言 2 红）。
+func TestUpgradeStateLayoutBackfillsIDHighWater(t *testing.T) {
+	dir := t.TempDir()
+	seedV1StateDB(t, dir, map[string]threadHeader{
+		"th_3": {ID: "th_3", BranchID: "b1", Kind: KindWorker, Title: "三", Status: StatusSucceeded},
+		"th_7": {ID: "th_7", BranchID: "b1", Kind: KindWorker, Title: "七", Status: StatusSucceeded},
+	}, nil)
+
+	s, err := OpenStateStore(dir)
+	if err != nil {
+		t.Fatalf("打开状态库失败: %v", err)
+	}
+	if hw, herr := s.IDHighWater(); herr != nil || hw != 7 {
+		t.Fatalf("升级应把高水位补齐为行最大号 7，实际 %d err=%v", hw, herr)
+	}
+	// 删最大号：Apply 的 delta 无 Thread，bumpIDHighWater(-1) 不动水位，全靠升级补的那份守住。
+	if err := s.Apply(StateDelta{DeleteThreads: []string{"th_7"}}); err != nil {
+		t.Fatalf("删 th_7 失败: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("关状态库失败: %v", err)
+	}
+	s2, err := OpenStateStore(dir)
+	if err != nil {
+		t.Fatalf("重开状态库失败: %v", err)
+	}
+	defer func() { _ = s2.Close() }()
+	if hw, herr := s2.IDHighWater(); herr != nil || hw != 7 {
+		t.Fatalf("删最大号后高水位必须仍守 7（不复号），实际 %d err=%v", hw, herr)
+	}
+	threads, _, err := s2.LoadAllMeta()
+	if err != nil || len(threads) != 1 || threads[0].ID != "th_3" {
+		t.Fatalf("删 th_7 后应只剩 th_3，实际 %+v err=%v", threads, err)
+	}
+}
+
+// 升级只升不降：库里已有更高高水位（已被写过，如行曾到过 20）时，升级按行最大号算出的 3
+// 不得把 20 覆盖回去——降水位会让删掉的 th_20 及其之后被复用。
+func TestUpgradeStateLayoutKeepsHigherIDHighWater(t *testing.T) {
+	dir := t.TempDir()
+	seedV1StateDB(t, dir, map[string]threadHeader{
+		"th_3": {ID: "th_3", BranchID: "b1", Kind: KindWorker, Title: "三", Status: StatusSucceeded},
+	}, nil)
+	seedRawBucketRow(t, dir, bucketMeta, metaIDHighWater, []byte("20"))
+
+	s, err := OpenStateStore(dir)
+	if err != nil {
+		t.Fatalf("打开状态库失败: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	if hw, herr := s.IDHighWater(); herr != nil || hw != 20 {
+		t.Fatalf("已有更高高水位 20 不得被升级降下去，实际 %d err=%v", hw, herr)
+	}
+}

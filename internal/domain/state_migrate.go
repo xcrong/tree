@@ -1,12 +1,21 @@
 // TODO(legacy-migration): 存量迁移过渡代码，自版本 2026.12.25.3 上线、最多保留 3 个 release（第 3 个后续
-// release 发布后删除）；到期后按下面删除清单整体删干净。
-// 删除清单：① 本文件 state_migrate.go；② state_store.go OpenStateStore 中的
+// release 发布后删除）；到期后按下面删除清单整体删干净（清单已按 grep 核对非测试调用方）。
+// 删除清单：
+// ① 本文件 state_migrate.go；state_store.go OpenStateStore 中的
 // `if !migrated { s.migrateLegacy(dir) }` 调用点及 metaLegacyMigratedAt /
-// metaLegacyMigratedFrom / legacyMigrationRelease 常量、legacyMigrated 方法；
-// ③ 届时确认无其他调用方后，删掉只被迁移用到的 legacy 读函数（store.go 的
-// loadHeader、countThreadMessages，comment_store.go 的 LoadComments；
-// readBranchFile/cleanBranchFile/cleanThreadChildren/sortComments 若仍被
-// legacy LoadBranches/LoadComments/loadAll 使用则一并随 legacy 层退化时再删）。
+// metaLegacyMigratedFrom / legacyMigrationRelease 常量、legacyMigrated 方法。
+// ② 仅迁移/测试用（无生产调用方）、到期可删：store.go 的 LoadAll（仅单测）、
+// 零调用方的包级 legacy LoadAllMeta(dir) 与 LoadBranches(dir, ...)（非 StateStore 方法），
+// 以及只被它们/迁移用到的 loadAll、loadHeader、readBranchFile；写侧零生产调用的
+// SaveThreadMeta / SaveSubThreadMeta / SaveBranch（连带只服务它们的 saveMeta）；
+// comment_store.go 的 LoadComments（只剩迁移 state_migrate.go + 单测）与 SaveComments（只剩单测）。
+// ③ 仍被生产路径使用、不可删：store.go 的 DeleteThreadDir（engine 删目录级联）、
+// DeleteBranchFile（engine/branches.go 删 Branch 文件）、AppendThreadMessages
+// （engine/persist.go 追消息）、LoadThreadMessages + readThreadMessages（engine/loop.go 读流）、
+// CountThreadMessages + countThreadMessages（engine/persist.go 计数）、EnsureThreadFile
+// （engine/persist.go）、threadDir/ThreadArtifactDir；cleanBranchFile（state_store.go 的
+// StateStore.LoadBranches 用）、cleanThreadChildren（StateStore.LoadAllMeta 用）、
+// sortComments（StateStore.Apply / LoadComments 用）。
 // 迁移不删不改 legacy 文件（回滚=删 tree.db 即可），之后的写入只进 DB。
 package domain
 
