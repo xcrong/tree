@@ -125,7 +125,7 @@ func (e *Engine) startTurnLocked(ctx context.Context, threadID string) (context.
 // 归档/工作区校验 → 斜杠展开 → 校验附件块 → 按是否跑中分流。
 // inTurn（running 且 turn 未终态）一律入队 PendingSteer：不直写 Messages，
 // 免得 steer 落在正在流式的思考上方、或排在本轮 assistant 之前；落盘时机交给 drainPendingSteerLocked。
-// 空闲/终态窗先 drain 残余队列，再直接追加本条 user 消息起新 turn。
+// 空闲/终态窗先闭合尾部悬空的工具批次，再 drain 残余队列，最后直接追加本条 user 消息起新 turn。
 // 校验失败返回中文错（调用方负责 slog 与 Unlock，语义与旧四分支逐字一致）。
 func (e *Engine) prepareTurnLocked(op string, h convHandle, inputs []BlockInput, inTurn bool) error {
 	label := ""
@@ -163,8 +163,23 @@ func (e *Engine) prepareTurnLocked(op string, h convHandle, inputs []BlockInput,
 		slog.Info("steer 入队待空隙落盘", "thread", h.id, "blocks", len(blocks))
 		return nil
 	}
-	// 空闲/终态窗：先补落此前残余 steer 保顺序，再追加本条 user 消息。
+	// 空闲/终态窗：先把尾部悬空的工具批次闭合，再落残余 steer，最后追加本条 user 消息。
+	// 批次未闭合时 drainPendingSteerLocked 的守卫会整批不落盘（返回 false），若仍照旧追加新 user，
+	// 新消息就插进了 toolcall 与其合成结果之间（合成结果要等下一次发请求前才补在流尾），
+	// 破坏线性时间流且被要求 tool_result 紧跟 tool_use 的网关直接拒。
+	// 闭合口径与 startSteerTurnLocked / repairDanglingToolResults 一致。
+	if missing := danglingToolCalls(*h.msgs); len(missing) > 0 {
+		added := e.appendSyntheticToolResultsLocked(h, missing, syntheticUserInterruptToolResultText)
+		slog.Warn(op+" 前补悬空工具结果", "thread", h.id, "missing", missing, "added", added)
+	}
 	e.drainPendingSteerLocked(h)
+	// 防御：合成结果受 appendMessageLocked 归档封存守卫等约束可能写不进（added < len(missing)），
+	// 此时连新 user 消息也不能落盘——宁可直接拒，也别静默写出一份错序的历史。
+	// 判据直接看批次是否闭合：drainPendingSteerLocked 返回 false 也可能只是队列本来为空。
+	if hasOpenToolBatch(*h.msgs) {
+		slog.Warn(op+" 拒绝：历史工具批次未闭合", "thread", h.id)
+		return fmt.Errorf("%s%s 历史工具批次未闭合，无法落新消息，请稍后重试%w", h.label(), h.id, apicontract.ErrConflict)
+	}
 	*h.msgs = append(*h.msgs, stampMsg(domain.Message{Role: "user", Blocks: blocks}))
 	// 发送即清草稿：与消息同一次 save，前端清编辑器后不被补拉复活。
 	*h.draft = ""

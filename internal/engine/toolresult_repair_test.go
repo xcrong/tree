@@ -239,3 +239,80 @@ func TestDanglingToolCallsCountDuplicateIDs(t *testing.T) {
 		t.Fatal("仍有缺配对调用应判批次未闭合")
 	}
 }
+
+// 最小复现：空闲/终态窗残留悬空工具批次（跑中归档时 fillInterruptedToolCalls 的写入被
+// 封存守卫拒绝 → 解封后批次仍悬空）时，用户发新消息必须先在流尾闭合批次。
+// 修复前 drainPendingSteerLocked 的守卫直接返回 false 而调用方不看返回值，新 user 紧跟 toolcall 落盘，
+// 合成结果要到下一次发请求前才补到流尾，成了 [assistant(toolcall)] [user(新)] [tool(合成)]——
+// 新消息被插到 call/result 之间，违反线性时间流。
+func TestPromptClosesDanglingToolBatchBeforeNewUser(t *testing.T) {
+	e := New(&stubText{text: "收尾"}, events.NewEventBus(), tools.NewRegistry())
+	th := e.CreateThread(context.Background(), "悬空批次空闲窗", []domain.Workspace{{Path: t.TempDir()}})
+	e.mu.Lock()
+	thr := e.threads[th.ID]
+	thr.Messages = []domain.Message{
+		{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "开始"}}},
+		{Role: "assistant", Blocks: []domain.Block{{Kind: "toolcall", ToolID: "c1", Name: "read", Args: "{}"}}},
+	}
+	thr.PendingSteer = []domain.Message{
+		{Role: "user", At: "2024-01-01T00:00:00Z", Blocks: []domain.Block{{Kind: "text", Text: "排队的转向"}}},
+	}
+	e.mu.Unlock()
+
+	if _, err := e.PromptBlocks(context.Background(), th.ID, []BlockInput{{Kind: "text", Text: "新问题"}}); err != nil {
+		t.Fatalf("悬空批次空闲窗 Prompt 应闭合后受理: %v", err)
+	}
+	done := waitThread(t, e, th.ID, domain.StatusSucceeded, 10*time.Second)
+	// 落盘顺序必须是线性时间流：批次先闭合，再是队列里的 steer，最后才是本条新 user 消息。
+	type head struct{ role, kind, key string }
+	var seq []head
+	for _, m := range done.Messages {
+		h := head{role: m.Role}
+		for _, b := range m.Blocks {
+			switch b.Kind {
+			case "toolcall", "toolresult":
+				h.kind, h.key = b.Kind, b.ToolID
+			case "text":
+				h.kind, h.key = "text", b.Text
+			}
+		}
+		seq = append(seq, h)
+	}
+	want := []head{
+		{"user", "text", "开始"},
+		{"assistant", "toolcall", "c1"},
+		{"tool", "toolresult", "c1"},
+		{"user", "text", "排队的转向"},
+		{"user", "text", "新问题"},
+		{"assistant", "text", "收尾"},
+	}
+	if len(seq) != len(want) {
+		t.Fatalf("消息流顺序不符：want %+v, got %+v", want, seq)
+	}
+	for i := range want {
+		if seq[i] != want[i] {
+			t.Fatalf("消息流顺序不符（第 %d 条）：want %+v, got %+v", i, want, seq)
+		}
+	}
+	// 新 user 消息之前不得残留未闭合批次（修复前此处必有悬空 c1）。
+	newUser := -1
+	for i, m := range done.Messages {
+		if m.Role == "user" && len(m.Blocks) > 0 && m.Blocks[0].Text == "新问题" {
+			newUser = i
+			break
+		}
+	}
+	if newUser < 0 {
+		t.Fatalf("未找到新 user 消息，实际 %+v", done.Messages)
+	}
+	if missing := danglingToolCalls(done.Messages[:newUser]); len(missing) > 0 {
+		t.Fatalf("新消息前仍有悬空 toolcall %q，历史=%+v", missing, done.Messages)
+	}
+	// 合成结果必须是「用户中断」口径（与 startSteerTurnLocked / 发请求前收口同 helper 同文案）。
+	if txt := done.Messages[newUser-2].Blocks[0].Text; !strings.Contains(txt, "用户中断") {
+		t.Fatalf("合成结果应为用户中断文案，实际 %q", txt)
+	}
+	if len(done.PendingSteer) != 0 {
+		t.Fatalf("队列应已落盘清空，实际 %d 条", len(done.PendingSteer))
+	}
+}
