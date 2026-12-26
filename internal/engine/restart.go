@@ -92,17 +92,23 @@ func (e *Engine) SuspendAll() {
 	// 超时残留（300s 仍未在边界落盘，一般是无视 ctx 的工具）：按盘面标好待续跑标记，
 	// 新进程 ResumeInterrupted 仍做悬空 toolcall 修复兜底。
 	e.mu.Lock()
-	for _, t := range e.threads {
-		if t.Status == domain.StatusRunning {
-			t.Status = domain.StatusSuspended
-			e.saveThreadLocked(t)
+	// 残留批量标 suspended 合成一个状态库事务（N 次 save → 1 次提交）。
+	if err := e.withTxLocked(func() error {
+		for _, t := range e.threads {
+			if t.Status == domain.StatusRunning {
+				t.Status = domain.StatusSuspended
+				e.saveThreadLocked(t)
+			}
 		}
-	}
-	for _, s := range e.subThreads {
-		if s.Status == domain.StatusRunning {
-			s.Status = domain.StatusSuspended
-			e.saveSubThreadLocked(s)
+		for _, s := range e.subThreads {
+			if s.Status == domain.StatusRunning {
+				s.Status = domain.StatusSuspended
+				e.saveSubThreadLocked(s)
+			}
 		}
+		return nil
+	}); err != nil {
+		slog.Warn("残留Thread标 suspended 落盘失败", "err", err.Error())
 	}
 	e.mu.Unlock()
 }

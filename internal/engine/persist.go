@@ -329,11 +329,41 @@ func (e *Engine) ensureTempWorkspacesLocked() {
 	}
 }
 
+// withTxLocked 把一段多步业务操作包成单个状态库事务（调用方须持有 e.mu，且可能嵌套）：
+// 内层 save*Locked / flushStateLocked 只攒脏集合、不落盘，最外层结束时统一 flushStateLocked 一次
+// （单 StateDelta / 单 bbolt 事务），避开多步业务跨事务时崩在半挂状态。
+// fn 返回 error 时的语义：已标脏的变更照旧提交——与既有单点 save 口径一致（save 只标脏+warn
+// 不回滚：内存已改、rev 已 bump，不落盘反而制造「客户端 rev 大于盘上 rev」的裂缝）；
+// 需要「失败即整体不留痕」的调用方（删除路径）须自己在 fn 前快照内存、失败后恢复
+// （见 loop_threads.go deleteRollback）。
+// flush 失败时脏集合保留（下次 Sync 重试），错误返回给调用方；fn 的业务错误优先于 flush 错。
+func (e *Engine) withTxLocked(fn func() error) error {
+	e.txDepth++
+	var err error
+	if fn != nil {
+		err = fn()
+	}
+	e.txDepth--
+	if e.txDepth > 0 {
+		// 内层：脏集合交给最外层提交。
+		return err
+	}
+	if ferr := e.flushStateLocked(); err == nil {
+		err = ferr
+	}
+	return err
+}
+
 // flushStateLocked 把脏集合合成单个 StateDelta 一次提交（单事务单 fsync），成功后清空；
-// state==nil 时直接清空返回 nil。调用方须持有 e.mu。
+// state==nil 时直接清空返回 nil。withTxLocked 内调用只攒脏集合（不提前提交，也不清脏）。
+// 调用方须持有 e.mu。
 func (e *Engine) flushStateLocked() error {
 	if e.state == nil {
 		e.clearDirtyLocked()
+		return nil
+	}
+	if e.txDepth > 0 {
+		// 批量事务内：任何内层直接调 flush（save*/commitTerminalLocked/Sync）都不许偷跑提交。
 		return nil
 	}
 	if len(e.dirtyThreads) == 0 && len(e.dirtyBig) == 0 && len(e.dirtyBranches) == 0 &&
@@ -400,6 +430,7 @@ func (e *Engine) flushStateLocked() error {
 	if err := e.state.Apply(d); err != nil {
 		return err
 	}
+	e.stateCommits++
 	e.clearDirtyLocked()
 	return nil
 }
@@ -572,8 +603,8 @@ func (e *Engine) saveConvLocked(id string, persistErr error, label string) {
 	}
 }
 
-// saveThreadLocked Thread变异点后同步落盘并立即提交脏集合。调用方须持有 e.mu；
-// storeDir 为空时 no-op；失败只 warn，永不崩业务。
+// saveThreadLocked Thread变异点后同步落盘并提交脏集合（在 withTxLocked 内只标脏，由最外层提交）。
+// 调用方须持有 e.mu；storeDir 为空时 no-op；失败只 warn，永不崩业务。
 func (e *Engine) saveThreadLocked(t *domain.Thread) {
 	if t == nil {
 		return

@@ -56,7 +56,13 @@ func (e *Engine) SetKindProviderDefaults(m map[domain.ThreadKind]ProviderRef) {
 	e.bindingMu.Unlock()
 	// 锁序 e.mu → bindingMu（与 spawn/refresh 一致），先放 bindingMu 再拿 e.mu，不反序。
 	e.mu.Lock()
-	e.refreshSubSnapshotsLocked("")
+	// 全部子单快照的刷新合成一个状态库事务（N 次 save → 1 次提交）。
+	if err := e.withTxLocked(func() error {
+		e.refreshSubSnapshotsLocked("")
+		return nil
+	}); err != nil {
+		slog.Warn("工种默认刷新子单快照落盘失败", "err", errText(err))
+	}
 	e.mu.Unlock()
 }
 
@@ -209,9 +215,15 @@ func (e *Engine) SetThreadProviderWithEffort(threadID, providerID, model string,
 		if effort != nil {
 			t.ThinkingEffort = normEffort
 		}
-		e.saveThreadLocked(t)
-		// 子单兜底父显式模型：父绑定变了，同步刷新子单展示快照。
-		e.refreshSubSnapshotsLocked(t.ID)
+		// 父 Thread 绑定与全部子单展示快照合成一个状态库事务（1 + N 次 save → 1 次提交）。
+		if err := e.withTxLocked(func() error {
+			e.saveThreadLocked(t)
+			// 子单兜底父显式模型：父绑定变了，同步刷新子单展示快照。
+			e.refreshSubSnapshotsLocked(t.ID)
+			return nil
+		}); err != nil {
+			e.saveConvLocked(t.ID, err, "Thread")
+		}
 		return nil
 	}
 	if _, ok := e.subThreads[threadID]; ok {

@@ -95,27 +95,35 @@ func (e *Engine) ForkThread(_ context.Context, threadID string, messageIndex int
 	}
 	t.Messages = msgs
 	t.Draft = forkDraftDoc(draftBlocks)
-	e.threads[t.ID] = t
-	e.registerNewConvLocked(t.ID)
-	// 新 Thread 的草稿是 thread_big 内容（registerNewConvLocked 已置 bigLoaded）：
-	// 不标 big 脏，首次落盘就只有轻头、重启后草稿丢失。
-	e.markBigDirtyLocked(t.ID)
-	// Branch 关联与 Thread 同锁落盘：事件发出时前端补拉已能取到 branchId。
-	if b, ok := e.branches[src.BranchID]; ok {
-		found := false
-		for _, id := range b.ThreadIDs {
-			if id == t.ID {
-				found = true
-				break
+	var base, rev uint64
+	// 分叉新 Thread 的 Branch 追加 + 草稿标脏 + 建行合成一个状态库事务：
+	// 分两次提交时中途崩会留下「Branch 有 ID 但 Thread 行没写」或草稿丢的半挂状态。
+	if err := e.withTxLocked(func() error {
+		e.threads[t.ID] = t
+		e.registerNewConvLocked(t.ID)
+		// 新 Thread 的草稿是 thread_big 内容（registerNewConvLocked 已置 bigLoaded）：
+		// 不标 big 脏，首次落盘就只有轻头、重启后草稿丢失。
+		e.markBigDirtyLocked(t.ID)
+		// Branch 关联与 Thread 同锁落盘：事件发出时前端补拉已能取到 branchId。
+		if b, ok := e.branches[src.BranchID]; ok {
+			found := false
+			for _, id := range b.ThreadIDs {
+				if id == t.ID {
+					found = true
+					break
+				}
 			}
+			if !found {
+				b.ThreadIDs = append(b.ThreadIDs, t.ID)
+			}
+			e.saveBranchLocked(b)
 		}
-		if !found {
-			b.ThreadIDs = append(b.ThreadIDs, t.ID)
-		}
-		e.saveBranchLocked(b)
+		base, rev = e.bumpRevLocked(t.ID)
+		e.saveThreadLocked(t)
+		return nil
+	}); err != nil {
+		e.saveConvLocked(t.ID, err, "Thread")
 	}
-	base, rev := e.bumpRevLocked(t.ID)
-	e.saveThreadLocked(t)
 	e.bus.Publish(events.Event{
 		Type:     events.EventThreadCreated,
 		ThreadID: t.ID,

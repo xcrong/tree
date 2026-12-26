@@ -140,7 +140,9 @@ func (e *Engine) runningBgJobLocked(t *domain.Thread) (domain.BackgroundJob, boo
 // 跑中禁删：先逐Thread TryLock 快拒，再 e.mu 内复查整棵 running / running 后台 exec
 // 并复核收集集未变（快照后新挂Thread整单拒绝重试），与 DeleteThread 同口径。
 // 内存表摘除复用 deleteConvsLocked（含 codemode store 内存层；PendingSteer 随 Thread 本体删除）。
-// 文件删失败只 warn 记首错返回、map 照删。事件：每Thread一条 thread.deleted（先子后父），最后 branch.deleted。
+// 顺序同 DeleteThread：先提交状态库删除，成功后再删盘（含 legacy Branch 文件）；提交失败则
+// 回滚内存、不删盘、把错误交回调用方。删盘失败只留无害孤儿，warn 记首错返回。
+// 事件：每Thread一条 thread.deleted（先子后父），最后 branch.deleted。
 // 本函数整 Branch摘除，不走 detachThreadFromBranchLocked（其回写落盘会复活Branch 文件）。
 func (e *Engine) DeleteBranch(branchID string) error {
 	e.mu.Lock()
@@ -201,6 +203,23 @@ func (e *Engine) DeleteBranch(branchID string) error {
 	for _, rid := range roots {
 		e.cancelDFS(rid)
 	}
+	// 先内存摘除（含 Branch 本体与子树 Thread）+ 状态库一次事务提交，成功后才删盘：
+	// 提交失败则回滚内存、不删盘（含 legacy Branch 文件）、把错误交回调用方，
+	// 防留下「盘已删、库行还在」的幽灵 Thread/Branch。
+	snap := e.snapshotDeleteStateLocked()
+	if err := e.withTxLocked(func() error {
+		// 与 DeleteThread 共用同一份内存表摘除（含 codemode store 内存层）；
+		// 同时标删 Branch 与子树 Thread，一次 flush 提交两个删除集。
+		e.deletedBranches[branchID] = true
+		delete(e.branches, branchID)
+		e.deleteConvsLocked(order2...)
+		return nil
+	}); err != nil {
+		e.restoreDeleteStateLocked(snap)
+		slog.Warn("Branch删状态库失败，已回滚内存且未删盘", "branch", branchID, "err", logging.ErrText(err, 200))
+		return err
+	}
+	// DB 已删成功：再删盘（失败只留无害孤儿，warn 记首错返回）。
 	var firstErr error
 	if e.storeDir != "" {
 		for _, id := range order2 {
@@ -218,11 +237,6 @@ func (e *Engine) DeleteBranch(branchID string) error {
 			}
 		}
 	}
-	// 与 DeleteThread 共用同一份内存表摘除（含 codemode store 内存层）；
-	// 同时标删 Branch 与子树 Thread，一次 flush 提交两个删除集。
-	e.deletedBranches[branchID] = true
-	delete(e.branches, branchID)
-	e.deleteConvsLocked(order2...)
 	for _, id := range order2 {
 		e.bus.Publish(events.Event{Type: events.EventThreadDeleted, ThreadID: id, ParentThreadID: parentOf[id], BranchID: branchID})
 	}
@@ -266,36 +280,43 @@ func (e *Engine) AttachThread(branchID, threadID string) error {
 	if !ok {
 		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
-	// 跨 Branch 改挂：先从旧 Branch 摘除并落盘，避免旧 Branch 永久残留已迁走的 ID。
-	if oldID := t.BranchID; oldID != "" && oldID != branchID {
-		if old, ok := e.branches[oldID]; ok {
-			kept := make([]string, 0, len(old.ThreadIDs))
-			for _, id := range old.ThreadIDs {
-				if id != threadID {
-					kept = append(kept, id)
+	// 跨 Branch 改挂：旧 Branch 摘除 + Thread 改挂 + 新 Branch 追加合成一个状态库事务：
+	// 分次提交中途崩会留下「Thread 已改挂、旧 Branch 仍残留 ID」或丢挂载的半挂状态。
+	if err := e.withTxLocked(func() error {
+		// 跨 Branch 改挂：先从旧 Branch 摘除并落盘，避免旧 Branch 永久残留已迁走的 ID。
+		if oldID := t.BranchID; oldID != "" && oldID != branchID {
+			if old, ok := e.branches[oldID]; ok {
+				kept := make([]string, 0, len(old.ThreadIDs))
+				for _, id := range old.ThreadIDs {
+					if id != threadID {
+						kept = append(kept, id)
+					}
 				}
+				old.ThreadIDs = kept
+				e.saveBranchLocked(old)
 			}
-			old.ThreadIDs = kept
-			e.saveBranchLocked(old)
 		}
-	}
-	t.BranchID = branchID
-	found := false
-	for _, id := range b.ThreadIDs {
-		if id == threadID {
-			found = true
-			break
+		t.BranchID = branchID
+		found := false
+		for _, id := range b.ThreadIDs {
+			if id == threadID {
+				found = true
+				break
+			}
 		}
+		if !found {
+			b.ThreadIDs = append(b.ThreadIDs, threadID)
+		}
+		e.saveThreadLocked(t)
+		e.saveBranchLocked(b)
+		return nil
+	}); err != nil {
+		e.saveConvLocked(threadID, err, "Thread")
 	}
-	if !found {
-		b.ThreadIDs = append(b.ThreadIDs, threadID)
-	}
-	e.saveThreadLocked(t)
-	e.saveBranchLocked(b)
 	return nil
 }
 
-// saveBranchLocked Branch变异点后同步落盘。调用方须持有 e.mu；
+// saveBranchLocked Branch变异点后标脏并（在无批量事务时）立即落盘。调用方须持有 e.mu；
 // storeDir 为空时 no-op；失败只 warn，永不崩业务。
 func (e *Engine) saveBranchLocked(b *domain.Branch) {
 	if e.storeDir == "" || e.state == nil || b == nil {

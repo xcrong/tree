@@ -294,8 +294,15 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 	child.Status = domain.StatusRunning
 	runCtx, taskID := e.startTurnLocked(ctx, child.ID)
 	baseRev, rev := e.bumpRevLocked(child.ID)
-	e.saveSubThreadLocked(child)
-	e.saveThreadLocked(p)
+	// 子单建行与父 Children 追加合成一个状态库事务：分两次提交中途崩会出现
+	// 「子单查得到但父 Children 没它」（孤儿/漏显示）。
+	if err := e.withTxLocked(func() error {
+		e.saveSubThreadLocked(child)
+		e.saveThreadLocked(p)
+		return nil
+	}); err != nil {
+		e.saveConvLocked(child.ID, err, "SubThread")
+	}
 	e.bus.Publish(events.Event{Type: events.EventThreadCreated, ThreadID: child.ID, ParentThreadID: threadID, BranchID: p.BranchID, Payload: tidy, Rev: rev, BaseRev: baseRev})
 	snap := *child
 	e.mu.Unlock()

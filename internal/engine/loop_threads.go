@@ -3,6 +3,9 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
+	"sync"
+
 	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/events"
@@ -80,8 +83,9 @@ func (e *Engine) setArchivedLocked(id string, want domain.Status) (bool, uint64,
 	return true, base, rev
 }
 
-// deleteConvsLocked 从各内存表摘除Thread（调用方须持有 e.mu）；落盘目录由 deleteDirsLocked 另删，
-// 状态库删除标记由本函数统一 flush（级联删也走这里）。
+// deleteConvsLocked 从各内存表摘除Thread并标脏删除（调用方须持有 e.mu）：
+// 只摘内存 + 标脏，不提交——调用方须在 withTxLocked 内调用，由事务收口统一提交；
+// 落盘目录由 deleteDirsLocked 在状态库删除提交成功后才删（见 DeleteThread）。
 func (e *Engine) deleteConvsLocked(ids ...string) {
 	for _, id := range ids {
 		delete(e.persisted, id)
@@ -109,8 +113,111 @@ func (e *Engine) deleteConvsLocked(ids ...string) {
 		delete(e.codestoreLoaded, id)
 	}
 	e.codestoreMu.Unlock()
-	if err := e.flushStateLocked(); err != nil {
-		slog.Warn("Thread删状态库失败", "err", logging.ErrText(err, 200))
+}
+
+// deleteRollback 是删除前内存态的完整快照：状态库删除提交失败时把内存表整体恢复回删除前
+// （此时盘还没删，恢复后内存与库行/盘面一致），不让线程停在「内存已摘除、库行还在」的半删态。
+// 覆盖删除路径会改动的全部内存表：会话/子会话、锁与在途登记、懒载入账本、codemode 内存层、
+// 脏与删除集合，以及被整片替换的 Branch.ThreadIDs 与父 Thread.Children（浅拷 map 保不住）。
+type deleteRollback struct {
+	threads         map[string]*domain.Thread
+	subThreads      map[string]*domain.SubThread
+	locks           map[string]*sync.Mutex
+	cancels         map[string]context.CancelFunc
+	running         map[string]bool
+	turnTask        map[string]string
+	persisted       map[string]int
+	msgsLoaded      map[string]bool
+	bigLoaded       map[string]bool
+	bigLoadErr      map[string]error
+	codestores      map[string]map[string]any
+	codestoreLoaded map[string]bool
+	dirtyThreads    map[string]bool
+	dirtyBig        map[string]bool
+	dirtyBranches   map[string]bool
+	dirtyComments   map[string][]domain.Comment
+	deletedThreads  map[string]bool
+	deletedBranches map[string]bool
+	branches        map[string]*domain.Branch
+	branchThreads   map[string][]string
+	convChildren    map[string][]string
+}
+
+// snapshotDeleteStateLocked 快照删除会改动的内存表（调用方须持有 e.mu）。
+func (e *Engine) snapshotDeleteStateLocked() deleteRollback {
+	snap := deleteRollback{
+		threads:         maps.Clone(e.threads),
+		subThreads:      maps.Clone(e.subThreads),
+		locks:           maps.Clone(e.locks),
+		cancels:         maps.Clone(e.cancels),
+		running:         maps.Clone(e.running),
+		turnTask:        maps.Clone(e.turnTask),
+		persisted:       maps.Clone(e.persisted),
+		msgsLoaded:      maps.Clone(e.msgsLoaded),
+		bigLoaded:       maps.Clone(e.bigLoaded),
+		bigLoadErr:      maps.Clone(e.bigLoadErr),
+		dirtyThreads:    maps.Clone(e.dirtyThreads),
+		dirtyBig:        maps.Clone(e.dirtyBig),
+		dirtyBranches:   maps.Clone(e.dirtyBranches),
+		dirtyComments:   maps.Clone(e.dirtyComments),
+		deletedThreads:  maps.Clone(e.deletedThreads),
+		deletedBranches: maps.Clone(e.deletedBranches),
+		branches:        maps.Clone(e.branches),
+		branchThreads:   make(map[string][]string, len(e.branches)),
+		convChildren:    make(map[string][]string, len(e.threads)),
+	}
+	// 指针原地改写的切片各存原值：ThreadIDs/Children 都是整片替换，浅拷 map 只保指针。
+	for id, b := range e.branches {
+		if b != nil {
+			snap.branchThreads[id] = append([]string(nil), b.ThreadIDs...)
+		}
+	}
+	for id, t := range e.threads {
+		if t != nil {
+			snap.convChildren[id] = append([]string(nil), t.Children...)
+		}
+	}
+	e.codestoreMu.Lock()
+	snap.codestores = maps.Clone(e.codestores)
+	snap.codestoreLoaded = maps.Clone(e.codestoreLoaded)
+	e.codestoreMu.Unlock()
+	return snap
+}
+
+// restoreDeleteStateLocked 把内存表恢复回删除前（调用方须持有 e.mu）：
+// 只用于状态库删除提交失败的回滚（盘尚未删，库行也未删，内存恢复后三者一致）；
+// 在途取消（cancelDFS）已产生的副作用不回滚：重试删除时重新 cancel 即可。
+func (e *Engine) restoreDeleteStateLocked(snap deleteRollback) {
+	e.threads = snap.threads
+	e.subThreads = snap.subThreads
+	e.locks = snap.locks
+	e.cancels = snap.cancels
+	e.running = snap.running
+	e.turnTask = snap.turnTask
+	e.persisted = snap.persisted
+	e.msgsLoaded = snap.msgsLoaded
+	e.bigLoaded = snap.bigLoaded
+	e.bigLoadErr = snap.bigLoadErr
+	e.dirtyThreads = snap.dirtyThreads
+	e.dirtyBig = snap.dirtyBig
+	e.dirtyBranches = snap.dirtyBranches
+	e.dirtyComments = snap.dirtyComments
+	e.deletedThreads = snap.deletedThreads
+	e.deletedBranches = snap.deletedBranches
+	e.branches = snap.branches
+	e.codestoreMu.Lock()
+	e.codestores = snap.codestores
+	e.codestoreLoaded = snap.codestoreLoaded
+	e.codestoreMu.Unlock()
+	for id, ids := range snap.branchThreads {
+		if b, ok := e.branches[id]; ok && b != nil {
+			b.ThreadIDs = ids
+		}
+	}
+	for id, kids := range snap.convChildren {
+		if t, ok := e.threads[id]; ok && t != nil {
+			t.Children = kids
+		}
 	}
 }
 
@@ -210,9 +317,17 @@ func (e *Engine) CreateBranchThread(branchID, title string, ws []domain.Workspac
 	}
 	e.threads[t.ID] = t
 	e.registerNewConvLocked(t.ID)
-	e.saveBranchLocked(b)
-	base, rev := e.bumpRevLocked(t.ID)
-	e.saveThreadLocked(t)
+	var base, rev uint64
+	// Branch 追加 ID + Thread 建行合成一个状态库事务：分两次提交时中途崩会留下
+	// 「Thread 已在 Branch 清单里但轻行没写」或反之的半挂状态。
+	if err := e.withTxLocked(func() error {
+		e.saveBranchLocked(b)
+		base, rev = e.bumpRevLocked(t.ID)
+		e.saveThreadLocked(t)
+		return nil
+	}); err != nil {
+		e.saveConvLocked(t.ID, err, "Thread")
+	}
 	e.bus.Publish(events.Event{
 		Type:     events.EventThreadCreated,
 		ThreadID: t.ID,
@@ -227,7 +342,10 @@ func (e *Engine) CreateBranchThread(branchID, title string, ws []domain.Workspac
 // DeleteThread 级联删Thread与其SubThread：每Thread map 摘除 + 落盘文件删；只对根做父摘除（本层即根）。
 // 归档Thread可删（删即清盘）。
 // 通过检查后 cancelDFS 中断整棵运行；Thread内任一 running（含调用时 running 标记）则整单拒绝。
-// 文件不存在视为已删；文件删失败只 warn 记首错返回（map 照删，供 UI 提示后重试不管）。
+// 顺序：先内存摘除 + 状态库删除提交成功，再删盘。反过来（先删盘、后提交 DB）会在 DB 提交失败时
+// 留下「盘已删、库行还在」的幽灵线程（重启后消息全空）；故提交失败时回滚内存、不删盘、把错误
+// 交回调用方。删盘失败只留无害孤儿目录（DB 行已删），按既有一致口径 warn + 记首错返回。
+// 文件不存在视为已删。
 // 跑中禁删：只取根锁 TryLock 快拒（不逐个加锁防死锁），失败报“正在跑”（与 Prompt 同口径），
 // e.mu 内再查整棵 running 标记（与 Prompt 同口径），防删 map/文件与 runLoop 并发竞态。
 // 事件：每被删Thread各发一条 deleted（先子后父，供前端逐个摘除），Payload 沿用无 Payload 口径。
@@ -260,10 +378,20 @@ func (e *Engine) DeleteThread(threadID string) error {
 		return fmt.Errorf("Thread %s 有运行中的后台 exec %s，稍后重试", threadID, job.ID)
 	}
 	e.cancelDFS(threadID)
-	firstErr := e.deleteDirsLocked(order)
 	branchID := t.BranchID
-	e.detachThreadFromBranchLocked(threadID)
-	e.deleteConvsLocked(order...)
+	// 先内存摘除 + 状态库一次事务提交（含父 Branch 摘除），提交成功才删盘：
+	// 提交失败则回滚内存、不删盘、把错误交回调用方。
+	snap := e.snapshotDeleteStateLocked()
+	if err := e.withTxLocked(func() error {
+		e.detachThreadFromBranchLocked(threadID)
+		e.deleteConvsLocked(order...)
+		return nil
+	}); err != nil {
+		e.restoreDeleteStateLocked(snap)
+		slog.Warn("Thread删状态库失败，已回滚内存且未删盘", "thread", threadID, "err", logging.ErrText(err, 200))
+		return err
+	}
+	firstErr := e.deleteDirsLocked(order)
 	parentOf := make(map[string]string, len(order))
 	parentOf[threadID] = ""
 	for _, cid := range order {
@@ -277,8 +405,9 @@ func (e *Engine) DeleteThread(threadID string) error {
 	return firstErr
 }
 
-// DeleteSubThread 删单个SubThread：map 摘除 + 落盘文件删 + 父 Thread Children 摘除。
+// DeleteSubThread 删单个SubThread：map 摘除 + 父 Thread Children 摘除 + 状态库提交，成功后才删盘。
 // 跑中禁删（TryLock 快拒 + running 双重检查，与 Prompt 同口径）；不存在报错；文件幂等。
+// 状态库提交失败则回滚内存（含父 Children）、不删盘、回错误（同 DeleteThread）。
 // 事件：单条 thread.deleted，带父 Thread 与Branch。
 func (e *Engine) DeleteSubThread(subID string) error {
 	l := e.threadLock(subID)
@@ -302,6 +431,17 @@ func (e *Engine) DeleteSubThread(subID string) error {
 	}
 	parentID := s.ParentThreadID
 	branchID := s.BranchID
+	// 与 DeleteThread 同口径：先内存摘除 + 状态库提交成功，再删盘；提交失败回滚内存、不删盘、回错误。
+	snap := e.snapshotDeleteStateLocked()
+	if err := e.withTxLocked(func() error {
+		e.deleteConvsLocked(subID)
+		e.detachSubLocked(subID, parentID)
+		return nil
+	}); err != nil {
+		e.restoreDeleteStateLocked(snap)
+		slog.Warn("SubThread删状态库失败，已回滚内存且未删盘", "thread", subID, "err", logging.ErrText(err, 200))
+		return err
+	}
 	var delErr error
 	if e.storeDir != "" {
 		if err := domain.DeleteThreadDir(e.storeDir, subID); err != nil {
@@ -309,8 +449,6 @@ func (e *Engine) DeleteSubThread(subID string) error {
 			delErr = err
 		}
 	}
-	e.deleteConvsLocked(subID)
-	e.detachSubLocked(subID, parentID)
 	e.bus.Publish(events.Event{Type: events.EventThreadDeleted, ThreadID: subID, ParentThreadID: parentID, BranchID: branchID})
 	return delErr
 }
@@ -357,10 +495,17 @@ func (e *Engine) ArchiveThread(threadID string, archived bool) error {
 		rev  uint64
 	}
 	changed := make([]archivedChange, 0, len(ids))
-	for _, id := range ids {
-		if ok, base, rev := e.setArchivedLocked(id, want); ok {
-			changed = append(changed, archivedChange{id: id, base: base, rev: rev})
+	// 子树逐项归档合成一个状态库事务提交（N 项 N 次 → 1 次），避免中途崩在
+	// 「父已封存、子还没」的半归档态（子会以孤儿行露出侧栏）。
+	if err := e.withTxLocked(func() error {
+		for _, id := range ids {
+			if ok, base, rev := e.setArchivedLocked(id, want); ok {
+				changed = append(changed, archivedChange{id: id, base: base, rev: rev})
+			}
 		}
+		return nil
+	}); err != nil {
+		e.saveConvLocked(threadID, err, "Thread")
 	}
 	// cancel 异步放行：杀组含 taskkill 等子进程等待，不同步持 e.mu 阻塞（watcher 收尾也要抢此锁丢弃）。
 	// 须在下方 changed==0 早返回之前执行：重复归档时窗口内新登记的 runtime 也不能漏杀。

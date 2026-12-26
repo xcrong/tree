@@ -99,6 +99,12 @@ type Engine struct {
 	dirtyComments   map[string][]domain.Comment // key=threadID，value=最终评论列表（空=删）
 	deletedThreads  map[string]bool
 	deletedBranches map[string]bool
+	// txDepth 是批量事务嵌套深度（由 e.mu 保护）：>0 时 flushStateLocked 只攒脏集合、
+	// 不落盘，由最外层 withTxLocked 结束时一次提交（见 persist.go withTxLocked）。
+	txDepth int
+	// stateCommits 记 flushStateLocked 成功提交次数（空集合早退不计），
+	// 是「一次业务只提交一次」的包内计数钩子（测试断言用，也便于排障）。
+	stateCommits int
 
 	// storeDir Thread落盘目录（见 persist.go）；空=未启用，变异点保存为 no-op。
 	storeDir string
