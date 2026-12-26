@@ -4,6 +4,7 @@ package domain
 
 import (
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -11,10 +12,29 @@ import (
 	"testing"
 )
 
+const rlimitHelperEnv = "TREE_TEST_RLIMIT_FSIZE_HELPER"
+
 // 写入中途失败（ENOSPC/EFBIG 等）必须把文件截回写前 offset：engine 失败不推进已落盘计数，
 // 下次 save 会重发同一批，半截写进去的行不抹掉就会整批重复。
 // 用 RLIMIT_FSIZE 造一次真实的部分写失败（Unix 专有：Windows 无 rlimit，此文件不参与）。
+//
+// 注意：RLIMIT_FSIZE 是进程级限制，直接在测试进程调低会顺带把 go test 的
+// -test.testlogfile 写入也拦成 EFBIG，整个包随机 FAIL。这里通过子进程执行真实写失败段，
+// 子进程不带 -test.testlogfile。
 func TestAppendRollsBackPartialWrite(t *testing.T) {
+	if os.Getenv(rlimitHelperEnv) != "1" {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatalf("定位测试二进制失败: %v", err)
+		}
+		cmd := exec.Command(exe, "-test.run=^TestAppendRollsBackPartialWrite$", "-test.v")
+		cmd.Env = append(os.Environ(), rlimitHelperEnv+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("rlimit 子进程失败: %v\n%s", err, out)
+		}
+		return
+	}
+
 	dir := filepath.Join(t.TempDir(), "threads")
 	saveFull(t, dir, Thread{ID: "th_1", BranchID: "b1", Title: "t",
 		Messages: []Message{{Role: "user", Blocks: []Block{{Kind: "text", Text: "old"}}}}})
