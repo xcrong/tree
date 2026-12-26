@@ -10,7 +10,7 @@
 //     （无 workspaces 入参，工作区后端从 Branch 快照派生，空 Branch兜底 /tmp/tree；
 //     providerId/model 都空时由后端按 [defaults.master] 补绑定，master 空回落全局当前 [defaults].provider/model；
 //     底栏切换只影响当时所在 Thread，不写新 Thread 默认）
-//   GET    /api/threads/{id} -> Thread/SubThread 全量（共用 th_ 序列，先主后子）
+//   GET    /api/threads/{id} -> Thread/SubThread 全量（共用 th_ 序列，先主后子；不存在 404，存在但大字段/消息流懒载入失败 503 且不返回零值快照）
 //   POST   /api/threads/{id}/fork {messageIndex} -> 201 Thread 全量（从该条 user 消息分叉出新主 Thread：
 //     历史只到该条之前，该条内容进新 Thread 的 draft 草稿待编辑，不自动发送）
 //   POST   /api/threads/{id}/prompt {blocks:[{kind,text?/imageId?}]} -> {taskId}（唯一图文入口，按序落盘）

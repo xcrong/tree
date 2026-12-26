@@ -49,6 +49,10 @@ type ThreadStore interface {
 	ForkThread(ctx context.Context, threadID string, messageIndex int) (domain.Thread, error)
 	GetThread(id string) (domain.Thread, bool)
 	GetSubThread(id string) (domain.SubThread, bool)
+	// ReadThread/ReadSubThread 是读侧严格口径：存在但懒载入失败回带 ErrStorage 哨兵的读错，
+	// 不存在回 ErrNotFound 口径（供取全量快照与回读，绝不返回零值/残缺快照）。
+	ReadThread(id string) (domain.Thread, error)
+	ReadSubThread(id string) (domain.SubThread, error)
 	// ThreadExists/GetThreadMeta/GetSubThreadMeta 只读元数据不载入消息（供存在性校验与 workdir 解析）。
 	ThreadExists(id string) bool
 	GetThreadMeta(id string) (domain.Thread, bool)

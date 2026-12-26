@@ -65,6 +65,7 @@ type ProviderStore interface {
 var (
 	ErrNotFound           = apicontract.ErrNotFound
 	ErrConflict           = apicontract.ErrConflict
+	ErrStorage            = apicontract.ErrStorage
 	ErrUnknownProvider    = apicontract.ErrUnknownProvider
 	ErrModelNotInProfiles = apicontract.ErrModelNotInProfiles
 	ErrProviderBuild      = apicontract.ErrProviderBuild
@@ -223,15 +224,18 @@ func writeErr(w http.ResponseWriter, r *http.Request, status int, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 
-// statusFor 只按哨兵分流 HTTP 码（409/404/400），不再看中文文案子串：
-// 冲突/不存在由 Engine/providers/providerctl 对应错误点包裹 ErrConflict/ErrNotFound，
-// 校验错默认 400；构建失败与 ProviderInUse/NoBackup 由调用方显式判 500/409。
+// statusFor 只按哨兵分流 HTTP 码（409/404/503/400），不再看中文文案子串：
+// 冲突/不存在/内部存储读错由 Engine/providers/providerctl 对应错误点包裹
+// ErrConflict/ErrNotFound/ErrStorage，校验错默认 400；构建失败与 ProviderInUse/NoBackup
+// 由调用方显式判 500/409。
 func statusFor(err error) int {
 	switch {
 	case errors.Is(err, ErrConflict), errors.Is(err, ErrProviderInUse):
 		return http.StatusConflict
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrUnknownProvider):
 		return http.StatusNotFound
+	case errors.Is(err, ErrStorage):
+		return http.StatusServiceUnavailable
 	default:
 		return http.StatusBadRequest
 	}

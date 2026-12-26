@@ -27,6 +27,8 @@ func TestStatusForValidationVsConflict(t *testing.T) {
 		{fmt.Errorf("Thread th_1 正在跑，稍后重试%w", ErrConflict), http.StatusConflict},
 		{fmt.Errorf("Thread th_1 已归档，取消归档后可发%w", ErrConflict), http.StatusConflict},
 		{fmt.Errorf("Thread th_1 不存在%w", ErrNotFound), http.StatusNotFound},
+		{fmt.Errorf("Thread th_1 读取失败：状态库大字段载入出错（bad json），稍后重试%w", ErrStorage), http.StatusServiceUnavailable},
+		{fmt.Errorf("Thread th_1 读取失败：消息流载入出错（EISDIR），稍后重试%w", ErrStorage), http.StatusServiceUnavailable},
 		{fmt.Errorf("%w a", ErrUnknownProvider), http.StatusNotFound},
 	} {
 		if got := statusFor(tc.err); got != tc.want {

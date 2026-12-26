@@ -295,6 +295,21 @@ func (f *fakeStore) GetSubThread(id string) (domain.SubThread, bool) {
 	return *s, true
 }
 
+// ReadThread/ReadSubThread：fakeStore 口径同 Get，但不存在回 ErrNotFound（严格读口契约）。
+func (f *fakeStore) ReadThread(id string) (domain.Thread, error) {
+	if t, ok := f.GetThread(id); ok {
+		return t, nil
+	}
+	return domain.Thread{}, fmt.Errorf("Thread %s 不存在%w", id, ErrNotFound)
+}
+
+func (f *fakeStore) ReadSubThread(id string) (domain.SubThread, error) {
+	if s, ok := f.GetSubThread(id); ok {
+		return s, nil
+	}
+	return domain.SubThread{}, fmt.Errorf("Thread %s 不存在%w", id, ErrNotFound)
+}
+
 func (f *fakeStore) ThreadExists(id string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()

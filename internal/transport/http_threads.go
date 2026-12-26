@@ -15,14 +15,23 @@ import (
 )
 
 // resolveThread 按 ID 取 Thread 或 SubThread 全量（共用 th_ 序列，先主后子）。
-func (s *Server) resolveThread(id string) (threadDTO, bool) {
-	if t, ok := s.eng.GetThread(id); ok {
-		return toThread(t), true
+// 存在但懒载入失败回读错（ErrStorage → 503），不存在回 ErrNotFound（404）。
+func (s *Server) resolveThread(id string) (threadDTO, error) {
+	t, err := s.eng.ReadThread(id)
+	if err == nil {
+		return toThread(t), nil
 	}
-	if st, ok := s.eng.GetSubThread(id); ok {
-		return toSubThread(st), true
+	if !errors.Is(err, apicontract.ErrNotFound) {
+		return threadDTO{}, err
 	}
-	return threadDTO{}, false
+	st, serr := s.eng.ReadSubThread(id)
+	if serr == nil {
+		return toSubThread(st), nil
+	}
+	if !errors.Is(serr, apicontract.ErrNotFound) {
+		return threadDTO{}, serr
+	}
+	return threadDTO{}, fmt.Errorf("Thread %s 不存在%w", id, apicontract.ErrNotFound)
 }
 
 // threadExists 判Thread存在（主/子共用 th_ 序列；upload/download 只需存在性，不走 DTO 全量转换）。
@@ -298,10 +307,10 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, r, http.StatusInternalServerError, err)
 			return
 		}
-		var found bool
-		fresh, found = s.eng.GetThread(t.ID)
-		if !found {
-			writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在", t.ID))
+		var err error
+		fresh, err = s.eng.ReadThread(t.ID)
+		if err != nil {
+			writeErr(w, r, statusFor(err), err)
 			return
 		}
 	}
@@ -338,9 +347,9 @@ func (s *Server) forkThread(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getThread(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	cur := s.snapshotCursor()
-	dto, ok := s.resolveThread(id)
-	if !ok {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在%w", id, apicontract.ErrNotFound))
+	dto, err := s.resolveThread(id)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
 		return
 	}
 	writeSnapshot(w, http.StatusOK, cur, dto)
@@ -592,9 +601,9 @@ func (s *Server) setThreadProvider(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, statusFor(err), err)
 		return
 	}
-	dto, ok := s.resolveThread(id)
-	if !ok {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在%w", id, apicontract.ErrNotFound))
+	dto, err := s.resolveThread(id)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, dto)
@@ -626,9 +635,9 @@ func (s *Server) setDraft(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, statusFor(err), err)
 		return
 	}
-	dto, ok := s.resolveThread(id)
-	if !ok {
-		writeErr(w, r, http.StatusNotFound, fmt.Errorf("Thread %s 不存在%w", id, apicontract.ErrNotFound))
+	dto, err := s.resolveThread(id)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, dto)
