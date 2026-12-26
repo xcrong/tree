@@ -148,7 +148,8 @@ func Start(o Options) (*Service, error) {
 		// 脚本按名调用连接中的 MCP 工具会最多等 60s（不阻塞其它脚本逻辑）。
 		mcpMgr.RegisterPendingNamespaces(mcpCfgs, reg)
 		go func() {
-			mcpCtx, mcpCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			// 总预算随 enabled 台数放开（旧值写死 30s：顺序连接时 ≥3 台慢服务器靠后的必被掐死）。
+			mcpCtx, mcpCancel := context.WithTimeout(context.Background(), mcp.StartBudget(mcpCfgs))
 			defer mcpCancel()
 			mcpMgr.Start(mcpCtx, mcpCfgs, reg)
 		}()

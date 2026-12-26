@@ -21,6 +21,23 @@ import (
 // connectTimeout 是单服务器连接（含握手 + 工具列表拉取）的上限。
 const connectTimeout = 15 * time.Second
 
+// StartBudget 返回整次 Start 的父预算：Start 顺序连接各 enabled 服务器、每台各给
+// connectTimeout，所以总预算必须随 enabled 台数线性放开。旧值写死 30s 时，≥3 台慢服务器
+// 就会让靠后的在起跑前被父 ctx 掐死（per-server 15s 还没用完就先撞总预算）。
+// 末尾多留半个 connectTimeout 给握手后的注册/收尾；无 enabled 服务器时回 connectTimeout。
+func StartBudget(cfgs []ServerConfig) time.Duration {
+	n := 0
+	for _, cfg := range cfgs {
+		if cfg.Enabled {
+			n++
+		}
+	}
+	if n < 1 {
+		n = 1
+	}
+	return time.Duration(n)*connectTimeout + connectTimeout/2
+}
+
 // callTimeout 是 Handler 内单次工具调用的上限（引擎调用超时口径）。
 const callTimeout = 90 * time.Second
 
