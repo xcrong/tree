@@ -22,6 +22,7 @@ mock.module("../api/client.ts", () => ({
   archiveThread: async (id: string, archived: boolean) => {
     archiveCalls.push({ id, archived });
   },
+  compactThread: async () => ({ mode: "local", before: 10, after: 3 }),
   getThread: (id: string) => getThreadImpl(id),
 }));
 mock.module("../log.ts", () => ({ ...realLog, log: { ...realLog.log, warn: () => {}, info: () => {} } }));
@@ -58,20 +59,20 @@ function noopSet<T>(): React.Dispatch<React.SetStateAction<T>> {
   return (() => {}) as React.Dispatch<React.SetStateAction<T>>;
 }
 
-function mount(initialThreads: Thread[]) {
+function mount(initialThreads: Thread[], selected?: Thread) {
   let threads = initialThreads;
   let mutations: Mutations | undefined;
+  const backendCalls: Array<{ state: string; text: string }> = [];
   // 命名为 hook 形式以经得起 react/rules-of-hooks 静态检查；经 renderFn 间接调用，
   // mount 本身不是 hook，直接调用会被 oxlint 判为 hook 调用位置非法。
   function useRenderMutations() {
     mutations = useThreadMutations({
       online: true,
-      selected: undefined,
-      selectedThreadId: "",
+      selected,
+      selectedThreadId: selected?.id ?? "",
       selectedRef: { current: "" },
-      status: { provider: "p", model: "m", thinkingEffort: "", backend: "" } as StatusInfo,
+      status: { provider: "p", model: "m", thinkingEffort: "", backendState: "idle", backend: "" } as StatusInfo,
       derivedSelection: { provider: "p", model: "m", thinkingEffort: "" },
-      backendText: "",
       activeBranch: undefined,
       sending: false,
       stopping: false,
@@ -83,7 +84,9 @@ function mount(initialThreads: Thread[]) {
       recentRef: { current: [] },
       branchesRef: { current: [] as Branch[] },
       threadsRef: { current: threads },
-      setBackendText: noopSet<string>(),
+      setBackend: (state, text) => {
+        backendCalls.push({ state, text });
+      },
       setSending: noopSet<boolean>(),
       setStopping: noopSet<boolean>(),
       setProviders: noopSet<ProviderInfo[]>(),
@@ -107,6 +110,7 @@ function mount(initialThreads: Thread[]) {
       return threads;
     },
     mutations: mutations!,
+    backendCalls,
   };
 }
 
@@ -125,5 +129,21 @@ describe("useThreadMutations handleArchive 乐观写守卫", () => {
     const byId = new Map(app.threads.map((t) => [t.id, t]));
     expect(byId.get("th_c")!.status).toBe("failed");
     expect(byId.get("th_p")!.status).toBe("pending"); // 父仍在本地归档态 → 乐观翻 pending
+  });
+});
+
+// /compact 成功反馈必须走 notice（灯绿 + 文案可见）：归 idle 会被底栏 !isIdle 条件吞掉文案，
+// 旧实现（绿点 + 文案可见）不会丢这句完成反馈。
+describe("useThreadMutations /compact 成功反馈", () => {
+  test("压缩完成后底栏状态是 notice 且文案含已压缩，不得归 idle", async () => {
+    const t0 = full("th_1", { status: "pending" });
+    getThreadImpl = async (id) => full(id, { status: "pending" }); // 上一用例把它挂成永不 resolve
+    const app = mount([t0], t0);
+    const ok = await app.mutations.handleSend([{ kind: "text", text: "/compact" }]);
+    expect(ok).toBe(true);
+    const last = app.backendCalls[app.backendCalls.length - 1];
+    expect(last.state).toBe("notice");
+    expect(last.text).toContain("已压缩");
+    expect(app.backendCalls.some((c) => c.state === "idle")).toBe(false);
   });
 });

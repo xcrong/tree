@@ -3,7 +3,7 @@ import Sidebar from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
 import MainTabs from "./components/MainTabs";
 import StatusBar from "./components/StatusBar";
-import type { Branch, DefaultsInfo, ProviderInfo, StatusInfo, StreamEvent, Thread } from "./types";
+import type { BackendState, Branch, DefaultsInfo, ProviderInfo, SetBackend, StatusInfo, StreamEvent, Thread } from "./types";
 import { getDefaults } from "./api/client";
 import { partitionArchived } from "./api/threads";
 import { log } from "./log";
@@ -108,8 +108,16 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [defaults, setDefaults] = useState<DefaultsInfo | null>(null);
-  // backend 瞬时文案独立状态；provider/model/effort 由下方直派生，不再混写同一对象。
-  const [backendText, setBackendText] = useState(() => t("连接中…"));
+  // 底栏后端状态与文案成对：state 决定灯色/空闲态（调用方显式给），text 只展示；
+  // 不再从文案正则反推状态（文案走 i18n 后必改，反推必错）。provider/model/effort 仍由下方直派生。
+  const [backend, setBackendState] = useState<{ state: BackendState; text: string }>(() => ({
+    state: "connecting",
+    text: t("连接中…"),
+  }));
+  // 稳定写入口（同 useState setter 引用恒稳，下游 effect deps 不会抖动）；状态必须调用方显式给。
+  const setBackend = useCallback<SetBackend>((state, text) => {
+    setBackendState({ state, text });
+  }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 打开设置时定位的初始 Tab（契约：Settings 的 initialTab）；undefined 走 Settings 默认页。
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(undefined);
@@ -193,7 +201,7 @@ export default function App() {
     threads,
     setThreads,
     setSelectedThreadId,
-    setBackendText,
+    setBackend,
     setBranches,
     setOpenBranchIds,
     loadedRef,
@@ -247,7 +255,7 @@ export default function App() {
     setOnline,
     setProviders,
     setDefaults,
-    setBackendText,
+    setBackend,
     setBranches,
     setOpenBranchIds,
     setThreads,
@@ -312,8 +320,8 @@ export default function App() {
     [selected, providers, defaults, threads],
   );
   const status: StatusInfo = useMemo(
-    () => ({ ...derivedSelection, backend: backendText }),
-    [derivedSelection, backendText],
+    () => ({ ...derivedSelection, backendState: backend.state, backend: backend.text }),
+    [derivedSelection, backend],
   );
 
   const branchMutations = useBranchMutations({
@@ -328,7 +336,7 @@ export default function App() {
     branchesRef,
     threadsRef,
     openBranchIds,
-    setBackendText,
+    setBackend,
     setBranches,
     setThreads,
     setOpenBranchIds,
@@ -348,7 +356,6 @@ export default function App() {
     selectedRef,
     status,
     derivedSelection,
-    backendText,
     activeBranch,
     sending,
     stopping,
@@ -360,7 +367,7 @@ export default function App() {
     recentRef: residency.recentRef,
     branchesRef,
     threadsRef,
-    setBackendText,
+    setBackend,
     setSending,
     setStopping,
     setProviders,

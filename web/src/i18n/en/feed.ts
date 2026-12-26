@@ -60,6 +60,7 @@ const dict: Record<string, string> = {
   "已中断": "Interrupted",
   "已暂停": "Paused",
   "已挂起": "Suspended",
+  "已取消": "Cancelled",
   "收起派发指令": "Collapse dispatch instructions",
   "展开 Master 派发给该 SubThread 的指令全文": "Expand full instructions dispatched by Master to this SubThread",
   "查看指令": "View instructions",

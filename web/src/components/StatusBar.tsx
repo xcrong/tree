@@ -18,6 +18,7 @@ import type { ContextInfo, GitStatusInfo, ProviderInfo, Status, StatusInfo, Thre
 import { modelThinkingOptions, resolveThinkingEffort, useValidEfforts } from "../thinking";
 import { normalizeUsage } from "../utils/usage";
 import { copyText } from "../utils/clipboard";
+import { backendDotCls, backendIsIdle } from "../utils/backendStatus";
 import { buildCombos, findCombo, parseCombo, type Combo } from "../utils/providerCombos";
 import { StatusBlock } from "./PixelBlock";
 import { Icon } from "./icons";
@@ -402,7 +403,7 @@ export function GitStatus({
 }
 
 // dotCls 四值 → 状态方块七态：ok→succeeded／busy→running／err→failed／off→pending
-// （纯映射提模块级，避免每次渲染新建闭包；取值逻辑仍在 StatusBar 内 dotCls 处。）
+// （纯映射提模块级，避免每次渲染新建闭包；dotCls 由 utils/backendStatus.backendDotCls 算出。）
 function statusForDot(cls: string): Status {
   return cls === "ok" ? "succeeded" : cls === "busy" ? "running" : cls === "err" ? "failed" : "pending";
 }
@@ -473,7 +474,7 @@ function StatusBar({
   const live = (providers ?? []).length > 0;
 
   // memo 比对的是 status 整体引用；派生计算只取 provider/model 两个原始量作键，
-  // backend 等瞬时文案变化时不必重算下拉（App 侧 status 以 backendText 为键重建，见 App useMemo）。
+  // backend 等瞬时文案/状态变化时不必重算下拉（App 侧 status 以 backend 为键重建，见 App useMemo）。
   const statusProviderId = status.provider;
   const statusModel = status.model ?? "";
   // 订阅后端下发档位表刷新（/api/config/defaults.validEfforts），变化重渲底栏思考下拉。
@@ -533,16 +534,11 @@ function StatusBar({
     () => resolveThinkingEffort(thinkingOpts, statusThinkingEffort),
     [thinkingOpts, statusThinkingEffort],
   );
-  // connected 空闲=绿，running/tool/重试=蓝，后端不可达/失败=红，离线=灰。
+  // 灯色/空闲态只看 status.backendState（文案只展示，判定见 utils/backendStatus）——
+  // 旧实现用三条文案正则反推，文案一改灯色就错（见 utils/backendStatus 注释）。
   const backendText = status.backend || "—";
-  const isIdle = /^connected/i.test(backendText);
-  const dotCls = !live || /paused|suspended|已暂停|已挂起/i.test(backendText)
-    ? "off"
-    : /不可达|失败|failed|cancelled|unreachable|error/i.test(backendText)
-      ? "err"
-      : /running|tool:|重试|attempt|retry/i.test(backendText)
-        ? "busy"
-        : "ok";
+  const isIdle = backendIsIdle(status.backendState);
+  const dotCls = backendDotCls(status, live);
   // 工作区路径点击复制：路径常驻不消失，成功/失败在路径旁短显提示，1800ms 后收起。
   // 反馈绑定当时 workdir，切 Thread 后 workdir 变了自动失效，不用 effect 复位。
   const [copyFeedback, setCopyFeedback] = useState<{ forWorkdir: string; ok: boolean } | null>(null);

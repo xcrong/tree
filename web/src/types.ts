@@ -142,11 +142,38 @@ export interface ThreadUsage {
   lastTps?: number;
 }
 
-// 底栏状态：provider/model/thinkingEffort 由 App 从选中 Thread/供应商直派生，backend 为瞬时文案独立状态。
+// 底栏后端状态（显式枚举，由调用方给；灯色/空闲态只看它，绝不从展示文案反推——
+// 文案走 i18n 后必然被翻译改写，靠文案正则反推的状态灯会随文案漂移）：
+// - idle       connected 且无跑中任务（后端空闲；底栏只留圆点不显示文案）
+// - notice     有文案的 ok 态（压缩完成等提示）：灯绿但文案必须可见——归 idle 会被 !isIdle 吞掉文案
+// - connecting 启动探活/重试连接中（文案「连接中…」；此时 live 还没拉通，灯仍灰）
+// - busy       有跑中任务：running / 工具执行中 / compact 中 / 续跑提示
+// - retry      可恢复错误退避重试中
+// - paused     停态：paused / suspended（可续跑，灯灰）
+// - failed     失败/错误：失败文案、已中断、已取消（灯红）
+// - offline    后端不可达（live 未拉通时灯灰，已拉通时红）
+export type BackendState =
+  | "idle"
+  | "notice"
+  | "connecting"
+  | "busy"
+  | "retry"
+  | "paused"
+  | "failed"
+  | "offline";
+
+// 底栏瞬时状态写入口：state 显式给（灯色/空闲态唯一依据），text 只做展示。
+export type SetBackend = (state: BackendState, text: string) => void;
+
+// 底栏状态：provider/model/thinkingEffort 由 App 从选中 Thread/供应商直派生；
+// backendState+backend 是瞬时后端状态与其展示文案（状态与文案拆开，见 BackendState 注释）。
 export interface StatusInfo {
   provider: string;
   model: string;
   thinkingEffort: string;
+  /** 灯色/空闲态唯一判定源。 */
+  backendState: BackendState;
+  /** 只展示（走 i18n），不参与任何判定。 */
   backend: string;
 }
 

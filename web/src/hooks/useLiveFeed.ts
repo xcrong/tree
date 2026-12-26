@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import type { Branch, Message, Status, StreamEvent, Thread } from "../types";
+import type { Branch, Message, SetBackend, Status, StreamEvent, Thread } from "../types";
 import { getThread, listBranches, subscribeEvents, toBlock } from "../api/client";
 import { isThreadGoneError } from "../components/tailDrafts";
 import { acceptSnapshot, canApplyAppendPatch, collectSubtreeIds, inflightCountPatch, inflightDetailsMissing, landThreadFull, loadBranchThreads, mergeResidentSummary, neighborAfterArchive } from "../api/threads";
 import { log } from "../log";
 import { asRecord, asString } from "../utils/asRecord";
-import { t } from "../i18n";
+import {
+  connectedBackendText,
+  failedBackendText,
+  interruptedBackend,
+  retryingBackendText,
+  type StopStatus,
+} from "../utils/backendStatus";
 import { parseCursor } from "../utils/eventCursor";
 import { addUsage, normalizeUsage } from "../utils/usage";
 import {
@@ -15,16 +21,6 @@ import {
   mergeLiveDelta,
   type LiveBuf,
 } from "./liveBuf";
-
-const connectedBackendText = (): string => t("connected（/api）");
-const failedBackendText = (): string => t("failed，见日志");
-// 重试中的底栏文案：onEvent 内局部 `t` 是事件类型，故此处独立成函数。
-const retryingBackendText = (attempt: number, max: number, delayMs: number): string =>
-  t("重试中 {attempt}/{max}（{seconds} 秒后）", {
-    attempt,
-    max,
-    seconds: (Math.max(0, delayMs) / 1000).toFixed(1),
-  });
 
 // assistant_appended / tool_finished 增量载荷解析（后端 transport.AppendPayload，经 SSE 下发为小写键）。
 // 合法即 {messages(1-2 条), total?}：messages 是本次落盘的 assistant 或 toolresult，
@@ -83,7 +79,7 @@ export function useLiveFeed({
   threads,
   setThreads,
   setSelectedThreadId,
-  setBackendText,
+  setBackend,
   setBranches,
   setOpenBranchIds,
   loadedRef,
@@ -102,7 +98,7 @@ export function useLiveFeed({
   threads: Thread[];
   setThreads: React.Dispatch<React.SetStateAction<Thread[]>>;
   setSelectedThreadId: React.Dispatch<React.SetStateAction<string>>;
-  setBackendText: React.Dispatch<React.SetStateAction<string>>;
+  setBackend: SetBackend;
   setBranches?: React.Dispatch<React.SetStateAction<Branch[]>>;
   setOpenBranchIds?: React.Dispatch<React.SetStateAction<string[]>>;
   // 已拉过摘要的 Branch 集（App 持有）：resync 只重拉已展开的 Branch，未展开的不惊动。
@@ -537,7 +533,7 @@ export function useLiveFeed({
       const anyRunning =
         fresh.some((t) => t.status === "running") ||
         prev.some((t) => t.status === "running" && !gone.has(t.id) && !freshById.has(t.id));
-      if (!anyRunning) setBackendText(connectedBackendText());
+      if (!anyRunning) setBackend("idle", connectedBackendText());
     };
     // 一次 resync 只跑一轮；在途时又触发只置位，收尾后补跑一轮，防连续抖动拉爆。
     let resyncing = false;
@@ -733,7 +729,7 @@ export function useLiveFeed({
           dropPending(tid);
           retryingRef.current = null;
           setLiveMap((prev) => ({ ...prev, [tid]: { ...EMPTY_LIVE_BUF } }));
-          setBackendText("running…");
+          setBackend("busy", "running…");
           refreshIfBehind(ev, tid);
           onInboxDirty?.();
           return;
@@ -747,7 +743,7 @@ export function useLiveFeed({
           const attempt = typeof rp.attempt === "number" ? rp.attempt : 0;
           const max = typeof rp.maxAttempts === "number" ? rp.maxAttempts : 0;
           const delayMs = typeof rp.delayMs === "number" ? rp.delayMs : 0;
-          setBackendText(retryingBackendText(attempt, max, delayMs));
+          setBackend("retry", retryingBackendText(attempt, max, delayMs));
           retryingRef.current = tid;
           return;
         }
@@ -755,7 +751,8 @@ export function useLiveFeed({
           // payload 是 providers.StreamEvent（Go struct 无 json tag，键名首字母大写）或重试提示字符串。
           const p = ev.payload as unknown;
           if (typeof p === "string") {
-            if (p.trim() !== "") setBackendText(p);
+            // 载荷字符串是「续跑」提示（后端 loop_turn 的 contStrikes 文案）：thread 仍在跑 → busy。
+            if (p.trim() !== "") setBackend("busy", p);
             return;
           }
           if (p && typeof p === "object") {
@@ -764,7 +761,7 @@ export function useLiveFeed({
             // 重试后流恢复：首个非压缩进度增量到达即撤掉底栏「重试中」文案，恢复 running…。
             if (retryingRef.current === tid && kind !== "compact_progress" && kind !== "compact_progress_done") {
               retryingRef.current = null;
-              setBackendText("running…");
+              setBackend("busy", "running…");
             }
             if (kind === "compact_progress") {
               const d = String(o.Text ?? "");
@@ -835,7 +832,7 @@ export function useLiveFeed({
         }
         if (t === "thread.tool_started") {
           const name = (ev.payload as unknown)?.toString?.() ?? "";
-          if (name) setBackendText(`tool: ${name}`);
+          if (name) setBackend("busy", `tool: ${name}`);
           // 工具切换只清本轮 tool 参数与 toolName 残留，不清已流出的正文/思考；
           // assistant_appended 已清过 live 且工具参数真值进了历史，此处不再写 toolName，
           // 否则已退场的光头 `$ exec` 走马灯又会复活。
@@ -941,9 +938,9 @@ export function useLiveFeed({
           dropPending(tid);
           // thread.interrupted 载荷带停态字符串（"cancelled"|"interrupted"|"paused"|"suspended"）：
           // 乐观态与后端一致，不再一律先显示成 cancelled；缺失/非法回退 cancelled。
-          const interruptedPayload = typeof ev.payload === "string" &&
+          const interruptedPayload: StopStatus = typeof ev.payload === "string" &&
             (ev.payload === "cancelled" || ev.payload === "interrupted" || ev.payload === "paused" || ev.payload === "suspended")
-            ? (ev.payload as Status)
+            ? (ev.payload as StopStatus)
             : "cancelled";
           const optimistic: Status = t === "thread.completed"
             ? "succeeded"
@@ -951,9 +948,12 @@ export function useLiveFeed({
               ? "failed"
               : interruptedPayload;
           setThreads((prev) => prev.map((x) => (x.id === tid ? { ...x, status: optimistic } : x)));
-          if (t === "thread.completed") setBackendText(connectedBackendText());
-          else if (t === "thread.failed") setBackendText(failedBackendText());
-          else setBackendText(optimistic);
+          if (t === "thread.completed") setBackend("idle", connectedBackendText());
+          else if (t === "thread.failed") setBackend("failed", failedBackendText());
+          else {
+            const stop = interruptedBackend(interruptedPayload);
+            setBackend(stop.state, stop.text);
+          }
           retryingRef.current = null;
           // 乐观 status 先行：本地 status 不再卡 running，shouldShowLive 与 scroll streaming 类即时退场。
           // 本地收敛到最终状态需要一次全量（持久消息只在快照里）；丢了还有 resync 兜底
@@ -980,7 +980,7 @@ export function useLiveFeed({
       if (raf) cancelAnimationFrame(raf);
       off();
     };
-  }, [online, sinceCursor, setThreads, setSelectedThreadId, setBackendText, setBranches, setOpenBranchIds, loadedRef, onThreadGone, residentKeep, onInboxDirty]);
+  }, [online, sinceCursor, setThreads, setSelectedThreadId, setBackend, setBranches, setOpenBranchIds, loadedRef, onThreadGone, residentKeep, onInboxDirty]);
 
   return { liveMap, setLiveMap };
 }

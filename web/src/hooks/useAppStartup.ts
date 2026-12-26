@@ -10,7 +10,7 @@ import { loadBranchThreads } from "../api/threads";
 import { log } from "../log";
 import { setValidEfforts } from "../thinking";
 import { t } from "../i18n";
-import type { Branch, DefaultsInfo, ProviderInfo, Thread } from "../types";
+import type { Branch, DefaultsInfo, ProviderInfo, SetBackend, Thread } from "../types";
 import { OPEN_BRANCHES_KEY, SEL_THREAD_KEY, readString, readStringList } from "../utils/appStorage";
 import { pickEarliestCursor } from "../utils/eventCursor";
 
@@ -27,7 +27,7 @@ export function useAppStartup({
   setOnline,
   setProviders,
   setDefaults,
-  setBackendText,
+  setBackend,
   setBranches,
   setOpenBranchIds,
   setThreads,
@@ -39,7 +39,7 @@ export function useAppStartup({
   setOnline: React.Dispatch<React.SetStateAction<boolean>>;
   setProviders: React.Dispatch<React.SetStateAction<ProviderInfo[]>>;
   setDefaults: React.Dispatch<React.SetStateAction<DefaultsInfo | null>>;
-  setBackendText: React.Dispatch<React.SetStateAction<string>>;
+  setBackend: SetBackend;
   setBranches: React.Dispatch<React.SetStateAction<Branch[]>>;
   setOpenBranchIds: React.Dispatch<React.SetStateAction<string[]>>;
   setThreads: React.Dispatch<React.SetStateAction<Thread[]>>;
@@ -82,7 +82,7 @@ export function useAppStartup({
         if (cancelled) return;
         setOnline(true);
         setProviders(ps);
-        setBackendText(t("connected（/api）"));
+        setBackend("idle", t("connected（/api）"));
         setBranches(brs);
         // 多个 Branch并存：恢复上次展开的Branch（过滤掉已不存在的），无记录则回退首个 Branch；
         // 各Branch独立拉摘要，互不干扰。
@@ -131,7 +131,7 @@ export function useAppStartup({
         log.error("app.startup_failed", "启动初始化失败，进入离线空态", e);
         if (!cancelled) {
           setOnline(false);
-          setBackendText(t("后端不可达"));
+          setBackend("offline", t("后端不可达"));
           setStartupState("failed");
         }
       }
@@ -140,13 +140,14 @@ export function useAppStartup({
       cancelled = true;
     };
     // 启动只跑一次（或重试代次递增时重跑）：deps 里的 setter 均为 useState 稳定引用、loadedRef 为 ref。
-  }, [attempt, loadedRef, setOnline, setProviders, setDefaults, setBackendText, setBranches, setOpenBranchIds, setThreads, setSelectedThreadId, setHasUpdate, setStartupState, setEventCursor]);
+  }, [attempt, loadedRef, setOnline, setProviders, setDefaults, setBackend, setBranches, setOpenBranchIds, setThreads, setSelectedThreadId, setHasUpdate, setStartupState, setEventCursor]);
   const retryStartup = useCallback(() => {
     setStartupState("loading");
     setOnline(false);
-    setBackendText(t("连接中…"));
+    // 重试连接：探活未回，状态回到连接中（live 同时置 false，灯显灰）。
+    setBackend("connecting", t("连接中…"));
     setEventCursor(undefined);
     setAttempt((n) => n + 1);
-  }, [setBackendText, setOnline, setEventCursor]);
+  }, [setBackend, setOnline, setEventCursor]);
   return { startupState, retryStartup };
 }

@@ -12,7 +12,7 @@ import { landThreadFull } from "../api/threads";
 import { useManualBranch } from "../components/AppChrome";
 import { log } from "../log";
 import { t } from "../i18n";
-import type { Branch, Thread } from "../types";
+import type { Branch, SetBackend, Thread } from "../types";
 import { activateTab, type ThreadTabs } from "../utils/mainView";
 import { forgetScroll } from "./useScrollMemory";
 import { showToast } from "../utils/toast";
@@ -32,7 +32,7 @@ export function useBranchMutations({
   branchesRef,
   threadsRef,
   openBranchIds,
-  setBackendText,
+  setBackend,
   setBranches,
   setThreads,
   setOpenBranchIds,
@@ -54,7 +54,7 @@ export function useBranchMutations({
   branchesRef: RefObject<Branch[]>;
   threadsRef: RefObject<Thread[]>;
   openBranchIds: string[];
-  setBackendText: React.Dispatch<React.SetStateAction<string>>;
+  setBackend: SetBackend;
   setBranches: React.Dispatch<React.SetStateAction<Branch[]>>;
   setThreads: React.Dispatch<React.SetStateAction<Thread[]>>;
   setOpenBranchIds: React.Dispatch<React.SetStateAction<string[]>>;
@@ -68,7 +68,7 @@ export function useBranchMutations({
   // 新建 Branch 等待态：点“新建 Branch”即弹系统框，true 时禁用入口防重入；取消静默收场。
   const [branchPicking, setBranchPicking] = useState(false);
   // 手动回落建 Branch（状态与提交在 AppChrome.useManualBranch）：原生框失败时由此展开表单，pick 处理沿用同组 setter。
-  const manualBranch = useManualBranch(adoptCreatedBranch, () => setBackendText(t("connected（/api）")));
+  const manualBranch = useManualBranch(adoptCreatedBranch, () => setBackend("idle", t("connected（/api）")));
   const { open: manualBranchOpen, setOpen: setManualBranchOpen, path: manualBranchPath, setPath: setManualBranchPath, error: manualBranchError, setError: setManualBranchError, submitting: manualBranchSubmitting, submitPath: handleCreateBranchManual, submitTemp: handleCreateTempBranch, cancel: handleCancelManualBranch } = manualBranch;
 
   // 新建 Branch：直接拉系统框，选定即建 Branch（标题后端取目录名），成功追加并展开；
@@ -77,37 +77,38 @@ export function useBranchMutations({
   const handlePickAndCreateBranch = useCallback(async (): Promise<Branch | null> => {
     if (!online || branchPicking) return null;
     setBranchPicking(true);
-    setBackendText(t("等待系统选择…"));
+    // 等待系统选目录：应用侧在等在途操作（不是后端空闲）→ busy。
+    setBackend("busy", t("等待系统选择…"));
     // pick 阶段标记：原生框抛错（含后端 501）时仍为 true，走手动回落；选定路径后建 Branch 的失败不走回落。
     let pickFailed = true;
     try {
       const picked = await pickNativeDir();
       pickFailed = false;
       if (picked.cancelled || typeof picked.path !== "string" || picked.path === "") {
-        setBackendText(t("connected（/api）"));
+        setBackend("idle", t("connected（/api）"));
         return null;
       }
       const nb = await createBranch({ path: picked.path });
       adoptCreatedBranch(nb);
-      setBackendText(t("connected（/api）"));
+      setBackend("idle", t("connected（/api）"));
       return nb;
     } catch (e) {
       if (pickFailed) {
         log.warn("app.pick_native_dir_failed", "原生目录选择失败，展开手动路径输入", e);
         setManualBranchError("");
         setManualBranchOpen(true);
-        setBackendText(t("connected（/api）"));
+        setBackend("idle", t("connected（/api）"));
         return null;
       }
       log.warn("app.create_branch_failed", "新建 Branch 失败", e);
       const msg = t("新建 Branch 失败：{msg}", { msg: toErrorMessage(e) });
-      setBackendText(msg);
+      setBackend("failed", msg);
       showToast(msg, "error");
       return null;
     } finally {
       setBranchPicking(false);
     }
-  }, [online, branchPicking, adoptCreatedBranch, setManualBranchError, setManualBranchOpen, setBackendText]);
+  }, [online, branchPicking, adoptCreatedBranch, setManualBranchError, setManualBranchOpen, setBackend]);
 
   // 新建 Thread：绑定由后端按设置层默认模型解析（[defaults.master]，空回落全局当前选择）；
   // 底栏改模型只影响当时所在 Thread，不随新 Thread 继承。
@@ -138,12 +139,12 @@ export function useBranchMutations({
         setSidebarOpen(false);
         setPendingFocusThreadId(nt.id);
       }
-      setBackendText(t("connected（/api）"));
+      setBackend("idle", t("connected（/api）"));
       return true;
     } catch (e) {
       log.warn("app.create_thread_failed", "新建 Thread 失败 branch=" + bid, e);
       const msg = t("新建 Thread 失败：{msg}", { msg: toErrorMessage(e) });
-      setBackendText(msg);
+      setBackend("failed", msg);
       showToast(msg, "error");
       return false;
     }
@@ -155,7 +156,7 @@ export function useBranchMutations({
     touchRecent,
     residentKeepIds,
     setPendingFocusThreadId,
-    setBackendText,
+    setBackend,
     setOpenBranchIds,
     loadedRef,
     setSelectedThreadId,
@@ -185,14 +186,14 @@ export function useBranchMutations({
       setSelectedThreadId(nt.id);
       setTabsByThread((prev) => activateTab(prev, nt.id, "thread"));
       setPendingFocusThreadId(nt.id);
-      setBackendText(t("connected（/api）"));
+      setBackend("idle", t("connected（/api）"));
     } catch (e) {
       log.warn("app.fork_thread_failed", `从消息分叉失败 thread=${sourceId} index=${messageIndex}`, e);
       showToast(t("分叉失败：{msg}", { msg: toErrorMessage(e) }), "error");
     } finally {
       forkInFlightRef.current = false;
     }
-  }, [touchRecent, residentKeepIds, setPendingFocusThreadId, setBackendText, loadedRef, setOpenBranchIds, setSelectedThreadId, setBranches, setTabsByThread, setThreads]);
+  }, [touchRecent, residentKeepIds, setPendingFocusThreadId, setBackend, loadedRef, setOpenBranchIds, setSelectedThreadId, setBranches, setTabsByThread, setThreads]);
 
   // 删 Branch 已过 Sidebar 就地弹窗两步确认，此处直接执行；
   // 级联语义：DELETE Branch 删 Branch 下整棵子树，本地同步摘 Branch + 摘其下 Thread，SSE branch.deleted 兜底跨端。
@@ -206,7 +207,7 @@ export function useBranchMutations({
       } catch (e) {
         log.warn("app.delete_branch_failed", "删除 Branch 失败 branch=" + branchId, e);
         const msg = t("删除 Branch 失败：{msg}", { msg: toErrorMessage(e) });
-        setBackendText(msg);
+        setBackend("failed", msg);
         showToast(msg, "error");
         return;
       }
@@ -227,9 +228,9 @@ export function useBranchMutations({
       setSelectedThreadId((prev) =>
         focusAfterDeleteBranch(nextBranches, openBranchIds, nextThreads, branchId, prev, threadsRef.current),
       );
-      setBackendText(t("connected（/api）"));
+      setBackend("idle", t("connected（/api）"));
     },
-    [openBranchIds, removeThreadTabs, bumpBranchLoadGen, recentRef, setBackendText, branchesRef, setOpenBranchIds, loadedRef, setSelectedThreadId, setBranches, threadsRef, setThreads],
+    [openBranchIds, removeThreadTabs, bumpBranchLoadGen, recentRef, setBackend, branchesRef, setOpenBranchIds, loadedRef, setSelectedThreadId, setBranches, threadsRef, setThreads],
   );
 
   const handleSidebarCreateThread = useCallback((bid: string) => { void handleCreate(bid); }, [handleCreate]);

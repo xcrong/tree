@@ -19,7 +19,7 @@ import { terminalMessageText } from "../components/tailDrafts";
 import { insertIntoThread } from "../components/tailInsert";
 import { log } from "../log";
 import { t } from "../i18n";
-import type { Branch, ProviderInfo, StatusInfo, Thread } from "../types";
+import type { Branch, ProviderInfo, SetBackend, StatusInfo, Thread } from "../types";
 import { removeThreadSubtree } from "../utils/threadDelete";
 import { showToast } from "../utils/toast";
 import { RE_BUILTIN_COMPACT, RE_BUILTIN_NEW } from "../utils/appStorage";
@@ -36,7 +36,6 @@ export function useThreadMutations({
   selectedRef,
   status,
   derivedSelection,
-  backendText,
   activeBranch,
   sending,
   stopping,
@@ -48,7 +47,7 @@ export function useThreadMutations({
   recentRef,
   branchesRef,
   threadsRef,
-  setBackendText,
+  setBackend,
   setSending,
   setStopping,
   setProviders,
@@ -66,8 +65,7 @@ export function useThreadMutations({
   selectedThreadId: string;
   selectedRef: RefObject<string>;
   status: StatusInfo;
-  derivedSelection: Omit<StatusInfo, "backend">;
-  backendText: string;
+  derivedSelection: Omit<StatusInfo, "backend" | "backendState">;
   activeBranch?: Branch;
   sending: boolean;
   stopping: boolean;
@@ -81,7 +79,7 @@ export function useThreadMutations({
   recentRef: RefObject<string[]>;
   branchesRef: RefObject<Branch[]>;
   threadsRef: RefObject<Thread[]>;
-  setBackendText: React.Dispatch<React.SetStateAction<string>>;
+  setBackend: SetBackend;
   setSending: React.Dispatch<React.SetStateAction<boolean>>;
   setStopping: React.Dispatch<React.SetStateAction<boolean>>;
   setProviders: React.Dispatch<React.SetStateAction<ProviderInfo[]>>;
@@ -173,7 +171,7 @@ export function useThreadMutations({
 
   // 状态栏=主模型（只改 Thread 显式）：子选中禁用。
   // 主：PUT /provider 改显式为唯一来源；POST /current 仅同步运行时快照做展示，不参与 Thread 主解析。
-  // 返回契约：true=成功、string=失败原文（由调用方落面：底栏写 backendText、设置页直显弹窗内联错误，
+  // 返回契约：true=成功、string=失败原文（由调用方落面：底栏写 failed 态文案、设置页直显弹窗内联错误，
   // 本函数不再自写底栏/Toast 免双报）、false=无原文失败（离线/同项/空 provider 等无-op 守卫）。
   const switchMainModel = useCallback(
     async (next: StatusInfo): Promise<boolean | string> => {
@@ -238,22 +236,29 @@ export function useThreadMutations({
   );
   const handleStatusChange = useCallback(
     (next: StatusInfo) => {
-      // 底栏面：switchMainModel 只透传原文，本入口落 backendText（设置页入口则由 Settings 内联直显，不写底栏免双报）。
+      // 底栏面：switchMainModel 只透传原文，本入口落底栏（failed 态）（设置页入口则由 Settings 内联直显，不写底栏免双报）。
       void switchMainModel(next).then((r) => {
         if (typeof r === "string" && r !== "") {
-          setBackendText(r);
+          setBackend("failed", r);
           showToast(r, "error");
         }
       });
     },
-    [switchMainModel, setBackendText],
+    [switchMainModel, setBackend],
   );
   // 设置页模型点击与底栏右下角同口径：同一三步链（切快照+改当前 Thread 显式），
   // 思考强度沿用当前选择；当前选中组合由 Settings 的 currentSelection 禁点同项。
+  // 后端状态/文案直接取 status（同源不再额外透传一份，避免双份真相）。
   const handleSettingsSwitchModel = useCallback(
     (providerId: string, model: string) =>
-      switchMainModel({ provider: providerId, model, thinkingEffort: derivedSelection.thinkingEffort, backend: backendText }),
-    [switchMainModel, derivedSelection, backendText],
+      switchMainModel({
+        provider: providerId,
+        model,
+        thinkingEffort: derivedSelection.thinkingEffort,
+        backendState: status.backendState,
+        backend: status.backend,
+      }),
+    [switchMainModel, derivedSelection, status],
   );
 
   // 发送：内置 /new 与 /compact 先拦截（不进 prompt/steer），其余空闲走 prompt、跑中走 steer。
@@ -272,18 +277,19 @@ export function useThreadMutations({
       if (RE_BUILTIN_COMPACT.test(first) && selected) {
         const arg = first.slice("/compact".length).trim().toLowerCase();
         const mode = arg === "soft" ? "soft" : undefined;
-        setBackendText(t("compact 中…"));
+        setBackend("busy", t("compact 中…"));
         try {
           const r = await compactThread(selected.id, mode);
           const fresh = await getThread(selected.id);
           const keep = residentKeepIds();
           setThreads((prev) => landThreadFull(prev, fresh, { keep }));
-          setBackendText(t("已压缩：{mode} {before} → {after} 条", { mode: r.mode, before: r.before, after: r.after }));
+          // 压缩已跑完：绿点 + 文案可见（notice 不是 idle，idle 会把这句反馈吞掉只在 title 里写空闲）。
+          setBackend("notice", t("已压缩：{mode} {before} → {after} 条", { mode: r.mode, before: r.before, after: r.after }));
           return true;
         } catch (e) {
           log.warn("app.compact_failed", "compact 失败 thread=" + selected.id + " mode=" + (mode ?? "snapshot"), e);
           const msg = t("compact 失败：{msg}", { msg: toErrorMessage(e) });
-          setBackendText(msg);
+          setBackend("failed", msg);
           showToast(msg, "error");
           return false;
         }
@@ -291,7 +297,7 @@ export function useThreadMutations({
       if (!selected) return false;
       const isSteer = selected.status === "running";
       setSending(true);
-      setBackendText("running…");
+      setBackend("busy", "running…");
       // 只在起新 turn（prompt）时清掉上轮残留增量，turn_started 会再建空增量。
       // steer 不发 turn_started，清 live 会把已流出的思考抹掉直到 reasoning_done 全量回填。
       if (!isSteer) {
@@ -318,14 +324,14 @@ export function useThreadMutations({
       } catch (e) {
         log.warn("app.prompt_failed", (isSteer ? "steer" : "prompt") + " 失败 thread=" + selected.id, e);
         const msg = isSteer ? t("转向失败：{msg}", { msg: toErrorMessage(e) }) : t("发送失败：{msg}", { msg: toErrorMessage(e) });
-        setBackendText(msg);
+        setBackend("failed", msg);
         showToast(msg, "error");
         return false;
       } finally {
         setSending(false);
       }
     },
-    [selected, sending, stopping, setLiveMap, setPauseRequestedId, activeBranch, handleCreate, residentKeepIds, setThreads, setSending, setBackendText],
+    [selected, sending, stopping, setLiveMap, setPauseRequestedId, activeBranch, handleCreate, residentKeepIds, setThreads, setSending, setBackend],
   );
 
   // 终端选中 -> Thread：插入 = 进该 Thread 的编辑器草稿并切过去，留空给用户加指令；
@@ -362,12 +368,12 @@ export function useThreadMutations({
     } catch (e) {
       log.warn("app.stop_failed", "停止失败 thread=" + selected.id, e);
       const msg = t("停止失败：{msg}", { msg: toErrorMessage(e) });
-      setBackendText(msg);
+      setBackend("failed", msg);
       showToast(msg, "error");
     } finally {
       setStopping(false);
     }
-  }, [selected, stopping, setBackendText, setStopping]);
+  }, [selected, stopping, setBackend, setStopping]);
 
   // 底栏暂停：协作式请求，后端在下一个安全边界才把 running 置成 paused；
   // 请求成功后仍用 pauseRequestedId 撑住「已请求、状态暂时仍是 running」窗口的「暂停中…」与禁重入，
@@ -381,10 +387,10 @@ export function useThreadMutations({
       setPauseRequestedId((cur) => (cur === selected.id ? null : cur));
       log.warn("app.pause_failed", "暂停失败 thread=" + selected.id, e);
       const msg = t("暂停失败：{msg}", { msg: toErrorMessage(e) });
-      setBackendText(msg);
+      setBackend("failed", msg);
       showToast(msg, "error");
     }
-  }, [selected, stopping, pauseRequestedId, setPauseRequestedId, setBackendText]);
+  }, [selected, stopping, pauseRequestedId, setPauseRequestedId, setBackend]);
 
   // 底栏继续：paused/suspended 置回 running 并续跑；乐观切回 running 再补拉全量对齐后端真值。
   const handleResume = useCallback(async () => {
@@ -400,12 +406,12 @@ export function useThreadMutations({
     } catch (e) {
       log.warn("app.resume_failed", "继续失败 thread=" + selected.id, e);
       const msg = t("继续失败：{msg}", { msg: toErrorMessage(e) });
-      setBackendText(msg);
+      setBackend("failed", msg);
       showToast(msg, "error");
     } finally {
       setResumePendingId((cur) => (cur === selected.id ? null : cur));
     }
-  }, [selected, resumePendingId, setPauseRequestedId, setResumePendingId, setThreads, residentKeepIds, setBackendText]);
+  }, [selected, resumePendingId, setPauseRequestedId, setResumePendingId, setThreads, residentKeepIds, setBackend]);
 
   const handleSidebarDelete = useCallback((id: string) => { void handleDelete(id); }, [handleDelete]);
   const handleSidebarArchive = useCallback((id: string, archived: boolean) => { void handleArchive(id, archived); }, [handleArchive]);

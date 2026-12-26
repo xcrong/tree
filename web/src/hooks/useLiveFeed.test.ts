@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import * as realReact from "react";
 import * as realClient from "../api/client";
 import * as realLog from "../log";
-import type { Branch, StreamEvent, Thread } from "../types";
+import type { BackendState, Branch, SetBackend, StreamEvent, Thread } from "../types";
 import { planSeg } from "../components/segPlan";
 import { inflightDetailsMissing, landThreadFull, mergeResidentSummary } from "../api/threads";
 import { shouldShowLive } from "../utils/visible";
@@ -217,14 +217,15 @@ function mount(initialThreads: Thread[]) {
   current = { values: [], effects: [], idx: 0, effIdx: 0 };
   let threads = initialThreads;
   let selectedThreadId = "th_1";
-  let backendText = "";
+  // 底栏 (状态, 文案) 成对捕获：state 是灯色/空闲态唯一依据，text 只展示。
+  let backend: { state: BackendState | ""; text: string } = { state: "", text: "" };
   let branches = [branch];
   const loaded = new Set<string>();
   const loadedRef = { current: loaded };
   const residentKeep = () => new Set(threads.map((t) => t.id));
   const setThreads: realReact.Dispatch<realReact.SetStateAction<Thread[]>> = (v) => { threads = typeof v === "function" ? (v as (p: Thread[]) => Thread[])(threads) : v; rerender(); };
   const setSelectedThreadId: realReact.Dispatch<realReact.SetStateAction<string>> = (v) => { selectedThreadId = typeof v === "function" ? (v as (p: string) => string)(selectedThreadId) : v; rerender(); };
-  const setBackendText: realReact.Dispatch<realReact.SetStateAction<string>> = (v) => { backendText = typeof v === "function" ? (v as (p: string) => string)(backendText) : v; rerender(); };
+  const setBackend: SetBackend = (state, text) => { backend = { state, text }; rerender(); };
   const setBranches: NonNullable<Parameters<typeof useLiveFeed>[0]["setBranches"]> = (v) => { branches = typeof v === "function" ? (v as (p: Branch[]) => Branch[])(branches) : v; rerender(); };
   // 命名为 hook 形式以经得起 react/rules-of-hooks 静态检查。
   function useRenderFeed() {
@@ -235,7 +236,7 @@ function mount(initialThreads: Thread[]) {
       threads,
       setThreads,
       setSelectedThreadId,
-      setBackendText,
+      setBackend,
       setBranches,
       loadedRef,
       residentKeep,
@@ -248,7 +249,8 @@ function mount(initialThreads: Thread[]) {
   return {
     get threads() { return threads; },
     get selected() { return selectedThreadId; },
-    get backendText() { return backendText; },
+    get backendText() { return backend.text; },
+    get backendState() { return backend.state; },
     get liveMap() { return current!.liveMap!; },
     setLiveMap: (v: Record<string, unknown>) => { current!.values[0] = v; rerender(); },
     loaded,
@@ -462,6 +464,7 @@ describe("useLiveFeed assistant_appended 一落盘即真值", () => {
     eventHandlers.onEvent?.({ type: "thread.tool_started", threadId: "th_1", callId: "call_1", seq: 3, payload: "exec" } as StreamEvent);
     await flush();
     expect(app.backendText).toBe("tool: exec");
+    expect(app.backendState).toBe("busy");
     expect(app.liveMap.th_1).toEqual(EMPTY_LIVE_BUF);
 
     // tool_finished 只带该条 toolresult，直接贴到尾部；assistant 不重复。
@@ -502,22 +505,38 @@ describe("useLiveFeed assistant_appended 一落盘即真值", () => {
 });
 
 // thread.interrupted 载荷扩到四值：paused/suspended 是可续跑停态，不得回退成 cancelled。
+// 底栏文案走 i18n（中文界面不得露出原始英文枚举），状态显式给。
 describe("useLiveFeed thread.interrupted 载荷四值透传", () => {
-  test("cancelled/interrupted/paused/suspended 原样落地，非法值回退 cancelled", () => {
+  test("cancelled/interrupted/paused/suspended 原样落地，非法值回退 cancelled；底栏文案是译文且状态显式", () => {
     const app = mount([full("th_1", { status: "running", rev: 5 })]);
     let seq = 2;
-    for (const [payload, expected] of [
-      ["paused", "paused"],
-      ["suspended", "suspended"],
-      ["interrupted", "interrupted"],
-      ["cancelled", "cancelled"],
-      ["bogus", "cancelled"],
+    for (const [payload, expected, expectedState, expectedText] of [
+      ["paused", "paused", "paused", "已暂停"],
+      ["suspended", "suspended", "paused", "已挂起"],
+      ["interrupted", "interrupted", "failed", "已中断"],
+      ["cancelled", "cancelled", "failed", "已取消"],
+      ["bogus", "cancelled", "failed", "已取消"],
     ] as const) {
       const rev = seq;
       getThreadImpl = async () => full("th_1", { status: expected, rev });
       eventHandlers.onEvent?.({ type: "thread.interrupted", threadId: "th_1", rev, baseRev: rev - 1, seq, payload } as StreamEvent);
       expect(app.threads[0].status).toBe(expected);
+      expect(app.backendState).toBe(expectedState);
+      expect(app.backendText).toBe(expectedText);
+      seq += 1;
+    }
+  });
+
+  // 缺陷锁定：旧实现把 optimistic 原始枚举直接写进底栏文案（setBackendText(optimistic)），
+  // 中文界面露出英文 paused/suspended，违反「用户可见文案一律走 i18n」；修复前本用例必挂。
+  test("paused/suspended 底栏文案是译文，不得露出原始枚举", () => {
+    const app = mount([full("th_1", { status: "running", rev: 5 })]);
+    let seq = 2;
+    for (const [payload, expected] of [["paused", "已暂停"], ["suspended", "已挂起"]] as const) {
+      getThreadImpl = async () => full("th_1", { status: payload, rev: seq });
+      eventHandlers.onEvent?.({ type: "thread.interrupted", threadId: "th_1", rev: seq, baseRev: seq - 1, seq, payload } as StreamEvent);
       expect(app.backendText).toBe(expected);
+      expect(app.backendText).not.toBe(payload);
       seq += 1;
     }
   });
@@ -591,6 +610,7 @@ describe("useLiveFeed 缺陷6 重试清掉失败 attempt 的 live 增量", () =>
     expect(live?.text ?? "").toBe("");
     expect(live?.thinking ?? "").toBe("");
     expect(app.backendText).toContain("重试中 1/20");
+    expect(app.backendState).toBe("retry");
     // 重试后流恢复：首个正式增量到达即撤掉「重试中」文案，底栏回到 running…。
     eventHandlers.onEvent?.({
       type: "thread.task_updated",
@@ -600,6 +620,7 @@ describe("useLiveFeed 缺陷6 重试清掉失败 attempt 的 live 增量", () =>
     } as StreamEvent);
     await flush();
     expect(app.backendText).toBe("running…");
+    expect(app.backendState).toBe("busy");
     expect((app.liveMap.th_1 as { text?: string } | undefined)?.text ?? "").toBe("重试成功正文");
   });
 });
