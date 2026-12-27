@@ -465,6 +465,16 @@ func (e *Engine) markConvDirtyLocked(id string) {
 	e.dirtyThreads[id] = true
 }
 
+// healCountsLocked 读侧校验发现派生计数与明细不符后的自愈落盘：标脏轻头并立即提交
+// （在 withTxLocked 内则由最外层统一提交）；只改计数、不碰 thread_big，slog.Warn 由调用方留痕。
+// 调用方须持有 e.mu，且内存中的计数已按明细重算。
+func (e *Engine) healCountsLocked(id string) {
+	e.markConvDirtyLocked(id)
+	if err := e.flushStateLocked(); err != nil {
+		slog.Warn("派生计数自愈回写失败", "thread", id, "err", logging.ErrText(err, 200))
+	}
+}
+
 // markBigDirtyLocked 标 thread_big 脏（调用方须持有 e.mu）：只在 Summary/Diff/Draft 或队列明细
 // （WakeQueue/BgJobs/PendingSteer）真被改写的变异点调用，随后经既有 save*Locked 落盘。
 // bigLoaded 仍是唯一的写回门槛：未载入（含懒载入读盘失败）时内存里还是零值/nil，

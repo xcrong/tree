@@ -224,14 +224,16 @@ type convHandle struct {
 	pauseReqd *domain.Status
 	// preArchive 是归档前状态（取消归档按它还原，见 setArchivedLocked）。
 	preArchive *domain.Status
-	summary    *string
-	draft      *string
-	pending    *[]domain.Message
-	recaps     *map[int]string
-	ws         []domain.Workspace
-	parentID   string
-	branchID   string
-	save       func()
+	// archiveID 是本次归档的归属标识 / 解封时要求匹配的归属标识（见 setArchivedLocked）。
+	archiveID *string
+	summary   *string
+	draft     *string
+	pending   *[]domain.Message
+	recaps    *map[int]string
+	ws        []domain.Workspace
+	parentID  string
+	branchID  string
+	save      func()
 }
 
 // label 返回归档/校验文案的对象前缀（含尾空格）。
@@ -249,6 +251,7 @@ func (h convHandle) label() string {
 // dirtyBig 路径会把零值写回 thread_big，把盘上的大字段与队列永久清零。
 // 保持未载入＝永不回写（markBigDirtyLocked/flushStateLocked 都只认 bigLoaded），
 // 下次访问再重试读盘：DB 恢复可读即可补上，不靠 save 路径反复打库。
+// 读侧自愈：此时轻头计数与 big 明细首次同时可得，不符则按明细重算并标脏落盘 + slog.Warn 留痕。
 func (e *Engine) ensureBigLocked(id string) bool {
 	t, isT := e.threads[id]
 	s, isS := e.subThreads[id]
@@ -258,6 +261,7 @@ func (e *Engine) ensureBigLocked(id string) bool {
 	if e.bigLoaded[id] {
 		return true
 	}
+	heal := false
 	if e.state != nil {
 		big, err := e.state.LoadBig(id)
 		if err != nil {
@@ -269,13 +273,29 @@ func (e *Engine) ensureBigLocked(id string) bool {
 			return false
 		}
 		if isT {
+			heal = t.WakeQueueCount != len(big.WakeQueue) || t.RunningBgJobs != domain.CountRunningBgJobs(big.BgJobs) ||
+				t.PendingSteerCount != len(big.PendingSteer)
+			if heal {
+				slog.Warn("Thread 队列计数与明细不符，按明细重算并回写", "thread", id,
+					"wakeQueueCount", t.WakeQueueCount, "wakeQueue", len(big.WakeQueue),
+					"runningBgJobs", t.RunningBgJobs, "runningBg", domain.CountRunningBgJobs(big.BgJobs),
+					"pendingSteerCount", t.PendingSteerCount, "pendingSteer", len(big.PendingSteer))
+			}
 			t.ApplyBig(big)
 		} else {
+			heal = s.PendingSteerCount != len(big.PendingSteer)
+			if heal {
+				slog.Warn("SubThread 队列计数与明细不符，按明细重算并回写", "thread", id,
+					"pendingSteerCount", s.PendingSteerCount, "pendingSteer", len(big.PendingSteer))
+			}
 			s.ApplyBig(big)
 		}
 	}
 	delete(e.bigLoadErr, id)
 	e.bigLoaded[id] = true
+	if heal {
+		e.healCountsLocked(id)
+	}
 	return true
 }
 
@@ -340,14 +360,31 @@ func (e *Engine) ensureMsgsLocked(id string) bool {
 		e.msgsLoadErr[id] = err
 		return false
 	}
+	// 读侧自愈：消息流载入后与轻头 MessageCount 首次同时可得，不符按消息流重算并回写。
+	heal := false
 	if isT {
+		if t.MessageCount != len(msgs) {
+			slog.Warn("Thread 消息计数与消息流不符，按消息流重算并回写", "thread", id,
+				"messageCount", t.MessageCount, "msgs", len(msgs))
+			t.MessageCount = len(msgs)
+			heal = true
+		}
 		t.Messages = msgs
 	} else {
+		if s.MessageCount != len(msgs) {
+			slog.Warn("SubThread 消息计数与消息流不符，按消息流重算并回写", "thread", id,
+				"messageCount", s.MessageCount, "msgs", len(msgs))
+			s.MessageCount = len(msgs)
+			heal = true
+		}
 		s.Messages = msgs
 	}
 	e.persisted[id] = len(msgs)
 	e.msgsLoaded[id] = true
 	delete(e.msgsLoadErr, id)
+	if heal {
+		e.healCountsLocked(id)
+	}
 	return true
 }
 
@@ -357,10 +394,10 @@ func (e *Engine) convLocked(id string) (convHandle, bool) {
 		return convHandle{}, false
 	}
 	if t, ok := e.threads[id]; ok {
-		return convHandle{id: id, kind: t.Kind, msgs: &t.Messages, status: &t.Status, pauseReqd: &t.PauseRequested, preArchive: &t.PreArchiveStatus, summary: &t.Summary, draft: &t.Draft, pending: &t.PendingSteer, recaps: &t.Recaps, ws: t.Workspaces, branchID: t.BranchID, save: func() { e.saveThreadLocked(t) }}, true
+		return convHandle{id: id, kind: t.Kind, msgs: &t.Messages, status: &t.Status, pauseReqd: &t.PauseRequested, preArchive: &t.PreArchiveStatus, archiveID: &t.ArchiveID, summary: &t.Summary, draft: &t.Draft, pending: &t.PendingSteer, recaps: &t.Recaps, ws: t.Workspaces, branchID: t.BranchID, save: func() { e.saveThreadLocked(t) }}, true
 	}
 	if s, ok := e.subThreads[id]; ok {
-		return convHandle{id: id, isSub: true, kind: s.Kind, msgs: &s.Messages, status: &s.Status, pauseReqd: &s.PauseRequested, preArchive: &s.PreArchiveStatus, summary: &s.Summary, draft: &s.Draft, pending: &s.PendingSteer, recaps: &s.Recaps, ws: s.Workspaces, parentID: s.ParentThreadID, branchID: s.BranchID, save: func() { e.saveSubThreadLocked(s) }}, true
+		return convHandle{id: id, isSub: true, kind: s.Kind, msgs: &s.Messages, status: &s.Status, pauseReqd: &s.PauseRequested, preArchive: &s.PreArchiveStatus, archiveID: &s.ArchiveID, summary: &s.Summary, draft: &s.Draft, pending: &s.PendingSteer, recaps: &s.Recaps, ws: s.Workspaces, parentID: s.ParentThreadID, branchID: s.BranchID, save: func() { e.saveSubThreadLocked(s) }}, true
 	}
 	return convHandle{}, false
 }

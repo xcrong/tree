@@ -267,7 +267,8 @@ func errText(err error) string {
 
 // lightHeader 抹掉大字段与队列明细，只保留轻头：Summary/Diff/Draft 与三个队列数组仅由
 // thread_big 承载，轻头只留计数。计数缺位（旧盘/存量迁移来源只有数组）时就地按数组派生，
-// 让任何来源写进状态库的轻头行计数都正确。
+// 让任何来源写进状态库的轻头行计数都正确。PreArchiveStatus/ArchiveID/PauseRequested 是
+// 归档与暂停判定的真相，随轻头原样保留（取消归档无需懒载 thread_big）。
 func lightHeader(h threadHeader) threadHeader {
 	h.Summary, h.Diff, h.Draft = "", nil, ""
 	h.WakeQueueCount, h.RunningBgJobs, h.PendingSteerCount = headerQueueCounts(h)

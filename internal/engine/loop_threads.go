@@ -17,26 +17,32 @@ import (
 
 // setArchivedLocked 置Thread archived/取消归档并落盘（ArchiveThread/SubThread 共用），
 // 回 (是否真变了, 变更前 rev, 变更后 rev)；rev 先 bump 再落盘，调用方随后发 thread.archived。
-// 归档把归档前状态记进 PreArchiveStatus（随轻头落盘），取消归档按它还原终态（与 pending），
+// 归档把归档前状态记进 PreArchiveStatus（随轻头落盘），并给本次新增归档的行盖上 archiveID（归档根 ID）；
+// 取消归档只解封归属 == archiveID 的行，并按 PreArchiveStatus 还原终态（与 pending），
 // 不可还原态回落 pending 并清空记录：状态真相只留后端一份，刷新/跨端一致，前端不再本地记忆。
+// 旧盘兼容：旧盘 archived 行无 ArchiveID（空归属），解封空归属的根时按空==空一并解封旧盘同批归档的后代，
+// 保留旧行为；解封非空归属的根时空归属后代不匹配、保持 archived，互不误伤。
 // 归档顺手清空在途队列（WakeQueue/BgJobs/PendingSteer）：归档语义为封存，防取消归档后旧输入复活
 // 在无主空隙里自然落盘（对 PendingSteer 还会绕过「封存不动版本」）。PendingSteer 两者都要清。
-func (e *Engine) setArchivedLocked(id string, want domain.Status) (bool, uint64, uint64, error) {
+func (e *Engine) setArchivedLocked(id string, want domain.Status, archiveID string) (bool, uint64, uint64, error) {
 	h, ok := e.convLocked(id)
 	if !ok {
 		return false, 0, 0, e.convUnreachableErrLocked(id)
 	}
 	if want == domain.StatusArchived {
-		// 重复归档幂等：已归档直接早退，否则会把 archived 记成归档前状态。
+		// 重复归档幂等：已归档直接早退，既不会把 archived 记成归档前状态，
+		// 也不会覆盖该行先前单独归档时的归属。
 		if *h.status == want {
 			return false, 0, 0, nil
 		}
 		*h.preArchive = *h.status
+		*h.archiveID = archiveID
 	} else {
-		// 取消归档只对仍在归档态的生效：已是终态/pending 时再取消必须 no-op，
+		// 取消归档只对仍在归档态且归属匹配的生效：已是终态/pending 时再取消必须 no-op，
 		// 否则 preArchive 早已清空 → 回落 pending，把刚还原的终态压回「待启动」
-		// （双击归档按钮、级联扫过已单独解封的子项、路由重试都会走到这里）。
-		if *h.status != domain.StatusArchived {
+		// （双击归档按钮、级联扫过已单独解封的子项、路由重试都会走到这里）；
+		// 归属不匹配则是别的归档封存的行（如先单独归档的子），保持 archived。
+		if *h.status != domain.StatusArchived || *h.archiveID != archiveID {
 			return false, 0, 0, nil
 		}
 		// 有可还原的归档前状态就还原（终态/pending），否则回落 pending——
@@ -46,6 +52,7 @@ func (e *Engine) setArchivedLocked(id string, want domain.Status) (bool, uint64,
 			want = pre
 		}
 		*h.preArchive = ""
+		*h.archiveID = ""
 	}
 	*h.status = want
 	// 归档清队列：明细都在 thread_big，清空了必须标 big 脏才写回盘面，
@@ -465,8 +472,9 @@ func (e *Engine) DeleteSubThread(subID string) error {
 // ArchiveThread 标 archived/取消归档：归档中断本Thread及SubThread运行（子由各自 runLoop 落
 // cancelled，尾态被 setStatus 的 archived 守卫吃掉），并级联归档整棵子树；文件留盘。
 // 级联必须做：父在侧栏隐藏后，SubThread的 parentThreadId 找不到父，会被当顶层行漏出来
-// （孤儿），必须与 Delete 同口径整棵子树一起翻状态。取消归档把子树里 archived 的
-// Thread一并解封：各自按自己落盘的 PreArchiveStatus 还原归档前状态（不可还原态回落 pending）。
+// （孤儿），必须与 Delete 同口径整棵子树一起翻状态。取消归档只解封属于本次父归档的
+// Thread（归属不匹配的行保持 archived）：各自按自己落盘的 PreArchiveStatus 还原归档前状态
+// （不可还原态回落 pending）。
 // 归档后 Prompt 禁发、禁开子（灰掉）；只有本方法能解封，
 // runLoop 尾态经 setStatus 守卫不得覆盖 archived。
 // 与 Delete 区分：Delete 只取消本Thread且跑中禁删（TryLock 快拒）；Archive 允许跑中
@@ -504,6 +512,12 @@ func (e *Engine) ArchiveThread(threadID string, archived bool) error {
 		e.cancelDFS(threadID)
 	}
 	branchID := t.BranchID
+	// 归档给本次新增归档的整棵子树盖同一个归档根 ID；取消归档只解封根自己带的那个归属。
+	// 旧盘根无归属（空）时匹配空归属后代，故旧库行为不变。
+	stamp := threadID
+	if !archived {
+		stamp = t.ArchiveID
+	}
 	// 归档是每个被翻状态的 Thread 的持久变更：逐条 bump 版本（setArchivedLocked 已先 bump 后落盘）。
 	type archivedChange struct {
 		id   string
@@ -515,7 +529,7 @@ func (e *Engine) ArchiveThread(threadID string, archived bool) error {
 	// 「父已封存、子还没」的半归档态（子会以孤儿行露出侧栏）。
 	txErr := e.withTxLocked(func() error {
 		for _, id := range ids {
-			ok, base, rev, aerr := e.setArchivedLocked(id, want)
+			ok, base, rev, aerr := e.setArchivedLocked(id, want, stamp)
 			if aerr != nil {
 				return aerr
 			}
@@ -573,7 +587,11 @@ func (e *Engine) ArchiveSubThread(subID string, archived bool) error {
 	if _, ok := e.convLocked(subID); !ok {
 		return e.convUnreachableErrLocked(subID)
 	}
-	changed, base, rev, aerr := e.setArchivedLocked(subID, want)
+	stamp := subID
+	if !archived {
+		stamp = s.ArchiveID
+	}
+	changed, base, rev, aerr := e.setArchivedLocked(subID, want, stamp)
 	if aerr != nil {
 		return aerr
 	}

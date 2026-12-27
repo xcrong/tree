@@ -657,6 +657,36 @@ func TestArchiveKeepsArchivedAfterRun(t *testing.T) {
 	}
 }
 
+// TestArchiveOwnershipKeepsSeparatelyArchivedChild 归档归属：
+// 子先单独归档（带上自己的归档标识），随后父归档不得覆盖子已有归属；
+// 取消父归档只解封本次父归档带上的行，子必须保持 archived，父按 PreArchiveStatus 还原。
+// 修复前 collectSubtreeLocked 逐行解封全部后代，会把子连带解封。
+func TestArchiveOwnershipKeepsSeparatelyArchivedChild(t *testing.T) {
+	ctx := context.Background()
+	e := New(nil, events.NewEventBus(), tools.NewRegistry())
+	parent := e.CreateThread(ctx, "父", []domain.Workspace{{Path: t.TempDir()}})
+	e.mu.Lock()
+	e.threads[parent.ID].Status = domain.StatusSucceeded
+	e.subThreads["th_child"] = &domain.SubThread{ID: "th_child", ParentThreadID: parent.ID, Kind: domain.KindWorker, Title: "子", Status: domain.StatusFailed}
+	e.threads[parent.ID].Children = append(e.threads[parent.ID].Children, "th_child")
+	e.mu.Unlock()
+	if err := e.ArchiveSubThread("th_child", true); err != nil {
+		t.Fatalf("单独归档子失败: %v", err)
+	}
+	if err := e.ArchiveThread(parent.ID, true); err != nil {
+		t.Fatalf("归档父失败: %v", err)
+	}
+	if err := e.ArchiveThread(parent.ID, false); err != nil {
+		t.Fatalf("取消归档父失败: %v", err)
+	}
+	if got, _ := e.GetThread(parent.ID); got.Status != domain.StatusSucceeded {
+		t.Fatalf("父取消归档应按 PreArchiveStatus 还原 succeeded，实际 %s", got.Status)
+	}
+	if got, _ := e.GetSubThread("th_child"); got.Status != domain.StatusArchived {
+		t.Fatalf("单独归档的子不得被父取消归档连带解封，实际 %s", got.Status)
+	}
+}
+
 // TestCreateBranchRootPathTitle 锁定根路径标题分歧：filepath.Base("/")=="/"，
 // 在线 CreateBranch 与离线 tree open 必须同口径回退 TempBranchTitle。
 func TestCreateBranchRootPathTitle(t *testing.T) {

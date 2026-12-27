@@ -56,6 +56,9 @@ type threadHeader struct {
 	Status         Status
 	// PreArchiveStatus 是归档前状态（取消归档按它还原；旧盘缺键=零值，回落 pending）。
 	PreArchiveStatus Status
+	// ArchiveID 是归档归属标识（一次归档盖归档根 ID；旧盘缺键=空归属，见 domain.Thread.ArchiveID）。
+	// 住轻头：取消归档判定归属时无需懒载 thread_big。
+	ArchiveID string
 	// PauseRequested 是已受理未落态的暂停请求（见 domain.Thread.PauseRequested）；
 	// 住轻头：它是跨崩溃的判定状态，重启 ResumeInterrupted 一读就要，不该再懒载 thread_big。
 	PauseRequested  Status
@@ -92,7 +95,7 @@ func headerOfThread(t Thread) threadHeader {
 	return threadHeader{
 		ID: t.ID, BranchID: t.BranchID, ParentThreadID: "",
 		Children: t.Children,
-		Kind:     t.Kind, Title: t.Title, Status: t.Status, PreArchiveStatus: t.PreArchiveStatus,
+		Kind:     t.Kind, Title: t.Title, Status: t.Status, PreArchiveStatus: t.PreArchiveStatus, ArchiveID: t.ArchiveID,
 		PauseRequested: t.PauseRequested,
 		Summary:        t.Summary, Diff: t.Diff, Verdict: t.Verdict,
 		Workspaces: t.Workspaces, ProviderID: t.ProviderID, Model: t.Model,
@@ -106,7 +109,7 @@ func headerOfThread(t Thread) threadHeader {
 func headerOfSubThread(s SubThread) threadHeader {
 	return threadHeader{
 		ID: s.ID, BranchID: s.BranchID, ParentThreadID: s.ParentThreadID,
-		Kind: s.Kind, Title: s.Title, Status: s.Status, PreArchiveStatus: s.PreArchiveStatus,
+		Kind: s.Kind, Title: s.Title, Status: s.Status, PreArchiveStatus: s.PreArchiveStatus, ArchiveID: s.ArchiveID,
 		PauseRequested: s.PauseRequested,
 		Summary:        s.Summary, Diff: s.Diff, Verdict: s.Verdict,
 		Workspaces: s.Workspaces, ProviderID: s.ProviderID, Model: s.Model,
@@ -130,7 +133,7 @@ func (h threadHeader) thread(msgs []Message) Thread {
 	wakeQueueCount, runningBgJobs, pendingSteerCount := headerQueueCounts(h)
 	return Thread{
 		ID: h.ID, BranchID: h.BranchID,
-		Kind: h.Kind, Title: h.Title, Status: h.Status, PreArchiveStatus: h.PreArchiveStatus,
+		Kind: h.Kind, Title: h.Title, Status: h.Status, PreArchiveStatus: h.PreArchiveStatus, ArchiveID: h.ArchiveID,
 		PauseRequested: h.PauseRequested,
 		Messages:       msgs,
 		Summary:        h.Summary, Diff: h.Diff, Verdict: h.Verdict,
@@ -154,7 +157,7 @@ func (h threadHeader) subThread(msgs []Message) SubThread {
 	_, _, pendingSteerCount := headerQueueCounts(h)
 	return SubThread{
 		ID: h.ID, BranchID: h.BranchID, ParentThreadID: h.ParentThreadID,
-		Kind: h.Kind, Title: h.Title, Status: h.Status, PreArchiveStatus: h.PreArchiveStatus,
+		Kind: h.Kind, Title: h.Title, Status: h.Status, PreArchiveStatus: h.PreArchiveStatus, ArchiveID: h.ArchiveID,
 		PauseRequested: h.PauseRequested,
 		Messages:       msgs,
 		Summary:        h.Summary, Diff: h.Diff, Verdict: h.Verdict,

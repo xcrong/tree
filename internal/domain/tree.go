@@ -118,6 +118,11 @@ type Thread struct {
 	// 归档后 Status 只剩单值 archived，取消归档要还原终态只能靠它落盘：后端是唯一真相，
 	// 前端不再本地记忆（刷新/跨端一致）。
 	PreArchiveStatus Status
+	// ArchiveID 是「哪一次归档把本行封存」的归属标识（一次归档给整棵新增归档的子树盖同一个归档根 ID，
+	// 取消归档只解封归属匹配的行，已归档行保留自己的归属）。旧盘缺键=空归属：
+	// 解封空归属根时按空==空一并解封旧盘同批归档的后代（保留旧行为、不误伤新归属的行）；
+	// 解封有归属的根时空归属后代不匹配，故旧盘早已单独归档的子不会被连带解封。
+	ArchiveID string
 	// PauseRequested 是已受理但还没在边界落盘的暂停请求（空=无请求；paused=用户手动暂停，
 	// suspended=系统暂停）。落盘是唯一能跨崩溃存活的真相（旧盘缺键=零值=无请求）；
 	// 崩溃落在「点暂停→边界落盘」之间时，重启靠它保住用户暂停意图（见 ResumeInterrupted）。
@@ -206,6 +211,8 @@ type SubThread struct {
 	Status         Status
 	// PreArchiveStatus 口径同 Thread.PreArchiveStatus：取消归档按它还原归档前状态。
 	PreArchiveStatus Status
+	// ArchiveID 口径同 Thread.ArchiveID（单独归档的子有独立归属，不被父级取消归档连带解封）。
+	ArchiveID string
 	// PauseRequested 口径同 Thread.PauseRequested（SubThread 也可被 PauseThread 手动暂停）。
 	PauseRequested    Status
 	Messages          []Message
