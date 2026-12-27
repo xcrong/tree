@@ -55,6 +55,7 @@ func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string,
 	// 交接重启成功后由 updater 调 finish：svc.Shutdown 先释放端口，再按 pid+token 归属删 pidfile。
 	// 这里先包一层闭包，等 serve.Start 成功后给 finish 赋真实实现。
 	upd.SetQuit(func() { finish() })
+	upd.SetStartFailure(writeStartFailure)
 	var handoverStdio io.Writer
 	if ds != nil {
 		logFile, err := os.OpenFile(daemonLogPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -72,6 +73,7 @@ func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string,
 			h.Env = append(h.Env, daemonEnv+"=1")
 			h.Stdio, h.Detach = handoverStdio, true
 		}
+		h.Preflight = preflightConfig
 		return h
 	})
 	svc, err := serve.Start(serve.Options{
@@ -85,8 +87,11 @@ func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string,
 		BindRetry:     bindRetry,
 	})
 	if err != nil {
+		writeStartFailure(err.Error())
 		return err
 	}
+	// 端口已绑定、状态加载完成：清掉上次启动失败留痕。
+	clearStartFailure()
 	// 线上 bin 更新重启交接：交接前引擎收尾标 interrupted 落盘（见 engine.PrepareRestart），
 	// 新进程 serve 前由 ResumeInterrupted 续跑被打断的 turn（serve.Start 内已调）。
 	upd.SetPrepareRestart(svc.Engine().PrepareRestart)
@@ -98,6 +103,9 @@ func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string,
 		svc.Shutdown()
 		if ds != nil {
 			ds.removePidfileIfOwned()
+		}
+		if daemonLogFlush != nil {
+			daemonLogFlush()
 		}
 	})
 	// 后台模式下直接复用 daemonSession.stopCh，让 /api/shutdown、信号、托盘退出

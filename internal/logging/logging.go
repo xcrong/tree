@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"os"
@@ -174,6 +175,7 @@ var eventByMsg = map[string]string{
 	"关闭服务，同步 Thread":         "shutdown_sync",
 	"在线更新完成，交接重启":            "update_restarting",
 	"重启定位二进制失败":              "restart_locate_failed",
+	"交接重启自检失败，保持当前进程存活":      "restart_preflight_failed",
 	"交接重启拉起新实例失败，保持当前进程存活":   "restart_failed",
 	"重启收尾完成":                 "restart_prepare_done",
 	"重启收尾超时，仍有Thread未退出直接重启": "restart_prepare_timeout",
@@ -548,6 +550,12 @@ type rotateWriter struct {
 	size     int64
 }
 
+// NewRotatingWriter 打开按大小轮转的追加日志（0600，上限 rotateMaxBytes，保留 rotateKeep 代），
+// 供非 slog 的裸文本日志（如 ta.log）复用现成 rotateWriter，不另造框架；调用方负责 Close。
+func NewRotatingWriter(path string) (io.WriteCloser, error) {
+	return newRotateWriter(path, rotateMaxBytes, rotateKeep)
+}
+
 func newRotateWriter(path string, maxBytes int64, keep int) (*rotateWriter, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -559,6 +567,16 @@ func newRotateWriter(path string, maxBytes int64, keep int) (*rotateWriter, erro
 		size = st.Size()
 	}
 	return &rotateWriter{path: path, maxBytes: maxBytes, keep: keep, file: f, size: size}, nil
+}
+
+// Close 关闭当前日志文件（幂等）。
+func (w *rotateWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		return nil
+	}
+	return w.file.Close()
 }
 
 func (w *rotateWriter) Write(p []byte) (int, error) {

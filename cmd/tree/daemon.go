@@ -151,6 +151,8 @@ func runDaemonStart(o serveOptions, useTray bool) error {
 	}
 
 	logPath := daemonLogPath()
+	// 新一轮启动前清掉上次失败留痕，避免子进程没来得及写原因时 status 读到旧原因。
+	clearStartFailure()
 	cmd, err := startDaemonProcess(logPath)
 	if err != nil {
 		return fmt.Errorf("启动后台进程失败: %w", err)
@@ -165,6 +167,7 @@ func runDaemonStart(o serveOptions, useTray bool) error {
 			probe = pf.URL
 		}
 		if healthOK(probe, healthTimeout) {
+			clearStartFailure()
 			pid, mode, url := cmd.Process.Pid, "web", probe
 			if useTray {
 				mode = "tray"
@@ -177,11 +180,17 @@ func runDaemonStart(o serveOptions, useTray bool) error {
 		}
 		select {
 		case err := <-exited:
+			if _, ok := readStartFailure(); !ok {
+				writeStartFailure(fmt.Sprintf("后台进程提前退出：%v", err))
+			}
 			removeStalePidfileFor(cmd.Process.Pid)
 			return fmt.Errorf("后台进程提前退出：%v\n%s", err, tailLog(logPath))
 		case <-time.After(daemonPollWait):
 		}
 		if time.Now().After(deadline) {
+			if _, ok := readStartFailure(); !ok {
+				writeStartFailure(fmt.Sprintf("后台服务 %s/api/health 在 %s 内未就绪", probe, daemonMaxWait))
+			}
 			abortStartedChild(cmd)
 			return fmt.Errorf("后台服务 %s/api/health 在 %s 内未就绪，已停止刚拉起的进程，请查看日志 %s\n%s",
 				probe, daemonMaxWait, logPath, tailLog(logPath))
@@ -316,18 +325,22 @@ func runStatus() error {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			fmt.Println(errNotRunning)
+			printLastStartFailure()
 			return errStatusNotRunning
 		}
 		fmt.Printf("%s（%v）\n", errNotRunning, err)
+		printLastStartFailure()
 		return errStatusNotRunning
 	}
 	if !processAlive(pf.PID) {
 		removePidfileIf(pf)
 		fmt.Printf("%s（pid %d 已退出，已清理过期 pidfile）\n", errNotRunning, pf.PID)
+		printLastStartFailure()
 		return errStatusNotRunning
 	}
 	if pf.URL == "" || !healthOK(pf.URL, healthTimeout) {
 		fmt.Printf("%s（pid %d 健康探测失败）\n", errNotRunning, pf.PID)
+		printLastStartFailure()
 		return errStatusNotRunning
 	}
 	fmt.Println("tree 运行中")
@@ -337,6 +350,7 @@ func runStatus() error {
 	fmt.Printf("  URL: %s\n", pf.URL)
 	fmt.Printf("  版本: %s\n", pf.Version)
 	fmt.Printf("  运行时间: %s\n", formatUptime(pf.StartedAt))
+	printLastStartFailure()
 	return nil
 }
 
@@ -377,7 +391,19 @@ func healthOK(base string, timeout time.Duration) bool {
 }
 
 func tailLog(path string) string {
-	data, err := os.ReadFile(path)
+	// ta.log 虽已按大小轮转，失败时只读末尾一小段，不把整文件读进内存。
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Sprintf("（日志不可读 %s: %v）", path, err)
+	}
+	defer f.Close()
+	const maxRead = 64 << 10
+	if st, err := f.Stat(); err == nil && st.Size() > maxRead {
+		if _, err := f.Seek(st.Size()-maxRead, io.SeekStart); err != nil {
+			return fmt.Sprintf("（日志不可读 %s: %v）", path, err)
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxRead))
 	if err != nil {
 		return fmt.Sprintf("（日志不可读 %s: %v）", path, err)
 	}

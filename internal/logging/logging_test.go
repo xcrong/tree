@@ -196,3 +196,34 @@ func TestEventForRejectionOp(t *testing.T) {
 		}
 	}
 }
+
+// TestNewRotatingWriter 锁 ta.log 复用入口：0600 权限、按大小轮转保留代数。
+func TestNewRotatingWriter(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ta.log")
+	w, err := NewRotatingWriter(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("日志权限应为 0600: %v %v", fi, err)
+	}
+	if _, err := w.Write([]byte("line1\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// 小上限重开验证轮转（复用既有内容并触发 .1 归档）。
+	rw, err := newRotateWriter(path, 8, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	if _, err := rw.Write([]byte("line2\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path + ".1"); err != nil {
+		t.Fatalf("超限应生成 .1 归档: %v", err)
+	}
+}

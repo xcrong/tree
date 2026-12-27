@@ -71,6 +71,19 @@ func Start(o Options) (*Service, error) {
 		cfgPath = "未知(" + cfgErr.Error() + ")"
 	}
 	slog.Info("tree 启动", "version", version.String(), "config", cfgPath, "log", logPath)
+	// 交接重启窗口先占端口再开状态库：bbolt 开库锁等待上限 5s，
+	// 若等旧进程退出后才开库、开库又超时，就会两边都退导致服务停摆。
+	// 绑定成功后任一步失败都必须释放监听（defer 兜底所有错误返回）。
+	ln, err := listenWithRetry(o.Addr, o.BindRetry)
+	if err != nil {
+		return nil, err
+	}
+	bound := false
+	defer func() {
+		if !bound {
+			_ = ln.Close()
+		}
+	}()
 	cfg, err := loadFullConfig(cfgPath, cfgErr)
 	if err != nil {
 		return nil, err
@@ -167,14 +180,10 @@ func Start(o Options) (*Service, error) {
 	if o.EmbeddedFS != nil {
 		srv.SetEmbeddedFS(o.EmbeddedFS)
 	}
-	ln, err := listenWithRetry(o.Addr, o.BindRetry)
-	if err != nil {
-		return nil, err
-	}
-	hs := &http.Server{Handler: srv.Handler()}
 	// 端口已占下再续跑被打断的 turn：Listen 失败（端口被占）直接退出时不白跑一轮；
 	// resolver/MCP 已在上方接好，续跑 loop 与正常 turn 同路径。
 	eng.ResumeInterrupted()
+	hs := &http.Server{Handler: srv.Handler()}
 	realAddr := ln.Addr().String()
 	s := &Service{
 		URL:       BrowserURL(realAddr),
@@ -185,6 +194,7 @@ func Start(o Options) (*Service, error) {
 		hs:        hs,
 		ln:        ln,
 	}
+	bound = true
 	slog.Info("tree serve 就绪", "url", s.URL, "active", "见 /api/branches")
 	return s, nil
 }

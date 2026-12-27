@@ -40,6 +40,7 @@ type Server struct {
 	mcpStore      MCPStore            // nil=MCP 未启用（main 组装时 SetMCP；未启用时列表返回空不 404）
 	term          *terminalInstances  // 常驻终端管理器（unix 实现；非 unix 为 nil）
 	idem          *idemCache          // 命令幂等缓存（Idempotency-Key；见 http_idempotency.go）
+	clientLogs    *clientLogLimiter   // 前端日志全局+每来源限速（见 client_log_limit.go）
 	trustedHosts  map[string]struct{} // 显式信任的 Host 名（小写，--trusted-host；见 http_origin_guard.go）
 	shutdownToken string              // 后台模式随机 token；空=不注册 /api/shutdown（404）
 	onShutdown    func()              // 鉴权通过后异步触发优雅关闭（由 cmd/tree 注入）
@@ -106,7 +107,7 @@ func NewServer(eng ThreadStore, bus *EventBus, staticDir string) *Server {
 	if staticDir == "" {
 		staticDir = resolveStaticDir("")
 	}
-	s := &Server{eng: eng, bus: bus, staticDir: staticDir, idem: newIdemCache()}
+	s := &Server{eng: eng, bus: bus, staticDir: staticDir, idem: newIdemCache(), clientLogs: newClientLogLimiter()}
 	s.initTerminal()
 	// 来源圃栏包在最外层：本地服务无鉴权，跨站网页/rebinding 域名不得碰到任何路由。
 	s.handler = s.guardOrigin(s.routes())

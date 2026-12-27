@@ -160,6 +160,10 @@ func newStartCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				// 后台子进程自己把 stdio 接到轮转 ta.log（父进程 ta start 就绪后即退出）。
+				if err := redirectDaemonStdio(daemonLogPath()); err != nil {
+					fmt.Fprintf(os.Stderr, "ta.log 轮转接管失败，沿用继承日志句柄: %v\n", err)
+				}
 				return runWithOptions(opts, useTray, ds)
 			}
 			return runDaemonStart(opts, useTray)

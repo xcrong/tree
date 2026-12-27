@@ -90,6 +90,9 @@ type Updater struct {
 	// quit 是进程退出回调：桌面壳注入 app.Quit，CLI 交接重启注入 finish
 	// （svc.Shutdown 释放端口 + 按归属删 pidfile）；nil 时 os.Exit(0)。
 	quit func()
+	// startFailure 由 CLI 注入：交接自检/拉起失败时把可读原因落盘 start.json，
+	// 保活旧进程的同时让 ta status 能报出上次启动为何失败。
+	startFailure func(reason string)
 
 	// opMu 串行化在线更新与回滚（含成功后的「重启待定」窗口），刻意不并进 u.mu：
 	// u.mu 护的是 CheckUpdate 缓存，临界区只几条赋值、且缓存查询必须随时可并发；
@@ -149,6 +152,16 @@ func (u *Updater) SetRestartHandover(fn func() RestartHandover) { u.handover = f
 
 // SetQuit 注入退出回调（桌面 app.Quit / CLI finish）；未注入时 os.Exit(0)。
 func (u *Updater) SetQuit(fn func()) { u.quit = fn }
+
+// SetStartFailure 注入启动失败留痕回调（main 组装时调一次）。
+func (u *Updater) SetStartFailure(fn func(reason string)) { u.startFailure = fn }
+
+// reportStartFailure 把交接失败原因交给宿主留痕；未注入时静默（日志已记）。
+func (u *Updater) reportStartFailure(reason string) {
+	if u.startFailure != nil {
+		u.startFailure(reason)
+	}
+}
 
 // quitApp 按注入回调收尾退出；未注入时直接结束进程。
 func (u *Updater) quitApp() {

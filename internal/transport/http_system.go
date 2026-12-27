@@ -216,7 +216,18 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 // postClientLog 接收前端日志（web/src/log.ts）：校验后写入统一落盘日志，
 // event=frontend.<name>（如 frontend.api.http_error），detail/path 作附加字段；
 // 非法 level/event 回落 warn/frontend_log，字段截断，body 上限 8KB，密钥禁止经此通道上传。
+// 全局 + 每来源限速（见 client_log_limit.go）：超限丢弃回 429 并按窗口汇总一条告警，
+// 前端忽略本通道响应状态，故不破坏既有契约。
 func (s *Server) postClientLog(w http.ResponseWriter, r *http.Request) {
+	if ok, dropped := s.clientLogs.admit(clientLogSource(r.RemoteAddr), time.Now()); !ok {
+		if dropped > 0 {
+			slog.Warn("前端日志超限已丢弃", "event", "frontend_log_throttled",
+				"dropped", dropped, "window", clientLogReportEvery.String())
+		}
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
 	var body struct {
 		Level   string `json:"level"`
 		Event   string `json:"event"`
