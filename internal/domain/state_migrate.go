@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -201,7 +202,7 @@ func (s *StateStore) markLegacyMigrated(highWater int) error {
 			return fmt.Errorf("写线程 ID 高水位失败: %w", err)
 		}
 		for k, v := range map[string]string{
-			metaSchemaVersion:      stateSchemaVersion,
+			metaSchemaVersion:      strconv.Itoa(stateSchemaVersion),
 			metaLegacyMigratedAt:   time.Now().UTC().Format(time.RFC3339Nano),
 			metaLegacyMigratedFrom: legacyMigrationRelease,
 		} {

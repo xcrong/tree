@@ -3,6 +3,7 @@ package domain
 import (
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -493,5 +494,64 @@ func TestUpgradeStateLayoutRejectsCorruptIDHighWater(t *testing.T) {
 	if s, err := OpenStateStore(dir); err == nil {
 		_ = s.Close()
 		t.Fatalf("既有水位损坏时升级必须失败，实际打开成功")
+	}
+}
+
+// 盘上库版本高于代码版本时必须 fail-fast 拒绝打开：旧实现只判 ==，把 "3" 当未升级库
+// 走 v1→v2 重写（lightHeader 结构体往返丢未知键），末尾还把版本写回 "2"＝降级覆盖新版库。
+// 修前必红依据：OpenStateStore 返回 nil（断言 1 红）、schema_version 与轻头行字节被改写（断言 2 红）。
+func TestUpgradeStateLayoutRejectsNewerSchemaVersion(t *testing.T) {
+	dir := t.TempDir()
+	seedV1StateDB(t, dir, map[string]threadHeader{
+		"th_1": {
+			ID: "th_1", BranchID: "b1", Kind: KindWorker, Title: "新版库", Status: StatusSucceeded,
+			WakeQueue:    []Block{{Kind: "done", Name: "th_9", Args: "spawn", Text: "新版队列"}},
+			MessageCount: 1,
+		},
+	}, nil)
+	const newer = "3"
+	seedRawBucketRow(t, dir, bucketMeta, metaSchemaVersion, []byte(newer))
+
+	// 全库字节快照：拒绝打开时不仅 schema_version，任何桶任何行都不许被改写。
+	snapshot := func() map[string]map[string][]byte {
+		t.Helper()
+		db, err := bbolt.Open(filepath.Join(dir, stateDBName), 0o600, &bbolt.Options{Timeout: 5 * time.Second})
+		if err != nil {
+			t.Fatalf("打开快照句柄失败: %v", err)
+		}
+		defer func() { _ = db.Close() }()
+		out := map[string]map[string][]byte{}
+		if err := db.View(func(tx *bbolt.Tx) error {
+			return tx.ForEach(func(bucket []byte, b *bbolt.Bucket) error {
+				rows := map[string][]byte{}
+				if err := b.ForEach(func(k, v []byte) error {
+					rows[string(k)] = append([]byte(nil), v...)
+					return nil
+				}); err != nil {
+					return err
+				}
+				out[string(bucket)] = rows
+				return nil
+			})
+		}); err != nil {
+			t.Fatalf("读全库快照失败: %v", err)
+		}
+		return out
+	}
+	before := snapshot()
+	if got := string(before[string(bucketMeta)][metaSchemaVersion]); got != newer {
+		t.Fatalf("快照 schema_version 应为 %s，实际 %q", newer, got)
+	}
+
+	s, err := OpenStateStore(dir)
+	if err == nil {
+		_ = s.Close()
+		t.Fatalf("库版本 %s 高于代码版本时必须拒绝打开，实际打开成功", newer)
+	}
+	if !strings.Contains(err.Error(), "高于") {
+		t.Fatalf("错误须说明库版本高于代码版本，实际 %v", err)
+	}
+	if after := snapshot(); !reflect.DeepEqual(before, after) {
+		t.Fatalf("拒绝打开不得改写库内 schema_version 与任何行：前 %v 后 %v", before, after)
 	}
 }

@@ -36,9 +36,9 @@ const (
 	// metaIDHighWater 是 th_N 序列的单调高水位（整数字符串）：与线程行同事务推进，只增不减。
 	// 没有它时 ID 只能从现存行推算，删掉最大号/库读成空集后新线程会重号，追加进别人的消息流。
 	metaIDHighWater = "id_high_water"
-	// stateSchemaVersion 是状态库布局版本（见 state_upgrade.go）："1" 明细数组在轻头行，
-	// "2" 明细数组搬进 thread_big、轻头只留计数。
-	stateSchemaVersion = "2"
+	// stateSchemaVersion 是状态库布局版本（见 state_upgrade.go）：1 明细数组在轻头行，
+	// 2 明细数组搬进 thread_big、轻头只留计数。按整数比较，高于本版本的库必须拒绝打开。
+	stateSchemaVersion = 2
 )
 
 // StateStore 是一次 OpenStateStore 的句柄；bbolt.DB 自身保证并发事务串行化。
@@ -134,6 +134,17 @@ func OpenStateStore(dir string) (*StateStore, error) {
 		return nil, fmt.Errorf("打开状态库失败: %w", err)
 	}
 	s := &StateStore{db: db, key: key}
+	// 版本门禁必须在任何写事务之前：比代码更新的库一律 fail-fast 拒绝打开，
+	// 绝不能被 ensureBuckets / legacy 迁移 / 布局升级改写或降级。
+	ver, err := s.schemaVersion()
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := rejectNewerSchemaVersion(ver); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := s.ensureBuckets(); err != nil {
 		_ = db.Close()
 		return nil, err

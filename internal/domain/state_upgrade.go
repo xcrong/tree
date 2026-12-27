@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 
 	"go.etcd.io/bbolt"
 )
@@ -20,14 +21,27 @@ import (
 
 // upgradeStateLayout 把旧布局的库升到当前版本；已是当前版本直接返回（热路径只多一次 View）。
 func (s *StateStore) upgradeStateLayout() error {
-	upToDate, err := s.schemaUpToDate()
-	if err != nil || upToDate {
+	ver, err := s.schemaVersion()
+	if err != nil {
+		return err
+	}
+	if ver == stateSchemaVersion {
+		return nil
+	}
+	if err := rejectNewerSchemaVersion(ver); err != nil {
 		return err
 	}
 	return s.db.Update(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(bucketMeta)
-		if string(meta.Get([]byte(metaSchemaVersion))) == stateSchemaVersion {
+		cur, err := schemaVersionOf(tx)
+		if err != nil {
+			return err
+		}
+		if cur == stateSchemaVersion {
 			return nil
+		}
+		if err := rejectNewerSchemaVersion(cur); err != nil {
+			return err
 		}
 		bThreads := tx.Bucket(bucketThreads)
 		bBig := tx.Bucket(bucketThreadBig)
@@ -132,16 +146,47 @@ func (s *StateStore) upgradeStateLayout() error {
 		if err := bumpIDHighWater(meta, highWater); err != nil {
 			return fmt.Errorf("写线程 ID 高水位失败: %w", err)
 		}
-		return meta.Put([]byte(metaSchemaVersion), []byte(stateSchemaVersion))
+		return meta.Put([]byte(metaSchemaVersion), []byte(strconv.Itoa(stateSchemaVersion)))
 	})
 }
 
-// schemaUpToDate 读 meta 桶的布局版本判断是否已是当前版本（缺键=未升级的历史库）。
-func (s *StateStore) schemaUpToDate() (bool, error) {
-	var ok bool
+// schemaVersion 读 meta 桶的布局版本（缺键=未升级的历史库，按 0 计）。
+func (s *StateStore) schemaVersion() (int, error) {
+	var v int
 	err := s.db.View(func(tx *bbolt.Tx) error {
-		ok = string(tx.Bucket(bucketMeta).Get([]byte(metaSchemaVersion))) == stateSchemaVersion
-		return nil
+		var verr error
+		v, verr = schemaVersionOf(tx)
+		return verr
 	})
-	return ok, err
+	return v, err
+}
+
+// schemaVersionOf 在给定事务内解析布局版本；值不可解析按损坏返错，绝不猜版本。
+func schemaVersionOf(tx *bbolt.Tx) (int, error) {
+	b := tx.Bucket(bucketMeta)
+	if b == nil {
+		return 0, nil
+	}
+	raw := b.Get([]byte(metaSchemaVersion))
+	if raw == nil {
+		return 0, nil
+	}
+	v, err := strconv.Atoi(string(raw))
+	if err != nil {
+		return 0, fmt.Errorf("状态库布局版本损坏 %q: %w", raw, err)
+	}
+	if v < 1 {
+		return 0, fmt.Errorf("状态库布局版本非法 %q（须为正整数）", raw)
+	}
+	return v, nil
+}
+
+// rejectNewerSchemaVersion 拦住比当前代码更新的库：旧代码只判 ==，会把新库当旧库重写
+// （lightHeader 结构体往返丢未知键）并把版本号写回旧值，等于降级覆盖新版库。
+func rejectNewerSchemaVersion(dbVer int) error {
+	if dbVer <= stateSchemaVersion {
+		return nil
+	}
+	return fmt.Errorf("状态库布局版本 %d 高于当前代码支持的版本 %d，拒绝打开以防降级覆盖；请升级程序后再打开",
+		dbVer, stateSchemaVersion)
 }

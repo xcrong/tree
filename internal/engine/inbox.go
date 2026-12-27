@@ -17,12 +17,19 @@ func (e *Engine) clearUnreadLocked(threadID string) {
 	}
 }
 
-// markThreadSeenLocked 把未读顶层 Thread 置已读：bump rev → 落盘 meta → 发 thread.seen（调用方须持 e.mu）。
-// 返回变更前的 rev 与新 rev；未读本就为 false 时不调用，确保 no-op 不动 rev 也不发事件。
-func (e *Engine) markThreadSeenLocked(t *domain.Thread) (base, rev uint64) {
+// markThreadSeenStateLocked 只改内存并标脏（调用方须持 e.mu）：
+// 单条路径随后发 thread.seen；批量路径在 withTxLocked 内调用并收齐变更，提交后再发包。
+func (e *Engine) markThreadSeenStateLocked(t *domain.Thread) (base, rev uint64) {
 	t.Unread = false
 	base, rev = e.bumpRevLocked(t.ID)
 	e.saveThreadLocked(t)
+	return base, rev
+}
+
+// markThreadSeenLocked 把未读顶层 Thread 置已读：bump rev → 落盘 meta → 发 thread.seen（调用方须持 e.mu）。
+// 返回变更前的 rev 与新 rev；未读本就为 false 时不调用，确保 no-op 不动 rev 也不发事件。
+func (e *Engine) markThreadSeenLocked(t *domain.Thread) (base, rev uint64) {
+	base, rev = e.markThreadSeenStateLocked(t)
 	e.bus.Publish(events.Event{
 		Type:     events.EventThreadSeen,
 		ThreadID: t.ID,
@@ -50,7 +57,8 @@ func (e *Engine) MarkThreadSeen(threadID string) (bool, error) {
 	return true, nil
 }
 
-// MarkAllThreadsSeen 清掉全部未读顶层 Thread，每条各自 bump/落盘/发 thread.seen，回清掉的条数。
+// MarkAllThreadsSeen 清掉全部未读顶层 Thread：整批合成单个状态库事务提交，
+// 提交成功后再逐条发 thread.seen，回清掉的条数。
 func (e *Engine) MarkAllThreadsSeen() (int, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -61,8 +69,30 @@ func (e *Engine) MarkAllThreadsSeen() (int, error) {
 		}
 	}
 	sort.Slice(ids, func(i, j int) bool { return domain.CompareThreadID(ids[i], ids[j]) < 0 })
-	for _, id := range ids {
-		e.markThreadSeenLocked(e.threads[id])
+	type seenChange struct {
+		t    *domain.Thread
+		base uint64
+		rev  uint64
+	}
+	changed := make([]seenChange, 0, len(ids))
+	if err := e.withTxLocked(func() error {
+		for _, id := range ids {
+			th := e.threads[id]
+			base, rev := e.markThreadSeenStateLocked(th)
+			changed = append(changed, seenChange{t: th, base: base, rev: rev})
+		}
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	for _, c := range changed {
+		e.bus.Publish(events.Event{
+			Type:     events.EventThreadSeen,
+			ThreadID: c.t.ID,
+			BranchID: c.t.BranchID,
+			Rev:      c.rev,
+			BaseRev:  c.base,
+		})
 	}
 	return len(ids), nil
 }
