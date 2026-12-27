@@ -178,16 +178,19 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 		out = append(out, pm)
 	}
 	var tdefs []providers.ToolDef
-	// SubThread不给 spawn 工具：SubThread调了也注定被拒（禁开子），
-	// 不如直接不下发，省 token 与无效 tool 往返。动态条件（归档/满员）仍走 toolresult。
-	// /btw 侧问绝不下发 spawn/codemode：canSpawn 强制 false，工具循环只认只读白名单。
-	canSpawn := !btwOnly && isThread && kind == domain.KindWorker
-	// explorer SubThread只读侦察：非只读 MCP 工具不下发（执行点亦拦截，双保险）。
-	isExplorerSub := !isThread && kind == domain.KindExplorer
+	// 能力表统一决定谁能 spawn、谁只读；btw 侧问强制压成只读子集（侧问只读白名单独立，
+	// 不适合塞进 per-kind 表：它是 /btw 通道属性，与工种无关）。
+	cap := domain.Capability(isThread, kind)
+	canSpawn := !btwOnly && cap.CanSpawn
+	readOnlySub := cap.ReadOnly
 	opts := e.getCodemodeOptions()
 	allDefs := e.registry.List()
 	var listedDirect []tools.ToolDef
 	for _, t := range allDefs {
+		// [tools] disabled：被禁工具不下发、不进 <tools>、不进 codemode 内联声明。
+		if e.isToolDisabled(t.Name) {
+			continue
+		}
 		// btw 侧问只下发只读白名单（registry 里 ReadOnly 且非 spawn/codemode），写工具永不下发。
 		if btwOnly {
 			if t.ReadOnly && btwToolAllowed(t.Name) {
@@ -203,7 +206,7 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 		if t.Name == "spawn" && !canSpawn {
 			continue
 		}
-		if isExplorerSub && t.Handler != nil && !t.ReadOnly {
+		if readOnlySub && t.Handler != nil && !t.ReadOnly {
 			continue
 		}
 		if opts.Mode == prompt.CodemodeModeOnly && t.Exposure != tools.ExposureModelOnly {
@@ -219,19 +222,22 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 		names = append(names, t.Name)
 	}
 	// codemode 对 Thread/SubThread/explorer 一律下发，声明按注册表 schema 动态渲染防漂移；
-	// explorer SubThread只声明只读可调工具（执行点 codDispatch 还会再拦一层，声明只是省无效往返）。
+	// 只读 SubThread 只声明只读可调工具（执行点 codDispatch 还会再拦一层，声明只是省无效往返）。
 	var callable []tools.ToolDef
 	for _, n := range codemodeCallable {
+		if e.isToolDisabled(n) {
+			continue
+		}
 		if def, ok := e.registry.Get(n); ok {
-			if isExplorerSub && !def.ReadOnly {
+			if readOnlySub && !def.ReadOnly {
 				continue
 			}
 			callable = append(callable, def)
 		}
 	}
-	// spawn 声明口径与 direct 工具下发一致：只给顶层 worker Thread，
+	// spawn 声明口径与 direct 工具下发一致：只给顶层 worker Thread，且未被配置禁用；
 	// 片段内受理走 codDispatch 的同源特判，SubThread 侧仍由 SpawnSubThread 拒绝。
-	if canSpawn {
+	if canSpawn && !e.isToolDisabled("spawn") {
 		if def, ok := e.registry.Get("spawn"); ok {
 			callable = append(callable, def)
 		}
@@ -245,12 +251,12 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 			}
 			codemodeSection = prompt.CodemodeSection(prompt.CodemodeSectionOpts{
 				Callable:     callable,
-				Namespaces:   e.registry.Namespaces(),
+				Namespaces:   e.enabledNamespaces(),
 				Pending:      pending,
 				Mode:         opts.Mode,
 				InlineBudget: opts.InlineBudget,
 				ListedDirect: listedDirect,
-				ReadOnlyOnly: isExplorerSub,
+				ReadOnlyOnly: readOnlySub,
 			})
 			break
 		}

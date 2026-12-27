@@ -49,6 +49,8 @@ type Options struct {
 	// Codemode 不归 providerctl 管，但它与供应商同处一份 config.toml；
 	// saveLocked 是整文件写回，不带它就会在任意保存后静默丢掉用户手写的 [codemode] 段。
 	Codemode providers.CodemodeConfig
+	// Tools 同上：[tools].disabled 在整文件写回时须保留（未注入时从 cfgPath 读回）。
+	Tools providers.ToolsConfig
 }
 
 // Ctl 管 provider 列表与当前值（transport.ProviderStore 实现）。
@@ -73,6 +75,7 @@ type Ctl struct {
 	retry              providers.RetryConfig
 	kindDefaults       map[string]providers.ProviderRef
 	codemode           providers.CodemodeConfig
+	tools              providers.ToolsConfig
 }
 
 // New 组装 Ctl：kindDefaults nil 归一成空 map，避免各调用点重复判空。
@@ -93,6 +96,7 @@ func New(o Options) *Ctl {
 		masterDefault: o.MasterDefault, llmJudgeContinue: o.LLMJudgeContinue,
 		autoThinkingEffort: o.AutoThinkingEffort, retry: retry, kindDefaults: kd,
 		codemode: o.Codemode,
+		tools:    o.Tools,
 	}
 }
 
@@ -328,6 +332,10 @@ func (c *Ctl) saveLocked() error {
 		KindDefaults:       map[string]providers.ProviderRef{},
 		// 原样写回（不重校验/不改值）：取值合法性由 SaveConfigFile 的 ValidateCodemode 兜底。
 		Codemode: c.codemode,
+		Tools:    c.tools,
+	}
+	if len(cfg.Tools.Disabled) == 0 && c.cfgPath != "" {
+		cfg.Tools = providers.LoadToolsConfig(c.cfgPath)
 	}
 	for k, v := range c.kindDefaults {
 		cfg.KindDefaults[k] = v

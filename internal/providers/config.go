@@ -439,10 +439,39 @@ type fileCodemode struct {
 	InlineBudget int    `toml:"inline_budget,omitempty"`
 }
 
+// ToolsConfig 是 [tools] 段：disabled 列出被配置禁用的工具名。
+// 关掉即拒：下一次请求不下发、codemode 发现面不列出，既有调用在执行点明确拒绝。
+type ToolsConfig struct {
+	Disabled []string
+}
+
+type fileTools struct {
+	Disabled []string `toml:"disabled,omitempty"`
+}
+
+// parseToolsDisabled 归一 [tools].disabled（trim/去空/去重/排序）。
+// 未知工具名不在此校验：config 层不认识运行期注册表（分层门禁禁止 providers→tools），
+// 由 engine.SetDisabledTools 结合 registry 统一 warn，未知名仍按名禁用。
+func parseToolsDisabled(names []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
 type fileConfig struct {
 	Providers map[string]fileProvider `toml:"providers"`
 	Defaults  fileDefaults            `toml:"defaults"`
 	Codemode  fileCodemode            `toml:"codemode,omitempty"`
+	Tools     fileTools               `toml:"tools,omitempty"`
 }
 
 // ProviderRef 是 defaults.kinds.<kind> 的供应商+模型引用。
@@ -502,6 +531,7 @@ type Config struct {
 	Retry              RetryConfig
 	KindDefaults       map[string]ProviderRef
 	Codemode           CodemodeConfig
+	Tools              ToolsConfig
 }
 
 // threadKindList 返回 "worker|explorer|reviewer"（错误文案用，由 domain 白名单派生）。
@@ -733,6 +763,7 @@ func LoadConfigFileFull(path string) (Config, error) {
 	if err := ValidateCodemode(cm); err != nil {
 		return Config{}, err
 	}
+	toolsCfg := ToolsConfig{Disabled: parseToolsDisabled(fc.Tools.Disabled)}
 	// retry_* 缺省用 DefaultRetryConfig；显式 0（如 retry_max_retries=0 关重试）原样保留。
 	retry := DefaultRetryConfig()
 	if fc.Defaults.RetryEnabled != nil {
@@ -757,7 +788,27 @@ func LoadConfigFileFull(path string) (Config, error) {
 		AutoThinkingEffort: fc.Defaults.AutoThinkingEffort,
 		Retry:              retry,
 		Codemode:           cm,
+		Tools:              toolsCfg,
 	}, nil
+}
+
+// LoadToolsConfig 单独读 [tools] 段：供整文件写回（如设置页保存供应商）时保留
+// 用户手写的禁用名单；文件缺失/解析失败回零值，不阻断保存。
+func LoadToolsConfig(path string) ToolsConfig {
+	if path == "" {
+		return ToolsConfig{}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ToolsConfig{}
+	}
+	var fc struct {
+		Tools fileTools `toml:"tools,omitempty"`
+	}
+	if err := toml.Unmarshal(raw, &fc); err != nil {
+		return ToolsConfig{}
+	}
+	return ToolsConfig{Disabled: parseToolsDisabled(fc.Tools.Disabled)}
 }
 
 // SaveConfigFile 用 go-toml Marshal 整文件写回（可接受丢失注释），0600 原子写：
@@ -808,6 +859,7 @@ func SaveConfigFile(path string, cfg Config) error {
 			RetryMaxDelayMs:    &retry.MaxDelayMs,
 		},
 		Codemode: fileCodemode{Mode: cfg.Codemode.Mode, InlineBudget: cfg.Codemode.InlineBudget},
+		Tools:    fileTools{Disabled: parseToolsDisabled(cfg.Tools.Disabled)},
 	}
 	if cfg.MasterDefault.Provider != "" {
 		fc.Defaults.Master = &fileKindDefault{

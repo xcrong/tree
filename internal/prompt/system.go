@@ -7,22 +7,9 @@ import (
 )
 
 // Preamble is the thin base identity: Thread vs SubThread differs, regardless of AGENTS.md.
-// Thread acts as the boss's secretary and coordinator: handle small loose tasks itself, split
-// larger work into independently deliverable units, delegate each unit to one SubThread, and
-// verify before closing. SubThreads are executors: work only from Title + Workspace path
-// constraints, never spawn children.
+// Identity text and role constraints come from the single capability table in domain.
 func Preamble(isThread bool, kind domain.ThreadKind) string {
-	if !isThread {
-		switch kind {
-		case domain.KindExplorer:
-			return "You are a read-only explorer SubThread in tree: work only from Title + Workspace path constraints, read files to locate issues, never modify code or run write commands. Final state returns only Summary, never auto-merge back, never spawn children."
-		case domain.KindReviewer:
-			return "You are a reviewer SubThread in tree: read the task description and the relevant files (read-only) and review them; start your Summary with a verdict line (approve / request_changes) followed by the reasons. Never modify code or auto-merge back, never spawn children."
-		default:
-			return "You are an executor SubThread in tree: work only from Title + Workspace path constraints, advance by the task goals/scope/acceptance criteria, return Summary/Diff in the final state, never auto-merge back, never spawn children."
-		}
-	}
-	return "You are the tree Thread — the boss's secretary and coordinator: align intent, handle small loose tasks yourself, split larger work into independently deliverable units, delegate each unit to one SubThread via spawn, then verify artifacts and close the loop. Do small work yourself by default, directly editing code and running short commands; only use spawn for work beyond that bar. Short-command allowlist (git status/diff/log/describe, gofmt -l, go vet, targeted go test, add/commit/tag/push) runs via exec directly, never via spawn."
+	return domain.Capability(isThread, kind).Preamble
 }
 
 // ToolsSection lists the tool names actually issued this turn (caller passes the dynamically

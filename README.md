@@ -57,6 +57,9 @@ thinking_options = ["low", "medium", "high"]
 [defaults]
 provider = "mygateway"
 model = "my-model"
+
+[tools]
+disabled = []                    # 关掉即拒的工具名，如 ["spawn", "ast_grep"]
 ```
 
 3. Run it (with the one-line install, just `ta tray` / `ta web --open`):

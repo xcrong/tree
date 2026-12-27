@@ -136,6 +136,7 @@ func Start(o Options) (*Service, error) {
 		Retry:              cfg.Retry,
 		KindDefaults:       cfg.KindDefaults,
 		Codemode:           cfg.Codemode,
+		Tools:              cfg.Tools,
 	})
 	// 分模型注入：resolver 按 ID 从已加载供应商 Build（结果由 engine 按 ID 缓存，
 	// 更换 resolver 清缓存）；kind 默认 + [defaults] 全局当前选择（底栏同源，重启还原）。
@@ -144,6 +145,9 @@ func Start(o Options) (*Service, error) {
 	if err := eng.SetCodemodeOptions(cfg.Codemode.Mode, cfg.Codemode.InlineBudget); err != nil {
 		slog.Warn("[codemode] 配置非法已忽略", "err", err)
 	}
+	// [tools] disabled：关掉即拒（请求构建/执行点/codemode 发现面同源）。
+	// 与 [codemode] 同口径：在装配层显式注入，engine 不自己读用户配置文件。
+	eng.SetDisabledTools(cfg.Tools.Disabled)
 	// MCP 远程工具：独立配置 ~/.config/tree/mcp.toml（不存在时幂等写入内置 Exa 预设，种子在本包）。
 	// 任何失败只 warn 后无 MCP 启动，绝不阻断服务。
 	mcpMgr := mcp.NewManager()

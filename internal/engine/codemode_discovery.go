@@ -37,8 +37,8 @@ func (e *Engine) codemodeCatalog() codemodeCatalog {
 	if e.registry == nil {
 		return c
 	}
-	c.defs = e.registry.List()
-	for _, ns := range e.registry.Namespaces() {
+	c.defs = e.enabledTools()
+	for _, ns := range e.enabledNamespaces() {
 		c.nsMap[ns.Name] = ns
 		for _, alias := range append([]string{ns.Name}, ns.Aliases...) {
 			if k := looseCodemodeName(alias); k != "" {
@@ -144,10 +144,8 @@ type codemodeDiscovery struct {
 func (e *Engine) injectCodemodeDiscovery(vm *sobek.Runtime, runCtx context.Context, threadID string, col *codemodeCollector) *codemodeDiscovery {
 	d := &codemodeDiscovery{e: e, vm: vm, runCtx: runCtx, threadID: threadID, col: col}
 	names := make([]string, 0)
-	if e.registry != nil {
-		for _, def := range e.registry.List() {
-			names = append(names, def.Name)
-		}
+	for _, def := range e.codemodeCatalog().defs {
+		names = append(names, def.Name)
 	}
 	// ALL_TOOLS 名单只在脚本里提供（prompt 仅声明类型），兼容既有脚本而不付每次请求 token。
 	_ = vm.Set("ALL_TOOLS", names)

@@ -74,6 +74,14 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 			e.bus.Publish(events.Event{Type: events.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID,
 				Payload: events.AppendPayload{Messages: []domain.Message{toolMsg}, Total: total}, Rev: rev, BaseRev: baseRev})
 		}
+		// 执行点复查（与 buildReq 同源禁用判定）：模型既有调用被明确拒绝，
+		// 用 IsErr toolresult 闭合批次；已在执行中的其它调用不受影响。
+		if e.isToolDisabled(c.Name) {
+			res := disabledToolResult(c.Name)
+			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
+			publishFinished(toolMsg, total, ok)
+			continue
+		}
 		// 工具输出落盘目标：<threadDir>/tool-outputs/<callID>.txt，同 Thread 产物归堆，
 		// 删除 Thread 时随目录级联清理；ctx 供 exec/codemode 在截断前拿到目标路径。
 		callCtx := e.withSpillTarget(ctx, threadID, c.ToolID)
@@ -163,7 +171,7 @@ func (e *Engine) fillInterruptedToolCalls(threadID string, remaining []providers
 // 因为内层每次调用已单独审计（写）与拿 repo 锁，外层再叠一层只会重复记账或重入死锁。
 func (e *Engine) isReadOnly(name string) bool {
 	if name == "spawn" {
-		return true
+		return domain.SpawnReadOnly()
 	}
 	if t, ok := e.registry.Get(name); ok {
 		return t.ReadOnly
@@ -191,6 +199,10 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 		slog.Error("tool thread not found", "thread", threadID, "tool", name, "elapsed", time.Since(toolStart))
 		return tools.Result{Output: "Thread not found", IsErr: true}
 	}
+	// 执行点双保险：绕过 runTools 或侧问直调也按配置拒绝。
+	if e.isToolDisabled(name) {
+		return disabledToolResult(name)
+	}
 	rl := e.repoLockByKey(repoKey(wsCopy, threadID))
 	if e.isReadOnly(name) {
 		rl.RLock()
@@ -208,8 +220,9 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 		slog.Error("tool thread not found", "thread", threadID, "tool", name, "elapsed", time.Since(toolStart))
 		return tools.Result{Output: "Thread not found", IsErr: true}
 	}
-	// explorer SubThread禁调非只读 MCP 工具（buildReq 已不下发，此处拦截绕过下发的调用）。
-	if okS && sCur != nil && sCur.Kind == domain.KindExplorer {
+	// explorer SubThread禁调非只读 MCP 工具（buildReq 已不下发，此处拦截绕过下发的调用；
+	// 只读范围来自能力表，当前执行面仅对 explorer 工种生效，与 codDispatch 一致）。
+	if okS && sCur != nil && domain.Capability(false, sCur.Kind).ReadOnly {
 		if def, ok := e.registry.Get(name); ok && def.Handler != nil && !def.ReadOnly {
 			slog.Warn("explorer tried non-readonly MCP tool", "thread", threadID, "tool", name)
 			return tools.Result{Output: "explorer SubThreads may only call read-only MCP tools", IsErr: true}

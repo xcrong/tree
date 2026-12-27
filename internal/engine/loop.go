@@ -124,6 +124,9 @@ type Engine struct {
 	// codemodeOpts 是 [codemode] 配置的运行时快照（atomic.Value 存 codemodeOptions 值）：
 	// buildReq 读取时不持 e.mu，热更新只影响后续请求。
 	codemodeOpts atomic.Value
+	// toolsOpts 是 [tools] 配置的运行时快照（atomic.Value 存 toolsOptions 值）：
+	// 请求构建/执行点/发现面同源读取，热更新不影响已在执行中的调用。
+	toolsOpts atomic.Value
 
 	// codestores 是 codemode store()/load() 的跨调用内存层（threadID → key → JSON 值）：
 	// storeDir 非空时经 <threadDir>/codemode/store.json 落盘并懒加载，重启后免丢；

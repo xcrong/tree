@@ -166,14 +166,17 @@ func (e *Engine) injectCodemode(vm *sobek.Runtime, runCtx context.Context, threa
 	builtin := make(map[string]bool, len(codemodeCallable))
 	for _, name := range codemodeCallable {
 		builtin[name] = true
+		if e.isToolDisabled(name) {
+			continue
+		}
 		_ = toolsObj.Set(name, e.codCallFunc(vm, runCtx, threadID, name, col))
 	}
 	// deferred/MCP 工具也挂到 tools 上（对齐 pi 的 ctx.tools 覆盖 direct + deferred）：
 	// 脚本搜到后可直接 tools.<name>({...}) 调，不必再写 api("name", ...) 的字符串分发。
-	// 只挂注册表里非 banned 的其余工具；banned 的 stub 在下面覆盖成拒绝函数。
+	// 只挂注册表里非 banned、未被配置禁用的其余工具；banned 的 stub 在下面覆盖成拒绝函数。
 	if e.registry != nil {
 		for _, d := range e.registry.List() {
-			if builtin[d.Name] || codemodeIsBanned(d.Name) {
+			if builtin[d.Name] || codemodeIsBanned(d.Name) || e.isToolDisabled(d.Name) {
 				continue
 			}
 			_ = toolsObj.Set(d.Name, e.codCallFunc(vm, runCtx, threadID, d.Name, col))

@@ -80,13 +80,13 @@ func (e *Engine) auditWriteCall(threadID, callID, name, args string) {
 	}
 }
 
-// isExplorerSubThread 查Thread快照：只有SubThread池中的 explorer 才算只读侦察Thread，
-// Thread即便 Kind 被标成 explorer 也不适用（与 buildReq 的 isExplorerSub 同口径）。
+// isExplorerSubThread 查Thread快照：只有能力表标只读的 SubThread 才适用（与 buildReq 同源）；
+// Thread即便 Kind 被标成 explorer 也不适用（与 buildReq 的 readOnlySub 同口径）。
 func (e *Engine) isExplorerSubThread(threadID string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s, ok := e.subThreads[threadID]
-	return ok && s != nil && s.Kind == domain.KindExplorer
+	return ok && s != nil && domain.Capability(false, s.Kind).ReadOnly
 }
 
 // codCallFunc bridges one nested call: JS args are JSON-round-tripped into
@@ -114,6 +114,10 @@ func (e *Engine) codCallFunc(vm *sobek.Runtime, runCtx context.Context, threadID
 // MCP 工具，内置 write/edit/exec 走 Execute 分发时不在其列。
 func (e *Engine) codDispatch(vm *sobek.Runtime, runCtx context.Context, threadID, name, argsJSON string, col *codemodeCollector) sobek.Value {
 	p, resolve, reject := vm.NewPromise()
+	if e.isToolDisabled(name) {
+		_ = reject(codemodeJSError(vm, disabledCodemodeMessage(name)))
+		return vm.ToValue(p)
+	}
 	if codemodeIsBanned(name) {
 		_ = reject(codemodeBannedError(vm, name))
 		return vm.ToValue(p)
