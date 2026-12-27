@@ -39,6 +39,8 @@ import { useBuildFreshness } from "./hooks/useBuildFreshness";
 import { useIsMobileViewport } from "./hooks/useIsMobileViewport";
 import { useInbox } from "./hooks/useInbox";
 import { useComments } from "./hooks/useComments";
+import { useBtw } from "./hooks/useBtw";
+import BtwPanel from "./components/BtwPanel";
 
 // Git 视图懒加载拆出首屏包（设置/终端/右面板的懒加载与展示块在 AppChrome）；
 // 挂载语义不变——Suspense 只在首次挂载 suspend 时出 fallback。
@@ -190,6 +192,9 @@ export default function App() {
   // 避免构造期循环依赖，也不让内联回调变化重建 SSE 连接。
   const commentEventSinkRef = useRef<(ev: StreamEvent) => void>(() => {});
   const commentRefreshRef = useRef<() => void>(() => {});
+  // /btw 侧问 SSE 桥（与评论同口径）：同一连接接 btw_delta / btw_record，不新建 EventSource。
+  const btwEventSinkRef = useRef<(ev: StreamEvent) => void>(() => {});
+  const btwRefreshRef = useRef<() => void>(() => {});
   // 流式增量 + SSE 订阅收敛到 useLiveFeed（rAF 节流聚合 delta，rev 守卫落地快照，seq 游标续传）。
   // branch.deleted 跨端同步由 useLiveFeed 摘 Branch + 摘其下 Thread（各 Thread thread.deleted 先行）。
   // loadedRef 交给它：收到 resync 帧/检测到 seq 缺号后按「已展开 Branch」重拉可见快照（resyncOnce）。
@@ -209,13 +214,28 @@ export default function App() {
     residentKeep: residency.residentKeepIds,
     onInboxDirty: inbox.scheduleRefresh,
     onCommentEvent: (ev) => commentEventSinkRef.current(ev),
-    onResync: () => commentRefreshRef.current(),
+    onBtwEvent: (ev) => btwEventSinkRef.current(ev),
+    onResync: () => {
+      commentRefreshRef.current();
+      btwRefreshRef.current();
+    },
   });
   const comments = useComments(selectedThreadId);
+  const btw = useBtw(selectedThreadId);
+  // 底栏「旁路提问」入口：展开/收起面板（= 裸 /btw 的等效入口；收起不取消在跑的一轮）。
+  const btwIsOpen = btw.open;
+  const btwClosePanel = btw.closePanel;
+  const btwOpenHistory = btw.openHistory;
+  const handleToggleBtw = useCallback(() => {
+    if (btwIsOpen) btwClosePanel();
+    else btwOpenHistory();
+  }, [btwIsOpen, btwClosePanel, btwOpenHistory]);
   useEffect(() => {
     commentEventSinkRef.current = comments.applyEvent;
     commentRefreshRef.current = comments.refresh;
-  }, [comments.applyEvent, comments.refresh]);
+    btwEventSinkRef.current = btw.applyEvent;
+    btwRefreshRef.current = btw.refresh;
+  }, [comments.applyEvent, comments.refresh, btw.applyEvent, btw.refresh]);
 
   const selection = useThreadSelection({
     selectedThreadId,
@@ -379,6 +399,8 @@ export default function App() {
     refreshBranches,
     residentKeepIds: residency.residentKeepIds,
     handleCreate: branchMutations.handleCreate,
+    askBtw: btw.ask,
+    openBtwHistory: btw.openHistory,
   });
   // 侧栏齿轮入口：选中 SubThread 时底栏两下拉全灰，直落「默认模型」页才够得着唯一能改它的地方。
   const handleStatusBarOpenSettings = useCallback(() => {
@@ -580,12 +602,14 @@ export default function App() {
         {branches.length > 0 && selectedThreadId !== "" && (
           <TerminalAreas threadId={selectedThreadId} terminals={tabs.terminals} activeTerminal={activeTerminal} onInsert={threadMutations.handleInsertTerminalText} onSend={threadMutations.handleSendTerminalText} />
         )}
+        {/* /btw 侧问浮层：挂在主区，不进消息流；Esc 关闭（在跑则先取消）。 */}
+        {btw.open && <BtwPanel key={selectedThreadId || "none"} btw={btw} />}
         </div>
       </main>
       {layout.panelMount && (
         <RightPanelMount tid={layout.panelMount.tid} width={layout.rightPanelWidth} panelOpen={layout.showRightPanel} onResize={layout.handleRightPanelResize} onClose={layout.handleCloseRightPanel} onInsert={threadMutations.handleInsertTerminalText} onSend={threadMutations.handleSendTerminalText} />
       )}
-      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={showDiff ? null : gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={threadMutations.handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint={t("SubThread 模型请在设置的「默认模型」配，底栏只改 Thread")} canStop={selected?.status === "running"} stopping={stopping} onStop={threadMutations.handleStatusBarStop} canPause={selected?.status === "running"} pausing={pausing} onPause={threadMutations.handleStatusBarPause} gitBusy={gitBusy} gitAction={gitAction} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} inflight={inflight} />
+      <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={showDiff ? null : gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={threadMutations.handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint={t("SubThread 模型请在设置的「默认模型」配，底栏只改 Thread")} canStop={selected?.status === "running"} stopping={stopping} onStop={threadMutations.handleStatusBarStop} canPause={selected?.status === "running"} pausing={pausing} onPause={threadMutations.handleStatusBarPause} gitBusy={gitBusy} gitAction={gitAction} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} inflight={inflight} btwAvailable={btw.running || btw.records.length > 0} btwOpen={btw.open} btwRunning={btw.running} onToggleBtw={selectedThreadId ? handleToggleBtw : undefined} />
       {settingsOpen && (
         <SettingsDialog
           online={online}

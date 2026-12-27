@@ -41,7 +41,26 @@ const (
 	EventThreadCommentCreated EventType = "thread.comment_created"
 	EventThreadCommentUpdated EventType = "thread.comment_updated"
 	EventThreadCommentDeleted EventType = "thread.comment_deleted"
+	// /btw 侧问两事件：与评论事件同口径不 bump Thread.Rev、不进消息流（不带 Rev/BaseRev）。
+	// btw_delta 是瞬时流式增量（不落盘，Payload 为 BtwDeltaPayload）；btw_record 在 running→终态时发（Payload 为 BtwRecordPayload）。
+	EventThreadBtwDelta  EventType = "thread.btw_delta"
+	EventThreadBtwRecord EventType = "thread.btw_record"
 )
+
+// BtwDeltaPayload 是 thread.btw_delta 的载荷：某 topic 某轮的流式增量（瞬时事件不落盘）。
+// Kind 为空=正文增量（进 sidecar 的 answer）；"reasoning"=思考增量（只展示、不入历史）；
+// "tool"=当前只读工具行走马灯（只展示、不入历史）。
+type BtwDeltaPayload struct {
+	RecordID  string `json:"recordId"`
+	TurnIndex int    `json:"turnIndex"`
+	Text      string `json:"text"`
+	Kind      string `json:"kind,omitempty"`
+}
+
+// BtwRecordPayload 是 thread.btw_record 的载荷：running→终态时的完整 topic 记录。
+type BtwRecordPayload struct {
+	Record domain.BtwRecord `json:"record"`
+}
 
 // EventSchemaV 是事件信封的 schema 版本（Event.V 恒等于它）。
 const EventSchemaV = 1

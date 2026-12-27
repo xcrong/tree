@@ -16,9 +16,11 @@ export const RIGHT_PANEL_WIDTH_KEY = "tree.rightPanelWidth";
 
 // 编辑器内置斜杠命令：允许前导空白（开头空格不再被剥除，仍要能触发）。
 // /new 后跟空白+参数一律忽略（大小写敏感）；/compact 大小写不敏感。
+// /btw 后跟问题文本=旁路提问（不进主对话），裸 /btw=打开侧问历史面板。
 // 判定前首个 text 块已 trim，^\s* 兼容 trim 之外的空白/缩进写法。
 export const RE_BUILTIN_NEW = /^\s*\/new(?:\s|$)/;
 export const RE_BUILTIN_COMPACT = /^\s*\/compact(?:\s|$)/i;
+export const RE_BUILTIN_BTW = /^\s*\/btw(?:\s|$)/;
 
 // localStorage 带 try/catch + 日志的读写底座：全仓直连一律走这里（读失败回默认、写失败只记日志）。
 export function readString(key: string): string {

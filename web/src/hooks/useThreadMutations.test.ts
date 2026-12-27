@@ -100,6 +100,8 @@ function mount(initialThreads: Thread[], selected?: Thread) {
       refreshBranches: () => {},
       residentKeepIds: () => new Set(threads.map((t) => t.id)),
       handleCreate: async () => false,
+      askBtw: async () => false,
+      openBtwHistory: () => {},
     });
   }
   let renderFn: (() => void) | null = null;

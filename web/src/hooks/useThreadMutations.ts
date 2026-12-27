@@ -22,7 +22,7 @@ import { t } from "../i18n";
 import type { Branch, ProviderInfo, SetBackend, StatusInfo, Thread } from "../types";
 import { removeThreadSubtree } from "../utils/threadDelete";
 import { showToast } from "../utils/toast";
-import { RE_BUILTIN_COMPACT, RE_BUILTIN_NEW } from "../utils/appStorage";
+import { RE_BUILTIN_BTW, RE_BUILTIN_COMPACT, RE_BUILTIN_NEW } from "../utils/appStorage";
 import { activateTab, type ThreadTabs } from "../utils/mainView";
 import type { LiveBuf } from "./liveBuf";
 import { forgetScroll } from "./useScrollMemory";
@@ -59,6 +59,8 @@ export function useThreadMutations({
   refreshBranches,
   residentKeepIds,
   handleCreate,
+  askBtw,
+  openBtwHistory,
 }: {
   online: boolean;
   selected?: Thread;
@@ -91,6 +93,10 @@ export function useThreadMutations({
   refreshBranches: () => void;
   residentKeepIds: () => Set<string>;
   handleCreate: (branchId?: string) => Promise<boolean>;
+  /** /btw <问题>：起一轮旁路提问（不进 prompt/steer）；回 true 表示成功（TailInput 清稿）。 */
+  askBtw: (question: string) => Promise<boolean>;
+  /** 裸 /btw：打开侧问历史面板。 */
+  openBtwHistory: () => void;
 }) {
   // 删除已过 Sidebar 就地弹窗两步确认，此处直接执行；
   // 级联语义：DELETE Thread 删整棵子树（SubThread 一并删），本地同步摘除整棵子树，SSE thread.deleted 兜底。
@@ -261,7 +267,7 @@ export function useThreadMutations({
     [switchMainModel, derivedSelection, status],
   );
 
-  // 发送：内置 /new 与 /compact 先拦截（不进 prompt/steer），其余空闲走 prompt、跑中走 steer。
+  // 发送：内置 /new、/compact、/btw 先拦截（不进 prompt/steer），其余空闲走 prompt、跑中走 steer。
   // 返回成功与否供 TailInput 决定清稿与否：成功 true（TailInput 才清），失败 false 留稿。
   // stopping 飞行中禁发（底栏停止与发送互斥）；sending 仍是全局短闸。
   const handleSend = useCallback(
@@ -295,6 +301,16 @@ export function useThreadMutations({
         }
       }
       if (!selected) return false;
+      // /btw <问题>：侧问不进主消息流（不走 prompt/steer、不碰 live/rev），只在旁路面板流式出答案；
+      // 裸 /btw 打开历史面板。与 /new /compact 同口径先拦截，避免正文提到 /btw 时误触发。
+      if (RE_BUILTIN_BTW.test(first)) {
+        const question = first.replace(/^\s*\/btw(?:\s|$)/, "").trim();
+        if (question === "") {
+          openBtwHistory();
+          return true;
+        }
+        return await askBtw(question);
+      }
       const isSteer = selected.status === "running";
       setSending(true);
       setBackend("busy", t("运行中…"));
@@ -331,7 +347,7 @@ export function useThreadMutations({
         setSending(false);
       }
     },
-    [selected, sending, stopping, setLiveMap, setPauseRequestedId, activeBranch, handleCreate, residentKeepIds, setThreads, setSending, setBackend],
+    [selected, sending, stopping, setLiveMap, setPauseRequestedId, activeBranch, handleCreate, residentKeepIds, setThreads, setSending, setBackend, askBtw, openBtwHistory],
   );
 
   // 终端选中 -> Thread：插入 = 进该 Thread 的编辑器草稿并切过去，留空给用户加指令；

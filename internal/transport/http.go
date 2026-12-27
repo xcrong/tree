@@ -183,6 +183,10 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/threads/{id}/comments", s.createComment)
 	mux.HandleFunc("PATCH /api/threads/{id}/comments/{commentId}", s.updateComment)
 	mux.HandleFunc("DELETE /api/threads/{id}/comments/{commentId}", s.deleteComment)
+	// /btw 侧问：历史列表 / 起问或追问 / 取消（不进主消息流，不 bump Rev）。
+	mux.HandleFunc("GET /api/threads/{id}/btw", s.listBtw)
+	mux.HandleFunc("POST /api/threads/{id}/btw", s.askBtw)
+	mux.HandleFunc("POST /api/threads/{id}/btw/cancel", s.cancelBtw)
 	// 收件箱：未读终态结果列表与一键已读。
 	mux.HandleFunc("GET /api/inbox", s.listInbox)
 	mux.HandleFunc("POST /api/inbox/seen", s.markAllSeen)

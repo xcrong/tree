@@ -2,6 +2,7 @@
 
 import type {
   Branch,
+  BtwRecord,
   CommandInfo,
   CommentInfo,
   CommentStatus,
@@ -23,6 +24,7 @@ import { ApiError, BASE, errorMessageOf, req, reqTimeout, reqWithHeaders, toErro
 import {
   eventCursorOf,
   toBranch,
+  toBtwRecord,
   toCommandInfo,
   toComment,
   toContextInfo,
@@ -44,6 +46,8 @@ export * from "./gitView";
 export {
   BLOCK_KINDS,
   toBlock,
+  toBtwDelta,
+  toBtwRecord,
   toComment,
   toGitStatus,
   toContextInfo,
@@ -113,6 +117,41 @@ export function deleteComment(threadId: string, commentId: string): Promise<void
     `/api/threads/${encodeURIComponent(threadId)}/comments/${encodeURIComponent(commentId)}`,
     { method: "DELETE" },
   );
+}
+
+// /btw 侧问：GET/POST /api/threads/{id}/btw、POST /api/threads/{id}/btw/cancel。
+// 记录在 sidecar（不进主消息流、不 bump Rev）；答案增量/终态另有 SSE thread.btw_delta / thread.btw_record。
+function mustBtwRecord(raw: unknown): BtwRecord {
+  const rec = toBtwRecord(raw);
+  if (!rec) throw new Error(t("后端返回非法旁路提问记录，已拒绝"));
+  return rec;
+}
+
+export async function listBtw(threadId: string, signal?: AbortSignal): Promise<BtwRecord[]> {
+  const r = await req<{ records?: unknown[] }>(
+    `/api/threads/${encodeURIComponent(threadId)}/btw`,
+    signal ? { signal } : undefined,
+  );
+  const list = Array.isArray(r?.records) ? r.records : [];
+  return list.map(toBtwRecord).filter((x): x is BtwRecord => x !== null);
+}
+
+// recordId 空=新 topic；非空=追加到该 topic（前几轮由后端重放）。回 200 + 已 checkpoint 的 running 记录。
+export function askBtw(threadId: string, question: string, recordId?: string): Promise<BtwRecord> {
+  const body: Record<string, unknown> = { question };
+  if (recordId) body.recordId = recordId;
+  return req<unknown>(`/api/threads/${encodeURIComponent(threadId)}/btw`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  }).then(mustBtwRecord);
+}
+
+// 取消在跑的侧问（保留已收部分文本）；无在跑回 cancelled=false。
+export function cancelBtw(threadId: string, recordId: string): Promise<{ cancelled: boolean }> {
+  return req<{ cancelled?: boolean }>(`/api/threads/${encodeURIComponent(threadId)}/btw/cancel`, {
+    method: "POST",
+    body: JSON.stringify({ recordId }),
+  }).then((r) => ({ cancelled: r?.cancelled === true }));
 }
 
 export function getHealth(): Promise<Health> {

@@ -88,6 +88,7 @@ export function useLiveFeed({
   residentKeep,
   onInboxDirty,
   onCommentEvent,
+  onBtwEvent,
   onResync,
 }: {
   online: boolean;
@@ -113,6 +114,9 @@ export function useLiveFeed({
   // 边注评论事件回调（App 经 ref 桥接到 useComments.applyEvent）：
   // 走本条既有 SSE 连接，不新增 EventSource；只收 thread.comment_*，不进 threads/liveMap 逻辑。
   onCommentEvent?: (ev: StreamEvent) => void;
+  // /btw 侧问事件回调（App 经 ref 桥接到 useBtw.applyEvent）：只收 thread.btw_delta / thread.btw_record，
+  // 与评论同口径不进 threads/liveMap（不带 Rev，不参与消息流）。
+  onBtwEvent?: (ev: StreamEvent) => void;
   // SSE 不可续传（重启/断线/窗口淘汰）时补拉评论快照。
   onResync?: () => void;
 }) {
@@ -136,6 +140,10 @@ export function useLiveFeed({
   useEffect(() => {
     onCommentEventRef.current = onCommentEvent;
   }, [onCommentEvent]);
+  const onBtwEventRef = useRef(onBtwEvent);
+  useEffect(() => {
+    onBtwEventRef.current = onBtwEvent;
+  }, [onBtwEvent]);
   const onResyncRef = useRef(onResync);
   useEffect(() => {
     onResyncRef.current = onResync;
@@ -624,6 +632,11 @@ export function useLiveFeed({
         // 边注评论不 bump Rev、不写 meta.json：先交评论回调再 return，绝不进 threads/liveMap 逻辑。
         if (et === "thread.comment_created" || et === "thread.comment_updated" || et === "thread.comment_deleted") {
           onCommentEventRef.current?.(ev);
+          return;
+        }
+        // /btw 侧问亦不 bump Rev、不进消息流：先交侧问回调再 return。
+        if (et === "thread.btw_delta" || et === "thread.btw_record") {
+          onBtwEventRef.current?.(ev);
           return;
         }
         const tid = ev.threadId;

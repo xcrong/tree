@@ -10,6 +10,9 @@ import type {
   Block,
   BlockKind,
   Branch,
+  BtwRecord,
+  BtwStatus,
+  BtwTurn,
   CommandInfo,
   CommentInfo,
   CommentStatus,
@@ -77,6 +80,52 @@ export function toComment(raw: unknown): CommentInfo | null {
     createdAt: asString(r.createdAt),
     updatedAt: asString(r.updatedAt),
   };
+}
+
+// /btw 侧问边界归一（与 toComment 同风格）：id 缺失/状态非白名单即丢弃（返回 null）。
+export const BTW_STATUSES = ["running", "complete", "cancelled", "error", "interrupted"] as const satisfies readonly BtwStatus[];
+
+function toBtwTurn(raw: unknown): BtwTurn | null {
+  const r = asRecord(raw);
+  const status = BTW_STATUSES.find((s) => s === r.status);
+  if (!status) return null;
+  const err = asString(r.error);
+  return {
+    question: asString(r.question),
+    answer: asString(r.answer),
+    status,
+    createdAt: asString(r.createdAt),
+    updatedAt: asString(r.updatedAt),
+    ...(err !== "" ? { error: err } : {}),
+  };
+}
+
+export function toBtwRecord(raw: unknown): BtwRecord | null {
+  const r = asRecord(raw);
+  const id = asString(r.id);
+  if (id === "") return null;
+  const turnsRaw = Array.isArray(r.turns) ? r.turns : [];
+  const turns: BtwTurn[] = [];
+  for (const item of turnsRaw) {
+    const turn = toBtwTurn(item);
+    if (turn) turns.push(turn);
+  }
+  return { id, threadId: asString(r.threadId), turns };
+}
+
+// thread.btw_delta 载荷归一：recordId/turnIndex/text 均必填，缺失或非法回 null（丢弃该增量）。
+// kind 空=正文增量（进 answer），“reasoning”=思考增量（只展示），“tool”=工具行走马灯；未识别值回退空串。
+export function toBtwDelta(
+  raw: unknown,
+): { recordId: string; turnIndex: number; text: string; kind: "" | "reasoning" | "tool" } | null {
+  const r = asRecord(raw);
+  const recordId = asString(r.recordId);
+  const turnIndex = typeof r.turnIndex === "number" && Number.isInteger(r.turnIndex) && r.turnIndex >= 0 ? r.turnIndex : -1;
+  const text = asString(r.text);
+  if (recordId === "" || turnIndex < 0 || text === "") return null;
+  const rawKind = asString(r.kind);
+  const kind = rawKind === "reasoning" || rawKind === "tool" ? rawKind : "";
+  return { recordId, turnIndex, text, kind };
 }
 
 export function toBlock(raw: unknown): Block {

@@ -80,6 +80,10 @@ type ThreadStore interface {
 	CreateComment(threadID string, in domain.CommentInput) (domain.Comment, error)
 	UpdateComment(threadID, commentID string, patch domain.CommentPatch) (domain.Comment, error)
 	DeleteComment(threadID, commentID string) error
+	// /btw 侧问（sidecar 落盘，独立于消息流/meta.json，不 bump Rev）：列表/起问/取消。
+	ListBtw(threadID string) ([]domain.BtwRecord, error)
+	AskBtw(threadID, recordID, question string) (domain.BtwRecord, error)
+	CancelBtw(threadID, recordID string) (bool, error)
 	SetThreadProviderWithEffort(threadID, providerID, model string, effort *string) error
 	SetDraft(threadID, draft string) error
 	ListThreads(includeArchived bool) []domain.Thread

@@ -132,6 +132,12 @@ type Engine struct {
 	codestoreMu     sync.Mutex
 	codestores      map[string]map[string]any
 	codestoreLoaded map[string]bool
+
+	// /btw 侧问的运行时态：btwMu 护 btwRuns（按 threadID 记在跑的一轮）与 btwMem
+	// （storeDir 为空时的内存历史兜底）。与 e.mu 分开：侧问不取 threadLock、不阻塞主 turn。
+	btwMu   sync.Mutex
+	btwRuns map[string]*btwRun
+	btwMem  map[string]map[string]domain.BtwRecord
 }
 
 // runLoop 无迭代上限：直到无工具调用成功、provider 失败或取消才退出。
@@ -174,6 +180,8 @@ func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engin
 		memArchives:     map[string]domain.CompactArchive{},
 		codestores:      map[string]map[string]any{},
 		codestoreLoaded: map[string]bool{},
+		btwRuns:         map[string]*btwRun{},
+		btwMem:          map[string]map[string]domain.BtwRecord{},
 	}
 	e.codemodeOpts.Store(codemodeOptions{Mode: prompt.CodemodeModeOn, InlineBudget: 0})
 	e.retryCfg.Store(DefaultRetryPolicy())

@@ -203,6 +203,9 @@ func (e *Engine) DeleteBranch(branchID string) error {
 	for _, rid := range roots {
 		e.cancelDFS(rid)
 	}
+	for _, id := range order2 {
+		e.cancelBtwForThread(id)
+	}
 	// 先内存摘除（含 Branch 本体与子树 Thread）+ 状态库一次事务提交，成功后才删盘：
 	// 提交失败则回滚内存、不删盘（含 legacy Branch 文件）、把错误交回调用方，
 	// 防留下「盘已删、库行还在」的幽灵 Thread/Branch。

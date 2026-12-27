@@ -430,6 +430,10 @@ function StatusBar({
   pausing,
   onPause,
   inflight,
+  btwAvailable,
+  btwOpen,
+  btwRunning,
+  onToggleBtw,
 }: {
   status: StatusInfo;
   /** 选中 Thread累计用量（输入/输出/Hit/缓存率）：不再常驻底栏，只由容量树面板透传给 UsageStats。 */
@@ -468,6 +472,14 @@ function StatusBar({
   onPause?: () => void;
   /** 选中 Thread 的在途计数与明细（App 透传；两者皆空/0 时徽标不渲染）。 */
   inflight?: InflightData;
+  /** 该 Thread 是否有旁路提问（有历史或在跑）才在底栏露出入口图标，干净 Thread 不占位。 */
+  btwAvailable?: boolean;
+  /** /btw 旁路提问面板当前是否展开（底栏入口按钮的按下态）。 */
+  btwOpen?: boolean;
+  /** 是否有旁路提问在跑（入口按钮亮小圆点：关窗后也能看出还有活在跑）。 */
+  btwRunning?: boolean;
+  /** 点底栏「旁路提问」入口：展开/收起面板（不取消在跑的一轮）。 */
+  onToggleBtw?: () => void;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -592,6 +604,20 @@ function StatusBar({
           </button>
         ) : null}
         <InflightBadge inflight={inflight} />
+        {/* /btw 旁路提问入口：只在「有旁路提问」（有历史或在跑）的 Thread 上露图标；面板被 Esc/× 收起后从这里再打开。 */}
+        {onToggleBtw && btwAvailable ? (
+          <button
+            type="button"
+            className={btwOpen ? "icon-btn status-icon-btn btw-entry is-open" : "icon-btn status-icon-btn btw-entry"}
+            onClick={onToggleBtw}
+            aria-pressed={!!btwOpen}
+            aria-label={t("旁路提问")}
+            title={btwRunning ? t("旁路提问运行中（点击展开面板）") : t("旁路提问（/btw 也可以打开）")}
+          >
+            <Icon name="side-question" size={14} />
+            {btwRunning ? <span className="btw-entry-dot" aria-hidden="true" /> : null}
+          </button>
+        ) : null}
         {workdir ? (
           <span className="status-path-wrap">
             <button

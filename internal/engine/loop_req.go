@@ -29,6 +29,19 @@ func (e *Engine) buildReqErr(threadID string) (*providers.ChatReq, error) {
 // buildReqErrWithEffort 在 buildReqErr 之上按 per-turn 覆盖思考强度（空=不覆盖）：
 // 覆盖只作用于返回的 ChatReq，不改 Thread/SubThread 落盘字段（底栏用户选择不动）。
 func (e *Engine) buildReqErrWithEffort(threadID, effortOverride string) (*providers.ChatReq, error) {
+	req, _, err := e.buildReqCore(threadID, effortOverride, false)
+	return req, err
+}
+
+// buildBtwReq 取 /btw 侧问请求：与 buildReqErrWithEffort 同源（同绑定/同 system 提示/同窗口历史），
+// 但只下发只读工具白名单（绝不下发 spawn/codemode/写工具），一并回解析出的 provider 供侧问调用。
+func (e *Engine) buildBtwReq(threadID string) (*providers.ChatReq, providers.Provider, error) {
+	return e.buildReqCore(threadID, "", true)
+}
+
+// buildReqCore 是 buildReqErrWithEffort 与 buildBtwReq 的共用骨架；btwOnly=true 时裁成只读工具子集。
+// Thread 不存在回 (nil, nil, nil)。
+func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*providers.ChatReq, providers.Provider, error) {
 	// 先锁内快照Thread（含绑定，并按需载入消息），锁外解析模型并转换（避免 resolver 在 e.mu 内阻塞）。
 	e.mu.Lock()
 	ensureOK := e.ensureMsgsLocked(threadID)
@@ -43,7 +56,7 @@ func (e *Engine) buildReqErrWithEffort(threadID, effortOverride string) (*provid
 		if !ensureOK {
 			err := e.convUnreachableErrLocked(threadID)
 			e.mu.Unlock()
-			return nil, err
+			return nil, nil, err
 		}
 		exists = true
 		isThread = true
@@ -60,7 +73,7 @@ func (e *Engine) buildReqErrWithEffort(threadID, effortOverride string) (*provid
 		if !ensureOK {
 			err := e.convUnreachableErrLocked(threadID)
 			e.mu.Unlock()
-			return nil, err
+			return nil, nil, err
 		}
 		exists = true
 		isThread = false
@@ -77,7 +90,7 @@ func (e *Engine) buildReqErrWithEffort(threadID, effortOverride string) (*provid
 	}
 	e.mu.Unlock()
 	if !exists {
-		return nil, nil
+		return nil, nil, nil
 	}
 	// 展示历史不进模型：窗口取上一个压缩块记下的保留起点到流尾，
 	// 窗口内的压缩块在拼请求时提到最前（摘要先于它所总结的历史）；展示流顺序不动。
@@ -117,7 +130,7 @@ func (e *Engine) buildReqErrWithEffort(threadID, effortOverride string) (*provid
 			}
 			expanded, err := e.expandArchiveBlocks(threadID, m.Blocks[0], vision, archiveBudget)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			pm.Blocks = expanded
 			out = append(out, pm)
@@ -167,13 +180,21 @@ func (e *Engine) buildReqErrWithEffort(threadID, effortOverride string) (*provid
 	var tdefs []providers.ToolDef
 	// SubThread不给 spawn 工具：SubThread调了也注定被拒（禁开子），
 	// 不如直接不下发，省 token 与无效 tool 往返。动态条件（归档/满员）仍走 toolresult。
-	canSpawn := isThread && kind == domain.KindWorker
+	// /btw 侧问绝不下发 spawn/codemode：canSpawn 强制 false，工具循环只认只读白名单。
+	canSpawn := !btwOnly && isThread && kind == domain.KindWorker
 	// explorer SubThread只读侦察：非只读 MCP 工具不下发（执行点亦拦截，双保险）。
 	isExplorerSub := !isThread && kind == domain.KindExplorer
 	opts := e.getCodemodeOptions()
 	allDefs := e.registry.List()
 	var listedDirect []tools.ToolDef
 	for _, t := range allDefs {
+		// btw 侧问只下发只读白名单（registry 里 ReadOnly 且非 spawn/codemode），写工具永不下发。
+		if btwOnly {
+			if t.ReadOnly && btwToolAllowed(t.Name) {
+				tdefs = append(tdefs, providers.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
+			}
+			continue
+		}
 		// 暴露档位是工具声明的唯一决策点：deferred/codemode 不进 provider Tools 与 <tools>，
 		// 但 registry.ExecuteHandler 执行路径不变，脚本仍可调用。
 		if !t.Declared() {
@@ -217,7 +238,7 @@ func (e *Engine) buildReqErrWithEffort(threadID, effortOverride string) (*provid
 	}
 	codemodeSection := ""
 	for _, n := range names {
-		if n == "codemode" {
+		if n == "codemode" && !btwOnly {
 			var pending []*tools.PendingNamespace
 			if e.registry != nil {
 				pending = e.registry.PendingNamespaces()
@@ -244,7 +265,7 @@ func (e *Engine) buildReqErrWithEffort(threadID, effortOverride string) (*provid
 			Blocks: []providers.Block{{Kind: "text", Text: sys}},
 		}}, out...)
 	}
-	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: firstNonEmpty(providers.NormalizeEffort(effortOverride), providers.NormalizeEffort(thinkingEffort)), ThreadID: threadID, ToolImages: toolImages}, nil
+	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: firstNonEmpty(providers.NormalizeEffort(effortOverride), providers.NormalizeEffort(thinkingEffort)), ThreadID: threadID, ToolImages: toolImages}, prov, nil
 }
 
 // providerBlocksToThread 把 provider 消息块拷成落盘块（appendAssistant 共用口径）。

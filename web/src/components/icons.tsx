@@ -35,7 +35,8 @@ export type IconName =
   | "close"
   | "arrow-left"
   | "refresh"
-  | "text-wrap";
+  | "text-wrap"
+  | "side-question";
 
 interface IconDef {
   viewBox: string;
@@ -290,6 +291,17 @@ const DEFS: Record<IconName, IconDef> = {
         <path d="M3 12h15a3 3 0 1 1 0 6h-4" />
         <path d="M16 16l-2 2 2 2" />
         <line x1="3" y1="18" x2="10" y2="18" />
+      </>
+    ),
+  },
+  // 旁路提问（/btw）底栏入口（16 方格 / 默认 1.5）：气泡 + 问号
+  "side-question": {
+    viewBox: "0 0 16 16",
+    children: (
+      <>
+        <path d="M2.5 3.5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7.5l-3 2.5v-2.5h-1a1 1 0 0 1-1-1z" />
+        <path d="M6.2 5.6a1.8 1.8 0 0 1 3.4.6c0 1.1-1.6 1.2-1.6 2.1" />
+        <line x1="8" y1="9.3" x2="8" y2="9.4" />
       </>
     ),
   },

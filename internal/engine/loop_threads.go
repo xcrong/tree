@@ -382,6 +382,10 @@ func (e *Engine) DeleteThread(threadID string) error {
 		return fmt.Errorf("Thread %s 有运行中的后台 exec %s，稍后重试", threadID, job.ID)
 	}
 	e.cancelDFS(threadID)
+	// 顺手取消整棵子树上在跑的 /btw 侧问（best-effort，不等它收尾；终态落盘时线程已删会被跳过）。
+	for _, id := range order {
+		e.cancelBtwForThread(id)
+	}
 	branchID := t.BranchID
 	// 先内存摘除 + 状态库一次事务提交（含父 Branch 摘除），提交成功才删盘：
 	// 提交失败则回滚内存、不删盘、把错误交回调用方。
@@ -433,6 +437,7 @@ func (e *Engine) DeleteSubThread(subID string) error {
 	if cancel, ok := e.cancels[subID]; ok {
 		cancel()
 	}
+	e.cancelBtwForThread(subID)
 	parentID := s.ParentThreadID
 	branchID := s.BranchID
 	// 与 DeleteThread 同口径：先内存摘除 + 状态库提交成功，再删盘；提交失败回滚内存、不删盘、回错误。

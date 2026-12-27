@@ -90,6 +90,28 @@ export interface CommentInfo {
   updatedAt: string;
 }
 
+// /btw 侧问：生命周期状态与后端 domain.BtwStatus 一致。
+// interrupted = 进程在跑中退出后读取时改判（绝不自动重发）。
+export type BtwStatus = "running" | "complete" | "cancelled" | "error" | "interrupted";
+
+// 一轮旁路问答：question 为提问原文，answer 为回答（流式累积），createdAt/updatedAt 为 RFC3339。
+export interface BtwTurn {
+  question: string;
+  answer: string;
+  status: BtwStatus;
+  createdAt: string;
+  updatedAt: string;
+  error?: string;
+}
+
+// 一个 /btw topic：turns[0] 为首轮，其后为 follow-up。
+// 后端落 sidecar（<th_ID>/btw/<recordId>.json），不进主消息流、不 bump Rev。
+export interface BtwRecord {
+  id: string;
+  threadId: string;
+  turns: BtwTurn[];
+}
+
 export interface Block {
   Kind: BlockKind;
   Text: string;
@@ -426,8 +448,11 @@ export interface SubThread extends Thread {
 //   thread.retrying / thread.task_updated / thread.completed / thread.failed / thread.interrupted /
 //   thread.title_updated / thread.recap_updated / thread.deleted / thread.archived / thread.seen / thread.compacted /
 //   thread.inflight_changed / thread.comment_created / thread.comment_updated / thread.comment_deleted /
-//   branch.deleted。
+//   thread.btw_delta / thread.btw_record / branch.deleted。
 // 载荷口径：thread.comment_created/updated payload 为 CommentInfo（小驼峰），thread.comment_deleted 为 string(comment id)；
+// thread.btw_delta payload 为 {recordId,turnIndex,text,kind?}（瞬时增量，不落盘；kind 空=正文，
+// reasoning=思考增量、tool=工具行走马灯，后两类只展示不入 sidecar），
+// thread.btw_record payload 为 {record}（running→终态时的完整 topic 记录）；两者均不带 Rev/BaseRev、不进消息流。
 // thread.interrupted payload 为停态字符串 "cancelled"|"interrupted"|"paused"|"suspended"（缺失/非法回退 cancelled）；
 // thread.archived payload 为 bool（true=归档，false=取消归档）；thread.assistant_appended 与 thread.tool_finished 均为 {messages,total}；
 // thread.retrying payload 为 {attempt,maxAttempts,delayMs,error?}（可恢复错误重试中，瞬时事件不落盘）；

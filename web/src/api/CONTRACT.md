@@ -36,6 +36,14 @@
 //   DELETE /api/threads/{id}/comments/{commentId} -> 200 {}（Thread/评论不存在 404）
 //     commentDTO={id,threadId,anchor,excerpt,body,status,createdAt,updatedAt}（时间 RFC3339）；
 //     评论独立于消息流/meta.json：不进模型上下文、不 bump Thread.Rev，created/updated/deleted 经 SSE thread.comment_* 同步
+//   GET    /api/threads/{id}/btw -> {records:[btwRecordDTO]}（侧问历史，首轮创建时间升序；无记录回空数组不 404）
+//   POST   /api/threads/{id}/btw {question,recordId?} -> 200 btwRecordDTO（recordId 空=新 topic，非空=该 topic 追加 follow-up；
+//     同 Thread 已有侧问在跑 409；question 必填且 ≤20000 字、recordId 非 btw_ 前缀 400；Thread 不存在 404）
+//   POST   /api/threads/{id}/btw/cancel {recordId?} -> {cancelled:bool}（取消在跑的侧问，保留已收部分文本；无在跑 false）
+//     btwRecordDTO={id,threadId,turns:[{question,answer,status,createdAt,updatedAt,error?}]}（status∈running|complete|cancelled|error|interrupted；
+//     遗留 running 读取时改判 interrupted，绝不自动重发）；侧问独立于消息流/meta.json：不进模型上下文、不 bump Thread.Rev、
+//     不写审计；增量经 SSE thread.btw_delta {recordId,turnIndex,text,kind?}（瞬时：kind 空=正文进 answer，
+//     reasoning=思考增量、tool=工具行走马灯，后两类只展示不入 sidecar），running→终态经 thread.btw_record {record}。
 //   GET    /api/inbox -> 未读顶层 Thread 摘要数组（按 DoneAt 倒序 + X-Event-Cursor；摘要 DTO 增 unread/doneAt）
 //   POST   /api/inbox/seen -> 清全部未读顶层 Thread（逐条落盘并发 thread.seen）
 //   GET    /api/threads/{id}/git/changes -> {isGit,branch,hash,ahead,behind,insertions,deletions,changes[]}（Git 视图状态栏 + 变更列表）
