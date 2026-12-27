@@ -139,14 +139,14 @@ func CodemodeSection(opts CodemodeSectionOpts) string {
 	// 全量名单只作脚本内运行时全局（见 engine 注入），prompt 里仅给类型，
 	// 兼容 ALL_TOOLS 写法但不付每次请求的 token。
 	b.WriteString("declare const ALL_TOOLS: readonly string[];\n")
-	b.WriteString("interface ToolInfo { name: string; description: string; readOnly: boolean; namespace?: string; signature: string }\n")
+	b.WriteString("interface ToolInfo { name: string; description: string; readOnly: boolean; namespace?: string; signature: string; parameters?: Record<string, unknown> }\n")
 	b.WriteString("interface NamespaceInfo { name: string; description?: string; instructions?: string; tools: string[] }\n")
 	b.WriteString("declare function api(tool: string, args?: Record<string, unknown>): Promise<string>;\n")
 	b.WriteString("declare function api(opts: { query: string; namespace?: string; limit?: number } | { namespace: string } | { tool: string; args?: Record<string, unknown> }): Promise<string>;\n")
 	b.WriteString("declare function searchTools(query: string, options?: { limit?: number; namespace?: string }): ToolInfo[];\n")
 	b.WriteString("declare function describeTool(name: string): ToolInfo | undefined;\n")
 	b.WriteString("declare function describeNamespace(namespace: string): NamespaceInfo | undefined;\n")
-	b.WriteString("Discovery: searchTools(query) ranks by BM25 over name/description/parameters/namespace (default limit 8; empty query returns all); describeTool(name) returns a compact TS signature with description/readOnly/namespace; describeNamespace(ns) returns {name, description?, instructions?, tools}; api(tool,args)/api({tool,args}) and tools.<name>(args) both dispatch any callable tool by name (built-ins and deferred/MCP tools alike), api({query})/api({namespace}) resolve to the matching ToolInfo list as JSON, api(\"<namespace>\") waits up to 60s while connecting.\n")
+	b.WriteString("Discovery: searchTools(query) ranks by BM25 over name/description/parameters/namespace (default limit 8; empty query returns all); describeTool(name) returns a compact TS signature and raw parameters schema with description/readOnly/namespace; describeNamespace(ns) returns {name, description?, instructions?, tools}; api(tool,args)/api({tool,args}) and tools.<name>(args) both dispatch any callable tool by name (built-ins and deferred/MCP tools alike), api({query})/api({namespace}) resolve to the matching ToolInfo list as JSON, api(\"<namespace>\") waits up to 60s while connecting.\n")
 	b.WriteString("</codemode>")
 	return b.String()
 }
@@ -247,9 +247,28 @@ func tsProps(params map[string]any) (string, map[string]bool) {
 		if required[k] {
 			mark = ""
 		}
-		parts = append(parts, fmt.Sprintf("%s%s: %s", tsIdent(k), mark, tsType(props[k])))
+		parts = append(parts, fmt.Sprintf("%s%s: %s%s", tsIdent(k), mark, tsType(props[k]), tsFieldComment(props[k])))
 	}
 	return "{ " + strings.Join(parts, "; ") + " }", required
+}
+
+// tsFieldComment 把 schema 里的字段说明单行化后作为 TS 行内注释渲染：
+// 延迟工具不下发 schema，模型对参数含义全靠签名里的这段注释；无说明时保持原签名不变。
+func tsFieldComment(schema any) string {
+	m, ok := schema.(map[string]any)
+	if !ok {
+		return ""
+	}
+	desc, ok := m["description"].(string)
+	if !ok {
+		return ""
+	}
+	desc = strings.Join(strings.Fields(desc), " ")
+	desc = strings.ReplaceAll(desc, "*/", "* /")
+	if desc == "" {
+		return ""
+	}
+	return " /* " + desc + " */"
 }
 
 // tsType maps the small JSON-schema subset our tools use onto TS types.

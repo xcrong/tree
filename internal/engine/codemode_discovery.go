@@ -116,6 +116,10 @@ func codemodeToolInfo(d tools.ToolDef) map[string]any {
 	if d.Namespace != nil && d.Namespace.Name != "" {
 		m["namespace"] = d.Namespace.Name
 	}
+	if props, ok := d.Parameters["properties"].(map[string]any); ok && len(props) > 0 {
+		// 延迟工具不下发 JSON Schema，发现面回原始 parameters 补上字段级契约。
+		m["parameters"] = d.Parameters
+	}
 	return m
 }
 

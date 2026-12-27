@@ -14,48 +14,40 @@ import (
 	"github.com/xcrong/tree/internal/tools"
 )
 
+// normalizeCodemodeToolName 只匹配已知工具名与已知命名（裸别名、tools.<name>、
+// mcp_<server>_<tool>、namespace.tool、mcp__server__tool）；解析不到就原样返回，
+// 交给调用方的未知工具路径报错，绝不把未知名字静默剥成尾段换调别的工具。
 func (e *Engine) normalizeCodemodeToolName(s string) string {
 	s = strings.TrimSpace(s)
 	if e.registry == nil {
 		return s
 	}
-	lookup := func(candidate string) (string, bool) {
-		if _, ok := e.registry.Get(candidate); ok {
-			return candidate, true
-		}
-		return "", false
-	}
-	if name, ok := lookup(s); ok {
-		return name
+	if _, ok := e.registry.Get(s); ok {
+		return s
 	}
 	if strings.HasPrefix(s, "tools.") {
-		s = strings.TrimPrefix(s, "tools.")
-		if name, ok := lookup(s); ok {
-			return name
+		bare := strings.TrimPrefix(s, "tools.")
+		if _, ok := e.registry.Get(bare); ok {
+			return bare
 		}
 	}
-	// 点号/双下划线形式：docs.search、mcp__docs__search → mcp_docs_search。
-	sep := strings.IndexAny(s, ".")
-	if sep < 0 {
-		sep = strings.Index(s, "__")
-	}
-	if sep >= 0 {
-		nsPart, toolPart := s[:sep], s[sep+1:]
-		toolPart = strings.TrimLeft(toolPart, "._")
-		candidate := "mcp_" + looseCodemodeName(nsPart) + "_" + strings.ReplaceAll(looseCodemodeName(toolPart), "__", "_")
-		if name, ok := lookup(candidate); ok {
-			return name
+	// 别名命名只在归一化键命中某个已注册工具名时生效（含 namespace 别名）。
+	if strings.Contains(s, ".") || strings.Contains(s, "__") {
+		key := codemodeToolKey(s)
+		for _, def := range e.registry.List() {
+			if codemodeToolKey(def.Name) == key {
+				return def.Name
+			}
 		}
 	}
-	if name, ok := lookup(s); ok {
-		return name
-	}
-	if i := strings.LastIndexAny(s, "._"); i >= 0 && i+1 < len(s) {
-		tail := s[i+1:]
-		if name, ok := lookup(tail); ok {
-			return name
-		}
-		return tail
+	return s
+}
+
+// codemodeToolKey 把 mcp_docs_search / docs.search / mcp__docs__search 归一成同一检索键。
+func codemodeToolKey(s string) string {
+	s = looseCodemodeName(s)
+	for strings.Contains(s, "__") {
+		s = strings.ReplaceAll(s, "__", "_")
 	}
 	return s
 }

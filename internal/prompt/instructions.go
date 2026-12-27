@@ -51,15 +51,23 @@ func LoadInstructions(ws []domain.Workspace) string {
 		if text == "" {
 			continue
 		}
-		parts = append(parts, fmt.Sprintf("<branch_context path=%q>\n%s\n</branch_context>", path, TruncateBytes(text, MaxInstructionsBytes)))
+		parts = append(parts, fmt.Sprintf("<branch_context path=%q>\n%s\n</branch_context>", path, TruncateBytes(path, text, MaxInstructionsBytes)))
 	}
 	return strings.Join(parts, "\n\n")
 }
 
-// TruncateBytes 按字节上限截断并在尾部标明，尽量不在 rune 中间切断（原 TruncateRunes 名为 Runes 实为字节口径，改名标单位）。
-func TruncateBytes(s string, maxBytes int) string {
+// TruncateBytes 按字节上限截断并在尾部标明完整路径、总大小/行数与分段读取指引，
+// 尽量不在 rune 中间切断；模型可用 read(offset/limit) 逐段还原被截掉的后半段。
+func TruncateBytes(path, s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s
 	}
-	return textutil.TruncBytesPlain(s, maxBytes) + "\n[AGENTS.md exceeded injection limit, latter half truncated]"
+	prefix := textutil.TruncBytesPlain(s, maxBytes)
+	totalLines := strings.Count(s, "\n")
+	if !strings.HasSuffix(s, "\n") {
+		totalLines++
+	}
+	offset := strings.Count(prefix, "\n") + 1
+	return fmt.Sprintf("%s\n[AGENTS.md exceeded injection limit: %s (%d bytes, %d lines); only the first %d bytes were injected. Read the rest in chunks with read({path: %q, offset: %d, limit: 400}), increasing offset each time until complete (offset is 1-indexed line, limit is max lines)]",
+		prefix, path, len(s), totalLines, len(prefix), path, offset)
 }
