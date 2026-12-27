@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import type { Branch, Message, SetBackend, Status, StreamEvent, Thread } from "../types";
-import { getThread, listBranches, subscribeEvents, toBlock } from "../api/client";
+import type { Branch, SetBackend, Status, StreamEvent, Thread } from "../types";
+import { getThread, listBranches, subscribeEvents } from "../api/client";
 import { isThreadGoneError } from "../components/tailDrafts";
 import { acceptSnapshot, canApplyAppendPatch, collectSubtreeIds, inflightCountPatch, inflightDetailsMissing, landThreadFull, loadBranchThreads, mergeResidentSummary, neighborAfterArchive } from "../api/threads";
 import { log } from "../log";
 import { t } from "../i18n";
-import { asRecord, asString } from "../utils/asRecord";
+import { asRecord } from "../utils/asRecord";
 import {
   connectedBackendText,
   failedBackendText,
@@ -22,39 +22,7 @@ import {
   mergeLiveDelta,
   type LiveBuf,
 } from "./liveBuf";
-
-// assistant_appended / tool_finished 增量载荷解析（后端 transport.AppendPayload，经 SSE 下发为小写键）。
-// 合法即 {messages(1-2 条), total?}：messages 是本次落盘的 assistant 或 toolresult，
-// total 是落盘后的总条数，仅当摘要计数（messageCount）用；对齐由 tail 条件 + per-thread rev 守卫把关。
-// 非法/缺失回 null → 调用方拉全量。
-type AppendPayload = { messages: Message[]; total?: number };
-// 增量消息的 blocks 走 client 边界同一个 toBlock（BlockKind 白名单唯一真源，含 compact/compact_progress）：
-// 未知 kind 归 text，块形状与全量路径完全一致。
-function parseAppendPayload(payload: unknown): AppendPayload | null {
-  const r = asRecord(payload);
-  const rawMsgs = r.messages;
-  const rawTotal = r.total;
-  if (!Array.isArray(rawMsgs)) return null;
-  if (rawMsgs.length === 0 || rawMsgs.length > 2) return null;
-  const total = typeof rawTotal === "number" && Number.isInteger(rawTotal) && rawTotal >= 0 ? rawTotal : undefined;
-  const messages: Message[] = [];
-  for (const m of rawMsgs) {
-    const mr = asRecord(m);
-    const role = asString(mr.role);
-    if (role !== "assistant" && role !== "tool" && role !== "user") return null;
-    const blocksRaw = mr.blocks;
-    if (!Array.isArray(blocksRaw)) return null;
-    messages.push({
-      Role: role as Message["Role"],
-      Blocks: blocksRaw.map(toBlock),
-      ...(() => {
-        const at = mr.at;
-        return typeof at === "string" && at !== "" ? { At: at } : {};
-      })(),
-    });
-  }
-  return { messages, ...(total !== undefined ? { total } : {}) };
-}
+import { parseAppendPayload } from "./appendPayload";
 
 // SSE + liveMap 增量聚合：原来全挤在 App.tsx 的大 useEffect 里，这里收敛一处。
 // 事件消费的新规则（三件事，职责不混）：
