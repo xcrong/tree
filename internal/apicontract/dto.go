@@ -138,3 +138,10 @@ type WorkspaceFile struct {
 	Size int64  `json:"size"`
 	Text string `json:"text,omitempty"`
 }
+
+// WorkspacePathInfo 是工作区相对路径的存在性判定（打开路径 chip 时决定开文件 Tab、
+// 开目录浏览还是提示不存在）：Kind 为 file|dir|missing，Path 相对工作区根。
+type WorkspacePathInfo struct {
+	Path string `json:"path"`
+	Kind string `json:"kind"`
+}

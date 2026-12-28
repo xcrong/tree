@@ -10,13 +10,16 @@ import { Icon } from "./icons";
 // 目录在前文件在后 + 超限「更多」；点目录进入，点文件交给 onOpenFile 打开 File Tab。
 export default function WorkspaceFiles({
   threadId,
+  initialPath = "",
   onOpenFile,
 }: {
   threadId: string;
+  /** 初始目录（相对工作区根；目录 chip 打开时指向那个目录，空=根）。 */
+  initialPath?: string;
   onOpenFile: (path: string, line?: number) => void;
 }) {
   const t = useT();
-  const [dirPath, setDirPath] = useState("");
+  const [dirPath, setDirPath] = useState(initialPath);
   const [hidden, setHidden] = useState(false);
   const [limit, setLimit] = useState(500);
   const [dir, setDir] = useState<WorkspaceDir | null>(null);

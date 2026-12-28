@@ -4,7 +4,7 @@ import BlockStream from "./components/BlockStream";
 import MainTabs from "./components/MainTabs";
 import StatusBar from "./components/StatusBar";
 import type { BackendState, Branch, DefaultsInfo, ProviderInfo, SetBackend, StatusInfo, StreamEvent, Thread } from "./types";
-import { getDefaults } from "./api/client";
+import { getDefaults, statWorkspacePath, toErrorMessage } from "./api/client";
 import { partitionArchived } from "./api/threads";
 import { log } from "./log";
 import ToastHost from "./components/Toast";
@@ -28,7 +28,7 @@ import { unreadCountText } from "./utils/unreadCount";
 import { useThinkingCycleShortcut } from "./hooks/useThinkingCycleShortcut";
 import { EMPTY_LIVE_BUF } from "./hooks/liveBuf";
 import { OPEN_BRANCHES_KEY, SEL_THREAD_KEY, readString, readStringList } from "./utils/appStorage";
-import { loadTabsByThread, openFileTab, resolveThreadTabs, withoutThreadTabs, fileTabPath, type FileTabId, type TabId, type ThreadTabs } from "./utils/mainView";
+import { loadTabsByThread, openFileTab, openFiles, resolveThreadTabs, withoutThreadTabs, fileTabPath, type FileTabId, type TabId, type ThreadTabs } from "./utils/mainView";
 import { useBranchLoader } from "./hooks/useBranchLoader";
 import { useAppLayout } from "./hooks/useAppLayout";
 import { useAppHashSync } from "./hooks/useAppHashSync";
@@ -82,20 +82,42 @@ export default function App() {
   // 打开到行的目标按 `${tid}\n${path}` 记在内存 state（业务判定不落 localStorage）：
   // 再次带不同 line 打开同一文件时更新以重触发滚动；关文件 Tab 清掉。
   const [fileLines, setFileLines] = useState<Record<string, number | undefined>>({});
+  // 路径 chip 指向目录时的工作区浏览落点（按 Thread 记，seq 变化驱动 WorkspaceFiles 重挂到新目录）。
+  const [filesNav, setFilesNav] = useState<Record<string, { path: string; seq: number }>>({});
+  // 打开路径：先向后端问它是文件/目录/不存在，再决定开文件 Tab、开「文件」浏览到该目录，还是提示不存在。
   const openFile = useCallback((path: string, line?: number) => {
     if (!selectedThreadId || !path) return;
-    const key = `${selectedThreadId}\n${path}`;
-    setTabsByThread((prev) => openFileTab(prev, selectedThreadId, path));
-    setFileLines((prev) => {
-      if (line === undefined) {
-        if (!(key in prev)) return prev;
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      }
-      return prev[key] === line ? prev : { ...prev, [key]: line };
-    });
-  }, [selectedThreadId]);
+    const tid = selectedThreadId;
+    void statWorkspacePath(tid, path)
+      .then((info) => {
+        if (info.kind === "missing") {
+          showToast(t("找不到文件或目录：{path}", { path }), "error");
+          return;
+        }
+        if (info.kind === "dir") {
+          setFilesNav((prev) => ({ ...prev, [tid]: { path: info.path, seq: (prev[tid]?.seq ?? 0) + 1 } }));
+          setTabsByThread((prev) => openFiles(prev, tid));
+          return;
+        }
+        const target = info.path || path;
+        const key = `${tid}\n${target}`;
+        setTabsByThread((prev) => openFileTab(prev, tid, target));
+        setFileLines((prev) => {
+          if (line === undefined) {
+            if (!(key in prev)) return prev;
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          }
+          return prev[key] === line ? prev : { ...prev, [key]: line };
+        });
+      })
+      .catch((e) => {
+        log.warn("app.open_workspace_path_failed", "打开工作区路径失败", e);
+        showToast(t("无法打开 {path}：{msg}", { path, msg: toErrorMessage(e) }), "error");
+      });
+  }, [selectedThreadId, t]);
+  const filesNavNow = selectedThreadId ? filesNav[selectedThreadId] : undefined;
   const handleCloseMainTab = useCallback((id: TabId) => {
     if (id.startsWith("file:") && selectedThreadId) {
       const key = `${selectedThreadId}\n${fileTabPath(id as FileTabId)}`;
@@ -622,7 +644,12 @@ export default function App() {
         )}
         {activeTab === "files" && (
           selectedThreadId ? (
-            <WorkspaceFiles key={selectedThreadId} threadId={selectedThreadId} onOpenFile={openFile} />
+            <WorkspaceFiles
+              key={`${selectedThreadId}\n${filesNavNow?.seq ?? 0}`}
+              threadId={selectedThreadId}
+              initialPath={filesNavNow?.path ?? ""}
+              onOpenFile={openFile}
+            />
           ) : (
             <div className="scroll"><div className="stream-empty">{t("先选一个 Thread，再查看工作区文件")}</div></div>
           )

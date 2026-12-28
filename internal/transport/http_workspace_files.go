@@ -17,6 +17,7 @@ type workspaceFS interface {
 	ListWorkspaceDir(threadID, relPath string, hidden bool, limit int) (apicontract.WorkspaceDir, error)
 	ReadWorkspaceFile(threadID, relPath string) (apicontract.WorkspaceFile, error)
 	ResolveWorkspaceFile(threadID, relPath string) (string, error)
+	StatWorkspacePath(threadID, relPath string) (apicontract.WorkspacePathInfo, error)
 }
 
 func (s *Server) requireWorkspaceFS(w http.ResponseWriter, r *http.Request) (workspaceFS, bool) {
@@ -61,6 +62,21 @@ func (s *Server) getWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, file)
+}
+
+// getWorkspacePath GET /api/threads/{id}/path?path=：判相对路径是 file|dir|missing（缺失不算错）。
+// 供前端点路径 chip 时决定开文件 Tab、开目录浏览还是提示不存在。
+func (s *Server) getWorkspacePath(w http.ResponseWriter, r *http.Request) {
+	fsvc, ok := s.requireWorkspaceFS(w, r)
+	if !ok {
+		return
+	}
+	info, err := fsvc.StatWorkspacePath(r.PathValue("id"), r.URL.Query().Get("path"))
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
 }
 
 // getWorkspaceFileRaw GET /api/threads/{id}/file-raw?path=：原字节（图片 viewer 与下载）。

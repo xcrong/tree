@@ -304,3 +304,24 @@ func (e *Engine) ResolveWorkspaceFile(threadID, relPath string) (string, error) 
 	}
 	return full, nil
 }
+
+// StatWorkspacePath 判工作区内相对路径是什么：file|dir|missing（不存在不算错，回 kind=missing）。
+// 路径越界/非法仍回错；供前端点路径 chip 时决定开文件 Tab、开目录浏览还是提示不存在。
+func (e *Engine) StatWorkspacePath(threadID, relPath string) (apicontract.WorkspacePathInfo, error) {
+	base, full, err := e.resolveWorkspacePath(threadID, relPath)
+	if err != nil {
+		return apicontract.WorkspacePathInfo{}, err
+	}
+	rel := workspaceRelOf(base, full)
+	fi, err := os.Stat(full)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return apicontract.WorkspacePathInfo{Path: rel, Kind: "missing"}, nil
+		}
+		return apicontract.WorkspacePathInfo{}, workspacePathErr("路径", rel, err)
+	}
+	if fi.IsDir() {
+		return apicontract.WorkspacePathInfo{Path: rel, Kind: "dir"}, nil
+	}
+	return apicontract.WorkspacePathInfo{Path: rel, Kind: "file"}, nil
+}

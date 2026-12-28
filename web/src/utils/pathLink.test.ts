@@ -1,0 +1,34 @@
+import { describe, expect, test } from "bun:test";
+import { parseWorkspacePath, splitAtPathMentions, type AtPathPart } from "./pathLink";
+
+// 缺陷锁定：早期规则把 `.html/.svg`（点开头段）、中文斜杠词（读/写）等误判成可点路径 chip；
+// 现在点开头段与非 ASCII 文本一律不是 chip。目录路径（web/dist）仍识别为路径，
+// 打开时向后端 /path 解析为 dir/file/missing 再决定开目录浏览、开文件或提示不存在。
+describe("parseWorkspacePath 保守判定", () => {
+  test("拒绝扩展名列表/隐藏段/中文斜杠词/URL/绝对路径", () => {
+    expect(parseWorkspacePath(".html/.svg")).toBeNull();
+    expect(parseWorkspacePath(".gitignore")).toBeNull();
+    expect(parseWorkspacePath("读/写")).toBeNull();
+    expect(parseWorkspacePath("go test ./...")).toBeNull();
+    expect(parseWorkspacePath("https://example.com/a.go")).toBeNull();
+    expect(parseWorkspacePath("/etc/passwd")).toBeNull();
+    expect(parseWorkspacePath("~/notes/a.md")).toBeNull();
+    expect(parseWorkspacePath("a/../b.go")).toBeNull();
+    expect(parseWorkspacePath("plainword")).toBeNull();
+  });
+
+  test("识别工作区相对路径与可选行号", () => {
+    expect(parseWorkspacePath("web/dist")).toEqual({ path: "web/dist", line: undefined });
+    expect(parseWorkspacePath("internal/transport/http.go:42")).toEqual({ path: "internal/transport/http.go", line: 42 });
+    expect(parseWorkspacePath("README.md")).toEqual({ path: "README.md", line: undefined });
+  });
+});
+
+describe("splitAtPathMentions", () => {
+  test("@path 提及命中且不误伤邮箱", () => {
+    const parts = splitAtPathMentions("看 @internal/x.go:7 和 user@example.com");
+    const chips = parts.filter((p): p is Extract<AtPathPart, { t: "path" }> => p.t === "path");
+    expect(chips).toHaveLength(1);
+    expect(chips[0].link).toEqual({ path: "internal/x.go", line: 7 });
+  });
+});

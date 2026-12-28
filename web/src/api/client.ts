@@ -26,6 +26,7 @@ import type {
   VersionInfo,
   WorkspaceDir,
   WorkspaceFile,
+  WorkspacePathInfo,
 } from "../types";
 import { t } from "../i18n";
 import { log } from "../log";
@@ -613,6 +614,12 @@ export function getWorkspaceFile(
     `/api/threads/${encodeURIComponent(threadId)}/file?${q.toString()}`,
     signal ? { signal } : undefined,
   );
+}
+
+// 工作区路径判定：GET /api/threads/{id}/path?path=（点 chip 时决定开文件/开目录浏览/提示不存在）
+export function statWorkspacePath(threadId: string, path: string): Promise<WorkspacePathInfo> {
+  const q = new URLSearchParams({ path });
+  return req<WorkspacePathInfo>(`/api/threads/${encodeURIComponent(threadId)}/path?${q.toString()}`);
 }
 
 // 原字节地址：GET /api/threads/{id}/file-raw?path=（图片 viewer 与下载共用）

@@ -36,8 +36,10 @@ export function parseWorkspacePath(raw: string): WorkspacePathLink | null {
     // 含 ":"、"\\" 或 ".." 直接拒（保守：不与路径安全口径纠缠）。
     return null;
   }
+  // 只认 ASCII 路径字符：中文斜杠词（读/写）之类不是路径；点开头段（.html/.svg 扩展名列表、隐藏路径）也不是。
+  if (!/^[A-Za-z0-9._@+\-/]+$/.test(path)) return null;
   const segs = path.split("/");
-  if (segs.some((seg) => seg === "" || seg === ".")) return null;
+  if (segs.some((seg) => seg === "" || seg === "." || seg.startsWith("."))) return null;
   const base = segs[segs.length - 1];
   const dot = base.lastIndexOf(".");
   const ext = dot >= 0 ? base.slice(dot + 1).toLowerCase() : "";

@@ -725,3 +725,9 @@ export interface WorkspaceFile {
   size: number;
   text?: string;
 }
+
+// GET /api/threads/{id}/path?path=：工作区相对路径判定（missing 不算错）。
+export interface WorkspacePathInfo {
+  path: string;
+  kind: "file" | "dir" | "missing";
+}

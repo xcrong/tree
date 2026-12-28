@@ -183,6 +183,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/threads/{id}/files", s.listWorkspaceFiles)
 	// 页面内只读工作区文件浏览（目录列表 / 文件内容 / 原字节）：与 /files @ 补全各自独立。
 	mux.HandleFunc("GET /api/threads/{id}/fs", s.getWorkspaceDir)
+	mux.HandleFunc("GET /api/threads/{id}/path", s.getWorkspacePath)
 	mux.HandleFunc("GET /api/threads/{id}/file", s.getWorkspaceFile)
 	mux.HandleFunc("GET /api/threads/{id}/file-raw", s.getWorkspaceFileRaw)
 	mux.HandleFunc("POST /api/threads/{id}/compact", s.idempotent(s.compactThread))
