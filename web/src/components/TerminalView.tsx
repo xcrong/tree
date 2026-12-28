@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import "@xterm/xterm/css/xterm.css";
 import { log } from "../log";
 import { useEscapeKey } from "../hooks/useEscapeKey";
 import { initialFitSize, sameTermSize, shouldDeferLocalFit } from "../utils/terminalFit";

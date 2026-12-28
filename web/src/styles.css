@@ -3,14 +3,11 @@
  * 不写裸 hex（终端恒暗面也走 --tree-term-*）；浅色与旧值一字不差，深色自动跟随。
  */
 
-* { box-sizing: border-box; }
-/* 按钮/表单控件不继承页面字体：UA 默认字体是拉丁族（Helvetica 度量），CJK 按它排行盒会让汉字整体偏高、
- * 看着「没居中」，字族也和正文不一样 —— 统一继承 font 栈，度量即与正文一致。 */
-button, input, select, textarea { font-family: inherit; }
+/* reset（box-sizing／控件字体继承／html,body,#root 高度／body margin）已抽到 styles/reset.css，
+ * 进 @layer reset；此处只剩树自己的版面设定（未进层，天然压过 reset 与 vendor）。 */
 /* 读屏专用说明（尾输入块的 aria-describedby 指向它）：视觉隐藏但留在无障碍树里，不占布局。 */
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-html, body, #root { height: 100%; }
-body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-primary); background: var(--tree-bg-base); }
+body { font-family: var(--tree-font-sans); color: var(--tree-text-primary); background: var(--tree-bg-base); }
 
 /* ---- WP21 徽章/按钮基座（收敛八份同构 badge 复制与 .btn-* 三态）----
  * 色值全走 --tree-* token。基座放文件靠前：后文一次性类（如 .card-open-btn）以同级

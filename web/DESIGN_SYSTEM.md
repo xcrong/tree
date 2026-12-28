@@ -1,7 +1,7 @@
 # tree Web 设计系统（DESIGN_SYSTEM）
 
-> 范围：`web/src/styles/tokens.css` + `web/src/styles.css` + `web/src/styles/gitview.css` + `web/src/styles/mobile.css` + 组件类名。
-> 只描述现状，不新增样式；数值以 `tokens.css` 为准，类名以 `styles.css` 为准。
+> 范围：`web/src/styles/tokens.css`（色卡唯一真相）+ `web/src/styles/reset.css` / `vendor.css`（层叠的底层，§8）+ `web/src/styles.css` + `web/src/styles/*.css` + 组件类名。
+> 只描述现状，不新增样式；数值以 `tokens.css` 为准，类名以 `styles.css` 为准；样式组织规矩见 §8。
 
 ## 1. 设计语言（一句话）
 
@@ -203,14 +203,15 @@
 1. 三态切换：`document.documentElement.dataset.theme = light／dark`，跟随系统则**删属性**（`StatusBar.tsx` `applyTheme`）。
 2. 持久化：`localStorage` key 为 `tree.theme`（`THEME_KEY`），非法值回落 `system`；写失败只影响下次，不拦本次切换。
 3. 无值回落：无 `data-theme` 时 `tokens.css` 底部 `prefers-color-scheme: dark` 块接管，无需 JS 监听系统变化。
-4. 首屏防闪：`main.tsx` 在首帧渲染前同步调 `initTheme()`（读缓存即设 `dataset`），import 顺序固定 `tokens.css` → `styles.css` → `gitview.css` → `mobile.css`。
+4. 首屏防闪：`main.tsx` 在首帧渲染前同步调 `initTheme()`（读缓存即设 `dataset`），import 顺序固定 `vendor.css`（层序声明）→ `tokens.css` → `styles.css` → `gitview.css` → `mobile.css` 等域文件。
 5. 终端恒暗面：`.terminal` 只用 `--tree-term-*`，深浅两模式色值相同，截图断言时不做双份快照。
 6. AA 对照：正文 primary 两模式对比均 ＞10:1；`.btn-primary` 反白字取面板色；浅色 `--tree-text-dim` `#5f5f5f`（白底 6.39:1）与 `--tree-text-faint` `#6b6b6b`（5.33:1）已达 AA，`--tree-accent` `#2563d9` 在淡蓝软底上 ≥4.5:1，`--tree-status-ok` `#157030` 在 `#e6f4ea` 上 ≥4.5:1；`prefers-reduced-motion` 下全局关动效。
 
 ## 6. 用量示例与校验
 
 ```tsx
-// main.tsx：顺序不可换（tokens 先、样式后）
+// main.tsx：顺序不可换（vendor 层序先、tokens 先、样式后）；树自己的样式不写层
+import "./styles/vendor.css";
 import "./styles/tokens.css";
 import "./styles.css";
 import "./styles/gitview.css";
@@ -229,17 +230,36 @@ import "./styles/mobile.css";
 ```
 
 ```bash
-# 校验（web/ 下执行，期望：前者只剩注释行、后者零命中）
-rg -n '#[0-9a-fA-F]{3,8}\b' src/styles.css src/styles/tokens.css src/styles/gitview.css src/styles/mobile.css
-rg -n 'var\(--(bg|panel|border|text|dim|accent|set-|s[1-5])\)' src/styles.css src/styles/gitview.css src/styles/mobile.css
-# 未定义变量差集：var(--…) 引用集合减 tokens.css 定义集合应为空（期望仅剩两个运行时内联定义）
-rg -oN 'var\(--[a-zA-Z0-9-]+' src/styles.css src/styles/gitview.css src/styles/mobile.css src --glob '*.{ts,tsx}' | sed 's/.*var(//' | sort -u > /tmp/tree-var-refs.txt
-rg -oN '^\s*(--[a-zA-Z0-9-]+)\s*:' src/styles/tokens.css -r '$1' | sort -u > /tmp/tree-var-defs.txt
-comm -23 /tmp/tree-var-refs.txt /tmp/tree-var-defs.txt   # 期望仅 --tree-delay / --tree-sidebar-width
+# 校验：`bun run lint` 里的 node scripts/check-css.mjs 已固化全部口径（零依赖只读）：
+#   - 未定义 --tree-* 变量引用 = ERROR（fallback 不豁免）
+#   - 裸 hex 颜色（tokens.css 之外）= ERROR（mask-image 行豁免）
+#   - !important = WARN（prefers-reduced-motion 块内免）
+#   - CSS 类双向（定义无引用 / 引用无定义）= WARN
+# 需要手查时：
+rg -n '#[0-9a-fA-F]{3,8}\b' src/styles.css src/styles/gitview.css src/styles/mobile.css src/styles/comments.css src/styles/settings.css src/styles/files.css  # 期望仅 mask-image 行
+rg -n '!\s*important' src/styles.css src/styles/*.css  # 期望仅 reduced-motion 块
 ```
 
 ## 7. 本轮延后项
 
 - 图标系统统一：行内 SVG 图标（`TrashIcon`／`ArchiveIcon` 等手写路径）与状态图元（`ThreadIcon`／`StatusBlock`）尚未收敛为同一套图标接口，本轮不动。
 - 尺度外间距裸值：除 `--tree-space-*` 外的裸值间距／圆角（见 §2.6 例外清单）只登记不迁移，后续按类族分批收敛。
-- 深色 token 双写结构：`html[data-theme="dark"]` 与 `prefers-color-scheme` 回落块双写同一套深色值，本轮保留双写不重构。
+- 深色 token 双写结构：`html[data-theme="dark"]` 与 `prefers-color-scheme` 回落块双写同一套深色值，本轮保留双写不重构（`light-dark()` 需要确认壳的 WebView 版本，暂不换）。
+- 样式就近归属（CSS Modules）：新增组件优先就近放样式是 pi roam 的做法（类名构建时哈希、不可能撞），Vite 原生支持；但 `check-css.mjs` 目前只认 `className` 字面量，迁移前要先扩展脚本，本轮只登记不启用。
+- 断点收敛：现行 7 个裸断点（560／720／768／899／1100／1499／1500），目标收敛为 2–3 档并写进本节。
+- `mobile.css` 补丁文件：覆盖 `.gv-*`／`.ctx-*` 等别域类的移动端覆盖逐批收回各域文件（`settings.css` 已有文件内 `@media` 样例），最终删掉这个文件。
+
+## 8. 样式组织规矩（分层 · 归属 · 原始件）
+
+借鉴 pi roam（`../pi/apps/roam/docs/page.md` "The look"）的精简版，**三层分工，每层只归一个负责人**：
+
+| 层 | 谁负责 | 位置 | 规则 |
+|---|---|---|---|
+| 色卡／尺子（token） | 品牌自持，唯一真相 | `styles/tokens.css` | 组件只许 `var(--tree-*)`；裸 hex 由 `check-css` 拦（ERROR）；新增值先加 token |
+| 重置与第三方（底层） | 浏览器归一化 + 库自带 CSS | `styles/reset.css`、`styles/vendor.css` | 全部进 `@layer reset, vendor`；第三方 CSS 只在这里 `@import ... layer(vendor)`，组件里不裸 `import "xxx.css"` |
+| 树自己的样式（顶层） | 各组件／各域 | `styles.css`、`styles/*.css` | 不进任何层 —— 未进层的永远压过进了层的，覆盖底层不需要 `!important`／提权选择器；`!important` 只在 reduced-motion 块内（WARN 其余） |
+
+- **层序**：`@layer reset, vendor;` 在 `vendor.css` 首行声明（越前越弱）。`main.tsx` 把 `vendor.css` 放第一个 import；之后 `tokens.css` → `styles.css` → 域文件。
+- **归属**：类名前缀即域（`set-`／`gv-`／`ctx-`／`fp-`／`slash-`…），样式放对应域文件（`settings.css`／`gitview.css`／`files.css`／`styles.css`）；新增类先查已有基座（`.btn`、`.badge`、`.dialog`、`.set-*`）是否已有。
+- **原始件优先**：能复用已有原始件（按钮三态、badge、弹窗、设置行）就不新写一份；同一种件只留一个实现（图标系统统一是 §7 的待办）。
+- **改样式前的三问**：① 这个值从哪来？→ 先查 `tokens.css`，没有再**加 token**；② 这段样式归谁？→ 写在它服务的域文件，不往“大文件”里塞；③ 这个原始件是不是已经有了？→ 先搜再写。

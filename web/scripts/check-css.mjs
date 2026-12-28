@@ -1,11 +1,15 @@
 #!/usr/bin/env node
-// check-css — DESIGN_SYSTEM.md §6 校验口径固化进 lint（零依赖，只读：styles.css / styles/ 下 tokens.css、comments.css、settings.css、gitview.css、mobile.css / src 下 ts(x)）。
+// check-css — DESIGN_SYSTEM.md §6/§8 校验口径固化进 lint（零依赖，只读：styles.css / styles/ 下 tokens.css、reset.css、vendor.css、comments.css、settings.css、gitview.css、mobile.css、files.css / src 下 ts(x)）。
 //
 // 分级取舍（写明在此，改分级先改这里）：
 // - 未定义 --tree-* 变量引用 = ERROR（exit 1）。引用可静态穷举：CSS 的 var(--tree-*)、
 //   tsx 里的 var(--tree-*) 字符串与 cssVar("--tree-*") 名引用；定义 = tokens.css/styles.css
 //   /styles/*.css 的 --tree-* 声明 + tsx 运行时内联写入（对象键 / setProperty）。fallback 不豁免未定义——
 //   --tree-accent-soft 事故（真名 -bg）正是靠 fallback 静默兜底才长期没被发现。
+// - 裸 hex 颜色（tokens.css 之外）= ERROR（exit 1）。mask-image 行豁免：遮罩渐变里的 #000 只当不透明
+//   alpha 用，不是主题色（tokens.css 是唯一色值定义处，DESIGN_SYSTEM §8）。
+// - !important = WARN（exit 0）。prefers-reduced-motion 块内的不算（无障碍关动效兜底），块外的
+//   一条条列出来：能用层序/特异性解决就别用它（DESIGN_SYSTEM §8）。
 // - 类名两个方向 = WARN（exit 0，不阻断）。方向 A「CSS 定义但全仓无引用」与方向 B「tsx 引用
 //   但 CSS 无定义」。类名有模板拼接（px-b${}、status-${}）与外部库自加类（TipTap/xterm），
 //   静态判定必然有假阳/假阴，硬门禁只会逼出豁免通胀；变量方向假阳性近零，才适合硬门禁。
@@ -32,6 +36,8 @@ const SRC = join(WEB_ROOT, "src");
 const CSS_PATHS = [
   join(SRC, "styles.css"),
   join(SRC, "styles", "tokens.css"),
+  join(SRC, "styles", "reset.css"),
+  join(SRC, "styles", "vendor.css"),
   join(SRC, "styles", "comments.css"),
   join(SRC, "styles", "settings.css"),
   join(SRC, "styles", "gitview.css"),
@@ -51,6 +57,11 @@ const CLASS_ALLOWLIST = [
 
 const VAR_NAME = "--tree-[\\w-]+";
 const CLASS_TOKEN = /^-?[_a-zA-Z][\w-]*$/;
+
+// 裸 hex 颜色：tokens.css 是唯一色值定义处，其余 CSS 一律禁；mask-image 行豁免（#000 只当不透明 alpha 用，不是主题色）。
+const HEX_LINE_ALLOW = /mask-image/;
+// !important：只允许出现在 prefers-reduced-motion 的全局关断块里（DESIGN_SYSTEM §8），其余 WARN。
+const REDUCED_MOTION = /prefers-reduced-motion/;
 
 function rel(p) {
   return relative(WEB_ROOT, p);
@@ -163,6 +174,37 @@ function extractCssClasses(css, starts) {
     }
   }
   return found;
+}
+
+// @media (prefers-reduced-motion …) 块的范围：[开括号, 闭括号]。这些块里的 !important 是动效关断（低视力/前庭无障碍兜底），不算越权覆盖。
+function reducedMotionRanges(css) {
+  const stack = [];
+  const open = [];
+  const ranges = [];
+  let prelude = "";
+  const isMotion = (t) => t.startsWith("@media") && REDUCED_MOTION.test(t);
+  for (let i = 0; i < css.length; i++) {
+    const c = css[i];
+    if (c === "{") {
+      const t = prelude.trim();
+      stack.push(t);
+      if (isMotion(t)) {
+        const r = [i, -1];
+        ranges.push(r);
+        open.push(r);
+      }
+      prelude = "";
+    } else if (c === "}") {
+      const t = stack.pop();
+      if (isMotion(t) && open.length > 0) open.pop()[1] = i;
+      prelude = "";
+    } else if (c === ";") {
+      prelude = "";
+    } else {
+      prelude += c;
+    }
+  }
+  return ranges.filter(([, end]) => end !== -1);
 }
 
 // ---- TS/TSX 轻量扫描：抹注释 + 收字面量与模板片段 ----
@@ -461,6 +503,8 @@ function main() {
   const tier2Tokens = new Set(); // 全仓字面量里出现过的 token（方向 A 从宽判定）
   const preFrags = new Set();
   const sufFrags = new Set();
+  const rawHex = []; // 裸 hex 颜色（tokens.css 之外）
+  const bangImportant = []; // reduced-motion 块外的 !important
   let varRefCount = 0;
 
   const varRefRe = new RegExp(`var\\(\\s*(${VAR_NAME})`, "g");
@@ -483,6 +527,24 @@ function main() {
     }
     for (const [name, line] of extractCssClasses(css, starts)) {
       if (!cssClasses.has(name)) cssClasses.set(name, `${file}:${line}`);
+    }
+    if (!file.endsWith("styles/tokens.css")) {
+      const hexLines = css.split("\n");
+      const hexRe = /#[0-9a-fA-F]{3,8}\b/g;
+      let hm;
+      while ((hm = hexRe.exec(css)) !== null) {
+        const line = lineOf(starts, hm.index);
+        if (!HEX_LINE_ALLOW.test(hexLines[line - 1] ?? "")) rawHex.push(`${file}:${line} ${hm[0]}`);
+      }
+    }
+    {
+      const ranges = reducedMotionRanges(css);
+      const bangRe = /!\s*important/g;
+      let bm;
+      while ((bm = bangRe.exec(css)) !== null) {
+        if (ranges.some(([a, b]) => bm.index >= a && bm.index <= b)) continue;
+        bangImportant.push(`${file}:${lineOf(starts, bm.index)}`);
+      }
     }
   }
 
@@ -649,7 +711,12 @@ function main() {
   for (const u of unstyled) console.log(`  WARN ${u}`);
   if (allowHitB.length > 0) console.log(`check-css: 允许清单豁免链到（tsx 引用侧）: ${allowHitB.join(", ")}`);
 
-  if (byName.size > 0) process.exit(1);
+  console.log(`check-css: 裸 hex 颜色（tokens.css 之外，mask-image 行豁免）${rawHex.length} 处:`);
+  for (const h of rawHex) console.log(`  ERROR ${h}`);
+  console.log(`check-css: [WARN] !important（reduced-motion 块外）${bangImportant.length} 处:`);
+  for (const b of bangImportant) console.log(`  WARN ${b}`);
+
+  if (byName.size > 0 || rawHex.length > 0) process.exit(1);
 }
 
 try {

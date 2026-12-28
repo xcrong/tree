@@ -1,0 +1,28 @@
+/* 浏览器默认样式的归一化（@layer reset，层序见 vendor.css）：只抹平 UA 差异，不写任何设计取值。
+ * 树自己的规则不写层 —— 未进层的声明永远赢过进了层的层（reset／vendor 都在层里）。
+ * 颜色/字体/间距一律走 tokens.css 的 --tree-*，本文件不出现设计值。 */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+/* 按钮/表单控件不继承页面字体：UA 默认字体是拉丁族（Helvetica 度量），CJK 按它排行盒会让汉字整体偏高、
+ * 看着「没居中」，字族也和正文不一样 —— 统一继承 font 栈，度量即与正文一致。 */
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+}

@@ -1,0 +1,11 @@
+/* 层序声明：越靠前越弱。树自己的样式（styles.css 及各域 styles/*.css）一律不写层，
+ * 而 CSS 的规则是「未进层的声明总赢过进了层的」—— 所以覆盖第三方样式与 reset 不需要 !important
+ * 或提权选择器，也不依赖 main.tsx 里谁先 import。
+ *
+ * 规矩：第三方 CSS（库自带样式表）只在这里以 @import ... layer(vendor) 引入，
+ * 不在组件里裸 import "xxx.css"（那样它的顺序就只能听打包器的）。新增一层先改下面的声明。 */
+@layer reset, vendor;
+
+@import "./reset.css" layer(reset);
+@import "@xterm/xterm/css/xterm.css" layer(vendor);
+@import "katex/dist/katex.min.css" layer(vendor);

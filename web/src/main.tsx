@@ -6,6 +6,7 @@ import { installGlobalLogHandlers, log } from "./log";
 import { tryBuildReload } from "./utils/webBuild";
 import { initTheme } from "./utils/theme";
 import { initLocale } from "./i18n";
+import "./styles/vendor.css";
 import "./styles/tokens.css";
 import "./styles.css";
 import "./styles/comments.css";
