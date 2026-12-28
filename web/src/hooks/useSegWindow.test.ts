@@ -1,38 +1,47 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import {
   clearSegHeightCaches,
-  estimateHeight,
+  hasSegHeight,
   recordSegHeight,
   segPlaceholderHeight,
   SEG_ESTIMATE_PX,
 } from "./useSegWindow";
 
-// 复现：跑中的长 turn 段（几千 px）混进高度样本后，未访段的占位被均值拉爆到远超真高，
-// 挂上（高度骤减）把它顶出 1200px 退出带 → 卸载（占位弹回巨型）→ 落回 600px 进入带 → 再挂上……
-// 挂载/卸载无限翻面，整页上下疯抖。故占位估值必须抗单点异常（中位数），
-// 且有实测的段占位恒等于它挂上时的高（卸载不改变布局，翻面链断掉）。
-describe("未访段占位不被单个巨型段拉爆", () => {
+// 复现：段窗口化拿「别段的高度」给未访段估占位（曾用均值、后改中位数），一次新样本落账
+// 就让全部未访段占位整体跳千余 px（实测总高 5869 → 17569），流式期 .scroll 又关了
+// scroll anchoring，视口直接落进空白占位盒、自动跟随也随之松手（截图里两轮相隔一屏空白）。
+// 故占位只认实测：未实测的段不卸载（见 isMounted），卸载态占位恒等于它挂上时的高。
+describe("段占位只认实测高，不做跨段估值", () => {
   beforeEach(() => clearSegHeightCaches());
 
-  test("混进一个巨型段，估算仍贴常规段（中位数，不是均值）", () => {
-    recordSegHeight("T1", "a", 320);
-    recordSegHeight("T1", "b", 360);
-    recordSegHeight("T1", "giant", 6000);
-    // 均值会算成 2227px：与常规段差 ~1900px，远超 600px 迟滞带，挂载/卸载就会来回翻。
-    expect(estimateHeight("T1")).toBe(360);
+  test("recordSegHeight：首次落账返回 true（据此补一次重渲染让它可卸载），改高返回 false", () => {
+    expect(recordSegHeight("T1", "a", 320)).toBe(true);
+    expect(recordSegHeight("T1", "a", 320)).toBe(false);
+    expect(recordSegHeight("T1", "a", 420)).toBe(false);
+    expect(recordSegHeight("T1", "b", 360)).toBe(true);
   });
 
-  test("挂过的段占位就是它挂上时的高，不再被估值左右", () => {
-    recordSegHeight("T1", "giant", 6000);
-    recordSegHeight("T1", "s", 240);
-    expect(segPlaceholderHeight("T1", "s")).toBe(240);
-    // 重测（真进过视口渲染出真高）后占位跟着改，与挂载高始终一致。
-    recordSegHeight("T1", "s", 520);
-    expect(segPlaceholderHeight("T1", "s")).toBe(520);
+  test("hasSegHeight：只有落过实测高的段才算已测", () => {
+    expect(hasSegHeight("T2", "x")).toBe(false);
+    expect(recordSegHeight("T2", "x", 100)).toBe(true);
+    expect(hasSegHeight("T2", "x")).toBe(true);
   });
 
-  test("没有样本时回落到 240px 常量", () => {
-    expect(estimateHeight("T2")).toBe(SEG_ESTIMATE_PX);
-    expect(segPlaceholderHeight("T2", "x")).toBe(SEG_ESTIMATE_PX);
+  test("占位恒等于该段实测高，不被别的巨型段带偏；没实测才落 240px 兜底", () => {
+    recordSegHeight("T3", "giant", 6000);
+    recordSegHeight("T3", "s", 240);
+    expect(segPlaceholderHeight("T3", "s")).toBe(240);
+    // 重测（真挂上复测）后占位跟着改，与挂载高始终一致。
+    recordSegHeight("T3", "s", 520);
+    expect(segPlaceholderHeight("T3", "s")).toBe(520);
+    // 另一个未测段不会因为同线程有个 6000px 巨型段就被带偏。
+    expect(segPlaceholderHeight("T3", "unmeasured")).toBe(SEG_ESTIMATE_PX);
+  });
+
+  test("清缓存（改宽度）后回到未测态：全部段须重测，期间一律不卸载", () => {
+    recordSegHeight("T4", "k", 700);
+    expect(hasSegHeight("T4", "k")).toBe(true);
+    clearSegHeightCaches();
+    expect(hasSegHeight("T4", "k")).toBe(false);
   });
 });
