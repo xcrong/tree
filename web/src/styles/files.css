@@ -5,27 +5,32 @@
 .wf-path-chip { display: inline; padding: 1px 5px; margin: 0 1px; border: 1px solid var(--tree-accent-soft-border); border-radius: var(--tree-radius-sm); background: var(--tree-accent-soft-bg); color: var(--tree-accent); font-family: var(--tree-font-mono); font-size: 0.92em; line-height: inherit; cursor: pointer; }
 .wf-path-chip:hover { background: var(--tree-accent-press-bg); }
 
-/* Files pane：面包屑 + 上级 + 显示隐藏项 + 目录/文件行 + 更多。 */
+/* ＋ 新建菜单：锚在按钮下方（Tab 栏无 overflow 裁剪，z-index 压住下方主区），外点/Esc/失焦收起。 */
+.main-tab-add-wrap { position: relative; display: inline-flex; align-items: stretch; z-index: 30; }
+.main-tab-add[aria-expanded="true"] { color: var(--tree-text-primary); background: var(--tree-bg-hover); }
+.main-tab-add-menu { position: absolute; top: calc(100% + var(--tree-space-1)); left: 0; z-index: 31; display: flex; flex-direction: column; min-width: 180px; padding: var(--tree-space-1); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); box-shadow: var(--tree-shadow-lg); }
+.main-tab-add-item { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; padding: var(--tree-space-2) var(--tree-space-3); background: none; border: none; border-radius: var(--tree-radius-sm); color: var(--tree-text-primary); font: inherit; font-size: var(--tree-font-sm); text-align: left; cursor: pointer; }
+.main-tab-add-item:hover, .main-tab-add-item:focus-visible { background: var(--tree-accent-soft-bg); color: var(--tree-accent); outline: none; }
+
+/* Files pane：目录树（根的首层 + 逐级懒加载）+ 显示隐藏项 + 单目录加载/错误/更多。 */
 .wf-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-5); }
 .wf-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tree-space-2); flex: 0 0 auto; }
-.wf-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; flex: 1 1 auto; font-size: var(--tree-font-xs); }
-.wf-crumb { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
-.wf-crumb-sep { color: var(--tree-text-faint); }
-.wf-crumb-btn { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px var(--tree-space-2); background: none; border: 1px solid transparent; border-radius: var(--tree-radius-sm); color: var(--tree-accent); font: inherit; cursor: pointer; }
-.wf-crumb-btn:hover:not(:disabled) { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent-soft-border); }
-.wf-crumb-btn:disabled { color: var(--tree-text-primary); font-weight: 600; cursor: default; }
-.wf-up-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 28px; padding: 0; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-text-primary); cursor: pointer; }
-.wf-up-btn:hover:not(:disabled) { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
-.wf-up-btn:disabled { opacity: 0.45; cursor: default; }
+.wf-title { flex: 1 1 auto; font-size: var(--tree-font-sm); font-weight: 600; color: var(--tree-text-primary); }
 .wf-toggle { display: inline-flex; align-items: center; gap: var(--tree-space-1); flex: 0 0 auto; font-size: var(--tree-font-xs); color: var(--tree-text-dim); cursor: pointer; white-space: nowrap; }
 .wf-error { padding: var(--tree-space-1) var(--tree-space-2); background: var(--tree-status-danger-bg); border-radius: var(--tree-radius-sm); }
 .wf-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-1); }
 .wf-row { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; text-align: left; padding: 6px var(--tree-space-2); background: none; border: 1px solid transparent; border-radius: var(--tree-radius-sm); color: var(--tree-text-primary); font: inherit; font-size: var(--tree-font-xs); cursor: pointer; }
 .wf-row:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent-soft-border); }
 .wf-row.is-hidden { color: var(--tree-text-dim); }
+.wf-row.is-target { background: var(--tree-accent-soft-bg); box-shadow: inset 2px 0 0 var(--tree-accent); }
 .wf-row-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wf-row-size { flex: 0 0 auto; font-family: var(--tree-font-mono); font-size: var(--tree-font-2xs); color: var(--tree-text-dim); }
-.wf-row-arrow { flex: 0 0 auto; color: var(--tree-text-dim); }
+.wf-tree-dir { gap: var(--tree-space-1); }
+.wf-tree-chevron { flex: 0 0 auto; color: var(--tree-text-dim); transition: transform 120ms ease-out; }
+.wf-row[aria-expanded="true"] .wf-tree-chevron { transform: rotate(90deg); }
+.wf-tree-note { padding: 4px var(--tree-space-2); color: var(--tree-text-dim); font-size: var(--tree-font-xs); }
+.wf-tree-error { color: var(--tree-status-danger); }
+.wf-tree-retry { flex: 0 0 auto; margin-left: var(--tree-space-2); padding: 1px var(--tree-space-2); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-accent); font-size: var(--tree-font-2xs); }
 .wf-more { align-self: flex-start; padding: 4px var(--tree-space-3); background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); color: var(--tree-accent); font: inherit; font-size: var(--tree-font-xs); cursor: pointer; }
 .wf-more:hover { background: var(--tree-accent-soft-bg); }
 

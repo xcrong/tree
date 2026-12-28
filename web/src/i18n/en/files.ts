@@ -1,7 +1,7 @@
 // 英文译文 · 工作区只读文件浏览域（WorkspaceFiles / FilePane / 路径 chip）。
 // 键 = 中文原文（t() 第一参），插值占位符 {name} 两边必须一致。
 const dict: Record<string, string> = {
-  "工作区根目录": "Workspace",
+  "新建或浏览": "New or browse",
   "浏览工作区文件": "Browse workspace files",
   "工作区文件": "Workspace files",
   "此目录为空": "This folder is empty",

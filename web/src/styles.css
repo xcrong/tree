@@ -187,7 +187,7 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .main-tab-wrap { display: inline-flex; align-items: stretch; }
 .main-tab-close { align-self: center; background: none; border: none; padding: 0 5px; color: var(--tree-text-dim); font-size: var(--tree-font-lg); line-height: 1; cursor: pointer; }
 .main-tab-close:hover { color: var(--tree-text-primary); }
-/* + 只新建终端：与 Tab 等高，禁用态（无选中 Thread）留位不响应。 */
+/* ＋ 新建菜单触发钮：与 Tab 等高，禁用态（无选中 Thread）留位不响应；菜单样式见 files.css。 */
 .main-tab-add { background: none; border: none; padding: var(--tree-space-2) var(--tree-space-3); font-size: var(--tree-font-lg); line-height: 1; color: var(--tree-text-dim); cursor: pointer; }
 .main-tab-add:hover { color: var(--tree-text-primary); background: var(--tree-bg-hover); }
 .main-tab-add:disabled { opacity: 0.45; cursor: default; background: none; }

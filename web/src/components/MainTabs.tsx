@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEscapeKey } from "../hooks/useEscapeKey";
 import { useT } from "../i18n";
 import type { GitStatusInfo } from "../types";
 import { Icon } from "./icons";
@@ -31,6 +32,39 @@ export default function MainTabs({
   canToggleRightPanel?: boolean;
 }) {
   const t = useT();
+  // ＋ 新建菜单：与 Tab 栏同源的轻量菜单，外点/Esc/焦点移出即收起，方向键在菜单项间漫游。
+  const [menuOpen, setMenuOpen] = useState(false);
+  // 无选中 Thread 时菜单派生为收起，不靠 effect 补置态。
+  const effectiveOpen = menuOpen && canAddTerminal;
+  const addWrapRef = useRef<HTMLDivElement>(null);
+  const focusFirstRef = useRef(false);
+  useEscapeKey(effectiveOpen, () => {
+    setMenuOpen(false);
+    addWrapRef.current?.querySelector<HTMLButtonElement>(".main-tab-add")?.focus();
+  });
+  useEffect(() => {
+    if (effectiveOpen && focusFirstRef.current) {
+      focusFirstRef.current = false;
+      addWrapRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    }
+  }, [effectiveOpen]);
+  useEffect(() => {
+    if (!effectiveOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (e.target instanceof Node && !addWrapRef.current?.contains(e.target)) setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [effectiveOpen]);
+  const onMenuKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const items = [...(addWrapRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+    if (items.length === 0) return;
+    e.preventDefault();
+    const cur = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next = e.key === "ArrowDown" ? (cur + 1) % items.length : cur <= 0 ? items.length - 1 : cur - 1;
+    items[next].focus();
+  };
   // 全屏钮：整页进浏览器全屏（文档根元素）；状态只听 fullscreenchange 同步，Esc/系统手势退出也跟随，不乐观置态。
   const [isFullscreen, setIsFullscreen] = useState(() => document.fullscreenElement != null);
   useEffect(() => {
@@ -122,29 +156,66 @@ export default function MainTabs({
       })}
       {/* 多终端 Tab 各是独立 shell（实例键 tab:terminal:N，后端按 slot 分实例）；标题按当前位置编号。 */}
       {tabs.terminals.map((id, i) => renderTab(id, i === 0 ? t("终端") : t("终端 {n}", { n: i + 1 }), true))}
-      <button
-        type="button"
-        className="main-tab-add"
-        onClick={onAddTerminal}
-        disabled={!canAddTerminal}
-        title={t("新建终端")}
-        aria-label={t("新建终端")}
+      <div
+        className="main-tab-add-wrap"
+        ref={addWrapRef}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setMenuOpen(false);
+        }}
       >
-        <Icon name="plus" />
-      </button>
-      {/* 右侧钮组整体靠右：组级 auto 边距与单钮渲染无关，终端钮/全屏钮任一不渲染另一钮仍贴右端 */}
-      <div className="main-tabs-actions">
         <button
           type="button"
-          className={`main-tab-panel-toggle${tabs.files ? " is-active" : ""}`}
-          onClick={onOpenFiles}
+          className="main-tab-add"
+          onClick={() => setMenuOpen((o) => !o)}
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowDown") return;
+            e.preventDefault();
+            if (effectiveOpen) {
+              addWrapRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+            } else {
+              focusFirstRef.current = true;
+              setMenuOpen(true);
+            }
+          }}
           disabled={!canAddTerminal}
-          aria-pressed={tabs.files}
-          title={t("浏览工作区文件")}
-          aria-label={t("浏览工作区文件")}
+          aria-haspopup="menu"
+          aria-expanded={effectiveOpen}
+          title={t("新建或浏览")}
+          aria-label={t("新建或浏览")}
         >
-          <Icon name="folder" size={15} />
+          <Icon name="plus" />
         </button>
+        {effectiveOpen ? (
+          <div className="main-tab-add-menu" role="menu" aria-label={t("新建或浏览")} onKeyDown={onMenuKeyDown}>
+            <button
+              type="button"
+              role="menuitem"
+              className="main-tab-add-item"
+              onClick={() => {
+                setMenuOpen(false);
+                onAddTerminal();
+              }}
+            >
+              <Icon name="terminal" size={15} />
+              <span>{t("新建终端")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="main-tab-add-item"
+              onClick={() => {
+                setMenuOpen(false);
+                onOpenFiles();
+              }}
+            >
+              <Icon name="folder" size={15} />
+              <span>{t("浏览工作区文件")}</span>
+            </button>
+          </div>
+        ) : null}
+      </div>
+      {/* 右侧钮组整体靠右：组级 auto 边距与单钮渲染无关，终端钮/全屏钮任一不渲染另一钮仍贴右端 */}
+      <div className="main-tabs-actions">
         {document.fullscreenEnabled ? (
           <button
             type="button"
