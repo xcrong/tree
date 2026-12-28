@@ -84,6 +84,21 @@
 | `--tree-term-bg` ／ `-fg` ／ `-border` | `#0d1117` ／ `#e6edf3` ／ `#30363d`（两模式共用） | 同左 |
 | `--tree-term-cmd` ／ `-prompt` ／ `-dim` | `#79c0ff` ／ `#3fb950` ／ `#8b949e`（两模式共用） | 同左 |
 
+#### 2.5.1 颜色：代码高亮语义角色（`components/codeHighlight.ts` 的 Shiki 主题逐 scope 引用）
+
+八色均对各自 `--tree-code-block-bg` 过 AA（浅 ≥ 4.7:1，深 ≥ 5.3:1）；未命中角色时回落 `--tree-text-primary`。
+
+| Token | 浅 | 深 | 角色（scope 归组） |
+|---|---|---|---|
+| `--tree-code-comment` | `#616a75` | `#8b968b` | comment |
+| `--tree-code-punctuation` | `#57606a` | `#a8b3a8` | punctuation / keyword.operator / brace / tag 标记 / separator |
+| `--tree-code-keyword` | `#2563d9` | `#6b9bff` | keyword / storage / variable.language / entity.name.tag |
+| `--tree-code-function` | `#7c3aed` | `#d2a8ff` | entity.name.function / support.function / 泛型函数调用 |
+| `--tree-code-variable` | `#8a5f00` | `#e3b341` | variable / 参数 / 对象字面量键 / 属性名 / 特性名 |
+| `--tree-code-string` | `#157030` | `#7ec699` | string / regexp / 字符串定界符 |
+| `--tree-code-number` | `#b45309` | `#ffa657` | constant.numeric / constant.language / 字符转义 |
+| `--tree-code-type` | `#0f766e` | `#4ec9b0` | entity.name.type / class / namespace / support.type / class |
+
 ### 2.6 字体／间距／圆角／阴影／动效（两模式共用，不随主题变）
 
 | 类别 | Token → 值 |

@@ -3,10 +3,10 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-import "katex/dist/katex.min.css";
 import { copyText } from "../utils/clipboard";
 import { parseWorkspacePath } from "../utils/pathLink";
 import { ZoomableImage } from "./ImageLightbox";
+import { HighlightedCode } from "./HighlightedCode";
 import { useOpenFile, PathChip } from "./openFile";
 import remarkDisplayMath from "./remarkDisplayMath";
 import { useT } from "../i18n";
@@ -130,7 +130,7 @@ function CodeBlockBody({ children, ...rest }: Omit<PreProps, "node">) {
 type CodeProps = Omit<ComponentPropsWithoutRef<"code">, "node"> & { node?: unknown };
 
 // 行内 code 若是保守规则下的工作区相对路径（可带 :行号）且 Provider 在场，渲染成可点 chip；
-// 围栏代码块由 InPreContext 挡掉，保持普通 code 显示。
+// 围栏代码块由 InPreContext 挡掉，改走高亮（HighlightedCode，加载前仍纯文本）。
 function MdCode({ node: _node, children, ...rest }: CodeProps) {
   const open = useOpenFile();
   const inPre = useContext(InPreContext);
@@ -144,6 +144,7 @@ function MdCode({ node: _node, children, ...rest }: CodeProps) {
         : `${link.path}:${link.line}`;
     return <PathChip link={link} label={label} open={open} />;
   }
+  if (inPre) return <HighlightedCode text={text} {...rest}>{children}</HighlightedCode>;
   return <code {...rest}>{children}</code>;
 }
 
