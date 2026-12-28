@@ -28,7 +28,7 @@ import { unreadCountText } from "./utils/unreadCount";
 import { useThinkingCycleShortcut } from "./hooks/useThinkingCycleShortcut";
 import { EMPTY_LIVE_BUF } from "./hooks/liveBuf";
 import { OPEN_BRANCHES_KEY, SEL_THREAD_KEY, readString, readStringList } from "./utils/appStorage";
-import { loadTabsByThread, openFileTab, openFiles, resolveThreadTabs, withoutThreadTabs, fileTabPath, type FileTabId, type TabId, type ThreadTabs } from "./utils/mainView";
+import { loadTabsByThread, openFiles, resolveThreadTabs, withoutThreadTabs, type ThreadTabs } from "./utils/mainView";
 import { useBranchLoader } from "./hooks/useBranchLoader";
 import { useAppLayout } from "./hooks/useAppLayout";
 import { useAppHashSync } from "./hooks/useAppHashSync";
@@ -43,8 +43,7 @@ import { useComments } from "./hooks/useComments";
 import { useBtw } from "./hooks/useBtw";
 import BtwPanel from "./components/BtwPanel";
 import { OpenFileContext } from "./components/openFile";
-import WorkspaceFiles from "./components/WorkspaceFiles";
-import FilePane from "./components/FilePane";
+import FilesPane from "./components/FilesPane";
 
 // Git 视图懒加载拆出首屏包（设置/终端/右面板的懒加载与展示块在 AppChrome）；
 // 挂载语义不变——Suspense 只在首次挂载 suspend 时出 fallback。
@@ -74,17 +73,16 @@ export default function App() {
   const rightPanelOpen = tabs.panelOpen;
   const activeTab = tabs.active;
   const activeTerminal = activeTab.startsWith("terminal:") ? activeTab : null;
-  const activeFilePath = activeTab.startsWith("file:") ? fileTabPath(activeTab as FileTabId) : "";
   const { handleActivateTab, handleOpenDiff, handleOpenFiles, handleAddTerminal, handleCloseTab } = useThreadTabActions(
     selectedThreadId,
     setTabsByThread,
   );
-  // 打开到行的目标按 `${tid}\n${path}` 记在内存 state（业务判定不落 localStorage）：
-  // 再次带不同 line 打开同一文件时更新以重触发滚动；关文件 Tab 清掉。
-  const [fileLines, setFileLines] = useState<Record<string, number | undefined>>({});
-  // 路径 chip 指向目录时的工作区浏览落点（按 Thread 记，seq 变化驱动 WorkspaceFiles 重挂到新目录）。
+  // 「文件」分栏当前预览文件与目标行（按 Thread 记在内存 state，业务判定不落 localStorage）；
+  // 同路径换 line 也写新对象以重触发滚动；line 为 undefined 清掉旧行。
+  const [filesView, setFilesView] = useState<Record<string, { path: string; line?: number }>>({});
+  // 路径 chip 指向目录时的工作区浏览落点（按 Thread 记，seq 变化驱动左树重挂到新目录；预览不变）。
   const [filesNav, setFilesNav] = useState<Record<string, { path: string; seq: number }>>({});
-  // 打开路径：先向后端问它是文件/目录/不存在，再决定开文件 Tab、开「文件」浏览到该目录，还是提示不存在。
+  // 打开路径：先向后端问它是文件/目录/不存在，再决定在「文件」分栏预览文件、定位目录，还是提示不存在。
   const openFile = useCallback((path: string, line?: number) => {
     if (!selectedThreadId || !path) return;
     const tid = selectedThreadId;
@@ -99,18 +97,8 @@ export default function App() {
           setTabsByThread((prev) => openFiles(prev, tid));
           return;
         }
-        const target = info.path || path;
-        const key = `${tid}\n${target}`;
-        setTabsByThread((prev) => openFileTab(prev, tid, target));
-        setFileLines((prev) => {
-          if (line === undefined) {
-            if (!(key in prev)) return prev;
-            const next = { ...prev };
-            delete next[key];
-            return next;
-          }
-          return prev[key] === line ? prev : { ...prev, [key]: line };
-        });
+        setFilesView((prev) => ({ ...prev, [tid]: { path: info.path || path, line } }));
+        setTabsByThread((prev) => openFiles(prev, tid));
       })
       .catch((e) => {
         log.warn("app.open_workspace_path_failed", "打开工作区路径失败", e);
@@ -118,18 +106,7 @@ export default function App() {
       });
   }, [selectedThreadId, t]);
   const filesNavNow = selectedThreadId ? filesNav[selectedThreadId] : undefined;
-  const handleCloseMainTab = useCallback((id: TabId) => {
-    if (id.startsWith("file:") && selectedThreadId) {
-      const key = `${selectedThreadId}\n${fileTabPath(id as FileTabId)}`;
-      setFileLines((prev) => {
-        if (!(key in prev)) return prev;
-        const next = { ...prev };
-        delete next[key];
-        return next;
-      });
-    }
-    handleCloseTab(id);
-  }, [handleCloseTab, selectedThreadId]);
+  const filesViewNow = selectedThreadId ? filesView[selectedThreadId] : undefined;
   const openFileCtx = useMemo(
     () => (selectedThreadId ? { openFile } : null),
     [selectedThreadId, openFile],
@@ -586,7 +563,7 @@ export default function App() {
             tabs={tabs}
             git={gitStatus}
             onActivate={handleActivateTab}
-            onClose={handleCloseMainTab}
+            onClose={handleCloseTab}
             onAddTerminal={handleAddTerminal}
             onOpenFiles={handleOpenFiles}
             canAddTerminal={selectedThreadId !== ""}
@@ -644,23 +621,13 @@ export default function App() {
         )}
         {activeTab === "files" && (
           selectedThreadId ? (
-            <WorkspaceFiles
-              key={`${selectedThreadId}\n${filesNavNow?.seq ?? 0}`}
+            <FilesPane
               threadId={selectedThreadId}
-              initialPath={filesNavNow?.path ?? ""}
+              selectedPath={filesViewNow?.path}
+              line={filesViewNow?.line}
+              initialDir={filesNavNow?.path ?? ""}
+              dirSeq={filesNavNow?.seq ?? 0}
               onOpenFile={openFile}
-            />
-          ) : (
-            <div className="scroll"><div className="stream-empty">{t("先选一个 Thread，再查看工作区文件")}</div></div>
-          )
-        )}
-        {activeFilePath !== "" && (
-          selectedThreadId ? (
-            <FilePane
-              key={`${selectedThreadId}\n${activeFilePath}`}
-              threadId={selectedThreadId}
-              path={activeFilePath}
-              line={fileLines[`${selectedThreadId}\n${activeFilePath}`]}
             />
           ) : (
             <div className="scroll"><div className="stream-empty">{t("先选一个 Thread，再查看工作区文件")}</div></div>

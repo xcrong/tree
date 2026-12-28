@@ -35,6 +35,17 @@ function ancestorPaths(path: string): string[] {
   return out;
 }
 
+// 文件路径的父目录："a/b/c.txt" → "a/b"；根下文件 → ""。
+function parentDir(path: string): string {
+  const idx = path.lastIndexOf("/");
+  return idx < 0 ? "" : path.slice(0, idx);
+}
+
+// 隐藏目录/文件（含点号段）默认打开隐藏项，免得目标行根本不在列表里。
+function hasDotSegment(path: string): boolean {
+  return path.split("/").some((s) => s.startsWith("."));
+}
+
 // 根恒可见；只有祖先全部展开的目录才发请求并渲染其子行。
 function visibleDirs(expanded: readonly string[]): string[] {
   const set = new Set(expanded);
@@ -62,28 +73,46 @@ function pruneBelow<T>(map: Record<string, T>, path: string): Record<string, T> 
 }
 
 // 工作区只读目录树（相对 Thread 工作区根）：每个可见目录各自一份 listing，
-// 展开懒加载、收起释放子树、超限「更多」单目录递增、失败行可重试；点文件交给 onOpenFile。
+// 展开懒加载、收起释放子树、超限「更多」单目录递增、失败行可重试；
+// 点文件交给 onOpenFile；initialDir 定位目录行，selectedPath 高亮并定位文件行。
 export default function WorkspaceFiles({
   threadId,
-  initialPath = "",
+  initialDir = "",
+  selectedPath = "",
   onOpenFile,
 }: {
   threadId: string;
   /** 目录 chip 打开时指向的目录（相对工作区根）；自动展开其各级祖先并滚动高亮该行。 */
-  initialPath?: string;
+  initialDir?: string;
+  /** 当前预览的文件路径；自动展开其父目录各级祖先（不含文件自身），高亮并滚动到该文件行。 */
+  selectedPath?: string;
   onOpenFile: (path: string, line?: number) => void;
 }) {
   const t = useT();
-  // 落点是隐藏目录时默认打开隐藏项，免得目标行根本不在列表里。
-  const [hidden, setHidden] = useState(() => initialPath.split("/").some((s) => s.startsWith(".")));
-  const [expanded, setExpanded] = useState<string[]>(() => ancestorPaths(initialPath));
+  // 落点是隐藏目录/文件（或文件名含点号段）时默认打开隐藏项，免得目标行根本不在列表里。
+  const [hidden, setHidden] = useState(() => hasDotSegment(initialDir) || hasDotSegment(selectedPath));
+  const [expanded, setExpanded] = useState<string[]>(() => [
+    ...new Set([...ancestorPaths(initialDir), ...ancestorPaths(parentDir(selectedPath))]),
+  ]);
   const [dirs, setDirs] = useState<Record<string, DirState>>({});
   const [limits, setLimits] = useState<Record<string, number>>({});
   const [retries, setRetries] = useState<Record<string, number>>({});
   const listRef = useRef<HTMLDivElement>(null);
   const issuedRef = useRef(new Map<string, FetchSpec>());
   const controllersRef = useRef(new Map<string, AbortController>());
-  const scrolledRef = useRef(false);
+  const scrolledDirRef = useRef(false);
+  const scrolledFileRef = useRef("");
+
+  // 目标变化时渲染期补展开（React「props 变化时调整 state」式，不在 effect 里同步 setState）：
+  // 只并父目录祖先，绝不把 selectedPath 自身加进 expanded，免得发 /fs?path=<file> 的错请求。
+  const targetKey = `${initialDir}\n${selectedPath}`;
+  const [seenTarget, setSeenTarget] = useState(targetKey);
+  if (seenTarget !== targetKey) {
+    setSeenTarget(targetKey);
+    const ancestors = [...ancestorPaths(initialDir), ...ancestorPaths(parentDir(selectedPath))];
+    setExpanded((prev) => [...new Set([...prev, ...ancestors])]);
+    if (hasDotSegment(initialDir) || hasDotSegment(selectedPath)) setHidden(true);
+  }
 
   const visible = useMemo(() => visibleDirs(expanded), [expanded]);
 
@@ -130,17 +159,29 @@ export default function WorkspaceFiles({
     };
   }, []);
 
-  // initialPath 目录的 listing 就绪后，把那一行滚到可视区（只滚一次）。
+  // initialDir 目录的 listing 就绪后，把那一行滚到可视区（只滚一次）。
   useEffect(() => {
-    if (initialPath === "" || scrolledRef.current) return;
-    const state = dirs[initialPath];
+    if (initialDir === "" || scrolledDirRef.current) return;
+    const state = dirs[initialDir];
     if (state === undefined || state.status !== "ready") return;
     const nodes = listRef.current?.querySelectorAll<HTMLElement>("[data-path]");
-    const row = nodes ? [...nodes].find((n) => n.dataset.path === initialPath) : undefined;
+    const row = nodes ? [...nodes].find((n) => n.dataset.path === initialDir) : undefined;
     if (!row) return;
     row.scrollIntoView({ block: "nearest" });
-    scrolledRef.current = true;
-  }, [dirs, initialPath]);
+    scrolledDirRef.current = true;
+  }, [dirs, initialDir]);
+
+  // selectedPath 父目录 listing 就绪后滚到该文件行（按 path 记一次，同路径换行不重复滚）。
+  useEffect(() => {
+    if (selectedPath === "" || scrolledFileRef.current === selectedPath) return;
+    const state = dirs[parentDir(selectedPath)];
+    if (state === undefined || state.status !== "ready") return;
+    const nodes = listRef.current?.querySelectorAll<HTMLElement>("[data-path]");
+    const row = nodes ? [...nodes].find((n) => n.dataset.path === selectedPath) : undefined;
+    if (!row) return;
+    row.scrollIntoView({ block: "nearest" });
+    scrolledFileRef.current = selectedPath;
+  }, [dirs, selectedPath]);
 
   const toggleDir = (path: string) => {
     if (expanded.includes(path)) {
@@ -200,7 +241,7 @@ export default function WorkspaceFiles({
     return (
       <>
         {state.entries.map((e) => {
-          const rowClass = `wf-row${e.hidden ? " is-hidden" : ""}${e.path === initialPath ? " is-target" : ""}`;
+          const rowClass = `wf-row${e.hidden ? " is-hidden" : ""}${e.path === initialDir ? " is-target" : ""}`;
           if (e.isDir) {
             const isOpen = expanded.includes(e.path);
             return (
@@ -222,12 +263,15 @@ export default function WorkspaceFiles({
               </div>
             );
           }
+          const isCurrent = e.path === selectedPath;
           return (
             <button
               type="button"
-              className={rowClass}
+              className={`wf-row${e.hidden ? " is-hidden" : ""}${isCurrent ? " is-current" : ""}`}
               style={indent(depth)}
+              data-path={e.path}
               title={e.path}
+              aria-current={isCurrent ? true : undefined}
               key={e.path}
               onClick={() => onOpenFile(e.path)}
             >

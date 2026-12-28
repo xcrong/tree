@@ -25,7 +25,7 @@
 //       path/parent/entries[].path 均相对根、"/" 分隔，根 parent=""；Thread 不存在/无工作区/目录不存在回中文 404）
 //   GET    /api/threads/{id}/path?path= -> {path,kind}（kind ∈ file|dir|missing；
 //     工作区相对路径判定，缺失不算错回 kind=missing；越界/非法路径仍回中文错。
-//     供前端点路径 chip 时决定开文件 Tab、开目录浏览还是提示不存在）
+//     供前端点路径 chip 时决定在「文件」分栏预览文件、定位目录还是提示不存在）
 //   GET    /api/threads/{id}/file?path= -> {path,kind,size,text?}（只读单文件，同一路径安全边界；
 //     kind ∈ text|image|binary|too_large：>1 MiB 回 too_large 不读内容，图片扩展名回 image 不带文本，
 //     非 UTF-8 或含 NUL 回 binary，其余回 text 带全文；目录/不存在/越界回中文错，404 语义用 ErrNotFound）

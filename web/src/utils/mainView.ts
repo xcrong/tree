@@ -1,20 +1,16 @@
 import { readJson } from "./appStorage";
 
-// 主视图 Tab 按 Thread 隔离：Thread 固定首位不可关，改动/文件浏览单例，文件与终端多开。
+// 主视图 Tab 按 Thread 隔离：Thread 固定首位不可关，改动/文件浏览单例，终端多开。
 // 落盘为 { [threadId]: ThreadTabs }；终端 id 只在 Thread 内唯一且自增不复用，
-// 免得关掉再新建时 React 复用旧实例、误接上同一 Thread的旧 attach；
-// 文件 Tab 用 "file:<相对路径>" 唯一标识（相对工作区根，唯一且天然与 Thread 绑定）。
+// 免得关掉再新建时 React 复用旧实例、误接上同一 Thread 的旧 attach。
 type TerminalTabId = `terminal:${number}`;
-export type FileTabId = `file:${string}`;
-export type TabId = "thread" | "diff" | "files" | FileTabId | TerminalTabId;
+export type TabId = "thread" | "diff" | "files" | TerminalTabId;
 
 export interface ThreadTabs {
   /** 改动 Tab 是否已创建（只由底栏 git 状态点击创建）。 */
   diff: boolean;
-  /** 工作区文件浏览 Tab 是否已创建（单例，右上「浏览工作区文件」钮创建）。 */
+  /** 工作区文件分栏 Tab 是否已创建（单例，右上「浏览工作区文件」钮或路径入口创建）。 */
   files: boolean;
-  /** 打开的文件 Tab 列表（相对路径唯一，上限 20，超出丢最旧）。 */
-  fileTabs: FileTabId[];
   terminals: TerminalTabId[];
   nextTerminal: number;
   /** 当前选中 Tab；始终指向上面真实存在的一项。 */
@@ -26,12 +22,10 @@ export interface ThreadTabs {
 export const TABS_BY_THREAD_KEY = "tree.tabsByThread";
 // 上限：防跨端删除残留 + 常年累积撑大 localStorage；超限丢最旧（对象插入序首个）。
 const TABS_MAX_ENTRIES = 200;
-const FILE_TABS_MAX = 20;
 
 const EMPTY_TABS: ThreadTabs = {
   diff: false,
   files: false,
-  fileTabs: [],
   terminals: [],
   nextTerminal: 1,
   active: "thread",
@@ -43,16 +37,8 @@ function isTerminalTabId(v: unknown): v is TerminalTabId {
   return typeof v === "string" && TERMINAL_ID.test(v);
 }
 
-function isFileTabId(v: unknown): v is FileTabId {
-  return typeof v === "string" && v.startsWith("file:") && v.length > "file:".length;
-}
-
-export function fileTabPath(id: FileTabId): string {
-  return id.slice("file:".length);
-}
-
 function isTabId(v: unknown): v is TabId {
-  return v === "thread" || v === "diff" || v === "files" || isFileTabId(v) || isTerminalTabId(v);
+  return v === "thread" || v === "diff" || v === "files" || isTerminalTabId(v);
 }
 
 /** 展示顺序即关闭后的回落顺序：优先左侧邻居，最左则取右侧，全关完回到 Thread。 */
@@ -60,12 +46,12 @@ function tabOrder(t: ThreadTabs): TabId[] {
   const out: TabId[] = ["thread"];
   if (t.diff) out.push("diff");
   if (t.files) out.push("files");
-  out.push(...t.fileTabs);
   out.push(...t.terminals);
   return out;
 }
 
-// 落盘解析：脏结构整项丢弃；缺字段按 false/[] 兼容旧落盘，文件/终端 id 去重。
+// 落盘解析：脏结构整项丢弃；缺字段按 false/[] 兼容旧落盘，终端 id 去重；
+// 旧 fileTabs 字段与旧 active "file:*" 忽略（旧 active 按 isTabId 失败回落 "thread"）。
 function parseThreadTabs(v: unknown): ThreadTabs | null {
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
   const o = v as Record<string, unknown>;
@@ -79,17 +65,6 @@ function parseThreadTabs(v: unknown): ThreadTabs | null {
       }
     }
   }
-  const fileTabs: FileTabId[] = [];
-  const seenFiles = new Set<string>();
-  if (Array.isArray(o.fileTabs)) {
-    for (const f of o.fileTabs) {
-      if (isFileTabId(f) && !seenFiles.has(f)) {
-        seenFiles.add(f);
-        fileTabs.push(f);
-        if (fileTabs.length >= FILE_TABS_MAX) break;
-      }
-    }
-  }
   let nextTerminal =
     typeof o.nextTerminal === "number" && Number.isInteger(o.nextTerminal) && o.nextTerminal > 0
       ? o.nextTerminal
@@ -100,7 +75,6 @@ function parseThreadTabs(v: unknown): ThreadTabs | null {
   const parsed: ThreadTabs = {
     diff: o.diff === true,
     files: o.files === true,
-    fileTabs,
     terminals,
     nextTerminal,
     active: "thread",
@@ -170,22 +144,11 @@ export function openDiff(store: Record<string, ThreadTabs>, threadId: string) {
   );
 }
 
-/** 文件浏览单例：已存在只聚焦，重复点击不新建。 */
+/** 文件分栏单例：已存在只聚焦，重复点击不新建。 */
 export function openFiles(store: Record<string, ThreadTabs>, threadId: string) {
   return updateTabs(store, threadId, (t) =>
     t.files && t.active === "files" ? t : { ...t, files: true, active: "files" },
   );
-}
-
-/** 打开一个文件 Tab：已开则复用聚焦；新开超上限丢最旧（fileTabs 首项）。 */
-export function openFileTab(store: Record<string, ThreadTabs>, threadId: string, path: string) {
-  if (!path || path.startsWith("file:")) return store;
-  const id: FileTabId = `file:${path}`;
-  return updateTabs(store, threadId, (t) => {
-    if (t.fileTabs.includes(id)) return t.active === id ? t : { ...t, active: id };
-    const fileTabs = [...t.fileTabs, id].slice(-FILE_TABS_MAX);
-    return { ...t, fileTabs, active: id };
-  });
 }
 
 /** 只有终端可新建：每次生成新 id 并聚焦，不影响 diff 与其他终端。 */
@@ -212,7 +175,6 @@ export function closeTab(store: Record<string, ThreadTabs>, threadId: string, id
     return {
       diff: id === "diff" ? false : t.diff,
       files: id === "files" ? false : t.files,
-      fileTabs: isFileTabId(id) ? t.fileTabs.filter((x) => x !== id) : t.fileTabs,
       terminals: isTerminalTabId(id) ? t.terminals.filter((x) => x !== id) : t.terminals,
       nextTerminal: t.nextTerminal,
       active: remaining[Math.min(idx, remaining.length - 1)] ?? "thread",

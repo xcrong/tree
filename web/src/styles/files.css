@@ -12,6 +12,16 @@
 .main-tab-add-item { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; padding: var(--tree-space-2) var(--tree-space-3); background: none; border: none; border-radius: var(--tree-radius-sm); color: var(--tree-text-primary); font: inherit; font-size: var(--tree-font-sm); text-align: left; cursor: pointer; }
 .main-tab-add-item:hover, .main-tab-add-item:focus-visible { background: var(--tree-accent-soft-bg); color: var(--tree-accent); outline: none; }
 
+/* Files pane：VS Code 式左右分栏（左树 + 拖拽分隔条 + 右侧只读预览），占满主视图剩余高度。 */
+.files-pane { display: flex; flex: 1; min-width: 0; min-height: 0; background: var(--tree-bg-base); }
+.files-pane-tree { flex: 0 0 auto; min-width: 0; min-height: 0; border-right: 1px solid var(--tree-border); background: var(--tree-bg-panel); }
+.files-pane-tree .wf-pane { height: 100%; padding: var(--tree-space-2); }
+.files-pane-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.files-pane-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--tree-space-2); color: var(--tree-text-dim); font-size: var(--tree-font-sm); }
+.files-resizer { position: relative; flex: 0 0 8px; margin-left: -4px; margin-right: -4px; cursor: ew-resize; touch-action: none; z-index: 5; }
+.files-resizer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; background: transparent; }
+.files-resizer:hover::after, .files-resizer:focus-visible::after { background: var(--tree-accent); }
+
 /* Files pane：目录树（根的首层 + 逐级懒加载）+ 显示隐藏项 + 单目录加载/错误/更多。 */
 .wf-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-5); }
 .wf-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tree-space-2); flex: 0 0 auto; }
@@ -23,6 +33,7 @@
 .wf-row:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent-soft-border); }
 .wf-row.is-hidden { color: var(--tree-text-dim); }
 .wf-row.is-target { background: var(--tree-accent-soft-bg); box-shadow: inset 2px 0 0 var(--tree-accent); }
+.wf-row.is-current { background: var(--tree-accent-soft-bg); box-shadow: inset 2px 0 0 var(--tree-accent); font-weight: 600; }
 .wf-row-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wf-row-size { flex: 0 0 auto; font-family: var(--tree-font-mono); font-size: var(--tree-font-2xs); color: var(--tree-text-dim); }
 .wf-tree-dir { gap: var(--tree-space-1); }
@@ -60,3 +71,11 @@
 /* diff 新侧行号：可点开文件并定位到该行。 */
 .gv-diff-ln-link { background: none; border: none; font: inherit; cursor: pointer; padding: 0; }
 .gv-diff-ln-link:hover { color: var(--tree-accent); background: var(--tree-accent-soft-bg); }
+
+/* 窄屏：隐藏拖拽分隔条并收窄树宽，给右侧预览留可读空间。 */
+@media (max-width: 768px) {
+  .files-resizer { display: none; }
+  .files-pane-tree { width: 38%; min-width: 110px; }
+  .files-pane-tree .wf-pane { padding: var(--tree-space-1); }
+  .files-pane-view .fp-pane { padding: var(--tree-space-2); }
+}
