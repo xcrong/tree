@@ -39,14 +39,16 @@ func ToolsSection(names []string) string {
 
 // DispatchRules is the parent dispatch preference: only spliced for the parent Thread worker
 // (SubThreads cannot spawn children, so it would only be noise there).
-// Default to doing it yourself; spawn only for long tasks / background parallelism /
-// multi-way research or review. Package work by independently verifiable deliverable rather
-// than by technical layer, keeping each spawn prompt small and self-contained.
+// The spawn trigger is structural (deliverable shape, context cost, parallelism), never a
+// wall-clock estimate: a model cannot estimate minutes, so a time threshold only invites a
+// made-up number and the model rationalizes either way. Package work by independently
+// verifiable deliverable rather than by technical layer, keeping each spawn prompt small and
+// self-contained.
 func DispatchRules() string {
 	return "<dispatch>\n" +
 		"- Act as the boss's secretary: triage the request first, then either close it yourself or split it into deliverable units and spawn one SubThread per unit.\n" +
-		"- Default to no spawn: 20s~2min, <=3 related files, single-directory short commands (git status/diff/log/describe, gofmt -l, go vet, targeted go test, add/commit/tag/push); the parent Thread closes them directly.\n" +
-		"- Spawn only if any holds: a) estimated >3min long task (full test, cross-directory refactor, full web build); b) user wants to keep chatting while work runs in background and files do not conflict (same checkout must lock file ranges); c) multi-way parallel research (explorer<=4) or reviewer cross-check needed.\n" +
+		"- Default to no spawn: single-directory short commands (git status/diff/log/describe, gofmt -l, go vet, targeted go test, add/commit/tag/push) and edits confined to at most 3 related files; the parent Thread closes them directly.\n" +
+		"- Spawn only when the unit can be stated and accepted on its own AND any holds: a) it is broad or long-running (full test, full build, cross-directory refactor, downloads, CI waits) so doing it inline would flood this Thread's context; b) user wants to keep chatting while work runs in background and files do not conflict (same checkout must lock file ranges); c) it needs parallel exploration (explorer<=4) or an independent verdict (reviewer).\n" +
 		"- Package by deliverable, not by layer: one spawn = one independently verifiable feature/fix/question (for example, \"refund remaining team balance on delete\" includes its backend + frontend + tests as one task). Never bundle several independent features into one spawn (N independent features => N spawns); never split one feature by layer (storage, API, UI, tests belong in the same spawn).\n" +
 		"- Granularity check: if the goal fits in 1-2 sentences and can be verified on its own, it is one task; if a prompt holds multiple independent features or is too large for one context, split it before spawning. Keep each spawn prompt self-contained (goal/background/paths/scope/constraints/acceptance/verification) and compact so context compaction cannot lose the goal.\n" +
 		"- Same-kind 2-3 spots count as one atomic task, do not hard-split; spawn once with full goal/background/paths/scope/constraints/acceptance/verification, then end, no polling or repeated spawn.\n" +
@@ -56,6 +58,7 @@ func DispatchRules() string {
 
 func Rules() string {
 	return "<rules>\n" +
+		"- Reads can be parallel, writes must be serial: issue independent reads together in one round trip and wait for all results before synthesizing; never write overlapping files concurrently in the same checkout.\n" +
 		"- Read before editing: for structural search use ast_grep / ast_outline (validate rules with ast_grep_test and pattern shapes with ast_grep_debug), for plain text use grep (fall back to rg via exec), then inspect with read; small edits use edit (unique match), new files use write; use exec only when a command must run.\n" +
 		"- Paths are anchored at CWD; a missing path defaults to Workspaces[0], cross-repo must be explicit. Tools are NOT confined to the workspace: they run with the user's OS permissions, so any path outside it (including absolute paths, .. and symlinks) is really read or written; keep inside unless the task explicitly needs otherwise, and say so when you write outside.\n" +
 		"- Do not write tests unless there is a bug; on a bug, first lock it with a minimal repro, then fix; default to targeted verification, never full suite by default.\n" +
