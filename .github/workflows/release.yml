@@ -88,7 +88,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          NOTES_FILE="changelogs/${VER}.md"
+          # 按年/月两级组织：changelogs/<YYYY>/<MM>/<版本>.md；旧 semver 版（0.x）与未迁移的根目录文件回退兼容
+          IFS=. read -r Y M _ <<<"$VER"
+          NOTES_FILE="changelogs/${Y}/${M}/${VER}.md"
+          [ -f "$NOTES_FILE" ] || NOTES_FILE="changelogs/${VER}.md"
           BINS=(tree-darwin-arm64 tree-darwin-amd64 tree-linux-amd64 tree-windows-amd64.exe checksums.txt)
           if [ -f "$NOTES_FILE" ]; then
             NOTES_ARGS=(--notes-file "$NOTES_FILE")
