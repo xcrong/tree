@@ -170,7 +170,7 @@ export default function MainTabs({
               }}
             >
               <Icon name="terminal" size={15} />
-              <span>{t("新建终端")}</span>
+              <span>{t("终端")}</span>
             </button>
             <button
               type="button"
@@ -182,7 +182,7 @@ export default function MainTabs({
               }}
             >
               <Icon name="folder" size={15} />
-              <span>{t("浏览工作区文件")}</span>
+              <span>{t("文件")}</span>
             </button>
           </div>
         ) : null}

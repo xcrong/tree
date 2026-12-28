@@ -2,7 +2,6 @@
 // 键 = 中文原文（t() 第一参），插值占位符 {name} 两边必须一致。
 const dict: Record<string, string> = {
   "新建或浏览": "New or browse",
-  "浏览工作区文件": "Browse workspace files",
   "工作区文件": "Workspace files",
   "从左侧选择文件查看": "Select a file on the left to preview",
   "调整文件树宽度": "Resize file tree",

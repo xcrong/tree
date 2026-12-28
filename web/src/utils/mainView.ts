@@ -9,7 +9,7 @@ export type TabId = "thread" | "diff" | "files" | TerminalTabId;
 export interface ThreadTabs {
   /** 改动 Tab 是否已创建（只由底栏 git 状态点击创建）。 */
   diff: boolean;
-  /** 工作区文件分栏 Tab 是否已创建（单例，右上「浏览工作区文件」钮或路径入口创建）。 */
+  /** 工作区文件分栏 Tab 是否已创建（单例，右上＋菜单「文件」项或路径入口创建）。 */
   files: boolean;
   terminals: TerminalTabId[];
   nextTerminal: number;

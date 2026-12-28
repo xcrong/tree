@@ -206,7 +206,6 @@ const dict: Record<string, string> = {
   "主视图": "Main view",
   "终端": "Terminal",
   "终端 {n}": "Terminal {n}",
-  "新建终端": "New terminal",
   "退出全屏": "Exit fullscreen",
   "全屏": "Fullscreen",
   "右侧终端面板（宽屏 ≥1500px 可见）：与编辑器同屏看终端": "Right terminal panel (wide screens ≥1500px): view terminal alongside the editor",
