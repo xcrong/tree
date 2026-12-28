@@ -530,8 +530,11 @@ func (e *Engine) clearPauseRequestLocked(id string) bool {
 	return true
 }
 
-// requestPauseLocked 登记暂停请求并打断在途 provider 流/前台工具 ctx（调用方须持 e.mu）。
-// 暂停请求不直接改状态：由 runLoop 在边界或工具批次闭合后落盘暂停态。
+// requestPauseLocked 登记暂停请求并写落盘字段（调用方须持 e.mu）。
+// 只登记、不掐在途 provider 流与前台工具：暂停是协作式的，等当前这一步（模型这一轮输出 /
+// 工具批次）跑完，由 runLoop 在迭代间隙落盘暂停态——半截思考被 cancel 掐断即丢弃，
+// 暂停不该毁掉模型已经想完的内容。手动暂停与系统暂停（Ctrl+C / ta stop / 更新重启收尾）
+// 同走此处；唯一的硬停是 Interrupt（cancelDFS）。
 // 这里同时写落盘字段（内存快路径只为读快）：用户点了暂停返回 200 时意图已经在盘上，
 // 崩溃/强杀后重启由 ResumeInterrupted 按它落态，不会被当成普通 interrupted 自动续跑。
 func (e *Engine) requestPauseLocked(id string, status domain.Status) {
@@ -547,9 +550,13 @@ func (e *Engine) requestPauseLocked(id string, status domain.Status) {
 			e.saveSubThreadLocked(s)
 		}
 	}
-	if cancel, ok := e.cancels[id]; ok {
-		cancel()
-	}
+}
+
+// pauseStatus 是 pauseStatusLocked 的自带加锁版本（循环非临界区调用点用）。
+func (e *Engine) pauseStatus(id string) domain.Status {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.pauseStatusLocked(id)
 }
 
 // pauseStatusLocked 读暂停请求的目标状态（空=无暂停请求，调用方须持 e.mu）。
@@ -580,8 +587,8 @@ func (e *Engine) takePauseLocked(id string) (domain.Status, bool) {
 	return status, ok
 }
 
-// PauseThread 请求在边界暂停单个 Thread/SubThread：只登记 paused 并打断在途 ctx，
-// 不级联子树（子继续跑，done 落父 WakeQueue 待恢复后消费）；实际落盘由 loop 消费点完成。
+// PauseThread 请求在边界暂停单个 Thread/SubThread：只登记 paused，不掐在途流/工具，
+// 不级联子树（子继续跑，done 落父 WakeQueue 待恢复后消费）；实际落盘由 loop 的迭代间隙消费。
 func (e *Engine) PauseThread(threadID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()

@@ -22,11 +22,14 @@ import (
 // toolcall 已落盘、toolresult 未回，副作用是否已生效未知，禁止重放，
 // 改补合成错误 toolresult 让模型先核实工作区（见 danglingToolCalls）。
 
-// suspendDrainTimeout 是系统暂停等各在跑 loop 在边界落盘的上限：暂停必须等到边界（在途 LLM 调用掐断即丢弃、
-// 工具批次收口），8s 太短会把正常跑着的长工具强标成 suspended（盘面与内存不一致）；
+// SuspendDrainTimeout 是系统暂停（Ctrl+C / ta stop / 更新重启收尾）等各在跑 loop 在边界落盘的上限：
+// 系统暂停与手动暂停同为协作式，在途模型输出与工具批次都跑完才到边界，绝不提前掐断；
 // 300s 覆盖前台 exec 单次时长上限，超过仍未退的只能是无视 ctx 的工具，才退回强标。
+// 导出供宿主（ta stop 等待进程退出）对齐上限；测试内 t.Cleanup 还原 suspendDrainTimeout。
+const SuspendDrainTimeout = 300 * time.Second
+
 // var 而非 const：测试临时调小以触达超时兜底路径（用例内 t.Cleanup 还原，不得并行）。
-var suspendDrainTimeout = 300 * time.Second
+var suspendDrainTimeout = SuspendDrainTimeout
 
 // syntheticRestartToolResultText 补给悬空 toolcall 的合成结果（IsErr）：
 // 模型据此先核实再重试，不默认已成功、也不默认未执行（write/exec 无幂等保证）。
@@ -37,15 +40,17 @@ const syntheticRestartToolResultText = "[进程重启中断：该工具调用在
 const syntheticUserInterruptToolResultText = "[用户中断：该工具调用被中断，未返回结果，是否已执行未知（可能已生效）。不要默认成功或失败，请先核实工作区现状再决定是否重试。]"
 
 // syntheticPauseToolResultText 补给被用户手动暂停（PauseThread）的批次的合成结果（IsErr）：
+// 协作式暂停落在这批工具开跑的边界上，补的永远是尚未执行的调用（未产生副作用），
 // 与中断/系统暂停分开，模型才不会把暂停误读成放弃或进程重启。
-const syntheticPauseToolResultText = "[用户暂停：该工具调用在暂停时被中断，未返回结果，是否已执行未知（可能已生效）。不要默认成功或失败，请先核实工作区现状再决定是否重试。]"
+const syntheticPauseToolResultText = "[用户暂停：该工具调用尚未执行（未产生任何副作用）。用户恢复后会重新决定是否调用。]"
 
 // syntheticSuspendToolResultText 补给系统暂停（PrepareRestart/Shutdown）的批次的合成结果（IsErr）：
 // 与用户暂停/中断分开，恢复后模型据此核实工作区再续跑。
 const syntheticSuspendToolResultText = "[系统暂停：该工具调用在系统暂停（更新/重启/退出）时被中断，未返回结果，是否已执行未知（可能已生效）。不要默认成功或失败，请先核实工作区现状再决定是否重试。]"
 
 // SuspendAll 对所有 running Thread/SubThread 请求 suspended 暂停并等其在边界落盘，
-// 供重启收尾与优雅退出共用；超时残留直接标 suspended，新进程 ResumeInterrupted 自动续跑。
+// 供重启收尾与优雅退出（Ctrl+C / ta stop）共用；与手动暂停同为协作式（不掐在途流/工具），
+// 超时残留直接标 suspended，新进程 ResumeInterrupted 自动续跑。
 func (e *Engine) SuspendAll() {
 	deadline := time.Now().Add(suspendDrainTimeout)
 	for {
@@ -79,13 +84,10 @@ func (e *Engine) SuspendAll() {
 				continue
 			}
 			// 内存表缺登记但盘上已挂用户暂停请求（paused）：持久字段才是跨崩溃真相
-			// （内存快路径缺失的窗口：半途恢复/崩溃后内存未重建）。只把它在内存补回并取消
-			// 在途 ctx，让它按用户暂停落 paused；绝不登记系统 suspended 覆盖盘字段。
+			// （内存快路径缺失的窗口：半途恢复/崩溃后内存未重建）。只把它在内存补回，
+			// 让它按用户暂停落 paused（协作式，同样等边界）；绝不登记系统 suspended 覆盖盘字段。
 			if e.pauseRequestFieldLocked(id) == domain.StatusPaused {
 				e.pauseReq[id] = domain.StatusPaused
-				if cancel, ok := e.cancels[id]; ok {
-					cancel()
-				}
 				continue
 			}
 			pending = append(pending, id)

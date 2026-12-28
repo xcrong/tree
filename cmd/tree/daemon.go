@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/engine"
 	"github.com/xcrong/tree/internal/filewrite"
 	"github.com/xcrong/tree/internal/serve"
 	"github.com/xcrong/tree/internal/version"
@@ -31,6 +32,10 @@ const (
 	healthTimeout     = 800 * time.Millisecond
 	errNotRunning     = "tree 未在运行"
 )
+
+// stopMaxWait 是 ta stop 等守护进程退出的上限：停止是协作式的，要等各在跑 Thread
+// 到边界暂停落盘（engine.SuspendDrainTimeout）后再留足落盘与退出的余量。
+var stopMaxWait = engine.SuspendDrainTimeout + 30*time.Second
 
 // errStatusNotRunning 让 status 以退出码 3 表达「未在运行」，不走 log.Fatal。
 var errStatusNotRunning = errors.New(errNotRunning)
@@ -292,8 +297,11 @@ func runStop() error {
 	if err := postShutdown(pf.URL, pf.Token); err != nil {
 		return fmt.Errorf("停止失败：%v；请查看日志 %s", err, daemonLogPath())
 	}
-	deadline := time.Now().Add(daemonMaxWait)
-	var healthDownSince time.Time
+	// 停止是协作式的：在跑的 Thread 等当前这一步跑完在边界落 suspended，进程落盘后才删 pidfile 退出。
+	// 所以等到「pidfile 消失或进程退出」为止，不以端口探测失败为准（Shutdown 先关监听再收尾，端口早于进程退出就没了）。
+	deadline := time.Now().Add(stopMaxWait)
+	startedWaiting := time.Now()
+	hinted := false
 	for time.Now().Before(deadline) {
 		if _, err := readPidfile(); errors.Is(err, os.ErrNotExist) {
 			fmt.Println("tree 已停止")
@@ -304,15 +312,9 @@ func runStop() error {
 			fmt.Println("tree 已停止")
 			return nil
 		}
-		if !healthOK(probe, 400*time.Millisecond) {
-			if healthDownSince.IsZero() {
-				healthDownSince = time.Now()
-			} else if time.Since(healthDownSince) > 500*time.Millisecond {
-				fmt.Println("tree 已停止")
-				return nil
-			}
-		} else {
-			healthDownSince = time.Time{}
+		if !hinted && time.Since(startedWaiting) > time.Second {
+			hinted = true
+			fmt.Printf("等各在跑的 Thread 到边界暂停后停止（最长 %s）…\n", stopMaxWait)
 		}
 		time.Sleep(daemonPollWait)
 	}

@@ -46,16 +46,26 @@ func (s *recordingStub) sawToolResult(callID string) (bool, bool) {
 
 // 线上 bin 重启交接：进行中的 turn 经 PrepareRestart 标 suspended 落盘，
 // 新进程 LoadThreads 后 ResumeInterrupted 应续跑至 succeeded，而不是停在 pending 等人重发。
+// 系统暂停也是协作式的：不掐在途流，这一轮思考完整落盘后在工具开跑前的边界落 suspended。
 func TestRestartHandoverResumesInterruptedTurn(t *testing.T) {
 	dir := t.TempDir()
-	gate := &gateProvider{ch: make(chan struct{}), text: "不应到达"}
-	e1 := New(gate, events.NewEventBus(), tools.NewRegistry())
+	stub := &pauseStreamStub{started: make(chan struct{}), release: make(chan struct{}), text: "不应到达"}
+	e1 := New(stub, events.NewEventBus(), tools.NewRegistry())
 	e1.SetStoreDir(dir)
 	th := e1.CreateThread(context.Background(), "活儿", []domain.Workspace{{Path: dir}})
 	if _, err := e1.Prompt(context.Background(), th.ID, "做活"); err != nil {
 		t.Fatalf("Prompt 失败: %v", err)
 	}
-	waitThread(t, e1, th.ID, domain.StatusRunning, 10*time.Second)
+	select {
+	case <-stub.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("provider 流未开始")
+	}
+	// PrepareRestart 等着到边界；这期间让这一轮自然输出完（带 toolcall，边界落在工具开跑前）。
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		close(stub.release)
+	}()
 
 	if err := e1.PrepareRestart(); err != nil {
 		t.Fatalf("PrepareRestart 失败: %v", err)
@@ -64,6 +74,25 @@ func TestRestartHandoverResumesInterruptedTurn(t *testing.T) {
 	if !ok || got.Status != domain.StatusSuspended {
 		t.Fatalf("重启前应标 suspended，实际 ok=%v status=%s", ok, got.Status)
 	}
+	// 在途思考不得被掐断丢弃：完整落盘，未开跑的工具批次补「系统暂停」合成结果后落 suspended。
+	thought, synth := "", ""
+	for _, m := range got.Messages {
+		for _, b := range m.Blocks {
+			switch b.Kind {
+			case "reasoning":
+				thought = b.Text
+			case "toolresult":
+				synth = b.Text
+			}
+		}
+	}
+	if thought != "先想清楚再动手" {
+		t.Fatalf("思考块应完整落盘（系统暂停不掐在途流），实际 %q，messages=%+v", thought, got.Messages)
+	}
+	if !strings.Contains(synth, "系统暂停") {
+		t.Fatalf("未开跑的工具批次应补「系统暂停」合成结果，实际 %q", synth)
+	}
+	assertNoDanglingReq(t, e1.buildReq(th.ID))
 	if err := e1.Sync(); err != nil {
 		t.Fatalf("Sync 失败: %v", err)
 	}

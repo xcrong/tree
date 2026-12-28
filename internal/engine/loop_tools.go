@@ -31,9 +31,7 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		if ctx.Err() != nil {
 			// 批次被中断：尚未执行的剩余调用当场各落一条合成 toolresult 闭合批次，
 			// 不让历史尾部停在悬空 toolcall（否则下次请求被网关 400，失败还被固化成 Failed）。
-			e.mu.Lock()
-			pause := e.pauseStatusLocked(threadID)
-			e.mu.Unlock()
+			pause := e.pauseStatus(threadID)
 			e.fillInterruptedToolCalls(threadID, calls[i:], pause)
 			e.finishCancelWithSteer(threadID, taskID, base)
 			return false

@@ -16,11 +16,13 @@ import (
 	"github.com/xcrong/tree/internal/tools"
 )
 
-// pauseStreamStub 首轮吐半截流式增量后阻塞到 ctx 取消（模拟在途 provider 流），后续回固定文本。
+// pauseStreamStub 首轮吐思考增量后停在流中（模型正在思考），等测试放行才返回带 toolcall 的完整消息；
+// 后续回固定文本。锁「暂停是协作式的：不掐在途流，等这一步完成在迭代间隙停」。
 type pauseStreamStub struct {
 	mu      sync.Mutex
 	calls   int
 	started chan struct{}
+	release chan struct{}
 	text    string
 }
 
@@ -35,10 +37,13 @@ func (s *pauseStreamStub) Stream(ctx context.Context, req providers.ChatReq, emi
 	s.calls++
 	s.mu.Unlock()
 	if n == 0 {
-		emit(providers.StreamEvent{Type: "text_delta", Text: "半截未落盘"})
+		emit(providers.StreamEvent{Type: "reasoning_delta", Text: "先想清楚再动手"})
 		close(s.started)
-		<-ctx.Done()
-		return providers.Message{}, ctx.Err()
+		<-s.release
+		return providers.Message{Role: "assistant", Blocks: []providers.Block{
+			{Kind: "reasoning", Text: "先想清楚再动手"},
+			{Kind: "toolcall", ToolID: "call_pause", Name: "ls", Args: "{}"},
+		}}, nil
 	}
 	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: s.text}}}, nil
 }
@@ -49,12 +54,12 @@ func (s *pauseStreamStub) count() int {
 	return s.calls
 }
 
-// 边界暂停：掐断在途 provider 流 → 半截丢弃不落盘，落 paused 且不起新 turn；
-// ResumeThread 后重放该调用并收尾成功。
+// 协作式边界暂停：模型正在输出思考时点暂停，不掐断在途流——这一轮完整落盘（思考块不被砍半），
+// 到迭代间隙（工具开跑前）才落 paused；ResumeThread 后续跑并收尾成功。
 func TestPauseThreadAtBoundaryAndResume(t *testing.T) {
 	dir := t.TempDir()
 	bus := events.NewEventBus()
-	stub := &pauseStreamStub{started: make(chan struct{}), text: "续完"}
+	stub := &pauseStreamStub{started: make(chan struct{}), release: make(chan struct{}), text: "续完"}
 	e := New(stub, bus, tools.NewRegistry())
 	e.SetStoreDir(dir)
 	th := e.CreateThread(context.Background(), "暂停边界", []domain.Workspace{{Path: dir}})
@@ -70,14 +75,40 @@ func TestPauseThreadAtBoundaryAndResume(t *testing.T) {
 	if err := e.PauseThread(th.ID); err != nil {
 		t.Fatalf("PauseThread 失败: %v", err)
 	}
+	// 边界未到（模型还在输出）：暂停只登记不打断，状态仍 running，思考不被掐断丢弃。
+	if cur, _ := e.GetThread(th.ID); cur.Status != domain.StatusRunning {
+		t.Fatalf("边界未到不得提前落 paused，实际 %s", cur.Status)
+	}
+	close(stub.release)
 	paused := waitThread(t, e, th.ID, domain.StatusPaused, 10*time.Second)
 	waitThreadIdle(t, e, th.ID)
 	if paused.Unread || !paused.DoneAt.IsZero() {
 		t.Fatalf("暂停不得置未读/完成时间: %+v", paused)
 	}
-	if len(paused.Messages) != 1 || paused.Messages[0].Role != "user" {
-		t.Fatalf("被掐断的流式半截不得落盘，实际消息=%+v", paused.Messages)
+	// 修复前此处思考块随在途流被 cancel 掐断丢弃；现在必须完整落盘。
+	thought, calls, synth := "", 0, ""
+	for _, m := range paused.Messages {
+		for _, b := range m.Blocks {
+			switch b.Kind {
+			case "reasoning":
+				thought = b.Text
+			case "toolcall":
+				calls++
+			case "toolresult":
+				synth = b.Text
+			}
+		}
 	}
+	if thought != "先想清楚再动手" {
+		t.Fatalf("思考块应完整落盘（暂停不掐在途流），实际 %q，messages=%+v", thought, paused.Messages)
+	}
+	if calls != 1 {
+		t.Fatalf("assistant 的 toolcall 应落盘，实际 %d", calls)
+	}
+	if !strings.Contains(synth, "用户暂停") || !strings.Contains(synth, "尚未执行") {
+		t.Fatalf("未开跑的工具批次应补「用户暂停・尚未执行」合成结果，实际 %q", synth)
+	}
+	assertNoDanglingReq(t, e.buildReq(th.ID))
 	if got := e.taskSeq.Load(); got != 1 {
 		t.Fatalf("暂停出口不得起新 turn，taskSeq=%d", got)
 	}
@@ -118,7 +149,7 @@ checkEvents:
 		t.Fatalf("恢复后应续跑并落最终回复，实际 %+v", last)
 	}
 	if stub.count() != 2 {
-		t.Fatalf("被取消的首调用应重放，provider 调用次数应为 2，实际 %d", stub.count())
+		t.Fatalf("已完成的首轮不重放，恢复后续跑应再调一次 provider，实际 %d", stub.count())
 	}
 	if err := e.PauseThread(th.ID); !errors.Is(err, apicontract.ErrConflict) {
 		t.Fatalf("非 running 暂停应 ErrConflict，实际 %v", err)
@@ -138,19 +169,36 @@ func providerText(m domain.Message) string {
 	return sb.String()
 }
 
-// 前台工具批次中途暂停：取消 ctx 杀工具，剩余 calls 各补「用户暂停」合成结果闭合批次，
-// 落 paused 且盘面无悬空 toolcall；恢复后继续跑至成功。
-func TestPauseToolBatchFillsRemainingResults(t *testing.T) {
+// 前台工具批次执行中点暂停：协作式——不杀在途工具，批次完整跑完（真结果落盘），
+// 到下一迭代间隙才落 paused；恢复后续跑至成功。
+func TestPauseWaitsForToolBatchThenPauses(t *testing.T) {
 	dir := t.TempDir()
 	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	reg := tools.NewRegistry()
+	reg.Register(tools.ToolDef{
+		Name: "blocktool", Description: "block until released", ReadOnly: true,
+		Handler: func(_ context.Context, _ string) (tools.Result, error) {
+			once.Do(func() { close(started) })
+			<-release
+			return tools.Result{Output: "blocked ok"}, nil
+		},
+	})
+	reg.Register(tools.ToolDef{
+		Name: "aftertool", Description: "second call in batch", ReadOnly: true,
+		Handler: func(context.Context, string) (tools.Result, error) {
+			return tools.Result{Output: "after ok"}, nil
+		},
+	})
 	stub := &scriptedCallsStub{
 		first: []providers.Block{
 			{Kind: "toolcall", ToolID: "call_block", Name: "blocktool", Args: "{}"},
-			{Kind: "toolcall", ToolID: "call_after", Name: "ls", Args: "{}"},
+			{Kind: "toolcall", ToolID: "call_after", Name: "aftertool", Args: "{}"},
 		},
 		text: "收尾",
 	}
-	e := New(stub, events.NewEventBus(), blockToolRegistry(started))
+	e := New(stub, events.NewEventBus(), reg)
 	e.SetStoreDir(dir)
 	th := e.CreateThread(context.Background(), "暂停批次", []domain.Workspace{{Path: dir}})
 	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
@@ -164,6 +212,11 @@ func TestPauseToolBatchFillsRemainingResults(t *testing.T) {
 	if err := e.PauseThread(th.ID); err != nil {
 		t.Fatalf("PauseThread 失败: %v", err)
 	}
+	// 在途工具未被掐断：批次要跑完才到边界。
+	if cur, _ := e.GetThread(th.ID); cur.Status != domain.StatusRunning {
+		t.Fatalf("边界未到不得提前落 paused，实际 %s", cur.Status)
+	}
+	close(release)
 	done := waitThread(t, e, th.ID, domain.StatusPaused, 10*time.Second)
 	waitThreadIdle(t, e, th.ID)
 	results := map[string]domain.Block{}
@@ -174,12 +227,11 @@ func TestPauseToolBatchFillsRemainingResults(t *testing.T) {
 			}
 		}
 	}
-	after, ok := results["call_after"]
-	if !ok || !after.IsErr || !strings.Contains(after.Text, "用户暂停") {
-		t.Fatalf("剩余调用应补「用户暂停」合成错误结果，实际 %+v", after)
-	}
-	if strings.Contains(after.Text, "用户中断") || strings.Contains(after.Text, "系统暂停") {
-		t.Fatalf("暂停文案不得混写，实际 %q", after.Text)
+	for id, want := range map[string]string{"call_block": "blocked ok", "call_after": "after ok"} {
+		r, ok := results[id]
+		if !ok || r.IsErr || r.Text != want {
+			t.Fatalf("批次应完整跑完落真结果 %s=%q，实际 %+v", id, want, r)
+		}
 	}
 	assertNoDanglingReq(t, e.buildReq(th.ID))
 	if err := e.ResumeThread(th.ID); err != nil {
@@ -470,7 +522,7 @@ func TestUserPauseRequestSurvivesCrash(t *testing.T) {
 // 下次重启会被误判成待暂停/干扰恢复；重启的 ResumeInterrupted 也不得把它续跑起来。
 func TestPauseRequestClearedAfterBoundaryPause(t *testing.T) {
 	dir := t.TempDir()
-	stub := &pauseStreamStub{started: make(chan struct{}), text: "续完"}
+	stub := &pauseStreamStub{started: make(chan struct{}), release: make(chan struct{}), text: "续完"}
 	e := New(stub, events.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
 	th := e.CreateThread(context.Background(), "边界暂停", []domain.Workspace{{Path: dir}})
@@ -485,6 +537,7 @@ func TestPauseRequestClearedAfterBoundaryPause(t *testing.T) {
 	if err := e.PauseThread(th.ID); err != nil {
 		t.Fatalf("PauseThread 失败: %v", err)
 	}
+	close(stub.release)
 	waitThread(t, e, th.ID, domain.StatusPaused, 10*time.Second)
 	waitThreadIdle(t, e, th.ID)
 
@@ -506,7 +559,7 @@ func TestPauseRequestClearedAfterBoundaryPause(t *testing.T) {
 	}
 	re.ResumeInterrupted()
 	if again, _ := re.GetThread(th.ID); again.Status != domain.StatusPaused ||
-		len(again.WakeQueue) != 1 || len(again.Messages) != 1 {
+		len(again.WakeQueue) != 1 || len(again.Messages) < 2 {
 		t.Fatalf("paused 线程不得被续跑/尾部扫描唤醒，status=%s queue=%d msgs=%d",
 			again.Status, len(again.WakeQueue), len(again.Messages))
 	}

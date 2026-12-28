@@ -11,7 +11,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -134,15 +133,18 @@ func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string,
 			openBrowser(url)
 		}()
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// 退出信号（Ctrl+C / SIGTERM）：第一下走优雅收尾——在跑的 turn 等当前这一步（模型这轮输出/工具批次）
+	// 跑完，在协作边界落 suspended，新进程自动续跑；收尾期间再按一下强制退出（等同崩溃，下次启动按 interrupted 恢复）。
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 	go func() {
-		select {
-		case <-ctx.Done():
-			slog.Info("收到退出信号，同步 Thread 后关闭")
-			requestStop()
-		case <-stopCh:
-		}
+		<-sigCh
+		slog.Info("收到退出信号，等在跑 Thread 到边界暂停后同步关闭（再按一次强制退出）")
+		requestStop()
+		<-sigCh
+		slog.Warn("再次收到退出信号，强制退出（下次启动按崩溃语义恢复）")
+		os.Exit(130)
 	}()
 	if !useTray {
 		go func() {

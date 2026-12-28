@@ -81,10 +81,7 @@ func (e *Engine) runLoop(ctx context.Context, threadID, taskID string) {
 		}
 		// assistant 已落盘 toolcall 但工具还没开跑就收到暂停：整批补合成结果闭合后落暂停态，
 		// 绝不执行这批工具（副作用未知），恢复时从已闭合的批次后重放。
-		e.mu.Lock()
-		pause := e.pauseStatusLocked(threadID)
-		e.mu.Unlock()
-		if pause != "" {
+		if pause := e.pauseStatus(threadID); pause != "" {
 			e.fillInterruptedToolCalls(threadID, calls, pause)
 			e.finishCancelWithSteer(threadID, taskID, s.turnBaseMsgs)
 			return

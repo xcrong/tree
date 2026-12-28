@@ -18,7 +18,8 @@ import (
 	"github.com/xcrong/tree/internal/transport"
 )
 
-// shutdownGateProvider 首轮阻塞到 ctx 取消，后续调用直接放行（不干扰小结等旁调用）。
+// shutdownGateProvider 首轮吐思考增量、短暂停在流中（模拟模型正在输出）后自然收尾并带 toolcall
+// （边界落在工具开跑前）；后续调用直接放行（不干扰小结等旁调用）。
 type shutdownGateProvider struct {
 	started chan struct{}
 	once    sync.Once
@@ -26,15 +27,19 @@ type shutdownGateProvider struct {
 
 func (p *shutdownGateProvider) Kind() string      { return "stub" }
 func (p *shutdownGateProvider) ModelName() string { return "stub" }
-func (p *shutdownGateProvider) Stream(ctx context.Context, _ providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
+func (p *shutdownGateProvider) Stream(_ context.Context, _ providers.ChatReq, emit func(providers.StreamEvent)) (providers.Message, error) {
 	block := false
 	p.once.Do(func() {
 		block = true
 		close(p.started)
 	})
 	if block {
-		<-ctx.Done()
-		return providers.Message{}, ctx.Err()
+		emit(providers.StreamEvent{Type: "reasoning_delta", Text: "想清楚再停"})
+		time.Sleep(120 * time.Millisecond)
+		return providers.Message{Role: "assistant", Blocks: []providers.Block{
+			{Kind: "reasoning", Text: "想清楚再停"},
+			{Kind: "toolcall", ToolID: "call_shutdown", Name: "ls", Args: "{}"},
+		}}, nil
 	}
 	return providers.Message{Role: "assistant"}, nil
 }
@@ -83,6 +88,24 @@ func TestShutdownSuspendsRunningThreadForResume(t *testing.T) {
 	got, ok := eng.GetThread(th.ID)
 	if !ok || got.Status != domain.StatusSuspended {
 		t.Fatalf("Shutdown 应落 suspended，实际 ok=%v status=%v", ok, got.Status)
+	}
+	// 协作式系统暂停：在途思考完整落盘，未开跑的工具批次补「系统暂停」合成结果后才落 suspended。
+	thought, synth := "", ""
+	for _, m := range got.Messages {
+		for _, b := range m.Blocks {
+			switch b.Kind {
+			case "reasoning":
+				thought = b.Text
+			case "toolresult":
+				synth = b.Text
+			}
+		}
+	}
+	if thought != "想清楚再停" {
+		t.Fatalf("思考块应完整落盘（Shutdown 不掐在途流），实际 %q，messages=%+v", thought, got.Messages)
+	}
+	if !strings.Contains(synth, "系统暂停") {
+		t.Fatalf("未开跑的工具批次应补「系统暂停」合成结果，实际 %q", synth)
 	}
 	if err := eng.Sync(); err != nil {
 		t.Fatalf("Sync 失败: %v", err)

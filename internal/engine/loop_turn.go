@@ -169,11 +169,9 @@ const (
 // prepareIteration 收口上一迭代的悬空 toolcall/steer，构建并按需压缩请求，返回本轮 baseMsgs 口径。
 func (s *turnState) prepareIteration() (*providers.ChatReq, int, prepOutcome) {
 	e, threadID, taskID, ctx := s.e, s.threadID, s.taskID, s.ctx
-	// 边界优先认暂停请求（ctx 取消是暂停的打断手段；先判 pauseReq 才能落成暂停态而非 cancelled）。
-	// 读走 pauseStatusLocked：内存表缺登记时回落到落盘字段，暂停意图不被读漏。
-	e.mu.Lock()
-	paused := e.pauseStatusLocked(threadID) != ""
-	e.mu.Unlock()
+	// 边界优先认暂停请求（ctx 取消是硬停手段；先判 pauseReq 才能落成暂停态而非 cancelled）。
+	// 读走 pauseStatus：内存表缺登记时回落到落盘字段，暂停意图不被读漏。
+	paused := e.pauseStatus(threadID) != ""
 	if paused || ctx.Err() != nil {
 		slog.Warn("runLoop 迭代前已暂停或取消", "thread", threadID, "task", taskID, "iter", s.iter+1, "elapsed", time.Since(s.loopStart))
 		e.finishCancelWithSteer(threadID, taskID, s.turnBaseMsgs)
@@ -271,6 +269,12 @@ func (s *turnState) streamWithRetry(req *providers.ChatReq) (providerResult, boo
 		}
 		if ctx.Err() != nil {
 			slog.Warn("runLoop provider 取消", "thread", threadID, "task", taskID, "iter", s.iter+1, "attempt", attempt+1, "elapsed", time.Since(s.loopStart), "err", logging.ErrText(ctx.Err(), 200))
+			e.finishCancelWithSteer(threadID, taskID, s.turnBaseMsgs)
+			return res, true
+		}
+		// 协作式暂停在重试间隙也生效：已请求暂停就不再开下一次尝试/等退避，当场落暂停态。
+		if pause := e.pauseStatus(threadID); pause != "" {
+			slog.Warn("runLoop 重试间隙已暂停", "thread", threadID, "task", taskID, "iter", s.iter+1, "attempt", attempt+1, "status", string(pause))
 			e.finishCancelWithSteer(threadID, taskID, s.turnBaseMsgs)
 			return res, true
 		}
