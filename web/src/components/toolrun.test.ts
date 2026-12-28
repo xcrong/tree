@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseEditDiff, toolFullArgsText, toolHeaderPreview, writeContent, type ToolItem } from "./toolrun";
+import { editDiffCode, parseEditDiff, toolFullArgsText, toolHeaderPreview, writeContent, type ToolItem } from "./toolrun";
 
 const item = (p: Partial<ToolItem>): ToolItem => ({ name: "read", args: "{}", output: "", isErr: false, ...p });
 const j = (v: Record<string, unknown>) => JSON.stringify(v);
@@ -45,6 +45,16 @@ describe("toolHeaderPreview / toolFullArgsText", () => {
       { kind: "hunk", text: "..." },
     ]);
     expect(parseEditDiff("Could not find the exact text in a.go.")).toBeNull();
+  });
+
+  test("editDiffCode：add/ctx 拼新侧、del/ctx 拼旧侧，at 与行对齐（ctx 取新侧）", () => {
+    const rows = parseEditDiff(editDiff);
+    expect(rows).not.toBeNull();
+    expect(editDiffCode(rows ?? [])).toEqual({
+      next: "ctx\nnew line",
+      prev: "ctx\nold line",
+      at: [null, { side: "next", line: 0 }, { side: "prev", line: 1 }, { side: "next", line: 1 }, null],
+    });
   });
 
   test("read/ls：头显 path（read 带在场 offset/limit），展开不补", () => {

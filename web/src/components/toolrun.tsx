@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { attachmentUrl } from "../api/client";
 import { log } from "../log";
 import { ZoomableImage } from "./ImageLightbox";
+import { HighlightedTokens, useHighlightedLines } from "./HighlightedCode";
+import { languageOfPath } from "./codeLanguage";
 import { useT } from "../i18n";
 import ui from "./ui.module.css";
 import streamStyles from "./stream.module.css";
@@ -64,7 +66,7 @@ export function ToolRunView({ summary, items, threadId }: { summary: string; ite
 // 组内单条：目录式二级折叠，默认收起（单条组直接展开看输出）。
 // edit 成功输出形如 `Successfully replaced N block(s) in <path>.\nDiff:\n<display diff>\nPatch:\n<unified patch>`，
 // 内联只渲染 Diff 段（+行号/-行号/上下文/省略标记），解析不出则回退纯文本。
-type EditDiffRow = {
+export type EditDiffRow = {
   kind: "head" | "hunk" | "add" | "del" | "ctx" | "plain";
   text: string;
 };
@@ -114,19 +116,62 @@ export function parseEditDiff(output: string): EditDiffRow[] | null {
   return rows;
 }
 
-function EditDiffView({ output }: { output: string }) {
+// diff 两侧的着色输入：add/ctx 行按序拼成新文件侧、del/ctx 行按序拼成旧文件侧，各自整段 tokenize——
+// 多行字符串/注释/JSX 的语法状态要跨行才连贯，两侧交错拼或逐行单独 tokenize 都会串色。
+// at 与 rows 对齐，渲染时按它把 token 行回填给原 diff 行（ctx 行两侧同文，取新侧）。
+export type EditDiffCode = {
+  readonly next: string;
+  readonly prev: string;
+  readonly at: readonly ({ readonly side: "next" | "prev"; readonly line: number } | null)[];
+};
+
+export function editDiffCode(rows: readonly EditDiffRow[]): EditDiffCode {
+  const next: string[] = [];
+  const prev: string[] = [];
+  const at: ({ side: "next" | "prev"; line: number } | null)[] = [];
+  for (const r of rows) {
+    if (r.kind === "add" || r.kind === "ctx") {
+      at.push({ side: "next", line: next.length });
+      next.push(r.text);
+      if (r.kind === "ctx") prev.push(r.text);
+    } else if (r.kind === "del") {
+      at.push({ side: "prev", line: prev.length });
+      prev.push(r.text);
+    } else {
+      at.push(null);
+    }
+  }
+  return { next: next.join("\n"), prev: prev.join("\n"), at };
+}
+
+// 行类型 → diff 行样式；kind 只此六种，查表代替一串 if。
+const diffRowClass: Record<EditDiffRow["kind"], string> = {
+  head: streamStyles.diffHead,
+  hunk: streamStyles.diffHunk,
+  add: streamStyles.diffAdd,
+  del: streamStyles.diffDel,
+  ctx: streamStyles.diffCtx,
+  plain: streamStyles.diffPlain,
+};
+
+function EditDiffView({ output, language }: { output: string; language: string | undefined }) {
   const t = useT();
   const rows = parseEditDiff(output);
-  if (!rows) return <pre className={streamStyles.terminalOut} tabIndex={0} role="region" aria-label={t("终端输出")}>{output || "(empty)"}</pre>;
+  const code = rows === null ? null : editDiffCode(rows);
+  // hook 必须无条件调用，故排在 rows 判空之前。
+  const nextLines = useHighlightedLines(code?.next ?? "", language);
+  const prevLines = useHighlightedLines(code?.prev ?? "", language);
+  if (rows === null || code === null) return <pre className={streamStyles.terminalOut} tabIndex={0} role="region" aria-label={t("终端输出")}>{output || "(empty)"}</pre>;
   return (
     <div className={streamStyles.diff} tabIndex={0} role="region" aria-label={t("代码差异")}>
       {rows.map((r, i) => {
-        if (r.kind === "hunk") return <div key={i} className={streamStyles.diffHunk}>{r.text || " "}</div>;
-        if (r.kind === "add") return <div key={i} className={streamStyles.diffAdd}>{r.text || " "}</div>;
-        if (r.kind === "del") return <div key={i} className={streamStyles.diffDel}>{r.text || " "}</div>;
-        if (r.kind === "ctx") return <div key={i} className={streamStyles.diffCtx}>{r.text || " "}</div>;
-        if (r.kind === "head") return <div key={i} className={streamStyles.diffHead}>{r.text || " "}</div>;
-        return <div key={i} className={streamStyles.diffPlain}>{r.text || " "}</div>;
+        const at = code.at[i];
+        const tokens = at === null ? undefined : (at.side === "next" ? nextLines : prevLines)?.[at.line];
+        return (
+          <div key={i} className={diffRowClass[r.kind]}>
+            {tokens === undefined || tokens.length === 0 ? r.text || " " : <HighlightedTokens tokens={tokens} />}
+          </div>
+        );
       })}
     </div>
   );
@@ -157,6 +202,17 @@ const numField = (a: Record<string, unknown>, k: string) => {
 };
 const rawPreviewOf = (args: string) => collapseWs(args || "").slice(0, 80);
 
+// 文件类工具（read/write/edit）的目标路径：代码高亮语言按后缀推要用，edit 流式半截 args 的头部摘要也复用。
+// args.path 优先；edit args 半截解析不出时退回成功首行「in <path>.」的拼写。
+function toolFilePath(it: ToolItem): string {
+  const a = parseToolArgs(it.args);
+  const p = a ? strField(a, "path") : "";
+  if (p) return p;
+  if (it.name !== "edit") return "";
+  const m = /^Successfully replaced \d+ block\(s\) in (.+)\.$/.exec((it.output || "").split("\n")[0]?.trim() ?? "");
+  return m ? m[1] : "";
+}
+
 // 头部摘要：主键直显，在场次要字段缀在后面（read 的 offset/limit、grep 的 path/limit/context、exec 的 cwd）。
 export function toolHeaderPreview(it: ToolItem): string {
   const a = parseToolArgs(it.args);
@@ -172,8 +228,8 @@ export function toolHeaderPreview(it: ToolItem): string {
     }
     if (it.name === "edit") {
       // 流式半截 args：从已到达的 pi 成功首行取命中拼写。
-      const m = /^Successfully replaced \d+ block\(s\) in (.+)\.$/.exec((it.output || "").split("\n")[0]?.trim() ?? "");
-      if (m) return m[1];
+      const p = toolFilePath(it);
+      if (p) return p;
     }
     return rawPreviewOf(it.args);
   }
@@ -349,6 +405,24 @@ const codemodeFirstLineOf = (code: string): string => {
   return "";
 };
 
+// 工具结果里的代码正文（read 输出 / write 正文 / codemode 代码）：与围栏代码块同一套着色，
+// 语言由调用方给（路径后缀推或固定 js）。未就绪/失败/语言未知时就是原文，(empty) 兜底不变。
+function CodePre({ code, language, className, label }: { code: string; language?: string; className: string; label: string }) {
+  const lines = useHighlightedLines(code, language);
+  return (
+    <pre className={className} tabIndex={0} role="region" aria-label={label}>
+      {lines === undefined
+        ? code || "(empty)"
+        : lines.map((line, i) => (
+            <span key={i}>
+              <HighlightedTokens tokens={line} />
+              {i === lines.length - 1 ? null : "\n"}
+            </span>
+          ))}
+    </pre>
+  );
+}
+
 function CodemodeView({ code, output }: { code: string | null; output: string }) {
   const t = useT();
   return (
@@ -356,10 +430,10 @@ function CodemodeView({ code, output }: { code: string | null; output: string })
       {code !== null && code !== "" && (
         <div className={streamStyles.codemodeCodeWrap}>
           <div className={streamStyles.codemodeLabel}>js</div>
-          <pre className={streamStyles.codemodeCode} tabIndex={0} role="region" aria-label={t("代码")}>{code}</pre>
+          <CodePre code={code} language="js" className={streamStyles.codemodeCode} label={t("代码")} />
         </div>
       )}
-      <pre className={streamStyles.terminalOut} tabIndex={0} role="region" aria-label={t("终端输出")}>{output || "(empty)"}</pre>
+      <CodePre code={output} className={streamStyles.terminalOut} label={t("终端输出")} />
     </>
   );
 };
@@ -391,6 +465,8 @@ export function ToolItemView({ it, defaultOpen, threadId }: { it: ToolItem; defa
   const fullArgsText = toolFullArgsText(it);
   const content = writeContent(it);
   const code = it.name === "codemode" ? codemodeCode(it) : null;
+  // 失败输出是报错文案不是代码，不猜语言（走纯文本）；非文件工具 toolFilePath 返回空串，同样留白。
+  const language = it.isErr ? undefined : languageOfPath(toolFilePath(it));
   return (
     <div className={`${streamStyles.terminal}${it.isErr ? ` ${streamStyles.err}` : it.pending ? ` ${streamStyles.pending}` : ""}`}>
       <button
@@ -423,12 +499,12 @@ export function ToolItemView({ it, defaultOpen, threadId }: { it: ToolItem; defa
           {it.name === "codemode" ? (
             <CodemodeView code={code} output={it.output} />
           ) : it.name === "edit" ? (
-            <EditDiffView output={it.output} />
+            <EditDiffView output={it.output} language={language} />
           ) : content !== null ? (
-            <pre className={streamStyles.terminalOut} tabIndex={0} role="region" aria-label={t("终端输出")}>{content || "(empty)"}</pre>
+            <CodePre code={content} language={language} className={streamStyles.terminalOut} label={t("终端输出")} />
           ) : (
             <>
-              <pre className={streamStyles.terminalOut} tabIndex={0} role="region" aria-label={t("终端输出")}>{it.output || "(empty)"}</pre>
+              <CodePre code={it.output} language={language} className={streamStyles.terminalOut} label={t("终端输出")} />
               {it.attId && threadId && (
                 <div className={`${streamStyles.userImages} ${streamStyles.toolImage}`}>
                   <ZoomableImage className={streamStyles.userThumb} src={attachmentUrl(threadId, it.attId)} alt={it.mime || it.attId} loading="lazy" />

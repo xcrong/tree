@@ -391,6 +391,19 @@ html[data-theme="dark"] ::highlight(tree-quote-pending) { background-color: rgba
 .toolrun.failed .toolrun-summary { color: var(--tree-status-danger); }
 .toolrun-body { display: flex; flex-direction: column; gap: var(--tree-space-2); padding: 0 var(--tree-space-2) var(--tree-space-2); }
 .terminal { background: var(--tree-term-bg); color: var(--tree-term-fg); border: 1px solid var(--tree-term-border); border-radius: var(--tree-radius-lg); padding: 10px var(--tree-space-3); font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); }
+/* 终端恒暗面内的高亮色：浅色主题的 --tree-code-* 配的是浅底 (#f6f8fa)，落到 #0d1117 上读不出，
+   故作用域内重绑到恒暗档（tokens.css 的 --tree-code-dark-*，与深色主题同一份值）。
+   只给代码高亮 token 用；底/文/边框仍走 --tree-term-*。 */
+.terminal {
+  --tree-code-comment: var(--tree-code-dark-comment);
+  --tree-code-punctuation: var(--tree-code-dark-punctuation);
+  --tree-code-keyword: var(--tree-code-dark-keyword);
+  --tree-code-function: var(--tree-code-dark-function);
+  --tree-code-variable: var(--tree-code-dark-variable);
+  --tree-code-string: var(--tree-code-dark-string);
+  --tree-code-number: var(--tree-code-dark-number);
+  --tree-code-type: var(--tree-code-dark-type);
+}
 .terminal-cmd { color: var(--tree-term-cmd); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .terminal-cmd .prompt { color: var(--tree-term-prompt); margin-right: var(--tree-space-2); }
 .terminal-cmd .cmd-args { color: var(--tree-term-dim); margin-left: var(--tree-space-2); font-size: var(--tree-font-2xs); }

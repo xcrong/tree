@@ -79,6 +79,16 @@
   --tree-code-string: #157030;
   --tree-code-number: #b45309;
   --tree-code-type: #0f766e;
+  /* 深底语法色：深色主题与终端恒暗面（stream.module.css 的 .terminal 重绑）共用这一份值——
+   * 终端恒暗，浅色档的 --tree-code-* 落到 #0d1117 上读不出；色值只在此定义一次，两处都 alias 到它。 */
+  --tree-code-dark-comment: #8b968b;
+  --tree-code-dark-punctuation: #a8b3a8;
+  --tree-code-dark-keyword: #6b9bff;
+  --tree-code-dark-function: #d2a8ff;
+  --tree-code-dark-variable: #e3b341;
+  --tree-code-dark-string: #7ec699;
+  --tree-code-dark-number: #ffa657;
+  --tree-code-dark-type: #4ec9b0;
   --tree-badge-bg: #f0f0f0;           /* kind 角标 / toolrun 计数底 */
   --tree-input-disabled-bg: #f5f5f5;
   --tree-term-bg: #0d1117;
@@ -197,14 +207,14 @@ html[data-theme="dark"] {
 
   --tree-code-block-bg: #1b211d;
   --tree-code-inline-bg: #242c26;
-  --tree-code-comment: #8b968b;
-  --tree-code-punctuation: #a8b3a8;
-  --tree-code-keyword: #6b9bff;
-  --tree-code-function: #d2a8ff;
-  --tree-code-variable: #e3b341;
-  --tree-code-string: #7ec699;
-  --tree-code-number: #ffa657;
-  --tree-code-type: #4ec9b0;
+  --tree-code-comment: var(--tree-code-dark-comment);
+  --tree-code-punctuation: var(--tree-code-dark-punctuation);
+  --tree-code-keyword: var(--tree-code-dark-keyword);
+  --tree-code-function: var(--tree-code-dark-function);
+  --tree-code-variable: var(--tree-code-dark-variable);
+  --tree-code-string: var(--tree-code-dark-string);
+  --tree-code-number: var(--tree-code-dark-number);
+  --tree-code-type: var(--tree-code-dark-type);
   --tree-badge-bg: #242c26;
   --tree-input-disabled-bg: #1a201c;
 
@@ -269,14 +279,14 @@ html[data-theme="dark"] {
 
     --tree-code-block-bg: #1b211d;
     --tree-code-inline-bg: #242c26;
-    --tree-code-comment: #8b968b;
-    --tree-code-punctuation: #a8b3a8;
-    --tree-code-keyword: #6b9bff;
-    --tree-code-function: #d2a8ff;
-    --tree-code-variable: #e3b341;
-    --tree-code-string: #7ec699;
-    --tree-code-number: #ffa657;
-    --tree-code-type: #4ec9b0;
+    --tree-code-comment: var(--tree-code-dark-comment);
+    --tree-code-punctuation: var(--tree-code-dark-punctuation);
+    --tree-code-keyword: var(--tree-code-dark-keyword);
+    --tree-code-function: var(--tree-code-dark-function);
+    --tree-code-variable: var(--tree-code-dark-variable);
+    --tree-code-string: var(--tree-code-dark-string);
+    --tree-code-number: var(--tree-code-dark-number);
+    --tree-code-type: var(--tree-code-dark-type);
     --tree-badge-bg: #242c26;
     --tree-input-disabled-bg: #1a201c;
 

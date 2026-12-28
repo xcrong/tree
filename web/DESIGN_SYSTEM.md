@@ -99,6 +99,11 @@
 | `--tree-code-number` | `#b45309` | `#ffa657` | constant.numeric / constant.language / 字符转义 |
 | `--tree-code-type` | `#0f766e` | `#4ec9b0` | entity.name.type / class / namespace / support.type / class |
 
+深色列八个值在 `tokens.css` 里以 `--tree-code-dark-*` 作唯一一份定义：深色主题把 `--tree-code-*` alias 到它，
+终端恒暗面（`stream.module.css` 的 `.terminal`）同样重绑到它——浅色主题下工具结果（edit diff／read／write／codemode）
+落在 `#0d1117` 上仍拿到深底语法色，不会把浅底档的深色字印在暗底上。
+工具结果的代码正文没有围栏的 `language-*`，语言按 `components/codeLanguage.ts` 的后缀表从文件路径推（只映射内置语法，推不出即纯文本）。
+
 ### 2.6 字体／间距／圆角／阴影／动效（两模式共用，不随主题变）
 
 | 类别 | Token → 值 |
@@ -204,7 +209,7 @@
 2. 持久化：`localStorage` key 为 `tree.theme`（`THEME_KEY`），非法值回落 `system`；写失败只影响下次，不拦本次切换。
 3. 无值回落：无 `data-theme` 时 `tokens.css` 底部 `prefers-color-scheme: dark` 块接管，无需 JS 监听系统变化。
 4. 首屏防闪：`main.tsx` 在首帧渲染前同步调 `initTheme()`（读缓存即设 `dataset`），import 顺序固定 `vendor.css`（层序声明）→ `tokens.css` → `styles.css`（基座；全部类在组件旁的 `*.module.css`，由组件 import）。
-5. 终端恒暗面：`.terminal` 只用 `--tree-term-*`，深浅两模式色值相同，截图断言时不做双份快照。
+5. 终端恒暗面：`.terminal` 的底／文／边框只用 `--tree-term-*`，深浅两模式色值相同；内嵌代码高亮的 `--tree-code-*` 在该作用域重绑到 `--tree-code-dark-*`（同一份深底档值），同样两模式同值，截图断言时不做双份快照。
 6. AA 对照：正文 primary 两模式对比均 ＞10:1；`.btn-primary` 反白字取面板色；浅色 `--tree-text-dim` `#5f5f5f`（白底 6.39:1）与 `--tree-text-faint` `#6b6b6b`（5.33:1）已达 AA，`--tree-accent` `#2563d9` 在淡蓝软底上 ≥4.5:1，`--tree-status-ok` `#157030` 在 `#e6f4ea` 上 ≥4.5:1；`prefers-reduced-motion` 下全局关动效。
 
 ## 6. 用量示例与校验

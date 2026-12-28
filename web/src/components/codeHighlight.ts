@@ -141,6 +141,7 @@ type LanguageThunk = () => Promise<LanguageModule>;
 
 // 随包内置的常用语言（37 个语法，共约 1.9MB）：名字写 id 或别名都行——shiki/langs/<name>.mjs
 // 只是一层 re-export，同一个语法的多个名字共用一个 chunk，不额外占体积。
+// 工具结果的路径→语言表（codeLanguage.ts）只映射这里内置的语言，增删语言时同步那张表。
 // ruby 不内置：ruby.mjs 转手 import 了 cpp（768KB），会把这个大块拖进内置（改走 CDN 按需取）。
 const BUNDLED_LANGUAGES = new Map<string, LanguageThunk>([
   ["typescript", () => import("shiki/langs/typescript.mjs")],
