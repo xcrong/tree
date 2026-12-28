@@ -30,13 +30,9 @@ const dict: Record<string, string> = {
   "思考强度（只改当前 Thread；默认模型在设置页配）": "Thinking effort (changes only the current Thread; default models are set in Settings)",
   "思考强度：{level}": "Thinking effort: {level}",
 
-  // 手动新建 Branch 与空态
+  // 新建 Branch 与空态
   "新建 Branch 失败：{msg}": "Failed to create Branch: {msg}",
   "新建 Thread 失败：{msg}": "Failed to create Thread: {msg}",
-  "Branch 目录（绝对路径）": "Branch directory (absolute path)",
-  "建 Branch 中…": "Creating Branch…",
-  "确认建 Branch": "Create Branch",
-  "建临时 Branch（无目录）": "Create temporary Branch (no directory)",
   "取消": "Cancel",
   "暂无 Branch，先新建 Branch 再建 Thread": "No Branch yet — create a Branch before creating a Thread",
   "+ 新建 Branch": "+ New Branch",

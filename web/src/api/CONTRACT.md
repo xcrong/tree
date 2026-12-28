@@ -73,6 +73,20 @@
 //       disabled 字段取自运行时禁用快照；GET 未启用回 501）
 //   PUT    /api/config/tools {disabled:[...]} -> 最新 ToolsState（严格拒未知字段，disabled 必填；
 //     空数组=全部放行；trim/去空/去重/排序由后端归一，落盘成功后热生效）
+//   POST   /api/fs/pick -> {path:string|null,cancelled}（宿主机原生系统框；501 表示不支持，降级为弹窗备选按钮）
+//   GET    /api/fs/list?path=&hidden=&limit= -> {path,parent,home,entries:[{name,path,isDir:true}],truncated}
+//     （只列子目录；path 空/~ 为家目录，支持 ~/... 与相对路径；软链解析为真实绝对路径；
+//       hidden=1 才含点开头项；按名字大小写不敏感排序；limit 默认 200 上限 2000，超出 truncated=true；
+//       不存在 404 / 非目录 400 / 无权限 403，错误体 {error} 中文）
+//   GET    /api/fs/complete?path=<typed> -> {folder,prefix,path,exists,missing,entries:[{name,path,isDir:true}],truncated}
+//     （folder=沿 typed 向上最近的已存在目录；prefix=末段名字前缀；path=可直接使用或新建的目标绝对路径；
+//       exists 表示 path 已是目录；missing=从 folder 到 path 尚缺的各级段名；entries≤50 为 folder 下前缀匹配子目录）
+//   POST   /api/fs/mkdir {path} -> {path}（MkdirAll 建缺失各级目录，已存在原样；返回解析后绝对路径）
+//   GET    /api/fs/search?path=<base>&q=<query> -> {entries:[{name,path,isDir:true}],partial}
+//     （base 下只搜目录，名字大小写不敏感、前缀命中优先，跳过隐藏目录与软链；
+//       最多访问 20000 条目、2s deadline、回 20 条，触及上限回 partial=true；q 空直接回空）
+//   GET    /api/fs/recent -> {folders:[...]}（后端持久化 ~/.local/share/tree/recent-folders.json，0600 原子写；
+//     最多 8 条去重新的在前，形状不对当空；POST /api/branches 创建成功且 path 非空时记入解析路径，临时 Branch 不记）
 //   GET    /api/events  (SSE，事件形如 {type, threadId, parentThreadId?, branchId?, taskId?, callId?, payload, at}；
 //     信封额外带 v/seq/epoch/rev/baseRev，每条带 `id: <epoch>-<seq>` 行，首连可带 ?since=<epoch>-<seq>，
 //     游标不可续传时发具名帧 `event: resync`)

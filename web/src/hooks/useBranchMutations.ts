@@ -4,12 +4,10 @@ import {
   createThread,
   deleteBranch,
   forkThread,
-  pickNativeDir,
   toErrorMessage,
   newIdempotencyKey,
 } from "../api/client";
 import { landThreadFull } from "../api/threads";
-import { useManualBranch } from "../components/AppChrome";
 import { log } from "../log";
 import { t } from "../i18n";
 import type { Branch, SetBackend, Thread } from "../types";
@@ -20,6 +18,7 @@ import { focusAfterDeleteBranch } from "../utils/focusFallback";
 
 // Branch/Thread 新建、分叉与 Branch 删除：落点统一（展开 Branch、landThreadFull、切选中），
 // 删除走函数式更新与代次失效，焦点按展示序回落。
+// 新建 Branch 以 FolderBrowser（远端目录浏览）为主路径；原生系统框仅在弹窗里作备选按钮。
 export function useBranchMutations({
   online,
   branches,
@@ -65,63 +64,16 @@ export function useBranchMutations({
   touchRecent: (id: string) => void;
   residentKeepIds: () => Set<string>;
 }) {
-  // 新建 Branch 等待态：点“新建 Branch”即弹系统框，true 时禁用入口防重入；取消静默收场。
-  const [branchPicking, setBranchPicking] = useState(false);
-  // 手动回落建 Branch（状态与提交在 AppChrome.useManualBranch）：原生框失败时由此展开表单，pick 处理沿用同组 setter。
-  const manualBranch = useManualBranch(adoptCreatedBranch, () => setBackend("idle", t("connected（/api）")));
-  const { open: manualBranchOpen, setOpen: setManualBranchOpen, path: manualBranchPath, setPath: setManualBranchPath, error: manualBranchError, setError: setManualBranchError, submitting: manualBranchSubmitting, submitPath: handleCreateBranchManual, submitTemp: handleCreateTempBranch, cancel: handleCancelManualBranch } = manualBranch;
-
-  // 新建 Branch：直接拉系统框，选定即建 Branch（标题后端取目录名），成功追加并展开；
-  // 取消静默收场。原生框本身失败（无桌面/缺 zenity 等后端回 501）时原位展开手动路径回落；
-  // 已选定路径后的建 Branch 失败仍走底栏 backend 展示。返回新建 Branch，无新建返回 null。
-  const handlePickAndCreateBranch = useCallback(async (): Promise<Branch | null> => {
-    if (!online || branchPicking) return null;
-    setBranchPicking(true);
-    // 等待系统选目录：应用侧在等在途操作（不是后端空闲）→ busy。
-    setBackend("busy", t("等待系统选择…"));
-    // pick 阶段标记：原生框抛错（含后端 501）时仍为 true，走手动回落；选定路径后建 Branch 的失败不走回落。
-    let pickFailed = true;
-    try {
-      const picked = await pickNativeDir();
-      pickFailed = false;
-      if (picked.cancelled || typeof picked.path !== "string" || picked.path === "") {
-        setBackend("idle", t("connected（/api）"));
-        return null;
-      }
-      const nb = await createBranch({ path: picked.path });
-      adoptCreatedBranch(nb);
-      setBackend("idle", t("connected（/api）"));
-      return nb;
-    } catch (e) {
-      if (pickFailed) {
-        log.warn("app.pick_native_dir_failed", "原生目录选择失败，展开手动路径输入", e);
-        setManualBranchError("");
-        setManualBranchOpen(true);
-        setBackend("idle", t("connected（/api）"));
-        return null;
-      }
-      log.warn("app.create_branch_failed", "新建 Branch 失败", e);
-      const msg = t("新建 Branch 失败：{msg}", { msg: toErrorMessage(e) });
-      setBackend("failed", msg);
-      showToast(msg, "error");
-      return null;
-    } finally {
-      setBranchPicking(false);
-    }
-  }, [online, branchPicking, adoptCreatedBranch, setManualBranchError, setManualBranchOpen, setBackend]);
+  // 文件夹浏览器开合与建 Branch 在途态（取消/关闭静默收场，不弹原生框也不回落手打表单）。
+  const [folderBrowserOpen, setFolderBrowserOpen] = useState(false);
+  const [branchCreating, setBranchCreating] = useState(false);
+  // 空库「新建 Thread」触发的后续意图：建完 Branch 后继续自动建 Thread（保留原 handleCreate 语义）。
+  const pendingThreadRef = useRef(false);
 
   // 新建 Thread：绑定由后端按设置层默认模型解析（[defaults.master]，空回落全局当前选择）；
   // 底栏改模型只影响当时所在 Thread，不随新 Thread 继承。
   // 空标题后端回退占位，首轮成功后自动改写。工作区不再前端绑定，后端从 Branch 快照派生。
-  // 无 Branch（空库）时先引导新建 Branch，不自动建 Branch。
-  const handleCreate = useCallback(async (branchId?: string): Promise<boolean> => {
-    if (!online) return false;
-    let bid = branchId ?? activeBranch?.id ?? branches[0]?.id ?? "";
-    if (!bid) {
-      const nb = await handlePickAndCreateBranch();
-      if (!nb) return false;
-      bid = nb.id;
-    }
+  const createThreadForBranch = useCallback(async (bid: string): Promise<boolean> => {
     try {
       const nt = await createThread(bid, {});
       setBranches((prev) => prev.map((b) =>
@@ -149,10 +101,6 @@ export function useBranchMutations({
       return false;
     }
   }, [
-    online,
-    activeBranch,
-    branches,
-    handlePickAndCreateBranch,
     touchRecent,
     residentKeepIds,
     setPendingFocusThreadId,
@@ -164,6 +112,55 @@ export function useBranchMutations({
     setThreads,
     setSidebarOpen,
   ]);
+
+  // 目录选完后的统一落点：采纳 Branch、关浏览器；若来自空库「新建 Thread」，紧接着建 Thread。
+  const finishCreatedBranch = useCallback(async (nb: Branch) => {
+    adoptCreatedBranch(nb);
+    setFolderBrowserOpen(false);
+    setBackend("idle", t("connected（/api）"));
+    if (pendingThreadRef.current) {
+      pendingThreadRef.current = false;
+      await createThreadForBranch(nb.id);
+    }
+  }, [adoptCreatedBranch, setBackend, createThreadForBranch]);
+
+  const createBranchFrom = useCallback(async (req: { path?: string }): Promise<Branch | null> => {
+    if (branchCreating) return null;
+    setBranchCreating(true);
+    try {
+      const nb = await createBranch(req);
+      await finishCreatedBranch(nb);
+      return nb;
+    } catch (e) {
+      log.warn("app.create_branch_failed", "新建 Branch 失败", e);
+      const msg = t("新建 Branch 失败：{msg}", { msg: toErrorMessage(e) });
+      setBackend("failed", msg);
+      showToast(msg, "error");
+      return null;
+    } finally {
+      setBranchCreating(false);
+    }
+  }, [branchCreating, finishCreatedBranch, setBackend]);
+
+  const handleFolderSelect = useCallback((p: string) => { void createBranchFrom({ path: p }); }, [createBranchFrom]);
+  const handleTempBranch = useCallback(() => { void createBranchFrom({}); }, [createBranchFrom]);
+
+  const handleCloseFolderBrowser = useCallback(() => {
+    pendingThreadRef.current = false;
+    setFolderBrowserOpen(false);
+  }, []);
+
+  // 无 Branch（空库）时先引导新建 Branch；pending intent 让建完 Branch 后继续自动建 Thread。
+  const handleCreate = useCallback(async (branchId?: string): Promise<boolean> => {
+    if (!online) return false;
+    const bid = branchId ?? activeBranch?.id ?? branches[0]?.id ?? "";
+    if (!bid) {
+      pendingThreadRef.current = true;
+      setFolderBrowserOpen(true);
+      return false;
+    }
+    return createThreadForBranch(bid);
+  }, [online, activeBranch, branches, createThreadForBranch]);
 
   // Fork 是写操作：同一按钮快速连点只允许一个请求在途，避免创建多个重复 Thread。
   const forkInFlightRef = useRef(false);
@@ -234,21 +231,19 @@ export function useBranchMutations({
   );
 
   const handleSidebarCreateThread = useCallback((bid: string) => { void handleCreate(bid); }, [handleCreate]);
-  const handleSidebarCreateBranch = useCallback(() => { void handlePickAndCreateBranch(); }, [handlePickAndCreateBranch]);
   const handleSidebarDeleteBranch = useCallback((id: string) => { void handleDeleteBranch(id); }, [handleDeleteBranch]);
+  const handleSidebarCreateBranch = useCallback(() => {
+    pendingThreadRef.current = false;
+    setFolderBrowserOpen(true);
+  }, []);
 
   return {
-    branchPicking,
-    manualBranchOpen,
-    manualBranchPath,
-    setManualBranchPath,
-    manualBranchError,
-    manualBranchSubmitting,
-    handleCreateBranchManual,
-    handleCreateTempBranch,
-    handleCancelManualBranch,
+    folderBrowserOpen,
+    branchCreating,
+    handleCloseFolderBrowser,
+    handleFolderSelect,
+    handleTempBranch,
     handleCreate,
-    handlePickAndCreateBranch,
     handleFork,
     handleDeleteBranch,
     handleSidebarCreateThread,

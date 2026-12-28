@@ -30,10 +30,8 @@ interface Props {
   openBranchIds: string[];
   /** 展开/收起Branch 节点：纯节点操作，不碰主视图选中；首次展开由 App 懒加载该 Branch。 */
   onToggleBranch: (id: string) => void;
-  /** 新建 Branch：直接拉系统框，选定即建 Branch（标题取目录名）。 */
+  /** 新建 Branch：打开远端文件夹浏览器，选定即建 Branch（标题取目录名）。 */
   onCreateBranch: () => void;
-  /** 系统框等待态：true 时新建 Branch 入口禁用防重入。 */
-  creatingBranch?: boolean;
   /** 侧栏开合（收起只留 48px 图标轨）。 */
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
@@ -112,7 +110,6 @@ export default memo(function Sidebar({
   onSelectThread,
   onCreateThread,
   onCreateBranch,
-  creatingBranch = false,
   openBranchIds,
   onToggleBranch,
   onDelete,
@@ -596,8 +593,8 @@ export default memo(function Sidebar({
         >
           <span aria-hidden="true">⊕</span> {t("新建 Thread")}
         </button>
-        <button className="new-branch-btn" onClick={onCreateBranch} disabled={creatingBranch} title={t("新建 Branch")}>
-          {creatingBranch ? t("等待系统选择…") : t("＋ 新建 Branch")}
+        <button className="new-branch-btn" onClick={onCreateBranch} title={t("新建 Branch")}>
+          {t("＋ 新建 Branch")}
         </button>
       </div>
       {/* 不是 ARIA tree pattern（无 treeitem/键盘导航语义），仅作分组容器，展开态由各 chevron 按钮的 aria-expanded 承担 */}
@@ -610,7 +607,7 @@ export default memo(function Sidebar({
             ) : (
               <>
                 {t("暂无 Branch，")}
-                <button className="link" onClick={onCreateBranch} disabled={creatingBranch}>
+                <button className="link" onClick={onCreateBranch}>
                   {t("新建 Branch")}
                 </button>
               </>

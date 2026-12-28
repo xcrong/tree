@@ -654,3 +654,49 @@ export interface CommandInfo {
   name: string;
   description?: string;
 }
+
+// 远端目录浏览（folder picker）：所有 path 均为后端解析软链后的真实绝对路径。
+// 目录行只列子目录（isDir 恒 true）。
+export interface FsDirEntry {
+  name: string;
+  path: string;
+  isDir: true;
+}
+
+// GET /api/fs/list?path=&hidden=&limit=
+export interface FsListResult {
+  path: string;
+  parent: string;
+  home: string;
+  entries: FsDirEntry[];
+  truncated: boolean;
+}
+
+// GET /api/fs/complete?path=<typed>
+// folder=最近的已存在目录，prefix=末段名字前缀，path=可新建/可使用的目标绝对路径，
+// exists=path 已是目录，missing=从 folder 到 path 尚缺的各级段名，entries=≤50 条前缀匹配子目录。
+export interface FsCompleteResult {
+  folder: string;
+  prefix: string;
+  path: string;
+  exists: boolean;
+  missing: string[];
+  entries: FsDirEntry[];
+  truncated: boolean;
+}
+
+// POST /api/fs/mkdir
+export interface FsMkdirResult {
+  path: string;
+}
+
+// GET /api/fs/search?path=&q=
+export interface FsSearchResult {
+  entries: FsDirEntry[];
+  partial: boolean;
+}
+
+// GET /api/fs/recent
+export interface FsRecentResult {
+  folders: string[];
+}

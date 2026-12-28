@@ -699,17 +699,6 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .toast-message { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-word; }
 .toast-close { flex-shrink: 0; background: none; border: none; padding: 2px var(--tree-space-1); color: var(--tree-text-dim); font-size: var(--tree-font-md); line-height: 1; cursor: pointer; }
 .toast-close:hover { color: var(--tree-text-primary); }
-/* 手动路径建 Branch：主区原位展开的表单壳，输入框复用 .set-input 的规格（tsx 只给了钩子类、无共用类） */
-.manual-branch-fallback { display: flex; flex-direction: column; gap: var(--tree-space-2); padding: var(--tree-space-3); border-bottom: 1px solid var(--tree-border); background: var(--tree-bg-panel); min-width: 0; }
-.manual-branch-label { display: flex; flex-direction: column; gap: var(--tree-space-1); font-size: var(--tree-font-xs); color: var(--tree-text-dim); min-width: 0; }
-.manual-branch-input { font-size: var(--tree-font-sm); font-family: inherit; color: var(--tree-text-primary); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: 6px var(--tree-space-2); width: 100%; max-width: 100%; min-width: 0; }
-.manual-branch-input:focus { outline: none; border-color: var(--tree-accent); box-shadow: var(--tree-focus-ring); }
-.manual-branch-input:disabled { background: var(--tree-input-disabled-bg); color: var(--tree-text-dim); cursor: not-allowed; }
-.manual-branch-error { color: var(--tree-status-danger); font-size: var(--tree-font-xs); white-space: pre-wrap; word-break: break-word; }
-/* 表单内无类钮（建临时/取消）与 .btn-ghost 同规格，主钮 .btn-primary 不受影响 */
-.manual-branch-fallback .set-row button:not(.btn-primary) { background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-primary); padding: 5px var(--tree-space-3); line-height: 1.5; }
-.manual-branch-fallback .set-row button:not(.btn-primary):hover:not(:disabled) { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
-.manual-branch-fallback .set-row button:not(.btn-primary):disabled { opacity: 0.45; cursor: default; }
 /* ---- 统一底栏（全宽沉底，左状态右配置，VSCode 式） ---- */
 .statusbar { grid-column: 1 / -1; grid-row: 2; display: flex; gap: var(--tree-space-2); align-items: center; padding: 0 var(--tree-space-3); background: var(--tree-bg-panel); border-top: 1px solid var(--tree-border); font-size: var(--tree-font-xs); height: 36px; min-width: 0; }
 .status-left { display: flex; gap: var(--tree-space-3); align-items: center; align-self: stretch; min-width: 0; flex: 1; }
@@ -929,3 +918,40 @@ body { margin: 0; font-family: var(--tree-font-sans); color: var(--tree-text-pri
 .btw-history-item:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
 .btw-history-item.is-active { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent-soft-border); }
 .btw-history-question { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--tree-font-xs); color: var(--tree-text-primary); }
+
+/* 远端文件夹浏览器（新建 Branch 主路径）：居中模态，列表区可滚动，底部固定当前路径与操作。 */
+.fb-panel { display: flex; flex-direction: column; gap: var(--tree-space-2); width: min(680px, 100%); max-height: min(82vh, 760px); padding: var(--tree-space-4); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-xl); box-shadow: var(--tree-shadow-lg); }
+.fb-head { display: flex; align-items: center; gap: var(--tree-space-2); }
+.fb-title { flex: 1 1 auto; font-size: var(--tree-font-sm); font-weight: 600; color: var(--tree-text-primary); }
+.fb-icon-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 26px; padding: 0 var(--tree-space-1); background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-text-primary); font-size: var(--tree-font-sm); cursor: pointer; }
+.fb-icon-btn:hover:not(:disabled) { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
+.fb-icon-btn:disabled { opacity: 0.45; cursor: default; }
+.fb-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; font-size: var(--tree-font-xs); }
+.fb-crumb { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
+.fb-crumb-sep { color: var(--tree-text-faint); }
+.fb-crumb-btn { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px var(--tree-space-1); background: none; border: none; border-radius: var(--tree-radius-sm); color: var(--tree-accent); font: inherit; cursor: pointer; }
+.fb-crumb-btn:hover:not(:disabled) { background: var(--tree-accent-soft-bg); }
+.fb-toolbar { display: flex; align-items: center; gap: var(--tree-space-2); }
+.fb-input { flex: 1 1 auto; min-width: 0; padding: var(--tree-space-2); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); color: var(--tree-text-primary); font-family: inherit; font-size: var(--tree-font-sm); }
+.fb-input::placeholder { color: var(--tree-text-dim); }
+.fb-input:focus { outline: none; border-color: var(--tree-accent); box-shadow: var(--tree-focus-ring); }
+.fb-toggle { display: inline-flex; align-items: center; gap: var(--tree-space-1); flex: 0 0 auto; font-size: var(--tree-font-xs); color: var(--tree-text-dim); cursor: pointer; white-space: nowrap; }
+.fb-recent { display: flex; flex-direction: column; gap: var(--tree-space-1); }
+.fb-section-title { font-size: var(--tree-font-2xs); font-weight: 600; color: var(--tree-text-dim); }
+.fb-recent-list { display: flex; flex-wrap: wrap; gap: var(--tree-space-1); }
+.fb-recent-item { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px var(--tree-space-2); background: var(--tree-bg-base); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); color: var(--tree-text-primary); font-size: var(--tree-font-xs); cursor: pointer; }
+.fb-recent-item:hover:not(:disabled) { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
+.fb-error { padding: var(--tree-space-1) var(--tree-space-2); background: var(--tree-status-danger-bg); border-radius: var(--tree-radius-sm); }
+.fb-list { flex: 1 1 auto; min-height: 180px; max-height: 340px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-1); }
+.fb-row { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; text-align: left; padding: 5px var(--tree-space-2); background: none; border: 1px solid transparent; border-radius: var(--tree-radius-sm); color: var(--tree-text-primary); font: inherit; font-size: var(--tree-font-xs); cursor: pointer; }
+.fb-row:hover:not(:disabled) { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent-soft-border); }
+.fb-row:disabled { opacity: 0.45; cursor: default; }
+.fb-row-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fb-row-arrow { flex: 0 0 auto; color: var(--tree-text-dim); }
+.fb-row-special { color: var(--tree-accent); font-weight: 600; border-bottom: 1px solid var(--tree-border); border-radius: 0; margin-bottom: var(--tree-space-1); }
+.fb-more { align-self: flex-start; padding: 4px var(--tree-space-3); background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); color: var(--tree-accent); font: inherit; font-size: var(--tree-font-xs); cursor: pointer; }
+.fb-more:hover:not(:disabled) { background: var(--tree-accent-soft-bg); }
+.fb-hint { padding: 2px var(--tree-space-2); font-size: var(--tree-font-2xs); color: var(--tree-text-dim); }
+.fb-footer { display: flex; flex-direction: column; gap: var(--tree-space-2); border-top: 1px solid var(--tree-border); padding-top: var(--tree-space-3); }
+.fb-current { font-family: var(--tree-font-mono); font-size: var(--tree-font-2xs); color: var(--tree-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fb-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tree-space-2); }

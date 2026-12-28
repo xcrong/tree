@@ -205,6 +205,12 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("PUT /api/threads/{id}/provider", s.setThreadProvider)
 	mux.HandleFunc("PUT /api/threads/{id}/draft", s.setDraft)
 	mux.HandleFunc("POST /api/fs/pick", s.fsPick)
+	// 远端目录浏览（folder picker 主路径，与原生框并列）
+	mux.HandleFunc("GET /api/fs/list", s.fsList)
+	mux.HandleFunc("GET /api/fs/complete", s.fsComplete)
+	mux.HandleFunc("POST /api/fs/mkdir", s.fsMkdir)
+	mux.HandleFunc("GET /api/fs/search", s.fsSearch)
+	mux.HandleFunc("GET /api/fs/recent", s.fsRecent)
 	mux.HandleFunc("GET /api/providers", s.listProviders)
 	mux.HandleFunc("POST /api/providers", s.createProvider)
 	mux.HandleFunc("PUT /api/providers/{id}", s.updateProvider)

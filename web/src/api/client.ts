@@ -8,6 +8,12 @@ import type {
   CommentStatus,
   ContextInfo,
   DefaultsInfo,
+  FsCompleteResult,
+  FsDirEntry,
+  FsListResult,
+  FsMkdirResult,
+  FsRecentResult,
+  FsSearchResult,
   GitStatusInfo,
   MCPServerInfo,
   ProviderInfo,
@@ -487,10 +493,47 @@ export function setToolsDisabled(disabled: string[]): Promise<ToolsState> {
   });
 }
 
-// 原生目录选择（后端在宿主机显示器上弹系统框）：501 表示环境不支持，调用方回落目录树。
+// 原生目录选择（后端在宿主机显示器上弹系统框）：501 表示环境不支持，弹窗内展示一行错误不关窗。
 export function pickNativeDir(): Promise<FsPickResult> {
   return req<FsPickResult>("/api/fs/pick", { method: "POST" });
 }
+
+// 远端目录浏览（folder picker 主路径）：path 空/~ 走家目录；只列子目录，hidden=1 含点开头项。
+export function fsList(path: string, hidden?: boolean, limit?: number, signal?: AbortSignal): Promise<FsListResult> {
+  const q = new URLSearchParams();
+  if (path) q.set("path", path);
+  if (hidden) q.set("hidden", "1");
+  if (limit !== undefined) q.set("limit", String(limit));
+  return req<FsListResult>(`/api/fs/list?${q.toString()}`, signal ? { signal } : undefined);
+}
+
+// 输入路径补全：拆最近已存在目录 + 末段前缀，并判 exists 以决定是否显示「新建 <path>」。
+export function fsComplete(typed: string, signal?: AbortSignal): Promise<FsCompleteResult> {
+  return req<FsCompleteResult>(`/api/fs/complete?path=${encodeURIComponent(typed)}`, signal ? { signal } : undefined);
+}
+
+// 建缺失的各级目录，已存在则原样；返回解析后绝对路径。
+export function fsMkdir(path: string): Promise<FsMkdirResult> {
+  return req<FsMkdirResult>("/api/fs/mkdir", {
+    method: "POST",
+    body: JSON.stringify({ path }),
+  });
+}
+
+// 在 base 下有界搜目录（20000 条 / 2s / top20，partial 标记是否截断）。
+export function fsSearch(base: string, query: string, signal?: AbortSignal): Promise<FsSearchResult> {
+  return req<FsSearchResult>(
+    `/api/fs/search?path=${encodeURIComponent(base)}&q=${encodeURIComponent(query)}`,
+    signal ? { signal } : undefined,
+  );
+}
+
+// 最近目录（后端持久化，最多 8 条，新的在前）。
+export function fsRecent(signal?: AbortSignal): Promise<FsRecentResult> {
+  return req<FsRecentResult>("/api/fs/recent", signal ? { signal } : undefined);
+}
+
+export type { FsCompleteResult, FsDirEntry, FsListResult, FsMkdirResult, FsRecentResult, FsSearchResult };
 
 // 在线更新：GET /api/version（force=true 强制刷新，否则读后端 20 分钟缓存）。
 // detail 见 web/src/types.ts VersionInfo。

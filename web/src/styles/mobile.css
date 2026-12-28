@@ -81,5 +81,4 @@
 /* WP9 移动端：toast 让开移动底栏（min-height 44px）且左右各留一档 */
 @media (max-width: 768px) {
   .toast { right: var(--tree-space-3); bottom: calc(44px + var(--tree-space-3)); }
-  .manual-branch-input { font-size: 16px; }
 }

@@ -7,7 +7,8 @@ import settings from "./en/settings";
 import git from "./en/git";
 import comments from "./en/comments";
 import btw from "./en/btw";
+import folders from "./en/folders";
 
-const en: Record<string, string> = { ...common, ...shell, ...feed, ...settings, ...git, ...comments, ...btw };
+const en: Record<string, string> = { ...common, ...shell, ...feed, ...settings, ...git, ...comments, ...btw, ...folders };
 
 export default en;

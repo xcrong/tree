@@ -93,6 +93,10 @@ func (s *Server) createBranch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, statusFor(err), err)
 		return
 	}
+	// 绑定目录建 Branch 成功才记入最近目录（临时 Branch 不记）；写失败静默。
+	if len(ws) > 0 {
+		recordRecentForBranch(ws[0].Path)
+	}
 	writeJSON(w, http.StatusCreated, toBranch(b, nil))
 }
 

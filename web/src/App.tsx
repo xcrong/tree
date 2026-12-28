@@ -9,7 +9,8 @@ import { partitionArchived } from "./api/threads";
 import { log } from "./log";
 import ToastHost from "./components/Toast";
 import { Icon } from "./components/icons";
-import { LazyFallback, ManualBranchForm, MobileModelSelect, RightPanelMount, SettingsDialog, TerminalAreas, ThreadMainEmpty, computeSubSummary } from "./components/AppChrome";
+import { LazyFallback, MobileModelSelect, RightPanelMount, SettingsDialog, TerminalAreas, ThreadMainEmpty, computeSubSummary } from "./components/AppChrome";
+import FolderBrowser from "./components/FolderBrowser";
 import type { SettingsCloseGuard, SettingsTab } from "./components/Settings";
 import { useLiveFeed } from "./hooks/useLiveFeed";
 import { useT } from "./i18n";
@@ -435,20 +436,6 @@ export default function App() {
   // 主视图分支：默认只 Thread；没有动态 Tab 时不渲染改动/终端任何内容区。
   const showDiff = activeTab === "diff" && branches.length > 0;
   const showThread = activeTab === "thread";
-  // 手动路径回落表单：空态在「+ 新建 Branch」钮原位展开（见 branches.length===0 分支）；
-  // 已有 Branch 时同一表单在主区上方展开（侧栏新建入口触发、无空态时也够得着）。
-  const manualBranchForm = branchMutations.manualBranchOpen ? (
-    <ManualBranchForm
-      path={branchMutations.manualBranchPath}
-      submitting={branchMutations.manualBranchSubmitting}
-      error={branchMutations.manualBranchError}
-      onPathChange={branchMutations.setManualBranchPath}
-      onSubmitPath={branchMutations.handleCreateBranchManual}
-      onSubmitTemp={branchMutations.handleCreateTempBranch}
-      onCancel={branchMutations.handleCancelManualBranch}
-    />
-  ) : null;
-
   const buildStale = useBuildFreshness();
 
   return (
@@ -483,7 +470,6 @@ export default function App() {
         onResizeSidebar={layout.handleSidebarResize}
         onCreateThread={branchMutations.handleSidebarCreateThread}
         onCreateBranch={branchMutations.handleSidebarCreateBranch}
-        creatingBranch={branchMutations.branchPicking}
         onDelete={threadMutations.handleSidebarDelete}
         onDeleteBranch={branchMutations.handleSidebarDeleteBranch}
         onArchive={threadMutations.handleSidebarArchive}
@@ -549,7 +535,6 @@ export default function App() {
             canToggleRightPanel={selectedThreadId !== ""}
           />
         )}
-        {branches.length > 0 && manualBranchForm}
         {/* 按 threadId 为键整块重挂：切换时走 thread-enter 淡入（见 styles.css），遮终端 snapshot 回放延迟的闪动 */}
         <div className="thread-switch" key={selectedThreadId || "none"}>
         {/* Git 视图自己占满主视图剩余高度（双栏 + 底栏），不再套 .scroll 滚动容器 */}
@@ -571,10 +556,8 @@ export default function App() {
             {startupState === "loading" || startupState === "failed" || branches.length === 0 ? (
               <ThreadMainEmpty
                 kind={startupState === "loading" ? "loading" : startupState === "failed" ? "failed" : "empty"}
-                branchPicking={branchMutations.branchPicking}
-                onCreateBranch={() => void branchMutations.handlePickAndCreateBranch()}
+                onCreateBranch={branchMutations.handleSidebarCreateBranch}
                 onRetry={retryStartup}
-                manualForm={manualBranchForm}
               />
             ) : (
               <BlockStream
@@ -622,6 +605,14 @@ export default function App() {
           closeGuardRef={settingsCloseGuardRef}
           onClose={handleSettingsClose}
           onRequestClose={() => { if (settingsCloseGuardRef.current?.requestClose() === false) return; handleSettingsClose(); }}
+        />
+      )}
+      {branchMutations.folderBrowserOpen && (
+        <FolderBrowser
+          online={online}
+          onClose={branchMutations.handleCloseFolderBrowser}
+          onSelect={branchMutations.handleFolderSelect}
+          onTemp={branchMutations.handleTempBranch}
         />
       )}
       <ToastHost />
