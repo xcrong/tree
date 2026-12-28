@@ -700,3 +700,28 @@ export interface FsSearchResult {
 export interface FsRecentResult {
   folders: string[];
 }
+
+// 工作区只读文件浏览：所有路径均相对 Thread 工作区根（"/" 分隔）。
+export interface WorkspaceEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size?: number;
+  hidden?: boolean;
+}
+
+export interface WorkspaceDir {
+  path: string;
+  parent: string;
+  entries: WorkspaceEntry[];
+  truncated: boolean;
+}
+
+export type WorkspaceFileKind = "text" | "image" | "binary" | "too_large";
+
+export interface WorkspaceFile {
+  path: string;
+  kind: WorkspaceFileKind;
+  size: number;
+  text?: string;
+}

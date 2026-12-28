@@ -1,0 +1,57 @@
+/* 工作区只读文件浏览与查看（Files pane / File pane）：沿用纸墨色板与 .fb-* 行风格，
+ * 自身占满主视图剩余高度，列表与源码各自滚动，不动侧栏/底栏。 */
+
+/* 路径 chip：消息/diff 中的工作区相对路径可点入口，视觉贴近行内 code。 */
+.wf-path-chip { display: inline; padding: 1px 5px; margin: 0 1px; border: 1px solid var(--tree-accent-soft-border); border-radius: var(--tree-radius-sm); background: var(--tree-accent-soft-bg); color: var(--tree-accent); font-family: var(--tree-font-mono); font-size: 0.92em; line-height: inherit; cursor: pointer; }
+.wf-path-chip:hover { background: var(--tree-accent-press-bg); }
+
+/* Files pane：面包屑 + 上级 + 显示隐藏项 + 目录/文件行 + 更多。 */
+.wf-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-5); }
+.wf-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tree-space-2); flex: 0 0 auto; }
+.wf-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; flex: 1 1 auto; font-size: var(--tree-font-xs); }
+.wf-crumb { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
+.wf-crumb-sep { color: var(--tree-text-faint); }
+.wf-crumb-btn { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px var(--tree-space-2); background: none; border: 1px solid transparent; border-radius: var(--tree-radius-sm); color: var(--tree-accent); font: inherit; cursor: pointer; }
+.wf-crumb-btn:hover:not(:disabled) { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent-soft-border); }
+.wf-crumb-btn:disabled { color: var(--tree-text-primary); font-weight: 600; cursor: default; }
+.wf-up-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 28px; padding: 0; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-text-primary); cursor: pointer; }
+.wf-up-btn:hover:not(:disabled) { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
+.wf-up-btn:disabled { opacity: 0.45; cursor: default; }
+.wf-toggle { display: inline-flex; align-items: center; gap: var(--tree-space-1); flex: 0 0 auto; font-size: var(--tree-font-xs); color: var(--tree-text-dim); cursor: pointer; white-space: nowrap; }
+.wf-error { padding: var(--tree-space-1) var(--tree-space-2); background: var(--tree-status-danger-bg); border-radius: var(--tree-radius-sm); }
+.wf-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-1); }
+.wf-row { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; text-align: left; padding: 6px var(--tree-space-2); background: none; border: 1px solid transparent; border-radius: var(--tree-radius-sm); color: var(--tree-text-primary); font: inherit; font-size: var(--tree-font-xs); cursor: pointer; }
+.wf-row:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent-soft-border); }
+.wf-row.is-hidden { color: var(--tree-text-dim); }
+.wf-row-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-row-size { flex: 0 0 auto; font-family: var(--tree-font-mono); font-size: var(--tree-font-2xs); color: var(--tree-text-dim); }
+.wf-row-arrow { flex: 0 0 auto; color: var(--tree-text-dim); }
+.wf-more { align-self: flex-start; padding: 4px var(--tree-space-3); background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); color: var(--tree-accent); font: inherit; font-size: var(--tree-font-xs); cursor: pointer; }
+.wf-more:hover { background: var(--tree-accent-soft-bg); }
+
+/* File pane：相对路径头 + viewer 切换/下载 + 各自滚动的正文。 */
+.fp-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-5); }
+.fp-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tree-space-2); flex: 0 0 auto; padding-bottom: var(--tree-space-2); border-bottom: 1px solid var(--tree-border); font-size: var(--tree-font-xs); }
+.fp-path { font-family: var(--tree-font-mono); color: var(--tree-text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fp-size { color: var(--tree-text-dim); font-size: var(--tree-font-2xs); }
+.fp-spacer { flex: 1 1 auto; }
+.fp-toggle { display: inline-flex; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); overflow: hidden; }
+.fp-toggle-btn { padding: 3px var(--tree-space-2); background: none; border: none; color: var(--tree-text-dim); font: inherit; font-size: var(--tree-font-xs); cursor: pointer; }
+.fp-toggle-btn:hover { background: var(--tree-bg-hover); }
+.fp-toggle-btn.is-active { background: var(--tree-accent-soft-bg); color: var(--tree-accent); font-weight: 600; }
+.fp-download { color: var(--tree-accent); text-decoration: none; font-size: var(--tree-font-xs); }
+.fp-download:hover { text-decoration: underline; }
+.fp-body { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); background: var(--tree-bg-panel); }
+.fp-note { display: flex; flex-direction: column; align-items: flex-start; gap: var(--tree-space-2); padding: var(--tree-space-4); font-size: var(--tree-font-sm); color: var(--tree-text-dim); }
+.fp-image-wrap { padding: var(--tree-space-4); display: flex; justify-content: center; align-items: flex-start; }
+.fp-image { max-width: 100%; height: auto; }
+.fp-markdown { padding: var(--tree-space-3) var(--tree-space-4); font-size: var(--tree-font-sm); }
+.fp-src { padding: var(--tree-space-2) 0; font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); line-height: 1.6; }
+.fp-src-line { display: flex; align-items: flex-start; padding: 0 var(--tree-space-3); white-space: pre-wrap; overflow-wrap: anywhere; }
+.fp-src-line.is-highlight { background: var(--tree-accent-soft-bg); box-shadow: inset 2px 0 0 var(--tree-accent); }
+.fp-line-no { flex: 0 0 48px; padding-right: var(--tree-space-3); text-align: right; color: var(--tree-text-faint); user-select: none; font-variant-numeric: tabular-nums; }
+.fp-line-text { flex: 1 1 auto; min-width: 0; color: var(--tree-text-primary); }
+
+/* diff 新侧行号：可点开文件并定位到该行。 */
+.gv-diff-ln-link { background: none; border: none; font: inherit; cursor: pointer; padding: 0; }
+.gv-diff-ln-link:hover { color: var(--tree-accent); background: var(--tree-accent-soft-bg); }

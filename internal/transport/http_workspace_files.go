@@ -1,0 +1,99 @@
+package transport
+
+import (
+	"fmt"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+
+	"github.com/xcrong/tree/internal/apicontract"
+)
+
+// workspaceFS 是页面内只读文件浏览要的能力（engine.Engine 直接满足；
+// 走可选接口，未实现的测试桩回 501 而非编译失败）。
+type workspaceFS interface {
+	ListWorkspaceDir(threadID, relPath string, hidden bool, limit int) (apicontract.WorkspaceDir, error)
+	ReadWorkspaceFile(threadID, relPath string) (apicontract.WorkspaceFile, error)
+	ResolveWorkspaceFile(threadID, relPath string) (string, error)
+}
+
+func (s *Server) requireWorkspaceFS(w http.ResponseWriter, r *http.Request) (workspaceFS, bool) {
+	fsvc, ok := s.eng.(workspaceFS)
+	if !ok {
+		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("工作区文件浏览未启用"))
+		return nil, false
+	}
+	return fsvc, true
+}
+
+// getWorkspaceDir GET /api/threads/{id}/fs?path=&hidden=&limit=：列相对工作区根的一个目录。
+func (s *Server) getWorkspaceDir(w http.ResponseWriter, r *http.Request) {
+	fsvc, ok := s.requireWorkspaceFS(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	limit := 0
+	if raw := q.Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			limit = n
+		}
+	}
+	dir, err := fsvc.ListWorkspaceDir(r.PathValue("id"), q.Get("path"), q.Get("hidden") == "1", limit)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, dir)
+}
+
+// getWorkspaceFile GET /api/threads/{id}/file?path=：读工作区内单个文件（text|image|binary|too_large）。
+func (s *Server) getWorkspaceFile(w http.ResponseWriter, r *http.Request) {
+	fsvc, ok := s.requireWorkspaceFS(w, r)
+	if !ok {
+		return
+	}
+	file, err := fsvc.ReadWorkspaceFile(r.PathValue("id"), r.URL.Query().Get("path"))
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, file)
+}
+
+// getWorkspaceFileRaw GET /api/threads/{id}/file-raw?path=：原字节（图片 viewer 与下载）。
+// 与 JSON 端点共用 resolveWorkspacePath 的安全边界；按扩展名给 Content-Type，
+// 再上 nosniff + sandbox CSP，避免工作区里的 HTML/SVG 在应用源上当作活动文档执行。
+func (s *Server) getWorkspaceFileRaw(w http.ResponseWriter, r *http.Request) {
+	fsvc, ok := s.requireWorkspaceFS(w, r)
+	if !ok {
+		return
+	}
+	full, err := fsvc.ResolveWorkspaceFile(r.PathValue("id"), r.URL.Query().Get("path"))
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	f, err := os.Open(full)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	ctype := mime.TypeByExtension(filepath.Ext(full))
+	if ctype == "" {
+		ctype = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Content-Disposition", "inline")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	http.ServeContent(w, r, filepath.Base(full), fi.ModTime(), f)
+}

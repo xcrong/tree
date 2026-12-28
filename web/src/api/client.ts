@@ -24,6 +24,8 @@ import type {
   ToolsState,
   UpdateResult,
   VersionInfo,
+  WorkspaceDir,
+  WorkspaceFile,
 } from "../types";
 import { t } from "../i18n";
 import { log } from "../log";
@@ -578,4 +580,42 @@ export function searchWorkspaceFiles(
     `/api/threads/${encodeURIComponent(threadId)}/files${qs === "" ? "" : `?${qs}`}`,
     signal ? { signal } : undefined,
   ).then((list) => toWorkspaceFilePaths(list));
+}
+
+// 工作区只读目录浏览：GET /api/threads/{id}/fs?path=&hidden=&limit=
+// path 相对工作区根（空=根）；hidden=1 含点开头项；limit 默认 500 上限 2000。
+export function listWorkspaceDir(
+  threadId: string,
+  path: string,
+  hidden = false,
+  limit?: number,
+  signal?: AbortSignal,
+): Promise<WorkspaceDir> {
+  const q = new URLSearchParams();
+  if (path) q.set("path", path);
+  if (hidden) q.set("hidden", "1");
+  if (limit !== undefined) q.set("limit", String(limit));
+  const qs = q.toString();
+  return req<WorkspaceDir>(
+    `/api/threads/${encodeURIComponent(threadId)}/fs${qs === "" ? "" : `?${qs}`}`,
+    signal ? { signal } : undefined,
+  );
+}
+
+// 工作区只读文件内容：GET /api/threads/{id}/file?path=
+export function getWorkspaceFile(
+  threadId: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<WorkspaceFile> {
+  const q = new URLSearchParams({ path });
+  return req<WorkspaceFile>(
+    `/api/threads/${encodeURIComponent(threadId)}/file?${q.toString()}`,
+    signal ? { signal } : undefined,
+  );
+}
+
+// 原字节地址：GET /api/threads/{id}/file-raw?path=（图片 viewer 与下载共用）
+export function workspaceFileRawUrl(threadId: string, path: string): string {
+  return `${BASE}/api/threads/${encodeURIComponent(threadId)}/file-raw?${new URLSearchParams({ path }).toString()}`;
 }

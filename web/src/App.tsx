@@ -28,7 +28,7 @@ import { unreadCountText } from "./utils/unreadCount";
 import { useThinkingCycleShortcut } from "./hooks/useThinkingCycleShortcut";
 import { EMPTY_LIVE_BUF } from "./hooks/liveBuf";
 import { OPEN_BRANCHES_KEY, SEL_THREAD_KEY, readString, readStringList } from "./utils/appStorage";
-import { loadTabsByThread, resolveThreadTabs, withoutThreadTabs, type ThreadTabs } from "./utils/mainView";
+import { loadTabsByThread, openFileTab, resolveThreadTabs, withoutThreadTabs, fileTabPath, type FileTabId, type TabId, type ThreadTabs } from "./utils/mainView";
 import { useBranchLoader } from "./hooks/useBranchLoader";
 import { useAppLayout } from "./hooks/useAppLayout";
 import { useAppHashSync } from "./hooks/useAppHashSync";
@@ -42,6 +42,9 @@ import { useInbox } from "./hooks/useInbox";
 import { useComments } from "./hooks/useComments";
 import { useBtw } from "./hooks/useBtw";
 import BtwPanel from "./components/BtwPanel";
+import { OpenFileContext } from "./components/openFile";
+import WorkspaceFiles from "./components/WorkspaceFiles";
+import FilePane from "./components/FilePane";
 
 // Git 视图懒加载拆出首屏包（设置/终端/右面板的懒加载与展示块在 AppChrome）；
 // 挂载语义不变——Suspense 只在首次挂载 suspend 时出 fallback。
@@ -70,10 +73,44 @@ export default function App() {
   const tabs = resolveThreadTabs(tabsByThread, selectedThreadId);
   const rightPanelOpen = tabs.panelOpen;
   const activeTab = tabs.active;
-  const activeTerminal = activeTab !== "thread" && activeTab !== "diff" ? activeTab : null;
-  const { handleActivateTab, handleOpenDiff, handleAddTerminal, handleCloseTab } = useThreadTabActions(
+  const activeTerminal = activeTab.startsWith("terminal:") ? activeTab : null;
+  const activeFilePath = activeTab.startsWith("file:") ? fileTabPath(activeTab as FileTabId) : "";
+  const { handleActivateTab, handleOpenDiff, handleOpenFiles, handleAddTerminal, handleCloseTab } = useThreadTabActions(
     selectedThreadId,
     setTabsByThread,
+  );
+  // 打开到行的目标按 `${tid}\n${path}` 记在内存 state（业务判定不落 localStorage）：
+  // 再次带不同 line 打开同一文件时更新以重触发滚动；关文件 Tab 清掉。
+  const [fileLines, setFileLines] = useState<Record<string, number | undefined>>({});
+  const openFile = useCallback((path: string, line?: number) => {
+    if (!selectedThreadId || !path) return;
+    const key = `${selectedThreadId}\n${path}`;
+    setTabsByThread((prev) => openFileTab(prev, selectedThreadId, path));
+    setFileLines((prev) => {
+      if (line === undefined) {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      }
+      return prev[key] === line ? prev : { ...prev, [key]: line };
+    });
+  }, [selectedThreadId]);
+  const handleCloseMainTab = useCallback((id: TabId) => {
+    if (id.startsWith("file:") && selectedThreadId) {
+      const key = `${selectedThreadId}\n${fileTabPath(id as FileTabId)}`;
+      setFileLines((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
+    handleCloseTab(id);
+  }, [handleCloseTab, selectedThreadId]);
+  const openFileCtx = useMemo(
+    () => (selectedThreadId ? { openFile } : null),
+    [selectedThreadId, openFile],
   );
   const residency = useThreadResidency(selectedRef);
   const layout = useAppLayout({
@@ -527,14 +564,16 @@ export default function App() {
             tabs={tabs}
             git={gitStatus}
             onActivate={handleActivateTab}
-            onClose={handleCloseTab}
+            onClose={handleCloseMainTab}
             onAddTerminal={handleAddTerminal}
+            onOpenFiles={handleOpenFiles}
             canAddTerminal={selectedThreadId !== ""}
             rightPanelOpen={rightPanelOpen}
             onToggleRightPanel={layout.handleToggleRightPanel}
             canToggleRightPanel={selectedThreadId !== ""}
           />
         )}
+        <OpenFileContext.Provider value={openFileCtx}>
         {/* 按 threadId 为键整块重挂：切换时走 thread-enter 淡入（见 styles.css），遮终端 snapshot 回放延迟的闪动 */}
         <div className="thread-switch" key={selectedThreadId || "none"}>
         {/* Git 视图自己占满主视图剩余高度（双栏 + 底栏），不再套 .scroll 滚动容器 */}
@@ -581,6 +620,25 @@ export default function App() {
             )}
           </div>
         )}
+        {activeTab === "files" && (
+          selectedThreadId ? (
+            <WorkspaceFiles key={selectedThreadId} threadId={selectedThreadId} onOpenFile={openFile} />
+          ) : (
+            <div className="scroll"><div className="stream-empty">{t("先选一个 Thread，再查看工作区文件")}</div></div>
+          )
+        )}
+        {activeFilePath !== "" && (
+          selectedThreadId ? (
+            <FilePane
+              key={`${selectedThreadId}\n${activeFilePath}`}
+              threadId={selectedThreadId}
+              path={activeFilePath}
+              line={fileLines[`${selectedThreadId}\n${activeFilePath}`]}
+            />
+          ) : (
+            <div className="scroll"><div className="stream-empty">{t("先选一个 Thread，再查看工作区文件")}</div></div>
+          )
+        )}
         {/* 多终端 Tab 各是独立常驻 shell（实例键 tab:terminal:N）；非激活项只隐藏（active=false）保活连接与历史，切 Thread才整体卸载。 */}
         {branches.length > 0 && selectedThreadId !== "" && (
           <TerminalAreas threadId={selectedThreadId} terminals={tabs.terminals} activeTerminal={activeTerminal} onInsert={threadMutations.handleInsertTerminalText} onSend={threadMutations.handleSendTerminalText} />
@@ -588,6 +646,7 @@ export default function App() {
         {/* /btw 侧问浮层：挂在主区，不进消息流；Esc 关闭（在跑则先取消）。 */}
         {btw.open && <BtwPanel key={selectedThreadId || "none"} btw={btw} />}
         </div>
+        </OpenFileContext.Provider>
       </main>
       {layout.panelMount && (
         <RightPanelMount tid={layout.panelMount.tid} width={layout.rightPanelWidth} panelOpen={layout.showRightPanel} onResize={layout.handleRightPanelResize} onClose={layout.handleCloseRightPanel} onInsert={threadMutations.handleInsertTerminalText} onSend={threadMutations.handleSendTerminalText} />

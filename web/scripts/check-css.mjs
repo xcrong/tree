@@ -36,6 +36,7 @@ const CSS_PATHS = [
   join(SRC, "styles", "settings.css"),
   join(SRC, "styles", "gitview.css"),
   join(SRC, "styles", "mobile.css"),
+  join(SRC, "styles", "files.css"),
 ];
 
 // 外部库自加 / 运行时拼接、静态扫描注定看不见的类。每条理由必须能指到真实代码。

@@ -1,5 +1,5 @@
 import { useCallback, type Dispatch, type SetStateAction } from "react";
-import { activateTab, addTerminal, closeTab, openDiff, type TabId, type ThreadTabs } from "../utils/mainView";
+import { activateTab, addTerminal, closeTab, openDiff, openFiles, type TabId, type ThreadTabs } from "../utils/mainView";
 
 // Thread 的 Tab 操作收口：选中为空时直接忽略，保证切空态时点 Tab 不写脏记忆。
 // Diff 单例语义（已存在只聚焦）由 openDiff 内部保证，这里只透出调用点。
@@ -19,6 +19,10 @@ export function useThreadTabActions(
     if (!selectedThreadId) return;
     setTabsByThread((prev) => openDiff(prev, selectedThreadId));
   }, [selectedThreadId, setTabsByThread]);
+  const handleOpenFiles = useCallback(() => {
+    if (!selectedThreadId) return;
+    setTabsByThread((prev) => openFiles(prev, selectedThreadId));
+  }, [selectedThreadId, setTabsByThread]);
   const handleAddTerminal = useCallback(() => {
     if (!selectedThreadId) return;
     setTabsByThread((prev) => addTerminal(prev, selectedThreadId));
@@ -30,5 +34,5 @@ export function useThreadTabActions(
     },
     [selectedThreadId, setTabsByThread],
   );
-  return { handleActivateTab, handleOpenDiff, handleAddTerminal, handleCloseTab };
+  return { handleActivateTab, handleOpenDiff, handleOpenFiles, handleAddTerminal, handleCloseTab };
 }

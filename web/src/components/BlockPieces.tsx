@@ -9,26 +9,34 @@ import { splitUserParts, parseUserInline, type InlineNode, type UserPart } from 
 import { quoteSnippet } from "./quoteText";
 import { revealQuoteSource } from "./quoteAnchor";
 import { useCommentsContext } from "./CommentsContext";
+import { splitAtPathMentions, parseWorkspacePath } from "../utils/pathLink";
+import { useOpenFile, PathChip, type OpenFileContextValue } from "./openFile";
 import { useT } from "../i18n";
 
-// 行内渲染：只把 inlineText 产出的行内标记还原成语义标签，块级 markdown 仍是字面文本。
-function renderInline(nodes: InlineNode[]): ReactNode {
+// 行内渲染：只把 inlineText 产出的行内标记还原成语义标签，块级 markdown 仍是字面文本；
+// 若有打开文件的 Provider，行内 code / @path 里的工作区相对路径渲染成可点 chip。
+function renderInline(nodes: InlineNode[], open: OpenFileContextValue | null): ReactNode {
   return nodes.map((n, i) => {
     switch (n.t) {
       case "text":
-        return n.text;
+        if (!open) return n.text;
+        return splitAtPathMentions(n.text).map((p, j) =>
+          p.t === "path" ? <PathChip key={j} link={p.link} label={p.text} open={open} /> : p.text,
+        );
       case "strong":
-        return <strong key={i}>{renderInline(n.children)}</strong>;
+        return <strong key={i}>{renderInline(n.children, open)}</strong>;
       case "em":
-        return <em key={i}>{renderInline(n.children)}</em>;
+        return <em key={i}>{renderInline(n.children, open)}</em>;
       case "strike":
-        return <del key={i}>{renderInline(n.children)}</del>;
-      case "code":
-        return <code key={i}>{n.text}</code>;
+        return <del key={i}>{renderInline(n.children, open)}</del>;
+      case "code": {
+        const link = open ? parseWorkspacePath(n.text) : null;
+        return link && open !== null ? <PathChip key={i} link={link} label={n.text} open={open} /> : <code key={i}>{n.text}</code>;
+      }
       case "link":
         return (
           <a key={i} href={n.href} target="_blank" rel="noreferrer">
-            {renderInline(n.children)}
+            {renderInline(n.children, open)}
           </a>
         );
     }
@@ -47,6 +55,7 @@ const PRIME_MARGIN = "1200px 0px";
 // 挂在 .user-text-wrap 内（该壳已是 position:relative），由它定位到右上角。
 export function UserTextBlock({ text, blockKey, actions }: { text: string; blockKey?: string; actions?: ReactNode }) {
   const t = useT();
+  const openCtx = useOpenFile();
   const parts: UserPart[] = splitUserParts(text);
   const ref = useRef<HTMLDivElement>(null);
   const [tall, setTall] = useState(false);
@@ -91,7 +100,7 @@ export function UserTextBlock({ text, blockKey, actions }: { text: string; block
             </pre>
           ) : (
             <div className="user-para" key={i}>
-              {renderInline(parseUserInline(p.text))}
+              {renderInline(parseUserInline(p.text), openCtx)}
             </div>
           ),
         )}

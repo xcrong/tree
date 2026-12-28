@@ -1,11 +1,13 @@
-import { memo, useState, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import { memo, useContext, useState, createContext, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import "katex/dist/katex.min.css";
 import { copyText } from "../utils/clipboard";
+import { parseWorkspacePath } from "../utils/pathLink";
 import { ZoomableImage } from "./ImageLightbox";
+import { useOpenFile, PathChip } from "./openFile";
 import remarkDisplayMath from "./remarkDisplayMath";
 import { useT } from "../i18n";
 
@@ -87,6 +89,17 @@ function collectText(node: ReactNode): string {
 }
 
 function CodeBlock({ children, node: _node, ...rest }: PreProps) {
+  // pre 内的 code 是代码块，不走行内路径 chip；上下文比 className 可靠（无语言标注的围栏块也没有 className）。
+  return (
+    <InPreContext.Provider value={true}>
+      <CodeBlockBody {...rest}>{children}</CodeBlockBody>
+    </InPreContext.Provider>
+  );
+}
+
+const InPreContext = createContext(false);
+
+function CodeBlockBody({ children, ...rest }: Omit<PreProps, "node">) {
   const t = useT();
   const [copied, setCopied] = useState(false);
   const text = collectText(children).replace(/\n$/, "");
@@ -114,6 +127,22 @@ function CodeBlock({ children, node: _node, ...rest }: PreProps) {
   );
 }
 
+type CodeProps = Omit<ComponentPropsWithoutRef<"code">, "node"> & { node?: unknown };
+
+// 行内 code 若是保守规则下的工作区相对路径（可带 :行号）且 Provider 在场，渲染成可点 chip；
+// 围栏代码块由 InPreContext 挡掉，保持普通 code 显示。
+function MdCode({ node: _node, children, ...rest }: CodeProps) {
+  const open = useOpenFile();
+  const inPre = useContext(InPreContext);
+  const text = collectText(children);
+  const link = inPre || open === null ? null : parseWorkspacePath(text);
+  if (link && open !== null) {
+    const label = link.line === undefined ? link.path : `${link.path}:${link.line}`;
+    return <PathChip link={link} label={label} open={open} />;
+  }
+  return <code {...rest}>{children}</code>;
+}
+
 type ImgProps = Omit<ComponentPropsWithoutRef<"img">, "node"> & { node?: unknown };
 
 function MdImage({ node: _node, src, alt, title, ...rest }: ImgProps) {
@@ -121,13 +150,15 @@ function MdImage({ node: _node, src, alt, title, ...rest }: ImgProps) {
   return <ZoomableImage src={src} alt={alt ?? ""} title={title ?? undefined} {...rest} />;
 }
 
-// ReactMarkdown components 覆写：链接新标签；pre 走带复制按钮的代码块；img 点击放大查看原图。
+// react-markdown components 覆写：链接新标签；pre 走带复制按钮的代码块；img 点击放大查看原图；
+// 行内 code 若是工作区路径则成可点 chip。
 const markdownComponents: Components = {
   a(props) {
     const { node: _node, ...rest } = props;
     return <a {...rest} target="_blank" rel="noreferrer" />;
   },
   pre: CodeBlock,
+  code: MdCode,
   img: MdImage,
 };
 

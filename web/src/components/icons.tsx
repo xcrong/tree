@@ -32,6 +32,7 @@ export type IconName =
   | "chevron-down"
   | "folder"
   | "folder-open"
+  | "file"
   | "close"
   | "arrow-left"
   | "refresh"
@@ -261,6 +262,11 @@ const DEFS: Record<IconName, IconDef> = {
         <path d="M2 7h12l-1.8 5H3.8z" />
       </>
     ),
+  },
+  // 工作区文件行（16 方格新画，与 folder 同口径）
+  file: {
+    viewBox: "0 0 16 16",
+    children: <path d="M4 2h5l3 3v9H4zM9 2v3h3" />,
   },
   // 字形 × 关闭钮的图标形（16 方格新画）
   close: {

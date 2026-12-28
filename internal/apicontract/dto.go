@@ -111,3 +111,30 @@ type ProviderModelsResult struct {
 	Error   string           `json:"error,omitempty"`
 	Details []ModelDetailDTO `json:"details,omitempty"`
 }
+
+// WorkspaceEntry 是工作区目录列表的一项：Path/Name 均相对工作区根（"/" 分隔）。
+type WorkspaceEntry struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	IsDir  bool   `json:"isDir"`
+	Size   int64  `json:"size,omitempty"`
+	Hidden bool   `json:"hidden,omitempty"`
+}
+
+// WorkspaceDir 是工作区一次目录浏览的回包：Path/Parent 均相对根，根为 ""；
+// Entries 目录在前文件在后、按名大小写不敏感排序；Truncated 表示超过 limit 被截断。
+type WorkspaceDir struct {
+	Path      string           `json:"path"`
+	Parent    string           `json:"parent"`
+	Entries   []WorkspaceEntry `json:"entries"`
+	Truncated bool             `json:"truncated"`
+}
+
+// WorkspaceFile 是工作区只读文件内容：Kind 为 text|image|binary|too_large，
+// 非 text 不带 Text；too_large/binary/image 仅回元信息。
+type WorkspaceFile struct {
+	Path string `json:"path"`
+	Kind string `json:"kind"`
+	Size int64  `json:"size"`
+	Text string `json:"text,omitempty"`
+}

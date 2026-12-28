@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { GitFileDiff } from "../../types";
 import { useT } from "../../i18n";
+import { useOpenFile } from "../openFile";
 import { Hint } from "./shared";
 
 // 差异行渲染（「更改」与「历史」两页共用）：行号双列 + 文本，hunk 头右侧可挂操作钮。
@@ -36,6 +37,7 @@ function ImageSide({ label, url }: { label: string; url: string }) {
 }
 
 export function DiffBody({
+  filePath,
   file,
   error,
   wrap,
@@ -43,6 +45,7 @@ export function DiffBody({
   hunkAction,
   hunkTitle,
 }: {
+  filePath?: string;
   file?: GitFileDiff;
   error?: string;
   wrap: boolean;
@@ -51,6 +54,7 @@ export function DiffBody({
   hunkTitle?: string;
 }) {
   const t = useT();
+  const openCtx = useOpenFile();
   if (error) return <Hint text={error} />;
   if (!file) return <Hint text={t("加载中…")} />;
   if (file.tooLarge) return <Hint text={t("差异内容过大，未加载以保持界面可用")} />;
@@ -96,7 +100,18 @@ export function DiffBody({
         return (
           <div className={`gv-diff-row${tone}`} key={i}>
             <span className="gv-diff-gutter">{ln.oldLn ?? ""}</span>
-            <span className="gv-diff-gutter">{ln.newLn ?? ""}</span>
+            {openCtx && filePath && ln.newLn !== undefined && ln.kind !== "del" ? (
+              <button
+                type="button"
+                className="gv-diff-gutter gv-diff-ln-link"
+                title={t("打开文件 {path} · 第 {line} 行", { path: filePath, line: ln.newLn })}
+                onClick={() => openCtx.openFile(filePath, ln.newLn)}
+              >
+                {ln.newLn}
+              </button>
+            ) : (
+              <span className="gv-diff-gutter">{ln.newLn ?? ""}</span>
+            )}
             <span className={`gv-diff-text${textTone}`}>{ln.text || " "}</span>
           </div>
         );

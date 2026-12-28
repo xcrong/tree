@@ -2,16 +2,17 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useT } from "../i18n";
 import type { GitStatusInfo } from "../types";
 import { Icon } from "./icons";
-import type { TabId, ThreadTabs } from "../utils/mainView";
+import { fileTabPath, type FileTabId, type TabId, type ThreadTabs } from "../utils/mainView";
 
-// 主视图 Tab 动态化：Thread 固定单文档，改动单例，终端多开；只切中央内容，不动侧栏/底栏。
-// 改动只能从底栏 git 状态创建，故这里没有改动的“新建”入口；+ 只新建终端。
+// 主视图 Tab 动态化：Thread 固定单文档，改动/文件浏览单例，文件与终端多开；只切中央内容，不动侧栏/底栏。
+// 改动只能从底栏 git 状态创建；文件浏览与文件 Tab 由浏览钮、路径 chip、diff 入口打开。
 export default function MainTabs({
   tabs,
   git,
   onActivate,
   onClose,
   onAddTerminal,
+  onOpenFiles,
   canAddTerminal = true,
   rightPanelOpen = false,
   onToggleRightPanel,
@@ -22,6 +23,7 @@ export default function MainTabs({
   onActivate: (id: TabId) => void;
   onClose: (id: TabId) => void;
   onAddTerminal: () => void;
+  onOpenFiles: () => void;
   canAddTerminal?: boolean;
   // 右侧终端面板开关（宽屏才显示，样式见 styles.css）：开时编辑器同屏看终端，关时回纯主区。
   rightPanelOpen?: boolean;
@@ -90,6 +92,34 @@ export default function MainTabs({
     <nav className="main-tabs" aria-label={t("主视图")}>
       {renderTab("thread", t("Thread"), false)}
       {tabs.diff ? renderTab("diff", t("Git"), true, diffStat) : null}
+      {tabs.files ? renderTab("files", t("文件"), true) : null}
+      {/* 文件 Tab 以工作区相对路径唯一；label 取 basename，title 留完整相对路径。 */}
+      {tabs.fileTabs.map((id: FileTabId) => {
+        const path = fileTabPath(id);
+        const label = path.split("/").pop() || path;
+        return (
+          <div className="main-tab-wrap" key={id}>
+            <button
+              type="button"
+              className={`main-tab${active === id ? " is-active" : ""}`}
+              aria-current={active === id ? true : undefined}
+              title={path}
+              onClick={() => onActivate(id)}
+            >
+              {label}
+            </button>
+            <button
+              type="button"
+              className="main-tab-close"
+              onClick={() => onClose(id)}
+              title={t("关闭{label}", { label })}
+              aria-label={t("关闭{label}", { label })}
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+        );
+      })}
       {/* 多终端 Tab 各是独立 shell（实例键 tab:terminal:N，后端按 slot 分实例）；标题按当前位置编号。 */}
       {tabs.terminals.map((id, i) => renderTab(id, i === 0 ? t("终端") : t("终端 {n}", { n: i + 1 }), true))}
       <button
@@ -104,6 +134,17 @@ export default function MainTabs({
       </button>
       {/* 右侧钮组整体靠右：组级 auto 边距与单钮渲染无关，终端钮/全屏钮任一不渲染另一钮仍贴右端 */}
       <div className="main-tabs-actions">
+        <button
+          type="button"
+          className={`main-tab-panel-toggle${tabs.files ? " is-active" : ""}`}
+          onClick={onOpenFiles}
+          disabled={!canAddTerminal}
+          aria-pressed={tabs.files}
+          title={t("浏览工作区文件")}
+          aria-label={t("浏览工作区文件")}
+        >
+          <Icon name="folder" size={15} />
+        </button>
         {document.fullscreenEnabled ? (
           <button
             type="button"

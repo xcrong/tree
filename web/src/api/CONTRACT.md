@@ -19,6 +19,15 @@
 //     archive 不带：它是目标态切换（archived true/false），同 key 回放上次「无操作成功」会吞掉反向切换
 //   GET    /api/threads/{id}/commands -> [{name,description}]（斜杠命令，只读）
 //   GET    /api/threads/{id}/files?q=&limit= -> [{path}]（工作区文件相对路径，@ 补全，只读）
+//   GET    /api/threads/{id}/fs?path=&hidden=&limit= -> {path,parent,entries:[{name,path,isDir,size?,hidden?}],truncated}
+//     （页面内只读目录浏览；path 相对工作区根、空=根；拒绝绝对路径/.. 与逃出根的软链；
+//       hidden=1 才含点开头项；目录在前文件在后、按名大小写不敏感排序；limit 默认 500 上限 2000，超出 truncated=true；
+//       path/parent/entries[].path 均相对根、"/" 分隔，根 parent=""；Thread 不存在/无工作区/目录不存在回中文 404）
+//   GET    /api/threads/{id}/file?path= -> {path,kind,size,text?}（只读单文件，同一路径安全边界；
+//     kind ∈ text|image|binary|too_large：>1 MiB 回 too_large 不读内容，图片扩展名回 image 不带文本，
+//     非 UTF-8 或含 NUL 回 binary，其余回 text 带全文；目录/不存在/越界回中文错，404 语义用 ErrNotFound）
+//   GET    /api/threads/{id}/file-raw?path= -> 原字节（Content-Type 按扩展名、Content-Disposition: inline，
+//     附带 nosniff + sandbox CSP；同一路径安全边界，供图片 viewer 与下载；目录/不存在/越界回中文错）
 //   POST   /api/threads/{id}/compact {mode?} -> {mode,before,after}（手动压缩：空/snapshot/local 均归一成
 //     local 无 LLM 本地归档，只有显式 soft 走 LLM 摘要；before/after 为压缩前后消息条数，非法 mode 400，跑中 409，不存在 404）
 //   POST   /api/threads/{id}/interrupt

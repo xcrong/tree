@@ -16,6 +16,7 @@ import { useT } from "../../i18n";
 import { log } from "../../log";
 import type { GitChange, GitChangesResult, GitFileDiff } from "../../types";
 import { Icon } from "../icons";
+import { useOpenFile } from "../openFile";
 import { DiffBody } from "./DiffLines";
 import {
   ConfirmBar,
@@ -172,6 +173,7 @@ export default function ChangesPage({
   onChanged: () => void;
 }) {
   const t = useT();
+  const openCtx = useOpenFile();
   const compact = useIsCompact();
   const [message, setMessage] = useState("");
   const [filter, setFilter] = useState("");
@@ -389,6 +391,19 @@ export default function ChangesPage({
             <span className="gv-change-base">{base}</span>
           </span>
           <StatPair insertions={c.insertions} deletions={c.deletions} />
+          {openCtx ? (
+            <button
+              type="button"
+              className="gv-btn"
+              title={t("查看文件")}
+              onClick={(e) => {
+                e.stopPropagation();
+                openCtx.openFile(c.path);
+              }}
+            >
+              {t("查看文件")}
+            </button>
+          ) : null}
             {c.status !== "!" ? (
               <button
                 type="button"
@@ -669,6 +684,7 @@ export default function ChangesPage({
             </button>
           </div>
           <DiffBody
+            filePath={selectedEntry.path}
             file={diffValue}
             error={diffError}
             wrap={wrap}

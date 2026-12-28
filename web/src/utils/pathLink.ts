@@ -1,0 +1,75 @@
+// 工作区相对路径的保守判定：从行内 code / 用户消息 @提及 中认出可点开的路径 chip。
+// 纯函数，不碰后端与 UI；放行条件宁严勿松，避免把普通标识符/URL/绝对路径误做成坏链接。
+
+export interface WorkspacePathLink {
+  path: string;
+  line?: number;
+}
+
+const PATH_EXTS = new Set([
+  "go", "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "json", "jsonc", "md", "markdown",
+  "css", "scss", "less", "html", "htm", "yml", "yaml", "toml", "ini", "txt", "sh", "bash", "zsh",
+  "py", "rs", "c", "h", "cc", "cpp", "hpp", "java", "kt", "rb", "php", "lua", "swift", "sql",
+  "xml", "svg", "vue", "svelte", "lock", "env", "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico",
+]);
+
+/** 解析行内 code 的内容：合法返回相对路径与可选行号，否则 null。 */
+export function parseWorkspacePath(raw: string): WorkspacePathLink | null {
+  const s = raw.trim();
+  if (s === "" || /\s/.test(s) || s.includes("://") || s.startsWith("/") || s.startsWith("~") || s.startsWith("\\")) {
+    return null;
+  }
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || code === 0) return null;
+  }
+  let path = s;
+  let line: number | undefined;
+  const m = /:(\d+)$/.exec(s);
+  if (m) {
+    path = s.slice(0, m.index);
+    const n = Number(m[1]);
+    if (!Number.isSafeInteger(n) || n < 1) return null;
+    line = n;
+  }
+  if (path === "" || path.includes(":") || path.includes("\\") || path.includes("..")) {
+    // 含 ":"、"\\" 或 ".." 直接拒（保守：不与路径安全口径纠缠）。
+    return null;
+  }
+  const segs = path.split("/");
+  if (segs.some((seg) => seg === "" || seg === ".")) return null;
+  const base = segs[segs.length - 1];
+  const dot = base.lastIndexOf(".");
+  const ext = dot >= 0 ? base.slice(dot + 1).toLowerCase() : "";
+  if (!path.includes("/") && !PATH_EXTS.has(ext)) return null;
+  return { path, line };
+}
+
+export type AtPathPart =
+  | { t: "text"; text: string }
+  | { t: "path"; text: string; link: WorkspacePathLink };
+
+// 用户消息里的 @<path>：只认左侧非字母数字的 @，取至下一个空白；
+// 捕获串再走 parseWorkspacePath，故 user@example.com / @todo / @/abs 都保留为普通文本。
+export function splitAtPathMentions(text: string): AtPathPart[] {
+  const out: AtPathPart[] = [];
+  const re = /@([^\s@`*~[\]]+)/gu;
+  let cursor = 0;
+  for (const m of text.matchAll(re)) {
+    const idx = m.index;
+    if (idx === undefined) continue;
+    const before = idx > 0 ? text.charCodeAt(idx - 1) : -1;
+    if (before >= 0 && (isWordChar(before))) continue;
+    const link = parseWorkspacePath(m[1]);
+    if (!link) continue;
+    if (idx > cursor) out.push({ t: "text", text: text.slice(cursor, idx) });
+    out.push({ t: "path", text: m[0], link });
+    cursor = idx + m[0].length;
+  }
+  if (cursor < text.length) out.push({ t: "text", text: text.slice(cursor) });
+  return out;
+}
+
+function isWordChar(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;
+}

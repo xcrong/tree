@@ -12,6 +12,7 @@ import "./styles/comments.css";
 import "./styles/settings.css";
 import "./styles/gitview.css";
 import "./styles/mobile.css";
+import "./styles/files.css";
 
 // 首屏先读缓存设 dataset（light/dark 显式值；system/无值则删属性跟随系统），防浅/深闪烁。
 initTheme();

@@ -1,0 +1,20 @@
+// 英文译文 · 工作区只读文件浏览域（WorkspaceFiles / FilePane / 路径 chip）。
+// 键 = 中文原文（t() 第一参），插值占位符 {name} 两边必须一致。
+const dict: Record<string, string> = {
+  "工作区根目录": "Workspace",
+  "浏览工作区文件": "Browse workspace files",
+  "工作区文件": "Workspace files",
+  "此目录为空": "This folder is empty",
+  "文件": "Files",
+  "查看文件": "View file",
+  "打开文件 {path}": "Open file {path}",
+  "打开文件 {path} · 第 {line} 行": "Open file {path} · line {line}",
+  "渲染": "Rendered",
+  "源码": "Source",
+  "下载文件": "Download file",
+  "文件过大，无法预览（{size}）": "File is too large to preview ({size})",
+  "二进制文件，无法预览": "Binary file — cannot preview",
+  "先选一个 Thread，再查看工作区文件": "Select a Thread first to browse its workspace files",
+};
+
+export default dict;
