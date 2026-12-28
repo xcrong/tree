@@ -22,6 +22,17 @@ describe("parseWorkspacePath 保守判定", () => {
     expect(parseWorkspacePath("internal/transport/http.go:42")).toEqual({ path: "internal/transport/http.go", line: 42 });
     expect(parseWorkspacePath("README.md")).toEqual({ path: "README.md", line: undefined });
   });
+
+  test("支持行号范围 start-end，拒绝倒序/非法范围", () => {
+    expect(parseWorkspacePath("go_server/internal/http/user_billing.go:595-612")).toEqual({
+      path: "go_server/internal/http/user_billing.go",
+      line: 595,
+      endLine: 612,
+    });
+    expect(parseWorkspacePath("internal/x.go:10-5")).toBeNull();
+    expect(parseWorkspacePath("internal/x.go:0-5")).toBeNull();
+    expect(parseWorkspacePath("internal/x.go:5-")).toBeNull();
+  });
 });
 
 describe("splitAtPathMentions", () => {

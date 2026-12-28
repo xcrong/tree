@@ -13,10 +13,13 @@ export default function FilePane({
   threadId,
   path,
   line,
+  endLine,
 }: {
   threadId: string;
   path: string;
   line?: number;
+  /** 行范围终点（含）；`path:start-end` 打开时与 line 一起高亮整段。 */
+  endLine?: number;
 }) {
   const t = useT();
   const [file, setFile] = useState<WorkspaceFile | null>(null);
@@ -50,7 +53,7 @@ export default function FilePane({
     if (line === undefined || view !== "source" || !file || file.kind !== "text") return;
     const el = bodyRef.current?.querySelector<HTMLElement>(`[data-line="${line}"]`);
     el?.scrollIntoView({ block: "center" });
-  }, [line, view, file]);
+  }, [line, endLine, view, file]);
 
   const download = (
     <a className="fp-download" href={rawUrl} download={path.split("/").pop() || "file"}>
@@ -115,12 +118,15 @@ export default function FilePane({
         ) : null}
         {file?.kind === "text" && view === "source" ? (
           <div className="fp-src">
-            {(file.text ?? "").split("\n").map((ln, i) => (
-              <div className={line === i + 1 ? "fp-src-line is-highlight" : "fp-src-line"} data-line={i + 1} key={i + 1}>
-                <span className="fp-line-no">{i + 1}</span>
-                <span className="fp-line-text">{ln || " "}</span>
-              </div>
-            ))}
+            {(file.text ?? "").split("\n").map((ln, i) => {
+              const inRange = line !== undefined && i + 1 >= line && i + 1 <= (endLine ?? line);
+              return (
+                <div className={inRange ? "fp-src-line is-highlight" : "fp-src-line"} data-line={i + 1} key={i + 1}>
+                  <span className="fp-line-no">{i + 1}</span>
+                  <span className="fp-line-text">{ln || " "}</span>
+                </div>
+              );
+            })}
           </div>
         ) : null}
       </div>

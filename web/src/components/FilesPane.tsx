@@ -43,18 +43,21 @@ export default function FilesPane({
   threadId,
   selectedPath = "",
   line,
+  endLine,
   initialDir = "",
   dirSeq = 0,
   onOpenFile,
 }: {
   threadId: string;
-  /** 当前预览的文件路径；与 line 一起由 App 内存态按 Thread 维护。 */
+  /** 当前预览的文件路径；与 line/endLine 一起由 App 内存态按 Thread 维护。 */
   selectedPath?: string;
   line?: number;
+  /** 行范围终点（含）；`path:start-end` 形式打开时高亮整段。 */
+  endLine?: number;
   /** 目录 chip 的落点；dirSeq 变化重挂左树重新定位。 */
   initialDir?: string;
   dirSeq?: number;
-  onOpenFile: (path: string, line?: number) => void;
+  onOpenFile: (path: string, line?: number, endLine?: number) => void;
 }) {
   const t = useT();
   const compact = useIsCompact();
@@ -104,7 +107,7 @@ export default function FilesPane({
       )}
       <section className="files-pane-view">
         {selectedPath ? (
-          <FilePane key={`${threadId}\n${selectedPath}`} threadId={threadId} path={selectedPath} line={line} />
+          <FilePane key={`${threadId}\n${selectedPath}`} threadId={threadId} path={selectedPath} line={line} endLine={endLine} />
         ) : (
           <div className="files-pane-empty">
             <Icon name="file" size={28} />

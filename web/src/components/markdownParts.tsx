@@ -137,7 +137,11 @@ function MdCode({ node: _node, children, ...rest }: CodeProps) {
   const text = collectText(children);
   const link = inPre || open === null ? null : parseWorkspacePath(text);
   if (link && open !== null) {
-    const label = link.line === undefined ? link.path : `${link.path}:${link.line}`;
+    const label = link.line === undefined
+      ? link.path
+      : link.endLine !== undefined
+        ? `${link.path}:${link.line}-${link.endLine}`
+        : `${link.path}:${link.line}`;
     return <PathChip link={link} label={label} open={open} />;
   }
   return <code {...rest}>{children}</code>;

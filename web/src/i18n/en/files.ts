@@ -11,6 +11,7 @@ const dict: Record<string, string> = {
   "查看文件": "View file",
   "打开文件 {path}": "Open file {path}",
   "打开文件 {path} · 第 {line} 行": "Open file {path} · line {line}",
+  "打开文件 {path} · 第 {line}–{endLine} 行": "Open file {path} · lines {line}–{endLine}",
   "渲染": "Rendered",
   "源码": "Source",
   "下载文件": "Download file",

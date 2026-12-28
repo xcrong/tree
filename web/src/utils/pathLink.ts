@@ -4,6 +4,8 @@
 export interface WorkspacePathLink {
   path: string;
   line?: number;
+  /** 行号范围后缀 `path:start-end` 的 end（含）；单行或无行号时无。 */
+  endLine?: number;
 }
 
 const PATH_EXTS = new Set([
@@ -25,12 +27,18 @@ export function parseWorkspacePath(raw: string): WorkspacePathLink | null {
   }
   let path = s;
   let line: number | undefined;
-  const m = /:(\d+)$/.exec(s);
+  let endLine: number | undefined;
+  const m = /:(\d+)(?:-(\d+))?$/.exec(s);
   if (m) {
     path = s.slice(0, m.index);
-    const n = Number(m[1]);
-    if (!Number.isSafeInteger(n) || n < 1) return null;
-    line = n;
+    const start = Number(m[1]);
+    if (!Number.isSafeInteger(start) || start < 1) return null;
+    line = start;
+    if (m[2] !== undefined) {
+      const end = Number(m[2]);
+      if (!Number.isSafeInteger(end) || end < start) return null;
+      endLine = end;
+    }
   }
   if (path === "" || path.includes(":") || path.includes("\\") || path.includes("..")) {
     // 含 ":"、"\\" 或 ".." 直接拒（保守：不与路径安全口径纠缠）。
@@ -44,7 +52,7 @@ export function parseWorkspacePath(raw: string): WorkspacePathLink | null {
   const dot = base.lastIndexOf(".");
   const ext = dot >= 0 ? base.slice(dot + 1).toLowerCase() : "";
   if (!path.includes("/") && !PATH_EXTS.has(ext)) return null;
-  return { path, line };
+  return endLine === undefined ? { path, line } : { path, line, endLine };
 }
 
 export type AtPathPart =

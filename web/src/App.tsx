@@ -79,11 +79,11 @@ export default function App() {
   );
   // 「文件」分栏当前预览文件与目标行（按 Thread 记在内存 state，业务判定不落 localStorage）；
   // 同路径换 line 也写新对象以重触发滚动；line 为 undefined 清掉旧行。
-  const [filesView, setFilesView] = useState<Record<string, { path: string; line?: number }>>({});
+  const [filesView, setFilesView] = useState<Record<string, { path: string; line?: number; endLine?: number }>>({});
   // 路径 chip 指向目录时的工作区浏览落点（按 Thread 记，seq 变化驱动左树重挂到新目录；预览不变）。
   const [filesNav, setFilesNav] = useState<Record<string, { path: string; seq: number }>>({});
   // 打开路径：先向后端问它是文件/目录/不存在，再决定在「文件」分栏预览文件、定位目录，还是提示不存在。
-  const openFile = useCallback((path: string, line?: number) => {
+  const openFile = useCallback((path: string, line?: number, endLine?: number) => {
     if (!selectedThreadId || !path) return;
     const tid = selectedThreadId;
     void statWorkspacePath(tid, path)
@@ -97,7 +97,7 @@ export default function App() {
           setTabsByThread((prev) => openFiles(prev, tid));
           return;
         }
-        setFilesView((prev) => ({ ...prev, [tid]: { path: info.path || path, line } }));
+        setFilesView((prev) => ({ ...prev, [tid]: { path: info.path || path, line, endLine } }));
         setTabsByThread((prev) => openFiles(prev, tid));
       })
       .catch((e) => {
@@ -625,6 +625,7 @@ export default function App() {
               threadId={selectedThreadId}
               selectedPath={filesViewNow?.path}
               line={filesViewNow?.line}
+              endLine={filesViewNow?.endLine}
               initialDir={filesNavNow?.path ?? ""}
               dirSeq={filesNavNow?.seq ?? 0}
               onOpenFile={openFile}
