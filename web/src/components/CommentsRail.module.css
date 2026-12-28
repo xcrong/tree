@@ -71,8 +71,9 @@
   box-shadow: 0 0 0 2px var(--tree-accent-soft-bg);
 }
 
+/* 已解决卡片不透明化（0.55 在深底上几乎不可读）：只留一丝 0.95 提示已结束。 */
 .comment-card.is-resolved {
-  opacity: 0.55;
+  opacity: 0.95;
 }
 
 /* 卡片主区按钮（跳转评论）：reset 原生按钮样式，内部排版沿用 .comment-excerpt/.comment-body。 */
@@ -162,6 +163,64 @@
   color: var(--tree-status-danger);
 }
 
-/* CSS Custom Highlight API（不动 React 管理的 DOM）：颜色写字面 rgba，不依赖 ::highlight() 对自定义属性的支持。 */
-::highlight(tree-comment-src) { background-color: rgba(37, 99, 217, 0.16); }
-::highlight(tree-comment-active) { background-color: rgba(37, 99, 217, 0.34); }
+/* CSS Custom Highlight API（不动 React 管理的 DOM）：颜色写字面 rgba，不依赖 ::highlight() 对自定义属性的支持。
+ * 可读性：底色提到 0.32/0.55（浅）与 0.60/0.72（深），并叠 accent 下划线（深色加粗到 3px）——
+ * 不靠底色深浅也能一眼看出被评论的原文（旧值 0.16 比 ::selection 0.18 还淡，两主题都几不可见）。
+ * 深色另把高亮内文字提白：底色提亮后灰白字对比跌到 AA 线下，白字稳住 4.5:1 以上。
+ * 三档：src=未解决，active=正在看，resolved=已解决（弱一档 + 虚线下划线，点已解决不消失）。
+ * 深色走 data-theme="dark" 与系统深色回落两条，与 tokens 同口径（:not 排除显式主题）。 */
+::highlight(tree-comment-src) {
+  background-color: rgba(37, 99, 217, 0.32);
+  text-decoration-line: underline;
+  text-decoration-color: rgba(37, 99, 217, 0.9);
+  text-decoration-thickness: 2px;
+}
+::highlight(tree-comment-active) {
+  background-color: rgba(37, 99, 217, 0.55);
+  text-decoration-line: underline;
+  text-decoration-color: rgba(37, 99, 217, 1);
+  text-decoration-thickness: 2px;
+}
+/* 已解决：弱一档但仍在（底色更淡 + 虚线下划线）——点已解决只降级不消失，
+ * 否则源文上再也看不出曾被评论过。 */
+::highlight(tree-comment-resolved) {
+  background-color: rgba(37, 99, 217, 0.2);
+  text-decoration-line: underline;
+  text-decoration-style: dashed;
+  text-decoration-color: rgba(37, 99, 217, 0.75);
+  text-decoration-thickness: 2px;
+}
+html[data-theme="dark"] ::highlight(tree-comment-src) {
+  background-color: rgba(107, 155, 255, 0.6);
+  color: rgba(255, 255, 255, 1);
+  text-decoration-color: rgba(139, 176, 255, 1);
+  text-decoration-thickness: 3px;
+}
+html[data-theme="dark"] ::highlight(tree-comment-active) {
+  background-color: rgba(107, 155, 255, 0.72);
+  color: rgba(255, 255, 255, 1);
+  text-decoration-color: rgba(150, 185, 255, 1);
+  text-decoration-thickness: 3px;
+}
+html[data-theme="dark"] ::highlight(tree-comment-resolved) {
+  background-color: rgba(107, 155, 255, 0.42);
+  text-decoration-color: rgba(139, 176, 255, 0.9);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) ::highlight(tree-comment-src) {
+    background-color: rgba(107, 155, 255, 0.6);
+    color: rgba(255, 255, 255, 1);
+    text-decoration-color: rgba(139, 176, 255, 1);
+    text-decoration-thickness: 3px;
+  }
+  :root:not([data-theme="light"]):not([data-theme="dark"]) ::highlight(tree-comment-active) {
+    background-color: rgba(107, 155, 255, 0.72);
+    color: rgba(255, 255, 255, 1);
+    text-decoration-color: rgba(150, 185, 255, 1);
+    text-decoration-thickness: 3px;
+  }
+  :root:not([data-theme="light"]):not([data-theme="dark"]) ::highlight(tree-comment-resolved) {
+    background-color: rgba(107, 155, 255, 0.42);
+    text-decoration-color: rgba(139, 176, 255, 0.9);
+  }
+}

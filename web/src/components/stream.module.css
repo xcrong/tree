@@ -250,9 +250,14 @@
 .sel-quote-btn-primary:active:not(:disabled) { background: var(--tree-accent); border-color: transparent; filter: brightness(0.88); }
 /* 引用源文高亮：CSS Custom Highlight API（不动 React 管理的 DOM）。
    颜色写字面 rgba 不用 --tree-* 变量：::highlight() 伪元素对自定义属性支持不稳，
-   写死一档半透明琥珀在浅纸/深墨底上都可辨（正文色不动，只加底）。 */
+   写死一档半透明琥珀在浅纸/深墨底上都可辨（正文色不动，只加底）。
+   选区即时预览（pending）同步提亮 + 深色换提亮蓝：旧 0.28 在深底上几乎看不出。 */
 ::highlight(tree-quote-src) { background-color: rgba(217, 164, 0, 0.34); }
-::highlight(tree-quote-pending) { background-color: rgba(47, 111, 235, 0.28); }
+::highlight(tree-quote-pending) { background-color: rgba(47, 111, 235, 0.34); }
+html[data-theme="dark"] ::highlight(tree-quote-pending) { background-color: rgba(107, 155, 255, 0.42); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) ::highlight(tree-quote-pending) { background-color: rgba(107, 155, 255, 0.42); }
+}
 .slash-hover-tip { position: absolute; left: 0; bottom: 100%; margin-bottom: 4px; max-width: 100%; background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-1) var(--tree-space-2); font-size: var(--tree-font-xs); line-height: 1.5; color: var(--tree-text-primary); white-space: normal; word-break: break-word; pointer-events: none; }
 /* 菜单被 flip 到光标下方时悬停条改挂菜单下沿：否则它压住正在输入的 /… 那一行。 */
 .slash-popover[data-placement^="bottom"] .slash-hover-tip { top: 100%; bottom: auto; margin-bottom: 0; margin-top: 4px; }

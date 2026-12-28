@@ -58,10 +58,10 @@ function msgNavVisible(): boolean {
   return el !== null && el.getClientRects().length > 0;
 }
 
-// 命中源文高亮：只有 open 评论有高亮（resolved 不高亮，只能经引用 label 跳转打开浮卡）。
+// 命中源文高亮：三档（open / active / resolved）都可点开浮卡。
 function hitCommentAnchor(comments: readonly CommentInfo[], x: number, y: number): string | null {
   for (const c of comments) {
-    if (c.status !== "open" || !c.anchor.lead) continue;
+    if (!c.anchor.lead) continue;
     const range = resolveAnchorRange(document, c.anchor);
     if (!range) continue;
     const rects = range.getClientRects();
@@ -267,12 +267,15 @@ function CommentsRail({
     return () => wrap.removeEventListener("click", onClick);
   }, [measure.mode, ctx, comments, wrapRef]);
 
-  // 源文高亮：open 评论走普通/active 两档 CSS Custom Highlight，resolved 不高亮；不支持则降级不报错。
+  // 源文高亮：active（正在看）/ open（未解决）/ resolved（已解决，弱一档仍留标记）；不支持则降级不报错。
   useEffect(() => {
     setCommentHighlights(
       comments
-        .filter((c) => c.status === "open" && c.anchor.lead)
-        .map((c) => ({ anchor: c.anchor, active: c.id === activeId })),
+        .filter((c) => c.anchor.lead)
+        .map((c) => ({
+          anchor: c.anchor,
+          state: c.id === activeId ? "active" : c.status === "resolved" ? "resolved" : "open",
+        })),
     );
     return () => clearCommentHighlights();
   }, [comments, activeId, winRevision]);

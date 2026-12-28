@@ -225,6 +225,7 @@ const SRC_HIGHLIGHT = "tree-quote-src";
 const PENDING_HIGHLIGHT = "tree-quote-pending";
 const COMMENT_SRC_HIGHLIGHT = "tree-comment-src";
 const COMMENT_ACTIVE_HIGHLIGHT = "tree-comment-active";
+const COMMENT_RESOLVED_HIGHLIGHT = "tree-comment-resolved";
 
 export type RevealResult = "ok" | "pending" | "missing";
 
@@ -308,25 +309,34 @@ export function setPendingQuoteHighlight(range: Range | null): void {
   CSS.highlights.set(PENDING_HIGHLIGHT, new Highlight(range));
 }
 
-/** 边注评论源文高亮：active 单独一档强调色，其余 open 评论用普通色；resolved 不传入即不高亮。 */
-export function setCommentHighlights(entries: readonly { anchor: QuoteAnchor; active: boolean }[]): void {
+/**
+ * 边注评论源文高亮：active（正在看）/ open（未解决）/ resolved（已解决）三档；
+ * resolved 仍保留一档弱标记——点已解决只降级不消失，否则源文上再也看不出曾被评论过。
+ */
+export type CommentHighlightState = "open" | "active" | "resolved";
+
+export function setCommentHighlights(
+  entries: readonly { anchor: QuoteAnchor; state: CommentHighlightState }[],
+): void {
   if (!supportsCssHighlights()) return;
-  const normal: Range[] = [];
-  const active: Range[] = [];
+  const buckets: Record<CommentHighlightState, Range[]> = { open: [], active: [], resolved: [] };
   for (const e of entries) {
     if (!e.anchor.lead) continue;
     const r = resolveAnchorRange(document, e.anchor);
-    if (!r) continue;
-    (e.active ? active : normal).push(r);
+    if (r) buckets[e.state].push(r);
   }
-  if (normal.length > 0) CSS.highlights.set(COMMENT_SRC_HIGHLIGHT, new Highlight(...normal));
-  else CSS.highlights.delete(COMMENT_SRC_HIGHLIGHT);
-  if (active.length > 0) CSS.highlights.set(COMMENT_ACTIVE_HIGHLIGHT, new Highlight(...active));
-  else CSS.highlights.delete(COMMENT_ACTIVE_HIGHLIGHT);
+  const put = (name: string, ranges: Range[]) => {
+    if (ranges.length > 0) CSS.highlights.set(name, new Highlight(...ranges));
+    else CSS.highlights.delete(name);
+  };
+  put(COMMENT_SRC_HIGHLIGHT, buckets.open);
+  put(COMMENT_ACTIVE_HIGHLIGHT, buckets.active);
+  put(COMMENT_RESOLVED_HIGHLIGHT, buckets.resolved);
 }
 
 export function clearCommentHighlights(): void {
   if (!supportsCssHighlights()) return;
   CSS.highlights.delete(COMMENT_SRC_HIGHLIGHT);
   CSS.highlights.delete(COMMENT_ACTIVE_HIGHLIGHT);
+  CSS.highlights.delete(COMMENT_RESOLVED_HIGHLIGHT);
 }
