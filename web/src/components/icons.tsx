@@ -9,6 +9,7 @@ export type IconName =
   | "archive"
   | "trash"
   | "plus"
+  | "minus"
   | "gear"
   | "search"
   | "panel-left"
@@ -81,6 +82,11 @@ const DEFS: Record<IconName, IconDef> = {
         <line x1="3" y1="8" x2="13" y2="8" />
       </>
     ),
+  },
+  // 取消暂存（Git 变更行图标钮，与 plus 同 16 方格口径）
+  minus: {
+    viewBox: "0 0 16 16",
+    children: <line x1="3" y1="8" x2="13" y2="8" />,
   },
   // Sidebar GearIcon 与品牌行行内齿轮 svg（24 / 原 2）
   gear: {

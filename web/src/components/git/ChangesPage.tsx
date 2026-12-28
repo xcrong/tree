@@ -396,30 +396,33 @@ export default function ChangesPage({
           {openCtx ? (
             <button
               type="button"
-              className={styles.gvBtn}
+              className={styles.gvRowBtn}
               title={t("查看文件")}
+              aria-label={t("查看文件")}
               onClick={(e) => {
                 e.stopPropagation();
                 openCtx.openFile(c.path);
               }}
             >
-              {t("查看文件")}
+              <Icon name="file" size={14} />
             </button>
           ) : null}
-            {c.status !== "!" ? (
-              <button
-                type="button"
-                className={styles.gvBtn}
-                disabled={busy}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (c.staged) unstageChanges([c]);
-                  else stagePaths([c.path]);
-                }}
-              >
-                {c.staged ? t("取消暂存") : t("暂存更改")}
-              </button>
-            ) : null}
+          {c.status !== "!" ? (
+            <button
+              type="button"
+              className={styles.gvRowBtn}
+              disabled={busy}
+              title={c.staged ? t("取消暂存") : t("暂存更改")}
+              aria-label={c.staged ? t("取消暂存") : t("暂存更改")}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (c.staged) unstageChanges([c]);
+                else stagePaths([c.path]);
+              }}
+            >
+              <Icon name={c.staged ? "minus" : "plus"} size={14} />
+            </button>
+          ) : null}
         </div>
         {selected && c.status === "!" ? conflictRow(c, depth) : null}
       </Fragment>

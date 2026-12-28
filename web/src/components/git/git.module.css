@@ -85,6 +85,12 @@
 .gv-icon-btn:hover:not(:disabled) { color: var(--tree-text-primary); background: var(--tree-bg-hover); }
 .gv-icon-btn.is-active { color: var(--tree-accent); }
 .gv-icon-btn:disabled { opacity: 0.45; cursor: default; }
+/* 变更行内图标钮：比工具条 28px 图标钮小一圈（22px 钮 + 14px 图），行高不被撑开；
+ * hover 底色用 accent 淡底，与所在行的 hover 底色（--tree-bg-hover）区分开。 */
+.gv-row-btn { flex-shrink: 0; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; padding: 0; background: none; border: none; border-radius: var(--tree-radius-sm); color: var(--tree-text-dim); cursor: pointer; }
+.gv-row-btn svg { display: block; }
+.gv-row-btn:hover:not(:disabled) { color: var(--tree-text-primary); background: var(--tree-accent-soft-bg); }
+.gv-row-btn:disabled { opacity: 0.45; cursor: default; }
 .gv-btn { flex-shrink: 0; padding: 2px var(--tree-space-2); background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); color: var(--tree-text-primary); font-size: var(--tree-font-xs); line-height: 1.5; cursor: pointer; white-space: nowrap; }
 .gv-btn:hover:not(:disabled) { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
 .gv-btn:disabled { opacity: 0.45; cursor: default; }
@@ -259,7 +265,7 @@
 /* 触屏窄屏：Git 视图独立于主操作件，补齐同口径 40-44px 热区，避免暂存/丢弃/切分支误触 */
 @media (max-width: 768px) and (hover: none) {
   .gv-tab { min-height: 44px; }
-  .gv-icon-btn, .gv-btn { min-width: 40px; min-height: 40px; }
+  .gv-icon-btn, .gv-btn, .gv-row-btn { min-width: 40px; min-height: 40px; }
   .gv-row { min-height: 44px; }
   .gv-check { width: 20px; height: 20px; }
   .gv-status { min-height: 44px; height: auto; }
