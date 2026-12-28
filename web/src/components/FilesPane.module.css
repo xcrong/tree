@@ -1,16 +1,7 @@
 /* 工作区只读文件浏览与查看（Files pane / File pane）：沿用纸墨色板与 .fb-* 行风格，
- * 自身占满主视图剩余高度，列表与源码各自滚动，不动侧栏/底栏。 */
-
-/* 路径 chip：消息/diff 中的工作区相对路径可点入口，视觉贴近行内 code。 */
-.wf-path-chip { display: inline; padding: 1px 5px; margin: 0 1px; border: 1px solid var(--tree-accent-soft-border); border-radius: var(--tree-radius-sm); background: var(--tree-accent-soft-bg); color: var(--tree-accent); font-family: var(--tree-font-mono); font-size: 0.92em; line-height: inherit; cursor: pointer; }
-.wf-path-chip:hover { background: var(--tree-accent-press-bg); }
-
-/* ＋ 新建菜单：锚在按钮下方（Tab 栏无 overflow 裁剪，z-index 压住下方主区），外点/Esc/失焦收起。 */
-.main-tab-add-wrap { position: relative; display: inline-flex; align-items: stretch; z-index: 30; }
-.main-tab-add[aria-expanded="true"] { color: var(--tree-text-primary); background: var(--tree-bg-hover); }
-.main-tab-add-menu { position: absolute; top: calc(100% + var(--tree-space-1)); left: 0; z-index: 31; display: flex; flex-direction: column; min-width: 180px; padding: var(--tree-space-1); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); box-shadow: var(--tree-shadow-lg); }
-.main-tab-add-item { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; padding: var(--tree-space-2) var(--tree-space-3); background: none; border: none; border-radius: var(--tree-radius-sm); color: var(--tree-text-primary); font: inherit; font-size: var(--tree-font-sm); text-align: left; cursor: pointer; }
-.main-tab-add-item:hover, .main-tab-add-item:focus-visible { background: var(--tree-accent-soft-bg); color: var(--tree-accent); outline: none; }
+ * 自身占满主视图剩余高度，列表与源码各自滚动，不动侧栏/底栏。
+ * FilesPane / WorkspaceFiles / FilePane 三组件共用本 module：
+ * `.files-pane-tree .wf-pane` / `.files-pane-view .fp-pane` 等跨组件后代选择器须在同一作用域内成立。 */
 
 /* Files pane：VS Code 式左右分栏（左树 + 拖拽分隔条 + 右侧只读预览），占满主视图剩余高度。 */
 .files-pane { display: flex; flex: 1; min-width: 0; min-height: 0; background: var(--tree-bg-base); }
@@ -67,10 +58,6 @@
 .fp-src-line.is-highlight { background: var(--tree-accent-soft-bg); box-shadow: inset 2px 0 0 var(--tree-accent); }
 .fp-line-no { flex: 0 0 48px; padding-right: var(--tree-space-3); text-align: right; color: var(--tree-text-faint); user-select: none; font-variant-numeric: tabular-nums; }
 .fp-line-text { flex: 1 1 auto; min-width: 0; color: var(--tree-text-primary); }
-
-/* diff 新侧行号：可点开文件并定位到该行。 */
-.gv-diff-ln-link { background: none; border: none; font: inherit; cursor: pointer; padding: 0; }
-.gv-diff-ln-link:hover { color: var(--tree-accent); background: var(--tree-accent-soft-bg); }
 
 /* 窄屏：隐藏拖拽分隔条并收窄树宽，给右侧预览留可读空间。 */
 @media (max-width: 768px) {

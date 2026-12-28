@@ -1,7 +1,7 @@
 # tree Web 设计系统（DESIGN_SYSTEM）
 
-> 范围：`web/src/styles/tokens.css`（色卡唯一真相）+ `web/src/styles/reset.css` / `vendor.css`（层叠的底层，§8）+ `web/src/styles.css` + `web/src/styles/*.css` + 组件类名。
-> 只描述现状，不新增样式；数值以 `tokens.css` 为准，类名以 `styles.css` 为准；样式组织规矩见 §8。
+> 范围：`web/src/styles/tokens.css`（色卡唯一真相）+ `web/src/styles/reset.css` / `vendor.css`（层叠的底层，§8）+ `web/src/styles.css`（基座，无类选择器）+ `web/src/components/**/*.module.css`（全部类名，按域／组件就近归属，§8）。
+> 只描述现状，不新增样式；数值以 `tokens.css` 为准，类名以各 `*.module.css` 为准（构建时哈希，Vite `camelCaseOnly`）；样式组织规矩见 §8。
 
 ## 1. 设计语言（一句话）
 
@@ -108,10 +108,10 @@
 | 间距 | `--tree-space-1..5` → `4／8／12／16／24px` |
 | 圆角 | `--tree-radius-sm／md／lg／xl` → `4／6／8／10px` |
 | 阴影 | `--tree-shadow-md`／`--tree-shadow-lg`（深色切大透明度黑；小号 shadow token 已删） |
-| 动效 | `--tree-duration 120ms` ／ `--tree-ease ease` ／ `--tree-grow`（像素小树分层生长节拍，`@keyframes px-*` 在 `styles.css`） |
+| 动效 | `--tree-duration 120ms` ／ `--tree-ease ease` ／ `--tree-grow`（像素小树分层生长节拍，`@keyframes px-*` 在 `components/stream.module.css`） |
 | 焦点／选中 | `--tree-focus-ring`（2px accent 实色环，不透明） ／ `--tree-selection-bg` |
 
-旧兼容别名（`--bg／--panel／--border／--text／--dim／--accent／--s1..s5／--set-*`）已全部删除，`styles.css`／tsx 零引用，新代码只用 `--tree-*` 语义 token。
+旧兼容别名（`--bg／--panel／--border／--text／--dim／--accent／--s1..s5／--set-*`）已全部删除，全仓零引用，新代码只用 `--tree-*` 语义 token。
 
 已知例外（不收敛，见 §7）：圆角除 `--tree-radius-*`（4／6／8／10px）外还有裸值 `0`（方角按钮）／`50%`（圆点）／`999px`（pill）／`2px`（msg-nav bar）／`14px`（msg-nav 展开面板）；间距除 `--tree-space-*` 外也有尺度外裸值（如 `gap: 6px` 等），均为现行存量，本轮只登记不迁移。
 
@@ -193,7 +193,7 @@
 `.app { grid-template-columns: 260px 1fr; grid-template-rows: 1fr 36px; height: 100vh }`：
 
 - **侧栏 260px**（`.sidebar`，只占首行 `grid-row: 1`；右缘 9px 拖拽把手改宽 180–480px，落盘 `tree.sidebarWidth`，双击回 260）：顶部 `.brand-row`（Logo 静态小树＋`tree` 字标＋右侧搜索／收起，DeepSeek 式；搜索按标题过滤已加载 Branch／Thread，`Esc` 关；收起只留 48px 图标轨，点 Logo 展开）→ `.sidebar-new`（全宽按钮 `.new-dialog-btn`：方角（`border-radius: 0`）、badge 底（`--tree-badge-bg`）、字色 primary——非 accent 主行动色）新建 Thread＋幽灵风 `.new-branch-btn` 新建 Branch，走 BranchDialog 标题＋目录选择，空目录即临时Thread）→ `.tree` 森林文件树（Branch 根节点：折叠箭头＋文件夹形＋标题＋计数，hover 出 `+` 在此Branch建 Thread，空Branch 行内给新建入口；多Branch并存、节点独立开合（展开 A 不收起 B、不碰主视图选中），首次展开懒加载该Branch；其下 `.tree-children` 挂 Thread→SubThread，子级左缩 13px＋竖线；Thread 行无 `+` 开子入口，开子只走 agent 的 spawn 工具调用，历史展示卡保留）→ `.sidebar-foot`（归档过滤 link＋右侧计数，不放全局设置）。空库（无 Branch）侧栏与中央同时给空态引导新建 Branch。
-- **中央单文档**（`.main`）：顶部 `.main-tabs` 主视图切换（Thread＝对话单文档／Git＝crossh 风格 Git 视图，页签带 `+n −m` 徽标／终端＝Thread工作区 PTY shell，走 xterm.js）→ 内容区。Thread 视图：`.scroll` 滚动区 → `.stream`（`max-width: 860px`，全宽左对齐无气泡）。块顺序：`h1.stream-title` → `.user-quote` 引用（左 3px 竖线）→ `.md-body` markdown（`pre` 走 code 块底，行内 `code` 走 inline 底，`a` 走 accent）→ `.toolrun`／`.reasoning-block`／`.subthread`／`.dispatch-card`／`.done-line` → 流式 `.live-plain`（去卡片化缀尾，工作期间恒在场 `.tree-grove` 一整行小树林，不随正文到达切换，上限一行、逐棵冒头）＋ `.grove-motto` 格言轮播 → 尾部 `.tail-input`（流最后一个可编辑段落，无边框无底色非 composer 卡，`min-height 96px＋padding-bottom 40vh` 吃掉剩余空间）。Git 视图（`gitview.css`，`.gv` 占满主视图剩余高度，不套 `.scroll`）：顶部 `.gv-tabs` 六个子页（更改／历史／分支／暂存／远端／工作树）→ `.gv-body` 当前子页（更改与历史为左列表右详情双栏，栏宽可拖拽 260–720px、默认 420px；<900px 单列且详情带返回钮）→ 底部 `.gv-status`（分支／短 hash／计数／`+n −m` + 拉取·推送·刷新·折行图标钮）。行配色全用 `--tree-*` token，加删行文字复用 `.git-add`/`.git-del`。终端视图：`.terminal-area`（占满内容区，恒暗面）＋ `.terminal-pane`（xterm 宿主 + 退出态「重开」）；切到别的 Tab 只隐藏、连接与 shell 保活。终端 WS 只接受本机 + 同源升级（跨站 `Sec-Fetch-Site`、异 `Origin`、非 loopback 远端一律 403）。
+- **中央单文档**（`.main`）：顶部 `.main-tabs` 主视图切换（Thread＝对话单文档／Git＝crossh 风格 Git 视图，页签带 `+n −m` 徽标／终端＝Thread工作区 PTY shell，走 xterm.js）→ 内容区。Thread 视图：`.scroll` 滚动区 → `.stream`（`max-width: 860px`，全宽左对齐无气泡）。块顺序：`h1.stream-title` → `.user-quote` 引用（左 3px 竖线）→ `.md-body` markdown（`pre` 走 code 块底，行内 `code` 走 inline 底，`a` 走 accent）→ `.toolrun`／`.reasoning-block`／`.subthread`／`.dispatch-card`／`.done-line` → 流式 `.live-plain`（去卡片化缀尾，工作期间恒在场 `.tree-grove` 一整行小树林，不随正文到达切换，上限一行、逐棵冒头）＋ `.grove-motto` 格言轮播 → 尾部 `.tail-input`（流最后一个可编辑段落，无边框无底色非 composer 卡，`min-height 96px＋padding-bottom 40vh` 吃掉剩余空间）。Git 视图（`components/git/git.module.css`，`.gv` 占满主视图剩余高度，不套 `.scroll`）：顶部 `.gv-tabs` 六个子页（更改／历史／分支／暂存／远端／工作树）→ `.gv-body` 当前子页（更改与历史为左列表右详情双栏，栏宽可拖拽 260–720px、默认 420px；<900px 单列且详情带返回钮）→ 底部 `.gv-status`（分支／短 hash／计数／`+n −m` + 拉取·推送·刷新·折行图标钮）。行配色全用 `--tree-*` token，加删行文字复用 `.git-add`/`.git-del`。终端视图：`.terminal-area`（占满内容区，恒暗面）＋ `.terminal-pane`（xterm 宿主 + 退出态「重开」）；切到别的 Tab 只隐藏、连接与 shell 保活。终端 WS 只接受本机 + 同源升级（跨站 `Sec-Fetch-Site`、异 `Origin`、非 loopback 远端一律 403）。
 - **统一底栏 36px**（`.statusbar`，`grid-column: 1 / -1` 全宽沉底，左 `.status-left` 状态、右 `.status-right` 配置）。
 
 四态：**空态**（`.stream-empty`／`.empty`／`.set-empty`，dim 色 13px 占位文案）；**离线**（StatusBar 下拉只留 `—` 占位且 `disabled`，backend 显示离线文案）；**运行中**（流尾 `.live-plain`＋`.tree-cursor`，backend 非空闲态显示）；**归档态**（行 `.is-archived` 降透明，状态方块 archived 空心框压暗）。
@@ -203,19 +203,17 @@
 1. 三态切换：`document.documentElement.dataset.theme = light／dark`，跟随系统则**删属性**（`StatusBar.tsx` `applyTheme`）。
 2. 持久化：`localStorage` key 为 `tree.theme`（`THEME_KEY`），非法值回落 `system`；写失败只影响下次，不拦本次切换。
 3. 无值回落：无 `data-theme` 时 `tokens.css` 底部 `prefers-color-scheme: dark` 块接管，无需 JS 监听系统变化。
-4. 首屏防闪：`main.tsx` 在首帧渲染前同步调 `initTheme()`（读缓存即设 `dataset`），import 顺序固定 `vendor.css`（层序声明）→ `tokens.css` → `styles.css` → `gitview.css` → `mobile.css` 等域文件。
+4. 首屏防闪：`main.tsx` 在首帧渲染前同步调 `initTheme()`（读缓存即设 `dataset`），import 顺序固定 `vendor.css`（层序声明）→ `tokens.css` → `styles.css`（基座；全部类在组件旁的 `*.module.css`，由组件 import）。
 5. 终端恒暗面：`.terminal` 只用 `--tree-term-*`，深浅两模式色值相同，截图断言时不做双份快照。
 6. AA 对照：正文 primary 两模式对比均 ＞10:1；`.btn-primary` 反白字取面板色；浅色 `--tree-text-dim` `#5f5f5f`（白底 6.39:1）与 `--tree-text-faint` `#6b6b6b`（5.33:1）已达 AA，`--tree-accent` `#2563d9` 在淡蓝软底上 ≥4.5:1，`--tree-status-ok` `#157030` 在 `#e6f4ea` 上 ≥4.5:1；`prefers-reduced-motion` 下全局关动效。
 
 ## 6. 用量示例与校验
 
 ```tsx
-// main.tsx：顺序不可换（vendor 层序先、tokens 先、样式后）；树自己的样式不写层
+// main.tsx：顺序不可换（vendor 层序先、tokens 先、styles.css 基座后）；组件样式一律 *.module.css
 import "./styles/vendor.css";
 import "./styles/tokens.css";
 import "./styles.css";
-import "./styles/gitview.css";
-import "./styles/mobile.css";
 ```
 
 ```css
@@ -234,10 +232,12 @@ import "./styles/mobile.css";
 #   - 未定义 --tree-* 变量引用 = ERROR（fallback 不豁免）
 #   - 裸 hex 颜色（tokens.css 之外）= ERROR（mask-image 行豁免）
 #   - !important = WARN（prefers-reduced-motion 块内免）
-#   - CSS 类双向（定义无引用 / 引用无定义）= WARN
+#   - 全局 CSS 类双向 + *.module.css 导出键双向（定义无引用 / 引用无定义）= WARN
+#   - className 模板静态段里的裸花括号（漏写 $ 插值）= WARN
+# bun test：bunfig.toml 预加载 scripts/bun-css-modules.ts，把 *.module.css 映射成「驼峰键→原 kebab 名」供断言（构建才哈希）
 # 需要手查时：
-rg -n '#[0-9a-fA-F]{3,8}\b' src/styles.css src/styles/gitview.css src/styles/mobile.css src/styles/comments.css src/styles/settings.css src/styles/files.css  # 期望仅 mask-image 行
-rg -n '!\s*important' src/styles.css src/styles/*.css  # 期望仅 reduced-motion 块
+rg -n '#[0-9a-fA-F]{3,8}\b' src/styles.css src/styles/*.css src/**/*.module.css  # 期望仅 mask-image 行
+rg -n '!\s*important' src/styles.css src/styles/*.css src/**/*.module.css  # 期望仅 reduced-motion 块
 ```
 
 ## 7. 本轮延后项
@@ -245,9 +245,7 @@ rg -n '!\s*important' src/styles.css src/styles/*.css  # 期望仅 reduced-motio
 - 图标系统统一：行内 SVG 图标（`TrashIcon`／`ArchiveIcon` 等手写路径）与状态图元（`ThreadIcon`／`StatusBlock`）尚未收敛为同一套图标接口，本轮不动。
 - 尺度外间距裸值：除 `--tree-space-*` 外的裸值间距／圆角（见 §2.6 例外清单）只登记不迁移，后续按类族分批收敛。
 - 深色 token 双写结构：`html[data-theme="dark"]` 与 `prefers-color-scheme` 回落块双写同一套深色值，本轮保留双写不重构（`light-dark()` 需要确认壳的 WebView 版本，暂不换）。
-- 样式就近归属（CSS Modules）：新增组件优先就近放样式是 pi roam 的做法（类名构建时哈希、不可能撞），Vite 原生支持；但 `check-css.mjs` 目前只认 `className` 字面量，迁移前要先扩展脚本，本轮只登记不启用。
 - 断点收敛：现行 7 个裸断点（560／720／768／899／1100／1499／1500），目标收敛为 2–3 档并写进本节。
-- `mobile.css` 补丁文件：覆盖 `.gv-*`／`.ctx-*` 等别域类的移动端覆盖逐批收回各域文件（`settings.css` 已有文件内 `@media` 样例），最终删掉这个文件。
 
 ## 8. 样式组织规矩（分层 · 归属 · 原始件）
 
@@ -257,9 +255,10 @@ rg -n '!\s*important' src/styles.css src/styles/*.css  # 期望仅 reduced-motio
 |---|---|---|---|
 | 色卡／尺子（token） | 品牌自持，唯一真相 | `styles/tokens.css` | 组件只许 `var(--tree-*)`；裸 hex 由 `check-css` 拦（ERROR）；新增值先加 token |
 | 重置与第三方（底层） | 浏览器归一化 + 库自带 CSS | `styles/reset.css`、`styles/vendor.css` | 全部进 `@layer reset, vendor`；第三方 CSS 只在这里 `@import ... layer(vendor)`，组件里不裸 `import "xxx.css"` |
-| 树自己的样式（顶层） | 各组件／各域 | `styles.css`、`styles/*.css` | 不进任何层 —— 未进层的永远压过进了层的，覆盖底层不需要 `!important`／提权选择器；`!important` 只在 reduced-motion 块内（WARN 其余） |
+| 树自己的样式（顶层） | 各组件／各域 | `styles.css`（基座 body/@property）、组件旁 `*.module.css`（全部类） | 不进任何层 —— 未进层的永远压过进了层的，覆盖底层不需要 `!important`／提权选择器；`!important` 只在 reduced-motion 块内（WARN 其余） |
 
-- **层序**：`@layer reset, vendor;` 在 `vendor.css` 首行声明（越前越弱）。`main.tsx` 把 `vendor.css` 放第一个 import；之后 `tokens.css` → `styles.css` → 域文件。
-- **归属**：类名前缀即域（`set-`／`gv-`／`ctx-`／`fp-`／`slash-`…），样式放对应域文件（`settings.css`／`gitview.css`／`files.css`／`styles.css`）；新增类先查已有基座（`.btn`、`.badge`、`.dialog`、`.set-*`）是否已有。
+- **层序**：`@layer reset, vendor;` 在 `vendor.css` 首行声明（越前越弱）。`main.tsx` 把 `vendor.css` 放第一个 import；之后 `tokens.css` → `styles.css`（基座）。`*.module.css` 由组件 import，构建时哈希且在全局基座之前。
+- **归属（域 module）**：跨组件共享的样式归域 module：`components/ui.module.css`（按钮三态／badge／icon-btn／card／dialog／set-* kit 原语）、`components/shell.module.css`（壳层）、`components/stream.module.css`（流／编辑器）、`components/git/git.module.css`、`components/settings/settings.module.css`；单组件样式放组件旁的 `X.module.css`（如 `CommentsRail.module.css`、`FilesPane.module.css`）。新增类先查已有基座（`ui.btn*`、`ui.badge`、`ui.dialog`、`ui.set*`）是否已有。
+- **样式就近归属（CSS Modules，全量作用域）**：只服务一个组件的样式放组件旁的 `X.module.css`（类名构建时哈希、不可能撞名），组件里 `import styles from "./X.module.css"`，用 `styles.commentCard`／`` styles["commentCard"] `` 引用；`vite.config.ts` 定 `css.modules.localsConvention: "camelCaseOnly"`，CSS 里 kebab 类名 `.comment-card` 对应驼峰键 `commentCard`（`check-css.mjs` 按此口径双向对账，动态计算键沿用 CLASS_ALLOWLIST／片段抑制）。DOM 选择器若要按类名查元素，用 `` `.${styles.commentCard}` `` 而非裸字符串。**全量作用域已落地**：全部类都在 `*.module.css`（共 9 个），`styles.css` 只剩 `body` 基座与 `@property --panel-track`（0 个类选择器），`styles/` 只剩 tokens／reset／vendor；`check-css` 全局类数为 0。第三方类（`.ProseMirror`、`.tiptap`、`.xterm`、`.katex-*`）只在 module 里用 `:global(.x)` 包覆；跨 module 的「哈希类祖先／同挂」用 `:global([class*="原名_"])`（哈希形如 `_原名_<hash>_<line>`，尾随 `_` 避免前缀误伤），跨 module 同挂的覆盖靠双类提权（如 `.settings-dialog.settings-dialog`、`.status-icon-btn.status-icon-btn`）。
 - **原始件优先**：能复用已有原始件（按钮三态、badge、弹窗、设置行）就不新写一份；同一种件只留一个实现（图标系统统一是 §7 的待办）。
-- **改样式前的三问**：① 这个值从哪来？→ 先查 `tokens.css`，没有再**加 token**；② 这段样式归谁？→ 写在它服务的域文件，不往“大文件”里塞；③ 这个原始件是不是已经有了？→ 先搜再写。
+- **改样式前的三问**：① 这个值从哪来？→ 先查 `tokens.css`，没有再**加 token**；② 这段样式归谁？→ 写在它服务的 module（组件旁 `X.module.css` 或相应域 module），不往“大文件”里塞；③ 这个原始件是不是已经有了？→ 先搜再写。

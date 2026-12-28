@@ -12,6 +12,8 @@ import { useCommentsContext } from "./CommentsContext";
 import { splitAtPathMentions, parseWorkspacePath } from "../utils/pathLink";
 import { useOpenFile, PathChip, type OpenFileContextValue } from "./openFile";
 import { useT } from "../i18n";
+import ui from "./ui.module.css";
+import streamStyles from "./stream.module.css";
 
 // 行内渲染：只把 inlineText 产出的行内标记还原成语义标签，块级 markdown 仍是字面文本；
 // 若有打开文件的 Provider，行内 code / @path 里的工作区相对路径渲染成可点 chip。
@@ -78,7 +80,7 @@ export function UserTextBlock({ text, blockKey, actions }: { text: string; block
         ro = new ResizeObserver(check);
         ro.observe(el);
       },
-      { root: el.closest(".scroll"), rootMargin: PRIME_MARGIN },
+      { root: el.closest(`.${streamStyles.scroll}`), rootMargin: PRIME_MARGIN },
     );
     io.observe(el);
     return () => {
@@ -88,18 +90,18 @@ export function UserTextBlock({ text, blockKey, actions }: { text: string; block
   }, [text]);
 
   return (
-    <div className="user-text-wrap">
+    <div className={streamStyles.userTextWrap}>
       {actions}
       {/* 折叠是 CSS 常态（.user-text 恒带 max-height），不靠 JS 判高：判定要等 IO 异步回来，
           首帧会先按全文撑高再塌回去，发送/切 Thread 时整条流会跳一下。 */}
-      <div className={`user-text${open ? " is-open" : ""}`} data-block={blockKey} ref={ref}>
+      <div className={`${streamStyles.userText}${open ? ` ${streamStyles.isOpen}` : ""}`} data-block={blockKey} ref={ref}>
         {parts.map((p, i) =>
           p.t === "code" ? (
-            <pre className="user-code" key={i} tabIndex={open || !tall ? 0 : -1} role="region" aria-label={t("代码块")}>
+            <pre className={streamStyles.userCode} key={i} tabIndex={open || !tall ? 0 : -1} role="region" aria-label={t("代码块")}>
               {p.text}
             </pre>
           ) : (
-            <div className="user-para" key={i}>
+            <div className={streamStyles.userPara} key={i}>
               {renderInline(parseUserInline(p.text), openCtx)}
             </div>
           ),
@@ -111,7 +113,7 @@ export function UserTextBlock({ text, blockKey, actions }: { text: string; block
       {tall && (
         <button
           type="button"
-          className={`user-turn-toggle${open ? "" : " is-float"}`}
+          className={`${streamStyles.userTurnToggle}${open ? "" : ` ${streamStyles.isFloat}`}`}
           aria-expanded={open}
           title={open ? t("收起这条发言") : t("展开这条发言的全文")}
           onClick={() => setOpen((o) => !o)}
@@ -144,23 +146,23 @@ export function UserQuoteCard({ quote, actions }: { quote: QuoteInfo; actions?: 
     setOpen((o) => !o);
   };
   return (
-    <div className="user-text-wrap">
+    <div className={streamStyles.userTextWrap}>
       {actions}
-      <div className="user-quote-card">
+      <div className={streamStyles.userQuoteCard}>
         <button
           type="button"
-          className="user-quote-label"
+          className={streamStyles.userQuoteLabel}
           aria-expanded={linked ? undefined : open}
           title={linked
             ? (quote.comment ? `${t("跳到评论")} · ${quote.comment}` : t("跳到评论"))
             : (open ? t("收起引文") : t("查看被引用的前文"))}
           onClick={onLabel}
         >
-          <span className="user-quote-tag">{t("引用前文")}</span>
-          <span className="user-quote-snippet">{quoteSnippet(quote.text)}</span>
+          <span className={streamStyles.userQuoteTag}>{t("引用前文")}</span>
+          <span className={streamStyles.userQuoteSnippet}>{quoteSnippet(quote.text)}</span>
         </button>
-        {!linked && open && <div className="user-quote-src">{quote.text}</div>}
-        {!linked && <div className="user-quote-comment">{quote.comment}</div>}
+        {!linked && open && <div className={streamStyles.userQuoteSrc}>{quote.text}</div>}
+        {!linked && <div className={streamStyles.userQuoteComment}>{quote.comment}</div>}
       </div>
     </div>
   );
@@ -183,7 +185,7 @@ export function RunGroupView({ seq, threadId }: { seq: GroupSeqItem[]; threadId?
   useEffect(() => {
     if (!open) return;
     const head = headRef.current;
-    const scroller = head?.closest(".scroll") as HTMLElement | null;
+    const scroller = head?.closest(`.${streamStyles.scroll}`) as HTMLElement | null;
     if (!head || !scroller) return;
     const check = () => setStuck(head.getBoundingClientRect().top <= scroller.getBoundingClientRect().top + 1);
     check();
@@ -201,7 +203,7 @@ export function RunGroupView({ seq, threadId }: { seq: GroupSeqItem[]; threadId?
     if (open || !keepHeadVisibleRef.current) return;
     keepHeadVisibleRef.current = false;
     const head = headRef.current;
-    const scroller = head?.closest(".scroll") as HTMLElement | null;
+    const scroller = head?.closest(`.${streamStyles.scroll}`) as HTMLElement | null;
     if (!head || !scroller) return;
     const delta = head.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
     if (delta < 0) scroller.scrollTop += delta;
@@ -210,7 +212,7 @@ export function RunGroupView({ seq, threadId }: { seq: GroupSeqItem[]; threadId?
   const toggle = () => {
     if (open) {
       const head = headRef.current;
-      const scroller = head?.closest(".scroll") as HTMLElement | null;
+      const scroller = head?.closest(`.${streamStyles.scroll}`) as HTMLElement | null;
       // 只有确实吸在滚动区顶部才补滚；普通位置收起维持原滚动位置。
       if (head && scroller && head.getBoundingClientRect().top <= scroller.getBoundingClientRect().top + 1) {
         keepHeadVisibleRef.current = true;
@@ -229,19 +231,19 @@ export function RunGroupView({ seq, threadId }: { seq: GroupSeqItem[]; threadId?
   );
   // 头部与 ToolRunView 同形：箭头 + 摘要 + 条数徽章（右侧对齐），标题措辞同口径。
   return (
-    <div className={`toolrun toolrun-group${open ? " is-open" : ""}${failed ? " failed" : ""}`}>
+    <div className={`${streamStyles.toolrun} ${streamStyles.toolrunGroup}${open ? ` ${streamStyles.isOpen}` : ""}${failed ? ` ${streamStyles.failed}` : ""}`}>
       <button
         ref={headRef}
-        className={`toolrun-head${open && stuck ? " is-stuck" : ""}`}
+        className={`${streamStyles.toolrunHead}${open && stuck ? ` ${streamStyles.isStuck}` : ""}`}
         aria-expanded={open}
         onClick={toggle}
         title={open ? t("折叠工具输出") : t("展开工具输出")}
       >
-        <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
-        <span className="toolrun-summary">{summary}</span>
-        <span className="badge is-neutral toolrun-count">{seq.length}</span>
+        <span className={streamStyles.toolrunChev}>{open ? "⌄" : "›"}</span>
+        <span className={streamStyles.toolrunSummary}>{summary}</span>
+        <span className={`${ui.badge} ${ui.isNeutral} ${streamStyles.toolrunCount}`}>{seq.length}</span>
       </button>
-      {open && <div className="toolrun-body">{body}</div>}
+      {open && <div className={streamStyles.toolrunBody}>{body}</div>}
     </div>
   );
 }
@@ -276,15 +278,15 @@ export function CompactHistoryCard({
   const time = formatTimeLong(at);
   const hasSummary = text.trim() !== "";
   return (
-    <div className="compact-history">
+    <div className={streamStyles.compactHistory}>
       <button
-        className="compact-history-head"
+        className={streamStyles.compactHistoryHead}
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
         title={snapshotPath ?? archivePath ?? (hasSummary ? text.slice(0, 200) : t("上下文压缩"))}
       >
-        <span className="compact-history-dot" />
-        <span className="compact-history-summary">
+        <span className={streamStyles.compactHistoryDot} />
+        <span className={streamStyles.compactHistorySummary}>
           {t("上下文压缩 · {modeLabel}{count}", { modeLabel, count })}
           {time !== "" ? (
             <>
@@ -293,38 +295,38 @@ export function CompactHistoryCard({
             </>
           ) : null}
         </span>
-        <span className="compact-history-chev">{open ? "⌄" : "›"}</span>
+        <span className={streamStyles.compactHistoryChev}>{open ? "⌄" : "›"}</span>
       </button>
       {open && (
-        <div className="compact-history-body">
+        <div className={streamStyles.compactHistoryBody}>
           {mode === "snapshot" ? (
-            <div className="compact-history-snapshot">
+            <div className={streamStyles.compactHistorySnapshot}>
               {snapshotPath ? (
                 <>
                   {t("原始 {before} 条消息已归档，快照无摘要、模型只保留尾部继续对话：", { before: before ?? t("前序") })}
-                  <span className="compact-history-path">{snapshotPath}</span>
+                  <span className={streamStyles.compactHistoryPath}>{snapshotPath}</span>
                 </>
               ) : (
                 t("原始 {before} 条消息已归档，快照无摘要、模型只保留尾部继续对话。", { before: before ?? t("前序") })
               )}
             </div>
           ) : mode === "local" || archivePath ? (
-            <div className="compact-history-snapshot">
+            <div className={streamStyles.compactHistorySnapshot}>
               {hasSummary ? <>{t("{text}。", { text })}</> : t("历史已本地归档（无 LLM），近期尾部原样保留。")}
               {frames !== undefined ? " " + t("本地图像帧 {frames} 个。", { frames }) : ""}
               {omittedChars !== undefined && omittedChars > 0 ? " " + t("显式省略 {omittedChars} 字符。", { omittedChars }) : ""}
               {archivePath ? (
                 <>
-                  {" "}{t("归档：")}<span className="compact-history-path">{archivePath}</span>
+                  {" "}{t("归档：")}<span className={streamStyles.compactHistoryPath}>{archivePath}</span>
                 </>
               ) : null}
             </div>
           ) : hasSummary ? (
-            <div className="md-body">
+            <div className={streamStyles.mdBody}>
               <MemoMarkdown source={text} />
             </div>
           ) : (
-            <div className="compact-history-snapshot">{t("(空摘要)")}</div>
+            <div className={streamStyles.compactHistorySnapshot}>{t("(空摘要)")}</div>
           )}
         </div>
       )}

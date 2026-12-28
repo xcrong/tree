@@ -4,6 +4,8 @@ import { branchPath } from "../hooks/useSidebarTree";
 import { getLocale, useT } from "../i18n";
 import type { Branch, Thread } from "../types";
 import { unreadCountText } from "../utils/unreadCount";
+import ui from "./ui.module.css";
+import shellStyles from "./shell.module.css";
 
 interface Props {
   branches: Branch[];
@@ -64,27 +66,27 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
   const count = unreadCountText(inbox.length);
 
   return (
-    <div className="inbox-wrap" ref={rootRef}>
+    <div className={shellStyles.inboxWrap} ref={rootRef}>
       <button
         type="button"
-        className="inbox-chip"
+        className={shellStyles.inboxChip}
         aria-expanded={effectiveOpen}
         aria-haspopup="dialog"
         aria-label={t("收件箱（{n} 条未读）", { n: inbox.length })}
         title={t("收件箱（{n} 条未读）", { n: inbox.length })}
         onClick={() => onOpenChange(!effectiveOpen)}
       >
-        <span className="inbox-chip-dot" aria-hidden="true" />
+        <span className={shellStyles.inboxChipDot} aria-hidden="true" />
         <span>{t("收件箱")}</span>
-        <span className="inbox-chip-count">{count}</span>
+        <span className={shellStyles.inboxChipCount}>{count}</span>
       </button>
       {effectiveOpen && (
-        <div className="inbox-popover" role="dialog" aria-label={t("收件箱")}>
-          <div className="inbox-popover-head">
+        <div className={shellStyles.inboxPopover} role="dialog" aria-label={t("收件箱")}>
+          <div className={shellStyles.inboxPopoverHead}>
             <span>{t("收件箱")}</span>
-            <span className="inbox-popover-count">{inbox.length}</span>
+            <span className={shellStyles.inboxPopoverCount}>{inbox.length}</span>
           </div>
-          <div className="inbox-list">
+          <div className={shellStyles.inboxList}>
             {sorted.map((item) => {
               const branch = branches.find((b) => b.id === item.branchId);
               const path = branch ? branchPath(branch) : "";
@@ -92,26 +94,26 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
               const badge = failed ? t("失败") : t("已完成");
               const time = doneTimeLabel(item.doneAt);
               return (
-                <div className="inbox-item" key={item.id}>
+                <div className={shellStyles.inboxItem} key={item.id}>
                   <button
                     type="button"
-                    className="inbox-item-main"
+                    className={shellStyles.inboxItemMain}
                     title={`${item.title || item.id}\n${path}\n${badge}${time ? ` · ${time}` : ""}`}
                     onClick={() => {
                       onOpenChange(false);
                       onSelectThread(item.id);
                     }}
                   >
-                    <span className="inbox-item-title">{item.title || item.id}</span>
-                    <span className="inbox-item-meta">
-                      {path && <span className="inbox-item-path">{path}</span>}
-                      <span className={`badge ${failed ? "is-danger" : "is-ok"}`}>{badge}</span>
-                      {time && <span className="inbox-item-time">{time}</span>}
+                    <span className={shellStyles.inboxItemTitle}>{item.title || item.id}</span>
+                    <span className={shellStyles.inboxItemMeta}>
+                      {path && <span className={shellStyles.inboxItemPath}>{path}</span>}
+                      <span className={`${ui.badge} ${failed ? ui.isDanger : ui.isOk}`}>{badge}</span>
+                      {time && <span className={shellStyles.inboxItemTime}>{time}</span>}
                     </span>
                   </button>
                   <button
                     type="button"
-                    className="inbox-item-seen"
+                    className={shellStyles.inboxItemSeen}
                     title={t("标记已读")}
                     aria-label={t("标记已读")}
                     onClick={() => onMarkSeen(item.id)}
@@ -122,8 +124,8 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
               );
             })}
           </div>
-          <div className="inbox-popover-foot">
-            <button type="button" className="btn is-ghost" onClick={() => onMarkAll()}>
+          <div className={shellStyles.inboxPopoverFoot}>
+            <button type="button" className={`${ui.btn} ${ui.isGhost}`} onClick={() => onMarkAll()}>
               {t("全部已读")}
             </button>
           </div>

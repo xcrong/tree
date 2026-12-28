@@ -4,6 +4,7 @@
 // 语义（role="img" + aria-label）仍由 Sidebar 的外层 span 给，这里的 SVG 由 PixelTree 恒标 aria-hidden。
 import type { Status } from "../types";
 import PixelTree, { type TreeKind, type TreeState } from "./PixelTree";
+import shellStyles from "./shell.module.css";
 
 interface Shape {
   kind: TreeKind;
@@ -54,7 +55,7 @@ interface ThreadIconProps {
 export function ThreadIcon({ status }: ThreadIconProps) {
   const { kind, state, growth = false, opacity } = shapeFor(status);
   return (
-    <span className="thread-icon" style={opacity === undefined ? undefined : { opacity }}>
+    <span className={shellStyles.threadIcon} style={opacity === undefined ? undefined : { opacity }}>
       <PixelTree kind={kind} state={state} scale={SCALE[kind]} growth={growth} />
     </span>
   );

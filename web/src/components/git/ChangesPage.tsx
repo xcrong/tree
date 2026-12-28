@@ -29,6 +29,8 @@ import {
   useGitOp,
   useIsCompact,
 } from "./shared";
+import ui from "../ui.module.css";
+import styles from "./git.module.css";
 
 // 「更改」页：左提交面板 + 变更列表，右 diff 面板。
 // 勾选批量暂存/丢弃、分组折叠、hunk 级暂存、冲突三按钮均按 crossh 口径。
@@ -105,7 +107,7 @@ function TriCheck({
     <input
       ref={ref}
       type="checkbox"
-      className="gv-check"
+      className={styles.gvCheck}
       checked={checked}
       disabled={disabled}
       aria-label={label}
@@ -134,17 +136,17 @@ function SectionHeader({
 }) {
   const t = useT();
   return (
-    <div className="gv-section">
-      <button type="button" className="gv-section-toggle" aria-expanded={!collapsed} onClick={onToggle}>
+    <div className={styles.gvSection}>
+      <button type="button" className={styles.gvSectionToggle} aria-expanded={!collapsed} onClick={onToggle}>
         <Icon name={collapsed ? "chevron-right" : "chevron-down"} size={13} />
-        <span className={staged ? "gv-section-label is-staged" : "gv-section-label"}>
+        <span className={staged ? `${styles.gvSectionLabel} ${styles.isStaged}` : styles.gvSectionLabel}>
           {staged ? t("已暂存更改 · {count}", { count }) : t("更改 · {count}", { count })}
         </span>
       </button>
-      <button type="button" className="gv-linkbtn" disabled={count === 0} onClick={onSelectAll}>
+      <button type="button" className={styles.gvLinkbtn} disabled={count === 0} onClick={onSelectAll}>
         {t("全选")}
       </button>
-      <button type="button" className="gv-linkbtn" disabled={count === 0 || busy} onClick={onToggleStage}>
+      <button type="button" className={styles.gvLinkbtn} disabled={count === 0 || busy} onClick={onToggleStage}>
         {staged ? t("取消暂存全部") : t("暂存全部")}
       </button>
     </div>
@@ -335,19 +337,19 @@ export default function ChangesPage({
   // 有缩进时每层再加 14px 缩进占位及其后 8px 的 flex gap。
   const conflictRow = (c: GitChange, depth: number) => (
     <div
-      className="gv-conflict"
+      className={styles.gvConflict}
       role="group"
       aria-label={t("解决此冲突")}
       style={{ paddingLeft: 77 + (depth > 0 ? depth * 14 + 8 : 0) }}
     >
-      <span className="gv-conflict-title">{t("解决此冲突")}</span>
-      <button type="button" className="gv-btn" disabled={busy} onClick={() => resolveConflict(c.path, "ours")}>
+      <span className={styles.gvConflictTitle}>{t("解决此冲突")}</span>
+      <button type="button" className={styles.gvBtn} disabled={busy} onClick={() => resolveConflict(c.path, "ours")}>
         {t("使用当前版本")}
       </button>
-      <button type="button" className="gv-btn" disabled={busy} onClick={() => resolveConflict(c.path, "theirs")}>
+      <button type="button" className={styles.gvBtn} disabled={busy} onClick={() => resolveConflict(c.path, "theirs")}>
         {t("使用目标版本")}
       </button>
-      <button type="button" className="gv-btn" disabled={busy} onClick={() => resolveConflict(c.path, "mark")}>
+      <button type="button" className={styles.gvBtn} disabled={busy} onClick={() => resolveConflict(c.path, "mark")}>
         {t("标记已解决")}
       </button>
     </div>
@@ -360,7 +362,7 @@ export default function ChangesPage({
     return (
       <Fragment key={key}>
         <div
-          className={selected ? "gv-row gv-change-row is-selected" : "gv-row gv-change-row"}
+          className={selected ? `${styles.gvRow} ${styles.gvChangeRow} ${styles.isSelected}` : `${styles.gvRow} ${styles.gvChangeRow}`}
           role="button"
           tabIndex={0}
           onClick={() => setSelectedKey(key)}
@@ -372,29 +374,29 @@ export default function ChangesPage({
             setSelectedKey(key);
           }}
         >
-          {depth > 0 ? <span className="gv-tree-indent" style={{ width: depth * 14 }} aria-hidden="true" /> : null}
-          <span className="gv-tree-lead" aria-hidden="true" />
+          {depth > 0 ? <span className={styles.gvTreeIndent} style={{ width: depth * 14 }} aria-hidden="true" /> : null}
+          <span className={styles.gvTreeLead} aria-hidden="true" />
           {c.status !== "!" ? (
             <input
               type="checkbox"
-              className="gv-check"
+              className={styles.gvCheck}
               checked={checkedKeys.includes(key)}
               aria-label={t("勾选 {path}", { path: c.path })}
               onChange={() => toggleChecked(key)}
               onClick={(e) => e.stopPropagation()}
             />
           ) : (
-            <span className="gv-check-slot" aria-hidden="true" />
+            <span className={styles.gvCheckSlot} aria-hidden="true" />
           )}
           <StatusGlyph status={c.status} />
-          <span className="gv-change-name" title={c.oldPath ? `${c.oldPath} → ${c.path}` : c.path}>
-            <span className="gv-change-base">{base}</span>
+          <span className={styles.gvChangeName} title={c.oldPath ? `${c.oldPath} → ${c.path}` : c.path}>
+            <span className={styles.gvChangeBase}>{base}</span>
           </span>
           <StatPair insertions={c.insertions} deletions={c.deletions} />
           {openCtx ? (
             <button
               type="button"
-              className="gv-btn"
+              className={styles.gvBtn}
               title={t("查看文件")}
               onClick={(e) => {
                 e.stopPropagation();
@@ -407,7 +409,7 @@ export default function ChangesPage({
             {c.status !== "!" ? (
               <button
                 type="button"
-                className="gv-btn"
+                className={styles.gvBtn}
                 disabled={busy}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -435,7 +437,7 @@ export default function ChangesPage({
     return (
       <Fragment key={dirKey}>
         <div
-          className={collapsed ? "gv-row gv-tree-dir is-collapsed" : "gv-row gv-tree-dir"}
+          className={collapsed ? `${styles.gvRow} ${styles.gvTreeDir} ${styles.isCollapsed}` : `${styles.gvRow} ${styles.gvTreeDir}`}
           role={filtering ? undefined : "button"}
           tabIndex={filtering ? -1 : 0}
           aria-expanded={filtering ? undefined : !collapsed}
@@ -451,8 +453,8 @@ export default function ChangesPage({
                 }
           }
         >
-          {depth > 0 ? <span className="gv-tree-indent" style={{ width: depth * 14 }} aria-hidden="true" /> : null}
-          <span className="gv-tree-lead" aria-hidden="true">
+          {depth > 0 ? <span className={styles.gvTreeIndent} style={{ width: depth * 14 }} aria-hidden="true" /> : null}
+          <span className={styles.gvTreeLead} aria-hidden="true">
             <Icon name={collapsed ? "chevron-right" : "chevron-down"} size={12} />
           </span>
           <TriCheck
@@ -462,13 +464,13 @@ export default function ChangesPage({
             label={t("勾选目录 {path}", { path: node.path })}
             onChange={() => toggleKeys(keys)}
           />
-          <span className="gv-tree-icon" aria-hidden="true">
+          <span className={styles.gvTreeIcon} aria-hidden="true">
             <Icon name={collapsed ? "folder" : "folder-open"} size={13} />
           </span>
-          <span className="gv-tree-dir-name" title={node.path}>
+          <span className={styles.gvTreeDirName} title={node.path}>
             {node.name}
           </span>
-          <span className="gv-tree-dir-count">{changeCountOf(node)}</span>
+          <span className={styles.gvTreeDirCount}>{changeCountOf(node)}</span>
         </div>
         {collapsed ? null : node.children.map((ch) => renderNode(ch, side, depth + 1, filtering))}
       </Fragment>
@@ -480,9 +482,9 @@ export default function ChangesPage({
       if (all.length === 0) return <Hint text={truncated ? t("变更文件过多，列表已截断") : t("没有更改")} />;
     if (stagedShown.length === 0 && workingShown.length === 0) return <Hint text={t("没有匹配筛选的变更文件")} />;
     return (
-      <div className="gv-list">
+      <div className={styles.gvList}>
         {truncated ? (
-          <div className="gv-truncated" role="status">
+          <div className={styles.gvTruncated} role="status">
             {t("变更文件过多，列表已截断，仅显示前部分文件")}
           </div>
         ) : null}
@@ -513,10 +515,10 @@ export default function ChangesPage({
   };
 
   const listPane = (
-    <div className="gv-pane gv-pane-list" style={compact ? undefined : { width: paneWidth }}>
-      <div className="gv-commit">
+    <div className={`${styles.gvPane} ${styles.gvPaneList}`} style={compact ? undefined : { width: paneWidth }}>
+      <div className={styles.gvCommit}>
         <textarea
-          className="gv-commit-input"
+          className={styles.gvCommitInput}
           placeholder={t("输入提交信息")}
           aria-label={t("提交信息")}
           spellCheck={false}
@@ -529,13 +531,13 @@ export default function ChangesPage({
             }
           }}
         />
-        <div className="gv-commit-actions">
-          <span className="gv-commit-blocker" title={blocker}>
+        <div className={styles.gvCommitActions}>
+          <span className={styles.gvCommitBlocker} title={blocker}>
             {blocker}
           </span>
           <button
             type="button"
-            className="btn-primary gv-commit-btn"
+            className={`${ui.btnPrimary} ${styles.gvCommitBtn}`}
             disabled={blocker !== "" || busy}
             onClick={commit}
           >
@@ -545,29 +547,29 @@ export default function ChangesPage({
       </div>
       <OpError text={opError !== "" ? opError : loadError} />
       {checkedKeys.length > 0 ? (
-        <div className="gv-selbar">
-          <span className="gv-selbar-count">{t("已选 {count} 项", { count: checkedKeys.length })}</span>
+        <div className={styles.gvSelbar}>
+          <span className={styles.gvSelbarCount}>{t("已选 {count} 项", { count: checkedKeys.length })}</span>
           {checkedWorking.length > 0 ? (
-            <button type="button" className="gv-btn" disabled={busy} onClick={() => stagePaths(checkedWorking)}>
+            <button type="button" className={styles.gvBtn} disabled={busy} onClick={() => stagePaths(checkedWorking)}>
               {t("暂存选中 {count} 个文件", { count: checkedWorking.length })}
             </button>
           ) : null}
           {checkedStagedEntries.length > 0 ? (
-            <button type="button" className="gv-btn" disabled={busy} onClick={() => unstageChanges(checkedStagedEntries)}>
+            <button type="button" className={styles.gvBtn} disabled={busy} onClick={() => unstageChanges(checkedStagedEntries)}>
               {t("取消暂存选中 {count} 个文件", { count: checkedStagedEntries.length })}
             </button>
           ) : null}
           {checkedWorking.length > 0 ? (
             <button
               type="button"
-              className="gv-btn is-danger"
+              className={`${styles.gvBtn} ${styles.isDanger}`}
               disabled={busy}
               onClick={() => setPendingDiscard(checkedWorking)}
             >
               {t("丢弃选中的工作区修改")}
             </button>
           ) : null}
-          <button type="button" className="gv-btn" onClick={() => setChecked(new Set())}>
+          <button type="button" className={styles.gvBtn} onClick={() => setChecked(new Set())}>
             {t("清除选择")}
           </button>
         </div>
@@ -577,12 +579,12 @@ export default function ChangesPage({
           title={t("丢弃 {count} 个工作区修改？", { count: pendingDiscard.length })}
           detail={t("此操作不可撤销，索引中的内容不会受到影响。")}
         >
-          <button type="button" className="gv-btn" onClick={() => setPendingDiscard(null)}>
+          <button type="button" className={styles.gvBtn} onClick={() => setPendingDiscard(null)}>
             {t("取消")}
           </button>
           <button
             type="button"
-            className="gv-btn is-danger-solid"
+            className={`${styles.gvBtn} ${styles.isDangerSolid}`}
             disabled={busy}
             onClick={() => {
               const paths = [...pendingDiscard];
@@ -597,9 +599,9 @@ export default function ChangesPage({
           </button>
         </ConfirmBar>
       ) : null}
-      <div className="gv-filter">
+      <div className={styles.gvFilter}>
         <input
-          className="gv-input"
+          className={styles.gvInput}
           placeholder={t("筛选变更文件")}
           aria-label={t("筛选变更文件")}
           value={filter}
@@ -650,14 +652,14 @@ export default function ChangesPage({
     : undefined;
 
   const diffPane = (
-    <div className="gv-pane gv-pane-diff">
+    <div className={`${styles.gvPane} ${styles.gvPaneDiff}`}>
       {selectedEntry ? (
         <>
-          <div className="gv-toolbar">
+          <div className={styles.gvToolbar}>
             {compact ? (
               <button
                 type="button"
-                className="gv-icon-btn"
+                className={styles.gvIconBtn}
                 title={t("返回更改列表")}
                 aria-label={t("返回更改列表")}
                 onClick={() => setSelectedKey("")}
@@ -665,16 +667,16 @@ export default function ChangesPage({
                 <Icon name="arrow-left" size={14} />
               </button>
             ) : null}
-            <span className="gv-toolbar-path" title={selectedEntry.path}>
+            <span className={styles.gvToolbarPath} title={selectedEntry.path}>
               {selectedEntry.path}
             </span>
             <StatusGlyph status={selStatus} />
-            <span className="gv-toolbar-tag">{selStaged ? t("已暂存") : t("工作区")}</span>
+            <span className={styles.gvToolbarTag}>{selStaged ? t("已暂存") : t("工作区")}</span>
             <StatPair insertions={selectedEntry.insertions} deletions={selectedEntry.deletions} />
-            <span className="gv-toolbar-spacer" />
+            <span className={styles.gvToolbarSpacer} />
             <button
               type="button"
-              className={wrap ? "gv-icon-btn is-active" : "gv-icon-btn"}
+              className={wrap ? `${styles.gvIconBtn} ${styles.isActive}` : styles.gvIconBtn}
               title={t("折行")}
               aria-label={t("折行")}
               aria-pressed={wrap}
@@ -706,7 +708,7 @@ export default function ChangesPage({
   );
 
   return (
-    <div className="gv-split">
+    <div className={styles.gvSplit}>
       {compact ? (
         selectedEntry ? (
           diffPane

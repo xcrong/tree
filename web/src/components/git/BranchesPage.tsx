@@ -6,6 +6,7 @@ import { log } from "../../log";
 import type { GitBranch } from "../../types";
 import { copyText } from "../../utils/clipboard";
 import { Hint, OpError, RefreshButton, useGitOp } from "./shared";
+import styles from "./git.module.css";
 
 // 「分支」页：本地分支列表。切换失败原文进 banner，复制分支名静默（失败不打扰）。
 export default function BranchesPage({
@@ -53,7 +54,7 @@ export default function BranchesPage({
     if (branches === null) return <Hint text={t("加载中…")} />;
     if (branches.length === 0) return <Hint text={t("暂无本地分支")} />;
     return (
-      <div className="gv-list">
+      <div className={styles.gvList}>
         {branches.map((b) => {
           const tracking = b.upstream
             ? b.upstreamGone
@@ -61,28 +62,28 @@ export default function BranchesPage({
               : b.upstream
             : t("未配置上游");
           return (
-            <div className="gv-row gv-card-row" key={b.name}>
-              <div className="gv-card-top">
-                <span className="gv-card-title">{b.name}</span>
-                {b.current ? <span className="gv-badge gv-badge-ok">{t("当前")}</span> : null}
-                {b.ahead > 0 ? <span className="gv-badge gv-badge-info">↑{b.ahead}</span> : null}
-                {b.behind > 0 ? <span className="gv-badge gv-badge-info">↓{b.behind}</span> : null}
+            <div className={`${styles.gvRow} ${styles.gvCardRow}`} key={b.name}>
+              <div className={styles.gvCardTop}>
+                <span className={styles.gvCardTitle}>{b.name}</span>
+                {b.current ? <span className={`${styles.gvBadge} ${styles.gvBadgeOk}`}>{t("当前")}</span> : null}
+                {b.ahead > 0 ? <span className={`${styles.gvBadge} ${styles.gvBadgeInfo}`}>↑{b.ahead}</span> : null}
+                {b.behind > 0 ? <span className={`${styles.gvBadge} ${styles.gvBadgeInfo}`}>↓{b.behind}</span> : null}
               </div>
-              <div className="gv-card-detail">
-                <span className="gv-card-sub">{tracking}</span>
-                <span className="gv-card-sub gv-card-ellipsis" title={b.subject}>
+              <div className={styles.gvCardDetail}>
+                <span className={styles.gvCardSub}>{tracking}</span>
+                <span className={`${styles.gvCardSub} ${styles.gvCardEllipsis}`} title={b.subject}>
                   {b.subject}
                 </span>
-                <span className="gv-toolbar-spacer" />
+                <span className={styles.gvToolbarSpacer} />
                 <button
                   type="button"
-                  className="gv-btn"
+                  className={styles.gvBtn}
                   disabled={b.current || busy}
                   onClick={() => void run(() => gitSwitchBranch(threadId, b.name), "git_view.switch_failed")}
                 >
                   {t("切换")}
                 </button>
-                <button type="button" className="gv-btn" onClick={() => copyName(b.name)}>
+                <button type="button" className={styles.gvBtn} onClick={() => copyName(b.name)}>
                   {copied === b.name ? t("已复制") : t("复制分支名")}
                 </button>
               </div>
@@ -94,10 +95,10 @@ export default function BranchesPage({
   };
 
   return (
-    <div className="gv-pane gv-pane-full">
-      <div className="gv-toolbar">
-        <span className="gv-toolbar-title">{t("分支")}</span>
-        <span className="gv-toolbar-spacer" />
+    <div className={`${styles.gvPane} ${styles.gvPaneFull}`}>
+      <div className={styles.gvToolbar}>
+        <span className={styles.gvToolbarTitle}>{t("分支")}</span>
+        <span className={styles.gvToolbarSpacer} />
         <RefreshButton
           loading={loading}
           onRefresh={() => {

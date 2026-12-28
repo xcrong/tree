@@ -17,14 +17,25 @@ import { ZoomableImage } from "./ImageLightbox";
 import MsgActions from "./MsgActions";
 import { rememberEntryCard } from "../hooks/useScrollMemory";
 import { useT } from "../i18n";
+import ui from "./ui.module.css";
+import streamStyles from "./stream.module.css";
+
+// 静态键表：状态修饰类必须逐键引用 module 导出，不能模板拼接（check-css 无法对账哈希键）。
+const STATUS_DOT: Partial<Record<Status, string>> = {
+  succeeded: streamStyles.statusSucceeded,
+  failed: streamStyles.statusFailed,
+  pending: streamStyles.statusPending,
+  paused: streamStyles.statusPaused,
+  suspended: streamStyles.statusSuspended,
+};
 
 // 轮末小结小注：跟现有 card 风格一致但更低调，纯文本无 markdown 解析（后端保证无 markdown）。
 function RecapNote({ text }: { text: string }) {
   const t = useT();
   return (
-    <div className="recap-note">
-      <span className="recap-note-label">{t("本轮小结")}</span>
-      <span className="recap-note-text">{text}</span>
+    <div className={streamStyles.recapNote}>
+      <span className={streamStyles.recapNoteLabel}>{t("本轮小结")}</span>
+      <span className={streamStyles.recapNoteText}>{text}</span>
     </div>
   );
 }
@@ -34,7 +45,7 @@ function RecapNote({ text }: { text: string }) {
 function ExpandableCardBody({ text, id }: { text: string; id?: string }) {
   const t = useT();
   return (
-    <div className="card-expand-body" id={id} tabIndex={0} role="region" aria-label={t("展开内容")}>
+    <div className={streamStyles.cardExpandBody} id={id} tabIndex={0} role="region" aria-label={t("展开内容")}>
       {text}
     </div>
   );
@@ -49,22 +60,22 @@ function DispatchCardView({ src, text }: { src: string; text: string }) {
   const bodyId = useId().replace(/:/g, "");
   const full = text.trim();
   return (
-    <div className="card dispatch-card">
+    <div className={`${ui.card} ${streamStyles.dispatchCard}`}>
       <button
         type="button"
-        className="card-expand-head"
+        className={streamStyles.cardExpandHead}
         aria-expanded={open}
         aria-controls={bodyId}
         aria-label={open ? t("收起父 Thread 指令") : t("展开父 Thread 指令全文")}
         title={open ? t("收起父 Thread 指令") : t("展开父 Thread 指令全文")}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className="card-title">{t("来自父 Thread 指令（{src}）", { src })}</span>
-        <span className="subthread-chev" aria-hidden="true">
+        <span className={ui.cardTitle}>{t("来自父 Thread 指令（{src}）", { src })}</span>
+        <span className={streamStyles.subthreadChev} aria-hidden="true">
           {open ? "⌄" : "›"}
         </span>
       </button>
-      {open ? <ExpandableCardBody id={bodyId} text={full} /> : <div className="subthread-text">{full}</div>}
+      {open ? <ExpandableCardBody id={bodyId} text={full} /> : <div className={streamStyles.subthreadText}>{full}</div>}
     </div>
   );
 }
@@ -92,11 +103,11 @@ export function DoneCardView({
   const bodyId = useId().replace(/:/g, "");
   const expandable = body.trim() !== "";
   return (
-    <div className="card" id={targetId ? `done-${targetId}` : undefined}>
-      <div className="done-line">
+    <div className={ui.card} id={targetId ? `done-${targetId}` : undefined}>
+      <div className={streamStyles.doneLine}>
         <button
           type="button"
-          className="btn card-open-btn"
+          className={`${ui.btn} ${streamStyles.cardOpenBtn}`}
           title={targetId ? t("打开 {label}", { label }) : label}
           disabled={!targetId}
           onClick={() => {
@@ -107,26 +118,26 @@ export function DoneCardView({
           }}
         >
           <span
-            className={`dot ${ok === true ? "status-succeeded" : ok === false ? "status-failed" : "status-pending"}`}
+            className={`${streamStyles.dot} ${ok === true ? streamStyles.statusSucceeded : ok === false ? streamStyles.statusFailed : streamStyles.statusPending}`}
           />
-          <span className="done-text">{label}</span>
+          <span className={streamStyles.doneText}>{label}</span>
           {targetId ? (
-            <span className="subthread-chev" aria-hidden="true">
+            <span className={streamStyles.subthreadChev} aria-hidden="true">
               ›
             </span>
           ) : null}
         </button>
         {ok === false ? (
-          <span className="badge is-danger">{t("已失败")}</span>
+          <span className={`${ui.badge} ${ui.isDanger}`}>{t("已失败")}</span>
         ) : ok === true ? (
-          <span className="badge is-ok">{t("已完成")}</span>
+          <span className={`${ui.badge} ${ui.isOk}`}>{t("已完成")}</span>
         ) : (
-          <span className="badge is-neutral">{t("状态未知")}</span>
+          <span className={`${ui.badge} ${ui.isNeutral}`}>{t("状态未知")}</span>
         )}
         {expandable && (
           <button
             type="button"
-            className="card-expand-toggle"
+            className={streamStyles.cardExpandToggle}
             aria-expanded={open}
             aria-controls={bodyId}
             title={open ? t("收起回报全文") : t("展开 SubThread 回报全文")}
@@ -165,49 +176,49 @@ function SpawnCardView({
   const bodyId = useId().replace(/:/g, "");
   const expandable = !!task?.trim();
   return (
-    <div className="card" id={`spawn-${subthreadId}`}>
-      <div className="subthread-row">
+    <div className={ui.card} id={`spawn-${subthreadId}`}>
+      <div className={streamStyles.subthreadRow}>
         <button
           type="button"
-          className="btn card-open-btn"
+          className={`${ui.btn} ${streamStyles.cardOpenBtn}`}
           onClick={() => {
             rememberEntryCard(hostThreadId, subthreadId, "spawn");
             onOpenThread();
           }}
           title={t("打开该 SubThread")}
         >
-          <span className={`dot status-${status}`} role="img" aria-label={status}>
+          <span className={`${streamStyles.dot} ${STATUS_DOT[status] ?? ""}`} role="img" aria-label={status}>
             <ThreadIcon status={status} />
           </span>
-          <span className="subthread-text">
+          <span className={streamStyles.subthreadText}>
             SubThread created: <b>{title}</b>
-            {kind && <span className="subthread-kind"> ({kind})</span>}
+            {kind && <span className={streamStyles.subthreadKind}> ({kind})</span>}
           </span>
           {status === "failed" || status === "cancelled" ? (
-            <span className="badge is-danger">{t("已失败")}</span>
+            <span className={`${ui.badge} ${ui.isDanger}`}>{t("已失败")}</span>
           ) : status === "succeeded" ? (
-            <span className="badge is-ok">{t("已完成")}</span>
+            <span className={`${ui.badge} ${ui.isOk}`}>{t("已完成")}</span>
           ) : status === "running" ? (
-            <span className="badge is-neutral">{t("运行中")}</span>
+            <span className={`${ui.badge} ${ui.isNeutral}`}>{t("运行中")}</span>
           ) : status === "pending" ? (
-            <span className="badge is-neutral">{t("待启动")}</span>
+            <span className={`${ui.badge} ${ui.isNeutral}`}>{t("待启动")}</span>
           ) : status === "interrupted" ? (
-            <span className="badge is-neutral">{t("已中断")}</span>
+            <span className={`${ui.badge} ${ui.isNeutral}`}>{t("已中断")}</span>
           ) : status === "paused" ? (
-            <span className="badge is-neutral">{t("已暂停")}</span>
+            <span className={`${ui.badge} ${ui.isNeutral}`}>{t("已暂停")}</span>
           ) : status === "suspended" ? (
-            <span className="badge is-neutral">{t("已挂起")}</span>
+            <span className={`${ui.badge} ${ui.isNeutral}`}>{t("已挂起")}</span>
           ) : status === "archived" ? (
-            <span className="badge is-neutral">{t("已归档")}</span>
+            <span className={`${ui.badge} ${ui.isNeutral}`}>{t("已归档")}</span>
           ) : null}
-          <span className="subthread-chev" aria-hidden="true">
+          <span className={streamStyles.subthreadChev} aria-hidden="true">
             ›
           </span>
         </button>
         {expandable && (
           <button
             type="button"
-            className="card-expand-toggle"
+            className={streamStyles.cardExpandToggle}
             aria-expanded={open}
             aria-controls={bodyId}
             title={open ? t("收起派发指令") : t("展开 Master 派发给该 SubThread 的指令全文")}
@@ -316,7 +327,7 @@ export const SegView = memo(function SegView({
     const flushBand = () => {
       if (band.length === 0) return;
       userNodes.push(
-        <div className="user-turn" key={`turn-${bandKey}`}>
+        <div className={streamStyles.userTurn} key={`turn-${bandKey}`}>
           {band}
         </div>,
       );
@@ -383,10 +394,10 @@ export const SegView = memo(function SegView({
           if (band.length === 0) bandKey = k;
           const fork = takeFork();
           band.push(
-            <div className="user-text-wrap" key={k}>
+            <div className={streamStyles.userTextWrap} key={k}>
               {fork && <MsgActions threadId={threadId} text="" onFork={fork} />}
-              <div className="user-images">
-                <ZoomableImage className="user-thumb" src={src} alt={alt} loading="lazy" />
+              <div className={streamStyles.userImages}>
+                <ZoomableImage className={streamStyles.userThumb} src={src} alt={alt} loading="lazy" />
               </div>
             </div>,
           );
@@ -411,7 +422,7 @@ export const SegView = memo(function SegView({
   return (
     <>
       {segTime && (
-        <div className="seg-time">
+        <div className={streamStyles.segTime}>
           <time dateTime={segAt}>{segTime}</time>
         </div>
       )}
@@ -439,10 +450,10 @@ export const SegView = memo(function SegView({
         if (item.t === "text") {
           // .md-body-wrap 是纯定位壳（同 .code-block-wrap 口径）：操作条浮在它右上角，.md-body 排版规则不动。
           return (
-            <div className="md-body-wrap" key={item.key}>
+            <div className={streamStyles.mdBodyWrap} key={item.key}>
               <MsgActions threadId={threadId} text={item.text} label={t("助手回答")} />
               {/* data-block=plan item key：引用块高亮锚按块精确定位源文（见 quoteAnchor.ts）。 */}
-              <div className="md-body" data-block={item.key}>
+              <div className={streamStyles.mdBody} data-block={item.key}>
                 <MemoMarkdown source={item.text} />
               </div>
             </div>

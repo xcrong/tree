@@ -2,6 +2,8 @@ import { useCallback, useState, type MouseEvent as ReactMouseEvent } from "react
 import type { GitStatusInfo } from "../types";
 import { useT } from "../i18n";
 import { Icon } from "./icons";
+import ui from "./ui.module.css";
+import styles from "./git/git.module.css";
 
 // 推拉可用性谓词（底栏与 Git 视图唯一口径）：有 upstream 且领先才露推送、落后才露拉取；
 // 飞行中仍渲染该钮（点击瞬间按钮不能消失，禁用/“推送中…”原地挂着，靠 inflight 保住正在跑的那个）。
@@ -139,7 +141,7 @@ export function GitPushPullActions({
     : "";
   return (
     <>
-      <span className="git-actions">
+      <span className={styles.gitActions}>
         {avail.push ? (
           <button
             type="button"
@@ -168,11 +170,11 @@ export function GitPushPullActions({
         ) : null}
       </span>
       {confirmVisible ? (
-        <span className="git-confirm" role="group" aria-label={confirmText}>
-          <span className="git-confirm-text">{confirmText}</span>
+        <span className={styles.gitConfirm} role="group" aria-label={confirmText}>
+          <span className={styles.gitConfirmText}>{confirmText}</span>
           <button
             type="button"
-            className="git-confirm-btn"
+            className={styles.gitConfirmBtn}
             onClick={handleConfirmClick}
             title={confirmText}
             aria-label={confirmText}
@@ -181,7 +183,7 @@ export function GitPushPullActions({
           </button>
           <button
             type="button"
-            className="btn-ghost git-confirm-cancel"
+            className={`${ui.btnGhost} ${styles.gitConfirmCancel}`}
             onClick={handleCancelConfirmClick}
             title={t("取消")}
             aria-label={t("取消")}

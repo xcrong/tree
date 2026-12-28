@@ -5,7 +5,9 @@ import { log } from "../log";
 import type { WorkspaceFile } from "../types";
 import { formatFileSize } from "../utils/fileSize";
 import { ZoomableImage } from "./ImageLightbox";
+import styles from "./FilesPane.module.css";
 import { MemoMarkdown } from "./markdownParts";
+import ui from "./ui.module.css";
 
 // 只读文件查看 Tab：多 viewer（Markdown 渲染/源码切换、图片、过大/二进制提示），
 // 打开到行时高亮并滚动到对应源码行；无任何编辑/保存能力。
@@ -56,7 +58,7 @@ export default function FilePane({
   }, [line, endLine, view, file]);
 
   const download = (
-    <a className="fp-download" href={rawUrl} download={path.split("/").pop() || "file"}>
+    <a className={styles.fpDownload} href={rawUrl} download={path.split("/").pop() || "file"}>
       {t("下载文件")}
     </a>
   );
@@ -64,16 +66,16 @@ export default function FilePane({
   const showToggle = file?.kind === "text" && isMarkdown;
 
   return (
-    <div className="fp-pane">
-      <div className="fp-head">
-        <span className="fp-path" title={path}>{path}</span>
-        {sizeText ? <span className="fp-size">{sizeText}</span> : null}
-        <span className="fp-spacer" />
+    <div className={styles.fpPane}>
+      <div className={styles.fpHead}>
+        <span className={styles.fpPath} title={path}>{path}</span>
+        {sizeText ? <span className={styles.fpSize}>{sizeText}</span> : null}
+        <span className={styles.fpSpacer} />
         {showToggle ? (
-          <div className="fp-toggle" role="group" aria-label={t("源码")}>
+          <div className={styles.fpToggle} role="group" aria-label={t("源码")}>
             <button
               type="button"
-              className={view === "rendered" ? "fp-toggle-btn is-active" : "fp-toggle-btn"}
+              className={view === "rendered" ? `${styles.fpToggleBtn} ${styles.isActive}` : styles.fpToggleBtn}
               aria-pressed={view === "rendered"}
               onClick={() => setView("rendered")}
             >
@@ -81,7 +83,7 @@ export default function FilePane({
             </button>
             <button
               type="button"
-              className={view === "source" ? "fp-toggle-btn is-active" : "fp-toggle-btn"}
+              className={view === "source" ? `${styles.fpToggleBtn} ${styles.isActive}` : styles.fpToggleBtn}
               aria-pressed={view === "source"}
               onClick={() => setView("source")}
             >
@@ -91,39 +93,39 @@ export default function FilePane({
         ) : null}
         {file ? download : null}
       </div>
-      <div className="fp-body" ref={bodyRef}>
-        {error !== "" ? <div className="set-error fp-note" role="alert">{error}</div> : null}
-        {!file && error === "" ? <div className="set-empty">{t("加载中…")}</div> : null}
+      <div className={styles.fpBody} ref={bodyRef}>
+        {error !== "" ? <div className={`${ui.setError} ${styles.fpNote}`} role="alert">{error}</div> : null}
+        {!file && error === "" ? <div className={ui.setEmpty}>{t("加载中…")}</div> : null}
         {file?.kind === "too_large" ? (
-          <div className="fp-note">
+          <div className={styles.fpNote}>
             <div>{t("文件过大，无法预览（{size}）", { size: sizeText })}</div>
             {download}
           </div>
         ) : null}
         {file?.kind === "binary" ? (
-          <div className="fp-note">
+          <div className={styles.fpNote}>
             <div>{t("二进制文件，无法预览")}</div>
             {download}
           </div>
         ) : null}
         {file?.kind === "image" ? (
-          <div className="fp-image-wrap">
-            <ZoomableImage src={rawUrl} alt={path.split("/").pop() || path} className="fp-image" />
+          <div className={styles.fpImageWrap}>
+            <ZoomableImage src={rawUrl} alt={path.split("/").pop() || path} className={styles.fpImage} />
           </div>
         ) : null}
         {file?.kind === "text" && view === "rendered" ? (
-          <div className="fp-markdown">
+          <div className={styles.fpMarkdown}>
             <MemoMarkdown source={file.text ?? ""} />
           </div>
         ) : null}
         {file?.kind === "text" && view === "source" ? (
-          <div className="fp-src">
+          <div className={styles.fpSrc}>
             {(file.text ?? "").split("\n").map((ln, i) => {
               const inRange = line !== undefined && i + 1 >= line && i + 1 <= (endLine ?? line);
               return (
-                <div className={inRange ? "fp-src-line is-highlight" : "fp-src-line"} data-line={i + 1} key={i + 1}>
-                  <span className="fp-line-no">{i + 1}</span>
-                  <span className="fp-line-text">{ln || " "}</span>
+                <div className={inRange ? `${styles.fpSrcLine} ${styles.isHighlight}` : styles.fpSrcLine} data-line={i + 1} key={i + 1}>
+                  <span className={styles.fpLineNo}>{i + 1}</span>
+                  <span className={styles.fpLineText}>{ln || " "}</span>
                 </div>
               );
             })}

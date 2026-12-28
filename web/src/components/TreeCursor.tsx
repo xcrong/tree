@@ -7,6 +7,7 @@ import type { CSSProperties } from "react";
 import { useT } from "../i18n";
 import type { TreeKind } from "./PixelTree";
 import PixelTree from "./PixelTree";
+import streamStyles from "./stream.module.css";
 
 interface GroveTree {
   kind: TreeKind;
@@ -42,13 +43,13 @@ export function TreeGrove() {
   const GROVE_TREES = 33;
   const GROVE_STAGGER = 0.2; // 逐棵冒头间隔（秒），长满后转为行内波浪重长
   return (
-    <span className="tree-grove" role="img" aria-label={t("生成中")}>
+    <span className={streamStyles.treeGrove} role="img" aria-label={t("生成中")}>
       {Array.from({ length: GROVE_TREES }, (_, i) => {
         const tree = GROVE_ROUND[i % GROVE_ROUND.length];
         return (
           <span
             key={i}
-            className="tree-cursor"
+            className={streamStyles.treeCursor}
             aria-hidden
             style={{ "--tree-delay": `${(i * GROVE_STAGGER).toFixed(2)}s` } as CSSProperties}
           >

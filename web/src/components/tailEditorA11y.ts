@@ -1,6 +1,7 @@
 import { t, type TFn } from "../i18n";
 import { useLayoutEffect } from "react";
 import type { Editor } from "@tiptap/core";
+import streamStyles from "./stream.module.css";
 
 // 尾输入编辑器的 combobox 语义 + 建议菜单 a11y 桥。
 // 静态语义（role/aria-autocomplete/aria-haspopup/aria-describedby 及 expanded 默认值）走 ProseMirror 的
@@ -16,7 +17,7 @@ export function tailEditorHelp(t: TFn): string {
 
 export function editorComboboxAttrs(helpId: string): Record<string, string> {
   return {
-    class: "tail-editor",
+    class: streamStyles.tailEditor,
     "aria-label": t("Thread 编辑器"),
     // role=combobox 覆盖 TipTap 默认的 textbox：候选落在编辑器之外的 listbox 里，按 combobox 口径报。
     // 代价是多行语义不再是 textbox（ARIA 1.2 的 combobox 只认单行，aria-multiline 不许用；

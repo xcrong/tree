@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import ui from "./ui.module.css";
 
 // 统一弹窗原语（仅行为层）：焦点陷阱 / Esc / 初始焦点 / 关闭归还 / 背景 inert。
-// 不渲染任何视觉：遮罩与面板只套既有类名（缺省 .dialog-mask/.dialog，
-// 调用方经 maskClassName/className 换 .prov-modal-mask/.prov-modal 等既有类），
+// 不渲染任何视觉：遮罩与面板套 ui.dialogMask/ui.dialog 原语类，
+// 调用方经 maskClassName/className 叠加 .prov-modal-mask/.settings-dialog 等域类，
 // 外观缺失归 styles，本文件不自带样式。
 //
 // 嵌套弹窗（ProviderForm 盖在设置弹窗上）靠模块级栈：只有栈顶响应 Tab/Esc，
@@ -44,8 +45,8 @@ export default function Dialog({
   onRequestClose,
   label,
   children,
-  className = "dialog",
-  maskClassName = "dialog-mask",
+  className = ui.dialog,
+  maskClassName = ui.dialogMask,
   initialFocusRef,
 }: {
   open: boolean;

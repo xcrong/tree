@@ -13,6 +13,7 @@ import StashesPage from "./git/StashesPage";
 import WorktreesPage from "./git/WorktreesPage";
 import { GitPushPullActions } from "./GitPushPull";
 import { Icon } from "./icons";
+import styles from "./git/git.module.css";
 
 // Git 视图容器（crossh 风格）：顶部子页签条 + 当前子页 + 底部状态栏。
 // 状态栏数据统一来自 /git/changes（打开即拉 + 8s 轮询，页面隐藏不拉，手动刷新即时）；
@@ -113,15 +114,15 @@ export default function GitView({
     if (!changes) {
       if (error !== "") {
         return (
-          <div className="gv-hint" role="alert">
+          <div className={styles.gvHint} role="alert">
             <span>{error}</span>
-            <button type="button" className="gv-btn" onClick={manualRefresh} disabled={loading}>
+            <button type="button" className={styles.gvBtn} onClick={manualRefresh} disabled={loading}>
               {t("重试")}
             </button>
           </div>
         );
       }
-      return <div className="gv-hint" role="status">{t("加载中…")}</div>;
+      return <div className={styles.gvHint} role="status">{t("加载中…")}</div>;
     }
     if (!changes.isGit) return <Hint text={t("当前工作区不是 git 仓库")} />;
     switch (page) {
@@ -162,13 +163,13 @@ export default function GitView({
   };
 
   return (
-    <div className="gv">
-        <nav className="gv-tabs" aria-label={t("Git 页面")}>
+    <div className={styles.gv}>
+        <nav className={styles.gvTabs} aria-label={t("Git 页面")}>
           {pages.map((p) => (
             <button
               key={p.id}
               type="button"
-              className={p.id === page ? "gv-tab is-active" : "gv-tab"}
+              className={p.id === page ? `${styles.gvTab} ${styles.isActive}` : styles.gvTab}
               aria-current={p.id === page ? true : undefined}
               onClick={() => setPage(p.id)}
             >
@@ -178,52 +179,52 @@ export default function GitView({
         </nav>
         {/* 状态栏数据（/git/changes）加载失败时只有「更改」页有 banner，其它页补一条同款错误条。 */}
         <OpError text={page === "changes" ? "" : error} />
-        <div className="gv-body">{body()}</div>
-        <div className="gv-status">
+        <div className={styles.gvBody}>{body()}</div>
+        <div className={styles.gvStatus}>
           {changes?.isGit ? (
             <>
               <button
                 type="button"
-                className="gv-status-branch"
+                className={styles.gvStatusBranch}
                 title={t("打开分支页")}
                 onClick={() => setPage("branches")}
               >
                 {changes.branch || "detached"}
               </button>
-              {hash !== "" ? <span className="gv-status-hash">{hash.slice(0, 7)}</span> : null}
-                {ahead > 0 ? <span className="gv-status-count">↑{ahead}</span> : null}
-                {behind > 0 ? <span className="gv-status-count">↓{behind}</span> : null}
+              {hash !== "" ? <span className={styles.gvStatusHash}>{hash.slice(0, 7)}</span> : null}
+                {ahead > 0 ? <span className={styles.gvStatusCount}>↑{ahead}</span> : null}
+                {behind > 0 ? <span className={styles.gvStatusCount}>↓{behind}</span> : null}
                 {clean ? (
-                  <span className="gv-status-clean">{t("干净")}</span>
+                  <span className={styles.gvStatusClean}>{t("干净")}</span>
                 ) : (
                   <>
-                    {staged > 0 ? <span className="gv-status-count gv-count-staged">+{staged}</span> : null}
-                    {modified > 0 ? <span className="gv-status-count gv-count-modified">~{modified}</span> : null}
-                    {untracked > 0 ? <span className="gv-status-count gv-count-untracked">?{untracked}</span> : null}
-                    {conflicts > 0 ? <span className="gv-status-count gv-count-conflict">!{conflicts}</span> : null}
+                    {staged > 0 ? <span className={`${styles.gvStatusCount} ${styles.gvCountStaged}`}>+{staged}</span> : null}
+                    {modified > 0 ? <span className={`${styles.gvStatusCount} ${styles.gvCountModified}`}>~{modified}</span> : null}
+                    {untracked > 0 ? <span className={`${styles.gvStatusCount} ${styles.gvCountUntracked}`}>?{untracked}</span> : null}
+                    {conflicts > 0 ? <span className={`${styles.gvStatusCount} ${styles.gvCountConflict}`}>!{conflicts}</span> : null}
                   </>
                 )}
               {ins + del > 0 ? (
-                <span className="gv-stat">
-                  <span className="git-add">+{ins}</span>
-                  <span className="git-del">−{del}</span>
+                <span className={styles.gvStat}>
+                  <span className={styles.gitAdd}>+{ins}</span>
+                  <span className={styles.gitDel}>−{del}</span>
                 </span>
               ) : null}
             </>
           ) : null}
-          <span className="gv-toolbar-spacer" />
-          <div className="gv-status-actions">
+          <span className={styles.gvToolbarSpacer} />
+          <div className={styles.gvStatusActions}>
             <GitPushPullActions
               git={git}
               busy={gitBusy}
               inflight={gitAction}
               workdir={workdir}
-              buttonClassName="gv-icon-btn"
+              buttonClassName={styles.gvIconBtn}
               onAction={(kind) => void doGitAction(kind)}
             />
             <button
               type="button"
-              className="gv-icon-btn"
+              className={styles.gvIconBtn}
               title={t("刷新")}
               aria-label={t("刷新")}
               disabled={loading || gitBusy}
@@ -233,7 +234,7 @@ export default function GitView({
             </button>
             <button
               type="button"
-              className={wrap ? "gv-icon-btn is-active" : "gv-icon-btn"}
+              className={wrap ? `${styles.gvIconBtn} ${styles.isActive}` : styles.gvIconBtn}
               title={t("折行")}
               aria-label={t("折行")}
               aria-pressed={wrap}

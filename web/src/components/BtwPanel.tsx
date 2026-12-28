@@ -9,6 +9,9 @@ import Dialog from "./Dialog";
 import { MemoMarkdown } from "./markdownParts";
 import { normalizePartialMarkdown } from "./LiveMarkdown";
 import { TreeGrove } from "./TreeCursor";
+import ui from "./ui.module.css";
+import shellStyles from "./shell.module.css";
+import streamStyles from "./stream.module.css";
 
 // 走马灯末行：思考/工具行取最后一个非空行（与主流式的 live ticker 同口径），空则回落「思考中…」。
 function lastLine(text: string): string {
@@ -21,6 +24,14 @@ function lastLine(text: string): string {
 }
 
 // /btw 侧问面板：当前 topic 的问答（流式 answer + 状态）、follow-up 输入框、历史列表、复制/取消。
+// 状态类与 shell.module.css 的 .btw-status.is-* 一一对应；cancelled/interrupted 原本无对应样式，留空。
+const btwStatusCls: Record<BtwStatus, string> = {
+  running: shellStyles.isRunning,
+  complete: shellStyles.isComplete,
+  error: shellStyles.isError,
+  cancelled: "",
+  interrupted: "",
+};
 // 全页居中的模态弹窗（Dialog 原语：遮罩 + 焦点陷阱 + Esc/遮罩关闭，外观走 styles.css 的 btw 段；
 // 由 .dialog-mask 居中）。Esc/× 只关闭面板（在跑的一轮继续跑，底栏图标再打开）；取消走面板内按钮。
 export default function BtwPanel({ btw }: { btw: BtwController }) {
@@ -80,13 +91,13 @@ export default function BtwPanel({ btw }: { btw: BtwController }) {
   const historyNewestFirst = btw.records.slice().reverse();
 
   return (
-    <Dialog open onRequestClose={btw.closePanel} label={t("旁路提问")} className="btw-panel">
-      <div className="btw-header">
-        <span className="btw-title">{t("旁路提问")}</span>
-        <span className="btw-sub">{t("不进主对话")}</span>
+    <Dialog open onRequestClose={btw.closePanel} label={t("旁路提问")} className={`${ui.dialog} ${shellStyles.btwPanel}`}>
+      <div className={shellStyles.btwHeader}>
+        <span className={shellStyles.btwTitle}>{t("旁路提问")}</span>
+        <span className={shellStyles.btwSub}>{t("不进主对话")}</span>
         <button
           type="button"
-          className="btw-icon-btn"
+          className={shellStyles.btwIconBtn}
           onClick={btw.closePanel}
           aria-label={t("关闭旁路面板")}
           title={t("关闭旁路面板")}
@@ -95,59 +106,59 @@ export default function BtwPanel({ btw }: { btw: BtwController }) {
         </button>
       </div>
 
-      <div className="btw-body">
+      <div className={shellStyles.btwBody}>
         {active ? (
           turns.map((turn, idx) => {
             const tr = btw.transientFor(active.id, idx);
             const ticker = tr.ticker !== "" ? tr.ticker : lastLine(tr.reasoning);
             return (
-              <div className="btw-turn" key={`${active.id}:${idx}`}>
-                <div className="btw-question">{turn.question}</div>
+              <div className={shellStyles.btwTurn} key={`${active.id}:${idx}`}>
+                <div className={shellStyles.btwQuestion}>{turn.question}</div>
                 {turn.answer !== "" ? (
-                  <div className="btw-answer md-body">
+                  <div className={`${shellStyles.btwAnswer} ${streamStyles.mdBody}`}>
                     {/* 流式期用半截围栏补齐，终态按原文渲染（与主流式 LiveMarkdown 同口径）。 */}
                     <MemoMarkdown source={turn.status === "running" ? normalizePartialMarkdown(turn.answer) : turn.answer} />
                   </div>
                 ) : null}
                 {turn.status === "running" ? (
-                  <div className="btw-running" role="status" aria-label={t("生成中")}>
+                  <div className={shellStyles.btwRunning} role="status" aria-label={t("生成中")}>
                     <TreeGrove />
-                    <span className="btw-running-text" title={ticker}>{ticker !== "" ? ticker : t("思考中…")}</span>
+                    <span className={shellStyles.btwRunningText} title={ticker}>{ticker !== "" ? ticker : t("思考中…")}</span>
                   </div>
                 ) : null}
-                {turn.error ? <div className="btw-error">{turn.error}</div> : null}
-                <div className="btw-turn-meta">
-                  <span className={`btw-status is-${turn.status}`}>{statusLabel(turn.status)}</span>
+                {turn.error ? <div className={shellStyles.btwError}>{turn.error}</div> : null}
+                <div className={shellStyles.btwTurnMeta}>
+                  <span className={btwStatusCls[turn.status] ? `${shellStyles.btwStatus} ${btwStatusCls[turn.status]}` : shellStyles.btwStatus}>{statusLabel(turn.status)}</span>
                 </div>
               </div>
             );
           })
         ) : (
-          <div className="btw-empty">{t("还没有旁路提问")}</div>
+          <div className={shellStyles.btwEmpty}>{t("还没有旁路提问")}</div>
         )}
       </div>
 
       {active ? (
-        <div className="btw-actions">
+        <div className={shellStyles.btwActions}>
           <button
             type="button"
-            className="btw-btn"
+            className={shellStyles.btwBtn}
             onClick={copyAnswer}
             disabled={!turns.some((turn) => turn.answer.trim() !== "")}
           >
             {copied ? t("已复制") : t("复制答案")}
           </button>
           {running ? (
-            <button type="button" className="btw-btn is-danger" onClick={() => void btw.cancel(active.id)}>
+            <button type="button" className={`${shellStyles.btwBtn} ${shellStyles.isDanger}`} onClick={() => void btw.cancel(active.id)}>
               {t("取消旁路提问")}
             </button>
           ) : null}
         </div>
       ) : null}
 
-      <div className="btw-followup">
+      <div className={shellStyles.btwFollowup}>
         <textarea
-          className="btw-input"
+          className={shellStyles.btwInput}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           placeholder={active ? t("继续追问…") : t("问一个旁路问题…")}
@@ -161,7 +172,7 @@ export default function BtwPanel({ btw }: { btw: BtwController }) {
         />
         <button
           type="button"
-          className="btw-btn is-primary"
+          className={`${shellStyles.btwBtn} ${shellStyles.isPrimary}`}
           onClick={() => void submit()}
           disabled={draft.trim() === "" || btw.busy}
         >
@@ -169,10 +180,10 @@ export default function BtwPanel({ btw }: { btw: BtwController }) {
         </button>
       </div>
 
-      <div className="btw-history">
-        <div className="btw-history-title">{t("历史")}</div>
+      <div className={shellStyles.btwHistory}>
+        <div className={shellStyles.btwHistoryTitle}>{t("历史")}</div>
         {historyNewestFirst.length === 0 ? (
-          <div className="btw-empty">{t("暂无历史")}</div>
+          <div className={shellStyles.btwEmpty}>{t("暂无历史")}</div>
         ) : (
           historyNewestFirst.map((rec) => {
             const last = rec.turns.length > 0 ? rec.turns[rec.turns.length - 1] : null;
@@ -182,12 +193,12 @@ export default function BtwPanel({ btw }: { btw: BtwController }) {
               <button
                 type="button"
                 key={rec.id}
-                className={rec.id === active?.id ? "btw-history-item is-active" : "btw-history-item"}
+                className={rec.id === active?.id ? `${shellStyles.btwHistoryItem} ${shellStyles.isActive}` : shellStyles.btwHistoryItem}
                 onClick={() => btw.select(rec.id)}
                 title={q}
               >
-                <span className="btw-history-question">{q}</span>
-                <span className={`btw-status is-${st}`}>{statusLabel(st)}</span>
+                <span className={shellStyles.btwHistoryQuestion}>{q}</span>
+                <span className={btwStatusCls[st] ? `${shellStyles.btwStatus} ${btwStatusCls[st]}` : shellStyles.btwStatus}>{statusLabel(st)}</span>
               </button>
             );
           })

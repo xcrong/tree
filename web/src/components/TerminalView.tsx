@@ -6,6 +6,7 @@ import { log } from "../log";
 import { useEscapeKey } from "../hooks/useEscapeKey";
 import { initialFitSize, sameTermSize, shouldDeferLocalFit } from "../utils/terminalFit";
 import { t, useT } from "../i18n";
+import shellStyles from "./shell.module.css";
 
 // 终端屏幕提示走全局 t（effect 回调内读当前 locale，不依赖组件重渲触发重连）。
 function exitedNotice(code: number): string {
@@ -597,19 +598,19 @@ export default function TerminalView({
   };
 
   return (
-    <div className="terminal-pane" onContextMenu={handleContextMenu}>
-      <div ref={hostRef} className="terminal-host" />
+    <div className={shellStyles.terminalPane} onContextMenu={handleContextMenu}>
+      <div ref={hostRef} className={shellStyles.terminalHost} />
       {menu && (
         <>
           <div
-            className="term-menu-backdrop"
+            className={shellStyles.termMenuBackdrop}
             onClick={closeMenu}
             onContextMenu={(e) => {
               e.preventDefault();
               closeMenu();
             }}
           />
-          <div className="term-context-menu" style={{ left: menu.x, top: menu.y }} role="menu">
+          <div className={shellStyles.termContextMenu} style={{ left: menu.x, top: menu.y }} role="menu">
             <button
               type="button"
               role="menuitem"
@@ -642,24 +643,24 @@ export default function TerminalView({
             >
               {t("发送到 Thread")}
             </button>
-            {!hasSelection && <div className="term-context-menu-hint">{t("先在终端里选中文本，再右键发送")}</div>}
+            {!hasSelection && <div className={shellStyles.termContextMenuHint}>{t("先在终端里选中文本，再右键发送")}</div>}
           </div>
         </>
       )}
       {showStatus && (
-        <div className="terminal-foot">
+        <div className={shellStyles.terminalFoot}>
           <span>{statusText}</span>
           {connState === "offline" && (
-            <button className="link" onClick={() => retryRef.current()}>
+            <button className={shellStyles.link} onClick={() => retryRef.current()}>
               {t("重连")}
             </button>
           )}
         </div>
       )}
       {exited && (
-        <div className="terminal-foot">
+        <div className={shellStyles.terminalFoot}>
           <span>{exited.error !== "" ? exited.error : t("进程已退出（code {code}）", { code: exited.code })}</span>
-          <button className="link" onClick={() => setReopenSeq((s) => s + 1)}>
+          <button className={shellStyles.link} onClick={() => setReopenSeq((s) => s + 1)}>
             {t("重开")}
           </button>
         </div>

@@ -44,6 +44,9 @@ import { useBtw } from "./hooks/useBtw";
 import BtwPanel from "./components/BtwPanel";
 import { OpenFileContext } from "./components/openFile";
 import FilesPane from "./components/FilesPane";
+import ui from "./components/ui.module.css";
+import shellStyles from "./components/shell.module.css";
+import streamStyles from "./components/stream.module.css";
 
 // Git 视图懒加载拆出首屏包（设置/终端/右面板的懒加载与展示块在 AppChrome）；
 // 挂载语义不变——Suspense 只在首次挂载 suspend 时出 fallback。
@@ -186,7 +189,7 @@ export default function App() {
   // 移动抽屉打开时主区/底栏 inert，焦点只能在抽屉内；关闭时 effect cleanup 自动还原。
   useEffect(() => {
     if (!isMobileViewport || !layout.sidebarOpen) return;
-    const els = [document.querySelector(".main"), document.querySelector(".statusbar")].filter(Boolean) as Element[];
+    const els = [document.querySelector(`.${shellStyles.main}`), document.querySelector(`.${shellStyles.statusbar}`)].filter(Boolean) as Element[];
     for (const el of els) el.setAttribute("inert", "");
     return () => {
       for (const el of els) el.removeAttribute("inert");
@@ -537,7 +540,7 @@ export default function App() {
 
   return (
     <div
-      className={`${layout.sidebarOpen ? "app" : "app collapsed"}${layout.showRightPanel ? " panel-open" : ""}`}
+      className={`${layout.sidebarOpen ? shellStyles.app : `${shellStyles.app} ${shellStyles.collapsed}`}${layout.showRightPanel ? ` ${shellStyles.panelOpen}` : ""}`}
       style={
         {
           "--tree-sidebar-width": `${layout.sidebarWidth}px`,
@@ -546,9 +549,9 @@ export default function App() {
       }
     >
       {buildStale && (
-        <div className="build-stale-banner" role="status">
+        <div className={shellStyles.buildStaleBanner} role="status">
           <span>{t("界面已更新，当前页面为旧版本")}</span>
-          <button type="button" className="btn-ghost" onClick={() => window.location.reload()}>{t("重新加载")}</button>
+          <button type="button" className={ui.btnGhost} onClick={() => window.location.reload()}>{t("重新加载")}</button>
         </div>
       )}
       <Sidebar
@@ -581,17 +584,17 @@ export default function App() {
       {layout.sidebarOpen && (
         <button
           type="button"
-          className="sidebar-scrim"
+          className={shellStyles.sidebarScrim}
           aria-hidden="true"
           tabIndex={-1}
           onClick={handleSidebarToggle}
         />
       )}
-      <main className="main">
-        <div className="mobile-topbar">
+      <main className={shellStyles.main}>
+        <div className={shellStyles.mobileTopbar}>
           <button
             type="button"
-            className="mobile-nav-btn"
+            className={shellStyles.mobileNavBtn}
             aria-expanded={sidebarOpen}
             aria-controls="app-sidebar"
             aria-label={sidebarOpen ? t("关闭 Thread 列表") : t("打开 Thread 列表")}
@@ -599,12 +602,12 @@ export default function App() {
           >
             <Icon name="panel-left" /> Thread
           </button>
-          <span className="mobile-topbar-title">{selected?.title || "tree"}</span>
+          <span className={shellStyles.mobileTopbarTitle}>{selected?.title || "tree"}</span>
           {/* 移动端抽屉关闭时唯一的未读可见面：点开=展开抽屉并打开收件箱 popover */}
           {inbox.inbox.length > 0 && (
             <button
               type="button"
-              className="mobile-inbox-btn"
+              className={shellStyles.mobileInboxBtn}
               onClick={() => {
                 if (!sidebarOpen) handleSidebarToggle();
                 setInboxOpen(true);
@@ -635,7 +638,7 @@ export default function App() {
         )}
         <OpenFileContext.Provider value={openFileCtx}>
         {/* 按 threadId 为键整块重挂：切换时走 thread-enter 淡入（见 styles.css），遮终端 snapshot 回放延迟的闪动 */}
-        <div className="thread-switch" key={selectedThreadId || "none"}>
+        <div className={shellStyles.threadSwitch} key={selectedThreadId || "none"}>
         {/* Git 视图自己占满主视图剩余高度（双栏 + 底栏），不再套 .scroll 滚动容器 */}
         {showDiff &&
           (selectedThreadId ? (
@@ -646,12 +649,12 @@ export default function App() {
               </GitBusyContext.Provider>
             </Suspense>
           ) : (
-            <div className="scroll">
-              <div className="stream-empty">{t("先选一个 Thread，再看它的 Git 改动")}</div>
+            <div className={streamStyles.scroll}>
+              <div className={streamStyles.streamEmpty}>{t("先选一个 Thread，再看它的 Git 改动")}</div>
             </div>
           ))}
         {showThread && (
-          <div className={selected?.status === "running" ? "scroll streaming" : "scroll"} ref={layout.scrollRef}>
+          <div className={selected?.status === "running" ? `${streamStyles.scroll} ${streamStyles.streaming}` : streamStyles.scroll} ref={layout.scrollRef}>
             {startupState === "loading" || startupState === "failed" || branches.length === 0 ? (
               <ThreadMainEmpty
                 kind={startupState === "loading" ? "loading" : startupState === "failed" ? "failed" : "empty"}
@@ -692,7 +695,7 @@ export default function App() {
               onOpenFile={openFile}
             />
           ) : (
-            <div className="scroll"><div className="stream-empty">{t("先选一个 Thread，再查看工作区文件")}</div></div>
+            <div className={streamStyles.scroll}><div className={streamStyles.streamEmpty}>{t("先选一个 Thread，再查看工作区文件")}</div></div>
           )
         )}
         {/* 多终端 Tab 各是独立常驻 shell（实例键 tab:terminal:N）；非激活项只隐藏（active=false）保活连接与历史，切 Thread才整体卸载。 */}

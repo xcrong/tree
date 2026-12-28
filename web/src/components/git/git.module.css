@@ -1,3 +1,36 @@
+/* Git 域共享 module（CSS Modules，camelCaseOnly：.gv-tab → gvTab、.git-status → gitStatus）。
+ * 合并原 Git 视图全局域样式（gv-*）与 styles.css 的 git-* 段：跨类选择器（.gv-status .git-confirm 等）
+ * 与局部修饰类（.is-active/.is-danger 等）必须同 module，不向全局逃逸域样式。
+ * 声明值与选择器语义逐字沿用；仅删去 .git-confirm-cancel 中从未生效的两条 padding（被后置 .btn-ghost 覆盖），
+ * 并在末尾用复合选择器补回 module.css 早于全局 styles.css 的层序差。
+ */
+
+/* ---- 底栏 git 一眼状态 / 推拉确认（原 styles.css 的 .git-* 段） ---- */
+/* 底栏 git 一眼状态：整段即开改动 Tab 的入口，用 button 语义让键盘也能触发；
+ * 单行省略：容器可压（flex-shrink），内部各项不换行，悬停看完整口径。 */
+.git-status { font-family: var(--tree-font-mono); font-size: inherit; font-weight: inherit; max-width: 360px; min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; gap: 6px; align-items: center; background: none; border: none; padding: 0; cursor: pointer; }
+.git-status:hover { color: var(--tree-text-primary); }
+.git-branch { font-weight: 600; flex-shrink: 0; }
+.git-branch.is-dirty { color: var(--tree-status-warn-text); }
+.git-hash { flex-shrink: 0; }
+.git-status .git-item { display: inline-flex; gap: 2px; align-items: center; flex-shrink: 0; }
+.git-status .git-item svg { display: block; flex-shrink: 0; }
+.git-add { color: var(--tree-status-ok); }
+.git-del { color: var(--tree-status-danger); }
+.git-mod { color: var(--tree-status-warn-text); }
+.git-untracked { color: var(--tree-text-dim); }
+/* git 推拉按钮：比常规图标钮小一圈（20px 钮 + 12px 图），不撑高底栏；
+ * disabled 复用 .icon-btn 的降透明 + default 光标。 */
+.git-actions { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.git-action { width: 20px; height: 20px; min-width: 20px; min-height: 20px; }
+.git-action svg { width: 12px; height: 12px; }
+/* git 推拉行内确认：紧贴底栏，确认钮走危险填充（同 .btn-danger.armed），取消钮复用 .btn-ghost 的 5px 纵向内边距 */
+.git-confirm { display: inline-flex; align-items: center; gap: var(--tree-space-1); flex-shrink: 0; min-width: 0; }
+.git-confirm-text { color: var(--tree-status-warn-text); font-size: var(--tree-font-xs); line-height: 1.5; white-space: nowrap; }
+.git-confirm-btn { background: var(--tree-status-danger); border: 1px solid var(--tree-status-danger); border-radius: var(--tree-radius-sm); color: var(--tree-bg-panel); font-size: var(--tree-font-xs); line-height: 1.4; padding: 2px var(--tree-space-2); cursor: pointer; flex-shrink: 0; white-space: nowrap; }
+.git-confirm-btn:hover { filter: brightness(0.9); }
+.git-confirm-cancel { flex-shrink: 0; white-space: nowrap; }
+
 /* ==========================================================================
  * Git 视图（crossh 风格 6 页）：顶部子页签 + 全高子页 + 底部状态栏
  * --------------------------------------------------------------------------
@@ -146,6 +179,9 @@
 .gv-diff-text { white-space: pre; }
 .gv-diff-hunk-text { color: var(--tree-text-dim); }
 .gv-hunk-btn { margin-left: var(--tree-space-2); }
+/* diff 新侧行号：可点开文件并定位到该行。 */
+.gv-diff-ln-link { background: none; border: none; font: inherit; cursor: pointer; padding: 0; }
+.gv-diff-ln-link:hover { color: var(--tree-accent); background: var(--tree-accent-soft-bg); }
 .gv-diff.is-wrap { overflow-x: hidden; }
 .gv-diff.is-wrap .gv-diff-row { width: auto; min-width: 0; }
 .gv-diff.is-wrap .gv-diff-text { white-space: pre-wrap; word-break: break-word; }
@@ -196,6 +232,14 @@
 .gv-badge-info { background: var(--tree-accent-soft-bg); color: var(--tree-accent); }
 .gv-badge-warn { border-color: var(--tree-status-warn); color: var(--tree-status-warn-text); }
 
+/* ---- 原 styles.css 移动端 git 段（按 §8 归属收回本模块） ---- */
+@media (max-width: 768px) {
+  .git-status { max-width: 34vw; }
+}
+@media (max-width: 768px) and (hover: none) {
+  .git-action { width: 36px; height: 36px; min-width: 36px; min-height: 36px; }
+}
+
 /* ---- 窄屏（<900px，与 COMPACT_QUERY 同值）：单列，列表与详情互斥 ---- */
 @media (max-width: 899px) {
   .gv-split { flex-direction: column; }
@@ -206,3 +250,23 @@
   .gv-history-subject { white-space: normal; }
   .gv-tabs { padding: 0 var(--tree-space-2); }
 }
+
+/* ---- 移动端（原 styles/mobile.css，按 §8 归属收回：.gv-* 基座在本文件） ---- */
+@media (max-width: 768px) {
+  /* 16px 防 iOS 聚焦自动缩放（输入字号 <16px 时 Safari 会放大页面）。 */
+  .gv-input, .gv-commit-input { font-size: 16px; }
+}
+/* 触屏窄屏：Git 视图独立于主操作件，补齐同口径 40-44px 热区，避免暂存/丢弃/切分支误触 */
+@media (max-width: 768px) and (hover: none) {
+  .gv-tab { min-height: 44px; }
+  .gv-icon-btn, .gv-btn { min-width: 40px; min-height: 40px; }
+  .gv-row { min-height: 44px; }
+  .gv-check { width: 20px; height: 20px; }
+  .gv-status { min-height: 44px; height: auto; }
+}
+/* 层序补偿：*.module.css 整体早于全局域文件，原 styles.css 中 .git-status 后于 .status-item /
+ * .status-item.dim 的关系反转；且 .status-item 已哈希进 shell.module.css，
+ * 用 [class*=...] 指认哈希类补回 gap 与 hover 色，声明值逐字不变。 */
+.git-status:global([class*="status-item"]) { display: inline-flex; gap: 6px; }
+.git-status:hover:global([class*="status-item"]) { color: var(--tree-text-primary); }
+

@@ -23,6 +23,7 @@ import { useSegWindow, type SegWindow } from "../hooks/useSegWindow";
 import { Icon } from "./icons";
 import { useT } from "../i18n";
 import { showToast } from "../utils/toast";
+import streamStyles from "./stream.module.css";
 
 // 中央单文档（Notion 形）：纯 React 只读渲染 + 尾部 TipTap 输入。
 // 历史是 React（react-markdown + 纯组件），流式尾块是 LiveMarkdown（同样 markdown，rAF 节流后只重渲染尾块），输入是单 TipTap 实例。
@@ -108,7 +109,7 @@ function SegShell({
 }) {
   return (
     <section
-      className="seg"
+      className={streamStyles.seg}
       id={hasAnchor ? `seg-${segKeyStr}` : undefined}
       data-seg-key={segKeyStr}
       data-seg-mounted={mounted ? "1" : undefined}
@@ -340,7 +341,7 @@ export default function BlockStream({
   );
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const getScroller = useCallback(() => (wrapRef.current?.closest(".scroll") as HTMLElement | null) ?? null, []);
+  const getScroller = useCallback(() => (wrapRef.current?.closest(`.${streamStyles.scroll}`) as HTMLElement | null) ?? null, []);
   // 新段跟随与 LiveMarkdown 共用 useFollowBottom 状态机（各挂一份监听、同源同步，见 hook 文件头）。
   const followingRef = useFollowBottom(getScroller);
   const prevCountRef = useRef(0);
@@ -378,7 +379,7 @@ export default function BlockStream({
   // 另观察流内容与滚动视口尺寸，切 Thread/流式新段/改窗都会改 gap，不重算会残留上一态。
   useEffect(() => {
     const tid = thread?.id ?? "";
-    const scroller = wrapRef.current?.closest(".scroll") as HTMLElement | null;
+    const scroller = wrapRef.current?.closest(`.${streamStyles.scroll}`) as HTMLElement | null;
     const content = wrapRef.current;
     if (!scroller || !content || !tid) return;
     let raf = 0;
@@ -413,7 +414,7 @@ export default function BlockStream({
   useEffect(() => {
     if (navItems.length > prevCountRef.current) {
       if (!isScrollRestoring()) {
-        const scroller = wrapRef.current?.closest(".scroll");
+        const scroller = wrapRef.current?.closest(`.${streamStyles.scroll}`);
         const gap = scroller ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight : 0;
         if (followingRef.current && gap <= FOLLOW_GAP) {
           const last = navItems[navItems.length - 1];
@@ -430,7 +431,7 @@ export default function BlockStream({
   // active 跟随滚动：观察各 seg 在 .scroll 顶部带的可见性，取最接近顶部者。
   useEffect(() => {
     if (navItems.length === 0) return;
-    const scroller = wrapRef.current?.closest(".scroll") ?? null;
+    const scroller = wrapRef.current?.closest(`.${streamStyles.scroll}`) ?? null;
     const visible = new Map<string, number>();
     const apply = () => {
       let best: string | null = null;
@@ -473,14 +474,14 @@ export default function BlockStream({
         : "smooth";
       const el = document.getElementById(id);
       el?.scrollIntoView({ behavior, block: "start" });
-      const scroller = wrapRef.current?.closest(".scroll") as HTMLElement | null;
+      const scroller = wrapRef.current?.closest(`.${streamStyles.scroll}`) as HTMLElement | null;
       if (el && scroller && id.startsWith("seg-")) settleJumpTarget(scroller, el);
     },
     [thread?.id, pinByAnchor],
   );
 
   const handleBackToBottom = useCallback(() => {
-    const scroller = wrapRef.current?.closest(".scroll") as HTMLElement | null;
+    const scroller = wrapRef.current?.closest(`.${streamStyles.scroll}`) as HTMLElement | null;
     if (!scroller) return;
     // 光滚回去不够：恢复跟随态，否则新消息仍被 following=false 挡在自动跟随之外。
     followingRef.current = true;
@@ -536,7 +537,7 @@ export default function BlockStream({
     [comments, reveal, jumpToComment],
   );
 
-  if (!thread) return <div className="stream-empty">{t("左侧选择一个 Thread 查看块流")}</div>;
+  if (!thread) return <div className={streamStyles.streamEmpty}>{t("左侧选择一个 Thread 查看块流")}</div>;
 
   // 流式尾块挂载门控收敛到 utils/visible.shouldShowLive（唯一口径）：
   // running 恒挂；非 running 只有可见增量才挂（状态滞后兜底），纯空白不挂，
@@ -552,13 +553,13 @@ export default function BlockStream({
 
   return (
     <CommentsContext.Provider value={commentsCtx}>
-    <div className="stream-with-nav" ref={wrapRef}>
-      <div className="stream">
+    <div className={streamStyles.streamWithNav} ref={wrapRef}>
+      <div className={streamStyles.stream}>
         {/* 回父常驻小入口置标题区：流尾同款入口保留（出口须在读完处），这里补阅读起点一步可达。 */}
         {parentThread && (
           <button
             type="button"
-            className="parent-thread-back parent-thread-back-top"
+            className={`${streamStyles.parentThreadBack} ${streamStyles.parentThreadBackTop}`}
             onClick={() => onOpenThread(parentThread.id)}
             title={parentThread.title
               ? t("回到父 Thread：{title}", { title: parentThread.title })
@@ -567,9 +568,9 @@ export default function BlockStream({
             <Icon name="arrow-left" /> {t("父 Thread")}
           </button>
         )}
-        <h1 className="stream-title">{thread.title || thread.id}</h1>
+        <h1 className={streamStyles.streamTitle}>{thread.title || thread.id}</h1>
         {subSummary && subSummary.running + subSummary.failed > 0 && (
-          <div className="sub-summary">
+          <div className={streamStyles.subSummary}>
             {t("子任务 运行中 {running} · 失败 {failed}", { running: subSummary.running, failed: subSummary.failed })}
           </div>
         )}
@@ -582,9 +583,9 @@ export default function BlockStream({
         {/* 排队中的转向气泡排在流式尾块之后、输入之前：drain 落盘后原位变正式 user 消息。 */}
         <PendingSteerBubbles threadId={thread.id} pending={thread.pendingSteer} />
         {showSwitching && (
-          <div className="switch-loading" role="status" aria-label={t("加载中")}>
+          <div className={streamStyles.switchLoading} role="status" aria-label={t("加载中")}>
             <TreeGrove />
-            <span className="switch-loading-text">{t("加载中… · 要想富，先撸树")}</span>
+            <span className={streamStyles.switchLoadingText}>{t("加载中… · 要想富，先撸树")}</span>
           </div>
         )}
         {/* 回父快捷置底：SubThread 视图指回父 Thread 的入口（不必回侧栏找父行，折叠/移动端抽屉尤甚）；
@@ -592,7 +593,7 @@ export default function BlockStream({
         {parentThread && (
           <button
             type="button"
-            className="parent-thread-back parent-thread-back-bottom"
+            className={`${streamStyles.parentThreadBack} ${streamStyles.parentThreadBackBottom}`}
             onClick={() => onOpenThread(parentThread.id)}
             title={parentThread.title
               ? t("回到父 Thread：{title}", { title: parentThread.title })
@@ -600,7 +601,7 @@ export default function BlockStream({
             aria-label={t("回到父 Thread")}
           >
             <Icon name="arrow-left" />
-            <span className="parent-thread-back-text">
+            <span className={streamStyles.parentThreadBackText}>
               {parentThread.title
                 ? t("回到父 Thread：{title}", { title: parentThread.title })
                 : t("回到父 Thread")}
@@ -614,10 +615,10 @@ export default function BlockStream({
       {/* 回到底部钮：零高 sticky dock 贴 .scroll 视口底右（随主区列宽/底栏自动让位，
           不占滚动高度故不改 gap 口径）；贴底时按 gap 卸载，不留在 Tab 序里。 */}
       {showBackToBottom && (
-        <div className="back-to-bottom-dock">
+        <div className={streamStyles.backToBottomDock}>
           <button
             type="button"
-            className="back-to-bottom"
+            className={streamStyles.backToBottom}
             aria-label={t("回到最新消息")}
             title={t("回到底部并恢复自动跟随新消息")}
             onClick={handleBackToBottom}

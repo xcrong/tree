@@ -7,13 +7,21 @@ import type { GitCommitDetail, GitFileDiff, GitHistory, GitRef } from "../../typ
 import { formatTimeLong } from "../../utils/time";
 import { Icon } from "../icons";
 import { DiffBody } from "./DiffLines";
+import styles from "./git.module.css";
 import { Hint, OpError, PaneResizer, RefreshButton, StatPair, useIsCompact } from "./shared";
 
 // 「历史」页：左提交列表（筛选 + refs 徽标），右提交详情（message + 文件列 + 选中文件 diff）。
 // 提交图 lane 不做绘制：只保留 refs 徽标与列表，避免为此引入图形依赖。
 
+const REF_KIND_CLASS: Record<GitRef["kind"], string> = {
+  branch: styles.gvRefBranch,
+  remote: styles.gvRefRemote,
+  tag: styles.gvRefTag,
+  head: styles.gvRefHead,
+};
+
 function RefBadge({ r }: { r: GitRef }) {
-  const cls = `gv-ref gv-ref-${r.kind}${r.current ? " is-current" : ""}`;
+  const cls = `${styles.gvRef} ${REF_KIND_CLASS[r.kind]}${r.current ? ` ${styles.isCurrent}` : ""}`;
   return (
     <span className={cls} title={r.target}>
       {r.name}
@@ -128,14 +136,14 @@ export default function HistoryPage({
     if (entries.length === 0) return <Hint text={t("暂无提交")} />;
     if (shown.length === 0) return <Hint text={t("没有匹配的提交")} />;
     return (
-      <div className="gv-list">
+      <div className={styles.gvList}>
         {shown.map((entry) => {
           const selected = entry.id === selectedId;
           const entryRefs = refsFor(entry.id);
           return (
             <div
               key={entry.id}
-              className={selected ? "gv-row gv-history-row is-selected" : "gv-row gv-history-row"}
+              className={selected ? `${styles.gvRow} ${styles.gvHistoryRow} ${styles.isSelected}` : `${styles.gvRow} ${styles.gvHistoryRow}`}
               role="button"
               tabIndex={0}
               onClick={() => selectCommit(entry.id)}
@@ -145,16 +153,16 @@ export default function HistoryPage({
                 selectCommit(entry.id);
               }}
             >
-              <div className="gv-history-top">
+              <div className={styles.gvHistoryTop}>
                 {entryRefs.slice(0, 3).map((r) => (
                   <RefBadge key={`${r.kind}:${r.name}`} r={r} />
                 ))}
-                <span className="gv-history-subject">{entry.subject}</span>
+                <span className={styles.gvHistorySubject}>{entry.subject}</span>
               </div>
-              <div className="gv-history-meta">
-                <span className="gv-history-hash">{entry.shortId}</span>
-                <span className="gv-history-author">{entry.author}</span>
-                <time className="gv-history-date" dateTime={entry.date} title={entry.date}>
+              <div className={styles.gvHistoryMeta}>
+                <span className={styles.gvHistoryHash}>{entry.shortId}</span>
+                <span className={styles.gvHistoryAuthor}>{entry.author}</span>
+                <time className={styles.gvHistoryDate} dateTime={entry.date} title={entry.date}>
                   {formatTimeLong(entry.date)}
                 </time>
               </div>
@@ -166,10 +174,10 @@ export default function HistoryPage({
   };
 
   const listPane = (
-    <div className="gv-pane gv-pane-list" style={compact ? undefined : { width: paneWidth }}>
-      <div className="gv-toolbar">
+    <div className={`${styles.gvPane} ${styles.gvPaneList}`} style={compact ? undefined : { width: paneWidth }}>
+      <div className={styles.gvToolbar}>
         <input
-          className="gv-input"
+          className={styles.gvInput}
           placeholder={t("筛选提交")}
           aria-label={t("筛选提交")}
           value={query}
@@ -209,16 +217,16 @@ export default function HistoryPage({
       }
     : undefined;
   const detailPane = (
-    <div className="gv-pane gv-pane-diff">
+    <div className={`${styles.gvPane} ${styles.gvPaneDiff}`}>
       {selectedId === "" ? (
         <Hint text={t("选择一个提交查看详情")} />
       ) : (
         <>
-          <div className="gv-toolbar">
+          <div className={styles.gvToolbar}>
             {compact ? (
               <button
                 type="button"
-                className="gv-icon-btn"
+                className={styles.gvIconBtn}
                 title={t("返回历史")}
                 aria-label={t("返回历史")}
                 onClick={() => setSelectedId("")}
@@ -226,7 +234,7 @@ export default function HistoryPage({
                 <Icon name="arrow-left" size={14} />
               </button>
             ) : null}
-            <span className="gv-toolbar-title">{detailValue?.summary.subject || t("提交详情")}</span>
+            <span className={styles.gvToolbarTitle}>{detailValue?.summary.subject || t("提交详情")}</span>
             {refsFor(selectedId).slice(0, 3).map((r) => (
               <RefBadge key={`${r.kind}:${r.name}`} r={r} />
             ))}
@@ -237,31 +245,31 @@ export default function HistoryPage({
             <Hint text={t("加载中…")} />
           ) : (
             <>
-              <div className="gv-commit-meta">
-                <span className="gv-commit-hash">{detailValue.summary.shortId}</span>
-                <span className="gv-commit-fullhash" title={t("完整 hash")}>
+              <div className={styles.gvCommitMeta}>
+                <span className={styles.gvCommitHash}>{detailValue.summary.shortId}</span>
+                <span className={styles.gvCommitFullhash} title={t("完整 hash")}>
                   {detailValue.summary.id}
                 </span>
-                <span className="gv-toolbar-spacer" />
+                <span className={styles.gvToolbarSpacer} />
                 <span>{detailValue.summary.author}</span>
                 <time dateTime={detailValue.summary.date} title={detailValue.summary.date}>
                   {formatTimeLong(detailValue.summary.date)}
                 </time>
               </div>
-              <div className="gv-commit-body">
+              <div className={styles.gvCommitBody}>
                 {detailValue.body.trim() === "" ? detailValue.summary.subject : detailValue.body}
               </div>
-              <div className="gv-commit-split">
-                <div className="gv-commit-filecol">
-                  <div className="gv-commit-filesbar">{t("{n} 个文件变更", { n: detailValue.files.length })}</div>
+              <div className={styles.gvCommitSplit}>
+                <div className={styles.gvCommitFilecol}>
+                  <div className={styles.gvCommitFilesbar}>{t("{n} 个文件变更", { n: detailValue.files.length })}</div>
                   {detailValue.files.length === 0 ? (
                     <Hint text={t("没有变更文件")} />
                   ) : (
-                    <div className="gv-list">
+                    <div className={styles.gvList}>
                       {detailValue.files.map((f) => (
                         <div
                           key={f.path}
-                          className={f.path === selectedFile ? "gv-row gv-file-row is-selected" : "gv-row gv-file-row"}
+                          className={f.path === selectedFile ? `${styles.gvRow} ${styles.gvFileRow} ${styles.isSelected}` : `${styles.gvRow} ${styles.gvFileRow}`}
                           role="button"
                           tabIndex={0}
                           onClick={() => setSelectedFile(f.path)}
@@ -271,11 +279,11 @@ export default function HistoryPage({
                             setSelectedFile(f.path);
                           }}
                         >
-                          <span className="gv-file-path" title={f.oldPath ? t("{old} → {path}", { old: f.oldPath, path: f.path }) : f.path}>
+                          <span className={styles.gvFilePath} title={f.oldPath ? t("{old} → {path}", { old: f.oldPath, path: f.path }) : f.path}>
                             {f.oldPath ? t("{old} → {path}", { old: f.oldPath, path: f.path }) : f.path}
                           </span>
                           {f.binary ? (
-                            <span className="gv-stat">{t("二进制")}</span>
+                            <span className={styles.gvStat}>{t("二进制")}</span>
                           ) : (
                             <StatPair insertions={f.insertions} deletions={f.deletions} />
                           )}
@@ -284,11 +292,11 @@ export default function HistoryPage({
                     </div>
                   )}
                 </div>
-                <div className="gv-commit-diffcol">
+                <div className={styles.gvCommitDiffcol}>
                   {selectedFileEntry ? (
                     <>
-                      <div className="gv-toolbar">
-                        <span className="gv-toolbar-path" title={selectedFile}>
+                      <div className={styles.gvToolbar}>
+                        <span className={styles.gvToolbarPath} title={selectedFile}>
                           {selFileOld === "" ? selFilePath : t("{old} → {path}", { old: selFileOld, path: selFilePath })}
                         </span>
                         {selectedFileEntry.binary ? null : (
@@ -318,7 +326,7 @@ export default function HistoryPage({
   );
 
   return (
-    <div className="gv-split">
+    <div className={styles.gvSplit}>
       {compact ? (
         selectedId !== "" ? (
           detailPane

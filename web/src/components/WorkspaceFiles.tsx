@@ -4,6 +4,7 @@ import { useT } from "../i18n";
 import { log } from "../log";
 import type { WorkspaceDir, WorkspaceEntry } from "../types";
 import { formatFileSize } from "../utils/fileSize";
+import styles from "./FilesPane.module.css";
 import { Icon } from "./icons";
 
 type DirState =
@@ -211,7 +212,7 @@ export default function WorkspaceFiles({
     const state: DirState = dirs[parentPath] ?? { status: "loading" };
     if (state.status === "loading") {
       return (
-        <div className="wf-tree-note" style={indent(depth)}>
+        <div className={styles.wfTreeNote} style={indent(depth)}>
           {t("加载中…")}
         </div>
       );
@@ -220,20 +221,20 @@ export default function WorkspaceFiles({
       return (
         <button
           type="button"
-          className="wf-row wf-error wf-tree-error"
+          className={`${styles.wfRow} ${styles.wfError} ${styles.wfTreeError}`}
           style={indent(depth)}
           title={t("重试")}
           onClick={() => retryDir(parentPath)}
         >
           <Icon name="refresh" size={13} />
-          <span className="wf-row-name">{state.error}</span>
-          <span className="wf-tree-retry">{t("重试")}</span>
+          <span className={styles.wfRowName}>{state.error}</span>
+          <span className={styles.wfTreeRetry}>{t("重试")}</span>
         </button>
       );
     }
     if (state.entries.length === 0) {
       return (
-        <div className="wf-tree-note" style={indent(depth)}>
+        <div className={styles.wfTreeNote} style={indent(depth)}>
           {t("此目录为空")}
         </div>
       );
@@ -241,23 +242,23 @@ export default function WorkspaceFiles({
     return (
       <>
         {state.entries.map((e) => {
-          const rowClass = `wf-row${e.hidden ? " is-hidden" : ""}${e.path === initialDir ? " is-target" : ""}`;
+          const rowClass = `${styles.wfRow}${e.hidden ? ` ${styles.isHidden}` : ""}${e.path === initialDir ? ` ${styles.isTarget}` : ""}`;
           if (e.isDir) {
             const isOpen = expanded.includes(e.path);
             return (
               <div key={e.path}>
                 <button
                   type="button"
-                  className={`${rowClass} wf-tree-dir`}
+                  className={`${rowClass} ${styles.wfTreeDir}`}
                   style={indent(depth)}
                   data-path={e.path}
                   title={e.path}
                   aria-expanded={isOpen}
                   onClick={() => toggleDir(e.path)}
                 >
-                  <Icon name="chevron-right" size={13} className="wf-tree-chevron" />
+                  <Icon name="chevron-right" size={13} className={styles.wfTreeChevron} />
                   <Icon name={isOpen ? "folder-open" : "folder"} size={13} />
-                  <span className="wf-row-name">{e.name}</span>
+                  <span className={styles.wfRowName}>{e.name}</span>
                 </button>
                 {isOpen ? renderChildren(e.path, depth + 1) : null}
               </div>
@@ -267,7 +268,7 @@ export default function WorkspaceFiles({
           return (
             <button
               type="button"
-              className={`wf-row${e.hidden ? " is-hidden" : ""}${isCurrent ? " is-current" : ""}`}
+              className={`${styles.wfRow}${e.hidden ? ` ${styles.isHidden}` : ""}${isCurrent ? ` ${styles.isCurrent}` : ""}`}
               style={indent(depth)}
               data-path={e.path}
               title={e.path}
@@ -276,15 +277,15 @@ export default function WorkspaceFiles({
               onClick={() => onOpenFile(e.path)}
             >
               <Icon name="file" size={13} />
-              <span className="wf-row-name">{e.name}</span>
-              {e.size !== undefined ? <span className="wf-row-size">{formatFileSize(e.size)}</span> : null}
+              <span className={styles.wfRowName}>{e.name}</span>
+              {e.size !== undefined ? <span className={styles.wfRowSize}>{formatFileSize(e.size)}</span> : null}
             </button>
           );
         })}
         {state.truncated && (limits[parentPath] ?? FIRST_LIMIT) < MAX_LIMIT ? (
           <button
             type="button"
-            className="wf-more"
+            className={styles.wfMore}
             style={{ marginLeft: `${BASE_INDENT + depth * INDENT_STEP}px` }}
             onClick={() => moreDir(parentPath)}
           >
@@ -296,10 +297,10 @@ export default function WorkspaceFiles({
   };
 
   return (
-    <div className="wf-pane">
-      <div className="wf-head">
-        <span className="wf-title">{t("工作区文件")}</span>
-        <label className="wf-toggle">
+    <div className={styles.wfPane}>
+      <div className={styles.wfHead}>
+        <span className={styles.wfTitle}>{t("工作区文件")}</span>
+        <label className={styles.wfToggle}>
           <input
             type="checkbox"
             checked={hidden}
@@ -315,7 +316,7 @@ export default function WorkspaceFiles({
           <span>{t("显示隐藏项")}</span>
         </label>
       </div>
-      <div className="wf-list" ref={listRef}>
+      <div className={styles.wfList} ref={listRef}>
         {renderChildren("", 0)}
       </div>
     </div>

@@ -6,6 +6,7 @@ import { log } from "../../log";
 import type { GitRemote } from "../../types";
 import { copyText } from "../../utils/clipboard";
 import { ConfirmBar, Hint, OpError, RefreshButton, useGitOp } from "./shared";
+import styles from "./git.module.css";
 
 // 「远端」页：添加表单 + 远端列表（fetch/push 地址分列，push 与 fetch 相同则只显示一条）。
 export default function RemotesPage({
@@ -72,46 +73,46 @@ export default function RemotesPage({
     if (remotes === null) return <Hint text={t("加载中…")} />;
     if (remotes.length === 0) return <Hint text={t("暂无远端")} />;
     return (
-      <div className="gv-list">
+      <div className={styles.gvList}>
         {remotes.map((r) => {
           const fetchUrl = r.fetchUrl ?? "";
           const pushUrl = r.pushUrl ?? "";
           const pushDistinct = pushUrl !== "" && pushUrl !== fetchUrl;
           return (
-            <div className="gv-row gv-card-row" key={r.name}>
-              <div className="gv-card-top">
-                <span className="gv-card-title">{r.name}</span>
-                <span className="gv-toolbar-spacer" />
-                <button type="button" className="gv-btn" disabled={busy} onClick={() => act("fetch", { name: r.name })}>
+            <div className={`${styles.gvRow} ${styles.gvCardRow}`} key={r.name}>
+              <div className={styles.gvCardTop}>
+                <span className={styles.gvCardTitle}>{r.name}</span>
+                <span className={styles.gvToolbarSpacer} />
+                <button type="button" className={styles.gvBtn} disabled={busy} onClick={() => act("fetch", { name: r.name })}>
                   {t("抓取")}
                 </button>
                 <button
                   type="button"
-                  className="gv-btn is-danger"
+                  className={`${styles.gvBtn} ${styles.isDanger}`}
                   disabled={busy}
                   onClick={() => setPendingRemove(r.name)}
                 >
                   {t("删除")}
                 </button>
               </div>
-              <div className="gv-card-detail">
+              <div className={styles.gvCardDetail}>
                 {fetchUrl !== "" ? (
                   <>
-                    <span className="gv-card-sub gv-card-ellipsis" title={fetchUrl}>
+                    <span className={`${styles.gvCardSub} ${styles.gvCardEllipsis}`} title={fetchUrl}>
                       ↓ {fetchUrl}
                     </span>
-                    <button type="button" className="gv-btn" onClick={() => copyUrl(fetchUrl)}>
+                    <button type="button" className={styles.gvBtn} onClick={() => copyUrl(fetchUrl)}>
                       {copied === fetchUrl ? t("已复制") : t("复制远端地址")}
                     </button>
                   </>
                 ) : null}
               </div>
               {pushDistinct ? (
-                <div className="gv-card-detail">
-                  <span className="gv-card-sub gv-card-ellipsis" title={pushUrl}>
+                <div className={styles.gvCardDetail}>
+                  <span className={`${styles.gvCardSub} ${styles.gvCardEllipsis}`} title={pushUrl}>
                     ↑ {pushUrl}
                   </span>
-                  <button type="button" className="gv-btn" onClick={() => copyUrl(pushUrl)}>
+                  <button type="button" className={styles.gvBtn} onClick={() => copyUrl(pushUrl)}>
                     {copied === pushUrl ? t("已复制") : t("复制远端地址")}
                   </button>
                 </div>
@@ -124,21 +125,21 @@ export default function RemotesPage({
   };
 
   return (
-    <div className="gv-pane gv-pane-full">
-      <div className="gv-toolbar">
-        <span className="gv-toolbar-title">{t("远端")}</span>
-        <button type="button" className="gv-btn" disabled={busy} onClick={() => setFormOpen(true)}>
+    <div className={`${styles.gvPane} ${styles.gvPaneFull}`}>
+      <div className={styles.gvToolbar}>
+        <span className={styles.gvToolbarTitle}>{t("远端")}</span>
+        <button type="button" className={styles.gvBtn} disabled={busy} onClick={() => setFormOpen(true)}>
           {t("添加远端")}
         </button>
         <button
           type="button"
-          className="gv-btn"
+          className={styles.gvBtn}
           disabled={busy || remotes === null || remotes.length === 0}
           onClick={() => act("fetchAll")}
         >
           {t("全部抓取")}
         </button>
-        <span className="gv-toolbar-spacer" />
+        <span className={styles.gvToolbarSpacer} />
         <RefreshButton
           loading={loading}
           onRefresh={() => {
@@ -148,29 +149,29 @@ export default function RemotesPage({
         />
       </div>
       {formOpen ? (
-        <div className="gv-form">
-          <label className="gv-form-row">
-            <span className="gv-form-label">{t("名称")}</span>
+        <div className={styles.gvForm}>
+          <label className={styles.gvFormRow}>
+            <span className={styles.gvFormLabel}>{t("名称")}</span>
             <input
-              className="gv-input"
+              className={styles.gvInput}
               placeholder="origin"
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
           </label>
-          <label className="gv-form-row">
-            <span className="gv-form-label">{t("地址")}</span>
+          <label className={styles.gvFormRow}>
+            <span className={styles.gvFormLabel}>{t("地址")}</span>
             <input
-              className="gv-input"
+              className={styles.gvInput}
               placeholder="git@github.com:org/repo.git"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
             />
           </label>
-          <div className="gv-form-actions">
+          <div className={styles.gvFormActions}>
             <button
               type="button"
-              className="gv-btn"
+              className={styles.gvBtn}
               onClick={() => {
                 setFormOpen(false);
                 setName("");
@@ -179,7 +180,7 @@ export default function RemotesPage({
             >
               {t("取消")}
             </button>
-            <button type="button" className="gv-btn" disabled={busy || name.trim() === "" || url.trim() === ""} onClick={submit}>
+            <button type="button" className={styles.gvBtn} disabled={busy || name.trim() === "" || url.trim() === ""} onClick={submit}>
               {t("添加")}
             </button>
           </div>
@@ -187,12 +188,12 @@ export default function RemotesPage({
       ) : null}
       {pendingRemove !== "" ? (
         <ConfirmBar title={t("确定删除这个远端？")} detail={pendingRemove}>
-          <button type="button" className="gv-btn" onClick={() => setPendingRemove("")}>
+          <button type="button" className={styles.gvBtn} onClick={() => setPendingRemove("")}>
             {t("取消")}
           </button>
           <button
             type="button"
-            className="gv-btn is-danger-solid"
+            className={`${styles.gvBtn} ${styles.isDangerSolid}`}
             disabled={busy}
             onClick={() => {
               const target = pendingRemove;

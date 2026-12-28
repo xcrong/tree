@@ -1,4 +1,5 @@
 import { useRef, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import shellStyles from "../components/shell.module.css";
 
 // 左右宽度把手共用的方向语义：把手在元素右缘则右拖加宽，在左缘则左拖加宽。
 type ResizeEdge = "left" | "right";
@@ -36,7 +37,7 @@ export function useResizeHandle({ edge, getWidth, onResize, enabled = true }: Us
   const handleResizeDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!enabled || e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    e.currentTarget.classList.add("dragging");
+    e.currentTarget.classList.add(shellStyles.dragging);
     dragRef.current = { startX: e.clientX, startW: getWidth(), pointerId: e.pointerId };
     e.preventDefault();
   };
@@ -47,7 +48,7 @@ export function useResizeHandle({ edge, getWidth, onResize, enabled = true }: Us
   };
   const endResize = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (dragRef.current?.pointerId === e.pointerId) dragRef.current = null;
-    e.currentTarget.classList.remove("dragging");
+    e.currentTarget.classList.remove(shellStyles.dragging);
   };
   const handleResizeKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!enabled) return;

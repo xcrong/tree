@@ -9,6 +9,8 @@ import { useT } from "../../i18n";
 import { log } from "../../log";
 import { waitRestartThenReload } from "../../utils/restartReload";
 import type { VersionInfo } from "../../types";
+import styles from "./settings.module.css";
+import ui from "../ui.module.css";
 
 export default function UpdateSection({ online }: { online: boolean }) {
   const t = useT();
@@ -128,55 +130,55 @@ export default function UpdateSection({ online }: { online: boolean }) {
   const badge = (() => {
     if (!info) return null;
     if (info.warning && !info.latestVersion) {
-      return <span className="set-badge-warn">{t("检查失败")}</span>;
+      return <span className={ui.setBadgeWarn}>{t("检查失败")}</span>;
     }
     if (info.hasUpdate) {
-      return <span className="set-badge-up">{t("有新版")}</span>;
+      return <span className={ui.setBadgeUp}>{t("有新版")}</span>;
     }
-    return <span className="set-kind">{t("最新版")}</span>;
+    return <span className={ui.setKind}>{t("最新版")}</span>;
   })();
 
   return (
-    <section className="set-section" aria-label={t("软件更新")}>
-      <div className="set-section-head">
-        <h3 className="set-h">{t("软件更新")}</h3>
+    <section className={ui.setSection} aria-label={t("软件更新")}>
+      <div className={ui.setSectionHead}>
+        <h3 className={ui.setH}>{t("软件更新")}</h3>
         {badge}
       </div>
-      {shownError !== "" && <div className="set-error">{shownError}</div>}
-      {notice !== "" && <div className="set-note">{notice}</div>}
-      <div className="set-list">
-        <div className="set-card">
-          <div className="set-card-head">
-            <span className="set-note">{t("当前版本")}</span>
-            <span className="set-mono">{info?.currentVersion || "—"}</span>
+      {shownError !== "" && <div className={ui.setError}>{shownError}</div>}
+      {notice !== "" && <div className={ui.setNote}>{notice}</div>}
+      <div className={ui.setList}>
+        <div className={ui.setCard}>
+          <div className={styles.setCardHead}>
+            <span className={ui.setNote}>{t("当前版本")}</span>
+            <span className={ui.setMono}>{info?.currentVersion || "—"}</span>
           </div>
-          <div className="set-card-head">
-            <span className="set-note">{t("最新版本")}</span>
-            <span className="set-mono">
+          <div className={styles.setCardHead}>
+            <span className={ui.setNote}>{t("最新版本")}</span>
+            <span className={ui.setMono}>
               {info?.latestVersion || "—"}
-              {info?.cached ? <span className="set-note">{t("（缓存）")}</span> : null}
+              {info?.cached ? <span className={ui.setNote}>{t("（缓存）")}</span> : null}
             </span>
           </div>
-          {info?.warning ? <div className="set-note">{info.warning}</div> : null}
-          <div className="set-row">
-            <button className="btn-ghost" onClick={handleCheck} disabled={busy}>
+          {info?.warning ? <div className={ui.setNote}>{info.warning}</div> : null}
+          <div className={ui.setRow}>
+            <button className={ui.btnGhost} onClick={handleCheck} disabled={busy}>
               {loading ? t("检查中…") : t("检查更新")}
             </button>
             {info?.hasUpdate ? (
-              <button className="btn-primary" onClick={() => setConfirm("update")} disabled={busy}>
+              <button className={ui.btnPrimary} onClick={() => setConfirm("update")} disabled={busy}>
                 {updating ? t("更新中…") : restarting ? t("重启中…") : t("立即更新")}
               </button>
             ) : null}
             {info?.canRollback ? (
-              <button className="btn-ghost" onClick={() => setConfirm("rollback")} disabled={busy}>
+              <button className={ui.btnGhost} onClick={() => setConfirm("rollback")} disabled={busy}>
                 {rolling ? t("回滚中…") : t("回滚到上版")}
               </button>
             ) : null}
           </div>
         </div>
         {info?.releaseBody ? (
-          <div className="set-card">
-            <div className="set-card-head">
+          <div className={ui.setCard}>
+            <div className={styles.setCardHead}>
               <span>{info.releaseName || info.latestVersion}</span>
               {info.releaseURL ? (
                 <a href={info.releaseURL} target="_blank" rel="noreferrer">
@@ -184,7 +186,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
                 </a>
               ) : null}
             </div>
-            <pre className="set-pre">
+            <pre className={styles.setPre}>
               {info.releaseBody}
             </pre>
           </div>
@@ -195,7 +197,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
         label={confirm === "rollback" ? t("确认回滚") : t("确认更新")}
         onRequestClose={() => setConfirm(null)}
       >
-        <p className="set-confirm-body">
+        <p className={styles.setConfirmBody}>
           {confirm === "rollback"
             ? t("确定回滚到上版吗？回滚后服务会自动重启。")
             : t("确定从 {current} 更新到 {latest} 吗？更新后服务会自动重启。", {
@@ -203,12 +205,12 @@ export default function UpdateSection({ online }: { online: boolean }) {
                 latest: info?.latestVersion ?? "",
               })}
         </p>
-        <div className="set-row set-confirm-actions">
-          <button className="btn-ghost" onClick={() => setConfirm(null)}>
+        <div className={`${ui.setRow} ${styles.setConfirmActions}`}>
+          <button className={ui.btnGhost} onClick={() => setConfirm(null)}>
             {t("取消")}
           </button>
           <button
-            className="btn-primary"
+            className={ui.btnPrimary}
             onClick={() => {
               const kind = confirm;
               setConfirm(null);

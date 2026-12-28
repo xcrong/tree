@@ -7,6 +7,13 @@ import react from "@vitejs/plugin-react";
 // 否则 /api/* 会被代理到一个没在监听的端口，吃 Vite 回的 502。
 // 后端未就绪时前端显示离线空态（App.tsx），不编假数据。
 export default defineConfig({
+  // CSS Modules：kebab 类名（.comment-card）→ 驼峰键（styles.commentCard）；
+  // check-css.mjs 的 module 对账与 DESIGN_SYSTEM §8 都按这一约定。
+  css: {
+    modules: {
+      localsConvention: "camelCaseOnly",
+    },
+  },
   plugins: [react()],
   server: {
     port: 5173,

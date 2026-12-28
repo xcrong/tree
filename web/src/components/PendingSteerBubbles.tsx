@@ -11,6 +11,8 @@ import { DoneCardView, mergeConsecutiveTextBlocks } from "./SegView";
 import { ZoomableImage } from "./ImageLightbox";
 import { parseDoneBody, parseDoneLabel } from "../utils/doneLabel";
 import { useT } from "../i18n";
+import ui from "./ui.module.css";
+import streamStyles from "./stream.module.css";
 
 export default function PendingSteerBubbles({
   threadId,
@@ -49,8 +51,8 @@ export default function PendingSteerBubbles({
           );
         }
         return (
-          <div className="user-turn is-pending" key={`${m.At ?? "at"}-${i}`} aria-label={t("排队中的转向消息")}>
-            <span className="badge is-neutral pending-steer-badge">{t("排队中")}</span>
+          <div className={`${streamStyles.userTurn} ${streamStyles.isPending}`} key={`${m.At ?? "at"}-${i}`} aria-label={t("排队中的转向消息")}>
+            <span className={`${ui.badge} ${ui.isNeutral} ${streamStyles.pendingSteerBadge}`}>{t("排队中")}</span>
             {mergeConsecutiveTextBlocks(
               blocks,
               blocks.map((_, j) => `p${i}-${j}`),
@@ -60,9 +62,9 @@ export default function PendingSteerBubbles({
                 const attId = (b.Name || "").trim();
                 if (!attId) return null;
                 return (
-                  <div className="user-images" key={k}>
+                  <div className={streamStyles.userImages} key={k}>
                     <ZoomableImage
-                      className="user-thumb"
+                      className={streamStyles.userThumb}
                       src={attachmentUrl(threadId, attId)}
                       alt={(b.Text || attId).trim() || attId}
                       loading="lazy"

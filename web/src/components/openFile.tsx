@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect } from "react";
 import { useT } from "../i18n";
+import styles from "./openFile.module.css";
 import type { WorkspacePathKind } from "../types";
 import type { WorkspacePathLink } from "../utils/pathLink";
 
@@ -39,7 +40,7 @@ export function PathChip({
   return (
     <button
       type="button"
-      className="wf-path-chip"
+      className={styles.wfPathChip}
       title={link.line !== undefined
         ? link.endLine !== undefined
           ? t("打开文件 {path} · 第 {line}–{endLine} 行", { path: link.path, line: link.line, endLine: link.endLine })

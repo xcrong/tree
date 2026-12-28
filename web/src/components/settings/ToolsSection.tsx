@@ -7,6 +7,8 @@ import { getToolsState, setToolsDisabled, toErrorMessage } from "../../api/clien
 import { useT } from "../../i18n";
 import { log } from "../../log";
 import type { ToolInfo, ToolsState } from "../../types";
+import styles from "./settings.module.css";
+import ui from "../ui.module.css";
 
 const DESC_LIMIT = 140;
 
@@ -15,12 +17,12 @@ function ToolDescription({ text }: { text: string }) {
   const [expanded, setExpanded] = useState(false);
   const isLong = text.length > DESC_LIMIT;
   return (
-    <div className="set-meta">
+    <div className={styles.setMeta}>
       {isLong && !expanded ? `${text.slice(0, DESC_LIMIT)}…` : text}
       {isLong ? (
         <>
           {" "}
-          <button type="button" className="btn is-ghost" onClick={() => setExpanded((v) => !v)}>
+          <button type="button" className={`${ui.btn} ${ui.isGhost}`} onClick={() => setExpanded((v) => !v)}>
             {expanded ? t("收起") : t("展开")}
           </button>
         </>
@@ -88,30 +90,30 @@ export default function ToolsSection({ online }: { online: boolean }) {
   const unregistered = shownState?.disabled.filter((n) => !registered.has(n)) ?? [];
 
   return (
-    <section className="set-section" aria-label={t("工具开关")}>
-      <div className="set-section-head">
-        <h3 className="set-h">{t("工具开关")}</h3>
-        <span className="set-note">
+    <section className={ui.setSection} aria-label={t("工具开关")}>
+      <div className={ui.setSectionHead}>
+        <h3 className={ui.setH}>{t("工具开关")}</h3>
+        <span className={ui.setNote}>
           {t("配置落 ~/.config/tree/config.toml 的 [tools] disabled，保存即热生效。")}
         </span>
       </div>
-      <p className="set-note">{t("关掉即拒：下一次请求工具消失，已有调用在执行点被拒。")}</p>
-      {shownError !== "" && <div className="set-error">{shownError}</div>}
+      <p className={ui.setNote}>{t("关掉即拒：下一次请求工具消失，已有调用在执行点被拒。")}</p>
+      {shownError !== "" && <div className={ui.setError}>{shownError}</div>}
       {shownState === null ? (
         shownError === "" ? (
-          <div className="set-empty">{t("加载中…")}</div>
+          <div className={ui.setEmpty}>{t("加载中…")}</div>
         ) : null
       ) : (
         <>
-          <h4 className="set-note">{t("已注册工具")}</h4>
+          <h4 className={ui.setNote}>{t("已注册工具")}</h4>
           {shownState.tools.length === 0 ? (
-            <div className="set-empty">{t("暂无已注册工具")}</div>
+            <div className={ui.setEmpty}>{t("暂无已注册工具")}</div>
           ) : (
-            <div className="set-list">
+            <div className={ui.setList}>
               {shownState.tools.map((tool) => (
-                <div className="set-card" key={tool.name}>
-                  <div className="set-card-head">
-                    <label className={`set-toggle-row${!online || saving ? " is-disabled" : ""}`}>
+                <div className={ui.setCard} key={tool.name}>
+                  <div className={styles.setCardHead}>
+                    <label className={`${styles.setToggleRow}${!online || saving ? ` ${styles.isDisabled}` : ""}`}>
                       <input
                         type="checkbox"
                         role="switch"
@@ -120,16 +122,16 @@ export default function ToolsSection({ online }: { online: boolean }) {
                         aria-label={t("切换工具 {name}", { name: tool.name })}
                         onChange={() => void toggle(tool, !tool.disabled)}
                       />
-                      <span className="set-toggle-text">
-                        <span className="set-toggle-title set-mono">{tool.name}</span>
+                      <span className={styles.setToggleText}>
+                        <span className={`${styles.setToggleTitle} ${ui.setMono}`}>{tool.name}</span>
                       </span>
                     </label>
                     {tool.readOnly ? (
-                      <span className="set-badge-ok">{t("只读")}</span>
+                      <span className={ui.setBadgeOk}>{t("只读")}</span>
                     ) : (
-                      <span className="set-kind">{t("读写")}</span>
+                      <span className={ui.setKind}>{t("读写")}</span>
                     )}
-                    {tool.disabled ? <span className="set-kind">{t("已禁用")}</span> : null}
+                    {tool.disabled ? <span className={ui.setKind}>{t("已禁用")}</span> : null}
                   </div>
                   {tool.description ? <ToolDescription text={tool.description} /> : null}
                 </div>
@@ -138,13 +140,13 @@ export default function ToolsSection({ online }: { online: boolean }) {
           )}
           {unregistered.length > 0 && (
             <>
-              <h4 className="set-note">{t("未注册但已禁用的工具")}</h4>
-              <p className="set-note">
+              <h4 className={ui.setNote}>{t("未注册但已禁用的工具")}</h4>
+              <p className={ui.setNote}>
                 {t("这些名字当前不在注册表中（例如尚未连接的 MCP 工具），仍按名禁用；连接后自动保持关闭。")}
               </p>
-              <div className="set-row">
+              <div className={ui.setRow}>
                 {unregistered.map((name) => (
-                  <span className="set-kind set-mono" key={name}>
+                  <span className={`${ui.setKind} ${ui.setMono}`} key={name}>
                     {name}
                   </span>
                 ))}

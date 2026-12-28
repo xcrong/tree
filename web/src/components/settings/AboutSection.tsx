@@ -5,6 +5,8 @@ import { fetchVersion } from "../../api/client";
 import { useT } from "../../i18n";
 import type { VersionInfo } from "../../types";
 import PixelTree from "../PixelTree";
+import styles from "./settings.module.css";
+import ui from "../ui.module.css";
 
 const REPO = "https://github.com/xcrong/tree";
 
@@ -44,7 +46,7 @@ export default function AboutSection({ online }: { online: boolean }) {
       : info.hasUpdate
         ? t("有新版 {latest}", { latest })
         : t("已是最新");
-  const statusCls = !online || !info ? "badge is-neutral" : info.hasUpdate ? "badge is-accent" : "badge is-ok";
+  const statusCls = !online || !info ? `${ui.badge} ${ui.isNeutral}` : info.hasUpdate ? `${ui.badge} ${ui.isAccent}` : `${ui.badge} ${ui.isOk}`;
   const links = [
     { label: t("仓库"), href: REPO, desc: t("xcrong/tree · 源码与 issue") },
     { label: t("发布记录"), href: `${REPO}/releases`, desc: t("历次版本与更新说明") },
@@ -60,57 +62,57 @@ export default function AboutSection({ online }: { online: boolean }) {
 
   return (
     <>
-      <section className="set-section" aria-label={t("关于 TreeAgent")}>
-        <div className="about-hero">
-          <span className="about-hero-mark" aria-hidden="true">
+      <section className={ui.setSection} aria-label={t("关于 TreeAgent")}>
+        <div className={styles.aboutHero}>
+          <span className={styles.aboutHeroMark} aria-hidden="true">
             <PixelTree kind="oak" scale={2.2} />
           </span>
-          <div className="about-hero-text">
-            <div className="about-hero-name">
+          <div className={styles.aboutHeroText}>
+            <div className={styles.aboutHeroName}>
               <span>TreeAgent</span>
-              <span className="badge is-neutral set-mono">tree</span>
-              <span className={`${statusCls} set-mono`}>v{current}</span>
+              <span className={`${ui.badge} ${ui.isNeutral} ${ui.setMono}`}>tree</span>
+              <span className={`${statusCls} ${ui.setMono}`}>v{current}</span>
             </div>
-            <div className="about-hero-tagline">World is a Tree.</div>
-            <p className="about-hero-desc">
+            <div className={styles.aboutHeroTagline}>World is a Tree.</div>
+            <p className={styles.aboutHeroDesc}>
               {t("自托管、浏览器里的编码智能体工作台：Branch → Thread → SubThread 分层委派，Go 后端内嵌 React 前端，单二进制即可本地或服务器上运行。")}
             </p>
           </div>
         </div>
       </section>
 
-      <section className="set-section" aria-label={t("版本信息")}>
-        <div className="set-section-head">
-          <h3 className="set-h">{t("版本")}</h3>
+      <section className={ui.setSection} aria-label={t("版本信息")}>
+        <div className={ui.setSectionHead}>
+          <h3 className={ui.setH}>{t("版本")}</h3>
         </div>
-        <div className="set-card">
-          <div className="about-kv">
-            <span className="about-kv-key">{t("当前版本")}</span>
-            <span className="about-kv-val set-mono">{current}</span>
+        <div className={ui.setCard}>
+          <div className={styles.aboutKv}>
+            <span className={styles.aboutKvKey}>{t("当前版本")}</span>
+            <span className={`${styles.aboutKvVal} ${ui.setMono}`}>{current}</span>
           </div>
           {latest && (
-            <div className="about-kv">
-              <span className="about-kv-key">{t("最新版本")}</span>
-              <span className="about-kv-val set-mono">{latest}</span>
+            <div className={styles.aboutKv}>
+              <span className={styles.aboutKvKey}>{t("最新版本")}</span>
+              <span className={`${styles.aboutKvVal} ${ui.setMono}`}>{latest}</span>
             </div>
           )}
           {date && (
-            <div className="about-kv">
-              <span className="about-kv-key">{t("发布时间")}</span>
-              <span className="about-kv-val set-mono">{date}</span>
+            <div className={styles.aboutKv}>
+              <span className={styles.aboutKvKey}>{t("发布时间")}</span>
+              <span className={`${styles.aboutKvVal} ${ui.setMono}`}>{date}</span>
             </div>
           )}
-          <div className="about-kv">
-            <span className="about-kv-key">{t("更新状态")}</span>
-            <span className="about-kv-val">{status}</span>
+          <div className={styles.aboutKv}>
+            <span className={styles.aboutKvKey}>{t("更新状态")}</span>
+            <span className={styles.aboutKvVal}>{status}</span>
           </div>
           {(info?.releaseName || info?.releaseBody) && (
-            <div className="set-fetch">
-              {info.releaseName && <div className="set-id">{info.releaseName}</div>}
-              {info.releaseBody && <pre className="about-notes">{info.releaseBody}</pre>}
+            <div className={styles.setFetch}>
+              {info.releaseName && <div className={styles.setId}>{info.releaseName}</div>}
+              {info.releaseBody && <pre className={styles.aboutNotes}>{info.releaseBody}</pre>}
               {info.releaseURL && (
-                <div className="set-row">
-                  <a className="btn-ghost" href={info.releaseURL} target="_blank" rel="noopener noreferrer" style={{ textDecoration: "none" }}>
+                <div className={ui.setRow}>
+                  <a className={ui.btnGhost} href={info.releaseURL} target="_blank" rel="noopener noreferrer" style={{ textDecoration: "none" }}>
                     {t("查看完整发布说明")}
                   </a>
                 </div>
@@ -120,29 +122,29 @@ export default function AboutSection({ online }: { online: boolean }) {
         </div>
       </section>
 
-      <section className="set-section" aria-label={t("相关链接")}>
-        <div className="set-section-head">
-          <h3 className="set-h">{t("链接")}</h3>
+      <section className={ui.setSection} aria-label={t("相关链接")}>
+        <div className={ui.setSectionHead}>
+          <h3 className={ui.setH}>{t("链接")}</h3>
         </div>
-        <div className="about-links">
+        <div className={styles.aboutLinks}>
           {links.map((l) => (
-            <a key={l.label} className="about-link" href={l.href} target="_blank" rel="noopener noreferrer">
-              <span className="about-link-title">{l.label}</span>
-              <span className="about-link-desc">{l.desc}</span>
+            <a key={l.label} className={styles.aboutLink} href={l.href} target="_blank" rel="noopener noreferrer">
+              <span className={styles.aboutLinkTitle}>{l.label}</span>
+              <span className={styles.aboutLinkDesc}>{l.desc}</span>
             </a>
           ))}
         </div>
       </section>
 
-      <section className="set-section" aria-label={t("技术栈")}>
-        <div className="set-section-head">
-          <h3 className="set-h">{t("技术栈")}</h3>
+      <section className={ui.setSection} aria-label={t("技术栈")}>
+        <div className={ui.setSectionHead}>
+          <h3 className={ui.setH}>{t("技术栈")}</h3>
         </div>
-        <div className="set-card">
+        <div className={ui.setCard}>
           {stack.map((s) => (
-            <div className="about-kv" key={s.k}>
-              <span className="about-kv-key">{s.k}</span>
-              <span className="about-kv-val">{s.v}</span>
+            <div className={styles.aboutKv} key={s.k}>
+              <span className={styles.aboutKvKey}>{s.k}</span>
+              <span className={styles.aboutKvVal}>{s.v}</span>
             </div>
           ))}
         </div>

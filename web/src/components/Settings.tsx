@@ -17,6 +17,8 @@ import ToolsSection from "./settings/ToolsSection";
 import UpdateSection from "./settings/UpdateSection";
 import { setLocalePref, useLocalePref, useT, type LocalePref } from "../i18n";
 import type { ThemeMode } from "../utils/theme";
+import styles from "./settings/settings.module.css";
+import ui from "./ui.module.css";
 
 export type SettingsTab = "general" | "providers" | "subthreads" | "tools" | "mcp" | "update" | "about";
 
@@ -203,65 +205,65 @@ export default function Settings({
   const isEditing = ps.editingId !== null;
 
   return (
-    <div className="set-wrap">
-      <div className="set-delta-layout">
-        <aside className="set-delta-side" aria-label={t("设置导航")}>
-          <nav className="set-delta-nav">
+    <div className={styles.setWrap}>
+      <div className={styles.setDeltaLayout}>
+        <aside className={styles.setDeltaSide} aria-label={t("设置导航")}>
+          <nav className={styles.setDeltaNav}>
             {NAV.map((id) => (
               <button
                 key={id}
                 aria-current={activeTab === id ? "true" : undefined}
-                className={`set-delta-item${activeTab === id ? " is-active" : ""}`}
+                className={`${styles.setDeltaItem}${activeTab === id ? ` ${styles.isActive}` : ""}`}
                 onClick={() => requestTabChange(id)}
               >
                 {navLabel[id]}
               </button>
             ))}
           </nav>
-          <div className="set-delta-foot">
-            <button className="btn is-ghost set-delta-footbtn" onClick={requestCloseSettings}>{t("关闭")}</button>
+          <div className={styles.setDeltaFoot}>
+            <button className={`${ui.btn} ${ui.isGhost} ${styles.setDeltaFootbtn}`} onClick={requestCloseSettings}>{t("关闭")}</button>
           </div>
         </aside>
-        <div className="set-delta-main">
-          {!online && <div className="set-error">{t("后端不可达")}</div>}
+        <div className={styles.setDeltaMain}>
+          {!online && <div className={ui.setError}>{t("后端不可达")}</div>}
           {discardFor === "settings" && (
-            <div className="set-row set-dirty-confirm" role="alertdialog" aria-label={t("放弃修改确认")}>
+            <div className={`${ui.setRow} ${styles.setDirtyConfirm}`} role="alertdialog" aria-label={t("放弃修改确认")}>
               <span>{t("放弃修改？")}</span>
-              <button type="button" className="btn is-danger" onClick={confirmDiscard}>
+              <button type="button" className={`${ui.btn} ${ui.isDanger}`} onClick={confirmDiscard}>
                 {t("放弃")}
               </button>
-              <button type="button" className="btn is-ghost" autoFocus onClick={cancelDiscard}>
+              <button type="button" className={`${ui.btn} ${ui.isGhost}`} autoFocus onClick={cancelDiscard}>
                 {t("继续")}
               </button>
             </div>
           )}
           {activeTab === "providers" && (
-            <section className="set-section" aria-label={t("供应商列表")}>
-              <div className="set-section-head">
-                <h3 className="set-h">{t("供应商")}</h3>
+            <section className={ui.setSection} aria-label={t("供应商列表")}>
+              <div className={ui.setSectionHead}>
+                <h3 className={ui.setH}>{t("供应商")}</h3>
                 {!ps.formOpen && (
-                  <button className="btn is-primary" onClick={ps.openCreate}>
+                  <button className={`${ui.btn} ${ui.isPrimary}`} onClick={ps.openCreate}>
                     {t("新建供应商")}
                   </button>
                 )}
               </div>
-              {ps.listError !== "" && <div className="set-error">{ps.listError}</div>}
+              {ps.listError !== "" && <div className={ui.setError}>{ps.listError}</div>}
               {ps.switchError !== "" && (
-                <div className="set-error" role="alert">
+                <div className={ui.setError} role="alert">
                   {ps.switchError}
                 </div>
               )}
               {providers.length === 0 ? (
-                <div className="set-empty">
+                <div className={ui.setEmpty}>
                   {t("还没有供应商，新建一个开始")}
                   {!ps.formOpen && (
-                    <button className="btn is-primary" onClick={ps.openCreate}>
+                    <button className={`${ui.btn} ${ui.isPrimary}`} onClick={ps.openCreate}>
                       {t("新建供应商")}
                     </button>
                   )}
                 </div>
               ) : (
-                <div className="set-list">
+                <div className={ui.setList}>
                   {providers.map((p) => (
                     <ProviderCard
                       key={p.id}
@@ -335,37 +337,37 @@ export default function Settings({
           {activeTab === "tools" && <ToolsSection online={online} />}
           {activeTab === "general" && (
             <>
-              <section className="set-section" aria-label={t("通用")}>
-                <div className="set-theme-block">
-                  <h3 className="set-h">{t("语言")}</h3>
-                  <div className="set-theme-cards" role="radiogroup" aria-label={t("语言")}>
+              <section className={ui.setSection} aria-label={t("通用")}>
+                <div className={styles.setThemeBlock}>
+                  <h3 className={ui.setH}>{t("语言")}</h3>
+                  <div className={styles.setThemeCards} role="radiogroup" aria-label={t("语言")}>
                     {LANG_OPTIONS.map((o) => (
                       <button
                         key={o.value}
                         type="button"
                         role="radio"
                         aria-checked={langPref === o.value}
-                        className={`set-theme-card${langPref === o.value ? " is-active" : ""}`}
+                        className={`${styles.setThemeCard}${langPref === o.value ? ` ${styles.isActive}` : ""}`}
                         onClick={() => setLocalePref(o.value)}
                       >
                         <span>{o.value === "system" ? t("跟随系统") : o.label}</span>
                       </button>
                     ))}
                   </div>
-                  <p className="set-note">
+                  <p className={ui.setNote}>
                     {t("默认跟随浏览器语言，可在这里固定为某一种。切换后界面立即生效。")}
                   </p>
                 </div>
-                <div className="set-theme-block">
-                  <h3 className="set-h">{t("主题")}</h3>
-                  <div className="set-theme-cards" role="radiogroup" aria-label={t("主题")}>
+                <div className={styles.setThemeBlock}>
+                  <h3 className={ui.setH}>{t("主题")}</h3>
+                  <div className={styles.setThemeCards} role="radiogroup" aria-label={t("主题")}>
                     {THEME_OPTIONS.map(({ value, icon }) => (
                       <button
                         key={value}
                         type="button"
                         role="radio"
                         aria-checked={ds.theme === value}
-                        className={`set-theme-card${ds.theme === value ? " is-active" : ""}`}
+                        className={`${styles.setThemeCard}${ds.theme === value ? ` ${styles.isActive}` : ""}`}
                         onClick={() => ds.handleThemeChange(value)}
                         title={themeTitle[value]}
                       >
@@ -374,11 +376,11 @@ export default function Settings({
                       </button>
                     ))}
                   </div>
-                  <p className="set-note">{t("跟随系统时随系统外观切换，无需 JS 监听。")}</p>
+                  <p className={ui.setNote}>{t("跟随系统时随系统外观切换，无需 JS 监听。")}</p>
                 </div>
-                <div className="set-general-block">
-                  <h3 className="set-h">{t("续跑")}</h3>
-                  <label className={`set-toggle-row${!online || !ds.defaults || ds.defaultsSaving ? " is-disabled" : ""}`}>
+                <div className={styles.setGeneralBlock}>
+                  <h3 className={ui.setH}>{t("续跑")}</h3>
+                  <label className={`${styles.setToggleRow}${!online || !ds.defaults || ds.defaultsSaving ? ` ${styles.isDisabled}` : ""}`}>
                     <input
                       type="checkbox"
                       checked={!!ds.defaults?.llmJudgeContinue}
@@ -386,18 +388,18 @@ export default function Settings({
                       onChange={(e) => void ds.handleLLMJudgeToggle(e.target.checked)}
                       aria-label={t("LLM 判定未完工续跑")}
                     />
-                    <span className="set-toggle-text">
-                      <span className="set-toggle-title">{t("LLM 判定未完工续跑（实验性）")}</span>
-                      <span className="set-note">
+                    <span className={styles.setToggleText}>
+                      <span className={styles.setToggleTitle}>{t("LLM 判定未完工续跑（实验性）")}</span>
+                      <span className={ui.setNote}>
                         {t("默认关闭。关闭时只按确定性信号续跑（冒号结尾、输出截断、空正文、未知工具提示）；打开后模型零工具调用收尾时还会额外用本 turn 同款模型判断是否烂尾并自动续跑，每轮多一次模型调用，仅在需要时手动打开。")}
                       </span>
                     </span>
                   </label>
-                  {ds.defaultsError !== "" && <div className="set-error">{ds.defaultsError}</div>}
+                  {ds.defaultsError !== "" && <div className={ui.setError}>{ds.defaultsError}</div>}
                 </div>
-                <div className="set-general-block">
-                  <h3 className="set-h">{t("思考强度")}</h3>
-                  <label className={`set-toggle-row${!online || !ds.defaults || ds.defaultsSaving ? " is-disabled" : ""}`}>
+                <div className={styles.setGeneralBlock}>
+                  <h3 className={ui.setH}>{t("思考强度")}</h3>
+                  <label className={`${styles.setToggleRow}${!online || !ds.defaults || ds.defaultsSaving ? ` ${styles.isDisabled}` : ""}`}>
                     <input
                       type="checkbox"
                       checked={!!ds.defaults?.autoThinkingEffort}
@@ -405,17 +407,17 @@ export default function Settings({
                       onChange={(e) => void ds.handleAutoThinkingEffortToggle(e.target.checked)}
                       aria-label={t("每 turn 自动判定思考强度")}
                     />
-                    <span className="set-toggle-text">
-                      <span className="set-toggle-title">{t("每 turn 自动判定思考强度")}</span>
-                      <span className="set-note">
+                    <span className={styles.setToggleText}>
+                      <span className={styles.setToggleTitle}>{t("每 turn 自动判定思考强度")}</span>
+                      <span className={ui.setNote}>
                         {t("默认关闭。开启后每 turn 开始时用 worker 模型按最后一条用户消息自动判定本轮思考强度，并覆盖底栏所选档位（不改底栏设置）；每 turn 多一次判官模型调用，仅本 turn 生效。")}
                       </span>
                     </span>
                   </label>
                 </div>
-                <div className="set-general-block">
-                  <h3 className="set-h">{t("自动重试")}</h3>
-                  <label className={`set-toggle-row${!online || !ds.defaults || ds.defaultsSaving ? " is-disabled" : ""}`}>
+                <div className={styles.setGeneralBlock}>
+                  <h3 className={ui.setH}>{t("自动重试")}</h3>
+                  <label className={`${styles.setToggleRow}${!online || !ds.defaults || ds.defaultsSaving ? ` ${styles.isDisabled}` : ""}`}>
                     <input
                       type="checkbox"
                       checked={ds.defaults?.retryEnabled !== false}
@@ -423,9 +425,9 @@ export default function Settings({
                       onChange={(e) => void ds.handleRetryToggle(e.target.checked)}
                       aria-label={t("自动重试可恢复错误")}
                     />
-                    <span className="set-toggle-text">
-                      <span className="set-toggle-title">{t("自动重试可恢复错误")}</span>
-                      <span className="set-note">
+                    <span className={styles.setToggleText}>
+                      <span className={styles.setToggleTitle}>{t("自动重试可恢复错误")}</span>
+                      <span className={ui.setNote}>
                         {t("默认开启。API 调用遇到可恢复错误（断网、超时、限流、5xx）时按指数退避自动重试，最多 20 次、单次等待封顶 8 秒，遵循服务端 Retry-After 且超上限直接失败；重试期间底栏显示进度，可随时停止。次数与等待可在 config.toml 的 [defaults] 调整。")}
                       </span>
                     </span>

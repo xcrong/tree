@@ -7,6 +7,8 @@ import { getMCPServers, toErrorMessage } from "../../api/client";
 import { useT } from "../../i18n";
 import { log } from "../../log";
 import type { MCPServerInfo } from "../../types";
+import styles from "./settings.module.css";
+import ui from "../ui.module.css";
 
 export default function McpSection({ online }: { online: boolean }) {
   const t = useT();
@@ -39,52 +41,52 @@ export default function McpSection({ online }: { online: boolean }) {
   const shownServers = online ? servers : null;
 
   return (
-    <section className="set-section" aria-label={t("MCP 服务器")}>
-      <div className="set-section-head">
-        <h3 className="set-h">{t("MCP 服务器")}</h3>
-        <span className="set-note">{t("只读展示 · 配置文件 ~/.config/tree/mcp.toml，改后重启生效")}</span>
+    <section className={ui.setSection} aria-label={t("MCP 服务器")}>
+      <div className={ui.setSectionHead}>
+        <h3 className={ui.setH}>{t("MCP 服务器")}</h3>
+        <span className={ui.setNote}>{t("只读展示 · 配置文件 ~/.config/tree/mcp.toml，改后重启生效")}</span>
       </div>
-      {shownError !== "" && <div className="set-error">{shownError}</div>}
+      {shownError !== "" && <div className={ui.setError}>{shownError}</div>}
       {shownServers === null ? (
         shownError === "" ? (
-          <div className="set-empty">{t("加载中…")}</div>
+          <div className={ui.setEmpty}>{t("加载中…")}</div>
         ) : null
       ) : shownServers.length === 0 ? (
-        <div className="set-empty">{t("暂无服务器")}</div>
+        <div className={ui.setEmpty}>{t("暂无服务器")}</div>
       ) : (
-        <div className="set-list">
+        <div className={ui.setList}>
           {shownServers.map((s) => (
-            <div className="set-card" key={s.id}>
-              <div className="set-card-head">
-                <span className="set-id">{s.id}</span>
+            <div className={ui.setCard} key={s.id}>
+              <div className={styles.setCardHead}>
+                <span className={styles.setId}>{s.id}</span>
                 {s.connected ? (
-                  <span className="set-badge-ok">{t("已连接")}</span>
+                  <span className={ui.setBadgeOk}>{t("已连接")}</span>
                 ) : s.enabled ? (
-                  <span className="set-kind">{t("未连接")}</span>
+                  <span className={ui.setKind}>{t("未连接")}</span>
                 ) : (
-                  <span className="set-kind">{t("已禁用")}</span>
+                  <span className={ui.setKind}>{t("已禁用")}</span>
                 )}
               </div>
-              <div className="set-meta set-mono">{s.url}</div>
-              {s.error ? <div className="set-error">{s.error}</div> : null}
+              <div className={`${styles.setMeta} ${ui.setMono}`}>{s.url}</div>
+              {s.error ? <div className={ui.setError}>{s.error}</div> : null}
               {s.tools && s.tools.length > 0 ? (
-                <div className="set-models">
+                <div className={styles.setModels}>
                   {s.tools.map((tool) => (
-                    <div className="set-card-head" key={tool.registeredName}>
-                      <span className="set-id set-mono">{tool.registeredName}</span>
+                    <div className={styles.setCardHead} key={tool.registeredName}>
+                      <span className={`${styles.setId} ${ui.setMono}`}>{tool.registeredName}</span>
                       {tool.readOnly ? (
-                        <span className="set-badge-ok">{t("只读")}</span>
+                        <span className={ui.setBadgeOk}>{t("只读")}</span>
                       ) : (
-                        <span className="set-kind">{t("读写")}</span>
+                        <span className={ui.setKind}>{t("读写")}</span>
                       )}
                       {tool.description ? (
-                        <span className="set-meta">{tool.description}</span>
+                        <span className={styles.setMeta}>{tool.description}</span>
                       ) : null}
                     </div>
                   ))}
                 </div>
               ) : (
-                <div className="set-note">{t("暂无工具")}</div>
+                <div className={ui.setNote}>{t("暂无工具")}</div>
               )}
             </div>
           ))}

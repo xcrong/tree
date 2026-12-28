@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import styles from "./CommentsRail.module.css";
 import type { CommentInfo } from "../types";
 import { useT } from "../i18n";
 import { useCommentsContext } from "./CommentsContext";
@@ -198,7 +199,7 @@ function CommentsRail({
         }
       }
     });
-    for (const el of rail.querySelectorAll<HTMLElement>(".comment-card[data-comment-id]")) ro.observe(el);
+    for (const el of rail.querySelectorAll<HTMLElement>(`.${styles.commentCard}[data-comment-id]`)) ro.observe(el);
     return () => ro.disconnect();
   }, [cardIdsSig, railVisible]);
 
@@ -227,10 +228,10 @@ function CommentsRail({
   };
 
   return (
-    <div className="comments-rail" ref={railRef} aria-label={t("边注评论")}>
+    <div className={styles.commentsRail} ref={railRef} aria-label={t("边注评论")}>
       {measure.lines.length > 0 && (
         <svg
-          className="comments-leader-lines"
+          className={styles.commentsLeaderLines}
           style={{ left: -RAIL_LEFT, width: measure.wrapWidth }}
           width={measure.wrapWidth}
           height={measure.svgHeight}
@@ -240,7 +241,7 @@ function CommentsRail({
           {measure.lines.map((l) => (
             <path
               key={l.id}
-              className={l.active ? "comment-leader is-active" : "comment-leader"}
+              className={l.active ? `${styles.commentLeader} ${styles.isActive}` : styles.commentLeader}
               d={leaderLinePath(l.x1, l.y1, l.x2, l.y2)}
             />
           ))}
@@ -250,21 +251,21 @@ function CommentsRail({
         <div
           key={c.id}
           data-comment-id={c.id}
-          className={`comment-card${c.status === "resolved" ? " is-resolved" : ""}${c.id === activeId ? " is-active" : ""}`}
+          className={`${styles.commentCard}${c.status === "resolved" ? ` ${styles.isResolved}` : ""}${c.id === activeId ? ` ${styles.isActive}` : ""}`}
           style={{ top: measure.positions.get(c.id) ?? 0 }}
         >
           {/* 跳转做成卡片主区按钮、动作按钮同级：div role=button 内嵌 button 会让
               键盘 Space/Enter 被父层 preventDefault 抢走，操作按钮无法键盘触达。 */}
-          <button type="button" className="comment-card-main" title={c.excerpt} onClick={() => handleCardClick(c)}>
-            <span className="comment-excerpt">{c.excerpt}</span>
-            <span className="comment-body">{c.body}</span>
+          <button type="button" className={styles.commentCardMain} title={c.excerpt} onClick={() => handleCardClick(c)}>
+            <span className={styles.commentExcerpt}>{c.excerpt}</span>
+            <span className={styles.commentBody}>{c.body}</span>
           </button>
-          <div className="comment-meta">
-            <span className="comment-time">{timeText(c.createdAt)}</span>
-            <span className="comment-actions">
+          <div className={styles.commentMeta}>
+            <span className={styles.commentTime}>{timeText(c.createdAt)}</span>
+            <span className={styles.commentActions}>
               <button
                 type="button"
-                className="comment-action"
+                className={styles.commentAction}
                 onClick={() =>
                   insertQuoteIntoThread(threadId, {
                     text: c.excerpt,
@@ -278,17 +279,17 @@ function CommentsRail({
               </button>
               <button
                 type="button"
-                className="comment-action"
+                className={styles.commentAction}
                 onClick={() => void ctx.update(c.id, { status: c.status === "open" ? "resolved" : "open" })}
               >
                 {c.status === "open" ? t("已解决") : t("重新打开")}
               </button>
               {confirmId === c.id ? (
-                <span className="comment-confirm">
+                <span className={styles.commentConfirm}>
                   {t("确认删除？")}
                   <button
                     type="button"
-                    className="comment-action is-danger"
+                    className={`${styles.commentAction} ${styles.isDanger}`}
                     onClick={() => {
                       setConfirmId(null);
                       void ctx.remove(c.id);
@@ -296,12 +297,12 @@ function CommentsRail({
                   >
                     {t("删除")}
                   </button>
-                  <button type="button" className="comment-action" onClick={() => setConfirmId(null)}>
+                  <button type="button" className={styles.commentAction} onClick={() => setConfirmId(null)}>
                     {t("取消")}
                   </button>
                 </span>
               ) : (
-                <button type="button" className="comment-action" onClick={() => setConfirmId(c.id)}>
+                <button type="button" className={styles.commentAction} onClick={() => setConfirmId(c.id)}>
                   {t("删除")}
                 </button>
               )}

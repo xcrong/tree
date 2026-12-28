@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useT } from "../i18n";
 import { copyText } from "../utils/clipboard";
 import { insertIntoThread } from "./tailInsert";
+import shellStyles from "./shell.module.css";
 
 // 瞬态反馈（已复制 / 复制失败 / 已填入）的存续时长：与代码块复制钮同口径 1.8s。
 const FEEDBACK_MS = 1800;
@@ -62,11 +63,11 @@ export default function MsgActions({
   const inserted = feedback === "inserted";
 
   return (
-    <div className="msg-actions" role="group" aria-label={t("{scope}的操作", { scope })}>
+    <div className={shellStyles.msgActions} role="group" aria-label={t("{scope}的操作", { scope })}>
       {hasText && (
         <button
           type="button"
-          className={`msg-action-btn${copied ? " is-ok" : failed ? " is-danger" : ""}`}
+          className={`${shellStyles.msgActionBtn}${copied ? ` ${shellStyles.isOk}` : failed ? ` ${shellStyles.isDanger}` : ""}`}
           aria-label={copied ? t("已复制") : failed ? t("复制失败") : t("复制{scope}", { scope })}
           title={copied ? t("已复制") : failed ? t("复制失败，请再试一次") : t("复制{scope}全文", { scope })}
           onClick={() => {
@@ -79,7 +80,7 @@ export default function MsgActions({
       {hasText && (
         <button
           type="button"
-          className={`msg-action-btn${inserted ? " is-ok" : ""}`}
+          className={`${shellStyles.msgActionBtn}${inserted ? ` ${shellStyles.isOk}` : ""}`}
           aria-label={inserted ? t("已填入输入框") : t("把{scope}填入输入框", { scope })}
           title={t("追加进输入框")}
           onClick={() => {
@@ -93,7 +94,7 @@ export default function MsgActions({
       {onFork && (
         <button
           type="button"
-          className="msg-action-btn"
+          className={shellStyles.msgActionBtn}
           aria-label={t("从此处分叉")}
           title={t("以这条用户消息为结尾创建新 Thread")}
           onClick={onFork}

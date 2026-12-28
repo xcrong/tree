@@ -3,6 +3,8 @@ import { attachmentUrl } from "../api/client";
 import { log } from "../log";
 import { ZoomableImage } from "./ImageLightbox";
 import { useT } from "../i18n";
+import ui from "./ui.module.css";
+import streamStyles from "./stream.module.css";
 
 // toolrun：一次工具调用回合（Delta 式 `Ran N commands ›`）。
 // 纯 React 组件，不再依赖 BlockNote 的 createReactBlockSpec。
@@ -37,19 +39,19 @@ export function ToolRunView({ summary, items, threadId }: { summary: string; ite
   const [open, setOpen] = useState(false);
   const failed = items.some((it) => it.isErr);
   return (
-    <div className={`toolrun${failed ? " failed" : ""}`}>
+    <div className={`${streamStyles.toolrun}${failed ? ` ${streamStyles.failed}` : ""}`}>
       <button
-        className="toolrun-head"
+        className={streamStyles.toolrunHead}
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
         title={open ? t("折叠工具输出") : t("展开工具输出")}
       >
-        <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
-        <span className="toolrun-summary">{summary || "tools"}</span>
-        <span className="badge is-neutral toolrun-count">{items.length}</span>
+        <span className={streamStyles.toolrunChev}>{open ? "⌄" : "›"}</span>
+        <span className={streamStyles.toolrunSummary}>{summary || "tools"}</span>
+        <span className={`${ui.badge} ${ui.isNeutral} ${streamStyles.toolrunCount}`}>{items.length}</span>
       </button>
       {open && (
-        <div className="toolrun-body">
+        <div className={streamStyles.toolrunBody}>
           {items.map((it, i) => (
             <ToolItemView key={i} it={it} threadId={threadId} defaultOpen={items.length === 1 || it.isErr} />
           ))}
@@ -115,16 +117,16 @@ export function parseEditDiff(output: string): EditDiffRow[] | null {
 function EditDiffView({ output }: { output: string }) {
   const t = useT();
   const rows = parseEditDiff(output);
-  if (!rows) return <pre className="terminal-out" tabIndex={0} role="region" aria-label={t("终端输出")}>{output || "(empty)"}</pre>;
+  if (!rows) return <pre className={streamStyles.terminalOut} tabIndex={0} role="region" aria-label={t("终端输出")}>{output || "(empty)"}</pre>;
   return (
-    <div className="diff" tabIndex={0} role="region" aria-label={t("代码差异")}>
+    <div className={streamStyles.diff} tabIndex={0} role="region" aria-label={t("代码差异")}>
       {rows.map((r, i) => {
-        if (r.kind === "hunk") return <div key={i} className="diff-hunk">{r.text || " "}</div>;
-        if (r.kind === "add") return <div key={i} className="diff-add">{r.text || " "}</div>;
-        if (r.kind === "del") return <div key={i} className="diff-del">{r.text || " "}</div>;
-        if (r.kind === "ctx") return <div key={i} className="diff-ctx">{r.text || " "}</div>;
-        if (r.kind === "head") return <div key={i} className="diff-head">{r.text || " "}</div>;
-        return <div key={i} className="diff-plain">{r.text || " "}</div>;
+        if (r.kind === "hunk") return <div key={i} className={streamStyles.diffHunk}>{r.text || " "}</div>;
+        if (r.kind === "add") return <div key={i} className={streamStyles.diffAdd}>{r.text || " "}</div>;
+        if (r.kind === "del") return <div key={i} className={streamStyles.diffDel}>{r.text || " "}</div>;
+        if (r.kind === "ctx") return <div key={i} className={streamStyles.diffCtx}>{r.text || " "}</div>;
+        if (r.kind === "head") return <div key={i} className={streamStyles.diffHead}>{r.text || " "}</div>;
+        return <div key={i} className={streamStyles.diffPlain}>{r.text || " "}</div>;
       })}
     </div>
   );
@@ -352,12 +354,12 @@ function CodemodeView({ code, output }: { code: string | null; output: string })
   return (
     <>
       {code !== null && code !== "" && (
-        <div className="codemode-code-wrap">
-          <div className="codemode-label">js</div>
-          <pre className="codemode-code" tabIndex={0} role="region" aria-label={t("代码")}>{code}</pre>
+        <div className={streamStyles.codemodeCodeWrap}>
+          <div className={streamStyles.codemodeLabel}>js</div>
+          <pre className={streamStyles.codemodeCode} tabIndex={0} role="region" aria-label={t("代码")}>{code}</pre>
         </div>
       )}
-      <pre className="terminal-out" tabIndex={0} role="region" aria-label={t("终端输出")}>{output || "(empty)"}</pre>
+      <pre className={streamStyles.terminalOut} tabIndex={0} role="region" aria-label={t("终端输出")}>{output || "(empty)"}</pre>
     </>
   );
 };
@@ -390,32 +392,32 @@ export function ToolItemView({ it, defaultOpen, threadId }: { it: ToolItem; defa
   const content = writeContent(it);
   const code = it.name === "codemode" ? codemodeCode(it) : null;
   return (
-    <div className={`terminal${it.isErr ? " err" : it.pending ? " pending" : ""}`}>
+    <div className={`${streamStyles.terminal}${it.isErr ? ` ${streamStyles.err}` : it.pending ? ` ${streamStyles.pending}` : ""}`}>
       <button
-        className="terminal-cmd terminal-toggle"
+        className={`${streamStyles.terminalCmd} ${streamStyles.terminalToggle}`}
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
         title={open ? t("折叠该条输出") : t("展开该条输出")}
       >
-        <span className="toolrun-chev">{open ? "⌄" : "›"}</span>
-        <span className="prompt">$</span>
-        <span className="cmd-name">{it.name}</span>
-        {it.isErr && <span className="badge is-danger tool-failed-label">{t("失败")}</span>}
+        <span className={streamStyles.toolrunChev}>{open ? "⌄" : "›"}</span>
+        <span className={streamStyles.prompt}>$</span>
+        <span className={streamStyles.cmdName}>{it.name}</span>
+        {it.isErr && <span className={`${ui.badge} ${ui.isDanger} ${streamStyles.toolFailedLabel}`}>{t("失败")}</span>}
         {!it.isErr && it.pending && (
           <span
-            className="badge is-neutral tool-pending-label"
+            className={`${ui.badge} ${ui.isNeutral} ${streamStyles.toolPendingLabel}`}
             title={t("等待工具结果，已运行 {elapsed}", { elapsed: formatElapsed(pendingSeconds) })}
           >
             {t("待结果 · {elapsed}", { elapsed: formatElapsed(pendingSeconds) })}
           </span>
         )}
-        {argPreview && <code className="cmd-args">{argPreview}</code>}
+        {argPreview && <code className={streamStyles.cmdArgs}>{argPreview}</code>}
       </button>
       {open && (
         <>
           {fullArgsText && (
-            <div className="terminal-cmd">
-              <code className="cmd-args cmd-args-full">{fullArgsText}</code>
+            <div className={streamStyles.terminalCmd}>
+              <code className={`${streamStyles.cmdArgs} ${streamStyles.cmdArgsFull}`}>{fullArgsText}</code>
             </div>
           )}
           {it.name === "codemode" ? (
@@ -423,13 +425,13 @@ export function ToolItemView({ it, defaultOpen, threadId }: { it: ToolItem; defa
           ) : it.name === "edit" ? (
             <EditDiffView output={it.output} />
           ) : content !== null ? (
-            <pre className="terminal-out" tabIndex={0} role="region" aria-label={t("终端输出")}>{content || "(empty)"}</pre>
+            <pre className={streamStyles.terminalOut} tabIndex={0} role="region" aria-label={t("终端输出")}>{content || "(empty)"}</pre>
           ) : (
             <>
-              <pre className="terminal-out" tabIndex={0} role="region" aria-label={t("终端输出")}>{it.output || "(empty)"}</pre>
+              <pre className={streamStyles.terminalOut} tabIndex={0} role="region" aria-label={t("终端输出")}>{it.output || "(empty)"}</pre>
               {it.attId && threadId && (
-                <div className="user-images tool-image">
-                  <ZoomableImage className="user-thumb" src={attachmentUrl(threadId, it.attId)} alt={it.mime || it.attId} loading="lazy" />
+                <div className={`${streamStyles.userImages} ${streamStyles.toolImage}`}>
+                  <ZoomableImage className={streamStyles.userThumb} src={attachmentUrl(threadId, it.attId)} alt={it.mime || it.attId} loading="lazy" />
                 </div>
               )}
             </>

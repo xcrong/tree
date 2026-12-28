@@ -24,6 +24,9 @@ import { StatusBlock } from "./PixelBlock";
 import { Icon } from "./icons";
 import { InflightBadge } from "./InflightBadge";
 import type { InflightData } from "../hooks/useInflight";
+import ui from "./ui.module.css";
+import styles from "./git/git.module.css";
+import shellStyles from "./shell.module.css";
 
 // 状态栏用量即选中项（Thread/SubThread）元数据 usage（累计值）：空=未产生用量，展示占位“—”。
 type UsageProp = ThreadUsage | null | undefined;
@@ -62,7 +65,7 @@ function UsageStats({
     (input === 0 && output === 0 && (cached == null || cached === 0));
   if (noData) {
     return (
-      <span className="status-item dim" title={t("暂无用量")}>
+      <span className={`${shellStyles.statusItem} ${shellStyles.dim}`} title={t("暂无用量")}>
         —
       </span>
     );
@@ -85,30 +88,30 @@ function UsageStats({
       ? t("输入 {fresh}（共 {input}，命中 {hit} 已排除） / 输出 {output}{rateText}{tpsTextFull}（累计，{storeText}）", { fresh: fresh ?? "—", input, hit, output: output ?? "—", rateText, tpsTextFull, storeText })
       : t("输入 {fresh} / 输出 {output}{hitText}{rateText}{tpsTextFull}（累计，{storeText}）", { fresh: fresh ?? input ?? "—", output: output ?? "—", hitText, rateText, tpsTextFull, storeText });
   return (
-    <span className="status-item dim usage-stats" title={full} aria-label={full}>
-      <span className="usage-item" title={showHit && input != null ? t("输入 {fresh}（共 {input}，命中 {hit} 已排除）", { fresh: fresh ?? "—", input, hit }) : t("输入 {n}", { n: fresh ?? "—" })}>
+    <span className={`${shellStyles.statusItem} ${shellStyles.dim} ${shellStyles.usageStats}`} title={full} aria-label={full}>
+      <span className={shellStyles.usageItem} title={showHit && input != null ? t("输入 {fresh}（共 {input}，命中 {hit} 已排除）", { fresh: fresh ?? "—", input, hit }) : t("输入 {n}", { n: fresh ?? "—" })}>
         <Icon name="arrow-up" size={12} strokeWidth={2} />
         <span>{formatCompact(fresh)}</span>
       </span>
-      <span className="usage-item" title={t("输出 {n}", { n: output ?? "—" })}>
+      <span className={shellStyles.usageItem} title={t("输出 {n}", { n: output ?? "—" })}>
         <Icon name="arrow-down" size={12} strokeWidth={2} />
         <span>{formatCompact(output)}</span>
       </span>
       {showHit && (
-        <span className="usage-item" title={t("缓存命中 {n}", { n: hit })}>
-          <span className="usage-hit">Hit</span>
+        <span className={shellStyles.usageItem} title={t("缓存命中 {n}", { n: hit })}>
+          <span className={shellStyles.usageHit}>Hit</span>
           <span>{formatCompact(hit)}</span>
         </span>
       )}
       {cacheRate && (
-        <span className="usage-item" title={t("缓存命中率 {rate}（命中 {cached} / 输入共 {input}）", { rate: cacheRate, cached: cached ?? "—", input: input ?? "—" })}>
-          <span className="usage-hit">{t("缓存率")}</span>
+        <span className={shellStyles.usageItem} title={t("缓存命中率 {rate}（命中 {cached} / 输入共 {input}）", { rate: cacheRate, cached: cached ?? "—", input: input ?? "—" })}>
+          <span className={shellStyles.usageHit}>{t("缓存率")}</span>
           <span>{cacheRate}</span>
         </span>
       )}
       {showTps && (
-        <span className="usage-item" title={t("生成速度 {tps} TPS（上轮输出 ÷ 流时长，含首 token 等待）", { tps: tpsText ?? "—" })}>
-          <span className="usage-hit">TPS</span>
+        <span className={shellStyles.usageItem} title={t("生成速度 {tps} TPS（上轮输出 ÷ 流时长，含首 token 等待）", { tps: tpsText ?? "—" })}>
+          <span className={shellStyles.usageHit}>TPS</span>
           <span>{tpsText}</span>
         </span>
       )}
@@ -149,16 +152,16 @@ function ContextPanel({
     ? t("尚无上轮真值，上限 {limit}，阈值 {threshold}", { limit: limit > 0 ? limit : t("未知"), threshold: threshold > 0 ? threshold : t("未知") })
     : t("已用 {used}，上限 {limit}，阈值 {threshold}", { used, limit: limit > 0 ? limit : t("未知"), threshold: threshold > 0 ? threshold : t("未知") });
   return (
-    <div id={id} className="ctx-panel" role="group" aria-label={t("上下文容量详情")}>
-      <div className="ctx-panel-top">
-        <div className="ctx-window-label">{t("上下文窗口")}</div>
-        <div className="ctx-bar" role="img" aria-label={barLabel}>
-          <span className="ctx-bar-zone" style={{ width: `${thresholdPctOfLimit}%` }} />
-          <span className={`ctx-bar-used${overThreshold ? " over" : ""}`} style={{ width: `${usedPctOfLimit}%` }} />
-          {showTick ? <span className="ctx-bar-tick" style={{ left: `${thresholdPctOfLimit}%` }} /> : null}
+    <div id={id} className={shellStyles.ctxPanel} role="group" aria-label={t("上下文容量详情")}>
+      <div className={shellStyles.ctxPanelTop}>
+        <div className={shellStyles.ctxWindowLabel}>{t("上下文窗口")}</div>
+        <div className={shellStyles.ctxBar} role="img" aria-label={barLabel}>
+          <span className={shellStyles.ctxBarZone} style={{ width: `${thresholdPctOfLimit}%` }} />
+          <span className={`${shellStyles.ctxBarUsed}${overThreshold ? ` ${shellStyles.over}` : ""}`} style={{ width: `${usedPctOfLimit}%` }} />
+          {showTick ? <span className={shellStyles.ctxBarTick} style={{ left: `${thresholdPctOfLimit}%` }} /> : null}
         </div>
-        <div className="ctx-window-labels">
-          <span className="ctx-window-used">
+        <div className={shellStyles.ctxWindowLabels}>
+          <span className={shellStyles.ctxWindowUsed}>
             {noTruth
               ? t("尚无上轮真值")
               : `${formatCompact(used)} / ${limit > 0 ? formatCompact(limit) : t("未知")}`}
@@ -168,14 +171,14 @@ function ContextPanel({
           </span>
         </div>
         {limitSource === "default" && limit > 0 ? (
-          <div className="ctx-panel-line warn">{t("上限为默认估算值，非模型档案真值")}</div>
+          <div className={`${shellStyles.ctxPanelLine} ${shellStyles.warn}`}>{t("上限为默认估算值，非模型档案真值")}</div>
         ) : null}
         {limit <= 0 || limitSource === "unknown" ? (
-          <div className="ctx-panel-line warn">{t("上限未知，按默认估算，不触发压缩保证")}</div>
+          <div className={`${shellStyles.ctxPanelLine} ${shellStyles.warn}`}>{t("上限未知，按默认估算，不触发压缩保证")}</div>
         ) : null}
       </div>
-      <div className="ctx-panel-bottom">
-        <div className="ctx-panel-line">{t("累计用量")}</div>
+      <div className={shellStyles.ctxPanelBottom}>
+        <div className={shellStyles.ctxPanelLine}>{t("累计用量")}</div>
         <UsageStats usage={usage} isSubThread={isSubThread} />
       </div>
     </div>
@@ -219,6 +222,7 @@ export function ContextTree({
   // （如 209.4k/300k=69.8% 舍入 70%），>90% 危险；色值全走 --tree-status-* token。
   const ratioPct = threshold > 0 ? thresholdPct : percent;
   const level = noTruth || ratioPct == null ? "unknown" : ratioPct > 90 ? "danger" : ratioPct >= 70 ? "warn" : "ok";
+  const levelCls = { ok: "", warn: shellStyles.warn, danger: shellStyles.danger, unknown: shellStyles.unknown }[level];
   const sourceNote =
     limitKnown
       ? t("上限来自模型档案")
@@ -243,10 +247,10 @@ export function ContextTree({
   const clipY = 16 - (fillPct * 16) / 100;
   const clipH = (fillPct * 16) / 100;
   return (
-    <span ref={wrapRef} className="ctx-tree-wrap" onMouseEnter={onEnter} onMouseLeave={onLeave}>
+    <span ref={wrapRef} className={shellStyles.ctxTreeWrap} onMouseEnter={onEnter} onMouseLeave={onLeave}>
       <button
         type="button"
-        className="icon-btn status-icon-btn ctx-tree-btn"
+        className={`${ui.iconBtn} ${shellStyles.statusIconBtn} ${shellStyles.ctxTreeBtn}`}
         onClick={onTogglePin}
         onFocus={onFocus}
         onBlur={onLeave}
@@ -254,8 +258,8 @@ export function ContextTree({
         aria-controls={open ? panelId : undefined}
         aria-label={title}
       >
-        <span className={`ctx-tree ${level}`} aria-hidden="true">
-          <svg viewBox="0 0 16 16" width="18" height="18" className="ctx-tree-svg">
+        <span className={levelCls ? `${shellStyles.ctxTree} ${levelCls}` : shellStyles.ctxTree} aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="18" height="18" className={shellStyles.ctxTreeSvg}>
             <defs>
               <clipPath id={clipId}>
                 <rect x="0" y={clipY} width="16" height={clipH} />
@@ -263,24 +267,24 @@ export function ContextTree({
               </clipPath>
             </defs>
             {/* 冠部淡底常驻：低占用时整树仍读得出形状，不只剩细轮廓 */}
-            <path className="ctx-tree-base" d={CTX_TREE_CANOPY} />
+            <path className={shellStyles.ctxTreeBase} d={CTX_TREE_CANOPY} />
             <g clipPath={`url(#${clipId})`}>
-              <path className="ctx-tree-body" d={CTX_TREE_CANOPY} />
-              <rect className="ctx-tree-hi" x="5" y="6" width="2" height="1" />
-              <rect className="ctx-tree-hi" x="4" y="8" width="1" height="1" />
-              <rect className="ctx-tree-lo" x="10" y="9" width="2" height="1" />
-              <rect className="ctx-tree-lo" x="9" y="10" width="2" height="1" />
-              <rect className="ctx-tree-trunk" x="7" y="12" width="2" height="2" />
-              <rect className="ctx-tree-trunk" x="6" y="14" width="4" height="1" />
-              <rect className="ctx-tree-trunk-hi" x="7" y="12" width="1" height="2" />
-              <rect className="ctx-tree-trunk-lo" x="8" y="12" width="1" height="2" />
+              <path className={shellStyles.ctxTreeBody} d={CTX_TREE_CANOPY} />
+              <rect className={shellStyles.ctxTreeHi} x="5" y="6" width="2" height="1" />
+              <rect className={shellStyles.ctxTreeHi} x="4" y="8" width="1" height="1" />
+              <rect className={shellStyles.ctxTreeLo} x="10" y="9" width="2" height="1" />
+              <rect className={shellStyles.ctxTreeLo} x="9" y="10" width="2" height="1" />
+              <rect className={shellStyles.ctxTreeTrunk} x="7" y="12" width="2" height="2" />
+              <rect className={shellStyles.ctxTreeTrunk} x="6" y="14" width="4" height="1" />
+              <rect className={shellStyles.ctxTreeTrunkHi} x="7" y="12" width="1" height="2" />
+              <rect className={shellStyles.ctxTreeTrunkLo} x="8" y="12" width="1" height="2" />
             </g>
-            <path className="ctx-tree-outline" d={CTX_TREE_CANOPY} />
-            <path className="ctx-tree-trunk-outline" d={CTX_TREE_TRUNK_OUTLINE} />
-            <rect className="ctx-tree-ground" x="2" y="15" width="12" height="1" />
+            <path className={shellStyles.ctxTreeOutline} d={CTX_TREE_CANOPY} />
+            <path className={shellStyles.ctxTreeTrunkOutline} d={CTX_TREE_TRUNK_OUTLINE} />
+            <rect className={shellStyles.ctxTreeGround} x="2" y="15" width="12" height="1" />
           </svg>
         </span>
-        <span className={`ctx-tree-pct ${level}`}>{percent != null ? `${percent}%` : "—"}</span>
+        <span className={levelCls ? `${shellStyles.ctxTreePct} ${levelCls}` : shellStyles.ctxTreePct}>{percent != null ? `${percent}%` : "—"}</span>
       </button>
       {open ? <ContextPanel id={panelId} ctx={ctx} usage={usage} isSubThread={isSubThread} /> : null}
     </span>
@@ -339,50 +343,50 @@ export function GitStatus({
     <>
       <button
         type="button"
-        className="status-item dim git-status"
+        className={`${shellStyles.statusItem} ${shellStyles.dim} ${styles.gitStatus}`}
         title={t("查看工作区改动（{full}）", { full })}
         aria-label={t("查看工作区改动（{full}）", { full })}
         onClick={handleOpenDiffClick}
       >
-        <span className={dirty ? "git-branch is-dirty" : "git-branch"} title={dirty ? t("{branch}（有未提交改动）", { branch }) : branch}>
+        <span className={dirty ? `${styles.gitBranch} ${styles.isDirty}` : styles.gitBranch} title={dirty ? t("{branch}（有未提交改动）", { branch }) : branch}>
           {branch}
           {dirty ? "*" : ""}
         </span>
         {hash ? (
-          <span className="git-hash" title={`commit ${hash}`}>
+          <span className={styles.gitHash} title={`commit ${hash}`}>
             {hash}
           </span>
         ) : null}
         {ahead > 0 ? (
-          <span className="git-item" title={t("领先上游 {n} 个提交", { n: ahead })}>
+          <span className={styles.gitItem} title={t("领先上游 {n} 个提交", { n: ahead })}>
             <Icon name="arrow-up" size={12} strokeWidth={2} />
             <span>{ahead}</span>
           </span>
         ) : null}
         {behind > 0 ? (
-          <span className="git-item" title={t("落后上游 {n} 个提交", { n: behind })}>
+          <span className={styles.gitItem} title={t("落后上游 {n} 个提交", { n: behind })}>
             <Icon name="arrow-down" size={12} strokeWidth={2} />
             <span>{behind}</span>
           </span>
         ) : null}
         {modified > 0 ? (
-          <span className="git-item" title={t("已跟踪改动 {modified}（暂存 {staged} + 未暂存 {unstaged}）", { modified, staged, unstaged })}>
-            <span className="git-mod">~{modified}</span>
+          <span className={styles.gitItem} title={t("已跟踪改动 {modified}（暂存 {staged} + 未暂存 {unstaged}）", { modified, staged, unstaged })}>
+            <span className={styles.gitMod}>~{modified}</span>
           </span>
         ) : null}
         {untracked > 0 ? (
-          <span className="git-item" title={t("未跟踪文件 {n} 个", { n: untracked })}>
-            <span className="git-untracked">?{untracked}</span>
+          <span className={styles.gitItem} title={t("未跟踪文件 {n} 个", { n: untracked })}>
+            <span className={styles.gitUntracked}>?{untracked}</span>
           </span>
         ) : null}
         {ins > 0 ? (
-          <span className="git-item" title={t("新增 {n} 行", { n: ins })}>
-            <span className="git-add">+{ins}</span>
+          <span className={styles.gitItem} title={t("新增 {n} 行", { n: ins })}>
+            <span className={styles.gitAdd}>+{ins}</span>
           </span>
         ) : null}
         {del > 0 ? (
-          <span className="git-item" title={t("删除 {n} 行", { n: del })}>
-            <span className="git-del">-{del}</span>
+          <span className={styles.gitItem} title={t("删除 {n} 行", { n: del })}>
+            <span className={styles.gitDel}>-{del}</span>
           </span>
         ) : null}
       </button>
@@ -392,10 +396,10 @@ export function GitStatus({
         busy={!!busy}
         inflight={action ?? null}
         workdir={workdir}
-        buttonClassName="icon-btn status-icon-btn git-action"
+        buttonClassName={`${ui.iconBtn} ${shellStyles.statusIconBtn} ${styles.gitAction}`}
         onAction={handleAction}
       />
-      <span className="status-div" aria-hidden="true">
+      <span className={shellStyles.statusDiv} aria-hidden="true">
         |
       </span>
     </>
@@ -573,17 +577,17 @@ function StatusBar({
     copyFeedback && copyFeedback.forWorkdir === workdir ? (copyFeedback.ok ? "ok" : "err") : null;
 
   return (
-    <footer className="statusbar">
-      <div className="status-left">
-        <span className="status-item" title={isIdle ? t("后端空闲") : t("后端：{text}", { text: backendText })}>
-          <span className={`status-dot ${dotCls}`}>
+    <footer className={shellStyles.statusbar}>
+      <div className={shellStyles.statusLeft}>
+        <span className={shellStyles.statusItem} title={isIdle ? t("后端空闲") : t("后端：{text}", { text: backendText })}>
+          <span className={`${shellStyles.statusDot} ${dotCls}`}>
             <StatusBlock status={statusForDot(dotCls)} />
           </span>
-          {!isIdle && <span className="status-item dim status-backend">{backendText}</span>}
+          {!isIdle && <span className={`${shellStyles.statusItem} ${shellStyles.dim} ${shellStyles.statusBackend}`}>{backendText}</span>}
         </span>
         {canStop ? (
           <button
-            className="icon-btn status-icon-btn"
+            className={`${ui.iconBtn} ${shellStyles.statusIconBtn}`}
             onClick={onStop}
             disabled={!!stopping || !!pausing}
             title={stopping ? t("停止中…") : t("停止当前 Thread")}
@@ -594,7 +598,7 @@ function StatusBar({
         ) : null}
         {(canPause || pausing) ? (
           <button
-            className="icon-btn status-icon-btn"
+            className={`${ui.iconBtn} ${shellStyles.statusIconBtn}`}
             onClick={onPause}
             disabled={!!pausing || !!stopping}
             title={pausing ? t("暂停中…") : t("暂停当前 Thread")}
@@ -608,21 +612,21 @@ function StatusBar({
         {onToggleBtw && btwAvailable ? (
           <button
             type="button"
-            className={btwOpen ? "icon-btn status-icon-btn btw-entry is-open" : "icon-btn status-icon-btn btw-entry"}
+            className={btwOpen ? `${ui.iconBtn} ${shellStyles.statusIconBtn} ${shellStyles.btwEntry} ${shellStyles.isOpen}` : `${ui.iconBtn} ${shellStyles.statusIconBtn} ${shellStyles.btwEntry}`}
             onClick={onToggleBtw}
             aria-pressed={!!btwOpen}
             aria-label={t("旁路提问")}
             title={btwRunning ? t("旁路提问运行中（点击展开面板）") : t("旁路提问（/btw 也可以打开）")}
           >
             <Icon name="side-question" size={14} />
-            {btwRunning ? <span className="btw-entry-dot" aria-hidden="true" /> : null}
+            {btwRunning ? <span className={shellStyles.btwEntryDot} aria-hidden="true" /> : null}
           </button>
         ) : null}
         {workdir ? (
-          <span className="status-path-wrap">
+          <span className={shellStyles.statusPathWrap}>
             <button
               type="button"
-              className="status-item dim status-path"
+              className={`${shellStyles.statusItem} ${shellStyles.dim} ${shellStyles.statusPath}`}
               title={copyState === "err" ? t("复制失败，点击重试") : t("点击复制路径：{path}", { path: workdir })}
               aria-label={copyState === "err" ? t("复制路径失败，点击重试：{path}", { path: workdir }) : t("复制路径：{path}", { path: workdir })}
               onClick={handleCopyPathClick}
@@ -630,7 +634,7 @@ function StatusBar({
               {workdir}
             </button>
             {copyState ? (
-              <span className={copyState === "ok" ? "status-path-copied ok" : "status-path-copied err"} role="status">
+              <span className={copyState === "ok" ? `${shellStyles.statusPathCopied} ${shellStyles.ok}` : `${shellStyles.statusPathCopied} ${shellStyles.err}`} role="status">
                 {copyState === "ok" ? t("已复制") : t("复制失败，点击重试")}
               </span>
             ) : null}
@@ -639,8 +643,8 @@ function StatusBar({
         <GitStatus git={git} busy={gitBusy} action={gitAction} onGitAction={onGitAction} onOpenDiff={onOpenDiff} workdir={workdir} />
         <ContextTree ctx={context ?? null} usage={usage} isSubThread={isSubThread} />
       </div>
-      <div className="status-right">
-        <label className="status-item" title={disabled ? (disabledHint || t("SubThread 模型请在设置的「默认模型」配")) : t("供应商 / 模型（只改当前 Thread 的模型；默认模型在设置页配）")}>
+      <div className={shellStyles.statusRight}>
+        <label className={shellStyles.statusItem} title={disabled ? (disabledHint || t("SubThread 模型请在设置的「默认模型」配")) : t("供应商 / 模型（只改当前 Thread 的模型；默认模型在设置页配）")}>
           <select value={selectedValue} onChange={handleSelect} disabled={!live || !!disabled} aria-label={t("供应商 / 模型")}>
             {(!live || selectedValue === "") && (
               <option key="" value="">
@@ -655,11 +659,11 @@ function StatusBar({
           </select>
         </label>
         <label
-          className="status-item"
+          className={shellStyles.statusItem}
           title={disabled ? (disabledHint || t("SubThread 思考强度请在设置的「默认模型」配")) : `${t("思考强度（只改当前 Thread；默认模型在设置页配）")} · Shift+Tab`}
         >
           <select
-            className="status-thinking-select"
+            className={shellStyles.statusThinkingSelect}
             value={shownThinkingEffort}
             onChange={handleThinkingChange}
             disabled={!live || !!disabled}

@@ -11,6 +11,8 @@ import { useGitGate } from "../../hooks/useGitBusyGate";
 import { log } from "../../log";
 import type { GitChangeStatus } from "../../types";
 import { Icon } from "../icons";
+import styles from "./git.module.css";
+import ui from "../ui.module.css";
 
 // Git 视图（crossh 风格 6 页）跨页共用的小件：提示、工具条、确认条、状态字形、栏宽拖拽。
 // 窄屏（<900px）单列：列表与详情互斥显示、详情带返回钮（与 crossh compact 布局同口径）。
@@ -65,7 +67,7 @@ export function PaneResizer({ width, onWidth }: { width: number; onWidth: (w: nu
   const t = useT();
   return (
     <div
-      className="gv-resizer"
+      className={styles.gvResizer}
       role="separator"
       aria-orientation="vertical"
       aria-label={t("调整列表栏宽")}
@@ -87,13 +89,13 @@ export function PaneResizer({ width, onWidth }: { width: number; onWidth: (w: nu
 }
 
 export function Hint({ text }: { text: string }) {
-  return <div className="gv-hint">{text}</div>;
+  return <div className={styles.gvHint}>{text}</div>;
 }
 
 export function OpError({ text }: { text: string }) {
   if (text === "") return null;
   return (
-    <div className="gv-op-error" role="alert">
+    <div className={styles.gvOpError} role="alert">
       {text}
     </div>
   );
@@ -109,24 +111,24 @@ export function ConfirmBar({
   children: ReactNode;
 }) {
   return (
-    <div className="gv-confirm" role="alert">
-      <div className="gv-confirm-text">
-        <div className="gv-confirm-title">{title}</div>
-        {detail ? <div className="gv-confirm-detail">{detail}</div> : null}
+    <div className={styles.gvConfirm} role="alert">
+      <div className={styles.gvConfirmText}>
+        <div className={styles.gvConfirmTitle}>{title}</div>
+        {detail ? <div className={styles.gvConfirmDetail}>{detail}</div> : null}
       </div>
-      <div className="gv-confirm-actions">{children}</div>
+      <div className={styles.gvConfirmActions}>{children}</div>
     </div>
   );
 }
 
 // 状态字形配色沿用 crossh：修改 warn / 新增与重命名 accent / 删除与冲突 danger / 未跟踪 faint。
 const GLYPH_TONE: Record<GitChangeStatus, string> = {
-  M: "gv-glyph-mod",
-  A: "gv-glyph-add",
-  D: "gv-glyph-del",
-  R: "gv-glyph-ren",
-  "!": "gv-glyph-conflict",
-  "?": "gv-glyph-untracked",
+  M: styles.gvGlyphMod,
+  A: styles.gvGlyphAdd,
+  D: styles.gvGlyphDel,
+  R: styles.gvGlyphRen,
+  "!": styles.gvGlyphConflict,
+  "?": styles.gvGlyphUntracked,
 };
 
 // 字形本身对读屏是哑的：配一段 sr-only 文字，状态才不只靠形状/颜色表达。
@@ -142,10 +144,10 @@ export function StatusGlyph({ status }: { status: GitChangeStatus }) {
   };
   return (
     <>
-      <span className={`gv-glyph ${GLYPH_TONE[status]}`} aria-hidden="true">
+      <span className={`${styles.gvGlyph} ${GLYPH_TONE[status]}`} aria-hidden="true">
         {status}
       </span>
-      <span className="sr-only">{glyphLabel[status]}</span>
+      <span className={ui.srOnly}>{glyphLabel[status]}</span>
     </>
   );
 }
@@ -160,9 +162,9 @@ export function splitPath(path: string): { base: string; dir: string } {
 export function StatPair({ insertions, deletions }: { insertions: number; deletions: number }) {
   if (insertions === 0 && deletions === 0) return null;
   return (
-    <span className="gv-stat">
-      <span className="git-add">+{insertions}</span>
-      <span className="git-del">−{deletions}</span>
+    <span className={styles.gvStat}>
+      <span className={styles.gitAdd}>+{insertions}</span>
+      <span className={styles.gitDel}>−{deletions}</span>
     </span>
   );
 }
@@ -172,7 +174,7 @@ export function RefreshButton({ loading, onRefresh }: { loading: boolean; onRefr
   return (
     <button
       type="button"
-      className="gv-icon-btn"
+      className={styles.gvIconBtn}
       title={t("刷新")}
       aria-label={t("刷新")}
       disabled={loading}

@@ -14,6 +14,8 @@ import { QUOTE_NODE, sanitizeQuoteAttrs } from "./quoteBlock";
 import { quoteSnippet } from "./quoteText";
 import { useCommentsContext } from "./CommentsContext";
 import { useT } from "../i18n";
+import ui from "./ui.module.css";
+import streamStyles from "./stream.module.css";
 
 // TailInput 的编辑器扩展件：行内 ghost、图片块节点视图与草稿装回纯函数。
 // 与宿主组件同属尾部输入块，只是宿主还背着草稿节流/发送/斜杠面板状态，故单独成文件。
@@ -49,18 +51,18 @@ export const SlashInlineGhost = Extension.create({
             const ghost = slashGhostKey.getState(state);
             if (!ghost || (ghost.suffix === "" && ghost.desc === "")) return DecorationSet.empty;
             const dom = document.createElement("span");
-            dom.className = "slash-inline-ghost";
+            dom.className = streamStyles.slashInlineGhost;
             dom.setAttribute("aria-hidden", "true");
             dom.contentEditable = "false";
             if (ghost.suffix) {
               const suffix = document.createElement("span");
-              suffix.className = "slash-inline-ghost-suffix";
+              suffix.className = streamStyles.slashInlineGhostSuffix;
               suffix.textContent = ghost.suffix;
               dom.appendChild(suffix);
             }
             if (ghost.desc) {
               const desc = document.createElement("span");
-              desc.className = "slash-inline-ghost-desc";
+              desc.className = streamStyles.slashInlineGhostDesc;
               desc.textContent = ghost.desc;
               dom.appendChild(desc);
             }
@@ -112,17 +114,17 @@ function TailImageView(props: NodeViewProps) {
   const pid = node.attrs.pid as number | null;
   const [previewOpen, setPreviewOpen] = useState(false);
   return (
-    <NodeViewWrapper className={error ? "tail-image-block tail-image-block-error" : "tail-image-block"}>
+    <NodeViewWrapper className={error ? `${streamStyles.tailImageBlock} ${streamStyles.tailImageBlockError}` : streamStyles.tailImageBlock}>
       <img src={src} alt={alt || t("粘贴图片")} draggable={false} />
       {/* 单击图片是编辑器选中语义，放大只走显式按钮，不抢选中/删除流。 */}
       {previewOpen && src && <ImageLightbox src={src} alt={alt || t("粘贴图片")} onClose={() => setPreviewOpen(false)} />}
-      {uploading && <span className="tail-image-mask">{t("上传中…")}</span>}
-      {error && <span className="tail-image-error-note" title={error}>{error}</span>}
+      {uploading && <span className={streamStyles.tailImageMask}>{t("上传中…")}</span>}
+      {error && <span className={streamStyles.tailImageErrorNote} title={error}>{error}</span>}
       {error && (
-        <span className="tail-image-actions">
+        <span className={streamStyles.tailImageActions}>
           <button
             type="button"
-            className="btn-ghost"
+            className={ui.btnGhost}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               if (typeof pid === "number") ctx?.retry(pid);
@@ -131,7 +133,7 @@ function TailImageView(props: NodeViewProps) {
           >
             {t("重试")}
           </button>
-          <button type="button" className="btn-ghost" onMouseDown={(e) => e.preventDefault()} onClick={() => deleteNode()}>
+          <button type="button" className={ui.btnGhost} onMouseDown={(e) => e.preventDefault()} onClick={() => deleteNode()}>
             {t("删除")}
           </button>
         </span>
@@ -139,7 +141,7 @@ function TailImageView(props: NodeViewProps) {
       {!uploading && !error && src && (
         <>
           <button
-            className="tail-image-remove tail-image-zoom"
+            className={`${streamStyles.tailImageRemove} ${streamStyles.tailImageZoom}`}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setPreviewOpen(true)}
             title={t("放大查看")}
@@ -148,7 +150,7 @@ function TailImageView(props: NodeViewProps) {
             <Icon name="expand" size={11} strokeWidth={1.8} />
           </button>
           <button
-            className="tail-image-remove"
+            className={streamStyles.tailImageRemove}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => deleteNode()}
             title={t("移除图片")}
@@ -193,11 +195,11 @@ function TailQuoteView(props: NodeViewProps) {
   const linked = commentId !== "" && ctx !== null;
   const [open, setOpen] = useState(false);
   return (
-    <NodeViewWrapper className="tail-quote-block" contentEditable={false}>
-      <div className="tail-quote-row">
+    <NodeViewWrapper className={streamStyles.tailQuoteBlock} contentEditable={false}>
+      <div className={streamStyles.tailQuoteRow}>
         <button
           type="button"
-          className="tail-quote-label"
+          className={streamStyles.tailQuoteLabel}
           aria-expanded={linked ? undefined : open}
           title={linked ? t("跳到评论") : (open ? t("收起引文") : t("展开引文"))}
           onMouseDown={(e) => e.preventDefault()}
@@ -209,12 +211,12 @@ function TailQuoteView(props: NodeViewProps) {
             setOpen((v) => !v);
           }}
         >
-          <span className="tail-quote-tag">{t("引用前文")}</span>
-          <span className="tail-quote-snippet">{quoteSnippet(text)}</span>
+          <span className={streamStyles.tailQuoteTag}>{t("引用前文")}</span>
+          <span className={streamStyles.tailQuoteSnippet}>{quoteSnippet(text)}</span>
         </button>
         <button
           type="button"
-          className="tail-quote-remove"
+          className={streamStyles.tailQuoteRemove}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => deleteNode()}
           title={t("移除引用块")}
@@ -225,8 +227,8 @@ function TailQuoteView(props: NodeViewProps) {
       </div>
       {!linked && open && (
         <>
-          <div className="tail-quote-src">{text}</div>
-          <div className="tail-quote-comment">{comment}</div>
+          <div className={streamStyles.tailQuoteSrc}>{text}</div>
+          <div className={streamStyles.tailQuoteComment}>{comment}</div>
         </>
       )}
     </NodeViewWrapper>

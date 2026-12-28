@@ -2,6 +2,7 @@
 // 无 items 时不渲染（空 Thread / 无 user 段）；窄屏由 CSS 直接隐藏。
 
 import { useT } from "../i18n";
+import shellStyles from "./shell.module.css";
 
 export interface NavItem {
   id: string;
@@ -21,19 +22,19 @@ export default function MessageNav({
   const t = useT();
   if (items.length === 0) return null;
   return (
-    <nav className="msg-nav" aria-label={t("用户消息目录")}>
+    <nav className={shellStyles.msgNav} aria-label={t("用户消息目录")}>
       {items.map((it) => {
         const isActive = it.id === activeId;
         return (
           <button
             key={it.id}
-            className={`msg-nav-item${isActive ? " is-active" : ""}`}
+            className={`${shellStyles.msgNavItem}${isActive ? ` ${shellStyles.isActive}` : ""}`}
             title={it.title}
             aria-current={isActive ? true : undefined}
             onClick={() => onJump(it.id)}
           >
-            <span className="msg-nav-label">{it.label}</span>
-            <span className="msg-nav-bar" aria-hidden="true" />
+            <span className={shellStyles.msgNavLabel}>{it.label}</span>
+            <span className={shellStyles.msgNavBar} aria-hidden="true" />
           </button>
         );
       })}

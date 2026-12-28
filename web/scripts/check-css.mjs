@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// check-css — DESIGN_SYSTEM.md §6/§8 校验口径固化进 lint（零依赖，只读：styles.css / styles/ 下 tokens.css、reset.css、vendor.css、comments.css、settings.css、gitview.css、mobile.css、files.css / src 下 ts(x)）。
+// check-css — DESIGN_SYSTEM.md §6/§8 校验口径固化进 lint（零依赖，只读：styles.css / styles/ 下 *.css 与 *.module.css（自动发现）/ src 下 ts(x)）。
 //
 // 分级取舍（写明在此，改分级先改这里）：
 // - 未定义 --tree-* 变量引用 = ERROR（exit 1）。引用可静态穷举：CSS 的 var(--tree-*)、
@@ -26,6 +26,15 @@
 //   都算已引用。被片段抑制的类单列一节输出，便于人工复核抑制是否过宽。
 // - *.test.ts(x) 不计入引用（测试字符串不是 shipped UI 的使用证据）。
 // - 外部/动态类用 CLASS_ALLOWLIST 豁免，每条注明理由；真实问题不要往里加。
+// - *.module.css：类名构建时哈希，不进全局双向名单。按 vite.config.ts 的
+//   localsConvention: "camelCaseOnly" 把 CSS kebab 类名映射为驼峰导出键
+//   （.comment-card → commentCard），只与 `import <ident> from "./X.module.css"`
+//   产生的 `<ident>.foo` / `<ident>["foo"]` 静态引用对账：module 内定义而全仓无引用
+//   / 静态引用而对应 module 未定义，均 WARN。静态不可判定的计算键
+//   （`<ident>[\`x-${y}\`]`、变量键）沿用全局口径：模板片段进前缀/后缀抑制，
+//   无片段可提取的动态键抑制该 module 的定义无引用侧，CLASS_ALLOWLIST 同样豁免；
+//   静态引用侧仍逐键查定义。module CSS 仍受 --tree-* / 裸 hex / !important 校验。
+// - className 模板静态段里的裸花括号（类名不可能含花括号）= 漏写 $ 的插值，WARN（真实事故见 ui.module.css 迁移）。
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -33,17 +42,39 @@ import { fileURLToPath } from "node:url";
 
 const WEB_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const SRC = join(WEB_ROOT, "src");
+// 全局（非 module）样式：styles.css 与 styles/ 下的 *.css 自动发现——新增/迁走一个域文件不用改本脚本。
+const STYLES_DIR = join(SRC, "styles");
 const CSS_PATHS = [
   join(SRC, "styles.css"),
-  join(SRC, "styles", "tokens.css"),
-  join(SRC, "styles", "reset.css"),
-  join(SRC, "styles", "vendor.css"),
-  join(SRC, "styles", "comments.css"),
-  join(SRC, "styles", "settings.css"),
-  join(SRC, "styles", "gitview.css"),
-  join(SRC, "styles", "mobile.css"),
-  join(SRC, "styles", "files.css"),
-];
+  ...readdirSync(STYLES_DIR)
+    .filter((name) => name.endsWith(".css") && !name.endsWith(".module.css"))
+    .sort()
+    .map((name) => join(STYLES_DIR, name)),
+].filter((p) => {
+  try {
+    return statSync(p).isFile();
+  } catch {
+    return false;
+  }
+});
+
+function walkCss(dir) {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    const st = statSync(p);
+    if (st.isDirectory()) out.push(...walkCss(p));
+    else if (name.endsWith(".module.css")) out.push(p);
+  }
+  return out;
+}
+const MODULE_CSS_PATHS = walkCss(SRC);
+const MODULE_SET = new Set(MODULE_CSS_PATHS);
+
+// 与 vite.config.ts 的 css.modules.localsConvention = "camelCaseOnly" 同口径：kebab 类名 → 驼峰导出键。
+function moduleKey(name) {
+  return name.toLowerCase().replace(/[^a-z0-9]+([a-z0-9])/g, (_, c) => c.toUpperCase());
+}
 
 // 外部库自加 / 运行时拼接、静态扫描注定看不见的类。每条理由必须能指到真实代码。
 const CLASS_ALLOWLIST = [
@@ -128,6 +159,26 @@ function stripCssComments(src) {
 
 // CSS 类定义：按 { } ; 切分 prelude，只在规则选择器 prelude 里取 .class。
 // @media/@supports 等分组与 @keyframes 内部不取类（keyframes 内是百分比/from/to，无类）。
+// :global(...) 里的类名属外部（第三方/全局），不是本 module 的导出键：同长抹成空格，保住行号。
+function stripGlobal(sel) {
+  let out = sel;
+  let from = 0;
+  for (;;) {
+    const i = out.indexOf(":global(", from);
+    if (i === -1) break;
+    let depth = 1;
+    let j = i + ":global(".length;
+    while (j < out.length && depth > 0) {
+      if (out[j] === "(") depth++;
+      else if (out[j] === ")") depth--;
+      j++;
+    }
+    out = out.slice(0, i) + " ".repeat(j - i) + out.slice(j);
+    from = j;
+  }
+  return out;
+}
+
 function extractCssClasses(css, starts) {
   const found = new Map(); // name -> line（首次）
   const stack = []; // "rule" | "group" | "skip"
@@ -152,8 +203,8 @@ function extractCssClasses(css, starts) {
         take = true;
       }
       if (take) {
-        // 选择器里的引号串（属性选择器值）先抹掉，防 [href*="a.b"] 误中类名
-        const noStr = pre.replace(/"[^"\n]*"|'[^'\n]*'/g, (m) => " ".repeat(m.length));
+        // 选择器里的引号串（属性选择器值）先抹掉，防 [href*="a.b"] 误中类名；:global(...) 里不是本 module 的键
+        const noStr = stripGlobal(pre).replace(/"[^"\n]*"|'[^'\n]*'/g, (m) => " ".repeat(m.length));
         const re = /\.(-?[_a-zA-Z][\w-]*)/g;
         let m;
         while ((m = re.exec(noStr)) !== null) note(m[1], bufStart + m.index);
@@ -435,8 +486,9 @@ function scanSource(src) {
   return { clean: clean.join(""), literals };
 }
 
-// 找从 { 开始的匹配 }（跳过字面量/正则跨度，模板整体算其字面量跨度）。
-function matchBrace(code, openIdx, spanByStart) {
+// 找从 openIdx 处开括号开始的匹配闭括号（跳过字面量/正则跨度，模板整体算其字面量跨度）。
+function matchDelim(code, openIdx, close, spanByStart) {
+  const open = code[openIdx];
   let depth = 0;
   let i = openIdx;
   while (i < code.length) {
@@ -446,8 +498,8 @@ function matchBrace(code, openIdx, spanByStart) {
       continue;
     }
     const c = code[i];
-    if (c === "{") depth++;
-    else if (c === "}") {
+    if (c === open) depth++;
+    else if (c === close) {
       depth--;
       if (depth === 0) return i;
     }
@@ -503,14 +555,19 @@ function main() {
   const tier2Tokens = new Set(); // 全仓字面量里出现过的 token（方向 A 从宽判定）
   const preFrags = new Set();
   const sufFrags = new Set();
+  const moduleDefs = new Map(); // modulePath -> Map<导出键, "file:line (.原始类名)">
+  const moduleRefs = new Map(); // modulePath -> Map<导出键, {where, ident}>
+  const moduleDyn = new Map(); // modulePath -> {pre:Set, suf:Set, opaque:boolean}
+  const missingModuleImports = [];
+  const strayBrace = []; // className 模板静态段里的裸花括号（漏写 $ 的插值），file:line
   const rawHex = []; // 裸 hex 颜色（tokens.css 之外）
   const bangImportant = []; // reduced-motion 块外的 !important
   let varRefCount = 0;
 
   const varRefRe = new RegExp(`var\\(\\s*(${VAR_NAME})`, "g");
 
-  // ---- CSS 侧 ----
-  for (const cssPath of CSS_PATHS) {
+  // ---- CSS 侧（module CSS 同样查变量/裸 hex/!important，但类名单独对账） ----
+  for (const cssPath of [...CSS_PATHS, ...MODULE_CSS_PATHS]) {
     const raw = readFileSync(cssPath, "utf8");
     const css = stripCssComments(raw);
     const starts = lineStartsOf(css);
@@ -525,8 +582,18 @@ function main() {
       varRefCount++;
       errors.push({ name: m[1], file, line: lineOf(starts, m.index) });
     }
-    for (const [name, line] of extractCssClasses(css, starts)) {
-      if (!cssClasses.has(name)) cssClasses.set(name, `${file}:${line}`);
+    const classes = extractCssClasses(css, starts);
+    if (MODULE_SET.has(cssPath)) {
+      const defs = new Map();
+      for (const [name, line] of classes) {
+        const key = moduleKey(name);
+        if (!defs.has(key)) defs.set(key, { where: `${file}:${line}`, original: name });
+      }
+      moduleDefs.set(cssPath, defs);
+    } else {
+      for (const [name, line] of classes) {
+        if (!cssClasses.has(name)) cssClasses.set(name, `${file}:${line}`);
+      }
     }
     if (!file.endsWith("styles/tokens.css")) {
       const hexLines = css.split("\n");
@@ -621,6 +688,71 @@ function main() {
       }
     }
 
+    // CSS Modules：import <ident> from "./X.module.css" → <ident>.foo / <ident>["foo"]
+    const importedModules = new Map(); // ident -> modulePath
+    const modImportRe = /\bimport\s+([\w$]+)\s+from\s+/g;
+    while ((m = modImportRe.exec(clean)) !== null) {
+      let p = m.index + m[0].length;
+      while (p < clean.length && /\s/.test(clean[p])) p++;
+      const lit = literals.find((l) => l.start === p && (l.kind === "sq" || l.kind === "dq"));
+      if (!lit) continue;
+      const spec = lit.parts.map((x) => x.text).join("");
+      if (!spec.endsWith(".module.css")) continue;
+      const resolved = join(dirname(filePath), spec);
+      if (!MODULE_SET.has(resolved)) {
+        missingModuleImports.push(`${m[1]} from "${spec}"（引用见 ${loc(m.index)}，找不到 module.css）`);
+        continue;
+      }
+      importedModules.set(m[1], resolved);
+    }
+
+    for (const [ident, modPath] of importedModules) {
+      if (!moduleRefs.has(modPath)) moduleRefs.set(modPath, new Map());
+      const refs = moduleRefs.get(modPath);
+      const record = (key) => {
+        if (CLASS_TOKEN.test(key) && !refs.has(key)) refs.set(key, { where: loc(m.index), ident });
+      };
+      const dynOf = () => {
+        if (!moduleDyn.has(modPath)) moduleDyn.set(modPath, { pre: new Set(), suf: new Set(), opaque: false });
+        return moduleDyn.get(modPath);
+      };
+      const useRe = new RegExp(`\\b${ident}\\s*(\\.|\\[)`, "g");
+      while ((m = useRe.exec(clean)) !== null) {
+        // import 路径字面量（如 "./components/ui.module.css" 里的 ui.module）不是导出键引用
+        if (literals.some((l) => (l.kind === "sq" || l.kind === "dq") && l.start < m.index && m.index < l.end)) continue;
+        if (m[1] === ".") {
+          const km = /^[\w$]+/.exec(clean.slice(m.index + m[0].length));
+          if (km) record(km[0]);
+        } else {
+          const p = m.index + m[0].length; // '[' 之后
+          const close = matchDelim(clean, p - 1, "]", spanByStart);
+          const raw = clean.slice(p, close);
+          const startInner = p + raw.length - raw.trimStart().length;
+          const endInner = p + raw.trimEnd().length;
+          const lit = literals.find(
+            (l) => l.start === startInner && l.end === endInner && (l.kind === "sq" || l.kind === "dq"),
+          );
+          if (lit) {
+            record(lit.parts.map((x) => x.text).join(""));
+          } else {
+            const dyn = dynOf();
+            const tpl = literals.find((l) => l.kind === "tpl" && l.start >= startInner && l.end <= endInner);
+            if (tpl) {
+              const frags = [];
+              templateTokens(tpl, [], frags);
+              for (const f of frags) {
+                if (f.text.length < 2) continue;
+                if (f.kind === "pre" || f.kind === "both") dyn.pre.add(f.text);
+                if (f.kind === "suf" || f.kind === "both") dyn.suf.add(f.text);
+              }
+            } else {
+              dyn.opaque = true;
+            }
+          }
+        }
+      }
+    }
+
     // className 站点 → 方向 B 静态类名
     const siteRe = /\bclassName\s*=(?!=)/g;
     while ((m = siteRe.exec(clean)) !== null) {
@@ -634,7 +766,7 @@ function main() {
         const lit = literals.find((l) => l.start === p);
         if (lit) for (const tok of plainTokens(lit)) note(tok);
       } else if (ch === "{") {
-        const end = matchBrace(clean, p, spanByStart);
+        const end = matchDelim(clean, p, "}", spanByStart);
         for (const lit of literals) {
           if (lit.kind === "re" || lit.start <= p || lit.start >= end) continue;
           if (isComparisonOperand(clean, lit)) continue;
@@ -642,6 +774,14 @@ function main() {
             const complete = [];
             templateTokens(lit, complete, []);
             for (const tok of complete) note(tok);
+            // 模板静态段里出现 { 或 } 只可能是漏写 $ 的插值（类名不可能含花括号）：
+            // 真实事故——`\`${ui.badge} {failed ? ${ui.isDanger} : ${ui.isOk}}\`` 渲染出垃圾类名且不报错。
+            for (const part of lit.parts) {
+              if (/[{}]/.test(part.text)) {
+                strayBrace.push(loc(lit.start));
+                break;
+              }
+            }
           } else {
             for (const tok of plainTokens(lit)) note(tok);
           }
@@ -711,6 +851,63 @@ function main() {
   for (const u of unstyled) console.log(`  WARN ${u}`);
   if (allowHitB.length > 0) console.log(`check-css: 允许清单豁免链到（tsx 引用侧）: ${allowHitB.join(", ")}`);
 
+  // ---- module 双向对账（WARN）：导出键 vs <ident>.foo / <ident>["foo"] ----
+  const modFragHit = (key, dyn) =>
+    Boolean(
+      dyn &&
+        (dyn.opaque ||
+          [...dyn.pre].some((f) => f.length >= 2 && key.startsWith(f)) ||
+          [...dyn.suf].some((f) => f.length >= 2 && key.endsWith(f))),
+    );
+  const moduleUnused = [];
+  const moduleSuppressed = [];
+  const moduleAllowA = [];
+  let moduleDefCount = 0;
+  for (const [modPath, defs] of [...moduleDefs.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    moduleDefCount += defs.size;
+    const refs = moduleRefs.get(modPath) ?? new Map();
+    const dyn = moduleDyn.get(modPath);
+    for (const [key, { where, original }] of [...defs.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
+      if (refs.has(key)) continue;
+      if (allowlisted(key) || allowlisted(original)) moduleAllowA.push(`${key}（${where}）`);
+      else if (modFragHit(key, dyn)) moduleSuppressed.push(`${key}（${where}）`);
+      else moduleUnused.push(`${key}（定义于 ${where} .${original}）`);
+    }
+  }
+  const moduleUnstyled = [];
+  const moduleAllowB = [];
+  let moduleRefCount = 0;
+  for (const [modPath, refs] of [...moduleRefs.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const defs = moduleDefs.get(modPath);
+    for (const [key, { where, ident }] of [...refs.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
+      moduleRefCount++;
+      if (defs?.has(key)) continue;
+      if (allowlisted(key)) moduleAllowB.push(`${ident}.${key}`);
+      else moduleUnstyled.push(`${ident}.${key}（引用见 ${where}）`);
+    }
+  }
+
+  console.log(
+    `check-css: module CSS ${moduleDefs.size} 个（定义 ${moduleDefCount} 键，静态引用 ${moduleRefCount} 处）`,
+  );
+  console.log(`check-css: [WARN] module 定义但全仓无引用 ${moduleUnused.length} 个:`);
+  for (const u of moduleUnused) console.log(`  WARN ${u}`);
+  if (moduleSuppressed.length > 0) {
+    console.log(
+      `check-css: 动态拼接可能引用（module 片段前缀/后缀已抑制）${moduleSuppressed.length} 个: ${moduleSuppressed.join(", ")}`,
+    );
+  }
+  if (moduleAllowA.length > 0) console.log(`check-css: 允许清单豁免链到（module 定义侧）: ${moduleAllowA.join(", ")}`);
+  console.log(`check-css: [WARN] module 引用但定义缺失 ${moduleUnstyled.length} 个:`);
+  for (const u of moduleUnstyled) console.log(`  WARN ${u}`);
+  if (moduleAllowB.length > 0) console.log(`check-css: 允许清单豁免链到（module 引用侧）: ${moduleAllowB.join(", ")}`);
+  if (missingModuleImports.length > 0) {
+    console.log(`check-css: [WARN] import 指向不存在的 module.css ${missingModuleImports.length} 处:`);
+    for (const u of missingModuleImports) console.log(`  WARN ${u}`);
+  }
+
+  console.log(`check-css: [WARN] className 模板静态段含裸花括号（疑似漏写 $ 插值）${strayBrace.length} 处:`);
+  for (const b of strayBrace) console.log(`  WARN ${b}`);
   console.log(`check-css: 裸 hex 颜色（tokens.css 之外，mask-image 行豁免）${rawHex.length} 处:`);
   for (const h of rawHex) console.log(`  ERROR ${h}`);
   console.log(`check-css: [WARN] !important（reduced-motion 块外）${bangImportant.length} 处:`);
