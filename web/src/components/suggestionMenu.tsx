@@ -69,7 +69,12 @@ function useSuggestionMenu<TItem>(
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
         const delta = event.key === "ArrowDown" ? 1 : -1;
-        setSelected((clampedSelected + delta + items.length) % items.length);
+        const next = (clampedSelected + delta + items.length) % items.length;
+        setSelected(next);
+        // 键盘一接管就清掉鼠标悬停候选：否则顶部悬停提示仍指旧项、与高亮打架。
+        setHover(null);
+        // 菜单限高内滚：把新选中项滚进视口，长列表键盘往下选才看得到选中哪条。
+        document.getElementById(menuOptionId(listboxId, next))?.scrollIntoView({ block: "nearest" });
         return true;
       }
       if (event.key === "Enter" || event.key === "Tab" || event.key === "ArrowRight") {

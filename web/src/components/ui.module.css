@@ -7,7 +7,7 @@
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 
 /* ---- 徽章基座与变体（含兼容别名，与变体共用同一规则） ---- */
-.badge, .set-badge-ok, .set-kind, .set-badge-warn, .set-badge-up { flex-shrink: 0; font-size: var(--tree-font-2xs); line-height: 1.4; padding: 1px 6px; border-radius: var(--tree-radius-sm); border: 1px solid transparent; white-space: nowrap; }
+.badge, .set-badge-ok, .set-kind, .set-badge-warn, .set-badge-up { flex-shrink: 0; font-size: var(--tree-font-2xs); line-height: 1.4; padding: 1px 6px; border-radius: var(--tree-radius-sm); border: 1px solid transparent; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .badge.is-ok, .set-badge-ok { color: var(--tree-status-ok); background: var(--tree-status-ok-bg); }
 .badge.is-danger { color: var(--tree-status-danger); background: var(--tree-status-danger-bg); }
 .badge.is-warn, .set-badge-warn { color: var(--tree-status-warn-text); border-color: var(--tree-status-warn); }
@@ -18,7 +18,7 @@
 /* ---- 按钮基座与图标钮旧名 ---- */
 .btn { background: none; border: none; padding: 0; cursor: pointer; font: inherit; color: inherit; min-height: 28px; }
 .btn:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 2px; }
-.icon-btn { background: none; border: 1px solid transparent; border-radius: 0; cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-dim); padding: 3px 7px; line-height: 1.5; min-width: 28px; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; }
+.icon-btn { background: none; border: 1px solid transparent; border-radius: 0; cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-dim); padding: 3px 7px; line-height: 1.5; min-width: 28px; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; transition: background-color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease), color var(--tree-duration) var(--tree-ease); }
 .icon-btn:hover:not(:disabled) { background: var(--tree-accent-press-bg); color: var(--tree-text-primary); border-color: var(--tree-border); }
 .icon-btn:active:not(:disabled) { background: var(--tree-accent-press-bg); filter: brightness(0.94); color: var(--tree-text-primary); border-color: var(--tree-border); }
 .icon-btn:disabled { opacity: 0.45; cursor: default; }
@@ -32,22 +32,25 @@
 :global([class*="brand-search"]) .set-input { width: 100%; }
 
 /* ---- 弹窗壳 ---- */
-.dialog-mask { position: fixed; inset: 0; background: var(--tree-mask); display: flex; align-items: center; justify-content: center; z-index: 50; padding: var(--tree-space-5); }
-.dialog { background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-xl); box-shadow: var(--tree-shadow-lg); padding: var(--tree-space-4); max-width: 560px; width: 100%; max-height: 85vh; overflow-y: auto; }
+/* 进场动效：只动 opacity/transform，不碰布局；reduced-motion 由下方块与全局兜底。 */
+@keyframes dialog-mask-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes dialog-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.dialog-mask { position: fixed; inset: 0; background: var(--tree-mask); display: flex; align-items: center; justify-content: center; z-index: 50; padding: var(--tree-space-5); animation: dialog-mask-in var(--tree-duration) var(--tree-ease); }
+.dialog { background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-xl); box-shadow: var(--tree-shadow-lg); padding: var(--tree-space-4); max-width: 560px; width: 100%; max-height: 85vh; overflow-y: auto; animation: dialog-in var(--tree-duration) var(--tree-ease); }
 
 /* ---- 按钮三态：WP21 变体（.btn.is-*）与旧名（.btn-*）共用同一规则 ---- */
 .btn.is-primary, .btn-primary, .btn.is-ghost, .btn-ghost, .btn.is-danger, .btn-danger { display: inline-flex; align-items: center; justify-content: center; gap: var(--tree-space-1); font-family: inherit; }
-.btn.is-primary, .btn-primary { background: var(--tree-accent); color: var(--tree-bg-panel); border: 1px solid transparent; border-radius: var(--tree-radius-md); padding: 5px var(--tree-space-3); cursor: pointer; font-size: var(--tree-font-xs); line-height: 1.5; min-height: 28px; }
+.btn.is-primary, .btn-primary { background: var(--tree-accent); color: var(--tree-bg-panel); border: 1px solid transparent; border-radius: var(--tree-radius-md); padding: 5px var(--tree-space-3); cursor: pointer; font-size: var(--tree-font-xs); line-height: 1.5; min-height: 28px; transition: filter var(--tree-duration) var(--tree-ease); }
 .btn.is-primary:hover:not(:disabled), .btn-primary:hover:not(:disabled) { filter: brightness(0.93); }
 .btn.is-primary:active:not(:disabled), .btn-primary:active:not(:disabled) { filter: brightness(0.88); }
-.btn.is-ghost, .btn-ghost { background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-primary); padding: 5px var(--tree-space-3); line-height: 1.5; min-height: 28px; }
+.btn.is-ghost, .btn-ghost { background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-primary); padding: 5px var(--tree-space-3); line-height: 1.5; min-height: 28px; transition: background-color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease), color var(--tree-duration) var(--tree-ease); }
 .btn.is-ghost:hover:not(:disabled), .btn-ghost:hover:not(:disabled) { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
 .btn.is-ghost:active:not(:disabled), .btn-ghost:active:not(:disabled) { background: var(--tree-accent-press-bg); border-color: var(--tree-accent); }
-.btn.is-danger, .btn-danger { background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-dim); padding: 5px var(--tree-space-3); line-height: 1.5; min-height: 28px; }
+.btn.is-danger, .btn-danger { background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-dim); padding: 5px var(--tree-space-3); line-height: 1.5; min-height: 28px; transition: background-color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease), color var(--tree-duration) var(--tree-ease), filter var(--tree-duration) var(--tree-ease); }
 .btn.is-danger:hover:not(:disabled), .btn-danger:hover:not(:disabled) { background: var(--tree-status-danger-bg); border-color: var(--tree-status-danger); color: var(--tree-status-danger); }
 .btn.is-danger.armed, .btn-danger.armed { background: var(--tree-status-danger); border-color: var(--tree-status-danger); color: var(--tree-bg-panel); }
 .btn.is-danger.armed:hover:not(:disabled), .btn-danger.armed:hover:not(:disabled) { filter: brightness(0.9); background: var(--tree-status-danger); color: var(--tree-bg-panel); }
-.btn.is-icon { background: none; border: 1px solid transparent; border-radius: 0; cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-dim); padding: 3px 7px; line-height: 1.5; min-width: 28px; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; }
+.btn.is-icon { background: none; border: 1px solid transparent; border-radius: 0; cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-dim); padding: 3px 7px; line-height: 1.5; min-width: 28px; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; transition: background-color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease), color var(--tree-duration) var(--tree-ease); }
 .btn.is-icon:hover:not(:disabled) { background: var(--tree-accent-press-bg); color: var(--tree-text-primary); border-color: var(--tree-border); }
 .btn.is-icon:active:not(:disabled) { background: var(--tree-accent-press-bg); filter: brightness(0.94); color: var(--tree-text-primary); border-color: var(--tree-border); }
 .btn.is-icon.danger:hover:not(:disabled) { background: var(--tree-status-danger-bg); color: var(--tree-status-danger); }
@@ -69,7 +72,7 @@
 .set-list { display: flex; flex-direction: column; gap: var(--tree-space-2); min-width: 0; }
 .set-card { border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); padding: var(--tree-space-3); display: flex; flex-direction: column; gap: var(--tree-space-1); min-width: 0; background: var(--tree-bg-panel); }
 .set-mono, .set-mono.set-input { font-family: var(--tree-font-mono); }
-.set-input { font-size: var(--tree-font-sm); font-family: inherit; color: var(--tree-text-primary); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: 6px var(--tree-space-2); width: 100%; max-width: 100%; min-width: 0; }
+.set-input { font-size: var(--tree-font-sm); font-family: inherit; color: var(--tree-text-primary); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: 6px var(--tree-space-2); width: 100%; max-width: 100%; min-width: 0; transition: border-color var(--tree-duration) var(--tree-ease), box-shadow var(--tree-duration) var(--tree-ease), background-color var(--tree-duration) var(--tree-ease); }
 .set-input:focus { outline: none; border-color: var(--tree-accent); box-shadow: var(--tree-focus-ring); }
 .set-input:disabled { background: var(--tree-input-disabled-bg); color: var(--tree-text-dim); cursor: not-allowed; }
 

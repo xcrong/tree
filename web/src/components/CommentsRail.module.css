@@ -59,7 +59,7 @@
   box-shadow: var(--tree-shadow-md);
   cursor: default;
   pointer-events: auto;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+  transition: border-color var(--tree-duration) var(--tree-ease), box-shadow var(--tree-duration) var(--tree-ease), opacity var(--tree-duration) var(--tree-ease);
 }
 
 .comment-card:hover {
@@ -153,6 +153,7 @@
   font-size: var(--tree-font-xs);
   color: var(--tree-accent);
   cursor: pointer;
+  transition: background-color var(--tree-duration) var(--tree-ease), color var(--tree-duration) var(--tree-ease);
 }
 
 .comment-action:hover {

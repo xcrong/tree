@@ -1,4 +1,4 @@
-import { memo, useContext, useState, createContext, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import { memo, useContext, useEffect, useRef, useState, createContext, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
@@ -103,13 +103,18 @@ const InPreContext = createContext(false);
 function CodeBlockBody({ children, ...rest }: Omit<PreProps, "node">) {
   const t = useT();
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  // 流式块重渲染 / 切 Thread 时组件会卸载，定时器不清会向已卸载组件写状态。
+  useEffect(() => () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+  }, []);
   const text = collectText(children).replace(/\n$/, "");
   return (
     <div className={streamStyles.codeBlockWrap}>
       <pre {...rest} tabIndex={0} role="region" aria-label={t("代码块")}>{children}</pre>
       <button
         type="button"
-        className={streamStyles.codeCopyBtn}
+        className={`${streamStyles.codeCopyBtn}${copied ? ` ${streamStyles.isOk}` : ""}`}
         aria-label={copied ? t("已复制") : t("复制代码")}
         title={copied ? t("已复制") : t("复制代码")}
         disabled={!text}
@@ -117,7 +122,11 @@ function CodeBlockBody({ children, ...rest }: Omit<PreProps, "node">) {
           void copyText(text).then((ok) => {
             if (ok) {
               setCopied(true);
-              window.setTimeout(() => setCopied(false), 1800);
+              if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+              timerRef.current = window.setTimeout(() => {
+                timerRef.current = null;
+                setCopied(false);
+              }, 1800);
             }
           });
         }}

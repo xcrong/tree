@@ -87,6 +87,12 @@
   --tree-term-cmd: #79c0ff;
   --tree-term-prompt: #3fb950;
   --tree-term-dim: #8b949e;
+  /* 终端内 edit diff 行：终端恒暗面，两模式同值——浅色 status-*-bg 泄进暗底会变亮条。
+   * 前景对底过 AA（add 5.96:1、del 5.74:1）。 */
+  --tree-term-add-bg: #122b1c;
+  --tree-term-add-fg: #3fb950;
+  --tree-term-del-bg: #3d2222;
+  --tree-term-del-fg: #ff7b72;
 
   /* —— 字体（只用系统栈） —— */
   --tree-font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;

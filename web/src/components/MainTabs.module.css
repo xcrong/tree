@@ -1,13 +1,14 @@
 /* ＋ 新建菜单：锚在按钮下方（Tab 栏无 overflow 裁剪，z-index 压住下方主区），外点/Esc/失焦收起。
  * 触发钮基座/hover/disabled 与窄屏触控覆盖一并归本模块（只服务 MainTabs.tsx）。 */
 
-.main-tab-add { background: none; border: none; padding: var(--tree-space-2) var(--tree-space-3); font-size: var(--tree-font-lg); line-height: 1; color: var(--tree-text-dim); cursor: pointer; }
+.main-tab-add { background: none; border: none; padding: var(--tree-space-2) var(--tree-space-3); font-size: var(--tree-font-lg); line-height: 1; color: var(--tree-text-dim); cursor: pointer; transition: color var(--tree-duration) var(--tree-ease), background-color var(--tree-duration) var(--tree-ease); }
 .main-tab-add:hover { color: var(--tree-text-primary); background: var(--tree-bg-hover); }
 .main-tab-add:disabled { opacity: 0.45; cursor: default; background: none; }
 .main-tab-add-wrap { position: relative; display: inline-flex; align-items: stretch; z-index: 30; }
 .main-tab-add[aria-expanded="true"] { color: var(--tree-text-primary); background: var(--tree-bg-hover); }
-.main-tab-add-menu { position: absolute; top: calc(100% + var(--tree-space-1)); left: 0; z-index: 31; display: flex; flex-direction: column; min-width: 180px; padding: var(--tree-space-1); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); box-shadow: var(--tree-shadow-lg); }
-.main-tab-add-item { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; padding: var(--tree-space-2) var(--tree-space-3); background: none; border: none; border-radius: var(--tree-radius-sm); color: var(--tree-text-primary); font: inherit; font-size: var(--tree-font-sm); text-align: left; cursor: pointer; }
+@keyframes add-menu-in { from { opacity: 0; translate: 0 -4px; } to { opacity: 1; translate: 0 0; } }
+.main-tab-add-menu { position: absolute; top: calc(100% + var(--tree-space-1)); left: 0; z-index: 31; display: flex; flex-direction: column; min-width: 180px; padding: var(--tree-space-1); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); box-shadow: var(--tree-shadow-lg); animation: add-menu-in var(--tree-duration) var(--tree-ease); }
+.main-tab-add-item { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; padding: var(--tree-space-2) var(--tree-space-3); background: none; border: none; border-radius: var(--tree-radius-sm); color: var(--tree-text-primary); font: inherit; font-size: var(--tree-font-sm); text-align: left; cursor: pointer; transition: background-color var(--tree-duration) var(--tree-ease), color var(--tree-duration) var(--tree-ease); }
 .main-tab-add-item:hover, .main-tab-add-item:focus-visible { background: var(--tree-accent-soft-bg); color: var(--tree-accent); outline: none; }
 
 @media (max-width: 768px) {
