@@ -327,20 +327,39 @@ func TestBgJobArchiveKillsAndSeals(t *testing.T) {
 	}
 }
 
-// ⑥ 删除拒：running 时 DeleteThread 报错。
-func TestBgJobDeleteRejectedWhileRunning(t *testing.T) {
+// ⑥ 删除杀：running 后台命令不挡 DeleteThread——删 Thread 连同整组杀进程（删后无孤儿、runtime 不滞留）。
+func TestBgJobDeleteKillsRunning(t *testing.T) {
 	skipNoShBg(t)
 	e, th := newBgTestEngine(t, t.TempDir())
-	msg, _ := runBgExecTool(t, e, th.ID, "c1", `{"cmd":"sleep 5","background":true,"timeout":10}`)
+	msg, _ := runBgExecTool(t, e, th.ID, "c1", `{"cmd":"sleep 30","background":true,"timeout":60}`)
 	if msg.Blocks[0].IsErr {
 		t.Fatalf("bg 启动不应标错: %+v", msg.Blocks[0])
 	}
-	if err := e.DeleteThread(th.ID); err == nil {
-		t.Fatal("有 running bg 时 DeleteThread 应报错")
+	job := bgJobFromToolResult(t, e, th.ID, msg)
+	if err := e.DeleteThread(th.ID); err != nil {
+		t.Fatalf("有 running bg 时 DeleteThread 应成功: %v", err)
 	}
-	if err := e.ArchiveThread(th.ID, true); err != nil {
-		t.Fatalf("归档收尾失败: %v", err)
+	if _, ok := e.GetThread(th.ID); ok {
+		t.Fatal("删除后 Thread 应已摘除")
 	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && tools.PidAlive(job.PID) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if tools.PidAlive(job.PID) {
+		t.Fatalf("删除后 bg 进程应已被杀 pid=%d", job.PID)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		e.mu.Lock()
+		left := len(e.bgJobs)
+		e.mu.Unlock()
+		if left == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("删除后不应残留 bg runtime")
 }
 
 // ⑦ 程序停止强制杀：PrepareRestart 杀在途 bg 并落 killed 唤醒块，新进程只消费 killed 通知、不收养续跑。

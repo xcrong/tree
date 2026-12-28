@@ -382,12 +382,8 @@ func (e *Engine) DeleteThread(threadID string) error {
 			return fmt.Errorf("子树中有正在跑的Thread，稍后重试%w", apicontract.ErrConflict)
 		}
 	}
-	// 有 running 后台 exec 时拒删：bg 不是 turn，running 标记查不到它，须单查 descriptor。
-	// 与 DeleteBranch 共用同一份守卫（branches.go 的 runningBgJobLocked）。
-	if job, blocked := e.runningBgJobLocked(t); blocked {
-		slog.Warn("delete 拒绝：有运行中后台 exec", "thread", threadID, "job", job.ID)
-		return fmt.Errorf("Thread %s 有运行中的后台 exec %s，稍后重试", threadID, job.ID)
-	}
+	// 后台 exec 不挡删除：descriptor 随 Thread 一起摘除，留下的进程只会成无主孤儿；
+	// 与归档同口径，删成功后把在途 runtime 摘出并整组杀（见下方）。
 	e.cancelDFS(threadID)
 	// 顺手取消整棵子树上在跑的 /btw 侧问（best-effort，不等它收尾；终态落盘时线程已删会被跳过）。
 	for _, id := range order {
@@ -405,6 +401,14 @@ func (e *Engine) DeleteThread(threadID string) error {
 		e.restoreDeleteStateLocked(snap)
 		slog.Warn("Thread删状态库失败，已回滚内存且未删盘", "thread", threadID, "err", logging.ErrText(err, 200))
 		return err
+	}
+	// 在途后台 exec 随 Thread 一并收口：先摘 runtime（watcher 收尾因线程已删而丢弃不复活），
+	// 再异步整组杀（杀组含子进程等待，不同步持 e.mu 阻塞）。
+	for _, rt := range e.collectBgRuntimesLocked(threadID) {
+		if rt != nil && rt.cancel != nil {
+			cancel := rt.cancel
+			go cancel()
+		}
 	}
 	firstErr := e.deleteDirsLocked(order)
 	parentOf := make(map[string]string, len(order))

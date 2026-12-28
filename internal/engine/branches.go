@@ -110,35 +110,9 @@ func (e *Engine) branchSubtreeLocked(branchID string) (roots, order []string, pa
 	return roots, order, parentOf, true
 }
 
-// runningBgJobLocked 是删除路径的后台 exec 守卫（调用方须持 e.mu）：有 running descriptor 即拒删。
-// 删 Thread 目录会让 watcher 收尾时 finishBgJobOnce 找不到线程，完成唤醒块被丢弃、
-// e.bgJobs 里的 runtime 滞留。分支子树里的 SubThread 没有 BgJobs，传 nil 自然放行。
-// 登记明细住 thread_big：未载入时 BgJobs 是 nil，先看轻头计数挡住「其实有在途任务」的误放行。
-func (e *Engine) runningBgJobLocked(t *domain.Thread) (domain.BackgroundJob, bool) {
-	if t == nil {
-		return domain.BackgroundJob{}, false
-	}
-	if !e.bigLoaded[t.ID] {
-		if t.RunningBgJobs == 0 {
-			return domain.BackgroundJob{}, false
-		}
-		if !e.ensureBigLocked(t.ID) {
-			// 明细读不出＝判不出有没有在途后台命令，按「有在途」拒删（删了就丢 job 收尾）。
-			slog.Warn("后台 exec 登记读取失败，删除按有在途拒绝", "thread", t.ID)
-			return domain.BackgroundJob{ID: "unknown"}, true
-		}
-	}
-	for _, job := range t.BgJobs {
-		if job.Status == bgJobStatusRunning {
-			return job, true
-		}
-	}
-	return domain.BackgroundJob{}, false
-}
-
 // DeleteBranch 级联删 Branch与其下整棵子树（Thread map/落盘 + Branch 文件一并删）。
-// 跑中禁删：先逐Thread TryLock 快拒，再 e.mu 内复查整棵 running / running 后台 exec
-// 并复核收集集未变（快照后新挂Thread整单拒绝重试），与 DeleteThread 同口径。
+// 跑中禁删：先逐Thread TryLock 快拒，再 e.mu 内复查整棵 running 并复核收集集未变（快照后新挂Thread整单拒绝重试），与 DeleteThread 同口径。
+// 在途后台 exec 不挡删：与 DeleteThread/归档同口径，删成功后摘 runtime 并异步整组杀。
 // 内存表摘除复用 deleteConvsLocked（含 codemode store 内存层；PendingSteer 随 Thread 本体删除）。
 // 顺序同 DeleteThread：先提交状态库删除，成功后再删盘（含 legacy Branch 文件）；提交失败则
 // 回滚内存、不删盘、把错误交回调用方。删盘失败只留无害孤儿，warn 记首错返回。
@@ -192,14 +166,6 @@ func (e *Engine) DeleteBranch(branchID string) error {
 			return fmt.Errorf("Branch %s 下有正在跑的Thread，稍后重试%w", branchID, apicontract.ErrConflict)
 		}
 	}
-	// 有 running 后台 exec 时拒删：bg 不是 turn，e.running 查不到它；删目录会让 watcher 收尾时
-	// finishBgJobOnce 找不到线程而丢弃唤醒块、runtime 滞留（与 DeleteThread 同一规则）。
-	for _, id := range order2 {
-		if job, blocked := e.runningBgJobLocked(e.threads[id]); blocked {
-			slog.Warn("删 Branch拒绝：有运行中后台 exec", "branch", branchID, "thread", id, "job", job.ID)
-			return fmt.Errorf("Branch %s 下有正在跑的后台 exec（Thread %s job %s），稍后重试%w", branchID, id, job.ID, apicontract.ErrConflict)
-		}
-	}
 	for _, rid := range roots {
 		e.cancelDFS(rid)
 	}
@@ -221,6 +187,15 @@ func (e *Engine) DeleteBranch(branchID string) error {
 		e.restoreDeleteStateLocked(snap)
 		slog.Warn("Branch删状态库失败，已回滚内存且未删盘", "branch", branchID, "err", logging.ErrText(err, 200))
 		return err
+	}
+	// 在途后台 exec 随子树一并收口（与 DeleteThread/归档同口径：先摘 runtime，再异步整组杀）。
+	for _, id := range order2 {
+		for _, rt := range e.collectBgRuntimesLocked(id) {
+			if rt != nil && rt.cancel != nil {
+				cancel := rt.cancel
+				go cancel()
+			}
+		}
 	}
 	// DB 已删成功：再删盘（失败只留无害孤儿，warn 记首错返回）。
 	var firstErr error

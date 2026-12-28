@@ -457,7 +457,7 @@ func (e *Engine) repoLockByKey(key string) *sync.RWMutex {
 }
 
 // Interrupt 取消运行：Thread ID 则中断自身及全部SubThread；SubThread ID 则只中断自身。
-// Interrupt 不杀 background exec job：bg 不是 turn（其 ctx 由 WithoutCancel 派生），归档才杀（见 ArchiveThread）。
+// Interrupt 不杀 background exec job：bg 不是 turn（其 ctx 由 WithoutCancel 派生），归档与删除才杀（见 ArchiveThread / DeleteThread）。
 func (e *Engine) Interrupt(threadID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()

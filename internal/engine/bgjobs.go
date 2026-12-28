@@ -705,7 +705,7 @@ func (e *Engine) ShutdownBgJobs() {
 	}
 }
 
-// collectBgRuntimesLocked 收集并摘除某 Thread 的在途 runtime（调用方须持 e.mu；归档路径用）。
+// collectBgRuntimesLocked 收集并摘除某 Thread 的在途 runtime（调用方须持 e.mu；归档/删除路径用）。
 func (e *Engine) collectBgRuntimesLocked(threadID string) []*bgRuntime {
 	if e.bgJobs == nil {
 		return nil

@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -13,9 +12,10 @@ import (
 	"github.com/xcrong/tree/internal/tools"
 )
 
-// 有 running 后台 exec 的 Thread 挂在 Branch 下时：DeleteBranch 必须与 DeleteThread 同口径拒删，
-// 不能删掉运行中 job 的日志目录（否则 watcher 收尾丢弃唤醒块、runtime 滞留）；终态后才可删。
-func TestDeleteBranchRejectsRunningBgJob(t *testing.T) {
+// 有 running 后台 exec 的 Thread 挂在 Branch 下时：DeleteBranch 与 DeleteThread 同口径——
+// 不拒删而是连同在途 bg 一起收口（整组杀进程、清 runtime、删目录），删完不留孤儿。
+func TestDeleteBranchKillsRunningBgJob(t *testing.T) {
+	skipNoShBg(t)
 	dir := t.TempDir()
 	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
@@ -29,34 +29,13 @@ func TestDeleteBranchRejectsRunningBgJob(t *testing.T) {
 	if err := e.AttachThread(b.ID, th.ID); err != nil {
 		t.Fatalf("AttachThread 失败: %v", err)
 	}
-	e.mu.Lock()
-	e.threads[th.ID].BgJobs = []domain.BackgroundJob{{
-		ID: "bg_1", ToolCallID: "c1", Cmd: "sleep 30", Status: bgJobStatusRunning,
-		StartedAt: time.Now().UTC(), TimeoutSec: 60,
-	}}
-	e.mu.Unlock()
-	err = e.DeleteBranch(b.ID)
-	if err == nil {
-		t.Fatal("有 running 后台 exec 时 DeleteBranch 应拒删")
+	msg, _ := runBgExecTool(t, e, th.ID, "c1", `{"cmd":"sleep 30","background":true,"timeout":60}`)
+	if msg.Blocks[0].IsErr {
+		t.Fatalf("bg 启动不应标错: %+v", msg.Blocks[0])
 	}
-	if !strings.Contains(err.Error(), "后台") {
-		t.Fatalf("拒绝信息应点明后台 exec，实际 %v", err)
-	}
-	if _, ok := e.GetBranch(b.ID); !ok {
-		t.Fatal("拒绝后 Branch 应仍在")
-	}
-	if _, ok := e.GetThread(th.ID); !ok {
-		t.Fatal("拒绝后 Thread 应仍在")
-	}
-	if _, err := os.Stat(filepath.Join(dir, th.ID)); err != nil {
-		t.Fatalf("拒绝后 Thread 目录应仍在: %v", err)
-	}
-	// 标终态后守卫放行，整棵 Branch 正常删掉。
-	e.mu.Lock()
-	e.threads[th.ID].BgJobs[0].Status = bgJobStatusCompleted
-	e.mu.Unlock()
+	job := bgJobFromToolResult(t, e, th.ID, msg)
 	if err := e.DeleteBranch(b.ID); err != nil {
-		t.Fatalf("bg 终态后 DeleteBranch 应成功: %v", err)
+		t.Fatalf("有 running 后台 exec 时 DeleteBranch 应成功: %v", err)
 	}
 	if _, ok := e.GetBranch(b.ID); ok {
 		t.Fatal("删除后 Branch 应已摘除")
@@ -66,6 +45,13 @@ func TestDeleteBranchRejectsRunningBgJob(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, th.ID)); !os.IsNotExist(err) {
 		t.Fatalf("删除后 Thread 目录应已删: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && tools.PidAlive(job.PID) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if tools.PidAlive(job.PID) {
+		t.Fatalf("删除后 bg 进程应已被杀 pid=%d", job.PID)
 	}
 }
 
