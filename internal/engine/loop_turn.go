@@ -310,7 +310,7 @@ func (s *turnState) handleProviderFailure(req *providers.ChatReq, res providerRe
 	if isContextOverflow(res.err) && s.overflowCompacts < 2 {
 		s.overflowCompacts++
 		slog.Warn("runLoop context 穿透强制压缩", "thread", threadID, "task", taskID, "iter", s.iter+1, "err", logging.ErrText(res.err, 300))
-		// 溢出路径与阈值路径共用 ensureCompacted(force)：keep 预算由 compactKeepBudget(threshold) 统一派生。
+		// 溢出路径与阈值路径共用 ensureCompacted(force)：keep 预算由 compactKeepBudget(模型 context 上限) 统一派生。
 		compactedReq, ok, cerr := e.ensureCompacted(s.ctx, threadID, taskID, s.prov, req.Model, req, s.lastInput, true)
 		if cerr != nil {
 			slog.Error("runLoop 强制压缩产物缺失", "thread", threadID, "task", taskID, "err", logging.ErrText(cerr, 500))

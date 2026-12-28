@@ -82,7 +82,7 @@ func (e *Engine) CompactManual(threadID, mode string) (string, int, int, error) 
 	} else {
 		prov, model = e.resolveSubBinding(*sub)
 	}
-	keepBudget := compactKeepBudget(compactThreshold(e.contextTokensFor(prov, model)))
+	keepBudget := compactKeepBudget(e.contextTokensFor(prov, model))
 	// 切分点与条数只在模型窗口（上一保留起点之后）里算，窗口外旧消息留作展示历史。
 	win := windowStart(snap)
 	split := findCompactSplit(snap, win, keepBudget)

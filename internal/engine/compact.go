@@ -20,14 +20,14 @@ import (
 //
 // 阈值（按用户口径）：
 //   - context < 300k：80% 压；
-//   - context >= 300k：300k 左右压（控成本/延迟，大 context 不吃满）；
+//   - context >= 300k：70% 压；
 //   - context 未知/0：按 200k 的 80%（160k）兜底。
 //
 // 触发只认上一轮 usage 真值（无真值不压，靠溢出 force 兜底；首轮真值由持久化 LastInputTokens 播种）。
 const (
 	compactLargeContext  = 300000
-	compactLargeTrigger  = 300000
 	compactRatio         = 0.8
+	compactLargeRatio    = 0.7
 	compactDefaultCtx    = 200000
 	compactSummaryBudget = 4000
 	// compactTranscriptBudget 总结输入转录总量上限（token，口径同 textutil.EstimateTokens）：
@@ -44,17 +44,18 @@ func compactThreshold(contextTokens int) int {
 		return int(float64(compactDefaultCtx) * compactRatio)
 	}
 	if contextTokens >= compactLargeContext {
-		return compactLargeTrigger
+		return int(float64(contextTokens) * compactLargeRatio)
 	}
 	return int(float64(contextTokens) * compactRatio)
 }
 
 // compactKeepBudget 算压缩后保留的尾部预算：小 context 留阈值/4，大 context 留 60k。
-func compactKeepBudget(threshold int) int {
-	if threshold >= compactLargeTrigger {
+// 大 context 判定按模型 context 上限（阈值与上限不再是常数关系，不能反推）。
+func compactKeepBudget(contextTokens int) int {
+	if contextTokens >= compactLargeContext {
 		return 60000
 	}
-	if keep := threshold / 4; keep >= 20000 {
+	if keep := compactThreshold(contextTokens) / 4; keep >= 20000 {
 		return keep
 	}
 	return 20000
@@ -487,12 +488,13 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 // 返回 (新请求, 是否压缩, 错误)：普通无进展只 warn 返回原请求；归档产物缺失/损坏或重建失败
 // 必须回 error 让 turn 显式失败，不静默带着缺失上下文继续。
 func (e *Engine) ensureCompacted(ctx context.Context, threadID, taskID string, prov providers.Provider, model string, req *providers.ChatReq, lastInput int, force bool) (*providers.ChatReq, bool, error) {
-	threshold := compactThreshold(e.contextTokensFor(prov, model))
+	ctxTokens := e.contextTokensFor(prov, model)
+	threshold := compactThreshold(ctxTokens)
 	if !force && lastInput < threshold {
 		return req, false, nil
 	}
 	slog.Info("auto-compact 触发", "thread", threadID, "threshold", threshold, "lastInput", lastInput, "force", force)
-	if err := e.compactLocalNow(ctx, threadID, prov, model, compactKeepBudget(threshold)); err != nil {
+	if err := e.compactLocalNow(ctx, threadID, prov, model, compactKeepBudget(ctxTokens)); err != nil {
 		slog.Warn("auto-compact 跳过", "thread", threadID, "err", logging.ErrText(err, 200))
 		if errors.Is(err, errArchiveArtifact) {
 			return nil, false, err
