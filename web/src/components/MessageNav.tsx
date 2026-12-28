@@ -22,7 +22,7 @@ export default function MessageNav({
   const t = useT();
   if (items.length === 0) return null;
   return (
-    <nav className={shellStyles.msgNav} aria-label={t("用户消息目录")}>
+    <nav className={shellStyles.msgNav} data-msg-nav aria-label={t("用户消息目录")}>
       {items.map((it) => {
         const isActive = it.id === activeId;
         return (

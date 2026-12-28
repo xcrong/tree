@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import styles from "./CommentsRail.module.css";
 import type { CommentInfo } from "../types";
 import { useT } from "../i18n";
@@ -6,15 +6,22 @@ import { useCommentsContext } from "./CommentsContext";
 import { clearCommentHighlights, resolveAnchorRange, setCommentHighlights } from "./quoteAnchor";
 import { insertQuoteIntoThread } from "./tailInsert";
 import {
+  FLOAT_EDGE_GAP,
+  floatCardPosition,
   leaderLinePath,
   RAIL_LEFT,
-  RAIL_MIN_WRAP_WIDTH,
+  railMinWrapWidth,
   resolveRailPositions,
+  type FloatAnchor,
+  type FloatPos,
   type RailItem,
 } from "./comments/railLayout";
 
 // Word 式右侧评论边注栏：绝对定位于 .stream-with-nav 内容坐标系内，随正文滚动，
-// 不用 fixed 覆盖层也不监听 scroll 追位。门槛不足时整栏隐藏，绝不压住正文或 msg-nav。
+// 不用 fixed 覆盖层也不监听 scroll 追位。宽不足门槛时降级为锚点浮卡
+// （点高亮源文开/收单卡），绝不压住正文或 msg-nav。
+type Mode = "hidden" | "rail" | "float";
+
 interface Line {
   id: string;
   x1: number;
@@ -25,13 +32,15 @@ interface Line {
 }
 
 interface Measure {
+  mode: Mode;
   wrapWidth: number;
   svgHeight: number;
   positions: Map<string, number>;
   lines: Line[];
+  floatPos: FloatPos | null;
 }
 
-const INITIAL: Measure = { wrapWidth: 0, svgHeight: 0, positions: new Map(), lines: [] };
+const INITIAL: Measure = { mode: "hidden", wrapWidth: 0, svgHeight: 0, positions: new Map(), lines: [], floatPos: null };
 const EMPTY_COMMENTS: CommentInfo[] = [];
 
 function signatureOf(m: Measure): string {
@@ -39,7 +48,29 @@ function signatureOf(m: Measure): string {
   const lines = m.lines
     .map((l) => `${l.id}:${Math.round(l.x1)}:${Math.round(l.y1)}:${Math.round(l.y2)}:${l.active ? 1 : 0}`)
     .join(",");
-  return `${Math.round(m.wrapWidth)}|${Math.round(m.svgHeight)}|${pos}|${lines}`;
+  const fp = m.floatPos ? `${Math.round(m.floatPos.top)}:${Math.round(m.floatPos.left)}:${Math.round(m.floatPos.width)}` : "";
+  return `${m.mode}|${Math.round(m.wrapWidth)}|${Math.round(m.svgHeight)}|${pos}|${lines}|${fp}`;
+}
+
+// msg-nav 真在显形（≤1100px 视口被 CSS 隐藏 → 无 client rects）：只有它在场才预留 38px。
+function msgNavVisible(): boolean {
+  const el = document.querySelector("[data-msg-nav]");
+  return el !== null && el.getClientRects().length > 0;
+}
+
+// 命中源文高亮：只有 open 评论有高亮（resolved 不高亮，只能经引用 label 跳转打开浮卡）。
+function hitCommentAnchor(comments: readonly CommentInfo[], x: number, y: number): string | null {
+  for (const c of comments) {
+    if (c.status !== "open" || !c.anchor.lead) continue;
+    const range = resolveAnchorRange(document, c.anchor);
+    if (!range) continue;
+    const rects = range.getClientRects();
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      if (r.width > 0.5 && x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2) return c.id;
+    }
+  }
+  return null;
 }
 
 function timeText(raw: string): string {
@@ -84,12 +115,16 @@ function CommentsRail({
     // 只用布局高度（getBoundingClientRect）：wrap.scrollHeight 会把绝对定位的引线 SVG/卡片
     // 溢出也算进去，回喂 svgHeight 会形成只增不减的棘轮与幽灵滚动区。
     const wrapHeight = wrapRect.height;
+    // 宽不足门槛（且 msg-nav 在场时含 38px 预留）→ 降级为锚点浮卡。
+    const rail = wrapWidth >= railMinWrapWidth(msgNavVisible());
     const items: RailItem[] = [];
     const rawLines: Array<{ id: string; x1: number; y1: number; active: boolean }> = [];
+    let activeAnchor: FloatAnchor | null = null;
 
     for (const c of comments) {
       let ax: number | null = null;
       let ay: number | null = null;
+      let anchor: FloatAnchor | null = null;
       let resolved = false;
       const range = c.anchor.lead ? resolveAnchorRange(document, c.anchor) : null;
       if (range) {
@@ -103,6 +138,7 @@ function CommentsRail({
           const right = Math.max(...firstLine.map((r) => r.right));
           ax = right - wrapRect.left;
           ay = (yMin + yMax) / 2 - wrapRect.top;
+          anchor = { right: ax, bottom: yMax - wrapRect.top };
           resolved = true;
           lastKnownRef.current.set(c.id, { x: ax, y: ay });
         }
@@ -115,13 +151,16 @@ function CommentsRail({
           const r = segEl.getBoundingClientRect();
           ax = r.right - wrapRect.left;
           ay = r.top + 12 - wrapRect.top;
+          anchor = { right: ax, bottom: r.top + 24 - wrapRect.top };
           lastKnownRef.current.set(c.id, { x: ax, y: ay });
         } else {
           const cached = lastKnownRef.current.get(c.id);
           ax = cached?.x ?? null;
           ay = cached?.y ?? null;
+          if (cached) anchor = { right: cached.x, bottom: cached.y + 12 };
         }
       }
+      if (c.id === activeId) activeAnchor = anchor;
       items.push({ id: c.id, anchorY: ay });
       // 锚未挂载/定位失败时用壳 rect 或 lastKnown 定位卡片，但不画引线。
       if (resolved && c.status === "open" && ax !== null && ay !== null) {
@@ -129,19 +168,26 @@ function CommentsRail({
       }
     }
 
-    const positions = resolveRailPositions(items, heightsRef.current);
+    const mode: Mode = comments.length === 0 ? "hidden" : rail ? "rail" : "float";
+    const positions = mode === "rail" ? resolveRailPositions(items, heightsRef.current) : new Map<string, number>();
     const lines: Line[] = [];
-    let maxBottom = wrapHeight;
-    for (const l of rawLines) {
-      const y = positions.get(l.id);
-      if (y === undefined) continue;
-      const h = heightsRef.current.get(l.id) ?? 0;
-      lines.push({ ...l, x2: RAIL_LEFT, y2: y + Math.min(Math.max(h / 2, 12), 32) });
+    // 非 rail 不带 wrapHeight 进签名：否则流式内容长高（不涉评论）也会刷 measure 重渲。
+    let maxBottom = mode === "rail" ? wrapHeight : 0;
+    if (mode === "rail") {
+      for (const l of rawLines) {
+        const y = positions.get(l.id);
+        if (y === undefined) continue;
+        const h = heightsRef.current.get(l.id) ?? 0;
+        lines.push({ ...l, x2: RAIL_LEFT, y2: y + Math.min(Math.max(h / 2, 12), 32) });
+      }
+      for (const [id, y] of positions) {
+        maxBottom = Math.max(maxBottom, y + (heightsRef.current.get(id) ?? 0) + 16);
+      }
     }
-    for (const [id, y] of positions) {
-      maxBottom = Math.max(maxBottom, y + (heightsRef.current.get(id) ?? 0) + 16);
-    }
-    const next: Measure = { wrapWidth, svgHeight: maxBottom, positions, lines };
+    // 浮卡：贴 active 评论锚首行下方；锚完全定位不到时停靠 wrap 顶部左侧，内容仍可达。
+    const floatPos =
+      mode === "float" ? floatCardPosition(activeAnchor ?? { right: FLOAT_EDGE_GAP, bottom: 0 }, wrapWidth) : null;
+    const next: Measure = { mode, wrapWidth, svgHeight: maxBottom, positions, lines, floatPos };
     setMeasure((prev) => (signatureOf(prev) === signatureOf(next) ? prev : next));
   }, [comments, activeId, wrapRef]);
 
@@ -182,10 +228,10 @@ function CommentsRail({
   // 卡片高度实测：单个 ResizeObserver 观察全部卡片（top 变化不改高度，不产生自激循环）；
   // 只在卡片集合变化时重挂 observer，文本改动触发的重算不拆装。
   const cardIdsSig = comments.map((c) => c.id).join("|");
-  const railVisible = measure.wrapWidth >= RAIL_MIN_WRAP_WIDTH && comments.length > 0;
+  const railMode = measure.mode === "rail";
   useEffect(() => {
     const rail = railRef.current;
-    if (!railVisible || !rail || typeof ResizeObserver === "undefined") return;
+    if (!railMode || !rail || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver((entries) => {
       for (const e of entries) {
         const el = e.target as HTMLElement;
@@ -201,7 +247,25 @@ function CommentsRail({
     });
     for (const el of rail.querySelectorAll<HTMLElement>(`.${styles.commentCard}[data-comment-id]`)) ro.observe(el);
     return () => ro.disconnect();
-  }, [cardIdsSig, railVisible]);
+  }, [cardIdsSig, railMode]);
+
+  // 窄屏浮卡：点高亮源文开/收卡，点别处收起；拖选划词不算点击（留给选区评论浮层）。
+  useEffect(() => {
+    if (measure.mode !== "float" || !ctx) return;
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const onClick = (ev: MouseEvent) => {
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed) return;
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (target?.closest(`.${styles.commentsFloat}`)) return;
+      const hit = hitCommentAnchor(comments, ev.clientX, ev.clientY);
+      if (hit !== null) ctx.setActiveId(hit === ctx.activeId ? null : hit);
+      else if (ctx.activeId !== null) ctx.setActiveId(null);
+    };
+    wrap.addEventListener("click", onClick);
+    return () => wrap.removeEventListener("click", onClick);
+  }, [measure.mode, ctx, comments, wrapRef]);
 
   // 源文高亮：open 评论走普通/active 两档 CSS Custom Highlight，resolved 不高亮；不支持则降级不报错。
   useEffect(() => {
@@ -218,14 +282,93 @@ function CommentsRail({
     clearCommentHighlights();
   }, []);
 
-  if (!ctx || !railVisible) return null;
+  if (!ctx || measure.mode === "hidden") return null;
 
-  // pending 回源与 label 跳转统一在 BlockStream（侧栏隐藏时仍可回源）。
+  // pending 回源与 label 跳转统一在 BlockStream（边注栏/浮卡之外仍可回源）。
   const handleCardClick = (c: CommentInfo) => {
     ctx?.jumpToComment(c.id);
     setConfirmId(null);
     schedule();
   };
+
+  const renderCard = (c: CommentInfo, style?: CSSProperties) => (
+    <div
+      key={c.id}
+      data-comment-id={c.id}
+      className={`${styles.commentCard}${c.status === "resolved" ? ` ${styles.isResolved}` : ""}${c.id === activeId ? ` ${styles.isActive}` : ""}`}
+      style={style}
+    >
+      {/* 跳转做成卡片主区按钮、动作按钮同级：div role=button 内嵌 button 会让
+          键盘 Space/Enter 被父层 preventDefault 抢走，操作按钮无法键盘触达。 */}
+      <button type="button" className={styles.commentCardMain} title={c.excerpt} onClick={() => handleCardClick(c)}>
+        <span className={styles.commentExcerpt}>{c.excerpt}</span>
+        <span className={styles.commentBody}>{c.body}</span>
+      </button>
+      <div className={styles.commentMeta}>
+        <span className={styles.commentTime}>{timeText(c.createdAt)}</span>
+        <span className={styles.commentActions}>
+          <button
+            type="button"
+            className={styles.commentAction}
+            onClick={() =>
+              insertQuoteIntoThread(threadId, {
+                text: c.excerpt,
+                comment: c.body,
+                commentId: c.id,
+                anchor: c.anchor,
+              })
+            }
+          >
+            {t("插入编辑框")}
+          </button>
+          <button
+            type="button"
+            className={styles.commentAction}
+            onClick={() => void ctx.update(c.id, { status: c.status === "open" ? "resolved" : "open" })}
+          >
+            {c.status === "open" ? t("已解决") : t("重新打开")}
+          </button>
+          {confirmId === c.id ? (
+            <span className={styles.commentConfirm}>
+              {t("确认删除？")}
+              <button
+                type="button"
+                className={`${styles.commentAction} ${styles.isDanger}`}
+                onClick={() => {
+                  setConfirmId(null);
+                  void ctx.remove(c.id);
+                }}
+              >
+                {t("删除")}
+              </button>
+              <button type="button" className={styles.commentAction} onClick={() => setConfirmId(null)}>
+                {t("取消")}
+              </button>
+            </span>
+          ) : (
+            <button type="button" className={styles.commentAction} onClick={() => setConfirmId(c.id)}>
+              {t("删除")}
+            </button>
+          )}
+        </span>
+      </div>
+    </div>
+  );
+
+  // 窄屏浮卡：只显 active 评论的单张卡，贴在其锚点原文下方（点高亮源文开/收）。
+  if (measure.mode === "float") {
+    const active = activeId === null ? null : comments.find((c) => c.id === activeId) ?? null;
+    if (!active || !measure.floatPos) return null;
+    return (
+      <div
+        className={styles.commentsFloat}
+        style={{ top: measure.floatPos.top, left: measure.floatPos.left, width: measure.floatPos.width }}
+        aria-label={t("边注评论")}
+      >
+        {renderCard(active)}
+      </div>
+    );
+  }
 
   return (
     <div className={styles.commentsRail} ref={railRef} aria-label={t("边注评论")}>
@@ -247,69 +390,7 @@ function CommentsRail({
           ))}
         </svg>
       )}
-      {comments.map((c) => (
-        <div
-          key={c.id}
-          data-comment-id={c.id}
-          className={`${styles.commentCard}${c.status === "resolved" ? ` ${styles.isResolved}` : ""}${c.id === activeId ? ` ${styles.isActive}` : ""}`}
-          style={{ top: measure.positions.get(c.id) ?? 0 }}
-        >
-          {/* 跳转做成卡片主区按钮、动作按钮同级：div role=button 内嵌 button 会让
-              键盘 Space/Enter 被父层 preventDefault 抢走，操作按钮无法键盘触达。 */}
-          <button type="button" className={styles.commentCardMain} title={c.excerpt} onClick={() => handleCardClick(c)}>
-            <span className={styles.commentExcerpt}>{c.excerpt}</span>
-            <span className={styles.commentBody}>{c.body}</span>
-          </button>
-          <div className={styles.commentMeta}>
-            <span className={styles.commentTime}>{timeText(c.createdAt)}</span>
-            <span className={styles.commentActions}>
-              <button
-                type="button"
-                className={styles.commentAction}
-                onClick={() =>
-                  insertQuoteIntoThread(threadId, {
-                    text: c.excerpt,
-                    comment: c.body,
-                    commentId: c.id,
-                    anchor: c.anchor,
-                  })
-                }
-              >
-                {t("插入编辑框")}
-              </button>
-              <button
-                type="button"
-                className={styles.commentAction}
-                onClick={() => void ctx.update(c.id, { status: c.status === "open" ? "resolved" : "open" })}
-              >
-                {c.status === "open" ? t("已解决") : t("重新打开")}
-              </button>
-              {confirmId === c.id ? (
-                <span className={styles.commentConfirm}>
-                  {t("确认删除？")}
-                  <button
-                    type="button"
-                    className={`${styles.commentAction} ${styles.isDanger}`}
-                    onClick={() => {
-                      setConfirmId(null);
-                      void ctx.remove(c.id);
-                    }}
-                  >
-                    {t("删除")}
-                  </button>
-                  <button type="button" className={styles.commentAction} onClick={() => setConfirmId(null)}>
-                    {t("取消")}
-                  </button>
-                </span>
-              ) : (
-                <button type="button" className={styles.commentAction} onClick={() => setConfirmId(c.id)}>
-                  {t("删除")}
-                </button>
-              )}
-            </span>
-          </div>
-        </div>
-      ))}
+      {comments.map((c) => renderCard(c, { top: measure.positions.get(c.id) ?? 0 }))}
     </div>
   );
 }

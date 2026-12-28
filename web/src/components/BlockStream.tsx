@@ -503,7 +503,7 @@ export default function BlockStream({
     return revealCommentSource(anchor);
   }, [pinByAnchor]);
 
-  // 未挂载段的回源重试统一留在 BlockStream：窄屏时 CommentsRail 整栏隐藏，
+  // 未挂载段的回源重试统一留在 BlockStream：窄屏浮卡/边注栏下锚未必已挂载，
   // 从 label 跳评论仍要能 pin 段并精确定位。
   const pendingRevealRef = useRef<QuoteAnchor | null>(null);
   useEffect(() => {

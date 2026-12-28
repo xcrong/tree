@@ -7,10 +7,45 @@ export const RAIL_LEFT = 876;
 export const RAIL_WIDTH = 280;
 /** 给右侧 fixed msg-nav 预留的宽度（常态细条 28 + 右缘 10）。 */
 export const MSG_NAV_RESERVE = 38;
-/** wrap 宽低于此值隐藏边注栏，绝不压住正文或 msg-nav。 */
-export const RAIL_MIN_WRAP_WIDTH = RAIL_LEFT + RAIL_WIDTH + MSG_NAV_RESERVE;
 /** 相邻卡片最小间距。 */
 export const RAIL_MIN_GAP = 8;
+/** 浮卡距 wrap 左右缘的最小留白。 */
+export const FLOAT_EDGE_GAP = 8;
+
+/**
+ * 侧栏可显示的最小 wrap 宽：msg-nav 真在显形（>1100px 视口）才预留 38px，
+ * 它被 CSS 隐藏时不虚留；不足此宽降级为锚点浮卡，绝不压住正文或 msg-nav。
+ */
+export function railMinWrapWidth(msgNavVisible: boolean): number {
+  return RAIL_LEFT + RAIL_WIDTH + (msgNavVisible ? MSG_NAV_RESERVE : 0);
+}
+
+export interface FloatAnchor {
+  /** 锚首行右缘（wrap 内容坐标）。 */
+  right: number;
+  /** 锚首行底缘（wrap 内容坐标）。 */
+  bottom: number;
+}
+
+export interface FloatPos {
+  top: number;
+  left: number;
+  width: number;
+}
+
+/**
+ * 窄屏浮卡几何：贴在锚首行下方，右缘对齐锚右缘，水平夹在 wrap 内；
+ * 卡宽不超过侧栏宽，wrap 更窄时缩到留白内。
+ */
+export function floatCardPosition(anchor: FloatAnchor, wrapWidth: number): FloatPos {
+  const width = Math.max(0, Math.min(RAIL_WIDTH, wrapWidth - FLOAT_EDGE_GAP * 2));
+  const maxLeft = Math.max(FLOAT_EDGE_GAP, wrapWidth - width - FLOAT_EDGE_GAP);
+  return {
+    top: anchor.bottom + FLOAT_EDGE_GAP,
+    left: Math.min(Math.max(anchor.right - width, FLOAT_EDGE_GAP), maxLeft),
+    width,
+  };
+}
 
 export interface RailItem {
   id: string;

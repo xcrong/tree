@@ -1,6 +1,7 @@
-/* 边注评论第一阶段：主区右侧评论栏 + leader line + 源文高亮。
+/* 边注评论：主区右侧评论栏 + leader line + 源文高亮。
  * 栏位固定在 .stream-with-nav 的内容坐标系（left=860+16=876，width=280），
- * 随正文滚动；wrap 宽 < 1194 时组件整栏卸载，绝不压住正文或 .msg-nav。 */
+ * 随正文滚动；wrap 宽不足（railMinWrapWidth，msg-nav 在场才含 38px 预留）时
+ * 降级为锚点浮卡（.comments-float），绝不压住正文或 .msg-nav。 */
 
 .comments-rail {
   position: absolute;
@@ -17,6 +18,18 @@
   top: 0;
   overflow: visible;
   pointer-events: none;
+}
+
+/* 窄屏浮卡：侧栏宽不足时只显 active 评论的单张卡，top/left/width 由 geometry 内联给；
+ * 卡片改静态排版占满容器（point-events 仅在容器上关，卡片自开）；点高亮源文开/收。 */
+.comments-float {
+  position: absolute;
+  z-index: 6;
+  pointer-events: none;
+}
+.comments-float .comment-card {
+  position: static;
+  pointer-events: auto;
 }
 
 .comment-leader {
