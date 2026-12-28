@@ -731,3 +731,10 @@ export interface WorkspacePathInfo {
   path: string;
   kind: "file" | "dir" | "missing";
 }
+
+export type WorkspacePathKind = WorkspacePathInfo["kind"];
+
+// POST /api/threads/{id}/paths {paths:[...]}：批量判存在性（非法/越界路径被省略）。
+export interface WorkspacePathBatch {
+  items: WorkspacePathInfo[];
+}

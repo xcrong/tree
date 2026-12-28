@@ -27,6 +27,7 @@ import type {
   WorkspaceDir,
   WorkspaceFile,
   WorkspacePathInfo,
+  WorkspacePathBatch,
 } from "../types";
 import { t } from "../i18n";
 import { log } from "../log";
@@ -620,6 +621,15 @@ export function getWorkspaceFile(
 export function statWorkspacePath(threadId: string, path: string): Promise<WorkspacePathInfo> {
   const q = new URLSearchParams({ path });
   return req<WorkspacePathInfo>(`/api/threads/${encodeURIComponent(threadId)}/path?${q.toString()}`);
+}
+
+// 批量路径判定：POST /api/threads/{id}/paths（一段消息里的路径 chip 汇聚成批一次探完，
+// 确认 missing 的 chip 退化成普通文本不再可点）
+export function statWorkspacePaths(threadId: string, paths: string[]): Promise<WorkspacePathBatch> {
+  return req<WorkspacePathBatch>(`/api/threads/${encodeURIComponent(threadId)}/paths`, {
+    method: "POST",
+    body: JSON.stringify({ paths }),
+  });
 }
 
 // 原字节地址：GET /api/threads/{id}/file-raw?path=（图片 viewer 与下载共用）

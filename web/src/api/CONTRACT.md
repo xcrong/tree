@@ -26,6 +26,9 @@
 //   GET    /api/threads/{id}/path?path= -> {path,kind}（kind ∈ file|dir|missing；
 //     工作区相对路径判定，缺失不算错回 kind=missing；越界/非法路径仍回中文错。
 //     供前端点路径 chip 时决定在「文件」分栏预览文件、定位目录还是提示不存在）
+//   POST   /api/threads/{id}/paths {paths:[...]} -> {items:[{path,kind}]}（批量判存在性，去重保序；
+//     单批 ≤200 条，超出回 400；单条非法/越界省略该项不影响其余；
+//     前端渲染消息时汇聚路径 chip 探一次，确认 missing 的 chip 退化成普通 code 不再高亮可点）
 //   GET    /api/threads/{id}/file?path= -> {path,kind,size,text?}（只读单文件，同一路径安全边界；
 //     kind ∈ text|image|binary|too_large：>1 MiB 回 too_large 不读内容，图片扩展名回 image 不带文本，
 //     非 UTF-8 或含 NUL 回 binary，其余回 text 带全文；目录/不存在/越界回中文错，404 语义用 ErrNotFound）

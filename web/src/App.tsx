@@ -3,8 +3,8 @@ import Sidebar from "./components/Sidebar";
 import BlockStream from "./components/BlockStream";
 import MainTabs from "./components/MainTabs";
 import StatusBar from "./components/StatusBar";
-import type { BackendState, Branch, DefaultsInfo, ProviderInfo, SetBackend, StatusInfo, StreamEvent, Thread } from "./types";
-import { getDefaults, statWorkspacePath, toErrorMessage } from "./api/client";
+import type { BackendState, Branch, DefaultsInfo, ProviderInfo, SetBackend, StatusInfo, StreamEvent, Thread, WorkspacePathInfo, WorkspacePathKind } from "./types";
+import { getDefaults, statWorkspacePath, statWorkspacePaths, toErrorMessage } from "./api/client";
 import { partitionArchived } from "./api/threads";
 import { log } from "./log";
 import ToastHost from "./components/Toast";
@@ -82,12 +82,69 @@ export default function App() {
   const [filesView, setFilesView] = useState<Record<string, { path: string; line?: number; endLine?: number }>>({});
   // 路径 chip 指向目录时的工作区浏览落点（按 Thread 记，seq 变化驱动左树重挂到新目录；预览不变）。
   const [filesNav, setFilesNav] = useState<Record<string, { path: string; seq: number }>>({});
+  // 路径 chip 存在性缓存（按 Thread 记在内存）：确认 missing 的 chip 退化成普通 code（不再高亮可点）。
+  // 渲染侧 PathChip 经 ensurePathKind 声明用到的路径，未确认的汇聚成批（60ms 合并、按 64 条分块）
+  // 一次 POST /paths 探完，不逐 chip 打请求。
+  const [pathKinds, setPathKinds] = useState<Record<string, Record<string, WorkspacePathKind>>>({});
+  const pathKindsRef = useRef(pathKinds);
+  useEffect(() => {
+    pathKindsRef.current = pathKinds;
+  }, [pathKinds]);
+  const pendingPathsRef = useRef<Map<string, Set<string>>>(new Map());
+  const pathFlushRef = useRef<number | null>(null);
+  const rememberPathKinds = useCallback((tid: string, items: WorkspacePathInfo[]) => {
+    if (items.length === 0) return;
+    setPathKinds((prev) => {
+      const next = { ...prev[tid] };
+      let changed = false;
+      for (const it of items) {
+        if (next[it.path] !== it.kind) {
+          next[it.path] = it.kind;
+          changed = true;
+        }
+      }
+      return changed ? { ...prev, [tid]: next } : prev;
+    });
+  }, []);
+  const ensurePathKind = useCallback((path: string) => {
+    const tid = selectedThreadId;
+    if (!tid || !path || pathKindsRef.current[tid]?.[path] !== undefined) return;
+    let set = pendingPathsRef.current.get(tid);
+    if (set === undefined) {
+      set = new Set<string>();
+      pendingPathsRef.current.set(tid, set);
+    }
+    if (set.has(path)) return;
+    set.add(path);
+    if (pathFlushRef.current !== null) return;
+    pathFlushRef.current = window.setTimeout(() => {
+      pathFlushRef.current = null;
+      const queued = pendingPathsRef.current;
+      pendingPathsRef.current = new Map();
+      for (const [t, paths] of queued) {
+        const list = [...paths].filter((p) => pathKindsRef.current[t]?.[p] === undefined);
+        for (let i = 0; i < list.length; i += 64) {
+          const chunk = list.slice(i, i + 64);
+          void statWorkspacePaths(t, chunk)
+            .then((r) => rememberPathKinds(t, r.items))
+            .catch((e) => log.warn("app.stat_workspace_paths_failed", "批量判断工作区路径失败", e));
+        }
+      }
+    }, 60);
+  }, [selectedThreadId, rememberPathKinds]);
+  useEffect(
+    () => () => {
+      if (pathFlushRef.current !== null) window.clearTimeout(pathFlushRef.current);
+    },
+    [],
+  );
   // 打开路径：先向后端问它是文件/目录/不存在，再决定在「文件」分栏预览文件、定位目录，还是提示不存在。
   const openFile = useCallback((path: string, line?: number, endLine?: number) => {
     if (!selectedThreadId || !path) return;
     const tid = selectedThreadId;
     void statWorkspacePath(tid, path)
       .then((info) => {
+        rememberPathKinds(tid, info.path === path ? [info] : [info, { path, kind: info.kind }]);
         if (info.kind === "missing") {
           showToast(t("找不到文件或目录：{path}", { path }), "error");
           return;
@@ -104,12 +161,16 @@ export default function App() {
         log.warn("app.open_workspace_path_failed", "打开工作区路径失败", e);
         showToast(t("无法打开 {path}：{msg}", { path, msg: toErrorMessage(e) }), "error");
       });
-  }, [selectedThreadId, t]);
+  }, [selectedThreadId, t, rememberPathKinds]);
+  const pathKind = useCallback(
+    (path: string) => (selectedThreadId ? pathKinds[selectedThreadId]?.[path] : undefined),
+    [selectedThreadId, pathKinds],
+  );
   const filesNavNow = selectedThreadId ? filesNav[selectedThreadId] : undefined;
   const filesViewNow = selectedThreadId ? filesView[selectedThreadId] : undefined;
   const openFileCtx = useMemo(
-    () => (selectedThreadId ? { openFile } : null),
-    [selectedThreadId, openFile],
+    () => (selectedThreadId ? { openFile, pathKind, ensurePathKind } : null),
+    [selectedThreadId, openFile, pathKind, ensurePathKind],
   );
   const residency = useThreadResidency(selectedRef);
   const layout = useAppLayout({

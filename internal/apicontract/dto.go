@@ -145,3 +145,9 @@ type WorkspacePathInfo struct {
 	Path string `json:"path"`
 	Kind string `json:"kind"`
 }
+
+// WorkspacePathBatch 是 POST /api/threads/{id}/paths 的响应：一次批量判多条相对路径的存在性，
+// 供前端把确认 missing 的路径 chip 退化成普通文本（不再高亮、不可点）。
+type WorkspacePathBatch struct {
+	Items []WorkspacePathInfo `json:"items"`
+}

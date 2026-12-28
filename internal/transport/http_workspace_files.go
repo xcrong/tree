@@ -18,6 +18,7 @@ type workspaceFS interface {
 	ReadWorkspaceFile(threadID, relPath string) (apicontract.WorkspaceFile, error)
 	ResolveWorkspaceFile(threadID, relPath string) (string, error)
 	StatWorkspacePath(threadID, relPath string) (apicontract.WorkspacePathInfo, error)
+	StatWorkspacePaths(threadID string, relPaths []string) (apicontract.WorkspacePathBatch, error)
 }
 
 func (s *Server) requireWorkspaceFS(w http.ResponseWriter, r *http.Request) (workspaceFS, bool) {
@@ -77,6 +78,34 @@ func (s *Server) getWorkspacePath(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, info)
+}
+
+// maxWorkspacePathBatch 是批量路径判定的单请求上限（前端按 64 条分块，这是服务端硬限）。
+const maxWorkspacePathBatch = 200
+
+// postWorkspacePaths POST /api/threads/{id}/paths {paths:[...]}：批量判 file|dir|missing。
+// 一条消息里的路径 chip 一次探完，前端据此把确认缺失的 chip 退化成普通文本（不再高亮、不可点）。
+func (s *Server) postWorkspacePaths(w http.ResponseWriter, r *http.Request) {
+	fsvc, ok := s.requireWorkspaceFS(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Paths []string `json:"paths"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if len(req.Paths) > maxWorkspacePathBatch {
+		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("paths 数量超过上限 %d", maxWorkspacePathBatch))
+		return
+	}
+	batch, err := fsvc.StatWorkspacePaths(r.PathValue("id"), req.Paths)
+	if err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, batch)
 }
 
 // getWorkspaceFileRaw GET /api/threads/{id}/file-raw?path=：原字节（图片 viewer 与下载）。

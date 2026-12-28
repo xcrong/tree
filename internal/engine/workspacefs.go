@@ -325,3 +325,22 @@ func (e *Engine) StatWorkspacePath(threadID, relPath string) (apicontract.Worksp
 	}
 	return apicontract.WorkspacePathInfo{Path: rel, Kind: "file"}, nil
 }
+
+// StatWorkspacePaths 批量判存在性（一条消息里所有路径 chip 一次探完），按输入顺序去重回；
+// 单条越界/非法直接省略该项（不让一条坏路径拖垮整批；前端对省略的保持可点）。
+func (e *Engine) StatWorkspacePaths(threadID string, relPaths []string) (apicontract.WorkspacePathBatch, error) {
+	items := make([]apicontract.WorkspacePathInfo, 0, len(relPaths))
+	seen := make(map[string]struct{}, len(relPaths))
+	for _, p := range relPaths {
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		info, err := e.StatWorkspacePath(threadID, p)
+		if err != nil {
+			continue
+		}
+		items = append(items, info)
+	}
+	return apicontract.WorkspacePathBatch{Items: items}, nil
+}
