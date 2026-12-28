@@ -51,6 +51,10 @@ type Options struct {
 	Codemode providers.CodemodeConfig
 	// Tools 同上：[tools].disabled 在整文件写回时须保留（未注入时从 cfgPath 读回）。
 	Tools providers.ToolsConfig
+	// ToolCatalog/ApplyDisabledTools 由 serve 注入引擎能力（providerctl 不得 import engine）：
+	// 读已注册工具目录与热更新禁用名单，与请求构建/执行点同源。
+	ToolCatalog        func() []apicontract.ToolInfo
+	ApplyDisabledTools func([]string)
 }
 
 // Ctl 管 provider 列表与当前值（transport.ProviderStore 实现）。
@@ -76,6 +80,8 @@ type Ctl struct {
 	kindDefaults       map[string]providers.ProviderRef
 	codemode           providers.CodemodeConfig
 	tools              providers.ToolsConfig
+	toolCatalog        func() []apicontract.ToolInfo
+	applyDisabledTools func([]string)
 }
 
 // New 组装 Ctl：kindDefaults nil 归一成空 map，避免各调用点重复判空。
@@ -89,14 +95,21 @@ func New(o Options) *Ctl {
 	if retry == (providers.RetryConfig{}) {
 		retry = providers.DefaultRetryConfig()
 	}
+	// Tools 未注入时从盘上读回，避免整文件写回吞掉用户手写的 [tools].disabled；
+	// 显式传入（含空名单）则以此为真源，允许设置页清空禁用名单。
+	toolsCfg := o.Tools
+	if toolsCfg.Disabled == nil && o.CfgPath != "" {
+		toolsCfg = providers.LoadToolsConfig(o.CfgPath)
+	}
 	return &Ctl{
 		all: o.Providers, current: o.Current, model: o.Model, cfgPath: o.CfgPath,
 		swap: o.Swap, hooks: o.Hooks,
 		defaultProvider: o.DefaultProvider, defaultModel: o.DefaultModel,
 		masterDefault: o.MasterDefault, llmJudgeContinue: o.LLMJudgeContinue,
 		autoThinkingEffort: o.AutoThinkingEffort, retry: retry, kindDefaults: kd,
-		codemode: o.Codemode,
-		tools:    o.Tools,
+		codemode:    o.Codemode,
+		tools:       toolsCfg,
+		toolCatalog: o.ToolCatalog, applyDisabledTools: o.ApplyDisabledTools,
 	}
 }
 
@@ -333,9 +346,6 @@ func (c *Ctl) saveLocked() error {
 		// 原样写回（不重校验/不改值）：取值合法性由 SaveConfigFile 的 ValidateCodemode 兜底。
 		Codemode: c.codemode,
 		Tools:    c.tools,
-	}
-	if len(cfg.Tools.Disabled) == 0 && c.cfgPath != "" {
-		cfg.Tools = providers.LoadToolsConfig(c.cfgPath)
 	}
 	for k, v := range c.kindDefaults {
 		cfg.KindDefaults[k] = v
@@ -753,4 +763,61 @@ func (c *Ctl) SetDefaults(d apicontract.DefaultsInfo) (apicontract.DefaultsInfo,
 	}
 	c.mu.Unlock()
 	return out, nil
+}
+
+// ToolsState 读工具开关状态：c.tools.Disabled 是持久名单真源，ToolCatalog 提供已注册工具；
+// Disabled 含未注册名（如尚未连接的 MCP 工具），不局限于目录。
+func (c *Ctl) ToolsState() apicontract.ToolsState {
+	c.mu.Lock()
+	disabled := append([]string(nil), c.tools.Disabled...)
+	catalog := c.toolCatalog
+	c.mu.Unlock()
+	return toolsStateOf(disabled, catalog)
+}
+
+// toolsStateOf 把禁用名单与目录合成为 ToolsState（读写路径共用唯一映射）。
+func toolsStateOf(disabled []string, catalog func() []apicontract.ToolInfo) apicontract.ToolsState {
+	on := make(map[string]bool, len(disabled))
+	for _, name := range disabled {
+		on[name] = true
+	}
+	var tools []apicontract.ToolInfo
+	if catalog != nil {
+		tools = catalog()
+	}
+	if tools == nil {
+		tools = []apicontract.ToolInfo{}
+	}
+	for i := range tools {
+		tools[i].Disabled = on[tools[i].Name]
+	}
+	if disabled == nil {
+		disabled = []string{}
+	}
+	return apicontract.ToolsState{Tools: tools, Disabled: disabled}
+}
+
+// SetToolsDisabled 保存 [tools].disabled 并热生效：归一复用 providers.NormalizeToolsDisabled
+// 单点真源；落盘成功后才调 ApplyDisabledTools（失败回滚内存，盘上/内存/引擎保持一致）。
+func (c *Ctl) SetToolsDisabled(names []string) (apicontract.ToolsState, error) {
+	c.commitMu.Lock()
+	defer c.commitMu.Unlock()
+	c.mu.Lock()
+	normalized := providers.NormalizeToolsDisabled(names)
+	if normalized == nil {
+		normalized = []string{}
+	}
+	prev := c.tools
+	c.tools = providers.ToolsConfig{Disabled: normalized}
+	if err := c.saveLocked(); err != nil {
+		c.tools = prev
+		c.mu.Unlock()
+		return apicontract.ToolsState{}, err
+	}
+	apply := c.applyDisabledTools
+	c.mu.Unlock()
+	if apply != nil {
+		apply(normalized)
+	}
+	return c.ToolsState(), nil
 }

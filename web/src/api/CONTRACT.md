@@ -68,6 +68,11 @@
 //     （[defaults].provider/model 为底栏当前选择，master 对应 [defaults.master] 主线程默认，仅影响新建 Thread；
 //        retryEnabled 缺省 true；PUT 省略 retryEnabled 保持原值）
 //   PUT    /api/config/defaults（master/kinds 同形：provider/model/thinkingEffort；master 未设则省略字段）
+//   GET    /api/config/tools -> {tools:[{name,description?,readOnly?,disabled}],disabled:[...]}
+//     （[tools].disabled 归一名单真源，含未注册名如未连接的 MCP；tools 为注册表全量按 name 排序，
+//       disabled 字段取自运行时禁用快照；GET 未启用回 501）
+//   PUT    /api/config/tools {disabled:[...]} -> 最新 ToolsState（严格拒未知字段，disabled 必填；
+//     空数组=全部放行；trim/去空/去重/排序由后端归一，落盘成功后热生效）
 //   GET    /api/events  (SSE，事件形如 {type, threadId, parentThreadId?, branchId?, taskId?, callId?, payload, at}；
 //     信封额外带 v/seq/epoch/rev/baseRev，每条带 `id: <epoch>-<seq>` 行，首连可带 ?since=<epoch>-<seq>，
 //     游标不可续传时发具名帧 `event: resync`)

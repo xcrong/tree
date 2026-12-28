@@ -1,5 +1,5 @@
 // 设置页：左导航 + 右内容，只有已实现的页面才出现在这里。
-// 通用（主题三态，入口自底栏搬来）/ 供应商（增删改/拉模型）/ 默认模型（主线程默认 + SubThread 工种默认）/ MCP（只读）/ 软件更新 / 关于。
+// 通用（主题三态，入口自底栏搬来）/ 供应商（增删改/拉模型）/ 默认模型（主线程默认 + SubThread 工种默认）/ 工具（开关）/ MCP（只读）/ 软件更新 / 关于。
 // 供应商与默认配置的状态机分别落在 useProvidersSettings / useDefaultsSettings，这里只做导航、脏确认与组合。
 
 import { useCallback, useEffect, useState, type RefObject } from "react";
@@ -13,11 +13,12 @@ import McpSection from "./settings/McpSection";
 import ProviderCard from "./settings/ProviderCard";
 import ProviderForm from "./settings/ProviderForm";
 import { splitKeySource } from "./settings/providerUtils";
+import ToolsSection from "./settings/ToolsSection";
 import UpdateSection from "./settings/UpdateSection";
 import { setLocalePref, useLocalePref, useT, type LocalePref } from "../i18n";
 import type { ThemeMode } from "../utils/theme";
 
-export type SettingsTab = "general" | "providers" | "subthreads" | "mcp" | "update" | "about";
+export type SettingsTab = "general" | "providers" | "subthreads" | "tools" | "mcp" | "update" | "about";
 
 /** App 遮罩点击守卫契约：无脏返回 true（App 照常卸载、Settings 不自关）；
  *  有脏弹行内放弃确认并返回 false（App 不卸载），确认放弃后走原关闭路径自关。 */
@@ -25,7 +26,7 @@ export interface SettingsCloseGuard {
   requestClose: () => boolean;
 }
 
-const NAV: SettingsTab[] = ["general", "providers", "subthreads", "mcp", "update", "about"];
+const NAV: SettingsTab[] = ["general", "providers", "subthreads", "tools", "mcp", "update", "about"];
 
 const THEME_OPTIONS: { value: ThemeMode; icon: IconName }[] = [
   { value: "light", icon: "sun" },
@@ -75,6 +76,7 @@ export default function Settings({
     general: t("通用"),
     providers: t("供应商"),
     subthreads: t("默认模型"),
+    tools: t("工具"),
     mcp: t("MCP"),
     update: t("软件更新"),
     about: t("关于"),
@@ -330,6 +332,7 @@ export default function Settings({
           )}
           {activeTab === "update" && <UpdateSection online={online} />}
           {activeTab === "mcp" && <McpSection online={online} />}
+          {activeTab === "tools" && <ToolsSection online={online} />}
           {activeTab === "general" && (
             <>
               <section className="set-section" aria-label={t("通用")}>

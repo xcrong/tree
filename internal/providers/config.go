@@ -449,10 +449,11 @@ type fileTools struct {
 	Disabled []string `toml:"disabled,omitempty"`
 }
 
-// parseToolsDisabled 归一 [tools].disabled（trim/去空/去重/排序）。
+// NormalizeToolsDisabled 归一 [tools].disabled（trim/去空/去重/排序）。
+// 唯一归一点：config 加载/保存与 providerctl.SetToolsDisabled 共用，避免两套规则漂移。
 // 未知工具名不在此校验：config 层不认识运行期注册表（分层门禁禁止 providers→tools），
 // 由 engine.SetDisabledTools 结合 registry 统一 warn，未知名仍按名禁用。
-func parseToolsDisabled(names []string) []string {
+func NormalizeToolsDisabled(names []string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, raw := range names {
@@ -763,7 +764,7 @@ func LoadConfigFileFull(path string) (Config, error) {
 	if err := ValidateCodemode(cm); err != nil {
 		return Config{}, err
 	}
-	toolsCfg := ToolsConfig{Disabled: parseToolsDisabled(fc.Tools.Disabled)}
+	toolsCfg := ToolsConfig{Disabled: NormalizeToolsDisabled(fc.Tools.Disabled)}
 	// retry_* 缺省用 DefaultRetryConfig；显式 0（如 retry_max_retries=0 关重试）原样保留。
 	retry := DefaultRetryConfig()
 	if fc.Defaults.RetryEnabled != nil {
@@ -808,7 +809,7 @@ func LoadToolsConfig(path string) ToolsConfig {
 	if err := toml.Unmarshal(raw, &fc); err != nil {
 		return ToolsConfig{}
 	}
-	return ToolsConfig{Disabled: parseToolsDisabled(fc.Tools.Disabled)}
+	return ToolsConfig{Disabled: NormalizeToolsDisabled(fc.Tools.Disabled)}
 }
 
 // SaveConfigFile 用 go-toml Marshal 整文件写回（可接受丢失注释），0600 原子写：
@@ -859,7 +860,7 @@ func SaveConfigFile(path string, cfg Config) error {
 			RetryMaxDelayMs:    &retry.MaxDelayMs,
 		},
 		Codemode: fileCodemode{Mode: cfg.Codemode.Mode, InlineBudget: cfg.Codemode.InlineBudget},
-		Tools:    fileTools{Disabled: parseToolsDisabled(cfg.Tools.Disabled)},
+		Tools:    fileTools{Disabled: NormalizeToolsDisabled(cfg.Tools.Disabled)},
 	}
 	if cfg.MasterDefault.Provider != "" {
 		fc.Defaults.Master = &fileKindDefault{

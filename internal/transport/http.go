@@ -36,6 +36,7 @@ type Server struct {
 	embedFS       fs.FS  // nil=无内嵌（dev 默认）；release 经 SetEmbeddedFS 注入
 	handler       http.Handler
 	provs         ProviderStore       // nil=providers 接口未启用（main 必须 SetProviders）
+	tools         ToolsStore          // nil=工具开关未启用（main 组装时 SetToolsStore）
 	upd           Updater             // nil=在线更新未启用（main 组装时 SetUpdater）
 	mcpStore      MCPStore            // nil=MCP 未启用（main 组装时 SetMCP；未启用时列表返回空不 404）
 	term          *terminalInstances  // 常驻终端管理器（unix 实现；非 unix 为 nil）
@@ -61,6 +62,13 @@ type ProviderStore interface {
 	SetDefaults(d DefaultsInfo) (DefaultsInfo, error)
 }
 
+// ToolsStore 是 [tools] 禁用名单读写与热生效能力：providerctl.Ctl 实现
+// （读目录/应用走引擎回调注入，transport 不 import engine/providerctl）。
+type ToolsStore interface {
+	ToolsState() apicontract.ToolsState
+	SetToolsDisabled(names []string) (apicontract.ToolsState, error)
+}
+
 // 哨兵错误真源下沉 internal/apicontract；保留同名别名，transport 与 providerctl
 // 同向依赖低层包，不再让内层反向 import transport。
 var (
@@ -76,6 +84,9 @@ var (
 
 // SetProviders 接上 provider 列表/切换（main 组装时调一次）。
 func (s *Server) SetProviders(ps ProviderStore) { s.provs = ps }
+
+// SetToolsStore 接上 [tools].disabled 读写与热生效（main 组装时调一次）。
+func (s *Server) SetToolsStore(ts ToolsStore) { s.tools = ts }
 
 // Updater 是在线更新能力：main 侧实现（网络/GitHub/替换/重启），
 // transport 只定接口不实现（仿照 ProviderStore + SetProviders 模式）。
@@ -203,6 +214,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/providers/current", s.switchProvider)
 	mux.HandleFunc("GET /api/config/defaults", s.getDefaults)
 	mux.HandleFunc("PUT /api/config/defaults", s.setDefaults)
+	mux.HandleFunc("GET /api/config/tools", s.getTools)
+	mux.HandleFunc("PUT /api/config/tools", s.setTools)
 	mux.HandleFunc("GET /api/mcp/servers", s.listMCPServers)
 	mux.HandleFunc("GET /api/version", s.getVersion)
 	mux.HandleFunc("POST /api/update", s.postUpdate)
@@ -249,11 +262,23 @@ func statusFor(err error) int {
 // decodeJSONBody 解请求体的唯一骨架：bodyLimit 字节上限、allowEOF=空 body/EOF 视为缺省（调用方用零值）；
 // 其余非 JSON 一律 400「请求体非 JSON」，所有 JSON 入口（含 client log 的小上限）都走这里。
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, v any, bodyLimit int64, allowEOF bool) bool {
+	return decodeJSONBodyOpts(w, r, v, bodyLimit, allowEOF, false)
+}
+
+// decodeStrictBody 同 decodeJSONBody，但拒未知字段（严格写契约端点用）。
+func decodeStrictBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeJSONBodyOpts(w, r, v, 1<<20, false, true)
+}
+
+func decodeJSONBodyOpts(w http.ResponseWriter, r *http.Request, v any, bodyLimit int64, allowEOF, strict bool) bool {
 	if allowEOF && (r.Body == nil || r.Body == http.NoBody) {
 		return true
 	}
 	defer r.Body.Close()
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, bodyLimit))
+	if strict {
+		dec.DisallowUnknownFields()
+	}
 	if err := dec.Decode(v); err != nil {
 		if allowEOF && errors.Is(err, io.EOF) {
 			return true
@@ -274,6 +299,15 @@ func decodeOptionalBody(w http.ResponseWriter, r *http.Request, v any) bool {
 func (s *Server) requireProviders(w http.ResponseWriter, r *http.Request) bool {
 	if s.provs == nil {
 		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("providers 未启用"))
+		return false
+	}
+	return true
+}
+
+// requireTools 是工具开关未启用守卫（main 未 SetToolsStore 时回 501）。
+func (s *Server) requireTools(w http.ResponseWriter, r *http.Request) bool {
+	if s.tools == nil {
+		writeErr(w, r, http.StatusNotImplemented, fmt.Errorf("工具开关未启用"))
 		return false
 	}
 	return true

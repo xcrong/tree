@@ -252,6 +252,17 @@ const dict: Record<string, string> = {
   "链接": "Links",
   "技术栈": "Tech stack",
 
+  // 工具开关
+  "工具": "Tools",
+  "工具开关": "Tool toggles",
+  "配置落 ~/.config/tree/config.toml 的 [tools] disabled，保存即热生效。": "Stored in ~/.config/tree/config.toml under [tools] disabled; changes take effect immediately on save.",
+  "关掉即拒：下一次请求工具消失，已有调用在执行点被拒。": "Switching off means refused: the tool disappears from the next request, and any existing call is rejected at execution.",
+  "已注册工具": "Registered tools",
+  "暂无已注册工具": "No registered tools",
+  "切换工具 {name}": "Toggle tool {name}",
+  "未注册但已禁用的工具": "Disabled tools not currently registered",
+  "这些名字当前不在注册表中（例如尚未连接的 MCP 工具），仍按名禁用；连接后自动保持关闭。": "These names are not in the registry right now (e.g. MCP tools from servers not yet connected); they stay disabled by name and remain off once connected.",
+
   // MCP
   "MCP 服务器": "MCP servers",
   "只读展示 · 配置文件 ~/.config/tree/mcp.toml，改后重启生效": "Read-only · config file ~/.config/tree/mcp.toml; restart to apply changes",

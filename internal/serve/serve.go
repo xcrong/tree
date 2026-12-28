@@ -137,6 +137,8 @@ func Start(o Options) (*Service, error) {
 		KindDefaults:       cfg.KindDefaults,
 		Codemode:           cfg.Codemode,
 		Tools:              cfg.Tools,
+		ToolCatalog:        eng.ToolCatalog,
+		ApplyDisabledTools: eng.SetDisabledTools,
 	})
 	// 分模型注入：resolver 按 ID 从已加载供应商 Build（结果由 engine 按 ID 缓存，
 	// 更换 resolver 清缓存）；kind 默认 + [defaults] 全局当前选择（底栏同源，重启还原）。
@@ -176,6 +178,7 @@ func Start(o Options) (*Service, error) {
 		srv.SetShutdown(o.ShutdownToken, o.OnShutdown)
 	}
 	srv.SetProviders(ctl)
+	srv.SetToolsStore(ctl)
 	srv.SetTrustedHosts(o.TrustedHosts)
 	srv.SetMCP(mcpMgr.ListServerStatuses)
 	if o.Updater != nil {

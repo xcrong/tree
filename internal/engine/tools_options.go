@@ -3,7 +3,9 @@ package engine
 import (
 	"fmt"
 	"log/slog"
+	"sort"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/tools"
 )
 
@@ -33,14 +35,52 @@ func (e *Engine) SetDisabledTools(names []string) {
 	e.toolsOpts.Store(toolsOptions{Disabled: m})
 }
 
-// isToolDisabled 是请求构建、执行点与 codemode 发现面共用的唯一禁用判定。
-func (e *Engine) isToolDisabled(name string) bool {
+// disabledToolsSnapshot 返回当前 atomic 快照里的禁用集合（只读，不复制；
+// SetDisabledTools 每次都换新 map，故并发读安全）。
+func (e *Engine) disabledToolsSnapshot() map[string]bool {
 	if v := e.toolsOpts.Load(); v != nil {
 		if o, ok := v.(toolsOptions); ok {
-			return o.Disabled[name]
+			return o.Disabled
 		}
 	}
-	return false
+	return nil
+}
+
+// ToolCatalog 返回注册表全部已注册工具（按 Name 排序），Disabled 取自当前快照；
+// registry nil 回空列表。供设置页工具开关展示，与请求构建/执行点同源。
+func (e *Engine) ToolCatalog() []apicontract.ToolInfo {
+	if e.registry == nil {
+		return []apicontract.ToolInfo{}
+	}
+	disabled := e.disabledToolsSnapshot()
+	defs := e.registry.List()
+	out := make([]apicontract.ToolInfo, 0, len(defs))
+	for _, d := range defs {
+		out = append(out, apicontract.ToolInfo{
+			Name: d.Name, Description: d.Description,
+			ReadOnly: d.ReadOnly, Disabled: disabled[d.Name],
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// DisabledTools 返回当前快照的禁用名单（排序副本，含未注册名）。
+func (e *Engine) DisabledTools() []string {
+	disabled := e.disabledToolsSnapshot()
+	out := make([]string, 0, len(disabled))
+	for name, on := range disabled {
+		if on {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// isToolDisabled 是请求构建、执行点与 codemode 发现面共用的唯一禁用判定。
+func (e *Engine) isToolDisabled(name string) bool {
+	return e.disabledToolsSnapshot()[name]
 }
 
 // enabledTools 返回注册表里未被配置禁用的工具（按 Name 排序）：

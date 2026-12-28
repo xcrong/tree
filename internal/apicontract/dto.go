@@ -87,6 +87,23 @@ type ModelDetailDTO struct {
 	Vision           bool     `json:"vision,omitempty"`
 }
 
+// ToolInfo 是工具开关页的单个已注册工具（GET /api/config/tools）。
+// Disabled 取自运行时 [tools] 禁用快照；ReadOnly 为工具注册表的只读标记。
+type ToolInfo struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	ReadOnly    bool   `json:"readOnly,omitempty"`
+	Disabled    bool   `json:"disabled"`
+}
+
+// ToolsState 是 GET/PUT /api/config/tools 的回包。
+// Disabled 是全量禁用名单（归一排序），含未注册名（如尚未连接的 MCP 工具），
+// 不局限于 ToolCatalog 中的已注册工具。
+type ToolsState struct {
+	Tools    []ToolInfo `json:"tools"`
+	Disabled []string   `json:"disabled"`
+}
+
 // ProviderModelsResult 是 GET /api/providers/{id}/models 的回包。
 type ProviderModelsResult struct {
 	Models  []string         `json:"models"`

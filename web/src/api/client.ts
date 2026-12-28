@@ -15,6 +15,7 @@ import type {
   ProviderWrite,
   QuoteAnchor,
   Thread,
+  ToolsState,
   UpdateResult,
   VersionInfo,
 } from "../types";
@@ -471,6 +472,19 @@ export function setDefaults(input: DefaultsInfo): Promise<DefaultsInfo> {
     method: "PUT",
     body: JSON.stringify(input),
   }).then(toDefaultsInfo);
+}
+
+// 工具开关：GET/PUT /api/config/tools -> {tools,disabled}（[tools].disabled 真源，含未注册禁用名）。
+// PUT 严格只认 {disabled:[...]}（未知字段 400），回包为保存+热生效后的最新状态。
+export function getToolsState(): Promise<ToolsState> {
+  return req<ToolsState>("/api/config/tools");
+}
+
+export function setToolsDisabled(disabled: string[]): Promise<ToolsState> {
+  return req<ToolsState>("/api/config/tools", {
+    method: "PUT",
+    body: JSON.stringify({ disabled }),
+  });
 }
 
 // 原生目录选择（后端在宿主机显示器上弹系统框）：501 表示环境不支持，调用方回落目录树。

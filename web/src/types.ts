@@ -607,6 +607,20 @@ export interface VersionInfo {
   warning?: string;
 }
 
+// GET/PUT /api/config/tools：工具开关页（[tools].disabled）。
+// disabled 是全量禁用名单（归一排序），含未注册名（如尚未连接的 MCP 工具）。
+export interface ToolInfo {
+  name: string;
+  description?: string;
+  readOnly?: boolean;
+  disabled: boolean;
+}
+
+export interface ToolsState {
+  tools: ToolInfo[];
+  disabled: string[];
+}
+
 // MCP 远程工具（GET /api/mcp/servers -> {servers:[...]}，后端 mcp.ServerStatus 只读展示）。
 // tools 为已注册到引擎的远程工具：registeredName=注册名（mcp_<server>_<tool>），
 // remoteName=服务端原名，readOnly=true 表示只读（explorer SubThread可见）。
