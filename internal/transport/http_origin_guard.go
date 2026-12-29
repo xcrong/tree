@@ -24,6 +24,11 @@ import (
 // 第 3 条只在浏览器发起的请求上生效（带 Origin 或 Sec-Fetch-*）：本机脚本/CLI（curl、
 // tree open、单测）没有同源模型也没有这些头，不靠 Host 白名单设限，否则反代与本地工具全被误伤。
 
+// SetAllowRemote 记录启动时是否显式同意网络暴露（--allow-remote）。
+// 与 SetTrustedHosts 同口径：Listen 前设一次，末期不改。
+// 终端 WS 的 loopback 来源限制随之放开：REST/SSE/exec 工具早已同权，单独卡终端只会让直连的远程用户失能。
+func (s *Server) SetAllowRemote(allow bool) { s.allowRemote = allow }
+
 // SetTrustedHosts 声明“哪些域名归属本服务”（反代/自定义域名用）。
 // 与 SetProviders/SetUpdater 同口径：Listen 前设一次，末期不改。
 func (s *Server) SetTrustedHosts(names []string) {

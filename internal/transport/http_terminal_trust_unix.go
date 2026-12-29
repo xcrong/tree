@@ -10,7 +10,8 @@ import (
 )
 
 // terminalTrustCheck 在 websocket.Accept 之前拦住跨站与非本机升级：三项任一不过直接 HTTP 拒绝。
-func terminalTrustCheck(r *http.Request) error {
+// allowRemote 是启动时的 --allow-remote 知情同意：开了网络暴露，终端与 REST/SSE/exec 同权，不再按来源地址卡。
+func terminalTrustCheck(r *http.Request, allowRemote bool) error {
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
 		return fmt.Errorf("拒绝跨站请求访问终端")
 	}
@@ -19,8 +20,11 @@ func terminalTrustCheck(r *http.Request) error {
 	}
 	// 反代时 RemoteAddr 是代理地址而非真实客户端：本机反代会把外网请求伪装成 loopback，
 	// 围栏挡不住它们，只能靠上面的同源头兜底，故终端仍不能当成有鉴权的接口。
+	if allowRemote {
+		return nil
+	}
 	if !terminalRemoteAllowed(r.RemoteAddr) {
-		return fmt.Errorf("终端仅允许本机访问")
+		return fmt.Errorf("终端仅允许本机访问（远程访问请在启动时加 --allow-remote）")
 	}
 	return nil
 }

@@ -60,7 +60,7 @@ func validTerminalSlot(slot string) bool {
 // 一条 WS 只是终端实例的一个 attach：握手后 attach 到 slot 对应的常驻 shell（不同 slot 互不相干），
 // WS 断开只 detach；shell 进程由终端管理器持有，空闲超时/Thread 删除/自身退出才回收。
 func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
-	if err := terminalTrustCheck(r); err != nil {
+	if err := terminalTrustCheck(r, s.allowRemote); err != nil {
 		writeErr(w, r, http.StatusForbidden, err)
 		return
 	}

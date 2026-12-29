@@ -43,7 +43,7 @@ func main() {
 	}
 }
 
-func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string, ds *daemonSession, bindRetry time.Duration) error {
+func runServe(addr, staticDir string, open, useTray, allowRemote bool, trustedHosts []string, ds *daemonSession, bindRetry time.Duration) error {
 	var shutdownToken string
 	var onShutdown func()
 	if ds != nil {
@@ -79,6 +79,7 @@ func runServe(addr, staticDir string, open, useTray bool, trustedHosts []string,
 		Addr:          addr,
 		StaticDir:     staticDir,
 		TrustedHosts:  trustedHosts,
+		AllowRemote:   allowRemote,
 		EmbeddedFS:    webdist.EmbeddedDist(),
 		Updater:       upd,
 		ShutdownToken: shutdownToken,

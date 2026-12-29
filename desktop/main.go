@@ -119,6 +119,7 @@ func main() {
 		Addr:         pickAddr(listenAddr, !opts.explicitNet),
 		StaticDir:    resolveStaticDir(opts.staticDir),
 		TrustedHosts: opts.trustedHosts,
+		AllowRemote:  opts.allowRemote,
 		EmbeddedFS:   webdist.EmbeddedDist(),
 		Updater:      upd,
 	})
@@ -219,7 +220,7 @@ func parseOptions(args []string) (options, error) {
 	fs.IntVar(&opts.port, "port", 0, "监听端口（覆盖 --addr 的端口部分；0=用 --addr 的端口）")
 	fs.StringVar(&opts.staticDir, "static", "", "静态目录（默认自动找 web/dist，找不到走内嵌 dist/提示页）")
 	fs.BoolVar(&opts.showVersion, "version", false, "打印版本号并退出")
-	fs.BoolVar(&opts.allowRemote, "allow-remote", false, "允许监听非本机地址（服务无鉴权，开启等于向网络开放文件读写与命令执行）")
+	fs.BoolVar(&opts.allowRemote, "allow-remote", false, "允许监听非本机地址并放开远程终端 WS（服务无鉴权，开启等于向网络开放文件读写与命令执行）")
 	fs.Func("trusted-host", "额外信任的 Host 域名（反代/自定义域名；可多次给或逗号分隔）", func(v string) error {
 		for _, name := range strings.Split(v, ",") {
 			if name = strings.TrimSpace(name); name != "" {

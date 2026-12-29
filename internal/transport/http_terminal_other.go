@@ -16,7 +16,7 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 type terminalInstances struct{}
 
 // terminalTrustCheck 在非 unix 没有升级入口可守（terminal 恒 501），保个符号让跨平台编译干净。
-func terminalTrustCheck(*http.Request) error { return nil }
+func terminalTrustCheck(*http.Request, bool) error { return nil }
 
 func (s *Server) initTerminal() { s.term = &terminalInstances{} }
 

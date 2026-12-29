@@ -78,9 +78,9 @@ ta open <path>        # create a Branch bound to <path> on a running server
 ta --version          # print the version
 ```
 
-`web` / `tray` accept `--addr`, `--port`, `--allow-remote`, `--trusted-host`, and `--static`; run `ta web --help` for details.
+`web` / `tray` accept `--addr`, `--port`, `--allow-remote`, `--trusted-host`, and `--static`; run `ta web --help` for details. The built-in terminal WebSocket only accepts loopback clients unless `--allow-remote` is given, so direct remote access (LAN / VPN) needs that flag for the terminal tab as well.
 
-**Security note**: by default the service only listens on `127.0.0.1` and has no authentication. Tools run fully automatically under your OS permissions — no approval prompts, no path sandbox. `--allow-remote` exposes all of that to anyone who can reach the address.
+**Security note**: by default the service only listens on `127.0.0.1` and has no authentication. Tools run fully automatically under your OS permissions — no approval prompts, no path sandbox. `--allow-remote` exposes all of that to anyone who can reach the address, and lifts the loopback-only restriction on the terminal WebSocket too.
 
 **Build from source** (Go 1.27+ and Bun): `cd web && bun install && bun run build && cd .. && go build -tags release -o ta ./cmd/tree`.
 

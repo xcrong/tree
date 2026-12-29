@@ -43,6 +43,7 @@ type Server struct {
 	idem          *idemCache          // 命令幂等缓存（Idempotency-Key；见 http_idempotency.go）
 	clientLogs    *clientLogLimiter   // 前端日志全局+每来源限速（见 client_log_limit.go）
 	trustedHosts  map[string]struct{} // 显式信任的 Host 名（小写，--trusted-host；见 http_origin_guard.go）
+	allowRemote   bool                // --allow-remote 显式同意网络暴露：终端 WS 随之放开非 loopback 来源
 	shutdownToken string              // 后台模式随机 token；空=不注册 /api/shutdown（404）
 	onShutdown    func()              // 鉴权通过后异步触发优雅关闭（由 cmd/tree 注入）
 }

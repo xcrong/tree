@@ -36,6 +36,8 @@ type Options struct {
 	StaticDir string
 	// TrustedHosts 额外信任的 Host 域名（反代/自定义域名，见 transport 的 Host 栅栏）。
 	TrustedHosts []string
+	// AllowRemote 显式同意网络暴露（--allow-remote）：终端 WS 与 REST/SSE 同权，放开非 loopback 来源。
+	AllowRemote bool
 	// EmbeddedFS release 内嵌 dist 兜底（nil=无内嵌；磁盘 web/dist 仍优先）。
 	EmbeddedFS fs.FS
 	// Updater 在线更新实现（nil=未启用，HTTP 层回 501）。
@@ -179,6 +181,7 @@ func Start(o Options) (*Service, error) {
 	}
 	srv.SetProviders(ctl)
 	srv.SetToolsStore(ctl)
+	srv.SetAllowRemote(o.AllowRemote)
 	srv.SetTrustedHosts(o.TrustedHosts)
 	srv.SetMCP(mcpMgr.ListServerStatuses)
 	if o.Updater != nil {

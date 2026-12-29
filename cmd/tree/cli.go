@@ -44,7 +44,7 @@ func addServeFlags(cmd *cobra.Command, o *serveOptions, withOpen bool) {
 	f.StringVar(&o.addr, "addr", serve.DefaultAddr, "监听地址（host:port，默认仅本机；非本机地址需配 --allow-remote）")
 	f.IntVar(&o.port, "port", defaultPortFlag, "监听端口（覆盖 --addr 的端口部分；0=用 --addr 的端口）")
 	f.StringVar(&o.staticDir, "static", "", "静态目录（默认自动找 web/dist，找不到走内嵌 dist/提示页）")
-	f.BoolVar(&o.allowRemote, "allow-remote", false, "允许监听非本机地址（服务无鉴权，开启等于向网络开放文件读写与命令执行）")
+	f.BoolVar(&o.allowRemote, "allow-remote", false, "允许监听非本机地址并放开远程终端 WS（服务无鉴权，开启等于向网络开放文件读写与命令执行）")
 	f.StringSliceVar(&o.trustedHosts, "trusted-host", nil, "额外信任的 Host 域名（反代/自定义域名；默认只认 IP 字面量与 localhost）")
 	if withOpen {
 		f.BoolVar(&o.open, "open", false, "服务就绪后自动打开浏览器")
@@ -68,7 +68,7 @@ func runWithOptions(o serveOptions, useTray bool, ds *daemonSession) error {
 		_ = os.Unsetenv(handoverEnv)
 		o.bindRetry = handoverBindRetry
 	}
-	return runServe(addr, o.staticDir, o.open, useTray, o.trustedHosts, ds, o.bindRetry)
+	return runServe(addr, o.staticDir, o.open, useTray, o.allowRemote, o.trustedHosts, ds, o.bindRetry)
 }
 
 // newRootCmd 组装命令树：web（无托盘）/ tray（桌面托盘）/ open（新建 Branch，见 open.go）。

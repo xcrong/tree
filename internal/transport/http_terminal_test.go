@@ -836,7 +836,7 @@ func TestTerminalTrustCheck(t *testing.T) {
 			if c.secFetch != "" {
 				req.Header.Set("Sec-Fetch-Site", c.secFetch)
 			}
-			err := terminalTrustCheck(req)
+			err := terminalTrustCheck(req, false)
 			if (err != nil) != c.wantErr {
 				t.Fatalf("terminalTrustCheck(%s) err=%v，wantErr=%v", c.name, err, c.wantErr)
 			}
