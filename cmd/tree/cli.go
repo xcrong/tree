@@ -82,6 +82,7 @@ ta tray  启动桌面托盘 + Web 服务，不主动打开浏览器，点托盘�
 ta start [--tray]  后台启动服务（默认 web，--tray 托盘），pidfile 与日志在 ~/.local/share/tree/。
 ta stop            优雅停止后台服务。
 ta status          查后台服务状态（运行中退出码 0，未运行 3）。
+ta log [-n 50] [-f]  查看后台服务日志末尾（-f 持续跟踪输出）。
 ta open <path>  新建 Branch 并绑定目录（无头服务器用）。`,
 		Version:       version.String(),
 		SilenceUsage:  true,
@@ -123,7 +124,7 @@ ta open <path>  新建 Branch 并绑定目录（无头服务器用）。`,
 	}
 	addServeFlags(trayCmd, &trayOpts, false)
 
-	root.AddCommand(webCmd, trayCmd, newOpenCmd(), newStartCmd(), newStopCmd(), newStatusCmd())
+	root.AddCommand(webCmd, trayCmd, newOpenCmd(), newStartCmd(), newStopCmd(), newStatusCmd(), newLogCmd())
 	return root
 }
 
@@ -139,7 +140,8 @@ func newStartCmd() *cobra.Command {
   ta start               后台 web 模式，--open 可自动开浏览器
   ta start --tray        后台托盘模式（不主动打开浏览器）
   ta stop                优雅停止
-  ta status              查运行状态`,
+  ta status              查运行状态
+  ta log [-n 50] [-f]    看后台日志末尾（-f 持续跟踪）`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if useTray && cmd.Flags().Changed("open") {
