@@ -55,6 +55,11 @@ func ParseSlash(text string) (name, args string, ok bool) {
 	if i == 0 {
 		return "", "", false
 	}
+	// 名字后必须是空白或结尾：否则 /home/xxxx/code/pipeline 这类路径会被误判成
+	// 未知命令 /home 而发不出去。
+	if i < len(rest) && !strings.ContainsRune(" \t\r\n", rune(rest[i])) {
+		return "", "", false
+	}
 	name = rest[:i]
 	args = strings.TrimSpace(rest[i:])
 	return name, args, true
