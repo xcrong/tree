@@ -189,7 +189,7 @@ export function useDeleteConfirmPopover({
     if (!armedLive) return;
     const onPointer = (e: PointerEvent) => {
       const t = e.target as HTMLElement | null;
-      if (t?.closest?.(".delete-popover") || t?.closest?.("[data-delete-btn]")) return;
+      if (t?.closest?.(`.${shellStyles.deletePopover}`) || t?.closest?.("[data-delete-btn]")) return;
       disarm();
     };
     const onScrollOrResize = () => disarm();
