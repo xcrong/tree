@@ -51,8 +51,8 @@ type chatRequest struct {
 	Messages []chatMessage `json:"messages"`
 	Tools    []any         `json:"tools,omitempty"`
 	Stream   bool          `json:"stream"`
-	// MaxTokens 为空不发（走网关默认）：口径见 ChatReq.MaxTokens / resolveMaxTokens。
-	MaxTokens         int    `json:"max_tokens,omitempty"`
+	// MaxTokens 恒 >0（resolveMaxTokens 兜底 32000）：口径见 ChatReq.MaxTokens。
+	MaxTokens         int    `json:"max_tokens"`
 	ReasoningEffort   string `json:"reasoning_effort,omitempty"`
 	ParallelToolCalls *bool  `json:"parallel_tool_calls,omitempty"`
 }
@@ -225,11 +225,8 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 	defer cancel()
 	model := effectiveModel(p.Model, req.Model)
 	cr := toChatRequest(model, req)
-	// 输出上限：与 anthropic 同口径（req.MaxTokens 优先，否则档案 MaxOutputTokens），
-	// 两者都没有就不发 max_tokens，走网关默认（算法见 resolveMaxTokens）。
-	if mt := resolveMaxTokens(req.MaxTokens, p.profileFor(model)); mt > 0 {
-		cr.MaxTokens = mt
-	}
+	// 输出上限：三协议同口径（req.MaxTokens 优先，其次档案，默认 32000；算法见 resolveMaxTokens）。
+	cr.MaxTokens = resolveMaxTokens(req.MaxTokens, p.profileFor(model))
 	// 思考强度：req 显式优先，否则档案 ThinkingOptions 第一项；空/off/none 一律省略字段
 	// （=走网关默认，网关可能仍开着思考，本协议不主动发关闭值）。"on" 照常发送。
 	if effort := resolveEffort(req.ThinkingEffort, p.ModelProfiles, model); effort != "" && effort != "off" && effort != "none" {

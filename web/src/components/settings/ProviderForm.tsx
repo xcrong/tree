@@ -7,6 +7,7 @@ import {
   EMPTY_PROFILE,
   KIND_LABELS,
   PROVIDER_KINDS,
+  boolPtrToTri,
   detailMeta,
   detailVision,
   kindFromEndpoints,
@@ -109,7 +110,7 @@ export default function ProviderForm({
     contextTokens: d.contextTokens ? String(d.contextTokens) : "",
     maxOutputTokens: d.maxOutputTokens ? String(d.maxOutputTokens) : "",
     thinkingOptions: (d.reasoningLevels ?? []).join(", "),
-    vision: detailVision(d),
+    vision: boolPtrToTri(detailVision(d)),
   });
 
   const profileIds = form.profiles.map((p) => p.id.trim()).filter((x) => x !== "");
@@ -131,12 +132,12 @@ export default function ProviderForm({
     const d = discoverDetails.find((x) => x.model === model);
     if (!d) return;
     patchProfile(idx, {
-      // 「采用发现值」与添加路径/detailToDTO 同口径回填端点 kind 与视觉能力，避免供应商默认空时提交被拦。
+      // 「采用发现值」与添加路径/detailToDTO 同口径回填端点 kind、上限、档位与视觉三态，避免供应商默认空时提交被拦。
       kind: kindFromEndpoints(d.nativeEndpoints, form.kind),
       contextTokens: d.contextTokens ? String(d.contextTokens) : "",
       maxOutputTokens: d.maxOutputTokens ? String(d.maxOutputTokens) : "",
       thinkingOptions: (d.reasoningLevels ?? []).join(", "),
-      vision: detailVision(d),
+      vision: boolPtrToTri(detailVision(d)),
     });
   };
 
@@ -307,15 +308,18 @@ export default function ProviderForm({
             <div className={styles.setForm}>
               {form.profiles.map((pf, idx) => {
                 const detail = discoverDetails.find((d) => d.model === pf.id.trim());
-                // 无发现详情时不能自称「未检测到」（拉取失败或尚未拉取都是未知）。
-                const visionStatus = detail
-                  ? detailVision(detail)
-                    ? t("检测到图像输入")
-                    : t("未检测到")
-                  : pf.vision
-                    ? t("已开启（暂无发现详情）")
-                    : t("未知（拉取模型列表可检测）");
                 const selected = parseThinkingText(pf.thinkingOptions);
+                const visionHint = detail
+                  ? detail.vision === true
+                    ? t("上游检测到图像输入")
+                    : detail.vision === false
+                      ? t("上游声明不支持图像输入")
+                      : t("上游未说明图像能力，默认支持")
+                  : pf.vision === "on"
+                    ? t("已设为支持（暂无发现详情）")
+                    : pf.vision === "off"
+                      ? t("已设为不支持（暂无发现详情）")
+                      : t("默认支持（拉取模型列表可查看上游声明）");
                 // 上游已给档位时只列发现档位（+已选保留），避免选到网关不支持的档位；
                 // 支持思考但无档位（如网关 reasoning=true、levels=[]）只给 on/off 二进制；
                 // 明确不支持思考时不列内置档位；无发现数据才回落内置表。
@@ -428,22 +432,22 @@ export default function ProviderForm({
                       </div>
                       <div className={styles.setGrid2}>
                         <label className={styles.setField}>
-                          {t("上下文上限（空=未知）")}
+                          {t("上下文上限（空=默认 300000）")}
                           <input
                             className={ui.setInput}
                             value={pf.contextTokens}
                             inputMode="numeric"
-                            placeholder={t("如 200000")}
+                            placeholder={t("默认 300000")}
                             onChange={(e) => patchProfile(idx, { contextTokens: e.target.value })}
                           />
                         </label>
                         <label className={styles.setField}>
-                          {t("单次输出上限（空=未知）")}
+                          {t("单次输出上限（空=默认 32000）")}
                           <input
                             className={ui.setInput}
                             value={pf.maxOutputTokens}
                             inputMode="numeric"
-                            placeholder={t("如 32000")}
+                            placeholder={t("默认 32000")}
                             onChange={(e) => patchProfile(idx, { maxOutputTokens: e.target.value })}
                           />
                         </label>
@@ -509,9 +513,19 @@ export default function ProviderForm({
                           </select>
                         </label>
                       </div>
-                      <div className={ui.setRow}>
-                        <span className={ui.setNote}>{t("视觉输入（自动检测）：{status}", { status: visionStatus })}</span>
-                      </div>
+                      <label className={styles.setField}>
+                        {t("视觉输入（图像）")}
+                        <select
+                          className={ui.setInput}
+                          value={pf.vision}
+                          onChange={(e) => patchProfile(idx, { vision: e.target.value as TriState })}
+                        >
+                          <option value="">{t("自动（默认支持）")}</option>
+                          <option value="on">{t("支持")}</option>
+                          <option value="off">{t("不支持")}</option>
+                        </select>
+                        <span className={styles.setHint}>{visionHint}</span>
+                      </label>
                       {detail && (
                         <div className={ui.setRow}>
                           <span className={ui.setNote}>{t("上游发现：{meta}", { meta: detailHint(detail) || "—" })}</span>

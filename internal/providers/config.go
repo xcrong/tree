@@ -78,16 +78,21 @@ func (c CustomProvider) PickModel(candidates ...string) string {
 	return firstProfileID(c.ModelProfiles)
 }
 
+// DefaultContextTokens/DefaultMaxOutputTokens 是供应商未返回上下文/输出数据时
+// 的唯一默认真源（模型档案 0=未知，运行时按这两个值兜底）。
+const (
+	DefaultContextTokens   = 300000
+	DefaultMaxOutputTokens = 32000
+)
+
 // ModelProfile 是单模型结构化档案（落盘 config.toml 的 model_profiles）。
 // Kind 是该模型支持的端点格式（chat|responses|anthropic）：空=跟随供应商默认 kind。
 // 同一供应商可有多种端点格式的模型（如网关下某模型仅 responses、另一仅 chat），
 // 故格式绑模型而非绑渠道；供应商级 kind 只作未指定模型的默认值。
 // ThinkingOptions 第一项=该模型默认思考档位（可含 "on" 二进制档或网关自定义档位）；
-// ParallelToolCalls/SystemPromptUpdates 为 *bool：nil=未知。本轮 SystemPromptUpdates
-// 只存/透传，不改变系统提示注入行为。
-// Vision 由拉取模型时发现详情 modalities.input 是否含 image 自动写入档案：
-// 默认 false（未知/文本/video 模型），只有 vision = true 才允许把本地压缩归档的
-// 图像帧附加到模型请求；不按模型名猜测，也不再要求设置页手动勾选。
+// ParallelToolCalls/SystemPromptUpdates/Vision 为 *bool 三态：nil=未声明。
+// Vision nil=未声明（运行时默认支持视觉）/ true=支持 / false=不支持；
+// 支持视觉时允许把本地压缩归档的图像帧附加到模型请求，不按模型名猜测。
 type ModelProfile struct {
 	ID                  string
 	Kind                ProviderKind
@@ -96,7 +101,7 @@ type ModelProfile struct {
 	ThinkingOptions     []string
 	ParallelToolCalls   *bool
 	SystemPromptUpdates *bool
-	Vision              bool `toml:"vision,omitempty"`
+	Vision              *bool
 }
 
 // CloneBoolPtr 深拷 *bool（nil 原样）。
@@ -119,7 +124,7 @@ func (p ModelProfile) Normalized() ModelProfile {
 		MaxOutputTokens:     p.MaxOutputTokens,
 		ParallelToolCalls:   CloneBoolPtr(p.ParallelToolCalls),
 		SystemPromptUpdates: CloneBoolPtr(p.SystemPromptUpdates),
-		Vision:              p.Vision,
+		Vision:              CloneBoolPtr(p.Vision),
 	}
 	out.ThinkingOptions = dedupLevels(p.ThinkingOptions)
 	return out
@@ -324,11 +329,11 @@ func (c CustomProvider) BuildFor(model string, client *http.Client) (Provider, e
 //	[[providers.magpie.model_profiles]]
 //	id = "group/great"
 //	kind = "responses"           # 该模型端点格式（空=跟随供应商默认）
-//	context_tokens = 200000
-//	max_output_tokens = 32000
+//	context_tokens = 300000    # 供应商未返回时的默认
+//	max_output_tokens = 32000  # 供应商未返回时的默认
 //	thinking_options = ["low", "medium", "high"]
 //	parallel_tool_calls = false
-//	vision = false             # 默认 false；拉取模型时 modalities.input 含 image 自动写 true
+//	vision = false             # nil=未声明（默认支持）；false=明确不支持；true=明确支持
 //
 //	[defaults]
 //	provider = "magpie"   # 底栏当前选择，重启恢复
@@ -359,7 +364,7 @@ type fileModelProfile struct {
 	ThinkingOptions     []string `toml:"thinking_options,omitempty"`
 	ParallelToolCalls   *bool    `toml:"parallel_tool_calls,omitempty"`
 	SystemPromptUpdates *bool    `toml:"system_prompt_updates,omitempty"`
-	Vision              bool     `toml:"vision,omitempty"`
+	Vision              *bool    `toml:"vision,omitempty"`
 }
 
 // toFile 转落盘形态（Load/Save 共用唯一映射，加字段只改这里）。
@@ -368,7 +373,7 @@ func (p ModelProfile) toFile() fileModelProfile {
 		ID: p.ID, Kind: string(NormalizeKind(p.Kind)), ContextTokens: p.ContextTokens, MaxOutputTokens: p.MaxOutputTokens,
 		ThinkingOptions:   p.ThinkingOptions,
 		ParallelToolCalls: CloneBoolPtr(p.ParallelToolCalls), SystemPromptUpdates: CloneBoolPtr(p.SystemPromptUpdates),
-		Vision: p.Vision,
+		Vision: CloneBoolPtr(p.Vision),
 	}
 }
 
@@ -378,7 +383,7 @@ func profileFromFile(f fileModelProfile) ModelProfile {
 		ID: f.ID, Kind: ProviderKind(f.Kind), ContextTokens: f.ContextTokens, MaxOutputTokens: f.MaxOutputTokens,
 		ThinkingOptions:   f.ThinkingOptions,
 		ParallelToolCalls: CloneBoolPtr(f.ParallelToolCalls), SystemPromptUpdates: CloneBoolPtr(f.SystemPromptUpdates),
-		Vision: f.Vision,
+		Vision: CloneBoolPtr(f.Vision),
 	}
 }
 

@@ -215,7 +215,7 @@ func TestT2FirstTurnSeededLastInputCompactsBeforeFirstRequest(t *testing.T) {
 	e.mu.Lock()
 	thr := e.threads[th.ID]
 	thr.Messages = giantSingleTurnMsgs(40, 8000)
-	thr.LastInputTokens = 200000
+	thr.LastInputTokens = 220000 // 超过默认 300k 阈值的 70%（210000）
 	e.mu.Unlock()
 
 	if _, err := e.Prompt(context.Background(), th.ID, "继续"); err != nil {

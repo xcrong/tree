@@ -220,7 +220,7 @@ export interface GitStatusInfo {
 // 底栏上下文容量（GET /api/threads/{id}/context）：
 // used 为上轮服务端 InputTokens 真值（首轮前/压缩后为 0，展示层按尚无真值处理，不冒充已用 0）；
 // limit/threshold 为 token 数口径值，messages 为上轮请求的消息条数（len 真值）；
-// limitSource=profile（模型档案真值）|default（200k 兜底估算，limit>0 但非档案真值）|unknown（上限未知，limit=0）。
+// limitSource=profile（模型档案真值）|default（默认 300k 兜底，limit>0 但非档案真值）|unknown（上限未知，limit=0）。
 // 全字段可选：后端字段缺失/脏值在 fetch 边界归一为省略，展示层按“未知”处理。
 export interface ContextInfo {
   used?: number;
@@ -498,8 +498,9 @@ export interface StreamEvent {
 }
 
 // 单模型结构化档案（后端 ModelProfileDTO 传输形态）。
-// contextTokens/maxOutputTokens 为 0/缺失=未知（省略）；
-// parallelToolCalls/systemPromptUpdates 为 nil/缺失=未知（省略）。
+// contextTokens/maxOutputTokens 为 0/缺失=未知（省略，运行时默认 300000/32000）；
+// parallelToolCalls/systemPromptUpdates 为 nil/缺失=未知（省略）；
+// vision 为 undefined=未声明（运行时默认支持视觉），false=明确不支持，true=明确支持。
 export interface ModelProfileDTO {
   id: string;
   // 该模型端点格式；缺失=跟随供应商默认 kind。
@@ -566,7 +567,7 @@ export interface DefaultsInfo {
 
 // 模型发现详情：是否支持思考及档位，外加上下文与输出上限（未知时省略）。
 // displayName/模态/工具/免费/原生端点为网关扩展展示字段（有则透传，缺失省略），不落盘模型档案。
-// vision 由后端 providers.HasImageInput 从发现详情推导并下发（供档案自动生成/刷新），前端不自行复算。
+// vision 为三态：undefined=供应商未说明图像能力（默认支持），true/false=明确声明；前端不自行复算。
 export interface ModelDetailDTO {
   model: string;
   displayName?: string;

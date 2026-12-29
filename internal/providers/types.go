@@ -116,8 +116,8 @@ type ChatReq struct {
 	Messages []Message
 	Tools    []ToolDef
 	// MaxTokens 是本次请求的输出上限：口径三协议统一为「>0 优先用它；否则用档案
-	// MaxOutputTokens（>0 时）；都没有则 chat/responses 不发字段（走网关默认），
-	// anthropic 因必填回落 4096」。压缩请求（engine/compact）靠它做有界输出。
+	// MaxOutputTokens（>0 时）；都没有则回落 DefaultMaxOutputTokens（32000），
+	// 三协议始终下发 max_tokens / max_output_tokens」。压缩请求靠它做有界输出。
 	MaxTokens int
 	// ThinkingEffort 是内部统一思考强度：空=不指定（走供应商/模型默认），其余为
 	// minimal|low|medium|high|xhigh|max 或网关自定义档位（规范化见 NormalizeEffort）。
@@ -262,8 +262,8 @@ func resolveEffortOpts(e string, opts []string) string {
 }
 
 // resolveMaxTokens 是三协议共用的输出上限口径：req.MaxTokens > 0 优先，
-// 否则档案 MaxOutputTokens > 0 用它，都没有回 0（chat/responses 不发该字段，
-// anthropic 因 max_tokens 必填自行回落 4096）。
+// 否则档案 MaxOutputTokens > 0 用它，都没有回落 DefaultMaxOutputTokens（32000）；
+// 三协议始终下发 max_tokens / max_output_tokens（anthropic 字段必填）。
 func resolveMaxTokens(reqMax int, prof *ModelProfile) int {
 	if reqMax > 0 {
 		return reqMax
@@ -271,7 +271,7 @@ func resolveMaxTokens(reqMax int, prof *ModelProfile) int {
 	if prof != nil && prof.MaxOutputTokens > 0 {
 		return prof.MaxOutputTokens
 	}
-	return 0
+	return DefaultMaxOutputTokens
 }
 
 // msgBlockStats 统计拼好的 assistant 消息：正文/思考字节数 + 工具调用数。

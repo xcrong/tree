@@ -213,7 +213,7 @@ export function ContextTree({
   const limitSource = ctx?.limitSource ?? "unknown";
   // used=0 为首轮前/压缩后无真值态：不显示百分比、树置灰（同面板口径）。
   const noTruth = ctx == null || used <= 0;
-  // 上限真值已知只认模型档案：default 时 limit>0 仍是 200k 兜底估算，不冒充已知。
+  // 上限真值已知只认模型档案：default 时 limit>0 仍是默认 300k 兜底，不冒充已知。
   const limitKnown = limit > 0 && limitSource === "profile";
   // 百分比文字仍为占上限百分比（default 时分母为估算值，title 标注来源）；无真值/上限未知时为 —。
   const percent = !noTruth && limit > 0 ? Math.round((used / limit) * 100) : null;

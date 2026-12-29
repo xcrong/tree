@@ -45,7 +45,7 @@ func TestResponsesParallelToolCalls(t *testing.T) {
 }
 
 // TestAnthropicProfileMaxTokens 档案 MaxOutputTokens 做 max_tokens：
-// req 优先，其次档案，最后 4096；思考抬升受档案封顶，但须保证 max_tokens > budget_tokens。
+// req 优先，其次档案，最后 32000；思考抬升受档案封顶，但须保证 max_tokens > budget_tokens。
 func TestAnthropicProfileMaxTokens(t *testing.T) {
 	mk := func(base string, client *http.Client) Provider {
 		p := NewAnthropicProvider(base, "m", "k", client)
@@ -69,18 +69,17 @@ func TestAnthropicProfileMaxTokens(t *testing.T) {
 	if got := captureStreamBody(t, mk, req); got["max_tokens"] != float64(16384+1024) {
 		t.Fatalf("封顶 ≤ budget 时应抬升到 17408，实际 body=%v", got)
 	}
-	// 无档案时回落 4096。
+	// 无 req 无档案回落 32000。
 	plain := func(base string, client *http.Client) Provider {
 		return NewAnthropicProvider(base, "m", "k", client)
 	}
-	if got := captureStreamBody(t, plain, baseReq()); got["max_tokens"] != float64(4096) {
-		t.Fatalf("无档案应回落 4096，实际 body=%v", got)
+	if got := captureStreamBody(t, plain, baseReq()); got["max_tokens"] != float64(32000) {
+		t.Fatalf("无 req 无档案应回落 32000，实际 body=%v", got)
 	}
 }
 
 // TestChatResponsesMaxTokens 输出上限三协议同口径：req.MaxTokens 优先，其次档案
-// MaxOutputTokens，都没有则 chat/responses 不发字段（走网关默认）。engine 压缩请求
-// 靠 req.MaxTokens 做有界输出，chat/responses 曾整段忽略它（压缩可能无限输出）。
+// MaxOutputTokens，都没有回落 32000。engine 压缩请求靠 req.MaxTokens 做有界输出。
 func TestChatResponsesMaxTokens(t *testing.T) {
 	chat := func(base string, client *http.Client) Provider {
 		p := NewChatProvider(base, "m", "k", client)
@@ -109,10 +108,10 @@ func TestChatResponsesMaxTokens(t *testing.T) {
 	if got := captureStreamBody(t, resp, baseReq()); got["max_output_tokens"] != float64(8000) {
 		t.Fatalf("responses 应回落档案 MaxOutputTokens，实际 body=%v", got)
 	}
-	if got := captureStreamBody(t, chatPlain, baseReq()); got["max_tokens"] != nil {
-		t.Fatalf("chat 无 req 无档案不应发 max_tokens，实际 body=%v", got)
+	if got := captureStreamBody(t, chatPlain, baseReq()); got["max_tokens"] != float64(32000) {
+		t.Fatalf("chat 无 req 无档案应回落 32000，实际 body=%v", got)
 	}
-	if got := captureStreamBody(t, respPlain, baseReq()); got["max_output_tokens"] != nil {
-		t.Fatalf("responses 无 req 无档案不应发 max_output_tokens，实际 body=%v", got)
+	if got := captureStreamBody(t, respPlain, baseReq()); got["max_output_tokens"] != float64(32000) {
+		t.Fatalf("responses 无 req 无档案应回落 32000，实际 body=%v", got)
 	}
 }

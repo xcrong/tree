@@ -14,7 +14,6 @@ import {
 import {
   EMPTY_FORM,
   boolPtrToTri,
-  detailVision,
   mergePickSelection,
   parseThinkingText,
   planUpstreamSync,
@@ -47,7 +46,7 @@ function formFromProvider(p: ProviderInfo): FormState {
       thinkingOptions: thinkingToText(pr.thinkingOptions),
       parallelToolCalls: boolPtrToTri(pr.parallelToolCalls),
       systemPromptUpdates: boolPtrToTri(pr.systemPromptUpdates),
-      vision: pr.vision === true,
+      vision: boolPtrToTri(pr.vision),
     })),
   };
 }
@@ -290,13 +289,9 @@ export function useProvidersSettings({
       setFormError(t("至少 1 个模型档案（点「添加模型」新增）"));
       return;
     }
-    // 逐卡校验：ID 非空去重；数字非法报错不提交。vision 由发现详情自动判定，
-    // 表单不提供手写入口；无发现详情时保留配置往返带来的现值。
+    // 逐卡校验：ID 非空去重；数字非法报错不提交；vision 为表单手调三态。
     const seen = new Set<string>();
     const dtos: ModelProfileDTO[] = [];
-    // 只认本次弹窗内成功的预览，不拿卡片上次的发现详情补 vision。
-    const discovered = formPreview?.source === "upstream" ? formPreview.details ?? [] : [];
-    const detailOf = new Map(discovered.map((d) => [d.model, d]));
     for (let i = 0; i < form.profiles.length; i++) {
       const pf = form.profiles[i];
       const pid = pf.id.trim();
@@ -337,8 +332,8 @@ export function useProvidersSettings({
       if (ptc !== undefined) dto.parallelToolCalls = ptc;
       const spu = triToBoolPtr(pf.systemPromptUpdates);
       if (spu !== undefined) dto.systemPromptUpdates = spu;
-      const d = detailOf.get(pid);
-      if (d ? detailVision(d) : pf.vision) dto.vision = true;
+      const v = triToBoolPtr(pf.vision);
+      if (v !== undefined) dto.vision = v;
       dtos.push(dto);
     }
     setSaving(true);

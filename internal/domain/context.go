@@ -1,6 +1,6 @@
 package domain
 
-// LimitSource 取值：档案真实值 profile / 200k 兜底 default / 无 provider 未知 unknown。
+// LimitSource 取值：档案真实值 profile / 默认 300k 兜底 default / 无 provider 未知 unknown。
 const (
 	LimitSourceProfile = "profile"
 	LimitSourceDefault = "default"

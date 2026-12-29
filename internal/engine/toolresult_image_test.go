@@ -14,11 +14,13 @@ import (
 	"github.com/xcrong/tree/internal/tools"
 )
 
+func boolPtr(b bool) *bool { return &b }
+
 // 工具图片字节 → 附件落盘 + jsonl 仅存引用 → buildReq 按 vision 回读拼 data URL 的整条链。
 func TestToolResultImageAttachmentChain(t *testing.T) {
 	store := t.TempDir()
 	p := providers.NewChatProvider("http://127.0.0.1:1", "vis", "", nil)
-	p.ModelProfiles = []providers.ModelProfile{{ID: "vis", Vision: true}, {ID: "txt", Vision: false}}
+	p.ModelProfiles = []providers.ModelProfile{{ID: "vis", Vision: providers.CloneBoolPtr(boolPtr(true))}, {ID: "txt", Vision: providers.CloneBoolPtr(boolPtr(false))}}
 	e := New(p, events.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(store)
 	th := e.CreateThread(context.Background(), "img", []domain.Workspace{{Path: t.TempDir()}})

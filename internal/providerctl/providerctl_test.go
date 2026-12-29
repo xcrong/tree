@@ -34,6 +34,8 @@ func testCtl(t *testing.T) *Ctl {
 
 func strPtr(s string) *string { return &s }
 
+func boolPtr(b bool) *bool { return &b }
+
 func profilesPtr(dtos ...apicontract.ModelProfileDTO) *[]apicontract.ModelProfileDTO {
 	out := append([]apicontract.ModelProfileDTO(nil), dtos...)
 	return &out
@@ -45,13 +47,14 @@ func TestCtlCreate(t *testing.T) {
 	got, err := c.CreateProvider(apicontract.ProviderWrite{
 		ID: "b", Kind: strPtr("chat"), BaseURL: "http://y", APIKey: "k",
 		ModelProfiles: profilesPtr(
-			apicontract.ModelProfileDTO{ID: "m2", ContextTokens: 1000, Vision: true},
+			apicontract.ModelProfileDTO{ID: "m2", ContextTokens: 1000, Vision: boolPtr(true)},
 		),
 	})
 	if err != nil {
 		t.Fatalf("创建失败: %v", err)
 	}
-	if got.Model != "m2" || len(got.ModelProfiles) != 1 || got.ModelProfiles[0].ContextTokens != 1000 || !got.ModelProfiles[0].Vision {
+	if got.Model != "m2" || len(got.ModelProfiles) != 1 || got.ModelProfiles[0].ContextTokens != 1000 ||
+		got.ModelProfiles[0].Vision == nil || !*got.ModelProfiles[0].Vision {
 		t.Fatalf("创建回包不对: %+v", got)
 	}
 	// 无档案拒绝。
@@ -67,7 +70,8 @@ func TestCtlCreate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.Model != "m2" || len(b.ModelProfiles) != 1 || b.ModelProfiles[0].ContextTokens != 1000 || !b.ModelProfiles[0].Vision {
+	if b.Model != "m2" || len(b.ModelProfiles) != 1 || b.ModelProfiles[0].ContextTokens != 1000 ||
+		b.ModelProfiles[0].Vision == nil || !*b.ModelProfiles[0].Vision {
 		t.Fatalf("落盘往返不对: %+v", b)
 	}
 }
@@ -305,14 +309,17 @@ func TestCtlFetchModels(t *testing.T) {
 	}
 }
 
-// TestCtlFetchModelsVisionFromModalities 锁 bug：/v1/models 的 modalities.input 含
-// image（大小写/空白归一）时，发现详情必须带 vision=true；video/纯文本/无模态一律不标 vision。
+// TestCtlFetchModelsVisionFromModalities 锁三态与默认上限：/v1/models 的
+// modalities.input 含 image（归一）→ vision=true；明确模态不含 image → vision=false；
+// 无模态（供应商没说）→ vision 省略（未声明，运行时默认支持）。
+// 上游未返回 context/max_output 时详情填 300000/32000，返回真值时原样透传。
 func TestCtlFetchModelsVisionFromModalities(t *testing.T) {
 	body := `{"data":[
 		{"id":"vision","modalities":{"input":["text"," IMAGE "]}},
 		{"id":"video-only","modalities":{"input":["text","video"]}},
 		{"id":"text-only","modalities":{"input":["text"]}},
-		{"id":"no-mods"}
+		{"id":"no-mods"},
+		{"id":"explicit","context_length":128000,"max_output_tokens":16000,"modalities":{"input":["text","image"]}}
 	]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -326,7 +333,7 @@ func TestCtlFetchModelsVisionFromModalities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("拉模型失败: %v", err)
 	}
-	if res.Source != "upstream" || len(res.Details) != 4 {
+	if res.Source != "upstream" || len(res.Details) != 5 {
 		t.Fatalf("上游详情不对: %+v", res)
 	}
 	raw, err := json.Marshal(res.Details)
@@ -337,27 +344,55 @@ func TestCtlFetchModelsVisionFromModalities(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatal(err)
 	}
-	for i, want := range []bool{true, false, false, false} {
-		if have := got[i]["vision"] == true; have != want {
-			t.Errorf("模型 %s vision=%v，期望 %v（details=%s）", res.Details[i].Model, have, want, raw)
+	// vision 三态：true / false / false / 省略 / true。
+	wantVision := []any{true, false, false, nil, true}
+	for i, want := range wantVision {
+		have, exists := got[i]["vision"]
+		if want == nil {
+			if exists {
+				t.Errorf("模型 %s 无模态应省略 vision，实际 details=%s", res.Details[i].Model, raw)
+			}
+		} else if !exists || have != want {
+			t.Errorf("模型 %s vision=%v(exists=%v)，期望 %v（details=%s）", res.Details[i].Model, have, exists, want, raw)
+		}
+	}
+	// 未返回上下文/输出数据时填默认 300000/32000；明确返回时保留真值。
+	for i, want := range [][2]float64{
+		{300000, 32000}, {300000, 32000}, {300000, 32000}, {300000, 32000}, {128000, 16000},
+	} {
+		if got[i]["contextTokens"] != want[0] || got[i]["maxOutputTokens"] != want[1] {
+			t.Errorf("模型 %s 上限不对：ctx=%v out=%v，期望 %v（details=%s）",
+				res.Details[i].Model, got[i]["contextTokens"], got[i]["maxOutputTokens"], want, raw)
 		}
 	}
 }
 
 // TestCtlVisionRoundTrip 守 config.toml -> provider -> DTO -> 更新 -> config.toml 往返：
-// vision=true 不因列表/写回丢失。
+// true/false/nil 三态不丢，显式 vision=false 落盘后仍为 false。
 func TestCtlVisionRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.toml")
 	cfg := providers.Config{
 		Providers: []providers.CustomProvider{{
 			ID: "a", Kind: providers.KindChat, BaseURL: "http://x", APIKey: "k",
-			Model: "m1", ModelProfiles: []providers.ModelProfile{{ID: "m1", Vision: true}, {ID: "m2"}},
+			Model: "m1", ModelProfiles: []providers.ModelProfile{
+				{ID: "m1", Vision: boolPtr(true)},
+				{ID: "m2", Vision: boolPtr(false)},
+				{ID: "m3"},
+			},
 		}},
 		DefaultProvider: "a", DefaultModel: "m1",
 	}
 	if err := providers.SaveConfigFile(cfgPath, cfg); err != nil {
 		t.Fatal(err)
+	}
+	// 显式 false 必须写出到磁盘。
+	disk, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(disk), "vision = true") || !strings.Contains(string(disk), "vision = false") {
+		t.Fatalf("显式 vision 假值未落盘: %s", disk)
 	}
 	loaded, err := providers.LoadConfigFileFull(cfgPath)
 	if err != nil {
@@ -365,8 +400,12 @@ func TestCtlVisionRoundTrip(t *testing.T) {
 	}
 	c := New(Options{Providers: loaded.Providers, Current: "a", Model: "m1", CfgPath: cfgPath})
 	list := c.ListProviders()
-	if len(list) != 1 || len(list[0].ModelProfiles) != 2 || !list[0].ModelProfiles[0].Vision || list[0].ModelProfiles[1].Vision {
-		t.Fatalf("DTO 视觉能力不对: %+v", list)
+	if len(list) != 1 || len(list[0].ModelProfiles) != 3 {
+		t.Fatalf("DTO 档案数不对: %+v", list)
+	}
+	dtoVis := []*bool{list[0].ModelProfiles[0].Vision, list[0].ModelProfiles[1].Vision, list[0].ModelProfiles[2].Vision}
+	if dtoVis[0] == nil || !*dtoVis[0] || dtoVis[1] == nil || *dtoVis[1] || dtoVis[2] != nil {
+		t.Fatalf("DTO 视觉能力三态不对: %+v", dtoVis)
 	}
 	if _, err := c.UpdateProvider("a", apicontract.ProviderWrite{ModelProfiles: &list[0].ModelProfiles}); err != nil {
 		t.Fatalf("更新失败: %v", err)
@@ -375,9 +414,12 @@ func TestCtlVisionRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(after.Providers) != 1 || len(after.Providers[0].ModelProfiles) != 2 ||
-		!after.Providers[0].ModelProfiles[0].Vision || after.Providers[0].ModelProfiles[1].Vision {
-		t.Fatalf("落盘往返丢失 vision: %+v", after.Providers)
+	if len(after.Providers) != 1 || len(after.Providers[0].ModelProfiles) != 3 {
+		t.Fatalf("落盘档案数不对: %+v", after.Providers)
+	}
+	got := after.Providers[0].ModelProfiles
+	if got[0].Vision == nil || !*got[0].Vision || got[1].Vision == nil || *got[1].Vision || got[2].Vision != nil {
+		t.Fatalf("落盘往返丢失 vision 三态: %+v", got)
 	}
 }
 

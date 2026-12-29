@@ -15,8 +15,8 @@ type ProviderInfo struct {
 
 // ModelProfileDTO 是单模型结构化档案的传输形态。
 // contextTokens/maxOutputTokens 为 0 表示未知（省略）；
-// parallelToolCalls/systemPromptUpdates 为 nil 表示未知（省略）；
-// vision=true 才允许压缩归档向该模型附加本地图像帧。
+// parallelToolCalls/systemPromptUpdates/vision 为 nil 表示未声明（省略）；
+// vision nil=运行时默认支持视觉，false=明确不支持（不附加本地图像帧）。
 type ModelProfileDTO struct {
 	ID string `json:"id"`
 	// Kind 是该模型端点格式（chat|responses|anthropic）；空=跟随供应商默认 kind。
@@ -26,7 +26,7 @@ type ModelProfileDTO struct {
 	ThinkingOptions     []string `json:"thinkingOptions,omitempty"`
 	ParallelToolCalls   *bool    `json:"parallelToolCalls,omitempty"`
 	SystemPromptUpdates *bool    `json:"systemPromptUpdates,omitempty"`
-	Vision              bool     `json:"vision,omitempty"`
+	Vision              *bool    `json:"vision,omitempty"`
 }
 
 // ProviderWrite 是 POST/PUT /api/providers 的写入体（不含 providers 依赖）。
@@ -70,8 +70,8 @@ type DefaultsInfo struct {
 }
 
 // ModelDetailDTO 是模型发现详情：是否支持思考及档位，外加上下文与输出上限
-// （未知时为 0，省略）。DisplayName/模态/工具/免费/原生端点为网关扩展展示字段，不落盘。
-// Vision 由发现详情 modalities.input 是否含 image 推导（供档案生成与刷新，不单独落盘）。
+// （供应商未返回时后端填 300000/32000 默认）。DisplayName/模态/工具/免费/原生端点为网关扩展展示字段，不落盘。
+// Vision 为三态：nil=供应商未说明图像能力（默认支持）；true/false=明确声明。
 type ModelDetailDTO struct {
 	Model            string   `json:"model"`
 	DisplayName      string   `json:"displayName,omitempty"`
@@ -84,7 +84,7 @@ type ModelDetailDTO struct {
 	ToolCall         *bool    `json:"toolCall,omitempty"`
 	Free             bool     `json:"free,omitempty"`
 	NativeEndpoints  []string `json:"nativeEndpoints,omitempty"`
-	Vision           bool     `json:"vision,omitempty"`
+	Vision           *bool    `json:"vision,omitempty"`
 }
 
 // ToolInfo 是工具开关页的单个已注册工具（GET /api/config/tools）。

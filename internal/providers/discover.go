@@ -35,6 +35,7 @@ func modelsURL(base string) string {
 // ReasoningLevels 为思考档位（已去重保序，空=未知/不支持）；
 // ContextTokens/MaxOutputTokens 为上下文与输出上限（未知时为 0）。
 // DisplayName/模态/工具/免费/原生端点为网关扩展字段（有则透传展示用，缺失省略），不落盘配置。
+// InputModalities 空（未知）=供应商未说明；有值时按是否含 image 推导视觉能力。
 type ModelInfo struct {
 	ID               string   `json:"id"`
 	DisplayName      string   `json:"display_name,omitempty"`
@@ -148,6 +149,16 @@ func HasImageInput(modalities []string) bool {
 		}
 	}
 	return false
+}
+
+// VisionFromModalities 由发现详情模态推导视觉三态：
+// 空（供应商没说）→ nil（未声明，运行时默认支持）；含 image → &true；明确给了模态但不含 image → &false。
+func VisionFromModalities(modalities []string) *bool {
+	if len(modalities) == 0 {
+		return nil
+	}
+	v := HasImageInput(modalities)
+	return &v
 }
 
 // parseLevelsRaw 解析档位数组：优先 []string，其次 [{"effort":...}]。

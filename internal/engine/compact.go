@@ -21,14 +21,14 @@ import (
 // 阈值（按用户口径）：
 //   - context < 300k：80% 压；
 //   - context >= 300k：70% 压；
-//   - context 未知/0：按 200k 的 80%（160k）兜底。
+//   - context 未知/0：按默认 300k 的 70%（210k）兜底。
 //
 // 触发只认上一轮 usage 真值（无真值不压，靠溢出 force 兜底；首轮真值由持久化 LastInputTokens 播种）。
 const (
 	compactLargeContext  = 300000
 	compactRatio         = 0.8
 	compactLargeRatio    = 0.7
-	compactDefaultCtx    = 200000
+	compactDefaultCtx    = providers.DefaultContextTokens
 	compactSummaryBudget = 4000
 	// compactTranscriptBudget 总结输入转录总量上限（token，口径同 textutil.EstimateTokens）：
 	// 逐块封顶之外再设总量闸，防多条消息累加顶穿总结请求的 2 分钟超时。
@@ -41,7 +41,7 @@ const (
 // compactThreshold 算触发阈值（token 数）。
 func compactThreshold(contextTokens int) int {
 	if contextTokens <= 0 {
-		return int(float64(compactDefaultCtx) * compactRatio)
+		contextTokens = compactDefaultCtx
 	}
 	if contextTokens >= compactLargeContext {
 		return int(float64(contextTokens) * compactLargeRatio)
@@ -52,6 +52,9 @@ func compactThreshold(contextTokens int) int {
 // compactKeepBudget 算压缩后保留的尾部预算：小 context 留阈值/4，大 context 留 60k。
 // 大 context 判定按模型 context 上限（阈值与上限不再是常数关系，不能反推）。
 func compactKeepBudget(contextTokens int) int {
+	if contextTokens <= 0 {
+		contextTokens = compactDefaultCtx
+	}
 	if contextTokens >= compactLargeContext {
 		return 60000
 	}

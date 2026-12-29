@@ -31,8 +31,8 @@ func ContextLimit(p Provider, model string) int {
 	return 0
 }
 
-// SupportsVision 只认模型档案里显式 vision = true；不按模型名/供应商猜测视觉能力。
-// 未知/文本模型回 false，压缩归档展开为有界文本视图并附明确省略提示。
+// SupportsVision 取该模型的视觉能力：档案显式 vision=false 才关闭；
+// nil（未声明）或档案缺失时默认支持，不按模型名猜测。
 func SupportsVision(p Provider, model string) bool {
 	if p == nil {
 		return false
@@ -41,8 +41,8 @@ func SupportsVision(p Provider, model string) bool {
 	if m == "" {
 		m = p.ModelName()
 	}
-	if pr := profileOf(p, m); pr != nil {
-		return pr.Vision
+	if pr := profileOf(p, m); pr != nil && pr.Vision != nil {
+		return *pr.Vision
 	}
-	return false
+	return true
 }

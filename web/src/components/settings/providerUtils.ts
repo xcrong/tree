@@ -57,8 +57,8 @@ interface ModelProfileForm {
   thinkingOptions: string;
   parallelToolCalls: TriState;
   systemPromptUpdates: TriState;
-  // 只有显式开启才向该模型附加本地压缩归档图像帧。
-  vision: boolean;
+  // 视觉三态：""=未声明（默认支持）/ "on"=支持 / "off"=不支持。
+  vision: TriState;
 }
 
 export interface FormState {
@@ -79,7 +79,7 @@ export const EMPTY_PROFILE: ModelProfileForm = {
   thinkingOptions: "",
   parallelToolCalls: "",
   systemPromptUpdates: "",
-  vision: false,
+  vision: "",
 };
 
 export const EMPTY_FORM: FormState = {
@@ -145,10 +145,10 @@ export function parseThinkingText(s: string): string[] {
   return out;
 }
 
-// detailVision 只读后端发现详情下发 vision（同源 providers.HasImageInput）；
-// 旧后端缺字段时回落表单已有值的逻辑由各调用点保留，前端不再按 inputModalities 复算。
-export function detailVision(d?: ModelDetailDTO): boolean {
-  return d?.vision === true;
+// detailVision 只读后端发现详情下发的 vision 三态（同源 providers.VisionFromModalities）；
+// undefined=上游未说明，前端不按 inputModalities 复算。
+export function detailVision(d?: ModelDetailDTO): boolean | undefined {
+  return d?.vision;
 }
 
 // 发现详情 -> 档案 DTO（覆盖写入新增行用）。fallbackKind=供应商默认 kind：
@@ -160,18 +160,8 @@ export function detailToDTO(d: ModelDetailDTO, fallbackKind = ""): ModelProfileD
   if (d.contextTokens) out.contextTokens = d.contextTokens;
   if (d.maxOutputTokens) out.maxOutputTokens = d.maxOutputTokens;
   if (d.reasoningLevels && d.reasoningLevels.length > 0) out.thinkingOptions = [...d.reasoningLevels];
-  if (detailVision(d)) out.vision = true;
+  if (d.vision !== undefined) out.vision = d.vision;
   return out;
-}
-
-// withVision 按最新发现结果刷新已有档案的 vision（不动手调上限/档位）；
-// 无发现详情时原样保留，无 image 时省略 vision 键。
-function withVision(p: ModelProfileDTO, d?: ModelDetailDTO): ModelProfileDTO {
-  if (!d) return p;
-  const next: ModelProfileDTO = { ...p };
-  if (detailVision(d)) next.vision = true;
-  else delete next.vision;
-  return next;
 }
 
 interface UpstreamSyncPlan {
@@ -189,7 +179,7 @@ interface UpstreamSyncPlan {
   needKind: string[];
 }
 
-// planUpstreamSync 按勾选生成写入档案：已配置行手调上限/档位保留、vision 按发现详情刷新；
+// planUpstreamSync 按勾选生成写入档案：已配置行（含手调上限/档位/vision）原样保留；
 // 新增行按发现详情建；上游未返回的本地档案默认保留，只在 removed 中显式勾选才移除。
 export function planUpstreamSync(
   existing: ModelProfileDTO[],
@@ -214,7 +204,7 @@ export function planUpstreamSync(
     seen.add(m);
     const existingRow = byId.get(m);
     if (existingRow) {
-      profiles.push(withVision(existingRow, detailOf.get(m)));
+      profiles.push(existingRow);
       kept.push(m);
       continue;
     }

@@ -183,11 +183,8 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		messages = []any{}
 	}
 	// max_tokens 口径与 chat/responses 统一（resolveMaxTokens）：req.MaxTokens > 0 用 req；
-	// 否则档案 MaxOutputTokens > 0 用它；都没有时本协议字段必填，回落 4096。
+	// 否则档案 MaxOutputTokens > 0 用它；都没有回落 32000（本协议字段必填）。
 	maxTokens := resolveMaxTokens(req.MaxTokens, p.profileFor(model))
-	if maxTokens <= 0 {
-		maxTokens = 4096
-	}
 	payload := map[string]any{
 		"model": model, "max_tokens": maxTokens,
 		"messages": messages, "stream": true,

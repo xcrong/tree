@@ -138,7 +138,7 @@ func toProfileDTO(p providers.ModelProfile) apicontract.ModelProfileDTO {
 		ID: p.ID, Kind: string(p.Kind), ContextTokens: p.ContextTokens, MaxOutputTokens: p.MaxOutputTokens,
 		ThinkingOptions:   append([]string(nil), p.ThinkingOptions...),
 		ParallelToolCalls: providers.CloneBoolPtr(p.ParallelToolCalls), SystemPromptUpdates: providers.CloneBoolPtr(p.SystemPromptUpdates),
-		Vision: p.Vision,
+		Vision: providers.CloneBoolPtr(p.Vision),
 	}
 }
 
@@ -147,7 +147,7 @@ func fromProfileDTO(d apicontract.ModelProfileDTO) providers.ModelProfile {
 		ID: strings.TrimSpace(d.ID), Kind: providers.NormalizeKind(providers.ProviderKind(d.Kind)), ContextTokens: d.ContextTokens, MaxOutputTokens: d.MaxOutputTokens,
 		ThinkingOptions:   append([]string(nil), d.ThinkingOptions...),
 		ParallelToolCalls: providers.CloneBoolPtr(d.ParallelToolCalls), SystemPromptUpdates: providers.CloneBoolPtr(d.SystemPromptUpdates),
-		Vision: d.Vision,
+		Vision: providers.CloneBoolPtr(d.Vision),
 	}
 }
 
@@ -574,12 +574,22 @@ func fetchModelsFor(cp providers.CustomProvider) apicontract.ProviderModelsResul
 	details := make([]apicontract.ModelDetailDTO, 0, len(infos))
 	for _, info := range infos {
 		models = append(models, info.ID)
+		// 供应商未返回上下文/输出数据时填唯一默认真源（300k/32k）；
+		// Vision 保留三态：没说模态 → nil（默认支持），明确模态 → true/false。
+		ctxTokens := info.ContextTokens
+		if ctxTokens <= 0 {
+			ctxTokens = providers.DefaultContextTokens
+		}
+		maxOut := info.MaxOutputTokens
+		if maxOut <= 0 {
+			maxOut = providers.DefaultMaxOutputTokens
+		}
 		details = append(details, apicontract.ModelDetailDTO{
 			Model: info.ID, DisplayName: info.DisplayName, Reasoning: info.Reasoning, ReasoningLevels: info.ReasoningLevels,
-			ContextTokens: info.ContextTokens, MaxOutputTokens: info.MaxOutputTokens,
+			ContextTokens: ctxTokens, MaxOutputTokens: maxOut,
 			InputModalities: info.InputModalities, OutputModalities: info.OutputModalities,
 			ToolCall: providers.CloneBoolPtr(info.ToolCall), Free: info.Free, NativeEndpoints: info.Endpoints,
-			Vision: providers.HasImageInput(info.InputModalities),
+			Vision: providers.VisionFromModalities(info.InputModalities),
 		})
 	}
 	return apicontract.ProviderModelsResult{Models: models, Source: "upstream", Details: details}

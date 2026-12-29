@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { ModelDetailDTO, ModelProfileDTO } from "../../types";
 import {
   detailToDTO,
+  detailVision,
   humanKeySource,
   mergePickSelection,
   planUpstreamSync,
@@ -91,53 +92,48 @@ describe("planUpstreamSync 按勾选增删，上游未返回默认保留", () =>
   });
 });
 
-describe("发现详情 vision 由后端下发", () => {
-  test("后端 vision=true → 新增档案自动 vision=true", () => {
-    const dto = detailToDTO(
-      detail({ model: "v1", vision: true, inputModalities: [" text ", " IMAGE "] }),
-      "chat",
-    );
-    expect(dto.vision).toBe(true);
+describe("发现详情 vision 三态（由后端下发）", () => {
+  test("detailVision 原样透传 true/false/undefined", () => {
+    expect(detailVision(detail({ model: "v", vision: true }))).toBe(true);
+    expect(detailVision(detail({ model: "v", vision: false }))).toBe(false);
+    expect(detailVision(detail({ model: "v", inputModalities: ["image"] }))).toBeUndefined();
+    expect(detailVision(undefined)).toBeUndefined();
   });
 
-  test("仅带 inputModalities 而无 vision 时不复算（旧后端缺字段不误判）", () => {
-    const dto = detailToDTO(detail({ model: "v1", inputModalities: ["image"] }), "chat");
-    expect(dto.vision).not.toBe(true);
+  test("新增档案按发现详情 vision 落 true / false / 不设", () => {
+    expect(detailToDTO(detail({ model: "on", vision: true }), "chat").vision).toBe(true);
+    expect(detailToDTO(detail({ model: "off", vision: false, inputModalities: ["text", "video"] }), "chat").vision).toBe(false);
+    const unknown = detailToDTO(detail({ model: "unknown", inputModalities: ["image"] }), "chat");
+    expect("vision" in unknown).toBe(false);
   });
 
-  test("vision 缺失/为 false → 不标 vision", () => {
-    for (const over of [{}, { vision: false, inputModalities: ["text", "video"] }, { inputModalities: ["text"] }]) {
-      const dto = detailToDTO(detail({ model: "t1", ...over }), "chat");
-      expect(dto.vision).not.toBe(true);
-    }
-  });
-
-  test("已有档案旧 vision=false 按最新发现结果刷新为 true，未选模型不写入", () => {
+  test("已配置行手调 vision（含 false）在 planUpstreamSync 后原样保留，不被发现详情覆盖", () => {
     const existing: ModelProfileDTO[] = [
       { id: "a", kind: "chat", vision: false },
-      { id: "b", kind: "chat", vision: false },
+      { id: "b", kind: "chat", vision: true },
+      { id: "c", kind: "chat" },
     ];
     const ds = [
       detail({ model: "a", vision: true }),
-      detail({ model: "b", vision: true }),
+      detail({ model: "b", vision: false }),
       detail({ model: "c", vision: true }),
+      detail({ model: "d", vision: true }),
     ];
-    const plan = planUpstreamSync(existing, ["a", "b", "c"], ["a", "c"], ds, "chat");
-    expect(plan.profiles.map((p) => p.id)).toEqual(["a", "c"]);
-    expect(plan.profiles[0].vision).toBe(true);
-    expect(plan.profiles[1].vision).toBe(true);
-    expect(plan.dropped).toEqual(["b"]);
+    const plan = planUpstreamSync(existing, ["a", "b", "c", "d"], ["a", "b", "c", "d"], ds, "chat");
+    expect(plan.profiles).toEqual([
+      { id: "a", kind: "chat", vision: false },
+      { id: "b", kind: "chat", vision: true },
+      { id: "c", kind: "chat" },
+      { id: "d", kind: "chat", vision: true },
+    ]);
+    expect(plan.kept).toEqual(["a", "b", "c"]);
+    expect(plan.added).toEqual(["d"]);
   });
 
-  test("已有档案在最新发现无 vision 时清除旧 vision", () => {
-    const plan = planUpstreamSync(
-      [{ id: "a", kind: "chat", vision: true }],
-      ["a"],
-      ["a"],
-      [detail({ model: "a", vision: false, inputModalities: ["text", "video"] })],
-      "chat",
-    );
-    expect(plan.profiles[0].vision).not.toBe(true);
+  test("未选上游模型不写入", () => {
+    const ds = [detail({ model: "a", vision: true }), detail({ model: "b", vision: true })];
+    const plan = planUpstreamSync([], ["a", "b"], ["a"], ds, "chat");
+    expect(plan.profiles.map((p) => p.id)).toEqual(["a"]);
   });
 });
 
