@@ -5,6 +5,8 @@ import { log } from "../log";
 import type { WorkspaceFile } from "../types";
 import { formatFileSize } from "../utils/fileSize";
 import { ZoomableImage } from "./ImageLightbox";
+import { HighlightedTokens, useHighlightedLines } from "./HighlightedCode";
+import { languageOfPath } from "./codeLanguage";
 import styles from "./FilesPane.module.css";
 import { MemoMarkdown } from "./markdownParts";
 import ui from "./ui.module.css";
@@ -64,6 +66,9 @@ export default function FilePane({
   );
   const sizeText = file ? formatFileSize(file.size) : "";
   const showToggle = file?.kind === "text" && isMarkdown;
+  // 源码视图按路径后缀着色（复用工具结果那套 Shiki 懒加载）；表外后缀或过大文件返回空，回落纯文本。
+  const sourceText = file?.kind === "text" ? (file.text ?? "") : "";
+  const colored = useHighlightedLines(sourceText, languageOfPath(path));
 
   return (
     <div className={styles.fpPane}>
@@ -122,10 +127,13 @@ export default function FilePane({
           <div className={styles.fpSrc}>
             {(file.text ?? "").split("\n").map((ln, i) => {
               const inRange = line !== undefined && i + 1 >= line && i + 1 <= (endLine ?? line);
+              const tokens = colored?.[i];
               return (
                 <div className={inRange ? `${styles.fpSrcLine} ${styles.isHighlight}` : styles.fpSrcLine} data-line={i + 1} key={i + 1}>
                   <span className={styles.fpLineNo}>{i + 1}</span>
-                  <span className={styles.fpLineText}>{ln || " "}</span>
+                  <span className={styles.fpLineText}>
+                    {tokens === undefined || tokens.length === 0 ? ln || " " : <HighlightedTokens tokens={tokens} />}
+                  </span>
                 </div>
               );
             })}
