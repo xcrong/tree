@@ -1,5 +1,6 @@
-// 工作区相对路径的保守判定：从行内 code / 用户消息 @提及 中认出可点开的路径 chip。
-// 纯函数，不碰后端与 UI；放行条件宁严勿松，避免把普通标识符/URL/绝对路径误做成坏链接。
+// 工作区相对路径（及用户家目录 / 临时目录下的绝对路径）的保守判定：
+// 从行内 code / 用户消息 @提及 中认出可点开的路径 chip。
+// 纯函数，不碰后端与 UI；放行条件宁严勿松，避免把普通标识符/URL/系统路径误做成坏链接。
 
 export interface WorkspacePathLink {
   path: string;
@@ -15,10 +16,23 @@ const PATH_EXTS = new Set([
   "xml", "svg", "vue", "svelte", "lock", "env", "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico",
 ]);
 
-/** 解析行内 code 的内容：合法返回相对路径与可选行号，否则 null。 */
+// 绝对路径只收用户家目录与临时目录的常见前缀（系统路径 /etc /usr /bin 之类不成 chip）；
+// 后端还会按真实家目录与临时目录再校一次（越界回 denied，chip 同样退化成普通 code）。
+const ABS_PATH_PREFIXES = [
+  "/Users/", "/home/", "/root/",
+  "/tmp/", "/private/tmp/",
+  "/var/folders/", "/private/var/folders/",
+];
+
+function isAllowedAbsPath(path: string): boolean {
+  if (path === "/tmp" || path === "/private/tmp") return true;
+  return ABS_PATH_PREFIXES.some((prefix) => path.startsWith(prefix));
+}
+
+/** 解析行内 code 的内容：合法返回相对/允许的绝对路径与可选行号，否则 null。 */
 export function parseWorkspacePath(raw: string): WorkspacePathLink | null {
   const s = raw.trim();
-  if (s === "" || /\s/.test(s) || s.includes("://") || s.startsWith("/") || s.startsWith("~") || s.startsWith("\\")) {
+  if (s === "" || /\s/.test(s) || s.includes("://") || s.startsWith("~") || s.startsWith("\\")) {
     return null;
   }
   for (let i = 0; i < s.length; i++) {
@@ -46,7 +60,9 @@ export function parseWorkspacePath(raw: string): WorkspacePathLink | null {
   }
   // 只认 ASCII 路径字符：中文斜杠词（读/写）之类不是路径；点开头段（.html/.svg 扩展名列表、隐藏路径）也不是。
   if (!/^[A-Za-z0-9._@+\-/]+$/.test(path)) return null;
-  const segs = path.split("/");
+  const abs = path.startsWith("/");
+  if (abs && !isAllowedAbsPath(path)) return null;
+  const segs = (abs ? path.slice(1) : path).split("/");
   if (segs.some((seg) => seg === "" || seg === "." || seg.startsWith("."))) return null;
   const base = segs[segs.length - 1];
   const dot = base.lastIndexOf(".");
@@ -60,7 +76,7 @@ export type AtPathPart =
   | { t: "path"; text: string; link: WorkspacePathLink };
 
 // 用户消息里的 @<path>：只认左侧非字母数字的 @，取至下一个空白；
-// 捕获串再走 parseWorkspacePath，故 user@example.com / @todo / @/abs 都保留为普通文本。
+// 捕获串再走 parseWorkspacePath，故 user@example.com / @todo 保留为普通文本。
 export function splitAtPathMentions(text: string): AtPathPart[] {
   const out: AtPathPart[] = [];
   const re = /@([^\s@`*~[\]]+)/gu;

@@ -16,7 +16,7 @@ import ui from "./ui.module.css";
 import streamStyles from "./stream.module.css";
 
 // 行内渲染：只把 inlineText 产出的行内标记还原成语义标签，块级 markdown 仍是字面文本；
-// 若有打开文件的 Provider，行内 code / @path 里的工作区相对路径渲染成可点 chip。
+// 若有打开文件的 Provider，行内 code / @path 里的工作区相对路径或允许的绝对路径渲染成可点 chip。
 function renderInline(nodes: InlineNode[], open: OpenFileContextValue | null): ReactNode {
   return nodes.map((n, i) => {
     switch (n.t) {

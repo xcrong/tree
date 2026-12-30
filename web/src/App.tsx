@@ -85,7 +85,7 @@ export default function App() {
   const [filesView, setFilesView] = useState<Record<string, { path: string; line?: number; endLine?: number }>>({});
   // 路径 chip 指向目录时的工作区浏览落点（按 Thread 记，seq 变化驱动左树重挂到新目录；预览不变）。
   const [filesNav, setFilesNav] = useState<Record<string, { path: string; seq: number }>>({});
-  // 路径 chip 存在性缓存（按 Thread 记在内存）：确认 missing 的 chip 退化成普通 code（不再高亮可点）。
+  // 路径 chip 存在性缓存（按 Thread 记在内存）：确认 missing/denied 的 chip 退化成普通 code（不再高亮可点）。
   // 渲染侧 PathChip 经 ensurePathKind 声明用到的路径，未确认的汇聚成批（60ms 合并、按 64 条分块）
   // 一次 POST /paths 探完，不逐 chip 打请求。
   const [pathKinds, setPathKinds] = useState<Record<string, Record<string, WorkspacePathKind>>>({});
@@ -141,7 +141,7 @@ export default function App() {
     },
     [],
   );
-  // 打开路径：先向后端问它是文件/目录/不存在，再决定在「文件」分栏预览文件、定位目录，还是提示不存在。
+  // 打开路径：先向后端问它是文件/目录/不存在/不允许，再决定在「文件」分栏预览文件、定位目录，还是提示。
   const openFile = useCallback((path: string, line?: number, endLine?: number) => {
     if (!selectedThreadId || !path) return;
     const tid = selectedThreadId;
@@ -150,6 +150,10 @@ export default function App() {
         rememberPathKinds(tid, info.path === path ? [info] : [info, { path, kind: info.kind }]);
         if (info.kind === "missing") {
           showToast(t("找不到文件或目录：{path}", { path }), "error");
+          return;
+        }
+        if (info.kind === "denied") {
+          showToast(t("只能打开用户家目录或临时目录内的路径：{path}", { path }), "error");
           return;
         }
         if (info.kind === "dir") {

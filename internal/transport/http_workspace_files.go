@@ -65,8 +65,9 @@ func (s *Server) getWorkspaceFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, file)
 }
 
-// getWorkspacePath GET /api/threads/{id}/path?path=：判相对路径是 file|dir|missing（缺失不算错）。
-// 供前端点路径 chip 时决定开文件 Tab、开目录浏览还是提示不存在。
+// getWorkspacePath GET /api/threads/{id}/path?path=：判相对路径或允许的绝对路径是 file|dir|missing|denied
+// （家目录/临时目录之外的绝对路径回 denied；缺失与拒绝不算错）。
+// 供前端点路径 chip 时决定开文件 Tab、开目录浏览还是提示/退化。
 func (s *Server) getWorkspacePath(w http.ResponseWriter, r *http.Request) {
 	fsvc, ok := s.requireWorkspaceFS(w, r)
 	if !ok {

@@ -20,15 +20,17 @@
 //   GET    /api/threads/{id}/commands -> [{name,description}]（斜杠命令，只读）
 //   GET    /api/threads/{id}/files?q=&limit= -> [{path}]（工作区文件相对路径，@ 补全，只读）
 //   GET    /api/threads/{id}/fs?path=&hidden=&limit= -> {path,parent,entries:[{name,path,isDir,size?,hidden?}],truncated}
-//     （页面内只读目录浏览；path 相对工作区根、空=根；拒绝绝对路径/.. 与逃出根的软链；
+//     （页面内只读目录浏览；path 相对工作区根、空=根，或用户家目录/临时目录下的绝对路径；拒绝 .. 与逃出边界的软链；
 //       hidden=1 才含点开头项；目录在前文件在后、按名大小写不敏感排序；limit 默认 500 上限 2000，超出 truncated=true；
-//       path/parent/entries[].path 均相对根、"/" 分隔，根 parent=""；Thread 不存在/无工作区/目录不存在回中文 404）
-//   GET    /api/threads/{id}/path?path= -> {path,kind}（kind ∈ file|dir|missing；
-//     工作区相对路径判定，缺失不算错回 kind=missing；越界/非法路径仍回中文错。
-//     供前端点路径 chip 时决定在「文件」分栏预览文件、定位目录还是提示不存在）
+//       path/parent/entries[].path 相对根时相对根、"/" 分隔，根 parent=""；绝对路径目录时回绝对路径；
+//       Thread 不存在/无工作区/目录不存在回中文 404）
+//   GET    /api/threads/{id}/path?path= -> {path,kind}（kind ∈ file|dir|missing|denied；
+//     工作区相对路径或允许的绝对路径（用户家目录与临时目录，系统路径不开放）判定，
+//     缺失回 missing、不在允许根内回 denied（均不算错）；其余越界/非法路径仍回中文错。
+//     供前端点路径 chip 时决定在「文件」分栏预览文件、定位目录还是提示/退化）
 //   POST   /api/threads/{id}/paths {paths:[...]} -> {items:[{path,kind}]}（批量判存在性，去重保序；
-//     单批 ≤200 条，超出回 400；单条非法/越界省略该项不影响其余；
-//     前端渲染消息时汇聚路径 chip 探一次，确认 missing 的 chip 退化成普通 code 不再高亮可点）
+//     单批 ≤200 条，超出回 400；单条非法/越界省略该项不影响其余（denied 照回，前端据此退化）；
+//     前端渲染消息时汇聚路径 chip 探一次，确认 missing/denied 的 chip 退化成普通 code 不再高亮可点）
 //   GET    /api/threads/{id}/file?path= -> {path,kind,size,text?}（只读单文件，同一路径安全边界；
 //     kind ∈ text|image|binary|too_large：>1 MiB 回 too_large 不读内容，图片扩展名回 image 不带文本，
 //     非 UTF-8 或含 NUL 回 binary，其余回 text 带全文；目录/不存在/越界回中文错，404 语义用 ErrNotFound）

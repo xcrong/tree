@@ -36,6 +36,33 @@ function ancestorPaths(path: string): string[] {
   return out;
 }
 
+function isAbsPath(path: string): boolean {
+  return path.startsWith("/");
+}
+
+// 树的根：工作区（""）或用户家目录/临时目录下的绝对目录：
+// 目录 chip 的绝对路径以它自身为根，绝对文件以父目录为根（只列该目录子树）。
+function treeRoot(initialDir: string, selectedPath: string): string {
+  if (isAbsPath(initialDir)) return initialDir;
+  if (isAbsPath(selectedPath)) return parentDir(selectedPath);
+  return "";
+}
+
+// path 相对 root 的逐级前缀（不含 root 自身）；不在 root 的树上（绝对/相对混用）回 null。
+function ancestorPathsUnder(path: string, root: string): string[] | null {
+  if (path === "") return [];
+  if (root === "") return isAbsPath(path) ? null : ancestorPaths(path);
+  if (path === root) return [];
+  if (!path.startsWith(`${root}/`)) return null;
+  const out: string[] = [];
+  let cur = root;
+  for (const seg of path.slice(root.length + 1).split("/")) {
+    cur = `${cur}/${seg}`;
+    out.push(cur);
+  }
+  return out;
+}
+
 // 文件路径的父目录："a/b/c.txt" → "a/b"；根下文件 → ""。
 function parentDir(path: string): string {
   const idx = path.lastIndexOf("/");
@@ -47,10 +74,15 @@ function hasDotSegment(path: string): boolean {
   return path.split("/").some((s) => s.startsWith("."));
 }
 
-// 根恒可见；只有祖先全部展开的目录才发请求并渲染其子行。
-function visibleDirs(expanded: readonly string[]): string[] {
+// 根恒可见；只有祖先全部展开的目录才发请求并渲染其子行（绝对根只收其子树内的路径）。
+function visibleDirs(expanded: readonly string[], root: string): string[] {
   const set = new Set(expanded);
-  return ["", ...[...set].filter((p) => p !== "" && ancestorPaths(p).every((a) => set.has(a)))];
+  const rest = [...set].filter((p) => {
+    if (p === root) return false;
+    const ancestors = ancestorPathsUnder(p, root);
+    return ancestors !== null && ancestors.every((a) => set.has(a));
+  });
+  return [root, ...rest];
 }
 
 function sameSpec(a: FetchSpec | undefined, b: FetchSpec): boolean {
@@ -73,7 +105,7 @@ function pruneBelow<T>(map: Record<string, T>, path: string): Record<string, T> 
   return next;
 }
 
-// 工作区只读目录树（相对 Thread 工作区根）：每个可见目录各自一份 listing，
+// 工作区只读目录树（相对 Thread 工作区根，或家目录/临时目录下的绝对路径）：每个可见目录各自一份 listing，
 // 展开懒加载、收起释放子树、超限「更多」单目录递增、失败行可重试；
 // 点文件交给 onOpenFile；initialDir 定位目录行，selectedPath 高亮并定位文件行。
 export default function WorkspaceFiles({
@@ -83,17 +115,21 @@ export default function WorkspaceFiles({
   onOpenFile,
 }: {
   threadId: string;
-  /** 目录 chip 打开时指向的目录（相对工作区根）；自动展开其各级祖先并滚动高亮该行。 */
+  /** 目录 chip 打开时指向的目录（相对工作区根或允许的绝对路径）；自动展开其各级祖先并滚动高亮该行。 */
   initialDir?: string;
   /** 当前预览的文件路径；自动展开其父目录各级祖先（不含文件自身），高亮并滚动到该文件行。 */
   selectedPath?: string;
   onOpenFile: (path: string, line?: number) => void;
 }) {
   const t = useT();
+  const root = treeRoot(initialDir, selectedPath);
   // 落点是隐藏目录/文件（或文件名含点号段）时默认打开隐藏项，免得目标行根本不在列表里。
   const [hidden, setHidden] = useState(() => hasDotSegment(initialDir) || hasDotSegment(selectedPath));
   const [expanded, setExpanded] = useState<string[]>(() => [
-    ...new Set([...ancestorPaths(initialDir), ...ancestorPaths(parentDir(selectedPath))]),
+    ...new Set([
+      ...(ancestorPathsUnder(initialDir, root) ?? []),
+      ...(ancestorPathsUnder(parentDir(selectedPath), root) ?? []),
+    ]),
   ]);
   const [dirs, setDirs] = useState<Record<string, DirState>>({});
   const [limits, setLimits] = useState<Record<string, number>>({});
@@ -110,12 +146,16 @@ export default function WorkspaceFiles({
   const [seenTarget, setSeenTarget] = useState(targetKey);
   if (seenTarget !== targetKey) {
     setSeenTarget(targetKey);
-    const ancestors = [...ancestorPaths(initialDir), ...ancestorPaths(parentDir(selectedPath))];
+    const nextRoot = treeRoot(initialDir, selectedPath);
+    const ancestors = [
+      ...(ancestorPathsUnder(initialDir, nextRoot) ?? []),
+      ...(ancestorPathsUnder(parentDir(selectedPath), nextRoot) ?? []),
+    ];
     setExpanded((prev) => [...new Set([...prev, ...ancestors])]);
     if (hasDotSegment(initialDir) || hasDotSegment(selectedPath)) setHidden(true);
   }
 
-  const visible = useMemo(() => visibleDirs(expanded), [expanded]);
+  const visible = useMemo(() => visibleDirs(expanded, root), [expanded, root]);
 
   // 按「可见目录 × 请求参数」核对在途请求：只拉新增目录或参数变化（更多/重试/隐藏项）的目录，
   // 其余保留已加载 listing；收起或卸载时 abort 过期请求，避免旧响应回填。
@@ -160,9 +200,9 @@ export default function WorkspaceFiles({
     };
   }, []);
 
-  // initialDir 目录的 listing 就绪后，把那一行滚到可视区（只滚一次）。
+  // initialDir 目录的 listing 就绪后，把那一行滚到可视区（只滚一次）；根自身不是行。
   useEffect(() => {
-    if (initialDir === "" || scrolledDirRef.current) return;
+    if (initialDir === "" || initialDir === root || scrolledDirRef.current) return;
     const state = dirs[initialDir];
     if (state === undefined || state.status !== "ready") return;
     const nodes = listRef.current?.querySelectorAll<HTMLElement>("[data-path]");
@@ -170,7 +210,7 @@ export default function WorkspaceFiles({
     if (!row) return;
     row.scrollIntoView({ block: "nearest" });
     scrolledDirRef.current = true;
-  }, [dirs, initialDir]);
+  }, [dirs, initialDir, root]);
 
   // selectedPath 父目录 listing 就绪后滚到该文件行（按 path 记一次，同路径换行不重复滚）。
   useEffect(() => {
@@ -317,7 +357,7 @@ export default function WorkspaceFiles({
         </label>
       </div>
       <div className={styles.wfList} ref={listRef}>
-        {renderChildren("", 0)}
+        {renderChildren(root, 0)}
       </div>
     </div>
   );

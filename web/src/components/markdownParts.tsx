@@ -139,7 +139,7 @@ function CodeBlockBody({ children, ...rest }: Omit<PreProps, "node">) {
 
 type CodeProps = Omit<ComponentPropsWithoutRef<"code">, "node"> & { node?: unknown };
 
-// 行内 code 若是保守规则下的工作区相对路径（可带 :行号）且 Provider 在场，渲染成可点 chip；
+// 行内 code 若是保守规则下的工作区相对路径或允许的绝对路径（可带 :行号）且 Provider 在场，渲染成可点 chip；
 // 围栏代码块由 InPreContext 挡掉，改走高亮（HighlightedCode，加载前仍纯文本）。
 function MdCode({ node: _node, children, ...rest }: CodeProps) {
   const open = useOpenFile();

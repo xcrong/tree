@@ -727,10 +727,11 @@ export interface WorkspaceFile {
   text?: string;
 }
 
-// GET /api/threads/{id}/path?path=：工作区相对路径判定（missing 不算错）。
+// GET /api/threads/{id}/path?path=：工作区相对路径或允许的绝对路径（家目录/临时目录）判定
+// （missing=不存在、denied=系统路径等不在允许根内，均不算错）。
 export interface WorkspacePathInfo {
   path: string;
-  kind: "file" | "dir" | "missing";
+  kind: "file" | "dir" | "missing" | "denied";
 }
 
 export type WorkspacePathKind = WorkspacePathInfo["kind"];

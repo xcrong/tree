@@ -585,7 +585,7 @@ export function searchWorkspaceFiles(
 }
 
 // 工作区只读目录浏览：GET /api/threads/{id}/fs?path=&hidden=&limit=
-// path 相对工作区根（空=根）；hidden=1 含点开头项；limit 默认 500 上限 2000。
+// path 相对工作区根（空=根）或家目录/临时目录下的绝对路径；hidden=1 含点开头项；limit 默认 500 上限 2000。
 export function listWorkspaceDir(
   threadId: string,
   path: string,
@@ -617,14 +617,14 @@ export function getWorkspaceFile(
   );
 }
 
-// 工作区路径判定：GET /api/threads/{id}/path?path=（点 chip 时决定开文件/开目录浏览/提示不存在）
+// 路径判定：GET /api/threads/{id}/path?path=（相对路径或允许的绝对路径；点 chip 时决定开文件/开目录浏览/提示）
 export function statWorkspacePath(threadId: string, path: string): Promise<WorkspacePathInfo> {
   const q = new URLSearchParams({ path });
   return req<WorkspacePathInfo>(`/api/threads/${encodeURIComponent(threadId)}/path?${q.toString()}`);
 }
 
 // 批量路径判定：POST /api/threads/{id}/paths（一段消息里的路径 chip 汇聚成批一次探完，
-// 确认 missing 的 chip 退化成普通文本不再可点）
+// 确认 missing/denied 的 chip 退化成普通文本不再可点）
 export function statWorkspacePaths(threadId: string, paths: string[]): Promise<WorkspacePathBatch> {
   return req<WorkspacePathBatch>(`/api/threads/${encodeURIComponent(threadId)}/paths`, {
     method: "POST",

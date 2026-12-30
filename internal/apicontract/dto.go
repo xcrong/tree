@@ -112,7 +112,8 @@ type ProviderModelsResult struct {
 	Details []ModelDetailDTO `json:"details,omitempty"`
 }
 
-// WorkspaceEntry 是工作区目录列表的一项：Path/Name 均相对工作区根（"/" 分隔）。
+// WorkspaceEntry 是工作区目录列表的一项：Path/Name 均为相对工作区根（"/" 分隔），
+// 绝对路径目录列表下 Path 为绝对路径。
 type WorkspaceEntry struct {
 	Name   string `json:"name"`
 	Path   string `json:"path"`
@@ -121,7 +122,8 @@ type WorkspaceEntry struct {
 	Hidden bool   `json:"hidden,omitempty"`
 }
 
-// WorkspaceDir 是工作区一次目录浏览的回包：Path/Parent 均相对根，根为 ""；
+// WorkspaceDir 是工作区一次目录浏览的回包：相对路径时 Path/Parent 相对根（根为 ""），
+// 绝对路径时 Path/Parent 为绝对路径（根目录的 Parent 为 ""）；
 // Entries 目录在前文件在后、按名大小写不敏感排序；Truncated 表示超过 limit 被截断。
 type WorkspaceDir struct {
 	Path      string           `json:"path"`
@@ -139,8 +141,9 @@ type WorkspaceFile struct {
 	Text string `json:"text,omitempty"`
 }
 
-// WorkspacePathInfo 是工作区相对路径的存在性判定（打开路径 chip 时决定开文件 Tab、
-// 开目录浏览还是提示不存在）：Kind 为 file|dir|missing，Path 相对工作区根。
+// WorkspacePathInfo 是工作区相对路径或允许的绝对路径（用户家目录与临时目录）的存在性判定
+// （打开路径 chip 时决定开文件 Tab、开目录浏览还是提示/退化）：
+// Kind 为 file|dir|missing|denied，Path 相对工作区根（绝对路径回绝对路径）。
 type WorkspacePathInfo struct {
 	Path string `json:"path"`
 	Kind string `json:"kind"`

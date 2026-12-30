@@ -5,16 +5,27 @@ import { parseWorkspacePath, splitAtPathMentions, type AtPathPart } from "./path
 // 现在点开头段与非 ASCII 文本一律不是 chip。目录路径（web/dist）仍识别为路径，
 // 打开时向后端 /path 解析为 dir/file/missing 再决定开目录浏览、开文件或提示不存在。
 describe("parseWorkspacePath 保守判定", () => {
-  test("拒绝扩展名列表/隐藏段/中文斜杠词/URL/绝对路径", () => {
+  test("拒绝扩展名列表/隐藏段/中文斜杠词/URL/系统路径", () => {
     expect(parseWorkspacePath(".html/.svg")).toBeNull();
     expect(parseWorkspacePath(".gitignore")).toBeNull();
     expect(parseWorkspacePath("读/写")).toBeNull();
     expect(parseWorkspacePath("go test ./...")).toBeNull();
     expect(parseWorkspacePath("https://example.com/a.go")).toBeNull();
     expect(parseWorkspacePath("/etc/passwd")).toBeNull();
+    expect(parseWorkspacePath("/usr/local/bin/tool")).toBeNull();
     expect(parseWorkspacePath("~/notes/a.md")).toBeNull();
     expect(parseWorkspacePath("a/../b.go")).toBeNull();
+    expect(parseWorkspacePath("/Users/me/../etc/passwd")).toBeNull();
     expect(parseWorkspacePath("plainword")).toBeNull();
+  });
+
+  test("识别家目录与临时目录下的绝对路径与可选行号", () => {
+    expect(parseWorkspacePath("/Users/me/notes/a.md")).toEqual({ path: "/Users/me/notes/a.md", line: undefined });
+    expect(parseWorkspacePath("/home/me/app/main.go:42")).toEqual({ path: "/home/me/app/main.go", line: 42 });
+    expect(parseWorkspacePath("/tmp/out.txt")).toEqual({ path: "/tmp/out.txt", line: undefined });
+    expect(parseWorkspacePath("/tmp")).toEqual({ path: "/tmp", line: undefined });
+    expect(parseWorkspacePath("/private/tmp/a.go:10-12")).toEqual({ path: "/private/tmp/a.go", line: 10, endLine: 12 });
+    expect(parseWorkspacePath("/Users/me/.config/secret.toml")).toBeNull();
   });
 
   test("识别工作区相对路径与可选行号", () => {

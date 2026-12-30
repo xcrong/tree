@@ -18,6 +18,7 @@ const dict: Record<string, string> = {
   "二进制文件，无法预览": "Binary file — cannot preview",
   "先选一个 Thread，再查看工作区文件": "Select a Thread first to browse its workspace files",
   "找不到文件或目录：{path}": "File or folder not found: {path}",
+  "只能打开用户家目录或临时目录内的路径：{path}": "Only paths inside your home or temp directory can be opened: {path}",
   "无法打开 {path}：{msg}": "Cannot open {path}: {msg}",
 };
 
