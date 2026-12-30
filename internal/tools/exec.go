@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/xcrong/tree/internal/domain"
@@ -276,19 +277,33 @@ func enumArg(args map[string]any, key, def string, allowed ...string) (string, e
 	return "", fmt.Errorf("%s must be one of %s, got %q", key, strings.Join(allowed, "|"), v)
 }
 
+// argKeyList 回显本次调用实际带的参数键（排序、逗号分隔）：模型最常见的错是键名猜错
+// （实测 exec 传 command/code 而非 cmd，占 exec 调用 0.9%），只报 "missing" 无法自纠。
+func argKeyList(args map[string]any) string {
+	if len(args) == 0 {
+		return "(none)"
+	}
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, ", ")
+}
+
 // stringArg 取 string 参数：键缺席按缺省返回，值为 nil 视同缺席；
 // 到场但非 string（如 number/object）必须报错，避免静默转空串。
 func stringArg(args map[string]any, key string, required bool) (string, error) {
 	if args == nil {
 		if required {
-			return "", fmt.Errorf("%s needs a string, missing", key)
+			return "", fmt.Errorf("%s needs a string, missing (got keys: %s)", key, argKeyList(args))
 		}
 		return "", nil
 	}
 	v, ok := args[key]
 	if !ok || v == nil {
 		if required {
-			return "", fmt.Errorf("%s needs a string, missing", key)
+			return "", fmt.Errorf("%s needs a string, missing (got keys: %s)", key, argKeyList(args))
 		}
 		return "", nil
 	}

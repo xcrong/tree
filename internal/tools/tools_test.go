@@ -207,11 +207,13 @@ func TestEditTool(t *testing.T) {
 		t.Fatalf("重复报错不符: %v", err)
 	}
 	_, err = call(th, `[{"oldText":"zzz","newText":"y"}]`)
-	if err == nil || err.Error() != "Could not find the exact text in f.txt. The old text must match exactly including all whitespace and newlines." {
+	wantNotFound := "Could not find the exact text in f.txt. The old text must match exactly including all whitespace and newlines." + editNotFoundHint
+	if err == nil || err.Error() != wantNotFound {
 		t.Fatalf("未找到报错不符: %v", err)
 	}
 	_, err = call(th, `[{"oldText":"zzz","newText":"y"},{"oldText":"x\nx\n","newText":"y"}]`)
-	if err == nil || err.Error() != "Could not find edits[0] in f.txt. The oldText must match exactly including all whitespace and newlines." {
+	wantMultiNotFound := "Could not find edits[0] in f.txt. The oldText must match exactly including all whitespace and newlines." + editNotFoundHint
+	if err == nil || err.Error() != wantMultiNotFound {
 		t.Fatalf("多处未找到报错不符: %v", err)
 	}
 
@@ -221,7 +223,7 @@ func TestEditTool(t *testing.T) {
 		t.Fatalf("空 edits 报错不符: %v", err)
 	}
 	_, err = call(th, `[{"oldText":"","newText":"y"}]`)
-	if err == nil || err.Error() != "oldText must not be empty in f.txt." {
+	if err == nil || err.Error() != "oldText must not be empty in f.txt."+editEmptyOldTextHint {
 		t.Fatalf("空 oldText 报错不符: %v", err)
 	}
 	_, err = call(th, `[{"oldText":"x\nx\n","newText":"x\nx\n"}]`)

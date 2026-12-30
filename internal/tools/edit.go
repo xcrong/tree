@@ -13,7 +13,7 @@ import (
 	"github.com/xcrong/tree/internal/filewrite"
 )
 
-const editInvalidInput = "Edit tool input is invalid. edits must contain at least one replacement."
+const editInvalidInput = `Edit tool input is invalid. Expected {"path":"…","edits":[{"oldText":"<exact text to replace>","newText":"<replacement>"}]}; edits must contain at least one replacement.`
 
 // parseEditArgs 对齐 pi 的 prepareEditArguments + validateEditInput：
 // edits 支持数组、JSON 字符串（数组或单对象）、单对象，以及旧版顶层 oldText/newText。

@@ -79,11 +79,15 @@ func getLineEndingAt(content string, offset int) string {
 	return "\n"
 }
 
+// editNotFoundHint 是匹配失败时的补句：模型常见反应是原样重试同一个 oldText，
+// 提醒它回读文件（内容可能在上次读之后被改过/空白不一致）比反复猜更省调用。
+const editNotFoundHint = " Re-read the file and copy the exact current text (it may have changed since your last read)."
+
 func getNotFoundError(path string, editIndex, totalEdits int) error {
 	if totalEdits == 1 {
-		return fmt.Errorf("Could not find the exact text in %s. The old text must match exactly including all whitespace and newlines.", path)
+		return fmt.Errorf("Could not find the exact text in %s. The old text must match exactly including all whitespace and newlines.%s", path, editNotFoundHint)
 	}
-	return fmt.Errorf("Could not find edits[%d] in %s. The oldText must match exactly including all whitespace and newlines.", editIndex, path)
+	return fmt.Errorf("Could not find edits[%d] in %s. The oldText must match exactly including all whitespace and newlines.%s", editIndex, path, editNotFoundHint)
 }
 
 func getDuplicateError(path string, editIndex, totalEdits, occurrences int) error {
@@ -93,11 +97,14 @@ func getDuplicateError(path string, editIndex, totalEdits, occurrences int) erro
 	return fmt.Errorf("Found %d occurrences of edits[%d] in %s. Each oldText must be unique. Please provide more context to make it unique.", occurrences, editIndex, path)
 }
 
+// editEmptyOldTextHint 点明 oldText 是待替换的原文（模型常把新内容填进 oldText 而留空它）。
+const editEmptyOldTextHint = " oldText must be the exact existing text to replace (copy it from the file); put the new content in newText."
+
 func getEmptyOldTextError(path string, editIndex, totalEdits int) error {
 	if totalEdits == 1 {
-		return fmt.Errorf("oldText must not be empty in %s.", path)
+		return fmt.Errorf("oldText must not be empty in %s.%s", path, editEmptyOldTextHint)
 	}
-	return fmt.Errorf("edits[%d].oldText must not be empty in %s.", editIndex, path)
+	return fmt.Errorf("edits[%d].oldText must not be empty in %s.%s", editIndex, path, editEmptyOldTextHint)
 }
 
 func getNoChangeError(path string, totalEdits int) error {

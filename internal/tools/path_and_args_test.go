@@ -83,3 +83,19 @@ func TestEmptyPatternRejected(t *testing.T) {
 		}
 	}
 }
+
+// TestStringArgMissingKeyListsGotKeys 钉住「键名猜错要能自纠」：exec 传 command 而非 cmd 时
+// 报错必须回显实际带的键（实测这类空转占 exec 调用 0.9%），否则模型只能继续猜。
+func TestStringArgMissingKeyListsGotKeys(t *testing.T) {
+	_, err := stringArg(map[string]any{"command": "ls", "timeout": float64(5)}, "cmd", true)
+	if err == nil || !strings.Contains(err.Error(), "cmd needs a string, missing (got keys: command, timeout)") {
+		t.Fatalf("缺参报错应回显实际键名: %v", err)
+	}
+	if _, err := stringArg(nil, "cmd", true); err == nil || !strings.Contains(err.Error(), "(got keys: (none))") {
+		t.Fatalf("空 args 报错口径不符: %v", err)
+	}
+	// 可选参数缺席不该报错（回显逻辑不影响缺省路径）。
+	if v, err := stringArg(map[string]any{"command": "ls"}, "cwd", false); err != nil || v != "" {
+		t.Fatalf("可选参数缺席应回空串: %q %v", v, err)
+	}
+}
