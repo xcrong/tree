@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -42,14 +43,21 @@ func (s *stubText) Stream(_ context.Context, req providers.ChatReq, _ func(provi
 }
 
 // gateProvider 首轮阻塞，供断言子 running/dispatch；放行后回固定文本。
+// entered 非空时首次进入 Stream 即关闭，供测试等「迭代边界已过、provider 已阻塞」
+// 的确定时点（在此之前入队的 steer 可能已被 prepareIteration 当场 drain，断言队列会竞态）。
 type gateProvider struct {
-	ch   chan struct{}
-	text string
+	ch      chan struct{}
+	text    string
+	entered chan struct{}
+	once    sync.Once
 }
 
 func (g *gateProvider) Kind() string      { return "stub" }
 func (g *gateProvider) ModelName() string { return "stub" }
 func (g *gateProvider) Stream(ctx context.Context, _ providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
+	if g.entered != nil {
+		g.once.Do(func() { close(g.entered) })
+	}
 	select {
 	case <-ctx.Done():
 		return providers.Message{}, ctx.Err()

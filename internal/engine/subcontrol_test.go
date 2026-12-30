@@ -87,12 +87,19 @@ func TestSubControlOwnership(t *testing.T) {
 // TestSubSteerQueuesIntoPendingSteer sub_steer 入队 PendingSteer（带来源标记），
 // 子在下一迭代边界消费；终态子拒绝转向。
 func TestSubSteerQueuesIntoPendingSteer(t *testing.T) {
-	gate := &gateProvider{ch: make(chan struct{}), text: "子收尾"}
+	gate := &gateProvider{ch: make(chan struct{}), text: "子收尾", entered: make(chan struct{})}
 	e := New(gate, events.NewEventBus(), tools.NewRegistry())
 	parent := e.CreateThread(context.Background(), "父", []domain.Workspace{{Path: t.TempDir()}})
 	child, _, err := e.SpawnSubThread(context.Background(), parent.ID, "子", "做事", domain.KindWorker)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// 等子进入 provider 阻塞（首迭代边界的 drain 已过）再 steer：
+	// 否则 steer 可能被 prepareIteration 当场 drain 落盘，PendingSteer 断言与调度竞态（CI flaky）。
+	select {
+	case <-gate.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("子未进入 provider 阻塞")
 	}
 	res := e.runSubControlTool(context.Background(), parent.ID, "sub_steer",
 		`{"subthreadId":"`+child.ID+`","message":"改走 B 方案"}`)

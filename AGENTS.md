@@ -27,5 +27,6 @@
 ## 4. 收工
 
 - `gofmt` 全净、`go vet` + 定向 `go test` 全绿；前端在 `web/` 下 `bun run lint && bun run build`（`build`=`tsc --noEmit && vite build`，`lint`=oxlint 0 error）。
+- 推 main 前跑 `scripts/pre-push.sh`（与 CI 同口径的本地门禁，可 `--skip-web` 等跳无关段；想挂 git hook 见脚本头注）。
 - 桌面壳 `desktop/` 是独立模块（Wails 3）：改它后 `cd desktop && gofmt -l *.go && go vet ./...`，构建/四端产物走 `scripts/build-desktop.sh`（`WAILS_EXP_USE_WAKE=1` 已内置；纯 Go 后端须 `CGO_ENABLED=0` + `-tags purego,release`）。
 - 发版唯一入口是 release skill。
