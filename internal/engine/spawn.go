@@ -326,7 +326,8 @@ func kindList() string {
 
 // runSpawnTool 解析 {title?, task required, kind worker|explorer|reviewer default worker}，
 // 调 SpawnSubThread 建SubThread并自动启动（不透传 model/provider，与 tools registry 口径一致），
-// 回 {subthreadId, title, taskId}。
+// 回 {subthreadId, title, taskId, note}；note 重申队列语义（结果排队、turn 结束后以新 turn 送达），
+// 这是模型刚派完活时最看得进去的位置，防它以为结果会插队回来而一直工作不结束 turn。
 // 所有拒绝（参数缺失/SubThread禁开子/explorer 禁开子/满员/非法工种）都回成 toolresult，不炸 loop。
 func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) (res tools.Result) {
 	start := time.Now()
@@ -359,7 +360,10 @@ func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) (r
 	if err != nil {
 		return tools.Result{Output: err.Error(), IsErr: true}
 	}
-	out, err := json.Marshal(map[string]any{"subthreadId": child.ID, "title": child.Title, "taskId": taskID})
+	out, err := json.Marshal(map[string]any{
+		"subthreadId": child.ID, "title": child.Title, "taskId": taskID,
+		"note": "SubThread runs asynchronously; its result is queued and will arrive as a new turn after this turn ends — it will not interrupt this turn. End your turn or do work that does not depend on the result; do not poll or wait. Use sub_list/sub_steer/sub_interrupt to control it.",
+	})
 	if err != nil {
 		return tools.Result{Output: fmt.Sprintf("spawn created SubThread %s but encoding failed: %v", child.ID, err), IsErr: true}
 	}

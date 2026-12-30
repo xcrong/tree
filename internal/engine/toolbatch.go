@@ -68,3 +68,24 @@ func hasOpenToolBatch(msgs []domain.Message) bool {
 func danglingToolCalls(msgs []domain.Message) []string {
 	return openToolBatchCalls(msgs)
 }
+
+// closeOpenToolBatchSnapshot 在快照副本尾部给未闭合批次补合成 toolresult（不碰原消息流）：
+// 旁路提问（btw）与主 turn 并行、不能像主 loop 那样把合成结果落盘进真历史，
+// 但把悬空 function_call 直接发给 responses API 会被网关以
+// "No tool output found for function call" 拒。补占位结果既闭合批次，
+// 又让侧问模型知道该工具还在主对话里跑（进度类问题正需要这个信息）。
+func closeOpenToolBatchSnapshot(msgs []domain.Message) []domain.Message {
+	missing := openToolBatchCalls(msgs)
+	if len(missing) == 0 {
+		return msgs
+	}
+	out := append([]domain.Message(nil), msgs...)
+	for _, id := range missing {
+		out = append(out, domain.Message{Role: "tool", Blocks: []domain.Block{{
+			Kind:   "toolresult",
+			ToolID: id,
+			Text:   "(tool call still running in the main conversation; its result is not available yet)",
+		}}})
+	}
+	return out
+}

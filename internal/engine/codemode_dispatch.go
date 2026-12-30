@@ -156,6 +156,11 @@ func (e *Engine) codDispatch(vm *sobek.Runtime, runCtx context.Context, threadID
 		res = e.runSpawnTool(runCtx, threadID, argsJSON)
 		handled = true
 	}
+	// sub_* 与 runTools 同源 runSubControlTool（写审计已在上方按只读口径做过）。
+	if isSubControlTool(name) {
+		res = e.runSubControlTool(runCtx, threadID, name, argsJSON)
+		handled = true
+	}
 	if !handled {
 		res = e.execWithRepoLock(runCtx, threadID, name, argsJSON)
 	}

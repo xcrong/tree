@@ -182,6 +182,8 @@ func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, trunc
 	e.clearPauseRequestLocked(threadID)
 	delete(e.running, threadID)
 	delete(e.cancels, threadID)
+	// 子抢在叫停生效前成功收尾：completed 回报是真相，清掉 sub_interrupt 登记防陈旧误发。
+	e.takeSubInterruptWakeLocked(threadID)
 	base, rev := e.bumpRevLocked(threadID)
 	// 子尾态与父 done 入队只各自标脏，下面一次 flushStateLocked 把它们合成单事务提交。
 	parentID, queued := e.wakeParentLocked(threadID, true, wakeSummary)
@@ -224,6 +226,8 @@ func (e *Engine) finishCancel(threadID string) {
 	e.mu.Lock()
 	status, pause := e.takePauseDecisionLocked(threadID)
 	if pause {
+		// 暂停收尾消费 sub_interrupt 登记：子没被叫停终态，不发 interrupted 回报。
+		e.takeSubInterruptWakeLocked(threadID)
 		ev := e.finishPausedLocked(threadID, status)
 		e.mu.Unlock()
 		slog.Info("runLoop Thread暂停", "thread", threadID, "status", status)
@@ -233,7 +237,16 @@ func (e *Engine) finishCancel(threadID string) {
 	e.mu.Unlock()
 	slog.Warn("runLoop Thread取消", "thread", threadID)
 	baseRev, rev := e.setStatus(threadID, domain.StatusCancelled)
+	// 父经 sub_interrupt 叫停的子：取消终态后把 interrupted 回报入父 WakeQueue。
+	// 本路径状态已先落盘，入队随后单独 flush（appendWakeLocked 内 persist），
+	// 与 finishCancelWithSteer 的同事务口径只差崩溃窗口内可能丢这条回报，可接受。
+	e.mu.Lock()
+	ws := e.finishInterruptedChildLocked(threadID)
+	e.mu.Unlock()
 	e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Payload: string(domain.StatusCancelled), Rev: rev, BaseRev: baseRev})
+	if ws.started {
+		go e.runLoop(ws.runCtx, ws.parentID, ws.taskID)
+	}
 }
 
 // finishFailWithSteer 与 finishCancelWithSteer 是取消/失败出口的统一终态收口：
@@ -246,16 +259,22 @@ func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, 
 	wakeSummary := e.trimWakeSummary(threadID, wakeText)
 	e.mu.Lock()
 	if status, pause := e.takePauseDecisionLocked(threadID); pause {
+		e.takeSubInterruptWakeLocked(threadID)
 		ev := e.finishPausedLocked(threadID, status)
 		e.mu.Unlock()
 		e.bus.Publish(ev)
 		return false
 	}
-	if runCtx, nextTask, ok := e.continueSteerOnTerminalLocked(threadID, taskID, turnBaseMsgs); ok {
-		e.mu.Unlock()
-		slog.Info("runLoop 失败后发现未消费 steer，起新 turn 续跑", "thread", threadID, "task", taskID, "next", nextTask)
-		go e.runLoop(runCtx, threadID, nextTask)
-		return true
+	// 父经 sub_interrupt 叫停后 provider 以失败收尾：回报按 interrupted 入队（叫停是真相，
+	// 不是子自己失败），且未消费 steer 不得把子顶起来续跑。
+	parentStopped := e.takeSubInterruptWakeLocked(threadID)
+	if !parentStopped {
+		if runCtx, nextTask, ok := e.continueSteerOnTerminalLocked(threadID, taskID, turnBaseMsgs); ok {
+			e.mu.Unlock()
+			slog.Info("runLoop 失败后发现未消费 steer，起新 turn 续跑", "thread", threadID, "task", taskID, "next", nextTask)
+			go e.runLoop(runCtx, threadID, nextTask)
+			return true
+		}
 	}
 	// 与 setStatus 同口径：归档封存不动状态也不动版本。
 	var base, rev uint64
@@ -274,7 +293,13 @@ func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, 
 		e.warnConvLoadFailureLocked(threadID, "失败终态")
 	}
 	// 子失败尾态与父 done 入队同事务提交（单次 flushStateLocked）。
-	parentID, queued := e.wakeParentLocked(threadID, false, wakeSummary)
+	var parentID string
+	var queued bool
+	if parentStopped {
+		parentID, queued = e.wakeParentInterruptedLocked(threadID)
+	} else {
+		parentID, queued = e.wakeParentLocked(threadID, false, wakeSummary)
+	}
 	e.commitTerminalLocked(threadID, persistChild)
 	var ws wakeStart
 	if queued {
@@ -293,27 +318,50 @@ func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, 
 func (e *Engine) finishCancelWithSteer(threadID, taskID string, turnBaseMsgs int) bool {
 	e.mu.Lock()
 	if status, pause := e.takePauseDecisionLocked(threadID); pause {
+		e.takeSubInterruptWakeLocked(threadID)
 		ev := e.finishPausedLocked(threadID, status)
 		e.mu.Unlock()
 		e.bus.Publish(ev)
 		return false
 	}
-	if runCtx, nextTask, ok := e.continueSteerOnTerminalLocked(threadID, taskID, turnBaseMsgs); ok {
-		e.mu.Unlock()
-		slog.Info("runLoop 取消后发现未消费 steer，起新 turn 续跑", "thread", threadID, "task", taskID, "next", nextTask)
-		go e.runLoop(runCtx, threadID, nextTask)
-		return true
+	// 父经 sub_interrupt 叫停：未消费 steer 不得把子顶起来续跑（叫停意图优先），
+	// 直接落取消终态并把 interrupted 回报入父 WakeQueue，与子终态同一次 flush。
+	parentStopped := e.subInterruptWake[threadID]
+	if !parentStopped {
+		if runCtx, nextTask, ok := e.continueSteerOnTerminalLocked(threadID, taskID, turnBaseMsgs); ok {
+			e.mu.Unlock()
+			slog.Info("runLoop 取消后发现未消费 steer，起新 turn 续跑", "thread", threadID, "task", taskID, "next", nextTask)
+			go e.runLoop(runCtx, threadID, nextTask)
+			return true
+		}
 	}
 	var base, rev uint64
+	persistChild := false
 	if h, ok := e.convLocked(threadID); ok && *h.status != domain.StatusArchived {
 		*h.status = domain.StatusCancelled
 		base, rev = e.bumpRevLocked(threadID)
-		h.save()
+		persistChild = true
 	} else if !ok {
 		e.warnConvLoadFailureLocked(threadID, "取消终态")
 	}
+	// 入队只标脏、与子取消终态同一次 flush（口径同成功/失败终态），落盘后再 finishWake 起父 turn。
+	parentID, queued := "", false
+	if parentStopped {
+		e.takeSubInterruptWakeLocked(threadID)
+		parentID, queued = e.wakeParentInterruptedLocked(threadID)
+	}
+	if persistChild || queued {
+		e.commitTerminalLocked(threadID, persistChild)
+	}
+	var ws wakeStart
+	if queued {
+		ws = e.finishWakeLocked(parentID, threadID, true)
+	}
 	e.mu.Unlock()
 	e.bus.Publish(events.Event{Type: events.EventThreadInterrupted, ThreadID: threadID, Payload: string(domain.StatusCancelled), Rev: rev, BaseRev: base})
+	if ws.started {
+		go e.runLoop(ws.runCtx, ws.parentID, ws.taskID)
+	}
 	return false
 }
 

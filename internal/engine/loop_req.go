@@ -95,6 +95,12 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 	// 展示历史不进模型：窗口取上一个压缩块记下的保留起点到流尾，
 	// 窗口内的压缩块在拼请求时提到最前（摘要先于它所总结的历史）；展示流顺序不动。
 	msgs = modelMsgs(msgs)
+	if btwOnly {
+		// 侧问与主 turn 并行：快照可能停在工具批次中途（function_call 已落盘、tool output 未回）。
+		// 主 loop 发请求前靠 repairDanglingToolResults 落盘补齐，侧问绝不写真历史，
+		// 改在快照副本尾部补占位 toolresult 闭合批次，防网关拒悬空 function_call。
+		msgs = closeOpenToolBatchSnapshot(msgs)
+	}
 	// SubThread模型与 runLoop 的 prov 同源（工种默认/父兜底），不取快照 ProviderID/Model，
 	// 否则工种默认被改后会出现新 provider 配旧模型名；resolveSubBinding 回落父Thread需 e.mu，
 	// 只能在上面释放锁后调用，与 compact/context_usage 同范式。
@@ -203,7 +209,7 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 		if !t.Declared() {
 			continue
 		}
-		if t.Name == "spawn" && !canSpawn {
+		if (t.Name == "spawn" || isSubControlTool(t.Name)) && !canSpawn {
 			continue
 		}
 		if readOnlySub && t.Handler != nil && !t.ReadOnly {
@@ -240,6 +246,18 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 	if canSpawn && !e.isToolDisabled("spawn") {
 		if def, ok := e.registry.Get("spawn"); ok {
 			callable = append(callable, def)
+		}
+	}
+	// sub_* 声明口径同 spawn：只给能 spawn 的顶层 worker Thread，逐个尊重禁用配置；
+	// 片段内受理走 codDispatch 的同源特判，父子权限由 runSubControlTool 权威校验。
+	if canSpawn {
+		for _, n := range []string{"sub_list", "sub_steer", "sub_interrupt"} {
+			if e.isToolDisabled(n) {
+				continue
+			}
+			if def, ok := e.registry.Get(n); ok {
+				callable = append(callable, def)
+			}
 		}
 	}
 	codemodeSection := ""

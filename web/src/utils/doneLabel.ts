@@ -1,4 +1,4 @@
-// done one-line hint: extract "SubThread {id} ({title}) completed/failed" from the
+// done one-line hint: extract "SubThread {id} ({title}) completed/failed/interrupted" from the
 // full wake text; fall back to a 60-char truncation when nothing matches.
 export function parseDoneLabel(text: string): { label: string; ok: boolean | null; id: string } {
   // 锚定行首且只看首行、贪婪到最后一个状态词：cmd 里出现 ") completed" 或正文提到 Background exec 都不误判。
@@ -7,10 +7,12 @@ export function parseDoneLabel(text: string): { label: string; ok: boolean | nul
     const done = bg[2].toLowerCase() === "completed";
     return { label: `Background exec ${bg[1]} ${done ? "completed" : "failed"}`, ok: done, id: bg[1] };
   }
-  const me = text.match(/SubThread\s*(\S+?)\s*[（(]\s*(.*?)\s*[）)]\s*(completed|failed)/i);
+  const me = text.match(/SubThread\s*(\S+?)\s*[（(]\s*(.*?)\s*[）)]\s*(completed|failed|interrupted)/i);
   if (me) {
-    const done = me[3].toLowerCase() === "completed";
-    return { label: `SubThread ${me[1]} (${me[2]}) ${done ? "completed" : "failed"}`, ok: done, id: me[1] };
+    const state = me[3].toLowerCase();
+    // interrupted 是父 Thread 主动叫停：既非成功也非失败，ok=null 中性展示。
+    const ok = state === "completed" ? true : state === "failed" ? false : null;
+    return { label: `SubThread ${me[1]} (${me[2]}) ${state}`, ok, id: me[1] };
   }
   const first = (text.split("\n")[0] ?? "").replace(/\s+/g, " ").trim() || text.replace(/\s+/g, " ").trim();
   const runes = [...first];
@@ -30,17 +32,17 @@ export function parseDoneBody(text: string): string {
   // 闭合标签后须接 wake 模板句或文本终尾才算真正闭合：正文里字面提到 </subThreadResult> 时，
   // 靠这道 lookahead 跳过假闭合、续读到真闭合（非贪婪匹配会自行扩张）。
   const m = text.match(
-    /<subThreadResult[^>]*>([\s\S]*?)<\/subThreadResult>(?=\s*The SubThread\s+(?:has completed|task failed)|\s*$)/i,
+    /<subThreadResult[^>]*>([\s\S]*?)<\/subThreadResult>(?=\s*The SubThread\s+(?:has completed|task failed|was stopped)|\s*$)/i,
   );
   if (m) return (m[1] ?? "").trim();
   const lines = text.split("\n");
   const head = (lines[0] ?? "").trim();
   // 状态头容忍尾随标点（如 `completed.`）：剥头正则放行非字词尾随符。
-  const rest = /^SubThread\s+\S+.*\b(completed|failed)[^\w\s]*\s*$/i.test(head) ? lines.slice(1) : lines;
+  const rest = /^SubThread\s+\S+.*\b(completed|failed|interrupted)[^\w\s]*\s*$/i.test(head) ? lines.slice(1) : lines;
   // 模板句只削尾段：正文中间以同类句开头的行是正文内容，不可整行误删。
   while (
     rest.length > 0 &&
-    /^\s*(The SubThread has completed|The SubThread task failed)\b/.test(rest[rest.length - 1] ?? "")
+    /^\s*(The SubThread has completed|The SubThread task failed|The SubThread was stopped)\b/.test(rest[rest.length - 1] ?? "")
   ) {
     rest.pop();
   }

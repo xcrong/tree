@@ -92,6 +92,17 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 			publishFinished(toolMsg, total, ok)
 			continue
 		}
+		// sub_* 特判（镜像 spawn）：引擎受理点 runSubControlTool，不走 shell/repo 锁；
+		// sub_steer/sub_interrupt 是写操作，受理前写审计与嵌套口径一致，sub_list 只读免审计。
+		if isSubControlTool(c.Name) {
+			if !e.isReadOnly(c.Name) {
+				e.auditWriteCall(threadID, c.ToolID, c.Name, c.Args)
+			}
+			res := e.runSubControlTool(callCtx, threadID, c.Name, c.Args)
+			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
+			publishFinished(toolMsg, total, ok)
+			continue
+		}
 		// exec-background 特判（镜像 spawn）：仅顶层 Thread 受理，不拿 repo 锁（受理仍走 auditWriteCall 与嵌套口径一致）；
 		// 参数错误（含 background 非 bool、数组>1）回 IsErr toolresult 不炸 loop，前台 exec 走原路径不变。
 		if c.Name == "exec" {

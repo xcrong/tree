@@ -34,6 +34,11 @@ type Engine struct {
 	// 内存快路径，持 e.mu，懒初始化同 turnTask；消费点先读它决定落暂停态还是走原取消路径。
 	// 它不跨崩溃：唯一可跨重启的真相是 Thread/SubThread.PauseRequested（两者恒同步写/清）。
 	pauseReq map[string]domain.Status
+	// subInterruptWake 记「被父 Thread 经 sub_interrupt 叫停、终态须回 WakeQueue」的子 id 集，
+	// 持 e.mu，懒初始化。普通取消（用户点中断/归档）按设计不唤醒父；只有主线程自己叫停时
+	// 它才需要一条可区分的 interrupted 回报来收口。子终态（成功/失败/取消/暂停）时消费并清除，
+	// 不跨重启：重启后子按 interrupted/suspended 续跑或落态，不再补这条回报。
+	subInterruptWake map[string]bool
 	// restarting 为 true 时（线上 bin 更新重启收尾，见 restart.go PrepareRestart）：
 	// 新 prompt/steer/spawn 一律拒，取消落 suspended 而非 cancelled，
 	// 子唤醒父只入 WakeQueue 不起新 loop（队列已落盘，新进程恢复时消费），保证 syscall.Exec 前盘面干净。

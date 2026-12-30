@@ -202,14 +202,15 @@ func TestCodemodeModeOnlyAndInlineBudget(t *testing.T) {
 		t.Fatalf("mode=only 应在 section 内联 direct 工具签名: %s", cmSec)
 	}
 
-	// 字段说明进签名后，短签名成本略升：预算 85 仍能内联 tools.write/tools.ls，仍排除较长的 tools.edit。
-	if err := e.SetCodemodeOptions("on", 85); err != nil {
+	// 字段说明进签名后，短签名成本略升；sub_* 三枚短签名加入后预算需同步上调：
+	// 预算 260 仍能内联 tools.ls，仍排除较长的 tools.edit。
+	if err := e.SetCodemodeOptions("on", 260); err != nil {
 		t.Fatal(err)
 	}
 	req = e.buildReq(th.ID)
 	_, cmSec = toolsSectionAndCodemode(t, req)
 	if !strings.Contains(cmSec, "tools.ls(args") {
-		t.Fatalf("inlineBudget=85 应内联短签名 tools.ls: %s", cmSec)
+		t.Fatalf("inlineBudget=260 应内联短签名 tools.ls: %s", cmSec)
 	}
 	if strings.Contains(cmSec, "tools.edit(args") {
 		t.Fatalf("预算应排除过长的 tools.edit 声明: %s", cmSec)

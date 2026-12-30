@@ -43,3 +43,12 @@ func BuildWakeFailed(childID, childTitle, errText string) string {
 	return fmt.Sprintf("SubThread %s (%s) failed\n<subThreadResult id=%q status=\"failed\">\n%s\n</subThreadResult>\nThe SubThread task failed. Review the error and decide to retry or switch plans. Do not reply with only an acknowledgement.",
 		childID, childTitle, childID, errText)
 }
+
+// BuildWakeInterrupted builds the parent wake message for a child the parent itself
+// stopped via sub_interrupt: same shape, status=interrupted, so the parent can tell
+// "I stopped it" apart from a crash. Body avoids the words completed/failed so the
+// frontend done-label fallback never misreads the outcome.
+func BuildWakeInterrupted(childID, childTitle string) string {
+	return fmt.Sprintf("SubThread %s (%s) interrupted\n<subThreadResult id=%q status=\"interrupted\">\nStopped by the parent Thread via sub_interrupt before it finished; no summary was produced. Any partial file changes it already made remain on disk.\n</subThreadResult>\nThe SubThread was stopped at your request. Verify any partial artifacts with tools before continuing, then close the loop. Do not reply with only an acknowledgement.",
+		childID, childTitle, childID)
+}

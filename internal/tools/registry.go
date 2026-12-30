@@ -77,9 +77,9 @@ type Registry struct {
 	pending map[string]*PendingNamespace
 }
 
-// NewRegistry 返回 read/ls/write/exec/edit/spawn/grep/find/codemode 九工具，均默认放行（无审批）。
+// NewRegistry 返回内置工具集（read/ls/write/exec/edit/spawn/sub_steer/sub_interrupt/sub_list/grep/find/ast_*/codemode），均默认放行（无审批）。
 // Parameters 字段名必须与 exec.go execute 取法一致：
-// read{path,offset,limit}/ls{path,limit}/write{path,content}/exec{cmd,cwd,timeout,background}/edit{path,edits:[{oldText,newText}]}/spawn{title,task,kind}/grep{pattern,path,glob,ignoreCase,literal,context,limit}/find{pattern,path,limit}/codemode{code}。
+// read{path,offset,limit}/ls{path,limit}/write{path,content}/exec{cmd,cwd,timeout,background}/edit{path,edits:[{oldText,newText}]}/spawn{title,task,kind}/sub_steer{subthreadId,message}/sub_interrupt{subthreadId}/sub_list{}/grep{pattern,path,glob,ignoreCase,literal,context,limit}/find{pattern,path,limit}/codemode{code}。
 func NewRegistry() *Registry {
 	r := &Registry{tools: map[string]ToolDef{}}
 	r.Register(ToolDef{
@@ -176,7 +176,7 @@ func NewRegistry() *Registry {
 	}
 	r.Register(ToolDef{
 		Name:        "spawn",
-		Description: "Start a SubThread and run it automatically: title=short SubThread title (falls back to truncating task), task=task text for the SubThread (required, must state goal/scope/acceptance), kind=worker|explorer|reviewer (default worker). Only creates the SubThread, touches no disk and takes no write lock, treated as read; the child model only uses the SubThreads settings (role defaults, empty inherits the parent Thread model), never pass a model here. One small task per call; when the child finishes it returns a done block with the full summary, you must verify its artifacts with tools and continue to closure, never reply with an empty ack.",
+		Description: "Start a SubThread and run it automatically: title=short SubThread title (falls back to truncating task), task=task text for the SubThread (required, must state goal/scope/acceptance), kind=worker|explorer|reviewer (default worker). Only creates the SubThread, touches no disk and takes no write lock, treated as read; the child model only uses the SubThreads settings (role defaults, empty inherits the parent Thread model), never pass a model here. One small task per call. The child runs asynchronously and its result is queued: the done block never interrupts your current turn, it arrives as a new turn after this turn ends (one done block per turn), so after spawning end your turn or do work that does not depend on the result — never poll, wait, or invent busywork to stall for it. When the done block arrives you must verify its artifacts with tools and continue to closure, never reply with an empty ack. Control children you spawned with sub_list/sub_steer/sub_interrupt.",
 		ReadOnly:    domain.SpawnReadOnly(),
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -187,6 +187,45 @@ func NewRegistry() *Registry {
 				"kind":  map[string]any{"type": "string", "description": "Thread kind", "enum": kindEnum, "default": string(domain.KindWorker)},
 			},
 			"required": []string{"task"},
+		},
+	})
+	// sub_* 三工具与 spawn 同门控（只下发能 spawn 的顶层 worker Thread，见 loop_req）：
+	// sub_list 只读；sub_steer/sub_interrupt 改子线程走向，按写操作处理（审计+写锁口径）。
+	r.Register(ToolDef{
+		Name:        "sub_list",
+		Description: "List the SubThreads you spawned (most recent 50) with subthreadId, title, kind, status and whether each is still running. Use it to recover ids after context compaction or to check who is still working before steering/interrupting. Read-only.",
+		ReadOnly:    true,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties":           map[string]any{},
+		},
+	})
+	r.Register(ToolDef{
+		Name:        "sub_steer",
+		Description: "Send a course-correction message to a running SubThread you spawned. It is queued and takes effect at the child's next iteration boundary; it does not interrupt the tool batch the child is currently running. Use it when direction changes but the child should keep going. Only your own SubThreads can be steered (see sub_list for ids).",
+		ReadOnly:    false,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"subthreadId": map[string]any{"type": "string", "description": "Id of your SubThread, as returned by spawn or sub_list"},
+				"message":     map[string]any{"type": "string", "description": "Correction/instruction text for the SubThread"},
+			},
+			"required": []string{"subthreadId", "message"},
+		},
+	})
+	r.Register(ToolDef{
+		Name:        "sub_interrupt",
+		Description: "Stop a running SubThread you spawned, immediately. Its terminal report still comes back through the queue as a done block (marked interrupted, arriving as a new turn after this turn ends), so you will know it stopped; partial file changes it already made remain on disk. Use it when the dispatched task is wrong or no longer needed. Only your own SubThreads can be interrupted (see sub_list for ids).",
+		ReadOnly:    false,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"subthreadId": map[string]any{"type": "string", "description": "Id of your SubThread, as returned by spawn or sub_list"},
+			},
+			"required": []string{"subthreadId"},
 		},
 	})
 	r.Register(ToolDef{
