@@ -19,11 +19,13 @@ import (
 )
 
 var (
-	bucketThreads   = []byte("threads")
-	bucketThreadBig = []byte("thread_big")
-	bucketBranches  = []byte("branches")
-	bucketComments  = []byte("comments")
-	bucketMeta      = []byte("meta")
+	bucketThreads      = []byte("threads")
+	bucketThreadBig    = []byte("thread_big")
+	bucketBranches     = []byte("branches")
+	bucketComments     = []byte("comments")
+	bucketMeta         = []byte("meta")
+	bucketToolUse      = []byte("tool_use")
+	bucketToolUseDaily = []byte("tool_use_daily")
 	// bucketBigCorrupt 存放布局升级时读不出来的 thread_big 行原始字节（键=线程 ID）：
 	// 坏行必须被重建成自洽状态才能升级，但原字节要留痕供运维追溯，故单独一个桶，
 	// 不污染 thread_big 主数据（主数据必须是可解码的新行）。
@@ -203,7 +205,7 @@ func (s *StateStore) Close() error {
 
 func (s *StateStore) ensureBuckets() error {
 	return s.db.Update(func(tx *bbolt.Tx) error {
-		for _, name := range [][]byte{bucketThreads, bucketThreadBig, bucketBranches, bucketComments, bucketMeta, bucketBigCorrupt} {
+		for _, name := range [][]byte{bucketThreads, bucketThreadBig, bucketBranches, bucketComments, bucketMeta, bucketBigCorrupt, bucketToolUse, bucketToolUseDaily} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 				return fmt.Errorf("建桶 %s 失败: %w", name, err)
 			}

@@ -1,0 +1,289 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"go.etcd.io/bbolt"
+
+	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/providers"
+	"github.com/xcrong/tree/internal/tools"
+)
+
+func TestClassifyToolError(t *testing.T) {
+	var handlerErr = errors.New("rpc transport broke")
+	cases := []struct {
+		name   string
+		tool   string
+		output string
+		err    error
+		want   string
+	}{
+		{"cmd 参数缺失", "exec", "", errors.New("cmd needs a string, missing"), "bad_args"},
+		{"edit 输入非法", "edit", "Edit tool input is invalid: missing field", nil, "bad_args"},
+		{"edits 空串", "edit", "edits[0].oldText must not be empty", nil, "bad_args"},
+		{"edits 匹配不上", "edit", "Could not find edits[1] in /tmp/a.txt", nil, "bad_args"},
+		{"path not found", "read", "Path not found: /tmp/nope.txt", nil, "not_found"},
+		{"lstat 不存在", "read", "lstat /tmp/nope.txt: no such file or directory", nil, "not_found"},
+		{"exec 非零退出", "exec", "[exit 1] $ exit 1", nil, "exec_nonzero"},
+		{"exit status", "exec", "signal: exit status 3", nil, "exec_nonzero"},
+		{"fork/exec 错误", "exec", "[error: fork/exec /bin/sh: no such file or directory]", nil, "exec_nonzero"},
+		{"超时", "exec", "command timed out after 1s", nil, "timeout"},
+		{"context deadline", "mcp_x", "context deadline exceeded", nil, "timeout"},
+		{"explorer 只读拒绝", "write", "explorer SubThreads may only call read-only MCP tools", nil, "denied"},
+		{"denied", "edit", "access denied", nil, "denied"},
+		{"未知工具", "foo", "", errors.New("Unknown tool foo"), "unknown_tool"},
+		{"hard error 兜底", "mcp_x", "", handlerErr, "handler_err"},
+		{"普通 IsErr 兜底", "read", "read failed unexpectedly", nil, "other"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifyToolError(tc.tool, tc.output, tc.err); got != tc.want {
+				t.Fatalf("classifyToolError(%q, %q, %v) = %q, want %q", tc.tool, tc.output, tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestToolUseContextAndSanitize(t *testing.T) {
+	ctx := withToolOrigin(context.Background(), "call_cm_outer")
+	origin, parent := toolCallOriginFromCtx(ctx)
+	if origin != "codemode" || parent != "call_cm_outer" {
+		t.Fatalf("origin/parent = %q/%q", origin, parent)
+	}
+	origin, parent = toolCallOriginFromCtx(context.Background())
+	if origin != "top" || parent != "" {
+		t.Fatalf("顶层 origin/parent = %q/%q", origin, parent)
+	}
+	home, err := os.UserHomeDir()
+	if err == nil && home != "" {
+		if got := sanitizeToolErrMsg(home + "/Code/tree/file.go: no such file\nsecond line"); got != "~/Code/tree/file.go: no such file" {
+			t.Fatalf("家目录前缀脱敏不符: %q", got)
+		}
+	}
+	if got := sanitizeToolErrMsg("$HOME/Code/tree: permission denied\nmore"); got != "~/Code/tree: permission denied" {
+		t.Fatalf("$HOME 前缀脱敏不符: %q", got)
+	}
+	if got := sanitizeToolErrMsg(strings.Repeat("长", 300) + "\nnext"); len([]rune(got)) != 200 {
+		t.Fatalf("错误首行应 ≤200 字，实际 %d", len([]rune(got)))
+	}
+	if got := toolExitCode("exec", "out\n[exit 7] $ false"); got != 7 {
+		t.Fatalf("exitCode = %d, want 7", got)
+	}
+	if got := toolExitCode("read", "[exit 7]"); got != -1 {
+		t.Fatalf("非 exec 工具 exitCode 应为 -1，实际 %d", got)
+	}
+}
+
+func TestToolUseRecorderAndReport(t *testing.T) {
+	// 无状态库时记录/flush/查询都不 panic。
+	headless := New(nil, nil, tools.NewRegistry())
+	headless.recordToolUse(domain.ToolUse{Tool: "read", Thread: "th_1"})
+	headless.FlushToolUsage()
+	rep0, err := headless.ToolUsageReport(7)
+	if err != nil || len(rep0.Tools) != 0 || rep0.Tools == nil {
+		t.Fatalf("无库应返回空报告: %+v %v", rep0, err)
+	}
+
+	e := New(nil, nil, tools.NewRegistry())
+	e.SetStoreDir(t.TempDir())
+	defer e.CloseStateStore()
+	th := e.CreateThread(context.Background(), "stats", []domain.Workspace{{Path: t.TempDir()}})
+	e.mu.Lock()
+	e.threads[th.ID].Model = "m-snapshot"
+	e.mu.Unlock()
+
+	// 攒够 64 条自动 flush。
+	for i := 0; i < toolStatsFlushSize; i++ {
+		e.recordToolUse(domain.ToolUse{Tool: "read", Thread: th.ID, Status: "ok", ArgsBytes: 10, OutBytes: 20})
+	}
+	e.toolStatsMu.Lock()
+	bufLen := len(e.toolStatsBuf)
+	e.toolStatsMu.Unlock()
+	if bufLen != 0 {
+		t.Fatalf("达到阈值后缓冲应已 flush，实际 %d 条", bufLen)
+	}
+	// 非满批由 FlushToolUsage 落盘。
+	e.recordToolUse(domain.ToolUse{
+		Tool: "exec", Thread: th.ID, Origin: "codemode", Parent: "call_cm_parent",
+		Status: "err", ErrKind: "exec_nonzero", ErrMsg: "[exit 2] $ exit 2\nmore",
+		ArgsBytes: 8, OutBytes: 12, ExitCode: 2, Bg: true,
+	})
+	e.FlushToolUsage()
+	e.toolStatsMu.Lock()
+	bufLen = len(e.toolStatsBuf)
+	e.toolStatsMu.Unlock()
+	if bufLen != 0 {
+		t.Fatalf("FlushToolUsage 后缓冲应为空，实际 %d", bufLen)
+	}
+	rep, err := e.ToolUsageReport(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, a := range rep.Tools {
+		total += a.Calls
+	}
+	if total != toolStatsFlushSize+1 {
+		t.Fatalf("调用总数不符: %d", total)
+	}
+	for _, a := range rep.Tools {
+		if a.Tool == "exec" && (a.Errs != 1 || a.ErrKinds["exec_nonzero"] != 1 || a.Origins["codemode"] != 1) {
+			t.Fatalf("exec 统计不符: %+v", a)
+		}
+	}
+	if len(rep.Threads) != 1 || rep.Threads[0].Thread != th.ID {
+		t.Fatalf("top 线程不符: %+v", rep.Threads)
+	}
+	// 未满 64 条但距上次 flush 超 2s 也自动落盘。
+	e.toolStatsMu.Lock()
+	e.toolStatsLastFlush = time.Now().Add(-3 * time.Second)
+	e.toolStatsMu.Unlock()
+	e.recordToolUse(domain.ToolUse{Tool: "ls", Thread: th.ID})
+	e.toolStatsMu.Lock()
+	bufLen = len(e.toolStatsBuf)
+	e.toolStatsMu.Unlock()
+	if bufLen != 0 {
+		t.Fatalf("超时自动 flush 未触发，缓冲 %d 条", bufLen)
+	}
+}
+
+func TestCodemodeToolUsageStats(t *testing.T) {
+	e, th, _ := codemodeSetup(t)
+	storeDir := t.TempDir()
+	e.SetStoreDir(storeDir)
+	defer e.CloseStateStore()
+	// SetStoreDir 后重建一次内存线程快照（codemodeSetup 已建好 th，Model 显式设置用于验快照）。
+	e.mu.Lock()
+	e.threads[th.ID].Model = "m-codemode"
+	e.mu.Unlock()
+
+	code := `const a = await tools.read({path:"a.txt"}); const b = await tools.read({path:"b.txt"}); text(a + b);`
+	calls := []providers.Block{{Kind: "toolcall", ToolID: "call_cm_stats", Name: "codemode", Args: codemodeArgs(t, code)}}
+	if ok := e.runTools(context.Background(), th.ID, "task_stats", calls); !ok {
+		t.Fatal("codemode 应继续 loop")
+	}
+	rep, err := e.ToolUsageReport(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byTool := map[string]domain.ToolUseAgg{}
+	for _, a := range rep.Tools {
+		byTool[a.Tool] = a
+	}
+	if byTool["codemode"].Calls != 1 || byTool["codemode"].Origins["top"] != 1 {
+		t.Fatalf("codemode 外层统计不符: %+v", byTool["codemode"])
+	}
+	if byTool["read"].Calls != 2 || byTool["read"].Origins["codemode"] != 2 {
+		t.Fatalf("片段内嵌套 read 未计入 codemode origin: %+v", byTool["read"])
+	}
+	if byTool["read"].ArgsBytes == 0 || byTool["read"].OutBytes == 0 {
+		t.Fatalf("嵌套 read 应记长度: %+v", byTool["read"])
+	}
+	// 关库后直读原始行，确认 Parent 取外层 codemode 的 call_id，Model 为调用当时快照。
+	if err := e.CloseStateStore(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := bbolt.Open(filepath.Join(storeDir, "tree.db"), 0o600, &bbolt.Options{ReadOnly: true, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	nested, outer := 0, 0
+	err = db.View(func(tx *bbolt.Tx) error {
+		return tx.Bucket([]byte("tool_use")).ForEach(func(_, v []byte) error {
+			var row struct {
+				Tool   string `json:"tool"`
+				Origin string `json:"origin"`
+				Parent string `json:"parent"`
+				Model  string `json:"model"`
+			}
+			if err := json.Unmarshal(v, &row); err != nil {
+				return err
+			}
+			if row.Model != "m-codemode" {
+				t.Fatalf("Model 快照不符: %+v", row)
+			}
+			switch row.Tool {
+			case "codemode":
+				outer++
+				if row.Origin != "top" || row.Parent != "" {
+					t.Fatalf("外层 codemode origin/parent 不符: %+v", row)
+				}
+			case "read":
+				nested++
+				if row.Origin != "codemode" || row.Parent != "call_cm_stats" {
+					t.Fatalf("嵌套 read origin/parent 不符: %+v", row)
+				}
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outer != 1 || nested != 2 {
+		t.Fatalf("原始行数量不符: outer=%d nested=%d", outer, nested)
+	}
+}
+
+func TestToolUsageFlushOnSync(t *testing.T) {
+	e := New(nil, nil, tools.NewRegistry())
+	e.SetStoreDir(t.TempDir())
+	defer e.CloseStateStore()
+	th := e.CreateThread(context.Background(), "sync", []domain.Workspace{{Path: t.TempDir()}})
+	e.recordToolUse(domain.ToolUse{Tool: "grep", Thread: th.ID, Status: "ok"})
+	if err := e.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := e.ToolUsageReport(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Tools) != 1 || rep.Tools[0].Tool != "grep" || rep.Tools[0].Calls != 1 {
+		t.Fatalf("Sync 应先 flush 统计: %+v", rep.Tools)
+	}
+}
+
+// TestToolUsageRollupWired 钉住「折叠真的会跑」：早于 30 天的原始行在下次 flush 后
+// 被折叠进日聚合并从原始桶删除（否则 tool_use 桶只增不减）。
+func TestToolUsageRollupWired(t *testing.T) {
+	e := New(nil, nil, tools.NewRegistry())
+	e.SetStoreDir(t.TempDir())
+	defer e.CloseStateStore()
+	th := e.CreateThread(context.Background(), "rollup", []domain.Workspace{{Path: t.TempDir()}})
+	old := time.Now().AddDate(0, 0, -40).UnixMilli()
+	if err := e.StateStore().AppendToolUse([]domain.ToolUse{{Ts: old, Tool: "read", Thread: th.ID, Status: "ok", ExitCode: -1}}); err != nil {
+		t.Fatal(err)
+	}
+	e.toolStatsMu.Lock()
+	e.toolStatsLastRollup = time.Time{}
+	e.toolStatsMu.Unlock()
+	e.recordToolUse(domain.ToolUse{Tool: "ls", Thread: th.ID, Status: "ok"})
+	e.FlushToolUsage()
+	rep45, err := e.ToolUsageReport(45)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, a := range rep45.Tools {
+		total += a.Calls
+	}
+	if total != 2 {
+		t.Fatalf("45 天窗口应同时看到折叠行与原始行: total=%d %+v", total, rep45.Tools)
+	}
+	rep7, err := e.ToolUsageReport(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep7.Tools) != 1 || rep7.Tools[0].Tool != "ls" || rep7.Tools[0].Calls != 1 {
+		t.Fatalf("40 天前的行应已被折叠: %+v", rep7.Tools)
+	}
+}

@@ -328,7 +328,18 @@ func kindList() string {
 // 调 SpawnSubThread 建SubThread并自动启动（不透传 model/provider，与 tools registry 口径一致），
 // 回 {subthreadId, title, taskId}。
 // 所有拒绝（参数缺失/SubThread禁开子/explorer 禁开子/满员/非法工种）都回成 toolresult，不炸 loop。
-func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) tools.Result {
+func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) (res tools.Result) {
+	start := time.Now()
+	origin, parent := toolCallOriginFromCtx(ctx)
+	defer func() {
+		status, errKind, msg := toolResultStatus("spawn", res, nil)
+		e.recordToolUse(domain.ToolUse{
+			Ts: start.UnixMilli(), DurMs: time.Since(start).Milliseconds(),
+			Tool: "spawn", Thread: parentID, Origin: origin, Parent: parent,
+			Status: status, ErrKind: errKind, ErrMsg: sanitizeToolErrMsg(msg),
+			ArgsBytes: len(argsJSON), OutBytes: len(res.Output), ExitCode: -1,
+		})
+	}()
 	args, perr := tools.ParseArgsMap(argsJSON)
 	if perr != nil {
 		return tools.Result{Output: fmt.Sprintf("Tool args are not JSON: %v", perr), IsErr: true}

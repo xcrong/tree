@@ -21,6 +21,7 @@ import (
 // LoadThreads 必须据此报错——「库打不开」曾被当成「库为空」，新线程从 th_1 重号覆写盘上历史。
 // 若目录切换先关旧库。
 func (e *Engine) SetStoreDir(dir string) {
+	e.FlushToolUsage()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var st *domain.StateStore
@@ -59,6 +60,7 @@ func (e *Engine) StateStore() *domain.StateStore {
 
 // CloseStateStore 释放状态库句柄（幂等；同目录共享计数由 domain 维护）。
 func (e *Engine) CloseStateStore() error {
+	e.FlushToolUsage()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.state == nil {
@@ -502,6 +504,7 @@ func (e *Engine) markBigDirtyLocked(id string) {
 // Sync 提交尚存的脏集合（稳态为空=0 次写、0 次 fsync）；返回值语义不变。
 // 调用方须持有 e.mu 全程，保证快照外并发变异不丢。
 func (e *Engine) Sync() error {
+	e.FlushToolUsage()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.flushStateLocked()

@@ -139,6 +139,13 @@ type Engine struct {
 	codestores      map[string]map[string]any
 	codestoreLoaded map[string]bool
 
+	// toolStatsMu 护工具使用统计缓冲区：攒够 64 条或距上次 flush 超过 2s 落盘。
+	// 与 e.mu 不嵌套（先摘走缓冲，再短暂取 e.mu/StateStore），避免锁序反转。
+	toolStatsMu         sync.Mutex
+	toolStatsBuf        []domain.ToolUse
+	toolStatsLastFlush  time.Time
+	toolStatsLastRollup time.Time
+
 	// /btw 侧问的运行时态：btwMu 护 btwRuns（按 threadID 记在跑的一轮）与 btwMem
 	// （storeDir 为空时的内存历史兜底）。与 e.mu 分开：侧问不取 threadLock、不阻塞主 turn。
 	btwMu   sync.Mutex

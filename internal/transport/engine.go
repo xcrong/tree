@@ -90,4 +90,6 @@ type ThreadStore interface {
 	ListSubThreads(includeArchived bool) []domain.SubThread
 	ListCommands(threadID string) ([]prompt.Command, error)
 	CompactManual(threadID, mode string) (string, int, int, error)
+	// ToolUsageReport 查询工具使用统计（先 flush 缓冲再查库）。
+	ToolUsageReport(days int) (domain.ToolUseReport, error)
 }

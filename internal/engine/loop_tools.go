@@ -76,6 +76,7 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		// 用 IsErr toolresult 闭合批次；已在执行中的其它调用不受影响。
 		if e.isToolDisabled(c.Name) {
 			res := disabledToolResult(c.Name)
+			e.recordToolReject(c.Name, threadID, originOfCtx(ctx), "", "disabled", "disabled", res.Output, len(c.Args))
 			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
 			publishFinished(toolMsg, total, ok)
 			continue
@@ -112,7 +113,9 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		// codemode 特判：不拿外层 repo 锁、不走外层写审计，内层每次调用走 execWithRepoLock
 		// 细粒度锁（同 goroutine 重入 RWMutex 必死锁），写审计也下沉到每次嵌套调用（auditWriteCall）。
 		if c.Name == "codemode" {
-			res := e.runCodemode(callCtx, threadID, c.Args)
+			// 外层 codemode 的 call_id 随 ctx 下传，片段内嵌套调用据此归入 origin=codemode。
+			codeCtx := withToolOrigin(callCtx, c.ToolID)
+			res := e.runCodemode(codeCtx, threadID, c.Args)
 			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
 			publishFinished(toolMsg, total, ok)
 			continue
@@ -158,6 +161,9 @@ func (e *Engine) fillInterruptedToolCalls(threadID string, remaining []providers
 	}
 	added := e.appendSyntheticToolResultsLocked(h, ids, text)
 	e.mu.Unlock()
+	for _, c := range remaining {
+		e.recordToolReject(c.Name, threadID, "top", "", "interrupted", "interrupted", text, len(c.Args))
+	}
 	if added < len(ids) {
 		slog.Warn("打断收尾未能补齐剩余工具结果", "thread", threadID, "remaining", len(ids), "added", added)
 	}
@@ -180,8 +186,25 @@ func (e *Engine) isReadOnly(name string) bool {
 // execWithRepoLock 同 thread 写互斥、读可并行（按注册表 ReadOnly 划分），不跨 thread 共享。
 // 记 name+args 长度+结果长度+isErr+耗时，不记 args/output 明文全量。
 // 锁 key 为 thread:ID（repoKey 恒忽略 WS），改 key 后即隔离，无需删锁逻辑。
-func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args string) tools.Result {
+func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args string) (res tools.Result) {
 	toolStart := time.Now()
+	origin, parent := toolCallOriginFromCtx(ctx)
+	var lockMs int64
+	var execErr error
+	disabled := false
+	defer func() {
+		status, errKind, msg := toolResultStatus(name, res, execErr)
+		if disabled {
+			status, errKind = "disabled", "disabled"
+		}
+		e.recordToolUse(domain.ToolUse{
+			Ts: toolStart.UnixMilli(), DurMs: time.Since(toolStart).Milliseconds(), LockMs: lockMs,
+			Tool: name, Thread: threadID, Origin: origin, Parent: parent,
+			Status: status, ErrKind: errKind, ErrMsg: sanitizeToolErrMsg(msg),
+			ArgsBytes: len(args), OutBytes: len(res.Output), Spilled: res.Spilled,
+			ExitCode: toolExitCode(name, res.Output),
+		})
+	}()
 	e.mu.Lock()
 	var wsCopy []domain.Workspace
 	found := false
@@ -199,9 +222,11 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 	}
 	// 执行点双保险：绕过 runTools 或侧问直调也按配置拒绝。
 	if e.isToolDisabled(name) {
+		disabled = true
 		return disabledToolResult(name)
 	}
 	rl := e.repoLockByKey(repoKey(wsCopy, threadID))
+	lockWait := time.Now()
 	if e.isReadOnly(name) {
 		rl.RLock()
 		defer rl.RUnlock()
@@ -209,6 +234,7 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 		rl.Lock()
 		defer rl.Unlock()
 	}
+	lockMs = time.Since(lockWait).Milliseconds()
 	// 锁内重取Thread指针（防 Delete/归档并发摘除后悬空复用拷贝）。
 	e.mu.Lock()
 	tCur, okT := e.threads[threadID]
@@ -229,13 +255,13 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 	// 外部工具（MCP）优先走注册 Handler；无 Handler 才走内置分发。
 	if res, handled, herr := e.registry.ExecuteHandler(ctx, name, args); handled {
 		if herr != nil {
+			execErr = herr
 			slog.Warn("tool 执行失败", "thread", threadID, "tool", name, "argsLen", len(args), "elapsed", time.Since(toolStart), "err", logging.ErrText(herr, 300))
 			return tools.Result{Output: herr.Error(), IsErr: true}
 		}
 		slog.Info("tool 执行", "thread", threadID, "tool", name, "argsLen", len(args), "outLen", len(res.Output), "isErr", res.IsErr, "elapsed", time.Since(toolStart))
 		return res
 	}
-	var res tools.Result
 	var err error
 	if okT {
 		res, err = tools.Execute(ctx, tCur, name, args)
@@ -243,6 +269,7 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 		res, err = tools.ExecuteSubThread(ctx, sCur, name, args)
 	}
 	if err != nil {
+		execErr = err
 		slog.Warn("tool 执行失败", "thread", threadID, "tool", name, "argsLen", len(args), "elapsed", time.Since(toolStart), "err", logging.ErrText(err, 300))
 		return tools.Result{Output: err.Error(), IsErr: true}
 	}

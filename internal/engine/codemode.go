@@ -12,6 +12,7 @@ import (
 
 	"github.com/grafana/sobek"
 
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/tools"
 )
@@ -20,6 +21,19 @@ import (
 // script can pollute its own realm and sobek runtimes are single-goroutine.
 // A panic must never take down the engine loop that invoked the snippet.
 func (e *Engine) runCodemode(ctx context.Context, threadID, argsJSON string) (res tools.Result) {
+	start := time.Now()
+	// codemode 自身恒为顶层调用；ctx 上的标记只给下传 VM 的嵌套调用继承。
+	origin, parent := "top", ""
+	defer func() {
+		status, errKind, msg := toolResultStatus("codemode", res, nil)
+		e.recordToolUse(domain.ToolUse{
+			Ts: start.UnixMilli(), DurMs: time.Since(start).Milliseconds(),
+			Tool: "codemode", Thread: threadID, Origin: origin, Parent: parent,
+			Status: status, ErrKind: errKind, ErrMsg: sanitizeToolErrMsg(msg),
+			ArgsBytes: len(argsJSON), OutBytes: len(res.Output), Spilled: res.Spilled,
+			ExitCode: -1,
+		})
+	}()
 	defer func() {
 		if r := recover(); r != nil {
 			// 物化/错误文案阶段再进 JS 被看门狗中断时会以不可捕获异常 panic 到这里：按超时口径返回。
@@ -63,7 +77,9 @@ func (e *Engine) runCodemodeInner(ctx context.Context, threadID, argsJSON string
 		}
 		return res
 	}
-	runCtx, cancel := context.WithTimeout(ctx, codemodeTimeout)
+	_, parentCallID := toolCallOriginFromCtx(ctx)
+	baseCtx, cancel := context.WithTimeout(ctx, codemodeTimeout)
+	runCtx := withToolOrigin(baseCtx, parentCallID)
 	stopCh := make(chan struct{})
 	watchDone := make(chan struct{})
 	var stopOnce sync.Once

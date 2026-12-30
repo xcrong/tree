@@ -114,18 +114,27 @@ func (e *Engine) codCallFunc(vm *sobek.Runtime, runCtx context.Context, threadID
 // MCP 工具，内置 write/edit/exec 走 Execute 分发时不在其列。
 func (e *Engine) codDispatch(vm *sobek.Runtime, runCtx context.Context, threadID, name, argsJSON string, col *codemodeCollector) sobek.Value {
 	p, resolve, reject := vm.NewPromise()
+	origin, parent := toolCallOriginFromCtx(runCtx)
 	if e.isToolDisabled(name) {
-		_ = reject(codemodeJSError(vm, disabledCodemodeMessage(name)))
+		msg := disabledCodemodeMessage(name)
+		e.recordToolReject(name, threadID, origin, parent, "disabled", "disabled", msg, len(argsJSON))
+		_ = reject(codemodeJSError(vm, msg))
 		return vm.ToValue(p)
 	}
 	if codemodeIsBanned(name) {
+		msg := fmt.Sprintf("codemode: tools.%s is unavailable inside codemode", name)
+		e.recordToolReject(name, threadID, origin, parent, "err", "denied", msg, len(argsJSON))
 		_ = reject(codemodeBannedError(vm, name))
 		return vm.ToValue(p)
 	}
 	if e.isExplorerSubThread(threadID) && !e.isReadOnly(name) {
-		_ = reject(codemodeJSError(vm, fmt.Sprintf("codemode: explorer SubThreads may only call read-only tools; tools.%s denied", name)))
+		msg := fmt.Sprintf("codemode: explorer SubThreads may only call read-only tools; tools.%s denied", name)
+		e.recordToolReject(name, threadID, origin, parent, "err", "denied", msg, len(argsJSON))
+		_ = reject(codemodeJSError(vm, msg))
 		return vm.ToValue(p)
 	}
+	// callID 是本片段内审计用 id；统计里的 Parent 统一用 ctx 携带的外层 codemode call_id，
+	// 与 thread.jsonl 的 toolcall/toolresult 可对齐。
 	callID := fmt.Sprintf("codemode-%s-%d", name, time.Now().UnixNano())
 	if !e.isReadOnly(name) {
 		e.auditWriteCall(threadID, callID, name, argsJSON)

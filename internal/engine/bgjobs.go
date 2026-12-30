@@ -161,7 +161,18 @@ func (e *Engine) bgJobDir(threadID string) string {
 
 // runBackgroundExec 是 exec-background 的引擎受理点（runTools 顶层特判与 codDispatch 嵌套拦截共用，镜像 runSpawnTool）：
 // 只受理顶层 Thread（SubThread 在此拒），登记先于启动落盘，启动失败只回 IsErr 不投递 done 块。
-func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID string, spec tools.BackgroundExecSpec) tools.Result {
+func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID string, spec tools.BackgroundExecSpec) (res tools.Result) {
+	start := time.Now()
+	origin, parent := toolCallOriginFromCtx(callCtx)
+	defer func() {
+		status, errKind, msg := toolResultStatus("exec", res, nil)
+		e.recordToolUse(domain.ToolUse{
+			Ts: start.UnixMilli(), DurMs: time.Since(start).Milliseconds(),
+			Tool: "exec", Thread: threadID, Origin: origin, Parent: parent,
+			Status: status, ErrKind: errKind, ErrMsg: sanitizeToolErrMsg(msg),
+			ArgsBytes: len(spec.Cmd), OutBytes: len(res.Output), ExitCode: -1, Bg: true,
+		})
+	}()
 	jobID, err := newBgJobID()
 	if err != nil {
 		return tools.Result{Output: fmt.Sprintf("background exec id generation failed: %v", err), IsErr: true}
