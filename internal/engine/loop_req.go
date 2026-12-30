@@ -271,7 +271,7 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 			Blocks: []providers.Block{{Kind: "text", Text: sys}},
 		}}, out...)
 	}
-	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: firstNonEmpty(providers.NormalizeEffort(effortOverride), providers.NormalizeEffort(thinkingEffort)), ThreadID: threadID, ToolImages: toolImages}, prov, nil
+	return &providers.ChatReq{Model: reqModel, Messages: out, Tools: tdefs, ThinkingEffort: firstNonEmpty(providers.NormalizeEffort(effortOverride), providers.NormalizeEffort(thinkingEffort)), ThreadID: threadID, SessionID: e.sessionID(threadID), ToolImages: toolImages}, prov, nil
 }
 
 // providerBlocksToThread 把 provider 消息块拷成落盘块（appendAssistant 共用口径）。

@@ -49,7 +49,10 @@ type Engine struct {
 	// autoThinkingEffort 是每 turn 自动判定思考强度开关（[defaults].auto_thinking_effort，默认关）：
 	// 关时零额外调用；开时每 turn 起手判一次并只覆盖本 turn 请求，不写回落盘元信息。
 	autoThinkingEffort atomic.Bool
-	repoLocks          map[string]*sync.RWMutex // key 恒为 thread:ID，每 thread 独立一把，不跨 thread 共享
+	// sessionSalt 是本实例的随机盐（string）：派生对外会话标识（ChatReq.SessionID）用，
+	// 有状态库时是库里持久值（domain.StateStore.InstanceSalt，跨重启不变），否则进程内随机。
+	sessionSalt atomic.Value
+	repoLocks   map[string]*sync.RWMutex // key 恒为 thread:ID，每 thread 独立一把，不跨 thread 共享
 
 	// bgJobs 是在途后台 exec 的内存 runtime（jobID → runtime），由 e.mu 保护；落盘登记在 Thread.BgJobs。
 	bgJobs map[string]*bgRuntime
@@ -188,6 +191,9 @@ func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engin
 	}
 	e.codemodeOpts.Store(codemodeOptions{Mode: prompt.CodemodeModeOn, InlineBudget: 0})
 	e.retryCfg.Store(DefaultRetryPolicy())
+	// 默认先装一个进程内随机盐（无状态库的路径也在用）；SetStoreDir 拿到状态库后
+	// 会换成库里的持久盐。
+	e.sessionSalt.Store(randomSessionSalt())
 	return e
 }
 

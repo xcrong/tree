@@ -117,7 +117,7 @@ func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []domai
 	title := ""
 	if isThread {
 		prov, model := e.resolveBinding(view)
-		title = e.llmTitle(ctx, first, prov, model)
+		title = e.llmTitle(ctx, threadID, first, prov, model)
 	}
 	if title == "" {
 		title = deriveTitle(snap)
@@ -167,7 +167,7 @@ func (e *Engine) rewriteTitle(ctx context.Context, threadID string, snap []domai
 // provider/model 由调用方按该Thread绑定解析传入；prov 为空直接回 ""。
 // 失败/回空一律回 ""（调用方回退 deriveTitle）；绝不抛错炸 loop。
 // 起名不需要思考：显式 off，避免空强度回落档案首档（判官/压缩同理）。
-func (e *Engine) llmTitle(ctx context.Context, first string, prov providers.Provider, model string) string {
+func (e *Engine) llmTitle(ctx context.Context, threadID, first string, prov providers.Provider, model string) string {
 	if strings.TrimSpace(first) == "" {
 		return ""
 	}
@@ -187,6 +187,8 @@ func (e *Engine) llmTitle(ctx context.Context, first string, prov providers.Prov
 			Blocks: []providers.Block{{Kind: "text", Text: llmTitlePrefix + string(in)}},
 		}},
 		ThinkingEffort: "off",
+		ThreadID:       threadID,
+		SessionID:      e.sessionID(threadID),
 	}, nil)
 	if err != nil {
 		slog.Warn("LLM 起名失败回退截断", "err", logging.ErrText(err, 200))

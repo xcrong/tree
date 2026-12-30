@@ -3,6 +3,8 @@
 package domain
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -36,6 +38,10 @@ const (
 	// metaIDHighWater 是 th_N 序列的单调高水位（整数字符串）：与线程行同事务推进，只增不减。
 	// 没有它时 ID 只能从现存行推算，删掉最大号/库读成空集后新线程会重号，追加进别人的消息流。
 	metaIDHighWater = "id_high_water"
+	// metaInstanceSalt 是本机实例的随机盐（32 位十六进制）：派生对外会话标识时混进 th_ ID，
+	// 否则两台机器的 th_7 会派生出同一个会话 id（共用同一网关时掉进同一个渠道亲和桶）。
+	// 首次读时生成并落盘，之后恒定（不随重启变）。
+	metaInstanceSalt = "instance_salt"
 	// stateSchemaVersion 是状态库布局版本（见 state_upgrade.go）：1 明细数组在轻头行，
 	// 2 明细数组搬进 thread_big、轻头只留计数。按整数比较，高于本版本的库必须拒绝打开。
 	stateSchemaVersion = 2
@@ -256,6 +262,29 @@ func (s *StateStore) IDHighWater() (int, error) {
 		return -1, err
 	}
 	return n, nil
+}
+
+// InstanceSalt 返回本实例的随机盐（32 位十六进制）；库里没有则生成并落盘（同一写事务内完成，
+// 并发读到的都是同一个值）。落盘后的值跨重启不变，删库/换目录才会换（对外会话标识随之换新）。
+func (s *StateStore) InstanceSalt() (string, error) {
+	salt := ""
+	err := s.db.Update(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMeta)
+		if raw := meta.Get([]byte(metaInstanceSalt)); len(raw) > 0 {
+			salt = string(raw)
+			return nil
+		}
+		buf := make([]byte, 16)
+		if _, rerr := rand.Read(buf); rerr != nil {
+			return fmt.Errorf("生成实例盐失败: %w", rerr)
+		}
+		salt = hex.EncodeToString(buf)
+		return meta.Put([]byte(metaInstanceSalt), []byte(salt))
+	})
+	if err != nil {
+		return "", err
+	}
+	return salt, nil
 }
 
 func errText(err error) string {

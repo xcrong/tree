@@ -37,7 +37,7 @@ func (s *turnState) decideEffort(orig string) {
 	case judgeProv == nil || judgeModel == "":
 		err = fmt.Errorf("判官模型不可用")
 	default:
-		chosen, reason, err = judgeEffort(s.ctx, judgeProv, judgeModel, lastUser, candidates)
+		chosen, reason, err = judgeEffort(s.ctx, threadID, e.sessionID(threadID), judgeProv, judgeModel, lastUser, candidates)
 	}
 	if err != nil {
 		chosen = ""
@@ -133,11 +133,13 @@ func effortCandidates(prov providers.Provider, model string) []string {
 // normalize 后必须命中候选集，否则回空串由调用方 fail-open。
 // 不设判官级超时：慢模型/网关常超过短上限，超时只会白白丢掉判定；
 // 防永挂交给 provider 自带口径（首字节 60s、空闲 3min、单次 10min），turn 取消直接透传。
-func judgeEffort(ctx context.Context, prov providers.Provider, model, lastText string, candidates []string) (string, string, error) {
+func judgeEffort(ctx context.Context, threadID, sessionID string, prov providers.Provider, model, lastText string, candidates []string) (string, string, error) {
 	msg, err := prov.Stream(ctx, providers.ChatReq{
 		Model:          model,
 		Messages:       []providers.Message{{Role: "user", Blocks: []providers.Block{{Kind: "text", Text: buildEffortJudgePrompt(lastText, candidates)}}}},
 		ThinkingEffort: "off",
+		ThreadID:       threadID,
+		SessionID:      sessionID,
 	}, nil)
 	if err != nil {
 		return "", "", err

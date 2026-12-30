@@ -187,6 +187,8 @@ func (e *Engine) generateRecap(ctx context.Context, threadID string, prov provid
 			Blocks: []providers.Block{{Kind: "text", Text: prompt.RecapPrefix + transcript}},
 		}},
 		ThinkingEffort: "off",
+		ThreadID:       threadID,
+		SessionID:      e.sessionID(threadID),
 	}, nil)
 	if err != nil {
 		slog.Warn("LLM 轮末小结失败", "thread", threadID, "err", logging.ErrText(err, 200))

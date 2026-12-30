@@ -49,6 +49,8 @@ func (e *Engine) judgeUnfinished(ctx context.Context, prov providers.Provider, m
 		Model:          model,
 		Messages:       []providers.Message{{Role: "user", Blocks: []providers.Block{{Kind: "text", Text: buildJudgePrompt(recent, lastText)}}}},
 		ThinkingEffort: "off",
+		ThreadID:       threadID,
+		SessionID:      e.sessionID(threadID),
 	}, nil)
 	if err != nil {
 		slog.Warn("LLM二判失败按完工放行", "thread", threadID, "err", logging.ErrText(err, 200))

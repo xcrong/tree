@@ -337,6 +337,13 @@ func TestCompactChainLocalToSoft(t *testing.T) {
 	if len(reqs) != 1 {
 		t.Fatalf("soft 应恰调一次 LLM 总结，实际 %d 次", len(reqs))
 	}
+	// 压缩总结是同 Thread 的旁路调用：两个标识必须与本 Thread 一致。
+	if reqs[0].ThreadID != id {
+		t.Fatalf("压缩总结应带本 Thread 的 ThreadID %q，实际 %q", id, reqs[0].ThreadID)
+	}
+	if want := e.sessionID(id); reqs[0].SessionID != want {
+		t.Fatalf("压缩总结应带本 Thread 的会话标识 %q，实际 %q", want, reqs[0].SessionID)
+	}
 	transcript := chainAllText(&reqs[0])
 	assertChainChronologicalOnce(t, transcript, "A00-", "A05-", "CHAIN_TOOL_ARGS", "CHAIN_TOOL_RESULT", "A19-", "B20-")
 	assertChainSanitized(t, transcript)

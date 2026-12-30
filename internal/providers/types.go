@@ -127,10 +127,15 @@ type ChatReq struct {
 	// 带 tools 时思考互斥，省略会被网关按默认开思考直接拒，否则省略字段。
 	// 协议能力不确定，故不猜、不强行发关闭字段。
 	ThinkingEffort string
-	// ThreadID 是Thread标识（Thread/SubThread 的 th_ ID）：非空时三协议各在请求头带
-	// x-thread-id，同Thread各轮固定不变，SubThread 用自身 ID 与父隔离；空则不发
-	// （如 LLM 起名等一次性调用）。只进请求头、不进请求体。
+	// ThreadID 是Thread标识（Thread/SubThread 的 th_ ID）：非空时三协议在请求头带
+	// x-thread-id（原样 th_ ID，Tree 自用，方便对照日志/状态库）；空则不带。
 	ThreadID string
+	// SessionID 是对外的会话标识（由 engine 用本实例盐 + th_ ID 派生的 ObjectId 形态值，
+	// 见 engine.sessionID）：同 Thread 各轮同值但不外发 th_ ID。非空时三协议在请求头带
+	// x-session-affinity / session_id（网关认的会话头，见 setThreadHeader），并在各自协议的
+	// 会话键上落同一个值：responses 走 prompt_cache_key（OpenAI/Codex 与 new-api 默认渠道
+	// 亲和规则的键）、anthropic 走 metadata.user_id（new-api 的 claude 默认规则）。空则不带。
+	SessionID string
 	// ToolImages 是 toolresult 附带图片的 data URL（data:<mime>;base64,<b64>），按 ToolID 索引；
 	// 由 engine.buildReq 凭落盘 toolresult 块的 attID 回读附件拼出，仅 vision 模型填充，
 	// 附件缺失/非 vision 模型留空，模型侧只见 toolresult 文本。
@@ -316,10 +321,17 @@ func anthropicBudgetTokens(effort string) int {
 	}
 }
 
-// setThreadHeader 把 req.ThreadID（去空白后非空）写入 headers 的 x-thread-id。
+// setThreadHeader 把两个标识写进请求头：x-thread-id 是原样的 th_ ID（Tree 自用）；
+// x-session-affinity / session_id 是网关认的会话头（magpie 的 sessionHeaders、pi/omp 的
+// sendSessionAffinityHeaders 口径），值是派生会话标识，同 Thread 各轮同值，网关据此把同一
+// Thread 的请求归到一个会话（渠道亲和、账号/Key 粘性、prompt 缓存）。各自为空则各自不发。
 func setThreadHeader(headers map[string]string, req ChatReq) {
 	if id := strings.TrimSpace(req.ThreadID); id != "" {
 		headers["x-thread-id"] = id
+	}
+	if sid := strings.TrimSpace(req.SessionID); sid != "" {
+		headers["x-session-affinity"] = sid
+		headers["session_id"] = sid
 	}
 }
 

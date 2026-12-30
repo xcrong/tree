@@ -203,6 +203,11 @@ func (p *ResponsesProvider) responsesPayload(model string, req ChatReq, effort s
 		"input":  toResponsesInput(req),
 		"stream": true,
 	}
+	// 会话键：OpenAI 按它把同一会话的请求路由到同一 prompt 缓存分片（Codex 口径），
+	// new-api 的默认渠道亲和规则也读它；同 Thread 各轮同值（派生会话标识，非 th_ ID 原样）。
+	if sid := strings.TrimSpace(req.SessionID); sid != "" {
+		payload["prompt_cache_key"] = sid
+	}
 	// 输出上限：三协议同口径（req.MaxTokens 优先，其次档案，默认 32000；算法见 resolveMaxTokens）。
 	payload["max_output_tokens"] = resolveMaxTokens(req.MaxTokens, p.profileFor(model))
 	// 思考强度：空=省略（走网关默认）；关闭档已由 explicitReasoningEffort 映成 none 或空。

@@ -39,6 +39,8 @@ func (e *Engine) SetStoreDir(dir string) {
 	if old != nil {
 		_ = old.Close()
 	}
+	// 实例盐随状态库走：库在就用库里的（首次生成落盘，跨重启不变），库不可用退回进程内随机盐。
+	e.ensureSessionSalt(st)
 }
 
 // StoreDir 返回当前Thread目录（空=未启用持久化）。

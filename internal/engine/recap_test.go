@@ -16,8 +16,10 @@ import (
 
 // recapProbe 回固定正文，并按 RecapPrefix 捕获轮末小结请求正文；其余请求回普通回答。
 type recapProbe struct {
-	mu       sync.Mutex
-	recapReq string
+	mu             sync.Mutex
+	recapReq       string
+	recapThreadID  string
+	recapSessionID string
 }
 
 func (p *recapProbe) Kind() string      { return "stub" }
@@ -28,6 +30,8 @@ func (p *recapProbe) Stream(_ context.Context, req providers.ChatReq, _ func(pro
 			if strings.Contains(b.Text, prompt.RecapPrefix) {
 				p.mu.Lock()
 				p.recapReq = b.Text
+				p.recapThreadID = req.ThreadID
+				p.recapSessionID = req.SessionID
 				p.mu.Unlock()
 				return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: "已把计数器初值改为 10"}}}, nil
 			}
@@ -40,6 +44,18 @@ func (p *recapProbe) request() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.recapReq
+}
+
+func (p *recapProbe) threadID() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.recapThreadID
+}
+
+func (p *recapProbe) sessionID() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.recapSessionID
 }
 
 // TestRecapRequestIncludesUserRequest 锁 bug：startRecap 快照区间起于 turnBaseMsgs，
@@ -65,6 +81,13 @@ func TestRecapRequestIncludesUserRequest(t *testing.T) {
 	}
 	if !strings.Contains(req, "把计数器改成从 10 开始") {
 		t.Fatalf("小结请求漏掉本轮用户请求：\n%s", req)
+	}
+	// 小结是同 Thread 的旁路调用：两个标识必须与本 Thread 一致，否则网关把它算到另一个会话。
+	if got := probe.threadID(); got != th.ID {
+		t.Fatalf("小结请求应带本 Thread 的 ThreadID %q，实际 %q", th.ID, got)
+	}
+	if got, want := probe.sessionID(), e.sessionID(th.ID); got != want {
+		t.Fatalf("小结请求应带本 Thread 的会话标识 %q，实际 %q", want, got)
 	}
 }
 

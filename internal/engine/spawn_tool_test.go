@@ -374,11 +374,13 @@ func TestWakeParentOnChildDone(t *testing.T) {
 // stubTitle 按请求内容分流：标题请求（带 llmTitlePrefix）回 title，其余回 text，
 // 并计数标题调用（断言SubThread不触发 LLM 起名）。errTitle 时标题请求失败测回退。
 type stubTitle struct {
-	text       string
-	title      string
-	errTitle   bool
-	titleCalls atomic.Int64
-	lastReq    atomic.Value // string：最近一条标题请求的全文（断言输出语言指令）
+	text        string
+	title       string
+	errTitle    bool
+	titleCalls  atomic.Int64
+	lastReq     atomic.Value // string：最近一条标题请求的全文（断言输出语言指令）
+	lastThread  atomic.Value // string：最近一条标题请求的 ThreadID（断言标识随 Thread）
+	lastSession atomic.Value // string：最近一条标题请求的 SessionID（派生会话标识）
 }
 
 func (s *stubTitle) Kind() string      { return "stub" }
@@ -389,6 +391,8 @@ func (s *stubTitle) Stream(_ context.Context, req providers.ChatReq, _ func(prov
 			if strings.Contains(b.Text, llmTitlePrefix) {
 				s.titleCalls.Add(1)
 				s.lastReq.Store(b.Text)
+				s.lastThread.Store(req.ThreadID)
+				s.lastSession.Store(req.SessionID)
 				if s.errTitle {
 					return providers.Message{}, context.DeadlineExceeded
 				}
@@ -484,6 +488,13 @@ func TestLLMTitleForMainThread(t *testing.T) {
 		}
 		if !strings.Contains(req, "same language") {
 			t.Fatalf("标题指令应要求与用户消息同语言，实际请求 %q", req)
+		}
+		// 起名是同 Thread 的旁路调用：两个标识必须随本 Thread，否则网关把它算到另一个会话。
+		if got, _ := stub.lastThread.Load().(string); got != th.ID {
+			t.Fatalf("起名请求应带本 Thread 的 ThreadID %q，实际 %q", th.ID, got)
+		}
+		if got, want := stub.lastSession.Load(), e.sessionID(th.ID); got != want {
+			t.Fatalf("起名请求应带本 Thread 的会话标识 %q，实际 %v", want, got)
 		}
 	})
 }

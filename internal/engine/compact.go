@@ -452,6 +452,9 @@ func (e *Engine) compactNow(ctx context.Context, threadID, taskID string, prov p
 		MaxTokens: compactSummaryBudget,
 		// 压缩总结不需要思考：显式 off，避免空强度回落档案首档（判官同理）。
 		ThinkingEffort: "off",
+		// 带本 Thread 的标识：压缩请求仍算这个 Thread 的请求（网关渠道亲和/prompt 缓存不换会话）。
+		ThreadID:  threadID,
+		SessionID: e.sessionID(threadID),
 	}, func(ev providers.StreamEvent) {
 		// 压缩器只出正文：把 text_delta 原样转成进度增量；usage/工具等无关增量忽略。
 		if ev.Type == "text_delta" && ev.Text != "" {

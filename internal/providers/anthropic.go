@@ -189,6 +189,11 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		"model": model, "max_tokens": maxTokens,
 		"messages": messages, "stream": true,
 	}
+	// 会话标识进 metadata.user_id（Claude Code 口径）：new-api 的 claude 默认渠道亲和规则
+	// 读这个字段；Anthropic 只当调用方侧的会话标识，不改模型行为（派生会话标识，非 th_ ID 原样）。
+	if sid := strings.TrimSpace(req.SessionID); sid != "" {
+		payload["metadata"] = map[string]any{"user_id": sid}
+	}
 	// 思考强度：req 显式优先，否则档案 ThinkingOptions 第一项；空不加字段（走网关默认），
 	// off/none 显式 disabled（三协议里只有本协议真发关闭），"on" 走 enabled+8192。
 	switch effort := resolveEffort(req.ThinkingEffort, p.ModelProfiles, model); effort {
