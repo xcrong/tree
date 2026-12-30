@@ -56,7 +56,7 @@ export function ThreadIcon({ status }: ThreadIconProps) {
   const { kind, state, growth = false, opacity } = shapeFor(status);
   return (
     <span className={shellStyles.threadIcon} style={opacity === undefined ? undefined : { opacity }}>
-      <PixelTree kind={kind} state={state} scale={SCALE[kind]} growth={growth} />
+      <PixelTree kind={kind} state={state} scale={SCALE[kind]} growth={growth} slowGrowth={growth} />
     </span>
   );
 }

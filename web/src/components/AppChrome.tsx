@@ -103,10 +103,15 @@ export function ThreadMainEmpty({
   kind,
   onCreateBranch,
   onRetry,
+  hasProvider = true,
+  onOpenSettings,
 }: {
   kind: "loading" | "failed" | "empty";
   onCreateBranch: () => void;
   onRetry?: () => void;
+  /** 未配 provider 时三步引导第一步直达设置（不让新用户建完 Branch 才发现发不了消息） */
+  hasProvider?: boolean;
+  onOpenSettings?: () => void;
 }) {
   const t = useT();
   if (kind === "loading") return <LazyFallback />;
@@ -126,11 +131,22 @@ export function ThreadMainEmpty({
     );
   }
   return (
-    <div className={shellStyles.brandEmpty}>
-      <span className={shellStyles.brandEmptyTree}><PixelTree kind="sprout" scale={1.8} /></span>
-      <span>{t("暂无 Branch，先新建 Branch 再建 Thread")}</span>
-      <div className={ui.setRow} style={{ marginTop: 8 }}>
-        <button className={ui.btnPrimary} onClick={onCreateBranch}>
+    <div className={shellStyles.brandHero}>
+      <span className={shellStyles.brandEmptyTree}><PixelTree kind="oak" scale={3} /></span>
+      <p className={shellStyles.brandHeroSlogan}>{t("一个对话框，调度一支 agent 队伍")}</p>
+      <p className={shellStyles.brandHeroSub}>{t("树的形态即状态")}</p>
+      <ol className={shellStyles.brandHeroSteps}>
+        <li>{t("1. 配模型")}</li>
+        <li>{t("2. 建 Branch")}</li>
+        <li>{t("3. 发第一条")}</li>
+      </ol>
+      <div className={shellStyles.brandHeroActions}>
+        {!hasProvider && onOpenSettings && (
+          <button className={ui.btnPrimary} onClick={onOpenSettings}>
+            {t("先去配模型")}
+          </button>
+        )}
+        <button className={hasProvider ? ui.btnPrimary : ui.btnGhost} onClick={onCreateBranch}>
           {t("+ 新建 Branch")}
         </button>
       </div>

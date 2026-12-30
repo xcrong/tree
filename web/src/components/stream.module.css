@@ -4,7 +4,7 @@
  */
 
 /* 面板列宽走可过渡的注册自定义属性：轨道数恒定（第三列 0↔面板宽），开/关与跨 Thread 切换只伸缩该列，不整页跳变；不支持 @property 的浏览器退回瞬时切换。 */
-.empty { color: var(--tree-text-dim); font-size: var(--tree-font-sm); padding: var(--tree-space-3) var(--tree-space-4); }
+.empty { color: var(--tree-text-dim); font-size: var(--tree-font-md); padding: var(--tree-space-3) var(--tree-space-4); }
 
 /* 行状态位：16px 居中容器，形态由 ThreadIcon 出的像素树决定（树 = Thread、苗 = SubThread）。
  * 宽度保持 16px：三种树按 kind 挑 scale 后最宽即 oak 16×1.0 = 16px（sapling 14 / sprout 14.4），不撑破。 */
@@ -18,7 +18,7 @@
 
 /* 流：单列全宽左对齐，无气泡；顶部留白属于内容，不占 sticky 的滚动容器顶部。 */
 .stream { display: flex; flex-direction: column; gap: var(--tree-space-4); max-width: 860px; padding-top: 20px; }
-.stream-empty { color: var(--tree-text-dim); font-size: var(--tree-font-sm); padding: var(--tree-space-4) 0; }
+.stream-empty { color: var(--tree-text-dim); font-size: var(--tree-font-md); padding: var(--tree-space-4) 0; }
 .stream-title { font-size: var(--tree-font-xl); line-height: 1.4; margin: 0; }
  /* SubThread 回父快捷：置于流尾终态正文之后（阅读落点在底部，出口随读点走），窄屏标题截断不撑宽 */
 .parent-thread-back { align-self: flex-start; display: inline-flex; align-items: center; gap: var(--tree-space-1); max-width: 100%; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); color: var(--tree-accent); font-size: var(--tree-font-sm); line-height: 1.5; padding: var(--tree-space-1) var(--tree-space-3); cursor: pointer; transition: background-color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease), color var(--tree-duration) var(--tree-ease); }
@@ -43,7 +43,8 @@
 
 /* 用户发言色带：一轮"你说的话"整块着色，把轮次边界从几乎看不见的灰竖线升级成看得见的色带。
    只包 text/image 发言块；dispatch/done/compact 是系统卡、不染色（口径见 SegView userNodes）。 */
-.user-turn { display: flex; flex-direction: column; gap: var(--tree-space-2); background: var(--tree-user-bg); border: 1px solid var(--tree-user-border); border-radius: var(--tree-radius-lg); padding: var(--tree-space-2) var(--tree-space-3); }
+/* 左侧 3px accent 竖线与 dispatch 卡同口径：扫读时一眼分清「我说的」。 */
+.user-turn { display: flex; flex-direction: column; gap: var(--tree-space-2); background: var(--tree-user-bg); border: 1px solid var(--tree-user-border); border-left: 3px solid var(--tree-accent); border-radius: var(--tree-radius-lg); padding: var(--tree-space-2) var(--tree-space-3); }
 /* 排队中的转向气泡：角标绝对定位不占高度，drain 落盘成正式 user 消息时原位换装不跳版 */
 .user-turn.is-pending { position: relative; }
 .pending-steer-badge { position: absolute; top: var(--tree-space-2); right: var(--tree-space-3); }

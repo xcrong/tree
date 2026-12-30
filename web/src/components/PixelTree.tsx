@@ -2,6 +2,7 @@
 // 造型与着色：2D 里伪造体素体积靠
 // 左上受光 + 抖动噪点 + 轮廓压暗 + 树干竖纹，而不是加色。
 // 色一律走 --tree-px-*（本组件禁裸 hex）；几何与色在模块级预计算，组件只拼 SVG。
+import type { CSSProperties } from "react";
 import streamStyles from "./stream.module.css";
 
 export type TreeKind = "sprout" | "sapling" | "oak";
@@ -103,6 +104,8 @@ function hash(x: number, y: number, seed: number): number {
 interface Px {
   x: number;
   y: number;
+  /** 边长（格）：挂果点 2 格，16px 下才扫视可辨；其余 1 格 */
+  size?: number;
   fill: string;
   /** 生长阶段：px-stem（树干）／px-b0..4（树冠，自下而上） */
   phase: string;
@@ -189,7 +192,7 @@ function build(kind: TreeKind, state: TreeState, seed: number): Built {
   }
   // 挂果：冠上点 warn 像素，一眼区分 succeeded
   if (state === "fruit") {
-    for (const [x, y] of fruit) px.push({ x, y, fill: "var(--tree-status-warn)", phase: phase(y) });
+    for (const [x, y] of fruit) px.push({ x, y, size: 2, fill: "var(--tree-status-warn)", phase: phase(y) });
   }
 
   const built: Built = { w, h, px };
@@ -204,6 +207,8 @@ interface PixelTreeProps {
   scale?: number;
   /** 播放生长动画（只给流式/加载态用；静态展示请关） */
   growth?: boolean;
+  /** 生长降频（侧栏行状态树用：运行中不该是侧栏最抢眼的东西，节拍放慢一倍） */
+  slowGrowth?: boolean;
   /** 抖动种子：同 kind 多棵并排时换种子才长得不一样（缺省用 kind 自带种子） */
   seed?: number;
 }
@@ -213,6 +218,7 @@ export default function PixelTree({
   state = "normal",
   scale = 1,
   growth = false,
+  slowGrowth = false,
   seed,
 }: PixelTreeProps) {
   const { w, h, px } = build(kind, state, seed ?? MASKS[kind].seed);
@@ -223,6 +229,7 @@ export default function PixelTree({
       width={w * scale}
       height={h * scale}
       shapeRendering="crispEdges"
+      style={slowGrowth ? ({ "--tree-grow": "9.6s steps(1) infinite backwards" } as CSSProperties) : undefined}
       aria-hidden="true"
       focusable="false"
     >
@@ -231,8 +238,8 @@ export default function PixelTree({
           key={i}
           x={p.x}
           y={p.y}
-          width={1}
-          height={1}
+          width={p.size ?? 1}
+          height={p.size ?? 1}
           fill={p.fill}
           className={growth ? p.phase : undefined}
         />

@@ -19,13 +19,15 @@
 .brand-row { display: flex; align-items: center; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-3) var(--tree-space-1); }
 /* 品牌位 Logo 改用静态橡树（PixelTree kind="oak" scale 1.5，growth 默认关）：原「通配压制生长动画」那条已无对象，删除 */
 .brand-mark { display: inline-flex; flex-shrink: 0; }
-.brand-name { font-weight: 700; font-size: var(--tree-font-lg); letter-spacing: 0.02em; flex: 1; min-width: 0; }
+.brand-name { font-family: var(--tree-font-mono); font-weight: 700; font-size: var(--tree-font-xl); line-height: 1.2; text-shadow: 2px 2px 0 var(--tree-accent-soft-border); letter-spacing: 0.02em; flex: 1; min-width: 0; }
 .brand-actions { display: flex; gap: 2px; margin-left: auto; flex-shrink: 0; }
 /* 收件箱 chip（仅未读非空时渲染）+ popover：沿用面板/边框/圆角/阴影 tokens，不占树行宽。 */
 .inbox-wrap { position: relative; padding: 0 var(--tree-space-3) var(--tree-space-1); }
-.inbox-chip { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; padding: 6px var(--tree-space-2); background: var(--tree-status-danger-bg); color: var(--tree-status-danger); border: 1px solid var(--tree-status-danger); border-radius: var(--tree-radius-md); font-size: var(--tree-font-xs); font-weight: 600; line-height: 1.4; cursor: pointer; transition: filter var(--tree-duration) var(--tree-ease); }
+/* 收件箱分两档：纯完成未读走 accent 软底（不报警），含失败才上 danger 红——红色只留给真失败。 */
+.inbox-chip { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; padding: 6px var(--tree-space-2); background: var(--tree-accent-soft-bg); color: var(--tree-accent); border: 1px solid var(--tree-accent-soft-border); border-radius: var(--tree-radius-md); font-size: var(--tree-font-xs); font-weight: 600; line-height: 1.4; cursor: pointer; transition: filter var(--tree-duration) var(--tree-ease); }
+.inbox-chip.is-failed { background: var(--tree-status-danger-bg); color: var(--tree-status-danger); border-color: var(--tree-status-danger); }
 .inbox-chip:hover, .inbox-chip[aria-expanded="true"] { filter: brightness(0.93); }
-.inbox-chip-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tree-status-danger); flex-shrink: 0; }
+.inbox-chip-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
 .inbox-chip-count { margin-left: auto; font-variant-numeric: tabular-nums; }
 /* 浮层进场：只动 opacity / translate；keyframes 必须定义在使用它的同 module（CSS Modules 会哈希名字）。
  * 用 translate 而非 transform：.delete-popover 带行内 transform 定位，transform 动画会把它蓋掉。 */
@@ -60,11 +62,15 @@
 .rail-logo { align-items: center; justify-content: center; }
 .rail-running-dot { display: block; width: 8px; height: 8px; border-radius: 50%; background: var(--tree-status-danger); flex-shrink: 0; margin-top: var(--tree-space-1); }
 /* 收起轨收件箱角标：白/面板底 + 红字（不用纯红底白字，窄轨上也保证 AA 对比）；数字压成 99+。 */
-.rail-inbox-count { position: absolute; top: -5px; right: -7px; min-width: 14px; padding: 0 3px; border: 1px solid var(--tree-status-danger); border-radius: 8px; background: var(--tree-bg-panel); color: var(--tree-status-danger); font-size: 9px; line-height: 12px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; pointer-events: none; }
+.rail-inbox-count { position: absolute; top: -5px; right: -7px; min-width: 14px; padding: 0 3px; border: 1px solid var(--tree-accent); border-radius: 8px; background: var(--tree-bg-panel); color: var(--tree-accent); font-size: 9px; line-height: 12px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; pointer-events: none; }
+.rail-inbox-count.is-failed { border-color: var(--tree-status-danger); color: var(--tree-status-danger); }
 .search-scope-hint { font-size: var(--tree-font-2xs); color: var(--tree-text-dim); line-height: 1.5; padding-top: var(--tree-space-1); }
 .sidebar-new { display: flex; flex-direction: column; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-3) var(--tree-space-1); }
-.new-dialog-btn { width: 100%; border: none; border-radius: 0; background: var(--tree-badge-bg); color: var(--tree-text-primary); font-size: var(--tree-font-sm); line-height: 1.5; padding: 10px 0; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; transition: background-color var(--tree-duration) var(--tree-ease), color var(--tree-duration) var(--tree-ease); }
-.new-dialog-btn:hover { background: var(--tree-accent-soft-bg); color: var(--tree-accent); }
+/* 新建 Thread 是侧栏最高频主行动：与 .btn-primary 同口径（accent 底、反白字、圆角），不再用灰底方角的次要样式。 */
+.new-dialog-btn { width: 100%; border: 1px solid transparent; border-radius: var(--tree-radius-md); background: var(--tree-accent); color: var(--tree-bg-panel); font-size: var(--tree-font-md); font-weight: 600; line-height: 1.5; padding: 10px 0; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; transition: filter var(--tree-duration) var(--tree-ease); }
+.new-dialog-btn:hover { filter: brightness(0.93); }
+.new-dialog-btn:active { filter: brightness(0.88); }
+.new-dialog-btn:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 2px; }
 .new-branch-btn { width: 100%; background: none; border: 1px dashed var(--tree-border); border-radius: 0; color: var(--tree-text-dim); font-size: var(--tree-font-xs); line-height: 1.5; padding: 7px 0; cursor: pointer; transition: color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease); }
 .new-branch-btn:hover { color: var(--tree-accent); border-color: var(--tree-accent); }
 .tree { flex: 1; overflow-y: auto; padding: var(--tree-space-2); display: flex; flex-direction: column; gap: var(--tree-space-1); }
@@ -86,7 +92,7 @@
 /* background 显式给面板色：操作钮覆盖层用 background-color: inherit 跟行态同色，不露底下标题。 */
 .tree-row { position: relative; display: flex; align-items: center; gap: var(--tree-space-1); border-left: 2px solid transparent; border-radius: 0; padding-right: var(--tree-space-1); background: var(--tree-bg-panel); transition: background-color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease); }
 .tree-row:hover { background: var(--tree-bg-hover); }
-.tree-row.active { border-left-color: var(--tree-accent); background: var(--tree-bg-active); }
+.tree-row.active { border-left-color: var(--tree-accent); background: var(--tree-bg-active); box-shadow: inset 0 -2px 0 var(--tree-px-grass); }
 .tree-row.is-archived { opacity: 0.65; }
 .tree-node { display: flex; gap: 6px; align-items: center; flex: 1; min-width: 0; text-align: left; background: none; border: none; border-radius: 0; padding: 3px 6px; cursor: pointer; color: inherit; transition: padding-right var(--tree-duration) var(--tree-ease); }
 /* 折叠三角：有子节点才显示，展开时转 90° 朝下；无子节点占位保对齐 */
@@ -106,7 +112,7 @@
 .delete-popover-title { font-size: var(--tree-font-sm); font-weight: 600; color: var(--tree-text-primary); overflow-wrap: anywhere; }
 .delete-popover-desc { font-size: var(--tree-font-xs); line-height: 1.5; color: var(--tree-status-warn-text); }
 .delete-popover-actions { display: flex; justify-content: flex-end; gap: var(--tree-space-2); }
-.node-title { flex: 1; min-width: 0; font-size: var(--tree-font-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node-title { flex: 1; min-width: 0; font-size: var(--tree-font-md); line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .child-count { flex-shrink: 0; font-size: var(--tree-font-2xs); color: var(--tree-text-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* 运行中子线程数：只留「·K」并染主行动色，完整文案在 title 与 sr-only 里。 */
 .child-running { color: var(--tree-accent); }
@@ -115,11 +121,12 @@
  * 动画复用 block-pulse，reduced-motion 由 tokens.css 全局 * 规则兜底。 */
 .status-dot-wrap { position: relative; display: inline-flex; flex-shrink: 0; z-index: 1; }
 .inflight-dot { position: absolute; top: -1px; right: -2px; width: 7px; height: 7px; border-radius: 50%; background: var(--tree-status-warn); animation: block-pulse 1.2s ease-in-out infinite; }
-/* 未读终态红点：与在途黄灯同套右上角定位，两者同现时黄灯挪到右下角防互相遮挡；语义走 title/aria-label。 */
-.unread-dot { position: absolute; top: -1px; right: -2px; width: 7px; height: 7px; border-radius: 50%; background: var(--tree-status-danger); box-shadow: 0 0 0 1px var(--tree-bg-panel); transition: box-shadow var(--tree-duration) var(--tree-ease); }
+/* 未读终态点（完成=accent、失败=danger）：与在途黄灯同套右上角定位，两者同现时黄灯挪到右下角防互相遮挡；语义走 title/aria-label。 */
+.unread-dot { position: absolute; top: -1px; right: -2px; width: 7px; height: 7px; border-radius: 50%; background: var(--tree-accent); box-shadow: 0 0 0 1px var(--tree-bg-panel); transition: box-shadow var(--tree-duration) var(--tree-ease); }
 /* 红点周围 1px 描边跟行态变：否则在高亮行上露出一圈白边。 */
 .tree-row:hover .unread-dot { box-shadow: 0 0 0 1px var(--tree-bg-hover); }
 .tree-row.active .unread-dot { box-shadow: 0 0 0 1px var(--tree-bg-active); }
+.unread-dot.is-failed { background: var(--tree-status-danger); }
 .status-dot-wrap:has(.unread-dot) .inflight-dot { top: auto; bottom: -1px; }
 /* 行状态树外壳：只负责 inline-flex 排版与整体压暗（cancelled .5 / archived .4 走 style 的 opacity） */
 .thread-icon { display: inline-flex; }
@@ -206,7 +213,7 @@
 .term-context-menu button:disabled { color: var(--tree-text-dim); cursor: default; opacity: 0.45; }
 .term-context-menu-hint { padding: var(--tree-space-2) var(--tree-space-3); color: var(--tree-text-dim); font-size: var(--tree-font-xs); }
 /* 品牌化空态/加载/兜底：像素树 + 关键文案走主文色（--tree-text-dim 仅辅助文案，见 DESIGN_SYSTEM §2.2） */
-.brand-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--tree-space-2); padding: var(--tree-space-4) var(--tree-space-3); text-align: center; color: var(--tree-text-primary); font-size: var(--tree-font-sm); }
+.brand-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--tree-space-2); padding: var(--tree-space-4) var(--tree-space-3); text-align: center; color: var(--tree-text-primary); font-size: var(--tree-font-md); }
 .brand-empty-tree { display: inline-flex; align-items: flex-end; }
 .brand-empty-detail { margin: 0; color: var(--tree-text-secondary); font-size: var(--tree-font-xs); }
 .brand-empty p { margin: 0; }
@@ -521,3 +528,18 @@
 @keyframes thread-enter { from { opacity: 0; } to { opacity: 1; } }
 @keyframes panel-enter { from { opacity: 0; } to { opacity: 1; } }
 @keyframes block-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+
+/* 注意力分级：收件箱分组头（失败在前、完成在后，组内保持原序不重排） */
+.inbox-group-head { padding: var(--tree-space-1) var(--tree-space-3); font-size: var(--tree-font-2xs); font-weight: 700; letter-spacing: 0.04em; color: var(--tree-text-dim); background: var(--tree-bg-base); border-bottom: 1px solid var(--tree-border); }
+.inbox-group-head.is-failed { color: var(--tree-status-danger); }
+/* 等你徽标：paused 须用户恢复，waiting 紫与失败红/完成蓝分开 */
+.waiting-badge { flex-shrink: 0; padding: 0 5px; border-radius: 999px; background: var(--tree-status-waiting-bg); color: var(--tree-status-waiting); border: 1px solid var(--tree-status-waiting); font-size: var(--tree-font-2xs); font-weight: 700; line-height: 1.6; white-space: nowrap; }
+/* 未配 provider 引导条（主区顶部，直达设置） */
+.provider-guide { display: flex; align-items: center; gap: var(--tree-space-3); padding: var(--tree-space-2) var(--tree-space-5); background: var(--tree-accent-soft-bg); border-bottom: 1px solid var(--tree-accent-soft-border); color: var(--tree-text-primary); font-size: var(--tree-font-sm); }
+.provider-guide-text { flex: 1; min-width: 0; }
+/* 首屏记忆点：大橡树 + 一句话定位 + 三步引导，像素草地分隔线收底 */
+.brand-hero { display: flex; flex-direction: column; align-items: center; gap: var(--tree-space-3); padding: var(--tree-space-5) var(--tree-space-4); text-align: center; }
+.brand-hero-slogan { margin: 0; font-size: var(--tree-font-lg); font-weight: 700; color: var(--tree-text-primary); }
+.brand-hero-sub { margin: 0; font-size: var(--tree-font-sm); color: var(--tree-text-dim); }
+.brand-hero-steps { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--tree-space-2) var(--tree-space-4); margin: 0; padding: 0 0 var(--tree-space-3); list-style: none; font-size: var(--tree-font-sm); color: var(--tree-text-secondary); border-bottom: 3px solid var(--tree-px-grass); }
+.brand-hero-actions { display: flex; gap: var(--tree-space-2); flex-wrap: wrap; justify-content: center; }

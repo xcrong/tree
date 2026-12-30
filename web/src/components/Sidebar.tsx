@@ -283,10 +283,10 @@ export default memo(function Sidebar({
               {inflightTitle ? (
                 <span className={shellStyles.inflightDot} role="img" title={inflightTitle} aria-label={inflightTitle} />
               ) : null}
-              {/* 顶层 Thread 未读终态红点：形状/颜色不作唯一信号，title/aria 按成功/失败区分；SubThread 不亮 */}
+              {/* 顶层 Thread 未读终态点：完成 accent / 失败 danger，形状/颜色不作唯一信号，title/aria 按成功/失败区分；SubThread 不亮 */}
               {!isSub && thread.unread ? (
                 <span
-                  className={shellStyles.unreadDot}
+                  className={`${shellStyles.unreadDot}${thread.status === "failed" ? ` ${shellStyles.isFailed}` : ""}`}
                   role="img"
                   title={thread.status === "failed" ? t("未读：失败") : t("未读：已完成")}
                   aria-label={thread.status === "failed" ? t("未读：失败") : t("未读：已完成")}
@@ -294,6 +294,9 @@ export default memo(function Sidebar({
               ) : null}
             </span>
             <span className={shellStyles.nodeTitle}>{thread.title || thread.id}</span>
+            {thread.status === "paused" && (
+              <span className={shellStyles.waitingBadge} title={t("已暂停，等你恢复")}>{t("等你")}</span>
+            )}
             {parentHint && <span className={shellStyles.childCount}>{t("父：{parentHint}", { parentHint })}</span>}
             {/* 行元信息：SubThread 规模压成「N子·K」（折叠/展开都显示，保证折叠时也看得到子树规模） */}
             {kids.length > 0 && (
@@ -506,7 +509,7 @@ export default memo(function Sidebar({
             >
               <Icon name="inbox" />
             </button>
-            <span className={shellStyles.railInboxCount} aria-hidden="true">{unreadCountText(inbox.length)}</span>
+            <span className={`${shellStyles.railInboxCount}${inbox.some((item) => item.status === "failed") ? ` ${shellStyles.isFailed}` : ""}`} aria-hidden="true">{unreadCountText(inbox.length)}</span>
           </span>
         )}
         <span className={shellStyles.statusGearWrap}>
@@ -602,7 +605,7 @@ export default memo(function Sidebar({
           onClick={() => onCreateThread(selectedBranchId)}
           title={t("在当前 Branch 下新建 Thread")}
         >
-          <span aria-hidden="true">⊕</span> {t("新建 Thread")}
+          <Icon name="plus" /> {t("新建 Thread")}
         </button>
         <button className={shellStyles.newBranchBtn} onClick={onCreateBranch} title={t("新建 Branch")}>
           {t("＋ 新建 Branch")}

@@ -64,12 +64,14 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
     return threadNum(b.id) - threadNum(a.id);
   });
   const count = unreadCountText(inbox.length);
+  // chip 分两档：含失败才红，纯完成未读走 accent（红色只留给真失败，见 shell.module.css）。
+  const hasFailed = inbox.some((item) => item.status === "failed");
 
   return (
     <div className={shellStyles.inboxWrap} ref={rootRef}>
       <button
         type="button"
-        className={shellStyles.inboxChip}
+        className={`${shellStyles.inboxChip}${hasFailed ? ` ${shellStyles.isFailed}` : ""}`}
         aria-expanded={effectiveOpen}
         aria-haspopup="dialog"
         aria-label={t("收件箱（{n} 条未读）", { n: inbox.length })}
@@ -87,14 +89,21 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
             <span className={shellStyles.inboxPopoverCount}>{inbox.length}</span>
           </div>
           <div className={shellStyles.inboxList}>
-            {sorted.map((item) => {
+            {[...sorted.filter((i) => i.status === "failed"), ...sorted.filter((i) => i.status !== "failed")].map((item, idx, arr) => {
+              const showHead = idx === 0 || (arr[idx - 1].status === "failed") !== (item.status === "failed");
               const branch = branches.find((b) => b.id === item.branchId);
               const path = branch ? branchPath(branch) : "";
               const failed = item.status === "failed";
               const badge = failed ? t("失败") : t("已完成");
               const time = doneTimeLabel(item.doneAt);
               return (
-                <div className={shellStyles.inboxItem} key={item.id}>
+                <div key={item.id}>
+                {showHead && (
+                  <div className={`${shellStyles.inboxGroupHead}${item.status === "failed" ? ` ${shellStyles.isFailed}` : ""}`}>
+                    {item.status === "failed" ? t("失败") : t("已完成")}
+                  </div>
+                )}
+                <div className={shellStyles.inboxItem}>
                   <button
                     type="button"
                     className={shellStyles.inboxItemMain}
@@ -120,6 +129,7 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
                   >
                     <span aria-hidden="true">✓</span>
                   </button>
+                </div>
                 </div>
               );
             })}

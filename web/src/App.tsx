@@ -640,6 +640,14 @@ export default function App() {
             canToggleRightPanel={selectedThreadId !== ""}
           />
         )}
+        {online && providers.length === 0 && branches.length > 0 && (
+          <div className={shellStyles.providerGuide} role="status">
+            <span className={shellStyles.providerGuideText}>{t("还没有配模型，配好供应商才能发消息")}</span>
+            <button type="button" className={ui.btnPrimary} onClick={handleStatusBarOpenSettings}>
+              {t("去设置")}
+            </button>
+          </div>
+        )}
         <OpenFileContext.Provider value={openFileCtx}>
         {/* 按 threadId 为键整块重挂：切换时走 thread-enter 淡入（见 styles.css），遮终端 snapshot 回放延迟的闪动 */}
         <div className={shellStyles.threadSwitch} key={selectedThreadId || "none"}>
@@ -664,6 +672,8 @@ export default function App() {
                 kind={startupState === "loading" ? "loading" : startupState === "failed" ? "failed" : "empty"}
                 onCreateBranch={branchMutations.handleSidebarCreateBranch}
                 onRetry={retryStartup}
+                hasProvider={providers.length > 0}
+                onOpenSettings={handleStatusBarOpenSettings}
               />
             ) : (
               <BlockStream
