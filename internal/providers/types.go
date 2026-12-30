@@ -122,8 +122,10 @@ type ChatReq struct {
 	// ThinkingEffort 是内部统一思考强度：空=不指定（走供应商/模型默认），其余为
 	// minimal|low|medium|high|xhigh|max 或网关自定义档位（规范化见 NormalizeEffort）。
 	// off/none 的落地方式按协议不同、不保证真关：anthropic 显式下发
-	// thinking.type=disabled；chat 省略 reasoning_effort、responses 省略 reasoning 字段
-	// =走网关默认（可能仍开）。协议能力不确定，故不猜、不强行发关闭字段。
+	// thinking.type=disabled；chat/responses 仅在模型档案声明 none 时显式下发
+	// none（chat 的 reasoning_effort / responses 的 reasoning.effort）——OpenAI 系模型
+	// 带 tools 时思考互斥，省略会被网关按默认开思考直接拒，否则省略字段。
+	// 协议能力不确定，故不猜、不强行发关闭字段。
 	ThinkingEffort string
 	// ThreadID 是Thread标识（Thread/SubThread 的 th_ ID）：非空时三协议各在请求头带
 	// x-thread-id，同Thread各轮固定不变，SubThread 用自身 ID 与父隔离；空则不发

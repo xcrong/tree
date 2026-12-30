@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xcrong/tree/internal/logging"
@@ -17,6 +18,9 @@ import (
 // 坑：区分 id（item） vs call_id（调用），tool 输出必须用 call_id。
 type ResponsesProvider struct {
 	baseProvider
+	// toolsNoReasoning 记住「该模型带 tools 时与思考冲突」的结论（模型→struct{}）：
+	// 撞过一次失败后带工具的请求直接发 reasoning.effort=none，不再每轮先撞一次。
+	toolsNoReasoning sync.Map
 }
 
 func NewResponsesProvider(baseURL, model, apiKey string, client *http.Client) *ResponsesProvider {
@@ -182,13 +186,18 @@ func summaryTextFromItem(item map[string]any) string {
 	return sb.String()
 }
 
-// Stream 发真 HTTP+SSE，拼接 function_call_arguments。
-// 只记 endpoint/model/计数/耗时/usage，不记 Key 与 payload 全量。
-func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error) {
-	start := time.Now()
-	streamCtx, cancel := withStreamTimeout(ctx)
-	defer cancel()
-	model := effectiveModel(p.Model, req.Model)
+// responsesAttempt 是单次 responses 请求的结果（冲突降级重试判成败/已下发/停止原因用）。
+type responsesAttempt struct {
+	msg        Message
+	usage      Usage
+	stopReason string
+	detail     string
+	emitted    bool
+	err        error
+}
+
+// responsesPayload 组装 responses 请求体：重试只换思考档位，其余同源构造。
+func (p *ResponsesProvider) responsesPayload(model string, req ChatReq, effort string) map[string]any {
 	payload := map[string]any{
 		"model":  model,
 		"input":  toResponsesInput(req),
@@ -196,9 +205,8 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	}
 	// 输出上限：三协议同口径（req.MaxTokens 优先，其次档案，默认 32000；算法见 resolveMaxTokens）。
 	payload["max_output_tokens"] = resolveMaxTokens(req.MaxTokens, p.profileFor(model))
-	// 思考强度：req 显式优先，否则档案 ThinkingOptions 第一项；空/off/none 一律省略字段
-	// （=走网关默认，网关可能仍开着思考，本协议不主动发关闭值）。"on" 照常发送。
-	if effort := resolveEffort(req.ThinkingEffort, p.ModelProfiles, model); effort != "" && effort != "off" && effort != "none" {
+	// 思考强度：空=省略（走网关默认）；关闭档已由 explicitReasoningEffort 映成 none 或空。
+	if effort != "" {
 		payload["reasoning"] = map[string]any{"effort": effort}
 	}
 	// 并行工具：仅档案显式 ParallelToolCalls=false 时发 false（否则省略，不主动发 true）。
@@ -219,16 +227,70 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	if len(tools) > 0 {
 		payload["tools"] = tools
 	}
-	body, err := marshalStreamBody(ctx, "responses", p.endpoint(), model, start, req, payload)
-	if err != nil {
-		return Message{}, err
+	return payload
+}
+
+// Stream 发真 HTTP+SSE，拼接 function_call_arguments。
+// 只记 endpoint/model/计数/耗时/usage，不记 Key 与 payload 全量。
+func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error) {
+	start := time.Now()
+	streamCtx, cancel := withStreamTimeout(ctx)
+	defer cancel()
+	model := effectiveModel(p.Model, req.Model)
+	// 思考强度：req 显式优先，否则档案 ThinkingOptions 第一项；关闭档落地见 explicitReasoningEffort。
+	effort := resolveEffort(req.ThinkingEffort, p.ModelProfiles, model)
+	sent := explicitReasoningEffort(effort, p.profileFor(model))
+	hasTools := len(req.Tools) > 0
+	// 已记住该模型 tools 与思考冲突：带工具直接关思考，不再每轮先撞一次失败。
+	if hasTools && sent != "none" {
+		if _, known := p.toolsNoReasoning.Load(model); known {
+			sent = "none"
+		}
 	}
 	headers := map[string]string{}
 	if p.APIKey != "" {
 		headers["Authorization"] = "Bearer " + p.APIKey
 	}
 	setThreadHeader(headers, req)
+	res := p.streamAttempt(ctx, streamCtx, start, model, req, sent, headers, sink)
+	if res.err != nil && hasTools && !res.emitted && sent != "none" && isToolsReasoningConflictErr(res.err) {
+		// OpenAI 系模型带工具时要求关思考，网关把 responses 回落到 chat upstream 时也报同一段
+		// 错误：按提示降级 reasoning.effort=none 重试一次并记住结论；要保留思考需换用真正
+		// 支持 responses 的上游模型。
+		slog.WarnContext(ctx, "responses 工具与思考冲突，改用 reasoning.effort=none 重试", "endpoint", p.endpoint(), "model", model, "effort", effort, "sent", sent)
+		sent = "none"
+		res = p.streamAttempt(ctx, streamCtx, start, model, req, sent, headers, sink)
+		if res.err == nil {
+			p.toolsNoReasoning.Store(model, struct{}{})
+		}
+	}
+	if res.err != nil {
+		return Message{}, res.err
+	}
+	msg := res.msg
+	// 成功/空消息日志字段三协议统一：protocol/stopReason/stopDetail/textLen/reasoningLen/toolcalls
+	// （stopDetail=incomplete_details.reason，非 incomplete 时为空）。
+	textLen, reasoningLen, toolcalls := msgBlockStats(msg)
+	if len(msg.Blocks) == 0 {
+		slog.WarnContext(ctx, "responses 空消息", "endpoint", p.endpoint(), "protocol", "responses", "model", model, "effort", sent, "elapsed", time.Since(start), "stopReason", res.stopReason, "stopDetail", res.detail, "textLen", textLen, "reasoningLen", reasoningLen, "toolcalls", toolcalls, "hint", "网关可能只回 reasoning，未含 output_text/toolcall")
+	} else {
+		slog.InfoContext(ctx, "responses 成功", "endpoint", p.endpoint(), "protocol", "responses", "model", model, "effort", sent, "elapsed", time.Since(start), "stopReason", res.stopReason, "stopDetail", res.detail, "textLen", textLen, "reasoningLen", reasoningLen, "toolcalls", toolcalls, "inputTokens", res.usage.InputTokens, "outputTokens", res.usage.OutputTokens)
+	}
+	return msg, nil
+}
 
+// streamAttempt 是单次 responses 请求 + SSE 扫描（冲突降级重试用，每次从零累积）。
+func (p *ResponsesProvider) streamAttempt(ctx context.Context, streamCtx context.Context, start time.Time, model string, req ChatReq, effort string, headers map[string]string, sink func(StreamEvent)) responsesAttempt {
+	payload := p.responsesPayload(model, req, effort)
+	body, err := marshalStreamBody(ctx, "responses", p.endpoint(), model, start, req, payload)
+	if err != nil {
+		return responsesAttempt{err: err}
+	}
+	emitted := false
+	if sink != nil {
+		orig := sink
+		sink = func(ev StreamEvent) { emitted = true; orig(ev) }
+	}
 	var text strings.Builder
 	accByItem := map[string]*responsesFuncAcc{}
 	order := []*responsesFuncAcc{}
@@ -410,7 +472,7 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 		return nil
 	})
 	if err != nil {
-		return Message{}, err
+		return responsesAttempt{emitted: emitted, err: err}
 	}
 	msg := Message{Role: "assistant"}
 	// 收尾发射累积 reasoning（reasonOrder 顺序）：摘要成块；加密仅成块透传
@@ -443,31 +505,23 @@ func (p *ResponsesProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 			stopReason = "failed"
 		}
 		errText := responseErrText(responseErr)
-		slog.WarnContext(ctx, "responses 失败", "endpoint", p.endpoint(), "protocol", "responses", "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "stopReason", stopReason, "stopDetail", incompleteReason, "error", errText)
+		slog.WarnContext(ctx, "responses 失败", "endpoint", p.endpoint(), "protocol", "responses", "model", model, "effort", effort, "elapsed", time.Since(start), "stopReason", stopReason, "stopDetail", incompleteReason, "error", errText)
 		if errText == "" {
-			return Message{}, Transient(fmt.Errorf("responses 失败 (stopReason=%s)", stopReason))
+			return responsesAttempt{usage: usage, stopReason: stopReason, detail: incompleteReason, emitted: emitted, err: Transient(fmt.Errorf("responses 失败 (stopReason=%s)", stopReason))}
 		}
 		err := fmt.Errorf("responses 失败 (stopReason=%s): %s", stopReason, errText)
 		// 网关错误分类：只有服务端瞬时类（server_error/overloaded/rate_limit 等）可重放重试；
 		// 内容拦截/参数错误/配额等确定性失败直接终态，不白烧 20 次退避。
 		if responseErrRetryable(responseErr) {
-			return Message{}, Transient(err)
+			return responsesAttempt{usage: usage, stopReason: stopReason, detail: incompleteReason, emitted: emitted, err: Transient(err)}
 		}
-		return Message{}, err
+		return responsesAttempt{usage: usage, stopReason: stopReason, detail: incompleteReason, emitted: emitted, err: err}
 	}
 	// 长度截断直通 runLoop：status=incomplete 即输出被砍半（content_filter 除外，
 	// 被审查看续跑也无用，不直通），续跑才有完整回复。
 	msg.Truncated = stopReason == "incomplete" && incompleteReason != "content_filter"
 	streamDone(sink)
-	// 成功/空消息日志字段三协议统一：protocol/stopReason/stopDetail/textLen/reasoningLen/toolcalls
-	// （stopDetail=incomplete_details.reason，非 incomplete 时为空）。
-	textLen, reasoningLen, toolcalls := msgBlockStats(msg)
-	if len(msg.Blocks) == 0 {
-		slog.WarnContext(ctx, "responses 空消息", "endpoint", p.endpoint(), "protocol", "responses", "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "stopReason", stopReason, "stopDetail", incompleteReason, "textLen", textLen, "reasoningLen", reasoningLen, "toolcalls", toolcalls, "hint", "网关可能只回 reasoning，未含 output_text/toolcall")
-	} else {
-		slog.InfoContext(ctx, "responses 成功", "endpoint", p.endpoint(), "protocol", "responses", "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "stopReason", stopReason, "stopDetail", incompleteReason, "textLen", textLen, "reasoningLen", reasoningLen, "toolcalls", toolcalls, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
-	}
-	return msg, nil
+	return responsesAttempt{msg: msg, usage: usage, stopReason: stopReason, detail: incompleteReason, emitted: emitted}
 }
 
 // respObjError 取 response.failed 的 error 对象：优先 response.error，兼容顶层 error。

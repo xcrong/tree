@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xcrong/tree/internal/logging"
@@ -17,6 +19,9 @@ import (
 // 坑：tool_calls 按 index 拼 arguments。
 type ChatProvider struct {
 	baseProvider
+	// toolsNoReasoning 记住「该模型 chat 下 tools 与 reasoning_effort 冲突」的结论（模型→struct{}）：
+	// 撞过一次 400 后带工具的请求直接发 reasoning_effort=none，不再每轮先撞一次。
+	toolsNoReasoning sync.Map
 }
 
 func NewChatProvider(baseURL, model, apiKey string, client *http.Client) *ChatProvider {
@@ -217,6 +222,50 @@ type chatCallAcc struct {
 	args strings.Builder
 }
 
+// explicitReasoningEffort 把解析后的思考档位映射为请求里的思考值（chat 的
+// reasoning_effort 与 responses 的 reasoning.effort 共用）：非关闭档照常下发；
+// off/none 只在模型档案显式声明 none 时发 "none"——OpenAI 系模型带 function tools
+// 时思考互斥（chat 直接 400，网关回落的 responses 也会 failure），省略字段会被网关
+// 按默认开思考直接拒；档案未声明 none 时维持省略（走网关默认，不猜协议是否接受关闭值）。
+func explicitReasoningEffort(effort string, prof *ModelProfile) string {
+	if effort == "" {
+		return ""
+	}
+	if effort == "off" || effort == "none" {
+		if prof != nil {
+			for _, o := range prof.ThinkingOptions {
+				if NormalizeEffort(o) == "none" {
+					return "none"
+				}
+			}
+		}
+		return ""
+	}
+	return effort
+}
+
+// isChatToolsReasoningConflict 判是否「chat 下 function tools 与 reasoning_effort 冲突」的 400：
+// 报错原文含 "function tools conflict ... reasoning_effort" 并提示改 none 才能在 chat 带工具。
+func isChatToolsReasoningConflict(err error) bool {
+	var hs *HTTPStatusError
+	if !errors.As(err, &hs) || hs.Status != http.StatusBadRequest {
+		return false
+	}
+	return isToolsReasoningConflictText(hs.Body)
+}
+
+// isToolsReasoningConflictText 判错误文本是否「function tools 与 reasoning_effort 冲突」：
+// chat 的首字节 400 body 与 responses 代理回落的失败报错共用同一段 OpenAI 原文。
+func isToolsReasoningConflictText(s string) bool {
+	s = strings.ToLower(s)
+	return strings.Contains(s, "function tools conflict") && strings.Contains(s, "reasoning_effort")
+}
+
+// isToolsReasoningConflictErr 是多方错误（网点 400 / responses 失败）的通用判定入口。
+func isToolsReasoningConflictErr(err error) bool {
+	return err != nil && isToolsReasoningConflictText(err.Error())
+}
+
 // Stream 发真 HTTP+SSE，按 index 拼 arguments，拼完整 toolcall 再返回。
 // 只记 endpoint/model/计数/耗时/usage，不记 Key 与 payload 全量。
 func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(StreamEvent)) (Message, error) {
@@ -227,26 +276,54 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 	cr := toChatRequest(model, req)
 	// 输出上限：三协议同口径（req.MaxTokens 优先，其次档案，默认 32000；算法见 resolveMaxTokens）。
 	cr.MaxTokens = resolveMaxTokens(req.MaxTokens, p.profileFor(model))
-	// 思考强度：req 显式优先，否则档案 ThinkingOptions 第一项；空/off/none 一律省略字段
-	// （=走网关默认，网关可能仍开着思考，本协议不主动发关闭值）。"on" 照常发送。
-	if effort := resolveEffort(req.ThinkingEffort, p.ModelProfiles, model); effort != "" && effort != "off" && effort != "none" {
-		cr.ReasoningEffort = effort
+	// 思考强度：req 显式优先，否则档案 ThinkingOptions 第一项；关闭档落地见 explicitReasoningEffort。
+	effort := resolveEffort(req.ThinkingEffort, p.ModelProfiles, model)
+	cr.ReasoningEffort = explicitReasoningEffort(effort, p.profileFor(model))
+	hasTools := len(req.Tools) > 0
+	// 已记住该模型 chat+tools 与思考冲突：带工具直接关思考，不再每轮先撞一次 400。
+	if hasTools && cr.ReasoningEffort != "none" {
+		if _, known := p.toolsNoReasoning.Load(model); known {
+			cr.ReasoningEffort = "none"
+		}
 	}
 	// 并行工具：仅档案显式 ParallelToolCalls=false 时发 false（否则省略，不主动发 true）。
 	if prof := p.profileFor(model); prof != nil && prof.ParallelToolCalls != nil && !*prof.ParallelToolCalls {
 		f := false
 		cr.ParallelToolCalls = &f
 	}
-	body, err := marshalStreamBody(ctx, "chat", p.endpoint(), model, start, req, cr)
-	if err != nil {
-		return Message{}, err
-	}
 	headers := map[string]string{}
 	if p.APIKey != "" {
 		headers["Authorization"] = "Bearer " + p.APIKey
 	}
 	setThreadHeader(headers, req)
+	msg, usage, finishReason, err := p.streamAttempt(ctx, streamCtx, start, model, req, cr, headers, sink)
+	if err != nil && hasTools && cr.ReasoningEffort != "none" && isChatToolsReasoningConflict(err) {
+		// 模型要求 chat 带工具时关思考：按提示降级 reasoning_effort=none 重试一次并记住结论，
+		// 保住整轮不失败；要保留思考需把该模型档案 kind 设为 responses（走 /responses）。
+		slog.WarnContext(ctx, "chat 工具与思考冲突，改用 reasoning_effort=none 重试", "endpoint", p.endpoint(), "model", model, "effort", effort, "sent", cr.ReasoningEffort, "hint", "保留思考需把该模型档案 kind 设为 responses")
+		cr.ReasoningEffort = "none"
+		msg, usage, finishReason, err = p.streamAttempt(ctx, streamCtx, start, model, req, cr, headers, sink)
+		if err == nil {
+			// 降级成功才记住结论；仍失败不留记忆，下次仍按请求档位尝试。
+			p.toolsNoReasoning.Store(model, struct{}{})
+		}
+	}
+	if err != nil {
+		return Message{}, err
+	}
+	// 成功日志字段三协议统一：protocol/stopReason/stopDetail/textLen/reasoningLen/toolcalls
+	// （chat 的 finish_reason 是唯一停止原因明细，stopDetail 留空）。
+	textLen, reasoningLen, toolcalls := msgBlockStats(msg)
+	slog.InfoContext(ctx, "chat 成功", "endpoint", p.endpoint(), "protocol", "chat", "model", model, "effort", cr.ReasoningEffort, "elapsed", time.Since(start), "stopReason", finishReason, "stopDetail", "", "textLen", textLen, "reasoningLen", reasoningLen, "toolcalls", toolcalls, "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
+	return msg, nil
+}
 
+// streamAttempt 是单次 chat 请求 + SSE 扫描（冲突降级重试用，每次从零累积）。
+func (p *ChatProvider) streamAttempt(ctx context.Context, streamCtx context.Context, start time.Time, model string, req ChatReq, cr chatRequest, headers map[string]string, sink func(StreamEvent)) (Message, Usage, string, error) {
+	body, err := marshalStreamBody(ctx, "chat", p.endpoint(), model, start, req, cr)
+	if err != nil {
+		return Message{}, Usage{}, "", err
+	}
 	var text strings.Builder
 	var reasoning strings.Builder
 	accs := map[int]*chatCallAcc{}
@@ -336,7 +413,7 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 		return nil
 	})
 	if err != nil {
-		return Message{}, err
+		return Message{}, Usage{}, "", err
 	}
 	msg := Message{Role: "assistant"}
 	if reasoning.Len() > 0 {
@@ -354,8 +431,5 @@ func (p *ChatProvider) Stream(ctx context.Context, req ChatReq, sink func(Stream
 	// 长度截断直通 runLoop：finish_reason=length 即输出被砍半，续跑才有完整回复。
 	msg.Truncated = finishReason == "length"
 	streamDone(sink)
-	// 成功日志字段三协议统一：protocol/stopReason/stopDetail/textLen/reasoningLen/toolcalls
-	// （chat 的 finish_reason 是唯一停止原因明细，stopDetail 留空）。
-	slog.InfoContext(ctx, "chat 成功", "endpoint", p.endpoint(), "protocol", "chat", "model", model, "effort", resolveEffort(req.ThinkingEffort, p.ModelProfiles, model), "elapsed", time.Since(start), "stopReason", finishReason, "stopDetail", "", "textLen", text.Len(), "reasoningLen", reasoning.Len(), "toolcalls", len(order), "inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens)
-	return msg, nil
+	return msg, usage, finishReason, nil
 }
