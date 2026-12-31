@@ -9,7 +9,7 @@ import (
 func TestToolsConfigDisabledParseAndRoundtrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	// 未知工具名只 warn 不拒绝；重复/空白归一；顺序稳定。
-	raw := "[tools]\ndisabled = [\" spawn \", \"ast_grep\", \"spawn\", \"mcp_future_tool\"]\n"
+	raw := "[tools]\ndisabled = [\" spawn \", \"unknown_tool\", \"spawn\", \"mcp_future_tool\"]\n"
 	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -17,7 +17,7 @@ func TestToolsConfigDisabledParseAndRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ast_grep", "mcp_future_tool", "spawn"}
+	want := []string{"mcp_future_tool", "spawn", "unknown_tool"}
 	if len(cfg.Tools.Disabled) != len(want) {
 		t.Fatalf("[tools].disabled 解析不符: %v want %v", cfg.Tools.Disabled, want)
 	}

@@ -77,9 +77,6 @@ func Rules(names []string) string {
 	b.WriteString("- Reads can be parallel, writes must be serial: issue independent reads together in one round trip and wait for all results before synthesizing; never write overlapping files concurrently in the same checkout.\n")
 	// 检索/编辑一行按实际工具拼：缺哪类就不点名哪类。
 	var how []string
-	if has("ast_grep") || has("ast_outline") {
-		how = append(how, "for structural search use ast_grep / ast_outline (validate rules with ast_grep_test and pattern shapes with ast_grep_debug)")
-	}
 	if has("grep") {
 		if has("exec") {
 			how = append(how, "for plain text use grep (fall back to rg via exec)")

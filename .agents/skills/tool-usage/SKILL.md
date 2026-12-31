@@ -91,7 +91,7 @@ curl -s 'http://127.0.0.1:3417/api/stats/turns?model=m-a&days=30&limit=100' | jq
 1. **数据起点 = 本功能上线那次 commit 之后**。更早的调用没有行，别做历史同比。临时要看更早的，
    只能 grep `~/.local/share/tree/log/*.log` 里的 `"event":"tool_executed"`（会轮转，只适合一次性看）。
 2. **codemode 嵌套调用占总调用量的大头（实测约 35%）**，它们带 `origin=codemode`，在
-   `thread.jsonl` 里完全看不见（那里只有顶层 toolcall）。只看顶层会低估 read/grep/ast_outline 数倍。
+   `thread.jsonl` 里完全看不见（那里只有顶层 toolcall）。只看顶层会低估 read/grep 数倍。
 3. **表里没有 args 与输出正文**：只有字节数与 `errMsgs`（错误首行 ≤200 字，家目录已换成 `~`）。
    要看某次调用的具体参数/输出 → 回 `~/.local/share/tree/threads/th_N/thread.jsonl`，
    但那是顶层视角且 `At` 只有秒级（拿不到耗时）。

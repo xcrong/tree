@@ -16,7 +16,6 @@ import (
 const (
 	managedVersionTimeout = 3 * time.Second // 版本探测的独立预算，防止挂死的可执行文件卡住工具解析
 	fdMinWindowsVersion   = "10.5.1"        // fd #2067：Windows 路径 glob 在 10.5.1 之前静默失效
-	astGrepMinVersion     = "0.51.4"        // 官方 Agent/outline 能力的最小版本
 )
 
 var toolVersionRe = regexp.MustCompile(`\b(\d+)\.(\d+)\.(\d+)\b`)
@@ -101,10 +100,7 @@ func checkManagedToolVersion(ctx context.Context, m *toolManager, spec managedTo
 	if !m.needsVersionGate(spec) {
 		return nil
 	}
-	if spec.cmd == "fd" {
-		return checkFDWindowsVersion(ctx, m, path)
-	}
-	return checkASTGrepVersion(ctx, m, path)
+	return checkFDWindowsVersion(ctx, m, path)
 }
 
 // checkFDWindowsVersion 对 Windows 上自有缓存与 PATH 中的 fd 做最低版本门禁；
@@ -128,27 +124,6 @@ func checkFDWindowsVersion(ctx context.Context, m *toolManager, path string) err
 	if !versionAtLeast(ver, fdMinWindowsVersion) {
 		return fmt.Errorf("%s: fd %s on Windows is incompatible (fd #2067 breaks path globs before %s); upgrade fd to >= %s",
 			path, ver, fdMinWindowsVersion, fdMinWindowsVersion)
-	}
-	return nil
-}
-
-// checkASTGrepVersion 对全平台的 ast-grep 缓存、PATH 与新下载做最低版本门禁。
-func checkASTGrepVersion(ctx context.Context, m *toolManager, path string) error {
-	raw, err := m.probe(ctx, path)
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return fmt.Errorf("%s: Operation aborted: %w", path, err)
-		}
-		return fmt.Errorf("%s: %w; upgrade ast-grep to >= %s", path, err, astGrepMinVersion)
-	}
-	ver, ok := parseToolVersion(raw)
-	if !ok {
-		return fmt.Errorf("%s: cannot verify ast-grep version from %q; upgrade ast-grep to >= %s",
-			path, strings.TrimSpace(raw), astGrepMinVersion)
-	}
-	if !versionAtLeast(ver, astGrepMinVersion) {
-		return fmt.Errorf("%s: ast-grep %s is incompatible (need >= %s); upgrade ast-grep to >= %s",
-			path, ver, astGrepMinVersion, astGrepMinVersion)
 	}
 	return nil
 }

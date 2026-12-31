@@ -26,13 +26,10 @@ const (
 // btwReadTools 是 /btw 允许下发的只读工具白名单：registry 的 ReadOnly 工具里再排掉
 // spawn/codemode（那两枚不是只读问答该做的事）。执行点同样按白名单复核（双保险：写工具绝不执行）。
 var btwReadTools = map[string]bool{
-	"read":           true,
-	"ls":             true,
-	"grep":           true,
-	"find":           true,
-	"ast_grep":       true,
-	"ast_grep_debug": true,
-	"ast_outline":    true,
+	"read": true,
+	"ls":   true,
+	"grep": true,
+	"find": true,
 }
 
 // btwToolAllowed 判工具是否在侧问只读白名单内（buildReqCore 下发与执行点共用同一判定）。

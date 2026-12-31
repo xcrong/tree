@@ -59,7 +59,7 @@ provider = "mygateway"
 model = "my-model"
 
 [tools]
-disabled = []                    # 关掉即拒的工具名，如 ["spawn", "ast_grep"]
+disabled = []                    # 关掉即拒的工具名，如 ["spawn", "codemode"]
 ```
 
 3. Run it (with the one-line install, just `ta tray` / `ta web --open`):
@@ -95,7 +95,7 @@ scripts/build-desktop.sh                                    # four targets → d
 
 Archives land in `desktop/dist/`: `TreeAgent-darwin-arm64.zip` / `TreeAgent-darwin-amd64.zip` (each holds `TreeAgent.app`), `TreeAgent-linux-amd64.tar.gz`, and `TreeAgent-windows-amd64.zip`. The desktop build is pure Go (`-tags purego`, `CGO_ENABLED=0`) and cross-compiles from any host. It is not code-signed — if a macOS archive was downloaded through a browser, clear quarantine with `xattr -dr com.apple.quarantine TreeAgent.app`. The desktop shell supports in-app self-update (download archive → `checksums.txt` verification → bundle/binary swap → automatic restart, keeping `.backup` for rollback); dev and local builds refuse self-update and need a fresh archive instead. Remote access works the same way as `ta web`: launch with `--addr 0.0.0.0:3417 --allow-remote` (e.g. `open -na /Applications/TreeAgent.app --args ...` on macOS; a Finder double-click keeps the default loopback-only bind), and `--trusted-host` for reverse-proxy domains. See [`desktop/README.md`](desktop/README.md).
 
-**Optional tools**: `find`, `grep`, and the `ast_grep` family use `fd`, `ripgrep`, and `ast-grep` — install them via your package manager, or let TreeAgent fetch them on first use (cached in `~/.local/share/tree/bin`, fetched through the `tree.xcrong.me` mirror with GitHub fallback; set `TREE_OFFLINE=1` or `TREE_TOOLS_AUTO_DOWNLOAD=0` to forbid downloads). Config lives in `~/.config/tree/`, state and logs in `~/.local/share/tree/`.
+**Optional tools**: `find` and `grep` use `fd` and `ripgrep` — install them via your package manager, or let TreeAgent fetch them on first use (cached in `~/.local/share/tree/bin`, fetched through the `tree.xcrong.me` mirror with GitHub fallback; set `TREE_OFFLINE=1` or `TREE_TOOLS_AUTO_DOWNLOAD=0` to forbid downloads). Config lives in `~/.config/tree/`, state and logs in `~/.local/share/tree/`.
 
 ## Core Concepts
 
@@ -113,7 +113,7 @@ Archives land in `desktop/dist/`: `TreeAgent-darwin-arm64.zip` / `TreeAgent-darw
 
 - **Browser workbench** — streaming chat with markdown, reasoning, and tool blocks; image input; built-in terminal; git status/diff/pull/push; light and dark themes.
 - **Multi-provider** — `chat`, `responses`, and `anthropic` adapters; model profiles with context window, output limit, thinking options, and parallel tool calls; per-thread model/thinking switching.
-- **Built-in tools** — `read`, `ls`, `find`, `write`, `edit`, `grep`, `ast_grep` family, `ast_outline`, `exec` (foreground and background), `spawn` with `sub_list`/`sub_steer`/`sub_interrupt` control, `ask_user` (suspends the turn on a decision card until you answer), and `codemode`.
+- **Built-in tools** — `read`, `ls`, `find`, `write`, `edit`, `grep`, `exec` (foreground and background), `spawn` with `sub_list`/`sub_steer`/`sub_interrupt` control, `ask_user` (suspends the turn on a decision card until you answer), and `codemode`.
 - **Remote MCP tools** — Streamable HTTP MCP servers configured in `~/.config/tree/mcp.toml`.
 - **Project-aware prompting** — injects `AGENTS.md`, discovers skills under `.agents/skills`, expands slash commands from `.agents/commands/*.md`.
 - **Persistence and recovery** — JSON-backed branches, threads, messages, drafts; interrupted turns resume after a restart.

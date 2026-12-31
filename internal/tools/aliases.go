@@ -25,23 +25,19 @@ func IsArgError(err error) bool {
 // toolArgShapes 是各工具期望参数形状的一行说明：参数报错时附在尾部，
 // 让弱模型照形状重发，而不是原样重试到轮次耗尽（Oppi/OpenClaw 轨迹教训）。
 var toolArgShapes = map[string]string{
-	"read":           `{"description":"…","path":"…","offset":1,"limit":2000}`,
-	"ls":             `{"description":"…","path":"…","limit":500}`,
-	"write":          `{"description":"…","path":"…","content":"…"}`,
-	"edit":           `{"description":"…","path":"…","edits":[{"oldText":"<exact text>","newText":"<replacement>"}]}`,
-	"exec":           `{"description":"…","cmd":"…","cwd":"…","timeout":60,"background":false}`,
-	"grep":           `{"description":"…","pattern":"…","path":"…","glob":"…","ignoreCase":false,"literal":false,"context":0,"limit":100}`,
-	"find":           `{"description":"…","pattern":"<glob>","path":"…","limit":1000}`,
-	"ast_grep":       `{"description":"…","pattern":"…","lang":"Go","path":"…","glob":"…","limit":100} (or "rule":"<YAML>")`,
-	"ast_grep_test":  `{"description":"…","rule":"<YAML>","code":"<snippet>"}`,
-	"ast_grep_debug": `{"description":"…","code":"<pattern>","lang":"Go","format":"cst"}`,
-	"ast_outline":    `{"description":"…","path":"…","items":"auto","view":"auto"}`,
-	"spawn":          `{"description":"…","task":"…","title":"…","kind":"worker|explorer|reviewer"}`,
-	"sub_list":       `{"description":"…"}`,
-	"sub_steer":      `{"description":"…","subthreadId":"…","message":"…"}`,
-	"sub_interrupt":  `{"description":"…","subthreadId":"…"}`,
-	"ask_user":       `{"description":"…","question":"…","options":[{"label":"…","description":"…"}],"allowFreeText":false}`,
-	"codemode":       `{"description":"…","code":"<JS snippet>"}`,
+	"read":          `{"description":"…","path":"…","offset":1,"limit":2000}`,
+	"ls":            `{"description":"…","path":"…","limit":500}`,
+	"write":         `{"description":"…","path":"…","content":"…"}`,
+	"edit":          `{"description":"…","path":"…","edits":[{"oldText":"<exact text>","newText":"<replacement>"}]}`,
+	"exec":          `{"description":"…","cmd":"…","cwd":"…","timeout":60,"background":false}`,
+	"grep":          `{"description":"…","pattern":"…","path":"…","glob":"…","ignoreCase":false,"literal":false,"context":0,"limit":100}`,
+	"find":          `{"description":"…","pattern":"<glob>","path":"…","limit":1000}`,
+	"spawn":         `{"description":"…","task":"…","title":"…","kind":"worker|explorer|reviewer"}`,
+	"sub_list":      `{"description":"…"}`,
+	"sub_steer":     `{"description":"…","subthreadId":"…","message":"…"}`,
+	"sub_interrupt": `{"description":"…","subthreadId":"…"}`,
+	"ask_user":      `{"description":"…","question":"…","options":[{"label":"…","description":"…"}],"allowFreeText":false}`,
+	"codemode":      `{"description":"…","code":"<JS snippet>"}`,
 }
 
 // ArgShapeTail 回参数报错尾注（未知工具回空串）。
@@ -92,19 +88,6 @@ var toolArgAliases = map[string]map[string]string{
 		"glob": "pattern", "query": "pattern",
 		"dir": "path", "directory": "path", "file_path": "path",
 		"max_results": "limit", "maxResults": "limit",
-	},
-	"ast_grep": {
-		"language": "lang", "file_path": "path", "dir": "path",
-		"max_results": "limit", "maxResults": "limit",
-	},
-	"ast_grep_test": {
-		"snippet": "code",
-	},
-	"ast_grep_debug": {
-		"pattern": "code", "language": "lang",
-	},
-	"ast_outline": {
-		"file_path": "path", "dir": "path", "directory": "path",
 	},
 	"spawn": {
 		"prompt": "task", "instruction": "task", "instructions": "task",

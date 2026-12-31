@@ -7,7 +7,7 @@
 // ReleaseInfo），并把 assets[].browser_download_url 改写成同域 /download/<tag>/<asset>。
 // /download/<tag>/<asset>：白名单资产名后从 github.com release 下载地址流式透传（不缓冲）；
 // <tag> 可用 latest 别名（安装脚本不知道 tag，直接对 releases/latest/download）。
-// /tools/<tool>/<tag>/<asset>：受管搜索工具 fd / rg / ast-grep 的 release 资产镜像。
+// /tools/<tool>/<tag>/<asset>：受管搜索工具 fd / rg 的 release 资产镜像。
 // /install.sh、/install.ps1（/install 别名 = install.sh）：透传仓库 main 分支上的安装脚本
 // 原文，脚本本身也走这层边缘缓存，不必直连 raw.githubusercontent.com。
 // cloudflare.config.ts 里 cache.enabled=true 时，带 Cache-Control 的响应被 Workers Cache
@@ -39,7 +39,7 @@ export function isAllowedDownloadAsset(name) {
   return name === "checksums.txt" || CLI_ASSET_RE.test(name) || DESKTOP_ASSET_RE.test(name);
 }
 
-// 受管搜索工具（fd / ripgrep / ast-grep）的 release 资产镜像（国内直连 GitHub 慢/不稳）：
+// 受管搜索工具（fd / ripgrep）的 release 资产镜像（国内直连 GitHub 慢/不稳）：
 // 仓库固定 + tag 与资产名双白名单，白名单外一律 404，不做任意 URL 代理。
 const TARGET = "(?:x86_64|aarch64)-(?:apple-darwin|unknown-linux-musl|pc-windows-msvc)";
 const TOOLS = {
@@ -52,11 +52,6 @@ const TOOLS = {
     repo: "BurntSushi/ripgrep",
     tag: /^\d+\.\d+\.\d+$/,
     asset: new RegExp(`^ripgrep-\\d+\\.\\d+\\.\\d+-${TARGET}\\.(?:tar\\.gz|zip)$`),
-  },
-  "ast-grep": {
-    repo: "ast-grep/ast-grep",
-    tag: /^\d+\.\d+\.\d+$/,
-    asset: new RegExp(`^app-${TARGET}\\.zip$`),
   },
 };
 
@@ -139,7 +134,7 @@ async function handleDownload(request, pathname) {
   return proxyAsset(request, source, latest ? LATEST_DOWNLOAD_CACHE_CONTROL : DOWNLOAD_CACHE_CONTROL);
 }
 
-// handleTool 透传受管工具（fd/rg/ast-grep）的 release 资产：/tools/<tool>/<tag>/<asset>。
+// handleTool 透传受管工具（fd/rg）的 release 资产：/tools/<tool>/<tag>/<asset>。
 async function handleTool(request, pathname) {
   const parts = pathname.split("/"); // ["", "tools", tool, tag, asset]
   if (parts.length !== 5) return text("not found\n", 404);

@@ -645,12 +645,12 @@ func TestManagedToolsReleaseTargetMapping(t *testing.T) {
 		if got == "" {
 			continue
 		}
+		specTarget, terr := managedTarget(c.goos, c.goarch)
+		if terr != nil || specTarget != got {
+			t.Errorf("managedTarget(%s, %s) = %q,%v; want %q,err=nil", c.goos, c.goarch, specTarget, terr, got)
+			continue
+		}
 		for name, spec := range managedToolSpecs {
-			specTarget, terr := managedTarget(spec, c.goos, c.goarch)
-			if terr != nil || specTarget == "" {
-				t.Errorf("managedTarget(%s, %s, %s) = %q,%v", name, c.goos, c.goarch, specTarget, terr)
-				continue
-			}
 			asset := managedAssetName(spec, specTarget)
 			sum, ok := pinnedSHAs[pinnedSHAKey(spec, asset)]
 			if !ok || len(sum) != 64 {

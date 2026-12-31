@@ -26,8 +26,8 @@ import (
 	"github.com/xcrong/tree/internal/version"
 )
 
-// 受管 fd/rg/ast-grep 工具的下载与缓存管理（对齐 Pi 的 tools-manager.ts；差异：pin 版本 + 内嵌 SHA256、纯 Go 解压、按需懒下载）。
-// 默认按需下载：仅当 find/grep/ast-grep 实际执行且「工具目录」与「系统 PATH」都找不到工具时，
+// 受管 fd/rg 工具的下载与缓存管理（对齐 Pi 的 tools-manager.ts；差异：pin 版本 + 内嵌 SHA256、纯 Go 解压、按需懒下载）。
+// 默认按需下载：仅当 find/grep 实际执行且「工具目录」与「系统 PATH」都找不到工具时，
 // 先取自建 Worker 镜像（tree.xcrong.me，避开国内直连 GitHub 的网络问题），失败再回退 GitHub 直连；
 // 归档校验 SHA256 后才安装。显式设置 TREE_OFFLINE=1 或 TREE_TOOLS_AUTO_DOWNLOAD=0 可彻底禁止联网；
 // 包加载、服务启动、其它工具均不触发任何下载。
@@ -48,14 +48,13 @@ const (
 )
 
 type managedToolSpec struct {
-	display       string // 错误文案中的名称，沿用原有口径
-	assetPrefix   string // release 资产名前缀
-	assetTemplate string // 非空时覆盖默认资产命名，{target} 替换为不带扩展名的目标三元组
-	cmd           string // 归档内与工具目录中的可执行文件名（不含 .exe）
-	repo          string
-	version       string
-	tagPrefix     string
-	systemNames   []string // Pi 的 systemBinaryNames
+	display     string // 错误文案中的名称，沿用原有口径
+	assetPrefix string // release 资产名前缀
+	cmd         string // 归档内与工具目录中的可执行文件名（不含 .exe）
+	repo        string
+	version     string
+	tagPrefix   string
+	systemNames []string // Pi 的 systemBinaryNames
 }
 
 var managedToolSpecs = map[string]managedToolSpec{
@@ -67,14 +66,10 @@ var managedToolSpecs = map[string]managedToolSpec{
 		display: "ripgrep (rg)", assetPrefix: "ripgrep", cmd: "rg", repo: "BurntSushi/ripgrep",
 		version: "16.0.0", tagPrefix: "", systemNames: []string{"rg"},
 	},
-	"ast-grep": {
-		display: "ast-grep", assetTemplate: "app-{target}.zip", cmd: "ast-grep",
-		repo: "ast-grep/ast-grep", version: "0.51.4", tagPrefix: "", systemNames: []string{"ast-grep"},
-	},
 }
 
 // pinnedSHAs 固定官方 release 归档的 SHA256（来自 GitHub release 的 digest 与官方 .sha256）。
-// key 为 <version>/<asset>：ast-grep 的资产名跨版本不变，必须按版本分桶。
+// key 为 <version>/<asset>。
 // 与 Pi 从 releases/latest 动态解析版本不同：固定版本 + 校验和避免上游变更/镜像投毒。
 var pinnedSHAs = map[string]string{
 	"10.5.2/fd-v10.5.2-x86_64-apple-darwin.tar.gz":            "0f02e6000a8c896cd254cf4dccc7da1e604e77a32c6783609eed5e4cb07785e3",
@@ -89,12 +84,6 @@ var pinnedSHAs = map[string]string{
 	"16.0.0/ripgrep-16.0.0-aarch64-unknown-linux-musl.tar.gz": "374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110",
 	"16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip":        "f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931",
 	"16.0.0/ripgrep-16.0.0-aarch64-pc-windows-msvc.zip":       "3302ede09745d33ca2b287bf3c6434c54cb35c3b408a7d3a265939961add5a1a",
-	"0.51.4/app-x86_64-apple-darwin.zip":                      "ac58607739258f84bcfa3ca1dac5cfff91f264135a9ade70893f4d2bae826ff3",
-	"0.51.4/app-aarch64-apple-darwin.zip":                     "84f40ecf1732d4c3adf62a1a5e4b4d02f825f05cf82acdfcd71a85e7100fea2c",
-	"0.51.4/app-x86_64-unknown-linux-musl.zip":                "10a99323a6318be293dcbc3e4b796a51594153251e0731befe07d6242044b88a",
-	"0.51.4/app-aarch64-unknown-linux-musl.zip":               "dd80e9d76ba86a3e4fe038eeaeec1d97392d29db158a69cd1dc2d5e0768d9c48",
-	"0.51.4/app-x86_64-pc-windows-msvc.zip":                   "815abb95d923b4468dc5cae419b8e5af337de2622711cff51545539294114295",
-	"0.51.4/app-aarch64-pc-windows-msvc.zip":                  "6b7802e86c7a954222471320ddcceea1937d8f1932667bec2e0a0dbd815d9de5",
 }
 
 type toolManager struct {
@@ -269,19 +258,12 @@ func releaseTarget(goos, goarch string) (string, error) {
 	return triple + ".tar.gz", nil
 }
 
-// managedTarget 返回与 spec 资产模板匹配的目标后缀：fd/rg 沿用带扩展名口径，
-// 模板化资产（ast-grep 全平台 zip）只需要目标三元组。
-func managedTarget(spec managedToolSpec, goos, goarch string) (string, error) {
-	if spec.assetTemplate != "" {
-		return releaseTargetTriple(goos, goarch)
-	}
+// managedTarget 返回受管二进制 release 资产的目标后缀（Windows 为 zip，其余为 tar.gz）。
+func managedTarget(goos, goarch string) (string, error) {
 	return releaseTarget(goos, goarch)
 }
 
 func managedAssetName(spec managedToolSpec, target string) string {
-	if spec.assetTemplate != "" {
-		return strings.ReplaceAll(spec.assetTemplate, "{target}", target)
-	}
 	return fmt.Sprintf("%s-%s%s-%s", spec.assetPrefix, spec.tagPrefix, spec.version, target)
 }
 
@@ -333,7 +315,7 @@ func (m *toolManager) probe(ctx context.Context, path string) (string, error) {
 }
 
 func (m *toolManager) needsVersionGate(spec managedToolSpec) bool {
-	return spec.cmd == "ast-grep" || (m.targetOS() == "windows" && spec.cmd == "fd")
+	return m.targetOS() == "windows" && spec.cmd == "fd"
 }
 
 const (
@@ -380,7 +362,7 @@ func toolUnavailable(spec managedToolSpec, reason string) error {
 		spec.display, reason, spec.cmd, spec.repo, defaultManagedToolsDir(), managedAutoDownloadEnv)
 }
 
-// ensureToolBinary 是 find/grep/ast-grep 共用的工具解析入口：自有目录优先 → PATH → 下载缓存（默认开启，镜像优先、GitHub 回退）。
+// ensureToolBinary 是 find/grep 共用的工具解析入口：自有目录优先 → PATH → 下载缓存（默认开启，镜像优先、GitHub 回退）。
 func ensureToolBinary(ctx context.Context, tool string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("Operation aborted: %w", err)
@@ -448,7 +430,7 @@ func (m *toolManager) ensure(ctx context.Context, spec managedToolSpec) (string,
 		}
 		return "", toolUnavailable(spec, reason)
 	}
-	target, terr := managedTarget(spec, goos, runtime.GOARCH)
+	target, terr := managedTarget(goos, runtime.GOARCH)
 	if terr != nil {
 		return "", toolUnavailable(spec, terr.Error())
 	}
