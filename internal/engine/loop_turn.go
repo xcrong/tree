@@ -11,6 +11,7 @@ import (
 	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/logging"
 	"github.com/xcrong/tree/internal/providers"
+	"github.com/xcrong/tree/internal/version"
 )
 
 // turnState 承载单次 turn 的可变状态，供各阶段方法显式穿线，替代 runLoop 闭包变量。
@@ -24,11 +25,19 @@ type turnState struct {
 	turnBaseMsgs     int
 	prov             providers.Provider
 	model            string
+	providerID       string // turn 记录用：实际解析到的供应商 ID（解析失败为尝试绑定的 ID）
 	effortOverride   string
 	lastInput        int
 	overflowCompacts int
 	contStrikes      int
 	iter             int
+	// turn 记录行累计（finalize 落盘，见 domain.TurnUse）：usage 只记成功 attempt，
+	// 与 addUsage 同口径；errKind 只在失败类出口赋值。
+	iterStarted bool
+	usageIn     int
+	usageOut    int
+	usageCached int
+	errKind     string
 }
 
 func newTurnState(e *Engine, ctx context.Context, threadID, taskID string) *turnState {
@@ -69,15 +78,47 @@ func (s *turnState) finalize() {
 	var runCtx context.Context
 	var queuedTask string
 	queued := false
-	if h, ok := e.convLocked(threadID); ok && (*h.status == domain.StatusSucceeded || *h.status == domain.StatusFailed) {
-		runCtx, queuedTask, queued = e.startQueuedLocked(threadID)
-	} else if !ok {
+	// turn 记录的终态必须在 startQueuedLocked 把状态改回 running 之前取。
+	status := domain.Status("")
+	if h, ok := e.convLocked(threadID); ok {
+		status = *h.status
+		if status == domain.StatusSucceeded || status == domain.StatusFailed {
+			runCtx, queuedTask, queued = e.startQueuedLocked(threadID)
+		}
+	} else {
 		e.warnConvLoadFailureLocked(threadID, "终态续跑队列")
 	}
 	e.mu.Unlock()
+	s.recordTurnUse(status)
 	if queued {
 		// 新 goroutine 会卡在 threadLock 上，等本 loop 的 defer l.Unlock 后才真正开跑，顺序安全。
 		go e.runLoop(runCtx, threadID, queuedTask)
+	}
+}
+
+// recordTurnUse 在 turn 终态落一条 turn 记录行（结果标签+模型/供应商/版本快照）。
+// 状态取 finalize 时的终态；抢跑守卫已在 finalize 前段挡掉归属不明的旧 turn，不在此误记。
+// 无状态库直接丢弃；落盘失败只 warn，不影响终态与续跑。
+func (s *turnState) recordTurnUse(status domain.Status) {
+	st := s.e.StateStore()
+	if st == nil || status == "" {
+		return
+	}
+	sub, kind, _ := s.e.toolUseThreadSnapshot(s.threadID)
+	iterations := 0
+	if s.iterStarted {
+		iterations = s.iter + 1
+	}
+	row := domain.TurnUse{
+		Ts: s.loopStart.UnixMilli(), Thread: s.threadID, Task: s.taskID,
+		Sub: sub, Kind: kind, Model: s.model, Provider: s.providerID,
+		TreeVersion: version.Version, Status: string(status),
+		DurMs: time.Since(s.loopStart).Milliseconds(), Iterations: iterations,
+		UsageIn: s.usageIn, UsageOut: s.usageOut, UsageCached: s.usageCached,
+		ErrKind: s.errKind,
+	}
+	if err := st.AppendTurnUse(row, time.Now()); err != nil {
+		slog.Warn("turn 记录落盘失败", "thread", s.threadID, "err", logging.ErrText(err, 200))
 	}
 }
 
@@ -119,8 +160,18 @@ func (s *turnState) setup() bool {
 	}
 	if snapT != nil {
 		s.prov, s.model = e.resolveBinding(*snapT)
+		s.providerID = snapT.ProviderID
 	} else if snapS != nil {
 		s.prov, s.model = e.resolveSubBinding(*snapS)
+		// 与 resolveSubBinding 同源记供应商 ID：工种默认优先，空则父 Thread 绑定。
+		s.providerID = e.kindDefault(snapS.Kind).Provider
+		if s.providerID == "" {
+			e.mu.Lock()
+			if parent, ok := e.threads[snapS.ParentThreadID]; ok && parent != nil {
+				s.providerID = parent.ProviderID
+			}
+			e.mu.Unlock()
+		}
 	}
 	// 标题并行精修：起手就异步跑 LLM，不堵主回复流；占位才跑，定制标题直接跳过。
 	// 保持 NewThread 等 LLM 回来再更新（无秒写截断）；SubThread仅占位时补截断（无 LLM）。
@@ -143,6 +194,7 @@ func (s *turnState) setup() bool {
 			msg = "该 Thread 未绑定供应商，请在设置页选择模型后重试"
 		}
 		// 裸 Engine（单测直调开子）无 provider：记失败不 panic，旧存在性断言不受影响。
+		s.errKind = "no_provider"
 		slog.Error("runLoop 无 provider", "thread", threadID, "task", taskID)
 		e.finishFailWithSteer(threadID, taskID, s.turnBaseMsgs, msg, "未配置可用供应商")
 		return false
@@ -168,6 +220,7 @@ const (
 
 // prepareIteration 收口上一迭代的悬空 toolcall/steer，构建并按需压缩请求，返回本轮 baseMsgs 口径。
 func (s *turnState) prepareIteration() (*providers.ChatReq, int, prepOutcome) {
+	s.iterStarted = true
 	e, threadID, taskID, ctx := s.e, s.threadID, s.taskID, s.ctx
 	// 边界优先认暂停请求（ctx 取消是硬停手段；先判 pauseReq 才能落成暂停态而非 cancelled）。
 	// 读走 pauseStatus：内存表缺登记时回落到落盘字段，暂停意图不被读漏。
@@ -189,6 +242,7 @@ func (s *turnState) prepareIteration() (*providers.ChatReq, int, prepOutcome) {
 	e.drainPendingSteer(threadID)
 	req, reqErr := e.buildReqErrWithEffort(threadID, s.effortOverride)
 	if reqErr != nil {
+		s.errKind = "build_req"
 		slog.Error("runLoop 请求构造失败", "thread", threadID, "task", taskID, "iter", s.iter+1, "err", logging.ErrText(reqErr, 500))
 		e.finishFailWithSteer(threadID, taskID, s.turnBaseMsgs, reqErr.Error(), reqErr.Error())
 		return nil, 0, prepExit
@@ -200,6 +254,7 @@ func (s *turnState) prepareIteration() (*providers.ChatReq, int, prepOutcome) {
 	// turn 内自触发：只认上一轮 usage 真值（首轮由持久化 LastInputTokens 播种，无真值靠溢出 force 兜底）。
 	// 默认走本地归档（不调 LLM），压缩全程同步阻塞本迭代；压完重建请求后才继续本轮任务迭代（续跑）。
 	if compactedReq, ok, cerr := e.ensureCompacted(ctx, threadID, taskID, s.prov, req.Model, req, s.lastInput, false); cerr != nil {
+		s.errKind = "compact"
 		slog.Error("runLoop 压缩产物缺失", "thread", threadID, "task", taskID, "err", logging.ErrText(cerr, 500))
 		e.finishFailWithSteer(threadID, taskID, s.turnBaseMsgs, cerr.Error(), cerr.Error())
 		return nil, 0, prepExit
@@ -267,6 +322,9 @@ func (s *turnState) streamWithRetry(req *providers.ChatReq) (providerResult, boo
 		}
 		if res.err == nil {
 			for _, u := range usageEvents {
+				s.usageIn += u.InputTokens
+				s.usageOut += u.OutputTokens
+				s.usageCached += u.CachedTokens
 				e.addUsage(threadID, u, time.Since(provStart))
 				e.bus.Publish(events.Event{Type: events.EventTaskUpdated, ThreadID: threadID, TaskID: taskID, Payload: providers.StreamEvent{Type: "usage", Usage: u}})
 			}
@@ -333,6 +391,7 @@ func (s *turnState) handleProviderFailure(req *providers.ChatReq, res providerRe
 		// 溢出路径与阈值路径共用 ensureCompacted(force)：keep 预算由 compactKeepBudget(模型 context 上限) 统一派生。
 		compactedReq, ok, cerr := e.ensureCompacted(s.ctx, threadID, taskID, s.prov, req.Model, req, s.lastInput, true)
 		if cerr != nil {
+			s.errKind = "compact"
 			slog.Error("runLoop 强制压缩产物缺失", "thread", threadID, "task", taskID, "err", logging.ErrText(cerr, 500))
 			e.finishFailWithSteer(threadID, taskID, s.turnBaseMsgs, cerr.Error(), cerr.Error())
 			return req, false
@@ -342,6 +401,11 @@ func (s *turnState) handleProviderFailure(req *providers.ChatReq, res providerRe
 			return compactedReq, true
 		}
 		slog.Warn("runLoop 强制压缩无进展", "thread", threadID, "task", taskID)
+	}
+	if isContextOverflow(res.err) {
+		s.errKind = "context_overflow"
+	} else {
+		s.errKind = "provider_error"
 	}
 	slog.Error("runLoop Thread失败", "thread", threadID, "task", taskID, "elapsed", time.Since(s.loopStart), "usageIn", res.lastUsage.InputTokens, "usageOut", res.lastUsage.OutputTokens, "usageHit", res.lastUsage.CachedTokens, "err", logging.ErrText(res.err, 500))
 	// 失败出口同样检查落盘后的 steer：有未消费 steer 则按 continue-new 起新 turn，

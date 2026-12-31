@@ -235,6 +235,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/update", s.postUpdate)
 	mux.HandleFunc("POST /api/rollback", s.postRollback)
 	mux.HandleFunc("GET /api/stats/tools", s.getToolStats)
+	mux.HandleFunc("GET /api/stats/tooluse", s.getToolUseRows)
+	mux.HandleFunc("GET /api/stats/turns", s.getTurnUseRows)
 	mux.HandleFunc("GET /api/events", s.events)
 	mux.HandleFunc("POST /api/client-log", s.postClientLog)
 	mux.HandleFunc("/", s.staticOrHint)

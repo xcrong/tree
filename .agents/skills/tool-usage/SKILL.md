@@ -1,6 +1,6 @@
 ---
 name: tool-usage
-description: 工具使用统计：查 Tree 自己的工具调用统计（GET /api/stats/tools），判读失败原因/耗时/输出量，定位工具与提示词优化点
+description: 工具使用统计：查 Tree 自己的工具调用统计（GET /api/stats/tools、/api/stats/tooluse 原始行、/api/stats/turns turn 记录），判读失败原因/耗时/输出量/模型差异，定位工具与提示词优化点
 ---
 
 # 工具使用统计
@@ -27,6 +27,9 @@ curl -s 'http://127.0.0.1:3417/api/stats/tools?days=7'
               "durP50Ms": 45, "durP90Ms": 2093, "durMaxMs": 68484,
               "argsBytes": 120000, "outBytes": 10402000, "spilled": 11,
               "origins": {"top": 3052, "codemode": 873} }],
+  "models": [{ "model": "m-weak", "calls": 900, "errs": 80, "errKinds": {"bad_args": 34},
+              "errMsgs": [{"msg": "cmd needs a string, missing (got keys: command)", "count": 34}],
+              "outBytes": 2000000 }],
   "daily": [{ "date": "2026-12-30", "tool": "exec", "calls": 120, "errs": 4 }],
   "threads": [{ "thread": "th_1037", "calls": 190, "errs": 17 }] }
 ```
@@ -46,7 +49,27 @@ curl -s 'http://127.0.0.1:3417/api/stats/tools?days=7' | jq -r '.tools | sort_by
 curl -s 'http://127.0.0.1:3417/api/stats/tools?days=7' | jq -r '.tools[] | "\(.tool)\ttop=\(.origins.top)\tcodemode=\(.origins.codemode)"'
 # 最费工具的 thread（回 thread.jsonl 看那段对话）
 curl -s 'http://127.0.0.1:3417/api/stats/tools?days=7' | jq -r '.threads[] | "\(.calls)\t\(.errs)\t\(.thread)"'
+# 哪个模型总失败/传错参（models 只来自原始行，超出 30 天保留窗无此维度；model="" 是无显式快照的旧行）
+curl -s 'http://127.0.0.1:3417/api/stats/tools?days=30' | jq -r '.models[] | "\(.calls)\t\(.errs)\t\(.model)"'
 ```
+
+## 原始行与 turn 记录查询
+
+聚合定位到「哪个工具/模型」后，用原始行调出具体调用（新→旧分页，`limit` 默认 100、
+硬上限 500，`offset` 硬上限 10000，`days` 硬上限 90）：
+
+```bash
+# 某模型最近的 bad_args 原始行；callId 回 thread.jsonl 按 ToolID 定位原文
+# （codemode 嵌套行 callId 是片段内审计 id、parent 指外层 codemode 调用）
+curl -s 'http://127.0.0.1:3417/api/stats/tooluse?model=m-weak&errKind=bad_args&days=30&limit=20'
+# turn 记录：每轮终态一行（status/模型/供应商/Tree 版本/迭代数/usage/errKind），
+# 按版本或模型切片对比改提示词前后的成功率靠它
+curl -s 'http://127.0.0.1:3417/api/stats/turns?status=failed&days=30&limit=20'
+curl -s 'http://127.0.0.1:3417/api/stats/turns?model=m-a&days=30&limit=100' | jq -r '.rows[] | "\(.status)\t\(.treeVersion)\t\(.iterations)\t\(.thread)"'
+```
+
+`tooluse` 过滤参数：`tool` / `errKind` / `model` / `thread`；`turns` 过滤参数：
+`thread` / `model` / `status`。返回 `{rows, limit, offset, hasMore}`。
 
 ## 判读表：看到什么该往哪改
 
@@ -74,8 +97,13 @@ curl -s 'http://127.0.0.1:3417/api/stats/tools?days=7' | jq -r '.threads[] | "\(
    但那是顶层视角且 `At` 只有秒级（拿不到耗时）。
 4. **耗时口径**：`durMs` 含等 repo 锁（锁等待单列在原始行的 `lockMs`，聚合里没给）；
    后台 exec 的 `durMs` 只是受理耗时（原始行 `bg=true`），真实执行时长不在表里。
-5. **保留策略**：原始行（`tool_use` 桶）留 30 天，更早的按整天折叠进 `tool_use_daily`。
-   日聚合只有 `n/errs/durSumMs/outBytes/errKinds` —— 超出 30 天就没有分位数、线程维度与 `errMsgs`。
+5. **保留策略与采集硬上限**（常量真源 `internal/domain/tool_usage.go` / `turn_usage.go`）：
+   工具原始行留 30 天（`ToolUseRawKeepDays`），更早按整天折叠进 `tool_use_daily`；
+   原始行总行数硬上限 30 万行（`ToolUseRawMaxRows`，写入路径超限删最旧，不折叠）；
+   日聚合留 365 天（`ToolUseDailyKeepDays`）、键数硬上限 2 万（`ToolUseDailyMaxKeys`，超限删最旧日期）；
+   turn 记录留 90 天（`TurnUseKeepDays`）、总行数硬上限 10 万行（`TurnUseMaxRows`，先到先删最旧）。
+   日聚合只有 `n/errs/durSumMs/outBytes/errKinds` —— 超出 30 天就没有分位数、线程/模型维度与 `errMsgs`，
+   原始行查询（`/api/stats/tooluse`）也只查未折叠的原始行。
 6. **别直接开 `~/.local/share/tree/threads/tree.db`**：bbolt 独占 flock，服务在跑时只读打开也会卡到超时。
    走 HTTP；服务没跑就先让用户起服务。
 7. `spilled` 只记工具自身的流式截断（`tools.Result.Spilled`）；`appendToolResult` 里
@@ -84,12 +112,15 @@ curl -s 'http://127.0.0.1:3417/api/stats/tools?days=7' | jq -r '.threads[] | "\(
 
 ## 字段真源（改口径先改代码，再同步本文件）
 
-- 行结构 / 日聚合 / 报告：`internal/domain/tool_usage.go`（`ToolUse`、`ToolUseDaily`、`ToolUseReport`）。
+- 行结构 / 日聚合 / 报告 / 原始行查询 / 采集上限常量：`internal/domain/tool_usage.go`
+  （`ToolUse`、`ToolUseDaily`、`ToolUseReport`、`ToolUseRows`）；turn 记录：`internal/domain/turn_usage.go`
+  （`TurnUse`、`TurnUseRows`），落行点在 `internal/engine/loop_turn.go:recordTurnUse`。
 - 埋点与错误分类：`internal/engine/toolstats.go`（`classifyToolError`）+ 四个执行点
   `loop_tools.go:execWithRepoLock`、`codemode.go:runCodemode`、`codemode_dispatch.go:codDispatch`、
   `bgjobs.go:runBackgroundExec`、`spawn.go:runSpawnTool`；非执行路径的拒绝/打断记在
   `runTools`、`fillInterruptedToolCalls`、`codDispatch`。
-- 查询口：`internal/transport/http_stats.go`，路由在 `internal/transport/http.go` 的 `routes()`。
+- 查询口：`internal/transport/http_stats.go`（`/api/stats/tools`、`/api/stats/tooluse`、`/api/stats/turns`），
+  路由在 `internal/transport/http.go` 的 `routes()`。
 - 写入节流：缓冲 64 条或 2s 落盘（bbolt 每次提交都 fsync），`Sync` / `CloseStateStore` 兜底 flush；
   折叠按 6h 节流（`toolStatsRollupEvery`）。
 

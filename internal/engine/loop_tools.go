@@ -67,14 +67,14 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		// 用 IsErr toolresult 闭合批次；已在执行中的其它调用不受影响。
 		if e.isToolDisabled(c.Name) {
 			res := disabledToolResult(c.Name)
-			e.recordToolReject(c.Name, threadID, originOfCtx(ctx), "", "disabled", "disabled", res.Output, len(c.Args), tools.CallDescription(c.Args))
+			e.recordToolReject(c.Name, threadID, originOfCtx(ctx), "", c.ToolID, "disabled", "disabled", res.Output, len(c.Args), tools.CallDescription(c.Args))
 			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
 			publishFinished(toolMsg, total, ok)
 			continue
 		}
 		// 工具输出落盘目标：<threadDir>/tool-outputs/<callID>.txt，同 Thread 产物归堆，
 		// 删除 Thread 时随目录级联清理；ctx 供 exec/codemode 在截断前拿到目标路径。
-		callCtx := e.withSpillTarget(ctx, threadID, c.ToolID)
+		callCtx := withToolCallID(e.withSpillTarget(ctx, threadID, c.ToolID), c.ToolID)
 		// spawn 特判：不走 shell，不走 repo 锁（读/写都不拿），调 SpawnSubThread 建SubThread并自动启动。
 		// SpawnSubThread 的拒绝（缺 task/SubThread禁开子/满员/非法工种）回成 toolresult，不炸 loop。
 		if c.Name == "spawn" {
@@ -176,7 +176,7 @@ func (e *Engine) fillInterruptedToolCalls(threadID string, remaining []providers
 	added := e.appendSyntheticToolResultsLocked(h, ids, text)
 	e.mu.Unlock()
 	for _, c := range remaining {
-		e.recordToolReject(c.Name, threadID, "top", "", "interrupted", "interrupted", text, len(c.Args), tools.CallDescription(c.Args))
+		e.recordToolReject(c.Name, threadID, "top", "", c.ToolID, "interrupted", "interrupted", text, len(c.Args), tools.CallDescription(c.Args))
 	}
 	if added < len(ids) {
 		slog.Warn("打断收尾未能补齐剩余工具结果", "thread", threadID, "remaining", len(ids), "added", added)
@@ -213,7 +213,7 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 		}
 		e.recordToolUse(domain.ToolUse{
 			Ts: toolStart.UnixMilli(), DurMs: time.Since(toolStart).Milliseconds(), LockMs: lockMs,
-			Tool: name, Thread: threadID, Origin: origin, Parent: parent,
+			Tool: name, Thread: threadID, Origin: origin, Parent: parent, CallID: toolCallIDFromCtx(ctx),
 			Status: status, ErrKind: errKind, ErrMsg: sanitizeToolErrMsg(msg),
 			ArgsBytes: len(args), OutBytes: len(res.Output), Spilled: res.Spilled,
 			ExitCode: toolExitCode(name, res.Output),

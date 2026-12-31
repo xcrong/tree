@@ -15,6 +15,16 @@ func (f *fakeStore) ToolUsageReport(days int) (domain.ToolUseReport, error) {
 	return domain.EmptyToolUseReport(days), nil
 }
 
+func (f *fakeStore) ToolUseRows(q domain.ToolUseRowsQuery) (domain.ToolUseRowsPage, error) {
+	_, limit, offset := domain.ClampStatsQuery(q.Days, q.Limit, q.Offset)
+	return domain.ToolUseRowsPage{Rows: []domain.ToolUse{}, Limit: limit, Offset: offset}, nil
+}
+
+func (f *fakeStore) TurnUseRows(q domain.TurnUseRowsQuery) (domain.TurnUseRowsPage, error) {
+	_, limit, offset := domain.ClampStatsQuery(q.Days, q.Limit, q.Offset)
+	return domain.TurnUseRowsPage{Rows: []domain.TurnUse{}, Limit: limit, Offset: offset}, nil
+}
+
 type statsStore struct {
 	*fakeStore
 	report domain.ToolUseReport
@@ -156,5 +166,81 @@ func TestHTTPStatsToolsError(t *testing.T) {
 	var got map[string]string
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got["error"] == "" {
 		t.Fatalf("错误体不符: %s", rec.Body.String())
+	}
+}
+
+type rowsStore struct {
+	*fakeStore
+	toolQuery domain.ToolUseRowsQuery
+	turnQuery domain.TurnUseRowsQuery
+}
+
+func (s *rowsStore) ToolUseRows(q domain.ToolUseRowsQuery) (domain.ToolUseRowsPage, error) {
+	s.toolQuery = q
+	return domain.ToolUseRowsPage{
+		Rows: []domain.ToolUse{{Ts: 1, Tool: "exec", Thread: "th_1", CallID: "call_9", Model: "m-weak",
+			Status: "err", ErrKind: "bad_args", ExitCode: -1}},
+		Limit: q.Limit, Offset: q.Offset, HasMore: true,
+	}, nil
+}
+
+func (s *rowsStore) TurnUseRows(q domain.TurnUseRowsQuery) (domain.TurnUseRowsPage, error) {
+	s.turnQuery = q
+	return domain.TurnUseRowsPage{
+		Rows: []domain.TurnUse{{Ts: 1, Thread: "th_1", Model: "m-a", Provider: "p-a",
+			TreeVersion: "2026.12.31.1", Status: "failed", ErrKind: "provider_error", Iterations: 2}},
+		Limit: q.Limit, Offset: q.Offset,
+	}, nil
+}
+
+func TestHTTPStatsRowsAndTurns(t *testing.T) {
+	bus := NewEventBus()
+	store := &rowsStore{fakeStore: newFakeStore(bus)}
+	srv := NewServer(store, bus, "")
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet,
+		"/api/stats/tooluse?tool=exec&errKind=bad_args&model=m-weak&thread=th_1&days=999&limit=5&offset=2", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tooluse 应 200，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	if store.toolQuery.Tool != "exec" || store.toolQuery.ErrKind != "bad_args" ||
+		store.toolQuery.Model != "m-weak" || store.toolQuery.Thread != "th_1" ||
+		store.toolQuery.Days != 90 || store.toolQuery.Limit != 5 || store.toolQuery.Offset != 2 {
+		t.Fatalf("tooluse 查询参数不符: %+v", store.toolQuery)
+	}
+	var rows map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+		t.Fatal(err)
+	}
+	row := rows["rows"].([]any)[0].(map[string]any)
+	if row["callId"] != "call_9" || rows["hasMore"] != true {
+		t.Fatalf("tooluse 行形状不符: %s", rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet,
+		"/api/stats/turns?thread=th_1&model=m-a&status=failed", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("turns 应 200，实际 %d %s", rec.Code, rec.Body.String())
+	}
+	if store.turnQuery.Thread != "th_1" || store.turnQuery.Model != "m-a" || store.turnQuery.Status != "failed" {
+		t.Fatalf("turns 查询参数不符: %+v", store.turnQuery)
+	}
+	var turns map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &turns); err != nil {
+		t.Fatal(err)
+	}
+	trow := turns["rows"].([]any)[0].(map[string]any)
+	if trow["treeVersion"] != "2026.12.31.1" || trow["errKind"] != "provider_error" {
+		t.Fatalf("turns 行形状不符: %s", rec.Body.String())
+	}
+
+	for _, path := range []string{"/api/stats/tooluse?limit=abc", "/api/stats/turns?offset=xyz", "/api/stats/tooluse?days=abc"} {
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s 非法参数应 400，实际 %d", path, rec.Code)
+		}
 	}
 }

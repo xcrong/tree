@@ -336,7 +336,7 @@ func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) (r
 		status, errKind, msg := toolResultStatus("spawn", res, nil)
 		e.recordToolUse(domain.ToolUse{
 			Ts: start.UnixMilli(), DurMs: time.Since(start).Milliseconds(),
-			Tool: "spawn", Thread: parentID, Origin: origin, Parent: parent,
+			Tool: "spawn", Thread: parentID, Origin: origin, Parent: parent, CallID: toolCallIDFromCtx(ctx),
 			Status: status, ErrKind: errKind, ErrMsg: sanitizeToolErrMsg(msg),
 			ArgsBytes: len(argsJSON), OutBytes: len(res.Output), ExitCode: -1, Desc: tools.CallDescription(argsJSON),
 		})

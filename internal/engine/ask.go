@@ -207,7 +207,7 @@ func (e *Engine) runAskUserTool(ctx context.Context, threadID, callID, argsJSON 
 	defer func() {
 		e.recordToolUse(domain.ToolUse{
 			Ts: start.UnixMilli(), DurMs: time.Since(start).Milliseconds(),
-			Tool: "ask_user", Thread: threadID, Origin: origin, Parent: parent,
+			Tool: "ask_user", Thread: threadID, Origin: origin, Parent: parent, CallID: callID,
 			Status: "ok", ArgsBytes: len(argsJSON), ExitCode: -1,
 			Desc: tools.CallDescription(argsJSON),
 		})

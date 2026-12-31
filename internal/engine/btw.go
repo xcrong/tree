@@ -301,7 +301,7 @@ func (e *Engine) runBtwTool(ctx context.Context, threadID string, call providers
 	if !ok || !def.ReadOnly {
 		return tools.Result{Output: fmt.Sprintf("旁路提问只允许只读工具，已拒绝 %s", call.Name), IsErr: true}
 	}
-	res := e.execWithRepoLock(ctx, threadID, call.Name, call.Args)
+	res := e.execWithRepoLock(withToolCallID(ctx, call.ToolID), threadID, call.Name, call.Args)
 	if len(res.Output) > btwToolOutputMaxBytes {
 		res.Output = textutil.TruncRunes(res.Output, btwToolOutputMaxBytes) + "\n[...truncated...]"
 	}

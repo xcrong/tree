@@ -13,6 +13,7 @@ import (
 	"go.etcd.io/bbolt"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/events"
 	"github.com/xcrong/tree/internal/providers"
 	"github.com/xcrong/tree/internal/tools"
 )
@@ -340,5 +341,93 @@ func TestToolUseDescRecorded(t *testing.T) {
 	var old domain.ToolUse
 	if err := json.Unmarshal([]byte(`{"ts":1,"tool":"read","thread":"th_1","exitcode":-1}`), &old); err != nil || old.Desc != "" {
 		t.Fatalf("旧行应兼容解码: %+v %v", old, err)
+	}
+}
+
+// 统计行带 call_id：顶层行 = thread.jsonl 的 ToolID，codemode 嵌套行 = 片段内审计 id
+// 且 Parent 指外层；原始行查询能按 callId 回原文定位。
+func TestToolUseCallIDRecorded(t *testing.T) {
+	e, th, _ := codemodeSetup(t)
+	e.SetStoreDir(t.TempDir())
+	defer e.CloseStateStore()
+	calls := []providers.Block{
+		{Kind: "toolcall", ToolID: "call_top_exec", Name: "exec", Args: `{"description":"打招呼","cmd":"echo hi"}`},
+		{Kind: "toolcall", ToolID: "call_top_cm", Name: "codemode", Args: codemodeArgs(t, `const a = await tools.read({description:"读 a.txt", path:"a.txt"}); text(a);`)},
+	}
+	if ok := e.runTools(context.Background(), th.ID, "task_callid", calls); !ok {
+		t.Fatal("runTools 应继续 loop")
+	}
+	page, err := e.ToolUseRows(domain.ToolUseRowsQuery{Thread: th.ID, Days: 7, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byTool := map[string]domain.ToolUse{}
+	for _, row := range page.Rows {
+		byTool[row.Tool] = row
+	}
+	if byTool["exec"].CallID != "call_top_exec" {
+		t.Fatalf("顶层 exec callId 不符: %+v", byTool["exec"])
+	}
+	if byTool["codemode"].CallID != "call_top_cm" {
+		t.Fatalf("外层 codemode callId 不符: %+v", byTool["codemode"])
+	}
+	nested := byTool["read"]
+	if nested.Parent != "call_top_cm" || !strings.HasPrefix(nested.CallID, "codemode-read-") {
+		t.Fatalf("嵌套 read callId/parent 不符: %+v", nested)
+	}
+}
+
+// turn 记录行：成功 turn 落一条带模型/版本/usage/迭代数的行；失败 turn 带 errKind。
+func TestTurnUseRecorded(t *testing.T) {
+	prov := &funcProvider{fn: func(_ context.Context, req providers.ChatReq, cb func(providers.StreamEvent)) (providers.Message, error) {
+		for _, m := range req.Messages {
+			for _, b := range m.Blocks {
+				if strings.Contains(b.Text, "失败任务") {
+					return providers.Message{}, errors.New("provider boom 400")
+				}
+			}
+		}
+		cb(providers.StreamEvent{Type: "usage", Usage: providers.Usage{InputTokens: 111, OutputTokens: 22, CachedTokens: 33}})
+		return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: "完成了"}}}, nil
+	}}
+	e := New(prov, events.NewEventBus(), tools.NewRegistry())
+	e.SetStoreDir(t.TempDir())
+	defer e.CloseStateStore()
+	th := e.CreateThread(context.Background(), "turn 记录", []domain.Workspace{{Path: t.TempDir()}})
+	if _, err := e.Prompt(context.Background(), th.ID, "做个任务"); err != nil {
+		t.Fatal(err)
+	}
+	waitThread(t, e, th.ID, domain.StatusSucceeded, 5*time.Second)
+	if _, err := e.Prompt(context.Background(), th.ID, "失败任务"); err != nil {
+		t.Fatal(err)
+	}
+	waitThread(t, e, th.ID, domain.StatusFailed, 5*time.Second)
+	// finalize 落行可能略滞后于终态可见，轮询到两条为止。
+	var page domain.TurnUseRowsPage
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var err error
+		page, err = e.TurnUseRows(domain.TurnUseRowsQuery{Thread: th.ID, Days: 7})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Rows) >= 2 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(page.Rows) != 2 {
+		t.Fatalf("应有 2 条 turn 记录，实际 %d: %+v", len(page.Rows), page.Rows)
+	}
+	failed, succeeded := page.Rows[0], page.Rows[1]
+	if failed.Status != "failed" || failed.ErrKind != "provider_error" {
+		t.Fatalf("失败 turn 行不符: %+v", failed)
+	}
+	if succeeded.Status != "succeeded" || succeeded.Iterations != 1 ||
+		succeeded.UsageIn != 111 || succeeded.UsageOut != 22 || succeeded.UsageCached != 33 {
+		t.Fatalf("成功 turn 行不符: %+v", succeeded)
+	}
+	if succeeded.TreeVersion == "" || succeeded.Task == "" {
+		t.Fatalf("turn 行应带版本与 task: %+v", succeeded)
 	}
 }

@@ -28,7 +28,7 @@ func (e *Engine) runCodemode(ctx context.Context, threadID, argsJSON string) (re
 		status, errKind, msg := toolResultStatus("codemode", res, nil)
 		e.recordToolUse(domain.ToolUse{
 			Ts: start.UnixMilli(), DurMs: time.Since(start).Milliseconds(),
-			Tool: "codemode", Thread: threadID, Origin: origin, Parent: parent,
+			Tool: "codemode", Thread: threadID, Origin: origin, Parent: parent, CallID: toolCallIDFromCtx(ctx),
 			Status: status, ErrKind: errKind, ErrMsg: sanitizeToolErrMsg(msg),
 			ArgsBytes: len(argsJSON), OutBytes: len(res.Output), Spilled: res.Spilled,
 			ExitCode: -1, Desc: tools.CallDescription(argsJSON),

@@ -94,4 +94,8 @@ type ThreadStore interface {
 	CompactManual(threadID, mode string) (string, int, int, error)
 	// ToolUsageReport 查询工具使用统计（先 flush 缓冲再查库）。
 	ToolUsageReport(days int) (domain.ToolUseReport, error)
+	// ToolUseRows 查询工具统计原始行（先 flush 缓冲再查库，分页上限在 domain clamp）。
+	ToolUseRows(q domain.ToolUseRowsQuery) (domain.ToolUseRowsPage, error)
+	// TurnUseRows 查询 turn 记录行（分页上限在 domain clamp）。
+	TurnUseRows(q domain.TurnUseRowsQuery) (domain.TurnUseRowsPage, error)
 }

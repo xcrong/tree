@@ -59,7 +59,7 @@ func (e *Engine) runSubControlTool(ctx context.Context, parentID, name, argsJSON
 		status, errKind, msg := toolResultStatus(name, res, nil)
 		e.recordToolUse(domain.ToolUse{
 			Ts: start.UnixMilli(), DurMs: time.Since(start).Milliseconds(),
-			Tool: name, Thread: parentID, Origin: origin, Parent: parent,
+			Tool: name, Thread: parentID, Origin: origin, Parent: parent, CallID: toolCallIDFromCtx(ctx),
 			Status: status, ErrKind: errKind, ErrMsg: sanitizeToolErrMsg(msg),
 			ArgsBytes: len(argsJSON), OutBytes: len(res.Output), ExitCode: -1, Desc: tools.CallDescription(argsJSON),
 		})
