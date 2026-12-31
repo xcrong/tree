@@ -146,6 +146,8 @@ func (s *Server) routes() *http.ServeMux {
 	// Branch 下 Thread：建/列。
 	mux.HandleFunc("GET /api/branches/{branchId}/threads", s.listBranchThreads)
 	mux.HandleFunc("POST /api/branches/{branchId}/threads", s.createThread)
+	// Super Tree 单例：ensure 并回 summary（kind:"super"）。
+	mux.HandleFunc("GET /api/super", s.getSuper)
 	// Thread/SubThread（共用 th_ 序列，单取/动作按 ID 分流）：
 	// 取单、prompt、interrupt、删、归档、模型绑定（派发 SubThread 只走 spawn 工具，无手建口；工作区只随 Branch，不再单改）。
 	mux.HandleFunc("GET /api/threads/{id}", s.getThread)

@@ -307,6 +307,11 @@ func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, 
 	}
 	e.mu.Unlock()
 	e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: payload, Rev: rev, BaseRev: base})
+	// 顶层 Thread 终态 failed 已落盘：通知 Super 处置（succeeded 不投，口径见
+	// notifySuper 注释；SubThread 失败由父 WakeQueue 消费，不重复通知）。
+	if persistChild {
+		e.notifySuperThreadFailed(threadID, rev, payload)
+	}
 	if ws.started {
 		go e.runLoop(ws.runCtx, ws.parentID, ws.taskID)
 	}

@@ -131,6 +131,20 @@ func (e *Engine) codDispatch(vm *sobek.Runtime, runCtx context.Context, threadID
 		_ = reject(codemodeBannedError(vm, name))
 		return vm.ToValue(p)
 	}
+	// Super 专属工具在 codemode 内一律拒绝（对任何调用方）：总管调度是顶层决策动作，
+	// 不许脚本批量派活/改记忆；非 Super 更无权触碰。Super 调执行工具同样在此拒绝
+	// （它本无 codemode，此为绕过下发的双保险）。
+	if domain.IsSuperOnlyTool(name) {
+		msg := fmt.Sprintf("codemode: tools.%s is a Super Tree scheduling tool and is unavailable inside codemode; call it directly", name)
+		e.recordToolReject(name, threadID, origin, parent, callID, "err", "denied", msg, len(argsJSON), tools.CallDescription(argsJSON))
+		_ = reject(codemodeJSError(vm, msg))
+		return vm.ToValue(p)
+	}
+	if gateMsg := e.superToolGate(threadID, name); gateMsg != "" {
+		e.recordToolReject(name, threadID, origin, parent, callID, "err", "denied", gateMsg, len(argsJSON), tools.CallDescription(argsJSON))
+		_ = reject(codemodeJSError(vm, gateMsg))
+		return vm.ToValue(p)
+	}
 	if e.isExplorerSubThread(threadID) && !e.isReadOnly(name) {
 		msg := fmt.Sprintf("codemode: explorer SubThreads may only call read-only tools; tools.%s denied", name)
 		e.recordToolReject(name, threadID, origin, parent, callID, "err", "denied", msg, len(argsJSON), tools.CallDescription(argsJSON))

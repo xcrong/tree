@@ -83,6 +83,15 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 			publishFinished(toolMsg, total, ok)
 			continue
 		}
+		// Super 工具面双向复核（与 buildReq 下发同源能力表）：Super 调执行工具拒绝，
+		// 非 Super 调专属工具拒绝；模型绕过下发清单的调用在此闭合为 IsErr 结果。
+		if gateMsg := e.superToolGate(threadID, c.Name); gateMsg != "" {
+			res := tools.Result{Output: gateMsg, IsErr: true}
+			e.recordToolReject(c.Name, threadID, originOfCtx(ctx), "", c.ToolID, "err", "denied", res.Output, len(c.Args), tools.CallDescription(c.Args))
+			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
+			publishFinished(toolMsg, total, ok)
+			continue
+		}
 		// 工具输出落盘目标：<threadDir>/tool-outputs/<callID>.txt，同 Thread 产物归堆，
 		// 删除 Thread 时随目录级联清理；ctx 供 exec/codemode 在截断前拿到目标路径。
 		callCtx := withToolCallID(e.withSpillTarget(ctx, threadID, c.ToolID), c.ToolID)
@@ -101,6 +110,17 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 				e.auditWriteCall(threadID, c.ToolID, c.Name, c.Args)
 			}
 			res := e.runSubControlTool(callCtx, threadID, c.Name, c.Args)
+			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
+			publishFinished(toolMsg, total, ok)
+			continue
+		}
+		// Super 专属工具特判（镜像 sub_*）：引擎受理点 runSuperTool，不走 shell/repo 锁；
+		// 写类（派活/记忆/日历变更）受理前写审计，只读类（list/read/search）免审计。
+		if domain.IsSuperOnlyTool(c.Name) {
+			if !e.isReadOnly(c.Name) {
+				e.auditWriteCall(threadID, c.ToolID, c.Name, c.Args)
+			}
+			res := e.runSuperTool(callCtx, threadID, c.Name, c.Args)
 			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
 			publishFinished(toolMsg, total, ok)
 			continue
@@ -250,6 +270,11 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 	if e.isToolDisabled(name) {
 		disabled = true
 		return disabledToolResult(name)
+	}
+	// Super 工具面双保险：侧问/codemode 等绕过 runTools 的路径同样双向拒绝
+	// （专属工具的正常受理在 runTools 特判，不经此处）。
+	if gateMsg := e.superToolGate(threadID, name); gateMsg != "" {
+		return tools.Result{Output: gateMsg, IsErr: true}
 	}
 	rl := e.repoLockByKey(repoKey(wsCopy, threadID))
 	lockWait := time.Now()

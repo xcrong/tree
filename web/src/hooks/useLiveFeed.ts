@@ -3,7 +3,7 @@ import type { Branch, SetBackend, Status, StreamEvent, Thread } from "../types";
 import { getThread, listBranches, subscribeEvents } from "../api/client";
 import { askChangedPatch } from "./askEvent";
 import { isThreadGoneError } from "../components/tailDrafts";
-import { acceptSnapshot, canApplyAppendPatch, collectSubtreeIds, inflightCountPatch, inflightDetailsMissing, landThreadFull, loadBranchThreads, mergeResidentSummary, neighborAfterArchive } from "../api/threads";
+import { acceptSnapshot, canApplyAppendPatch, collectSubtreeIds, inflightCountPatch, inflightDetailsMissing, landThreadFull, neighborAfterArchive } from "../api/threads";
 import { log } from "../log";
 import { t } from "../i18n";
 import { asRecord } from "../utils/asRecord";
@@ -24,6 +24,7 @@ import {
   type LiveBuf,
 } from "./liveBuf";
 import { parseAppendPayload } from "./appendPayload";
+import { runResyncOnce } from "./liveResync";
 
 // SSE + liveMap 增量聚合：原来全挤在 App.tsx 的大 useEffect 里，这里收敛一处。
 // 事件消费的新规则（三件事，职责不混）：
@@ -396,123 +397,26 @@ export function useLiveFeed({
         return next;
       });
     };
-    // resync：重拉「当前可见快照」自愈（Branch 列表 + 已展开 Branch 的摘要 + 驻留 Thread 的全量）。
-    // 为何需要：断线/后端重启/多端操作期间的事件没送达（或游标已被回放窗口淘汰），
-    // 而本 hook 的状态迁移只靠事件驱动，于是一个 turn 如果在空窗里收尾，status 就永远停在
-    // running（底栏停止钮常驻、shouldShowLive 恒真、消息缺后半段）。
-    // 触发时机只有三个（不再有「重连启发式」）：收到 `event: resync` 帧、seq 缺号、epoch 变了。
-    // 不加轮询定时器：续传本身就是后端协议的能力，这里只把丢事件造成的不一致补回来。
-    const resyncOnce = async () => {
-      // 旧连接残留的 rAF 增量先落地，后续按真值统一清理（否则清理后迟到又被加回来）。
-      flushPending();
-      branchGen++;
-      let brs: Branch[];
-      try {
-        brs = await listBranches();
-      } catch (e) {
-        log.warn("feed.resync_branches_failed", "resync 拉 Branch 列表失败，保留本地状态等下次 resync", e);
-        return;
-      }
-      if (cancelled) return;
-      // 空窗期被删的已知新 Thread：从乐观兜底集摘掉，免得 resync 后再把它挂回 Branch。
-      for (const tid of knownCreated.keys()) {
-        if (!threadsRef.current.some((t) => t.id === tid)) knownCreated.delete(tid);
-      }
-      const liveBranchIds = new Set(brs.map((b) => b.id));
-      setBranches?.(applyKnownCreated(brs));
-      setOpenBranchIds?.((prev) => prev.filter((id) => liveBranchIds.has(id)));
-      // 已删的 Branch：展开记忆一并清，与 branch.deleted 同口径，也防它日后被展开时被 loadedRef 短路。
-      for (const id of loadedRef.current) if (!liveBranchIds.has(id)) loadedRef.current.delete(id);
-      // 只重拉「已展开加载过摘要」的 Branch；未展开的保持未加载（展开时自会拉）。
-      const loaded = brs.filter((b) => loadedRef.current.has(b.id));
-      const fetched = await Promise.all(
-        loaded.map(async (b) => {
-          try {
-            return { id: b.id, list: (await loadBranchThreads(b)).threads };
-          } catch (e) {
-            log.warn("feed.resync_branch_failed", `resync 拉摘要失败，该 Branch 保持本地状态 branch=${b.id}`, e);
-            return { id: b.id, list: null };
-          }
-        }),
-      );
-      if (cancelled) return;
-      const reconciled = new Set(fetched.filter((r) => r.list !== null).map((r) => r.id));
-      // 摘要 status 原样落地：归档前状态由后端落盘并在取消归档时还原，前端不再本地记忆覆盖。
-      const fresh = fetched.flatMap((r) => r.list ?? []);
-      const freshById = new Map(fresh.map((t) => [t.id, t]));
-      const prev = threadsRef.current;
-      // 空窗期被删的 Thread（含整棵子树、含被删 Branch 下的）：与 thread.deleted 同口径摘除。
-      const roots = new Set<string>();
-      for (const t of prev) {
-        if (!liveBranchIds.has(t.branchId)) roots.add(t.id);
-        else if (reconciled.has(t.branchId) && !freshById.has(t.id)) roots.add(t.id);
-      }
-      const gone = new Set<string>();
-      for (const id of roots) for (const did of collectSubtreeIds(prev, id)) gone.add(did);
-      if (gone.size > 0) {
-        onThreadGone?.(gone);
-        setSelectedThreadId((cur) => (cur !== "" && gone.has(cur) ? "" : cur));
-      }
-      // 真值摘要逐条落地（全部受 rev 守卫约束）：
-      // - 本地没有（空窗期新建）：直接入列；
-      // - 非驻留：新摘要 rev 不小于本地就整条盖（摘要态本就没有历史要保）；
-      // - 驻留：本地全量消息与草稿保留，只同步摘要字段（状态不卡 running），
-      //   但 rev 仍记本地那个（rev 描述的是本地这份 messages 的版本，不能冒充新版本）；
-      //   本地缺的消息由下面的驻留补拉收敛。
-      // 例外：服务端 rev 反而更小（meta.json 回滚）——resync 是权威对账，
-      // 此时本地 rev 不可信，按服务端把 rev 降回去，否则 rev 守卫会把这个 Thread 永久冻在旧状态上。
-      const residents = prev.filter((t) => t.messages !== undefined && !gone.has(t.id));
-      setThreads((cur) => {
-        let out = cur.filter((t) => !gone.has(t.id));
-        for (const f of fresh) {
-          const local = out.find((t) => t.id === f.id);
-          if (!local) {
-            out = [...out, f];
-            continue;
-          }
-          const regressed = f.rev < local.rev;
-          if (!regressed && !acceptSnapshot(local, f)) continue;
-          if (local.messages === undefined) {
-            out = out.map((t) => (t.id === f.id ? f : t));
-            continue;
-          }
-          out = out.map((t) =>
-            t.id === f.id
-              ? mergeResidentSummary(local, f, regressed ? f.rev : local.rev)
-              : t,
-          );
-        }
-        return out;
+    // resync 快照对账本体在 liveResync.runResyncOnce（单文件行数红线按职责拆出）；
+    // 这里只把本 effect 的闭包状态打包成 deps，触发/防重入仍由下方 scheduleResync 管。
+    const resyncOnce = () =>
+      runResyncOnce({
+        flushPending,
+        bumpBranchGen: () => { branchGen++; },
+        isCancelled: () => cancelled,
+        knownCreated,
+        threadsRef,
+        applyKnownCreated,
+        setBranches,
+        setOpenBranchIds,
+        loadedRef,
+        onThreadGone,
+        setSelectedThreadId,
+        setThreads,
+        setLiveMap,
+        refreshOne,
+        setBackend,
       });
-      // live 增量按真值清理：已非 running 的（空窗期已收尾）增量属于上轮 turn，
-      // 留着会常驻走马灯/小树林；已删的一并摘掉。仍在 running 的保留（流续上就是同一段正文）。
-      setLiveMap((cur) => {
-        let changed = false;
-        const next = { ...cur };
-        for (const tid of Object.keys(cur)) {
-          const t = freshById.get(tid);
-          if (gone.has(tid) || (t && t.status !== "running")) {
-            delete next[tid];
-            changed = true;
-          }
-        }
-        return changed ? next : cur;
-      });
-      // 驻留 Thread 的历史与在途明细可能缺空窗期的后半段：真值 rev 与本地不同、
-      // 或在途明细缺失/与摘要计数不符，就补一次全量；明细完整且同 rev 的不动，
-      // 不重置滚动、不碰正在看的正文，也不会每次 resync 重复拉取。
-      for (const t of residents) {
-        const f = freshById.get(t.id);
-        const merged = f ? mergeResidentSummary(t, f, f.rev < t.rev ? f.rev : t.rev) : t;
-        const needFull = !f || f.rev !== t.rev || inflightDetailsMissing(merged);
-        if (needFull) refreshOne(t.id);
-      }
-      // 底栏瞬时文案也可能停在 running…/tool: x：真值里（含未参与对账的本地条目）无人 running 就复位。
-      const anyRunning =
-        fresh.some((t) => t.status === "running") ||
-        prev.some((t) => t.status === "running" && !gone.has(t.id) && !freshById.has(t.id));
-      if (!anyRunning) setBackend("idle", connectedBackendText());
-    };
     // 一次 resync 只跑一轮；在途时又触发只置位，收尾后补跑一轮，防连续抖动拉爆。
     let resyncing = false;
     let resyncQueued = false;
@@ -595,6 +499,15 @@ export function useLiveFeed({
           }
           setThreads((prev) => prev.filter((x) => x.branchId !== bid));
           onInboxDirty?.();
+          return;
+        }
+        // branch.updated：Branch 改名（Super Tree 调度），Payload 为新标题，原位更新列表。
+        if (et === "branch.updated") {
+          const bid = ev.branchId ?? "";
+          const title = typeof ev.payload === "string" ? ev.payload : "";
+          if (bid && title) {
+            setBranches?.((prev) => prev.map((b) => (b.id === bid ? { ...b, title } : b)));
+          }
           return;
         }
         if (!ev.threadId) return;

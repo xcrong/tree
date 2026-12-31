@@ -225,7 +225,7 @@ export function toBranch(raw: unknown): Branch {
 
 // 在途明细归一：逐项容错，脏项丢弃；字符串/枚举/可选数字缺省一律省略，不补默认值。
 const BG_JOB_STATUSES = ["running", "completed", "failed", "timeout", "killed", "lost"] as const;
-const WAKE_SOURCES = ["subthread", "exec"] as const;
+const WAKE_SOURCES = ["subthread", "exec", "user", "calendar", "thread_failed", "thread_needs_user"] as const;
 
 function toWakeQueueItem(raw: unknown): WakeQueueItem | null {
   const r = asRecord(raw);
@@ -271,7 +271,8 @@ function toBgJob(raw: unknown): BgJob | null {
 }
 
 // 工种白名单唯一真源（toThread 严格校验与 toDefaultsInfo 键过滤共用）。
-const THREAD_KINDS: readonly ThreadKind[] = ["worker", "explorer", "reviewer"];
+// super 是单例总管 Thread（GET /api/super 摘要与全量同形），不在白名单会被整条丢弃，入口永不出现。
+const THREAD_KINDS: readonly ThreadKind[] = ["worker", "explorer", "reviewer", "super"];
 
 // 轮末小结归一：只收非负整数下标键 + 非空字符串值；全空则省略（空卡片不渲染）。
 function toRecaps(raw: unknown): Record<string, string> | undefined {

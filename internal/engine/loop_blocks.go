@@ -137,7 +137,8 @@ func (e *Engine) validateTurnInputsLocked(op string, h convHandle, inputs []Bloc
 		}
 		return nil, fmt.Errorf("Thread %s 已归档，取消归档后可发%w", h.id, apicontract.ErrConflict)
 	}
-	if len(h.ws) == 0 {
+	// Super Tree 无 Workspace 是设计形态（只调度不执行），豁免工作区要求。
+	if len(h.ws) == 0 && h.kind != domain.KindSuper {
 		slog.Warn(op+" 拒绝："+label+"未绑定工作区", "thread", h.id)
 		return nil, fmt.Errorf("Thread未绑定工作区，请先绑定后再发")
 	}

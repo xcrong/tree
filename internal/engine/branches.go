@@ -65,14 +65,16 @@ func (e *Engine) branchSubtreeLocked(branchID string) (roots, order []string, pa
 	}
 	seenRoot := make(map[string]bool)
 	for _, id := range b.ThreadIDs {
-		if _, exists := e.threads[id]; exists && !seenRoot[id] {
+		// Super 的 BranchID 恒空，天然不在任何 Branch 子树里；此处再显式排除，
+		// 防手工改库把 Super ID 写进 ThreadIDs 后删 Branch 级联误删单例。
+		if t, exists := e.threads[id]; exists && !t.IsSuper() && !seenRoot[id] {
 			seenRoot[id] = true
 			roots = append(roots, id)
 		}
 	}
 	var extraRoots []string
 	for id, t := range e.threads {
-		if t.BranchID == branchID && !seenRoot[id] {
+		if t.BranchID == branchID && !t.IsSuper() && !seenRoot[id] {
 			seenRoot[id] = true
 			extraRoots = append(extraRoots, id)
 		}
@@ -222,6 +224,31 @@ func (e *Engine) DeleteBranch(branchID string) error {
 	return firstErr
 }
 
+// RenameBranch 改 Branch 标题：落盘 + 发 branch.updated（Payload 新标题）供前端刷列表。
+// 同名幂等成功不发事件；不存在回 ErrNotFound；标题归一口径同 RenameThread。
+func (e *Engine) RenameBranch(branchID, title string) error {
+	title, err := normalizeRenameTitle(title)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	b, ok := e.branches[branchID]
+	if !ok {
+		e.mu.Unlock()
+		return fmt.Errorf("Branch %s 不存在%w", branchID, apicontract.ErrNotFound)
+	}
+	changed := b.Title != title
+	if changed {
+		b.Title = title
+		e.saveBranchLocked(b)
+	}
+	e.mu.Unlock()
+	if changed {
+		e.bus.Publish(events.Event{Type: events.EventBranchUpdated, BranchID: branchID, Payload: title})
+	}
+	return nil
+}
+
 // GetBranch 取Branch快照。
 func (e *Engine) GetBranch(id string) (domain.Branch, bool) {
 	e.mu.Lock()
@@ -257,6 +284,9 @@ func (e *Engine) AttachThread(branchID, threadID string) error {
 	t, ok := e.threads[threadID]
 	if !ok {
 		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
+	}
+	if t.IsSuper() {
+		return errSuperGuard("挂到 Branch 下")
 	}
 	// 跨 Branch 改挂：旧 Branch 摘除 + Thread 改挂 + 新 Branch 追加合成一个状态库事务：
 	// 分次提交中途崩会留下「Thread 已改挂、旧 Branch 仍残留 ID」或丢挂载的半挂状态。

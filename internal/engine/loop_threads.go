@@ -373,6 +373,9 @@ func (e *Engine) DeleteThread(threadID string) error {
 	if !ok {
 		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
+	if t.IsSuper() {
+		return errSuperGuard("删除")
+	}
 	// 收集删除序（先子后父）：合并 Children 与反向挂载子单（见 childSubThreadsLocked）。
 	order := append(e.childSubThreadsLocked(threadID), threadID)
 	// 同 Prompt：runLoop 异步抢锁窗口内 TryLock 可能成功，须再查整棵 running 快拒。
@@ -491,6 +494,9 @@ func (e *Engine) ArchiveThread(threadID string, archived bool) error {
 	if !ok {
 		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
+	if t.IsSuper() && archived {
+		return errSuperGuard("归档")
+	}
 	want := domain.StatusArchived
 	if !archived {
 		want = domain.StatusPending
@@ -604,6 +610,62 @@ func (e *Engine) ArchiveSubThread(subID string, archived bool) error {
 		return nil
 	}
 	e.bus.Publish(events.Event{Type: events.EventThreadArchived, ThreadID: subID, BranchID: s.BranchID, Payload: archived, Rev: rev, BaseRev: base})
+	return nil
+}
+
+// renameTitleMaxRunes 是手动改名的标题长度上限（防模型塞小作文进侧栏；超长截断不拒绝）。
+const renameTitleMaxRunes = 200
+
+// normalizeRenameTitle 归一手动改名标题：去空白、空拒绝、超长截断（Branch/Thread 共用）。
+func normalizeRenameTitle(title string) (string, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return "", fmt.Errorf("标题不能为空")
+	}
+	if r := []rune(title); len(r) > renameTitleMaxRunes {
+		title = string(r[:renameTitleMaxRunes])
+	}
+	return title, nil
+}
+
+// RenameThread 改 Thread/SubThread 标题：落盘 + bump rev + 发 thread.title_updated
+// （与 rewriteTitle 同事件范式，前端 refreshOne 即拿到新标题）。
+// Super 自身标题固定不可改；同名幂等成功不发事件；不存在回 ErrNotFound。
+func (e *Engine) RenameThread(threadID, title string) error {
+	title, err := normalizeRenameTitle(title)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	var branchID, parentID string
+	var baseRev, rev uint64
+	changed := false
+	if t, ok := e.threads[threadID]; ok {
+		if t.IsSuper() {
+			e.mu.Unlock()
+			return errSuperGuard("改名")
+		}
+		if t.Title != title {
+			t.Title = title
+			baseRev, rev = e.bumpRevLocked(threadID)
+			e.saveThreadLocked(t)
+			branchID, changed = t.BranchID, true
+		}
+	} else if s, ok := e.subThreads[threadID]; ok {
+		if s.Title != title {
+			s.Title = title
+			baseRev, rev = e.bumpRevLocked(threadID)
+			e.saveSubThreadLocked(s)
+			branchID, parentID, changed = s.BranchID, s.ParentThreadID, true
+		}
+	} else {
+		e.mu.Unlock()
+		return fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
+	}
+	e.mu.Unlock()
+	if changed {
+		e.bus.Publish(events.Event{Type: events.EventThreadTitleUpdated, ThreadID: threadID, ParentThreadID: parentID, BranchID: branchID, Payload: title, Rev: rev, BaseRev: baseRev})
+	}
 	return nil
 }
 

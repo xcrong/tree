@@ -31,6 +31,11 @@ var (
 	// 坏行必须被重建成自洽状态才能升级，但原字节要留痕供运维追溯，故单独一个桶，
 	// 不污染 thread_big 主数据（主数据必须是可解码的新行）。
 	bucketBigCorrupt = []byte("thread_big_corrupt")
+	// bucketSuperMemory / bucketSuperCalendar 是 Super Tree 的长期记忆与日历条目
+	// （见 super_store.go）：纯新增桶，旧代码打开新库只是多两个不认识的桶，
+	// 故不 bump stateSchemaVersion（布局兼容，降级不丢既有数据）。
+	bucketSuperMemory   = []byte("super_memory")
+	bucketSuperCalendar = []byte("super_calendar")
 )
 
 const (
@@ -192,7 +197,7 @@ func (s *StateStore) Close() error {
 
 func (s *StateStore) ensureBuckets() error {
 	return s.db.Update(func(tx *bbolt.Tx) error {
-		for _, name := range [][]byte{bucketThreads, bucketThreadBig, bucketBranches, bucketComments, bucketMeta, bucketBigCorrupt, bucketToolUse, bucketToolUseDaily, bucketTurnUse} {
+		for _, name := range [][]byte{bucketThreads, bucketThreadBig, bucketBranches, bucketComments, bucketMeta, bucketBigCorrupt, bucketToolUse, bucketToolUseDaily, bucketTurnUse, bucketSuperMemory, bucketSuperCalendar} {
 			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 				return fmt.Errorf("建桶 %s 失败: %w", name, err)
 			}

@@ -57,7 +57,7 @@
 .app.collapsed { grid-template-columns: 48px 1fr var(--panel-track); }
 /* 右侧终端面板占第三列（宽屏限定见下方 terminal 段的 media）：只把第三列从 0 伸到面板宽，底栏 1/-1 自动全宽 */
 .app.panel-open { --panel-track: var(--tree-panel-width, 440px); }
-.app.collapsed .brand-row, .app.collapsed .brand-search, .app.collapsed .inbox-wrap, .app.collapsed .sidebar-new, .app.collapsed .tree, .app.collapsed .archived-panel { display: none; }
+.app.collapsed .brand-row, .app.collapsed .super-wrap, .app.collapsed .brand-search, .app.collapsed .inbox-wrap, .app.collapsed .sidebar-new, .app.collapsed .tree, .app.collapsed .archived-panel { display: none; }
 .app.collapsed .sidebar { align-items: center; padding-top: var(--tree-space-3); }
 /* 收起轨容器（div，非旧 button）：展开态隐藏，收起态竖排图标钮 + 运行红点靠右缘居中列 */
 .sidebar-rail { display: none; }
@@ -135,6 +135,28 @@
 .status-dot-wrap:has(.unread-dot) .inflight-dot { top: auto; bottom: -1px; }
 /* 行状态树外壳：只负责 inline-flex 排版与整体压暗（cancelled .5 / archived .4 走 style 的 opacity） */
 .thread-icon { display: inline-flex; }
+/* Super Tree 置顶入口：常驻品牌行下（收起轨另有图标钮，collapsed 隐藏本块）。
+ * 本体叠 .tree-row 复用 hover/选中口径，这里只补按钮复位与大树+双行文案排版；
+ * 底色给一层 accent 软底与普通行区分总管身份，选中态仍走 .tree-row.active 全套。 */
+.super-wrap { padding: var(--tree-space-2) var(--tree-space-3) var(--tree-space-1); }
+.super-entry { width: 100%; gap: var(--tree-space-3); padding: var(--tree-space-2) var(--tree-space-3) var(--tree-space-2) var(--tree-space-2); border-top: none; border-right: none; border-bottom: none; font: inherit; color: inherit; text-align: left; cursor: pointer; background: var(--tree-accent-soft-bg); }
+.super-entry:hover { background: var(--tree-bg-hover); }
+/* 选中+hover 仍保 .tree-row.active 底（本规则在 hover 之后，同特异度靠序胜出，与普通行同口径） */
+.super-entry.active, .super-entry.active:hover { background: var(--tree-bg-active); }
+.super-entry:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: -2px; }
+.super-tree { display: inline-flex; align-items: flex-end; flex-shrink: 0; }
+.super-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.super-name { font-size: var(--tree-font-md); font-weight: 700; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.super-sub { font-size: var(--tree-font-2xs); line-height: 1.4; color: var(--tree-text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 入口状态点：等你紫/未读失败红/未读完成 accent/running 苔绿呼吸（色与收件箱、行未读点同口径） */
+.super-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--tree-accent); }
+.super-dot.is-waiting { background: var(--tree-status-waiting); }
+.super-dot.is-failed { background: var(--tree-status-danger); }
+.super-dot.is-unread { background: var(--tree-accent); }
+.super-dot.is-running { background: var(--tree-moss); animation: block-pulse 1.2s ease-in-out infinite; }
+/* 收起轨 Super 钮：选中态同 .tree-row.active 的底+草线；状态点压按钮右上角 */
+.rail-super.active { background: var(--tree-bg-active); box-shadow: inset 0 -2px 0 var(--tree-px-grass); }
+.super-dot-rail { position: absolute; top: 1px; right: 1px; box-shadow: 0 0 0 1px var(--tree-bg-panel); pointer-events: none; }
 
 /* ---- 中央 ---- */
 .main { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }

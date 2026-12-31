@@ -60,6 +60,9 @@ func (e *Engine) StateStore() *domain.StateStore {
 
 // CloseStateStore 释放状态库句柄（幂等；同目录共享计数由 domain 维护）。
 func (e *Engine) CloseStateStore() error {
+	// 日历 ticker 与状态库同生命周期（serve Shutdown 经此关闭）：先停 ticker，
+	// 防它在库关后还查到期投递。停后 EnsureSuperThread 可再启动。
+	e.stopSuperCalendar()
 	e.FlushToolUsage()
 	e.mu.Lock()
 	defer e.mu.Unlock()

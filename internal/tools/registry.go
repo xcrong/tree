@@ -354,6 +354,11 @@ func NewRegistry() *Registry {
 			"required": []string{"question", "options"},
 		},
 	})
+	// Super Tree 专属工具（tree_*/memory_*/calendar_*）：只下发给 Super 单例
+	// （domain 能力表 allowlist 门控，执行点在 engine/supertree.go 双向复核），
+	// 普通 Thread/SubThread 既看不到也调不了，codemode 内一律拒绝。
+	// 只读标记按「是否改变调度/存储状态」划分：list/read/search 纯读，其余为写（走审计）。
+	registerSuperTools(r)
 	// 描述只留固定文案并指向 <codemode> section：声明由 prompt 从注册表 schema 渲染，
 	// 本处再抄一份 TS 副本必然与 section 漂移，故禁止手写副本（section 是唯一真相源）。
 	r.Register(ToolDef{

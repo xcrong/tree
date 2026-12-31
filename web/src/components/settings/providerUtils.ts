@@ -1,7 +1,8 @@
 import { t } from "../../i18n";
 import type { ModelDetailDTO, ModelProfileDTO, ProviderModelsResult, ThreadKind } from "../../types";
 
-export const KINDS: ThreadKind[] = ["worker", "explorer", "reviewer"];
+// 工种默认只配 SubThread 三工种；super 是单例总管，模型走底栏 per-thread 绑定，不进默认模型页。
+export const KINDS: Array<Exclude<ThreadKind, "super">> = ["worker", "explorer", "reviewer"];
 export const PROVIDER_KINDS = ["chat", "responses", "anthropic"] as const;
 
 export type KeyTab = "secret" | "env" | "file";

@@ -12,7 +12,9 @@ import { liveKey, segKey, tailKey } from "../utils/streamKeys";
 import { splitSegs, type SegRange } from "../utils/segSplit";
 import { buildMsgNavItems } from "../utils/msgNav";
 import { SegView } from "./SegView";
+import PixelTree from "./PixelTree";
 import { TreeGrove } from "./TreeCursor";
+import { isSuperThread } from "../utils/superThread";
 import TailInput from "./TailInput";
 import SelectionQuote from "./SelectionQuote";
 import QuoteSourceHighlight from "./QuoteSourceHighlight";
@@ -23,6 +25,7 @@ import { useSegWindow, type SegWindow } from "../hooks/useSegWindow";
 import { Icon } from "./icons";
 import { useT } from "../i18n";
 import { showToast } from "../utils/toast";
+import shellStyles from "./shell.module.css";
 import streamStyles from "./stream.module.css";
 
 // 中央单文档（Notion 形）：纯 React 只读渲染 + 尾部 TipTap 输入。
@@ -567,10 +570,20 @@ export default function BlockStream({
   // 底部已有树林，不再叠第二份；非 running / 无尾块时才补这一份，拉到全量即收。
   const showSwitching = switching && !showLive;
 
+  // Super Tree 专属皮肤：树冠横幅 + 空状态自我介绍（汇报块 MVP 走 assistant markdown，不新增块类型）。
+  // 空状态只认全量已拉回的真空（messages=[]）；摘要态 undefined 是未加载，不抢先自我介绍。
+  const isSuper = isSuperThread(thread);
+  const showSuperEmpty = isSuper && thread.messages !== undefined && thread.messages.length === 0;
+
   return (
     <CommentsContext.Provider value={commentsCtx}>
     <div className={streamStyles.streamWithNav} ref={wrapRef}>
       <div className={streamStyles.stream}>
+        {isSuper && (
+          <div className={streamStyles.superBanner}>
+            <TreeGrove static label={t("Super Tree 树冠")} />
+          </div>
+        )}
         {/* 回父常驻小入口置标题区：流尾同款入口保留（出口须在读完处），这里补阅读起点一步可达。 */}
         {parentThread && (
           <button
@@ -584,13 +597,28 @@ export default function BlockStream({
             <Icon name="arrow-left" /> {t("父 Thread")}
           </button>
         )}
-        <h1 className={streamStyles.streamTitle}>{thread.title || thread.id}</h1>
+        <h1 className={streamStyles.streamTitle}>{thread.title || (isSuper ? "Super Tree" : thread.id)}</h1>
         {subSummary && subSummary.running + subSummary.failed > 0 && (
           <div className={streamStyles.subSummary}>
             {t("子任务 运行中 {running} · 失败 {failed}", { running: subSummary.running, failed: subSummary.failed })}
           </div>
         )}
-        <ThreadHistory thread={thread} segs={segs} childrenById={childrenById} onOpenThread={onOpenThread} onFork={onFork} win={win} onAnswerAsk={onAnswerAsk} />
+        {showSuperEmpty && (
+          <div className={shellStyles.brandHero}>
+            <span className={shellStyles.brandEmptyTree}><PixelTree kind="oak" scale={3} /></span>
+            <p className={shellStyles.brandHeroSlogan}>{t("我是 Super Tree，这片森林的总管")}</p>
+            <p className={shellStyles.brandHeroSub}>
+              {t("我不绑任何 Branch：所有 Branch 的进度我都看得见，也能替你派活、催办、汇总回报。")}
+            </p>
+            <ol className={shellStyles.brandHeroSteps}>
+              <li>{t("「汇总一下每个 Branch 的进展」")}</li>
+              <li>{t("「把这个需求派给合适的 Branch 去做」")}</li>
+              <li>{t("「谁卡住了？帮我催一下并回报」")}</li>
+            </ol>
+          </div>
+        )}
+        {/* Super 无 Branch 归属，分叉无处落（fork 继承 Branch），不给分叉入口 */}
+        <ThreadHistory thread={thread} segs={segs} childrenById={childrenById} onOpenThread={onOpenThread} onFork={isSuper ? undefined : onFork} win={win} onAnswerAsk={onAnswerAsk} />
         {/* 引用源文高亮：messages 引用或窗口挂载集合变化都重算，段重挂后源文高亮不丢。 */}
         <QuoteSourceHighlight messages={msgs} revision={win.revision} />
         {showLive && (

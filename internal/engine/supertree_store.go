@@ -1,0 +1,487 @@
+package engine
+
+import (
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/textutil"
+	"github.com/xcrong/tree/internal/tools"
+)
+
+// supertree_store.go：Super Tree 的长期记忆、日历提醒与事件通知。
+// 落盘走状态库 super_memory / super_calendar 两桶（domain/super_store.go）；
+// 无状态库（headless 单测）回落内存表，语义一致。superMu 串行化全部条目操作
+// （上限校验与写入同临界区），投递 WakeQueue 前先释放，防与 e.mu 嵌套。
+
+const (
+	// 记忆硬上限：超限响亮拒绝（模型须先 forget 旧条目），绝不静默淘汰。
+	superMemoryMaxEntries = 200
+	superMemoryMaxRunes   = 2000
+	// 日历硬上限与单条文本上限。
+	superCalendarMaxEntries = 100
+	superCalendarMaxRunes   = 500
+	// system 注入的记忆精简版：最近 N 条、总长上限（超出丢最旧并明示截断）。
+	superMemoryInjectMaxEntries = 20
+	superMemoryInjectMaxRunes   = 4000
+	// 日历 ticker 间隔：到期投递延迟 ≤30s 对提醒语义足够，省电省锁。
+	superCalendarTick = 30 * time.Second
+	// 通知去重集上限（FIFO 淘汰最旧键；事件本身只投一次，淘汰只影响极端重复调用）。
+	superNotifySeenMax = 256
+)
+
+// --- 记忆存取（superMu 内调用方负责串行；本组函数自带 superMu） ---
+
+func (e *Engine) superMemoryList() ([]domain.SuperMemoryEntry, error) {
+	if st := e.StateStore(); st != nil {
+		return st.ListSuperMemory()
+	}
+	e.superMu.Lock()
+	defer e.superMu.Unlock()
+	return append([]domain.SuperMemoryEntry(nil), e.superMem...), nil
+}
+
+func (e *Engine) runMemorySaveTool(args map[string]any) tools.Result {
+	text, err := superStringArg(args, "text")
+	if err != nil {
+		return superErrResult("memory_save %v", err)
+	}
+	text = strings.TrimSpace(text)
+	if n := len([]rune(text)); n > superMemoryMaxRunes {
+		return superErrResult("memory_save: text is %d chars, limit is %d; save one concise fact per call", n, superMemoryMaxRunes)
+	}
+	now := time.Now().UTC()
+	entry := domain.SuperMemoryEntry{ID: superNewID("mem"), Text: text, CreatedAt: now, UpdatedAt: now}
+	e.superMu.Lock()
+	defer e.superMu.Unlock()
+	if st := e.StateStore(); st != nil {
+		existing, lerr := st.ListSuperMemory()
+		if lerr != nil {
+			return superErrResult("memory_save failed: %v", lerr)
+		}
+		if len(existing) >= superMemoryMaxEntries {
+			return superErrResult("memory_save: memory is full (%d entries); memory_forget stale entries first", superMemoryMaxEntries)
+		}
+		if perr := st.PutSuperMemory(entry); perr != nil {
+			return superErrResult("memory_save failed: %v", perr)
+		}
+	} else {
+		if len(e.superMem) >= superMemoryMaxEntries {
+			return superErrResult("memory_save: memory is full (%d entries); memory_forget stale entries first", superMemoryMaxEntries)
+		}
+		e.superMem = append(e.superMem, entry)
+	}
+	return superJSONResult(map[string]any{"id": entry.ID, "saved": true})
+}
+
+func (e *Engine) runMemorySearchTool(args map[string]any) tools.Result {
+	query, err := tools.StringArg(args, "query", false)
+	if err != nil {
+		return superErrResult("memory_search %v", err)
+	}
+	entries, err := e.superMemoryList()
+	if err != nil {
+		return superErrResult("memory_search failed: %v", err)
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	matched := make([]domain.SuperMemoryEntry, 0, len(entries))
+	for _, en := range entries {
+		if q == "" || strings.Contains(strings.ToLower(en.Text), q) {
+			matched = append(matched, en)
+		}
+	}
+	total := len(matched)
+	// 最近优先回前 50 条（有界），total 明示全量命中数。
+	sort.Slice(matched, func(i, j int) bool { return matched[i].CreatedAt.After(matched[j].CreatedAt) })
+	if len(matched) > 50 {
+		matched = matched[:50]
+	}
+	items := make([]map[string]any, 0, len(matched))
+	for _, en := range matched {
+		items = append(items, map[string]any{
+			"id": en.ID, "text": en.Text, "createdAt": en.CreatedAt.UTC().Format(time.RFC3339),
+		})
+	}
+	return superJSONResult(map[string]any{"entries": items, "total": total})
+}
+
+func (e *Engine) runMemoryForgetTool(args map[string]any) tools.Result {
+	id, err := superStringArg(args, "id")
+	if err != nil {
+		return superErrResult("memory_forget %v (see memory_search)", err)
+	}
+	id = strings.TrimSpace(id)
+	e.superMu.Lock()
+	defer e.superMu.Unlock()
+	if st := e.StateStore(); st != nil {
+		deleted, derr := st.DeleteSuperMemory(id)
+		if derr != nil {
+			return superErrResult("memory_forget failed: %v", derr)
+		}
+		if !deleted {
+			return superErrResult("memory_forget: entry %s not found; use memory_search", id)
+		}
+	} else {
+		found := false
+		for i, en := range e.superMem {
+			if en.ID == id {
+				e.superMem = append(e.superMem[:i], e.superMem[i+1:]...)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return superErrResult("memory_forget: entry %s not found; use memory_search", id)
+		}
+	}
+	return superJSONResult(map[string]any{"id": id, "forgotten": true})
+}
+
+// superMemorySection 渲染注入 system 的记忆精简版（最近 N 条、总长有界，超限丢最旧）。
+// 读失败只 warn 回空：记忆是增强项，不能因它打挂整轮请求。
+func (e *Engine) superMemorySection() string {
+	entries, err := e.superMemoryList()
+	if err != nil {
+		slog.Warn("Super 记忆读取失败，本轮不注入", "err", err.Error())
+		return ""
+	}
+	if len(entries) == 0 {
+		return ""
+	}
+	// entries 已按 CreatedAt 升序：取最近 N 条，再按总长从最旧开始丢。
+	if len(entries) > superMemoryInjectMaxEntries {
+		entries = entries[len(entries)-superMemoryInjectMaxEntries:]
+	}
+	lines := make([]string, 0, len(entries))
+	total := 0
+	for _, en := range entries {
+		line := "- [" + en.ID + "] " + strings.Join(strings.Fields(en.Text), " ")
+		lines = append(lines, line)
+		total += len([]rune(line))
+	}
+	dropped := 0
+	for total > superMemoryInjectMaxRunes && len(lines) > 1 {
+		total -= len([]rune(lines[0]))
+		lines = lines[1:]
+		dropped++
+	}
+	var b strings.Builder
+	b.WriteString("<memory>\nLong-term memory you saved earlier (use memory_search for the full list, memory_save/memory_forget to maintain it):\n")
+	b.WriteString(strings.Join(lines, "\n"))
+	if dropped > 0 {
+		fmt.Fprintf(&b, "\n(%d older entries omitted here; memory_search to recall)", dropped)
+	}
+	b.WriteString("\n</memory>")
+	return b.String()
+}
+
+// --- 日历存取与到期投递 ---
+
+func (e *Engine) superCalendarList() ([]domain.SuperCalendarEntry, error) {
+	if st := e.StateStore(); st != nil {
+		return st.ListSuperCalendar()
+	}
+	e.superMu.Lock()
+	defer e.superMu.Unlock()
+	out := append([]domain.SuperCalendarEntry(nil), e.superCal...)
+	sort.Slice(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	return out, nil
+}
+
+func (e *Engine) runCalendarAddTool(args map[string]any) tools.Result {
+	atStr, err := superStringArg(args, "at")
+	if err != nil {
+		return superErrResult("calendar_add %v (RFC3339 with timezone)", err)
+	}
+	text, err := superStringArg(args, "text")
+	if err != nil {
+		return superErrResult("calendar_add %v", err)
+	}
+	repeat, err := tools.StringArg(args, "repeat", false)
+	if err != nil {
+		return superErrResult("calendar_add %v", err)
+	}
+	repeat = strings.TrimSpace(repeat)
+	if repeat != "" && repeat != "daily" && repeat != "weekly" {
+		return superErrResult("calendar_add: repeat must be \"\", \"daily\" or \"weekly\", got %q", repeat)
+	}
+	at, perr := time.Parse(time.RFC3339, strings.TrimSpace(atStr))
+	if perr != nil {
+		return superErrResult("calendar_add: at must be RFC3339 with timezone (e.g. 2027-01-01T09:00:00+08:00): %v", perr)
+	}
+	if !at.After(time.Now()) {
+		return superErrResult("calendar_add: at %s is not in the future", at.Format(time.RFC3339))
+	}
+	text = strings.TrimSpace(text)
+	if n := len([]rune(text)); n > superCalendarMaxRunes {
+		return superErrResult("calendar_add: text is %d chars, limit is %d", n, superCalendarMaxRunes)
+	}
+	entry := domain.SuperCalendarEntry{ID: superNewID("cal"), At: at.UTC(), Text: text, Repeat: repeat}
+	e.superMu.Lock()
+	defer e.superMu.Unlock()
+	if st := e.StateStore(); st != nil {
+		existing, lerr := st.ListSuperCalendar()
+		if lerr != nil {
+			return superErrResult("calendar_add failed: %v", lerr)
+		}
+		if len(existing) >= superCalendarMaxEntries {
+			return superErrResult("calendar_add: calendar is full (%d entries); calendar_cancel stale entries first", superCalendarMaxEntries)
+		}
+		if perr := st.PutSuperCalendar(entry); perr != nil {
+			return superErrResult("calendar_add failed: %v", perr)
+		}
+	} else {
+		if len(e.superCal) >= superCalendarMaxEntries {
+			return superErrResult("calendar_add: calendar is full (%d entries); calendar_cancel stale entries first", superCalendarMaxEntries)
+		}
+		e.superCal = append(e.superCal, entry)
+	}
+	return superJSONResult(map[string]any{
+		"id": entry.ID, "at": entry.At.Format(time.RFC3339), "repeat": entry.Repeat, "scheduled": true,
+	})
+}
+
+func (e *Engine) runCalendarListTool() tools.Result {
+	entries, err := e.superCalendarList()
+	if err != nil {
+		return superErrResult("calendar_list failed: %v", err)
+	}
+	items := make([]map[string]any, 0, len(entries))
+	for _, en := range entries {
+		items = append(items, map[string]any{
+			"id": en.ID, "at": en.At.UTC().Format(time.RFC3339), "text": en.Text, "repeat": en.Repeat,
+		})
+	}
+	return superJSONResult(map[string]any{"entries": items, "total": len(entries)})
+}
+
+func (e *Engine) runCalendarCancelTool(args map[string]any) tools.Result {
+	id, err := superStringArg(args, "id")
+	if err != nil {
+		return superErrResult("calendar_cancel %v (see calendar_list)", err)
+	}
+	id = strings.TrimSpace(id)
+	e.superMu.Lock()
+	defer e.superMu.Unlock()
+	if st := e.StateStore(); st != nil {
+		deleted, derr := st.DeleteSuperCalendar(id)
+		if derr != nil {
+			return superErrResult("calendar_cancel failed: %v", derr)
+		}
+		if !deleted {
+			return superErrResult("calendar_cancel: entry %s not found; use calendar_list", id)
+		}
+	} else {
+		found := false
+		for i, en := range e.superCal {
+			if en.ID == id {
+				e.superCal = append(e.superCal[:i], e.superCal[i+1:]...)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return superErrResult("calendar_cancel: entry %s not found; use calendar_list", id)
+		}
+	}
+	return superJSONResult(map[string]any{"id": id, "cancelled": true})
+}
+
+// superCalendarDue 是到期判定的单点函数（ticker/启动补投/测试共用，为将来假时钟注入留口）。
+func superCalendarDue(en domain.SuperCalendarEntry, now time.Time) bool {
+	return !en.At.After(now)
+}
+
+// superCalendarNext 算周期条目顺延后的下一次到期：从原 At 按周期步进到首个未来时刻
+// （离线错过的多期只补投一次，不连环补投）。非周期回零值。
+func superCalendarNext(en domain.SuperCalendarEntry, now time.Time) time.Time {
+	var step time.Duration
+	switch en.Repeat {
+	case "daily":
+		step = 24 * time.Hour
+	case "weekly":
+		step = 7 * 24 * time.Hour
+	default:
+		return time.Time{}
+	}
+	next := en.At
+	for !next.After(now) {
+		next = next.Add(step)
+	}
+	return next
+}
+
+// checkSuperCalendar 查到期条目并投递：一次性删除、周期顺延后，经 WakeQueue 投
+// done 块（Args="calendar"，仿 bg exec 的 Args 分类）唤醒 Super。
+// 先落盘删除/顺延再投递：崩在两者之间至多丢一条提醒，绝不重复投递。
+// now 由调用方传入（ticker 传 time.Now，测试直调传固定时刻，不 sleep 猜时序）。
+func (e *Engine) checkSuperCalendar(now time.Time) {
+	superID := e.superThreadID()
+	if superID == "" {
+		return
+	}
+	e.superMu.Lock()
+	var due []domain.SuperCalendarEntry
+	if st := e.StateStore(); st != nil {
+		entries, err := st.ListSuperCalendar()
+		if err != nil {
+			e.superMu.Unlock()
+			slog.Warn("Super 日历读取失败", "err", err.Error())
+			return
+		}
+		for _, en := range entries {
+			if !superCalendarDue(en, now) {
+				continue
+			}
+			due = append(due, en)
+			if next := superCalendarNext(en, now); !next.IsZero() {
+				en.At = next
+				if perr := st.PutSuperCalendar(en); perr != nil {
+					slog.Warn("Super 日历顺延落盘失败", "id", en.ID, "err", perr.Error())
+				}
+			} else if _, derr := st.DeleteSuperCalendar(en.ID); derr != nil {
+				slog.Warn("Super 日历删除落盘失败", "id", en.ID, "err", derr.Error())
+			}
+		}
+	} else {
+		kept := e.superCal[:0]
+		for _, en := range e.superCal {
+			if !superCalendarDue(en, now) {
+				kept = append(kept, en)
+				continue
+			}
+			due = append(due, en)
+			if next := superCalendarNext(en, now); !next.IsZero() {
+				en.At = next
+				kept = append(kept, en)
+			}
+		}
+		e.superCal = kept
+	}
+	e.superMu.Unlock()
+	for _, en := range due {
+		text := fmt.Sprintf("[Calendar reminder due %s] %s", en.At.UTC().Format(time.RFC3339), en.Text)
+		if en.Repeat != "" {
+			text += fmt.Sprintf("\n(repeats %s; next occurrence already scheduled — calendar_list to review, calendar_cancel to stop)", en.Repeat)
+		}
+		if !e.enqueueWake(superID, domain.Block{Kind: "done", Name: en.ID, Args: "calendar", Text: text}) {
+			slog.Warn("Super 日历提醒投递被丢弃", "id", en.ID, "super", superID)
+		}
+	}
+}
+
+// startSuperCalendar 启动日历 ticker（幂等）并立即补投一次 overdue：
+// EnsureSuperThread 后调用，启动时离线期间到期的条目当场补投。
+// 生命周期：stopSuperCalendar 由 CloseStateStore（serve Shutdown 路径）调用；
+// 停后可再 start（SetStoreDir 换库等场景），不做一次性 sync.Once 锁死。
+func (e *Engine) startSuperCalendar() {
+	e.superMu.Lock()
+	if e.superCalStop != nil {
+		e.superMu.Unlock()
+		e.checkSuperCalendar(time.Now())
+		return
+	}
+	stop := make(chan struct{})
+	e.superCalStop = stop
+	e.superMu.Unlock()
+	go func() {
+		ticker := time.NewTicker(superCalendarTick)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case now := <-ticker.C:
+				e.checkSuperCalendar(now)
+			}
+		}
+	}()
+	e.checkSuperCalendar(time.Now())
+}
+
+// stopSuperCalendar 停日历 ticker（幂等；CloseStateStore 调用）。
+func (e *Engine) stopSuperCalendar() {
+	e.superMu.Lock()
+	defer e.superMu.Unlock()
+	if e.superCalStop != nil {
+		close(e.superCalStop)
+		e.superCalStop = nil
+	}
+}
+
+// --- 事件通知：顶层 Thread 失败 / needsUser 时唤醒 Super ---
+
+// superNotifyOnce 记事件键并判是否首次（有界 FIFO 淘汰，防重复投递同一事件）。
+func (e *Engine) superNotifyOnce(key string) bool {
+	e.superMu.Lock()
+	defer e.superMu.Unlock()
+	if e.superNotifySeen == nil {
+		e.superNotifySeen = map[string]bool{}
+	}
+	if e.superNotifySeen[key] {
+		return false
+	}
+	e.superNotifySeen[key] = true
+	e.superNotifyOrder = append(e.superNotifyOrder, key)
+	for len(e.superNotifyOrder) > superNotifySeenMax {
+		delete(e.superNotifySeen, e.superNotifyOrder[0])
+		e.superNotifyOrder = e.superNotifyOrder[1:]
+	}
+	return true
+}
+
+// notifySuper 投一条 done 块进 Super 的 WakeQueue（Args 分类同 bg exec 口径）。
+// Super 不存在时静默丢弃：通知不隐式创建单例（创建只走 EnsureSuperThread，
+// 免得普通 Thread 的失败在 headless/未装配场景里凭空拉起总管 turn）。
+// succeeded 不投（MVP 口径）：成功是常态，逐条唤醒会烧总管轮次；用户问起时
+// 总管 tree_list/tree_read 现查即可。只投需要总管动作的 failed 与 needsUser。
+func (e *Engine) notifySuper(key, name, args, text string) {
+	superID := e.superThreadID()
+	if superID == "" || superID == name {
+		return // super 自身事件不投（防自唤醒环）
+	}
+	if !e.superNotifyOnce(key) {
+		return
+	}
+	if !e.enqueueWake(superID, domain.Block{Kind: "done", Name: name, Args: args, Text: textutil.TruncRunes(text, 1000)}) {
+		slog.Warn("Super 事件通知投递被丢弃", "super", superID, "name", name, "args", args)
+	}
+}
+
+// notifySuperThreadFailed 在顶层 Thread 终态 failed 落盘后调用（loop_run 失败出口）。
+// rev 进去重键：同一 Thread 日后再次失败是新事件，照投。
+func (e *Engine) notifySuperThreadFailed(threadID string, rev uint64, payload string) {
+	e.mu.Lock()
+	t, ok := e.threads[threadID]
+	if !ok || t.IsSuper() {
+		e.mu.Unlock()
+		return
+	}
+	title := t.Title
+	e.mu.Unlock()
+	text := fmt.Sprintf("[Thread failed] %s (%s) ended in failure: %s\nRead it with tree_read, then re-dispatch with a corrected brief, steer it, or escalate to the user with ask_user if a decision is needed.",
+		threadID, title, textutil.TruncRunes(strings.TrimSpace(payload), 300))
+	e.notifySuper(fmt.Sprintf("failed:%s:%d", threadID, rev), threadID, "thread_failed", text)
+}
+
+// notifySuperNeedsUser 在 PendingAsk 落盘后调用（ask.go 挂起出口）：
+// askID 进去重键，同一问题只投一次。
+func (e *Engine) notifySuperNeedsUser(threadID string, pending *domain.PendingAsk) {
+	if pending == nil {
+		return
+	}
+	e.mu.Lock()
+	t, ok := e.threads[threadID]
+	if !ok || t.IsSuper() {
+		e.mu.Unlock()
+		return
+	}
+	title := t.Title
+	e.mu.Unlock()
+	text := fmt.Sprintf("[Thread needs user] %s (%s) is waiting on a user decision: %s\nThe user answers on that Thread's card; do not answer for them. If it stays unanswered, remind the user concisely.",
+		threadID, title, textutil.TruncRunes(pending.Question, 300))
+	e.notifySuper("needs_user:"+pending.ID, threadID, "thread_needs_user", text)
+}

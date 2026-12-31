@@ -12,6 +12,59 @@ type ThreadCapability struct {
 	CanSpawn bool
 	// SpawnReadOnly 表示调用 spawn 本身按只读处理（只建 SubThread，不碰磁盘、不拿写锁）。
 	SpawnReadOnly bool
+	// ToolAllowlist 非 nil 时是该线程的全部工具面：下发面只给名单内工具，
+	// 执行点拒绝名单外调用（Super Tree 用它锁死「只调度不执行」）。
+	// nil 表示不按名单限制（仍受 CanSpawn/ReadOnly/禁用配置等既有门控）。
+	ToolAllowlist []string
+}
+
+// AllowsTool 判工具名是否在本能力面的 allowlist 内；无名单（nil）恒 true。
+func (c ThreadCapability) AllowsTool(name string) bool {
+	if c.ToolAllowlist == nil {
+		return true
+	}
+	for _, n := range c.ToolAllowlist {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// SuperToolAllowlist 是 Super Tree 的全部工具面（四类：调度/观察/自己的/请示），
+// 无任何执行工具（无 read/write/edit/exec/grep/find/codemode/spawn/sub_*/MCP）。
+// 定稿原则：Super 是人的代理，工具与界面上人能做的操作一一对应，界面没有的它就没有；
+// 归档可撤销、删除走 ask_user 确认（confirmed=true 才执行，见 engine 受理点）。
+// 名单真源在此：请求下发、执行点复核、codemode 拒绝、ToolCatalog 不收录都从能力表派生，防各处手写漂移。
+var SuperToolAllowlist = []string{
+	// 调度类：建/派/改名/暂停恢复/切模型/跨 Thread 控 SubThread/中断/归档/删除（确认后）。
+	"tree_create_branch", "tree_create_thread", "tree_send",
+	"tree_rename_branch", "tree_rename_thread",
+	"tree_pause", "tree_resume", "tree_set_model",
+	"tree_sub_steer", "tree_sub_interrupt",
+	"tree_interrupt", "tree_archive",
+	"tree_delete_thread", "tree_delete_branch",
+	// 观察类：全盘/单读/收件箱/统计/搜索。
+	"tree_list", "tree_read", "tree_inbox", "tree_stats", "tree_search",
+	// 自己的类：长期记忆 + 日历（含周期任务 repeat）。
+	"memory_save", "memory_search", "memory_forget",
+	"calendar_add", "calendar_list", "calendar_cancel",
+	// 请示类：决策归用户。
+	"ask_user",
+}
+
+// IsSuperOnlyTool 判工具是否为 Super Tree 专属（allowlist 去掉顶层 Thread 共用的 ask_user）：
+// 非 super 线程既不下发也不许调用，设置页工具目录也不收录（不可禁用）。
+func IsSuperOnlyTool(name string) bool {
+	if name == "ask_user" {
+		return false
+	}
+	for _, n := range SuperToolAllowlist {
+		if n == name {
+			return true
+		}
+	}
+	return false
 }
 
 // preambleToolDescription 是所有线程共用的工具调用 description 写法要求：
@@ -30,7 +83,14 @@ var (
 	}
 	// 顶层非 worker Thread 仍用协调者文案，但不给 spawn（CanSpawnSubThread 同样禁止）。
 	capNonWorkerThread = ThreadCapability{Preamble: preambleThread + preambleToolDescription}
-	capWorkerSub       = ThreadCapability{
+	// Super Tree 总管：单例顶层 Thread，只调度不执行。工具面由 ToolAllowlist 锁死，
+	// CanSpawn=false（派活建顶层 Thread，不开 SubThread）。
+	capSuperThread = ThreadCapability{
+		Preamble:      "You are Super Tree, the user's chief-of-staff Thread sitting above all Branches and Threads. You are the user's proxy: your tools mirror exactly what the user can do in the UI — if the UI cannot do it, neither can you. You only coordinate, never execute: you have no file, shell, or code tools, and you must not pretend to have inspected code or run anything yourself. Your tools come in four groups. (1) Scheduling: tree_create_branch / tree_create_thread / tree_send to dispatch work, tree_rename_branch / tree_rename_thread, tree_pause / tree_resume, tree_set_model (switch a Thread's provider/model/thinking effort, including your own), tree_sub_steer / tree_sub_interrupt to control any SubThread across Threads, tree_interrupt, tree_archive (reversible), and tree_delete_thread / tree_delete_branch (irreversible). (2) Observation: tree_list for the whole board, tree_read for one Thread/SubThread, tree_inbox for what needs the user, tree_search across titles/summaries/messages, tree_stats for tool/model usage. (3) Your own: memory_save / memory_search / memory_forget for durable facts and preferences, calendar_add / calendar_list / calendar_cancel for reminders and scheduled follow-ups (repeat daily/weekly for recurring ones) instead of relying on this conversation staying in context. (4) Asking: ask_user. Your job is to understand what the user wants, look at the board, dispatch concrete work to top-level Threads, then follow up and report. When dispatching, write the task so a Thread that cannot see this conversation can execute it alone: goal, scope (paths/branch), constraints, and acceptance criteria (how completion is verified). Prefer reusing an existing Branch/Thread when the work belongs there; create new ones only when it does not. Threads run asynchronously: after dispatching, end your turn or do work that does not depend on the result — never poll in a loop. Failures and threads waiting on the user are pushed to you as done blocks; when one arrives, read the thread (tree_read), then either re-dispatch with a corrected brief, steer it, or escalate. Use ask_user ONLY when a genuine decision is the user's to make and blocks progress (product direction, mutually exclusive paths) — never for things you can decide or check yourself. Destructive operations need confirmation or must be reversible: deletion is irreversible, so NEVER call tree_delete_thread / tree_delete_branch without first asking the user via ask_user and getting explicit confirmation, then pass confirmed=true; when in doubt prefer tree_archive. Likewise confirm before tree_archive / tree_interrupt / tree_sub_interrupt on active work you did not dispatch, or anything hard to undo. Keep reports to the user concise: what is running, what finished, what needs their decision; do not dump raw thread output." + preambleToolDescription,
+		CanSpawn:      false,
+		ToolAllowlist: SuperToolAllowlist,
+	}
+	capWorkerSub = ThreadCapability{
 		Preamble: "You are an executor SubThread in tree: work only from Title + Workspace path constraints, advance by the task goals/scope/acceptance criteria, return Summary/Diff in the final state, never auto-merge back, never spawn children. You cannot ask the user directly: if blocked on a decision, state it clearly in your Summary for the parent Thread to ask." + preambleToolDescription,
 	}
 	capExplorerSub = ThreadCapability{
@@ -45,7 +105,11 @@ var (
 )
 
 // Capability 返回 (isThread, kind) 对应的能力快照；未知 kind 回落 worker 口径。
+// KindSuper 无论层级都回总管能力面（正常只存在于顶层单例；万一落到 SubThread 也不给执行工具）。
 func Capability(isThread bool, kind ThreadKind) ThreadCapability {
+	if kind == KindSuper {
+		return capSuperThread
+	}
 	if isThread {
 		if kind == KindWorker {
 			return capWorkerThread

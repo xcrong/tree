@@ -187,6 +187,8 @@ const branch: Branch = { id: "br_1", title: "B1", threadIds: ["th_1"], activeThr
 const eventHandlers: { onEvent?: (ev: StreamEvent) => void; onResync?: (a: { cursor: string; reason: string }) => void } = {};
 let getThreadImpl: (id: string) => Promise<Thread> = async () => full("th_1");
 let branchThreadsImpl: (branchId: string) => Promise<{ data: Thread[]; cursor: string }> = async () => ({ data: [], cursor: "e-1" });
+// resync 单独对账 Super Tree；缺省模拟拉取失败降级（保留本地份），需要真值的测试自行覆写。
+let getSuperImpl: () => Promise<Thread> = async () => { throw new Error("no super in test"); };
 const getThreadCalls: string[] = [];
 
 // 保留真模块的其余导出（尤其 toBlock），避免 bun test 同进程内污染其他测试文件。
@@ -195,6 +197,7 @@ mock.module("../api/client.ts", () => ({
   saveThreadDraft: async () => {},
   getThread: (id: string) => { getThreadCalls.push(id); return getThreadImpl(id); },
   listBranches: async () => [branch],
+  getSuper: () => getSuperImpl(),
   subscribeEvents: (h: typeof eventHandlers) => { Object.assign(eventHandlers, h); return () => {}; },
   listBranchThreadsSnapshot: (bid: string) => branchThreadsImpl(bid),
 }));
@@ -265,6 +268,7 @@ beforeEach(() => {
   getThreadCalls.length = 0;
   branchThreadsImpl = async () => ({ data: [], cursor: "e-1" });
   getThreadImpl = async (id) => full(id);
+  getSuperImpl = async () => { throw new Error("no super in test"); };
 });
 
 describe("useLiveFeed 缺陷1 resync 驻留合并与补拉", () => {
@@ -297,7 +301,7 @@ describe("useLiveFeed 缺陷1 resync 驻留合并与补拉", () => {
     branchThreadsImpl = async () => ({ data: [summaryOf(fresh, 6)], cursor: "e-2" });
     getThreadImpl = async () => fresh;
     eventHandlers.onResync?.({ cursor: "e-1", reason: "test" });
-    await flush(); await flush(); await flush();
+    await flush(); await flush(); await flush(); await flush();
     expect(getThreadCalls).toEqual(["th_1"]);
     expect(app.threads[0].wakeQueue).toEqual([{ name: "new" }]);
     expect(app.threads[0].runningBgJobs ?? 0).toBe(0);
@@ -315,10 +319,30 @@ describe("useLiveFeed 缺陷1 resync 驻留合并与补拉", () => {
     branchThreadsImpl = async () => ({ data: [summaryOf(local, 5)], cursor: "e-2" });
     getThreadImpl = async () => restored;
     eventHandlers.onResync?.({ cursor: "e-1", reason: "test" });
-    await flush(); await flush(); await flush();
+    await flush(); await flush(); await flush(); await flush();
     expect(getThreadCalls).toEqual(["th_1"]);
     expect(app.threads[0].wakeQueue).toEqual(restored.wakeQueue);
     expect(app.threads[0].bgJobs).toEqual(restored.bgJobs);
+  });
+
+  test("Super Tree（branchId=\"\"）不被 resync 误摘，摘要真值并入对账；拉取失败保留本地份", async () => {
+    const local = full("th_1");
+    const superLocal = summaryOf(full("th_super", { kind: "super", branchId: "", title: "Super Tree", status: "running" }));
+    const app = mount([local, superLocal]);
+    app.loaded.add("br_1");
+    branchThreadsImpl = async () => ({ data: [summaryOf(local, 5)], cursor: "e-2" });
+    getSuperImpl = async () => ({ ...superLocal, status: "succeeded", unread: true, rev: 6 });
+    eventHandlers.onResync?.({ cursor: "e-1", reason: "test" });
+    await flush(); await flush(); await flush(); await flush();
+    const sup = app.threads.find((t) => t.id === "th_super");
+    expect(sup?.status).toBe("succeeded");
+    expect(sup?.unread).toBe(true);
+
+    // 拉取失败（缺省降级）：本地 Super 保留，不因 branchId 不在存活 Branch 集被摘。
+    getSuperImpl = async () => { throw new Error("super down"); };
+    eventHandlers.onResync?.({ cursor: "e-2", reason: "test" });
+    await flush(); await flush(); await flush(); await flush();
+    expect(app.threads.some((t) => t.id === "th_super")).toBe(true);
   });
 });
 

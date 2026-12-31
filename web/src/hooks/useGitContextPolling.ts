@@ -15,11 +15,14 @@ export function useGitContextPolling({
   online,
   selectedThreadId,
   gate,
+  gitEnabled = true,
 }: {
   online: boolean;
   selectedThreadId: string;
   /** App 层共享写操作闸门：底栏推拉与 GitView 写操作互斥（后端同 workspace 串行，防并发撞 409）。 */
   gate: GitBusyGate;
+  /** 选中 Thread 无 workspace（如 Super Tree）时关 git 轮询，底栏 git 段恒隐藏；容量树轮询不受影响。 */
+  gitEnabled?: boolean;
 }) {
   // 底栏 git 一眼状态：按选中 Thread id 轮询 GET /api/threads/{id}/git（后端 3s 缓存，前端 5s 一轮）。
   // 非仓/离线/未选中置 null 即隐藏该段；失败静默不清旧值，避免同一 Thread 底栏闪烁。
@@ -27,7 +30,7 @@ export function useGitContextPolling({
   // 切 Thread 时 tid 不匹配即视为无数据，等新一轮收敛：不把 A 的分支/计数/推拉按钮挂到 B 上。
   const [gitSnap, setGitSnap] = useState<{ tid: string; v: GitStatusInfo | null }>({ tid: "", v: null });
   const gitStatus =
-    online && selectedThreadId ? snapshotForThread(gitSnap, selectedThreadId) : null;
+    online && gitEnabled && selectedThreadId ? snapshotForThread(gitSnap, selectedThreadId) : null;
   // 底栏容量树：选中变化即拉一次 + 5s 轮询 GET /api/threads/{id}/context（后端即将提供）。
   // 未就绪/离线/未选中置 null（空心树 + “—”）；失败不清旧值，同样只限同一 Thread 防闪烁。
   const [ctxSnap, setCtxSnap] = useState<{ tid: string; v: ContextInfo | null }>({ tid: "", v: null });
@@ -42,7 +45,7 @@ export function useGitContextPolling({
   // 底栏 git 轮询：选中变化即刷一次 + 5s 一轮 + 窗口聚焦刷（切回来看最新）。
   // 后端按 path 3s 缓存，大仓也不轰；tool 跑完/切分支靠下一轮收敛，不另订阅 SSE。
   // 失败不清旧值（比如 git 二进制缺失的瞬间抖动），下轮再试。页面隐藏由 usePolling 统一跳过。
-  usePolling(online && !!selectedThreadId, 5000, selectedThreadId, (current) => {
+  usePolling(online && gitEnabled && !!selectedThreadId, 5000, selectedThreadId, (current) => {
     getGitStatus(selectedThreadId)
       .then((g) => { if (current()) setGitSnap({ tid: selectedThreadId, v: g.isGit ? g : null }); })
       .catch((e) => log.warn("app.git_status_poll_failed", "Git 状态轮询失败，保留旧值 thread=" + selectedThreadId, e));

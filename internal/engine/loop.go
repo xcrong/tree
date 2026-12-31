@@ -167,6 +167,19 @@ type Engine struct {
 	btwMu   sync.Mutex
 	btwRuns map[string]*btwRun
 	btwMem  map[string]map[string]domain.BtwRecord
+
+	// Super Tree 运行时态（见 supertree.go / supertree_store.go）：
+	// superSeed 是新建 Thread 的缺省绑定种子（master 优先、回落全局默认，serve 经
+	// providerctl.GetDefaults 注入）；superMu 护记忆/日历的内存兜底表、日历 ticker
+	// 启停与通知去重集，与 e.mu 不嵌套持有（取数后释放再投递 WakeQueue）。
+	superSeedMu      sync.RWMutex
+	superSeed        func() ProviderRef
+	superMu          sync.Mutex
+	superMem         []domain.SuperMemoryEntry   // 无状态库时的记忆兜底（有库走 super_memory 桶）
+	superCal         []domain.SuperCalendarEntry // 无状态库时的日历兜底（有库走 super_calendar 桶）
+	superCalStop     chan struct{}               // 日历 ticker 停止信号（nil=未跑）
+	superNotifySeen  map[string]bool             // 已投递的失败/needsUser 事件键（防重复投递）
+	superNotifyOrder []string                    // 去重集 FIFO 序（有界淘汰）
 }
 
 // runLoop 无迭代上限：直到无工具调用成功、provider 失败或取消才退出。

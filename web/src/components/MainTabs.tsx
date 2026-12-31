@@ -18,6 +18,7 @@ export default function MainTabs({
   onAddTerminal,
   onOpenFiles,
   canAddTerminal = true,
+  threadOnly = false,
   rightPanelOpen = false,
   onToggleRightPanel,
   canToggleRightPanel = true,
@@ -29,6 +30,8 @@ export default function MainTabs({
   onAddTerminal: () => void;
   onOpenFiles: () => void;
   canAddTerminal?: boolean;
+  /** Super Tree 无 Branch/workspace：只留 Thread 文档，藏 diff/files/terminal 与 ＋ 菜单、右面板开关。 */
+  threadOnly?: boolean;
   // 右侧终端面板开关（宽屏才显示，样式见 styles.css）：开时编辑器同屏看终端，关时回纯主区。
   rightPanelOpen?: boolean;
   onToggleRightPanel?: () => void;
@@ -128,10 +131,11 @@ export default function MainTabs({
   return (
     <nav className={shellStyles.mainTabs} aria-label={t("主视图")}>
       {renderTab("thread", t("Thread"), false)}
-      {tabs.diff ? renderTab("diff", t("Git"), true, diffStat) : null}
-      {tabs.files ? renderTab("files", t("文件"), true) : null}
+      {!threadOnly && tabs.diff ? renderTab("diff", t("Git"), true, diffStat) : null}
+      {!threadOnly && tabs.files ? renderTab("files", t("文件"), true) : null}
       {/* 多终端 Tab 各是独立 shell（实例键 tab:terminal:N，后端按 slot 分实例）；标题按当前位置编号。 */}
-      {tabs.terminals.map((id, i) => renderTab(id, i === 0 ? t("终端") : t("终端 {n}", { n: i + 1 }), true))}
+      {!threadOnly && tabs.terminals.map((id, i) => renderTab(id, i === 0 ? t("终端") : t("终端 {n}", { n: i + 1 }), true))}
+      {!threadOnly && (
       <div
         className={styles.mainTabAddWrap}
         ref={addWrapRef}
@@ -190,6 +194,7 @@ export default function MainTabs({
           </div>
         ) : null}
       </div>
+      )}
       {/* 右侧钮组整体靠右：组级 auto 边距与单钮渲染无关，终端钮/全屏钮任一不渲染另一钮仍贴右端 */}
       <div className={shellStyles.mainTabsActions}>
         {document.fullscreenEnabled ? (
@@ -204,7 +209,7 @@ export default function MainTabs({
             <Icon name={isFullscreen ? "minimize" : "maximize"} strokeWidth={2} />
           </button>
         ) : null}
-        {onToggleRightPanel ? (
+        {!threadOnly && onToggleRightPanel ? (
           <button
             type="button"
             className={`${shellStyles.mainTabPanelToggle}${rightPanelOpen ? ` ${shellStyles.isActive}` : ""}`}

@@ -41,7 +41,7 @@ export default function DefaultsSection({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const t = useT();
-  const kindMeta: Record<ThreadKind, { title: string; desc: string }> = {
+  const kindMeta: Record<Exclude<ThreadKind, "super">, { title: string; desc: string }> = {
     worker: { title: t("Worker（执行）"), desc: t("改代码") },
     explorer: { title: t("Explorer（调研）"), desc: t("检索与探索") },
     reviewer: { title: t("Reviewer（评审）"), desc: t("审查代码") },

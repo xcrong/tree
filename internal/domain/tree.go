@@ -341,6 +341,22 @@ const (
 	KindReviewer ThreadKind = "reviewer" // 审 Diff，出 verdict，不自动合回
 )
 
+// KindSuper 是 Super Tree 的特殊工种：单例顶层 Thread（BranchID 空、无 Workspace），
+// 只调度不执行（工具面见 capability.go 的 capSuperThread allowlist）。
+// 故意不进 AllThreadKinds/ValidThreadKind 白名单：spawn 的 kind enum、工种默认配置
+// 与设置页都由白名单派生，super 混进去会泄漏成「可派发/可配置的普通工种」；
+// 它只能由 engine.EnsureSuperThread 幂等创建，落盘值 "super" 读盘原样保留。
+const KindSuper ThreadKind = "super"
+
+// SuperThreadTitle 是 Super Tree 单例的固定标题。
+const SuperThreadTitle = "Super Tree"
+
+// IsSuperKind 判工种是否为 Super Tree。
+func IsSuperKind(k ThreadKind) bool { return k == KindSuper }
+
+// IsSuper 判本 Thread 是否为 Super Tree 单例。
+func (t *Thread) IsSuper() bool { return t != nil && t.Kind == KindSuper }
+
 // LegacyKindScout 是只读工种改名前的历史落盘值（scout→explorer），
 // 只在读盘时迁移，不属合法工种白名单（前端/接口仍拒收 scout）。
 const LegacyKindScout ThreadKind = "scout"
@@ -509,7 +525,11 @@ func (s *SubThread) ValidateSubThread() error {
 
 // CanSpawnSubThread: only worker can spawn children; explorer/reviewer are denied.
 // Archived Threads cannot spawn (must unarchive first).
+// Super Tree 显式拒绝：它派活走 tree_create_thread 建顶层 Thread，不开 SubThread（三层锁死）。
 func (t *Thread) CanSpawnSubThread() error {
+	if t.IsSuper() {
+		return fmt.Errorf("Super Tree cannot spawn SubThreads; use tree_create_thread to dispatch a top-level Thread")
+	}
 	if t.Status == StatusArchived {
 		return fmt.Errorf("Archived threads cannot spawn children, unarchive first")
 	}

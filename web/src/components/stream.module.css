@@ -15,6 +15,15 @@
  * 贴底跟随时浏览器的 scroll anchoring 会和手动 follow 互相补偿（一个把位置往下锚、一个到底），
  * 两头抢就出现 2~8px 来回抖；非流式阅读历史时保留 anchoring，视口上方内容变化不跳位。 */
 .scroll.streaming { overflow-anchor: none; }
+/* Super Tree 专属文档背景：树冠氛围淡底（苔绿 ok-bg 椭圆光晕 + accent 软底渐隐），
+ * 色全走 token 深浅两模式自适应；只染滚动容器，正文排版与普通 Thread 一致。 */
+.scroll.scroll-super {
+  background:
+    radial-gradient(ellipse 75% 280px at 50% -80px, var(--tree-status-ok-bg), transparent 70%),
+    linear-gradient(180deg, var(--tree-accent-soft-bg), transparent 260px);
+}
+/* Super 树冠横幅：标题上方一整行静态像素树排（TreeGrove static，无生长动画） */
+.super-banner { margin-bottom: calc(var(--tree-space-2) * -1); }
 
 /* 流：单列全宽左对齐，无气泡；顶部留白属于内容，不占 sticky 的滚动容器顶部。 */
 .stream { display: flex; flex-direction: column; gap: var(--tree-space-4); max-width: 860px; padding-top: var(--tree-space-5); }

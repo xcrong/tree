@@ -14,7 +14,9 @@ export type Status =
   | "suspended"
   | "archived";
 
-export type ThreadKind = "worker" | "explorer" | "reviewer";
+// worker/explorer/reviewer 是 SubThread 工种；super 是单例特殊顶层 Thread（Super Tree 总管，
+// branchId=""、workspaces=[]、不归属任何 Branch，GET /api/super 取其摘要，其余端点复用普通 Thread）。
+export type ThreadKind = "worker" | "explorer" | "reviewer" | "super";
 
 // 后端 Block.Kind：text | reasoning | reasoning_summary | toolcall | toolresult | dispatch | done | image
 //（dispatch=父 Thread 派发给 SubThread的首条指令，按 user 文本透传；done=子终态回父的一行完成提示，Name=SubThread ID供跳转，Text=完整结果供 provider 消费，展示层默认只显首行、展开卡显回报正文）。
@@ -439,7 +441,7 @@ export interface AskOption {
 // WakeQueue：SubThread 终态回调 FIFO，父 turn 跑完后逐条起新 turn 消费。
 export interface WakeQueueItem {
   name: string;
-  source?: "subthread" | "exec" | "user";
+  source?: "subthread" | "exec" | "user" | "calendar" | "thread_failed" | "thread_needs_user";
   /** 唤醒块首行，可能缺失/很长，展示层按缺失处理并自行截断。 */
   label?: string;
 }

@@ -25,20 +25,45 @@ func IsArgError(err error) bool {
 // toolArgShapes 是各工具期望参数形状的一行说明：参数报错时附在尾部，
 // 让弱模型照形状重发，而不是原样重试到轮次耗尽（Oppi/OpenClaw 轨迹教训）。
 var toolArgShapes = map[string]string{
-	"read":          `{"description":"…","path":"…","offset":1,"limit":2000}`,
-	"ls":            `{"description":"…","path":"…","limit":500}`,
-	"write":         `{"description":"…","path":"…","content":"…"}`,
-	"edit":          `{"description":"…","path":"…","edits":[{"oldText":"<exact text>","newText":"<replacement>"}]}`,
-	"exec":          `{"description":"…","cmd":"…","cwd":"…","timeout":60,"background":false}`,
-	"grep":          `{"description":"…","pattern":"…","path":"…","glob":"…","ignoreCase":false,"literal":false,"context":0,"limit":100}`,
-	"find":          `{"description":"…","pattern":"<glob>","path":"…","limit":1000}`,
-	"spawn":         `{"description":"…","task":"…","title":"…","kind":"worker|explorer|reviewer"}`,
-	"sub_list":      `{"description":"…"}`,
-	"sub_steer":     `{"description":"…","subthreadId":"…","message":"…"}`,
-	"sub_interrupt": `{"description":"…","subthreadId":"…"}`,
-	"sub_btw":       `{"description":"…","subthreadId":"…","question":"…"}`,
-	"ask_user":      `{"description":"…","question":"…","options":[{"label":"…","description":"…"}],"allowFreeText":false}`,
-	"codemode":      `{"description":"…","code":"<JS snippet>"}`,
+	"read":               `{"description":"…","path":"…","offset":1,"limit":2000}`,
+	"ls":                 `{"description":"…","path":"…","limit":500}`,
+	"write":              `{"description":"…","path":"…","content":"…"}`,
+	"edit":               `{"description":"…","path":"…","edits":[{"oldText":"<exact text>","newText":"<replacement>"}]}`,
+	"exec":               `{"description":"…","cmd":"…","cwd":"…","timeout":60,"background":false}`,
+	"grep":               `{"description":"…","pattern":"…","path":"…","glob":"…","ignoreCase":false,"literal":false,"context":0,"limit":100}`,
+	"find":               `{"description":"…","pattern":"<glob>","path":"…","limit":1000}`,
+	"spawn":              `{"description":"…","task":"…","title":"…","kind":"worker|explorer|reviewer"}`,
+	"sub_list":           `{"description":"…"}`,
+	"sub_steer":          `{"description":"…","subthreadId":"…","message":"…"}`,
+	"sub_interrupt":      `{"description":"…","subthreadId":"…"}`,
+	"sub_btw":            `{"description":"…","subthreadId":"…","question":"…"}`,
+	"ask_user":           `{"description":"…","question":"…","options":[{"label":"…","description":"…"}],"allowFreeText":false}`,
+	"codemode":           `{"description":"…","code":"<JS snippet>"}`,
+	"tree_list":          `{"description":"…"}`,
+	"tree_create_branch": `{"description":"…","title":"…","path":"/abs/dir"}`,
+	"tree_create_thread": `{"description":"…","branchId":"br_1","title":"…","task":"goal/scope/acceptance"}`,
+	"tree_send":          `{"description":"…","threadId":"th_1","message":"…"}`,
+	"tree_read":          `{"description":"…","threadId":"th_1"}`,
+	"tree_interrupt":     `{"description":"…","threadId":"th_1"}`,
+	"tree_archive":       `{"description":"…","threadId":"th_1","archived":true}`,
+	"tree_rename_branch": `{"description":"…","branchId":"br_1","title":"…"}`,
+	"tree_rename_thread": `{"description":"…","threadId":"th_1","title":"…"}`,
+	"tree_pause":         `{"description":"…","threadId":"th_1"}`,
+	"tree_resume":        `{"description":"…","threadId":"th_1"}`,
+	"tree_set_model":     `{"description":"…","threadId":"th_1","providerId":"…","model":"…","thinkingEffort":"high"}`,
+	"tree_sub_steer":     `{"description":"…","subthreadId":"th_2","message":"…"}`,
+	"tree_sub_interrupt": `{"description":"…","subthreadId":"th_2"}`,
+	"tree_delete_thread": `{"description":"…","threadId":"th_1","confirmed":true}`,
+	"tree_delete_branch": `{"description":"…","branchId":"br_1","confirmed":true}`,
+	"tree_inbox":         `{"description":"…"}`,
+	"tree_stats":         `{"description":"…","days":7}`,
+	"tree_search":        `{"description":"…","query":"…","limit":20}`,
+	"memory_save":        `{"description":"…","text":"…"}`,
+	"memory_search":      `{"description":"…","query":"…"}`,
+	"memory_forget":      `{"description":"…","id":"mem_…"}`,
+	"calendar_add":       `{"description":"…","at":"2027-01-01T09:00:00+08:00","text":"…","repeat":""}`,
+	"calendar_list":      `{"description":"…"}`,
+	"calendar_cancel":    `{"description":"…","id":"cal_…"}`,
 }
 
 // ArgShapeTail 回参数报错尾注（未知工具回空串）。
@@ -111,6 +136,39 @@ var toolArgAliases = map[string]map[string]string{
 	},
 	"codemode": {
 		"script": "code",
+	},
+	// Super 专属工具别名：id/name/provider/effort/q 等弱模型常见写法归一到正式名。
+	// 删除的 confirmed 故意不设别名：确认字段必须原样显式传，不接受近义猜测。
+	"tree_rename_branch": {
+		"id": "branchId", "name": "title", "newTitle": "title",
+	},
+	"tree_rename_thread": {
+		"id": "threadId", "name": "title", "newTitle": "title",
+	},
+	"tree_pause": {
+		"id": "threadId",
+	},
+	"tree_resume": {
+		"id": "threadId",
+	},
+	"tree_set_model": {
+		"id": "threadId", "provider": "providerId", "effort": "thinkingEffort",
+	},
+	"tree_sub_steer": {
+		"id": "subthreadId", "threadId": "subthreadId", "subThreadId": "subthreadId", "sub_thread_id": "subthreadId",
+		"text": "message", "instruction": "message",
+	},
+	"tree_sub_interrupt": {
+		"id": "subthreadId", "threadId": "subthreadId", "subThreadId": "subthreadId", "sub_thread_id": "subthreadId",
+	},
+	"tree_delete_thread": {
+		"id": "threadId",
+	},
+	"tree_delete_branch": {
+		"id": "branchId",
+	},
+	"tree_search": {
+		"q": "query", "keyword": "query", "max_results": "limit", "maxResults": "limit",
 	},
 }
 

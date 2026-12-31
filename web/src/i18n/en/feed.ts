@@ -13,6 +13,12 @@ const dict: Record<string, string> = {
   "回到最新消息": "Jump to latest messages",
   "回到底部并恢复自动跟随新消息": "Scroll to bottom and resume auto-following new messages",
   "回到底部": "Back to bottom",
+  "Super Tree 树冠": "Super Tree canopy",
+  "我是 Super Tree，这片森林的总管": "I'm Super Tree, chief of staff of this forest",
+  "我不绑任何 Branch：所有 Branch 的进度我都看得见，也能替你派活、催办、汇总回报。": "I belong to no Branch: I can see every Branch's progress, and dispatch work, chase blockers, and report back for you.",
+  "「汇总一下每个 Branch 的进展」": "\"Summarize how each Branch is doing\"",
+  "「把这个需求派给合适的 Branch 去做」": "\"Dispatch this request to the right Branch\"",
+  "「谁卡住了？帮我催一下并回报」": "\"Who's stuck? Chase them and report back\"",
 
   // 用户发言 / 引用卡 / 折叠组 / 压缩卡
   "代码块": "Code block",

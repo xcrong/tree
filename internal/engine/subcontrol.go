@@ -147,8 +147,21 @@ func (e *Engine) runSubListTool(parentID string) tools.Result {
 }
 
 func (e *Engine) runSubSteerTool(ctx context.Context, parentID, childID, message string) tools.Result {
+	return e.steerSubThreadTool(ctx, parentID, childID, message, false)
+}
+
+// steerSubThreadTool 是 sub_steer 与 Super tree_sub_steer 共用的转向内核：
+// 普通父 Thread 须 ownChild（只能控自己 spawn 的）；Super 是人的代理，放宽到任意
+// SubThread（不限自己 spawn 的，super 本就不 spawn），来源标记随之区分。
+func (e *Engine) steerSubThreadTool(ctx context.Context, callerID, childID, message string, asSuper bool) tools.Result {
 	e.mu.Lock()
-	child, err := e.ownChildLocked(parentID, childID)
+	var child *domain.SubThread
+	var err error
+	if asSuper {
+		child, err = e.anySubThreadLocked(childID)
+	} else {
+		child, err = e.ownChildLocked(callerID, childID)
+	}
 	if err != nil {
 		e.mu.Unlock()
 		return tools.Result{Output: err.Error(), IsErr: true}
@@ -158,25 +171,57 @@ func (e *Engine) runSubSteerTool(ctx context.Context, parentID, childID, message
 	if child.Status == domain.StatusArchived || isTurnTerminal(child.Status) {
 		status := child.Status
 		e.mu.Unlock()
-		return tools.Result{Output: fmt.Sprintf("SubThread %s is %s and cannot be steered; spawn a new SubThread for follow-up work", childID, status), IsErr: true}
+		hint := "spawn a new SubThread for follow-up work"
+		if asSuper {
+			hint = "send follow-up work to its parent Thread with tree_send instead"
+		}
+		return tools.Result{Output: fmt.Sprintf("SubThread %s is %s and cannot be steered; %s", childID, status, hint), IsErr: true}
 	}
+	parentID := child.ParentThreadID
 	e.mu.Unlock()
 	// 标明来源：子只拿到 Title+路径约束包，一条裸 user 消息看不出是父的纠偏还是新任务。
-	text := "[Steer from parent Thread] " + message
-	if _, err := e.SteerBlocks(ctx, childID, []BlockInput{{Kind: "text", Text: text}}); err != nil {
+	source := "[Steer from parent Thread] "
+	if asSuper {
+		source = "[Steer from Super Tree] "
+	}
+	if _, err := e.SteerBlocks(ctx, childID, []BlockInput{{Kind: "text", Text: source + message}}); err != nil {
 		return tools.Result{Output: err.Error(), IsErr: true}
 	}
 	out, _ := json.Marshal(map[string]any{
-		"subthreadId": childID,
-		"queued":      true,
-		"note":        "Steer queued; it takes effect at the child's next iteration boundary and does not interrupt its current tool batch.",
+		"subthreadId":    childID,
+		"parentThreadId": parentID,
+		"queued":         true,
+		"note":           "Steer queued; it takes effect at the child's next iteration boundary and does not interrupt its current tool batch.",
 	})
 	return tools.Result{Output: string(out)}
 }
 
+// anySubThreadLocked 取任意 SubThread（Super 跨 Thread 控制用，调用方须持 e.mu）；
+// 不存在回清晰英文错并指路 tree_list。
+func (e *Engine) anySubThreadLocked(childID string) (*domain.SubThread, error) {
+	child, ok := e.subThreads[childID]
+	if !ok {
+		return nil, fmt.Errorf("SubThread %s not found; use tree_list to see SubThreads", childID)
+	}
+	return child, nil
+}
+
 func (e *Engine) runSubInterruptTool(parentID, childID string) tools.Result {
+	return e.interruptSubThreadTool(parentID, childID, false)
+}
+
+// interruptSubThreadTool 是 sub_interrupt 与 Super tree_sub_interrupt 共用的中断内核：
+// 权限口径同 steerSubThreadTool（父须 ownChild，Super 任意）；终态回报恒入父 WakeQueue，
+// Super 侧另由失败/终态通知挂点感知，不在此重复投递。
+func (e *Engine) interruptSubThreadTool(callerID, childID string, asSuper bool) tools.Result {
 	e.mu.Lock()
-	child, err := e.ownChildLocked(parentID, childID)
+	var child *domain.SubThread
+	var err error
+	if asSuper {
+		child, err = e.anySubThreadLocked(childID)
+	} else {
+		child, err = e.ownChildLocked(callerID, childID)
+	}
 	if err != nil {
 		e.mu.Unlock()
 		return tools.Result{Output: err.Error(), IsErr: true}
@@ -192,6 +237,7 @@ func (e *Engine) runSubInterruptTool(parentID, childID string) tools.Result {
 		})
 		return tools.Result{Output: string(out)}
 	}
+	parentID := child.ParentThreadID
 	// 先登记「终态须回 interrupted 回报」再取消：子 loop 的取消收尾凭此标记入队 WakeQueue，
 	// 与子终态同事务落盘（见 finishCancelWithSteer）。登记与 running 判定同一临界区，
 	// 子若已抢先终态则上面已按未运行返回，不会留孤儿标记。
@@ -206,10 +252,15 @@ func (e *Engine) runSubInterruptTool(parentID, childID string) tools.Result {
 		e.mu.Unlock()
 		return tools.Result{Output: err.Error(), IsErr: true}
 	}
+	note := "Interrupt sent. The terminal report is queued and will arrive as a new turn after this turn ends; it will not interrupt this turn."
+	if asSuper {
+		note = "Interrupt sent. The terminal report is queued to the parent Thread; check the outcome with tree_read."
+	}
 	out, _ := json.Marshal(map[string]any{
-		"subthreadId": childID,
-		"interrupted": true,
-		"note":        "Interrupt sent. The terminal report is queued and will arrive as a new turn after this turn ends; it will not interrupt this turn.",
+		"subthreadId":    childID,
+		"parentThreadId": parentID,
+		"interrupted":    true,
+		"note":           note,
 	})
 	return tools.Result{Output: string(out)}
 }

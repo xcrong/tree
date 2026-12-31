@@ -3,6 +3,7 @@ import {
   fetchVersion,
   getDefaults,
   getHealth,
+  getSuperSnapshot,
   listBranchesSnapshot,
   listProviders,
 } from "../api/client";
@@ -61,13 +62,15 @@ export function useAppStartup({
     (async () => {
       try {
         await getHealth();
-        const [brSnap, ps] = await Promise.all([
+        const [brSnap, ps, superSnap] = await Promise.all([
           listBranchesSnapshot(),
           listProviders().catch((e): ProviderInfo[] => { log.warn("app.providers_load_failed", "启动供应商列表加载失败，按空列表继续", e); return []; }),
+          // Super Tree 无条件拉摘要（不依赖任何 Branch 展开）；失败只降级无置顶入口，不阻断启动。
+          getSuperSnapshot().catch((e) => { log.warn("app.super_load_failed", "启动 Super Tree 摘要加载失败，按无入口继续", e); return null; }),
         ]);
         const brs = brSnap.data;
-        // 启动快照游标（最早一个）：事件订阅的 since 起点。
-        const cursors: string[] = [brSnap.cursor];
+        // 启动快照游标（最早一个）：事件订阅的 since 起点（Super 摘要同为快照，一并计入）。
+        const cursors: string[] = [brSnap.cursor, ...(superSnap ? [superSnap.cursor] : [])];
         try {
           const d = await getDefaults();
           if (!cancelled) {
@@ -109,7 +112,12 @@ export function useAppStartup({
           }),
         );
         if (cancelled) return;
-        const full = summaries.flat();
+        // Super 摘要并入并集尾部（默认选中仍落首个普通 Thread；无 Branch 时才落 Super 自我介绍）。
+        // 按 id 去重兜底：Branch 摘要本不该含它，真含了也只留一份。
+        const flat = summaries.flat();
+        const full = superSnap
+          ? [...flat.filter((t) => t.id !== superSnap.data.id), superSnap.data]
+          : flat;
         setThreads(full);
         // 快照已到齐才放行 SSE（先取快照再订阅，且 since 取最早那个游标）。
         setEventCursor(pickEarliestCursor(cursors));

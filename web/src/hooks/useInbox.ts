@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listInbox, markAllSeen, markThreadSeen } from "../api/client";
 import { log } from "../log";
 import type { Thread } from "../types";
 import { setDocTitleUnread } from "../utils/docTitle";
+import { withoutSuperThreads } from "../utils/superThread";
 
 // 收件箱（等你决策 + 未读终态结果）：后端 meta.json 是唯一真相，本 hook 只缓存 GET /api/inbox 的响应，
 // 绝不把已读判定落 localStorage；已读写操作落后端后经 thread.seen SSE 同步所有客户端。
@@ -29,10 +30,13 @@ export function useInbox({
   useEffect(() => {
     inboxRef.current = inbox;
   }, [inbox]);
+  // Super Tree 只在侧栏置顶入口露面：收件箱展示面（chip/popover/移动端/标题计数）过滤掉它，
+  // 其未读/等你由置顶入口状态点承担；原始列表仍留给自动已读与全部已读（选中 Super 照样熄点）。
+  const visibleInbox = useMemo(() => withoutSuperThreads(inbox), [inbox]);
   // 标签页/窗口标题前缀未读计数（窗口不聚焦也看得见）：与收件箱同一份后端真相，0 时前缀消失。
   useEffect(() => {
-    setDocTitleUnread(inbox.length);
-  }, [inbox]);
+    setDocTitleUnread(visibleInbox.length);
+  }, [visibleInbox]);
 
   // generation + abort 双层兜住慢响应：旧请求（含已 abort 的）绝不能盖掉新快照。
   const refresh = useCallback(() => {
@@ -141,5 +145,5 @@ export function useInbox({
     };
   }, [online, selectedThreadId, inbox, markSeen]);
 
-  return { inbox, refresh, scheduleRefresh, markSeen, markAll };
+  return { inbox: visibleInbox, refresh, scheduleRefresh, markSeen, markAll };
 }

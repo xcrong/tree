@@ -252,6 +252,18 @@ export async function listBranchThreadsSnapshot(branchId: string): Promise<Snaps
   return { data: r.data.map(toThread).filter((x): x is Thread => x !== null), cursor: eventCursorOf(r.headers) };
 }
 
+// Super Tree：GET /api/super 回单例总管 Thread 的摘要 DTO（与 Branch threads 列表项同形，
+// kind="super"、branchId=""、workspaces=[]）；其余端点（prompt/steer/ask/provider/draft/SSE）复用普通 Thread。
+// 快照版带 X-Event-Cursor 供启动链定 SSE 起点；失败由调用方降级（无置顶入口，不阻断启动）。
+export async function getSuperSnapshot(): Promise<Snapshot<Thread>> {
+  const r = await reqWithHeaders<unknown>("/api/super");
+  return { data: mustThread(r.data), cursor: eventCursorOf(r.headers) };
+}
+
+export async function getSuper(): Promise<Thread> {
+  return (await getSuperSnapshot()).data;
+}
+
 // 收件箱：GET /api/inbox 列未读终态结果（逐项 toThread，丢弃非法项）。
 export async function listInbox(signal?: AbortSignal): Promise<Thread[]> {
   const r = await req<unknown[]>("/api/inbox", signal ? { signal } : undefined);

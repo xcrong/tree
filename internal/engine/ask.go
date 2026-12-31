@@ -249,6 +249,8 @@ func (e *Engine) runAskUserTool(ctx context.Context, threadID, callID, argsJSON 
 	e.setPendingAskLocked(t, pending)
 	e.mu.Unlock()
 	slog.Info("ask_user 挂起等答", "thread", threadID, "ask", pending.ID)
+	// needsUser 已落盘：通知 Super（自身提问在 notify 内跳过，同一问题只投一次）。
+	e.notifySuperNeedsUser(threadID, pending)
 	ans, outcome := e.waitForAnswer(ctx, threadID, ch)
 	e.unregisterAskWaiter(threadID, ch)
 	switch outcome {

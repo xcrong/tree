@@ -59,6 +59,9 @@ func (e *Engine) ForkThread(_ context.Context, threadID string, messageIndex int
 		}
 		return domain.Thread{}, fmt.Errorf("Thread %s 不存在%w", threadID, apicontract.ErrNotFound)
 	}
+	if e.threads[threadID].IsSuper() {
+		return domain.Thread{}, errSuperGuard("分叉")
+	}
 	if !e.ensureMsgsLocked(threadID) {
 		return domain.Thread{}, e.convUnreachableErrLocked(threadID)
 	}

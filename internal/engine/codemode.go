@@ -196,7 +196,8 @@ func (e *Engine) injectCodemode(vm *sobek.Runtime, runCtx context.Context, threa
 	// 只挂注册表里非 banned、未被配置禁用的其余工具；banned 的 stub 在下面覆盖成拒绝函数。
 	if e.registry != nil {
 		for _, d := range e.registry.List() {
-			if builtin[d.Name] || codemodeIsBanned(d.Name) || e.isToolDisabled(d.Name) {
+			// Super 专属工具不挂载（codDispatch 亦拒绝）：脚本面不该看见总管调度工具。
+			if builtin[d.Name] || codemodeIsBanned(d.Name) || e.isToolDisabled(d.Name) || domain.IsSuperOnlyTool(d.Name) {
 				continue
 			}
 			_ = toolsObj.Set(d.Name, e.codCallFunc(vm, runCtx, threadID, d.Name, col))

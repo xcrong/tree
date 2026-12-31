@@ -152,6 +152,20 @@ func Start(o Options) (*Service, error) {
 	// [tools] disabled：关掉即拒（请求构建/执行点/codemode 发现面同源）。
 	// 与 [codemode] 同口径：在装配层显式注入，engine 不自己读用户配置文件。
 	eng.SetDisabledTools(cfg.Tools.Disabled)
+	// Super Tree 单例：缺省绑定种子经 providerctl.GetDefaults 实时取（master 优先、
+	// 回落全局当前选择，与 transport 建 Thread 同口径；设置页改 master 后新派 Thread 跟随）。
+	// LoadThreads 已完成、resolver 已接好，此处 ensure 并启动日历 ticker/补投 overdue；
+	// 失败只 warn（GET /api/super 会再 ensure 自愈），不阻断启动。
+	eng.SetSuperProviderSeed(func() engine.ProviderRef {
+		d := ctl.GetDefaults()
+		if d.Master != nil && d.Master.Provider != "" {
+			return engine.ProviderRef{Provider: d.Master.Provider, Model: d.Master.Model, ThinkingEffort: d.Master.ThinkingEffort}
+		}
+		return engine.ProviderRef{Provider: d.Provider, Model: d.Model}
+	})
+	if _, err := eng.EnsureSuperThread(); err != nil {
+		slog.Warn("Super Tree 单例确保失败，GET /api/super 时重试", "err", logging.ErrText(err, 200))
+	}
 	// MCP 远程工具：独立配置 ~/.config/tree/mcp.toml（不存在时幂等写入内置 Exa 预设，种子在本包）。
 	// 任何失败只 warn 后无 MCP 启动，绝不阻断服务。
 	mcpMgr := mcp.NewManager()

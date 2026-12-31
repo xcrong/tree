@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/xcrong/tree/internal/apicontract"
+	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/tools"
 )
 
@@ -48,6 +49,7 @@ func (e *Engine) disabledToolsSnapshot() map[string]bool {
 
 // ToolCatalog 返回注册表全部已注册工具（按 Name 排序），Disabled 取自当前快照；
 // registry nil 回空列表。供设置页工具开关展示，与请求构建/执行点同源。
+// Super 专属工具不进目录：它们是总管的固定工具面，不可禁用，设置页也不该出现。
 func (e *Engine) ToolCatalog() []apicontract.ToolInfo {
 	if e.registry == nil {
 		return []apicontract.ToolInfo{}
@@ -56,6 +58,9 @@ func (e *Engine) ToolCatalog() []apicontract.ToolInfo {
 	defs := e.registry.List()
 	out := make([]apicontract.ToolInfo, 0, len(defs))
 	for _, d := range defs {
+		if domain.IsSuperOnlyTool(d.Name) {
+			continue
+		}
 		out = append(out, apicontract.ToolInfo{
 			Name: d.Name, Description: d.Description,
 			ReadOnly: d.ReadOnly, Disabled: disabled[d.Name],
@@ -85,13 +90,14 @@ func (e *Engine) isToolDisabled(name string) bool {
 
 // enabledTools 返回注册表里未被配置禁用的工具（按 Name 排序）：
 // codemode 发现面与 <codemode> 声明共用此判定，避免列出或解释已禁工具。
+// Super 专属工具同样排除：发现面不向普通 Thread 暴露总管调度工具。
 func (e *Engine) enabledTools() []tools.ToolDef {
 	if e.registry == nil {
 		return nil
 	}
 	var out []tools.ToolDef
 	for _, d := range e.registry.List() {
-		if !e.isToolDisabled(d.Name) {
+		if !e.isToolDisabled(d.Name) && !domain.IsSuperOnlyTool(d.Name) {
 			out = append(out, d)
 		}
 	}

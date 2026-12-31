@@ -196,6 +196,9 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 	cap := domain.Capability(isThread, kind)
 	canSpawn := !btwOnly && cap.CanSpawn
 	readOnlySub := cap.ReadOnly
+	// Super Tree 工具面由能力表 allowlist 锁死：只下发名单内工具（含 ask_user），
+	// 无任何执行工具；非 Super 永不下发专属工具（tree_*/memory_*/calendar_*）。
+	isSuper := kind == domain.KindSuper
 	opts := e.getCodemodeOptions()
 	allDefs := e.registry.List()
 	var listedDirect []tools.ToolDef
@@ -204,7 +207,14 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 		if e.isToolDisabled(t.Name) {
 			continue
 		}
+		if !cap.AllowsTool(t.Name) {
+			continue
+		}
+		if !isSuper && domain.IsSuperOnlyTool(t.Name) {
+			continue
+		}
 		// btw 侧问只下发只读白名单（registry 里 ReadOnly 且非 spawn/codemode），写工具永不下发。
+		// Super 的 btw 与 allowlist 取交集后为空名单（侧问只读不调度），天然禁用。
 		if btwOnly {
 			if t.ReadOnly && btwToolAllowed(t.Name) {
 				tdefs = append(tdefs, providers.ToolDef{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
@@ -226,7 +236,9 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 		if readOnlySub && t.Handler != nil && !t.ReadOnly {
 			continue
 		}
-		if opts.Mode == prompt.CodemodeModeOnly && t.Exposure != tools.ExposureModelOnly {
+		// codemode-only 模式把 direct 工具收进 codemode 声明；Super 无 codemode，
+		// 其调度工具恒直发（否则总管在该模式下无工具可用）。
+		if !isSuper && opts.Mode == prompt.CodemodeModeOnly && t.Exposure != tools.ExposureModelOnly {
 			listedDirect = append(listedDirect, t)
 			continue
 		}
@@ -294,7 +306,22 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 	if canSpawn {
 		dispatch = prompt.DispatchRules()
 	}
-	if sys := prompt.Assemble(prompt.Preamble(isThread, kind), prompt.ToolsSection(names), codemodeSection, dispatch, prompt.Rules(names), prompt.LoadInstructions(workspaces), prompt.LoadSkills(workspaces), prompt.LoadCommands(workspaces), prompt.Cwd(workspaces)); sys != "" {
+	// Super 不给执行向文案：rules（路径/编辑/测试口径）、工作区 instructions/skills/
+	// commands/cwd 全跳过（它无 Workspace，LoadCommands 的内置块也是执行面噪音），
+	// 改注入记忆精简版。codemode section 已因名单无 codemode 自然为空，dispatch 同理。
+	rules, instructions, skills, commands, cwd, memorySection := "", "", "", "", "", ""
+	if isSuper {
+		if !btwOnly {
+			memorySection = e.superMemorySection()
+		}
+	} else {
+		rules = prompt.Rules(names)
+		instructions = prompt.LoadInstructions(workspaces)
+		skills = prompt.LoadSkills(workspaces)
+		commands = prompt.LoadCommands(workspaces)
+		cwd = prompt.Cwd(workspaces)
+	}
+	if sys := prompt.Assemble(prompt.Preamble(isThread, kind), prompt.ToolsSection(names), codemodeSection, dispatch, rules, memorySection, instructions, skills, commands, cwd); sys != "" {
 		out = append([]providers.Message{{
 			Role:   "system",
 			Blocks: []providers.Block{{Kind: "text", Text: sys}},

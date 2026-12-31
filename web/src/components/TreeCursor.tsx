@@ -36,12 +36,13 @@ const GROVE_ROUND: readonly GroveTree[] = [
   { kind: "sapling", scale: 2.0, seed: 21 },
 ];
 
-export function TreeGrove({ label }: { label?: string } = {}) {
+export function TreeGrove({ label, static: isStatic = false }: { label?: string; static?: boolean } = {}) {
   const t = useT();
   // 33 = 一整行上限：混排后单棵均宽约 18px，33 棵 + 32 个 6px 间隙 ≈ 786px，
   // 仍装得下 860 流宽，窄屏靠 overflow 截断、永不换行。
   const GROVE_TREES = 33;
   const GROVE_STAGGER = 0.2; // 逐棵冒头间隔（秒），长满后转为行内波浪重长
+  // static=纯装饰树排（如 Super Tree 树冠横幅）：关生长动画，aria 不带「生成中」语义，label 由调用方给。
   return (
     <span className={streamStyles.treeGrove} role="img" aria-label={label ?? t("生成中")}>
       {Array.from({ length: GROVE_TREES }, (_, i) => {
@@ -51,9 +52,9 @@ export function TreeGrove({ label }: { label?: string } = {}) {
             key={i}
             className={streamStyles.treeCursor}
             aria-hidden
-            style={{ "--tree-delay": `${(i * GROVE_STAGGER).toFixed(2)}s` } as CSSProperties}
+            style={isStatic ? undefined : ({ "--tree-delay": `${(i * GROVE_STAGGER).toFixed(2)}s` } as CSSProperties)}
           >
-            <PixelTree kind={tree.kind} growth scale={tree.scale} seed={tree.seed} />
+            <PixelTree kind={tree.kind} growth={!isStatic} scale={tree.scale} seed={tree.seed} />
           </span>
         );
       })}

@@ -5,6 +5,7 @@ import { useResizeHandle } from "../hooks/useResizeHandle";
 import { branchPath, useSidebarTree } from "../hooks/useSidebarTree";
 import { getLocale, t, useT } from "../i18n";
 import type { Branch, Status, Thread, ThreadKind } from "../types";
+import { superDotOf } from "../utils/superThread";
 import { unreadCountText } from "../utils/unreadCount";
 import { GrassBlock } from "./PixelBlock";
 import InboxMenu from "./InboxMenu";
@@ -26,6 +27,8 @@ const STATUS_DOT: Partial<Record<Status, string>> = {
 };
 
 interface Props {
+  /** Super Tree 总管摘要（置顶入口唯一展示面；普通树/归档/搜索/计数已由 App 过滤掉它）。缺省/空=启动降级无入口。 */
+  superThread?: Thread | null;
   /** Branch 列表：森林文件树根节点，点切Branch；选中 Branch展开挂 Thread。 */
   branches: Branch[];
   /** 当前 Branch 下 Thread列表（含 SubThread，用 parentThreadId 区分）。 */
@@ -105,14 +108,17 @@ function label(thread: Thread): string {
   return `${tag}${kind}`;
 }
 
-/** 工种徽标降档：1 字符 + 现有 badge 变体分色，完整工种走 title/aria-label（颜色不作唯一信号）。 */
+/** 工种徽标降档：1 字符 + 现有 badge 变体分色，完整工种走 title/aria-label（颜色不作唯一信号）。
+ * super 只为全量映射完备（置顶入口不用徽标、普通树已过滤掉它，实际不会渲染到）。 */
 const KIND_BADGE: Record<ThreadKind, { short: string; variant: string }> = {
   worker: { short: "W", variant: ui.isWarn },
   explorer: { short: "E", variant: ui.isAccent },
   reviewer: { short: "R", variant: ui.isDanger },
+  super: { short: "S", variant: ui.isOk },
 };
 
 export default memo(function Sidebar({
+  superThread,
   branches,
   threads,
   allThreads,
@@ -465,6 +471,37 @@ export default memo(function Sidebar({
   const hasRunning = threads.some((t) => t.status === "running");
   const hasInflight = threads.some((t) => (t.wakeQueueCount ?? 0) > 0 || (t.runningBgJobs ?? 0) > 0);
 
+  // Super Tree 置顶入口：大像素树形态即状态（running 慢生长、failed 光秃、succeeded 挂果），
+  // 状态点分级走 superDotOf（等你紫/未读失败红/未读点/running 呼吸），语义走 title/aria-label。
+  const superDot = superThread ? superDotOf(superThread) : null;
+  const superDotClass =
+    superDot === "waiting"
+      ? shellStyles.isWaiting
+      : superDot === "failed"
+        ? shellStyles.isFailed
+        : superDot === "running"
+          ? shellStyles.isRunning
+          : shellStyles.isUnread;
+  const superDotLabel = !superThread || !superDot
+    ? ""
+    : superDot === "waiting"
+      ? superThread.needsUser
+        ? t("等你决策")
+        : t("已暂停，等你恢复")
+      : superDot === "failed"
+        ? t("未读：失败")
+        : superDot === "unread"
+          ? t("未读：已完成")
+          : t("运行中");
+  const superSelected = !!superThread && superThread.id === selectedThreadId;
+  const superTreeState = !superThread
+    ? "normal"
+    : superThread.status === "failed" || superThread.status === "archived"
+      ? "bare"
+      : superThread.status === "succeeded"
+        ? "fruit"
+        : "normal";
+
   return (
     <aside
       className={shellStyles.sidebar}
@@ -488,6 +525,32 @@ export default memo(function Sidebar({
             <PixelTree kind="oak" scale={1.5} />
           </span>
         </button>
+        {/* 收起轨 Super 入口：与展开态置顶块同源（点选直达，不展开侧栏），状态点压右上角 */}
+        {superThread && (
+          <span className={shellStyles.statusGearWrap}>
+            <button
+              type="button"
+              className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn} ${shellStyles.railAction} ${shellStyles.railSuper}${superSelected ? ` ${shellStyles.active}` : ""}`}
+              onClick={() => onSelectThread(superThread.id)}
+              aria-current={superSelected ? true : undefined}
+              title={superDotLabel ? `${t("Super Tree · 总管")}\n${superDotLabel}` : t("Super Tree · 总管")}
+              aria-label={superDotLabel ? t("Super Tree（{state}）", { state: superDotLabel }) : "Super Tree"}
+            >
+              <span className={shellStyles.brandMark} aria-hidden="true">
+                <PixelTree
+                  kind="oak"
+                  scale={1.5}
+                  state={superTreeState}
+                  growth={superThread.status === "running"}
+                  slowGrowth={superThread.status === "running"}
+                />
+              </span>
+            </button>
+            {superDot && (
+              <span className={`${shellStyles.superDot} ${shellStyles.superDotRail} ${superDotClass}`} aria-hidden="true" />
+            )}
+          </span>
+        )}
         <button
           type="button"
           className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn} ${shellStyles.railAction}`}
@@ -572,6 +635,43 @@ export default memo(function Sidebar({
           </button>
         </span>
       </div>
+      {/* Super Tree 置顶入口：常驻品牌行之下、收件箱之上；选中态复用 .tree-row.active 口径，
+          无删除/归档操作（单例总管不进普通树，天然无行操作层）。 */}
+      {superThread && (
+        <div className={shellStyles.superWrap}>
+          <button
+            type="button"
+            className={`${shellStyles.treeRow} ${shellStyles.superEntry}${superSelected ? ` ${shellStyles.active}` : ""}`}
+            onClick={() => onSelectThread(superThread.id)}
+            aria-current={superSelected ? true : undefined}
+            title={`${superThread.title || "Super Tree"}\n${t("总管 · 调度全部 Branch")}${superDotLabel ? `\n${superDotLabel}` : ""}`}
+          >
+            <span className={shellStyles.superTree} aria-hidden="true">
+              <PixelTree
+                kind="oak"
+                scale={2}
+                state={superTreeState}
+                growth={superThread.status === "running"}
+                slowGrowth={superThread.status === "running"}
+              />
+            </span>
+            <span className={shellStyles.superText}>
+              <span className={shellStyles.superName}>{superThread.title || "Super Tree"}</span>
+              <span className={shellStyles.superSub}>{t("总管 · 调度全部 Branch")}</span>
+            </span>
+            {superDot === "waiting" ? (
+              <span className={shellStyles.waitingBadge} title={superDotLabel}>{t("等你")}</span>
+            ) : superDot ? (
+              <span
+                className={`${shellStyles.superDot} ${superDotClass}`}
+                role="img"
+                title={superDotLabel}
+                aria-label={superDotLabel}
+              />
+            ) : null}
+          </button>
+        </div>
+      )}
       {inbox.length > 0 && (
         <InboxMenu
           branches={branches}

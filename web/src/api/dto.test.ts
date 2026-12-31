@@ -69,3 +69,39 @@ describe("toPendingAsk / toThread ask_user 字段", () => {
     expect(none && "pendingAsk" in none).toBe(false);
   });
 });
+
+// Super Tree 单例总管：kind="super" 必须过白名单（不在白名单整条被丢弃，置顶入口永不出现）；
+// branchId=""、workspaces=[] 原样归一，摘要态 messages 缺失不兜底 []。
+describe("toThread kind=super", () => {
+  test("GET /api/super 摘要同形 DTO 被接受", () => {
+    const got = toThread({
+      id: "th_super",
+      branchId: "",
+      kind: "super",
+      title: "Super Tree",
+      status: "pending",
+      children: [],
+      rev: 1,
+      workspaces: [],
+    });
+    expect(got?.kind).toBe("super");
+    expect(got?.branchId).toBe("");
+    expect(got?.workspaces).toEqual([]);
+    expect(got?.messages).toBeUndefined();
+  });
+
+  test("全量空消息 [] 保留（空状态自我介绍的判定依据）", () => {
+    const got = toThread({
+      id: "th_super",
+      branchId: "",
+      kind: "super",
+      title: "Super Tree",
+      status: "pending",
+      children: [],
+      rev: 1,
+      workspaces: [],
+      messages: [],
+    });
+    expect(got?.messages).toEqual([]);
+  });
+});
