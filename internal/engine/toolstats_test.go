@@ -398,6 +398,9 @@ func TestTurnUseRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitThread(t, e, th.ID, domain.StatusSucceeded, 5*time.Second)
+	// 终态可见早于 runLoop 收尾（defer finalize 清 running / 放 Thread 串行锁）：
+	// 不等闲置就二次 Prompt 会撞「正在跑，单 Thread 串行」的 409。
+	waitThreadIdle(t, e, th.ID)
 	if _, err := e.Prompt(context.Background(), th.ID, "失败任务"); err != nil {
 		t.Fatal(err)
 	}
