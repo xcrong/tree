@@ -34,10 +34,8 @@ var (
 )
 
 const (
-	stateDBName            = "tree.db"
-	metaSchemaVersion      = "schema_version"
-	metaLegacyMigratedAt   = "legacy_migrated_at"
-	metaLegacyMigratedFrom = "legacy_migrated_from"
+	stateDBName       = "tree.db"
+	metaSchemaVersion = "schema_version"
 	// metaIDHighWater 是 th_N 序列的单调高水位（整数字符串）：与线程行同事务推进，只增不减。
 	// 没有它时 ID 只能从现存行推算，删掉最大号/库读成空集后新线程会重号，追加进别人的消息流。
 	metaIDHighWater = "id_high_water"
@@ -116,7 +114,7 @@ type StateDelta struct {
 	DeleteBranches []string
 }
 
-// OpenStateStore 打开 dir/tree.db；库中无完成标记时先做一次性存量迁移（见 state_migrate.go）。
+// OpenStateStore 打开 dir/tree.db。
 // 每次调用返回独立句柄（同 key 共享底层 *bbolt.DB，引用计数 +1），调用方各自负责 Close。
 func OpenStateStore(dir string) (*StateStore, error) {
 	if dir == "" {
@@ -144,7 +142,7 @@ func OpenStateStore(dir string) (*StateStore, error) {
 	}
 	s := &StateStore{db: db, key: key}
 	// 版本门禁必须在任何写事务之前：比代码更新的库一律 fail-fast 拒绝打开，
-	// 绝不能被 ensureBuckets / legacy 迁移 / 布局升级改写或降级。
+	// 绝不能被 ensureBuckets / 布局升级改写或降级。
 	ver, err := s.schemaVersion()
 	if err != nil {
 		_ = db.Close()
@@ -157,18 +155,6 @@ func OpenStateStore(dir string) (*StateStore, error) {
 	if err := s.ensureBuckets(); err != nil {
 		_ = db.Close()
 		return nil, err
-	}
-	migrated, err := s.legacyMigrated()
-	if err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	// TODO(legacy-migration): 与 state_migrate.go 一同在 3 个 release 后删除（见该文件头注删除清单）。
-	if !migrated {
-		if err := s.migrateLegacy(dir); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("存量状态迁移失败: %w", err)
-		}
 	}
 	// 布局升级（幂等）：旧库把队列明细留在轻头行，打开时一次性搬进 thread_big，失败不破坏旧数据。
 	if err := s.upgradeStateLayout(); err != nil {
@@ -213,16 +199,6 @@ func (s *StateStore) ensureBuckets() error {
 		}
 		return nil
 	})
-}
-
-// legacyMigrated 以 meta 桶的完成标记为准：标记缺失即视为未完成，重跑迁移。
-func (s *StateStore) legacyMigrated() (bool, error) {
-	var ok bool
-	err := s.db.View(func(tx *bbolt.Tx) error {
-		ok = tx.Bucket(bucketMeta).Get([]byte(metaLegacyMigratedAt)) != nil
-		return nil
-	})
-	return ok, err
 }
 
 // bumpIDHighWater 在给定写事务内把线程 ID 高水位推到 max(现值, n)，n<0 表示本批无有效 ID。
@@ -322,14 +298,6 @@ func BigOfSubThread(s SubThread) ThreadBig {
 	return ThreadBig{
 		Summary: s.Summary, Diff: s.Diff, Draft: s.Draft,
 		PendingSteer: s.PendingSteer,
-	}
-}
-
-// bigOfHeader 从旧格式轻头行取大字段 + 队列明细，供存量迁移（legacy meta.json / v1 库升级）落 thread_big。
-func bigOfHeader(h threadHeader) ThreadBig {
-	return ThreadBig{
-		Summary: h.Summary, Diff: h.Diff, Draft: h.Draft,
-		WakeQueue: h.WakeQueue, BgJobs: h.BgJobs, PendingSteer: h.PendingSteer,
 	}
 }
 
@@ -477,7 +445,7 @@ func (s *StateStore) Apply(d StateDelta) error {
 	})
 }
 
-// LoadAllMeta 读轻头行，语义与 legacy LoadAllMeta 一致（Messages/大字段/队列明细空，
+// LoadAllMeta 读轻头行（Messages/大字段/队列明细空，
 // MessageCount 与三个队列计数来自库）：启动热路径不解码大数组与队列明细。
 // 桶 key 是行的权威 ID：key 必须过 validThreadID 且必须等于行内 ID（空 key/空 ID 同损坏）。
 // 任何一行损坏都返回带行 key 与原因的 error，绝不 warn 后跳过：跳过会让上层把该 Thread 当成
@@ -534,7 +502,7 @@ func (s *StateStore) LoadBig(id string) (ThreadBig, error) {
 	return big, err
 }
 
-// LoadBranches 语义与 legacy LoadBranches 一致：按 present/owners 剪枝并按 br_N 排序。
+// LoadBranches 按 present/owners 剪枝并按 br_N 排序。
 // key 校验与坏行政策同 LoadAllMeta（key 是权威 ID、必须过 validBranchID 且等于行内 ID；
 // 坏行返回 error 不返回部分列表）——跳过一个 Branch 行等于把这个 Branch 从内存里抹掉，
 // 随后的回写会连带丢掉它挂的关联。present/owners 剪枝本身保留，只剪「真缺盘/真改挂」的残留。
@@ -564,7 +532,7 @@ func (s *StateStore) LoadBranches(present map[string]bool, owners map[string]str
 	return out, nil
 }
 
-// LoadComments 语义与 legacy LoadComments 一致：缺记录=空，排序同口径。
+// LoadComments 缺记录=空，排序同口径。
 func (s *StateStore) LoadComments(threadID string) ([]Comment, error) {
 	if err := validThreadID(threadID); err != nil {
 		return nil, err

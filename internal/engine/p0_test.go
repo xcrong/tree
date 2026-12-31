@@ -90,7 +90,7 @@ func TestCancelDFSWithCycle(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	e.mu.Lock()
-	// 造脏边：重复 + 自环（LoadAll 清洗前脏数据形态）。
+	// 造脏边：重复 + 自环（cleanThreadChildren 清洗前脏数据形态）。
 	e.threads[a.ID].Children = []string{b.ID, b.ID, a.ID}
 	bCan := make(chan struct{})
 	aCan := make(chan struct{})

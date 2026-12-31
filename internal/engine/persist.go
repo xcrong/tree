@@ -247,7 +247,7 @@ func (e *Engine) LoadThreads(includeArchived bool) error {
 	// 否则 Sync 回写会把归档 Thread 从 Branch.ThreadIDs 永久抹掉。
 	present := make(map[string]bool, len(threads)+len(subs))
 	// owners 是盘上 Thread/SubThread 的 Branch 归属表（同样全量含归档，Branch 剪枝要它剪改挂残留）。
-	// 与 present 同源从本次 meta 扫描一并建，不再二次扫盘：曾在此处调 domain.LoadAll
+	// 与 present 同源从本次 meta 扫描一并建，不再二次扫盘：曾在此处全量扫盘读所有 Thread
 	// 只为取 BranchID 却全量反序列化所有消息流，启动峰值随消息总量线性涨（276MB 盘 → 484MB 峰值）。
 	owners := make(map[string]string, len(threads)+len(subs))
 	for i := range threads {

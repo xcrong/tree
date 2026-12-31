@@ -26,7 +26,7 @@ func TestAppendRebuildsTailBoundary(t *testing.T) {
 	cases := []struct {
 		name    string
 		initial string
-		want    []string // 追加后 LoadAll 回放出的消息文本序列
+		want    []string // 追加后回放出的消息文本序列
 	}{
 		{name: "空文件", initial: "", want: []string{"new"}},
 		{name: "完整行结尾", initial: old + "\n", want: []string{"old", "new"}},
@@ -37,7 +37,8 @@ func TestAppendRebuildsTailBoundary(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "threads")
-			if err := SaveThreadMeta(dir, Thread{ID: "th_1", BranchID: "b1", Title: "t"}); err != nil {
+			saveThreadState(t, dir, Thread{ID: "th_1", BranchID: "b1", Title: "t"})
+			if err := os.MkdirAll(filepath.Join(dir, "th_1"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			p := filepath.Join(dir, "th_1", "thread.jsonl")
@@ -54,15 +55,12 @@ func TestAppendRebuildsTailBoundary(t *testing.T) {
 			if len(raw) == 0 || raw[len(raw)-1] != '\n' {
 				t.Fatalf("追加后文件尾须为完整记录边界(\\n): %q", raw)
 			}
-			threads, _, err := LoadAll(dir)
+			msgs, err := LoadThreadMessages(dir, "th_1")
 			if err != nil {
-				t.Fatal(err)
-			}
-			if len(threads) != 1 {
-				t.Fatalf("应回放 1 个 Thread: %+v", threads)
+				t.Fatalf("回放消息流失败: %v", err)
 			}
 			var got []string
-			for _, m := range threads[0].Messages {
+			for _, m := range msgs {
 				for _, b := range m.Blocks {
 					got = append(got, b.Text)
 				}

@@ -12,7 +12,7 @@ import (
 )
 
 // seedV1StateDB 手写一份 v1 布局的状态库（队列明细数组在轻头行、无计数键、schema_version=1），
-// 模拟升级前的老库。meta 里必须带 legacy 迁移完成标记：否则 OpenStateStore 会先跑 legacy 迁移清桶。
+// 模拟升级前的老库。
 func seedV1StateDB(t *testing.T, dir string, heads map[string]threadHeader, bigs map[string]ThreadBig) {
 	t.Helper()
 	db, err := bbolt.Open(filepath.Join(dir, stateDBName), 0o600, &bbolt.Options{Timeout: 5 * time.Second})
@@ -46,9 +46,7 @@ func seedV1StateDB(t *testing.T, dir string, heads map[string]threadHeader, bigs
 			}
 		}
 		for k, v := range map[string]string{
-			metaSchemaVersion:      "1",
-			metaLegacyMigratedAt:   time.Now().UTC().Format(time.RFC3339Nano),
-			metaLegacyMigratedFrom: legacyMigrationRelease,
+			metaSchemaVersion: "1",
 		} {
 			if perr := meta.Put([]byte(k), []byte(v)); perr != nil {
 				return perr

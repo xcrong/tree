@@ -16,6 +16,22 @@ import (
 	"go.etcd.io/bbolt"
 )
 
+// seedState 直写状态库（造盘上已有行的现场）：与 engine 落盘同一套 StateStore API。
+func seedState(t *testing.T, dir string, d domain.StateDelta) {
+	t.Helper()
+	s, err := domain.OpenStateStore(dir)
+	if err != nil {
+		t.Fatalf("打开状态库失败: %v", err)
+	}
+	if err := s.Apply(d); err != nil {
+		_ = s.Close()
+		t.Fatalf("写状态库失败: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("关状态库失败: %v", err)
+	}
+}
+
 // 状态库打不开必须报错，不得当「空库」静默开跑：空集会让 nextThreadID 从 th_1 重号，
 // 新消息直接追加进盘上别的 Thread 的 thread.jsonl。
 func TestLoadThreadsErrorsWhenStateDBUnreadable(t *testing.T) {
@@ -88,12 +104,10 @@ func TestThreadIDHighWaterSurvivesEmptyRows(t *testing.T) {
 // （否则每次退出都会抹掉历史数据修正，前端继续按非法 thread.kind 丢弃该线程）。
 func TestLoadThreadsMigratesLegacyScoutKind(t *testing.T) {
 	dir := t.TempDir()
-	if err := domain.SaveSubThreadMeta(dir, domain.SubThread{
+	seedState(t, dir, domain.StateDelta{SubThreads: []domain.SubThread{{
 		ID: "th_1", ParentThreadID: "th_parent", BranchID: "b1",
 		Kind: domain.LegacyKindScout, Title: "旧只读", Status: domain.StatusArchived,
-	}); err != nil {
-		t.Fatalf("造旧盘 scout meta 失败: %v", err)
-	}
+	}}})
 	e := New(nil, events.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)
 	if err := e.LoadThreads(true); err != nil {
@@ -262,11 +276,9 @@ func TestLoadThreadsFalseKeepsArchivedBranchLink(t *testing.T) {
 func TestLazyMessageLoadAndAppend(t *testing.T) {
 	dir := t.TempDir()
 	const id = "th_1"
-	if err := domain.SaveThreadMeta(dir, domain.Thread{
+	seedState(t, dir, domain.StateDelta{Threads: []domain.Thread{{
 		ID: id, BranchID: "br_1", Kind: domain.KindWorker, Title: "懒载入", Status: domain.StatusSucceeded,
-	}); err != nil {
-		t.Fatalf("造 meta 失败: %v", err)
-	}
+	}}})
 	msgs := []domain.Message{
 		{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "q1"}}},
 		{Role: "assistant", Blocks: []domain.Block{{Kind: "text", Text: "a1"}}},
@@ -324,7 +336,7 @@ func TestLazyMessageLoadAndAppend(t *testing.T) {
 }
 
 // Branch 归属只认 meta：消息流读不出（权限/IO 失败）也不得把该 Thread 从归属表里漏掉、
-// 从而误剪 Branch 边的关联。回归：Branch 恢复曾调 domain.LoadAll 全量反序列化所有消息流
+// 从而误剪 Branch 边的关联。回归：Branch 恢复曾全量扫盘读所有 Thread（连消息流一起反序列化）
 // 只为取 BranchID，既让启动峰值随消息总量线性涨，读不出的 Thread 还会被整目录跳过。
 func TestLoadThreadsBranchOwnersSurviveUnreadableMessageStream(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -332,11 +344,15 @@ func TestLoadThreadsBranchOwnersSurviveUnreadableMessageStream(t *testing.T) {
 	}
 	dir := t.TempDir()
 	const id = "th_1"
-	if err := domain.SaveThreadMeta(dir, domain.Thread{
-		ID: id, BranchID: "br_1", Kind: domain.KindWorker, Title: "meta 归属",
-		Status: domain.StatusSucceeded, MessageCount: 1,
-	}); err != nil {
-		t.Fatalf("造 meta 失败: %v", err)
+	seedState(t, dir, domain.StateDelta{
+		Threads: []domain.Thread{{
+			ID: id, BranchID: "br_1", Kind: domain.KindWorker, Title: "meta 归属",
+			Status: domain.StatusSucceeded, MessageCount: 1,
+		}},
+		Branches: []domain.Branch{{ID: "br_1", Title: "br", ThreadIDs: []string{id}}},
+	})
+	if err := os.MkdirAll(filepath.Join(dir, id), 0o700); err != nil {
+		t.Fatalf("建 Thread 目录失败: %v", err)
 	}
 	msgPath := filepath.Join(dir, id, "thread.jsonl")
 	if err := os.WriteFile(msgPath, []byte("{}\n"), 0o600); err != nil {
@@ -344,9 +360,6 @@ func TestLoadThreadsBranchOwnersSurviveUnreadableMessageStream(t *testing.T) {
 	}
 	if err := os.Chmod(msgPath, 0); err != nil {
 		t.Fatalf("改消息流权限失败: %v", err)
-	}
-	if err := domain.SaveBranch(dir, domain.Branch{ID: "br_1", Title: "br", ThreadIDs: []string{id}}); err != nil {
-		t.Fatalf("造 Branch 失败: %v", err)
 	}
 	e := New(nil, events.NewEventBus(), tools.NewRegistry())
 	e.SetStoreDir(dir)

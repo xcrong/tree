@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -193,4 +194,14 @@ func ApplyCommentPatch(c Comment, patch CommentPatch) (Comment, error) {
 	}
 	c.UpdatedAt = time.Now().UTC()
 	return c, nil
+}
+
+// sortComments 创建时间升序、同刻按 ID 稳序：边注栏与 SSE 列表口径一致。
+func sortComments(comments []Comment) {
+	sort.SliceStable(comments, func(i, j int) bool {
+		if !comments[i].CreatedAt.Equal(comments[j].CreatedAt) {
+			return comments[i].CreatedAt.Before(comments[j].CreatedAt)
+		}
+		return comments[i].ID < comments[j].ID
+	})
 }

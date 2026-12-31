@@ -20,16 +20,36 @@ func (f *fakeStore) checkCommentThreadLocked(threadID string) error {
 	return fmt.Errorf("Thread %s 不存在%w", threadID, ErrNotFound)
 }
 
-func (f *fakeStore) loadCommentsLocked(threadID string) []domain.Comment {
+// stateStore 打开 fake 的状态库（storeDir 空=未启用）；调用方负责 Close。
+func (f *fakeStore) stateStore() (*domain.StateStore, error) {
 	if f.storeDir == "" {
+		return nil, fmt.Errorf("Thread 评论存储未启用")
+	}
+	return domain.OpenStateStore(f.storeDir)
+}
+
+func (f *fakeStore) loadCommentsLocked(threadID string) []domain.Comment {
+	s, err := f.stateStore()
+	if err != nil {
 		return nil
 	}
-	list, err := domain.LoadComments(f.storeDir, threadID)
+	defer func() { _ = s.Close() }()
+	list, err := s.LoadComments(threadID)
 	if err != nil {
 		slog.Warn("Thread 评论读失败，按空处理", "thread", threadID, "err", err.Error())
 		return nil
 	}
 	return list
+}
+
+// saveCommentsLocked 走 StateStore.Apply 提交评论整表（排序与空表删行由 Apply 口径统一）。
+func (f *fakeStore) saveCommentsLocked(threadID string, list []domain.Comment) error {
+	s, err := f.stateStore()
+	if err != nil {
+		return fmt.Errorf("Thread %s 评论存储未启用", threadID)
+	}
+	defer func() { _ = s.Close() }()
+	return s.Apply(domain.StateDelta{Comments: map[string][]domain.Comment{threadID: list}})
 }
 
 func (f *fakeStore) ListComments(threadID string) ([]domain.Comment, error) {
@@ -58,7 +78,7 @@ func (f *fakeStore) CreateComment(threadID string, in domain.CommentInput) (doma
 	if f.storeDir == "" {
 		return domain.Comment{}, fmt.Errorf("Thread %s 评论存储未启用", threadID)
 	}
-	if err := domain.SaveComments(f.storeDir, threadID, append(f.loadCommentsLocked(threadID), c)); err != nil {
+	if err := f.saveCommentsLocked(threadID, append(f.loadCommentsLocked(threadID), c)); err != nil {
 		return domain.Comment{}, err
 	}
 	f.bus.Publish(events.Event{Type: events.EventThreadCommentCreated, ThreadID: threadID, Payload: c})
@@ -90,7 +110,7 @@ func (f *fakeStore) UpdateComment(threadID, commentID string, patch domain.Comme
 		return domain.Comment{}, err
 	}
 	list[idx] = updated
-	if err := domain.SaveComments(f.storeDir, threadID, list); err != nil {
+	if err := f.saveCommentsLocked(threadID, list); err != nil {
 		return domain.Comment{}, err
 	}
 	f.bus.Publish(events.Event{Type: events.EventThreadCommentUpdated, ThreadID: threadID, Payload: updated})
@@ -119,7 +139,7 @@ func (f *fakeStore) DeleteComment(threadID, commentID string) error {
 	if !found {
 		return fmt.Errorf("评论 %s 不存在%w", commentID, ErrNotFound)
 	}
-	if err := domain.SaveComments(f.storeDir, threadID, kept); err != nil {
+	if err := f.saveCommentsLocked(threadID, kept); err != nil {
 		return err
 	}
 	f.bus.Publish(events.Event{Type: events.EventThreadCommentDeleted, ThreadID: threadID, Payload: commentID})

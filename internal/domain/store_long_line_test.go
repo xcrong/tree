@@ -9,13 +9,11 @@ import (
 )
 
 // 写侧 AppendThreadMessages 不限制单条消息长度，读侧旧 bufio.Scanner 上限 16MB：
-// 一条 >16MB 消息写入成功后，LoadAll 因 sc.Err() 整目录跳过，Thread 重启后凭空消失。
+// 一条 >16MB 消息写入成功后，读侧因 sc.Err() 整目录跳过，Thread 重启后凭空消失。
 func TestLoadLargeMessageLine(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "threads")
 	th := Thread{ID: "th_1", BranchID: "b1", Title: "big"}
-	if err := SaveThreadMeta(dir, th); err != nil {
-		t.Fatal(err)
-	}
+	saveThreadState(t, dir, th)
 	big := strings.Repeat("x", 17<<20)
 	msgs := []Message{
 		{Role: "user", Blocks: []Block{{Kind: "text", Text: "before"}}},
@@ -25,14 +23,10 @@ func TestLoadLargeMessageLine(t *testing.T) {
 	if err := AppendThreadMessages(dir, th.ID, msgs); err != nil {
 		t.Fatalf("AppendThreadMessages 失败: %v", err)
 	}
-	threads, _, err := LoadAll(dir)
+	got, err := LoadThreadMessages(dir, th.ID)
 	if err != nil {
-		t.Fatalf("LoadAll 失败: %v", err)
+		t.Fatalf("LoadThreadMessages 失败: %v", err)
 	}
-	if len(threads) != 1 || threads[0].ID != th.ID {
-		t.Fatalf("超 16MB 单条消息不应让整个 Thread 消失，实际: %+v", threads)
-	}
-	got := threads[0].Messages
 	if len(got) != 3 || got[0].Blocks[0].Text != "before" ||
 		got[1].Blocks[0].Text != big || got[2].Blocks[0].Text != "after" {
 		t.Fatalf("三条消息应完整保序回放，实际条数 %d", len(got))
@@ -43,7 +37,8 @@ func TestLoadLargeMessageLine(t *testing.T) {
 func TestLoadSkipsOverLimitLineAndKeepsRest(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "threads")
 	th := Thread{ID: "th_1", BranchID: "b1", Title: "overlimit"}
-	if err := SaveThreadMeta(dir, th); err != nil {
+	saveThreadState(t, dir, th)
+	if err := os.MkdirAll(filepath.Join(dir, th.ID), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := json.Marshal(Message{Role: "user", Blocks: []Block{{Kind: "text", Text: "before"}}})

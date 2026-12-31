@@ -4,7 +4,6 @@
 // 附件与产物也在该目录。目录 0700、文件 0600；
 // thread.jsonl 追加写（打开后先校正尾部记录边界，Sync+0600，写失败回滚到写前 offset）。
 // 消息流只追加不重写：没有任何重写整份 thread.jsonl 的入口。
-// meta.json/br_*.json/comments.json 是迁移前的旧布局，仅由 state_migrate.go 读出导入（上线版本 2026.12.25.3，最多保留 3 个 release）。
 package domain
 
 import (
@@ -16,7 +15,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -42,7 +40,7 @@ func ensureThreadsDir(dir string) error {
 	return nil
 }
 
-// threadHeader 是 meta.json 的形状：除 Messages 外全量
+// threadHeader 是状态库轻头行（threads 桶）的形状：除 Messages 外全量
 // （Children/Kind/Verdict/Diff/Usage/Draft 都在内，Diff 按 JSON base64 存）。
 // Thread 与 SubThread 共用同一落盘形状：Thread 的 ParentThreadID 为空，
 // SubThread 的 Children 为空；缺键按零值解码。
@@ -208,7 +206,7 @@ func threadDir(dir, id string) string {
 	return filepath.Join(dir, id)
 }
 
-// atomicWriteFile tmp+rename 原子写单个小文件（0600）：meta.json/thread.jsonl/附件/Branch 文件共用。
+// atomicWriteFile tmp+rename 原子写单个小文件（0600）：附件/btw/快照等小文件共用。
 // 实现收敛在 internal/filewrite，本处仅保目录 0700 口径与线程 id 上下文。
 func atomicWriteFile(td, name string, data []byte, id string) error {
 	if err := ensureThreadsDir(td); err != nil {
@@ -219,38 +217,6 @@ func atomicWriteFile(td, name string, data []byte, id string) error {
 		return fmt.Errorf("文件 %s 落盘失败: %w", id, err)
 	}
 	return nil
-}
-
-// SaveThreadMeta 重写该 Thread 的 meta.json（不碰 thread.jsonl 已有内容）。
-// 空消息流也保证一个空 thread.jsonl 存在，目录形状恒为 meta.json + thread.jsonl。
-// 失败返回 error，调用方只 warn 不崩业务。
-func SaveThreadMeta(dir string, t Thread) error {
-	return saveMeta(dir, headerOfThread(t))
-}
-
-// SaveSubThreadMeta 重写该 SubThread 的 meta.json，与 SaveThreadMeta 共用 th_ 序列与目录形状。
-func SaveSubThreadMeta(dir string, s SubThread) error {
-	return saveMeta(dir, headerOfSubThread(s))
-}
-
-// saveMeta 重写 meta.json（Thread/SubThread 共用）：空消息流也保证 thread.jsonl 存在。
-func saveMeta(dir string, h threadHeader) error {
-	if dir == "" {
-		return fmt.Errorf("存储目录为空")
-	}
-	if err := validThreadID(h.ID); err != nil {
-		return err
-	}
-	raw, err := json.Marshal(h)
-	if err != nil {
-		return fmt.Errorf("Thread %s 元数据编码失败: %w", h.ID, err)
-	}
-	raw = append(raw, '\n')
-	td := threadDir(dir, h.ID)
-	if err := atomicWriteFile(td, "meta.json", raw, h.ID); err != nil {
-		return err
-	}
-	return ensureThreadFile(td, h.ID)
 }
 
 // ensureThreadFile Thread 目录下缺 thread.jsonl 即建空（0600），已有不碰。
@@ -558,9 +524,8 @@ func readThreadMessagesLimit(td, id string, maxLine int) ([]Message, error) {
 }
 
 // CountThreadMessages 按 countThreadMessages 同口径数消息流条数（不反序列化），供 engine
-// 启动时核对「DB 计数为 0 但盘上已有行」的线程，也与存量迁移共用。
+// 启动时核对「DB 计数为 0 但盘上已有行」的线程。
 // 空文件（零消息 Thread 的常态）直接回 0，省一次打开。
-// 注意：它不止被 legacy 迁移用（见 state_migrate.go 的过期删除清单）。
 func CountThreadMessages(dir, id string) (int, error) {
 	if dir == "" {
 		return 0, fmt.Errorf("存储目录为空")
@@ -591,94 +556,6 @@ func countThreadMessages(td, id string) (int, error) {
 	return count, err
 }
 
-// loadHeader 读单个 Thread 目录的 meta.json；无 meta/坏 meta/ID 与目录名不符则整目录跳过。
-func loadHeader(dir, id string) (threadHeader, bool) {
-	if err := validThreadID(id); err != nil {
-		slog.Warn("Thread ID 非法，整目录跳过", "thread", id)
-		return threadHeader{}, false
-	}
-	td := threadDir(dir, id)
-	mraw, err := os.ReadFile(filepath.Join(td, "meta.json"))
-	if err != nil {
-		if !os.IsNotExist(err) {
-			slog.Warn("Thread 元数据读失败，整目录跳过", "thread", id, "err", err.Error())
-		}
-		return threadHeader{}, false
-	}
-	var h threadHeader
-	if uerr := json.Unmarshal(mraw, &h); uerr != nil || h.ID == "" {
-		msg := ""
-		if uerr != nil {
-			msg = uerr.Error()
-		}
-		slog.Warn("Thread 元数据损坏，整目录跳过", "thread", id, "err", msg)
-		return threadHeader{}, false
-	}
-	if h.ID != id {
-		slog.Warn("Thread 目录名与元数据 ID 不符，整目录跳过", "dir", id, "id", h.ID)
-		return threadHeader{}, false
-	}
-	h.Kind = NormalizeThreadKind(h.Kind)
-	return h, true
-}
-
-// loadAll 读 dir 下全部 th_*/ Thread 目录，按 th_N 数字序排；withMessages 决定消息是否解析进内存。
-// 非目录条目一律忽略；非 th_ 前缀目录跳过；坏目录整目录跳过；目录不存在=首次启动，返回空不报错。
-// 收录后做 Children 清洗：去重+剔除自环+剪掉 dangling（指向不存在 SubThread 的边），
-// 防环/脏边导致 cancelDFS 栈溢出或侧栏挂空。
-func loadAll(dir string, withMessages bool) ([]Thread, []SubThread, error) {
-	entries, err := os.ReadDir(dir)
-	if os.IsNotExist(err) {
-		return nil, nil, nil
-	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("读 Thread 目录失败: %w", err)
-	}
-	var threads []Thread
-	var subs []SubThread
-	for _, e := range entries {
-		if !e.IsDir() || !strings.HasPrefix(e.Name(), "th_") {
-			continue
-		}
-		id := e.Name()
-		h, ok := loadHeader(dir, id)
-		if !ok {
-			continue
-		}
-		td := threadDir(dir, id)
-		var msgs []Message
-		count := h.MessageCount
-		if withMessages {
-			msgs, err = readThreadMessages(td, id)
-			if err != nil {
-				slog.Warn("Thread 消息流读失败，整目录跳过", "thread", id, "err", err.Error())
-				continue
-			}
-			count = len(msgs)
-		} else if count == 0 {
-			// 旧盘 meta 缺 MessageCount：回退数行求条数，不承担反序列化开销。
-			count, err = countThreadMessages(td, id)
-			if err != nil {
-				slog.Warn("Thread 消息流计数失败，整目录跳过", "thread", id, "err", err.Error())
-				continue
-			}
-		}
-		if h.ParentThreadID == "" {
-			t := h.thread(msgs)
-			t.MessageCount = count
-			threads = append(threads, t)
-		} else {
-			s := h.subThread(msgs)
-			s.MessageCount = count
-			subs = append(subs, s)
-		}
-	}
-	cleanThreadChildren(threads, subs)
-	sort.Slice(threads, func(i, j int) bool { return CompareThreadID(threads[i].ID, threads[j].ID) < 0 })
-	sort.Slice(subs, func(i, j int) bool { return CompareThreadID(subs[i].ID, subs[j].ID) < 0 })
-	return threads, subs, nil
-}
-
 // cleanThreadChildren 去重+剔自环+剪 dangling，防环/脏边导致 cancelDFS 栈溢出或侧栏挂空。
 func cleanThreadChildren(threads []Thread, subs []SubThread) {
 	present := make(map[string]bool, len(subs))
@@ -706,17 +583,10 @@ func cleanThreadChildren(threads []Thread, subs []SubThread) {
 	}
 }
 
-// LoadAll 读 dir 下全部 th_*/ Thread 目录并解析全量消息（行为不变）。
-func LoadAll(dir string) ([]Thread, []SubThread, error) { return loadAll(dir, true) }
-
-// LoadAllMeta 只读 meta.json 不解析消息流：Messages 为空，MessageCount 为消息总条数。
-// MessageCount==0 的旧盘回退数 thread.jsonl 非空行；Children 清洗与排序同 LoadAll。
-func LoadAllMeta(dir string) ([]Thread, []SubThread, error) { return loadAll(dir, false) }
-
 // DeleteThreadDir 删 threads/<id>/ 整目录：删除 Thread 的落盘（meta.json + thread.jsonl）及其子产物
 // （tool-outputs/codemode/snapshots 随 RemoveAll 级联）。
 // 不存在视为已删，返回 nil（幂等，重试不报错）；
-// ID 非法拒绝（与 SaveThreadMeta 同口径 validThreadID，防路径逃逸）。
+// ID 非法拒绝（validThreadID 口径，防路径逃逸）。
 func DeleteThreadDir(dir, id string) error {
 	if dir == "" {
 		return fmt.Errorf("存储目录为空")
@@ -741,61 +611,9 @@ type branchFile struct {
 }
 
 // validBranchID 校验 Branch ID：拒空/超长/路径逃逸，且必须为 br_ 前缀
-// （与 th_ Thread 目录互斥，LoadAll 只收 th_ 前缀目录，互不干扰）。
+// （与 th_ Thread ID 前缀互斥，互不干扰）。
 func validBranchID(id string) error {
 	return validPrefixedID("Branch", "br_", id)
-}
-
-// SaveBranch 全量重写该 Branch 的 br_<n>.json（tmp+rename 原子写，0600）。
-// 失败返回 error，调用方只 warn 不崩业务。
-func SaveBranch(dir string, b Branch) error {
-	if dir == "" {
-		return fmt.Errorf("存储目录为空")
-	}
-	if err := validBranchID(b.ID); err != nil {
-		return err
-	}
-	if err := ensureThreadsDir(dir); err != nil {
-		return err
-	}
-	raw, err := json.Marshal(branchFileOf(b))
-	if err != nil {
-		return fmt.Errorf("Branch %s 编码失败: %w", b.ID, err)
-	}
-	raw = append(raw, '\n')
-	if err := atomicWriteFile(dir, b.ID+".json", raw, b.ID); err != nil {
-		return fmt.Errorf("Branch %s 落盘失败: %w", b.ID, err)
-	}
-	return nil
-}
-
-// LoadBranches 读 dir 下全部 br_*.json，按 br_N 数字序排。
-// 非 br_ 前缀/坏文件/空文件一律跳过（warn）；目录不存在=首次启动，返回空。
-// 收录后做 ThreadIDs 清洗：去重 + 剪掉 dangling（指向不存在 Thread 的边）；
-// 可选 owners（ThreadID→BranchID）再按真实归属剪掉跨 Branch 改挂后的旧 Branch 残留，
-// 防侧栏挂空。
-func LoadBranches(dir string, present map[string]bool, owners ...map[string]string) ([]Branch, error) {
-	entries, err := os.ReadDir(dir)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("读 Branch 目录失败: %w", err)
-	}
-	var owner map[string]string
-	if len(owners) > 0 {
-		owner = owners[0]
-	}
-	var out []Branch
-	for _, e := range entries {
-		bf, ok := readBranchFile(dir, e.Name())
-		if !ok {
-			continue
-		}
-		out = append(out, cleanBranchFile(bf, present, owner))
-	}
-	sort.Slice(out, func(i, j int) bool { return CompareBranchID(out[i].ID, out[j].ID) < 0 })
-	return out, nil
 }
 
 // branchFileOf 统一 Branch 落盘形状（包括空 ThreadIDs 落 [] 而非 null）。
@@ -805,36 +623,6 @@ func branchFileOf(b Branch) branchFile {
 		ids = []string{}
 	}
 	return branchFile{ID: b.ID, Title: b.Title, ThreadIDs: ids, Workspaces: CloneWorkspaces(b.Workspaces)}
-}
-
-// readBranchFile 读并校验单个 br_*.json；文件名/ID/解析不合法则 warn 跳过。
-func readBranchFile(dir, name string) (branchFile, bool) {
-	if !strings.HasSuffix(name, ".json") || !strings.HasPrefix(name, "br_") {
-		return branchFile{}, false
-	}
-	raw, rerr := os.ReadFile(filepath.Join(dir, name))
-	if rerr != nil {
-		slog.Warn("Branch快照读失败已跳过", "file", name, "err", rerr.Error())
-		return branchFile{}, false
-	}
-	var bf branchFile
-	if uerr := json.Unmarshal(raw, &bf); uerr != nil || bf.ID == "" {
-		msg := ""
-		if uerr != nil {
-			msg = uerr.Error()
-		}
-		slog.Warn("Branch 文件损坏已跳过", "file", name, "err", msg)
-		return branchFile{}, false
-	}
-	if want := bf.ID + ".json"; name != want {
-		slog.Warn("Branch 文件名与头 ID 不符已跳过", "file", name, "id", bf.ID)
-		return branchFile{}, false
-	}
-	if verr := validBranchID(bf.ID); verr != nil {
-		slog.Warn("Branch ID 非法已跳过", "file", name, "id", bf.ID)
-		return branchFile{}, false
-	}
-	return bf, true
 }
 
 // cleanBranchFile 剪掉重复、缺盘与改挂残留的 ThreadIDs；present/owners 为 nil 时不做对应剪枝。
