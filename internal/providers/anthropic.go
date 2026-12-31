@@ -220,10 +220,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatReq, sink func(S
 	}
 	var tools []any
 	for _, t := range req.Tools {
-		params := t.Parameters
-		if params == nil {
-			params = map[string]any{"type": "object", "properties": map[string]any{}}
-		}
+		params := orderedToolParams(t.Parameters)
 		tools = append(tools, map[string]any{
 			"name": t.Name, "description": t.Description, "input_schema": params,
 		})

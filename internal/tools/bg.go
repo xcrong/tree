@@ -21,6 +21,7 @@ type BackgroundExecSpec struct {
 	Cwd        string
 	Timeout    time.Duration
 	Background bool
+	Desc       string // description 首字段（统计/展示用，不参与执行）
 }
 
 // 后台 timeout 语义与前台不同：缺省与硬上限同为 900s（最长存活期），不读 TREE_EXEC_TIMEOUT。
@@ -60,7 +61,7 @@ func ParseBackgroundExec(argsJSON string) (BackgroundExecSpec, error) {
 	if err != nil {
 		return BackgroundExecSpec{}, err
 	}
-	return BackgroundExecSpec{Cmd: cmds[0], Cwd: cwd, Timeout: timeout, Background: bg}, nil
+	return BackgroundExecSpec{Cmd: cmds[0], Cwd: cwd, Timeout: timeout, Background: bg, Desc: CallDescription(argsJSON)}, nil
 }
 
 func parseBgTimeout(args map[string]any) (time.Duration, error) {

@@ -20,7 +20,8 @@ const (
 	toolUseErrMsgsMax = 5
 )
 
-// ToolUse 是单次工具真实执行的元数据行（不存 args/输出正文，只存长度与截断错误首行）。
+// ToolUse 是单次工具真实执行的元数据行（不存 args/输出正文，只存长度、截断错误首行
+// 与模型写的 description 一句话意图）。Desc 为 omitempty 新字段：旧行无此键照常解码，免迁移。
 // JSON 键刻意短且全小写：状态库里按天可留几十万行，单行控制在 ~250B 内。
 type ToolUse struct {
 	Ts        int64  `json:"ts"`                // 执行开始时刻 unix ms
@@ -41,6 +42,7 @@ type ToolUse struct {
 	ExitCode  int    `json:"exitcode"`          // exec 专用，-1=未知/不适用
 	Bg        bool   `json:"bg,omitempty"`      // 后台 exec
 	Model     string `json:"model,omitempty"`   // 调用当时 Thread/SubThread 的显式 Model 快照
+	Desc      string `json:"desc,omitempty"`    // 模型写的 description 一句话意图（≤80 字截断；历史/MCP 调用为空）
 }
 
 // ToolUseDaily 是整天前移后的日聚合（键 = YYYY-MM-DD|tool）。

@@ -213,8 +213,21 @@ function toolFilePath(it: ToolItem): string {
   return m ? m[1] : "";
 }
 
-// 头部摘要：主键直显，在场次要字段缀在后面（read 的 offset/limit、grep 的 path/limit/context、exec 的 cwd）。
+// 模型写的 description 一句话意图（args 首字段）：文档流优先显它，历史/MCP 调用没有则空串。
+export function toolDescription(it: ToolItem): string {
+  const a = parseToolArgs(it.args);
+  return a ? collapseWs(strField(a, "description")).slice(0, 80) : "";
+}
+
+// 头部摘要：description 人话在前，主键细节缀在后面（展开仍可看全量参数/输出）。
 export function toolHeaderPreview(it: ToolItem): string {
+  const desc = toolDescription(it);
+  const detail = toolHeaderDetail(it);
+  if (desc && detail && detail !== desc) return `${desc} · ${detail}`;
+  return desc || detail;
+}
+
+function toolHeaderDetail(it: ToolItem): string {
   const a = parseToolArgs(it.args);
   if (!a) {
     if (it.name === "codemode") {

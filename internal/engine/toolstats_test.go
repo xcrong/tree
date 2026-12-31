@@ -287,3 +287,58 @@ func TestToolUsageRollupWired(t *testing.T) {
 		t.Fatalf("40 天前的行应已被折叠: %+v", rep7.Tools)
 	}
 }
+
+// description 进统计原始行：顶层 exec 与 codemode 嵌套调用都记 desc；
+// 旧行（无 desc 键）照常解码，免迁移。
+func TestToolUseDescRecorded(t *testing.T) {
+	e, th, _ := codemodeSetup(t)
+	storeDir := t.TempDir()
+	e.SetStoreDir(storeDir)
+	defer e.CloseStateStore()
+	calls := []providers.Block{
+		{Kind: "toolcall", ToolID: "call_desc_exec", Name: "exec", Args: `{"description":"打招呼，期望输出 hi","cmd":"echo hi"}`},
+		{Kind: "toolcall", ToolID: "call_desc_cm", Name: "codemode", Args: codemodeArgs(t, `const a = await tools.read({description:"读 a.txt 看内容", path:"a.txt"}); text(a);`)},
+	}
+	// codemode 本身也带 description（外层行同样记）。
+	var cmArgs map[string]any
+	if err := json.Unmarshal([]byte(calls[1].Args), &cmArgs); err != nil {
+		t.Fatal(err)
+	}
+	cmArgs["description"] = "片段读文件，期望拿到内容"
+	b, _ := json.Marshal(cmArgs)
+	calls[1].Args = string(b)
+	if ok := e.runTools(context.Background(), th.ID, "task_desc", calls); !ok {
+		t.Fatal("runTools 应继续 loop")
+	}
+	e.FlushToolUsage()
+	if err := e.CloseStateStore(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := bbolt.Open(filepath.Join(storeDir, "tree.db"), 0o600, &bbolt.Options{ReadOnly: true, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	descs := map[string]string{}
+	err = db.View(func(tx *bbolt.Tx) error {
+		return tx.Bucket([]byte("tool_use")).ForEach(func(_, v []byte) error {
+			var row domain.ToolUse
+			if err := json.Unmarshal(v, &row); err != nil {
+				return err
+			}
+			descs[row.Tool] = row.Desc
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if descs["exec"] != "打招呼，期望输出 hi" || descs["read"] != "读 a.txt 看内容" || descs["codemode"] != "片段读文件，期望拿到内容" {
+		t.Fatalf("desc 落库不符: %v", descs)
+	}
+	// 旧行无 desc 键：解码不报错、Desc 为空。
+	var old domain.ToolUse
+	if err := json.Unmarshal([]byte(`{"ts":1,"tool":"read","thread":"th_1","exitcode":-1}`), &old); err != nil || old.Desc != "" {
+		t.Fatalf("旧行应兼容解码: %+v %v", old, err)
+	}
+}

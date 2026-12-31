@@ -334,3 +334,18 @@ describe("groupBody", () => {
     expect(body.every((b) => b.t === "tool")).toBe(true);
   });
 });
+
+describe("groupTitle description", () => {
+  test("单工具组标题用 description，多工具组仍计数", () => {
+    const one: GroupSeqItem[] = [
+      { t: "tool", key: "k1", item: { name: "exec", args: JSON.stringify({ description: "跑测试，期望全绿", cmd: "go test" }), output: "", isErr: false } },
+    ];
+    expect(groupTitle(one)).toBe("跑测试，期望全绿");
+    const legacy: GroupSeqItem[] = [
+      { t: "tool", key: "k1", item: { name: "exec", args: JSON.stringify({ cmd: "go test" }), output: "", isErr: false } },
+    ];
+    expect(groupTitle(legacy)).toBe("1 exec");
+    const many: GroupSeqItem[] = [...one, { t: "tool", key: "k2", item: { name: "read", args: "{}", output: "", isErr: false } }];
+    expect(groupTitle(many)).toBe("1 exec, 1 read");
+  });
+});

@@ -199,14 +199,14 @@ func (e *Engine) recordToolUse(row domain.ToolUse) {
 }
 
 // recordToolReject 记非执行路径（禁用/打断/片段拒绝）：DurMs=0，与真实执行同口径进统计。
-func (e *Engine) recordToolReject(tool, threadID, origin, parent, status, errKind, msg string, argsBytes int) {
+func (e *Engine) recordToolReject(tool, threadID, origin, parent, status, errKind, msg string, argsBytes int, desc string) {
 	if origin == "" {
 		origin, parent = "top", ""
 	}
 	e.recordToolUse(domain.ToolUse{
 		Tool: tool, Thread: threadID, Origin: origin, Parent: parent,
 		Status: status, ErrKind: errKind, ErrMsg: sanitizeToolErrMsg(msg),
-		ArgsBytes: argsBytes, ExitCode: -1,
+		ArgsBytes: argsBytes, ExitCode: -1, Desc: desc,
 	})
 }
 

@@ -61,7 +61,7 @@ func (e *Engine) runSubControlTool(ctx context.Context, parentID, name, argsJSON
 			Ts: start.UnixMilli(), DurMs: time.Since(start).Milliseconds(),
 			Tool: name, Thread: parentID, Origin: origin, Parent: parent,
 			Status: status, ErrKind: errKind, ErrMsg: sanitizeToolErrMsg(msg),
-			ArgsBytes: len(argsJSON), OutBytes: len(res.Output), ExitCode: -1,
+			ArgsBytes: len(argsJSON), OutBytes: len(res.Output), ExitCode: -1, Desc: tools.CallDescription(argsJSON),
 		})
 	}()
 	args, perr := tools.ParseArgsMap(argsJSON)

@@ -220,10 +220,7 @@ func (p *ResponsesProvider) responsesPayload(model string, req ChatReq, effort s
 	}
 	var tools []any
 	for _, t := range req.Tools {
-		params := t.Parameters
-		if params == nil {
-			params = map[string]any{"type": "object", "properties": map[string]any{}}
-		}
+		params := orderedToolParams(t.Parameters)
 		tools = append(tools, map[string]any{
 			"type": "function", "name": t.Name,
 			"description": t.Description, "parameters": params,

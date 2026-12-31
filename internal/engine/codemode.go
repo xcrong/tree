@@ -31,7 +31,7 @@ func (e *Engine) runCodemode(ctx context.Context, threadID, argsJSON string) (re
 			Tool: "codemode", Thread: threadID, Origin: origin, Parent: parent,
 			Status: status, ErrKind: errKind, ErrMsg: sanitizeToolErrMsg(msg),
 			ArgsBytes: len(argsJSON), OutBytes: len(res.Output), Spilled: res.Spilled,
-			ExitCode: -1,
+			ExitCode: -1, Desc: tools.CallDescription(argsJSON),
 		})
 	}()
 	defer func() {
@@ -73,7 +73,7 @@ func (e *Engine) runCodemodeInner(ctx context.Context, threadID, argsJSON string
 		if res.IsErr {
 			slog.Warn("codemode 执行失败", "thread", threadID, "codeLen", len(in.Code), "outLen", len(res.Output), "elapsed", time.Since(start))
 		} else {
-			slog.Info("codemode 执行", "thread", threadID, "codeLen", len(in.Code), "outLen", len(res.Output), "elapsed", time.Since(start))
+			slog.Info("codemode 执行", "thread", threadID, "desc", tools.CallDescription(argsJSON), "codeLen", len(in.Code), "outLen", len(res.Output), "elapsed", time.Since(start))
 		}
 		return res
 	}

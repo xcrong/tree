@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { editDiffCode, parseEditDiff, toolFullArgsText, toolHeaderPreview, writeContent, type ToolItem } from "./toolrun";
+import { editDiffCode, parseEditDiff, toolDescription, toolFullArgsText, toolHeaderPreview, writeContent, type ToolItem } from "./toolrun";
 
 const item = (p: Partial<ToolItem>): ToolItem => ({ name: "read", args: "{}", output: "", isErr: false, ...p });
 const j = (v: Record<string, unknown>) => JSON.stringify(v);
@@ -109,5 +109,16 @@ describe("toolHeaderPreview / toolFullArgsText", () => {
     expect(toolFullArgsText(unknown)).toBe(unknown.args);
     const short = item({ name: "mystery", args: j({ q: "x" }) });
     expect(toolFullArgsText(short)).toBeNull();
+  });
+});
+
+describe("description 人话优先", () => {
+  test("头部 description 在前、主键细节在后；无 description 回旧口径", () => {
+    const withDesc = item({ name: "exec", args: j({ description: "跑测试，期望全绿", cmd: "go test ./..." }) });
+    expect(toolDescription(withDesc)).toBe("跑测试，期望全绿");
+    expect(toolHeaderPreview(withDesc)).toBe("跑测试，期望全绿 · go test ./...");
+    const legacy = item({ name: "exec", args: j({ cmd: "go test ./..." }) });
+    expect(toolDescription(legacy)).toBe("");
+    expect(toolHeaderPreview(legacy)).toBe("go test ./...");
   });
 });

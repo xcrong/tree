@@ -1,5 +1,5 @@
 import type { Message } from "../types";
-import type { ToolItem } from "./toolrun";
+import { toolDescription, type ToolItem } from "./toolrun";
 import { log } from "../log";
 import { blockSig, dedupeKey } from "../utils/streamKeys";
 
@@ -33,6 +33,13 @@ export type GroupSeqItem =
 // 如 “6 execs, 5 codemodes, 2 reads, 1 mcp”；思考接在后面，有失败条时末尾追加 “N failed”。
 // 报名字而非总数：一眼看出这一组主要在干什么，不必展开翻。
 export function groupTitle(seq: GroupSeqItem[]): string {
+  // 单工具组直接用人话 description 当标题（没有才回计数口径）；多工具组仍计数，
+  // 逐条 description 在展开后的工具行头部看。
+  const toolsOnly = seq.filter((s) => s.t === "tool");
+  if (toolsOnly.length === 1 && seq.length === 1) {
+    const desc = toolDescription(toolsOnly[0].item);
+    if (desc) return desc;
+  }
   const counts = new Map<string, number>();
   let thoughts = 0;
   let failed = 0;

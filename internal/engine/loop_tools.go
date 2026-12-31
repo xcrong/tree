@@ -76,7 +76,7 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		// 用 IsErr toolresult 闭合批次；已在执行中的其它调用不受影响。
 		if e.isToolDisabled(c.Name) {
 			res := disabledToolResult(c.Name)
-			e.recordToolReject(c.Name, threadID, originOfCtx(ctx), "", "disabled", "disabled", res.Output, len(c.Args))
+			e.recordToolReject(c.Name, threadID, originOfCtx(ctx), "", "disabled", "disabled", res.Output, len(c.Args), tools.CallDescription(c.Args))
 			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
 			publishFinished(toolMsg, total, ok)
 			continue
@@ -173,7 +173,7 @@ func (e *Engine) fillInterruptedToolCalls(threadID string, remaining []providers
 	added := e.appendSyntheticToolResultsLocked(h, ids, text)
 	e.mu.Unlock()
 	for _, c := range remaining {
-		e.recordToolReject(c.Name, threadID, "top", "", "interrupted", "interrupted", text, len(c.Args))
+		e.recordToolReject(c.Name, threadID, "top", "", "interrupted", "interrupted", text, len(c.Args), tools.CallDescription(c.Args))
 	}
 	if added < len(ids) {
 		slog.Warn("打断收尾未能补齐剩余工具结果", "thread", threadID, "remaining", len(ids), "added", added)
@@ -214,6 +214,7 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 			Status: status, ErrKind: errKind, ErrMsg: sanitizeToolErrMsg(msg),
 			ArgsBytes: len(args), OutBytes: len(res.Output), Spilled: res.Spilled,
 			ExitCode: toolExitCode(name, res.Output),
+			Desc:     tools.CallDescription(args),
 		})
 	}()
 	e.mu.Lock()
@@ -267,10 +268,10 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 	if res, handled, herr := e.registry.ExecuteHandler(ctx, name, args); handled {
 		if herr != nil {
 			execErr = herr
-			slog.Warn("tool 执行失败", "thread", threadID, "tool", name, "argsLen", len(args), "elapsed", time.Since(toolStart), "err", logging.ErrText(herr, 300))
+			slog.Warn("tool 执行失败", "thread", threadID, "tool", name, "desc", tools.CallDescription(args), "argsLen", len(args), "elapsed", time.Since(toolStart), "err", logging.ErrText(herr, 300))
 			return tools.Result{Output: herr.Error(), IsErr: true}
 		}
-		slog.Info("tool 执行", "thread", threadID, "tool", name, "argsLen", len(args), "outLen", len(res.Output), "isErr", res.IsErr, "elapsed", time.Since(toolStart))
+		slog.Info("tool 执行", "thread", threadID, "tool", name, "desc", tools.CallDescription(args), "argsLen", len(args), "outLen", len(res.Output), "isErr", res.IsErr, "elapsed", time.Since(toolStart))
 		return res
 	}
 	var err error
@@ -281,10 +282,10 @@ func (e *Engine) execWithRepoLock(ctx context.Context, threadID, name, args stri
 	}
 	if err != nil {
 		execErr = err
-		slog.Warn("tool 执行失败", "thread", threadID, "tool", name, "argsLen", len(args), "elapsed", time.Since(toolStart), "err", logging.ErrText(err, 300))
+		slog.Warn("tool 执行失败", "thread", threadID, "tool", name, "desc", tools.CallDescription(args), "argsLen", len(args), "elapsed", time.Since(toolStart), "err", logging.ErrText(err, 300))
 		return tools.Result{Output: err.Error(), IsErr: true}
 	}
-	slog.Info("tool 执行", "thread", threadID, "tool", name, "argsLen", len(args), "outLen", len(res.Output), "isErr", res.IsErr, "elapsed", time.Since(toolStart))
+	slog.Info("tool 执行", "thread", threadID, "tool", name, "desc", tools.CallDescription(args), "argsLen", len(args), "outLen", len(res.Output), "isErr", res.IsErr, "elapsed", time.Since(toolStart))
 	return res
 }
 

@@ -170,10 +170,7 @@ func toChatRequest(model string, req ChatReq) chatRequest {
 	}
 	flushToolImages()
 	for _, t := range req.Tools {
-		params := t.Parameters
-		if params == nil {
-			params = map[string]any{"type": "object", "properties": map[string]any{}}
-		}
+		params := orderedToolParams(t.Parameters)
 		out.Tools = append(out.Tools, map[string]any{
 			"type": "function",
 			"function": map[string]any{

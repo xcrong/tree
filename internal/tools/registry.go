@@ -77,8 +77,56 @@ type Registry struct {
 	pending map[string]*PendingNamespace
 }
 
+// CallDescriptionField 是所有内置工具调用的第一个参数：模型填参前先用一句话说清
+// 这次调用要干什么（最好含预期结果），既是反思/梳理，也供文档流展示与统计落库。
+// 执行层只读它做展示与记账，不参与工具逻辑；历史调用没有它也照常执行（兼容旧会话）。
+const CallDescriptionField = "description"
+
+// callDescriptionSchema 是 description 参数的 schema（全工具同一份文案，防漂移）。
+func callDescriptionSchema() map[string]any {
+	return map[string]any{
+		"type":        "string",
+		"description": "REQUIRED first field: one short sentence (aim ≤20 chars, never a paragraph) saying what this call does and the expected result, e.g. \"run tests, expect green\". Write it before the other arguments.",
+	}
+}
+
+// injectCallDescription 给内置工具 schema 注入 description 首字段并标 required 首位。
+// 只在 NewRegistry 对内置集做：MCP 远程工具 schema 归服务器所有，不注入（转发时
+// 多塞未知字段可能被服务器拒），其调用没有 description 时展示/统计自然留空。
+func injectCallDescription(t *ToolDef) {
+	if t.Parameters == nil {
+		t.Parameters = map[string]any{"type": "object", "properties": map[string]any{}}
+	}
+	props, _ := t.Parameters["properties"].(map[string]any)
+	if props == nil {
+		props = map[string]any{}
+		t.Parameters["properties"] = props
+	}
+	if _, exists := props[CallDescriptionField]; !exists {
+		props[CallDescriptionField] = callDescriptionSchema()
+	}
+	switch req := t.Parameters["required"].(type) {
+	case []string:
+		for _, r := range req {
+			if r == CallDescriptionField {
+				return
+			}
+		}
+		t.Parameters["required"] = append([]string{CallDescriptionField}, req...)
+	case []any:
+		for _, r := range req {
+			if r == CallDescriptionField {
+				return
+			}
+		}
+		t.Parameters["required"] = append([]any{CallDescriptionField}, req...)
+	default:
+		t.Parameters["required"] = []string{CallDescriptionField}
+	}
+}
+
 // NewRegistry 返回内置工具集（read/ls/write/exec/edit/spawn/sub_steer/sub_interrupt/sub_list/grep/find/ast_*/codemode），均默认放行（无审批）。
-// Parameters 字段名必须与 exec.go execute 取法一致：
+// Parameters 字段名必须与 exec.go execute 取法一致（每工具另有 description 首字段，见 injectCallDescription）：
 // read{path,offset,limit}/ls{path,limit}/write{path,content}/exec{cmd,cwd,timeout,background}/edit{path,edits:[{oldText,newText}]}/spawn{title,task,kind}/sub_steer{subthreadId,message}/sub_interrupt{subthreadId}/sub_list{}/grep{pattern,path,glob,ignoreCase,literal,context,limit}/find{pattern,path,limit}/codemode{code}。
 func NewRegistry() *Registry {
 	r := &Registry{tools: map[string]ToolDef{}}
@@ -340,6 +388,11 @@ func NewRegistry() *Registry {
 			"required": []string{"code"},
 		},
 	})
+	// 内置集全量注入 description 首字段（MCP 工具走 RegisterOrReplaceHandler，不在此列）。
+	for name, def := range r.tools {
+		injectCallDescription(&def)
+		r.tools[name] = def
+	}
 	return r
 }
 

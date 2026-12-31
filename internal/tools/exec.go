@@ -50,6 +50,25 @@ func subThreadCWD(s *domain.SubThread) func() (string, error) {
 	return func() (string, error) { return s.DefaultCWD() }
 }
 
+// CallDescriptionMaxRunes 是 description 落库/展示的截断上限：schema 要求一句话，
+// 模型偶尔写长时截断防统计行与文档流被小作文撑爆。
+const CallDescriptionMaxRunes = 80
+
+// CallDescription 从工具参数 JSON 里取 description 首字段（展示/日志/统计共用）：
+// 缺失/非 string/解析失败一律回空串——历史调用与 MCP 调用没有它也照常走，不报错。
+func CallDescription(argsJSON string) string {
+	args, err := ParseArgsMap(argsJSON)
+	if err != nil || args == nil {
+		return ""
+	}
+	s, _ := args[CallDescriptionField].(string)
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > CallDescriptionMaxRunes {
+		s = string(r[:CallDescriptionMaxRunes])
+	}
+	return s
+}
+
 // ParseArgsMap 把工具参数 JSON 解成 map（空串=无参数回 nil）：dispatch/后台 exec/spawn/MCP
 // 等 map 形态入口共用此解析，各自只包装错误通道；codemode 直接解自身 code 结构，不走本函数。
 func ParseArgsMap(argsJSON string) (map[string]any, error) {

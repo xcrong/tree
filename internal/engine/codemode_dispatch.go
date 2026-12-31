@@ -117,19 +117,19 @@ func (e *Engine) codDispatch(vm *sobek.Runtime, runCtx context.Context, threadID
 	origin, parent := toolCallOriginFromCtx(runCtx)
 	if e.isToolDisabled(name) {
 		msg := disabledCodemodeMessage(name)
-		e.recordToolReject(name, threadID, origin, parent, "disabled", "disabled", msg, len(argsJSON))
+		e.recordToolReject(name, threadID, origin, parent, "disabled", "disabled", msg, len(argsJSON), tools.CallDescription(argsJSON))
 		_ = reject(codemodeJSError(vm, msg))
 		return vm.ToValue(p)
 	}
 	if codemodeIsBanned(name) {
 		msg := fmt.Sprintf("codemode: tools.%s is unavailable inside codemode", name)
-		e.recordToolReject(name, threadID, origin, parent, "err", "denied", msg, len(argsJSON))
+		e.recordToolReject(name, threadID, origin, parent, "err", "denied", msg, len(argsJSON), tools.CallDescription(argsJSON))
 		_ = reject(codemodeBannedError(vm, name))
 		return vm.ToValue(p)
 	}
 	if e.isExplorerSubThread(threadID) && !e.isReadOnly(name) {
 		msg := fmt.Sprintf("codemode: explorer SubThreads may only call read-only tools; tools.%s denied", name)
-		e.recordToolReject(name, threadID, origin, parent, "err", "denied", msg, len(argsJSON))
+		e.recordToolReject(name, threadID, origin, parent, "err", "denied", msg, len(argsJSON), tools.CallDescription(argsJSON))
 		_ = reject(codemodeJSError(vm, msg))
 		return vm.ToValue(p)
 	}

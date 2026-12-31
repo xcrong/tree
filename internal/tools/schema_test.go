@@ -56,8 +56,8 @@ func TestRegistryParameters(t *testing.T) {
 	}
 	// exec 必须要求 cmd，否则 LLM 发 {} 必 cmd 为空；cwd 保持可选。
 	execDef, _ := r.Get("exec")
-	if req, _ := execDef.Parameters["required"].([]string); len(req) != 1 || req[0] != "cmd" {
-		t.Fatalf("exec required = %v, want [cmd]", execDef.Parameters["required"])
+	if req, _ := execDef.Parameters["required"].([]string); len(req) != 2 || req[0] != "description" || req[1] != "cmd" {
+		t.Fatalf("exec required = %v, want [description cmd]", execDef.Parameters["required"])
 	}
 	// spawn 只读（不拿 repo 写锁、不写 Diff），task 必填，kind 默认 worker。
 	spawnDef, _ := r.Get("spawn")
@@ -72,11 +72,11 @@ func TestRegistryParameters(t *testing.T) {
 	if editDef.ReadOnly {
 		t.Fatal("edit 是写操作（ReadOnly=false）")
 	}
-	if req, _ := editDef.Parameters["required"].([]string); len(req) != 2 || req[0] != "path" || req[1] != "edits" {
-		t.Fatalf("edit required = %v, want [path edits]", editDef.Parameters["required"])
+	if req, _ := editDef.Parameters["required"].([]string); len(req) != 3 || req[0] != "description" || req[1] != "path" || req[2] != "edits" {
+		t.Fatalf("edit required = %v, want [description path edits]", editDef.Parameters["required"])
 	}
-	if req, _ := spawnDef.Parameters["required"].([]string); len(req) != 1 || req[0] != "task" {
-		t.Fatalf("spawn required = %v, want [task]", spawnDef.Parameters["required"])
+	if req, _ := spawnDef.Parameters["required"].([]string); len(req) != 2 || req[0] != "description" || req[1] != "task" {
+		t.Fatalf("spawn required = %v, want [description task]", spawnDef.Parameters["required"])
 	}
 	// grep 纯读（走读锁、不写 Diff），pattern 必填，path/limit 可选。
 	grepDef, ok := r.Get("grep")
@@ -86,12 +86,12 @@ func TestRegistryParameters(t *testing.T) {
 	if !grepDef.ReadOnly {
 		t.Fatal("grep 应按读处理（ReadOnly=true）")
 	}
-	if req, _ := grepDef.Parameters["required"].([]string); len(req) != 1 || req[0] != "pattern" {
-		t.Fatalf("grep required = %v, want [pattern]", grepDef.Parameters["required"])
+	if req, _ := grepDef.Parameters["required"].([]string); len(req) != 2 || req[0] != "description" || req[1] != "pattern" {
+		t.Fatalf("grep required = %v, want [description pattern]", grepDef.Parameters["required"])
 	}
 }
 
-// TestRegistryReadPagination 断言 read 的 schema 与 pi 对齐：required 保持 [path]，
+// TestRegistryReadPagination 断言 read 的 schema 与 pi 对齐：required 为 [description path]，
 // offset/limit 用 number 且无自创 default，描述逐字一致，ReadOnly=true。
 func TestRegistryReadPagination(t *testing.T) {
 	r := NewRegistry()
@@ -106,8 +106,8 @@ func TestRegistryReadPagination(t *testing.T) {
 	if readDef.Description != piDescription {
 		t.Fatalf("read description 与 pi 不一致:\n got %q\nwant %q", readDef.Description, piDescription)
 	}
-	if req, _ := readDef.Parameters["required"].([]string); len(req) != 1 || req[0] != "path" {
-		t.Fatalf("read required = %v, want [path]（已有必填禁改）", readDef.Parameters["required"])
+	if req, _ := readDef.Parameters["required"].([]string); len(req) != 2 || req[0] != "description" || req[1] != "path" {
+		t.Fatalf("read required = %v, want [description path]", readDef.Parameters["required"])
 	}
 	props, _ := readDef.Parameters["properties"].(map[string]any)
 	if props == nil {

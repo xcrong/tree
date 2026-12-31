@@ -68,8 +68,8 @@ func TestCodemodeParallelAggregate(t *testing.T) {
 	if cmDef == nil {
 		t.Fatal("buildReq 缺 codemode 工具")
 	}
-	if reqDef, _ := cmDef.Parameters["required"].([]string); len(reqDef) != 1 || reqDef[0] != "code" {
-		t.Fatalf("codemode required = %v, want [code]", cmDef.Parameters["required"])
+	if reqDef, _ := cmDef.Parameters["required"].([]string); len(reqDef) != 2 || reqDef[0] != "description" || reqDef[1] != "code" {
+		t.Fatalf("codemode required = %v, want [description code]", cmDef.Parameters["required"])
 	}
 
 	code := `const parts = await Promise.all([tools.read({path:"a.txt"}), tools.read({path:"b.txt"})]); text(parts.join("|"));`

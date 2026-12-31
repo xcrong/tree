@@ -170,7 +170,7 @@ func (e *Engine) runBackgroundExec(callCtx context.Context, threadID, toolCallID
 			Ts: start.UnixMilli(), DurMs: time.Since(start).Milliseconds(),
 			Tool: "exec", Thread: threadID, Origin: origin, Parent: parent,
 			Status: status, ErrKind: errKind, ErrMsg: sanitizeToolErrMsg(msg),
-			ArgsBytes: len(spec.Cmd), OutBytes: len(res.Output), ExitCode: -1, Bg: true,
+			ArgsBytes: len(spec.Cmd), OutBytes: len(res.Output), ExitCode: -1, Bg: true, Desc: spec.Desc,
 		})
 	}()
 	jobID, err := newBgJobID()

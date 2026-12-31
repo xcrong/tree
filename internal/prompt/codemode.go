@@ -53,7 +53,7 @@ func CodemodeSection(opts CodemodeSectionOpts) string {
 		}
 	}
 	if len(names) > 0 {
-		fmt.Fprintf(&b, "Reachable in JS: %s (each returns Promise<string>). Combine many calls in one codemode snippet instead of one tool round trip per call; nested results stay inside the snippet and only text()/console/return output comes back.\n", strings.Join(names, ", "))
+		fmt.Fprintf(&b, "Reachable in JS: %s (each returns Promise<string>). Combine many calls in one codemode snippet instead of one tool round trip per call; nested results stay inside the snippet and only text()/console/return output comes back. Every built-in tools.* call takes description as its first argument: one short sentence (aim ≤20 chars) saying what the call does and the expected result, written before the other arguments — never a paragraph.\n", strings.Join(names, ", "))
 	} else {
 		b.WriteString("Tools reachable in JS are listed by namespace below; call them via api(...) or after describeTool(...).\n")
 	}
@@ -241,13 +241,26 @@ func tsProps(params map[string]any) (string, map[string]bool) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	// description 恒排签名首位：模型写 JS 调用时先写一句话意图再填其余参数（反思在前）；
+	// 其 schema 说明不进签名注释（section 已统一交代，省预算）。
+	for i, k := range keys {
+		if k == tools.CallDescriptionField && i > 0 {
+			copy(keys[1:i+1], keys[:i])
+			keys[0] = k
+			break
+		}
+	}
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
 		mark := "?"
 		if required[k] {
 			mark = ""
 		}
-		parts = append(parts, fmt.Sprintf("%s%s: %s%s", tsIdent(k), mark, tsType(props[k]), tsFieldComment(props[k])))
+		comment := tsFieldComment(props[k])
+		if k == tools.CallDescriptionField {
+			comment = ""
+		}
+		parts = append(parts, fmt.Sprintf("%s%s: %s%s", tsIdent(k), mark, tsType(props[k]), comment))
 	}
 	return "{ " + strings.Join(parts, "; ") + " }", required
 }
