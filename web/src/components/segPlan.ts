@@ -1,4 +1,4 @@
-import type { Message } from "../types";
+import type { AskOption, Message } from "../types";
 import { toolDescription, type ToolItem } from "./toolrun";
 import { log } from "../log";
 import { blockSig, dedupeKey } from "../utils/streamKeys";
@@ -22,6 +22,59 @@ export function parseSpawnResult(text: string): { subthreadId: string; title: st
   } catch (e) {
     log.warn("segplan.spawn_result_parse_failed", "spawn 结果解析失败，按无配对处理", e);
     return { subthreadId: "", title: "" };
+  }
+}
+
+// ask_user 调用参数解析（卡片渲染的兜底数据源）：待答时以 thread.pendingAsk 后端真值为准，
+// 已答/作废后 pendingAsk 已清，问题与选项只能从落盘 toolcall 的 Args 还原——故解析必须宽容：
+// 半截/脏 JSON 回空问题+空选项，卡片降级为纯状态行，不编造问题正文。
+export function parseAskArgs(args: string): { question: string; options: AskOption[]; allowFreeText: boolean } {
+  try {
+    const v: unknown = JSON.parse(args);
+    if (typeof v !== "object" || v === null) return { question: "", options: [], allowFreeText: false };
+    const r = v as Record<string, unknown>;
+    const question = typeof r.question === "string" ? r.question : "";
+    const options: AskOption[] = [];
+    if (Array.isArray(r.options)) {
+      for (const o of r.options) {
+        if (typeof o !== "object" || o === null) continue;
+        const or = o as Record<string, unknown>;
+        if (typeof or.label !== "string" || or.label === "") continue;
+        options.push({
+          label: or.label,
+          ...(typeof or.description === "string" && or.description !== "" ? { description: or.description } : {}),
+        });
+      }
+    }
+    return { question, options, allowFreeText: r.allowFreeText === true };
+  } catch {
+    return { question: "", options: [], allowFreeText: false };
+  }
+}
+
+// ask_user 结果解析：点选 {answer,optionIndex} / 自由输入 {answer,freeText:true} /
+// 作废 {void:true,note}（用户没答直接发新消息）；IsErr 结果（中断收尾）由调用方按 isErr 判，不进这里。
+// 解析不出（校验失败的纯文本错误等）回 null，卡片显原文不猜状态。
+export type AskOutcome =
+  | { kind: "picked"; answer: string; optionIndex: number }
+  | { kind: "freeText"; answer: string }
+  | { kind: "void" };
+
+export function parseAskResult(text: string): AskOutcome | null {
+  if (!text.trim().startsWith("{")) return null;
+  try {
+    const v: unknown = JSON.parse(text);
+    if (typeof v !== "object" || v === null) return null;
+    const r = v as Record<string, unknown>;
+    if (r.void === true) return { kind: "void" };
+    if (typeof r.answer !== "string") return null;
+    if (r.freeText === true) return { kind: "freeText", answer: r.answer };
+    if (typeof r.optionIndex === "number" && Number.isInteger(r.optionIndex)) {
+      return { kind: "picked", answer: r.answer, optionIndex: r.optionIndex };
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 
@@ -81,6 +134,18 @@ export type SegPlanItem =
   | { t: "text"; text: string; key: string }
   | { t: "group"; seq: GroupSeqItem[]; key: string }
   | { t: "spawn"; key: string; name: string; args: string; resultText: string | null; resultIsErr: boolean; subthreadId: string; title: string }
+  // ask_user 问题卡：同 spawn 一样 flush 折叠组、独占一行留在调用处（线性时间流）；
+  // callId 与 thread.pendingAsk.toolCallId 对位判可答态，resultText 为空=尚无结果（挂起/等待同步）。
+  | {
+      t: "ask";
+      key: string;
+      callId: string;
+      question: string;
+      options: AskOption[];
+      allowFreeText: boolean;
+      resultText: string | null;
+      resultIsErr: boolean;
+    }
   // 压缩落盘块：user 单块独占消息，压缩发生时追加在流尾；此处只收 plan 段内顺序，渲染走压缩卡片。
   | {
       t: "compact";
@@ -201,6 +266,23 @@ export function planSeg(msgs: Message[], start: number, end: number): SegPlanIte
               resultIsErr: r ? r.isErr : false,
               subthreadId: info.subthreadId,
               title: info.title,
+            });
+            continue;
+          }
+          if (name === "ask_user") {
+            const aid = (b.ToolID ?? "").trim();
+            const r = aid ? results.get(aid) : undefined;
+            const parsed = parseAskArgs(b.Args);
+            flushGroup();
+            items.push({
+              t: "ask",
+              key: uniq(`ask-${blockSig(b)}`),
+              callId: aid,
+              question: parsed.question,
+              options: parsed.options,
+              allowFreeText: parsed.allowFreeText,
+              resultText: r ? r.text : null,
+              resultIsErr: r ? r.isErr : false,
             });
             continue;
           }

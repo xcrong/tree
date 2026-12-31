@@ -409,6 +409,28 @@ export interface Thread {
   // 轮末小结（仅非空时存在）：键=该轮最后一条 assistant 消息下标十进制串，值=1–2 句小结；
   // 后端 meta.json 为唯一真相，仅展示用、不进模型上下文。
   recaps?: Record<string, string>;
+  // ask_user 待答问题（后端 meta.json 唯一真相，经 SSE/DTO 同步；前端不得存 localStorage）：
+  // needsUser 仅 true 时出现（摘要+全量都有，侧栏「等你」徽标/收件箱分级读它）；
+  // pendingAsk 明细只在全量快照下发（刷新后靠它原样恢复可答卡片），无待答问题时省略。
+  // 与 paused 区分：paused=用户自己停的、等恢复；needsUser=模型挂起等用户决策，优先级更高。
+  needsUser?: boolean;
+  pendingAsk?: PendingAsk;
+}
+
+// ask_user 待答问题（后端 PendingAskPayload 同构；快照 DTO 与 thread.ask_changed 事件共用）。
+export interface PendingAsk {
+  id: string;
+  // 对应 ask_user toolcall 的 ToolID：卡片靠它与消息流里的调用点对位（线性时间流原位渲染）。
+  toolCallId: string;
+  question: string;
+  options: AskOption[];
+  allowFreeText?: boolean;
+  createdAt?: string;
+}
+
+export interface AskOption {
+  label: string;
+  description?: string;
 }
 
 // 在途状态（后端 threadSummaryDTO / threadDTO 新增字段，省略=未知/0，前端不编 0）：
@@ -447,7 +469,7 @@ export interface SubThread extends Thread {
 //   thread.created / thread.turn_started / thread.assistant_appended / thread.tool_started / thread.tool_finished /
 //   thread.retrying / thread.task_updated / thread.completed / thread.failed / thread.interrupted /
 //   thread.title_updated / thread.recap_updated / thread.deleted / thread.archived / thread.seen / thread.compacted /
-//   thread.inflight_changed / thread.comment_created / thread.comment_updated / thread.comment_deleted /
+//   thread.inflight_changed / thread.ask_changed / thread.comment_created / thread.comment_updated / thread.comment_deleted /
 //   thread.btw_delta / thread.btw_record / branch.deleted。
 // 载荷口径：thread.comment_created/updated payload 为 CommentInfo（小驼峰），thread.comment_deleted 为 string(comment id)；
 // thread.btw_delta payload 为 {recordId,turnIndex,text,kind?}（瞬时增量，不落盘；kind 空=正文，
@@ -461,6 +483,8 @@ export interface SubThread extends Thread {
 // 直接把 {index: text} 并进本地 recaps（键=下标十进制串），仅版本/载荷不合法时才回退全量快照；
 // thread.inflight_changed payload 为 {wakeQueueCount,runningBgJobs,pendingSteerCount}，直接写本地计数，
 // 仅驻留态且计数与明细矛盾时才补拉全量；thread.seen 无 payload，本地在列时只清 unread + 推进 rev。
+// thread.ask_changed payload 为 {pendingAsk: PendingAsk|null}（持久事件带 Rev/BaseRev）：非空=新问题挂起、
+// 空=已回答/作废/中断，rev 对得上时直接写本地 pendingAsk/needsUser，答案正文随后走 tool_finished 落盘。
 //
 // 信封（后端 EventBus 统一分配；v/seq/epoch 恒有值，rev/baseRev 只有持久事件才带）：
 //   v          schema 版本（当前 1）；

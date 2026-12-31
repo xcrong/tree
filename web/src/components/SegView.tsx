@@ -1,6 +1,6 @@
 // 逐段 memo 只做默认浅比较，不写自定义比较器：全量刷新时后端解析的消息对象全是新引用，逐字段深比既贵又必然未命中，逐块解析成本已由 MemoMarkdown 按值冻结承担。
 import { memo, useId, useState, type ReactNode } from "react";
-import type { Block, Message, Status, Thread } from "../types";
+import type { Block, Message, PendingAsk, Status, Thread } from "../types";
 import { attachmentUrl } from "../api/client";
 import { ToolRunView, spawnTaskText } from "./toolrun";
 import { planSeg } from "./segPlan";
@@ -9,6 +9,7 @@ import { parseDoneBody, parseDoneLabel } from "../utils/doneLabel";
 import type { SegRange } from "../utils/segSplit";
 import { log } from "../log";
 import { CompactHistoryCard, RunGroupView, UserQuoteCard, UserTextBlock } from "./BlockPieces";
+import { AskCard } from "./AskCard";
 import { ReasoningDetails } from "./ReasoningDetails";
 import { formatTimeShort } from "../utils/time";
 import { ThreadIcon } from "./ThreadIcon";
@@ -277,6 +278,8 @@ export const SegView = memo(function SegView({
   onOpenThread,
   onFork,
   recaps,
+  pendingAsk,
+  onAnswerAsk,
 }: {
   msgs: Message[];
   seg: SegRange;
@@ -288,6 +291,9 @@ export const SegView = memo(function SegView({
   onFork?: (threadId: string, messageIndex: number) => void;
   /** 轮末小结快照（键=消息下标十进制串），仅渲染落在本段范围内的小结。 */
   recaps?: Record<string, string>;
+  /** ask_user 待答问题（后端真值）：与卡片 callId 对位的那张可答，其余卡片只读留档。 */
+  pendingAsk?: PendingAsk;
+  onAnswerAsk?: (askId: string, answer: { optionIndex: number } | { freeText: string }) => Promise<void>;
 }) {
   const t = useT();
   const restStart = seg.start + (seg.userIdx !== null ? 1 : 0);
@@ -498,6 +504,9 @@ export const SegView = memo(function SegView({
               items={[{ name: item.name, args: item.args, output: item.resultText ?? "(no result)", isErr: item.resultIsErr, pending: item.resultText === null }]}
             />
           );
+        }
+        if (item.t === "ask") {
+          return <AskCard key={item.key} item={item} pendingAsk={pendingAsk} onAnswer={onAnswerAsk} />;
         }
         // 新变体必须在此显式处理，禁止回退裸文本。
         return null;

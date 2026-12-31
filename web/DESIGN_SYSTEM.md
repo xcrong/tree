@@ -148,6 +148,7 @@
 | `.dispatch-card` | SubThread 首条父指令卡：`card`＋左侧 3px accent 边＋中性 `--tree-bg-base` 底（不再用淡蓝底，避免与用户发言色带撞色） |
 | `.subthread`（button） | SubThread 卡可点整行：hover 上 hover 底＋accent 边；内 `.subthread-text` 单行省略、`.subthread-kind` dim 色、`.subthread-chev` 右箭头 `›` |
 | `.done-line`（button） | 终态行：同 subthread hover 规则，内 `.done-text` 占满省略 |
+| `.ask-card` | ask_user 问题卡：文档流原位卡（问题＋选项钮列＋可选自由输入行），待答态加 `.ask-card-live` 左侧 3px `--tree-status-waiting` 边＋「等你决策」紫徽标；已答选中项 `.ask-option-picked` 紫底留档，作废/中断只留状态行。表单控件不像素化。侧栏「等你」徽标与收件箱「等你决策」分组同走 waiting 紫（needsUser 优先于 paused、失败红优先于紫） |
 
 ### 3.4 toolrun ＋ terminal
 

@@ -212,6 +212,10 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 		if (t.Name == "spawn" || isSubControlTool(t.Name)) && !canSpawn {
 			continue
 		}
+		// ask_user 只下发顶层 Thread：SubThread 的决策归口父 Thread（见 ask.go）。
+		if t.Name == "ask_user" && !isThread {
+			continue
+		}
 		if readOnlySub && t.Handler != nil && !t.ReadOnly {
 			continue
 		}

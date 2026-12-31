@@ -166,6 +166,10 @@ type Thread struct {
 	Unread bool
 	// DoneAt 是最近一次终态完成时刻（UTC，零值=尚无终态）：收件箱倒序与完成时间展示用。
 	DoneAt time.Time
+	// PendingAsk 是 ask_user 挂起的待答问题（nil=无）：「等你决策」状态的唯一真相，
+	// 随轻头落盘（刷新/重启后卡片原样恢复、仍可回答），经 SSE 同步；回答/作废/中断时清空。
+	// 只住顶层 Thread：SubThread 不下发 ask_user（决策归口父 Thread，见 engine/ask.go）。
+	PendingAsk *PendingAsk
 	// Rev 是事件粒度版本（随 meta.json 落盘）：每个「发事件且改持久状态」的变更自增一次
 	// （turn_started、每批工具结果 toolresult、compact(auto/手动)、重启修复、spawn 终态等）；
 	// WakeQueue 入队/出队、BgJobs 登记/终态、PendingSteer 入队/出队也各算一次（走 thread.inflight_changed）；
@@ -176,6 +180,27 @@ type Thread struct {
 	// MessageCount 是消息总条数快照：Messages 未载入时唯一可信口径，载入后等于 len(Messages)。
 	MessageCount int
 }
+
+// AskOption 是 ask_user 的一个选项：Label 是点选回传模型的答案，Description 是可选说明。
+type AskOption struct {
+	Label       string
+	Description string
+}
+
+// PendingAsk 是一次挂起的 ask_user 提问：ToolCallID 对应消息流里那条 toolcall 块
+// （卡片据此定位原位渲染），ID 是回答接口的幂等/防串话标识（旧问题答案不得落到新问题上）。
+type PendingAsk struct {
+	ID            string
+	ToolCallID    string
+	Question      string
+	Options       []AskOption
+	AllowFreeText bool
+	CreatedAt     time.Time
+}
+
+// NeedsUser 判顶层 Thread 是否在等用户决策（有挂起问题）：侧栏徽标/收件箱分级读它，
+// 与 paused（等恢复）区分——paused 是用户自己停的，needsUser 是模型在等答案。
+func (t *Thread) NeedsUser() bool { return t.PendingAsk != nil }
 
 // BackgroundJob 是一条后台 exec 的落盘登记（meta.json 内，见 threadHeader）。
 // Status 取值 running|completed|failed|timeout|killed|lost；HasExit=false 时 ExitCode 无意义。

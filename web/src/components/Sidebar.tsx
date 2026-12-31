@@ -294,9 +294,12 @@ export default memo(function Sidebar({
               ) : null}
             </span>
             <span className={shellStyles.nodeTitle}>{thread.title || thread.id}</span>
-            {thread.status === "paused" && (
+            {/* 「等你」徽标两档同色不同义：needsUser=模型挂起等决策（优先），paused=自己停的等恢复。 */}
+            {!isSub && thread.needsUser ? (
+              <span className={shellStyles.waitingBadge} title={t("等你决策")}>{t("等你")}</span>
+            ) : thread.status === "paused" ? (
               <span className={shellStyles.waitingBadge} title={t("已暂停，等你恢复")}>{t("等你")}</span>
-            )}
+            ) : null}
             {parentHint && <span className={shellStyles.childCount}>{t("父：{parentHint}", { parentHint })}</span>}
             {/* 行元信息：SubThread 规模压成「N子·K」（折叠/展开都显示，保证折叠时也看得到子树规模） */}
             {kids.length > 0 && (
@@ -504,12 +507,12 @@ export default memo(function Sidebar({
                 onInboxOpenChange(true);
                 onToggleSidebar();
               }}
-              title={t("收件箱（{n} 条未读）", { n: inbox.length })}
-              aria-label={t("收件箱（{n} 条未读）", { n: inbox.length })}
+              title={inbox.some((item) => item.needsUser) ? t("收件箱（{n} 条待处理）", { n: inbox.length }) : t("收件箱（{n} 条未读）", { n: inbox.length })}
+              aria-label={inbox.some((item) => item.needsUser) ? t("收件箱（{n} 条待处理）", { n: inbox.length }) : t("收件箱（{n} 条未读）", { n: inbox.length })}
             >
               <Icon name="inbox" />
             </button>
-            <span className={`${shellStyles.railInboxCount}${inbox.some((item) => item.status === "failed") ? ` ${shellStyles.isFailed}` : ""}`} aria-hidden="true">{unreadCountText(inbox.length)}</span>
+            <span className={`${shellStyles.railInboxCount}${inbox.some((item) => item.status === "failed" && !item.needsUser) ? ` ${shellStyles.isFailed}` : inbox.some((item) => item.needsUser) ? ` ${shellStyles.isWaiting}` : ""}`} aria-hidden="true">{unreadCountText(inbox.length)}</span>
           </span>
         )}
         <span className={shellStyles.statusGearWrap}>

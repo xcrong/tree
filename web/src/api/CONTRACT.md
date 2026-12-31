@@ -45,6 +45,10 @@
 //   DELETE /api/threads/{id}（Thread 级联删整棵子树，先子后父逐条发 thread.deleted）
 //   POST   /api/threads/{id}/archive {archived}
 //   POST   /api/threads/{id}/seen -> 清该顶层 Thread 的未读终态标记（落盘 meta + 发 thread.seen；已读 no-op 仍 200，不存在 404）
+//   POST   /api/threads/{id}/ask/answer {askId,optionIndex} 点选 / {askId,freeText} 自由输入 -> 200 {}
+//     （回答 ask_user 待答问题，挂起的 turn 以工具结果续跑；askId 对不上/无待答问题 409，不存在 404；
+//      待答问题落盘 meta 并经 thread.ask_changed {pendingAsk|null} 同步，全量 DTO 带 pendingAsk 明细、
+//      摘要 DTO 只带 needsUser，刷新/重启后卡片原样恢复可答）
 //   GET    /api/threads/{id}/comments -> [commentDTO]（边注评论列表，数组 + X-Event-Cursor；Thread 不存在 404）
 //   POST   /api/threads/{id}/comments {anchor:{seg?,block?,lead,tail?,prefix?,suffix?},excerpt,body} -> 200 commentDTO
 //     （创建即 status=open；excerpt/body/lead 必填，摘录上限 4000 字、正文 20000 字，越限/缺失/非法锚 400，Thread 不存在 404）
@@ -61,8 +65,9 @@
 //     遗留 running 读取时改判 interrupted，绝不自动重发）；侧问独立于消息流/meta.json：不进模型上下文、不 bump Thread.Rev、
 //     不写审计；增量经 SSE thread.btw_delta {recordId,turnIndex,text,kind?}（瞬时：kind 空=正文进 answer，
 //     reasoning=思考增量、tool=工具行走马灯，后两类只展示不入 sidecar），running→终态经 thread.btw_record {record}。
-//   GET    /api/inbox -> 未读顶层 Thread 摘要数组（按 DoneAt 倒序 + X-Event-Cursor；摘要 DTO 增 unread/doneAt）
-//   POST   /api/inbox/seen -> 清全部未读顶层 Thread（逐条落盘并发 thread.seen）
+//   GET    /api/inbox -> 需处理顶层 Thread 摘要数组（等你决策 needsUser 置顶、组内最早提问在前，
+//     其余未读按 DoneAt 倒序 + X-Event-Cursor；摘要 DTO 增 unread/doneAt/needsUser）
+//   POST   /api/inbox/seen -> 清全部未读顶层 Thread（逐条落盘并发 thread.seen；不清待答问题）
 //   GET    /api/threads/{id}/git/changes -> {isGit,branch,hash,ahead,behind,insertions,deletions,changes[]}（Git 视图状态栏 + 变更列表）
 //   GET    /api/threads/{id}/git/file-diff?path=&staged=&oldPath= -> {binary,tooLarge,image?,lines[]}（binary 图片带 image 侧元数据）
 //   GET    /api/threads/{id}/git/file-image?path=&staged=&oldPath=&side=old|new -> 单侧图片字节（只读，不存在/非图片 404）

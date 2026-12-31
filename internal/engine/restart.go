@@ -342,7 +342,8 @@ func (e *Engine) resumeOne(id string) {
 	*h.pauseReqd = ""
 	// 悬空修复：尾部 assistant 的 toolcall 缺配对 toolresult 者逐个补合成错误结果落盘。
 	// 补完尾部变为 tool 消息，与正常 loop「工具批次完成、未进下一迭代」的盘面同形，可安全续跑。
-	if missing := danglingToolCalls(*h.msgs); len(missing) > 0 {
+	// 待答 ask_user 的 toolcall 不合成修复：起 loop 后 waitPendingAsk 重新挂起等答，卡片原样恢复。
+	if missing := e.excludePendingAskLocked(id, danglingToolCalls(*h.msgs)); len(missing) > 0 {
 		slog.Info("恢复续跑：补悬空工具结果", "thread", id, "missing", missing)
 		text := syntheticRestartToolResultText
 		if resumeStatus == domain.StatusSuspended {
@@ -458,7 +459,7 @@ func (e *Engine) repairDanglingToolResults(threadID, text string) int {
 		e.warnConvLoadFailureLocked(threadID, "补悬空工具结果")
 		return 0
 	}
-	missing := danglingToolCalls(*h.msgs)
+	missing := e.excludePendingAskLocked(threadID, danglingToolCalls(*h.msgs))
 	if len(missing) == 0 {
 		return 0
 	}

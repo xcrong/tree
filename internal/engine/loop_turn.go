@@ -177,6 +177,11 @@ func (s *turnState) prepareIteration() (*providers.ChatReq, int, prepOutcome) {
 		e.finishCancelWithSteer(threadID, taskID, s.turnBaseMsgs)
 		return nil, 0, prepExit
 	}
+	// ask_user 恢复等待：盘上有待答问题且其 toolcall 悬空（暂停/重启后恢复）时，
+	// 先重新挂起等答、落 toolresult 再继续；绝不能让下面的悬空修复把问题合成作废。
+	if !e.waitPendingAsk(ctx, threadID, taskID, s.turnBaseMsgs) {
+		return nil, 0, prepExit
+	}
 	// 发请求前统一收口：历史尾部若还停在缺配对 toolresult 的 toolcall（用户中断、归档解封等），
 	// 先在流尾按出现序补合成错误结果，buildReq 拼出的请求才不含悬空 toolcall。
 	e.repairDanglingToolResults(threadID, syntheticUserInterruptToolResultText)

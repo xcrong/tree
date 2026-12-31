@@ -74,6 +74,9 @@ type threadSummaryDTO struct {
 	// 未读终态结果与最近终态完成时刻（仅顶层 Thread 有值；零值省略，SubThread 恒零）。
 	Unread bool   `json:"unread,omitempty"`
 	DoneAt string `json:"doneAt,omitempty"`
+	// NeedsUser=有 ask_user 待答问题（等你决策，区别于 paused 等恢复）；摘要带标记供侧栏徽标，
+	// 问题明细只在全量 pendingAsk 里（与 SSE thread.ask_changed 同形态）。
+	NeedsUser bool `json:"needsUser,omitempty"`
 }
 
 type blockDTO struct {
@@ -177,6 +180,8 @@ type threadDTO struct {
 	PendingSteer []messageDTO       `json:"pendingSteer,omitempty"`
 	// 轮末小结快照：键=该轮最后一条 assistant 消息下标十进制串，值=小结正文；空省略。
 	Recaps map[string]string `json:"recaps,omitempty"`
+	// PendingAsk 是 ask_user 待答问题明细（仅顶层 Thread、全量快照带）：刷新后卡片靠它恢复可答。
+	PendingAsk *events.PendingAskPayload `json:"pendingAsk,omitempty"`
 }
 
 // wakeQueueItemDTO 是排队中的一条唤醒回调：只下发展示所需的身份与首行标签。
@@ -269,6 +274,7 @@ func toThreadSummary(t domain.Thread) threadSummaryDTO {
 		PendingSteerCount: max(len(t.PendingSteer), t.PendingSteerCount),
 		Unread:            t.Unread,
 		DoneAt:            doneAtOf(t.DoneAt),
+		NeedsUser:         t.NeedsUser(),
 	}
 }
 
@@ -336,6 +342,7 @@ func toThread(t domain.Thread) threadDTO {
 		WakeQueue: toWakeQueue(t.WakeQueue), BgJobs: toBgJobs(t.BgJobs),
 		PendingSteer: toMessages(t.PendingSteer),
 		Recaps:       toRecaps(t.Recaps),
+		PendingAsk:   events.PendingAskToPayload(t.PendingAsk),
 	}
 }
 

@@ -34,7 +34,8 @@ function doneTimeLabel(doneAt?: string): string {
   });
 }
 
-// 侧栏顶部收件箱 chip + popover：只展示后端未读终态结果（unread=true 的顶层 Thread）。
+// 侧栏顶部收件箱 chip + popover：展示后端「需要我处理」的顶层 Thread——
+// 等你决策（needsUser，ask_user 挂起）置顶，其次未读失败、未读完成。
 // 空列表不渲染 chip；Esc / 点外面关闭；条目跳转由 App 的 onSelectThread 负责展开/补拉未载入 Branch。
 export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelectThread, onMarkSeen, onMarkAll }: Props) {
   const t = useT();
@@ -53,8 +54,14 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
   }, [effectiveOpen, onOpenChange]);
 
   if (inbox.length === 0) return null;
-  // 后端已按 DoneAt 倒序；前端按同一口径再排一次，防多端到达的列表乱序。
+  // 分组口径与后端 ListInbox 一致：等你决策（needsUser）最前、组内保持后端序（最早提问在前，
+  // 摘要不带提问时刻，前端不重排）；其余按 DoneAt 倒序再排一次，防多端到达的列表乱序。
+  const groupOf = (item: Thread): number => (item.needsUser ? 0 : item.status === "failed" ? 1 : 2);
   const sorted = [...inbox].sort((a, b) => {
+    const ga = groupOf(a);
+    const gb = groupOf(b);
+    if (ga !== gb) return ga - gb;
+    if (ga === 0) return 0; // 等你决策组内认后端序（stable sort 保序）
     const ta = Date.parse(a.doneAt ?? "");
     const tb = Date.parse(b.doneAt ?? "");
     const aValid = Number.isFinite(ta);
@@ -64,18 +71,22 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
     return threadNum(b.id) - threadNum(a.id);
   });
   const count = unreadCountText(inbox.length);
-  // chip 分两档：含失败才红，纯完成未读走 accent（红色只留给真失败，见 shell.module.css）。
-  const hasFailed = inbox.some((item) => item.status === "failed");
+  // chip 分三档：含失败红，其次含等你决策走 waiting 紫，纯完成未读走 accent（红色只留给真失败）。
+  const hasFailed = inbox.some((item) => item.status === "failed" && !item.needsUser);
+  const hasWaiting = inbox.some((item) => item.needsUser);
+  const chipLabel = hasWaiting
+    ? t("收件箱（{n} 条待处理）", { n: inbox.length })
+    : t("收件箱（{n} 条未读）", { n: inbox.length });
 
   return (
     <div className={shellStyles.inboxWrap} ref={rootRef}>
       <button
         type="button"
-        className={`${shellStyles.inboxChip}${hasFailed ? ` ${shellStyles.isFailed}` : ""}`}
+        className={`${shellStyles.inboxChip}${hasFailed ? ` ${shellStyles.isFailed}` : hasWaiting ? ` ${shellStyles.isWaiting}` : ""}`}
         aria-expanded={effectiveOpen}
         aria-haspopup="dialog"
-        aria-label={t("收件箱（{n} 条未读）", { n: inbox.length })}
-        title={t("收件箱（{n} 条未读）", { n: inbox.length })}
+        aria-label={chipLabel}
+        title={chipLabel}
         onClick={() => onOpenChange(!effectiveOpen)}
       >
         <span className={shellStyles.inboxChipDot} aria-hidden="true" />
@@ -89,18 +100,19 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
             <span className={shellStyles.inboxPopoverCount}>{inbox.length}</span>
           </div>
           <div className={shellStyles.inboxList}>
-            {[...sorted.filter((i) => i.status === "failed"), ...sorted.filter((i) => i.status !== "failed")].map((item, idx, arr) => {
-              const showHead = idx === 0 || (arr[idx - 1].status === "failed") !== (item.status === "failed");
+            {sorted.map((item, idx, arr) => {
+              const group = groupOf(item);
+              const showHead = idx === 0 || groupOf(arr[idx - 1]) !== group;
               const branch = branches.find((b) => b.id === item.branchId);
               const path = branch ? branchPath(branch) : "";
-              const failed = item.status === "failed";
-              const badge = failed ? t("失败") : t("已完成");
-              const time = doneTimeLabel(item.doneAt);
+              const failed = group === 1;
+              const badge = group === 0 ? t("等你决策") : failed ? t("失败") : t("已完成");
+              const time = group === 0 ? "" : doneTimeLabel(item.doneAt);
               return (
                 <div key={item.id}>
                 {showHead && (
-                  <div className={`${shellStyles.inboxGroupHead}${item.status === "failed" ? ` ${shellStyles.isFailed}` : ""}`}>
-                    {item.status === "failed" ? t("失败") : t("已完成")}
+                  <div className={`${shellStyles.inboxGroupHead}${group === 0 ? ` ${shellStyles.isWaiting}` : failed ? ` ${shellStyles.isFailed}` : ""}`}>
+                    {badge}
                   </div>
                 )}
                 <div className={shellStyles.inboxItem}>
@@ -116,19 +128,22 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
                     <span className={shellStyles.inboxItemTitle}>{item.title || item.id}</span>
                     <span className={shellStyles.inboxItemMeta}>
                       {path && <span className={shellStyles.inboxItemPath}>{path}</span>}
-                      <span className={`${ui.badge} ${failed ? ui.isDanger : ui.isOk}`}>{badge}</span>
+                      <span className={`${ui.badge} ${group === 0 ? shellStyles.inboxBadgeWaiting : failed ? ui.isDanger : ui.isOk}`}>{badge}</span>
                       {time && <span className={shellStyles.inboxItemTime}>{time}</span>}
                     </span>
                   </button>
-                  <button
-                    type="button"
-                    className={shellStyles.inboxItemSeen}
-                    title={t("标记已读")}
-                    aria-label={t("标记已读")}
-                    onClick={() => onMarkSeen(item.id)}
-                  >
-                    <span aria-hidden="true">✓</span>
-                  </button>
+                  {/* 标已读只清未读、清不掉待答问题：纯等你决策条目不给这个钮，点条目去卡片回答。 */}
+                  {item.unread && (
+                    <button
+                      type="button"
+                      className={shellStyles.inboxItemSeen}
+                      title={t("标记已读")}
+                      aria-label={t("标记已读")}
+                      onClick={() => onMarkSeen(item.id)}
+                    >
+                      <span aria-hidden="true">✓</span>
+                    </button>
+                  )}
                 </div>
                 </div>
               );

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Branch, SetBackend, Status, StreamEvent, Thread } from "../types";
 import { getThread, listBranches, subscribeEvents } from "../api/client";
+import { askChangedPatch } from "./askEvent";
 import { isThreadGoneError } from "../components/tailDrafts";
 import { acceptSnapshot, canApplyAppendPatch, collectSubtreeIds, inflightCountPatch, inflightDetailsMissing, landThreadFull, loadBranchThreads, mergeResidentSummary, neighborAfterArchive } from "../api/threads";
 import { log } from "../log";
@@ -879,6 +880,32 @@ export function useLiveFeed({
           }
           // 版本对不上或载荷非法（含三计数键全缺）：回退一次全量（rev 守卫落地）。
           refreshIfBehind(ev, tid);
+          return;
+        }
+        if (et === "thread.ask_changed") {
+          // ask_user 待答变更：载荷 {pendingAsk: {...}|null}，rev 对得上时直接写本地
+          // pendingAsk/needsUser（问题卡当场转可答/已答，侧栏徽标同步），不为它拉全量；
+          // 答案正文随后走 tool_finished 落盘。载荷缺 pendingAsk 键或非空但归一失败 = 不认，
+          // 回退全量快照（pendingAsk 唯一真值），防半截问题渲染成可点卡片。
+          const verdict = revVerdict(ev, tid);
+          if (verdict === "applied") return;
+          const evRev = ev.rev;
+          const patch = askChangedPatch(ev.payload);
+          if (verdict === "patch" && typeof evRev === "number" && patch !== null) {
+            const { pendingAsk } = patch;
+            setThreads((prev) =>
+              prev.map((x) => {
+                if (x.id !== tid) return x;
+                // 版本二次确认（同 applyAppendEvent）：镜像可能滞后一帧。
+                if (x.rev !== ev.baseRev) return x;
+                return { ...x, rev: evRev, pendingAsk, needsUser: pendingAsk !== undefined ? true : undefined };
+              }),
+            );
+            onInboxDirty?.();
+            return;
+          }
+          refreshIfBehind(ev, tid);
+          onInboxDirty?.();
           return;
         }
         if (et === "thread.recap_updated") {

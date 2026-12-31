@@ -61,16 +61,7 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		// 增量交接：assistant 已单独发 thread.assistant_appended，这里恒只带本条 toolresult；
 		// 落盘失败（归档/消失）则无 payload，前端回退全量。
 		publishFinished := func(toolMsg domain.Message, total int, ok bool) {
-			if !ok {
-				e.bus.Publish(events.Event{Type: events.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID})
-				return
-			}
-			// 工具结果已落盘（appendToolResult 成功）→ 本次 tool_finished 是持久变更：bump → 落盘 meta → 发事件。
-			e.mu.Lock()
-			baseRev, rev := e.bumpRevSaveLocked(threadID)
-			e.mu.Unlock()
-			e.bus.Publish(events.Event{Type: events.EventToolFinished, ThreadID: threadID, TaskID: taskID, CallID: c.ToolID,
-				Payload: events.AppendPayload{Messages: []domain.Message{toolMsg}, Total: total}, Rev: rev, BaseRev: baseRev})
+			e.publishToolFinished(threadID, taskID, c.ToolID, toolMsg, total, ok)
 		}
 		// 执行点复查（与 buildReq 同源禁用判定）：模型既有调用被明确拒绝，
 		// 用 IsErr toolresult 闭合批次；已在执行中的其它调用不受影响。
@@ -120,6 +111,18 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 				publishFinished(toolMsg, total, ok)
 				continue
 			}
+		}
+		// ask_user 特判：挂起等用户决策（不拿 repo 锁、不写审计，问题落盘在 PendingAsk）。
+		// 暂停退出（askSuspended）不落 toolresult、保留问题，loop 落暂停态，恢复后重新等待。
+		if c.Name == "ask_user" {
+			res, outcome := e.runAskUserTool(callCtx, threadID, c.ToolID, c.Args)
+			if outcome == askSuspended {
+				e.finishCancelWithSteer(threadID, taskID, base)
+				return false
+			}
+			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
+			publishFinished(toolMsg, total, ok)
+			continue
 		}
 		// codemode 特判：不拿外层 repo 锁、不走外层写审计，内层每次调用走 execWithRepoLock
 		// 细粒度锁（同 goroutine 重入 RWMutex 必死锁），写审计也下沉到每次嵌套调用（auditWriteCall）。

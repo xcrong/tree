@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import type { Message, QuoteAnchor, Thread } from "../types";
-import { type PromptBlock } from "../api/client";
+import { answerAsk, type PromptBlock } from "../api/client";
 import MessageNav from "./MessageNav";
 import CommentsRail from "./CommentsRail";
 import { CommentsContext, type CommentsContextValue, type CommentsController } from "./CommentsContext";
@@ -131,6 +131,7 @@ const ThreadHistory = memo(function ThreadHistory({
   onOpenThread,
   onFork,
   win,
+  onAnswerAsk,
 }: {
   thread: Thread;
   segs: SegRange[];
@@ -138,6 +139,8 @@ const ThreadHistory = memo(function ThreadHistory({
   onOpenThread: (id: string) => void;
   onFork?: (threadId: string, messageIndex: number) => void;
   win: SegWindow;
+  /** ask_user 回答回调（BlockStream 按 thread.id 稳定绑定）：成功后状态靠 SSE/快照收敛。 */
+  onAnswerAsk?: (askId: string, answer: { optionIndex: number } | { freeText: string }) => Promise<void>;
 }) {
   const msgs = thread.messages ?? [];
   // dispatch 来源只取父 Thread（parentThreadId）；Branch Branch 只装 ID，不下发指令。
@@ -167,6 +170,8 @@ const ThreadHistory = memo(function ThreadHistory({
                 onOpenThread={onOpenThread}
                 onFork={thread.parentThreadId ? undefined : onFork}
                 recaps={thread.recaps}
+                pendingAsk={thread.pendingAsk}
+                onAnswerAsk={onAnswerAsk}
               />
             ) : null}
           </SegShell>
@@ -185,9 +190,12 @@ const ThreadHistory = memo(function ThreadHistory({
   a.thread.parentThreadId === b.thread.parentThreadId &&
   a.thread.status === b.thread.status &&
   a.thread.recaps === b.thread.recaps &&
+  // pendingAsk 单独变化（ask_changed 挂起/回答）必须击穿 memo：否则问题卡可答态不刷新。
+  a.thread.pendingAsk === b.thread.pendingAsk &&
   a.childrenById === b.childrenById &&
   a.onOpenThread === b.onOpenThread &&
   a.onFork === b.onFork &&
+  a.onAnswerAsk === b.onAnswerAsk &&
   a.win.threadId === b.win.threadId &&
   a.win.revision === b.win.revision,
 );
@@ -330,6 +338,14 @@ export default function BlockStream({
   onResume?: () => void;
 }) {
   const t = useT();
+  // ask_user 回答：按 thread.id 稳定绑定（ThreadHistory memo 比较回调引用，delta 期不击穿）；
+  // 只落后端，卡片状态靠 ask_changed/tool_finished 收敛，不本地乐观翻转。
+  const threadIdForAsk = thread?.id ?? "";
+  const onAnswerAsk = useCallback(
+    (askId: string, answer: { optionIndex: number } | { freeText: string }) =>
+      answerAsk(threadIdForAsk, askId, answer),
+    [threadIdForAsk],
+  );
   // SubThread Map 按签名 memo：childSubThreads 数组每次 filter 都是新引用，按签名冻住，
   // 否则 ThreadHistory 的 memo 会被新 Map 击穿，delta 期历史照样全量重解析。
   // 签名每渲染算一遍（SubThread 数小，成本低于 JSON.stringify 旧写法），Map 只依赖签名。
@@ -574,7 +590,7 @@ export default function BlockStream({
             {t("子任务 运行中 {running} · 失败 {failed}", { running: subSummary.running, failed: subSummary.failed })}
           </div>
         )}
-        <ThreadHistory thread={thread} segs={segs} childrenById={childrenById} onOpenThread={onOpenThread} onFork={onFork} win={win} />
+        <ThreadHistory thread={thread} segs={segs} childrenById={childrenById} onOpenThread={onOpenThread} onFork={onFork} win={win} onAnswerAsk={onAnswerAsk} />
         {/* 引用源文高亮：messages 引用或窗口挂载集合变化都重算，段重挂后源文高亮不丢。 */}
         <QuoteSourceHighlight messages={msgs} revision={win.revision} />
         {showLive && (

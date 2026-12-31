@@ -4,7 +4,7 @@ import { log } from "../log";
 import type { Thread } from "../types";
 import { setDocTitleUnread } from "../utils/docTitle";
 
-// 收件箱（未读终态结果）：后端 meta.json 是唯一真相，本 hook 只缓存 GET /api/inbox 的响应，
+// 收件箱（等你决策 + 未读终态结果）：后端 meta.json 是唯一真相，本 hook 只缓存 GET /api/inbox 的响应，
 // 绝不把已读判定落 localStorage；已读写操作落后端后经 thread.seen SSE 同步所有客户端。
 export function useInbox({
   online,
@@ -77,8 +77,13 @@ export function useInbox({
       if (inflight) return inflight;
       const p = markThreadSeen(id)
         .then(() => {
-          // 成功后本地置 unread=false（从仅含未读的列表摘除）并补拉真值收敛。
-          setInbox((prev) => prev.map((x) => (x.id === id ? { ...x, unread: false } : x)).filter((x) => x.id !== id));
+          // 成功后本地置 unread=false 并补拉真值收敛；同时等你决策的条目只熄未读、仍留在收件箱
+          // （标已读清不掉待答问题），纯未读条目才摘除。
+          setInbox((prev) =>
+            prev
+              .map((x) => (x.id === id ? { ...x, unread: false } : x))
+              .filter((x) => x.id !== id || x.needsUser),
+          );
           onLocalSeen?.(id);
           refresh();
         })
@@ -101,7 +106,8 @@ export function useInbox({
     const p = markAllSeen()
       .then(() => {
         const ids = new Set(inboxRef.current.map((x) => x.id));
-        setInbox([]);
+        // 全部已读只清未读：等你决策条目保留（问题还在等回答），其余摘除，补拉真值收敛。
+        setInbox((prev) => prev.filter((x) => x.needsUser).map((x) => ({ ...x, unread: false })));
         onLocalSeenAll?.(ids);
         refresh();
       })
@@ -122,7 +128,8 @@ export function useInbox({
     if (!online || !selectedThreadId) return;
     const check = () => {
       if (!document.hasFocus() || document.visibilityState === "hidden") return;
-      const hit = inboxRef.current.find((x) => x.id === selectedThreadId && !x.parentThreadId);
+      // 只对未读条目自动标已读：纯等你决策条目标已读清不掉问题，还会与补拉形成 POST 循环。
+      const hit = inboxRef.current.find((x) => x.id === selectedThreadId && !x.parentThreadId && x.unread);
       if (hit) void markSeen(selectedThreadId);
     };
     check();

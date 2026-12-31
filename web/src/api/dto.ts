@@ -21,6 +21,7 @@ import type {
   GitStatusInfo,
   KindDefault,
   Message,
+  PendingAsk,
   QuoteAnchor,
   QuoteInfo,
   StreamEvent,
@@ -304,6 +305,7 @@ export function toThread(raw: unknown): Thread | null {
   const draft =
     typeof rawDraft === "object" && rawDraft !== null ? (rawDraft as Record<string, unknown>) : undefined;
   const recaps = toRecaps(r.recaps);
+  const pendingAsk = toPendingAsk(r.pendingAsk);
   return {
     id: asString(r.id),
     branchId: asString(r.branchId),
@@ -353,6 +355,40 @@ export function toThread(raw: unknown): Thread | null {
     ...(r.unread === true ? { unread: true } : {}),
     ...(typeof r.doneAt === "string" && r.doneAt !== "" ? { doneAt: r.doneAt } : {}),
     ...(recaps !== undefined ? { recaps } : {}),
+    // ask_user 待答：needsUser 只认显式 true（同 unread 口径，绝不编 false 覆盖本地真值）；
+    // pendingAsk 明细仅全量快照有，摘要缺失即省略（驻留合并时由 mergeResidentSummary 按 needsUser 决定去留）。
+    ...(r.needsUser === true ? { needsUser: true } : {}),
+    ...(pendingAsk !== undefined ? { pendingAsk } : {}),
+  };
+}
+
+// ask_user 待答问题归一（快照 DTO pendingAsk 与 thread.ask_changed 载荷同形态，一份归一两处用）：
+// id/toolCallId/question 非空串、options 为 2–4 个带非空 label 的对象才认；脏数据整条按无处理，
+// 不把半截问题渲染成可点卡片（后端校验本就保证形态，这里只防线上传输损坏）。
+export function toPendingAsk(raw: unknown): PendingAsk | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const r = asRecord(raw);
+  const id = asString(r.id);
+  const toolCallId = asString(r.toolCallId);
+  const question = asString(r.question);
+  if (!id || !toolCallId || !question) return undefined;
+  if (!Array.isArray(r.options) || r.options.length < 2 || r.options.length > 4) return undefined;
+  const options: PendingAsk["options"] = [];
+  for (const o of r.options) {
+    const or = asRecord(o);
+    const label = asString(or.label);
+    if (!label) return undefined;
+    const description = asString(or.description);
+    options.push({ label, ...(description ? { description } : {}) });
+  }
+  const createdAt = asString(r.createdAt);
+  return {
+    id,
+    toolCallId,
+    question,
+    options,
+    ...(r.allowFreeText === true ? { allowFreeText: true } : {}),
+    ...(createdAt ? { createdAt } : {}),
   };
 }
 

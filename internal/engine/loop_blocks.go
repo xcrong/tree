@@ -172,7 +172,13 @@ func (e *Engine) prepareTurnLocked(op string, h convHandle, inputs []BlockInput,
 	// 破坏线性时间流且被要求 tool_result 紧跟 tool_use 的网关直接拒。
 	// 闭合口径与 startSteerTurnLocked / repairDanglingToolResults 一致。
 	if missing := danglingToolCalls(*h.msgs); len(missing) > 0 {
-		added := e.appendSyntheticToolResultsLocked(h, missing, syntheticUserInterruptToolResultText)
+		// 空闲窗发新消息且有待答问题：问题作废，悬空 ask_user 用 void 文案闭合（非中断口径）。
+		text := syntheticUserInterruptToolResultText
+		if t, ok := e.threads[h.id]; ok && t.PendingAsk != nil {
+			e.clearPendingAskLocked(h.id)
+			text = askVoidToolResultText
+		}
+		added := e.appendSyntheticToolResultsLocked(h, missing, text)
 		slog.Warn(op+" 前补悬空工具结果", "thread", h.id, "missing", missing, "added", added)
 	}
 	e.drainPendingSteerLocked(h)

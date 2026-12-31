@@ -35,7 +35,9 @@ var codemodeCallable = []string{"read", "ls", "grep", "find", "write", "edit", "
 // codemode 自身仍禁：嵌套片段会绕过片段边界/看门狗/输出收敛/store 事务；
 // spawn 解禁是因为 codDispatch 走与 runTools 同源的 runSpawnTool 特判（镜像后台 exec 的受理点），
 // 三层锁死/并发上限由 SpawnSubThread 权威保证，不再靠禁通道。
-var codemodeBanned = []string{"codemode"}
+// ask_user 同禁：它挂起 turn 等用户决策，脚本片段不能阻塞等答（看门狗会误杀），
+// 决策提问走顶层工具调用。
+var codemodeBanned = []string{"codemode", "ask_user"}
 
 // codemodeExit is the vm.Interrupt payload for exit(): an uncatchable stop
 // keeps JS try/catch from accidentally swallowing an explicit exit.

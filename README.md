@@ -113,7 +113,7 @@ Archives land in `desktop/dist/`: `TreeAgent-darwin-arm64.zip` / `TreeAgent-darw
 
 - **Browser workbench** — streaming chat with markdown, reasoning, and tool blocks; image input; built-in terminal; git status/diff/pull/push; light and dark themes.
 - **Multi-provider** — `chat`, `responses`, and `anthropic` adapters; model profiles with context window, output limit, thinking options, and parallel tool calls; per-thread model/thinking switching.
-- **Built-in tools** — `read`, `ls`, `find`, `write`, `edit`, `grep`, `ast_grep` family, `ast_outline`, `exec` (foreground and background), `spawn`, and `codemode`.
+- **Built-in tools** — `read`, `ls`, `find`, `write`, `edit`, `grep`, `ast_grep` family, `ast_outline`, `exec` (foreground and background), `spawn` with `sub_list`/`sub_steer`/`sub_interrupt` control, `ask_user` (suspends the turn on a decision card until you answer), and `codemode`.
 - **Remote MCP tools** — Streamable HTTP MCP servers configured in `~/.config/tree/mcp.toml`.
 - **Project-aware prompting** — injects `AGENTS.md`, discovers skills under `.agents/skills`, expands slash commands from `.agents/commands/*.md`.
 - **Persistence and recovery** — JSON-backed branches, threads, messages, drafts; interrupted turns resume after a restart.

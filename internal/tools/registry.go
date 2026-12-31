@@ -372,6 +372,34 @@ func NewRegistry() *Registry {
 			},
 		},
 	})
+	// ask_user 只下发顶层 Thread（loop_req 门控）、codemode 内禁用：它挂起当前 turn 等用户决策，
+	// 答案作为 toolresult 回到模型。ReadOnly=false（改变会话走向，非纯读；btw 白名单自然排除）。
+	r.Register(ToolDef{
+		Name:        "ask_user",
+		Description: "Ask the user a decision question and wait for their answer: the turn suspends (no model rounds burned) until they pick an option or type a free-text reply, then their answer returns as this tool's result and you continue. Use ONLY for genuine decisions that are the user's to make and that block progress (product direction, destructive/irreversible choices, mutually exclusive paths with real trade-offs) — never for things you can decide, look up, or verify yourself, and never as a progress report. Give 2-4 mutually exclusive options with short labels (add a one-line description when the trade-off is not obvious); set allowFreeText when none of the options may fit. Call it alone, not in a batch with other tools. If the user instead sends a new message, the question is voided and that message takes over.",
+		ReadOnly:    false,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"question": map[string]any{"type": "string", "description": "The decision question, one or two sentences, with the context needed to choose"},
+				"options": map[string]any{
+					"type":        "array",
+					"description": "2-4 mutually exclusive options",
+					"items": map[string]any{
+						"type":     "object",
+						"required": []string{"label"},
+						"properties": map[string]any{
+							"label":       map[string]any{"type": "string", "description": "Short option label; this exact text is returned as the answer when picked"},
+							"description": map[string]any{"type": "string", "description": "Optional one-line trade-off/consequence of this option"},
+						},
+					},
+				},
+				"allowFreeText": map[string]any{"type": "boolean", "description": "Also let the user type a free-text answer instead of picking an option", "default": false},
+			},
+			"required": []string{"question", "options"},
+		},
+	})
 	// 描述只留固定文案并指向 <codemode> section：声明由 prompt 从注册表 schema 渲染，
 	// 本处再抄一份 TS 副本必然与 section 漂移，故禁止手写副本（section 是唯一真相源）。
 	r.Register(ToolDef{

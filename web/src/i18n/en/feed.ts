@@ -150,6 +150,20 @@ const dict: Record<string, string> = {
   "放大查看图片：{alt}": "Zoom in on image: {alt}",
   "failed，见日志": "Failed — see logs",
   "重试中 {attempt}/{max}（{seconds} 秒后）": "Retrying {attempt}/{max} (in {seconds}s)",
+
+  // ask_user 问题卡
+  "等你决策": "Waiting on your decision",
+  "等待回答…": "Waiting for an answer…",
+  "已中断，未作答": "Interrupted — unanswered",
+  "已作废": "Voided",
+  "已回答": "Answered",
+  "提问失败": "Question failed",
+  "（问题内容缺失）": "(question missing)",
+  "你的回答：{answer}": "Your answer: {answer}",
+  "你没有回答这个问题，而是发了新消息，问题已作废。": "You sent a new message instead of answering, so this question was voided.",
+  "或者直接输入你的回答": "Or type your answer",
+  "提交中…": "Submitting…",
+  "回答": "Answer",
 };
 
 export default dict;

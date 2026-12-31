@@ -36,6 +36,7 @@ const (
 	EventThreadSeen         EventType = "thread.seen"             // 用户已看到结果，未读清除；持久事件带 Rev/BaseRev；无 payload
 	EventThreadCompacted    EventType = "thread.compacted"        // compact 完成（auto/手动），Payload 为压缩后模型窗口条数（与 CompactInfo.After 同口径）
 	EventThreadInflight     EventType = "thread.inflight_changed" // 在途状态变更（WakeQueue 入队/出队、BgJobs 登记/终态），Payload 为 {wakeQueueCount,runningBgJobs} 计数；前端只据此拉一次快照
+	EventThreadAskChanged   EventType = "thread.ask_changed"      // ask_user 待答问题变更（挂起/回答/作废），Payload 为 AskPayload；持久事件带 Rev/BaseRev
 	EventBranchDeleted      EventType = "branch.deleted"          // ThreadID 为空、BranchID 为被删 Branch（各被删 Thread 的 thread.deleted 先行）
 	// 边注评论三事件：不 bump Thread.Rev、不写 meta.json；created/updated Payload 为 domain.Comment，deleted 为 string(comment id)。
 	EventThreadCommentCreated EventType = "thread.comment_created"
@@ -131,6 +132,48 @@ type RetryPayload struct {
 	MaxAttempts int    `json:"maxAttempts"`
 	DelayMs     int    `json:"delayMs"`
 	Error       string `json:"error,omitempty"`
+}
+
+// AskOptionPayload 是 ask_user 选项的线上形态（小写键，领域层 domain.AskOption 不带 tag）。
+type AskOptionPayload struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+// AskPayload 是 thread.ask_changed 的载荷：PendingAsk 非空=新问题挂起（卡片可答），
+// 为空=问题已回答/作废/中断（卡片转已答/已作废态，答案正文走 toolresult 落盘）。
+// 快照 DTO 的 pendingAsk 与它同形态，前端一份归一两处用。
+type AskPayload struct {
+	PendingAsk *PendingAskPayload `json:"pendingAsk"`
+}
+
+// PendingAskPayload 是待答问题的线上形态（与快照 DTO pendingAsk 同构）。
+type PendingAskPayload struct {
+	ID            string             `json:"id"`
+	ToolCallID    string             `json:"toolCallId"`
+	Question      string             `json:"question"`
+	Options       []AskOptionPayload `json:"options"`
+	AllowFreeText bool               `json:"allowFreeText,omitempty"`
+	CreatedAt     string             `json:"createdAt,omitempty"`
+}
+
+// PendingAskToPayload 把领域待答问题转线上形态（nil 原样回 nil）。
+func PendingAskToPayload(p *domain.PendingAsk) *PendingAskPayload {
+	if p == nil {
+		return nil
+	}
+	opts := make([]AskOptionPayload, 0, len(p.Options))
+	for _, o := range p.Options {
+		opts = append(opts, AskOptionPayload{Label: o.Label, Description: o.Description})
+	}
+	out := &PendingAskPayload{
+		ID: p.ID, ToolCallID: p.ToolCallID, Question: p.Question,
+		Options: opts, AllowFreeText: p.AllowFreeText,
+	}
+	if !p.CreatedAt.IsZero() {
+		out.CreatedAt = p.CreatedAt.UTC().Format(time.RFC3339)
+	}
+	return out
 }
 
 // RecapPayload 是 thread.recap_updated 的载荷：Index 为该轮最后一条 assistant 消息下标，

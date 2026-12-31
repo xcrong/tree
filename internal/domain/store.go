@@ -86,7 +86,10 @@ type threadHeader struct {
 	Recaps            map[int]string // 轮末小结（键=最后一条 assistant 下标；旧盘缺键=零值）
 	Unread            bool
 	DoneAt            time.Time
-	Rev               uint64
+	// PendingAsk 是 ask_user 待答问题（见 domain.Thread.PendingAsk）：住轻头，
+	// 列表徽标与重启恢复一读就要，不该懒载 thread_big；旧盘缺键=nil。
+	PendingAsk *PendingAsk `json:",omitempty"`
+	Rev        uint64
 	// MessageCount 是消息条数快照：缺键=0 表示旧盘，需回退数 thread.jsonl 非空行。
 	MessageCount int
 }
@@ -101,7 +104,7 @@ func headerOfThread(t Thread) threadHeader {
 		Workspaces: t.Workspaces, ProviderID: t.ProviderID, Model: t.Model,
 		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue, BgJobs: t.BgJobs, PendingSteer: t.PendingSteer,
 		WakeQueueCount: t.WakeQueueCount, RunningBgJobs: t.RunningBgJobs, PendingSteerCount: t.PendingSteerCount,
-		Recaps: t.Recaps, Unread: t.Unread, DoneAt: t.DoneAt, Rev: t.Rev,
+		Recaps: t.Recaps, Unread: t.Unread, DoneAt: t.DoneAt, PendingAsk: t.PendingAsk, Rev: t.Rev,
 		MessageCount: t.MessageCount,
 	}
 }
@@ -148,6 +151,7 @@ func (h threadHeader) thread(msgs []Message) Thread {
 		Recaps:       h.Recaps,
 		Unread:       h.Unread,
 		DoneAt:       h.DoneAt,
+		PendingAsk:   h.PendingAsk,
 		Rev:          h.Rev,
 		MessageCount: h.MessageCount,
 	}

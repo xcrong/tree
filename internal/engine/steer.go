@@ -44,6 +44,9 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 	if inTurn {
 		// 跑中：入队不惊动当前 loop，后续在稳定空隙 drain 并经 buildReq/新消息检查消费。
 		e.mu.Unlock()
+		// 用户不点卡片直接发新消息：待答问题作废，唤醒挂起的 ask_user 以 void 结果收尾，
+		// 本条 steer 随后在迭代边界 drain 进流，模型以新消息为准。
+		e.voidPendingAsk(threadID)
 		slog.Info("steer 已入队（等待空隙落盘）", "thread", threadID, "textLen", textLen)
 		return "", nil
 	}
@@ -122,7 +125,7 @@ func (e *Engine) startSteerTurnLocked(threadID string) (context.Context, string,
 	}
 	// drain 的 hasOpenToolBatch 守卫会拒绝未闭合批次：空闲位上残留的悬空 toolcall 按发请求前的
 	// 同口径先补合成错误结果闭合，否则入队的 done 会滞留队列无人消费。
-	if missing := danglingToolCalls(*h.msgs); len(missing) > 0 {
+	if missing := e.excludePendingAskLocked(threadID, danglingToolCalls(*h.msgs)); len(missing) > 0 {
 		slog.Warn("待注入 steer 前补悬空工具结果", "thread", threadID, "missing", missing)
 		e.appendSyntheticToolResultsLocked(h, missing, syntheticUserInterruptToolResultText)
 	}

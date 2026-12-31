@@ -43,6 +43,8 @@ export function replaceThread(list: Thread[], t: Thread): Thread[] {
 
 // 驻留全量吸收摘要：摘要字段取真值，全量专有字段（messages/draft/wakeQueue/bgJobs/pendingSteer）一律保留，
 // 防 resync 用 {...summary, messages, draft} 展开时把在途明细数组抹掉。
+// pendingAsk 是例外：它只在摘要 needsUser 仍为真时保留——问题已答/作废后摘要不再带 needsUser，
+// 无条件保留会把已答卡片复活成可答态；needsUser 为真但本地无明细时卡片走等待态，靠全量快照补齐。
 // rev 描述本地这份 messages 的版本：默认保留 local.rev，服务端回滚时才由调用方传入降回的 rev。
 export function mergeResidentSummary(local: Thread, summary: Thread, rev = local.rev): Thread {
   return {
@@ -52,6 +54,7 @@ export function mergeResidentSummary(local: Thread, summary: Thread, rev = local
     ...(local.wakeQueue !== undefined ? { wakeQueue: local.wakeQueue } : {}),
     ...(local.bgJobs !== undefined ? { bgJobs: local.bgJobs } : {}),
     ...(local.pendingSteer !== undefined ? { pendingSteer: local.pendingSteer } : {}),
+    ...(summary.needsUser && local.pendingAsk !== undefined ? { pendingAsk: local.pendingAsk } : {}),
     rev,
   };
 }
@@ -96,11 +99,12 @@ export function inflightCountPatch(
   return any ? out : null;
 }
 
-// 剥离全量为摘要态：删 messages（变 undefined 以区分空 Thread []）、draft 与 pendingSteer 明细（防过期内容复活）。
+// 剥离全量为摘要态：删 messages（变 undefined 以区分空 Thread []）、draft、pendingSteer 与
+// pendingAsk 明细（防过期内容复活；needsUser 是摘要字段保留，侧栏徽标/收件箱分级继续读它）。
 // 已是摘要态原样返回，保引用供 React memo / applyResidentLimit 判无变化。
 export function stripThread(t: Thread): Thread {
   if (t.messages === undefined) return t;
-  return { ...t, messages: undefined, draft: undefined, pendingSteer: undefined };
+  return { ...t, messages: undefined, draft: undefined, pendingSteer: undefined, pendingAsk: undefined };
 }
 
 // 驻留上限：keep 集外的条目剥离为摘要态；集内原样。

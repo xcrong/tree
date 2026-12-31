@@ -43,6 +43,7 @@ const dict: Record<string, string> = {
   // 侧栏：树、行、操作
   "收件箱": "Inbox",
   "收件箱（{n} 条未读）": "Inbox ({n} unread)",
+  "收件箱（{n} 条待处理）": "Inbox ({n} to handle)",
   "未读：失败": "Unread: failed",
   "未读：已完成": "Unread: completed",
   "标记已读": "Mark as read",

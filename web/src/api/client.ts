@@ -383,6 +383,21 @@ export function resumeThread(id: string): Promise<void> {
   });
 }
 
+// 回答 ask_user 待答问题：POST /api/threads/{id}/ask/answer {askId, optionIndex} 点选，
+// 或 {askId, freeText} 自由输入（optionIndex 缺省即自由输入，与后端 http_ask 口径一致）。
+// 问题已作废/被答（askId 对不上）后端回 409，调用方展示 {error} 原文并等快照收敛卡片状态。
+export function answerAsk(
+  id: string,
+  askId: string,
+  answer: { optionIndex: number } | { freeText: string },
+): Promise<void> {
+  return req<void>(`/api/threads/${encodeURIComponent(id)}/ask/answer`, {
+    method: "POST",
+    headers: writeHeaders(),
+    body: JSON.stringify({ askId, ...answer }),
+  });
+}
+
 // Thread 级联删整棵子树（先子后父逐条 thread.deleted）；SubThread 删单个。
 // 跑中禁删（后端 409），调用方展示 {error} 原文。
 export function deleteThread(id: string): Promise<void> {

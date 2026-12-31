@@ -97,18 +97,26 @@ func (e *Engine) MarkAllThreadsSeen() (int, error) {
 	return len(ids), nil
 }
 
-// ListInbox 返回全部未读顶层 Thread（引擎启动已 LoadThreads(true) 载入 e.threads，直接读内存）：
-// 按最近终态完成时刻 DoneAt 倒序，同一时刻用 CompareThreadID 兜底保证顺序稳定。
+// ListInbox 返回需要用户处理的顶层 Thread：等你决策（PendingAsk）排最前，
+// 其后未读终态结果按 DoneAt 倒序（同一时刻 CompareThreadID 兜底）。
+// 注意力分级：等决策 > 失败/完成未读——问题不答，活就停在那儿。
 func (e *Engine) ListInbox() []domain.Thread {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	out := make([]domain.Thread, 0)
 	for _, t := range e.threads {
-		if t.Unread && t.Status != domain.StatusArchived {
+		if (t.Unread || t.NeedsUser()) && t.Status != domain.StatusArchived {
 			out = append(out, *t)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].NeedsUser() != out[j].NeedsUser() {
+			return out[i].NeedsUser()
+		}
+		if out[i].NeedsUser() && out[j].NeedsUser() {
+			// 都在等决策：先问的排前（等得最久的最急）。
+			return out[i].PendingAsk.CreatedAt.Before(out[j].PendingAsk.CreatedAt)
+		}
 		if !out[i].DoneAt.Equal(out[j].DoneAt) {
 			return out[i].DoneAt.After(out[j].DoneAt)
 		}

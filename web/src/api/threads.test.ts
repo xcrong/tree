@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Branch, Thread } from "../types";
-import { acceptSnapshot, applyResidentLimit, canApplyAppendPatch, displayOrder, neighborAfterArchive, neighborAfterDelete, partitionArchived, replaceThread, stripThread, upsertThread } from "./threads";
+import { acceptSnapshot, applyResidentLimit, canApplyAppendPatch, displayOrder, mergeResidentSummary, neighborAfterArchive, neighborAfterDelete, partitionArchived, replaceThread, stripThread, upsertThread } from "./threads";
 
 function thread(id: string, opts?: Partial<Thread>): Thread {
   return {
@@ -276,3 +276,36 @@ describe("applyResidentLimit", () => {
   });
 });
 
+
+describe("pendingAsk 驻留合并/剥离", () => {
+  const ask = {
+    id: "ask_1",
+    toolCallId: "call_ask_1",
+    question: "走哪条路？",
+    options: [{ label: "A 路" }, { label: "B 路" }],
+  };
+
+  test("摘要 needsUser 仍真时保留本地 pendingAsk 明细（卡片不丢可答态）", () => {
+    const local = fullThread("th_1", { needsUser: true, pendingAsk: ask });
+    const summary = thread("th_1", { messages: undefined, needsUser: true });
+    const merged = mergeResidentSummary(local, summary);
+    expect(merged.pendingAsk).toEqual(ask);
+    expect(merged.needsUser).toBe(true);
+    expect(merged.messages).toEqual(local.messages);
+  });
+
+  test("摘要不再带 needsUser（已答/作废）时 pendingAsk 不复活", () => {
+    const local = fullThread("th_1", { needsUser: true, pendingAsk: ask });
+    const summary = thread("th_1", { messages: undefined });
+    const merged = mergeResidentSummary(local, summary);
+    expect(merged.pendingAsk).toBeUndefined();
+    expect(merged.needsUser).toBeUndefined();
+  });
+
+  test("stripThread 剥 pendingAsk 明细但保留 needsUser 摘要字段", () => {
+    const full = fullThread("th_1", { needsUser: true, pendingAsk: ask });
+    const stripped = stripThread(full);
+    expect(stripped.pendingAsk).toBeUndefined();
+    expect(stripped.needsUser).toBe(true);
+  });
+});

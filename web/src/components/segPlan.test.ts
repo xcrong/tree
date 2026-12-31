@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Block, Message } from "../types";
-import { groupBody, groupTitle, parseSpawnResult, planSeg, type GroupSeqItem, type SegPlanItem } from "./segPlan";
+import { groupBody, groupTitle, parseAskArgs, parseAskResult, parseSpawnResult, planSeg, type GroupSeqItem, type SegPlanItem } from "./segPlan";
 import { splitSegs } from "../utils/segSplit";
 
 function blk(p: Partial<Block>): Block {
@@ -347,5 +347,68 @@ describe("groupTitle description", () => {
     expect(groupTitle(legacy)).toBe("1 exec");
     const many: GroupSeqItem[] = [...one, { t: "tool", key: "k2", item: { name: "read", args: "{}", output: "", isErr: false } }];
     expect(groupTitle(many)).toBe("1 exec, 1 read");
+  });
+});
+
+describe("ask_user 问题卡计划", () => {
+  const askCall = (id: string) =>
+    blk({
+      Kind: "toolcall",
+      ToolID: id,
+      Name: "ask_user",
+      Args: JSON.stringify({
+        description: "问用户走哪条路",
+        question: "走哪条路？",
+        options: [{ label: "A 路", description: "快" }, { label: "B 路" }],
+        allowFreeText: true,
+      }),
+    });
+
+  test("ask_user 独占计划项并 flush 折叠组，无结果时 resultText 为 null（挂起态）", () => {
+    const msgs: Message[] = [assistant([call("c1", "read"), askCall("call_ask_1")]), toolMsg("c1", "out")];
+    const items = planSeg(msgs, 0, msgs.length);
+    expect(kinds(items)).toEqual(["group", "ask"]);
+    const ask = items[1];
+    if (ask.t !== "ask") throw new Error("expected ask");
+    expect(ask.callId).toBe("call_ask_1");
+    expect(ask.question).toBe("走哪条路？");
+    expect(ask.options).toEqual([{ label: "A 路", description: "快" }, { label: "B 路" }]);
+    expect(ask.allowFreeText).toBe(true);
+    expect(ask.resultText).toBeNull();
+  });
+
+  test("已答结果跨段配对进卡片（steer 把 call/result 切段也不丢）", () => {
+    const msgs: Message[] = [
+      assistant([askCall("call_ask_1")]),
+      userMsg("别问了"),
+      toolMsg("call_ask_1", JSON.stringify({ void: true, note: "void" })),
+    ];
+    const items = planSeg(msgs, 0, msgs.length);
+    const ask = items.find((i) => i.t === "ask");
+    if (!ask || ask.t !== "ask") throw new Error("expected ask");
+    expect(parseAskResult(ask.resultText ?? "")).toEqual({ kind: "void" });
+  });
+
+  test("parseAskArgs 脏 JSON 回空，不编造问题", () => {
+    expect(parseAskArgs("{半截")).toEqual({ question: "", options: [], allowFreeText: false });
+    expect(parseAskArgs(JSON.stringify({ question: "q", options: [{ label: "" }, { label: "好" }] }))).toEqual({
+      question: "q",
+      options: [{ label: "好" }],
+      allowFreeText: false,
+    });
+  });
+
+  test("parseAskResult 三态与不可解析", () => {
+    expect(parseAskResult(JSON.stringify({ answer: "B 路", optionIndex: 1 }))).toEqual({
+      kind: "picked",
+      answer: "B 路",
+      optionIndex: 1,
+    });
+    expect(parseAskResult(JSON.stringify({ answer: "走 C 路", freeText: true }))).toEqual({
+      kind: "freeText",
+      answer: "走 C 路",
+    });
+    expect(parseAskResult("校验失败的纯文本")).toBeNull();
+    expect(parseAskResult("{坏")).toBeNull();
   });
 });

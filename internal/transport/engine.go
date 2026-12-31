@@ -67,6 +67,8 @@ type ThreadStore interface {
 	// PauseThread/ResumeThread 协作式暂停：边界落 paused/suspended，用户恢复或重启自动续跑。
 	PauseThread(threadID string) error
 	ResumeThread(threadID string) error
+	// AnswerAsk 受理 ask_user 回答：optionIndex>=0 点选，<0 时 freeText 自由输入。
+	AnswerAsk(threadID, askID string, optionIndex int, freeText string) error
 	DeleteThread(threadID string) error
 	DeleteSubThread(subID string) error
 	ArchiveThread(threadID string, archived bool) error

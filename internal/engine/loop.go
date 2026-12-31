@@ -39,6 +39,13 @@ type Engine struct {
 	// 它才需要一条可区分的 interrupted 回报来收口。子终态（成功/失败/取消/暂停）时消费并清除，
 	// 不跨重启：重启后子按 interrupted/suspended 续跑或落态，不再补这条回报。
 	subInterruptWake map[string]bool
+	// askWaiters 记 ask_user 挂起等待的回答通道（threadID → chan，缓冲 1，持 e.mu，懒初始化）：
+	// 工具执行 goroutine 在此阻塞等 AnswerAsk/作废投递，不占模型轮次；问题本体落盘在
+	// Thread.PendingAsk（刷新/重启恢复的真相），通道只是进程内唤醒。同一 Thread 至多一问。
+	askWaiters map[string]chan askAnswer
+	// pauseWake 是暂停请求广播：requestPauseLocked 时 close 并换新，唤醒 ask_user 等待者
+	// 复查自己的暂停态（协作式暂停不掐 ctx，阻塞等待者否则永远等不到边界）。持 e.mu。
+	pauseWake chan struct{}
 	// restarting 为 true 时（线上 bin 更新重启收尾，见 restart.go PrepareRestart）：
 	// 新 prompt/steer/spawn 一律拒，取消落 suspended 而非 cancelled，
 	// 子唤醒父只入 WakeQueue 不起新 loop（队列已落盘，新进程恢复时消费），保证 syscall.Exec 前盘面干净。
@@ -177,6 +184,8 @@ func New(p providers.Provider, bus *events.EventBus, reg *tools.Registry) *Engin
 		cancels:         map[string]context.CancelFunc{},
 		turnTask:        map[string]string{},
 		pauseReq:        map[string]domain.Status{},
+		askWaiters:      map[string]chan askAnswer{},
+		pauseWake:       make(chan struct{}),
 		repoLocks:       map[string]*sync.RWMutex{},
 		bgJobs:          map[string]*bgRuntime{},
 		provider:        p,
@@ -560,6 +569,11 @@ func (e *Engine) requestPauseLocked(id string, status domain.Status) {
 		e.pauseReq = map[string]domain.Status{}
 	}
 	e.pauseReq[id] = status
+	// 广播唤醒 ask_user 等待者复查暂停态（见 Engine.pauseWake）。
+	if e.pauseWake != nil {
+		close(e.pauseWake)
+		e.pauseWake = make(chan struct{})
+	}
 	if e.setPauseRequestFieldLocked(id, status) {
 		// withTxLocked 内只标脏（SuspendAll 批量请求合成一次提交），外面是一次单点 save。
 		if t, ok := e.threads[id]; ok {

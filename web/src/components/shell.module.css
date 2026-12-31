@@ -26,6 +26,10 @@
 /* 收件箱分两档：纯完成未读走 accent 软底（不报警），含失败才上 danger 红——红色只留给真失败。 */
 .inbox-chip { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; padding: 6px var(--tree-space-2); background: var(--tree-accent-soft-bg); color: var(--tree-accent); border: 1px solid var(--tree-accent-soft-border); border-radius: var(--tree-radius-md); font-size: var(--tree-font-xs); font-weight: 600; line-height: 1.4; cursor: pointer; transition: filter var(--tree-duration) var(--tree-ease); }
 .inbox-chip.is-failed { background: var(--tree-status-danger-bg); color: var(--tree-status-danger); border-color: var(--tree-status-danger); }
+/* 含等你决策（且无失败）时 chip 走 waiting 紫，与侧栏「等你」徽标同色；失败红优先级更高。 */
+.inbox-chip.is-waiting { background: var(--tree-status-waiting-bg); color: var(--tree-status-waiting); border-color: var(--tree-status-waiting); }
+.inbox-badge-waiting { color: var(--tree-status-waiting); background: var(--tree-status-waiting-bg); border-color: var(--tree-status-waiting); }
+.inbox-group-head.is-waiting { color: var(--tree-status-waiting); }
 .inbox-chip:hover, .inbox-chip[aria-expanded="true"] { filter: brightness(0.93); }
 .inbox-chip-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
 .inbox-chip-count { margin-left: auto; font-variant-numeric: tabular-nums; }
@@ -64,6 +68,7 @@
 /* 收起轨收件箱角标：白/面板底 + 红字（不用纯红底白字，窄轨上也保证 AA 对比）；数字压成 99+。 */
 .rail-inbox-count { position: absolute; top: -5px; right: -7px; min-width: 14px; padding: 0 3px; border: 1px solid var(--tree-accent); border-radius: 8px; background: var(--tree-bg-panel); color: var(--tree-accent); font-size: 9px; line-height: 12px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; pointer-events: none; }
 .rail-inbox-count.is-failed { border-color: var(--tree-status-danger); color: var(--tree-status-danger); }
+.rail-inbox-count.is-waiting { border-color: var(--tree-status-waiting); color: var(--tree-status-waiting); }
 .search-scope-hint { font-size: var(--tree-font-2xs); color: var(--tree-text-dim); line-height: 1.5; padding-top: var(--tree-space-1); }
 .sidebar-new { display: flex; flex-direction: column; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-3) var(--tree-space-1); }
 /* 新建 Thread 是侧栏最高频主行动：与 .btn-primary 同口径（accent 底、反白字、圆角），不再用灰底方角的次要样式。 */
