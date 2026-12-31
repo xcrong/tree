@@ -86,7 +86,7 @@ const CallDescriptionField = "description"
 func callDescriptionSchema() map[string]any {
 	return map[string]any{
 		"type":        "string",
-		"description": "REQUIRED first field: one short sentence (aim ≤20 chars, never a paragraph) saying what this call does and the expected result, e.g. \"run tests, expect green\". Write it before the other arguments.",
+		"description": "REQUIRED first field: one short sentence (aim ≤20 chars, never a paragraph) saying what this call does and the expected result. Write it before the other arguments.",
 	}
 }
 
