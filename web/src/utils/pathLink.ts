@@ -58,12 +58,15 @@ export function parseWorkspacePath(raw: string): WorkspacePathLink | null {
     // 含 ":"、"\\" 或 ".." 直接拒（保守：不与路径安全口径纠缠）。
     return null;
   }
-  // 只认 ASCII 路径字符：中文斜杠词（读/写）之类不是路径；点开头段（.html/.svg 扩展名列表、隐藏路径）也不是。
+  // 只认 ASCII 路径字符：中文斜杠词（读/写）之类不是路径。
   if (!/^[A-Za-z0-9._@+\-/]+$/.test(path)) return null;
   const abs = path.startsWith("/");
   if (abs && !isAllowedAbsPath(path)) return null;
   const segs = (abs ? path.slice(1) : path).split("/");
-  if (segs.some((seg) => seg === "" || seg === "." || seg.startsWith("."))) return null;
+  if (segs.some((seg) => seg === "" || seg === ".")) return null;
+  // 点开头段（隐藏目录/文件）照常算路径（.github/workflows/ci.yml、.husky/pre-push）；
+  // 只有整条由「.已知扩展名」拼成的扩展名列表（.html/.svg）仍不是路径。
+  if (segs.every((seg) => seg.startsWith(".") && PATH_EXTS.has(seg.slice(1).toLowerCase()))) return null;
   const base = segs[segs.length - 1];
   const dot = base.lastIndexOf(".");
   const ext = dot >= 0 ? base.slice(dot + 1).toLowerCase() : "";

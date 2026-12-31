@@ -1,13 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { parseWorkspacePath, splitAtPathMentions, type AtPathPart } from "./pathLink";
 
-// 缺陷锁定：早期规则把 `.html/.svg`（点开头段）、中文斜杠词（读/写）等误判成可点路径 chip；
-// 现在点开头段与非 ASCII 文本一律不是 chip。目录路径（web/dist）仍识别为路径，
-// 打开时向后端 /path 解析为 dir/file/missing 再决定开目录浏览、开文件或提示不存在。
+// 缺陷锁定：早期规则把 `.html/.svg`（扩展名列表）、中文斜杠词（读/写）等误判成可点路径 chip；
+// 现在只有整条由「.已知扩展名」拼成的扩展名列表与非 ASCII 文本不是 chip——点开头的隐藏路径
+//（.github/workflows/ci.yml）照常识别（存在性由后端判定，不存在退回普通 code）。
+// 目录路径（web/dist）仍识别为路径，打开时向后端 /path 解析为 dir/file/missing 再决定开目录浏览、开文件或提示不存在。
 describe("parseWorkspacePath 保守判定", () => {
-  test("拒绝扩展名列表/隐藏段/中文斜杠词/URL/系统路径", () => {
+  test("拒绝扩展名列表/中文斜杠词/URL/系统路径", () => {
     expect(parseWorkspacePath(".html/.svg")).toBeNull();
+    expect(parseWorkspacePath(".js/.ts")).toBeNull();
     expect(parseWorkspacePath(".gitignore")).toBeNull();
+    expect(parseWorkspacePath(".")).toBeNull();
+    expect(parseWorkspacePath("./internal/x.go")).toBeNull();
     expect(parseWorkspacePath("读/写")).toBeNull();
     expect(parseWorkspacePath("go test ./...")).toBeNull();
     expect(parseWorkspacePath("https://example.com/a.go")).toBeNull();
@@ -25,11 +29,21 @@ describe("parseWorkspacePath 保守判定", () => {
     expect(parseWorkspacePath("/tmp/out.txt")).toEqual({ path: "/tmp/out.txt", line: undefined });
     expect(parseWorkspacePath("/tmp")).toEqual({ path: "/tmp", line: undefined });
     expect(parseWorkspacePath("/private/tmp/a.go:10-12")).toEqual({ path: "/private/tmp/a.go", line: 10, endLine: 12 });
-    expect(parseWorkspacePath("/Users/me/.config/secret.toml")).toBeNull();
+    expect(parseWorkspacePath("/Users/me/.config/secret.toml")).toEqual({
+      path: "/Users/me/.config/secret.toml",
+      line: undefined,
+    });
   });
 
   test("识别工作区相对路径与可选行号", () => {
     expect(parseWorkspacePath("web/dist")).toEqual({ path: "web/dist", line: undefined });
+    expect(parseWorkspacePath(".github/workflows/ci.yml")).toEqual({ path: ".github/workflows/ci.yml", line: undefined });
+    expect(parseWorkspacePath(".github/workflows/ci.yml:12-14")).toEqual({
+      path: ".github/workflows/ci.yml",
+      line: 12,
+      endLine: 14,
+    });
+    expect(parseWorkspacePath(".husky/pre-push")).toEqual({ path: ".husky/pre-push", line: undefined });
     expect(parseWorkspacePath("internal/transport/http.go:42")).toEqual({ path: "internal/transport/http.go", line: 42 });
     expect(parseWorkspacePath("README.md")).toEqual({ path: "README.md", line: undefined });
   });
