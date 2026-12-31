@@ -30,6 +30,12 @@ export interface SettingsCloseGuard {
 
 const NAV: SettingsTab[] = ["general", "providers", "subthreads", "tools", "mcp", "update", "about"];
 
+/** 打开设置时的初始 tab：显式传入（如引导条跳设置）优先；缺省落「通用」，
+ *  但尚无任何供应商时落「供应商」（新用户第一件事是配供应商）。 */
+export function resolveSettingsInitialTab(initialTab: SettingsTab | undefined, providerCount: number): SettingsTab {
+  return initialTab ?? (providerCount === 0 ? "providers" : "general");
+}
+
 const THEME_OPTIONS: { value: ThemeMode; icon: IconName }[] = [
   { value: "light", icon: "sun" },
   { value: "dark", icon: "moon" },
@@ -68,10 +74,10 @@ export default function Settings({
   /** App 遮罩点击守卫注册点（可选）：挂载注册 requestClose、卸载清 null；
    *  与内部「关闭」钮/Esc 共用同一守卫函数（有脏拦截、无脏放行不自关）。 */
   closeGuardRef?: RefObject<SettingsCloseGuard | null>;
-  /** 打开时的初始 tab（缺省 providers）。 */
+  /** 打开时的初始 tab（缺省：有供应商落通用、无供应商落供应商，见 resolveSettingsInitialTab）。 */
   initialTab?: SettingsTab;
 }) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab ?? "providers");
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() => resolveSettingsInitialTab(initialTab, providers.length));
   const t = useT();
   const langPref = useLocalePref();
   const navLabel: Record<SettingsTab, string> = {
