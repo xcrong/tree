@@ -122,6 +122,13 @@ describe("description 人话优先", () => {
     expect(toolHeaderPreview(legacy)).toBe("go test ./...");
   });
 
+  test("edit/write 带 description：标题描述在前、路径在后", () => {
+    const edit = item({ name: "edit", args: j({ description: "补限额校验", path: "/repo/spawn.go", edits: [{ oldText: "a", newText: "b" }] }) });
+    expect(toolHeaderPreview(edit)).toBe("补限额校验 · /repo/spawn.go");
+    const write = item({ name: "write", args: j({ description: "写限额测试", path: "/repo/limit_test.go", content: "x" }) });
+    expect(toolHeaderPreview(write)).toBe("写限额测试 · /repo/limit_test.go");
+  });
+
   test("codemode 带顶层 description：标题显描述而非代码片段", () => {
     const code = 'const r = await Promise.all([tools.exec({cmd:"ls scripts", description:"list scripts"})]);';
     const withTop = item({ name: "codemode", args: j({ description: "审计工程卫生", code }) });

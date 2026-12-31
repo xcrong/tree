@@ -193,7 +193,7 @@ func TestExecRunsDirectly(t *testing.T) {
 			_, _ = w.Write([]byte("data: [DONE]\n\n"))
 			return
 		}
-		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_exec1\",\"function\":{\"name\":\"exec\",\"arguments\":\"{\\\"cmd\\\":\\\"echo ok\\\"}\"}}]}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_exec1\",\"function\":{\"name\":\"exec\",\"arguments\":\"{\\\"description\\\":\\\"打招呼\\\",\\\"cmd\\\":\\\"echo ok\\\"}\"}}]}}]}\n\n"))
 		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 	}))
 	defer srv.Close()

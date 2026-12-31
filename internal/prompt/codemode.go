@@ -53,7 +53,7 @@ func CodemodeSection(opts CodemodeSectionOpts) string {
 		}
 	}
 	if len(names) > 0 {
-		fmt.Fprintf(&b, "Reachable in JS: %s (each returns Promise<string>). Combine many calls in one codemode snippet instead of one tool round trip per call; nested results stay inside the snippet and only text()/console/return output comes back. The codemode call itself (description before code) and every built-in tools.* call take description as their first argument: one short sentence (aim ≤20 chars) saying what the call does and the expected result, written before the other arguments — never a paragraph.\n", strings.Join(names, ", "))
+		fmt.Fprintf(&b, "Reachable in JS: %s (each returns Promise<string>). Combine many calls in one codemode snippet instead of one tool round trip per call; nested results stay inside the snippet and only text()/console/return output comes back. Only the codemode call itself requires description as its first argument (before code): one short sentence (aim ≤20 chars) saying what the snippet does and the expected result — never a paragraph. Nested tools.* calls may omit description (the top-level sentence covers the snippet); add one only when a nested call needs its own intent recorded.\n", strings.Join(names, ", "))
 	} else {
 		b.WriteString("Tools reachable in JS are listed by namespace below; call them via api(...) or after describeTool(...).\n")
 	}
@@ -253,7 +253,8 @@ func tsProps(params map[string]any) (string, map[string]bool) {
 	parts := make([]string, 0, len(keys))
 	for _, k := range keys {
 		mark := "?"
-		if required[k] {
+		// codemode 嵌套调用 description 可选（顶层一句覆盖整段），签名标 ? 不误导模型逐句写。
+		if required[k] && k != tools.CallDescriptionField {
 			mark = ""
 		}
 		comment := tsFieldComment(props[k])

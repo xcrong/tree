@@ -127,7 +127,7 @@ func TestSpawnToolCreatesSubThread(t *testing.T) {
 	gate := &gateProvider{ch: make(chan struct{}), text: "子完成"}
 	e := New(gate, events.NewEventBus(), tools.NewRegistry())
 	parent := e.CreateThread(context.Background(), "父目标", []domain.Workspace{{Path: t.TempDir()}})
-	calls := []providers.Block{{Kind: "toolcall", ToolID: "call_spawn1", Name: "spawn", Args: `{"title":"子任务","task":"做点事","kind":"worker"}`}}
+	calls := []providers.Block{{Kind: "toolcall", ToolID: "call_spawn1", Name: "spawn", Args: `{"description":"派子任务，期望完成","title":"子任务","task":"做点事","kind":"worker"}`}}
 	if ok := e.runTools(context.Background(), parent.ID, "task_1", calls); !ok {
 		t.Fatal("spawn 工具应继续 loop（返回 true）")
 	}
@@ -191,7 +191,7 @@ func TestSpawnToolCreatesSubThread(t *testing.T) {
 func TestSpawnTitleFallback(t *testing.T) {
 	e := New(&stubText{text: "ok"}, events.NewEventBus(), tools.NewRegistry())
 	parent := e.CreateThread(context.Background(), "父", []domain.Workspace{{Path: t.TempDir()}})
-	calls := []providers.Block{{Kind: "toolcall", ToolID: "c1", Name: "spawn", Args: `{"task":"帮我整理目录结构"}`}}
+	calls := []providers.Block{{Kind: "toolcall", ToolID: "c1", Name: "spawn", Args: `{"description":"派整理任务","task":"帮我整理目录结构"}`}}
 	e.runTools(context.Background(), parent.ID, "task_1", calls)
 	p, _ := e.GetThread(parent.ID)
 	if len(p.Children) != 1 {
@@ -258,7 +258,7 @@ func TestSpawnIsReadOnly(t *testing.T) {
 		t.Fatal("isReadOnly(spawn) 应为 true")
 	}
 	th := e.CreateThread(context.Background(), "父", []domain.Workspace{{Path: t.TempDir()}})
-	calls := []providers.Block{{Kind: "toolcall", ToolID: "c1", Name: "spawn", Args: `{"title":"子","task":"做点事"}`}}
+	calls := []providers.Block{{Kind: "toolcall", ToolID: "c1", Name: "spawn", Args: `{"description":"派子任务","title":"子","task":"做点事"}`}}
 	e.runTools(context.Background(), th.ID, "task_1", calls)
 	got, _ := e.GetThread(th.ID)
 	if len(got.Diff) != 0 {

@@ -45,6 +45,9 @@ func newBgTestEngine(t *testing.T, ws string) (*Engine, domain.Thread) {
 // runBgExecTool 经 runTools 的 exec-background 特判发一条 exec 调用，返回其 toolresult 消息与耗时。
 func runBgExecTool(t *testing.T, e *Engine, threadID, callID, argsJSON string) (domain.Message, time.Duration) {
 	t.Helper()
+	if !strings.Contains(argsJSON, `"description"`) {
+		argsJSON = `{"description":"后台任务，期望完成",` + strings.TrimPrefix(argsJSON, "{")
+	}
 	calls := []providers.Block{{Kind: "toolcall", ToolID: callID, Name: "exec", Args: argsJSON}}
 	start := time.Now()
 	if ok := e.runTools(context.Background(), threadID, "task_bg", calls); !ok {
@@ -757,7 +760,7 @@ func TestBgJobDoneSteeredIntoRunningTurn(t *testing.T) {
 		case 1:
 			return providers.Message{Role: "assistant", Blocks: []providers.Block{
 				{Kind: "text", Text: "起后台命令"},
-				{Kind: "toolcall", ToolID: "c1", Name: "exec", Args: `{"cmd":"sleep 0.2; echo mid-turn","background":true,"timeout":10}`},
+				{Kind: "toolcall", ToolID: "c1", Name: "exec", Args: `{"description":"后台睡眠，期望完成","cmd":"sleep 0.2; echo mid-turn","background":true,"timeout":10}`},
 			}}, nil
 		case 2:
 			close(entered)

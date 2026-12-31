@@ -63,6 +63,17 @@ func (e *Engine) runTools(ctx context.Context, threadID, taskID string, calls []
 		publishFinished := func(toolMsg domain.Message, total int, ok bool) {
 			e.publishToolFinished(threadID, taskID, c.ToolID, toolMsg, total, ok)
 		}
+		// description 强制：schema 已标 required 首位，但非 strict 网关不校验，
+		// 弱模型会整批漏写（界面标题只剩路径/命令）。顶层内置工具缺失即响亮
+		// 拒绝并附期望形状，模型下一轮带 description 重发；MCP 外部工具不注入
+		// 该字段、豁免；codemode 嵌套调用不走此处，嵌套 description 可选。
+		if def, ok := e.registry.Get(c.Name); ok && def.Handler == nil && tools.CallDescription(c.Args) == "" {
+			res := tools.Result{Output: "missing required first argument \"description\": resend this call with description as the first argument — one short sentence saying what the call does and the expected result." + tools.ArgShapeTail(c.Name), IsErr: true}
+			e.recordToolReject(c.Name, threadID, originOfCtx(ctx), "", c.ToolID, "err", "missing_description", res.Output, len(c.Args), "")
+			toolMsg, total, ok := e.appendToolResult(threadID, c.ToolID, c.Name, res)
+			publishFinished(toolMsg, total, ok)
+			continue
+		}
 		// 执行点复查（与 buildReq 同源禁用判定）：模型既有调用被明确拒绝，
 		// 用 IsErr toolresult 闭合批次；已在执行中的其它调用不受影响。
 		if e.isToolDisabled(c.Name) {

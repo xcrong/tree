@@ -41,7 +41,7 @@ func codemodeSetup(t *testing.T) (*Engine, domain.Thread, string) {
 
 func codemodeArgs(t *testing.T, code string) string {
 	t.Helper()
-	b, err := json.Marshal(map[string]string{"code": code})
+	b, err := json.Marshal(map[string]string{"description": "片段执行，期望完成", "code": code})
 	if err != nil {
 		t.Fatal(err)
 	}
