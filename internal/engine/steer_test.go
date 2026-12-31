@@ -15,14 +15,21 @@ import (
 // gapProvider 首轮阻塞在 gate 上（ctx 取消会立刻返回 ctx.Err，供区分硬打断与空挡插入）；
 // 放行回「第一答」；后续轮回显请求里最后一条 user 文本，证明空挡插入已被下一轮带上。
 type gapProvider struct {
-	gate  chan struct{}
-	calls atomic.Int64
+	gate    chan struct{}
+	entered chan struct{} // 首轮进 Stream 即信号，测试不等 sleep 猜
+	calls   atomic.Int64
 }
 
 func (g *gapProvider) Kind() string      { return "stub" }
 func (g *gapProvider) ModelName() string { return "stub" }
 func (g *gapProvider) Stream(ctx context.Context, req providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
 	if g.calls.Add(1) == 1 {
+		if g.entered != nil {
+			select {
+			case g.entered <- struct{}{}:
+			default:
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return providers.Message{}, ctx.Err()
@@ -62,7 +69,7 @@ func TestSteerIdleStartsTurn(t *testing.T) {
 // 跑中 steer 空挡插入：不 cancel 当前 turn（阻塞中的 Stream 不因 ctx 取消返回、不发 interrupted、
 // 不起新 task），只追加 user 消息；放行后 loop 在迭代边界续跑并把 steer 带进下一请求。
 func TestSteerWhileRunningGapInsert(t *testing.T) {
-	gate := &gapProvider{gate: make(chan struct{})}
+	gate := &gapProvider{gate: make(chan struct{}), entered: make(chan struct{}, 1)}
 	bus := events.NewEventBus()
 	e := New(gate, bus, tools.NewRegistry())
 	th := e.CreateThread(context.Background(), "跑中转向", []domain.Workspace{{Path: t.TempDir()}})
@@ -71,7 +78,7 @@ func TestSteerWhileRunningGapInsert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("首个 prompt 应受理: %v", err)
 	}
-	time.Sleep(200 * time.Millisecond) // 确保旧 loop 已进 Stream 并阻塞在 gate 上
+	<-gate.entered // 旧 loop 已进 Stream 并阻塞在 gate 上（事件等待）
 
 	for _, txt := range []string{"转向一", "转向二"} {
 		taskID, err := e.SteerBlocks(context.Background(), th.ID, []BlockInput{{Kind: "text", Text: txt}})
@@ -82,7 +89,7 @@ func TestSteerWhileRunningGapInsert(t *testing.T) {
 			t.Fatalf("空挡插入不应起新 task，实际 taskID=%q（旧=%s）", taskID, oldTask)
 		}
 	}
-	time.Sleep(300 * time.Millisecond) // gate 未放：若被硬打断，此刻早已 interrupted 并换轮
+	time.Sleep(300 * time.Millisecond) // 负向观察窗：gate 未放，若被硬打断此刻早已 interrupted 并换轮
 
 	// 阻塞期间：仍是同一轮在跑，无 interrupted，只有一条 turn_started。
 	if got, _ := e.GetThread(th.ID); got.Status != domain.StatusRunning {

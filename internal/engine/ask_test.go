@@ -195,12 +195,11 @@ func TestAskUserResumeRewaits(t *testing.T) {
 	if err := e.ResumeThread(th.ID); err != nil {
 		t.Fatalf("恢复应受理: %v", err)
 	}
-	// 恢复后问题仍在且 loop 重新等待：稍等确认没被合成作废。
-	time.Sleep(300 * time.Millisecond)
-	got, _ := e.GetThread(th.ID)
-	if got.PendingAsk == nil {
-		t.Fatal("恢复后问题不应被作废")
-	}
+	// 恢复后问题仍在且 loop 重新等待：轮询确认 running 且问题未被合成作废。
+	waitFor(t, "恢复后重新等待", 10*time.Second, func() bool {
+		got, _ := e.GetThread(th.ID)
+		return got.Status == domain.StatusRunning && got.PendingAsk != nil
+	})
 	if err := e.AnswerAsk(th.ID, pending.ID, 0, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -231,8 +230,7 @@ func TestAskUserSurvivesRestart(t *testing.T) {
 		t.Fatal("重启后 needsUser 应为真")
 	}
 	e2.ResumeInterrupted()
-	// 等 loop 重新进入等待后回答（无等待者路径同样可答，两路都应续上）。
-	time.Sleep(300 * time.Millisecond)
+	// 立即回答：等待者路径与无等待者路径都应续上，不靠 sleep 猜 loop 进度。
 	if err := e2.AnswerAsk(th.ID, pending.ID, 1, ""); err != nil {
 		t.Fatalf("重启后回答应受理: %v", err)
 	}

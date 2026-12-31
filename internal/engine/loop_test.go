@@ -109,6 +109,20 @@ func buildProvider(t *testing.T, kind providers.ProviderKind, srv *httptest.Serv
 	return p
 }
 
+// waitFor 轮询条件直至成立或超时：时序敏感断言一律等事件/状态，
+// 不 sleep 猜时序（AGENTS.md §5）。负向断言（不应发生）才用观察窗。
+func waitFor(t *testing.T, what string, timeout time.Duration, cond func() bool) {
+	t.Helper()
+	dead := time.Now().Add(timeout)
+	for time.Now().Before(dead) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("等待 %s 超时（%v）", what, timeout)
+}
+
 func waitThread(t *testing.T, e *Engine, id string, want domain.Status, timeout time.Duration) domain.Thread {
 	t.Helper()
 	dead := time.Now().Add(timeout)
@@ -239,7 +253,12 @@ func TestPromptSecondFailsFastWhileRunning(t *testing.T) {
 
 // Interrupt DFS 取消。
 func TestInterruptCancels(t *testing.T) {
+	entered := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
 		time.Sleep(3 * time.Second)
 		w.WriteHeader(200)
 	}))
@@ -250,7 +269,7 @@ func TestInterruptCancels(t *testing.T) {
 	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	<-entered // 确认已进 Stream 再中断
 	if err := e.Interrupt(th.ID); err != nil {
 		t.Fatal(err)
 	}

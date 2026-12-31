@@ -7,6 +7,8 @@ package engine
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -38,12 +40,16 @@ func TestExecAcrossThreadsDoesNotBlock(t *testing.T) {
 	ta := e.CreateThread(ctx, "a", ws)
 	tb := e.CreateThread(ctx, "b", ws)
 
+	marker := filepath.Join(ws[0].Path, "a-running")
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		e.execWithRepoLock(ctx, ta.ID, "exec", `{"cmd":"sleep 5","timeout":30}`)
+		e.execWithRepoLock(ctx, ta.ID, "exec", `{"cmd":"touch a-running; sleep 5","timeout":30}`)
 	}()
-	time.Sleep(time.Second) // 确保 A 已持有写锁再跑 B
+	waitFor(t, "A 已持有写锁并开始执行", 10*time.Second, func() bool {
+		_, err := os.Stat(marker)
+		return err == nil
+	})
 
 	start := time.Now()
 	res := e.execWithRepoLock(ctx, tb.ID, "exec", `{"cmd":"echo ok","timeout":10}`)

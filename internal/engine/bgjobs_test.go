@@ -303,17 +303,20 @@ func TestBgJobArchiveKillsAndSeals(t *testing.T) {
 	if len(got.BgJobs) != 0 {
 		t.Fatalf("归档后 BgJobs 应清空，实际 %+v", got.BgJobs)
 	}
-	// kill 落地后标记不应再增长。
-	time.Sleep(700 * time.Millisecond)
-	info1, err := os.Stat(marker)
-	if err != nil {
-		t.Fatalf("标记文件应存在: %v", err)
-	}
-	time.Sleep(700 * time.Millisecond)
-	info2, _ := os.Stat(marker)
-	if info2.Size() != info1.Size() {
-		t.Fatalf("归档后标记仍在写入: %d -> %d", info1.Size(), info2.Size())
-	}
+	// kill 落地后标记不应再增长：轮询至大小稳定（连续两次同值），不固定 sleep 猜。
+	var stableSize int64 = -1
+	waitFor(t, "标记停止增长", 10*time.Second, func() bool {
+		info, err := os.Stat(marker)
+		if err != nil {
+			return false
+		}
+		if info.Size() == stableSize {
+			return true
+		}
+		stableSize = info.Size()
+		time.Sleep(200 * time.Millisecond) // 观察窗：写入周期 50ms，200ms 无增长即已停
+		return false
+	})
 	if err := e.ArchiveThread(th.ID, false); err != nil {
 		t.Fatalf("取消归档失败: %v", err)
 	}

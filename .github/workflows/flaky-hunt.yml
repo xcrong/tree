@@ -1,0 +1,43 @@
+# 抖动猎手：对核心并发包多轮 -race，主动抓偶发时序失败。
+# 背景：2026-12-31 release build engine 偶发 FAIL、同提交 CI 绿，
+# 偶发问题靠日常单轮跑抓不到；夜间多轮放大概率，失败名单进 summary。
+# 口径：每晚一轮（UTC 19:00 = 北京时间次日 03:00）+ 手动触发；
+# 不进日常门禁、不挡合并，红了说明有测试要加固（见 AGENTS.md §5）。
+# 成本：单 job 约 -count=5 的 race 时长，夜间跑不占白天队列。
+name: flaky-hunt
+
+on:
+  schedule:
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+    inputs:
+      count:
+        description: "-count 轮数"
+        default: "5"
+
+permissions:
+  contents: read
+
+jobs:
+  hunt:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: 安装测试依赖（grep/find 测试需 rg/fd）
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep fd-find
+      - name: -race 多轮核心包（domain/engine/transport/events）
+        shell: bash
+        env:
+          # 猎手不重跑掩盖：失败即名单，重跑区分交给日常 CI。
+          CI_GO_TEST_RETRY: "0"
+        run: scripts/ci-go-test.sh flaky-hunt -- -race -count=${{ inputs.count || 5 }} ./internal/domain/... ./internal/engine/... ./internal/transport/... ./internal/events/...
+      - name: 上传猎手日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flaky-hunt-log
+          path: /tmp/ci-go-test-flaky-hunt.log
+          if-no-files-found: ignore

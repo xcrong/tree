@@ -30,3 +30,12 @@
 - 推 main 前跑 `scripts/pre-push.sh`（与 CI 同口径的本地门禁，可 `--skip-web` 等跳无关段；想挂 git hook 见脚本头注）。
 - 桌面壳 `desktop/` 是独立模块（Wails 3）：改它后 `cd desktop && gofmt -l *.go && go vet ./...`，构建/四端产物走 `scripts/build-desktop.sh`（`WAILS_EXP_USE_WAKE=1` 已内置；纯 Go 后端须 `CGO_ENABLED=0` + `-tags purego,release`）。
 - 发版唯一入口是 release skill。
+
+## 5. 测试时序（防抖动）
+
+- 禁止 `sleep` 猜时序：等状态一律事件等待（channel 信号）或带超时上限的轮询（`waitFor`/`waitThread`）；只有负向断言（「不应发生」）可用观察窗，且须注释写明。
+- 断言不变量/最终状态，不对瞬时中间态下断言（如队列此刻有几条）；中间态必须断言时先用信号把时序钉死。
+- 抓到抖动先问一句：这个时序在生产环境会不会也错？有些抖动是产品竞态的预告，只改测试不改产品等于掩盖。
+- CI 失败自动重跑一次：重跑绿标记 flaky 放行（summary 留名），不无声消失；被标记的测试须登记加固。夜间 flaky-hunt 多轮 -race 主动抓偶发。
+- 本地 pre-push 不重跑掩盖：本地红当场看全量输出修。
+- 假时钟登记：engine 现无 clock 抽象（`time.Now()` 直调约 36 处），全量注入成本高、暂缓；新代码涉及超时/保留期判定优先收敛到单点函数，为将来注入留口。

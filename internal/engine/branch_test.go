@@ -301,6 +301,11 @@ func TestArchiveSubThread(t *testing.T) {
 	if subID == "" {
 		t.Fatal("SubThread应在 map 中")
 	}
+	// 等子 runLoop 落终态再归档：否则尾态与归档竞态覆盖（曾抖动）。
+	waitFor(t, "子落终态", 10*time.Second, func() bool {
+		sub, ok := e.GetSubThread(subID)
+		return ok && sub.Status != domain.StatusRunning && sub.Status != domain.StatusPending
+	})
 	if err := e.ArchiveSubThread(subID, true); err != nil {
 		t.Fatalf("归档SubThread失败: %v", err)
 	}
@@ -624,7 +629,12 @@ func TestArchiveUnarchiveCascadeSkipsRestoredChild(t *testing.T) {
 // TestArchiveKeepsArchivedAfterRun 归档封存：跑中Thread被归档后，
 // runLoop 尾态（cancelled）不得覆盖 archived。
 func TestArchiveKeepsArchivedAfterRun(t *testing.T) {
+	entered := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
 		time.Sleep(2 * time.Second)
 		w.WriteHeader(200)
 	}))
@@ -634,7 +644,7 @@ func TestArchiveKeepsArchivedAfterRun(t *testing.T) {
 	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	<-entered // 确认已在跑再归档
 	if err := e.ArchiveThread(th.ID, true); err != nil {
 		t.Fatal(err)
 	}

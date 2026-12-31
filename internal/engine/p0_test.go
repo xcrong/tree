@@ -26,7 +26,12 @@ func testMsgP0(text string) providers.Message {
 
 // Delete 跑中快拒：跑中删须报“正在跑”，防删 map/文件竞态。
 func TestDeleteWhileRunningFailsFast(t *testing.T) {
+	entered := make(chan struct{}, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
 		time.Sleep(2 * time.Second)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(200)
@@ -40,6 +45,7 @@ func TestDeleteWhileRunningFailsFast(t *testing.T) {
 	if _, err := e.Prompt(context.Background(), th.ID, "开始"); err != nil {
 		t.Fatal(err)
 	}
+	<-entered // 确认已在跑再测快拒
 	start := time.Now()
 	err := e.DeleteThread(th.ID)
 	if el := time.Since(start); el > 500*time.Millisecond {

@@ -29,7 +29,14 @@ jobs:
         run: |
           test -z "$(gofmt -l cmd internal)" || { echo "gofmt 未通过"; gofmt -l cmd internal; exit 1; }
           go vet ./...
-          go test ./internal/... ./cmd/...
+          scripts/ci-go-test.sh go -- ./internal/... ./cmd/...
+      - name: 上传 go test 日志（失败定位用）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-test-log
+          path: /tmp/ci-go-test-go.log
+          if-no-files-found: ignore
 
   go-race:
     # 并发/重启/中断是 tree 最贵的 bug 来源，但 -race 此前只在注释里提过、从没进门禁。
@@ -43,7 +50,14 @@ jobs:
       - name: 安装测试依赖（grep/find 测试需 rg/fd）
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep fd-find
       - name: go test -race（domain/engine/transport/events）
-        run: go test -race ./internal/domain/... ./internal/engine/... ./internal/transport/... ./internal/events/...
+        run: scripts/ci-go-test.sh go-race -- -race ./internal/domain/... ./internal/engine/... ./internal/transport/... ./internal/events/...
+      - name: 上传 go test -race 日志（失败定位用）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-race-test-log
+          path: /tmp/ci-go-test-go-race.log
+          if-no-files-found: ignore
 
   web:
     runs-on: ubuntu-24.04
