@@ -121,4 +121,21 @@ describe("description 人话优先", () => {
     expect(toolDescription(legacy)).toBe("");
     expect(toolHeaderPreview(legacy)).toBe("go test ./...");
   });
+
+  test("codemode 带顶层 description：标题显描述而非代码片段", () => {
+    const code = 'const r = await Promise.all([tools.exec({cmd:"ls scripts", description:"list scripts"})]);';
+    const withTop = item({ name: "codemode", args: j({ description: "审计工程卫生", code }) });
+    expect(toolDescription(withTop)).toBe("审计工程卫生");
+    expect(toolHeaderPreview(withTop).startsWith("审计工程卫生 · ")).toBe(true);
+    expect(toolHeaderPreview(withTop)).not.toContain("const r");
+  });
+
+  test("codemode 顶层漏写：回退第一个嵌套 description", () => {
+    const code = 'const r = await Promise.all([tools.exec({cmd:"ls -la scripts", description:"list scripts and workflows"}), tools.read({path:"AGENTS.md", description:"read AGENTS.md"})]);';
+    const noTop = item({ name: "codemode", args: j({ code }) });
+    expect(toolDescription(noTop)).toBe("list scripts and workflows");
+    expect(toolHeaderPreview(noTop).startsWith("list scripts and workflows · ")).toBe(true);
+    const bare = item({ name: "codemode", args: j({ code: "const x = 1;" }) });
+    expect(toolDescription(bare)).toBe("");
+  });
 });

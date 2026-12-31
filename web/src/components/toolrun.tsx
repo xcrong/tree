@@ -215,9 +215,38 @@ function toolFilePath(it: ToolItem): string {
 }
 
 // 模型写的 description 一句话意图（args 首字段）：文档流优先显它，历史/MCP 调用没有则空串。
+// codemode 顶层漏写时（模型常只给嵌套调用写）回退取代码里第一个嵌套 description，
+// 标题仍是人话而非代码片段；顶层写了恒以顶层为准。
 export function toolDescription(it: ToolItem): string {
   const a = parseToolArgs(it.args);
-  return a ? collapseWs(strField(a, "description")).slice(0, 80) : "";
+  const top = a ? collapseWs(strField(a, "description")).slice(0, 80) : "";
+  if (top || it.name !== "codemode") return top;
+  const code = codemodeCode(it);
+  return code ? codemodeNestedDescription(code) : "";
+}
+
+// 代码里第一个嵌套工具调用的 description 字面量（tools.* / api( 调用附近才认，
+// 防把普通字符串里的 description: 当意图）；解析不出回空串，标题回退代码摘要。
+function codemodeNestedDescription(code: string): string {
+  const re = /description\s*:\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)/g;
+  for (const m of code.matchAll(re)) {
+    const before = code.slice(Math.max(0, m.index - 200), m.index);
+    if (!/tools\.[A-Za-z0-9_]+\s*\(/.test(before) && !/api\s*\(/.test(before)) continue;
+    const lit = m[1];
+    let text = lit.slice(1, -1);
+    if (lit.startsWith('"')) {
+      try {
+        text = JSON.parse(lit) as string;
+      } catch (e) {
+        log.debug("toolrun.nested_desc_parse_failed", "嵌套 description 字面量解析失败，回退原文", e);
+      }
+    } else {
+      text = text.replace(/\\(.)/g, "$1");
+    }
+    const desc = collapseWs(text).slice(0, 80);
+    if (desc) return desc;
+  }
+  return "";
 }
 
 // 头部摘要：description 人话在前，主键细节缀在后面（展开仍可看全量参数/输出）。
@@ -236,7 +265,8 @@ function toolHeaderDetail(it: ToolItem): string {
       if (!code) return "js";
       const ops = codemodeOpsOf(code);
       const first = codemodeFirstLineOf(code);
-      if (ops.length > 0 && first) return `${ops.join("+")} · ${first}`;
+      // 有 description 人话时细节只留内层工具名，不再缀代码首行。
+      if (ops.length > 0 && first && !toolDescription(it)) return `${ops.join("+")} · ${first}`;
       if (ops.length > 0) return ops.join("+");
       return first || "js";
     }
@@ -299,7 +329,8 @@ function toolHeaderDetail(it: ToolItem): string {
       if (!code.trim()) return "js";
       const ops = codemodeOpsOf(code);
       const first = codemodeFirstLineOf(code);
-      if (ops.length > 0 && first) return `${ops.join("+")} · ${first}`;
+      // 有 description 人话时细节只留内层工具名，不再缀代码首行。
+      if (ops.length > 0 && first && !toolDescription(it)) return `${ops.join("+")} · ${first}`;
       if (ops.length > 0) return ops.join("+");
       return first || `${code.split("\n").length} lines js`;
     }
