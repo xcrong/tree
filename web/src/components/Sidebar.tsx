@@ -599,16 +599,17 @@ export default memo(function Sidebar({
           <div className={shellStyles.searchScopeHint}>{t("仅搜索已展开的 Branch，展开全部后更全")}</div>
         </div>
       )}
+      {/* 顺序按使用频率排：鼠标常停在下方，新建 Thread 高频放下（贴近树区）、新建 Branch 低频退上；主次样式不变。 */}
       <div className={shellStyles.sidebarNew}>
+        <button className={shellStyles.newBranchBtn} onClick={onCreateBranch} title={t("新建 Branch")}>
+          {t("＋ 新建 Branch")}
+        </button>
         <button
           className={shellStyles.newDialogBtn}
           onClick={() => onCreateThread(selectedBranchId)}
           title={t("在当前 Branch 下新建 Thread")}
         >
           <Icon name="plus" /> {t("新建 Thread")}
-        </button>
-        <button className={shellStyles.newBranchBtn} onClick={onCreateBranch} title={t("新建 Branch")}>
-          {t("＋ 新建 Branch")}
         </button>
       </div>
       {/* 不是 ARIA tree pattern（无 treeitem/键盘导航语义），仅作分组容器，展开态由各 chevron 按钮的 aria-expanded 承担 */}
