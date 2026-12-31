@@ -655,6 +655,14 @@ func (e *Engine) ResumeThread(threadID string) error {
 		e.mu.Unlock()
 		return fmt.Errorf("%s%s 状态为 %s，不能恢复%w", h.label(), threadID, *h.status, apicontract.ErrConflict)
 	}
+	// 恢复会让子单重新占一个 running 位（铁律：同父 ≤4）：满员时直接拒，
+	// 校验在动任何状态之前——拒绝不得把 status 置成 running、不得作废残留暂停请求，
+	// 也不得留下半改的内存态（下次父下有空位再恢复）。
+	if err := e.checkParentRunningSlotLocked(threadID); err != nil {
+		e.mu.Unlock()
+		slog.Warn("恢复拒绝：同父 running SubThread 已满员", "thread", threadID, "err", err.Error())
+		return err
+	}
 	// 恢复即作废残留暂停请求（内存与落盘字段），随下面 h.save() 同一次落盘出去。
 	e.clearPauseRequestLocked(threadID)
 	*h.status = domain.StatusRunning

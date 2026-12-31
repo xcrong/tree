@@ -205,6 +205,34 @@ func (e *Engine) llmTitle(ctx context.Context, threadID, first string, prov prov
 	return truncRunes(t, llmTitleMaxLen)
 }
 
+// checkRunningSubThreadLimitLocked 校验 parentID 下（除 exceptID 自身外）同时 running 的子单未满员
+// （铁律：同父 ≤ domain.MaxRunningSubThreads，第 5 个拒）。所有替 SubThread 起 turn 的入口共用这一处
+// 口径：计数真相是 e.running（loop 活着的登记），不看落盘 Status——ArchiveThread/PrepareRestart 会在
+// loop 未退时先翻 Status，按 Status 数会漏限。目标自身此刻是暂停/空闲态且即将占的就是它自己那一格，
+// 故不计它、也不 +1：其余在跑数满 4 就拒。
+func (e *Engine) checkRunningSubThreadLimitLocked(parentID, exceptID string) error {
+	running := 0
+	for _, cid := range e.childSubThreadsLocked(parentID) {
+		if cid == exceptID {
+			continue
+		}
+		if e.running[cid] {
+			running++
+		}
+	}
+	return domain.CheckRunningSubThreadLimit(running)
+}
+
+// checkParentRunningSlotLocked 是按「目标会话」的入口：threadID 是 SubThread 时按它的父 Thread 校验
+// （ResumeThread / steer 起新 turn / prompt 等入口用）；Thread 或未知 id 不设限，回 nil。
+func (e *Engine) checkParentRunningSlotLocked(threadID string) error {
+	sub, ok := e.subThreads[threadID]
+	if !ok {
+		return nil
+	}
+	return e.checkRunningSubThreadLimitLocked(sub.ParentThreadID, threadID)
+}
+
 // SpawnSubThread 开SubThread并自动启动：Thread→SubThread只给标题+路径约束包，不给全历史。
 // title=SubThread短标题（为空按 task 截断 30 字）；task=派发指令正文（必填）；kind 默认 worker。
 // 子模型单来源：设置工种值，空继承父 Thread 模型。此处不接受显式透传。
@@ -230,15 +258,8 @@ func (e *Engine) SpawnSubThread(ctx context.Context, threadID, title, task strin
 		e.mu.Unlock()
 		return domain.SubThread{}, "", err
 	}
-	running := 0
-	for _, cid := range e.childSubThreadsLocked(p.ID) {
-		// 并发真相是 e.running（thread/sub 的活 loop 都登记于此）；Status 是落盘/展示态，
-		// ArchiveThread/PrepareRestart 会在 loop 未退时先翻它，按 Status 计数会漏限。
-		if e.running[cid] {
-			running++
-		}
-	}
-	if err := domain.CheckRunningSubThreadLimit(running); err != nil {
+	// 新子单此刻还不存在（exceptID 传空）：按父下在跑数校验同父限额（第 5 个拒）。
+	if err := e.checkRunningSubThreadLimitLocked(p.ID, ""); err != nil {
 		e.mu.Unlock()
 		return domain.SubThread{}, "", err
 	}

@@ -230,6 +230,13 @@ func (e *Engine) PromptBlocks(ctx context.Context, threadID string, inputs []Blo
 		slog.Warn("prompt 拒绝：Thread串行中", "thread", threadID, "textLen", textLen)
 		return "", fmt.Errorf("Thread %s 正在跑，单 Thread 串行%w", threadID, apicontract.ErrConflict)
 	}
+	// 子单空闲窗收新消息会当场起新 turn：父下 running 已满员就拒（铁律：同父 ≤4），
+	// 校验在 prepareTurnLocked 之前（它会 drain 待注入队列/追消息，拒后不得留半改状态）。
+	if err := e.checkParentRunningSlotLocked(threadID); err != nil {
+		e.mu.Unlock()
+		slog.Warn("prompt 拒绝：同父 running SubThread 已满员", "thread", threadID, "textLen", textLen, "err", err.Error())
+		return "", err
+	}
 	if err := e.prepareTurnLocked("prompt", h, inputs, false); err != nil {
 		e.mu.Unlock()
 		return "", err

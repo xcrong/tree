@@ -37,6 +37,15 @@ func (e *Engine) SteerBlocks(ctx context.Context, threadID string, inputs []Bloc
 	// running 仍为真但状态已终态时（失败/取消落盘到 defer 清 running 的窗口），
 	// 当前 loop 已过新消息检查，入队会成孤儿，须走起新 turn 分支。
 	inTurn := e.running[threadID] && !isTurnTerminal(*h.status)
+	if !inTurn {
+		// 空闲/终态窗的 steer 会当场起新 turn；子单恢复发言同样要先占一个父下 running 位
+		// （铁律：同父 ≤4），满员即拒、文案与 spawn 同口径，校验在 prepareTurnLocked 之前（拒后不落后任何变更）。
+		if err := e.checkParentRunningSlotLocked(threadID); err != nil {
+			e.mu.Unlock()
+			slog.Warn("steer 拒绝：同父 running SubThread 已满员", "thread", threadID, "textLen", textLen, "err", err.Error())
+			return "", err
+		}
+	}
 	if err := e.prepareTurnLocked("steer", h, inputs, inTurn); err != nil {
 		e.mu.Unlock()
 		return "", err
@@ -104,6 +113,12 @@ func (e *Engine) drainPendingSteer(threadID string) bool {
 // 守卫同 startQueuedLocked 口径：存在、未归档、队列非空、非 restarting/程序停止、非暂停/系统暂停；
 // 跑中（running 且 turn 未终态）留给当前 loop 在稳定空隙 drain，此处不抢跑、不动队列。
 func (e *Engine) startSteerTurnLocked(threadID string) (context.Context, string, bool) {
+	// 这里的「不自动起 turn」口径与 spawn/Resume 同源：子单满员时把待注入队列留在 PendingSteer
+	// 不动（无新变更要回滚），等父下有空位或用户显式恢复/发消息再消费。
+	if err := e.checkParentRunningSlotLocked(threadID); err != nil {
+		slog.Warn("待注入 steer 不起新 turn：同父 running SubThread 已满员", "thread", threadID, "err", err.Error())
+		return nil, "", false
+	}
 	t, ok := e.threads[threadID]
 	if !ok || t == nil || t.Status == domain.StatusArchived {
 		return nil, "", false
