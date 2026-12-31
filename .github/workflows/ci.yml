@@ -30,6 +30,13 @@ jobs:
           test -z "$(gofmt -l cmd internal)" || { echo "gofmt 未通过"; gofmt -l cmd internal; exit 1; }
           go vet ./...
           scripts/ci-go-test.sh go -- ./internal/... ./cmd/...
+      - name: release 标签编译（校验 webdist_release 的 embed 分支）
+        shell: bash
+        run: |
+          # -tags release 只在 release.yml 里编过；这里用占位 dist 把 embed/编译错提前拦在 PR 门禁
+          # （//go:embed all:web/dist 只需目录非空即能编过，真实 dist 仍由 web job 构建）。
+          mkdir -p web/dist && echo '<!doctype html>' > web/dist/index.html
+          go build -tags release -o /dev/null ./cmd/tree
       - name: 上传 go test 日志（失败定位用）
         if: always()
         uses: actions/upload-artifact@v4

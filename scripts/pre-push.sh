@@ -6,6 +6,7 @@
 #   go       -> gofmt(cmd internal) + go vet ./... + go test ./internal/... ./cmd/...
 #   go-race  -> go test -race domain/engine/transport/events
 #   web      -> web: bun install --frozen-lockfile + bun run lint + bun run build + bun test src/
+#               + go build -tags release（校验 release 专属的 webdist embed 分支能编过）
 #   worker   -> worker: bun install --frozen-lockfile + bunx tsc --noEmit + bun test
 #   desktop  -> gofmt(desktop/*.go) + (cd desktop && go vet -tags purego ./...)
 #
@@ -14,8 +15,9 @@
 #   scripts/pre-push.sh --skip-web --skip-worker   # 只跑 Go 侧（改后端时常用）
 #   SKIP_RACE=1 scripts/pre-push.sh     # 环境变量同样可跳段：SKIP_GO/SKIP_RACE/SKIP_WEB/SKIP_WORKER/SKIP_DESKTOP
 #
-# 启用为 git hook（可选，自行执行，本脚本不会擅自安装）：
-#   ln -s ../../scripts/pre-push.sh .git/hooks/pre-push
+# git hook：本仓库 core.hooksPath 指到 web/.husky/_，web/.husky/pre-push 直接 exec 本脚本；
+# 不要再 ln -s 到 .git/hooks（hooksPath 生效时 git 不读那里）。别的 checkout 想挂用
+#   git config core.hooksPath web/.husky
 #   紧急绕过：git push --no-verify（绕过后 CI 仍会拦，慎用）
 #
 # root 环境误报：以 root 运行时只读目录仍可写、umask 影响权限位，
@@ -38,8 +40,6 @@ for arg in "$@"; do
   esac
 done
 
-# go 不在 PATH 时回退到 Luna 机器的固定安装位（普通机器装好 Go 后走 PATH）。
-command -v go >/dev/null || export PATH="$HOME/workspace/tools/go/bin:$PATH"
 command -v go >/dev/null || { echo "缺 go：先安装 Go（版本见 go.mod）" >&2; exit 1; }
 
 fail=0
@@ -88,6 +88,9 @@ fi
 if [ -z "$SKIP_WEB" ]; then
   section "web: lint + build + 单测（ci: web）"
   run bash -c 'cd web && bun install --frozen-lockfile && bun run lint && bun run build && bun test src/'
+  # release 标签只在发版时编（webdist_release.go 的 //go:embed all:web/dist）；趁 dist 刚产出
+  # 顺手编一次，别让 embed/编译错拖到推 tag 才发现。
+  run go build -tags release -o /dev/null ./cmd/tree
 fi
 
 if [ -z "$SKIP_WORKER" ]; then

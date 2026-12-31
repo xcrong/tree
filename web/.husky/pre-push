@@ -1,7 +1,4 @@
-set -e
-test -z "$(gofmt -l cmd internal)" || { echo "gofmt 未通过"; gofmt -l cmd internal; exit 1; }
-go vet ./...
-go test ./internal/... ./cmd/...
-cd web && bun run lint && bun run build
-bun test src/
-cd ../worker && bun test
+# 门禁逻辑唯一真源是 scripts/pre-push.sh（与 ci.yml 同口径），这里只转发，
+# 不再在 husky 里另写一份更弱的副本。
+# 不转发 "$@"：git 会给 pre-push 传 remote/url 两个参数，pre-push.sh 只认自己的 --skip-* 开关。
+exec "$(git rev-parse --show-toplevel)/scripts/pre-push.sh"
