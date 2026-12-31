@@ -18,8 +18,10 @@ import {
   parseThinkingText,
   planUpstreamSync,
   previewOutcome,
+  parseTokenCount,
   splitKeySource,
   thinkingToText,
+  validateProviderForm,
   triToBoolPtr,
   type FormState,
   type KeyTab,
@@ -53,13 +55,14 @@ function formFromProvider(p: ProviderInfo): FormState {
 
 // 预览与保存共用：只展开当前 keyTab 对应的非空凭证，其余两种键不带进请求体。
 function keyPayloadOf(form: FormState, keyTab: KeyTab): { apiKey?: string; apiKeyEnv?: string; apiKeyFile?: string } {
-  if (keyTab === "secret") return form.apiKey !== "" ? { apiKey: form.apiKey } : {};
+  if (keyTab === "secret") return form.apiKey.trim() !== "" ? { apiKey: form.apiKey.trim() } : {};
   if (keyTab === "env") return form.apiKeyEnv.trim() !== "" ? { apiKeyEnv: form.apiKeyEnv.trim() } : {};
   return form.apiKeyFile.trim() !== "" ? { apiKeyFile: form.apiKeyFile.trim() } : {};
 }
 
 export function useProvidersSettings({
   online,
+  existingProviderIds = [],
   onProvidersChange,
   currentSelection,
   switchDisabledReason,
@@ -68,6 +71,8 @@ export function useProvidersSettings({
   onRequestDiscardForm,
 }: {
   online: boolean;
+  /** 已有供应商 id（新建重名即时校验用）。 */
+  existingProviderIds?: string[];
   onProvidersChange: (ps: ProviderInfo[]) => void;
   currentSelection?: { provider: string; model: string };
   switchDisabledReason?: string;
@@ -103,6 +108,13 @@ export function useProvidersSettings({
   const [formPreviewError, setFormPreviewError] = useState("");
   // 切模型失败行：弹窗盖住底栏，错误原文直显在 providers 区（不指向底栏）。
   const [switchError, setSwitchError] = useState("");
+  // 保存/删除/同步成功的一行反馈（表单关闭后列表区显示，几秒后自清）。
+  const [savedNotice, setSavedNotice] = useState("");
+  useEffect(() => {
+    if (savedNotice === "") return;
+    const timer = window.setTimeout(() => setSavedNotice(""), 4000);
+    return () => window.clearTimeout(timer);
+  }, [savedNotice]);
   // 表单脏基线：打开表单那刻的 form+keyTab 快照，当前值与之不一致即未保存修改。
   const formBaselineRef = useRef<{ form: FormState; keyTab: KeyTab } | null>(null);
   const formDirty =
@@ -179,6 +191,24 @@ export function useProvidersSettings({
       form: JSON.parse(JSON.stringify(nextForm)) as FormState,
       keyTab: ks.tab,
     };
+    onClearDiscard();
+    setFormError("");
+    setFormPreview(undefined);
+    setFormPreviewError("");
+    setFormOpen(true);
+  };
+
+  // 复制供应商：档案/连接全带，密文 key 不回显故不带（env/file 来源可带），名称自动避重。
+  const openDuplicate = (p: ProviderInfo) => {
+    const base = formFromProvider(p);
+    let nid = `${p.id}-copy`;
+    for (let n = 2; existingProviderIds.includes(nid); n++) nid = `${p.id}-copy-${n}`;
+    const ks = splitKeySource(p.keySource);
+    const nextForm: FormState = { ...base, id: nid };
+    setEditingId(null);
+    setForm(nextForm);
+    setKeyTab(ks.tab);
+    formBaselineRef.current = { form: JSON.parse(JSON.stringify(nextForm)) as FormState, keyTab: ks.tab };
     onClearDiscard();
     setFormError("");
     setFormPreview(undefined);
@@ -281,12 +311,12 @@ export function useProvidersSettings({
       setFormError(t("后端不可达"));
       return;
     }
-    if (editingId === null && form.id.trim() === "") {
-      setFormError(t("id 为空"));
-      return;
-    }
-    if (form.profiles.length === 0) {
-      setFormError(t("至少 1 个模型档案（点「添加模型」新增）"));
+    const { errors } = validateProviderForm(form, keyTab, {
+      isEditing: editingId !== null,
+      existingIds: existingProviderIds,
+    });
+    if (errors.length > 0) {
+      setFormError(errors[0].message);
       return;
     }
     // 逐卡校验：ID 非空去重；数字非法报错不提交；vision 为表单手调三态。
@@ -310,22 +340,10 @@ export function useProvidersSettings({
         setFormError(t("模型 {model} 未选端点格式：供应商默认端点格式为空时每个模型必须选（或给供应商选默认）", { model: pid }));
         return;
       }
-      if (pf.contextTokens.trim() !== "") {
-        const n = Number(pf.contextTokens.trim());
-        if (!Number.isInteger(n) || n < 0) {
-          setFormError(t("模型 {model} 的上下文上限非法：{value}", { model: pid, value: pf.contextTokens }));
-          return;
-        }
-        if (n > 0) dto.contextTokens = n;
-      }
-      if (pf.maxOutputTokens.trim() !== "") {
-        const n = Number(pf.maxOutputTokens.trim());
-        if (!Number.isInteger(n) || n < 0) {
-          setFormError(t("模型 {model} 的单次输出上限非法：{value}", { model: pid, value: pf.maxOutputTokens }));
-          return;
-        }
-        if (n > 0) dto.maxOutputTokens = n;
-      }
+      const ctx = parseTokenCount(pf.contextTokens);
+      if (typeof ctx === "number") dto.contextTokens = ctx;
+      const out = parseTokenCount(pf.maxOutputTokens);
+      if (typeof out === "number") dto.maxOutputTokens = out;
       const opts = parseThinkingText(pf.thinkingOptions);
       if (opts.length > 0) dto.thinkingOptions = opts;
       const ptc = triToBoolPtr(pf.parallelToolCalls);
@@ -360,6 +378,7 @@ export function useProvidersSettings({
       await refreshProviders();
       clearFetchResult(savedId);
       closeForm();
+      setSavedNotice(t("已保存供应商 {id}", { id: savedId }));
     } catch (e) {
       log.warn("settings.provider_save_failed", "供应商保存失败 id=" + (editingId ?? form.id.trim()), e);
       setFormError(toErrorMessage(e));
@@ -377,6 +396,7 @@ export function useProvidersSettings({
     try {
       await deleteProvider(p.id);
       setDeleteArmed(null);
+      setSavedNotice(t("已删除供应商 {id}", { id: p.id }));
       await refreshProviders();
       if (editingId === p.id) closeForm();
     } catch (e) {
@@ -493,6 +513,7 @@ export function useProvidersSettings({
       });
       await refreshProviders();
       clearFetchResult(p.id);
+      setSavedNotice(t("已更新 {id} 的模型档案", { id: p.id }));
     } catch (e) {
       log.warn("settings.models_write_failed", "写入模型档案失败 id=" + p.id, e);
       setModelsError((m0) => ({ ...m0, [p.id]: toErrorMessage(e) }));
@@ -504,6 +525,7 @@ export function useProvidersSettings({
   return {
     listError,
     switchError,
+    savedNotice,
     formOpen,
     formError,
     saving,
@@ -529,6 +551,7 @@ export function useProvidersSettings({
     formPreviewError,
     openCreate,
     openEdit,
+    openDuplicate,
     closeForm,
     requestCloseForm,
     discardForm,

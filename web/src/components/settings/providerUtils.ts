@@ -255,3 +255,103 @@ export function humanKeySource(ks?: string): string {
   if (ks.startsWith("api_key_file:")) return t("密钥文件 {path}", { path: ks.slice("api_key_file:".length) });
   return ks;
 }
+
+// ---- 手动编辑即时校验（与后端 Validate 同口径，另加格式层人话提示） ----
+// 提交与字段旁红字共用这一份，避免「表单说没事、后端才报错」。
+
+export type FormField = "id" | "baseUrl" | "key" | "profiles" | "profileId" | "profileKind" | "contextTokens" | "maxOutputTokens";
+
+export interface FormIssue {
+  field: FormField;
+  /** profiles 相关问题定位到档案下标；其余为 -1。 */
+  profileIdx: number;
+  message: string;
+}
+
+/** token 数手填解析：纯数字、千分位逗号/下划线、128k / 1m 后缀（k=1000、m=1000000）。
+ *  空串回 undefined（用默认）；非法回 null。 */
+export function parseTokenCount(raw: string): number | undefined | null {
+  const s = raw.trim().replace(/[,_]/g, "");
+  if (s === "") return undefined;
+  const m = /^(\d+(?:\.\d+)?)([km])?$/i.exec(s);
+  if (!m) return null;
+  const mult = m[2]?.toLowerCase() === "k" ? 1000 : m[2]?.toLowerCase() === "m" ? 1000000 : 1;
+  const n = Number(m[1]) * mult;
+  if (!Number.isInteger(n) || n <= 0) return null;
+  return n;
+}
+
+export function validateProviderForm(
+  form: FormState,
+  keyTab: KeyTab,
+  opts: { isEditing: boolean; existingIds?: string[] },
+): { errors: FormIssue[]; warnings: FormIssue[] } {
+  const errors: FormIssue[] = [];
+  const warnings: FormIssue[] = [];
+  const err = (field: FormField, message: string, profileIdx = -1) => errors.push({ field, profileIdx, message });
+  const warn = (field: FormField, message: string, profileIdx = -1) => warnings.push({ field, profileIdx, message });
+
+  const id = form.id.trim();
+  if (!opts.isEditing) {
+    if (id === "") err("id", t("名称 id 必填，如 my-openai"));
+    else if (/[\s/?#]/.test(id)) err("id", t("名称 id 不要带空格或 / ? #，它会进接口路径"));
+    else if ((opts.existingIds ?? []).includes(id)) err("id", t("已有同名供应商「{id}」，换个名称或去编辑它", { id }));
+  }
+
+  const baseUrl = form.baseUrl.trim();
+  if (baseUrl === "") err("baseUrl", t("接口地址必填，如 https://api.example.com/v1"));
+  else {
+    let url: URL | null = null;
+    try {
+      url = new URL(baseUrl);
+    } catch {
+      url = null;
+    }
+    if (!url || (url.protocol !== "http:" && url.protocol !== "https:") || url.hostname === "") {
+      err("baseUrl", t("接口地址要以 http:// 或 https:// 开头，如 https://api.example.com/v1"));
+    } else if (/\/(chat\/completions|responses|messages)$/.test(url.pathname)) {
+      warn("baseUrl", t("地址已带协议端点后缀，通常填到 /v1 即可，后端会自动拼端点"));
+    }
+  }
+
+  const keyValues: Record<KeyTab, string> = {
+    secret: form.apiKey.trim(),
+    env: form.apiKeyEnv.trim(),
+    file: form.apiKeyFile.trim(),
+  };
+  const filledTabs = (Object.keys(keyValues) as KeyTab[]).filter((k) => keyValues[k] !== "");
+  if (keyValues[keyTab] === "" && filledTabs.length > 0) {
+    // 填了别的 tab 又切走：保存只带当前 tab，不拦就会静默丢 key。
+    err("key", t("密钥填在另一个页签里，保存只带当前页签——切回去，或在这里填"));
+  } else if (!opts.isEditing && filledTabs.length === 0) {
+    err("key", t("密钥三选一必填：密文、环境变量名或文件路径"));
+  }
+  if (keyTab === "env" && keyValues.env !== "" && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(keyValues.env)) {
+    err("key", t("环境变量名只能是字母、数字和下划线，且不能以数字开头"));
+  }
+  if (keyTab === "secret" && /^bearer\s/i.test(keyValues.secret)) {
+    warn("key", t("密钥带了 Bearer 前缀，通常只填 key 本身"));
+  }
+
+  if (form.profiles.length === 0) {
+    err("profiles", t("至少 1 个模型档案：拉取模型列表添加，或点「+ 添加模型」手填"));
+  }
+  const seen = new Set<string>();
+  form.profiles.forEach((pf, i) => {
+    const pid = pf.id.trim();
+    if (pid === "") err("profileId", t("档案 {n} 的模型 ID 必填", { n: i + 1 }), i);
+    else if (seen.has(pid)) err("profileId", t("模型 ID 重复：{id}", { id: pid }), i);
+    seen.add(pid);
+    if (!form.kind && !pf.kind) {
+      err("profileKind", t("未选端点格式：给供应商选默认，或给这个模型选"), i);
+    }
+    const ctx = parseTokenCount(pf.contextTokens);
+    const out = parseTokenCount(pf.maxOutputTokens);
+    if (ctx === null) err("contextTokens", t("上下文上限填正整数，可写 128k / 1m，空=默认 300000"), i);
+    if (out === null) err("maxOutputTokens", t("单次输出上限填正整数，可写 32k，空=默认 32000"), i);
+    if (typeof ctx === "number" && typeof out === "number" && out > ctx) {
+      warn("maxOutputTokens", t("单次输出上限比上下文上限还大，确认没填反"), i);
+    }
+  });
+  return { errors, warnings };
+}

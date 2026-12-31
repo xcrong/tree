@@ -178,3 +178,21 @@
 }
 
 
+
+/* 手动编辑体验：字段级错误/警告、脏提示、密钥显隐、档案高级区、导航脏点 */
+.set-field-error { font-size: var(--tree-font-2xs); color: var(--tree-status-danger); line-height: 1.6; }
+.set-field-warn { font-size: var(--tree-font-2xs); color: var(--tree-status-warn-text, var(--tree-status-warn)); line-height: 1.6; }
+.set-input-invalid.set-input-invalid { border-color: var(--tree-status-danger); }
+.set-input-invalid.set-input-invalid:focus { border-color: var(--tree-status-danger); box-shadow: 0 0 0 2px var(--tree-status-danger-bg); }
+.set-dirty-dot { font-size: var(--tree-font-xs); color: var(--tree-status-warn-text, var(--tree-status-warn)); }
+.set-secret-row { display: flex; gap: var(--tree-space-2); align-items: center; min-width: 0; }
+.set-secret-row > input { flex: 1; min-width: 0; }
+.set-tab-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--tree-accent); margin-left: var(--tree-space-1); vertical-align: middle; }
+.set-empty-profiles { display: flex; flex-direction: column; align-items: flex-start; gap: var(--tree-space-2); }
+.prov-advanced { border: 1px dashed var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-2) var(--tree-space-3); }
+.prov-advanced-sum { font-size: var(--tree-font-xs); color: var(--tree-text-dim); cursor: pointer; }
+.prov-advanced[open] > .prov-advanced-sum { margin-bottom: var(--tree-space-2); }
+.set-nav-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--tree-status-warn); margin-left: var(--tree-space-1); vertical-align: middle; }
+.set-provider-search.set-provider-search { max-width: 280px; }
+.set-select-field { display: flex; flex-direction: column; gap: var(--tree-space-1); flex: 1 1 160px; min-width: 0; }
+.set-select-field .set-profile-select { flex: none; width: 100%; }

@@ -13,6 +13,8 @@ import {
   kindFromEndpoints,
   parseThinkingText,
   previewOutcome,
+  validateProviderForm,
+  type FormField,
   type FormState,
   type KeyTab,
   type TriState,
@@ -37,6 +39,8 @@ export default function ProviderForm({
   previewError,
   onFetchPreview,
   editingSecretNote,
+  existingIds = [],
+  dirty = false,
   onSubmit,
   onClose,
   closeConfirm = false,
@@ -57,6 +61,10 @@ export default function ProviderForm({
   previewError: string;
   onFetchPreview: () => void;
   editingSecretNote: string;
+  /** 已有供应商 id（新建重名即时校验）。 */
+  existingIds?: string[];
+  /** 有未保存修改（页脚提示）。 */
+  dirty?: boolean;
   onSubmit: () => void;
   onClose: () => void;
   /** 脏关闭确认中（Settings 持有）：行内「放弃修改？」+放弃/继续按钮。 */
@@ -72,6 +80,7 @@ export default function ProviderForm({
   };
   // 新建时初始焦点目标（编辑时该输入 disabled，Dialog 回落首个可聚焦项=关闭钮）。
   const idInputRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   // 订阅后端下发档位表，无发现数据时优先用它填充手选 chips。
   const validLevels = useValidEfforts();
   const [discoverQuery, setDiscoverQuery] = useState("");
@@ -80,6 +89,33 @@ export default function ProviderForm({
   const [openIdx, setOpenIdx] = useState<number | null>(0);
   // 删除模型档案两步确认中的下标（与全站删除口径一致）。
   const [armedRemoveIdx, setArmedRemoveIdx] = useState<number | null>(null);
+  const [showSecret, setShowSecret] = useState(false);
+  // 校验显形时机：字段失焦后、或点过保存后；没碰过的必填项不一打开就满屏红。
+  const [touched, setTouched] = useState<Set<string>>(new Set());
+  const [attempted, setAttempted] = useState(false);
+  const touch = (k: string) => setTouched((prev) => (prev.has(k) ? prev : new Set(prev).add(k)));
+  const { errors, warnings } = validateProviderForm(form, keyTab, { isEditing, existingIds });
+  const issueFor = (field: FormField, profileIdx = -1) => {
+    const key = profileIdx >= 0 ? `${field}:${profileIdx}` : field;
+    if (!attempted && !touched.has(key)) return undefined;
+    return errors.find((e) => e.field === field && e.profileIdx === profileIdx);
+  };
+  const warnFor = (field: FormField, profileIdx = -1) =>
+    warnings.find((e) => e.field === field && e.profileIdx === profileIdx);
+  const profileHasError = (idx: number) => errors.some((e) => e.profileIdx === idx);
+  const submit = () => {
+    setAttempted(true);
+    if (errors.length > 0) {
+      const first = errors[0];
+      if (first.profileIdx >= 0) setOpenIdx(first.profileIdx);
+      // 焦点落到第一处错误（档案先展开再聚焦），不用满弹窗找红字。
+      requestAnimationFrame(() => {
+        bodyRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+      });
+      return;
+    }
+    onSubmit();
+  };
   const patchProfile = (idx: number, patch: Partial<FormState["profiles"][number]>) =>
     setForm((f) => ({
       ...f,
@@ -102,6 +138,24 @@ export default function ProviderForm({
     if (seeds.length === 0) return;
     setOpenIdx(form.profiles.length);
     setForm((f) => ({ ...f, profiles: [...f.profiles, ...seeds.map((s) => ({ ...EMPTY_PROFILE, ...s }))] }));
+  };
+
+  const duplicateProfile = (idx: number) => {
+    setOpenIdx(idx + 1);
+    setForm((f) => ({
+      ...f,
+      profiles: [...f.profiles.slice(0, idx + 1), { ...f.profiles[idx], id: "" }, ...f.profiles.slice(idx + 1)],
+    }));
+  };
+  const moveProfile = (idx: number, dir: -1 | 1) => {
+    const j = idx + dir;
+    if (j < 0 || j >= form.profiles.length) return;
+    setOpenIdx(j);
+    setForm((f) => {
+      const next = [...f.profiles];
+      [next[idx], next[j]] = [next[j], next[idx]];
+      return { ...f, profiles: next };
+    });
   };
 
   const detailSeed = (d: ModelDetailDTO): Partial<FormState["profiles"][number]> => ({
@@ -143,11 +197,22 @@ export default function ProviderForm({
 
   const toggleThinking = (idx: number, current: string, level: string) => {
     const cur = parseThinkingText(current);
-    const next = cur.includes(level) ? cur.filter((x) => x !== level) : [...cur, level];
+    // 未选=加入；已选非默认=提为默认（第一项）；已是默认=取消。
+    const next = !cur.includes(level)
+      ? [...cur, level]
+      : cur[0] === level
+        ? cur.filter((x) => x !== level)
+        : [level, ...cur.filter((x) => x !== level)];
     patchProfile(idx, { thinkingOptions: next.join(", ") });
   };
 
   const detailHint = detailMeta;
+  const idIssue = issueFor("id");
+  const baseUrlIssue = issueFor("baseUrl");
+  const baseUrlWarn = warnFor("baseUrl");
+  const keyIssue = issueFor("key");
+  const keyWarn = warnFor("key");
+  const profilesIssue = issueFor("profiles");
 
   return (
     <Dialog
@@ -165,7 +230,16 @@ export default function ProviderForm({
           </button>
         </div>
 
-        <div className={styles.provModalBody}>
+        <div
+          ref={bodyRef}
+          className={styles.provModalBody}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !saving) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+        >
           {formError !== "" && (
             <div className={ui.setError} role="alert">
               {formError}
@@ -179,12 +253,15 @@ export default function ProviderForm({
                 {isEditing ? t("名称 id（不可改）") : t("名称 id")}
                 <input
                   ref={idInputRef}
-                  className={ui.setInput}
+                  className={`${ui.setInput}${idIssue ? ` ${styles.setInputInvalid}` : ""}`}
                   value={form.id}
                   disabled={isEditing}
+                  aria-invalid={!!idIssue}
                   placeholder={t("如 my-openai")}
+                  onBlur={() => touch("id")}
                   onChange={(e) => setForm((f) => ({ ...f, id: e.target.value }))}
                 />
+                {idIssue && <span className={styles.setFieldError} role="alert">{idIssue!.message}</span>}
               </label>
               <div className={styles.setGrid2}>
                 <label className={styles.setField}>
@@ -206,11 +283,20 @@ export default function ProviderForm({
                 <label className={styles.setField}>
                   {t("接口地址 baseUrl")}
                   <input
-                    className={`${ui.setInput} ${ui.setMono}`}
+                    className={`${ui.setInput} ${ui.setMono}${baseUrlIssue ? ` ${styles.setInputInvalid}` : ""}`}
                     value={form.baseUrl}
+                    aria-invalid={!!baseUrlIssue}
                     placeholder={t("https://api.example.com/v1")}
+                    onBlur={() => touch("baseUrl")}
                     onChange={(e) => setForm((f) => ({ ...f, baseUrl: e.target.value }))}
                   />
+                  {baseUrlIssue ? (
+                    <span className={styles.setFieldError} role="alert">{baseUrlIssue!.message}</span>
+                  ) : baseUrlWarn ? (
+                    <span className={styles.setFieldWarn}>{baseUrlWarn!.message}</span>
+                  ) : form.baseUrl.trim().endsWith("/") ? (
+                    <span className={styles.setHint}>{t("尾部斜杠保存时自动去掉")}</span>
+                  ) : null}
                 </label>
               </div>
               <div className={styles.setField}>
@@ -228,26 +314,46 @@ export default function ProviderForm({
                       onClick={() => setKeyTab(tab)}
                     >
                       {keyTabLabel[tab]}
+                      {((tab === "secret" && form.apiKey.trim() !== "") ||
+                        (tab === "env" && form.apiKeyEnv.trim() !== "") ||
+                        (tab === "file" && form.apiKeyFile.trim() !== "")) && (
+                        <span className={styles.setTabDot} aria-label={t("已填")} />
+                      )}
                     </button>
                   ))}
                 </div>
                 {keyTab === "secret" && (
-                  <input
-                    className={ui.setInput}
-                    aria-label={t("密钥密文")}
-                    type={"pass" + "word"}
-                    value={form.apiKey}
-                    autoComplete={"new-" + "pass" + "word"}
-                    placeholder={isEditing ? t("留空=保持原样") : t("输入明文 key，只存后端")}
-                    onChange={(e) => setForm((f) => ({ ...f, apiKey: e.target.value }))}
-                  />
+                  <span className={styles.setSecretRow}>
+                    <input
+                      className={`${ui.setInput} ${ui.setMono}${keyIssue ? ` ${styles.setInputInvalid}` : ""}`}
+                      aria-label={t("密钥密文")}
+                      aria-invalid={!!keyIssue}
+                      type={showSecret ? "text" : "pass" + "word"}
+                      value={form.apiKey}
+                      autoComplete={"new-" + "pass" + "word"}
+                      placeholder={isEditing ? t("留空=保持原样") : t("输入明文 key，只存后端")}
+                      onBlur={() => touch("key")}
+                      onChange={(e) => setForm((f) => ({ ...f, apiKey: e.target.value }))}
+                    />
+                    <button
+                      type="button"
+                      className={ui.btnGhost}
+                      aria-pressed={showSecret}
+                      onClick={() => setShowSecret((v) => !v)}
+                      title={t("核对粘贴的 key 有没有多空格或截断")}
+                    >
+                      {showSecret ? t("隐藏") : t("显示")}
+                    </button>
+                  </span>
                 )}
                 {keyTab === "env" && (
                   <input
                     className={`${ui.setInput} ${ui.setMono}`}
                     aria-label={t("环境变量名")}
                     value={form.apiKeyEnv}
+                    aria-invalid={!!keyIssue}
                     placeholder={t("ENV_NAME")}
+                    onBlur={() => touch("key")}
                     onChange={(e) => setForm((f) => ({ ...f, apiKeyEnv: e.target.value }))}
                   />
                 )}
@@ -256,10 +362,17 @@ export default function ProviderForm({
                     className={`${ui.setInput} ${ui.setMono}`}
                     aria-label={t("密钥文件路径")}
                     value={form.apiKeyFile}
+                    aria-invalid={!!keyIssue}
                     placeholder={t("/path/to/key")}
+                    onBlur={() => touch("key")}
                     onChange={(e) => setForm((f) => ({ ...f, apiKeyFile: e.target.value }))}
                   />
                 )}
+                {keyIssue ? (
+                  <span className={styles.setFieldError} role="alert">{keyIssue!.message}</span>
+                ) : keyWarn ? (
+                  <span className={styles.setFieldWarn}>{keyWarn!.message}</span>
+                ) : null}
                 <span className={styles.setHint}>
                   {isEditing
                     ? t("编辑时密文框留空=保持原样，三项全空=保持原 key 不变{note}", {
@@ -298,7 +411,13 @@ export default function ProviderForm({
               </button>
             </div>
             {form.profiles.length === 0 && (
-              <p className={styles.setHint}>{t("暂无模型：从上方拉取结果添加，或点「+ 添加模型」手填。")}</p>
+              <div className={styles.setEmptyProfiles}>
+                <p className={styles.setHint}>{t("暂无模型：从上方拉取结果添加，或点「+ 添加模型」手填。")}</p>
+                <button type="button" className={ui.btnPrimary} onClick={() => addProfile()}>
+                  {t("+ 添加模型")}
+                </button>
+                {profilesIssue && <span className={styles.setFieldError} role="alert">{profilesIssue!.message}</span>}
+              </div>
             )}
             <datalist id="prov-edit-models">
               {[...new Set([...profileIds, ...discoverDetails.map((d) => d.model)])].map((m) => (
@@ -338,6 +457,11 @@ export default function ProviderForm({
                   pf.maxOutputTokens.trim() ? `out ${pf.maxOutputTokens.trim()}` : "",
                   selected.length > 0 ? selected.join("/") : "",
                 ].filter((x) => x !== "");
+                const pidIssue = issueFor("profileId", idx);
+                const kindIssue = issueFor("profileKind", idx);
+                const ctxIssue = issueFor("contextTokens", idx);
+                const outIssue = issueFor("maxOutputTokens", idx);
+                const outWarn = warnFor("maxOutputTokens", idx);
                 return (
                   <details
                     key={idx}
@@ -351,6 +475,9 @@ export default function ProviderForm({
                     <summary className={styles.provProfileSum}>
                       <span className={ui.setKind}>#{idx + 1}</span>
                       <span className={styles.provProfileName}>{summaryBits.join(" · ")}</span>
+                      {attempted && profileHasError(idx) && (
+                        <span className={`${ui.badge} ${ui.isDanger}`}>{t("待修正")}</span>
+                      )}
                       {armedRemoveIdx === idx ? (
                         <>
                           <span className={`${styles.setHint} ${styles.provProfileRemoveConfirm}`}>
@@ -380,6 +507,35 @@ export default function ProviderForm({
                           </button>
                         </>
                       ) : (
+                        <>
+                        <button
+                          type="button"
+                          className={ui.btnGhost}
+                          disabled={idx === 0}
+                          onClick={(e) => { e.preventDefault(); moveProfile(idx, -1); }}
+                          title={t("上移档案")}
+                          aria-label={t("上移档案 {n}", { n: idx + 1 })}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          className={ui.btnGhost}
+                          disabled={idx === form.profiles.length - 1}
+                          onClick={(e) => { e.preventDefault(); moveProfile(idx, 1); }}
+                          title={t("下移档案")}
+                          aria-label={t("下移档案 {n}", { n: idx + 1 })}
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          className={ui.btnGhost}
+                          onClick={(e) => { e.preventDefault(); duplicateProfile(idx); }}
+                          title={t("复制这份档案的端点/上限/档位，只需改模型 ID")}
+                        >
+                          {t("复制")}
+                        </button>
                         <button
                           type="button"
                           className={ui.btnDanger}
@@ -391,6 +547,7 @@ export default function ProviderForm({
                         >
                           {t("删除")}
                         </button>
+                        </>
                       )}
                     </summary>
                     <div className={styles.setForm}>
@@ -398,17 +555,23 @@ export default function ProviderForm({
                         <label className={styles.setField}>
                           {t("模型 ID")}
                           <input
-                            className={`${ui.setInput} ${ui.setMono}`}
+                            className={`${ui.setInput} ${ui.setMono}${pidIssue ? ` ${styles.setInputInvalid}` : ""}`}
                             list="prov-edit-models"
                             value={pf.id}
+                            aria-invalid={!!pidIssue}
                             placeholder={t("如 gpt-4o（可从拉取结果选）")}
+                            onBlur={() => touch(`profileId:${idx}`)}
                             onChange={(e) => patchProfile(idx, { id: e.target.value })}
                           />
+                          {pidIssue && (
+                            <span className={styles.setFieldError} role="alert">{pidIssue!.message}</span>
+                          )}
                         </label>
                         <label className={styles.setField}>
                           {t("端点格式")}
                           <select
-                            className={ui.setInput}
+                            className={`${ui.setInput}${kindIssue ? ` ${styles.setInputInvalid}` : ""}`}
+                            aria-invalid={!!kindIssue}
                             value={pf.kind}
                             onChange={(e) => patchProfile(idx, { kind: e.target.value })}
                           >
@@ -428,33 +591,48 @@ export default function ProviderForm({
                                 ? t("上游端点：{endpoints}", { endpoints: detail.nativeEndpoints.join(", ") })
                                 : t("空=用供应商默认")}
                           </span>
+                          {kindIssue && (
+                            <span className={styles.setFieldError} role="alert">{kindIssue!.message}</span>
+                          )}
                         </label>
                       </div>
                       <div className={styles.setGrid2}>
                         <label className={styles.setField}>
                           {t("上下文上限（空=默认 300000）")}
                           <input
-                            className={ui.setInput}
+                            className={`${ui.setInput}${ctxIssue ? ` ${styles.setInputInvalid}` : ""}`}
                             value={pf.contextTokens}
                             inputMode="numeric"
-                            placeholder={t("默认 300000")}
+                            aria-invalid={!!ctxIssue}
+                            placeholder={t("如 128k / 1m，空=默认")}
+                            onBlur={() => touch(`contextTokens:${idx}`)}
                             onChange={(e) => patchProfile(idx, { contextTokens: e.target.value })}
                           />
+                          {ctxIssue && (
+                            <span className={styles.setFieldError} role="alert">{ctxIssue!.message}</span>
+                          )}
                         </label>
                         <label className={styles.setField}>
                           {t("单次输出上限（空=默认 32000）")}
                           <input
-                            className={ui.setInput}
+                            className={`${ui.setInput}${outIssue ? ` ${styles.setInputInvalid}` : ""}`}
                             value={pf.maxOutputTokens}
                             inputMode="numeric"
-                            placeholder={t("默认 32000")}
+                            aria-invalid={!!outIssue}
+                            placeholder={t("如 32k，空=默认")}
+                            onBlur={() => touch(`maxOutputTokens:${idx}`)}
                             onChange={(e) => patchProfile(idx, { maxOutputTokens: e.target.value })}
                           />
+                          {outIssue ? (
+                            <span className={styles.setFieldError} role="alert">{outIssue!.message}</span>
+                          ) : outWarn ? (
+                            <span className={styles.setFieldWarn}>{outWarn!.message}</span>
+                          ) : null}
                         </label>
                       </div>
                       <div className={styles.setField}>
                         <span className={styles.setLabel}>
-                          {t("思考强度（第一项为默认，点选切换；含 off 才可关、二进制填 on）")}
+                          {t("思考强度（第一项为默认；点已选档位提为默认，再点取消；含 off 才可关）")}
                         </span>
                         <div className={styles.provChips} role="group" aria-label={t("思考档位")}>
                           {chipLevels.map((lv) => {
@@ -466,7 +644,7 @@ export default function ProviderForm({
                                 aria-pressed={on}
                                 className={`${styles.provChip}${on ? ` ${styles.isOn}` : ""}`}
                                 onClick={() => toggleThinking(idx, pf.thinkingOptions, lv)}
-                                title={on ? t("取消 {level}", { level: lv }) : t("加入 {level}", { level: lv })}
+                                title={!on ? t("加入 {level}", { level: lv }) : selected[0] === lv ? t("取消 {level}", { level: lv }) : t("把 {level} 设为默认", { level: lv })}
                               >
                                 {lv === "on" ? t("on（二进制）") : thinkingLabel(lv)}
                                 {on && selected[0] === lv ? t(" · 默认") : ""}
@@ -487,6 +665,8 @@ export default function ProviderForm({
                           })}
                         </span>
                       </div>
+                      <details className={styles.provAdvanced} open={pf.parallelToolCalls !== "" || pf.systemPromptUpdates !== ""}>
+                        <summary className={styles.provAdvancedSum}>{t("高级（并行工具调用 / 系统提示更新）")}</summary>
                       <div className={styles.setGrid2}>
                         <label className={styles.setField}>
                           {t("并行工具调用")}
@@ -513,6 +693,7 @@ export default function ProviderForm({
                           </select>
                         </label>
                       </div>
+                      </details>
                       <label className={styles.setField}>
                         {t("视觉输入（图像）")}
                         <select
@@ -615,12 +796,22 @@ export default function ProviderForm({
         )}
 
         <div className={styles.provModalFoot}>
-          {formError !== "" && <span className={`${ui.setError} ${styles.provFootError}`}>{formError}</span>}
+          {formError !== "" ? (
+            <span className={`${ui.setError} ${styles.provFootError}`} role="alert">{formError}</span>
+          ) : attempted && errors.length > 0 ? (
+            <span className={`${ui.setError} ${styles.provFootError}`} role="alert">
+              {t("还有 {n} 处要改：{first}", { n: errors.length, first: errors[0].message })}
+            </span>
+          ) : dirty ? (
+            <span className={styles.setDirtyDot} role="status">{t("有未保存修改 · Ctrl/⌘+Enter 保存")}</span>
+          ) : (
+            <span className={styles.setHint}>{t("Ctrl/⌘+Enter 保存")}</span>
+          )}
           <span className={styles.provFootActions}>
             <button type="button" className={ui.btnGhost} onClick={onClose}>
               {t("取消")}
             </button>
-            <button type="button" className={ui.btnPrimary} disabled={saving} onClick={onSubmit}>
+            <button type="button" className={ui.btnPrimary} disabled={saving} onClick={submit}>
               {saving ? t("保存中…") : isEditing ? t("保存修改") : t("创建供应商")}
             </button>
           </span>

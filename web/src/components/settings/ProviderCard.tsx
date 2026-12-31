@@ -18,6 +18,7 @@ export default function ProviderCard({
   armed,
   deletingId,
   onEdit,
+  onDuplicate,
   onFetchModels,
   onDelete,
   onArmCancel,
@@ -41,6 +42,7 @@ export default function ProviderCard({
   armed: boolean;
   deletingId: string | null;
   onEdit: (p: ProviderInfo) => void;
+  onDuplicate?: (p: ProviderInfo) => void;
   onFetchModels: (p: ProviderInfo) => void;
   onDelete: (p: ProviderInfo) => void;
   onArmCancel: () => void;
@@ -103,6 +105,15 @@ export default function ProviderCard({
           <button className={`${ui.btn} ${ui.isGhost}`} onClick={() => onEdit(p)} title={t("编辑 {id}", { id: p.id })}>
             {t("编辑")}
           </button>
+          {onDuplicate && (
+            <button
+              className={`${ui.btn} ${ui.isGhost}`}
+              onClick={() => onDuplicate(p)}
+              title={t("复制 {id} 的连接与模型档案新建一份（密文 key 不带）", { id: p.id })}
+            >
+              {t("复制")}
+            </button>
+          )}
           <button
             className={`${ui.btn} ${ui.isGhost}`}
             onClick={() => onFetchModels(p)}
@@ -149,6 +160,13 @@ export default function ProviderCard({
                 ? currentSelection.provider === p.id && currentSelection.model === pr.id
                 : p.current && p.model === pr.id;
               const switching = switchingKey === `${p.id}\u001f${pr.id}`;
+              const meta = [
+                pr.kind ? KIND_LABELS[pr.kind] ?? pr.kind : "",
+                pr.contextTokens ? `ctx ${pr.contextTokens}` : "",
+                pr.maxOutputTokens ? `out ${pr.maxOutputTokens}` : "",
+                pr.thinkingOptions?.length ? pr.thinkingOptions.join("/") : "",
+                pr.vision === false ? t("无视觉") : "",
+              ].filter((x) => x !== "").join(" · ");
               return (
                 <button
                   key={pr.id}
@@ -163,7 +181,9 @@ export default function ProviderCard({
                         ? t("正在使用 {model}", { model: pr.id })
                         : switchDisabledReason
                           ? switchDisabledReason
-                          : t("切到 {id} / {model}（与底栏右下角相同）", { id: p.id, model: pr.id })
+                          : meta
+                            ? t("切到 {id} / {model}（{meta}）", { id: p.id, model: pr.id, meta })
+                            : t("切到 {id} / {model}（与底栏右下角相同）", { id: p.id, model: pr.id })
                   }
                 >
                   {switching ? t("切换中…") : pr.id}

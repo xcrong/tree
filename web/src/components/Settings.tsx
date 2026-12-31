@@ -101,8 +101,10 @@ export default function Settings({
     setPendingTab(null);
   }, []);
 
+  const [providerQuery, setProviderQuery] = useState("");
   const ps = useProvidersSettings({
     online,
+    existingProviderIds: providers.map((p) => p.id),
     onProvidersChange,
     currentSelection,
     switchDisabledReason,
@@ -217,6 +219,10 @@ export default function Settings({
                 onClick={() => requestTabChange(id)}
               >
                 {navLabel[id]}
+                {((id === "providers" && ps.formOpen && ps.formDirty) ||
+                  (id === "subthreads" && ds.defaultsDirty)) && (
+                  <span className={styles.setNavDot} role="img" aria-label={t("有未保存修改")} />
+                )}
               </button>
             ))}
           </nav>
@@ -247,7 +253,19 @@ export default function Settings({
                   </button>
                 )}
               </div>
-              {ps.listError !== "" && <div className={ui.setError}>{ps.listError}</div>}
+              {providers.length > 3 && (
+                <input
+                  className={`${ui.setInput} ${styles.setProviderSearch}`}
+                  value={providerQuery}
+                  onChange={(e) => setProviderQuery(e.target.value)}
+                  placeholder={t("搜索供应商 / 模型…")}
+                  aria-label={t("搜索供应商")}
+                />
+              )}
+              {ps.savedNotice !== "" && (
+                <div className={styles.setSaved} role="status">{ps.savedNotice}</div>
+              )}
+              {ps.listError !== "" && <div className={ui.setError} role="alert">{ps.listError}</div>}
               {ps.switchError !== "" && (
                 <div className={ui.setError} role="alert">
                   {ps.switchError}
@@ -264,7 +282,17 @@ export default function Settings({
                 </div>
               ) : (
                 <div className={ui.setList}>
-                  {providers.map((p) => (
+                  {providers
+                    .filter((p) => {
+                      const q = providerQuery.trim().toLowerCase();
+                      if (q === "") return true;
+                      return (
+                        p.id.toLowerCase().includes(q) ||
+                        (p.baseUrl ?? "").toLowerCase().includes(q) ||
+                        (p.modelProfiles ?? []).some((pr) => pr.id.toLowerCase().includes(q))
+                      );
+                    })
+                    .map((p) => (
                     <ProviderCard
                       key={p.id}
                       p={p}
@@ -289,8 +317,15 @@ export default function Settings({
                       currentSelection={currentSelection}
                       switchDisabledReason={switchDisabledReason}
                       switchingKey={ps.switchingKey}
+                      onDuplicate={ps.openDuplicate}
                     />
-                  ))}
+                    ))}
+                  {providerQuery.trim() !== "" &&
+                    !providers.some((p) => {
+                      const q = providerQuery.trim().toLowerCase();
+                      return p.id.toLowerCase().includes(q) || (p.baseUrl ?? "").toLowerCase().includes(q) ||
+                        (p.modelProfiles ?? []).some((pr) => pr.id.toLowerCase().includes(q));
+                    }) && <div className={ui.setEmpty}>{t("没有匹配「{query}」的供应商", { query: providerQuery.trim() })}</div>}
                 </div>
               )}
               {ps.formOpen && (
@@ -309,6 +344,8 @@ export default function Settings({
                   previewError={ps.formPreviewError}
                   onFetchPreview={() => void ps.handlePreviewFetch()}
                   editingSecretNote={editingSecretNote}
+                  existingIds={providers.map((p) => p.id)}
+                  dirty={ps.formDirty}
                   onSubmit={() => void ps.handleSubmit()}
                   onClose={ps.requestCloseForm}
                   closeConfirm={discardFor === "form"}
@@ -328,6 +365,8 @@ export default function Settings({
               onSetMasterDefault={ds.setMasterDefault}
               onSetKindDefault={ds.setKindDefault}
               onSave={() => void ds.handleSaveDefaults()}
+              onDiscard={ds.discardDefaults}
+              onGoProviders={() => setActiveTab("providers")}
               savedDefaults={ds.defaultsBaseline}
               onDirtyChange={ds.setDefaultsDirty}
             />
