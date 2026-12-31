@@ -15,7 +15,10 @@
 //     历史只到该条之前，该条内容进新 Thread 的 draft 草稿待编辑，不自动发送）
 //   POST   /api/threads/{id}/prompt {blocks:[{kind,text?/imageId?}]} -> {taskId}（唯一图文入口，按序落盘）
 //   POST   /api/threads/{id}/steer {blocks}（跑中转向，与 prompt 同口径）
-//   POST   /api/threads/{id}/prompt /steer /fork /compact 均带 Idempotency-Key（按 method+path+key 缓存，只回放 2xx 响应十分钟，不重做）；
+//   POST   /api/threads/{id}/queue {blocks}（排队：跑中把提示词排进持久化 WakeQueue，200 空 taskId，
+//     本轮终态后自动起新 turn 消费；空闲直接按 prompt 起新 turn，200 新 taskId；跑中仅纯文本块，
+//     跑中/空闲由后端按真实运行态分流）
+//   POST   /api/threads/{id}/prompt /steer /queue /fork /compact 均带 Idempotency-Key（按 method+path+key 缓存，只回放 2xx 响应十分钟，不重做）；
 //     archive 不带：它是目标态切换（archived true/false），同 key 回放上次「无操作成功」会吞掉反向切换
 //   GET    /api/threads/{id}/commands -> [{name,description}]（斜杠命令，只读）
 //   GET    /api/threads/{id}/files?q=&limit= -> [{path}]（工作区文件相对路径，@ 补全，只读）

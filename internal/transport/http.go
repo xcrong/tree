@@ -181,6 +181,7 @@ func (s *Server) routes() *http.ServeMux {
 	// 若回放上次「无操作成功」会吞掉取消归档，故不进幂等回放缓存。
 	mux.HandleFunc("POST /api/threads/{id}/prompt", s.idempotent(s.prompt))
 	mux.HandleFunc("POST /api/threads/{id}/steer", s.idempotent(s.steer))
+	mux.HandleFunc("POST /api/threads/{id}/queue", s.idempotent(s.queue))
 	mux.HandleFunc("POST /api/threads/{id}/fork", s.idempotent(s.forkThread))
 	mux.HandleFunc("GET /api/threads/{id}/commands", s.listCommands)
 	mux.HandleFunc("GET /api/threads/{id}/files", s.listWorkspaceFiles)

@@ -7,6 +7,7 @@ import {
   interruptThread,
   pauseThread,
   promptThread,
+  queueThread,
   resumeThread,
   setThreadProvider,
   steerThread,
@@ -22,7 +23,7 @@ import { t } from "../i18n";
 import type { Branch, ProviderInfo, SetBackend, StatusInfo, Thread } from "../types";
 import { removeThreadSubtree } from "../utils/threadDelete";
 import { showToast } from "../utils/toast";
-import { RE_BUILTIN_BTW, RE_BUILTIN_COMPACT, RE_BUILTIN_NEW } from "../utils/appStorage";
+import { RE_BUILTIN_BTW, RE_BUILTIN_COMPACT, RE_BUILTIN_NEW, RE_BUILTIN_QUEUE } from "../utils/appStorage";
 import { activateTab, type ThreadTabs } from "../utils/mainView";
 import type { LiveBuf } from "./liveBuf";
 import { forgetScroll } from "./useScrollMemory";
@@ -267,7 +268,7 @@ export function useThreadMutations({
     [switchMainModel, derivedSelection, status],
   );
 
-  // 发送：内置 /new、/compact、/btw 先拦截（不进 prompt/steer），其余空闲走 prompt、跑中走 steer。
+  // 发送：内置 /new、/compact、/btw、/queue 先拦截（不进 prompt/steer），其余空闲走 prompt、跑中走 steer。
   // 返回成功与否供 TailInput 决定清稿与否：成功 true（TailInput 才清），失败 false 留稿。
   // stopping 飞行中禁发（底栏停止与发送互斥）；sending 仍是全局短闸。
   const handleSend = useCallback(
@@ -310,6 +311,41 @@ export function useThreadMutations({
           return true;
         }
         return await askBtw(question);
+      }
+      // /queue <提示词>：跑中排进持久化 WakeQueue 等本轮终态后起新 turn（不中途 steer、不惊动在跑的流式内容），
+      // 空闲直接按 prompt 起新 turn；跑中/空闲由后端按真实运行态分流。不设 busy、不 clear liveMap（口径同 steer）。
+      if (RE_BUILTIN_QUEUE.test(first)) {
+        let strippedFirst = false;
+        const stripped: PromptBlock[] = [];
+        for (const b of blocks) {
+          if (!strippedFirst && b.kind === "text" && RE_BUILTIN_QUEUE.test(b.text)) {
+            strippedFirst = true;
+            const rest = b.text.replace(/^\s*\/queue(?:\s|$)/, "");
+            if (rest.trim() !== "") stripped.push({ kind: "text", text: rest });
+            continue;
+          }
+          stripped.push(b);
+        }
+        if (stripped.length === 0) {
+          showToast(t("「/queue」需要一段提示词"), "error");
+          return false;
+        }
+        setSending(true);
+        try {
+          await queueThread(selected.id, stripped);
+          const fresh = await getThread(selected.id);
+          const keep = residentKeepIds();
+          setThreads((prev) => landThreadFull(prev, fresh, { keep }));
+          return true;
+        } catch (e) {
+          log.warn("app.queue_failed", "queue 失败 thread=" + selected.id, e);
+          const msg = t("排队失败：{msg}", { msg: toErrorMessage(e) });
+          setBackend("failed", msg);
+          showToast(msg, "error");
+          return false;
+        } finally {
+          setSending(false);
+        }
       }
       const isSteer = selected.status === "running";
       setSending(true);

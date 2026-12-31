@@ -394,6 +394,14 @@ func (s *Server) steer(w http.ResponseWriter, r *http.Request) {
 	s.submitBlocks(s.eng.SteerBlocks)(w, r)
 }
 
+// queue 排队：收有序 blocks（同 prompt 口径），调 eng.QueueBlocks。
+// 跑中（inTurn）把提示词排进持久化 WakeQueue（200 空 taskId），当前 turn 终态后自动起新 turn 消费，不中途 steer；
+// 空闲直接按 prompt 起新 turn（200 新 taskId）。跑中/空闲由后端按真实运行态分流，避免前端快照过期竞态。
+// 缺 blocks 400，校验/映射口径同 prompt。
+func (s *Server) queue(w http.ResponseWriter, r *http.Request) {
+	s.submitBlocks(s.eng.QueueBlocks)(w, r)
+}
+
 // uploadAttachment 上传单张图片：POST /api/threads/{id}/attachments
 // （multipart form，字段名 image/file 二选一兼容，filename 仅提示）。
 // mime 白名单 image/png|image/jpeg|image/webp|image/gif（part 头或嗅探），单文件 5MB 拦

@@ -62,6 +62,8 @@ type ThreadStore interface {
 	PromptBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error)
 	// SteerBlocks 空挡插入转向：跑中只落盘由当前 loop 消费，空闲时起新 loop。
 	SteerBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error)
+	// QueueBlocks 排队：跑中把提示词入 WakeQueue 等当前 turn 终态后起新 turn（回空 taskID），空闲直接起新 turn。
+	QueueBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error)
 	StoreDir() string
 	Interrupt(threadID string) error
 	// PauseThread/ResumeThread 协作式暂停：边界落 paused/suspended，用户恢复或重启自动续跑。

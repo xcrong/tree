@@ -2,8 +2,11 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"strings"
 
+	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
 )
 
@@ -30,21 +33,126 @@ func (e *Engine) enqueueWake(threadID string, blk domain.Block) bool {
 // 供程序停止路径用（退出/重启收尾在即，done 块留盘待下次启动尾扫消费）。
 func (e *Engine) enqueueWakeMode(threadID string, blk domain.Block, startTurn bool) bool {
 	e.mu.Lock()
-	if !e.appendWakeLocked(threadID, blk) {
-		e.mu.Unlock()
+	ws, ok := e.enqueueWakeLocked(threadID, blk, startTurn)
+	e.mu.Unlock()
+	if !ok {
 		return false
 	}
-	// 独立入队路径没有「子终态」要合并，这里自己把队列条目落盘：先提交入队再出队起 turn，
-	// 崩溃窗口里至少保住这条回调（启动尾扫会续跑），不因随后的 pop 一起丢。
-	if err := e.flushStateLocked(); err != nil {
-		e.saveConvLocked(threadID, err, "Thread")
-	}
-	ws := e.finishWakeLocked(threadID, blk.Name, startTurn)
-	e.mu.Unlock()
 	if ws.started {
 		go e.runLoop(ws.runCtx, ws.parentID, ws.taskID)
 	}
 	return true
+}
+
+// enqueueWakeLocked 是入队的持锁核心（调用方须持 e.mu）：校验父可投递 → append → 落盘 → 收口起 turn 判定。
+// 落盘先于出队：崩溃窗口里至少保住这条回调（启动尾扫会续跑），不因随后的 pop 一起丢。
+// 回 ok=false 表示已丢弃（不存在/归档/工种空/读盘失败），调用方不得再假定已入队。
+func (e *Engine) enqueueWakeLocked(threadID string, blk domain.Block, startTurn bool) (wakeStart, bool) {
+	if !e.appendWakeLocked(threadID, blk) {
+		return wakeStart{}, false
+	}
+	if err := e.flushStateLocked(); err != nil {
+		e.saveConvLocked(threadID, err, "Thread")
+	}
+	return e.finishWakeLocked(threadID, blk.Name, startTurn), true
+}
+
+// QueueBlocks 是 /queue 后端入口：把提示词排进持久化 WakeQueue，当前 turn 终态后自动起新 turn 消费；
+// 空闲（非 inTurn）则直接按 prompt 起新 turn，并回 taskID（跑中入队回空 taskID）。
+// 为何走 WakeQueue 而非 PendingSteer：steer 会在当前 turn 的迭代边界插进流里（中途转向），
+// /queue 语义是等本轮跑完后另起一轮；跑中 startQueuedLocked 因 e.running 直接返回 false，
+// 入队天然等本轮终态由 loop_turn 终态路径 / restart 尾扫消费。
+// 状态判定（跑中/空闲）以后端为准，避免前端快照过期竞态。
+// 校验/归档/不存在/无 Workspace 口径同 PromptBlocks；跑中仅收纯文本块（队列条目落成一条单块 user 消息），
+// 引用单块照收，图片或多块引用混排回中文错（未包哨兵 → 400）。
+func (e *Engine) QueueBlocks(ctx context.Context, threadID string, inputs []BlockInput) (string, error) {
+	if e.restarting.Load() {
+		return "", fmt.Errorf("服务正在更新重启，请稍后重试")
+	}
+	textLen := inputsTextLen(inputs)
+
+	e.mu.Lock()
+	h, ok := e.convLocked(threadID)
+	if !ok {
+		err := e.convUnreachableErrLocked(threadID)
+		e.mu.Unlock()
+		slog.Warn("queue 拒绝：Thread不可访问", "thread", threadID, "known", len(e.threads)+len(e.subThreads))
+		return "", err
+	}
+	// running 仍为真但状态已终态时（失败/取消落盘到 defer 清 running 的窗口），
+	// 当前 loop 已过新消息检查，入队会成孤儿，须走起新 turn 分支（同 SteerBlocks）。
+	inTurn := e.running[threadID] && !isTurnTerminal(*h.status)
+	if inTurn {
+		// SubThread 没有唤醒队列字段，跑中追加只能 steer 进当前 turn。
+		if h.isSub {
+			e.mu.Unlock()
+			slog.Warn("queue 拒绝：SubThread 跑中无唤醒队列", "thread", threadID)
+			return "", fmt.Errorf("SubThread %s 跑中没有唤醒队列，请直接发消息转向", threadID)
+		}
+		blocks, err := e.validateTurnInputsLocked("queue", h, inputs)
+		if err != nil {
+			e.mu.Unlock()
+			return "", err
+		}
+		blk, err := wakeBlockFromTexts(threadID, blocks)
+		if err != nil {
+			e.mu.Unlock()
+			slog.Warn("queue 拒绝：跑中仅支持纯文本", "thread", threadID, "err", err.Error())
+			return "", err
+		}
+		*h.draft = ""
+		// 队列明细与草稿同住 thread_big：标 big 脏，随 enqueueWakeLocked 里的 flush 一并落盘。
+		e.markBigDirtyLocked(h.id)
+		ws, ok := e.enqueueWakeLocked(threadID, blk, true)
+		e.mu.Unlock()
+		if !ok {
+			slog.Warn("queue 拒绝：入队失败", "thread", threadID)
+			return "", fmt.Errorf("Thread %s 唤醒队列不可用（已归档或工种为空）%w", threadID, apicontract.ErrConflict)
+		}
+		// 防御：正常跑中 startQueuedLocked 因 e.running 不置 started；真置了也照常起 loop。
+		if ws.started {
+			go e.runLoop(ws.runCtx, ws.parentID, ws.taskID)
+		}
+		slog.Info("queue 已入队（等当前 turn 终态后起新 turn）", "thread", threadID, "textLen", textLen)
+		return "", nil
+	}
+	// 空闲/终态窗：同 steer 空闲段，直接起新 turn。
+	// 子单空闲窗会当场起新 turn，父下 running 满员即拒，校验在 prepareTurnLocked 之前（拒后不落后任何变更）。
+	if err := e.checkParentRunningSlotLocked(threadID); err != nil {
+		e.mu.Unlock()
+		slog.Warn("queue 拒绝：同父 running SubThread 已满员", "thread", threadID, "textLen", textLen, "err", err.Error())
+		return "", err
+	}
+	if err := e.prepareTurnLocked("queue", h, inputs, false); err != nil {
+		e.mu.Unlock()
+		return "", err
+	}
+	e.clearUnreadLocked(threadID)
+	*h.status = domain.StatusRunning
+	runCtx, taskID := e.startTurnLocked(ctx, threadID)
+	h.save()
+	e.mu.Unlock()
+
+	slog.Info("queue 已受理", "thread", threadID, "task", taskID, "textLen", textLen)
+	go e.runLoop(runCtx, threadID, taskID)
+	return taskID, nil
+}
+
+// wakeBlockFromTexts 把校验后的块归一成 WakeQueue 的单个 Block：队列条目出队时落成一条单块 user 消息。
+// 单 text 块直接沿用（带 Quote 元数据的引用块也算）；多块须全为无 Quote 的纯 text 才用空行拼接；
+// 图片或引用块混排回中文错（未包哨兵 → 400）。
+func wakeBlockFromTexts(threadID string, blocks []domain.Block) (domain.Block, error) {
+	if len(blocks) == 1 && blocks[0].Kind == "text" {
+		return blocks[0], nil
+	}
+	texts := make([]string, 0, len(blocks))
+	for _, b := range blocks {
+		if b.Kind != "text" || b.Quote != nil {
+			return domain.Block{}, fmt.Errorf("Thread %s /queue 跑中仅支持纯文本提示词（不支持图片或引用块混排）", threadID)
+		}
+		texts = append(texts, b.Text)
+	}
+	return domain.Block{Kind: "text", Text: strings.Join(texts, "\n\n")}, nil
 }
 
 // appendWakeLocked 校验父可投递（存在/未归档/工种非空）后把 done 块追加进父 WakeQueue 并标脏，

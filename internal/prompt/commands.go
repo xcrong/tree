@@ -27,11 +27,23 @@ type Command struct {
 }
 
 // 内置斜杠命令：不读 .md，由输入框直接执行（/new 同 Branch 新建 Thread，/compact 手动压缩，
-// /btw 侧问不进主对话）。与模板命令区分：ExpandSlash 见这些名字直接报错，不展开成提示词。
+// /btw 侧问不进主对话，/queue 跑中把提示词排进唤醒队列等本轮跑完再起新 turn、空闲直接发送）。
+// 与模板命令区分：ExpandSlash 见这些名字直接报错，不展开成提示词。
 var builtinCommands = []Command{
 	{Name: "new", Description: "Create a new Thread in the same Branch"},
 	{Name: "compact", Description: "Compact current thread: default local archive (no LLM), soft via LLM summary"},
 	{Name: "btw", Description: "Ask a side question about this thread without adding to the transcript"},
+	{Name: "queue", Description: "Queue a prompt as a new turn after the current turn finishes; send directly when idle"},
+}
+
+// isBuiltinName 判 name 是否内置斜杠命令：从 builtinCommands 派生，加新内置命令只改一处名单。
+func isBuiltinName(name string) bool {
+	for _, c := range builtinCommands {
+		if c.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseSlash 解析用户首段文本是否为斜杠调用：
@@ -117,7 +129,7 @@ func ExpandSlash(ws []domain.Workspace, text string) (expanded, cmdName string, 
 		return "", "", false, nil
 	}
 	// 内置命令由输入框直接执行，不展开成提示词，避免与同名 .md 模板混淆。
-	if name == "new" || name == "compact" || name == "btw" {
+	if isBuiltinName(name) {
 		return "", "", false, fmt.Errorf("/%s is a builtin command, run it via the input built-in action, not expanded as a prompt", name)
 	}
 	body, _, found := ResolveCommand(ws, name)
@@ -220,7 +232,7 @@ func LoadCommands(ws []domain.Workspace) string {
 	for _, c := range builtinCommands {
 		fmt.Fprintf(&b, "- /%s: %s\n", c.Name, c.Description)
 	}
-	b.WriteString("/new, /compact and /btw are executed directly by the input built-in actions (new thread / manual compact / side question), never expanded as prompts.")
+	b.WriteString("/new, /compact, /btw and /queue are executed directly by the input built-in actions (new thread / manual compact / side question / queue prompt), never expanded as prompts.")
 	builtinBlock := strings.TrimSpace(b.String())
 	// 内置块在末尾且必须始终可见：按内置块长度预留预算，超限时只截工作区清单。
 	// marker 由 truncateManifest 追加在截断处（与 skills 同口径），不吞掉内置块。

@@ -439,7 +439,7 @@ export interface AskOption {
 // WakeQueue：SubThread 终态回调 FIFO，父 turn 跑完后逐条起新 turn 消费。
 export interface WakeQueueItem {
   name: string;
-  source?: "subthread" | "exec";
+  source?: "subthread" | "exec" | "user";
   /** 唤醒块首行，可能缺失/很长，展示层按缺失处理并自行截断。 */
   label?: string;
 }

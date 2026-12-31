@@ -321,6 +321,18 @@ export function steerThread(id: string, blocks: PromptBlock[], idempotencyKey?: 
   });
 }
 
+// 排队：POST /api/threads/{id}/queue {blocks}（与 prompt 同口径）。
+// 跑中把提示词排进持久化 WakeQueue（200 空 taskId），当前 turn 终态后自动起新 turn 消费，不中途 steer；
+// 空闲直接按 prompt 起新 turn（200 新 taskId）。跑中/空闲由后端按真实运行态分流。
+// 失败抛后端 {error} 原文，调用方展示 err.message。
+export function queueThread(id: string, blocks: PromptBlock[], idempotencyKey?: string): Promise<{ taskId: string }> {
+  return req<{ taskId: string }>(`/api/threads/${encodeURIComponent(id)}/queue`, {
+    method: "POST",
+    headers: writeHeaders(idempotencyKey),
+    body: JSON.stringify({ blocks }),
+  });
+}
+
 // 手动压缩：POST /api/threads/{id}/compact {mode?}，空 mode=后端默认 local（本地归档，无 LLM）。
 // 成功回 {mode,before,after}；失败抛后端 {error} 原文。
 export function compactThread(id: string, mode?: string, idempotencyKey?: string): Promise<CompactResult> {

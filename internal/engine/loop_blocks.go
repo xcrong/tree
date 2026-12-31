@@ -122,13 +122,10 @@ func (e *Engine) startTurnLocked(ctx context.Context, threadID string) (context.
 	return runCtx, taskID
 }
 
-// prepareTurnLocked 是 Prompt/Steer 共用的受理前半段（调用方须持 e.mu）：
-// 归档/工作区校验 → 斜杠展开 → 校验附件块 → 按是否跑中分流。
-// inTurn（running 且 turn 未终态）一律入队 PendingSteer：不直写 Messages，
-// 免得 steer 落在正在流式的思考上方、或排在本轮 assistant 之前；落盘时机交给 drainPendingSteerLocked。
-// 空闲/终态窗先闭合尾部悬空的工具批次，再 drain 残余队列，最后直接追加本条 user 消息起新 turn。
+// validateTurnInputsLocked 是 Prompt/Steer/Queue 共用的受理校验段（调用方须持 e.mu）：
+// 归档/工作区校验 → 斜杠展开 → 校验附件块，返回按文档顺序组好的落盘块。
 // 校验失败返回中文错（调用方负责 slog 与 Unlock，语义与旧四分支逐字一致）。
-func (e *Engine) prepareTurnLocked(op string, h convHandle, inputs []BlockInput, inTurn bool) error {
+func (e *Engine) validateTurnInputsLocked(op string, h convHandle, inputs []BlockInput) ([]domain.Block, error) {
 	label := ""
 	if h.isSub {
 		label = "SubThread"
@@ -136,24 +133,38 @@ func (e *Engine) prepareTurnLocked(op string, h convHandle, inputs []BlockInput,
 	if *h.status == domain.StatusArchived {
 		slog.Warn(op+" 拒绝："+label+"已归档", "thread", h.id)
 		if h.isSub {
-			return fmt.Errorf("SubThread %s 已归档，取消归档后可发%w", h.id, apicontract.ErrConflict)
+			return nil, fmt.Errorf("SubThread %s 已归档，取消归档后可发%w", h.id, apicontract.ErrConflict)
 		}
-		return fmt.Errorf("Thread %s 已归档，取消归档后可发%w", h.id, apicontract.ErrConflict)
+		return nil, fmt.Errorf("Thread %s 已归档，取消归档后可发%w", h.id, apicontract.ErrConflict)
 	}
 	if len(h.ws) == 0 {
 		slog.Warn(op+" 拒绝："+label+"未绑定工作区", "thread", h.id)
-		return fmt.Errorf("Thread未绑定工作区，请先绑定后再发")
+		return nil, fmt.Errorf("Thread未绑定工作区，请先绑定后再发")
 	}
 	expanded, err := e.expandSlashInputs(h.ws, inputs)
 	if err != nil {
 		slog.Warn(op+" 拒绝：未知斜杠命令", "thread", h.id, "err", err.Error())
-		return err
+		return nil, err
 	}
 	blocks, err := e.buildOrderedBlocksLocked(h.id, expanded)
 	if err != nil {
 		// 「块非法」统称：buildOrderedBlocksLocked 除附件外还校验引用块（空评论/缺引文），
 		// 只提附件会误导排障；具体原因在 err 里。
 		slog.Warn(op+" 拒绝：块非法", "thread", h.id, "err", err.Error())
+		return nil, err
+	}
+	return blocks, nil
+}
+
+// prepareTurnLocked 是 Prompt/Steer 共用的受理前半段（调用方须持 e.mu）：
+// 先做 validateTurnInputsLocked 的校验段，再按是否跑中分流。
+// inTurn（running 且 turn 未终态）一律入队 PendingSteer：不直写 Messages，
+// 免得 steer 落在正在流式的思考上方、或排在本轮 assistant 之前；落盘时机交给 drainPendingSteerLocked。
+// 空闲/终态窗先闭合尾部悬空的工具批次，再 drain 残余队列，最后直接追加本条 user 消息起新 turn。
+// 校验失败返回中文错（调用方负责 slog 与 Unlock，语义与旧四分支逐字一致）。
+func (e *Engine) prepareTurnLocked(op string, h convHandle, inputs []BlockInput, inTurn bool) error {
+	blocks, err := e.validateTurnInputsLocked(op, h, inputs)
+	if err != nil {
 		return err
 	}
 	if inTurn {

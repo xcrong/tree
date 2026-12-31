@@ -49,7 +49,7 @@ function InflightPanel({ id, data }: { id: string; data: InflightData }) {
                   title={item.label ?? item.name}
                 >
                   <span className={item.source === "exec" ? `${shellStyles.inflightSrc} ${shellStyles.isExec}` : shellStyles.inflightSrc}>
-                    {item.source === "exec" ? t("后台命令") : t("SubThread")}
+                    {item.source === "exec" ? t("后台命令") : item.source === "user" ? t("提示词") : t("SubThread")}
                   </span>
                   <span className={shellStyles.inflightLabel}>{clip(item.label ?? item.name, 80)}</span>
                 </li>

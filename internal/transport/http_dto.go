@@ -358,6 +358,7 @@ func toSubThread(st domain.SubThread) threadDTO {
 
 // toWakeQueue 把排队中的唤醒块转成展示项：只取身份与正文首行，正文其余部分（子任务全文、
 // 日志预览、日志绝对路径）不下发——它出队落成消息后自会走 messages。
+// source 只作展示 chip 归类：text 块是用户 /queue 排的提示词，exec 是后台命令 done，其余按子任务 done。
 func toWakeQueue(blocks []domain.Block) []wakeQueueItemDTO {
 	if len(blocks) == 0 {
 		return nil
@@ -365,7 +366,10 @@ func toWakeQueue(blocks []domain.Block) []wakeQueueItemDTO {
 	out := make([]wakeQueueItemDTO, 0, len(blocks))
 	for _, blk := range blocks {
 		source := "subthread"
-		if blk.Args == "exec" {
+		switch {
+		case blk.Kind == "text":
+			source = "user"
+		case blk.Args == "exec":
 			source = "exec"
 		}
 		out = append(out, wakeQueueItemDTO{Name: blk.Name, Source: source, Label: wakeLabel(blk.Text)})

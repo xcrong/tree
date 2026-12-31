@@ -205,6 +205,7 @@ const dict: Record<string, string> = {
   "父 turn 结束后逐条起新 turn 消费": "Each item starts a new turn after the parent turn finishes",
   "明细待快照": "Details pending snapshot",
   "后台命令": "Background commands",
+  "提示词": "Prompt",
   "超时 {n}s": "timeout {n}s",
   "队列 {n}": "Queue {n}",
   "后台 {n}": "Bg {n}",
@@ -271,6 +272,8 @@ const dict: Record<string, string> = {
   "已压缩：{mode} {before} → {after} 条": "Compacted: {mode} {before} → {after} messages",
   "compact 失败：{msg}": "Compact failed: {msg}",
   "转向失败：{msg}": "Steer failed: {msg}",
+  "排队失败：{msg}": "Queue failed: {msg}",
+  "「/queue」需要一段提示词": "\"/queue\" needs a prompt",
   "发送失败：{msg}": "Send failed: {msg}",
   "停止失败：{msg}": "Stop failed: {msg}",
 };
