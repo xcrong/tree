@@ -25,15 +25,14 @@ var (
 	headsCloseRe = regexp.MustCompile(`(?i)</head\s*>`)
 )
 
-// 静态托管三级回退：磁盘 web/dist → 内嵌 dist → 可读提示页。
+// 静态托管回退：磁盘 dist → 内嵌 dist → 可读提示页；两者并存按新旧裁决（见 useDisk）。
 //
-// 磁盘优先保证开发期即改即得（web/ 里 `bun run build` 后重启后端即可，
-// 不用重编 Go）；release 构建（-tags release）把 web/dist 烤进二进制，
-// cmd 组装时经 SetEmbeddedFS 注入，单文件可分发；两者都缺才走提示页
-// （200 text/html，不 500）。
+// 无内嵌（dev 构建，embed 恒 nil）磁盘优先：web/ 里 `bun run build` 后刷新即可，
+// 不用重编 Go；release 构建（-tags release）把 web/dist 烤进二进制，cmd 组装时经
+// SetEmbeddedFS 注入，单文件可分发；两者都缺才走提示页（200 text/html，不 500）。
 
 // SetEmbeddedFS 注入内嵌的前端 dist（release 单二进制用；nil=无内嵌）。
-// 磁盘 web/dist 仍优先命中，内嵌只做兜底。cmd 组装时调一次即可。
+// 注入后磁盘 web/dist 只在比二进制更新时才胜出，否则用内嵌（见 useDisk）。
 func (s *Server) SetEmbeddedFS(fsys fs.FS) { s.embedFS = fsys }
 
 // hasEmbedIndex 内嵌 FS 根下是否有可用的 index.html。
@@ -72,6 +71,47 @@ func resolveStaticDir(cli string) string {
 	return ""
 }
 
+// exeMtime 是当前二进制的 mtime，作内嵌 dist 的「烤入时刻」代理（embed.FS 不带 mtime）：
+// 磁盘 dist 比它新 = 装好二进制后又 `bun run build` 过，属有意覆盖；相等或更旧 = 陈旧影子。
+// 进程内不变，启动取一次；var 以便测试注入固定时刻。
+var exeMtime = currentExeMtime()
+
+func currentExeMtime() time.Time {
+	exe, err := os.Executable()
+	if err != nil {
+		return time.Time{}
+	}
+	st, err := os.Stat(exe)
+	if err != nil {
+		return time.Time{}
+	}
+	return st.ModTime()
+}
+
+// diskDistNewerThanBin 报告磁盘 dist 的 index.html 是否晚于二进制落盘（重编过）。
+// exeMod 取不到（零值）时判否：宁可用内嵌，不再让陈旧磁盘 dist 压新包。
+func diskDistNewerThanBin(dir string, exeMod time.Time) bool {
+	if exeMod.IsZero() {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(dir, "index.html"))
+	return err == nil && !st.IsDir() && st.ModTime().After(exeMod)
+}
+
+// useDisk 决定静态请求走磁盘还是内嵌。无内嵌（dev 构建）或 --static 显式指定 → 磁盘；
+// 有内嵌且自动发现 → 仅当磁盘 dist 比二进制新才用磁盘。反向（陈旧磁盘压新内嵌）会让
+// 页面静默跑旧包：曾从仓库根目录 `ta start`，隔夜的 web/dist 盖住二进制里已含新逻辑的
+// 前端，工具行不显 description 而无告警。
+func (s *Server) useDisk() bool {
+	if s.staticDir == "" {
+		return false
+	}
+	if s.staticExplicit || !s.hasEmbedIndex() {
+		return true
+	}
+	return diskDistNewerThanBin(s.staticDir, exeMtime)
+}
+
 // webBuildID 从实际要返回的 index.html 字节派生构建身份（sha256 前 12 位 hex）。
 // 不用 internal/version 的应用版本：磁盘 web/dist 可独立重编而不重启后端。
 func webBuildID(data []byte) string {
@@ -105,9 +145,9 @@ type indexFile struct {
 	modTime time.Time
 }
 
-// indexFile 按需读取当前 index.html（磁盘优先，其次内嵌）。文件很小，不缓存以免重编后滞后。
+// indexFile 按需读取当前 index.html（按 useDisk 裁决来源，不缓存以免重编后滞后）。
 func (s *Server) indexFile() (indexFile, bool) {
-	if s.staticDir != "" {
+	if s.useDisk() {
 		full := filepath.Join(s.staticDir, "index.html")
 		data, err := os.ReadFile(full)
 		if err != nil {
@@ -168,7 +208,7 @@ func (s *Server) staticOrHint(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusNotFound, fmt.Errorf("未知接口 %s", r.URL.Path))
 		return
 	}
-	if s.staticDir != "" {
+	if s.useDisk() {
 		p := strings.TrimPrefix(filepath.Clean("/"+strings.TrimPrefix(r.URL.Path, "/")), "/")
 		full := filepath.Join(s.staticDir, p)
 		// 路径逃逸守卫：必须落在 staticDir 内。

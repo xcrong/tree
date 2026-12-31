@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 // TestStaticEmbedFallback 无磁盘 dist 时走内嵌：精确命中、SPA 回退、
@@ -54,6 +55,71 @@ func TestStaticEmbedFallback(t *testing.T) {
 	bare.Handler().ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec2.Code != 200 {
 		t.Fatalf("内嵌缺 index 应回提示页：码=%d 体=%s", rec2.Code, rec2.Body.String())
+	}
+}
+
+// TestStaticDiskVsEmbedFreshness 锁死磁盘/内嵌新旧裁决：有内嵌时只认比二进制新的
+// 磁盘 dist（装好后有意重编），陈旧磁盘 dist 不得压住烤进二进制的新前端；--static 显式除外。
+func TestStaticDiskVsEmbedFreshness(t *testing.T) {
+	old := exeMtime
+	defer func() { exeMtime = old }()
+
+	writeDisk := func(dir, tag string, mod time.Time) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, "assets"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html><h1>"+tag+"</h1>"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "assets/app.js"), []byte("console.log('"+tag+"')"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(filepath.Join(dir, "index.html"), mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	embed := fstest.MapFS{
+		"index.html":    {Data: []byte("<!doctype html><h1>embed</h1>")},
+		"assets/app.js": {Data: []byte("console.log('embed')")},
+	}
+	body := func(srv *Server, target string) string {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		return rec.Body.String()
+	}
+
+	now := time.Now()
+	cases := []struct {
+		name     string
+		tag      string
+		mod      time.Time
+		exe      time.Time
+		explicit bool
+		want     string
+	}{
+		{"陈旧磁盘 dist 让位内嵌", "stale-disk", now.Add(-time.Hour), now, false, "embed"},
+		{"比二进制新的磁盘 dist 胜出", "fresh-disk", now.Add(time.Hour), now, false, "fresh-disk"},
+		{"mtime 相等判陈旧让位内嵌", "same-disk", now, now, false, "embed"},
+		{"--static 显式恒用磁盘", "explicit-disk", now.Add(-time.Hour), now, true, "explicit-disk"},
+		{"取不到二进制 mtime 宁可内嵌", "no-exe", now.Add(-time.Hour), time.Time{}, false, "embed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, _ := newTestServer()
+			dir := t.TempDir()
+			writeDisk(dir, tc.tag, tc.mod)
+			srv.staticDir = dir
+			srv.staticExplicit = tc.explicit
+			srv.SetEmbeddedFS(embed)
+			exeMtime = tc.exe
+			if got := body(srv, "/"); !strings.Contains(got, tc.want) {
+				t.Fatalf("index 应来自 %s：%s", tc.want, got)
+			}
+			if got := body(srv, "/assets/app.js"); !strings.Contains(got, tc.want) {
+				t.Fatalf("asset 应来自 %s：%s", tc.want, got)
+			}
+		})
 	}
 }
 
