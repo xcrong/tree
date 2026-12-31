@@ -1,4 +1,5 @@
 // 逐段 memo 只做默认浅比较，不写自定义比较器：全量刷新时后端解析的消息对象全是新引用，逐字段深比既贵又必然未命中，逐块解析成本已由 MemoMarkdown 按值冻结承担。
+import { Icon } from "./icons";
 import { memo, useId, useState, type ReactNode } from "react";
 import type { Block, Message, PendingAsk, Status, Thread } from "../types";
 import { attachmentUrl } from "../api/client";
@@ -73,7 +74,7 @@ function DispatchCardView({ src, text }: { src: string; text: string }) {
       >
         <span className={ui.cardTitle}>{t("来自父 Thread 指令（{src}）", { src })}</span>
         <span className={streamStyles.subthreadChev} aria-hidden="true">
-          {open ? "⌄" : "›"}
+          <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
         </span>
       </button>
       {open ? <ExpandableCardBody id={bodyId} text={full} /> : <div className={streamStyles.subthreadText}>{full}</div>}
@@ -123,9 +124,7 @@ export function DoneCardView({
           />
           <span className={streamStyles.doneText}>{label}</span>
           {targetId ? (
-            <span className={streamStyles.subthreadChev} aria-hidden="true">
-              ›
-            </span>
+            <span className={streamStyles.subthreadChev} aria-hidden="true"><Icon name="chevron-right" size={14} /></span>
           ) : null}
         </button>
         {ok === false ? (
@@ -212,9 +211,7 @@ function SpawnCardView({
           ) : status === "archived" ? (
             <span className={`${ui.badge} ${ui.isNeutral}`}>{t("已归档")}</span>
           ) : null}
-          <span className={streamStyles.subthreadChev} aria-hidden="true">
-            ›
-          </span>
+          <span className={streamStyles.subthreadChev} aria-hidden="true"><Icon name="chevron-right" size={14} /></span>
         </button>
         {expandable && (
           <button

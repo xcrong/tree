@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Icon } from "./icons";
 import { attachmentUrl } from "../api/client";
 import { log } from "../log";
 import { ZoomableImage } from "./ImageLightbox";
@@ -48,7 +49,7 @@ export function ToolRunView({ summary, items, threadId }: { summary: string; ite
         onClick={() => setOpen((o) => !o)}
         title={open ? t("折叠工具输出") : t("展开工具输出")}
       >
-        <span className={streamStyles.toolrunChev}>{open ? "⌄" : "›"}</span>
+        <span className={streamStyles.toolrunChev}><Icon name={open ? "chevron-down" : "chevron-right"} size={12} /></span>
         <span className={streamStyles.toolrunSummary}>{summary || "tools"}</span>
         <span className={`${ui.badge} ${ui.isNeutral} ${streamStyles.toolrunCount}`}>{items.length}</span>
       </button>
@@ -488,7 +489,7 @@ export function ToolItemView({ it, defaultOpen, threadId }: { it: ToolItem; defa
         onClick={() => setOpen((o) => !o)}
         title={open ? t("折叠该条输出") : t("展开该条输出")}
       >
-        <span className={streamStyles.toolrunChev}>{open ? "⌄" : "›"}</span>
+        <span className={streamStyles.toolrunChev}><Icon name={open ? "chevron-down" : "chevron-right"} size={12} /></span>
         <span className={streamStyles.prompt}>$</span>
         <span className={streamStyles.cmdName}>{it.name}</span>
         {it.isErr && <span className={`${ui.badge} ${ui.isDanger} ${streamStyles.toolFailedLabel}`}>{t("失败")}</span>}

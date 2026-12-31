@@ -45,7 +45,7 @@ export function computeSubSummary(threads: Thread[], selectedThreadId: string): 
   return { running, failed };
 }
 
-/** 移动端顶栏紧凑模型下拉：≤768px 底栏 .status-right 整段隐藏，故顶栏补此入口（容器 .mobile-topbar 桌面 display:none）。
+/** 移动端顶栏紧凑模型下拉：≤720px 底栏 .status-right 整段隐藏，故顶栏补此入口（容器 .mobile-topbar 桌面 display:none）。
  *  组合与取值和底栏同源（buildCombos/comboValue/parseCombo）；只放模型主项，思考强度仍只在桌面底栏。 */
 export function MobileModelSelect({
   providers,

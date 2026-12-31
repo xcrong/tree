@@ -605,7 +605,7 @@ export default memo(function Sidebar({
       {/* 顺序按使用频率排：鼠标常停在下方，新建 Thread 高频放下（贴近树区）、新建 Branch 低频退上；主次样式不变。 */}
       <div className={shellStyles.sidebarNew}>
         <button className={shellStyles.newBranchBtn} onClick={onCreateBranch} title={t("新建 Branch")}>
-          {t("＋ 新建 Branch")}
+          <Icon name="plus" size={12} /> {t("新建 Branch")}
         </button>
         <button
           className={shellStyles.newDialogBtn}

@@ -21,7 +21,8 @@
   --tree-bg-panel: #fff;              /* 侧栏 / 卡片 / 弹窗 */
   --tree-bg-hover: #f2f5ff;           /* 行 hover */
   --tree-bg-active: #eef3ff;         /* 行 active / dispatch 底 */
-  --tree-border: #e5e5e5;             /* 分隔线 */
+  --tree-border: #e3e6e1;             /* 分隔线（微带苔灰，与纸面同温） */
+  --tree-border-strong: #c9cec6;      /* 卡片/输入描边深一档，hover 时显形 */
   --tree-scrollbar-thumb: #b5b5b5; /* 滚动条 thumb：比 border 深一档（白底约 2.0:1，border 仅 1.26:1 几不可见） */
 
   /* —— 颜色：文 —— */
@@ -120,8 +121,8 @@
   --tree-font-xs: 12px;
   --tree-font-sm: 13px;
   --tree-font-md: 14px;
-  --tree-font-lg: 16px;
-  --tree-font-xl: 22px;
+  --tree-font-lg: 17px;
+  --tree-font-xl: 24px;
 
   /* —— 间距（4/8/12/16/24） —— */
   --tree-space-1: 4px;
@@ -129,6 +130,7 @@
   --tree-space-3: 12px;
   --tree-space-4: 16px;
   --tree-space-5: 24px;
+  --tree-space-6: 32px;
 
   /* —— 布局尺寸 —— */
   /* 用户长发言折叠高度：4 行 × --tree-font-md(14px) × 1.7 行高 = 95.2px，改动时与 BlockPieces USER_CLAMP_PX 同步 */
@@ -141,15 +143,17 @@
   --tree-radius-sm: 4px;
   --tree-radius-md: 6px;
   --tree-radius-lg: 8px;
-  --tree-radius-xl: 10px;
+  --tree-radius-xl: 12px;
 
   /* —— 阴影 —— */
+  --tree-shadow-sm: 0 1px 2px rgba(26, 26, 26, 0.06), 0 1px 3px rgba(26, 26, 26, 0.05);
   --tree-shadow-md: 0 4px 12px rgba(26, 26, 26, 0.1);
   --tree-shadow-lg: 0 12px 32px rgba(26, 26, 26, 0.16);
 
   /* —— 动效 / 焦点 —— */
   --tree-duration: 120ms;
-  --tree-ease: ease;
+  --tree-ease: cubic-bezier(0.2, 0, 0, 1);
+  --tree-duration-slow: 200ms;
   --tree-grow: 4.8s steps(1) infinite backwards; /* 像素小树分层生长节拍：干→冠自下而上逐层叠出，backwards 让正 delay 等待期保持藏树 */
   --tree-focus-ring: 0 0 0 2px var(--tree-accent);
   --tree-selection-bg: rgba(37, 99, 217, 0.18);
@@ -165,6 +169,7 @@ html[data-theme="dark"] {
   --tree-bg-hover: #1d2620;
   --tree-bg-active: #18263e;
   --tree-border: #2b352e;
+  --tree-border-strong: #3d4a40;
   --tree-scrollbar-thumb: #4d5f53; /* 深底上比 border 亮一档（对 panel 约 2.6:1），与浅色档同为可见的非文本灰绿 */
 
   --tree-text-primary: #e6ebe6;
@@ -222,6 +227,7 @@ html[data-theme="dark"] {
   --tree-badge-bg: #242c26;
   --tree-input-disabled-bg: #1a201c;
 
+  --tree-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
   --tree-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
   --tree-shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.55);
 
@@ -240,6 +246,7 @@ html[data-theme="dark"] {
     --tree-bg-hover: #1d2620;
     --tree-bg-active: #18263e;
     --tree-border: #2b352e;
+  --tree-border-strong: #3d4a40;
     --tree-scrollbar-thumb: #4d5f53; /* 深底上比 border 亮一档（对 panel 约 2.6:1），与浅色档同为可见的非文本灰绿 */
 
     --tree-text-primary: #e6ebe6;
@@ -296,7 +303,8 @@ html[data-theme="dark"] {
     --tree-badge-bg: #242c26;
     --tree-input-disabled-bg: #1a201c;
 
-    --tree-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
+    --tree-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --tree-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
     --tree-shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.55);
 
     --tree-focus-ring: 0 0 0 2px var(--tree-accent);
@@ -324,6 +332,7 @@ html[data-theme="dark"] {
   border: 2px solid transparent;
   background-clip: content-box;
 }
+*::-webkit-scrollbar-thumb:hover { background: var(--tree-text-faint); }
 *::-webkit-scrollbar-track {
   background: transparent;
 }

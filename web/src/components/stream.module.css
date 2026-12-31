@@ -17,9 +17,10 @@
 .scroll.streaming { overflow-anchor: none; }
 
 /* 流：单列全宽左对齐，无气泡；顶部留白属于内容，不占 sticky 的滚动容器顶部。 */
-.stream { display: flex; flex-direction: column; gap: var(--tree-space-4); max-width: 860px; padding-top: 20px; }
-.stream-empty { color: var(--tree-text-dim); font-size: var(--tree-font-md); padding: var(--tree-space-4) 0; }
-.stream-title { font-size: var(--tree-font-xl); line-height: 1.4; margin: 0; }
+.stream { display: flex; flex-direction: column; gap: var(--tree-space-4); max-width: 860px; padding-top: var(--tree-space-5); }
+.stream-empty { display: flex; flex-direction: column; gap: var(--tree-space-4); color: var(--tree-text-dim); font-size: var(--tree-font-md); padding: var(--tree-space-6) var(--tree-space-5); max-width: 860px; }
+.stream-empty p { margin: 0; }
+.stream-title { font-size: var(--tree-font-xl); font-weight: 700; letter-spacing: -0.015em; line-height: 1.35; margin: 0; padding-bottom: var(--tree-space-3); border-bottom: 2px solid var(--tree-px-grass); }
  /* SubThread 回父快捷：置于流尾终态正文之后（阅读落点在底部，出口随读点走），窄屏标题截断不撑宽 */
 .parent-thread-back { align-self: flex-start; display: inline-flex; align-items: center; gap: var(--tree-space-1); max-width: 100%; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); color: var(--tree-accent); font-size: var(--tree-font-sm); line-height: 1.5; padding: var(--tree-space-1) var(--tree-space-3); cursor: pointer; transition: background-color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease), color var(--tree-duration) var(--tree-ease); }
 .parent-thread-back-bottom { margin-top: var(--tree-space-3); }
@@ -44,7 +45,7 @@
 /* 用户发言色带：一轮"你说的话"整块着色，把轮次边界从几乎看不见的灰竖线升级成看得见的色带。
    只包 text/image 发言块；dispatch/done/compact 是系统卡、不染色（口径见 SegView userNodes）。 */
 /* 左侧 3px accent 竖线与 dispatch 卡同口径：扫读时一眼分清「我说的」。 */
-.user-turn { display: flex; flex-direction: column; gap: var(--tree-space-2); background: var(--tree-user-bg); border: 1px solid var(--tree-user-border); border-left: 3px solid var(--tree-accent); border-radius: var(--tree-radius-lg); padding: var(--tree-space-2) var(--tree-space-3); }
+.user-turn { display: flex; flex-direction: column; gap: var(--tree-space-2); background: var(--tree-user-bg); border: 1px solid var(--tree-user-border); border-left: 3px solid var(--tree-accent); border-radius: var(--tree-radius-lg); box-shadow: var(--tree-shadow-sm); padding: var(--tree-space-3) var(--tree-space-4); }
 /* 排队中的转向气泡：角标绝对定位不占高度，drain 落盘成正式 user 消息时原位换装不跳版 */
 .user-turn.is-pending { position: relative; }
 .pending-steer-badge { position: absolute; top: var(--tree-space-2); right: var(--tree-space-3); }
@@ -93,8 +94,8 @@
 .md-body .zoomable-img-btn img { max-width: 100%; height: auto; }
 /* 图片放大预览：全屏遮罩看原图全貌，点任意处/Esc/× 关闭（挂 body portal，盖过正文/弹窗）。 */
 .img-lightbox-mask { position: fixed; inset: 0; z-index: 75; background: var(--tree-mask); display: flex; align-items: center; justify-content: center; padding: var(--tree-space-5); cursor: zoom-out; }
-/* 原 settings.css 的 @media (max-width: 560px) 灯箱遮罩内边距覆盖，随域样式迁出后留在本基座之后（等效层序）。 */
-@media (max-width: 560px) {
+/* 原 settings.css 的 @media (max-width: 720px) 灯箱遮罩内边距覆盖，随域样式迁出后留在本基座之后（等效层序）。 */
+@media (max-width: 720px) {
   .img-lightbox-mask { padding: var(--tree-space-2); }
 }
 /* Dialog 面板壳在灯箱里只做行为容器：display:contents 让关闭钮/图片仍是遮罩的 flex 子项。 */
@@ -137,14 +138,14 @@
 .md-body { font-size: var(--tree-font-md); line-height: 1.7; word-break: break-word; }
 .md-body > *:first-child { margin-top: 0; }
 .md-body > *:last-child { margin-bottom: 0; }
-.md-body p { margin: 6px 0; }
-.md-body h1, .md-body h2, .md-body h3, .md-body h4 { margin: var(--tree-space-3) 0 6px; line-height: 1.4; }
+.md-body p { margin: var(--tree-space-2) 0; }
+.md-body h1, .md-body h2, .md-body h3, .md-body h4 { margin: var(--tree-space-5) 0 var(--tree-space-2); line-height: 1.35; letter-spacing: -0.01em; }
 .md-body h1 { font-size: var(--tree-font-xl); font-weight: 600; }
 .md-body h2 { font-size: var(--tree-font-lg); font-weight: 600; }
 .md-body h3 { font-size: var(--tree-font-md); font-weight: 600; }
 .md-body h4 { font-size: var(--tree-font-sm); font-weight: 600; }
-.md-body ul, .md-body ol { margin: 6px 0; padding-left: 22px; }
-.md-body blockquote { margin: 6px 0; padding: 2px 0 2px var(--tree-space-3); border-left: 3px solid var(--tree-text-faint); color: var(--tree-text-secondary); }
+.md-body ul, .md-body ol { margin: var(--tree-space-2) 0; padding-left: var(--tree-space-5); }
+.md-body blockquote { margin: var(--tree-space-3) 0; padding: 2px 0 2px var(--tree-space-3); border-left: 3px solid var(--tree-text-faint); color: var(--tree-text-secondary); }
 .md-body pre { background: var(--tree-code-block-bg); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); padding: var(--tree-space-2) var(--tree-space-3); overflow-x: auto; overscroll-behavior: contain; font-size: var(--tree-font-xs); }
 /* 代码块复制按钮：覆在右上角，块 hover/focus 时显形（触屏靠 focus-visible 点按）；
    wrap 是纯定位壳，pre 本身样式与原来逐字一致，不动 .md-body pre 规则。 */
@@ -174,7 +175,7 @@
 .md-body-wrap { position: relative; }
 
 /* reasoning：原生 details 折叠 */
-.reasoning-block { border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); background: var(--tree-bg-panel); padding: var(--tree-space-2) var(--tree-space-3); }
+.reasoning-block { border: 1px solid var(--tree-border); box-shadow: var(--tree-shadow-sm); border-radius: var(--tree-radius-lg); background: var(--tree-bg-panel); padding: var(--tree-space-2) var(--tree-space-3); }
 .reasoning-head { cursor: pointer; font-size: var(--tree-font-xs); color: var(--tree-text-dim); }
 .reasoning-body { font-size: var(--tree-font-xs); line-height: 1.65; color: var(--tree-text-secondary); word-break: break-word; margin: var(--tree-space-2) 0 0; max-height: 320px; overflow-y: auto; }
 /* 思考正文走 Markdown 渲染，块级边距单独收紧；不挂 .md-body，免得牵动助手正文排版。 */
@@ -199,7 +200,7 @@
 /* min-height 兜底空态高度；cursor:text 提示整块可点输入；纯 CSS flex，无 JS 量高，无回流抖动。 */
 .stream:has(> .tail-input) { min-height: 100%; }
 .tail-input { flex: 1; min-height: 96px; margin-top: var(--tree-space-1); padding-bottom: 40vh; scroll-margin-bottom: 40vh; cursor: text; }
-.tail-input :global(.tiptap), .tail-input .tail-editor { background: transparent; border: none; padding: var(--tree-space-1) 0; font-size: var(--tree-font-sm); line-height: 1.7; outline: none; }
+.tail-input :global(.tiptap), .tail-input .tail-editor { background: transparent; border: none; padding: var(--tree-space-1) 0; font-size: var(--tree-font-md); line-height: 1.7; outline: none; }
 /* Tab 缩进按 4 个字符宽渲染：浏览器默认 8 字符在此字号下过宽，\t 由 ProseMirror 自带的 break-spaces 保住不塌。 */
 .tail-input .tail-editor { tab-size: 4; }
 .tail-input :global(.tiptap) p, .tail-input .tail-editor p { margin: var(--tree-space-1) 0; }
@@ -288,13 +289,13 @@ html[data-theme="dark"] ::highlight(tree-quote-pending) { background-color: rgba
 /* ask_user 问题卡：文档流卡片（同 dispatch/done 卡口径，不做气泡）；待答态左缘 waiting 紫
    与侧栏「等你」徽标同色，表单控件不像素化（DESIGN_SYSTEM 像素语言边界）。 */
 .ask-card { margin-top: var(--tree-space-2); }
-.ask-card-live { border-left: 3px solid var(--tree-status-waiting); }
+.ask-card-live { border-left: 3px solid var(--tree-status-waiting); box-shadow: var(--tree-shadow-md); }
 .ask-head { display: flex; align-items: baseline; gap: var(--tree-space-2); }
 .ask-question { flex: 1; min-width: 0; font-size: var(--tree-font-md); font-weight: 600; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
 .ask-badge-waiting { color: var(--tree-status-waiting); background: var(--tree-status-waiting-bg); border-color: var(--tree-status-waiting); }
 .ask-options { display: flex; flex-direction: column; gap: var(--tree-space-2); margin-top: var(--tree-space-3); }
-.ask-option { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; padding: var(--tree-space-2) var(--tree-space-3); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); cursor: pointer; font: inherit; color: inherit; }
-.ask-option:hover:not(:disabled) { background: var(--tree-bg-hover); border-color: var(--tree-accent-soft-border); }
+.ask-option { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; padding: var(--tree-space-3) var(--tree-space-4); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); cursor: pointer; font: inherit; color: inherit; transition: background-color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease), transform var(--tree-duration) var(--tree-ease); }
+.ask-option:hover:not(:disabled) { background: var(--tree-status-waiting-bg); border-color: var(--tree-status-waiting); transform: translateX(2px); }
 .ask-option:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 2px; }
 .ask-option:disabled { cursor: default; opacity: 0.65; }
 .ask-option-picked { border-color: var(--tree-status-waiting); background: var(--tree-status-waiting-bg); opacity: 1; }
@@ -312,7 +313,7 @@ html[data-theme="dark"] ::highlight(tree-quote-pending) { background-color: rgba
 /* 流式增量：去卡片化，直接以正文排版缀在历史末尾，completed 后由全量替换 */
 .live-plain { scroll-margin-bottom: 40vh; text-align: left; }
 /* 流式 markdown 与历史共用 .md-body 排版，只收紧首尾边距防抖动 */
-.live-plain .live-md { font-size: var(--tree-font-sm); line-height: 1.7; word-break: break-word; }
+.live-plain .live-md { font-size: var(--tree-font-md); line-height: 1.7; word-break: break-word; }
 .live-plain .live-md > *:first-child { margin-top: 0; }
 .live-plain .live-md > *:last-child { margin-bottom: 0; }
 /* 已结束思考块与后续正文/下一块的间距，和 .seg 的 gap 观感对齐 */
@@ -398,7 +399,7 @@ html[data-theme="dark"] ::highlight(tree-quote-pending) { background-color: rgba
 @keyframes px-b4 { 0%, 78% { opacity: 0; } 79%, 92% { opacity: 1; } 93%, 100% { opacity: 0; } }
 
 /* ---- toolrun（Delta 式工具回合）：一行折叠头 + 暗色 terminal（恒暗面，两模式共用 --tree-term-*） ---- */
-.toolrun { border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); background: var(--tree-bg-panel); overflow: hidden; }
+.toolrun { border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); background: var(--tree-bg-panel); box-shadow: var(--tree-shadow-sm); overflow: hidden; }
 .toolrun-head { display: flex; gap: var(--tree-space-2); align-items: center; width: 100%; text-align: left; background: none; border: none; padding: var(--tree-space-2) var(--tree-space-3); cursor: pointer; font-size: var(--tree-font-sm); color: inherit; transition: background-color var(--tree-duration) var(--tree-ease); }
 .toolrun-head:hover { background: var(--tree-bg-hover); }
 /* toolresult 图片附件：与 user 图片同一缩略图口径，在终端输出下方留一行间距。 */
@@ -505,7 +506,7 @@ html[data-theme="dark"] ::highlight(tree-quote-pending) { background-color: rgba
 .back-to-bottom:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); color: var(--tree-accent); }
 .back-to-bottom:active { background: var(--tree-accent-press-bg); }
 .back-to-bottom:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 2px; }
-@media (max-width: 768px) {
+@media (max-width: 720px) {
   .scroll { padding: 16px var(--tree-space-3) calc(16px + env(safe-area-inset-bottom, 0px)); }
   .tail-input { padding-bottom: calc(40vh + env(safe-area-inset-bottom, 0px)); scroll-margin-bottom: calc(40vh + env(safe-area-inset-bottom, 0px)); }
   /* 16px 防 iOS 聚焦自动缩放（输入字号 <16px 时 Safari 会放大页面）。.set-input 在 settings.css、.gv-* 在 git.module.css */
@@ -513,7 +514,7 @@ html[data-theme="dark"] ::highlight(tree-quote-pending) { background-color: rgba
   .md-body table { display: block; max-width: 100%; overflow-x: auto; }
 }
 /* 触屏窄屏：热区放大（行操作常显已移入下方裸 (hover: none) 块，不再绑宽度）。 */
-@media (max-width: 768px) and (hover: none) {
+@media (max-width: 720px) and (hover: none) {
   .parent-thread-back { min-height: 40px; }
   .card-expand-head, .card-open-btn.card-open-btn, .toolrun-head { min-height: 40px; }
   .sel-quote-btn { min-height: 40px; }

@@ -37,14 +37,14 @@
  * 结构：.gv（列）→ .gv-tabs / .gv-body（当前子页）/ .gv-status。
  * 色值只用 --tree-* 语义 token（tokens.css），不写裸 hex。
  * 板块尺寸与 MainTabs / 侧栏同口径（页签条高 --tree-tabbar-h、图标钮 28px）。
- * 窄屏 <900px（与 shared.tsx 的 COMPACT_QUERY 同值）列表与详情互斥，走单列。
+ * 窄屏 ≤1100px（与 shared.tsx 的 COMPACT_QUERY 同值）列表与详情互斥，走单列。
  * ========================================================================== */
 
 .gv { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; background: var(--tree-bg-base); color: var(--tree-text-primary); font-size: var(--tree-font-sm); }
 
 /* ---- 顶部子页签条：沿用 .main-tab 的克制样式，激活只亮下边框 ---- */
 .gv-tabs { display: flex; align-items: stretch; gap: 2px; flex-shrink: 0; min-height: var(--tree-tabbar-h); padding: 0 var(--tree-space-4); border-bottom: 1px solid var(--tree-border); background: var(--tree-bg-panel); overflow-x: auto; }
-.gv-tab { display: inline-flex; align-items: center; background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: var(--tree-space-2) var(--tree-space-3); font-size: var(--tree-font-sm); color: var(--tree-text-dim); cursor: pointer; white-space: nowrap; transition: background-color var(--tree-duration) var(--tree-ease), color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease); }
+.gv-tab { display: inline-flex; align-items: center; background: none; border: none; border-bottom: 2px solid transparent; border-radius: var(--tree-radius-md) var(--tree-radius-md) 0 0; padding: var(--tree-space-2) var(--tree-space-3); font-size: var(--tree-font-sm); color: var(--tree-text-dim); cursor: pointer; white-space: nowrap; transition: background-color var(--tree-duration) var(--tree-ease), color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease); }
 .gv-tab:hover { color: var(--tree-text-primary); background: var(--tree-bg-hover); }
 .gv-tab.is-active { color: var(--tree-text-primary); border-bottom-color: var(--tree-accent); }
 
@@ -239,15 +239,15 @@
 .gv-badge-warn { border-color: var(--tree-status-warn); color: var(--tree-status-warn-text); }
 
 /* ---- 原 styles.css 移动端 git 段（按 §8 归属收回本模块） ---- */
-@media (max-width: 768px) {
+@media (max-width: 720px) {
   .git-status { max-width: 34vw; }
 }
-@media (max-width: 768px) and (hover: none) {
+@media (max-width: 720px) and (hover: none) {
   .git-action { width: 36px; height: 36px; min-width: 36px; min-height: 36px; }
 }
 
-/* ---- 窄屏（<900px，与 COMPACT_QUERY 同值）：单列，列表与详情互斥 ---- */
-@media (max-width: 899px) {
+/* ---- 窄屏（≤1100px，与 COMPACT_QUERY 同值）：单列，列表与详情互斥 ---- */
+@media (max-width: 1100px) {
   .gv-split { flex-direction: column; }
   .gv-split > .gv-pane { flex: 1; width: auto; min-width: 0; border-right: none; }
   .gv-toolbar-path { flex: 1; }
@@ -258,12 +258,12 @@
 }
 
 /* ---- 移动端（原 styles/mobile.css，按 §8 归属收回：.gv-* 基座在本文件） ---- */
-@media (max-width: 768px) {
+@media (max-width: 720px) {
   /* 16px 防 iOS 聚焦自动缩放（输入字号 <16px 时 Safari 会放大页面）。 */
   .gv-input, .gv-commit-input { font-size: 16px; }
 }
 /* 触屏窄屏：Git 视图独立于主操作件，补齐同口径 40-44px 热区，避免暂存/丢弃/切分支误触 */
-@media (max-width: 768px) and (hover: none) {
+@media (max-width: 720px) and (hover: none) {
   .gv-tab { min-height: 44px; }
   .gv-icon-btn, .gv-btn, .gv-row-btn { min-width: 40px; min-height: 40px; }
   .gv-row { min-height: 44px; }

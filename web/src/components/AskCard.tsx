@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Icon } from "./icons";
 import type { PendingAsk } from "../types";
 import { parseAskResult, type SegPlanItem } from "./segPlan";
 import { useT } from "../i18n";
@@ -88,7 +89,7 @@ export function AskCard({
                 onClick={() => submit({ optionIndex: i })}
               >
                 <span className={streamStyles.askOptionLabel}>
-                  {picked ? "✓ " : ""}
+                  {picked ? <Icon name="check" size={14} /> : null} 
                   {opt.label}
                 </span>
                 {opt.description && <span className={streamStyles.askOptionDesc}>{opt.description}</span>}

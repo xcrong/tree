@@ -623,7 +623,7 @@ export default function App() {
               <span>{unreadCountText(inbox.inbox.length)}</span>
             </button>
           )}
-          {/* ≤768px 底栏 .status-right 整段隐藏，顶栏补紧凑模型下拉（组件在 AppChrome） */}
+          {/* ≤720px 底栏 .status-right 整段隐藏，顶栏补紧凑模型下拉（组件在 AppChrome） */}
           <MobileModelSelect providers={providers} status={status} isSubSelected={isSubSelected} onStatusChange={threadMutations.handleStatusBarChange} />
         </div>
         {branches.length > 0 && (

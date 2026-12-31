@@ -35,7 +35,6 @@ const dict: Record<string, string> = {
   "新建 Thread 失败：{msg}": "Failed to create Thread: {msg}",
   "取消": "Cancel",
   "+ 新建 Branch": "+ New Branch",
-  "＋ 新建 Branch": "+ New Branch",
   "新建 Branch": "New Branch",
   "临时 Branch": "Temporary Branch",
   "设置": "Settings",
@@ -239,6 +238,7 @@ const dict: Record<string, string> = {
   "以这条用户消息为结尾创建新 Thread": "Create a new Thread ending with this user message",
   "图片消息": "Image message",
   "生成中": "Generating",
+  "像素小树林": "Pixel grove",
   "关闭通知": "Dismiss notification",
 
   // 工作期间格言与小贴士

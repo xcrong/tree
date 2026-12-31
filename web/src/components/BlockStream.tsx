@@ -553,7 +553,7 @@ export default function BlockStream({
     [comments, reveal, jumpToComment],
   );
 
-  if (!thread) return <div className={streamStyles.streamEmpty}>{t("左侧选择一个 Thread 查看块流")}</div>;
+  if (!thread) return (<div className={streamStyles.streamEmpty}><TreeGrove label={t("像素小树林")} /><p>{t("左侧选择一个 Thread 查看块流")}</p></div>);
 
   // 流式尾块挂载门控收敛到 utils/visible.shouldShowLive（唯一口径）：
   // running 恒挂；非 running 只有可见增量才挂（状态滞后兜底），纯空白不挂，

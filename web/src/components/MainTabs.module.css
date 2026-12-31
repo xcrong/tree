@@ -11,6 +11,6 @@
 .main-tab-add-item { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; padding: var(--tree-space-2) var(--tree-space-3); background: none; border: none; border-radius: var(--tree-radius-sm); color: var(--tree-text-primary); font: inherit; font-size: var(--tree-font-sm); text-align: left; cursor: pointer; transition: background-color var(--tree-duration) var(--tree-ease), color var(--tree-duration) var(--tree-ease); }
 .main-tab-add-item:hover, .main-tab-add-item:focus-visible { background: var(--tree-accent-soft-bg); color: var(--tree-accent); outline: none; }
 
-@media (max-width: 768px) {
+@media (max-width: 720px) {
   .main-tab-add { flex-shrink: 0; min-width: 44px; min-height: 44px; }
 }

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Icon } from "./icons";
 import type { QuoteInfo } from "../types";
 import { formatTimeLong } from "../utils/time";
 import { ReasoningDetails } from "./ReasoningDetails";
@@ -239,7 +240,7 @@ export function RunGroupView({ seq, threadId }: { seq: GroupSeqItem[]; threadId?
         onClick={toggle}
         title={open ? t("折叠工具输出") : t("展开工具输出")}
       >
-        <span className={streamStyles.toolrunChev}>{open ? "⌄" : "›"}</span>
+        <span className={streamStyles.toolrunChev}><Icon name={open ? "chevron-down" : "chevron-right"} size={12} /></span>
         <span className={streamStyles.toolrunSummary}>{summary}</span>
         <span className={`${ui.badge} ${ui.isNeutral} ${streamStyles.toolrunCount}`}>{seq.length}</span>
       </button>
@@ -295,7 +296,7 @@ export function CompactHistoryCard({
             </>
           ) : null}
         </span>
-        <span className={streamStyles.compactHistoryChev}>{open ? "⌄" : "›"}</span>
+        <span className={streamStyles.compactHistoryChev}><Icon name={open ? "chevron-down" : "chevron-right"} size={12} /></span>
       </button>
       {open && (
         <div className={streamStyles.compactHistoryBody}>

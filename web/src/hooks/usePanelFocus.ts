@@ -72,7 +72,7 @@ export function usePanelFocus({
     const wasInPanel = fromPointer || (panelFocusRef.current && focusLost);
     panelFocusRef.current = false;
     if (!wasInPanel) return;
-    if (window.matchMedia("(max-width: 768px)").matches) return;
+    if (window.matchMedia("(max-width: 720px)").matches) return;
     if (resolveThreadTabs(tabsByThread, selectedThreadId).active === "thread") {
       // 下一帧再置位：等新 Thread 视图先提交挂载，TailInput 消费时编辑器必在场，聚焦不落空。
       scheduleFrame(() => setPendingFocusThreadId(selectedThreadId));

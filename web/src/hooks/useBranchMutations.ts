@@ -87,7 +87,7 @@ export function useBranchMutations({
       setThreads((prev) => landThreadFull(prev, nt, { keep: residentKeepIds(), upsert: true }));
       setSelectedThreadId(nt.id);
       // 手机抽屉里新建即回主区并聚焦输入（桌面侧栏常驻，不关不抢焦点）。
-      if (window.matchMedia("(max-width: 768px)").matches) {
+      if (window.matchMedia("(max-width: 720px)").matches) {
         setSidebarOpen(false);
         setPendingFocusThreadId(nt.id);
       }

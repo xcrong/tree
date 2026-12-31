@@ -36,14 +36,14 @@ const GROVE_ROUND: readonly GroveTree[] = [
   { kind: "sapling", scale: 2.0, seed: 21 },
 ];
 
-export function TreeGrove() {
+export function TreeGrove({ label }: { label?: string } = {}) {
   const t = useT();
   // 33 = 一整行上限：混排后单棵均宽约 18px，33 棵 + 32 个 6px 间隙 ≈ 786px，
   // 仍装得下 860 流宽，窄屏靠 overflow 截断、永不换行。
   const GROVE_TREES = 33;
   const GROVE_STAGGER = 0.2; // 逐棵冒头间隔（秒），长满后转为行内波浪重长
   return (
-    <span className={streamStyles.treeGrove} role="img" aria-label={t("生成中")}>
+    <span className={streamStyles.treeGrove} role="img" aria-label={label ?? t("生成中")}>
       {Array.from({ length: GROVE_TREES }, (_, i) => {
         const tree = GROVE_ROUND[i % GROVE_ROUND.length];
         return (

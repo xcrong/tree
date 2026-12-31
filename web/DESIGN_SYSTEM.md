@@ -110,16 +110,16 @@
 | 类别 | Token → 值 |
 |---|---|
 | 字体 | `--tree-font-sans` 系统栈（含 PingFang／YaHei）；`--tree-font-mono` 等宽栈 |
-| 字号 | `--tree-font-2xs 11px` ／ `--tree-font-xs 12px` ／ `--tree-font-sm 13px` ／ `--tree-font-md 14px` ／ `--tree-font-lg 16px` ／ `--tree-font-xl 22px` |
-| 间距 | `--tree-space-1..5` → `4／8／12／16／24px` |
-| 圆角 | `--tree-radius-sm／md／lg／xl` → `4／6／8／10px` |
-| 阴影 | `--tree-shadow-md`／`--tree-shadow-lg`（深色切大透明度黑；小号 shadow token 已删） |
+| 字号 | `--tree-font-2xs 11px` ／ `--tree-font-xs 12px` ／ `--tree-font-sm 13px` ／ `--tree-font-md 14px` ／ `--tree-font-lg 17px` ／ `--tree-font-xl 24px` |
+| 间距 | `--tree-space-1..6` → `4／8／12／16／24／32px` |
+| 圆角 | `--tree-radius-sm／md／lg／xl` → `4／6／8／12px` |
+| 阴影 | `--tree-shadow-sm`（卡片/主按钮）／`--tree-shadow-md`／`--tree-shadow-lg`（深色切大透明度黑） |
 | 动效 | `--tree-duration 120ms` ／ `--tree-ease ease` ／ `--tree-grow`（像素小树分层生长节拍，`@keyframes px-*` 在 `components/stream.module.css`） |
 | 焦点／选中 | `--tree-focus-ring`（2px accent 实色环，不透明） ／ `--tree-selection-bg` |
 
 旧兼容别名（`--bg／--panel／--border／--text／--dim／--accent／--s1..s5／--set-*`）已全部删除，全仓零引用，新代码只用 `--tree-*` 语义 token。
 
-已知例外（不收敛，见 §7）：圆角除 `--tree-radius-*`（4／6／8／10px）外还有裸值 `0`（方角按钮）／`50%`（圆点）／`999px`（pill）／`2px`（msg-nav bar）／`14px`（msg-nav 展开面板）；间距除 `--tree-space-*` 外也有尺度外裸值（如 `gap: 6px` 等），均为现行存量，本轮只登记不迁移。
+2026-12-31 整批打磨：方角按钮/行/徽标收敛到 `--tree-radius-sm/md`（tab 只留上圆角，代码块内层与吸顶头等功能性 0 保留）；裸值圆角仅剩 `50%`（圆点）／`999px`（pill）／`2px`（msg-nav bar）。间距尺度外裸值仍有存量（如 `gap: 6px`），后续分批收敛。
 
 ## 3. 组件规范
 
@@ -186,7 +186,7 @@
 - 空态小树林（`.tree-grove`）：一轮 12 棵循环铺 33 棵，苗 : 小树 : 橡树 ≈ 5 : 4 : 3 穿插；`scale` 按各自格数挑，落点高度锁在 16~22px（橡树冠最宽、小树最高、苗最小且不高于橡树）；`--tree-delay` 逐棵 0.2s 递增；底部 `::after` 一条 2px `--tree-px-grass` 地平线（`bottom:-2px`，落在树脚之下不盖树干）。单行不换行、超宽 `overflow` 截断。
 - 小尺寸策略：≤16px 的流式光标／行图标优先 `sapling`／`sprout`（细节少、糊不掉）；`oak` 在 16px 靠轮廓压暗仍读得出（侧栏行状态树即 `oak` `scale=1.0`），品牌位与空态放到 19~24px 让树冠舒展。
 - `fruit`／`bare` 现由 `ThreadIcon` 消费（侧栏行状态树：`succeeded` 挂果，`failed`／`archived` 光秃）。
-- 品牌位（`.brand-mark`）= `PixelTree` `oak` `scale=1.5` **静态**（`growth` 默认关）；`TreeCursor` 只属于流式光标，不进品牌位，所以 CSS 不再需要通配压制动画。
+- 品牌行底部 2px 草色地线（像素分隔）、流标题下同款地线、无 Thread 空态整行小树林——像素语言按 §1 边界进入品牌/分隔/空态。品牌位（`.brand-mark`）= `PixelTree` `oak` `scale=1.5` **静态**（`growth` 默认关）；`TreeCursor` 只属于流式光标，不进品牌位，所以 CSS 不再需要通配压制动画。
 
 ### 3.9 现行类目补登（msg-nav／compact／codemode／slash）
 
@@ -252,7 +252,7 @@ rg -n '!\s*important' src/styles.css src/styles/*.css src/**/*.module.css  # 期
 - 图标系统统一：行内 SVG 图标（`TrashIcon`／`ArchiveIcon` 等手写路径）与状态图元（`ThreadIcon`／`StatusBlock`）尚未收敛为同一套图标接口，本轮不动。
 - 尺度外间距裸值：除 `--tree-space-*` 外的裸值间距／圆角（见 §2.6 例外清单）只登记不迁移，后续按类族分批收敛。
 - 深色 token 双写结构：`html[data-theme="dark"]` 与 `prefers-color-scheme` 回落块双写同一套深色值，本轮保留双写不重构（`light-dark()` 需要确认壳的 WebView 版本，暂不换）。
-- 断点收敛：现行 7 个裸断点（560／720／768／899／1100／1499／1500）。2026-12-30 登记目标三档口径：窄屏 ≤720（560/720/768 并入时逐个验触控与顶栏）、中屏 ≤1100（899/1100）、宽屏 ≥1500（1499/1500）；CSS 媒体查询不能用 var()，收敛须逐处改数值并截图回归，本轮只登记口径不硬改，避免视觉回归。图标 viewBox 统一同理延后：两套 viewBox 与 strokeWidth 透传牵动全站图标粗细，单独一批处理。
+- 断点已收敛三档（2026-12-31）：窄屏 ≤720（原 560/768 并入，JS matchMedia 同步）、中屏 ≤1100（原 899 并入，Git 单列与 msg-nav 同档）、宽屏 ≥1500（1499 为其互补）。图标 viewBox 仍两套（16/24）由目录自带、调用点透传 strokeWidth——文本符号（›/⌄/✓/＋）已全换 SVG 图标；viewBox 物理统一牵动全站粗细，继续延后。
 
 ## 8. 样式组织规矩（分层 · 归属 · 原始件）
 

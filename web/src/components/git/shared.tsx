@@ -15,9 +15,9 @@ import styles from "./git.module.css";
 import ui from "../ui.module.css";
 
 // Git 视图（crossh 风格 6 页）跨页共用的小件：提示、工具条、确认条、状态字形、栏宽拖拽。
-// 窄屏（<900px）单列：列表与详情互斥显示、详情带返回钮（与 crossh compact 布局同口径）。
+// 窄屏（≤1100px）单列：列表与详情互斥显示、详情带返回钮（与 crossh compact 布局同口径）。
 
-const COMPACT_QUERY = "(max-width: 899px)";
+const COMPACT_QUERY = "(max-width: 1100px)";
 
 export function useIsCompact(): boolean {
   const [compact, setCompact] = useState(() => window.matchMedia(COMPACT_QUERY).matches);

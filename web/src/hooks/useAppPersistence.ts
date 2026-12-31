@@ -83,7 +83,7 @@ export function useAppPersistence({
   }, [openBranchIds]);
   useEffect(() => {
     // 手机抽屉的开关不落盘，避免覆盖桌面侧栏偏好。
-    if (window.matchMedia("(max-width: 768px)").matches) return;
+    if (window.matchMedia("(max-width: 720px)").matches) return;
     writeString(SIDEBAR_KEY, sidebarOpen ? "1" : "0");
   }, [sidebarOpen]);
   useEffect(() => {

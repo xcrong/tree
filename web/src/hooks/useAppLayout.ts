@@ -28,7 +28,7 @@ export function useAppLayout({
 }) {
   const [sidebarOpen, setSidebarOpen] = useState(() => {
     // 手机上侧栏是抽屉：默认关并唤出，不沿用桌面展开偏好（回桌面再恢复）。
-    if (window.matchMedia("(max-width: 768px)").matches) return false;
+    if (window.matchMedia("(max-width: 720px)").matches) return false;
     return readString(SIDEBAR_KEY) !== "0";
   });
   // 侧栏展开宽度：拖拽改宽即写，收起态不参与 grid（collapsed 恒 48px）。

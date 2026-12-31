@@ -117,7 +117,7 @@ export function useThreadSelection({
       touchRecent(id);
       setSelectedThreadId(id);
       // 手机抽屉里选完即回主区（桌面侧栏常驻，不关）。
-      if (window.matchMedia("(max-width: 768px)").matches) setSidebarOpen(false);
+      if (window.matchMedia("(max-width: 720px)").matches) setSidebarOpen(false);
     },
     [touchRecent, setSelectedThreadId, setSidebarOpen, selectedRef, threadsRef],
   );

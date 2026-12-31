@@ -1,4 +1,5 @@
 // 新建 Branch 的远端目录浏览器（folder picker 主路径）：浏览远端机器目录、路径补全/新建、有界搜索、最近目录。
+import { Icon } from "./icons";
 // 焦点陷阱 / Esc / 遮罩由 Dialog 原语负责；原生系统框（fs_pick）降级为弹窗里的备选按钮。
 // 业务状态全走后端 API，不经 localStorage（最近目录落盘后端 recent-folders.json）。
 
@@ -46,7 +47,7 @@ function DirRow({ entry, onOpen }: { entry: FsDirEntry; onOpen: (p: string) => v
   return (
     <button type="button" className={shellStyles.fbRow} onClick={() => onOpen(entry.path)} title={entry.path}>
       <span className={shellStyles.fbRowName}>{entry.name}</span>
-      <span className={shellStyles.fbRowArrow} aria-hidden="true">›</span>
+      <span className={shellStyles.fbRowArrow} aria-hidden="true"><Icon name="chevron-right" size={12} /></span>
     </button>
   );
 }

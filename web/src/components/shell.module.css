@@ -16,7 +16,7 @@
 /* 与右面板把手同口径：焦点环就是把手自身亮起的 accent 线，不叠浏览器默认 outline 方框。 */
 .sidebar-resizer:focus-visible { outline: none; }
 /* 品牌行：Logo 树 + tree 字标 + 右侧搜索/收起（DeepSeek 式顶栏） */
-.brand-row { display: flex; align-items: center; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-3) var(--tree-space-1); }
+.brand-row { display: flex; align-items: center; gap: var(--tree-space-2); padding: var(--tree-space-4) var(--tree-space-3) var(--tree-space-2); border-bottom: 2px solid var(--tree-px-grass); margin: 0 var(--tree-space-3); padding-left: 0; padding-right: 0; }
 /* 品牌位 Logo 改用静态橡树（PixelTree kind="oak" scale 1.5，growth 默认关）：原「通配压制生长动画」那条已无对象，删除 */
 .brand-mark { display: inline-flex; flex-shrink: 0; }
 .brand-name { font-family: var(--tree-font-mono); font-weight: 700; font-size: var(--tree-font-xl); line-height: 1.2; text-shadow: 2px 2px 0 var(--tree-accent-soft-border); letter-spacing: 0.02em; flex: 1; min-width: 0; }
@@ -66,17 +66,17 @@
 .rail-logo { align-items: center; justify-content: center; }
 .rail-running-dot { display: block; width: 8px; height: 8px; border-radius: 50%; background: var(--tree-status-danger); flex-shrink: 0; margin-top: var(--tree-space-1); }
 /* 收起轨收件箱角标：白/面板底 + 红字（不用纯红底白字，窄轨上也保证 AA 对比）；数字压成 99+。 */
-.rail-inbox-count { position: absolute; top: -5px; right: -7px; min-width: 14px; padding: 0 3px; border: 1px solid var(--tree-accent); border-radius: 8px; background: var(--tree-bg-panel); color: var(--tree-accent); font-size: 9px; line-height: 12px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; pointer-events: none; }
+.rail-inbox-count { position: absolute; top: -5px; right: -7px; min-width: 14px; padding: 0 3px; border: 1px solid var(--tree-accent); border-radius: var(--tree-radius-lg); background: var(--tree-bg-panel); color: var(--tree-accent); font-size: 9px; line-height: 12px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; pointer-events: none; }
 .rail-inbox-count.is-failed { border-color: var(--tree-status-danger); color: var(--tree-status-danger); }
 .rail-inbox-count.is-waiting { border-color: var(--tree-status-waiting); color: var(--tree-status-waiting); }
 .search-scope-hint { font-size: var(--tree-font-2xs); color: var(--tree-text-dim); line-height: 1.5; padding-top: var(--tree-space-1); }
 .sidebar-new { display: flex; flex-direction: column; gap: var(--tree-space-2); padding: var(--tree-space-3) var(--tree-space-3) var(--tree-space-1); }
 /* 新建 Thread 是侧栏最高频主行动：与 .btn-primary 同口径（accent 底、反白字、圆角），不再用灰底方角的次要样式。 */
-.new-dialog-btn { width: 100%; border: 1px solid transparent; border-radius: var(--tree-radius-md); background: var(--tree-accent); color: var(--tree-bg-panel); font-size: var(--tree-font-md); font-weight: 600; line-height: 1.5; padding: 10px 0; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; transition: filter var(--tree-duration) var(--tree-ease); }
+.new-dialog-btn { width: 100%; box-shadow: var(--tree-shadow-sm); border: 1px solid transparent; border-radius: var(--tree-radius-md); background: var(--tree-accent); color: var(--tree-bg-panel); font-size: var(--tree-font-md); font-weight: 600; line-height: 1.5; padding: 10px 0; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; transition: filter var(--tree-duration) var(--tree-ease); }
 .new-dialog-btn:hover { filter: brightness(0.93); }
 .new-dialog-btn:active { filter: brightness(0.88); }
 .new-dialog-btn:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 2px; }
-.new-branch-btn { width: 100%; background: none; border: 1px dashed var(--tree-border); border-radius: 0; color: var(--tree-text-dim); font-size: var(--tree-font-xs); line-height: 1.5; padding: 7px 0; cursor: pointer; transition: color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease); }
+.new-branch-btn { width: 100%; background: none; border: 1px dashed var(--tree-border-strong); border-radius: var(--tree-radius-md); color: var(--tree-text-dim); font-size: var(--tree-font-xs); line-height: 1.5; padding: 7px 0; cursor: pointer; transition: color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease); }
 .new-branch-btn:hover { color: var(--tree-accent); border-color: var(--tree-accent); }
 .tree { flex: 1; overflow-y: auto; padding: var(--tree-space-2); display: flex; flex-direction: column; gap: var(--tree-space-1); }
 /* Branch 图标位：只负责对齐，草方块（12×9 地块）由 PixelBlock.grass-block 出 */
@@ -85,7 +85,7 @@
 .sidebar-foot-count { margin-left: auto; font-size: var(--tree-font-2xs); color: var(--tree-text-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* 已归档分区：独立于活跃树的数据派生分区，只读分组头 + 复用树行渲染；同底色方角。 */
 .archived-panel { border-top: 1px solid var(--tree-border); background: var(--tree-bg-panel); display: flex; flex-direction: column; }
-.archived-panel-head { display: flex; align-items: center; gap: var(--tree-space-1); border-radius: 0; padding: var(--tree-space-1) var(--tree-space-2); font-size: var(--tree-font-sm); color: var(--tree-text-primary); }
+.archived-panel-head { display: flex; align-items: center; gap: var(--tree-space-1); border-radius: var(--tree-radius-md); padding: var(--tree-space-1) var(--tree-space-2); font-size: var(--tree-font-sm); color: var(--tree-text-primary); }
 .archived-panel-toggle { display: flex; align-items: center; gap: var(--tree-space-1); background: none; border: none; font: inherit; color: inherit; padding: 0; cursor: pointer; text-align: left; }
 .archived-panel-toggle:disabled { cursor: default; opacity: 0.45; color: var(--tree-text-dim); }
 .archived-panel-body { max-height: min(38vh, 320px); overflow-y: auto; padding: var(--tree-space-2); display: flex; flex-direction: column; gap: var(--tree-space-1); }
@@ -95,11 +95,11 @@
 .tree-children { margin-left: 7px; margin-top: var(--tree-space-1); border-left: 1px solid var(--tree-border); padding-left: var(--tree-space-1); display: flex; flex-direction: column; gap: 2px; }
 /* 分界线：侧栏/底栏的操作件走方角像素语言，中央文档与弹窗容器保持柔角（勿一刀切全站砍圆角）。 */
 /* background 显式给面板色：操作钮覆盖层用 background-color: inherit 跟行态同色，不露底下标题。 */
-.tree-row { position: relative; display: flex; align-items: center; gap: var(--tree-space-1); border-left: 2px solid transparent; border-radius: 0; padding-right: var(--tree-space-1); background: var(--tree-bg-panel); transition: background-color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease); }
+.tree-row { position: relative; display: flex; align-items: center; gap: var(--tree-space-1); border-left: 2px solid transparent; border-radius: var(--tree-radius-md); padding-right: var(--tree-space-1); background: var(--tree-bg-panel); transition: background-color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease); }
 .tree-row:hover { background: var(--tree-bg-hover); }
 .tree-row.active { border-left-color: var(--tree-accent); background: var(--tree-bg-active); box-shadow: inset 0 -2px 0 var(--tree-px-grass); }
 .tree-row.is-archived { opacity: 0.65; }
-.tree-node { display: flex; gap: 6px; align-items: center; flex: 1; min-width: 0; text-align: left; background: none; border: none; border-radius: 0; padding: 3px 6px; cursor: pointer; color: inherit; transition: padding-right var(--tree-duration) var(--tree-ease); }
+.tree-node { display: flex; gap: var(--tree-space-2); align-items: center; flex: 1; min-width: 0; text-align: left; background: none; border: none; border-radius: var(--tree-radius-md); padding: var(--tree-space-1) var(--tree-space-2); cursor: pointer; color: inherit; transition: padding-right var(--tree-duration) var(--tree-ease); }
 /* 折叠三角：有子节点才显示，展开时转 90° 朝下；无子节点占位保对齐 */
 .chev { width: 16px; height: 24px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; background: none; border: none; cursor: pointer; color: var(--tree-text-dim); font-size: var(--tree-font-md); line-height: 1; padding: 0; transition: transform var(--tree-duration) var(--tree-ease); }
 .chev.open { transform: rotate(90deg); }
@@ -145,7 +145,7 @@
 /* min-height（非 height）：只兜住横条高度与右侧面板头对齐（见 --tree-tabbar-h），
  * 移动端 .main-tab 的 44px 触控下限仍能撑高本行，不裁内容。 */
 .main-tabs { display: flex; align-items: stretch; gap: 2px; padding: 0 var(--tree-space-5); border-bottom: 1px solid var(--tree-border); background: var(--tree-bg-panel); flex-shrink: 0; min-height: var(--tree-tabbar-h); }
-.main-tab { display: inline-flex; align-items: center; gap: 6px; background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: var(--tree-space-2) var(--tree-space-3); font-size: var(--tree-font-sm); color: var(--tree-text-dim); cursor: pointer; transition: background-color var(--tree-duration) var(--tree-ease), color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease); }
+.main-tab { display: inline-flex; align-items: center; gap: 6px; background: none; border: none; border-bottom: 2px solid transparent; border-radius: var(--tree-radius-md) var(--tree-radius-md) 0 0; padding: var(--tree-space-2) var(--tree-space-3); font-size: var(--tree-font-sm); color: var(--tree-text-dim); cursor: pointer; transition: background-color var(--tree-duration) var(--tree-ease), color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease); }
 .main-tab:hover { color: var(--tree-text-primary); background: var(--tree-bg-hover); }
 .main-tab.is-active { color: var(--tree-text-primary); border-bottom-color: var(--tree-accent); }
 .main-tab-stat { display: inline-flex; gap: var(--tree-space-1); font-family: var(--tree-font-mono); font-size: var(--tree-font-2xs); font-variant-numeric: tabular-nums; }
@@ -259,7 +259,7 @@
 /* 底栏状态位：16px 方块容器；ok／busy／err／off 仍是 StatusBar 挂类的语义钩子（契约不变），
  * 但不再设 background —— 色与形一律由 StatusBlock 出。 */
 .status-dot { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex-shrink: 0; }
-.statusbar select, .statusbar input { font-size: var(--tree-font-xs); color: var(--tree-text-primary); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: 0; padding: 3px var(--tree-space-2); max-width: 220px; }
+.statusbar select, .statusbar input { font-size: var(--tree-font-xs); color: var(--tree-text-primary); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); padding: 3px var(--tree-space-2); max-width: 220px; }
 /* 禁用下拉不派发鼠标事件，pointer-events:none 让悬停落到包装 label 上，其 title 提示才弹得出 */
 .statusbar select:disabled { opacity: 0.45; pointer-events: none; }
 .status-thinking-select { width: auto; }
@@ -362,7 +362,7 @@
 .msg-nav-item.is-active .msg-nav-bar { background: var(--tree-accent); width: 20px; }
 .msg-nav-item:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 2px; }
 /* hover / 键盘聚焦展开：实心面板圆角浮层，条目右对齐全文 */
-.msg-nav:hover, .msg-nav:focus-within { width: auto; min-width: 220px; max-width: 280px; background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: 14px; padding: 10px var(--tree-space-2); gap: 2px; box-shadow: var(--tree-shadow-lg); }
+.msg-nav:hover, .msg-nav:focus-within { width: auto; min-width: 220px; max-width: 280px; background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-xl); padding: 10px var(--tree-space-2); gap: 2px; box-shadow: var(--tree-shadow-lg); }
 .msg-nav:hover .msg-nav-item, .msg-nav:focus-within .msg-nav-item { gap: var(--tree-space-2); padding: 6px 10px 6px var(--tree-space-3); border-radius: var(--tree-radius-lg); }
 .msg-nav:hover .msg-nav-label, .msg-nav:focus-within .msg-nav-label { display: block; flex: 1; min-width: 0; text-align: right; font-size: var(--tree-font-sm); line-height: 1.6; color: var(--tree-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .msg-nav:hover .msg-nav-bar, .msg-nav:focus-within .msg-nav-bar { width: 12px; margin-left: 0; }
@@ -454,7 +454,7 @@
 .fb-row:disabled { opacity: 0.45; cursor: default; }
 .fb-row-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fb-row-arrow { flex: 0 0 auto; color: var(--tree-text-dim); }
-.fb-row-special { color: var(--tree-accent); font-weight: 600; border-bottom: 1px solid var(--tree-border); border-radius: 0; margin-bottom: var(--tree-space-1); }
+.fb-row-special { color: var(--tree-accent); font-weight: 600; border-bottom: 1px solid var(--tree-border); border-radius: var(--tree-radius-sm); margin-bottom: var(--tree-space-1); }
 .fb-more { align-self: flex-start; padding: 4px var(--tree-space-3); background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); color: var(--tree-accent); font: inherit; font-size: var(--tree-font-xs); cursor: pointer; }
 .fb-more:hover:not(:disabled) { background: var(--tree-accent-soft-bg); }
 .fb-hint { padding: 2px var(--tree-space-2); font-size: var(--tree-font-2xs); color: var(--tree-text-dim); }
@@ -462,12 +462,12 @@
 .fb-current { font-family: var(--tree-font-mono); font-size: var(--tree-font-2xs); color: var(--tree-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fb-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tree-space-2); }
 
-/* ---- 移动端（≤768px）：单列主区 + 侧栏抽屉（原 styles/mobile.css，按 §8 归属收回本文件；
+/* ---- 移动端（≤720px）：单列主区 + 侧栏抽屉（原 styles/mobile.css，按 §8 归属收回本文件；
  *  .dialog／.set-input 的移动端规则归 settings.css，.gv-* / .git-* 归 components/git/git.module.css） ---- */
 /* 顶部栏与遮罩只在移动端出现（桌面 display:none 不渲染视觉占位）；桌面布局规则保持原样。 */
 .mobile-topbar { display: none; }
 .sidebar-scrim { display: none; }
-@media (max-width: 768px) {
+@media (max-width: 720px) {
 .app { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
   /* collapsed（抽屉关闭）同样单列：桌面 48px 图标轨规则不适用于移动端。 */
 .app.collapsed { grid-template-columns: 1fr; }
@@ -505,7 +505,7 @@
 .archived-panel-body { max-height: min(38dvh, 320px); }
 }
 /* 触屏窄屏：热区放大（行操作常显已移入下方裸 (hover: none) 块，不再绑宽度）。 */
-@media (max-width: 768px) and (hover: none) {
+@media (max-width: 720px) and (hover: none) {
 .tree-node { padding: 8px 6px; }
 .chev { width: 40px; height: 40px; }
 .status-icon-btn { width: 40px; height: 40px; }
@@ -523,7 +523,7 @@
 .msg-action-btn { min-height: 40px; }
 }
 /* WP9 移动端：toast 让开移动底栏（min-height 44px）且左右各留一档 */
-@media (max-width: 768px) {
+@media (max-width: 720px) {
 .toast { right: var(--tree-space-3); bottom: calc(44px + var(--tree-space-3)); }
 }
 

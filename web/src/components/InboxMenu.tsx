@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { Icon } from "./icons";
 import { useEscapeKey } from "../hooks/useEscapeKey";
 import { branchPath } from "../hooks/useSidebarTree";
 import { getLocale, useT } from "../i18n";
@@ -141,7 +142,7 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
                       aria-label={t("标记已读")}
                       onClick={() => onMarkSeen(item.id)}
                     >
-                      <span aria-hidden="true">✓</span>
+                      <Icon name="check" size={14} />
                     </button>
                   )}
                 </div>

@@ -61,7 +61,7 @@
 .fp-line-text { flex: 1 1 auto; min-width: 0; color: var(--tree-text-primary); }
 
 /* 窄屏：隐藏拖拽分隔条并收窄树宽，给右侧预览留可读空间。 */
-@media (max-width: 768px) {
+@media (max-width: 720px) {
   .files-resizer { display: none; }
   .files-pane-tree { width: 38%; min-width: 110px; }
   .files-pane-tree .wf-pane { padding: var(--tree-space-1); }
