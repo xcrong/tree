@@ -7,6 +7,19 @@ export function parseDoneLabel(text: string): { label: string; ok: boolean | nul
     const done = bg[2].toLowerCase() === "completed";
     return { label: `Background exec ${bg[1]} ${done ? "completed" : "failed"}`, ok: done, id: bg[1] };
   }
+  // sub_btw 侧问：首行固定 SubThread {id} ({title}) side answer[ failed]，锚定整首行匹配。
+  // 成功给中性 ok=null（同 interrupted）：侧问答案只是数据，不能让正文里的 failed/completed 误判颜色。
+  const side = (text.split("\n")[0] ?? "").match(
+    /^SubThread\s+(\S+)\s*[（(]\s*(.*?)\s*[）)]\s+side answer(\s+failed)?\s*$/i,
+  );
+  if (side) {
+    const failed = Boolean(side[3]);
+    return {
+      label: `SubThread ${side[1]} (${side[2]}) side answer${failed ? " failed" : ""}`,
+      ok: failed ? false : null,
+      id: side[1],
+    };
+  }
   const me = text.match(/SubThread\s*(\S+?)\s*[（(]\s*(.*?)\s*[）)]\s*(completed|failed|interrupted)/i);
   if (me) {
     const state = me[3].toLowerCase();
@@ -29,6 +42,12 @@ export function parseDoneBody(text: string): string {
     /<backgroundExecResult[^>]*>([\s\S]*?)<\/backgroundExecResult>(?=\s*(?:Full output log:|Check the artifacts)|\s*$)/i,
   );
   if (bgm) return (bgm[1] ?? "").trim();
+  // sub_btw 侧问答案：先剥 <subThreadSideResult> 外壳只留答案正文（首行状态头与尾部说明不展开给用户）。
+  // 闭合标签后必须接模板尾句（成功）、原因行（失败）或文本终尾才算真闭合，防正文里字面提到闭合标签时假闭合。
+  const side = text.match(
+    /<subThreadSideResult[^>]*>([\s\S]*?)<\/subThreadSideResult>(?=\s*(?:This is a read-only|Side question|$))/i,
+  );
+  if (side) return (side[1] ?? "").trim();
   // 闭合标签后须接 wake 模板句或文本终尾才算真正闭合：正文里字面提到 </subThreadResult> 时，
   // 靠这道 lookahead 跳过假闭合、续读到真闭合（非贪婪匹配会自行扩张）。
   const m = text.match(

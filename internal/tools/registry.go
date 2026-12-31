@@ -125,9 +125,9 @@ func injectCallDescription(t *ToolDef) {
 	}
 }
 
-// NewRegistry 返回内置工具集（read/ls/write/exec/edit/spawn/sub_steer/sub_interrupt/sub_list/grep/find/codemode），均默认放行（无审批）。
+// NewRegistry 返回内置工具集（read/ls/write/exec/edit/spawn/sub_steer/sub_interrupt/sub_list/sub_btw/grep/find/codemode），均默认放行（无审批）。
 // Parameters 字段名必须与 exec.go execute 取法一致（每工具另有 description 首字段，见 injectCallDescription）：
-// read{path,offset,limit}/ls{path,limit}/write{path,content}/exec{cmd,cwd,timeout,background}/edit{path,edits:[{oldText,newText}]}/spawn{title,task,kind}/sub_steer{subthreadId,message}/sub_interrupt{subthreadId}/sub_list{}/grep{pattern,path,glob,ignoreCase,literal,context,limit}/find{pattern,path,limit}/codemode{code}。
+// read{path,offset,limit}/ls{path,limit}/write{path,content}/exec{cmd,cwd,timeout,background}/edit{path,edits:[{oldText,newText}]}/spawn{title,task,kind}/sub_steer{subthreadId,message}/sub_interrupt{subthreadId}/sub_btw{subthreadId,question}/sub_list{}/grep{pattern,path,glob,ignoreCase,literal,context,limit}/find{pattern,path,limit}/codemode{code}。
 func NewRegistry() *Registry {
 	r := &Registry{tools: map[string]ToolDef{}}
 	r.Register(ToolDef{
@@ -224,7 +224,7 @@ func NewRegistry() *Registry {
 	}
 	r.Register(ToolDef{
 		Name:        "spawn",
-		Description: "Start a SubThread and run it automatically: title=short SubThread title (falls back to truncating task), task=task text for the SubThread (required, must state goal/scope/acceptance), kind=worker|explorer|reviewer (default worker). Only creates the SubThread, touches no disk and takes no write lock, treated as read; the child model only uses the SubThreads settings (role defaults, empty inherits the parent Thread model), never pass a model here. One small task per call. The child runs asynchronously and its result is queued: the done block never interrupts your current turn, it arrives as a new turn after this turn ends (one done block per turn), so after spawning end your turn or do work that does not depend on the result — never poll, wait, or invent busywork to stall for it. When the done block arrives you must verify its artifacts with tools and continue to closure, never reply with an empty ack. Control children you spawned with sub_list/sub_steer/sub_interrupt.",
+		Description: "Start a SubThread and run it automatically: title=short SubThread title (falls back to truncating task), task=task text for the SubThread (required, must state goal/scope/acceptance), kind=worker|explorer|reviewer (default worker). Only creates the SubThread, touches no disk and takes no write lock, treated as read; the child model only uses the SubThreads settings (role defaults, empty inherits the parent Thread model), never pass a model here. One small task per call. The child runs asynchronously and its result is queued: the done block never interrupts your current turn, it arrives as a new turn after this turn ends (one done block per turn), so after spawning end your turn or do work that does not depend on the result — never poll, wait, or invent busywork to stall for it. When the done block arrives you must verify its artifacts with tools and continue to closure, never reply with an empty ack. Control children you spawned with sub_list/sub_steer/sub_interrupt/sub_btw.",
 		ReadOnly:    domain.SpawnReadOnly(),
 		Parameters: map[string]any{
 			"type":                 "object",
@@ -274,6 +274,22 @@ func NewRegistry() *Registry {
 				"subthreadId": map[string]any{"type": "string", "description": "Id of your SubThread, as returned by spawn or sub_list"},
 			},
 			"required": []string{"subthreadId"},
+		},
+	})
+	// sub_btw 与 spawn 同门控但只读：只读侧问（等价于在那个子上发一次 /btw），
+	// 不写子 Messages/不 bump 子 Rev，答案稍后以 steer/done 块回来，故按读处理（免审计免写锁）。
+	r.Register(ToolDef{
+		Name:        "sub_btw",
+		Description: "Ask a read-only side question about a SubThread you spawned (equivalent to sending /btw on that SubThread). The question is answered from a snapshot of the SubThread's context with read-only tools only; it does not modify the SubThread and does not disturb its work. Asynchronous: the call returns immediately with {subthreadId, recordId, status}, and the answer arrives later as a steer message (a done block with Args=\"sub_btw\") in your message stream, in the same queue as background exec results — it does not block this turn. Do not poll; ask again only when a decision depends on it. Only your own SubThreads can be asked (see sub_list for ids), and only one side question per SubThread at a time (a second call while one is running is rejected).",
+		ReadOnly:    true,
+		Parameters: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"subthreadId": map[string]any{"type": "string", "description": "Id of your SubThread, as returned by spawn or sub_list"},
+				"question":    map[string]any{"type": "string", "description": "Side question about the SubThread's work; answered read-only from its context snapshot"},
+			},
+			"required": []string{"subthreadId", "question"},
 		},
 	})
 	r.Register(ToolDef{

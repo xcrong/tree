@@ -384,7 +384,7 @@ func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) (r
 	}
 	out, err := json.Marshal(map[string]any{
 		"subthreadId": child.ID, "title": child.Title, "taskId": taskID,
-		"note": "SubThread runs asynchronously; its result is queued and will arrive as a new turn after this turn ends — it will not interrupt this turn. End your turn or do work that does not depend on the result; do not poll or wait. Use sub_list/sub_steer/sub_interrupt to control it.",
+		"note": "SubThread runs asynchronously; its result is queued and will arrive as a new turn after this turn ends — it will not interrupt this turn. End your turn or do work that does not depend on the result; do not poll or wait. Use sub_list/sub_steer/sub_interrupt to control it; sub_btw asks it a read-only side question whose answer arrives the same way.",
 	})
 	if err != nil {
 		return tools.Result{Output: fmt.Sprintf("spawn created SubThread %s but encoding failed: %v", child.ID, err), IsErr: true}

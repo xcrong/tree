@@ -36,6 +36,7 @@ var toolArgShapes = map[string]string{
 	"sub_list":      `{"description":"…"}`,
 	"sub_steer":     `{"description":"…","subthreadId":"…","message":"…"}`,
 	"sub_interrupt": `{"description":"…","subthreadId":"…"}`,
+	"sub_btw":       `{"description":"…","subthreadId":"…","question":"…"}`,
 	"ask_user":      `{"description":"…","question":"…","options":[{"label":"…","description":"…"}],"allowFreeText":false}`,
 	"codemode":      `{"description":"…","code":"<JS snippet>"}`,
 }
@@ -99,6 +100,10 @@ var toolArgAliases = map[string]map[string]string{
 	},
 	"sub_interrupt": {
 		"id": "subthreadId", "threadId": "subthreadId", "subThreadId": "subthreadId", "sub_thread_id": "subthreadId",
+	},
+	"sub_btw": {
+		"id": "subthreadId", "threadId": "subthreadId", "subThreadId": "subthreadId", "sub_thread_id": "subthreadId",
+		"message": "question", "query": "question", "text": "question", "prompt": "question",
 	},
 	"ask_user": {
 		"prompt": "question", "choices": "options",

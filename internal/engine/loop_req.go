@@ -262,7 +262,7 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 	// sub_* 声明口径同 spawn：只给能 spawn 的顶层 worker Thread，逐个尊重禁用配置；
 	// 片段内受理走 codDispatch 的同源特判，父子权限由 runSubControlTool 权威校验。
 	if canSpawn {
-		for _, n := range []string{"sub_list", "sub_steer", "sub_interrupt"} {
+		for _, n := range []string{"sub_list", "sub_steer", "sub_interrupt", "sub_btw"} {
 			if e.isToolDisabled(n) {
 				continue
 			}

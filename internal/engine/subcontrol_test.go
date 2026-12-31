@@ -209,7 +209,7 @@ func TestSubToolsGatingAndReadOnly(t *testing.T) {
 		return out
 	}
 	pn, cn := names(parent.ID), names(child.ID)
-	for _, n := range []string{"spawn", "sub_list", "sub_steer", "sub_interrupt"} {
+	for _, n := range []string{"spawn", "sub_list", "sub_steer", "sub_interrupt", "sub_btw"} {
 		if !pn[n] {
 			t.Fatalf("父 Thread 应看到 %s", n)
 		}
@@ -217,8 +217,8 @@ func TestSubToolsGatingAndReadOnly(t *testing.T) {
 			t.Fatalf("SubThread 不应看到 %s", n)
 		}
 	}
-	if !e.isReadOnly("sub_list") || e.isReadOnly("sub_steer") || e.isReadOnly("sub_interrupt") {
-		t.Fatal("只读口径应为 sub_list=true、sub_steer/sub_interrupt=false")
+	if !e.isReadOnly("sub_list") || e.isReadOnly("sub_steer") || e.isReadOnly("sub_interrupt") || !e.isReadOnly("sub_btw") {
+		t.Fatal("只读口径应为 sub_list/sub_btw=true、sub_steer/sub_interrupt=false")
 	}
 	def, ok := e.registry.Get("spawn")
 	if !ok || !strings.Contains(def.Description, "queued") || !strings.Contains(def.Description, "never interrupts your current turn") {

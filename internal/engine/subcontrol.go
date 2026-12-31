@@ -13,7 +13,7 @@ import (
 	"github.com/xcrong/tree/internal/tools"
 )
 
-// subcontrol.go：主线程控制已派发 SubThread 的工具层（sub_list/sub_steer/sub_interrupt）。
+// subcontrol.go：主线程控制已派发 SubThread 的工具层（sub_list/sub_steer/sub_interrupt/sub_btw）。
 // 引擎能力早已齐备（SteerBlocks 的 PendingSteer 队列、Interrupt 的 cancelDFS、WakeQueue），
 // 缺的只是 agent 工具入口与父子权限校验；三工具分开不合并，参数 schema 极简，弱模型也填不错。
 // 与 spawn 同门控：只下发给能 spawn 的顶层 worker Thread（loop_req），执行点在此再校验一遍。
@@ -23,6 +23,7 @@ var subControlTools = map[string]bool{
 	"sub_list":      true,
 	"sub_steer":     true,
 	"sub_interrupt": true,
+	"sub_btw":       true,
 }
 
 func isSubControlTool(name string) bool { return subControlTools[name] }
@@ -88,6 +89,16 @@ func (e *Engine) runSubControlTool(ctx context.Context, parentID, name, argsJSON
 			return tools.Result{Output: "sub_interrupt requires a subthreadId param (see sub_list)", IsErr: true}
 		}
 		return e.runSubInterruptTool(parentID, strings.TrimSpace(childID))
+	case "sub_btw":
+		childID, err := tools.StringArg(args, "subthreadId", true)
+		if err != nil || strings.TrimSpace(childID) == "" {
+			return tools.Result{Output: "sub_btw requires a subthreadId param (see sub_list)", IsErr: true}
+		}
+		question, err := tools.StringArg(args, "question", true)
+		if err != nil || strings.TrimSpace(question) == "" {
+			return tools.Result{Output: "sub_btw requires a non-empty question param", IsErr: true}
+		}
+		return e.runSubBtwTool(parentID, strings.TrimSpace(childID), question)
 	}
 	return tools.Result{Output: fmt.Sprintf("unknown tool %s", name), IsErr: true}
 }

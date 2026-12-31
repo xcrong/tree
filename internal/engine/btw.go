@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -40,6 +41,18 @@ type btwRun struct {
 	recordID  string
 	turnIndex int
 	cancel    context.CancelFunc
+	// deliverTo 非空 = 本轮是父 Thread 经 sub_btw 发起的只读侧问：终态答案要投回该父 Thread。
+	// 走 PendingSteer 队列（同后台 exec 结果同一条路），绝不走用户面的 SteerBlocks
+	//（那会清草稿、在跑中还会作废父挂着的 ask_user 卡片）。空 = 手工 /btw，零行为变化。
+	deliverTo string
+	// deadline >0 时本轮带后台硬超时（仅 sub_btw 用，手工 /btw 为 0 不设限）。
+	deadline time.Duration
+}
+
+// btwAskOpts 是 askBtw 的内部选项：AskBtw 对外签名不变（HTTP 侧问），sub_btw 走内部入口。
+type btwAskOpts struct {
+	deliverTo string
+	deadline  time.Duration
 }
 
 // /btw 侧问：以 Thread 当下上下文问一个旁路问题，答案只走 SSE 增量与 sidecar 历史
@@ -145,6 +158,11 @@ func (e *Engine) ListBtw(threadID string) ([]domain.BtwRecord, error) {
 // 同 Thread 已有侧问在跑回 ErrConflict。recordID 非空 = 追加到该 topic（前几轮按 user/assistant 重放），
 // 空 = 新 topic。返回已 checkpoint 的 running 记录；答案增量经 thread.btw_delta、终态经 thread.btw_record。
 func (e *Engine) AskBtw(threadID, recordID, question string) (domain.BtwRecord, error) {
+	return e.askBtw(threadID, recordID, question, btwAskOpts{})
+}
+
+// askBtw 是 AskBtw 与 sub_btw 的共用入口：opt 零值等价于一次手工 /btw 侧问。
+func (e *Engine) askBtw(threadID, recordID, question string, opt btwAskOpts) (domain.BtwRecord, error) {
 	q, err := domain.SanitizeBtwQuestion(question)
 	if err != nil {
 		return domain.BtwRecord{}, err
@@ -190,8 +208,15 @@ func (e *Engine) AskBtw(threadID, recordID, question string) (domain.BtwRecord, 
 	rec.Turns = append(rec.Turns, domain.BtwTurn{
 		Question: q, Status: domain.BtwStatusRunning, CreatedAt: now, UpdatedAt: now,
 	})
-	ctx, cancel := context.WithCancel(context.Background())
-	run := &btwRun{recordID: rec.ID, turnIndex: turnIndex, cancel: cancel}
+	// 超时只作用于 sub_btw 起的 run：手工 /btw 没有 deadline，行为与从前一致。
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if opt.deadline > 0 {
+		ctx, cancel = context.WithTimeout(context.Background(), opt.deadline)
+	} else {
+		ctx, cancel = context.WithCancel(context.Background())
+	}
+	run := &btwRun{recordID: rec.ID, turnIndex: turnIndex, cancel: cancel, deliverTo: opt.deliverTo, deadline: opt.deadline}
 	e.btwMu.Lock()
 	if e.btwRuns == nil {
 		e.btwRuns = map[string]*btwRun{}
@@ -414,4 +439,8 @@ func (e *Engine) runBtwTurn(ctx context.Context, threadID string, rec domain.Btw
 		ThreadID: threadID,
 		Payload:  events.BtwRecordPayload{Record: rec},
 	})
+	// 投递放在落盘与摘登之后：父收到的答案与 sidecar/SSE 的终态一致，且此时同子已可再问下一场。
+	if run.deliverTo != "" {
+		e.deliverBtwToParent(threadID, run, rec, status, errText, errors.Is(ctx.Err(), context.DeadlineExceeded))
+	}
 }
