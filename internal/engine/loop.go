@@ -43,6 +43,10 @@ type Engine struct {
 	// 工具执行 goroutine 在此阻塞等 AnswerAsk/作废投递，不占模型轮次；问题本体落盘在
 	// Thread.PendingAsk（刷新/重启恢复的真相），通道只是进程内唤醒。同一 Thread 至多一问。
 	askWaiters map[string]chan askAnswer
+	// visionDenied 记本进程内已被 provider 明确拒图的 provider+model（key 见 vision.go）：
+	// 未声明 vision 的纯文本模型首次发图被拒后降级文本视图并记住，同会话不再重发。
+	// 持 e.mu，懒初始化；不跨重启（重启后至多再撞一次并重新降级）。
+	visionDenied map[string]bool
 	// pauseWake 是暂停请求广播：requestPauseLocked 时 close 并换新，唤醒 ask_user 等待者
 	// 复查自己的暂停态（协作式暂停不掐 ctx，阻塞等待者否则永远等不到边界）。持 e.mu。
 	pauseWake chan struct{}

@@ -55,10 +55,14 @@ func (e *Engine) runCodemodeInner(ctx context.Context, threadID, argsJSON string
 	start := time.Now()
 	// codemode 直接解自身 {code} 结构，不走 tools.ParseArgsMap 的 map 形态入口。
 	var in struct {
-		Code string `json:"code"`
+		Code   string `json:"code"`
+		Script string `json:"script"`
 	}
 	if err := json.Unmarshal([]byte(argsJSON), &in); err != nil {
 		return tools.Result{Output: fmt.Sprintf("codemode: invalid args JSON: %v", err), IsErr: true}
+	}
+	if strings.TrimSpace(in.Code) == "" {
+		in.Code = in.Script
 	}
 	if strings.TrimSpace(in.Code) == "" {
 		return tools.Result{Output: "codemode: code is required", IsErr: true}

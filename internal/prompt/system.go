@@ -56,17 +56,66 @@ func DispatchRules() string {
 		"</dispatch>"
 }
 
-func Rules() string {
-	return "<rules>\n" +
-		"- Reads can be parallel, writes must be serial: issue independent reads together in one round trip and wait for all results before synthesizing; never write overlapping files concurrently in the same checkout.\n" +
-		"- Read before editing: for structural search use ast_grep / ast_outline (validate rules with ast_grep_test and pattern shapes with ast_grep_debug), for plain text use grep (fall back to rg via exec), then inspect with read; small edits use edit (unique match), new files use write; use exec only when a command must run.\n" +
-		"- Paths are anchored at CWD; a missing path defaults to Workspaces[0], cross-repo must be explicit. Tools are NOT confined to the workspace: they run with the user's OS permissions, so any path outside it (including absolute paths, .. and symlinks) is really read or written; keep inside unless the task explicitly needs otherwise, and say so when you write outside.\n" +
-		"- Do not write tests unless there is a bug; on a bug, first lock it with a minimal repro, then fix; default to targeted verification, never full suite by default.\n" +
-		"- Comments explain why only, never restate what; code is the only truth.\n" +
-		"- Unknown changes in the repo may come from another parallel Agent; do not overwrite/rollback, verify with tools when needed.\n" +
-		"- Use the builtin editors, ban python/Worktree; no commit/push/tag without explicit permission, leave changes uncommitted for confirmation.\n" +
-		"- Reply concisely, always with explicit file paths.\n" +
-		"</rules>"
+// Rules 按本 turn 实际下发的工具名裁剪：只读子线程（explorer/reviewer/btw）不再看到
+// 自己没有的写工具名（提示词提及无权工具会诱发无效调用）。names 为空时按全量口径
+// （兼容旧调用方）；调用方应传与 ToolsSection 相同的 names。
+func Rules(names []string) string {
+	has := func(n string) bool {
+		if len(names) == 0 {
+			return true
+		}
+		for _, x := range names {
+			if x == n {
+				return true
+			}
+		}
+		return false
+	}
+	canWrite := has("edit") || has("write") || has("exec")
+	var b strings.Builder
+	b.WriteString("<rules>\n")
+	b.WriteString("- Reads can be parallel, writes must be serial: issue independent reads together in one round trip and wait for all results before synthesizing; never write overlapping files concurrently in the same checkout.\n")
+	// 检索/编辑一行按实际工具拼：缺哪类就不点名哪类。
+	var how []string
+	if has("ast_grep") || has("ast_outline") {
+		how = append(how, "for structural search use ast_grep / ast_outline (validate rules with ast_grep_test and pattern shapes with ast_grep_debug)")
+	}
+	if has("grep") {
+		if has("exec") {
+			how = append(how, "for plain text use grep (fall back to rg via exec)")
+		} else {
+			how = append(how, "for plain text use grep")
+		}
+	}
+	if has("read") {
+		how = append(how, "then inspect with read")
+	}
+	if has("edit") {
+		how = append(how, "small edits use edit (unique match)")
+	}
+	if has("write") {
+		how = append(how, "new files use write")
+	}
+	if has("exec") {
+		how = append(how, "use exec only when a command must run")
+	}
+	if len(how) > 0 {
+		b.WriteString("- Read before editing: " + strings.Join(how, ", ") + ".\n")
+	}
+	if canWrite {
+		b.WriteString("- Paths are anchored at CWD; a missing path defaults to Workspaces[0], cross-repo must be explicit. Tools are NOT confined to the workspace: they run with the user's OS permissions, so any path outside it (including absolute paths, .. and symlinks) is really read or written; keep inside unless the task explicitly needs otherwise, and say so when you write outside.\n")
+	} else {
+		b.WriteString("- Paths are anchored at CWD; a missing path defaults to Workspaces[0], cross-repo must be explicit. Tools are NOT confined to the workspace: they run with the user's OS permissions, so any path outside it (including absolute paths, .. and symlinks) is really read; keep inside unless the task explicitly needs otherwise.\n")
+	}
+	b.WriteString("- Do not write tests unless there is a bug; on a bug, first lock it with a minimal repro, then fix; default to targeted verification, never full suite by default.\n")
+	b.WriteString("- Comments explain why only, never restate what; code is the only truth.\n")
+	b.WriteString("- Unknown changes in the repo may come from another parallel Agent; do not overwrite/rollback, verify with tools when needed.\n")
+	if has("edit") || has("write") {
+		b.WriteString("- Use the builtin editors, ban python/Worktree; no commit/push/tag without explicit permission, leave changes uncommitted for confirmation.\n")
+	}
+	b.WriteString("- Reply concisely, always with explicit file paths.\n")
+	b.WriteString("</rules>")
+	return b.String()
 }
 
 // Cwd is the trailing current-working-directory line: multiple repos joined by commas; empty

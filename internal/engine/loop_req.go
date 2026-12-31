@@ -112,8 +112,10 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 	} else {
 		prov, reqModel = e.resolveSubBinding(domain.SubThread{ID: threadID, Kind: kind, ParentThreadID: parentThreadID})
 	}
-	// 视觉能力只认档案显式 vision = true；未知/文本模型一律走有界文本视图。
-	vision := providers.SupportsVision(prov, reqModel)
+	// 视觉能力口径与 providers.SupportsVision 一致：档案显式 vision=false 才关，
+	// 未声明默认支持（不按模型名猜）；但本进程内已被 provider 明确拒图过的
+	// provider+model 记入 visionDenied，此后一律走文本视图，不再每轮撞一次。
+	vision := providers.SupportsVision(prov, reqModel) && !e.visionDeniedFor(prov, reqModel)
 	// 连续压缩时窗口内可能有多个归档头块；最新归档的 Source 已累计此前全部归档，
 	// 只展开时间序最后一个，避免前次归档重复出现并耗尽单次请求预算。
 	lastArchiveHead := -1
@@ -160,6 +162,11 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 				}
 			}
 			if blk.Kind == "image" {
+				if !vision {
+					// 非视觉模型（含拒图降级后）：图片块降为文本占位，不把图发给纯文本模型打挂整轮。
+					pm.Blocks = append(pm.Blocks, providers.Block{Kind: "text", Text: "(image omitted: this model does not support vision)"})
+					continue
+				}
 				// image 块只存引用（Name=attID）：此处预读拼成 provider 可消费的 data URL，
 				// 塞 Args（data:<mime>;base64,<b64>），Text 留空，Kind 保持 image，
 				// 供下一轮三转换器直接用，不把盘路径漏进 provider。读不到则跳过该块。
@@ -287,7 +294,7 @@ func (e *Engine) buildReqCore(threadID, effortOverride string, btwOnly bool) (*p
 	if canSpawn {
 		dispatch = prompt.DispatchRules()
 	}
-	if sys := prompt.Assemble(prompt.Preamble(isThread, kind), prompt.ToolsSection(names), codemodeSection, dispatch, prompt.Rules(), prompt.LoadInstructions(workspaces), prompt.LoadSkills(workspaces), prompt.LoadCommands(workspaces), prompt.Cwd(workspaces)); sys != "" {
+	if sys := prompt.Assemble(prompt.Preamble(isThread, kind), prompt.ToolsSection(names), codemodeSection, dispatch, prompt.Rules(names), prompt.LoadInstructions(workspaces), prompt.LoadSkills(workspaces), prompt.LoadCommands(workspaces), prompt.Cwd(workspaces)); sys != "" {
 		out = append([]providers.Message{{
 			Role:   "system",
 			Blocks: []providers.Block{{Kind: "text", Text: sys}},

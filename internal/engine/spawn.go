@@ -342,6 +342,7 @@ func (e *Engine) runSpawnTool(ctx context.Context, parentID, argsJSON string) (r
 		})
 	}()
 	args, perr := tools.ParseArgsMap(argsJSON)
+	tools.NormalizeArgs("spawn", args)
 	if perr != nil {
 		return tools.Result{Output: fmt.Sprintf("Tool args are not JSON: %v", perr), IsErr: true}
 	}

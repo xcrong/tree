@@ -37,6 +37,7 @@ func ParseBackgroundExec(argsJSON string) (BackgroundExecSpec, error) {
 	if err != nil {
 		return BackgroundExecSpec{}, fmt.Errorf("Tool args are not JSON: %w", err)
 	}
+	NormalizeArgs("exec", args)
 	bg, err := boolArg(args, "background")
 	if err != nil {
 		return BackgroundExecSpec{}, err
@@ -73,7 +74,7 @@ func parseBgTimeout(args map[string]any) (time.Duration, error) {
 		return execBgDefaultTimeout, nil
 	}
 	if secs <= 0 {
-		return 0, fmt.Errorf("timeout needs a positive number of seconds")
+		return 0, argErrf("timeout needs a positive number of seconds")
 	}
 	d := time.Duration(secs * float64(time.Second))
 	if d > execBgMaxTimeout {

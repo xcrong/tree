@@ -180,8 +180,8 @@ func CountOutputLines(s string) int {
 	return n
 }
 
-// buildSpillResult 从预览切出首/尾窗口并拼路径尾注：exec 留尾部（错误在尾部），
-// 其余工具留头部（读文件/搜索命中从头看更有用）。切字节时尽量对齐行边界，
+// buildSpillResult 从预览切出窗口并拼路径尾注：非 exec 工具留头部
+// （读文件/搜索命中从头看更有用）；exec 走 buildHeadTailResult 头+尾双窗。切字节时尽量对齐行边界，
 // 并在追加尾注后把最终文本收敛回 64KB 以内。
 func buildSpillResult(preview, path string, totalBytes int64, totalLines int, tail, capped bool) string {
 	// 尾部窗口是从完整输出中间切出来的，起点可能是半行：跳到下一个换行后再展示。
@@ -262,6 +262,57 @@ func buildSpillResult(preview, path string, totalBytes int64, totalLines int, ta
 	return preview + "\n" + note
 }
 
+// buildHeadTailResult 是 exec 长输出的头+尾双窗预览：头 1/3 保住第一处错误/命令回显，
+// 尾 2/3 保住最后错误与退出尾注（Oppi 实测单端截断丢首错）。head/tail 为已保留的
+// 头尾原文（可能重叠，调用方保证 total 更大才走这里）；中间以省略行分隔，
+// 尾注说明头尾保留与全文路径。
+func buildHeadTailResult(head, tail, path string, totalBytes int64, totalLines int, capped bool) string {
+	headBudget := ToolOutputMaxBytes / 3
+	tailBudget := ToolOutputMaxBytes - headBudget - 512 // 留尾注余量
+	if len(head) > headBudget {
+		head = head[:headBudget]
+		if i := strings.LastIndexByte(head, '\n'); i > 0 {
+			head = head[:i]
+		}
+	}
+	// 尾窗起点可能是半行：跳到下一个换行。
+	if i := strings.IndexByte(tail, '\n'); i >= 0 && i+1 < len(tail) && totalBytes > int64(len(tail)) {
+		tail = tail[i+1:]
+	}
+	if len(tail) > tailBudget {
+		start := len(tail) - tailBudget
+		if i := strings.IndexByte(tail[start:], '\n'); i >= 0 {
+			start += i + 1
+		}
+		tail = tail[start:]
+	}
+	headLines := strings.Split(head, "\n")
+	if maxHead := ToolOutputMaxLines / 3; len(headLines) > maxHead {
+		head = strings.Join(headLines[:maxHead], "\n")
+	}
+	tailLines := strings.Split(tail, "\n")
+	if maxTail := ToolOutputMaxLines - ToolOutputMaxLines/3; len(tailLines) > maxTail {
+		tail = strings.Join(tailLines[len(tailLines)-maxTail:], "\n")
+	}
+	shownHead, shownTail := CountOutputLines(head), CountOutputLines(tail)
+	omitted := totalLines - shownHead - shownTail
+	if omitted < 0 {
+		omitted = 0
+	}
+	preview := head + fmt.Sprintf("\n...[%d lines omitted]...\n", omitted) + tail
+	note := fmt.Sprintf("...[Output truncated: showing first %d and last %d of %d lines (%d of %d bytes)]",
+		shownHead, shownTail, totalLines, len(head)+len(tail), totalBytes)
+	if path != "" {
+		if capped {
+			note += fmt.Sprintf("\n...[spill file capped at %d bytes; later output omitted]", ToolOutputMaxSpillBytes)
+		}
+		note += "\n" + spillNoteTag + path + "\nUse read with offset/limit or grep on the full output file to continue."
+	} else {
+		note += "\n...[full output could not be saved]"
+	}
+	return preview + "\n" + note
+}
+
 // TrimToolOutput 是引擎统一收口：超 64KB/2000 行的工具结果先把全文写盘，
 // 再回预览 + full output 路径。alreadySpilled 由工具结果的结构化标记传入
 // （exec/codemode 自己已流式落盘），不再靠正文 Contains 猜，避免正文含
@@ -283,7 +334,18 @@ func TrimToolOutput(dir, callID, toolName, output string, alreadySpilled bool) s
 	if p, c, err := spillOutput(dir, callID, output); err == nil {
 		path, capped = p, c
 	}
-	return buildSpillResult(output, path, int64(len(output)), CountOutputLines(output), toolName == "exec", capped)
+	if toolName == "exec" {
+		head := output
+		if len(head) > ToolOutputMaxBytes/3 {
+			head = head[:ToolOutputMaxBytes/3]
+		}
+		tail := output
+		if len(tail) > ToolOutputMaxBytes {
+			tail = tail[len(tail)-ToolOutputMaxBytes:]
+		}
+		return buildHeadTailResult(head, tail, path, int64(len(output)), CountOutputLines(output), capped)
+	}
+	return buildSpillResult(output, path, int64(len(output)), CountOutputLines(output), false, capped)
 }
 
 // spillWriter 是 spill 文件的最小接口，便于测试注入 Sync/Close 失败。
@@ -305,10 +367,15 @@ var openSpillFn = func(dir, callID string) (spillWriter, string, error) {
 // execOutputWriter 流式收 exec 输出：内存只留最后 64KB，超过字节/行数上限即把
 // 前缀与后续写入 spill 文件，避免 CombinedOutput 把超大输出全量驻留内存。
 type execOutputWriter struct {
-	mu          sync.Mutex
-	dir         string
-	name        string
-	tail        []byte
+	mu   sync.Mutex
+	dir  string
+	name string
+	head []byte
+	tail []byte
+	// 进度条折叠状态：cur 是当前视觉行（\r 覆盖只留最后一帧），pendCR 表示上一字节是 \r
+	// 待下一字节判 CRLF 还是覆盖。折叠在计数/落盘之前，进度帧不占行数预算。
+	cur         []byte
+	pendCR      bool
 	total       int64
 	newlines    int64
 	spill       spillWriter
@@ -389,12 +456,51 @@ func (w *execOutputWriter) writeSpillLocked(p []byte) {
 	}
 }
 
+// Write 先过进度条折叠（\r 覆盖行只留最后一帧，CRLF 正常换行），再进计数/落盘。
 func (w *execOutputWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.finished {
 		return len(p), nil
 	}
+	for _, b := range p {
+		if w.pendCR {
+			w.pendCR = false
+			if b == '\n' {
+				w.emitLineLocked(true)
+				continue
+			}
+			w.cur = w.cur[:0] // \r 覆盖：丢弃当前视觉行，只留最后一帧
+		}
+		switch b {
+		case '\r':
+			w.pendCR = true
+		case '\n':
+			w.emitLineLocked(true)
+		default:
+			w.cur = append(w.cur, b)
+			if len(w.cur) > ToolOutputMaxBytes {
+				// 超长单行（minified 等）不再等覆盖语义，先刷出防内存膨胀。
+				w.writeCollapsedLocked(w.cur)
+				w.cur = w.cur[:0]
+			}
+		}
+	}
+	return len(p), nil
+}
+
+// emitLineLocked 把当前视觉行刷入下游（withNL 时带换行）。
+func (w *execOutputWriter) emitLineLocked(withNL bool) {
+	if withNL {
+		w.writeCollapsedLocked(append(w.cur, '\n'))
+	} else if len(w.cur) > 0 {
+		w.writeCollapsedLocked(w.cur)
+	}
+	w.cur = w.cur[:0]
+}
+
+// writeCollapsedLocked 收折叠后的输出：计数、溢出落盘、头尾保留。
+func (w *execOutputWriter) writeCollapsedLocked(p []byte) {
 	w.total += int64(len(p))
 	w.newlines += int64(bytes.Count(p, []byte{'\n'}))
 	overflow := w.total > ToolOutputMaxBytes || w.lineCountAfterLocked(p) > ToolOutputMaxLines
@@ -411,11 +517,17 @@ func (w *execOutputWriter) Write(p []byte) (int, error) {
 	if w.spill != nil {
 		w.writeSpillLocked(p)
 	}
+	if len(w.head) < ToolOutputMaxBytes/3 {
+		need := ToolOutputMaxBytes/3 - len(w.head)
+		if need > len(p) {
+			need = len(p)
+		}
+		w.head = append(w.head, p[:need]...)
+	}
 	w.tail = append(w.tail, p...)
 	if len(w.tail) > ToolOutputMaxBytes {
 		w.tail = w.tail[len(w.tail)-ToolOutputMaxBytes:]
 	}
-	return len(p), nil
 }
 
 func (w *execOutputWriter) WriteString(s string) (int, error) {
@@ -425,12 +537,15 @@ func (w *execOutputWriter) WriteString(s string) (int, error) {
 func (w *execOutputWriter) written() int64 {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.total
+	return w.total + int64(len(w.cur))
 }
 
 func (w *execOutputWriter) endsWithNewline() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if len(w.cur) > 0 || w.pendCR {
+		return false
+	}
 	return len(w.tail) == 0 || w.tail[len(w.tail)-1] == '\n'
 }
 
@@ -449,6 +564,8 @@ func (w *execOutputWriter) finish() string {
 		return w.result
 	}
 	w.finished = true
+	w.pendCR = false
+	w.emitLineLocked(false)
 	path := w.spillPath
 	if w.spill != nil {
 		serr := w.spill.Sync()
@@ -470,6 +587,6 @@ func (w *execOutputWriter) finish() string {
 		w.result = string(w.tail)
 		return w.result
 	}
-	w.result = buildSpillResult(string(w.tail), path, w.total, lines, true, w.spillCapped)
+	w.result = buildHeadTailResult(string(w.head), string(w.tail), path, w.total, lines, w.spillCapped)
 	return w.result
 }

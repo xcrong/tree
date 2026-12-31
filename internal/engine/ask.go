@@ -66,6 +66,12 @@ func parseAskArgs(argsJSON string) (question string, options []domain.AskOption,
 		} `json:"options"`
 		AllowFreeText bool `json:"allowFreeText"`
 	}
+	if m, e := tools.ParseArgsMap(argsJSON); e == nil && m != nil {
+		tools.NormalizeArgs("ask_user", m)
+		if b, e2 := json.Marshal(m); e2 == nil {
+			argsJSON = string(b)
+		}
+	}
 	if e := json.Unmarshal([]byte(argsJSON), &raw); e != nil {
 		return "", nil, false, fmt.Errorf("ask_user args are not valid JSON: %v", e)
 	}

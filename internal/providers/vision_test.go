@@ -130,3 +130,35 @@ func TestVisionFromModalities(t *testing.T) {
 		}
 	}
 }
+
+// TestIsImageRejection 守拒图判定：点名图片+不支持语义才算，普通错误不误判。
+func TestIsImageRejection(t *testing.T) {
+	yes := []string{
+		"400: this model does not support image input",
+		"image_url is not supported by this model",
+		"vision is unsupported for text-only model",
+		"invalid image: multimodal not supported",
+	}
+	for _, s := range yes {
+		if !IsImageRejection(errString(s)) {
+			t.Errorf("应判拒图: %q", s)
+		}
+	}
+	no := []string{
+		"400: invalid request, missing field messages",
+		"image file too large, max 20MB",
+		"rate limit exceeded",
+	}
+	for _, s := range no {
+		if IsImageRejection(errString(s)) {
+			t.Errorf("不应判拒图: %q", s)
+		}
+	}
+	if IsImageRejection(nil) {
+		t.Error("nil 不应判拒图")
+	}
+}
+
+type errString string
+
+func (e errString) Error() string { return string(e) }

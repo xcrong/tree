@@ -87,7 +87,13 @@ func runWrite(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, 
 	if err != nil {
 		return Result{IsErr: true}, err
 	}
+	var oldContent string
+	existed := false
 	err = withFileMutationQueues([]string{abs}, func() error {
+		// 覆盖前在队列内读旧内容回 diff：模型不用回读确认写对没有（Oppi 实测回读率差一倍）。
+		if raw, rerr := os.ReadFile(abs); rerr == nil {
+			oldContent, existed = string(raw), true
+		}
 		// 不在 ctx 取消事件里直接报错：那会先放开队列，而磁盘写可能仍在收尾。
 		// 每个 await 之后检查，语义一致且队列锁持有到操作结束。
 		if err := aborted(ctx); err != nil {
@@ -109,5 +115,28 @@ func runWrite(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, 
 	if err != nil {
 		return Result{IsErr: true}, err
 	}
-	return Result{Output: fmt.Sprintf("Successfully wrote to %s", p)}, nil
+	return Result{Output: formatWriteOutput(p, oldContent, content, existed)}, nil
+}
+
+// formatWriteOutput 回报字节/行数；新建明说新建，覆盖回 diff（大文件只报数不回 diff，防上下文爆炸）。
+func formatWriteOutput(p, oldContent, content string, existed bool) string {
+	lines := CountOutputLines(content)
+	if !existed {
+		return fmt.Sprintf("Successfully wrote to %s (new file, %d bytes, %d lines)", p, len(content), lines)
+	}
+	head := fmt.Sprintf("Successfully wrote to %s (overwrote existing file, %d bytes, %d lines; was %d bytes)", p, len(content), lines, len(oldContent))
+	if oldContent == content {
+		return head + "\nContent unchanged."
+	}
+	const writeDiffMaxBytes = 256 << 10
+	if len(oldContent) > writeDiffMaxBytes || len(content) > writeDiffMaxBytes {
+		return head + "\nDiff omitted: file too large."
+	}
+	ediff := generateEditDiff(p, oldContent, content, []textReplacement{{matchIndex: 0, matchLength: len(oldContent), newText: content}}, editDefaultContextLines)
+	diff := ediff.diff
+	const writeDiffMaxChars = 8000
+	if len(diff) > writeDiffMaxChars {
+		diff = diff[:writeDiffMaxChars] + "\n...[diff truncated]"
+	}
+	return head + "\nDiff:\n" + diff
 }

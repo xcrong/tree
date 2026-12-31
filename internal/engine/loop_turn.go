@@ -284,6 +284,17 @@ func (s *turnState) streamWithRetry(req *providers.ChatReq) (providerResult, boo
 			return res, true
 		}
 		slog.Warn("runLoop provider 失败", "thread", threadID, "task", taskID, "iter", s.iter+1, "attempt", attempt+1, "provElapsed", time.Since(provStart), "elapsed", time.Since(s.loopStart), "err", logging.ErrText(res.err, 500))
+		// 拒图降级：未声明 vision 的纯文本模型首次发图被明确拒绝时，记住结论、
+		// 以文本视图重建请求重试一次，保住整轮；此后 buildReqCore 直接走文本视图。
+		if reqHasImages(req) && providers.IsImageRejection(res.err) && !e.visionDeniedFor(s.prov, req.Model) {
+			e.markVisionDenied(s.prov, req.Model)
+			if rebuilt, rerr := e.buildReqErrWithEffort(threadID, s.effortOverride); rerr == nil && rebuilt != nil {
+				slog.Warn("runLoop 模型拒图，降级文本视图重试", "thread", threadID, "task", taskID, "model", req.Model)
+				*req = *rebuilt
+				attempt--
+				continue
+			}
+		}
 		if !policy.Enabled || !providers.IsRetryable(res.err) || retryBlockedByOverflow(res.err) {
 			slog.Warn("runLoop provider 不可重试", "thread", threadID, "task", taskID, "iter", s.iter+1, "attempt", attempt+1, "err", logging.ErrText(res.err, 300))
 			break

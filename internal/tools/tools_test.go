@@ -59,7 +59,7 @@ func TestAllKindsAllTools(t *testing.T) {
 			t.Fatalf("%s exec 应直跑: %v %q", k, err, r.Output)
 		}
 		r, err = Execute(context.Background(), th, "write", `{"path":"sub/b.txt","content":"wrote"}`)
-		if err != nil || r.Output != "Successfully wrote to sub/b.txt" {
+		if err != nil || !strings.HasPrefix(r.Output, "Successfully wrote to sub/b.txt") {
 			t.Fatalf("%s write 应直跑: %v %q", k, err, r.Output)
 		}
 		data, rerr := os.ReadFile(filepath.Join(th.Workspaces[0].Path, "sub", "b.txt"))

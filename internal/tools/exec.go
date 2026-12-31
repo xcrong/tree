@@ -88,6 +88,15 @@ func dispatch(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, 
 	if err != nil {
 		return Result{}, fmt.Errorf("Tool args are not JSON: %w", err)
 	}
+	NormalizeArgs(toolName, args)
+	res, err := dispatchNormalized(ctx, ws, cwdFn, toolName, args)
+	if err != nil && IsArgError(err) {
+		err = fmt.Errorf("%w%s", err, ArgShapeTail(toolName))
+	}
+	return res, err
+}
+
+func dispatchNormalized(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, error), toolName string, args map[string]any) (Result, error) {
 	switch toolName {
 	case "read":
 		p, err := stringArg(args, "path", true)
@@ -293,7 +302,7 @@ func enumArg(args map[string]any, key, def string, allowed ...string) (string, e
 			return v, nil
 		}
 	}
-	return "", fmt.Errorf("%s must be one of %s, got %q", key, strings.Join(allowed, "|"), v)
+	return "", argErrf("%s must be one of %s, got %q", key, strings.Join(allowed, "|"), v)
 }
 
 // argKeyList 回显本次调用实际带的参数键（排序、逗号分隔）：模型最常见的错是键名猜错
@@ -315,23 +324,23 @@ func argKeyList(args map[string]any) string {
 func stringArg(args map[string]any, key string, required bool) (string, error) {
 	if args == nil {
 		if required {
-			return "", fmt.Errorf("%s needs a string, missing (got keys: %s)", key, argKeyList(args))
+			return "", argErrf("%s needs a string, missing (got keys: %s)", key, argKeyList(args))
 		}
 		return "", nil
 	}
 	v, ok := args[key]
 	if !ok || v == nil {
 		if required {
-			return "", fmt.Errorf("%s needs a string, missing (got keys: %s)", key, argKeyList(args))
+			return "", argErrf("%s needs a string, missing (got keys: %s)", key, argKeyList(args))
 		}
 		return "", nil
 	}
 	s, ok := v.(string)
 	if !ok {
-		return "", fmt.Errorf("%s needs a string, got %T", key, v)
+		return "", argErrf("%s needs a string, got %T", key, v)
 	}
 	if required && strings.TrimSpace(s) == "" && (key == "path" || key == "cmd" || key == "pattern") {
-		return "", fmt.Errorf("%s is empty", key)
+		return "", argErrf("%s is empty", key)
 	}
 	return s, nil
 }
@@ -379,11 +388,11 @@ func numberArg(args map[string]any, key string) (float64, bool, error) {
 	case json.Number:
 		f, err := x.Float64()
 		if err != nil {
-			return 0, true, fmt.Errorf("%s needs a number, got %s", key, x.String())
+			return 0, true, argErrf("%s needs a number, got %s", key, x.String())
 		}
 		return f, true, nil
 	default:
-		return 0, true, fmt.Errorf("%s needs a number, got %T", key, v)
+		return 0, true, argErrf("%s needs a number, got %T", key, v)
 	}
 }
 
@@ -399,7 +408,7 @@ func boolArg(args map[string]any, key string) (bool, error) {
 	}
 	b, ok := v.(bool)
 	if !ok {
-		return false, fmt.Errorf("%s needs a bool, got %T", key, v)
+		return false, argErrf("%s needs a bool, got %T", key, v)
 	}
 	return b, nil
 }

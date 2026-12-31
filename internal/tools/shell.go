@@ -23,7 +23,7 @@ import (
 // （&/nohup/serve 后台一律清理，长驻进程走终端）。熔断尾注带 skipped 计数，单条失败带 [exit N] 等尾注。
 func runExecFor(ctx context.Context, ws []domain.Workspace, cwdFn func() (string, error), cmd, cwd string, timeout time.Duration) (Result, error) {
 	if strings.TrimSpace(cmd) == "" {
-		return Result{IsErr: true}, fmt.Errorf("cmd is empty")
+		return Result{IsErr: true}, argErrf("cmd is empty")
 	}
 	dir, err := resolveExecCwd(ws, cwdFn, cwd)
 	if err != nil {
@@ -175,19 +175,19 @@ func resolveExecCwd(ws []domain.Workspace, cwdFn func() (string, error), cwd str
 func parseExecCmd(args map[string]any) ([]string, error) {
 	if t, ok := args["cmd"].([]any); ok {
 		if len(t) == 0 {
-			return nil, fmt.Errorf("cmd is empty")
+			return nil, argErrf("cmd is empty")
 		}
 		if len(t) > execMaxCmds {
-			return nil, fmt.Errorf("cmd array too long (%d), max %d", len(t), execMaxCmds)
+			return nil, argErrf("cmd array too long (%d), max %d", len(t), execMaxCmds)
 		}
 		out := make([]string, 0, len(t))
 		for i, e := range t {
 			s, ok := e.(string)
 			if !ok {
-				return nil, fmt.Errorf("cmd[%d] needs a string, got %T", i, e)
+				return nil, argErrf("cmd[%d] needs a string, got %T", i, e)
 			}
 			if strings.TrimSpace(s) == "" {
-				return nil, fmt.Errorf("cmd[%d] is empty", i)
+				return nil, argErrf("cmd[%d] is empty", i)
 			}
 			out = append(out, s)
 		}
@@ -203,7 +203,7 @@ func parseExecCmd(args map[string]any) ([]string, error) {
 		var arr []string
 		if err := json.Unmarshal([]byte(trimmed), &arr); err == nil && len(arr) > 0 {
 			if len(arr) > execMaxCmds {
-				return nil, fmt.Errorf("cmd array too long (%d), max %d", len(arr), execMaxCmds)
+				return nil, argErrf("cmd array too long (%d), max %d", len(arr), execMaxCmds)
 			}
 			valid := true
 			for _, s := range arr {
@@ -231,7 +231,7 @@ func parseExecTimeout(args map[string]any) (time.Duration, error) {
 		return defaultExecTimeout(), nil
 	}
 	if secs <= 0 {
-		return 0, fmt.Errorf("timeout needs a positive number of seconds")
+		return 0, argErrf("timeout needs a positive number of seconds")
 	}
 	d := time.Duration(secs * float64(time.Second))
 	if d > execMaxTimeout {

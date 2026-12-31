@@ -65,6 +65,7 @@ func (e *Engine) runSubControlTool(ctx context.Context, parentID, name, argsJSON
 		})
 	}()
 	args, perr := tools.ParseArgsMap(argsJSON)
+	tools.NormalizeArgs(name, args)
 	if perr != nil {
 		return tools.Result{Output: fmt.Sprintf("Tool args are not JSON: %v", perr), IsErr: true}
 	}
