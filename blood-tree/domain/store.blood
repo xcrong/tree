@@ -171,7 +171,7 @@ pub fn set_thread_status(thread_id: u64, status: str) needs { std.sys.Fs, std.sy
     let state = load_state()
     for t in state.threads {
         if t.id == thread_id {
-            put_thread(Thread { id: t.id, branch_id: t.branch_id, title: t.title.clone(), kind: t.kind.clone(), parent_id: t.parent_id, archived: t.archived, status: status.clone(), model: t.model.clone() })
+            put_thread(Thread { id: t.id, branch_id: t.branch_id, title: t.title.clone(), kind: t.kind.clone(), parent_id: t.parent_id, archived: t.archived, status: status.clone(), model: t.model.clone(), profile: t.profile.clone(), effort: t.effort.clone() })
         }
     }
     append_event("status", thread_id, status)
@@ -243,13 +243,45 @@ pub fn load_state() -> State needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
             if old.next_id > 1 { kv_put("meta/next_id", "${old.next_id}") }
         }
     }
+    let usage: Vec<Usage> = []
+    let usage_in: u64 = 0
+    let usage_out: u64 = 0
+    for raw in kv_scan("usage/") {
+        let u = std.json.decode<Usage>(raw) catch { _ => continue }
+        usage_in = usage_in + u.in_tokens
+        usage_out = usage_out + u.out_tokens
+        usage.push(u)
+    }
+    let usage_calls = usage.len()
+    loop {
+        if usage.len() <= 200 { break }
+        let trimmed: Vec<Usage> = []
+        for i in 1..usage.len() { trimmed.push(usage[i].clone()) }
+        usage = trimmed
+    }
     let raw_settings = load_settings()
+    let masked_profiles: Vec<Profile> = []
+    for p in raw_settings.profiles {
+        masked_profiles.push(Profile {
+            name: p.name.clone(),
+            protocol: p.protocol.clone(),
+            base_url: p.base_url.clone(),
+            api_key: "",
+            model: p.model.clone(),
+            effort: p.effort.clone(),
+            has_key: p.api_key.len() > 0,
+        })
+    }
     let masked = Settings {
         base_url: raw_settings.base_url.clone(),
         api_key: "",
         model: raw_settings.model.clone(),
         lang: raw_settings.lang.clone(),
         has_key: raw_settings.api_key.len() > 0 || cfg("BLOOD_TREE_API_KEY", "").len() > 0,
+        profiles: masked_profiles,
+        active_profile: raw_settings.active_profile.clone(),
+        mcp_servers: raw_settings.mcp_servers.clone(),
+        compact_tokens: raw_settings.compact_tokens,
     }
     State {
         branches: branches,
@@ -266,6 +298,10 @@ pub fn load_state() -> State needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
         model: eff_cfg("BLOOD_TREE_MODEL", "gpt-4o-mini"),
         version: VERSION,
         event_seq: event_seq(),
+        usage: usage,
+        usage_in: usage_in,
+        usage_out: usage_out,
+        usage_calls: usage_calls,
     }
 }
 
@@ -298,7 +334,7 @@ pub fn archive_branch(id: u64, archived: bool) needs { std.sys.Fs, std.sys.Env, 
     if archived {
         for t in state.threads {
             if t.branch_id == id && !t.archived {
-                put_thread(Thread { id: t.id, branch_id: t.branch_id, title: t.title.clone(), kind: t.kind.clone(), parent_id: t.parent_id, archived: true, status: t.status.clone(), model: t.model.clone() })
+                put_thread(Thread { id: t.id, branch_id: t.branch_id, title: t.title.clone(), kind: t.kind.clone(), parent_id: t.parent_id, archived: true, status: t.status.clone(), model: t.model.clone(), profile: t.profile.clone(), effort: t.effort.clone() })
             }
         }
     }
@@ -309,7 +345,7 @@ pub fn archive_thread(id: u64, archived: bool) needs { std.sys.Fs, std.sys.Env, 
     let state = load_state()
     for t in state.threads {
         if t.id == id || (archived && t.parent_id == id) {
-            put_thread(Thread { id: t.id, branch_id: t.branch_id, title: t.title.clone(), kind: t.kind.clone(), parent_id: t.parent_id, archived: archived, status: t.status.clone(), model: t.model.clone() })
+            put_thread(Thread { id: t.id, branch_id: t.branch_id, title: t.title.clone(), kind: t.kind.clone(), parent_id: t.parent_id, archived: archived, status: t.status.clone(), model: t.model.clone(), profile: t.profile.clone(), effort: t.effort.clone() })
         }
     }
     append_event("archive", id, "thread")
@@ -345,7 +381,7 @@ pub fn rename(id: u64, kind: str, name: str) needs { std.sys.Fs, std.sys.Env, st
     } else {
         for t in state.threads {
             if t.id == id {
-                put_thread(Thread { id: t.id, branch_id: t.branch_id, title: name.clone(), kind: t.kind.clone(), parent_id: t.parent_id, archived: t.archived, status: t.status.clone(), model: t.model.clone() })
+                put_thread(Thread { id: t.id, branch_id: t.branch_id, title: name.clone(), kind: t.kind.clone(), parent_id: t.parent_id, archived: t.archived, status: t.status.clone(), model: t.model.clone(), profile: t.profile.clone(), effort: t.effort.clone() })
             }
         }
     }
@@ -371,4 +407,148 @@ pub fn workspace_for_branch(state: State, branch_id: u64) -> str needs { std.sys
         if b.id == branch_id && b.path.len() > 0 { workspace = b.path.clone() }
     }
     workspace
+}
+
+// ---- 用量统计（硬上限 1000 条，超量删最旧） ----
+pub const MAX_USAGE: u64 = 1000
+
+pub fn record_usage(thread_id: u64, model: str, protocol: str, in_tokens: u64, out_tokens: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if in_tokens == 0 && out_tokens == 0 { return }
+    let id = alloc_id()
+    kv_put("usage/${pad(id)}", std.json.encode(Usage { id: id, thread_id: thread_id, model: model.clone(), protocol: protocol.clone(), in_tokens: in_tokens, out_tokens: out_tokens, ts: now_s() }))
+    let raws = kv_scan("usage/")
+    if raws.len() > MAX_USAGE {
+        loop (i: u64 = 0) {
+            if i >= raws.len() - MAX_USAGE { break }
+            let u = std.json.decode<Usage>(raws[i]) catch { _ => { continue(i + 1) } }
+            kv_del("usage/${pad(u.id)}")
+            continue(i + 1)
+        }
+    }
+}
+
+// ---- 附件：base64 落文件 blood-tree-data/files/<id>-<name>，消息引用 JSON ----
+pub const MAX_ATTACH_BYTES: u64 = 8388608
+
+pub fn save_attachment(input: AttachmentIn) -> Attachment needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let id = alloc_id()
+    let safe = input.name.replace("/", "_").replace("\\", "_").replace("..", "_")
+    let path = "blood-tree-data/files/${id}-${safe}"
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(input.data_b64), .Standard) catch { _ => [] }
+    let cmd = std.sys.command("mkdir")
+    std.sys.arg(mut cmd, "-p")
+    std.sys.arg(mut cmd, "blood-tree-data/files")
+    let _ = std.sys.Process.run(cmd) catch { _ => std.sys.Output { stdout: "", stderr: "", status: .Unknown } }
+    if bytes.len() <= MAX_ATTACH_BYTES {
+        std.sys.Fs.write(path, bytes) catch { _ => () }
+    }
+    Attachment { id: id, name: input.name.clone(), mime: input.mime.clone(), size: bytes.len(), path: path }
+}
+
+pub fn attachment_b64(path: str) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { _ => return "" }
+    std.enc.base64_str(bytes, .Standard)
+}
+
+pub fn attachment_text(path: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { _ => return "" }
+    trunc(text, 30000)
+}
+
+// 带附件追加消息（attachments 为 Attachment JSON 列表字符串）
+pub fn append_message_att(thread_id: u64, role: str, text: str, attachments_json: str) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    let id = alloc_id()
+    put_message(Message { id: id, thread_id: thread_id, role: role.clone(), text: text.clone(), ts: now_s(), attachments: attachments_json.clone() })
+    append_event("message", thread_id, role)
+    id
+}
+
+// ---- btw sidecar：独立于主消息流（对照主版 btw/<record>.json），不进模型主上下文 ----
+@derive(std.Json)
+pub struct BtwTurn {
+    pub question: str,
+    pub answer: str = "",
+    pub status: str = "running",
+    pub ts: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct BtwRecord {
+    pub id: u64,
+    pub thread_id: u64,
+    pub turns: Vec<BtwTurn> = [],
+}
+
+pub fn put_btw(r: BtwRecord) needs { std.sys.Fs, std.sys.Clock } {
+    kv_put("btw/${pad(r.thread_id)}/${pad(r.id)}", std.json.encode(r))
+}
+
+pub fn load_btw(thread_id: u64) -> Vec<BtwRecord> needs { std.sys.Fs, std.sys.Clock } {
+    let out: Vec<BtwRecord> = []
+    for raw in kv_scan("btw/${pad(thread_id)}/") {
+        let r = std.json.decode<BtwRecord>(raw) catch { _ => continue }
+        out.push(r)
+    }
+    out
+}
+
+pub fn btw_running(thread_id: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    for r in load_btw(thread_id) {
+        for t in r.turns {
+            if t.status == "running" { return true }
+        }
+    }
+    false
+}
+
+// ---- codemode store/load：按 Thread 持久化 KV（对照主版 codemode/store.json，上限 1MiB） ----
+pub fn codemode_store_get(thread_id: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    kv_get("codemode/${pad(thread_id)}") ?? "{}"
+}
+
+pub fn codemode_store_put(thread_id: u64, json_text: str) needs { std.sys.Fs, std.sys.Clock } {
+    if json_text.len() <= 1048576 { kv_put("codemode/${pad(thread_id)}", json_text) }
+}
+
+// ---- 导出/导入：与 Go 版互通的中间 JSON（Go 侧 bbolt 工具读写同一格式） ----
+@derive(std.Json)
+pub struct ExportDoc {
+    pub format: str = "tree-export-1",
+    pub branches: Vec<Branch> = [],
+    pub threads: Vec<Thread> = [],
+    pub messages: Vec<Message> = [],
+    pub comments: Vec<Comment> = [],
+    pub memories: Vec<Memory> = [],
+    pub calendar: Vec<CalEvent> = [],
+}
+
+pub fn export_json() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let s = load_state()
+    std.json.encode(ExportDoc {
+        branches: s.branches,
+        threads: s.threads,
+        messages: s.messages,
+        comments: s.comments,
+        memories: s.memories,
+        calendar: s.calendar,
+    })
+}
+
+// 导入：按原 id 落盘（同 id 覆盖），next_id 推进到最大值之后；返回导入计数说明。
+pub fn import_json(data: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let doc = std.json.decode<ExportDoc>(data) catch { _ => return "import failed: bad json" }
+    let max_id: u64 = 0
+    for b in doc.branches { put_branch(b.clone()); if b.id > max_id { max_id = b.id } }
+    for t in doc.threads {
+        put_thread(Thread { id: t.id, branch_id: t.branch_id, title: t.title.clone(), kind: t.kind.clone(), parent_id: t.parent_id, archived: t.archived, status: if t.status == "running" { "interrupted" } else { t.status.clone() }, model: t.model.clone(), profile: t.profile.clone(), effort: t.effort.clone() })
+        if t.id > max_id { max_id = t.id }
+    }
+    for m in doc.messages { put_message(m.clone()); if m.id > max_id { max_id = m.id } }
+    for c in doc.comments { put_comment(c.clone()); if c.id > max_id { max_id = c.id } }
+    for m in doc.memories { put_memory(m.clone()); if m.id > max_id { max_id = m.id } }
+    for c in doc.calendar { put_cal(c.clone()); if c.id > max_id { max_id = c.id } }
+    let cur = std.num.parse_u64(kv_get("meta/next_id") ?? "1") catch { _ => 1 }
+    if max_id + 1 > cur { kv_put("meta/next_id", "${max_id + 1}") }
+    append_event("import", 0, "${doc.messages.len()}")
+    "imported branches=${doc.branches.len()} threads=${doc.threads.len()} messages=${doc.messages.len()} comments=${doc.comments.len()}"
 }

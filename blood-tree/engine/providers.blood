@@ -1,0 +1,527 @@
+namespace blood_tree.engine
+
+// 供应商协议层（对照主版 internal/providers）：chat / responses / anthropic 三协议，
+// 全部 stream=true 逐 delta 解析，content 碎片经事件日志推前端；用量三协议统一解析。
+// 历史以 chat 形状为 canonical 存储（tool_calls 原始 JSON），发请求时按协议转换。
+
+@derive(std.Json)
+pub struct UsageInfo {
+    pub prompt_tokens: u64 = 0,
+    pub completion_tokens: u64 = 0,
+    pub input_tokens: u64 = 0,
+    pub output_tokens: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct ChatChunk {
+    pub choices: Vec<StreamChoice> = [],
+    pub usage: Option<UsageInfo> = .None,
+}
+
+// responses 流事件（字段按需取，缺省兜底）
+@derive(std.Json)
+pub struct RespEvent {
+    pub type: str = "",
+    pub delta: str = "",
+    pub item_id: str = "",
+    pub output_index: u64 = 0,
+    pub item: Option<RespItem> = .None,
+    pub response: Option<RespDone> = .None,
+}
+
+@derive(std.Json)
+pub struct RespItem {
+    pub type: str = "",
+    pub id: str = "",
+    pub call_id: str = "",
+    pub name: str = "",
+    pub arguments: str = "",
+    pub content: Vec<RespContent> = [],
+}
+
+@derive(std.Json)
+pub struct RespContent { pub type: str = "", pub text: str = "" }
+
+@derive(std.Json)
+pub struct RespDone {
+    pub usage: Option<UsageInfo> = .None,
+    pub output: Vec<RespItem> = [],
+}
+
+// anthropic 流事件
+@derive(std.Json)
+pub struct AnthEvent {
+    pub type: str = "",
+    pub index: u64 = 0,
+    pub delta: Option<AnthDelta> = .None,
+    pub content_block: Option<AnthBlock> = .None,
+    pub message: Option<AnthMsg> = .None,
+    pub usage: Option<UsageInfo> = .None,
+}
+
+@derive(std.Json)
+pub struct AnthDelta {
+    pub type: str = "",
+    pub text: str = "",
+    pub partial_json: str = "",
+    pub stop_reason: str = "",
+}
+
+@derive(std.Json)
+pub struct AnthBlock {
+    pub type: str = "",
+    pub id: str = "",
+    pub name: str = "",
+    pub text: str = "",
+}
+
+@derive(std.Json)
+pub struct AnthMsg { pub usage: Option<UsageInfo> = .None }
+
+fn endpoint(base: str, suffix: str) -> str {
+    let b = if base.ends_with("/") { base[0..base.len() - 1].clone() } else { base.clone() }
+    if b.ends_with(suffix) { b } else { "${b}${suffix}" }
+}
+
+fn system_text(state: blood_tree.domain.State, is_super: bool) -> str {
+    if is_super {
+        let base = "You are Super Tree, the coordinator (canopy) of Tree. Manage branches/threads/subthreads with tree_* tools; memory/calendar are your own; ask_user when a decision is the user's. You have no exec/read/edit tools. Delete only after ask_user confirmation. Reply in the user's language, briefly."
+        let mem = ""
+        let n: u64 = 0
+        for m in state.memories {
+            if n >= 200 { break }
+            n = n + 1
+            mem.push("\n- ${m.text}")
+        }
+        if mem.len() > 0 { "${base}\nLong-term memories:${mem}" } else { base }
+    } else {
+        "You are Tree, a coding agent in a document-flow thread. Use tools to do the work (codemode to batch tool calls in JS, spawn SubThreads for parallel subtasks, ask_user when blocked on a user decision), then report briefly in the user's language. A [SubThread #id title 完成] message is a finished subtask report: summarize it, do not spawn it again."
+    }
+}
+
+// 生效历史：最新 compact 摘要之后的消息（摘要本身作为上下文注入）；btw 不进主历史。
+fn effective_messages(state: blood_tree.domain.State, thread_id: u64) -> Vec<blood_tree.domain.Message> {
+    let compact_at: u64 = 0
+    for m in state.messages {
+        if m.thread_id == thread_id && m.role == "compact" { compact_at = m.id }
+    }
+    let out: Vec<blood_tree.domain.Message> = []
+    for m in state.messages {
+        if m.thread_id != thread_id { continue }
+        if m.role == "btw" { continue }
+        if compact_at > 0 && m.id < compact_at { continue }
+        out.push(m.clone())
+    }
+    out
+}
+
+fn attachments_of(m: blood_tree.domain.Message) -> Vec<blood_tree.domain.Attachment> needs { std.sys.Fs } {
+    if m.attachments.len() == 0 { return [] }
+    std.json.decode<Vec<blood_tree.domain.Attachment>>(m.attachments) catch { _ => [] }
+}
+
+fn is_image(a: blood_tree.domain.Attachment) -> bool {
+    a.mime.starts_with("image/")
+}
+
+// 文本附件内嵌进正文（图片走各协议 image 块）
+fn text_with_attachments(m: blood_tree.domain.Message) -> str needs { std.sys.Fs } {
+    let out = m.text.clone()
+    for a in attachments_of(m) {
+        if !is_image(a) {
+            let body = blood_tree.domain.attachment_text(a.path)
+            if body.len() > 0 {
+                out.push("\n\n[附件 ${a.name}]\n${body}")
+            } else {
+                out.push("\n\n[附件 ${a.name}，${a.size} bytes，路径 ${a.path}]")
+            }
+        }
+    }
+    out
+}
+
+fn chat_history(state: blood_tree.domain.State, thread_id: u64, is_super: bool) -> str needs { std.sys.Fs } {
+    let out = "[{\"role\":\"system\",\"content\":\"${blood_tree.domain.esc(system_text(state, is_super))}\"}"
+    for m in effective_messages(state, thread_id) {
+        if m.role == "compact" {
+            out.push(",{\"role\":\"user\",\"content\":\"${blood_tree.domain.esc("[上下文压缩摘要] ${m.text}")}\"}")
+        } else if m.role == "tool" {
+            out.push(",{\"role\":\"tool\",\"tool_call_id\":\"${blood_tree.domain.esc(m.tool_call_id)}\",\"content\":\"${blood_tree.domain.esc(m.text)}\"}")
+        } else if m.tool_calls.len() > 0 {
+            out.push(",{\"role\":\"assistant\",\"content\":\"${blood_tree.domain.esc(m.text)}\",\"tool_calls\":${m.tool_calls}}")
+        } else if m.role == "system" {
+            out.push(",{\"role\":\"user\",\"content\":\"${blood_tree.domain.esc(m.text)}\"}")
+        } else {
+            let atts = attachments_of(m)
+            let has_image = false
+            for a in atts { if is_image(a) { has_image = true } }
+            if has_image && m.role == "user" {
+                out.push(",{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"${blood_tree.domain.esc(text_with_attachments(m))}\"}")
+                for a in atts {
+                    if is_image(a) {
+                        out.push(",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:${a.mime};base64,${blood_tree.domain.attachment_b64(a.path)}\"}}")
+                    }
+                }
+                out.push("]}")
+            } else {
+                out.push(",{\"role\":\"${m.role}\",\"content\":\"${blood_tree.domain.esc(text_with_attachments(m))}\"}")
+            }
+        }
+    }
+    out.push("]")
+    out
+}
+
+fn responses_input(state: blood_tree.domain.State, thread_id: u64) -> str needs { std.sys.Fs } {
+    let out = "["
+    let first = true
+    for m in effective_messages(state, thread_id) {
+        if !first { out.push(",") }
+        first = false
+        if m.role == "compact" {
+            out.push("{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"${blood_tree.domain.esc("[上下文压缩摘要] ${m.text}")}\"}]}")
+        } else if m.role == "tool" {
+            out.push("{\"type\":\"function_call_output\",\"call_id\":\"${blood_tree.domain.esc(m.tool_call_id)}\",\"output\":\"${blood_tree.domain.esc(m.text)}\"}")
+        } else if m.tool_calls.len() > 0 {
+            // assistant 文本 + 每个 function_call 一条 item（逗号在 item 间补）
+            let items = ""
+            if m.text.len() > 0 {
+                items.push("{\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"${blood_tree.domain.esc(m.text)}\"}]}")
+            }
+            let calls = std.json.decode<Vec<ToolCall>>(m.tool_calls) catch { _ => [] }
+            for c in calls {
+                if items.len() > 0 { items.push(",") }
+                items.push("{\"type\":\"function_call\",\"call_id\":\"${blood_tree.domain.esc(c.id)}\",\"name\":\"${blood_tree.domain.esc(c.function.name)}\",\"arguments\":\"${blood_tree.domain.esc(c.function.arguments)}\"}")
+            }
+            out.push(items)
+        } else {
+            let role = if m.role == "system" { "user" } else { m.role.clone() }
+            let kind = if role == "assistant" { "output_text" } else { "input_text" }
+            out.push("{\"role\":\"${role}\",\"content\":[{\"type\":\"${kind}\",\"text\":\"${blood_tree.domain.esc(text_with_attachments(m))}\"}")
+            if role == "user" {
+                for a in attachments_of(m) {
+                    if is_image(a) {
+                        out.push(",{\"type\":\"input_image\",\"image_url\":\"data:${a.mime};base64,${blood_tree.domain.attachment_b64(a.path)}\"}")
+                    }
+                }
+            }
+            out.push("]}")
+        }
+    }
+    out.push("]")
+    out
+}
+
+fn anthropic_messages(state: blood_tree.domain.State, thread_id: u64) -> str needs { std.sys.Fs } {
+    // 合并连续同 role（tool 结果归 user），满足 anthropic 交替要求
+    let out = "["
+    let cur_role = ""
+    let open_msg = false
+    for m in effective_messages(state, thread_id) {
+        let role = if m.role == "assistant" { "assistant" } else { "user" }
+        if role != cur_role {
+            if open_msg { out.push("]},") }
+            out.push("{\"role\":\"${role}\",\"content\":[")
+            cur_role = role.clone()
+            open_msg = true
+        } else {
+            out.push(",")
+        }
+        if m.role == "compact" {
+            out.push("{\"type\":\"text\",\"text\":\"${blood_tree.domain.esc("[上下文压缩摘要] ${m.text}")}\"}")
+        } else if m.role == "tool" {
+            out.push("{\"type\":\"tool_result\",\"tool_use_id\":\"${blood_tree.domain.esc(m.tool_call_id)}\",\"content\":\"${blood_tree.domain.esc(m.text)}\"}")
+        } else if m.tool_calls.len() > 0 {
+            let blocks = ""
+            if m.text.len() > 0 {
+                blocks.push("{\"type\":\"text\",\"text\":\"${blood_tree.domain.esc(m.text)}\"}")
+            }
+            let calls = std.json.decode<Vec<ToolCall>>(m.tool_calls) catch { _ => [] }
+            for c in calls {
+                if blocks.len() > 0 { blocks.push(",") }
+                let input = if c.function.arguments.len() > 0 { c.function.arguments.clone() } else { "{}" }
+                blocks.push("{\"type\":\"tool_use\",\"id\":\"${blood_tree.domain.esc(c.id)}\",\"name\":\"${blood_tree.domain.esc(c.function.name)}\",\"input\":${input}}")
+            }
+            out.push(blocks)
+        } else {
+            let blocks = "{\"type\":\"text\",\"text\":\"${blood_tree.domain.esc(text_with_attachments(m))}\"}"
+            if role == "user" {
+                for a in attachments_of(m) {
+                    if is_image(a) {
+                        blocks.push(",{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"${a.mime}\",\"data\":\"${blood_tree.domain.attachment_b64(a.path)}\"}}")
+                    }
+                }
+            }
+            out.push(blocks)
+        }
+    }
+    if open_msg { out.push("]}") }
+    out.push("]")
+    out
+}
+
+fn anthropic_budget(effort: str) -> u64 {
+    match effort {
+        "minimal" => 1024
+        "low" => 2048
+        "on" => 8192
+        "medium" => 8192
+        "high" => 16384
+        "xhigh" => 24576
+        "max" => 32768
+        _ => 16384
+    }
+}
+
+// 组装请求体（tools_json 已按协议形状生成）
+pub fn request_body(profile: blood_tree.domain.Profile, state: blood_tree.domain.State, thread_id: u64, is_super: bool, tools: str, with_tools: bool) -> str needs { std.sys.Fs } {
+    let effort = profile.effort.clone()
+    match profile.protocol {
+        "responses" => {
+            let body = "{\"model\":\"${blood_tree.domain.esc(profile.model)}\",\"stream\":true,\"instructions\":\"${blood_tree.domain.esc(system_text(state, is_super))}\",\"input\":${responses_input(state, thread_id)},\"max_output_tokens\":32000"
+            if effort.len() > 0 && effort != "off" && effort != "none" {
+                body.push(",\"reasoning\":{\"effort\":\"${blood_tree.domain.esc(effort)}\"}")
+            }
+            if with_tools { body.push(",\"tools\":${tools}") }
+            body.push("}")
+            body
+        }
+        "anthropic" => {
+            let budget = anthropic_budget(effort)
+            let max_tokens = if effort.len() > 0 && effort != "off" && effort != "none" && budget + 4096 > 32000 { budget + 4096 } else { 32000 }
+            let body = "{\"model\":\"${blood_tree.domain.esc(profile.model)}\",\"stream\":true,\"system\":\"${blood_tree.domain.esc(system_text(state, is_super))}\",\"messages\":${anthropic_messages(state, thread_id)},\"max_tokens\":${max_tokens}"
+            if effort == "off" || effort == "none" {
+                body.push(",\"thinking\":{\"type\":\"disabled\"}")
+            } else if effort.len() > 0 {
+                body.push(",\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":${budget}}")
+            }
+            if with_tools { body.push(",\"tools\":${tools}") }
+            body.push("}")
+            body
+        }
+        _ => {
+            let body = "{\"model\":\"${blood_tree.domain.esc(profile.model)}\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":32000,\"messages\":${chat_history(state, thread_id, is_super)}"
+            if effort.len() > 0 && effort != "off" && effort != "none" {
+                body.push(",\"reasoning_effort\":\"${blood_tree.domain.esc(effort)}\"")
+            }
+            if with_tools { body.push(",\"tools\":${tools}") }
+            body.push("}")
+            body
+        }
+    }
+}
+
+fn profile_url(profile: blood_tree.domain.Profile) -> str {
+    match profile.protocol {
+        "responses" => endpoint(profile.base_url, "/responses")
+        "anthropic" => endpoint(profile.base_url, "/messages")
+        _ => endpoint(profile.base_url, "/chat/completions")
+    }
+}
+
+// 三协议统一流式调用；delta 事件推前端，用量回填 ModelOut。
+pub fn call_model(profile: blood_tree.domain.Profile, thread_id: u64, body: str) -> ModelOut needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let req = http.ClientRequest.post(profile_url(profile))
+    let req2 = if profile.protocol == "anthropic" {
+        let r = req.with_header("x-api-key", profile.api_key) catch { _ => return ModelOut { content: "", calls: [], error: "bad api key header", usage_in: 0, usage_out: 0 } }
+        r.clone().with_header("anthropic-version", "2023-06-01") catch { _ => r }
+    } else {
+        req.with_bearer(profile.api_key) catch { _ => return ModelOut { content: "", calls: [], error: "bad api key header", usage_in: 0, usage_out: 0 } }
+    }
+    let req3 = req2.clone().with_header("x-thread-id", "${thread_id}") catch { _ => req2 }
+    let req4 = req3.with_json_body(body)
+    let opened = http.Client.open(req4) catch { e => return ModelOut { content: "", calls: [], error: "model call failed: ${e.describe()}", usage_in: 0, usage_out: 0 } }
+    let (status, headers, body_handle) = http.OpenedResponse.into_parts(move opened)
+    let _ = headers
+    let content = ""
+    let calls: Vec<ToolCall> = []
+    let raw_all = ""
+    let pending = ""
+    let usage_in: u64 = 0
+    let usage_out: u64 = 0
+    loop {
+        let chunk = http.Client.read_body(mut body_handle, 8192) catch { e => { http.Client.close_body_quiet(move body_handle); return ModelOut { content: content, calls: calls, error: "stream read failed: ${e.describe()}", usage_in: usage_in, usage_out: usage_out } } }
+        let text = std.text.from_utf8(chunk.data.clone()) catch { _ => "" }
+        raw_all.push(text.clone())
+        pending.push(text)
+        loop {
+            let nl = pending.find("\n") catch { _ => break }
+            let line = pending[0..nl].trim()
+            pending = pending[nl + 1..pending.len()].clone()
+            if !line.starts_with("data:") { continue }
+            let payload = line[5..line.len()].trim()
+            if payload == "[DONE]" || payload.len() == 0 { continue }
+            if profile.protocol == "responses" {
+                let ev = std.json.decode<RespEvent>(payload) catch { _ => continue }
+                if ev.type == "response.output_text.delta" && ev.delta.len() > 0 {
+                    content.push(ev.delta.clone())
+                    blood_tree.domain.append_event("delta", thread_id, ev.delta)
+                } else if ev.type == "response.output_item.added" {
+                    if ev.item is .Some(item) {
+                        if item.type == "function_call" {
+                            loop (i: u64 = calls.len()) {
+                                if i > ev.output_index { break }
+                                calls.push(ToolCall { id: "", function: ToolCallFn { name: "", arguments: "" } })
+                                continue(i + 1)
+                            }
+                            calls[ev.output_index] = ToolCall { id: item.call_id.clone(), function: ToolCallFn { name: item.name.clone(), arguments: item.arguments.clone() } }
+                        }
+                    }
+                } else if ev.type == "response.function_call_arguments.delta" {
+                    if ev.output_index < calls.len() && ev.delta.len() > 0 {
+                        let cur = calls[ev.output_index].clone()
+                        calls[ev.output_index] = ToolCall { id: cur.id.clone(), function: ToolCallFn { name: cur.function.name.clone(), arguments: "${cur.function.arguments}${ev.delta}" } }
+                    }
+                } else if ev.type == "response.completed" || ev.type == "response.done" {
+                    if ev.response is .Some(done) {
+                        if done.usage is .Some(u) {
+                            usage_in = u.input_tokens
+                            usage_out = u.output_tokens
+                        }
+                        if content.len() == 0 && calls.len() == 0 {
+                            for item in done.output {
+                                if item.type == "function_call" {
+                                    calls.push(ToolCall { id: item.call_id.clone(), function: ToolCallFn { name: item.name.clone(), arguments: item.arguments.clone() } })
+                                } else if item.type == "message" {
+                                    for c in item.content {
+                                        if c.text.len() > 0 { content.push(c.text.clone()) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if profile.protocol == "anthropic" {
+                let ev = std.json.decode<AnthEvent>(payload) catch { _ => continue }
+                if ev.type == "message_start" {
+                    if ev.message is .Some(msg) {
+                        if msg.usage is .Some(u) { usage_in = u.input_tokens }
+                    }
+                } else if ev.type == "content_block_start" {
+                    if ev.content_block is .Some(block) {
+                        if block.type == "tool_use" {
+                            loop (i: u64 = calls.len()) {
+                                if i > ev.index { break }
+                                calls.push(ToolCall { id: "", function: ToolCallFn { name: "", arguments: "" } })
+                                continue(i + 1)
+                            }
+                            calls[ev.index] = ToolCall { id: block.id.clone(), function: ToolCallFn { name: block.name.clone(), arguments: "" } }
+                        } else if block.type == "text" && block.text.len() > 0 {
+                            content.push(block.text.clone())
+                            blood_tree.domain.append_event("delta", thread_id, block.text)
+                        }
+                    }
+                } else if ev.type == "content_block_delta" {
+                    if ev.delta is .Some(d) {
+                        if d.type == "text_delta" && d.text.len() > 0 {
+                            content.push(d.text.clone())
+                            blood_tree.domain.append_event("delta", thread_id, d.text)
+                        } else if d.type == "input_json_delta" && d.partial_json.len() > 0 {
+                            if ev.index < calls.len() {
+                                let cur = calls[ev.index].clone()
+                                calls[ev.index] = ToolCall { id: cur.id.clone(), function: ToolCallFn { name: cur.function.name.clone(), arguments: "${cur.function.arguments}${d.partial_json}" } }
+                            }
+                        }
+                    }
+                } else if ev.type == "message_delta" {
+                    if ev.usage is .Some(u) { usage_out = u.output_tokens }
+                }
+            } else {
+                let parsed = std.json.decode<ChatChunk>(payload) catch { _ => continue }
+                if parsed.usage is .Some(u) {
+                    usage_in = u.prompt_tokens
+                    usage_out = u.completion_tokens
+                }
+                for choice in parsed.choices {
+                    if choice.delta.content is .Some(frag) {
+                        if frag.len() > 0 {
+                            content.push(frag.clone())
+                            blood_tree.domain.append_event("delta", thread_id, frag)
+                        }
+                    }
+                    for dc in choice.delta.tool_calls {
+                        loop (i: u64 = calls.len()) {
+                            if i > dc.index { break }
+                            calls.push(ToolCall { id: "", function: ToolCallFn { name: "", arguments: "" } })
+                            continue(i + 1)
+                        }
+                        let cur = calls[dc.index].clone()
+                        calls[dc.index] = ToolCall {
+                            id: if dc.id.len() > 0 { dc.id.clone() } else { cur.id.clone() },
+                            function: ToolCallFn {
+                                name: if dc.function.name.len() > 0 { dc.function.name.clone() } else { cur.function.name.clone() },
+                                arguments: "${cur.function.arguments}${dc.function.arguments}",
+                            },
+                        }
+                    }
+                }
+            }
+        }
+        if chunk.done { break }
+    }
+    http.Client.close_body_quiet(move body_handle)
+    if status >= 400 {
+        return ModelOut { content: "", calls: [], error: "model http ${status}: ${blood_tree.domain.trunc(raw_all, 400)}", usage_in: usage_in, usage_out: usage_out }
+    }
+    if content.len() == 0 && calls.len() == 0 {
+        // 非流式回退（部分网关忽略 stream）
+        if profile.protocol == "anthropic" {
+            let resp = std.json.decode<AnthNonStream>(raw_all) catch { _ => return ModelOut { content: "", calls: [], error: "model response parse failed: ${blood_tree.domain.trunc(raw_all, 300)}", usage_in: usage_in, usage_out: usage_out } }
+            let text = ""
+            for block in resp.content {
+                if block.type == "text" { text.push(block.text.clone()) }
+                if block.type == "tool_use" {
+                    calls.push(ToolCall { id: block.id.clone(), function: ToolCallFn { name: block.name.clone(), arguments: block.input_json.clone() } })
+                }
+            }
+            if resp.usage is .Some(u) { usage_in = u.input_tokens; usage_out = u.output_tokens }
+            return ModelOut { content: text, calls: calls, error: "", usage_in: usage_in, usage_out: usage_out }
+        }
+        if profile.protocol == "responses" {
+            let resp = std.json.decode<RespDone>(raw_all) catch { _ => return ModelOut { content: "", calls: [], error: "model response parse failed: ${blood_tree.domain.trunc(raw_all, 300)}", usage_in: usage_in, usage_out: usage_out } }
+            let text = ""
+            for item in resp.output {
+                if item.type == "function_call" {
+                    calls.push(ToolCall { id: item.call_id.clone(), function: ToolCallFn { name: item.name.clone(), arguments: item.arguments.clone() } })
+                } else if item.type == "message" {
+                    for c in item.content { text.push(c.text.clone()) }
+                }
+            }
+            if resp.usage is .Some(u) { usage_in = u.input_tokens; usage_out = u.output_tokens }
+            return ModelOut { content: text, calls: calls, error: "", usage_in: usage_in, usage_out: usage_out }
+        }
+        let resp = std.json.decode<ChatResp>(raw_all) catch { _ => return ModelOut { content: "", calls: [], error: "model response parse failed: ${blood_tree.domain.trunc(raw_all, 300)}", usage_in: usage_in, usage_out: usage_out } }
+        if resp.choices.len() == 0 { return ModelOut { content: "", calls: [], error: "model empty response", usage_in: usage_in, usage_out: usage_out } }
+        let msg = resp.choices[0].message.clone()
+        return ModelOut { content: msg.content ?? "", calls: msg.tool_calls, error: "", usage_in: usage_in, usage_out: usage_out }
+    }
+    let real: Vec<ToolCall> = []
+    for c in calls {
+        if c.function.name.len() > 0 {
+            real.push(ToolCall { id: if c.id.len() > 0 { c.id.clone() } else { "call_${real.len()}" }, function: c.function.clone() })
+        }
+    }
+    ModelOut { content: content, calls: real, error: "", usage_in: usage_in, usage_out: usage_out }
+}
+
+@derive(std.Json)
+pub struct AnthNonStream {
+    pub content: Vec<AnthBlockFull> = [],
+    pub usage: Option<UsageInfo> = .None,
+}
+
+@derive(std.Json)
+pub struct AnthBlockFull {
+    pub type: str = "",
+    pub id: str = "",
+    pub name: str = "",
+    pub text: str = "",
+    pub input_json: str = "",
+}
+
+test "endpoint join" {
+    assert endpoint("https://api.openai.com/v1", "/chat/completions") == "https://api.openai.com/v1/chat/completions"
+    assert endpoint("https://api.openai.com/v1/chat/completions", "/chat/completions") == "https://api.openai.com/v1/chat/completions"
+    assert endpoint("https://api.anthropic.com/v1/", "/messages") == "https://api.anthropic.com/v1/messages"
+    assert anthropic_budget("high") == 16384
+}

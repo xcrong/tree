@@ -119,3 +119,90 @@ pub fn terminal_run(workspace: str, cwd: str, cmd_text: str) -> (str, str) needs
     if trimmed == "clear" { return ("", here) }
     (sh(here, cmd_text, 60000000000), here)
 }
+
+// ---- PTY 交互终端：python3 pty 桥（Blood 无 PTY 原语；无 python3 时回退命令模式）----
+// 会话目录 /tmp/blood-term-<session>/：input 追加队列、output.log 输出、size 尺寸、pid。
+// 前端轮询 offset 增量输出，输入（含 Ctrl-C \x03）经 /api/term/input 追加。
+
+fn pty_bridge_py() -> str {
+    r##"
+import os, pty, sys, time, fcntl, termios, struct, select
+d = sys.argv[1]; cwd = sys.argv[2] if len(sys.argv) > 2 else "."
+os.chdir(cwd if os.path.isdir(cwd) else ".")
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ["TERM"] = "xterm-256color"
+    shell = os.environ.get("SHELL", "/bin/bash")
+    os.execvp(shell, [shell, "-i"])
+with open(os.path.join(d, "pid"), "w") as f: f.write(str(pid))
+out = open(os.path.join(d, "output.log"), "ab", buffering=0)
+in_off = 0; last_size = ""
+while True:
+    # 输入队列
+    try:
+        with open(os.path.join(d, "input"), "rb") as f:
+            f.seek(in_off); data = f.read()
+            if data:
+                in_off += len(data)
+                os.write(fd, data)
+    except FileNotFoundError:
+        pass
+    # 尺寸
+    try:
+        size = open(os.path.join(d, "size")).read().strip()
+        if size and size != last_size:
+            last_size = size
+            cols, rows = [int(x) for x in size.split()]
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    except Exception:
+        pass
+    r, _, _ = select.select([fd], [], [], 0.05)
+    if fd in r:
+        try:
+            data = os.read(fd, 65536)
+        except OSError:
+            break
+        if not data:
+            break
+        out.write(data)
+    wpid, _ = os.waitpid(pid, os.WNOHANG)
+    if wpid == pid:
+        break
+"##
+}
+
+pub fn term_session_start(session: str, cwd: str, cols: u64, rows: u64) -> (bool, str) needs { std.sys.Fs, std.sys.Process } {
+    let has_python = sh(".", "command -v python3 || true", 10000000000).contains("python3")
+    if !has_python {
+        return (false, "python3 not found: PTY unavailable, falling back to command mode")
+    }
+    let dir = "/tmp/blood-term-${session}"
+    let _ = sh(".", "mkdir -p '${dir}' && : > '${dir}/input' && : > '${dir}/output.log' && echo '${cols} ${rows}' > '${dir}/size'", 10000000000)
+    std.sys.write_text("/tmp/blood-term-bridge.py", pty_bridge_py()) catch { _ => return (false, "write bridge failed") }
+    let _ = sh(".", "nohup python3 /tmp/blood-term-bridge.py '${dir}' '${cwd}' > '${dir}/bridge.log' 2>&1 & echo started", 10000000000)
+    (true, dir)
+}
+
+pub fn term_session_input(session: str, input: str) needs { std.sys.Fs } {
+    let path = "/tmp/blood-term-${session}/input"
+    let old = std.sys.Fs.read_text(path) catch { _ => "" }
+    std.sys.write_text(path, "${old}${input}") catch { _ => () }
+}
+
+pub fn term_session_resize(session: str, cols: u64, rows: u64) needs { std.sys.Fs } {
+    std.sys.write_text("/tmp/blood-term-${session}/size", "${cols} ${rows}") catch { _ => () }
+}
+
+pub fn term_session_output(session: str, offset: u64) -> (str, u64, bool) needs { std.sys.Fs, std.sys.Process } {
+    let dir = "/tmp/blood-term-${session}"
+    let all = std.sys.Fs.read_text("${dir}/output.log") catch { _ => "" }
+    let alive = sh(".", "kill -0 $(cat '${dir}/pid' 2>/dev/null) 2>/dev/null && echo alive || echo dead", 10000000000).contains("alive")
+    if offset >= all.len() {
+        return ("", all.len(), alive)
+    }
+    (all[offset..all.len()].clone(), all.len(), alive)
+}
+
+pub fn term_session_kill(session: str) needs { std.sys.Process } {
+    let _ = sh(".", "kill $(cat '/tmp/blood-term-${session}/pid' 2>/dev/null) 2>/dev/null; rm -rf '/tmp/blood-term-${session}'; echo ok", 10000000000)
+}

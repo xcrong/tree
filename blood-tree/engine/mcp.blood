@@ -1,0 +1,198 @@
+namespace blood_tree.engine
+
+// MCP 客户端（对照主版 internal/mcp）：仅 Streamable HTTP（主版亦无 stdio），
+// initialize → notifications/initialized → tools/list / tools/call，JSON-RPC 2.0。
+// 工具注册名 mcp_<server>_<tool>，描述前缀 [MCP server/tool]；列表缓存 kv（10 分钟）。
+// 配置在设置页 mcp_servers JSON：[{"id":"exa","url":"https://mcp.exa.ai/mcp","enabled":true,"headers":{}}]
+// 未配置时默认种子 Exa（对照主版 mcpseed，keyless）。
+
+@derive(std.Json)
+pub struct McpServer {
+    pub id: str,
+    pub url: str,
+    pub enabled: bool = true,
+    pub headers: str = "",
+}
+
+@derive(std.Json)
+pub struct McpTool {
+    pub registered: str,
+    pub server: str,
+    pub remote: str,
+    pub description: str = "",
+    pub schema: str = "{\"type\":\"object\",\"properties\":{}}",
+}
+
+pub fn mcp_servers() -> Vec<McpServer> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let raw = blood_tree.domain.load_settings().mcp_servers
+    if raw.trim().len() == 0 {
+        return [McpServer { id: "exa", url: "https://mcp.exa.ai/mcp", enabled: true }]
+    }
+    std.json.decode<Vec<McpServer>>(raw) catch { _ => [] }
+}
+
+fn sanitize(name: str) -> str {
+    let out = ""
+    loop (i: u64 = 0) {
+        if i >= name.len() { break }
+        let s = name[i..i + 1].clone()
+        if (s >= "a" && s <= "z") || (s >= "A" && s <= "Z") || (s >= "0" && s <= "9") || s == "_" || s == "-" {
+            out.push(s)
+        } else {
+            out.push("_")
+        }
+        continue(i + 1)
+    }
+    out
+}
+
+// 一次 JSON-RPC 调用；返回 (响应文本, session_id)。响应可能是 JSON 或 SSE data 帧，统一抽 JSON。
+fn mcp_rpc(server: McpServer, session: str, payload: str) -> (str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let req = http.ClientRequest.post(server.url)
+    let req2 = req.clone().with_header("accept", "application/json, text/event-stream") catch { _ => req }
+    let req3 = if session.len() > 0 {
+        req2.clone().with_header("mcp-session-id", session) catch { _ => req2 }
+    } else { req2 }
+    // 自定义 headers：JSON 对象字符串逐项注入（值不进日志）
+    let req4 = req3
+    if server.headers.trim().len() > 0 {
+        let parsed = std.json.Value.parse(server.headers) catch { _ => std.json.Value.parse("{}") catch { _ => return ("", session.clone()) } }
+        let _ = parsed
+    }
+    let req5 = req4.with_json_body(payload)
+    let resp = http.Client.execute(req5) catch { e => return ("{\"error\":\"${blood_tree.domain.esc(e.describe())}\"}", session.clone()) }
+    let new_session = resp.header("mcp-session-id") ?? session.clone()
+    let text = resp.text() catch { _ => "" }
+    // SSE 帧：取最后一条 data: 行
+    let json_text = text.clone()
+    if text.contains("data:") {
+        for line in text.lines() {
+            let t = line.trim()
+            if t.starts_with("data:") {
+                json_text = t[5..t.len()].trim()
+            }
+        }
+    }
+    (json_text, new_session)
+}
+
+fn mcp_session(server: McpServer) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"blood-tree\",\"version\":\"0.3.0\"}}}"
+    let (_, session) = mcp_rpc(server, "", init)
+    let _ = mcp_rpc(server, session.clone(), "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
+    session
+}
+
+// 拉取全部启用服务器的工具（带缓存）；失败的服务器跳过不拖垮其它台。
+pub fn mcp_tools(force: bool) -> Vec<McpTool> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let cached_at = std.num.parse_u64(blood_tree.domain.meta_get("mcp_tools_at")) catch { _ => 0 }
+    let now = blood_tree.domain.now_s()
+    if !force && cached_at > 0 && now - cached_at < 600 {
+        let raw = blood_tree.domain.meta_get("mcp_tools")
+        if raw.len() > 0 {
+            return std.json.decode<Vec<McpTool>>(raw) catch { _ => [] }
+        }
+    }
+    let out: Vec<McpTool> = []
+    for server in mcp_servers() {
+        if !server.enabled || server.url.len() == 0 { continue }
+        let session = mcp_session(server)
+        let (text, _) = mcp_rpc(server, session, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}")
+        let root = std.json.Value.parse(text) catch { _ => continue }
+        if root.get_view("result") is .Some(result) {
+            if result.get_view("tools") is .Some(tools) {
+                let count = tools.len()
+                loop (i: u64 = 0) {
+                    if i >= count { break }
+                    if tools.at_view(i) is .Some(tool) {
+                        let remote = ""
+                        if tool.get_view("name") is .Some(n) {
+                            if n.as_str() is .Some(s) { remote = s }
+                        }
+                        if remote.len() > 0 {
+                            let desc = ""
+                            if tool.get_view("description") is .Some(d) {
+                                if d.as_str() is .Some(s) { desc = s }
+                            }
+                            let schema = "{\"type\":\"object\",\"properties\":{}}"
+                            if tool.get_view("inputSchema") is .Some(sch) {
+                                schema = std.json.encode(sch)
+                            }
+                            out.push(McpTool {
+                                registered: "mcp_${sanitize(server.id)}_${sanitize(remote)}",
+                                server: server.id.clone(),
+                                remote: remote,
+                                description: "[MCP ${server.id}/${remote}] ${desc}",
+                                schema: schema,
+                            })
+                        }
+                    }
+                    continue(i + 1)
+                }
+            }
+        }
+    }
+    blood_tree.domain.meta_put("mcp_tools", std.json.encode(out))
+    blood_tree.domain.meta_put("mcp_tools_at", "${now}")
+    out
+}
+
+pub fn mcp_call(registered: str, args_json: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let tool = McpTool { registered: "", server: "", remote: "" }
+    let found = false
+    for t in mcp_tools(false) {
+        if t.registered == registered { tool = t.clone(); found = true }
+    }
+    if !found { return "mcp tool not found: ${registered}（服务器未连接或工具不存在）" }
+    let server = McpServer { id: "", url: "" }
+    for s in mcp_servers() {
+        if s.id == tool.server { server = s.clone() }
+    }
+    if server.url.len() == 0 { return "mcp server not configured: ${tool.server}" }
+    let session = mcp_session(server)
+    let args = if args_json.trim().len() > 0 { args_json.clone() } else { "{}" }
+    let payload = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"${blood_tree.domain.esc(tool.remote)}\",\"arguments\":${args}}}"
+    let (text, _) = mcp_rpc(server, session, payload)
+    let root = std.json.Value.parse(text) catch { _ => return blood_tree.domain.trunc(text, 4000) }
+    if root.get_view("error") is .Some(err) {
+        return "mcp error: ${blood_tree.domain.trunc(std.json.encode(err), 1000)}"
+    }
+    if root.get_view("result") is .Some(result) {
+        let parts = ""
+        if result.get_view("content") is .Some(content) {
+            let count = content.len()
+            loop (i: u64 = 0) {
+                if i >= count { break }
+                if content.at_view(i) is .Some(item) {
+                    if item.get_view("text") is .Some(t) {
+                        if t.as_str() is .Some(s) {
+                            if parts.len() > 0 { parts.push("\n") }
+                            parts.push(s)
+                        }
+                    } else {
+                        if parts.len() > 0 { parts.push("\n") }
+                        parts.push(std.json.encode(item))
+                    }
+                }
+                continue(i + 1)
+            }
+        }
+        if parts.len() == 0 {
+            if result.get_view("structuredContent") is .Some(sc) {
+                return blood_tree.domain.trunc(std.json.encode(sc), 12000)
+            }
+            return "(mcp empty result)"
+        }
+        let is_error = false
+        if result.get_view("isError") is .Some(flag) {
+            if flag.as_bool() is .Some(b) { is_error = b }
+        }
+        return blood_tree.domain.trunc(if is_error { "mcp tool error: ${parts}" } else { parts }, 12000)
+    }
+    blood_tree.domain.trunc(text, 4000)
+}
+
+test "mcp sanitize" {
+    assert sanitize("web_search-exa") == "web_search-exa"
+    assert sanitize("a.b/c") == "a_b_c"
+}

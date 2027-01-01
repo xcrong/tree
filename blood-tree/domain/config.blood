@@ -1,8 +1,9 @@
 namespace blood_tree.domain
 
-// 配置：环境变量 > 设置页落盘（kv settings）> blood-tree.env > 默认；不硬编码任何密钥。
+// 配置：环境变量 > 供应商档案（设置页落盘）> 旧单供应商设置 > blood-tree.env > 默认；
+// 不硬编码任何密钥。档案 protocol=chat|responses|anthropic，effort=思考强度。
 
-pub const VERSION: str = "blood-tree 0.2.0"
+pub const VERSION: str = "blood-tree 0.3.0"
 
 pub fn cfg(name: str, fallback: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     if std.sys.Env.var(name) is .Some(v) {
@@ -18,18 +19,45 @@ pub fn cfg(name: str, fallback: str) -> str needs { std.sys.Fs, std.sys.Env, std
     fallback.clone()
 }
 
-// 有效配置：env 优先，其次设置页，再其次 env 文件/默认。
-pub fn eff_cfg(name: str, fallback: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    if std.sys.Env.var(name) is .Some(v) {
-        if v.len() > 0 { return v }
-    }
+// 解析生效档案：Thread 指定 > 设置 active_profile > 第一个档案 > 旧单供应商字段合成 default。
+// env（API_KEY/BASE_URL/MODEL/PROTOCOL/EFFORT）逐项覆盖档案对应字段。
+pub fn resolve_profile(thread_profile: str, thread_model: str, thread_effort: str) -> Profile needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let s = load_settings()
-    let from_settings = match name {
-        "BLOOD_TREE_API_KEY" => s.api_key.clone()
-        "BLOOD_TREE_BASE_URL" => s.base_url.clone()
-        "BLOOD_TREE_MODEL" => s.model.clone()
+    let chosen = Profile { name: "default", protocol: "chat", base_url: s.base_url.clone(), api_key: s.api_key.clone(), model: s.model.clone() }
+    let want = if thread_profile.len() > 0 { thread_profile.clone() } else { s.active_profile.clone() }
+    if want.len() > 0 {
+        for p in s.profiles {
+            if p.name == want { chosen = p.clone() }
+        }
+    } else if s.profiles.len() > 0 && s.api_key.len() == 0 {
+        chosen = s.profiles[0].clone()
+    }
+    let env_key = cfg("BLOOD_TREE_API_KEY", "")
+    let env_base = cfg("BLOOD_TREE_BASE_URL", "")
+    let env_model = cfg("BLOOD_TREE_MODEL", "")
+    let env_proto = cfg("BLOOD_TREE_PROTOCOL", "")
+    let env_effort = cfg("BLOOD_TREE_EFFORT", "")
+    Profile {
+        name: chosen.name.clone(),
+        protocol: if env_proto.len() > 0 { env_proto } else if chosen.protocol.len() > 0 { chosen.protocol.clone() } else { "chat" },
+        base_url: if env_base.len() > 0 { env_base } else if chosen.base_url.len() > 0 { chosen.base_url.clone() } else { "https://api.openai.com/v1" },
+        api_key: if env_key.len() > 0 { env_key.clone() } else { chosen.api_key.clone() },
+        model: if thread_model.len() > 0 { thread_model.clone() } else if env_model.len() > 0 { env_model } else if chosen.model.len() > 0 { chosen.model.clone() } else { "gpt-4o-mini" },
+        effort: if thread_effort.len() > 0 { thread_effort.clone() } else if env_effort.len() > 0 { env_effort } else { chosen.effort.clone() },
+        has_key: chosen.api_key.len() > 0 || env_key.len() > 0,
+    }
+}
+
+// 有效配置（兼容旧调用点）：走 resolve_profile。
+pub fn eff_cfg(name: str, fallback: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let p = resolve_profile("", "", "")
+    let v = match name {
+        "BLOOD_TREE_API_KEY" => p.api_key.clone()
+        "BLOOD_TREE_BASE_URL" => p.base_url.clone()
+        "BLOOD_TREE_MODEL" => p.model.clone()
+        "BLOOD_TREE_PROTOCOL" => p.protocol.clone()
+        "BLOOD_TREE_EFFORT" => p.effort.clone()
         _ => ""
     }
-    if from_settings.len() > 0 { return from_settings }
-    cfg(name, fallback)
+    if v.len() > 0 { v } else { fallback.clone() }
 }

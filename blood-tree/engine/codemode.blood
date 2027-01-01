@@ -1,0 +1,196 @@
+namespace blood_tree.engine
+
+// codemode（对照主版 internal/engine/codemode*）：模型写一段 JS，在 node/bun 子进程执行，
+// tools.<name>(args) 经文件桥回调 Blood 工具分发（多轮往返压成一轮）；text/console 收集输出，
+// return/exit 值追加；store/load 按 Thread 持久化（成功才提交，上限 1MiB）；
+// searchTools/describeTool/ALL_TOOLS/api 发现面；codemode/ask_user 恒 reject；60s 看门狗。
+// 与主版差异：主版 Sobek VM 内嵌无 fs/network；Blood 无 JS VM，用 node/bun 子进程 + 文件桥，
+// 脚本本身能碰 fs（靠工具门控与工作目录约束），无 node/bun 时明确报错。
+
+fn js_string(s: str) -> str {
+    "\"${blood_tree.domain.esc(s)}\""
+}
+
+// 工具注册表 JSON（供 JS 发现面）：[{name,description,readOnly,namespace,parameters}]
+pub fn tool_registry_json(is_super: bool, is_sub: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let parts: Vec<str> = []
+    let add = ""
+    let _ = add
+    let base: Vec<(str, str, bool)> = [
+        ("exec", "Run a shell command in the workspace", false),
+        ("read", "Read a file", true),
+        ("write", "Write whole file", false),
+        ("edit", "Replace old with new in a file", false),
+        ("ls", "List a directory", true),
+        ("find", "Find files by name pattern", true),
+        ("grep", "Grep text in workspace", true),
+    ]
+    if !is_super {
+        for (name, desc, ro) in base {
+            parts.push("{\"name\":${js_string(name)},\"description\":${js_string(desc)},\"readOnly\":${ro},\"namespace\":\"\"}")
+        }
+        if !is_sub {
+            parts.push("{\"name\":\"spawn\",\"description\":\"Delegate a task to a SubThread\",\"readOnly\":false,\"namespace\":\"\"}")
+            parts.push("{\"name\":\"sub_list\",\"description\":\"List my SubThreads\",\"readOnly\":true,\"namespace\":\"\"}")
+            parts.push("{\"name\":\"sub_steer\",\"description\":\"Steer a running SubThread\",\"readOnly\":false,\"namespace\":\"\"}")
+            parts.push("{\"name\":\"sub_interrupt\",\"description\":\"Interrupt a SubThread\",\"readOnly\":false,\"namespace\":\"\"}")
+        }
+        for t in mcp_tools(false) {
+            parts.push("{\"name\":${js_string(t.registered)},\"description\":${js_string(t.description)},\"readOnly\":false,\"namespace\":${js_string("mcp_${t.server}")},\"parameters\":${t.schema}}")
+        }
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+fn harness_js(registry: str, store_json: str) -> str {
+    let head = "const fs=require('fs');const REG=${registry};const DIR=process.argv[2];let seq=0;const out=[];let storeData=${store_json};\n"
+    let body = r##"
+function text(){out.push([...arguments].map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' '))}
+console.log=text;console.info=text;console.warn=text;console.error=text;console.debug=text;
+function sleepSync(ms){Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms)}
+function callTool(name,args){
+  return new Promise((resolve,reject)=>{
+    const id=++seq;
+    fs.writeFileSync(DIR+'/req-'+id+'.json',JSON.stringify({name:name,args:args||{}}));
+    const deadline=Date.now()+55000;
+    (function poll(){
+      const p=DIR+'/resp-'+id+'.json';
+      if(fs.existsSync(p)){
+        try{const r=JSON.parse(fs.readFileSync(p,'utf8'));
+          if(r.error)reject(new Error('tools.'+name+' failed: '+r.error));else resolve(r.result);
+        }catch(e){reject(e)}
+        return;
+      }
+      if(Date.now()>deadline){reject(new Error('tools.'+name+' timeout'));return}
+      sleepSync(15);poll();
+    })();
+  });
+}
+const tools=new Proxy({},{get:(t,name)=>{
+  if(name==='codemode'||name==='ask_user')return async()=>{throw new Error('tools.'+name+' is disabled inside codemode')};
+  return (args)=>callTool(String(name),args);
+}});
+function store(k,v){
+  const s=JSON.stringify(v);
+  if(k.length+(s?s.length:0)>262144)throw new RangeError('store entry too large');
+  storeData[k]=v;
+  if(JSON.stringify(storeData).length>1048576)throw new RangeError('store too large');
+}
+function load(k){return k in storeData?JSON.parse(JSON.stringify(storeData[k])):undefined}
+const ALL_TOOLS=REG.map(t=>t.name);
+function searchTools(q,opts){
+  q=String(q||'').toLowerCase();const limit=(opts&&opts.limit)||8;
+  let hits=REG.filter(t=>!q||t.name.toLowerCase().includes(q)||t.description.toLowerCase().includes(q));
+  if(opts&&opts.namespace)hits=hits.filter(t=>t.namespace===opts.namespace);
+  return hits.slice(0,q?limit:hits.length);
+}
+function describeTool(name){return REG.find(t=>t.name===name)||null}
+function describeNamespace(ns){return REG.filter(t=>t.namespace===ns)}
+async function api(a,b){
+  if(typeof a==='object'&&a!==null){
+    if(a.query!==undefined||a.namespace!==undefined)return JSON.stringify(searchTools(a.query||'',a));
+    return callTool(a.tool,a.args||{});
+  }
+  if(b===undefined)return JSON.stringify(describeNamespace(a).length?describeNamespace(a):searchTools(a));
+  return callTool(String(a).replace(/^tools\./,''),b||{});
+}
+class ExitSignal{constructor(v){this.v=v}}
+function exit(v){throw new ExitSignal(v)}
+(async()=>{
+  let failed=null,ret=undefined,hasRet=false;
+  try{
+    ret=await (async()=>{ /*__CODE__*/ })();
+    hasRet=ret!==undefined;
+  }catch(e){
+    if(e instanceof ExitSignal){ret=e.v;hasRet=true}
+    else failed=String(e&&e.stack||e);
+  }
+  if(hasRet)out.push(typeof ret==='string'?ret:JSON.stringify(ret));
+  fs.writeFileSync(DIR+'/done.json',JSON.stringify({output:out.join('\n'),error:failed,store:failed?null:storeData}));
+})();
+"##
+    "${head}${body}"
+}
+
+// 执行 codemode 片段。run_tool 回调由 agent 层注入（避免循环依赖，Blood 无闭包 needs，
+// 故直接在此按名分发到 agent.run_tool_pub）。
+pub fn run_codemode(workspace: str, thread_id: u64, code: str, is_super: bool, is_sub: bool, depth: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
+    if is_super { return "codemode refused for Super Tree (no execution tools)" }
+    let runtime = blood_tree.tools.tool_exec(".", "command -v node || command -v bun || true").trim()
+    let runtime_path = ""
+    for line in runtime.lines() {
+        let t = line.trim()
+        if t.starts_with("/") { runtime_path = t.clone() }
+    }
+    if runtime_path.len() == 0 {
+        return "codemode unavailable: node/bun not found on PATH（Blood 无内嵌 JS VM，需 node 或 bun 运行时）"
+    }
+    let stamp = blood_tree.domain.now_s()
+    let dir = "/tmp/blood-codemode-${thread_id}-${stamp}"
+    let _ = blood_tree.tools.tool_exec(".", "mkdir -p '${dir}'")
+    let registry = tool_registry_json(is_super, is_sub)
+    let store_json = blood_tree.domain.codemode_store_get(thread_id)
+    let harness = harness_js(registry, store_json).replace("/*__CODE__*/", code)
+    std.sys.write_text("${dir}/main.cjs", harness) catch { _ => return "codemode: write harness failed" }
+    let _ = blood_tree.tools.tool_exec(workspace, "nohup '${runtime_path}' '${dir}/main.cjs' '${dir}' > '${dir}/stdout.log' 2>&1 & echo $! > '${dir}/pid'")
+    // 轮询请求桥 + 完成文件，60s 看门狗
+    let started = blood_tree.domain.now_s()
+    let done_text = ""
+    loop {
+        // 处理工具请求
+        let listing = blood_tree.tools.tool_exec(".", "ls '${dir}' 2>/dev/null")
+        for line in listing.lines() {
+            let name = line.trim()
+            if name.starts_with("req-") && name.ends_with(".json") {
+                let id_part = name[4..name.len() - 5].clone()
+                let resp_path = "${dir}/resp-${id_part}.json"
+                let exists = blood_tree.tools.tool_exec(".", "test -f '${resp_path}' && echo yes || echo no").contains("yes")
+                if exists { continue }
+                let raw = std.sys.Fs.read_text("${dir}/${name}") catch { _ => continue }
+                let tool_name = blood_tree.tools.arg_str(raw, "name")
+                let args_raw = "{}"
+                let parsed = std.json.Value.parse(raw) catch { _ => continue }
+                if parsed.get_view("args") is .Some(a) { args_raw = std.json.encode(a) }
+                let result = if tool_name == "codemode" || tool_name == "ask_user" {
+                    "{\"error\":\"disabled inside codemode\"}"
+                } else {
+                    let out = run_tool_pub(workspace, thread_id, tool_name, args_raw, depth)
+                    "{\"result\":\"${blood_tree.domain.esc(out)}\"}"
+                }
+                std.sys.write_text(resp_path, result) catch { _ => () }
+            }
+        }
+        let done = std.sys.Fs.read_text("${dir}/done.json") catch { _ => "" }
+        if done.len() > 0 {
+            done_text = done
+            break
+        }
+        if blood_tree.domain.now_s() - started > 60 {
+            let _ = blood_tree.tools.tool_exec(".", "kill $(cat '${dir}/pid' 2>/dev/null) 2>/dev/null; true")
+            let partial = std.sys.Fs.read_text("${dir}/stdout.log") catch { _ => "" }
+            let _ = blood_tree.tools.tool_exec(".", "rm -rf '${dir}'")
+            return blood_tree.domain.trunc("${partial}\n[codemode: timeout after 60s]", 65536)
+        }
+        let _ = blood_tree.tools.tool_exec(".", "sleep 0.05")
+    }
+    let output = blood_tree.tools.arg_str(done_text, "output")
+    let error = blood_tree.tools.arg_str(done_text, "error")
+    // 成功才提交 store
+    if error.len() == 0 {
+        let parsed = std.json.Value.parse(done_text) catch { _ => std.json.Value.parse("{}") catch { _ => return output } }
+        if parsed.get_view("store") is .Some(s) {
+            blood_tree.domain.codemode_store_put(thread_id, std.json.encode(s))
+        }
+    }
+    let _ = blood_tree.tools.tool_exec(".", "rm -rf '${dir}'")
+    if error.len() > 0 {
+        return blood_tree.domain.trunc("${output}\n[codemode: ${error}]", 65536)
+    }
+    if output.len() == 0 { "(codemode: no output)" } else { blood_tree.domain.trunc(output, 65536) }
+}
+
+test "harness contains bridge" {
+    let h = harness_js("[]", "{}")
+    assert h.contains("callTool")
+    assert h.contains("ALL_TOOLS")
+}

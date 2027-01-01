@@ -2,7 +2,7 @@ namespace blood_tree
 
 // Blood Tree 复刻版入口（纯 web）：分层对照主版
 // domain（模型/存储/配置）· tools（执行工具）· engine（agent 循环）
-// transport（HTTP 路由）· web（页面/样式/脚本）
+// transport（HTTP 路由）· web（Wasm 前端 app/app_event + 页面壳 host shim）
 // 子命令：无参=起服务；run-agent <thread_id>=异步 agent 子进程；--version=打印版本。
 
 layer App.Tree: http.App needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
@@ -20,6 +20,26 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict } {
         let arg1 = std.sys.Env.arg(0) ?? ""
         if arg1 == "--version" || arg1 == "version" {
             std.sys.Stdio.eprintln(domain.VERSION)
+            return
+        }
+        if arg1 == "export" {
+            std.sys.Stdio.write_out(domain.export_json()) catch { _ => () }
+            return
+        }
+        if arg1 == "import" {
+            let path = std.sys.Env.arg(1) ?? ""
+            let data = std.sys.Fs.read_text(path) catch { _ => "" }
+            if data.len() == 0 {
+                std.sys.Stdio.eprintln("usage: blood-tree import <tree-export.json>")
+                return
+            }
+            std.sys.Stdio.eprintln(domain.import_json(data))
+            return
+        }
+        if arg1 == "install-desktop" {
+            let home = std.sys.Env.var("HOME") ?? ""
+            let _ = tools.tool_exec(".", "mkdir -p $$HOME/.local/share/applications $$HOME/.local/share/icons && cp assets/blood-tree.svg $$HOME/.local/share/icons/ 2>/dev/null; cat > $$HOME/.local/share/applications/blood-tree.desktop <<DESK\n[Desktop Entry]\nType=Application\nName=Blood Tree\nExec=blood-tree\nIcon=$$HOME/.local/share/icons/blood-tree.svg\nTerminal=false\nCategories=Development;\nDESK\necho installed")
+            std.sys.Stdio.eprintln("desktop entry installed under ${home}/.local/share/applications/")
             return
         }
         if arg1 == "run-agent" {

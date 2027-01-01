@@ -27,6 +27,19 @@ pub fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/api/git", 19)?
     b.add(.Post, "/api/terminal", 20)?
     b.add(.Get, "/api/update", 21)?
+    b.add(.Post, "/api/btw", 22)?
+    b.add(.Get, "/api/btw", 23)?
+    b.add(.Post, "/api/compact", 24)?
+    b.add(.Get, "/api/export", 25)?
+    b.add(.Post, "/api/import", 26)?
+    b.add(.Get, "/api/mcp", 27)?
+    b.add(.Post, "/api/term/start", 28)?
+    b.add(.Post, "/api/term/input", 29)?
+    b.add(.Post, "/api/term/output", 30)?
+    b.add(.Post, "/api/term/kill", 31)?
+    b.add(.Post, "/api/update/apply", 32)?
+    b.add(.Post, "/api/thread/profile", 33)?
+    b.add(.Get, "/app.wasm", 34)?
 }
 
 fn state_json() -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
@@ -58,6 +71,17 @@ fn since_of(mut req: http.Request) -> u64 {
     0
 }
 
+fn query_u64(mut req: http.Request, key: str) -> u64 {
+    let raw = std.text.from_utf8_slice(http.Request.query(req)) catch { _ => return 0 }
+    for pair in raw.split("&") {
+        let kv = pair.split("=")
+        if kv.len() >= 2 && kv[0] == key {
+            return std.num.parse_u64(kv[1]) catch { _ => 0 }
+        }
+    }
+    0
+}
+
 pub fn handle(mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
     if http.unmatched_response(req) is .Some(answer) { return answer }
     match req.route_id {
@@ -79,6 +103,8 @@ pub fn handle(mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sy
                 title: input.title.clone(),
                 kind: if input.parent_id != 0 { "sub" } else { "thread" },
                 parent_id: input.parent_id,
+                profile: input.profile.clone(),
+                effort: input.effort.clone(),
             })
             blood_tree.domain.append_event("thread", id, "created")
             state_json()
@@ -90,7 +116,16 @@ pub fn handle(mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sy
             for t in state.threads {
                 if t.id == input.thread_id && t.status == "running" { running = true }
             }
-            blood_tree.domain.append_message(input.thread_id, "user", if running { "[steer] ${input.text}" } else { input.text.clone() }, "", "")
+            let atts: Vec<blood_tree.domain.Attachment> = []
+            for a in input.attachments {
+                atts.push(blood_tree.domain.save_attachment(a.clone()))
+            }
+            let text = if running { "[steer] ${input.text}" } else { input.text.clone() }
+            if atts.len() > 0 {
+                blood_tree.domain.append_message_att(input.thread_id, "user", text, std.json.encode(atts))
+            } else {
+                blood_tree.domain.append_message(input.thread_id, "user", text, "", "")
+            }
             // 跑中消息走 steer（下一迭代边界消费），不重复拉起 agent
             if !running { blood_tree.engine.spawn_agent(input.thread_id) }
             state_json()
@@ -148,12 +183,34 @@ pub fn handle(mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sy
         10 => {
             let input = req.json<blood_tree.domain.SettingsIn>() catch { _ => return http.Response.status(400) }
             let old = blood_tree.domain.load_settings()
+            let profiles: Vec<blood_tree.domain.Profile> = []
+            for p in input.profiles {
+                let key = p.api_key.clone()
+                if key.len() == 0 {
+                    for o in old.profiles {
+                        if o.name == p.name { key = o.api_key.clone() }
+                    }
+                }
+                profiles.push(blood_tree.domain.Profile {
+                    name: p.name.clone(),
+                    protocol: if p.protocol.len() > 0 { p.protocol.clone() } else { "chat" },
+                    base_url: p.base_url.clone(),
+                    api_key: key,
+                    model: p.model.clone(),
+                    effort: p.effort.clone(),
+                })
+            }
             blood_tree.domain.save_settings(blood_tree.domain.Settings {
                 base_url: input.base_url.clone(),
                 api_key: if input.api_key.len() > 0 { input.api_key.clone() } else { old.api_key.clone() },
                 model: input.model.clone(),
                 lang: if input.lang.len() > 0 { input.lang.clone() } else { "zh" },
+                profiles: profiles,
+                active_profile: input.active_profile.clone(),
+                mcp_servers: input.mcp_servers.clone(),
+                compact_tokens: input.compact_tokens,
             })
+            blood_tree.domain.meta_put("mcp_tools_at", "0")
             blood_tree.domain.append_event("settings", 0, "saved")
             state_json()
         }
@@ -250,6 +307,151 @@ pub fn handle(mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sy
                 url: "https://github.com/xcrong/tree/releases/tag/${shown}",
                 note: if tag.len() > 0 { "Go 版最新 release 如上；Blood 版更新方式：拉 blood-tree 分支重新 blood build" } else { "检查失败（网络），显示缓存" },
             })
+        }
+
+        22 => {
+            // btw 旁路提问：同 Thread 同时一轮，冲突 409（对照主版）
+            let input = req.json<blood_tree.domain.BtwIn>() catch { _ => return http.Response.status(400) }
+            if blood_tree.domain.btw_running(input.thread_id) {
+                return http.Response.json(409, blood_tree.domain.TextOut { text: "btw already running for this thread" })
+            }
+            let answer = blood_tree.engine.run_btw(input.thread_id, input.text.clone(), input.record_id)
+            http.Response.json(200, blood_tree.domain.BtwOut {
+                records: std.json.encode(blood_tree.domain.load_btw(input.thread_id)),
+                answer: answer,
+            })
+        }
+        23 => {
+            let tid = query_u64(mut req, "thread_id")
+            http.Response.json(200, blood_tree.domain.BtwOut {
+                records: std.json.encode(blood_tree.domain.load_btw(tid)),
+            })
+        }
+        24 => {
+            let input = req.json<blood_tree.domain.IdIn>() catch { _ => return http.Response.status(400) }
+            let state = blood_tree.domain.load_state()
+            let profile = blood_tree.domain.resolve_profile("", "", "")
+            for t in state.threads {
+                if t.id == input.id {
+                    profile = blood_tree.domain.resolve_profile(t.profile, t.model, t.effort)
+                }
+            }
+            let note = blood_tree.engine.compact_now(input.id, profile)
+            http.Response.json(200, blood_tree.domain.TextOut { text: note })
+        }
+        25 => http.Response.json(200, blood_tree.domain.ExportOut {
+            data: blood_tree.domain.export_json(),
+            note: "tree-export-1: 与 Go 版 bbolt 工具互通的中间格式",
+        })
+        26 => {
+            let input = req.json<blood_tree.domain.ImportIn>() catch { _ => return http.Response.status(400) }
+            let note = blood_tree.domain.import_json(input.data.clone())
+            http.Response.json(200, blood_tree.domain.TextOut { text: note })
+        }
+        27 => {
+            // MCP 服务器与工具状态（强制刷新工具列表）
+            let tools = blood_tree.engine.mcp_tools(true)
+            let servers = blood_tree.engine.mcp_servers()
+            let out = "{\"servers\":["
+            for i in 0..servers.len() {
+                if i > 0 { out.push(",") }
+                let sv = servers[i].clone()
+                let count: u64 = 0
+                for t in tools { if t.server == sv.id { count = count + 1 } }
+                out.push("{\"id\":\"${blood_tree.domain.esc(sv.id)}\",\"url\":\"${blood_tree.domain.esc(sv.url)}\",\"enabled\":${sv.enabled},\"tools\":${count}}")
+            }
+            out.push("],\"tools\":")
+            out.push(std.json.encode(tools))
+            out.push("}")
+            http.Response.text(200, out).with_content_type("application/json; charset=utf-8")
+        }
+        28 => {
+            let input = req.json<blood_tree.domain.TermIn>() catch { _ => return http.Response.status(400) }
+            let state = blood_tree.domain.load_state()
+            let workspace = blood_tree.domain.workspace_for_branch(state, input.branch_id)
+            let cwd = if input.cwd.len() > 0 { input.cwd.clone() } else { workspace }
+            let session = if input.session.len() > 0 { input.session.clone() } else { "s${blood_tree.domain.now_s()}" }
+            let (ok, note) = blood_tree.tools.term_session_start(session, cwd, input.cols, input.rows)
+            http.Response.json(200, blood_tree.domain.TermOut {
+                text: note,
+                cwd: cwd,
+                session: session,
+                offset: 0,
+                alive: ok,
+            })
+        }
+        29 => {
+            let input = req.json<blood_tree.domain.TermIn>() catch { _ => return http.Response.status(400) }
+            if input.cols > 0 && input.rows > 0 {
+                blood_tree.tools.term_session_resize(input.session, input.cols, input.rows)
+            }
+            blood_tree.tools.term_session_input(input.session, input.input.clone())
+            http.Response.json(200, blood_tree.domain.TermOut { session: input.session.clone(), alive: true })
+        }
+        30 => {
+            let input = req.json<blood_tree.domain.TermIn>() catch { _ => return http.Response.status(400) }
+            let (text, offset, alive) = blood_tree.tools.term_session_output(input.session, input.offset)
+            http.Response.json(200, blood_tree.domain.TermOut {
+                text: text,
+                session: input.session.clone(),
+                offset: offset,
+                alive: alive,
+            })
+        }
+        31 => {
+            let input = req.json<blood_tree.domain.TermIn>() catch { _ => return http.Response.status(400) }
+            blood_tree.tools.term_session_kill(input.session)
+            http.Response.json(200, blood_tree.domain.TermOut { session: input.session.clone(), alive: false })
+        }
+        32 => {
+            // 自更新：拉 blood-tree 分支源码 → blood build（后端+Wasm 前端）→ 替换二进制 → 重启。
+            // 需要 blood 工具链与网络；缺任一明确报错不假装成功。
+            let has_blood = blood_tree.tools.tool_exec(".", "command -v blood || ls $$HOME/workspace/tools/blood/bin/blood 2>/dev/null || true").contains("blood")
+            if !has_blood {
+                return http.Response.json(200, blood_tree.domain.TextOut { text: "自更新失败：未找到 blood 工具链，无法重建。请手动拉 blood-tree 分支执行 blood-tree/scripts/build.sh" })
+            }
+            let script = r##"set -e; cd /tmp; rm -rf blood-tree-update; git clone --depth 1 -b blood-tree https://github.com/xcrong/tree.git blood-tree-update; cd blood-tree-update/blood-tree; ./scripts/build.sh /tmp/blood-tree-new; EXE=${BLOOD_TREE_EXE:-$(readlink /proc/$PPID/exe)}; cp /tmp/blood-tree-new "$EXE.new"; mv "$EXE.new" "$EXE"; cp web/app.wasm "$(dirname "$EXE")/app.wasm" 2>/dev/null || true; nohup "$EXE" >> blood-tree-update.log 2>&1 & echo updated"##
+            let _ = blood_tree.tools.tool_exec(".", "nohup sh -c '${script}' > /tmp/blood-tree-selfupdate.log 2>&1 & echo started")
+            http.Response.json(200, blood_tree.domain.TextOut { text: "自更新已启动（后台拉分支重建替换重启），日志 /tmp/blood-tree-selfupdate.log；完成后刷新页面" })
+        }
+        33 => {
+            let input = req.json<blood_tree.domain.ProfileIn>() catch { _ => return http.Response.status(400) }
+            let state = blood_tree.domain.load_state()
+            for t in state.threads {
+                if t.id == input.thread_id {
+                    blood_tree.domain.put_thread(blood_tree.domain.Thread {
+                        id: t.id,
+                        branch_id: t.branch_id,
+                        title: t.title.clone(),
+                        kind: t.kind.clone(),
+                        parent_id: t.parent_id,
+                        archived: t.archived,
+                        status: t.status.clone(),
+                        model: input.model.clone(),
+                        profile: input.profile.clone(),
+                        effort: input.effort.clone(),
+                    })
+                }
+            }
+            state_json()
+        }
+        34 => {
+            // Wasm 前端模块：scripts/build.sh 产出 web/app.wasm（或与二进制同目录 app.wasm）
+            let path = blood_tree.domain.cfg("BLOOD_TREE_WASM", "")
+            let candidates: Vec<str> = if path.len() > 0 {
+                [path]
+            } else {
+                ["web/app.wasm", "blood-tree/web/app.wasm", "app.wasm"]
+            }
+            let bytes: Vec<u8> = []
+            for c in candidates {
+                let data = std.sys.Fs.read(c) catch { _ => continue }
+                if data.len() > 0 { bytes = data; break }
+            }
+            if bytes.len() == 0 {
+                return http.Response.text(404, "app.wasm not built: run blood-tree/scripts/build.sh")
+            }
+            http.Response.bytes(200, bytes).with_content_type("application/wasm")
         }
         _ => http.Response.status(404)
     }

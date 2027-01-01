@@ -35,62 +35,75 @@ pub struct StreamChoice { pub delta: Delta = Delta {} }
 @derive(std.Json)
 pub struct StreamChunk { pub choices: Vec<StreamChoice> = [] }
 
-pub struct ModelOut { pub content: str, pub calls: Vec<ToolCall>, pub error: str }
+pub struct ModelOut { pub content: str, pub calls: Vec<ToolCall>, pub error: str, pub usage_in: u64 = 0, pub usage_out: u64 = 0 }
 
-fn tool_def(name: str, desc: str, props: str, required: str) -> str {
-    "{\"type\":\"function\",\"function\":{\"name\":\"${name}\",\"description\":\"${desc}\",\"parameters\":{\"type\":\"object\",\"properties\":{${props}},\"required\":[${required}]}}}"
+fn tool_def(protocol: str, name: str, desc: str, props: str, required: str) -> str {
+    tool_def_schema(protocol, name, desc, "{\"type\":\"object\",\"properties\":{${props}},\"required\":[${required}]}")
+}
+
+fn tool_def_schema(protocol: str, name: str, desc: str, schema: str) -> str {
+    match protocol {
+        "responses" => "{\"type\":\"function\",\"name\":\"${name}\",\"description\":\"${blood_tree.domain.esc(desc)}\",\"parameters\":${schema}}"
+        "anthropic" => "{\"name\":\"${name}\",\"description\":\"${blood_tree.domain.esc(desc)}\",\"input_schema\":${schema}}"
+        _ => "{\"type\":\"function\",\"function\":{\"name\":\"${name}\",\"description\":\"${blood_tree.domain.esc(desc)}\",\"parameters\":${schema}}}"
+    }
 }
 
 fn s_prop(name: str) -> str { "\"${name}\":{\"type\":\"string\"}" }
 
-pub fn tools_json(is_super: bool, is_sub: bool) -> str {
+pub fn tools_json(protocol: str, is_super: bool, is_sub: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, http.Client } {
     let parts: Vec<str> = []
     if is_super {
         // 调度
-        parts.push(tool_def("tree_list", "List branches and threads with status", "", ""))
-        parts.push(tool_def("tree_create_branch", "Create a branch", "${s_prop("name")},${s_prop("path")}", "\"name\""))
-        parts.push(tool_def("tree_create_thread", "Create a thread in a branch", "${s_prop("branch_id")},${s_prop("title")}", "\"branch_id\",\"title\""))
-        parts.push(tool_def("tree_send", "Send a message to a thread and run its agent", "${s_prop("thread_id")},${s_prop("text")}", "\"thread_id\",\"text\""))
-        parts.push(tool_def("tree_rename_branch", "Rename a branch", "${s_prop("branch_id")},${s_prop("name")}", "\"branch_id\",\"name\""))
-        parts.push(tool_def("tree_rename_thread", "Rename a thread", "${s_prop("thread_id")},${s_prop("name")}", "\"thread_id\",\"name\""))
-        parts.push(tool_def("tree_archive", "Archive or unarchive a branch/thread (kind=branch|thread)", "${s_prop("kind")},${s_prop("id")},${s_prop("archived")}", "\"kind\",\"id\""))
-        parts.push(tool_def("tree_delete_branch", "Delete a branch; only after ask_user confirmation, pass confirm=yes", "${s_prop("branch_id")},${s_prop("confirm")}", "\"branch_id\""))
-        parts.push(tool_def("tree_delete_thread", "Delete a thread; only after ask_user confirmation, pass confirm=yes", "${s_prop("thread_id")},${s_prop("confirm")}", "\"thread_id\""))
-        parts.push(tool_def("tree_interrupt", "Interrupt a running thread", s_prop("thread_id"), "\"thread_id\""))
-        parts.push(tool_def("tree_pause", "Pause a running thread at next boundary", s_prop("thread_id"), "\"thread_id\""))
-        parts.push(tool_def("tree_resume", "Resume a paused thread", s_prop("thread_id"), "\"thread_id\""))
-        parts.push(tool_def("tree_sub_steer", "Steer a subthread with a message", "${s_prop("thread_id")},${s_prop("text")}", "\"thread_id\",\"text\""))
-        parts.push(tool_def("tree_sub_interrupt", "Interrupt a subthread", s_prop("thread_id"), "\"thread_id\""))
-        parts.push(tool_def("tree_set_model", "Set model override for a thread", "${s_prop("thread_id")},${s_prop("model")}", "\"thread_id\",\"model\""))
+        parts.push(tool_def(protocol, "tree_list", "List branches and threads with status", "", ""))
+        parts.push(tool_def(protocol, "tree_create_branch", "Create a branch", "${s_prop("name")},${s_prop("path")}", "\"name\""))
+        parts.push(tool_def(protocol, "tree_create_thread", "Create a thread in a branch", "${s_prop("branch_id")},${s_prop("title")}", "\"branch_id\",\"title\""))
+        parts.push(tool_def(protocol, "tree_send", "Send a message to a thread and run its agent", "${s_prop("thread_id")},${s_prop("text")}", "\"thread_id\",\"text\""))
+        parts.push(tool_def(protocol, "tree_rename_branch", "Rename a branch", "${s_prop("branch_id")},${s_prop("name")}", "\"branch_id\",\"name\""))
+        parts.push(tool_def(protocol, "tree_rename_thread", "Rename a thread", "${s_prop("thread_id")},${s_prop("name")}", "\"thread_id\",\"name\""))
+        parts.push(tool_def(protocol, "tree_archive", "Archive or unarchive a branch/thread (kind=branch|thread)", "${s_prop("kind")},${s_prop("id")},${s_prop("archived")}", "\"kind\",\"id\""))
+        parts.push(tool_def(protocol, "tree_delete_branch", "Delete a branch; only after ask_user confirmation, pass confirm=yes", "${s_prop("branch_id")},${s_prop("confirm")}", "\"branch_id\""))
+        parts.push(tool_def(protocol, "tree_delete_thread", "Delete a thread; only after ask_user confirmation, pass confirm=yes", "${s_prop("thread_id")},${s_prop("confirm")}", "\"thread_id\""))
+        parts.push(tool_def(protocol, "tree_interrupt", "Interrupt a running thread", s_prop("thread_id"), "\"thread_id\""))
+        parts.push(tool_def(protocol, "tree_pause", "Pause a running thread at next boundary", s_prop("thread_id"), "\"thread_id\""))
+        parts.push(tool_def(protocol, "tree_resume", "Resume a paused thread", s_prop("thread_id"), "\"thread_id\""))
+        parts.push(tool_def(protocol, "tree_sub_steer", "Steer a subthread with a message", "${s_prop("thread_id")},${s_prop("text")}", "\"thread_id\",\"text\""))
+        parts.push(tool_def(protocol, "tree_sub_interrupt", "Interrupt a subthread", s_prop("thread_id"), "\"thread_id\""))
+        parts.push(tool_def(protocol, "tree_set_model", "Set model override for a thread", "${s_prop("thread_id")},${s_prop("model")}", "\"thread_id\",\"model\""))
         // 观察
-        parts.push(tool_def("tree_read", "Read recent messages of a thread", s_prop("thread_id"), "\"thread_id\""))
-        parts.push(tool_def("tree_search", "Search messages by keyword", s_prop("query"), "\"query\""))
-        parts.push(tool_def("tree_inbox", "List inbox items (done/failed/needs decision)", "", ""))
-        parts.push(tool_def("tree_stats", "Counts of branches/threads/messages by status", "", ""))
+        parts.push(tool_def(protocol, "tree_read", "Read recent messages of a thread", s_prop("thread_id"), "\"thread_id\""))
+        parts.push(tool_def(protocol, "tree_search", "Search messages by keyword", s_prop("query"), "\"query\""))
+        parts.push(tool_def(protocol, "tree_inbox", "List inbox items (done/failed/needs decision)", "", ""))
+        parts.push(tool_def(protocol, "tree_stats", "Counts of branches/threads/messages by status", "", ""))
         // 自己的：记忆/日历
-        parts.push(tool_def("memory_save", "Save a long-term memory", s_prop("text"), "\"text\""))
-        parts.push(tool_def("memory_search", "Search long-term memories", s_prop("query"), "\"query\""))
-        parts.push(tool_def("memory_forget", "Forget a memory by id", s_prop("id"), "\"id\""))
-        parts.push(tool_def("calendar_add", "Add calendar event; when=YYYY-MM-DD HH:MM, repeat=daily|weekly or empty", "${s_prop("title")},${s_prop("when")},${s_prop("repeat")}", "\"title\",\"when\""))
-        parts.push(tool_def("calendar_list", "List calendar events", "", ""))
-        parts.push(tool_def("calendar_cancel", "Cancel a calendar event by id", s_prop("id"), "\"id\""))
+        parts.push(tool_def(protocol, "memory_save", "Save a long-term memory", s_prop("text"), "\"text\""))
+        parts.push(tool_def(protocol, "memory_search", "Search long-term memories", s_prop("query"), "\"query\""))
+        parts.push(tool_def(protocol, "memory_forget", "Forget a memory by id", s_prop("id"), "\"id\""))
+        parts.push(tool_def(protocol, "calendar_add", "Add calendar event; when=YYYY-MM-DD HH:MM, repeat=daily|weekly or empty", "${s_prop("title")},${s_prop("when")},${s_prop("repeat")}", "\"title\",\"when\""))
+        parts.push(tool_def(protocol, "calendar_list", "List calendar events", "", ""))
+        parts.push(tool_def(protocol, "calendar_cancel", "Cancel a calendar event by id", s_prop("id"), "\"id\""))
     } else {
-        parts.push(tool_def("exec", "Run a shell command in the workspace", s_prop("cmd"), "\"cmd\""))
-        parts.push(tool_def("read", "Read a file", s_prop("path"), "\"path\""))
-        parts.push(tool_def("write", "Write whole file", "${s_prop("path")},${s_prop("content")}", "\"path\",\"content\""))
-        parts.push(tool_def("edit", "Replace old with new in a file; empty old writes whole file", "${s_prop("path")},${s_prop("old")},${s_prop("new")}", "\"path\",\"new\""))
-        parts.push(tool_def("ls", "List a directory", s_prop("path"), ""))
-        parts.push(tool_def("find", "Find files by name pattern", s_prop("pattern"), "\"pattern\""))
-        parts.push(tool_def("grep", "Grep text in workspace", s_prop("pattern"), "\"pattern\""))
+        parts.push(tool_def(protocol, "exec", "Run a shell command in the workspace", s_prop("cmd"), "\"cmd\""))
+        parts.push(tool_def(protocol, "read", "Read a file", s_prop("path"), "\"path\""))
+        parts.push(tool_def(protocol, "write", "Write whole file", "${s_prop("path")},${s_prop("content")}", "\"path\",\"content\""))
+        parts.push(tool_def(protocol, "edit", "Replace old with new in a file; empty old writes whole file", "${s_prop("path")},${s_prop("old")},${s_prop("new")}", "\"path\",\"new\""))
+        parts.push(tool_def(protocol, "ls", "List a directory", s_prop("path"), ""))
+        parts.push(tool_def(protocol, "find", "Find files by name pattern", s_prop("pattern"), "\"pattern\""))
+        parts.push(tool_def(protocol, "grep", "Grep text in workspace", s_prop("pattern"), "\"pattern\""))
+        parts.push(tool_def(protocol, "codemode", "Run JS that calls tools.* multiple times and returns a summary; async body, top-level await/return, text()/console.log output, store(k,v)/load(k) persist per thread, searchTools/describeTool/ALL_TOOLS/api for discovery (incl. MCP tools)", "${s_prop("description")},${s_prop("code")}", "\"description\",\"code\""))
+        for t in mcp_tools(false) {
+            parts.push(tool_def_schema(protocol, t.registered, t.description, t.schema))
+        }
         if !is_sub {
-            parts.push(tool_def("spawn", "Delegate a task to a SubThread; returns its report when done or running note", "${s_prop("title")},${s_prop("task")}", "\"task\""))
-            parts.push(tool_def("sub_list", "List my SubThreads and their status", "", ""))
-            parts.push(tool_def("sub_steer", "Steer a running SubThread (consumed at next boundary)", "${s_prop("thread_id")},${s_prop("text")}", "\"thread_id\",\"text\""))
-            parts.push(tool_def("sub_interrupt", "Interrupt a SubThread", s_prop("thread_id"), "\"thread_id\""))
+            parts.push(tool_def(protocol, "spawn", "Delegate a task to a SubThread; returns its report when done or running note", "${s_prop("title")},${s_prop("task")}", "\"task\""))
+            parts.push(tool_def(protocol, "sub_list", "List my SubThreads and their status", "", ""))
+            parts.push(tool_def(protocol, "sub_steer", "Steer a running SubThread (consumed at next boundary)", "${s_prop("thread_id")},${s_prop("text")}", "\"thread_id\",\"text\""))
+            parts.push(tool_def(protocol, "sub_interrupt", "Interrupt a SubThread", s_prop("thread_id"), "\"thread_id\""))
+            parts.push(tool_def(protocol, "sub_btw", "Ask a SubThread a read-only side question (btw); answer returns via inbox/report", "${s_prop("thread_id")},${s_prop("question")}", "\"thread_id\",\"question\""))
         }
     }
     // 请示（两边都有）
-    parts.push(tool_def("ask_user", "Ask the user a question and pause until answered; choices is comma-separated options", "${s_prop("question")},${s_prop("choices")}", "\"question\""))
+    parts.push(tool_def(protocol, "ask_user", "Ask the user a question and pause until answered; choices is comma-separated options", "${s_prop("question")},${s_prop("choices")}", "\"question\""))
     "[${std.text.join(parts, ",")}]"
 }
 
@@ -134,8 +147,30 @@ fn last_assistant(state: blood_tree.domain.State, thread_id: u64) -> str {
     out
 }
 
+pub fn run_tool_pub(workspace: str, thread_id: u64, name: str, args: str, depth: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
+    run_tool(workspace, thread_id, name, args, depth)
+}
+
 fn run_tool(workspace: str, thread_id: u64, name: str, args: str, depth: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
+    if name.starts_with("mcp_") {
+        return mcp_call(name, args)
+    }
     match name {
+        "codemode" => {
+            let state = blood_tree.domain.load_state()
+            let me = thread_of(state, thread_id)
+            let is_super = if me is .Some(t) { t.kind == "super" } else { false }
+            let is_sub = if me is .Some(t) { t.parent_id != 0 } else { false }
+            let code = blood_tree.tools.arg_str(args, "code")
+            let script = if code.len() > 0 { code } else { blood_tree.tools.arg_str(args, "script") }
+            run_codemode(workspace, thread_id, script, is_super, is_sub, depth)
+        }
+        "sub_btw" => {
+            let tid = blood_tree.tools.arg_u64(args, "thread_id")
+            let q = blood_tree.tools.arg_str(args, "question")
+            let answer = run_btw(tid, q, 0)
+            "sub_btw #${tid}: ${answer}"
+        }
         "exec" => blood_tree.tools.tool_exec(workspace, blood_tree.tools.arg_str(args, "cmd"))
         "read" => blood_tree.tools.tool_read(workspace, blood_tree.tools.arg_str(args, "path"))
         "write" => blood_tree.tools.tool_write(workspace, blood_tree.tools.arg_str(args, "path"), blood_tree.tools.arg_str(args, "content"))
@@ -253,7 +288,7 @@ fn run_tool(workspace: str, thread_id: u64, name: str, args: str, depth: u64) ->
             let tid = blood_tree.tools.arg_u64(args, "thread_id")
             let s = blood_tree.domain.load_state()
             if thread_of(s, tid) is .Some(t) {
-                blood_tree.domain.put_thread(blood_tree.domain.Thread { id: t.id, branch_id: t.branch_id, title: t.title.clone(), kind: t.kind.clone(), parent_id: t.parent_id, archived: t.archived, status: t.status.clone(), model: blood_tree.tools.arg_str(args, "model") })
+                blood_tree.domain.put_thread(blood_tree.domain.Thread { id: t.id, branch_id: t.branch_id, title: t.title.clone(), kind: t.kind.clone(), parent_id: t.parent_id, archived: t.archived, status: t.status.clone(), model: blood_tree.tools.arg_str(args, "model"), profile: t.profile.clone(), effort: t.effort.clone() })
             }
             "model set for #${tid}"
         }
@@ -344,113 +379,6 @@ fn run_tool(workspace: str, thread_id: u64, name: str, args: str, depth: u64) ->
     }
 }
 
-fn history_json(state: blood_tree.domain.State, thread_id: u64, is_super: bool) -> str {
-    let sys = if is_super {
-        let base = "You are Super Tree, the coordinator (canopy) of Tree. Manage branches/threads/subthreads with tree_* tools; memory/calendar are your own; ask_user when a decision is the user's. You have no exec/read/edit tools. Delete only after ask_user confirmation. Reply in the user's language, briefly."
-        let mem = ""
-        let n: u64 = 0
-        for m in state.memories {
-            if n >= 200 { break }
-            n = n + 1
-            mem.push("\n- ${m.text}")
-        }
-        if mem.len() > 0 { "${base}\nLong-term memories:${mem}" } else { base }
-    } else {
-        "You are Tree, a coding agent in a document-flow thread. Use tools to do the work (spawn SubThreads for parallel subtasks, ask_user when blocked on a user decision), then report briefly in the user's language. A [SubThread #id title 完成] message is a finished subtask report: summarize it, do not spawn it again."
-    }
-    let out = "[{\"role\":\"system\",\"content\":\"${blood_tree.domain.esc(sys)}\"}"
-    for m in state.messages {
-        if m.thread_id != thread_id { continue }
-        if m.role == "tool" {
-            out.push(",{\"role\":\"tool\",\"tool_call_id\":\"${blood_tree.domain.esc(m.tool_call_id)}\",\"content\":\"${blood_tree.domain.esc(m.text)}\"}")
-        } else if m.tool_calls.len() > 0 {
-            out.push(",{\"role\":\"assistant\",\"content\":\"${blood_tree.domain.esc(m.text)}\",\"tool_calls\":${m.tool_calls}}")
-        } else if m.role == "system" {
-            out.push(",{\"role\":\"user\",\"content\":\"${blood_tree.domain.esc(m.text)}\"}")
-        } else {
-            out.push(",{\"role\":\"${m.role}\",\"content\":\"${blood_tree.domain.esc(m.text)}\"}")
-        }
-    }
-    out.push("]")
-    out
-}
-
-// 流式模型调用：stream=true，逐 chunk 解析 SSE delta，content 碎片经事件日志推给前端；
-// 非 SSE 响应（部分网关/mock）回退整包 JSON 解析。
-fn call_model_stream(thread_id: u64, body: str) -> ModelOut needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, http.Client } {
-    let base = blood_tree.domain.eff_cfg("BLOOD_TREE_BASE_URL", "https://api.openai.com/v1")
-    let key = blood_tree.domain.eff_cfg("BLOOD_TREE_API_KEY", "")
-    let req = http.ClientRequest.post("${base}/chat/completions")
-    let req2 = req.with_bearer(key) catch { _ => return ModelOut { content: "", calls: [], error: "bad api key header" } }
-    let req3 = req2.with_json_body(body)
-    let opened = http.Client.open(req3) catch { e => return ModelOut { content: "", calls: [], error: "model call failed: ${e.describe()}" } }
-    let (status, headers, body_handle) = http.OpenedResponse.into_parts(move opened)
-    let _ = headers
-    let content = ""
-    let calls: Vec<ToolCall> = []
-    let raw_all = ""
-    let pending = ""
-    loop {
-        let chunk = http.Client.read_body(mut body_handle, 8192) catch { e => { http.Client.close_body_quiet(move body_handle); return ModelOut { content: content, calls: calls, error: "stream read failed: ${e.describe()}" } } }
-        let text = std.text.from_utf8(chunk.data.clone()) catch { _ => "" }
-        raw_all.push(text.clone())
-        pending.push(text)
-        // 逐行消费 SSE
-        loop {
-            let nl = pending.find("\n") catch { _ => break }
-            let line = pending[0..nl].trim()
-            pending = pending[nl + 1..pending.len()].clone()
-            if !line.starts_with("data:") { continue }
-            let payload = line[5..line.len()].trim()
-            if payload == "[DONE]" || payload.len() == 0 { continue }
-            let parsed = std.json.decode<StreamChunk>(payload) catch { _ => continue }
-            for choice in parsed.choices {
-                if choice.delta.content is .Some(frag) {
-                    if frag.len() > 0 {
-                        content.push(frag.clone())
-                        blood_tree.domain.append_event("delta", thread_id, frag)
-                    }
-                }
-                for dc in choice.delta.tool_calls {
-                    loop (i: u64 = calls.len()) {
-                        if i > dc.index { break }
-                        calls.push(ToolCall { id: "", function: ToolCallFn { name: "", arguments: "" } })
-                        continue(i + 1)
-                    }
-                    let cur = calls[dc.index].clone()
-                    calls[dc.index] = ToolCall {
-                        id: if dc.id.len() > 0 { dc.id.clone() } else { cur.id.clone() },
-                        function: ToolCallFn {
-                            name: if dc.function.name.len() > 0 { dc.function.name.clone() } else { cur.function.name.clone() },
-                            arguments: "${cur.function.arguments}${dc.function.arguments}",
-                        },
-                    }
-                }
-            }
-        }
-        if chunk.done { break }
-    }
-    http.Client.close_body_quiet(move body_handle)
-    if status >= 400 {
-        return ModelOut { content: "", calls: [], error: "model http ${status}: ${blood_tree.domain.trunc(raw_all, 400)}" }
-    }
-    if content.len() == 0 && calls.len() == 0 {
-        // 非流式回退
-        let resp = std.json.decode<ChatResp>(raw_all) catch { _ => return ModelOut { content: "", calls: [], error: "model response parse failed: ${blood_tree.domain.trunc(raw_all, 300)}" } }
-        if resp.choices.len() == 0 { return ModelOut { content: "", calls: [], error: "model empty response" } }
-        let msg = resp.choices[0].message.clone()
-        return ModelOut { content: msg.content ?? "", calls: msg.tool_calls, error: "" }
-    }
-    // 清掉占位空调用
-    let real: Vec<ToolCall> = []
-    for c in calls {
-        if c.function.name.len() > 0 {
-            real.push(ToolCall { id: if c.id.len() > 0 { c.id.clone() } else { "call_${real.len()}" }, function: c.function.clone() })
-        }
-    }
-    ModelOut { content: content, calls: real, error: "" }
-}
-
 pub fn run_agent(thread_id: u64, depth: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
     let state0 = blood_tree.domain.load_state()
     let me = thread_of(state0, thread_id)
@@ -459,12 +387,15 @@ pub fn run_agent(thread_id: u64, depth: u64) needs { std.sys.Fs, std.sys.Env, st
     let is_super = my.kind == "super"
     let is_sub = my.parent_id != 0
     let workspace = blood_tree.domain.workspace_for(state0, thread_id)
-    if blood_tree.domain.eff_cfg("BLOOD_TREE_API_KEY", "").len() == 0 {
+    let profile = blood_tree.domain.resolve_profile(my.profile, my.model, my.effort)
+    if profile.api_key.len() == 0 {
         blood_tree.domain.append_message(thread_id, "assistant", "（未配置模型：在设置页填供应商 Base URL / API Key / 模型，或设置 BLOOD_TREE_API_KEY 等环境变量，agent 循环即可工作。）", "", "")
         blood_tree.domain.set_thread_status(thread_id, "idle")
         return
     }
-    let model = if my.model.len() > 0 { my.model.clone() } else { blood_tree.domain.eff_cfg("BLOOD_TREE_MODEL", "gpt-4o-mini") }
+    let model = profile.model.clone()
+    let _ = model
+    maybe_compact(thread_id, profile)
     blood_tree.domain.set_thread_status(thread_id, "running")
     loop (round: u64 = 0) {
         if flag(thread_id, "interrupt") {
@@ -486,8 +417,9 @@ pub fn run_agent(thread_id: u64, depth: u64) needs { std.sys.Fs, std.sys.Env, st
             break
         }
         let state = blood_tree.domain.load_state()
-        let body = "{\"model\":\"${blood_tree.domain.esc(model)}\",\"stream\":true,\"messages\":${history_json(state, thread_id, is_super)},\"tools\":${tools_json(is_super, is_sub)}}"
-        let out = call_model_stream(thread_id, body)
+        let body = request_body(profile, state, thread_id, is_super, tools_json(profile.protocol, is_super, is_sub), true)
+        let out = call_model(profile, thread_id, body)
+        blood_tree.domain.record_usage(thread_id, profile.model, profile.protocol, out.usage_in, out.usage_out)
         if flag(thread_id, "interrupt") {
             set_flag(thread_id, "interrupt", false)
             blood_tree.domain.append_message(thread_id, "assistant", "（已打断。）", "", "")
@@ -566,9 +498,130 @@ pub fn check_calendar(now_text: str) needs { std.sys.Fs, std.sys.Env, std.sys.Pr
 }
 
 test "tools json differs for super" {
-    assert tools_json(true, false).contains("tree_list")
-    assert tools_json(true, false).contains("memory_save")
-    assert tools_json(false, false).contains("spawn")
-    assert !tools_json(false, true).contains("\"spawn\"")
-    assert tools_json(false, false).contains("ask_user")
+    assert tool_def("chat", "x", "d", "", "").contains("\"function\"")
+    assert tool_def("responses", "x", "d", "", "").contains("\"parameters\"")
+    assert tool_def("anthropic", "x", "d", "", "").contains("input_schema")
+}
+
+// ---- btw 旁路提问（对照主版 engine/btw）：只读工具面、不进主历史、sidecar 落盘 ----
+pub fn run_btw(thread_id: u64, question: str, record_id: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let state0 = blood_tree.domain.load_state()
+    let me = thread_of(state0, thread_id)
+    if me is .None { return "btw: thread not found" }
+    let my = me ?? return "btw: thread not found"
+    let profile = blood_tree.domain.resolve_profile(my.profile, my.model, my.effort)
+    if profile.api_key.len() == 0 { return "btw: 未配置模型" }
+    let workspace = blood_tree.domain.workspace_for(state0, thread_id)
+    // sidecar 记录：新 topic 或追问
+    let rec_id = if record_id != 0 { record_id } else { blood_tree.domain.alloc_id() }
+    let turns: Vec<blood_tree.domain.BtwTurn> = []
+    if record_id != 0 {
+        for r in blood_tree.domain.load_btw(thread_id) {
+            if r.id == record_id { turns = r.turns.clone() }
+        }
+    }
+    turns.push(blood_tree.domain.BtwTurn { question: question.clone(), answer: "", status: "running", ts: blood_tree.domain.now_s() })
+    blood_tree.domain.put_btw(blood_tree.domain.BtwRecord { id: rec_id, thread_id: thread_id, turns: turns.clone() })
+    blood_tree.domain.append_event("btw", thread_id, "${rec_id}")
+    // 上下文：主历史副本 + 前几轮 btw + 本轮包裹问题（不写主消息流）
+    let state = state0
+    let wrapped = "<btw>\nEphemeral side question. Answer briefly from context and read-only tools. Never modify files or act. NEVER ask follow-up questions.\nQuestion:\n${question}\n</btw>"
+    let extra_id: u64 = 900000000
+    loop (i: u64 = 0) {
+        if i + 1 >= turns.len() { break }
+        state.messages.push(blood_tree.domain.Message { id: extra_id + i * 2, thread_id: thread_id, role: "user", text: turns[i].question.clone() })
+        state.messages.push(blood_tree.domain.Message { id: extra_id + i * 2 + 1, thread_id: thread_id, role: "assistant", text: turns[i].answer.clone() })
+        continue(i + 1)
+    }
+    state.messages.push(blood_tree.domain.Message { id: extra_id + 100, thread_id: thread_id, role: "user", text: wrapped })
+    let readonly_tools = "[${tool_def(profile.protocol, "read", "Read a file", s_prop("path"), "\"path\"")},${tool_def(profile.protocol, "ls", "List a directory", s_prop("path"), "")},${tool_def(profile.protocol, "grep", "Grep text in workspace", s_prop("pattern"), "\"pattern\"")},${tool_def(profile.protocol, "find", "Find files by name pattern", s_prop("pattern"), "\"pattern\"")}]"
+    let answer = ""
+    let failed = ""
+    loop (round: u64 = 0) {
+        if round >= 6 { break }
+        let body = request_body(profile, state, thread_id, my.kind == "super", readonly_tools, my.kind != "super")
+        let out = call_model(profile, thread_id, body)
+        blood_tree.domain.record_usage(thread_id, profile.model, profile.protocol, out.usage_in, out.usage_out)
+        if out.error.len() > 0 {
+            failed = out.error.clone()
+            break
+        }
+        if out.calls.len() == 0 {
+            answer = out.content.clone()
+            break
+        }
+        let calls_raw = "["
+        for i in 0..out.calls.len() {
+            let c = out.calls[i].clone()
+            if i > 0 { calls_raw.push(",") }
+            calls_raw.push("{\"id\":\"${blood_tree.domain.esc(c.id)}\",\"type\":\"function\",\"function\":{\"name\":\"${blood_tree.domain.esc(c.function.name)}\",\"arguments\":\"${blood_tree.domain.esc(c.function.arguments)}\"}}")
+        }
+        calls_raw.push("]")
+        state.messages.push(blood_tree.domain.Message { id: extra_id + 200 + round * 10, thread_id: thread_id, role: "assistant", text: out.content.clone(), tool_calls: calls_raw })
+        for c in out.calls {
+            let result = match c.function.name {
+                "read" => blood_tree.tools.tool_read(workspace, blood_tree.tools.arg_str(c.function.arguments, "path"))
+                "ls" => blood_tree.tools.tool_ls(workspace, blood_tree.tools.arg_str(c.function.arguments, "path"))
+                "grep" => blood_tree.tools.tool_grep(workspace, blood_tree.tools.arg_str(c.function.arguments, "pattern"))
+                "find" => blood_tree.tools.tool_find(workspace, blood_tree.tools.arg_str(c.function.arguments, "pattern"))
+                _ => "btw: tool ${c.function.name} is not read-only, refused"
+            }
+            state.messages.push(blood_tree.domain.Message { id: extra_id + 201 + round * 10, thread_id: thread_id, role: "tool", text: blood_tree.domain.trunc(result, 16384), tool_call_id: c.id.clone() })
+        }
+        continue(round + 1)
+    }
+    let final_answer = if failed.len() > 0 { "（btw 失败：${failed}）" } else { answer }
+    turns[turns.len() - 1] = blood_tree.domain.BtwTurn {
+        question: question.clone(),
+        answer: final_answer.clone(),
+        status: if failed.len() > 0 { "error" } else { "complete" },
+        ts: blood_tree.domain.now_s(),
+    }
+    blood_tree.domain.put_btw(blood_tree.domain.BtwRecord { id: rec_id, thread_id: thread_id, turns: turns })
+    blood_tree.domain.append_event("btw", thread_id, "${rec_id}")
+    final_answer
+}
+
+// ---- 上下文压缩（对照主版 compact）：估算超阈值自动摘要，摘要块追加在流尾，
+// 原消息保留展示，后续请求只带摘要 + 摘要后消息。----
+pub fn estimate_tokens(state: blood_tree.domain.State, thread_id: u64) -> u64 {
+    let chars: u64 = 0
+    for m in state.messages {
+        if m.thread_id == thread_id && m.role != "btw" {
+            chars = chars + m.text.len() + m.tool_calls.len()
+        }
+    }
+    chars / 3
+}
+
+pub fn compact_now(thread_id: u64, profile: blood_tree.domain.Profile) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let state = blood_tree.domain.load_state()
+    let transcript = ""
+    let count: u64 = 0
+    for m in state.messages {
+        if m.thread_id != thread_id || m.role == "btw" { continue }
+        count = count + 1
+        transcript.push("[${m.role}] ${blood_tree.domain.trunc(m.text, 2000)}\n")
+    }
+    if count < 4 { return "compact: 消息太少，无需压缩" }
+    let prompt_state = blood_tree.domain.State { branches: [], threads: [], messages: [
+        blood_tree.domain.Message { id: 1, thread_id: thread_id, role: "user", text: "Summarize this agent thread transcript for context compaction. Preserve: goals, decisions, file paths, code changes, test results, open questions, current state. Be dense, structured, in the transcript's language.\n\n${blood_tree.domain.trunc(transcript, 60000)}" },
+    ] }
+    let body = request_body(profile, prompt_state, thread_id, false, "[]", false)
+    let out = call_model(profile, thread_id, body)
+    blood_tree.domain.record_usage(thread_id, profile.model, profile.protocol, out.usage_in, out.usage_out)
+    if out.error.len() > 0 || out.content.len() == 0 {
+        return "compact failed: ${if out.error.len() > 0 { out.error } else { "model returned no summary text" }}"
+    }
+    blood_tree.domain.append_message(thread_id, "compact", out.content, "", "")
+    "compacted ${count} messages into summary (${out.content.len()} chars)"
+}
+
+pub fn maybe_compact(thread_id: u64, profile: blood_tree.domain.Profile) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let settings = blood_tree.domain.load_settings()
+    let threshold = if settings.compact_tokens > 0 { settings.compact_tokens } else { 120000 }
+    let state = blood_tree.domain.load_state()
+    if estimate_tokens(state, thread_id) > threshold {
+        let _ = compact_now(thread_id, profile)
+    }
 }

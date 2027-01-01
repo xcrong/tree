@@ -16,6 +16,8 @@ pub struct Thread {
     pub archived: bool = false,
     pub status: str = "idle",
     pub model: str = "",
+    pub profile: str = "",
+    pub effort: str = "",
 }
 
 @derive(std.Json)
@@ -27,6 +29,50 @@ pub struct Message {
     pub tool_call_id: str = "",
     pub tool_calls: str = "",
     pub ts: u64 = 0,
+    pub attachments: str = "",
+    pub usage_in: u64 = 0,
+    pub usage_out: u64 = 0,
+}
+
+// 附件：文件落 blood-tree-data/files/，消息里以 JSON 列表引用；图片发模型时 base64 内嵌。
+@derive(std.Json)
+pub struct Attachment {
+    pub id: u64,
+    pub name: str,
+    pub mime: str = "",
+    pub size: u64 = 0,
+    pub path: str = "",
+}
+
+@derive(std.Json)
+pub struct AttachmentIn {
+    pub name: str,
+    pub mime: str = "",
+    pub data_b64: str = "",
+}
+
+// 用量统计：每次模型调用一条（硬上限裁剪），对照主版 turn_usage/tool_usage。
+@derive(std.Json)
+pub struct Usage {
+    pub id: u64,
+    pub thread_id: u64,
+    pub model: str = "",
+    pub protocol: str = "",
+    pub in_tokens: u64 = 0,
+    pub out_tokens: u64 = 0,
+    pub ts: u64 = 0,
+}
+
+// 供应商档案：protocol=chat|responses|anthropic，effort=思考强度（空=默认）。
+@derive(std.Json)
+pub struct Profile {
+    pub name: str,
+    pub protocol: str = "chat",
+    pub base_url: str = "",
+    pub api_key: str = "",
+    pub model: str = "",
+    pub effort: str = "",
+    pub has_key: bool = false,
 }
 
 // 批注结构化锚：message_id + 原文字符偏移 [start,end) + excerpt 校验文本，
@@ -84,6 +130,10 @@ pub struct Settings {
     pub model: str = "",
     pub lang: str = "zh",
     pub has_key: bool = false,
+    pub profiles: Vec<Profile> = [],
+    pub active_profile: str = "",
+    pub mcp_servers: str = "",
+    pub compact_tokens: u64 = 0,
 }
 
 @derive(std.Json)
@@ -102,16 +152,33 @@ pub struct State {
     pub model: str = "",
     pub version: str = "",
     pub event_seq: u64 = 0,
+    pub usage: Vec<Usage> = [],
+    pub usage_in: u64 = 0,
+    pub usage_out: u64 = 0,
+    pub usage_calls: u64 = 0,
 }
 
 @derive(std.Json)
 pub struct NameIn { pub name: str, pub path: str = "" }
 
 @derive(std.Json)
-pub struct ThreadIn { pub branch_id: u64, pub title: str, pub parent_id: u64 = 0 }
+pub struct ThreadIn { pub branch_id: u64, pub title: str, pub parent_id: u64 = 0, pub profile: str = "", pub effort: str = "" }
 
 @derive(std.Json)
-pub struct MessageIn { pub thread_id: u64, pub text: str }
+pub struct MessageIn {
+    pub thread_id: u64,
+    pub text: str,
+    pub attachments: Vec<AttachmentIn> = [],
+}
+
+@derive(std.Json)
+pub struct BtwIn { pub thread_id: u64, pub text: str = "", pub record_id: u64 = 0 }
+
+@derive(std.Json)
+pub struct ImportIn { pub data: str }
+
+@derive(std.Json)
+pub struct ExportOut { pub data: str, pub note: str = "" }
 
 @derive(std.Json)
 pub struct CommentIn {
@@ -135,6 +202,10 @@ pub struct SettingsIn {
     pub api_key: str = "",
     pub model: str = "",
     pub lang: str = "zh",
+    pub profiles: Vec<Profile> = [],
+    pub active_profile: str = "",
+    pub mcp_servers: str = "",
+    pub compact_tokens: u64 = 0,
 }
 
 @derive(std.Json)
@@ -150,7 +221,39 @@ pub struct GitIn { pub branch_id: u64 = 0, pub action: str = "status", pub arg: 
 pub struct TextOut { pub text: str, pub cwd: str = "" }
 
 @derive(std.Json)
-pub struct TermIn { pub branch_id: u64 = 0, pub cmd: str, pub cwd: str = "" }
+pub struct TermIn {
+    pub branch_id: u64 = 0,
+    pub cmd: str = "",
+    pub cwd: str = "",
+    pub session: str = "",
+    pub input: str = "",
+    pub offset: u64 = 0,
+    pub cols: u64 = 120,
+    pub rows: u64 = 36,
+}
+
+@derive(std.Json)
+pub struct TermOut {
+    pub text: str = "",
+    pub cwd: str = "",
+    pub session: str = "",
+    pub offset: u64 = 0,
+    pub alive: bool = false,
+}
+
+@derive(std.Json)
+pub struct BtwOut {
+    pub records: str = "[]",
+    pub answer: str = "",
+}
+
+@derive(std.Json)
+pub struct ProfileIn {
+    pub thread_id: u64,
+    pub profile: str = "",
+    pub model: str = "",
+    pub effort: str = "",
+}
 
 @derive(std.Json)
 pub struct AskAnswerIn { pub id: u64, pub answer: str }
