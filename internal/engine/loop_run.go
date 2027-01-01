@@ -307,8 +307,8 @@ func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, 
 	}
 	e.mu.Unlock()
 	e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: payload, Rev: rev, BaseRev: base})
-	// 顶层 Thread 终态 failed 已落盘：通知 Super 处置（succeeded 不投，口径见
-	// notifySuper 注释；SubThread 失败由父 WakeQueue 消费，不重复通知）。
+	// 顶层 Thread 终态 failed 已落盘：通知 Super 处置（SubThread 失败由父 WakeQueue 消费，不重复通知；
+	// 成功完成的通知走 notifySuperThreadSucceeded，只投 Super 派发的 Thread）。
 	if persistChild {
 		e.notifySuperThreadFailed(threadID, rev, payload)
 	}

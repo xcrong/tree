@@ -530,6 +530,8 @@ func (s *turnState) handleNoToolsOutcome(req *providers.ChatReq, baseMsgs int, m
 	}
 	slog.Info("runLoop Thread成功", "thread", threadID, "task", taskID, "elapsed", time.Since(s.loopStart), "iters", s.iter+1, "textLen", len(msg.Text()), "usageIn", lastUsage.InputTokens, "usageOut", lastUsage.OutputTokens, "usageHit", lastUsage.CachedTokens)
 	e.bus.Publish(events.Event{Type: events.EventThreadCompleted, ThreadID: threadID, TaskID: taskID, Payload: msg.Text(), Rev: rev, BaseRev: baseRev})
+	// 派发给 Super Tree 的 Thread 成功收尾：解锁后回传完成通知（Super 空闲起新 turn，跑中入队）。
+	e.notifySuperThreadSucceeded(threadID, rev)
 	// 子终态与父 done 已在上面同一次落盘里提交，这里只管解锁后起父新 turn（如父空闲）。
 	if ws.started {
 		go e.runLoop(ws.runCtx, ws.parentID, ws.taskID)

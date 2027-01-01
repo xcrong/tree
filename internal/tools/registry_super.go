@@ -37,7 +37,7 @@ func registerSuperTools(r *Registry) {
 	})
 	r.Register(ToolDef{
 		Name:        "tree_create_thread",
-		Description: "Create a top-level Thread in a Branch and start it immediately with task as its first instruction. The Thread cannot see this conversation, so task must be self-contained: goal, scope (paths/files), constraints, and acceptance criteria (how completion is verified). Returns the new threadId; the Thread runs asynchronously and failures/needs-user are pushed back to you — do not poll. Super Tree only.",
+		Description: "Create a top-level Thread in a Branch and start it immediately with task as its first instruction. The Thread cannot see this conversation, so task must be self-contained: goal, scope (paths/files), constraints, and acceptance criteria (how completion is verified). Returns the new threadId; the Thread runs asynchronously and its outcomes (completion, failure, needs-user) are pushed back to you as done blocks — do not poll. Super Tree only.",
 		ReadOnly:    false,
 		Parameters: superToolParams(map[string]any{
 			"branchId": strProp("Branch id from tree_list or tree_create_branch"),

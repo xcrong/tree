@@ -436,8 +436,8 @@ func (e *Engine) superNotifyOnce(key string) bool {
 // notifySuper 投一条 done 块进 Super 的 WakeQueue（Args 分类同 bg exec 口径）。
 // Super 不存在时静默丢弃：通知不隐式创建单例（创建只走 EnsureSuperThread，
 // 免得普通 Thread 的失败在 headless/未装配场景里凭空拉起总管 turn）。
-// succeeded 不投（MVP 口径）：成功是常态，逐条唤醒会烧总管轮次；用户问起时
-// 总管 tree_list/tree_read 现查即可。只投需要总管动作的 failed 与 needsUser。
+// 本入口供 failed/needsUser/日历提醒使用（所有顶层 Thread 的 failed 与 needsUser 照投）；
+// 成功收尾只对 Super 派发出去的 Thread 经 notifySuperThreadSucceeded 投递。
 func (e *Engine) notifySuper(key, name, args, text string) {
 	superID := e.superThreadID()
 	if superID == "" || superID == name {
@@ -484,4 +484,22 @@ func (e *Engine) notifySuperNeedsUser(threadID string, pending *domain.PendingAs
 	text := fmt.Sprintf("[Thread needs user] %s (%s) is waiting on a user decision: %s\nThe user answers on that Thread's card; do not answer for them. If it stays unanswered, remind the user concisely.",
 		threadID, title, textutil.TruncRunes(pending.Question, 300))
 	e.notifySuper("needs_user:"+pending.ID, threadID, "thread_needs_user", text)
+}
+
+// notifySuperThreadSucceeded 在顶层 Thread 终态 succeeded 落盘后调用：
+// 只对 Super 派发出去的 Thread（DispatchedBySuper 非空）回传完成通知，
+// 用户自己建的 Thread 成功不打扰总管（收件箱/界面自己呈现）；Super 自身也跳过。
+// rev 进去重键：同一 Thread 日后被追派再成功是新完成事件，照投；同一次完成重复调用只投一次。
+func (e *Engine) notifySuperThreadSucceeded(threadID string, rev uint64) {
+	e.mu.Lock()
+	t, ok := e.threads[threadID]
+	if !ok || t.IsSuper() || t.DispatchedBySuper == "" {
+		e.mu.Unlock()
+		return
+	}
+	title := t.Title
+	e.mu.Unlock()
+	text := fmt.Sprintf("[Thread completed] %s (%s) finished with status succeeded.\nRead it with tree_read to review the result; tree_send to assign follow-up work if needed, or report back to the user.",
+		threadID, title)
+	e.notifySuper(fmt.Sprintf("succeeded:%s:%d", threadID, rev), threadID, "thread_succeeded", text)
 }

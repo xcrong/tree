@@ -123,6 +123,10 @@ type Thread struct {
 	// 解封空归属根时按空==空一并解封旧盘同批归档的后代（保留旧行为、不误伤新归属的行）；
 	// 解封有归属的根时空归属后代不匹配，故旧盘早已单独归档的子不会被连带解封。
 	ArchiveID string
+	// DispatchedBySuper 是派发来源：由 Super Tree 的 tree_create_thread 创建时记下派发方 Super Thread ID
+	// （空=非 Super 派发）。终态 succeeded 时据此向 Super 回传完成通知（只对派发出去的 Thread，
+	// 不靠首条消息文本推断）；随轻头落盘，旧盘缺键=空。
+	DispatchedBySuper string
 	// PauseRequested 是已受理但还没在边界落盘的暂停请求（空=无请求；paused=用户手动暂停，
 	// suspended=系统暂停）。落盘是唯一能跨崩溃存活的真相（旧盘缺键=零值=无请求）；
 	// 崩溃落在「点暂停→边界落盘」之间时，重启靠它保住用户暂停意图（见 ResumeInterrupted）。

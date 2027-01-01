@@ -186,7 +186,7 @@ func (e *Engine) runSuperTool(ctx context.Context, callerID, name, argsJSON stri
 	case "tree_create_branch":
 		return e.runTreeCreateBranchTool(ctx, args)
 	case "tree_create_thread":
-		return e.runTreeCreateThreadTool(ctx, args)
+		return e.runTreeCreateThreadTool(ctx, callerID, args)
 	case "tree_send":
 		return e.runTreeSendTool(ctx, args)
 	case "tree_read":
@@ -370,7 +370,7 @@ func (e *Engine) runTreeCreateBranchTool(ctx context.Context, args map[string]an
 	return superJSONResult(map[string]any{"branchId": b.ID, "title": b.Title, "path": boundPath})
 }
 
-func (e *Engine) runTreeCreateThreadTool(ctx context.Context, args map[string]any) tools.Result {
+func (e *Engine) runTreeCreateThreadTool(ctx context.Context, callerID string, args map[string]any) tools.Result {
 	branchID, err := superStringArg(args, "branchId")
 	if err != nil {
 		return superErrResult("tree_create_thread %v (see tree_list)", err)
@@ -407,6 +407,13 @@ func (e *Engine) runTreeCreateThreadTool(ctx context.Context, args map[string]an
 	if err != nil {
 		return superErrResult("tree_create_thread failed: %v", err)
 	}
+	// 记派发关联（须在 SteerBlocks 起火前写）：派发 Thread 终态成功时据此回传完成通知。
+	e.mu.Lock()
+	if t, ok := e.threads[fresh.ID]; ok {
+		t.DispatchedBySuper = callerID
+		e.saveThreadLocked(t)
+	}
+	e.mu.Unlock()
 	taskID, err := e.SteerBlocks(ctx, fresh.ID, []BlockInput{{Kind: "text", Text: "[Dispatched by Super Tree]\n" + strings.TrimSpace(task)}})
 	if err != nil {
 		return superErrResult("tree_create_thread: Thread %s created but starting it failed: %v", fresh.ID, err)
@@ -414,7 +421,7 @@ func (e *Engine) runTreeCreateThreadTool(ctx context.Context, args map[string]an
 	return superJSONResult(map[string]any{
 		"threadId": fresh.ID, "branchId": branchID, "title": fresh.Title, "taskId": taskID,
 		"providerBound": seed.Provider != "",
-		"note":          "Thread started asynchronously; do not poll — failures and needs-user are pushed back to you, check progress with tree_read when needed.",
+		"note":          "Thread started asynchronously; do not poll — it is pushed back to you as a done block when it finishes (succeeded, failed or needs-user), and you can check progress with tree_read.",
 	})
 }
 

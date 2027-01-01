@@ -57,6 +57,9 @@ type threadHeader struct {
 	// ArchiveID 是归档归属标识（一次归档盖归档根 ID；旧盘缺键=空归属，见 domain.Thread.ArchiveID）。
 	// 住轻头：取消归档判定归属时无需懒载 thread_big。
 	ArchiveID string
+	// DispatchedBySuper 是 Super 派发来源（见 domain.Thread.DispatchedBySuper）：成功收尾通知
+	// 要据此判定，且须跨重启存活，住轻头；旧盘缺键=空（非 Super 派发）。
+	DispatchedBySuper string
 	// PauseRequested 是已受理未落态的暂停请求（见 domain.Thread.PauseRequested）；
 	// 住轻头：它是跨崩溃的判定状态，重启 ResumeInterrupted 一读就要，不该再懒载 thread_big。
 	PauseRequested  Status
@@ -97,8 +100,9 @@ func headerOfThread(t Thread) threadHeader {
 		ID: t.ID, BranchID: t.BranchID, ParentThreadID: "",
 		Children: t.Children,
 		Kind:     t.Kind, Title: t.Title, Status: t.Status, PreArchiveStatus: t.PreArchiveStatus, ArchiveID: t.ArchiveID,
-		PauseRequested: t.PauseRequested,
-		Summary:        t.Summary, Diff: t.Diff, Verdict: t.Verdict,
+		DispatchedBySuper: t.DispatchedBySuper,
+		PauseRequested:    t.PauseRequested,
+		Summary:           t.Summary, Diff: t.Diff, Verdict: t.Verdict,
 		Workspaces: t.Workspaces, ProviderID: t.ProviderID, Model: t.Model,
 		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue, BgJobs: t.BgJobs, PendingSteer: t.PendingSteer,
 		WakeQueueCount: t.WakeQueueCount, RunningBgJobs: t.RunningBgJobs, PendingSteerCount: t.PendingSteerCount,
@@ -135,9 +139,10 @@ func (h threadHeader) thread(msgs []Message) Thread {
 	return Thread{
 		ID: h.ID, BranchID: h.BranchID,
 		Kind: h.Kind, Title: h.Title, Status: h.Status, PreArchiveStatus: h.PreArchiveStatus, ArchiveID: h.ArchiveID,
-		PauseRequested: h.PauseRequested,
-		Messages:       msgs,
-		Summary:        h.Summary, Diff: h.Diff, Verdict: h.Verdict,
+		DispatchedBySuper: h.DispatchedBySuper,
+		PauseRequested:    h.PauseRequested,
+		Messages:          msgs,
+		Summary:           h.Summary, Diff: h.Diff, Verdict: h.Verdict,
 		Workspaces: h.Workspaces, Children: h.Children,
 		ProviderID: h.ProviderID, Model: h.Model, ThinkingEffort: h.ThinkingEffort, Usage: h.Usage,
 		LastInputTokens: h.LastInputTokens,
