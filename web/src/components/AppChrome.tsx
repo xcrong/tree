@@ -4,7 +4,7 @@ import { Suspense, lazy, useMemo, type ChangeEvent, type RefObject } from "react
 import Dialog from "./Dialog";
 import PixelTree from "./PixelTree";
 import type { SettingsCloseGuard, SettingsTab } from "./Settings";
-import type { ProviderInfo, StatusInfo, Thread } from "../types";
+import type { Branch, ProviderInfo, StatusInfo, Thread } from "../types";
 import { useT } from "../i18n";
 import { buildCombos, comboValue, parseCombo } from "../utils/providerCombos";
 import settingsStyles from "./settings/settings.module.css";
@@ -230,6 +230,10 @@ export function SettingsDialog({
   closeGuardRef,
   onClose,
   onRequestClose,
+  branches,
+  archivedThreads,
+  allThreads,
+  onUnarchive,
 }: {
   online: boolean;
   providers: ProviderInfo[];
@@ -241,6 +245,11 @@ export function SettingsDialog({
   closeGuardRef?: RefObject<SettingsCloseGuard | null>;
   onClose: () => void;
   onRequestClose: () => void;
+  /** 设置页归档管理的数据与取消归档回调，原样转给懒加载的 Settings 本体。 */
+  branches: Branch[];
+  archivedThreads: Thread[];
+  allThreads?: Thread[];
+  onUnarchive: (id: string) => void;
 }) {
   const t = useT();
   return (
@@ -256,6 +265,10 @@ export function SettingsDialog({
           onSwitchModel={onSwitchModel}
           closeGuardRef={closeGuardRef}
           onClose={onClose}
+          branches={branches}
+          archivedThreads={archivedThreads}
+          allThreads={allThreads}
+          onUnarchive={onUnarchive}
         />
       </Suspense>
     </Dialog>

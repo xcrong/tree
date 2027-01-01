@@ -16,7 +16,7 @@ import ui from "./ui.module.css";
 import shellStyles from "./shell.module.css";
 import streamStyles from "./stream.module.css";
 
-export { archivedForcedKey, archivedOpenAfterForcedChange, branchPath } from "../hooks/useSidebarTree";
+export { branchPath } from "../hooks/useSidebarTree";
 
 const STATUS_DOT: Partial<Record<Status, string>> = {
   succeeded: streamStyles.statusSucceeded,
@@ -27,7 +27,7 @@ const STATUS_DOT: Partial<Record<Status, string>> = {
 };
 
 interface Props {
-  /** Super Tree 总管摘要（置顶入口唯一展示面；普通树/归档/搜索/计数已由 App 过滤掉它）。缺省/空=启动降级无入口。 */
+  /** Super Tree 总管摘要（底部 dock 入口唯一展示面；普通树/搜索/计数已由 App 过滤掉它）。缺省/空=启动降级无入口。 */
   superThread?: Thread | null;
   /** Branch 列表：森林文件树根节点，点切Branch；选中 Branch展开挂 Thread。 */
   branches: Branch[];
@@ -196,16 +196,7 @@ export default memo(function Sidebar({
       if (opener?.isConnected) opener.focus({ preventScroll: true });
     };
   }, [mobileDrawerOpen, onToggleSidebar]);
-  const tree = useSidebarTree({
-    branches,
-    threads,
-    allThreads,
-    archivedThreads,
-    selectedThreadId,
-    openBranchIds,
-    onToggleBranch,
-    onArchive,
-  });
+  const tree = useSidebarTree({ branches, threads });
   const del = useDeleteConfirmPopover({
     sidebarRef,
     selectedThreadId,
@@ -227,25 +218,18 @@ export default memo(function Sidebar({
     collapsed,
     toggle,
     groupKids,
-    handleArchivedRowArchive,
     byBranch,
-    archivedByBranch,
     searchOpen,
     setSearchOpen,
     query,
     setQuery,
     searching,
     filteredByBranch,
-    filteredArchivedByBranch,
     visibleBranches,
-    effectiveArchivedOpen,
-    setArchivedOpen,
-    archivedCollapsedBranches,
-    setArchivedCollapsedBranches,
   } = tree;
   const { popoverRef, armedValid, isConfirming, armThread, armBranch, disarm, deleteTitle, deleteBranchTitle } = del;
 
-  const renderNode = (thread: Thread, byParent: Map<string, Thread[]>, parentHint?: string, inArchivedPanel?: boolean): JSX.Element => {
+  const renderNode = (thread: Thread, byParent: Map<string, Thread[]>, parentHint?: string): JSX.Element => {
     const kids = byParent.get(thread.id) ?? [];
     const isCollapsed = collapsed.has(thread.id);
     const archived = thread.status === "archived";
@@ -364,7 +348,7 @@ export default memo(function Sidebar({
                 className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn}`}
                 title={archived ? t("取消归档") : t("归档")}
                 aria-label={archived ? t("取消归档") : t("归档")}
-                onClick={() => (inArchivedPanel ? handleArchivedRowArchive(thread, !archived) : onArchive(thread.id, !archived))}
+                onClick={() => onArchive(thread.id, !archived)}
               >
                 <Icon name="archive" />
               </button>
@@ -381,7 +365,7 @@ export default memo(function Sidebar({
           </span>
         </div>
         {kids.length > 0 && !isCollapsed && (
-          <div className={shellStyles.treeChildren}>{kids.map((k) => renderNode(k, byParent, undefined, inArchivedPanel))}</div>
+          <div className={shellStyles.treeChildren}>{kids.map((k) => renderNode(k, byParent))}</div>
         )}
       </div>
     );
@@ -456,7 +440,7 @@ export default memo(function Sidebar({
         {isOpen && (
           <div className={shellStyles.treeChildren}>
             {branchTop.map((t) => renderNode(t, branchParents))}
-            {branchTop.length === 0 && !(searching && filteredArchivedByBranch?.has(b.id)) && (
+            {branchTop.length === 0 && (
               <div className={streamStyles.empty}>
                 {t("空 Branch，")}
                 <button className={shellStyles.link} onClick={() => onCreateThread(b.id)}>
@@ -528,32 +512,6 @@ export default memo(function Sidebar({
             <PixelTree kind="oak" scale={1.5} />
           </span>
         </button>
-        {/* 收起轨 Super 入口：与展开态置顶块同源（点选直达，不展开侧栏），状态点压右上角 */}
-        {superThread && (
-          <span className={shellStyles.statusGearWrap}>
-            <button
-              type="button"
-              className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn} ${shellStyles.railAction} ${shellStyles.railSuper}${superSelected ? ` ${shellStyles.active}` : ""}`}
-              onClick={() => onSelectThread(superThread.id)}
-              aria-current={superSelected ? true : undefined}
-              title={superDotLabel ? `${t("Super Tree · 总管")}\n${superDotLabel}` : t("Super Tree · 总管")}
-              aria-label={superDotLabel ? t("Super Tree（{state}）", { state: superDotLabel }) : "Super Tree"}
-            >
-              <span className={shellStyles.brandMark} aria-hidden="true">
-                <PixelTree
-                  kind="oak"
-                  scale={1.5}
-                  state={superTreeState}
-                  growth={superThread.status === "running"}
-                  slowGrowth={superThread.status === "running"}
-                />
-              </span>
-            </button>
-            {superDot && (
-              <span className={`${shellStyles.superDot} ${shellStyles.superDotRail} ${superDotClass}`} aria-hidden="true" />
-            )}
-          </span>
-        )}
         <button
           type="button"
           className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn} ${shellStyles.railAction}`}
@@ -601,6 +559,33 @@ export default memo(function Sidebar({
             aria-label={hasInflight ? t("有运行中或在途任务") : t("有子任务运行中")}
           />
         ) : null}
+        {/* 收起轨 Super 入口：沉底（.rail-super-slot margin-top:auto），与展开态底部 dock 同源；
+            点选直达不展开侧栏，状态点压右上角 */}
+        {superThread && (
+          <span className={`${shellStyles.statusGearWrap} ${shellStyles.railSuperSlot}`}>
+            <button
+              type="button"
+              className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn} ${shellStyles.railAction} ${shellStyles.railSuper}${superSelected ? ` ${shellStyles.active}` : ""}`}
+              onClick={() => onSelectThread(superThread.id)}
+              aria-current={superSelected ? true : undefined}
+              title={superDotLabel ? `${t("Super Tree · 总管")}\n${superDotLabel}` : t("Super Tree · 总管")}
+              aria-label={superDotLabel ? t("Super Tree（{state}）", { state: superDotLabel }) : "Super Tree"}
+            >
+              <span className={shellStyles.brandMark} aria-hidden="true">
+                <PixelTree
+                  kind="oak"
+                  scale={2}
+                  state={superTreeState}
+                  growth={superThread.status === "running"}
+                  slowGrowth={superThread.status === "running"}
+                />
+              </span>
+            </button>
+            {superDot && (
+              <span className={`${shellStyles.superDot} ${shellStyles.superDotRail} ${superDotClass}`} aria-hidden="true" />
+            )}
+          </span>
+        )}
       </div>
       <div className={shellStyles.brandRow}>
         <span className={shellStyles.brandMark} aria-hidden="true">
@@ -638,54 +623,6 @@ export default memo(function Sidebar({
           </button>
         </span>
       </div>
-      {/* Super Tree 置顶入口：常驻品牌行之下、收件箱之上；选中态复用 .tree-row.active 口径，
-          无删除/归档操作（单例总管不进普通树，天然无行操作层）。 */}
-      {superThread && (
-        <div className={shellStyles.superWrap}>
-          <button
-            type="button"
-            className={`${shellStyles.treeRow} ${shellStyles.superEntry}${superSelected ? ` ${shellStyles.active}` : ""}`}
-            onClick={() => onSelectThread(superThread.id)}
-            aria-current={superSelected ? true : undefined}
-            title={`${superThread.title || "Super Tree"}\n${t("总管 · 调度全部 Branch")}${superDotLabel ? `\n${superDotLabel}` : ""}`}
-          >
-            <span className={shellStyles.superTree} aria-hidden="true">
-              <PixelTree
-                kind="oak"
-                scale={2}
-                state={superTreeState}
-                growth={superThread.status === "running"}
-                slowGrowth={superThread.status === "running"}
-              />
-            </span>
-            <span className={shellStyles.superText}>
-              <span className={shellStyles.superName}>{superThread.title || "Super Tree"}</span>
-              <span className={shellStyles.superSub}>{t("总管 · 调度全部 Branch")}</span>
-            </span>
-            {superDot === "waiting" ? (
-              <span className={shellStyles.waitingBadge} title={superDotLabel}>{t("等你")}</span>
-            ) : superDot ? (
-              <span
-                className={`${shellStyles.superDot} ${superDotClass}`}
-                role="img"
-                title={superDotLabel}
-                aria-label={superDotLabel}
-              />
-            ) : null}
-          </button>
-        </div>
-      )}
-      {inbox.length > 0 && (
-        <InboxMenu
-          branches={branches}
-          inbox={inbox}
-          open={inboxOpen}
-          onOpenChange={onInboxOpenChange}
-          onSelectThread={onSelectThread}
-          onMarkSeen={onMarkSeen}
-          onMarkAll={onMarkAll}
-        />
-      )}
       {searchOpen && (
         <div className={shellStyles.brandSearch}>
           <input
@@ -736,67 +673,58 @@ export default memo(function Sidebar({
           </div>
         )}
       </div>
-      <section className={shellStyles.archivedPanel}>
-        <div className={shellStyles.archivedPanelHead}>
-          <button
-            type="button"
-            className={shellStyles.archivedPanelToggle}
-            aria-expanded={effectiveArchivedOpen}
-            disabled={archivedThreads.length === 0}
-            aria-label={t("已归档 Thread 列表")}
-            onClick={() => setArchivedOpen(!effectiveArchivedOpen)}
-          >
-            <span className={`${shellStyles.chev}${effectiveArchivedOpen ? "" : ` ${shellStyles.open}`}`} aria-hidden="true">
-              <Icon name="chevron-right" />
-            </span>
-            <span>{t("已归档 ({n})", { n: archivedThreads.length })}</span>
-          </button>
-          {/* threads 现恒为活跃份（App partitionArchived 派生），与归档计数同一行展示。 */}
-          <span className={shellStyles.sidebarFootCount}>{t("{n} 个 Thread", { n: threads.length })}</span>
-        </div>
-        {effectiveArchivedOpen && archivedThreads.length > 0 && (
-          <div className={shellStyles.archivedPanelBody}>
-            {branches.map((b) => {
-              const list = (searching ? filteredArchivedByBranch?.get(b.id) : archivedByBranch.get(b.id)) ?? [];
-              if (list.length === 0) return null;
-              const groupCollapsed = archivedCollapsedBranches.has(b.id);
-              const { byParent: archivedParents, topLevel: archivedTop } = groupKids(list);
-              const groupIds = new Set(list.map((t) => t.id));
-              const parentHintFor = (t: Thread): string | undefined => {
-                if (!t.parentThreadId || groupIds.has(t.parentThreadId)) return undefined;
-                const parent = (allThreads ?? threads).find((x) => x.id === t.parentThreadId);
-                return parent ? parent.title || parent.id : undefined;
-              };
-              return (
-                <div key={b.id}>
-                  <button
-                    type="button"
-                    className={shellStyles.archivedBranchHead}
-                    title={branchPath(b)}
-                    aria-expanded={!groupCollapsed}
-                    onClick={() =>
-                      setArchivedCollapsedBranches((prev) => {
-                        const next = new Set(prev);
-                        if (prev.has(b.id)) next.delete(b.id);
-                        else next.add(b.id);
-                        return next;
-                      })
-                    }
-                  >
-                    <span className={shellStyles.nodeTitle}>{b.title || b.id}</span>
-                    <span className={shellStyles.childCount}>{list.length}</span>
-                  </button>
-                  {!groupCollapsed && (
-                    <div className={shellStyles.treeChildren}>
-                      {archivedTop.map((t) => renderNode(t, archivedParents, parentHintFor(t), true))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+      {/* 固定底部 dock：收件箱 chip 在上、Super Tree 总管入口沉底（左下角锚点）；
+          树是侧栏唯一的 flex:1 滚动区，dock 不参与滚动、不挤树的高度 */}
+      <div className={shellStyles.sidebarDock}>
+        {inbox.length > 0 && (
+          <InboxMenu
+            branches={branches}
+            inbox={inbox}
+            open={inboxOpen}
+            onOpenChange={onInboxOpenChange}
+            onSelectThread={onSelectThread}
+            onMarkSeen={onMarkSeen}
+            onMarkAll={onMarkAll}
+          />
+        )}
+        {/* Super Tree 总管入口：选中态复用 .tree-row.active 口径；
+            无删除/归档操作（单例总管不进普通树，天然无行操作层）。 */}
+        {superThread && (
+          <div className={shellStyles.superWrap}>
+            <button
+              type="button"
+              className={`${shellStyles.treeRow} ${shellStyles.superEntry}${superSelected ? ` ${shellStyles.active}` : ""}`}
+              onClick={() => onSelectThread(superThread.id)}
+              aria-current={superSelected ? true : undefined}
+              title={`${superThread.title || "Super Tree"}\n${t("总管 · 调度全部 Branch")}${superDotLabel ? `\n${superDotLabel}` : ""}`}
+            >
+              <span className={shellStyles.superTree} aria-hidden="true">
+                <PixelTree
+                  kind="oak"
+                  scale={2.8}
+                  state={superTreeState}
+                  growth={superThread.status === "running"}
+                  slowGrowth={superThread.status === "running"}
+                />
+              </span>
+              <span className={shellStyles.superText}>
+                <span className={shellStyles.superName}>{superThread.title || "Super Tree"}</span>
+                <span className={shellStyles.superSub}>{t("总管 · 调度全部 Branch")}</span>
+              </span>
+              {superDot === "waiting" ? (
+                <span className={shellStyles.waitingBadge} title={superDotLabel}>{t("等你")}</span>
+              ) : superDot ? (
+                <span
+                  className={`${shellStyles.superDot} ${superDotClass}`}
+                  role="img"
+                  title={superDotLabel}
+                  aria-label={superDotLabel}
+                />
+              ) : null}
+            </button>
           </div>
         )}
-      </section>
+      </div>
       {armedValid && (
         <div
           ref={popoverRef}

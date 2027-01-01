@@ -5,7 +5,7 @@
 .app { display: grid; --panel-track: 0px; transition: --panel-track 200ms ease; grid-template-columns: var(--tree-sidebar-width, 260px) 1fr var(--panel-track); grid-template-rows: 1fr 36px; height: 100vh; height: 100dvh; }
 /* 面板宽度拖拽中关掉列宽过渡：--panel-track 跟随 --tree-panel-width，留着过渡会橡皮筋滞后。 */
 .app:has(.right-panel-resizer.dragging) { transition: none; }
-/* 统一底栏：状态栏全宽沉底（VSCode 式），侧栏只占首行；侧栏底部收归档过滤，设置入口在品牌行。 */
+/* 统一底栏：状态栏全宽沉底（VSCode 式），侧栏只占首行；设置入口在品牌行，归档管理搬到设置页。 */
 
 /* ---- 侧栏 ---- */
 .sidebar { grid-column: 1; grid-row: 1; border-right: 1px solid var(--tree-border); background: var(--tree-bg-panel); display: flex; flex-direction: column; min-height: 0; min-width: 0; position: relative; }
@@ -23,6 +23,8 @@
 .brand-actions { display: flex; gap: 2px; margin-left: auto; flex-shrink: 0; }
 /* 收件箱 chip（仅未读非空时渲染）+ popover：沿用面板/边框/圆角/阴影 tokens，不占树行宽。 */
 .inbox-wrap { position: relative; padding: 0 var(--tree-space-3) var(--tree-space-1); }
+/* 收件箱 chip 现住在底部 dock 里，dock 自带内边距，wrapper 不再叠一层。 */
+.sidebar-dock .inbox-wrap { padding: 0; }
 /* 收件箱分两档：纯完成未读走 accent 软底（不报警），含失败才上 danger 红——红色只留给真失败。 */
 .inbox-chip { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; padding: 6px var(--tree-space-2); background: var(--tree-accent-soft-bg); color: var(--tree-accent); border: 1px solid var(--tree-accent-soft-border); border-radius: var(--tree-radius-md); font-size: var(--tree-font-xs); font-weight: 600; line-height: 1.4; cursor: pointer; transition: filter var(--tree-duration) var(--tree-ease); }
 .inbox-chip.is-failed { background: var(--tree-status-danger-bg); color: var(--tree-status-danger); border-color: var(--tree-status-danger); }
@@ -37,7 +39,10 @@
  * 用 translate 而非 transform：.delete-popover 带行内 transform 定位，transform 动画会把它蓋掉。 */
 @keyframes popover-down-in { from { opacity: 0; translate: 0 -4px; } to { opacity: 1; translate: 0 0; } }
 @keyframes popover-up-in { from { opacity: 0; translate: 0 4px; } to { opacity: 1; translate: 0 0; } }
-.inbox-popover { position: absolute; top: calc(100% + var(--tree-space-1)); left: var(--tree-space-3); right: var(--tree-space-3); z-index: 40; display: flex; flex-direction: column; min-width: 220px; max-height: min(420px, 60vh); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); box-shadow: var(--tree-shadow-lg); overflow: hidden; animation: popover-down-in var(--tree-duration) var(--tree-ease); }
+/* 面板向上开：chip 已到底部 dock，向下开会溢出视口；绝对定位贴 wrapper 上沿，兄弟节点零位移。 */
+.inbox-popover { position: absolute; bottom: calc(100% + var(--tree-space-1)); top: auto; left: var(--tree-space-3); right: var(--tree-space-3); z-index: 40; display: flex; flex-direction: column; min-width: 220px; max-height: min(420px, 60vh); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); box-shadow: var(--tree-shadow-lg); overflow: hidden; animation: popover-up-in var(--tree-duration) var(--tree-ease); }
+/* dock 已自己缩进一档，浮层贴齐 chip 两侧不再多缩 12px。 */
+.sidebar-dock .inbox-popover { left: 0; right: 0; }
 .inbox-popover-head { display: flex; align-items: center; justify-content: space-between; padding: var(--tree-space-2) var(--tree-space-3); border-bottom: 1px solid var(--tree-border); font-size: var(--tree-font-sm); font-weight: 600; color: var(--tree-text-primary); }
 .inbox-popover-count { font-size: var(--tree-font-2xs); color: var(--tree-text-dim); font-variant-numeric: tabular-nums; }
 .inbox-list { overflow-y: auto; }
@@ -57,12 +62,14 @@
 .app.collapsed { grid-template-columns: 48px 1fr var(--panel-track); }
 /* 右侧终端面板占第三列（宽屏限定见下方 terminal 段的 media）：只把第三列从 0 伸到面板宽，底栏 1/-1 自动全宽 */
 .app.panel-open { --panel-track: var(--tree-panel-width, 440px); }
-.app.collapsed .brand-row, .app.collapsed .super-wrap, .app.collapsed .brand-search, .app.collapsed .inbox-wrap, .app.collapsed .sidebar-new, .app.collapsed .tree, .app.collapsed .archived-panel { display: none; }
+.app.collapsed .brand-row, .app.collapsed .brand-search, .app.collapsed .sidebar-new, .app.collapsed .tree, .app.collapsed .sidebar-dock { display: none; }
 .app.collapsed .sidebar { align-items: center; padding-top: var(--tree-space-3); }
 /* 收起轨容器（div，非旧 button）：展开态隐藏，收起态竖排图标钮 + 运行红点靠右缘居中列 */
 .sidebar-rail { display: none; }
-.app.collapsed .sidebar-rail { display: flex; flex-direction: column; align-items: center; gap: var(--tree-space-1); padding: var(--tree-space-1); }
+/* flex:1 撑满收起态侧栏，Super 钮才能靠 .rail-super-slot 的 margin-top:auto 沉到最底。 */
+.app.collapsed .sidebar-rail { display: flex; flex: 1; width: 100%; flex-direction: column; align-items: center; gap: var(--tree-space-1); padding: var(--tree-space-1); }
 .rail-action { flex-shrink: 0; }
+.rail-super-slot { margin-top: auto; }
 .rail-logo { align-items: center; justify-content: center; }
 .rail-running-dot { display: block; width: 8px; height: 8px; border-radius: 50%; background: var(--tree-status-danger); flex-shrink: 0; margin-top: var(--tree-space-1); }
 /* 收起轨收件箱角标：白/面板底 + 红字（不用纯红底白字，窄轨上也保证 AA 对比）；数字压成 99+。 */
@@ -79,18 +86,11 @@
 .new-branch-btn { width: 100%; background: none; border: 1px dashed var(--tree-border-strong); border-radius: var(--tree-radius-md); color: var(--tree-text-dim); font-size: var(--tree-font-xs); line-height: 1.5; padding: 7px 0; cursor: pointer; transition: color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease); }
 .new-branch-btn:hover { color: var(--tree-accent); border-color: var(--tree-accent); }
 .tree { flex: 1; overflow-y: auto; padding: var(--tree-space-2); display: flex; flex-direction: column; gap: var(--tree-space-1); }
+/* 固定底部 dock：收件箱 chip + Super Tree 总管入口；不参与 .tree 滚动，也不吃树的高度。
+ * padding 归 dock 自己，故 .super-wrap / .inbox-wrap 内的 padding 在此上下文里拼回 0。 */
+.sidebar-dock { flex-shrink: 0; border-top: 1px solid var(--tree-border); padding: var(--tree-space-2) var(--tree-space-3); display: flex; flex-direction: column; gap: var(--tree-space-2); }
 /* Branch 图标位：只负责对齐，草方块（12×9 地块）由 PixelBlock.grass-block 出 */
 .branch-icon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
-/* 归档头右侧活跃计数：margin-left auto 靠右，与左侧「已归档 (N)」同一行。 */
-.sidebar-foot-count { margin-left: auto; font-size: var(--tree-font-2xs); color: var(--tree-text-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
-/* 已归档分区：独立于活跃树的数据派生分区，只读分组头 + 复用树行渲染；同底色方角。 */
-.archived-panel { border-top: 1px solid var(--tree-border); background: var(--tree-bg-panel); display: flex; flex-direction: column; }
-.archived-panel-head { display: flex; align-items: center; gap: var(--tree-space-1); border-radius: var(--tree-radius-md); padding: var(--tree-space-1) var(--tree-space-2); font-size: var(--tree-font-sm); color: var(--tree-text-primary); }
-.archived-panel-toggle { display: flex; align-items: center; gap: var(--tree-space-1); background: none; border: none; font: inherit; color: inherit; padding: 0; cursor: pointer; text-align: left; }
-.archived-panel-toggle:disabled { cursor: default; opacity: 0.45; color: var(--tree-text-dim); }
-.archived-panel-body { max-height: min(38vh, 320px); overflow-y: auto; padding: var(--tree-space-2); display: flex; flex-direction: column; gap: var(--tree-space-1); }
-.archived-branch-head { display: flex; align-items: center; gap: var(--tree-space-1); font: inherit; font-size: var(--tree-font-2xs); color: var(--tree-text-dim); padding: 3px 6px; cursor: pointer; background: none; border: none; text-align: left; width: 100%; }
-.archived-branch-head:hover { background: var(--tree-bg-hover); }
 /* 缩进统一 12px/层（margin 7 + 1px 引导线 + padding 4）：Branch→Thread 与 Thread→SubThread 同档。 */
 .tree-children { margin-left: 7px; margin-top: var(--tree-space-1); border-left: 1px solid var(--tree-border); padding-left: var(--tree-space-1); display: flex; flex-direction: column; gap: 2px; }
 /* 分界线：侧栏/底栏的操作件走方角像素语言，中央文档与弹窗容器保持柔角（勿一刀切全站砍圆角）。 */
@@ -135,19 +135,20 @@
 .status-dot-wrap:has(.unread-dot) .inflight-dot { top: auto; bottom: -1px; }
 /* 行状态树外壳：只负责 inline-flex 排版与整体压暗（cancelled .5 / archived .4 走 style 的 opacity） */
 .thread-icon { display: inline-flex; }
-/* Super Tree 置顶入口：常驻品牌行下（收起轨另有图标钮，collapsed 隐藏本块）。
+/* Super Tree 总管入口：坐底部 dock 最下方（左下角锚点；收起轨另有图标钮，collapsed 隐藏本块）。
  * 本体叠 .tree-row 复用 hover/选中口径，这里只补按钮复位与大树+双行文案排版；
- * 底色给一层 accent 软底与普通行区分总管身份，选中态仍走 .tree-row.active 全套。 */
-.super-wrap { padding: var(--tree-space-2) var(--tree-space-3) var(--tree-space-1); }
-.super-entry { width: 100%; gap: var(--tree-space-3); padding: var(--tree-space-2) var(--tree-space-3) var(--tree-space-2) var(--tree-space-2); border-top: none; border-right: none; border-bottom: none; font: inherit; color: inherit; text-align: left; cursor: pointer; background: var(--tree-accent-soft-bg); }
-.super-entry:hover { background: var(--tree-bg-hover); }
+ * 底色给一层 accent 软底与普通行区分总管身份，hover 用更深一档 accent-press-bg（比普通行 hover 更明确），
+ * 选中态仍走 .tree-row.active 全套（accent 左边 + 草线内控）。 */
+.super-wrap { padding: 0; }
+.super-entry { width: 100%; gap: var(--tree-space-3); padding: var(--tree-space-2) var(--tree-space-3); border-top: none; border-right: none; border-bottom: none; font: inherit; color: inherit; text-align: left; cursor: pointer; background: var(--tree-accent-soft-bg); }
+.super-entry:hover { background: var(--tree-accent-press-bg); }
 /* 选中+hover 仍保 .tree-row.active 底（本规则在 hover 之后，同特异度靠序胜出，与普通行同口径） */
 .super-entry.active, .super-entry.active:hover { background: var(--tree-bg-active); }
 .super-entry:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: -2px; }
 .super-tree { display: inline-flex; align-items: flex-end; flex-shrink: 0; }
 .super-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.super-name { font-size: var(--tree-font-md); font-weight: 700; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.super-sub { font-size: var(--tree-font-2xs); line-height: 1.4; color: var(--tree-text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.super-name { font-size: var(--tree-font-lg); font-weight: 700; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.super-sub { font-size: var(--tree-font-xs); line-height: 1.4; color: var(--tree-text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 入口状态点：等你紫/未读失败红/未读完成 accent/running 苔绿呼吸（色与收件箱、行未读点同口径） */
 .super-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--tree-accent); }
 .super-dot.is-waiting { background: var(--tree-status-waiting); }
@@ -307,6 +308,10 @@
  * 双类提权保住 28px 与 padding:0，不被 .icon-btn / .git-action 覆盖（声明值逐字沿用）。 */
 .status-icon-btn.status-icon-btn { width: 28px; height: 28px; padding: 0; }
 .status-icon-btn svg { width: 16px; height: 16px; display: block; }
+/* 收起轨 Super 钮放大一号：双类名压过上面的 .status-icon-btn 28px（同特异度靠后胜出），
+ * 内部像素树也同口径松绑 svg 定尺，否则 scale=2 会被压回 16px。 */
+.rail-super.rail-super { width: 36px; height: 36px; }
+.rail-super.rail-super svg { width: 32px; height: 32px; }
 /* 设置齿轮上的更新小红点：有新版时提示进设置页看软件更新（齿轮已搬侧栏品牌行，定位类名复用） */
 .status-gear-wrap { position: relative; display: inline-flex; }
 .status-update-dot { position: absolute; top: 2px; right: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--tree-status-danger); pointer-events: none; }
@@ -517,7 +522,6 @@
 .statusbar .status-item .status-item.dim { display: none; }
   /* 移动底栏约 44-49px：浮层右对齐并抬到底栏上方，避免向右溢出/压住底栏 */
 .ctx-tree-wrap .ctx-panel, .inflight-wrap .inflight-panel { left: auto; right: 0; bottom: calc(44px + var(--tree-space-2)); width: min(320px, calc(100vw - 24px)); max-width: calc(100vw - 24px); }
-.archived-panel-body { max-height: min(38dvh, 320px); }
 }
 /* 触屏窄屏：热区放大（行操作常显已移入下方裸 (hover: none) 块，不再绑宽度）。 */
 @media (max-width: 720px) and (hover: none) {
@@ -526,7 +530,8 @@
 .status-icon-btn { width: 40px; height: 40px; }
 .status-icon-btn.status-icon-btn { width: 40px; height: 40px; }
 .ctx-tree-btn { min-height: 40px; }
-.archived-panel-head { min-height: 44px; }
+/* 收件箱 chip 现在底部 dock 里，触屏下补到 44px 触控高（与旧归档头同口径）。 */
+.inbox-chip { min-height: 44px; }
 }
 /* 无 hover 设备：行操作与代码复制钮常显（不绑视口宽度——大平板/触屏横屏同样没有 hover） */
 @media (hover: none) {

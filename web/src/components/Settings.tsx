@@ -1,13 +1,14 @@
 // 设置页：左导航 + 右内容，只有已实现的页面才出现在这里。
-// 通用（主题三态，入口自底栏搬来）/ 供应商（增删改/拉模型）/ 默认模型（主线程默认 + SubThread 工种默认）/ 工具（开关）/ MCP（只读）/ 软件更新 / 关于。
+// 通用（主题三态，入口自底栏搬来）/ 供应商（增删改/拉模型）/ 默认模型（主线程默认 + SubThread 工种默认）/ 工具（开关）/ MCP（只读）/ 归档（已归档 Thread 分组管理与取消归档）/ 软件更新 / 关于。
 // 供应商与默认配置的状态机分别落在 useProvidersSettings / useDefaultsSettings，这里只做导航、脏确认与组合。
 
 import { useCallback, useEffect, useState, type RefObject } from "react";
 import { useDefaultsSettings } from "../hooks/useDefaultsSettings";
 import { useProvidersSettings } from "../hooks/useProvidersSettings";
-import type { ProviderInfo } from "../types";
+import type { Branch, ProviderInfo, Thread } from "../types";
 import { Icon, type IconName } from "./icons";
 import AboutSection from "./settings/AboutSection";
+import ArchiveSection from "./settings/ArchiveSection";
 import DefaultsSection from "./settings/DefaultsSection";
 import McpSection from "./settings/McpSection";
 import ProviderCard from "./settings/ProviderCard";
@@ -20,7 +21,7 @@ import type { ThemeMode } from "../utils/theme";
 import styles from "./settings/settings.module.css";
 import ui from "./ui.module.css";
 
-export type SettingsTab = "general" | "providers" | "subthreads" | "tools" | "mcp" | "update" | "about";
+export type SettingsTab = "general" | "providers" | "subthreads" | "tools" | "mcp" | "archive" | "update" | "about";
 
 /** App 遮罩点击守卫契约：无脏返回 true（App 照常卸载、Settings 不自关）；
  *  有脏弹行内放弃确认并返回 false（App 不卸载），确认放弃后走原关闭路径自关。 */
@@ -28,7 +29,7 @@ export interface SettingsCloseGuard {
   requestClose: () => boolean;
 }
 
-const NAV: SettingsTab[] = ["general", "providers", "subthreads", "tools", "mcp", "update", "about"];
+const NAV: SettingsTab[] = ["general", "providers", "subthreads", "tools", "mcp", "archive", "update", "about"];
 
 /** 打开设置时的初始 tab：显式传入（如引导条跳设置）优先；缺省落「通用」，
  *  但尚无任何供应商时落「供应商」（新用户第一件事是配供应商）。 */
@@ -59,6 +60,10 @@ export default function Settings({
   onClose,
   closeGuardRef,
   initialTab,
+  branches,
+  archivedThreads,
+  allThreads,
+  onUnarchive,
 }: {
   online: boolean;
   providers: ProviderInfo[];
@@ -76,6 +81,12 @@ export default function Settings({
   closeGuardRef?: RefObject<SettingsCloseGuard | null>;
   /** 打开时的初始 tab（缺省：有供应商落通用、无供应商落供应商，见 resolveSettingsInitialTab）。 */
   initialTab?: SettingsTab;
+  /** 归档页数据：Branch 列表（分组顺序源）、已归档 Thread 与全量 Thread（孤儿 SubThread 父标题）。 */
+  branches: Branch[];
+  archivedThreads: Thread[];
+  allThreads?: Thread[];
+  /** 归档页取消归档：走 App 的归档链路（false=恢复）把 Thread 拉回侧栏。 */
+  onUnarchive: (id: string) => void;
 }) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => resolveSettingsInitialTab(initialTab, providers.length));
   const t = useT();
@@ -86,6 +97,7 @@ export default function Settings({
     subthreads: t("默认模型"),
     tools: t("工具"),
     mcp: t("MCP"),
+    archive: t("归档"),
     update: t("软件更新"),
     about: t("关于"),
   };
@@ -375,6 +387,14 @@ export default function Settings({
               onGoProviders={() => setActiveTab("providers")}
               savedDefaults={ds.defaultsBaseline}
               onDirtyChange={ds.setDefaultsDirty}
+            />
+          )}
+          {activeTab === "archive" && (
+            <ArchiveSection
+              branches={branches}
+              archivedThreads={archivedThreads}
+              allThreads={allThreads}
+              onUnarchive={onUnarchive}
             />
           )}
           {activeTab === "update" && <UpdateSection online={online} />}

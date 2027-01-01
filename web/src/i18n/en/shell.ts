@@ -105,9 +105,6 @@ const dict: Record<string, string> = {
   "无匹配结果，换个关键词试试": "No matches — try another keyword",
   "暂无 Branch，": "No Branch yet — ",
   "已归档": "Archived",
-  "已归档 Thread 列表": "Archived threads",
-  "已归档 ({n})": "Archived ({n})",
-  "{n} 个 Thread": "{n} Thread | {n} Threads",
   "拖拽调整侧栏宽度，双击恢复默认": "Drag to resize sidebar; double-click to reset",
   "拖拽调整宽度（←/→ 每按 10px，Shift 加速），双击恢复默认": "Drag to resize (←/→ steps 10px, Shift for faster), double-click to reset",
 

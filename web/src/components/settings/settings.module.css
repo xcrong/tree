@@ -202,3 +202,18 @@
 .update-progress-track { height: 6px; border-radius: 999px; background: var(--tree-code-inline-bg); overflow: hidden; }
 .update-progress-fill { height: 100%; border-radius: 999px; background: var(--tree-accent); transition: width var(--tree-duration) var(--tree-ease); }
 .update-progress-fill.is-failed { background: var(--tree-status-danger); }
+
+/* 归档管理（设置页）：Branch 分组头 + 缩进子树 + 行内状态树/标题/取消归档钮。
+ * 结构镜像侧栏 .tree-children（12px 缩进 + 1px 引导线），只是列表在设置主区自己滚动。 */
+.arch-list { display: flex; flex-direction: column; gap: var(--tree-space-2); min-width: 0; }
+.arch-group-head { display: flex; align-items: center; gap: var(--tree-space-1); width: 100%; min-width: 0; text-align: left; background: none; border: none; border-radius: var(--tree-radius-md); padding: var(--tree-space-1) var(--tree-space-2); font: inherit; font-size: var(--tree-font-sm); color: var(--tree-text-primary); cursor: pointer; }
+.arch-group-head:hover { background: var(--tree-bg-hover); }
+.arch-chev { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--tree-text-dim); transition: transform var(--tree-duration) var(--tree-ease); }
+.arch-chev.open { transform: rotate(90deg); }
+.arch-group-title { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.arch-children { margin-left: 7px; padding-left: var(--tree-space-1); border-left: 1px solid var(--tree-border); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.arch-row { display: flex; align-items: center; gap: var(--tree-space-2); min-width: 0; padding: var(--tree-space-1) var(--tree-space-2); border-radius: var(--tree-radius-md); }
+.arch-row:hover { background: var(--tree-bg-hover); }
+.arch-dot { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 16px; height: 16px; }
+.arch-title { flex: 1; min-width: 0; font-size: var(--tree-font-sm); color: var(--tree-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.arch-parent { flex-shrink: 0; font-size: var(--tree-font-2xs); color: var(--tree-text-dim); white-space: nowrap; }

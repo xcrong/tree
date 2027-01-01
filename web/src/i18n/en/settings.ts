@@ -364,6 +364,15 @@ const dict: Record<string, string> = {
   "已保存供应商 {id}": "Saved provider {id}",
   "已删除供应商 {id}": "Deleted provider {id}",
   "已更新 {id} 的模型档案": "Updated model profiles for {id}",
+
+  // 归档管理（设置页；侧栏归档面板搬来）
+  "归档管理": "Archive management",
+  "已归档的 Thread 不在侧栏显示，可在这里取消归档恢复到侧栏。":
+    "Archived threads are hidden from the sidebar; unarchive them here to bring them back.",
+  "搜索归档 Thread…": "Search archived threads…",
+  "暂无归档 Thread": "No archived threads",
+  "无匹配的归档 Thread": "No matching archived threads",
+  "取消归档 {name}": "Unarchive {name}",
 };
 
 export default dict;

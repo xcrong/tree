@@ -528,6 +528,12 @@ export default function App() {
     askBtw: btw.ask,
     openBtwHistory: btw.openHistory,
   });
+  // 设置页归档管理取消归档：走侧栏同一条归档链路（false=恢复），保持单一入口。
+  const unarchiveThread = threadMutations.handleSidebarArchive;
+  const handleSettingsUnarchive = useCallback(
+    (id: string) => unarchiveThread(id, false),
+    [unarchiveThread],
+  );
   // 侧栏齿轮入口：选中 SubThread 时底栏两下拉全灰，直落「默认模型」页才够得着唯一能改它的地方。
   const handleStatusBarOpenSettings = useCallback(() => {
     setSettingsInitialTab(isSubSelected ? "subthreads" : undefined);
@@ -762,6 +768,10 @@ export default function App() {
           onSwitchModel={threadMutations.handleSettingsSwitchModel}
           closeGuardRef={settingsCloseGuardRef}
           onClose={handleSettingsClose}
+          branches={branches}
+          archivedThreads={archivedThreads}
+          allThreads={threads}
+          onUnarchive={handleSettingsUnarchive}
           onRequestClose={() => { if (settingsCloseGuardRef.current?.requestClose() === false) return; handleSettingsClose(); }}
         />
       )}
