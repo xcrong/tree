@@ -17,13 +17,13 @@ layer App.Tree: http.App needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.s
 
 pub fn main() fails { std.sys.IoError, http.RouteConflict } {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), App.Tree } {
-        let arg1 = std.sys.Env.arg(1) ?? ""
+        let arg1 = std.sys.Env.arg(0) ?? ""
         if arg1 == "--version" || arg1 == "version" {
             std.sys.Stdio.eprintln(domain.VERSION)
             return
         }
         if arg1 == "run-agent" {
-            let tid = std.num.parse_u64(std.sys.Env.arg(2) ?? "0") catch { _ => 0 }
+            let tid = std.num.parse_u64(std.sys.Env.arg(1) ?? "0") catch { _ => 0 }
             if tid != 0 { engine.run_agent(tid, 0) }
             return
         }

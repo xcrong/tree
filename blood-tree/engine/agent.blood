@@ -356,7 +356,7 @@ fn history_json(state: blood_tree.domain.State, thread_id: u64, is_super: bool) 
         }
         if mem.len() > 0 { "${base}\nLong-term memories:${mem}" } else { base }
     } else {
-        "You are Tree, a coding agent in a document-flow thread. Use tools to do the work (spawn SubThreads for parallel subtasks, ask_user when blocked on a user decision), then report briefly in the user's language."
+        "You are Tree, a coding agent in a document-flow thread. Use tools to do the work (spawn SubThreads for parallel subtasks, ask_user when blocked on a user decision), then report briefly in the user's language. A [SubThread #id title 完成] message is a finished subtask report: summarize it, do not spawn it again."
     }
     let out = "[{\"role\":\"system\",\"content\":\"${blood_tree.domain.esc(sys)}\"}"
     for m in state.messages {
@@ -488,6 +488,13 @@ pub fn run_agent(thread_id: u64, depth: u64) needs { std.sys.Fs, std.sys.Env, st
         let state = blood_tree.domain.load_state()
         let body = "{\"model\":\"${blood_tree.domain.esc(model)}\",\"stream\":true,\"messages\":${history_json(state, thread_id, is_super)},\"tools\":${tools_json(is_super, is_sub)}}"
         let out = call_model_stream(thread_id, body)
+        if flag(thread_id, "interrupt") {
+            set_flag(thread_id, "interrupt", false)
+            blood_tree.domain.append_message(thread_id, "assistant", "（已打断。）", "", "")
+            blood_tree.domain.set_thread_status(thread_id, "interrupted")
+            blood_tree.domain.push_inbox(thread_id, "interrupted", "${my.title} 已打断")
+            break
+        }
         if out.error.len() > 0 {
             blood_tree.domain.append_message(thread_id, "assistant", "（${out.error}）", "", "")
             blood_tree.domain.set_thread_status(thread_id, "failed")
@@ -501,6 +508,13 @@ pub fn run_agent(thread_id: u64, depth: u64) needs { std.sys.Fs, std.sys.Env, st
             if is_sub && my.parent_id != 0 {
                 blood_tree.domain.append_message(my.parent_id, "system", "[SubThread #${thread_id} ${my.title} 完成] ${blood_tree.domain.trunc(out.content, 2000)}", "", "")
                 blood_tree.domain.append_event("sub_done", my.parent_id, "${thread_id}")
+                // 终态回调唤醒父 Thread（对照主版 WakeQueue）：父不在跑就拉起一轮处理报告
+                let after = blood_tree.domain.load_state()
+                if thread_of(after, my.parent_id) is .Some(parent) {
+                    if parent.status != "running" && parent.status != "needs_user" {
+                        spawn_agent(my.parent_id)
+                    }
+                }
             }
             break
         }

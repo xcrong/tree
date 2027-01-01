@@ -1,29 +1,57 @@
 namespace blood_tree.web
 
-// 前端脚本：手写 Tree 用到的编辑器子集（对照主版 TailInput/Suggestion/批注）：
-// / 命令、@ 文件、粘贴围栏、历史召回、草稿、选区批注、贴底跟随上翻不抢滚。
+// 前端脚本：手写 Tree 用到的编辑器子集 + SSE 实时 + i18n 中英（对照主版 TailInput/Suggestion/
+// 批注/Inbox/Settings/Git/Terminal）。业务状态以后端为准，localStorage 只存视图偏好与草稿。
 
 pub fn js() -> str {
     r##"
 let S=null,cur=null,nearBottom=true,menuItems=[],menuIdx=0,menuMode=null,filesCache={},histIdx=-1,histDraft="";
+let lang=localStorage.getItem("lang")||"zh",lastSeq=0,seenSeq={},liveText="",reloadTimer=null,termCwd={};
+const I18N={
+ zh:{inbox:"收件箱",newThread:"新建 Thread",showArchived:"显示已归档",settings:"设置",tabDoc:"文档",tabGit:"Git",tabTerm:"终端",interrupt:"打断",pause:"暂停",resume:"继续",comments:"批注",close:"关闭",readAll:"全部已读",provider:"模型供应商",model:"模型",language:"语言",save:"保存",update:"更新",checkUpdate:"检查更新",memories:"Super Tree 记忆",calendar:"日历",you:"你",empty:"World is a Tree.<br>在下方尾输入描述任务，⌘↵ 发送。输入 / 看命令，@ 引文件。",noModel:"未配置模型（设置页填供应商）",modelIs:"模型 ",askTitle:"等你决策",answer:"回答",archive:"归档",unarchive:"取消归档",rename:"重命名",del:"删除",insert:"插入编辑框",resolved:"已解决",noComments:"暂无未解决批注。选中正文即可批注。",commentPrompt:"批注内容",branchFirst:"先建一个 Branch",threadTitle:"Thread 标题",confirmDelete:"确定删除？不可恢复。",saved:"已保存",checking:"检查中…",noMem:"暂无记忆",noCal:"暂无日历",inboxEmpty:"收件箱空",archivedTag:"已归档"},
+ en:{inbox:"Inbox",newThread:"New Thread",showArchived:"Show archived",settings:"Settings",tabDoc:"Document",tabGit:"Git",tabTerm:"Terminal",interrupt:"Interrupt",pause:"Pause",resume:"Resume",comments:"Comments",close:"Close",readAll:"Read all",provider:"Model provider",model:"Model",language:"Language",save:"Save",update:"Update",checkUpdate:"Check for updates",memories:"Super Tree memories",calendar:"Calendar",you:"You",empty:"World is a Tree.<br>Describe a task in the tail input, ⌘↵ to send. / for commands, @ for files.",noModel:"No model configured (Settings)",modelIs:"Model ",askTitle:"Needs your decision",answer:"Answer",archive:"Archive",unarchive:"Unarchive",rename:"Rename",del:"Delete",insert:"Insert into editor",resolved:"Resolved",noComments:"No open comments. Select text to comment.",commentPrompt:"Comment",branchFirst:"Create a Branch first",threadTitle:"Thread title",confirmDelete:"Delete permanently?",saved:"Saved",checking:"Checking…",noMem:"No memories",noCal:"No calendar events",inboxEmpty:"Inbox empty",archivedTag:"archived"}
+};
+function t(k){return (I18N[lang]||I18N.zh)[k]||k}
+function applyI18n(){
+  document.querySelectorAll("[data-i]").forEach(el=>{el.textContent=t(el.dataset.i)});
+  $("langBtn").textContent=lang==="zh"?"EN":"中文";
+  $("brandSub").textContent=lang==="zh"?"Blood 复刻版 · 纯 web":"Blood replica · pure web";
+  $("superSub").textContent=lang==="zh"?"总管 · 调度全部 Branch":"Coordinator · manages all Branches";
+  $("input").placeholder=lang==="zh"?"描述任务，⌘↵ 发送，输入 / 看命令":"Describe a task, ⌘↵ to send, / for commands";
+  $("selBtn").textContent=t("comments");
+}
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 async function api(p,m,b){let r=await fetch(p,{method:m||"GET",headers:{"content-type":"application/json"},body:b?JSON.stringify(b):undefined});return r.json()}
-function superThread(){return S.threads.find(t=>t.kind==="super")}
-function curThread(){return S.threads.find(t=>t.id===cur)}
+function superThread(){return S.threads.find(x=>x.kind==="super")}
+function curThread(){return S.threads.find(x=>x.id===cur)}
 function openComments(){return (S.comments||[]).filter(c=>c.thread_id===cur&&c.status==="open")}
 function md(text){
   let parts=String(text).split(/```/);
   return parts.map((p,i)=>{
     if(i%2===1){let nl=p.indexOf("\n");let code=nl>=0?p.slice(nl+1):p;return "<pre><code>"+esc(code.replace(/\n$/,""))+"</code></pre>"}
-    return esc(p).replace(/`([^`]+)`/g,"<code>$1</code>").replace(/\*\*([^*]+)\*\*/g,"<b>$1</b>");
+    let lines=esc(p).split("\n"),out=[],inList=false;
+    for(let line of lines){
+      line=line.replace(/`([^`]+)`/g,"<code>$1</code>").replace(/\*\*([^*]+)\*\*/g,"<b>$1</b>")
+        .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+      let h=line.match(/^(#{1,3}) (.*)$/),li=line.match(/^[-*] (.*)$/);
+      if(li){if(!inList){out.push("<ul>");inList=true}out.push("<li>"+li[1]+"</li>");continue}
+      if(inList){out.push("</ul>");inList=false}
+      if(h)out.push("<h"+h[1].length+">"+h[2]+"</h"+h[1].length+">");
+      else if(/^---+$/.test(line.trim()))out.push("<hr>");
+      else out.push(line);
+    }
+    if(inList)out.push("</ul>");
+    return out.join("\n");
   }).join("");
 }
-function anchorize(html){
+function anchorize(html,msgId){
   for(let c of openComments()){
+    if(c.msg_id&&c.msg_id!==msgId)continue;
     let ex=esc(c.excerpt);if(!ex)continue;
     let at=html.indexOf(ex);
     if(at>=0)html=html.slice(0,at)+'<mark class="anchor" data-cid="'+c.id+'">'+ex+"</mark>"+html.slice(at+ex.length);
+    if(c.msg_id)break;
   }
   return html;
 }
@@ -35,64 +63,202 @@ function renderMsg(m){
   }
   let chips="";
   if(m.tool_calls){try{chips=JSON.parse(m.tool_calls).map(c=>'<span class="chip">⚙ '+esc(c.function.name)+"</span>").join("")}catch(e){}}
-  let who={user:"你",assistant:"Tree"}[m.role]||m.role;
-  return '<div class="msg '+m.role+'"><div class="who">'+who+"</div>"+chips+anchorize(md(m.text))+"</div>";
+  let who=m.role==="user"?t("you"):m.role==="system"?"System":"Tree";
+  return '<div class="msg '+m.role+'" data-mid="'+m.id+'"><div class="who">'+who+"</div>"+chips+anchorize(md(m.text),m.id)+"</div>";
+}
+function statusTag(th){
+  if(!th.status||th.status==="idle")return "";
+  return '<span class="st '+th.status+'">'+esc(th.status)+"</span>";
+}
+function ops(kind,id,archived){
+  return '<span class="ops2"><button data-op="rename" data-kind="'+kind+'" data-id="'+id+'" title="'+t("rename")+'">✎</button>'
+    +'<button data-op="archive" data-kind="'+kind+'" data-id="'+id+'" data-arch="'+(archived?0:1)+'" title="'+(archived?t("unarchive"):t("archive"))+'">🗄</button>'
+    +'<button data-op="delete" data-kind="'+kind+'" data-id="'+id+'" title="'+t("del")+'">✕</button></span>';
 }
 function render(forceBottom){
   let doc=$("doc"),keepTop=doc.scrollTop;
-  $("meta").textContent=S.agent_ready?("模型 "+S.model):"未配置模型（BLOOD_TREE_API_KEY）";
+  applyI18n();
+  $("meta").textContent=(S.agent_ready?(t("modelIs")+S.model):t("noModel"))+" · "+(S.version||"");
+  let showArch=$("showArchived").checked;
   let h="";
   for(let b of S.branches){
-    h+='<div class="branch"><span>🪵 '+esc(b.name)+'</span><span>'+S.threads.filter(t=>t.branch_id===b.id).length+" 个</span></div>";
-    for(let t of S.threads.filter(t=>t.branch_id===b.id&&t.kind!=="super"))
-      h+='<button class="thread'+(t.id===cur?" on":"")+'" data-t="'+t.id+'">🌱 '+esc(t.title)+"</button>";
+    if(b.archived&&!showArch)continue;
+    let tops=S.threads.filter(x=>x.branch_id===b.id&&x.kind!=="super"&&!x.parent_id);
+    h+='<div class="branch'+(b.archived?" archived":"")+'"><span>🪵 '+esc(b.name)+'</span><span>'+tops.length+" "+ops("branch",b.id,b.archived)+"</span></div>";
+    for(let th of tops){
+      if(th.archived&&!showArch)continue;
+      h+='<div class="threadRow"><button class="thread'+(th.id===cur?" on":"")+(th.archived?" archived":"")+'" data-t="'+th.id+'">🌱 '+esc(th.title)+statusTag(th)+"</button>"+ops("thread",th.id,th.archived)+"</div>";
+      for(let sub of S.threads.filter(x=>x.parent_id===th.id)){
+        if(sub.archived&&!showArch)continue;
+        h+='<div class="threadRow"><button class="thread sub'+(sub.id===cur?" on":"")+(sub.archived?" archived":"")+'" data-t="'+sub.id+'">🌿 '+esc(sub.title)+statusTag(sub)+"</button>"+ops("thread",sub.id,sub.archived)+"</div>";
+      }
+    }
   }
-  $("tree").innerHTML=h||'<div class="branch">暂无 Branch</div>';
+  $("tree").innerHTML=h||'<div class="branch">—</div>';
   document.querySelectorAll(".thread").forEach(el=>el.onclick=()=>switchTo(+el.dataset.t));
-  let t=curThread();
-  $("title").textContent=t?(t.kind==="super"?"🌳 Super Tree":t.title):"Thread";
+  document.querySelectorAll("[data-op]").forEach(el=>el.onclick=async e=>{
+    e.stopPropagation();
+    let kind=el.dataset.kind,id=+el.dataset.id;
+    if(el.dataset.op==="rename"){
+      let name=prompt(t("rename"));if(!name)return;
+      S=await api("/api/rename","POST",{id:id,kind:kind,name:name});
+    }else if(el.dataset.op==="archive"){
+      S=await api("/api/archive","POST",{id:id,kind:kind,archived:el.dataset.arch==="1"});
+    }else{
+      if(!confirm(t("confirmDelete")))return;
+      S=await api("/api/delete","POST",{id:id,kind:kind,archived:true});
+      if(!S.threads.find(x=>x.id===cur)){let st=superThread();cur=st?st.id:null}
+    }
+    render(false);
+  });
+  let th=curThread();
+  $("title").textContent=th?(th.kind==="super"?"🌳 Super Tree":th.title):"Thread";
+  $("interruptBtn").style.display=th&&th.status==="running"?"":"none";
+  $("pauseBtn").style.display=th&&th.status==="running"?"":"none";
+  $("resumeBtn").style.display=th&&(th.status==="paused"||th.status==="interrupted")?"":"none";
   let ms=S.messages.filter(m=>m.thread_id===cur);
-  $("msgs").innerHTML=ms.length?ms.map(renderMsg).join("")
-    :'<div class="empty"><div class="tree">🌲</div><p>World is a Tree.<br>在下方尾输入描述任务，⌘↵ 发送。输入 / 看命令，@ 引文件。</p></div>';
+  let live=liveText?'<div class="msg assistant live"><div class="who">Tree …</div>'+md(liveText)+"</div>":"";
+  $("msgs").innerHTML=(ms.length||live)?ms.map(renderMsg).join("")+live
+    :'<div class="empty"><div class="tree">🌲</div><p>'+t("empty")+"</p></div>";
   document.querySelectorAll("mark.anchor").forEach(el=>el.onclick=()=>openDrawer());
   let open=openComments();
-  $("commentBtn").textContent="批注 ("+open.length+")";
-  $("cards").innerHTML=open.length?open.map(c=>'<div class="card"><div class="excerpt">'+esc(c.excerpt)+'</div><div class="body">'+esc(c.body)+'</div><div class="ops"><button data-act="quote" data-id="'+c.id+'">插入编辑框</button><button data-act="resolve" data-id="'+c.id+'">已解决</button><button data-act="del" data-id="'+c.id+'">删除</button></div></div>').join("")
-    :'<div class="hint">暂无未解决批注。选中正文即可批注。</div>';
+  $("commentBtn").textContent=t("comments")+" ("+open.length+")";
+  $("cards").innerHTML=open.length?open.map(c=>'<div class="card"><div class="excerpt">'+esc(c.excerpt)+'</div><div class="body">'+esc(c.body)+'</div><div class="ops"><button data-act="quote" data-id="'+c.id+'">'+t("insert")+'</button><button data-act="resolve" data-id="'+c.id+'">'+t("resolved")+'</button><button data-act="del" data-id="'+c.id+'">'+t("del")+"</button></div></div>").join("")
+    :'<div class="hint">'+t("noComments")+"</div>";
   document.querySelectorAll("#cards button").forEach(el=>el.onclick=async()=>{
     let c=openComments().find(x=>x.id===+el.dataset.id);if(!c)return;
     if(el.dataset.act==="quote"){$("input").value="> "+c.excerpt+"\n"+$("input").value;$("input").focus()}
     else if(el.dataset.act==="resolve"){S=await api("/api/comments/resolve","POST",{id:c.id});render(false)}
     else{S=await api("/api/comments/delete","POST",{id:c.id});render(false)}
   });
+  // ask_user 卡
+  let ask=(S.asks||[]).find(a=>a.thread_id===cur);
+  if(ask){
+    let choices=ask.choices?ask.choices.split(",").map(x=>x.trim()).filter(Boolean):[];
+    $("askCard").innerHTML='<div class="ask"><div class="q">❓ '+t("askTitle")+"："+esc(ask.question)+'</div><div class="row">'
+      +choices.map(c=>'<button data-choice="'+esc(c)+'">'+esc(c)+"</button>").join("")
+      +'<input id="askInput" placeholder="'+t("answer")+'"><button id="askSend" class="primary" style="width:auto">'+t("answer")+"</button></div></div>";
+    document.querySelectorAll("[data-choice]").forEach(el=>el.onclick=()=>answerAsk(ask.id,el.dataset.choice));
+    $("askSend").onclick=()=>answerAsk(ask.id,$("askInput").value);
+  }else $("askCard").innerHTML="";
+  // 收件箱
+  let unread=(S.inbox||[]).filter(i=>!i.read).length;
+  $("inboxBadge").style.display=unread?"inline-block":"none";
+  $("inboxBadge").textContent=unread;
+  $("inboxList").innerHTML=(S.inbox||[]).length?(S.inbox||[]).slice().reverse().map(i=>
+    '<button class="inboxItem'+(i.read?"":" unread")+'" data-inbox="'+i.id+'" data-thread="'+i.thread_id+'"><span class="kind">'+esc(i.kind)+"</span><div>"+esc(i.text)+"</div></button>").join("")
+    :'<div class="hint">'+t("inboxEmpty")+"</div>";
+  document.querySelectorAll("[data-inbox]").forEach(el=>el.onclick=async()=>{
+    S=await api("/api/inbox/read","POST",{id:+el.dataset.inbox});
+    let tid=+el.dataset.thread;
+    if(S.threads.find(x=>x.id===tid))switchTo(tid);else render(false);
+  });
+  // 设置页数据（不覆盖正在编辑的输入）
+  if(document.activeElement!==$("setBase"))$("setBase").value=S.settings.base_url||"";
+  if(document.activeElement!==$("setModel"))$("setModel").value=S.settings.model||"";
+  $("setKey").placeholder=S.settings.has_key?"••••••••（已保存，留空不改）":"sk-…";
+  $("setLang").value=lang;
+  $("versionLine").textContent=S.version||"";
+  $("memList").innerHTML=(S.memories||[]).length?(S.memories||[]).map(m=>'<div class="card">#'+m.id+" "+esc(m.text)+"</div>").join(""):'<div class="hint">'+t("noMem")+"</div>";
+  $("calList").innerHTML=(S.calendar||[]).length?(S.calendar||[]).map(c=>'<div class="card">#'+c.id+" "+esc(c.when)+" "+esc(c.title)+(c.repeat?" ("+esc(c.repeat)+")":"")+(c.fired?" ✓":"")+"</div>").join(""):'<div class="hint">'+t("noCal")+"</div>";
   if(forceBottom||nearBottom){doc.scrollTop=doc.scrollHeight;nearBottom=true}else{doc.scrollTop=keepTop}
 }
+async function answerAsk(id,answer){
+  if(!String(answer||"").trim())return;
+  S=await api("/api/ask/answer","POST",{id:id,answer:String(answer).trim()});
+  render(true);
+}
 function switchTo(id){
-  saveDraft();cur=id;histIdx=-1;render(true);
+  saveDraft();cur=id;histIdx=-1;liveText="";showTab("doc");render(true);
   $("input").value=localStorage.getItem("draft:"+cur)||"";$("input").focus();
 }
 function saveDraft(){if(cur)localStorage.setItem("draft:"+cur,$("input").value)}
-async function load(keep){S=await api("/api/state");if(!keep||!S.threads.find(t=>t.id===cur)){let st=superThread();cur=st?st.id:(S.threads[0]||{}).id}render(true);$("input").value=localStorage.getItem("draft:"+cur)||""}
+async function load(keep){
+  S=await api("/api/state");
+  if(S.settings&&S.settings.lang&&!localStorage.getItem("lang"))lang=S.settings.lang;
+  if(!keep||!S.threads.find(x=>x.id===cur)){let st=superThread();cur=st?st.id:(S.threads[0]||{}).id}
+  lastSeq=Math.max(lastSeq,S.event_seq||0);
+  render(true);$("input").value=localStorage.getItem("draft:"+cur)||"";
+}
 function openDrawer(){$("drawer").classList.add("open")}
 $("commentBtn").onclick=()=>$("drawer").classList.toggle("open");
 $("drawerClose").onclick=()=>$("drawer").classList.remove("open");
+$("inboxBtn").onclick=()=>$("inboxDrawer").classList.toggle("open");
+$("inboxClose").onclick=()=>$("inboxDrawer").classList.remove("open");
+$("inboxReadAll").onclick=async()=>{S=await api("/api/inbox/read","POST",{id:0});render(false)};
 $("doc").addEventListener("scroll",()=>{let d=$("doc");nearBottom=d.scrollHeight-d.scrollTop-d.clientHeight<160});
 $("superBtn").onclick=()=>{let st=superThread();if(st)switchTo(st.id)};
-$("newBranch").onclick=async()=>{let n=$("bn").value.trim();if(!n)return;$("bn").value="";S=await api("/api/branches","POST",{name:n,path:""});render(false)};
+$("showArchived").onchange=()=>render(false);
+$("langBtn").onclick=()=>{lang=lang==="zh"?"en":"zh";localStorage.setItem("lang",lang);render(false)};
+$("settingsBtn").onclick=()=>showTab("settings");
+$("newBranch").onclick=async()=>{
+  let n=$("bn").value.trim();if(!n)return;
+  let p=$("bp").value.trim();$("bn").value="";$("bp").value="";
+  S=await api("/api/branches","POST",{name:n,path:p});render(false);
+};
 async function newThread(){
-  let t=curThread();let b=S.branches.find(x=>t&&x.id===t.branch_id)||S.branches[0];
-  if(!b){alert("先建一个 Branch");return}
-  let title=prompt("Thread 标题","New Thread");if(title===null)return;
+  let th=curThread();let b=S.branches.find(x=>th&&x.id===th.branch_id&&!x.archived)||S.branches.find(x=>!x.archived);
+  if(!b){alert(t("branchFirst"));return}
+  let title=prompt(t("threadTitle"),"New Thread");if(title===null)return;
   S=await api("/api/threads","POST",{branch_id:b.id,title:title||"New Thread"});
   let ts=S.threads.filter(x=>x.kind!=="super");switchTo(ts[ts.length-1].id);
 }
 $("newThread").onclick=newThread;
+$("interruptBtn").onclick=async()=>{S=await api("/api/interrupt","POST",{id:cur});render(false)};
+$("pauseBtn").onclick=async()=>{S=await api("/api/pause","POST",{id:cur});render(false)};
+$("resumeBtn").onclick=async()=>{S=await api("/api/resume","POST",{id:cur});render(true)};
+// ---- 页签 Git / 终端 / 设置 ----
+function showTab(name){
+  document.querySelectorAll("#tabs button").forEach(el=>el.classList.toggle("on",el.dataset.tab===name));
+  document.querySelectorAll(".panel").forEach(el=>el.classList.toggle("on",el.id==="panel-"+name));
+  if(name==="git")runGit("status","");
+  if(name==="term"){$("termCwd").textContent=termCwd[curBranch()]||"";$("termInput").focus()}
+}
+document.querySelectorAll("#tabs button").forEach(el=>el.onclick=()=>showTab(el.dataset.tab));
+function curBranch(){let th=curThread();return th?th.branch_id:0}
+async function runGit(action,arg){
+  $("gitOut").textContent="git "+action+" …";
+  let r=await api("/api/git","POST",{branch_id:curBranch(),action:action,arg:arg||""});
+  $("gitOut").textContent=r.text||"";
+}
+document.querySelectorAll("[data-git]").forEach(el=>el.onclick=()=>runGit(el.dataset.git,""));
+$("commitBtn").onclick=()=>{let m=$("commitMsg").value.trim();if(m)runGit("commit",m)};
+$("termInput").addEventListener("keydown",async e=>{
+  if(e.key!=="Enter"||e.isComposing)return;
+  let cmd=$("termInput").value;$("termInput").value="";
+  let bid=curBranch();
+  $("termOut").textContent+=("$ "+cmd+"\n");
+  let r=await api("/api/terminal","POST",{branch_id:bid,cmd:cmd,cwd:termCwd[bid]||""});
+  termCwd[bid]=r.cwd||termCwd[bid];
+  $("termCwd").textContent=termCwd[bid]||"";
+  if(cmd.trim()==="clear")$("termOut").textContent="";
+  else $("termOut").textContent+=(r.text||"");
+  $("termOut").scrollTop=$("termOut").scrollHeight;
+});
+$("saveSettings").onclick=async()=>{
+  lang=$("setLang").value;localStorage.setItem("lang",lang);
+  S=await api("/api/settings","POST",{base_url:$("setBase").value.trim(),api_key:$("setKey").value.trim(),model:$("setModel").value.trim(),lang:lang});
+  $("setKey").value="";
+  render(false);alert(t("saved"));
+};
+$("updateBtn").onclick=async()=>{
+  $("updateOut").textContent=t("checking");
+  let r=await api("/api/update");
+  $("updateOut").innerHTML=esc(r.current||"")+" → "+esc(r.latest||"—")+"<br>"+esc(r.note||"")
+    +(r.url?' <a href="'+esc(r.url)+'" target="_blank" rel="noreferrer">Releases</a>':"");
+};
 // ---- / 命令与 @ 文件菜单（Suggestion 子集） ----
 const COMMANDS=[
   {name:"/new",desc:"新建 Thread",run:()=>newThread()},
   {name:"/branch",desc:"新建 Branch",run:()=>{$("bn").focus()}},
   {name:"/super",desc:"打开 Super Tree 总管",run:()=>{let st=superThread();if(st)switchTo(st.id)}},
   {name:"/comments",desc:"打开批注抽屉",run:()=>openDrawer()},
+  {name:"/inbox",desc:"打开收件箱",run:()=>$("inboxDrawer").classList.add("open")},
+  {name:"/git",desc:"Git 视图",run:()=>showTab("git")},
+  {name:"/term",desc:"终端",run:()=>showTab("term")},
+  {name:"/settings",desc:"设置",run:()=>showTab("settings")},
+  {name:"/interrupt",desc:"打断当前 Thread",run:async()=>{S=await api("/api/interrupt","POST",{id:cur});render(false)}},
+  {name:"/archive",desc:"归档当前 Thread",run:async()=>{S=await api("/api/archive","POST",{id:cur,kind:"thread",archived:true});render(false)}},
   {name:"/clear",desc:"清空尾输入",run:()=>{$("input").value="";saveDraft()}},
   {name:"/help",desc:"⌘↵ 发送 · / 命令 · @ 文件 · ↑↓ 召回 · 选中正文批注",run:()=>{}}
 ];
@@ -121,7 +287,7 @@ async function refreshMenu(){
   if(/^\/\S*$/.test(v)){showMenu(COMMANDS.filter(c=>c.name.startsWith(v)),"slash");return}
   let m=v.match(/@([^\s@]*)$/);
   if(m){
-    let t=curThread(),bid=t?t.branch_id:0;
+    let bid=curBranch();
     if(!filesCache[bid]){let r=await api("/api/files","POST",{branch_id:bid});filesCache[bid]=r.files||[]}
     let q=m[1].toLowerCase();
     showMenu(filesCache[bid].filter(f=>f.toLowerCase().includes(q)).slice(0,12).map(f=>({name:f,desc:"文件"})),"file");
@@ -129,7 +295,7 @@ async function refreshMenu(){
   }
   hideMenu();
 }
-// ---- 尾输入：发送、召回、粘贴围栏、草稿 ----
+// ---- 尾输入：发送/steer、召回、粘贴围栏、草稿 ----
 function history(){
   try{return JSON.parse(localStorage.getItem("hist:"+cur)||"[]")}catch(e){return[]}
 }
@@ -170,13 +336,12 @@ $("input").addEventListener("keydown",async e=>{
   if(e.key==="Enter"&&(e.metaKey||e.ctrlKey)){
     e.preventDefault();let text=$("input").value.trim();if(!text||!cur)return;
     pushHistory(text);histIdx=-1;
-    $("input").value="";saveDraft();$("input").disabled=true;$("input").placeholder="Tree 生长中…";
-    nearBottom=true;
-    try{S=await api("/api/messages","POST",{thread_id:cur,text:text});render(true)}
-    finally{$("input").disabled=false;$("input").placeholder="描述任务，⌘↵ 发送，输入 / 看命令";$("input").focus()}
+    $("input").value="";saveDraft();nearBottom=true;liveText="";
+    S=await api("/api/messages","POST",{thread_id:cur,text:text});
+    render(true);$("input").focus();
   }
 });
-// ---- 选区批注 ----
+// ---- 选区批注（结构化锚：msg_id + 原文偏移） ----
 document.addEventListener("selectionchange",()=>{
   let sel=window.getSelection(),btn=$("selBtn");
   if(!sel||sel.isCollapsed||!String(sel).trim()){btn.style.display="none";return}
@@ -186,12 +351,42 @@ document.addEventListener("selectionchange",()=>{
   btn.style.display="block";btn.style.left=(r.left+r.width/2-30)+"px";btn.style.top=(r.top-38)+"px";
 });
 $("selBtn").onclick=async()=>{
-  let excerpt=String(window.getSelection()).trim();if(!excerpt||!cur)return;
-  let body=prompt("批注内容");if(body===null)return;
+  let sel=window.getSelection(),excerpt=String(sel).trim();if(!excerpt||!cur)return;
+  let el=sel.anchorNode.nodeType===1?sel.anchorNode:sel.anchorNode.parentElement;
+  let msgEl=el.closest?el.closest("[data-mid]"):null;
+  let msgId=msgEl?+msgEl.dataset.mid:0;
+  let start=0;
+  if(msgId){let m=S.messages.find(x=>x.id===msgId);if(m){let at=m.text.indexOf(excerpt);if(at>=0)start=at}}
+  let body=prompt(t("commentPrompt"));if(body===null)return;
   $("selBtn").style.display="none";
-  S=await api("/api/comments","POST",{thread_id:cur,excerpt:excerpt.slice(0,2000),body:body});
+  S=await api("/api/comments","POST",{thread_id:cur,excerpt:excerpt.slice(0,2000),body:body,msg_id:msgId,start:start,end:start+excerpt.length});
   render(false);openDrawer();
 };
-load(false);
+// ---- SSE 实时：delta 直达，其余事件去抖重拉状态 ----
+function scheduleReload(){
+  if(reloadTimer)return;
+  reloadTimer=setTimeout(async()=>{
+    reloadTimer=null;
+    let draft=$("input").value;
+    S=await api("/api/state");
+    if(!S.threads.find(x=>x.id===cur)){let st=superThread();cur=st?st.id:cur}
+    render(false);
+    if(document.activeElement===$("input"))$("input").value=draft;
+  },250);
+}
+function connectEvents(){
+  let es=new EventSource("/api/events?since="+lastSeq);
+  es.onmessage=e=>{
+    try{
+      let ev=JSON.parse(e.data);
+      if(seenSeq[ev.seq])return;
+      seenSeq[ev.seq]=1;lastSeq=Math.max(lastSeq,ev.seq);
+      if(ev.kind==="delta"&&ev.thread_id===cur){liveText+=ev.text;render(false)}
+      else{if(ev.kind==="message"||ev.kind==="status")liveText="";scheduleReload()}
+    }catch(err){}
+  };
+  es.onerror=()=>{es.close();setTimeout(connectEvents,1200)};
+}
+load(false).then(connectEvents);
 "##
 }

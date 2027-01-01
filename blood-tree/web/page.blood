@@ -1,7 +1,7 @@
 namespace blood_tree.web
 
-// 页面骨架（对照主版 App/Sidebar/BlockStream/TailInput/CommentsDrawer 布局）：
-// 侧栏 + 文档流 + 尾输入锚点 + 右侧批注抽屉（只显未解决）。
+// 页面骨架（对照主版 App/Sidebar/BlockStream/TailInput/CommentsDrawer/Inbox/Settings/Git/Terminal）：
+// 侧栏 + 文档流 + 尾输入锚点 + 右侧批注抽屉（只显未解决）+ Git/终端/设置页签。
 
 pub fn page() -> str {
     "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Blood Tree</title><style>${css()}</style></head><body>${body()}<script>${js()}</script></body></html>"
@@ -10,18 +10,72 @@ pub fn page() -> str {
 fn body() -> str {
     r##"
 <aside id="side">
-<div class="brand">🌲 tree<small>Blood 复刻版 · 纯 web</small></div>
-<button class="super" id="superBtn"><b>🌳 Super Tree</b><span>总管 · 调度全部 Branch</span></button>
-<button class="primary" id="newThread">+ 新建 Thread</button>
+<div class="brand">🌲 tree<small id="brandSub">Blood 复刻版 · 纯 web</small></div>
+<button class="super" id="superBtn"><b>🌳 Super Tree</b><span id="superSub">总管 · 调度全部 Branch</span></button>
+<button id="inboxBtn">📥 <span data-i="inbox">收件箱</span> <span id="inboxBadge" class="badge"></span></button>
+<button class="primary" id="newThread">+ <span data-i="newThread">新建 Thread</span></button>
 <div class="row"><input id="bn" placeholder="Branch 名"><button id="newBranch">+ Branch</button></div>
+<div class="row"><input id="bp" placeholder="Branch 路径（可选）"></div>
+<label class="check"><input type="checkbox" id="showArchived"> <span data-i="showArchived">显示已归档</span></label>
 <div id="tree"></div>
+<div class="sideFoot">
+<button id="settingsBtn">⚙ <span data-i="settings">设置</span></button>
+<button id="langBtn">EN</button>
+</div>
 </aside>
 <main id="main">
-<div id="head"><h1 id="title">Thread</h1><div id="meta"></div><button id="commentBtn">批注 (0)</button></div>
+<div id="head">
+<h1 id="title">Thread</h1>
+<div id="tabs">
+<button data-tab="doc" class="on" data-i="tabDoc">文档</button>
+<button data-tab="git" data-i="tabGit">Git</button>
+<button data-tab="term" data-i="tabTerm">终端</button>
+<button data-tab="settings" data-i="settings">设置</button>
+</div>
+<div id="meta"></div>
+<button id="interruptBtn" style="display:none">⏹ <span data-i="interrupt">打断</span></button>
+<button id="pauseBtn" style="display:none">⏸ <span data-i="pause">暂停</span></button>
+<button id="resumeBtn" style="display:none">▶ <span data-i="resume">继续</span></button>
+<button id="commentBtn">批注 (0)</button>
+</div>
+<section id="panel-doc" class="panel on">
 <div id="doc"><div class="wrap" id="msgs"></div></div>
-<div id="tail"><div id="menu"></div><textarea id="input" placeholder="描述任务，⌘↵ 发送，输入 / 看命令"></textarea><div class="hint">尾输入锚点：发送后内容在上方生长，输入框贴底跟随 · 无发送按钮 · @ 引文件 · ↑↓ 召回</div></div>
+<div id="askCard"></div>
+<div id="tail"><div id="menu"></div><textarea id="input" placeholder="描述任务，⌘↵ 发送，输入 / 看命令"></textarea><div class="hint" id="tailHint">尾输入锚点：发送后内容在上方生长，输入框贴底跟随 · 无发送按钮 · @ 引文件 · ↑↓ 召回 · 跑中发送=steer</div></div>
+</section>
+<section id="panel-git" class="panel">
+<div class="toolbar">
+<button data-git="status">status</button><button data-git="diff">diff</button><button data-git="log">log</button><button data-git="branch">branch</button><button data-git="pull">pull</button><button data-git="push">push</button>
+<input id="commitMsg" placeholder="commit message"><button id="commitBtn">commit</button>
+</div>
+<pre id="gitOut" class="out"></pre>
+</section>
+<section id="panel-term" class="panel">
+<pre id="termOut" class="out"></pre>
+<div class="row termRow"><span id="termCwd"></span><input id="termInput" placeholder="命令，Enter 执行（cd 记账）"></div>
+</section>
+<section id="panel-settings" class="panel">
+<div class="form">
+<h2 data-i="provider">模型供应商</h2>
+<label>Base URL<input id="setBase" placeholder="https://api.openai.com/v1"></label>
+<label>API Key<input id="setKey" type="password" placeholder=""></label>
+<label data-i="model">模型</label><input id="setModel" placeholder="gpt-4o-mini">
+<label data-i="language">语言</label>
+<select id="setLang"><option value="zh">中文</option><option value="en">English</option></select>
+<button class="primary" id="saveSettings" data-i="save">保存</button>
+<h2 data-i="update">更新</h2>
+<div id="versionLine"></div>
+<button id="updateBtn" data-i="checkUpdate">检查更新</button>
+<div id="updateOut" class="hint"></div>
+<h2 data-i="memories">Super Tree 记忆</h2>
+<div id="memList"></div>
+<h2 data-i="calendar">日历</h2>
+<div id="calList"></div>
+</div>
+</section>
 </main>
-<aside id="drawer"><div class="row"><h2 style="flex:1">批注</h2><button id="drawerClose">关闭</button></div><div id="cards"></div></aside>
+<aside id="drawer"><div class="row"><h2 style="flex:1" data-i="comments">批注</h2><button id="drawerClose" data-i="close">关闭</button></div><div id="cards"></div></aside>
+<aside id="inboxDrawer"><div class="row"><h2 style="flex:1" data-i="inbox">收件箱</h2><button id="inboxReadAll" data-i="readAll">全部已读</button><button id="inboxClose" data-i="close">关闭</button></div><div id="inboxList"></div></aside>
 <button id="selBtn">批注</button>
 "##
 }

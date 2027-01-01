@@ -34,9 +34,15 @@ fn state_json() -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Proces
     // 日历到期检查（按分钟节流）
     let now_text = blood_tree.tools.tool_exec(".", "date '+%Y-%m-%d %H:%M'").trim()
     let minute = if now_text.len() >= 16 { now_text[0..16].clone() } else { now_text.clone() }
-    if minute.len() == 16 && blood_tree.domain.meta_get("last_cal_check") != minute {
-        blood_tree.domain.meta_put("last_cal_check", minute.clone())
-        blood_tree.engine.check_calendar(minute)
+    if minute.len() == 16 {
+        let due = false
+        for c in blood_tree.domain.load_state().calendar {
+            if !c.fired && c.when.len() > 0 && c.when <= minute { due = true }
+        }
+        if due || blood_tree.domain.meta_get("last_cal_check") != minute {
+            blood_tree.domain.meta_put("last_cal_check", minute.clone())
+            blood_tree.engine.check_calendar(minute)
+        }
     }
     http.Response.json(200, blood_tree.domain.load_state())
 }
@@ -227,19 +233,22 @@ pub fn handle(mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sy
             http.Response.json(200, blood_tree.domain.TextOut { text: text, cwd: cwd })
         }
         21 => {
-            // 更新检查：查 GitHub 最新 release（Go 版），Blood 版不自替换，只报可用与链接
+            // 更新检查：releases/latest 重定向取 tag（免 API 限流），Blood 版不自替换，只报可用与链接
             let latest = blood_tree.domain.meta_get("update_latest")
-            let req2 = http.ClientRequest.get("https://api.github.com/repos/xcrong/tree/releases/latest")
-            let resp = http.Client.execute(req2) catch { _ => return http.Response.json(200, blood_tree.domain.UpdateOut { current: blood_tree.domain.VERSION, latest: latest.clone(), available: latest.len() > 0, url: "https://github.com/xcrong/tree/releases", note: "检查失败（网络），显示缓存" }) }
-            let text = resp.text() catch { _ => "" }
-            let tag = blood_tree.tools.arg_str(text, "tag_name")
+            let head = blood_tree.tools.tool_exec(".", "curl -sI -m 15 https://github.com/xcrong/tree/releases/latest | grep -i '^location:'")
+            let tag = ""
+            for line in head.lines() {
+                let at = line.find("/tag/") catch { _ => continue }
+                tag = line[at + 5..line.len()].trim()
+            }
             if tag.len() > 0 { blood_tree.domain.meta_put("update_latest", tag.clone()) }
+            let shown = if tag.len() > 0 { tag.clone() } else { latest }
             http.Response.json(200, blood_tree.domain.UpdateOut {
                 current: blood_tree.domain.VERSION,
-                latest: if tag.len() > 0 { tag.clone() } else { latest },
-                available: tag.len() > 0,
-                url: "https://github.com/xcrong/tree/releases/tag/${tag}",
-                note: "Blood 版为实验分支构建，不做自替换；更新方式：拉 blood-tree 分支重新 blood build",
+                latest: shown.clone(),
+                available: shown.len() > 0,
+                url: "https://github.com/xcrong/tree/releases/tag/${shown}",
+                note: if tag.len() > 0 { "Go 版最新 release 如上；Blood 版更新方式：拉 blood-tree 分支重新 blood build" } else { "检查失败（网络），显示缓存" },
             })
         }
         _ => http.Response.status(404)
