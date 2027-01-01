@@ -19,6 +19,7 @@ const th = (p: Partial<Thread>): Thread => ({
 const br = (p: Partial<Branch>): Branch => ({
   id: "b",
   title: "",
+  archived: false,
   threadIds: [],
   activeThreadCount: 0,
   workspaces: [],

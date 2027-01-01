@@ -16,8 +16,8 @@ function thread(over: Partial<Thread> & { id: string; branchId: string }): Threa
   };
 }
 
-function branch(id: string, title: string): Branch {
-  return { id, title, threadIds: [], activeThreadCount: 0, workspaces: [] };
+function branch(id: string, title: string, archived = false): Branch {
+  return { id, title, archived, threadIds: [], activeThreadCount: 0, workspaces: [] };
 }
 
 // 归档管理分组：顺序跟 branches 走（不是按输入 thread 顺序），未知 Branch 走兜底组不丢数据。
@@ -70,5 +70,34 @@ describe("groupArchivedThreads", () => {
 
   test("没有归档 Thread 时返回空列表", () => {
     expect(groupArchivedThreads(branches, [], "")).toEqual([]);
+  });
+});
+
+// 已归档 Branch 自身也要进归档管理（即使其下暂无归档 Thread），组头据此给「取消归档 Branch」入口。
+describe("groupArchivedThreads 已归档 Branch", () => {
+  test("已归档 Branch 没有归档 Thread 也成组；活跃空 Branch 仍不占位", () => {
+    const brs = [branch("b1", "活跃空"), branch("b2", "已归档空", true)];
+    const groups = groupArchivedThreads(brs, [], "");
+    expect(groups.map((g) => g.label)).toEqual(["已归档空"]);
+    expect(groups[0].branch?.archived).toBe(true);
+    expect(groups[0].threads).toEqual([]);
+  });
+
+  test("已归档 Branch 保留其下归档 Thread 分组；Branch 标题命中时 0 条 Thread 也保留，未命中且无命中 Thread 则剔除", () => {
+    const brs = [branch("b1", "Alpha"), branch("b2", "Archived Beta", true)];
+    const archived = [
+      thread({ id: "t1", branchId: "b1", title: "alpha one" }),
+      thread({ id: "t2", branchId: "b2", title: "beta one" }),
+    ];
+    expect(groupArchivedThreads(brs, archived, "").map((g) => [g.key, g.threads.length])).toEqual([
+      ["b1", 1],
+      ["b2", 1],
+    ]);
+    // Branch 标题命中：整组保留（含 0 条 Thread 的已归档 Branch）。
+    expect(groupArchivedThreads([branch("b3", "Empty Archived", true)], archived, "empty").map((g) => g.label)).toEqual([
+      "Empty Archived",
+    ]);
+    // 未命中 Branch 标题且无命中 Thread：剔除。
+    expect(groupArchivedThreads([branch("b4", "Other Archived", true)], [], "beta")).toEqual([]);
   });
 });

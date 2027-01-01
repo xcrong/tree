@@ -208,6 +208,9 @@ func (f *fakeStore) CreateBranchThread(branchID, title string, ws []domain.Works
 	if !ok {
 		return domain.Thread{}, fmt.Errorf("Branch %s 不存在%w", branchID, ErrNotFound)
 	}
+	if b.Archived {
+		return domain.Thread{}, fmt.Errorf("Branch %s 已归档，不能新建 Thread%w", branchID, ErrConflict)
+	}
 	if strings.TrimSpace(title) == "" {
 		title = domain.DefaultThreadTitle
 	}
@@ -811,7 +814,8 @@ func TestHTTPThreadLifecycle(t *testing.T) {
 		t.Fatalf("未知 api 应 404，实际 %d", rec.Code)
 	}
 	// 旧分支路由（历史：Branch/Depth 时代）全部作废。
-	for _, p := range []string{"/api/branches/" + brID + "/prompt", "/api/branches/" + brID + "/spawn", "/api/branches/" + brID + "/interrupt", "/api/branches/" + brID + "/archive"} {
+	// /api/branches/{id}/archive 已按新语义重建（Branch 归档），不在此列。
+	for _, p := range []string{"/api/branches/" + brID + "/prompt", "/api/branches/" + brID + "/spawn", "/api/branches/" + brID + "/interrupt"} {
 		rec = postJSON(t, srv, p, `{}`)
 		if rec.Code != 404 {
 			t.Fatalf("旧路由 %s 应 404，实际 %d", p, rec.Code)

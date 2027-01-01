@@ -611,6 +611,7 @@ func DeleteThreadDir(dir, id string) error {
 type branchFile struct {
 	ID         string      `json:"id"`
 	Title      string      `json:"title"`
+	Archived   bool        `json:"archived,omitempty"`
 	ThreadIDs  []string    `json:"threadIds"`
 	Workspaces []Workspace `json:"workspaces,omitempty"`
 }
@@ -627,10 +628,11 @@ func branchFileOf(b Branch) branchFile {
 	if ids == nil {
 		ids = []string{}
 	}
-	return branchFile{ID: b.ID, Title: b.Title, ThreadIDs: ids, Workspaces: CloneWorkspaces(b.Workspaces)}
+	return branchFile{ID: b.ID, Title: b.Title, Archived: b.Archived, ThreadIDs: ids, Workspaces: CloneWorkspaces(b.Workspaces)}
 }
 
-// cleanBranchFile 剪掉重复、缺盘与改挂残留的 ThreadIDs；present/owners 为 nil 时不做对应剪枝。
+// cleanBranchFile 剪掉重复、缺盘与改挂残留的 ThreadIDs（Archived 原样保留，旧盘缺键=零值 false）；
+// present/owners 为 nil 时不做对应剪枝。
 func cleanBranchFile(bf branchFile, present map[string]bool, owner map[string]string) Branch {
 	seen := make(map[string]bool, len(bf.ThreadIDs))
 	kept := make([]string, 0, len(bf.ThreadIDs))
@@ -649,7 +651,7 @@ func cleanBranchFile(bf branchFile, present map[string]bool, owner map[string]st
 		}
 		kept = append(kept, tid)
 	}
-	return Branch{ID: bf.ID, Title: bf.Title, ThreadIDs: kept, Workspaces: CloneWorkspaces(bf.Workspaces)}
+	return Branch{ID: bf.ID, Title: bf.Title, Archived: bf.Archived, ThreadIDs: kept, Workspaces: CloneWorkspaces(bf.Workspaces)}
 }
 
 // DeleteBranchFile 删 <id>.json：删除 Branch 的落盘文件。

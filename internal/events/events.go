@@ -39,6 +39,7 @@ const (
 	EventThreadAskChanged   EventType = "thread.ask_changed"      // ask_user 待答问题变更（挂起/回答/作废），Payload 为 AskPayload；持久事件带 Rev/BaseRev
 	EventBranchDeleted      EventType = "branch.deleted"          // ThreadID 为空、BranchID 为被删 Branch（各被删 Thread 的 thread.deleted 先行）
 	EventBranchUpdated      EventType = "branch.updated"          // Branch 改名（ThreadID 为空、BranchID 为该 Branch、Payload 为新标题；前端据此刷 Branch 列表）
+	EventBranchArchived     EventType = "branch.archived"         // Branch 归档/取消归档（ThreadID 为空、BranchID 为该 Branch、Payload bool：true=归档，false=取消归档；归档级联的 thread.archived 先行）
 	// 边注评论三事件：不 bump Thread.Rev、不写 meta.json；created/updated Payload 为 domain.Comment，deleted 为 string(comment id)。
 	EventThreadCommentCreated EventType = "thread.comment_created"
 	EventThreadCommentUpdated EventType = "thread.comment_updated"

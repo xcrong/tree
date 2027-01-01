@@ -73,7 +73,8 @@ func (s *Server) activeThreadIDs() map[string]bool {
 	return active
 }
 
-// listBranches 列 Branch（无归档态，全量；activeThreadCount 按真实状态统计）。
+// listBranches 列 Branch（全量含已归档，archived 字段标出；activeThreadCount 按真实状态统计）。
+// 列表口径：GET /api/branches 不按 archived 过滤——活跃树与归档管理都以前端按 archived 过滤的同一份快照为准。
 func (s *Server) listBranches(w http.ResponseWriter, _ *http.Request) {
 	cur := s.snapshotCursor() // 先取游标再读状态（见 snapshotCursor）
 	all := s.eng.ListBranches()
@@ -132,6 +133,24 @@ func (s *Server) removeBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.eng.DeleteBranch(id); err != nil {
+		writeErr(w, r, statusFor(err), err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{})
+}
+
+// archiveBranch 归档/取消归档 Branch：POST /api/branches/{branchId}/archive {"archived":bool}。
+// 归档级联归档该 Branch 下整棵子树（允许运行中，中断语义）；取消归档只恢复 Branch 自身（threads 保持归档）。
+// 不存在 404；返回 200 {}（结果经 SSE thread.archived + branch.archived 同步）。
+func (s *Server) archiveBranch(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("branchId")
+	var req struct {
+		Archived bool `json:"archived"`
+	}
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if err := s.eng.ArchiveBranch(id, req.Archived); err != nil {
 		writeErr(w, r, statusFor(err), err)
 		return
 	}

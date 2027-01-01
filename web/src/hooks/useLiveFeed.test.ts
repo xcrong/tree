@@ -183,9 +183,10 @@ mock.module("react", () => ({
   },
 }));
 
-const branch: Branch = { id: "br_1", title: "B1", threadIds: ["th_1"], activeThreadCount: 1, workspaces: [] };
+const branch: Branch = { id: "br_1", title: "B1", archived: false, threadIds: ["th_1"], activeThreadCount: 1, workspaces: [] };
 const eventHandlers: { onEvent?: (ev: StreamEvent) => void; onResync?: (a: { cursor: string; reason: string }) => void } = {};
 let getThreadImpl: (id: string) => Promise<Thread> = async () => full("th_1");
+let listBranchesImpl: () => Promise<Branch[]> = async () => [branch];
 let branchThreadsImpl: (branchId: string) => Promise<{ data: Thread[]; cursor: string }> = async () => ({ data: [], cursor: "e-1" });
 // resync 单独对账 Super Tree；缺省模拟拉取失败降级（保留本地份），需要真值的测试自行覆写。
 let getSuperImpl: () => Promise<Thread> = async () => { throw new Error("no super in test"); };
@@ -196,7 +197,7 @@ mock.module("../api/client.ts", () => ({
   ...realClient,
   saveThreadDraft: async () => {},
   getThread: (id: string) => { getThreadCalls.push(id); return getThreadImpl(id); },
-  listBranches: async () => [branch],
+  listBranches: () => listBranchesImpl(),
   getSuper: () => getSuperImpl(),
   subscribeEvents: (h: typeof eventHandlers) => { Object.assign(eventHandlers, h); return () => {}; },
   listBranchThreadsSnapshot: (bid: string) => branchThreadsImpl(bid),
@@ -223,6 +224,7 @@ function mount(initialThreads: Thread[]) {
   // 底栏 (状态, 文案) 成对捕获：state 是灯色/空闲态唯一依据，text 只展示。
   let backend: { state: BackendState | ""; text: string } = { state: "", text: "" };
   let branches = [branch];
+  let openBranchIds: string[] = ["br_1"];
   const loaded = new Set<string>();
   const loadedRef = { current: loaded };
   const residentKeep = () => new Set(threads.map((t) => t.id));
@@ -230,6 +232,7 @@ function mount(initialThreads: Thread[]) {
   const setSelectedThreadId: realReact.Dispatch<realReact.SetStateAction<string>> = (v) => { selectedThreadId = typeof v === "function" ? (v as (p: string) => string)(selectedThreadId) : v; rerender(); };
   const setBackend: SetBackend = (state, text) => { backend = { state, text }; rerender(); };
   const setBranches: NonNullable<Parameters<typeof useLiveFeed>[0]["setBranches"]> = (v) => { branches = typeof v === "function" ? (v as (p: Branch[]) => Branch[])(branches) : v; rerender(); };
+  const setOpenBranchIds: NonNullable<Parameters<typeof useLiveFeed>[0]["setOpenBranchIds"]> = (v) => { openBranchIds = typeof v === "function" ? (v as (p: string[]) => string[])(openBranchIds) : v; rerender(); };
   // 命名为 hook 形式以经得起 react/rules-of-hooks 静态检查。
   function useRenderFeed() {
     const feed: Feed = useLiveFeed({
@@ -241,6 +244,7 @@ function mount(initialThreads: Thread[]) {
       setSelectedThreadId,
       setBackend,
       setBranches,
+      setOpenBranchIds,
       loadedRef,
       residentKeep,
     });
@@ -252,6 +256,8 @@ function mount(initialThreads: Thread[]) {
   return {
     get threads() { return threads; },
     get selected() { return selectedThreadId; },
+    get branches() { return branches; },
+    get openBranchIds() { return openBranchIds; },
     get backendText() { return backend.text; },
     get backendState() { return backend.state; },
     get liveMap() { return current!.liveMap!; },
@@ -269,6 +275,7 @@ beforeEach(() => {
   branchThreadsImpl = async () => ({ data: [], cursor: "e-1" });
   getThreadImpl = async (id) => full(id);
   getSuperImpl = async () => { throw new Error("no super in test"); };
+  listBranchesImpl = async () => [branch];
 });
 
 describe("useLiveFeed 缺陷1 resync 驻留合并与补拉", () => {
@@ -806,5 +813,25 @@ describe("useLiveFeed P1-3 未展开 Branch 的 Thread 事件不补拉全量", (
     await flush(); await flush();
     expect(getThreadCalls).toEqual([]);
     expect(app.threads).toEqual([]);
+  });
+});
+
+describe("branch.archived 事件同步 Branch 归档态", () => {
+  test("归档事件翻 archived、收展开态并清已加载标记；取消归档翻回 archived=false", async () => {
+    const app = mount([full("th_1")]);
+    app.loaded.add("br_1");
+    // 服务端真值同步为归档态（事件后 scheduleBranchRefresh 重拉 listBranches 收敛）。
+    listBranchesImpl = async () => [{ ...branch, archived: true }];
+    eventHandlers.onEvent?.({ type: "branch.archived", branchId: "br_1", payload: true, seq: 2 } as StreamEvent);
+    await flush(); await flush(); await flush();
+    expect(app.branches[0].archived).toBe(true);
+    expect(app.openBranchIds).toEqual([]);
+    expect(app.loaded.has("br_1")).toBe(false);
+    // 选中在归档 Branch 内且 Branch 外无存活项：焦点清空（不留在已归档 Thread）。
+    expect(app.selected).toBe("");
+    listBranchesImpl = async () => [{ ...branch, archived: false }];
+    eventHandlers.onEvent?.({ type: "branch.archived", branchId: "br_1", payload: false, seq: 3 } as StreamEvent);
+    await flush(); await flush(); await flush();
+    expect(app.branches[0].archived).toBe(false);
   });
 });

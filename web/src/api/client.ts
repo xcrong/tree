@@ -200,6 +200,16 @@ export function deleteBranch(id: string): Promise<void> {
   });
 }
 
+// 归档/取消归档 Branch：POST /api/branches/{branchId}/archive {archived}。
+// 归档级联归档该 Branch 下整棵子树（允许运行中，中断语义）；取消归档只恢复 Branch 自身（threads 保持归档）。
+// 结果经 SSE thread.archived + branch.archived 同步；不存在 404，调用方展示 {error} 原文。
+export function archiveBranch(id: string, archived: boolean): Promise<void> {
+  return req<void>(`/api/branches/${encodeURIComponent(id)}/archive`, {
+    method: "POST",
+    body: JSON.stringify({ archived }),
+  });
+}
+
 // 单条 Thread 回包：kind 非法已在 toThread 边界丢弃为 null，这里按失败抛出，不静默降级。
 function mustThread(raw: unknown): Thread {
   const th = toThread(raw);

@@ -1,13 +1,17 @@
 // API client：严格按新后端契约（R3，无任何历史兼容）。
 //
 //   GET    /api/health
-//   GET    /api/branches -> [{id,title,threadIds,activeThreadCount,workspaces}]（空库可为空，后端不再自动建 Branch）
+//   GET    /api/branches -> [{id,title,archived,threadIds,activeThreadCount,workspaces}]（空库可为空，后端不再自动建 Branch；
+//     列表全量含已归档 Branch，archived 字段标出——活跃树由前端按 archived 过滤，归档管理列已归档并取消归档）
 //   POST   /api/branches {title?,path?} -> 201 Branch（只建 Branch+落盘，不跑 loop；
 //     path 为空=临时 Branch；非空须绝对路径已存在目录否则 400；空标题取 path Base 或“临时 Branch”）
 //   GET    /api/branches/{branchId} -> Branch
-//   DELETE /api/branches/{branchId} -> 级联删 Branch 下整棵子树（跑中整单 409，不存在 404）
+//   DELETE /api/branches/{branchId} -> 级联删 Branch 下整棵子树（跑中整单 409，不存在 404；照旧硬删，不因归档而变）
+//   POST   /api/branches/{branchId}/archive {archived} -> 200 {}（Branch 归档/取消归档：归档级联归档该 Branch 下整棵
+//     Thread/SubThread 子树（记归档前状态+归属、清未读/队列、允许运行中=中断语义，不是 409）；取消归档只恢复 Branch 自身，
+//     threads 保持归档；不存在 404；SSE 级联 thread.archived 先行、末条 branch.archived {payload:true|false}）
 //   POST   /api/branches/{branchId}/threads {title?,providerId?,model?,thinkingEffort?} -> 201 Thread 全量
-//     （无 workspaces 入参，工作区后端从 Branch 快照派生，空 Branch兜底 /tmp/tree；
+//     （无 workspaces 入参，工作区后端从 Branch 快照派生，空 Branch兜底 /tmp/tree；已归档 Branch 409；
 //     providerId/model 都空时由后端按 [defaults.master] 补绑定，master 空回落全局当前 [defaults].provider/model；
 //     底栏切换只影响当时所在 Thread，不写新 Thread 默认）
 //   GET    /api/super -> Super Tree 单例总管 Thread 摘要（与 Branch threads 列表项同形：

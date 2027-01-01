@@ -28,6 +28,7 @@ const (
 	EventThreadArchived  = events.EventThreadArchived
 	EventThreadSeen      = events.EventThreadSeen
 	EventBranchDeleted   = events.EventBranchDeleted
+	EventBranchArchived  = events.EventBranchArchived
 	EventUpdateProgress  = events.EventUpdateProgress
 )
 
@@ -41,6 +42,8 @@ func NewEventBus() *EventBus {
 type ThreadStore interface {
 	CreateBranch(ctx context.Context, title string, ws []domain.Workspace) (domain.Branch, error)
 	DeleteBranch(branchID string) error
+	// ArchiveBranch 归档/取消归档 Branch：归档级联归档整棵子树（允许运行中），取消归档只恢复 Branch 自身。
+	ArchiveBranch(branchID string, archived bool) error
 	GetBranch(id string) (domain.Branch, bool)
 	ListBranches() []domain.Branch
 	AttachThread(branchID, threadID string) error

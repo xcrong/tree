@@ -87,10 +87,11 @@ export function useAppStartup({
         setProviders(ps);
         setBackend("idle", t("connected（/api）"));
         setBranches(brs);
-        // 多个 Branch并存：恢复上次展开的Branch（过滤掉已不存在的），无记录则回退首个 Branch；
-        // 各Branch独立拉摘要，互不干扰。
-        const storedOpen = readStringList(OPEN_BRANCHES_KEY).filter((id) => brs.some((b) => b.id === id));
-        const firstBranch = brs[0];
+        // 多个 Branch并存：恢复上次展开的活跃 Branch（过滤掉已不存在/已归档的——归档 Branch 不在侧栏活跃树），
+        // 无记录则回退首个活跃 Branch；各Branch独立拉摘要，互不干扰。
+        const activeBrs = brs.filter((b) => !b.archived);
+        const storedOpen = readStringList(OPEN_BRANCHES_KEY).filter((id) => activeBrs.some((b) => b.id === id));
+        const firstBranch = activeBrs[0];
         const initialOpen = (storedOpen.length > 0 ? storedOpen : [firstBranch?.id ?? ""]).filter(
           (id) => id !== "",
         );

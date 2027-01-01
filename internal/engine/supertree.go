@@ -270,8 +270,8 @@ func latestRecap(recaps map[int]string) string {
 
 // runTreeListTool 列出全盘未归档的 Branch 与 Thread/SubThread：完整、不设条数上限、
 // 不截断——总管靠它枚举全部在办工作，任何截断都会把「全盘」变成误导（旧版 100 条上限
-// 且混着归档会话，既数不全也数不准）。已归档的会话不进本列表（归档＝收起，退出全盘）；
-// 要找归档的走 tree_search，其扫描面覆盖归档会话。行字段与旧版一致。
+// 且混着归档会话，既数不全也数不准）。已归档的会话与已归档的 Branch（连同其下会话）都不进本列表
+// （归档＝收起，退出全盘）；要找归档的走 tree_search，其扫描面覆盖归档会话。行字段与旧版一致。
 func (e *Engine) runTreeListTool() tools.Result {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -290,6 +290,9 @@ func (e *Engine) runTreeListTool() tools.Result {
 	sort.Slice(branchIDs, func(i, j int) bool { return domain.CompareBranchID(branchIDs[i], branchIDs[j]) < 0 })
 	for _, id := range branchIDs {
 		b := e.branches[id]
+		if b.Archived {
+			continue
+		}
 		path := ""
 		if len(b.Workspaces) == 1 {
 			path = b.Workspaces[0].Path
@@ -298,13 +301,23 @@ func (e *Engine) runTreeListTool() tools.Result {
 			"id": b.ID, "title": b.Title, "path": path, "threadCount": branchThreadCount[b.ID],
 		})
 	}
+	// 已归档 Branch 下的会话随 Branch 一并退出全盘（即使有意外的未归档残留行也不露出）。
+	archivedBranch := func(bid string) bool {
+		if bid == "" {
+			return false
+		}
+		if b, ok := e.branches[bid]; ok && b.Archived {
+			return true
+		}
+		return false
+	}
 	type row struct {
 		id   string
 		item map[string]any
 	}
 	rows := make([]row, 0, len(e.threads)+len(e.subThreads))
 	for _, t := range e.threads {
-		if t.Status == domain.StatusArchived {
+		if t.Status == domain.StatusArchived || archivedBranch(t.BranchID) {
 			continue
 		}
 		rows = append(rows, row{t.ID, map[string]any{
@@ -315,7 +328,7 @@ func (e *Engine) runTreeListTool() tools.Result {
 		}})
 	}
 	for _, s := range e.subThreads {
-		if s.Status == domain.StatusArchived {
+		if s.Status == domain.StatusArchived || archivedBranch(s.BranchID) {
 			continue
 		}
 		rows = append(rows, row{s.ID, map[string]any{

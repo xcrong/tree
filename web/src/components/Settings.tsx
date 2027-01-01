@@ -63,6 +63,7 @@ export default function Settings({
   archivedThreads,
   allThreads,
   onUnarchive,
+  onUnarchiveBranch,
 }: {
   online: boolean;
   providers: ProviderInfo[];
@@ -86,6 +87,8 @@ export default function Settings({
   allThreads?: Thread[];
   /** 归档页取消归档：走 App 的归档链路（false=恢复）把 Thread 拉回侧栏。 */
   onUnarchive: (id: string) => void;
+  /** 归档页取消归档 Branch：只恢复 Branch 自身（其下 Thread 保持归档）。 */
+  onUnarchiveBranch: (id: string) => void;
 }) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => resolveSettingsInitialTab(initialTab, providers.length));
   const t = useT();
@@ -394,6 +397,7 @@ export default function Settings({
               archivedThreads={archivedThreads}
               allThreads={allThreads}
               onUnarchive={onUnarchive}
+              onUnarchiveBranch={onUnarchiveBranch}
             />
           )}
           {activeTab === "update" && <UpdateSection online={online} />}

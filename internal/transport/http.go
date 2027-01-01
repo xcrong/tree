@@ -4,8 +4,9 @@
 // internal/mcp、internal/prompt；providers 与 engine 经接口反转（ProviderStore/ThreadStore），本包不 import
 // 它们（import 铁律：internal/* 永不 import 任何 UI）。
 // Engine 接口整体换新：Thread/SubThread 新类型，Branch 只剩Branch。
-// 旧三级以前的形态（/api/branches/{id}/prompt|spawn|interrupt|archive/workspaces、
-// branch.* 事件、depth/parentId/goal JSON 键、provider 别名）全部作废，不做兼容。
+// 旧三级以前的形态（/api/branches/{id}/prompt|spawn|interrupt/workspaces、
+// depth/parentId/goal JSON 键、provider 别名）全部作废，不做兼容
+// （/api/branches/{id}/archive 已按新语义重建：归档/取消归档 Branch，见 archiveBranch）。
 // 静态三级回退：磁盘 web/dist（开发即改即得）→ 内嵌 dist（release 单二进制，
 // 经 SetEmbeddedFS 注入，见 webdist_release.go）→ 可读提示页（不 500）。
 package transport
@@ -154,6 +155,9 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/branches", s.createBranch)
 	mux.HandleFunc("GET /api/branches/{branchId}", s.getBranch)
 	mux.HandleFunc("DELETE /api/branches/{branchId}", s.removeBranch)
+	// Branch 归档：POST {archived:bool}（归档级联归档整棵子树且允许运行中；取消归档只恢复 Branch 自身）。
+	// 不做幂等回放缓存（目标态切换，与 thread archive 同口径）。
+	mux.HandleFunc("POST /api/branches/{branchId}/archive", s.archiveBranch)
 	// Branch 下 Thread：建/列。
 	mux.HandleFunc("GET /api/branches/{branchId}/threads", s.listBranchThreads)
 	mux.HandleFunc("POST /api/branches/{branchId}/threads", s.createThread)

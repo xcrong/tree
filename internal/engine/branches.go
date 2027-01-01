@@ -224,6 +224,104 @@ func (e *Engine) DeleteBranch(branchID string) error {
 	return firstErr
 }
 
+// ArchiveBranch 归档/取消归档 Branch：归档时在同一把锁 + 单个状态库事务内级联归档 Branch 下
+// 整棵子树（顶层 Thread 与 SubThread，字段语义同 ArchiveThread：记 PreArchiveStatus/ArchiveID、
+// 清 unread/wakeQueue/bg、中断在途运行）；归档归属盖各自顶层 Thread 的 ID，日后单条取消归档该 Thread
+// 仍按归属只解封它自己的子树。
+// 取消归档只翻 Branch 自身，已归档 threads 保持归档（用户确认语义：不复活 thread）。
+// 与 DeleteBranch 区分：归档允许运行中（中断语义，不是 409）；不存在回 ErrNotFound。
+// 事件：级联真翻转的每条 Thread 先发 thread.archived（带 Rev/BaseRev），Branch 自身变了再发 branch.archived。
+func (e *Engine) ArchiveBranch(branchID string, archived bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	b, ok := e.branches[branchID]
+	if !ok {
+		return fmt.Errorf("Branch %s 不存在%w", branchID, apicontract.ErrNotFound)
+	}
+	branchChanged := b.Archived != archived
+	if !archived {
+		if !branchChanged {
+			return nil
+		}
+		if err := e.withTxLocked(func() error {
+			b.Archived = false
+			e.saveBranchLocked(b)
+			return nil
+		}); err != nil {
+			slog.Warn("Branch取消归档落盘失败", "branch", branchID, "err", logging.ErrText(err, 200))
+			return err
+		}
+		e.bus.Publish(events.Event{Type: events.EventBranchArchived, BranchID: branchID, Payload: false})
+		return nil
+	}
+	roots, order, parentOf, ok := e.branchSubtreeLocked(branchID)
+	if !ok {
+		return fmt.Errorf("Branch %s 不存在%w", branchID, apicontract.ErrNotFound)
+	}
+	// 先做全子树可读预检：任一成员懒载入失败即整体拒绝（绝不做半截归档）。
+	for _, id := range order {
+		if _, ok := e.convLocked(id); !ok {
+			return e.convUnreachableErrLocked(id)
+		}
+	}
+	// 先收集在途 bg runtime（setArchivedLocked 随即清 descriptor），随后异步整组杀（与 ArchiveThread 同口径）。
+	var bgToCancel []*bgRuntime
+	for _, id := range order {
+		bgToCancel = append(bgToCancel, e.collectBgRuntimesLocked(id)...)
+	}
+	// 归档即中断在途：每棵子树的根 cancelDFS（子由各自 runLoop 落终态，被 archived 守卫吃掉）。
+	for _, rid := range roots {
+		e.cancelDFS(rid)
+	}
+	type archivedChange struct {
+		id     string
+		parent string
+		base   uint64
+		rev    uint64
+	}
+	changed := make([]archivedChange, 0, len(order))
+	// Branch 自身 + 整棵子树合成一个状态库事务：中途崩不会留下「Branch 已归档、部分 Thread 还活跃」的半归档态。
+	txErr := e.withTxLocked(func() error {
+		if branchChanged {
+			b.Archived = true
+			e.saveBranchLocked(b)
+		}
+		for _, id := range order {
+			stamp := id
+			if p := parentOf[id]; p != "" {
+				stamp = p
+			}
+			ok, base, rev, aerr := e.setArchivedLocked(id, domain.StatusArchived, stamp)
+			if aerr != nil {
+				return aerr
+			}
+			if ok {
+				changed = append(changed, archivedChange{id: id, parent: parentOf[id], base: base, rev: rev})
+			}
+		}
+		return nil
+	})
+	if txErr != nil {
+		slog.Warn("Branch归档落盘失败", "branch", branchID, "err", logging.ErrText(txErr, 200))
+		return txErr
+	}
+	// cancel 异步放行：杀组含子进程等待，不同步持 e.mu 阻塞（与 ArchiveThread 同口径）。
+	// 须在 changed==0 早退之前执行：重复归档时窗口内新登记的 runtime 也不能漏杀。
+	for _, rt := range bgToCancel {
+		if rt != nil && rt.cancel != nil {
+			cancel := rt.cancel
+			go cancel()
+		}
+	}
+	for _, c := range changed {
+		e.bus.Publish(events.Event{Type: events.EventThreadArchived, ThreadID: c.id, ParentThreadID: c.parent, BranchID: branchID, Payload: true, Rev: c.rev, BaseRev: c.base})
+	}
+	if branchChanged {
+		e.bus.Publish(events.Event{Type: events.EventBranchArchived, BranchID: branchID, Payload: true})
+	}
+	return nil
+}
+
 // RenameBranch 改 Branch 标题：落盘 + 发 branch.updated（Payload 新标题）供前端刷列表。
 // 同名幂等成功不发事件；不存在回 ErrNotFound；标题归一口径同 RenameThread。
 func (e *Engine) RenameBranch(branchID, title string) error {
@@ -280,6 +378,9 @@ func (e *Engine) AttachThread(branchID, threadID string) error {
 	b, ok := e.branches[branchID]
 	if !ok {
 		return fmt.Errorf("Branch %s 不存在%w", branchID, apicontract.ErrNotFound)
+	}
+	if b.Archived {
+		return fmt.Errorf("Branch %s 已归档，不能挂载 Thread%w", branchID, apicontract.ErrConflict)
 	}
 	t, ok := e.threads[threadID]
 	if !ok {

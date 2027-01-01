@@ -90,6 +90,9 @@ type Branch struct {
 	ID        string
 	Title     string
 	ThreadIDs []string
+	// Archived 是归档态（旧盘缺键=零值 false）：归档即整棵子树封存（见 Engine.ArchiveBranch），
+	// 侧栏活跃树隐藏，归档管理里可取消归档（只恢复 Branch 自身，其下 Thread 保持归档）。
+	Archived bool
 	// Workspaces 是该 Branch 绑定的目录：只允许 0 或 1 个，不可改。
 	Workspaces []Workspace
 }

@@ -233,6 +233,7 @@ export function SettingsDialog({
   archivedThreads,
   allThreads,
   onUnarchive,
+  onUnarchiveBranch,
 }: {
   online: boolean;
   providers: ProviderInfo[];
@@ -249,6 +250,7 @@ export function SettingsDialog({
   archivedThreads: Thread[];
   allThreads?: Thread[];
   onUnarchive: (id: string) => void;
+  onUnarchiveBranch: (id: string) => void;
 }) {
   const t = useT();
   return (
@@ -268,6 +270,7 @@ export function SettingsDialog({
           archivedThreads={archivedThreads}
           allThreads={allThreads}
           onUnarchive={onUnarchive}
+          onUnarchiveBranch={onUnarchiveBranch}
         />
       </Suspense>
     </Dialog>

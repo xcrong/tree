@@ -147,10 +147,13 @@ export interface Workspace {
 // threadIds 恒为全量顶层 Thread ID（含归档，供级联删除等口径）；
 // activeThreadCount 由后端按真实状态统计未归档顶层 Thread 数，侧栏 Branch 行只读它，
 // 不依赖该 Branch 是否已展开/摘要是否已加载。
+// archived 是归档态：归档 Branch 从侧栏活跃树隐藏（并级联归档其下 Thread），
+// 归档管理里列出并可取消归档（只恢复 Branch 自身，threads 保持归档）。
 // workspaces 快照只 0 或 1 个：有则为绑定目录，无则为空（临时 Branch）；展示层据此显示路径或“临时 Branch”。
 export interface Branch {
   id: string;
   title: string;
+  archived: boolean;
   threadIds: string[];
   activeThreadCount: number;
   workspaces: Workspace[];

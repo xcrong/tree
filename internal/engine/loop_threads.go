@@ -302,6 +302,9 @@ func (e *Engine) CreateBranchThread(branchID, title string, ws []domain.Workspac
 	if !ok {
 		return domain.Thread{}, fmt.Errorf("Branch %s 不存在%w", branchID, apicontract.ErrNotFound)
 	}
+	if b.Archived {
+		return domain.Thread{}, fmt.Errorf("Branch %s 已归档，不能新建 Thread%w", branchID, apicontract.ErrConflict)
+	}
 	if strings.TrimSpace(title) == "" {
 		title = domain.DefaultThreadTitle
 	}

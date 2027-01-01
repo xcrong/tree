@@ -144,7 +144,7 @@ afterAll(() => {
   globalThis.cancelAnimationFrame = prevCancelRaf;
 });
 
-const branch: Branch = { id: "br_1", title: "B1", threadIds: ["th_1"], activeThreadCount: 1, workspaces: [] };
+const branch: Branch = { id: "br_1", title: "B1", archived: false, threadIds: ["th_1"], activeThreadCount: 1, workspaces: [] };
 const ghostRaw = {
   id: "th_1", branchId: "br_1", kind: "worker", title: "T", status: "pending",
   children: [], messages: [], rev: 1, summary: "", workspaces: [], thinkingEffort: "",

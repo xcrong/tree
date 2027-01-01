@@ -205,8 +205,8 @@ function toWorkspace(raw: unknown): Workspace {
   };
 }
 
-// Branch DTO：{id,title,threadIds,activeThreadCount,workspaces}（workspaces 只 0 或 1 个，空=临时 Branch）。
-// activeThreadCount 是后端按真实状态统计的未归档顶层 Thread 数；旧后端缺该字段时回退 threadIds.length。
+// Branch DTO：{id,title,archived,threadIds,activeThreadCount,workspaces}（workspaces 只 0 或 1 个，空=临时 Branch）。
+// archived 缺失/false=活跃；activeThreadCount 是后端按真实状态统计的未归档顶层 Thread 数；旧后端缺该字段时回退 threadIds.length。
 export function toBranch(raw: unknown): Branch {
   const r = asRecord(raw);
   const ids = Array.isArray(r.threadIds) ? r.threadIds : [];
@@ -215,6 +215,7 @@ export function toBranch(raw: unknown): Branch {
   return {
     id: asString(r.id),
     title: asString(r.title),
+    archived: r.archived === true,
     threadIds,
     activeThreadCount: typeof activeCount === "number" && Number.isInteger(activeCount) && activeCount >= 0
       ? activeCount

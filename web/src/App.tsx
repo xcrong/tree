@@ -72,6 +72,8 @@ export default function App() {
   const branchesRef = useMirrorRef(branches);
   const openBranchIdsRef = useMirrorRef(openBranchIds);
   const selectedRef = useMirrorRef(selectedThreadId);
+  // 活跃 Branch（未归档）：侧栏活跃树、当前 Branch 回退、空态判定只看它；已归档 Branch 只在归档管理里列。
+  const activeBranches = useMemo(() => branches.filter((b) => !b.archived), [branches]);
 
   const tabs = resolveThreadTabs(tabsByThread, selectedThreadId);
   const rightPanelOpen = tabs.panelOpen;
@@ -186,7 +188,7 @@ export default function App() {
     tabsByThread,
     rightPanelOpen,
     activeTab,
-    branchesCount: branches.length,
+    branchesCount: activeBranches.length,
     threads,
     setTabsByThread,
   });
@@ -430,14 +432,14 @@ export default function App() {
     [threads, selectedThreadId],
   );
   const isSuperSelected = isSuperThread(selected);
-  // 当前 Branch：选中 Thread所在 Branch 优先，回退首个展开 Branch，再回退首个 Branch；无 Branch即 undefined。
-  // 选中 Super（branchId=""）时不指向它，「新建 Thread」目标落回展开/首个 Branch。
+  // 当前 Branch：选中 Thread所在 Branch 优先，回退首个展开 Branch，再回退首个活跃 Branch；无活跃 Branch即 undefined。
+  // 选中 Super（branchId=""）时不指向它，「新建 Thread」目标落回展开/首个活跃 Branch；已归档 Branch 不参与回退。
   const activeBranch = useMemo(
     () =>
-      (selected && !isSuperThread(selected) ? branches.find((b) => b.id === selected.branchId) : undefined) ??
-      branches.find((b) => b.id === openBranchIds[0]) ??
-      branches[0],
-    [branches, openBranchIds, selected],
+      (selected && !isSuperThread(selected) ? activeBranches.find((b) => b.id === selected.branchId) : undefined) ??
+      activeBranches.find((b) => b.id === openBranchIds[0]) ??
+      activeBranches[0],
+    [activeBranches, openBranchIds, selected],
   );
   const childrenThreads = useMemo(
     () =>
@@ -472,7 +474,7 @@ export default function App() {
 
   const branchMutations = useBranchMutations({
     online,
-    branches,
+    branches: activeBranches,
     activeBranch,
     loadedRef,
     adoptCreatedBranch,
@@ -482,6 +484,7 @@ export default function App() {
     branchesRef,
     threadsRef,
     openBranchIds,
+    refreshBranches,
     setBackend,
     setBranches,
     setThreads,
@@ -534,6 +537,12 @@ export default function App() {
     (id: string) => unarchiveThread(id, false),
     [unarchiveThread],
   );
+  // 设置页归档管理取消归档 Branch：只恢复 Branch 自身（threads 保持归档），与侧栏归档同一条链路。
+  const unarchiveBranch = branchMutations.handleArchiveBranch;
+  const handleSettingsUnarchiveBranch = useCallback(
+    (id: string) => unarchiveBranch(id, false),
+    [unarchiveBranch],
+  );
   // 侧栏齿轮入口：选中 SubThread 时底栏两下拉全灰，直落「默认模型」页才够得着唯一能改它的地方。
   const handleStatusBarOpenSettings = useCallback(() => {
     setSettingsInitialTab(isSubSelected ? "subthreads" : undefined);
@@ -566,7 +575,7 @@ export default function App() {
   const live = selectedThreadId ? (liveMap[selectedThreadId] ?? EMPTY_LIVE_BUF) : EMPTY_LIVE_BUF;
   // 主视图分支：默认只 Thread；没有动态 Tab 时不渲染改动/终端任何内容区。
   // Super Tree 无 Branch/workspace：没有改动/文件，但可用终端（Tab 与右侧面板）；终端 Tab 激活时让出主区。
-  const showDiff = !isSuperSelected && activeTab === "diff" && branches.length > 0;
+  const showDiff = !isSuperSelected && activeTab === "diff" && activeBranches.length > 0;
   const showThread = activeTab === "thread" || (isSuperSelected && activeTerminal === null);
   const showRightPanel = layout.showRightPanel;
   const buildStale = useBuildFreshness();
@@ -589,7 +598,7 @@ export default function App() {
       )}
       <Sidebar
         superThread={superThread ?? null}
-        branches={branches}
+        branches={activeBranches}
         threads={activeThreads}
         allThreads={threads}
         selectedBranchId={activeBranch?.id ?? ""}
@@ -607,6 +616,7 @@ export default function App() {
         onCreateBranch={branchMutations.handleSidebarCreateBranch}
         onDelete={threadMutations.handleSidebarDelete}
         onDeleteBranch={branchMutations.handleSidebarDeleteBranch}
+        onArchiveBranch={branchMutations.handleSidebarArchiveBranch}
         onArchive={threadMutations.handleSidebarArchive}
         archivedThreads={archivedThreads}
         inbox={inbox.inbox}
@@ -657,7 +667,7 @@ export default function App() {
           {/* ≤720px 底栏 .status-right 整段隐藏，顶栏补紧凑模型下拉（组件在 AppChrome） */}
           <MobileModelSelect providers={providers} status={status} isSubSelected={isSubSelected} onStatusChange={threadMutations.handleStatusBarChange} />
         </div>
-        {(branches.length > 0 || isSuperSelected) && (
+        {(activeBranches.length > 0 || isSuperSelected) && (
           <MainTabs
             tabs={tabs}
             git={gitStatus}
@@ -672,7 +682,7 @@ export default function App() {
             canToggleRightPanel={selectedThreadId !== ""}
           />
         )}
-        {online && providers.length === 0 && (branches.length > 0 || isSuperSelected) && (
+        {online && providers.length === 0 && (activeBranches.length > 0 || isSuperSelected) && (
           <div className={shell.providerGuide} role="status">
             <span className={shell.providerGuideText}>{t("还没有配模型，配好供应商才能发消息")}</span>
             <button type="button" className={ui.btnPrimary} onClick={handleStatusBarOpenSettings}>
@@ -699,7 +709,7 @@ export default function App() {
           ))}
         {showThread && (
           <div className={`${stream.scroll}${selected?.status === "running" ? ` ${stream.streaming}` : ""}${isSuperSelected ? ` ${stream.scrollSuper}` : ""}`} ref={layout.scrollRef}>
-            {startupState === "loading" || startupState === "failed" || (branches.length === 0 && !isSuperSelected) ? (
+            {startupState === "loading" || startupState === "failed" || (activeBranches.length === 0 && !isSuperSelected) ? (
               <ThreadMainEmpty
                 kind={startupState === "loading" ? "loading" : startupState === "failed" ? "failed" : "empty"}
                 onCreateBranch={branchMutations.handleSidebarCreateBranch}
@@ -746,7 +756,7 @@ export default function App() {
           )
         )}
         {/* 多终端 Tab 各是独立常驻 shell（实例键 tab:terminal:N）；非激活项只隐藏（active=false）保活连接与历史，切 Thread才整体卸载。 */}
-        {(branches.length > 0 || isSuperSelected) && selectedThreadId !== "" && (
+        {(activeBranches.length > 0 || isSuperSelected) && selectedThreadId !== "" && (
           <TerminalAreas threadId={selectedThreadId} terminals={tabs.terminals} activeTerminal={activeTerminal} onInsert={threadMutations.handleInsertTerminalText} onSend={threadMutations.handleSendTerminalText} />
         )}
         {/* /btw 侧问浮层：挂在主区，不进消息流；Esc 关闭（在跑则先取消）。 */}
@@ -773,6 +783,7 @@ export default function App() {
           archivedThreads={archivedThreads}
           allThreads={threads}
           onUnarchive={handleSettingsUnarchive}
+          onUnarchiveBranch={handleSettingsUnarchiveBranch}
           onRequestClose={() => { if (settingsCloseGuardRef.current?.requestClose() === false) return; handleSettingsClose(); }}
         />
       )}

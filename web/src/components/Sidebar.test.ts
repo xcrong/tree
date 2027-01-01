@@ -26,7 +26,9 @@ describe("clampSidebarWidth", () => {
 // 回归锁定：CSS Modules 迁移（9123819）曾把条件写反——展开反而不带 open、折叠反而带，图标与 aria-expanded 相反。
 type Globals = { window?: unknown; localStorage?: unknown };
 
-function renderBranchChevronButton(openBranchIds: string[]): string {
+const branchMain: Branch = { id: "b1", title: "main", archived: false, threadIds: [], activeThreadCount: 0, workspaces: [] };
+
+function renderSidebarHtml(branches: Branch[], threads: Thread[], openBranchIds: string[]): string {
   const g = globalThis as unknown as Globals;
   const prevWindow = g.window;
   const prevStorage = g.localStorage;
@@ -41,14 +43,12 @@ function renderBranchChevronButton(openBranchIds: string[]): string {
     location: { pathname: "/" },
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   };
-  const branch: Branch = { id: "b1", title: "main", threadIds: [], activeThreadCount: 0, workspaces: [] };
-  const threads: Thread[] = [];
   try {
-    const html = renderToStaticMarkup(
+    return renderToStaticMarkup(
       React.createElement(Sidebar, {
-        branches: [branch],
+        branches,
         threads,
-        selectedBranchId: branch.id,
+        selectedBranchId: branches[0]?.id ?? "",
         selectedThreadId: "",
         onSelectThread: () => {},
         onCreateThread: () => {},
@@ -62,6 +62,7 @@ function renderBranchChevronButton(openBranchIds: string[]): string {
         onResizeSidebar: () => {},
         onDelete: () => {},
         onDeleteBranch: () => {},
+        onArchiveBranch: () => {},
         onArchive: () => {},
         archivedThreads: [],
         inbox: [],
@@ -71,15 +72,19 @@ function renderBranchChevronButton(openBranchIds: string[]): string {
         onMarkAll: () => {},
       }),
     );
-    // 取 Branch 行的 chevron 按钮（全页唯一 class 含 chev 的 button）；无匹配返回空串让断言报错。
-    const tags = html.match(/<button\b[^>]*>/g) ?? [];
-    return tags.find((tag) => /class="[^"]*\bchev\b/.test(tag)) ?? "";
   } finally {
     if (prevWindow === undefined) delete g.window;
     else g.window = prevWindow;
     if (prevStorage === undefined) delete g.localStorage;
     else g.localStorage = prevStorage;
   }
+}
+
+function renderBranchChevronButton(openBranchIds: string[]): string {
+  const html = renderSidebarHtml([branchMain], [], openBranchIds);
+  // 取 Branch 行的 chevron 按钮（全页唯一 class 含 chev 的 button）；无匹配返回空串让断言报错。
+  const tags = html.match(/<button\b[^>]*>/g) ?? [];
+  return tags.find((tag) => /class="[^"]*\bchev\b/.test(tag)) ?? "";
 }
 
 describe("Branch 行 chevron 开合方向", () => {
@@ -95,5 +100,28 @@ describe("Branch 行 chevron 开合方向", () => {
     expect(btn).toContain('aria-expanded="false"');
     expect(btn).toContain('class="chev ');
     expect(btn).not.toContain(' open"'); // [&.open] 变体 token 不算带 open 标记
+  });
+});
+
+describe("Branch 行归档按钮", () => {
+  test("空闲 Branch 渲染可点的归档按钮（aria-label 带 Branch 名）", () => {
+    const html = renderSidebarHtml([branchMain], [], []);
+    const tags = html.match(/<button\b[^>]*>/g) ?? [];
+    const btn = tags.find((tag) => tag.includes('aria-label="归档 Branch main"')) ?? "";
+    expect(btn).not.toBe("");
+    // 只认真正的 disabled 属性（class 里的 disabled: 工具类不算）。
+    expect(btn).not.toMatch(/ disabled(?==|\s|>|$)/);
+  });
+
+  test("Branch 下有 running Thread 时归档按钮禁用（与删除同口径）", () => {
+    const th: Thread = {
+      id: "t1", branchId: "b1", kind: "worker", title: "跑", status: "running",
+      children: [], rev: 0, summary: "", workspaces: [], thinkingEffort: "",
+    };
+    const html = renderSidebarHtml([branchMain], [th], ["b1"]);
+    const tags = html.match(/<button\b[^>]*>/g) ?? [];
+    const btn = tags.find((tag) => tag.includes('aria-label="归档 Branch（运行中不可归档）"')) ?? "";
+    expect(btn).not.toBe("");
+    expect(btn).toMatch(/ disabled(?==|\s|>|$)/);
   });
 });

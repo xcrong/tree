@@ -60,6 +60,8 @@ interface Props {
   onResizeSidebar: (width: number) => void;
   onDelete: (id: string) => void;
   onDeleteBranch: (id: string) => void;
+  /** 归档 Branch（Branch 行恒在活跃树，方向只会是归档；级联归档其下整棵子树并收起展开态）。 */
+  onArchiveBranch: (id: string, archived: boolean) => void;
   onArchive: (id: string, archived: boolean) => void;
   /** 已归档份（App 经 partitionArchived 派生）；活跃 threads 恒不含归档。 */
   archivedThreads: Thread[];
@@ -133,6 +135,7 @@ export default memo(function Sidebar({
   onToggleBranch,
   onDelete,
   onDeleteBranch,
+  onArchiveBranch,
   onArchive,
   archivedThreads,
   inbox,
@@ -379,9 +382,11 @@ export default memo(function Sidebar({
     const list = (searching ? filteredByBranch?.get(b.id) : byBranch.get(b.id)) ?? [];
     const { byParent: branchParents, topLevel: branchTop } = groupKids(list);
     const activeCount = b.activeThreadCount;
-    // 已加载 Thread 中有 running 即禁用删除（与 Thread 行同口径）；未加载 Branch以后端 409 为准。
+    // 已加载 Thread 中有 running 即禁用删除/归档（与 Thread 行同口径）；未加载 Branch以后端判定为准
+    // （删跑中 409，归档则允许跑中=中断语义）。
     const runningInBranch = list.some((t) => t.status === "running");
     const canDeleteBranch = !runningInBranch;
+    const canArchiveBranch = !runningInBranch;
     const confirmingBranch = isConfirming("branch", b.id);
     return (
       <div key={b.id}>
@@ -425,6 +430,25 @@ export default memo(function Sidebar({
                 disabled
               >
                 <Icon name="trash" />
+              </button>
+            )}
+            {canArchiveBranch ? (
+              <button
+                className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn}`}
+                title={t("归档 Branch")}
+                aria-label={t("归档 Branch {name}", { name: b.title || b.id })}
+                onClick={() => onArchiveBranch(b.id, true)}
+              >
+                <Icon name="archive" />
+              </button>
+            ) : (
+              <button
+                className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn}`}
+                title={t("Branch 下有运行中的 Thread，稍后重试")}
+                aria-label={t("归档 Branch（运行中不可归档）")}
+                disabled
+              >
+                <Icon name="archive" />
               </button>
             )}
             <button

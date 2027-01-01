@@ -3,7 +3,7 @@ import type { Branch, SetBackend, Status, StreamEvent, Thread } from "../types";
 import { getThread, listBranches, subscribeEvents } from "../api/client";
 import { askChangedPatch } from "./askEvent";
 import { isThreadGoneError } from "../components/tailDrafts";
-import { acceptSnapshot, canApplyAppendPatch, collectSubtreeIds, inflightCountPatch, inflightDetailsMissing, landThreadFull, neighborAfterArchive } from "../api/threads";
+import { acceptSnapshot, canApplyAppendPatch, collectSubtreeIds, displayOrder, inflightCountPatch, inflightDetailsMissing, landThreadFull, neighborAfterArchive, neighborAfterDelete } from "../api/threads";
 import { log } from "../log";
 import { t } from "../i18n";
 import { asRecord } from "../utils/asRecord";
@@ -510,6 +510,33 @@ export function useLiveFeed({
           if (bid && title) {
             setBranches?.((prev) => prev.map((b) => (b.id === bid ? { ...b, title } : b)));
           }
+          return;
+        }
+        // branch.archived：Branch 归档/取消归档（Payload bool；归档级联的 thread.archived 先行逐条落地）。
+        // 归档收该 Branch 展开态并清已加载标记（取消归档后再展开重拉真值摘要），
+        // 列表计数与活跃/归档分组一律以重拉的服务端真值为准。
+        if (et === "branch.archived") {
+          const bid = ev.branchId ?? "";
+          if (!bid) return;
+          const archived = ev.payload === true;
+          setBranches?.((prev) => prev.map((b) => (b.id === bid ? { ...b, archived } : b)));
+          if (archived) {
+            setOpenBranchIds?.((prev) => prev.filter((id) => id !== bid));
+            loadedRef.current?.delete(bid);
+            // 选中若仍落在该 Branch 内（级联事件同帧批处理时邻位回落可能又指回同 Branch 的归档项），
+            // 按删 Branch 同口径回落到展示序里 Branch 外首个存活项（全空则清空）。
+            setSelectedThreadId((current) => {
+              if (!current) return current;
+              const cur = threadsRef.current.find((t) => t.id === current);
+              if (!cur || cur.branchId !== bid) return current;
+              const drop = new Set(threadsRef.current.filter((t) => t.branchId === bid).map((t) => t.id));
+              const order = displayOrder(branchesRef.current, threadsRef.current).filter((t) => !drop.has(t.id));
+              const next = neighborAfterDelete(order, drop, current);
+              return next !== "" ? next : order[0]?.id ?? "";
+            });
+          }
+          scheduleBranchRefresh();
+          onInboxDirty?.();
           return;
         }
         // 软件更新进度/结果（update.progress）：不进 Thread 逻辑，广播给设置页更新区与侧栏齿轮。

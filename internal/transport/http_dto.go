@@ -215,9 +215,11 @@ type bgJobDTO struct {
 // branchDTO 是 Branch：绑定单个目录（不可改）+ Thread ID。
 // threadIds 恒为全量顶层 Thread ID（含归档）；activeThreadCount 是后端按真实状态
 // 统计的未归档顶层 Thread 数，侧栏 Branch 行只读它，不依赖前端是否展开。
+// archived 是归档态（列表/单取都全量含已归档 Branch，由前端按它分活跃树与归档管理）。
 type branchDTO struct {
 	ID                string         `json:"id"`
 	Title             string         `json:"title"`
+	Archived          bool           `json:"archived"`
 	ThreadIDs         []string       `json:"threadIds"`
 	ActiveThreadCount int            `json:"activeThreadCount"`
 	Workspaces        []workspaceDTO `json:"workspaces"`
@@ -500,7 +502,7 @@ func toBranch(b domain.Branch, activeIDs map[string]bool) branchDTO {
 			n++
 		}
 	}
-	return branchDTO{ID: b.ID, Title: b.Title, ThreadIDs: ids, ActiveThreadCount: n, Workspaces: toWorkspaces(b.Workspaces)}
+	return branchDTO{ID: b.ID, Title: b.Title, Archived: b.Archived, ThreadIDs: ids, ActiveThreadCount: n, Workspaces: toWorkspaces(b.Workspaces)}
 }
 
 // isReasoningKind 思考三类：落盘保留续链透传值，下发前端一律剥离。

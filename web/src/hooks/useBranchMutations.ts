@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, type RefObject } from "react";
 import {
+  archiveBranch,
   createBranch,
   createThread,
   deleteBranch,
@@ -31,6 +32,7 @@ export function useBranchMutations({
   branchesRef,
   threadsRef,
   openBranchIds,
+  refreshBranches,
   setBackend,
   setBranches,
   setThreads,
@@ -53,6 +55,7 @@ export function useBranchMutations({
   branchesRef: RefObject<Branch[]>;
   threadsRef: RefObject<Thread[]>;
   openBranchIds: string[];
+  refreshBranches: () => void;
   setBackend: SetBackend;
   setBranches: React.Dispatch<React.SetStateAction<Branch[]>>;
   setThreads: React.Dispatch<React.SetStateAction<Thread[]>>;
@@ -230,8 +233,43 @@ export function useBranchMutations({
     [openBranchIds, removeThreadTabs, bumpBranchLoadGen, recentRef, setBackend, branchesRef, setOpenBranchIds, loadedRef, setSelectedThreadId, setBranches, threadsRef, setThreads],
   );
 
+  // 归档/取消归档 Branch：归档级联归档其下整棵子树（本地只翻 Branch 自身、收展开态并回落焦点，
+  // 各 Thread 的 archived 状态由 SSE thread.archived 逐条收敛）；取消归档只恢复 Branch（threads 保持归档），
+  // 之后展开该 Branch 会按 loadedRef 已清重新拉服务端真值摘要。两条路都以 refreshBranches 收敛计数。
+  const handleArchiveBranch = useCallback(
+    async (branchId: string, archived: boolean) => {
+      if (!branchesRef.current.some((b) => b.id === branchId)) return;
+      try {
+        await archiveBranch(branchId, archived);
+      } catch (e) {
+        log.warn("app.archive_branch_failed", `${archived ? "归档" : "取消归档"} Branch 失败 branch=${branchId}`, e);
+        const msg = archived
+          ? t("归档 Branch 失败：{msg}", { msg: toErrorMessage(e) })
+          : t("取消归档 Branch 失败：{msg}", { msg: toErrorMessage(e) });
+        setBackend("failed", msg);
+        showToast(msg, "error");
+        return;
+      }
+      setBranches((prev) => prev.map((b) => (b.id === branchId ? { ...b, archived } : b)));
+      if (archived) {
+        bumpBranchLoadGen(branchId);
+        loadedRef.current.delete(branchId);
+        setOpenBranchIds((prev) => prev.filter((id) => id !== branchId));
+        // 焦点在归档 Branch 内时按展示序回落（先摘展开态再算可见序，与删 Branch 同口径）。
+        const restOpen = openBranchIds.filter((id) => id !== branchId);
+        setSelectedThreadId((prev) =>
+          focusAfterDeleteBranch(branchesRef.current, restOpen, threadsRef.current, branchId, prev, threadsRef.current),
+        );
+      }
+      refreshBranches();
+      setBackend("idle", t("connected（/api）"));
+    },
+    [bumpBranchLoadGen, loadedRef, openBranchIds, refreshBranches, branchesRef, setBackend, setBranches, setOpenBranchIds, setSelectedThreadId, threadsRef],
+  );
+
   const handleSidebarCreateThread = useCallback((bid: string) => { void handleCreate(bid); }, [handleCreate]);
   const handleSidebarDeleteBranch = useCallback((id: string) => { void handleDeleteBranch(id); }, [handleDeleteBranch]);
+  const handleSidebarArchiveBranch = useCallback((id: string, archived: boolean) => { void handleArchiveBranch(id, archived); }, [handleArchiveBranch]);
   const handleSidebarCreateBranch = useCallback(() => {
     pendingThreadRef.current = false;
     setFolderBrowserOpen(true);
@@ -246,8 +284,10 @@ export function useBranchMutations({
     handleCreate,
     handleFork,
     handleDeleteBranch,
+    handleArchiveBranch,
     handleSidebarCreateThread,
     handleSidebarCreateBranch,
     handleSidebarDeleteBranch,
+    handleSidebarArchiveBranch,
   };
 }

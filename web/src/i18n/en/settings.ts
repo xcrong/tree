@@ -367,12 +367,15 @@ const dict: Record<string, string> = {
 
   // 归档管理（设置页；侧栏归档面板搬来）
   "归档管理": "Archive management",
-  "已归档的 Thread 不在侧栏显示，可在这里取消归档恢复到侧栏。":
-    "Archived threads are hidden from the sidebar; unarchive them here to bring them back.",
-  "搜索归档 Thread…": "Search archived threads…",
-  "暂无归档 Thread": "No archived threads",
-  "无匹配的归档 Thread": "No matching archived threads",
+  "已归档的 Branch 与 Thread 不在侧栏显示，可在这里取消归档。取消归档 Branch 只恢复 Branch 自身，其下 Thread 保持归档。":
+    "Archived Branches and threads are hidden from the sidebar; unarchive them here. Unarchiving a Branch restores only the Branch itself — its threads stay archived.",
+  "搜索归档 Branch/Thread…": "Search archived Branches/threads…",
+  "暂无归档内容": "No archived items",
+  "无匹配的归档内容": "No matching archived items",
   "取消归档 {name}": "Unarchive {name}",
+  "取消归档 Branch {name}": "Unarchive Branch {name}",
+  "先取消归档 Branch 再恢复 Thread": "Unarchive the Branch before restoring its threads",
+  "先取消归档 Branch 再恢复 Thread：{name}": "Unarchive the Branch before restoring its threads: {name}",
 };
 
 export default dict;
