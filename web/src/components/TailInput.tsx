@@ -36,6 +36,7 @@ import {
 import { useLocale, useT, type Locale } from "../i18n";
 import { ui } from "./primitives";
 import { stream } from "./streamClasses";
+import { requestFollowBottom } from "../hooks/useFollowBottom";
 
 // 尾部输入块：真多块文档（Notion 式），消息流的最后一个可编辑块。
 // 段落与图片节点混排：图片是块节点（inline:false），粘贴/拖拽只拦图片文件
@@ -459,6 +460,8 @@ export default function TailInput({
       showToast(t("有图片上传失败，请重试或删除后再发送"), "error");
       return;
     }
+    // 发送即恢复跟随并滚到底：新 user 段与流式回复随后 append，跟随闸不再被距底挡。
+    requestFollowBottom();
     // 乐观清空：按键即清编辑器，一闪窗口直接消掉；后端以 onSend 结果为准。
     const tid = threadRef.current;
     // 历史召回只记文本部分（图片、引用块不参与）：在清空前入栈，连发同句由 InputHistory 去重。

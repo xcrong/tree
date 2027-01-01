@@ -130,9 +130,10 @@ function LiveMarkdownInner({ live }: { live: LiveBuf }) {
       el.scrollIntoView({ block: "end" });
       return;
     }
-    const gap = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-    if (gap > FOLLOW_GAP) return;
+    // 同 BlockStream：闸用 append 前 lastGap，实时 gap 已含本帧新增高度。
+    if (followingRef.lastGap > FOLLOW_GAP) return;
     scroller.scrollTop = scroller.scrollHeight;
+    followingRef.lastGap = 0;
   }, [text, thinking, summary, tool, toolName, compact, reasoning, followingRef]);
 
   // 各块按可见字符判是否渲染：前导空白（换行/空格）先到时不渲染对应块，

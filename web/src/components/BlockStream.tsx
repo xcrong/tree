@@ -416,6 +416,9 @@ export default function BlockStream({
   useEffect(() => {
     prevCountRef.current = navItems.length;
     followingRef.current = true;
+    // 切 Thread 后距底未知（恢复位未定）：先置阈值外，恢复/滚动量测会刷新 lastGap，
+    // 防恢复到历史中间时被新段拽到底；自己发送走广播重置。
+    followingRef.lastGap = FOLLOW_GAP + 1;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [thread?.id]);
 
@@ -458,14 +461,16 @@ export default function BlockStream({
   useEffect(() => {
     if (navItems.length > prevCountRef.current) {
       if (!isScrollRestoring()) {
-        const scroller = wrapRef.current?.closest(".scroll");
-        const gap = scroller ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight : 0;
-        if (followingRef.current && gap <= FOLLOW_GAP) {
-          const last = navItems[navItems.length - 1];
-          const el = document.getElementById(last.id);
-          el?.scrollIntoView({ block: "start" });
-          const sc = scroller as HTMLElement | null;
-          if (el && sc) settleJumpTarget(sc, el);
+        const scroller = wrapRef.current?.closest(".scroll") as HTMLElement | null;
+        // 闸用 append 前的 lastGap：append 后实时 gap 已被新段高度撑大，
+        // 用它判贴底会让发送后跟随被自己挡住（须手动滚到底）。
+        if (scroller && followingRef.current && followingRef.lastGap <= FOLLOW_GAP) {
+          scroller.scrollTop = scroller.scrollHeight;
+          followingRef.lastGap = 0;
+          // content-visibility 段高估算落定后再补一帧贴底，防估算差留缝。
+          requestAnimationFrame(() => {
+            if (followingRef.current) scroller.scrollTop = scroller.scrollHeight;
+          });
         }
       }
     }

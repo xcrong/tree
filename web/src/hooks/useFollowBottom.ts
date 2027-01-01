@@ -31,8 +31,23 @@ export function isScrollRestoring(): boolean {
   return restoringCount > 0;
 }
 
-export function useFollowBottom(getScroller: () => HTMLElement | null): { current: boolean } {
-  const followingRef = useRef(true);
+// 发送广播：尾输入发送即恢复跟随（用户亲手发送，不受上翻松手/距底闸限制）。
+export const FOLLOW_BOTTOM_EVENT = "tree:follow-bottom";
+export function requestFollowBottom(): void {
+  window.dispatchEvent(new Event(FOLLOW_BOTTOM_EVENT));
+}
+
+export interface FollowBottomRef {
+  current: boolean;
+  /** 最近一次滚动/贴底量测到的距底 gap。内容 append 后再量 gap 会被新增高度
+   * 本身撑过阈值（新段+流式块 >160px 时跟随被自己挡住），故跟随闸必须用
+   * append 前的 lastGap，而不是 append 后的实时 gap。 */
+  lastGap: number;
+}
+
+export function useFollowBottom(getScroller: () => HTMLElement | null): FollowBottomRef {
+  const followingRef = useRef<FollowBottomRef>({ current: true, lastGap: 0 });
+  const following = followingRef.current;
   const attachedRef = useRef<{
     scroller: HTMLElement;
     onScroll: () => void;
@@ -53,25 +68,27 @@ export function useFollowBottom(getScroller: () => HTMLElement | null): { curren
     if (attachedRef.current?.scroller === scroller) return;
     detach();
     const gap0 = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-    if (gap0 > FOLLOW_GAP) followingRef.current = false;
-    else if (gap0 <= RESUME_GAP) followingRef.current = true;
+    following.lastGap = Math.max(0, gap0);
+    if (gap0 > FOLLOW_GAP) following.current = false;
+    else if (gap0 <= RESUME_GAP) following.current = true;
     let lastTop: number | null = scroller.scrollTop;
     const onScroll = () => {
       const top = scroller.scrollTop;
       const last = lastTop;
       lastTop = top;
       if (last === null) return;
+      const gap = Math.max(0, scroller.scrollHeight - top - scroller.clientHeight);
+      following.lastGap = gap;
       if (isScrollRestoring()) return;
       if (top < last - 2) {
-        followingRef.current = nextFollowing(followingRef.current, { type: "scrollUp" });
+        following.current = nextFollowing(following.current, { type: "scrollUp" });
         return;
       }
-      const gap = scroller.scrollHeight - top - scroller.clientHeight;
-      followingRef.current = nextFollowing(followingRef.current, { type: "gap", gap });
+      following.current = nextFollowing(following.current, { type: "gap", gap });
     };
     const onWheel = (e: WheelEvent) => {
       if (e.deltaY < 0) {
-        followingRef.current = nextFollowing(followingRef.current, { type: "wheelUp" });
+        following.current = nextFollowing(following.current, { type: "wheelUp" });
       }
     };
     scroller.addEventListener("scroll", onScroll, { passive: true });
@@ -89,5 +106,19 @@ export function useFollowBottom(getScroller: () => HTMLElement | null): { curren
     };
   }, []);
 
-  return followingRef;
+  useEffect(() => {
+    const onRequest = () => {
+      following.current = true;
+      following.lastGap = 0;
+      const scroller = getScroller();
+      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    };
+    window.addEventListener(FOLLOW_BOTTOM_EVENT, onRequest);
+    return () => window.removeEventListener(FOLLOW_BOTTOM_EVENT, onRequest);
+    // getScroller 调用方均 useCallback 稳定或内联读 ref，挂载期绑一次即可。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // oxlint-disable-next-line react/refs -- 返回的是跟随状态对象本身（非渲染读值），调用方只在 effect/回调里读写
+  return followingRef.current;
 }
