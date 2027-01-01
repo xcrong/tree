@@ -6,7 +6,7 @@ import { log } from "../../log";
 import type { GitStash } from "../../types";
 import { formatTimeLong } from "../../utils/time";
 import { ConfirmBar, Hint, OpError, RefreshButton, useGitOp } from "./shared";
-import styles from "./git.module.css";
+import { gitUi as styles } from "./gitUi";
 
 // 「暂存」（Stash）页：暂存当前修改 + 逐条应用/应用并删除/删除（删除二次确认）。
 export default function StashesPage({
@@ -51,9 +51,9 @@ export default function StashesPage({
     return (
       <div className={styles.gvList}>
         {stashes.map((s) => (
-          <div className={`${styles.gvRow} ${styles.gvCardRow}`} key={s.selector}>
+          <div className={styles.gvCardRow} key={s.selector}>
             <div className={styles.gvCardTop}>
-              <span className={`${styles.gvCardTitle} ${styles.gvCardTitleAccent}`}>{s.selector}</span>
+              <span className={styles.gvCardTitleAccent}>{s.selector}</span>
               <span className={styles.gvCardEllipsis} title={s.message}>
                 {s.message}
               </span>
@@ -62,7 +62,7 @@ export default function StashesPage({
               </time>
             </div>
             <div className={styles.gvCardDetail}>
-              <span className={`${styles.gvCardSub} ${styles.gvCardEllipsis}`} title={s.id}>
+              <span className={styles.gvCardSubEllipsis} title={s.id}>
                 {s.id}
               </span>
               <span className={styles.gvToolbarSpacer} />
@@ -74,7 +74,7 @@ export default function StashesPage({
               </button>
               <button
                 type="button"
-                className={`${styles.gvBtn} ${styles.isDanger}`}
+                className={styles.gvBtnDanger}
                 disabled={busy}
                 onClick={() => setPendingDrop(s.selector)}
               >
@@ -88,7 +88,7 @@ export default function StashesPage({
   };
 
   return (
-    <div className={`${styles.gvPane} ${styles.gvPaneFull}`}>
+    <div className={styles.gvPaneFull}>
       <div className={styles.gvToolbar}>
         <span className={styles.gvToolbarTitle}>{t("暂存")}</span>
         <button type="button" className={styles.gvBtn} disabled={busy} onClick={() => act("push")}>
@@ -110,7 +110,7 @@ export default function StashesPage({
           </button>
           <button
             type="button"
-            className={`${styles.gvBtn} ${styles.isDangerSolid}`}
+            className={styles.gvBtnDangerSolid}
             disabled={busy}
             onClick={() => {
               const selector = pendingDrop;

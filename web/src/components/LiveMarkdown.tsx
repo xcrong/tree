@@ -7,7 +7,7 @@ import { hasVisibleContent } from "../utils/visible";
 import { FOLLOW_GAP, isScrollRestoring, useFollowBottom } from "../hooks/useFollowBottom";
 import type { LiveBuf } from "../hooks/liveBuf";
 import { useT } from "../i18n";
-import streamStyles from "./stream.module.css";
+import { stream } from "./streamClasses";
 
 // 流式 markdown 预览补齐：只补渲染用串，不动原始累积串。
 // remark 本来就容错半截 * / link，唯一会吞布局的是未闭合围栏，奇数个 ``` 就临时闭合一个。
@@ -113,7 +113,7 @@ function LiveMarkdownInner({ live }: { live: LiveBuf }) {
   // 滚轮刚滚起一点（gap 比如 50）下一帧 delta 又给拽回到底，根本翻不上去。
   // 跟随态由 useFollowBottom 状态机管（同原 hold：上滚停跟、距底 80 内恢复），此处只读不定。
   const followingRef = useFollowBottom(
-    () => (ref.current?.closest(`.${streamStyles.scroll}`) as HTMLElement | null) ?? null,
+    () => (ref.current?.closest(".scroll") as HTMLElement | null) ?? null,
   );
 
   // 贴底才跟随：用户上翻看历史时不抢滚动（following 由 useFollowBottom 的 scroll/wheel 接管）。
@@ -125,7 +125,7 @@ function LiveMarkdownInner({ live }: { live: LiveBuf }) {
     if (isScrollRestoring()) return;
     const el = ref.current;
     if (!el) return;
-    const scroller = el.closest(`.${streamStyles.scroll}`);
+    const scroller = el.closest(".scroll");
     if (!scroller) {
       el.scrollIntoView({ block: "end" });
       return;
@@ -146,15 +146,15 @@ function LiveMarkdownInner({ live }: { live: LiveBuf }) {
   const [head, tail] = useMemo(() => splitStableMarkdown(text), [text]);
 
   return (
-    <div className={streamStyles.livePlain} ref={ref}>
+    <div className={stream.livePlain} ref={ref}>
       {/* 压缩进度块：turn 内压缩暂停期的独立特殊块，摘要增量直出；压完由 done 事件清除。 */}
       {hasVisibleContent(compact) && (
-        <div className={streamStyles.compactProgress} title={t("压缩完成后任务会自动续跑")}>
-          <div className={streamStyles.compactHead}>
-            <span className={streamStyles.compactDot} />
+        <div className={stream.compactProgress} title={t("压缩完成后任务会自动续跑")}>
+          <div className={stream.compactHead}>
+            <span className={stream.compactDot} />
             <span>{t("上下文压缩 · 任务已暂停，压完自动续跑")}</span>
           </div>
-          <div className={streamStyles.compactBody} tabIndex={0} role="region" aria-label={t("上下文压缩内容")}>
+          <div className={stream.compactBody} tabIndex={0} role="region" aria-label={t("上下文压缩内容")}>
             <MemoMarkdown source={normalizePartialMarkdown(compact)} />
           </div>
         </div>
@@ -164,21 +164,21 @@ function LiveMarkdownInner({ live }: { live: LiveBuf }) {
         hasVisibleContent(r.text) ? <ReasoningDetails key={`${r.kind}-${i}`} text={r.text} /> : null,
       )}
       {hasText && (
-        <div className={`${streamStyles.mdBody} ${streamStyles.liveMd}`}>
+        <div className={`${stream.mdBody} ${stream.liveMd}`}>
           {head !== "" && <MemoMarkdown source={head} />}
           <MemoMarkdown source={normalizePartialMarkdown(tail)} />
         </div>
       )}
       {tickerText !== "" ? (
-        <div className={streamStyles.liveTicker} title={tickerText}>
-          <span className={streamStyles.liveTickerText}>{tickerText}</span>
+        <div className={stream.liveTicker} title={tickerText}>
+          <span className={stream.liveTickerText}>{tickerText}</span>
         </div>
       ) : (
-        <div className={streamStyles.liveTicker} aria-hidden="true">
-          <span className={streamStyles.liveTickerText}>{"\u00A0"}</span>
+        <div className={stream.liveTicker} aria-hidden="true">
+          <span className={stream.liveTickerText}>{"\u00A0"}</span>
         </div>
       )}
-      <div className={streamStyles.groveWaiting}>
+      <div className={stream.groveWaiting}>
         <TreeGrove />
         <GroveMotto />
       </div>

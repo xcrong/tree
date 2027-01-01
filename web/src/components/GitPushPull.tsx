@@ -2,8 +2,8 @@ import { useCallback, useState, type MouseEvent as ReactMouseEvent } from "react
 import type { GitStatusInfo } from "../types";
 import { useT } from "../i18n";
 import { Icon } from "./icons";
-import ui from "./ui.module.css";
-import styles from "./git/git.module.css";
+import { ui } from "./primitives";
+import { gitUi as styles } from "./git/gitUi";
 
 // 推拉可用性谓词（底栏与 Git 视图唯一口径）：有 upstream 且领先才露推送、落后才露拉取；
 // 飞行中仍渲染该钮（点击瞬间按钮不能消失，禁用/“推送中…”原地挂着，靠 inflight 保住正在跑的那个）。
@@ -31,6 +31,7 @@ export function GitPushPullActions({
   inflight,
   workdir,
   buttonClassName,
+  confirmShrink,
   onAction,
 }: {
   git: GitStatusInfo | null | undefined;
@@ -40,8 +41,10 @@ export function GitPushPullActions({
   inflight: "push" | "pull" | null;
   /** 进确认快照作身份三元组之一（切工作区即失效）。 */
   workdir?: string;
-  /** 图标钮类名（底栏 .git-action / Git 视图 .gv-icon-btn 各用既有样式）。 */
+  /** 图标钮类名（底栏 gitAction / Git 视图 gvIconBtn 各用既有样式）。 */
   buttonClassName: string;
+  /** Git 视图状态栏内确认行可收缩省略（原 .gv-status .git-confirm 后代规则）；底栏不传。 */
+  confirmShrink?: boolean;
   onAction: (kind: "push" | "pull") => void;
 }) {
   const t = useT();
@@ -170,8 +173,8 @@ export function GitPushPullActions({
         ) : null}
       </span>
       {confirmVisible ? (
-        <span className={styles.gitConfirm} role="group" aria-label={confirmText}>
-          <span className={styles.gitConfirmText}>{confirmText}</span>
+        <span className={confirmShrink ? styles.gitConfirmShrink : styles.gitConfirm} role="group" aria-label={confirmText}>
+          <span className={confirmShrink ? styles.gitConfirmTextShrink : styles.gitConfirmText}>{confirmText}</span>
           <button
             type="button"
             className={styles.gitConfirmBtn}

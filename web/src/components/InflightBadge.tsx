@@ -8,7 +8,7 @@ import { formatTimeShort } from "../utils/time";
 import type { InflightData } from "../hooks/useInflight";
 import type { WakeQueueItem } from "../types";
 import { Icon } from "./icons";
-import shellStyles from "./shell.module.css";
+import { shell } from "./shellClasses";
 
 // 标题/命令串可能极长：DOM 里只放有限字符，完整内容仍在 title 里可看。
 function clip(s: string, max: number): string {
@@ -55,25 +55,25 @@ function InflightPanel({ id, data }: { id: string; data: InflightData }) {
   const showWake = (wake !== undefined && wake.length > 0) || (wake === undefined && waking > 0);
   const showJobs = runningJobs.length > 0 || (data.bgJobs === undefined && bgRunning > 0);
   return (
-    <div id={id} className={shellStyles.inflightPanel} role="group" aria-label={t("在途状态详情")}>
+    <div id={id} className={shell.inflightPanel} role="group" aria-label={t("在途状态详情")}>
       {showWake ? (
-        <div className={shellStyles.inflightSection}>
-          <div className={shellStyles.inflightTitle}>{t("唤醒队列")}</div>
-          <div className={shellStyles.inflightNote}>{t("父 turn 结束后逐条起新 turn 消费")}</div>
+        <div className={shell.inflightSection}>
+          <div className={shell.inflightTitle}>{t("唤醒队列")}</div>
+          <div className={shell.inflightNote}>{t("父 turn 结束后逐条起新 turn 消费")}</div>
           {wake === undefined ? (
-            <div className={shellStyles.inflightEmpty}>{t("明细待快照")}</div>
+            <div className={shell.inflightEmpty}>{t("明细待快照")}</div>
           ) : (
-            <ul className={shellStyles.inflightList}>
+            <ul className={shell.inflightList}>
               {wake.map((item, idx) => (
                 <li
                   key={`${item.name}-${idx}`}
-                  className={shellStyles.inflightRow}
+                  className={shell.inflightRow}
                   title={item.label ?? item.name}
                 >
-                  <span className={item.source === "exec" ? `${shellStyles.inflightSrc} ${shellStyles.isExec}` : shellStyles.inflightSrc}>
+                  <span className={item.source === "exec" ? `${shell.inflightSrc} ${shell.isExec}` : shell.inflightSrc}>
                     {wakeSourceLabel(item.source)}
                   </span>
-                  <span className={shellStyles.inflightLabel}>{clip(item.label ?? item.name, 80)}</span>
+                  <span className={shell.inflightLabel}>{clip(item.label ?? item.name, 80)}</span>
                 </li>
               ))}
             </ul>
@@ -81,12 +81,12 @@ function InflightPanel({ id, data }: { id: string; data: InflightData }) {
         </div>
       ) : null}
       {showJobs ? (
-        <div className={shellStyles.inflightSection}>
-          <div className={shellStyles.inflightTitle}>{t("后台命令")}</div>
+        <div className={shell.inflightSection}>
+          <div className={shell.inflightTitle}>{t("后台命令")}</div>
           {runningJobs.length === 0 ? (
-            <div className={shellStyles.inflightEmpty}>{t("明细待快照")}</div>
+            <div className={shell.inflightEmpty}>{t("明细待快照")}</div>
           ) : (
-            <ul className={shellStyles.inflightList}>
+            <ul className={shell.inflightList}>
               {runningJobs.map((job) => {
                 const meta = [
                   formatJobStart(job.startedAt),
@@ -95,12 +95,12 @@ function InflightPanel({ id, data }: { id: string; data: InflightData }) {
                   .filter(Boolean)
                   .join(" · ");
                 return (
-                  <li key={job.id} className={`${shellStyles.inflightRow} ${shellStyles.isJob} ${shellStyles.isRunning}`} title={job.cmd}>
-                    <div className={shellStyles.inflightJobTop}>
+                  <li key={job.id} className={`${shell.inflightRow} ${shell.isJob} ${shell.isRunning}`} title={job.cmd}>
+                    <div className={shell.inflightJobTop}>
                       <Icon name="terminal" size={12} />
-                      <span className={shellStyles.inflightCmd}>{clip(job.cmd, 120)}</span>
+                      <span className={shell.inflightCmd}>{clip(job.cmd, 120)}</span>
                     </div>
-                    {meta ? <div className={shellStyles.inflightJobMeta}>{meta}</div> : null}
+                    {meta ? <div className={shell.inflightJobMeta}>{meta}</div> : null}
                   </li>
                 );
               })}
@@ -134,10 +134,10 @@ function InflightBadgeInner({
   const title = t("在途 {text} · SubThread 回调排队与后台 exec 命令，悬停或点击看明细", { text });
 
   return (
-    <span ref={wrapRef} className={shellStyles.inflightWrap} onMouseEnter={onEnter} onMouseLeave={onLeave}>
+    <span ref={wrapRef} className={shell.inflightWrap} onMouseEnter={onEnter} onMouseLeave={onLeave}>
       <button
         type="button"
-        className={shellStyles.inflightBadge}
+        className={shell.inflightBadge}
         onClick={onTogglePin}
         onFocus={onFocus}
         onBlur={onLeave}

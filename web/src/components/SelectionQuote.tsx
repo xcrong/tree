@@ -8,7 +8,7 @@ import { insertQuoteIntoThread } from "./tailInsert";
 import { QUOTE_HOST_SELECTOR, captureQuoteAnchor, setPendingQuoteHighlight } from "./quoteAnchor";
 import { useCommentsContext } from "./CommentsContext";
 import { useT } from "../i18n";
-import streamStyles from "./stream.module.css";
+import { stream } from "./streamClasses";
 
 // 消息流选区浮层：在历史正文（助手回答 / 用户发言）里选中原文 → 弹出评论编辑框
 // （引用预览 + 评论文本框 + 插入/存为评论/发送三钮）。
@@ -167,7 +167,7 @@ export default function SelectionQuote({
       // 压缩摘要卡（.compact-history）也不算：它不是谁的原话。
       const host = elOf(range.startContainer)?.closest(QUOTE_HOST_SELECTOR) ?? null;
       if (!host || !host.contains(range.endContainer)) return;
-      if (host.closest(`.${streamStyles.livePlain}`) || host.closest(`.${streamStyles.compactHistory}`)) return;
+      if (host.closest(".live-plain") || host.closest(".compact-history")) return;
       const quote = quoteExcerpt(sel.toString());
       if (quote === "") return;
       const anchor = captureQuoteAnchor(range, host);
@@ -359,17 +359,17 @@ export default function SelectionQuote({
 
   return (
     <div
-      className={streamStyles.selQuotePanel}
+      className={stream.selQuotePanel}
       ref={panelRef}
       style={{ left: visible.x, top: visible.y }}
       role="dialog"
       aria-label={t("评论选中的前文")}
     >
-      <div className={streamStyles.selQuotePreview} title={visible.quote}>
+      <div className={stream.selQuotePreview} title={visible.quote}>
         {visible.quote}
       </div>
       <textarea
-        className={streamStyles.selQuoteInput}
+        className={stream.selQuoteInput}
         placeholder={t("写下你的评论…（必填）")}
         aria-label={t("评论内容")}
         rows={2}
@@ -384,15 +384,15 @@ export default function SelectionQuote({
           }
         }}
       />
-      <div className={streamStyles.selQuoteActions}>
-        <span className={streamStyles.selQuoteHint}>{t("Esc 取消 · {shortcut} 发送", { shortcut: MAC_LIKE ? "⌘↵" : "Ctrl+Enter" })}</span>
-        <button type="button" className={streamStyles.selQuoteBtn} disabled={!canSubmit} onClick={() => void doInsert()}>
+      <div className={stream.selQuoteActions}>
+        <span className={stream.selQuoteHint}>{t("Esc 取消 · {shortcut} 发送", { shortcut: MAC_LIKE ? "⌘↵" : "Ctrl+Enter" })}</span>
+        <button type="button" className={stream.selQuoteBtn} disabled={!canSubmit} onClick={() => void doInsert()}>
           {t("插入")}
         </button>
-        <button type="button" className={streamStyles.selQuoteBtn} disabled={!canSubmit || !commentsCtx} onClick={() => void doSaveComment()}>
+        <button type="button" className={stream.selQuoteBtn} disabled={!canSubmit || !commentsCtx} onClick={() => void doSaveComment()}>
           {busy ? t("保存中…") : t("存为评论")}
         </button>
-        <button type="button" className={`${streamStyles.selQuoteBtn} ${streamStyles.selQuoteBtnPrimary}`} disabled={!canSubmit} onClick={() => void doSend()}>
+        <button type="button" className={`${stream.selQuoteBtn} ${stream.selQuoteBtnPrimary}`} disabled={!canSubmit} onClick={() => void doSend()}>
           {busy ? t("发送中…") : t("发送")}
         </button>
       </div>

@@ -5,7 +5,7 @@ import { getLocale, useT } from "../i18n";
 import type { Branch, Thread } from "../types";
 import { unreadCountText } from "../utils/unreadCount";
 import { Badge, Button } from "./primitives";
-import shellStyles from "./shell.module.css";
+import { shell } from "./shellClasses";
 
 interface Props {
   branches: Branch[];
@@ -69,25 +69,25 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
 
   return (
     <Popover.Root open={effectiveOpen} onOpenChange={onOpenChange}>
-      <div className={shellStyles.inboxWrap}>
+      <div className={shell.inboxWrap}>
       <Popover.Trigger
-        className={`${shellStyles.inboxChip}${hasFailed ? ` ${shellStyles.isFailed}` : hasWaiting ? ` ${shellStyles.isWaiting}` : ""}`}
+        className={`${shell.inboxChip}${hasFailed ? ` ${shell.isFailed}` : hasWaiting ? ` ${shell.isWaiting}` : ""}`}
         aria-label={chipLabel}
         title={chipLabel}
       >
-        <span className={shellStyles.inboxChipDot} aria-hidden="true" />
+        <span className={shell.inboxChipDot} aria-hidden="true" />
         <span>{t("收件箱")}</span>
-        <span className={shellStyles.inboxChipCount}>{count}</span>
+        <span className={shell.inboxChipCount}>{count}</span>
       </Popover.Trigger>
       </div>
       <Popover.Portal>
         <Popover.Positioner side="top" align="start" sideOffset={4} className="z-40">
-          <Popover.Popup className={shellStyles.inboxPopover} aria-label={t("收件箱")}>
-          <div className={shellStyles.inboxPopoverHead}>
+          <Popover.Popup className={shell.inboxPopover} aria-label={t("收件箱")}>
+          <div className={shell.inboxPopoverHead}>
             <span>{t("收件箱")}</span>
-            <span className={shellStyles.inboxPopoverCount}>{inbox.length}</span>
+            <span className={shell.inboxPopoverCount}>{inbox.length}</span>
           </div>
-          <div className={shellStyles.inboxList}>
+          <div className={shell.inboxList}>
             {sorted.map((item, idx, arr) => {
               const group = groupOf(item);
               const showHead = idx === 0 || groupOf(arr[idx - 1]) !== group;
@@ -99,32 +99,32 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
               return (
                 <div key={item.id}>
                 {showHead && (
-                  <div className={`${shellStyles.inboxGroupHead}${group === 0 ? ` ${shellStyles.isWaiting}` : failed ? ` ${shellStyles.isFailed}` : ""}`}>
+                  <div className={`${shell.inboxGroupHead}${group === 0 ? ` ${shell.isWaiting}` : failed ? ` ${shell.isFailed}` : ""}`}>
                     {badge}
                   </div>
                 )}
-                <div className={shellStyles.inboxItem}>
+                <div className={shell.inboxItem}>
                   <button
                     type="button"
-                    className={shellStyles.inboxItemMain}
+                    className={shell.inboxItemMain}
                     title={`${item.title || item.id}\n${path}\n${badge}${time ? ` · ${time}` : ""}`}
                     onClick={() => {
                       onOpenChange(false);
                       onSelectThread(item.id);
                     }}
                   >
-                    <span className={shellStyles.inboxItemTitle}>{item.title || item.id}</span>
-                    <span className={shellStyles.inboxItemMeta}>
-                      {path && <span className={shellStyles.inboxItemPath}>{path}</span>}
+                    <span className={shell.inboxItemTitle}>{item.title || item.id}</span>
+                    <span className={shell.inboxItemMeta}>
+                      {path && <span className={shell.inboxItemPath}>{path}</span>}
                       <Badge tone={group === 0 ? "waiting" : failed ? "danger" : "ok"}>{badge}</Badge>
-                      {time && <span className={shellStyles.inboxItemTime}>{time}</span>}
+                      {time && <span className={shell.inboxItemTime}>{time}</span>}
                     </span>
                   </button>
                   {/* 标已读只清未读、清不掉待答问题：纯等你决策条目不给这个钮，点条目去卡片回答。 */}
                   {item.unread && (
                     <button
                       type="button"
-                      className={shellStyles.inboxItemSeen}
+                      className={shell.inboxItemSeen}
                       title={t("标记已读")}
                       aria-label={t("标记已读")}
                       onClick={() => onMarkSeen(item.id)}
@@ -137,7 +137,7 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
               );
             })}
           </div>
-          <div className={shellStyles.inboxPopoverFoot}>
+          <div className={shell.inboxPopoverFoot}>
             <Button type="button" onClick={() => onMarkAll()}>
               {t("全部已读")}
             </Button>

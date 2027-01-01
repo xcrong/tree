@@ -151,7 +151,7 @@ describe("UserTextBlock 渲染", () => {
     const html = render(MAIN_CASE);
     expect(html).toContain('<a href="http://webxtract.taekim.dev" target="_blank" rel="noreferrer">webxtract.taekim.dev</a>');
     expect(html).not.toContain("[webxtract.taekim.dev]");
-    expect(html).toContain('class="user-para"');
+    expect(html).toContain('class="user-para ');
   });
 
   test("行内 marks 走语义标签，围栏仍走 .user-code", () => {
@@ -160,7 +160,7 @@ describe("UserTextBlock 渲染", () => {
     expect(html).toContain("<em>斜</em>");
     expect(html).toContain("<del>删</del>");
     expect(html).toContain("<code>x</code>");
-    expect(html).toContain('class="user-code"');
+    expect(html).toContain('class="user-code ');
     expect(html).not.toContain("**粗**");
   });
 

@@ -7,9 +7,8 @@ import { formatFileSize } from "../utils/fileSize";
 import { ZoomableImage } from "./ImageLightbox";
 import { HighlightedTokens, useHighlightedLines } from "./HighlightedCode";
 import { languageOfPath } from "./codeLanguage";
-import styles from "./FilesPane.module.css";
 import { MemoMarkdown } from "./markdownParts";
-import ui from "./ui.module.css";
+import { ui } from "./primitives";
 
 // 只读文件查看 Tab：多 viewer（Markdown 渲染/源码切换、图片、过大/二进制提示），
 // 打开到行时高亮并滚动到对应源码行；无任何编辑/保存能力。
@@ -60,7 +59,7 @@ export default function FilePane({
   }, [line, endLine, view, file]);
 
   const download = (
-    <a className={styles.fpDownload} href={rawUrl} download={path.split("/").pop() || "file"}>
+    <a className="text-xs text-accent [text-decoration-line:none] hover:underline" href={rawUrl} download={path.split("/").pop() || "file"}>
       {t("下载文件")}
     </a>
   );
@@ -71,16 +70,16 @@ export default function FilePane({
   const colored = useHighlightedLines(sourceText, languageOfPath(path));
 
   return (
-    <div className={styles.fpPane}>
-      <div className={styles.fpHead}>
-        <span className={styles.fpPath} title={path}>{path}</span>
-        {sizeText ? <span className={styles.fpSize}>{sizeText}</span> : null}
-        <span className={styles.fpSpacer} />
+    <div className="flex min-h-0 flex-1 flex-col gap-2 px-6 py-3 max-[720px]:p-2">
+      <div className="flex flex-none flex-wrap items-center gap-2 border-b border-line pb-2 text-xs">
+        <span className="truncate font-mono text-ink" title={path}>{path}</span>
+        {sizeText ? <span className="text-2xs text-dim">{sizeText}</span> : null}
+        <span className="flex-[1_1_auto]" />
         {showToggle ? (
-          <div className={styles.fpToggle} role="group" aria-label={t("源码")}>
+          <div className="inline-flex overflow-hidden rounded-md border border-line" role="group" aria-label={t("源码")}>
             <button
               type="button"
-              className={view === "rendered" ? `${styles.fpToggleBtn} ${styles.isActive}` : styles.fpToggleBtn}
+              className={`cursor-pointer border-none px-2 py-[3px] font-[inherit] text-xs transition-colors duration-[var(--tree-duration)] ease-[var(--tree-ease)] ${view === "rendered" ? "bg-accent-soft font-semibold text-accent hover:bg-accent-soft" : "bg-transparent text-dim hover:bg-hover"}`}
               aria-pressed={view === "rendered"}
               onClick={() => setView("rendered")}
             >
@@ -88,7 +87,7 @@ export default function FilePane({
             </button>
             <button
               type="button"
-              className={view === "source" ? `${styles.fpToggleBtn} ${styles.isActive}` : styles.fpToggleBtn}
+              className={`cursor-pointer border-none px-2 py-[3px] font-[inherit] text-xs transition-colors duration-[var(--tree-duration)] ease-[var(--tree-ease)] ${view === "source" ? "bg-accent-soft font-semibold text-accent hover:bg-accent-soft" : "bg-transparent text-dim hover:bg-hover"}`}
               aria-pressed={view === "source"}
               onClick={() => setView("source")}
             >
@@ -98,40 +97,40 @@ export default function FilePane({
         ) : null}
         {file ? download : null}
       </div>
-      <div className={styles.fpBody} ref={bodyRef}>
-        {error !== "" ? <div className={`${ui.setError} ${styles.fpNote}`} role="alert">{error}</div> : null}
+      <div className="min-h-0 flex-1 overflow-auto rounded-md border border-line bg-panel [overscroll-behavior:contain]" ref={bodyRef}>
+        {error !== "" ? <div className={`${ui.setError} flex flex-col items-start gap-2 p-4`} role="alert">{error}</div> : null}
         {!file && error === "" ? <div className={ui.setEmpty}>{t("加载中…")}</div> : null}
         {file?.kind === "too_large" ? (
-          <div className={styles.fpNote}>
+          <div className="flex flex-col items-start gap-2 p-4 text-sm text-dim">
             <div>{t("文件过大，无法预览（{size}）", { size: sizeText })}</div>
             {download}
           </div>
         ) : null}
         {file?.kind === "binary" ? (
-          <div className={styles.fpNote}>
+          <div className="flex flex-col items-start gap-2 p-4 text-sm text-dim">
             <div>{t("二进制文件，无法预览")}</div>
             {download}
           </div>
         ) : null}
         {file?.kind === "image" ? (
-          <div className={styles.fpImageWrap}>
-            <ZoomableImage src={rawUrl} alt={path.split("/").pop() || path} className={styles.fpImage} />
+          <div className="flex items-start justify-center p-4">
+            <ZoomableImage src={rawUrl} alt={path.split("/").pop() || path} className="h-auto max-w-full" />
           </div>
         ) : null}
         {file?.kind === "text" && view === "rendered" ? (
-          <div className={styles.fpMarkdown}>
+          <div className="px-4 py-3 text-sm">
             <MemoMarkdown source={file.text ?? ""} />
           </div>
         ) : null}
         {file?.kind === "text" && view === "source" ? (
-          <div className={styles.fpSrc}>
+          <div className="py-2 font-mono text-xs leading-[1.6]">
             {(file.text ?? "").split("\n").map((ln, i) => {
               const inRange = line !== undefined && i + 1 >= line && i + 1 <= (endLine ?? line);
               const tokens = colored?.[i];
               return (
-                <div className={inRange ? `${styles.fpSrcLine} ${styles.isHighlight}` : styles.fpSrcLine} data-line={i + 1} key={i + 1}>
-                  <span className={styles.fpLineNo}>{i + 1}</span>
-                  <span className={styles.fpLineText}>
+                <div className={`flex items-start px-3 whitespace-pre-wrap [overflow-wrap:anywhere] ${inRange ? "bg-accent-soft shadow-[inset_2px_0_0_var(--tree-accent)]" : ""}`} data-line={i + 1} key={i + 1}>
+                  <span className="flex-[0_0_48px] pr-3 text-right text-faint tabular-nums select-none">{i + 1}</span>
+                  <span className="min-w-0 flex-[1_1_auto] text-ink">
                     {tokens === undefined || tokens.length === 0 ? ln || " " : <HighlightedTokens tokens={tokens} />}
                   </span>
                 </div>

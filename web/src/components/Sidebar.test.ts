@@ -86,13 +86,14 @@ describe("Branch 行 chevron 开合方向", () => {
   test("展开（aria-expanded=true）带 open 类：chevron-right 转成 down", () => {
     const btn = renderBranchChevronButton(["b1"]);
     expect(btn).toContain('aria-expanded="true"');
-    expect(btn).toContain('class="chev open"');
+    expect(btn).toContain('class="chev '); // 标记类 + 工具类串
+    expect(btn).toContain(' open"'); // open 标记在类串末尾
   });
 
   test("折叠（aria-expanded=false）不带 open 类：保持 chevron-right", () => {
     const btn = renderBranchChevronButton([]);
     expect(btn).toContain('aria-expanded="false"');
-    expect(btn).toContain('class="chev"');
-    expect(btn).not.toContain("open");
+    expect(btn).toContain('class="chev ');
+    expect(btn).not.toContain(' open"'); // [&.open] 变体 token 不算带 open 标记
   });
 });

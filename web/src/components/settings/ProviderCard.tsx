@@ -2,8 +2,7 @@ import { useState } from "react";
 import { useT } from "../../i18n";
 import type { ProviderInfo, ProviderModelsResult } from "../../types";
 import { KIND_LABELS, detailMeta, humanKeySource } from "./providerUtils";
-import styles from "./settings.module.css";
-import ui from "../ui.module.css";
+import { ui } from "../primitives";
 
 // 单个供应商卡：头信息 + 模型标签墙 + 只读拉取结果（显式确认后才写入档案）。
 export default function ProviderCard({
@@ -95,13 +94,13 @@ export default function ProviderCard({
 
   return (
     <div className={ui.setCard}>
-      <div className={styles.setCardHead}>
-        <span className={styles.setId}>{p.id}</span>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="text-sm font-semibold [overflow-wrap:anywhere]">{p.id}</span>
         {p.current && <span className={`${ui.badge} ${ui.isOk}`}>{t("当前供应商")}</span>}
         <span className={`${ui.badge} ${ui.isNeutral}`}>
           {p.kind ? t("默认端点 {kind}", { kind: KIND_LABELS[p.kind] ?? p.kind }) : t("端点逐模型")}
         </span>
-        <span className={styles.setCardActions}>
+        <span className="ml-auto flex flex-wrap items-center gap-1">
           <button className={`${ui.btn} ${ui.isGhost}`} onClick={() => onEdit(p)} title={t("编辑 {id}", { id: p.id })}>
             {t("编辑")}
           </button>
@@ -148,13 +147,13 @@ export default function ProviderCard({
           )}
         </span>
       </div>
-      <div className={`${styles.setMeta} ${ui.setMono}`}>{p.baseUrl || "—"}</div>
-      <div className={styles.setMeta}>{t("密钥：{source}", { source: humanKeySource(p.keySource) })}</div>
+      <div className={`text-xs text-dim [overflow-wrap:anywhere] ${ui.setMono}`}>{p.baseUrl || "—"}</div>
+      <div className="text-xs text-dim [overflow-wrap:anywhere]">{t("密钥：{source}", { source: humanKeySource(p.keySource) })}</div>
 
       {profiles.length > 0 ? (
-        <div className={styles.setModelsSec}>
-          <div className={styles.setMeta}>{t("已配置模型（{n}）", { n: profiles.length })}</div>
-          <div className={styles.setModelTags}>
+        <div className="flex flex-col gap-1 border-t border-dashed border-line pt-2">
+          <div className="text-xs text-dim [overflow-wrap:anywhere]">{t("已配置模型（{n}）", { n: profiles.length })}</div>
+          <div className="flex flex-wrap content-start gap-1">
             {profiles.map((pr) => {
               const isCur = currentSelection
                 ? currentSelection.provider === p.id && currentSelection.model === pr.id
@@ -171,7 +170,7 @@ export default function ProviderCard({
                 <button
                   key={pr.id}
                   type="button"
-                  className={`${styles.setModelTag}${isCur ? ` ${styles.isCurrent}` : ""}`}
+                  className={`max-w-full flex-[0_1_auto] cursor-pointer truncate rounded-md border px-2 py-1 text-left font-mono text-xs transition-colors duration-[var(--tree-duration)] ease-[var(--tree-ease)] disabled:cursor-default hover:enabled:border-accent ${isCur ? "border-accent bg-accent-soft font-semibold text-accent" : "border-line bg-panel text-ink disabled:text-dim"}`}
                   disabled={isCur || switchingKey !== null || !!switchDisabledReason}
                   onClick={() => onSwitchModel(p, pr.id)}
                   title={
@@ -193,17 +192,17 @@ export default function ProviderCard({
           </div>
         </div>
       ) : (
-        <div className={styles.setMeta}>{t("暂无已配置模型，点「拉取模型」添加或点编辑手填")}</div>
+        <div className="text-xs text-dim [overflow-wrap:anywhere]">{t("暂无已配置模型，点「拉取模型」添加或点编辑手填")}</div>
       )}
 
       {merr !== "" && <div className={ui.setError} role="alert">{merr}</div>}
       {fetched && (
-        <div className={`${styles.setFetch}${stale ? ` ${styles.isStale}` : ""}`}>
-          <div className={styles.setFetchHead}>
+        <div className={`flex min-w-0 flex-col gap-2 border-t border-dashed pt-2 ${stale ? "border-t-warn" : "border-t-line"}`}>
+          <div className="flex flex-wrap items-center gap-2">
             <span className={stale ? `${ui.badge} ${ui.isNeutral}` : `${ui.badge} ${ui.isAccent}`}>
               {stale ? t("上次结果") : t("上游拉取")}
             </span>
-            <span className={styles.setMeta}>
+            <span className="text-xs text-dim [overflow-wrap:anywhere]">
               {t("上游 {upstream} · 本地 {local} · {detail}", {
                 upstream: upstream.length,
                 local: profiles.length,
@@ -213,7 +212,7 @@ export default function ProviderCard({
           </div>
 
           {stale && (
-            <div className={`${ui.setError} ${styles.setFetchStale}`} role="alert">
+            <div className={`${ui.setError} rounded-md border border-warn bg-panel p-2`} role="alert">
               {t("本次拉取失败，下面是上次结果（勾选与应用已禁用）")}
             </div>
           )}
@@ -226,9 +225,9 @@ export default function ProviderCard({
 
           {fetched.source === "upstream" && upstream.length > 0 && (
             <>
-              <div className={`${ui.setRow} ${styles.setFetchTools}`}>
+              <div className={`${ui.setRow} justify-start`}>
                 <input
-                  className={`${ui.setInput} ${styles.setFetchSearch}`}
+                  className={`${ui.setInput} w-auto! max-w-[220px]! flex-[1_1_160px]`}
                   value={query}
                   onChange={(e) => setQueryState({ id: p.id, text: e.target.value })}
                   placeholder={t("搜索上游模型…")}
@@ -252,12 +251,12 @@ export default function ProviderCard({
                 >
                   {t("全不选")}
                 </button>
-                <span className={styles.setMeta}>
+                <span className="text-xs text-dim [overflow-wrap:anywhere]">
                   {t("已选 {picked}/{total}", { picked: pickedCount, total: upstream.length })}
                 </span>
               </div>
 
-              <ul className={styles.setPicklist}>
+              <ul className="m-0 flex max-h-[220px] list-none flex-col overflow-y-auto rounded-md border border-line p-0">
                 {shownUpstream.map((m) => {
                   const d = detailOf(m);
                   const name = d?.displayName?.trim() ? d.displayName : m;
@@ -269,10 +268,11 @@ export default function ProviderCard({
                     .join(" · ");
                   const checked = selSet.has(m);
                   return (
-                    <li key={m}>
-                      <label className={`${styles.setPickrow} ${styles.setPicklabel}${checked ? ` ${styles.isSelected}` : ""}`}>
-                        <span className={styles.setCheckbox}>
+                    <li key={m} className="border-t border-line first:border-t-0">
+                      <label className={`flex min-h-9 min-w-0 items-center gap-2 px-2 py-[2px] ${stale ? "cursor-default opacity-70" : "cursor-pointer"} ${checked ? "bg-accent-soft" : "hover:bg-hover"}`}>
+                        <span className="inline-flex size-8 shrink-0 items-center justify-center">
                           <input
+                            className="m-0 size-4 shrink-0 cursor-inherit accent-[var(--tree-accent)]"
                             type="checkbox"
                             checked={checked}
                             disabled={busy || stale}
@@ -280,7 +280,7 @@ export default function ProviderCard({
                             aria-label={t("勾选保留 {model}", { model: m })}
                           />
                         </span>
-                        <span className={styles.setPickname} title={d?.displayName ? t("{name}（{model}）", { name: d.displayName, model: m }) : m}>
+                        <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink" title={d?.displayName ? t("{name}（{model}）", { name: d.displayName, model: m }) : m}>
                           {name}
                         </span>
                         {configured.has(m) && (
@@ -290,7 +290,7 @@ export default function ProviderCard({
                         )}
                         {meta !== "" && (
                           <span
-                            className={`${styles.setMeta} ${ui.setMono}`}
+                            className={`text-xs text-dim [overflow-wrap:anywhere] ${ui.setMono}`}
                             title={d?.nativeEndpoints?.length ? t("{model} · 原生端点：{endpoints}", { model: m, endpoints: d.nativeEndpoints.join(", ") }) : m}
                           >
                             {meta}
@@ -301,21 +301,22 @@ export default function ProviderCard({
                   );
                 })}
                 {shownUpstream.length === 0 && (
-                  <li className={`${styles.setPickrow} ${styles.setMeta}`}>{t("没有匹配「{query}」的模型", { query })}</li>
+                  <li className="flex min-h-9 min-w-0 items-center gap-2 px-2 py-[2px] text-xs text-dim [overflow-wrap:anywhere]">{t("没有匹配「{query}」的模型", { query })}</li>
                 )}
               </ul>
 
               {gone.length > 0 && (
-                <div className={styles.setGone}>
-                  <div className={styles.setMeta}>{t("上游未返回（勾选 = 移除，默认保留）")}</div>
-                  <ul className={`${styles.setPicklist} ${styles.setGoneList}`}>
+                <div className="flex min-w-0 flex-col gap-1">
+                  <div className="text-xs text-dim [overflow-wrap:anywhere]">{t("上游未返回（勾选 = 移除，默认保留）")}</div>
+                  <ul className="m-0 flex max-h-[160px] list-none flex-col overflow-y-auto rounded-md border border-line p-0">
                     {gone.map((pr) => {
                       const checked = removedSet.has(pr.id);
                       return (
-                        <li key={pr.id}>
-                          <label className={`${styles.setPickrow} ${styles.setPicklabel}${checked ? ` ${styles.isSelected} ${styles.isRemove}` : ""}`}>
-                            <span className={styles.setCheckbox}>
+                        <li key={pr.id} className="border-t border-line first:border-t-0">
+                          <label className={`flex min-h-9 min-w-0 items-center gap-2 px-2 py-[2px] ${stale ? "cursor-default opacity-70" : "cursor-pointer"} ${checked ? "bg-danger-bg" : "hover:bg-hover"}`}>
+                            <span className="inline-flex size-8 shrink-0 items-center justify-center">
                               <input
+                                className="m-0 size-4 shrink-0 cursor-inherit accent-[var(--tree-accent)]"
                                 type="checkbox"
                                 checked={checked}
                                 disabled={busy || stale}
@@ -323,7 +324,7 @@ export default function ProviderCard({
                                 aria-label={t("移除上游未返回的 {model}", { model: pr.id })}
                               />
                             </span>
-                            <span className={styles.setPickname} title={pr.id}>
+                            <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink" title={pr.id}>
                               {pr.id}
                             </span>
                             <span className={`${ui.badge} ${ui.isNeutral}`}>{t("本地档案")}</span>
@@ -344,11 +345,11 @@ export default function ProviderCard({
                 >
                   {busy ? t("写入中…") : t("应用变更（新增 {add} · 移除 {remove}）", { add: addCount, remove: removeCount })}
                 </button>
-                <span className={styles.setMeta}>{changeHint}</span>
+                <span className="text-xs text-dim [overflow-wrap:anywhere]">{changeHint}</span>
               </div>
 
               {syncArmed && (
-                <div className={`${ui.setRow} ${styles.setDirtyConfirm}`} role="alertdialog" aria-label={t("应用模型变更确认")}>
+                <div className={`${ui.setRow} rounded-md border border-warn bg-panel px-3 py-2 text-xs leading-normal text-ink`} role="alertdialog" aria-label={t("应用模型变更确认")}>
                   <span>
                     {t("将新增 {add}、移除 {remove}（其中上游未返回 {gone}）", { add: addCount, remove: removeCount, gone: removedGone.length })}
                   </span>

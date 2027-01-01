@@ -1,6 +1,6 @@
 import { Icon } from "./icons";
 import { useT } from "../i18n";
-import streamStyles from "./stream.module.css";
+import { stream } from "./streamClasses";
 
 // 尾输入发送钮：桌面端有 ⌘/Ctrl+↵，尾输入按用户要求就是纯编辑器体验，发送钮连 DOM 都不挂
 //（也免得多一个 Tab 焦点与读屏噪音）；只有 (hover: none) 设备（手机/平板，软键盘根本没有这两个键）
@@ -22,11 +22,11 @@ export default function TailSendButton({
   const t = useT();
   if (!isNoHoverDevice()) return null;
   return (
-    <div className={streamStyles.tailSendRow}>
+    <div className={stream.tailSendRow}>
       {/* mousedown 先 preventDefault：点钮不让编辑器失焦丢选区；submit 本身会清稿并重新聚焦。 */}
       <button
         type="button"
-        className={streamStyles.tailSendBtn}
+        className={stream.tailSendBtn}
         disabled={disabled}
         title={running ? t("取消当前运行并改发这条") : t("发送")}
         aria-label={running ? t("转向：取消当前运行并改发这条") : t("发送")}

@@ -37,7 +37,7 @@ describe("BtwPanel 运行态", () => {
   test("单棵像素树示意在跑，不铺整行树林", () => {
     const html = render([record("r1", "这边在干嘛", "running")]);
     expect(html).toContain("btw-running-tree");
-    expect(html).not.toContain("tree-grove");
+    expect(html).not.toContain('class="tree-grove'); // 标记类只出现在 pixel-tree 的上下文变体里，不算铺了树林
     expect(html).toContain("思考中…");
   });
 
@@ -50,9 +50,10 @@ describe("BtwPanel 运行态", () => {
 
   test("按钮走设计系统三态：复制 ghost、取消 danger、追问 primary", () => {
     const html = render([record("r1", "这边在干嘛", "running")]);
-    expect(html).toContain("btn-ghost");
-    expect(html).toContain("btn-danger");
-    expect(html).toContain("btn-primary");
+    // ui 三态已是工具类串（primitives 的 ui 对象），按各态标志性工具类断言。
+    expect(html).toContain("hover:bg-accent-soft"); // ghost
+    expect(html).toContain("hover:text-danger"); // danger
+    expect(html).toContain("bg-accent"); // primary
     expect(html).not.toContain("btw-btn");
   });
 });

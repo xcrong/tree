@@ -37,11 +37,11 @@ describe("TailSendButton 设备门禁", () => {
 
   test("(hover: none) 设备（手机/平板）渲染发送钮，可用态与文案随 props", () => {
     const idle = renderWithHoverNone(true);
-    expect(idle).toContain('class="tail-send-btn"');
+    expect(idle).toContain('class="tail-send-btn '); // 标记类 + 工具类串
     expect(idle).toContain("发送");
-    expect(idle).not.toContain("disabled");
+    expect(idle).not.toContain(' disabled=""'); // disabled: 变体 token 不算禁用属性
 
-    expect(renderWithHoverNone(true, { disabled: true })).toContain("disabled");
+    expect(renderWithHoverNone(true, { disabled: true })).toContain(' disabled=""');
 
     const running = renderWithHoverNone(true, { running: true });
     expect(running).toContain("转向");

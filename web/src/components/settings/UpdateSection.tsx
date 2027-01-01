@@ -10,8 +10,7 @@ import { log } from "../../log";
 import { waitRestartThenReload } from "../../utils/restartReload";
 import type { UpdateProgress, VersionInfo } from "../../types";
 import { formatFileSize } from "../../utils/fileSize";
-import styles from "./settings.module.css";
-import ui from "../ui.module.css";
+import { ui } from "../primitives";
 
 export default function UpdateSection({ online }: { online: boolean }) {
   const t = useT();
@@ -235,11 +234,11 @@ export default function UpdateSection({ online }: { online: boolean }) {
       {notice !== "" && <div className={ui.setNote}>{notice}</div>}
       <div className={ui.setList}>
         <div className={ui.setCard}>
-          <div className={styles.setCardHead}>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span className={ui.setNote}>{t("当前版本")}</span>
             <span className={ui.setMono}>{info?.currentVersion || "—"}</span>
           </div>
-          <div className={styles.setCardHead}>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span className={ui.setNote}>{t("最新版本")}</span>
             <span className={ui.setMono}>
               {info?.latestVersion || "—"}
@@ -264,9 +263,9 @@ export default function UpdateSection({ online }: { online: boolean }) {
           </div>
         </div>
         {progress && progress.phase !== "idle" ? (
-          <div className={styles.updateProgress} role="status">
+          <div className="flex flex-col gap-1 px-1" role="status">
             <div
-              className={styles.updateProgressTrack}
+              className="h-[6px] overflow-hidden rounded-full bg-code-inline"
               role="progressbar"
               aria-valuemin={0}
               aria-valuemax={100}
@@ -274,7 +273,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
               aria-label={t("更新下载进度")}
             >
               <div
-                className={progress.phase === "failed" ? `${styles.updateProgressFill} ${styles.isFailed}` : styles.updateProgressFill}
+                className={`h-full rounded-full transition-[width] duration-[var(--tree-duration)] ease-[var(--tree-ease)] ${progress.phase === "failed" ? "bg-danger" : "bg-accent"}`}
                 style={{ width: `${progress.total > 0 ? progress.percent : progress.phase === "done" ? 100 : 8}%` }}
               />
             </div>
@@ -283,7 +282,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
         ) : null}
         {info?.releaseBody ? (
           <div className={ui.setCard}>
-            <div className={styles.setCardHead}>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
               <span>{info.releaseName || info.latestVersion}</span>
               {info.releaseURL ? (
                 <a href={info.releaseURL} target="_blank" rel="noreferrer">
@@ -291,7 +290,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
                 </a>
               ) : null}
             </div>
-            <pre className={styles.setPre}>
+            <pre className="font-mono whitespace-pre-wrap [word-break:break-word]">
               {info.releaseBody}
             </pre>
           </div>
@@ -302,7 +301,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
         label={confirm === "rollback" ? t("确认回滚") : t("确认更新")}
         onRequestClose={() => setConfirm(null)}
       >
-        <p className={styles.setConfirmBody}>
+        <p className="m-0 text-sm leading-[1.6] text-ink [overflow-wrap:anywhere]">
           {confirm === "rollback"
             ? t("确定回滚到上版吗？回滚后服务会自动重启。")
             : t("确定从 {current} 更新到 {latest} 吗？更新后服务会自动重启。", {
@@ -310,7 +309,7 @@ export default function UpdateSection({ online }: { online: boolean }) {
                 latest: info?.latestVersion ?? "",
               })}
         </p>
-        <div className={`${ui.setRow} ${styles.setConfirmActions}`}>
+        <div className={`${ui.setRow} mt-3 justify-end`}>
           <button className={ui.btnGhost} onClick={() => setConfirm(null)}>
             {t("取消")}
           </button>

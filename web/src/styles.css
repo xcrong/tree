@@ -4,7 +4,7 @@
  */
 
 /* reset（box-sizing／控件字体继承／html,body,#root 高度／body margin）已抽到 styles/reset.css，
- * 进 @layer reset；流/编辑器域样式已全部迁入 components/stream.module.css，此处只留基座。 */
+ * 进 @layer reset；流/编辑器域样式已全部迁入 components/streamClasses.ts 工具类常量，此处只留基座。 */
 body { font-family: var(--tree-font-sans); color: var(--tree-text-primary); background: var(--tree-bg-base); }
 @property --panel-track {
   syntax: "<length>";

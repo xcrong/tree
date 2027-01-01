@@ -7,8 +7,7 @@ import { getMCPServers, toErrorMessage } from "../../api/client";
 import { useT } from "../../i18n";
 import { log } from "../../log";
 import type { MCPServerInfo } from "../../types";
-import styles from "./settings.module.css";
-import ui from "../ui.module.css";
+import { ui } from "../primitives";
 
 export default function McpSection({ online }: { online: boolean }) {
   const t = useT();
@@ -57,8 +56,8 @@ export default function McpSection({ online }: { online: boolean }) {
         <div className={ui.setList}>
           {shownServers.map((s) => (
             <div className={ui.setCard} key={s.id}>
-              <div className={styles.setCardHead}>
-                <span className={styles.setId}>{s.id}</span>
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="text-sm font-semibold [overflow-wrap:anywhere]">{s.id}</span>
                 {s.connected ? (
                   <span className={ui.setBadgeOk}>{t("已连接")}</span>
                 ) : s.enabled ? (
@@ -67,20 +66,20 @@ export default function McpSection({ online }: { online: boolean }) {
                   <span className={ui.setKind}>{t("已禁用")}</span>
                 )}
               </div>
-              <div className={`${styles.setMeta} ${ui.setMono}`}>{s.url}</div>
+              <div className={`text-xs text-dim [overflow-wrap:anywhere] ${ui.setMono}`}>{s.url}</div>
               {s.error ? <div className={ui.setError}>{s.error}</div> : null}
               {s.tools && s.tools.length > 0 ? (
-                <div className={styles.setModels}>
+                <div className="border-t border-dashed border-line pt-1">
                   {s.tools.map((tool) => (
-                    <div className={styles.setCardHead} key={tool.registeredName}>
-                      <span className={`${styles.setId} ${ui.setMono}`}>{tool.registeredName}</span>
+                    <div className="flex min-w-0 flex-wrap items-center gap-2" key={tool.registeredName}>
+                      <span className={`text-sm font-semibold [overflow-wrap:anywhere] ${ui.setMono}`}>{tool.registeredName}</span>
                       {tool.readOnly ? (
                         <span className={ui.setBadgeOk}>{t("只读")}</span>
                       ) : (
                         <span className={ui.setKind}>{t("读写")}</span>
                       )}
                       {tool.description ? (
-                        <span className={styles.setMeta}>{tool.description}</span>
+                        <span className="text-xs text-dim [overflow-wrap:anywhere]">{tool.description}</span>
                       ) : null}
                     </div>
                   ))}

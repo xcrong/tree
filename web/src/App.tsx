@@ -45,9 +45,9 @@ import { useBtw } from "./hooks/useBtw";
 import BtwPanel from "./components/BtwPanel";
 import { OpenFileContext } from "./components/openFile";
 import FilesPane from "./components/FilesPane";
-import ui from "./components/ui.module.css";
-import shellStyles from "./components/shell.module.css";
-import streamStyles from "./components/stream.module.css";
+import { ui } from "./components/primitives";
+import { shell } from "./components/shellClasses";
+import { stream } from "./components/streamClasses";
 
 // Git 视图懒加载拆出首屏包（设置/终端/右面板的懒加载与展示块在 AppChrome）；
 // 挂载语义不变——Suspense 只在首次挂载 suspend 时出 fallback。
@@ -194,7 +194,7 @@ export default function App() {
   // 移动抽屉打开时主区/底栏 inert，焦点只能在抽屉内；关闭时 effect cleanup 自动还原。
   useEffect(() => {
     if (!isMobileViewport || !layout.sidebarOpen) return;
-    const els = [document.querySelector(`.${shellStyles.main}`), document.querySelector(`.${shellStyles.statusbar}`)].filter(Boolean) as Element[];
+    const els = [document.querySelector(".main"), document.querySelector(".statusbar")].filter(Boolean) as Element[];
     for (const el of els) el.setAttribute("inert", "");
     return () => {
       for (const el of els) el.removeAttribute("inert");
@@ -573,7 +573,7 @@ export default function App() {
 
   return (
     <div
-      className={`${layout.sidebarOpen ? shellStyles.app : `${shellStyles.app} ${shellStyles.collapsed}`}${showRightPanel ? ` ${shellStyles.panelOpen}` : ""}`}
+      className={`${layout.sidebarOpen ? shell.app : `${shell.app} ${shell.collapsed}`}${showRightPanel ? ` ${shell.panelOpen}` : ""}`}
       style={
         {
           "--tree-sidebar-width": `${layout.sidebarWidth}px`,
@@ -582,7 +582,7 @@ export default function App() {
       }
     >
       {buildStale && (
-        <div className={shellStyles.buildStaleBanner} role="status">
+        <div className={shell.buildStaleBanner} role="status">
           <span>{t("界面已更新，当前页面为旧版本")}</span>
           <button type="button" className={ui.btnGhost} onClick={() => window.location.reload()}>{t("重新加载")}</button>
         </div>
@@ -619,17 +619,17 @@ export default function App() {
       {layout.sidebarOpen && (
         <button
           type="button"
-          className={shellStyles.sidebarScrim}
+          className={shell.sidebarScrim}
           aria-hidden="true"
           tabIndex={-1}
           onClick={handleSidebarToggle}
         />
       )}
-      <main className={shellStyles.main}>
-        <div className={shellStyles.mobileTopbar}>
+      <main className={shell.main}>
+        <div className={shell.mobileTopbar}>
           <button
             type="button"
-            className={shellStyles.mobileNavBtn}
+            className={shell.mobileNavBtn}
             aria-expanded={sidebarOpen}
             aria-controls="app-sidebar"
             aria-label={sidebarOpen ? t("关闭 Thread 列表") : t("打开 Thread 列表")}
@@ -637,12 +637,12 @@ export default function App() {
           >
             <Icon name="panel-left" /> Thread
           </button>
-          <span className={shellStyles.mobileTopbarTitle}>{selected?.title || "tree"}</span>
+          <span className={shell.mobileTopbarTitle}>{selected?.title || "tree"}</span>
           {/* 移动端抽屉关闭时唯一的未读可见面：点开=展开抽屉并打开收件箱 popover */}
           {inbox.inbox.length > 0 && (
             <button
               type="button"
-              className={shellStyles.mobileInboxBtn}
+              className={shell.mobileInboxBtn}
               onClick={() => {
                 if (!sidebarOpen) handleSidebarToggle();
                 setInboxOpen(true);
@@ -673,8 +673,8 @@ export default function App() {
           />
         )}
         {online && providers.length === 0 && (branches.length > 0 || isSuperSelected) && (
-          <div className={shellStyles.providerGuide} role="status">
-            <span className={shellStyles.providerGuideText}>{t("还没有配模型，配好供应商才能发消息")}</span>
+          <div className={shell.providerGuide} role="status">
+            <span className={shell.providerGuideText}>{t("还没有配模型，配好供应商才能发消息")}</span>
             <button type="button" className={ui.btnPrimary} onClick={handleStatusBarOpenSettings}>
               {t("去设置")}
             </button>
@@ -682,7 +682,7 @@ export default function App() {
         )}
         <OpenFileContext.Provider value={openFileCtx}>
         {/* 按 threadId 为键整块重挂：切换时走 thread-enter 淡入（见 styles.css），遮终端 snapshot 回放延迟的闪动 */}
-        <div className={shellStyles.threadSwitch} key={selectedThreadId || "none"}>
+        <div className={shell.threadSwitch} key={selectedThreadId || "none"}>
         {/* Git 视图自己占满主视图剩余高度（双栏 + 底栏），不再套 .scroll 滚动容器 */}
         {showDiff &&
           (selectedThreadId ? (
@@ -693,12 +693,12 @@ export default function App() {
               </GitBusyContext.Provider>
             </Suspense>
           ) : (
-            <div className={streamStyles.scroll}>
-              <div className={streamStyles.streamEmpty}>{t("先选一个 Thread，再看它的 Git 改动")}</div>
+            <div className={stream.scroll}>
+              <div className={stream.streamEmpty}>{t("先选一个 Thread，再看它的 Git 改动")}</div>
             </div>
           ))}
         {showThread && (
-          <div className={`${streamStyles.scroll}${selected?.status === "running" ? ` ${streamStyles.streaming}` : ""}${isSuperSelected ? ` ${streamStyles.scrollSuper}` : ""}`} ref={layout.scrollRef}>
+          <div className={`${stream.scroll}${selected?.status === "running" ? ` ${stream.streaming}` : ""}${isSuperSelected ? ` ${stream.scrollSuper}` : ""}`} ref={layout.scrollRef}>
             {startupState === "loading" || startupState === "failed" || (branches.length === 0 && !isSuperSelected) ? (
               <ThreadMainEmpty
                 kind={startupState === "loading" ? "loading" : startupState === "failed" ? "failed" : "empty"}
@@ -742,7 +742,7 @@ export default function App() {
               onOpenFile={openFile}
             />
           ) : (
-            <div className={streamStyles.scroll}><div className={streamStyles.streamEmpty}>{t("先选一个 Thread，再查看工作区文件")}</div></div>
+            <div className={stream.scroll}><div className={stream.streamEmpty}>{t("先选一个 Thread，再查看工作区文件")}</div></div>
           )
         )}
         {/* 多终端 Tab 各是独立常驻 shell（实例键 tab:terminal:N）；非激活项只隐藏（active=false）保活连接与历史，切 Thread才整体卸载。 */}

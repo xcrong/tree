@@ -2,7 +2,7 @@
 // 随整行树林恒挂在 LiveMarkdown 尾部，正文/thinking/tool 到达不卸载；换条时淡入上浮。
 import { useEffect, useMemo, useState } from "react";
 import { useT } from "../i18n";
-import streamStyles from "./stream.module.css";
+import { stream } from "./streamClasses";
 
 export default function GroveMotto() {
   const t = useT();
@@ -42,9 +42,9 @@ export default function GroveMotto() {
   }, [reduceMotion, mottos.length]);
   const item = mottos[index];
   return (
-    <p className={streamStyles.groveMotto} aria-hidden="true" title={item.text}>
+    <p className={stream.groveMotto} aria-hidden="true" title={item.text}>
       {item.kind === "tip" ? t("小贴士 · ") : ""}
-      <span key={index} className={streamStyles.groveMottoText}>
+      <span key={index} className={stream.groveMottoText}>
         {item.text}
       </span>
     </p>

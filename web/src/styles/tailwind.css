@@ -3,8 +3,8 @@
  * 设计 token 唯一真相仍是 tokens.css 的 --tree-*；这里用 @theme inline
  * 把语义 token 映射成 Tailwind 主题，工具类（如 bg-panel、text-dim、
  * rounded-lg、shadow-lg）取到的永远是同一份值，深浅模式自动跟随。
- * 层序：utilities 进 @layer utilities，既有未进层的 *.module.css 仍压过
- * 工具类——迁移中的元素不要同时挂冲突的 module 类与工具类。 */
+ * 层序：utilities 进 @layer utilities；module CSS 已全部迁完删除，
+ * 域类常量见 components/{primitives,shellClasses,streamClasses,git/gitUi}。 */
 @layer theme, base, components, utilities;
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities);
@@ -52,4 +52,62 @@
   --shadow-sm: var(--tree-shadow-sm);
   --shadow-md: var(--tree-shadow-md);
   --shadow-lg: var(--tree-shadow-lg);
+}
+
+/* 迁移批次补齐的语义色映射（与上方同口径，值仍只来自 tokens.css）。 */
+@theme inline {
+  --color-user: var(--tree-user-bg);
+  --color-user-line: var(--tree-user-border);
+  --color-warn-text: var(--tree-status-warn-text);
+  --color-pending: var(--tree-status-pending);
+  --color-paused: var(--tree-status-paused);
+  --color-suspended: var(--tree-status-suspended);
+  --color-code-block: var(--tree-code-block-bg);
+  --color-code-inline: var(--tree-code-inline-bg);
+  --color-input-disabled: var(--tree-input-disabled-bg);
+  --color-term: var(--tree-term-bg);
+  --color-term-fg: var(--tree-term-fg);
+  --color-term-line: var(--tree-term-border);
+  --color-term-cmd: var(--tree-term-cmd);
+  --color-term-prompt: var(--tree-term-prompt);
+  --color-term-dim: var(--tree-term-dim);
+  --color-term-add: var(--tree-term-add-bg);
+  --color-term-add-fg: var(--tree-term-add-fg);
+  --color-term-del: var(--tree-term-del-bg);
+  --color-term-del-fg: var(--tree-term-del-fg);
+  --color-grass: var(--tree-px-grass);
+  --color-leaf: var(--tree-px-leaf);
+  --color-selection: var(--tree-selection-bg);
+}
+
+/* 弹窗/菜单进场动效（原 ui.module.css / MainTabs.module.css keyframes 迁入）。 */
+@keyframes dialog-mask-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes dialog-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 4px)); } to { opacity: 1; transform: translate(-50%, -50%); } }
+@keyframes add-menu-in { from { opacity: 0; translate: 0 -4px; } to { opacity: 1; translate: 0 0; } }
+@keyframes prov-modal-in { from { opacity: 0; translate: 0 4px; } to { opacity: 1; translate: 0 0; } }
+
+/* 壳层/流域动效（原 shell.module.css / stream.module.css keyframes 迁入，
+ * 工具类以 animate-[名字_...] 引用；block-pulse 两域同名同值，只留一份）。 */
+@keyframes popover-down-in { from { opacity: 0; translate: 0 -4px; } to { opacity: 1; translate: 0 0; } }
+@keyframes popover-up-in { from { opacity: 0; translate: 0 4px; } to { opacity: 1; translate: 0 0; } }
+@keyframes thread-enter { from { opacity: 0; } to { opacity: 1; } }
+@keyframes panel-enter { from { opacity: 0; } to { opacity: 1; } }
+@keyframes block-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+@keyframes motto-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+/* 像素树生长节拍：树干 + 冠 5 带自下而上逐带叠出（streamClasses 的 pxStem/pxB0..4）。 */
+@keyframes px-stem { 0%, 8% { opacity: 0; } 9%, 92% { opacity: 1; } 93%, 100% { opacity: 0; } }
+@keyframes px-b0 { 0%, 18% { opacity: 0; } 19%, 92% { opacity: 1; } 93%, 100% { opacity: 0; } }
+@keyframes px-b1 { 0%, 33% { opacity: 0; } 34%, 92% { opacity: 1; } 93%, 100% { opacity: 0; } }
+@keyframes px-b2 { 0%, 48% { opacity: 0; } 49%, 92% { opacity: 1; } 93%, 100% { opacity: 0; } }
+@keyframes px-b3 { 0%, 63% { opacity: 0; } 64%, 92% { opacity: 1; } 93%, 100% { opacity: 0; } }
+@keyframes px-b4 { 0%, 78% { opacity: 0; } 79%, 92% { opacity: 1; } 93%, 100% { opacity: 0; } }
+
+/* 引用源文高亮（原 stream.module.css）：CSS Custom Highlight API 的 ::highlight
+ * 伪元素无法用工具类表达，保留为全局规则。颜色写字面 rgba 不用 --tree-* 变量：
+ * ::highlight() 对自定义属性支持不稳，半透明琥珀/蓝在浅纸/深墨底上都可辨。 */
+::highlight(tree-quote-src) { background-color: rgba(217, 164, 0, 0.34); }
+::highlight(tree-quote-pending) { background-color: rgba(47, 111, 235, 0.34); }
+html[data-theme="dark"] ::highlight(tree-quote-pending) { background-color: rgba(107, 155, 255, 0.42); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) ::highlight(tree-quote-pending) { background-color: rgba(107, 155, 255, 0.42); }
 }

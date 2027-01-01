@@ -7,9 +7,8 @@ import type { SettingsCloseGuard, SettingsTab } from "./Settings";
 import type { Branch, ProviderInfo, StatusInfo, Thread } from "../types";
 import { useT } from "../i18n";
 import { buildCombos, comboValue, parseCombo } from "../utils/providerCombos";
-import settingsStyles from "./settings/settings.module.css";
-import ui from "./ui.module.css";
-import shellStyles from "./shell.module.css";
+import { ui } from "./primitives";
+import { shell } from "./shellClasses";
 
 // 重组件懒加载：设置/终端（xterm）/右侧面板拆出首屏包，首次打开才拉 chunk；
 // 挂载语义不变——已挂载实例的显隐/卸载仍由各处原渲染条件管，Suspense 只在首次挂载 suspend 时出 fallback。
@@ -25,8 +24,8 @@ export function clampRightPanelWidth(w: number): number {
 export function LazyFallback() {
   const t = useT();
   return (
-    <div className={shellStyles.brandEmpty} role="status">
-      <span className={shellStyles.brandEmptyTree}><PixelTree kind="sapling" scale={1.6} growth /></span>
+    <div className={shell.brandEmpty} role="status">
+      <span className={shell.brandEmptyTree}><PixelTree kind="sapling" scale={1.6} growth /></span>
       <span>{t("加载中…")}</span>
     </div>
   );
@@ -77,7 +76,7 @@ export function MobileModelSelect({
   };
   return (
     <select
-      className={shellStyles.mobileModelSelect}
+      className={shell.mobileModelSelect}
       value={value}
       onChange={handleChange}
       disabled={providers.length === 0 || isSubSelected}
@@ -117,8 +116,8 @@ export function ThreadMainEmpty({
   if (kind === "loading") return <LazyFallback />;
   if (kind === "failed") {
     return (
-      <div className={shellStyles.brandEmpty} role="alert">
-        <span className={shellStyles.brandEmptyTree}><PixelTree kind="oak" state="bare" scale={1.4} /></span>
+      <div className={shell.brandEmpty} role="alert">
+        <span className={shell.brandEmptyTree}><PixelTree kind="oak" state="bare" scale={1.4} /></span>
         <span>{t("后端不可达，检查服务是否启动")}</span>
         {onRetry && (
           <div className={ui.setRow} style={{ marginTop: 8 }}>
@@ -131,16 +130,16 @@ export function ThreadMainEmpty({
     );
   }
   return (
-    <div className={shellStyles.brandHero}>
-      <span className={shellStyles.brandEmptyTree}><PixelTree kind="oak" scale={3} /></span>
-      <p className={shellStyles.brandHeroSlogan}>{t("一个对话框，调度一支 agent 队伍")}</p>
-      <p className={shellStyles.brandHeroSub}>{t("树的形态即状态")}</p>
-      <ol className={shellStyles.brandHeroSteps}>
+    <div className={shell.brandHero}>
+      <span className={shell.brandEmptyTree}><PixelTree kind="oak" scale={3} /></span>
+      <p className={shell.brandHeroSlogan}>{t("一个对话框，调度一支 agent 队伍")}</p>
+      <p className={shell.brandHeroSub}>{t("树的形态即状态")}</p>
+      <ol className={shell.brandHeroSteps}>
         <li>{t("1. 配模型")}</li>
         <li>{t("2. 建 Branch")}</li>
         <li>{t("3. 发第一条")}</li>
       </ol>
-      <div className={shellStyles.brandHeroActions}>
+      <div className={shell.brandHeroActions}>
         {!hasProvider && onOpenSettings && (
           <button className={ui.btnPrimary} onClick={onOpenSettings}>
             {t("先去配模型")}
@@ -173,7 +172,7 @@ export function TerminalAreas({
       {terminals.map((id) => {
         const visible = activeTerminal === id;
         return (
-          <div key={`${threadId}:${id}`} className={visible ? shellStyles.terminalArea : `${shellStyles.terminalArea} ${shellStyles.hidden}`}>
+          <div key={`${threadId}:${id}`} className={visible ? shell.terminalArea : `${shell.terminalArea} ${shell.hidden}`}>
             <Suspense fallback={<LazyFallback />}>
               <TerminalView key={`tab:${id}`} threadId={threadId} active={visible} instanceId={`tab:${id}`} onInsertToThread={onInsert} onSendToThread={onSend} />
             </Suspense>
@@ -203,7 +202,7 @@ export function RightPanelMount({
   onSend: (text: string) => void;
 }) {
   return (
-    <Suspense fallback={<div className={shellStyles.rightPanel}><LazyFallback /></div>}>
+    <Suspense fallback={<div className={shell.rightPanel}><LazyFallback /></div>}>
       <RightTerminalPanel
         key={tid}
         threadId={tid}
@@ -253,7 +252,7 @@ export function SettingsDialog({
 }) {
   const t = useT();
   return (
-    <Dialog open={true} label={t("设置")} maskClassName={ui.dialogMask} className={`${ui.dialog} ${settingsStyles.settingsDialog}`} onRequestClose={onRequestClose}>
+    <Dialog open={true} label={t("设置")} maskClassName={ui.dialogMask} className={`${ui.dialog} flex h-[min(640px,calc(100dvh-40px))] max-h-none! max-w-[860px]! flex-col overflow-hidden! max-[720px]:h-[min(640px,calc(100dvh-24px))] max-[720px]:max-w-full!`} onRequestClose={onRequestClose}>
       <Suspense fallback={<LazyFallback />}>
         <SettingsLazy
           online={online}

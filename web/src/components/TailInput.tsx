@@ -34,8 +34,8 @@ import {
   type TailEditor,
 } from "./tailInputParts";
 import { useLocale, useT, type Locale } from "../i18n";
-import ui from "./ui.module.css";
-import streamStyles from "./stream.module.css";
+import { ui } from "./primitives";
+import { stream } from "./streamClasses";
 
 // 尾部输入块：真多块文档（Notion 式），消息流的最后一个可编辑块。
 // 段落与图片节点混排：图片是块节点（inline:false），粘贴/拖拽只拦图片文件
@@ -856,13 +856,13 @@ export default function TailInput({
 
   return (
     <TailImageCtx.Provider value={retryValue}>
-      <div className={streamStyles.tailInput} onClick={handleWrapClick}>
+      <div className={stream.tailInput} onClick={handleWrapClick}>
         {paused && (
-          <div className={streamStyles.tailResumeRow}>
+          <div className={stream.tailResumeRow}>
             {/* mousedown 先 preventDefault：点钮不让编辑器失焦丢选区；继续本身不往 message 流落任何内容。 */}
             <button
               type="button"
-              className={streamStyles.tailResumeBtn}
+              className={stream.tailResumeBtn}
               disabled={resuming}
               title={resuming ? t("继续中…") : t("继续运行该 Thread：从已落盘历史重启 loop，不发送新消息")}
               aria-label={resuming ? t("继续中") : t("继续运行该 Thread")}
@@ -877,7 +877,7 @@ export default function TailInput({
             </button>
           </div>
         )}
-        <div className={streamStyles.tailEditorSlot}>
+        <div className={stream.tailEditorSlot}>
           <EditorContent editor={editor} />
         </div>
         {/* 视觉隐藏但可读的快捷键说明：占位符是 aria-hidden 伪元素，读屏用户只能靠它知道这几路键位。 */}
@@ -888,7 +888,7 @@ export default function TailInput({
             排在发送钮之后而不是编辑器与钮之间——首字才冒出来的这一行若排在钮前面，触屏下会把发送钮顶下去一截。
             aria-hidden：它只是视觉辅助，逐键变化的朗读会盖住输入本身；读屏用户本就在编辑自己的文本，不缺这条信息。 */}
         {statsLabel !== "" && (
-          <div className={statsWarn ? `${streamStyles.tailStats} ${streamStyles.isOver}` : streamStyles.tailStats} aria-hidden="true">
+          <div className={statsWarn ? `${stream.tailStats} ${stream.isOver}` : stream.tailStats} aria-hidden="true">
             {statsLabel}
           </div>
         )}

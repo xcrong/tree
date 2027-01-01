@@ -1,6 +1,0 @@
-/* 路径 chip：消息/diff 中的工作区相对路径可点入口，视觉贴近行内 code。
- * button 是独立的行内盒（盒子高 = 自身 line-height + padding + border，不像真 inline 的 code 只溢出绘制），
- * 继承正文 1.7 行高会让盒子高出正文行盒（21.9+2+2=26px > 正文 23.8px），相邻两行 chip 上下贴在一起。
- * 这里收紧到 1.25 并不给竖向 padding：12px × 1.25 + 2px 边框 ≈ 17px，稳在正文行盒之内。 */
-.wf-path-chip { display: inline-block; padding: 0 5px; margin: 0 1px; border: 1px solid var(--tree-accent-soft-border); border-radius: var(--tree-radius-sm); background: var(--tree-accent-soft-bg); color: var(--tree-accent); font-family: var(--tree-font-mono); font-size: 0.92em; line-height: 1.25; vertical-align: baseline; cursor: pointer; }
-.wf-path-chip:hover { background: var(--tree-accent-press-bg); }

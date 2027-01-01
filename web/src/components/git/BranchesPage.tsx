@@ -6,7 +6,7 @@ import { log } from "../../log";
 import type { GitBranch } from "../../types";
 import { copyText } from "../../utils/clipboard";
 import { Hint, OpError, RefreshButton, useGitOp } from "./shared";
-import styles from "./git.module.css";
+import { gitUi as styles } from "./gitUi";
 
 // 「分支」页：本地分支列表。切换失败原文进 banner，复制分支名静默（失败不打扰）。
 export default function BranchesPage({
@@ -62,16 +62,16 @@ export default function BranchesPage({
               : b.upstream
             : t("未配置上游");
           return (
-            <div className={`${styles.gvRow} ${styles.gvCardRow}`} key={b.name}>
+            <div className={styles.gvCardRow} key={b.name}>
               <div className={styles.gvCardTop}>
                 <span className={styles.gvCardTitle}>{b.name}</span>
-                {b.current ? <span className={`${styles.gvBadge} ${styles.gvBadgeOk}`}>{t("当前")}</span> : null}
-                {b.ahead > 0 ? <span className={`${styles.gvBadge} ${styles.gvBadgeInfo}`}>↑{b.ahead}</span> : null}
-                {b.behind > 0 ? <span className={`${styles.gvBadge} ${styles.gvBadgeInfo}`}>↓{b.behind}</span> : null}
+                {b.current ? <span className={styles.gvBadgeOk}>{t("当前")}</span> : null}
+                {b.ahead > 0 ? <span className={styles.gvBadgeInfo}>↑{b.ahead}</span> : null}
+                {b.behind > 0 ? <span className={styles.gvBadgeInfo}>↓{b.behind}</span> : null}
               </div>
               <div className={styles.gvCardDetail}>
                 <span className={styles.gvCardSub}>{tracking}</span>
-                <span className={`${styles.gvCardSub} ${styles.gvCardEllipsis}`} title={b.subject}>
+                <span className={styles.gvCardSubEllipsis} title={b.subject}>
                   {b.subject}
                 </span>
                 <span className={styles.gvToolbarSpacer} />
@@ -95,7 +95,7 @@ export default function BranchesPage({
   };
 
   return (
-    <div className={`${styles.gvPane} ${styles.gvPaneFull}`}>
+    <div className={styles.gvPaneFull}>
       <div className={styles.gvToolbar}>
         <span className={styles.gvToolbarTitle}>{t("分支")}</span>
         <span className={styles.gvToolbarSpacer} />

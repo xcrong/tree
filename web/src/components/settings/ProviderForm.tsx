@@ -19,8 +19,7 @@ import {
   type KeyTab,
   type TriState,
 } from "./providerUtils";
-import styles from "./settings.module.css";
-import ui from "../ui.module.css";
+import { ui } from "../primitives";
 
 // 新建/编辑供应商弹窗：固定遮罩内的独立弹窗（不贴在列表底部），
 // 连接区 + 可折叠模型档案 + 拉取发现区；提交/收起由父组件处理。
@@ -218,12 +217,12 @@ export default function ProviderForm({
     <Dialog
       open
       label={isEditing ? t("编辑供应商 {id}", { id: editingId ?? "" }) : t("新建供应商")}
-      maskClassName={styles.provModalMask}
-      className={styles.provModal}
+      maskClassName="fixed inset-0 z-[60] flex items-center justify-center bg-mask p-4 animate-[dialog-mask-in_var(--tree-duration)_var(--tree-ease)] max-[720px]:p-2"
+      className="flex h-[min(720px,calc(100dvh-32px))] w-full max-w-[720px] min-w-0 flex-col rounded-xl border border-line bg-panel shadow-lg animate-[prov-modal-in_var(--tree-duration)_var(--tree-ease)]"
       onRequestClose={onClose}
       initialFocusRef={idInputRef}
     >
-        <div className={styles.provModalHead}>
+        <div className="flex items-center justify-between border-b border-line px-4 py-3 max-[720px]:px-3">
           <h3 className={ui.setH}>{isEditing ? t("编辑供应商 {id}", { id: editingId ?? "" }) : t("新建供应商")}</h3>
           <button className={ui.btnGhost} onClick={onClose} aria-label={t("关闭")}>
             ✕
@@ -232,7 +231,7 @@ export default function ProviderForm({
 
         <div
           ref={bodyRef}
-          className={styles.provModalBody}
+          className="flex min-w-0 flex-col gap-4 overflow-y-auto px-4 py-3 max-[720px]:px-3"
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !saving) {
               e.preventDefault();
@@ -246,14 +245,14 @@ export default function ProviderForm({
             </div>
           )}
 
-          <section className={styles.provSec} aria-label={t("连接")}>
-            <h4 className={styles.provSecTitle}>{t("连接")}</h4>
-            <div className={styles.setForm}>
-              <label className={styles.setField}>
+          <section className="flex min-w-0 flex-col gap-2" aria-label={t("连接")}>
+            <h4 className="m-0 text-sm font-semibold">{t("连接")}</h4>
+            <div className="flex min-w-0 flex-col gap-2">
+              <label className="flex min-w-0 flex-col gap-1 text-xs text-dim">
                 {isEditing ? t("名称 id（不可改）") : t("名称 id")}
                 <input
                   ref={idInputRef}
-                  className={`${ui.setInput}${idIssue ? ` ${styles.setInputInvalid}` : ""}`}
+                  className={`${ui.setInput}${idIssue ? " border-danger! focus:border-danger! focus:shadow-[0_0_0_2px_var(--tree-status-danger-bg)]!" : ""}`}
                   value={form.id}
                   disabled={isEditing}
                   aria-invalid={!!idIssue}
@@ -261,10 +260,10 @@ export default function ProviderForm({
                   onBlur={() => touch("id")}
                   onChange={(e) => setForm((f) => ({ ...f, id: e.target.value }))}
                 />
-                {idIssue && <span className={styles.setFieldError} role="alert">{idIssue!.message}</span>}
+                {idIssue && <span className="text-2xs leading-[1.6] text-danger" role="alert">{idIssue!.message}</span>}
               </label>
-              <div className={styles.setGrid2}>
-                <label className={styles.setField}>
+              <div className="grid min-w-0 grid-cols-[1fr_1fr] gap-2 max-[720px]:grid-cols-1">
+                <label className="flex min-w-0 flex-col gap-1 text-xs text-dim">
                   {t("默认端点格式 kind")}
                   <select
                     className={ui.setInput}
@@ -278,12 +277,12 @@ export default function ProviderForm({
                       </option>
                     ))}
                   </select>
-                  <span className={styles.setHint}>{t("模型未单独指定时用此格式；同一供应商不同模型可用不同格式。")}</span>
+                  <span className="text-2xs leading-[1.6] text-dim">{t("模型未单独指定时用此格式；同一供应商不同模型可用不同格式。")}</span>
                 </label>
-                <label className={styles.setField}>
+                <label className="flex min-w-0 flex-col gap-1 text-xs text-dim">
                   {t("接口地址 baseUrl")}
                   <input
-                    className={`${ui.setInput} ${ui.setMono}${baseUrlIssue ? ` ${styles.setInputInvalid}` : ""}`}
+                    className={`${ui.setInput} ${ui.setMono}${baseUrlIssue ? " border-danger! focus:border-danger! focus:shadow-[0_0_0_2px_var(--tree-status-danger-bg)]!" : ""}`}
                     value={form.baseUrl}
                     aria-invalid={!!baseUrlIssue}
                     placeholder={t("https://api.example.com/v1")}
@@ -291,41 +290,41 @@ export default function ProviderForm({
                     onChange={(e) => setForm((f) => ({ ...f, baseUrl: e.target.value }))}
                   />
                   {baseUrlIssue ? (
-                    <span className={styles.setFieldError} role="alert">{baseUrlIssue!.message}</span>
+                    <span className="text-2xs leading-[1.6] text-danger" role="alert">{baseUrlIssue!.message}</span>
                   ) : baseUrlWarn ? (
-                    <span className={styles.setFieldWarn}>{baseUrlWarn!.message}</span>
+                    <span className="text-2xs leading-[1.6] text-warn-text">{baseUrlWarn!.message}</span>
                   ) : form.baseUrl.trim().endsWith("/") ? (
-                    <span className={styles.setHint}>{t("尾部斜杠保存时自动去掉")}</span>
+                    <span className="text-2xs leading-[1.6] text-dim">{t("尾部斜杠保存时自动去掉")}</span>
                   ) : null}
                 </label>
               </div>
-              <div className={styles.setField}>
-                <span className={styles.setLabel} id="keytab-label">
+              <div className="flex min-w-0 flex-col gap-1 text-xs text-dim">
+                <span className="text-xs text-dim" id="keytab-label">
                   {t("密钥（三选一）")}
                 </span>
-                <div className={styles.setTabs} role="tablist" aria-labelledby="keytab-label">
+                <div className="flex flex-wrap gap-1" role="tablist" aria-labelledby="keytab-label">
                   {(["secret", "env", "file"] as KeyTab[]).map((tab) => (
                     <button
                       key={tab}
                       type="button"
                       role="tab"
                       aria-selected={keyTab === tab}
-                      className={`${styles.setTab}${keyTab === tab ? ` ${styles.isActive}` : ""}`}
+                      className={`cursor-pointer rounded-full border px-3 py-[3px] text-xs leading-normal transition-colors duration-[var(--tree-duration)] ease-[var(--tree-ease)] hover:border-accent hover:text-ink ${keyTab === tab ? "border-accent bg-accent-soft text-accent hover:text-accent" : "border-line bg-transparent text-dim"}`}
                       onClick={() => setKeyTab(tab)}
                     >
                       {keyTabLabel[tab]}
                       {((tab === "secret" && form.apiKey.trim() !== "") ||
                         (tab === "env" && form.apiKeyEnv.trim() !== "") ||
                         (tab === "file" && form.apiKeyFile.trim() !== "")) && (
-                        <span className={styles.setTabDot} aria-label={t("已填")} />
+                        <span className="ml-1 inline-block size-[6px] rounded-full bg-accent align-middle" aria-label={t("已填")} />
                       )}
                     </button>
                   ))}
                 </div>
                 {keyTab === "secret" && (
-                  <span className={styles.setSecretRow}>
+                  <span className="flex min-w-0 items-center gap-2">
                     <input
-                      className={`${ui.setInput} ${ui.setMono}${keyIssue ? ` ${styles.setInputInvalid}` : ""}`}
+                      className={`${ui.setInput} ${ui.setMono} min-w-0 flex-1${keyIssue ? " border-danger! focus:border-danger! focus:shadow-[0_0_0_2px_var(--tree-status-danger-bg)]!" : ""}`}
                       aria-label={t("密钥密文")}
                       aria-invalid={!!keyIssue}
                       type={showSecret ? "text" : "pass" + "word"}
@@ -369,11 +368,11 @@ export default function ProviderForm({
                   />
                 )}
                 {keyIssue ? (
-                  <span className={styles.setFieldError} role="alert">{keyIssue!.message}</span>
+                  <span className="text-2xs leading-[1.6] text-danger" role="alert">{keyIssue!.message}</span>
                 ) : keyWarn ? (
-                  <span className={styles.setFieldWarn}>{keyWarn!.message}</span>
+                  <span className="text-2xs leading-[1.6] text-warn-text">{keyWarn!.message}</span>
                 ) : null}
-                <span className={styles.setHint}>
+                <span className="text-2xs leading-[1.6] text-dim">
                   {isEditing
                     ? t("编辑时密文框留空=保持原样，三项全空=保持原 key 不变{note}", {
                         note: editingSecretNote !== "" ? t("（{note}）", { note: editingSecretNote }) : "",
@@ -391,9 +390,9 @@ export default function ProviderForm({
                 >
                   {previewLoading ? t("模型拉取中…") : t("拉取模型列表")}
                 </button>
-                {form.baseUrl.trim() === "" && <span className={styles.setHint}>{t("先填接口地址")}</span>}
+                {form.baseUrl.trim() === "" && <span className="text-2xs leading-[1.6] text-dim">{t("先填接口地址")}</span>}
                 {previewError !== "" && <span className={ui.setError}>{previewError}</span>}
-                {previewError !== "" && <span className={styles.setHint}>{t("本次拉取失败，未展示发现详情")}</span>}
+                {previewError !== "" && <span className="text-2xs leading-[1.6] text-dim">{t("本次拉取失败，未展示发现详情")}</span>}
                 {outcome && (
                   <span className={outcome.ok ? ui.setNote : ui.setError}>{outcome.note}</span>
                 )}
@@ -401,9 +400,9 @@ export default function ProviderForm({
             </div>
           </section>
 
-          <section className={styles.provSec} aria-label={t("模型档案")}>
-            <div className={styles.provSecHead}>
-              <h4 className={styles.provSecTitle}>
+          <section className="flex min-w-0 flex-col gap-2" aria-label={t("模型档案")}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="m-0 text-sm font-semibold">
                 {t("模型档案（{n}）{extra}", { n: form.profiles.length, extra: form.profiles.length === 0 ? t(" · 至少 1 个") : "" })}
               </h4>
               <button type="button" className={ui.btnGhost} onClick={() => addProfile()} title={t("手动新增一个模型")}>
@@ -411,12 +410,12 @@ export default function ProviderForm({
               </button>
             </div>
             {form.profiles.length === 0 && (
-              <div className={styles.setEmptyProfiles}>
-                <p className={styles.setHint}>{t("暂无模型：从上方拉取结果添加，或点「+ 添加模型」手填。")}</p>
+              <div className="flex flex-col items-start gap-2">
+                <p className="text-2xs leading-[1.6] text-dim">{t("暂无模型：从上方拉取结果添加，或点「+ 添加模型」手填。")}</p>
                 <button type="button" className={ui.btnPrimary} onClick={() => addProfile()}>
                   {t("+ 添加模型")}
                 </button>
-                {profilesIssue && <span className={styles.setFieldError} role="alert">{profilesIssue!.message}</span>}
+                {profilesIssue && <span className="text-2xs leading-[1.6] text-danger" role="alert">{profilesIssue!.message}</span>}
               </div>
             )}
             <datalist id="prov-edit-models">
@@ -424,7 +423,7 @@ export default function ProviderForm({
                 <option key={m} value={m} />
               ))}
             </datalist>
-            <div className={styles.setForm}>
+            <div className="flex min-w-0 flex-col gap-2">
               {form.profiles.map((pf, idx) => {
                 const detail = discoverDetails.find((d) => d.model === pf.id.trim());
                 const selected = parseThinkingText(pf.thinkingOptions);
@@ -465,22 +464,22 @@ export default function ProviderForm({
                 return (
                   <details
                     key={idx}
-                    className={styles.provProfile}
+                    className="min-w-0 rounded-lg border border-line bg-panel"
                     open={openIdx === idx}
                     onToggle={(e) => {
                       if (e.currentTarget.open) setOpenIdx(idx);
                       else if (openIdx === idx) setOpenIdx(null);
                     }}
                   >
-                    <summary className={styles.provProfileSum}>
+                    <summary className={`flex min-w-0 cursor-pointer list-none items-center gap-2 px-3 py-2 [&::-webkit-details-marker]:hidden ${openIdx === idx ? "border-b border-dashed border-line" : ""}`}>
                       <span className={ui.setKind}>#{idx + 1}</span>
-                      <span className={styles.provProfileName}>{summaryBits.join(" · ")}</span>
+                      <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink">{summaryBits.join(" · ")}</span>
                       {attempted && profileHasError(idx) && (
                         <span className={`${ui.badge} ${ui.isDanger}`}>{t("待修正")}</span>
                       )}
                       {armedRemoveIdx === idx ? (
                         <>
-                          <span className={`${styles.setHint} ${styles.provProfileRemoveConfirm}`}>
+                          <span className="text-2xs leading-[1.6] text-dim shrink-0 whitespace-nowrap">
                             {t("删除「{name}」？", { name: pf.id.trim() || t("档案 {n}", { n: idx + 1 }) })}
                           </span>
                           <button
@@ -550,12 +549,12 @@ export default function ProviderForm({
                         </>
                       )}
                     </summary>
-                    <div className={styles.setForm}>
-                      <div className={styles.setGrid2}>
-                        <label className={styles.setField}>
+                    <div className="flex min-w-0 flex-col gap-2 p-3">
+                      <div className="grid min-w-0 grid-cols-[1fr_1fr] gap-2 max-[720px]:grid-cols-1">
+                        <label className="flex min-w-0 flex-col gap-1 text-xs text-dim">
                           {t("模型 ID")}
                           <input
-                            className={`${ui.setInput} ${ui.setMono}${pidIssue ? ` ${styles.setInputInvalid}` : ""}`}
+                            className={`${ui.setInput} ${ui.setMono}${pidIssue ? " border-danger! focus:border-danger! focus:shadow-[0_0_0_2px_var(--tree-status-danger-bg)]!" : ""}`}
                             list="prov-edit-models"
                             value={pf.id}
                             aria-invalid={!!pidIssue}
@@ -564,13 +563,13 @@ export default function ProviderForm({
                             onChange={(e) => patchProfile(idx, { id: e.target.value })}
                           />
                           {pidIssue && (
-                            <span className={styles.setFieldError} role="alert">{pidIssue!.message}</span>
+                            <span className="text-2xs leading-[1.6] text-danger" role="alert">{pidIssue!.message}</span>
                           )}
                         </label>
-                        <label className={styles.setField}>
+                        <label className="flex min-w-0 flex-col gap-1 text-xs text-dim">
                           {t("端点格式")}
                           <select
-                            className={`${ui.setInput}${kindIssue ? ` ${styles.setInputInvalid}` : ""}`}
+                            className={`${ui.setInput}${kindIssue ? " border-danger! focus:border-danger! focus:shadow-[0_0_0_2px_var(--tree-status-danger-bg)]!" : ""}`}
                             aria-invalid={!!kindIssue}
                             value={pf.kind}
                             onChange={(e) => patchProfile(idx, { kind: e.target.value })}
@@ -584,7 +583,7 @@ export default function ProviderForm({
                               </option>
                             ))}
                           </select>
-                          <span className={styles.setHint}>
+                          <span className="text-2xs leading-[1.6] text-dim">
                             {pf.kind
                               ? t("此模型用 {kind}", { kind: KIND_LABELS[pf.kind] ?? pf.kind })
                               : detail?.nativeEndpoints?.length
@@ -592,15 +591,15 @@ export default function ProviderForm({
                                 : t("空=用供应商默认")}
                           </span>
                           {kindIssue && (
-                            <span className={styles.setFieldError} role="alert">{kindIssue!.message}</span>
+                            <span className="text-2xs leading-[1.6] text-danger" role="alert">{kindIssue!.message}</span>
                           )}
                         </label>
                       </div>
-                      <div className={styles.setGrid2}>
-                        <label className={styles.setField}>
+                      <div className="grid min-w-0 grid-cols-[1fr_1fr] gap-2 max-[720px]:grid-cols-1">
+                        <label className="flex min-w-0 flex-col gap-1 text-xs text-dim">
                           {t("上下文上限（空=默认 300000）")}
                           <input
-                            className={`${ui.setInput}${ctxIssue ? ` ${styles.setInputInvalid}` : ""}`}
+                            className={`${ui.setInput}${ctxIssue ? " border-danger! focus:border-danger! focus:shadow-[0_0_0_2px_var(--tree-status-danger-bg)]!" : ""}`}
                             value={pf.contextTokens}
                             inputMode="numeric"
                             aria-invalid={!!ctxIssue}
@@ -609,13 +608,13 @@ export default function ProviderForm({
                             onChange={(e) => patchProfile(idx, { contextTokens: e.target.value })}
                           />
                           {ctxIssue && (
-                            <span className={styles.setFieldError} role="alert">{ctxIssue!.message}</span>
+                            <span className="text-2xs leading-[1.6] text-danger" role="alert">{ctxIssue!.message}</span>
                           )}
                         </label>
-                        <label className={styles.setField}>
+                        <label className="flex min-w-0 flex-col gap-1 text-xs text-dim">
                           {t("单次输出上限（空=默认 32000）")}
                           <input
-                            className={`${ui.setInput}${outIssue ? ` ${styles.setInputInvalid}` : ""}`}
+                            className={`${ui.setInput}${outIssue ? " border-danger! focus:border-danger! focus:shadow-[0_0_0_2px_var(--tree-status-danger-bg)]!" : ""}`}
                             value={pf.maxOutputTokens}
                             inputMode="numeric"
                             aria-invalid={!!outIssue}
@@ -624,17 +623,17 @@ export default function ProviderForm({
                             onChange={(e) => patchProfile(idx, { maxOutputTokens: e.target.value })}
                           />
                           {outIssue ? (
-                            <span className={styles.setFieldError} role="alert">{outIssue!.message}</span>
+                            <span className="text-2xs leading-[1.6] text-danger" role="alert">{outIssue!.message}</span>
                           ) : outWarn ? (
-                            <span className={styles.setFieldWarn}>{outWarn!.message}</span>
+                            <span className="text-2xs leading-[1.6] text-warn-text">{outWarn!.message}</span>
                           ) : null}
                         </label>
                       </div>
-                      <div className={styles.setField}>
-                        <span className={styles.setLabel}>
+                      <div className="flex min-w-0 flex-col gap-1 text-xs text-dim">
+                        <span className="text-xs text-dim">
                           {t("思考强度（第一项为默认；点已选档位提为默认，再点取消；含 off 才可关）")}
                         </span>
-                        <div className={styles.provChips} role="group" aria-label={t("思考档位")}>
+                        <div className="flex flex-wrap gap-1" role="group" aria-label={t("思考档位")}>
                           {chipLevels.map((lv) => {
                             const on = selected.includes(lv);
                             return (
@@ -642,7 +641,7 @@ export default function ProviderForm({
                                 key={lv}
                                 type="button"
                                 aria-pressed={on}
-                                className={`${styles.provChip}${on ? ` ${styles.isOn}` : ""}`}
+                                className={`cursor-pointer rounded-full border px-2 py-[3px] text-xs leading-normal transition-colors duration-[var(--tree-duration)] ease-[var(--tree-ease)] hover:border-accent hover:text-ink ${on ? "border-accent bg-accent-soft font-semibold text-accent hover:text-accent" : "border-line bg-transparent text-dim"}`}
                                 onClick={() => toggleThinking(idx, pf.thinkingOptions, lv)}
                                 title={!on ? t("加入 {level}", { level: lv }) : selected[0] === lv ? t("取消 {level}", { level: lv }) : t("把 {level} 设为默认", { level: lv })}
                               >
@@ -652,7 +651,7 @@ export default function ProviderForm({
                             );
                           })}
                         </div>
-                        <span className={styles.setHint}>
+                        <span className="text-2xs leading-[1.6] text-dim">
                           {t("当前：{current}{extra}", {
                             current: selected.length > 0 ? selected.join(", ") : detail ? t("（未设）") : t("（未设，用后端档位表）"),
                             extra: detail?.reasoningLevels && detail.reasoningLevels.length > 0
@@ -665,10 +664,10 @@ export default function ProviderForm({
                           })}
                         </span>
                       </div>
-                      <details className={styles.provAdvanced} open={pf.parallelToolCalls !== "" || pf.systemPromptUpdates !== ""}>
-                        <summary className={styles.provAdvancedSum}>{t("高级（并行工具调用 / 系统提示更新）")}</summary>
-                      <div className={styles.setGrid2}>
-                        <label className={styles.setField}>
+                      <details className="rounded-md border border-dashed border-line px-3 py-2" open={pf.parallelToolCalls !== "" || pf.systemPromptUpdates !== ""}>
+                        <summary className={`cursor-pointer text-xs text-dim ${pf.parallelToolCalls !== "" || pf.systemPromptUpdates !== "" ? "mb-2" : ""}`}>{t("高级（并行工具调用 / 系统提示更新）")}</summary>
+                      <div className="grid min-w-0 grid-cols-[1fr_1fr] gap-2 max-[720px]:grid-cols-1">
+                        <label className="flex min-w-0 flex-col gap-1 text-xs text-dim">
                           {t("并行工具调用")}
                           <select
                             className={ui.setInput}
@@ -680,7 +679,7 @@ export default function ProviderForm({
                             <option value="off">{t("关")}</option>
                           </select>
                         </label>
-                        <label className={styles.setField}>
+                        <label className="flex min-w-0 flex-col gap-1 text-xs text-dim">
                           {t("系统提示更新")}
                           <select
                             className={ui.setInput}
@@ -694,7 +693,7 @@ export default function ProviderForm({
                         </label>
                       </div>
                       </details>
-                      <label className={styles.setField}>
+                      <label className="flex min-w-0 flex-col gap-1 text-xs text-dim">
                         {t("视觉输入（图像）")}
                         <select
                           className={ui.setInput}
@@ -705,7 +704,7 @@ export default function ProviderForm({
                           <option value="on">{t("支持")}</option>
                           <option value="off">{t("不支持")}</option>
                         </select>
-                        <span className={styles.setHint}>{visionHint}</span>
+                        <span className="text-2xs leading-[1.6] text-dim">{visionHint}</span>
                       </label>
                       {detail && (
                         <div className={ui.setRow}>
@@ -728,9 +727,9 @@ export default function ProviderForm({
           </section>
 
           {preview && missingDetails.length > 0 && (
-            <section className={styles.provSec} aria-label={t("拉取发现")}>
-              <div className={styles.provSecHead}>
-                <h4 className={styles.provSecTitle}>{t("未添加的上游模型（{n}）", { n: missingDetails.length })}</h4>
+            <section className="flex min-w-0 flex-col gap-2" aria-label={t("拉取发现")}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="m-0 text-sm font-semibold">{t("未添加的上游模型（{n}）", { n: missingDetails.length })}</h4>
                 <button
                   type="button"
                   className={ui.btnGhost}
@@ -741,7 +740,7 @@ export default function ProviderForm({
                   {t("全部添加（{n}）", { n: shownMissing.length })}
                 </button>
                 <input
-                  className={`${ui.setInput} ${styles.provDiscoverSearch}`}
+                  className={`${ui.setInput} w-auto! max-w-[200px]! flex-[1_1_160px]`}
                   value={discoverQuery}
                   onChange={(e) => setDiscoverQuery(e.target.value)}
                   placeholder={t("筛选模型名…")}
@@ -749,17 +748,17 @@ export default function ProviderForm({
                 />
               </div>
               {shownMissing.length === 0 ? (
-                <p className={styles.setHint}>{t("没有匹配「{query}」的模型", { query: discoverQuery })}</p>
+                <p className="text-2xs leading-[1.6] text-dim">{t("没有匹配「{query}」的模型", { query: discoverQuery })}</p>
               ) : (
-                <ul className={`${styles.setPicklist} ${styles.provDiscoverList}`}>
+                <ul className="m-0 flex max-h-[280px] list-none flex-col overflow-y-auto rounded-md border border-line p-0">
                   {shownMissing.map((d) => (
-                    <li key={d.model} className={styles.setPickrow}>
-                      <span className={styles.setPickname} title={d.displayName ? t("{name}（{model}）", { name: d.displayName, model: d.model }) : d.model}>
+                    <li key={d.model} className="flex min-h-9 min-w-0 items-center gap-2 px-2 py-[2px]">
+                      <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink" title={d.displayName ? t("{name}（{model}）", { name: d.displayName, model: d.model }) : d.model}>
                         {d.displayName?.trim() ? d.displayName : d.model}
                       </span>
                       {detailHint(d) !== "" && (
                         <span
-                          className={`${styles.setMeta} ${ui.setMono}`}
+                          className={`text-xs text-dim [overflow-wrap:anywhere] ${ui.setMono}`}
                           title={d.nativeEndpoints?.length ? t("{model} · 原生端点：{endpoints}", { model: d.model, endpoints: d.nativeEndpoints.join(", ") }) : d.model}
                         >
                           {[d.displayName?.trim() && d.displayName !== d.model ? d.model : "", detailHint(d)]
@@ -784,7 +783,7 @@ export default function ProviderForm({
         </div>
 
         {closeConfirm && (
-          <div className={`${ui.setRow} ${styles.setDirtyConfirm} ${styles.provModalDiscardConfirm}`} role="alertdialog" aria-label={t("放弃修改确认")}>
+          <div className={`${ui.setRow} rounded-md border border-warn bg-panel px-3 py-2 text-xs leading-normal text-ink`} role="alertdialog" aria-label={t("放弃修改确认")}>
             <span>{t("放弃修改？")}</span>
             <button type="button" className={ui.btnDanger} onClick={onConfirmClose}>
               {t("放弃")}
@@ -795,19 +794,19 @@ export default function ProviderForm({
           </div>
         )}
 
-        <div className={styles.provModalFoot}>
+        <div className="flex items-center gap-2 border-t border-line px-4 py-3 max-[720px]:px-3">
           {formError !== "" ? (
-            <span className={`${ui.setError} ${styles.provFootError}`} role="alert">{formError}</span>
+            <span className={`${ui.setError} min-w-0 flex-1`} role="alert">{formError}</span>
           ) : attempted && errors.length > 0 ? (
-            <span className={`${ui.setError} ${styles.provFootError}`} role="alert">
+            <span className={`${ui.setError} min-w-0 flex-1`} role="alert">
               {t("还有 {n} 处要改：{first}", { n: errors.length, first: errors[0].message })}
             </span>
           ) : dirty ? (
-            <span className={styles.setDirtyDot} role="status">{t("有未保存修改 · Ctrl/⌘+Enter 保存")}</span>
+            <span className="text-xs text-warn-text" role="status">{t("有未保存修改 · Ctrl/⌘+Enter 保存")}</span>
           ) : (
-            <span className={styles.setHint}>{t("Ctrl/⌘+Enter 保存")}</span>
+            <span className="text-2xs leading-[1.6] text-dim">{t("Ctrl/⌘+Enter 保存")}</span>
           )}
-          <span className={styles.provFootActions}>
+          <span className="ml-auto flex gap-2">
             <button type="button" className={ui.btnGhost} onClick={onClose}>
               {t("取消")}
             </button>

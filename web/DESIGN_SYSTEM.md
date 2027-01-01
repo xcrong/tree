@@ -1,13 +1,13 @@
 # tree Web 设计系统（DESIGN_SYSTEM）
 
-> 范围：`web/src/styles/tokens.css`（色卡唯一真相）+ `web/src/styles/reset.css` / `vendor.css`（层叠的底层，§8）+ `web/src/styles.css`（基座，无类选择器）+ `web/src/components/**/*.module.css`（全部类名，按域／组件就近归属，§8）。
-> 只描述现状，不新增样式；数值以 `tokens.css` 为准，类名以各 `*.module.css` 为准（构建时哈希，Vite `camelCaseOnly`）；样式组织规矩见 §8。
+> 范围：`web/src/styles/tokens.css`（色卡唯一真相）+ `web/src/styles/reset.css` / `vendor.css`（层叠的底层，§8）+ `web/src/styles.css`（基座，无类选择器）+ `web/src/components/{primitives,shellClasses,streamClasses,git/gitUi}` 等 Tailwind 工具类常量（全部类名，按域归属，§8）。
+> 只描述现状，不新增样式；数值以 `tokens.css` 为准，类名以各域工具类常量为准（键名沿用旧 CSS Module 驼峰键）；样式组织规矩见 §8。
 
 ## 1. 设计语言（一句话）
 
 **纸 + 墨 + 苔，树蓝点睛**——浅色是纸面（`#fafafa` 底），深色是墨绿黑（`#0e1310` 底，非纯黑），主行动色沿用树蓝（浅 `#2563d9`／深提亮 `#6b9bff`），苔绿（`#4c7a57`／`#82b28d`）只作状态点缀；像素树资产（叶三点绿 + 木两阶 + 抖动噪点）是「树」的唯一图形语言。2026-12-30 修订外溢边界：像素语言可进入空状态大场景、加载、徽标、分隔线（草地线）与选中态地块（行底草线），让第一印象有特色；但正文排版、代码、表单控件仍不像素化，保持文档流的阅读质感。
 
-为什么不用三件套默认：BlockNote/Mantine 已退场（`package.json`／`bun.lock` 均无 `@blocknote/*`、`@mantine/*`，禁止重新引入）；当前栈是 `React + TipTap（仅尾输入一处实例）+ react-markdown/remark-gfm/remark-math+rehype-katex（历史只读渲染，含 KaTeX 数学公式）`，样式以 `var(--tree-*)` token 为唯一真相：2027-01-01 起渐进迁移 Base UI（行为层：Dialog/Popover/抽屉/按钮/输入，MIT）+ Tailwind CSS v4（工具类，`@theme inline` 把 `--tree-*` 映射为主题，见 `styles/tailwind.css`，不引 preflight）；新原语在 `components/primitives.tsx`，旧 `*.module.css` 随触碰逐步迁、迁完删，不装任何 GPL/Proprietary 扩展。
+为什么不用三件套默认：BlockNote/Mantine 已退场（`package.json`／`bun.lock` 均无 `@blocknote/*`、`@mantine/*`，禁止重新引入）；当前栈是 `React + TipTap（仅尾输入一处实例）+ react-markdown/remark-gfm/remark-math+rehype-katex（历史只读渲染，含 KaTeX 数学公式）`，样式以 `var(--tree-*)` token 为唯一真相：2027-01-01 起渐进迁移 Base UI（行为层：Dialog/Popover/抽屉/按钮/输入，MIT）+ Tailwind CSS v4（工具类，`@theme inline` 把 `--tree-*` 映射为主题，见 `styles/tailwind.css`，不引 preflight）；新原语在 `components/primitives.tsx`，旧 `*.module.css` 已于 2027-01-01 全部迁完删除（9 个、2039 行清零），不装任何 GPL/Proprietary 扩展。
 
 ## 2. Token 表（浅 → 深两列）
 
@@ -101,7 +101,7 @@
 | `--tree-code-type` | `#0f766e` | `#4ec9b0` | entity.name.type / class / namespace / support.type / class |
 
 深色列八个值在 `tokens.css` 里以 `--tree-code-dark-*` 作唯一一份定义：深色主题把 `--tree-code-*` alias 到它，
-终端恒暗面（`stream.module.css` 的 `.terminal`）同样重绑到它——浅色主题下工具结果（edit diff／read／write／codemode）
+终端恒暗面（`streamClasses` 的 `terminal`）同样重绑到它——浅色主题下工具结果（edit diff／read／write／codemode）
 落在 `#0d1117` 上仍拿到深底语法色，不会把浅底档的深色字印在暗底上。
 工具结果的代码正文没有围栏的 `language-*`，语言按 `components/codeLanguage.ts` 的后缀表从文件路径推（只映射内置语法，推不出即纯文本）。
 
@@ -114,7 +114,7 @@
 | 间距 | `--tree-space-1..6` → `4／8／12／16／24／32px` |
 | 圆角 | `--tree-radius-sm／md／lg／xl` → `4／6／8／12px` |
 | 阴影 | `--tree-shadow-sm`（卡片/主按钮）／`--tree-shadow-md`／`--tree-shadow-lg`（深色切大透明度黑） |
-| 动效 | `--tree-duration 120ms` ／ `--tree-ease ease` ／ `--tree-grow`（像素小树分层生长节拍，`@keyframes px-*` 在 `components/stream.module.css`） |
+| 动效 | `--tree-duration 120ms` ／ `--tree-ease ease` ／ `--tree-grow`（像素小树分层生长节拍，`@keyframes px-*` 在 `styles/tailwind.css`） |
 | 焦点／选中 | `--tree-focus-ring`（2px accent 实色环，不透明） ／ `--tree-selection-bg` |
 
 旧兼容别名（`--bg／--panel／--border／--text／--dim／--accent／--s1..s5／--set-*`）已全部删除，全仓零引用，新代码只用 `--tree-*` 语义 token。
@@ -201,7 +201,7 @@
 `.app { grid-template-columns: 260px 1fr; grid-template-rows: 1fr 36px; height: 100vh }`：
 
 - **侧栏 260px**（`.sidebar`，只占首行 `grid-row: 1`；右缘 9px 拖拽把手改宽 180–480px，落盘 `tree.sidebarWidth`，双击回 260）：自上而下 = 顶部 `.brand-row`（Logo 静态小树＋`tree` 字标（22px）＋右侧设置齿轮／搜索／收起，DeepSeek 式；搜索按标题过滤已加载 Branch／Thread，`Esc` 关；收起只留 48px 图标轨，点 Logo 展开）→ `.sidebar-new`（竖排两钮按频率排：上幽灵风 `.new-branch-btn` 新建 Branch，走 BranchDialog 标题＋目录选择，空目录即临时Thread；下全宽按钮 `.new-dialog-btn` 新建 Thread，与 `.btn-primary` 同口径主行动样式——accent 底、反白字、`--tree-radius-md` 圆角、SVG plus 图标，2026-12-30 由旧灰底方角次要样式有意改为此、旧选择作废；2026-12-31 两钮换位，高频的 Thread 放下方贴近鼠标常停的树区，低频 Branch 退上方）→ `.tree` 森林文件树（**侧栏唯一的 `flex:1` 滚动区**；Branch 根节点：折叠箭头＋草方块 `GrassBlock`＋标题＋计数，hover 出 `+` 在此Branch建 Thread，空Branch 行内给新建入口；多Branch并存、节点独立开合（展开 A 不收起 B、不碰主视图选中），首次展开懒加载该Branch；其下 `.tree-children` 挂 Thread→SubThread，子级左缩 13px＋竖线；Thread 行无 `+` 开子入口，开子只走 agent 的 spawn 工具调用，历史展示卡保留；归档面板已搬去设置「归档」页，侧栏不再有归档分区）→ 固定底部 dock `.sidebar-dock`（`flex-shrink:0`、顶部 1px 分隔线，树上下的 `padding` 由它统一给）：① 收件箱 chip（`.inbox-chip` 两档：纯完成未读 accent 软底、含失败才 danger 红；未读点同口径；`.inbox-popover` 向上开——`bottom: calc(100% + space-1)`＋`popover-up-in`，贴着 chip 上沿、不挤树的高度），② Super Tree 总管入口沉底（`.super-entry` 叠 `.tree-row` 复用 hover/选中/accent 左边＋草线内控；accent 软底，hover 加深到 `accent-press-bg`；橡树 `scale 2.8`、`.super-name` 17px／`.super-sub` 12px，状态点等你紫／失败红／未读 accent／running 苔绿呼吸）。收起态（`.app.collapsed`）只留 48px `.sidebar-rail` 图标轨，自上而下＝Logo、新建、收件箱（`.rail-inbox-count` 角标）、设置齿轮（更新红点）、运行红点，Super Tree 图标钮（`.rail-super-slot` `margin-top:auto` 沉底、`.rail-super.rail-super` 36px 盒内 `scale 2` 树）永远在左下角。空库（无 Branch）侧栏与中央同时给空态引导新建 Branch。
-- **中央单文档**（`.main`）：顶部 `.main-tabs` 主视图切换（Thread＝对话单文档／Git＝crossh 风格 Git 视图，页签带 `+n −m` 徽标／终端＝Thread工作区 PTY shell，走 xterm.js）→ 内容区。Thread 视图：`.scroll` 滚动区 → `.stream`（`max-width: 860px`，全宽左对齐无气泡）。块顺序：`h1.stream-title` → `.user-quote` 引用（左 3px 竖线）→ `.md-body` markdown（`pre` 走 code 块底，行内 `code` 走 inline 底，`a` 走 accent）→ `.toolrun`／`.reasoning-block`／`.subthread`／`.dispatch-card`／`.done-line` → 流式 `.live-plain`（去卡片化缀尾，工作期间恒在场 `.tree-grove` 一整行小树林，不随正文到达切换，上限一行、逐棵冒头）＋ `.grove-motto` 格言轮播 → 尾部 `.tail-input`（流最后一个可编辑段落，无边框无底色非 composer 卡，`min-height 96px＋padding-bottom 40vh` 吃掉剩余空间）。Git 视图（`components/git/git.module.css`，`.gv` 占满主视图剩余高度，不套 `.scroll`）：顶部 `.gv-tabs` 六个子页（更改／历史／分支／暂存／远端／工作树）→ `.gv-body` 当前子页（更改与历史为左列表右详情双栏，栏宽可拖拽 260–720px、默认 420px；<900px 单列且详情带返回钮）→ 底部 `.gv-status`（分支／短 hash／计数／`+n −m` + 拉取·推送·刷新·折行图标钮）。行配色全用 `--tree-*` token，加删行文字复用 `.git-add`/`.git-del`。终端视图：`.terminal-area`（占满内容区，恒暗面）＋ `.terminal-pane`（xterm 宿主 + 退出态「重开」）；切到别的 Tab 只隐藏、连接与 shell 保活。终端 WS 只接受本机 + 同源升级（跨站 `Sec-Fetch-Site`、异 `Origin`、非 loopback 远端一律 403）。
+- **中央单文档**（`.main`）：顶部 `.main-tabs` 主视图切换（Thread＝对话单文档／Git＝crossh 风格 Git 视图，页签带 `+n −m` 徽标／终端＝Thread工作区 PTY shell，走 xterm.js）→ 内容区。Thread 视图：`.scroll` 滚动区 → `.stream`（`max-width: 860px`，全宽左对齐无气泡）。块顺序：`h1.stream-title` → `.user-quote` 引用（左 3px 竖线）→ `.md-body` markdown（`pre` 走 code 块底，行内 `code` 走 inline 底，`a` 走 accent）→ `.toolrun`／`.reasoning-block`／`.subthread`／`.dispatch-card`／`.done-line` → 流式 `.live-plain`（去卡片化缀尾，工作期间恒在场 `.tree-grove` 一整行小树林，不随正文到达切换，上限一行、逐棵冒头）＋ `.grove-motto` 格言轮播 → 尾部 `.tail-input`（流最后一个可编辑段落，无边框无底色非 composer 卡，`min-height 96px＋padding-bottom 40vh` 吃掉剩余空间）。Git 视图（`components/git/gitUi.ts`，`.gv` 占满主视图剩余高度，不套 `.scroll`）：顶部 `.gv-tabs` 六个子页（更改／历史／分支／暂存／远端／工作树）→ `.gv-body` 当前子页（更改与历史为左列表右详情双栏，栏宽可拖拽 260–720px、默认 420px；<900px 单列且详情带返回钮）→ 底部 `.gv-status`（分支／短 hash／计数／`+n −m` + 拉取·推送·刷新·折行图标钮）。行配色全用 `--tree-*` token，加删行文字复用 `.git-add`/`.git-del`。终端视图：`.terminal-area`（占满内容区，恒暗面）＋ `.terminal-pane`（xterm 宿主 + 退出态「重开」）；切到别的 Tab 只隐藏、连接与 shell 保活。终端 WS 只接受本机 + 同源升级（跨站 `Sec-Fetch-Site`、异 `Origin`、非 loopback 远端一律 403）。
 - **统一底栏 36px**（`.statusbar`，`grid-column: 1 / -1` 全宽沉底，左 `.status-left` 状态、右 `.status-right` 配置）。
 
 四态：**空态**（`.stream-empty`／`.empty` 14px、`.set-empty`，dim 色占位文案）；**离线**（StatusBar 下拉只留 `—` 占位且 `disabled`，backend 显示离线文案）；**运行中**（流尾 `.live-plain`＋`.tree-cursor`，backend 非空闲态显示）；**归档态**（行 `.is-archived` 降透明，状态方块 archived 空心框压暗）。
@@ -211,14 +211,14 @@
 1. 三态切换：`document.documentElement.dataset.theme = light／dark`，跟随系统则**删属性**（`StatusBar.tsx` `applyTheme`）。
 2. 持久化：`localStorage` key 为 `tree.theme`（`THEME_KEY`），非法值回落 `system`；写失败只影响下次，不拦本次切换。
 3. 无值回落：无 `data-theme` 时 `tokens.css` 底部 `prefers-color-scheme: dark` 块接管，无需 JS 监听系统变化。
-4. 首屏防闪：`main.tsx` 在首帧渲染前同步调 `initTheme()`（读缓存即设 `dataset`），import 顺序固定 `vendor.css`（层序声明）→ `tokens.css` → `styles.css`（基座；全部类在组件旁的 `*.module.css`，由组件 import）。
+4. 首屏防闪：`main.tsx` 在首帧渲染前同步调 `initTheme()`（读缓存即设 `dataset`），import 顺序固定 `vendor.css`（层序声明）→ `tokens.css` → `styles.css`（基座；全部类为 Tailwind 工具类/域常量，由组件 import）。
 5. 终端恒暗面：`.terminal` 的底／文／边框只用 `--tree-term-*`，深浅两模式色值相同；内嵌代码高亮的 `--tree-code-*` 在该作用域重绑到 `--tree-code-dark-*`（同一份深底档值），同样两模式同值，截图断言时不做双份快照。
 6. AA 对照：正文 primary 两模式对比均 ＞10:1；`.btn-primary` 反白字取面板色；浅色 `--tree-text-dim` `#5f5f5f`（白底 6.39:1）与 `--tree-text-faint` `#6b6b6b`（5.33:1）已达 AA，`--tree-accent` `#2563d9` 在淡蓝软底上 ≥4.5:1，`--tree-status-ok` `#157030` 在 `#e6f4ea` 上 ≥4.5:1；`prefers-reduced-motion` 下全局关动效。
 
 ## 6. 用量示例与校验
 
 ```tsx
-// main.tsx：顺序不可换（vendor 层序先、tokens 先、styles.css 基座后）；组件样式一律 *.module.css
+// main.tsx：顺序不可换（vendor 层序先、tokens 先、styles.css 基座后）；组件样式一律 Tailwind 工具类/域常量
 import "./styles/vendor.css";
 import "./styles/tokens.css";
 import "./styles.css";
@@ -263,10 +263,10 @@ rg -n '!\s*important' src/styles.css src/styles/*.css src/**/*.module.css  # 期
 |---|---|---|---|
 | 色卡／尺子（token） | 品牌自持，唯一真相 | `styles/tokens.css` | 组件只许 `var(--tree-*)`；裸 hex 由 `check-css` 拦（ERROR）；新增值先加 token |
 | 重置与第三方（底层） | 浏览器归一化 + 库自带 CSS | `styles/reset.css`、`styles/vendor.css` | 全部进 `@layer reset, vendor`；第三方 CSS 只在这里 `@import ... layer(vendor)`，组件里不裸 `import "xxx.css"` |
-| 树自己的样式（顶层） | 各组件／各域 | `styles.css`（基座 body/@property）、组件旁 `*.module.css`（全部类） | 不进任何层 —— 未进层的永远压过进了层的，覆盖底层不需要 `!important`／提权选择器；`!important` 只在 reduced-motion 块内（WARN 其余） |
+| 树自己的样式（顶层） | 各组件／各域 | `styles.css`（基座 body/@property）、Tailwind 工具类 + 域类常量（全部类） | utilities 进 `@layer utilities`；同属性冲突不靠生成顺序，状态类用条件叠加或完整串，级联钉死处才用 `!` 后缀 |
 
-- **层序**：`@layer reset, vendor;` 在 `vendor.css` 首行声明（越前越弱）。`main.tsx` 把 `vendor.css` 放第一个 import；之后 `tokens.css` → `styles.css`（基座）。`*.module.css` 由组件 import，构建时哈希且在全局基座之前。
-- **归属（域 module）**：跨组件共享的样式归域 module：`components/ui.module.css`（按钮三态／badge／icon-btn／card／dialog／set-* kit 原语）、`components/shell.module.css`（壳层）、`components/stream.module.css`（流／编辑器）、`components/git/git.module.css`、`components/settings/settings.module.css`；单组件样式放组件旁的 `X.module.css`（如 `CommentsRail.module.css`、`FilesPane.module.css`）。新增类先查已有基座（`ui.btn*`、`ui.badge`、`ui.dialog`、`ui.set*`）是否已有。
-- **样式就近归属（CSS Modules，全量作用域）**：只服务一个组件的样式放组件旁的 `X.module.css`（类名构建时哈希、不可能撞名），组件里 `import styles from "./X.module.css"`，用 `styles.commentCard`／`` styles["commentCard"] `` 引用；`vite.config.ts` 定 `css.modules.localsConvention: "camelCaseOnly"`，CSS 里 kebab 类名 `.comment-card` 对应驼峰键 `commentCard`（`check-css.mjs` 按此口径双向对账，动态计算键沿用 CLASS_ALLOWLIST／片段抑制）。DOM 选择器若要按类名查元素，用 `` `.${styles.commentCard}` `` 而非裸字符串。**全量作用域已落地**：全部类都在 `*.module.css`（共 9 个），`styles.css` 只剩 `body` 基座与 `@property --panel-track`（0 个类选择器），`styles/` 只剩 tokens／reset／vendor；`check-css` 全局类数为 0。第三方类（`.ProseMirror`、`.tiptap`、`.xterm`、`.katex-*`）只在 module 里用 `:global(.x)` 包覆；跨 module 的「哈希类祖先／同挂」用 `:global([class*="原名_"])`（哈希形如 `_原名_<hash>_<line>`，尾随 `_` 避免前缀误伤），跨 module 同挂的覆盖靠双类提权（如 `.settings-dialog.settings-dialog`、`.status-icon-btn.status-icon-btn`）。
+- **层序**：`@layer reset, vendor;` 在 `vendor.css` 首行声明（越前越弱）。`main.tsx` 把 `vendor.css` 放第一个 import；之后 `tokens.css` → `styles.css`（基座）→ `styles/tailwind.css`（theme+utilities，`@theme inline` 把 `--tree-*` 映射为主题，不引 preflight）。
+- **归属（域常量）**：跨组件共享的样式归域常量文件：`components/primitives.tsx` 的 `ui`（按钮三态／badge／icon-btn／card／dialog／set-* kit 原语）、`components/shellClasses.ts`（壳层）、`components/streamClasses.ts`（流／编辑器）、`components/git/gitUi.ts`；单组件样式直接内联工具类（如 CommentsRail、FilesPane、settings 各页）。新增类先查已有基座（`ui.btn*`、`ui.badge`、`ui.dialog`、`ui.set*`）是否已有。
+- **样式就近归属（Tailwind，全量迁移完成）**：2027-01-01 九个 `*.module.css`（2039 行）已全部迁为 Tailwind 工具类并删除，剩余 module CSS 0 行。域常量键名沿用旧 CSS Module 驼峰键，值首词保留原 kebab 标记类（无样式，只作 DOM 查询钩子与上下文变体锚点）。上下文规则用 arbitrary variant（`[&.active]:`、`[.tree-row:hover_&]:`、`[&_p]:` 等）；第三方类（`.ProseMirror`、`.tiptap`、`.xterm`、`.katex-*`）用 `[&_.tiptap]:` 式后代变体；keyframes 与 `::highlight` 全局规则在 `styles/tailwind.css` 末尾。`check-css` 校验未定义 `--tree-*`、裸 hex 与工具类白名单。
 - **原始件优先**：能复用已有原始件（按钮三态、badge、弹窗、设置行）就不新写一份；同一种件只留一个实现（图标系统统一是 §7 的待办）。
-- **改样式前的三问**：① 这个值从哪来？→ 先查 `tokens.css`，没有再**加 token**；② 这段样式归谁？→ 写在它服务的 module（组件旁 `X.module.css` 或相应域 module），不往“大文件”里塞；③ 这个原始件是不是已经有了？→ 先搜再写。
+- **改样式前的三问**：① 这个值从哪来？→ 先查 `tokens.css`，没有再**加 token** 并映射进 `tailwind.css` 主题；② 这段样式归谁？→ 内联工具类或它服务的域常量文件，不往“大文件”里塞；③ 这个原始件是不是已经有了？→ 先搜再写。

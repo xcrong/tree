@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { t } from "../i18n";
 import { resolveThreadTabs, type ThreadTabs } from "../utils/mainView";
-import shellStyles from "../components/shell.module.css";
-import streamStyles from "../components/stream.module.css";
 
 // 右侧面板开关钮回焦：焦点落 body/面板关闭后把焦点送回开关钮（两处共用）。
 function focusPanelToggle(): void {
@@ -42,12 +40,12 @@ export function usePanelFocus({
   // 面板焦点镜像：focusin 持续记「焦点是否在面板内」，指针按下 capture 另记按下那刻的归属（见 panelPointerRef）。
   useEffect(() => {
     const onFocusIn = (e: FocusEvent) => {
-      panelFocusRef.current = e.target instanceof HTMLElement && e.target.closest(`.${shellStyles.rightPanel}`) !== null;
+      panelFocusRef.current = e.target instanceof HTMLElement && e.target.closest(".right-panel") !== null;
     };
     const onPointerDown = () => {
       const ae = document.activeElement;
       panelPointerRef.current = {
-        inPanel: ae instanceof HTMLElement && ae.closest(`.${shellStyles.rightPanel}`) !== null,
+        inPanel: ae instanceof HTMLElement && ae.closest(".right-panel") !== null,
         at: Date.now(),
       };
     };
@@ -87,10 +85,10 @@ export function usePanelFocus({
   // 否则下一帧（提交后）回面板开关钮，避免 inert/卸载把焦点留在正在消失的节点上。
   const restoreFocusAfterPanelClose = useCallback(() => {
     const ae = document.activeElement;
-    const inPanel = ae instanceof HTMLElement && ae.closest(`.${shellStyles.rightPanel}`) !== null;
+    const inPanel = ae instanceof HTMLElement && ae.closest(".right-panel") !== null;
     const onToggle = ae instanceof HTMLElement && ae.closest(`[aria-label="${t("右侧终端面板开关")}"]`) !== null;
     if (!inPanel && !onToggle && ae && ae !== document.body) return;
-    if (selectedThreadId && document.querySelector(`.${shellStyles.main} .${streamStyles.tailEditor}`)) {
+    if (selectedThreadId && document.querySelector(".main .tail-editor")) {
       setPendingFocusThreadId(selectedThreadId);
       return;
     }

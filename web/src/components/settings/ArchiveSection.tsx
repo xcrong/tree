@@ -6,8 +6,7 @@ import { useT } from "../../i18n";
 import type { Branch, Thread, ThreadKind } from "../../types";
 import { ThreadIcon } from "../ThreadIcon";
 import { Icon } from "../icons";
-import ui from "../ui.module.css";
-import styles from "./settings.module.css";
+import { ui } from "../primitives";
 import { groupArchivedThreads } from "./archiveGroups";
 
 interface Props {
@@ -58,14 +57,14 @@ export default function ArchiveSection({ branches, archivedThreads, allThreads, 
     })();
     return (
       <div key={thread.id}>
-        <div className={styles.archRow}>
-          <span className={styles.archDot} role="img" aria-label={thread.status}>
+        <div className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 hover:bg-hover">
+          <span className="inline-flex size-4 shrink-0 items-center justify-center" role="img" aria-label={thread.status}>
             <ThreadIcon status={thread.status} />
           </span>
-          <span className={styles.archTitle} title={name}>
+          <span className="min-w-0 flex-1 truncate text-sm text-ink" title={name}>
             {name}
           </span>
-          {parentHint && <span className={styles.archParent}>{t("父：{parentHint}", { parentHint })}</span>}
+          {parentHint && <span className="shrink-0 text-2xs whitespace-nowrap text-dim">{t("父：{parentHint}", { parentHint })}</span>}
           {isSub && (
             <span
               className={`${ui.badge} ${ui.isSquare} ${KIND_BADGE[thread.kind].variant}`}
@@ -86,7 +85,7 @@ export default function ArchiveSection({ branches, archivedThreads, allThreads, 
           </button>
         </div>
         {kids.length > 0 && (
-          <div className={styles.archChildren}>{kids.map((k) => renderRow(k, byParent, groupIds))}</div>
+          <div className="ml-[7px] flex min-w-0 flex-col gap-[2px] border-l border-line pl-1">{kids.map((k) => renderRow(k, byParent, groupIds))}</div>
         )}
       </div>
     );
@@ -110,7 +109,7 @@ export default function ArchiveSection({ branches, archivedThreads, allThreads, 
       ) : groups.length === 0 ? (
         <div className={ui.setEmpty}>{t("无匹配的归档 Thread")}</div>
       ) : (
-        <div className={styles.archList}>
+        <div className="flex min-w-0 flex-col gap-2">
           {groups.map((g) => {
             const groupCollapsed = collapsed.has(g.key);
             const { byParent, topLevel } = groupKids(g.threads);
@@ -119,19 +118,19 @@ export default function ArchiveSection({ branches, archivedThreads, allThreads, 
               <div key={g.key}>
                 <button
                   type="button"
-                  className={styles.archGroupHead}
+                  className="flex w-full min-w-0 cursor-pointer items-center gap-1 rounded-md border-none bg-transparent px-2 py-1 text-left font-[inherit] text-sm text-ink hover:bg-hover"
                   aria-expanded={!groupCollapsed}
                   title={g.branch ? branchPath(g.branch) : undefined}
                   onClick={() => toggleGroup(g.key)}
                 >
-                  <span className={`${styles.archChev}${groupCollapsed ? "" : ` ${styles.open}`}`} aria-hidden="true">
+                  <span className={`inline-flex shrink-0 items-center justify-center text-dim transition-transform duration-[var(--tree-duration)] ease-[var(--tree-ease)] ${groupCollapsed ? "" : "rotate-90"}`} aria-hidden="true">
                     <Icon name="chevron-right" />
                   </span>
-                  <span className={styles.archGroupTitle}>{g.label}</span>
+                  <span className="min-w-0 flex-1 truncate font-semibold">{g.label}</span>
                   <span className={`${ui.badge} ${ui.isNeutral}`}>{g.threads.length}</span>
                 </button>
                 {!groupCollapsed && (
-                  <div className={styles.archChildren}>
+                  <div className="ml-[7px] flex min-w-0 flex-col gap-[2px] border-l border-line pl-1">
                     {topLevel.map((th) => renderRow(th, byParent, groupIds))}
                   </div>
                 )}

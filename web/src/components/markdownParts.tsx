@@ -10,7 +10,7 @@ import { HighlightedCode } from "./HighlightedCode";
 import { useOpenFile, PathChip } from "./openFile";
 import remarkDisplayMath from "./remarkDisplayMath";
 import { useT } from "../i18n";
-import streamStyles from "./stream.module.css";
+import { stream } from "./streamClasses";
 
 // CommonMark 要求闭合 `**` 右侧非标点时才算 right-flanking；`**验证：**前端 lint` 里
 // 闭合 `**` 左邻全角冒号、右邻汉字，于是整段落落成纯文本。只在 mdast text 节点上
@@ -110,11 +110,11 @@ function CodeBlockBody({ children, ...rest }: Omit<PreProps, "node">) {
   }, []);
   const text = collectText(children).replace(/\n$/, "");
   return (
-    <div className={streamStyles.codeBlockWrap}>
+    <div className={stream.codeBlockWrap}>
       <pre {...rest} tabIndex={0} role="region" aria-label={t("代码块")}>{children}</pre>
       <button
         type="button"
-        className={`${streamStyles.codeCopyBtn}${copied ? ` ${streamStyles.isOk}` : ""}`}
+        className={`${stream.codeCopyBtn}${copied ? ` ${stream.isOk}` : ""}`}
         aria-label={copied ? t("已复制") : t("复制代码")}
         title={copied ? t("已复制") : t("复制代码")}
         disabled={!text}

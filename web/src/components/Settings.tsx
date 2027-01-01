@@ -18,8 +18,7 @@ import ToolsSection from "./settings/ToolsSection";
 import UpdateSection from "./settings/UpdateSection";
 import { setLocalePref, useLocalePref, useT, type LocalePref } from "../i18n";
 import type { ThemeMode } from "../utils/theme";
-import styles from "./settings/settings.module.css";
-import ui from "./ui.module.css";
+import { ui } from "./primitives";
 
 export type SettingsTab = "general" | "providers" | "subthreads" | "tools" | "mcp" | "archive" | "update" | "about";
 
@@ -225,33 +224,33 @@ export default function Settings({
   const isEditing = ps.editingId !== null;
 
   return (
-    <div className={styles.setWrap}>
-      <div className={styles.setDeltaLayout}>
-        <aside className={styles.setDeltaSide} aria-label={t("设置导航")}>
-          <nav className={styles.setDeltaNav}>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4">
+      <div className="flex h-full min-h-0 min-w-0 flex-1 max-[720px]:flex-col">
+        <aside className="mr-4 flex w-[210px] min-w-0 shrink-0 flex-col gap-2 border-r border-line pr-3 max-[720px]:mr-0 max-[720px]:mb-2 max-[720px]:w-full max-[720px]:border-r-0 max-[720px]:border-b max-[720px]:pr-0 max-[720px]:pb-2" aria-label={t("设置导航")}>
+          <nav className="flex min-h-0 flex-1 flex-col gap-[2px] overflow-y-auto">
             {NAV.map((id) => (
               <button
                 key={id}
                 aria-current={activeTab === id ? "true" : undefined}
-                className={`${styles.setDeltaItem}${activeTab === id ? ` ${styles.isActive}` : ""}`}
+                className={`cursor-pointer truncate rounded-md border-none px-2 py-[6px] text-left text-sm ${activeTab === id ? "bg-badge font-semibold text-ink" : "bg-transparent text-dim hover:bg-accent-soft hover:text-ink"}`}
                 onClick={() => requestTabChange(id)}
               >
                 {navLabel[id]}
                 {((id === "providers" && ps.formOpen && ps.formDirty) ||
                   (id === "subthreads" && ds.defaultsDirty)) && (
-                  <span className={styles.setNavDot} role="img" aria-label={t("有未保存修改")} />
+                  <span className="ml-1 inline-block size-[6px] rounded-full bg-warn align-middle" role="img" aria-label={t("有未保存修改")} />
                 )}
               </button>
             ))}
           </nav>
-          <div className={styles.setDeltaFoot}>
-            <button className={`${ui.btn} ${ui.isGhost} ${styles.setDeltaFootbtn}`} onClick={requestCloseSettings}>{t("关闭")}</button>
+          <div className="flex flex-col gap-2 pt-2">
+            <button className={`${ui.btn} ${ui.isGhost} w-full`} onClick={requestCloseSettings}>{t("关闭")}</button>
           </div>
         </aside>
-        <div className={styles.setDeltaMain}>
+        <div className="min-w-0 flex-1 overflow-y-auto pr-[2px]">
           {!online && <div className={ui.setError}>{t("后端不可达")}</div>}
           {discardFor === "settings" && (
-            <div className={`${ui.setRow} ${styles.setDirtyConfirm}`} role="alertdialog" aria-label={t("放弃修改确认")}>
+            <div className={`${ui.setRow} rounded-md border border-warn bg-panel px-3 py-2 text-xs leading-normal text-ink`} role="alertdialog" aria-label={t("放弃修改确认")}>
               <span>{t("放弃修改？")}</span>
               <button type="button" className={`${ui.btn} ${ui.isDanger}`} onClick={confirmDiscard}>
                 {t("放弃")}
@@ -273,7 +272,7 @@ export default function Settings({
               </div>
               {providers.length > 3 && (
                 <input
-                  className={`${ui.setInput} ${styles.setProviderSearch}`}
+                  className={`${ui.setInput} max-w-[280px]!`}
                   value={providerQuery}
                   onChange={(e) => setProviderQuery(e.target.value)}
                   placeholder={t("搜索供应商 / 模型…")}
@@ -281,7 +280,7 @@ export default function Settings({
                 />
               )}
               {ps.savedNotice !== "" && (
-                <div className={styles.setSaved} role="status">{ps.savedNotice}</div>
+                <div className="text-xs text-ok" role="status">{ps.savedNotice}</div>
               )}
               {ps.listError !== "" && <div className={ui.setError} role="alert">{ps.listError}</div>}
               {ps.switchError !== "" && (
@@ -403,16 +402,16 @@ export default function Settings({
           {activeTab === "general" && (
             <>
               <section className={ui.setSection} aria-label={t("通用")}>
-                <div className={styles.setThemeBlock}>
+                <div className="flex flex-col gap-3">
                   <h3 className={ui.setH}>{t("语言")}</h3>
-                  <div className={styles.setThemeCards} role="radiogroup" aria-label={t("语言")}>
+                  <div className="grid grid-cols-[repeat(3,minmax(0,1fr))] gap-3 max-[720px]:grid-cols-1" role="radiogroup" aria-label={t("语言")}>
                     {LANG_OPTIONS.map((o) => (
                       <button
                         key={o.value}
                         type="button"
                         role="radio"
                         aria-checked={langPref === o.value}
-                        className={`${styles.setThemeCard}${langPref === o.value ? ` ${styles.isActive}` : ""}`}
+                        className={`flex min-w-0 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border px-2 py-4 text-md leading-normal text-ink transition-colors duration-[var(--tree-duration)] ease-[var(--tree-ease)] hover:border-accent ${langPref === o.value ? "border-badge bg-badge hover:border-badge" : "border-line bg-transparent"}`}
                         onClick={() => setLocalePref(o.value)}
                       >
                         <span>{o.value === "system" ? t("跟随系统") : o.label}</span>
@@ -423,16 +422,16 @@ export default function Settings({
                     {t("默认跟随浏览器语言，可在这里固定为某一种。切换后界面立即生效。")}
                   </p>
                 </div>
-                <div className={styles.setThemeBlock}>
+                <div className="flex flex-col gap-3">
                   <h3 className={ui.setH}>{t("主题")}</h3>
-                  <div className={styles.setThemeCards} role="radiogroup" aria-label={t("主题")}>
+                  <div className="grid grid-cols-[repeat(3,minmax(0,1fr))] gap-3 max-[720px]:grid-cols-1" role="radiogroup" aria-label={t("主题")}>
                     {THEME_OPTIONS.map(({ value, icon }) => (
                       <button
                         key={value}
                         type="button"
                         role="radio"
                         aria-checked={ds.theme === value}
-                        className={`${styles.setThemeCard}${ds.theme === value ? ` ${styles.isActive}` : ""}`}
+                        className={`flex min-w-0 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border px-2 py-4 text-md leading-normal text-ink transition-colors duration-[var(--tree-duration)] ease-[var(--tree-ease)] hover:border-accent ${ds.theme === value ? "border-badge bg-badge hover:border-badge" : "border-line bg-transparent"}`}
                         onClick={() => ds.handleThemeChange(value)}
                         title={themeTitle[value]}
                       >
@@ -443,18 +442,19 @@ export default function Settings({
                   </div>
                   <p className={ui.setNote}>{t("跟随系统时随系统外观切换，无需 JS 监听。")}</p>
                 </div>
-                <div className={styles.setGeneralBlock}>
+                <div className="flex flex-col gap-2 border-t border-line pt-4">
                   <h3 className={ui.setH}>{t("续跑")}</h3>
-                  <label className={`${styles.setToggleRow}${!online || !ds.defaults || ds.defaultsSaving ? ` ${styles.isDisabled}` : ""}`}>
+                  <label className={`flex min-w-0 items-start gap-2 ${!online || !ds.defaults || ds.defaultsSaving ? "cursor-default opacity-60" : "cursor-pointer"}`}>
                     <input
+                      className="mt-[2px] size-4 shrink-0 accent-[var(--tree-accent)]"
                       type="checkbox"
                       checked={!!ds.defaults?.llmJudgeContinue}
                       disabled={!online || !ds.defaults || ds.defaultsSaving}
                       onChange={(e) => void ds.handleLLMJudgeToggle(e.target.checked)}
                       aria-label={t("LLM 判定未完工续跑")}
                     />
-                    <span className={styles.setToggleText}>
-                      <span className={styles.setToggleTitle}>{t("LLM 判定未完工续跑（实验性）")}</span>
+                    <span className="flex min-w-0 flex-col gap-[2px]">
+                      <span className="text-sm text-ink">{t("LLM 判定未完工续跑（实验性）")}</span>
                       <span className={ui.setNote}>
                         {t("默认关闭。关闭时只按确定性信号续跑（冒号结尾、输出截断、空正文、未知工具提示）；打开后模型零工具调用收尾时还会额外用本 turn 同款模型判断是否烂尾并自动续跑，每轮多一次模型调用，仅在需要时手动打开。")}
                       </span>
@@ -462,36 +462,38 @@ export default function Settings({
                   </label>
                   {ds.defaultsError !== "" && <div className={ui.setError}>{ds.defaultsError}</div>}
                 </div>
-                <div className={styles.setGeneralBlock}>
+                <div className="flex flex-col gap-2 border-t border-line pt-4">
                   <h3 className={ui.setH}>{t("思考强度")}</h3>
-                  <label className={`${styles.setToggleRow}${!online || !ds.defaults || ds.defaultsSaving ? ` ${styles.isDisabled}` : ""}`}>
+                  <label className={`flex min-w-0 items-start gap-2 ${!online || !ds.defaults || ds.defaultsSaving ? "cursor-default opacity-60" : "cursor-pointer"}`}>
                     <input
+                      className="mt-[2px] size-4 shrink-0 accent-[var(--tree-accent)]"
                       type="checkbox"
                       checked={!!ds.defaults?.autoThinkingEffort}
                       disabled={!online || !ds.defaults || ds.defaultsSaving}
                       onChange={(e) => void ds.handleAutoThinkingEffortToggle(e.target.checked)}
                       aria-label={t("每 turn 自动判定思考强度")}
                     />
-                    <span className={styles.setToggleText}>
-                      <span className={styles.setToggleTitle}>{t("每 turn 自动判定思考强度")}</span>
+                    <span className="flex min-w-0 flex-col gap-[2px]">
+                      <span className="text-sm text-ink">{t("每 turn 自动判定思考强度")}</span>
                       <span className={ui.setNote}>
                         {t("默认关闭。开启后每 turn 开始时用 worker 模型按最后一条用户消息自动判定本轮思考强度，并覆盖底栏所选档位（不改底栏设置）；每 turn 多一次判官模型调用，仅本 turn 生效。")}
                       </span>
                     </span>
                   </label>
                 </div>
-                <div className={styles.setGeneralBlock}>
+                <div className="flex flex-col gap-2 border-t border-line pt-4">
                   <h3 className={ui.setH}>{t("自动重试")}</h3>
-                  <label className={`${styles.setToggleRow}${!online || !ds.defaults || ds.defaultsSaving ? ` ${styles.isDisabled}` : ""}`}>
+                  <label className={`flex min-w-0 items-start gap-2 ${!online || !ds.defaults || ds.defaultsSaving ? "cursor-default opacity-60" : "cursor-pointer"}`}>
                     <input
+                      className="mt-[2px] size-4 shrink-0 accent-[var(--tree-accent)]"
                       type="checkbox"
                       checked={ds.defaults?.retryEnabled !== false}
                       disabled={!online || !ds.defaults || ds.defaultsSaving}
                       onChange={(e) => void ds.handleRetryToggle(e.target.checked)}
                       aria-label={t("自动重试可恢复错误")}
                     />
-                    <span className={styles.setToggleText}>
-                      <span className={styles.setToggleTitle}>{t("自动重试可恢复错误")}</span>
+                    <span className="flex min-w-0 flex-col gap-[2px]">
+                      <span className="text-sm text-ink">{t("自动重试可恢复错误")}</span>
                       <span className={ui.setNote}>
                         {t("默认开启。API 调用遇到可恢复错误（断网、超时、限流、5xx）时按指数退避自动重试，最多 20 次、单次等待封顶 8 秒，遵循服务端 Retry-After 且超上限直接失败；重试期间底栏显示进度，可随时停止。次数与等待可在 config.toml 的 [defaults] 调整。")}
                       </span>

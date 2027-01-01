@@ -6,7 +6,7 @@ import { log } from "../../log";
 import type { GitRemote } from "../../types";
 import { copyText } from "../../utils/clipboard";
 import { ConfirmBar, Hint, OpError, RefreshButton, useGitOp } from "./shared";
-import styles from "./git.module.css";
+import { gitUi as styles } from "./gitUi";
 
 // 「远端」页：添加表单 + 远端列表（fetch/push 地址分列，push 与 fetch 相同则只显示一条）。
 export default function RemotesPage({
@@ -79,7 +79,7 @@ export default function RemotesPage({
           const pushUrl = r.pushUrl ?? "";
           const pushDistinct = pushUrl !== "" && pushUrl !== fetchUrl;
           return (
-            <div className={`${styles.gvRow} ${styles.gvCardRow}`} key={r.name}>
+            <div className={styles.gvCardRow} key={r.name}>
               <div className={styles.gvCardTop}>
                 <span className={styles.gvCardTitle}>{r.name}</span>
                 <span className={styles.gvToolbarSpacer} />
@@ -88,7 +88,7 @@ export default function RemotesPage({
                 </button>
                 <button
                   type="button"
-                  className={`${styles.gvBtn} ${styles.isDanger}`}
+                  className={styles.gvBtnDanger}
                   disabled={busy}
                   onClick={() => setPendingRemove(r.name)}
                 >
@@ -98,7 +98,7 @@ export default function RemotesPage({
               <div className={styles.gvCardDetail}>
                 {fetchUrl !== "" ? (
                   <>
-                    <span className={`${styles.gvCardSub} ${styles.gvCardEllipsis}`} title={fetchUrl}>
+                    <span className={styles.gvCardSubEllipsis} title={fetchUrl}>
                       ↓ {fetchUrl}
                     </span>
                     <button type="button" className={styles.gvBtn} onClick={() => copyUrl(fetchUrl)}>
@@ -109,7 +109,7 @@ export default function RemotesPage({
               </div>
               {pushDistinct ? (
                 <div className={styles.gvCardDetail}>
-                  <span className={`${styles.gvCardSub} ${styles.gvCardEllipsis}`} title={pushUrl}>
+                  <span className={styles.gvCardSubEllipsis} title={pushUrl}>
                     ↑ {pushUrl}
                   </span>
                   <button type="button" className={styles.gvBtn} onClick={() => copyUrl(pushUrl)}>
@@ -125,7 +125,7 @@ export default function RemotesPage({
   };
 
   return (
-    <div className={`${styles.gvPane} ${styles.gvPaneFull}`}>
+    <div className={styles.gvPaneFull}>
       <div className={styles.gvToolbar}>
         <span className={styles.gvToolbarTitle}>{t("远端")}</span>
         <button type="button" className={styles.gvBtn} disabled={busy} onClick={() => setFormOpen(true)}>
@@ -193,7 +193,7 @@ export default function RemotesPage({
           </button>
           <button
             type="button"
-            className={`${styles.gvBtn} ${styles.isDangerSolid}`}
+            className={styles.gvBtnDangerSolid}
             disabled={busy}
             onClick={() => {
               const target = pendingRemove;

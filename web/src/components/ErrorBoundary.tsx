@@ -3,8 +3,8 @@ import { t } from "../i18n";
 import { log } from "../log";
 import { isChunkLoadError, tryBuildReload } from "../utils/webBuild";
 import PixelTree from "./PixelTree";
-import ui from "./ui.module.css";
-import shellStyles from "./shell.module.css";
+import { ui } from "./primitives";
+import { shell } from "./shellClasses";
 
 interface BoundaryState {
   error: Error | null;
@@ -29,13 +29,13 @@ export default class ErrorBoundary extends Component<{ children: ReactNode }, Bo
   render(): ReactNode {
     if (this.state.error != null) {
       return (
-        <div className={shellStyles.brandEmpty} role="alert" style={{ padding: 24 }}>
+        <div className={shell.brandEmpty} role="alert" style={{ padding: 24 }}>
           <div className={ui.setRow}>
-            <span className={shellStyles.brandMark} aria-hidden="true"><PixelTree kind="oak" scale={1.5} /></span>
+            <span className={shell.brandMark} aria-hidden="true"><PixelTree kind="oak" scale={1.5} /></span>
             <span className={ui.setH}>TreeAgent</span>
           </div>
           <p>{this.state.chunkFailed ? t("界面已更新，请点重新加载") : t("界面出了点问题，已记录到日志。")}</p>
-          <p className={shellStyles.brandEmptyDetail}>{this.state.error.message}</p>
+          <p className={shell.brandEmptyDetail}>{this.state.error.message}</p>
           <button type="button" className={ui.btnGhost} onClick={() => window.location.reload()}>
             {t("重新加载")}
           </button>

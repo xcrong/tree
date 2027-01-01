@@ -3,7 +3,7 @@
 // 左上受光 + 抖动噪点 + 轮廓压暗 + 树干竖纹，而不是加色。
 // 色一律走 --tree-px-*（本组件禁裸 hex）；几何与色在模块级预计算，组件只拼 SVG。
 import type { CSSProperties } from "react";
-import streamStyles from "./stream.module.css";
+import { stream } from "./streamClasses";
 
 export type TreeKind = "sprout" | "sapling" | "oak";
 export type TreeState = "normal" | "fruit" | "bare";
@@ -167,9 +167,9 @@ function build(kind: TreeKind, state: TreeState, seed: number): Built {
 
   // 冠按高度分 5 带：b0 最贴地（最早出现），b4 最顶（最后出现）；
   // 显式列表而非模板拼键，让 check-css 能逐键对账 module 导出。
-  const bands = [streamStyles.pxB0, streamStyles.pxB1, streamStyles.pxB2, streamStyles.pxB3, streamStyles.pxB4];
+  const bands = [stream.pxB0, stream.pxB1, stream.pxB2, stream.pxB3, stream.pxB4];
   const phase = (y: number): string => {
-    if (y >= trunkTop) return streamStyles.pxStem;
+    if (y >= trunkTop) return stream.pxStem;
     const rel = trunkTop <= 1 ? 0 : y / (trunkTop - 1);
     const band = Math.max(0, 4 - Math.floor(rel * 5));
     return bands[Math.min(4, band)];
@@ -224,7 +224,7 @@ export default function PixelTree({
   const { w, h, px } = build(kind, state, seed ?? MASKS[kind].seed);
   return (
     <svg
-      className={streamStyles.pixelTree}
+      className={stream.pixelTree}
       viewBox={`0 0 ${w} ${h}`}
       width={w * scale}
       height={h * scale}

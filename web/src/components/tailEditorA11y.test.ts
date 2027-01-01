@@ -20,7 +20,10 @@ function fakeEl(): { el: A11yElement; attrs: Map<string, string> } {
 
 describe("editorComboboxAttrs", () => {
   test("静态 combobox 语义齐备，无菜单时 expanded 默认 false", () => {
-    expect(editorComboboxAttrs("help-1")).toEqual({
+    const attrs = editorComboboxAttrs("help-1");
+    // class 是 streamClasses 的 tailEditor 常量：标记类 tail-editor + 工具类串。
+    expect(attrs.class.startsWith("tail-editor ")).toBe(true);
+    expect({ ...attrs, class: "tail-editor" }).toEqual({
       class: "tail-editor",
       "aria-label": "Thread 编辑器",
       role: "combobox",

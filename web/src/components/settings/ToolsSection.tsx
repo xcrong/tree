@@ -7,8 +7,7 @@ import { getToolsState, setToolsDisabled, toErrorMessage } from "../../api/clien
 import { useT } from "../../i18n";
 import { log } from "../../log";
 import type { ToolInfo, ToolsState } from "../../types";
-import styles from "./settings.module.css";
-import ui from "../ui.module.css";
+import { ui } from "../primitives";
 
 const DESC_LIMIT = 140;
 
@@ -17,7 +16,7 @@ function ToolDescription({ text }: { text: string }) {
   const [expanded, setExpanded] = useState(false);
   const isLong = text.length > DESC_LIMIT;
   return (
-    <div className={styles.setMeta}>
+    <div className="text-xs text-dim [overflow-wrap:anywhere]">
       {isLong && !expanded ? `${text.slice(0, DESC_LIMIT)}…` : text}
       {isLong ? (
         <>
@@ -112,9 +111,10 @@ export default function ToolsSection({ online }: { online: boolean }) {
             <div className={ui.setList}>
               {shownState.tools.map((tool) => (
                 <div className={ui.setCard} key={tool.name}>
-                  <div className={styles.setCardHead}>
-                    <label className={`${styles.setToggleRow}${!online || saving ? ` ${styles.isDisabled}` : ""}`}>
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <label className={`flex min-w-0 items-start gap-2 ${!online || saving ? "cursor-default opacity-60" : "cursor-pointer"}`}>
                       <input
+                        className="mt-[2px] size-4 shrink-0 accent-[var(--tree-accent)]"
                         type="checkbox"
                         role="switch"
                         checked={!tool.disabled}
@@ -122,8 +122,8 @@ export default function ToolsSection({ online }: { online: boolean }) {
                         aria-label={t("切换工具 {name}", { name: tool.name })}
                         onChange={() => void toggle(tool, !tool.disabled)}
                       />
-                      <span className={styles.setToggleText}>
-                        <span className={`${styles.setToggleTitle} ${ui.setMono}`}>{tool.name}</span>
+                      <span className="flex min-w-0 flex-col gap-[2px]">
+                        <span className={`text-sm text-ink ${ui.setMono}`}>{tool.name}</span>
                       </span>
                     </label>
                     {tool.readOnly ? (

@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { GitFileDiff } from "../../types";
 import { useT } from "../../i18n";
 import { useOpenFile } from "../openFile";
-import styles from "./git.module.css";
+import { gitUi as styles } from "./gitUi";
 import { Hint } from "./shared";
 
 // 差异行渲染（「更改」与「历史」两页共用）：行号双列 + 文本，hunk 头右侧可挂操作钮。
@@ -20,7 +20,16 @@ function ImageSide({ label, url }: { label: string; url: string }) {
   return (
     <div className={styles.gvImagePanel}>
       <div className={styles.gvImageLabel}>{label}</div>
-      <div className={styles.gvImageCanvas}>
+      {/* 棋盘底：透明像素可辨；渐变串走内联 style，不进工具类（任意值过长且色值仍走 token）。 */}
+      <div
+        className={styles.gvImageCanvas}
+        style={{
+          backgroundImage:
+            "linear-gradient(45deg, var(--tree-bg-hover) 25%, transparent 25%, transparent 75%, var(--tree-bg-hover) 75%), linear-gradient(45deg, var(--tree-bg-hover) 25%, transparent 25%, transparent 75%, var(--tree-bg-hover) 75%)",
+          backgroundPosition: "0 0, 8px 8px",
+          backgroundSize: "16px 16px",
+        }}
+      >
         {failed ? (
           <span className={styles.gvImageError}>{t("图片加载失败")}</span>
         ) : (
@@ -74,15 +83,15 @@ export function DiffBody({
   if (file.binary) return <Hint text={t("二进制文件")} />;
   if (file.lines.length === 0) return <Hint text={t("无文本更改")} />;
   return (
-    <div className={wrap ? `${styles.gvDiff} ${styles.isWrap}` : styles.gvDiff}>
+    <div className={wrap ? styles.gvDiffWrap : styles.gvDiff}>
       {file.lines.map((ln, i) => {
         if (ln.kind === "hunk") {
           const index = ln.hunkIndex;
           return (
-            <div className={`${styles.gvDiffRow} ${styles.isHunk}`} key={i} title={hunkTitle}>
+            <div className={`${wrap ? styles.gvDiffRowWrap : styles.gvDiffRow} ${styles.isHunk}`} key={i} title={hunkTitle}>
               <span className={styles.gvDiffGutter} />
               <span className={styles.gvDiffGutter} />
-              <span className={`${styles.gvDiffText} ${styles.gvDiffHunkText}`}>{ln.text || " "}</span>
+              <span className={`${wrap ? styles.gvDiffTextWrap : styles.gvDiffText} ${styles.gvDiffHunkText}`}>{ln.text || " "}</span>
               {hunkAction && index !== undefined ? (
                 <button
                   type="button"
@@ -99,7 +108,7 @@ export function DiffBody({
         const tone = ln.kind === "add" ? ` ${styles.isAdd}` : ln.kind === "del" ? ` ${styles.isDel}` : "";
         const textTone = ln.kind === "add" ? ` ${styles.gitAdd}` : ln.kind === "del" ? ` ${styles.gitDel}` : "";
         return (
-          <div className={`${styles.gvDiffRow}${tone}`} key={i}>
+          <div className={`${wrap ? styles.gvDiffRowWrap : styles.gvDiffRow}${tone}`} key={i}>
             <span className={styles.gvDiffGutter}>{ln.oldLn ?? ""}</span>
             {openCtx && filePath && ln.newLn !== undefined && ln.kind !== "del" ? (
               <button
@@ -113,7 +122,7 @@ export function DiffBody({
             ) : (
               <span className={styles.gvDiffGutter}>{ln.newLn ?? ""}</span>
             )}
-            <span className={`${styles.gvDiffText}${textTone}`}>{ln.text || " "}</span>
+            <span className={`${wrap ? styles.gvDiffTextWrap : styles.gvDiffText}${textTone}`}>{ln.text || " "}</span>
           </div>
         );
       })}

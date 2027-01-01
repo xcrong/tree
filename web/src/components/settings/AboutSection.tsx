@@ -5,8 +5,7 @@ import { fetchVersion } from "../../api/client";
 import { useT } from "../../i18n";
 import type { VersionInfo } from "../../types";
 import PixelTree from "../PixelTree";
-import styles from "./settings.module.css";
-import ui from "../ui.module.css";
+import { ui } from "../primitives";
 
 const REPO = "https://github.com/xcrong/tree";
 
@@ -63,18 +62,18 @@ export default function AboutSection({ online }: { online: boolean }) {
   return (
     <>
       <section className={ui.setSection} aria-label={t("关于 TreeAgent")}>
-        <div className={styles.aboutHero}>
-          <span className={styles.aboutHeroMark} aria-hidden="true">
+        <div className="flex items-center gap-4 rounded-xl border border-line bg-panel p-4 max-[720px]:flex-col max-[720px]:items-start">
+          <span className="inline-flex size-[72px] shrink-0 items-center justify-center rounded-lg bg-badge" aria-hidden="true">
             <PixelTree kind="oak" scale={2.2} />
           </span>
-          <div className={styles.aboutHeroText}>
-            <div className={styles.aboutHeroName}>
+          <div className="flex min-w-0 flex-col gap-[2px]">
+            <div className="flex flex-wrap items-center gap-2 text-lg font-bold tracking-[0.02em]">
               <span>TreeAgent</span>
               <span className={`${ui.badge} ${ui.isNeutral} ${ui.setMono}`}>tree</span>
               <span className={`${statusCls} ${ui.setMono}`}>v{current}</span>
             </div>
-            <div className={styles.aboutHeroTagline}>World is a Tree.</div>
-            <p className={styles.aboutHeroDesc}>
+            <div className="text-sm text-dim">World is a Tree.</div>
+            <p className="mt-1 mb-0 text-xs leading-[1.6] text-dim">
               {t("自托管、浏览器里的编码智能体工作台：Branch → Thread → SubThread 分层委派，Go 后端内嵌 React 前端，单二进制即可本地或服务器上运行。")}
             </p>
           </div>
@@ -86,30 +85,30 @@ export default function AboutSection({ online }: { online: boolean }) {
           <h3 className={ui.setH}>{t("版本")}</h3>
         </div>
         <div className={ui.setCard}>
-          <div className={styles.aboutKv}>
-            <span className={styles.aboutKvKey}>{t("当前版本")}</span>
-            <span className={`${styles.aboutKvVal} ${ui.setMono}`}>{current}</span>
+          <div className="flex min-w-0 items-baseline gap-3 border-t border-dashed border-line py-[6px] text-xs first:border-t-0">
+            <span className="flex-[0_0_88px] text-dim">{t("当前版本")}</span>
+            <span className={`min-w-0 flex-1 text-ink [word-break:break-word] ${ui.setMono}`}>{current}</span>
           </div>
           {latest && (
-            <div className={styles.aboutKv}>
-              <span className={styles.aboutKvKey}>{t("最新版本")}</span>
-              <span className={`${styles.aboutKvVal} ${ui.setMono}`}>{latest}</span>
+            <div className="flex min-w-0 items-baseline gap-3 border-t border-dashed border-line py-[6px] text-xs first:border-t-0">
+              <span className="flex-[0_0_88px] text-dim">{t("最新版本")}</span>
+              <span className={`min-w-0 flex-1 text-ink [word-break:break-word] ${ui.setMono}`}>{latest}</span>
             </div>
           )}
           {date && (
-            <div className={styles.aboutKv}>
-              <span className={styles.aboutKvKey}>{t("发布时间")}</span>
-              <span className={`${styles.aboutKvVal} ${ui.setMono}`}>{date}</span>
+            <div className="flex min-w-0 items-baseline gap-3 border-t border-dashed border-line py-[6px] text-xs first:border-t-0">
+              <span className="flex-[0_0_88px] text-dim">{t("发布时间")}</span>
+              <span className={`min-w-0 flex-1 text-ink [word-break:break-word] ${ui.setMono}`}>{date}</span>
             </div>
           )}
-          <div className={styles.aboutKv}>
-            <span className={styles.aboutKvKey}>{t("更新状态")}</span>
-            <span className={styles.aboutKvVal}>{status}</span>
+          <div className="flex min-w-0 items-baseline gap-3 border-t border-dashed border-line py-[6px] text-xs first:border-t-0">
+            <span className="flex-[0_0_88px] text-dim">{t("更新状态")}</span>
+            <span className="min-w-0 flex-1 text-ink [word-break:break-word]">{status}</span>
           </div>
           {(info?.releaseName || info?.releaseBody) && (
-            <div className={styles.setFetch}>
-              {info.releaseName && <div className={styles.setId}>{info.releaseName}</div>}
-              {info.releaseBody && <pre className={styles.aboutNotes}>{info.releaseBody}</pre>}
+            <div className="flex min-w-0 flex-col gap-2 border-t border-dashed border-line pt-2">
+              {info.releaseName && <div className="text-sm font-semibold [overflow-wrap:anywhere]">{info.releaseName}</div>}
+              {info.releaseBody && <pre className="m-0 max-h-[180px] overflow-y-auto rounded-md border border-line bg-base p-2 text-xs whitespace-pre-wrap text-ink [word-break:break-word]">{info.releaseBody}</pre>}
               {info.releaseURL && (
                 <div className={ui.setRow}>
                   <a className={ui.btnGhost} href={info.releaseURL} target="_blank" rel="noopener noreferrer" style={{ textDecoration: "none" }}>
@@ -126,11 +125,11 @@ export default function AboutSection({ online }: { online: boolean }) {
         <div className={ui.setSectionHead}>
           <h3 className={ui.setH}>{t("链接")}</h3>
         </div>
-        <div className={styles.aboutLinks}>
+        <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2 max-[720px]:grid-cols-1">
           {links.map((l) => (
-            <a key={l.label} className={styles.aboutLink} href={l.href} target="_blank" rel="noopener noreferrer">
-              <span className={styles.aboutLinkTitle}>{l.label}</span>
-              <span className={styles.aboutLinkDesc}>{l.desc}</span>
+            <a key={l.label} className="flex min-w-0 flex-col gap-[2px] rounded-lg border border-line bg-panel px-3 py-2 [text-decoration-line:none] hover:border-accent hover:bg-accent-soft" href={l.href} target="_blank" rel="noopener noreferrer">
+              <span className="text-sm font-semibold text-ink">{l.label}</span>
+              <span className="text-xs text-dim [overflow-wrap:anywhere]">{l.desc}</span>
             </a>
           ))}
         </div>
@@ -142,9 +141,9 @@ export default function AboutSection({ online }: { online: boolean }) {
         </div>
         <div className={ui.setCard}>
           {stack.map((s) => (
-            <div className={styles.aboutKv} key={s.k}>
-              <span className={styles.aboutKvKey}>{s.k}</span>
-              <span className={styles.aboutKvVal}>{s.v}</span>
+            <div className="flex min-w-0 items-baseline gap-3 border-t border-dashed border-line py-[6px] text-xs first:border-t-0" key={s.k}>
+              <span className="flex-[0_0_88px] text-dim">{s.k}</span>
+              <span className="min-w-0 flex-1 text-ink [word-break:break-word]">{s.v}</span>
             </div>
           ))}
         </div>

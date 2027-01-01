@@ -1,5 +1,4 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import styles from "./CommentsRail.module.css";
 import type { CommentInfo } from "../types";
 import { useT } from "../i18n";
 import { useCommentsContext } from "./CommentsContext";
@@ -44,6 +43,43 @@ interface Measure {
 
 const INITIAL: Measure = { mode: "hidden", wrapWidth: 0, svgHeight: 0, positions: new Map(), lines: [], floatPos: null };
 const EMPTY_COMMENTS: CommentInfo[] = [];
+
+// Tailwind 工具类（原 CommentsRail.module.css 迁移）：取值经 @theme inline 映射 --tree-* token。
+// 卡片激活/浮卡是完整串（不靠生成序压基座）；引线 stroke/fill 走 path 内联 style；
+// ::highlight() 是全局伪元素、无元素可挂工具类，用 <style> 兜底（见文件尾渲染处）。
+const TRANS = "transition duration-[var(--tree-duration)] ease-[var(--tree-ease)]";
+const CARD_BASE =
+  "flex w-full flex-col gap-2 p-3 border rounded-lg bg-panel cursor-default pointer-events-auto " + TRANS;
+const CARD_CLS = `absolute left-0 ${CARD_BASE} border-line shadow-md hover:border-accent-line`;
+const CARD_ACTIVE_CLS = `absolute left-0 ${CARD_BASE} border-accent shadow-[0_0_0_2px_var(--tree-accent-soft-bg)] hover:border-accent`;
+const CARD_FLOAT_CLS = `static ${CARD_BASE} border-line shadow-md hover:border-accent-line`;
+const CARD_FLOAT_ACTIVE_CLS = `static ${CARD_BASE} border-accent shadow-[0_0_0_2px_var(--tree-accent-soft-bg)] hover:border-accent`;
+const CARD_MAIN_CLS =
+  "m-0 flex w-full cursor-pointer flex-col gap-2 border-none bg-transparent p-0 text-left font-[inherit] text-[length:inherit] leading-[inherit] [font-weight:inherit] text-inherit focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2";
+const EXCERPT_CLS =
+  "line-clamp-2 border-l-[3px] border-accent-line pl-2 text-xs leading-[1.5] break-words whitespace-pre-wrap text-ink-2";
+const ACTION_BASE =
+  "cursor-pointer rounded-sm border-none bg-transparent px-1 py-[2px] text-xs leading-[normal] " +
+  TRANS +
+  " hover:bg-hover disabled:cursor-default disabled:opacity-45";
+const ACTION_CLS = `${ACTION_BASE} text-accent`;
+const ACTION_DANGER_CLS = `${ACTION_BASE} text-danger`;
+
+// CSS Custom Highlight API 源文高亮三档（src/active/resolved）：颜色字面 rgba 不依赖
+// ::highlight() 对自定义属性的支持；深色走 data-theme="dark" 与系统深色回落两条，与 tokens 同口径。
+const COMMENT_HIGHLIGHT_CSS = `
+::highlight(tree-comment-src) { background-color: rgba(37, 99, 217, 0.32); text-decoration-line: underline; text-decoration-color: rgba(37, 99, 217, 0.9); text-decoration-thickness: 2px; }
+::highlight(tree-comment-active) { background-color: rgba(37, 99, 217, 0.55); text-decoration-line: underline; text-decoration-color: rgba(37, 99, 217, 1); text-decoration-thickness: 2px; }
+::highlight(tree-comment-resolved) { background-color: rgba(37, 99, 217, 0.2); text-decoration-line: underline; text-decoration-style: dashed; text-decoration-color: rgba(37, 99, 217, 0.75); text-decoration-thickness: 2px; }
+html[data-theme="dark"] ::highlight(tree-comment-src) { background-color: rgba(107, 155, 255, 0.6); color: rgba(255, 255, 255, 1); text-decoration-color: rgba(139, 176, 255, 1); text-decoration-thickness: 3px; }
+html[data-theme="dark"] ::highlight(tree-comment-active) { background-color: rgba(107, 155, 255, 0.72); color: rgba(255, 255, 255, 1); text-decoration-color: rgba(150, 185, 255, 1); text-decoration-thickness: 3px; }
+html[data-theme="dark"] ::highlight(tree-comment-resolved) { background-color: rgba(107, 155, 255, 0.42); text-decoration-color: rgba(139, 176, 255, 0.9); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) ::highlight(tree-comment-src) { background-color: rgba(107, 155, 255, 0.6); color: rgba(255, 255, 255, 1); text-decoration-color: rgba(139, 176, 255, 1); text-decoration-thickness: 3px; }
+  :root:not([data-theme="light"]):not([data-theme="dark"]) ::highlight(tree-comment-active) { background-color: rgba(107, 155, 255, 0.72); color: rgba(255, 255, 255, 1); text-decoration-color: rgba(150, 185, 255, 1); text-decoration-thickness: 3px; }
+  :root:not([data-theme="light"]):not([data-theme="dark"]) ::highlight(tree-comment-resolved) { background-color: rgba(107, 155, 255, 0.42); text-decoration-color: rgba(139, 176, 255, 0.9); }
+}
+`;
 
 function signatureOf(m: Measure): string {
   const pos = Array.from(m.positions, ([id, y]) => `${id}:${Math.round(y * 2) / 2}`).join(",");
@@ -261,7 +297,7 @@ function CommentsRail({
         }
       }
     });
-    for (const el of rail.querySelectorAll<HTMLElement>(`.${styles.commentCard}[data-comment-id]`)) ro.observe(el);
+    for (const el of rail.querySelectorAll<HTMLElement>("[data-comment-id]")) ro.observe(el);
     return () => ro.disconnect();
   }, [cardIdsSig, railMode]);
 
@@ -274,7 +310,7 @@ function CommentsRail({
       const sel = window.getSelection();
       if (sel && !sel.isCollapsed) return;
       const target = ev.target instanceof Element ? ev.target : null;
-      if (target?.closest(`.${styles.commentsFloat}`) || target?.closest(`.${styles.commentsRail}`)) return;
+      if (target?.closest("[data-comments-float]") || target?.closest("[data-comments-rail]")) return;
       const hit = hitCommentAnchor(comments, ev.clientX, ev.clientY);
       if (hit !== null) ctx.setActiveId(hit === ctx.activeId ? null : hit);
       else if (ctx.activeId !== null) ctx.setActiveId(null);
@@ -301,7 +337,8 @@ function CommentsRail({
     clearCommentHighlights();
   }, []);
 
-  if (!ctx || measure.mode === "hidden") return null;
+  // 高亮样式须在 hidden 时也在场（源文高亮独立于栏位显隐），故不 return null。
+  if (!ctx || measure.mode === "hidden") return <style>{COMMENT_HIGHLIGHT_CSS}</style>;
 
   // pending 回源与 label 跳转统一在 BlockStream（边注栏/浮卡之外仍可回源）。
   const handleCardClick = (c: CommentInfo) => {
@@ -329,20 +366,20 @@ function CommentsRail({
     }
   };
 
-  const renderCard = (c: CommentInfo, style?: CSSProperties) => (
+  const renderCard = (c: CommentInfo, style?: CSSProperties, floating = false) => (
     <div
       key={c.id}
       data-comment-id={c.id}
-      className={`${styles.commentCard}${c.status === "resolved" ? ` ${styles.isResolved}` : ""}${c.id === activeId ? ` ${styles.isActive}` : ""}`}
+      className={`${floating ? (c.id === activeId ? CARD_FLOAT_ACTIVE_CLS : CARD_FLOAT_CLS) : c.id === activeId ? CARD_ACTIVE_CLS : CARD_CLS}${c.status === "resolved" ? " opacity-95" : ""}`}
       style={style}
     >
       {/* 跳转做成卡片主区按钮、动作按钮同级：div role=button 内嵌 button 会让
           键盘 Space/Enter 被父层 preventDefault 抢走，操作按钮无法键盘触达。 */}
       {editingId === c.id ? (
-        <div className={styles.commentCardMain}>
-          <span className={styles.commentExcerpt}>{commentExcerptDisplay(c.excerpt)}</span>
+        <div className={CARD_MAIN_CLS}>
+          <span className={EXCERPT_CLS}>{commentExcerptDisplay(c.excerpt)}</span>
           <textarea
-            className={styles.commentEditInput}
+            className="min-h-[56px] w-full resize-y rounded-md border border-line bg-code-block p-2 font-[inherit] text-sm leading-[1.6] text-ink focus:border-accent focus:shadow-[var(--tree-focus-ring)] focus:outline-none"
             value={editDraft}
             autoFocus
             rows={3}
@@ -359,36 +396,36 @@ function CommentsRail({
           />
         </div>
       ) : (
-        <button type="button" className={styles.commentCardMain} title={c.excerpt} onClick={() => handleCardClick(c)}>
-          <span className={styles.commentExcerpt}>{commentExcerptDisplay(c.excerpt)}</span>
-          <span className={styles.commentBody}>{c.body}</span>
+        <button type="button" className={CARD_MAIN_CLS} title={c.excerpt} onClick={() => handleCardClick(c)}>
+          <span className={EXCERPT_CLS}>{commentExcerptDisplay(c.excerpt)}</span>
+          <span className="text-sm leading-[1.6] break-words whitespace-pre-wrap text-ink">{c.body}</span>
         </button>
       )}
-      <div className={styles.commentMeta}>
-        <span className={styles.commentTime}>{timeText(c.createdAt)}</span>
-        <span className={styles.commentActions}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-2xs leading-[normal] text-faint">{timeText(c.createdAt)}</span>
+        <span className="inline-flex items-center gap-1">
           {editingId === c.id ? (
             <>
               <button
                 type="button"
-                className={styles.commentAction}
+                className={ACTION_CLS}
                 disabled={editSaving || editDraft.trim() === ""}
                 onClick={() => void saveEdit(c.id)}
               >
                 {editSaving ? t("保存中…") : t("保存")}
               </button>
-              <button type="button" className={styles.commentAction} disabled={editSaving} onClick={() => setEditingId(null)}>
+              <button type="button" className={ACTION_CLS} disabled={editSaving} onClick={() => setEditingId(null)}>
                 {t("取消")}
               </button>
             </>
           ) : (
-            <button type="button" className={styles.commentAction} onClick={() => startEdit(c)}>
+            <button type="button" className={ACTION_CLS} onClick={() => startEdit(c)}>
               {t("编辑")}
             </button>
           )}
           <button
             type="button"
-            className={styles.commentAction}
+            className={ACTION_CLS}
             onClick={() =>
               insertQuoteIntoThread(threadId, {
                 text: c.excerpt,
@@ -402,17 +439,17 @@ function CommentsRail({
           </button>
           <button
             type="button"
-            className={styles.commentAction}
+            className={ACTION_CLS}
             onClick={() => void ctx.update(c.id, { status: c.status === "open" ? "resolved" : "open" })}
           >
             {c.status === "open" ? t("已解决") : t("重新打开")}
           </button>
           {confirmId === c.id ? (
-            <span className={styles.commentConfirm}>
+            <span className="inline-flex items-center gap-1 text-2xs leading-[normal] text-ink-2">
               {t("确认删除？")}
               <button
                 type="button"
-                className={`${styles.commentAction} ${styles.isDanger}`}
+                className={ACTION_DANGER_CLS}
                 onClick={() => {
                   setConfirmId(null);
                   void ctx.remove(c.id);
@@ -420,12 +457,12 @@ function CommentsRail({
               >
                 {t("删除")}
               </button>
-              <button type="button" className={styles.commentAction} onClick={() => setConfirmId(null)}>
+              <button type="button" className={ACTION_CLS} onClick={() => setConfirmId(null)}>
                 {t("取消")}
               </button>
             </span>
           ) : (
-            <button type="button" className={styles.commentAction} onClick={() => setConfirmId(c.id)}>
+            <button type="button" className={ACTION_CLS} onClick={() => setConfirmId(c.id)}>
               {t("删除")}
             </button>
           )}
@@ -437,40 +474,57 @@ function CommentsRail({
   // 窄屏浮卡：只显 active 评论的单张卡，贴在其锚点原文下方（点高亮源文开/收）。
   if (measure.mode === "float") {
     const active = activeId === null ? null : comments.find((c) => c.id === activeId) ?? null;
-    if (!active || !measure.floatPos) return null;
+    if (!active || !measure.floatPos) return <style>{COMMENT_HIGHLIGHT_CSS}</style>;
     return (
-      <div
-        className={styles.commentsFloat}
-        style={{ top: measure.floatPos.top, left: measure.floatPos.left, width: measure.floatPos.width }}
-        aria-label={t("边注评论")}
-      >
-        {renderCard(active)}
-      </div>
+      <>
+        <style>{COMMENT_HIGHLIGHT_CSS}</style>
+        <div
+          className="pointer-events-none absolute z-[6]"
+          data-comments-float
+          style={{ top: measure.floatPos.top, left: measure.floatPos.left, width: measure.floatPos.width }}
+          aria-label={t("边注评论")}
+        >
+          {renderCard(active, undefined, true)}
+        </div>
+      </>
     );
   }
 
   return (
-    <div className={styles.commentsRail} ref={railRef} aria-label={t("边注评论")}>
-      {measure.lines.length > 0 && (
-        <svg
-          className={styles.commentsLeaderLines}
-          style={{ left: -RAIL_LEFT, width: measure.wrapWidth }}
-          width={measure.wrapWidth}
-          height={measure.svgHeight}
-          viewBox={`0 0 ${measure.wrapWidth} ${measure.svgHeight}`}
-          aria-hidden="true"
-        >
-          {measure.lines.map((l) => (
-            <path
-              key={l.id}
-              className={l.active ? `${styles.commentLeader} ${styles.isActive}` : styles.commentLeader}
-              d={leaderLinePath(l.x1, l.y1, l.x2, l.y2)}
-            />
-          ))}
-        </svg>
-      )}
-      {comments.filter((c) => measure.positions.has(c.id)).map((c) => renderCard(c, { top: measure.positions.get(c.id) ?? 0 }))}
-    </div>
+    <>
+      <style>{COMMENT_HIGHLIGHT_CSS}</style>
+      <div
+        className="pointer-events-none absolute top-0 left-[876px] z-[5] h-0 w-[280px]"
+        data-comments-rail
+        ref={railRef}
+        aria-label={t("边注评论")}
+      >
+        {measure.lines.length > 0 && (
+          <svg
+            className="pointer-events-none absolute top-0 overflow-visible"
+            style={{ left: -RAIL_LEFT, width: measure.wrapWidth }}
+            width={measure.wrapWidth}
+            height={measure.svgHeight}
+            viewBox={`0 0 ${measure.wrapWidth} ${measure.svgHeight}`}
+            aria-hidden="true"
+          >
+            {measure.lines.map((l) => (
+              <path
+                key={l.id}
+                style={{
+                  fill: "none",
+                  stroke: l.active ? "var(--tree-accent)" : "var(--tree-text-faint)",
+                  strokeWidth: l.active ? 2.25 : 1.25,
+                  opacity: l.active ? 1 : 0.55,
+                }}
+                d={leaderLinePath(l.x1, l.y1, l.x2, l.y2)}
+              />
+            ))}
+          </svg>
+        )}
+        {comments.filter((c) => measure.positions.has(c.id)).map((c) => renderCard(c, { top: measure.positions.get(c.id) ?? 0 }))}
+      </div>
+    </>
   );
 }
 

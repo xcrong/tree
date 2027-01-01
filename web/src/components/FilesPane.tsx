@@ -4,7 +4,6 @@ import { FILES_PANE_WIDTH_KEY, readString, writeString } from "../utils/appStora
 import FilePane from "./FilePane";
 import { useIsCompact } from "./git/shared";
 import { Icon } from "./icons";
-import styles from "./FilesPane.module.css";
 import WorkspaceFiles from "./WorkspaceFiles";
 
 // VS Code 式文件分栏：左侧工作区树 + 可拖拽分隔条 + 右侧只读预览，整块占满「文件」Tab 主区。
@@ -72,9 +71,9 @@ export default function FilesPane({
   }, [paneWidth]);
 
   return (
-    <div className={styles.filesPane}>
+    <div className="flex min-h-0 min-w-0 flex-1 bg-base">
       <aside
-        className={styles.filesPaneTree}
+        className="min-h-0 min-w-0 flex-none border-r border-line bg-panel max-[720px]:min-w-[110px]"
         style={compact ? { width: "38%" } : { width: paneWidth }}
       >
         <WorkspaceFiles
@@ -87,7 +86,7 @@ export default function FilesPane({
       </aside>
       {compact ? null : (
         <div
-          className={styles.filesResizer}
+          className="relative z-[5] mx-[-4px] flex-[0_0_8px] cursor-ew-resize [touch-action:none] after:absolute after:top-0 after:bottom-0 after:left-[3px] after:w-px after:bg-transparent after:content-[''] hover:after:bg-accent focus-visible:after:bg-accent max-[720px]:hidden"
           role="separator"
           aria-orientation="vertical"
           aria-label={t("调整文件树宽度")}
@@ -106,11 +105,11 @@ export default function FilesPane({
           }}
         />
       )}
-      <section className={styles.filesPaneView}>
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col">
         {selectedPath ? (
           <FilePane key={`${threadId}\n${selectedPath}`} threadId={threadId} path={selectedPath} line={line} endLine={endLine} />
         ) : (
-          <div className={styles.filesPaneEmpty}>
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 text-sm text-dim">
             <Icon name="file" size={28} />
             <span>{t("从左侧选择文件查看")}</span>
           </div>

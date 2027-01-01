@@ -11,8 +11,8 @@ import { useGitGate } from "../../hooks/useGitBusyGate";
 import { log } from "../../log";
 import type { GitChangeStatus } from "../../types";
 import { Icon } from "../icons";
-import styles from "./git.module.css";
-import ui from "../ui.module.css";
+import { gitUi as styles } from "./gitUi";
+import { ui } from "../primitives";
 
 // Git 视图（crossh 风格 6 页）跨页共用的小件：提示、工具条、确认条、状态字形、栏宽拖拽。
 // 窄屏（≤1100px）单列：列表与详情互斥显示、详情带返回钮（与 crossh compact 布局同口径）。

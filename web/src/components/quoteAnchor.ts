@@ -1,5 +1,4 @@
 import type { QuoteAnchor } from "../types";
-import streamStyles from "./stream.module.css";
 
 // 引用锚的采集与定位（纯 DOM 逻辑，无 React）：
 // - 采集：选区 Range + 源块容器 → {seg, block, lead, tail, prefix, suffix}；文本全部在采集端去除空白后存，
@@ -16,14 +15,15 @@ const ANCHOR_SHORT_MAX = ANCHOR_EDGE_MAX * 2;
 const ANCHOR_CTX_MAX = 32;
 
 // 可引用容器（助手正文 / 用户发言）：与 SelectionQuote 的可选范围同一份口径。
-export const QUOTE_HOST_SELECTOR = `.${streamStyles.mdBody}, .${streamStyles.userText}`;
+// 标记类由 streamClasses 常量首词承载（mdBody / userText）。
+export const QUOTE_HOST_SELECTOR = ".md-body, .user-text";
 // 容器里不属于正文的文本：按钮文字、KaTeX 的 MathML 副本（aria 用，视觉上不显示但 textContent 有）。
 const SKIP_TEXT_SELECTOR = "button, .katex-mathml";
 const SAFE_KEY = /^[A-Za-z0-9_-]+$/;
 
 /** 采集选区锚：host 为选区所在的正文容器（.md-body / .user-text），无有效选区回 undefined。 */
 export function captureQuoteAnchor(range: Range, host: Element): QuoteAnchor | undefined {
-  const segEl = host.closest(`.${streamStyles.seg}`);
+  const segEl = host.closest(".seg");
   const seg = segEl?.id?.startsWith("seg-") ? segEl.id.slice("seg-".length) : "";
   const block = host.getAttribute("data-block") ?? "";
   // 采集与定位必须走同一套「去空白 + 跳过按钮/MathML」的归一化文本，否则选区跨代码块时

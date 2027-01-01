@@ -4,7 +4,6 @@ import { useT } from "../i18n";
 import { log } from "../log";
 import type { WorkspaceDir, WorkspaceEntry } from "../types";
 import { formatFileSize } from "../utils/fileSize";
-import styles from "./FilesPane.module.css";
 import { Icon } from "./icons";
 
 type DirState =
@@ -23,6 +22,8 @@ const FIRST_LIMIT = 500;
 const MAX_LIMIT = 2000;
 const BASE_INDENT = 8;
 const INDENT_STEP = 16;
+// 目录树行基座（原 FilesPane.module.css .wf-row，颜色/底色/间距由状态在调用点叠加，避免工具类同属性冲突）。
+const wfRowCls = "flex w-full cursor-pointer items-center rounded-sm border border-transparent px-2 text-left font-[inherit] text-xs transition-colors duration-[var(--tree-duration)] ease-[var(--tree-ease)] hover:border-accent-line hover:bg-accent-soft";
 
 // 目录路径的逐级前缀（不含根 ""）："a/b/c" → ["a", "a/b", "a/b/c"]。
 function ancestorPaths(path: string): string[] {
@@ -252,7 +253,7 @@ export default function WorkspaceFiles({
     const state: DirState = dirs[parentPath] ?? { status: "loading" };
     if (state.status === "loading") {
       return (
-        <div className={styles.wfTreeNote} style={indent(depth)}>
+        <div className="px-2 py-1 text-xs text-dim" style={indent(depth)}>
           {t("加载中…")}
         </div>
       );
@@ -261,20 +262,20 @@ export default function WorkspaceFiles({
       return (
         <button
           type="button"
-          className={`${styles.wfRow} ${styles.wfError} ${styles.wfTreeError}`}
+          className={`${wfRowCls} gap-2 bg-danger-bg py-1 text-danger`}
           style={indent(depth)}
           title={t("重试")}
           onClick={() => retryDir(parentPath)}
         >
           <Icon name="refresh" size={13} />
-          <span className={styles.wfRowName}>{state.error}</span>
-          <span className={styles.wfTreeRetry}>{t("重试")}</span>
+          <span className="min-w-0 flex-[1_1_auto] truncate">{state.error}</span>
+          <span className="ml-2 flex-none rounded-sm border border-line px-2 py-px text-2xs text-accent">{t("重试")}</span>
         </button>
       );
     }
     if (state.entries.length === 0) {
       return (
-        <div className={styles.wfTreeNote} style={indent(depth)}>
+        <div className="px-2 py-1 text-xs text-dim" style={indent(depth)}>
           {t("此目录为空")}
         </div>
       );
@@ -282,23 +283,23 @@ export default function WorkspaceFiles({
     return (
       <>
         {state.entries.map((e) => {
-          const rowClass = `${styles.wfRow}${e.hidden ? ` ${styles.isHidden}` : ""}${e.path === initialDir ? ` ${styles.isTarget}` : ""}`;
+          const rowClass = `${wfRowCls} gap-1 py-[6px] ${e.hidden ? "text-dim" : "text-ink"} ${e.path === initialDir ? "bg-accent-soft shadow-[inset_2px_0_0_var(--tree-accent)]" : "bg-transparent"}`;
           if (e.isDir) {
             const isOpen = expanded.includes(e.path);
             return (
               <div key={e.path}>
                 <button
                   type="button"
-                  className={`${rowClass} ${styles.wfTreeDir}`}
+                  className={rowClass}
                   style={indent(depth)}
                   data-path={e.path}
                   title={e.path}
                   aria-expanded={isOpen}
                   onClick={() => toggleDir(e.path)}
                 >
-                  <Icon name="chevron-right" size={13} className={styles.wfTreeChevron} />
+                  <Icon name="chevron-right" size={13} className={`flex-none text-dim transition-transform duration-[var(--tree-duration)] ease-[var(--tree-ease)] ${isOpen ? "rotate-90" : ""}`} />
                   <Icon name={isOpen ? "folder-open" : "folder"} size={13} />
-                  <span className={styles.wfRowName}>{e.name}</span>
+                  <span className="min-w-0 flex-[1_1_auto] truncate">{e.name}</span>
                 </button>
                 {isOpen ? renderChildren(e.path, depth + 1) : null}
               </div>
@@ -308,7 +309,7 @@ export default function WorkspaceFiles({
           return (
             <button
               type="button"
-              className={`${styles.wfRow}${e.hidden ? ` ${styles.isHidden}` : ""}${isCurrent ? ` ${styles.isCurrent}` : ""}`}
+              className={`${wfRowCls} gap-2 py-[6px] ${e.hidden ? "text-dim" : "text-ink"} ${isCurrent ? "bg-accent-soft font-semibold shadow-[inset_2px_0_0_var(--tree-accent)]" : "bg-transparent"}`}
               style={indent(depth)}
               data-path={e.path}
               title={e.path}
@@ -317,15 +318,15 @@ export default function WorkspaceFiles({
               onClick={() => onOpenFile(e.path)}
             >
               <Icon name="file" size={13} />
-              <span className={styles.wfRowName}>{e.name}</span>
-              {e.size !== undefined ? <span className={styles.wfRowSize}>{formatFileSize(e.size)}</span> : null}
+              <span className="min-w-0 flex-[1_1_auto] truncate">{e.name}</span>
+              {e.size !== undefined ? <span className="flex-none font-mono text-2xs text-dim tabular-nums">{formatFileSize(e.size)}</span> : null}
             </button>
           );
         })}
         {state.truncated && (limits[parentPath] ?? FIRST_LIMIT) < MAX_LIMIT ? (
           <button
             type="button"
-            className={styles.wfMore}
+            className="cursor-pointer self-start rounded-md border border-line bg-transparent px-3 py-1 font-[inherit] text-xs text-accent transition-colors duration-[var(--tree-duration)] ease-[var(--tree-ease)] hover:bg-accent-soft"
             style={{ marginLeft: `${BASE_INDENT + depth * INDENT_STEP}px` }}
             onClick={() => moreDir(parentPath)}
           >
@@ -337,11 +338,12 @@ export default function WorkspaceFiles({
   };
 
   return (
-    <div className={styles.wfPane}>
-      <div className={styles.wfHead}>
-        <span className={styles.wfTitle}>{t("工作区文件")}</span>
-        <label className={styles.wfToggle}>
+    <div className="flex h-full min-h-0 flex-1 flex-col gap-2 p-2 max-[720px]:p-1">
+      <div className="flex flex-none flex-wrap items-center gap-2">
+        <span className="flex-[1_1_auto] text-sm font-semibold text-ink">{t("工作区文件")}</span>
+        <label className="inline-flex flex-none cursor-pointer items-center gap-1 text-xs whitespace-nowrap text-dim">
           <input
+            className="accent-[var(--tree-accent)]"
             type="checkbox"
             checked={hidden}
             onChange={(ev) => {
@@ -356,7 +358,7 @@ export default function WorkspaceFiles({
           <span>{t("显示隐藏项")}</span>
         </label>
       </div>
-      <div className={styles.wfList} ref={listRef}>
+      <div className="flex min-h-0 flex-1 flex-col gap-[2px] overflow-y-auto rounded-md border border-line p-1 [overscroll-behavior:contain]" ref={listRef}>
         {renderChildren(root, 0)}
       </div>
     </div>

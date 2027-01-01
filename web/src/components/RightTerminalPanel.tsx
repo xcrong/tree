@@ -3,7 +3,7 @@ import TerminalView from "./TerminalView";
 import { Icon } from "./icons";
 import { useResizeHandle } from "../hooks/useResizeHandle";
 import { useT } from "../i18n";
-import shellStyles from "./shell.module.css";
+import { shell } from "./shellClasses";
 
 // 右侧终端面板（宽屏 opt-in，默认关）：每格是独立常驻 shell（实例键 right:<slot>，含首格main），
 // 与主区 tab 互不共用；Diff 在面板宽度下不可读，留主区 Tab；面板出现/开关的布局 CSS 在 styles.css（<1500px 不出现）。
@@ -110,7 +110,7 @@ export default function RightTerminalPanel({
     requestAnimationFrame(() => {
       const host = panesRef.current;
       host
-        ?.querySelector<HTMLElement>(`.${shellStyles.rightPanelPane} .xterm-helper-textarea, .${shellStyles.rightPanelPane} textarea`)
+        ?.querySelector<HTMLElement>(".right-panel-pane .xterm-helper-textarea, .right-panel-pane textarea")
         ?.focus();
     });
   };
@@ -135,7 +135,7 @@ export default function RightTerminalPanel({
     const height = panesRef.current?.getBoundingClientRect().height ?? 0;
     if (!height) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    e.currentTarget.classList.add(shellStyles.dragging);
+    e.currentTarget.classList.add("dragging");
     splitDragRef.current = { index, startY: e.clientY, startWeights: [...weights], height, pointerId: e.pointerId };
     // 免得拖拽被终端选区/焦点抢走（终端在分隔条下层）。
     e.preventDefault();
@@ -155,7 +155,7 @@ export default function RightTerminalPanel({
   };
   const endSplit = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (splitDragRef.current?.pointerId === e.pointerId) splitDragRef.current = null;
-    e.currentTarget.classList.remove(shellStyles.dragging);
+    e.currentTarget.classList.remove("dragging");
   };
   // 窗格分隔条键盘调整：在相邻两格间转移权重（与拖拽同一保底口径），↓ 把上格推高、↑ 推低；Shift 加速。
   const handleSplitKeyDown = (index: number) => (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -175,9 +175,9 @@ export default function RightTerminalPanel({
   };
 
   return (
-    <aside className={shellStyles.rightPanel} aria-label={t("右侧终端面板")} inert={!panelOpen}>
+    <aside className={shell.rightPanel} aria-label={t("右侧终端面板")} inert={!panelOpen}>
       <div
-        className={shellStyles.rightPanelResizer}
+        className={shell.rightPanelResizer}
         role="separator"
         aria-orientation="vertical"
         aria-label={t("调整面板宽度")}
@@ -193,11 +193,11 @@ export default function RightTerminalPanel({
         onKeyDown={handleResizeKeyDown}
         onDoubleClick={() => onResize(DEFAULT_RIGHT_PANEL_WIDTH)}
       />
-      <div className={shellStyles.rightPanelHead}>
-        <span className={shellStyles.rightPanelTitle}>{t("终端")}</span>
+      <div className={shell.rightPanelHead}>
+        <span className={shell.rightPanelTitle}>{t("终端")}</span>
         <button
           type="button"
-          className={shellStyles.rightPanelSplit}
+          className={shell.rightPanelSplit}
           onClick={addPane}
           disabled={panes.length >= PANE_SLOTS.length}
           title={t("在下方新增一个终端窗格（最多 3 个）")}
@@ -207,7 +207,7 @@ export default function RightTerminalPanel({
         </button>
         <button
           type="button"
-          className={shellStyles.rightPanelClose}
+          className={shell.rightPanelClose}
           onClick={onClose}
           title={t("关闭右侧终端面板")}
           aria-label={t("关闭右侧终端面板")}
@@ -215,13 +215,13 @@ export default function RightTerminalPanel({
           <Icon name="close" />
         </button>
       </div>
-      <div className={shellStyles.rightPanelBody}>
-        <div className={shellStyles.rightPanelPanes} ref={panesRef}>
+      <div className={shell.rightPanelBody}>
+        <div className={shell.rightPanelPanes} ref={panesRef}>
           {panes.map((slot, i) => (
             <Fragment key={slot}>
               {i > 0 && (
                 <div
-                  className={shellStyles.rightPanelPaneSeparator}
+                  className={shell.rightPanelPaneSeparator}
                   role="separator"
                   aria-orientation="horizontal"
                   aria-label={t("调整窗格高度")}
@@ -234,7 +234,7 @@ export default function RightTerminalPanel({
                   onKeyDown={handleSplitKeyDown(i - 1)}
                 />
               )}
-              <div className={shellStyles.rightPanelPane} style={{ flexGrow: weights[i] ?? 1 }}>
+              <div className={shell.rightPanelPane} style={{ flexGrow: weights[i] ?? 1 }}>
                 {/* 窗格间只一条分隔线、不设窗格头关闭钮：关窗格就是在该终端里 exit（正常退出回调走 removePane） */}
                 {/* autoFocus=false：同屏时焦点归编辑器，面板只量尺寸不抢焦点；右键菜单与主区终端一致 */}
                 <TerminalView

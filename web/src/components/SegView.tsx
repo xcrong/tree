@@ -19,25 +19,25 @@ import { ZoomableImage } from "./ImageLightbox";
 import MsgActions from "./MsgActions";
 import { rememberEntryCard } from "../hooks/useScrollMemory";
 import { useT } from "../i18n";
-import ui from "./ui.module.css";
-import streamStyles from "./stream.module.css";
+import { ui } from "./primitives";
+import { stream } from "./streamClasses";
 
 // 静态键表：状态修饰类必须逐键引用 module 导出，不能模板拼接（check-css 无法对账哈希键）。
 const STATUS_DOT: Partial<Record<Status, string>> = {
-  succeeded: streamStyles.statusSucceeded,
-  failed: streamStyles.statusFailed,
-  pending: streamStyles.statusPending,
-  paused: streamStyles.statusPaused,
-  suspended: streamStyles.statusSuspended,
+  succeeded: stream.statusSucceeded,
+  failed: stream.statusFailed,
+  pending: stream.statusPending,
+  paused: stream.statusPaused,
+  suspended: stream.statusSuspended,
 };
 
 // 轮末小结小注：跟现有 card 风格一致但更低调，纯文本无 markdown 解析（后端保证无 markdown）。
 function RecapNote({ text }: { text: string }) {
   const t = useT();
   return (
-    <div className={streamStyles.recapNote}>
-      <span className={streamStyles.recapNoteLabel}>{t("本轮小结")}</span>
-      <span className={streamStyles.recapNoteText}>{text}</span>
+    <div className={stream.recapNote}>
+      <span className={stream.recapNoteLabel}>{t("本轮小结")}</span>
+      <span className={stream.recapNoteText}>{text}</span>
     </div>
   );
 }
@@ -47,7 +47,7 @@ function RecapNote({ text }: { text: string }) {
 function ExpandableCardBody({ text, id }: { text: string; id?: string }) {
   const t = useT();
   return (
-    <div className={streamStyles.cardExpandBody} id={id} tabIndex={0} role="region" aria-label={t("展开内容")}>
+    <div className={stream.cardExpandBody} id={id} tabIndex={0} role="region" aria-label={t("展开内容")}>
       {text}
     </div>
   );
@@ -62,10 +62,10 @@ function DispatchCardView({ src, text }: { src: string; text: string }) {
   const bodyId = useId().replace(/:/g, "");
   const full = text.trim();
   return (
-    <div className={`${ui.card} ${streamStyles.dispatchCard}`}>
+    <div className={`${ui.card} ${stream.dispatchCard}`}>
       <button
         type="button"
-        className={streamStyles.cardExpandHead}
+        className={stream.cardExpandHead}
         aria-expanded={open}
         aria-controls={bodyId}
         aria-label={open ? t("收起父 Thread 指令") : t("展开父 Thread 指令全文")}
@@ -73,11 +73,11 @@ function DispatchCardView({ src, text }: { src: string; text: string }) {
         onClick={() => setOpen((v) => !v)}
       >
         <span className={ui.cardTitle}>{t("来自父 Thread 指令（{src}）", { src })}</span>
-        <span className={streamStyles.subthreadChev} aria-hidden="true">
+        <span className={stream.subthreadChev} aria-hidden="true">
           <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
         </span>
       </button>
-      {open ? <ExpandableCardBody id={bodyId} text={full} /> : <div className={streamStyles.subthreadText}>{full}</div>}
+      {open ? <ExpandableCardBody id={bodyId} text={full} /> : <div className={stream.subthreadText}>{full}</div>}
     </div>
   );
 }
@@ -106,10 +106,10 @@ export function DoneCardView({
   const expandable = body.trim() !== "";
   return (
     <div className={ui.card} id={targetId ? `done-${targetId}` : undefined}>
-      <div className={streamStyles.doneLine}>
+      <div className={stream.doneLine}>
         <button
           type="button"
-          className={`${ui.btn} ${streamStyles.cardOpenBtn}`}
+          className={`${ui.btn} ${stream.cardOpenBtn}`}
           title={targetId ? t("打开 {label}", { label }) : label}
           disabled={!targetId}
           onClick={() => {
@@ -120,11 +120,11 @@ export function DoneCardView({
           }}
         >
           <span
-            className={`${streamStyles.dot} ${ok === true ? streamStyles.statusSucceeded : ok === false ? streamStyles.statusFailed : streamStyles.statusPending}`}
+            className={`${stream.dot} ${ok === true ? stream.statusSucceeded : ok === false ? stream.statusFailed : stream.statusPending}`}
           />
-          <span className={streamStyles.doneText}>{label}</span>
+          <span className={stream.doneText}>{label}</span>
           {targetId ? (
-            <span className={streamStyles.subthreadChev} aria-hidden="true"><Icon name="chevron-right" size={14} /></span>
+            <span className={stream.subthreadChev} aria-hidden="true"><Icon name="chevron-right" size={14} /></span>
           ) : null}
         </button>
         {ok === false ? (
@@ -137,7 +137,7 @@ export function DoneCardView({
         {expandable && (
           <button
             type="button"
-            className={streamStyles.cardExpandToggle}
+            className={stream.cardExpandToggle}
             aria-expanded={open}
             aria-controls={bodyId}
             title={open ? t("收起回报全文") : t("展开 SubThread 回报全文")}
@@ -177,22 +177,22 @@ function SpawnCardView({
   const expandable = !!task?.trim();
   return (
     <div className={ui.card} id={`spawn-${subthreadId}`}>
-      <div className={streamStyles.subthreadRow}>
+      <div className={stream.subthreadRow}>
         <button
           type="button"
-          className={`${ui.btn} ${streamStyles.cardOpenBtn}`}
+          className={`${ui.btn} ${stream.cardOpenBtn}`}
           onClick={() => {
             rememberEntryCard(hostThreadId, subthreadId, "spawn");
             onOpenThread();
           }}
           title={t("打开该 SubThread")}
         >
-          <span className={`${streamStyles.dot} ${STATUS_DOT[status] ?? ""}`} role="img" aria-label={status}>
+          <span className={`${stream.dot} ${STATUS_DOT[status] ?? ""}`} role="img" aria-label={status}>
             <ThreadIcon status={status} />
           </span>
-          <span className={streamStyles.subthreadText}>
+          <span className={stream.subthreadText}>
             SubThread created: <b>{title}</b>
-            {kind && <span className={streamStyles.subthreadKind}> ({kind})</span>}
+            {kind && <span className={stream.subthreadKind}> ({kind})</span>}
           </span>
           {status === "failed" || status === "cancelled" ? (
             <span className={`${ui.badge} ${ui.isDanger}`}>{t("已失败")}</span>
@@ -211,12 +211,12 @@ function SpawnCardView({
           ) : status === "archived" ? (
             <span className={`${ui.badge} ${ui.isNeutral}`}>{t("已归档")}</span>
           ) : null}
-          <span className={streamStyles.subthreadChev} aria-hidden="true"><Icon name="chevron-right" size={14} /></span>
+          <span className={stream.subthreadChev} aria-hidden="true"><Icon name="chevron-right" size={14} /></span>
         </button>
         {expandable && (
           <button
             type="button"
-            className={streamStyles.cardExpandToggle}
+            className={stream.cardExpandToggle}
             aria-expanded={open}
             aria-controls={bodyId}
             title={open ? t("收起派发指令") : t("展开 Master 派发给该 SubThread 的指令全文")}
@@ -333,7 +333,7 @@ export const SegView = memo(function SegView({
     const flushBand = () => {
       if (band.length === 0) return;
       userNodes.push(
-        <div className={streamStyles.userTurn} key={`turn-${bandKey}`}>
+        <div className={stream.userTurn} key={`turn-${bandKey}`}>
           {band}
         </div>,
       );
@@ -400,10 +400,10 @@ export const SegView = memo(function SegView({
           if (band.length === 0) bandKey = k;
           const fork = takeFork();
           band.push(
-            <div className={streamStyles.userTextWrap} key={k}>
+            <div className={stream.userTextWrap} key={k}>
               {fork && <MsgActions threadId={threadId} text="" onFork={fork} />}
-              <div className={streamStyles.userImages}>
-                <ZoomableImage className={streamStyles.userThumb} src={src} alt={alt} loading="lazy" />
+              <div className={stream.userImages}>
+                <ZoomableImage className={stream.userThumb} src={src} alt={alt} loading="lazy" />
               </div>
             </div>,
           );
@@ -428,7 +428,7 @@ export const SegView = memo(function SegView({
   return (
     <>
       {segTime && (
-        <div className={streamStyles.segTime}>
+        <div className={stream.segTime}>
           <time dateTime={segAt}>{segTime}</time>
         </div>
       )}
@@ -456,10 +456,10 @@ export const SegView = memo(function SegView({
         if (item.t === "text") {
           // .md-body-wrap 是纯定位壳（同 .code-block-wrap 口径）：操作条浮在它右上角，.md-body 排版规则不动。
           return (
-            <div className={streamStyles.mdBodyWrap} key={item.key}>
+            <div className={stream.mdBodyWrap} key={item.key}>
               <MsgActions threadId={threadId} text={item.text} label={t("助手回答")} />
               {/* data-block=plan item key：引用块高亮锚按块精确定位源文（见 quoteAnchor.ts）。 */}
-              <div className={streamStyles.mdBody} data-block={item.key}>
+              <div className={stream.mdBody} data-block={item.key}>
                 <MemoMarkdown source={item.text} />
               </div>
             </div>

@@ -12,18 +12,18 @@ import InboxMenu from "./InboxMenu";
 import PixelTree from "./PixelTree";
 import { ThreadIcon } from "./ThreadIcon";
 import { Icon } from "./icons";
-import ui from "./ui.module.css";
-import shellStyles from "./shell.module.css";
-import streamStyles from "./stream.module.css";
+import { ui } from "./primitives";
+import { shell } from "./shellClasses";
+import { stream } from "./streamClasses";
 
 export { branchPath } from "../hooks/useSidebarTree";
 
 const STATUS_DOT: Partial<Record<Status, string>> = {
-  succeeded: streamStyles.statusSucceeded,
-  failed: streamStyles.statusFailed,
-  pending: streamStyles.statusPending,
-  paused: streamStyles.statusPaused,
-  suspended: streamStyles.statusSuspended,
+  succeeded: stream.statusSucceeded,
+  failed: stream.statusFailed,
+  pending: stream.statusPending,
+  paused: stream.statusPaused,
+  suspended: stream.statusSuspended,
 };
 
 interface Props {
@@ -250,10 +250,10 @@ export default memo(function Sidebar({
     const confirming = isConfirming("thread", thread.id);
     return (
       <div key={thread.id}>
-        <div className={`${shellStyles.treeRow}${thread.id === selectedThreadId ? ` ${shellStyles.active}` : ""}${archived ? ` ${shellStyles.isArchived}` : ""}${confirming ? ` ${shellStyles.isConfirming}` : ""}`}>
+        <div className={`${shell.treeRow}${thread.id === selectedThreadId ? ` ${shell.active}` : ""}${archived ? ` ${shell.isArchived}` : ""}${confirming ? ` ${shell.isConfirming}` : ""}`}>
           {kids.length > 0 ? (
             <button
-              className={`${shellStyles.chev}${isCollapsed ? "" : ` ${shellStyles.open}`}`}
+              className={`${shell.chev}${isCollapsed ? "" : ` ${shell.open}`}`}
               aria-expanded={!isCollapsed}
               title={isCollapsed ? t("展开") : t("折叠")}
               onClick={() => toggle(thread.id)}
@@ -261,46 +261,46 @@ export default memo(function Sidebar({
               <Icon name="chevron-right" />
             </button>
           ) : (
-            <span className={`${shellStyles.chev} ${shellStyles.hidden}`} />
+            <span className={`${shell.chev} ${shell.hidden}`} />
           )}
           <button
-            className={shellStyles.treeNode}
+            className={shell.treeNode}
             onClick={() => onSelectThread(thread.id)}
             title={`${thread.title || thread.id}\n${label(thread)} · ${thread.status}${thread.providerId ? `\nprovider: ${thread.providerId}` : ""}${thread.model ? `\nmodel: ${thread.model}` : ""}`}
           >
             {/* 在途黄灯叠在状态图标右上角（不占横向行宽，也不被右侧 .node-actions 盖住） */}
-            <span className={shellStyles.statusDotWrap}>
-              <span className={`${streamStyles.dot} ${STATUS_DOT[thread.status] ?? ""}`} role="img" aria-label={thread.status}>
+            <span className={shell.statusDotWrap}>
+              <span className={`${stream.dot} ${STATUS_DOT[thread.status] ?? ""}`} role="img" aria-label={thread.status}>
                 <ThreadIcon status={thread.status} />
               </span>
               {inflightTitle ? (
-                <span className={shellStyles.inflightDot} role="img" title={inflightTitle} aria-label={inflightTitle} />
+                <span className={shell.inflightDot} role="img" title={inflightTitle} aria-label={inflightTitle} />
               ) : null}
               {/* 顶层 Thread 未读终态点：完成 accent / 失败 danger，形状/颜色不作唯一信号，title/aria 按成功/失败区分；SubThread 不亮 */}
               {!isSub && thread.unread ? (
                 <span
-                  className={`${shellStyles.unreadDot}${thread.status === "failed" ? ` ${shellStyles.isFailed}` : ""}`}
+                  className={`${shell.unreadDot}${thread.status === "failed" ? ` ${shell.isFailed}` : ""}`}
                   role="img"
                   title={thread.status === "failed" ? t("未读：失败") : t("未读：已完成")}
                   aria-label={thread.status === "failed" ? t("未读：失败") : t("未读：已完成")}
                 />
               ) : null}
             </span>
-            <span className={shellStyles.nodeTitle}>{thread.title || thread.id}</span>
+            <span className={shell.nodeTitle}>{thread.title || thread.id}</span>
             {/* 「等你」徽标两档同色不同义：needsUser=模型挂起等决策（优先），paused=自己停的等恢复。 */}
             {!isSub && thread.needsUser ? (
-              <span className={shellStyles.waitingBadge} title={t("等你决策")}>{t("等你")}</span>
+              <span className={shell.waitingBadge} title={t("等你决策")}>{t("等你")}</span>
             ) : thread.status === "paused" ? (
-              <span className={shellStyles.waitingBadge} title={t("已暂停，等你恢复")}>{t("等你")}</span>
+              <span className={shell.waitingBadge} title={t("已暂停，等你恢复")}>{t("等你")}</span>
             ) : null}
-            {parentHint && <span className={shellStyles.childCount}>{t("父：{parentHint}", { parentHint })}</span>}
+            {parentHint && <span className={shell.childCount}>{t("父：{parentHint}", { parentHint })}</span>}
             {/* 行元信息：SubThread 规模压成「N子·K」（折叠/展开都显示，保证折叠时也看得到子树规模） */}
             {kids.length > 0 && (
-              <span className={shellStyles.childCount} title={kidsHint}>
+              <span className={shell.childCount} title={kidsHint}>
                 <span aria-hidden="true">
                   {t("{n}子", { n: kids.length })}
                   {runningKids > 0 && (
-                    <span className={shellStyles.childRunning}>
+                    <span className={shell.childRunning}>
                       {getLocale() === "zh" ? "·" : " · "}
                       {runningKids}
                     </span>
@@ -321,10 +321,10 @@ export default memo(function Sidebar({
               </span>
             )}
           </button>
-          <span className={shellStyles.nodeActions}>
+          <span className={shell.nodeActions}>
             {canDelete ? (
               <button
-                className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn} ${ui.danger}`}
+                className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn} ${ui.danger}`}
                 data-delete-btn
                 title={deleteTitle(thread)}
                 aria-label={t("删除 Thread {name}", { name: thread.title || thread.id })}
@@ -335,7 +335,7 @@ export default memo(function Sidebar({
               </button>
             ) : (
               <button
-                className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn}`}
+                className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn}`}
                 title={running ? t("运行中，稍后重试") : t("不可删")}
                 aria-label={t("删除（运行中不可删）")}
                 disabled
@@ -345,7 +345,7 @@ export default memo(function Sidebar({
             )}
             {canArchive ? (
               <button
-                className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn}`}
+                className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn}`}
                 title={archived ? t("取消归档") : t("归档")}
                 aria-label={archived ? t("取消归档") : t("归档")}
                 onClick={() => onArchive(thread.id, !archived)}
@@ -354,7 +354,7 @@ export default memo(function Sidebar({
               </button>
             ) : (
               <button
-                className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn}`}
+                className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn}`}
                 title={t("运行中，稍后重试")}
                 aria-label={t("归档（运行中不可归档）")}
                 disabled
@@ -365,7 +365,7 @@ export default memo(function Sidebar({
           </span>
         </div>
         {kids.length > 0 && !isCollapsed && (
-          <div className={shellStyles.treeChildren}>{kids.map((k) => renderNode(k, byParent))}</div>
+          <div className={shell.treeChildren}>{kids.map((k) => renderNode(k, byParent))}</div>
         )}
       </div>
     );
@@ -385,9 +385,9 @@ export default memo(function Sidebar({
     const confirmingBranch = isConfirming("branch", b.id);
     return (
       <div key={b.id}>
-        <div className={`${shellStyles.treeRow}${isSelected ? ` ${shellStyles.active}` : ""}${confirmingBranch ? ` ${shellStyles.isConfirming}` : ""}`}>
+        <div className={`${shell.treeRow}${isSelected ? ` ${shell.active}` : ""}${confirmingBranch ? ` ${shell.isConfirming}` : ""}`}>
           <button
-            className={`${shellStyles.chev}${isOpen ? ` ${shellStyles.open}` : ""}`}
+            className={`${shell.chev}${isOpen ? ` ${shell.open}` : ""}`}
             aria-expanded={isOpen}
             title={isOpen ? t("折叠") : t("展开")}
             onClick={() => onToggleBranch(b.id)}
@@ -395,20 +395,20 @@ export default memo(function Sidebar({
             <Icon name="chevron-right" />
           </button>
           <button
-            className={shellStyles.treeNode}
+            className={shell.treeNode}
             onClick={() => onToggleBranch(b.id)}
             title={`${t("Branch：{name}（{n} 个 Thread）", { name: b.title || b.id, n: activeCount })}\n${branchPath(b)}`}
           >
-            <span className={shellStyles.branchIcon} aria-hidden="true">
+            <span className={shell.branchIcon} aria-hidden="true">
               <GrassBlock />
             </span>
-            <span className={shellStyles.nodeTitle}>{b.title || b.id}</span>
-            <span className={shellStyles.childCount}>{t("{n} 个", { n: activeCount })}</span>
+            <span className={shell.nodeTitle}>{b.title || b.id}</span>
+            <span className={shell.childCount}>{t("{n} 个", { n: activeCount })}</span>
           </button>
-          <span className={shellStyles.nodeActions}>
+          <span className={shell.nodeActions}>
             {canDeleteBranch ? (
               <button
-                className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn} ${ui.danger}`}
+                className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn} ${ui.danger}`}
                 data-delete-btn
                 title={deleteBranchTitle(b)}
                 aria-label={t("删除 Branch {name}", { name: b.title || b.id })}
@@ -419,7 +419,7 @@ export default memo(function Sidebar({
               </button>
             ) : (
               <button
-                className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn}`}
+                className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn}`}
                 title={t("Branch 下有运行中的 Thread，稍后重试")}
                 aria-label={t("删除 Branch（运行中不可删）")}
                 disabled
@@ -428,7 +428,7 @@ export default memo(function Sidebar({
               </button>
             )}
             <button
-              className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn}`}
+              className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn}`}
               title={t("在此 Branch 下新建 Thread")}
               aria-label={t("在此 Branch 下新建 Thread")}
               onClick={() => onCreateThread(b.id)}
@@ -438,12 +438,12 @@ export default memo(function Sidebar({
           </span>
         </div>
         {isOpen && (
-          <div className={shellStyles.treeChildren}>
+          <div className={shell.treeChildren}>
             {branchTop.map((t) => renderNode(t, branchParents))}
             {branchTop.length === 0 && (
-              <div className={streamStyles.empty}>
+              <div className={stream.empty}>
                 {t("空 Branch，")}
-                <button className={shellStyles.link} onClick={() => onCreateThread(b.id)}>
+                <button className={shell.link} onClick={() => onCreateThread(b.id)}>
                   {t("新建 Thread")}
                 </button>
               </div>
@@ -463,12 +463,12 @@ export default memo(function Sidebar({
   const superDot = superThread ? superDotOf(superThread) : null;
   const superDotClass =
     superDot === "waiting"
-      ? shellStyles.isWaiting
+      ? shell.isWaiting
       : superDot === "failed"
-        ? shellStyles.isFailed
+        ? shell.isFailed
         : superDot === "running"
-          ? shellStyles.isRunning
-          : shellStyles.isUnread;
+          ? shell.isRunning
+          : shell.isUnread;
   const superDotLabel = !superThread || !superDot
     ? ""
     : superDot === "waiting"
@@ -491,7 +491,7 @@ export default memo(function Sidebar({
 
   return (
     <aside
-      className={shellStyles.sidebar}
+      className={shell.sidebar}
       id="app-sidebar"
       ref={sidebarRef}
       role={mobileDrawerOpen ? "dialog" : undefined}
@@ -499,22 +499,22 @@ export default memo(function Sidebar({
       aria-label={mobileDrawerOpen ? t("Thread 列表") : undefined}
       tabIndex={mobileDrawerOpen ? -1 : undefined}
     >
-      <div className={shellStyles.sidebarRail}>
+      <div className={shell.sidebarRail}>
         <button
           type="button"
-          className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn} ${shellStyles.railAction} ${shellStyles.railLogo}`}
+          className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn} ${shell.railAction} ${shell.railLogo}`}
           onClick={onToggleSidebar}
           title={t("展开侧栏")}
           aria-label={t("展开侧栏")}
         >
-          <span className={shellStyles.brandMark} aria-hidden="true">
+          <span className={shell.brandMark} aria-hidden="true">
             {/* 品牌位是静态橡树（growth 默认关）；TreeCursor 只属于流式光标 */}
             <PixelTree kind="oak" scale={1.5} />
           </span>
         </button>
         <button
           type="button"
-          className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn} ${shellStyles.railAction}`}
+          className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn} ${shell.railAction}`}
           onClick={() => onCreateThread(selectedBranchId)}
           title={t("在当前 Branch 下新建 Thread")}
           aria-label={t("在当前 Branch 下新建 Thread")}
@@ -523,10 +523,10 @@ export default memo(function Sidebar({
         </button>
         {/* 收起轨收件箱入口：有未读才有，点开=展开侧栏并直接打开收件箱 popover */}
         {inbox.length > 0 && (
-          <span className={shellStyles.statusGearWrap}>
+          <span className={shell.statusGearWrap}>
             <button
               type="button"
-              className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn} ${shellStyles.railAction}`}
+              className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn} ${shell.railAction}`}
               onClick={() => {
                 onInboxOpenChange(true);
                 onToggleSidebar();
@@ -536,24 +536,24 @@ export default memo(function Sidebar({
             >
               <Icon name="inbox" />
             </button>
-            <span className={`${shellStyles.railInboxCount}${inbox.some((item) => item.status === "failed" && !item.needsUser) ? ` ${shellStyles.isFailed}` : inbox.some((item) => item.needsUser) ? ` ${shellStyles.isWaiting}` : ""}`} aria-hidden="true">{unreadCountText(inbox.length)}</span>
+            <span className={`${shell.railInboxCount}${inbox.some((item) => item.status === "failed" && !item.needsUser) ? ` ${shell.isFailed}` : inbox.some((item) => item.needsUser) ? ` ${shell.isWaiting}` : ""}`} aria-hidden="true">{unreadCountText(inbox.length)}</span>
           </span>
         )}
-        <span className={shellStyles.statusGearWrap}>
+        <span className={shell.statusGearWrap}>
           <button
             type="button"
-            className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn} ${shellStyles.railAction}`}
+            className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn} ${shell.railAction}`}
             onClick={onOpenSettings}
             title={hasUpdate ? t("设置（有新版，去软件更新查看）") : t("供应商配置与默认模型")}
             aria-label={t("设置")}
           >
             <Icon name="gear" strokeWidth={2} />
           </button>
-          {updatePercent !== null ? <span className={shellStyles.statusUpdatePct} aria-hidden="true">{updatePercent}%</span> : hasUpdate ? <span className={shellStyles.statusUpdateDot} aria-hidden="true" /> : null}
+          {updatePercent !== null ? <span className={shell.statusUpdatePct} aria-hidden="true">{updatePercent}%</span> : hasUpdate ? <span className={shell.statusUpdateDot} aria-hidden="true" /> : null}
         </span>
         {hasRunning || hasInflight ? (
           <span
-            className={shellStyles.railRunningDot}
+            className={shell.railRunningDot}
             role="img"
             title={hasInflight ? t("有运行中或在途（排队/后台命令）任务") : t("有子任务运行中")}
             aria-label={hasInflight ? t("有运行中或在途任务") : t("有子任务运行中")}
@@ -562,16 +562,16 @@ export default memo(function Sidebar({
         {/* 收起轨 Super 入口：沉底（.rail-super-slot margin-top:auto），与展开态底部 dock 同源；
             点选直达不展开侧栏，状态点压右上角 */}
         {superThread && (
-          <span className={`${shellStyles.statusGearWrap} ${shellStyles.railSuperSlot}`}>
+          <span className={`${shell.statusGearWrap} ${shell.railSuperSlot}`}>
             <button
               type="button"
-              className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn} ${shellStyles.railAction} ${shellStyles.railSuper}${superSelected ? ` ${shellStyles.active}` : ""}`}
+              className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn} ${shell.railAction} ${shell.railSuper}${superSelected ? ` ${shell.active}` : ""}`}
               onClick={() => onSelectThread(superThread.id)}
               aria-current={superSelected ? true : undefined}
               title={superDotLabel ? `${t("Super Tree · 总管")}\n${superDotLabel}` : t("Super Tree · 总管")}
               aria-label={superDotLabel ? t("Super Tree（{state}）", { state: superDotLabel }) : "Super Tree"}
             >
-              <span className={shellStyles.brandMark} aria-hidden="true">
+              <span className={shell.brandMark} aria-hidden="true">
                 <PixelTree
                   kind="oak"
                   scale={2}
@@ -582,31 +582,31 @@ export default memo(function Sidebar({
               </span>
             </button>
             {superDot && (
-              <span className={`${shellStyles.superDot} ${shellStyles.superDotRail} ${superDotClass}`} aria-hidden="true" />
+              <span className={`${shell.superDot} ${shell.superDotRail} ${superDotClass}`} aria-hidden="true" />
             )}
           </span>
         )}
       </div>
-      <div className={shellStyles.brandRow}>
-        <span className={shellStyles.brandMark} aria-hidden="true">
+      <div className={shell.brandRow}>
+        <span className={shell.brandMark} aria-hidden="true">
           {/* 品牌位是静态橡树（growth 默认关）；TreeCursor 只属于流式光标 */}
           <PixelTree kind="oak" scale={1.5} />
         </span>
-        <span className={shellStyles.brandName} title="TreeAgent — tree" aria-label={t("TreeAgent 品牌位")}>tree</span>
-        <span className={shellStyles.brandActions}>
-          <span className={shellStyles.statusGearWrap}>
+        <span className={shell.brandName} title="TreeAgent — tree" aria-label={t("TreeAgent 品牌位")}>tree</span>
+        <span className={shell.brandActions}>
+          <span className={shell.statusGearWrap}>
             <button
-              className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn}`}
+              className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn}`}
               onClick={onOpenSettings}
               title={hasUpdate ? t("设置（有新版，去软件更新查看）") : t("供应商配置与默认模型")}
               aria-label={t("设置")}
             >
               <Icon name="gear" strokeWidth={2} />
             </button>
-            {updatePercent !== null ? <span className={shellStyles.statusUpdatePct} aria-hidden="true">{updatePercent}%</span> : hasUpdate ? <span className={shellStyles.statusUpdateDot} aria-hidden="true" /> : null}
+            {updatePercent !== null ? <span className={shell.statusUpdatePct} aria-hidden="true">{updatePercent}%</span> : hasUpdate ? <span className={shell.statusUpdateDot} aria-hidden="true" /> : null}
           </span>
           <button
-            className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn}`}
+            className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn}`}
             onClick={() => setSearchOpen((v) => !v)}
             title={t("搜索 Branch / Thread（只看已加载）")}
             aria-label={t("搜索 Branch 或 Thread")}
@@ -614,7 +614,7 @@ export default memo(function Sidebar({
             <Icon name="search" />
           </button>
           <button
-            className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn}`}
+            className={`${ui.btn} ${ui.isIcon} ${shell.statusIconBtn}`}
             onClick={onToggleSidebar}
             title={isMobile ? t("关闭 Thread 列表") : t("收起侧栏")}
             aria-label={isMobile ? t("关闭 Thread 列表") : t("收起侧栏")}
@@ -624,7 +624,7 @@ export default memo(function Sidebar({
         </span>
       </div>
       {searchOpen && (
-        <div className={shellStyles.brandSearch}>
+        <div className={shell.brandSearch}>
           <input
             className={ui.setInput}
             value={query}
@@ -639,16 +639,16 @@ export default memo(function Sidebar({
             aria-label={t("搜索 Branch 或 Thread")}
             autoFocus
           />
-          <div className={shellStyles.searchScopeHint}>{t("仅搜索已展开的 Branch，展开全部后更全")}</div>
+          <div className={shell.searchScopeHint}>{t("仅搜索已展开的 Branch，展开全部后更全")}</div>
         </div>
       )}
       {/* 顺序按使用频率排：鼠标常停在下方，新建 Thread 高频放下（贴近树区）、新建 Branch 低频退上；主次样式不变。 */}
-      <div className={shellStyles.sidebarNew}>
-        <button className={shellStyles.newBranchBtn} onClick={onCreateBranch} title={t("新建 Branch")}>
+      <div className={shell.sidebarNew}>
+        <button className={shell.newBranchBtn} onClick={onCreateBranch} title={t("新建 Branch")}>
           <Icon name="plus" size={12} /> {t("新建 Branch")}
         </button>
         <button
-          className={shellStyles.newDialogBtn}
+          className={shell.newDialogBtn}
           onClick={() => onCreateThread(selectedBranchId)}
           title={t("在当前 Branch 下新建 Thread")}
         >
@@ -656,16 +656,16 @@ export default memo(function Sidebar({
         </button>
       </div>
       {/* 不是 ARIA tree pattern（无 treeitem/键盘导航语义），仅作分组容器，展开态由各 chevron 按钮的 aria-expanded 承担 */}
-      <div className={shellStyles.tree} aria-label={t("Branch 文件树")}>
+      <div className={shell.tree} aria-label={t("Branch 文件树")}>
         {visibleBranches.map(renderBranch)}
         {visibleBranches.length === 0 && (
-          <div className={streamStyles.empty}>
+          <div className={stream.empty}>
             {searching ? (
               t("无匹配结果，换个关键词试试")
             ) : (
               <>
                 {t("暂无 Branch，")}
-                <button className={shellStyles.link} onClick={onCreateBranch}>
+                <button className={shell.link} onClick={onCreateBranch}>
                   {t("新建 Branch")}
                 </button>
               </>
@@ -675,7 +675,7 @@ export default memo(function Sidebar({
       </div>
       {/* 固定底部 dock：收件箱 chip 在上、Super Tree 总管入口沉底（左下角锚点）；
           树是侧栏唯一的 flex:1 滚动区，dock 不参与滚动、不挤树的高度 */}
-      <div className={shellStyles.sidebarDock}>
+      <div className={shell.sidebarDock}>
         {inbox.length > 0 && (
           <InboxMenu
             branches={branches}
@@ -690,15 +690,15 @@ export default memo(function Sidebar({
         {/* Super Tree 总管入口：选中态复用 .tree-row.active 口径；
             无删除/归档操作（单例总管不进普通树，天然无行操作层）。 */}
         {superThread && (
-          <div className={shellStyles.superWrap}>
+          <div className={shell.superWrap}>
             <button
               type="button"
-              className={`${shellStyles.treeRow} ${shellStyles.superEntry}${superSelected ? ` ${shellStyles.active}` : ""}`}
+              className={`${shell.treeRow} ${shell.superEntry}${superSelected ? ` ${shell.active}` : ""}`}
               onClick={() => onSelectThread(superThread.id)}
               aria-current={superSelected ? true : undefined}
               title={`${superThread.title || "Super Tree"}\n${t("总管 · 调度全部 Branch")}${superDotLabel ? `\n${superDotLabel}` : ""}`}
             >
-              <span className={shellStyles.superTree} aria-hidden="true">
+              <span className={shell.superTree} aria-hidden="true">
                 <PixelTree
                   kind="oak"
                   scale={2.8}
@@ -707,15 +707,15 @@ export default memo(function Sidebar({
                   slowGrowth={superThread.status === "running"}
                 />
               </span>
-              <span className={shellStyles.superText}>
-                <span className={shellStyles.superName}>{superThread.title || "Super Tree"}</span>
-                <span className={shellStyles.superSub}>{t("总管 · 调度全部 Branch")}</span>
+              <span className={shell.superText}>
+                <span className={shell.superName}>{superThread.title || "Super Tree"}</span>
+                <span className={shell.superSub}>{t("总管 · 调度全部 Branch")}</span>
               </span>
               {superDot === "waiting" ? (
-                <span className={shellStyles.waitingBadge} title={superDotLabel}>{t("等你")}</span>
+                <span className={shell.waitingBadge} title={superDotLabel}>{t("等你")}</span>
               ) : superDot ? (
                 <span
-                  className={`${shellStyles.superDot} ${superDotClass}`}
+                  className={`${shell.superDot} ${superDotClass}`}
                   role="img"
                   title={superDotLabel}
                   aria-label={superDotLabel}
@@ -728,7 +728,7 @@ export default memo(function Sidebar({
       {armedValid && (
         <div
           ref={popoverRef}
-          className={shellStyles.deletePopover}
+          className={shell.deletePopover}
           role="alertdialog"
           aria-label={armedValid.confirmTitle}
           onKeyDown={(e) => {
@@ -752,9 +752,9 @@ export default memo(function Sidebar({
               : { top: armedValid.anchorBottom + 4 }
           }
         >
-          <div className={shellStyles.deletePopoverTitle}>{armedValid.confirmTitle}</div>
-          <div className={shellStyles.deletePopoverDesc}>{armedValid.confirmDesc}</div>
-          <div className={shellStyles.deletePopoverActions}>
+          <div className={shell.deletePopoverTitle}>{armedValid.confirmTitle}</div>
+          <div className={shell.deletePopoverDesc}>{armedValid.confirmDesc}</div>
+          <div className={shell.deletePopoverActions}>
             <button type="button" className={`${ui.btn} ${ui.isGhost}`} autoFocus onClick={() => disarm(true)}>
               {t("取消")}
             </button>
@@ -775,7 +775,7 @@ export default memo(function Sidebar({
       )}
       {sidebarOpen && (
         <div
-          className={shellStyles.sidebarResizer}
+          className={shell.sidebarResizer}
           role="separator"
           aria-orientation="vertical"
           aria-label={t("拖拽调整侧栏宽度，双击恢复默认")}

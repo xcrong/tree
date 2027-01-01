@@ -4,9 +4,8 @@ import type { PendingAsk } from "../types";
 import { parseAskResult, type SegPlanItem } from "./segPlan";
 import { useT } from "../i18n";
 import { log } from "../log";
-import ui from "./ui.module.css";
-import { Badge } from "./primitives";
-import streamStyles from "./stream.module.css";
+import { Badge, ui } from "./primitives";
+import { stream } from "./streamClasses";
 
 // ask_user 问题卡（文档流原位渲染，非聊天气泡）：问题 + 选项钮 + 可选自由输入。
 // 状态口径（与后端状态机一一对应，卡片永远留在调用处，线性时间流不挪位）：
@@ -71,50 +70,50 @@ export function AskCard({
     );
 
   return (
-    <div className={`${ui.card} ${streamStyles.askCard}${live ? ` ${streamStyles.askCardLive}` : ""}`}>
-      <div className={streamStyles.askHead}>
-        <span className={streamStyles.askQuestion}>{question || t("（问题内容缺失）")}</span>
+    <div className={`${ui.card} ${stream.askCard}${live ? ` ${stream.askCardLive}` : ""}`}>
+      <div className={stream.askHead}>
+        <span className={stream.askQuestion}>{question || t("（问题内容缺失）")}</span>
         {statusBadge}
       </div>
       {options.length > 0 && (
-        <div className={streamStyles.askOptions}>
+        <div className={stream.askOptions}>
           {options.map((opt, i) => {
             const picked = outcome?.kind === "picked" && outcome.optionIndex === i;
             return (
               <button
                 key={`${i}-${opt.label}`}
                 type="button"
-                className={`${streamStyles.askOption}${picked ? ` ${streamStyles.askOptionPicked}` : ""}`}
+                className={`${stream.askOption}${picked ? ` ${stream.askOptionPicked}` : ""}`}
                 disabled={!live || submitting}
                 aria-pressed={picked}
                 onClick={() => submit({ optionIndex: i })}
               >
-                <span className={streamStyles.askOptionLabel}>
+                <span className={stream.askOptionLabel}>
                   {picked ? <Icon name="check" size={14} /> : null} 
                   {opt.label}
                 </span>
-                {opt.description && <span className={streamStyles.askOptionDesc}>{opt.description}</span>}
+                {opt.description && <span className={stream.askOptionDesc}>{opt.description}</span>}
               </button>
             );
           })}
         </div>
       )}
       {outcome?.kind === "freeText" && (
-        <div className={streamStyles.askAnswerText}>{t("你的回答：{answer}", { answer: outcome.answer })}</div>
+        <div className={stream.askAnswerText}>{t("你的回答：{answer}", { answer: outcome.answer })}</div>
       )}
       {outcome?.kind === "void" && (
-        <div className={streamStyles.askNote}>{t("你没有回答这个问题，而是发了新消息，问题已作废。")}</div>
+        <div className={stream.askNote}>{t("你没有回答这个问题，而是发了新消息，问题已作废。")}</div>
       )}
       {item.resultText !== null && item.resultIsErr && (
-        <div className={streamStyles.askNote}>{item.resultText}</div>
+        <div className={stream.askNote}>{item.resultText}</div>
       )}
       {item.resultText !== null && !item.resultIsErr && outcome === null && (
-        <div className={streamStyles.askNote}>{item.resultText}</div>
+        <div className={stream.askNote}>{item.resultText}</div>
       )}
       {live && allowFreeText && (
-        <div className={streamStyles.askFreeRow}>
+        <div className={stream.askFreeRow}>
           <input
-            className={streamStyles.askFreeInput}
+            className={stream.askFreeInput}
             type="text"
             value={freeText}
             disabled={submitting}
@@ -127,7 +126,7 @@ export function AskCard({
           />
           <button
             type="button"
-            className={`${ui.btn} ${streamStyles.askFreeSubmit}`}
+            className={`${ui.btn} ${stream.askFreeSubmit}`}
             disabled={submitting || freeText.trim() === ""}
             onClick={() => submit({ freeText: freeText.trim() })}
           >
@@ -135,9 +134,9 @@ export function AskCard({
           </button>
         </div>
       )}
-      {live && submitting && !allowFreeText && <div className={streamStyles.askNote}>{t("提交中…")}</div>}
+      {live && submitting && !allowFreeText && <div className={stream.askNote}>{t("提交中…")}</div>}
       {error && (
-        <div className={streamStyles.askError} role="alert">
+        <div className={stream.askError} role="alert">
           {error}
         </div>
       )}

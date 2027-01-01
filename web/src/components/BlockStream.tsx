@@ -24,8 +24,8 @@ import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
 import { Icon } from "./icons";
 import { useT } from "../i18n";
 import { showToast } from "../utils/toast";
-import shellStyles from "./shell.module.css";
-import streamStyles from "./stream.module.css";
+import { shell } from "./shellClasses";
+import { stream } from "./streamClasses";
 
 // 中央单文档（Notion 形）：纯 React 只读渲染 + 尾部 TipTap 输入。
 // 历史是 React（react-markdown + 纯组件），流式尾块是 LiveMarkdown（同样 markdown，rAF 节流后只重渲染尾块），输入是单 TipTap 实例。
@@ -92,7 +92,7 @@ function settleJumpTarget(scroller: HTMLElement, el: HTMLElement): void {
 }
 
 // 段壳常驻 DOM（锚点 #seg-*、scrollIntoView 依赖它）。段内容恒渲染、不再卸载：
-// 离屏渲染裁剪交给 CSS content-visibility:auto（见 stream.module.css .seg），
+// 离屏渲染裁剪交给 CSS content-visibility:auto（见 streamClasses 的 seg），
 // 滚动连续性与 Ctrl+F/定位不被窗口化卸载破坏；长历史靠数据分页只加载最近轮次。
 function SegShell({
   segKeyStr,
@@ -105,7 +105,7 @@ function SegShell({
 }) {
   return (
     <section
-      className={streamStyles.seg}
+      className={stream.seg}
       id={hasAnchor ? `seg-${segKeyStr}` : undefined}
       data-seg-key={segKeyStr}
       data-seg-mounted="1"
@@ -342,7 +342,7 @@ export default function BlockStream({
   );
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const getScroller = useCallback(() => (wrapRef.current?.closest(`.${streamStyles.scroll}`) as HTMLElement | null) ?? null, []);
+  const getScroller = useCallback(() => (wrapRef.current?.closest(".scroll") as HTMLElement | null) ?? null, []);
   // 新段跟随与 LiveMarkdown 共用 useFollowBottom 状态机（各挂一份监听、同源同步，见 hook 文件头）。
   const followingRef = useFollowBottom(getScroller);
   const prevCountRef = useRef(0);
@@ -367,7 +367,7 @@ export default function BlockStream({
     if (!tid || !onLoadEarlier || loadingEarlierRef.current) return false;
     loadingEarlierRef.current = true;
     setLoadingEarlier(true);
-    const scroller = wrapRef.current?.closest(`.${streamStyles.scroll}`) as HTMLElement | null;
+    const scroller = wrapRef.current?.closest(".scroll") as HTMLElement | null;
     const prevHeight = scroller?.scrollHeight ?? 0;
     const prevTop = scroller?.scrollTop ?? 0;
     try {
@@ -386,7 +386,7 @@ export default function BlockStream({
   // 向上滚近顶部自动懒加载（按钮兜底同入口）；恢复滚动期不触发，防首屏误拉。
   useEffect(() => {
     if (!hasEarlier) return;
-    const scroller = wrapRef.current?.closest(`.${streamStyles.scroll}`) as HTMLElement | null;
+    const scroller = wrapRef.current?.closest(".scroll") as HTMLElement | null;
     if (!scroller) return;
     const onScroll = () => {
       if (scroller.scrollTop < 600 && !isScrollRestoring()) void loadEarlier();
@@ -423,7 +423,7 @@ export default function BlockStream({
   // 另观察流内容与滚动视口尺寸，切 Thread/流式新段/改窗都会改 gap，不重算会残留上一态。
   useEffect(() => {
     const tid = thread?.id ?? "";
-    const scroller = wrapRef.current?.closest(`.${streamStyles.scroll}`) as HTMLElement | null;
+    const scroller = wrapRef.current?.closest(".scroll") as HTMLElement | null;
     const content = wrapRef.current;
     if (!scroller || !content || !tid) return;
     let raf = 0;
@@ -458,7 +458,7 @@ export default function BlockStream({
   useEffect(() => {
     if (navItems.length > prevCountRef.current) {
       if (!isScrollRestoring()) {
-        const scroller = wrapRef.current?.closest(`.${streamStyles.scroll}`);
+        const scroller = wrapRef.current?.closest(".scroll");
         const gap = scroller ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight : 0;
         if (followingRef.current && gap <= FOLLOW_GAP) {
           const last = navItems[navItems.length - 1];
@@ -475,7 +475,7 @@ export default function BlockStream({
   // active 跟随滚动：观察各 seg 在 .scroll 顶部带的可见性，取最接近顶部者。
   useEffect(() => {
     if (navItems.length === 0) return;
-    const scroller = wrapRef.current?.closest(`.${streamStyles.scroll}`) ?? null;
+    const scroller = wrapRef.current?.closest(".scroll") ?? null;
     const visible = new Map<string, number>();
     const apply = () => {
       let best: string | null = null;
@@ -515,14 +515,14 @@ export default function BlockStream({
         : "smooth";
       const el = document.getElementById(id);
       el?.scrollIntoView({ behavior, block: "start" });
-      const scroller = wrapRef.current?.closest(`.${streamStyles.scroll}`) as HTMLElement | null;
+      const scroller = wrapRef.current?.closest(".scroll") as HTMLElement | null;
       if (el && scroller && id.startsWith("seg-")) settleJumpTarget(scroller, el);
     },
     [thread?.id],
   );
 
   const handleBackToBottom = useCallback(() => {
-    const scroller = wrapRef.current?.closest(`.${streamStyles.scroll}`) as HTMLElement | null;
+    const scroller = wrapRef.current?.closest(".scroll") as HTMLElement | null;
     if (!scroller) return;
     // 光滚回去不够：恢复跟随态，否则新消息仍被 following=false 挡在自动跟随之外。
     followingRef.current = true;
@@ -578,7 +578,7 @@ export default function BlockStream({
     [comments, reveal, jumpToComment],
   );
 
-  if (!thread) return (<div className={streamStyles.streamEmpty}><TreeGrove label={t("像素小树林")} /><p>{t("左侧选择一个 Thread 查看块流")}</p></div>);
+  if (!thread) return (<div className={stream.streamEmpty}><TreeGrove label={t("像素小树林")} /><p>{t("左侧选择一个 Thread 查看块流")}</p></div>);
 
   // 流式尾块挂载门控收敛到 utils/visible.shouldShowLive（唯一口径）：
   // running 恒挂；非 running 只有可见增量才挂（状态滞后兜底），纯空白不挂，
@@ -599,10 +599,10 @@ export default function BlockStream({
 
   return (
     <CommentsContext.Provider value={commentsCtx}>
-    <div className={streamStyles.streamWithNav} ref={wrapRef}>
-      <div className={streamStyles.stream}>
+    <div className={stream.streamWithNav} ref={wrapRef}>
+      <div className={stream.stream}>
         {isSuper && (
-          <div className={streamStyles.superBanner}>
+          <div className={stream.superBanner}>
             <TreeGrove static label={t("Super Tree 树冠")} />
           </div>
         )}
@@ -610,7 +610,7 @@ export default function BlockStream({
         {parentThread && (
           <button
             type="button"
-            className={`${streamStyles.parentThreadBack} ${streamStyles.parentThreadBackTop}`}
+            className={`${stream.parentThreadBack} ${stream.parentThreadBackTop}`}
             onClick={() => onOpenThread(parentThread.id)}
             title={parentThread.title
               ? t("回到父 Thread：{title}", { title: parentThread.title })
@@ -619,12 +619,12 @@ export default function BlockStream({
             <Icon name="arrow-left" /> {t("父 Thread")}
           </button>
         )}
-        <div className={streamStyles.streamTitleRow}>
-          <h1 className={streamStyles.streamTitle}>{thread.title || (isSuper ? "Super Tree" : thread.id)}</h1>
+        <div className={stream.streamTitleRow}>
+          <h1 className={stream.streamTitle}>{thread.title || (isSuper ? "Super Tree" : thread.id)}</h1>
           {unresolvedComments > 0 && (
             <button
               type="button"
-              className={streamStyles.commentsEntry}
+              className={stream.commentsEntry}
               onClick={() => setCommentsDrawerOpen(true)}
               aria-label={t("批注 {count}", { count: unresolvedComments })}
             >
@@ -633,18 +633,18 @@ export default function BlockStream({
           )}
         </div>
         {subSummary && subSummary.running + subSummary.failed > 0 && (
-          <div className={streamStyles.subSummary}>
+          <div className={stream.subSummary}>
             {t("子任务 运行中 {running} · 失败 {failed}", { running: subSummary.running, failed: subSummary.failed })}
           </div>
         )}
         {showSuperEmpty && (
-          <div className={shellStyles.brandHero}>
-            <span className={shellStyles.brandEmptyTree}><PixelTree kind="oak" scale={3} /></span>
-            <p className={shellStyles.brandHeroSlogan}>{t("我是 Super Tree，这片森林的总管")}</p>
-            <p className={shellStyles.brandHeroSub}>
+          <div className={shell.brandHero}>
+            <span className={shell.brandEmptyTree}><PixelTree kind="oak" scale={3} /></span>
+            <p className={shell.brandHeroSlogan}>{t("我是 Super Tree，这片森林的总管")}</p>
+            <p className={shell.brandHeroSub}>
               {t("我不绑任何 Branch：所有 Branch 的进度我都看得见，也能替你派活、催办、汇总回报。")}
             </p>
-            <ol className={shellStyles.brandHeroSteps}>
+            <ol className={shell.brandHeroSteps}>
               <li>{t("「汇总一下每个 Branch 的进展」")}</li>
               <li>{t("「把这个需求派给合适的 Branch 去做」")}</li>
               <li>{t("「谁卡住了？帮我催一下并回报」")}</li>
@@ -655,7 +655,7 @@ export default function BlockStream({
         {hasEarlier && (
           <button
             type="button"
-            className={streamStyles.loadEarlier}
+            className={stream.loadEarlier}
             disabled={loadingEarlier}
             onClick={() => void loadEarlier()}
           >
@@ -670,9 +670,9 @@ export default function BlockStream({
         {/* 排队中的转向气泡排在流式尾块之后、输入之前：drain 落盘后原位变正式 user 消息。 */}
         <PendingSteerBubbles threadId={thread.id} pending={thread.pendingSteer} />
         {showSwitching && (
-          <div className={streamStyles.switchLoading} role="status" aria-label={t("加载中")}>
+          <div className={stream.switchLoading} role="status" aria-label={t("加载中")}>
             <TreeGrove />
-            <span className={streamStyles.switchLoadingText}>{t("加载中… · 要想富，先撸树")}</span>
+            <span className={stream.switchLoadingText}>{t("加载中… · 要想富，先撸树")}</span>
           </div>
         )}
         {/* 回父快捷置底：SubThread 视图指回父 Thread 的入口（不必回侧栏找父行，折叠/移动端抽屉尤甚）；
@@ -680,7 +680,7 @@ export default function BlockStream({
         {parentThread && (
           <button
             type="button"
-            className={`${streamStyles.parentThreadBack} ${streamStyles.parentThreadBackBottom}`}
+            className={`${stream.parentThreadBack} ${stream.parentThreadBackBottom}`}
             onClick={() => onOpenThread(parentThread.id)}
             title={parentThread.title
               ? t("回到父 Thread：{title}", { title: parentThread.title })
@@ -688,7 +688,7 @@ export default function BlockStream({
             aria-label={t("回到父 Thread")}
           >
             <Icon name="arrow-left" />
-            <span className={streamStyles.parentThreadBackText}>
+            <span className={stream.parentThreadBackText}>
               {parentThread.title
                 ? t("回到父 Thread：{title}", { title: parentThread.title })
                 : t("回到父 Thread")}
@@ -702,10 +702,10 @@ export default function BlockStream({
       {/* 回到底部钮：零高 sticky dock 贴 .scroll 视口底右（随主区列宽/底栏自动让位，
           不占滚动高度故不改 gap 口径）；贴底时按 gap 卸载，不留在 Tab 序里。 */}
       {showBackToBottom && (
-        <div className={streamStyles.backToBottomDock}>
+        <div className={stream.backToBottomDock}>
           <button
             type="button"
-            className={streamStyles.backToBottom}
+            className={stream.backToBottom}
             aria-label={t("回到最新消息")}
             title={t("回到底部并恢复自动跟随新消息")}
             onClick={handleBackToBottom}

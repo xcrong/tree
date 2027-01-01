@@ -29,8 +29,8 @@ import {
   useGitOp,
   useIsCompact,
 } from "./shared";
-import ui from "../ui.module.css";
-import styles from "./git.module.css";
+import { ui } from "../primitives";
+import { gitUi as styles } from "./gitUi";
 
 // 「更改」页：左提交面板 + 变更列表，右 diff 面板。
 // 勾选批量暂存/丢弃、分组折叠、hunk 级暂存、冲突三按钮均按 crossh 口径。
@@ -362,7 +362,7 @@ export default function ChangesPage({
     return (
       <Fragment key={key}>
         <div
-          className={selected ? `${styles.gvRow} ${styles.gvChangeRow} ${styles.isSelected}` : `${styles.gvRow} ${styles.gvChangeRow}`}
+          className={selected ? styles.gvChangeRowSelected : styles.gvChangeRow}
           role="button"
           tabIndex={0}
           onClick={() => setSelectedKey(key)}
@@ -440,7 +440,7 @@ export default function ChangesPage({
     return (
       <Fragment key={dirKey}>
         <div
-          className={collapsed ? `${styles.gvRow} ${styles.gvTreeDir} ${styles.isCollapsed}` : `${styles.gvRow} ${styles.gvTreeDir}`}
+          className={styles.gvRow}
           role={filtering ? undefined : "button"}
           tabIndex={filtering ? -1 : 0}
           aria-expanded={filtering ? undefined : !collapsed}
@@ -470,7 +470,7 @@ export default function ChangesPage({
           <span className={styles.gvTreeIcon} aria-hidden="true">
             <Icon name={collapsed ? "folder" : "folder-open"} size={13} />
           </span>
-          <span className={styles.gvTreeDirName} title={node.path}>
+          <span className={collapsed ? styles.gvTreeDirNameCollapsed : styles.gvTreeDirName} title={node.path}>
             {node.name}
           </span>
           <span className={styles.gvTreeDirCount}>{changeCountOf(node)}</span>
@@ -518,7 +518,7 @@ export default function ChangesPage({
   };
 
   const listPane = (
-    <div className={`${styles.gvPane} ${styles.gvPaneList}`} style={compact ? undefined : { width: paneWidth }}>
+    <div className={styles.gvPaneList} style={compact ? undefined : { width: paneWidth }}>
       <div className={styles.gvCommit}>
         <textarea
           className={styles.gvCommitInput}
@@ -565,7 +565,7 @@ export default function ChangesPage({
           {checkedWorking.length > 0 ? (
             <button
               type="button"
-              className={`${styles.gvBtn} ${styles.isDanger}`}
+              className={styles.gvBtnDanger}
               disabled={busy}
               onClick={() => setPendingDiscard(checkedWorking)}
             >
@@ -587,7 +587,7 @@ export default function ChangesPage({
           </button>
           <button
             type="button"
-            className={`${styles.gvBtn} ${styles.isDangerSolid}`}
+            className={styles.gvBtnDangerSolid}
             disabled={busy}
             onClick={() => {
               const paths = [...pendingDiscard];
@@ -655,7 +655,7 @@ export default function ChangesPage({
     : undefined;
 
   const diffPane = (
-    <div className={`${styles.gvPane} ${styles.gvPaneDiff}`}>
+    <div className={styles.gvPaneDiff}>
       {selectedEntry ? (
         <>
           <div className={styles.gvToolbar}>
@@ -679,7 +679,7 @@ export default function ChangesPage({
             <span className={styles.gvToolbarSpacer} />
             <button
               type="button"
-              className={wrap ? `${styles.gvIconBtn} ${styles.isActive}` : styles.gvIconBtn}
+              className={wrap ? styles.gvIconBtnActive : styles.gvIconBtn}
               title={t("折行")}
               aria-label={t("折行")}
               aria-pressed={wrap}

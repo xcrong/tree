@@ -13,7 +13,7 @@ import StashesPage from "./git/StashesPage";
 import WorktreesPage from "./git/WorktreesPage";
 import { GitPushPullActions } from "./GitPushPull";
 import { Icon } from "./icons";
-import styles from "./git/git.module.css";
+import { gitUi as styles } from "./git/gitUi";
 
 // Git 视图容器（crossh 风格）：顶部子页签条 + 当前子页 + 底部状态栏。
 // 状态栏数据统一来自 /git/changes（打开即拉 + 8s 轮询，页面隐藏不拉，手动刷新即时）；
@@ -169,7 +169,7 @@ export default function GitView({
             <button
               key={p.id}
               type="button"
-              className={p.id === page ? `${styles.gvTab} ${styles.isActive}` : styles.gvTab}
+              className={p.id === page ? styles.gvTabActive : styles.gvTab}
               aria-current={p.id === page ? true : undefined}
               onClick={() => setPage(p.id)}
             >
@@ -220,6 +220,7 @@ export default function GitView({
               inflight={gitAction}
               workdir={workdir}
               buttonClassName={styles.gvIconBtn}
+              confirmShrink
               onAction={(kind) => void doGitAction(kind)}
             />
             <button
@@ -234,7 +235,7 @@ export default function GitView({
             </button>
             <button
               type="button"
-              className={wrap ? `${styles.gvIconBtn} ${styles.isActive}` : styles.gvIconBtn}
+              className={wrap ? styles.gvIconBtnActive : styles.gvIconBtn}
               title={t("折行")}
               aria-label={t("折行")}
               aria-pressed={wrap}

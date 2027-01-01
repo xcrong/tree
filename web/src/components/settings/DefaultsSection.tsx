@@ -5,8 +5,7 @@ import { buildCombos, comboValue, parseCombo, withComboFallback } from "../../ut
 import { stableStringify } from "../../utils/stableStringify";
 import { useT } from "../../i18n";
 import { KINDS } from "./providerUtils";
-import styles from "./settings.module.css";
-import ui from "../ui.module.css";
+import { ui } from "../primitives";
 
 // 默认模型页：配主线程默认（仅影响新建 Thread）与 SubThread 工种默认。
 // 工种默认留空=跟随父级（继承父 Thread 显式绑定，父空则跟创建时的主线程默认）。
@@ -56,7 +55,7 @@ export default function DefaultsSection({
   const allOptions = (provider: string, model: string) => withComboFallback(combos, provider, model);
   return (
     <div>
-      <h2 className={styles.setTitle}>{t("默认模型")}</h2>
+      <h2 className="m-0 text-lg">{t("默认模型")}</h2>
       <p className={ui.setNote}>{t("主线程默认只影响新建 Thread；底栏改的是当时所在 Thread 的模型；工种默认留空=跟随父级。")}</p>
       {defaultsError !== "" && <div className={ui.setError} role="alert">{defaultsError}</div>}
       {providers.length === 0 && (
@@ -88,16 +87,16 @@ export default function DefaultsSection({
             );
             const effort = resolveThinkingEffort(effortOptions, master.thinkingEffort ?? "");
             return (
-              <div className={styles.setProfileRow}>
-                <div className={styles.setProfileMeta}>
-                  <div className={styles.setProfileTitle}>{t("主线程（Master）")}</div>
+              <div className="flex min-w-0 items-center justify-between gap-3 border-t border-line py-3 first-of-type:border-t-0 max-[720px]:flex-col max-[720px]:items-stretch">
+                <div className="min-w-0 flex-1">
+                  <div className="text-md font-semibold">{t("主线程（Master）")}</div>
                   <div className={ui.setNote}>{t("仅新建 Thread 使用，底栏切换不改此默认")}</div>
                 </div>
-                <div className={styles.setProfileSelects}>
-                  <label className={styles.setSelectField}>
-                    <span className={styles.setLabel}>{t("供应商 / 模型")}</span>
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <label className="flex min-w-0 flex-[1_1_160px] flex-col gap-1">
+                    <span className="text-xs text-dim">{t("供应商 / 模型")}</span>
                   <select
-                    className={`${ui.setInput} ${styles.setProfileSelect}`}
+                    className={`${ui.setInput} max-w-[260px]! flex-none max-[720px]:max-w-none!`}
                     value={val}
                     onChange={(e) => {
                       const raw = e.target.value;
@@ -122,10 +121,10 @@ export default function DefaultsSection({
                     ))}
                   </select>
                   </label>
-                  <label className={styles.setSelectField}>
-                    <span className={styles.setLabel}>{t("思考强度")}</span>
+                  <label className="flex min-w-0 flex-[1_1_160px] flex-col gap-1">
+                    <span className="text-xs text-dim">{t("思考强度")}</span>
                   <select
-                    className={`${ui.setInput} ${styles.setProfileSelect} ${styles.setProfileThinking}`}
+                    className={`${ui.setInput} max-w-[260px]! flex-none max-[720px]:max-w-none!`}
                     value={effort}
                     onChange={(e) => onSetMasterDefault({ thinkingEffort: e.target.value })}
                     title={t("Master 思考强度")}
@@ -158,16 +157,16 @@ export default function DefaultsSection({
               ? effortOptions
               : [{ value: effort, label: effort }, ...effortOptions];
             return (
-              <div className={styles.setProfileRow} key={k}>
-                <div className={styles.setProfileMeta}>
-                  <div className={styles.setProfileTitle}>{meta.title}</div>
+              <div className="flex min-w-0 items-center justify-between gap-3 border-t border-line py-3 first-of-type:border-t-0 max-[720px]:flex-col max-[720px]:items-stretch" key={k}>
+                <div className="min-w-0 flex-1">
+                  <div className="text-md font-semibold">{meta.title}</div>
                   <div className={ui.setNote}>{meta.desc}</div>
                 </div>
-                <div className={styles.setProfileSelects}>
-                  <label className={styles.setSelectField}>
-                    <span className={styles.setLabel}>{t("供应商 / 模型")}</span>
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <label className="flex min-w-0 flex-[1_1_160px] flex-col gap-1">
+                    <span className="text-xs text-dim">{t("供应商 / 模型")}</span>
                   <select
-                    className={`${ui.setInput} ${styles.setProfileSelect}`}
+                    className={`${ui.setInput} max-w-[260px]! flex-none max-[720px]:max-w-none!`}
                     value={val}
                     onChange={(e) => {
                       const raw = e.target.value;
@@ -194,10 +193,10 @@ export default function DefaultsSection({
                     ))}
                   </select>
                   </label>
-                  <label className={styles.setSelectField}>
-                    <span className={styles.setLabel}>{t("思考强度")}</span>
+                  <label className="flex min-w-0 flex-[1_1_160px] flex-col gap-1">
+                    <span className="text-xs text-dim">{t("思考强度")}</span>
                   <select
-                    className={`${ui.setInput} ${styles.setProfileSelect} ${styles.setProfileThinking}`}
+                    className={`${ui.setInput} max-w-[260px]! flex-none max-[720px]:max-w-none!`}
                     value={effort}
                     onChange={(e) => onSetKindDefault(k, { thinkingEffort: e.target.value })}
                     title={t("{kind} 思考强度（空=跟随父级）", { kind: k })}
@@ -216,7 +215,7 @@ export default function DefaultsSection({
           })}
         </div>
       )}
-      <div className={`${ui.setRow} ${styles.setFoot}`}>
+      <div className={`${ui.setRow} mt-1`}>
         <button className={ui.btnPrimary} disabled={defaultsSaving || !defaults || !isDirty} onClick={onSave}>
           {defaultsSaving ? t("保存中…") : t("保存")}
         </button>
@@ -226,13 +225,13 @@ export default function DefaultsSection({
           </button>
         )}
         {isDirty ? (
-          <span className={styles.setDirtyDot} role="status">{t("有未保存修改")}</span>
+          <span className="text-xs text-warn-text" role="status">{t("有未保存修改")}</span>
         ) : savedTick ? (
-          <span className={styles.setSaved} role="status">
+          <span className="text-xs text-ok" role="status">
             {t("已保存")}
           </span>
         ) : defaults ? (
-          <span className={styles.setHint}>{t("无改动")}</span>
+          <span className="text-2xs leading-[1.6] text-dim">{t("无改动")}</span>
         ) : null}
       </div>
     </div>

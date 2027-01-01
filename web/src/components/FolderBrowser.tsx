@@ -9,8 +9,8 @@ import { fsComplete, fsList, fsMkdir, fsRecent, fsSearch, pickNativeDir, toError
 import { useT } from "../i18n";
 import { log } from "../log";
 import type { FsCompleteResult, FsDirEntry, FsListResult, FsSearchResult } from "../types";
-import ui from "./ui.module.css";
-import shellStyles from "./shell.module.css";
+import { ui } from "./primitives";
+import { shell } from "./shellClasses";
 
 type Mode = "browse" | "complete" | "search";
 
@@ -45,9 +45,9 @@ function shortName(p: string): string {
 /** 目录行：点击进入该目录（folder picker 只列子目录）。 */
 function DirRow({ entry, onOpen }: { entry: FsDirEntry; onOpen: (p: string) => void }) {
   return (
-    <button type="button" className={shellStyles.fbRow} onClick={() => onOpen(entry.path)} title={entry.path}>
-      <span className={shellStyles.fbRowName}>{entry.name}</span>
-      <span className={shellStyles.fbRowArrow} aria-hidden="true"><Icon name="chevron-right" size={12} /></span>
+    <button type="button" className={shell.fbRow} onClick={() => onOpen(entry.path)} title={entry.path}>
+      <span className={shell.fbRowName}>{entry.name}</span>
+      <span className={shell.fbRowArrow} aria-hidden="true"><Icon name="chevron-right" size={12} /></span>
     </button>
   );
 }
@@ -199,27 +199,27 @@ export default function FolderBrowser({
   const isLoading = online && mode === "browse" && shownList === null && listError === "";
 
   return (
-    <Dialog open onRequestClose={onClose} label={t("选择文件夹")} className={`${ui.dialog} ${shellStyles.fbPanel}`} initialFocusRef={inputRef}>
-      <div className={shellStyles.fbHead}>
-        <span className={shellStyles.fbTitle}>{t("选择文件夹")}</span>
-        <button type="button" className={shellStyles.fbIconBtn} onClick={() => goTo(shownList?.parent || "")} disabled={!shownList?.parent || busy} title={t("上一级")} aria-label={t("上一级")}>↑</button>
-        <button type="button" className={shellStyles.fbIconBtn} onClick={() => goTo(shownList?.home || "")} disabled={!shownList?.home || busy} title={t("主目录")} aria-label={t("主目录")}>~</button>
+    <Dialog open onRequestClose={onClose} label={t("选择文件夹")} className={`${ui.dialog} ${shell.fbPanel}`} initialFocusRef={inputRef}>
+      <div className={shell.fbHead}>
+        <span className={shell.fbTitle}>{t("选择文件夹")}</span>
+        <button type="button" className={shell.fbIconBtn} onClick={() => goTo(shownList?.parent || "")} disabled={!shownList?.parent || busy} title={t("上一级")} aria-label={t("上一级")}>↑</button>
+        <button type="button" className={shell.fbIconBtn} onClick={() => goTo(shownList?.home || "")} disabled={!shownList?.home || busy} title={t("主目录")} aria-label={t("主目录")}>~</button>
       </div>
 
-      <nav className={shellStyles.fbCrumbs} aria-label={t("当前路径")}>
+      <nav className={shell.fbCrumbs} aria-label={t("当前路径")}>
         {crumbs.map((c, i) => (
-          <span className={shellStyles.fbCrumb} key={c.path}>
-            {i > 0 && <span className={shellStyles.fbCrumbSep} aria-hidden="true">/</span>}
-            <button type="button" className={shellStyles.fbCrumbBtn} onClick={() => goTo(c.path)} disabled={busy}>{c.label}</button>
+          <span className={shell.fbCrumb} key={c.path}>
+            {i > 0 && <span className={shell.fbCrumbSep} aria-hidden="true">/</span>}
+            <button type="button" className={shell.fbCrumbBtn} onClick={() => goTo(c.path)} disabled={busy}>{c.label}</button>
           </span>
         ))}
       </nav>
 
-      <div className={shellStyles.fbToolbar}>
+      <div className={shell.fbToolbar}>
         <input
           ref={inputRef}
           type="text"
-          className={shellStyles.fbInput}
+          className={shell.fbInput}
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -233,18 +233,18 @@ export default function FolderBrowser({
           aria-label={t("输入路径或搜索目录")}
           disabled={!online || busy}
         />
-        <label className={shellStyles.fbToggle}>
+        <label className={shell.fbToggle}>
           <input type="checkbox" checked={hidden} onChange={(e) => { setHidden(e.target.checked); setLimit(200); }} disabled={!online} />
           <span>{t("显示隐藏项")}</span>
         </label>
       </div>
 
       {recent.length > 0 && mode === "browse" && (
-        <div className={shellStyles.fbRecent}>
-          <div className={shellStyles.fbSectionTitle}>{t("最近目录")}</div>
-          <div className={shellStyles.fbRecentList}>
+        <div className={shell.fbRecent}>
+          <div className={shell.fbSectionTitle}>{t("最近目录")}</div>
+          <div className={shell.fbRecentList}>
             {recent.map((p) => (
-              <button type="button" className={shellStyles.fbRecentItem} key={p} onClick={() => goTo(p)} title={p} disabled={busy}>
+              <button type="button" className={shell.fbRecentItem} key={p} onClick={() => goTo(p)} title={p} disabled={busy}>
                 {shortName(p)}
               </button>
             ))}
@@ -252,9 +252,9 @@ export default function FolderBrowser({
         </div>
       )}
 
-      {shownError !== "" && <div className={`${ui.setError} ${shellStyles.fbError}`} role="alert">{shownError}</div>}
+      {shownError !== "" && <div className={`${ui.setError} ${shell.fbError}`} role="alert">{shownError}</div>}
 
-      <div className={shellStyles.fbList} role="list">
+      <div className={shell.fbList} role="list">
         {isLoading ? (
           <div className={ui.setEmpty}>{t("加载中…")}</div>
         ) : mode === "browse" ? (
@@ -266,7 +266,7 @@ export default function FolderBrowser({
             {shownList?.truncated && (
               <button
                 type="button"
-                className={shellStyles.fbMore}
+                className={shell.fbMore}
                 onClick={() => setLimit((n) => Math.min(2000, n + 200))}
                 disabled={busy}
               >
@@ -277,29 +277,29 @@ export default function FolderBrowser({
         ) : mode === "complete" ? (
           <>
             {shownComplete && (shownComplete.exists ? (
-              <button type="button" className={`${shellStyles.fbRow} ${shellStyles.fbRowSpecial}`} onClick={() => goTo(shownComplete.path)} disabled={busy}>
-                <span className={shellStyles.fbRowName}>{t("进入 {path}", { path: shownComplete.path })}</span>
+              <button type="button" className={`${shell.fbRow} ${shell.fbRowSpecial}`} onClick={() => goTo(shownComplete.path)} disabled={busy}>
+                <span className={shell.fbRowName}>{t("进入 {path}", { path: shownComplete.path })}</span>
               </button>
             ) : (
-              <button type="button" className={`${shellStyles.fbRow} ${shellStyles.fbRowSpecial}`} onClick={() => void handleMkdir(shownComplete.path)} disabled={busy}>
-                <span className={shellStyles.fbRowName}>{busy ? t("建目录中…") : t("新建 {path}", { path: shownComplete.path })}</span>
+              <button type="button" className={`${shell.fbRow} ${shell.fbRowSpecial}`} onClick={() => void handleMkdir(shownComplete.path)} disabled={busy}>
+                <span className={shell.fbRowName}>{busy ? t("建目录中…") : t("新建 {path}", { path: shownComplete.path })}</span>
               </button>
             ))}
             {shownComplete?.entries.map((e) => <DirRow key={e.path} entry={e} onOpen={goTo} />)}
-            {shownComplete && shownComplete.truncated && <div className={shellStyles.fbHint}>{t("仅显示前 50 条补全")}</div>}
+            {shownComplete && shownComplete.truncated && <div className={shell.fbHint}>{t("仅显示前 50 条补全")}</div>}
           </>
         ) : (
           <>
             {shownSearch?.entries.map((e) => <DirRow key={e.path} entry={e} onOpen={goTo} />)}
             {shownSearch && shownSearch.entries.length === 0 && <div className={ui.setEmpty}>{t("无匹配目录")}</div>}
-            {shownSearch?.partial && <div className={shellStyles.fbHint}>{t("结果可能不完整，继续输入以缩小范围")}</div>}
+            {shownSearch?.partial && <div className={shell.fbHint}>{t("结果可能不完整，继续输入以缩小范围")}</div>}
           </>
         )}
       </div>
 
-      <div className={shellStyles.fbFooter}>
-        <div className={shellStyles.fbCurrent} title={shownPath}>{shownPath || t("加载中…")}</div>
-        <div className={shellStyles.fbActions}>
+      <div className={shell.fbFooter}>
+        <div className={shell.fbCurrent} title={shownPath}>{shownPath || t("加载中…")}</div>
+        <div className={shell.fbActions}>
           <button
             type="button"
             className={ui.btnPrimary}

@@ -1,6 +1,6 @@
 import { useEffect, type ReactNode, type RefObject } from "react";
 import { Dialog as BaseDialog } from "@base-ui/react/dialog";
-import ui from "./ui.module.css";
+import { ui } from "./primitives";
 
 // 统一弹窗原语：行为层走 Base UI Dialog（焦点陷阱 / Esc / 遮罩点击 /
 // 关闭归还焦点 / 背景 inert / 嵌套栈），不再手写。

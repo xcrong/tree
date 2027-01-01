@@ -4,7 +4,7 @@
 // 写法对齐 PixelTree.tsx：确定性 hash、色一律走 --tree-px-*／--tree-status-*、模块级预计算、
 // shapeRendering="crispEdges"、aria-hidden（语义交给外层 span 的 role/aria-label）。
 import type { Status } from "../types";
-import streamStyles from "./stream.module.css";
+import { stream } from "./streamClasses";
 
 /** 确定性伪随机（同 PixelTree.tsx 的 Math.imul 版本，保证每次渲染同一块） */
 function hash(x: number, y: number, seed: number): number {
@@ -129,7 +129,7 @@ function render(built: Block, scale: number) {
   const { w, h, rects, pulse, opacity } = built;
   return (
     <svg
-      className={streamStyles.pixelBlock}
+      className={stream.pixelBlock}
       viewBox={`0 0 ${w} ${h}`}
       width={size(w, scale)}
       height={size(h, scale)}
@@ -137,7 +137,7 @@ function render(built: Block, scale: number) {
       aria-hidden="true"
       focusable="false"
     >
-      <g className={pulse ? streamStyles.pulse : undefined} opacity={opacity}>
+      <g className={pulse ? stream.pulse : undefined} opacity={opacity}>
         {rects.map((r, i) => (
           <rect key={i} x={r.x} y={r.y} width={r.w} height={r.h} fill={r.fill} />
         ))}

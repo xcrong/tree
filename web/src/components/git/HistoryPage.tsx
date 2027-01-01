@@ -7,7 +7,7 @@ import type { GitCommitDetail, GitFileDiff, GitHistory, GitRef } from "../../typ
 import { formatTimeLong } from "../../utils/time";
 import { Icon } from "../icons";
 import { DiffBody } from "./DiffLines";
-import styles from "./git.module.css";
+import { gitUi as styles } from "./gitUi";
 import { Hint, OpError, PaneResizer, RefreshButton, StatPair, useIsCompact } from "./shared";
 
 // 「历史」页：左提交列表（筛选 + refs 徽标），右提交详情（message + 文件列 + 选中文件 diff）。
@@ -21,7 +21,7 @@ const REF_KIND_CLASS: Record<GitRef["kind"], string> = {
 };
 
 function RefBadge({ r }: { r: GitRef }) {
-  const cls = `${styles.gvRef} ${REF_KIND_CLASS[r.kind]}${r.current ? ` ${styles.isCurrent}` : ""}`;
+  const cls = r.current ? styles.gvRefCurrent : REF_KIND_CLASS[r.kind];
   return (
     <span className={cls} title={r.target}>
       {r.name}
@@ -143,7 +143,7 @@ export default function HistoryPage({
           return (
             <div
               key={entry.id}
-              className={selected ? `${styles.gvRow} ${styles.gvHistoryRow} ${styles.isSelected}` : `${styles.gvRow} ${styles.gvHistoryRow}`}
+              className={selected ? styles.gvHistoryRowSelected : styles.gvHistoryRow}
               role="button"
               tabIndex={0}
               onClick={() => selectCommit(entry.id)}
@@ -174,7 +174,7 @@ export default function HistoryPage({
   };
 
   const listPane = (
-    <div className={`${styles.gvPane} ${styles.gvPaneList}`} style={compact ? undefined : { width: paneWidth }}>
+    <div className={styles.gvPaneList} style={compact ? undefined : { width: paneWidth }}>
       <div className={styles.gvToolbar}>
         <input
           className={styles.gvInput}
@@ -217,7 +217,7 @@ export default function HistoryPage({
       }
     : undefined;
   const detailPane = (
-    <div className={`${styles.gvPane} ${styles.gvPaneDiff}`}>
+    <div className={styles.gvPaneDiff}>
       {selectedId === "" ? (
         <Hint text={t("选择一个提交查看详情")} />
       ) : (
@@ -269,7 +269,7 @@ export default function HistoryPage({
                       {detailValue.files.map((f) => (
                         <div
                           key={f.path}
-                          className={f.path === selectedFile ? `${styles.gvRow} ${styles.gvFileRow} ${styles.isSelected}` : `${styles.gvRow} ${styles.gvFileRow}`}
+                          className={f.path === selectedFile ? styles.gvFileRowSelected : styles.gvFileRow}
                           role="button"
                           tabIndex={0}
                           onClick={() => setSelectedFile(f.path)}

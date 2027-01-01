@@ -3,7 +3,7 @@ import { ReactRenderer } from "@tiptap/react";
 import type { PluginKey } from "@tiptap/pm/state";
 import { exitSuggestion, type SuggestionKeyDownProps, type SuggestionProps } from "@tiptap/suggestion";
 import { menuOptionId, useMenuA11y } from "./tailEditorA11y";
-import streamStyles from "./stream.module.css";
+import { stream } from "./streamClasses";
 
 export interface SuggestionMenuHandle {
   onKeyDown: (props: SuggestionKeyDownProps) => boolean;
@@ -115,8 +115,8 @@ export function SuggestionMenu<TItem>({
 
   return (
     <>
-      {hoverItem && <div className={streamStyles.slashHoverTip}>{config.hoverTipOf(hoverItem)}</div>}
-      <div id={listboxId} className={streamStyles.slashMenu} role="listbox" aria-label={config.ariaLabel} onMouseLeave={clearHover}>
+      {hoverItem && <div className={stream.slashHoverTip}>{config.hoverTipOf(hoverItem)}</div>}
+      <div id={listboxId} className={stream.slashMenu} role="listbox" aria-label={config.ariaLabel} onMouseLeave={clearHover}>
         {items.map((item, i) => {
           const desc = config.descOf(item);
           return (
@@ -128,14 +128,14 @@ export function SuggestionMenu<TItem>({
               // 选项不进 Tab 序：菜单内导航只走 ↑↓，Tab 不该逐项穿行（Tab 键本身语义不动，仍由 onKeyDown 选中当前项）。
               tabIndex={-1}
               aria-selected={i === clampedSelected}
-              className={`${streamStyles.slashItem}${i === clampedSelected ? ` ${streamStyles.isActive}` : ""}`}
+              className={`${stream.slashItem}${i === clampedSelected ? ` ${stream.isActive}` : ""}`}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => props.command(item)}
               onMouseEnter={() => selectOnHover(i)}
               title={config.titleOf(item)}
             >
               <code>{config.labelOf(item)}</code>
-              {desc && <span className={streamStyles.slashDesc}>{desc}</span>}
+              {desc && <span className={stream.slashDesc}>{desc}</span>}
             </button>
           );
         })}
@@ -169,7 +169,7 @@ export function createSuggestionMenuRender<TItem>(
         component = new ReactRenderer(Component, {
           props,
           editor: props.editor,
-          className: streamStyles.slashPopover,
+          className: stream.slashPopover,
         });
         // 传 onPosition 后插件不再自己写 style（内部直接 return），故这三件要自己补：
         // visibility 隐藏到定位完成防首帧闪在左上角；width 必须在 mount 前设好——首次

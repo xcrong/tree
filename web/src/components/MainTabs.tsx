@@ -3,10 +3,8 @@ import { useEscapeKey } from "../hooks/useEscapeKey";
 import { useT } from "../i18n";
 import type { GitStatusInfo } from "../types";
 import { Icon } from "./icons";
-import styles from "./MainTabs.module.css";
 import type { TabId, ThreadTabs } from "../utils/mainView";
-import gitStyles from "./git/git.module.css";
-import shellStyles from "./shell.module.css";
+import { shell } from "./shellClasses";
 
 // 主视图 Tab 动态化：Thread 固定单文档，改动/文件分栏单例，终端多开；只切中央内容，不动侧栏/底栏。
 // 改动只能从底栏 git 状态创建；文件分栏与终端由 ＋ 菜单、路径 chip、diff 入口打开。
@@ -46,7 +44,7 @@ export default function MainTabs({
   const focusFirstRef = useRef(false);
   useEscapeKey(effectiveOpen, () => {
     setMenuOpen(false);
-    addWrapRef.current?.querySelector<HTMLButtonElement>(`.${styles.mainTabAdd}`)?.focus();
+    addWrapRef.current?.querySelector<HTMLButtonElement>("button[aria-haspopup=\"menu\"]")?.focus();
   });
   useEffect(() => {
     if (effectiveOpen && focusFirstRef.current) {
@@ -89,24 +87,24 @@ export default function MainTabs({
   const del = git?.deletions ?? 0;
   const untracked = git?.untracked ?? 0;
   const diffStat: ReactNode | null = dirty ? (
-    <span className={shellStyles.mainTabStat}>
+    <span className={shell.mainTabStat}>
       {ins + del > 0 ? (
         <>
-          <span className={gitStyles.gitAdd}>+{ins}</span>
-          <span className={gitStyles.gitDel}>−{del}</span>
+          <span className="text-ok">+{ins}</span>
+          <span className="text-danger">−{del}</span>
         </>
       ) : (
-        <span className={shellStyles.mainTabUntracked}>?{untracked}</span>
+        <span className={shell.mainTabUntracked}>?{untracked}</span>
       )}
     </span>
   ) : null;
 
   const renderTab = (id: TabId, label: string, closable: boolean, extra?: ReactNode) => (
-    <div className={shellStyles.mainTabWrap} key={id}>
+    <div className={shell.mainTabWrap} key={id}>
       <button
         type="button"
         aria-current={active === id ? true : undefined}
-        className={`${shellStyles.mainTab}${active === id ? ` ${shellStyles.isActive}` : ""}`}
+        className={`${shell.mainTab}${active === id ? ` ${shell.isActive}` : ""}`}
         onClick={() => onActivate(id)}
       >
         {label}
@@ -115,7 +113,7 @@ export default function MainTabs({
       {closable ? (
         <button
           type="button"
-          className={shellStyles.mainTabClose}
+          className={shell.mainTabClose}
           onClick={() => onClose(id)}
           title={t("关闭{label}", { label })}
           aria-label={t("关闭{label}", { label })}
@@ -129,7 +127,7 @@ export default function MainTabs({
   // 只作普通按钮组：无 tabpanel/aria-controls/方向键漫游，tablist/tab 是假 ARIA，
   // 补全需触及中央面板（各视图 id 与键盘焦点管理），成本远超本包；激活态改用 aria-current。
   return (
-    <nav className={shellStyles.mainTabs} aria-label={t("主视图")}>
+    <nav className={shell.mainTabs} aria-label={t("主视图")}>
       {renderTab("thread", t("Thread"), false)}
       {!threadOnly && tabs.diff ? renderTab("diff", t("Git"), true, diffStat) : null}
       {!threadOnly && tabs.files ? renderTab("files", t("文件"), true) : null}
@@ -137,7 +135,7 @@ export default function MainTabs({
       {!threadOnly && tabs.terminals.map((id, i) => renderTab(id, i === 0 ? t("终端") : t("终端 {n}", { n: i + 1 }), true))}
       {!threadOnly && (
       <div
-        className={styles.mainTabAddWrap}
+        className="relative z-30 inline-flex items-stretch"
         ref={addWrapRef}
         onBlur={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setMenuOpen(false);
@@ -145,7 +143,7 @@ export default function MainTabs({
       >
         <button
           type="button"
-          className={styles.mainTabAdd}
+          className="cursor-pointer border-none bg-transparent px-3 py-2 text-lg leading-none text-dim transition hover:bg-hover hover:text-ink disabled:cursor-default disabled:bg-transparent disabled:opacity-45 aria-expanded:bg-hover aria-expanded:text-ink max-[720px]:min-h-11 max-[720px]:min-w-11 max-[720px]:shrink-0"
           onClick={() => setMenuOpen((o) => !o)}
           onKeyDown={(e) => {
             if (e.key !== "ArrowDown") return;
@@ -166,11 +164,11 @@ export default function MainTabs({
           <Icon name="plus" />
         </button>
         {effectiveOpen ? (
-          <div className={styles.mainTabAddMenu} role="menu" aria-label={t("新建或浏览")} onKeyDown={onMenuKeyDown}>
+          <div className="absolute top-[calc(100%+var(--tree-space-1))] left-0 z-31 flex min-w-[180px] flex-col rounded-lg border border-line bg-panel p-1 shadow-lg animate-[add-menu-in_var(--tree-duration)_var(--tree-ease)]" role="menu" aria-label={t("新建或浏览")} onKeyDown={onMenuKeyDown}>
             <button
               type="button"
               role="menuitem"
-              className={styles.mainTabAddItem}
+              className="flex w-full cursor-pointer items-center gap-2 rounded-sm border-none bg-transparent px-3 py-2 text-left font-[inherit] text-sm leading-normal text-ink transition hover:bg-accent-soft hover:text-accent focus-visible:bg-accent-soft focus-visible:text-accent focus-visible:outline-none"
               onClick={() => {
                 setMenuOpen(false);
                 onAddTerminal();
@@ -182,7 +180,7 @@ export default function MainTabs({
             <button
               type="button"
               role="menuitem"
-              className={styles.mainTabAddItem}
+              className="flex w-full cursor-pointer items-center gap-2 rounded-sm border-none bg-transparent px-3 py-2 text-left font-[inherit] text-sm leading-normal text-ink transition hover:bg-accent-soft hover:text-accent focus-visible:bg-accent-soft focus-visible:text-accent focus-visible:outline-none"
               onClick={() => {
                 setMenuOpen(false);
                 onOpenFiles();
@@ -196,11 +194,11 @@ export default function MainTabs({
       </div>
       )}
       {/* 右侧钮组整体靠右：组级 auto 边距与单钮渲染无关，终端钮/全屏钮任一不渲染另一钮仍贴右端 */}
-      <div className={shellStyles.mainTabsActions}>
+      <div className={shell.mainTabsActions}>
         {document.fullscreenEnabled ? (
           <button
             type="button"
-            className={`${shellStyles.mainTabFullscreenToggle}${isFullscreen ? ` ${shellStyles.isActive}` : ""}`}
+            className={`${shell.mainTabFullscreenToggle}${isFullscreen ? ` ${shell.isActive}` : ""}`}
             onClick={toggleFullscreen}
             aria-pressed={isFullscreen}
             title={isFullscreen ? t("退出全屏") : t("全屏")}
@@ -212,7 +210,7 @@ export default function MainTabs({
         {!threadOnly && onToggleRightPanel ? (
           <button
             type="button"
-            className={`${shellStyles.mainTabPanelToggle}${rightPanelOpen ? ` ${shellStyles.isActive}` : ""}`}
+            className={`${shell.mainTabPanelToggle}${rightPanelOpen ? ` ${shell.isActive}` : ""}`}
             onClick={onToggleRightPanel}
             disabled={!canToggleRightPanel}
             aria-pressed={rightPanelOpen}

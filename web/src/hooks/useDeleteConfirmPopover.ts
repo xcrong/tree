@@ -4,7 +4,6 @@ import { useEffect, useRef, useState, type RefObject, type MouseEvent as ReactMo
 import { useEscapeKey } from "./useEscapeKey";
 import { t } from "../i18n";
 import type { Branch, Thread } from "../types";
-import shellStyles from "../components/shell.module.css";
 
 type ArmedDelete = {
   kind: "thread" | "branch";
@@ -94,7 +93,7 @@ export function useDeleteConfirmPopover({
   // 锚点：行相对侧栏的上下边，弹窗贴行下沿（下方不够贴上沿，用 translateY(-100%) 免量弹窗高）。
   const anchorOf = (e: ReactMouseEvent<HTMLElement>): { anchorTop: number; anchorBottom: number; above: boolean } | null => {
     const sidebar = sidebarRef.current;
-    const row = (e.currentTarget as HTMLElement).closest(`.${shellStyles.treeRow}`);
+    const row = (e.currentTarget as HTMLElement).closest(".tree-row");
     if (!sidebar || !row) return null;
     const s = sidebar.getBoundingClientRect();
     const r = row.getBoundingClientRect();
@@ -189,7 +188,7 @@ export function useDeleteConfirmPopover({
     if (!armedLive) return;
     const onPointer = (e: PointerEvent) => {
       const t = e.target as HTMLElement | null;
-      if (t?.closest?.(`.${shellStyles.deletePopover}`) || t?.closest?.("[data-delete-btn]")) return;
+      if (t?.closest?.(".delete-popover") || t?.closest?.("[data-delete-btn]")) return;
       disarm();
     };
     const onScrollOrResize = () => disarm();
