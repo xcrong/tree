@@ -124,14 +124,18 @@ func exportStore(dir string) error {
 					return nil
 				}
 				path := ""
-				if ws, ok := m["Workspaces"].([]any); ok && len(ws) > 0 {
+				wsRaw, _ := m["workspaces"].([]any)
+				if len(wsRaw) == 0 {
+					wsRaw, _ = m["Workspaces"].([]any)
+				}
+				if ws := wsRaw; len(ws) > 0 {
 					if w0, ok := ws[0].(map[string]any); ok {
 						path = str(w0, "Path", "Dir", "Root")
 					}
 				}
 				doc.Branches = append(doc.Branches, Branch{
-					ID: numID(str(m, "ID")), Name: str(m, "Title", "Name"),
-					Path: path, Archived: boolean(m, "Archived"),
+					ID: numID(str(m, "id", "ID")), Name: str(m, "title", "Title", "Name"),
+					Path: path, Archived: boolean(m, "archived") || boolean(m, "Archived"),
 				})
 				return nil
 			})
@@ -175,7 +179,7 @@ func exportStore(dir string) error {
 					doc.Comments = append(doc.Comments, Comment{
 						ID: numID(str(m, "ID")), ThreadID: numID(string(k)),
 						Excerpt: str(m, "Excerpt", "Quote", "Text"), Body: str(m, "Body", "Comment"),
-						Status: "open",
+						Status: func() string { if v := str(m, "Status"); v != "" { return v }; return "open" }(),
 					})
 				}
 				return nil
@@ -197,8 +201,8 @@ func exportStore(dir string) error {
 				var m map[string]any
 				if json.Unmarshal(v, &m) == nil {
 					doc.Calendar = append(doc.Calendar, CalEvent{
-						ID: numID(str(m, "ID")), Title: str(m, "Title"),
-						When: str(m, "When", "At"), Repeat: str(m, "Repeat"), Fired: boolean(m, "Fired"),
+						ID: numID(str(m, "ID")), Title: str(m, "Text", "Title"),
+						When: str(m, "At", "When"), Repeat: str(m, "Repeat"), Fired: boolean(m, "Fired"),
 					})
 				}
 				return nil
@@ -301,11 +305,11 @@ func importStore(dir string) error {
 		branches := tx.Bucket([]byte("branches"))
 		for _, b := range doc.Branches {
 			row := map[string]any{
-				"ID": fmt.Sprintf("br_%d", b.ID), "Title": b.Name, "Archived": b.Archived,
-				"ThreadIDs": []string{},
+				"id": fmt.Sprintf("br_%d", b.ID), "title": b.Name, "archived": b.Archived,
+				"threadIds": []string{},
 			}
 			if b.Path != "" {
-				row["Workspaces"] = []map[string]any{{"Path": b.Path}}
+				row["workspaces"] = []map[string]any{{"Path": b.Path}}
 			}
 			raw, _ := json.Marshal(row)
 			if err := branches.Put([]byte(fmt.Sprintf("br_%d", b.ID)), raw); err != nil {
@@ -363,7 +367,7 @@ func importStore(dir string) error {
 		cal := tx.Bucket([]byte("super_calendar"))
 		for _, c := range doc.Calendar {
 			raw, _ := json.Marshal(map[string]any{
-				"ID": fmt.Sprintf("%d", c.ID), "Title": c.Title, "When": c.When,
+				"ID": fmt.Sprintf("%d", c.ID), "Text": c.Title, "At": c.When,
 				"Repeat": c.Repeat, "Fired": c.Fired,
 			})
 			if err := cal.Put([]byte(fmt.Sprintf("%d", c.ID)), raw); err != nil {
