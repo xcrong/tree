@@ -22,7 +22,7 @@ func strProp(desc string) map[string]any {
 func registerSuperTools(r *Registry) {
 	r.Register(ToolDef{
 		Name:        "tree_list",
-		Description: "List the whole board: all Branches (id/title/path/threadCount) and all Threads/SubThreads (id/branchId/parentId/title/kind/status/needsUser/unread/latest recap or summary tail), bounded. Call this first to see what exists and what is running before dispatching. Super Tree only.",
+		Description: "List the whole board — complete and not truncated: all Branches (id/title/path/threadCount) and every unarchived Thread/SubThread (id/branchId/parentId/title/kind/status/needsUser/unread/latest recap or summary tail). Archived threads are excluded; use tree_search to find those. Call this first to see what exists and what is running before dispatching. Super Tree only.",
 		ReadOnly:    true,
 		Parameters:  superToolParams(map[string]any{}),
 	})
@@ -175,7 +175,7 @@ func registerSuperTools(r *Registry) {
 	})
 	r.Register(ToolDef{
 		Name:        "tree_search",
-		Description: "Search Threads/SubThreads by substring (case-insensitive) across title, summary, latest recap, and message text of already-loaded threads; returns bounded hits with threadId/title/field/snippet. Use it to find past work before dispatching duplicates, then tree_read a hit for detail. Super Tree only.",
+		Description: "Search Threads/SubThreads — archived ones included, they are not in tree_list — by substring (case-insensitive) across title, summary, latest recap, and message text of already-loaded threads; returns bounded hits with threadId/title/field/snippet. Use it to find past or archived work before dispatching duplicates, then tree_read a hit for detail. Super Tree only.",
 		ReadOnly:    true,
 		Parameters: superToolParams(map[string]any{
 			"query": strProp("Substring to search for"),

@@ -254,10 +254,6 @@ func superStringArg(args map[string]any, key string) (string, error) {
 	return v, nil
 }
 
-// treeListMaxThreads 是 tree_list 单次回的 Thread/SubThread 条数上限（取 ID 最新的一批）：
-// 全量回会撑爆总管上下文；total/truncated 明示截断，找更早的靠标题经 tree_read 直查。
-const treeListMaxThreads = 100
-
 // latestRecap 取 Recaps 里下标最大的一条（无回空）。
 func latestRecap(recaps map[int]string) string {
 	best := -1
@@ -272,12 +268,17 @@ func latestRecap(recaps map[int]string) string {
 	return recaps[best]
 }
 
+// runTreeListTool 列出全盘未归档的 Branch 与 Thread/SubThread：完整、不设条数上限、
+// 不截断——总管靠它枚举全部在办工作，任何截断都会把「全盘」变成误导（旧版 100 条上限
+// 且混着归档会话，既数不全也数不准）。已归档的会话不进本列表（归档＝收起，退出全盘）；
+// 要找归档的走 tree_search，其扫描面覆盖归档会话。行字段与旧版一致。
 func (e *Engine) runTreeListTool() tools.Result {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	branchThreadCount := map[string]int{}
 	for _, t := range e.threads {
-		if t.BranchID != "" {
+		// threadCount 与列表同口径：只数未归档的顶层 Thread。
+		if t.BranchID != "" && t.Status != domain.StatusArchived {
 			branchThreadCount[t.BranchID]++
 		}
 	}
@@ -303,6 +304,9 @@ func (e *Engine) runTreeListTool() tools.Result {
 	}
 	rows := make([]row, 0, len(e.threads)+len(e.subThreads))
 	for _, t := range e.threads {
+		if t.Status == domain.StatusArchived {
+			continue
+		}
 		rows = append(rows, row{t.ID, map[string]any{
 			"id": t.ID, "branchId": t.BranchID, "parentId": "", "title": t.Title,
 			"kind": string(t.Kind), "status": string(t.Status),
@@ -311,6 +315,9 @@ func (e *Engine) runTreeListTool() tools.Result {
 		}})
 	}
 	for _, s := range e.subThreads {
+		if s.Status == domain.StatusArchived {
+			continue
+		}
 		rows = append(rows, row{s.ID, map[string]any{
 			"id": s.ID, "branchId": s.BranchID, "parentId": s.ParentThreadID, "title": s.Title,
 			"kind": string(s.Kind), "status": string(s.Status),
@@ -318,14 +325,8 @@ func (e *Engine) runTreeListTool() tools.Result {
 			"recap": textutil.TruncRunes(latestRecap(s.Recaps), 200),
 		}})
 	}
-	// 最新在前截断：总管关心的是近况；Summary 在 thread_big，只给入选行补载。
+	// 最新在前定序（只定序不截断）：总管关心的是近况；Summary 在 thread_big，recap 空的行补载。
 	sort.Slice(rows, func(i, j int) bool { return domain.CompareThreadID(rows[i].id, rows[j].id) > 0 })
-	total := len(rows)
-	truncated := false
-	if len(rows) > treeListMaxThreads {
-		rows = rows[:treeListMaxThreads]
-		truncated = true
-	}
 	items := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
 		if r.item["recap"] == "" {
@@ -342,7 +343,7 @@ func (e *Engine) runTreeListTool() tools.Result {
 		items = append(items, r.item)
 	}
 	return superJSONResult(map[string]any{
-		"branches": branches, "threads": items, "totalThreads": total, "truncated": truncated,
+		"branches": branches, "threads": items, "totalThreads": len(items),
 	})
 }
 
