@@ -565,10 +565,10 @@ export default function App() {
 
   const live = selectedThreadId ? (liveMap[selectedThreadId] ?? EMPTY_LIVE_BUF) : EMPTY_LIVE_BUF;
   // 主视图分支：默认只 Thread；没有动态 Tab 时不渲染改动/终端任何内容区。
-  // Super Tree 无 Branch/workspace：恒只看 Thread 文档（哪怕落盘 Tab 记忆里有 diff/files/terminal）。
+  // Super Tree 无 Branch/workspace：没有改动/文件，但可用终端（Tab 与右侧面板）；终端 Tab 激活时让出主区。
   const showDiff = !isSuperSelected && activeTab === "diff" && branches.length > 0;
-  const showThread = activeTab === "thread" || isSuperSelected;
-  const showRightPanel = layout.showRightPanel && !isSuperSelected;
+  const showThread = activeTab === "thread" || (isSuperSelected && activeTerminal === null);
+  const showRightPanel = layout.showRightPanel;
   const buildStale = useBuildFreshness();
 
   return (
@@ -665,11 +665,11 @@ export default function App() {
             onClose={handleCloseTab}
             onAddTerminal={handleAddTerminal}
             onOpenFiles={handleOpenFiles}
-            canAddTerminal={!isSuperSelected && selectedThreadId !== ""}
+            canAddTerminal={selectedThreadId !== ""}
             threadOnly={isSuperSelected}
             rightPanelOpen={rightPanelOpen}
             onToggleRightPanel={layout.handleToggleRightPanel}
-            canToggleRightPanel={!isSuperSelected && selectedThreadId !== ""}
+            canToggleRightPanel={selectedThreadId !== ""}
           />
         )}
         {online && providers.length === 0 && (branches.length > 0 || isSuperSelected) && (
@@ -746,7 +746,7 @@ export default function App() {
           )
         )}
         {/* 多终端 Tab 各是独立常驻 shell（实例键 tab:terminal:N）；非激活项只隐藏（active=false）保活连接与历史，切 Thread才整体卸载。 */}
-        {!isSuperSelected && branches.length > 0 && selectedThreadId !== "" && (
+        {(branches.length > 0 || isSuperSelected) && selectedThreadId !== "" && (
           <TerminalAreas threadId={selectedThreadId} terminals={tabs.terminals} activeTerminal={activeTerminal} onInsert={threadMutations.handleInsertTerminalText} onSend={threadMutations.handleSendTerminalText} />
         )}
         {/* /btw 侧问浮层：挂在主区，不进消息流；Esc 关闭（在跑则先取消）。 */}
@@ -754,7 +754,7 @@ export default function App() {
         </div>
         </OpenFileContext.Provider>
       </main>
-      {!isSuperSelected && layout.panelMount && (
+      {layout.panelMount && (
         <RightPanelMount tid={layout.panelMount.tid} width={layout.rightPanelWidth} panelOpen={showRightPanel} onResize={layout.handleRightPanelResize} onClose={layout.handleCloseRightPanel} onInsert={threadMutations.handleInsertTerminalText} onSend={threadMutations.handleSendTerminalText} />
       )}
       <StatusBar status={status} usage={selected?.usage ?? null} context={ctxInfo} git={showDiff || isSuperSelected ? null : gitStatus} workdir={selected?.workspaces?.[0]?.Path ?? ""} onChange={threadMutations.handleStatusBarChange} providers={providers} disabled={isSubSelected} isSubThread={isSubSelected} disabledHint={t("SubThread 模型请在设置的「默认模型」配，底栏只改 Thread")} canStop={selected?.status === "running"} stopping={stopping} onStop={threadMutations.handleStatusBarStop} canPause={selected?.status === "running"} pausing={pausing} onPause={threadMutations.handleStatusBarPause} gitBusy={gitBusy} gitAction={gitAction} onGitAction={handleGitAction} onOpenDiff={handleOpenDiff} inflight={inflight} btwAvailable={btw.running || btw.records.length > 0} btwOpen={btw.open} btwRunning={btw.running} onToggleBtw={selectedThreadId ? handleToggleBtw : undefined} />

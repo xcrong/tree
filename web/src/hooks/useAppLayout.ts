@@ -3,6 +3,7 @@ import { clampSidebarWidth } from "../components/Sidebar";
 import { clampRightPanelWidth } from "../components/AppChrome";
 import { SIDEBAR_KEY, SIDEBAR_WIDTH_KEY, RIGHT_PANEL_WIDTH_KEY, readString } from "../utils/appStorage";
 import { setThreadPanelOpen, type ThreadTabs } from "../utils/mainView";
+import { isSuperThread } from "../utils/superThread";
 import { usePanelFocus } from "./usePanelFocus";
 import { useRightPanelMount, useWideScreen } from "./useRightPanelMount";
 import { useScrollMemory } from "./useScrollMemory";
@@ -40,7 +41,9 @@ export function useAppLayout({
   const [pendingFocusThreadId, setPendingFocusThreadId] = useState<string | null>(null);
   const wideScreen = useWideScreen();
   // 面板目标态（列宽用）；实际挂载由 useRightPanelMount 延迟卸载管。
-  const showRightPanel = rightPanelOpen && wideScreen && selectedThreadId !== "" && branchesCount > 0;
+  // 右面板就是终端面板（按 threadId）：Super 线程无 Branch 也可用，故除了 branchesCount 还给 super 放行。
+  const superSelected = isSuperThread(threads.find((t) => t.id === selectedThreadId));
+  const showRightPanel = rightPanelOpen && wideScreen && selectedThreadId !== "" && (branchesCount > 0 || superSelected);
   const panelMount = useRightPanelMount(showRightPanel, selectedThreadId);
   const { restoreFocusAfterPanelClose } = usePanelFocus({
     selectedThreadId,

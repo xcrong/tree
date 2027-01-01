@@ -28,7 +28,7 @@ export default function MainTabs({
   onAddTerminal: () => void;
   onOpenFiles: () => void;
   canAddTerminal?: boolean;
-  /** Super Tree 无 Branch/workspace：只留 Thread 文档，藏 diff/files/terminal 与 ＋ 菜单、右面板开关。 */
+  /** Super Tree 无 Branch/workspace：只藏 diff/files Tab 与 ＋ 菜单的「文件」项；终端 Tab/＋ 菜单/右面板开关照常可用。 */
   threadOnly?: boolean;
   // 右侧终端面板开关（宽屏才显示，样式见 styles.css）：开时编辑器同屏看终端，关时回纯主区。
   rightPanelOpen?: boolean;
@@ -132,8 +132,7 @@ export default function MainTabs({
       {!threadOnly && tabs.diff ? renderTab("diff", t("Git"), true, diffStat) : null}
       {!threadOnly && tabs.files ? renderTab("files", t("文件"), true) : null}
       {/* 多终端 Tab 各是独立 shell（实例键 tab:terminal:N，后端按 slot 分实例）；标题按当前位置编号。 */}
-      {!threadOnly && tabs.terminals.map((id, i) => renderTab(id, i === 0 ? t("终端") : t("终端 {n}", { n: i + 1 }), true))}
-      {!threadOnly && (
+      {tabs.terminals.map((id, i) => renderTab(id, i === 0 ? t("终端") : t("终端 {n}", { n: i + 1 }), true))}
       <div
         className="relative z-30 inline-flex items-stretch"
         ref={addWrapRef}
@@ -177,22 +176,23 @@ export default function MainTabs({
               <Icon name="terminal" size={15} />
               <span>{t("终端")}</span>
             </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="flex w-full cursor-pointer items-center gap-2 rounded-sm border-none bg-transparent px-3 py-2 text-left font-[inherit] text-sm leading-normal text-ink transition hover:bg-accent-soft hover:text-accent focus-visible:bg-accent-soft focus-visible:text-accent focus-visible:outline-none"
-              onClick={() => {
-                setMenuOpen(false);
-                onOpenFiles();
-              }}
-            >
-              <Icon name="folder" size={15} />
-              <span>{t("文件")}</span>
-            </button>
+            {!threadOnly && (
+              <button
+                type="button"
+                role="menuitem"
+                className="flex w-full cursor-pointer items-center gap-2 rounded-sm border-none bg-transparent px-3 py-2 text-left font-[inherit] text-sm leading-normal text-ink transition hover:bg-accent-soft hover:text-accent focus-visible:bg-accent-soft focus-visible:text-accent focus-visible:outline-none"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenFiles();
+                }}
+              >
+                <Icon name="folder" size={15} />
+                <span>{t("文件")}</span>
+              </button>
+            )}
           </div>
         ) : null}
       </div>
-      )}
       {/* 右侧钮组整体靠右：组级 auto 边距与单钮渲染无关，终端钮/全屏钮任一不渲染另一钮仍贴右端 */}
       <div className={shell.mainTabsActions}>
         {document.fullscreenEnabled ? (
@@ -207,7 +207,7 @@ export default function MainTabs({
             <Icon name={isFullscreen ? "minimize" : "maximize"} strokeWidth={2} />
           </button>
         ) : null}
-        {!threadOnly && onToggleRightPanel ? (
+        {onToggleRightPanel ? (
           <button
             type="button"
             className={`${shell.mainTabPanelToggle}${rightPanelOpen ? ` ${shell.isActive}` : ""}`}

@@ -86,7 +86,7 @@
 //   GET    /api/threads/{id}/git/{history,commit/{rev},branches,stashes,remotes,worktrees} + 对应写操作
 //   GET    /api/threads/{id}/context -> {used,limit,limitSource,threshold,messages,model?,providerId?}（底栏容量树；
 //     messages 为请求消息条数真值恒下发，model/providerId 解析不到时省略；不存在 404）
-//   GET    /api/threads/{id}/terminal (WebSocket，Thread 工作区 PTY shell：上行文本 JSON write/resize/claim，下行文本控制帧+二进制输出；必带 ?slot=tab:terminal:N|right:main|2|3 命名空间实例键；围栏：仅 loopback + 同源，跨站/异 Origin/非本机 403)
+//   GET    /api/threads/{id}/terminal (WebSocket，Thread 工作区 PTY shell：上行文本 JSON write/resize/claim，下行文本控制帧+二进制输出；必带 ?slot=tab:terminal:N|right:main|2|3 命名空间实例键；cwd 取服务端 Thread 工作区，Super 线程（无工作区）回落 $TMPDIR/tree，其余无工作区 Thread 400；围栏：仅 loopback + 同源，跨站/异 Origin/非本机 403)
 //   POST   /api/threads/{id}/git/pull -> {ok,message,git}（快进拉取，失败抛 {error} 原文）
 //   POST   /api/threads/{id}/git/push -> {ok,message,git}（推送当前分支，失败抛 {error} 原文）
 //   GET    /api/providers -> [{id,current,kind,baseUrl,keySource,model,modelProfiles}]

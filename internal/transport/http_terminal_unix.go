@@ -53,8 +53,22 @@ func validTerminalSlot(slot string) bool {
 	return false
 }
 
+// terminalFallbackWorkdir 收紧「无工作区」的终端回落口径：dir 非空原样返回；空时只有 Super 线程
+// 回落临时工作区（它有意不绑 Branch/工作区，PTY 总得有个 cwd），其余仍返回空由调用方 400 拒绝。
+// 不并入 resolveThreadWorkdir：git 等接口共用它，那里无工作区就该是空而不是临时目录。
+func (s *Server) terminalFallbackWorkdir(id, dir string) string {
+	if strings.TrimSpace(dir) != "" {
+		return dir
+	}
+	if t, ok := s.eng.GetThreadMeta(id); ok && t.IsSuper() {
+		return domain.TempWorkspaceDir()
+	}
+	return ""
+}
+
 // terminal 打开选中 Thread 工作区的常驻终端：GET /api/threads/{id}/terminal（WebSocket）。
-// workdir 只从服务端 Thread 取（workspaces[0].Path），不信任 query，与 git 接口同口径。
+// workdir 只从服务端 Thread 取（workspaces[0].Path），不信任 query，与 git 接口同口径；
+// Super 线程无工作区（见 supertree.go）回落 domain.TempWorkspaceDir。
 // 权限与 exec 工具一致：跑在启动用户的 OS 权限上，无额外审批。
 //
 // 一条 WS 只是终端实例的一个 attach：握手后 attach 到 slot 对应的常驻 shell（不同 slot 互不相干），
@@ -84,7 +98,8 @@ func (s *Server) terminal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, http.StatusNotFound, err)
 		return
 	}
-	if strings.TrimSpace(dir) == "" {
+	dir = s.terminalFallbackWorkdir(id, dir)
+	if dir == "" {
 		writeErr(w, r, http.StatusBadRequest, fmt.Errorf("该 Thread 没有工作区，无法打开终端"))
 		return
 	}
