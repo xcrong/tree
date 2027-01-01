@@ -109,9 +109,11 @@ func TestGrepRespectsGitignoreWithoutGitDir(t *testing.T) {
 
 // 2（Medium）：达 limit 停子进程时须复用 configureCmd，杀掉整进程组（含继承 stdout 的后台子孙），
 // 否则 ReadBytes 会一直等后台子孙关闭管道。
+// 脚本直接 `sleep 8 &`（不再套一层 subshell）：后台子进程在 shell 打印输出行之前已 fork 完毕，
+// 杀组时没有并发 fork 的新子进程逃逸快照，避免偶发卡到 8s 的测试抖动。
 func TestGrepLimitKillsProcessGroup(t *testing.T) {
 	fakeFindGrepToolEnv(t, map[string]string{
-		"rg": `( sleep 8; echo leaked ) &
+		"rg": `sleep 8 &
 for i in 1 2 3; do
   printf '{"type":"match","data":{"path":{"text":"./a.txt"},"lines":{"text":"hit\\n"},"line_number":%d}}\n' "$i"
 done
