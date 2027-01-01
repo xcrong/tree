@@ -209,6 +209,7 @@ const dict: Record<string, string> = {
   "提示词": "Prompt",
   "日历提醒": "Calendar reminder",
   "Thread 失败": "Thread failed",
+  "Thread 完成": "Thread completed",
   "超时 {n}s": "timeout {n}s",
   "队列 {n}": "Queue {n}",
   "后台 {n}": "Bg {n}",

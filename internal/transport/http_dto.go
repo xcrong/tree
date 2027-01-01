@@ -190,7 +190,7 @@ type threadDTO struct {
 // 绝不整段透出——正文等它出队落成消息后再走 messages。
 type wakeQueueItemDTO struct {
 	Name   string `json:"name"`            // done 块 Name：SubThread ID 或后台 job ID
-	Source string `json:"source"`          // subthread | exec | user | calendar | thread_failed | thread_needs_user（由 done 块 Args 判定）
+	Source string `json:"source"`          // subthread | exec | user | calendar | thread_failed | thread_succeeded | thread_needs_user（由 done 块 Args 判定）
 	Label  string `json:"label,omitempty"` // done 块正文首行（≤120 字符）
 }
 
@@ -372,7 +372,7 @@ func toWakeQueue(blocks []domain.Block) []wakeQueueItemDTO {
 			source = "user"
 		case blk.Args == "exec":
 			source = "exec"
-		case blk.Args == "calendar" || blk.Args == "thread_failed" || blk.Args == "thread_needs_user":
+		case blk.Args == "calendar" || blk.Args == "thread_failed" || blk.Args == "thread_succeeded" || blk.Args == "thread_needs_user":
 			source = blk.Args
 		}
 		out = append(out, wakeQueueItemDTO{Name: blk.Name, Source: source, Label: wakeLabel(blk.Text)})

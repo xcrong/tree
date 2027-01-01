@@ -225,7 +225,7 @@ export function toBranch(raw: unknown): Branch {
 
 // 在途明细归一：逐项容错，脏项丢弃；字符串/枚举/可选数字缺省一律省略，不补默认值。
 const BG_JOB_STATUSES = ["running", "completed", "failed", "timeout", "killed", "lost"] as const;
-const WAKE_SOURCES = ["subthread", "exec", "user", "calendar", "thread_failed", "thread_needs_user"] as const;
+const WAKE_SOURCES = ["subthread", "exec", "user", "calendar", "thread_failed", "thread_succeeded", "thread_needs_user"] as const;
 
 function toWakeQueueItem(raw: unknown): WakeQueueItem | null {
   const r = asRecord(raw);

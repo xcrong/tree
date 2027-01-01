@@ -6,12 +6,34 @@ import { t, useT } from "../i18n";
 import { useHoverPeek } from "../hooks/useHoverPeek";
 import { formatTimeShort } from "../utils/time";
 import type { InflightData } from "../hooks/useInflight";
+import type { WakeQueueItem } from "../types";
 import { Icon } from "./icons";
 import shellStyles from "./shell.module.css";
 
 // 标题/命令串可能极长：DOM 里只放有限字符，完整内容仍在 title 里可看。
 function clip(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+// 唤醒队列 chip 文案：source 由后端按 done 块 Args 归类（internal/transport/http_dto.go toWakeQueue）。
+// 未知/缺省落 SubThread（历史数据兼容）。
+function wakeSourceLabel(source: WakeQueueItem["source"] | undefined): string {
+  switch (source) {
+    case "exec":
+      return t("后台命令");
+    case "user":
+      return t("提示词");
+    case "calendar":
+      return t("日历提醒");
+    case "thread_failed":
+      return t("Thread 失败");
+    case "thread_succeeded":
+      return t("Thread 完成");
+    case "thread_needs_user":
+      return t("等你决策");
+    default:
+      return t("SubThread");
+  }
 }
 
 // 开始时间走 utils/time 唯一入口转本机时区（后端下发 UTC RFC3339，直接截 ISO 串会把
@@ -49,7 +71,7 @@ function InflightPanel({ id, data }: { id: string; data: InflightData }) {
                   title={item.label ?? item.name}
                 >
                   <span className={item.source === "exec" ? `${shellStyles.inflightSrc} ${shellStyles.isExec}` : shellStyles.inflightSrc}>
-                    {item.source === "exec" ? t("后台命令") : item.source === "user" ? t("提示词") : item.source === "calendar" ? t("日历提醒") : item.source === "thread_failed" ? t("Thread 失败") : item.source === "thread_needs_user" ? t("等你决策") : t("SubThread")}
+                    {wakeSourceLabel(item.source)}
                   </span>
                   <span className={shellStyles.inflightLabel}>{clip(item.label ?? item.name, 80)}</span>
                 </li>

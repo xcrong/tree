@@ -58,17 +58,21 @@ func TestHTTPQueue(t *testing.T) {
 	}
 }
 
-// TestToWakeQueueSource text 块归 "user"（/queue 提示词），exec/子任务 done 判定保持。
+// TestToWakeQueueSource text 块归 "user"（/queue 提示词），exec/子任务 done 判定保持；
+// Super 派发 Thread 的三类回执（failed/succeeded/needs_user）按 Args 各自归类。
 func TestToWakeQueueSource(t *testing.T) {
 	items := toWakeQueue([]domain.Block{
 		{Kind: "text", Text: "排队提示词"},
 		{Kind: "done", Name: "bg_1", Args: "exec", Text: "Background exec bg_1 completed"},
 		{Kind: "done", Name: "th_2", Text: "SubThread th_2 (子) completed"},
+		{Kind: "done", Name: "th_3", Args: "thread_succeeded", Text: "[Thread completed] th_3 (派发) finished with status succeeded."},
+		{Kind: "done", Name: "th_4", Args: "thread_failed", Text: "[Thread failed] th_4 (派发) ended in failure: boom"},
+		{Kind: "done", Name: "th_5", Args: "thread_needs_user", Text: "[Thread needs user] th_5 (派发) is waiting on a user decision: 走哪条路？"},
 	})
-	if len(items) != 3 {
-		t.Fatalf("应映射 3 项，实际 %d", len(items))
+	if len(items) != 6 {
+		t.Fatalf("应映射 6 项，实际 %d", len(items))
 	}
-	want := []string{"user", "exec", "subthread"}
+	want := []string{"user", "exec", "subthread", "thread_succeeded", "thread_failed", "thread_needs_user"}
 	for i, w := range want {
 		if items[i].Source != w {
 			t.Fatalf("第 %d 项 source 应 %s，实际 %q", i, w, items[i].Source)

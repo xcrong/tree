@@ -70,6 +70,35 @@ describe("toPendingAsk / toThread ask_user 字段", () => {
   });
 });
 
+// 唤醒队列 source 白名单：后端按 done 块 Args 归类（含 Super 派发 Thread 的 thread_succeeded），
+// 白名单外的脏值必须省略而不是当真值，否则 chip 归类会错。
+describe("toThread wakeQueue source", () => {
+  const base = { id: "th_1", branchId: "br_1", kind: "worker", title: "t", status: "running", children: [], rev: 3 };
+
+  test("thread_succeeded / thread_failed / thread_needs_user 保留", () => {
+    const got = toThread({
+      ...base,
+      messages: [],
+      wakeQueue: [
+        { name: "th_3", source: "thread_succeeded", label: "[Thread completed] th_3 (派发) finished with status succeeded." },
+        { name: "th_4", source: "thread_failed" },
+        { name: "th_5", source: "thread_needs_user" },
+      ],
+    });
+    expect(got?.wakeQueue?.map((x) => x.source)).toEqual(["thread_succeeded", "thread_failed", "thread_needs_user"]);
+    expect(got?.wakeQueue?.[0]?.label).toBe("[Thread completed] th_3 (派发) finished with status succeeded.");
+  });
+
+  test("白名单外的 source 省略、缺 name 整项丢弃", () => {
+    const got = toThread({
+      ...base,
+      messages: [],
+      wakeQueue: [{ name: "th_6", source: "bogus" }, { source: "subthread" }, { name: "th_7" }],
+    });
+    expect(got?.wakeQueue).toEqual([{ name: "th_6" }, { name: "th_7" }]);
+  });
+});
+
 // Super Tree 单例总管：kind="super" 必须过白名单（不在白名单整条被丢弃，置顶入口永不出现）；
 // branchId=""、workspaces=[] 原样归一，摘要态 messages 缺失不兜底 []。
 describe("toThread kind=super", () => {
