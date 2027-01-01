@@ -10,6 +10,15 @@
 //   alpha 用，不是主题色（tokens.css 是唯一色值定义处，DESIGN_SYSTEM §8）。
 // - !important = WARN（exit 0）。prefers-reduced-motion 块内的不算（无障碍关动效兜底），块外的
 //   一条条列出来：能用层序/特异性解决就别用它（DESIGN_SYSTEM §8）。
+// - 动画位移叠加 = ERROR（exit 1）：同一字面量里既引用 animate-[<name>_…]，又带 Tailwind
+//   translate 工具类（-?translate-[xy]-*，含 hover:/max-[…]: 等变体前缀），且 @keyframes <name>
+//   的 transform 声明值里写了 translate*() —— Tailwind v4 的 translate 工具类编译成独立的
+//   `translate:` 属性，与 keyframe 的 `transform` 是叠加关系而非覆盖，动画期间位移翻倍
+//   （真实事故：e67eae0 迁移后 dialog-in 写 transform: translate(-50%, -50%)，宿主 ui.dialog
+//   写 -translate-x-1/2 -translate-y-1/2，弹窗打开时从左上角跳到中间，动画结束再弹回）。
+//   只认「transform 值里含 translate*()」的 keyframe：scale()/rotate() 与 translate 工具类
+//   正交叠加（有意为之），不在此列——硬门禁要假阳性近零。字面量口径不限 className 站点：
+//   类名常量（primitives.tsx 的 ui.dialog）才是这次事故的现场。
 // - 类名两个方向 = WARN（exit 0，不阻断）。方向 A「CSS 定义但全仓无引用」与方向 B「tsx 引用
 //   但 CSS 无定义」。类名有模板拼接（px-b${}、status-${}）与外部库自加类（TipTap/xterm），
 //   静态判定必然有假阳/假阴，硬门禁只会逼出豁免通胀；变量方向假阳性近零，才适合硬门禁。
@@ -550,6 +559,48 @@ function allowlisted(name) {
   return CLASS_ALLOWLIST.some(([re]) => re.test(name));
 }
 
+// @keyframes 名 → 体内 transform 声明里写了 translate*() 的（值为索引，供报行号）。
+// 仅收 translate 类位移：transform 里的 scale()/rotate() 与 translate 工具类正交，不算叠加。
+function keyframesTranslateShift(css) {
+  const out = new Map();
+  const headRe = /@keyframes\s+(-?[\w-]+)\s*\{/g;
+  let m;
+  while ((m = headRe.exec(css)) !== null) {
+    const bodyStart = headRe.lastIndex;
+    let depth = 1;
+    let i = bodyStart;
+    while (i < css.length && depth > 0) {
+      if (css[i] === "{") depth++;
+      else if (css[i] === "}") depth--;
+      i++;
+    }
+    const body = css.slice(bodyStart, i - 1);
+    const declRe = /(?:^|[;{\s])transform\s*:\s*([^;}]*)/g;
+    let dm;
+    while ((dm = declRe.exec(body)) !== null) {
+      if (/\btranslate(?:3d|[XYZ])?\(/.test(dm[1])) {
+        if (!out.has(m[1])) out.set(m[1], m.index);
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+// 从工具类 token 取 animate-[<name>_…] 的 <name>（含任意变体前缀，如 [&.is-running]:animate-[…]）。
+function animateKeyframeName(tok) {
+  const i = tok.indexOf("animate-[");
+  if (i === -1) return "";
+  if (i > 0 && tok[i - 1] !== ":") return "";
+  const m = /^animate-\[([\w-]+)[_\]]/.exec(tok.slice(i));
+  return m ? m[1] : "";
+}
+
+// Tailwind v4 translate 工具类（含 hover:/active:/max-[…]: 等变体前缀）。
+function isTranslateUtility(tok) {
+  return /^(?:[^\s:]*:)*-?translate-[xy]-/.test(tok);
+}
+
 function main() {
   const errors = []; // {name, file, line}
   const definedVars = new Map(); // name -> "file:line"
@@ -566,6 +617,8 @@ function main() {
   const strayBrace = []; // className 模板静态段里的裸花括号（漏写 $ 的插值），file:line
   const rawHex = []; // 裸 hex 颜色（tokens.css 之外）
   const bangImportant = []; // reduced-motion 块外的 !important
+  const translateStack = []; // 动画位移叠加（keyframe transform 位移 × translate 工具类）
+  const kfShift = new Map(); // keyframe 名 -> "file:line"（transform 声明值里含 translate*()）
   let varRefCount = 0;
 
   const varRefRe = new RegExp(`var\\(\\s*(${VAR_NAME})`, "g");
@@ -616,6 +669,9 @@ function main() {
         if (ranges.some(([a, b]) => bm.index >= a && bm.index <= b)) continue;
         bangImportant.push(`${file}:${lineOf(starts, bm.index)}`);
       }
+    }
+    for (const [name, at] of keyframesTranslateShift(css)) {
+      if (!kfShift.has(name)) kfShift.set(name, `${file}:${lineOf(starts, at)}`);
     }
   }
 
@@ -754,6 +810,24 @@ function main() {
             }
           }
         }
+      }
+    }
+
+    // 动画位移叠加：同一字面量里 animate-[<name>_…] 的 keyframe 用 transform 写 translate*()，
+    // 同时带 translate 工具类 → Tailwind v4 下两者叠加、位移翻倍，ERROR。
+    for (const lit of literals) {
+      if (lit.kind === "re") continue;
+      const toks = lit.parts.map((p) => p.text).join(" ").split(/\s+/).filter(Boolean);
+      if (!toks.some(isTranslateUtility)) continue;
+      const seen = new Set();
+      for (const tok of toks) {
+        const kf = animateKeyframeName(tok);
+        const where = kf && kfShift.get(kf);
+        if (!where || seen.has(kf)) continue;
+        seen.add(kf);
+        translateStack.push(
+          `${loc(lit.start)} animate-[${kf}_…]（${where} 写 transform: translate*()）与 translate 工具类叠加 → keyframe 改用 translate: 长写`,
+        );
       }
     }
 
@@ -916,8 +990,10 @@ function main() {
   for (const h of rawHex) console.log(`  ERROR ${h}`);
   console.log(`check-css: [WARN] !important（reduced-motion 块外）${bangImportant.length} 处:`);
   for (const b of bangImportant) console.log(`  WARN ${b}`);
+  console.log(`check-css: 动画位移叠加（keyframe transform 位移 × translate 工具类）${translateStack.length} 处:`);
+  for (const t of translateStack) console.log(`  ERROR ${t}`);
 
-  if (byName.size > 0 || rawHex.length > 0) process.exit(1);
+  if (byName.size > 0 || rawHex.length > 0 || translateStack.length > 0) process.exit(1);
 }
 
 try {
