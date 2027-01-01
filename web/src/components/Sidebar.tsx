@@ -387,7 +387,7 @@ export default memo(function Sidebar({
       <div key={b.id}>
         <div className={`${shellStyles.treeRow}${isSelected ? ` ${shellStyles.active}` : ""}${confirmingBranch ? ` ${shellStyles.isConfirming}` : ""}`}>
           <button
-            className={`${shellStyles.chev}${isOpen ? "" : ` ${shellStyles.open}`}`}
+            className={`${shellStyles.chev}${isOpen ? ` ${shellStyles.open}` : ""}`}
             aria-expanded={isOpen}
             title={isOpen ? t("折叠") : t("展开")}
             onClick={() => onToggleBranch(b.id)}
