@@ -1,0 +1,9 @@
+Package {
+    name: "blood_tree_desktop"
+    version: "0.3.0"
+    entry: "blood_tree_desktop.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

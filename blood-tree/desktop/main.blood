@@ -1,0 +1,45 @@
+namespace blood_tree_desktop
+
+// Blood Tree 桌面壳（pkg/ui 原生窗口）：启停本地服务 + 打开浏览器。
+// 主界面是 Wasm 前端（web/app.wasm），桌面壳负责进程与入口，不重复实现 UI。
+
+@derive(Copy, Eq) pub enum Msg { Start, Open, Stop }
+
+@derive(Copy) pub struct State { running: bool = false }
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { gap: 12.0 }) { mut v =>
+        ui.kit.switch(mut v, "running", if s.running { "🌲 Blood Tree 服务运行中 :8090" } else { "🌲 Blood Tree 服务未启动" }, s.running, Msg.Start, .Dark)
+        ui.kit.button(mut v, "open", "打开浏览器", ui.kit.ButtonStyle { kind: .Primary }, .Dark, Msg.Open)
+        ui.kit.button(mut v, "stop", "停止服务", ui.kit.ButtonStyle {}, .Dark, Msg.Stop)
+    }
+}
+
+fn shell(cmd: str) needs { std.sys.Process } {
+    let c = std.sys.command("sh")
+    std.sys.arg(mut c, "-c")
+    std.sys.arg(mut c, cmd)
+    let _ = std.sys.Process.run(c) catch { _ => std.sys.Output { stdout: "", stderr: "", status: .Unknown } }
+}
+
+fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    match move msg {
+        Msg.Start => {
+            shell("nohup blood-tree >> /tmp/blood-tree-desktop.log 2>&1 & echo started")
+            s.running = true
+        }
+        Msg.Open => {
+            shell("xdg-open http://127.0.0.1:8090/ >/dev/null 2>&1 || open http://127.0.0.1:8090/ >/dev/null 2>&1 || true")
+        }
+        Msg.Stop => {
+            shell("pkill -f 'blood-tree$' || true")
+            s.running = false
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        ui.app.run("Blood Tree", 420.0, 260.0, State {}, draw, on)
+    }
+}

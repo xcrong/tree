@@ -1,81 +1,193 @@
 namespace blood_tree.web
 
-// 页面骨架（对照主版 App/Sidebar/BlockStream/TailInput/CommentsDrawer/Inbox/Settings/Git/Terminal）：
-// 侧栏 + 文档流 + 尾输入锚点 + 右侧批注抽屉（只显未解决）+ Git/终端/设置页签。
+// 页面壳 + host shim（对照 Blood 官方 web example：Wasm island + JS host runtime）。
+// 前端逻辑/渲染/样式全在 Blood 编译的 app.wasm（web/app.blood + app_event.blood）；
+// shim 只做浏览器宿主能力：加载 Wasm、fetch、DOM 注入、事件转发、SSE、文件读取。
 
 pub fn page() -> str {
-    "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Blood Tree</title><style>${css()}</style></head><body>${body()}<script>${js()}</script></body></html>"
+    "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Blood Tree</title><style id=\"bt-css\"></style></head><body><div id=\"app\" style=\"display:contents\">🌲 Blood Tree Wasm 加载中…</div><input type=\"file\" id=\"filePick\" multiple style=\"display:none\"><input type=\"file\" id=\"importPick\" accept=\".json\" style=\"display:none\"><script>${host_js()}</script></body></html>"
 }
 
-fn body() -> str {
+fn host_js() -> str {
     r##"
-<aside id="side">
-<div class="brand">🌲 tree<small id="brandSub">Blood 复刻版 · 纯 web</small></div>
-<button class="super" id="superBtn"><b>🌳 Super Tree</b><span id="superSub">总管 · 调度全部 Branch</span></button>
-<button id="inboxBtn">📥 <span data-i="inbox">收件箱</span> <span id="inboxBadge" class="badge"></span></button>
-<button class="primary" id="newThread">+ <span data-i="newThread">新建 Thread</span></button>
-<div class="row"><input id="bn" placeholder="Branch 名"><button id="newBranch">+ Branch</button></div>
-<div class="row"><input id="bp" placeholder="Branch 路径（可选）"></div>
-<label class="check"><input type="checkbox" id="showArchived"> <span data-i="showArchived">显示已归档</span></label>
-<div id="tree"></div>
-<div class="sideFoot">
-<button id="settingsBtn">⚙ <span data-i="settings">设置</span></button>
-<button id="langBtn">EN</button>
-</div>
-</aside>
-<main id="main">
-<div id="head">
-<h1 id="title">Thread</h1>
-<div id="tabs">
-<button data-tab="doc" class="on" data-i="tabDoc">文档</button>
-<button data-tab="git" data-i="tabGit">Git</button>
-<button data-tab="term" data-i="tabTerm">终端</button>
-<button data-tab="settings" data-i="settings">设置</button>
-</div>
-<div id="meta"></div>
-<button id="interruptBtn" style="display:none">⏹ <span data-i="interrupt">打断</span></button>
-<button id="pauseBtn" style="display:none">⏸ <span data-i="pause">暂停</span></button>
-<button id="resumeBtn" style="display:none">▶ <span data-i="resume">继续</span></button>
-<button id="commentBtn">批注 (0)</button>
-</div>
-<section id="panel-doc" class="panel on">
-<div id="doc"><div class="wrap" id="msgs"></div></div>
-<div id="askCard"></div>
-<div id="tail"><div id="menu"></div><textarea id="input" placeholder="描述任务，⌘↵ 发送，输入 / 看命令"></textarea><div class="hint" id="tailHint">尾输入锚点：发送后内容在上方生长，输入框贴底跟随 · 无发送按钮 · @ 引文件 · ↑↓ 召回 · 跑中发送=steer</div></div>
-</section>
-<section id="panel-git" class="panel">
-<div class="toolbar">
-<button data-git="status">status</button><button data-git="diff">diff</button><button data-git="log">log</button><button data-git="branch">branch</button><button data-git="pull">pull</button><button data-git="push">push</button>
-<input id="commitMsg" placeholder="commit message"><button id="commitBtn">commit</button>
-</div>
-<pre id="gitOut" class="out"></pre>
-</section>
-<section id="panel-term" class="panel">
-<pre id="termOut" class="out"></pre>
-<div class="row termRow"><span id="termCwd"></span><input id="termInput" placeholder="命令，Enter 执行（cd 记账）"></div>
-</section>
-<section id="panel-settings" class="panel">
-<div class="form">
-<h2 data-i="provider">模型供应商</h2>
-<label>Base URL<input id="setBase" placeholder="https://api.openai.com/v1"></label>
-<label>API Key<input id="setKey" type="password" placeholder=""></label>
-<label data-i="model">模型</label><input id="setModel" placeholder="gpt-4o-mini">
-<label data-i="language">语言</label>
-<select id="setLang"><option value="zh">中文</option><option value="en">English</option></select>
-<button class="primary" id="saveSettings" data-i="save">保存</button>
-<h2 data-i="update">更新</h2>
-<div id="versionLine"></div>
-<button id="updateBtn" data-i="checkUpdate">检查更新</button>
-<div id="updateOut" class="hint"></div>
-<h2 data-i="memories">Super Tree 记忆</h2>
-<div id="memList"></div>
-<h2 data-i="calendar">日历</h2>
-<div id="calList"></div>
-</div>
-</section>
-</main>
-<aside id="drawer"><div class="row"><h2 style="flex:1" data-i="comments">批注</h2><button id="drawerClose" data-i="close">关闭</button></div><div id="cards"></div></aside>
-<aside id="inboxDrawer"><div class="row"><h2 style="flex:1" data-i="inbox">收件箱</h2><button id="inboxReadAll" data-i="readAll">全部已读</button><button id="inboxClose" data-i="close">关闭</button></div><div id="inboxList"></div></aside>
-<button id="selBtn">批注</button>
+let W=null,state=null,ui=null,pendingAttachments=[],lastSeq=0,seenSeq={},nearBottom=true,busy=false;
+try{ui=JSON.parse(localStorage.getItem("bt-ui")||"{}")}catch(e){ui={}}
+const enc=new TextEncoder(),dec=new TextDecoder();
+function callWasm(fn,args){
+  const ptrs=args.map(a=>{const b=enc.encode(a);const p=W.blood_alloc(Math.max(b.length,1),1)>>>0;new Uint8Array(W.memory.buffer).set(b,p);return[p,b.length]});
+  const cap=4194304,out=W.blood_alloc(cap,1)>>>0;
+  const n=Number(W[fn](...ptrs.flat(),out,cap));
+  const text=dec.decode(new Uint8Array(W.memory.buffer).slice(out,out+n));
+  ptrs.forEach(([p,l])=>W.blood_free(p,Math.max(l,1)));W.blood_free(out,cap);
+  return text;
+}
+function saveUi(){try{localStorage.setItem("bt-ui",JSON.stringify(ui))}catch(e){}}
+function render(forceBottom){
+  if(!W||!state)return;
+  const oldInput=document.getElementById("input");
+  const keepVal=oldInput?oldInput.value:null;
+  const focused=document.activeElement&&document.activeElement.id;
+  const selStart=oldInput?oldInput.selectionStart:0,selEnd=oldInput?oldInput.selectionEnd:0;
+  const doc=document.getElementById("doc");
+  const keepTop=doc?doc.scrollTop:0;
+  document.getElementById("app").innerHTML=callWasm("bt_render",[JSON.stringify(state),JSON.stringify(ui)]);
+  const input=document.getElementById("input");
+  if(input&&keepVal!==null&&document.activeElement!==input){/* draft from wasm */}
+  if(focused){const el=document.getElementById(focused);if(el){el.focus();if(el.id==="input"&&keepVal!==null){el.value=keepVal;try{el.setSelectionRange(selStart,selEnd)}catch(e){}}}}
+  const nd=document.getElementById("doc");
+  if(nd){if(forceBottom||nearBottom){nd.scrollTop=nd.scrollHeight;nearBottom=true}else{nd.scrollTop=keepTop}
+    nd.onscroll=()=>{nearBottom=nd.scrollHeight-nd.scrollTop-nd.clientHeight<160};
+    const term=document.getElementById("termOut");if(term)term.scrollTop=term.scrollHeight;}
+}
+async function dispatch(ev,depth){
+  if(!W||!state)return;
+  depth=depth||0;
+  let result;
+  try{result=JSON.parse(callWasm("bt_event",[JSON.stringify(ev),JSON.stringify(state),JSON.stringify(ui)]))}
+  catch(e){console.error("bt_event",e);return}
+  ui=result.ui;saveUi();
+  if(result.download_text){
+    const a=document.createElement("a");
+    a.href=URL.createObjectURL(new Blob([result.download_text],{type:"application/json"}));
+    a.download=result.download_name||"tree-export.json";a.click();
+  }
+  if(result.prompt_act==="attachFiles"){document.getElementById("filePick").click()}
+  else if(result.prompt_act==="importFile"){document.getElementById("importPick").click()}
+  else if(result.prompt){
+    const value=prompt(result.prompt);
+    if(value!==null){await dispatch({type:"prompt_result",act:result.prompt_act,value:value},depth+1);return}
+  }
+  render(false);
+  if(result.set_input){
+    const el=document.getElementById(result.focus==="termInput"?"termInput":"input");
+    if(el)el.value=result.input_value||"";
+  }
+  if(result.focus){const el=document.getElementById(result.focus);if(el)el.focus()}
+  for(const action of result.actions||[]){
+    let body=null;
+    if(action.method!=="GET"&&action.body){
+      try{body=JSON.parse(action.body)}catch(e){body={}}
+      if(body&&body.__attachments){body.attachments=pendingAttachments;delete body.__attachments;pendingAttachments=[]}
+    }
+    let data=null;
+    try{
+      const r=await fetch(action.path,{method:action.method,headers:{"content-type":"application/json"},body:body?JSON.stringify(body):undefined});
+      data=await r.json().catch(()=>null);
+    }catch(e){data={text:String(e)}}
+    if(data&&data.branches){state=data;lastSeq=Math.max(lastSeq,state.event_seq||0)}
+    if(action.tag&&depth<8){
+      await dispatch({type:"api_result",tag:action.tag,data:JSON.stringify(data||{})},depth+1);
+    }else{
+      render(action.path==="/api/messages");
+    }
+  }
+  render(false);
+  if(result.set_input){
+    const el=document.getElementById(result.focus==="termInput"?"termInput":"input");
+    if(el)el.value=result.input_value||"";
+  }
+  if(result.focus){const el=document.getElementById(result.focus);if(el)el.focus()}
+}
+function collectForm(el){
+  const form={};
+  document.querySelectorAll("[data-form]").forEach(x=>{form[x.dataset.form]=x.value});
+  if(el&&el.dataset&&el.dataset.arch!==undefined)form.__arch=el.dataset.arch;
+  return JSON.stringify(form);
+}
+document.addEventListener("click",e=>{
+  const el=e.target.closest("[data-act]");
+  if(!el)return;
+  dispatch({type:"click",act:el.dataset.act,id:Number(el.dataset.id||0),kind:el.dataset.kind||"",form:collectForm(el)});
+});
+document.addEventListener("change",e=>{
+  const el=e.target.closest("[data-act-change]");
+  if(el)dispatch({type:"change",act:el.dataset.actChange,value:String(el.checked)});
+});
+document.addEventListener("input",e=>{
+  if(e.target.id==="input")dispatch({type:"input",value:e.target.value});
+});
+document.addEventListener("keydown",e=>{
+  const id=e.target.id;
+  if(id==="input"){
+    if(e.isComposing)return;
+    const menuOpen=!!document.getElementById("menu");
+    if((e.key==="Enter"&&(e.metaKey||e.ctrlKey))||(menuOpen&&["ArrowDown","ArrowUp","Enter","Tab","Escape"].includes(e.key))||((e.key==="ArrowUp"&&e.target.selectionStart===0)||e.key==="ArrowDown")){
+      e.preventDefault();
+      dispatch({type:"keydown",act:"input",key:e.key,meta:e.metaKey,ctrl:e.ctrlKey,value:e.target.value,sel_start:e.target.selectionStart||0,sel_end:e.target.selectionEnd||0});
+    }
+  }else if(id==="termInput"&&e.key==="Enter"){
+    e.preventDefault();
+    dispatch({type:"keydown",act:"termInput",key:"Enter",value:e.target.value});
+  }else if(e.target.dataset&&e.target.dataset.form==="btwInput"&&e.key==="Enter"){
+    e.preventDefault();
+    dispatch({type:"keydown",act:"btwInput",key:"Enter",value:e.target.value});
+  }
+});
+document.addEventListener("paste",async e=>{
+  if(e.target.id!=="input")return;
+  const files=[...(e.clipboardData?e.clipboardData.files:[])];
+  if(files.length){await readFiles(files)}
+  const text=e.clipboardData?e.clipboardData.getData("text"):"";
+  if(text&&(text.length>400||text.split("\n").length>8)){
+    e.preventDefault();
+    dispatch({type:"paste",text:text,value:e.target.value,sel_start:e.target.selectionStart||0,sel_end:e.target.selectionEnd||0,files:pendingAttachments.map(a=>a.name)});
+  }
+});
+let selTimer=null;
+document.addEventListener("selectionchange",()=>{
+  clearTimeout(selTimer);
+  selTimer=setTimeout(()=>{
+    const sel=window.getSelection();
+    if(!sel||sel.isCollapsed||!String(sel).trim())return;
+    const node=sel.anchorNode;
+    const el=node&&(node.nodeType===1?node:node.parentElement);
+    const msgEl=el&&el.closest?el.closest("[data-mid]"):null;
+    if(msgEl)dispatch({type:"selection",text:String(sel).trim(),msg_id:Number(msgEl.dataset.mid||0)});
+  },250);
+});
+function readFileB64(file){
+  return new Promise(resolve=>{
+    const r=new FileReader();
+    r.onload=()=>resolve({name:file.name,mime:file.type||"application/octet-stream",data_b64:String(r.result).split(",")[1]||""});
+    r.readAsDataURL(file);
+  });
+}
+async function readFiles(files){
+  pendingAttachments=[];
+  for(const f of files)pendingAttachments.push(await readFileB64(f));
+  dispatch({type:"attach",files:pendingAttachments.map(a=>a.name)});
+}
+document.getElementById("filePick").addEventListener("change",e=>{readFiles([...e.target.files]);e.target.value=""});
+document.getElementById("importPick").addEventListener("change",async e=>{
+  const f=e.target.files[0];e.target.value="";
+  if(!f)return;
+  const text=await f.text();
+  dispatch({type:"prompt_result",act:"importFile",value:text});
+});
+function connectEvents(){
+  const es=new EventSource("/api/events?since="+lastSeq);
+  es.onmessage=e=>{
+    try{
+      const ev=JSON.parse(e.data);
+      if(seenSeq[ev.seq])return;
+      seenSeq[ev.seq]=1;lastSeq=Math.max(lastSeq,ev.seq);
+      dispatch({type:"sse",data:e.data});
+    }catch(err){}
+  };
+  es.onerror=()=>{es.close();setTimeout(connectEvents,1200)};
+}
+(async()=>{
+  const resp=await fetch("/app.wasm");
+  if(!resp.ok){document.getElementById("app").textContent="app.wasm 未构建：运行 blood-tree/scripts/build.sh";return}
+  const {instance}=await WebAssembly.instantiate(await resp.arrayBuffer(),{});
+  W=instance.exports;W.__wasm_call_ctors();
+  document.getElementById("bt-css").textContent=callWasm("bt_css",[]);
+  state=await (await fetch("/api/state")).json();
+  lastSeq=state.event_seq||0;
+  await dispatch({type:"tick"});
+  render(true);
+  connectEvents();
+  setInterval(()=>dispatch({type:"tick"}),900);
+})();
 "##
 }

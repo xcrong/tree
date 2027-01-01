@@ -1,83 +1,98 @@
 # Blood Tree（实验分支）
 
-用 Blood（blood-lang，anomalyco/blood，pre-alpha 0.0.30）一门语言复刻 Tree，纯 web 版，参照 Go+React 版分层组织、1:1 对齐核心逻辑/交互/体验。不合 main、不发版，不影响 Go/React 版。目标口径：功能上可替换 Go 版二进制日常使用（差距清单见文末，如实列）。
+用 Blood（blood-lang，anomalyco/blood，pre-alpha 0.0.30）一门语言复刻 Tree，参照 Go+React 版分层组织、1:1 对齐核心逻辑/交互/体验。不合 main、不发版，不影响 Go/React 版。目标口径：功能上可替换 Go 版二进制日常使用（剩余差距见文末，如实列）。
+
+**前端走 Wasm 路线**（Blood 官方 web example 形态：freestanding `wasm32-unknown-unknown` cdylib、零 import、JS 只做 host runtime）：渲染/交互逻辑/样式全在 Blood 里编译为 `web/app.wasm` 在浏览器跑，后端 Blood HTTP+kv 不变。内嵌 JS 字符串前端已删除，只剩页面壳里的 host shim（加载 Wasm、fetch、DOM 注入、事件转发、SSE、文件读取）。
 
 ## 文件组织（对照主版分层）
 
 ```
 blood-tree/
-  main.blood            入口：provide + serve / run-agent 子进程 / --version（对照 cmd/tree）
-  domain/model.blood    Branch/Thread/SubThread/Message/Comment/Inbox/Ask/Memory/Calendar/Settings
-  domain/store.blood    kv 分片存储 + 事件日志（硬上限）+ 归档级联（对照 bbolt 分片口径）
-  domain/config.blood   env > 设置页落盘 > blood-tree.env 配置
-  tools/tools.blood     exec/read/write/edit/ls/find/grep + Git/终端 + @ 文件列表
-  engine/agent.blood    agent 循环（流式）+ SubThread 委派 + Super 四类工具 + ask_user + 日历唤醒
-  transport/http.blood  HTTP 路由 + SSE 事件流（internal/transport）
-  web/page.blood        页面骨架（侧栏/文档流/尾输入/批注抽屉/收件箱/Git/终端/设置）
-  web/style.blood       样式（像素树语言）
-  web/script.blood      前端脚本：编辑器子集 + SSE 实时 + i18n 中英
+  main.blood            入口：serve / run-agent / export / import / install-desktop
+  domain/model.blood    Branch/Thread/Message/Comment/Inbox/Ask/Memory/Calendar/Profile/Attachment/Usage
+  domain/store.blood    kv 分片 + 事件日志（硬上限）+ 附件落盘 + btw sidecar + 导出/导入
+  domain/config.blood   供应商档案解析（env > 档案 > 旧设置 > env 文件）
+  tools/tools.blood     exec/read/write/edit/ls/find/grep + Git + PTY 终端桥 + @ 文件
+  tools/bbolt-bridge/   Go 小工具：Go 版 tree.db(bbolt)+thread.jsonl <-> tree-export-1 JSON
+  engine/agent.blood    agent 循环 + SubThread + Super 四类工具 + ask_user + btw + 压缩
+  engine/providers.blood chat/responses/anthropic 三协议流式 + 历史转换 + 用量解析
+  engine/codemode.blood JS 片段执行（node/bun 子进程 + 文件桥回调工具）
+  engine/mcp.blood      MCP Streamable HTTP 客户端（initialize/tools/list/tools/call）
+  transport/http.blood  HTTP 路由 + SSE 事件流
+  web/app.blood         Wasm 前端渲染（bt_render/bt_css 导出）
+  web/app_event.blood   Wasm 前端事件逻辑（bt_event 导出）
+  web/page.blood        页面壳 + host shim
+  web/style.blood       样式（像素树语言，经 bt_css 注入）
+  web/app.wasm          已构建的 Wasm 前端（scripts/build.sh 重建）
+  desktop/              pkg/ui 原生桌面壳（启停服务 + 打开浏览器）
+  scripts/build.sh      后端 + Wasm 一键构建
+  scripts/install.sh    安装到 ~/.local/bin + 桌面入口
 ```
 
 ## 已复刻
 
-- 侧栏：Super Tree 入口置顶、收件箱（未读徽标）、新建 Thread 主行动、新建 Branch（可填路径）、Branch/Thread/SubThread 列表与状态标、重命名/归档/删除、显示已归档开关
-- 文档流：尾输入锚点（⌘↵ 发送、无发送按钮、发送贴底跟随、上翻看历史不抢滚）、IME 守卫、每 Thread 草稿、跑中发送 = steer（下一迭代边界消费）、打断/暂停/继续按钮
-- 编辑器子集（手写，不求 ProseMirror 通用能力）：`/new /branch /super /comments /inbox /git /term /settings /interrupt /archive /clear /help` 命令菜单、@ 文件补全、大段粘贴自动围栏、↑↓ 历史召回、markdown（代码块/行内码/加粗/标题/列表/链接）
-- 流式：模型 `stream=true` 逐 delta 解析，content 碎片经 kv 事件日志（硬上限 500）以 SSE（`/api/events?since=`）推前端实时生长；非 SSE 网关回退整包解析
-- agent 循环：OpenAI 兼容 `/chat/completions`，工具 exec/read/write/edit/ls/find/grep/spawn/sub_list/sub_steer/sub_interrupt/ask_user，最多 16 轮；异步自进程 `run-agent <id>` 执行，HTTP 不阻塞
-- SubThread：三层锁死（子不再开子）、同父 running ≤4、steer/interrupt 语义、终态报告进父 Thread 并唤醒父轮次（WakeQueue 等效）
-- Super Tree 四类工具齐备（无执行工具）：调度 tree_list/create_branch/create_thread/send/rename/archive/delete（删须 ask_user 确认后 confirm=yes）/interrupt/pause/resume/sub_steer/sub_interrupt/set_model；观察 tree_read/search/inbox/stats；自己的 memory_save/search/forget（上限 200，注入上下文）+ calendar_add/list/cancel（上限 100，到期进收件箱并唤醒 Super）；请示 ask_user（暂停等回答，回答后以 tool 结果续跑）
-- 批注：结构化锚（msg_id + 原文偏移 [start,end) + excerpt 校验）、选中正文浮出「批注」、锚点高亮、右侧抽屉只显未解决、插入编辑框/已解决/删除；独立于消息流、不进模型上下文
-- 收件箱：done/failed/interrupted/paused/needs_user/calendar 事件落盘（硬上限 200），未读徽标、点击跳转并已读、全部已读
-- 归档：Branch 归档级联整棵子树、取消只恢复 Branch 自身；Thread 归档级联 SubThread（对照主版口径）
-- 设置页：供应商 Base URL/API Key（落盘 kv、回显打码、留空不改）/模型/语言，env 优先；记忆与日历列表；版本与更新检查（查 GitHub 最新 release，不自替换，提示拉分支重 build）
-- Git 视图：status/diff/log/branch/pull/push/commit（按 Branch 工作目录）
-- 终端：命令执行 + cd 记账持久 cwd（非 PTY，全屏程序不支持）
-- i18n：中英切换（设置页/侧栏按钮），业务状态在后端、localStorage 只存语言与草稿等视图偏好
-- 存储按 key 分片存官方 `kv` 包：`meta/*`、`branch/<id>`、`thread/<id>`、`msg/<thread>/<id>`、`comment/<id>`、`memory/<id>`、`cal/<id>`、`inbox/<id>`、`ask/<id>`、`settings`、`event/<seq>`，重启保留（旧整份 JSON 自动迁移）；多进程并发撞 kv 独占锁时短重试不丢写
+- 侧栏/文档流/尾输入锚点（⌘↵ 发送、无发送按钮、贴底跟随、上翻不抢滚）、IME 守卫、草稿、steer、打断/暂停/继续
+- 编辑器子集：`/new /branch /super /comments /inbox /git /term /settings /interrupt /archive /btw /compact /clear /help`、@ 文件补全、粘贴围栏、↑↓ 召回、markdown、批注结构化锚+抽屉、收件箱、归档级联、i18n 中英
+- **多供应商档案**：chat / responses / anthropic 三协议（与主版一致），多档案、生效档案、Thread 级档案/模型/思考强度覆盖；effort 映射 chat `reasoning_effort`、responses `reasoning.effort`、anthropic `thinking.budget_tokens`（含 disabled）
+- **codemode**：JS async 片段，`tools.*` 多次调用、text/console 输出、return/exit、store/load 按 Thread 持久化（成功提交、1MiB 上限）、searchTools/describeTool/ALL_TOOLS/api 发现面、codemode/ask_user 恒 reject、60s 看门狗
+- **MCP 客户端**：Streamable HTTP（主版亦无 stdio），默认种子 Exa，设置页 JSON 配置，工具注册名 `mcp_<server>_<tool>`，列表缓存 10 分钟，`/api/mcp` 状态
+- **btw 旁路提问**：只读工具面（read/ls/grep/find）、不进主历史、sidecar 落盘、追问重放、同 Thread 一轮冲突 409；`sub_btw` 工具
+- **附件**：图片/文件上传（按钮+粘贴），落 `blood-tree-data/files/`，图片按三协议 image 块 base64 内嵌，文本附件内嵌正文
+- **上下文压缩**：估算超阈值（默认 120k tokens，设置可调）自动摘要 + `/compact` 手动，摘要块追加流尾、原消息保留、后续请求只带摘要后消息
+- **用量统计**：三协议 usage 解析落盘（硬上限 1000 条），顶栏与设置页显示输入/输出/调用数
+- SubThread 三层锁死、同父 running ≤4、steer/interrupt、终态唤醒父轮次；Super Tree 四类工具齐备（无执行工具）；ask_user 暂停续跑；记忆/日历
+- Git 视图；**PTY 交互终端**（python3 pty 桥，支持交互程序/Ctrl-C/尺寸，无 python3 时明确报错回退命令模式）
+- **桌面壳**：`desktop/` pkg/ui 原生窗口（启停服务/打开浏览器）；`scripts/install.sh` 安装 + .desktop 入口 + 图标
+- **自更新**：设置页一键拉 blood-tree 分支重建（后端+Wasm）替换二进制重启（需 blood 工具链与网络，缺失明确报错）
+- **数据互通**：导出/导入 tree-export-1 JSON（UI 按钮 + CLI `export`/`import`）；`tools/bbolt-bridge` Go 工具双向转换 Go 版 tree.db+thread.jsonl（已实测往返）
+- 存储 kv 分片，事件/收件箱/记忆/日历/用量全硬上限
 
 ## 配置
 
-设置页可填（落盘），或环境变量（优先）/同目录 `blood-tree.env`：
+设置页填供应商档案（推荐），或环境变量（优先）/同目录 `blood-tree.env`：
 
 ```sh
-BLOOD_TREE_API_KEY=sk-...          # 必填才有 agent 循环（或设置页填）
+BLOOD_TREE_API_KEY=sk-...
 BLOOD_TREE_BASE_URL=https://api.openai.com/v1
+BLOOD_TREE_PROTOCOL=chat        # chat|responses|anthropic
 BLOOD_TREE_MODEL=gpt-4o-mini
-BLOOD_TREE_WORKSPACE=.             # 工具默认工作目录（Branch path 优先）
+BLOOD_TREE_EFFORT=high          # 思考强度
+BLOOD_TREE_WORKSPACE=.
 BLOOD_TREE_PORT=8090
-BLOOD_TREE_EXE=/path/to/blood-tree # 异步 agent 子进程用的自二进制（默认 /proc 父进程探测）
-BLOOD_TREE_SYNC=1                  # 强制同步跑 agent（调试）
+BLOOD_TREE_WASM=web/app.wasm    # Wasm 前端路径（默认 web/app.wasm 或同目录 app.wasm）
 ```
-
-未配置密钥时发消息会回一条配置提示，不硬编码任何密钥。
 
 ## 运行
 
 ```sh
-export PATH="$HOME/workspace/tools/blood/bin:$PATH"  # 按实际安装位置
+export PATH="$HOME/workspace/tools/blood/bin:$PATH"
 cd blood-tree
-blood check && blood test
-blood build -o /tmp/blood-tree-bin && /tmp/blood-tree-bin
-# 打开 http://127.0.0.1:8090/
+./scripts/build.sh /tmp/blood-tree-bin   # check+test+Wasm+后端
+/tmp/blood-tree-bin                      # http://127.0.0.1:8090/
+# 或安装：./scripts/install.sh && blood-tree
+# 桌面壳：cd desktop && blood pkg lock && blood build -o /tmp/blood-tree-desktop
+# 数据互通：blood-tree export > tree-export.json
+#           (cd tools/bbolt-bridge && go build -o /tmp/bbolt-bridge .) && /tmp/bbolt-bridge export <Go版storeDir> > tree-export.json
 ```
 
-二进制约 2.9MB。已用本地 mock 模型服务（SSE）端到端实测 19 项：exec 工具链、SSE delta、spawn 子线程+父唤醒、ask_user 暂停/续跑、Super 记忆/日历、结构化批注锚、Git status、终端 pwd/cd、设置打码、打断、归档级联；另测 steer、重启持久化、更新检查（取到 v2027.01.01.10）、日历到期唤醒、前端 JS 语法。未做真机浏览器点击验证。
+后端二进制约 3.3MB，Wasm 前端约 289KB，桌面壳约 1.5MB。
+
+## 实测
+
+本地 mock 模型+MCP 服务端到端 19/19：chat/responses/anthropic 三协议 exec 工具链、用量记录、codemode（tools 回调+store）、MCP list/call、btw（不进主历史）、图片附件 image_url、压缩摘要块、PTY 交互输出、导出/导入、Wasm 页面与模块送达。bbolt-bridge 导入→导出往返实测通过。桌面壳与 Wasm 前端编译通过、Wasm 在 Node 里 render/event 实测通过。未做真机浏览器点击与桌面窗口视觉验证。
 
 ## 体验与坑
 
-- 能力授权（caps/Grant）严格；加 `tls` 直接依赖要删掉 http 传递的 tls Grant。
-- HTTP client 默认 fail-closed：本地模型端点要 `ClientFetchConfig { allow_http: true, allow_private_ips: true }`。
-- kv 每次操作 open/close 且独占锁；异步 agent 子进程与服务并发时靠短重试（60×5ms）不丢写；写后 `flush()` + `close()` 才稳，`close_quiet` 有丢数据风险。
-- 字符串无 `+`，全插值；原始字符串含 `$("#` 时要用 `r##"..."##` 双井号定界；JS 模板字面量 `${}` 会撞 Blood 插值，前端脚本一律不用；嵌套命名空间引用兄弟层要写全 `blood_tree.domain.` 前缀。
-- `Process.run` 非零退出走 fails，exec 工具靠 shell 尾加 `echo __BLOOD_EXIT__$?` 保输出。
-- `std.sys.Env.arg(0)` 是第一个参数（不是程序名）。
-- SSE 服务端是事件日志帧 + 客户端去重重连（Response 不能长连接流式），增量延迟约重连周期量级，非真长连接。
+- Wasm ABI：`@export("bt_render")` 等须在 package.blood 声明 `ffi.symbols`；slice 参数 `[u8]`/`mut [u8]` 即 ptr+len，JS 经 `blood_alloc` 分配缓冲；零 import，host shim 不可避免（DOM/fetch/SSE 宿主能力），但逻辑/样式不在 JS 里。
+- codemode 无内嵌 JS VM（主版 Sobek）：用 node/bun 子进程+文件桥，脚本能碰 fs（靠工具门控/工作目录约束），无 node/bun 明确报错。
+- PTY 无 Blood 原语：python3 pty 桥 + 文件队列轮询（约 900ms tick），非真长连接；ANSI 在前端剥离显示（无完整终端模拟器）。
+- MCP 自定义 headers 暂未注入（配置字段保留）；anthropic 非流式 tool_use input 对象未解析（流式正常）。
+- kv 独占锁短重试；能力授权 caps/Grant 严格；字符串无 `+` 全插值；JS 模板字面量 `${}` 撞 Blood 插值（host shim 避开）。
 
 ## 与 Go 版剩余差距（如实）
 
-- 供应商：只有 OpenAI 兼容 chat 一种（主版有 responses/anthropic、多供应商/模型档案/思考强度）；无 codemode/MCP/btw/附件图片/上下文压缩/用量统计
-- 终端非 PTY（无全屏 TUI、Ctrl-C 信号语义）；Git 视图是 CLI 输出面板（无主版结构化 diff/push-pull UI）
-- 编辑器是 textarea 手写子集（无 ProseMirror 级选区/节点编辑、批注锚渲染仍按摘录文本定位到对应消息）
-- 无桌面壳/托盘、自更新替换、安装脚本与多平台发版流水线；更新检查只报不换
-- 数据不与 Go 版互通（kv 分片 vs bbolt，各自独立）；Blood pre-alpha 无兼容承诺，现阶段只适合实验分支并行探路
+- 编辑器 textarea 手写子集（无 ProseMirror 级选区/节点编辑）；Git 是 CLI 面板（无结构化 diff UI）；终端无完整 VT 模拟（ANSI 剥离）
+- 无模型发现（/models 预填）、无重试/亲和头全套（仅 x-thread-id）、思考回传（reasoning_content/signature）未做
+- 桌面壳是启停器+浏览器入口（无 Wails 托盘/内嵌 webview）；自更新需工具链重建（无预编译资产分发）；无多平台发版流水线
+- 数据互通经中间 JSON+Go 桥工具（Blood 不能直读 bbolt），Go 专有大字段（Diff/WakeQueue/BgJobs）不迁移
+- Blood pre-alpha 无兼容承诺，现阶段适合实验分支并行探路

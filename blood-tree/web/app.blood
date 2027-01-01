@@ -1,0 +1,653 @@
+namespace blood_tree.webapp
+
+// Wasm 前端（对照 Blood 官方 web example 路线：freestanding wasm32 cdylib、零 import、
+// JS 只做 host 运行时）。渲染/交互逻辑/样式全在 Blood 里编译为 app.wasm 在浏览器跑；
+// host shim 只负责 fetch/DOM 注入/SSE 转发/文件读取等浏览器宿主能力。
+// ABI：bt_render(state_json, ui_json, out_buf) -> len；bt_event(event_json, state_json, ui_json, out_buf) -> len；
+// bt_css(out_buf) -> len。字符串经 blood_alloc 分配、slice 参数传递。
+
+@derive(std.Json)
+pub struct Draft { pub thread_id: u64, pub text: str = "" }
+
+@derive(std.Json)
+pub struct Ui {
+    pub cur: u64 = 0,
+    pub tab: str = "doc",
+    pub lang: str = "zh",
+    pub show_archived: bool = false,
+    pub drawer: bool = false,
+    pub inbox_drawer: bool = false,
+    pub btw_open: bool = false,
+    pub live: str = "",
+    pub menu_mode: str = "",
+    pub menu_idx: u64 = 0,
+    pub menu_query: str = "",
+    pub hist_idx: i64 = -1,
+    pub hist_draft: str = "",
+    pub drafts: Vec<Draft> = [],
+    pub history: Vec<Draft> = [],
+    pub git_out: str = "",
+    pub term_out: str = "",
+    pub term_session: str = "",
+    pub term_offset: u64 = 0,
+    pub term_alive: bool = false,
+    pub btw_records: str = "[]",
+    pub sel_text: str = "",
+    pub sel_msg: u64 = 0,
+    pub attach_names: Vec<str> = [],
+    pub profiles_json: str = "",
+    pub notice: str = "",
+    pub mcp_out: str = "",
+}
+
+@derive(std.Json)
+pub struct Event {
+    pub type: str = "",
+    pub act: str = "",
+    pub id: u64 = 0,
+    pub kind: str = "",
+    pub value: str = "",
+    pub form: str = "{}",
+    pub key: str = "",
+    pub meta: bool = false,
+    pub ctrl: bool = false,
+    pub sel_start: u64 = 0,
+    pub sel_end: u64 = 0,
+    pub text: str = "",
+    pub msg_id: u64 = 0,
+    pub data: str = "",
+    pub tag: str = "",
+    pub files: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct Action {
+    pub method: str = "POST",
+    pub path: str = "",
+    pub body: str = "{}",
+    pub tag: str = "",
+}
+
+@derive(std.Json)
+pub struct EventOut {
+    pub ui: Ui,
+    pub actions: Vec<Action> = [],
+    pub set_input: bool = false,
+    pub input_value: str = "",
+    pub focus: str = "",
+    pub prompt: str = "",
+    pub prompt_act: str = "",
+    pub download_name: str = "",
+    pub download_text: str = "",
+}
+
+pub fn t(lang: str, key: str) -> str {
+    if lang == "en" {
+        match key {
+            "inbox" => "Inbox"
+            "newThread" => "New Thread"
+            "showArchived" => "Show archived"
+            "settings" => "Settings"
+            "doc" => "Document"
+            "term" => "Terminal"
+            "interrupt" => "Interrupt"
+            "pause" => "Pause"
+            "resume" => "Resume"
+            "comments" => "Comments"
+            "close" => "Close"
+            "readAll" => "Read all"
+            "you" => "You"
+            "empty" => "World is a Tree.<br>Describe a task in the tail input, ⌘↵ to send. / for commands, @ for files."
+            "noModel" => "No model configured (Settings)"
+            "askTitle" => "Needs your decision"
+            "answer" => "Answer"
+            "archive" => "Archive"
+            "unarchive" => "Unarchive"
+            "rename" => "Rename"
+            "del" => "Delete"
+            "insert" => "Insert into editor"
+            "resolved" => "Resolved"
+            "noComments" => "No open comments. Select text to comment."
+            "save" => "Save"
+            "update" => "Update"
+            "checkUpdate" => "Check for updates"
+            "applyUpdate" => "Self-update (rebuild)"
+            "memories" => "Super Tree memories"
+            "calendar" => "Calendar"
+            "provider" => "Model providers"
+            "usage" => "Usage"
+            "compact" => "Compact context"
+            "attach" => "Attach"
+            _ => key.clone()
+        }
+    } else {
+        match key {
+            "inbox" => "收件箱"
+            "newThread" => "新建 Thread"
+            "showArchived" => "显示已归档"
+            "settings" => "设置"
+            "doc" => "文档"
+            "term" => "终端"
+            "interrupt" => "打断"
+            "pause" => "暂停"
+            "resume" => "继续"
+            "comments" => "批注"
+            "close" => "关闭"
+            "readAll" => "全部已读"
+            "you" => "你"
+            "empty" => "World is a Tree.<br>在下方尾输入描述任务，⌘↵ 发送。输入 / 看命令，@ 引文件。"
+            "noModel" => "未配置模型（设置页填供应商）"
+            "askTitle" => "等你决策"
+            "answer" => "回答"
+            "archive" => "归档"
+            "unarchive" => "取消归档"
+            "rename" => "重命名"
+            "del" => "删除"
+            "insert" => "插入编辑框"
+            "resolved" => "已解决"
+            "noComments" => "暂无未解决批注。选中正文即可批注。"
+            "save" => "保存"
+            "update" => "更新"
+            "checkUpdate" => "检查更新"
+            "applyUpdate" => "自更新（重建替换）"
+            "memories" => "Super Tree 记忆"
+            "calendar" => "日历"
+            "provider" => "模型供应商档案"
+            "usage" => "用量统计"
+            "compact" => "压缩上下文"
+            "attach" => "附件"
+            _ => key.clone()
+        }
+    }
+}
+
+pub fn hesc(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+pub fn md(text: str) -> str {
+    let out = ""
+    let parts = text.split("```")
+    loop (i: u64 = 0) {
+        if i >= parts.len() { break }
+        let part = parts[i].clone()
+        if i % 2 == 1 {
+            let nl = part.find("\n") catch { _ => 0 }
+            let code = if nl > 0 { part[nl + 1..part.len()].clone() } else { part.clone() }
+            out.push("<pre><code>${hesc(code)}</code></pre>")
+        } else {
+            let in_list = false
+            for raw_line in part.lines() {
+                let line = hesc(raw_line)
+                let li = line.trim().starts_with("- ") || line.trim().starts_with("* ")
+                if li {
+                    if !in_list { out.push("<ul>"); in_list = true }
+                    let trimmed = line.trim()
+                    out.push("<li>${inline_md(trimmed[2..trimmed.len()].clone())}</li>")
+                    continue
+                }
+                if in_list { out.push("</ul>"); in_list = false }
+                let trimmed = line.trim()
+                if trimmed.starts_with("### ") {
+                    out.push("<h3>${inline_md(trimmed[4..trimmed.len()].clone())}</h3>")
+                } else if trimmed.starts_with("## ") {
+                    out.push("<h2>${inline_md(trimmed[3..trimmed.len()].clone())}</h2>")
+                } else if trimmed.starts_with("# ") {
+                    out.push("<h1>${inline_md(trimmed[2..trimmed.len()].clone())}</h1>")
+                } else if trimmed == "---" {
+                    out.push("<hr>")
+                } else {
+                    out.push("${inline_md(line)}\n")
+                }
+            }
+            if in_list { out.push("</ul>") }
+        }
+        continue(i + 1)
+    }
+    out
+}
+
+fn inline_md(line: str) -> str {
+    // 行内码与加粗（简单配对替换，够文档流用）
+    let out = ""
+    let rest = line.clone()
+    loop {
+        let tick = rest.find("`") catch { _ => break }
+        let after = rest[tick + 1..rest.len()].clone()
+        let tick2 = after.find("`") catch { _ => break }
+        out.push(rest[0..tick].clone())
+        out.push("<code>${after[0..tick2].clone()}</code>")
+        rest = after[tick2 + 1..after.len()].clone()
+    }
+    out.push(rest)
+    let out2 = ""
+    let rest2 = out.clone()
+    loop {
+        let star = rest2.find("**") catch { _ => break }
+        let after = rest2[star + 2..rest2.len()].clone()
+        let star2 = after.find("**") catch { _ => break }
+        out2.push(rest2[0..star].clone())
+        out2.push("<b>${after[0..star2].clone()}</b>")
+        rest2 = after[star2 + 2..after.len()].clone()
+    }
+    out2.push(rest2)
+    out2
+}
+
+fn anchorize(html: str, state: blood_tree.domain.State, ui: Ui, msg_id: u64) -> str {
+    let out = html.clone()
+    for c in state.comments {
+        if c.thread_id != ui.cur || c.status != "open" { continue }
+        if c.msg_id != 0 && c.msg_id != msg_id { continue }
+        let ex = hesc(c.excerpt)
+        if ex.len() == 0 { continue }
+        let at = out.find(ex) catch { _ => continue }
+        out = "${out[0..at].clone()}<mark class=\"anchor\" data-act=\"openDrawer\">${ex}</mark>${out[at + ex.len()..out.len()].clone()}"
+        if c.msg_id != 0 { break }
+    }
+    out
+}
+
+fn status_tag(th: blood_tree.domain.Thread) -> str {
+    if th.status.len() == 0 || th.status == "idle" { "" } else {
+        "<span class=\"st ${th.status}\">${hesc(th.status)}</span>"
+    }
+}
+
+fn ops(kind: str, id: u64, archived: bool, lang: str) -> str {
+    "<span class=\"ops2\"><button data-act=\"rename\" data-kind=\"${kind}\" data-id=\"${id}\" title=\"${t(lang, "rename")}\">✎</button><button data-act=\"archive\" data-kind=\"${kind}\" data-id=\"${id}\" data-arch=\"${if archived { "0" } else { "1" }}\" title=\"${t(lang, if archived { "unarchive" } else { "archive" })}\">🗄</button><button data-act=\"delete\" data-kind=\"${kind}\" data-id=\"${id}\" title=\"${t(lang, "del")}\">✕</button></span>"
+}
+
+fn render_msg(m: blood_tree.domain.Message, state: blood_tree.domain.State, ui: Ui) -> str {
+    if m.role == "tool" {
+        let at = m.text.find(": ") catch { _ => 0 }
+        let name = if at > 0 { m.text[0..at].clone() } else { "tool" }
+        let rest = if at > 0 { m.text[at + 2..m.text.len()].clone() } else { m.text.clone() }
+        return "<details class=\"tool\"><summary>⚙ ${hesc(name)}</summary><pre>${hesc(rest)}</pre></details>"
+    }
+    if m.role == "compact" {
+        return "<div class=\"msg system\" data-mid=\"${m.id}\"><div class=\"who\">🗜 上下文压缩摘要</div>${anchorize(md(m.text), state, ui, m.id)}</div>"
+    }
+    let chips = ""
+    if m.tool_calls.len() > 0 {
+        let calls = std.json.decode<Vec<blood_tree.engine.ToolCall>>(m.tool_calls) catch { _ => [] }
+        for c in calls {
+            chips.push("<span class=\"chip\">⚙ ${hesc(c.function.name)}</span>")
+        }
+    }
+    let atts = ""
+    if m.attachments.len() > 0 {
+        let list = std.json.decode<Vec<blood_tree.domain.Attachment>>(m.attachments) catch { _ => [] }
+        for a in list {
+            atts.push("<span class=\"chip\">📎 ${hesc(a.name)} (${a.size})</span>")
+        }
+    }
+    let who = match m.role {
+        "user" => t(ui.lang, "you")
+        "system" => "System"
+        _ => "Tree"
+    }
+    "<div class=\"msg ${m.role}\" data-mid=\"${m.id}\"><div class=\"who\">${who}</div>${chips}${atts}${anchorize(md(m.text), state, ui, m.id)}</div>"
+}
+
+pub fn draft_of(ui: Ui, thread_id: u64) -> str {
+    for d in ui.drafts {
+        if d.thread_id == thread_id { return d.text.clone() }
+    }
+    ""
+}
+
+pub fn cur_thread(state: blood_tree.domain.State, ui: Ui) -> Option<blood_tree.domain.Thread> {
+    for th in state.threads {
+        if th.id == ui.cur { return .Some(th.clone()) }
+    }
+    .None
+}
+
+pub fn super_id(state: blood_tree.domain.State) -> u64 {
+    for th in state.threads {
+        if th.kind == "super" { return th.id }
+    }
+    0
+}
+
+fn strip_ansi(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    loop {
+        if i >= s.len() { break }
+        if s.byte(i) == 27 {
+            // 跳过 ESC[...字母
+            i = i + 1
+            if i < s.len() && s.byte(i) == 91 {
+                loop {
+                    if i >= s.len() { break }
+                    let b = s.byte(i)
+                    i = i + 1
+                    if (b >= 64 && b <= 126) { break }
+                }
+            }
+            continue
+        }
+        let next = s.floor_char_boundary(i + 1)
+        let end = if next > i { next } else { i + 1 }
+        // 按字节推进但保持 UTF-8 完整：整段复制到下一个 ESC
+        let j = i
+        loop {
+            if j >= s.len() || s.byte(j) == 27 { break }
+            j = j + 1
+        }
+        out.push(s[i..j].clone())
+        i = j
+        let _ = end
+    }
+    out
+}
+
+pub fn render(state: blood_tree.domain.State, ui: Ui) -> str {
+    let lang = ui.lang.clone()
+    let unread: u64 = 0
+    for item in state.inbox {
+        if !item.read { unread = unread + 1 }
+    }
+    let html = ""
+    // 侧栏
+    html.push("<aside id=\"side\">")
+    html.push("<div class=\"brand\">🌲 tree<small>${if lang == "en" { "Blood Wasm frontend" } else { "Blood Wasm 前端" }}</small></div>")
+    html.push("<button class=\"super\" data-act=\"super\"><b>🌳 Super Tree</b><span>${if lang == "en" { "Coordinator · manages all Branches" } else { "总管 · 调度全部 Branch" }}</span></button>")
+    html.push("<button data-act=\"inbox\">📥 ${t(lang, "inbox")} ${if unread > 0 { "<span class=\"badge\" style=\"display:inline-block\">${unread}</span>" } else { "" }}</button>")
+    html.push("<button class=\"primary\" data-act=\"newThread\">+ ${t(lang, "newThread")}</button>")
+    html.push("<div class=\"row\"><input id=\"bn\" data-form=\"bn\" placeholder=\"Branch 名\"><button data-act=\"newBranch\">+ Branch</button></div>")
+    html.push("<div class=\"row\"><input id=\"bp\" data-form=\"bp\" placeholder=\"Branch 路径（可选）\"></div>")
+    html.push("<label class=\"check\"><input type=\"checkbox\" data-act-change=\"showArchived\" ${if ui.show_archived { "checked" } else { "" }}> ${t(lang, "showArchived")}</label>")
+    html.push("<div id=\"tree\">")
+    for b in state.branches {
+        if b.archived && !ui.show_archived { continue }
+        let tops: Vec<blood_tree.domain.Thread> = []
+        for th in state.threads {
+            if th.branch_id == b.id && th.kind != "super" && th.parent_id == 0 { tops.push(th.clone()) }
+        }
+        html.push("<div class=\"branch${if b.archived { " archived" } else { "" }}\"><span>🪵 ${hesc(b.name)}</span><span>${tops.len()} ${ops("branch", b.id, b.archived, lang)}</span></div>")
+        for th in tops {
+            if th.archived && !ui.show_archived { continue }
+            html.push("<div class=\"threadRow\"><button class=\"thread${if th.id == ui.cur { " on" } else { "" }}${if th.archived { " archived" } else { "" }}\" data-act=\"switch\" data-id=\"${th.id}\">🌱 ${hesc(th.title)}${status_tag(th)}</button>${ops("thread", th.id, th.archived, lang)}</div>")
+            for sub in state.threads {
+                if sub.parent_id != th.id { continue }
+                if sub.archived && !ui.show_archived { continue }
+                html.push("<div class=\"threadRow\"><button class=\"thread sub${if sub.id == ui.cur { " on" } else { "" }}${if sub.archived { " archived" } else { "" }}\" data-act=\"switch\" data-id=\"${sub.id}\">🌿 ${hesc(sub.title)}${status_tag(sub)}</button>${ops("thread", sub.id, sub.archived, lang)}</div>")
+            }
+        }
+    }
+    html.push("</div>")
+    html.push("<div class=\"sideFoot\"><button data-act=\"tab\" data-kind=\"settings\">⚙ ${t(lang, "settings")}</button><button data-act=\"lang\">${if lang == "zh" { "EN" } else { "中文" }}</button></div>")
+    html.push("</aside>")
+    // 主区
+    let th_opt = cur_thread(state, ui)
+    let title = if th_opt is .Some(th) {
+        if th.kind == "super" { "🌳 Super Tree" } else { th.title.clone() }
+    } else { "Thread" }
+    let status = if th_opt is .Some(th) { th.status.clone() } else { "" }
+    html.push("<main id=\"main\"><div id=\"head\"><h1 id=\"title\">${hesc(title)}</h1>")
+    html.push("<div id=\"tabs\">")
+    for tab in ["doc", "git", "term", "settings"] {
+        let label = match tab {
+            "doc" => t(lang, "doc")
+            "git" => "Git"
+            "term" => t(lang, "term")
+            _ => t(lang, "settings")
+        }
+        html.push("<button data-act=\"tab\" data-kind=\"${tab}\" class=\"${if ui.tab == tab { "on" } else { "" }}\">${label}</button>")
+    }
+    html.push("</div>")
+    let meta = if state.agent_ready { "模型 ${state.model}" } else { t(lang, "noModel") }
+    html.push("<div id=\"meta\">${hesc(meta)} · ${hesc(state.version)} · ${t(lang, "usage")} ↑${state.usage_in} ↓${state.usage_out} (${state.usage_calls})</div>")
+    if status == "running" {
+        html.push("<button data-act=\"interrupt\">⏹ ${t(lang, "interrupt")}</button><button data-act=\"pause\">⏸ ${t(lang, "pause")}</button>")
+    }
+    if status == "paused" || status == "interrupted" {
+        html.push("<button data-act=\"resume\">▶ ${t(lang, "resume")}</button>")
+    }
+    html.push("<button data-act=\"btwToggle\">💬 btw</button>")
+    html.push("<button data-act=\"compact\">🗜 ${t(lang, "compact")}</button>")
+    let open_count: u64 = 0
+    for c in state.comments {
+        if c.thread_id == ui.cur && c.status == "open" { open_count = open_count + 1 }
+    }
+    html.push("<button data-act=\"drawer\">${t(lang, "comments")} (${open_count})</button>")
+    html.push("</div>")
+    if ui.notice.len() > 0 {
+        html.push("<div class=\"hint\" style=\"padding:6px 28px\">${hesc(ui.notice)}</div>")
+    }
+    // 文档页签
+    html.push("<section id=\"panel-doc\" class=\"panel${if ui.tab == "doc" { " on" } else { "" }}\">")
+    html.push("<div id=\"doc\"><div class=\"wrap\" id=\"msgs\">")
+    let msg_count: u64 = 0
+    for m in state.messages {
+        if m.thread_id == ui.cur {
+            msg_count = msg_count + 1
+            html.push(render_msg(m, state, ui))
+        }
+    }
+    if ui.live.len() > 0 {
+        html.push("<div class=\"msg assistant live\"><div class=\"who\">Tree …</div>${md(ui.live)}</div>")
+    }
+    if msg_count == 0 && ui.live.len() == 0 {
+        html.push("<div class=\"empty\"><div class=\"tree\">🌲</div><p>${t(lang, "empty")}</p></div>")
+    }
+    html.push("</div></div>")
+    // ask 卡
+    for a in state.asks {
+        if a.thread_id == ui.cur {
+            html.push("<div id=\"askCard\"><div class=\"ask\"><div class=\"q\">❓ ${t(lang, "askTitle")}：${hesc(a.question)}</div><div class=\"row\">")
+            if a.choices.len() > 0 {
+                for choice in a.choices.split(",") {
+                    let c = choice.trim()
+                    if c.len() > 0 {
+                        html.push("<button data-act=\"askChoice\" data-id=\"${a.id}\" data-kind=\"${hesc(c)}\">${hesc(c)}</button>")
+                    }
+                }
+            }
+            html.push("<input data-form=\"askInput\" placeholder=\"${t(lang, "answer")}\"><button class=\"primary\" style=\"width:auto\" data-act=\"askSend\" data-id=\"${a.id}\">${t(lang, "answer")}</button></div></div></div>")
+        }
+    }
+    // btw 面板
+    if ui.btw_open {
+        html.push("<div id=\"askCard\"><div class=\"card\"><b>💬 btw 旁路提问</b><div class=\"hint\">只读侧问，不进主历史</div>")
+        let records = std.json.decode<Vec<blood_tree.domain.BtwRecord>>(ui.btw_records) catch { _ => [] }
+        for r in records {
+            for turn in r.turns {
+                html.push("<div class=\"card\"><div class=\"excerpt\">${hesc(turn.question)}</div><div class=\"body\">${md(turn.answer)}${if turn.status == "running" { " …" } else { "" }}</div></div>")
+            }
+        }
+        html.push("<div class=\"row\"><input data-form=\"btwInput\" placeholder=\"btw 问题，Enter 提问\"><button data-act=\"btwAsk\">提问</button></div></div></div>")
+    }
+    // 尾输入
+    html.push("<div id=\"tail\">")
+    if ui.menu_mode.len() > 0 {
+        html.push(menu_html(state, ui))
+    }
+    if ui.attach_names.len() > 0 {
+        html.push("<div class=\"hint\">📎 ${hesc(std.text.join(ui.attach_names, ", "))}</div>")
+    }
+    html.push("<textarea id=\"input\" placeholder=\"${if lang == "en" { "Describe a task, ⌘↵ to send, / for commands" } else { "描述任务，⌘↵ 发送，输入 / 看命令" }}\">${hesc(draft_of(ui, ui.cur))}</textarea>")
+    html.push("<div class=\"row\"><button data-act=\"attach\">📎 ${t(lang, "attach")}</button><span class=\"hint\">尾输入锚点 · 无发送按钮 · @ 引文件 · ↑↓ 召回 · 跑中发送=steer · /btw /compact</span></div>")
+    html.push("</div></section>")
+    // Git 页签
+    html.push("<section id=\"panel-git\" class=\"panel${if ui.tab == "git" { " on" } else { "" }}\">")
+    html.push("<div class=\"toolbar\">")
+    for action in ["status", "diff", "log", "branch", "pull", "push"] {
+        html.push("<button data-act=\"git\" data-kind=\"${action}\">${action}</button>")
+    }
+    html.push("<input data-form=\"commitMsg\" placeholder=\"commit message\"><button data-act=\"gitCommit\">commit</button></div>")
+    html.push("<pre id=\"gitOut\" class=\"out\">${hesc(ui.git_out)}</pre></section>")
+    // 终端页签（PTY）
+    html.push("<section id=\"panel-term\" class=\"panel${if ui.tab == "term" { " on" } else { "" }}\">")
+    html.push("<div class=\"toolbar\"><button data-act=\"termStart\">▶ PTY ${if ui.term_alive { "运行中" } else { "启动" }}</button><button data-act=\"termCtrlC\">Ctrl-C</button><button data-act=\"termKill\">结束会话</button><span class=\"hint\">${hesc(ui.term_session)}</span></div>")
+    html.push("<pre id=\"termOut\" class=\"out\">${hesc(strip_ansi(ui.term_out))}</pre>")
+    html.push("<div class=\"row termRow\"><input id=\"termInput\" data-form=\"termInput\" placeholder=\"命令，Enter 发送到 PTY（交互式，支持 vim/top）\"></div></section>")
+    // 设置页签
+    html.push(settings_html(state, ui))
+    html.push("</main>")
+    // 批注抽屉
+    html.push("<aside id=\"drawer\" class=\"${if ui.drawer { "open" } else { "" }}\"><div class=\"row\"><h2 style=\"flex:1\">${t(lang, "comments")}</h2><button data-act=\"drawer\">${t(lang, "close")}</button></div><div id=\"cards\">")
+    if open_count == 0 {
+        html.push("<div class=\"hint\">${t(lang, "noComments")}</div>")
+    }
+    for c in state.comments {
+        if c.thread_id == ui.cur && c.status == "open" {
+            html.push("<div class=\"card\"><div class=\"excerpt\">${hesc(c.excerpt)}</div><div class=\"body\">${hesc(c.body)}</div><div class=\"ops\"><button data-act=\"commentQuote\" data-id=\"${c.id}\">${t(lang, "insert")}</button><button data-act=\"commentResolve\" data-id=\"${c.id}\">${t(lang, "resolved")}</button><button data-act=\"commentDelete\" data-id=\"${c.id}\">${t(lang, "del")}</button></div></div>")
+        }
+    }
+    html.push("</div></aside>")
+    // 收件箱抽屉
+    html.push("<aside id=\"inboxDrawer\" class=\"${if ui.inbox_drawer { "open" } else { "" }}\"><div class=\"row\"><h2 style=\"flex:1\">${t(lang, "inbox")}</h2><button data-act=\"inboxReadAll\">${t(lang, "readAll")}</button><button data-act=\"inbox\">${t(lang, "close")}</button></div><div id=\"inboxList\">")
+    if state.inbox.len() == 0 {
+        html.push("<div class=\"hint\">收件箱空</div>")
+    }
+    loop (i: u64 = state.inbox.len()) {
+        if i == 0 { break }
+        let item = state.inbox[i - 1].clone()
+        html.push("<button class=\"inboxItem${if item.read { "" } else { " unread" }}\" data-act=\"inboxItem\" data-id=\"${item.id}\" data-kind=\"${item.thread_id}\"><span class=\"kind\">${hesc(item.kind)}</span><div>${hesc(item.text)}</div></button>")
+        continue(i - 1)
+    }
+    html.push("</div></aside>")
+    if ui.sel_text.len() > 0 {
+        html.push("<button id=\"selBtn\" style=\"display:block;left:50%;top:70px\" data-act=\"commentSel\">${t(lang, "comments")}</button>")
+    }
+    html
+}
+
+pub fn commands() -> Vec<(str, str)> {
+    [
+        ("/new", "新建 Thread"),
+        ("/branch", "新建 Branch"),
+        ("/super", "打开 Super Tree 总管"),
+        ("/comments", "打开批注抽屉"),
+        ("/inbox", "打开收件箱"),
+        ("/git", "Git 视图"),
+        ("/term", "终端 PTY"),
+        ("/settings", "设置"),
+        ("/interrupt", "打断当前 Thread"),
+        ("/archive", "归档当前 Thread"),
+        ("/btw", "旁路提问"),
+        ("/compact", "压缩上下文"),
+        ("/clear", "清空尾输入"),
+        ("/help", "⌘↵ 发送 · / 命令 · @ 文件 · ↑↓ 召回"),
+    ]
+}
+
+fn menu_html(state: blood_tree.domain.State, ui: Ui) -> str {
+    let html = "<div id=\"menu\" style=\"display:block\">"
+    if ui.menu_mode == "slash" {
+        let idx: u64 = 0
+        for (name, desc) in commands() {
+            if name.starts_with(ui.menu_query) {
+                html.push("<div class=\"item${if idx == ui.menu_idx { " on" } else { "" }}\" data-act=\"menuPick\" data-kind=\"${name}\"><b>${name}</b><span>${desc}</span></div>")
+                idx = idx + 1
+            }
+        }
+    } else if ui.menu_mode == "file" {
+        // 文件列表经 api_result 填入 ui.git_out 复用通道不合适，单独用 notice 前缀存储
+        let files = ui.menu_query
+        let idx: u64 = 0
+        for f in files.split("\n") {
+            if f.len() == 0 { continue }
+            html.push("<div class=\"item${if idx == ui.menu_idx { " on" } else { "" }}\" data-act=\"menuPickFile\" data-kind=\"${hesc(f)}\"><b>${hesc(f)}</b><span>文件</span></div>")
+            idx = idx + 1
+            if idx >= 12 { break }
+        }
+    }
+    html.push("</div>")
+    html
+}
+
+fn profiles_of(state: blood_tree.domain.State, ui: Ui) -> Vec<blood_tree.domain.Profile> {
+    if ui.profiles_json.len() > 0 {
+        let parsed = std.json.decode<Vec<blood_tree.domain.Profile>>(ui.profiles_json) catch { _ => [] }
+        if parsed.len() > 0 { return parsed }
+    }
+    if state.settings.profiles.len() > 0 { return state.settings.profiles.clone() }
+    [blood_tree.domain.Profile {
+        name: "default",
+        protocol: "chat",
+        base_url: state.settings.base_url.clone(),
+        model: state.settings.model.clone(),
+        has_key: state.settings.has_key,
+    }]
+}
+
+fn settings_html(state: blood_tree.domain.State, ui: Ui) -> str {
+    let lang = ui.lang.clone()
+    let html = "<section id=\"panel-settings\" class=\"panel${if ui.tab == "settings" { " on" } else { "" }}\"><div class=\"form\">"
+    html.push("<h2>${t(lang, "provider")}</h2>")
+    let profiles = profiles_of(state, ui)
+    loop (i: u64 = 0) {
+        if i >= profiles.len() { break }
+        let p = profiles[i].clone()
+        html.push("<div class=\"card\"><div class=\"row\"><input data-form=\"p${i}_name\" value=\"${hesc(p.name)}\" placeholder=\"档案名\">")
+        html.push("<select data-form=\"p${i}_protocol\">")
+        for proto in ["chat", "responses", "anthropic"] {
+            html.push("<option value=\"${proto}\"${if p.protocol == proto { " selected" } else { "" }}>${proto}</option>")
+        }
+        html.push("</select><button data-act=\"profileDel\" data-id=\"${i}\">✕</button></div>")
+        html.push("<label>Base URL<input data-form=\"p${i}_base\" value=\"${hesc(p.base_url)}\" placeholder=\"https://api.openai.com/v1\"></label>")
+        html.push("<label>API Key<input data-form=\"p${i}_key\" type=\"password\" placeholder=\"${if p.has_key { "••••••••（已保存，留空不改）" } else { "sk-…" }}\"></label>")
+        html.push("<label>模型<input data-form=\"p${i}_model\" value=\"${hesc(p.model)}\" placeholder=\"gpt-4o-mini\"></label>")
+        html.push("<label>思考强度 effort<input data-form=\"p${i}_effort\" value=\"${hesc(p.effort)}\" placeholder=\"low|medium|high|xhigh|max（空=默认）\"></label></div>")
+        continue(i + 1)
+    }
+    html.push("<div class=\"row\"><button data-act=\"profileAdd\">+ 档案</button><label>生效档案<input data-form=\"activeProfile\" value=\"${hesc(state.settings.active_profile)}\" placeholder=\"档案名\"></label></div>")
+    html.push("<label>MCP 服务器 JSON<textarea data-form=\"mcpServers\" rows=\"3\" placeholder='[{&quot;id&quot;:&quot;exa&quot;,&quot;url&quot;:&quot;https://mcp.exa.ai/mcp&quot;}]'>${hesc(state.settings.mcp_servers)}</textarea></label>")
+    html.push("<div class=\"row\"><button data-act=\"mcpStatus\">MCP 状态</button><span class=\"hint\">${hesc(ui.mcp_out)}</span></div>")
+    html.push("<label>压缩阈值 tokens（0=120000）<input data-form=\"compactTokens\" value=\"${state.settings.compact_tokens}\"></label>")
+    html.push("<label>${t(lang, "settings")}语言<select data-form=\"setLang\"><option value=\"zh\"${if lang == "zh" { " selected" } else { "" }}>中文</option><option value=\"en\"${if lang == "en" { " selected" } else { "" }}>English</option></select></label>")
+    html.push("<button class=\"primary\" data-act=\"saveSettings\">${t(lang, "save")}</button>")
+    html.push("<h2>${t(lang, "usage")}</h2><div class=\"card\">输入 ${state.usage_in} · 输出 ${state.usage_out} · 调用 ${state.usage_calls}</div>")
+    html.push("<h2>数据互通</h2><div class=\"row\"><button data-act=\"exportData\">导出 JSON</button><button data-act=\"importData\">导入 JSON</button></div>")
+    html.push("<h2>${t(lang, "update")}</h2><div>${hesc(state.version)}</div><div class=\"row\"><button data-act=\"checkUpdate\">${t(lang, "checkUpdate")}</button><button data-act=\"applyUpdate\">${t(lang, "applyUpdate")}</button></div>")
+    html.push("<h2>${t(lang, "memories")}</h2>")
+    if state.memories.len() == 0 { html.push("<div class=\"hint\">暂无记忆</div>") }
+    for m in state.memories {
+        html.push("<div class=\"card\">#${m.id} ${hesc(m.text)}</div>")
+    }
+    html.push("<h2>${t(lang, "calendar")}</h2>")
+    if state.calendar.len() == 0 { html.push("<div class=\"hint\">暂无日历</div>") }
+    for c in state.calendar {
+        html.push("<div class=\"card\">#${c.id} ${hesc(c.when)} ${hesc(c.title)}${if c.fired { " ✓" } else { "" }}</div>")
+    }
+    html.push("</div></section>")
+    html
+}
+
+// ---- Wasm ABI ----
+fn write_out(text: str, mut out: [u8]) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    loop (i: u64 = 0) {
+        if i >= bytes.len() || i >= out.len() { break }
+        out[i] = bytes[i]
+        continue(i + 1)
+    }
+    bytes.len()
+}
+
+@export("bt_css")
+pub fn bt_css(mut out: [u8]) -> u64 {
+    write_out(blood_tree.web.css(), mut out)
+}
+
+@export("bt_render")
+pub fn bt_render(state_json: [u8], ui_json: [u8], mut out: [u8]) -> u64 {
+    let state_text = std.text.from_utf8_slice(state_json) catch { _ => "{}" }
+    let ui_text = std.text.from_utf8_slice(ui_json) catch { _ => "{}" }
+    let state = std.json.decode<blood_tree.domain.State>(state_text) catch { _ => blood_tree.domain.State { branches: [], threads: [], messages: [] } }
+    let ui = std.json.decode<Ui>(ui_text) catch { _ => Ui {} }
+    write_out(render(state, ui), mut out)
+}
+
+test "md and esc" {
+    assert hesc("<a>") == "&lt;a&gt;"
+    assert md("**x**").contains("<b>x</b>")
+    assert strip_ansi("a") == "a"
+}
+
+pub fn main() {}

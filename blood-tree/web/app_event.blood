@@ -1,0 +1,672 @@
+namespace blood_tree.webapp
+
+// Wasm 前端事件逻辑：host shim 把 DOM 事件 JSON 化送进来，这里决定 UI 状态迁移与
+// API 动作列表（actions 由 shim 执行 fetch，带 tag 的结果以 api_result 事件回送）。
+
+fn form_str(form: str, key: str) -> str {
+    let v = std.json.Value.parse(form) catch { _ => return "" }
+    if v.get_view(key) is .Some(field) {
+        if field.as_str() is .Some(s) { return s }
+    }
+    ""
+}
+
+fn save_draft(mut ui: Ui, text: str) {
+    let found = false
+    loop (i: u64 = 0) {
+        if i >= ui.drafts.len() { break }
+        if ui.drafts[i].thread_id == ui.cur {
+            ui.drafts[i] = Draft { thread_id: ui.cur, text: text.clone() }
+            found = true
+        }
+        continue(i + 1)
+    }
+    if !found {
+        ui.drafts.push(Draft { thread_id: ui.cur, text: text.clone() })
+    }
+}
+
+fn push_history(mut ui: Ui, text: str) {
+    ui.history.push(Draft { thread_id: ui.cur, text: text.clone() })
+    loop {
+        if ui.history.len() <= 100 { break }
+        let trimmed: Vec<Draft> = []
+        for i in 1..ui.history.len() { trimmed.push(ui.history[i].clone()) }
+        ui.history = trimmed
+    }
+}
+
+fn history_of(ui: Ui) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in ui.history {
+        if d.thread_id == ui.cur { out.push(d.text.clone()) }
+    }
+    out
+}
+
+fn act(method: str, path: str, body: str, tag: str) -> Action {
+    Action { method: method.clone(), path: path.clone(), body: body.clone(), tag: tag.clone() }
+}
+
+fn branch_of(state: blood_tree.domain.State, ui: Ui) -> u64 {
+    if cur_thread(state, ui) is .Some(th) { th.branch_id } else { 0 }
+}
+
+pub fn handle_event(ev: Event, state: blood_tree.domain.State, ui_in: Ui) -> EventOut {
+    let ui = ui_in.clone()
+    let actions: Vec<Action> = []
+    let out = EventOut { ui: ui.clone() }
+    if ui.cur == 0 {
+        ui.cur = super_id(state)
+    }
+    match ev.type {
+        "click" => {
+            match ev.act {
+                "super" => {
+                    save_draft(mut ui, draft_of(ui, ui.cur))
+                    ui.cur = super_id(state)
+                    ui.tab = "doc"
+                    ui.live = ""
+                    out.focus = "input"
+                    out.set_input = true
+                    out.input_value = draft_of(ui, ui.cur)
+                }
+                "switch" => {
+                    ui.cur = ev.id
+                    ui.tab = "doc"
+                    ui.live = ""
+                    ui.hist_idx = -1
+                    out.focus = "input"
+                    out.set_input = true
+                    out.input_value = draft_of(ui, ui.cur)
+                    if ui.btw_open {
+                        actions.push(act("GET", "/api/btw?thread_id=${ui.cur}", "{}", "btw"))
+                    }
+                }
+                "tab" => {
+                    ui.tab = ev.kind.clone()
+                    if ev.kind == "git" {
+                        actions.push(act("POST", "/api/git", "{\"branch_id\":${branch_of(state, ui)},\"action\":\"status\",\"arg\":\"\"}", "git"))
+                    }
+                    if ev.kind == "term" { out.focus = "termInput" }
+                }
+                "lang" => {
+                    ui.lang = if ui.lang == "zh" { "en" } else { "zh" }
+                }
+                "drawer" => { ui.drawer = !ui.drawer }
+                "openDrawer" => { ui.drawer = true }
+                "inbox" => { ui.inbox_drawer = !ui.inbox_drawer }
+                "inboxReadAll" => {
+                    actions.push(act("POST", "/api/inbox/read", "{\"id\":0}", ""))
+                }
+                "inboxItem" => {
+                    actions.push(act("POST", "/api/inbox/read", "{\"id\":${ev.id}}", ""))
+                    let tid = std.num.parse_u64(ev.kind) catch { _ => 0 }
+                    if tid != 0 {
+                        ui.cur = tid
+                        ui.tab = "doc"
+                        ui.inbox_drawer = false
+                    }
+                }
+                "newThread" => {
+                    out.prompt = "Thread 标题"
+                    out.prompt_act = "newThreadTitle"
+                }
+                "newBranch" => {
+                    let name = form_str(ev.form, "bn").trim()
+                    if name.len() > 0 {
+                        actions.push(act("POST", "/api/branches", "{\"name\":\"${blood_tree.domain.esc(name)}\",\"path\":\"${blood_tree.domain.esc(form_str(ev.form, "bp").trim())}\"}", ""))
+                    }
+                }
+                "rename" => {
+                    out.prompt = "重命名"
+                    out.prompt_act = "rename:${ev.kind}:${ev.id}"
+                }
+                "archive" => {
+                    let archived = form_str(ev.form, "__arch") != "0"
+                    actions.push(act("POST", "/api/archive", "{\"id\":${ev.id},\"kind\":\"${ev.kind}\",\"archived\":${archived}}", ""))
+                }
+                "delete" => {
+                    out.prompt = "确定删除？不可恢复。输入 yes 确认"
+                    out.prompt_act = "delete:${ev.kind}:${ev.id}"
+                }
+                "interrupt" => { actions.push(act("POST", "/api/interrupt", "{\"id\":${ui.cur}}", "")) }
+                "pause" => { actions.push(act("POST", "/api/pause", "{\"id\":${ui.cur}}", "")) }
+                "resume" => { actions.push(act("POST", "/api/resume", "{\"id\":${ui.cur}}", "")) }
+                "compact" => {
+                    ui.notice = "压缩中…"
+                    actions.push(act("POST", "/api/compact", "{\"id\":${ui.cur}}", "compact"))
+                }
+                "btwToggle" => {
+                    ui.btw_open = !ui.btw_open
+                    if ui.btw_open {
+                        actions.push(act("GET", "/api/btw?thread_id=${ui.cur}", "{}", "btw"))
+                    }
+                }
+                "btwAsk" => {
+                    let q = form_str(ev.form, "btwInput").trim()
+                    if q.len() > 0 {
+                        ui.notice = "btw 提问中…"
+                        actions.push(act("POST", "/api/btw", "{\"thread_id\":${ui.cur},\"text\":\"${blood_tree.domain.esc(q)}\"}", "btw"))
+                    }
+                }
+                "askChoice" => {
+                    actions.push(act("POST", "/api/ask/answer", "{\"id\":${ev.id},\"answer\":\"${blood_tree.domain.esc(ev.kind)}\"}", ""))
+                }
+                "askSend" => {
+                    let answer = form_str(ev.form, "askInput").trim()
+                    if answer.len() > 0 {
+                        actions.push(act("POST", "/api/ask/answer", "{\"id\":${ev.id},\"answer\":\"${blood_tree.domain.esc(answer)}\"}", ""))
+                    }
+                }
+                "commentQuote" => {
+                    for c in state.comments {
+                        if c.id == ev.id {
+                            out.set_input = true
+                            out.input_value = "> ${c.excerpt}\n${draft_of(ui, ui.cur)}"
+                            save_draft(mut ui, out.input_value.clone())
+                            out.focus = "input"
+                        }
+                    }
+                }
+                "commentResolve" => {
+                    actions.push(act("POST", "/api/comments/resolve", "{\"id\":${ev.id}}", ""))
+                }
+                "commentDelete" => {
+                    actions.push(act("POST", "/api/comments/delete", "{\"id\":${ev.id}}", ""))
+                }
+                "commentSel" => {
+                    if ui.sel_text.len() > 0 {
+                        out.prompt = "批注内容"
+                        out.prompt_act = "commentBody"
+                    }
+                }
+                "attach" => {
+                    out.prompt_act = "attachFiles"
+                    out.prompt = "__file__"
+                }
+                "git" => {
+                    actions.push(act("POST", "/api/git", "{\"branch_id\":${branch_of(state, ui)},\"action\":\"${ev.kind}\",\"arg\":\"\"}", "git"))
+                    ui.git_out = "git ${ev.kind} …"
+                }
+                "gitCommit" => {
+                    let msg = form_str(ev.form, "commitMsg").trim()
+                    if msg.len() > 0 {
+                        actions.push(act("POST", "/api/git", "{\"branch_id\":${branch_of(state, ui)},\"action\":\"commit\",\"arg\":\"${blood_tree.domain.esc(msg)}\"}", "git"))
+                    }
+                }
+                "termStart" => {
+                    if ui.term_session.len() == 0 {
+                        ui.term_session = "web${ui.cur}"
+                    }
+                    actions.push(act("POST", "/api/term/start", "{\"branch_id\":${branch_of(state, ui)},\"session\":\"${ui.term_session}\",\"cols\":120,\"rows\":36}", "termStart"))
+                }
+                "termCtrlC" => {
+                    actions.push(act("POST", "/api/term/input", "{\"session\":\"${ui.term_session}\",\"input\":\"\\u0003\"}", ""))
+                }
+                "termKill" => {
+                    actions.push(act("POST", "/api/term/kill", "{\"session\":\"${ui.term_session}\"}", ""))
+                    ui.term_alive = false
+                    ui.term_session = ""
+                    ui.term_out = ""
+                    ui.term_offset = 0
+                }
+                "profileAdd" => {
+                    let profiles = collect_profiles(state, ui, ev.form)
+                    profiles.push(blood_tree.domain.Profile { name: "profile${profiles.len() + 1}", protocol: "chat" })
+                    ui.profiles_json = std.json.encode(profiles)
+                }
+                "profileDel" => {
+                    let profiles = collect_profiles(state, ui, ev.form)
+                    let kept: Vec<blood_tree.domain.Profile> = []
+                    loop (i: u64 = 0) {
+                        if i >= profiles.len() { break }
+                        if i != ev.id { kept.push(profiles[i].clone()) }
+                        continue(i + 1)
+                    }
+                    ui.profiles_json = std.json.encode(kept)
+                }
+                "saveSettings" => {
+                    let profiles = collect_profiles(state, ui, ev.form)
+                    ui.lang = form_str(ev.form, "setLang")
+                    if ui.lang.len() == 0 { ui.lang = "zh" }
+                    let body = "{\"base_url\":\"\",\"api_key\":\"\",\"model\":\"\",\"lang\":\"${ui.lang}\",\"profiles\":${std.json.encode(profiles)},\"active_profile\":\"${blood_tree.domain.esc(form_str(ev.form, "activeProfile").trim())}\",\"mcp_servers\":\"${blood_tree.domain.esc(form_str(ev.form, "mcpServers").trim())}\",\"compact_tokens\":${std.num.parse_u64(form_str(ev.form, "compactTokens").trim()) catch { _ => 0 }}}"
+                    actions.push(act("POST", "/api/settings", body, ""))
+                    ui.notice = "已保存"
+                    ui.profiles_json = ""
+                }
+                "mcpStatus" => {
+                    ui.mcp_out = "查询中…"
+                    actions.push(act("GET", "/api/mcp", "{}", "mcp"))
+                }
+                "exportData" => {
+                    actions.push(act("GET", "/api/export", "{}", "export"))
+                }
+                "importData" => {
+                    out.prompt = "__import__"
+                    out.prompt_act = "importFile"
+                }
+                "checkUpdate" => {
+                    actions.push(act("GET", "/api/update", "{}", "update"))
+                }
+                "applyUpdate" => {
+                    actions.push(act("POST", "/api/update/apply", "{}", "update"))
+                }
+                "menuPick" => {
+                    ui.menu_mode = ""
+                    run_command(mut ui, state, ev.kind, mut actions, mut out)
+                }
+                "menuPickFile" => {
+                    let draft = draft_of(ui, ui.cur)
+                    let at = draft.rfind("@") catch { _ => draft.len() }
+                    let next = "${draft[0..at].clone()}@${ev.kind} "
+                    save_draft(mut ui, next.clone())
+                    out.set_input = true
+                    out.input_value = next
+                    out.focus = "input"
+                    ui.menu_mode = ""
+                }
+                _ => {}
+            }
+        }
+        "change" => {
+            if ev.act == "showArchived" {
+                ui.show_archived = ev.value == "true"
+            }
+        }
+        "input" => {
+            save_draft(mut ui, ev.value.clone())
+            ui.hist_idx = -1
+            refresh_menu(mut ui, state, ev.value.clone(), mut actions)
+        }
+        "paste" => {
+            let text = ev.text.clone()
+            let lines: u64 = 0
+            for _line in text.lines() { lines = lines + 1 }
+            if (text.len() > 400 || lines > 8) && !text.trim().starts_with("```") {
+                let v = ev.value.clone()
+                let start = if ev.sel_start <= v.len() { ev.sel_start } else { v.len() }
+                let end = if ev.sel_end <= v.len() && ev.sel_end >= start { ev.sel_end } else { start }
+                let next = "${v[0..start].clone()}```\n${text}\n```${v[end..v.len()].clone()}"
+                save_draft(mut ui, next.clone())
+                out.set_input = true
+                out.input_value = next
+            }
+            if ev.files.len() > 0 {
+                ui.attach_names = ev.files.clone()
+            }
+        }
+        "attach" => {
+            ui.attach_names = ev.files.clone()
+        }
+        "selection" => {
+            ui.sel_text = ev.text.trim()
+            ui.sel_msg = ev.msg_id
+        }
+        "keydown" => {
+            if ui.menu_mode.len() > 0 {
+                let items = menu_items(state, ui)
+                if ev.key == "ArrowDown" {
+                    if ui.menu_idx + 1 < items.len() { ui.menu_idx = ui.menu_idx + 1 }
+                    out.ui = ui
+                    out.actions = actions
+                    return out
+                }
+                if ev.key == "ArrowUp" {
+                    if ui.menu_idx > 0 { ui.menu_idx = ui.menu_idx - 1 }
+                    out.ui = ui
+                    out.actions = actions
+                    return out
+                }
+                if ev.key == "Enter" || ev.key == "Tab" {
+                    if ui.menu_idx < items.len() {
+                        let picked = items[ui.menu_idx].clone()
+                        let mode = ui.menu_mode.clone()
+                        ui.menu_mode = ""
+                        if mode == "slash" {
+                            save_draft(mut ui, "")
+                            out.set_input = true
+                            out.input_value = ""
+                            run_command(mut ui, state, picked, mut actions, mut out)
+                        } else {
+                            let draft = draft_of(ui, ui.cur)
+                            let at = draft.rfind("@") catch { _ => draft.len() }
+                            let next = "${draft[0..at].clone()}@${picked} "
+                            save_draft(mut ui, next.clone())
+                            out.set_input = true
+                            out.input_value = next
+                        }
+                    }
+                    out.ui = ui
+                    out.actions = actions
+                    return out
+                }
+                if ev.key == "Escape" {
+                    ui.menu_mode = ""
+                    out.ui = ui
+                    out.actions = actions
+                    return out
+                }
+            }
+            if ev.act == "termInput" && ev.key == "Enter" {
+                if ui.term_session.len() > 0 {
+                    actions.push(act("POST", "/api/term/input", "{\"session\":\"${ui.term_session}\",\"input\":\"${blood_tree.domain.esc(ev.value)}\\n\"}", ""))
+                    out.set_input = true
+                    out.input_value = ""
+                    out.focus = "termInput"
+                }
+            } else if ev.act == "btwInput" && ev.key == "Enter" {
+                let q = ev.value.trim()
+                if q.len() > 0 {
+                    ui.notice = "btw 提问中…"
+                    actions.push(act("POST", "/api/btw", "{\"thread_id\":${ui.cur},\"text\":\"${blood_tree.domain.esc(q)}\"}", "btw"))
+                }
+            } else if ev.key == "ArrowUp" && ev.sel_start == 0 {
+                let hist = history_of(ui)
+                if hist.len() > 0 {
+                    if ui.hist_idx < 0 {
+                        ui.hist_draft = ev.value.clone()
+                        ui.hist_idx = (hist.len() - 1).to_i64()
+                    } else if ui.hist_idx > 0 {
+                        ui.hist_idx = ui.hist_idx - 1
+                    }
+                    out.set_input = true
+                    out.input_value = hist[ui.hist_idx.to_u64()].clone()
+                    save_draft(mut ui, out.input_value.clone())
+                }
+            } else if ev.key == "ArrowDown" && ui.hist_idx >= 0 {
+                let hist = history_of(ui)
+                ui.hist_idx = ui.hist_idx + 1
+                if ui.hist_idx.to_u64() >= hist.len() {
+                    out.set_input = true
+                    out.input_value = ui.hist_draft.clone()
+                    ui.hist_idx = -1
+                } else {
+                    out.set_input = true
+                    out.input_value = hist[ui.hist_idx.to_u64()].clone()
+                }
+                save_draft(mut ui, out.input_value.clone())
+            } else if ev.key == "Enter" && (ev.meta || ev.ctrl) {
+                let text = ev.value.trim()
+                if text.len() > 0 && ui.cur != 0 {
+                    push_history(mut ui, text.clone())
+                    ui.hist_idx = -1
+                    ui.live = ""
+                    save_draft(mut ui, "")
+                    out.set_input = true
+                    out.input_value = ""
+                    out.focus = "input"
+                    let attach_marker = if ui.attach_names.len() > 0 { ",\"__attachments\":true" } else { "" }
+                    actions.push(act("POST", "/api/messages", "{\"thread_id\":${ui.cur},\"text\":\"${blood_tree.domain.esc(text)}\"${attach_marker}}", ""))
+                    ui.attach_names = []
+                }
+            }
+        }
+        "prompt_result" => {
+            let value = ev.value.clone()
+            if ev.act == "newThreadTitle" {
+                let bid = branch_of(state, ui)
+                let use_bid = if bid != 0 { bid } else if state.branches.len() > 0 { state.branches[0].id } else { 0 }
+                if use_bid == 0 {
+                    ui.notice = "先建一个 Branch"
+                } else {
+                    actions.push(act("POST", "/api/threads", "{\"branch_id\":${use_bid},\"title\":\"${blood_tree.domain.esc(if value.trim().len() > 0 { value.trim() } else { "New Thread" })}\"}", "newThread"))
+                }
+            } else if ev.act.starts_with("rename:") {
+                let parts = ev.act.split(":")
+                if parts.len() >= 3 && value.trim().len() > 0 {
+                    actions.push(act("POST", "/api/rename", "{\"id\":${parts[2]},\"kind\":\"${parts[1]}\",\"name\":\"${blood_tree.domain.esc(value.trim())}\"}", ""))
+                }
+            } else if ev.act.starts_with("delete:") {
+                let parts = ev.act.split(":")
+                if parts.len() >= 3 && value.trim() == "yes" {
+                    actions.push(act("POST", "/api/delete", "{\"id\":${parts[2]},\"kind\":\"${parts[1]}\",\"archived\":true}", ""))
+                }
+            } else if ev.act == "commentBody" {
+                if ui.sel_text.len() > 0 {
+                    let start: u64 = 0
+                    for m in state.messages {
+                        if m.id == ui.sel_msg {
+                            let at = m.text.find(ui.sel_text) catch { _ => 0 }
+                            start = at
+                        }
+                    }
+                    actions.push(act("POST", "/api/comments", "{\"thread_id\":${ui.cur},\"excerpt\":\"${blood_tree.domain.esc(ui.sel_text)}\",\"body\":\"${blood_tree.domain.esc(value)}\",\"msg_id\":${ui.sel_msg},\"start\":${start},\"end\":${start + ui.sel_text.len()}}", ""))
+                    ui.sel_text = ""
+                    ui.drawer = true
+                }
+            } else if ev.act == "importFile" {
+                if value.len() > 0 {
+                    actions.push(act("POST", "/api/import", "{\"data\":\"${blood_tree.domain.esc(value)}\"}", "import"))
+                }
+            }
+        }
+        "sse" => {
+            let ev_json = std.json.Value.parse(ev.data) catch { _ => std.json.Value.parse("{}") catch { _ => return out } }
+            let kind = ""
+            let tid: u64 = 0
+            let text = ""
+            if ev_json.get_view("kind") is .Some(k) {
+                if k.as_str() is .Some(s) { kind = s }
+            }
+            if ev_json.get_view("thread_id") is .Some(k) {
+                if k.as_u64() is .Some(n) { tid = n }
+            }
+            if ev_json.get_view("text") is .Some(k) {
+                if k.as_str() is .Some(s) { text = s }
+            }
+            if kind == "delta" && tid == ui.cur {
+                ui.live.push(text)
+            } else {
+                if kind == "message" || kind == "status" {
+                    ui.live = ""
+                }
+                actions.push(act("GET", "/api/state", "{}", "state"))
+                if kind == "btw" && ui.btw_open {
+                    actions.push(act("GET", "/api/btw?thread_id=${ui.cur}", "{}", "btw"))
+                }
+            }
+        }
+        "tick" => {
+            if ui.tab == "term" && ui.term_session.len() > 0 && ui.term_alive {
+                actions.push(act("POST", "/api/term/output", "{\"session\":\"${ui.term_session}\",\"offset\":${ui.term_offset}}", "termOut"))
+            }
+        }
+        "api_result" => {
+            match ev.tag {
+                "git" => {
+                    ui.git_out = blood_tree.tools.arg_str(ev.data, "text")
+                }
+                "btw" => {
+                    let records = blood_tree.tools.arg_str(ev.data, "records")
+                    if records.len() > 0 { ui.btw_records = records }
+                    ui.notice = ""
+                }
+                "compact" => {
+                    ui.notice = blood_tree.tools.arg_str(ev.data, "text")
+                    actions.push(act("GET", "/api/state", "{}", "state"))
+                }
+                "import" => {
+                    ui.notice = blood_tree.tools.arg_str(ev.data, "text")
+                    actions.push(act("GET", "/api/state", "{}", "state"))
+                }
+                "export" => {
+                    out.download_name = "tree-export.json"
+                    out.download_text = blood_tree.tools.arg_str(ev.data, "data")
+                }
+                "update" => {
+                    let note = blood_tree.tools.arg_str(ev.data, "note")
+                    let text = blood_tree.tools.arg_str(ev.data, "text")
+                    let latest = blood_tree.tools.arg_str(ev.data, "latest")
+                    ui.notice = if text.len() > 0 { text } else { "最新 ${latest} ${note}" }
+                }
+                "mcp" => {
+                    ui.mcp_out = blood_tree.domain.trunc(ev.data, 600)
+                }
+                "termStart" => {
+                    ui.term_alive = ev.data.contains("\"alive\":true")
+                    ui.term_offset = 0
+                    ui.term_out = ""
+                    ui.notice = blood_tree.tools.arg_str(ev.data, "text")
+                    out.focus = "termInput"
+                }
+                "termOut" => {
+                    let text = blood_tree.tools.arg_str(ev.data, "text")
+                    if text.len() > 0 {
+                        ui.term_out.push(text)
+                        if ui.term_out.len() > 60000 {
+                            ui.term_out = ui.term_out[ui.term_out.len() - 60000..ui.term_out.len()].clone()
+                        }
+                    }
+                    ui.term_offset = blood_tree.tools.arg_u64(ev.data, "offset")
+                    ui.term_alive = ev.data.contains("\"alive\":true")
+                }
+                "files" => {
+                    let parsed = std.json.Value.parse(ev.data) catch { _ => std.json.Value.parse("{}") catch { _ => return out } }
+                    let names = ""
+                    if parsed.get_view("files") is .Some(files) {
+                        loop (i: u64 = 0) {
+                            if i >= files.len() { break }
+                            if files.at_view(i) is .Some(f) {
+                                if f.as_str() is .Some(s) {
+                                    if names.len() > 0 { names.push("\n") }
+                                    names.push(s)
+                                }
+                            }
+                            continue(i + 1)
+                        }
+                    }
+                    ui.menu_mode = "file"
+                    ui.menu_query = names
+                    ui.menu_idx = 0
+                }
+                "newThread" => {
+                    // state 已由 shim 更新；切到最后一个非 super thread 在下一次 render 前由 tick 处理
+                    ui.notice = "Thread 已创建"
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    out.ui = ui
+    out.actions = actions
+    out
+}
+
+fn collect_profiles(state: blood_tree.domain.State, ui: Ui, form: str) -> Vec<blood_tree.domain.Profile> {
+    let base = profiles_of(state, ui)
+    let out: Vec<blood_tree.domain.Profile> = []
+    loop (i: u64 = 0) {
+        if i >= base.len() { break }
+        let name = form_str(form, "p${i}_name").trim()
+        out.push(blood_tree.domain.Profile {
+            name: if name.len() > 0 { name } else { base[i].name.clone() },
+            protocol: form_str(form, "p${i}_protocol"),
+            base_url: form_str(form, "p${i}_base").trim(),
+            api_key: form_str(form, "p${i}_key").trim(),
+            model: form_str(form, "p${i}_model").trim(),
+            effort: form_str(form, "p${i}_effort").trim(),
+            has_key: base[i].has_key,
+        })
+        continue(i + 1)
+    }
+    out
+}
+
+fn menu_items(state: blood_tree.domain.State, ui: Ui) -> Vec<str> {
+    let out: Vec<str> = []
+    let _ = state
+    if ui.menu_mode == "slash" {
+        for (name, _desc) in commands() {
+            if name.starts_with(ui.menu_query) { out.push(name.clone()) }
+        }
+    } else if ui.menu_mode == "file" {
+        for f in ui.menu_query.split("\n") {
+            if f.len() > 0 && out.len() < 12 { out.push(f.clone()) }
+        }
+    }
+    out
+}
+
+fn refresh_menu(mut ui: Ui, state: blood_tree.domain.State, value: str, mut actions: Vec<Action>) {
+    if value.starts_with("/") && !value.contains(" ") && !value.contains("\n") {
+        ui.menu_mode = "slash"
+        ui.menu_query = value.clone()
+        ui.menu_idx = 0
+        return
+    }
+    // @ 文件：尾部 @token
+    let at = value.rfind("@") catch { _ => 0 }
+    if at > 0 || value.starts_with("@") {
+        let tail = value[at + 1..value.len()].clone()
+        if !tail.contains(" ") && !tail.contains("\n") {
+            if ui.menu_mode != "file" {
+                actions.push(act("POST", "/api/files", "{\"branch_id\":${branch_of(state, ui)}}", "files"))
+            }
+            return
+        }
+    }
+    ui.menu_mode = ""
+}
+
+fn run_command(mut ui: Ui, state: blood_tree.domain.State, name: str, mut actions: Vec<Action>, mut out: EventOut) {
+    match name {
+        "/new" => {
+            out.prompt = "Thread 标题"
+            out.prompt_act = "newThreadTitle"
+        }
+        "/super" => {
+            ui.cur = super_id(state)
+            ui.tab = "doc"
+        }
+        "/comments" => { ui.drawer = true }
+        "/inbox" => { ui.inbox_drawer = true }
+        "/git" => {
+            ui.tab = "git"
+            actions.push(act("POST", "/api/git", "{\"branch_id\":${branch_of(state, ui)},\"action\":\"status\",\"arg\":\"\"}", "git"))
+        }
+        "/term" => { ui.tab = "term" }
+        "/settings" => { ui.tab = "settings" }
+        "/interrupt" => {
+            actions.push(act("POST", "/api/interrupt", "{\"id\":${ui.cur}}", ""))
+        }
+        "/archive" => {
+            actions.push(act("POST", "/api/archive", "{\"id\":${ui.cur},\"kind\":\"thread\",\"archived\":true}", ""))
+        }
+        "/btw" => {
+            ui.btw_open = true
+            actions.push(act("GET", "/api/btw?thread_id=${ui.cur}", "{}", "btw"))
+        }
+        "/compact" => {
+            ui.notice = "压缩中…"
+            actions.push(act("POST", "/api/compact", "{\"id\":${ui.cur}}", "compact"))
+        }
+        "/clear" => {
+            save_draft(mut ui, "")
+            out.set_input = true
+            out.input_value = ""
+        }
+        "/branch" => { out.focus = "bn" }
+        _ => {}
+    }
+    out.focus = if out.focus.len() > 0 { out.focus.clone() } else { "input" }
+}
+
+@export("bt_event")
+pub fn bt_event(event_json: [u8], state_json: [u8], ui_json: [u8], mut out: [u8]) -> u64 {
+    let ev_text = std.text.from_utf8_slice(event_json) catch { _ => "{}" }
+    let state_text = std.text.from_utf8_slice(state_json) catch { _ => "{}" }
+    let ui_text = std.text.from_utf8_slice(ui_json) catch { _ => "{}" }
+    let ev = std.json.decode<Event>(ev_text) catch { _ => Event {} }
+    let state = std.json.decode<blood_tree.domain.State>(state_text) catch { _ => blood_tree.domain.State { branches: [], threads: [], messages: [] } }
+    let ui = std.json.decode<Ui>(ui_text) catch { _ => Ui {} }
+    let result = handle_event(ev, state, ui)
+    write_out(std.json.encode(result), mut out)
+}
+
+test "event lang toggle" {
+    let state = blood_tree.domain.State { branches: [], threads: [], messages: [] }
+    let out = handle_event(Event { type: "click", act: "lang" }, state, Ui {})
+    assert out.ui.lang == "en"
+}
