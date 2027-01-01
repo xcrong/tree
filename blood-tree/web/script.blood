@@ -1,0 +1,197 @@
+namespace blood_tree.web
+
+// 前端脚本：手写 Tree 用到的编辑器子集（对照主版 TailInput/Suggestion/批注）：
+// / 命令、@ 文件、粘贴围栏、历史召回、草稿、选区批注、贴底跟随上翻不抢滚。
+
+pub fn js() -> str {
+    r##"
+let S=null,cur=null,nearBottom=true,menuItems=[],menuIdx=0,menuMode=null,filesCache={},histIdx=-1,histDraft="";
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+async function api(p,m,b){let r=await fetch(p,{method:m||"GET",headers:{"content-type":"application/json"},body:b?JSON.stringify(b):undefined});return r.json()}
+function superThread(){return S.threads.find(t=>t.kind==="super")}
+function curThread(){return S.threads.find(t=>t.id===cur)}
+function openComments(){return (S.comments||[]).filter(c=>c.thread_id===cur&&c.status==="open")}
+function md(text){
+  let parts=String(text).split(/```/);
+  return parts.map((p,i)=>{
+    if(i%2===1){let nl=p.indexOf("\n");let code=nl>=0?p.slice(nl+1):p;return "<pre><code>"+esc(code.replace(/\n$/,""))+"</code></pre>"}
+    return esc(p).replace(/`([^`]+)`/g,"<code>$1</code>").replace(/\*\*([^*]+)\*\*/g,"<b>$1</b>");
+  }).join("");
+}
+function anchorize(html){
+  for(let c of openComments()){
+    let ex=esc(c.excerpt);if(!ex)continue;
+    let at=html.indexOf(ex);
+    if(at>=0)html=html.slice(0,at)+'<mark class="anchor" data-cid="'+c.id+'">'+ex+"</mark>"+html.slice(at+ex.length);
+  }
+  return html;
+}
+function renderMsg(m){
+  if(m.role==="tool"){
+    let at=m.text.indexOf(": ");
+    let name=at>0?m.text.slice(0,at):"tool",rest=at>0?m.text.slice(at+2):m.text;
+    return '<details class="tool"><summary>⚙ '+esc(name)+'</summary><pre>'+esc(rest)+"</pre></details>";
+  }
+  let chips="";
+  if(m.tool_calls){try{chips=JSON.parse(m.tool_calls).map(c=>'<span class="chip">⚙ '+esc(c.function.name)+"</span>").join("")}catch(e){}}
+  let who={user:"你",assistant:"Tree"}[m.role]||m.role;
+  return '<div class="msg '+m.role+'"><div class="who">'+who+"</div>"+chips+anchorize(md(m.text))+"</div>";
+}
+function render(forceBottom){
+  let doc=$("doc"),keepTop=doc.scrollTop;
+  $("meta").textContent=S.agent_ready?("模型 "+S.model):"未配置模型（BLOOD_TREE_API_KEY）";
+  let h="";
+  for(let b of S.branches){
+    h+='<div class="branch"><span>🪵 '+esc(b.name)+'</span><span>'+S.threads.filter(t=>t.branch_id===b.id).length+" 个</span></div>";
+    for(let t of S.threads.filter(t=>t.branch_id===b.id&&t.kind!=="super"))
+      h+='<button class="thread'+(t.id===cur?" on":"")+'" data-t="'+t.id+'">🌱 '+esc(t.title)+"</button>";
+  }
+  $("tree").innerHTML=h||'<div class="branch">暂无 Branch</div>';
+  document.querySelectorAll(".thread").forEach(el=>el.onclick=()=>switchTo(+el.dataset.t));
+  let t=curThread();
+  $("title").textContent=t?(t.kind==="super"?"🌳 Super Tree":t.title):"Thread";
+  let ms=S.messages.filter(m=>m.thread_id===cur);
+  $("msgs").innerHTML=ms.length?ms.map(renderMsg).join("")
+    :'<div class="empty"><div class="tree">🌲</div><p>World is a Tree.<br>在下方尾输入描述任务，⌘↵ 发送。输入 / 看命令，@ 引文件。</p></div>';
+  document.querySelectorAll("mark.anchor").forEach(el=>el.onclick=()=>openDrawer());
+  let open=openComments();
+  $("commentBtn").textContent="批注 ("+open.length+")";
+  $("cards").innerHTML=open.length?open.map(c=>'<div class="card"><div class="excerpt">'+esc(c.excerpt)+'</div><div class="body">'+esc(c.body)+'</div><div class="ops"><button data-act="quote" data-id="'+c.id+'">插入编辑框</button><button data-act="resolve" data-id="'+c.id+'">已解决</button><button data-act="del" data-id="'+c.id+'">删除</button></div></div>').join("")
+    :'<div class="hint">暂无未解决批注。选中正文即可批注。</div>';
+  document.querySelectorAll("#cards button").forEach(el=>el.onclick=async()=>{
+    let c=openComments().find(x=>x.id===+el.dataset.id);if(!c)return;
+    if(el.dataset.act==="quote"){$("input").value="> "+c.excerpt+"\n"+$("input").value;$("input").focus()}
+    else if(el.dataset.act==="resolve"){S=await api("/api/comments/resolve","POST",{id:c.id});render(false)}
+    else{S=await api("/api/comments/delete","POST",{id:c.id});render(false)}
+  });
+  if(forceBottom||nearBottom){doc.scrollTop=doc.scrollHeight;nearBottom=true}else{doc.scrollTop=keepTop}
+}
+function switchTo(id){
+  saveDraft();cur=id;histIdx=-1;render(true);
+  $("input").value=localStorage.getItem("draft:"+cur)||"";$("input").focus();
+}
+function saveDraft(){if(cur)localStorage.setItem("draft:"+cur,$("input").value)}
+async function load(keep){S=await api("/api/state");if(!keep||!S.threads.find(t=>t.id===cur)){let st=superThread();cur=st?st.id:(S.threads[0]||{}).id}render(true);$("input").value=localStorage.getItem("draft:"+cur)||""}
+function openDrawer(){$("drawer").classList.add("open")}
+$("commentBtn").onclick=()=>$("drawer").classList.toggle("open");
+$("drawerClose").onclick=()=>$("drawer").classList.remove("open");
+$("doc").addEventListener("scroll",()=>{let d=$("doc");nearBottom=d.scrollHeight-d.scrollTop-d.clientHeight<160});
+$("superBtn").onclick=()=>{let st=superThread();if(st)switchTo(st.id)};
+$("newBranch").onclick=async()=>{let n=$("bn").value.trim();if(!n)return;$("bn").value="";S=await api("/api/branches","POST",{name:n,path:""});render(false)};
+async function newThread(){
+  let t=curThread();let b=S.branches.find(x=>t&&x.id===t.branch_id)||S.branches[0];
+  if(!b){alert("先建一个 Branch");return}
+  let title=prompt("Thread 标题","New Thread");if(title===null)return;
+  S=await api("/api/threads","POST",{branch_id:b.id,title:title||"New Thread"});
+  let ts=S.threads.filter(x=>x.kind!=="super");switchTo(ts[ts.length-1].id);
+}
+$("newThread").onclick=newThread;
+// ---- / 命令与 @ 文件菜单（Suggestion 子集） ----
+const COMMANDS=[
+  {name:"/new",desc:"新建 Thread",run:()=>newThread()},
+  {name:"/branch",desc:"新建 Branch",run:()=>{$("bn").focus()}},
+  {name:"/super",desc:"打开 Super Tree 总管",run:()=>{let st=superThread();if(st)switchTo(st.id)}},
+  {name:"/comments",desc:"打开批注抽屉",run:()=>openDrawer()},
+  {name:"/clear",desc:"清空尾输入",run:()=>{$("input").value="";saveDraft()}},
+  {name:"/help",desc:"⌘↵ 发送 · / 命令 · @ 文件 · ↑↓ 召回 · 选中正文批注",run:()=>{}}
+];
+function showMenu(items,mode){
+  menuItems=items;menuMode=mode;menuIdx=0;
+  let m=$("menu");
+  if(!items.length){m.style.display="none";menuMode=null;return}
+  m.innerHTML=items.map((it,i)=>'<div class="item'+(i===menuIdx?" on":"")+'" data-i="'+i+'"><b>'+esc(it.name)+"</b><span>"+esc(it.desc||"")+"</span></div>").join("");
+  m.style.display="block";
+  m.querySelectorAll(".item").forEach(el=>el.onclick=()=>pickMenu(+el.dataset.i));
+}
+function hideMenu(){$("menu").style.display="none";menuMode=null;menuItems=[]}
+function paintMenu(){document.querySelectorAll("#menu .item").forEach((el,i)=>el.classList.toggle("on",i===menuIdx))}
+function pickMenu(i){
+  let it=menuItems[i];if(!it)return;
+  let mode=menuMode;hideMenu();
+  if(mode==="slash"){$("input").value="";it.run();$("input").focus()}
+  else{
+    let v=$("input").value,at=v.lastIndexOf("@");
+    $("input").value=v.slice(0,at)+"@"+it.name+" ";
+    saveDraft();$("input").focus();
+  }
+}
+async function refreshMenu(){
+  let v=$("input").value;
+  if(/^\/\S*$/.test(v)){showMenu(COMMANDS.filter(c=>c.name.startsWith(v)),"slash");return}
+  let m=v.match(/@([^\s@]*)$/);
+  if(m){
+    let t=curThread(),bid=t?t.branch_id:0;
+    if(!filesCache[bid]){let r=await api("/api/files","POST",{branch_id:bid});filesCache[bid]=r.files||[]}
+    let q=m[1].toLowerCase();
+    showMenu(filesCache[bid].filter(f=>f.toLowerCase().includes(q)).slice(0,12).map(f=>({name:f,desc:"文件"})),"file");
+    return;
+  }
+  hideMenu();
+}
+// ---- 尾输入：发送、召回、粘贴围栏、草稿 ----
+function history(){
+  try{return JSON.parse(localStorage.getItem("hist:"+cur)||"[]")}catch(e){return[]}
+}
+function pushHistory(text){
+  let h=history();h.push(text);localStorage.setItem("hist:"+cur,JSON.stringify(h.slice(-100)));
+}
+$("input").addEventListener("input",()=>{saveDraft();histIdx=-1;refreshMenu()});
+$("input").addEventListener("paste",e=>{
+  let text=(e.clipboardData||window.clipboardData).getData("text");
+  if(text&&(text.length>400||text.split("\n").length>8)&&!text.trimStart().startsWith("```")){
+    e.preventDefault();
+    let v=$("input").value,s=$("input").selectionStart;
+    $("input").value=v.slice(0,s)+"```\n"+text+"\n```"+v.slice($("input").selectionEnd);
+    saveDraft();
+  }
+});
+$("input").addEventListener("keydown",async e=>{
+  if(e.isComposing)return;
+  if(menuMode){
+    if(e.key==="ArrowDown"){e.preventDefault();menuIdx=Math.min(menuIdx+1,menuItems.length-1);paintMenu();return}
+    if(e.key==="ArrowUp"){e.preventDefault();menuIdx=Math.max(menuIdx-1,0);paintMenu();return}
+    if(e.key==="Enter"||e.key==="Tab"){e.preventDefault();pickMenu(menuIdx);return}
+    if(e.key==="Escape"){hideMenu();return}
+  }
+  if(e.key==="ArrowUp"&&$("input").selectionStart===0){
+    let h=history();if(!h.length)return;
+    e.preventDefault();
+    if(histIdx<0){histDraft=$("input").value;histIdx=h.length-1}else{histIdx=Math.max(0,histIdx-1)}
+    $("input").value=h[histIdx];return;
+  }
+  if(e.key==="ArrowDown"&&histIdx>=0){
+    let h=history();e.preventDefault();
+    histIdx++;
+    $("input").value=histIdx>=h.length?histDraft:h[histIdx];
+    if(histIdx>=h.length)histIdx=-1;
+    return;
+  }
+  if(e.key==="Enter"&&(e.metaKey||e.ctrlKey)){
+    e.preventDefault();let text=$("input").value.trim();if(!text||!cur)return;
+    pushHistory(text);histIdx=-1;
+    $("input").value="";saveDraft();$("input").disabled=true;$("input").placeholder="Tree 生长中…";
+    nearBottom=true;
+    try{S=await api("/api/messages","POST",{thread_id:cur,text:text});render(true)}
+    finally{$("input").disabled=false;$("input").placeholder="描述任务，⌘↵ 发送，输入 / 看命令";$("input").focus()}
+  }
+});
+// ---- 选区批注 ----
+document.addEventListener("selectionchange",()=>{
+  let sel=window.getSelection(),btn=$("selBtn");
+  if(!sel||sel.isCollapsed||!String(sel).trim()){btn.style.display="none";return}
+  let node=sel.anchorNode;
+  if(!node||!$("doc").contains(node.nodeType===1?node:node.parentElement)){btn.style.display="none";return}
+  let r=sel.getRangeAt(0).getBoundingClientRect();
+  btn.style.display="block";btn.style.left=(r.left+r.width/2-30)+"px";btn.style.top=(r.top-38)+"px";
+});
+$("selBtn").onclick=async()=>{
+  let excerpt=String(window.getSelection()).trim();if(!excerpt||!cur)return;
+  let body=prompt("批注内容");if(body===null)return;
+  $("selBtn").style.display="none";
+  S=await api("/api/comments","POST",{thread_id:cur,excerpt:excerpt.slice(0,2000),body:body});
+  render(false);openDrawer();
+};
+load(false);
+"##
+}

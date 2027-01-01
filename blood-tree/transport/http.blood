@@ -1,0 +1,69 @@
+namespace blood_tree.transport
+
+// HTTP 层（对照主版 internal/transport）：路由与 DTO 进出，业务在 domain/engine。
+
+pub fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/", 0)?
+    b.add(.Get, "/api/state", 1)?
+    b.add(.Post, "/api/branches", 2)?
+    b.add(.Post, "/api/threads", 3)?
+    b.add(.Post, "/api/messages", 4)?
+    b.add(.Post, "/api/comments", 5)?
+    b.add(.Post, "/api/comments/resolve", 6)?
+    b.add(.Post, "/api/comments/delete", 7)?
+    b.add(.Post, "/api/files", 8)?
+}
+
+pub fn handle(mut req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, http.Client } {
+    if http.unmatched_response(req) is .Some(answer) { return answer }
+    match req.route_id {
+        0 => http.Response.text(200, blood_tree.web.page()).with_content_type("text/html; charset=utf-8")
+        1 => { blood_tree.domain.ensure_super(); http.Response.json(200, blood_tree.domain.load_state()) }
+        2 => {
+            let input = req.json<blood_tree.domain.NameIn>() catch { _ => return http.Response.status(400) }
+            let id = blood_tree.domain.alloc_id()
+            blood_tree.domain.put_branch(blood_tree.domain.Branch { id: id, name: input.name.clone(), path: input.path.clone() })
+            http.Response.json(201, blood_tree.domain.load_state())
+        }
+        3 => {
+            let input = req.json<blood_tree.domain.ThreadIn>() catch { _ => return http.Response.status(400) }
+            let id = blood_tree.domain.alloc_id()
+            blood_tree.domain.put_thread(blood_tree.domain.Thread { id: id, branch_id: input.branch_id, title: input.title.clone(), kind: "thread" })
+            http.Response.json(201, blood_tree.domain.load_state())
+        }
+        4 => {
+            let input = req.json<blood_tree.domain.MessageIn>() catch { _ => return http.Response.status(400) }
+            blood_tree.domain.append_message(input.thread_id, "user", input.text.clone(), "", "")
+            blood_tree.engine.run_agent(input.thread_id, 0)
+            http.Response.json(201, blood_tree.domain.load_state())
+        }
+        5 => {
+            let input = req.json<blood_tree.domain.CommentIn>() catch { _ => return http.Response.status(400) }
+            let id = blood_tree.domain.alloc_id()
+            blood_tree.domain.put_comment(blood_tree.domain.Comment { id: id, thread_id: input.thread_id, excerpt: input.excerpt.clone(), body: input.body.clone(), status: "open" })
+            http.Response.json(201, blood_tree.domain.load_state())
+        }
+        6 => {
+            let input = req.json<blood_tree.domain.IdIn>() catch { _ => return http.Response.status(400) }
+            let state = blood_tree.domain.load_state()
+            for c in state.comments {
+                if c.id == input.id {
+                    blood_tree.domain.put_comment(blood_tree.domain.Comment { id: c.id, thread_id: c.thread_id, excerpt: c.excerpt.clone(), body: c.body.clone(), status: "resolved" })
+                }
+            }
+            http.Response.json(200, blood_tree.domain.load_state())
+        }
+        7 => {
+            let input = req.json<blood_tree.domain.IdIn>() catch { _ => return http.Response.status(400) }
+            blood_tree.domain.delete_comment(input.id)
+            http.Response.json(200, blood_tree.domain.load_state())
+        }
+        8 => {
+            let input = req.json<blood_tree.domain.IdIn>() catch { _ => return http.Response.status(400) }
+            let state = blood_tree.domain.load_state()
+            let workspace = blood_tree.domain.workspace_for_branch(state, input.branch_id)
+            http.Response.json(200, blood_tree.domain.FilesOut { files: blood_tree.tools.list_files(workspace) })
+        }
+        _ => http.Response.status(404)
+    }
+}

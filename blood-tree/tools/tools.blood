@@ -1,0 +1,59 @@
+namespace blood_tree.tools
+
+// 执行工具最小集（对照主版 internal/tools）：exec / read / edit。
+// Super Tree 无执行工具，调度工具在 engine 层分发。
+
+pub fn arg_str(args: str, key: str) -> str {
+    let v = std.json.Value.parse(args) catch { _ => return "" }
+    if v.get_view(key) is .Some(field) {
+        field.as_str() ?? ""
+    } else {
+        ""
+    }
+}
+
+pub fn tool_exec(workspace: str, cmd_text: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "${cmd_text}\n echo __BLOOD_EXIT__$$?")
+    std.sys.in_dir(mut cmd, workspace)
+    std.sys.timeout(mut cmd, 60000000000)
+    let out = std.sys.Process.run(cmd) catch { _ => return "exec failed to start" }
+    blood_tree.domain.trunc("${out.stdout}${out.stderr}", 8000)
+}
+
+pub fn tool_read(workspace: str, path: str) -> str needs { std.sys.Fs } {
+    let full = if path.starts_with("/") { path } else { "${workspace}/${path}" }
+    let text = std.sys.Fs.read_text(full) catch { _ => return "read failed: ${full}" }
+    blood_tree.domain.trunc(text, 8000)
+}
+
+pub fn tool_edit(workspace: str, path: str, old: str, new_text: str) -> str needs { std.sys.Fs } {
+    let full = if path.starts_with("/") { path } else { "${workspace}/${path}" }
+    if old.len() == 0 {
+        std.sys.write_text(full, new_text) catch { _ => return "write failed: ${full}" }
+        return "wrote ${full} (${new_text.len()} bytes)"
+    }
+    let text = std.sys.Fs.read_text(full) catch { _ => return "read failed: ${full}" }
+    if !text.contains(old) { return "edit failed: old text not found in ${full}" }
+    std.sys.write_text(full, text.replace(old, new_text)) catch { _ => return "write failed: ${full}" }
+    "edited ${full}"
+}
+
+// @ 文件补全：列工作目录文件（相对路径，限量，跳过 .git）。
+pub fn list_files(workspace: str) -> Vec<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "find . -path ./.git -prune -o -type f -print 2>/dev/null | head -300; echo __BLOOD_EXIT__$?")
+    std.sys.in_dir(mut cmd, workspace)
+    std.sys.timeout(mut cmd, 10000000000)
+    let out = std.sys.Process.run(cmd) catch { _ => return [] }
+    let files: Vec<str> = []
+    for line in out.stdout.lines() {
+        let p = line.trim()
+        if p.len() > 2 && p.starts_with("./") && !p.contains("__BLOOD_EXIT__") {
+            files.push(p[2..p.len()].clone())
+        }
+    }
+    files
+}

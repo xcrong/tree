@@ -1,0 +1,148 @@
+namespace blood_tree.domain
+
+// 存储：官方 kv 包按 key 分片（对照主版 bbolt 分片口径）。
+// meta/next_id、branch/<id>、thread/<id>、msg/<thread>/<id>、comment/<id>
+
+fn kv_put(key: str, val: str) needs { std.sys.Fs } {
+    let db = kv.KvDb.open("blood-tree-data") catch { _ => return }
+    db.put(std.bytes.of_str(key), std.bytes.of_str(val)) catch { _ => () }
+    db.flush() catch { _ => () }
+    kv.KvDb.close(move db) catch { _ => () }
+}
+
+fn kv_del(key: str) needs { std.sys.Fs } {
+    let db = kv.KvDb.open("blood-tree-data") catch { _ => return }
+    db.delete(std.bytes.of_str(key)) catch { _ => () }
+    db.flush() catch { _ => () }
+    kv.KvDb.close(move db) catch { _ => () }
+}
+
+fn kv_get(key: str) -> Option<str> needs { std.sys.Fs } {
+    let db = kv.KvDb.open("blood-tree-data") catch { _ => return .None }
+    let raw = db.get(std.bytes.of_str(key)) catch { _ => .None }
+    kv.KvDb.close_quiet(move db)
+    if raw is .Some(bytes) {
+        let text = std.text.from_utf8(bytes) catch { _ => return .None }
+        .Some(text)
+    } else {
+        .None
+    }
+}
+
+fn kv_scan(prefix: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let db = kv.KvDb.open("blood-tree-data") catch { _ => return out }
+    let entries = db.scan_prefix(std.bytes.of_str(prefix)) catch { _ => [] }
+    kv.KvDb.close_quiet(move db)
+    for e in entries {
+        let text = std.text.from_utf8(e.value.clone()) catch { _ => "" }
+        if text.len() > 0 { out.push(text) }
+    }
+    out
+}
+
+pub fn alloc_id() -> u64 needs { std.sys.Fs } {
+    let cur = kv_get("meta/next_id") ?? "1"
+    let n = std.num.parse_u64(cur) catch { _ => 1 }
+    kv_put("meta/next_id", "${n + 1}")
+    n
+}
+
+pub fn put_branch(b: Branch) needs { std.sys.Fs } {
+    kv_put("branch/${pad(b.id)}", std.json.encode(b))
+}
+
+pub fn put_thread(t: Thread) needs { std.sys.Fs } {
+    kv_put("thread/${pad(t.id)}", std.json.encode(t))
+}
+
+pub fn put_message(m: Message) needs { std.sys.Fs } {
+    kv_put("msg/${pad(m.thread_id)}/${pad(m.id)}", std.json.encode(m))
+}
+
+pub fn put_comment(c: Comment) needs { std.sys.Fs } {
+    kv_put("comment/${pad(c.id)}", std.json.encode(c))
+}
+
+pub fn delete_comment(id: u64) needs { std.sys.Fs } {
+    kv_del("comment/${pad(id)}")
+}
+
+pub fn load_state() -> State needs { std.sys.Fs, std.sys.Env } {
+    let branches: Vec<Branch> = []
+    for raw in kv_scan("branch/") {
+        let b = std.json.decode<Branch>(raw) catch { _ => continue }
+        branches.push(b)
+    }
+    let threads: Vec<Thread> = []
+    for raw in kv_scan("thread/") {
+        let t = std.json.decode<Thread>(raw) catch { _ => continue }
+        threads.push(t)
+    }
+    let messages: Vec<Message> = []
+    for raw in kv_scan("msg/") {
+        let m = std.json.decode<Message>(raw) catch { _ => continue }
+        messages.push(m)
+    }
+    let comments: Vec<Comment> = []
+    for raw in kv_scan("comment/") {
+        let c = std.json.decode<Comment>(raw) catch { _ => continue }
+        comments.push(c)
+    }
+    // 旧版整份 JSON 迁移：分片为空且有旧 state key 时导入一次
+    if branches.len() == 0 && threads.len() == 0 {
+        if kv_get("state") is .Some(old_raw) {
+            let old = std.json.decode<State>(old_raw) catch { _ => State { branches: [], threads: [], messages: [] } }
+            for b in old.branches { put_branch(b.clone()); branches.push(b.clone()) }
+            for t in old.threads { put_thread(t.clone()); threads.push(t.clone()) }
+            for m in old.messages { put_message(m.clone()); messages.push(m.clone()) }
+            if old.next_id > 1 { kv_put("meta/next_id", "${old.next_id}") }
+        }
+    }
+    State {
+        branches: branches,
+        threads: threads,
+        messages: messages,
+        comments: comments,
+        next_id: 1,
+        agent_ready: cfg("BLOOD_TREE_API_KEY", "").len() > 0,
+        model: cfg("BLOOD_TREE_MODEL", "gpt-4o-mini"),
+    }
+}
+
+pub fn ensure_super() -> u64 needs { std.sys.Fs, std.sys.Env } {
+    let state = load_state()
+    for t in state.threads {
+        if t.kind == "super" { return t.id }
+    }
+    let id = alloc_id()
+    put_thread(Thread { id: id, branch_id: 0, title: "Super Tree", kind: "super" })
+    id
+}
+
+pub fn append_message(thread_id: u64, role: str, text: str, tool_call_id: str, tool_calls: str) -> u64 needs { std.sys.Fs } {
+    let id = alloc_id()
+    put_message(Message { id: id, thread_id: thread_id, role: role.clone(), text: text.clone(), tool_call_id: tool_call_id.clone(), tool_calls: tool_calls.clone() })
+    id
+}
+
+// Branch 工作目录：Branch path 优先，其次配置默认。
+pub fn workspace_for(state: State, thread_id: u64) -> str needs { std.sys.Fs, std.sys.Env } {
+    let workspace = cfg("BLOOD_TREE_WORKSPACE", ".")
+    for t in state.threads {
+        if t.id == thread_id {
+            for b in state.branches {
+                if b.id == t.branch_id && b.path.len() > 0 { workspace = b.path.clone() }
+            }
+        }
+    }
+    workspace
+}
+
+pub fn workspace_for_branch(state: State, branch_id: u64) -> str needs { std.sys.Fs, std.sys.Env } {
+    let workspace = cfg("BLOOD_TREE_WORKSPACE", ".")
+    for b in state.branches {
+        if b.id == branch_id && b.path.len() > 0 { workspace = b.path.clone() }
+    }
+    workspace
+}

@@ -1,0 +1,79 @@
+namespace blood_tree.domain
+
+// 领域模型：对照主版 internal/domain（Branch → Thread → Message，Comment 独立于消息流）。
+
+@derive(std.Json)
+pub struct Branch { pub id: u64, pub name: str, pub path: str = "" }
+
+@derive(std.Json)
+pub struct Thread { pub id: u64, pub branch_id: u64, pub title: str, pub kind: str = "thread" }
+
+@derive(std.Json)
+pub struct Message {
+    pub id: u64,
+    pub thread_id: u64,
+    pub role: str = "user",
+    pub text: str,
+    pub tool_call_id: str = "",
+    pub tool_calls: str = "",
+}
+
+// 批注：锚在正文摘录上，独立于消息流，不进模型上下文（对照主版 comment.go）。
+@derive(std.Json)
+pub struct Comment {
+    pub id: u64,
+    pub thread_id: u64,
+    pub excerpt: str,
+    pub body: str,
+    pub status: str = "open",
+}
+
+@derive(std.Json)
+pub struct State {
+    pub branches: Vec<Branch>,
+    pub threads: Vec<Thread>,
+    pub messages: Vec<Message>,
+    pub comments: Vec<Comment> = [],
+    pub next_id: u64 = 1,
+    pub agent_ready: bool = false,
+    pub model: str = "",
+}
+
+@derive(std.Json)
+pub struct NameIn { pub name: str, pub path: str = "" }
+
+@derive(std.Json)
+pub struct ThreadIn { pub branch_id: u64, pub title: str }
+
+@derive(std.Json)
+pub struct MessageIn { pub thread_id: u64, pub text: str }
+
+@derive(std.Json)
+pub struct CommentIn { pub thread_id: u64, pub excerpt: str, pub body: str }
+
+@derive(std.Json)
+pub struct IdIn { pub id: u64 = 0, pub branch_id: u64 = 0 }
+
+@derive(std.Json)
+pub struct FilesOut { pub files: Vec<str> }
+
+pub fn pad(n: u64) -> str {
+    let s = "${n}"
+    loop (out: str = s) {
+        if out.len() >= 12 { break out }
+        continue("0${out}")
+    }
+}
+
+pub fn esc(s: str) -> str {
+    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+}
+
+pub fn trunc(s: str, max: u64) -> str {
+    if s.len() <= max { s } else { "${s[0..s.floor_char_boundary(max)]}\n…[truncated]" }
+}
+
+test "pad and esc" {
+    assert pad(7) == "000000000007"
+    assert esc("a\"b\nc") == "a\\\"b\\nc"
+}

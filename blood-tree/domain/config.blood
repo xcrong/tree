@@ -1,0 +1,17 @@
+namespace blood_tree.domain
+
+// 配置：环境变量优先，其次 blood-tree.env 文件；不硬编码任何密钥。
+
+pub fn cfg(name: str, fallback: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(v) {
+        if v.len() > 0 { return v }
+    }
+    let text = std.sys.Fs.read_text("blood-tree.env") catch { _ => return fallback.clone() }
+    for line in text.lines() {
+        let parts = line.split("=")
+        if parts.len() >= 2 && parts[0].trim() == name {
+            return parts[1].trim()
+        }
+    }
+    fallback.clone()
+}

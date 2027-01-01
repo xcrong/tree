@@ -1,0 +1,155 @@
+namespace blood_tree.engine
+
+// agent 循环（对照主版 internal/engine）：OpenAI 兼容 /chat/completions，
+// 普通 Thread 用 exec/read/edit，Super Tree 只用 tree_* 调度工具（无执行工具）。
+
+@derive(std.Json)
+pub struct ToolCallFn { pub name: str, pub arguments: str = "{}" }
+
+@derive(std.Json)
+pub struct ToolCall { pub id: str, pub function: ToolCallFn }
+
+@derive(std.Json)
+pub struct RespMsg { pub content: Option<str> = .None, pub tool_calls: Vec<ToolCall> = [] }
+
+@derive(std.Json)
+pub struct Choice { pub message: RespMsg }
+
+@derive(std.Json)
+pub struct ChatResp { pub choices: Vec<Choice> }
+
+pub fn tools_json(is_super: bool) -> str {
+    if is_super {
+        "[{\"type\":\"function\",\"function\":{\"name\":\"tree_list\",\"description\":\"List all branches and threads\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},{\"type\":\"function\",\"function\":{\"name\":\"tree_create_branch\",\"description\":\"Create a branch\",\"parameters\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"tree_create_thread\",\"description\":\"Create a thread in a branch\",\"parameters\":{\"type\":\"object\",\"properties\":{\"branch_id\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"}},\"required\":[\"branch_id\",\"title\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"tree_send\",\"description\":\"Send a message to a thread and run its agent\",\"parameters\":{\"type\":\"object\",\"properties\":{\"thread_id\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"thread_id\",\"text\"]}}}]"
+    } else {
+        "[{\"type\":\"function\",\"function\":{\"name\":\"exec\",\"description\":\"Run a shell command in the workspace\",\"parameters\":{\"type\":\"object\",\"properties\":{\"cmd\":{\"type\":\"string\"}},\"required\":[\"cmd\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"edit\",\"description\":\"Replace old with new in a file; empty old writes whole file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old\":{\"type\":\"string\"},\"new\":{\"type\":\"string\"}},\"required\":[\"path\",\"new\"]}}}]"
+    }
+}
+
+fn run_tool(workspace: str, name: str, args: str, depth: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, http.Client } {
+    match name {
+        "exec" => blood_tree.tools.tool_exec(workspace, blood_tree.tools.arg_str(args, "cmd"))
+        "read" => blood_tree.tools.tool_read(workspace, blood_tree.tools.arg_str(args, "path"))
+        "edit" => blood_tree.tools.tool_edit(workspace, blood_tree.tools.arg_str(args, "path"), blood_tree.tools.arg_str(args, "old"), blood_tree.tools.arg_str(args, "new"))
+        "tree_list" => {
+            let s = blood_tree.domain.load_state()
+            let out = "Branches:\n"
+            for b in s.branches { out.push("#${b.id} ${b.name} (${b.path})\n") }
+            out.push("Threads:\n")
+            for t in s.threads { out.push("#${t.id} [branch ${t.branch_id}] ${t.title} (${t.kind})\n") }
+            out
+        }
+        "tree_create_branch" => {
+            let id = blood_tree.domain.alloc_id()
+            blood_tree.domain.put_branch(blood_tree.domain.Branch { id: id, name: blood_tree.tools.arg_str(args, "name"), path: blood_tree.tools.arg_str(args, "path") })
+            "created branch #${id}"
+        }
+        "tree_create_thread" => {
+            let bid = std.num.parse_u64(blood_tree.tools.arg_str(args, "branch_id")) catch { _ => 0 }
+            let id = blood_tree.domain.alloc_id()
+            blood_tree.domain.put_thread(blood_tree.domain.Thread { id: id, branch_id: bid, title: blood_tree.tools.arg_str(args, "title"), kind: "thread" })
+            "created thread #${id}"
+        }
+        "tree_send" => {
+            if depth >= 1 { return "tree_send depth limit" }
+            let tid = std.num.parse_u64(blood_tree.tools.arg_str(args, "thread_id")) catch { _ => 0 }
+            if tid == 0 { return "tree_send needs thread_id" }
+            blood_tree.domain.append_message(tid, "user", blood_tree.tools.arg_str(args, "text"), "", "")
+            run_agent(tid, depth + 1)
+            "sent to thread #${tid} and ran its agent turn"
+        }
+        _ => "unknown tool: ${name}"
+    }
+}
+
+fn history_json(state: blood_tree.domain.State, thread_id: u64, is_super: bool) -> str {
+    let sys = if is_super {
+        "You are Super Tree, the coordinator of Tree. You manage branches and threads with tree_* tools only; you have no exec/read/edit blood_tree.tools. Reply in the user's language, briefly."
+    } else {
+        "You are Tree, a coding agent in a document-flow thread. Use exec/read/edit tools to do the work, then report briefly in the user's language."
+    }
+    let out = "[{\"role\":\"system\",\"content\":\"${blood_tree.domain.esc(sys)}\"}"
+    for m in state.messages {
+        if m.thread_id != thread_id { continue }
+        if m.role == "tool" {
+            out.push(",{\"role\":\"tool\",\"tool_call_id\":\"${blood_tree.domain.esc(m.tool_call_id)}\",\"content\":\"${blood_tree.domain.esc(m.text)}\"}")
+        } else if m.tool_calls.len() > 0 {
+            out.push(",{\"role\":\"assistant\",\"content\":\"${blood_tree.domain.esc(m.text)}\",\"tool_calls\":${m.tool_calls}}")
+        } else {
+            out.push(",{\"role\":\"${m.role}\",\"content\":\"${blood_tree.domain.esc(m.text)}\"}")
+        }
+    }
+    out.push("]")
+    out
+}
+
+fn call_model(body: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, http.Client } {
+    let base = blood_tree.domain.cfg("BLOOD_TREE_BASE_URL", "https://api.openai.com/v1")
+    let key = blood_tree.domain.cfg("BLOOD_TREE_API_KEY", "")
+    let req = http.ClientRequest.post("${base}/chat/completions")
+    let req2 = req.with_bearer(key) catch { _ => return .None }
+    let req3 = req2.with_json_body(body)
+    let resp = http.Client.execute(req3) catch { e => { std.sys.Stdio.eprintln("model call failed: ${e.describe()}"); return .None } }
+    let text = resp.text() catch { _ => return .None }
+    if resp.status >= 400 {
+        std.sys.Stdio.eprintln("model http ${resp.status}: ${blood_tree.domain.trunc(text, 500)}")
+        return .Some("{\"error\":\"model http ${resp.status}\"}")
+    }
+    .Some(text)
+}
+
+pub fn run_agent(thread_id: u64, depth: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, http.Client } {
+    let state0 = blood_tree.domain.load_state()
+    let is_super = false
+    for t in state0.threads {
+        if t.id == thread_id && t.kind == "super" { is_super = true }
+    }
+    let workspace = blood_tree.domain.workspace_for(state0, thread_id)
+    if blood_tree.domain.cfg("BLOOD_TREE_API_KEY", "").len() == 0 {
+        blood_tree.domain.append_message(thread_id, "assistant", "（未配置模型：设置环境变量 BLOOD_TREE_API_KEY / BLOOD_TREE_BASE_URL / BLOOD_TREE_MODEL，或写 blood-tree.env 后重启，agent 循环即可工作。）", "", "")
+        return
+    }
+    let model = blood_tree.domain.cfg("BLOOD_TREE_MODEL", "gpt-4o-mini")
+    loop (round: u64 = 0) {
+        if round >= 8 {
+            blood_tree.domain.append_message(thread_id, "assistant", "（agent 循环达到 8 轮上限，先停在这里。）", "", "")
+            break
+        }
+        let state = blood_tree.domain.load_state()
+        let body = "{\"model\":\"${blood_tree.domain.esc(model)}\",\"messages\":${history_json(state, thread_id, is_super)},\"tools\":${tools_json(is_super)}}"
+        let raw = call_model(body)
+        if raw is .None {
+            blood_tree.domain.append_message(thread_id, "assistant", "（模型调用失败，看服务端日志。）", "", "")
+            break
+        }
+        let resp = std.json.decode<ChatResp>(raw ?? "{}") catch { _ => { blood_tree.domain.append_message(thread_id, "assistant", "（模型响应解析失败：${blood_tree.domain.trunc(raw ?? "", 300)}）", "", ""); break } }
+        if resp.choices.len() == 0 {
+            blood_tree.domain.append_message(thread_id, "assistant", "（模型无响应：${blood_tree.domain.trunc(raw ?? "", 300)}）", "", "")
+            break
+        }
+        let msg = resp.choices[0].message.clone()
+        let content = msg.content ?? ""
+        if msg.tool_calls.len() == 0 {
+            blood_tree.domain.append_message(thread_id, "assistant", content, "", "")
+            break
+        }
+        let calls_raw = "["
+        for i in 0..msg.tool_calls.len() {
+            let c = msg.tool_calls[i].clone()
+            if i > 0 { calls_raw.push(",") }
+            calls_raw.push("{\"id\":\"${blood_tree.domain.esc(c.id)}\",\"type\":\"function\",\"function\":{\"name\":\"${blood_tree.domain.esc(c.function.name)}\",\"arguments\":\"${blood_tree.domain.esc(c.function.arguments)}\"}}")
+        }
+        calls_raw.push("]")
+        blood_tree.domain.append_message(thread_id, "assistant", content, "", calls_raw)
+        for c in msg.tool_calls {
+            let result = run_tool(workspace, c.function.name, c.function.arguments, depth)
+            blood_tree.domain.append_message(thread_id, "tool", "${c.function.name}: ${result}", c.id, "")
+        }
+        continue(round + 1)
+    }
+}
+
+test "tools json differs for super" {
+    assert tools_json(true).contains("tree_list")
+    assert tools_json(false).contains("exec")
+}

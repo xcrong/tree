@@ -1,0 +1,27 @@
+namespace blood_tree.web
+
+// 页面骨架（对照主版 App/Sidebar/BlockStream/TailInput/CommentsDrawer 布局）：
+// 侧栏 + 文档流 + 尾输入锚点 + 右侧批注抽屉（只显未解决）。
+
+pub fn page() -> str {
+    "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Blood Tree</title><style>${css()}</style></head><body>${body()}<script>${js()}</script></body></html>"
+}
+
+fn body() -> str {
+    r##"
+<aside id="side">
+<div class="brand">🌲 tree<small>Blood 复刻版 · 纯 web</small></div>
+<button class="super" id="superBtn"><b>🌳 Super Tree</b><span>总管 · 调度全部 Branch</span></button>
+<button class="primary" id="newThread">+ 新建 Thread</button>
+<div class="row"><input id="bn" placeholder="Branch 名"><button id="newBranch">+ Branch</button></div>
+<div id="tree"></div>
+</aside>
+<main id="main">
+<div id="head"><h1 id="title">Thread</h1><div id="meta"></div><button id="commentBtn">批注 (0)</button></div>
+<div id="doc"><div class="wrap" id="msgs"></div></div>
+<div id="tail"><div id="menu"></div><textarea id="input" placeholder="描述任务，⌘↵ 发送，输入 / 看命令"></textarea><div class="hint">尾输入锚点：发送后内容在上方生长，输入框贴底跟随 · 无发送按钮 · @ 引文件 · ↑↓ 召回</div></div>
+</main>
+<aside id="drawer"><div class="row"><h2 style="flex:1">批注</h2><button id="drawerClose">关闭</button></div><div id="cards"></div></aside>
+<button id="selBtn">批注</button>
+"##
+}
