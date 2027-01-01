@@ -8,6 +8,7 @@ const dict: Record<string, string> = {
   "评论已不存在或已删除": "Comment no longer exists or was deleted",
   "跳到评论": "Jump to comment",
   "插入编辑框": "Insert into editor",
+  "编辑评论正文": "Edit comment body",
   "存为评论": "Save as comment",
   "后端返回非法评论 ID，已拒绝该评论": "Backend returned an invalid comment ID; comment rejected",
 };

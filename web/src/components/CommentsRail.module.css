@@ -120,6 +120,29 @@
   word-break: break-word;
 }
 
+.comment-edit-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 56px;
+  padding: var(--tree-space-2);
+  background: var(--tree-code-block-bg);
+  border: 1px solid var(--tree-border);
+  border-radius: var(--tree-radius-md);
+  color: var(--tree-text-primary);
+  font-family: inherit;
+  font-size: var(--tree-font-sm);
+  line-height: 1.6;
+}
+.comment-edit-input:focus {
+  outline: none;
+  border-color: var(--tree-accent);
+  box-shadow: var(--tree-focus-ring);
+}
+.comment-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .comment-meta {
   display: flex;
   flex-wrap: wrap;

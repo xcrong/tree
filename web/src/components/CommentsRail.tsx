@@ -97,6 +97,10 @@ function CommentsRail({
   const ctx = useCommentsContext();
   const [measure, setMeasure] = useState<Measure>(INITIAL);
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  // 正文行内编辑：editingId 指向正在编辑的卡，draft 是其草稿（保存走 ctx.update PATCH body）。
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
   const railRef = useRef<HTMLDivElement | null>(null);
   const heightsRef = useRef(new Map<string, number>());
   const lastKnownRef = useRef(new Map<string, { x: number; y: number }>());
@@ -294,6 +298,25 @@ function CommentsRail({
     schedule();
   };
 
+  const startEdit = (c: CommentInfo) => {
+    setConfirmId(null);
+    setEditingId(c.id);
+    setEditDraft(c.body);
+    schedule();
+  };
+  const saveEdit = async (id: string) => {
+    const body = editDraft.trim();
+    if (body === "" || editSaving || !ctx) return;
+    setEditSaving(true);
+    try {
+      const saved = await ctx.update(id, { body });
+      if (saved) setEditingId(null);
+    } finally {
+      setEditSaving(false);
+      schedule();
+    }
+  };
+
   const renderCard = (c: CommentInfo, style?: CSSProperties) => (
     <div
       key={c.id}
@@ -303,13 +326,54 @@ function CommentsRail({
     >
       {/* 跳转做成卡片主区按钮、动作按钮同级：div role=button 内嵌 button 会让
           键盘 Space/Enter 被父层 preventDefault 抢走，操作按钮无法键盘触达。 */}
-      <button type="button" className={styles.commentCardMain} title={c.excerpt} onClick={() => handleCardClick(c)}>
-        <span className={styles.commentExcerpt}>{c.excerpt}</span>
-        <span className={styles.commentBody}>{c.body}</span>
-      </button>
+      {editingId === c.id ? (
+        <div className={styles.commentCardMain}>
+          <span className={styles.commentExcerpt}>{c.excerpt}</span>
+          <textarea
+            className={styles.commentEditInput}
+            value={editDraft}
+            autoFocus
+            rows={3}
+            aria-label={t("编辑评论正文")}
+            onChange={(e) => setEditDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void saveEdit(c.id);
+              } else if (e.key === "Escape") {
+                setEditingId(null);
+              }
+            }}
+          />
+        </div>
+      ) : (
+        <button type="button" className={styles.commentCardMain} title={c.excerpt} onClick={() => handleCardClick(c)}>
+          <span className={styles.commentExcerpt}>{c.excerpt}</span>
+          <span className={styles.commentBody}>{c.body}</span>
+        </button>
+      )}
       <div className={styles.commentMeta}>
         <span className={styles.commentTime}>{timeText(c.createdAt)}</span>
         <span className={styles.commentActions}>
+          {editingId === c.id ? (
+            <>
+              <button
+                type="button"
+                className={styles.commentAction}
+                disabled={editSaving || editDraft.trim() === ""}
+                onClick={() => void saveEdit(c.id)}
+              >
+                {editSaving ? t("保存中…") : t("保存")}
+              </button>
+              <button type="button" className={styles.commentAction} disabled={editSaving} onClick={() => setEditingId(null)}>
+                {t("取消")}
+              </button>
+            </>
+          ) : (
+            <button type="button" className={styles.commentAction} onClick={() => startEdit(c)}>
+              {t("编辑")}
+            </button>
+          )}
           <button
             type="button"
             className={styles.commentAction}
