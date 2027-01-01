@@ -1,0 +1,111 @@
+namespace blood_tree
+
+@derive(std.Json)
+pub struct Branch { pub id: u64, pub name: str }
+
+@derive(std.Json)
+pub struct Thread { pub id: u64, pub branch_id: u64, pub title: str }
+
+@derive(std.Json)
+pub struct Message { pub id: u64, pub thread_id: u64, pub text: str }
+
+@derive(std.Json)
+pub struct State {
+    pub branches: Vec<Branch>,
+    pub threads: Vec<Thread>,
+    pub messages: Vec<Message>,
+    pub next_id: u64,
+}
+
+@derive(std.Json)
+pub struct NameIn { pub name: str }
+
+@derive(std.Json)
+pub struct ThreadIn { pub branch_id: u64, pub title: str }
+
+@derive(std.Json)
+pub struct MessageIn { pub thread_id: u64, pub text: str }
+
+pub fn empty_state() -> State {
+    State { branches: [], threads: [], messages: [], next_id: 1 }
+}
+
+fn load_state() -> State needs { std.sys.Fs } {
+    let db = kv.KvDb.open("blood-tree-data") catch { _ => return empty_state() }
+    let raw = db.get(std.bytes.of_str("state")) catch { _ => .None }
+    kv.KvDb.close_quiet(move db)
+    if raw is .Some(bytes) {
+        let text = std.text.from_utf8(bytes) catch { _ => return empty_state() }
+        std.json.decode<State>(text) catch { _ => empty_state() }
+    } else {
+        empty_state()
+    }
+}
+
+fn save_state(state: State) needs { std.sys.Fs } {
+    let db = kv.KvDb.open("blood-tree-data") catch { _ => return }
+    let text = std.json.encode(state)
+    db.put(std.bytes.of_str("state"), std.bytes.of_str(text)) catch { _ => () }
+    kv.KvDb.close_quiet(move db)
+}
+
+fn page() -> str {
+    "<!doctype html><html><head><meta charset=utf-8><title>Blood Tree</title></head><body><h1>Blood Tree</h1><p>Blood experiment: backend + kv + frontend, one language.</p><form onsubmit=\"return addBranch(event)\"><input id=bn placeholder='branch name'><button>New Branch</button></form><form onsubmit=\"return addThread(event)\"><input id=tb placeholder='branch id' size=8><input id=tt placeholder='thread title'><button>New Thread</button></form><form onsubmit=\"return addMsg(event)\"><input id=mt placeholder='thread id' size=8><input id=mx placeholder='message'><button>Send</button></form><div id=app>loading</div><script>async function api(p,m,b){let r=await fetch(p,{method:m||'GET',headers:{'content-type':'application/json'},body:b?JSON.stringify(b):undefined});return r.json()}async function show(){let s=await api('/api/state');app.innerHTML='<h2>Branches</h2>'+s.branches.map(x=>'<div>#'+x.id+' '+x.name+'</div>').join('')+'<h2>Threads</h2>'+s.threads.map(x=>'<div>#'+x.id+' [branch '+x.branch_id+'] '+x.title+'</div>').join('')+'<h2>Messages</h2>'+s.messages.map(x=>'<div>#'+x.id+' [thread '+x.thread_id+'] '+x.text+'</div>').join('')}async function addBranch(e){e.preventDefault();await api('/api/branches','POST',{name:bn.value});show();return false}async function addThread(e){e.preventDefault();await api('/api/threads','POST',{branch_id:+tb.value,title:tt.value});show();return false}async function addMsg(e){e.preventDefault();await api('/api/messages','POST',{thread_id:+mt.value,text:mx.value});show();return false}show()</script></body></html>"
+}
+
+layer App.Tree: http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/api/state", 1)?
+        b.add(.Post, "/api/branches", 2)?
+        b.add(.Post, "/api/threads", 3)?
+        b.add(.Post, "/api/messages", 4)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        match req.route_id {
+            0 => http.Response.text(200, page()).with_content_type("text/html; charset=utf-8")
+            1 => http.Response.json(200, load_state())
+            2 => {
+                let input = req.json<NameIn>() catch { _ => return http.Response.status(400) }
+                let state = load_state()
+                let id = state.next_id
+                state.branches.push(Branch { id: id, name: input.name.clone() })
+                state.next_id = id + 1
+                save_state(state)
+                http.Response.json(201, load_state())
+            }
+            3 => {
+                let input = req.json<ThreadIn>() catch { _ => return http.Response.status(400) }
+                let state = load_state()
+                let id = state.next_id
+                state.threads.push(Thread { id: id, branch_id: input.branch_id, title: input.title.clone() })
+                state.next_id = id + 1
+                save_state(state)
+                http.Response.json(201, load_state())
+            }
+            4 => {
+                let input = req.json<MessageIn>() catch { _ => return http.Response.status(400) }
+                let state = load_state()
+                let id = state.next_id
+                state.messages.push(Message { id: id, thread_id: input.thread_id, text: input.text.clone() })
+                state.next_id = id + 1
+                save_state(state)
+                http.Response.json(201, load_state())
+            }
+            _ => http.Response.status(404)
+        }
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, App.Tree } {
+        std.sys.Stdio.eprintln("Blood Tree on http://127.0.0.1:8090/")
+        http.serve(8090)?
+    }
+}
+
+test "empty state starts at one" {
+    assert empty_state().next_id == 1
+}
