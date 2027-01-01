@@ -1,12 +1,22 @@
 namespace blood_tree.domain
 
-// 领域模型：对照主版 internal/domain（Branch → Thread → Message，Comment 独立于消息流）。
+// 领域模型：对照主版 internal/domain（Branch → Thread → SubThread，Super 树冠，
+// Comment/Inbox/Ask/Memory/Calendar 独立于消息流）。新字段全带默认值，旧 kv JSON 可直接解。
 
 @derive(std.Json)
-pub struct Branch { pub id: u64, pub name: str, pub path: str = "" }
+pub struct Branch { pub id: u64, pub name: str, pub path: str = "", pub archived: bool = false }
 
 @derive(std.Json)
-pub struct Thread { pub id: u64, pub branch_id: u64, pub title: str, pub kind: str = "thread" }
+pub struct Thread {
+    pub id: u64,
+    pub branch_id: u64,
+    pub title: str,
+    pub kind: str = "thread",
+    pub parent_id: u64 = 0,
+    pub archived: bool = false,
+    pub status: str = "idle",
+    pub model: str = "",
+}
 
 @derive(std.Json)
 pub struct Message {
@@ -16,9 +26,11 @@ pub struct Message {
     pub text: str,
     pub tool_call_id: str = "",
     pub tool_calls: str = "",
+    pub ts: u64 = 0,
 }
 
-// 批注：锚在正文摘录上，独立于消息流，不进模型上下文（对照主版 comment.go）。
+// 批注结构化锚：message_id + 原文字符偏移 [start,end) + excerpt 校验文本，
+// 独立于消息流，不进模型上下文（对照主版 comment.go / quoteAnchor）。
 @derive(std.Json)
 pub struct Comment {
     pub id: u64,
@@ -26,6 +38,52 @@ pub struct Comment {
     pub excerpt: str,
     pub body: str,
     pub status: str = "open",
+    pub msg_id: u64 = 0,
+    pub start: u64 = 0,
+    pub end: u64 = 0,
+}
+
+@derive(std.Json)
+pub struct Memory { pub id: u64, pub text: str }
+
+@derive(std.Json)
+pub struct CalEvent {
+    pub id: u64,
+    pub title: str,
+    pub when: str,
+    pub repeat: str = "",
+    pub fired: bool = false,
+}
+
+@derive(std.Json)
+pub struct InboxItem {
+    pub id: u64,
+    pub thread_id: u64,
+    pub kind: str = "done",
+    pub text: str,
+    pub read: bool = false,
+    pub ts: u64 = 0,
+}
+
+// ask_user 暂停点：agent 停在这里等用户回答，回答后以 tool 结果续跑。
+@derive(std.Json)
+pub struct Ask {
+    pub id: u64,
+    pub thread_id: u64,
+    pub question: str,
+    pub choices: str = "",
+    pub status: str = "open",
+    pub answer: str = "",
+    pub tool_call_id: str = "",
+}
+
+@derive(std.Json)
+pub struct Settings {
+    pub base_url: str = "",
+    pub api_key: str = "",
+    pub model: str = "",
+    pub lang: str = "zh",
+    pub has_key: bool = false,
 }
 
 @derive(std.Json)
@@ -34,28 +92,77 @@ pub struct State {
     pub threads: Vec<Thread>,
     pub messages: Vec<Message>,
     pub comments: Vec<Comment> = [],
+    pub memories: Vec<Memory> = [],
+    pub calendar: Vec<CalEvent> = [],
+    pub inbox: Vec<InboxItem> = [],
+    pub asks: Vec<Ask> = [],
+    pub settings: Settings = Settings {},
     pub next_id: u64 = 1,
     pub agent_ready: bool = false,
     pub model: str = "",
+    pub version: str = "",
+    pub event_seq: u64 = 0,
 }
 
 @derive(std.Json)
 pub struct NameIn { pub name: str, pub path: str = "" }
 
 @derive(std.Json)
-pub struct ThreadIn { pub branch_id: u64, pub title: str }
+pub struct ThreadIn { pub branch_id: u64, pub title: str, pub parent_id: u64 = 0 }
 
 @derive(std.Json)
 pub struct MessageIn { pub thread_id: u64, pub text: str }
 
 @derive(std.Json)
-pub struct CommentIn { pub thread_id: u64, pub excerpt: str, pub body: str }
+pub struct CommentIn {
+    pub thread_id: u64,
+    pub excerpt: str,
+    pub body: str,
+    pub msg_id: u64 = 0,
+    pub start: u64 = 0,
+    pub end: u64 = 0,
+}
 
 @derive(std.Json)
 pub struct IdIn { pub id: u64 = 0, pub branch_id: u64 = 0 }
 
 @derive(std.Json)
 pub struct FilesOut { pub files: Vec<str> }
+
+@derive(std.Json)
+pub struct SettingsIn {
+    pub base_url: str = "",
+    pub api_key: str = "",
+    pub model: str = "",
+    pub lang: str = "zh",
+}
+
+@derive(std.Json)
+pub struct ArchiveIn { pub id: u64, pub kind: str = "thread", pub archived: bool = true }
+
+@derive(std.Json)
+pub struct RenameIn { pub id: u64, pub kind: str = "thread", pub name: str }
+
+@derive(std.Json)
+pub struct GitIn { pub branch_id: u64 = 0, pub action: str = "status", pub arg: str = "" }
+
+@derive(std.Json)
+pub struct TextOut { pub text: str, pub cwd: str = "" }
+
+@derive(std.Json)
+pub struct TermIn { pub branch_id: u64 = 0, pub cmd: str, pub cwd: str = "" }
+
+@derive(std.Json)
+pub struct AskAnswerIn { pub id: u64, pub answer: str }
+
+@derive(std.Json)
+pub struct UpdateOut {
+    pub current: str,
+    pub latest: str = "",
+    pub available: bool = false,
+    pub url: str = "",
+    pub note: str = "",
+}
 
 pub fn pad(n: u64) -> str {
     let s = "${n}"
@@ -71,6 +178,11 @@ pub fn esc(s: str) -> str {
 
 pub fn trunc(s: str, max: u64) -> str {
     if s.len() <= max { s } else { "${s[0..s.floor_char_boundary(max)]}\n…[truncated]" }
+}
+
+pub fn now_s() -> u64 needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    if ns <= 0 { 0 } else { (ns / 1000000000).to_u64() }
 }
 
 test "pad and esc" {

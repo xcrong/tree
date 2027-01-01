@@ -1,74 +1,198 @@
 namespace blood_tree.domain
 
 // 存储：官方 kv 包按 key 分片（对照主版 bbolt 分片口径）。
-// meta/next_id、branch/<id>、thread/<id>、msg/<thread>/<id>、comment/<id>
+// meta/*、branch/<id>、thread/<id>、msg/<thread>/<id>、comment/<id>、
+// memory/<id>、cal/<id>、inbox/<id>、ask/<id>、settings、event/<seq>（SSE 事件日志，硬上限 500）
 
-fn kv_put(key: str, val: str) needs { std.sys.Fs } {
-    let db = kv.KvDb.open("blood-tree-data") catch { _ => return }
-    db.put(std.bytes.of_str(key), std.bytes.of_str(val)) catch { _ => () }
-    db.flush() catch { _ => () }
-    kv.KvDb.close(move db) catch { _ => () }
-}
+pub const MAX_EVENTS: u64 = 500
+pub const MAX_INBOX: u64 = 200
+pub const MAX_MEMORY: u64 = 200
+pub const MAX_CALENDAR: u64 = 100
 
-fn kv_del(key: str) needs { std.sys.Fs } {
-    let db = kv.KvDb.open("blood-tree-data") catch { _ => return }
-    db.delete(std.bytes.of_str(key)) catch { _ => () }
-    db.flush() catch { _ => () }
-    kv.KvDb.close(move db) catch { _ => () }
-}
-
-fn kv_get(key: str) -> Option<str> needs { std.sys.Fs } {
-    let db = kv.KvDb.open("blood-tree-data") catch { _ => return .None }
-    let raw = db.get(std.bytes.of_str(key)) catch { _ => .None }
-    kv.KvDb.close_quiet(move db)
-    if raw is .Some(bytes) {
-        let text = std.text.from_utf8(bytes) catch { _ => return .None }
-        .Some(text)
-    } else {
-        .None
+fn spin_ms(ms: u64) needs { std.sys.Clock } {
+    let start = std.time.wall_ns()
+    loop {
+        if std.time.wall_ns() - start >= (ms * 1000000).to_i64() { break }
     }
 }
 
-fn kv_scan(prefix: str) -> Vec<str> needs { std.sys.Fs } {
+// kv 独占锁：异步 agent 子进程与服务进程并发时 open 可能撞锁，短重试不丢写。
+fn kv_put(key: str, val: str) needs { std.sys.Fs, std.sys.Clock } {
+    loop (attempt: u64 = 0) {
+        if attempt >= 60 { break }
+        let opened = kv.KvDb.open("blood-tree-data") catch { _ => { spin_ms(5); continue(attempt + 1) } }
+        opened.put(std.bytes.of_str(key), std.bytes.of_str(val)) catch { _ => () }
+        opened.flush() catch { _ => () }
+        kv.KvDb.close(move opened) catch { _ => () }
+        break
+    }
+}
+
+fn kv_del(key: str) needs { std.sys.Fs, std.sys.Clock } {
+    loop (attempt: u64 = 0) {
+        if attempt >= 60 { break }
+        let opened = kv.KvDb.open("blood-tree-data") catch { _ => { spin_ms(5); continue(attempt + 1) } }
+        opened.delete(std.bytes.of_str(key)) catch { _ => () }
+        opened.flush() catch { _ => () }
+        kv.KvDb.close(move opened) catch { _ => () }
+        break
+    }
+}
+
+fn kv_get(key: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    loop (attempt: u64 = 0) {
+        if attempt >= 60 { break .None }
+        let opened = kv.KvDb.open("blood-tree-data") catch { _ => { spin_ms(5); continue(attempt + 1) } }
+        let raw = opened.get(std.bytes.of_str(key)) catch { _ => .None }
+        kv.KvDb.close_quiet(move opened)
+        if raw is .Some(bytes) {
+            let text = std.text.from_utf8(bytes) catch { _ => break .None }
+            break .Some(text)
+        } else {
+            break .None
+        }
+    }
+}
+
+fn kv_scan(prefix: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } {
     let out: Vec<str> = []
-    let db = kv.KvDb.open("blood-tree-data") catch { _ => return out }
-    let entries = db.scan_prefix(std.bytes.of_str(prefix)) catch { _ => [] }
-    kv.KvDb.close_quiet(move db)
-    for e in entries {
-        let text = std.text.from_utf8(e.value.clone()) catch { _ => "" }
-        if text.len() > 0 { out.push(text) }
+    loop (attempt: u64 = 0) {
+        if attempt >= 60 { break }
+        let opened = kv.KvDb.open("blood-tree-data") catch { _ => { spin_ms(5); continue(attempt + 1) } }
+        let entries = opened.scan_prefix(std.bytes.of_str(prefix)) catch { _ => [] }
+        kv.KvDb.close_quiet(move opened)
+        for e in entries {
+            let text = std.text.from_utf8(e.value.clone()) catch { _ => "" }
+            if text.len() > 0 { out.push(text) }
+        }
+        break
     }
     out
 }
 
-pub fn alloc_id() -> u64 needs { std.sys.Fs } {
+pub fn meta_get(key: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    kv_get("meta/${key}") ?? ""
+}
+
+pub fn meta_put(key: str, val: str) needs { std.sys.Fs, std.sys.Clock } {
+    kv_put("meta/${key}", val)
+}
+
+pub fn alloc_id() -> u64 needs { std.sys.Fs, std.sys.Clock } {
     let cur = kv_get("meta/next_id") ?? "1"
     let n = std.num.parse_u64(cur) catch { _ => 1 }
     kv_put("meta/next_id", "${n + 1}")
     n
 }
 
-pub fn put_branch(b: Branch) needs { std.sys.Fs } {
+// SSE 事件日志：append-only，seq 单调，超过上限删最旧（硬上限，不无限采集）。
+pub fn append_event(kind: str, thread_id: u64, text: str) needs { std.sys.Fs, std.sys.Clock } {
+    let cur = kv_get("meta/event_seq") ?? "0"
+    let seq = (std.num.parse_u64(cur) catch { _ => 0 }) + 1
+    kv_put("meta/event_seq", "${seq}")
+    kv_put("event/${pad(seq)}", "{\"seq\":${seq},\"kind\":\"${esc(kind)}\",\"thread_id\":${thread_id},\"text\":\"${esc(trunc(text, 4000))}\"}")
+    if seq > MAX_EVENTS { kv_del("event/${pad(seq - MAX_EVENTS)}") }
+}
+
+pub fn event_seq() -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    std.num.parse_u64(kv_get("meta/event_seq") ?? "0") catch { _ => 0 }
+}
+
+pub fn events_since(since: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } {
+    let out: Vec<str> = []
+    let seq = event_seq()
+    let from = if since + 1 > seq { seq + 1 } else { since + 1 }
+    let lo = if seq > MAX_EVENTS && from < seq - MAX_EVENTS + 1 { seq - MAX_EVENTS + 1 } else { from }
+    loop (i: u64 = lo) {
+        if i > seq { break }
+        if kv_get("event/${pad(i)}") is .Some(raw) { out.push(raw) }
+        continue(i + 1)
+    }
+    out
+}
+
+pub fn put_branch(b: Branch) needs { std.sys.Fs, std.sys.Clock } {
     kv_put("branch/${pad(b.id)}", std.json.encode(b))
 }
 
-pub fn put_thread(t: Thread) needs { std.sys.Fs } {
+pub fn put_thread(t: Thread) needs { std.sys.Fs, std.sys.Clock } {
     kv_put("thread/${pad(t.id)}", std.json.encode(t))
 }
 
-pub fn put_message(m: Message) needs { std.sys.Fs } {
+pub fn put_message(m: Message) needs { std.sys.Fs, std.sys.Clock } {
     kv_put("msg/${pad(m.thread_id)}/${pad(m.id)}", std.json.encode(m))
 }
 
-pub fn put_comment(c: Comment) needs { std.sys.Fs } {
+pub fn put_comment(c: Comment) needs { std.sys.Fs, std.sys.Clock } {
     kv_put("comment/${pad(c.id)}", std.json.encode(c))
 }
 
-pub fn delete_comment(id: u64) needs { std.sys.Fs } {
+pub fn delete_comment(id: u64) needs { std.sys.Fs, std.sys.Clock } {
     kv_del("comment/${pad(id)}")
 }
 
-pub fn load_state() -> State needs { std.sys.Fs, std.sys.Env } {
+pub fn put_memory(m: Memory) needs { std.sys.Fs, std.sys.Clock } {
+    kv_put("memory/${pad(m.id)}", std.json.encode(m))
+}
+
+pub fn delete_memory(id: u64) needs { std.sys.Fs, std.sys.Clock } {
+    kv_del("memory/${pad(id)}")
+}
+
+pub fn put_cal(c: CalEvent) needs { std.sys.Fs, std.sys.Clock } {
+    kv_put("cal/${pad(c.id)}", std.json.encode(c))
+}
+
+pub fn delete_cal(id: u64) needs { std.sys.Fs, std.sys.Clock } {
+    kv_del("cal/${pad(id)}")
+}
+
+pub fn put_inbox(i: InboxItem) needs { std.sys.Fs, std.sys.Clock } {
+    kv_put("inbox/${pad(i.id)}", std.json.encode(i))
+}
+
+pub fn put_ask(a: Ask) needs { std.sys.Fs, std.sys.Clock } {
+    kv_put("ask/${pad(a.id)}", std.json.encode(a))
+}
+
+pub fn load_settings() -> Settings needs { std.sys.Fs, std.sys.Clock } {
+    if kv_get("settings") is .Some(raw) {
+        std.json.decode<Settings>(raw) catch { _ => Settings {} }
+    } else {
+        Settings {}
+    }
+}
+
+pub fn save_settings(s: Settings) needs { std.sys.Fs, std.sys.Clock } {
+    kv_put("settings", std.json.encode(s))
+}
+
+pub fn set_thread_status(thread_id: u64, status: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let state = load_state()
+    for t in state.threads {
+        if t.id == thread_id {
+            put_thread(Thread { id: t.id, branch_id: t.branch_id, title: t.title.clone(), kind: t.kind.clone(), parent_id: t.parent_id, archived: t.archived, status: status.clone(), model: t.model.clone() })
+        }
+    }
+    append_event("status", thread_id, status)
+}
+
+pub fn push_inbox(thread_id: u64, kind: str, text: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let id = alloc_id()
+    put_inbox(InboxItem { id: id, thread_id: thread_id, kind: kind.clone(), text: trunc(text, 500), read: false, ts: now_s() })
+    append_event("inbox", thread_id, kind)
+    // 硬上限：超量删最旧
+    let state = load_state()
+    if state.inbox.len() > MAX_INBOX {
+        loop (i: u64 = 0) {
+            if i >= state.inbox.len() - MAX_INBOX { break }
+            kv_del("inbox/${pad(state.inbox[i].id)}")
+            continue(i + 1)
+        }
+    }
+}
+
+pub fn load_state() -> State needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let branches: Vec<Branch> = []
     for raw in kv_scan("branch/") {
         let b = std.json.decode<Branch>(raw) catch { _ => continue }
@@ -89,6 +213,26 @@ pub fn load_state() -> State needs { std.sys.Fs, std.sys.Env } {
         let c = std.json.decode<Comment>(raw) catch { _ => continue }
         comments.push(c)
     }
+    let memories: Vec<Memory> = []
+    for raw in kv_scan("memory/") {
+        let m = std.json.decode<Memory>(raw) catch { _ => continue }
+        memories.push(m)
+    }
+    let calendar: Vec<CalEvent> = []
+    for raw in kv_scan("cal/") {
+        let c = std.json.decode<CalEvent>(raw) catch { _ => continue }
+        calendar.push(c)
+    }
+    let inbox: Vec<InboxItem> = []
+    for raw in kv_scan("inbox/") {
+        let i = std.json.decode<InboxItem>(raw) catch { _ => continue }
+        inbox.push(i)
+    }
+    let asks: Vec<Ask> = []
+    for raw in kv_scan("ask/") {
+        let a = std.json.decode<Ask>(raw) catch { _ => continue }
+        if a.status == "open" { asks.push(a) }
+    }
     // 旧版整份 JSON 迁移：分片为空且有旧 state key 时导入一次
     if branches.len() == 0 && threads.len() == 0 {
         if kv_get("state") is .Some(old_raw) {
@@ -99,18 +243,33 @@ pub fn load_state() -> State needs { std.sys.Fs, std.sys.Env } {
             if old.next_id > 1 { kv_put("meta/next_id", "${old.next_id}") }
         }
     }
+    let raw_settings = load_settings()
+    let masked = Settings {
+        base_url: raw_settings.base_url.clone(),
+        api_key: "",
+        model: raw_settings.model.clone(),
+        lang: raw_settings.lang.clone(),
+        has_key: raw_settings.api_key.len() > 0 || cfg("BLOOD_TREE_API_KEY", "").len() > 0,
+    }
     State {
         branches: branches,
         threads: threads,
         messages: messages,
         comments: comments,
+        memories: memories,
+        calendar: calendar,
+        inbox: inbox,
+        asks: asks,
+        settings: masked,
         next_id: 1,
-        agent_ready: cfg("BLOOD_TREE_API_KEY", "").len() > 0,
-        model: cfg("BLOOD_TREE_MODEL", "gpt-4o-mini"),
+        agent_ready: eff_cfg("BLOOD_TREE_API_KEY", "").len() > 0,
+        model: eff_cfg("BLOOD_TREE_MODEL", "gpt-4o-mini"),
+        version: VERSION,
+        event_seq: event_seq(),
     }
 }
 
-pub fn ensure_super() -> u64 needs { std.sys.Fs, std.sys.Env } {
+pub fn ensure_super() -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let state = load_state()
     for t in state.threads {
         if t.kind == "super" { return t.id }
@@ -120,14 +279,81 @@ pub fn ensure_super() -> u64 needs { std.sys.Fs, std.sys.Env } {
     id
 }
 
-pub fn append_message(thread_id: u64, role: str, text: str, tool_call_id: str, tool_calls: str) -> u64 needs { std.sys.Fs } {
+pub fn append_message(thread_id: u64, role: str, text: str, tool_call_id: str, tool_calls: str) -> u64 needs { std.sys.Fs, std.sys.Clock } {
     let id = alloc_id()
-    put_message(Message { id: id, thread_id: thread_id, role: role.clone(), text: text.clone(), tool_call_id: tool_call_id.clone(), tool_calls: tool_calls.clone() })
+    put_message(Message { id: id, thread_id: thread_id, role: role.clone(), text: text.clone(), tool_call_id: tool_call_id.clone(), tool_calls: tool_calls.clone(), ts: now_s() })
+    append_event("message", thread_id, role)
     id
 }
 
-// Branch 工作目录：Branch path 优先，其次配置默认。
-pub fn workspace_for(state: State, thread_id: u64) -> str needs { std.sys.Fs, std.sys.Env } {
+// 归档级联（对照主版）：Branch 归档连带其 Thread/SubThread，取消只恢复 Branch 自身；
+// Thread 归档连带 SubThread，取消只恢复自身。
+pub fn archive_branch(id: u64, archived: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let state = load_state()
+    for b in state.branches {
+        if b.id == id {
+            put_branch(Branch { id: b.id, name: b.name.clone(), path: b.path.clone(), archived: archived })
+        }
+    }
+    if archived {
+        for t in state.threads {
+            if t.branch_id == id && !t.archived {
+                put_thread(Thread { id: t.id, branch_id: t.branch_id, title: t.title.clone(), kind: t.kind.clone(), parent_id: t.parent_id, archived: true, status: t.status.clone(), model: t.model.clone() })
+            }
+        }
+    }
+    append_event("archive", 0, "branch ${id}")
+}
+
+pub fn archive_thread(id: u64, archived: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let state = load_state()
+    for t in state.threads {
+        if t.id == id || (archived && t.parent_id == id) {
+            put_thread(Thread { id: t.id, branch_id: t.branch_id, title: t.title.clone(), kind: t.kind.clone(), parent_id: t.parent_id, archived: archived, status: t.status.clone(), model: t.model.clone() })
+        }
+    }
+    append_event("archive", id, "thread")
+}
+
+pub fn delete_thread(id: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let state = load_state()
+    for t in state.threads {
+        if t.parent_id == id { delete_thread(t.id) }
+    }
+    kv_del("thread/${pad(id)}")
+    for m in state.messages {
+        if m.thread_id == id { kv_del("msg/${pad(id)}/${pad(m.id)}") }
+    }
+    append_event("delete", id, "thread")
+}
+
+pub fn delete_branch(id: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let state = load_state()
+    for t in state.threads {
+        if t.branch_id == id && t.parent_id == 0 { delete_thread(t.id) }
+    }
+    kv_del("branch/${pad(id)}")
+    append_event("delete", 0, "branch ${id}")
+}
+
+pub fn rename(id: u64, kind: str, name: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let state = load_state()
+    if kind == "branch" {
+        for b in state.branches {
+            if b.id == id { put_branch(Branch { id: b.id, name: name.clone(), path: b.path.clone(), archived: b.archived }) }
+        }
+    } else {
+        for t in state.threads {
+            if t.id == id {
+                put_thread(Thread { id: t.id, branch_id: t.branch_id, title: name.clone(), kind: t.kind.clone(), parent_id: t.parent_id, archived: t.archived, status: t.status.clone(), model: t.model.clone() })
+            }
+        }
+    }
+    append_event("rename", id, name)
+}
+
+// Branch 工作目录：Branch path 优先，其次配置默认。SubThread 随父 Thread 的 Branch。
+pub fn workspace_for(state: State, thread_id: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let workspace = cfg("BLOOD_TREE_WORKSPACE", ".")
     for t in state.threads {
         if t.id == thread_id {
@@ -139,7 +365,7 @@ pub fn workspace_for(state: State, thread_id: u64) -> str needs { std.sys.Fs, st
     workspace
 }
 
-pub fn workspace_for_branch(state: State, branch_id: u64) -> str needs { std.sys.Fs, std.sys.Env } {
+pub fn workspace_for_branch(state: State, branch_id: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     let workspace = cfg("BLOOD_TREE_WORKSPACE", ".")
     for b in state.branches {
         if b.id == branch_id && b.path.len() > 0 { workspace = b.path.clone() }

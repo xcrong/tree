@@ -1,35 +1,57 @@
 namespace blood_tree.tools
 
-// 执行工具最小集（对照主版 internal/tools）：exec / read / edit。
-// Super Tree 无执行工具，调度工具在 engine 层分发。
+// 执行工具（对照主版 internal/tools）：exec/read/write/edit/ls/find/grep。
+// Super Tree 无执行工具，调度工具在 engine 层分发。Git/终端复用 exec 通道。
 
 pub fn arg_str(args: str, key: str) -> str {
     let v = std.json.Value.parse(args) catch { _ => return "" }
     if v.get_view(key) is .Some(field) {
-        field.as_str() ?? ""
+        if field.as_str() is .Some(s) { return s }
+        if field.as_u64() is .Some(n) { return "${n}" }
+        ""
     } else {
         ""
     }
 }
 
-pub fn tool_exec(workspace: str, cmd_text: str) -> str needs { std.sys.Process } {
+pub fn arg_u64(args: str, key: str) -> u64 {
+    std.num.parse_u64(arg_str(args, key)) catch { _ => 0 }
+}
+
+fn sh(workspace: str, cmd_text: str, timeout_ns: u64) -> str needs { std.sys.Process } {
     let cmd = std.sys.command("sh")
     std.sys.arg(mut cmd, "-c")
-    std.sys.arg(mut cmd, "${cmd_text}\n echo __BLOOD_EXIT__$$?")
+    std.sys.arg(mut cmd, "${cmd_text}\n echo __BLOOD_EXIT__$?")
     std.sys.in_dir(mut cmd, workspace)
-    std.sys.timeout(mut cmd, 60000000000)
+    std.sys.timeout(mut cmd, timeout_ns)
     let out = std.sys.Process.run(cmd) catch { _ => return "exec failed to start" }
-    blood_tree.domain.trunc("${out.stdout}${out.stderr}", 8000)
+    blood_tree.domain.trunc("${out.stdout}${out.stderr}", 12000)
+}
+
+pub fn tool_exec(workspace: str, cmd_text: str) -> str needs { std.sys.Process } {
+    sh(workspace, cmd_text, 120000000000)
+}
+
+fn full_path(workspace: str, path: str) -> str {
+    if path.starts_with("/") { path } else { "${workspace}/${path}" }
 }
 
 pub fn tool_read(workspace: str, path: str) -> str needs { std.sys.Fs } {
-    let full = if path.starts_with("/") { path } else { "${workspace}/${path}" }
+    let full = full_path(workspace, path)
     let text = std.sys.Fs.read_text(full) catch { _ => return "read failed: ${full}" }
-    blood_tree.domain.trunc(text, 8000)
+    blood_tree.domain.trunc(text, 12000)
+}
+
+pub fn tool_write(workspace: str, path: str, content: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let full = full_path(workspace, path)
+    let dir = sh(workspace, "mkdir -p \"$(dirname '${path}')\" 2>/dev/null; echo ok", 10000000000)
+    let _ = dir
+    std.sys.write_text(full, content) catch { _ => return "write failed: ${full}" }
+    "wrote ${full} (${content.len()} bytes)"
 }
 
 pub fn tool_edit(workspace: str, path: str, old: str, new_text: str) -> str needs { std.sys.Fs } {
-    let full = if path.starts_with("/") { path } else { "${workspace}/${path}" }
+    let full = full_path(workspace, path)
     if old.len() == 0 {
         std.sys.write_text(full, new_text) catch { _ => return "write failed: ${full}" }
         return "wrote ${full} (${new_text.len()} bytes)"
@@ -40,20 +62,60 @@ pub fn tool_edit(workspace: str, path: str, old: str, new_text: str) -> str need
     "edited ${full}"
 }
 
+pub fn tool_ls(workspace: str, path: str) -> str needs { std.sys.Process } {
+    let p = if path.len() == 0 { "." } else { path.clone() }
+    sh(workspace, "ls -la '${p}'", 10000000000)
+}
+
+pub fn tool_find(workspace: str, pattern: str) -> str needs { std.sys.Process } {
+    sh(workspace, "find . -path ./.git -prune -o -type f -name '*${pattern}*' -print 2>/dev/null | head -100", 30000000000)
+}
+
+pub fn tool_grep(workspace: str, pattern: str) -> str needs { std.sys.Process } {
+    sh(workspace, "grep -rn --exclude-dir=.git --exclude-dir=node_modules -e '${pattern}' . 2>/dev/null | head -100", 30000000000)
+}
+
 // @ 文件补全：列工作目录文件（相对路径，限量，跳过 .git）。
 pub fn list_files(workspace: str) -> Vec<str> needs { std.sys.Process } {
-    let cmd = std.sys.command("sh")
-    std.sys.arg(mut cmd, "-c")
-    std.sys.arg(mut cmd, "find . -path ./.git -prune -o -type f -print 2>/dev/null | head -300; echo __BLOOD_EXIT__$?")
-    std.sys.in_dir(mut cmd, workspace)
-    std.sys.timeout(mut cmd, 10000000000)
-    let out = std.sys.Process.run(cmd) catch { _ => return [] }
+    let out = sh(workspace, "find . -path ./.git -prune -o -type f -print 2>/dev/null | head -300", 10000000000)
     let files: Vec<str> = []
-    for line in out.stdout.lines() {
+    for line in out.lines() {
         let p = line.trim()
         if p.len() > 2 && p.starts_with("./") && !p.contains("__BLOOD_EXIT__") {
             files.push(p[2..p.len()].clone())
         }
     }
     files
+}
+
+// Git 视图：status/diff/log/branch/pull/push/commit，全部经 git CLI，输出截断。
+pub fn git_action(workspace: str, action: str, arg: str) -> str needs { std.sys.Process } {
+    let cmd_text = match action {
+        "status" => "git status --short --branch 2>&1; echo ---; git diff --stat 2>&1 | tail -20"
+        "diff" => if arg.len() > 0 { "git diff -- '${arg}' 2>&1 | head -400" } else { "git diff 2>&1 | head -400" }
+        "log" => "git log --oneline -20 2>&1"
+        "branch" => "git branch -a 2>&1 | head -50"
+        "pull" => "git pull --ff-only 2>&1 | tail -20"
+        "push" => "git push 2>&1 | tail -20"
+        "commit" => "git add -A && git commit -m '${arg}' 2>&1 | tail -20"
+        _ => "git status --short --branch 2>&1"
+    }
+    sh(workspace, cmd_text, 60000000000)
+}
+
+// 终端：每条命令在持久 cwd 里跑（cd 单独记账），输出回显；非 PTY 全屏程序不支持。
+pub fn terminal_run(workspace: str, cwd: str, cmd_text: str) -> (str, str) needs { std.sys.Process } {
+    let here = if cwd.len() > 0 { cwd.clone() } else { workspace.clone() }
+    let trimmed = cmd_text.trim()
+    if trimmed == "cd" || trimmed.starts_with("cd ") {
+        let target = if trimmed.len() > 3 { trimmed[3..trimmed.len()].trim() } else { "~" }
+        let out = sh(here, "cd ${target} 2>&1 && pwd", 10000000000)
+        for line in out.lines() {
+            let p = line.trim()
+            if p.starts_with("/") { return ("${p}\n", p.clone()) }
+        }
+        return (out, here)
+    }
+    if trimmed == "clear" { return ("", here) }
+    (sh(here, cmd_text, 60000000000), here)
 }

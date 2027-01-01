@@ -1,7 +1,9 @@
 namespace blood_tree.engine
 
-// agent 循环（对照主版 internal/engine）：OpenAI 兼容 /chat/completions，
-// 普通 Thread 用 exec/read/edit，Super Tree 只用 tree_* 调度工具（无执行工具）。
+// agent 循环（对照主版 internal/engine）：OpenAI 兼容 /chat/completions 流式（SSE delta），
+// 普通 Thread：exec/read/write/edit/ls/find/grep + spawn/sub_list/sub_steer/sub_interrupt + ask_user；
+// SubThread 不再开子（同父 running ≤4）；Super Tree 四类工具（调度/观察/自己的/请示），无执行工具。
+// 异步：spawn_agent 拉起自进程 `run-agent <id>`，steer/打断经 kv 标志在迭代边界消费。
 
 @derive(std.Json)
 pub struct ToolCallFn { pub name: str, pub arguments: str = "{}" }
@@ -18,55 +20,343 @@ pub struct Choice { pub message: RespMsg }
 @derive(std.Json)
 pub struct ChatResp { pub choices: Vec<Choice> }
 
-pub fn tools_json(is_super: bool) -> str {
+@derive(std.Json)
+pub struct DeltaFn { pub name: str = "", pub arguments: str = "" }
+
+@derive(std.Json)
+pub struct DeltaCall { pub index: u64 = 0, pub id: str = "", pub function: DeltaFn = DeltaFn {} }
+
+@derive(std.Json)
+pub struct Delta { pub content: Option<str> = .None, pub tool_calls: Vec<DeltaCall> = [] }
+
+@derive(std.Json)
+pub struct StreamChoice { pub delta: Delta = Delta {} }
+
+@derive(std.Json)
+pub struct StreamChunk { pub choices: Vec<StreamChoice> = [] }
+
+pub struct ModelOut { pub content: str, pub calls: Vec<ToolCall>, pub error: str }
+
+fn tool_def(name: str, desc: str, props: str, required: str) -> str {
+    "{\"type\":\"function\",\"function\":{\"name\":\"${name}\",\"description\":\"${desc}\",\"parameters\":{\"type\":\"object\",\"properties\":{${props}},\"required\":[${required}]}}}"
+}
+
+fn s_prop(name: str) -> str { "\"${name}\":{\"type\":\"string\"}" }
+
+pub fn tools_json(is_super: bool, is_sub: bool) -> str {
+    let parts: Vec<str> = []
     if is_super {
-        "[{\"type\":\"function\",\"function\":{\"name\":\"tree_list\",\"description\":\"List all branches and threads\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},{\"type\":\"function\",\"function\":{\"name\":\"tree_create_branch\",\"description\":\"Create a branch\",\"parameters\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"name\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"tree_create_thread\",\"description\":\"Create a thread in a branch\",\"parameters\":{\"type\":\"object\",\"properties\":{\"branch_id\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"}},\"required\":[\"branch_id\",\"title\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"tree_send\",\"description\":\"Send a message to a thread and run its agent\",\"parameters\":{\"type\":\"object\",\"properties\":{\"thread_id\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"thread_id\",\"text\"]}}}]"
+        // 调度
+        parts.push(tool_def("tree_list", "List branches and threads with status", "", ""))
+        parts.push(tool_def("tree_create_branch", "Create a branch", "${s_prop("name")},${s_prop("path")}", "\"name\""))
+        parts.push(tool_def("tree_create_thread", "Create a thread in a branch", "${s_prop("branch_id")},${s_prop("title")}", "\"branch_id\",\"title\""))
+        parts.push(tool_def("tree_send", "Send a message to a thread and run its agent", "${s_prop("thread_id")},${s_prop("text")}", "\"thread_id\",\"text\""))
+        parts.push(tool_def("tree_rename_branch", "Rename a branch", "${s_prop("branch_id")},${s_prop("name")}", "\"branch_id\",\"name\""))
+        parts.push(tool_def("tree_rename_thread", "Rename a thread", "${s_prop("thread_id")},${s_prop("name")}", "\"thread_id\",\"name\""))
+        parts.push(tool_def("tree_archive", "Archive or unarchive a branch/thread (kind=branch|thread)", "${s_prop("kind")},${s_prop("id")},${s_prop("archived")}", "\"kind\",\"id\""))
+        parts.push(tool_def("tree_delete_branch", "Delete a branch; only after ask_user confirmation, pass confirm=yes", "${s_prop("branch_id")},${s_prop("confirm")}", "\"branch_id\""))
+        parts.push(tool_def("tree_delete_thread", "Delete a thread; only after ask_user confirmation, pass confirm=yes", "${s_prop("thread_id")},${s_prop("confirm")}", "\"thread_id\""))
+        parts.push(tool_def("tree_interrupt", "Interrupt a running thread", s_prop("thread_id"), "\"thread_id\""))
+        parts.push(tool_def("tree_pause", "Pause a running thread at next boundary", s_prop("thread_id"), "\"thread_id\""))
+        parts.push(tool_def("tree_resume", "Resume a paused thread", s_prop("thread_id"), "\"thread_id\""))
+        parts.push(tool_def("tree_sub_steer", "Steer a subthread with a message", "${s_prop("thread_id")},${s_prop("text")}", "\"thread_id\",\"text\""))
+        parts.push(tool_def("tree_sub_interrupt", "Interrupt a subthread", s_prop("thread_id"), "\"thread_id\""))
+        parts.push(tool_def("tree_set_model", "Set model override for a thread", "${s_prop("thread_id")},${s_prop("model")}", "\"thread_id\",\"model\""))
+        // 观察
+        parts.push(tool_def("tree_read", "Read recent messages of a thread", s_prop("thread_id"), "\"thread_id\""))
+        parts.push(tool_def("tree_search", "Search messages by keyword", s_prop("query"), "\"query\""))
+        parts.push(tool_def("tree_inbox", "List inbox items (done/failed/needs decision)", "", ""))
+        parts.push(tool_def("tree_stats", "Counts of branches/threads/messages by status", "", ""))
+        // 自己的：记忆/日历
+        parts.push(tool_def("memory_save", "Save a long-term memory", s_prop("text"), "\"text\""))
+        parts.push(tool_def("memory_search", "Search long-term memories", s_prop("query"), "\"query\""))
+        parts.push(tool_def("memory_forget", "Forget a memory by id", s_prop("id"), "\"id\""))
+        parts.push(tool_def("calendar_add", "Add calendar event; when=YYYY-MM-DD HH:MM, repeat=daily|weekly or empty", "${s_prop("title")},${s_prop("when")},${s_prop("repeat")}", "\"title\",\"when\""))
+        parts.push(tool_def("calendar_list", "List calendar events", "", ""))
+        parts.push(tool_def("calendar_cancel", "Cancel a calendar event by id", s_prop("id"), "\"id\""))
     } else {
-        "[{\"type\":\"function\",\"function\":{\"name\":\"exec\",\"description\":\"Run a shell command in the workspace\",\"parameters\":{\"type\":\"object\",\"properties\":{\"cmd\":{\"type\":\"string\"}},\"required\":[\"cmd\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"Read a file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"edit\",\"description\":\"Replace old with new in a file; empty old writes whole file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"old\":{\"type\":\"string\"},\"new\":{\"type\":\"string\"}},\"required\":[\"path\",\"new\"]}}}]"
+        parts.push(tool_def("exec", "Run a shell command in the workspace", s_prop("cmd"), "\"cmd\""))
+        parts.push(tool_def("read", "Read a file", s_prop("path"), "\"path\""))
+        parts.push(tool_def("write", "Write whole file", "${s_prop("path")},${s_prop("content")}", "\"path\",\"content\""))
+        parts.push(tool_def("edit", "Replace old with new in a file; empty old writes whole file", "${s_prop("path")},${s_prop("old")},${s_prop("new")}", "\"path\",\"new\""))
+        parts.push(tool_def("ls", "List a directory", s_prop("path"), ""))
+        parts.push(tool_def("find", "Find files by name pattern", s_prop("pattern"), "\"pattern\""))
+        parts.push(tool_def("grep", "Grep text in workspace", s_prop("pattern"), "\"pattern\""))
+        if !is_sub {
+            parts.push(tool_def("spawn", "Delegate a task to a SubThread; returns its report when done or running note", "${s_prop("title")},${s_prop("task")}", "\"task\""))
+            parts.push(tool_def("sub_list", "List my SubThreads and their status", "", ""))
+            parts.push(tool_def("sub_steer", "Steer a running SubThread (consumed at next boundary)", "${s_prop("thread_id")},${s_prop("text")}", "\"thread_id\",\"text\""))
+            parts.push(tool_def("sub_interrupt", "Interrupt a SubThread", s_prop("thread_id"), "\"thread_id\""))
+        }
+    }
+    // 请示（两边都有）
+    parts.push(tool_def("ask_user", "Ask the user a question and pause until answered; choices is comma-separated options", "${s_prop("question")},${s_prop("choices")}", "\"question\""))
+    "[${std.text.join(parts, ",")}]"
+}
+
+pub fn spawn_agent(thread_id: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
+    if blood_tree.domain.cfg("BLOOD_TREE_SYNC", "") == "1" {
+        run_agent(thread_id, 0)
+        return
+    }
+    let exe = blood_tree.domain.cfg("BLOOD_TREE_EXE", "")
+    let script = if exe.len() > 0 {
+        "nohup '${exe}' run-agent ${thread_id} >> blood-tree-agent.log 2>&1 & echo spawned"
+    } else {
+        "E=$(readlink /proc/$$PPID/exe); case \"$$E\" in *blood-tree*) nohup \"$$E\" run-agent ${thread_id} >> blood-tree-agent.log 2>&1 & echo spawned;; *) echo sync;; esac"
+    }
+    let out = blood_tree.tools.tool_exec(".", script)
+    if !out.contains("spawned") {
+        run_agent(thread_id, 0)
     }
 }
 
-fn run_tool(workspace: str, name: str, args: str, depth: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, http.Client } {
+fn flag(thread_id: u64, name: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    blood_tree.domain.meta_get("${name}/${thread_id}") == "1"
+}
+
+pub fn set_flag(thread_id: u64, name: str, on: bool) needs { std.sys.Fs, std.sys.Clock } {
+    blood_tree.domain.meta_put("${name}/${thread_id}", if on { "1" } else { "0" })
+}
+
+fn thread_of(state: blood_tree.domain.State, id: u64) -> Option<blood_tree.domain.Thread> {
+    for t in state.threads {
+        if t.id == id { return .Some(t.clone()) }
+    }
+    .None
+}
+
+fn last_assistant(state: blood_tree.domain.State, thread_id: u64) -> str {
+    let out = ""
+    for m in state.messages {
+        if m.thread_id == thread_id && m.role == "assistant" && m.text.len() > 0 { out = m.text.clone() }
+    }
+    out
+}
+
+fn run_tool(workspace: str, thread_id: u64, name: str, args: str, depth: u64) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
     match name {
         "exec" => blood_tree.tools.tool_exec(workspace, blood_tree.tools.arg_str(args, "cmd"))
         "read" => blood_tree.tools.tool_read(workspace, blood_tree.tools.arg_str(args, "path"))
+        "write" => blood_tree.tools.tool_write(workspace, blood_tree.tools.arg_str(args, "path"), blood_tree.tools.arg_str(args, "content"))
         "edit" => blood_tree.tools.tool_edit(workspace, blood_tree.tools.arg_str(args, "path"), blood_tree.tools.arg_str(args, "old"), blood_tree.tools.arg_str(args, "new"))
+        "ls" => blood_tree.tools.tool_ls(workspace, blood_tree.tools.arg_str(args, "path"))
+        "find" => blood_tree.tools.tool_find(workspace, blood_tree.tools.arg_str(args, "pattern"))
+        "grep" => blood_tree.tools.tool_grep(workspace, blood_tree.tools.arg_str(args, "pattern"))
+        "spawn" => {
+            let state = blood_tree.domain.load_state()
+            let parent = thread_of(state, thread_id)
+            if parent is .None { return "spawn: parent not found" }
+            let p = parent ?? return "spawn: parent not found"
+            if p.parent_id != 0 { return "spawn refused: SubThread cannot spawn (three layers locked)" }
+            let running: u64 = 0
+            for t in state.threads {
+                if t.parent_id == thread_id && t.status == "running" { running = running + 1 }
+            }
+            if running >= 4 { return "spawn refused: 4 SubThreads already running" }
+            let title = blood_tree.tools.arg_str(args, "title")
+            let id = blood_tree.domain.alloc_id()
+            blood_tree.domain.put_thread(blood_tree.domain.Thread { id: id, branch_id: p.branch_id, title: if title.len() > 0 { title } else { "SubThread" }, kind: "sub", parent_id: thread_id, status: "running" })
+            blood_tree.domain.append_message(id, "user", blood_tree.tools.arg_str(args, "task"), "", "")
+            blood_tree.domain.append_event("spawn", id, "parent ${thread_id}")
+            if blood_tree.domain.cfg("BLOOD_TREE_SYNC", "") == "1" || depth >= 1 {
+                run_agent(id, depth + 1)
+                let after = blood_tree.domain.load_state()
+                "SubThread #${id} report:\n${blood_tree.domain.trunc(last_assistant(after, id), 4000)}"
+            } else {
+                spawn_agent(id)
+                "SubThread #${id} spawned and running; check sub_list, steer with sub_steer. Its completion will be reported in inbox."
+            }
+        }
+        "sub_list" => {
+            let s = blood_tree.domain.load_state()
+            let out = ""
+            for t in s.threads {
+                if t.parent_id == thread_id { out.push("#${t.id} ${t.title} [${t.status}]${if t.archived { " archived" } else { "" }}\n") }
+            }
+            if out.len() == 0 { "no SubThreads" } else { out }
+        }
+        "sub_steer" | "tree_sub_steer" => {
+            let tid = blood_tree.tools.arg_u64(args, "thread_id")
+            blood_tree.domain.append_message(tid, "user", "[steer] ${blood_tree.tools.arg_str(args, "text")}", "", "")
+            let s = blood_tree.domain.load_state()
+            if thread_of(s, tid) is .Some(t) {
+                if t.status != "running" { spawn_agent(tid) }
+            }
+            "steered #${tid}"
+        }
+        "sub_interrupt" | "tree_sub_interrupt" | "tree_interrupt" => {
+            let tid = blood_tree.tools.arg_u64(args, "thread_id")
+            set_flag(tid, "interrupt", true)
+            "interrupt sent to #${tid} (takes effect at next boundary)"
+        }
+        "tree_pause" => {
+            let tid = blood_tree.tools.arg_u64(args, "thread_id")
+            set_flag(tid, "pause", true)
+            "pause sent to #${tid}"
+        }
+        "tree_resume" => {
+            let tid = blood_tree.tools.arg_u64(args, "thread_id")
+            set_flag(tid, "pause", false)
+            set_flag(tid, "interrupt", false)
+            spawn_agent(tid)
+            "resumed #${tid}"
+        }
         "tree_list" => {
             let s = blood_tree.domain.load_state()
             let out = "Branches:\n"
-            for b in s.branches { out.push("#${b.id} ${b.name} (${b.path})\n") }
+            for b in s.branches { out.push("#${b.id} ${b.name} (${b.path})${if b.archived { " [archived]" } else { "" }}\n") }
             out.push("Threads:\n")
-            for t in s.threads { out.push("#${t.id} [branch ${t.branch_id}] ${t.title} (${t.kind})\n") }
+            for t in s.threads { out.push("#${t.id} [branch ${t.branch_id}] ${t.title} (${t.kind}) [${t.status}]${if t.parent_id != 0 { " parent #${t.parent_id}" } else { "" }}${if t.archived { " [archived]" } else { "" }}\n") }
             out
         }
         "tree_create_branch" => {
             let id = blood_tree.domain.alloc_id()
             blood_tree.domain.put_branch(blood_tree.domain.Branch { id: id, name: blood_tree.tools.arg_str(args, "name"), path: blood_tree.tools.arg_str(args, "path") })
+            blood_tree.domain.append_event("branch", 0, "${id}")
             "created branch #${id}"
         }
         "tree_create_thread" => {
-            let bid = std.num.parse_u64(blood_tree.tools.arg_str(args, "branch_id")) catch { _ => 0 }
+            let bid = blood_tree.tools.arg_u64(args, "branch_id")
             let id = blood_tree.domain.alloc_id()
             blood_tree.domain.put_thread(blood_tree.domain.Thread { id: id, branch_id: bid, title: blood_tree.tools.arg_str(args, "title"), kind: "thread" })
+            blood_tree.domain.append_event("thread", id, "created")
             "created thread #${id}"
         }
         "tree_send" => {
-            if depth >= 1 { return "tree_send depth limit" }
-            let tid = std.num.parse_u64(blood_tree.tools.arg_str(args, "thread_id")) catch { _ => 0 }
+            let tid = blood_tree.tools.arg_u64(args, "thread_id")
             if tid == 0 { return "tree_send needs thread_id" }
             blood_tree.domain.append_message(tid, "user", blood_tree.tools.arg_str(args, "text"), "", "")
-            run_agent(tid, depth + 1)
-            "sent to thread #${tid} and ran its agent turn"
+            spawn_agent(tid)
+            "sent to thread #${tid}; agent running (watch inbox/tree_read)"
         }
+        "tree_rename_branch" => { blood_tree.domain.rename(blood_tree.tools.arg_u64(args, "branch_id"), "branch", blood_tree.tools.arg_str(args, "name")); "renamed" }
+        "tree_rename_thread" => { blood_tree.domain.rename(blood_tree.tools.arg_u64(args, "thread_id"), "thread", blood_tree.tools.arg_str(args, "name")); "renamed" }
+        "tree_archive" => {
+            let kind = blood_tree.tools.arg_str(args, "kind")
+            let id = blood_tree.tools.arg_u64(args, "id")
+            let archived = blood_tree.tools.arg_str(args, "archived") != "false"
+            if kind == "branch" { blood_tree.domain.archive_branch(id, archived) } else { blood_tree.domain.archive_thread(id, archived) }
+            "archived=${archived} ${kind} #${id}"
+        }
+        "tree_delete_branch" => {
+            if blood_tree.tools.arg_str(args, "confirm") != "yes" { return "refused: ask_user for confirmation first, then pass confirm=yes" }
+            blood_tree.domain.delete_branch(blood_tree.tools.arg_u64(args, "branch_id"))
+            "deleted branch"
+        }
+        "tree_delete_thread" => {
+            if blood_tree.tools.arg_str(args, "confirm") != "yes" { return "refused: ask_user for confirmation first, then pass confirm=yes" }
+            blood_tree.domain.delete_thread(blood_tree.tools.arg_u64(args, "thread_id"))
+            "deleted thread"
+        }
+        "tree_set_model" => {
+            let tid = blood_tree.tools.arg_u64(args, "thread_id")
+            let s = blood_tree.domain.load_state()
+            if thread_of(s, tid) is .Some(t) {
+                blood_tree.domain.put_thread(blood_tree.domain.Thread { id: t.id, branch_id: t.branch_id, title: t.title.clone(), kind: t.kind.clone(), parent_id: t.parent_id, archived: t.archived, status: t.status.clone(), model: blood_tree.tools.arg_str(args, "model") })
+            }
+            "model set for #${tid}"
+        }
+        "tree_read" => {
+            let tid = blood_tree.tools.arg_u64(args, "thread_id")
+            let s = blood_tree.domain.load_state()
+            let out = ""
+            let count: u64 = 0
+            for m in s.messages {
+                if m.thread_id == tid { count = count + 1 }
+            }
+            let skip = if count > 20 { count - 20 } else { 0 }
+            let seen: u64 = 0
+            for m in s.messages {
+                if m.thread_id != tid { continue }
+                seen = seen + 1
+                if seen <= skip { continue }
+                out.push("[${m.role}] ${blood_tree.domain.trunc(m.text, 600)}\n")
+            }
+            if out.len() == 0 { "thread #${tid} has no messages" } else { blood_tree.domain.trunc(out, 8000) }
+        }
+        "tree_search" => {
+            let q = blood_tree.tools.arg_str(args, "query")
+            let s = blood_tree.domain.load_state()
+            let out = ""
+            let hits: u64 = 0
+            for m in s.messages {
+                if hits >= 20 { break }
+                if m.text.contains(q) {
+                    hits = hits + 1
+                    out.push("thread #${m.thread_id} [${m.role}] ${blood_tree.domain.trunc(m.text, 300)}\n")
+                }
+            }
+            if hits == 0 { "no hits for ${q}" } else { out }
+        }
+        "tree_inbox" => {
+            let s = blood_tree.domain.load_state()
+            let out = ""
+            for i in s.inbox {
+                out.push("#${i.id} [${i.kind}] thread #${i.thread_id} ${i.text}${if i.read { "" } else { " (unread)" }}\n")
+            }
+            if out.len() == 0 { "inbox empty" } else { blood_tree.domain.trunc(out, 6000) }
+        }
+        "tree_stats" => {
+            let s = blood_tree.domain.load_state()
+            let running: u64 = 0
+            let needs: u64 = 0
+            let archived: u64 = 0
+            for t in s.threads {
+                if t.status == "running" { running = running + 1 }
+                if t.status == "needs_user" { needs = needs + 1 }
+                if t.archived { archived = archived + 1 }
+            }
+            "branches=${s.branches.len()} threads=${s.threads.len()} messages=${s.messages.len()} running=${running} needs_user=${needs} archived=${archived} inbox=${s.inbox.len()} memories=${s.memories.len()} calendar=${s.calendar.len()}"
+        }
+        "memory_save" => {
+            let s = blood_tree.domain.load_state()
+            if s.memories.len() >= blood_tree.domain.MAX_MEMORY { return "memory full (${blood_tree.domain.MAX_MEMORY} cap); forget something first" }
+            let id = blood_tree.domain.alloc_id()
+            blood_tree.domain.put_memory(blood_tree.domain.Memory { id: id, text: blood_tree.tools.arg_str(args, "text") })
+            "saved memory #${id}"
+        }
+        "memory_search" => {
+            let q = blood_tree.tools.arg_str(args, "query")
+            let s = blood_tree.domain.load_state()
+            let out = ""
+            for m in s.memories {
+                if q.len() == 0 || m.text.contains(q) { out.push("#${m.id} ${m.text}\n") }
+            }
+            if out.len() == 0 { "no memories match" } else { blood_tree.domain.trunc(out, 6000) }
+        }
+        "memory_forget" => { blood_tree.domain.delete_memory(blood_tree.tools.arg_u64(args, "id")); "forgotten" }
+        "calendar_add" => {
+            let s = blood_tree.domain.load_state()
+            if s.calendar.len() >= blood_tree.domain.MAX_CALENDAR { return "calendar full (${blood_tree.domain.MAX_CALENDAR} cap)" }
+            let id = blood_tree.domain.alloc_id()
+            blood_tree.domain.put_cal(blood_tree.domain.CalEvent { id: id, title: blood_tree.tools.arg_str(args, "title"), when: blood_tree.tools.arg_str(args, "when"), repeat: blood_tree.tools.arg_str(args, "repeat") })
+            "calendar #${id} at ${blood_tree.tools.arg_str(args, "when")}"
+        }
+        "calendar_list" => {
+            let s = blood_tree.domain.load_state()
+            let out = ""
+            for c in s.calendar { out.push("#${c.id} ${c.when} ${c.title}${if c.repeat.len() > 0 { " (${c.repeat})" } else { "" }}${if c.fired { " [fired]" } else { "" }}\n") }
+            if out.len() == 0 { "calendar empty" } else { out }
+        }
+        "calendar_cancel" => { blood_tree.domain.delete_cal(blood_tree.tools.arg_u64(args, "id")); "cancelled" }
         _ => "unknown tool: ${name}"
     }
 }
 
 fn history_json(state: blood_tree.domain.State, thread_id: u64, is_super: bool) -> str {
     let sys = if is_super {
-        "You are Super Tree, the coordinator of Tree. You manage branches and threads with tree_* tools only; you have no exec/read/edit blood_tree.tools. Reply in the user's language, briefly."
+        let base = "You are Super Tree, the coordinator (canopy) of Tree. Manage branches/threads/subthreads with tree_* tools; memory/calendar are your own; ask_user when a decision is the user's. You have no exec/read/edit tools. Delete only after ask_user confirmation. Reply in the user's language, briefly."
+        let mem = ""
+        let n: u64 = 0
+        for m in state.memories {
+            if n >= 200 { break }
+            n = n + 1
+            mem.push("\n- ${m.text}")
+        }
+        if mem.len() > 0 { "${base}\nLong-term memories:${mem}" } else { base }
     } else {
-        "You are Tree, a coding agent in a document-flow thread. Use exec/read/edit tools to do the work, then report briefly in the user's language."
+        "You are Tree, a coding agent in a document-flow thread. Use tools to do the work (spawn SubThreads for parallel subtasks, ask_user when blocked on a user decision), then report briefly in the user's language."
     }
     let out = "[{\"role\":\"system\",\"content\":\"${blood_tree.domain.esc(sys)}\"}"
     for m in state.messages {
@@ -75,6 +365,8 @@ fn history_json(state: blood_tree.domain.State, thread_id: u64, is_super: bool) 
             out.push(",{\"role\":\"tool\",\"tool_call_id\":\"${blood_tree.domain.esc(m.tool_call_id)}\",\"content\":\"${blood_tree.domain.esc(m.text)}\"}")
         } else if m.tool_calls.len() > 0 {
             out.push(",{\"role\":\"assistant\",\"content\":\"${blood_tree.domain.esc(m.text)}\",\"tool_calls\":${m.tool_calls}}")
+        } else if m.role == "system" {
+            out.push(",{\"role\":\"user\",\"content\":\"${blood_tree.domain.esc(m.text)}\"}")
         } else {
             out.push(",{\"role\":\"${m.role}\",\"content\":\"${blood_tree.domain.esc(m.text)}\"}")
         }
@@ -83,73 +375,186 @@ fn history_json(state: blood_tree.domain.State, thread_id: u64, is_super: bool) 
     out
 }
 
-fn call_model(body: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, http.Client } {
-    let base = blood_tree.domain.cfg("BLOOD_TREE_BASE_URL", "https://api.openai.com/v1")
-    let key = blood_tree.domain.cfg("BLOOD_TREE_API_KEY", "")
+// 流式模型调用：stream=true，逐 chunk 解析 SSE delta，content 碎片经事件日志推给前端；
+// 非 SSE 响应（部分网关/mock）回退整包 JSON 解析。
+fn call_model_stream(thread_id: u64, body: str) -> ModelOut needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let base = blood_tree.domain.eff_cfg("BLOOD_TREE_BASE_URL", "https://api.openai.com/v1")
+    let key = blood_tree.domain.eff_cfg("BLOOD_TREE_API_KEY", "")
     let req = http.ClientRequest.post("${base}/chat/completions")
-    let req2 = req.with_bearer(key) catch { _ => return .None }
+    let req2 = req.with_bearer(key) catch { _ => return ModelOut { content: "", calls: [], error: "bad api key header" } }
     let req3 = req2.with_json_body(body)
-    let resp = http.Client.execute(req3) catch { e => { std.sys.Stdio.eprintln("model call failed: ${e.describe()}"); return .None } }
-    let text = resp.text() catch { _ => return .None }
-    if resp.status >= 400 {
-        std.sys.Stdio.eprintln("model http ${resp.status}: ${blood_tree.domain.trunc(text, 500)}")
-        return .Some("{\"error\":\"model http ${resp.status}\"}")
+    let opened = http.Client.open(req3) catch { e => return ModelOut { content: "", calls: [], error: "model call failed: ${e.describe()}" } }
+    let (status, headers, body_handle) = http.OpenedResponse.into_parts(move opened)
+    let _ = headers
+    let content = ""
+    let calls: Vec<ToolCall> = []
+    let raw_all = ""
+    let pending = ""
+    loop {
+        let chunk = http.Client.read_body(mut body_handle, 8192) catch { e => { http.Client.close_body_quiet(move body_handle); return ModelOut { content: content, calls: calls, error: "stream read failed: ${e.describe()}" } } }
+        let text = std.text.from_utf8(chunk.data.clone()) catch { _ => "" }
+        raw_all.push(text.clone())
+        pending.push(text)
+        // 逐行消费 SSE
+        loop {
+            let nl = pending.find("\n") catch { _ => break }
+            let line = pending[0..nl].trim()
+            pending = pending[nl + 1..pending.len()].clone()
+            if !line.starts_with("data:") { continue }
+            let payload = line[5..line.len()].trim()
+            if payload == "[DONE]" || payload.len() == 0 { continue }
+            let parsed = std.json.decode<StreamChunk>(payload) catch { _ => continue }
+            for choice in parsed.choices {
+                if choice.delta.content is .Some(frag) {
+                    if frag.len() > 0 {
+                        content.push(frag.clone())
+                        blood_tree.domain.append_event("delta", thread_id, frag)
+                    }
+                }
+                for dc in choice.delta.tool_calls {
+                    loop (i: u64 = calls.len()) {
+                        if i > dc.index { break }
+                        calls.push(ToolCall { id: "", function: ToolCallFn { name: "", arguments: "" } })
+                        continue(i + 1)
+                    }
+                    let cur = calls[dc.index].clone()
+                    calls[dc.index] = ToolCall {
+                        id: if dc.id.len() > 0 { dc.id.clone() } else { cur.id.clone() },
+                        function: ToolCallFn {
+                            name: if dc.function.name.len() > 0 { dc.function.name.clone() } else { cur.function.name.clone() },
+                            arguments: "${cur.function.arguments}${dc.function.arguments}",
+                        },
+                    }
+                }
+            }
+        }
+        if chunk.done { break }
     }
-    .Some(text)
+    http.Client.close_body_quiet(move body_handle)
+    if status >= 400 {
+        return ModelOut { content: "", calls: [], error: "model http ${status}: ${blood_tree.domain.trunc(raw_all, 400)}" }
+    }
+    if content.len() == 0 && calls.len() == 0 {
+        // 非流式回退
+        let resp = std.json.decode<ChatResp>(raw_all) catch { _ => return ModelOut { content: "", calls: [], error: "model response parse failed: ${blood_tree.domain.trunc(raw_all, 300)}" } }
+        if resp.choices.len() == 0 { return ModelOut { content: "", calls: [], error: "model empty response" } }
+        let msg = resp.choices[0].message.clone()
+        return ModelOut { content: msg.content ?? "", calls: msg.tool_calls, error: "" }
+    }
+    // 清掉占位空调用
+    let real: Vec<ToolCall> = []
+    for c in calls {
+        if c.function.name.len() > 0 {
+            real.push(ToolCall { id: if c.id.len() > 0 { c.id.clone() } else { "call_${real.len()}" }, function: c.function.clone() })
+        }
+    }
+    ModelOut { content: content, calls: real, error: "" }
 }
 
-pub fn run_agent(thread_id: u64, depth: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, http.Client } {
+pub fn run_agent(thread_id: u64, depth: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
     let state0 = blood_tree.domain.load_state()
-    let is_super = false
-    for t in state0.threads {
-        if t.id == thread_id && t.kind == "super" { is_super = true }
-    }
+    let me = thread_of(state0, thread_id)
+    if me is .None { return }
+    let my = me ?? return
+    let is_super = my.kind == "super"
+    let is_sub = my.parent_id != 0
     let workspace = blood_tree.domain.workspace_for(state0, thread_id)
-    if blood_tree.domain.cfg("BLOOD_TREE_API_KEY", "").len() == 0 {
-        blood_tree.domain.append_message(thread_id, "assistant", "（未配置模型：设置环境变量 BLOOD_TREE_API_KEY / BLOOD_TREE_BASE_URL / BLOOD_TREE_MODEL，或写 blood-tree.env 后重启，agent 循环即可工作。）", "", "")
+    if blood_tree.domain.eff_cfg("BLOOD_TREE_API_KEY", "").len() == 0 {
+        blood_tree.domain.append_message(thread_id, "assistant", "（未配置模型：在设置页填供应商 Base URL / API Key / 模型，或设置 BLOOD_TREE_API_KEY 等环境变量，agent 循环即可工作。）", "", "")
+        blood_tree.domain.set_thread_status(thread_id, "idle")
         return
     }
-    let model = blood_tree.domain.cfg("BLOOD_TREE_MODEL", "gpt-4o-mini")
+    let model = if my.model.len() > 0 { my.model.clone() } else { blood_tree.domain.eff_cfg("BLOOD_TREE_MODEL", "gpt-4o-mini") }
+    blood_tree.domain.set_thread_status(thread_id, "running")
     loop (round: u64 = 0) {
-        if round >= 8 {
-            blood_tree.domain.append_message(thread_id, "assistant", "（agent 循环达到 8 轮上限，先停在这里。）", "", "")
+        if flag(thread_id, "interrupt") {
+            set_flag(thread_id, "interrupt", false)
+            blood_tree.domain.append_message(thread_id, "assistant", "（已打断。）", "", "")
+            blood_tree.domain.set_thread_status(thread_id, "interrupted")
+            blood_tree.domain.push_inbox(thread_id, "interrupted", "${my.title} 已打断")
+            break
+        }
+        if flag(thread_id, "pause") {
+            blood_tree.domain.set_thread_status(thread_id, "paused")
+            blood_tree.domain.push_inbox(thread_id, "paused", "${my.title} 已暂停")
+            break
+        }
+        if round >= 16 {
+            blood_tree.domain.append_message(thread_id, "assistant", "（agent 循环达到 16 轮上限，先停在这里。）", "", "")
+            blood_tree.domain.set_thread_status(thread_id, "done")
+            blood_tree.domain.push_inbox(thread_id, "done", "${my.title} 达到轮次上限")
             break
         }
         let state = blood_tree.domain.load_state()
-        let body = "{\"model\":\"${blood_tree.domain.esc(model)}\",\"messages\":${history_json(state, thread_id, is_super)},\"tools\":${tools_json(is_super)}}"
-        let raw = call_model(body)
-        if raw is .None {
-            blood_tree.domain.append_message(thread_id, "assistant", "（模型调用失败，看服务端日志。）", "", "")
+        let body = "{\"model\":\"${blood_tree.domain.esc(model)}\",\"stream\":true,\"messages\":${history_json(state, thread_id, is_super)},\"tools\":${tools_json(is_super, is_sub)}}"
+        let out = call_model_stream(thread_id, body)
+        if out.error.len() > 0 {
+            blood_tree.domain.append_message(thread_id, "assistant", "（${out.error}）", "", "")
+            blood_tree.domain.set_thread_status(thread_id, "failed")
+            blood_tree.domain.push_inbox(thread_id, "failed", "${my.title}: ${blood_tree.domain.trunc(out.error, 200)}")
             break
         }
-        let resp = std.json.decode<ChatResp>(raw ?? "{}") catch { _ => { blood_tree.domain.append_message(thread_id, "assistant", "（模型响应解析失败：${blood_tree.domain.trunc(raw ?? "", 300)}）", "", ""); break } }
-        if resp.choices.len() == 0 {
-            blood_tree.domain.append_message(thread_id, "assistant", "（模型无响应：${blood_tree.domain.trunc(raw ?? "", 300)}）", "", "")
-            break
-        }
-        let msg = resp.choices[0].message.clone()
-        let content = msg.content ?? ""
-        if msg.tool_calls.len() == 0 {
-            blood_tree.domain.append_message(thread_id, "assistant", content, "", "")
+        if out.calls.len() == 0 {
+            blood_tree.domain.append_message(thread_id, "assistant", out.content, "", "")
+            blood_tree.domain.set_thread_status(thread_id, "done")
+            blood_tree.domain.push_inbox(thread_id, "done", "${my.title}: ${blood_tree.domain.trunc(out.content, 200)}")
+            if is_sub && my.parent_id != 0 {
+                blood_tree.domain.append_message(my.parent_id, "system", "[SubThread #${thread_id} ${my.title} 完成] ${blood_tree.domain.trunc(out.content, 2000)}", "", "")
+                blood_tree.domain.append_event("sub_done", my.parent_id, "${thread_id}")
+            }
             break
         }
         let calls_raw = "["
-        for i in 0..msg.tool_calls.len() {
-            let c = msg.tool_calls[i].clone()
+        for i in 0..out.calls.len() {
+            let c = out.calls[i].clone()
             if i > 0 { calls_raw.push(",") }
             calls_raw.push("{\"id\":\"${blood_tree.domain.esc(c.id)}\",\"type\":\"function\",\"function\":{\"name\":\"${blood_tree.domain.esc(c.function.name)}\",\"arguments\":\"${blood_tree.domain.esc(c.function.arguments)}\"}}")
         }
         calls_raw.push("]")
-        blood_tree.domain.append_message(thread_id, "assistant", content, "", calls_raw)
-        for c in msg.tool_calls {
-            let result = run_tool(workspace, c.function.name, c.function.arguments, depth)
-            blood_tree.domain.append_message(thread_id, "tool", "${c.function.name}: ${result}", c.id, "")
+        blood_tree.domain.append_message(thread_id, "assistant", out.content, "", calls_raw)
+        let paused_for_ask = false
+        for c in out.calls {
+            if c.function.name == "ask_user" {
+                let ask_id = blood_tree.domain.alloc_id()
+                blood_tree.domain.put_ask(blood_tree.domain.Ask {
+                    id: ask_id,
+                    thread_id: thread_id,
+                    question: blood_tree.tools.arg_str(c.function.arguments, "question"),
+                    choices: blood_tree.tools.arg_str(c.function.arguments, "choices"),
+                    status: "open",
+                    tool_call_id: c.id.clone(),
+                })
+                blood_tree.domain.set_thread_status(thread_id, "needs_user")
+                blood_tree.domain.push_inbox(thread_id, "needs_user", blood_tree.tools.arg_str(c.function.arguments, "question"))
+                paused_for_ask = true
+            } else {
+                let result = run_tool(workspace, thread_id, c.function.name, c.function.arguments, depth)
+                blood_tree.domain.append_message(thread_id, "tool", "${c.function.name}: ${result}", c.id, "")
+            }
         }
+        if paused_for_ask { break }
         continue(round + 1)
     }
 }
 
+// 日历到期唤醒：到期条目进收件箱 + 给 Super Tree 一条系统消息并拉起它（repeat 顺延标记 fired）。
+pub fn check_calendar(now_text: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
+    let state = blood_tree.domain.load_state()
+    for c in state.calendar {
+        if !c.fired && c.when.len() > 0 && c.when <= now_text {
+            blood_tree.domain.put_cal(blood_tree.domain.CalEvent { id: c.id, title: c.title.clone(), when: c.when.clone(), repeat: c.repeat.clone(), fired: true })
+            let super_id = blood_tree.domain.ensure_super()
+            blood_tree.domain.push_inbox(super_id, "calendar", "日历到期：${c.title}（${c.when}）")
+            blood_tree.domain.append_message(super_id, "system", "[日历到期] ${c.title}（${c.when}${if c.repeat.len() > 0 { "，${c.repeat}" } else { "" }}）请处理。", "", "")
+            spawn_agent(super_id)
+        }
+    }
+}
+
 test "tools json differs for super" {
-    assert tools_json(true).contains("tree_list")
-    assert tools_json(false).contains("exec")
+    assert tools_json(true, false).contains("tree_list")
+    assert tools_json(true, false).contains("memory_save")
+    assert tools_json(false, false).contains("spawn")
+    assert !tools_json(false, true).contains("\"spawn\"")
+    assert tools_json(false, false).contains("ask_user")
 }

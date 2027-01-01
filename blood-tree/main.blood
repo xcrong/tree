@@ -3,8 +3,9 @@ namespace blood_tree
 // Blood Tree 复刻版入口（纯 web）：分层对照主版
 // domain（模型/存储/配置）· tools（执行工具）· engine（agent 循环）
 // transport（HTTP 路由）· web（页面/样式/脚本）
+// 子命令：无参=起服务；run-agent <thread_id>=异步 agent 子进程；--version=打印版本。
 
-layer App.Tree: http.App needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, http.Client } {
+layer App.Tree: http.App needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, http.Client } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         transport.routes(mut b)?
     }
@@ -16,6 +17,16 @@ layer App.Tree: http.App needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.s
 
 pub fn main() fails { std.sys.IoError, http.RouteConflict } {
     provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), App.Tree } {
+        let arg1 = std.sys.Env.arg(1) ?? ""
+        if arg1 == "--version" || arg1 == "version" {
+            std.sys.Stdio.eprintln(domain.VERSION)
+            return
+        }
+        if arg1 == "run-agent" {
+            let tid = std.num.parse_u64(std.sys.Env.arg(2) ?? "0") catch { _ => 0 }
+            if tid != 0 { engine.run_agent(tid, 0) }
+            return
+        }
         let port = std.num.parse_u64(domain.cfg("BLOOD_TREE_PORT", "8090")) catch { _ => 8090 }
         std.sys.Stdio.eprintln("Blood Tree on http://127.0.0.1:${port}/")
         http.serve(port.to_u16())?

@@ -1,8 +1,10 @@
 namespace blood_tree.domain
 
-// 配置：环境变量优先，其次 blood-tree.env 文件；不硬编码任何密钥。
+// 配置：环境变量 > 设置页落盘（kv settings）> blood-tree.env > 默认；不硬编码任何密钥。
 
-pub fn cfg(name: str, fallback: str) -> str needs { std.sys.Fs, std.sys.Env } {
+pub const VERSION: str = "blood-tree 0.2.0"
+
+pub fn cfg(name: str, fallback: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     if std.sys.Env.var(name) is .Some(v) {
         if v.len() > 0 { return v }
     }
@@ -14,4 +16,20 @@ pub fn cfg(name: str, fallback: str) -> str needs { std.sys.Fs, std.sys.Env } {
         }
     }
     fallback.clone()
+}
+
+// 有效配置：env 优先，其次设置页，再其次 env 文件/默认。
+pub fn eff_cfg(name: str, fallback: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if std.sys.Env.var(name) is .Some(v) {
+        if v.len() > 0 { return v }
+    }
+    let s = load_settings()
+    let from_settings = match name {
+        "BLOOD_TREE_API_KEY" => s.api_key.clone()
+        "BLOOD_TREE_BASE_URL" => s.base_url.clone()
+        "BLOOD_TREE_MODEL" => s.model.clone()
+        _ => ""
+    }
+    if from_settings.len() > 0 { return from_settings }
+    cfg(name, fallback)
 }
