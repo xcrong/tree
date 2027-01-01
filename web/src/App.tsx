@@ -725,6 +725,7 @@ export default function App() {
                 paused={selected?.status === "paused" || selected?.status === "suspended"}
                 resuming={resuming}
                 onResume={threadMutations.handleResume}
+                onLoadEarlier={selection.loadEarlier}
               />
             )}
           </div>

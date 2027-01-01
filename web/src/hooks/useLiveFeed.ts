@@ -346,9 +346,11 @@ export function useLiveFeed({
       // rev 对得上只说明「事件没漏」，不等于「本地消息正好是服务端的前缀」：
       // 经独立 inflight_changed 落盘的追加会让本地比服务端少几条，工具执行期间落过全量快照
       // 又会让本地多几条——两种都会把补丁贴错位置，所以还要求「载荷恰好是本地之后的尾部」。
-      const localMsgs = threadsRef.current.find((x) => x.id === tid)?.messages;
+      const localThread = threadsRef.current.find((x) => x.id === tid);
+      const localMsgs = localThread?.messages;
+      // 分页窗口下本地条数须加窗口偏移才是全量坐标（尾贴判定吃全量总条数）。
       const patchTailOK = canApplyAppendPatch(
-        localMsgs?.length,
+        localMsgs === undefined ? undefined : (localThread?.messagesFrom ?? 0) + localMsgs.length,
         parsed?.messages.length ?? 0,
         parsed?.total,
       );

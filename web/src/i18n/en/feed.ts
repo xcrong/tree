@@ -8,6 +8,7 @@ const dict: Record<string, string> = {
   "父 Thread": "Parent Thread",
   "子任务 运行中 {running} · 失败 {failed}": "Subtasks: {running} running · {failed} failed",
   "加载中": "Loading",
+  "加载更早的消息": "Load earlier messages",
   "加载中… · 要想富，先撸树": "Loading… · Chop trees to get rich",
   "回到父 Thread": "Back to parent Thread",
   "回到最新消息": "Jump to latest messages",

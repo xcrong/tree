@@ -50,6 +50,7 @@ export function mergeResidentSummary(local: Thread, summary: Thread, rev = local
   return {
     ...summary,
     messages: local.messages,
+    ...(local.messagesFrom !== undefined ? { messagesFrom: local.messagesFrom } : {}),
     ...(local.draft !== undefined ? { draft: local.draft } : {}),
     ...(local.wakeQueue !== undefined ? { wakeQueue: local.wakeQueue } : {}),
     ...(local.bgJobs !== undefined ? { bgJobs: local.bgJobs } : {}),
@@ -104,7 +105,7 @@ export function inflightCountPatch(
 // 已是摘要态原样返回，保引用供 React memo / applyResidentLimit 判无变化。
 export function stripThread(t: Thread): Thread {
   if (t.messages === undefined) return t;
-  return { ...t, messages: undefined, draft: undefined, pendingSteer: undefined, pendingAsk: undefined };
+  return { ...t, messages: undefined, messagesFrom: undefined, draft: undefined, pendingSteer: undefined, pendingAsk: undefined };
 }
 
 // 驻留上限：keep 集外的条目剥离为摘要态；集内原样。
@@ -126,13 +127,49 @@ export function applyResidentLimit(list: Thread[], keepIds: ReadonlySet<string> 
 //   集外剥离成摘要态（stripThread），并顺手按 LRU 把集外驻留条目一并剥离（applyResidentLimit）；
 // - upsert=true 仅给 SSE 首见/新建路径（列表里没有则追加）；补拉/回写默认只更新已在列条目，
 //   防异步响应落地时把已删 Thread 复活成幽灵。
+// 分页快照落地合并：新快照只带尾部窗口（messagesFrom>0）时，若本地已懒加载到更早
+// （本地偏移更小），保留本地前缀拼回完整窗口，不让一次补拉把已加载历史打回尾部。
+// 消息流 append-only，前缀下标稳定；本地前缀不够长（对不齐）则整份采用新窗口。
+export function mergePagedSnapshot(local: Thread | undefined, fresh: Thread): Thread {
+  const freshFrom = fresh.messagesFrom ?? 0;
+  if (!local?.messages || !fresh.messages || freshFrom === 0) return fresh;
+  const localFrom = local.messagesFrom ?? 0;
+  if (localFrom >= freshFrom) return fresh;
+  const keep = freshFrom - localFrom;
+  if (keep > local.messages.length) return fresh;
+  return {
+    ...fresh,
+    messages: [...local.messages.slice(0, keep), ...fresh.messages],
+    ...(localFrom > 0 ? { messagesFrom: localFrom } : { messagesFrom: undefined }),
+  };
+}
+
+// 懒加载更早一页拼回窗口头：page 窗口应恰好接在本地窗口之前（重叠部分裁掉）；
+// rev 保持本地（尾部版本未变），messageCount 取页回包真值。
+export function prependThreadPage(prev: Thread[], page: Thread): Thread[] {
+  const cur = prev.find((x) => x.id === page.id);
+  if (!cur?.messages || !page.messages) return prev;
+  const localFrom = cur.messagesFrom ?? 0;
+  const pageFrom = page.messagesFrom ?? 0;
+  if (localFrom === 0 || pageFrom >= localFrom) return prev;
+  const take = Math.min(page.messages.length, localFrom - pageFrom);
+  if (take <= 0) return prev;
+  const merged: Thread = {
+    ...cur,
+    messages: [...page.messages.slice(0, take), ...cur.messages],
+    ...(pageFrom > 0 ? { messagesFrom: pageFrom } : { messagesFrom: undefined }),
+    ...(page.messageCount !== undefined ? { messageCount: page.messageCount } : {}),
+  };
+  return prev.map((x) => (x.id === page.id ? merged : x));
+}
+
 export function landThreadFull(
   prev: Thread[],
   rawFull: Thread,
   opts: { keep: ReadonlySet<string>; upsert?: boolean },
 ): Thread[] {
   // 快照 status 原样落地：归档前状态已由后端落盘并在取消归档时还原，前端不再本地记忆覆盖。
-  const full = rawFull;
+  const full = mergePagedSnapshot(prev.find((x) => x.id === rawFull.id), rawFull);
   const next = opts.keep.has(full.id) ? full : stripThread(full);
   const cur = prev.find((x) => x.id === full.id);
   if (!cur) return opts.upsert ? applyResidentLimit([...prev, next], opts.keep) : prev;

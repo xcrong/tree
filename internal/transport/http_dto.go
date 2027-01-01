@@ -170,11 +170,15 @@ type messageDTO struct {
 // draft 为未发送输入草稿（TipTap Doc JSON 原样透传，空=无；列表摘要不带，只在全量里带）。
 type threadDTO struct {
 	threadSummaryDTO
-	Children []string        `json:"children"`
-	Messages []messageDTO    `json:"messages"`
-	Summary  string          `json:"summary"`
-	Verdict  string          `json:"verdict"`
-	Draft    json.RawMessage `json:"draft,omitempty"`
+	Children []string     `json:"children"`
+	Messages []messageDTO `json:"messages"`
+	// MessagesFrom 是 Messages[0] 在全量消息流中的下标（分页窗口偏移；0=从头）。
+	// HasMoreBefore 表示窗口之前还有更早轮次可懒加载。摘要 messageCount 恒为全量条数。
+	MessagesFrom  int             `json:"messagesFrom,omitempty"`
+	HasMoreBefore bool            `json:"hasMoreBefore,omitempty"`
+	Summary       string          `json:"summary"`
+	Verdict       string          `json:"verdict"`
+	Draft         json.RawMessage `json:"draft,omitempty"`
 	// 在途明细（空省略，只在全量里带）：排队等父空闲消费的回调 + 后台 exec 登记 + 跑中转向待注入队列。
 	WakeQueue    []wakeQueueItemDTO `json:"wakeQueue,omitempty"`
 	BgJobs       []bgJobDTO         `json:"bgJobs,omitempty"`
@@ -331,14 +335,83 @@ func toRecaps(recaps map[int]string) map[string]string {
 	return out
 }
 
-func toThread(t domain.Thread) threadDTO {
+// messagePage 是消息分页窗口 [from,to)（下标吃全量消息流）；零值=全量。
+type messagePage struct {
+	from, to int
+	paged    bool
+}
+
+// roundStarts 返回每轮（段）的起始下标，与前端 splitSegs 同口径：
+// 真用户发言切段，compact 单块消息不切段；首条非用户时 0 也是段首。
+func roundStarts(msgs []domain.Message) []int {
+	if len(msgs) == 0 {
+		return nil
+	}
+	isRoundHead := func(m domain.Message) bool {
+		if m.Role != "user" || len(m.Blocks) == 0 {
+			return m.Role == "user"
+		}
+		for _, b := range m.Blocks {
+			if b.Kind != "compact" {
+				return true
+			}
+		}
+		return false
+	}
+	starts := []int{0}
+	for i := 1; i < len(msgs); i++ {
+		if isRoundHead(msgs[i]) {
+			starts = append(starts, i)
+		}
+	}
+	return starts
+}
+
+// tailPage 取最近 rounds 轮的窗口；beforePage 取 before 下标之前最近 rounds 轮。
+func tailPage(msgs []domain.Message, rounds int) messagePage {
+	starts := roundStarts(msgs)
+	from := 0
+	if rounds < len(starts) {
+		from = starts[len(starts)-rounds]
+	}
+	return messagePage{from: from, to: len(msgs), paged: true}
+}
+
+func beforePage(msgs []domain.Message, before, rounds int) messagePage {
+	to := min(max(before, 0), len(msgs))
+	from := 0
+	var starts []int
+	for _, st := range roundStarts(msgs) {
+		if st < to {
+			starts = append(starts, st)
+		}
+	}
+	if rounds < len(starts) {
+		from = starts[len(starts)-rounds]
+	}
+	return messagePage{from: from, to: to, paged: true}
+}
+
+func (p messagePage) slice(msgs []domain.Message) []domain.Message {
+	if !p.paged {
+		return msgs
+	}
+	from := min(max(p.from, 0), len(msgs))
+	to := min(max(p.to, from), len(msgs))
+	return msgs[from:to]
+}
+
+func toThread(t domain.Thread) threadDTO { return toThreadPaged(t, messagePage{}) }
+
+func toThreadPaged(t domain.Thread, page messagePage) threadDTO {
 	children := t.Children
 	if children == nil {
 		children = []string{}
 	}
 	return threadDTO{
 		threadSummaryDTO: toThreadSummary(t),
-		Children:         children, Messages: toMessages(t.Messages),
+		Children:         children, Messages: toMessages(page.slice(t.Messages)),
+		MessagesFrom: page.from, HasMoreBefore: page.paged && page.from > 0,
 		Summary: t.Summary, Verdict: t.Verdict, Draft: draftJSON(t.Draft),
 		WakeQueue: toWakeQueue(t.WakeQueue), BgJobs: toBgJobs(t.BgJobs),
 		PendingSteer: toMessages(t.PendingSteer),
@@ -347,10 +420,13 @@ func toThread(t domain.Thread) threadDTO {
 	}
 }
 
-func toSubThread(st domain.SubThread) threadDTO {
+func toSubThread(st domain.SubThread) threadDTO { return toSubThreadPaged(st, messagePage{}) }
+
+func toSubThreadPaged(st domain.SubThread, page messagePage) threadDTO {
 	return threadDTO{
 		threadSummaryDTO: toSubThreadSummary(st),
-		Children:         []string{}, Messages: toMessages(st.Messages),
+		Children:         []string{}, Messages: toMessages(page.slice(st.Messages)),
+		MessagesFrom: page.from, HasMoreBefore: page.paged && page.from > 0,
 		Summary: st.Summary, Verdict: st.Verdict, Draft: draftJSON(st.Draft),
 		PendingSteer: toMessages(st.PendingSteer),
 		Recaps:       toRecaps(st.Recaps),

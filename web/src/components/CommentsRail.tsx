@@ -148,7 +148,7 @@ function CommentsRail({
         }
       }
       if (ay === null) {
-        // 段被窗口化卸载（DOM 无文本）时用 #seg-<seg> 壳 rect 近似；再退 lastKnown 缓存。
+        // 锚不在当前分页窗口（DOM 无文本）时用 #seg-<seg> 壳 rect 近似；再退 lastKnown 缓存。
         const seg = c.anchor.seg;
         const segEl = seg ? document.getElementById(`seg-${seg}`) : null;
         if (segEl) {

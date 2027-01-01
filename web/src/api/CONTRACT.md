@@ -13,7 +13,10 @@
 //   GET    /api/super -> Super Tree 单例总管 Thread 摘要（与 Branch threads 列表项同形：
 //     kind="super"、title="Super Tree"、branchId=""、workspaces=[]；启动无条件拉取并入 threads 并集，
 //     失败降级无置顶入口；其余端点 prompt/steer/ask/provider/draft/SSE 全复用普通 Thread）
-//   GET    /api/threads/{id} -> Thread/SubThread 全量（共用 th_ 序列，先主后子；不存在 404，存在但大字段/消息流懒载入失败 503 且不返回零值快照）
+//   GET    /api/threads/{id} -> Thread/SubThread（共用 th_ 序列，先主后子；不存在 404，存在但大字段/消息流懒载入失败 503 且不返回零值快照）
+//     消息分页：?tailRounds=N（1-100）只下发最近 N 轮，?before=<下标>&rounds=N 下发该下标之前最近 N 轮（向上滚动懒加载）；
+//     回包 messagesFrom=messages[0] 全量下标、hasMoreBefore=窗口前还有更早轮次，messageCount 恒全量条数；无参=全量。
+//     前端默认 tailRounds=15，批注锚在未加载分页时逐页 before 懒加载后定位。
 //   POST   /api/threads/{id}/fork {messageIndex} -> 201 Thread 全量（从该条 user 消息分叉出新主 Thread：
 //     历史只到该条之前，该条内容进新 Thread 的 draft 草稿待编辑，不自动发送）
 //   POST   /api/threads/{id}/prompt {blocks:[{kind,text?/imageId?}]} -> {taskId}（唯一图文入口，按序落盘）

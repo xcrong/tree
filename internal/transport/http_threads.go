@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/xcrong/tree/internal/apicontract"
@@ -17,16 +18,27 @@ import (
 // resolveThread 按 ID 取 Thread 或 SubThread 全量（共用 th_ 序列，先主后子）。
 // 存在但懒载入失败回读错（ErrStorage → 503），不存在回 ErrNotFound（404）。
 func (s *Server) resolveThread(id string) (threadDTO, error) {
+	return s.resolveThreadPaged(id, nil)
+}
+
+// resolveThreadPaged 同 resolveThread，但消息只下发分页窗口（pageOf 按全量消息算窗口；nil=全量）。
+func (s *Server) resolveThreadPaged(id string, pageOf func([]domain.Message) messagePage) (threadDTO, error) {
+	page := func(msgs []domain.Message) messagePage {
+		if pageOf == nil {
+			return messagePage{}
+		}
+		return pageOf(msgs)
+	}
 	t, err := s.eng.ReadThread(id)
 	if err == nil {
-		return toThread(t), nil
+		return toThreadPaged(t, page(t.Messages)), nil
 	}
 	if !errors.Is(err, apicontract.ErrNotFound) {
 		return threadDTO{}, err
 	}
 	st, serr := s.eng.ReadSubThread(id)
 	if serr == nil {
-		return toSubThread(st), nil
+		return toSubThreadPaged(st, page(st.Messages)), nil
 	}
 	if !errors.Is(serr, apicontract.ErrNotFound) {
 		return threadDTO{}, serr
@@ -347,11 +359,36 @@ func (s *Server) forkThread(w http.ResponseWriter, r *http.Request) {
 	writeSnapshot(w, http.StatusCreated, cur, toThread(forked))
 }
 
-// getThread 取 Thread 或 SubThread 全量（共用 th_ 序列，先主后子）。
+// getThread 取 Thread 或 SubThread（共用 th_ 序列，先主后子）。
+// 消息分页（可选）：?tailRounds=N 只下发最近 N 轮；?before=<下标>&rounds=N 下发该下标之前最近 N 轮
+// （向上滚动懒加载）。回包 messagesFrom/hasMoreBefore 标窗口位置，messageCount 恒全量。无参=全量。
 func (s *Server) getThread(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	q := r.URL.Query()
+	var pageOf func([]domain.Message) messagePage
+	parseRounds := func(raw string) (int, bool) {
+		n, err := strconv.Atoi(raw)
+		return n, err == nil && n >= 1 && n <= 100
+	}
+	switch {
+	case q.Has("tailRounds"):
+		rounds, ok := parseRounds(q.Get("tailRounds"))
+		if !ok {
+			writeErr(w, r, http.StatusBadRequest, fmt.Errorf("tailRounds 须为 1-100 的整数"))
+			return
+		}
+		pageOf = func(msgs []domain.Message) messagePage { return tailPage(msgs, rounds) }
+	case q.Has("before"):
+		before, err := strconv.Atoi(q.Get("before"))
+		rounds, ok := parseRounds(q.Get("rounds"))
+		if err != nil || before < 0 || !ok {
+			writeErr(w, r, http.StatusBadRequest, fmt.Errorf("before 须为非负整数且 rounds 为 1-100 的整数"))
+			return
+		}
+		pageOf = func(msgs []domain.Message) messagePage { return beforePage(msgs, before, rounds) }
+	}
 	cur := s.snapshotCursor()
-	dto, err := s.resolveThread(id)
+	dto, err := s.resolveThreadPaged(id, pageOf)
 	if err != nil {
 		writeErr(w, r, statusFor(err), err)
 		return

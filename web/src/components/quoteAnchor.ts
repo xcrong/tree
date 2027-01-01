@@ -253,8 +253,8 @@ function scrollRangeIntoView(range: Range): void {
 
 /**
  * 边注卡片点回源：锚已挂载即精确定位并滚入视口返回 "ok"；
- * 源段被窗口化卸载时先滚 #seg-<seg> 壳进视口触发挂载，返回 "pending"（调用方在 win.revision 变化后重试）；
- * 段不存在或已挂载但对不上原文返回 "missing"。
+ * 段在场但未挂载（旧窗口化残留口径）返回 "pending"；段不在当前分页窗口或对不上原文返回 "missing"
+ *（调用方逐页懒加载更早消息后重试）。
  */
 export function revealCommentSource(anchor: QuoteAnchor | undefined): RevealResult {
   if (!anchor?.lead) return "missing";

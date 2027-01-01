@@ -30,6 +30,13 @@
 .stream-empty { display: flex; flex-direction: column; gap: var(--tree-space-4); color: var(--tree-text-dim); font-size: var(--tree-font-md); padding: var(--tree-space-6) var(--tree-space-5); max-width: 860px; }
 .stream-empty p { margin: 0; }
 .stream-title { font-size: var(--tree-font-xl); font-weight: 700; letter-spacing: -0.015em; line-height: 1.35; margin: 0; padding-bottom: var(--tree-space-3); border-bottom: 2px solid var(--tree-px-grass); }
+.stream-title-row { display: flex; align-items: flex-start; gap: var(--tree-space-3); }
+.stream-title-row .stream-title { flex: 1; min-width: 0; }
+.comments-entry { flex-shrink: 0; margin-top: var(--tree-space-1); background: var(--tree-accent-soft-bg); border: 1px solid var(--tree-accent-soft-border); border-radius: 999px; color: var(--tree-accent); font-size: var(--tree-font-xs); line-height: 1.5; padding: var(--tree-space-1) var(--tree-space-3); cursor: pointer; }
+.comments-entry:hover { border-color: var(--tree-accent); }
+.load-earlier { align-self: center; background: none; border: 1px solid var(--tree-border); border-radius: 999px; color: var(--tree-text-dim); font-size: var(--tree-font-xs); line-height: 1.5; padding: var(--tree-space-1) var(--tree-space-3); cursor: pointer; }
+.load-earlier:hover:not(:disabled) { border-color: var(--tree-accent); color: var(--tree-accent); }
+.load-earlier:disabled { opacity: 0.45; cursor: not-allowed; }
  /* SubThread 回父快捷：置于流尾终态正文之后（阅读落点在底部，出口随读点走），窄屏标题截断不撑宽 */
 .parent-thread-back { align-self: flex-start; display: inline-flex; align-items: center; gap: var(--tree-space-1); max-width: 100%; background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); color: var(--tree-accent); font-size: var(--tree-font-sm); line-height: 1.5; padding: var(--tree-space-1) var(--tree-space-3); cursor: pointer; transition: background-color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease), color var(--tree-duration) var(--tree-ease); }
 .parent-thread-back-bottom { margin-top: var(--tree-space-3); }
@@ -38,15 +45,13 @@
 .sub-summary { font-size: var(--tree-font-xs); color: var(--tree-text-dim); line-height: 1.5; }
 .parent-thread-back:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
 .parent-thread-back-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* 段级真窗口化（见 hooks/useSegWindow）：离屏段内容整棵卸载，只留 .seg 轻壳按实测高度占位。
- * 这里不挂 content-visibility:auto / contain-intrinsic-size：被跳过时盒子按 remembered size（没渲染过
- * 就落 240px）算高，ResizeObserver 读到的「实测高」于是变成这份假的、整条流的总高也跟着忽大忽小；
- * 卸载这一步已经把离屏内容卸干净，再跳一次渲染没有收益。
- * IO/scrollIntoView/useScrollMemory 的锚点始终落在常驻 .seg 壳上。 */
+/* 段恒渲染不卸载（旧真窗口化卸载离屏段导致滚动跳动/Ctrl+F 失效/定位漂移，已退役）：
+ * 离屏绘制裁剪交 content-visibility:auto，contain-intrinsic-size:auto 让浏览器记住实测高；
+ * 长历史靠数据分页只加载最近轮次，DOM 量本身有界。 */
 /* 顶部留 14px padding 再用负 margin 抵掉布局位移：消息操作条（.msg-actions）浮出上沿 14px，
    旧 content-visibility 的 paint containment 会把它整颗裁掉；padding 把裁剪边抬到浮出量之上，
    负 margin 让视觉布局与原先逐像素一致（下方 .seg + .seg 的 margin 同样抵掉这 14px）。 */
-.seg { display: flex; flex-direction: column; gap: var(--tree-space-2); padding-top: 14px; margin-top: -14px; }
+.seg { display: flex; flex-direction: column; gap: var(--tree-space-2); padding-top: 14px; margin-top: -14px; content-visibility: auto; contain-intrinsic-size: auto 240px; }
 /* 轮次之间再让一步：.stream 的 gap(16) 之上多 8px，长 Thread 里"下一轮从哪开始"不靠色带也分得开；
    -14 抵掉下方 .seg 的 padding-top，净间距仍是 8px。 */
 .seg + .seg { margin-top: calc(var(--tree-space-2) - 14px); }

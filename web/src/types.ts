@@ -376,6 +376,9 @@ export interface Thread {
   children: string[];
   // undefined=摘要态（未拉全量）；[] 是已拉全量且空 Thread，两者可区分，避免把未加载误判为空历史。
   messages?: Message[];
+  // 分页窗口偏移：messages[0] 在全量消息流中的下标（缺失/0=从头已全量加载到首）。
+  // >0 表示更早轮次未加载，向上滚动懒加载补齐；fork/recap 等全局下标须加此偏移。
+  messagesFrom?: number;
   // 后端摘要恒带的全量消息条数（纯信息字段，工具结果增量落下后同步更新）；缺失=未知。
   messageCount?: number;
   // per-thread 状态版本（随 meta.json 持久化，后端重启不归零）：事件续传的版本守卫基准。

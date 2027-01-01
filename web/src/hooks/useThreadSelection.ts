@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import { getThread } from "../api/client";
-import { landThreadFull } from "../api/threads";
+import { getThread, getThreadBefore } from "../api/client";
+import { landThreadFull, prependThreadPage } from "../api/threads";
 import { log } from "../log";
 import type { Thread } from "../types";
 import { armCenterCard, takeEntryCard } from "./useScrollMemory";
@@ -122,5 +122,33 @@ export function useThreadSelection({
     [touchRecent, setSelectedThreadId, setSidebarOpen, selectedRef, threadsRef],
   );
 
-  return { switchingThreadId, handleSelectThread };
+  // 懒加载更早一页（分页窗口前移）：以当前 messagesFrom 为 before 拉上一页拼回窗口头。
+  // 在飞守卫防滚动连发；失败保留现状返回 false，下次上滚再试。
+  const earlierInFlightRef = useRef<Set<string>>(new Set());
+  const loadEarlier = useCallback(
+    async (id: string): Promise<boolean> => {
+      const cur = threadsRef.current.find((t) => t.id === id);
+      const before = cur?.messagesFrom ?? 0;
+      if (!cur?.messages || before <= 0 || earlierInFlightRef.current.has(id)) return false;
+      earlierInFlightRef.current.add(id);
+      try {
+        const page = await getThreadBefore(id, before);
+        let loaded = false;
+        setThreads((prev) => {
+          const next = prependThreadPage(prev, page);
+          loaded = next !== prev;
+          return next;
+        });
+        return loaded;
+      } catch (err) {
+        log.warn("app.load_earlier_failed", `懒加载更早消息失败 id=${id} before=${before}`, err);
+        return false;
+      } finally {
+        earlierInFlightRef.current.delete(id);
+      }
+    },
+    [threadsRef, setThreads],
+  );
+
+  return { switchingThreadId, handleSelectThread, loadEarlier };
 }

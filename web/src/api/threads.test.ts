@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Branch, Thread } from "../types";
-import { acceptSnapshot, applyResidentLimit, canApplyAppendPatch, displayOrder, mergeResidentSummary, neighborAfterArchive, neighborAfterDelete, partitionArchived, replaceThread, stripThread, upsertThread } from "./threads";
+import { acceptSnapshot, applyResidentLimit, canApplyAppendPatch, displayOrder, landThreadFull, mergePagedSnapshot, mergeResidentSummary, neighborAfterArchive, neighborAfterDelete, partitionArchived, prependThreadPage, replaceThread, stripThread, upsertThread } from "./threads";
 
 function thread(id: string, opts?: Partial<Thread>): Thread {
   return {
@@ -307,5 +307,41 @@ describe("pendingAsk 驻留合并/剥离", () => {
     const stripped = stripThread(full);
     expect(stripped.pendingAsk).toBeUndefined();
     expect(stripped.needsUser).toBe(true);
+  });
+});
+
+describe("消息分页窗口合并", () => {
+  const msg = (text: string) => ({ Role: "user" as const, Blocks: [{ Kind: "text" as const, Text: text, ToolID: "", Name: "", Args: "", IsErr: false }] });
+  const msgs = (n: number, from = 0) => Array.from({ length: n }, (_, i) => msg(`m${from + i}`));
+
+  test("尾部窗口快照落地保留已懒加载的更早前缀", () => {
+    const local = thread("th_1", { messages: msgs(10, 5), messagesFrom: 5, rev: 1 });
+    const fresh = thread("th_1", { messages: msgs(6, 10), messagesFrom: 10, rev: 2, messageCount: 16 });
+    const merged = mergePagedSnapshot(local, fresh);
+    expect(merged.messagesFrom).toBe(5);
+    expect(merged.messages).toHaveLength(11);
+    expect(merged.messages?.[0].Blocks[0].Text).toBe("m5");
+    expect(merged.messages?.[10].Blocks[0].Text).toBe("m15");
+  });
+
+  test("landThreadFull 分页快照不打回尾部窗口", () => {
+    const local = thread("th_1", { messages: msgs(10, 0), rev: 1 });
+    const fresh = thread("th_1", { messages: msgs(6, 10), messagesFrom: 10, rev: 2, messageCount: 16 });
+    const next = landThreadFull([local], fresh, { keep: new Set(["th_1"]) });
+    expect(next[0].messagesFrom).toBeUndefined();
+    expect(next[0].messages).toHaveLength(16);
+  });
+
+  test("prependThreadPage 拼回更早一页并前移窗口", () => {
+    const local = thread("th_1", { messages: msgs(5, 10), messagesFrom: 10, rev: 3, messageCount: 15 });
+    const page = thread("th_1", { messages: msgs(5, 5), messagesFrom: 5, rev: 3, messageCount: 15 });
+    const next = prependThreadPage([local], page);
+    expect(next[0].messagesFrom).toBe(5);
+    expect(next[0].messages).toHaveLength(10);
+    expect(next[0].messages?.[0].Blocks[0].Text).toBe("m5");
+    // 已到首或页不更早时原样返回
+    const head = thread("th_1", { messages: msgs(15, 0), rev: 3 });
+    const same = [head];
+    expect(prependThreadPage(same, page)).toBe(same);
   });
 });

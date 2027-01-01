@@ -275,6 +275,7 @@ export const SegView = memo(function SegView({
   onOpenThread,
   onFork,
   recaps,
+  messagesFrom = 0,
   pendingAsk,
   onAnswerAsk,
 }: {
@@ -286,8 +287,10 @@ export const SegView = memo(function SegView({
   onOpenThread: (id: string) => void;
   /** 用户消息操作条「从此处分叉」回调：传源 Thread ID 与该用户消息在 messages 中的下标。 */
   onFork?: (threadId: string, messageIndex: number) => void;
-  /** 轮末小结快照（键=消息下标十进制串），仅渲染落在本段范围内的小结。 */
+  /** 轮末小结快照（键=全量消息下标十进制串），仅渲染落在本段范围内的小结。 */
   recaps?: Record<string, string>;
+  /** 分页窗口偏移：本地下标 + messagesFrom = 全量下标（fork/recap 吃全量坐标）。 */
+  messagesFrom?: number;
   /** ask_user 待答问题（后端真值）：与卡片 callId 对位的那张可答，其余卡片只读留档。 */
   pendingAsk?: PendingAsk;
   onAnswerAsk?: (askId: string, answer: { optionIndex: number } | { freeText: string }) => Promise<void>;
@@ -303,7 +306,7 @@ export const SegView = memo(function SegView({
     ? Object.entries(recaps)
         .filter(([key, text]) => {
           const idx = Number(key);
-          return Number.isInteger(idx) && idx >= seg.start && idx < seg.end && typeof text === "string" && text.trim() !== "";
+          return Number.isInteger(idx) && idx >= seg.start + messagesFrom && idx < seg.end + messagesFrom && typeof text === "string" && text.trim() !== "";
         })
         .sort((a, b) => Number(a[0]) - Number(b[0]))
     : [];
@@ -323,7 +326,7 @@ export const SegView = memo(function SegView({
     const takeFork = (): (() => void) | undefined => {
       if (!onFork || forkAttached) return undefined;
       forkAttached = true;
-      return () => onFork(threadId, idx);
+      return () => onFork(threadId, idx + messagesFrom);
     };
     let band: ReactNode[] = [];
     let bandKey = "";

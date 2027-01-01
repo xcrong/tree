@@ -242,9 +242,21 @@ export function forkThread(id: string, messageIndex: number, idempotencyKey?: st
   }).then(mustThread);
 }
 
-// 取 Thread 或 SubThread 全量（共用 th_ 序列，先主后子）。
-export function getThread(id: string): Promise<Thread> {
-  return req<unknown>(`/api/threads/${encodeURIComponent(id)}`).then(mustThread);
+// 首屏/补拉只拉最近轮数（长 Thread/Super Tree 不再整包 MB 级下发）；更早轮次向上滚动懒加载。
+export const THREAD_TAIL_ROUNDS = 15;
+
+// 取 Thread 或 SubThread（共用 th_ 序列，先主后子）。默认只拉最近 THREAD_TAIL_ROUNDS 轮
+// （回包 messagesFrom 标窗口偏移）；full=true 拉全量（确需完整历史时显式声明）。
+export function getThread(id: string, opts?: { full?: boolean }): Promise<Thread> {
+  const qs = opts?.full ? "" : `?tailRounds=${THREAD_TAIL_ROUNDS}`;
+  return req<unknown>(`/api/threads/${encodeURIComponent(id)}${qs}`).then(mustThread);
+}
+
+// 懒加载更早一页：before=当前窗口起始下标（messagesFrom），回该下标之前最近 rounds 轮。
+export function getThreadBefore(id: string, before: number, rounds = THREAD_TAIL_ROUNDS): Promise<Thread> {
+  return req<unknown>(
+    `/api/threads/${encodeURIComponent(id)}?before=${before}&rounds=${rounds}`,
+  ).then(mustThread);
 }
 
 // Branch 下摘要列表：主+子摘要（含 messageCount，无 messages/children/summary/draft），前端长期持有形态。

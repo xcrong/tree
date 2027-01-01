@@ -1,9 +1,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { flushSync } from "react-dom";
 import type { Message, QuoteAnchor, Thread } from "../types";
 import { answerAsk, type PromptBlock } from "../api/client";
 import MessageNav from "./MessageNav";
 import CommentsRail from "./CommentsRail";
+import CommentsDrawer from "./CommentsDrawer";
 import { CommentsContext, type CommentsContextValue, type CommentsController } from "./CommentsContext";
 import { revealCommentSource, type RevealResult } from "./quoteAnchor";
 import { FOLLOW_GAP, isScrollRestoring, shouldShowBackToBottom, useFollowBottom } from "../hooks/useFollowBottom";
@@ -21,7 +21,6 @@ import QuoteSourceHighlight from "./QuoteSourceHighlight";
 import LiveMarkdown from "./LiveMarkdown";
 import PendingSteerBubbles from "./PendingSteerBubbles";
 import { EMPTY_LIVE_BUF, type LiveBuf } from "../hooks/liveBuf";
-import { useSegWindow, type SegWindow } from "../hooks/useSegWindow";
 import { Icon } from "./icons";
 import { useT } from "../i18n";
 import { showToast } from "../utils/toast";
@@ -92,22 +91,16 @@ function settleJumpTarget(scroller: HTMLElement, el: HTMLElement): void {
   requestAnimationFrame(step);
 }
 
-// 段壳常驻 DOM（锚点 #seg-*、IntersectionObserver、scrollIntoView 都依赖它），
-// 离屏时壳内为空、只按实测/估值高度占位；挂上时才渲染整棵 SegView。
-// 占位高度用 .seg 的 border-box 全高（含 padding-top:14px），卸载前后总高一致，不跳滚动位置。
+// 段壳常驻 DOM（锚点 #seg-*、scrollIntoView 依赖它）。段内容恒渲染、不再卸载：
+// 离屏渲染裁剪交给 CSS content-visibility:auto（见 stream.module.css .seg），
+// 滚动连续性与 Ctrl+F/定位不被窗口化卸载破坏；长历史靠数据分页只加载最近轮次。
 function SegShell({
   segKeyStr,
   hasAnchor,
-  mounted,
-  height,
-  shellRef,
   children,
 }: {
   segKeyStr: string;
   hasAnchor: boolean;
-  mounted: boolean;
-  height: number;
-  shellRef: (key: string) => (el: HTMLElement | null) => void;
   children: ReactNode;
 }) {
   return (
@@ -115,11 +108,9 @@ function SegShell({
       className={streamStyles.seg}
       id={hasAnchor ? `seg-${segKeyStr}` : undefined}
       data-seg-key={segKeyStr}
-      data-seg-mounted={mounted ? "1" : undefined}
-      ref={shellRef(segKeyStr)}
-      style={mounted ? undefined : { height }}
+      data-seg-mounted="1"
     >
-      {mounted ? children : null}
+      {children}
     </section>
   );
 }
@@ -133,7 +124,6 @@ const ThreadHistory = memo(function ThreadHistory({
   childrenById,
   onOpenThread,
   onFork,
-  win,
   onAnswerAsk,
 }: {
   thread: Thread;
@@ -141,7 +131,6 @@ const ThreadHistory = memo(function ThreadHistory({
   childrenById: Map<string, Thread>;
   onOpenThread: (id: string) => void;
   onFork?: (threadId: string, messageIndex: number) => void;
-  win: SegWindow;
   /** ask_user 回答回调（BlockStream 按 thread.id 稳定绑定）：成功后状态靠 SSE/快照收敛。 */
   onAnswerAsk?: (askId: string, answer: { optionIndex: number } | { freeText: string }) => Promise<void>;
 }) {
@@ -151,32 +140,23 @@ const ThreadHistory = memo(function ThreadHistory({
 
   return (
     <>
-      {segs.map((seg, i) => {
+      {segs.map((seg) => {
         const sk = segKey(msgs, seg);
-        const mounted = win.isMounted(sk, i === segs.length - 1);
         return (
-          <SegShell
-            key={sk}
-            segKeyStr={sk}
-            hasAnchor={seg.userIdx !== null}
-            mounted={mounted}
-            height={win.placeholderHeight(sk)}
-            shellRef={win.shellRef}
-          >
-            {mounted ? (
-              <SegView
-                msgs={msgs}
-                seg={seg}
-                dispatchSrc={dispatchSrc}
-                threadId={thread.id}
-                childrenById={childrenById}
-                onOpenThread={onOpenThread}
-                onFork={thread.parentThreadId ? undefined : onFork}
-                recaps={thread.recaps}
-                pendingAsk={thread.pendingAsk}
-                onAnswerAsk={onAnswerAsk}
-              />
-            ) : null}
+          <SegShell key={sk} segKeyStr={sk} hasAnchor={seg.userIdx !== null}>
+            <SegView
+              msgs={msgs}
+              seg={seg}
+              dispatchSrc={dispatchSrc}
+              threadId={thread.id}
+              childrenById={childrenById}
+              onOpenThread={onOpenThread}
+              onFork={thread.parentThreadId ? undefined : onFork}
+              recaps={thread.recaps}
+              messagesFrom={thread.messagesFrom ?? 0}
+              pendingAsk={thread.pendingAsk}
+              onAnswerAsk={onAnswerAsk}
+            />
           </SegShell>
         );
       })}
@@ -199,8 +179,7 @@ const ThreadHistory = memo(function ThreadHistory({
   a.onOpenThread === b.onOpenThread &&
   a.onFork === b.onFork &&
   a.onAnswerAsk === b.onAnswerAsk &&
-  a.win.threadId === b.win.threadId &&
-  a.win.revision === b.win.revision,
+  a.thread.messagesFrom === b.thread.messagesFrom,
 );
 
 // 历史去重（终态幽灵最后一道防线，不动 visible.ts 口径）：
@@ -313,6 +292,7 @@ export default function BlockStream({
   paused = false,
   resuming = false,
   onResume,
+  onLoadEarlier,
 }: {
   thread: Thread | undefined;
   /** SubThread 的父 Thread：有值时流尾出「回到父 Thread」快捷入口（阅读落点在底部）；顶层 Thread 恒 undefined。 */
@@ -339,6 +319,8 @@ export default function BlockStream({
   resuming?: boolean;
   /** 调后端 POST /api/threads/{id}/resume。 */
   onResume?: () => void;
+  /** 懒加载更早一页消息（分页窗口前移）；返回是否真的加载到了更早内容。 */
+  onLoadEarlier?: (threadId: string) => Promise<boolean>;
 }) {
   const t = useT();
   // ask_user 回答：按 thread.id 稳定绑定（ThreadHistory memo 比较回调引用，delta 期不击穿）；
@@ -365,10 +347,53 @@ export default function BlockStream({
   const followingRef = useFollowBottom(getScroller);
   const prevCountRef = useRef(0);
 
-  // 段真窗口化：离屏段卸载，尾段/窗口内/pin 段挂载。
   const msgs = thread?.messages ?? EMPTY_MESSAGES;
   const segs = useMemo(() => splitSegs(msgs), [msgs]);
-  const win = useSegWindow(thread?.id ?? "", msgs, segs, getScroller);
+  const hasEarlier = (thread?.messagesFrom ?? 0) > 0;
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const loadingEarlierRef = useRef(false);
+  // 抽屉开合带 thread 快照：切 Thread 渲染期派生为关，不跨 Thread 串话。
+  const [drawerSnap, setDrawerSnap] = useState<{ tid: string; open: boolean }>({ tid: "", open: false });
+  const commentsDrawerOpen = drawerSnap.tid === (thread?.id ?? "") && drawerSnap.open;
+  const setCommentsDrawerOpen = useCallback(
+    (open: boolean) => setDrawerSnap({ tid: thread?.id ?? "", open }),
+    [thread?.id],
+  );
+  const unresolvedComments = (comments?.comments ?? []).filter((c) => c.status === "open").length;
+
+  // 懒加载更早一页并保持阅读位置：prepend 后按高度差补偿 scrollTop，视口内容不跳。
+  const loadEarlier = useCallback(async (): Promise<boolean> => {
+    const tid = thread?.id ?? "";
+    if (!tid || !onLoadEarlier || loadingEarlierRef.current) return false;
+    loadingEarlierRef.current = true;
+    setLoadingEarlier(true);
+    const scroller = wrapRef.current?.closest(`.${streamStyles.scroll}`) as HTMLElement | null;
+    const prevHeight = scroller?.scrollHeight ?? 0;
+    const prevTop = scroller?.scrollTop ?? 0;
+    try {
+      const loaded = await onLoadEarlier(tid);
+      if (loaded && scroller) {
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        scroller.scrollTop = prevTop + (scroller.scrollHeight - prevHeight);
+      }
+      return loaded;
+    } finally {
+      loadingEarlierRef.current = false;
+      setLoadingEarlier(false);
+    }
+  }, [thread?.id, onLoadEarlier]);
+
+  // 向上滚近顶部自动懒加载（按钮兜底同入口）；恢复滚动期不触发，防首屏误拉。
+  useEffect(() => {
+    if (!hasEarlier) return;
+    const scroller = wrapRef.current?.closest(`.${streamStyles.scroll}`) as HTMLElement | null;
+    if (!scroller) return;
+    const onScroll = () => {
+      if (scroller.scrollTop < 600 && !isScrollRestoring()) void loadEarlier();
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => scroller.removeEventListener("scroll", onScroll);
+  }, [hasEarlier, loadEarlier, thread?.id]);
 
   // 回到底部钮显隐：followingRef 是 ref 变化不促渲染，故自持一份带 thread 快照的态
   //（切 Thread 渲染期派生为 false，不残留上一 Thread 的显示）。
@@ -481,12 +506,9 @@ export default function BlockStream({
     return () => ob.disconnect();
   }, [thread?.id, navItems]);
 
-  const pinByAnchor = win.pinByAnchor;
   const handleJump = useCallback(
     (id: string) => {
       setActiveSnap({ tid: thread?.id ?? "", id });
-      // 先同步挂上目标段再滚：否则滚到占位高度上，内容挂载后真实高度会把落位顶偏。
-      if (id.startsWith("seg-")) flushSync(() => pinByAnchor(id));
       // reduced-motion 时不做平滑滚动，跳目标即瞬时定位。
       const behavior: ScrollBehavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
         ? "auto"
@@ -496,7 +518,7 @@ export default function BlockStream({
       const scroller = wrapRef.current?.closest(`.${streamStyles.scroll}`) as HTMLElement | null;
       if (el && scroller && id.startsWith("seg-")) settleJumpTarget(scroller, el);
     },
-    [thread?.id, pinByAnchor],
+    [thread?.id],
   );
 
   const handleBackToBottom = useCallback(() => {
@@ -511,16 +533,7 @@ export default function BlockStream({
     scroller.scrollTo({ top: scroller.scrollHeight, behavior });
   }, [followingRef]);
 
-  const reveal = useCallback((anchor: QuoteAnchor): RevealResult => {
-    const seg = anchor.seg;
-    if (seg && /^[A-Za-z0-9_-]+$/.test(seg)) {
-      const key = `seg-${seg}`;
-      const el = document.getElementById(key);
-      // 未挂载段先同步挂上再滚，避免滚到占位高度后挂载把落点顶偏（与 handleJump 同口径）。
-      if (el && el.getAttribute("data-seg-mounted") !== "1") flushSync(() => pinByAnchor(key));
-    }
-    return revealCommentSource(anchor);
-  }, [pinByAnchor]);
+  const reveal = useCallback((anchor: QuoteAnchor): RevealResult => revealCommentSource(anchor), []);
 
   // 未挂载段的回源重试统一留在 BlockStream：窄屏浮卡/边注栏下锚未必已挂载，
   // 从 label 跳评论仍要能 pin 段并精确定位。
@@ -532,7 +545,7 @@ export default function BlockStream({
     const res = reveal(pending);
     if (res === "pending") pendingRevealRef.current = pending;
     else if (res === "missing") showToast(t("未找到被引原文"), "error");
-  }, [win.revision, reveal, t]);
+  }, [msgs.length, reveal, t]);
 
   const jumpToComment = useCallback((id: string) => {
     const list = comments?.comments;
@@ -542,14 +555,23 @@ export default function BlockStream({
       return;
     }
     comments?.setActiveId(id);
-    // 先记 pending 再 reveal：reveal 内 flushSync 可能同步触发上面 effect，避免漏掉这次重试。
     pendingRevealRef.current = c.anchor;
     const res = reveal(c.anchor);
     if (res !== "pending") {
       pendingRevealRef.current = null;
-      if (res === "missing") showToast(t("未找到被引原文"), "error");
+      if (res === "missing") {
+        // 锚在未加载的更早分页里：逐页懒加载再重试定位，不跳空白（上限防死循环）。
+        void (async () => {
+          for (let i = 0; i < 50; i++) {
+            if (!(await loadEarlier())) break;
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            if (reveal(c.anchor) !== "missing") return;
+          }
+          showToast(t("未找到被引原文"), "error");
+        })();
+      }
     }
-  }, [comments, reveal, t]);
+  }, [comments, reveal, t, loadEarlier]);
 
   const commentsCtx = useMemo<CommentsContextValue | null>(
     () => (comments ? { ...comments, reveal, jumpToComment } : null),
@@ -597,7 +619,19 @@ export default function BlockStream({
             <Icon name="arrow-left" /> {t("父 Thread")}
           </button>
         )}
-        <h1 className={streamStyles.streamTitle}>{thread.title || (isSuper ? "Super Tree" : thread.id)}</h1>
+        <div className={streamStyles.streamTitleRow}>
+          <h1 className={streamStyles.streamTitle}>{thread.title || (isSuper ? "Super Tree" : thread.id)}</h1>
+          {unresolvedComments > 0 && (
+            <button
+              type="button"
+              className={streamStyles.commentsEntry}
+              onClick={() => setCommentsDrawerOpen(true)}
+              aria-label={t("批注 {count}", { count: unresolvedComments })}
+            >
+              {t("批注 {count}", { count: unresolvedComments })}
+            </button>
+          )}
+        </div>
         {subSummary && subSummary.running + subSummary.failed > 0 && (
           <div className={streamStyles.subSummary}>
             {t("子任务 运行中 {running} · 失败 {failed}", { running: subSummary.running, failed: subSummary.failed })}
@@ -618,9 +652,18 @@ export default function BlockStream({
           </div>
         )}
         {/* Super 无 Branch 归属，分叉无处落（fork 继承 Branch），不给分叉入口 */}
-        <ThreadHistory thread={thread} segs={segs} childrenById={childrenById} onOpenThread={onOpenThread} onFork={isSuper ? undefined : onFork} win={win} onAnswerAsk={onAnswerAsk} />
-        {/* 引用源文高亮：messages 引用或窗口挂载集合变化都重算，段重挂后源文高亮不丢。 */}
-        <QuoteSourceHighlight messages={msgs} revision={win.revision} />
+        {hasEarlier && (
+          <button
+            type="button"
+            className={streamStyles.loadEarlier}
+            disabled={loadingEarlier}
+            onClick={() => void loadEarlier()}
+          >
+            {loadingEarlier ? t("加载中…") : t("加载更早的消息")}
+          </button>
+        )}
+        <ThreadHistory thread={thread} segs={segs} childrenById={childrenById} onOpenThread={onOpenThread} onFork={isSuper ? undefined : onFork} onAnswerAsk={onAnswerAsk} />
+        <QuoteSourceHighlight messages={msgs} revision={msgs.length} />
         {showLive && (
           <LiveMarkdown key={liveKey(thread.id)} live={live} />
         )}
@@ -673,7 +716,10 @@ export default function BlockStream({
         </div>
       )}
       <MessageNav items={navItems} activeId={activeId} onJump={handleJump} />
-      <CommentsRail threadId={thread.id} winRevision={win.revision} wrapRef={wrapRef} />
+      <CommentsRail threadId={thread.id} winRevision={msgs.length} wrapRef={wrapRef} />
+      {commentsDrawerOpen && (
+        <CommentsDrawer threadId={thread.id} onClose={() => setCommentsDrawerOpen(false)} />
+      )}
       {/* 选区评论浮层：只认本流区（wrapRef）内历史正文的选区；「发送」直接走 onSend（与终端同口径）。 */}
       {/* key 跟 thread 走：切 Thread 重挂把面板/选区快照整份丢掉（不靠 effect 里 setState 清零）。 */}
       <SelectionQuote key={thread.id} threadId={thread.id} containerRef={wrapRef} onSend={onSend} />
