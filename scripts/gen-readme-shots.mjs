@@ -415,11 +415,11 @@ function drawTheme(themeName) {
   // collapse icon (three lines) at right
   for (let i = 0; i < 3; i++) bmp.round(228, 22 + i * 5, 14, 2, 1, { fill: c("--tree-text-dim") });
 
-  // new buttons
-  bmp.round(12, 62, 236, 30, 2, { fill: c("--tree-badge-bg") });
-  drawTextCenter(bmp, "+ NEW THREAD", 12 + 118, 70, 2, c("--tree-text-primary"));
-  bmp.round(12, 100, 236, 30, 2, { fill: null, stroke: c("--tree-border"), sw: 1 });
-  drawTextCenter(bmp, "NEW BRANCH", 12 + 118, 108, 2, c("--tree-text-dim"));
+  // new buttons: ghost Branch on top, primary Thread below (2026-12-31 swap)
+  bmp.round(12, 62, 236, 30, 6, { fill: null, stroke: c("--tree-border"), sw: 1 });
+  drawTextCenter(bmp, "+ NEW BRANCH", 12 + 118, 70, 2, c("--tree-text-dim"));
+  bmp.round(12, 100, 236, 34, 6, { fill: c("--tree-accent") });
+  drawTextCenter(bmp, "+ NEW THREAD", 12 + 118, 109, 2, c("--tree-bg-panel"));
 
   const rowBranch = (y, label, count) => {
     drawGrass(bmp, 12, y + 7, 2, t);
@@ -452,10 +452,17 @@ function drawTheme(themeName) {
   rowBranch(334, "docs-site", 1);
   rowThread(366, "Quickstart", "oak", "fruit", false);
 
-  // sidebar foot
-  bmp.rect(12, bodyH - 52, 236, 1, c("--tree-border"));
-  drawText(bmp, "Archived (0)", 14, bodyH - 34, 2, c("--tree-text-dim"));
-  drawTextRight(bmp, "4 threads", 246, bodyH - 34, 2, c("--tree-text-dim"));
+  // sidebar dock: inbox chip + Super Tree entry (archived moved to Settings)
+  bmp.rect(12, bodyH - 118, 236, 1, c("--tree-border"));
+  bmp.round(12, bodyH - 108, 236, 30, 6, { fill: c("--tree-accent-soft-bg"), stroke: c("--tree-accent-soft-border") });
+  drawText(bmp, "Inbox", 24, bodyH - 100, 2, c("--tree-accent"));
+  bmp.round(216, bodyH - 102, 20, 18, 4, { fill: c("--tree-accent") });
+  drawTextCenter(bmp, "2", 226, bodyH - 100, 2, c("--tree-bg-panel"));
+  bmp.round(8, bodyH - 70, 244, 58, 8, { fill: c("--tree-accent-soft-bg"), stroke: c("--tree-accent-soft-border") });
+  bmp.rect(8, bodyH - 14, 244, 2, c("--tree-px-grass"));
+  drawTree(bmp, "oak", "fruit", 18, bodyH - 62, 3, t);
+  drawText(bmp, "Super Tree", 76, bodyH - 60, 2, c("--tree-text-primary"));
+  drawText(bmp, "manages all branches", 76, bodyH - 38, 1, c("--tree-text-dim"));
 
   /* ---------------- main: tab bar ---------------- */
   bmp.rect(SIDEBAR_W, 0, LW - SIDEBAR_W, TABBAR_H, c("--tree-bg-panel"));
@@ -466,8 +473,9 @@ function drawTheme(themeName) {
   const gitX = drawText(bmp, "Git", 366, 10, 2, c("--tree-text-dim"));
   drawText(bmp, "+2", gitX + 2, 10, 2, c("--tree-status-ok"));
   drawText(bmp, "-1", gitX + 2 + textW("+2", 2) + 8, 10, 2, c("--tree-status-danger"));
-  drawText(bmp, "Terminal", 470, 10, 2, c("--tree-text-dim"));
-  drawText(bmp, "+", 566, 10, 2, c("--tree-text-dim"));
+  drawText(bmp, "Files", 470, 10, 2, c("--tree-text-dim"));
+  drawText(bmp, "Terminal", 546, 10, 2, c("--tree-text-dim"));
+  drawText(bmp, "+", 642, 10, 2, c("--tree-text-dim"));
   // right actions: panel toggle + fullscreen glyph boxes
   bmp.round(1388, 8, 18, 18, 4, { fill: null, stroke: c("--tree-border"), sw: 1 });
   bmp.rect(1395, 12, 1, 10, c("--tree-text-dim"));
@@ -482,6 +490,9 @@ function drawTheme(themeName) {
   const title = "Silent token refresh on expiry";
   assertFits(title, streamX, streamR, 4);
   drawText(bmp, title, streamX, 56, 4, c("--tree-text-primary"));
+  // comments entry (unresolved count) at title row right
+  bmp.round(streamR - 148, 52, 148, 26, 6, { fill: null, stroke: c("--tree-border"), sw: 1 });
+  drawTextCenter(bmp, "Comments 2", streamR - 74, 58, 2, c("--tree-text-dim"));
 
   // user band
   bmp.round(streamX, 98, streamW, 62, 8, { fill: c("--tree-user-bg"), stroke: c("--tree-user-border") });
