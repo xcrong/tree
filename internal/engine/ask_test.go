@@ -237,6 +237,11 @@ func TestAskUserSurvivesRestart(t *testing.T) {
 	waitThread(t, e2, th.ID, domain.StatusSucceeded, 10*time.Second)
 	// 收尾旧引擎等待者，避免 goroutine 泄漏影响其它用例。
 	_ = e.Interrupt(th.ID)
+	// 再等两个引擎的 runLoop 真正退出（running 清空 + Thread 串行锁可抢）才返回：
+	// waitThread 只看内存终态，终态后的收尾落盘仍由 runLoop 持锁在做；提前返回会让
+	// t.TempDir 清理与写盘撞车（unlinkat ...: directory not empty），是 release 构建的偶发红。
+	waitThreadIdle(t, e, th.ID)
+	waitThreadIdle(t, e2, th.ID)
 }
 
 // 参数校验与 SubThread 拒绝。
