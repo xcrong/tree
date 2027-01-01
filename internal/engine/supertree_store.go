@@ -436,8 +436,10 @@ func (e *Engine) superNotifyOnce(key string) bool {
 // notifySuper 投一条 done 块进 Super 的 WakeQueue（Args 分类同 bg exec 口径）。
 // Super 不存在时静默丢弃：通知不隐式创建单例（创建只走 EnsureSuperThread，
 // 免得普通 Thread 的失败在 headless/未装配场景里凭空拉起总管 turn）。
-// 本入口供 failed/needsUser/日历提醒使用（所有顶层 Thread 的 failed 与 needsUser 照投）；
-// 成功收尾只对 Super 派发出去的 Thread 经 notifySuperThreadSucceeded 投递。
+// 本入口供 failed/needsUser/日历提醒/成功完成使用（所有顶层 Thread 的 failed 与 needsUser 照投；
+// 成功收尾只对 Super 派发出去的 Thread 经 notifySuperThreadSucceeded 投递）。
+// 正文不再做统一截断：成功完成回调要带回完整最终 summary（不做 300/1000 字限制），
+// 其余调用点各自已限定正文长度（failed/needsUser 300 rune、日历 500 rune）。
 func (e *Engine) notifySuper(key, name, args, text string) {
 	superID := e.superThreadID()
 	if superID == "" || superID == name {
@@ -446,7 +448,7 @@ func (e *Engine) notifySuper(key, name, args, text string) {
 	if !e.superNotifyOnce(key) {
 		return
 	}
-	if !e.enqueueWake(superID, domain.Block{Kind: "done", Name: name, Args: args, Text: textutil.TruncRunes(text, 1000)}) {
+	if !e.enqueueWake(superID, domain.Block{Kind: "done", Name: name, Args: args, Text: text}) {
 		slog.Warn("Super 事件通知投递被丢弃", "super", superID, "name", name, "args", args)
 	}
 }
@@ -490,6 +492,8 @@ func (e *Engine) notifySuperNeedsUser(threadID string, pending *domain.PendingAs
 // 只对 Super 派发出去的 Thread（DispatchedBySuper 非空）回传完成通知，
 // 用户自己建的 Thread 成功不打扰总管（收件箱/界面自己呈现）；Super 自身也跳过。
 // rev 进去重键：同一 Thread 日后被追派再成功是新完成事件，照投；同一次完成重复调用只投一次。
+// 正文随 done 块回传 Thread 的完整最终 summary（t.Summary），不做 300/1000 字截断：
+// 总管收到回调即可直接读到全文，不必再靠 tree_read 的有界摘要或让 Thread 压缩重述。
 func (e *Engine) notifySuperThreadSucceeded(threadID string, rev uint64) {
 	e.mu.Lock()
 	t, ok := e.threads[threadID]
@@ -497,9 +501,12 @@ func (e *Engine) notifySuperThreadSucceeded(threadID string, rev uint64) {
 		e.mu.Unlock()
 		return
 	}
-	title := t.Title
+	title, summary := t.Title, strings.TrimSpace(t.Summary)
 	e.mu.Unlock()
-	text := fmt.Sprintf("[Thread completed] %s (%s) finished with status succeeded.\nRead it with tree_read to review the result; tree_send to assign follow-up work if needed, or report back to the user.",
-		threadID, title)
+	text := fmt.Sprintf("[Thread completed] %s (%s) finished with status succeeded.", threadID, title)
+	if summary != "" {
+		text += "\n<threadSummary>\n" + summary + "\n</threadSummary>"
+	}
+	text += "\nRead it with tree_read to review the result; tree_send to assign follow-up work if needed, or report back to the user."
 	e.notifySuper(fmt.Sprintf("succeeded:%s:%d", threadID, rev), threadID, "thread_succeeded", text)
 }

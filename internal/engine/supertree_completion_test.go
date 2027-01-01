@@ -99,6 +99,43 @@ func TestSuperNotifiedOnDispatchedThreadSucceeded(t *testing.T) {
 	}
 }
 
+// TestSuperCompletionCallbackCarriesFullSummary 是回归测试：Super 派发的 Thread 成功收尾时，
+// 完成回调 done 块要带上该 Thread 的完整最终 summary，且不做 300/1000 字截断——
+// 改前回调正文只有模板（根本没带 summary），补上后也不能在统一通知截断处被砍。
+func TestSuperCompletionCallbackCarriesFullSummary(t *testing.T) {
+	// >1000 rune 的最终 summary：同时越过 300 rune 与 notifySuper 原来的 1000 rune 上限。
+	longSummary := strings.Repeat("长", 320) + "【结尾锚点】" + strings.Repeat("尾", 800)
+	e := newSuperTestEngine(t, &superStubProvider{text: longSummary})
+	super := mustEnsureSuper(t, e)
+	ctx := context.Background()
+	br, err := e.CreateBranch(ctx, "长汇总派发", []domain.Workspace{{Path: t.TempDir()}})
+	if err != nil {
+		t.Fatalf("CreateBranch 失败: %v", err)
+	}
+	res := e.runSuperTool(ctx, super.ID, "tree_create_thread",
+		`{"description":"派发长汇总任务","branchId":"`+br.ID+`","title":"长汇总","task":"目标:演示。验收:回复完成。"}`)
+	if res.IsErr {
+		t.Fatalf("tree_create_thread 失败: %s", res.Output)
+	}
+	var created struct {
+		ThreadID string `json:"threadId"`
+	}
+	if err := json.Unmarshal([]byte(res.Output), &created); err != nil || created.ThreadID == "" {
+		t.Fatalf("tree_create_thread 回包不符: %s err=%v", res.Output, err)
+	}
+	waitFor(t, "派发 Thread 完成回调送达", 10*time.Second, func() bool {
+		return len(superDoneBlocks(e, super.ID, created.ThreadID, "thread_succeeded")) > 0
+	})
+	blocks := superDoneBlocks(e, super.ID, created.ThreadID, "thread_succeeded")
+	if len(blocks) != 1 {
+		t.Fatalf("一次完成应恰投一条完成回调，实际 %d", len(blocks))
+	}
+	if !strings.Contains(blocks[0].Text, longSummary) {
+		t.Fatalf("完成回调应完整带出 >300 字最终 summary（%d rune，含结尾锚点），实际正文 %d rune：%q",
+			len([]rune(longSummary)), len([]rune(blocks[0].Text)), blocks[0].Text)
+	}
+}
+
 // TestSuperNotNotifiedForUndispatchedAndSuperSelfCompletion：不由 Super 派发的 Thread 成功不打扰
 // 总管，Super 自身完成也不自唤醒；同一完成 rev 重复通知只投一次（新 rev 才再投）。
 func TestSuperNotNotifiedForUndispatchedAndSuperSelfCompletion(t *testing.T) {
