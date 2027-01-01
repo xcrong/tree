@@ -87,3 +87,29 @@ export function leaderLinePath(x1: number, y1: number, x2: number, y2: number): 
   const bend = Math.max(24, Math.abs(x2 - x1) * 0.45);
   return `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + bend).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - bend).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
 }
+
+export interface RailVisibilityItem {
+  id: string;
+  status: "open" | "resolved";
+  /** 锚点在当前 DOM/分页内真定位到（range 或 seg 壳）；lastKnown 缓存不算。 */
+  anchored: boolean;
+}
+
+/**
+ * 边注栏可见口径（与批注抽屉「只未解决」一致）：
+ * - 只显未解决卡片；已解决不占栏（源文弱高亮仍在，点高亮设 active 后单卡显形可重新打开）；
+ * - 锚不在当前分页/DOM 的不显：旧实现把无锚卡片顺次堆叠进当前视口，
+ *   长会话里几小时前的批注会冒到眼前（抽屉负责全局清单，点击逐页懒加载定位）；
+ * - active 例外：正在看的卡片（哪怕已解决）只要锚在 DOM 就显。
+ */
+export function railVisibleIds(
+  items: readonly RailVisibilityItem[],
+  activeId: string | null,
+): Set<string> {
+  const out = new Set<string>();
+  for (const it of items) {
+    if (!it.anchored) continue;
+    if (it.status === "open" || it.id === activeId) out.add(it.id);
+  }
+  return out;
+}

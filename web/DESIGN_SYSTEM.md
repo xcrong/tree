@@ -190,7 +190,7 @@
 
 ### 3.9 现行类目补登（msg-nav／compact／codemode／slash）
 
-- 批注：标题行「批注 N」入口（N=未解决数，无未解决不显示）开右侧抽屉（`CommentsDrawer`，fixed 贴右全高、遮罩/Esc 关闭），只显未解决批注（引用片段+正文+时间），点击定位原文高亮，抽屉内可编辑/已解决/删除；边注栏（CommentsRail）保留原位卡片。段恒渲染不卸载，离屏裁剪走 `.seg` 的 `content-visibility:auto` + `contain-intrinsic-size:auto 240px`（旧段窗口化卸载已退役，长历史靠数据分页只加载最近 15 轮、向上滚动懒加载）。
+- 批注：标题行「批注 N」入口（N=未解决数，无未解决不显示）开右侧抽屉（`CommentsDrawer`，fixed 贴右全高、遮罩/Esc 关闭），只显未解决批注（引用片段+正文+时间），点击定位原文高亮，抽屉内可编辑/已解决/删除；边注栏（CommentsRail）与抽屉同口径只显未解决且锚在当前分页/DOM 的卡片（已解决/锚不在当前页的不堆叠进视口，点源文高亮设 active 后单卡显形可重新打开；引线只画 active 一条）。段恒渲染不卸载，离屏裁剪走 `.seg` 的 `content-visibility:auto` + `contain-intrinsic-size:auto 240px`（旧段窗口化卸载已退役，长历史靠数据分页只加载最近 15 轮、向上滚动懒加载）。
 - `.msg-nav`（右侧用户消息目录）两态：默认态为 28px 窄轨只露小横条（`.msg-nav-item`＋`.msg-nav-bar`，激活项横条 accent 色加宽）；hover／`:focus-within` 展开为 220–280px 面板（panel 底＋边框＋14px 圆角＋大影环），此时才显 `.msg-nav-label` 文字、激活项标签走 accent。≤1100px 整体隐藏（`@media (max-width: 1100px)`）。
 - compact 两套：流式 `.compact-progress`（`.live-plain` 内，淡蓝底／边：`.compact-head`＋6px accent `.compact-dot`＋`.compact-body`）；历史 `.compact-history`（虚线边卡：`.compact-history-head`（`.compact-history-dot／summary／chev`）＋`.compact-history-body／snapshot／path`）。
 - `codemode-*` 专区（toolrun 内 codemode 工具展开正文，code 与 output 上下分区、容器复用 terminal 暗面 token）：`.codemode-code-wrap`（边框暗面）＋顶部 `.codemode-label`（js 角标）＋`.codemode-code`（term-fg 等宽 12px，限高 240px 内滚）。

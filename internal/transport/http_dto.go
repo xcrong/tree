@@ -341,18 +341,20 @@ type messagePage struct {
 	paged    bool
 }
 
-// roundStarts 返回每轮（段）的起始下标，与前端 splitSegs 同口径：
-// 真用户发言切段，compact 单块消息不切段；首条非用户时 0 也是段首。
+// roundStarts 返回每轮的起始下标（分页口径）：只认真用户发言（含 text/image 块）为轮首。
+// compact/done/dispatch 单块 user 消息不算轮：Super Tree 的 Thread 回报/日历唤醒
+// 全是 user+done，若计轮，tailRounds=15 会被唤醒占满、刷新只剩几轮真对话。
+// 前端 splitSegs 正文切段口径不动（done 卡仍段首渲染），分页窗口只是按真轮次取舍。
 func roundStarts(msgs []domain.Message) []int {
 	if len(msgs) == 0 {
 		return nil
 	}
 	isRoundHead := func(m domain.Message) bool {
-		if m.Role != "user" || len(m.Blocks) == 0 {
-			return m.Role == "user"
+		if m.Role != "user" {
+			return false
 		}
 		for _, b := range m.Blocks {
-			if b.Kind != "compact" {
+			if b.Kind == "image" || (b.Kind == "text" && b.Text != "") {
 				return true
 			}
 		}

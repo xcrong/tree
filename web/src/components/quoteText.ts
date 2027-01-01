@@ -45,3 +45,13 @@ export function quoteSnippet(text: string): string {
   if (chars.length <= QUOTE_SNIPPET_MAX_CHARS) return chars.join("");
   return chars.slice(0, QUOTE_SNIPPET_MAX_CHARS).join("") + "…";
 }
+
+/** 批注卡片引用片段展示：选区原文常以标点开头、含换行，卡片里压成单段并去首标点；
+ *  超长按码点截断加省略号（不靠 CSS clamp 硬切词中，如「Rele」无省略号）。 */
+export const COMMENT_EXCERPT_MAX_CHARS = 60;
+export function commentExcerptDisplay(excerpt: string): string {
+  const flat = excerpt.replace(/\s+/g, " ").trim().replace(/^[，。；：、,.!?！？;:\s]+/, "");
+  const chars = Array.from(flat);
+  if (chars.length <= COMMENT_EXCERPT_MAX_CHARS) return flat;
+  return chars.slice(0, COMMENT_EXCERPT_MAX_CHARS).join("").trimEnd() + "…";
+}

@@ -61,3 +61,24 @@ func TestHTTPGetThreadPagingBadParams(t *testing.T) {
 		}
 	}
 }
+
+func TestMessagePagingWakeRoundsNotCounted(t *testing.T) {
+	u := func() domain.Message {
+		return domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "text", Text: "q"}}}
+	}
+	a := func() domain.Message {
+		return domain.Message{Role: "assistant", Blocks: []domain.Block{{Kind: "text", Text: "a"}}}
+	}
+	done := domain.Message{Role: "user", Blocks: []domain.Block{{Kind: "done", Name: "th_1", Text: "回报"}}}
+	// Super 形态：真对话 2 轮，中间夹多条 done 唤醒轮。
+	msgs := []domain.Message{u(), a(), done, a(), done, a(), u(), a(), done, a()}
+	if got := roundStarts(msgs); len(got) != 2 || got[0] != 0 || got[1] != 6 {
+		t.Fatalf("roundStarts=%v，期望 [0 6]（done 唤醒不计轮）", got)
+	}
+	if tail := tailPage(msgs, 1); tail.from != 6 {
+		t.Fatalf("tailPage(1).from=%d，期望 6（最近 1 真轮）", tail.from)
+	}
+	if tail := tailPage(msgs, 15); tail.from != 0 {
+		t.Fatalf("tailPage(15).from=%d，期望 0（真轮不足 15 全量）", tail.from)
+	}
+}

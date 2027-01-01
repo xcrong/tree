@@ -11,7 +11,7 @@
 .item:hover { border-color: var(--tree-accent-soft-border); }
 .item-main { display: flex; flex-direction: column; gap: var(--tree-space-2); width: 100%; margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .item-main:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 2px; border-radius: var(--tree-radius-sm); }
-.excerpt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; padding-left: var(--tree-space-2); border-left: 3px solid var(--tree-accent-soft-border); font-size: var(--tree-font-xs); line-height: 1.5; color: var(--tree-text-secondary); white-space: pre-wrap; word-break: break-word; }
+.excerpt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; padding-left: var(--tree-space-2); border-left: 3px solid var(--tree-accent-soft-border); font-size: var(--tree-font-xs); line-height: 1.5; color: var(--tree-text-secondary); white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; min-width: 0; }
 .body { font-size: var(--tree-font-sm); line-height: 1.6; color: var(--tree-text-primary); white-space: pre-wrap; word-break: break-word; }
 .edit-input { width: 100%; box-sizing: border-box; background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); color: var(--tree-text-primary); font: inherit; font-size: var(--tree-font-sm); line-height: 1.6; padding: var(--tree-space-2); resize: vertical; }
 .edit-input:focus { outline: none; border-color: var(--tree-accent); box-shadow: var(--tree-focus-ring); }

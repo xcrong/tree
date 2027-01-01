@@ -5,12 +5,14 @@ import { useT } from "../i18n";
 import { useCommentsContext } from "./CommentsContext";
 import { clearCommentHighlights, resolveAnchorRange, setCommentHighlights } from "./quoteAnchor";
 import { insertQuoteIntoThread } from "./tailInsert";
+import { commentExcerptDisplay } from "./quoteText";
 import {
   FLOAT_EDGE_GAP,
   floatCardPosition,
   leaderLinePath,
   RAIL_LEFT,
   railMinWrapWidth,
+  railVisibleIds,
   resolveRailPositions,
   type FloatAnchor,
   type FloatPos,
@@ -122,6 +124,7 @@ function CommentsRail({
     // 宽不足门槛（且 msg-nav 在场时含 38px 预留）→ 降级为锚点浮卡。
     const rail = wrapWidth >= railMinWrapWidth(msgNavVisible());
     const items: RailItem[] = [];
+    const visibility: Array<{ id: string; status: "open" | "resolved"; anchored: boolean }> = [];
     const rawLines: Array<{ id: string; x1: number; y1: number; active: boolean }> = [];
     let activeAnchor: FloatAnchor | null = null;
 
@@ -130,6 +133,7 @@ function CommentsRail({
       let ay: number | null = null;
       let anchor: FloatAnchor | null = null;
       let resolved = false;
+      let anchored = false;
       const range = c.anchor.lead ? resolveAnchorRange(document, c.anchor) : null;
       if (range) {
         const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0.5 && r.height > 0.5);
@@ -144,6 +148,7 @@ function CommentsRail({
           ay = (yMin + yMax) / 2 - wrapRect.top;
           anchor = { right: ax, bottom: yMax - wrapRect.top };
           resolved = true;
+          anchored = true;
           lastKnownRef.current.set(c.id, { x: ax, y: ay });
         }
       }
@@ -155,6 +160,7 @@ function CommentsRail({
           const r = segEl.getBoundingClientRect();
           ax = r.right - wrapRect.left;
           ay = r.top + 12 - wrapRect.top;
+          anchored = true;
           anchor = { right: ax, bottom: r.top + 24 - wrapRect.top };
           lastKnownRef.current.set(c.id, { x: ax, y: ay });
         } else {
@@ -165,15 +171,21 @@ function CommentsRail({
         }
       }
       if (c.id === activeId) activeAnchor = anchor;
+      // anchored 只认 range/seg 真定位；lastKnown 缓存定位不算（防旧批注堆进当前视口）。
+      visibility.push({ id: c.id, status: c.status, anchored });
       items.push({ id: c.id, anchorY: ay });
-      // 锚未挂载/定位失败时用壳 rect 或 lastKnown 定位卡片，但不画引线。
-      if (resolved && c.status === "open" && ax !== null && ay !== null) {
+      // 引线只画 active 一条：全画会横贯正文成噪声，卡片位置本身已表意。
+      if (resolved && c.id === activeId && ax !== null && ay !== null) {
         rawLines.push({ id: c.id, x1: ax, y1: ay, active: c.id === activeId });
       }
     }
 
-    const mode: Mode = comments.length === 0 ? "hidden" : rail ? "rail" : "float";
-    const positions = mode === "rail" ? resolveRailPositions(items, heightsRef.current) : new Map<string, number>();
+    const visibleIds = railVisibleIds(visibility, activeId);
+    const mode: Mode = comments.length === 0 || (rail && visibleIds.size === 0) ? "hidden" : rail ? "rail" : "float";
+    const positions =
+      mode === "rail"
+        ? resolveRailPositions(items.filter((it) => visibleIds.has(it.id)), heightsRef.current)
+        : new Map<string, number>();
     const lines: Line[] = [];
     // 非 rail 不带 wrapHeight 进签名：否则流式内容长高（不涉评论）也会刷 measure 重渲。
     let maxBottom = mode === "rail" ? wrapHeight : 0;
@@ -255,21 +267,21 @@ function CommentsRail({
 
   // 窄屏浮卡：点高亮源文开/收卡，点别处收起；拖选划词不算点击（留给选区评论浮层）。
   useEffect(() => {
-    if (measure.mode !== "float" || !ctx) return;
+    if (!ctx || comments.length === 0) return;
     const wrap = wrapRef.current;
     if (!wrap) return;
     const onClick = (ev: MouseEvent) => {
       const sel = window.getSelection();
       if (sel && !sel.isCollapsed) return;
       const target = ev.target instanceof Element ? ev.target : null;
-      if (target?.closest(`.${styles.commentsFloat}`)) return;
+      if (target?.closest(`.${styles.commentsFloat}`) || target?.closest(`.${styles.commentsRail}`)) return;
       const hit = hitCommentAnchor(comments, ev.clientX, ev.clientY);
       if (hit !== null) ctx.setActiveId(hit === ctx.activeId ? null : hit);
       else if (ctx.activeId !== null) ctx.setActiveId(null);
     };
     wrap.addEventListener("click", onClick);
     return () => wrap.removeEventListener("click", onClick);
-  }, [measure.mode, ctx, comments, wrapRef]);
+  }, [ctx, comments, wrapRef]);
 
   // 源文高亮：active（正在看）/ open（未解决）/ resolved（已解决，弱一档仍留标记）；不支持则降级不报错。
   useEffect(() => {
@@ -328,7 +340,7 @@ function CommentsRail({
           键盘 Space/Enter 被父层 preventDefault 抢走，操作按钮无法键盘触达。 */}
       {editingId === c.id ? (
         <div className={styles.commentCardMain}>
-          <span className={styles.commentExcerpt}>{c.excerpt}</span>
+          <span className={styles.commentExcerpt}>{commentExcerptDisplay(c.excerpt)}</span>
           <textarea
             className={styles.commentEditInput}
             value={editDraft}
@@ -348,7 +360,7 @@ function CommentsRail({
         </div>
       ) : (
         <button type="button" className={styles.commentCardMain} title={c.excerpt} onClick={() => handleCardClick(c)}>
-          <span className={styles.commentExcerpt}>{c.excerpt}</span>
+          <span className={styles.commentExcerpt}>{commentExcerptDisplay(c.excerpt)}</span>
           <span className={styles.commentBody}>{c.body}</span>
         </button>
       )}
@@ -457,7 +469,7 @@ function CommentsRail({
           ))}
         </svg>
       )}
-      {comments.map((c) => renderCard(c, { top: measure.positions.get(c.id) ?? 0 }))}
+      {comments.filter((c) => measure.positions.has(c.id)).map((c) => renderCard(c, { top: measure.positions.get(c.id) ?? 0 }))}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { QUOTE_MAX_CHARS, QUOTE_MAX_LINES, quoteExcerpt } from "./quoteText";
+import { commentExcerptDisplay, QUOTE_MAX_CHARS, QUOTE_MAX_LINES, quoteExcerpt } from "./quoteText";
 
 // 摘录是纯文本：逐行原样（不加 `>` 前缀，前缀化在 Go QuotePromptText 做）。
 describe("quoteExcerpt 基础格式", () => {
@@ -84,5 +84,17 @@ describe("quoteExcerpt 截断", () => {
     // 无孤悬代理对（高代理后不是低代理或结尾）
     expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(out)).toBe(false);
     expect(out).toContain("已截断");
+  });
+});
+
+describe("commentExcerptDisplay 卡片引用片段", () => {
+  test("去首标点、压空白", () => {
+    expect(commentExcerptDisplay("，跑完它会核对 Release 产物")).toBe("跑完它会核对 Release 产物");
+    expect(commentExcerptDisplay("第一行\n  第二行")).toBe("第一行 第二行");
+  });
+  test("超长截断带省略号、不硬切无标记", () => {
+    const out = commentExcerptDisplay("字".repeat(100));
+    expect(out.endsWith("…")).toBe(true);
+    expect(Array.from(out)).toHaveLength(61);
   });
 });

@@ -4,6 +4,7 @@ import type { CommentInfo } from "../types";
 import { useT } from "../i18n";
 import { useCommentsContext } from "./CommentsContext";
 import { insertQuoteIntoThread } from "./tailInsert";
+import { commentExcerptDisplay } from "./quoteText";
 import { Icon } from "./icons";
 
 // 批注右侧抽屉：只显示未标记解决的批注（待办清单口径，解决一条少一条），
@@ -58,7 +59,7 @@ export default function CommentsDrawer({
     <div key={c.id} className={styles.item}>
       {editingId === c.id ? (
         <div className={styles.itemMain}>
-          <span className={styles.excerpt}>{c.excerpt}</span>
+          <span className={styles.excerpt}>{commentExcerptDisplay(c.excerpt)}</span>
           <textarea
             className={styles.editInput}
             value={editDraft}
@@ -86,7 +87,7 @@ export default function CommentsDrawer({
             ctx.jumpToComment(c.id);
           }}
         >
-          <span className={styles.excerpt}>{c.excerpt}</span>
+          <span className={styles.excerpt}>{commentExcerptDisplay(c.excerpt)}</span>
           <span className={styles.body}>{c.body}</span>
         </button>
       )}
