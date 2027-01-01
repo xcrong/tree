@@ -72,7 +72,8 @@
 //     不写审计；增量经 SSE thread.btw_delta {recordId,turnIndex,text,kind?}（瞬时：kind 空=正文进 answer，
 //     reasoning=思考增量、tool=工具行走马灯，后两类只展示不入 sidecar），running→终态经 thread.btw_record {record}。
 //   GET    /api/inbox -> 需处理顶层 Thread 摘要数组（等你决策 needsUser 置顶、组内最早提问在前，
-//     其余未读按 DoneAt 倒序 + X-Event-Cursor；摘要 DTO 增 unread/doneAt/needsUser）
+//     其余未读按 DoneAt 倒序 + X-Event-Cursor；摘要 DTO 增 unread/doneAt/needsUser；
+//     Super Tree 派发出去的 Thread 不进本列表——终态与待答经 done 块回传总管，人的收件箱只留自己派的活与 Super 产出的事项）
 //   POST   /api/inbox/seen -> 清全部未读顶层 Thread（逐条落盘并发 thread.seen；不清待答问题）
 //   GET    /api/threads/{id}/git/changes -> {isGit,branch,hash,ahead,behind,insertions,deletions,changes[]}（Git 视图状态栏 + 变更列表）
 //   GET    /api/threads/{id}/git/file-diff?path=&staged=&oldPath= -> {binary,tooLarge,image?,lines[]}（binary 图片带 image 侧元数据）

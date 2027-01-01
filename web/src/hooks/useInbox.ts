@@ -7,6 +7,7 @@ import { withoutSuperThreads } from "../utils/superThread";
 
 // 收件箱（等你决策 + 未读终态结果）：后端 meta.json 是唯一真相，本 hook 只缓存 GET /api/inbox 的响应，
 // 绝不把已读判定落 localStorage；已读写操作落后端后经 thread.seen SSE 同步所有客户端。
+// Super Tree 派发出去的 Thread 后端已排除（终态/待答回传总管），本 hook 只再摘 Super 单例的展示面。
 export function useInbox({
   online,
   selectedThreadId,

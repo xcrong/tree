@@ -125,7 +125,8 @@ type Thread struct {
 	ArchiveID string
 	// DispatchedBySuper 是派发来源：由 Super Tree 的 tree_create_thread 创建时记下派发方 Super Thread ID
 	// （空=非 Super 派发）。终态 succeeded 时据此向 Super 回传完成通知（只对派发出去的 Thread，
-	// 不靠首条消息文本推断）；随轻头落盘，旧盘缺键=空。
+	// 不靠首条消息文本推断），同时据此把该 Thread 排除在人的收件箱外（终态/待答已回传 Super）；
+	// 随轻头落盘，旧盘缺键=空。
 	DispatchedBySuper string
 	// PauseRequested 是已受理但还没在边界落盘的暂停请求（空=无请求；paused=用户手动暂停，
 	// suspended=系统暂停）。落盘是唯一能跨崩溃存活的真相（旧盘缺键=零值=无请求）；
@@ -165,7 +166,8 @@ type Thread struct {
 	//（消息流只追加所以下标稳定）；值是 LLM 生成的 1–2 句平白小结。仅展示用，绝不进模型上下文。
 	Recaps map[int]string
 	// Unread 是顶层 Thread 的「用户尚未看过的终态结果」标记（仅顶层 Thread，SubThread 恒零值）：
-	// 终态 succeeded/failed 时置 true；用户看到（MarkThreadSeen）/归档/新 turn 开始时清 false。
+	// 终态 succeeded/failed 时置 true（Super 派发出去的 Thread 除外——其回执走 Super 的 done 块）；
+	// 用户看到（MarkThreadSeen）/归档/新 turn 开始时清 false。
 	// 落盘 meta.json 是唯一真相（旧盘缺键=零值 false），前端据此亮红点并列进收件箱。
 	Unread bool
 	// DoneAt 是最近一次终态完成时刻（UTC，零值=尚无终态）：收件箱倒序与完成时间展示用。

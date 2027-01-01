@@ -393,13 +393,8 @@ func (e *Engine) resumeOne(id string) {
 		// Summary 住 thread_big：标 big 脏，随下面 commitTerminalLocked 的 flush 落盘。
 		e.markBigDirtyLocked(id)
 		// 与 finishDecisionLocked 同口径：顶层 Thread 完成即标未读（与 rev bump 同一次落盘）；
-		// 重启修复收尾也是「用户没看到的终态成功」，不能漏进收件箱。
-		if !h.isSub {
-			if t, ok := e.threads[id]; ok {
-				t.Unread = true
-				t.DoneAt = time.Now().UTC()
-			}
-		}
+		// 重启修复收尾也是「用户没看到的终态成功」，不能漏进收件箱（Super 派发的归总管，见 helper）。
+		e.markTerminalUnreadLocked(id, h.isSub)
 		baseRev, rev := e.bumpRevLocked(id)
 		parentID, queued := "", false
 		if isSub {

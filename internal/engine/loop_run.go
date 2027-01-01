@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/xcrong/tree/internal/domain"
 	"github.com/xcrong/tree/internal/events"
@@ -169,13 +168,8 @@ func (e *Engine) finishDecisionLocked(threadID string, baseMsgs int, lazy, trunc
 	if *h.status != domain.StatusArchived {
 		*h.status = domain.StatusSucceeded
 		// 顶层 Thread 终态成功即标未读（与 rev bump/父入队同一次 flush 落盘）；
-		// SubThread 的完成由父的 WakeQueue 消费，不单独进收件箱。
-		if !h.isSub {
-			if t, ok := e.threads[threadID]; ok {
-				t.Unread = true
-				t.DoneAt = time.Now().UTC()
-			}
-		}
+		// SubThread 的完成由父的 WakeQueue 消费、Super 派发的归总管，两者都不标未读。
+		e.markTerminalUnreadLocked(threadID, h.isSub)
 	}
 	// 零工具正常收尾优先：在途暂停请求作废，不遗留到 finalize（内存与落盘字段一起清，
 	// 随下面 commitTerminalLocked 的同一次 flush 提交）。
@@ -281,12 +275,7 @@ func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, 
 	persistChild := false
 	if h, ok := e.convLocked(threadID); ok && *h.status != domain.StatusArchived {
 		*h.status = domain.StatusFailed
-		if !h.isSub {
-			if t, ok := e.threads[threadID]; ok {
-				t.Unread = true
-				t.DoneAt = time.Now().UTC()
-			}
-		}
+		e.markTerminalUnreadLocked(threadID, h.isSub)
 		base, rev = e.bumpRevLocked(threadID)
 		persistChild = true
 	} else if !ok {

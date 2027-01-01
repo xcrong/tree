@@ -301,7 +301,8 @@ func (e *Engine) runTreeDeleteBranchTool(args map[string]any) tools.Result {
 const treeInboxMax = 50
 
 // runTreeInboxTool 受理 tree_inbox：ListInbox 结果（等你决策优先、其后未读终态
-// 按 DoneAt 倒序），排除 Super 自身（总管自己的未读/待答不进自己的收件箱）。
+// 按 DoneAt 倒序），排除 Super 自身（总管自己的未读/待答不进自己的收件箱）与
+// Super 派发出去的 Thread（ListInbox 已整体排除它们：那些回执走 done 块）。
 func (e *Engine) runTreeInboxTool() tools.Result {
 	items := e.ListInbox()
 	out := make([]map[string]any, 0, len(items))

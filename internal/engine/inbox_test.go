@@ -127,3 +127,57 @@ func TestMarkAllThreadsSeenCommitsOnceAndPublishesAll(t *testing.T) {
 		t.Fatalf("重复清未读不得发事件，实际 %+v", extra)
 	}
 }
+
+// TestListInboxExcludesSuperDispatchedThreads 是回归测试：Super 派发出去的 Thread 不进人的收件箱——
+// 未读终态与等你决策两档都排除（它们的回执已由 done 块回传 Super）；
+// 人自己派的 Thread 与 Super 自身产出的事项照旧留在收件箱。
+// 修前必红：ListInbox 只按 Unread||NeedsUser 选，已把派发 Thread 选进人的收件箱。
+func TestListInboxExcludesSuperDispatchedThreads(t *testing.T) {
+	e := newSuperTestEngine(t, &superStubProvider{text: "ok"})
+	super := mustEnsureSuper(t, e)
+	ctx := context.Background()
+	ws := []domain.Workspace{{Path: t.TempDir()}}
+	humanUnread := e.CreateThread(ctx, "人派未读", ws)
+	humanAsking := e.CreateThread(ctx, "人派等答", ws)
+	dispatchedUnread := e.CreateThread(ctx, "Super 派发未读", ws)
+	dispatchedAsking := e.CreateThread(ctx, "Super 派发等答", ws)
+	e.mu.Lock()
+	for _, id := range []string{humanUnread.ID, dispatchedUnread.ID} {
+		th := e.threads[id]
+		th.Status = domain.StatusSucceeded
+		th.Unread = true
+		th.DoneAt = time.Now().UTC()
+	}
+	for _, id := range []string{humanAsking.ID, dispatchedAsking.ID} {
+		e.threads[id].PendingAsk = &domain.PendingAsk{ID: "ask_" + id, Question: "选哪个?", CreatedAt: time.Now().UTC()}
+	}
+	e.threads[dispatchedUnread.ID].DispatchedBySuper = super.ID
+	e.threads[dispatchedAsking.ID].DispatchedBySuper = super.ID
+	// Super 自身也挂未读+待答：通知由 Super 产出，留在收件箱（前端只摘 Super 单例的展示面）。
+	e.threads[super.ID].Unread = true
+	e.threads[super.ID].PendingAsk = &domain.PendingAsk{ID: "ask_super", Question: "总管提问", CreatedAt: time.Now().UTC()}
+	for _, id := range []string{humanUnread.ID, humanAsking.ID, dispatchedUnread.ID, dispatchedAsking.ID, super.ID} {
+		e.saveThreadLocked(e.threads[id])
+	}
+	e.mu.Unlock()
+
+	got := make(map[string]bool)
+	var order []string
+	for _, it := range e.ListInbox() {
+		got[it.ID] = true
+		order = append(order, it.ID)
+	}
+	if len(order) != 3 {
+		t.Fatalf("收件箱应恰 3 条（人派 2 + Super 自身 1，排除 2 条 Super 派发），实际 %v", order)
+	}
+	for _, id := range []string{humanUnread.ID, humanAsking.ID, super.ID} {
+		if !got[id] {
+			t.Fatalf("收件箱缺 %s，实际 %v", id, order)
+		}
+	}
+	for _, id := range []string{dispatchedUnread.ID, dispatchedAsking.ID} {
+		if got[id] {
+			t.Fatalf("Super 派发的 %s 不应进人的收件箱，实际 %v", id, order)
+		}
+	}
+}

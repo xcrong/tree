@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/xcrong/tree/internal/apicontract"
 	"github.com/xcrong/tree/internal/domain"
@@ -15,6 +16,25 @@ func (e *Engine) clearUnreadLocked(threadID string) {
 	if t, ok := e.threads[threadID]; ok {
 		t.Unread = false
 	}
+}
+
+// markTerminalUnreadLocked 在顶层 Thread 落终态时记完成时刻并按需标未读（调用方须持 e.mu）。
+// Super 派发出去的 Thread 不标未读：它的终态结果（含 failed/needsUser）已由 done 块回传 Super，
+// 归总管处置；人的注意力面（收件箱、侧栏未读点、标题/托盘计数）只留自己派的活与 Super 产出的事项。
+// SubThread 无独立收件箱条目（完成回父的 WakeQueue），DoneAt 也不记。
+func (e *Engine) markTerminalUnreadLocked(threadID string, isSub bool) {
+	if isSub {
+		return
+	}
+	t, ok := e.threads[threadID]
+	if !ok {
+		return
+	}
+	t.DoneAt = time.Now().UTC()
+	if t.DispatchedBySuper != "" {
+		return
+	}
+	t.Unread = true
 }
 
 // markThreadSeenStateLocked 只改内存并标脏（调用方须持 e.mu）：
@@ -100,11 +120,16 @@ func (e *Engine) MarkAllThreadsSeen() (int, error) {
 // ListInbox 返回需要用户处理的顶层 Thread：等你决策（PendingAsk）排最前，
 // 其后未读终态结果按 DoneAt 倒序（同一时刻 CompareThreadID 兜底）。
 // 注意力分级：等决策 > 失败/完成未读——问题不答，活就停在那儿。
+// Super 派发出去的 Thread（DispatchedBySuper 非空）整体不进本列表：它们的结果与待答都已
+// 经 done 块回传 Super（见 notifySuper*），是总管的工作面，不是人的收件箱；Super 自身产出的事项照旧在内。
 func (e *Engine) ListInbox() []domain.Thread {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	out := make([]domain.Thread, 0)
 	for _, t := range e.threads {
+		if t.DispatchedBySuper != "" {
+			continue
+		}
 		if (t.Unread || t.NeedsUser()) && t.Status != domain.StatusArchived {
 			out = append(out, *t)
 		}

@@ -233,3 +233,55 @@ func TestDispatchedBySuperPersistsAcrossReload(t *testing.T) {
 		t.Fatalf("重启后派发关联应保留为 %s，实际 ok=%v %q", super.ID, ok, got.DispatchedBySuper)
 	}
 }
+
+// TestSuperDispatchedCompletionStaysOutOfHumanInbox 是回归测试：Super 派发的 Thread 跑完，
+// 结果只经 done 块回传 Super，不进人的收件箱、也不亮侧栏未读点；
+// 人自己派的 Thread 完成照旧进收件箱（两者同一引擎同一时段对比）。
+// 修前必红：终态统一标未读 + ListInbox 只按 Unread||NeedsUser 选，派发 Thread 混进人的收件箱。
+func TestSuperDispatchedCompletionStaysOutOfHumanInbox(t *testing.T) {
+	e := newSuperTestEngine(t, &superStubProvider{text: "完成"})
+	super := mustEnsureSuper(t, e)
+	ctx := context.Background()
+	br, err := e.CreateBranch(ctx, "派发不进收件箱", []domain.Workspace{{Path: t.TempDir()}})
+	if err != nil {
+		t.Fatalf("CreateBranch 失败: %v", err)
+	}
+	res := e.runSuperTool(ctx, super.ID, "tree_create_thread",
+		`{"description":"派发任务","branchId":"`+br.ID+`","title":"派发活","task":"目标:演示。验收:回复完成。"}`)
+	if res.IsErr {
+		t.Fatalf("tree_create_thread 失败: %s", res.Output)
+	}
+	var created struct {
+		ThreadID string `json:"threadId"`
+	}
+	if err := json.Unmarshal([]byte(res.Output), &created); err != nil || created.ThreadID == "" {
+		t.Fatalf("tree_create_thread 回包不符: %s err=%v", res.Output, err)
+	}
+	// 人自己派的 Thread：同一时段跑完，照旧进收件箱。
+	human := e.CreateThread(ctx, "人派活", []domain.Workspace{{Path: t.TempDir()}})
+	if _, err := e.Prompt(ctx, human.ID, "干活"); err != nil {
+		t.Fatalf("Prompt 失败: %v", err)
+	}
+
+	done := waitThread(t, e, created.ThreadID, domain.StatusSucceeded, 10*time.Second)
+	if done.Unread {
+		t.Fatalf("Super 派发的 Thread 完成不应标未读（否则侧栏亮未读点且无收件箱条目可熄）")
+	}
+	waitThread(t, e, human.ID, domain.StatusSucceeded, 10*time.Second)
+	ids := make(map[string]bool)
+	var inbox []string
+	for _, it := range e.ListInbox() {
+		ids[it.ID] = true
+		inbox = append(inbox, it.ID)
+	}
+	if ids[created.ThreadID] {
+		t.Fatalf("Super 派发的 %s 不应进人的收件箱，实际 %v", created.ThreadID, inbox)
+	}
+	if !ids[human.ID] {
+		t.Fatalf("人派的 %s 完成应进收件箱，实际 %v", human.ID, inbox)
+	}
+	// 不进收件箱不等于不通知：完成回调 done 块照常送达 Super。
+	waitFor(t, "派发 Thread 完成回调送达 Super", 10*time.Second, func() bool {
+		return len(superDoneBlocks(e, super.ID, created.ThreadID, "thread_succeeded")) == 1
+	})
+}
