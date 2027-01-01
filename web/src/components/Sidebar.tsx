@@ -53,6 +53,8 @@ interface Props {
   onOpenSettings: () => void;
   /** 有新版时在品牌行齿轮上打小红点（App 启动空闲 fetchVersion 结果），缺省不显。 */
   hasUpdate?: boolean;
+  /** 更新下载百分比（SSE 进度）：非空时齿轮旁显百分比 pill 替代小红点。 */
+  updatePercent?: number | null;
   /** 侧栏当前宽度（展开态 px，App 落盘记忆）；onResize 拖拽/双击重置时回调，App 负责 clamp。 */
   sidebarWidth: number;
   onResizeSidebar: (width: number) => void;
@@ -141,6 +143,7 @@ export default memo(function Sidebar({
   onToggleSidebar,
   onOpenSettings,
   hasUpdate = false,
+  updatePercent = null,
   sidebarOpen,
   sidebarWidth,
   onResizeSidebar,
@@ -588,7 +591,7 @@ export default memo(function Sidebar({
           >
             <Icon name="gear" strokeWidth={2} />
           </button>
-          {hasUpdate ? <span className={shellStyles.statusUpdateDot} aria-hidden="true" /> : null}
+          {updatePercent !== null ? <span className={shellStyles.statusUpdatePct} aria-hidden="true">{updatePercent}%</span> : hasUpdate ? <span className={shellStyles.statusUpdateDot} aria-hidden="true" /> : null}
         </span>
         {hasRunning || hasInflight ? (
           <span
@@ -615,7 +618,7 @@ export default memo(function Sidebar({
             >
               <Icon name="gear" strokeWidth={2} />
             </button>
-            {hasUpdate ? <span className={shellStyles.statusUpdateDot} aria-hidden="true" /> : null}
+            {updatePercent !== null ? <span className={shellStyles.statusUpdatePct} aria-hidden="true">{updatePercent}%</span> : hasUpdate ? <span className={shellStyles.statusUpdateDot} aria-hidden="true" /> : null}
           </span>
           <button
             className={`${ui.btn} ${ui.isIcon} ${shellStyles.statusIconBtn}`}

@@ -31,22 +31,30 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, info)
 }
 
-// postUpdate 执行更新：POST /api/update。无更新回 200 {alreadyUpToDate:true}
-// （不 500）；真正更新成功后先写 200 再异步 ScheduleRestart（500ms 后交接重启，
-// 不让重启掐掉响应）。
+// postUpdate 启动更新：POST /api/update。事件驱动口径——请求只负责启动，立即回 202；
+// 下载/校验/替换/重启全在后端独立完成（不绑请求 context，前端断开不取消），
+// 进度与结果经 SSE update.progress 推前端，断开重连查 GET /api/update/progress。
 func (s *Server) postUpdate(w http.ResponseWriter, r *http.Request) {
 	if !s.requireUpdater(w, r) {
 		return
 	}
-	res, err := s.upd.PerformUpdate(r.Context())
-	if err != nil {
-		writeErr(w, r, statusFor(err), err)
+	upd := s.upd
+	go func() {
+		res, err := upd.PerformUpdate(context.Background())
+		if err == nil && res.Updated {
+			upd.ScheduleRestart()
+		}
+	}()
+	writeJSON(w, http.StatusAccepted, UpdateResult{Message: "更新已开始"})
+}
+
+// getUpdateProgress 查更新进度：GET /api/update/progress。POST /api/update 在途期间
+// 前端轮询它画下载进度条；无在途更新回 phase=idle。
+func (s *Server) getUpdateProgress(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUpdater(w, r) {
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
-	if res.Updated {
-		s.upd.ScheduleRestart()
-	}
+	writeJSON(w, http.StatusOK, s.upd.UpdateProgress())
 }
 
 // postRollback 回滚到上版：POST /api/rollback。无 .backup 回 409 中文错。

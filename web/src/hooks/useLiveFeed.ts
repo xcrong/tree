@@ -510,6 +510,11 @@ export function useLiveFeed({
           }
           return;
         }
+        // 软件更新进度/结果（update.progress）：不进 Thread 逻辑，广播给设置页更新区与侧栏齿轮。
+        if (et === "update.progress") {
+          window.dispatchEvent(new CustomEvent("tree:update-progress", { detail: ev.payload }));
+          return;
+        }
         if (!ev.threadId) return;
         // 边注评论不 bump Rev、不写 meta.json：先交评论回调再 return，绝不进 threads/liveMap 逻辑。
         if (et === "thread.comment_created" || et === "thread.comment_updated" || et === "thread.comment_deleted") {

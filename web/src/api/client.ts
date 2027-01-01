@@ -22,6 +22,7 @@ import type {
   QuoteAnchor,
   Thread,
   ToolsState,
+  UpdateProgress,
   UpdateResult,
   VersionInfo,
   WorkspaceDir,
@@ -588,7 +589,14 @@ export function fetchVersion(force?: boolean): Promise<VersionInfo> {
 // 无更新回 {updated:false,alreadyUpToDate:true}（200，不抛错）；
 // 真更新成功后后端 500ms 原地重启，调用方用 waitRestartThenReload 等重启回来自动刷新。
 export function performUpdate(): Promise<UpdateResult> {
-  return reqTimeout<UpdateResult>("/api/update", { method: "POST" }, 5 * 60 * 1000);
+  // 超时须大于后端下载上限（10 分钟）：旧 5 分钟会先掐断请求，服务端随之取消下载。
+  return reqTimeout<UpdateResult>("/api/update", { method: "POST" }, 12 * 60 * 1000);
+}
+
+// 更新进度：GET /api/update/progress（下载在服务端跑，前端轮询画进度条；
+// 连接断开后也可凭它确认更新终态，不必靠 POST 响应猜）。
+export function fetchUpdateProgress(): Promise<UpdateProgress> {
+  return req<UpdateProgress>("/api/update/progress");
 }
 
 // 回滚到上版：POST /api/rollback（无 .backup 时后端 409，抛中文错）。

@@ -95,12 +95,23 @@ func (s *Server) SetToolsStore(ts ToolsStore) { s.tools = ts }
 type Updater interface {
 	CheckUpdate(ctx context.Context, force bool) (UpdateInfo, error)
 	PerformUpdate(ctx context.Context) (UpdateResult, error)
+	UpdateProgress() UpdateProgress
+	SetProgressListener(fn func(UpdateProgress))
 	Rollback(ctx context.Context) (UpdateResult, error)
 	ScheduleRestart()
 }
 
 // SetUpdater 接上在线更新（main 组装时调一次，nil=未启用，路由回 501）。
-func (s *Server) SetUpdater(u Updater) { s.upd = u }
+// 同时把更新进度接到事件总线：进度/结果经 SSE update.progress 推前端，
+// 前端断开不影响后端独立完成更新，重连后查 /api/update/progress 对齐状态。
+func (s *Server) SetUpdater(u Updater) {
+	s.upd = u
+	if u != nil {
+		u.SetProgressListener(func(p UpdateProgress) {
+			s.bus.Publish(Event{Type: EventUpdateProgress, Payload: p})
+		})
+	}
+}
 
 // SetShutdown 开启 POST /api/shutdown：仅 loopback + token 匹配时可触发优雅关闭。
 // token 为空时路由等价不存在（404）；trigger 由宿主提供，必须与 SIGTERM 走同一收尾。
@@ -238,6 +249,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/mcp/servers", s.listMCPServers)
 	mux.HandleFunc("GET /api/version", s.getVersion)
 	mux.HandleFunc("POST /api/update", s.postUpdate)
+	mux.HandleFunc("GET /api/update/progress", s.getUpdateProgress)
 	mux.HandleFunc("POST /api/rollback", s.postRollback)
 	mux.HandleFunc("GET /api/stats/tools", s.getToolStats)
 	mux.HandleFunc("GET /api/stats/tooluse", s.getToolUseRows)

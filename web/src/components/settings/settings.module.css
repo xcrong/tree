@@ -196,3 +196,9 @@
 .set-provider-search.set-provider-search { max-width: 280px; }
 .set-select-field { display: flex; flex-direction: column; gap: var(--tree-space-1); flex: 1 1 160px; min-width: 0; }
 .set-select-field .set-profile-select { flex: none; width: 100%; }
+
+/* 软件更新下载进度条 */
+.update-progress { display: flex; flex-direction: column; gap: var(--tree-space-1); padding: 0 var(--tree-space-1); }
+.update-progress-track { height: 6px; border-radius: 999px; background: var(--tree-code-inline-bg); overflow: hidden; }
+.update-progress-fill { height: 100%; border-radius: 999px; background: var(--tree-accent); transition: width var(--tree-duration) var(--tree-ease); }
+.update-progress-fill.is-failed { background: var(--tree-status-danger); }

@@ -25,7 +25,7 @@ func TestPerformUpdateRejectsConcurrentUpdateInFlight(t *testing.T) {
 	release := make(chan struct{})
 	var enteredOnce sync.Once
 	var downloads, installs atomic.Int64
-	u.downloadFile = func(_ context.Context, _, dir string) (string, error) {
+	u.downloadFile = func(_ context.Context, _, dir string, _ func(int64, int64)) (string, error) {
 		downloads.Add(1)
 		return writeTemp(t, dir, []byte("new-binary"))
 	}
@@ -95,7 +95,7 @@ func TestPerformUpdateRejectsConcurrentUpdateInFlight(t *testing.T) {
 func TestPerformUpdateAndRollbackRejectedAfterUpdateSucceeded(t *testing.T) {
 	u, exe := newConflictTestUpdater(t)
 	var downloads atomic.Int64
-	u.downloadFile = func(_ context.Context, _, dir string) (string, error) {
+	u.downloadFile = func(_ context.Context, _, dir string, _ func(int64, int64)) (string, error) {
 		downloads.Add(1)
 		return writeTemp(t, dir, []byte("new-binary"))
 	}
@@ -133,7 +133,7 @@ func TestPerformUpdateAndRollbackMutuallyExclusive(t *testing.T) {
 		entered := make(chan struct{})
 		release := make(chan struct{})
 		var once sync.Once
-		u.downloadFile = func(_ context.Context, _, dir string) (string, error) {
+		u.downloadFile = func(_ context.Context, _, dir string, _ func(int64, int64)) (string, error) {
 			return writeTemp(t, dir, []byte("new-binary"))
 		}
 		u.SetStrategy(Strategy{Install: func(context.Context, string, string, ReleaseInfo, ReleaseAsset) error {
@@ -168,7 +168,7 @@ func TestPerformUpdateAndRollbackMutuallyExclusive(t *testing.T) {
 		release := make(chan struct{})
 		var once sync.Once
 		var downloads atomic.Int64
-		u.downloadFile = func(_ context.Context, _, dir string) (string, error) {
+		u.downloadFile = func(_ context.Context, _, dir string, _ func(int64, int64)) (string, error) {
 			downloads.Add(1)
 			return writeTemp(t, dir, []byte("new-binary"))
 		}
@@ -219,7 +219,7 @@ func newConflictTestUpdater(t *testing.T) (*Updater, string) {
 		t.Fatalf("写假 exe 失败: %v", err)
 	}
 	u := newTestUpdater(t, exe, srv.URL)
-	u.downloadFile = func(_ context.Context, _, dir string) (string, error) {
+	u.downloadFile = func(_ context.Context, _, dir string, _ func(int64, int64)) (string, error) {
 		return writeTemp(t, dir, []byte("new-binary"))
 	}
 	return u, exe

@@ -47,6 +47,9 @@ const (
 	// btw_delta 是瞬时流式增量（不落盘，Payload 为 BtwDeltaPayload）；btw_record 在 running→终态时发（Payload 为 BtwRecordPayload）。
 	EventThreadBtwDelta  EventType = "thread.btw_delta"
 	EventThreadBtwRecord EventType = "thread.btw_record"
+	// 软件更新进度/结果：ThreadID 为空，Payload 为 apicontract.UpdateProgress（瞬时事件不落盘；
+	// 断线重连后经 GET /api/update/progress 查当前状态，不靠事件补发）。
+	EventUpdateProgress EventType = "update.progress"
 )
 
 // BtwDeltaPayload 是 thread.btw_delta 的载荷：某 topic 某轮的流式增量（瞬时事件不落盘）。

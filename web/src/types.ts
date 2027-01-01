@@ -669,6 +669,16 @@ export interface MCPServerInfo {
 
 // POST /api/update 与 POST /api/rollback 回包（后端 transport.UpdateResult）。
 // 无更新时 updated=false + alreadyUpToDate=true（200，不抛错）。
+// GET /api/update/progress 回包：更新下载/安装实时进度（POST /api/update 在途时轮询）。
+export interface UpdateProgress {
+  phase: "idle" | "downloading" | "verifying" | "installing" | "done" | "failed" | "uptodate";
+  version?: string;
+  downloaded: number;
+  total: number;
+  percent: number;
+  error?: string;
+}
+
 export interface UpdateResult {
   updated: boolean;
   version?: string;

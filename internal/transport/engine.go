@@ -28,6 +28,7 @@ const (
 	EventThreadArchived  = events.EventThreadArchived
 	EventThreadSeen      = events.EventThreadSeen
 	EventBranchDeleted   = events.EventBranchDeleted
+	EventUpdateProgress  = events.EventUpdateProgress
 )
 
 // NewEventBus 新建总线（真源 events.NewEventBus）。

@@ -8,7 +8,7 @@ import { Icon } from "./icons";
 import Dialog from "./Dialog";
 import { MemoMarkdown } from "./markdownParts";
 import { normalizePartialMarkdown } from "./LiveMarkdown";
-import { TreeGrove } from "./TreeCursor";
+import PixelTree from "./PixelTree";
 import ui from "./ui.module.css";
 import shellStyles from "./shell.module.css";
 import streamStyles from "./stream.module.css";
@@ -97,7 +97,7 @@ export default function BtwPanel({ btw }: { btw: BtwController }) {
         <span className={shellStyles.btwSub}>{t("不进主对话")}</span>
         <button
           type="button"
-          className={shellStyles.btwIconBtn}
+          className={ui.iconBtn}
           onClick={btw.closePanel}
           aria-label={t("关闭旁路面板")}
           title={t("关闭旁路面板")}
@@ -122,14 +122,18 @@ export default function BtwPanel({ btw }: { btw: BtwController }) {
                 ) : null}
                 {turn.status === "running" ? (
                   <div className={shellStyles.btwRunning} role="status" aria-label={t("生成中")}>
-                    <TreeGrove />
+                    <span className={shellStyles.btwRunningTree} aria-hidden>
+                      <PixelTree kind="sapling" growth scale={1.6} />
+                    </span>
                     <span className={shellStyles.btwRunningText} title={ticker}>{ticker !== "" ? ticker : t("思考中…")}</span>
                   </div>
                 ) : null}
                 {turn.error ? <div className={shellStyles.btwError}>{turn.error}</div> : null}
-                <div className={shellStyles.btwTurnMeta}>
-                  <span className={btwStatusCls[turn.status] ? `${shellStyles.btwStatus} ${btwStatusCls[turn.status]}` : shellStyles.btwStatus}>{statusLabel(turn.status)}</span>
-                </div>
+                {turn.status !== "running" ? (
+                  <div className={shellStyles.btwTurnMeta}>
+                    <span className={btwStatusCls[turn.status] ? `${shellStyles.btwStatus} ${btwStatusCls[turn.status]}` : shellStyles.btwStatus}>{statusLabel(turn.status)}</span>
+                  </div>
+                ) : null}
               </div>
             );
           })
@@ -142,14 +146,14 @@ export default function BtwPanel({ btw }: { btw: BtwController }) {
         <div className={shellStyles.btwActions}>
           <button
             type="button"
-            className={shellStyles.btwBtn}
+            className={ui.btnGhost}
             onClick={copyAnswer}
             disabled={!turns.some((turn) => turn.answer.trim() !== "")}
           >
             {copied ? t("已复制") : t("复制答案")}
           </button>
           {running ? (
-            <button type="button" className={`${shellStyles.btwBtn} ${shellStyles.isDanger}`} onClick={() => void btw.cancel(active.id)}>
+            <button type="button" className={`${ui.btnDanger} ${shellStyles.btwCancelBtn}`} onClick={() => void btw.cancel(active.id)}>
               {t("取消旁路提问")}
             </button>
           ) : null}
@@ -172,7 +176,7 @@ export default function BtwPanel({ btw }: { btw: BtwController }) {
         />
         <button
           type="button"
-          className={`${shellStyles.btwBtn} ${shellStyles.isPrimary}`}
+          className={ui.btnPrimary}
           onClick={() => void submit()}
           disabled={draft.trim() === "" || btw.busy}
         >
@@ -198,7 +202,9 @@ export default function BtwPanel({ btw }: { btw: BtwController }) {
                 title={q}
               >
                 <span className={shellStyles.btwHistoryQuestion}>{q}</span>
-                <span className={btwStatusCls[st] ? `${shellStyles.btwStatus} ${btwStatusCls[st]}` : shellStyles.btwStatus}>{statusLabel(st)}</span>
+                {rec.id !== active?.id ? (
+                  <span className={btwStatusCls[st] ? `${shellStyles.btwStatus} ${btwStatusCls[st]}` : shellStyles.btwStatus}>{statusLabel(st)}</span>
+                ) : null}
               </button>
             );
           })

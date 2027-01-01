@@ -245,6 +245,16 @@ export default function App() {
   // 软件更新小红点：启动空闲调一次 fetchVersion（失败静默不打扰），
   // 有更新时在设置齿轮上打点；进设置页再按需 force 刷新（见 UpdateSection）。
   const [hasUpdate, setHasUpdate] = useState(false);
+  // 更新下载百分比（SSE update.progress 广播）：侧栏齿轮旁同步显示，终态清掉。
+  const [updatePercent, setUpdatePercent] = useState<number | null>(null);
+  useEffect(() => {
+    const onProgress = (e: Event) => {
+      const pr = (e as CustomEvent<{ phase: string; percent: number; total: number }>).detail;
+      setUpdatePercent(pr && pr.phase === "downloading" && pr.total > 0 ? pr.percent : null);
+    };
+    window.addEventListener("tree:update-progress", onProgress);
+    return () => window.removeEventListener("tree:update-progress", onProgress);
+  }, []);
   // hash 同步的跨 hook 协调 ref：ready 镜像由 useAppStartup 之后的 effect 写（本 hook 的
   // effect 在同 commit 先跑，ready 当帧仍按启动中口径）；apply 标记由 hash 读侧置位、
   // useAppPersistence 写侧消费。hashRestoredRef 保证落地 hash 只在 ready 后纠正一次。
@@ -584,6 +594,7 @@ export default function App() {
         onToggleSidebar={handleSidebarToggle}
         onOpenSettings={handleStatusBarOpenSettings}
         hasUpdate={hasUpdate}
+        updatePercent={updatePercent}
         sidebarWidth={layout.sidebarWidth}
         onResizeSidebar={layout.handleSidebarResize}
         onCreateThread={branchMutations.handleSidebarCreateThread}

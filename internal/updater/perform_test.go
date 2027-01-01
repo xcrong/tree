@@ -41,7 +41,7 @@ func TestPerformUpdateFailsWhenChecksumsUnavailable(t *testing.T) {
 				{Name: updateChecksumName, BrowserDownloadURL: "https://github.com/xcrong/tree/releases/download/v9.9.9/" + updateChecksumName, Size: 10},
 			})
 			u := newTestUpdater(t, exe, srv.URL)
-			u.downloadFile = func(_ context.Context, _, dir string) (string, error) {
+			u.downloadFile = func(_ context.Context, _, dir string, _ func(int64, int64)) (string, error) {
 				return writeTemp(t, dir, []byte("new-binary"))
 			}
 			u.downloadBytes = func(context.Context, string) ([]byte, error) { return tc.sumsData, tc.sumsErr }
@@ -71,7 +71,7 @@ func TestPerformUpdateFailsWhenChecksumsMissingAssetLine(t *testing.T) {
 		{Name: updateChecksumName, BrowserDownloadURL: "https://github.com/xcrong/tree/releases/download/v9.9.9/" + updateChecksumName, Size: 10},
 	})
 	u := newTestUpdater(t, exe, srv.URL)
-	u.downloadFile = func(_ context.Context, _, dir string) (string, error) {
+	u.downloadFile = func(_ context.Context, _, dir string, _ func(int64, int64)) (string, error) {
 		return writeTemp(t, dir, []byte("new-binary"))
 	}
 	sum := sha256.Sum256([]byte("new-binary"))
@@ -108,7 +108,7 @@ func TestPerformUpdateUsesFetchedReleaseDespiteStaleCache(t *testing.T) {
 	}
 	u := newTestUpdater(t, exe, srv.URL)
 	primeCache(u, apicontract.UpdateInfo{CurrentVersion: "1.0.0", LatestVersion: "1.0.0", HasUpdate: false})
-	u.downloadFile = func(_ context.Context, _, dir string) (string, error) {
+	u.downloadFile = func(_ context.Context, _, dir string, _ func(int64, int64)) (string, error) {
 		return writeTemp(t, dir, []byte("new-binary"))
 	}
 	res, err := u.PerformUpdate(context.Background())
@@ -153,7 +153,7 @@ func TestPerformUpdateRejectsRemoteNotNewerThanCurrent(t *testing.T) {
 			u := newTestUpdater(t, exe, srv.URL)
 			primeCache(u, apicontract.UpdateInfo{CurrentVersion: "1.0.0", LatestVersion: "v9.9.9", HasUpdate: true})
 			var downloads atomic.Int64
-			u.downloadFile = func(context.Context, string, string) (string, error) {
+			u.downloadFile = func(context.Context, string, string, func(int64, int64)) (string, error) {
 				downloads.Add(1)
 				return "", fmt.Errorf("不应下载资产")
 			}
@@ -203,7 +203,7 @@ func TestPerformUpdateRejectsPrerelease(t *testing.T) {
 	}
 	u := newTestUpdater(t, exe, srv.URL)
 	var downloads atomic.Int64
-	u.downloadFile = func(context.Context, string, string) (string, error) {
+	u.downloadFile = func(context.Context, string, string, func(int64, int64)) (string, error) {
 		downloads.Add(1)
 		return "", fmt.Errorf("不应下载资产")
 	}
@@ -234,7 +234,7 @@ func TestPerformUpdateCachesInstalledTag(t *testing.T) {
 	}
 	u := newTestUpdater(t, exe, srv.URL)
 	primeCache(u, apicontract.UpdateInfo{CurrentVersion: "1.0.0", LatestVersion: "v9.9.9", HasUpdate: true})
-	u.downloadFile = func(_ context.Context, _, dir string) (string, error) {
+	u.downloadFile = func(_ context.Context, _, dir string, _ func(int64, int64)) (string, error) {
 		return writeTemp(t, dir, []byte("new-binary"))
 	}
 	res, err := u.PerformUpdate(context.Background())

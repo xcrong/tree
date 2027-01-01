@@ -24,8 +24,9 @@ type (
 	ProviderModelsResult = apicontract.ProviderModelsResult
 	// 更新回包同源下沉 apicontract：updater 产出它们，故不能再真身定义在本包（否则
 	// updater 只能反向 import transport）。别名保持 transport 内外引用面不变。
-	UpdateInfo   = apicontract.UpdateInfo
-	UpdateResult = apicontract.UpdateResult
+	UpdateInfo     = apicontract.UpdateInfo
+	UpdateResult   = apicontract.UpdateResult
+	UpdateProgress = apicontract.UpdateProgress
 )
 
 // ---------- DTO ----------

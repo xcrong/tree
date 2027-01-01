@@ -111,9 +111,30 @@ func doDownload(ctx context.Context, rawURL string, timeout time.Duration) (*htt
 	return resp, nil
 }
 
+// progressWriter 边写边报已下载字节：每跨 256KB 报一次（末尾由调用方补报全量），
+// 免得每 32KB 一次回调把进度锁打热；onProgress 为 nil 时纯透传。
+type progressWriter struct {
+	w          io.Writer
+	total      int64
+	written    int64
+	reported   int64
+	onProgress func(downloaded, total int64)
+}
+
+func (pw *progressWriter) Write(p []byte) (int, error) {
+	n, err := pw.w.Write(p)
+	pw.written += int64(n)
+	if pw.onProgress != nil && pw.written-pw.reported >= 256<<10 {
+		pw.reported = pw.written
+		pw.onProgress(pw.written, pw.total)
+	}
+	return n, err
+}
+
 // downloadFile 下载 url 到 dir 下临时文件（.tree-update-*，保证同文件系统可 rename），
-// 限 200MB，https 且白名单 host，返回落盘路径。
-func downloadFile(ctx context.Context, rawURL, dir string) (string, error) {
+// 限 200MB，https 且白名单 host，返回落盘路径。onProgress 报 (已下载, 总大小)，
+// 总大小取 Content-Length（未知为 0），下载完成补报一次全量。
+func downloadFile(ctx context.Context, rawURL, dir string, onProgress func(downloaded, total int64)) (string, error) {
 	resp, err := doDownload(ctx, rawURL, updateDlTimeout)
 	if err != nil {
 		return "", err
@@ -126,7 +147,14 @@ func downloadFile(ctx context.Context, rawURL, dir string) (string, error) {
 	defer func() {
 		_ = f.Close()
 	}()
-	n, err := io.Copy(f, io.LimitReader(resp.Body, updateMaxBytes+1))
+	pw := &progressWriter{w: f, total: resp.ContentLength, onProgress: onProgress}
+	if onProgress != nil {
+		onProgress(0, resp.ContentLength)
+	}
+	n, err := io.Copy(pw, io.LimitReader(resp.Body, updateMaxBytes+1))
+	if err == nil && onProgress != nil {
+		onProgress(n, resp.ContentLength)
+	}
 	if err != nil {
 		_ = os.Remove(f.Name())
 		return "", fmt.Errorf("下载写入失败: %w", err)

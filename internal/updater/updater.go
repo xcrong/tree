@@ -104,14 +104,21 @@ type Updater struct {
 	// opRestartPending（不放开写 exe）,只用来让 claimOp 给出需手动重启的提示。
 	restartFailed bool
 
+	// progMu/progress 是更新进度快照（GET /api/update/progress 读）：与 opMu 分开，
+	// 下载回调高频写、前端轮询读，都只碰这一小块，不与操作串行化互相阻塞。
+	progMu   sync.Mutex
+	progress apicontract.UpdateProgress
+	// onProgress 是进度事件出口（transport 注入，转发 SSE update.progress）；nil=只存快照不推事件。
+	onProgress func(apicontract.UpdateProgress)
+
 	// 测试注入点（替换外部依赖与环境判定，判定/替换逻辑本身不替换）：
 	// New 填生产默认实现，单测按需覆盖。
-	releaseAPI      string                                                        // 主清单地址（默认自建 Worker，UPDATE_MANIFEST_URL 可覆盖）
-	releaseFallback string                                                        // 主清单失败时的回退地址（GitHub API 直连；留空不回退）
-	downloadFile    func(ctx context.Context, rawURL, dir string) (string, error) // 主资产下载
-	downloadBytes   func(ctx context.Context, rawURL string) ([]byte, error)      // 小文件下载（checksums.txt）
-	locateExe       func() (string, error)                                        // 定位被替换二进制
-	isDevExe        func(exe string) bool                                         // 开发模式守卫
+	releaseAPI      string                                                                                                  // 主清单地址（默认自建 Worker，UPDATE_MANIFEST_URL 可覆盖）
+	releaseFallback string                                                                                                  // 主清单失败时的回退地址（GitHub API 直连；留空不回退）
+	downloadFile    func(ctx context.Context, rawURL, dir string, onProgress func(downloaded, total int64)) (string, error) // 主资产下载（带进度回调）
+	downloadBytes   func(ctx context.Context, rawURL string) ([]byte, error)                                                // 小文件下载（checksums.txt）
+	locateExe       func() (string, error)                                                                                  // 定位被替换二进制
+	isDevExe        func(exe string) bool                                                                                   // 开发模式守卫
 }
 
 // New 组装更新器（currentVersion 传 version.Version）；留空回退编译期版本。
@@ -187,6 +194,43 @@ func (u *Updater) abortPrepare() {
 	}
 }
 
+// SetProgressListener 注入进度事件出口（transport 组装时调一次，接 SSE 总线）。
+func (u *Updater) SetProgressListener(fn func(apicontract.UpdateProgress)) { u.onProgress = fn }
+
+// setProgress 落一份进度快照（Percent 在此统一算，前端不重复推导）并推事件。
+func (u *Updater) setProgress(phase, version string, downloaded, total int64, errMsg string) {
+	percent := 0
+	if total > 0 {
+		percent = int(downloaded * 100 / total)
+		if percent > 100 {
+			percent = 100
+		}
+	}
+	if phase == "done" {
+		percent = 100
+	}
+	snap := apicontract.UpdateProgress{
+		Phase: phase, Version: version, Downloaded: downloaded, Total: total,
+		Percent: percent, Error: errMsg,
+	}
+	u.progMu.Lock()
+	u.progress = snap
+	u.progMu.Unlock()
+	if u.onProgress != nil {
+		u.onProgress(snap)
+	}
+}
+
+// UpdateProgress 回当前进度快照；从未更新过回 idle。
+func (u *Updater) UpdateProgress() apicontract.UpdateProgress {
+	u.progMu.Lock()
+	defer u.progMu.Unlock()
+	if u.progress.Phase == "" {
+		return apicontract.UpdateProgress{Phase: "idle"}
+	}
+	return u.progress
+}
+
 // CheckUpdate 查更新：非 force 读内存缓存（20 分钟）；失败先回缓存带 Warning，
 // 再失败回 hasUpdate=false 带 Warning。prerelease/draft 视为无可用更新。
 func (u *Updater) CheckUpdate(ctx context.Context, force bool) (apicontract.UpdateInfo, error) {
@@ -248,11 +292,26 @@ func (u *Updater) fetchLatest(ctx context.Context) (apicontract.UpdateInfo, erro
 // PerformUpdate 下载对版资产并原子替换（保留 .backup）。更新决策只看本次 fetchRelease
 // 拿到的 release 与当前版本直接比较，不读 CheckUpdate 缓存的 HasUpdate（最多滞后 20 分钟）：
 // 仅新于当前才装，否则回 {AlreadyUpToDate:true} 由 transport 回 200（不 500）。
-func (u *Updater) PerformUpdate(ctx context.Context) (apicontract.UpdateResult, error) {
+func (u *Updater) PerformUpdate(ctx context.Context) (result apicontract.UpdateResult, err error) {
+	// 下载不绑请求 context：前端关弹窗/刷新/请求超时断开连接时，r.Context() 被取消，
+	// 旧实现整轮下载随之 context canceled 失败（用户实测两次）。更新是服务端长任务，
+	// 脱离请求生命周期、只受自身超时约束；进度经 UpdateProgress 可查，断开后重连能确认终态。
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), updateDlTimeout+2*time.Minute)
+	defer cancel()
 	if err := u.claimOp(opUpdating); err != nil {
 		return apicontract.UpdateResult{}, err
 	}
 	defer u.releaseOp(opUpdating) // 失败/已是最新等提前返回都释放，成功路径由 markRestartPending 接管
+	// 进度终态单点收口：任何失败路径都落 failed（含原因），前端轮询能看到明确终态，
+	// 不靠 POST 响应猜。成功路径在下方显式落 done。
+	defer func() {
+		if err != nil {
+			u.progMu.Lock()
+			cur := u.progress
+			u.progMu.Unlock()
+			u.setProgress("failed", cur.Version, cur.Downloaded, cur.Total, err.Error())
+		}
+	}()
 	rel, err := u.fetchRelease(ctx)
 	if err != nil {
 		return apicontract.UpdateResult{}, fmt.Errorf("更新检查失败：%w", err)
@@ -266,6 +325,7 @@ func (u *Updater) PerformUpdate(ctx context.Context) (apicontract.UpdateResult, 
 		rejectMsg = fmt.Sprintf("%s（远端 %s 不新于当前 %s）", updateAlreadyMsg, latest, u.current)
 	}
 	if rejectMsg != "" {
+		u.setProgress("uptodate", u.current, 0, 0, "")
 		u.setCache(rel, false, u.canRollback())
 		return apicontract.UpdateResult{Updated: false, AlreadyUpToDate: true, Version: u.current, Message: rejectMsg}, nil
 	}
@@ -285,11 +345,18 @@ func (u *Updater) PerformUpdate(ctx context.Context) (apicontract.UpdateResult, 
 		return apicontract.UpdateResult{}, fmt.Errorf("%s", msg)
 	}
 	dir := filepath.Dir(exe)
-	dl, err := u.downloadFile(ctx, asset.BrowserDownloadURL, dir)
+	u.setProgress("downloading", latest, 0, asset.Size, "")
+	dl, err := u.downloadFile(ctx, asset.BrowserDownloadURL, dir, func(downloaded, total int64) {
+		if total <= 0 {
+			total = asset.Size // 响应无 Content-Length 时用清单 size 兜底算百分比
+		}
+		u.setProgress("downloading", latest, downloaded, total, "")
+	})
 	if err != nil {
 		return apicontract.UpdateResult{}, err
 	}
 	defer os.Remove(dl) // 成功路径 rename 后文件已不在，失败路径清残留
+	u.setProgress("verifying", latest, asset.Size, asset.Size, "")
 	// 三态：present=false 才允许跳过校验；下载/解析失败直接中止，不得 fail-open。
 	sums, present, err := u.fetchChecksums(ctx, rel)
 	if err != nil {
@@ -300,6 +367,7 @@ func (u *Updater) PerformUpdate(ctx context.Context) (apicontract.UpdateResult, 
 			return apicontract.UpdateResult{}, err
 		}
 	}
+	u.setProgress("installing", latest, asset.Size, asset.Size, "")
 	if u.strategy.Install != nil {
 		if err := u.strategy.Install(ctx, dl, exe, rel, asset); err != nil {
 			return apicontract.UpdateResult{}, err
@@ -309,6 +377,7 @@ func (u *Updater) PerformUpdate(ctx context.Context) (apicontract.UpdateResult, 
 	}
 	// 成功保留 .backup 供回滚；缓存版本号口径与实际安装一致（本次 rel.TagName）
 	u.setCache(rel, false, true)
+	u.setProgress("done", latest, asset.Size, asset.Size, "")
 	u.markRestartPending()
 	return apicontract.UpdateResult{
 		Updated: true, Version: latest,

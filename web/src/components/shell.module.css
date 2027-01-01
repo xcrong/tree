@@ -310,6 +310,7 @@
 /* 设置齿轮上的更新小红点：有新版时提示进设置页看软件更新（齿轮已搬侧栏品牌行，定位类名复用） */
 .status-gear-wrap { position: relative; display: inline-flex; }
 .status-update-dot { position: absolute; top: 2px; right: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--tree-status-danger); pointer-events: none; }
+.status-update-pct { position: absolute; top: -4px; right: -10px; padding: 0 4px; border-radius: 999px; background: var(--tree-accent); color: var(--tree-bg-panel); font-size: var(--tree-font-2xs); line-height: 1.5; pointer-events: none; }
 /* 底栏上下文容量：16 viewBox 小树 + 就地小面板（hover 预展 / click 钉住，树与面板同一安全岛）。
  * .ctx-tree-wrap 撑满底栏高度，面板 bottom:36px 即贴在底栏上沿，left:0 与树按钮左对齐。 */
 .ctx-tree-wrap { position: relative; display: inline-flex; align-items: center; height: 100%; }
@@ -403,15 +404,12 @@
 /* /btw 侧问弹窗：全页居中模态（Dialog 原语），不进消息流、不占主区布局。 */
 /* 居中模态面板：居中/遮罩/层级由 Dialog 原语的 .dialog-mask 提供，这里只管面板自身外观与列布局。 */
 .btw-panel { display: flex; flex-direction: column; gap: var(--tree-space-3); width: min(680px, 100%); max-height: min(80vh, 760px); padding: var(--tree-space-4); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-xl); box-shadow: var(--tree-shadow-lg); }
-.btw-header { display: flex; align-items: baseline; gap: var(--tree-space-2); }
-.btw-title { font-size: var(--tree-font-sm); font-weight: 600; color: var(--tree-text-primary); }
+.btw-header { display: flex; align-items: center; gap: var(--tree-space-2); }
+.btw-title { font-size: var(--tree-font-md); font-weight: 600; letter-spacing: 0.01em; color: var(--tree-text-primary); }
 .btw-sub { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--tree-font-2xs); color: var(--tree-text-dim); }
-.btw-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; background: none; border: 1px solid transparent; border-radius: var(--tree-radius-sm); color: var(--tree-text-secondary); cursor: pointer; }
-.btw-icon-btn:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); color: var(--tree-text-primary); }
-.btw-icon-btn:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 2px; }
 .btw-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--tree-space-3); }
-.btw-turn { display: flex; flex-direction: column; gap: var(--tree-space-1); }
-.btw-question { font-size: var(--tree-font-xs); line-height: 1.6; color: var(--tree-text-secondary); padding-left: var(--tree-space-2); border-left: 3px solid var(--tree-accent); white-space: pre-wrap; word-break: break-word; }
+.btw-turn { display: flex; flex-direction: column; gap: var(--tree-space-2); }
+.btw-question { font-size: var(--tree-font-sm); font-weight: 600; line-height: 1.6; color: var(--tree-text-secondary); padding-left: var(--tree-space-2); border-left: 3px solid var(--tree-accent); white-space: pre-wrap; word-break: break-word; }
 .btw-answer { font-size: var(--tree-font-sm); line-height: 1.7; color: var(--tree-text-primary); word-break: break-word; min-width: 0; }
 /* 面板窄：markdown 正文沿用 .md-body 全套样式，只把字号收小一档。 */
 .btw-answer:global([class*="md-body_"]) { font-size: var(--tree-font-sm); }
@@ -422,26 +420,21 @@
 .btw-status.is-complete { color: var(--tree-status-ok); }
 .btw-status.is-error { color: var(--tree-status-danger); }
 .btw-empty { font-size: var(--tree-font-xs); color: var(--tree-text-dim); }
-/* 工作期间的小树林 + 走马灯行（与主流式 .switch-loading / .live-ticker 同口径，塞在窄面板里）。 */
-.btw-running { display: flex; align-items: flex-end; gap: var(--tree-space-2); }
-.btw-running :global([class*="tree-grove_"]) { flex: 1 1 auto; min-width: 0; }
-.btw-running-text { flex: 0 1 auto; max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--tree-font-xs); color: var(--tree-text-dim); padding-bottom: 2px; }
+/* 工作期间单棵小树生长 + 走马灯行：弹窗是窄面，不铺整行树林（主流式才铺），
+   一棵 sapling 呼吸足够示意在跑；走马灯与主流式 .live-ticker 同口径。 */
+.btw-running { display: flex; align-items: center; gap: var(--tree-space-2); padding: var(--tree-space-1) 0; }
+.btw-running-tree { display: inline-flex; align-items: flex-end; justify-content: center; width: 20px; height: 20px; flex: 0 0 auto; }
+.btw-running-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--tree-font-mono); font-size: var(--tree-font-xs); line-height: 17px; color: var(--tree-text-faint); }
 .btw-actions { display: flex; align-items: center; gap: var(--tree-space-2); }
-.btw-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 28px; padding: 5px var(--tree-space-3); background: none; border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); color: var(--tree-text-primary); font-size: var(--tree-font-xs); line-height: 1.5; cursor: pointer; white-space: nowrap; transition: background-color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease), color var(--tree-duration) var(--tree-ease), filter var(--tree-duration) var(--tree-ease); }
-.btw-btn:hover:not(:disabled) { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
-.btw-btn:active:not(:disabled) { background: var(--tree-accent-press-bg); border-color: var(--tree-accent); }
-.btw-btn:focus-visible { outline: 2px solid var(--tree-accent); outline-offset: 2px; }
-.btw-btn:disabled { opacity: 0.45; cursor: default; }
-.btw-btn.is-danger { color: var(--tree-status-danger); border-color: var(--tree-status-danger); }
-.btw-btn.is-primary { background: var(--tree-accent); border-color: transparent; color: var(--tree-bg-panel); }
-.btw-btn.is-primary:hover:not(:disabled) { background: var(--tree-accent); border-color: transparent; filter: brightness(0.93); }
-.btw-followup { display: flex; align-items: flex-end; gap: var(--tree-space-2); }
-.btw-input { flex: 1 1 auto; min-width: 0; min-height: 52px; max-height: 30vh; resize: none; padding: var(--tree-space-2); background: var(--tree-code-block-bg); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); color: var(--tree-text-primary); font-family: inherit; font-size: var(--tree-font-sm); line-height: 1.6; }
+.btw-cancel-btn { margin-left: auto; }
+.btw-followup { display: flex; align-items: stretch; gap: var(--tree-space-2); }
+.btw-followup > button { align-self: flex-end; flex: 0 0 auto; }
+.btw-input { flex: 1 1 auto; min-width: 0; min-height: 56px; max-height: 30vh; resize: none; padding: var(--tree-space-2); background: var(--tree-code-block-bg); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-md); color: var(--tree-text-primary); font-family: inherit; font-size: var(--tree-font-sm); line-height: 1.6; }
 .btw-input::placeholder { color: var(--tree-text-dim); }
 .btw-input:focus { outline: none; border-color: var(--tree-accent); box-shadow: var(--tree-focus-ring); }
-.btw-history { display: flex; flex-direction: column; gap: var(--tree-space-1); border-top: 1px solid var(--tree-border); padding-top: var(--tree-space-2); max-height: 160px; overflow-y: auto; }
+.btw-history { display: flex; flex-direction: column; gap: var(--tree-space-1); border-top: 1px solid var(--tree-border); padding-top: var(--tree-space-3); max-height: 160px; overflow-y: auto; }
 .btw-history-title { font-size: var(--tree-font-xs); font-weight: 600; color: var(--tree-text-dim); }
-.btw-history-item { display: flex; align-items: baseline; gap: var(--tree-space-2); width: 100%; text-align: left; padding: 4px var(--tree-space-2); background: none; border: 1px solid transparent; border-radius: var(--tree-radius-md); cursor: pointer; }
+.btw-history-item { display: flex; align-items: center; gap: var(--tree-space-2); width: 100%; text-align: left; padding: var(--tree-space-1) var(--tree-space-2); min-height: 28px; background: none; border: 1px solid transparent; border-radius: var(--tree-radius-md); cursor: pointer; }
 .btw-history-item:hover { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent); }
 .btw-history-item.is-active { background: var(--tree-accent-soft-bg); border-color: var(--tree-accent-soft-border); }
 .btw-history-question { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--tree-font-xs); color: var(--tree-text-primary); }
