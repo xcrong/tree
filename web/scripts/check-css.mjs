@@ -84,6 +84,10 @@ const CLASS_ALLOWLIST = [
   [/^is-(editor-)?empty$/, "TipTap Placeholder 扩展自加类（is-empty / is-editor-empty），本仓 CSS 只覆盖不产生，与 ProseMirror 同批由库产生"],
   [/^xterm/, "xterm.js 终端宿主自加类（xterm / xterm-viewport 等），本仓 CSS 只覆盖不产生"],
   [/^katex/, "KaTeX 渲染自加类（katex / katex-display 等），本仓 CSS 只覆盖不产生"],
+  // Tailwind 工具类由 @tailwindcss/vite 按需生成（主题映射见 styles/tailwind.css），
+  // 不在本仓 CSS 里定义：变体前缀（hover:/focus-visible:/max-[...]:/data-[...]:）与
+  // 任意值（[...]）一并认，核心名限工具类词表前缀，避免把拼错的自建类也放行。
+  [/^(?:[a-z-]+(?:-\[[^\]]+\])?:)*(?:flex|grid|block|inline|hidden|fixed|absolute|relative|sticky|static|pointer-events|inset|top|right|bottom|left|z|m[trblxy]?|p[trblxy]?|gap|space|w|h|min-w|max-w|min-h|max-h|size|basis|shrink|grow|items|justify|content|self|order|col|row|overflow|truncate|line-clamp|whitespace|break|text|font|leading|tracking|list|align|bg|border|rounded|shadow|opacity|outline|cursor|select|resize|transition|duration|ease|transform|translate|scale|rotate|brightness|tabular-nums|sr-only)(?:-|$|\[)/, "Tailwind 工具类（构建时生成，主题见 styles/tailwind.css）"],
 ];
 
 const VAR_NAME = "--tree-[\\w-]+";

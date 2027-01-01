@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import styles from "./CommentsDrawer.module.css";
+import { useState } from "react";
+import { Dialog as BaseDialog } from "@base-ui/react/dialog";
 import type { CommentInfo } from "../types";
 import { useT } from "../i18n";
 import { useCommentsContext } from "./CommentsContext";
@@ -32,13 +32,6 @@ export default function CommentsDrawer({
   const [editSaving, setEditSaving] = useState(false);
   const [confirmId, setConfirmId] = useState<string | null>(null);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
 
   const open = (ctx?.comments ?? []).filter((c) => c.status === "open");
   if (!ctx) return null;
@@ -56,12 +49,12 @@ export default function CommentsDrawer({
   };
 
   const renderItem = (c: CommentInfo) => (
-    <div key={c.id} className={styles.item}>
+    <div key={c.id} className="flex flex-col gap-2 rounded-lg border border-line bg-base p-3 transition hover:border-accent-line">
       {editingId === c.id ? (
-        <div className={styles.itemMain}>
-          <span className={styles.excerpt}>{commentExcerptDisplay(c.excerpt)}</span>
+        <div className="flex w-full cursor-pointer flex-col gap-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2">
+          <span className="line-clamp-2 border-l-[3px] border-accent-line pl-2 text-xs leading-normal whitespace-pre-wrap break-words text-ink-2">{commentExcerptDisplay(c.excerpt)}</span>
           <textarea
-            className={styles.editInput}
+            className="w-full resize-y rounded-md border border-line bg-panel p-2 font-[inherit] text-sm leading-[1.6] text-ink outline-none focus:border-accent focus:shadow-[var(--tree-focus-ring)]"
             value={editDraft}
             autoFocus
             rows={3}
@@ -80,38 +73,38 @@ export default function CommentsDrawer({
       ) : (
         <button
           type="button"
-          className={styles.itemMain}
+          className="flex w-full cursor-pointer flex-col gap-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2"
           title={c.excerpt}
           onClick={() => {
             onClose();
             ctx.jumpToComment(c.id);
           }}
         >
-          <span className={styles.excerpt}>{commentExcerptDisplay(c.excerpt)}</span>
-          <span className={styles.body}>{c.body}</span>
+          <span className="line-clamp-2 border-l-[3px] border-accent-line pl-2 text-xs leading-normal whitespace-pre-wrap break-words text-ink-2">{commentExcerptDisplay(c.excerpt)}</span>
+          <span className="text-sm leading-[1.6] whitespace-pre-wrap break-words text-ink">{c.body}</span>
         </button>
       )}
-      <div className={styles.meta}>
-        <span className={styles.time}>{timeText(c.createdAt)}</span>
-        <span className={styles.actions}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-mono text-2xs text-faint">{timeText(c.createdAt)}</span>
+        <span className="ml-auto inline-flex flex-wrap items-center gap-2">
           {editingId === c.id ? (
             <>
               <button
                 type="button"
-                className={styles.action}
+                className="cursor-pointer text-xs leading-normal text-accent hover:underline disabled:cursor-not-allowed disabled:opacity-45 disabled:no-underline"
                 disabled={editSaving || editDraft.trim() === ""}
                 onClick={() => void saveEdit(c.id)}
               >
                 {editSaving ? t("保存中…") : t("保存")}
               </button>
-              <button type="button" className={styles.action} disabled={editSaving} onClick={() => setEditingId(null)}>
+              <button type="button" className="cursor-pointer text-xs leading-normal text-accent hover:underline disabled:cursor-not-allowed disabled:opacity-45 disabled:no-underline" disabled={editSaving} onClick={() => setEditingId(null)}>
                 {t("取消")}
               </button>
             </>
           ) : (
             <button
               type="button"
-              className={styles.action}
+              className="cursor-pointer text-xs leading-normal text-accent hover:underline disabled:cursor-not-allowed disabled:opacity-45 disabled:no-underline"
               onClick={() => {
                 setConfirmId(null);
                 setEditingId(c.id);
@@ -123,7 +116,7 @@ export default function CommentsDrawer({
           )}
           <button
             type="button"
-            className={styles.action}
+            className="cursor-pointer text-xs leading-normal text-accent hover:underline disabled:cursor-not-allowed disabled:opacity-45 disabled:no-underline"
             onClick={() =>
               insertQuoteIntoThread(threadId, {
                 text: c.excerpt,
@@ -135,15 +128,15 @@ export default function CommentsDrawer({
           >
             {t("插入编辑框")}
           </button>
-          <button type="button" className={styles.action} onClick={() => void ctx.update(c.id, { status: "resolved" })}>
+          <button type="button" className="cursor-pointer text-xs leading-normal text-accent hover:underline disabled:cursor-not-allowed disabled:opacity-45 disabled:no-underline" onClick={() => void ctx.update(c.id, { status: "resolved" })}>
             {t("已解决")}
           </button>
           {confirmId === c.id ? (
-            <span className={styles.confirm}>
+            <span className="inline-flex items-center gap-2 text-xs text-dim">
               {t("确认删除？")}
               <button
                 type="button"
-                className={`${styles.action} ${styles.isDanger}`}
+                className="cursor-pointer text-xs leading-normal text-danger hover:underline"
                 onClick={() => {
                   setConfirmId(null);
                   void ctx.remove(c.id);
@@ -151,12 +144,12 @@ export default function CommentsDrawer({
               >
                 {t("删除")}
               </button>
-              <button type="button" className={styles.action} onClick={() => setConfirmId(null)}>
+              <button type="button" className="cursor-pointer text-xs leading-normal text-accent hover:underline disabled:cursor-not-allowed disabled:opacity-45 disabled:no-underline" onClick={() => setConfirmId(null)}>
                 {t("取消")}
               </button>
             </span>
           ) : (
-            <button type="button" className={styles.action} onClick={() => setConfirmId(c.id)}>
+            <button type="button" className="cursor-pointer text-xs leading-normal text-accent hover:underline disabled:cursor-not-allowed disabled:opacity-45 disabled:no-underline" onClick={() => setConfirmId(c.id)}>
               {t("删除")}
             </button>
           )}
@@ -166,23 +159,33 @@ export default function CommentsDrawer({
   );
 
   return (
-    <>
-      <div className={styles.mask} onClick={onClose} aria-hidden="true" />
-      <aside className={styles.drawer} aria-label={t("批注")}>
-        <div className={styles.head}>
-          <span className={styles.title}>{t("批注 {count}", { count: open.length })}</span>
-          <button type="button" className={styles.close} onClick={onClose} aria-label={t("关闭")}>
-            <Icon name="close" size={16} />
-          </button>
-        </div>
-        <div className={styles.list}>
-          {open.length === 0 ? (
-            <p className={styles.empty}>{t("没有未解决的批注")}</p>
-          ) : (
-            open.map(renderItem)
-          )}
-        </div>
-      </aside>
-    </>
+    <BaseDialog.Root open onOpenChange={(next) => { if (!next) onClose(); }}>
+        <BaseDialog.Portal keepMounted>
+        <BaseDialog.Backdrop className="fixed inset-0 z-40 bg-mask" />
+        <BaseDialog.Popup
+          aria-label={t("批注")}
+          className="fixed top-0 right-0 z-[41] flex h-dvh w-[min(360px,92vw)] flex-col border-l border-line bg-panel shadow-lg outline-none"
+        >
+          <div className="flex items-center gap-2 border-b border-line px-4 py-3">
+            <span className="flex-1 text-md font-bold text-ink">{t("批注 {count}", { count: open.length })}</span>
+            <button
+              type="button"
+              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-transparent text-dim transition hover:bg-hover hover:text-ink"
+              onClick={onClose}
+              aria-label={t("关闭")}
+            >
+              <Icon name="close" size={16} />
+            </button>
+          </div>
+          <div className="flex flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">
+            {open.length === 0 ? (
+              <p className="m-0 text-sm text-dim">{t("没有未解决的批注")}</p>
+            ) : (
+              open.map(renderItem)
+            )}
+          </div>
+        </BaseDialog.Popup>
+      </BaseDialog.Portal>
+    </BaseDialog.Root>
   );
 }

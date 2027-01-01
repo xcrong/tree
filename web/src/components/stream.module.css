@@ -306,7 +306,6 @@ html[data-theme="dark"] ::highlight(tree-quote-pending) { background-color: rgba
 .ask-card-live { border-left: 3px solid var(--tree-status-waiting); box-shadow: var(--tree-shadow-md); }
 .ask-head { display: flex; align-items: baseline; gap: var(--tree-space-2); }
 .ask-question { flex: 1; min-width: 0; font-size: var(--tree-font-md); font-weight: 600; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
-.ask-badge-waiting { color: var(--tree-status-waiting); background: var(--tree-status-waiting-bg); border-color: var(--tree-status-waiting); }
 .ask-options { display: flex; flex-direction: column; gap: var(--tree-space-2); margin-top: var(--tree-space-3); }
 .ask-option { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; padding: var(--tree-space-3) var(--tree-space-4); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); cursor: pointer; font: inherit; color: inherit; transition: background-color var(--tree-duration) var(--tree-ease), border-color var(--tree-duration) var(--tree-ease), transform var(--tree-duration) var(--tree-ease); }
 .ask-option:hover:not(:disabled) { background: var(--tree-status-waiting-bg); border-color: var(--tree-status-waiting); transform: translateX(2px); }

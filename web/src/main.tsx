@@ -8,6 +8,7 @@ import { initTheme } from "./utils/theme";
 import { initLocale } from "./i18n";
 import "./styles/vendor.css";
 import "./styles/tokens.css";
+import "./styles/tailwind.css";
 import "./styles.css";
 
 // 首屏先读缓存设 dataset（light/dark 显式值；system/无值则删属性跟随系统），防浅/深闪烁。

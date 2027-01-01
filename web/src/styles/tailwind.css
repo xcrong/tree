@@ -1,0 +1,55 @@
+/* Tailwind CSS v4 接入（渐进迁移）：只引 theme + utilities，不引 preflight
+ * （重置归 styles/reset.css，避免与既有基座打架）。
+ * 设计 token 唯一真相仍是 tokens.css 的 --tree-*；这里用 @theme inline
+ * 把语义 token 映射成 Tailwind 主题，工具类（如 bg-panel、text-dim、
+ * rounded-lg、shadow-lg）取到的永远是同一份值，深浅模式自动跟随。
+ * 层序：utilities 进 @layer utilities，既有未进层的 *.module.css 仍压过
+ * 工具类——迁移中的元素不要同时挂冲突的 module 类与工具类。 */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@theme inline {
+  --color-base: var(--tree-bg-base);
+  --color-panel: var(--tree-bg-panel);
+  --color-hover: var(--tree-bg-hover);
+  --color-active: var(--tree-bg-active);
+  --color-line: var(--tree-border);
+  --color-line-strong: var(--tree-border-strong);
+  --color-ink: var(--tree-text-primary);
+  --color-ink-2: var(--tree-text-secondary);
+  --color-dim: var(--tree-text-dim);
+  --color-faint: var(--tree-text-faint);
+  --color-accent: var(--tree-accent);
+  --color-accent-soft: var(--tree-accent-soft-bg);
+  --color-accent-line: var(--tree-accent-soft-border);
+  --color-accent-press: var(--tree-accent-press-bg);
+  --color-moss: var(--tree-moss);
+  --color-ok: var(--tree-status-ok);
+  --color-ok-bg: var(--tree-status-ok-bg);
+  --color-danger: var(--tree-status-danger);
+  --color-danger-bg: var(--tree-status-danger-bg);
+  --color-warn: var(--tree-status-warn);
+  --color-waiting: var(--tree-status-waiting);
+  --color-waiting-bg: var(--tree-status-waiting-bg);
+  --color-badge: var(--tree-badge-bg);
+  --color-mask: var(--tree-mask);
+
+  --font-sans: var(--tree-font-sans);
+  --font-mono: var(--tree-font-mono);
+  --text-2xs: var(--tree-font-2xs);
+  --text-xs: var(--tree-font-xs);
+  --text-sm: var(--tree-font-sm);
+  --text-md: var(--tree-font-md);
+  --text-lg: var(--tree-font-lg);
+  --text-xl: var(--tree-font-xl);
+
+  --radius-sm: var(--tree-radius-sm);
+  --radius-md: var(--tree-radius-md);
+  --radius-lg: var(--tree-radius-lg);
+  --radius-xl: var(--tree-radius-xl);
+
+  --shadow-sm: var(--tree-shadow-sm);
+  --shadow-md: var(--tree-shadow-md);
+  --shadow-lg: var(--tree-shadow-lg);
+}

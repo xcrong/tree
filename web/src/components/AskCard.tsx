@@ -5,6 +5,7 @@ import { parseAskResult, type SegPlanItem } from "./segPlan";
 import { useT } from "../i18n";
 import { log } from "../log";
 import ui from "./ui.module.css";
+import { Badge } from "./primitives";
 import streamStyles from "./stream.module.css";
 
 // ask_user 问题卡（文档流原位渲染，非聊天气泡）：问题 + 选项钮 + 可选自由输入。
@@ -55,18 +56,18 @@ export function AskCard({
   const statusBadge =
     item.resultText === null ? (
       live ? (
-        <span className={`${ui.badge} ${streamStyles.askBadgeWaiting}`}>{t("等你决策")}</span>
+        <Badge tone="waiting">{t("等你决策")}</Badge>
       ) : (
-        <span className={`${ui.badge} ${ui.isNeutral}`}>{t("等待回答…")}</span>
+        <Badge>{t("等待回答…")}</Badge>
       )
     ) : item.resultIsErr ? (
-      <span className={`${ui.badge} ${ui.isNeutral}`}>{t("已中断，未作答")}</span>
+      <Badge>{t("已中断，未作答")}</Badge>
     ) : outcome?.kind === "void" ? (
-      <span className={`${ui.badge} ${ui.isNeutral}`}>{t("已作废")}</span>
+      <Badge>{t("已作废")}</Badge>
     ) : outcome ? (
-      <span className={`${ui.badge} ${ui.isOk}`}>{t("已回答")}</span>
+      <Badge tone="ok">{t("已回答")}</Badge>
     ) : (
-      <span className={`${ui.badge} ${ui.isDanger}`}>{t("提问失败")}</span>
+      <Badge tone="danger">{t("提问失败")}</Badge>
     );
 
   return (

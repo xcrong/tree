@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
 
 // dev 时 /api 代理到 Go 后端 `go run ./cmd/tree`（默认 3417）。
 // 后端跑在别的端口时（比如 3174），启动前端前先指过去：
@@ -14,7 +15,7 @@ export default defineConfig({
       localsConvention: "camelCaseOnly",
     },
   },
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
     proxy: {

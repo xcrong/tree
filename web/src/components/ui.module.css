@@ -34,9 +34,9 @@
 /* ---- 弹窗壳 ---- */
 /* 进场动效：只动 opacity/transform，不碰布局；reduced-motion 由下方块与全局兜底。 */
 @keyframes dialog-mask-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes dialog-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-.dialog-mask { position: fixed; inset: 0; background: var(--tree-mask); display: flex; align-items: center; justify-content: center; z-index: 50; padding: var(--tree-space-5); animation: dialog-mask-in var(--tree-duration) var(--tree-ease); }
-.dialog { background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-xl); box-shadow: var(--tree-shadow-lg); padding: var(--tree-space-4); max-width: 720px; width: 100%; max-height: 85vh; overflow-y: auto; animation: dialog-in var(--tree-duration) var(--tree-ease); }
+@keyframes dialog-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 4px)); } to { opacity: 1; transform: translate(-50%, -50%); } }
+.dialog-mask { position: fixed; inset: 0; background: var(--tree-mask); backdrop-filter: blur(2px); z-index: 50; animation: dialog-mask-in var(--tree-duration) var(--tree-ease); }
+.dialog { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 51; background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-top: 2px solid var(--tree-px-grass); border-radius: var(--tree-radius-xl); box-shadow: var(--tree-shadow-lg); padding: var(--tree-space-4); max-width: min(720px, calc(100vw - var(--tree-space-5) * 2)); width: 100%; max-height: 85vh; overflow-y: auto; animation: dialog-in var(--tree-duration) var(--tree-ease); }
 
 /* ---- 按钮三态：WP21 变体（.btn.is-*）与旧名（.btn-*）共用同一规则 ---- */
 .btn.is-primary, .btn-primary, .btn.is-ghost, .btn-ghost, .btn.is-danger, .btn-danger { display: inline-flex; align-items: center; justify-content: center; gap: var(--tree-space-1); font-family: inherit; }
@@ -96,7 +96,7 @@
 /* 原 settings.css 后于 styles.css：.dialog 覆盖 styles.css 的 .btw-panel / .fb-panel。
  * 模块 CSS 编译后早于全局域文件，且 .btw-panel / .fb-panel 已哈希进 shell.module.css，
  * 故用 [class*=...] 指认哈希类并补回这一原有层序，声明值逐字不变。 */
-.dialog:global([class*="btw-panel"]), .dialog:global([class*="fb-panel"]) { max-width: 720px; width: 100%; max-height: 85vh; padding: var(--tree-space-4); }
+.dialog:global([class*="btw-panel"]), .dialog:global([class*="fb-panel"]) { max-width: min(720px, calc(100vw - var(--tree-space-5) * 2)); width: 100%; max-height: 85vh; padding: var(--tree-space-4); }
 @media (max-width: 720px) {
   .dialog:global([class*="btw-panel"]), .dialog:global([class*="fb-panel"]) { padding: var(--tree-space-3); }
 }

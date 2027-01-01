@@ -7,7 +7,7 @@
 
 **纸 + 墨 + 苔，树蓝点睛**——浅色是纸面（`#fafafa` 底），深色是墨绿黑（`#0e1310` 底，非纯黑），主行动色沿用树蓝（浅 `#2563d9`／深提亮 `#6b9bff`），苔绿（`#4c7a57`／`#82b28d`）只作状态点缀；像素树资产（叶三点绿 + 木两阶 + 抖动噪点）是「树」的唯一图形语言。2026-12-30 修订外溢边界：像素语言可进入空状态大场景、加载、徽标、分隔线（草地线）与选中态地块（行底草线），让第一印象有特色；但正文排版、代码、表单控件仍不像素化，保持文档流的阅读质感。
 
-为什么不用三件套默认：BlockNote/Mantine 已退场（`package.json`／`bun.lock` 均无 `@blocknote/*`、`@mantine/*`，禁止重新引入）；当前栈是 `React + TipTap（仅尾输入一处实例）+ react-markdown/remark-gfm/remark-math+rehype-katex（历史只读渲染，含 KaTeX 数学公式）`，样式全部手写 `var(--tree-*)`，无组件库主题可套，也不装任何 GPL/Proprietary 扩展。
+为什么不用三件套默认：BlockNote/Mantine 已退场（`package.json`／`bun.lock` 均无 `@blocknote/*`、`@mantine/*`，禁止重新引入）；当前栈是 `React + TipTap（仅尾输入一处实例）+ react-markdown/remark-gfm/remark-math+rehype-katex（历史只读渲染，含 KaTeX 数学公式）`，样式以 `var(--tree-*)` token 为唯一真相：2027-01-01 起渐进迁移 Base UI（行为层：Dialog/Popover/抽屉/按钮/输入，MIT）+ Tailwind CSS v4（工具类，`@theme inline` 把 `--tree-*` 映射为主题，见 `styles/tailwind.css`，不引 preflight）；新原语在 `components/primitives.tsx`，旧 `*.module.css` 随触碰逐步迁、迁完删，不装任何 GPL/Proprietary 扩展。
 
 ## 2. Token 表（浅 → 深两列）
 

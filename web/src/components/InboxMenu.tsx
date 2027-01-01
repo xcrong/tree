@@ -1,11 +1,10 @@
-import { useEffect, useRef } from "react";
+import { Popover } from "@base-ui/react/popover";
 import { Icon } from "./icons";
-import { useEscapeKey } from "../hooks/useEscapeKey";
 import { branchPath } from "../hooks/useSidebarTree";
 import { getLocale, useT } from "../i18n";
 import type { Branch, Thread } from "../types";
 import { unreadCountText } from "../utils/unreadCount";
-import ui from "./ui.module.css";
+import { Badge, Button } from "./primitives";
 import shellStyles from "./shell.module.css";
 
 interface Props {
@@ -40,19 +39,8 @@ function doneTimeLabel(doneAt?: string): string {
 // 空列表不渲染 chip；Esc / 点外面关闭；条目跳转由 App 的 onSelectThread 负责展开/补拉未载入 Branch。
 export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelectThread, onMarkSeen, onMarkAll }: Props) {
   const t = useT();
-  const rootRef = useRef<HTMLDivElement>(null);
   // 列表清空后 chip 自然消失，popover 同步不再渲染（不靠 effect 补 setState）。
   const effectiveOpen = open && inbox.length > 0;
-  useEscapeKey(effectiveOpen, () => onOpenChange(false));
-
-  useEffect(() => {
-    if (!effectiveOpen) return;
-    const onDown = (e: PointerEvent) => {
-      if (e.target instanceof Node && !rootRef.current?.contains(e.target)) onOpenChange(false);
-    };
-    document.addEventListener("pointerdown", onDown, true);
-    return () => document.removeEventListener("pointerdown", onDown, true);
-  }, [effectiveOpen, onOpenChange]);
 
   if (inbox.length === 0) return null;
   // 分组口径与后端 ListInbox 一致：等你决策（needsUser）最前、组内保持后端序（最早提问在前，
@@ -80,22 +68,21 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
     : t("收件箱（{n} 条未读）", { n: inbox.length });
 
   return (
-    <div className={shellStyles.inboxWrap} ref={rootRef}>
-      <button
-        type="button"
+    <Popover.Root open={effectiveOpen} onOpenChange={onOpenChange}>
+      <div className={shellStyles.inboxWrap}>
+      <Popover.Trigger
         className={`${shellStyles.inboxChip}${hasFailed ? ` ${shellStyles.isFailed}` : hasWaiting ? ` ${shellStyles.isWaiting}` : ""}`}
-        aria-expanded={effectiveOpen}
-        aria-haspopup="dialog"
         aria-label={chipLabel}
         title={chipLabel}
-        onClick={() => onOpenChange(!effectiveOpen)}
       >
         <span className={shellStyles.inboxChipDot} aria-hidden="true" />
         <span>{t("收件箱")}</span>
         <span className={shellStyles.inboxChipCount}>{count}</span>
-      </button>
-      {effectiveOpen && (
-        <div className={shellStyles.inboxPopover} role="dialog" aria-label={t("收件箱")}>
+      </Popover.Trigger>
+      </div>
+      <Popover.Portal>
+        <Popover.Positioner side="top" align="start" sideOffset={4} className="z-40">
+          <Popover.Popup className={shellStyles.inboxPopover} aria-label={t("收件箱")}>
           <div className={shellStyles.inboxPopoverHead}>
             <span>{t("收件箱")}</span>
             <span className={shellStyles.inboxPopoverCount}>{inbox.length}</span>
@@ -129,7 +116,7 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
                     <span className={shellStyles.inboxItemTitle}>{item.title || item.id}</span>
                     <span className={shellStyles.inboxItemMeta}>
                       {path && <span className={shellStyles.inboxItemPath}>{path}</span>}
-                      <span className={`${ui.badge} ${group === 0 ? shellStyles.inboxBadgeWaiting : failed ? ui.isDanger : ui.isOk}`}>{badge}</span>
+                      <Badge tone={group === 0 ? "waiting" : failed ? "danger" : "ok"}>{badge}</Badge>
                       {time && <span className={shellStyles.inboxItemTime}>{time}</span>}
                     </span>
                   </button>
@@ -151,12 +138,13 @@ export default function InboxMenu({ branches, inbox, open, onOpenChange, onSelec
             })}
           </div>
           <div className={shellStyles.inboxPopoverFoot}>
-            <button type="button" className={`${ui.btn} ${ui.isGhost}`} onClick={() => onMarkAll()}>
+            <Button type="button" onClick={() => onMarkAll()}>
               {t("全部已读")}
-            </button>
+            </Button>
           </div>
-        </div>
-      )}
-    </div>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

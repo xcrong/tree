@@ -30,7 +30,6 @@
 .inbox-chip.is-failed { background: var(--tree-status-danger-bg); color: var(--tree-status-danger); border-color: var(--tree-status-danger); }
 /* 含等你决策（且无失败）时 chip 走 waiting 紫，与侧栏「等你」徽标同色；失败红优先级更高。 */
 .inbox-chip.is-waiting { background: var(--tree-status-waiting-bg); color: var(--tree-status-waiting); border-color: var(--tree-status-waiting); }
-.inbox-badge-waiting { color: var(--tree-status-waiting); background: var(--tree-status-waiting-bg); border-color: var(--tree-status-waiting); }
 .inbox-group-head.is-waiting { color: var(--tree-status-waiting); }
 .inbox-chip:hover, .inbox-chip[aria-expanded="true"] { filter: brightness(0.93); }
 .inbox-chip-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
@@ -40,9 +39,8 @@
 @keyframes popover-down-in { from { opacity: 0; translate: 0 -4px; } to { opacity: 1; translate: 0 0; } }
 @keyframes popover-up-in { from { opacity: 0; translate: 0 4px; } to { opacity: 1; translate: 0 0; } }
 /* 面板向上开：chip 已到底部 dock，向下开会溢出视口；绝对定位贴 wrapper 上沿，兄弟节点零位移。 */
-.inbox-popover { position: absolute; bottom: calc(100% + var(--tree-space-1)); top: auto; left: var(--tree-space-3); right: var(--tree-space-3); z-index: 40; display: flex; flex-direction: column; min-width: 220px; max-height: min(420px, 60vh); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); box-shadow: var(--tree-shadow-lg); overflow: hidden; animation: popover-up-in var(--tree-duration) var(--tree-ease); }
+.inbox-popover { display: flex; flex-direction: column; width: var(--anchor-width); min-width: 220px; outline: none; max-height: min(420px, 60vh); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); box-shadow: var(--tree-shadow-lg); overflow: hidden; animation: popover-up-in var(--tree-duration) var(--tree-ease); }
 /* dock 已自己缩进一档，浮层贴齐 chip 两侧不再多缩 12px。 */
-.sidebar-dock .inbox-popover { left: 0; right: 0; }
 .inbox-popover-head { display: flex; align-items: center; justify-content: space-between; padding: var(--tree-space-2) var(--tree-space-3); border-bottom: 1px solid var(--tree-border); font-size: var(--tree-font-sm); font-weight: 600; color: var(--tree-text-primary); }
 .inbox-popover-count { font-size: var(--tree-font-2xs); color: var(--tree-text-dim); font-variant-numeric: tabular-nums; }
 .inbox-list { overflow-y: auto; }
@@ -256,15 +254,6 @@
 
 
 /* ---- WP9 钩子补齐：toast / 手动建 Branch 表单 / SubThread 底栏提示行 ---- */
-/* toast 宿主：fixed 右下角堆叠（bottom 让开 36px 底栏）；宿主不拦截指针，条目自接 auto，免挡正文阅读与点击；窄屏限宽防溢出 */
-.toast { position: fixed; right: var(--tree-space-4); bottom: calc(36px + var(--tree-space-3)); z-index: 90; display: flex; flex-direction: column; gap: var(--tree-space-2); width: min(360px, calc(100vw - var(--tree-space-5) - var(--tree-space-2))); max-width: calc(100vw - var(--tree-space-5) - var(--tree-space-2)); pointer-events: none; }
-.toast-item { pointer-events: auto; display: flex; align-items: flex-start; gap: var(--tree-space-2); background: var(--tree-bg-panel); border: 1px solid var(--tree-border); border-radius: var(--tree-radius-lg); box-shadow: var(--tree-shadow-lg); padding: var(--tree-space-2) var(--tree-space-3); font-size: var(--tree-font-xs); line-height: 1.5; color: var(--tree-text-primary); }
-.toast-item-error { border-color: var(--tree-status-danger); }
-.toast-item-success { border-color: var(--tree-status-ok); }
-.toast-item-info { border-color: var(--tree-accent-soft-border); }
-.toast-message { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-word; }
-.toast-close { flex-shrink: 0; background: none; border: none; padding: 2px var(--tree-space-1); color: var(--tree-text-dim); font-size: var(--tree-font-md); line-height: 1; cursor: pointer; }
-.toast-close:hover { color: var(--tree-text-primary); }
 /* ---- 统一底栏（全宽沉底，左状态右配置，VSCode 式） ---- */
 .statusbar { grid-column: 1 / -1; grid-row: 2; display: flex; gap: var(--tree-space-2); align-items: center; padding: 0 var(--tree-space-3); background: var(--tree-bg-panel); border-top: 1px solid var(--tree-border); font-size: var(--tree-font-xs); height: 36px; min-width: 0; }
 .status-left { display: flex; gap: var(--tree-space-3); align-items: center; align-self: stretch; min-width: 0; flex: 1; }
@@ -541,10 +530,6 @@
      改回文档流在消息上方常驻一行，40px 触控热区才不遮挡正文。 */
 .msg-actions { position: static; opacity: 1; pointer-events: auto; justify-content: flex-end; flex-wrap: wrap; }
 .msg-action-btn { min-height: 40px; }
-}
-/* WP9 移动端：toast 让开移动底栏（min-height 44px）且左右各留一档 */
-@media (max-width: 720px) {
-.toast { right: var(--tree-space-3); bottom: calc(44px + var(--tree-space-3)); }
 }
 
 /* 作用域补偿：本 module 的 animation 简写里 block-pulse / thread-enter / panel-enter
