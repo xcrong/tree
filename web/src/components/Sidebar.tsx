@@ -121,7 +121,7 @@ function label(thread: Thread): string {
 const KIND_BADGE: Record<ThreadKind, { short: string; variant: string }> = {
   worker: { short: "W", variant: ui.isWarn },
   explorer: { short: "E", variant: ui.isAccent },
-  reviewer: { short: "R", variant: ui.isDanger },
+  reviewer: { short: "R", variant: ui.isBadgeDanger },
   super: { short: "S", variant: ui.isOk },
 };
 

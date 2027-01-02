@@ -111,6 +111,9 @@ export const ui = {
   badge: badgeBase,
   isOk: "bg-ok-bg text-ok",
   setBadgeOk: `${badgeBase} bg-ok-bg text-ok`,
+  // 徽标 danger 色只取配色；isDanger 是按钮串（btnDangerCls 带 min-h-8=32px、py-1.5 定高），
+  // 混进徽标会把整行撑高，别拿它当徽标色。
+  isBadgeDanger: badgeTones.danger,
   isDanger: btnDangerCls,
   isWarn: "border-warn text-warn-text",
   setBadgeWarn: `${badgeBase} border-warn text-warn-text`,

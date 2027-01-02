@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { Branch, Thread } from "../types";
+import type { Branch, Thread, ThreadKind } from "../types";
 import Sidebar, { clampSidebarWidth } from "./Sidebar";
 
 // 侧栏宽度夹紧：默认 260、上下限 180–480；未存过（0/NaN/Infinity）回默认而不是下限。
@@ -100,6 +100,47 @@ describe("Branch 行 chevron 开合方向", () => {
     expect(btn).toContain('aria-expanded="false"');
     expect(btn).toContain('class="chev ');
     expect(btn).not.toContain(' open"'); // [&.open] 变体 token 不算带 open 标记
+  });
+});
+
+// 工种徽标只该取「配色」：reviewer 曾把按钮串 ui.isDanger（btnDangerCls 带 min-h-8=32px、py-1.5）
+// 当徽标色用，徽标被撑到 32px、行高从 28px 变 38px，侧栏里 reviewer SubThread 行看起来间距异常。
+describe("SubThread 工种徽标不撑行高", () => {
+  const mkThread = (over: Partial<Thread> & Pick<Thread, "id" | "kind">): Thread => ({
+    branchId: "b1",
+    title: over.id,
+    status: "succeeded",
+    children: [],
+    rev: 0,
+    summary: "",
+    workspaces: [],
+    thinkingEffort: "",
+    ...over,
+  });
+  const badgeOf = (kind: ThreadKind): string[] => {
+    const parent = mkThread({ id: "t1", kind: "worker", title: "父" });
+    const sub = mkThread({ id: "t2", kind, title: "子", parentThreadId: "t1" });
+    const html = renderSidebarHtml([branchMain], [parent, sub], ["b1"]);
+    const tags = html.match(/<span\b[^>]*>/g) ?? [];
+    const badge = tags.find((tag) => tag.includes(`aria-label="工种 ${kind}"`)) ?? "";
+    const m = badge.match(/class="([^"]*)"/);
+    return m ? m[1].trim().split(/\s+/) : [];
+  };
+
+  for (const kind of ["worker", "explorer", "reviewer"] as const) {
+    test(`${kind} 徽标不带按钮的高度/内外边距类`, () => {
+      const tokens = badgeOf(kind);
+      expect(tokens.length).toBeGreaterThan(0);
+      expect(tokens).not.toContain("min-h-8");
+      expect(tokens).not.toContain("py-1.5");
+      expect(tokens).not.toContain("px-3");
+    });
+  }
+
+  test("reviewer 徽标取 danger 配色（不是只有 hover 态）", () => {
+    const tokens = badgeOf("reviewer");
+    expect(tokens).toContain("bg-danger-bg");
+    expect(tokens).toContain("text-danger");
   });
 });
 
