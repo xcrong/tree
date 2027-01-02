@@ -128,7 +128,7 @@ export function DoneCardView({
           ) : null}
         </button>
         {ok === false ? (
-          <span className={`${ui.badge} ${ui.isDanger}`}>{t("已失败")}</span>
+          <span className={`${ui.badge} ${ui.isBadgeDanger}`}>{t("已失败")}</span>
         ) : ok === true ? (
           <span className={`${ui.badge} ${ui.isOk}`}>{t("已完成")}</span>
         ) : (
@@ -195,7 +195,7 @@ function SpawnCardView({
             {kind && <span className={stream.subthreadKind}> ({kind})</span>}
           </span>
           {status === "failed" || status === "cancelled" ? (
-            <span className={`${ui.badge} ${ui.isDanger}`}>{t("已失败")}</span>
+            <span className={`${ui.badge} ${ui.isBadgeDanger}`}>{t("已失败")}</span>
           ) : status === "succeeded" ? (
             <span className={`${ui.badge} ${ui.isOk}`}>{t("已完成")}</span>
           ) : status === "running" ? (

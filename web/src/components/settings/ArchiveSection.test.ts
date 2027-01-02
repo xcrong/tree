@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { Branch, Thread } from "../../types";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { Branch, Thread, ThreadKind } from "../../types";
+import ArchiveSection from "./ArchiveSection";
 import { groupArchivedThreads } from "./archiveGroups";
 
 function thread(over: Partial<Thread> & { id: string; branchId: string }): Thread {
@@ -99,5 +102,45 @@ describe("groupArchivedThreads 已归档 Branch", () => {
     ]);
     // 未命中 Branch 标题且无命中 Thread：剔除。
     expect(groupArchivedThreads([branch("b4", "Other Archived", true)], [], "beta")).toEqual([]);
+  });
+});
+
+// 归档页工种徽标与侧栏行同口径（同用 KIND_BADGE）：reviewer 档曾误用按钮串 ui.isDanger
+// （btnDangerCls 带 min-h-8=32px、py-1.5），把 18px 徽标撑成 32px、归档行从 28px 撑到 40px。
+describe("归档行工种徽标不撑行高", () => {
+  const badgeTokensOf = (kind: ThreadKind): string[] => {
+    const brs = [branch("b1", "Alpha")];
+    const archived = [
+      thread({ id: "p1", branchId: "b1", title: "父" }),
+      thread({ id: "s1", branchId: "b1", title: "子", kind, parentThreadId: "p1" }),
+    ];
+    const html = renderToStaticMarkup(
+      React.createElement(ArchiveSection, {
+        branches: brs,
+        archivedThreads: archived,
+        onUnarchive: () => {},
+        onUnarchiveBranch: () => {},
+      }),
+    );
+    const tags = html.match(/<span\b[^>]*>/g) ?? [];
+    const badge = tags.find((tag) => tag.includes(`aria-label="工种 ${kind}"`)) ?? "";
+    const m = badge.match(/class="([^"]*)"/);
+    return m ? m[1].trim().split(/\s+/) : [];
+  };
+
+  for (const kind of ["worker", "explorer", "reviewer"] as const) {
+    test(`${kind} 徽标不带按钮的高度/内外边距类`, () => {
+      const tokens = badgeTokensOf(kind);
+      expect(tokens.length).toBeGreaterThan(0);
+      expect(tokens).not.toContain("min-h-8");
+      expect(tokens).not.toContain("py-1.5");
+      expect(tokens).not.toContain("px-3");
+    });
+  }
+
+  test("reviewer 徽标取 danger 配色（不是只有 hover 态）", () => {
+    const tokens = badgeTokensOf("reviewer");
+    expect(tokens).toContain("bg-danger-bg");
+    expect(tokens).toContain("text-danger");
   });
 });

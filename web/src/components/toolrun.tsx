@@ -523,7 +523,7 @@ export function ToolItemView({ it, defaultOpen, threadId }: { it: ToolItem; defa
         <span className={stream.toolrunChev}><Icon name={open ? "chevron-down" : "chevron-right"} size={12} /></span>
         <span className={stream.prompt}>$</span>
         <span className={stream.cmdName}>{it.name}</span>
-        {it.isErr && <span className={`${ui.badge} ${ui.isDanger} ${stream.toolFailedLabel}`}>{t("失败")}</span>}
+        {it.isErr && <span className={`${ui.badge} ${ui.isBadgeDanger} ${stream.toolFailedLabel}`}>{t("失败")}</span>}
         {!it.isErr && it.pending && (
           <span
             className={`${ui.badge} ${ui.isNeutral} ${stream.toolPendingLabel}`}

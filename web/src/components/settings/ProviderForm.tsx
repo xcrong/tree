@@ -475,7 +475,7 @@ export default function ProviderForm({
                       <span className={ui.setKind}>#{idx + 1}</span>
                       <span className="min-w-0 flex-1 truncate font-mono text-xs text-ink">{summaryBits.join(" · ")}</span>
                       {attempted && profileHasError(idx) && (
-                        <span className={`${ui.badge} ${ui.isDanger}`}>{t("待修正")}</span>
+                        <span className={`${ui.badge} ${ui.isBadgeDanger}`}>{t("待修正")}</span>
                       )}
                       {armedRemoveIdx === idx ? (
                         <>
