@@ -63,10 +63,10 @@ export default function ArchiveSection({ branches, archivedThreads, allThreads, 
           <span className="inline-flex size-4 shrink-0 items-center justify-center" role="img" aria-label={thread.status}>
             <ThreadIcon status={thread.status} />
           </span>
-          <span className="min-w-0 flex-1 truncate text-sm text-ink" title={name}>
+          <span className="min-w-0 flex-1 truncate text-sm leading-5 text-ink" title={name}>
             {name}
           </span>
-          {parentHint && <span className="shrink-0 text-2xs whitespace-nowrap text-dim">{t("父：{parentHint}", { parentHint })}</span>}
+          {parentHint && <span className="inline-flex h-5 shrink-0 items-center text-2xs leading-none whitespace-nowrap text-dim">{t("父：{parentHint}", { parentHint })}</span>}
           {isSub && (
             <span
               className={`${ui.badge} ${ui.isSquare} ${KIND_BADGE[thread.kind].variant}`}
@@ -93,7 +93,7 @@ export default function ArchiveSection({ branches, archivedThreads, allThreads, 
           </button>
         </div>
         {kids.length > 0 && (
-          <div className="ml-[7px] flex min-w-0 flex-col gap-[2px] border-l border-line pl-1">{kids.map((k) => renderRow(k, byParent, groupIds, canUnarchive))}</div>
+          <div className="ml-[9px] flex min-w-0 flex-col gap-0.5 border-l border-line pl-[6px]">{kids.map((k) => renderRow(k, byParent, groupIds, canUnarchive))}</div>
         )}
       </div>
     );
@@ -152,7 +152,7 @@ export default function ArchiveSection({ branches, archivedThreads, allThreads, 
                   )}
                 </div>
                 {!groupCollapsed && topLevel.length > 0 && (
-                  <div className="ml-[7px] flex min-w-0 flex-col gap-[2px] border-l border-line pl-1">
+                  <div className="ml-[9px] flex min-w-0 flex-col gap-0.5 border-l border-line pl-[6px]">
                     {topLevel.map((th) => renderRow(th, byParent, groupIds, canUnarchive))}
                   </div>
                 )}

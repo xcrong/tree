@@ -11,7 +11,7 @@
 // keyframes（block-pulse / motto-in / px-stem / px-b0..4）与 ::highlight
 // 引用高亮在 styles/tailwind.css 末尾（::highlight 无法用工具类表达）。
 export const stream = {
-  empty: "empty text-dim text-md pt-3 pr-4 pb-3 pl-4",
+  empty: "empty text-dim text-sm leading-5 pt-1.5 pr-2 pb-1.5 pl-2",
   dot:
     "dot inline-flex items-center justify-center w-4 h-4 shrink-0 [.done-line_&]:w-[6px] " +
     "[.done-line_&]:h-[6px] [.done-line_&.status-succeeded]:bg-ok " +

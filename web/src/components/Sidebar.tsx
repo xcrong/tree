@@ -407,7 +407,7 @@ export default memo(function Sidebar({
             <span className={shell.branchIcon} aria-hidden="true">
               <GrassBlock />
             </span>
-            <span className={shell.nodeTitle}>{b.title || b.id}</span>
+            <span className={`${shell.nodeTitle} font-semibold`}>{b.title || b.id}</span>
             <span className={shell.childCount}>{t("{n} 个", { n: activeCount })}</span>
           </button>
           <span className={shell.nodeActions}>

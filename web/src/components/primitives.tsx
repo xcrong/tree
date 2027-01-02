@@ -118,7 +118,7 @@ export const ui = {
   setBadgeUp: `${badgeBase} bg-accent-soft text-accent`,
   isNeutral: "bg-badge text-dim",
   setKind: `${badgeBase} bg-badge text-dim`,
-  isSquare: "border-line px-1",
+  isSquare: "inline-flex h-[18px] min-w-[18px] items-center justify-center border-line px-1! py-0! leading-none! font-semibold",
   btn: `${btnReset} min-h-7 focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2`,
   iconBtn: iconBtnCls,
   isIcon: iconBtnCls,

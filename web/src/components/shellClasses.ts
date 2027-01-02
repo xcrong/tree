@@ -83,7 +83,7 @@ export const shell = {
   inboxPopoverFoot: "inbox-popover-foot flex justify-end pt-1 pr-2 pb-1 pl-2 border-t border-t-line",
   brandSearch: "brand-search pt-0 pr-3 pb-1 pl-3 [.app.collapsed_&]:hidden",
   sidebarNew: "sidebar-new [.app.collapsed_&]:hidden flex flex-col gap-2 pt-3 pr-3 pb-1 pl-3",
-  tree: "tree [.app.collapsed_&]:hidden flex-1 overflow-y-auto pt-2 pr-2 pb-2 pl-2 flex flex-col gap-1",
+  tree: "tree [.app.collapsed_&]:hidden flex-1 overflow-y-auto pt-1 pr-2 pb-2 pl-2 flex flex-col gap-0.5",
   sidebarDock:
     "sidebar-dock [.app.collapsed_&]:hidden shrink-0 border-t border-t-line pt-2 pr-3 pb-2 pl-3 flex " +
     "flex-col gap-2",
@@ -104,32 +104,32 @@ export const shell = {
   searchScopeHint: "search-scope-hint text-2xs text-dim leading-[1.5] pt-1",
   newDialogBtn:
     "new-dialog-btn w-full shadow-sm border border-transparent rounded-md bg-accent text-panel " +
-    "text-md font-semibold leading-[1.5] pt-2.5 pr-0 pb-2.5 pl-0 cursor-pointer flex items-center " +
+    "text-sm font-semibold leading-5 pt-2 pr-0 pb-2 pl-0 cursor-pointer flex items-center " +
     "justify-center gap-1.5 transition-[filter] duration-[var(--tree-duration)] " +
     "ease-[var(--tree-ease)] hover:brightness-[0.93] active:brightness-[0.88] focus-visible:outline-2 " +
     "focus-visible:outline-accent focus-visible:outline-offset-2",
   newBranchBtn:
     "new-branch-btn w-full bg-transparent border border-dashed border-line-strong rounded-md text-dim " +
-    "text-xs leading-[1.5] pt-[7px] pr-0 pb-[7px] pl-0 cursor-pointer transition-[color,border-color] " +
+    "text-xs leading-5 pt-1.5 pr-0 pb-1.5 pl-0 cursor-pointer transition-[color,border-color] " +
     "duration-[var(--tree-duration)] ease-[var(--tree-ease)] hover:text-accent hover:border-accent",
-  branchIcon: "branch-icon inline-flex items-center justify-center shrink-0",
-  treeChildren: "tree-children ml-[7px] mt-1 border-l border-l-line pl-1 flex flex-col gap-0.5",
+  branchIcon: "branch-icon inline-flex w-4 h-4 items-center justify-center shrink-0",
+  treeChildren: "tree-children ml-[9px] mt-0.5 border-l border-l-line pl-[6px] flex flex-col gap-0.5",
   treeRow:
-    "tree-row relative flex items-center gap-1 border-l-2 border-l-transparent rounded-md pr-1 " +
+    "tree-row relative flex min-h-7 items-center gap-1 border-l-2 border-l-transparent rounded-md pr-1 " +
     "bg-panel transition-[background-color,border-color] duration-[var(--tree-duration)] " +
     "ease-[var(--tree-ease)] hover:bg-hover [&.active]:border-l-accent [&.active]:bg-active! " +
     "[&.active]:shadow-[inset_0_-2px_0_var(--tree-px-grass)] [&.is-archived]:opacity-65 " +
     "[&.is-confirming]:bg-hover!",
   treeNode:
-    "tree-node flex gap-2 items-center flex-1 min-w-0 text-left bg-transparent border-none rounded-md " +
-    "pt-1 pr-2 pb-1 pl-2 cursor-pointer text-inherit transition-[padding-right] " +
+    "tree-node flex gap-1.5 items-center flex-1 min-w-0 text-left bg-transparent border-none rounded-md " +
+    "pt-[3px] pr-2 pb-[3px] pl-1 cursor-pointer text-inherit transition-[padding-right] " +
     "duration-[var(--tree-duration)] ease-[var(--tree-ease)] [.tree-row:hover_&]:pr-17 " +
     "[.tree-row:focus-within_&]:pr-17 [.tree-row.is-confirming_&]:pr-17 " +
     "max-[720px]:[@media(hover:none)]:pt-2 max-[720px]:[@media(hover:none)]:pr-1.5 " +
     "max-[720px]:[@media(hover:none)]:pb-2 max-[720px]:[@media(hover:none)]:pl-1.5",
   chev:
-    "chev w-4 h-6 shrink-0 inline-flex items-center justify-center bg-transparent border-none " +
-    "cursor-pointer text-dim text-md leading-none pt-0 pr-0 pb-0 pl-0 transition-[transform] " +
+    "chev w-4 h-7 shrink-0 inline-flex items-center justify-center bg-transparent border-none " +
+    "cursor-pointer text-dim text-sm leading-none pt-0 pr-0 pb-0 pl-0 transition-[transform] " +
     "duration-[var(--tree-duration)] ease-[var(--tree-ease)] [&.open]:[transform:rotate(90deg)] " +
     "[&.x-hidden]:invisible max-[720px]:[@media(hover:none)]:w-10 " +
     "max-[720px]:[@media(hover:none)]:h-10",
@@ -151,10 +151,10 @@ export const shell = {
   deletePopoverTitle: "delete-popover-title text-sm font-semibold text-ink [overflow-wrap:anywhere]",
   deletePopoverDesc: "delete-popover-desc text-xs leading-[1.5] text-warn-text",
   deletePopoverActions: "delete-popover-actions flex justify-end gap-2",
-  nodeTitle: "node-title flex-1 min-w-0 text-md leading-[1.45] whitespace-nowrap overflow-hidden text-ellipsis",
-  childCount: "child-count shrink-0 text-2xs text-dim whitespace-nowrap tabular-nums",
+  nodeTitle: "node-title flex-1 min-w-0 text-sm leading-5 whitespace-nowrap overflow-hidden text-ellipsis",
+  childCount: "child-count inline-flex h-5 min-w-[2.5em] shrink-0 items-center justify-end text-2xs leading-none text-dim whitespace-nowrap tabular-nums",
   childRunning: "child-running text-accent",
-  statusDotWrap: "status-dot-wrap relative inline-flex shrink-0 z-1",
+  statusDotWrap: "status-dot-wrap relative inline-flex h-5 items-center shrink-0 z-1",
   inflightDot:
     "inflight-dot absolute top-[-1px] right-[-2px] w-[7px] h-[7px] rounded-full bg-warn " +
     "animate-[block-pulse_1.2s_ease-in-out_infinite] [.status-dot-wrap:has(.unread-dot)_&]:top-auto " +
@@ -581,8 +581,8 @@ export const shell = {
     "max-[720px]:border-line max-[720px]:rounded-md max-[720px]:pt-0 max-[720px]:pr-2 " +
     "max-[720px]:pb-0 max-[720px]:pl-2",
   waitingBadge:
-    "waiting-badge shrink-0 pt-0 pr-[5px] pb-0 pl-[5px] rounded-full bg-waiting-bg text-waiting " +
-    "border border-waiting text-2xs font-bold leading-[1.6] whitespace-nowrap",
+    "waiting-badge inline-flex h-[18px] shrink-0 items-center pt-0 pr-1.5 pb-0 pl-1.5 rounded-full " +
+    "bg-waiting-bg text-waiting border border-waiting text-2xs font-bold leading-none whitespace-nowrap",
   providerGuide:
     "provider-guide flex items-center gap-3 pt-2 pr-6 pb-2 pl-6 bg-accent-soft border-b " +
     "border-b-accent-line text-ink text-sm",
