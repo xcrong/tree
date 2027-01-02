@@ -371,8 +371,11 @@ export default function App() {
   // 收件箱条目跳转：若目标 Thread 所在 Branch 未展开/未载入，先补拉摘要再切选中，
   // 避免选中态在并集到达前被 hash 失效兜底清掉。
   const selectThread = selection.handleSelectThread;
-  const handleInboxSelect = useCallback((id: string) => {
-    const bid = inboxRef.current.find((x) => x.id === id)?.branchId
+  const handleInboxSelect = useCallback((id: string, branchIdHint?: string) => {
+    // dash card 行自带 branchId（目标 Branch 可能未展开/未载入，inbox/threads 并集里查不到）：
+    // 优先用提示定位 Branch 先补拉，否则直接选中会被 hash 失效兜底清成空态。
+    const bid = branchIdHint
+      ?? inboxRef.current.find((x) => x.id === id)?.branchId
       ?? threadsRef.current.find((x) => x.id === id)?.branchId;
     if (bid && !loadedRef.current.has(bid)) {
       // 拉/落地失败就不选中：否则目标不在并集，会被 hash 失效兜底清成空态且无提示。

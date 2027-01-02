@@ -18,7 +18,7 @@ interface Props {
   dash: DashData | null;
   inboxCount: number;
   selected: boolean;
-  onSelectThread: (id: string) => void;
+  onSelectThread: (id: string, branchId?: string) => void;
   onOpenInbox: () => void;
 }
 
@@ -120,7 +120,7 @@ export default function SuperDash({ superThread, dash, inboxCount, selected, onS
               key={row.id}
               type="button"
               className={shell.dashRow}
-              onClick={() => onSelectThread(row.id)}
+              onClick={() => onSelectThread(row.id, row.branchId || undefined)}
               title={row.title || row.id}
             >
               <span className={`${shell.statusCountDot} bg-moss`} aria-hidden="true" />
@@ -147,7 +147,7 @@ export default function SuperDash({ superThread, dash, inboxCount, selected, onS
               key={row.id}
               type="button"
               className={shell.dashRow}
-              onClick={() => onSelectThread(row.id)}
+              onClick={() => onSelectThread(row.id, row.branchId || undefined)}
               title={row.title || row.id}
             >
               <span className={`${shell.statusCountDot} bg-waiting`} aria-hidden="true" />

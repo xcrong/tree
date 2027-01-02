@@ -40,7 +40,8 @@ interface Props {
   allThreads?: Thread[];
   selectedBranchId: string;
   selectedThreadId: string;
-  onSelectThread: (id: string) => void;
+  /** 选中 Thread；branchId 为 dash card 行自带的 Branch 提示（未载入 Branch 跳转先补拉）。 */
+  onSelectThread: (id: string, branchId?: string) => void;
   /** 在指定 Branch 下新建 Thread（Branch 行 hover + / 空 Branch 行内入口）。 */
   onCreateThread: (branchId: string) => void;
   /** 展开的Branch 节点 id 集合（多个 Branch并存，互不干扰）。 */
