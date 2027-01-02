@@ -56,6 +56,8 @@ type Engine struct {
 	restarting atomic.Bool
 	// bgClosed 为程序停止受理门：ShutdownBgJobs 置位后不再受理新后台命令，AbortRestart 回滚时清除。
 	bgClosed atomic.Bool
+	// bgKillText 是 ShutdownBgJobs 记下的 killed 文案（重启/退出分开说，watcher 收尾路径读它）。
+	bgKillText atomic.Value
 	// llmJudge 是实验性 LLM 二判续跑开关（[defaults].llm_judge_continue，默认关）：
 	// 关时零工具调用收尾直接成功，不再额外调一次判官模型。
 	llmJudge atomic.Bool

@@ -38,6 +38,12 @@ const (
 	bgJobStatusKilled    = "killed"
 	bgJobStatusLost      = "lost"
 
+	// killed 终态文案诚实说明死因（中英同行）：后台任务不跨程序存活，
+	// 程序重启/更新或退出时被终止，不是任务自身失败。
+	bgKilledRestartText  = "killed: Tree 程序重启（更新）时终止了这个后台任务，后台任务不跨程序存活，需要的话请重新启动它 / killed because Tree restarted (e.g. for an update); background jobs do not survive a restart — rerun it if still needed"
+	bgKilledShutdownText = "killed: Tree 程序退出时终止了这个后台任务，后台任务不跨程序存活，需要的话请重新启动它 / killed because Tree shut down; background jobs do not survive the program exiting — rerun it if still needed"
+	bgKilledOrphanText   = "killed: 上一个 Tree 程序停止（重启/更新/退出）时这个后台任务还在运行，启动清理时已终止，后台任务不跨程序存活，需要的话请重新启动它 / killed during startup cleanup: the previous Tree process stopped (restart/update/exit) with this background job still running; background jobs do not survive a restart — rerun it if still needed"
+
 	bgMaxTerminalJobs  = 8
 	bgOutputCapBytes   = 64 << 20
 	bgPreviewTailBytes = 64 << 10
@@ -336,7 +342,7 @@ func (e *Engine) watchBgJob(threadID, jobID string, rt *bgRuntime, ctx context.C
 			tools.CleanupGroup(handle.PID)
 			cancel()
 			if rt.killed.Load() {
-				e.finishBgJob(threadID, jobID, bgTerminalResult{status: bgJobStatusKilled, exitCode: res.ExitCode, hasExit: res.HasExit, errText: "killed: program stopped (background jobs do not outlive the program)"})
+				e.finishBgJob(threadID, jobID, bgTerminalResult{status: bgJobStatusKilled, exitCode: res.ExitCode, hasExit: res.HasExit, errText: e.bgKillTextOrDefault()})
 				return
 			}
 			// sidecar 已有退出码时以它为准（timeout 与自然完成同刻到达时不误标 timeout）。
@@ -645,7 +651,7 @@ func (e *Engine) reattachBgJobs() {
 		// 身份校验通过（组长仍在）或进程组仍有存活子孙才整组杀：防 PID 复用误杀无关进程组。
 		if (pid > 0 && tools.SameBgProcess(pid, pgid)) || (pgid > 0 && tools.BgGroupAlive(pgid)) {
 			tools.KillBgGroup(pid, pgid)
-			e.finishBgJob(td.threadID, jobID, bgTerminalResult{status: bgJobStatusKilled, errText: "killed: previous program stopped with this background job still running"})
+			e.finishBgJob(td.threadID, jobID, bgTerminalResult{status: bgJobStatusKilled, errText: bgKilledOrphanText})
 			continue
 		}
 		e.finishBgJob(td.threadID, jobID, bgTerminalResult{status: bgJobStatusLost, errText: "background exec lost: pid not alive and no exit sidecar"})
@@ -694,10 +700,26 @@ func (e *Engine) findBgDoneBlock(threadID, jobID string) (string, int, bool, boo
 	return "", 0, false, false
 }
 
+// bgKillTextOrDefault 取 ShutdownBgJobs 记下的 killed 文案；未记（异常路径）回退出文案。
+func (e *Engine) bgKillTextOrDefault() string {
+	if v := e.bgKillText.Load(); v != nil {
+		if s, ok := v.(string); ok && s != "" {
+			return s
+		}
+	}
+	return bgKilledShutdownText
+}
+
 // ShutdownBgJobs 程序停止（优雅退出/重启收尾）强制终止全部在途后台命令：
 // 后台进程绝不孤立存活在程序之外（防泄露）——先置 killed 标记再整组杀，同步落 killed 终态与 done 块。
 // done 块只入 PendingSteer 不启 turn，留盘待下次启动尾扫消费；与 watcher 的 finish 经 Once 恰好一次。
-func (e *Engine) ShutdownBgJobs() {
+// restart=true 表示更新重启收尾，killed 文案诚实说明是重启/更新杀的（与普通退出分开）。
+func (e *Engine) ShutdownBgJobs(restart bool) {
+	killText := bgKilledShutdownText
+	if restart {
+		killText = bgKilledRestartText
+	}
+	e.bgKillText.Store(killText)
 	e.bgClosed.Store(true)
 	e.mu.Lock()
 	rts := make([]*bgRuntime, 0, len(e.bgJobs))
@@ -712,7 +734,7 @@ func (e *Engine) ShutdownBgJobs() {
 		if rt.cancel != nil {
 			rt.cancel()
 		}
-		e.finishBgJob(rt.threadID, rt.jobID, bgTerminalResult{status: bgJobStatusKilled, errText: "killed: program stopped (background jobs do not outlive the program)"})
+		e.finishBgJob(rt.threadID, rt.jobID, bgTerminalResult{status: bgJobStatusKilled, errText: killText})
 	}
 }
 

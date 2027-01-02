@@ -241,8 +241,8 @@ func (s *Service) Shutdown() {
 		// 若等 Sync 落盘完再关，落盘慢会让新实例重试超时退出、两边都没了。
 		_ = s.hs.Close()
 		slog.Info("关闭服务，同步 Thread")
-		s.eng.ShutdownBgJobs() // 后台命令不孤立存活：退出前强制杀全部在途 bg 并落 killed 唤醒块
-		s.eng.SuspendAll()     // 在跑 turn 在边界落 suspended，下次启动 ResumeInterrupted 自动续跑
+		s.eng.ShutdownBgJobs(false) // 后台命令不孤立存活：退出前强制杀全部在途 bg 并落 killed 唤醒块
+		s.eng.SuspendAll()          // 在跑 turn 在边界落 suspended，下次启动 ResumeInterrupted 自动续跑
 		if err := s.eng.Sync(); err != nil {
 			slog.Warn("退出同步 Thread 失败", "dir", s.threadDir, "err", logging.ErrText(err, 200))
 		}

@@ -631,7 +631,7 @@ func TestBgJobShutdownKillsAll(t *testing.T) {
 	msg2, _ := runBgExecTool(t, e, th.ID, "c2", `{"cmd":"sleep 30","background":true,"timeout":60}`)
 	job2 := bgJobFromToolResult(t, e, th.ID, msg2)
 
-	e.ShutdownBgJobs()
+	e.ShutdownBgJobs(false)
 
 	for _, job := range []domain.BackgroundJob{job1, job2} {
 		waitBgJobStatus(t, e, th.ID, job.ID, bgJobStatusKilled)

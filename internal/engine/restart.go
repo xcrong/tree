@@ -192,7 +192,7 @@ func (e *Engine) PrepareRestart() error {
 	e.restarting.Store(true)
 	// 后台命令不孤立存活：换镜像前先强制杀全部在途 bg 并落 killed 唤醒块，
 	// 新进程只消费已入队的 killed 通知、不收养任何在途进程（防无主进程泄漏）。
-	e.ShutdownBgJobs()
+	e.ShutdownBgJobs(true)
 	e.SuspendAll()
 	if err := e.Sync(); err != nil {
 		slog.Warn("重启收尾同步Thread失败", "err", err)
