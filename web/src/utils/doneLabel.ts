@@ -63,9 +63,9 @@ export function parseDoneBody(text: string): string {
   );
   if (side) return (side[1] ?? "").trim();
   // Super 派发 Thread 成功回执：完整 summary 包在 <threadSummary> 里，只抽它。
-  // 闭合标签后须接模板尾句（Read it with tree_read…）或文本终尾才算真闭合，防 summary 字面提到闭合标签时假闭合。
+  // 闭合标签后须接模板尾句（The threadSummary above is…，旧格式 Read it with tree_read…）或文本终尾才算真闭合，防 summary 字面提到闭合标签时假闭合。
   const ts = text.match(
-    /<threadSummary[^>]*>([\s\S]*?)<\/threadSummary>(?=\s*(?:Read it with tree_read)|\s*$)/i,
+    /<threadSummary[^>]*>([\s\S]*?)<\/threadSummary>(?=\s*(?:The threadSummary above is|Read it with tree_read)|\s*$)/i,
   );
   if (ts) return (ts[1] ?? "").trim();
   // 闭合标签后须接 wake 模板句或文本终尾才算真正闭合：正文里字面提到 </subThreadResult> 时，
@@ -93,7 +93,7 @@ export function parseDoneBody(text: string): string {
   // 模板句只削尾段：正文中间以同类句开头的行是正文内容，不可整行误删。
   while (
     rest.length > 0 &&
-    /^\s*(The SubThread has completed|The SubThread task failed|The SubThread was stopped|Read it with tree_read\b|The user answers on that Thread's card\b)/.test(
+    /^\s*(The SubThread has completed|The SubThread task failed|The SubThread was stopped|The threadSummary above is\b|Read it with tree_read\b|The user answers on that Thread's card\b)/.test(
       rest[rest.length - 1] ?? "",
     )
   ) {

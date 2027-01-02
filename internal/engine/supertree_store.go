@@ -550,8 +550,11 @@ func (e *Engine) deliverSuperThreadSucceeded(threadID string, rev uint64, title,
 	text := fmt.Sprintf("[Thread completed] %s (%s) finished with status succeeded.", threadID, title)
 	if summary != "" {
 		text += "\n<threadSummary>\n" + summary + "\n</threadSummary>"
+		text += "\nThe threadSummary above is this Thread's own summary — usually enough to review; only tree_read when you need evidence/details or to diagnose a failure. Use tree_send to assign follow-up work if needed, or report back to the user."
+	} else {
+		// 没有 summary 可看（empty 收尾/重启恢复等），仍得让 Super tree_read 看结果。
+		text += "\nRead it with tree_read to review the result; tree_send to assign follow-up work if needed, or report back to the user."
 	}
-	text += "\nRead it with tree_read to review the result; tree_send to assign follow-up work if needed, or report back to the user."
 	e.notifySuper(fmt.Sprintf("succeeded:%s:%d", threadID, rev), threadID, "thread_succeeded", text)
 }
 

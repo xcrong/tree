@@ -3,10 +3,12 @@ import { parseDoneBody, parseDoneLabel } from "./doneLabel";
 
 // Super 派发 Thread 的成功回执（internal/engine/supertree_store.go notifySuperThreadSucceeded）：
 // 正文带完整 <threadSummary>，其中出现 failed 字样（如「0 failed」）不得把徽标翻成红色。
+const threadTail = `The threadSummary above is this Thread's own summary — usually enough to review; only tree_read when you need evidence/details or to diagnose a failure. Use tree_send to assign follow-up work if needed, or report back to the user.`;
+
 const threadSuccess = (summary: string) =>
   `[Thread completed] th_42 (收件箱过滤器修复) finished with status succeeded.\n` +
   `<threadSummary>\n${summary}\n</threadSummary>\n` +
-  `Read it with tree_read to review the result; tree_send to assign follow-up work if needed, or report back to the user.`;
+  threadTail;
 
 const threadFailed = `[Thread failed] th_43 (跑测试) ended in failure: go test ./... 失败: exit status 1\nRead it with tree_read, then re-dispatch with a corrected brief, steer it, or escalate to the user with ask_user if a decision is needed.`;
 
@@ -124,8 +126,21 @@ describe("parseDoneBody", () => {
   });
 
   test("无 <threadSummary>（summary 为空）的成功回执：剥首行状态头与尾部指导句 → 空正文", () => {
-    const text = `[Thread completed] th_42 (收件箱过滤器修复) finished with status succeeded.\nRead it with tree_read to review the result; tree_send to assign follow-up work if needed, or report back to the user.`;
+    const text = `[Thread completed] th_42 (收件箱过滤器修复) finished with status succeeded.\n${threadTail}`;
     expect(parseDoneBody(text)).toBe("");
+  });
+
+  test("旧格式尾句（Read it with tree_read…）仍能剥尾并读真闭合（历史消息兼容）", () => {
+    const text = `[Thread completed] th_42 (收件箱过滤器修复) finished with status succeeded.\n<threadSummary>\n旧 summary\n</threadSummary>\nRead it with tree_read to review the result; tree_send to assign follow-up work if needed, or report back to the user.`;
+    expect(parseDoneBody(text)).toBe("旧 summary");
+  });
+
+  test("正文末行含 only tree_read 或 The threadSummary above 字样不是模板句，不误删", () => {
+    const text =
+      `[Thread completed] th_42 (收件箱过滤器修复) finished with status succeeded.\n` +
+      `正文首行：we only tree_read when needed\nThe threadSummary above 提到了旧措辞\n` +
+      threadTail;
+    expect(parseDoneBody(text)).toBe("正文首行：we only tree_read when needed\nThe threadSummary above 提到了旧措辞");
   });
 
   test("failed 回执：保留行内失败原因，剥头部模板与尾部指导句", () => {

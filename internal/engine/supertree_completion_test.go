@@ -79,10 +79,14 @@ func TestSuperNotifiedOnDispatchedThreadSucceeded(t *testing.T) {
 	if len(blocks) != 1 {
 		t.Fatalf("一次完成应恰投一条成功通知，实际 %d", len(blocks))
 	}
-	for _, want := range []string{created.ThreadID, "做事", "succeeded", "tree_read"} {
+	for _, want := range []string{created.ThreadID, "做事", "succeeded", "<threadSummary>\n", "only tree_read"} {
 		if !strings.Contains(blocks[0].Text, want) {
 			t.Fatalf("成功通知应含 %q，实际 %q", want, blocks[0].Text)
 		}
+	}
+	// done 块已带完整 threadSummary，不得再催 Super 重复 tree_read 复读。
+	if strings.Contains(blocks[0].Text, "Read it with tree_read to review") {
+		t.Fatalf("成功通知不应再催生重复 tree_read 复读，实际 %q", blocks[0].Text)
 	}
 	// tree_send 追派后的第二次完成是新完成事件：再投一条（不被同键去重吞掉，也不重复投）。
 	res = e.runSuperTool(ctx, super.ID, "tree_send",
@@ -136,6 +140,39 @@ func TestSuperCompletionCallbackCarriesFullSummary(t *testing.T) {
 	if !strings.Contains(blocks[0].Text, longSummary) {
 		t.Fatalf("完成回调应完整带出 >300 字最终 summary（%d rune，含结尾锚点），实际正文 %d rune：%q",
 			len([]rune(longSummary)), len([]rune(blocks[0].Text)), blocks[0].Text)
+	}
+}
+
+// TestSuperCompletionEmptySummaryStillPointsToTreeRead：Thread 无 summary（空正文连续 3 次空跑后收尾）
+// 时 done 块根本没有 <threadSummary> 可看，尾句不得引用不存在的摘要，仍得指路 tree_read 看结果。
+func TestSuperCompletionEmptySummaryStillPointsToTreeRead(t *testing.T) {
+	e := newSuperTestEngine(t, &superStubProvider{text: ""})
+	super := mustEnsureSuper(t, e)
+	ctx := context.Background()
+	br, err := e.CreateBranch(ctx, "空汇总派发", []domain.Workspace{{Path: t.TempDir()}})
+	if err != nil {
+		t.Fatalf("CreateBranch 失败: %v", err)
+	}
+	res := e.runSuperTool(ctx, super.ID, "tree_create_thread",
+		`{"description":"派发空汇总任务","branchId":"`+br.ID+`","title":"空汇总","task":"目标:演示。验收:回复完成。"}`)
+	if res.IsErr {
+		t.Fatalf("tree_create_thread 失败: %s", res.Output)
+	}
+	var created struct {
+		ThreadID string `json:"threadId"`
+	}
+	if err := json.Unmarshal([]byte(res.Output), &created); err != nil || created.ThreadID == "" {
+		t.Fatalf("tree_create_thread 回包不符: %s err=%v", res.Output, err)
+	}
+	waitFor(t, "空汇总完成回调送达", 10*time.Second, func() bool {
+		return len(superDoneBlocks(e, super.ID, created.ThreadID, "thread_succeeded")) > 0
+	})
+	blocks := superDoneBlocks(e, super.ID, created.ThreadID, "thread_succeeded")
+	if strings.Contains(blocks[0].Text, "<threadSummary>") {
+		t.Fatalf("空汇总不应有 threadSummary 标签，实际 %q", blocks[0].Text)
+	}
+	if !strings.Contains(blocks[0].Text, "Read it with tree_read to review the result") {
+		t.Fatalf("无摘要时尾句应仍指路 tree_read 看结果，实际 %q", blocks[0].Text)
 	}
 }
 
