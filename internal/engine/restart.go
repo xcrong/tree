@@ -209,27 +209,34 @@ func (e *Engine) PrepareRestart() error {
 // 其余（user/tool/空正文尾）＝新起 loop 续跑，悬空 toolcall 先补合成结果。
 // 尾部再扫一遍 WakeQueue 非空的 Thread 出队续跑：重启收尾期入队的 done 已落盘在此，
 // 父当时空闲未标 suspended 也靠这遍捡回（见 wakeParent）；paused 线程由 startQueuedLocked 拒绝唤醒。
-// 顺序无关正确性：父子可并行跑（既有形态），子终态经 wakeParent 入父队列，父空闲才起新 turn。
+// 顺序：先 SubThread 后 Thread（见下）；父子本身并行跑（既有形态），子终态经 wakeParent 入父队列，父空闲才起新 turn。
 func (e *Engine) ResumeInterrupted() {
 	e.mu.Lock()
-	var ids []string
+	var threadIDs, subIDs []string
 	isResumable := func(s domain.Status) bool {
 		return s == domain.StatusInterrupted || s == domain.StatusSuspended
 	}
 	for _, t := range e.threads {
 		if isResumable(t.Status) {
-			ids = append(ids, t.ID)
+			threadIDs = append(threadIDs, t.ID)
 		}
 	}
 	for _, s := range e.subThreads {
 		if isResumable(s.Status) {
-			ids = append(ids, s.ID)
+			subIDs = append(subIDs, s.ID)
 		}
 	}
 	e.mu.Unlock()
-	sort.Slice(ids, func(i, j int) bool { return domain.CompareThreadID(ids[i], ids[j]) < 0 })
-	for _, id := range ids {
-		e.resumeOne(id)
+	sort.Slice(subIDs, func(i, j int) bool { return domain.CompareThreadID(subIDs[i], subIDs[j]) < 0 })
+	sort.Slice(threadIDs, func(i, j int) bool { return domain.CompareThreadID(threadIDs[i], threadIDs[j]) < 0 })
+	// 先恢复 SubThread 再恢复顶层 Thread：子单 resumeOne 同步登记 e.running（或先走完文本尾
+	// 把 done 入父队列），父 resumeOne 判 Super 回调就绪（childSubThreadBusyLocked 只认 e.running）时
+	// 子单仍在跑的已可见、已完成的已在队列，不会误判成无在跑子单而过早回传。
+	// 恢复期间子单文本尾入父队列不当场起父 turn（startParentTurn=false）：否则父 loop 与
+	// 尚未 resumeOne 的剩余子单并发，父极快收尾时仍会把未在册子单误判成无在跑；交给下面
+	// queuedIDs 尾扫在全部子单恢复完后统一起。
+	for _, id := range append(subIDs, threadIDs...) {
+		e.resumeOne(id, false)
 	}
 	// 陈旧暂停请求收尾：落态与清请求本是同一次 save，残留只出现在半途崩溃或旧盘面。
 	// 用户暂停请求（paused）一律落到 paused 再清字段——它是跨重启的意图真相，状态还停在
@@ -313,7 +320,9 @@ func (e *Engine) AbortRestart() {
 
 // resumeOne 修复并续跑单个 interrupted/suspended Thread。非这两态（含 paused；已被 wakeParent 等先行启动）、
 // 或仍在 running 表中的（AbortRestart 时超时残留 loop 未退）直接跳过。
-func (e *Engine) resumeOne(id string) {
+// startParentTurn 控制子单文本尾收尾时是否当场唤醒父 turn（ResumeInterrupted 传 false，
+// 留待尾扫统一起；其它调用方保持 true）。
+func (e *Engine) resumeOne(id string, startParentTurn bool) {
 	e.mu.Lock()
 	h, ok := e.convLocked(id)
 	if !ok {
@@ -404,7 +413,7 @@ func (e *Engine) resumeOne(id string) {
 		e.commitTerminalLocked(id, true)
 		var ws wakeStart
 		if queued {
-			ws = e.finishWakeLocked(parentID, id, true)
+			ws = e.finishWakeLocked(parentID, id, startParentTurn)
 		}
 		e.mu.Unlock()
 		slog.Info("恢复续跑：文本尾推定完成", "thread", id, "isSub", isSub)

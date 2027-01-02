@@ -455,22 +455,16 @@ func (e *Engine) notifySuper(key, name, args, text string) {
 
 // notifySuperThreadFailed 在顶层 Thread 终态 failed 落盘后调用（loop_run 失败出口）。
 // rev 进去重键：同一 Thread 日后再次失败是新事件，照投。
+// 就绪门槛内置（见 notifySuperThreadTerminal）：子单还在跑/唤醒队列未消费时本轮只是暂歇，
+// 登记待补发等真正空闲再发（见 maybeNotifySuperSettled）。
 func (e *Engine) notifySuperThreadFailed(threadID string, rev uint64, payload string) {
-	e.mu.Lock()
-	t, ok := e.threads[threadID]
-	if !ok || t.IsSuper() {
-		e.mu.Unlock()
-		return
-	}
-	title := t.Title
-	e.mu.Unlock()
-	text := fmt.Sprintf("[Thread failed] %s (%s) ended in failure: %s\nRead it with tree_read, then re-dispatch with a corrected brief, steer it, or escalate to the user with ask_user if a decision is needed.",
-		threadID, title, textutil.TruncRunes(strings.TrimSpace(payload), 300))
-	e.notifySuper(fmt.Sprintf("failed:%s:%d", threadID, rev), threadID, "thread_failed", text)
+	e.notifySuperThreadTerminal(threadID, domain.StatusFailed, rev, payload, false)
 }
 
 // notifySuperNeedsUser 在 PendingAsk 落盘后调用（ask.go 挂起出口）：
 // askID 进去重键，同一问题只投一次。
+// 不设“本轮收工”门槛：ask_user 是 Runner 在本轮里阻塞等用户决策（e.running 仍在册），
+// 不是完成/失败终点；子单在跑也不影响人现在就要拍板，推迟只会把用户决策卡死。
 func (e *Engine) notifySuperNeedsUser(threadID string, pending *domain.PendingAsk) {
 	if pending == nil {
 		return
@@ -488,6 +482,124 @@ func (e *Engine) notifySuperNeedsUser(threadID string, pending *domain.PendingAs
 	e.notifySuper("needs_user:"+pending.ID, threadID, "thread_needs_user", text)
 }
 
+// childSubThreadBusyLocked 判 threadID 下是否还有在跑的 SubThread（调用方须持 e.mu）。
+// 计数真相只认 e.running（loop 活着的登记，与 spawn 限流 checkRunningSubThreadLimitLocked 同口径）：
+// 不看落盘 Status——ArchiveThread/PrepareRestart 会在 loop 未退时先翻 Status，按 Status 数会漏；
+// 也不把 pending/interrupted/suspended 算 busy：它们没有 loop 在册、不会自己产出终态事件与唤醒
+// （归档解封回落 pending/interrupted 的子单永不跑，算 busy 会把父的回调永久挂死）。
+// 重启后待续跑的子单靠 ResumeInterrupted 先恢复 SubThread 再恢复 Thread（见 restart.go），
+// 父 resumeOne 判就绪时它们已在 e.running 在册。paused 是用户手动停的，同样无 loop，不算。
+func (e *Engine) childSubThreadBusyLocked(parentID string) bool {
+	for _, cid := range e.childSubThreadsLocked(parentID) {
+		if e.running[cid] {
+			return true
+		}
+	}
+	return false
+}
+
+// superNotifyDeferredLocked 判顶层 Thread 本轮终态是否只是暂歇、还不能向 Super 回传完成/失败回调
+// （调用方须持 e.mu）：还有在跑的 SubThread（它们结束会唤醒父再跑一轮），或 WakeQueue 还有待消费项
+// （finalize 会续起下一轮；重启中/暂停时不启，留待恢复尾扫）——本轮都不是最后一次收尾。
+// 故意不含「线程自身是否在跑」：失败出口调它时本轮自身仍在 e.running 册上（由 finalize 清）。
+func (e *Engine) superNotifyDeferredLocked(threadID string) bool {
+	if e.childSubThreadBusyLocked(threadID) {
+		return true
+	}
+	wakeQ, _, _ := e.inflightSnapshotLocked(threadID)
+	return wakeQ > 0
+}
+
+// superNotifyReadyLocked 是「线程已真正收工」的完整判据（调用方须持 e.mu）：
+// 自身不在跑（没被新 turn 抢跑起头，如子 done 唤醒/steer）且无上述待办。
+func (e *Engine) superNotifyReadyLocked(threadID string) bool {
+	return !e.running[threadID] && !e.superNotifyDeferredLocked(threadID)
+}
+
+// superPendingNote 是一条被推迟的 Super 终态回调记录（住 Engine.superPending，不落盘）：
+// Thread 本轮终态时子单还在跑/唤醒队列未消费，记下终态类型、那一跳的 rev 与失败正文（保真），
+// 等真正空闲时按原 rev 补发一次（发完即删；线程起新 turn / 归档 / 状态漂移即作废）。
+// 不跨重启：重启后子单由 ResumeInterrupted 恢复，其终态会唤醒父走新一轮收尾自有回调。
+type superPendingNote struct {
+	status  domain.Status
+	rev     uint64
+	payload string
+}
+
+// deferSuperNotifyLocked 登记一条待补发回调（调用方须持 e.mu）：
+// 只对需要回传的顶层 Thread 记录（succeeded 仅 Super 派发对象；failed 所有顶层 Thread），
+// 其余静默丢弃（与投递入口同口径）。
+func (e *Engine) deferSuperNotifyLocked(threadID string, status domain.Status, rev uint64, payload string) {
+	t, ok := e.threads[threadID]
+	if !ok || t.IsSuper() {
+		return
+	}
+	if status == domain.StatusSucceeded && t.DispatchedBySuper == "" {
+		return
+	}
+	if e.superPending == nil {
+		e.superPending = map[string]superPendingNote{}
+	}
+	e.superPending[threadID] = superPendingNote{status: status, rev: rev, payload: payload}
+}
+
+// deliverSuperThreadSucceeded 是成功完成回调的纯投递段（就绪判定已由调用方在锁内做完）。
+func (e *Engine) deliverSuperThreadSucceeded(threadID string, rev uint64, title, summary string) {
+	text := fmt.Sprintf("[Thread completed] %s (%s) finished with status succeeded.", threadID, title)
+	if summary != "" {
+		text += "\n<threadSummary>\n" + summary + "\n</threadSummary>"
+	}
+	text += "\nRead it with tree_read to review the result; tree_send to assign follow-up work if needed, or report back to the user."
+	e.notifySuper(fmt.Sprintf("succeeded:%s:%d", threadID, rev), threadID, "thread_succeeded", text)
+}
+
+// deliverSuperThreadFailed 是失败回调的纯投递段（就绪判定已由调用方在锁内做完）。
+func (e *Engine) deliverSuperThreadFailed(threadID string, rev uint64, title, payload string) {
+	text := fmt.Sprintf("[Thread failed] %s (%s) ended in failure: %s\nRead it with tree_read, then re-dispatch with a corrected brief, steer it, or escalate to the user with ask_user if a decision is needed.",
+		threadID, title, textutil.TruncRunes(strings.TrimSpace(payload), 300))
+	e.notifySuper(fmt.Sprintf("failed:%s:%d", threadID, rev), threadID, "thread_failed", text)
+}
+
+// notifySuperThreadTerminal 是完成/失败回调的统一入口：e.mu 内判定就绪，未就绪登记待补发，
+// 就绪则按传入的终态 rev 投递一次并清掉旧的待补发记录。
+// selfRunning=true 表示本轮 loop 此刻仍在 e.running 册上（失败出口在 finalize 前调），
+// 只跳过「自身是否在跑」这一项判定。状态不等于此次终态（已起新 turn/归档/取消/暂停/又变了终态）
+// 则这条回调作废直接返回（新终态会走自己的入口）。
+func (e *Engine) notifySuperThreadTerminal(threadID string, status domain.Status, rev uint64, payload string, selfRunning bool) {
+	e.mu.Lock()
+	t, ok := e.threads[threadID]
+	if !ok || t.IsSuper() {
+		delete(e.superPending, threadID)
+		e.mu.Unlock()
+		return
+	}
+	if status == domain.StatusSucceeded && t.DispatchedBySuper == "" {
+		e.mu.Unlock()
+		return
+	}
+	if t.Status != status {
+		// 状态已漂移（新 turn 抢跑起跑 / 归档 / 取消 / 暂停 / 又变了终态）：这条回调作废，
+		// 但不动 superPending——它已被 startTurnLocked/归档/删除作废旧记录，或已登记新终态，
+		// 迟到的旧调用不得误删新记录。
+		e.mu.Unlock()
+		return
+	}
+	ready := !e.superNotifyDeferredLocked(threadID) && (selfRunning || !e.running[threadID])
+	if !ready {
+		e.deferSuperNotifyLocked(threadID, status, rev, payload)
+		e.mu.Unlock()
+		return
+	}
+	delete(e.superPending, threadID)
+	title, summary := t.Title, strings.TrimSpace(t.Summary)
+	e.mu.Unlock()
+	if status == domain.StatusSucceeded {
+		e.deliverSuperThreadSucceeded(threadID, rev, title, summary)
+		return
+	}
+	e.deliverSuperThreadFailed(threadID, rev, title, payload)
+}
+
 // notifySuperThreadSucceeded 在顶层 Thread 终态 succeeded 落盘后调用：
 // 只对 Super 派发出去的 Thread（DispatchedBySuper 非空）回传完成通知，
 // 用户自己建的 Thread 成功不打扰总管（收件箱/界面自己呈现）；Super 自身也跳过。
@@ -495,18 +607,26 @@ func (e *Engine) notifySuperNeedsUser(threadID string, pending *domain.PendingAs
 // 正文随 done 块回传 Thread 的完整最终 summary（t.Summary），不做 300/1000 字截断：
 // 总管收到回调即可直接读到全文，不必再靠 tree_read 的有界摘要或让 Thread 压缩重述。
 func (e *Engine) notifySuperThreadSucceeded(threadID string, rev uint64) {
+	e.notifySuperThreadTerminal(threadID, domain.StatusSucceeded, rev, "", false)
+}
+
+// maybeNotifySuperSettled 在线程终态落定/子单收尾后复核：只处理确实登记过的待补发记录
+// （superPending），此刻已真正空闲（不在跑、无在跑子单、唤醒队列空）就按记录里那次终态的原
+// rev/正文补发一次（发完即删，不因后续 rev 变动重发）。
+// 覆盖「子单取消/归档/暂停这类不唤醒父」与「失败出口到 finalize 之间子单收尾」的补发窗口。
+// 并发双入口（子单收尾复核 vs 自身收尾复核）可能同时发现记录可发：都在锁内删记录再投递，
+// 即使两路都读到同一记录，也由 notifySuper 的 succeeded/failed:thread:rev 去重键兑住只投一条。
+func (e *Engine) maybeNotifySuperSettled(threadID string) {
 	e.mu.Lock()
-	t, ok := e.threads[threadID]
-	if !ok || t.IsSuper() || t.DispatchedBySuper == "" {
+	note, ok := e.superPending[threadID]
+	if !ok || !e.superNotifyReadyLocked(threadID) {
 		e.mu.Unlock()
 		return
 	}
-	title, summary := t.Title, strings.TrimSpace(t.Summary)
 	e.mu.Unlock()
-	text := fmt.Sprintf("[Thread completed] %s (%s) finished with status succeeded.", threadID, title)
-	if summary != "" {
-		text += "\n<threadSummary>\n" + summary + "\n</threadSummary>"
+	if note.status == domain.StatusSucceeded {
+		e.notifySuperThreadSucceeded(threadID, note.rev)
+		return
 	}
-	text += "\nRead it with tree_read to review the result; tree_send to assign follow-up work if needed, or report back to the user."
-	e.notifySuper(fmt.Sprintf("succeeded:%s:%d", threadID, rev), threadID, "thread_succeeded", text)
+	e.notifySuperThreadFailed(threadID, note.rev, note.payload)
 }

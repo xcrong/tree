@@ -88,11 +88,26 @@ func (s *turnState) finalize() {
 	} else {
 		e.warnConvLoadFailureLocked(threadID, "终态续跑队列")
 	}
+	// 终态复核 hook 需在锁内取父 id（顶层 Thread 无父，SubThread 无待补发记录，两边互斥）。
+	parentThreadID := ""
+	if st, isSub := e.subThreads[threadID]; isSub {
+		parentThreadID = st.ParentThreadID
+	}
 	e.mu.Unlock()
 	s.recordTurnUse(status)
 	if queued {
 		// 新 goroutine 会卡在 threadLock 上，等本 loop 的 defer l.Unlock 后才真正开跑，顺序安全。
 		go e.runLoop(runCtx, threadID, queuedTask)
+	}
+	// 终态已落定且 running 已清，复核待补发的 Super 回调能否此刻补发：
+	// - 子单：复核父 Thread（若父此前因本子单在跑而推迟了回调，此刻无在跑子单就补发，
+	//   覆盖子单取消/归档/暂停这类不唤醒父的收尾）；
+	// - 顶层 Thread：复核自身（失败出口到 finalize 之间子单以不唤醒父的方式收尾时，
+	//   那时自身仍在 running 册上判不就绪，这里清完 running 才能补发）。
+	if parentThreadID != "" {
+		e.maybeNotifySuperSettled(parentThreadID)
+	} else {
+		e.maybeNotifySuperSettled(threadID)
 	}
 }
 

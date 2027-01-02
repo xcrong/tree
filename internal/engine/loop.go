@@ -39,6 +39,10 @@ type Engine struct {
 	// 它才需要一条可区分的 interrupted 回报来收口。子终态（成功/失败/取消/暂停）时消费并清除，
 	// 不跨重启：重启后子按 interrupted/suspended 续跑或落态，不再补这条回报。
 	subInterruptWake map[string]bool
+	// superPending 记顶层 Thread 终态时被推迟的 Super 回调（threadID → 待补发记录，持 e.mu，懒初始化）：
+	// 子单还在跑/唤醒队列未消费时本轮只落盘不回传，记下终态类型、那一跳 rev 与失败正文，
+	// 等真正空闲再按原 rev 补发一次（见 supertree_store.go）。不跨重启。
+	superPending map[string]superPendingNote
 	// askWaiters 记 ask_user 挂起等待的回答通道（threadID → chan，缓冲 1，持 e.mu，懒初始化）：
 	// 工具执行 goroutine 在此阻塞等 AnswerAsk/作废投递，不占模型轮次；问题本体落盘在
 	// Thread.PendingAsk（刷新/重启恢复的真相），通道只是进程内唤醒。同一 Thread 至多一问。

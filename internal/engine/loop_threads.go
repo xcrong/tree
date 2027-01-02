@@ -59,6 +59,8 @@ func (e *Engine) setArchivedLocked(id string, want domain.Status, archiveID stri
 	// 否则取消归档后的首次载入会把已封存的旧输入复活。
 	bigCleared := false
 	if want == domain.StatusArchived {
+		// 归档封存：作废待补发的 Super 回调（归档不投终态回调，解封后也应由新终态自己走）。
+		delete(e.superPending, id)
 		if len(*h.pending) > 0 {
 			slog.Warn("待注入 steer 已清空：已归档", "thread", id, "items", len(*h.pending))
 			*h.pending = nil
@@ -103,6 +105,7 @@ func (e *Engine) deleteConvsLocked(ids ...string) {
 		delete(e.cancels, id)
 		delete(e.running, id)
 		delete(e.turnTask, id)
+		delete(e.superPending, id)
 		delete(e.locks, id)
 		delete(e.threads, id)
 		delete(e.subThreads, id)

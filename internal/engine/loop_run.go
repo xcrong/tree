@@ -294,12 +294,15 @@ func (e *Engine) finishFailWithSteer(threadID, taskID string, turnBaseMsgs int, 
 	if queued {
 		ws = e.finishWakeLocked(parentID, threadID, true)
 	}
+	// 顶层 Thread 终态 failed 已落盘：就绪门槛由 notifySuperThreadTerminal 统一判（selfRunning=true
+	// 跳过「自身仍在 running 册」这一项）：子单尚在跑/唤醒队列未消费时本轮只是暂歇，
+	// 登记待补发、等真正空闲再发（见 maybeNotifySuperSettled）。
 	e.mu.Unlock()
 	e.bus.Publish(events.Event{Type: events.EventThreadFailed, ThreadID: threadID, TaskID: taskID, Payload: payload, Rev: rev, BaseRev: base})
 	// 顶层 Thread 终态 failed 已落盘：通知 Super 处置（SubThread 失败由父 WakeQueue 消费，不重复通知；
 	// 成功完成的通知走 notifySuperThreadSucceeded，只投 Super 派发的 Thread）。
 	if persistChild {
-		e.notifySuperThreadFailed(threadID, rev, payload)
+		e.notifySuperThreadTerminal(threadID, domain.StatusFailed, rev, payload, true)
 	}
 	if ws.started {
 		go e.runLoop(ws.runCtx, ws.parentID, ws.taskID)

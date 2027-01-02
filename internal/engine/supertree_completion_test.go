@@ -3,11 +3,14 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/xcrong/tree/internal/domain"
+	"github.com/xcrong/tree/internal/providers"
 )
 
 // superDoneBlocks 收集 Super 消息流与待消费 WakeQueue 里 Name==name、Args==args 的 done 块
@@ -170,6 +173,7 @@ func TestSuperNotNotifiedForUndispatchedAndSuperSelfCompletion(t *testing.T) {
 	e.mu.Lock()
 	if t2, ok := e.threads[marked.ID]; ok {
 		t2.DispatchedBySuper = super.ID
+		t2.Status = domain.StatusSucceeded
 	}
 	e.mu.Unlock()
 	e.notifySuperThreadSucceeded(marked.ID, 101)
@@ -284,4 +288,484 @@ func TestSuperDispatchedCompletionStaysOutOfHumanInbox(t *testing.T) {
 	waitFor(t, "派发 Thread 完成回调送达 Super", 10*time.Second, func() bool {
 		return len(superDoneBlocks(e, super.ID, created.ThreadID, "thread_succeeded")) == 1
 	})
+}
+
+// deferredGate 是一条子单任务的阻塞闸：gate 未关时子单 Stream 挂住（loop 活着，e.running 在册），
+// entered 供事件等待「子单已进入 provider 阻塞」这个确定时点（AGENTS.md §5，不 sleep 猜时序）。
+type deferredGate struct {
+	gate    chan struct{}
+	entered chan struct{}
+	once    sync.Once
+}
+
+// dispatchTaskText 取请求里子单首条 dispatch 任务文本（按任务文本给不同子单分派不同闸）。
+func dispatchTaskText(req providers.ChatReq) string {
+	for _, m := range req.Messages {
+		for _, b := range m.Blocks {
+			if b.Kind == "dispatch" {
+				return strings.TrimSpace(b.Text)
+			}
+		}
+	}
+	return ""
+}
+
+// superDeferredSpawnProvider 是「父派发后子单挂住」的脚本桩（复现 Super 派发 Thread
+// 本轮先收尾、子单仍在跑的场景）：
+//   - Super 自身请求回文本（被完成回调唤醒后能正常收尾）；
+//   - 父 Thread 第 1 次主请求回 firstCalls（spawn 工具调用），之后每次回文本收尾；
+//   - 子单请求（首条 dispatch 块）在按任务文本选的 gate 上阻塞，放行后回文本成功。
+type superDeferredSpawnProvider struct {
+	superID     string
+	firstCalls  []providers.Block
+	gates       map[string]*deferredGate
+	failParents bool
+
+	mu    sync.Mutex
+	calls map[string]int
+}
+
+func (p *superDeferredSpawnProvider) Kind() string      { return "stub" }
+func (p *superDeferredSpawnProvider) ModelName() string { return "stub" }
+
+func (p *superDeferredSpawnProvider) Stream(ctx context.Context, req providers.ChatReq, _ func(providers.StreamEvent)) (providers.Message, error) {
+	if isRecapReq(req) {
+		return providers.Message{Role: "assistant"}, nil
+	}
+	if p.superID != "" && req.ThreadID == p.superID {
+		return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: "总管收到"}}}, nil
+	}
+	if task := dispatchTaskText(req); task != "" {
+		if g := p.gates[task]; g != nil {
+			g.once.Do(func() { close(g.entered) })
+			select {
+			case <-ctx.Done():
+				return providers.Message{}, ctx.Err()
+			case <-g.gate:
+			}
+			return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: "子完成:" + task}}}, nil
+		}
+	}
+	p.mu.Lock()
+	n := p.calls[req.ThreadID]
+	p.calls[req.ThreadID] = n + 1
+	p.mu.Unlock()
+	if n == 0 {
+		return providers.Message{Role: "assistant", Blocks: p.firstCalls}, nil
+	}
+	if p.failParents {
+		return providers.Message{}, fmt.Errorf("stub provider failure")
+	}
+	return providers.Message{Role: "assistant", Blocks: []providers.Block{{Kind: "text", Text: "父完成"}}}, nil
+}
+
+func (p *superDeferredSpawnProvider) mainCalls(threadID string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls[threadID]
+}
+
+// dispatchFromSuper 经 tree_create_thread 派发一个顶层 Thread，返回其 ID。
+func dispatchFromSuper(t *testing.T, e *Engine, superID, title string) string {
+	t.Helper()
+	ctx := context.Background()
+	br, err := e.CreateBranch(ctx, title, []domain.Workspace{{Path: t.TempDir()}})
+	if err != nil {
+		t.Fatalf("CreateBranch 失败: %v", err)
+	}
+	res := e.runSuperTool(ctx, superID, "tree_create_thread",
+		`{"description":"派发任务","branchId":"`+br.ID+`","title":"`+title+`","task":"目标:演示。验收:回复完成。"}`)
+	if res.IsErr {
+		t.Fatalf("tree_create_thread 失败: %s", res.Output)
+	}
+	var created struct {
+		ThreadID string `json:"threadId"`
+	}
+	if err := json.Unmarshal([]byte(res.Output), &created); err != nil || created.ThreadID == "" {
+		t.Fatalf("tree_create_thread 回包不符: %s err=%v", res.Output, err)
+	}
+	return created.ThreadID
+}
+
+func waitClosed(t *testing.T, what string, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("等待 %s 超时", what)
+	}
+}
+
+// TestSuperDispatchedThreadWithRunningSubThreadDefersSucceededNotify 锁定 bug：
+// Super 派发的顶层 Thread 本轮收尾（succeeded）时其 spawn 的 SubThread 还在跑，引擎不得
+// 把这轮暂歇当完成回传 done block；等子单结束、父被唤醒走到真正空闲再恰回传一条。
+func TestSuperDispatchedThreadWithRunningSubThreadDefersSucceededNotify(t *testing.T) {
+	g := &deferredGate{gate: make(chan struct{}), entered: make(chan struct{})}
+	prov := &superDeferredSpawnProvider{
+		firstCalls: []providers.Block{{
+			Kind: "toolcall", ToolID: "call_spawn_1", Name: "spawn",
+			Args: `{"description":"派子任务","title":"子任务甲","task":"子任务甲","kind":"worker"}`,
+		}},
+		gates: map[string]*deferredGate{"子任务甲": g},
+		calls: map[string]int{},
+	}
+	e := newSuperTestEngine(t, prov)
+	super := mustEnsureSuper(t, e)
+	prov.superID = super.ID
+	parentID := dispatchFromSuper(t, e, super.ID, "延迟回报")
+	// 子单进入 provider 阻塞（loop 活着，e.running 在册）。
+	waitClosed(t, "子单进入 provider 阻塞", g.entered)
+	th, _ := e.GetThread(parentID)
+	if len(th.Children) != 1 {
+		t.Fatalf("父应 spawn 出 1 个子单，实际 %v", th.Children)
+	}
+	childID := th.Children[0]
+	// 父本轮收尾：succeeded，但子单仍在跑。
+	waitFor(t, "父本轮收尾 succeeded（子单仍 running）", 10*time.Second, func() bool {
+		cur, ok := e.GetThread(parentID)
+		if !ok || cur.Status != domain.StatusSucceeded {
+			return false
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.running[childID]
+	})
+	// 负向断言观察窗（AGENTS.md §5）：子单 running 期间不应过早回传 success done block。
+	time.Sleep(250 * time.Millisecond)
+	if n := len(superDoneBlocks(e, super.ID, parentID, "thread_succeeded")); n != 0 {
+		t.Fatalf("子单仍 running 时不应回传 succeeded done block，实际 %d 条", n)
+	}
+	// 放行子单 → 子终态唤醒父 → 父起新一轮真收尾 → 恰回传一条。
+	close(g.gate)
+	waitSub(t, e, childID, domain.StatusSucceeded, 10*time.Second)
+	waitFor(t, "子单结束后父真正空闲并回传完成回调", 10*time.Second, func() bool {
+		cur, ok := e.GetThread(parentID)
+		return ok && cur.Status == domain.StatusSucceeded && cur.WakeQueueCount == 0 &&
+			len(superDoneBlocks(e, super.ID, parentID, "thread_succeeded")) == 1
+	})
+	// 负向观察窗：确认只发一条（不重复）。
+	time.Sleep(250 * time.Millisecond)
+	if n := len(superDoneBlocks(e, super.ID, parentID, "thread_succeeded")); n != 1 {
+		t.Fatalf("完成回调应恰一条，实际 %d 条", n)
+	}
+}
+
+// TestSuperDispatchedThreadNotifiesOnceOnlyAfterLastSubThreadSettles：两子单只放行一个时，
+// 父被唤醒跑完一轮但还有子单在跑，仍不得回传；最后一个子单结束后才发且只发一条。
+func TestSuperDispatchedThreadNotifiesOnceOnlyAfterLastSubThreadSettles(t *testing.T) {
+	gA := &deferredGate{gate: make(chan struct{}), entered: make(chan struct{})}
+	gB := &deferredGate{gate: make(chan struct{}), entered: make(chan struct{})}
+	prov := &superDeferredSpawnProvider{
+		firstCalls: []providers.Block{
+			{Kind: "toolcall", ToolID: "call_spawn_1", Name: "spawn", Args: `{"description":"派子任务甲","title":"子甲","task":"子任务甲","kind":"worker"}`},
+			{Kind: "toolcall", ToolID: "call_spawn_2", Name: "spawn", Args: `{"description":"派子任务乙","title":"子乙","task":"子任务乙","kind":"worker"}`},
+		},
+		gates: map[string]*deferredGate{"子任务甲": gA, "子任务乙": gB},
+		calls: map[string]int{},
+	}
+	e := newSuperTestEngine(t, prov)
+	super := mustEnsureSuper(t, e)
+	prov.superID = super.ID
+	parentID := dispatchFromSuper(t, e, super.ID, "最后一个子单")
+	waitClosed(t, "子单甲进入 provider 阻塞", gA.entered)
+	waitClosed(t, "子单乙进入 provider 阻塞", gB.entered)
+	waitFor(t, "父本轮收尾 succeeded（两子单仍 running）", 10*time.Second, func() bool {
+		cur, ok := e.GetThread(parentID)
+		return ok && cur.Status == domain.StatusSucceeded && len(cur.Children) == 2
+	})
+	// 负向断言观察窗（AGENTS.md §5）：确认这段时间内不应发生的通知仍未出现。
+	time.Sleep(250 * time.Millisecond)
+	if n := len(superDoneBlocks(e, super.ID, parentID, "thread_succeeded")); n != 0 {
+		t.Fatalf("子单仍 running 时不应回传 succeeded done block，实际 %d 条", n)
+	}
+	// 只放行子单甲：父被唤醒跑完一轮，但子单乙仍在跑 → 仍不得回传。
+	close(gA.gate)
+	waitFor(t, "父被甲唤醒后收尾一轮（乙仍 running）", 10*time.Second, func() bool {
+		cur, ok := e.GetThread(parentID)
+		// 父主请求第 3 次（spawn 轮 + 首轮收尾 + 被甲唤醒的新一轮）才表示甲确已唤醒父并跑完一轮。
+		if !ok || cur.Status != domain.StatusSucceeded || prov.mainCalls(parentID) < 3 {
+			return false
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return !e.running[parentID]
+	})
+	// 负向断言观察窗（AGENTS.md §5）：确认这段时间内不应发生的通知仍未出现。
+	time.Sleep(250 * time.Millisecond)
+	if n := len(superDoneBlocks(e, super.ID, parentID, "thread_succeeded")); n != 0 {
+		t.Fatalf("尚有子单乙 running 时不应回传 succeeded done block，实际 %d 条", n)
+	}
+	// 放行乙（最后一个子单）→ 父再被唤醒走到真正空闲 → 恰发一条。
+	close(gB.gate)
+	waitFor(t, "最后子单结束后回传完成回调恰一条", 10*time.Second, func() bool {
+		cur, ok := e.GetThread(parentID)
+		return ok && cur.Status == domain.StatusSucceeded && cur.WakeQueueCount == 0 &&
+			len(superDoneBlocks(e, super.ID, parentID, "thread_succeeded")) == 1
+	})
+	// 负向断言观察窗（AGENTS.md §5）：确认这段时间内不应发生的通知仍未出现。
+	time.Sleep(250 * time.Millisecond)
+	if n := len(superDoneBlocks(e, super.ID, parentID, "thread_succeeded")); n != 1 {
+		t.Fatalf("完成回调应恰一条，实际 %d 条", n)
+	}
+}
+
+// TestSuperDispatchedThreadNotifiesAfterSubThreadCancelledWithoutWake：子单被用户取消（设计上不唤醒父）
+// 时，父此前被推迟的完成回调不能永久丢失：子单收尾复核补发恰一条。
+func TestSuperDispatchedThreadNotifiesAfterSubThreadCancelledWithoutWake(t *testing.T) {
+	g := &deferredGate{gate: make(chan struct{}), entered: make(chan struct{})}
+	prov := &superDeferredSpawnProvider{
+		firstCalls: []providers.Block{{
+			Kind: "toolcall", ToolID: "call_spawn_1", Name: "spawn",
+			Args: `{"description":"派子任务","title":"子任务甲","task":"子任务甲","kind":"worker"}`,
+		}},
+		gates: map[string]*deferredGate{"子任务甲": g},
+		calls: map[string]int{},
+	}
+	e := newSuperTestEngine(t, prov)
+	super := mustEnsureSuper(t, e)
+	prov.superID = super.ID
+	parentID := dispatchFromSuper(t, e, super.ID, "取消补发")
+	waitClosed(t, "子单进入 provider 阻塞", g.entered)
+	th, _ := e.GetThread(parentID)
+	if len(th.Children) != 1 {
+		t.Fatalf("父应 spawn 出 1 个子单，实际 %v", th.Children)
+	}
+	childID := th.Children[0]
+	waitFor(t, "父本轮收尾 succeeded（子单仍 running）", 10*time.Second, func() bool {
+		cur, ok := e.GetThread(parentID)
+		if !ok || cur.Status != domain.StatusSucceeded {
+			return false
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.running[childID]
+	})
+	// 负向断言观察窗：推迟期间不得回传。
+	time.Sleep(250 * time.Millisecond)
+	if n := len(superDoneBlocks(e, super.ID, parentID, "thread_succeeded")); n != 0 {
+		t.Fatalf("子单仍 running 时不应回传 succeeded done block，实际 %d 条", n)
+	}
+	if err := e.Interrupt(childID); err != nil {
+		t.Fatalf("Interrupt 子单失败: %v", err)
+	}
+	waitSub(t, e, childID, domain.StatusCancelled, 10*time.Second)
+	waitFor(t, "子单取消后补发完成回调恰一条", 10*time.Second, func() bool {
+		cur, ok := e.GetThread(parentID)
+		return ok && cur.Status == domain.StatusSucceeded &&
+			len(superDoneBlocks(e, super.ID, parentID, "thread_succeeded")) == 1
+	})
+	// 已被补发的回调不再重发：后续 rev 变动（如 recap 把 Rev +1）后再复核也不发第二条。
+	e.mu.Lock()
+	e.threads[parentID].Rev++
+	e.mu.Unlock()
+	e.maybeNotifySuperSettled(parentID)
+	e.maybeNotifySuperSettled(parentID)
+	// 负向断言观察窗（AGENTS.md §5）：确认这段时间内不应发生的通知仍未出现。
+	time.Sleep(250 * time.Millisecond)
+	if n := len(superDoneBlocks(e, super.ID, parentID, "thread_succeeded")); n != 1 {
+		t.Fatalf("完成回调应恰一条（rev 变动不得重发），实际 %d 条", n)
+	}
+}
+
+// TestSuperFailedDeferredNotifyPreservesPayload：失败回调被推迟后由子单取消补发，
+// 回报正文须保留当时的原始失败原因（不是泛泛指路 tree_read）。
+func TestSuperFailedDeferredNotifyPreservesPayload(t *testing.T) {
+	g := &deferredGate{gate: make(chan struct{}), entered: make(chan struct{})}
+	prov := &superDeferredSpawnProvider{
+		firstCalls: []providers.Block{{
+			Kind: "toolcall", ToolID: "call_spawn_1", Name: "spawn",
+			Args: `{"description":"派子任务","title":"子任务甲","task":"子任务甲","kind":"worker"}`,
+		}},
+		gates:       map[string]*deferredGate{"子任务甲": g},
+		calls:       map[string]int{},
+		failParents: true,
+	}
+	e := newSuperTestEngine(t, prov)
+	super := mustEnsureSuper(t, e)
+	prov.superID = super.ID
+	parentID := dispatchFromSuper(t, e, super.ID, "失败正文保真")
+	waitClosed(t, "子单进入 provider 阻塞", g.entered)
+	th, _ := e.GetThread(parentID)
+	if len(th.Children) != 1 {
+		t.Fatalf("父应 spawn 出 1 个子单，实际 %v", th.Children)
+	}
+	childID := th.Children[0]
+	waitFor(t, "父本轮失败（子单仍 running）", 10*time.Second, func() bool {
+		cur, ok := e.GetThread(parentID)
+		if !ok || cur.Status != domain.StatusFailed {
+			return false
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.running[childID]
+	})
+	// 负向断言观察窗（AGENTS.md §5）：确认这段时间内不应发生的通知仍未出现。
+	time.Sleep(250 * time.Millisecond)
+	if n := len(superDoneBlocks(e, super.ID, parentID, "thread_failed")); n != 0 {
+		t.Fatalf("子单仍 running 时不应回传 thread_failed done block，实际 %d 条", n)
+	}
+	// 取消子单（不唤醒父）→ 子单收尾复核父：补发那次失败回调，带原始失败原因。
+	if err := e.Interrupt(childID); err != nil {
+		t.Fatalf("Interrupt 子单失败: %v", err)
+	}
+	waitSub(t, e, childID, domain.StatusCancelled, 10*time.Second)
+	waitFor(t, "子单取消后补发失败回调恰一条", 10*time.Second, func() bool {
+		return len(superDoneBlocks(e, super.ID, parentID, "thread_failed")) == 1
+	})
+	blocks := superDoneBlocks(e, super.ID, parentID, "thread_failed")
+	if !strings.Contains(blocks[0].Text, "stub provider failure") {
+		t.Fatalf("推迟的失败回调应保留原始失败原因，实际 %q", blocks[0].Text)
+	}
+	// 负向断言观察窗（AGENTS.md §5）：确认这段时间内不应发生的通知仍未出现。
+	time.Sleep(250 * time.Millisecond)
+	if n := len(superDoneBlocks(e, super.ID, parentID, "thread_failed")); n != 1 {
+		t.Fatalf("失败回调应恰一条，实际 %d 条", n)
+	}
+}
+
+// TestSuperDispatchedThreadWithRunningSubThreadDefersFailedNotify：failed 同门槛——
+// 子单在跑时本轮失败不是终局（子单结束会唤醒父再跑一轮），不得当下发 thread_failed；
+// 真正空闲后的最终失败才恰发一条。
+func TestSuperDispatchedThreadWithRunningSubThreadDefersFailedNotify(t *testing.T) {
+	g := &deferredGate{gate: make(chan struct{}), entered: make(chan struct{})}
+	prov := &superDeferredSpawnProvider{
+		firstCalls: []providers.Block{{
+			Kind: "toolcall", ToolID: "call_spawn_1", Name: "spawn",
+			Args: `{"description":"派子任务","title":"子任务甲","task":"子任务甲","kind":"worker"}`,
+		}},
+		gates:       map[string]*deferredGate{"子任务甲": g},
+		calls:       map[string]int{},
+		failParents: true,
+	}
+	e := newSuperTestEngine(t, prov)
+	super := mustEnsureSuper(t, e)
+	prov.superID = super.ID
+	parentID := dispatchFromSuper(t, e, super.ID, "失败延迟")
+	waitClosed(t, "子单进入 provider 阻塞", g.entered)
+	th, _ := e.GetThread(parentID)
+	if len(th.Children) != 1 {
+		t.Fatalf("父应 spawn 出 1 个子单，实际 %v", th.Children)
+	}
+	childID := th.Children[0]
+	waitFor(t, "父本轮失败（子单仍 running）", 10*time.Second, func() bool {
+		cur, ok := e.GetThread(parentID)
+		if !ok || cur.Status != domain.StatusFailed {
+			return false
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return e.running[childID]
+	})
+	// 负向断言观察窗：子单 running 期间不应过早回传失败 done block。
+	time.Sleep(250 * time.Millisecond)
+	if n := len(superDoneBlocks(e, super.ID, parentID, "thread_failed")); n != 0 {
+		t.Fatalf("子单仍 running 时不应回传 thread_failed done block，实际 %d 条", n)
+	}
+	close(g.gate)
+	waitSub(t, e, childID, domain.StatusSucceeded, 10*time.Second)
+	waitFor(t, "子单结束后父真正空闲并回传失败回调恰一条", 10*time.Second, func() bool {
+		cur, ok := e.GetThread(parentID)
+		return ok && cur.Status == domain.StatusFailed && cur.WakeQueueCount == 0 &&
+			len(superDoneBlocks(e, super.ID, parentID, "thread_failed")) == 1
+	})
+	// 负向断言观察窗（AGENTS.md §5）：确认这段时间内不应发生的通知仍未出现。
+	time.Sleep(250 * time.Millisecond)
+	if n := len(superDoneBlocks(e, super.ID, parentID, "thread_failed")); n != 1 {
+		t.Fatalf("失败回调应恰一条，实际 %d 条", n)
+	}
+}
+
+// TestSuperNeedsUserNotGatedByRunningSubThread：needsUser 不走「本轮收工」门槛——
+// 本轮在跑且子单也在跑时，ask_user 挂起的用户决策必须立即通知 Super，不得被推迟。
+func TestSuperNeedsUserNotGatedByRunningSubThread(t *testing.T) {
+	g := &deferredGate{gate: make(chan struct{}), entered: make(chan struct{})}
+	prov := &superDeferredSpawnProvider{
+		firstCalls: []providers.Block{
+			{Kind: "toolcall", ToolID: "call_spawn_1", Name: "spawn", Args: `{"description":"派子任务","title":"子任务甲","task":"子任务甲","kind":"worker"}`},
+			{Kind: "toolcall", ToolID: "call_ask_1", Name: "ask_user", Args: `{"description":"请用户拍板","question":"选哪条路？","options":[{"label":"A 路","description":"快"},{"label":"B 路","description":"稳"}],"allowFreeText":false}`},
+		},
+		gates: map[string]*deferredGate{"子任务甲": g},
+		calls: map[string]int{},
+	}
+	e := newSuperTestEngine(t, prov)
+	super := mustEnsureSuper(t, e)
+	prov.superID = super.ID
+	parentID := dispatchFromSuper(t, e, super.ID, "等决策不回推迟")
+	waitClosed(t, "子单进入 provider 阻塞", g.entered)
+	pending := waitPendingAsk(t, e, parentID)
+	// needs_user 不被子单在跑拦掉：立即送达 Super（与完成回调的推迟相对照）。
+	waitFor(t, "needs_user 立即送达 Super", 10*time.Second, func() bool {
+		return len(superDoneBlocks(e, super.ID, parentID, "thread_needs_user")) == 1
+	})
+	// 此刻父在等答、子单仍 running，完成回调仍未提前回传。
+	if n := len(superDoneBlocks(e, super.ID, parentID, "thread_succeeded")); n != 0 {
+		t.Fatalf("父还在等答/子单在跑时不应回传 succeeded done block，实际 %d 条", n)
+	}
+	// 答完让父收尾：子单仍在跑 → 仍不得回传。
+	if err := e.AnswerAsk(parentID, pending.ID, 0, ""); err != nil {
+		t.Fatalf("AnswerAsk 失败: %v", err)
+	}
+	waitFor(t, "父等答结束并收尾一轮（子单仍 running）", 10*time.Second, func() bool {
+		cur, ok := e.GetThread(parentID)
+		if !ok || cur.Status != domain.StatusSucceeded || cur.PendingAsk != nil {
+			return false
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return prov.mainCalls(parentID) >= 2 && !e.running[parentID]
+	})
+	// 负向断言观察窗（AGENTS.md §5）：确认这段时间内不应发生的通知仍未出现。
+	time.Sleep(250 * time.Millisecond)
+	if n := len(superDoneBlocks(e, super.ID, parentID, "thread_succeeded")); n != 0 {
+		t.Fatalf("子单仍 running 时不应回传 succeeded done block，实际 %d 条", n)
+	}
+	// 放行子单 → 父真正空闲 → 恰一条完成回调。
+	close(g.gate)
+	waitFor(t, "最后子单结束后回传完成回调恰一条", 10*time.Second, func() bool {
+		cur, ok := e.GetThread(parentID)
+		return ok && cur.Status == domain.StatusSucceeded && cur.WakeQueueCount == 0 &&
+			len(superDoneBlocks(e, super.ID, parentID, "thread_succeeded")) == 1
+	})
+	// 负向断言观察窗（AGENTS.md §5）：确认这段时间内不应发生的通知仍未出现。
+	time.Sleep(250 * time.Millisecond)
+	if n := len(superDoneBlocks(e, super.ID, parentID, "thread_succeeded")); n != 1 {
+		t.Fatalf("完成回调应恰一条，实际 %d 条", n)
+	}
+}
+
+// TestSuperDeferredFailedNotifyDeliveredOnceRunningCleared 锁定失败出口的补发窗口：
+// finishFailWithSteer 判就绪时本轮自身仍在 e.running 册上（finalize 才清），若子单在两者之间
+// 以不唤醒父的方式收尾，子单复核时父仍 running 会被跳过；此时须由父 finalize 清完 running 后
+// 复核自身补发一次。这里直接驱动 maybeNotifySuperSettled 锁住该行为（先 running 不补，清了才补）。
+func TestSuperDeferredFailedNotifyDeliveredOnceRunningCleared(t *testing.T) {
+	e := newSuperTestEngine(t, &superStubProvider{text: "总管收到"})
+	super := mustEnsureSuper(t, e)
+	th := e.CreateThread(context.Background(), "失败待补发", []domain.Workspace{{Path: t.TempDir()}})
+	e.mu.Lock()
+	t2 := e.threads[th.ID]
+	t2.DispatchedBySuper = super.ID
+	t2.Status = domain.StatusFailed
+	e.running[th.ID] = true // 模拟 finishFailWithSteer 后、finalize 清 running 前的窗口
+	e.deferSuperNotifyLocked(th.ID, domain.StatusFailed, 7, "原始失败原因")
+	e.mu.Unlock()
+	// running 未清：不就绪，不得投递。
+	e.maybeNotifySuperSettled(th.ID)
+	if n := len(superDoneBlocks(e, super.ID, th.ID, "thread_failed")); n != 0 {
+		t.Fatalf("自身仍在 running 册上时不应补发，实际 %d 条", n)
+	}
+	e.mu.Lock()
+	delete(e.running, th.ID)
+	e.mu.Unlock()
+	e.maybeNotifySuperSettled(th.ID)
+	blocks := superDoneBlocks(e, super.ID, th.ID, "thread_failed")
+	if len(blocks) != 1 {
+		t.Fatalf("running 清完后应补发恰一条，实际 %d 条", len(blocks))
+	}
+	if !strings.Contains(blocks[0].Text, "原始失败原因") {
+		t.Fatalf("补发应带原失败正文，实际 %q", blocks[0].Text)
+	}
+	e.maybeNotifySuperSettled(th.ID)
+	if n := len(superDoneBlocks(e, super.ID, th.ID, "thread_failed")); n != 1 {
+		t.Fatalf("补发后不得再发，实际 %d 条", n)
+	}
 }
