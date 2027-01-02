@@ -132,6 +132,7 @@ describe("SubThread 工种徽标不撑行高", () => {
       const tokens = badgeOf(kind);
       expect(tokens.length).toBeGreaterThan(0);
       expect(tokens).not.toContain("min-h-8");
+      expect(tokens).not.toContain("min-h-7"); // 防 ui.iconBtn（min-h-7）这类按钮串漏网
       expect(tokens).not.toContain("py-1.5");
       expect(tokens).not.toContain("px-3");
     });
