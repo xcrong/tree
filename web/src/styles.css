@@ -9,7 +9,8 @@ body { font-family: var(--tree-font-sans); color: var(--tree-text-primary); back
 
 /* 右侧消息目录的滚动条要隐掉：全局 * { scrollbar-width: thin } 与 ::-webkit-scrollbar 10px
  * 宽会在 28px 窄轨里占掉一列，把横条挤离右缘；右缘还会糊一条灰 thumb 盖住正文高亮。
- * 滚轮/触控滚动照旧，只是不显滚动条（这条细轨本来也不靠它导航）。 */
+ * 滚轮/触控滚动照旧，只是不显滚动条（这条细轨本来也不靠它导航）。
+ * 不分两态：hover/focus 展开的面板同样不显——宁可展开态没滚动条指示，也不让窄轨横条被挤离右缘。 */
 .msg-nav { scrollbar-width: none; }
 .msg-nav::-webkit-scrollbar { display: none; }
 /* 细轨贴右缘且自身 overflow-y-auto（隐溢出）：tokens 的 button:focus-visible 外扩 2px 会把焦点环

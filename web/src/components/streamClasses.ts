@@ -51,6 +51,8 @@ export const stream = {
   parentThreadBackTop: "parent-thread-back-top mb-2",
   subSummary: "sub-summary text-xs text-dim leading-[1.5]",
   parentThreadBackText: "parent-thread-back-text min-w-0 whitespace-nowrap overflow-hidden text-ellipsis",
+  // scroll-mt-3（12px）与 utils/msgNav 的 NAV_JUMP_TOP_MARGIN 同值：目录跳转已按阅读线落点、不吃它，
+  // 但 quoteAnchor 的 scrollIntoView 仍吃；改任一处记得对齐另一处。
   seg:
     "seg flex flex-col gap-2 pt-3.5 -mt-3.5 [content-visibility:auto] " +
     "[contain-intrinsic-size:auto_240px] [.seg+&]:mt-[calc(var(--tree-space-2)_-_14px)] " +

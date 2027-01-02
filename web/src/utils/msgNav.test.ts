@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Block, Message } from "../types";
-import { buildMsgNavItems, navJumpOffset, navRailBand, pickActiveNavId, readingLineOffset } from "./msgNav";
+import { atScrollBottom, buildMsgNavItems, navJumpOffset, navRailBand, pickActiveNavId, readingLineOffset } from "./msgNav";
 
 // 回归：SubThread 回调落盘为 user + done 单块消息，splitSegs 照样给它切一段，
 // 目录若只认 Role=user 就会给每条回调多加一条，label 取不到 text 只能回退「图片消息」
@@ -107,6 +107,28 @@ describe("pickActiveNavId 阅读线所在段", () => {
   test("线在首段之上（滑到最顶）取首段；空目录返回 null", () => {
     expect(pickActiveNavId([{ id: "A", top: 300, bottom: 900 }], 100)).toBe("A");
     expect(pickActiveNavId([], 100)).toBeNull();
+  });
+
+  // 回归：滚到底时末段撑不到阅读线（刚发送、回答还没落盘进 seg，只有用户气泡），
+  // 不特判就一直亮上一条 prompt——老板报的「高亮不跟当前阅读」的同一观感。
+  test("已滚到底取末段（哪怕末段整段落在阅读线之下）", () => {
+    const segs = [
+      { id: "A", top: -900, bottom: -300 },
+      { id: "B", top: -300, bottom: 120 },
+      { id: "C", top: 136, bottom: 190 }, // 短末段：100px 阅读线在它下方
+    ];
+    expect(pickActiveNavId(segs, 100)).toBe("B");
+    expect(pickActiveNavId(segs, 100, true)).toBe("C");
+    expect(pickActiveNavId([], 100, true)).toBeNull();
+  });
+});
+
+describe("atScrollBottom 到底判定", () => {
+  test("贴合极限/内容不足一屏算到底，差几 px 之外不算", () => {
+    expect(atScrollBottom(200, 1000, 800)).toBe(true);
+    expect(atScrollBottom(199, 1000, 800)).toBe(true);
+    expect(atScrollBottom(150, 1000, 800)).toBe(false);
+    expect(atScrollBottom(0, 500, 800)).toBe(true);
   });
 });
 

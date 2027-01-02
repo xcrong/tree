@@ -50,12 +50,23 @@ export interface NavSegRect {
   bottom: number;
 }
 
+/** 滚到底的判定容差（px）：scrollTop 是亚像素取整的，滚到极限常差 1px 上下。 */
+const BOTTOM_EPSILON = 2;
+
+/** 是否已滚到底（贴着最新消息）。内容不足一屏时 scrollHeight < clientHeight，同样算到底。 */
+export function atScrollBottom(scrollTop: number, scrollHeight: number, clientHeight: number): boolean {
+  return scrollHeight - scrollTop - clientHeight <= BOTTOM_EPSILON;
+}
+
 /**
  * 阅读线所在段：先取跨过阅读线的段（top <= line < bottom）；线落在段间空隙或尾部留白时，
  * 退到线之上最近的一段；线在首段之上（滚到最顶）取首段。segs 须按文档序传入。
+ * atBottom（已滚到底）：直接取文档序最后一段。滚到底看的就是最新那条，而末段常常撑不到阅读线
+ * （刚发送、回答还没落盘进 seg 时只有用户气泡），不特判就会一直亮上一条 prompt。
  */
-export function pickActiveNavId(segs: readonly NavSegRect[], lineY: number): string | null {
+export function pickActiveNavId(segs: readonly NavSegRect[], lineY: number, atBottom = false): string | null {
   if (segs.length === 0) return null;
+  if (atBottom) return segs[segs.length - 1].id;
   let above: string | null = null;
   for (const s of segs) {
     if (s.top > lineY) break;
@@ -65,7 +76,11 @@ export function pickActiveNavId(segs: readonly NavSegRect[], lineY: number): str
   return above ?? segs[0].id;
 }
 
-/** 跳转落点距滚区视口顶的最小贴顶边距（原 scroll-margin-top 12px）。 */
+/**
+ * 跳转落点距滚区视口顶的最小贴顶边距（px）。与 streamClasses 的「seg `[&[id]]:scroll-mt-3`」同值 12：
+ * 跳转本身已改按阅读线算落点、不再读 scroll-margin-top，但 quoteAnchor 的 scrollIntoView 还吃它；
+ * 改任一处记得把另一处对齐。
+ */
 export const NAV_JUMP_TOP_MARGIN = 12;
 
 /**

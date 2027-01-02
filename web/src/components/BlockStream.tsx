@@ -10,7 +10,7 @@ import { FOLLOW_GAP, isScrollRestoring, shouldShowBackToBottom, useFollowBottom 
 import { shouldShowLive } from "../utils/visible";
 import { liveKey, segKey, tailKey } from "../utils/streamKeys";
 import { splitSegs, type SegRange } from "../utils/segSplit";
-import { buildMsgNavItems, navJumpOffset, navRailBand, pickActiveNavId, readingLineOffset, type NavSegRect } from "../utils/msgNav";
+import { atScrollBottom, buildMsgNavItems, navJumpOffset, navRailBand, pickActiveNavId, readingLineOffset, type NavSegRect } from "../utils/msgNav";
 import { SegView } from "./SegView";
 import PixelTree from "./PixelTree";
 import { TreeGrove } from "./TreeCursor";
@@ -41,13 +41,15 @@ const EMPTY_MESSAGES: Message[] = [];
 //（th_408 首跳实测偏 238px）。滚停后再按目标真实 rect 做落点校正（最多 4 次），
 // 用户一接管（滚轮/指针/按键）立即弃权；限 150 帧自停，不留常驻监听/循环。
 // landTop 是调用方按阅读线算出的落点（目标段上缘距滚区视口顶的 px，见 navJumpOffset）。
-// onDone 在滚停落定（或用户接管中断）后回调一次：宿主据此解掉「跳转期钉住高亮」。
-function settleJumpTarget(scroller: HTMLElement, el: HTMLElement, landTop: number, onDone?: () => void): void {
+// onDone 在滚停落定（或用户接管中断/被下一趟跳转中止）后回调一次：宿主据此解掉「跳转期钉住高亮」。
+// 返回中止函数：连点两项时宿主先中止上一趟，免得旧目标的校正循环把 scrollTop 又拽回去。
+function settleJumpTarget(scroller: HTMLElement, el: HTMLElement, landTop: number, onDone?: () => void): () => void {
   let frames = 0;
   let lastTop = scroller.scrollTop;
   let still = 0;
   let fixes = 0;
   let cancelled = false;
+  let finished = false;
   const cancel = () => {
     cancelled = true;
   };
@@ -57,6 +59,9 @@ function settleJumpTarget(scroller: HTMLElement, el: HTMLElement, landTop: numbe
   window.addEventListener("keydown", cancel, opts);
   scroller.addEventListener("pointerdown", cancel, opts);
   const finish = () => {
+    // 幂等：中止（外部调用）与在途 rAF 的 step 都会走到这，onDone 只能回调一次。
+    if (finished) return;
+    finished = true;
     window.removeEventListener("wheel", cancel, opts);
     window.removeEventListener("touchstart", cancel, opts);
     window.removeEventListener("keydown", cancel, opts);
@@ -91,6 +96,10 @@ function settleJumpTarget(scroller: HTMLElement, el: HTMLElement, landTop: numbe
     requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
+  return () => {
+    cancelled = true;
+    finish();
+  };
 }
 
 // 段壳常驻 DOM（锚点 #seg-*、scrollIntoView 依赖它）。段内容恒渲染、不再卸载：
@@ -349,6 +358,8 @@ export default function BlockStream({
   // 跳转进行中钉住被点的那项：平滑滚动途中阅读线会扫过中间各段，不钉的话高亮会顺路翻一圈。
   // 滚停/用户接管（settleJumpTarget 的 onDone）即解钉，之后交回滚动位置判定。
   const jumpPinRef = useRef<string | null>(null);
+  // 在途的落点校正循环中止函数（连点两项时先停上一趟，见 handleJump）。
+  const settleAbortRef = useRef<(() => void) | null>(null);
   const getScroller = useCallback(() => (wrapRef.current?.closest(".scroll") as HTMLElement | null) ?? null, []);
   // 新段跟随与 LiveMarkdown 共用 useFollowBottom 状态机（各挂一份监听、同源同步，见 hook 文件头）。
   const followingRef = useFollowBottom(getScroller);
@@ -424,6 +435,8 @@ export default function BlockStream({
     prevCountRef.current = navItems.length;
     followingRef.current = true;
     jumpPinRef.current = null;
+    settleAbortRef.current?.();
+    settleAbortRef.current = null;
     // 切 Thread 后距底未知（恢复位未定）：先置阈值外，恢复/滚动量测会刷新 lastGap，
     // 防恢复到历史中间时被新段拽到底；自己发送走广播重置。
     followingRef.lastGap = FOLLOW_GAP + 1;
@@ -509,7 +522,9 @@ export default function BlockStream({
         const r = el.getBoundingClientRect();
         segRects.push({ id: it.id, top: r.top, bottom: r.bottom });
       }
-      const active = pickActiveNavId(segRects, line);
+      // 滚到底看的就是最新那条：末段常常撑不到阅读线（刚发送、回答还没落盘进 seg 时只有用户气泡），
+      // 不特判就会一直亮上一条 prompt。
+      const active = pickActiveNavId(segRects, line, atScrollBottom(scroller.scrollTop, scroller.scrollHeight, scroller.clientHeight));
       if (active !== null && jumpPinRef.current === null) {
         setActiveSnap((prev) => (prev.tid === tid && prev.id === active ? prev : { tid, id: active }));
       }
@@ -526,9 +541,13 @@ export default function BlockStream({
         const band = navRailBand(box, reserve);
         const top = `${Math.round(band.top)}px`;
         const maxHeight = `${Math.max(0, Math.round(band.height))}px`;
+        // 空带（草稿长到把尾输入顶到视口顶）时目录不可见，但 maxHeight:0 只是看不见——按钮仍在
+        // Tab 序里可被聚焦（还会展开一个看不见的面板），故连 visibility 一起置隐。
+        const visibility = band.height === 0 ? "hidden" : "";
         // 值没变就不写：滚动帧里带是常量，别每帧碰 style 引来无谓的重算。
         if (nav.style.top !== top) nav.style.top = top;
         if (nav.style.maxHeight !== maxHeight) nav.style.maxHeight = maxHeight;
+        if (nav.style.visibility !== visibility) nav.style.visibility = visibility;
       }
     };
     const schedule = () => {
@@ -540,7 +559,7 @@ export default function BlockStream({
     };
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
     ro?.observe(scroller);
-    // 尾输入块增删行（草稿变长/图片）会把它的上缘抬高，带也要跟着收。
+    // 尾输入块变高（草稿增行/插图片）会把它的上缘抬上来，带也要跟着收。
     if (tail) ro?.observe(tail);
     scroller.addEventListener("scroll", schedule, { passive: true });
     // 首帧量测同样走 rAF：effect 体内不直接 setState（set-state-in-effect）。
@@ -567,13 +586,18 @@ export default function BlockStream({
       const target = el.getBoundingClientRect();
       const landTop = navJumpOffset(target.height, readingLineOffset(box.height));
       const dest = scroller.scrollTop + (target.top - box.top) - landTop;
+      // 连点两项：先停掉上一趟的落点校正循环，否则它落定后会用旧目标把 scrollTop 拽回去。
+      settleAbortRef.current?.();
+      settleAbortRef.current = null;
       jumpPinRef.current = id;
       scroller.scrollTo({ top: Math.max(0, dest), behavior });
       // 只解自己那枚钉：连点两项时前一趟的 onDone 不能把后一趟刚钉上的高亮放掉。
       const releasePin = () => {
-        if (jumpPinRef.current === id) jumpPinRef.current = null;
+        if (jumpPinRef.current !== id) return;
+        jumpPinRef.current = null;
+        settleAbortRef.current = null;
       };
-      if (id.startsWith("seg-")) settleJumpTarget(scroller, el, landTop, releasePin);
+      if (id.startsWith("seg-")) settleAbortRef.current = settleJumpTarget(scroller, el, landTop, releasePin);
       else releasePin();
     },
     [thread?.id],
