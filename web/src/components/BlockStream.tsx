@@ -540,10 +540,13 @@ export default function BlockStream({
         }
         const band = navRailBand(box, reserve);
         const top = `${Math.round(band.top)}px`;
-        const maxHeight = `${Math.max(0, Math.round(band.height))}px`;
+        // 空带判定与 maxHeight 共用同一个取整值：band.height 是浮点（两侧 rect 都带小数），
+        // 0 < h < 0.5 会被取整成 0px（看不见）却判成非空——正是要修的「看不见但仍在 Tab 序」。
+        const h = Math.max(0, Math.round(band.height));
+        const maxHeight = `${h}px`;
         // 空带（草稿长到把尾输入顶到视口顶）时目录不可见，但 maxHeight:0 只是看不见——按钮仍在
         // Tab 序里可被聚焦（还会展开一个看不见的面板），故连 visibility 一起置隐。
-        const visibility = band.height === 0 ? "hidden" : "";
+        const visibility = h === 0 ? "hidden" : "";
         // 值没变就不写：滚动帧里带是常量，别每帧碰 style 引来无谓的重算。
         if (nav.style.top !== top) nav.style.top = top;
         if (nav.style.maxHeight !== maxHeight) nav.style.maxHeight = maxHeight;
