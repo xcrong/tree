@@ -81,6 +81,11 @@ describe("toolHeaderPreview / toolFullArgsText", () => {
     expect(toolFullArgsText(item({ name: "exec", args: j({ cmd: longCmd }) }))).toBe(longCmd);
     const multi = "echo a\necho b";
     expect(toolFullArgsText(item({ name: "exec", args: j({ cmd: multi }) }))).toBe(multi);
+    // 模型串写的别名（code/command，后端归一执行）标题同样显命令，不留空白。
+    expect(toolHeaderPreview(item({ name: "exec", args: j({ description: "读文件", code: "sed -n 1p a.go" }) }))).toBe(
+      "读文件 · sed -n 1p a.go",
+    );
+    expect(toolHeaderPreview(item({ name: "exec", args: j({ command: "ls", workdir: "sub" }) }))).toBe("ls (in sub)");
   });
 
   test("write：头显 path；成功正文取 content 且不贴全 JSON，失败贴全 args", () => {

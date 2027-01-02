@@ -48,6 +48,82 @@ func TestDispatchAcceptsAliases(t *testing.T) {
 	}
 }
 
+// exec 传 codemode 的 code 是实测高频串扰（截图：{"description":"…","code":"sed -n …"}
+// 报 cmd missing 整轮空转）：code/script/shell 等都应归一成 cmd 直接执行，
+// 正式名非空优先、多别名同到场按表序（command > code）、空占位不挡别名。
+func TestExecCodeAlias(t *testing.T) {
+	th := testThread(t, domain.KindWorker)
+	for _, argsJSON := range []string{
+		`{"description":"读文件","code":"echo code-ok"}`,
+		`{"description":"读文件","script":"echo code-ok"}`,
+		`{"description":"读文件","shell_command":"echo code-ok"}`,
+		`{"description":"读文件","cmd":"","code":"echo code-ok"}`,
+		`{"description":"读文件","Cmd":"echo code-ok"}`,
+	} {
+		r, err := Execute(context.Background(), th, "exec", argsJSON)
+		if err != nil || r.IsErr || !strings.Contains(r.Output, "code-ok") {
+			t.Fatalf("exec %s 应归一执行: err=%v IsErr=%v out=%q", argsJSON, err, r.IsErr, r.Output)
+		}
+	}
+	args := map[string]any{"code": "from-code", "command": "from-command", "script": "from-script"}
+	NormalizeArgs("exec", args)
+	if args["cmd"] != "from-command" {
+		t.Fatalf("多别名应按表序 command 优先: %v", args)
+	}
+	args = map[string]any{"cmd": "formal", "code": "alias"}
+	NormalizeArgs("exec", args)
+	if args["cmd"] != "formal" {
+		t.Fatalf("正式名应优先于 code: %v", args)
+	}
+	// 后台 exec 同口径：code + async 归一后受理为后台单条。
+	spec, err := ParseBackgroundExec(`{"description":"跑构建","code":"echo bg-ok","async":true}`)
+	if err != nil || !spec.Background || spec.Cmd != "echo bg-ok" {
+		t.Fatalf("后台 exec code/async 别名失败: spec=%+v err=%v", spec, err)
+	}
+}
+
+// 宽松键与各工具常见误写：大小写/下划线变体、Super 工具 id/name/prompt、
+// edit 嵌套 old/new、codemode js；description 与 confirmed 不设别名（口径不放宽）。
+func TestNormalizeArgsLooseAndSuper(t *testing.T) {
+	args := map[string]any{"branch_id": "br_1", "name": "标题", "prompt": "做事"}
+	NormalizeArgs("tree_create_thread", args)
+	if args["branchId"] != "br_1" || args["title"] != "标题" || args["task"] != "做事" {
+		t.Fatalf("tree_create_thread 别名未归一: %v", args)
+	}
+	args = map[string]any{"id": "th_1", "text": "继续"}
+	NormalizeArgs("tree_send", args)
+	if args["threadId"] != "th_1" || args["message"] != "继续" {
+		t.Fatalf("tree_send 别名未归一: %v", args)
+	}
+	args = map[string]any{"Pattern": "foo", "ignore_case": true, "context-lines": float64(2)}
+	NormalizeArgs("grep", args)
+	if args["pattern"] != "foo" || args["ignoreCase"] != true || args["context"] != float64(2) {
+		t.Fatalf("grep 宽松键未归一: %v", args)
+	}
+	args = map[string]any{"file": "a.txt", "changes": []any{map[string]any{"old": "x", "new": "y"}}}
+	NormalizeArgs("edit", args)
+	item := args["edits"].([]any)[0].(map[string]any)
+	if args["path"] != "a.txt" || item["oldText"] != "x" || item["newText"] != "y" {
+		t.Fatalf("edit changes/old/new 未归一: %v", args)
+	}
+	args = map[string]any{"js": "return 1"}
+	NormalizeArgs("codemode", args)
+	if args["code"] != "return 1" {
+		t.Fatalf("codemode js 别名未归一: %v", args)
+	}
+	// description/confirmed 不放宽：desc/confirm 不能冒充正式字段。
+	args = map[string]any{"desc": "一句话", "code": "echo hi"}
+	NormalizeArgs("exec", args)
+	if _, ok := args["description"]; ok {
+		t.Fatalf("desc 不应归一成 description: %v", args)
+	}
+	args = map[string]any{"id": "th_1", "confirm": true}
+	NormalizeArgs("tree_delete_thread", args)
+	if _, ok := args["confirmed"]; ok {
+		t.Fatalf("confirm 不应归一成 confirmed: %v", args)
+	}
+}
+
 // 参数报错附期望形状；运行期错误不附。
 func TestArgErrorShapeTail(t *testing.T) {
 	th := testThread(t, domain.KindWorker)

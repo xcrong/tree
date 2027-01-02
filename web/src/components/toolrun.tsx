@@ -202,6 +202,19 @@ const numField = (a: Record<string, unknown>, k: string) => {
   return typeof v === "number" && Number.isFinite(v) ? String(v) : "";
 };
 const rawPreviewOf = (args: string) => collapseWs(args || "").slice(0, 80);
+// exec 命令原文：正式名 cmd 优先，模型串写的别名（command/code/script…，后端已归一执行）
+// 同样要能显在标题上，否则执行成功了头部却空白。cmd 数组按串行顺序拼。
+const execCmdField = (a: Record<string, unknown>) => {
+  for (const k of ["cmd", "command", "code", "script", "shell_command", "shellCommand", "command_line", "commands", "cmds"]) {
+    const v = a[k];
+    if (typeof v === "string" && v.trim()) return v;
+    if (Array.isArray(v)) {
+      const parts = v.filter((x): x is string => typeof x === "string" && x.trim() !== "");
+      if (parts.length > 0) return parts.join("\n");
+    }
+  }
+  return "";
+};
 
 // 文件类工具（read/write/edit）的目标路径：代码高亮语言按后缀推要用，edit 流式半截 args 的头部摘要也复用。
 // args.path 优先；edit args 半截解析不出时退回成功首行「in <path>.」的拼写。
@@ -311,8 +324,8 @@ function toolHeaderDetail(it: ToolItem): string {
       return parts.filter(Boolean).join(" ");
     }
     case "exec": {
-      const cmd = collapseWs(strField(a, "cmd")).slice(0, 80);
-      const cwd = strField(a, "cwd");
+      const cmd = collapseWs(execCmdField(a)).slice(0, 80);
+      const cwd = strField(a, "cwd") || strField(a, "workdir") || strField(a, "working_directory");
       return cwd ? `${cmd} (in ${cwd})` : cmd;
     }
     case "spawn": {
@@ -325,7 +338,7 @@ function toolHeaderDetail(it: ToolItem): string {
     }
     case "codemode": {
       // {code} 包裹无主键可直显，头部给内层调用名单 + 首行，拒绝贴原始 JSON。
-      const code = typeof a.code === "string" ? a.code : "";
+      const code = codemodeCode(it) ?? "";
       if (!code.trim()) return "js";
       const ops = codemodeOpsOf(code);
       const first = codemodeFirstLineOf(code);
@@ -364,7 +377,7 @@ export function toolFullArgsText(it: ToolItem): string | null {
       // 成功时正文直接渲染 content（见 writeContent）；失败只有报错，贴全 args 便于排查。
       return it.isErr ? raw || null : null;
     case "exec": {
-      const cmd = strField(a, "cmd");
+      const cmd = execCmdField(a);
       return cmd && (collapseWs(cmd).length > 80 || cmd.includes("\n")) ? cmd : null;
     }
     case "spawn": {
@@ -404,10 +417,14 @@ function codemodeCode(it: ToolItem): string | null {
   if (it.name !== "codemode") return null;
   const a = parseToolArgs(it.args);
   if (a) {
-    const code = a.code;
-    return typeof code === "string" ? code : null;
+    // 后端归一的别名（script/js/snippet）同样是正文，正式名 code 优先。
+    for (const k of ["code", "script", "js", "javascript", "snippet", "source"]) {
+      const code = a[k];
+      if (typeof code === "string" && code.trim()) return code;
+    }
+    return null;
   }
-  const m = /"code"\s*:\s*"([\s\S]*)/.exec(it.args || "");
+  const m = /"(?:code|script|js)"\s*:\s*"([\s\S]*)/.exec(it.args || "");
   if (!m) return null;
   let frag = m[1].trim();
   // 截断在半个转义处时先收尾，避免 unescape 丢字符；完整包才去末尾引号。
