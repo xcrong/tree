@@ -6,6 +6,15 @@
 /* reset（box-sizing／控件字体继承／html,body,#root 高度／body margin）已抽到 styles/reset.css，
  * 进 @layer reset；流/编辑器域样式已全部迁入 components/streamClasses.ts 工具类常量，此处只留基座。 */
 body { font-family: var(--tree-font-sans); color: var(--tree-text-primary); background: var(--tree-bg-base); }
+
+/* 右侧消息目录的滚动条要隐掉：全局 * { scrollbar-width: thin } 与 ::-webkit-scrollbar 10px
+ * 宽会在 28px 窄轨里占掉一列，把横条挤离右缘；右缘还会糊一条灰 thumb 盖住正文高亮。
+ * 滚轮/触控滚动照旧，只是不显滚动条（这条细轨本来也不靠它导航）。 */
+.msg-nav { scrollbar-width: none; }
+.msg-nav::-webkit-scrollbar { display: none; }
+/* 细轨贴右缘且自身 overflow-y-auto（隐溢出）：tokens 的 button:focus-visible 外扩 2px 会把焦点环
+ * 截成半截框（未进层规则赢过 Tailwind 工具类，故改在这里覆盖）。 */
+.msg-nav-item:focus-visible { outline-offset: -2px; }
 @property --panel-track {
   syntax: "<length>";
   inherits: true;

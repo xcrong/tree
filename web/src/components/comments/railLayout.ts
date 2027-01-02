@@ -5,15 +5,15 @@
 export const RAIL_LEFT = 876;
 /** 侧栏宽度，CSS 同值。 */
 export const RAIL_WIDTH = 280;
-/** 给右侧 fixed msg-nav 预留的宽度（常态细条 28 + 右缘 10）。 */
-export const MSG_NAV_RESERVE = 38;
+/** 给右侧 fixed msg-nav 预留的宽度（常态细轨 28，贴右缘无内缩）。 */
+export const MSG_NAV_RESERVE = 28;
 /** 相邻卡片最小间距。 */
 export const RAIL_MIN_GAP = 8;
 /** 浮卡距 wrap 左右缘的最小留白。 */
 export const FLOAT_EDGE_GAP = 8;
 
 /**
- * 侧栏可显示的最小 wrap 宽：msg-nav 真在显形（>1100px 视口）才预留 38px，
+ * 侧栏可显示的最小 wrap 宽：msg-nav 真在显形（>1100px 视口）才预留 28px，
  * 它被 CSS 隐藏时不虚留；不足此宽降级为锚点浮卡，绝不压住正文或 msg-nav。
  */
 export function railMinWrapWidth(msgNavVisible: boolean): number {

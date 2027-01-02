@@ -10,7 +10,7 @@ import { FOLLOW_GAP, isScrollRestoring, shouldShowBackToBottom, useFollowBottom 
 import { shouldShowLive } from "../utils/visible";
 import { liveKey, segKey, tailKey } from "../utils/streamKeys";
 import { splitSegs, type SegRange } from "../utils/segSplit";
-import { buildMsgNavItems } from "../utils/msgNav";
+import { buildMsgNavItems, navJumpOffset, navRailBand, pickActiveNavId, readingLineOffset, type NavSegRect } from "../utils/msgNav";
 import { SegView } from "./SegView";
 import PixelTree from "./PixelTree";
 import { TreeGrove } from "./TreeCursor";
@@ -37,10 +37,12 @@ import { stream } from "./streamClasses";
 // 空消息列表单例：thread.messages 缺失时给稳定引用，免得 QuoteSourceHighlight 每次渲染都重算高亮。
 const EMPTY_MESSAGES: Message[] = [];
 
-// 段窗口化后未访段用估值占位，scrollIntoView 算出的落点会随途经段挂载/实测漂移
+// 段窗口化后未访段用估值占位，跳转算出的落点会随途经段挂载/实测漂移
 //（th_408 首跳实测偏 238px）。滚停后再按目标真实 rect 做落点校正（最多 4 次），
 // 用户一接管（滚轮/指针/按键）立即弃权；限 150 帧自停，不留常驻监听/循环。
-function settleJumpTarget(scroller: HTMLElement, el: HTMLElement): void {
+// landTop 是调用方按阅读线算出的落点（目标段上缘距滚区视口顶的 px，见 navJumpOffset）。
+// onDone 在滚停落定（或用户接管中断）后回调一次：宿主据此解掉「跳转期钉住高亮」。
+function settleJumpTarget(scroller: HTMLElement, el: HTMLElement, landTop: number, onDone?: () => void): void {
   let frames = 0;
   let lastTop = scroller.scrollTop;
   let still = 0;
@@ -59,6 +61,7 @@ function settleJumpTarget(scroller: HTMLElement, el: HTMLElement): void {
     window.removeEventListener("touchstart", cancel, opts);
     window.removeEventListener("keydown", cancel, opts);
     scroller.removeEventListener("pointerdown", cancel, opts);
+    onDone?.();
   };
   const step = () => {
     frames++;
@@ -75,8 +78,7 @@ function settleJumpTarget(scroller: HTMLElement, el: HTMLElement): void {
       return;
     }
     still++;
-    const margin = parseFloat(getComputedStyle(el).scrollMarginTop) || 0;
-    const delta = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - margin;
+    const delta = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - landTop;
     if (still >= 2 && Math.abs(delta) > 1 && fixes < 4) {
       fixes++;
       scroller.scrollTop = top + delta;
@@ -342,6 +344,11 @@ export default function BlockStream({
   );
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  // 目录浮层本体：可用竖向带跟滚动量测现写 inline style（不走 state，免得每帧重渲整棵流）。
+  const navRef = useRef<HTMLElement | null>(null);
+  // 跳转进行中钉住被点的那项：平滑滚动途中阅读线会扫过中间各段，不钉的话高亮会顺路翻一圈。
+  // 滚停/用户接管（settleJumpTarget 的 onDone）即解钉，之后交回滚动位置判定。
+  const jumpPinRef = useRef<string | null>(null);
   const getScroller = useCallback(() => (wrapRef.current?.closest(".scroll") as HTMLElement | null) ?? null, []);
   // 新段跟随与 LiveMarkdown 共用 useFollowBottom 状态机（各挂一份监听、同源同步，见 hook 文件头）。
   const followingRef = useFollowBottom(getScroller);
@@ -416,6 +423,7 @@ export default function BlockStream({
   useEffect(() => {
     prevCountRef.current = navItems.length;
     followingRef.current = true;
+    jumpPinRef.current = null;
     // 切 Thread 后距底未知（恢复位未定）：先置阈值外，恢复/滚动量测会刷新 lastGap，
     // 防恢复到历史中间时被新段拽到底；自己发送走广播重置。
     followingRef.lastGap = FOLLOW_GAP + 1;
@@ -477,38 +485,71 @@ export default function BlockStream({
     prevCountRef.current = navItems.length;
   }, [navItems, followingRef]);
 
-  // active 跟随滚动：观察各 seg 在 .scroll 顶部带的可见性，取最接近顶部者。
+  // active 跟随阅读位置，顺手把目录竖向带收在尾输入块之上。
+  // 旧口径（IntersectionObserver 只记进出观测带那一刻的 boundingClientRect、只认视口顶 30% 带里
+  // 最靠上那段）会两面失真：滚动中带内段的 rect 不刷新（结果取决于入带顺序），且高亮要到上一段
+  // 底缘离开视口顶才翻——读着下一段了高亮还挂在上一段。改为量各段现位，阅读线（滚区视口上 1/3）
+  // 跨到哪段高亮哪段（pickActiveNavId）。尾输入块贴流尾且有 40vh 留白，往往吃掉下半屏，
+  // 目录按整屏居中会被它压住（展开面板尤甚）→ 带上限按尾输入块高度留白（见 navRailBand：
+  // 只吃高度、不吃它的视口位置，否则带会每滚一帧都变、把 fixed 目录拖着一起滚）。
   useEffect(() => {
     if (navItems.length === 0) return;
-    const scroller = wrapRef.current?.closest(".scroll") ?? null;
-    const visible = new Map<string, number>();
-    const apply = () => {
-      let best: string | null = null;
-      let bestTop = Infinity;
-      for (const [id, top] of visible) {
-        if (top < bestTop) {
-          bestTop = top;
-          best = id;
-        }
+    const scroller = wrapRef.current?.closest(".scroll") as HTMLElement | null;
+    if (!scroller) return;
+    const tid = thread?.id ?? "";
+    const tail = wrapRef.current?.querySelector(".tail-input") as HTMLElement | null;
+    let raf = 0;
+    const measure = () => {
+      const box = scroller.getBoundingClientRect();
+      const line = box.top + readingLineOffset(box.height);
+      const segRects: NavSegRect[] = [];
+      for (const it of navItems) {
+        const el = document.getElementById(it.id);
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        segRects.push({ id: it.id, top: r.top, bottom: r.bottom });
       }
-      if (best !== null) setActiveSnap({ tid: thread?.id ?? "", id: best });
-    };
-    const ob = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) {
-          const id = (e.target as HTMLElement).id;
-          if (e.isIntersecting) visible.set(id, e.boundingClientRect.top);
-          else visible.delete(id);
+      const active = pickActiveNavId(segRects, line);
+      if (active !== null && jumpPinRef.current === null) {
+        setActiveSnap((prev) => (prev.tid === tid && prev.id === active ? prev : { tid, id: active }));
+      }
+      const nav = navRef.current;
+      if (nav) {
+        // 余量 = 尾输入块高 + 它底缘到内容底的留白（.scroll 的 pb-5 等；滚到底时它就顶在视口底往上这个数）。
+        // 几何量与滚动无关：两个 rect 随滚动等量平移，差值恒定。
+        let reserve: number | null = null;
+        if (tail) {
+          const tr = tail.getBoundingClientRect();
+          const contentBottom = box.top + scroller.scrollHeight - scroller.scrollTop;
+          reserve = tr.height + Math.max(0, contentBottom - tr.bottom);
         }
-        apply();
-      },
-      { root: scroller, rootMargin: "0px 0px -70% 0px", threshold: 0 },
-    );
-    for (const it of navItems) {
-      const el = document.getElementById(it.id);
-      if (el) ob.observe(el);
-    }
-    return () => ob.disconnect();
+        const band = navRailBand(box, reserve);
+        const top = `${Math.round(band.top)}px`;
+        const maxHeight = `${Math.max(0, Math.round(band.height))}px`;
+        // 值没变就不写：滚动帧里带是常量，别每帧碰 style 引来无谓的重算。
+        if (nav.style.top !== top) nav.style.top = top;
+        if (nav.style.maxHeight !== maxHeight) nav.style.maxHeight = maxHeight;
+      }
+    };
+    const schedule = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        measure();
+      });
+    };
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+    ro?.observe(scroller);
+    // 尾输入块增删行（草稿变长/图片）会把它的上缘抬高，带也要跟着收。
+    if (tail) ro?.observe(tail);
+    scroller.addEventListener("scroll", schedule, { passive: true });
+    // 首帧量测同样走 rAF：effect 体内不直接 setState（set-state-in-effect）。
+    schedule();
+    return () => {
+      scroller.removeEventListener("scroll", schedule);
+      ro?.disconnect();
+      if (raf) cancelAnimationFrame(raf);
+    };
   }, [thread?.id, navItems]);
 
   const handleJump = useCallback(
@@ -519,9 +560,21 @@ export default function BlockStream({
         ? "auto"
         : "smooth";
       const el = document.getElementById(id);
-      el?.scrollIntoView({ behavior, block: "start" });
       const scroller = wrapRef.current?.closest(".scroll") as HTMLElement | null;
-      if (el && scroller && id.startsWith("seg-")) settleJumpTarget(scroller, el);
+      if (!el || !scroller) return;
+      // 落点按阅读线定：短段撑不到阅读线的会被相邻段抢走高亮，故让它底缘刚越过阅读线。
+      const box = scroller.getBoundingClientRect();
+      const target = el.getBoundingClientRect();
+      const landTop = navJumpOffset(target.height, readingLineOffset(box.height));
+      const dest = scroller.scrollTop + (target.top - box.top) - landTop;
+      jumpPinRef.current = id;
+      scroller.scrollTo({ top: Math.max(0, dest), behavior });
+      // 只解自己那枚钉：连点两项时前一趟的 onDone 不能把后一趟刚钉上的高亮放掉。
+      const releasePin = () => {
+        if (jumpPinRef.current === id) jumpPinRef.current = null;
+      };
+      if (id.startsWith("seg-")) settleJumpTarget(scroller, el, landTop, releasePin);
+      else releasePin();
     },
     [thread?.id],
   );
@@ -720,7 +773,7 @@ export default function BlockStream({
           </button>
         </div>
       )}
-      <MessageNav items={navItems} activeId={activeId} onJump={handleJump} />
+      <MessageNav items={navItems} activeId={activeId} onJump={handleJump} navRef={navRef} />
       <CommentsRail threadId={thread.id} winRevision={msgs.length} wrapRef={wrapRef} />
       {commentsDrawerOpen && (
         <CommentsDrawer threadId={thread.id} onClose={() => setCommentsDrawerOpen(false)} />

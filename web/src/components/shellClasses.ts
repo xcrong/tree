@@ -445,7 +445,7 @@ export const shell = {
     "inflight-job-meta text-dim text-2xs leading-[1.5] pl-[calc(12px_+_var(--tree-space-1))] " +
     "[overflow-wrap:anywhere]",
   msgNav:
-    "msg-nav fixed right-[10px] top-1/2 -translate-y-1/2 z-20 w-7 max-h-[60vh] overflow-y-auto flex " +
+    "msg-nav fixed right-0 top-1/2 -translate-y-1/2 z-20 w-7 max-h-[60vh] overflow-y-auto flex " +
     "flex-col gap-1.5 pt-2 pr-0 pb-2 pl-0 bg-transparent border-0 shadow-none " +
     "[transition:width_0.18s_ease,_background_0.18s_ease,_padding_0.18s_ease,_border-color_0.18s_ease] " +
     "hover:w-auto hover:min-w-[220px] hover:max-w-[280px] hover:bg-panel hover:border " +
@@ -455,10 +455,10 @@ export const shell = {
     "[&:focus-within]:border-line [&:focus-within]:rounded-xl [&:focus-within]:pt-2.5 " +
     "[&:focus-within]:pr-2 [&:focus-within]:pb-2.5 [&:focus-within]:pl-2 [&:focus-within]:gap-0.5 " +
     "[&:focus-within]:shadow-lg max-[1100px]:hidden " +
-    "min-[1500px]:[.app_&]:right-[calc(var(--panel-track,_0px)_+_10px)]",
+    "min-[1500px]:[.app_&]:right-[var(--panel-track,_0px)]",
   msgNavItem:
     "msg-nav-item flex items-center justify-end w-full bg-transparent border-none rounded-md pt-1 " +
-    "pr-[7px] pb-1 pl-1 cursor-pointer [transition:background_0.15s_ease] focus-visible:outline-2 " +
+    "pr-0 pb-1 pl-1 cursor-pointer [transition:background_0.15s_ease] focus-visible:outline-2 " +
     "focus-visible:outline-accent focus-visible:outline-offset-2 [.msg-nav:hover_&]:gap-2 " +
     "[.msg-nav:hover_&]:pt-1.5 [.msg-nav:hover_&]:pr-2.5 [.msg-nav:hover_&]:pb-1.5 " +
     "[.msg-nav:hover_&]:pl-3 [.msg-nav:hover_&]:rounded-lg [.msg-nav:focus-within_&]:gap-2 " +

@@ -90,7 +90,7 @@ function signatureOf(m: Measure): string {
   return `${m.mode}|${Math.round(m.wrapWidth)}|${Math.round(m.svgHeight)}|${pos}|${lines}|${fp}`;
 }
 
-// msg-nav 真在显形（≤1100px 视口被 CSS 隐藏 → 无 client rects）：只有它在场才预留 38px。
+// msg-nav 真在显形（≤1100px 视口被 CSS 隐藏 → 无 client rects）：只有它在场才预留 28px。
 function msgNavVisible(): boolean {
   const el = document.querySelector("[data-msg-nav]");
   return el !== null && el.getClientRects().length > 0;
@@ -157,7 +157,7 @@ function CommentsRail({
     // 只用布局高度（getBoundingClientRect）：wrap.scrollHeight 会把绝对定位的引线 SVG/卡片
     // 溢出也算进去，回喂 svgHeight 会形成只增不减的棘轮与幽灵滚动区。
     const wrapHeight = wrapRect.height;
-    // 宽不足门槛（且 msg-nav 在场时含 38px 预留）→ 降级为锚点浮卡。
+    // 宽不足门槛（且 msg-nav 在场时含 28px 预留）→ 降级为锚点浮卡。
     const rail = wrapWidth >= railMinWrapWidth(msgNavVisible());
     const items: RailItem[] = [];
     const visibility: Array<{ id: string; status: "open" | "resolved"; anchored: boolean }> = [];
