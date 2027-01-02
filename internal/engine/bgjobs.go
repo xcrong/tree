@@ -477,6 +477,10 @@ func (e *Engine) finishBgJobOnce(rt *bgRuntime, threadID, jobID string, res bgTe
 	}
 	e.inflightChangedLocked(threadID)
 	e.mu.Unlock()
+	// 后台 job 收尾后复核被推迟的 Super 终态回调：此前因本 job 在跑判不就绪，若上面没起新 turn
+	// （暂停/系统收尾等）此刻已无在跑 job，按原 rev/正文补发一次；起了新 turn 则 startTurnLocked
+	// 已作废旧记录（新终态自会发），此处 no-op。
+	e.maybeNotifySuperSettled(threadID)
 }
 
 // markBgJobTerminalFieldsLocked 只改内存态：descriptor 标终态并修剪（调用方须持 e.mu，落盘由调用方同事务收口）。

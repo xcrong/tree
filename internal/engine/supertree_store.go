@@ -499,15 +499,17 @@ func (e *Engine) childSubThreadBusyLocked(parentID string) bool {
 }
 
 // superNotifyDeferredLocked 判顶层 Thread 本轮终态是否只是暂歇、还不能向 Super 回传完成/失败回调
-// （调用方须持 e.mu）：还有在跑的 SubThread（它们结束会唤醒父再跑一轮），或 WakeQueue 还有待消费项
-// （finalize 会续起下一轮；重启中/暂停时不启，留待恢复尾扫）——本轮都不是最后一次收尾。
-// 故意不含「线程自身是否在跑」：失败出口调它时本轮自身仍在 e.running 册上（由 finalize 清）。
+// （调用方须持 e.mu）：还有在跑的 SubThread（它们结束会唤醒父再跑一轮），或还有在跑的后台 job
+// （job 结束 done 块会入队并唤醒本线程再跑一轮，见 bgjobs.go finishBgJobOnce），或 WakeQueue
+// 还有待消费项（finalize 会续起下一轮；重启中/暂停时不启，留待恢复尾扫）——本轮都不是最后一次收尾。
+// 后台 job 数用 inflightSnapshotLocked 的数与镜像口径（big 未载入时读轻头 RunningBgJobs），
+// 不为判就绪去载 big。故意不含「线程自身是否在跑」：失败出口调它时本轮自身仍在 e.running 册上（由 finalize 清）。
 func (e *Engine) superNotifyDeferredLocked(threadID string) bool {
 	if e.childSubThreadBusyLocked(threadID) {
 		return true
 	}
-	wakeQ, _, _ := e.inflightSnapshotLocked(threadID)
-	return wakeQ > 0
+	wakeQ, runningBg, _ := e.inflightSnapshotLocked(threadID)
+	return wakeQ > 0 || runningBg > 0
 }
 
 // superNotifyReadyLocked 是「线程已真正收工」的完整判据（调用方须持 e.mu）：
