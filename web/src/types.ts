@@ -150,6 +150,29 @@ export interface Workspace {
 // archived 是归档态：归档 Branch 从侧栏活跃树隐藏（并级联归档其下 Thread），
 // 归档管理里列出并可取消归档（只恢复 Branch 自身，threads 保持归档）。
 // workspaces 快照只 0 或 1 个：有则为绑定目录，无则为空（临时 Branch）；展示层据此显示路径或“临时 Branch”。
+// 侧栏 Super Tree dash 聚合（GET /api/dash，后端全量真相，不依赖前端展开了哪些 Branch）。
+// running/waiting 只列顶层 Thread（SubThread 运行折进父 Thread 的 runningKids）；
+// branches 是各 Branch 的状态计数（折叠行也看得见）；today 是今日完成/失败/用量。
+export interface DashThread {
+  id: string;
+  branchId: string;
+  title: string;
+  // 本轮开始时刻 RFC3339（运行时长）；缺失=未知，不编造。
+  startedAt?: string;
+  runningKids?: number;
+}
+export interface DashBranchCount {
+  id: string;
+  running: number;
+  waiting: number;
+}
+export interface DashData {
+  running: DashThread[];
+  waiting: DashThread[];
+  branches: DashBranchCount[];
+  today: { succeeded: number; failed: number; usageTokens: number };
+}
+
 export interface Branch {
   id: string;
   title: string;

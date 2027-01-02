@@ -20,6 +20,10 @@ func (f *fakeStore) ToolUseRows(q domain.ToolUseRowsQuery) (domain.ToolUseRowsPa
 	return domain.ToolUseRowsPage{Rows: []domain.ToolUse{}, Limit: limit, Offset: offset}, nil
 }
 
+func (f *fakeStore) TodayTurnSummary() (domain.TurnDaySummary, error) {
+	return domain.TurnDaySummary{}, nil
+}
+
 func (f *fakeStore) TurnUseRows(q domain.TurnUseRowsQuery) (domain.TurnUseRowsPage, error) {
 	_, limit, offset := domain.ClampStatsQuery(q.Days, q.Limit, q.Offset)
 	return domain.TurnUseRowsPage{Rows: []domain.TurnUse{}, Limit: limit, Offset: offset}, nil

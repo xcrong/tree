@@ -171,3 +171,48 @@ func (s *StateStore) TurnUseRows(q TurnUseRowsQuery, now time.Time) (TurnUseRows
 	}
 	return page, nil
 }
+
+// TurnDaySummary 是某一天 turn 记录的汇总（侧栏 dash「今日完成/失败/用量」读它）。
+// Succeeded/Failed 只数顶层 Thread 的终态轮（SubThread 完成算在父 Thread 上，不重复计）；
+// UsageTokens 是全部轮（含 SubThread）的输入+输出 token 总和，真实消耗口径。
+type TurnDaySummary struct {
+	Succeeded   int
+	Failed      int
+	UsageTokens int64
+}
+
+// TurnUseDaySummary 汇总 now 所在本地日（按 turn 开始时刻归日）的 turn 记录。
+// 行按写入序即时间序，倒扫到昨日即停，成本与今日行数成正比。
+func (s *StateStore) TurnUseDaySummary(now time.Time) (TurnDaySummary, error) {
+	var out TurnDaySummary
+	loc := now.Location()
+	today := toolUseDay(now.UnixMilli(), loc)
+	err := s.db.View(func(tx *bbolt.Tx) error {
+		c := tx.Bucket(bucketTurnUse).Cursor()
+		for k, v := c.Last(); k != nil; k, v = c.Prev() {
+			var row TurnUse
+			if err := json.Unmarshal(v, &row); err != nil {
+				return fmt.Errorf("turn 记录行解码失败: %w", err)
+			}
+			day := toolUseDay(row.Ts, loc)
+			if day < today {
+				break
+			}
+			if day > today {
+				continue
+			}
+			out.UsageTokens += int64(row.UsageIn) + int64(row.UsageOut)
+			if row.Sub {
+				continue
+			}
+			switch Status(row.Status) {
+			case StatusSucceeded:
+				out.Succeeded++
+			case StatusFailed:
+				out.Failed++
+			}
+		}
+		return nil
+	})
+	return out, err
+}

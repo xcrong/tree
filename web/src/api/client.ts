@@ -7,6 +7,7 @@ import type {
   CommentInfo,
   CommentStatus,
   ContextInfo,
+  DashData,
   DefaultsInfo,
   FsCompleteResult,
   FsDirEntry,
@@ -291,6 +292,40 @@ export async function getSuper(): Promise<Thread> {
 export async function listInbox(signal?: AbortSignal): Promise<Thread[]> {
   const r = await req<unknown[]>("/api/inbox", signal ? { signal } : undefined);
   return (Array.isArray(r) ? r : []).map(toThread).filter((x): x is Thread => x !== null);
+}
+
+// 侧栏 dash 聚合：GET /api/dash（后端全量真相）；形状在边界归一，非法项丢弃、计数缺失按 0。
+export async function getDash(signal?: AbortSignal): Promise<DashData> {
+  const r = await req<unknown>("/api/dash", signal ? { signal } : undefined);
+  const rec = (v: unknown): Record<string, unknown> =>
+    typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {};
+  const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+  const rows = (v: unknown) =>
+    (Array.isArray(v) ? v : [])
+      .map((x) => rec(x))
+      .filter((x) => typeof x.id === "string" && x.id !== "")
+      .map((x) => ({
+        id: x.id as string,
+        branchId: typeof x.branchId === "string" ? x.branchId : "",
+        title: typeof x.title === "string" ? x.title : "",
+        ...(typeof x.startedAt === "string" && x.startedAt !== "" ? { startedAt: x.startedAt } : {}),
+        ...(num(x.runningKids) > 0 ? { runningKids: num(x.runningKids) } : {}),
+      }));
+  const root = rec(r);
+  const today = rec(root.today);
+  return {
+    running: rows(root.running),
+    waiting: rows(root.waiting),
+    branches: (Array.isArray(root.branches) ? root.branches : [])
+      .map((x) => rec(x))
+      .filter((x) => typeof x.id === "string" && x.id !== "")
+      .map((x) => ({ id: x.id as string, running: num(x.running), waiting: num(x.waiting) })),
+    today: {
+      succeeded: num(today.succeeded),
+      failed: num(today.failed),
+      usageTokens: num(today.usageTokens),
+    },
+  };
 }
 
 // 单条/全部标已读：POST /api/threads/{id}/seen 与 POST /api/inbox/seen（200 空体）。

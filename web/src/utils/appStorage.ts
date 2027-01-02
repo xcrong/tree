@@ -10,6 +10,8 @@ export const OPEN_BRANCHES_KEY = "tree.openBranches";
 export const SIDEBAR_KEY = "tree.sidebarOpen";
 // 侧栏展开宽度（px）：拖拽把手改宽后落盘，非法值回默认 260（见 Sidebar.clampSidebarWidth）。
 export const SIDEBAR_WIDTH_KEY = "tree.sidebarWidth";
+// Branches 区整体折叠（侧栏视图偏好；状态计数汇总行折叠时仍可见）。
+export const BRANCHES_COLLAPSED_KEY = "tree.branchesCollapsed";
 // 右侧终端面板宽度（px）：拖拽改宽后落盘，非法值回默认 440（见 RightTerminalPanel.clampRightPanelWidth）。
 // 开合状态不走这里：它在 mainView 的 tabsByThread 里按 Thread 存（Thread 间隔离）。
 export const RIGHT_PANEL_WIDTH_KEY = "tree.rightPanelWidth";

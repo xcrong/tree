@@ -85,8 +85,8 @@ export const shell = {
   sidebarNew: "sidebar-new [.app.collapsed_&]:hidden flex flex-col gap-2 pt-3 pr-3 pb-1 pl-3",
   tree: "tree [.app.collapsed_&]:hidden flex-1 overflow-y-auto pt-1 pr-2 pb-2 pl-2 flex flex-col gap-0.5",
   sidebarDock:
-    "sidebar-dock [.app.collapsed_&]:hidden shrink-0 border-t border-t-line pt-2 pr-3 pb-2 pl-3 flex " +
-    "flex-col gap-2",
+    "sidebar-dock [.app.collapsed_&]:hidden shrink-0 max-h-[62%] overflow-y-auto border-t border-t-line " +
+    "pt-2 pr-3 pb-2 pl-3 flex flex-col gap-2",
   sidebarRail:
     "sidebar-rail hidden [.app.collapsed_&]:flex [.app.collapsed_&]:flex-1 [.app.collapsed_&]:w-full " +
     "[.app.collapsed_&]:flex-col [.app.collapsed_&]:items-center [.app.collapsed_&]:gap-1 " +
@@ -165,13 +165,6 @@ export const shell = {
     "ease-[var(--tree-ease)] [.tree-row:hover_&]:shadow-[0_0_0_1px_var(--tree-bg-hover)] " +
     "[.tree-row.active_&]:shadow-[0_0_0_1px_var(--tree-bg-active)] [&.is-failed]:bg-danger",
   threadIcon: "thread-icon inline-flex",
-  superWrap: "super-wrap pt-0 pr-0 pb-0 pl-0",
-  superEntry:
-    "super-entry w-full gap-3 pt-2 pr-3 pb-2 pl-3 border-t-0 border-r-0 border-b-0 font-[inherit] " +
-    "text-[length:inherit] [font-weight:inherit] leading-[inherit] text-inherit text-left " +
-    "cursor-pointer bg-accent-soft! hover:bg-accent-press! [&.active]:bg-active! " +
-    "[&.active:hover]:bg-active focus-visible:outline-2 focus-visible:outline-accent " +
-    "focus-visible:-outline-offset-2",
   superTree: "super-tree inline-flex items-end shrink-0",
   superText: "super-text flex-1 min-w-0 flex flex-col gap-[1px]",
   superName: "super-name text-lg font-bold leading-[1.35] whitespace-nowrap overflow-hidden text-ellipsis",
@@ -186,6 +179,44 @@ export const shell = {
   superDotRail:
     "super-dot-rail absolute top-[1px] right-[1px] shadow-[0_0_0_1px_var(--tree-bg-panel)] " +
     "pointer-events-none",
+  // Branches 区汇总行（可整体折叠）：状态计数折叠时仍可见，Branch 全折叠也知道谁在跑。
+  branchesHead:
+    "branches-head flex min-h-7 w-full items-center gap-1 rounded-md border-0 bg-transparent pr-1 " +
+    "font-[inherit] text-sm font-semibold text-ink cursor-pointer hover:bg-hover " +
+    "focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2",
+  branchesHeadTitle: "branches-head-title flex-1 min-w-0 text-left whitespace-nowrap overflow-hidden text-ellipsis",
+  // 状态计数（绿=运行中 Thread 数、黄=等你决策数）：点+数字，Branch 行与汇总行共用。
+  statusCounts: "status-counts inline-flex shrink-0 items-center gap-2 tabular-nums",
+  statusCount: "status-count inline-flex items-center gap-1 text-2xs leading-none",
+  statusCountDot: "status-count-dot w-[7px] h-[7px] rounded-full shrink-0",
+  // Super Tree dash card（底部大卡）：头（点进总管）+ 三格大数字 + 运行/等你列表 + 今日汇总。
+  dashCard:
+    "dash-card flex flex-col gap-2 rounded-lg border border-accent-line border-t-2 border-t-grass " +
+    "bg-accent-soft pt-2.5 pr-3 pb-2.5 pl-3 [&.active]:border-accent",
+  dashHead:
+    "dash-head flex w-full items-center gap-2.5 border-0 bg-transparent p-0 font-[inherit] " +
+    "text-inherit text-left cursor-pointer rounded-md focus-visible:outline-2 " +
+    "focus-visible:outline-accent focus-visible:outline-offset-2",
+  dashStats: "dash-stats grid grid-cols-3 gap-2",
+  dashStat:
+    "dash-stat flex flex-col items-center gap-0.5 rounded-md bg-panel/70 pt-1.5 pr-1 pb-1.5 pl-1 " +
+    "border-0 font-[inherit] text-inherit",
+  dashStatBtn: "dash-stat-btn cursor-pointer hover:bg-panel focus-visible:outline-2 focus-visible:outline-accent",
+  dashStatNum: "dash-stat-num text-xl font-bold leading-none tabular-nums",
+  dashStatLabel: "dash-stat-label text-2xs leading-none text-dim whitespace-nowrap",
+  dashSection: "dash-section flex flex-col gap-0.5",
+  dashSectionTitle: "dash-section-title text-2xs leading-5 text-dim",
+  dashRow:
+    "dash-row flex w-full min-h-6 items-center gap-1.5 rounded-md border-0 bg-transparent pr-1 pl-1 " +
+    "font-[inherit] text-[13px] leading-5 text-ink text-left cursor-pointer hover:bg-panel/70 " +
+    "focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2",
+  dashRowTitle: "dash-row-title flex-1 min-w-0 whitespace-nowrap overflow-hidden text-ellipsis",
+  dashRowMeta: "dash-row-meta shrink-0 text-2xs leading-none text-dim tabular-nums whitespace-nowrap",
+  dashKids:
+    "dash-kids shrink-0 rounded-full bg-panel/80 pt-0.5 pr-1.5 pb-0.5 pl-1.5 text-2xs leading-none " +
+    "text-dim tabular-nums whitespace-nowrap",
+  dashMore: "dash-more pl-1 text-2xs leading-5 text-dim",
+  dashToday: "dash-today border-t border-t-accent-line pt-1.5 text-xs leading-5 text-dim tabular-nums",
   main: "main col-start-2 row-start-1 flex flex-col min-w-0 min-h-0 max-[720px]:col-start-1",
   threadSwitch: "thread-switch flex flex-col flex-1 min-h-0 animate-[thread-enter_180ms_ease-out]",
   mainTabs:

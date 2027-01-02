@@ -293,6 +293,15 @@ func (e *Engine) ToolUseRows(q domain.ToolUseRowsQuery) (domain.ToolUseRowsPage,
 	return st.ToolUseRows(q, time.Now())
 }
 
+// TodayTurnSummary 汇总今日 turn 记录（侧栏 dash）；无状态库返回零值+nil。
+func (e *Engine) TodayTurnSummary() (domain.TurnDaySummary, error) {
+	st := e.StateStore()
+	if st == nil {
+		return domain.TurnDaySummary{}, nil
+	}
+	return st.TurnUseDaySummary(time.Now())
+}
+
 // TurnUseRows 查 turn 记录行；无状态库返回空页+nil。
 func (e *Engine) TurnUseRows(q domain.TurnUseRowsQuery) (domain.TurnUseRowsPage, error) {
 	st := e.StateStore()

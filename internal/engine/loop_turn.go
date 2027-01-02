@@ -128,6 +128,12 @@ func (s *turnState) setup() bool {
 	// turn_started 标一个持久变化（running）：先清上一轮未读，再 bump 版本 → 落盘 meta（rev 随盘）→ 再发事件。
 	e.mu.Lock()
 	e.clearUnreadLocked(threadID)
+	// 当前轮开始时刻落轻头（侧栏 dash 运行时长读它）：与 turn_started 同一次落盘。
+	if t, ok := e.threads[threadID]; ok {
+		t.TurnStartedAt = s.loopStart.UTC()
+	} else if st, ok := e.subThreads[threadID]; ok {
+		st.TurnStartedAt = s.loopStart.UTC()
+	}
 	baseRev, rev := e.bumpRevSaveLocked(threadID)
 	e.mu.Unlock()
 	e.bus.Publish(events.Event{Type: events.EventTurnStarted, ThreadID: threadID, TaskID: taskID, Rev: rev, BaseRev: baseRev})

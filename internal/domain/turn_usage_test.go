@@ -205,3 +205,29 @@ func TestTurnUseAppendPruneAndQuery(t *testing.T) {
 		t.Fatalf("turn 分页/clamp 不符: %+v", page2)
 	}
 }
+
+func TestTurnUseDaySummary(t *testing.T) {
+	s := openToolUseStore(t)
+	now := time.Now().Truncate(time.Second)
+	rows := []TurnUse{
+		// 昨日行不计入今日（倒扫到昨日即停）。
+		{Ts: now.AddDate(0, 0, -1).UnixMilli(), Thread: "th_old", Status: "succeeded", UsageIn: 999, UsageOut: 999},
+		{Ts: now.UnixMilli(), Thread: "th_1", Status: "succeeded", UsageIn: 100, UsageOut: 50},
+		{Ts: now.UnixMilli(), Thread: "th_2", Status: "failed", UsageIn: 10, UsageOut: 0},
+		// SubThread 轮只计用量、不计完成/失败（算在父 Thread 上）。
+		{Ts: now.UnixMilli(), Thread: "th_3", Sub: true, Status: "succeeded", UsageIn: 40, UsageOut: 20},
+		{Ts: now.UnixMilli(), Thread: "th_4", Status: "paused", UsageIn: 1, UsageOut: 1},
+	}
+	for _, row := range rows {
+		if err := s.AppendTurnUse(row, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sum, err := s.TurnUseDaySummary(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Succeeded != 1 || sum.Failed != 1 || sum.UsageTokens != 222 {
+		t.Fatalf("今日汇总不符: %+v", sum)
+	}
+}

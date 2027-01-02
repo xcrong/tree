@@ -87,6 +87,8 @@ type threadHeader struct {
 	Recaps            map[int]string // 轮末小结（键=最后一条 assistant 下标；旧盘缺键=零值）
 	Unread            bool
 	DoneAt            time.Time
+	// TurnStartedAt 是当前轮开始时刻（见 domain.Thread.TurnStartedAt）；住轻头，旧盘缺键=零值。
+	TurnStartedAt time.Time
 	// PendingAsk 是 ask_user 待答问题（见 domain.Thread.PendingAsk）：住轻头，
 	// 列表徽标与重启恢复一读就要，不该懒载 thread_big；旧盘缺键=nil。
 	PendingAsk *PendingAsk `json:",omitempty"`
@@ -106,7 +108,7 @@ func headerOfThread(t Thread) threadHeader {
 		Workspaces: t.Workspaces, ProviderID: t.ProviderID, Model: t.Model,
 		ThinkingEffort: t.ThinkingEffort, Usage: t.Usage, LastInputTokens: t.LastInputTokens, Draft: t.Draft, WakeQueue: t.WakeQueue, BgJobs: t.BgJobs, PendingSteer: t.PendingSteer,
 		WakeQueueCount: t.WakeQueueCount, RunningBgJobs: t.RunningBgJobs, PendingSteerCount: t.PendingSteerCount,
-		Recaps: t.Recaps, Unread: t.Unread, DoneAt: t.DoneAt, PendingAsk: t.PendingAsk, Rev: t.Rev,
+		Recaps: t.Recaps, Unread: t.Unread, DoneAt: t.DoneAt, TurnStartedAt: t.TurnStartedAt, PendingAsk: t.PendingAsk, Rev: t.Rev,
 		MessageCount: t.MessageCount,
 	}
 }
@@ -120,7 +122,7 @@ func headerOfSubThread(s SubThread) threadHeader {
 		Workspaces: s.Workspaces, ProviderID: s.ProviderID, Model: s.Model,
 		ThinkingEffort: s.ThinkingEffort, Usage: s.Usage, LastInputTokens: s.LastInputTokens, Draft: s.Draft, PendingSteer: s.PendingSteer,
 		PendingSteerCount: s.PendingSteerCount,
-		Recaps:            s.Recaps, Rev: s.Rev,
+		Recaps:            s.Recaps, TurnStartedAt: s.TurnStartedAt, Rev: s.Rev,
 		MessageCount: s.MessageCount,
 	}
 }
@@ -151,12 +153,13 @@ func (h threadHeader) thread(msgs []Message) Thread {
 		BgJobs:          h.BgJobs,
 		PendingSteer:    h.PendingSteer,
 		WakeQueueCount:  wakeQueueCount, RunningBgJobs: runningBgJobs, PendingSteerCount: pendingSteerCount,
-		Recaps:       h.Recaps,
-		Unread:       h.Unread,
-		DoneAt:       h.DoneAt,
-		PendingAsk:   h.PendingAsk,
-		Rev:          h.Rev,
-		MessageCount: h.MessageCount,
+		Recaps:        h.Recaps,
+		Unread:        h.Unread,
+		DoneAt:        h.DoneAt,
+		TurnStartedAt: h.TurnStartedAt,
+		PendingAsk:    h.PendingAsk,
+		Rev:           h.Rev,
+		MessageCount:  h.MessageCount,
 	}
 }
 
@@ -175,6 +178,7 @@ func (h threadHeader) subThread(msgs []Message) SubThread {
 		PendingSteer:      h.PendingSteer,
 		PendingSteerCount: pendingSteerCount,
 		Recaps:            h.Recaps,
+		TurnStartedAt:     h.TurnStartedAt,
 		Rev:               h.Rev,
 		MessageCount:      h.MessageCount,
 	}

@@ -1,15 +1,18 @@
-import { memo, useEffect, useRef, type JSX } from "react";
+import { memo, useEffect, useRef, useState, type JSX } from "react";
+import { useDash } from "../hooks/useDash";
 import { useDeleteConfirmPopover } from "../hooks/useDeleteConfirmPopover";
 import { useIsMobileViewport } from "../hooks/useIsMobileViewport";
 import { useResizeHandle } from "../hooks/useResizeHandle";
 import { branchPath, useSidebarTree } from "../hooks/useSidebarTree";
 import { getLocale, t, useT } from "../i18n";
 import type { Branch, Status, Thread, ThreadKind } from "../types";
+import { BRANCHES_COLLAPSED_KEY, readString, writeString } from "../utils/appStorage";
 import { superDotOf } from "../utils/superThread";
 import { unreadCountText } from "../utils/unreadCount";
 import { GrassBlock } from "./PixelBlock";
 import InboxMenu from "./InboxMenu";
 import PixelTree from "./PixelTree";
+import SuperDash from "./SuperDash";
 import { ThreadIcon } from "./ThreadIcon";
 import { Icon } from "./icons";
 import { ui } from "./primitives";
@@ -199,6 +202,20 @@ export default memo(function Sidebar({
       if (opener?.isConnected) opener.focus({ preventScroll: true });
     };
   }, [mobileDrawerOpen, onToggleSidebar]);
+  // dash 聚合（后端全量真相）：Branch 状态计数 + 底部 Super Tree dash card 共用；
+  // SSE 驱动的 branches/threads/inbox 变化防抖刷新，hook 内另有 30s 兜底轮询。
+  const dash = useDash([branches, threads, inbox, superThread?.status, superThread?.needsUser]);
+  const dashBranchCounts = new Map((dash?.branches ?? []).map((c) => [c.id, c]));
+  const dashRunningTotal = dash?.running.length ?? 0;
+  const dashWaitingTotal = dash?.waiting.length ?? 0;
+  // Branches 区整体折叠：汇总行状态计数折叠时仍可见（全折叠也知道谁在跑）。
+  const [branchesCollapsed, setBranchesCollapsed] = useState(() => readString(BRANCHES_COLLAPSED_KEY) === "1");
+  const toggleBranchesCollapsed = () => {
+    setBranchesCollapsed((v) => {
+      writeString(BRANCHES_COLLAPSED_KEY, v ? "0" : "1");
+      return !v;
+    });
+  };
   const tree = useSidebarTree({ branches, threads });
   const del = useDeleteConfirmPopover({
     sidebarRef,
@@ -408,6 +425,28 @@ export default memo(function Sidebar({
               <GrassBlock />
             </span>
             <span className={`${shell.nodeTitle} font-semibold`}>{b.title || b.id}</span>
+            {(() => {
+              const c = dashBranchCounts.get(b.id);
+              if (!c || (c.running === 0 && c.waiting === 0)) return null;
+              return (
+                <span className={shell.statusCounts}>
+                  {c.running > 0 && (
+                    <span className={`${shell.statusCount} text-moss`} title={t("{n} 个 Thread 运行中", { n: c.running })}>
+                      <span className={`${shell.statusCountDot} bg-moss`} aria-hidden="true" />
+                      {c.running}
+                      <span className={ui.srOnly}>{t("{n} 个 Thread 运行中", { n: c.running })}</span>
+                    </span>
+                  )}
+                  {c.waiting > 0 && (
+                    <span className={`${shell.statusCount} text-waiting`} title={t("{n} 个等你决策", { n: c.waiting })}>
+                      <span className={`${shell.statusCountDot} bg-waiting`} aria-hidden="true" />
+                      {c.waiting}
+                      <span className={ui.srOnly}>{t("{n} 个等你决策", { n: c.waiting })}</span>
+                    </span>
+                  )}
+                </span>
+              );
+            })()}
             <span className={shell.childCount}>{t("{n} 个", { n: activeCount })}</span>
           </button>
           <span className={shell.nodeActions}>
@@ -681,8 +720,38 @@ export default memo(function Sidebar({
       </div>
       {/* 不是 ARIA tree pattern（无 treeitem/键盘导航语义），仅作分组容器，展开态由各 chevron 按钮的 aria-expanded 承担 */}
       <div className={shell.tree} aria-label={t("Branch 文件树")}>
-        {visibleBranches.map(renderBranch)}
-        {visibleBranches.length === 0 && (
+        {/* Branches 汇总行：可整体折叠，运行/等你计数折叠时仍可见；搜索时强制展开。 */}
+        <button
+          type="button"
+          className={shell.branchesHead}
+          aria-expanded={searching || !branchesCollapsed}
+          title={branchesCollapsed && !searching ? t("展开 Branches") : t("折叠 Branches")}
+          onClick={toggleBranchesCollapsed}
+        >
+          <span className={`${shell.chev}${searching || !branchesCollapsed ? ` ${shell.open}` : ""}`} aria-hidden="true">
+            <Icon name="chevron-right" />
+          </span>
+          <span className={shell.branchesHeadTitle}>Branches</span>
+          {(dashRunningTotal > 0 || dashWaitingTotal > 0) && (
+            <span className={shell.statusCounts}>
+              {dashRunningTotal > 0 && (
+                <span className={`${shell.statusCount} text-moss`} title={t("{n} 个 Thread 运行中", { n: dashRunningTotal })}>
+                  <span className={`${shell.statusCountDot} bg-moss`} aria-hidden="true" />
+                  {dashRunningTotal}
+                </span>
+              )}
+              {dashWaitingTotal > 0 && (
+                <span className={`${shell.statusCount} text-waiting`} title={t("{n} 个等你决策", { n: dashWaitingTotal })}>
+                  <span className={`${shell.statusCountDot} bg-waiting`} aria-hidden="true" />
+                  {dashWaitingTotal}
+                </span>
+              )}
+            </span>
+          )}
+          <span className={shell.childCount}>{t("{n} 个", { n: branches.length })}</span>
+        </button>
+        {(searching || !branchesCollapsed) && visibleBranches.map(renderBranch)}
+        {(searching || !branchesCollapsed) && visibleBranches.length === 0 && (
           <div className={stream.empty}>
             {searching ? (
               t("无匹配结果，换个关键词试试")
@@ -711,42 +780,16 @@ export default memo(function Sidebar({
             onMarkAll={onMarkAll}
           />
         )}
-        {/* Super Tree 总管入口：选中态复用 .tree-row.active 口径；
-            无删除/归档操作（单例总管不进普通树，天然无行操作层）。 */}
+        {/* Super Tree dash card：总管入口 + 全局状态面板（运行/等你/收件箱/今日汇总）。 */}
         {superThread && (
-          <div className={shell.superWrap}>
-            <button
-              type="button"
-              className={`${shell.treeRow} ${shell.superEntry}${superSelected ? ` ${shell.active}` : ""}`}
-              onClick={() => onSelectThread(superThread.id)}
-              aria-current={superSelected ? true : undefined}
-              title={`${superThread.title || "Super Tree"}\n${t("总管 · 调度全部 Branch")}${superDotLabel ? `\n${superDotLabel}` : ""}`}
-            >
-              <span className={shell.superTree} aria-hidden="true">
-                <PixelTree
-                  kind="oak"
-                  scale={2.8}
-                  state={superTreeState}
-                  growth={superThread.status === "running"}
-                  slowGrowth={superThread.status === "running"}
-                />
-              </span>
-              <span className={shell.superText}>
-                <span className={shell.superName}>{superThread.title || "Super Tree"}</span>
-                <span className={shell.superSub}>{t("总管 · 调度全部 Branch")}</span>
-              </span>
-              {superDot === "waiting" ? (
-                <span className={shell.waitingBadge} title={superDotLabel}>{t("等你")}</span>
-              ) : superDot ? (
-                <span
-                  className={`${shell.superDot} ${superDotClass}`}
-                  role="img"
-                  title={superDotLabel}
-                  aria-label={superDotLabel}
-                />
-              ) : null}
-            </button>
-          </div>
+          <SuperDash
+            superThread={superThread}
+            dash={dash}
+            inboxCount={inbox.length}
+            selected={superSelected}
+            onSelectThread={onSelectThread}
+            onOpenInbox={() => onInboxOpenChange(true)}
+          />
         )}
       </div>
       {armedValid && (

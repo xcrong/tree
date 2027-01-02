@@ -82,6 +82,9 @@
 //     其余未读按 DoneAt 倒序 + X-Event-Cursor；摘要 DTO 增 unread/doneAt/needsUser；
 //     Super Tree 派发出去的 Thread 不进本列表——终态与待答经 done 块回传总管，人的收件箱只留自己派的活与 Super 产出的事项）
 //   POST   /api/inbox/seen -> 清全部未读顶层 Thread（逐条落盘并发 thread.seen；不清待答问题）
+//   GET    /api/dash -> 侧栏 Super Tree dash 聚合 {running[],waiting[],branches[{id,running,waiting}],today{succeeded,failed,usageTokens}}
+//     running/waiting 只列顶层 Thread（SubThread 运行折进父 runningKids，startedAt=本轮开始时刻）；
+//     Super 单例不进列表（卡片头状态点承担）；today 按 turn 记录归日（完成/失败只数顶层轮，用量含 SubThread）
 //   GET    /api/threads/{id}/git/changes -> {isGit,branch,hash,ahead,behind,insertions,deletions,changes[]}（Git 视图状态栏 + 变更列表）
 //   GET    /api/threads/{id}/git/file-diff?path=&staged=&oldPath= -> {binary,tooLarge,image?,lines[]}（binary 图片带 image 侧元数据）
 //   GET    /api/threads/{id}/git/file-image?path=&staged=&oldPath=&side=old|new -> 单侧图片字节（只读，不存在/非图片 404）

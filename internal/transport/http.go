@@ -229,6 +229,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/threads/{id}/btw/cancel", s.cancelBtw)
 	// 收件箱：未读终态结果列表与一键已读。
 	mux.HandleFunc("GET /api/inbox", s.listInbox)
+	// 侧栏 Super Tree dash 聚合：运行中/等你决策/Branch 状态计数/今日汇总。
+	mux.HandleFunc("GET /api/dash", s.getDash)
 	mux.HandleFunc("POST /api/inbox/seen", s.markAllSeen)
 	mux.HandleFunc("PUT /api/threads/{id}/provider", s.setThreadProvider)
 	mux.HandleFunc("PUT /api/threads/{id}/draft", s.setDraft)

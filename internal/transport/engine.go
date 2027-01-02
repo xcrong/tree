@@ -104,4 +104,6 @@ type ThreadStore interface {
 	ToolUseRows(q domain.ToolUseRowsQuery) (domain.ToolUseRowsPage, error)
 	// TurnUseRows 查询 turn 记录行（分页上限在 domain clamp）。
 	TurnUseRows(q domain.TurnUseRowsQuery) (domain.TurnUseRowsPage, error)
+	// TodayTurnSummary 汇总今日 turn 记录（侧栏 dash 今日完成/失败/用量）。
+	TodayTurnSummary() (domain.TurnDaySummary, error)
 }

@@ -175,6 +175,9 @@ type Thread struct {
 	Unread bool
 	// DoneAt 是最近一次终态完成时刻（UTC，零值=尚无终态）：收件箱倒序与完成时间展示用。
 	DoneAt time.Time
+	// TurnStartedAt 是当前（或最近一轮）turn 的开始时刻（UTC，零值=从未跑过/旧盘）：
+	// 侧栏 dash 运行时长读它，running 时才展示；随轻头落盘，重启后仍可算时长。
+	TurnStartedAt time.Time
 	// PendingAsk 是 ask_user 挂起的待答问题（nil=无）：「等你决策」状态的唯一真相，
 	// 随轻头落盘（刷新/重启后卡片原样恢复、仍可回答），经 SSE 同步；回答/作废/中断时清空。
 	// 只住顶层 Thread：SubThread 不下发 ask_user（决策归口父 Thread，见 engine/ask.go）。
@@ -263,6 +266,7 @@ type SubThread struct {
 	PendingSteer      []Message      // 跑中转向待注入队列（住 thread_big，未载入时 nil；口径同 Thread.PendingSteer）
 	PendingSteerCount int            // PendingSteer 的计数镜像（口径同 Thread 的计数）
 	Recaps            map[int]string // 本轮小结（键=该 turn 最后一条 assistant 消息下标；仅展示用，不进上下文）
+	TurnStartedAt     time.Time      // 当前（或最近一轮）turn 开始时刻（口径同 Thread.TurnStartedAt）
 	Rev               uint64         // per-thread 状态版本（口径同 Thread.Rev）
 	// MessageCount 是消息总条数快照：Messages 未载入时唯一可信口径，载入后等于 len(Messages)。
 	MessageCount int
